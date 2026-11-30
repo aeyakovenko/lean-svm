@@ -7,6 +7,7 @@ use {
     solana_instruction::{account_meta::AccountMeta, Instruction},
     solana_keypair::Keypair,
     solana_message::Message,
+    solana_rent::Rent,
     solana_signer::Signer,
     solana_transaction::Transaction,
     std::path::PathBuf,
@@ -979,7 +980,7 @@ fn test_compiler_optimizations() {
     // Pre-fill account with 0x55 so we verify both written bytes AND untouched sentinel bytes [124..128]
     svm.set_account(out_addr, Account {
         lamports: 1_000_000,
-        data: vec![0x55u8; 256],
+        data: vec![0x55u8; 280],
         owner: program_id,
         ..Default::default()
     }).unwrap();
@@ -990,6 +991,12 @@ fn test_compiler_optimizations() {
     clk.leader_schedule_epoch = 43;
     clk.unix_timestamp = 1_700_000_999;
     svm.set_sysvar::<Clock>(&clk);
+    #[allow(deprecated)]
+    svm.set_sysvar::<Rent>(&Rent {
+        lamports_per_byte: 1_000,
+        exemption_threshold: 2.0f64.to_le_bytes(),
+        burn_percent: 37,
+    });
 
     // Bit-31 sign-extension edge cases + total Nat.sub / div0 / mod0 / shift32 masking:
     //   add32: 0x7FFF_FFFF + 1        = 0x0000_0000_8000_0000
@@ -1050,6 +1057,10 @@ fn test_compiler_optimizations() {
     assert_eq!(u64::from_le_bytes(d[232..240].try_into().unwrap()), 7, "useTriplet(⟨3,4,false⟩) must return 7");
     assert_eq!(u64::from_le_bytes(d[240..248].try_into().unwrap()), 999, "sumOptLoop 0 none must return none -> 999");
     assert_eq!(u64::from_le_bytes(d[248..256].try_into().unwrap()), 33, "useRedArg 0 0 must return 33");
+    // 8. Positive LiteSVM check matching the Runtime.lean `sysGetRent` model (full 24B Rent):
+    assert_eq!(u64::from_le_bytes(d[256..264].try_into().unwrap()), 1_000, "Rent.lamports_per_byte mismatch");
+    assert_eq!(d[264..272], 2.0f64.to_le_bytes(), "Rent.exemption_threshold mismatch");
+    assert_eq!(u64::from_le_bytes(d[272..280].try_into().unwrap()), 37, "Rent.burn_percent + 7 zeroed trailing bytes mismatch");
     assert!(meta.compute_units_consumed < 650, "expected inline memsets + scalar guards + syscalls + non-scalar helpers < 650 CUs, got {}", meta.compute_units_consumed);
 
     // Also test positive non-zero Nat.sub (5 - 1 = 4) and positive non-zero div/mod (1000 / 7 = 142, 1000 % 7 = 6, 142 ^ 6 = 136)

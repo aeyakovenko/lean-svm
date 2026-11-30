@@ -88,7 +88,7 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   let owned ← pubkeyEq (AccountView.ownerPtr outAcc) progId
   SolanaM.require owned Err.illegalOwner
   let dlen ← AccountView.dataLen outAcc
-  SolanaM.require (dlen == 256) Err.invalidAccountData
+  SolanaM.require (dlen == 280) Err.invalidAccountData
   SolanaM.require (ix.len == 42) Err.invalidInstructionData
 
   -- 1. Sign-extension edge cases on UInt32 arithmetic (crossing bit 31!)
@@ -194,5 +194,14 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
     AccountView.writeDataU64 outAcc 232 tripRes
     AccountView.writeDataU64 outAcc 240 loopRes
     AccountView.writeDataU64 outAcc 248 (useRedArg natSeed div64In)
+
+    -- 8. Positive LiteSVM check for the full 24B `sol_get_rent_sysvar` (incl. 7 zeroed trailing bytes)!
+    let rentBuf ← stackAlloc 24
+    memset rentBuf 0xAA 24
+    let rcRent ← getRent rentBuf
+    SolanaM.require (rcRent == 0) Err.unsupportedSysvar
+    AccountView.writeDataU64 outAcc 256 (← loadU64 rentBuf 0)
+    AccountView.writeDataU64 outAcc 264 (← loadU64 rentBuf 8)
+    AccountView.writeDataU64 outAcc 272 (← loadU64 rentBuf 16)
 
 end Examples.CompilerRegression

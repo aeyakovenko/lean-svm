@@ -269,6 +269,12 @@ structure SvmState where
   leaderScheduleEpoch : UInt64 := 0
   /-- Mock clock Unix timestamp (signed i64 bit pattern). -/
   unixTimestamp       : UInt64 := 0
+  /-- Mock rent `lamports_per_byte` (used by `sysGetRent` in pure Lean proofs). -/
+  rentLamportsPerByte     : UInt64 := 0
+  /-- Mock rent `exemption_threshold` (raw 8-byte little-endian bit pattern). -/
+  rentExemptionThreshold  : UInt64 := 0
+  /-- Mock rent `burn_percent`. -/
+  rentBurnPercent         : UInt8  := 0
   /-- Pluggable CPI callee semantics `(mem, inv) ↦ (rc, proposedMem)` constrained by
       Agave's writable-account writeback boundary in `sysInvokeSignedC`. -/
   cpiHandler : (UInt64 → UInt8) → CpiInvocation → UInt64 × (UInt64 → UInt8) := defaultCpiHandler
@@ -785,6 +791,45 @@ theorem sysGetClock_spec (outPtr : UInt64) (s : SvmState) :
           SvmState.readU64_writeU64_same]
     · rw [SvmState.readU64_writeU64_same]
 
+/-- Read the Solana Rent sysvar into `outPtr` via `sol_get_rent_sysvar`. Agave writes the
+    full 24-byte `#[repr(C)]` struct: `lamports_per_byte : u64` at `0`,
+    `exemption_threshold : [u8; 8]` at `8`, `burn_percent : u8` at `16`, and 7 zeroed
+    trailing alignment bytes at `17..24` (`CloneZeroed`).
+    Returns error code `1` without mutating memory when `outPtr == 0`. -/
+@[noinline] def sysGetRent (outPtr : UInt64) (s : SvmState) : SvmStep UInt64 :=
+  if outPtr == 0 then
+    .ok 1 s
+  else
+    let s1 := s.writeU64 outPtr        s.rentLamportsPerByte
+    let s2 := s1.writeU64 (outPtr + 8)  s.rentExemptionThreshold
+    let s3 := s2.writeU64 (outPtr + 16) s.rentBurnPercent.toUInt64
+    .ok 0 s3
+
+/-- **THEOREM (`sysGetRent` Null-Pointer Safety & Full 24-Byte Spec)**:
+    1. `sysGetRent 0 s = .ok 1 s` (returns error without mutating memory).
+    2. For valid non-wrapping `outPtr ≠ 0`, `sysGetRent outPtr s` returns `.ok 0 s'`
+       writing `rentLamportsPerByte` at `0`, `rentExemptionThreshold` at `8`, and
+       `rentBurnPercent` zero-extended over the 8 bytes at `16` (so `17..24` are zero). -/
+theorem sysGetRent_spec (outPtr : UInt64) (s : SvmState) :
+    (outPtr = 0 → sysGetRent outPtr s = .ok 1 s) ∧
+    (outPtr ≠ 0 → outPtr ≤ 0xFFFFFFFFFFFFFFE7 →
+      ∃ s', sysGetRent outPtr s = .ok 0 s' ∧
+        s'.readU64 outPtr = s.rentLamportsPerByte ∧
+        s'.readU64 (outPtr + 8) = s.rentExemptionThreshold ∧
+        s'.readU64 (outPtr + 16) = s.rentBurnPercent.toUInt64) := by
+  constructor
+  · intro h0; subst h0; rfl
+  · intro hne hle
+    have hbeq : (outPtr == 0) = false := beq_false_of_ne hne
+    unfold sysGetRent; rw [hbeq]; simp only [Bool.false_eq_true, ↓reduceIte]
+    refine ⟨_, rfl, ?_, ?_, ?_⟩
+    · rw [SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (by bv_decide)) (by bv_decide) (by bv_decide),
+          SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (by bv_decide)) (by bv_decide) (by bv_decide),
+          SvmState.readU64_writeU64_same]
+    · rw [SvmState.readU64_writeU64_disjoint _ _ _ _ (Or.inr (by bv_decide)) (by bv_decide) (by bv_decide),
+          SvmState.readU64_writeU64_same]
+    · rw [SvmState.readU64_writeU64_same]
+
 /-- Cross-program invocation via `sol_invoke_signed_c`.
     Decodes `SolInstruction` and all `infosLen` `SolAccountInfo` structs from `s.mem`,
     invokes `s.cpiHandler`, and commits memory updates strictly within Agave's
@@ -945,5 +990,6 @@ theorem sysInvokeSignedC_system_allocate_and_assign :
 @[inline] def memset (dst val len : UInt64) : SolanaM Unit := sysMemset dst val len
 @[inline] def sha256 (valsPtr valsLen resultPtr : UInt64) : SolanaM UInt64 := sysSha256 valsPtr valsLen resultPtr
 @[inline] def getClock (outPtr : UInt64) : SolanaM UInt64 := sysGetClock outPtr
+@[inline] def getRent (outPtr : UInt64) : SolanaM UInt64 := sysGetRent outPtr
 
 end LeanSVM
