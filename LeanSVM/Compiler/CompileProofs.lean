@@ -140,6 +140,18 @@ def solanaSyscallSem : IRSyscallSem SvmMeta where
       match sysSetReturnData args.1 args.2.1 s with
       | .ok () s' => some (0, s'.mem, s'.toMeta)
       | .err _ _  => none
+    | "sol_get_return_data" =>
+      match sysGetReturnData args.1 args.2.1 args.2.2.1 s with
+      | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+      | .err _ _  => none
+    | "sol_create_program_address" =>
+      match sysCreateProgramAddress args.1 args.2.1 args.2.2.1 args.2.2.2.1 s with
+      | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+      | .err _ _  => none
+    | "sol_try_find_program_address" =>
+      match sysTryFindProgramAddress args.1 args.2.1 args.2.2.1 args.2.2.2.1 args.2.2.2.2 s with
+      | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+      | .err _ _  => none
     | "sol_invoke_signed_c" =>
       match sysInvokeSignedC args.1 args.2.1 args.2.2.1 args.2.2.2.1 args.2.2.2.2 s with
       | .ok rc s' => some (rc, s'.mem, s'.toMeta)

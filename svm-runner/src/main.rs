@@ -1677,6 +1677,78 @@ fn bench_vs_rust() {
     println!("==================================================================================");
 }
 
+fn test_pda_and_return_data() {
+    let so = load_so("pda_return_data.so");
+    let mut svm = LiteSVM::new();
+    let payer = Keypair::new();
+    let state_addr = Address::new_unique();
+    let program_id = Address::new_unique();
+    svm.add_program(program_id, &so).unwrap();
+    svm.airdrop(&payer.pubkey(), 1_000_000_000).unwrap();
+    svm.set_account(state_addr, Account {
+        lamports: 1_000_000, data: vec![0u8; 64], owner: program_id, ..Default::default()
+    }).unwrap();
+
+    // 1. Test sol_try_find_program_address + sol_create_program_address round-trip on multiple seeds
+    //    (including finding a seed whose canonical bump < 255 to exercise the multi-attempt loop!)
+    let mut tested_lt_255 = false;
+    let mut on_curve_case: Option<(Vec<u8>, u8)> = None;
+    let mut last_cus = 0u64;
+    for i in 0u8..32 {
+        let seed = format!("lean-svm-pda-seed-{i}");
+        let (want_pda, want_bump) = Address::find_program_address(&[seed.as_bytes()], &program_id);
+        let mut ix_data = vec![0u8];
+        ix_data.extend_from_slice(seed.as_bytes());
+        let meta = send_ix(&mut svm, &payer, &[], Instruction {
+            program_id, accounts: vec![AccountMeta::new(state_addr, false)], data: ix_data,
+        }).expect("tryFindProgramAddress failed");
+        last_cus = meta.compute_units_consumed;
+        let acc_data = svm.get_account(&state_addr).unwrap().data;
+        assert_eq!(&acc_data[0..32], want_pda.as_ref(), "PDA mismatch for seed={seed}");
+        assert_eq!(acc_data[32], want_bump, "canonical bump mismatch for seed={seed}");
+        if want_bump < 255 {
+            tested_lt_255 = true;
+            if on_curve_case.is_none() {
+                // Any bump > want_bump is guaranteed ON-curve by definition of canonical bump!
+                on_curve_case = Some((seed.into_bytes(), 255));
+            }
+        }
+        if tested_lt_255 && i >= 4 {
+            break;
+        }
+    }
+    assert!(tested_lt_255, "expected at least one seed with canonical bump < 255");
+
+    // 2. Test sol_create_program_address rejects an ON-curve bump (rc != 0)
+    let (oc_seed, oc_bump) = on_curve_case.unwrap();
+    let mut ix_oc = vec![1u8, oc_bump];
+    ix_oc.extend_from_slice(&oc_seed);
+    send_ix(&mut svm, &payer, &[], Instruction {
+        program_id, accounts: vec![AccountMeta::new(state_addr, false)], data: ix_oc,
+    }).expect("createProgramAddress on-curve probe ix failed");
+    let acc_data = svm.get_account(&state_addr).unwrap().data;
+    let rc_on_curve = u64::from_le_bytes(acc_data[32..40].try_into().unwrap());
+    assert_ne!(rc_on_curve, 0, "sol_create_program_address must return non-zero for on-curve bump");
+
+    // 3. Test sol_set_return_data + sol_get_return_data (both exact and truncated > 24B)
+    let payload = b"return-data-from-lean-svm-syscall-roundtrip!"; // 44 bytes > 24B maxLen
+    let mut ix_rd = vec![2u8];
+    ix_rd.extend_from_slice(payload);
+    send_ix(&mut svm, &payer, &[], Instruction {
+        program_id, accounts: vec![AccountMeta::new(state_addr, false)], data: ix_rd,
+    }).expect("getReturnData round-trip failed");
+    let acc_data = svm.get_account(&state_addr).unwrap().data;
+    let total_len = u64::from_le_bytes(acc_data[0..8].try_into().unwrap());
+    assert_eq!(total_len, payload.len() as u64, "getReturnData totalLen mismatch");
+    assert_eq!(&acc_data[8..32], &payload[0..24], "getReturnData truncated payload mismatch");
+    assert_eq!(&acc_data[32..64], program_id.as_ref(), "getReturnData program_id mismatch");
+
+    println!(
+        "[PASS] PdaReturnData| .so = {:>6} B | CUs = {:>5} (try_find_pda + create_pda on/off-curve + get_return_data)",
+        so.len(), last_cus
+    );
+}
+
 fn main() {
     println!("==================================================================================");
     println!("  lean-svm Full LiteSVM Verification & CU Benchmarks (SPL Token + Token-2022)");
@@ -1685,6 +1757,7 @@ fn main() {
     test_counter();
     test_vault();
     test_hashcheck();
+    test_pda_and_return_data();
     test_amm();
     test_lending();
     test_dutch_auction();
