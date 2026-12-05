@@ -1370,7 +1370,7 @@ private def shouldAutoOutline (env : Environment) (callCounts : Std.HashMap Name
     false
   else if Lean.Compiler.hasNoInlineAttribute env n ||
           Lean.Compiler.hasNoInlineAttribute env (stripRedArg n).1 ||
-          ns.endsWith "div128Loop" || ns.endsWith "isqrt64" then
+          ns.endsWith "isqrt64" then
     true
   else
     match d.value with
