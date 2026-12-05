@@ -1,6 +1,7 @@
 use {
     litesvm::LiteSVM,
     sha2::{Digest, Sha256},
+    sha3::Keccak256,
     solana_account::Account,
     solana_address::{address, Address},
     solana_clock::Clock,
@@ -311,6 +312,52 @@ fn test_hashcheck() {
     println!(
         "[PASS] HashCheck    | .so = {:>6} B | CUs = {:>5} (sha256 + 3x NIST vectors + clock + log)",
         so.len(), meta.compute_units_consumed
+    );
+}
+
+fn test_keccakcheck() {
+    let so = load_so("keccakcheck.so");
+    let mut svm = LiteSVM::new();
+    let payer = Keypair::new();
+    let state_addr = Address::new_unique();
+    let program_id = Address::new_unique();
+    svm.add_program(program_id, &so).unwrap();
+    svm.airdrop(&payer.pubkey(), 10_000_000_000).unwrap();
+    svm.set_account(state_addr, Account {
+        lamports: 1_000_000, data: vec![0u8; 32], owner: program_id, ..Default::default()
+    }).unwrap();
+
+    // Known answers, matching LeanSVM.Keccak's kernel-checked vectors for "" and "abc".
+    let vectors: &[(Vec<u8>, &str)] = &[
+        (b"".to_vec(), "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470"),
+        (b"abc".to_vec(), "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45"),
+    ];
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    let mut last_cu = 0;
+    for (msg, want) in vectors {
+        let meta = send_ix(&mut svm, &payer, &[], Instruction {
+            program_id, accounts: vec![AccountMeta::new(state_addr, false)], data: msg.clone(),
+        }).expect("keccakcheck vector failed");
+        svm.expire_blockhash();
+        assert_eq!(hex(&svm.get_account(&state_addr).unwrap().data), *want, "sol_keccak256 vector mismatch");
+        last_cu = meta.compute_units_consumed;
+    }
+    // Differential check against the `sha3` crate's Keccak-256 on 300 payloads of 0..=899 bytes
+    // (hashed by the program as two slices), crossing the 136-byte rate boundary many times.
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    for i in 0..300u64 {
+        let len = if i < 140 { i as usize } else { (seed % 900) as usize };
+        let msg: Vec<u8> = (0..len).map(|_| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; seed as u8 }).collect();
+        send_ix(&mut svm, &payer, &[], Instruction {
+            program_id, accounts: vec![AccountMeta::new(state_addr, false)], data: msg.clone(),
+        }).expect("keccakcheck random payload failed");
+        svm.expire_blockhash();
+        let want: [u8; 32] = Keccak256::digest(&msg).into();
+        assert_eq!(&svm.get_account(&state_addr).unwrap().data[..], &want[..], "sol_keccak256 mismatch for len={len}");
+    }
+    println!(
+        "[PASS] KeccakCheck  | .so = {:>6} B | CUs = {:>5} (keccak256, 2 slices; 2 vectors + 300 random vs sha3 crate)",
+        so.len(), last_cu
     );
 }
 
@@ -1685,6 +1732,7 @@ fn main() {
     test_counter();
     test_vault();
     test_hashcheck();
+    test_keccakcheck();
     test_amm();
     test_lending();
     test_dutch_auction();

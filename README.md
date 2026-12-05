@@ -31,6 +31,7 @@ All Rust baselines are zero-dependency `#![no_std]` raw-pointer programs (leaner
 | [`Examples.Counter`](Examples/Counter.lean) | 115 | 920 B | 0 B | 0 B | **1,256 B** | 45 / 50 / 52 | `counter_increment_adds_one`, `counter_increment_overflow_rejected`, `counter_rejects_wrong_owner` |
 | [`Examples.Vault`](Examples/Vault.lean) | 181 | 1,448 B | 0 B | 0 B | **1,952 B** | 195 | `vault_transfer_conserves_lamports`, `vault_rejects_insufficient_funds` |
 | [`Examples.HashCheck`](Examples/HashCheck.lean) | 100 | 800 B | 56 B | 0 B | **1,304 B** | 413 | — *(syscall demo; NIST SHA-256 vectors proved in [`LeanSVM/Sha256.lean`](LeanSVM/Sha256.lean))* |
+| [`Examples.KeccakCheck`](Examples/KeccakCheck.lean) | 92 | 736 B | 32 B | 0 B | **1,072 B** | 164 | — *(`sol_keccak256` demo, two slices; Keccak-256 vectors proved in [`LeanSVM/Keccak.lean`](LeanSVM/Keccak.lean))* |
 | [`Examples.Amm`](Examples/Amm.lean) (SPL + Token-2022) | 1,350 | 10,800 B | 384 B | 0 B | **11,136 B** | init 292, addLiq 4,761, swap 4,761, remLiq 4,779 | `amm_swap_preserves_k`, `amm_swap_never_drains_reserve` |
 | [`Examples.Lending`](Examples/Lending.lean) (SPL + Token-2022) | 1,414 | 11,312 B | 384 B | 0 B | **11,648 B** | init 463, dep 1,812, bor 3,569, liq 5,084, rep 3,443 | `lending_repay_monotone`, `lending_healthy_cannot_be_liquidated`, `lending_initObligation_zero_inits_dirty_mem` |
 | [`Examples.DutchAuction`](Examples/DutchAuction.lean) (Token-2022 NFT) | 937 | 7,496 B | 384 B | 0 B | **7,832 B** | create 3,367, buyNow 4,743 | `dutchPrice_bounded`, `dutchPrice_monotone` |
@@ -102,7 +103,8 @@ Lean 4 Monomorphic LCNF (`Lean.Compiler.LCNF.monoExt`)
 
 - [`LeanSVM/Types.lean`](LeanSVM/Types.lean) — Zero-copy `Ptr`, `AccountView`, `ByteSlice`, `Err`, and Solana ABI v1 offsets
 - [`LeanSVM/Sha256.lean`](LeanSVM/Sha256.lean) — Pure, zero-dependency FIPS 180-4 SHA-256 with kernel-checked NIST test vectors (`""`, `"abc"`, 56B multi-block)
-- [`LeanSVM/Runtime.lean`](LeanSVM/Runtime.lean) — Pure functional `SvmState` verification model + `@[noinline]` hardware/syscall intrinsics (exact `sol_memcmp_`, full 40B `sol_get_clock_sysvar`, byte-exact `sol_sha256`, and Agave write-protected `sol_invoke_signed_c` with built-in SPL Token / Token-2022 / System Program CPI handler + universal frame & mutation proofs)
+- [`LeanSVM/Keccak.lean`](LeanSVM/Keccak.lean) — Pure, zero-dependency FIPS 202 Keccak: Keccak-p[1600] (24 rounds, and the 12-round variant of SIMD-0579), the sponge, Keccak-256 and SHAKE256, with kernel-checked vectors and `keccak256_length`
+- [`LeanSVM/Runtime.lean`](LeanSVM/Runtime.lean) — Pure functional `SvmState` verification model + `@[noinline]` hardware/syscall intrinsics (exact `sol_memcmp_`, full 40B `sol_get_clock_sysvar`, byte-exact `sol_sha256` and `sol_keccak256`, and Agave write-protected `sol_invoke_signed_c` with built-in SPL Token / Token-2022 / System Program CPI handler + universal frame & mutation proofs)
 - [`LeanSVM/Input.lean`](LeanSVM/Input.lean) — Demand-driven zero-copy account cursor, inline/auto-outlined 32-byte `pubkeyEq`/`pubkeyCopy`, checked arithmetic
 - [`LeanSVM/Math.lean`](LeanSVM/Math.lean) — Overflow-safe 128-bit `mulDiv64` / `mulDiv64Ceil` (fast 64-bit path + shared 128-bit fallback) & Newton `isqrt64`, with kernel-checked exact 128-bit arithmetic + memory-frame specs (`mul128_split_exact`, `div128Loop_exact`, `mulDiv64_ok_spec`, `mulDiv64Ceil_ok_spec`)
 - [`LeanSVM/CPI.lean`](LeanSVM/CPI.lean) — Zero-heap stack-allocated `sol_invoke_signed_c` CPIs for **SPL Token**, **SPL Token-2022** (`TransferChecked`, `MintTo`, `Burn`, `InitializeAccount3`), PDA signing, and `SystemProgram` (`Transfer`, PDA-signed `Allocate`, PDA-signed `Assign`), plus formally verified canonical program-ID pinning (`checkSystemProg`, `checkTokenProg`, `checkTokenOr2022Prog`) and dirty-memory zero-initialization (`zeroWords`, `zeroWords_exact`)
@@ -160,7 +162,7 @@ Every single theorem across **both** core `lean-svm` and `equiv-asymmetric-svm` 
    - `defaultCpiHandler` enforces real SPL Token v1 validation (`owner == TOKEN_PROGRAM_ID`, `data.size == 165`, `src.mint == dst.mint`, `state == 1` initialized & not frozen `state == 2`, owner OR valid delegate with `delegateOption == 1`, `delegate == authority`, `delegatedAmount ≥ amount` and exact delegated-amount decrement) alongside System Program (`Transfer`, `Allocate`, `Assign`) and legacy compatibility wrappers (`cpiTransferSplTokenLegacy`).
    - **Remaining CPI model abstractions**: Token-2022 extensions (`TransferFee`, `TransferHook`, etc.), SPL multisig authorities, and ed25519 off-curve PDA decompression (`cpiSignedBySeedsLoop` checks SHA-256 PDA derivation only).
 
-- [`Examples/`](Examples/) — 9 Solana example programs (`Noop`, `Counter`, `CertifiedCounter`, `Vault`, `HashCheck`, `Amm`, `Lending`, `DutchAuction`, `BondingCurve`) + `CompilerRegression`
+- [`Examples/`](Examples/) — 10 Solana example programs (`Noop`, `Counter`, `CertifiedCounter`, `Vault`, `HashCheck`, `KeccakCheck`, `Amm`, `Lending`, `DutchAuction`, `BondingCurve`) + `CompilerRegression`
 - [`svm-runner/`](svm-runner/) — Minimal-dependency LiteSVM (`0.18.2` / Agave `4.x`, sBPF v3) end-to-end test & Rust comparison benchmark runner
 - [`benchmarks/`](benchmarks/) — Zero-dep `#![no_std]` hand-rolled Rust baseline programs
 

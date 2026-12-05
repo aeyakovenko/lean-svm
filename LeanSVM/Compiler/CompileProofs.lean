@@ -4,7 +4,7 @@
 
   1. Exact `SvmState` ↔ `(UInt64 → UInt8) × SvmMeta` isomorphism and `solanaSyscallSem : IRSyscallSem SvmMeta`
      faithful to all 9 Solana syscalls in `LeanSVM.Runtime` (`sol_log_`, `sol_log_64_`,
-     `sol_log_compute_units_`, `sol_memcpy_`, `sol_memset_`, `sol_memcmp_`, `sol_sha256`,
+     `sol_log_compute_units_`, `sol_memcpy_`, `sol_memset_`, `sol_memcmp_`, `sol_sha256`, `sol_keccak256`,
      `sol_get_clock_sysvar`, `sol_invoke_signed_c`).
   2. Bit-exact memory operation equivalence (pure kernel Lean, ZERO `bv_decide`):
      - `SvmState.readU8/U16/U32/U64` = `loadBytes` (`.b1/.b2/.b4/.b8`)
@@ -126,6 +126,10 @@ def solanaSyscallSem : IRSyscallSem SvmMeta where
       | .err _ _  => none
     | "sol_sha256" =>
       match sysSha256 args.1 args.2.1 args.2.2.1 s with
+      | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+      | .err _ _  => none
+    | "sol_keccak256" =>
+      match sysKeccak256 args.1 args.2.1 args.2.2.1 s with
       | .ok rc s' => some (rc, s'.mem, s'.toMeta)
       | .err _ _  => none
     | "sol_get_clock_sysvar" =>

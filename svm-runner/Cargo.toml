@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 litesvm = "0.18.2"
 sha2 = "0.10.9"
+sha3 = "0.10.9"
 solana-account = "4"
 solana-address = "~2.7.0"
 solana-clock = "3"

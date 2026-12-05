@@ -1,6 +1,7 @@
 import LeanSVM.Types
 import LeanSVM.Sha256
 import LeanSVM.Ed25519
+import LeanSVM.Keccak
 import LeanSVM.Runtime
 import LeanSVM.Input
 import LeanSVM.Math

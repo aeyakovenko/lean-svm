@@ -10,6 +10,7 @@ lake exe lean-svm build Examples.Noop         Examples.Noop.entrypoint         -
 lake exe lean-svm build Examples.Counter      Examples.Counter.entrypoint      -o build/counter.so
 lake exe lean-svm build Examples.Vault        Examples.Vault.entrypoint        -o build/vault.so
 lake exe lean-svm build Examples.HashCheck    Examples.HashCheck.entrypoint    -o build/hashcheck.so
+lake exe lean-svm build Examples.KeccakCheck  Examples.KeccakCheck.entrypoint  -o build/keccakcheck.so
 lake exe lean-svm build Examples.Amm          Examples.Amm.entrypoint          -o build/amm.so
 lake exe lean-svm build Examples.Lending      Examples.Lending.entrypoint      -o build/lending.so
 lake exe lean-svm build Examples.DutchAuction Examples.DutchAuction.entrypoint -o build/dutch_auction.so
