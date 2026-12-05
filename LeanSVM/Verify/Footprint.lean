@@ -246,6 +246,50 @@ theorem stackAlloc (size : UInt64) :
   rcases (stackAlloc_ok_iff size p s s').mp hok with ⟨_, hs'⟩
   subst hs'; rfl
 
+theorem sysCreateProgramAddress (seedsPtr seedsLen progIdPtr outPubkeyPtr : UInt64)
+    (hNW : outPubkeyPtr.toNat + 32 ≤ 2 ^ 64) :
+    WritesWithin (inSpanNat outPubkeyPtr 32)
+      (LeanSVM.sysCreateProgramAddress seedsPtr seedsLen progIdPtr outPubkeyPtr) := by
+  intro s rc s' hok x hx
+  have hSpec := LeanSVM.sysCreateProgramAddress_spec seedsPtr seedsLen progIdPtr outPubkeyPtr s s' rc hok
+  by_cases h0 : rc = 0
+  · rcases hSpec.2 h0 hNW with ⟨_, _, _, _, hFrame⟩
+    exact hFrame x (by unfold inSpanNat at hx; omega)
+  · rw [hSpec.1 h0]
+
+theorem sysTryFindProgramAddress (seedsPtr seedsLen progIdPtr outPubkeyPtr outBumpPtr : UInt64)
+    (hNW : outPubkeyPtr.toNat + 32 ≤ 2 ^ 64) :
+    WritesWithin (fun x => inSpanNat outPubkeyPtr 32 x ∨ x = outBumpPtr)
+      (LeanSVM.sysTryFindProgramAddress seedsPtr seedsLen progIdPtr outPubkeyPtr outBumpPtr) := by
+  intro s rc s' hok x hx
+  have hSpec := LeanSVM.sysTryFindProgramAddress_spec seedsPtr seedsLen progIdPtr outPubkeyPtr outBumpPtr s s' rc hok
+  by_cases h0 : rc = 0
+  · rcases hSpec.2 h0 hNW with ⟨_, _, _, _, _, _, _, _, hFrame⟩
+    exact hFrame x (by unfold inSpanNat at hx; omega) (fun heq => hx (Or.inr heq))
+  · rw [hSpec.1 h0]
+
+theorem sysGetReturnData (outDataPtr maxLen outProgIdPtr : UInt64)
+    (hNwData : outDataPtr.toNat + maxLen.toNat ≤ 2 ^ 64)
+    (hNwPid : outProgIdPtr.toNat + 32 ≤ 2 ^ 64) :
+    WritesWithin (fun x => inSpanNat outDataPtr maxLen.toNat x ∨ inSpanNat outProgIdPtr 32 x)
+      (LeanSVM.sysGetReturnData outDataPtr maxLen outProgIdPtr) := by
+  intro s rc s' hok x hx
+  unfold LeanSVM.sysGetReturnData at hok
+  dsimp only at hok
+  split at hok
+  · cases hok; rfl
+  · split at hok
+    · cases hok
+    · cases hok
+      have hTakeData : (s.returnData.take (Nat.min s.returnData.length maxLen.toNat)).length ≤ maxLen.toNat := by
+        rw [List.length_take]; exact Nat.le_trans (Nat.min_le_left _ _) (Nat.min_le_right _ _)
+      have hTakePid : (s.returnDataProgramId.take 32).length ≤ 32 := by
+        rw [List.length_take]; exact Nat.min_le_left _ _
+      rw [SvmState.writeBytes_mem_outside _ outProgIdPtr _ x (by omega)
+            (by unfold inSpanNat at hx; omega)]
+      exact SvmState.writeBytes_mem_outside s outDataPtr _ x (by omega)
+            (by unfold inSpanNat at hx; omega)
+
 theorem setLamports (acc : AccountView) (v : UInt64)
     (h : (acc + ABI.accLamportsOffset).toNat + 8 ≤ 2 ^ 64) :
     WritesWithin (inSpan (acc + ABI.accLamportsOffset) 8) (AccountView.setLamports acc v) :=

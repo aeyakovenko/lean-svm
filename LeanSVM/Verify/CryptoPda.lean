@@ -21,6 +21,7 @@
   - Strictly pure Lean 4 kernel: ZERO `sorry`, ZERO `axiom`, ZERO `native_decide`,
     ZERO `bv_decide`, strictly `[propext, Classical.choice, Quot.sound]`.
 -/
+import LeanSVM.Ed25519
 import LeanSVM.Verify.Cpi
 
 namespace LeanSVM.Verify
@@ -923,46 +924,27 @@ theorem pdaListDistinct_of_fast (entries : List (List UInt8 × Pubkey))
     =========================================================================== -/
 
 /-- Curve25519 / Ed25519 field prime `p = 2^255 - 19`. -/
-def ed25519P : Nat :=
-  57896044618658097711785492504343953926634992332820282019728792003956564819949
+abbrev ed25519P : Nat := LeanSVM.Ed25519.ed25519P
 
 /-- Twisted Edwards constant `d = -121665 * 121666^(-1) mod p` for `-x^2 + y^2 = 1 + d*x^2*y^2`. -/
-def ed25519D : Nat :=
-  37095705934669439343138083508754565189542113879843219016388785533085940283555
+abbrev ed25519D : Nat := LeanSVM.Ed25519.ed25519D
 
 /-- Square-root exponent `(p - 5) / 8 = 2^252 - 3`. -/
-def ed25519Exp : Nat :=
-  7237005577332262213973186563042994240829374041602535252466099000494570602493
+abbrev ed25519Exp : Nat := LeanSVM.Ed25519.ed25519Exp
 
 /-- Constant `2^255` used to clear the top sign bit of a 32-byte compressed Edwards point. -/
-def ed25519Mask255 : Nat :=
-  57896044618658097711785492504343953926634992332820282019728792003956564819968
+abbrev ed25519Mask255 : Nat := LeanSVM.Ed25519.ed25519Mask255
 
-theorem ed25519P_eq : ed25519P = 2 ^ 255 - 19 := by decide
-theorem ed25519D_spec : (ed25519D * 121666 + 121665) % ed25519P = 0 := by decide
-theorem ed25519Exp_eq : ed25519Exp = (ed25519P - 5) / 8 := by decide
-theorem ed25519Mask255_eq : ed25519Mask255 = 2 ^ 255 := by decide
+theorem ed25519P_eq : ed25519P = 2 ^ 255 - 19 := LeanSVM.Ed25519.ed25519P_eq
+theorem ed25519D_spec : (ed25519D * 121666 + 121665) % ed25519P = 0 := LeanSVM.Ed25519.ed25519D_spec
+theorem ed25519Exp_eq : ed25519Exp = (ed25519P - 5) / 8 := LeanSVM.Ed25519.ed25519Exp_eq
+theorem ed25519Mask255_eq : ed25519Mask255 = 2 ^ 255 := LeanSVM.Ed25519.ed25519Mask255_eq
 
-/-- Strict binary square-and-multiply `base^exp mod m` with structural fuel
-    (256 steps suffices for every 255-bit exponent; forces intermediates at every bit). -/
-def ed25519ModPowGo (m : Nat) : Nat → Nat → Nat → Nat → Nat
-  | 0, _, _, acc => acc
-  | fuel + 1, base, exp, acc =>
-    match exp with
-    | 0 => acc
-    | _ =>
-      let acc' := if exp % 2 == 1 then (acc * base) % m else acc
-      let base' := (base * base) % m
-      let exp' := exp / 2
-      match acc', base' with
-      | 0, 0 => ed25519ModPowGo m fuel 0 exp' 0
-      | 0, b + 1 => ed25519ModPowGo m fuel (b + 1) exp' 0
-      | a + 1, 0 => ed25519ModPowGo m fuel 0 exp' (a + 1)
-      | a + 1, b + 1 => ed25519ModPowGo m fuel (b + 1) exp' (a + 1)
+/-- Strict binary square-and-multiply `base^exp mod m` with structural fuel. -/
+abbrev ed25519ModPowGo : Nat → Nat → Nat → Nat → Nat → Nat := LeanSVM.Ed25519.ed25519ModPowGo
 
 /-- Modular exponentiation `base^exp mod m` for exponents `exp < 2^256`. -/
-def ed25519ModPow (base exp m : Nat) : Nat :=
-  ed25519ModPowGo m 256 (base % m) exp 1
+abbrev ed25519ModPow : Nat → Nat → Nat → Nat := LeanSVM.Ed25519.ed25519ModPow
 
 /-- Interpret a 32-byte `Pubkey` directly as its little-endian 256-bit natural number. -/
 def pubkeyToNat (pk : Pubkey) : Nat :=
@@ -972,9 +954,7 @@ def pubkeyToNat (pk : Pubkey) : Nat :=
   pk.w3.toNat * 6277101735386680763835789423207666416102355444464034512896
 
 /-- Interpret any little-endian byte list as a natural number. -/
-def leBytesToNat : List UInt8 → Nat
-  | [] => 0
-  | b :: rest => b.toNat + 256 * leBytesToNat rest
+abbrev leBytesToNat : List UInt8 → Nat := LeanSVM.Ed25519.leBytesToNat
 
 private theorem leBytesToNat_u64ToLeBytes (v : UInt64) :
     leBytesToNat (u64ToLeBytes v) = v.toNat := by
@@ -1005,9 +985,9 @@ private theorem leBytesToNat_u64ToLeBytes (v : UInt64) :
 private theorem leBytesToNat_append (xs ys : List UInt8) :
     leBytesToNat (xs ++ ys) = leBytesToNat xs + 256 ^ xs.length * leBytesToNat ys := by
   induction xs with
-  | nil => simp [leBytesToNat]
+  | nil => simp [leBytesToNat, LeanSVM.Ed25519.leBytesToNat]
   | cons b rest ih =>
-    simp only [List.cons_append, leBytesToNat, List.length_cons, Nat.pow_succ, ih]
+    simp only [List.cons_append, leBytesToNat, LeanSVM.Ed25519.leBytesToNat, List.length_cons, Nat.pow_succ, ih]
     rw [Nat.mul_add, Nat.mul_comm (256 ^ rest.length) 256, Nat.mul_assoc]
     omega
 
@@ -1034,20 +1014,12 @@ theorem pubkeyToNat_eq_leBytesToNat (pk : Pubkey) :
     *(Note: `curve25519-dalek`'s `CompressedEdwardsY::decompress` does not reject `y_raw ≥ p`
     or `x = 0, sign = 1`; `solana_pubkey::Pubkey::is_on_curve` delegates directly to `decompress().is_some()`.)* -/
 def ed25519IsOnCurve (pk : Pubkey) : Bool :=
-  let yRaw := pubkeyToNat pk % ed25519Mask255
-  let y := yRaw % ed25519P
-  let y2 := (y * y) % ed25519P
-  let u := (y2 + ed25519P - 1) % ed25519P
-  let v := (ed25519D * y2 + 1) % ed25519P
-  let v2 := (v * v) % ed25519P
-  let v3 := (v2 * v) % ed25519P
-  let v4 := (v2 * v2) % ed25519P
-  let uv3 := (u * v3) % ed25519P
-  let uv7 := (uv3 * v4) % ed25519P
-  let pow := ed25519ModPow uv7 ed25519Exp ed25519P
-  let x := (uv3 * pow) % ed25519P
-  let vx2 := (v * ((x * x) % ed25519P)) % ed25519P
-  (vx2 == u) || (vx2 == (ed25519P - u) % ed25519P)
+  LeanSVM.Ed25519.ed25519IsOnCurveNat (pubkeyToNat pk)
+
+theorem ed25519IsOnCurveBytes_pubkeyToBytes (pk : Pubkey) :
+    LeanSVM.Ed25519.ed25519IsOnCurveBytes (pubkeyToBytes pk) = ed25519IsOnCurve pk := by
+  unfold LeanSVM.Ed25519.ed25519IsOnCurveBytes ed25519IsOnCurve
+  rw [pubkeyToNat_eq_leBytesToNat]
 
 /-- Boolean off-curve PDA predicate (`!ed25519IsOnCurve pk`). -/
 def ed25519IsOffCurve (pk : Pubkey) : Bool := !ed25519IsOnCurve pk
