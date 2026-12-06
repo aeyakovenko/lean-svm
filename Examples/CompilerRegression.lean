@@ -377,6 +377,20 @@ def inlinedStackEntry (input : Ptr) : SolanaM Unit := do
 def failZeroEntry (_input : Ptr) : SolanaM Unit :=
   SolanaM.fail 0
 
+/-- Minimal zero-heap Solana program hashing instruction data into `outAcc.data[0..32]` via
+    `sol_keccak256` (`keccak256`), certified end-to-end with `--certify`. -/
+def keccak256Entry (input : Ptr) : SolanaM Unit := do
+  let (outAcc, ix, _) ← Input.parse1 input
+  let writable ← AccountView.isWritable outAcc
+  SolanaM.require writable Err.invalidAccountData
+  let dlen ← AccountView.dataLen outAcc
+  SolanaM.require (dlen >= 32) Err.invalidAccountData
+  let sliceDesc ← stackAlloc 16
+  storeU64 sliceDesc 0 ix.ptr
+  storeU64 sliceDesc 8 ix.len
+  let rc ← keccak256 sliceDesc 1 (AccountView.dataPtr outAcc)
+  SolanaM.require (rc == 0) Err.invalidArgument
+
 section SoundnessChecks
 open Lean Elab Command in
 run_cmd do
@@ -425,6 +439,21 @@ run_cmd do
     throwError "REGRESSION: checkSbpfProgram accepted a trailing label!"
   if LeanSVM.Compiler.checkSbpfProgram [.alu64Imm .mov .r0 0, .label "entrypoint", .exit] 0 then
     throwError "REGRESSION: checkSbpfProgram accepted entrypoint not at PC 0!"
+  -- 6. Certified end-to-end compilation of `sol_keccak256` (`keccak256Entry`):
+  match LeanSVM.Compiler.compileEntrypointCertified env ``keccak256Entry with
+  | .error e =>
+    throwError s!"REGRESSION: keccak256Entry failed --certify: {e}"
+  | .ok certKeccak =>
+    if !certKeccak.lowerValid || !certKeccak.optValid || !certKeccak.refinementValid then
+      throwError "REGRESSION: keccak256Entry did not satisfy lowerValid ∧ optValid ∧ refinementValid!"
+    let hasKeccakCall := certKeccak.insns.any fun i =>
+      match i with
+      | .callSyscall "sol_keccak256" => true
+      | _ => false
+    if !hasKeccakCall then
+      throwError "REGRESSION: keccak256Entry did not emit .callSyscall \"sol_keccak256\"!"
+    if LeanSVM.SBPF.hashSyscallName "sol_keccak256" != 0xd7793abb then
+      throwError "REGRESSION: unexpected Murmur3-32 syscall hash for sol_keccak256!"
 end SoundnessChecks
 
 /-- Kernel-decided regressions for `Validate` & `ISA.assemble` TCB hardening:

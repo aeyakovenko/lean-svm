@@ -10,6 +10,7 @@
 -/
 import LeanSVM.Types
 import LeanSVM.Sha256
+import LeanSVM.Keccak256
 import LeanSVM.Ed25519
 
 namespace LeanSVM
@@ -1360,6 +1361,91 @@ theorem sysSha256_multislice_and_distinct_same_ptr :
      | _, _ => false) = true := by
   exact ⟨rfl, rfl⟩
 
+/-- Compute byte-exact Original Keccak-256 (pad `0x01`, final `|= 0x80`, rate `136`) over
+    `valsLen` `(ptr, len)` slice descriptors at `valsPtr`, writing all 32 digest bytes into
+    `resultPtr`, via `sol_keccak256`.
+    Returns error code `1` without mutating memory on null `resultPtr`, null `valsPtr` with
+    `valsLen > 0`, or `valsLen > 20000` (Agave `HASH_BYTES_MAX_SLICES`). -/
+@[noinline] def sysKeccak256 (valsPtr valsLen resultPtr : UInt64) (s : SvmState) : SvmStep UInt64 :=
+  if resultPtr == 0 || (valsLen != 0 && valsPtr == 0) || valsLen > 20000 then
+    .ok 1 s
+  else
+    let msg := s.readSliceVec valsPtr valsLen.toNat
+    let digest := Keccak256.hash msg
+    .ok 0 (s.writeBytes resultPtr digest)
+
+/-- **THEOREM (`sysKeccak256_spec` — Null-Safety, Exact 32-Byte Keccak-256 Digest & Frame)**:
+    1. Null `resultPtr = 0` returns `.ok 1 s` without mutating memory.
+    2. For valid non-wrapping `resultPtr` and `valsLen ≤ 20000`, `sysKeccak256` returns `.ok 0 s'`
+       where `s'.readBytes resultPtr 32 = Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat)`
+       and every byte outside `[resultPtr, resultPtr + 32)` is preserved unchanged. -/
+theorem sysKeccak256_spec (valsPtr valsLen resultPtr : UInt64) (s : SvmState) :
+    (resultPtr = 0 → sysKeccak256 valsPtr valsLen resultPtr s = .ok 1 s) ∧
+    (resultPtr ≠ 0 → (valsLen = 0 ∨ valsPtr ≠ 0) → valsLen ≤ 20000 →
+      resultPtr.toNat + 32 ≤ 2 ^ 64 →
+      ∃ s', sysKeccak256 valsPtr valsLen resultPtr s = .ok 0 s' ∧
+        s'.readBytes resultPtr 32 = Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat) ∧
+        ∀ x : UInt64, (x.toNat < resultPtr.toNat ∨ resultPtr.toNat + 32 ≤ x.toNat) →
+          s'.mem x = s.mem x) := by
+  constructor
+  · intro h0; subst h0; simp [sysKeccak256]
+  · intro hres hvp hlen hnoWrap
+    have hcond : (resultPtr == 0 || (valsLen != 0 && valsPtr == 0) || valsLen > 20000) = false := by
+      have h1 : (resultPtr == 0) = false := beq_false_of_ne hres
+      have h2 : (valsLen != 0 && valsPtr == 0) = false := by
+        rcases hvp with hv0 | hpn
+        · subst hv0; rfl
+        · simp [beq_false_of_ne hpn]
+      have h3 : decide (valsLen > 20000) = false :=
+        decide_eq_false (UInt64.not_lt.mpr hlen)
+      simp [h1, h2, h3]
+    unfold sysKeccak256
+    rw [hcond]; simp only [Bool.false_eq_true, ↓reduceIte]
+    refine ⟨_, rfl, ?_, ?_⟩
+    · have hlen32 : (Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat)).length = 32 :=
+        Keccak256.hash_length _
+      have hnw : resultPtr.toNat + (Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat)).length ≤ 2 ^ 64 := by
+        rw [hlen32]; exact hnoWrap
+      have hrb := SvmState.readBytes_writeBytes_same s resultPtr
+        (Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat)) hnw
+      rwa [hlen32] at hrb
+    · intro x hout
+      have hlen32 : (Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat)).length = 32 :=
+        Keccak256.hash_length _
+      exact SvmState.writeBytes_mem_outside s resultPtr _ x
+        (by rw [hlen32]; exact hnoWrap) (by rw [hlen32]; exact hout)
+
+/-- **THEOREM (`sysKeccak256_multislice_and_distinct_same_ptr`)**:
+    1. Hashing multi-slice `["ab", "c"]` through `sysKeccak256` produces all 32 bytes of
+       Original `Keccak-256("abc")`.
+    2. Hashing two different byte payloads stored at the exact same pointer address produces
+       distinct 32-byte digests with all 32 bytes written. -/
+theorem sysKeccak256_multislice_and_distinct_same_ptr :
+    let descPtr : UInt64 := 0x200000100
+    let dataA   : UInt64 := 0x200000200
+    let dataB   : UInt64 := 0x200000210
+    let outPtr  : UInt64 := 0x200000300
+    -- State 1: two slices ["ab", "c"]
+    let s1 : SvmState :=
+      ((((((SvmState.empty.writeBytes dataA [0x61, 0x62]).writeBytes dataB [0x63]).writeU64
+        descPtr dataA).writeU64 (descPtr + 8) 2).writeU64 (descPtr + 16) dataB).writeU64 (descPtr + 24) 1)
+    -- State 2: same slice pointer `dataA`, different bytes ["ab", "d"]
+    let s2 : SvmState := s1.writeU8 dataB 0x64
+    (match sysKeccak256 descPtr 2 outPtr s1 with
+     | .ok 0 s1' =>
+       s1'.readBytes outPtr 32 ==
+         [0x4e, 0x03, 0x65, 0x7a, 0xea, 0x45, 0xa9, 0x4f,
+          0xc7, 0xd4, 0x7b, 0xa8, 0x26, 0xc8, 0xd6, 0x67,
+          0xc0, 0xd1, 0xe6, 0xe3, 0x3a, 0x64, 0xa0, 0x36,
+          0xec, 0x44, 0xf5, 0x8f, 0xa1, 0x2d, 0x6c, 0x45]
+     | _ => false) = true ∧
+    (match sysKeccak256 descPtr 2 outPtr s1, sysKeccak256 descPtr 2 outPtr s2 with
+     | .ok 0 s1', .ok 0 s2' =>
+       (s1'.readBytes outPtr 32 != s2'.readBytes outPtr 32) &&
+       (s1'.readU8 (outPtr + 31) == 0x45)
+     | _, _ => false) = true := by
+  exact ⟨rfl, rfl⟩
+
 /-- Read the Solana Clock sysvar (40 bytes: `slot`, `epoch_start_timestamp`, `epoch`,
     `leader_schedule_epoch`, `unix_timestamp`) into `outPtr` via `sol_get_clock_sysvar`.
     Returns error code `1` without mutating memory when `outPtr == 0`. -/
@@ -2476,6 +2562,7 @@ theorem sysInvokeSignedC_pda_seeds_and_privilege_escalation :
 @[inline] def memcpy (dst src len : UInt64) : SolanaM Unit := sysMemcpy dst src len
 @[inline] def memset (dst val len : UInt64) : SolanaM Unit := sysMemset dst val len
 @[inline] def sha256 (valsPtr valsLen resultPtr : UInt64) : SolanaM UInt64 := sysSha256 valsPtr valsLen resultPtr
+@[inline] def keccak256 (valsPtr valsLen resultPtr : UInt64) : SolanaM UInt64 := sysKeccak256 valsPtr valsLen resultPtr
 @[inline] def getClock (outPtr : UInt64) : SolanaM UInt64 := sysGetClock outPtr
 @[inline] def getRent (outPtr : Ptr) : SolanaM UInt64 := sysGetRent outPtr
 @[inline] def setReturnData (bytesPtr len : UInt64) : SolanaM Unit := sysSetReturnData bytesPtr len

@@ -128,6 +128,10 @@ def solanaSyscallSem : IRSyscallSem SvmMeta where
       match sysSha256 args.1 args.2.1 args.2.2.1 s with
       | .ok rc s' => some (rc, s'.mem, s'.toMeta)
       | .err _ _  => none
+    | "sol_keccak256" =>
+      match sysKeccak256 args.1 args.2.1 args.2.2.1 s with
+      | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+      | .err _ _  => none
     | "sol_get_clock_sysvar" =>
       match sysGetClock args.1 s with
       | .ok rc s' => some (rc, s'.mem, s'.toMeta)

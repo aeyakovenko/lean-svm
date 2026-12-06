@@ -252,6 +252,11 @@ def murmur3_32 (bytes : ByteArray) : UInt32 := Id.run do
 def hashSyscallName (name : String) : UInt32 :=
   murmur3_32 name.toUTF8
 
+/-- Kernel-checked Murmur3-32 sBPF static syscall hash for `"sol_keccak256"`. -/
+theorem hashSyscallName_sol_keccak256 :
+    hashSyscallName "sol_keccak256" = 0xd7793abb := by
+  decide +kernel
+
 /-! ### Assembler (2-pass label resolution -> raw sBPF v3 `.text`, zero relocations) -/
 
 /-- Result of assembling a symbolic sBPF v3 instruction list. -/

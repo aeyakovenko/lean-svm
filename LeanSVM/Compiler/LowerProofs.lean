@@ -757,9 +757,9 @@ theorem valToReg_rejects_tagged_payload (st : LowerState) :
     exact ⟨_, lowerM_throw_eq _ st⟩
 
 /-- **THEOREM (`hardwareIntrinsicRuntimeArity_complete`)**:
-    Exact arity certification covering ALL 20 `LeanSVM` `@[noinline]` hardware intrinsics
-    (memory loads/stores, stack allocation, logging, memcpy/memset/memcmp, sha256, clock, rent,
-    return data, CPI). -/
+    Exact arity certification covering ALL 21 `LeanSVM` `@[noinline]` hardware intrinsics
+    (memory loads/stores, stack allocation, logging, memcpy/memset/memcmp, sha256, keccak256,
+    clock, rent, return data, CPI). -/
 theorem hardwareIntrinsicRuntimeArity_complete :
     hardwareIntrinsicRuntimeArity? ``LeanSVM.rawLoadU8 = some 1 ∧
     hardwareIntrinsicRuntimeArity? ``LeanSVM.rawLoadU16 = some 1 ∧
@@ -777,11 +777,12 @@ theorem hardwareIntrinsicRuntimeArity_complete :
     hardwareIntrinsicRuntimeArity? ``LeanSVM.sysMemset = some 3 ∧
     hardwareIntrinsicRuntimeArity? ``LeanSVM.sysMemcmp = some 4 ∧
     hardwareIntrinsicRuntimeArity? ``LeanSVM.sysSha256 = some 3 ∧
+    hardwareIntrinsicRuntimeArity? ``LeanSVM.sysKeccak256 = some 3 ∧
     hardwareIntrinsicRuntimeArity? ``LeanSVM.sysGetClock = some 1 ∧
     hardwareIntrinsicRuntimeArity? ``LeanSVM.sysGetRent = some 1 ∧
     hardwareIntrinsicRuntimeArity? ``LeanSVM.sysSetReturnData = some 2 ∧
     hardwareIntrinsicRuntimeArity? ``LeanSVM.sysInvokeSignedC = some 5 := by
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- **THEOREM (`stripRedArg_sound`)**:
     Exact characterization of `Lower.stripRedArg` on both `._redArg` and non-`_redArg` names. -/

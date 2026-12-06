@@ -548,6 +548,57 @@ theorem getClockSlot_succeeds (s : SvmState)
   subst hEq
   exact ⟨s', hok, hSp', hFrame⟩
 
+theorem sysKeccak256_ok_iff (valsPtr valsLen resultPtr rc : UInt64) (s s' : SvmState) :
+    sysKeccak256 valsPtr valsLen resultPtr s = .ok rc s' ↔
+      if resultPtr == 0 || (valsLen != 0 && valsPtr == 0) || valsLen > 20000 then
+        rc = 1 ∧ s' = s
+      else
+        rc = 0 ∧ s' = s.writeBytes resultPtr (Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat)) := by
+  unfold sysKeccak256
+  split
+  · constructor
+    · intro h; cases h; exact ⟨rfl, rfl⟩
+    · rintro ⟨rfl, rfl⟩; rfl
+  · constructor
+    · intro h; cases h; exact ⟨rfl, rfl⟩
+    · rintro ⟨rfl, rfl⟩; rfl
+
+theorem keccak256_ok_iff (valsPtr valsLen resultPtr rc : UInt64) (s s' : SvmState) :
+    keccak256 valsPtr valsLen resultPtr s = .ok rc s' ↔
+      if resultPtr == 0 || (valsLen != 0 && valsPtr == 0) || valsLen > 20000 then
+        rc = 1 ∧ s' = s
+      else
+        rc = 0 ∧ s' = s.writeBytes resultPtr (Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat)) :=
+  sysKeccak256_ok_iff valsPtr valsLen resultPtr rc s s'
+
+theorem keccak256_succeeds (valsPtr valsLen resultPtr : UInt64) (s : SvmState)
+    (hres : resultPtr ≠ 0) (hvp : valsLen = 0 ∨ valsPtr ≠ 0) (hlen : valsLen ≤ 20000)
+    (hnoWrap : resultPtr.toNat + 32 ≤ 2 ^ 64) :
+    let s' := s.writeBytes resultPtr (Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat))
+    keccak256 valsPtr valsLen resultPtr s = .ok 0 s' ∧
+    s'.readBytes resultPtr 32 = Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat) ∧
+    ∀ x : UInt64, ¬ inSpan resultPtr 32 x → s'.mem x = s.mem x := by
+  rcases (sysKeccak256_spec valsPtr valsLen resultPtr s).2 hres hvp hlen hnoWrap with
+    ⟨s', hok, hrb, hfr⟩
+  have hcond : (resultPtr == 0 || (valsLen != 0 && valsPtr == 0) || valsLen > 20000) = false := by
+    have h1 : (resultPtr == 0) = false := beq_false_of_ne hres
+    have h2 : (valsLen != 0 && valsPtr == 0) = false := by
+      rcases hvp with hv0 | hpn
+      · subst hv0; rfl
+      · simp [beq_false_of_ne hpn]
+    have h3 : decide (valsLen > 20000) = false :=
+      decide_eq_false (UInt64.not_lt.mpr hlen)
+    simp [h1, h2, h3]
+  have hsEq : s' = s.writeBytes resultPtr (Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat)) := by
+    have hiff := (sysKeccak256_ok_iff valsPtr valsLen resultPtr 0 s s').mp hok
+    rw [hcond] at hiff
+    exact hiff.2
+  subst hsEq
+  refine ⟨hok, hrb, fun x hx => hfr x ?_⟩
+  unfold inSpan at hx
+  have h32 : (32 : UInt64).toNat = 32 := rfl
+  omega
+
 theorem nextCursor_ok_iff (acc next : AccountView) (s s' : SvmState) :
     AccountView.nextCursor acc s = .ok next s' ↔
       s' = s ∧
@@ -860,6 +911,22 @@ theorem getClockSlot_spec (s0 : SvmState) :
     subst hs
     rcases getClockSlot_succeeds s hsp hne with ⟨s', hok, hsp', hfr⟩
     rw [hok]; exact ⟨rfl, hsp', hfr⟩
+
+@[spec]
+theorem keccak256_spec (valsPtr valsLen resultPtr : UInt64) (s0 : SvmState) :
+    ⦃fun s => ⌜s = s0 ∧ resultPtr ≠ 0 ∧ (valsLen = 0 ∨ valsPtr ≠ 0) ∧
+               valsLen ≤ 20000 ∧ resultPtr.toNat + 32 ≤ 2 ^ 64⌝⦄
+      keccak256 valsPtr valsLen resultPtr
+    ⦃post⟨fun rc s => ⌜rc = 0 ∧
+                       s = s0.writeBytes resultPtr (Keccak256.hash (s0.readSliceVec valsPtr valsLen.toNat)) ∧
+                       s.readBytes resultPtr 32 = Keccak256.hash (s0.readSliceVec valsPtr valsLen.toNat) ∧
+                       ∀ x, ¬ inSpan resultPtr 32 x → s.mem x = s0.mem x⌝,
+          fun _ _ => ⌜False⌝⟩⦄ :=
+  (triple_iff ..).mpr fun s ⟨hs, hres, hvp, hlen, hnoWrap⟩ => by
+    subst hs
+    rcases keccak256_succeeds valsPtr valsLen resultPtr s hres hvp hlen hnoWrap with
+      ⟨hok, hrb, hfr⟩
+    rw [hok]; exact ⟨rfl, rfl, hrb, hfr⟩
 
 @[spec]
 theorem nextCursor_spec (acc : AccountView) (s0 : SvmState) :

@@ -844,7 +844,7 @@ def hardwareIntrinsicRuntimeArity? : Name → Option Nat
   | ``LeanSVM.rawStoreU8 | ``LeanSVM.rawStoreU16 | ``LeanSVM.rawStoreU32 | ``LeanSVM.rawStoreU64
   | ``LeanSVM.sysSetReturnData => some 2
   | ``LeanSVM.sysLogComputeUnits => some 0
-  | ``LeanSVM.sysMemcpy | ``LeanSVM.sysMemset | ``LeanSVM.sysSha256 => some 3
+  | ``LeanSVM.sysMemcpy | ``LeanSVM.sysMemset | ``LeanSVM.sysSha256 | ``LeanSVM.sysKeccak256 => some 3
   | ``LeanSVM.sysMemcmp => some 4
   | ``LeanSVM.sysLog64 | ``LeanSVM.sysInvokeSignedC => some 5
   | _ => none
@@ -1043,6 +1043,13 @@ private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonE
     let r2 ← valToReg (vals.getD 2 .erased)
     let res ← freshVReg
     emit (.syscall (some res) "sol_sha256" #[r0, r1, r2])
+    return some (.ctorVal 0 #[.reg res, .erased])
+  | ``LeanSVM.sysKeccak256 =>
+    let r0 ← valToReg (vals.getD 0 .erased)
+    let r1 ← valToReg (vals.getD 1 .erased)
+    let r2 ← valToReg (vals.getD 2 .erased)
+    let res ← freshVReg
+    emit (.syscall (some res) "sol_keccak256" #[r0, r1, r2])
     return some (.ctorVal 0 #[.reg res, .erased])
   | ``LeanSVM.sysGetClock =>
     let r0 ← valToReg (vals.getD 0 .erased)
@@ -1398,7 +1405,8 @@ private partial def containsSyscall (c : Code .pure) : Bool :=
     let hit := match d.value with
       | .const n _ _ _ =>
         let (baseName, _) := stripRedArg n
-        baseName == ``LeanSVM.sysGetClock || baseName == ``LeanSVM.sysSha256 || baseName == ``LeanSVM.sysInvokeSignedC
+        baseName == ``LeanSVM.sysGetClock || baseName == ``LeanSVM.sysSha256 ||
+        baseName == ``LeanSVM.sysKeccak256 || baseName == ``LeanSVM.sysInvokeSignedC
       | _ => false
     hit || containsSyscall k
   | .jp d k => containsSyscall d.value || containsSyscall k
@@ -1418,7 +1426,8 @@ private def isNonPointerPropagatingPrim (baseName : Name) : Bool :=
   baseName == ``LeanSVM.sysLog || baseName == ``LeanSVM.sysLog64 ||
   baseName == ``LeanSVM.sysLogComputeUnits || baseName == ``LeanSVM.sysMemcpy ||
   baseName == ``LeanSVM.sysMemset || baseName == ``LeanSVM.sysMemcmp ||
-  baseName == ``LeanSVM.sysSha256 || baseName == ``LeanSVM.sysGetClock ||
+  baseName == ``LeanSVM.sysSha256 || baseName == ``LeanSVM.sysKeccak256 ||
+  baseName == ``LeanSVM.sysGetClock ||
   baseName == ``LeanSVM.sysGetRent || baseName == ``LeanSVM.sysSetReturnData ||
   baseName == ``LeanSVM.sysInvokeSignedC ||
   baseName == ``UInt64.decEq || baseName == `UInt64.beq ||

@@ -355,7 +355,71 @@ theorem getClockSlot_stack_frame (slotOut : UInt64) (s s' : SvmState)
     rw [u64_sub_toNat_noWrap (by rw [h40]; exact hSpLo), h40]
   omega
 
+/-- Exact 32-byte write footprint for `sysKeccak256`: never mutates any byte outside `[resultPtr, resultPtr + 32)`. -/
+theorem sysKeccak256 (valsPtr valsLen resultPtr : UInt64)
+    (h : resultPtr.toNat + 32 ≤ 2 ^ 64) :
+    WritesWithin (inSpan resultPtr 32) (LeanSVM.sysKeccak256 valsPtr valsLen resultPtr) := by
+  intro s rc s' hok x hx
+  have hiff := (sysKeccak256_ok_iff valsPtr valsLen resultPtr rc s s').mp hok
+  split at hiff
+  · exact congrArg (fun st => st.mem x) hiff.2
+  · rw [hiff.2]
+    have hlen32 : (Keccak256.hash (s.readSliceVec valsPtr valsLen.toNat)).length = 32 :=
+      Keccak256.hash_length _
+    have h32 : (32 : UInt64).toNat = 32 := rfl
+    unfold inSpan at hx
+    exact SvmState.writeBytes_mem_outside s resultPtr _ x
+      (by rw [hlen32]; exact h) (by rw [hlen32]; omega)
+
+/-- Exact 32-byte write footprint for `keccak256`: never mutates any byte outside `[resultPtr, resultPtr + 32)`. -/
+theorem keccak256 (valsPtr valsLen resultPtr : UInt64)
+    (h : resultPtr.toNat + 32 ≤ 2 ^ 64) :
+    WritesWithin (inSpan resultPtr 32) (LeanSVM.keccak256 valsPtr valsLen resultPtr) :=
+  sysKeccak256 valsPtr valsLen resultPtr h
+
 end WritesWithin
+
+private theorem writeBytes_meta_stackSp (s : SvmState) (addr : UInt64) (bs : List UInt8) :
+    let s' := s.writeBytes addr bs
+    s'.stackSp = s.stackSp ∧
+    s'.slot = s.slot ∧
+    s'.epochStartTimestamp = s.epochStartTimestamp ∧
+    s'.epoch = s.epoch ∧
+    s'.leaderScheduleEpoch = s.leaderScheduleEpoch ∧
+    s'.unixTimestamp = s.unixTimestamp ∧
+    s'.rent = s.rent ∧
+    s'.callerProgramId = s.callerProgramId ∧
+    s'.cpiHandler = s.cpiHandler := by
+  induction bs generalizing s addr with
+  | nil => exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  | cons b rest ih =>
+    simpa [SvmState.writeBytes, SvmState.writeU8] using ih (s.writeU8 addr b) (addr + 1)
+
+theorem sysKeccak256_preservesMeta (valsPtr valsLen resultPtr : UInt64) :
+    PreservesMeta (LeanSVM.sysKeccak256 valsPtr valsLen resultPtr) := by
+  intro s rc s' hok
+  have hiff := (sysKeccak256_ok_iff valsPtr valsLen resultPtr rc s s').mp hok
+  split at hiff
+  · rw [hiff.2]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · rw [hiff.2]
+    exact (writeBytes_meta_stackSp s resultPtr _).2
+
+theorem keccak256_preservesMeta (valsPtr valsLen resultPtr : UInt64) :
+    PreservesMeta (LeanSVM.keccak256 valsPtr valsLen resultPtr) :=
+  sysKeccak256_preservesMeta valsPtr valsLen resultPtr
+
+theorem sysKeccak256_preservesStackSp (valsPtr valsLen resultPtr : UInt64) :
+    PreservesStackSp (LeanSVM.sysKeccak256 valsPtr valsLen resultPtr) := by
+  intro s rc s' hok
+  have hiff := (sysKeccak256_ok_iff valsPtr valsLen resultPtr rc s s').mp hok
+  split at hiff
+  · rw [hiff.2]
+  · rw [hiff.2]
+    exact (writeBytes_meta_stackSp s resultPtr _).1
+
+theorem keccak256_preservesStackSp (valsPtr valsLen resultPtr : UInt64) :
+    PreservesStackSp (LeanSVM.keccak256 valsPtr valsLen resultPtr) :=
+  sysKeccak256_preservesStackSp valsPtr valsLen resultPtr
 
 /-! ### 2. Read-Footprint & Non-Interference (`ReadsWithin`, C2) -/
 
@@ -413,6 +477,13 @@ theorem StateAgreeOn.writeU64 {R : UInt64 → Prop} {s1 s2 : SvmState}
     StateAgreeOn R (s1.writeU64 p v) (s2.writeU64 p v) :=
   (h.writeU32 p v.toUInt32).writeU32 (p + 4) (v >>> 32).toUInt32
 
+theorem StateAgreeOn.writeBytes {R : UInt64 → Prop} {s1 s2 : SvmState}
+    (h : StateAgreeOn R s1 s2) (p : UInt64) (bs : List UInt8) :
+    StateAgreeOn R (s1.writeBytes p bs) (s2.writeBytes p bs) := by
+  induction bs generalizing s1 s2 p with
+  | nil => exact h
+  | cons b rest ih => exact ih (h.writeU8 p b) (p + 1)
+
 private theorem writeU8_mem_eq_of_eq (s1 s2 : SvmState) (p x : UInt64) (v : UInt8)
     (h : s1.mem x = s2.mem x) : (s1.writeU8 p v).mem x = (s2.writeU8 p v).mem x := by
   unfold SvmState.writeU8; dsimp only
@@ -429,6 +500,12 @@ private theorem writeU32_mem_eq_of_eq (s1 s2 : SvmState) (p x : UInt64) (v : UIn
 private theorem writeU64_mem_eq_of_eq (s1 s2 : SvmState) (p x v : UInt64)
     (h : s1.mem x = s2.mem x) : (s1.writeU64 p v).mem x = (s2.writeU64 p v).mem x :=
   writeU32_mem_eq_of_eq _ _ _ _ _ (writeU32_mem_eq_of_eq s1 s2 p x _ h)
+
+private theorem writeBytes_mem_eq_of_eq (s1 s2 : SvmState) (p x : UInt64) (bs : List UInt8)
+    (h : s1.mem x = s2.mem x) : (s1.writeBytes p bs).mem x = (s2.writeBytes p bs).mem x := by
+  induction bs generalizing s1 s2 p with
+  | nil => exact h
+  | cons b rest ih => exact ih (s1.writeU8 p b) (s2.writeU8 p b) (p + 1) (writeU8_mem_eq_of_eq s1 s2 p x b h)
 
 /-- **`ReadsWithin R m` (C2 — Non-Interference)**:
     If `s1` and `s2` agree on region `R` (and runtime metadata), then `m s1` and `m s2`
@@ -683,6 +760,98 @@ theorem requireKeyNe (p1 p2 : Ptr) (err : UInt64 := Err.invalidAccountData)
     (h1 : p1.toNat + 32 ≤ 2 ^ 64) (h2 : p2.toNat + 32 ≤ 2 ^ 64) :
     ReadsWithin (fun x => inSpan p1 32 x ∨ inSpan p2 32 x) (LeanSVM.requireKeyNe p1 p2 err) :=
   bind (pubkeyEq p1 p2 h1 h2) (fun _ => require _ _ _)
+
+/-- Zero-slice `sysKeccak256` (`valsLen = 0`) reads no memory at all. -/
+theorem sysKeccak256_zero (valsPtr resultPtr : UInt64) :
+    ReadsWithin (fun _ => False) (LeanSVM.sysKeccak256 valsPtr 0 resultPtr) := by
+  intro s1 s2 hag
+  unfold LeanSVM.sysKeccak256
+  cases hcond : (resultPtr == 0 || ((0 : UInt64) != 0 && valsPtr == 0) || (0 : UInt64) > 20000)
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    have hzero : (0 : UInt64).toNat = 0 := rfl
+    simp only [hzero, SvmState.readSliceVec]
+    exact ⟨trivial, hag.writeBytes resultPtr _, fun x hx => writeBytes_mem_eq_of_eq s1 s2 resultPtr x _ hx⟩
+  · simp only [↓reduceIte]
+    exact ⟨trivial, hag, fun _ hx => hx⟩
+
+/-- Zero-slice `keccak256` (`valsLen = 0`) reads no memory at all. -/
+theorem keccak256_zero (valsPtr resultPtr : UInt64) :
+    ReadsWithin (fun _ => False) (LeanSVM.keccak256 valsPtr 0 resultPtr) :=
+  sysKeccak256_zero valsPtr resultPtr
+
+/-- Pointwise agreement on `[addr, addr + n)` implies `s1.readBytes addr n = s2.readBytes addr n`. -/
+theorem readBytes_eq_of_mem_agree (s1 s2 : SvmState) (addr : UInt64) (n : Nat)
+    (hNoWrap : addr.toNat + n ≤ 2 ^ 64)
+    (hEq : ∀ x : UInt64, inSpanNat addr n x → s1.mem x = s2.mem x) :
+    s1.readBytes addr n = s2.readBytes addr n := by
+  induction n generalizing addr with
+  | zero => rfl
+  | succ k ih =>
+    simp only [SvmState.readBytes, List.cons.injEq]
+    constructor
+    · exact hEq addr ⟨Nat.le_refl _, by omega⟩
+    · cases k with
+      | zero => rfl
+      | succ k' =>
+        have h1 : (addr + 1).toNat = addr.toNat + 1 := by
+          have : (1 : UInt64).toNat = 1 := rfl
+          rw [u64_add_toNat_noWrap (by omega), this]
+        exact ih (addr + 1) (by omega) (fun x hx => hEq x (by unfold inSpanNat at hx ⊢; omega))
+
+/-- General read-footprint non-interference for `sysKeccak256` / `keccak256`:
+    whenever `s1` and `s2` agree on `R` and their slice vectors at `(valsPtr, valsLen)` match,
+    `keccak256` returns identical status codes, agreeing post-states on `R`, and preserves
+    pointwise memory agreement everywhere. -/
+theorem keccak256_of_readSliceVec_eq {R : UInt64 → Prop} (valsPtr valsLen resultPtr : UInt64)
+    {s1 s2 : SvmState} (hag : StateAgreeOn R s1 s2)
+    (hSlice : s1.readSliceVec valsPtr valsLen.toNat = s2.readSliceVec valsPtr valsLen.toNat) :
+    match LeanSVM.keccak256 valsPtr valsLen resultPtr s1,
+          LeanSVM.keccak256 valsPtr valsLen resultPtr s2 with
+    | .ok a1 s1', .ok a2 s2' =>
+        a1 = a2 ∧ StateAgreeOn R s1' s2' ∧
+        ∀ x, s1.mem x = s2.mem x → s1'.mem x = s2'.mem x
+    | .err e1 _, .err e2 _ => e1 = e2
+    | _, _ => False := by
+  unfold LeanSVM.keccak256 LeanSVM.sysKeccak256
+  cases hcond : (resultPtr == 0 || (valsLen != 0 && valsPtr == 0) || valsLen > 20000)
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    rw [hSlice]
+    exact ⟨trivial, hag.writeBytes resultPtr _, fun x hx => writeBytes_mem_eq_of_eq s1 s2 resultPtr x _ hx⟩
+  · simp only [↓reduceIte]
+    exact ⟨trivial, hag, fun _ hx => hx⟩
+
+/-- Single-slice (`valsLen = 1`) read-footprint non-interference for `keccak256`:
+    if `s1` and `s2` agree on `R`, `R` covers the 16-byte descriptor `[valsPtr, valsPtr + 16)`
+    and the referenced payload `[s1.readU64 valsPtr, s1.readU64 valsPtr + (s1.readU64 (valsPtr + 8)).toNat)`,
+    then `keccak256 valsPtr 1 resultPtr` behaves identically on `s1` and `s2`. -/
+theorem keccak256_single_slice_noninterference {R : UInt64 → Prop} (valsPtr resultPtr : UInt64)
+    {s1 s2 : SvmState} (hag : StateAgreeOn R s1 s2)
+    (hDescNW : valsPtr.toNat + 16 ≤ 2 ^ 64)
+    (hDescIn : ∀ x, inSpan valsPtr 16 x → R x)
+    (hDataNW : (s1.readU64 valsPtr).toNat + (s1.readU64 (valsPtr + 8)).toNat ≤ 2 ^ 64)
+    (hDataIn : ∀ x, inSpanNat (s1.readU64 valsPtr) (s1.readU64 (valsPtr + 8)).toNat x → R x) :
+    match LeanSVM.keccak256 valsPtr 1 resultPtr s1,
+          LeanSVM.keccak256 valsPtr 1 resultPtr s2 with
+    | .ok a1 s1', .ok a2 s2' =>
+        a1 = a2 ∧ StateAgreeOn R s1' s2' ∧
+        ∀ x, s1.mem x = s2.mem x → s1'.mem x = s2'.mem x
+    | .err e1 _, .err e2 _ => e1 = e2
+    | _, _ => False := by
+  have h16 : (16 : UInt64).toNat = 16 := rfl
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  have hPtrEq : s1.readU64 valsPtr = s2.readU64 valsPtr :=
+    readU64_eq_of_memEqRange (by omega) fun x hx =>
+      hag.mem_eq x (hDescIn x (by unfold inSpan at hx ⊢; omega))
+  have hVP8 : (valsPtr + 8).toNat = valsPtr.toNat + 8 := by
+    rw [u64_add_toNat_noWrap (by omega), h8]
+  have hLenEq : s1.readU64 (valsPtr + 8) = s2.readU64 (valsPtr + 8) :=
+    readU64_eq_of_memEqRange (by omega) fun x hx =>
+      hag.mem_eq x (hDescIn x (by unfold inSpan at hx ⊢; omega))
+  have hOne : (1 : UInt64).toNat = 1 := rfl
+  apply keccak256_of_readSliceVec_eq valsPtr 1 resultPtr hag
+  simp only [hOne, SvmState.readSliceVec, List.append_nil, ← hPtrEq, ← hLenEq]
+  exact readBytes_eq_of_mem_agree s1 s2 (s1.readU64 valsPtr) (s1.readU64 (valsPtr + 8)).toNat
+    hDataNW (fun x hx => hag.mem_eq x (hDataIn x hx))
 
 end ReadsWithin
 
