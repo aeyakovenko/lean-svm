@@ -1677,6 +1677,166 @@ fn bench_vs_rust() {
     println!("==================================================================================");
 }
 
+fn test_pda_return_data() {
+    let so = load_so("pda_return_data.so");
+    let mut svm = LiteSVM::new();
+    let payer = Keypair::new();
+    svm.airdrop(&payer.pubkey(), 10_000_000_000).unwrap();
+
+    // Exact program ID [0x55, 0, ..., 0] matching `Examples.PdaReturnData.testProgId`!
+    let mut pid_bytes = [0u8; 32];
+    pid_bytes[0] = 0x55;
+    let prog_id = Address::new_from_array(pid_bytes);
+    svm.add_program(prog_id, &so).unwrap();
+
+    let out_addr = Address::new_unique();
+    svm.set_account(
+        out_addr,
+        Account {
+            lamports: 10_000_000,
+            data: vec![0u8; 80],
+            owner: prog_id,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let mk_ix = |data: Vec<u8>| Instruction {
+        program_id: prog_id,
+        accounts: vec![AccountMeta::new(out_addr, false)],
+        data,
+    };
+
+    // Exact 32-byte canonical PDA for ("vault", prog_id) proven by `by decide` in Lean!
+    let lean_vault_pda: [u8; 32] = [
+        30, 193, 231, 169, 157, 189, 30, 242, 33, 114, 131, 117, 96, 213, 9, 113,
+        207, 4, 71, 217, 242, 242, 230, 227, 8, 12, 131, 187, 110, 233, 82, 92,
+    ];
+
+    // 1. `sol_try_find_program_address` + `sol_create_program_address` parity across bump == 255 and bump < 255
+    let mut find_cu = 0u64;
+    for (seed, expected_bump) in [(&b"vault"[..], 254u8), (&b"pda"[..], 250u8), (&b"escrow"[..], 255u8)] {
+        let mut ix_data = vec![0u8];
+        ix_data.extend_from_slice(seed);
+        let meta = send_ix(&mut svm, &payer, &[], mk_ix(ix_data))
+            .expect("Tag 0 find_pda must succeed");
+        find_cu = meta.compute_units_consumed;
+        let d = svm.get_account(&out_addr).unwrap().data;
+        let (exp_pda, exp_bump) = Address::find_program_address(&[seed], &prog_id);
+        assert_eq!(exp_bump, expected_bump, "Agave find_program_address bump mismatch for {seed:?}");
+        assert_eq!(d[33], 0, "sol_try_find_program_address rc must be 0");
+        assert_eq!(d[34], 0, "sol_create_program_address cross-check rc must be 0");
+        assert_eq!(d[32], exp_bump, "bump mismatch for {seed:?}");
+        assert_eq!(&d[0..32], exp_pda.as_ref(), "try_find PDA mismatch for {seed:?}");
+        assert_eq!(&d[40..72], exp_pda.as_ref(), "create_program_address PDA mismatch for {seed:?}");
+        if seed == b"vault" {
+            assert_eq!(&d[0..32], &lean_vault_pda[..], "LiteSVM PDA must match Lean `by decide` expectedVaultPda bit-for-bit!");
+        }
+    }
+
+    // 2. `sol_create_program_address` ON-CURVE rejection (`bump = 255` for "vault") leaves 0xAA sentinel untouched!
+    {
+        let mut ix_data = vec![1u8, 255u8];
+        ix_data.extend_from_slice(b"vault");
+        send_ix(&mut svm, &payer, &[], mk_ix(ix_data))
+            .expect("Tag 1 create_pda (on-curve) tx must succeed and record rc=1");
+        let d = svm.get_account(&out_addr).unwrap().data;
+        let rc = u64::from_le_bytes(d[32..40].try_into().unwrap());
+        assert_eq!(rc, 1, "on-curve bump=255 for 'vault' must return rc=1");
+        assert_eq!(&d[0..32], &[0xAAu8; 32], "on-curve rejection must NOT overwrite output buffer!");
+    }
+
+    // 3. `sol_create_program_address` OFF-CURVE acceptance (`bump = 254` for "vault") matches exact PDA!
+    {
+        let mut ix_data = vec![1u8, 254u8];
+        ix_data.extend_from_slice(b"vault");
+        send_ix(&mut svm, &payer, &[], mk_ix(ix_data))
+            .expect("Tag 1 create_pda (off-curve) must succeed");
+        let d = svm.get_account(&out_addr).unwrap().data;
+        let rc = u64::from_le_bytes(d[32..40].try_into().unwrap());
+        assert_eq!(rc, 0, "off-curve bump=254 for 'vault' must return rc=0");
+        assert_eq!(&d[0..32], &lean_vault_pda[..], "create_program_address output mismatch");
+    }
+
+    // 4. `sol_get_return_data` when empty (null-pointer probe Tag 3 + empty payload Tag 2)
+    {
+        send_ix(&mut svm, &payer, &[], mk_ix(vec![3u8]))
+            .expect("Tag 3 get_return_data(0, 0, 0) when empty must succeed");
+        let d = svm.get_account(&out_addr).unwrap().data;
+        assert_eq!(u64::from_le_bytes(d[0..8].try_into().unwrap()), 0, "empty return data must return len 0");
+        assert_eq!(&d[8..72], &[0xCCu8; 64], "empty return data must not touch sentinel");
+
+        let mut ix_data = vec![2u8];
+        ix_data.extend_from_slice(&32u64.to_le_bytes());
+        send_ix(&mut svm, &payer, &[], mk_ix(ix_data))
+            .expect("Tag 2 set empty + get(32) must succeed");
+        let d = svm.get_account(&out_addr).unwrap().data;
+        assert_eq!(u64::from_le_bytes(d[0..8].try_into().unwrap()), 0, "empty return data must return len 0");
+        assert_eq!(&d[8..72], &[0xBBu8; 64], "empty return data must NOT write program_id or dataOut");
+    }
+
+    let payload: [u8; 16] = [
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+        0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10,
+    ];
+
+    // 5. `sol_get_return_data` `maxLen = 0` SIZE PROBE (non-null Tag 2 + null `(0, 0, 0)` Tag 4)!
+    {
+        let mut ix_data = vec![2u8];
+        ix_data.extend_from_slice(&0u64.to_le_bytes());
+        ix_data.extend_from_slice(&payload);
+        send_ix(&mut svm, &payer, &[], mk_ix(ix_data))
+            .expect("Tag 2 size probe maxLen=0 must succeed");
+        let d = svm.get_account(&out_addr).unwrap().data;
+        assert_eq!(u64::from_le_bytes(d[0..8].try_into().unwrap()), 16, "maxLen=0 size probe must return full length 16");
+        assert_eq!(&d[8..40], &[0xBBu8; 32], "maxLen=0 size probe must NOT write program_id_out_addr!");
+        assert_eq!(&d[40..72], &[0xBBu8; 32], "maxLen=0 size probe must NOT write data_out_addr!");
+
+        let mut ix_null = vec![4u8];
+        ix_null.extend_from_slice(&payload);
+        send_ix(&mut svm, &payer, &[], mk_ix(ix_null))
+            .expect("Tag 4 set + get_return_data(0, 0, 0) null size probe must succeed");
+        let d = svm.get_account(&out_addr).unwrap().data;
+        assert_eq!(u64::from_le_bytes(d[0..8].try_into().unwrap()), 16, "null (0,0,0) size probe must return full length 16");
+    }
+
+    // 6. `sol_get_return_data` TRUNCATED COPY (`maxLen = 5` < 16)
+    {
+        let mut ix_data = vec![2u8];
+        ix_data.extend_from_slice(&5u64.to_le_bytes());
+        ix_data.extend_from_slice(&payload);
+        send_ix(&mut svm, &payer, &[], mk_ix(ix_data))
+            .expect("Tag 2 truncated copy maxLen=5 must succeed");
+        let d = svm.get_account(&out_addr).unwrap().data;
+        assert_eq!(u64::from_le_bytes(d[0..8].try_into().unwrap()), 16, "truncated copy must still return FULL length 16");
+        assert_eq!(&d[8..40], prog_id.as_ref(), "truncated copy must write exact 32-byte program_id");
+        assert_eq!(&d[40..45], &payload[0..5], "truncated copy must copy exact first 5 bytes");
+        assert_eq!(&d[45..72], &[0xBBu8; 27], "bytes beyond copyLen=5 must remain untouched 0xBB");
+    }
+
+    // 7. `sol_get_return_data` FULL COPY (`maxLen = 32` >= 16)
+    let ret_cu = {
+        let mut ix_data = vec![2u8];
+        ix_data.extend_from_slice(&32u64.to_le_bytes());
+        ix_data.extend_from_slice(&payload);
+        let meta = send_ix(&mut svm, &payer, &[], mk_ix(ix_data))
+            .expect("Tag 2 full copy maxLen=32 must succeed");
+        let d = svm.get_account(&out_addr).unwrap().data;
+        assert_eq!(u64::from_le_bytes(d[0..8].try_into().unwrap()), 16, "full copy must return length 16");
+        assert_eq!(&d[8..40], prog_id.as_ref(), "full copy must write exact 32-byte program_id");
+        assert_eq!(&d[40..56], &payload[..], "full copy must copy all 16 payload bytes");
+        assert_eq!(&d[56..72], &[0xBBu8; 16], "bytes beyond retLen=16 must remain untouched 0xBB");
+        meta.compute_units_consumed
+    };
+
+    println!(
+        "  [PASS] PdaReturnData (certified): {:>5} B ELF | find_pda(bump=254/250/255)+create_pda(on/off-curve)+get_return_data(empty/probe0/trunc5/full16) | find={} CU, ret={} CU",
+        so.len(),
+        find_cu,
+        ret_cu
+    );
+}
+
 fn main() {
     println!("==================================================================================");
     println!("  lean-svm Full LiteSVM Verification & CU Benchmarks (SPL Token + Token-2022)");
@@ -1685,6 +1845,7 @@ fn main() {
     test_counter();
     test_vault();
     test_hashcheck();
+    test_pda_return_data();
     test_amm();
     test_lending();
     test_dutch_auction();

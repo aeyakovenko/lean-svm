@@ -781,8 +781,11 @@ theorem hardwareIntrinsicRuntimeArity_complete :
     hardwareIntrinsicRuntimeArity? ``LeanSVM.sysGetClock = some 1 ∧
     hardwareIntrinsicRuntimeArity? ``LeanSVM.sysGetRent = some 1 ∧
     hardwareIntrinsicRuntimeArity? ``LeanSVM.sysSetReturnData = some 2 ∧
+    hardwareIntrinsicRuntimeArity? ``LeanSVM.sysGetReturnData = some 3 ∧
+    hardwareIntrinsicRuntimeArity? ``LeanSVM.sysCreateProgramAddress = some 4 ∧
+    hardwareIntrinsicRuntimeArity? ``LeanSVM.sysTryFindProgramAddress = some 5 ∧
     hardwareIntrinsicRuntimeArity? ``LeanSVM.sysInvokeSignedC = some 5 := by
-  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- **THEOREM (`stripRedArg_sound`)**:
     Exact characterization of `Lower.stripRedArg` on both `._redArg` and non-`_redArg` names. -/

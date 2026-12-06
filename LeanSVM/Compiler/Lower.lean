@@ -844,9 +844,11 @@ def hardwareIntrinsicRuntimeArity? : Name → Option Nat
   | ``LeanSVM.rawStoreU8 | ``LeanSVM.rawStoreU16 | ``LeanSVM.rawStoreU32 | ``LeanSVM.rawStoreU64
   | ``LeanSVM.sysSetReturnData => some 2
   | ``LeanSVM.sysLogComputeUnits => some 0
-  | ``LeanSVM.sysMemcpy | ``LeanSVM.sysMemset | ``LeanSVM.sysSha256 | ``LeanSVM.sysKeccak256 => some 3
-  | ``LeanSVM.sysMemcmp => some 4
-  | ``LeanSVM.sysLog64 | ``LeanSVM.sysInvokeSignedC => some 5
+  | ``LeanSVM.sysMemcpy | ``LeanSVM.sysMemset | ``LeanSVM.sysSha256 | ``LeanSVM.sysKeccak256
+  | ``LeanSVM.sysGetReturnData => some 3
+  | ``LeanSVM.sysMemcmp | ``LeanSVM.sysCreateProgramAddress => some 4
+  | ``LeanSVM.sysLog64 | ``LeanSVM.sysInvokeSignedC
+  | ``LeanSVM.sysTryFindProgramAddress => some 5
   | _ => none
 
 /-- Lower saturating unsigned narrowing (`UInt{32,16,8}.ofNatTruncate`):
@@ -1066,6 +1068,30 @@ private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonE
     let r1 ← valToReg (vals.getD 1 .erased)
     emit (.syscall none "sol_set_return_data" #[r0, r1])
     return some (.ctorVal 0 #[.erased, .erased])
+  | ``LeanSVM.sysGetReturnData =>
+    let r0 ← valToReg (vals.getD 0 .erased)
+    let r1 ← valToReg (vals.getD 1 .erased)
+    let r2 ← valToReg (vals.getD 2 .erased)
+    let res ← freshVReg
+    emit (.syscall (some res) "sol_get_return_data" #[r0, r1, r2])
+    return some (.ctorVal 0 #[.reg res, .erased])
+  | ``LeanSVM.sysCreateProgramAddress =>
+    let r0 ← valToReg (vals.getD 0 .erased)
+    let r1 ← valToReg (vals.getD 1 .erased)
+    let r2 ← valToReg (vals.getD 2 .erased)
+    let r3 ← valToReg (vals.getD 3 .erased)
+    let res ← freshVReg
+    emit (.syscall (some res) "sol_create_program_address" #[r0, r1, r2, r3])
+    return some (.ctorVal 0 #[.reg res, .erased])
+  | ``LeanSVM.sysTryFindProgramAddress =>
+    let r0 ← valToReg (vals.getD 0 .erased)
+    let r1 ← valToReg (vals.getD 1 .erased)
+    let r2 ← valToReg (vals.getD 2 .erased)
+    let r3 ← valToReg (vals.getD 3 .erased)
+    let r4 ← valToReg (vals.getD 4 .erased)
+    let res ← freshVReg
+    emit (.syscall (some res) "sol_try_find_program_address" #[r0, r1, r2, r3, r4])
+    return some (.ctorVal 0 #[.reg res, .erased])
   | ``LeanSVM.sysInvokeSignedC =>
     let r0 ← valToReg (vals.getD 0 .erased)
     let r1 ← valToReg (vals.getD 1 .erased)
@@ -1406,7 +1432,9 @@ private partial def containsSyscall (c : Code .pure) : Bool :=
       | .const n _ _ _ =>
         let (baseName, _) := stripRedArg n
         baseName == ``LeanSVM.sysGetClock || baseName == ``LeanSVM.sysSha256 ||
-        baseName == ``LeanSVM.sysKeccak256 || baseName == ``LeanSVM.sysInvokeSignedC
+        baseName == ``LeanSVM.sysKeccak256 || baseName == ``LeanSVM.sysInvokeSignedC ||
+        baseName == ``LeanSVM.sysCreateProgramAddress || baseName == ``LeanSVM.sysTryFindProgramAddress ||
+        baseName == ``LeanSVM.sysGetReturnData
       | _ => false
     hit || containsSyscall k
   | .jp d k => containsSyscall d.value || containsSyscall k
@@ -1429,6 +1457,8 @@ private def isNonPointerPropagatingPrim (baseName : Name) : Bool :=
   baseName == ``LeanSVM.sysSha256 || baseName == ``LeanSVM.sysKeccak256 ||
   baseName == ``LeanSVM.sysGetClock ||
   baseName == ``LeanSVM.sysGetRent || baseName == ``LeanSVM.sysSetReturnData ||
+  baseName == ``LeanSVM.sysGetReturnData || baseName == ``LeanSVM.sysCreateProgramAddress ||
+  baseName == ``LeanSVM.sysTryFindProgramAddress ||
   baseName == ``LeanSVM.sysInvokeSignedC ||
   baseName == ``UInt64.decEq || baseName == `UInt64.beq ||
   baseName == ``UInt64.decLt || baseName == `UInt64.blt ||

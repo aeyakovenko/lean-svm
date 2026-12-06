@@ -377,6 +377,99 @@ theorem keccak256 (valsPtr valsLen resultPtr : UInt64)
     WritesWithin (inSpan resultPtr 32) (LeanSVM.keccak256 valsPtr valsLen resultPtr) :=
   sysKeccak256 valsPtr valsLen resultPtr h
 
+/-- `setReturnData` never modifies virtual memory (`s'.mem = s.mem`). -/
+theorem setReturnData (bytesPtr len : UInt64) :
+    WritesWithin (fun _ => False) (LeanSVM.setReturnData bytesPtr len) := by
+  intro s u s' hok x _
+  unfold LeanSVM.setReturnData sysSetReturnData at hok
+  split at hok
+  · cases hok
+  · cases hok; rfl
+
+/-- `createProgramAddress` only ever writes within `[addressPtr, addressPtr + 32)`. -/
+theorem createProgramAddress (seedsPtr seedsLen programIdPtr addressPtr : UInt64)
+    (hNoWrap : addressPtr.toNat + 32 ≤ 2 ^ 64) :
+    WritesWithin (inSpan addressPtr 32)
+      (LeanSVM.createProgramAddress seedsPtr seedsLen programIdPtr addressPtr) := by
+  intro s rc s' hok x hx
+  unfold LeanSVM.createProgramAddress sysCreateProgramAddress at hok
+  split at hok
+  · cases hok; rfl
+  · split at hok
+    · cases hok; rfl
+    · dsimp only at hok
+      split at hok
+      · cases hok
+        have h32u : (32 : UInt64).toNat = 32 := rfl
+        have hout : x.toNat < addressPtr.toNat ∨ addressPtr.toNat + 32 ≤ x.toNat := by
+          unfold inSpan at hx; omega
+        exact SvmState.writeBytes_mem_outside s addressPtr _ x
+          (by rw [Sha256.hash_length]; exact hNoWrap) (by rw [Sha256.hash_length]; exact hout)
+      · cases hok; rfl
+
+/-- `tryFindProgramAddress` only ever writes within `[addressPtr, addressPtr + 32) ∪ {bumpPtr}`. -/
+theorem tryFindProgramAddress (seedsPtr seedsLen programIdPtr addressPtr bumpPtr : UInt64)
+    (hNoWrap : addressPtr.toNat + 32 ≤ 2 ^ 64) :
+    WritesWithin (fun x => inSpan addressPtr 32 x ∨ inSpan bumpPtr 1 x)
+      (LeanSVM.tryFindProgramAddress seedsPtr seedsLen programIdPtr addressPtr bumpPtr) := by
+  intro s rc s' hok x hx
+  unfold LeanSVM.tryFindProgramAddress sysTryFindProgramAddress at hok
+  split at hok
+  · cases hok; rfl
+  · cases hDec : decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat with
+    | none =>
+      rw [hDec] at hok; unfold tryFindPdaDecoded at hok; cases hok; rfl
+    | some seedBytes =>
+      rw [hDec] at hok; unfold tryFindPdaDecoded at hok; dsimp only at hok
+      cases hFind : tryFindPda seedBytes (s.readBytes programIdPtr 32) with
+      | none =>
+        rw [hFind] at hok; unfold applyPdaResult at hok; cases hok; rfl
+      | some p =>
+        rw [hFind] at hok; unfold applyPdaResult at hok; cases hok
+        rcases tryFindPda_some_spec seedBytes (s.readBytes programIdPtr 32) hFind with
+          ⟨_, _, _, h32, _, _⟩
+        have h32u : (32 : UInt64).toNat = 32 := rfl
+        have h1u : (1 : UInt64).toNat = 1 := rfl
+        have hOutAddr : x.toNat < addressPtr.toNat ∨ addressPtr.toNat + 32 ≤ x.toNat := by
+          have hna : ¬ inSpan addressPtr 32 x := fun ha => hx (Or.inl ha)
+          unfold inSpan at hna; omega
+        have hNeBump : x ≠ bumpPtr := by
+          intro heq; subst heq
+          apply hx; right; unfold inSpan; rw [h1u]; omega
+        rw [SvmState.writeBytes_mem_outside (s.writeU8 bumpPtr p.2) addressPtr p.1 x
+              (by rw [h32]; exact hNoWrap) (by rw [h32]; exact hOutAddr)]
+        simp [SvmState.writeU8, hNeBump]
+
+/-- `getReturnData` only ever writes within `[dataOutPtr, dataOutPtr + len) ∪ [programIdOutPtr, programIdOutPtr + 32)`. -/
+theorem getReturnData (dataOutPtr len programIdOutPtr : UInt64)
+    (hDataNW : dataOutPtr.toNat + len.toNat ≤ 2 ^ 64)
+    (hProgNW : programIdOutPtr.toNat + 32 ≤ 2 ^ 64) :
+    WritesWithin (fun x => inSpan dataOutPtr len x ∨ inSpan programIdOutPtr 32 x)
+      (LeanSVM.getReturnData dataOutPtr len programIdOutPtr) := by
+  intro s rc s' hok x hx
+  unfold LeanSVM.getReturnData sysGetReturnData at hok
+  dsimp only at hok
+  split at hok
+  · cases hok; rfl
+  · split at hok
+    · cases hok
+    · cases hok
+      have hPad32 : (pad32 s.returnDataProgramId).length = 32 := pad32_length _
+      have hTakeLe : (s.returnData.take (min len.toNat s.returnData.length)).length ≤ len.toNat := by
+        rw [List.length_take]; omega
+      have h32u : (32 : UInt64).toNat = 32 := rfl
+      have hOutData : x.toNat < dataOutPtr.toNat ∨
+          dataOutPtr.toNat + (s.returnData.take (min len.toNat s.returnData.length)).length ≤ x.toNat := by
+        have hnd : ¬ inSpan dataOutPtr len x := fun hd => hx (Or.inl hd)
+        unfold inSpan at hnd; omega
+      have hOutProg : x.toNat < programIdOutPtr.toNat ∨ programIdOutPtr.toNat + 32 ≤ x.toNat := by
+        have hnp : ¬ inSpan programIdOutPtr 32 x := fun hp => hx (Or.inr hp)
+        unfold inSpan at hnp; omega
+      rw [SvmState.writeBytes_mem_outside _ programIdOutPtr (pad32 s.returnDataProgramId) x
+            (by rw [hPad32]; exact hProgNW) (by rw [hPad32]; exact hOutProg)]
+      exact SvmState.writeBytes_mem_outside s dataOutPtr _ x
+        (by omega) hOutData
+
 end WritesWithin
 
 private theorem writeBytes_meta_stackSp (s : SvmState) (addr : UInt64) (bs : List UInt8) :

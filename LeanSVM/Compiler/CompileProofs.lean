@@ -3,9 +3,11 @@
   Formal Frontend Soundness (`SolanaM` / `SvmState` → `SbfIR` `evalIRProg`):
 
   1. Exact `SvmState` ↔ `(UInt64 → UInt8) × SvmMeta` isomorphism and `solanaSyscallSem : IRSyscallSem SvmMeta`
-     faithful to all 9 Solana syscalls in `LeanSVM.Runtime` (`sol_log_`, `sol_log_64_`,
+     faithful to all 15 Solana syscalls in `LeanSVM.Runtime` (`sol_log_`, `sol_log_64_`,
      `sol_log_compute_units_`, `sol_memcpy_`, `sol_memset_`, `sol_memcmp_`, `sol_sha256`,
-     `sol_get_clock_sysvar`, `sol_invoke_signed_c`).
+     `sol_keccak256`, `sol_get_clock_sysvar`, `sol_get_rent_sysvar`, `sol_set_return_data`,
+     `sol_get_return_data`, `sol_create_program_address`, `sol_try_find_program_address`,
+     `sol_invoke_signed_c`).
   2. Bit-exact memory operation equivalence (pure kernel Lean, ZERO `bv_decide`):
      - `SvmState.readU8/U16/U32/U64` = `loadBytes` (`.b1/.b2/.b4/.b8`)
      - `SvmState.writeU8/U16/U32/U64` = `storeBytes` (`.b1/.b2/.b4/.b8`)
@@ -95,7 +97,7 @@ def readLogString (mem : UInt64 → UInt8) (ptr : UInt64) (len : Nat) : String :
   let bytes := (List.range len).map (fun i => mem (ptr + UInt64.ofNat i))
   String.fromUTF8! (ByteArray.mk bytes.toArray)
 
-/-- Exact `IRSyscallSem SvmMeta` matching all 9 `LeanSVM.Runtime` syscalls! -/
+/-- Exact `IRSyscallSem SvmMeta` matching all 15 `LeanSVM.Runtime` syscalls! -/
 def solanaSyscallSem : IRSyscallSem SvmMeta where
   call sym args mem md :=
     let s := SvmState.ofMemMeta mem md
@@ -143,6 +145,18 @@ def solanaSyscallSem : IRSyscallSem SvmMeta where
     | "sol_set_return_data" =>
       match sysSetReturnData args.1 args.2.1 s with
       | .ok () s' => some (0, s'.mem, s'.toMeta)
+      | .err _ _  => none
+    | "sol_get_return_data" =>
+      match sysGetReturnData args.1 args.2.1 args.2.2.1 s with
+      | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+      | .err _ _  => none
+    | "sol_create_program_address" =>
+      match sysCreateProgramAddress args.1 args.2.1 args.2.2.1 args.2.2.2.1 s with
+      | .ok rc s' => some (rc, s'.mem, s'.toMeta)
+      | .err _ _  => none
+    | "sol_try_find_program_address" =>
+      match sysTryFindProgramAddress args.1 args.2.1 args.2.2.1 args.2.2.2.1 args.2.2.2.2 s with
+      | .ok rc s' => some (rc, s'.mem, s'.toMeta)
       | .err _ _  => none
     | "sol_invoke_signed_c" =>
       match sysInvokeSignedC args.1 args.2.1 args.2.2.1 args.2.2.2.1 args.2.2.2.2 s with
