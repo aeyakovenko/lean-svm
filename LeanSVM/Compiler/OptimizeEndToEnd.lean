@@ -107,15 +107,18 @@ def factsConst? (facts : List SymFact) (r : VReg) : Option UInt64 :=
   | some (.isConst _ v) => some v
   | _ => none
 
-/-- Lookup tightest known `VRange` of `r` (or its alias root) in `facts`. -/
+/-- Intersect `acc` with `fact`'s range when `fact` is an `inRange` fact about `r` or `r'`. -/
+def rangeMeetStep (r r' : VReg) (acc : VRange) (fact : SymFact) : VRange :=
+  match fact with
+  | .inRange x rng => if x == r || x == r' then ⟨max acc.lo rng.lo, min acc.hi rng.hi⟩ else acc
+  | _ => acc
+
+/-- Lookup tightest known `VRange` of `r` (or its alias root) in `facts`: the intersection of
+    every `inRange` fact about either, so a weak fact cannot shadow a tighter one. -/
 def factsRange (facts : List SymFact) (r : VReg) : VRange :=
   match factsConst? facts r with
   | some c => VRange.exact c
-  | none =>
-    let r' := resolveFactAlias facts 16 r
-    match facts.find? (fun f => match f with | .inRange x _ => x == r || x == r' | _ => false) with
-    | some (.inRange _ rng) => rng
-    | _ => VRange.top
+  | none => facts.foldl (rangeMeetStep r (resolveFactAlias facts 16 r)) VRange.top
 
 /-- Lookup `isAddOff` of `r` (or its alias root) in `facts`. -/
 def factsAddOff? (facts : List SymFact) (r : VReg) : Option (VReg × Int32) :=
@@ -684,6 +687,34 @@ private theorem factsConst_sound (facts : List SymFact) (st : IRState)
       · rw [← resolveFactAlias_sound facts st hSat 16 r, ← hAl, hHold]
     | _ => cases h
 
+private theorem factsRange_fold_sound (facts : List SymFact) (st : IRState)
+    (hSat : StSatisfiesSym facts st) (r : VReg) :
+    ∀ (L : List SymFact), (∀ f ∈ L, f ∈ facts) → ∀ acc : VRange, acc.contains (st.vregs r) →
+    (L.foldl (rangeMeetStep r (resolveFactAlias facts 16 r)) acc).contains (st.vregs r) := by
+  intro L
+  induction L with
+  | nil => intro _ acc h; exact h
+  | cons f fs ih =>
+    intro hSub acc hAcc
+    rw [List.foldl_cons]
+    apply ih (fun g hg => hSub g (List.mem_cons_of_mem _ hg))
+    cases f with
+    | inRange x rng =>
+      unfold rangeMeetStep; dsimp only
+      by_cases hCond : (x == r || x == resolveFactAlias facts 16 r) = true
+      · rw [if_pos hCond]
+        have hMem : SymFact.inRange x rng ∈ facts := hSub _ (List.mem_cons_self ..)
+        have hHold : rng.contains (st.vregs x) := hSat _ hMem
+        have hx : rng.contains (st.vregs r) := by
+          simp only [Bool.or_eq_true, beq_iff_eq] at hCond
+          rcases hCond with rfl | hAl
+          · exact hHold
+          · rw [← resolveFactAlias_sound facts st hSat 16 r, ← hAl]; exact hHold
+        unfold VRange.contains at hAcc hx ⊢
+        exact ⟨Nat.max_le.mpr ⟨hAcc.1, hx.1⟩, Nat.le_min.mpr ⟨hAcc.2, hx.2⟩⟩
+      · rw [if_neg hCond]; exact hAcc
+    | _ => exact hAcc
+
 private theorem factsRange_sound (facts : List SymFact) (st : IRState)
     (hSat : StSatisfiesSym facts st) (r : VReg) :
     (factsRange facts r).contains (st.vregs r) := by
@@ -693,21 +724,8 @@ private theorem factsRange_sound (facts : List SymFact) (st : IRState)
     have hEq := factsConst_sound facts st hSat r c hC
     rw [hEq]; exact ⟨Nat.le_refl _, Nat.le_refl _⟩
   | none =>
-    dsimp only
-    cases hF : facts.find? (fun f => match f with | .inRange x _ => x == r || x == resolveFactAlias facts 16 r | _ => false) with
-    | none =>
-      exact ⟨Nat.zero_le _, Nat.le_pred_of_lt (st.vregs r).toNat_lt⟩
-    | some fact =>
-      cases fact with
-      | inRange x rng =>
-        have hMem : SymFact.inRange x rng ∈ facts := List.mem_of_find?_eq_some hF
-        have hCond := List.find?_some hF
-        simp only [Bool.or_eq_true, beq_iff_eq] at hCond
-        have hHold : rng.contains (st.vregs x) := hSat _ hMem
-        rcases hCond with rfl | hAl
-        · exact hHold
-        · rw [← resolveFactAlias_sound facts st hSat 16 r, ← hAl]; exact hHold
-      | _ => exact ⟨Nat.zero_le _, Nat.le_pred_of_lt (st.vregs r).toNat_lt⟩
+    exact factsRange_fold_sound facts st hSat r facts (fun _ h => h) VRange.top
+      ⟨Nat.zero_le _, Nat.le_pred_of_lt (st.vregs r).toNat_lt⟩
 
 private theorem factsAddOff_sound (facts : List SymFact) (st : IRState)
     (hSat : StSatisfiesSym facts st) (r base : VReg) (off : Int32)
@@ -2576,9 +2594,15 @@ def computeForwardFactCert (f f' : Func) :
         let rEdge := factsRange edge r
         let joined := VRange.join rng rEdge
         if widen then
-          -- Widening phase: keep `.inRange` only when already a fixpoint (`rEdge ⊆ rng`),
-          -- otherwise widen immediately to `top` (`none`) so loops converge in finite steps.
-          if joined == rng then some (.inRange r rng) else none
+          -- Widening phase: keep `.inRange` when already a fixpoint (`rEdge ⊆ rng`), otherwise
+          -- widen to the next of the bounds `[0, 2^8-1]`, `[0, 2^16-1]`, `[0, 2^32-1]`, `top`
+          -- (each fact widens at most 4 times, so loops still converge in finite steps). Widening
+          -- straight to `top` dropped bounds like `x &&& 0xFFFFFFFF` on loop-varying `x`.
+          if joined == rng then some (.inRange r rng)
+          else if joined.hi ≤ 0xFF then some (.inRange r VRange.u8)
+          else if joined.hi ≤ 0xFFFF then some (.inRange r VRange.u16)
+          else if joined.hi ≤ VRange.u32Max then some (.inRange r VRange.u32)
+          else none
         else
           if joined.lo == 0 && joined.hi == VRange.top.hi then none
           else some (.inRange r joined)

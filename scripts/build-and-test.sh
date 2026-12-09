@@ -17,6 +17,7 @@ lake exe lean-svm build Examples.BondingCurve Examples.BondingCurve.entrypoint -
 lake exe lean-svm build Examples.CompilerRegression Examples.CompilerRegression.entrypoint -o build/compiler_regression.so
 lake exe lean-svm build Examples.CompilerRegression Examples.CompilerRegression.keccak256Entry -o build/keccak256.so --certify
 lake exe lean-svm build Examples.PdaReturnData Examples.PdaReturnData.entrypoint -o build/pda_return_data.so --certify
+lake exe lean-svm build Examples.CertifyRegression Examples.CertifyRegression.entrypoint -o build/certify_regression.so --certify
 
 echo "=== 2a. Generate deterministic LeanSVM.Keccak256 parity vectors (0..=1029) ==="
 lake env lean --run scripts/gen_keccak_vectors.lean > build/keccak_vectors.txt

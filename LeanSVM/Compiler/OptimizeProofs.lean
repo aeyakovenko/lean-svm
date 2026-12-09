@@ -3849,11 +3849,29 @@ def computeJumpThreadCert (f : Func) :
                   inMap := inMap.insert tgt (some joined)
                   changed := true
     if !changed then break
-  -- Any unreachable block defaults to `[]`; re-converge so `checkJumpThreadStep`'s
-  -- all-blocks inductive edge check holds on edges from unreachable blocks too.
+  -- Seed each unreachable block with every strict single-definition `constImm` (an SSA constant
+  -- holds wherever it is read, and nothing executes an unreachable block), then re-converge so
+  -- `checkJumpThreadStep`'s all-blocks inductive edge check holds on their edges too. Seeding
+  -- them with `[]` let a leftover unreachable predecessor wipe constants a threaded edge relies
+  -- on, so `--certify` rejected valid `jumpThread` steps.
+  let mut defCount : Std.HashMap VReg Nat := {}
+  for fp in f.params do
+    defCount := defCount.insert fp (defCount.getD fp 0 + 1)
+  for b in f.blocks do
+    for bp in b.params do
+      defCount := defCount.insert bp (defCount.getD bp 0 + 1)
+    for s in b.stmts do
+      if let some d := s.defReg? then
+        defCount := defCount.insert d (defCount.getD d 0 + 1)
+  let mut ssaConsts : List (VReg × UInt64) := []
+  for b in f.blocks do
+    for s in b.stmts do
+      match s with
+      | .constImm d v => if defCount.getD d 0 == 1 then ssaConsts := (d, v) :: ssaConsts
+      | _ => pure ()
   for b in f.blocks do
     if (inMap.getD b.id none).isNone then
-      inMap := inMap.insert b.id (some [])
+      inMap := inMap.insert b.id (some ssaConsts)
   for _ in [0:f.blocks.size + 4] do
     let mut changed := false
     for b in f.blocks do
