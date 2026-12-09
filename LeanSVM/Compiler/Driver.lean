@@ -56,7 +56,7 @@ def compileEntrypoint (env : Environment) (entryName : Name) (opts : CompileOpti
   --          + Interprocedural Dead Helper Elimination
   let optEntry := optimizeFunc prog.entry
   let optHelpers := prog.helpers.map optimizeFunc
-  let optProg : Program := removeDeadHelpers { entry := optEntry, helpers := optHelpers, rodata := prog.rodata }
+  let optProg : Program := removeDeadHelpers { entry := optEntry, helpers := optHelpers, rodata := prog.rodata, rodataSpans := prog.rodataSpans }
   let optIrDump :=
     if opts.dumpIR then
       String.intercalate "\n\n" ((optProg.entry :: optProg.helpers.toList).map formatFunc)

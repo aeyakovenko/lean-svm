@@ -2871,4 +2871,326 @@ theorem emitParallelLocMoves_refines_callArgs (alloc : AllocResult) (base total 
       · exact r9_not_mem_argRegs hrMem
       · exact r10_not_mem_argRegs hrMem
 
+/-! ## 7. Read-Only `.rodata` Byte-Agreement & Static Lookup-Table Refinement -/
+
+/-- `a` lies in the `.rodata` segment `[rodataBase, rodataBase + rodataSize)`. -/
+def inRodataRegion (rodataSize : Nat) (rodataBase : UInt64) (a : UInt64) : Prop :=
+  ∃ i < rodataSize, a = rodataBase + UInt64.ofNat i
+
+/-- `mem` agrees byte-for-byte with `rodata` mapped at `rodataBase`. -/
+def RodataMemAgree (rodata : ByteArray) (rodataBase : UInt64) (mem : UInt64 → UInt8) : Prop :=
+  ∀ i (hi : i < rodata.size), mem (rodataBase + UInt64.ofNat i) = rodata[i]
+
+/-- Stores whose bytes avoid `.rodata` preserve `RodataMemAgree`. -/
+theorem rodataMemAgree_storeBytes_outside (rodata : ByteArray) (rodataBase : UInt64)
+    (mem : UInt64 → UInt8) (addr : UInt64) (sz : MemSize) (val : UInt64)
+    (hAgree : RodataMemAgree rodata rodataBase mem)
+    (hSafe : ∀ k < memSizeNat sz, ¬ inRodataRegion rodata.size rodataBase (addr + UInt64.ofNat k)) :
+    RodataMemAgree rodata rodataBase (storeBytes mem addr sz val) := fun i hi =>
+  (storeBytes_eq_outside mem addr sz val _ fun k hk h => hSafe k hk ⟨i, hi, h.symm⟩).trans (hAgree i hi)
+
+/-- `RodataMemAgree` transfers from IR to machine memory when `.rodata` avoids all spill slots. -/
+theorem rodataMemAgree_of_IRRefinesMachSpill (alloc : AllocResult) (base total : Nat)
+    (outerSpills : UInt64 → Prop) (live : List VReg) (irst : IRState) (mst : MachState)
+    (rodata : ByteArray) (hRef : IRRefinesMachSpill alloc base total outerSpills live irst mst)
+    (hDisj : ∀ a, inRodataRegion rodata.size irst.rodataBase a →
+      ¬ (outerSpills a ∨ inFrameSpill irst.stackPtr base total a)) :
+    RodataMemAgree rodata irst.rodataBase irst.mem → RodataMemAgree rodata mst.rodataBase mst.mem :=
+  fun hAgree i hi =>
+    hRef.rodata_eq ▸ (hRef.mem_agree _ (hDisj _ ⟨i, hi, rfl⟩)).symm.trans (hAgree i hi)
+
+/-- Non-store IR statements preserve `RodataMemAgree`. -/
+theorem rodataMemAgree_evalIRStmt_nonStore (rodata : ByteArray) (s : Stmt) (irst irst' : IRState)
+    (hNonStore : match s with
+      | .store .. | .storeImm .. | .storeStack .. | .storeStackImm .. => False
+      | _ => True)
+    (hStep : evalIRStmt s irst = some irst')
+    (hAgree : RodataMemAgree rodata irst.rodataBase irst.mem) :
+    RodataMemAgree rodata irst'.rodataBase irst'.mem := by
+  cases s <;> simp only [evalIRStmt] at hStep hNonStore <;> (repeat' split at hStep) <;>
+    first | exact hNonStore.elim | (cases hStep <;> exact hAgree)
+
+/-- Straight-line non-memory `emitStmt` code preserves `RodataMemAgree` when frame spills avoid
+    `.rodata`. -/
+theorem rodataMemAgree_emitStmt_nonMem (f : Func) (alloc : AllocResult) (base total : Nat)
+    (s : Stmt) (cnt : Nat) (mst : MachState) (rodata : ByteArray)
+    (hsStraight : isStraightIRStmt s = true) (hNotMem : stmtIsNonMem s = true)
+    (hDstV : stmtDstValid base total alloc s = true)
+    (hDisj : ∀ a, inRodataRegion rodata.size mst.rodataBase a →
+      ¬ inFrameSpill (mst.regs Reg.r10) base total a)
+    (hAgree : RodataMemAgree rodata mst.rodataBase mst.mem) :
+    let mst' := execStraight (emitStmt f alloc s cnt #[]).1.toList mst
+    RodataMemAgree rodata mst'.rodataBase mst'.mem := fun i hi => by
+  rw [execStraight_rodata]
+  exact (emitStmt_nonMem_preserves_mem_outside_spill f alloc base total s cnt mst hsStraight hNotMem
+    hDstV _ (hDisj _ ⟨i, hi, rfl⟩)).trans (hAgree i hi)
+
+/-- Every interned `(data, off)` entry occurs verbatim in `pool.bytes` at `off`. -/
+def RodataPoolInv (pool : RodataPool) : Prop :=
+  ∀ d o, (d, o) ∈ pool.entries → o.toNat + d.size ≤ pool.bytes.size ∧
+    ∀ i (hi : i < d.size) (hLt : o.toNat + i < pool.bytes.size), pool.bytes[o.toNat + i] = d[i]
+
+theorem rodataPoolInv_empty : RodataPoolInv {} := fun _ _ h => nomatch h
+
+/-- `internAlignedBytes` returns a `max align 1`-aligned offset holding `data` verbatim, keeps all
+    prior bytes, and preserves `RodataPoolInv` (absent `UInt32` overflow). -/
+theorem internAlignedBytes_sound (pool : RodataPool) (data : ByteArray) (align : Nat)
+    (hInv : RodataPoolInv pool) (hFit : pool.bytes.size + max align 1 + data.size ≤ UInt32.size) :
+    let (pool', off) := pool.internAlignedBytes data align
+    off.toNat % max align 1 = 0 ∧ off.toNat + data.size ≤ pool'.bytes.size ∧
+    (∀ i (hi : i < data.size) (hLt : off.toNat + i < pool'.bytes.size),
+      pool'.bytes[off.toNat + i] = data[i]) ∧
+    (∀ j (hj : j < pool.bytes.size) (hLt : j < pool'.bytes.size), pool'.bytes[j] = pool.bytes[j]) ∧
+    RodataPoolInv pool' := by
+  unfold RodataPool.internAlignedBytes; dsimp only
+  have ha : 0 < max align 1 := Nat.le_max_right _ _
+  generalize max align 1 = a at ha hFit ⊢
+  cases hFind : pool.entries.find? (fun p => p.1 == data && p.2.toNat % a == 0) with
+  | some p =>
+    obtain ⟨d, off⟩ := p
+    obtain ⟨rfl, hm⟩ : d = data ∧ off.toNat % a = 0 := by simpa using List.find?_some hFind
+    have h := hInv _ _ (List.mem_of_find?_eq_some hFind)
+    exact ⟨hm, h.1, h.2, fun _ _ _ => rfl, hInv⟩
+  | none =>
+    dsimp only
+    have hr := Nat.mod_lt pool.bytes.size ha
+    have hp := Nat.mod_lt (a - pool.bytes.size % a) ha
+    have hdiv : (pool.bytes.size + (a - pool.bytes.size % a) % a) % a = 0 := by
+      rcases Nat.eq_zero_or_pos (pool.bytes.size % a) with h0 | h0
+      · simp [h0]
+      · rw [Nat.add_mod, Nat.mod_mod, Nat.mod_eq_of_lt (by omega : a - pool.bytes.size % a < a),
+          Nat.add_sub_cancel' (Nat.le_of_lt hr), Nat.mod_self]
+    generalize hP : pool.bytes ++ (⟨.replicate ((a - pool.bytes.size % a) % a) 0⟩ : ByteArray) = P
+    have hPs : P.size = pool.bytes.size + (a - pool.bytes.size % a) % a := by
+      subst hP; exact ByteArray.size_append.trans (congrArg _ Array.size_replicate)
+    have hpre : ∀ j (hj : j < pool.bytes.size) (h : j < P.size), P[j] = pool.bytes[j] := by
+      subst hP; exact fun j hj _ => ByteArray.getElem_append_left hj
+    have hO : P.size.toUInt32.toNat = P.size := by
+      rw [UInt32.toNat_ofNat', Nat.mod_eq_of_lt (by have : UInt32.size = 2 ^ 32 := rfl; omega)]
+    have hNew : P.size + data.size ≤ (P ++ data).size ∧ ∀ i (hi : i < data.size)
+        (h : P.size + i < (P ++ data).size), (P ++ data)[P.size + i] = data[i] :=
+      ⟨by simp, fun i hi h => by simp [ByteArray.getElem_append_right]⟩
+    simp only [hO]
+    refine ⟨hPs ▸ hdiv, hNew.1, hNew.2, fun j hj _ => ?_, fun d o hm => ?_⟩
+    · rw [ByteArray.getElem_append_left (by omega)]; exact hpre j hj _
+    rcases List.mem_cons.1 hm with h | h
+    · cases h; simpa only [hO] using hNew
+    obtain ⟨h1, h2⟩ := hInv d o h
+    refine ⟨by simp; omega, fun i hi _ => ?_⟩
+    rw [ByteArray.getElem_append_left (by omega), hpre _ (by omega)]; exact h2 i hi _
+
+/-- `rodata` holds the bytes of `tbl` at `roOff`. -/
+def RodataBytesU8 (tbl rodata : ByteArray) (roOff : Nat) : Prop :=
+  roOff + tbl.size ≤ rodata.size ∧
+  ∀ i (hi : i < tbl.size) (hLt : roOff + i < rodata.size), rodata[roOff + i] = tbl[i]
+
+/-- `rodata` holds `tbl : Array UInt16` at `roOff` in 2-byte little-endian layout. -/
+def RodataBytesU16LE (tbl : Array UInt16) (rodata : ByteArray) (roOff : Nat) : Prop :=
+  roOff + tbl.size * 2 ≤ rodata.size ∧ ∀ i (hi : i < tbl.size), ∀ j < 2,
+    ∀ hLt : roOff + i * 2 + j < rodata.size,
+      rodata[roOff + i * 2 + j] = (tbl[i] >>> (UInt16.ofNat j * 8)).toUInt8
+
+/-- `rodata` holds `tbl : Array UInt64` at `roOff` in 8-byte little-endian layout. -/
+def RodataBytesU64LE (tbl : Array UInt64) (rodata : ByteArray) (roOff : Nat) : Prop :=
+  roOff + tbl.size * 8 ≤ rodata.size ∧ ∀ i (hi : i < tbl.size), ∀ j < 8,
+    ∀ hLt : roOff + i * 8 + j < rodata.size,
+      rodata[roOff + i * 8 + j] = (tbl[i] >>> (UInt64.ofNat j * 8)).toUInt8
+
+private theorem byteSlice64_getElem (v s : UInt64) (k : Nat) (hs : s.toNat < 64) (hk : k < 64) :
+    ((v >>> s).toUInt8.toUInt64 <<< s).toBitVec[k] =
+      (decide (s.toNat ≤ k ∧ k - s.toNat < 8) && v.toBitVec[k]) := by
+  simp only [UInt64.toBitVec_shiftLeft, UInt8.toBitVec_toUInt64, UInt64.toBitVec_toUInt8,
+    UInt64.toBitVec_shiftRight, BitVec.shiftLeft_eq', BitVec.ushiftRight_eq', BitVec.toNat_umod,
+    UInt64.toNat_toBitVec, BitVec.getElem_shiftLeft, BitVec.getElem_setWidth, BitVec.getLsbD_setWidth,
+    BitVec.getLsbD_ushiftRight, show (64 : BitVec 64).toNat = 64 from rfl, Nat.mod_eq_of_lt hs]
+  by_cases h1 : s.toNat ≤ k
+  · rw [Nat.add_sub_cancel' h1]; simp [h1, Nat.not_lt.2 h1, BitVec.getLsbD_eq_getElem, hk]
+  · simp [h1, show k < s.toNat by omega]
+
+private theorem loadBytes_b2_of_bytes (mem : UInt64 → UInt8) (a : UInt64) (v : UInt16)
+    (h : ∀ j < 2, mem (a + UInt64.ofNat j) = (v >>> (UInt16.ofNat j * 8)).toUInt8) :
+    loadBytes mem a .b2 = v.toUInt64 := by
+  have h0 : mem a = v.toUInt8 := by simpa using h 0 (by decide)
+  have h1 : mem (a + 1) = (v >>> 8).toUInt8 := by simpa using h 1 (by decide)
+  simp only [loadBytes, h0, h1]
+  apply UInt64.eq_of_toBitVec_eq; ext k hk
+  simp only [UInt64.toBitVec_or, BitVec.getElem_or, UInt64.toBitVec_shiftLeft,
+    UInt8.toBitVec_toUInt64, UInt16.toBitVec_toUInt8, UInt16.toBitVec_toUInt64,
+    UInt16.toBitVec_shiftRight, BitVec.shiftLeft_eq', BitVec.ushiftRight_eq', BitVec.toNat_umod,
+    UInt64.toNat_toBitVec, BitVec.getElem_shiftLeft, BitVec.getElem_setWidth,
+    BitVec.getLsbD_setWidth, BitVec.getLsbD_ushiftRight, UInt16.toNat_toBitVec,
+    show UInt64.toNat 8 % BitVec.toNat (64 : BitVec 64) = 8 from rfl,
+    show UInt16.toNat 8 % BitVec.toNat (16 : BitVec 16) = 8 from rfl]
+  by_cases h8 : k < 8
+  · simp [h8]
+  · rw [Nat.add_sub_cancel' (Nat.le_of_not_lt h8)]
+    by_cases h16 : k < 16
+    · simp [h8, h16]; omega
+    · simp [h8, BitVec.getLsbD_of_ge v.toBitVec k (by omega)]
+
+private theorem u64_le_reassemble (v : UInt64) :
+    v.toUInt8.toUInt64 ||| ((v >>> 8).toUInt8.toUInt64 <<< 8) |||
+    ((v >>> 16).toUInt8.toUInt64 <<< 16) ||| ((v >>> 24).toUInt8.toUInt64 <<< 24) |||
+    ((v >>> 32).toUInt8.toUInt64 <<< 32) ||| ((v >>> 40).toUInt8.toUInt64 <<< 40) |||
+    ((v >>> 48).toUInt8.toUInt64 <<< 48) ||| ((v >>> 56).toUInt8.toUInt64 <<< 56) = v := by
+  apply UInt64.eq_of_toBitVec_eq; ext k hk
+  simp (disch := decide) only [UInt64.toBitVec_or, BitVec.getElem_or,
+    fun s hs => byteSlice64_getElem v s k hs hk]
+  simp only [UInt8.toBitVec_toUInt64, UInt64.toBitVec_toUInt8, BitVec.getElem_setWidth,
+    BitVec.getLsbD_setWidth, BitVec.getLsbD_eq_getElem hk]
+  by_cases hb : v.toBitVec[k] <;> simp [hb] <;> omega
+
+private theorem loadBytes_b8_of_bytes (mem : UInt64 → UInt8) (a v : UInt64)
+    (h : ∀ j < 8, mem (a + UInt64.ofNat j) = (v >>> (UInt64.ofNat j * 8)).toUInt8) :
+    loadBytes mem a .b8 = v := by
+  have h0 : mem a = v.toUInt8 := by simpa using h 0 (by decide)
+  have h' : ∀ j : UInt64, j.toNat < 8 → mem (a + j) = (v >>> (j * 8)).toUInt8 := fun j hj => by
+    simpa using h j.toNat hj
+  simp (disch := decide) only [loadBytes, h0, h']; exact u64_le_reassemble v
+
+private theorem signExt32_ofNat_small (n : Nat) (hn : n < 2147483648) :
+    signExt32 (Int32.ofInt n) = UInt64.ofNat n := by
+  apply UInt64.toNat_inj.mp
+  have : (Int32.size : Int) = 4294967296 := by decide
+  rw [signExt32, Int32.toInt_ofInt, Int.bmod_eq_of_le (by omega) (by omega), ← UInt64.toNat_toBitVec,
+    Int64.toBitVec_toUInt64, Int64.toBitVec_ofInt, BitVec.toNat_ofInt, UInt64.toNat_ofNat']
+  have : (2 ^ 64 : Nat) = 18446744073709551616 := by decide
+  omega
+
+/-- `base + roOff + (idx <<< s)` is the byte address `base + (roOff + idx * 2 ^ s)`. -/
+private theorem rodata_lsh_addr (b idx : UInt64) (roOff : UInt32) (imm : Int32) (s m : Nat)
+    (hs : s < 64) (hImm : signExt32 imm &&& 63 = UInt64.ofNat s) (hm : 2 ^ s = m) :
+    b + roOff.toUInt64 + evalBinImm .lsh64 idx imm = b + UInt64.ofNat (roOff.toNat + idx.toNat * m) := by
+  subst hm; rw [UInt64.add_assoc]; congr 1; apply UInt64.toNat_inj.mp
+  simp [evalBinImm, evalAlu64, BinOp.is32, BinOp.toAluOp, hImm, UInt64.toNat_add,
+    UInt64.toNat_shiftLeft, Nat.shiftLeft_eq, Nat.mod_eq_of_lt hs, Nat.mod_eq_of_lt (by omega : s < 2 ^ 64)]
+
+/-- Hardware `.b1` load from `.rodata` computes `rodataGetU8` for in-bounds `idx`. -/
+theorem loadBytes_rodataU8_eq (tbl rodata : ByteArray) (roOff : UInt32) (rodataBase idx : UInt64)
+    (mem : UInt64 → UInt8) (hSpan : RodataBytesU8 tbl rodata roOff.toNat)
+    (hAgree : RodataMemAgree rodata rodataBase mem) (hIdx : idx.toNat < tbl.size) :
+    loadBytes mem ((rodataBase + roOff.toUInt64) + idx) .b1 =
+      (LeanSVM.rodataGetU8 tbl idx).toUInt64 := by
+  have hLt : roOff.toNat + idx.toNat < rodata.size := by have := hSpan.1; omega
+  rw [show rodataBase + roOff.toUInt64 + idx = rodataBase + .ofNat (roOff.toNat + idx.toNat) by
+    simp [UInt64.add_assoc]]
+  simp only [loadBytes, hAgree _ hLt, hSpan.2 _ hIdx hLt, LeanSVM.rodataGetU8_of_lt tbl idx hIdx]
+
+/-- Hardware `.b2` load from `.rodata` computes `rodataGetU16` for in-bounds `idx`. -/
+theorem loadBytes_rodataU16_eq (tbl : Array UInt16) (rodata : ByteArray) (roOff : UInt32)
+    (rodataBase idx : UInt64) (mem : UInt64 → UInt8) (hSpan : RodataBytesU16LE tbl rodata roOff.toNat)
+    (hAgree : RodataMemAgree rodata rodataBase mem) (hIdx : idx.toNat < tbl.size) :
+    loadBytes mem ((rodataBase + roOff.toUInt64) + evalBinImm .lsh64 idx (Int32.ofInt 1)) .b2 =
+      (LeanSVM.rodataGetU16 tbl idx).toUInt64 := by
+  rw [rodata_lsh_addr _ _ _ _ 1 2 (by decide) (by decide) rfl, LeanSVM.rodataGetU16_of_lt tbl idx hIdx]
+  refine loadBytes_b2_of_bytes _ _ _ fun j hj => ?_
+  have hLt : roOff.toNat + idx.toNat * 2 + j < rodata.size := by have := hSpan.1; omega
+  rw [UInt64.add_assoc, ← UInt64.ofNat_add, hAgree _ hLt, hSpan.2 _ hIdx j hj hLt]
+
+/-- Hardware `.b8` load from `.rodata` computes `rodataGetU64` for in-bounds `idx`. -/
+theorem loadBytes_rodataU64_eq (tbl : Array UInt64) (rodata : ByteArray) (roOff : UInt32)
+    (rodataBase idx : UInt64) (mem : UInt64 → UInt8) (hSpan : RodataBytesU64LE tbl rodata roOff.toNat)
+    (hAgree : RodataMemAgree rodata rodataBase mem) (hIdx : idx.toNat < tbl.size) :
+    loadBytes mem ((rodataBase + roOff.toUInt64) + evalBinImm .lsh64 idx (Int32.ofInt 3)) .b8 =
+      LeanSVM.rodataGetU64 tbl idx := by
+  rw [rodata_lsh_addr _ _ _ _ 3 8 (by decide) (by decide) rfl, LeanSVM.rodataGetU64_of_lt tbl idx hIdx]
+  refine loadBytes_b8_of_bytes _ _ _ fun j hj => ?_
+  have hLt : roOff.toNat + idx.toNat * 8 + j < rodata.size := by have := hSpan.1; omega
+  rw [UInt64.add_assoc, ← UInt64.ofNat_add, hAgree _ hLt, hSpan.2 _ hIdx j hj hLt]
+
+/-- The in-bounds `rodataGetU64` sequence emitted by `Lower.emitRodataLookup` loads
+    `rodataGetU64 tbl idx`, leaving `mem`, `stackPtr` and `rodataBase` unchanged. -/
+theorem evalIRStmts_rodataU64_inBounds (tbl : Array UInt64) (rodata : ByteArray) (roOff : UInt32)
+    (idxReg baseReg offReg addrReg dstReg : VReg) (irst : IRState)
+    (hSpan : RodataBytesU64LE tbl rodata roOff.toNat)
+    (hAgree : RodataMemAgree rodata irst.rodataBase irst.mem)
+    (hIdx : (irst.vregs idxReg).toNat < tbl.size)
+    (hBaseNeIdx : baseReg ≠ idxReg) (hOffNeBase : offReg ≠ baseReg) :
+    ∃ irst', evalIRStmts [.constRodata baseReg roOff, .binImm .lsh64 offReg idxReg (Int32.ofInt 3),
+        .binOp .add64 addrReg baseReg offReg, .load .b8 dstReg addrReg 0] irst = some irst' ∧
+      irst'.vregs dstReg = LeanSVM.rodataGetU64 tbl (irst.vregs idxReg) ∧
+      irst'.mem = irst.mem ∧ irst'.stackPtr = irst.stackPtr ∧ irst'.rodataBase = irst.rodataBase := by
+  refine ⟨_, rfl, ?_, rfl, rfl, rfl⟩
+  simp [hBaseNeIdx.symm, hOffNeBase.symm, evalBinOp, evalAlu64, BinOp.is32, BinOp.toAluOp,
+    show signExt16 0 = 0 from rfl]
+  exact loadBytes_rodataU64_eq tbl rodata roOff _ _ _ hSpan hAgree hIdx
+
+/-- The `brCmpImm .uge idxReg tbl.size` bounds check of `Lower.emitRodataLookup` branches to
+    `oobBlk` exactly when `tbl.size ≤ idx`, matching total `rodataGetU64` on every `idx`. -/
+theorem evalIRTerm_rodataBoundsCheck_exact (tbl : Array UInt64) (idxReg : VReg)
+    (oobBlk inBBlk : BlockId) (irst : IRState) (hFits : tbl.size ≤ 0x7FFFFFFF) :
+    evalIRTerm (.brCmpImm .uge idxReg (Int32.ofInt (tbl.size : Int)) oobBlk #[] inBBlk #[]) irst =
+      if tbl.size ≤ (irst.vregs idxReg).toNat then .jump oobBlk #[] else .jump inBBlk #[] := by
+  simp [evalIRTerm, signExt32_ofNat_small tbl.size (by omega), CmpOp.evalU64, UInt64.le_iff_toNat_le,
+    Nat.mod_eq_of_lt (by omega : tbl.size < 2 ^ 64)]
+
+/-- Per-statement allocation certificate consumed by `evalIRStmt_refines_emitStmt_spill`. -/
+def StmtSpillCert (alloc : AllocResult) (base total : Nat) (s : Stmt) (liveAfter : List VReg) : Prop :=
+  stmtDstValid base total alloc s = true ∧ stmtRegSafety alloc s liveAfter = true ∧
+  (∀ u ∈ s.usedRegs.toList, vregLocValid base total alloc u = true) ∧
+  (∀ d, s.defReg? = some d → ∀ u ∈ liveAfter, u ≠ d →
+    locsConflict (getLoc alloc d) (getLoc alloc u) = false) ∧
+  ∀ u ∈ liveAfter, vregLocValid base total alloc u = true
+
+/-- **HEADLINE THEOREM (`evalIRStmts_refines_rodataU64_inBounds_spill`)**: the compiled in-bounds
+    `rodataGetU64` lookup, run from an `IRRefinesMachSpill` state whose `.rodata` avoids all spill
+    slots, puts `rodataGetU64 tbl idx` in `dstReg` and preserves `IRRefinesMachSpill` and
+    `RodataMemAgree`. -/
+theorem evalIRStmts_refines_rodataU64_inBounds_spill (f : Func) (alloc : AllocResult)
+    (base total : Nat) (outerSpills : UInt64 → Prop) (tbl : Array UInt64) (rodata : ByteArray)
+    (roOff : UInt32) (idxReg baseReg offReg addrReg dstReg : VReg) (liveAfter : List VReg)
+    (irst : IRState) (mst : MachState) (cnt : Nat)
+    (hSpan : RodataBytesU64LE tbl rodata roOff.toNat)
+    (hAgree : RodataMemAgree rodata irst.rodataBase irst.mem)
+    (hDisj : ∀ a, inRodataRegion rodata.size irst.rodataBase a →
+      ¬ (outerSpills a ∨ inFrameSpill irst.stackPtr base total a))
+    (hIdx : (irst.vregs idxReg).toNat < tbl.size)
+    (hBaseNeIdx : baseReg ≠ idxReg) (hOffNeBase : offReg ≠ baseReg) :
+    let s0 := Stmt.constRodata baseReg roOff
+    let s1 := Stmt.binImm .lsh64 offReg idxReg (Int32.ofInt 3)
+    let s2 := Stmt.binOp .add64 addrReg baseReg offReg
+    let s3 := Stmt.load .b8 dstReg addrReg 0
+    let l3 := liveBeforeStmt s3 liveAfter
+    let l2 := liveBeforeStmt s2 l3
+    let l1 := liveBeforeStmt s1 l2
+    IRRefinesMachSpill alloc base total outerSpills (liveBeforeStmt s0 l1) irst mst →
+    StmtSpillCert alloc base total s0 l1 → StmtSpillCert alloc base total s1 l2 →
+    StmtSpillCert alloc base total s2 l3 → StmtSpillCert alloc base total s3 liveAfter →
+    let e0 := emitStmt f alloc s0 cnt #[]
+    let e1 := emitStmt f alloc s1 e0.2 #[]
+    let e2 := emitStmt f alloc s2 e1.2 #[]
+    let mst' := execStraight (e0.1.toList ++ e1.1.toList ++ e2.1.toList ++
+      (emitStmt f alloc s3 e2.2 #[]).1.toList) mst
+    ∃ irst', evalIRStmts [s0, s1, s2, s3] irst = some irst' ∧
+      irst'.vregs dstReg = LeanSVM.rodataGetU64 tbl (irst.vregs idxReg) ∧
+      IRRefinesMachSpill alloc base total outerSpills liveAfter irst' mst' ∧
+      RodataMemAgree rodata mst'.rodataBase mst'.mem := by
+  intro s0 s1 s2 s3 l3 l2 l1 hRef c0 c1 c2 c3 e0 e1 e2 mst'
+  obtain ⟨irst', hEv, hDst, -⟩ := evalIRStmts_rodataU64_inBounds tbl rodata roOff idxReg baseReg
+    offReg addrReg dstReg irst hSpan hAgree hIdx hBaseNeIdx hOffNeBase
+  obtain rfl : irst' = _ := Option.some.inj (hEv.symm.trans rfl)
+  have r1 : IRRefinesMachSpill alloc base total outerSpills l1 _ (execStraight e0.1.toList mst) :=
+    evalIRStmt_refines_emitStmt_spill f alloc base total outerSpills s0 l1 rfl rfl c0.1 c0.2.2.1
+      c0.2.1 c0.2.2.2.1 c0.2.2.2.2 _ _ mst cnt trivial rfl hRef
+  have r2 : IRRefinesMachSpill alloc base total outerSpills l2 _ (execStraight e1.1.toList _) :=
+    evalIRStmt_refines_emitStmt_spill f alloc base total outerSpills s1 l2 rfl rfl c1.1 c1.2.2.1
+      c1.2.1 c1.2.2.2.1 c1.2.2.2.2 _ _ _ e0.2 trivial rfl r1
+  have r3 : IRRefinesMachSpill alloc base total outerSpills l3 _ (execStraight e2.1.toList _) :=
+    evalIRStmt_refines_emitStmt_spill f alloc base total outerSpills s2 l3 rfl rfl c2.1 c2.2.2.1
+      c2.2.1 c2.2.2.2.1 c2.2.2.2.2 _ _ _ e1.2 trivial rfl r2
+  have r4 : IRRefinesMachSpill alloc base total outerSpills liveAfter _
+      (execStraight (emitStmt f alloc s3 e2.2 #[]).1.toList _) :=
+    evalIRStmt_refines_emitStmt_spill f alloc base total outerSpills s3 liveAfter rfl rfl c3.1
+      c3.2.2.1 c3.2.1 c3.2.2.2.1 c3.2.2.2.2 _ _ _ e2.2 (by
+        intro k (hk : k < 8)
+        refine hDisj _ ⟨roOff.toNat + (irst.vregs idxReg).toNat * 8 + k, by have := hSpan.1; omega, ?_⟩
+        simp only [IRState.setVReg_same, IRState.setVReg_ne _ _ _ _ hBaseNeIdx.symm,
+          IRState.setVReg_ne _ _ _ _ hOffNeBase.symm, show ∀ x y, evalBinOp .add64 x y = x + y from
+          fun _ _ => rfl]
+        rw [rodata_lsh_addr _ _ _ _ 3 8 (by decide) (by decide) rfl, show signExt16 0 = 0 from rfl,
+          UInt64.add_zero, UInt64.add_assoc, ← UInt64.ofNat_add]) rfl r3
+  simp only [mst', execStraight_append]
+  exact ⟨_, hEv, hDst, r4,
+    rodataMemAgree_of_IRRefinesMachSpill alloc base total outerSpills liveAfter _ _ rodata r4 hDisj hAgree⟩
+
 end LeanSVM.Compiler.ProgramRefinement

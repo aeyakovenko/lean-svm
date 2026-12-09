@@ -5303,6 +5303,18 @@ theorem stmtDstValid_sound (base total : Nat) (alloc : AllocResult) (s : Stmt) (
     · intro d' val v hs himm; subst hs; subst himm
       exact eq_of_beq h.2
 
+/-- **THEOREM (`checkProgramRodata_sound`)**: every `.constRodata` offset in `prog.entry` and its
+    helpers is `< prog.rodata.size`, and every `rodataSpans` entry is a non-empty, in-bounds span
+    that does not wrap `UInt32`. -/
+theorem checkProgramRodata_sound (prog : Program) (h : checkProgramRodata prog = true) :
+    (∀ f ∈ prog.entry :: prog.helpers.toList, ∀ blk ∈ f.blocks.toList, ∀ d roOff,
+      .constRodata d roOff ∈ blk.stmts.toList → roOff.toNat < prog.rodata.size) ∧
+    ∀ sp ∈ prog.rodataSpans.toList, 0 < sp.2.toNat ∧ sp.1.toNat + sp.2.toNat ≤ prog.rodata.size ∧
+      sp.1.toNat + sp.2.toNat ≤ UInt32.size := by
+  simp only [checkProgramRodata, checkFuncRodataOffsets, rodataSpanInBounds, Bool.and_eq_true,
+    List.all_eq_true, decide_eq_true_eq] at h
+  exact ⟨fun f hf blk hb d o hs => of_decide_eq_true (h.1 f hf blk hb _ hs), fun sp hsp => and_assoc.1 (h.2 sp hsp)⟩
+
 /-- **THEOREM (`checkBlocksCFG` & `checkProgramCFG` Structural Soundness)**:
     Whenever `checkProgramCFG prog = true`:
     1. Every `.call _ lbl _` in `prog.entry` or any helper resolves to a concrete helper
@@ -5360,6 +5372,15 @@ theorem checkProgramCFG_sound (prog : Program) (h : checkProgramCFG prog = true)
     have hmemLbl := List.contains_iff_mem.mp hlbl
     rcases List.mem_map.mp hmemLbl with ⟨hfn, hfnMem, hfnEq⟩
     exact ⟨hfn, hfnMem, hfnEq⟩
+
+/-- `checkProgramCFG` implies the `.rodata` bounds safety of `checkProgramRodata_sound`. -/
+theorem checkProgramCFG_rodata_sound (prog : Program) (h : checkProgramCFG prog = true) :
+    (∀ f ∈ prog.entry :: prog.helpers.toList, ∀ blk ∈ f.blocks.toList, ∀ d roOff,
+      .constRodata d roOff ∈ blk.stmts.toList → roOff.toNat < prog.rodata.size) ∧
+    ∀ sp ∈ prog.rodataSpans.toList, 0 < sp.2.toNat ∧ sp.1.toNat + sp.2.toNat ≤ prog.rodata.size ∧
+      sp.1.toNat + sp.2.toNat ≤ UInt32.size := by
+  simp only [checkProgramCFG, Bool.and_eq_true] at h
+  exact checkProgramRodata_sound prog h.1.1.1.1.1.1.1.1
 
 /-- **THEOREM (`checkStmtsBackward` Per-Statement Soundness Certificate)**:
     Whenever `checkStmtsBackward base total alloc revStmts liveAtTerm = some liveBefore`,

@@ -1081,6 +1081,32 @@ end SolanaM
 @[noinline] def rawStoreU64 (ptr : Ptr) (val : UInt64) (s : SvmState) : SvmStep Unit :=
   .ok () (s.writeU64 ptr val)
 
+/-! ### Static Read-Only `.rodata` Lookup Primitives (Zero Heap Allocation!)
+Total reads from compile-time constant tables in `.rodata`: `tbl[idx]` if in bounds, else `0`. -/
+
+@[noinline] def rodataGetU8 (tbl : ByteArray) (idx : UInt64) : UInt8 :=
+  if h : idx.toNat < tbl.size then tbl[idx.toNat] else 0
+@[noinline] def rodataGetU16 (tbl : Array UInt16) (idx : UInt64) : UInt16 :=
+  if h : idx.toNat < tbl.size then tbl[idx.toNat] else 0
+@[noinline] def rodataGetU64 (tbl : Array UInt64) (idx : UInt64) : UInt64 :=
+  if h : idx.toNat < tbl.size then tbl[idx.toNat] else 0
+
+theorem rodataGetU8_of_lt (tbl : ByteArray) (idx : UInt64) (h : idx.toNat < tbl.size) :
+    rodataGetU8 tbl idx = tbl[idx.toNat] := by simp [rodataGetU8, h]
+theorem rodataGetU8_of_ge (tbl : ByteArray) (idx : UInt64) (h : tbl.size ≤ idx.toNat) :
+    rodataGetU8 tbl idx = 0 := by simp [rodataGetU8, Nat.not_lt_of_ge h]
+theorem rodataGetU8_empty (idx : UInt64) : rodataGetU8 .empty idx = 0 := rodataGetU8_of_ge _ _ (Nat.zero_le _)
+theorem rodataGetU16_of_lt (tbl : Array UInt16) (idx : UInt64) (h : idx.toNat < tbl.size) :
+    rodataGetU16 tbl idx = tbl[idx.toNat] := by simp [rodataGetU16, h]
+theorem rodataGetU16_of_ge (tbl : Array UInt16) (idx : UInt64) (h : tbl.size ≤ idx.toNat) :
+    rodataGetU16 tbl idx = 0 := by simp [rodataGetU16, Nat.not_lt_of_ge h]
+theorem rodataGetU16_empty (idx : UInt64) : rodataGetU16 #[] idx = 0 := rodataGetU16_of_ge _ _ (Nat.zero_le _)
+theorem rodataGetU64_of_lt (tbl : Array UInt64) (idx : UInt64) (h : idx.toNat < tbl.size) :
+    rodataGetU64 tbl idx = tbl[idx.toNat] := by simp [rodataGetU64, h]
+theorem rodataGetU64_of_ge (tbl : Array UInt64) (idx : UInt64) (h : tbl.size ≤ idx.toNat) :
+    rodataGetU64 tbl idx = 0 := by simp [rodataGetU64, Nat.not_lt_of_ge h]
+theorem rodataGetU64_empty (idx : UInt64) : rodataGetU64 #[] idx = 0 := rodataGetU64_of_ge _ _ (Nat.zero_le _)
+
 /-! ### Stack Buffer Allocation Intrinsic (Zero Heap Allocation!) -/
 
 /-- Allocate `size` bytes (8-byte aligned) on the sBPF stack frame (`r10 - offset`).

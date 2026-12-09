@@ -200,6 +200,18 @@ def RodataPool.internBytes (pool : RodataPool) (data : ByteArray) : RodataPool �
     let bytes' := pool.bytes ++ data
     ({ bytes := bytes', entries := (data, off) :: pool.entries }, off)
 
+/-- Intern `data` at an offset divisible by `max align 1`, zero-padding `.rodata` up to that
+    boundary and only deduplicating against suitably aligned entries. -/
+def RodataPool.internAlignedBytes (pool : RodataPool) (data : ByteArray) (align : Nat) :
+    RodataPool × UInt32 :=
+  let a := max align 1
+  match pool.entries.find? (fun p => p.1 == data && p.2.toNat % a == 0) with
+  | some (_, off) => (pool, off)
+  | none =>
+    let padded := pool.bytes ++ ⟨.replicate ((a - pool.bytes.size % a) % a) 0⟩
+    ({ bytes := padded ++ data, entries := (data, padded.size.toUInt32) :: pool.entries },
+      padded.size.toUInt32)
+
 def RodataPool.internString (pool : RodataPool) (s : String) : RodataPool × UInt32 × UInt64 :=
   let utf8 := s.toUTF8
   let (pool', off) := pool.internBytes utf8
@@ -209,6 +221,7 @@ structure Program where
   entry   : Func
   helpers : Array Func := #[]
   rodata  : ByteArray
+  rodataSpans : Array (UInt32 × UInt32) := #[]
 
 /-! ### Statement / Terminator Queries -/
 

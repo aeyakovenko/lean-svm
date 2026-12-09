@@ -1780,6 +1780,12 @@ fn bench_vs_rust() {
     println!("\n==================================================================================");
     println!("  HEAD-TO-HEAD BENCHMARK: LeanSVM (Lean 4) vs Hand-Rolled `#![no_std]` Rust (LLVM 22 -O3)");
     println!("==================================================================================");
+    let rust_noop_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../build/rust/rust_noop.so");
+    if !rust_noop_path.exists() {
+        println!("  [SKIP] Rust baselines not built (Solana platform-tools not installed at $SOLANA_TOOLS)");
+        println!("==================================================================================");
+        return;
+    }
 
     // 1. Noop
     let lean_noop = load_so("noop.so");
@@ -2088,6 +2094,71 @@ fn test_pda_return_data() {
     );
 }
 
+/// `(.text, .rodata)` section sizes in bytes, read from the ELF64 section headers.
+fn elf_text_rodata(elf: &[u8]) -> (usize, usize) {
+    let rd = |o: usize, n: usize| elf[o..o + n].iter().rev().fold(0usize, |a, &b| a << 8 | b as usize);
+    let (shoff, shent) = (rd(40, 8), rd(58, 2));
+    let shstr = rd(shoff + rd(62, 2) * shent + 24, 8);
+    let (mut text, mut ro) = (0, 0);
+    for h in (0..rd(60, 2)).map(|i| shoff + i * shent) {
+        let name = &elf[shstr + rd(h, 4)..];
+        match &name[..name.iter().position(|&b| b == 0).unwrap()] {
+            b".text" => text = rd(h + 32, 8),
+            b".rodata" => ro = rd(h + 32, 8),
+            _ => {}
+        }
+    }
+    (text, ro)
+}
+
+fn rodata_lut_val(i: u64) -> u64 {
+    i.wrapping_add(1).wrapping_mul(0x9E3779B97F4A7C15) ^ i.wrapping_mul(0x100000001B3)
+}
+
+fn test_rodata_luts() {
+    println!("  --- Static .rodata LUT Benchmark (128-entry UInt64 table, --certify) ---");
+    for (so, label) in [("branch_lut.so", "if/match tree"), ("rodata_lut.so", "unmasked LUT"),
+                        ("rodata_lut_masked.so", "VRange mask"), ("rodata_lut_widths.so", "u8/u16/u64")] {
+        let (elf, mut svm, payer, prog) = (load_so(so), LiteSVM::new(), Keypair::new(), Address::new_unique());
+        svm.add_program(prog, &elf).unwrap();
+        svm.airdrop(&payer.pubkey(), 10_000_000_000).unwrap();
+        // Run `idx` against a fresh 32-byte output account; returns (4 output words, CUs, logs).
+        let mut run = |idx: u64| {
+            let out = Address::new_unique();
+            svm.set_account(out, Account { lamports: 10_000_000, data: vec![0xAA; 32], owner: prog, ..Default::default() }).unwrap();
+            let ix = Instruction { program_id: prog, accounts: vec![AccountMeta::new(out, false)], data: idx.to_le_bytes().to_vec() };
+            let meta = send_ix(&mut svm, &payer, &[], ix).unwrap_or_else(|e| panic!("{so}: idx={idx} failed: {e:?}"));
+            let d = svm.get_account(&out).unwrap().data;
+            let w: [u64; 4] = std::array::from_fn(|k| u64::from_le_bytes(d[8 * k..8 * k + 8].try_into().unwrap()));
+            (w, meta.compute_units_consumed, meta.logs)
+        };
+        let (text, ro) = elf_text_rodata(&elf);
+        print!("  {so:<20} ({label:<13}) | ELF={:>5} B | .text={text:>4} B ({:>3} insns) | .rodata={ro:>4} B", elf.len(), text / 8);
+        let wrap = so == "rodata_lut_masked.so";
+        if so == "rodata_lut_widths.so" {
+            let (t8, t16) = ([0x12u64, 0x34, 0x56, 0x78, 0x9A], [0x1122u64, 0x3344, 0x5566, 0x7788]);
+            for idx in [0u64, 1, 2, 3, 4, 5, 6, 127, 128, u64::MAX] {
+                let (w, _, logs) = run(idx);
+                assert!(logs.iter().any(|l| l.contains("abcd")), "{so}: expected log 'abcd' in {logs:?}");
+                let i = idx as usize;
+                let lut = if idx < 128 { rodata_lut_val(idx) } else { 0 };
+                let exp = [*t8.get(i).unwrap_or(&0), *t16.get(i).unwrap_or(&0), lut, 0];
+                assert_eq!(w, exp, "{so}: [u8, u16, u64, empty #[]] mismatch at idx={idx}");
+            }
+            println!(" | [PASS] aligned u8/u16/u64 + empty #[] + OOB=0");
+            continue;
+        }
+        let cus: Vec<u64> = (0..128).chain([128, 129, 255, 1000, u64::MAX]).map(|idx| {
+            let ((w, cu, _), exp) = (run(idx), if idx < 128 || wrap { rodata_lut_val(idx & 127) } else { 0 });
+            assert_eq!(w[0], exp, "{so}: mismatch at idx={idx}: got 0x{:016x}, expected 0x{exp:016x}", w[0]);
+            cu
+        }).collect();
+        let (inb, oob) = cus.split_at(128);
+        let (min, max, avg) = (inb.iter().min().unwrap(), inb.iter().max().unwrap(), inb.iter().sum::<u64>() as f64 / 128.0);
+        println!(" | CU min/avg/max={min}/{avg:.1}/{max} | {}={}", if wrap { "wrap" } else { "OOB" }, oob[0]);
+    }
+}
+
 fn main() {
     println!("==================================================================================");
     println!("  lean-svm Full LiteSVM Verification & CU Benchmarks (SPL Token + Token-2022)");
@@ -2098,6 +2169,7 @@ fn main() {
     test_hashcheck();
     test_keccak256();
     test_pda_return_data();
+    test_rodata_luts();
     test_amm();
     test_lending();
     test_dutch_auction();

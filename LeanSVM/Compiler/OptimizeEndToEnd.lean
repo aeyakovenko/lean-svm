@@ -2869,7 +2869,8 @@ def validateOptProgram (rawProg optProg : Program) (cert : OptProgramCert) : Boo
       decide (h1.blocks = h2.blocks) &&
       (h1.stackAllocBytes == h2.stackAllocBytes)) &&
   (rawProg.rodata.data == optProg.rodata.data) &&
-  (rawProg.entry.stackAllocBytes == optProg.entry.stackAllocBytes)
+  (rawProg.entry.stackAllocBytes == optProg.entry.stackAllocBytes) &&
+  decide (rawProg.rodataSpans = optProg.rodataSpans)
 
 /-- Helper lemma extracting entry arity preservation from `validateOptProgram`. -/
 theorem validateOptProgram_entry_params_eq {σ : Type} (sys : IRSyscallSem σ) (hMemset : MemsetSyscallSpec sys)
@@ -2879,7 +2880,15 @@ theorem validateOptProgram_entry_params_eq {σ : Type} (sys : IRSyscallSem σ) (
   unfold validateOptProgram at hValid
   simp only [Bool.and_eq_true] at hValid
   exact (validateFuncOptTrace_sound sys hMemset rawProg.entry optProg.entry cert.entryTrace
-    hValid.1.1.1.1.1.1.1.2).2.1
+    hValid.1.1.1.1.1.1.1.1.2).2.1
+
+/-- Helper lemma extracting `.rodataSpans` preservation from `validateOptProgram`. -/
+theorem validateOptProgram_rodataSpans_eq (rawProg optProg : Program) (cert : OptProgramCert)
+    (hValid : validateOptProgram rawProg optProg cert = true) :
+    rawProg.rodataSpans = optProg.rodataSpans := by
+  unfold validateOptProgram at hValid
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hValid
+  exact hValid.2
 
 /-- **MAIN THEOREM (`validateOptProgram` Whole-Program End-to-End Soundness)**:
     Whenever `validateOptProgram rawProg optProg cert = true` and `sys` satisfies
@@ -2901,7 +2910,7 @@ theorem validateOptProgram_sound {σ : Type} (sys : IRSyscallSem σ) (hMemset : 
     rawProg.entry.stackAllocBytes = optProg.entry.stackAllocBytes := by
   unfold validateOptProgram at hValid
   simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, List.all_eq_true] at hValid
-  rcases hValid with ⟨⟨⟨⟨⟨⟨⟨⟨⟨hHSz, hTrLen⟩, hEntryTr⟩, hHelpTr⟩, hPrEPar⟩, hPrEBlk⟩, hPrHSz⟩, hPrHAll⟩, hRodata⟩, hStack⟩
+  rcases hValid with ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨hHSz, hTrLen⟩, hEntryTr⟩, hHelpTr⟩, hPrEPar⟩, hPrEBlk⟩, hPrHSz⟩, hPrHAll⟩, hRodata⟩, hStack⟩, _hSpans⟩
   let midProg : Program := { rawProg with entry := optProg.entry, helpers := cert.optHelpers }
   let pruned := removeDeadHelpers midProg
   have ⟨_, _, hEntryEq⟩ := validateFuncOptTrace_sound sys hMemset rawProg.entry optProg.entry cert.entryTrace hEntryTr

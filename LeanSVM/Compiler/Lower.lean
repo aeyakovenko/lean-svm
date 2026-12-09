@@ -243,6 +243,8 @@ structure LowerState where
   trapDeclCache     : Std.HashMap Name Bool := {}
   /-- Memo for `codeMayEscapeStackAlloc` (per auto-outline candidate). -/
   stackEscCache     : Std.HashMap Name Bool := {}
+  /-- Registered read-only lookup table spans `(roOff, tableByteLen)` for `Validate`. -/
+  rodataSpans       : Array (UInt32 × UInt32) := #[]
 
 abbrev LowerM := StateT LowerState (Except String)
 
@@ -300,6 +302,9 @@ private def internString (s : String) : LowerM (UInt32 × UInt64) := do
   let (pool', off, len) := st.rodata.internString s
   set { st with rodata := pool' }
   return (off, len)
+
+private def isRodataLookupName (n : Name) : Bool :=
+  n == ``LeanSVM.rodataGetU8 || n == ``LeanSVM.rodataGetU16 || n == ``LeanSVM.rodataGetU64
 
 /-- Allocate `size` bytes (8-byte aligned) on the sBPF stack frame (`r10 - total`), 0 heap! -/
 private def allocStack (size : Nat) : LowerM VReg := do
@@ -1549,7 +1554,7 @@ private partial def codeMayFail (env : Environment) (c : Code .pure)
            baseName == ``LeanSVM.SolanaM.require || baseName == ``LeanSVM.sysInvokeSignedC ||
            baseName == ``Nat.add || baseName == ``Nat.mul then
           true
-        else if baseName == ``LeanSVM.SvmStep.ok || isCtor env baseName then
+        else if baseName == ``LeanSVM.SvmStep.ok || isCtor env baseName || isRodataLookupName baseName then
           false
         else if (hardwareIntrinsicRuntimeArity? baseName).isSome then
           false
@@ -1666,7 +1671,7 @@ private def isNonPointerPropagatingPrim (baseName : Name) : Bool :=
   baseName == ``LeanSVM.sysGetRent || baseName == ``LeanSVM.sysSetReturnData ||
   baseName == ``LeanSVM.sysGetReturnData || baseName == ``LeanSVM.sysCreateProgramAddress ||
   baseName == ``LeanSVM.sysTryFindProgramAddress ||
-  baseName == ``LeanSVM.sysInvokeSignedC ||
+  baseName == ``LeanSVM.sysInvokeSignedC || isRodataLookupName baseName ||
   baseName == ``UInt64.decEq || baseName == `UInt64.beq ||
   baseName == ``UInt64.decLt || baseName == `UInt64.blt ||
   baseName == ``UInt64.decLe || baseName == `UInt64.ble ||
@@ -5578,6 +5583,7 @@ private def shouldAutoOutline (env : Environment) (callCounts : Std.HashMap Name
   else if ns.startsWith "UInt" || ns.startsWith "Bool." || ns.startsWith "Nat." ||
           ns.startsWith "Decidable." || ns.startsWith "LeanSVM.raw" || ns.startsWith "LeanSVM.sys" ||
           ns.startsWith "LeanSVM.load" || ns.startsWith "LeanSVM.store" ||
+          ns.startsWith "LeanSVM.rodataGet" ||
           ns.startsWith "LeanSVM.checked" || ns.startsWith "LeanSVM.SolanaM." ||
           ns.startsWith "LeanSVM.stackAlloc" || ns.startsWith "LeanSVM.Input.parse" ||
           (ns.startsWith "LeanSVM.AccountView." && n != `LeanSVM.AccountView.nextCursor) then
@@ -5975,6 +5981,323 @@ private def checkTrapErrArgs (decl : LetDecl .pure) : LowerM Unit := do
       s!"its `SvmStep` argument (or a value derived from it), which may be the result of `{origin}`; " ++
       "compiled sBPF ABORTS the transaction on that syscall error instead of returning `.err`")
 
+/-! ### Compile-Time Constant Table Evaluation & `.rodata` Lowering -/
+
+private inductive ConstVal where
+  | erased
+  | nat (n : Nat)
+  | uint (bits : UInt64)
+  | arr (elems : Array ConstVal)
+  | bytes (data : ByteArray)
+  | list (elems : List ConstVal)
+  | lam (fnName : Name) (captured : Array ConstVal)
+  | ctor (tag : Nat) (fields : Array ConstVal)
+  deriving Inhabited
+
+private def ConstVal.toNat? : ConstVal → Option Nat
+  | .nat n => some n
+  | .uint u => some u.toNat
+  | .ctor 0 #[x] | .ctor 0 #[x, .erased] => x.toNat?
+  | _ => none
+
+private def ConstVal.toUInt64? (v : ConstVal) : Option UInt64 := v.toNat?.map (·.toUInt64)
+
+private def ConstVal.toBool? : ConstVal → Option Bool
+  | .uint u => some (u != 0)
+  | .nat n => some (n != 0)
+  | .ctor 0 _ => some false
+  | .ctor 1 _ => some true
+  | _ => none
+
+private def ConstVal.toByteArray? : ConstVal → Option ByteArray
+  | .bytes data => some data
+  | .arr elems | .ctor 0 #[.arr elems] | .ctor 0 #[.arr elems, _] =>
+    elems.foldlM (init := .emptyWithCapacity elems.size) fun acc e => e.toUInt64?.map (acc.push ·.toUInt8)
+  | _ => none
+
+private def ConstVal.toArrayUInt64? : ConstVal → Option (Array UInt64)
+  | .arr elems => elems.mapM (·.toUInt64?)
+  | _ => none
+
+private def isConstTableBuilderName (n : Name) : Bool :=
+  #[``Array.mkEmpty, `Array.empty, `Array.emptyWithCapacity, ``Array.push, ``Array.ofFn,
+    `Array.replicate, `Array.mkArray, ``Array.append, ``Array.toList, `ByteArray.empty,
+    ``ByteArray.emptyWithCapacity, ``ByteArray.mk, ``ByteArray.push, ``ByteArray.append,
+    ``List.nil, ``List.cons, ``List.toArray, ``List.append, ``List.replicate].contains n
+
+private def isTableOrLamType (ty : Expr) : Bool :=
+  let t := ty.consumeMData
+  t.isForall || t.getAppFn.constName?.any ([``ByteArray, ``Array, ``List, `Vector].contains ·)
+
+private def evalConstArg (cEnv : Std.HashMap FVarId ConstVal) : Arg .pure → Option ConstVal
+  | .fvar fid => cEnv.get? fid
+  | _ => some .erased
+
+/-- Lower `rodataGetU{8,16,64} tbl idx` (`w`-byte LE elements) to a bounds-checked `.rodata` load
+    (out of bounds → `0`). -/
+private def emitRodataLookup (w : Nat) (arr : Array UInt64) (idxVal : Val) : LowerM Val := do
+  if arr.isEmpty then return .reg (← emitConst 0)
+  let data := arr.foldl (init := .emptyWithCapacity (arr.size * w)) fun out v =>
+    (List.range w).foldl (fun o i => o.push (v >>> (8 * i).toUInt64).toUInt8) out
+  let st ← get
+  let (pool', roOff) := st.rodata.internAlignedBytes data w
+  if roOff.toNat + data.size > UInt32.size then
+    throw s!"rodata table exceeds 32-bit rodata offset space ({roOff.toNat + data.size} bytes)"
+  let span := (roOff, data.size.toUInt32)
+  set { st with rodata := pool',
+                rodataSpans := if st.rodataSpans.contains span then st.rodataSpans else st.rodataSpans.push span }
+  let idxReg ← valToReg idxVal
+  let oobBlk ← newBlock #[]
+  let inBBlk ← newBlock #[]
+  let resReg ← freshVReg
+  let joinBlk ← newBlock #[resReg]
+  if arr.size ≤ 0x7FFFFFFF then
+    setTerm (.brCmpImm .uge idxReg (Int32.ofInt (arr.size : Int)) oobBlk #[] inBBlk #[])
+  else
+    setTerm (.brCmp .uge idxReg (← emitCheckedNatLit arr.size) oobBlk #[] inBBlk #[])
+  switchBlock oobBlk
+  setTerm (.jmp joinBlk #[← emitConst 0])
+  switchBlock inBBlk
+  let baseReg ← freshVReg
+  emit (.constRodata baseReg roOff)
+  let offReg ← if w == 1 then pure idxReg else do
+    let r ← freshVReg
+    emit (.binImm .lsh64 r idxReg (Int32.ofInt w.log2))
+    pure r
+  let addrReg ← freshVReg
+  emit (.binOp .add64 addrReg baseReg offReg)
+  let loadedReg ← freshVReg
+  emit (.load (match w with | 1 => .b1 | 2 => .b2 | _ => .b8) loadedReg addrReg 0)
+  setTerm (.jmp joinBlk #[loadedReg])
+  switchBlock joinBlk
+  return .reg resReg
+
+private def uintWidth? (pfx s : String) : Option Nat := [8, 16, 32, 64].find? fun w => s!"{pfx}{w}" == s
+
+/-- Fold `UInt{8,16,32,64}.op` with exact `w`-bit wraparound/shift/div/mod/compare semantics. -/
+private def evalUIntPrim? (baseName : Name) (a0 a1 : ConstVal) : Option ConstVal := do
+  let .str (.str .anonymous ty) op := baseName | none
+  let w ← uintWidth? "UInt" ty
+  let m := 2 ^ w
+  let x := (← a0.toUInt64?).toNat % m
+  let y? := a1.toUInt64?.map (·.toNat % m)
+  let bin (f : Nat → Nat → Nat) := y?.map fun y => ConstVal.uint (f x y % m).toUInt64
+  let cmp (f : Nat → Nat → Bool) := y?.map fun y => ConstVal.uint (if f x y then 1 else 0)
+  match op with
+  | "add" => bin (· + ·)
+  | "sub" => bin (· + m - ·)
+  | "mul" => bin (· * ·)
+  | "div" => bin (· / ·)
+  | "mod" => bin (· % ·)
+  | "land" => bin (· &&& ·)
+  | "lor" => bin (· ||| ·)
+  | "xor" => bin (· ^^^ ·)
+  | "shiftLeft" => bin fun a b => a <<< (b % w)
+  | "shiftRight" => bin fun a b => a >>> (b % w)
+  | "decEq" | "beq" => cmp (· == ·)
+  | "decLt" | "blt" => cmp (· < ·)
+  | "decLe" | "ble" => cmp (· ≤ ·)
+  | "complement" => some (.uint (m - 1 - x).toUInt64)
+  | "toNat" => some (.nat x)
+  | "ofNat" => some (.uint x.toUInt64)
+  | "ofNatTruncate" | "ofNatClamp" => return .uint (min (← a0.toNat?) (m - 1)).toUInt64
+  | _ => return .uint (x % 2 ^ (← uintWidth? "toUInt" op)).toUInt64
+
+private def tryEvalPurePrimConst (env : Environment) (baseName : Name) (cArgs : Array ConstVal) :
+    Option ConstVal :=
+  let nonErased := cArgs.filter fun | .erased => false | _ => true
+  let a0 := nonErased.getD 0 .erased
+  let a1 := nonErased.getD 1 .erased
+  let ofBool (b : Bool) : ConstVal := .uint (if b then 1 else 0)
+  let nat2 (f : Nat → Nat → Nat) : Option ConstVal := do return .nat (f (← a0.toNat?) (← a1.toNat?))
+  let natCmp (f : Nat → Nat → Bool) : Option ConstVal := do return ofBool (f (← a0.toNat?) (← a1.toNat?))
+  match baseName with
+  | ``Unit.unit | ``PUnit.unit => some .erased
+  | ``Bool.false => some (.uint 0)
+  | ``Bool.true  => some (.uint 1)
+  | ``Bool.not => a0.toBool?.map (fun b => ofBool (!b))
+  | ``Bool.and => do return ofBool ((← a0.toBool?) && (← a1.toBool?))
+  | ``Bool.or  => do return ofBool ((← a0.toBool?) || (← a1.toBool?))
+  | ``Bool.xor => do return ofBool (xor (← a0.toBool?) (← a1.toBool?))
+  | ``Bool.decEq | ``Bool.beq | ``instDecidableEqBool => do
+    return ofBool ((← a0.toBool?) == (← a1.toBool?))
+  | ``Decidable.decide => a0.toBool?.map ofBool
+  | ``instDecidableNot => a0.toBool?.map (fun b => ofBool (!b))
+  | `instBEqOfDecidableEq => some a0
+  -- Containers & builders
+  | ``Array.mkEmpty | `Array.empty | `Array.emptyWithCapacity => some (.arr #[])
+  | ``Array.push => if let .arr es := a0 then some (.arr (es.push a1)) else none
+  | ``Array.append => if let (.arr l, .arr r) := (a0, a1) then some (.arr (l ++ r)) else none
+  | `Array.replicate | `Array.mkArray => do
+    let n ← a0.toNat?
+    if n > 65536 then none else some (.arr (Array.replicate n a1))
+  | ``Array.size => if let .arr es := a0 then some (.nat es.size) else none
+  | ``Array.getInternal | ``Array.get!Internal | `Array.get =>
+    if let (.arr es, some i) := (a0, a1.toNat?) then es[i]? else none
+  | ``Array.toList => if let .arr es := a0 then some (.list es.toList) else none
+  | `ByteArray.empty | ``ByteArray.emptyWithCapacity => some (.bytes ByteArray.empty)
+  | ``ByteArray.mk => a0.toByteArray?.map .bytes
+  | ``ByteArray.push => if let (.bytes bs, some u) := (a0, a1.toUInt64?) then some (.bytes (bs.push u.toUInt8)) else none
+  | ``ByteArray.append => if let (.bytes l, .bytes r) := (a0, a1) then some (.bytes (l ++ r)) else none
+  | ``ByteArray.size => if let .bytes bs := a0 then some (.nat bs.size) else none
+  | ``ByteArray.get | `ByteArray.get! =>
+    if let (.bytes bs, some i) := (a0, a1.toNat?) then bs.data[i]?.map (.uint ·.toUInt64) else none
+  | ``List.nil => some (.list [])
+  | ``List.cons => if let .list xs := a1 then some (.list (a0 :: xs)) else none
+  | ``List.append => if let (.list xs, .list ys) := (a0, a1) then some (.list (xs ++ ys)) else none
+  | ``List.replicate => do
+    let n ← a0.toNat?
+    if n > 65536 then none else some (.list (List.replicate n a1))
+  | ``List.toArray => if let .list xs := a0 then some (.arr xs.toArray) else none
+  -- Lookup primitives (folded if nested inside constant generators)
+  | ``LeanSVM.rodataGetU8 => do return .uint (LeanSVM.rodataGetU8 (← a0.toByteArray?) (← a1.toUInt64?)).toUInt64
+  | ``LeanSVM.rodataGetU16 => do
+    return .uint (LeanSVM.rodataGetU16 ((← a0.toArrayUInt64?).map (·.toUInt16)) (← a1.toUInt64?)).toUInt64
+  | ``LeanSVM.rodataGetU64 => do return .uint (LeanSVM.rodataGetU64 (← a0.toArrayUInt64?) (← a1.toUInt64?))
+  -- Nat
+  | ``Nat.zero => some (.nat 0)
+  | ``Nat.succ => a0.toNat?.map (fun n => .nat (n + 1))
+  | ``Nat.pred => a0.toNat?.map (fun n => .nat (n - 1))
+  | ``Nat.add => nat2 Nat.add
+  | ``Nat.sub => nat2 Nat.sub
+  | ``Nat.mul => nat2 Nat.mul
+  | ``Nat.div => nat2 Nat.div
+  | ``Nat.mod => nat2 Nat.mod
+  | ``Nat.pow => do let b ← a0.toNat?; let e ← a1.toNat?; if e <= 256 then return .nat (b ^ e) else none
+  | ``Nat.land => nat2 Nat.land
+  | ``Nat.lor  => nat2 Nat.lor
+  | ``Nat.xor  => nat2 Nat.xor
+  | ``Nat.shiftLeft => do let x ← a0.toNat?; let s ← a1.toNat?; if s <= 256 then return .nat (x <<< s) else none
+  | ``Nat.shiftRight => nat2 Nat.shiftRight
+  | ``Nat.beq | ``Nat.decEq => natCmp (· == ·)
+  | ``Nat.ble | ``Nat.decLe => natCmp (· <= ·)
+  | ``Nat.blt | ``Nat.decLt => natCmp (· < ·)
+  | ``UInt64.toUSize | ``USize.toUInt64 => a0.toUInt64?.map .uint
+  | _ => (evalUIntPrim? baseName a0 a1).orElse fun _ =>
+    if isCtor env baseName then
+      let numParams := match env.find? baseName with | some (.ctorInfo ci) => ci.numParams | _ => 0
+      some (.ctor (getCtorIdx env baseName) (cArgs.extract numParams cArgs.size))
+    else none
+
+mutual
+private partial def evalConstDecl?
+    (env : Environment) (declName : Name) (cArgs : Array ConstVal) (fuel : Nat) : Option ConstVal :=
+  if fuel == 0 then none
+  else
+    let (baseName, _) := stripRedArg declName
+    if baseName == ``Array.ofFn then
+      let nonErased := cArgs.filter fun | .erased => false | _ => true
+      match nonErased[0]?.bind ConstVal.toNat?, (nonErased[1]? : Option ConstVal) with
+      | some n, some (.lam fnName captured) =>
+        if n > 65536 then none
+        else ((Array.range n).mapM fun i => evalConstDecl? env fnName (captured.push (.nat i)) (fuel - 1)).map .arr
+      | _, _ => none
+    else (tryEvalPurePrimConst env baseName cArgs).orElse fun _ => do
+      let calleeDecl ← lookupDecl? env declName
+      let .code body := calleeDecl.value | none
+      if cArgs.size < calleeDecl.params.size then return .lam declName cArgs
+      let cEnv := calleeDecl.params.zipIdx.foldl (init := {}) fun acc (p, i) =>
+        acc.insert p.fvarId (cArgs.getD i .erased)
+      evalConstCode? env body cEnv {} (fuel - 1)
+
+private partial def evalConstLetValue?
+    (env : Environment) (lv : LetValue .pure) (cEnv : Std.HashMap FVarId ConstVal) (fuel : Nat) :
+    Option ConstVal :=
+  if fuel == 0 then none
+  else
+    match lv with
+    | .erased | .lit (.str _) => some .erased
+    | .lit (.nat n) => some (.nat n)
+    | .lit (.uint8 v) => some (.uint v.toUInt64)
+    | .lit (.uint16 v) => some (.uint v.toUInt64)
+    | .lit (.uint32 v) => some (.uint v.toUInt64)
+    | .lit (.uint64 v) | .lit (.usize v) => some (.uint v)
+    | .proj _ idx structFid _ =>
+      match cEnv.get? structFid with
+      | some (.ctor _ fields) => fields[idx]?
+      | some v@(.nat _) | some v@(.uint _) => if idx == 0 then some v else none
+      | some .erased => some .erased
+      | _ => none
+    | .fvar fid args => do
+      let fv ← cEnv.get? fid
+      if args.isEmpty then return fv
+      let .lam fnName captured := fv | none
+      evalConstDecl? env fnName (captured ++ (← args.mapM (evalConstArg cEnv))) (fuel - 1)
+    | .const declName _ args _ => do evalConstDecl? env declName (← args.mapM (evalConstArg cEnv)) (fuel - 1)
+
+private partial def evalConstCode?
+    (env : Environment) (code : Code .pure)
+    (cEnv : Std.HashMap FVarId ConstVal)
+    (jpMap : Std.HashMap FVarId (Array (Param .pure) × Code .pure))
+    (fuel : Nat) : Option ConstVal :=
+  if fuel == 0 then none
+  else
+    match code with
+    | .return fid => cEnv.get? fid
+    | .unreach _ | .fun .. => none
+    | .let decl k => do
+      evalConstCode? env k (cEnv.insert decl.fvarId (← evalConstLetValue? env decl.value cEnv fuel)) jpMap fuel
+    | .jp jpDecl k =>
+      evalConstCode? env k cEnv (jpMap.insert jpDecl.fvarId (jpDecl.params, jpDecl.value)) fuel
+    | .jmp fid args => do
+      let (params, body) ← jpMap.get? fid
+      let cEnv' ← params.zipIdx.foldlM (init := cEnv) fun acc (p, i) =>
+        return acc.insert p.fvarId (← evalConstArg cEnv (args.getD i .erased))
+      evalConstCode? env body cEnv' jpMap (fuel - 1)
+    | .cases cs => do
+      -- Select the alt for constructor `tag` (else `.default`); `bind` binds the chosen `.alt`'s params.
+      let run (tag : Nat) (bind : Name → Array (Param .pure) → Std.HashMap FVarId ConstVal) :=
+        let alt? := cs.alts.find? (fun
+          | .alt cn .. => if cn == ``Nat.zero then tag == 0 else if cn == ``Nat.succ then tag > 0
+                          else getCtorIdx env cn == tag
+          | .ctorAlt info .. => info.cidx == tag
+          | .default _ => false) <|> cs.alts.find? (· matches .default _)
+        match alt? with
+        | some (.alt cn ps body _) => evalConstCode? env body (bind cn ps) jpMap (fuel - 1)
+        | some alt => evalConstCode? env alt.getCode cEnv jpMap (fuel - 1)
+        | none => none
+      let natBind (n : Nat) (cn : Name) (ps : Array (Param .pure)) :=
+        if cn == ``Nat.succ && ps.size >= 1 then cEnv.insert ps[0]!.fvarId (.nat (n - 1)) else cEnv
+      match ← cEnv.get? cs.discr with
+      | .nat n => run n (natBind n)
+      | .uint u =>
+        if cs.alts.any fun | .alt cn .. => cn == ``Bool.false || cn == ``Bool.true | _ => false then
+          run (if u == 0 then 0 else 1) fun _ _ => cEnv
+        else run u.toNat (natBind u.toNat)
+      | .ctor tag fields =>
+        run tag fun _ ps => ps.zipIdx.foldl (init := cEnv) fun acc (p, i) => acc.insert p.fvarId (fields.getD i .erased)
+      | .erased => evalConstCode? env (← cs.alts[0]?).getCode cEnv jpMap (fuel - 1)
+      | _ => none
+end
+
+/-- `FVarId`s whose values runtime sBPF code needs (excluding bindings consumed only by
+    compile-time `.rodata` table builders and `rodataGetU*` table arguments). -/
+private partial def collectRuntimeNeeded (c : Code .pure) : Std.HashSet FVarId :=
+  go c {}
+where
+  addArgs (args : Array (Arg .pure)) (s : Std.HashSet FVarId) : Std.HashSet FVarId :=
+    args.foldl (fun acc a => match a with | .fvar fid => acc.insert fid | _ => acc) s
+  go (code : Code .pure) (acc : Std.HashSet FVarId) : Std.HashSet FVarId :=
+    match code with
+    | .return fid => acc.insert fid
+    | .unreach _ => acc
+    | .jmp _ args => addArgs args acc
+    | .jp decl k | .fun decl k _ => go decl.value (go k acc)
+    | .cases cs => cs.alts.foldl (fun s alt => go alt.getCode s) (acc.insert cs.discr)
+    | .let decl k =>
+      let afterK := go k acc
+      let keep := afterK.contains decl.fvarId || !isTableOrLamType decl.type
+      match decl.value with
+      | .erased | .lit _ => afterK
+      | .proj _ _ structFid _ => if keep then afterK.insert structFid else afterK
+      | .fvar fid args => if keep then addArgs args (afterK.insert fid) else afterK
+      | .const declName _ args _ =>
+        let (baseName, _) := stripRedArg declName
+        if isRodataLookupName baseName then addArgs (args.extract 1 2) afterK
+        else if isConstTableBuilderName baseName || (args.isEmpty && isTableOrLamType decl.type) then
+          if afterK.contains decl.fvarId then addArgs args afterK else afterK
+        else addArgs args afterK
+
 /-- Lower LCNF `Code .pure` into `SbfIR` blocks.
     `onReturn` handles `.return fvar` (either exiting the entrypoint or jumping to an inlined caller's continuation). -/
 partial def lowerCode
@@ -5983,10 +6306,13 @@ partial def lowerCode
     (jpMap : Std.HashMap FVarId JpInfo)
     (onReturn : Val → LowerM Unit)
     (fuel : Nat := 128)
-    (isDirectEntryRet : Bool := false) : LowerM Unit := do
+    (isDirectEntryRet : Bool := false)
+    (constEnv : Std.HashMap FVarId ConstVal := {})
+    (neededSet? : Option (Std.HashSet FVarId) := none) : LowerM Unit := do
   if fuel == 0 then
     throw "inlining/lowering fuel exhausted (possible unbounded non-tail recursion)"
   let env := (← get).env
+  let keepRuntime (fid : FVarId) : Bool := neededSet?.all (·.contains fid)
 
   match code with
   | .return fid =>
@@ -5999,20 +6325,27 @@ partial def lowerCode
   | .let decl k =>
     noteTrapErrLet decl
     checkTrapErrArgs decl
+    let constVal? := evalConstLetValue? env decl.value constEnv 4096
+    let constEnv' := constVal?.elim constEnv (constEnv.insert decl.fvarId)
+    let litReg (v : UInt64) : LowerM Val := do
+      if keepRuntime decl.fvarId then return .reg (← emitConst v) else return .erased
     let val ← match decl.value with
       | .erased => pure .erased
       | .lit litVal =>
         match litVal with
         | .nat n     => pure (.natLit n)
-        | .uint8 v   => pure (.reg (← emitConst v.toUInt64))
-        | .uint16 v  => pure (.reg (← emitConst v.toUInt64))
-        | .uint32 v  => pure (.reg (← emitConst v.toUInt64))
-        | .uint64 v  => pure (.reg (← emitConst v))
-        | .usize v   => pure (.reg (← emitConst v))
+        | .uint8 v   => litReg v.toUInt64
+        | .uint16 v  => litReg v.toUInt64
+        | .uint32 v  => litReg v.toUInt64
+        | .uint64 v  => litReg v
+        | .usize v   => litReg v
         | .str s     =>
           let (off, len) ← internString s
           pure (.strLit off len)
       | .proj _ idx structFid _ =>
+        if isTableOrLamType decl.type && !keepRuntime decl.fvarId && constVal?.isSome then
+          pure .erased
+        else
         match envMap.getD structFid .erased with
         | .structVal fields =>
           if h : idx < fields.size then pure fields[idx]
@@ -6067,11 +6400,24 @@ partial def lowerCode
           match envMap.getD fid .erased with
           | .fnRef fnName | .structVal #[.fnRef fnName] =>
             -- Static zero-allocation dispatch for known function references (e.g. custom `BEq` in `bne`)!
-            lowerCode (.let { decl with value := .const fnName [] args } k) envMap jpMap onReturn (fuel - 1) isDirectEntryRet
+            lowerCode (.let { decl with value := .const fnName [] args } k) envMap jpMap onReturn (fuel - 1) isDirectEntryRet constEnv neededSet?
             return ()
           | _ =>
             throw s!"dynamic closure call to fvar {fid.name} is not supported in zero-allocation sBPF"
       | .const declName _ args _ =>
+        let (baseName, _) := stripRedArg declName
+        if isRodataLookupName baseName then
+          let w := if baseName == ``LeanSVM.rodataGetU8 then 1 else if baseName == ``LeanSVM.rodataGetU16 then 2 else 8
+          let tbl? := match args.getD 0 .erased with | .fvar fid => constEnv.get? fid | _ => none
+          let some arr := tbl?.bind fun cv =>
+              if w == 1 then cv.toByteArray?.map (·.data.map (·.toUInt64)) else cv.toArrayUInt64?
+            | throw s!"{baseName}: table argument must be a compile-time constant (placed in .rodata)"
+          emitRodataLookup w arr (lowerArg envMap (args.getD 1 .erased))
+        else if (baseName == ``Array.size || baseName == ``ByteArray.size) && constVal?.isSome then
+          pure (if let some (.nat n) := constVal? then .natLit n else .erased)
+        else if isConstTableBuilderName baseName || (isTableOrLamType decl.type && constVal?.isSome) then
+          pure .erased  -- compile-time table/closure (kept in `constEnv'`): zero runtime IR
+        else
         let argVals := args.map (lowerArg envMap)
         -- 0. Recognize 0-arg references to builtin scalar `BEq`/`DecidableEq` primitives as `.fnRef`
         if args.isEmpty && isBuiltinScalarBEq declName then
@@ -6253,6 +6599,7 @@ partial def lowerCode
                               let z ← emitConst 0
                               setTerm (.ret z)
                           else fun rv => do let r ← valToReg rv; setTerm (.ret r)
+                        let helperNeeded := some (collectRuntimeNeeded calleeBody)
                         if containsConst calleeBody declName then
                           let mut loopParams : Array VReg := #[]
                           for _ in [0:numValArgs] do
@@ -6268,9 +6615,9 @@ partial def lowerCode
                           switchBlock lBlk
                           modify fun st => { st with
                             activeRecLoops := [(declName, lBlk, loopParams, paramLayouts)], loopNesting := 1 }
-                          lowerCode calleeBody loopEnv {} helperRet (fuel - 1) isSvmUnit
+                          lowerCode calleeBody loopEnv {} helperRet (fuel - 1) isSvmUnit {} helperNeeded
                         else
-                          lowerCode calleeBody hEnv {} helperRet (fuel - 1) isSvmUnit
+                          lowerCode calleeBody hEnv {} helperRet (fuel - 1) isSvmUnit {} helperNeeded
                         let hSt ← get
                         let helperFunc : Func := {
                           name := declName.toString
@@ -6374,12 +6721,12 @@ partial def lowerCode
                       setTerm (.brCmpImm .eq resReg 0 okBlk #[] errBlk #[])
                       switchBlock errBlk
                       let envErr := envMap.insert decl.fvarId (.ctorVal 1 #[.reg resReg, .erased])
-                      lowerCode k envErr jpMap onReturn fuel isDirectEntryRet
+                      lowerCode k envErr jpMap onReturn fuel isDirectEntryRet constEnv' neededSet?
                       switchBlock okBlk
                       let valReg ← freshVReg
                       emit (.loadStack .b8 valReg outSlotOff)
                       let envOk := envMap.insert decl.fvarId (.ctorVal 0 #[.reg valReg, .erased])
-                      lowerCode k envOk jpMap onReturn fuel isDirectEntryRet
+                      lowerCode k envOk jpMap onReturn fuel isDirectEntryRet constEnv' neededSet?
                       return ()
                     else
                     let resReg ← freshVReg
@@ -6395,10 +6742,10 @@ partial def lowerCode
                         setTerm (.brCmpImm .eq resReg 0 okBlk #[] errBlk #[])
                         switchBlock errBlk
                         let envErr := envMap.insert decl.fvarId (.ctorVal 1 #[.reg resReg, .erased])
-                        lowerCode k envErr jpMap onReturn fuel isDirectEntryRet
+                        lowerCode k envErr jpMap onReturn fuel isDirectEntryRet constEnv' neededSet?
                         switchBlock okBlk
                         let envOk := envMap.insert decl.fvarId (.ctorVal 0 #[.erased, .erased])
-                        lowerCode k envOk jpMap onReturn fuel isDirectEntryRet
+                        lowerCode k envOk jpMap onReturn fuel isDirectEntryRet constEnv' neededSet?
                         return ()
                     else if isInfallibleSvm then
                       pure (.ctorVal 0 #[.reg resReg, .erased])
@@ -6417,6 +6764,9 @@ partial def lowerCode
                       "restructure as a tail-recursive loop)")
                   -- Check if `calleeDecl` is self-recursive (e.g. `LeanSVM.Input.skipAccounts`)
                   let isSelfRec := containsConst calleeBody declName
+                  let calleeNeeded := some (collectRuntimeNeeded calleeBody)
+                  let calleeConstEnv := calleeDecl.params.zipIdx.foldl (init := {}) fun acc (p, i) =>
+                    (evalConstArg constEnv (args.getD i .erased)).elim acc (acc.insert p.fvarId)
                   if isSelfRec then
                     -- Lower recursive helper as a tight in-place loop with full multi-register layouts!
                     let mut pRegs : Array VReg := #[]
@@ -6453,7 +6803,7 @@ partial def lowerCode
                       stack := declName :: outerCtx.stack
                       nesting := outerCtx.nesting + 1 }
                     if isDirectTailRet then
-                      lowerCode calleeBody calleeEnv {} onReturn (fuel - 1) isDirectEntryRet
+                      lowerCode calleeBody calleeEnv {} onReturn (fuel - 1) isDirectEntryRet calleeConstEnv calleeNeeded
                       setInlineCtx outerCtx
                       return ()
                     else
@@ -6466,12 +6816,12 @@ partial def lowerCode
                       let afterBlk ← newBlock afterRegs
                       lowerCode calleeBody calleeEnv {} (fun rv => do
                         let packed ← packValToLayout rv retLayout
-                        setTerm (.jmp afterBlk packed)) (fuel - 1) false
+                        setTerm (.jmp afterBlk packed)) (fuel - 1) false calleeConstEnv calleeNeeded
                       setInlineCtx outerCtx
                       switchBlock afterBlk
                       let (retVal, _) ← liftUnpack (unpackValFromRegs retLayout afterRegs 0)
                       let envMap' := envMap.insert decl.fvarId retVal
-                      lowerCode k envMap' jpMap onReturn (fuel - 1) isDirectEntryRet
+                      lowerCode k envMap' jpMap onReturn (fuel - 1) isDirectEntryRet constEnv' neededSet?
                       return ()
                   else
                     -- Non-recursive helper: inline with join-point continuation (prevents O(2^N) code blowup!)
@@ -6483,7 +6833,7 @@ partial def lowerCode
                     if isTailRet then
                       -- Tail position: the callee's result IS ours, so enclosing loops stay jumpable.
                       setInlineCtx { outerCtx with stack := declName :: outerCtx.stack }
-                      lowerCode calleeBody calleeEnv {} onReturn (fuel - 1) isDirectEntryRet
+                      lowerCode calleeBody calleeEnv {} onReturn (fuel - 1) isDirectEntryRet calleeConstEnv calleeNeeded
                       setInlineCtx outerCtx
                       return ()
                     else
@@ -6517,12 +6867,12 @@ partial def lowerCode
                         setInlineCtx nonTailCtx
                         lowerCode calleeBody calleeEnv {} (fun rv => do
                           let packed ← packValToLayout rv retLayout
-                          setTerm (.jmp afterBlk packed)) (fuel - 1) false
+                          setTerm (.jmp afterBlk packed)) (fuel - 1) false calleeConstEnv calleeNeeded
                         setInlineCtx outerCtx
                         switchBlock afterBlk
                         let (retVal, _) ← liftUnpack (unpackValFromRegs retLayout afterRegs 0)
                         let envMap' := envMap.insert decl.fvarId retVal
-                        lowerCode k envMap' jpMap onReturn fuel isDirectEntryRet
+                        lowerCode k envMap' jpMap onReturn fuel isDirectEntryRet constEnv' neededSet?
                         return ()
                       | none =>
                         -- Compound struct-returning helper (e.g. `Input.parse*`): CPS inline so SROA eliminates struct!
@@ -6532,8 +6882,8 @@ partial def lowerCode
                           let calleeCtx ← getInlineCtx
                           setInlineCtx outerCtx
                           let envMap' := envMap.insert decl.fvarId rv
-                          lowerCode k envMap' jpMap onReturn fuel isDirectEntryRet
-                          setInlineCtx calleeCtx) (fuel - 1) false
+                          lowerCode k envMap' jpMap onReturn fuel isDirectEntryRet constEnv' neededSet?
+                          setInlineCtx calleeCtx) (fuel - 1) false calleeConstEnv calleeNeeded
                         setInlineCtx outerCtx
                         return ()
                 | .extern _ =>
@@ -6541,7 +6891,7 @@ partial def lowerCode
               | none =>
                 throw s!"declaration not found in LCNF environment: {declName}"
     let envMap' := envMap.insert decl.fvarId val
-    lowerCode k envMap' jpMap onReturn fuel isDirectEntryRet
+    lowerCode k envMap' jpMap onReturn fuel isDirectEntryRet constEnv' neededSet?
 
   | .fun _ _ _ =>
     throw "local closures (`Code.fun`) are not supported in zero-allocation sBPF; mark helpers `@[inline]` or top-level"
@@ -6568,10 +6918,10 @@ partial def lowerCode
       { blockId := jpBlk, paramRegs := pRegs, paramLayouts := pLayouts,
         paramFVars := jpDecl.params.map (·.fvarId) }
     -- Lower `k` first so all incoming `jmp jpBlk args` edges exist before lowering `jpDecl.value`!
-    lowerCode k envMap jpMap' onReturn (fuel - 1) isDirectEntryRet
+    lowerCode k envMap jpMap' onReturn (fuel - 1) isDirectEntryRet constEnv neededSet?
     let savedBlk := (← get).curBlock
     switchBlock jpBlk
-    lowerCode jpDecl.value jpEnv jpMap onReturn (fuel - 1) isDirectEntryRet
+    lowerCode jpDecl.value jpEnv jpMap onReturn (fuel - 1) isDirectEntryRet constEnv neededSet?
     switchBlock savedBlk
 
   | .jmp fid args =>
@@ -6607,11 +6957,13 @@ partial def lowerCode
           if let .alt _ ps _ _ := a then
             for p in ps do markTrapErrVar p.fvarId origin
     let discrVal := envMap.getD cs.discr .erased
+    let discrCFields := if let some (.ctor _ cf) := constEnv.get? cs.discr then cf else #[]
     -- Helper to lower a chosen `Alt .pure` binding its constructor fields strictly (never silently zeroing!)
     let lowerAlt (alt : Alt .pure) (fields : Array Val) : LowerM Unit := do
       match alt with
       | .alt ctorName params body _ =>
         let mut e := envMap
+        let mut ce := constEnv
         for idx in [0:params.size] do
           if h : idx < fields.size then
             e := e.insert params[idx]!.fvarId fields[idx]
@@ -6619,11 +6971,12 @@ partial def lowerCode
             e := e.insert params[idx]!.fvarId .erased
           else
             throw s!"cannot unpack non-erased field '{params[idx]!.binderName}' (idx {idx}) of constructor '{ctorName}' (only {fields.size} field(s) available)"
-        lowerCode body e jpMap onReturn (fuel - 1) isDirectEntryRet
+          ce := discrCFields[idx]?.elim ce (ce.insert params[idx]!.fvarId)
+        lowerCode body e jpMap onReturn (fuel - 1) isDirectEntryRet ce neededSet?
       | .default body =>
-        lowerCode body envMap jpMap onReturn (fuel - 1) isDirectEntryRet
+        lowerCode body envMap jpMap onReturn (fuel - 1) isDirectEntryRet constEnv neededSet?
       | .ctorAlt _ body _ =>
-        lowerCode body envMap jpMap onReturn (fuel - 1) isDirectEntryRet
+        lowerCode body envMap jpMap onReturn (fuel - 1) isDirectEntryRet constEnv neededSet?
 
     match discrVal with
     -- Case 1: Compile-time known constructor (ZERO instructions emitted! Folded completely!)
@@ -6647,15 +7000,15 @@ partial def lowerCode
 
     -- Case 3: Dynamic tagged constructor (e.g. `SvmStep`, `Option`, `Except` across a join/loop/call!)
     | .dynCtor tagReg payloads ctorLayouts? =>
-      lowerSwitch tagReg payloads ctorLayouts? cs.alts envMap jpMap onReturn (fuel - 1) isDirectEntryRet
+      lowerSwitch tagReg payloads ctorLayouts? cs.alts envMap jpMap onReturn (fuel - 1) isDirectEntryRet constEnv neededSet?
 
     -- Case 4: Dynamic scalar (`Bool`, `UInt8/64`, payload-free enum tag)
     | .reg tagReg =>
-      lowerSwitch tagReg #[] none cs.alts envMap jpMap onReturn (fuel - 1) isDirectEntryRet
+      lowerSwitch tagReg #[] none cs.alts envMap jpMap onReturn (fuel - 1) isDirectEntryRet constEnv neededSet?
 
     | .natLit n =>
       let r ← emitCheckedNatLit n
-      lowerSwitch r #[] none cs.alts envMap jpMap onReturn (fuel - 1) isDirectEntryRet
+      lowerSwitch r #[] none cs.alts envMap jpMap onReturn (fuel - 1) isDirectEntryRet constEnv neededSet?
 
     | .erased =>
       if cs.alts.size == 1 then lowerAlt cs.alts[0]! #[]
@@ -6688,7 +7041,8 @@ where
   lowerSwitch (tagReg : VReg) (payloadRegs : Array VReg)
       (ctorLayouts? : Option (Array (Array ValLayout))) (alts : Array (Alt .pure))
       (envMap : Std.HashMap FVarId Val) (jpMap : Std.HashMap FVarId JpInfo)
-      (onReturn : Val → LowerM Unit) (fuel : Nat) (isDirectEntryRet : Bool) : LowerM Unit := do
+      (onReturn : Val → LowerM Unit) (fuel : Nat) (isDirectEntryRet : Bool)
+      (constEnv : Std.HashMap FVarId ConstVal) (neededSet? : Option (Std.HashSet FVarId)) : LowerM Unit := do
     let env := (← get).env
     -- Separate explicit constructor alternatives from optional default
     let mut explicit : Array (Nat × Alt .pure) := #[]
@@ -6732,9 +7086,9 @@ where
               m := m.insert params[idx]!.fvarId .erased
             else
               throw s!"cannot unpack non-erased field '{params[idx]!.binderName}' (idx {idx}, type `{params[idx]!.type}`) of '{ctorName}' from scalar/payload-free value"
-        lowerCode body m jpMap onReturn fuel isDirectEntryRet
+        lowerCode body m jpMap onReturn fuel isDirectEntryRet constEnv neededSet?
       | .default body | .ctorAlt _ body _ =>
-        lowerCode body envMap jpMap onReturn fuel isDirectEntryRet
+        lowerCode body envMap jpMap onReturn fuel isDirectEntryRet constEnv neededSet?
 
     if explicit.isEmpty then
       match default? with
@@ -6854,7 +7208,7 @@ def lowerEntrypoint (env : Environment) (entryName : Name) : Except String Progr
         envMap := envMap.insert p.fvarId .erased
       else
         throw s!"Solana entrypoint '{entryName}' has unexpected extra parameter '{p.binderName}' (expected `(input : Ptr) : SolanaM Unit` or `(input : Ptr) : UInt64`)"
-    lowerCode body envMap {} lowerEntryReturn 100000 true
+    lowerCode body envMap {} lowerEntryReturn 100000 true {} (collectRuntimeNeeded body)
     let st ← get
     let fn : Func := {
       name := entryName.toString
@@ -6896,6 +7250,7 @@ def lowerEntrypoint (env : Environment) (entryName : Name) : Except String Progr
         entry := foldDecidedZeroTests fn
         helpers := finalSt.outlinedHelpers.map foldDecidedZeroTests
         rodata := finalSt.rodata.bytes
+        rodataSpans := finalSt.rodataSpans
       }
     | .error e =>
       match e.splitOn inlineRetryTag with

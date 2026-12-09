@@ -17,6 +17,9 @@ lake exe lean-svm build Examples.BondingCurve Examples.BondingCurve.entrypoint -
 lake exe lean-svm build Examples.CompilerRegression Examples.CompilerRegression.entrypoint -o build/compiler_regression.so
 lake exe lean-svm build Examples.CompilerRegression Examples.CompilerRegression.keccak256Entry -o build/keccak256.so --certify
 lake exe lean-svm build Examples.PdaReturnData Examples.PdaReturnData.entrypoint -o build/pda_return_data.so --certify
+for e in entrypoint:rodata_lut maskedEntry:rodata_lut_masked branchTreeEntry:branch_lut widthsEntry:rodata_lut_widths; do
+  lake exe lean-svm build Examples.RodataLutBench "Examples.RodataLutBench.${e%%:*}" -o "build/${e#*:}.so" --certify
+done
 
 echo "=== 2a. Generate deterministic LeanSVM.Keccak256 parity vectors (0..=1029) ==="
 lake env lean --run scripts/gen_keccak_vectors.lean > build/keccak_vectors.txt
@@ -27,7 +30,10 @@ trap 'rm -rf "$REPRO_DIR"' EXIT
 for pair in "Examples.Counter:Examples.Counter.entrypoint:counter.so:" \
             "Examples.Amm:Examples.Amm.entrypoint:amm.so:" \
             "Examples.CompilerRegression:Examples.CompilerRegression.entrypoint:compiler_regression.so:" \
-            "Examples.CompilerRegression:Examples.CompilerRegression.keccak256Entry:keccak256.so:--certify"; do
+            "Examples.CompilerRegression:Examples.CompilerRegression.keccak256Entry:keccak256.so:--certify" \
+            "Examples.RodataLutBench:Examples.RodataLutBench.entrypoint:rodata_lut.so:--certify" \
+            "Examples.RodataLutBench:Examples.RodataLutBench.maskedEntry:rodata_lut_masked.so:--certify" \
+            "Examples.RodataLutBench:Examples.RodataLutBench.branchTreeEntry:branch_lut.so:--certify"; do
   IFS=':' read -r mod entry outf extra_flag <<< "$pair"
   if [ -n "$extra_flag" ]; then
     lake exe lean-svm build "$mod" "$entry" -o "$REPRO_DIR/$outf" "$extra_flag" >/dev/null

@@ -152,8 +152,23 @@ def checkBlocksCFG (params : Array VReg) (blocks : List Block) : Bool :=
       | some tb => args.size == tb.params.size
       | none    => false
 
+/-- `[off, off + len)` is non-empty, inside `[0, size)`, and does not wrap `UInt32` offsets. -/
+def rodataSpanInBounds (off len size : Nat) : Bool :=
+  0 < len && off + len ≤ size && off + len ≤ UInt32.size
+
+/-- Every `.constRodata` offset in `f` is `< size`. -/
+def checkFuncRodataOffsets (size : Nat) (f : Func) : Bool :=
+  f.blocks.toList.all fun blk => blk.stmts.toList.all fun
+    | .constRodata _ off => off.toNat < size
+    | _ => true
+
+/-- `.rodata` bounds safety: all `.constRodata` offsets and `rodataSpans` lie within `prog.rodata`. -/
+def checkProgramRodata (prog : Program) : Bool :=
+  (prog.entry :: prog.helpers.toList).all (checkFuncRodataOffsets prog.rodata.size) &&
+  prog.rodataSpans.toList.all fun sp => rodataSpanInBounds sp.1.toNat sp.2.toNat prog.rodata.size
+
 /-- Check interprocedural `Program` CFG, entrypoint/helper role discipline, static IR stack bounds,
-    and call-target integrity. -/
+    call-target integrity, and `.rodata` offset/table-span bounds safety. -/
 def checkProgramCFG (prog : Program) : Bool :=
   let helperLabels := prog.helpers.toList.map (·.labelPrefix)
   let validCallLabel (lbl : String) : Bool := helperLabels.contains lbl
@@ -163,7 +178,7 @@ def checkProgramCFG (prog : Program) : Bool :=
         match s with
         | .call _ lbl _ => validCallLabel lbl
         | _             => true
-  prog.entry.isEntry &&
+  checkProgramRodata prog && prog.entry.isEntry &&
   prog.helpers.toList.all (!·.isEntry) &&
   listNoDup helperLabels &&
   !helperLabels.contains prog.entry.labelPrefix &&
@@ -422,12 +437,12 @@ def validateFuncAlloc (f : Func) (alloc : AllocResult) : Except String Unit :=
   else
     .error s!"[lean-svm] translation validation failed for function '{f.name}' (CFG / liveness / register-allocation soundness violation)"
 
-/-- Validate interprocedural `Program` CFG & call-graph invariants. -/
+/-- Validate interprocedural `Program` CFG, call-graph invariants, and `.rodata` bounds safety. -/
 def validateProgramCFG (prog : Program) : Except String Unit :=
   if checkProgramCFG prog then
     .ok ()
   else
-    .error s!"[lean-svm] translation validation failed for program '{prog.entry.name}' (CFG / call-graph / immediate invariant violation)"
+    .error s!"[lean-svm] translation validation failed for program '{prog.entry.name}' (CFG / call-graph / immediate / rodata invariant violation)"
 
 /-! ### 3. Formally Verified Post-Peephole Final sBPF Instruction-Stream Validator -/
 

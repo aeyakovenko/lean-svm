@@ -263,7 +263,7 @@ theorem compileEntrypoint_deterministic (env : Lean.Environment) (entryName : Le
   | error e => rw [hLow] at h1; cases h1
   | ok prog =>
     rw [hLow] at h1 h2; dsimp only at h1 h2
-    generalize removeDeadHelpers { entry := optimizeFunc prog.entry, helpers := prog.helpers.map optimizeFunc, rodata := prog.rodata } = optProg at h1 h2
+    generalize removeDeadHelpers { entry := optimizeFunc prog.entry, helpers := prog.helpers.map optimizeFunc, rodata := prog.rodata, rodataSpans := prog.rodataSpans } = optProg at h1 h2
     cases hCfg : validateProgramCFG optProg with
     | error e => rw [hCfg] at h1; cases h1
     | ok _ =>

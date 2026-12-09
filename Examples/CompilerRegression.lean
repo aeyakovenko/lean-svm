@@ -420,6 +420,19 @@ def keccak256Entry (input : Ptr) : SolanaM Unit := do
   let rc ← keccak256 sliceDesc 1 (AccountView.dataPtr outAcc)
   SolanaM.require (rc == 0) Err.invalidArgument
 
+/-- A non-constant table passed to `rodataGetU64` MUST be rejected (only compile-time constants lower to `.rodata`). -/
+def dynamicRodataEntry (input : Ptr) : SolanaM Unit := do
+  let (outAcc, ix, _) ← Input.parse1 input
+  let idx ← loadU64 ix.ptr 0
+  AccountView.writeDataU64 outAcc 0 (rodataGetU64 #[idx, idx + 1] 0)
+
+private def smallLut16 : Array UInt64 := #[11, 22, 33, 44, 55, 66, 77, 88, 99, 110, 121, 132, 143, 154, 165, 176]
+
+/-- Masked `idx &&& 15` into a 16-entry `.rodata` table MUST fold the bounds check via `VRange` under `--certify`. -/
+def rodataMaskedVRangeEntry (input : Ptr) : SolanaM Unit := do
+  let (outAcc, ix, _) ← Input.parse1 input
+  AccountView.writeDataU64 outAcc 0 (rodataGetU64 smallLut16 ((← loadU64 ix.ptr 0) &&& 15))
+
 section SoundnessChecks
 open Lean Elab Command in
 run_cmd do
@@ -483,13 +496,33 @@ run_cmd do
       throwError "REGRESSION: keccak256Entry did not emit .callSyscall \"sol_keccak256\"!"
     if LeanSVM.SBPF.hashSyscallName "sol_keccak256" != 0xd7793abb then
       throwError "REGRESSION: unexpected Murmur3-32 syscall hash for sol_keccak256!"
+  -- 7. Static `.rodata` LUTs: dynamic tables are rejected; a masked index folds the bounds check.
+  match LeanSVM.Compiler.compileEntrypointCertified env ``dynamicRodataEntry with
+  | .ok _ => throwError "REGRESSION: dynamicRodataEntry (non-constant rodataGetU64 table) unexpectedly compiled!"
+  | .error e => if (e.splitOn "compile-time constant").length ≤ 1 then
+      throwError s!"REGRESSION: dynamicRodataEntry failed for unexpected reason: {e}"
+  match LeanSVM.Compiler.compileEntrypointCertified env ``rodataMaskedVRangeEntry with
+  | .error e => throwError s!"REGRESSION: rodataMaskedVRangeEntry failed --certify: {e}"
+  | .ok c =>
+    unless c.lowerValid && c.optValid && c.refinementValid do
+      throwError "REGRESSION: rodataMaskedVRangeEntry did not satisfy lowerValid ∧ optValid ∧ refinementValid!"
+    if c.insns.any (fun | .jccImm _ _ 16 _ | .jccImm _ _ 15 _ => true | _ => false) then
+      throwError "REGRESSION: VRange failed to fold away bounds check jccImm _ 16/15 in rodataMaskedVRangeEntry!"
+    unless c.insns.any (fun | .lddwRodata _ _ => true | _ => false) do
+      throwError "REGRESSION: rodataMaskedVRangeEntry did not emit .lddwRodata!"
 end SoundnessChecks
+
+/-- One-block program loading `.rodata` offset `off` from a 16-byte `.rodata` with a single table `span`. -/
+private def roProg (off : UInt32) (span : UInt32 × UInt32) : LeanSVM.Compiler.Program :=
+  { entry := { name := "e", params := #[0], blocks := #[{ id := 0, stmts := #[.constRodata 1 off], term := .ret 0 }] },
+    rodata := ByteArray.mk (Array.replicate 16 0), rodataSpans := #[span] }
 
 /-- Kernel-decided regressions for `Validate` & `ISA.assemble` TCB hardening:
     - `hasEntrypointAtPc0` rejects non-PC-0 entrypoint
     - `noTrailingLabels` rejects trailing labels
     - `ISA.assemble` rejects `.lddwRodata` when `rodataSize = 0` or `roOff >= rodataSize`
-    - `checkBlocksStackBounds` rejects out-of-bounds IR stack accesses. -/
+    - `checkBlocksStackBounds` rejects out-of-bounds IR stack accesses
+    - `rodataSpanInBounds` & `checkProgramRodata` / `checkProgramCFG` enforce `.rodata` span safety. -/
 theorem validator_tcb_hardening_regressions :
     LeanSVM.Compiler.hasEntrypointAtPc0 [.label "entrypoint", .exit] = true ∧
     LeanSVM.Compiler.hasEntrypointAtPc0 [.alu64Imm .mov .r0 0, .label "entrypoint", .exit] = false ∧
@@ -500,7 +533,13 @@ theorem validator_tcb_hardening_regressions :
     (LeanSVM.SBPF.assemble #[.label "entrypoint", .lddwRodata .r1 7, .exit] 8 8).isOk = true ∧
     LeanSVM.Compiler.checkBlocksStackBounds 16 [{ id := 0, params := #[], stmts := #[.loadStack .b8 1 (-4)], term := .ret 1 }] = false ∧
     LeanSVM.Compiler.checkBlocksStackBounds 16 [{ id := 0, params := #[], stmts := #[.stackAddr 1 (-24)], term := .ret 1 }] = false ∧
-    LeanSVM.Compiler.checkBlocksStackBounds 16 [{ id := 0, params := #[], stmts := #[.loadStack .b8 1 (-16)], term := .ret 1 }] = true := by
+    LeanSVM.Compiler.checkBlocksStackBounds 16 [{ id := 0, params := #[], stmts := #[.loadStack .b8 1 (-16)], term := .ret 1 }] = true ∧
+    LeanSVM.Compiler.rodataSpanInBounds 0 1024 1024 = true ∧
+    LeanSVM.Compiler.rodataSpanInBounds 8 1024 1024 = false ∧
+    LeanSVM.Compiler.rodataSpanInBounds 0 0 1024 = false ∧
+    LeanSVM.Compiler.checkProgramRodata (roProg 8 (8, 8)) = true ∧
+    LeanSVM.Compiler.checkProgramRodata (roProg 16 (8, 8)) = false ∧
+    LeanSVM.Compiler.checkProgramCFG (roProg 8 (8, 16)) = false := by
   decide
 
 end Examples.CompilerRegression
