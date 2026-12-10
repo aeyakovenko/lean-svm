@@ -894,6 +894,194 @@ def ctrlDeadReadAutoInline (input : Ptr) : SolanaM Unit := do
   let v ← loadU64 (b + off) 0
   if v == 99 then SolanaM.fail 77 else pure ()
 
+/-! ### 5. Linear `SvmState` enforcement: reject state reuse, duplication, and fabrication (lean-svm#54)
+
+`Lower.lean` erases `SvmState` to in-place sBPF memory without rollback. Any program that reuses
+an earlier `SvmState` (e.g. `StateT`-style `try`/`catch`, continuing from an earlier state after
+`.ok`/`.err`, smuggling a stale state through a struct or join point, duplicating a state across
+arguments, or passing a synthetic `SvmState.empty`) must be rejected. -/
+
+@[inline] def tryCatchRollback (x : SolanaM α) (h : UInt64 → SolanaM α) : SolanaM α := fun s =>
+  match x s with
+  | .ok a s' => .ok a s'
+  | .err e _ => h e s
+
+@[inline] def tryCatchLinear (x : SolanaM α) (h : UInt64 → SolanaM α) : SolanaM α := fun s =>
+  match x s with
+  | .ok a s' => .ok a s'
+  | .err e s' => h e s'
+
+@[noinline] def srWriteThenThrow (p : Ptr) : SolanaM Unit := do
+  storeU64 p 0 0xDEAD
+  SolanaM.fail 7
+
+@[noinline] def srWriteOk (p : Ptr) : SolanaM Unit :=
+  storeU64 p 0 0xDEAD
+
+/-- Exact lean-svm#54 repro #1: `try`/`catch` continuing from pre-call `s` after `.err`. -/
+def probeTryCatchRollback (input : Ptr) : SolanaM Unit :=
+  tryCatchRollback (srWriteThenThrow input) (fun _ => pure ())
+
+/-- Exact lean-svm#54 repro #2: reading stack buffer from pre-call `s` after `.err`. -/
+def probeReuseAfterErr (_input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 8
+  storeU64 buf 0 1
+  fun s => match srWriteThenThrow buf s with
+    | .err _ _ => (do
+        let v ← loadU64 buf 0
+        if v == 1 then SolanaM.fail 11 else SolanaM.fail 22) s
+    | .ok () s' => SolanaM.fail 33 s'
+
+/-- Exact lean-svm#54 repro #3: reading stack buffer from pre-call `s` after `.ok`. -/
+def probeReuseAfterOk (_input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 8
+  storeU64 buf 0 1
+  fun s => match srWriteOk buf s with
+    | .ok () _ => (do
+        let v ← loadU64 buf 0
+        if v == 1 then SolanaM.fail 11 else SolanaM.fail 22) s
+    | .err c s' => .err c s'
+
+structure SavedState where
+  st : SvmState
+  tag : UInt64
+
+/-- Smuggling a stale `SvmState` through a structure across a mutating call. -/
+def probeReuseViaStruct (_input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 8
+  storeU64 buf 0 1
+  fun s =>
+    let saved : SavedState := ⟨s, 9⟩
+    match srWriteOk buf s with
+    | .ok () _ => (do
+        let v ← loadU64 buf 0
+        if v == 1 then SolanaM.fail 11 else SolanaM.fail 22) saved.st
+    | .err c s' => .err c s'
+
+/-- Reusing an aliased `let s2 := s` after a mutating call. -/
+def probeReuseViaAlias (_input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 8
+  storeU64 buf 0 1
+  fun s =>
+    let s2 := s
+    match srWriteOk buf s with
+    | .ok () _ => (do
+        let v ← loadU64 buf 0
+        if v == 1 then SolanaM.fail 11 else SolanaM.fail 22) s2
+    | .err c s' => .err c s'
+
+/-- Re-matching an older `SvmStep` variable after a later state transition. -/
+def probeReuseViaStepRematch (_input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 8
+  storeU64 buf 0 1
+  fun s0 =>
+    let r1 := srWriteOk buf s0
+    match r1 with
+    | .err c s1 => .err c s1
+    | .ok () s1 =>
+      match storeU64 buf 0 2 s1 with
+      | .err c s2 => .err c s2
+      | .ok () _ =>
+        match r1 with
+        | .ok () s1Again => (do
+            let v ← loadU64 buf 0
+            if v == 0xDEAD then SolanaM.fail 11 else SolanaM.fail 22) s1Again
+        | .err c s1Again => .err c s1Again
+
+/-- Join point capturing outer `s` after one branch mutated state. -/
+def probeReuseViaJpCapture (input : Ptr) : SolanaM Unit := do
+  let c ← loadU64 input 0
+  let buf ← stackAlloc 8
+  storeU64 buf 0 1
+  fun s =>
+    let k : UInt64 → SvmStep Unit := fun x =>
+      (do
+        let v ← loadU64 buf 0
+        if v + x == 2 then SolanaM.fail 11 else SolanaM.fail 22) s
+    if c == 0 then
+      match srWriteOk buf s with
+      | .ok () _ => k 1
+      | .err e s' => .err e s'
+    else
+      k 1
+
+/-- Passing the same `SvmState` twice into a two-state helper. -/
+def dupStateHelper (p : Ptr) (s1 s2 : SvmState) : SvmStep Unit :=
+  match srWriteOk p s1 with
+  | .ok () _ => (do
+      let v ← loadU64 p 0
+      if v == 1 then SolanaM.fail 11 else SolanaM.fail 22) s2
+  | .err e s' => .err e s'
+
+def probeDupStateArgs (_input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 8
+  storeU64 buf 0 1
+  fun s => dupStateHelper buf s s
+
+/-- Passing a fabricated `SvmState` (`SvmState.mk`) into a `SolanaM` operation. -/
+def probeSyntheticState (_input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 8
+  storeU64 buf 0 1
+  fun _s =>
+    let fake : SvmState :=
+      { mem := fun _ => 0, callerProgramId := [], cpiReturnDataHandler := fun _ _ => none }
+    srWriteOk buf fake
+
+/-- Calling a `@[noinline]` helper that mutates memory, drops the new state, and returns a scalar,
+    while the caller continues from the pre-call `s`. -/
+@[noinline] def sneakyDropState (p : Ptr) (s : SvmState) : UInt64 :=
+  match srWriteOk p s with
+  | .ok () _ => 42
+  | .err e _ => e
+
+def probeSneakyDropState (_input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 8
+  storeU64 buf 0 1
+  fun s =>
+    let tag := sneakyDropState buf s
+    if tag == 42 then
+      (do
+        let v ← loadU64 buf 0
+        if v == 1 then SolanaM.fail 11 else SolanaM.fail 22) s
+    else .ok () s
+
+/-- State rollback hidden inside a `@[noinline]` helper. -/
+@[noinline] def helperRollback (p : Ptr) : SolanaM Unit :=
+  tryCatchRollback (srWriteThenThrow p) (fun _ => pure ())
+
+def probeReuseInOutlinedHelper (input : Ptr) : SolanaM Unit :=
+  helperRollback input
+
+/-- Tail-recursive loop that mutates memory and passes the pre-mutation `s` on its backedge. -/
+partial def staleLoop (p i : UInt64) : SolanaM Unit := fun s =>
+  if i < 3 then
+    match srWriteOk p s with
+    | .ok () _ => staleLoop p (i + 1) s
+    | .err e s' => .err e s'
+  else .ok () s
+
+def probeLoopStaleBackedge (_input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 8
+  storeU64 buf 0 1
+  staleLoop buf 0
+
+/-- Positive control: linear `try`/`catch` threading the updated `s'` agrees with sBPF. -/
+def ctrlTryCatchLinear (_input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 8
+  storeU64 buf 0 1
+  tryCatchLinear (srWriteThenThrow buf) (fun _ => do
+    let v ← loadU64 buf 0
+    if v == 0xDEAD then pure () else SolanaM.fail 55)
+
+/-- Positive control: pure `if` join point capturing outer `s` when neither branch mutates state. -/
+def ctrlJpPureCapture (input : Ptr) : SolanaM Unit := do
+  let c ← loadU64 input 0
+  let v : UInt64 := if c == 0 then 10 else 20
+  let buf ← stackAlloc 8
+  storeU64 buf 0 v
+  let r ← loadU64 buf 0
+  if r == v then pure () else SolanaM.fail 56
+
 /-! ### Positive controls -/
 
 /-- Non-recursive helper inlined in NON-tail position inside a tail-recursive loop. -/
@@ -1209,6 +1397,14 @@ run_cmd do
     | .ok res =>
       unless res.helperCount ≥ 1 do throwError s!"Grok R52 REGRESSION: `{nm}`'s helper was not outlined"
     | .error e => throwError s!"Grok R52 REGRESSION: `{nm}`: {e}"
+  -- lean-svm#54: linear `SvmState` enforcement (reject stale reuse, duplication, fabrication).
+  for nm in [``probeTryCatchRollback, ``probeReuseAfterErr, ``probeReuseAfterOk,
+      ``probeReuseViaStruct, ``probeReuseViaAlias, ``probeReuseViaStepRematch,
+      ``probeReuseViaJpCapture, ``probeDupStateArgs, ``probeSyntheticState,
+      ``probeSneakyDropState, ``probeReuseInOutlinedHelper, ``probeLoopStaleBackedge] do
+    expectReject env nm "SvmState"
+  expectExact env ``ctrlTryCatchLinear ctrlTryCatchLinear
+  expectExact env ``ctrlJpPureCapture ctrlJpPureCapture
   -- Positive controls.
   expectExact env ``ctrlLoopNonTailHelper ctrlLoopNonTailHelper
   expectExact env ``ctrlFrameLocalDescriptor ctrlFrameLocalDescriptor

@@ -75,12 +75,25 @@ inductive RetTarget where
   /-- Inlined helper call returning into join block `contBlk` expecting a `Val` shape. -/
   | jumpTo (contBlk : BlockId) (resultSlot : IO.Ref (Option Val)) (paramRegs : IO.Ref (Array VReg))
 
+/-- Linear `SvmState` token structure carried by LCNF values (lean-svm#54).
+    `Lower.lean` erases `SvmState` into imperative in-place sBPF memory without rollback; this
+    tracks which live state generation (`curStateTok`) each LCNF value holds so reusing a stale
+    `SvmState`, duplicating a state, or fabricating a synthetic `SvmState` is rejected. -/
+private inductive STree where
+  | none
+  | tok (id : Nat)
+  | svmStep (val : STree) (st : Nat)
+  | node (fields : Array STree)
+  deriving BEq, Repr, Inhabited
+
 /-- Join point descriptor for LCNF `Code.jp` / `Code.jmp` and tail-recursive self-loops. -/
 structure JpInfo where
-  blockId      : BlockId
-  paramRegs    : Array VReg      -- flat VReg params of the target basic block
-  paramLayouts : Array ValLayout -- exact multi-register layout of each LCNF parameter
-  paramFVars   : Array FVarId := #[] -- LCNF parameters (for `trapErrVars` propagation)
+  blockId       : BlockId
+  paramRegs     : Array VReg      -- flat VReg params of the target basic block
+  paramLayouts  : Array ValLayout -- exact multi-register layout of each LCNF parameter
+  paramFVars    : Array FVarId := #[] -- LCNF parameters (for `trapErrVars` propagation)
+  paramTypes    : Array Expr := #[] -- LCNF parameter types (for `SvmState` linearity)
+  stateParamIdx : Option Nat := none -- index of the unique `SvmState`-carrying param, if any
 
 /-- A provenance source of the IR stack-escape analysis (`stackEscapeAnalysis`, lean-svm#48). -/
 inductive EscSrc where
@@ -187,6 +200,19 @@ structure LowerState where
   trapDeclCache     : Std.HashMap Name Bool := {}
   /-- Memo for `codeMayEscapeStackAlloc` (per auto-outline candidate). -/
   stackEscCache     : Std.HashMap Name Bool := {}
+  /-- Next unique `SvmState` linearity generation ID (lean-svm#54). -/
+  nextStateTok      : Nat := 1
+  /-- Currently live `SvmState` token on the active execution path (`none` in pure functions or
+      after state has been consumed without returning a new state). -/
+  curStateTok       : Option Nat := none
+  /-- Recorded incoming `curStateTok` values at every `jmp` into join points that take no
+      `SvmState`-carrying parameter (captures of an outer `SvmState` remain live only if every
+      incoming jump preserves the same token). -/
+  jpInStates        : Std.HashMap FVarId (Array (Option Nat)) := {}
+  /-- First `SvmState` linearity violation encountered during lowering (thrown right after
+      `lowerCode` finishes so existing `trapErrVars` diagnostics keep precedence on trapping
+      hardware-syscall recovery probes). -/
+  stateReuseErr?    : Option String := none
 
 abbrev LowerM := StateT LowerState (Except String)
 
@@ -409,6 +435,197 @@ private def isErasedType (ty : Expr) : Bool :=
   | .const n _ =>
     n == ``Unit || n == ``PUnit || n == ``LeanSVM.SvmState || n == `lcErased
   | _ => false
+
+/-- Unfold transparent type aliases (`abbrev` / `def`) to inspect the head type constructor. -/
+private partial def unfoldTypeAlias (env : Environment) (ty : Expr) (fuel : Nat := 16)
+    (seen : Std.HashSet Name := {}) : Expr :=
+  if fuel == 0 then ty.consumeMData
+  else
+    let ty := ty.consumeMData
+    match ty.getAppFn with
+    | .const n us =>
+      if n == ``LeanSVM.SvmState || n == ``LeanSVM.SvmStep || seen.contains n then ty
+      else match env.find? n with
+        | some (.defnInfo dv) =>
+          unfoldTypeAlias env ((dv.value.instantiateLevelParams dv.levelParams us).beta
+            ty.getAppArgs) (fuel - 1) (seen.insert n)
+        | _ => ty
+    | _ => ty
+
+/-- Check whether an LCNF type (unfolding aliases) is directly `LeanSVM.SvmState`. -/
+private def isSvmStateType (env : Environment) (ty : Expr) : Bool :=
+  match (unfoldTypeAlias env ty).getAppFn with
+  | .const n _ => n == ``LeanSVM.SvmState
+  | _ => false
+
+/-- Extract field types of constructor `ctorTy` after skipping `numParams` leading parameters
+    and substituting `typeArgs` for them. -/
+private def ctorFieldTypes (ctorTy : Expr) (numParams : Nat) (typeArgs : Array Expr) : Array Expr := Id.run do
+  let mut cur := ctorTy
+  for i in [0:numParams] do
+    match cur with
+    | .forallE _ _ body _ =>
+      let arg := typeArgs.getD i (.bvar 0)
+      cur := body.instantiate1 arg
+    | _ => break
+  let mut out : Array Expr := #[]
+  while true do
+    match cur with
+    | .forallE _ dom body _ =>
+      out := out.push dom
+      cur := body.instantiate1 (.bvar 0)
+    | _ => break
+  return out
+
+/-- Can a runtime value of LCNF type `ty` contain a `LeanSVM.SvmState` (directly, inside
+    `SvmStep`, or nested inside a struct/product/inductive)? -/
+private partial def typeMayHoldSvmState (env : Environment) (ty : Expr) (fuel : Nat := 24)
+    (seen : Std.HashSet Name := {}) : Bool :=
+  if fuel == 0 then false
+  else
+    let ty := unfoldTypeAlias env ty
+    if (ty.find? fun e => e.isConstOf ``LeanSVM.SvmState || e.isConstOf ``LeanSVM.SvmStep).isSome then true
+    else if ty.isSort then false
+    else match ty.getAppFn with
+      | .const n _ =>
+        if n == ``Unit || n == ``PUnit || n == `lcErased || n == `lcAny ||
+            n == ``Nat || n == ``Int || n == ``Bool || n == ``UInt8 || n == ``UInt16 ||
+            n == ``UInt32 || n == ``UInt64 || n == ``USize || n == ``Fin || n == ``BitVec ||
+            n == ``Char || n == ``String || n == ``Float || n == ``LeanSVM.ByteSlice ||
+            seen.contains n then false
+        else match env.find? n with
+          | some (.inductInfo iv) =>
+            let seen := seen.insert n
+            let typeArgs := ty.getAppArgs
+            iv.ctors.any fun c =>
+              match env.find? c with
+              | some (.ctorInfo cv) =>
+                (ctorFieldTypes cv.type iv.numParams typeArgs).any fun fty =>
+                  typeMayHoldSvmState env fty (fuel - 1) seen
+              | _ => false
+          | _ => false
+      | _ => false
+
+namespace STree
+
+private partial def collectTokens (t : STree) (acc : Array Nat := #[]) : Array Nat :=
+  match t with
+  | .none => acc
+  | .tok id => acc.push id
+  | .svmStep val st => (collectTokens val acc).push st
+  | .node fields => fields.foldl (fun a f => collectTokens f a) acc
+
+private def tokens (t : STree) : Array Nat := collectTokens t #[]
+private def hasToken (t : STree) : Bool := !(t.tokens.isEmpty)
+
+private def field (t : STree) (idx : Nat) (isSvmStepErr : Bool := false) : STree :=
+  match t with
+  | .svmStep val st =>
+    if idx == 0 then if isSvmStepErr then .none else val
+    else if idx == 1 then .tok st
+    else .none
+  | .node fields => fields.getD idx .none
+  | _ => .none
+
+/-- Build an initial `STree` carrying token `id` in the `SvmState` position(s) of `ty`. -/
+private partial def forType (env : Environment) (ty : Expr) (id : Nat) (fuel : Nat := 16)
+    (seen : Std.HashSet Name := {}) : STree :=
+  if fuel == 0 then .none
+  else
+    let ty := unfoldTypeAlias env ty
+    match ty.getAppFn with
+    | .const n _ =>
+      if n == ``LeanSVM.SvmState then .tok id
+      else if n == ``LeanSVM.SvmStep then .svmStep .none id
+      else if ty.isSort || seen.contains n then .none
+      else match env.find? n with
+        | some (.inductInfo iv) =>
+          if iv.ctors.length == 1 then
+            match env.find? iv.ctors[0]! with
+            | some (.ctorInfo cv) =>
+              let fieldTys := ctorFieldTypes cv.type iv.numParams ty.getAppArgs
+              let fields := fieldTys.map fun fty =>
+                if typeMayHoldSvmState env fty then
+                  forType env fty id (fuel - 1) (seen.insert n)
+                else .none
+              if fields.any (·.hasToken) then .node fields else .none
+            | _ => .none
+          else .none
+        | _ => .none
+    | _ => .none
+
+/-- Replace every token inside `t` with `id` (preserving its structural wrapper shape). -/
+private partial def retag (t : STree) (id : Nat) : STree :=
+  match t with
+  | .none => .none
+  | .tok _ => .tok id
+  | .svmStep val _ => .svmStep (retag val id) id
+  | .node fields => .node (fields.map (retag · id))
+
+end STree
+
+private def freshStateTok : LowerM Nat := do
+  let st ← get
+  let id := st.nextStateTok
+  set { st with nextStateTok := id + 1 }
+  return id
+
+private def recordStateErr (msg : String) : LowerM Unit :=
+  modify fun st =>
+    if st.stateReuseErr?.isSome then st else { st with stateReuseErr? := some msg }
+
+private def checkLiveStateTok (id : Nat) (ctx : String) : LowerM Unit := do
+  let cur := (← get).curStateTok
+  if cur != some id then
+    recordStateErr (s!"unsupported reuse of a stale `SvmState` in {ctx}: `SvmState` is erased to " ++
+      "in-place sBPF memory without rollback, so each state may be used at most once per execution " ++
+      "path (thread the updated state returned by the most recent `SolanaM` step instead of an " ++
+      "earlier state)")
+
+private def checkSTreeLive (t : STree) (ctx : String) : LowerM Nat := do
+  let toks := t.tokens
+  if toks.size > 1 then
+    recordStateErr (s!"unsupported duplication of `SvmState` in {ctx}: a single value carries " ++
+      "multiple `SvmState` tokens, which cannot be represented by in-place sBPF memory")
+  for id in toks do
+    checkLiveStateTok id ctx
+  return toks.size
+
+private def argSTree (sEnv : Std.HashMap FVarId STree) (a : Arg .pure) : STree :=
+  match a with
+  | .fvar f => sEnv.getD f .none
+  | _ => .none
+
+/-- Check linear `SvmState` usage across call/constructor/jump arguments `args`.
+    Returns `(hasState, firstStateSTree)`. Rejects stale tokens, multiple state tokens in one
+    argument list (e.g. passing the same `s` twice), and synthetic/unowned `SvmState` values
+    (e.g. `SvmState.mk` / `SvmState.empty`) where an `SvmState` or `SvmStep` parameter is expected. -/
+private def checkArgsStateLinear (args : Array (Arg .pure)) (paramTys? : Option (Array Expr))
+    (sEnv : Std.HashMap FVarId STree) (ctx : String) (requireState : Bool := false) :
+    LowerM (Bool × STree) := do
+  let env := (← get).env
+  let mut totalToks : Nat := 0
+  let mut firstST : STree := .none
+  for i in [0:args.size] do
+    let t := argSTree sEnv args[i]!
+    let n ← checkSTreeLive t ctx
+    if n > 0 && !firstST.hasToken then firstST := t
+    totalToks := totalToks + n
+    if n == 0 then
+      if let some ptys := paramTys? then
+        if let some pty := ptys[i]? then
+          let pty' := unfoldTypeAlias env pty
+          let expectsLive := isSvmStateType env pty' || pty'.isAppOf ``LeanSVM.SvmStep
+          if expectsLive then
+            recordStateErr (s!"unsupported synthetic or unowned `SvmState` passed to {ctx}: " ++
+              "every `SvmState` argument must come linearly from the live entrypoint/helper state")
+  if totalToks > 1 then
+    recordStateErr (s!"unsupported multiple `SvmState` arguments passed to {ctx}: `SvmState` is " ++
+      "erased to a single in-place sBPF machine state and cannot be duplicated across arguments")
+  if requireState && totalToks == 0 then
+    recordStateErr (s!"unsupported synthetic or missing `SvmState` passed to {ctx}: every " ++
+      "hardware intrinsic must receive the live `SvmState` token")
+  return (totalToks > 0 || requireState, firstST)
 
 private def peelForallTy (e : Expr) : Expr :=
   match e with
@@ -3739,8 +3956,9 @@ private def checkTrapErrArgs (decl : LetDecl .pure) : LowerM Unit := do
 partial def lowerCode
     (code : Code .pure)
     (envMap : Std.HashMap FVarId Val)
+    (sEnv : Std.HashMap FVarId STree)
     (jpMap : Std.HashMap FVarId JpInfo)
-    (onReturn : Val → LowerM Unit)
+    (onReturn : Val → STree → LowerM Unit)
     (fuel : Nat := 128)
     (isDirectEntryRet : Bool := false) : LowerM Unit := do
   if fuel == 0 then
@@ -3750,7 +3968,9 @@ partial def lowerCode
   match code with
   | .return fid =>
     let v := envMap.getD fid .erased
-    onReturn v
+    let st := sEnv.getD fid .none
+    let _ ← checkSTreeLive st "return"
+    onReturn v st
 
   | .unreach _ =>
     setTerm .unreach
@@ -3758,75 +3978,78 @@ partial def lowerCode
   | .let decl k =>
     noteTrapErrLet decl
     checkTrapErrArgs decl
-    let val ← match decl.value with
-      | .erased => pure .erased
+    let (val, sVal) : Val × STree ← match decl.value with
+      | .erased => pure (.erased, .none)
       | .lit litVal =>
-        match litVal with
-        | .nat n     => pure (.natLit n)
-        | .uint8 v   => pure (.reg (← emitConst v.toUInt64))
-        | .uint16 v  => pure (.reg (← emitConst v.toUInt64))
-        | .uint32 v  => pure (.reg (← emitConst v.toUInt64))
-        | .uint64 v  => pure (.reg (← emitConst v))
-        | .usize v   => pure (.reg (← emitConst v))
-        | .str s     =>
-          let (off, len) ← internString s
-          pure (.strLit off len)
+        let v ← match litVal with
+          | .nat n     => pure (.natLit n)
+          | .uint8 v   => pure (.reg (← emitConst v.toUInt64))
+          | .uint16 v  => pure (.reg (← emitConst v.toUInt64))
+          | .uint32 v  => pure (.reg (← emitConst v.toUInt64))
+          | .uint64 v  => pure (.reg (← emitConst v))
+          | .usize v   => pure (.reg (← emitConst v))
+          | .str s     =>
+            let (off, len) ← internString s
+            pure (.strLit off len)
+        pure (v, .none)
       | .proj _ idx structFid _ =>
-        match envMap.getD structFid .erased with
-        | .structVal fields =>
-          if h : idx < fields.size then pure fields[idx]
-          else if isErasedType decl.type then pure .erased
-          else throw s!"cannot project out-of-range field {idx} from structVal (size={fields.size})"
-        | .ctorVal _ fields =>
-          if h : idx < fields.size then pure fields[idx]
-          else if isErasedType decl.type then pure .erased
-          else throw s!"cannot project out-of-range field {idx} from ctorVal (size={fields.size})"
-        | .dynCtor _ payloads ctorLayouts? =>
-          if isErasedType decl.type then pure .erased
-          else if let some cls := ctorLayouts? then
-            if h1 : cls.size == 1 then
-              let fls := cls[0]!
-              if h2 : idx < fls.size then
-                let (vals, _) ← liftUnpack (unpackListFromRegs fls.toList payloads 0)
-                pure (vals.toArray[idx]!)
+        let pST := (sEnv.getD structFid .none).field idx
+        let v ← match envMap.getD structFid .erased with
+          | .structVal fields =>
+            if h : idx < fields.size then pure fields[idx]
+            else if isErasedType decl.type then pure .erased
+            else throw s!"cannot project out-of-range field {idx} from structVal (size={fields.size})"
+          | .ctorVal _ fields =>
+            if h : idx < fields.size then pure fields[idx]
+            else if isErasedType decl.type then pure .erased
+            else throw s!"cannot project out-of-range field {idx} from ctorVal (size={fields.size})"
+          | .dynCtor _ payloads ctorLayouts? =>
+            if isErasedType decl.type then pure .erased
+            else if let some cls := ctorLayouts? then
+              if h1 : cls.size == 1 then
+                let fls := cls[0]!
+                if h2 : idx < fls.size then
+                  let (vals, _) ← liftUnpack (unpackListFromRegs fls.toList payloads 0)
+                  pure (vals.toArray[idx]!)
+                else
+                  throw s!"cannot project out-of-range field {idx} from dynCtor layout (size={fls.size})"
+              else if h : idx < payloads.size then
+                -- Fallback for raw `.proj` on multi-ctor `dynCtor` (only sound for scalar field!)
+                match computeLayout? env decl.type with
+                | some .scalar | some .enumTag => pure (.reg payloads[idx])
+                | some .erased => pure .erased
+                | _ => throw s!"cannot project non-scalar field {idx} (type `{decl.type}`) directly from dynCtor"
               else
-                throw s!"cannot project out-of-range field {idx} from dynCtor layout (size={fls.size})"
+                throw s!"cannot project field {idx} from dynCtor (only {payloads.size} payload regs)"
             else if h : idx < payloads.size then
-              -- Fallback for raw `.proj` on multi-ctor `dynCtor` (only sound for scalar field!)
               match computeLayout? env decl.type with
               | some .scalar | some .enumTag => pure (.reg payloads[idx])
               | some .erased => pure .erased
-              | _ => throw s!"cannot project non-scalar field {idx} (type `{decl.type}`) directly from dynCtor"
+              | _ => throw s!"cannot project non-scalar field {idx} (type `{decl.type}`) directly from untyped dynCtor"
             else
               throw s!"cannot project field {idx} from dynCtor (only {payloads.size} payload regs)"
-          else if h : idx < payloads.size then
-            match computeLayout? env decl.type with
-            | some .scalar | some .enumTag => pure (.reg payloads[idx])
-            | some .erased => pure .erased
-            | _ => throw s!"cannot project non-scalar field {idx} (type `{decl.type}`) directly from untyped dynCtor"
-          else
-            throw s!"cannot project field {idx} from dynCtor (only {payloads.size} payload regs)"
-        | .erased =>
-          if isErasedType decl.type then pure .erased
-          else throw s!"cannot project non-erased field {idx} (type `{decl.type}`) from erased value"
-        | .reg r =>
-          if isErasedType decl.type then pure .erased
-          else if idx == 0 then
-            match computeLayout? env decl.type with
-            | some l =>
-              if l.width <= 1 then pure (.reg r)
-              else throw s!"cannot project multi-register field 0 (type `{decl.type}`, width={l.width}) from scalar reg v{r}"
-            | none => throw s!"cannot project unrepresentable field 0 (type `{decl.type}`) from scalar reg v{r}"
-          else throw s!"cannot project field {idx} from scalar register v{r}"
-        | other => throw s!"cannot project field {idx} from {repr other}"
+          | .erased =>
+            if isErasedType decl.type then pure .erased
+            else throw s!"cannot project non-erased field {idx} (type `{decl.type}`) from erased value"
+          | .reg r =>
+            if isErasedType decl.type then pure .erased
+            else if idx == 0 then
+              match computeLayout? env decl.type with
+              | some l =>
+                if l.width <= 1 then pure (.reg r)
+                else throw s!"cannot project multi-register field 0 (type `{decl.type}`, width={l.width}) from scalar reg v{r}"
+              | none => throw s!"cannot project unrepresentable field 0 (type `{decl.type}`) from scalar reg v{r}"
+            else throw s!"cannot project field {idx} from scalar register v{r}"
+          | other => throw s!"cannot project field {idx} from {repr other}"
+        pure (v, pST)
       | .fvar fid args =>
         if args.isEmpty then
-          pure (envMap.getD fid .erased)
+          pure (envMap.getD fid .erased, sEnv.getD fid .none)
         else
           match envMap.getD fid .erased with
           | .fnRef fnName | .structVal #[.fnRef fnName] =>
             -- Static zero-allocation dispatch for known function references (e.g. custom `BEq` in `bne`)!
-            lowerCode (.let { decl with value := .const fnName [] args } k) envMap jpMap onReturn (fuel - 1) isDirectEntryRet
+            lowerCode (.let { decl with value := .const fnName [] args } k) envMap sEnv jpMap onReturn (fuel - 1) isDirectEntryRet
             return ()
           | _ =>
             throw s!"dynamic closure call to fvar {fid.name} is not supported in zero-allocation sBPF"
@@ -3834,11 +4057,26 @@ partial def lowerCode
         let argVals := args.map (lowerArg envMap)
         -- 0. Recognize 0-arg references to builtin scalar `BEq`/`DecidableEq` primitives as `.fnRef`
         if args.isEmpty && isBuiltinScalarBEq declName then
-          pure (.fnRef declName)
+          pure (.fnRef declName, .none)
         else
         -- 1. Check recognized primitives & hardware intrinsics first
         match ← tryLowerPrimitive declName argVals with
-        | some v => pure v
+        | some v =>
+          let (baseName, _) := stripRedArg declName
+          if (hardwareIntrinsicRuntimeArity? baseName).isSome then
+            let _ ← checkArgsStateLinear args none sEnv s!"hardware intrinsic `{baseName}`" (requireState := true)
+            let tNew ← freshStateTok
+            modify fun st => { st with curStateTok := some tNew }
+            pure (v, .svmStep .none tNew)
+          else if baseName == ``LeanSVM.SolanaM.fail then
+            let _ ← checkArgsStateLinear args none sEnv "`SolanaM.fail`" (requireState := true)
+            let st := match (← get).curStateTok with | some t => STree.svmStep .none t | none => .none
+            pure (v, st)
+          else if baseName == ``LeanSVM.SvmState.mk then
+            pure (v, .none)
+          else
+            let _ ← checkArgsStateLinear args none sEnv s!"primitive `{baseName}`"
+            pure (v, .none)
         | none =>
           -- 2. Check if it is an inductive constructor (zero-heap SROA / unboxed ctorVal!)
           if isCtor env declName then
@@ -3852,21 +4090,39 @@ partial def lowerCode
                 | _ => 2
               | _ => 2
             -- Strip erased type-parameter prefix args of constructor (`ci.numParams`)
-            let numParams :=
+            let (numParams, fieldTys?) :=
               match env.find? declName with
-              | some (.ctorInfo ci) => ci.numParams
-              | _ => 0
+              | some (.ctorInfo ci) =>
+                let tyArgs := (args.extract 0 ci.numParams).map fun
+                  | .type e => e
+                  | _ => .bvar 0
+                (ci.numParams, some (ctorFieldTypes ci.type ci.numParams tyArgs))
+              | _ => (0, none)
+            let fieldArgs := args.extract numParams args.size
+            let _ ← checkArgsStateLinear fieldArgs fieldTys? sEnv s!"constructor `{declName}`"
+            let ctorST : STree :=
+              if declName == ``LeanSVM.SvmStep.ok || declName == ``LeanSVM.SvmStep.err then
+                match (argSTree sEnv (fieldArgs.getD 1 .erased)).tokens[0]? with
+                | some t =>
+                  let valST := if declName == ``LeanSVM.SvmStep.ok then argSTree sEnv (fieldArgs.getD 0 .erased) else .none
+                  .svmStep valST t
+                | none => .none
+              else
+                let fsts := fieldArgs.map (argSTree sEnv)
+                if fsts.any (·.hasToken) then .node fsts else .none
             let fields := argVals.extract numParams argVals.size
             if numCtors == 1 then
-              pure (.structVal fields)
+              pure (.structVal fields, ctorST)
             else
-              pure (.ctorVal tag fields)
+              pure (.ctorVal tag fields, ctorST)
           else
             -- 3. Check for tail-recursive self-call inside a recursive loop!
             let recLoop? := (← get).activeRecLoops.find? (fun e => e.1 == declName)
             match recLoop?, k with
             | some (_, loopBlk, _, paramLayouts), .return retFid =>
               if retFid == decl.fvarId then
+                let recParamTys? := (lookupDecl? env declName).map (·.params.map (·.type))
+                let _ ← checkArgsStateLinear args recParamTys? sEnv s!"tail call `{declName}`"
                 -- TAIL CALL! Jump straight back to `loopBlk` with multi-register flattened args (0 call, 0 stack!)
                 let mut jmpArgs : Array VReg := #[]
                 for idx in [0:paramLayouts.size] do
@@ -3887,7 +4143,7 @@ partial def lowerCode
                   -- 0-arg reference to a parameterized helper (e.g. `let _x := customBeq` inside a `BEq` instance):
                   -- bind as a static `.fnRef` instead of silently padding missing args with `.erased`!
                   if args.isEmpty && calleeDecl.params.size > 0 then
-                    pure (.fnRef declName)
+                    pure (.fnRef declName, .none)
                   else
                   let autoOut ← shouldAutoOutlineM calleeDecl
                   let isSvmUnit := isSvmUnitHelper env calleeDecl
@@ -3931,11 +4187,13 @@ partial def lowerCode
                         let savedRetSlot := (← get).callRetSlotOff?
                         let savedArgsPack := (← get).callArgsPack?
                         let savedAllocExt := (← get).allocExt
+                        let savedCurStateTok := (← get).curStateTok
                         let savedCtx ← getInlineCtx
                         modify fun st => { st with
                           blocks := #[], curBlock := 0, nextVReg := 0,
                           stackAllocBytes := 0, callRetSlotOff? := none, allocExt := {},
-                          callArgsPack? := none, activeRecLoops := [], inlineStack := [], loopNesting := 0
+                          callArgsPack? := none, activeRecLoops := [], inlineStack := [], loopNesting := 0,
+                          curStateTok := none
                         }
                         let hEntryBlk ← newBlock #[]
                         switchBlock hEntryBlk
@@ -3963,11 +4221,23 @@ partial def lowerCode
                             hValRegs := hValRegs.push pr
                         -- Unpack flat `hValRegs` back into multi-register `Val`s for every parameter!
                         let mut hEnv : Std.HashMap FVarId Val := {}
+                        let mut hSEnv : Std.HashMap FVarId STree := {}
                         let mut hPos : Nat := 0
+                        let mut hStateParamCnt : Nat := 0
                         for idx in [0:calleeDecl.params.size] do
+                          let p := calleeDecl.params[idx]!
                           let (pv, nextPos) ← liftUnpack (unpackValFromRegs paramLayouts[idx]! hValRegs hPos)
-                          hEnv := hEnv.insert calleeDecl.params[idx]!.fvarId pv
+                          hEnv := hEnv.insert p.fvarId pv
                           hPos := nextPos
+                          if typeMayHoldSvmState env p.type then
+                            hStateParamCnt := hStateParamCnt + 1
+                            if hStateParamCnt == 1 then
+                              let tH ← freshStateTok
+                              modify fun st => { st with curStateTok := some tH }
+                              hSEnv := hSEnv.insert p.fvarId (STree.forType env p.type tH)
+                            else
+                              recordStateErr (s!"unsupported multiple `SvmState` parameters in outlined helper " ++
+                                s!"`{declName}`: `SvmState` represents a single in-place sBPF machine state")
                         -- For fallible `SolanaM α` helpers, determine `(outPtrReg, outOff)`!
                         let outPtrInfo? : Option (VReg × Int16) ← if isFallibleSvm then
                             match packPtrReg? with
@@ -3977,12 +4247,12 @@ partial def lowerCode
                               hParams := hParams.push op
                               pure (some (op, 0))
                           else pure none
-                        let helperRet : Val → LowerM Unit :=
-                          if isSvmUnit then lowerEntryReturn
-                          else if isInfallibleSvm then fun rv => do
+                        let helperRet : Val → STree → LowerM Unit :=
+                          if isSvmUnit then fun rv _ => lowerEntryReturn rv
+                          else if isInfallibleSvm then fun rv _ => do
                             let r ← extractLoopVal rv
                             setTerm (.ret r)
-                          else if let some (outPtrReg, outOff) := outPtrInfo? then fun rv => do
+                          else if let some (outPtrReg, outOff) := outPtrInfo? then fun rv _ => do
                             match rv with
                             | .ctorVal 0 fields =>
                               let vr ← valToReg (fields.getD 0 .erased)
@@ -4011,7 +4281,7 @@ partial def lowerCode
                               emit (.store .b8 outPtrReg outOff vr)
                               let z ← emitConst 0
                               setTerm (.ret z)
-                          else fun rv => do let r ← valToReg rv; setTerm (.ret r)
+                          else fun rv _ => do let r ← valToReg rv; setTerm (.ret r)
                         if containsConst calleeBody declName then
                           let mut loopParams : Array VReg := #[]
                           for _ in [0:numValArgs] do
@@ -4027,9 +4297,9 @@ partial def lowerCode
                           switchBlock lBlk
                           modify fun st => { st with
                             activeRecLoops := [(declName, lBlk, loopParams, paramLayouts)], loopNesting := 1 }
-                          lowerCode calleeBody loopEnv {} helperRet (fuel - 1) isSvmUnit
+                          lowerCode calleeBody loopEnv hSEnv {} helperRet (fuel - 1) isSvmUnit
                         else
-                          lowerCode calleeBody hEnv {} helperRet (fuel - 1) isSvmUnit
+                          lowerCode calleeBody hEnv hSEnv {} helperRet (fuel - 1) isSvmUnit
                         let hSt ← get
                         let helperFunc : Func := {
                           name := declName.toString
@@ -4090,12 +4360,28 @@ partial def lowerCode
                             callRetSlotOff? := savedRetSlot
                             callArgsPack? := savedArgsPack
                             allocExt := savedAllocExt
+                            curStateTok := savedCurStateTok
                             outlinedHelpers := st.outlinedHelpers.push helperFunc
                             outlinedSummaries := st.outlinedSummaries.insert lbl summary
                           }
                           setInlineCtx savedCtx
                           pure (some lbl)
                   if let some fnLabel := fnLabel? then
+                    let (hasState, _) ← checkArgsStateLinear args (some (calleeDecl.params.map (·.type))) sEnv
+                      s!"call to `{declName}`"
+                    let retTy := peelForallTy calleeDecl.type
+                    let callST : STree ←
+                      if hasState then
+                        if typeMayHoldSvmState env retTy then
+                          let tNext ← freshStateTok
+                          modify fun st => { st with curStateTok := some tNext }
+                          pure (STree.forType env retTy tNext)
+                        else
+                          modify fun st => { st with curStateTok := none }
+                          pure .none
+                      else pure .none
+                    let postCallTok := (← get).curStateTok
+                    let sEnv' := sEnv.insert decl.fvarId callST
                     let some (paramLayouts, numValArgs) := computeParamLayouts? env calleeDecl
                       | throw s!"outlined helper '{declName}' has unrepresentable parameter type"
                     let totalPassSlots := numValArgs + (if isFallibleSvm then 1 else 0)
@@ -4122,7 +4408,7 @@ partial def lowerCode
                     if isSvmUnit && !codeMayFail env calleeBody then
                       -- Transitively-verified infallible `SolanaM Unit` helper: 1-instruction `call`, ZERO error check!
                       emit (.call none fnLabel passArgs)
-                      pure (.ctorVal 0 #[.erased, .erased])
+                      pure (.ctorVal 0 #[.erased, .erased], callST)
                     else if isFallibleSvm then
                       -- Fallible `SolanaM α` helper: check `r0 == 0`, load result from stack out-slot!
                       let outSlotOff := outSlotOff?.getD 0
@@ -4133,12 +4419,13 @@ partial def lowerCode
                       setTerm (.brCmpImm .eq resReg 0 okBlk #[] errBlk #[])
                       switchBlock errBlk
                       let envErr := envMap.insert decl.fvarId (.ctorVal 1 #[.reg resReg, .erased])
-                      lowerCode k envErr jpMap onReturn fuel isDirectEntryRet
+                      lowerCode k envErr sEnv' jpMap onReturn fuel isDirectEntryRet
+                      modify fun st => { st with curStateTok := postCallTok }
                       switchBlock okBlk
                       let valReg ← freshVReg
                       emit (.loadStack .b8 valReg outSlotOff)
                       let envOk := envMap.insert decl.fvarId (.ctorVal 0 #[.reg valReg, .erased])
-                      lowerCode k envOk jpMap onReturn fuel isDirectEntryRet
+                      lowerCode k envOk sEnv' jpMap onReturn fuel isDirectEntryRet
                       return ()
                     else
                     let resReg ← freshVReg
@@ -4154,15 +4441,16 @@ partial def lowerCode
                         setTerm (.brCmpImm .eq resReg 0 okBlk #[] errBlk #[])
                         switchBlock errBlk
                         let envErr := envMap.insert decl.fvarId (.ctorVal 1 #[.reg resReg, .erased])
-                        lowerCode k envErr jpMap onReturn fuel isDirectEntryRet
+                        lowerCode k envErr sEnv' jpMap onReturn fuel isDirectEntryRet
+                        modify fun st => { st with curStateTok := postCallTok }
                         switchBlock okBlk
                         let envOk := envMap.insert decl.fvarId (.ctorVal 0 #[.erased, .erased])
-                        lowerCode k envOk jpMap onReturn fuel isDirectEntryRet
+                        lowerCode k envOk sEnv' jpMap onReturn fuel isDirectEntryRet
                         return ()
                     else if isInfallibleSvm then
-                      pure (.ctorVal 0 #[.reg resReg, .erased])
+                      pure (.ctorVal 0 #[.reg resReg, .erased], callST)
                     else
-                      pure (.reg resReg)
+                      pure (.reg resReg, callST)
                   else
                   -- Fail closed on recursion re-entering a statically recursive declaration that is
                   -- already being inlined: legitimate self TAIL calls inside its own loop were already
@@ -4174,6 +4462,8 @@ partial def lowerCode
                       s!"{outerCtx.stack}); only self tail calls of a recursive helper are supported in " ++
                       "zero-stack sBPF (non-tail or mutual recursion through a non-tail call is rejected; " ++
                       "restructure as a tail-recursive loop)")
+                  let (hasState, _) ← checkArgsStateLinear args (some (calleeDecl.params.map (·.type))) sEnv
+                    s!"call to `{declName}`"
                   -- Check if `calleeDecl` is self-recursive (e.g. `LeanSVM.Input.skipAccounts`)
                   let isSelfRec := containsConst calleeBody declName
                   if isSelfRec then
@@ -4182,6 +4472,13 @@ partial def lowerCode
                     let mut pLayouts : Array ValLayout := #[]
                     let mut initArgs : Array VReg := #[]
                     let mut calleeEnv : Std.HashMap FVarId Val := {}
+                    let mut calleeSEnv : Std.HashMap FVarId STree := {}
+                    let savedCurTok := (← get).curStateTok
+                    let loopTok? ← if hasState then some <$> freshStateTok else pure none
+                    if hasState then
+                      modify fun st => { st with curStateTok := loopTok? }
+                    else
+                      modify fun st => { st with curStateTok := none }
                     for idx in [0:calleeDecl.params.size] do
                       let p := calleeDecl.params[idx]!
                       let av := argVals.getD idx .erased
@@ -4198,6 +4495,10 @@ partial def lowerCode
                         paramVRegs := paramVRegs.push pr
                       let (pv, _) ← liftUnpack (unpackValFromRegs layout paramVRegs 0)
                       calleeEnv := calleeEnv.insert p.fvarId pv
+                      let ast := argSTree sEnv (args.getD idx .erased)
+                      if ast.hasToken then
+                        if let some tL := loopTok? then
+                          calleeSEnv := calleeSEnv.insert p.fvarId (ast.retag tL)
                     let loopBlk ← newBlock pRegs
                     setTerm (.jmp loopBlk initArgs)
                     switchBlock loopBlk
@@ -4212,7 +4513,7 @@ partial def lowerCode
                       stack := declName :: outerCtx.stack
                       nesting := outerCtx.nesting + 1 }
                     if isDirectTailRet then
-                      lowerCode calleeBody calleeEnv {} onReturn (fuel - 1) isDirectEntryRet
+                      lowerCode calleeBody calleeEnv calleeSEnv {} onReturn (fuel - 1) isDirectEntryRet
                       setInlineCtx outerCtx
                       return ()
                     else
@@ -4223,26 +4524,50 @@ partial def lowerCode
                       for _ in [0:retLayout.width] do
                         afterRegs := afterRegs.push (← freshVReg)
                       let afterBlk ← newBlock afterRegs
-                      lowerCode calleeBody calleeEnv {} (fun rv => do
+                      lowerCode calleeBody calleeEnv calleeSEnv {} (fun rv _ => do
                         let packed ← packValToLayout rv retLayout
                         setTerm (.jmp afterBlk packed)) (fuel - 1) false
                       setInlineCtx outerCtx
                       switchBlock afterBlk
+                      let retST : STree ←
+                        if hasState then
+                          if typeMayHoldSvmState env retTy then
+                            let tAfter ← freshStateTok
+                            modify fun st => { st with curStateTok := some tAfter }
+                            pure (STree.forType env retTy tAfter)
+                          else
+                            modify fun st => { st with curStateTok := none }
+                            pure .none
+                        else
+                          modify fun st => { st with curStateTok := savedCurTok }
+                          pure .none
                       let (retVal, _) ← liftUnpack (unpackValFromRegs retLayout afterRegs 0)
                       let envMap' := envMap.insert decl.fvarId retVal
-                      lowerCode k envMap' jpMap onReturn (fuel - 1) isDirectEntryRet
+                      let sEnv' := sEnv.insert decl.fvarId retST
+                      lowerCode k envMap' sEnv' jpMap onReturn (fuel - 1) isDirectEntryRet
                       return ()
                   else
                     -- Non-recursive helper: inline with join-point continuation (prevents O(2^N) code blowup!)
+                    let savedCurTok := (← get).curStateTok
+                    let calleeTok? ← if hasState then some <$> freshStateTok else pure none
+                    if hasState then
+                      modify fun st => { st with curStateTok := calleeTok? }
+                    else
+                      modify fun st => { st with curStateTok := none }
                     let mut calleeEnv : Std.HashMap FVarId Val := {}
+                    let mut calleeSEnv : Std.HashMap FVarId STree := {}
                     for idx in [0:calleeDecl.params.size] do
                       let p := calleeDecl.params[idx]!
                       calleeEnv := calleeEnv.insert p.fvarId (argVals.getD idx .erased)
+                      let ast := argSTree sEnv (args.getD idx .erased)
+                      if ast.hasToken then
+                        if let some tC := calleeTok? then
+                          calleeSEnv := calleeSEnv.insert p.fvarId (ast.retag tC)
                     let isTailRet := match k with | .return retFid => retFid == decl.fvarId | _ => false
                     if isTailRet then
                       -- Tail position: the callee's result IS ours, so enclosing loops stay jumpable.
                       setInlineCtx { outerCtx with stack := declName :: outerCtx.stack }
-                      lowerCode calleeBody calleeEnv {} onReturn (fuel - 1) isDirectEntryRet
+                      lowerCode calleeBody calleeEnv calleeSEnv {} onReturn (fuel - 1) isDirectEntryRet
                       setInlineCtx outerCtx
                       return ()
                     else
@@ -4274,24 +4599,44 @@ partial def lowerCode
                           afterRegs := afterRegs.push (← freshVReg)
                         let afterBlk ← newBlock afterRegs
                         setInlineCtx nonTailCtx
-                        lowerCode calleeBody calleeEnv {} (fun rv => do
+                        lowerCode calleeBody calleeEnv calleeSEnv {} (fun rv _ => do
                           let packed ← packValToLayout rv retLayout
                           setTerm (.jmp afterBlk packed)) (fuel - 1) false
                         setInlineCtx outerCtx
                         switchBlock afterBlk
+                        let retST : STree ←
+                          if hasState then
+                            if typeMayHoldSvmState env retTy then
+                              let tAfter ← freshStateTok
+                              modify fun st => { st with curStateTok := some tAfter }
+                              pure (STree.forType env retTy tAfter)
+                            else
+                              modify fun st => { st with curStateTok := none }
+                              pure .none
+                          else
+                            modify fun st => { st with curStateTok := savedCurTok }
+                            pure .none
                         let (retVal, _) ← liftUnpack (unpackValFromRegs retLayout afterRegs 0)
                         let envMap' := envMap.insert decl.fvarId retVal
-                        lowerCode k envMap' jpMap onReturn fuel isDirectEntryRet
+                        let sEnv' := sEnv.insert decl.fvarId retST
+                        lowerCode k envMap' sEnv' jpMap onReturn fuel isDirectEntryRet
                         return ()
                       | none =>
                         -- Compound struct-returning helper (e.g. `Input.parse*`): CPS inline so SROA eliminates struct!
                         -- The continuation `k` belongs to the CALLER: lower it in the caller's context.
                         setInlineCtx nonTailCtx
-                        lowerCode calleeBody calleeEnv {} (fun rv => do
+                        lowerCode calleeBody calleeEnv calleeSEnv {} (fun rv rst => do
                           let calleeCtx ← getInlineCtx
+                          let savedPostTok := (← get).curStateTok
+                          if !hasState then
+                            modify fun st => { st with curStateTok := savedCurTok }
+                          else if !rst.hasToken then
+                            modify fun st => { st with curStateTok := none }
                           setInlineCtx outerCtx
                           let envMap' := envMap.insert decl.fvarId rv
-                          lowerCode k envMap' jpMap onReturn fuel isDirectEntryRet
+                          let sEnv' := sEnv.insert decl.fvarId rst
+                          lowerCode k envMap' sEnv' jpMap onReturn fuel isDirectEntryRet
+                          modify fun st => { st with curStateTok := savedPostTok }
                           setInlineCtx calleeCtx) (fuel - 1) false
                         setInlineCtx outerCtx
                         return ()
@@ -4300,7 +4645,8 @@ partial def lowerCode
               | none =>
                 throw s!"declaration not found in LCNF environment: {declName}"
     let envMap' := envMap.insert decl.fvarId val
-    lowerCode k envMap' jpMap onReturn fuel isDirectEntryRet
+    let sEnv' := sEnv.insert decl.fvarId sVal
+    lowerCode k envMap' sEnv' jpMap onReturn fuel isDirectEntryRet
 
   | .fun _ _ _ =>
     throw "local closures (`Code.fun`) are not supported in zero-allocation sBPF; mark helpers `@[inline]` or top-level"
@@ -4310,7 +4656,11 @@ partial def lowerCode
     let mut pRegs : Array VReg := #[]
     let mut pLayouts : Array ValLayout := #[]
     let mut jpEnv := envMap
-    for p in jpDecl.params do
+    let mut jpSEnv := sEnv
+    let mut stateParamIdx? : Option Nat := none
+    let mut stateParamCnt : Nat := 0
+    for idx in [0:jpDecl.params.size] do
+      let p := jpDecl.params[idx]!
       let layout ←
         if isErasedType p.type || p.type.isSort then pure ValLayout.erased
         else requireLayout env p.type s!"join point '{jpDecl.binderName}' parameter '{p.binderName}'"
@@ -4322,20 +4672,48 @@ partial def lowerCode
         paramVRegs := paramVRegs.push pr
       let (pv, _) ← liftUnpack (unpackValFromRegs layout paramVRegs 0)
       jpEnv := jpEnv.insert p.fvarId pv
+      if typeMayHoldSvmState env p.type then
+        stateParamCnt := stateParamCnt + 1
+        if stateParamCnt == 1 then stateParamIdx? := some idx
+        else
+          recordStateErr (s!"unsupported multiple `SvmState` parameters on join point " ++
+            s!"`{jpDecl.binderName}`")
     let jpBlk ← newBlock pRegs
     let jpMap' := jpMap.insert jpDecl.fvarId
       { blockId := jpBlk, paramRegs := pRegs, paramLayouts := pLayouts,
-        paramFVars := jpDecl.params.map (·.fvarId) }
+        paramFVars := jpDecl.params.map (·.fvarId),
+        paramTypes := jpDecl.params.map (·.type),
+        stateParamIdx := stateParamIdx? }
+    modify fun st => { st with jpInStates := st.jpInStates.insert jpDecl.fvarId #[] }
     -- Lower `k` first so all incoming `jmp jpBlk args` edges exist before lowering `jpDecl.value`!
-    lowerCode k envMap jpMap' onReturn (fuel - 1) isDirectEntryRet
+    lowerCode k envMap sEnv jpMap' onReturn (fuel - 1) isDirectEntryRet
     let savedBlk := (← get).curBlock
     switchBlock jpBlk
-    lowerCode jpDecl.value jpEnv jpMap onReturn (fuel - 1) isDirectEntryRet
+    match stateParamIdx? with
+    | some spIdx =>
+      let tJp ← freshStateTok
+      modify fun st => { st with curStateTok := some tJp }
+      let p := jpDecl.params[spIdx]!
+      jpSEnv := jpSEnv.insert p.fvarId (STree.forType env p.type tJp)
+    | none =>
+      let inSts := (← get).jpInStates.getD jpDecl.fvarId #[]
+      let agreedTok : Option Nat :=
+        if h : 0 < inSts.size then
+          match inSts[0] with
+          | some t0 => if inSts.all (· == some t0) then some t0 else none
+          | none => none
+        else none
+      modify fun st => { st with curStateTok := agreedTok }
+    lowerCode jpDecl.value jpEnv jpSEnv jpMap onReturn (fuel - 1) isDirectEntryRet
     switchBlock savedBlk
 
   | .jmp fid args =>
     match jpMap.get? fid with
     | some jp =>
+      let _ ← checkArgsStateLinear args (some jp.paramTypes) sEnv "join point jump"
+      if jp.stateParamIdx.isNone then
+        let cur := (← get).curStateTok
+        modify fun st => { st with jpInStates := st.jpInStates.insert fid ((st.jpInStates.getD fid #[]).push cur) }
       -- Item-3 bookkeeping: join-point parameters receiving possibly-trapping `SvmStep` values.
       for idx in [0:min args.size jp.paramFVars.size] do
         if let .fvar a := args[idx]! then
@@ -4366,11 +4744,15 @@ partial def lowerCode
           if let .alt _ ps _ _ := a then
             for p in ps do markTrapErrVar p.fvarId origin
     let discrVal := envMap.getD cs.discr .erased
+    let discrST := sEnv.getD cs.discr .none
+    let _ ← checkSTreeLive discrST s!"`match` on `{cs.typeName}`"
     -- Helper to lower a chosen `Alt .pure` binding its constructor fields strictly (never silently zeroing!)
     let lowerAlt (alt : Alt .pure) (fields : Array Val) : LowerM Unit := do
       match alt with
       | .alt ctorName params body _ =>
+        let isErr := ctorName == ``LeanSVM.SvmStep.err
         let mut e := envMap
+        let mut se := sEnv
         for idx in [0:params.size] do
           if h : idx < fields.size then
             e := e.insert params[idx]!.fvarId fields[idx]
@@ -4378,11 +4760,12 @@ partial def lowerCode
             e := e.insert params[idx]!.fvarId .erased
           else
             throw s!"cannot unpack non-erased field '{params[idx]!.binderName}' (idx {idx}) of constructor '{ctorName}' (only {fields.size} field(s) available)"
-        lowerCode body e jpMap onReturn (fuel - 1) isDirectEntryRet
+          se := se.insert params[idx]!.fvarId (discrST.field idx isErr)
+        lowerCode body e se jpMap onReturn (fuel - 1) isDirectEntryRet
       | .default body =>
-        lowerCode body envMap jpMap onReturn (fuel - 1) isDirectEntryRet
+        lowerCode body envMap sEnv jpMap onReturn (fuel - 1) isDirectEntryRet
       | .ctorAlt _ body _ =>
-        lowerCode body envMap jpMap onReturn (fuel - 1) isDirectEntryRet
+        lowerCode body envMap sEnv jpMap onReturn (fuel - 1) isDirectEntryRet
 
     match discrVal with
     -- Case 1: Compile-time known constructor (ZERO instructions emitted! Folded completely!)
@@ -4406,15 +4789,15 @@ partial def lowerCode
 
     -- Case 3: Dynamic tagged constructor (e.g. `SvmStep`, `Option`, `Except` across a join/loop/call!)
     | .dynCtor tagReg payloads ctorLayouts? =>
-      lowerSwitch tagReg payloads ctorLayouts? cs.alts envMap jpMap onReturn (fuel - 1) isDirectEntryRet
+      lowerSwitch tagReg payloads ctorLayouts? cs.alts envMap sEnv discrST jpMap onReturn (fuel - 1) isDirectEntryRet
 
     -- Case 4: Dynamic scalar (`Bool`, `UInt8/64`, payload-free enum tag)
     | .reg tagReg =>
-      lowerSwitch tagReg #[] none cs.alts envMap jpMap onReturn (fuel - 1) isDirectEntryRet
+      lowerSwitch tagReg #[] none cs.alts envMap sEnv discrST jpMap onReturn (fuel - 1) isDirectEntryRet
 
     | .natLit n =>
       let r ← emitCheckedNatLit n
-      lowerSwitch r #[] none cs.alts envMap jpMap onReturn (fuel - 1) isDirectEntryRet
+      lowerSwitch r #[] none cs.alts envMap sEnv discrST jpMap onReturn (fuel - 1) isDirectEntryRet
 
     | .erased =>
       if cs.alts.size == 1 then lowerAlt cs.alts[0]! #[]
@@ -4446,8 +4829,9 @@ where
 
   lowerSwitch (tagReg : VReg) (payloadRegs : Array VReg)
       (ctorLayouts? : Option (Array (Array ValLayout))) (alts : Array (Alt .pure))
-      (envMap : Std.HashMap FVarId Val) (jpMap : Std.HashMap FVarId JpInfo)
-      (onReturn : Val → LowerM Unit) (fuel : Nat) (isDirectEntryRet : Bool) : LowerM Unit := do
+      (envMap : Std.HashMap FVarId Val) (sEnv : Std.HashMap FVarId STree) (discrST : STree)
+      (jpMap : Std.HashMap FVarId JpInfo)
+      (onReturn : Val → STree → LowerM Unit) (fuel : Nat) (isDirectEntryRet : Bool) : LowerM Unit := do
     let env := (← get).env
     -- Separate explicit constructor alternatives from optional default
     let mut explicit : Array (Nat × Alt .pure) := #[]
@@ -4462,7 +4846,9 @@ where
       match alt with
       | .alt ctorName params body _ =>
         let cidx := getCtorIdx env ctorName
+        let isErr := ctorName == ``LeanSVM.SvmStep.err
         let mut m := envMap
+        let mut se := sEnv
         match ctorLayouts? with
         | some cls =>
           if hC : cidx < cls.size then
@@ -4477,6 +4863,7 @@ where
                 m := m.insert params[idx]!.fvarId .erased
               else
                 throw s!"constructor '{ctorName}' expects non-erased field '{params[idx]!.binderName}' (idx {idx}) missing from layout"
+              se := se.insert params[idx]!.fvarId (discrST.field idx isErr)
           else
             throw s!"constructor '{ctorName}' (tag={cidx}) out of range for taggedSum layout ({cls.size} ctors)"
         | none =>
@@ -4491,9 +4878,10 @@ where
               m := m.insert params[idx]!.fvarId .erased
             else
               throw s!"cannot unpack non-erased field '{params[idx]!.binderName}' (idx {idx}, type `{params[idx]!.type}`) of '{ctorName}' from scalar/payload-free value"
-        lowerCode body m jpMap onReturn fuel isDirectEntryRet
+            se := se.insert params[idx]!.fvarId (discrST.field idx isErr)
+        lowerCode body m se jpMap onReturn fuel isDirectEntryRet
       | .default body | .ctorAlt _ body _ =>
-        lowerCode body envMap jpMap onReturn fuel isDirectEntryRet
+        lowerCode body envMap sEnv jpMap onReturn fuel isDirectEntryRet
 
     if explicit.isEmpty then
       match default? with
@@ -4508,29 +4896,31 @@ where
       let savedStack := (← get).stackAllocBytes
       let savedRetSlot := (← get).callRetSlotOff?
       let savedArgsPack := (← get).callArgsPack?
+      let savedStateTok := (← get).curStateTok
       let blk0 ← newBlock
       let blk1 ← newBlock
       setTerm (.brCmpImm .eq tagReg (Int32.ofInt tag0) blk0 #[] blk1 #[])
       switchBlock blk0
       lowerOne alt0
       let stack0 := (← get).stackAllocBytes
-      modify fun st => { st with stackAllocBytes := savedStack, callRetSlotOff? := savedRetSlot, callArgsPack? := savedArgsPack }
+      modify fun st => { st with stackAllocBytes := savedStack, callRetSlotOff? := savedRetSlot, callArgsPack? := savedArgsPack, curStateTok := savedStateTok }
       switchBlock blk1
       lowerOne alt1
       let stack1 := (← get).stackAllocBytes
-      modify fun st => { st with stackAllocBytes := max stack0 stack1, callRetSlotOff? := savedRetSlot, callArgsPack? := savedArgsPack }
+      modify fun st => { st with stackAllocBytes := max stack0 stack1, callRetSlotOff? := savedRetSlot, callArgsPack? := savedArgsPack, curStateTok := savedStateTok }
     else
       -- Multi-way switch chain with scoped stack reuse across mutually exclusive arms!
       let savedStack := (← get).stackAllocBytes
       let savedRetSlot := (← get).callRetSlotOff?
       let savedArgsPack := (← get).callArgsPack?
+      let savedStateTok := (← get).curStateTok
       let mut maxStack := savedStack
       let mut curIdx := 0
       while curIdx < explicit.size do
         let (tagI, altI) := explicit[curIdx]!
         let isLast := curIdx + 1 == explicit.size && default?.isNone
         if isLast then
-          modify fun st => { st with stackAllocBytes := savedStack, callRetSlotOff? := savedRetSlot, callArgsPack? := savedArgsPack }
+          modify fun st => { st with stackAllocBytes := savedStack, callRetSlotOff? := savedRetSlot, callArgsPack? := savedArgsPack, curStateTok := savedStateTok }
           lowerOne altI
           maxStack := max maxStack (← get).stackAllocBytes
         else
@@ -4538,16 +4928,16 @@ where
           let nextBlk ← newBlock
           setTerm (.brCmpImm .eq tagReg (Int32.ofInt tagI) hitBlk #[] nextBlk #[])
           switchBlock hitBlk
-          modify fun st => { st with stackAllocBytes := savedStack, callRetSlotOff? := savedRetSlot, callArgsPack? := savedArgsPack }
+          modify fun st => { st with stackAllocBytes := savedStack, callRetSlotOff? := savedRetSlot, callArgsPack? := savedArgsPack, curStateTok := savedStateTok }
           lowerOne altI
           maxStack := max maxStack (← get).stackAllocBytes
           switchBlock nextBlk
         curIdx := curIdx + 1
       if let some d := default? then
-        modify fun st => { st with stackAllocBytes := savedStack, callRetSlotOff? := savedRetSlot, callArgsPack? := savedArgsPack }
+        modify fun st => { st with stackAllocBytes := savedStack, callRetSlotOff? := savedRetSlot, callArgsPack? := savedArgsPack, curStateTok := savedStateTok }
         lowerOne d
         maxStack := max maxStack (← get).stackAllocBytes
-      modify fun st => { st with stackAllocBytes := maxStack, callRetSlotOff? := savedRetSlot, callArgsPack? := savedArgsPack }
+      modify fun st => { st with stackAllocBytes := maxStack, callRetSlotOff? := savedRetSlot, callArgsPack? := savedArgsPack, curStateTok := savedStateTok }
 
 /-- Fold redundant zero-test branches (`r == 0` / `r != 0`) in non-entry blocks whose
     unique predecessor `p` across `f` already branched on `r == 0` / `r != 0` with
@@ -4600,7 +4990,9 @@ def lowerEntrypoint (env : Environment) (entryName : Name) : Except String Progr
     switchBlock entryBlk
     -- Bind entrypoint parameters: param 0 is `input : Ptr` (in sBPF `r1`), param 1 (if `SolanaM`) is erased `SvmState`!
     let mut envMap : Std.HashMap FVarId Val := {}
+    let mut sEnv : Std.HashMap FVarId STree := {}
     let mut irParams : Array VReg := #[]
+    let mut entryStateCnt : Nat := 0
     for idx in [0:decl.params.size] do
       let p := decl.params[idx]!
       if idx == 0 && !isErasedType p.type then
@@ -4611,9 +5003,19 @@ def lowerEntrypoint (env : Environment) (entryName : Name) : Except String Progr
         envMap := envMap.insert p.fvarId (.reg r)
       else if isErasedType p.type then
         envMap := envMap.insert p.fvarId .erased
+        if typeMayHoldSvmState env p.type then
+          entryStateCnt := entryStateCnt + 1
+          if entryStateCnt == 1 then
+            let t0 ← freshStateTok
+            modify fun st => { st with curStateTok := some t0 }
+            sEnv := sEnv.insert p.fvarId (STree.forType env p.type t0)
+          else
+            recordStateErr s!"Solana entrypoint '{entryName}' takes multiple `SvmState` parameters"
       else
         throw s!"Solana entrypoint '{entryName}' has unexpected extra parameter '{p.binderName}' (expected `(input : Ptr) : SolanaM Unit` or `(input : Ptr) : UInt64`)"
-    lowerCode body envMap {} lowerEntryReturn 100000 true
+    lowerCode body envMap sEnv {} (fun rv _ => lowerEntryReturn rv) 100000 true
+    if let some err := (← get).stateReuseErr? then
+      throw err
     let st ← get
     let fn : Func := {
       name := entryName.toString
