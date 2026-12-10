@@ -212,3 +212,98 @@ The showcase `Examples.TypedTransferHook.validation_allocate_cpi` derives the va
 
 The engine measures complete, synchronous theorem elaboration for a signed program call and a CreateAccount
 PDA-init call. Each benchmark enforces a strict ceiling of 2,500 heartbeats. The namespace audit runs during build.
+
+## Order-independent stack layouts and `STACK_MEM_HI` account windows
+
+`AccWindow a` weakens `AccountHeader` from `ACC_MEM_LO` to `STACK_MEM_HI` (`STACK_MEM_HI.toNat ≤ a.toNat` and
+`a.toNat + 88 ≤ 2 ^ 64`). Convert `AccountHeader` with `AccWindow.of_accountHeader` and `WireAuto.CpiBufAuto.inAccMem`
+with `AccWindow.of_inAccMem` or the zero-`omega` fast path `AccWindow.of_inAccMem88`.
+
+`CpiInvokeSpec.programKey_window`, `CpiInvokeSpec.programKey_inAccMem`, `CpiInvokeSpec.lookup_window`, and
+`CpiInvokeSpec.lookup_inAccMem` resolve callee pubkeys and caller infos in `[STACK_MEM_HI, 2^64)` using
+`writeInfosList_accMem_spec` / `writeInfosList_inAccMem_spec`. For read-only or span-disjoint caller accounts above
+`STACK_MEM_HI`, `CpiInvokeSpec.preserve_window`, `preserve_account_span`, `preserve_account_span_two`, and
+`preserve_ro_data_two` discharge `cpiAccountWritable = false` via `AccWindow.disjoint_below` / `disjoint_above`
+without unfolding the write-window filter at call sites.
+
+```lean
+#check AccWindow
+#check AccWindow.of_accountHeader
+#check AccWindow.of_inAccMem
+#check AccWindow.of_inAccMem88
+#check CpiInvokeSpec.programKey_inAccMem
+#check CpiInvokeSpec.lookup_inAccMem
+#check CpiInvokeSpec.preserve_ro_data_two
+#check CpiInvokeSpec.owned_of_accOwner
+#check CpiInvokeSpec.not_owned_of_accOwner
+```
+
+`CpiBufLayout` parameterizes arbitrary disjoint placements of `ixPtr`, `metasPtr`, and `infosPtr` inside `[lo, hi)`
+alongside optional signer descriptors `groups` and `count`. `CpiMarshalOrder` selects `.metasFirst` or `.infosFirst`.
+`invokeLayout`, `invokeMetasFirst`, and `invokeUnsigned` execute any layout/order pair, backed by `marshalLayout_spec`,
+`invokeLayout_spec` / `invokeLayout_inAccMem_spec`, `invokeMetasFirst_spec` / `invokeMetasFirst_inAccMem_spec`,
+`invokeUnsigned_spec`, and `invokeSigned_inAccMem_spec` (retaining `ACC_MEM_LO` compatibility and upgrading legacy
+`invokeSigned` to `inAccMem`).
+
+When a handler writes instruction payloads or PDA seed descriptors directly into stack scratch before marshaling metas
+and infos, track the reserved frame with `CpiScratchBudget` (`alloc_frame`, `alloc_frame_eq`, `storeU8_step`,
+`storeU64_pair`, `storeU8_u64_pair`, `step_op_u64`, `op_u64_seq`, `marshal_metasFirst_within`), `CpiScratchFrame`,
+`MetasReady`, `InfosReady`, `IxHdrReady`, `BytesReady` (`preserveSpan`, `preserveSpan2`, `to_readU64`), and
+`SeedGroupReady.consBytes`, then assemble `CpiInvokeSpec` with `CpiInvokeSpec.of_slices` or `marshalLayout_ok`.
+
+```lean
+#check CpiMarshalOrder
+#check CpiBufLayout
+#check CpiBufLayout.Fits
+#check metasFirstLayout
+#check infosFirstLayout
+#check unsignedLayout
+#check invokeLayout_inAccMem_spec
+#check invokeMetasFirst_inAccMem_spec
+#check invokeUnsigned_spec
+#check invokeSigned_inAccMem_spec
+#check CpiScratchBudget
+#check CpiScratchFrame
+#check BytesReady.preserveSpan2
+#check CpiInvokeSpec.of_slices
+```
+
+## Constructive forward CPI execution, privileges, and writeback
+
+`CpiForwardSpec` bundles `CpiInvokeSpec`, `SignedCpiCallSpec`, and `StepFrame (writableByte call u) reserve s t`.
+Under `CpiMarshalForward`, `exec_forward`, `of_wire_forward`, `of_slices_forward`, `of_metasFirst_seq_forward`,
+`metasFirst_tail_forward`, `metasFirst_two_one_forward`, `invokeLayout_forward`, `invokeUnsigned_metasFirst_forward`,
+`invokeUnsigned_infosFirst_forward`, `invokeUnsigned_forward`, `invokeMetasFirst_forward`, and `invokeSigned_forward`
+construct both the succeeding `SolanaM` execution `(.ok () t)` and `CpiForwardSpec` for non-vacuity and liveness proofs.
+
+Privilege checks are discharged symbolically via `CpiInvokeSpec.privileges_of_views`, `privileges_of_nodup`, and
+`privileges_unsigned`. Constructive PDA authorization uses `cpiSignedBySeeds_of_decoded`, `SeedTable.forward_on` /
+`preserve`, `SignerGroup.signedBySeeds` / `forward_signedBySeeds`, or `Seed1Ready` (`write`, `step`, `seq`,
+`preserve`, `seq_block40`, `cpiSignedBySeeds_block40`) for stack-built 1-byte seed groups.
+
+When the callee preserves stack memory `< STACK_MEM_HI`, `CpiMarshalForward.budget_of_stackPreserved` discharges Agave's
+`MAX_TX_DATA_ALLOC` bound via `cpiTotalDataIncrease_eq_zero_of_stackPreserved` (`cpiTotalDataIncrease_eq_zero_of_le`).
+Committed callee-owned writes and read-only frames read back directly through `SignedCpiCallSpec.writeback_owned_*`,
+`SignedCpiCallSpec.writeback_view_owned_*`, `SignedCpiCallSpec.writeback_lamports`, `CpiForwardSpec.handler_prop`,
+`CpiForwardSpec.preserve_ro_data_two`, `CpiForwardSpec.writeback_view_owned_*`, and
+`CpiForwardSpec.writeback_two_second_owned_u8`. Use `bind_seq_ok`, `bind_unit*_ok`, `bind_left*_ok`, and
+`CpiInvokeSpec.bytes_of_ready_len` to chain custom pre-marshal `storeU8`/`storeU64`/seed sequences without backtracking.
+
+```lean
+#check CpiForwardSpec
+#check CpiMarshalForward.of_wire_forward
+#check CpiMarshalForward.of_metasFirst_seq_forward
+#check CpiMarshalForward.metasFirst_two_one_forward
+#check CpiMarshalForward.invokeUnsigned_forward
+#check CpiMarshalForward.invokeMetasFirst_forward
+#check CpiMarshalForward.invokeSigned_forward
+#check CpiMarshalForward.budget_of_stackPreserved
+#check CpiInvokeSpec.privileges_of_nodup
+#check Seed1Ready.seq_block40
+#check Seed1Ready.cpiSignedBySeeds_block40
+#check CpiForwardSpec.writeback_view_owned_u64
+#check CpiForwardSpec.writeback_two_second_owned_u8
+```
+
+The v2 benchmark suite exercises `metasBeforeInfosAccMem`, `unsignedForwardWitness`, and `customSlicesSignedForward`
+against `STACK_MEM_HI` accounts under a strict 1,500-heartbeat ceiling, alongside `#guard exerciseV2Calls`.
