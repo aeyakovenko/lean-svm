@@ -1,0 +1,172 @@
+# §41. From Agave account slots to a committed chain invariant
+
+Import `LeanSVM.Verify` and open `LeanSVM.Verify.HandlerWireAuto`. Each example below compiles independently.
+
+## Declare the accounts and extract their wire facts
+
+A `WireSlotTable n` describes an instruction with exactly `n` metas. Its `slot` function assigns a
+`SlotReq` to each position. Use `.exact n` or `.min n` for the byte length. Omitted owner, writable,
+signer and magic fields accept any value. A magic requirement checks a little-endian `UInt32` at
+data offset zero and requires at least four bytes. Writability uses Agave's effective meta privilege.
+The verified signer list determines the signer bit.
+
+`parseAccounts` checks the count, walks `AccountView.nextCursor` once per slot, and returns the actual
+views in meta order. `WireBundle.ofParse` relates those views and the state returned by the parser to
+`serializeTxWithCpi`. Once the bundle exists, both disjointness results take one indexed theorem
+application for any pair. The caller supplies only the index inequality.
+
+```lean
+import LeanSVM.Verify
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerWireAuto
+
+def accounts (pid : Pubkey) : WireSlotTable 4 where
+  slot i := match i.val with
+    | 0 => { owner? := some pid, dataLen := .exact 32, writable := some true, magic := some 41 }
+    | 1 => { owner? := some pid, dataLen := .min 80, writable := some true }
+    | 2 => { dataLen := .exact 32, signer := some true }
+    | _ => { dataLen := .min 1, writable := some false }
+
+example (tx : WireInput) {v : Fin 4 → AccountView} {s : SvmState} (bounds : tx.Bounds)
+    (run : parseAccounts (accounts tx.pid) ACC_MEM_LO tx.pre = .ok v s) :
+    WireBundle tx (accounts tx.pid) v s := by
+  svm_wire_extract
+
+example {tx : WireInput} {T : WireSlotTable n} {v s} (w : WireBundle tx T v s)
+    {i j : Fin n} (apart : i ≠ j) :
+    spansDisjoint (AccountView.keyPtr (w.b.slotPtr i.val)) 32 (w.b.dataPtr j.val)
+      (UInt64.ofNat (w.b.acct j).data.size) :=
+  w.key_data_apart apart
+```
+
+Use `w.lookup i` for the exact pre-account and `w.cursor i`, `w.data_cursor i` and `w.key_pre i`
+to substitute handler arguments. `dataSpan`, `fitSpan`, `keySpan`, `data_apart` and `key_data_apart`
+provide full or smaller spans. `initial` and `room` give the parser's empty write footprint and stack
+budget. `ownerOf`, `exactLength`, `minLength`, `writableOf`, `signerOf` and `magicOf` project requirements
+using a descriptor equation, usually `rfl`.
+
+## Account presence and duplicate policy
+
+The serializer uses an empty System account for a missing key. A positive length, a non-System owner,
+or a discriminator excludes that image. `svm_wire_presence` discharges those cases on concrete tables.
+For a descriptor that accepts the empty image, supply `EmptyEvidence` from a chain lookup or a ledger
+invariant. The obligation applies only when the empty image also passes the declared privilege checks.
+
+The default `noDup := true` checks every marker. Programs that already know transaction keys are
+pairwise distinct can set `noDup := false` and supply the key proof. This also covers zero-data
+wallet and program accounts when the caller has presence evidence.
+
+```lean
+import LeanSVM.Verify
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerWireAuto
+
+def walletPair : WireSlotTable 2 where
+  noDup := false
+  slot i := if i.val = 0 then { signer := some true } else { writable := some true }
+
+example (tx : WireInput) {v s} (bounds : tx.Bounds)
+    (run : parseAccounts walletPair ACC_MEM_LO tx.pre = .ok v s)
+    (known : ∀ m ∈ tx.metas, tx.chain.accts m.key ≠ none) (keys : (tx.metas.map TxAccMeta.key).Nodup) :
+    WireBundle tx walletPair v s := by
+  have present : EmptyEvidence tx walletPair := fun _ hi _ => known _ (List.getElem_mem hi)
+  exact WireBundle.ofParse bounds run present (fun _ => keys)
+```
+
+For an existing unpacker, pass its count, state, cursor, marker and header facts through `Parsed`
+and `WireBundle.ofParsed`. `Parsed.ofCursors` accepts successful SDK `cursorAt` equations.
+A bundle describes the input before the handler runs. Given a successful entrypoint run,
+`w.chainWireEnv` constructs a `TxCommitAuto.ChainWireEnv` with the selected CPI handler installed.
+`w.chainWireEnvDefault` retains the original entrypoint when the serializer uses `defaultCpiHandler`.
+
+## Read records and array elements before and after commit
+
+The same `TypedStructCodec` from `svm_codec` works for a whole account and for a slice of an array.
+A layout fit, an element-width fit and the index bound suffice to recover an element at either state.
+Data-only frames confine writes to `TxCommitFrame.dirtyData`. Their dirty list may overestimate actual writes.
+On a `WireCommitPost` goal, the bare `svm_wire_commit` tactic infers the bundle from the goal.
+
+```lean
+import LeanSVM.Verify
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerWireAuto
+open LeanSVM.Verify.AccountFrameAuto LeanSVM.Verify.TxCommitFrame LeanSVM.Verify.TypedArrayAuto
+
+example {tx : WireInput} {T : WireSlotTable n} {v s t} (w : WireBundle tx T v s)
+    {dirty : List (Fin n)} {cost : Nat} (fr : StepFrame (dirtyData w.b dirty) cost s t)
+    (i : Fin n) (wr : metaIsWritable tx.metas (w.b.key i) = true)
+    (L : ArrayLayout) (C : TypedStructCodec α) (fit : L.totalSize ≤ (w.b.acct i).data.size)
+    (width : C.size.toNat ≤ L.stride) (j : Fin L.cap) :
+    C.readBytes (sliceBytes (w.b.acct i).data (L.elemOff j) C.size.toNat) =
+        C.read s (L.elemPtr (w.b.dataPtr i.val) j) ∧
+      C.readBytes (sliceBytes ((tx.commit t).acctOrEmpty (w.b.key i)).data (L.elemOff j) C.size.toNat) =
+        C.read t (L.elemPtr (w.b.dataPtr i.val) j) := by
+  have post : WireCommitPost w dirty t := by svm_wire_commit
+  exact ⟨w.readArray i L C fit width j.isLt, post.readArray i wr L C fit width j.isLt⟩
+```
+
+Use `w.readStruct` and `post.readStruct` for a whole record. For each writable slot, `post.written i wr`
+returns a `SlotReadback` with `lookup`, `data_eq`, `owner_eq`, `executable_eq`, `data_size_eq` and
+`lamports_eq_read`. The last equation reads lamports at the post-state header, including native SPL
+writeback. `post.untouched` preserves the full lookup for a slot outside the footprint.
+`WireCommitPost.readOnly` handles effective read-only privileges, and `post.unlisted` handles any key
+absent from the meta list, including a key already absent from the database.
+
+## Use CPI and handler effects
+
+`svm_wire_commit w` also accepts a matching `MemStackOr`, a successful run with `WritesWithin`,
+a composed `TxCommitFrame.Frame`, or `SplTransferPostGen`. For a general signed invocation,
+`ofAccountWrites` takes the call's account-memory frame and its owner and length postconditions on
+touched writable slots. The SPL adapter gets both header facts from the signed or unsigned transfer spec.
+
+```lean
+import LeanSVM.Verify
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerWireAuto LeanSVM.Verify.SplTransferAuto
+
+example {tx : WireInput} {T : WireSlotTable n} {v s t} (w : WireBundle tx T v s)
+    {src dst : Fin n} {mint auth : AccountView} {amount : UInt64}
+    (transfer : SplTransferPostGen s t (w.b.slotPtr src.val) mint (w.b.slotPtr dst.val) auth amount)
+    {key : Pubkey} (outside : key ∉ tx.metas.map TxAccMeta.key) :
+    (tx.commit t).accts key = tx.chain.accts key := by
+  have post : WireCommitPost w [src, dst] t := by svm_wire_commit w
+  exact post.unlisted outside
+```
+
+When a handler already has a `WritesWithin` proof, combine it with its successful run directly.
+
+```lean
+import LeanSVM.Verify
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerWireAuto LeanSVM.Verify.TxCommitFrame
+
+example {tx : WireInput} {T : WireSlotTable n} {v s t} (w : WireBundle tx T v s)
+    {dirty : List (Fin n)} {handler : SolanaM Unit} (writes : WritesWithin (dirtyData w.b dirty) handler)
+    (run : handler s = .ok () t) : WireCommitPost w dirty t := by
+  svm_wire_commit w
+```
+
+## Lift a finite ledger sum or a signed bound
+
+`ChainAccountDelta` subtracts the pre-sum from the post-sum over the supplied key list.
+`sum_delta_lift` reduces that delta to the same list filtered to dirty keys, retaining order and
+multiplicity. For a sum over accounts, supply the ledger's duplicate-free enumeration.
+`sum_invariant_lift` turns a zero dirty delta into equality of sums. `spl_sum_lift` derives the
+two-slot token conservation premise from the actual SPL balances and transfer postcondition.
+
+```lean
+import LeanSVM.Verify
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerWireAuto LeanSVM.Verify.TxCommitFrame
+
+example {tx : WireInput} {T : WireSlotTable n} {v s t} {w : WireBundle tx T v s}
+    {dirty : List (Fin n)} (p : WireCommitPost w dirty t) (keys : List Pubkey)
+    (value : Pubkey → Option ChainAcct → Int) (limit : Int)
+    (localBound : ChainAccountDelta tx.chain (tx.commit t) value (keys.filter (dirtyKeys w.b dirty).contains) ≤ limit) :
+    ChainAccountDelta tx.chain (tx.commit t) value keys ≤ limit := by
+  rw [sum_delta_lift p value keys]
+  exact localBound
+```
+
+## Build-time checks
+
+`Benchmark.four_write` parses four slots, commits a typed counter write, reads an array element from a
+second account, and preserves a clean lookup. `Benchmark.six_signed` derives the geometry for a real
+PDA-signed SPL call, lifts the committed balance sum across a finite ledger, and preserves the sixth
+account. Each benchmark measures the whole theorem command synchronously and fails at 1,500 heartbeats.
+Executable fixtures check a committed write, signature and duplicate rejection, and a PDA-signed
+transfer of four units between two distinct token accounts.

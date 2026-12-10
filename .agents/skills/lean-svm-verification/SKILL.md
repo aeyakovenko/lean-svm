@@ -396,3 +396,5 @@ lake exe lean-svm build MyProtocol MyProtocol.entrypoint -o target/my_protocol.s
 - **§35 Generic `invokeSigned` & `CreateAccount` PDA CPIs (`LeanSVM.Verify.CpiInvokeAuto`):** [references/cpi-invoke-auto.md](references/cpi-invoke-auto.md) — key-resolved account metas, `ixData` extraction, PDA signer seeds, `invokeSigned_spec` (831 hb), and `createAccount_pda_spec` (244 hb).
 - **§40 Multi-Program CPI→Chain Composition (`LeanSVM.Verify.CpiChainStepAuto`):** [references/cpi-chain-step-auto.md](references/cpi-chain-step-auto.md) — `CalleeContract`, `CalleeFaithfulWitness`, `compose_caller_callee_step`, and interleaved `MultiProgTrace` (1,000 hb benchmark).
 - **§39 Checked `UInt64`/`Int64` Refinement Normalizer (`LeanSVM.Verify.UInt64ArithAuto`):** [references/u64-arith-auto.md](references/u64-arith-auto.md) — `svm_u64_norm`, `svm_u64_arith`, `BiasedU64`, and exact `Nat`/`Int` checked-op + floor/ceil division bridges (437–1,353 hb).
+- **§41 Generic Agave multi-account handler wiring** covers checked slot descriptors, typed pre/post reads,
+  signed SPL writeback and finite ledger sums. [HandlerWireAuto](references/handler-wire-auto.md)

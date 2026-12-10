@@ -1,0 +1,817 @@
+import LeanSVM.Verify.TypedArrayAuto
+import LeanSVM.Verify.SplTransferAuto
+
+/-! Canonical account views, checked wire headers and typed observations of Agave writeback. -/
+
+namespace LeanSVM.Verify.HandlerWireAuto
+
+open AccountFrameAuto TxCommitFrame TypedArrayAuto MathSpecs
+
+/-- Byte lengths use natural numbers so a large request cannot wrap to zero. -/
+inductive DataLen where
+  | exact (bytes : Nat)
+  | min (bytes : Nat)
+  deriving Repr
+
+def DataLen.accepts : DataLen → Nat → Bool
+  | .exact k, len => len == k
+  | .min k, len => k ≤ len
+
+structure SlotReq where
+  owner? : Option Pubkey := none
+  dataLen : DataLen := .min 0
+  writable : Option Bool := none
+  signer : Option Bool := none
+  magic : Option UInt32 := none
+
+/-- With marker checks disabled, canonical extraction accepts a transaction-level key uniqueness proof. -/
+structure WireSlotTable (n : Nat) where
+  slot : Fin n → SlotReq
+  noDup : Bool := true
+
+structure WireInput where
+  chain : Chain
+  metas : List TxAccMeta
+  signers : List Pubkey
+  ix : ByteArray
+  pid : Pubkey
+  cpi : VerifyCpiHandler := defaultCpiHandler
+
+namespace WireInput
+
+abbrev pre (tx : WireInput) := serializeTxWithCpi tx.chain tx.metas tx.signers tx.ix tx.pid tx.cpi
+abbrev commit (tx : WireInput) := commitTx tx.chain tx.metas tx.signers
+abbrev Bounds (tx : WireInput) := AgaveTxBounds tx.chain tx.metas tx.signers tx.ix
+abbrev Slots (tx : WireInput) (n : Nat) := TxSlotBundle tx.chain tx.metas tx.signers tx.ix tx.pid n
+
+end WireInput
+
+/-- The discriminator occupies the first four data bytes. A short account fails a magic check. -/
+def SlotReq.accepts (r : SlotReq) (owner : Pubkey) (len : Nat) (wr sg : Bool) (word : UInt32) : Bool :=
+  r.owner?.all (· == owner) && r.dataLen.accepts len && r.writable.all (· == wr) &&
+    r.signer.all (· == sg) && r.magic.all (fun m => 4 ≤ len && m == word)
+
+def SlotReq.header (r : SlotReq) (s : SvmState) (p : AccountView) : Bool :=
+  r.accepts (accOwner s p) (s.readU64 (p + ABI.accDataLenOffset)).toNat
+    (s.mem (p + ABI.accIsWritableOffset) != 0) (s.mem (p + ABI.accIsSignerOffset) != 0)
+    (s.readU32 (AccountView.dataPtr p))
+
+/-- Exactly the database evidence needed for a descriptor that can accept the missing-account image. -/
+def EmptyEvidence (tx : WireInput) (T : WireSlotTable n) : Prop :=
+  ∀ (i : Fin n) (hi : i.val < tx.metas.length),
+    (T.slot i).accepts Pubkey.zero 0 (metaIsWritable tx.metas tx.metas[i.val].key)
+      (tx.signers.contains tx.metas[i.val].key) 0 = true →
+    tx.chain.accts tx.metas[i.val].key ≠ none
+
+/-- Positive-size checks discharge presence for all such slots. -/
+theorem EmptyEvidence.ofLength {T : WireSlotTable n} {tx : WireInput}
+    (positive : ∀ i, (T.slot i).dataLen.accepts 0 = false) : EmptyEvidence tx T := by
+  intro i _ checked
+  simp [SlotReq.accepts, positive i] at checked
+
+/-- Declared owner, length or magic can independently rule out the empty System account. -/
+theorem EmptyEvidence.ofRequirements {T : WireSlotTable n} {tx : WireInput}
+    (reject : ∀ i, (T.slot i).owner?.all (· == Pubkey.zero) = false ∨
+      (T.slot i).dataLen.accepts 0 = false ∨ (T.slot i).magic.isSome = true) : EmptyEvidence tx T := by
+  intro i _ ok
+  rcases reject i with owner | len | magic
+  · simp [SlotReq.accepts, owner] at ok
+  · simp [SlotReq.accepts, len] at ok
+  · cases h : (T.slot i).magic <;> simp_all [SlotReq.accepts]
+
+macro "svm_wire_presence" : tactic => `(tactic| first
+  | assumption
+  | exact EmptyEvidence.ofLength (of_decide_eq_true rfl)
+  | exact EmptyEvidence.ofRequirements (of_decide_eq_true rfl))
+
+private def walk (strict : Bool) : {n : Nat} → (Fin n → SlotReq) → AccountView → SolanaM (Fin n → AccountView)
+  | 0, _, _ => pure Fin.elim0
+  | _ + 1, req, p => do
+    fun s => SolanaM.require ((!strict || s.mem p == ABI.nonDupMarker) && (req 0).header s p)
+      Err.invalidAccountData s
+    let q ← AccountView.nextCursor p
+    let tail ← walk strict (fun i => req i.succ) q
+    return Fin.cases p tail
+
+/-- Check the exact account count and walk the real Agave cursor chain once, in meta order. -/
+def parseAccounts (T : WireSlotTable n) (input : Ptr) : SolanaM (Fin n → AccountView) := do
+  let count ← Input.numAccounts input
+  SolanaM.require (count.toNat == n) Err.invalidAccountData
+  walk T.noDup T.slot (Input.firstAccount input)
+
+private theorem walk_ok {s t : SvmState} {specs : List SerializedAccSpec} {len : UInt64}
+    (v : ValidSerializedInput s ACC_MEM_LO specs len) {strict : Bool} {req : Fin n → SlotReq}
+    {views : Fin n → AccountView} {start : Nat} (fit : start + n ≤ specs.length)
+    (run : walk strict req (accPtr ACC_MEM_LO specs start) s = .ok views t) :
+    t = s ∧ ∀ i, views i = accPtr ACC_MEM_LO specs (start + i.val) ∧
+      (strict = true → s.mem (views i) = ABI.nonDupMarker) ∧ (req i).header s (views i) = true := by
+  induction n generalizing start with
+  | zero =>
+    cases run
+    exact ⟨rfl, fun i => i.elim0⟩
+  | succ n ih =>
+    obtain ⟨⟨⟩, _, guard, rest⟩ := (bind_ok_iff ..).mp run
+    obtain ⟨checked, rfl⟩ := (require_ok_iff ..).mp guard
+    obtain ⟨q, _, next, rest⟩ := (bind_ok_iff ..).mp rest
+    rw [v.nextCursor_at (by omega : start < specs.length)] at next
+    cases next
+    obtain ⟨tail, u, ok, ret⟩ := (bind_ok_iff ..).mp rest
+    cases ret
+    obtain ⟨rfl, tailOK⟩ := ih (start := start + 1) (by omega) ok
+    simp only [Bool.and_eq_true] at checked
+    obtain ⟨marker, header⟩ := checked
+    refine ⟨rfl, Fin.cases ⟨rfl, ?_, header⟩ (fun i => ?_)⟩
+    · intro yes
+      simpa [yes] using marker
+    · simpa only [Fin.cases_succ, Fin.val_succ, Nat.add_right_comm, Nat.add_assoc,
+        Nat.add_comm 1] using tailOK i
+
+/-- Common interface for the table parser and programs with their own account unpacker. -/
+structure Parsed (tx : WireInput) (T : WireSlotTable n) (views : Fin n → AccountView) (s : SvmState) : Prop where
+  count : n = tx.metas.length
+  state : s = tx.pre
+  cursor : ∀ i, views i = accPtr ACC_MEM_LO (txAccSpecs tx.chain tx.metas tx.signers) i.val
+  marker : ∀ i, T.noDup = true → tx.pre.mem (views i) = ABI.nonDupMarker
+  header : ∀ i, (T.slot i).header tx.pre (views i) = true
+
+variable {tx : WireInput} {T : WireSlotTable n} {views : Fin n → AccountView} {s t : SvmState}
+
+theorem parseAccounts_ok (bounds : tx.Bounds) (run : parseAccounts T ACC_MEM_LO tx.pre = .ok views s) :
+    Parsed tx T views s := by
+  have valid := serializeTxWithCpi_valid_input_of_bounds tx.chain tx.metas tx.signers tx.ix tx.pid tx.cpi bounds
+  obtain ⟨count, _, read, rest⟩ := (bind_ok_iff ..).mp run
+  cases read
+  obtain ⟨⟨⟩, _, guard, walkRun⟩ := (bind_ok_iff ..).mp rest
+  obtain ⟨hcount, rfl⟩ := (require_ok_iff ..).mp guard
+  have eq := beq_iff_eq.mp hcount
+  have small : tx.metas.length < 2 ^ 64 := Nat.lt_of_le_of_lt bounds.1 (by decide)
+  rw [valid.numAccsEq, txAccSpecs_length, UInt64.toNat_ofNat', Nat.mod_eq_of_lt small] at eq
+  have first : accPtr ACC_MEM_LO (txAccSpecs tx.chain tx.metas tx.signers) 0 = Input.firstAccount ACC_MEM_LO := by
+    unfold accPtr Input.firstAccount
+    cases txAccSpecs tx.chain tx.metas tx.signers <;> exact u64_add_0 _
+  rw [← first] at walkRun
+  obtain ⟨state, facts⟩ := walk_ok valid (by simp only [txAccSpecs_length, eq, Nat.zero_add, Nat.le_refl]) walkRun
+  exact ⟨eq.symm, state, fun i => by simpa using (facts i).1,
+    fun i => (facts i).2.1, fun i => (facts i).2.2⟩
+
+/-- Adapt a handler that obtains views with the SDK cursor walker and performs its own header guards. -/
+theorem Parsed.ofCursors (bounds : tx.Bounds) (count : n = tx.metas.length) (state : s = tx.pre)
+    (cursors : ∀ i : Fin n, cursorAt ACC_MEM_LO i.val tx.pre = .ok (views i) s)
+    (marker : ∀ i, T.noDup = true → tx.pre.mem (views i) = ABI.nonDupMarker)
+    (header : ∀ i, (T.slot i).header tx.pre (views i) = true) : Parsed tx T views s := by
+  refine ⟨count, state, fun i => ?_, marker, header⟩
+  have valid := serializeTxWithCpi_valid_input_of_bounds tx.chain tx.metas tx.signers tx.ix tx.pid tx.cpi bounds
+  have fit : i.val ≤ (txAccSpecs tx.chain tx.metas tx.signers).length := by
+    rw [txAccSpecs_length, ← count]
+    exact Nat.le_of_lt i.isLt
+  have ok := valid.cursorAt_valid i.val fit
+  exact (SvmStep.ok.inj ((cursors i).symm.trans ok)).1
+
+/-- The pre-run portion of a chain wire environment, with the original parser views and state. -/
+structure WireBundle (tx : WireInput) (T : WireSlotTable n) (views : Fin n → AccountView) (s : SvmState) where
+  b : tx.Slots n
+  parsed : Parsed tx T views s
+  canonical : ∀ i, b.nonDup i = true
+  lookup : ∀ i, tx.chain.accts (b.key i) = some (b.acct i)
+  checked : ∀ i, (T.slot i).accepts (b.acct i).owner (b.acct i).data.size
+    (metaIsWritable tx.metas (b.key i)) (tx.signers.contains (b.key i)) (byteArrayReadU32 (b.acct i).data 0)
+
+private theorem lenNat (b : tx.Slots n) {i : Fin n} (nd : b.nonDup i = true) :
+    (tx.pre.readU64 (b.slotPtr i.val + ABI.accDataLenOffset)).toNat = (b.acct i).data.size := by
+  have info := b.slot_info nd
+  change (b.sPre.readU64 _).toNat = _
+  rw [info.2.2.2.2.2.2.1, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+
+private theorem accepts_word (r : SlotReq) {o l w sg a b}
+    (same : 4 ≤ l → a = b) : r.accepts o l w sg a = r.accepts o l w sg b := by
+  by_cases fit : 4 ≤ l
+  · rw [same fit]
+  · cases h : r.magic <;> simp [SlotReq.accepts, h, fit]
+
+private theorem header_mem (r : SlotReq) (p : AccountView) {a b : SvmState} (eq : a.mem = b.mem) :
+    r.header a p = r.header b p := by
+  simp only [SlotReq.header, accOwner, readPubkey, SvmState.readU64, SvmState.readU32, eq]
+
+private theorem chainHeader (b : tx.Slots n) (i : Fin n) (nd : b.nonDup i = true) (r : SlotReq) :
+    r.header tx.pre (b.slotPtr i.val) = r.accepts (b.acct i).owner (b.acct i).data.size
+      (metaIsWritable tx.metas (b.key i)) (tx.signers.contains (b.key i)) (byteArrayReadU32 (b.acct i).data 0) := by
+  rw [header_mem r _ (show tx.pre.mem = b.sPre.mem from rfl)]
+  obtain ⟨_, _, _, _, owner, _, _, signer, writable, _⟩ := b.slot_info nd
+  have wr : (b.sPre.mem (b.slotPtr i.val + ABI.accIsWritableOffset) != 0) = metaIsWritable tx.metas (b.key i) := by
+    apply Bool.eq_iff_iff.mpr
+    simpa only [bne_iff_ne] using writable
+  have sg : (b.sPre.mem (b.slotPtr i.val + ABI.accIsSignerOffset) != 0) = tx.signers.contains (b.key i) := by
+    apply Bool.eq_iff_iff.mpr
+    simpa only [bne_iff_ne, List.contains_iff_mem] using signer
+  change accOwner b.sPre (b.slotPtr i.val) = (b.acct i).owner at owner
+  have len : (b.sPre.readU64 (b.slotPtr i.val + ABI.accDataLenOffset)).toNat = (b.acct i).data.size :=
+    lenNat (tx := tx) b nd
+  simp only [SlotReq.header, owner, len, wr, sg]
+  apply accepts_word
+  intro fit
+  have rd := serializeTx_slot_readU32 tx.chain tx.metas tx.signers tx.ix tx.pid b.hB
+    (Nat.lt_of_lt_of_le i.isLt b.hLen) (b.hNonDup i nd) 0 (by exact fit)
+  change b.sPre.readU32 (AccountView.dataPtr (b.slotPtr i.val) + UInt64.ofNat 0) = _ at rd
+  rwa [show UInt64.ofNat 0 = 0 from rfl, UInt64.add_zero] at rd
+
+namespace WireBundle
+
+def ofParsed (bounds : tx.Bounds) (parsed : Parsed tx T views s)
+    (empty : EmptyEvidence tx T := by svm_wire_presence)
+    (keys : T.noDup = false → (tx.metas.map TxAccMeta.key).Nodup := by exact fun h => nomatch h) :
+    WireBundle tx T views s := by
+  let b : tx.Slots n := {
+    hB := bounds
+    hLen := (Nat.le_of_eq parsed.count)
+    hNonDup := fun i _ => by
+      cases h : T.noDup with
+      | false =>
+        exact ChainLiveness.txAccSpecs_all_nonDup_of_nodup tx.chain tx.metas tx.signers (keys h)
+          i.val (Nat.lt_of_lt_of_le i.isLt (Nat.le_of_eq parsed.count))
+      | true =>
+        exact nonDup_of_marker_on_validInput
+          (serializeTxWithCpi_valid_input_of_bounds tx.chain tx.metas tx.signers tx.ix tx.pid tx.cpi bounds)
+          _ ((parsed.cursor i) ▸ parsed.marker i h) }
+  have checked (i : Fin n) := (chainHeader (tx := tx) b i rfl (T.slot i)).symm.trans
+    ((parsed.cursor i) ▸ parsed.header i)
+  refine ⟨b, parsed, fun _ => rfl, fun i => ?_, checked⟩
+  cases h : tx.chain.accts (b.key i) with
+  | some a => exact congrArg some (TxCommitAuto.acctOrEmpty_eq h).symm
+  | none =>
+    have zero : b.acct i = emptyChainAcct (b.key i) := by
+      change tx.chain.acctOrEmpty _ = _
+      simp only [Chain.acctOrEmpty, h]
+      rfl
+    have check := checked i
+    rw [zero] at check
+    exact (empty i (Nat.lt_of_lt_of_le i.isLt b.hLen) check h).elim
+
+def ofParse (bounds : tx.Bounds) (run : parseAccounts T ACC_MEM_LO tx.pre = .ok views s)
+    (empty : EmptyEvidence tx T := by svm_wire_presence)
+    (keys : T.noDup = false → (tx.metas.map TxAccMeta.key).Nodup := by exact fun h => nomatch h) :
+    WireBundle tx T views s :=
+  ofParsed bounds (parseAccounts_ok bounds run) empty keys
+
+end WireBundle
+
+macro "svm_wire_extract" : tactic => `(tactic| first
+  | exact WireBundle.ofParse (by assumption) (by assumption)
+      (by svm_wire_presence) (by first | assumption | exact fun h => nomatch h)
+  | exact WireBundle.ofParsed (by assumption) (by assumption)
+      (by svm_wire_presence) (by first | assumption | exact fun h => nomatch h))
+
+namespace WireBundle
+
+variable (w : WireBundle tx T views s)
+
+theorem cursor (i : Fin n) : views i = w.b.slotPtr i.val := w.parsed.cursor i
+
+theorem data_cursor (i : Fin n) : AccountView.dataPtr (views i) = w.b.dataPtr i.val :=
+  congrArg AccountView.dataPtr (w.cursor i)
+
+theorem key_pre (i : Fin n) : accKey s (views i) = w.b.key i := by
+  rw [w.cursor i]
+  have same := congrArg (fun st => accKey st (w.b.slotPtr i.val)) w.parsed.state
+  have key : accKey w.b.sPre (w.b.slotPtr i.val) = w.b.key i := (w.b.slot_info (w.canonical i)).2.2.2.1
+  exact same.trans ((serializeTxWithCpi_accKey ..).trans key)
+
+theorem key_ne {i j : Fin n} (ne : i ≠ j) : w.b.key i ≠ w.b.key j :=
+  w.b.key_ne ne (w.canonical i) (w.canonical j)
+
+theorem sizeNat (i : Fin n) : (UInt64.ofNat (w.b.acct i).data.size).toNat = (w.b.acct i).data.size := by
+  have info := w.b.slot_info (w.canonical i)
+  exact Nat.mod_eq_of_lt (by omega)
+
+theorem dataSpan (i : Fin n) : SpanValid (w.b.dataPtr i.val) (UInt64.ofNat (w.b.acct i).data.size) :=
+  (w.b.slot_spanValid (w.canonical i)).1
+
+theorem fitSpan (i : Fin n) {width : UInt64} (fit : width.toNat ≤ (w.b.acct i).data.size) :
+    SpanValid (w.b.dataPtr i.val) width :=
+  SpanValid.mono (by rwa [w.sizeNat i]) (w.dataSpan i)
+
+theorem keySpan (i : Fin n) : SpanValid (AccountView.keyPtr (w.b.slotPtr i.val)) 32 :=
+  w.b.keyPtr_spanValid (w.canonical i)
+
+theorem data_disjoint {i j : Fin n} (ne : i ≠ j) {a b : UInt64}
+    (ha : a.toNat ≤ (w.b.acct i).data.size) (hb : b.toNat ≤ (w.b.acct j).data.size) :
+    spansDisjoint (w.b.dataPtr i.val) a (w.b.dataPtr j.val) b :=
+  w.b.lift_disj_data ne (w.canonical i) (w.canonical j) ha hb
+
+theorem key_data_disjoint {i j : Fin n} (ne : i ≠ j) {len : UInt64} (fit : len.toNat ≤ (w.b.acct j).data.size) :
+    spansDisjoint (AccountView.keyPtr (w.b.slotPtr i.val)) 32 (w.b.dataPtr j.val) len := by
+  have hi := w.b.slot_info (w.canonical i)
+  have hj := w.b.slot_info (w.canonical j)
+  have hk := keyPtr_toNat_of_lt (a := w.b.slotPtr i.val) (by omega)
+  have hd := dataPtr_toNat_of_lt (a := w.b.slotPtr j.val) (by omega)
+  change (w.b.dataPtr j.val).toNat = _ at hd
+  have width : (32 : UInt64).toNat = 32 := rfl
+  rcases slotDisjoint ne (w.canonical i) (w.canonical j) with left | right
+  · exact Or.inl (by omega)
+  · exact Or.inr (by omega)
+
+theorem data_apart {i j : Fin n} (ne : i ≠ j) :
+    spansDisjoint (w.b.dataPtr i.val) (UInt64.ofNat (w.b.acct i).data.size)
+      (w.b.dataPtr j.val) (UInt64.ofNat (w.b.acct j).data.size) :=
+  w.data_disjoint ne (Nat.le_of_eq (w.sizeNat i)) (Nat.le_of_eq (w.sizeNat j))
+
+theorem key_data_apart {i j : Fin n} (ne : i ≠ j) :
+    spansDisjoint (AccountView.keyPtr (w.b.slotPtr i.val)) 32 (w.b.dataPtr j.val)
+      (UInt64.ofNat (w.b.acct j).data.size) :=
+  w.key_data_disjoint ne (Nat.le_of_eq (w.sizeNat j))
+
+include w in
+theorem initial : MemStackOr tx.pre s (fun _ => False) :=
+  w.parsed.state ▸ MemStackOr.refl tx.pre _
+
+include w in
+theorem room {k : Nat} (fits : k ≤ STACK_MEM_HI.toNat) : StackRoom s k :=
+  w.parsed.state ▸ (show StackRoom tx.pre k from ⟨fits, Nat.le_refl _⟩)
+
+theorem mem_pre : s.mem = w.b.sPre.mem := (congrArg SvmState.mem w.parsed.state).trans rfl
+
+theorem signer (i : Fin n) : s.mem (views i + ABI.accIsSignerOffset) ≠ 0 ↔ w.b.key i ∈ tx.signers := by
+  rw [w.mem_pre, w.cursor i]
+  exact (w.b.slot_info (w.canonical i)).2.2.2.2.2.2.2.1
+
+theorem writable (i : Fin n) :
+    s.mem (views i + ABI.accIsWritableOffset) ≠ 0 ↔ metaIsWritable tx.metas (w.b.key i) = true := by
+  rw [w.mem_pre, w.cursor i]
+  exact (w.b.slot_info (w.canonical i)).2.2.2.2.2.2.2.2.1
+
+theorem byte_pre (i : Fin n) {off : Nat} (fit : off < (w.b.acct i).data.size) :
+    byteArrayRead (w.b.acct i).data off = s.mem (w.b.dataPtr i.val + UInt64.ofNat off) := by
+  rw [w.mem_pre]
+  exact ((w.b.slot_info (w.canonical i)).2.2.2.2.2.2.2.2.2 off fit).symm
+
+theorem readStruct (i : Fin n) (codec : TypedStructCodec α) (fit : codec.size.toNat ≤ (w.b.acct i).data.size) :
+    codec.readBytes (w.b.acct i).data = codec.read s (w.b.dataPtr i.val) :=
+  codec.readBytes_eq (w.fitSpan i fit)
+    fun _ h => w.byte_pre i (Nat.lt_of_lt_of_le h fit)
+
+theorem arrayValid (i : Fin n) (L : ArrayLayout) (fit : L.totalSize ≤ (w.b.acct i).data.size) :
+    L.Valid (w.b.dataPtr i.val) :=
+  ArrayLayout.Valid.of_spanValid L (w.dataSpan i) (by rwa [w.sizeNat i])
+
+theorem readArray (i : Fin n) (L : ArrayLayout) (codec : TypedStructCodec α)
+    (fit : L.totalSize ≤ (w.b.acct i).data.size) (width : codec.size.toNat ≤ L.stride) {j : Nat} (hj : j < L.cap) :
+    codec.readBytes (sliceBytes (w.b.acct i).data (L.elemOff j) codec.size.toNat) =
+      codec.read s (L.elemPtr (w.b.dataPtr i.val) j) :=
+  (StructArrayLens.readElem_eq_readBytes_codec codec (w.arrayValid i L fit) hj width
+    fun _ h => w.byte_pre i (Nat.lt_of_lt_of_le h fit)).symm
+
+/-- Install the original CPI implementation at entry to use the default-serialization ChainWireEnv API. -/
+def chainWireEnv {entry : Ptr → SolanaM Unit} (run : entry ACC_MEM_LO s = .ok () t) :
+    TxCommitAuto.ChainWireEnv tx.chain tx.pid (fun p st => entry p { st with cpiHandler := tx.cpi })
+      tx.metas tx.signers tx.ix n (tx.commit t) :=
+  ⟨w.b, t, w.parsed.state ▸ run, rfl⟩
+
+/-- A default-CPI execution also enters the original ChainWireEnv with its original entrypoint. -/
+def chainWireEnvDefault {entry : Ptr → SolanaM Unit} (installed : tx.cpi = defaultCpiHandler)
+    (run : entry ACC_MEM_LO s = .ok () t) :
+    TxCommitAuto.ChainWireEnv tx.chain tx.pid entry tx.metas tx.signers tx.ix n (tx.commit t) := by
+  refine ⟨w.b, t, ?_, rfl⟩
+  have state := w.parsed.state
+  simp only [WireInput.pre, installed, serializeTxWithCpi_default] at state
+  exact state ▸ run
+
+theorem covers (dirty : List (Fin n)) : CoversAbsentWritable w.b dirty :=
+  FrameAuto.CommitCoverage.covers (WireAuto.commitCoverage_of_slots (Nat.le_of_eq w.parsed.count.symm)
+    fun i => Or.inr (Or.inl (fun missing => nomatch (w.lookup i).symm.trans missing)))
+
+end WireBundle
+
+/-- Every writable meta has a post-memory readback. Dirty slots are an upper bound on the write footprint. -/
+structure WireCommitPost (w : WireBundle tx T views s) (dirty : List (Fin n)) (t : SvmState) : Prop where
+  written : ∀ i, metaIsWritable tx.metas (w.b.key i) = true → SlotReadback w.b t i
+  unchanged : ∀ key ∉ dirtyKeys w.b dirty, (tx.commit t).accts key = tx.chain.accts key
+
+namespace WireCommitPost
+
+variable (w : WireBundle tx T views s) {dirty : List (Fin n)}
+
+theorem ofMemStackOr (frame : MemStackOr s t (dirtyData w.b dirty)) : WireCommitPost w dirty t := by
+  have pre : s.mem = w.b.sPre.mem := w.parsed.state ▸ rfl
+  have mem : MemStackOr w.b.sPre t (dirtyData w.b dirty) := fun x hx => (frame x hx).trans (congrFun pre x)
+  exact ⟨fun i wr => (readback_of_header ⟨w.canonical i, wr⟩
+    (w.b.hdr_unchanged_of_inDirtyDataSlots mem (w.canonical i))).1,
+    fun _ => accts_unchanged_of_memStackOr pre
+      (frame.weaken fun _ => w.b.inDirtyDataSlots_sub_inDirtySlots) (w.covers dirty)⟩
+
+theorem ofStepFrame {k : Nat} (frame : StepFrame (dirtyData w.b dirty) k s t) : WireCommitPost w dirty t :=
+  ofMemStackOr w (frame.to_memStackOr (w.room (k := 0) (Nat.zero_le _)).2)
+
+theorem ofWritesWithin {m : SolanaM α} {a : α} (writes : WritesWithin (stackOrRegion (dirtyData w.b dirty)) m)
+    (run : m s = .ok a t) : WireCommitPost w dirty t :=
+  ofMemStackOr w (MemStackOr.of_writesWithin writes run)
+
+theorem ofDataWrites {m : SolanaM α} {a : α} (writes : WritesWithin (dirtyData w.b dirty) m)
+    (run : m s = .ok a t) : WireCommitPost w dirty t :=
+  ofMemStackOr w (MemStackOr.of_acc_writesWithin writes run)
+
+variable {w} (post : WireCommitPost w dirty t)
+
+theorem readOnly {key : Pubkey} (ro : metaIsWritable tx.metas key = false) :
+    (tx.commit t).accts key = tx.chain.accts key :=
+  commitTx_readOnly_eq tx.chain tx.metas tx.signers t ro
+
+include post
+
+theorem untouched {i : Fin n} (outside : i ∉ dirty) :
+    (tx.commit t).accts (w.b.key i) = tx.chain.accts (w.b.key i) := by
+  apply post.unchanged
+  rintro mem
+  obtain ⟨j, hj, eq⟩ := List.mem_map.mp mem
+  exact w.key_ne (fun e : j = i => outside (e ▸ hj)) eq
+
+theorem unlisted {key : Pubkey} (outside : key ∉ tx.metas.map TxAccMeta.key) :
+    (tx.commit t).accts key = tx.chain.accts key := by
+  apply post.unchanged
+  intro mem
+  obtain ⟨i, _, rfl⟩ := List.mem_map.mp mem
+  exact outside (List.mem_map_of_mem (List.getElem_mem (Nat.lt_of_lt_of_le i.isLt w.b.hLen)))
+
+theorem readStruct (i : Fin n) (wr : metaIsWritable tx.metas (w.b.key i) = true)
+    (codec : TypedStructCodec α) (fit : codec.size.toNat ≤ (w.b.acct i).data.size) :
+    codec.readBytes ((tx.commit t).acctOrEmpty (w.b.key i)).data = codec.read t (w.b.dataPtr i.val) :=
+  (post.written i wr).readStruct codec fit
+
+theorem readArray (i : Fin n) (wr : metaIsWritable tx.metas (w.b.key i) = true)
+    (L : ArrayLayout) (codec : TypedStructCodec α) (fit : L.totalSize ≤ (w.b.acct i).data.size)
+    (width : codec.size.toNat ≤ L.stride) {j : Nat} (hj : j < L.cap) :
+    codec.readBytes (sliceBytes ((tx.commit t).acctOrEmpty (w.b.key i)).data (L.elemOff j) codec.size.toNat) =
+      codec.read t (L.elemPtr (w.b.dataPtr i.val) j) := by
+  rw [(post.written i wr).data_eq]
+  exact (StructArrayLens.readElem_eq_readBytes_codec codec (w.arrayValid i L fit) hj width
+    fun off h => byteArrayRead_readByteArray _ _ _ off (Nat.lt_of_lt_of_le h fit)).symm
+
+end WireCommitPost
+
+namespace WireBundle
+
+variable (w : WireBundle tx T views s)
+
+theorem dataLength (i : Fin n) : (T.slot i).dataLen.accepts (w.b.acct i).data.size = true := by
+  have h := w.checked i
+  simp only [SlotReq.accepts, Bool.and_eq_true] at h
+  exact h.1.1.1.2
+
+theorem exactLength (i : Fin n) {k : Nat} (req : (T.slot i).dataLen = .exact k) :
+    (w.b.acct i).data.size = k := by
+  have h := w.dataLength i
+  simpa only [req, DataLen.accepts, beq_iff_eq] using h
+
+theorem minLength (i : Fin n) {k : Nat} (req : (T.slot i).dataLen = .min k) :
+    k ≤ (w.b.acct i).data.size := by
+  have h := w.dataLength i
+  simpa only [req, DataLen.accepts, decide_eq_true_eq] using h
+
+theorem ownerOf (i : Fin n) {owner : Pubkey} (req : (T.slot i).owner? = some owner) :
+    (w.b.acct i).owner = owner := by
+  have h := w.checked i
+  simp only [SlotReq.accepts, Bool.and_eq_true] at h
+  exact (beq_iff_eq.mp (by simpa only [req, Option.all_some] using h.1.1.1.1)).symm
+
+theorem writableOf (i : Fin n) {wr : Bool} (req : (T.slot i).writable = some wr) :
+    metaIsWritable tx.metas (w.b.key i) = wr := by
+  have h := w.checked i
+  simp only [SlotReq.accepts, Bool.and_eq_true] at h
+  exact (beq_iff_eq.mp (by simpa only [req, Option.all_some] using h.1.1.2)).symm
+
+theorem signerOf (i : Fin n) {sg : Bool} (req : (T.slot i).signer = some sg) :
+    tx.signers.contains (w.b.key i) = sg := by
+  have h := w.checked i
+  simp only [SlotReq.accepts, Bool.and_eq_true] at h
+  exact (beq_iff_eq.mp (by simpa only [req, Option.all_some] using h.1.2)).symm
+
+theorem magicOf (i : Fin n) {m : UInt32} (req : (T.slot i).magic = some m) :
+    4 ≤ (w.b.acct i).data.size ∧ byteArrayReadU32 (w.b.acct i).data 0 = m := by
+  have h := w.checked i
+  simp only [SlotReq.accepts, Bool.and_eq_true] at h
+  have magic := h.2
+  simp only [req, Option.all_some, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at magic
+  exact ⟨magic.1, magic.2.symm⟩
+
+theorem splBalance_pre (i : Fin n) (fit : 72 ≤ (w.b.acct i).data.size) :
+    splBalance s (w.b.slotPtr i.val) = (w.b.acct i).splAmount := by
+  have rd := serializeTx_slot_readU64 tx.chain tx.metas tx.signers tx.ix tx.pid w.b.hB
+    (Nat.lt_of_lt_of_le i.isLt w.b.hLen) (w.b.hNonDup i (w.canonical i)) 64 fit
+  have same : splBalance s (w.b.slotPtr i.val) = splBalance tx.pre (w.b.slotPtr i.val) :=
+    congrArg (fun st => splBalance st (w.b.slotPtr i.val)) w.parsed.state
+  change splBalance w.b.sPre (w.b.slotPtr i.val) = (w.b.acct i).splAmount at rd
+  exact same.trans ((splBalance_serializeTxWithCpi ..).trans rd)
+
+theorem owner_pre (i : Fin n) : accOwner s (w.b.slotPtr i.val) = (w.b.acct i).owner := by
+  have same := congrArg (fun st => accOwner st (w.b.slotPtr i.val)) w.parsed.state
+  have pre : accOwner w.b.sPre (w.b.slotPtr i.val) = (w.b.acct i).owner := (w.b.slot_info (w.canonical i)).2.2.2.2.1
+  exact same.trans ((serializeTxWithCpi_accOwner ..).trans pre)
+
+theorem len_pre (i : Fin n) : (s.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset)).toNat = (w.b.acct i).data.size :=
+  (congrArg (fun st : SvmState => (st.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset)).toNat)
+    w.parsed.state).trans (lenNat (tx := tx) w.b (w.canonical i))
+
+/-- Slot geometry from a parsed table supplies all five account bounds at the call site. -/
+def transferSlots (token src mint dst auth : Fin n) (ne : src ≠ dst) (id : w.b.key token = splTokenProgId) :
+    TransferSlots w.b :=
+  ⟨token, src, mint, dst, auth, w.canonical _, w.canonical _, w.canonical _, w.canonical _, w.canonical _, ne, id⟩
+
+theorem transferContext (slots : TransferSlots w.b) :
+    AgaveAuto.TransferContext s (w.b.slotPtr slots.token.val) (w.b.slotPtr slots.source.val)
+      (w.b.slotPtr slots.mint.val) (w.b.slotPtr slots.destination.val) (w.b.slotPtr slots.authority.val) :=
+  AgaveAuto.TransferContext.of_bundle (dirty := []) slots (fun x _ => congrFun w.mem_pre x)
+
+end WireBundle
+
+namespace WireCommitPost
+
+variable (w : WireBundle tx T views s) {dirty : List (Fin n)}
+
+private theorem ofClean (clean : FrameAuto.CleanAccounts w.b dirty t)
+    (read : ∀ i ∈ dirty, metaIsWritable tx.metas (w.b.key i) = true → SlotReadback w.b t i) :
+    WireCommitPost w dirty t := by
+  refine ⟨fun i wr => ?_, clean⟩
+  by_cases hi : i ∈ dirty
+  · exact read i hi wr
+  have same := clean (w.b.key i) (fun mem => by
+    obtain ⟨j, hj, eq⟩ := List.mem_map.mp mem
+    exact w.key_ne (fun e : j = i => hi (e ▸ hj)) eq)
+  have committed := commitTx_writable_at_slot tx.chain tx.metas tx.signers t wr
+    (Nat.lt_of_lt_of_le i.isLt w.b.hLen) rfl (w.b.hNonDup i (w.canonical i))
+  have account := Option.some.inj (committed.symm.trans (same.trans (w.lookup i)))
+  apply readback_of_fields ⟨w.canonical i, wr⟩ (congrArg ChainAcct.owner account)
+  have size := congrArg (fun a : ChainAcct => a.data.size) account
+  simp only [readChainAcctFromSlot, readByteArray_size] at size
+  exact size
+
+/-- Reuse a composed handler frame, including existing signed-CPI commit theorems. -/
+theorem ofFrame (frame : Frame w.b dirty t) : WireCommitPost w dirty t :=
+  ofClean w frame.unchanged (fun i hi _ => frame.readback i hi)
+
+/-- A signed call may write headers. Its effect must preserve the owner and length of touched writable slots. -/
+theorem ofAccountWrites
+    (frame : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → ¬ w.b.inDirtySlots (dirty.map Fin.val) x → t.mem x = s.mem x)
+    (headers : ∀ i ∈ dirty, metaIsWritable tx.metas (w.b.key i) = true →
+      accOwner t (w.b.slotPtr i.val) = (w.b.acct i).owner ∧
+      (t.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset)).toNat = (w.b.acct i).data.size) :
+    WireCommitPost w dirty t :=
+  ofClean w (fun k => accts_unchanged_of_slotFrame
+    (fun x lo out => (frame x lo out).trans (congrFun w.mem_pre x)) (w.covers dirty) (key := k))
+    (fun i hi wr => readback_of_fields ⟨w.canonical i, wr⟩ (headers i hi wr).1 (headers i hi wr).2)
+
+open SplTransferAuto
+
+/-- Lift the common signed/unsigned SPL postcondition, including self, delegate and native modes. -/
+theorem ofSplTransfer {src dst : Fin n} {mint auth : AccountView} {amt : UInt64}
+    (spl : SplTransferPostGen s t (w.b.slotPtr src.val) mint (w.b.slotPtr dst.val) auth amt) :
+    WireCommitPost w [src, dst] t := by
+  have slotFrame := transfer_slotFrame (w.canonical src) (w.canonical dst) spl.frame
+  apply ofClean w (fun k => accts_unchanged_of_slotFrame
+    (fun x lo out => (slotFrame x lo out).trans (congrFun w.mem_pre x)) (w.covers [src, dst]) (key := k))
+  intro i hi wr
+  have aligned (j : Fin n) (owner : accOwner t (w.b.slotPtr j.val) = accOwner s (w.b.slotPtr j.val))
+      (size : t.readU64 (w.b.slotPtr j.val + ABI.accDataLenOffset) =
+        s.readU64 (w.b.slotPtr j.val + ABI.accDataLenOffset))
+      (writable : metaIsWritable tx.metas (w.b.key j) = true) : SlotReadback w.b t j := by
+    exact readback_of_fields ⟨w.canonical j, writable⟩ (owner.trans (w.owner_pre j))
+      ((congrArg UInt64.toNat size).trans (w.len_pre j))
+  rcases List.mem_cons.mp hi with eq | tail
+  · subst i
+    exact aligned src (spl.srcOwner.trans spl.pre.2.2.1.symm) (spl.srcLen.trans spl.pre.2.2.2.2.1.symm) wr
+  · cases List.mem_singleton.mp tail
+    exact aligned _ (spl.dstOwner.trans spl.pre.2.2.2.1.symm) (spl.dstLen.trans spl.pre.2.2.2.2.2.1.symm) wr
+
+theorem readSplBalance {dirty : List (Fin n)} (post : WireCommitPost w dirty t) (i : Fin n)
+    (wr : metaIsWritable tx.metas (w.b.key i) = true) (fit : 72 ≤ (w.b.acct i).data.size) :
+    ((tx.commit t).acctOrEmpty (w.b.key i)).splAmount = splBalance t (w.b.slotPtr i.val) := by
+  have read := post.written i wr
+  unfold ChainAcct.splAmount
+  rw [read.data_eq]
+  have endBound := read.span_valid.2
+  exact byteArrayReadU64_readByteArray _ _ _ _ fit (by omega)
+
+theorem spl_conservation {src dst : Fin n} {mint auth : AccountView} {amt : UInt64}
+    (spl : SplTransferPostGen s t (w.b.slotPtr src.val) mint (w.b.slotPtr dst.val) auth amt) :
+    ((tx.commit t).acctOrEmpty (w.b.key src)).splAmount.toNat +
+      ((tx.commit t).acctOrEmpty (w.b.key dst)).splAmount.toNat
+      = (w.b.acct src).splAmount.toNat + (w.b.acct dst).splAmount.toNat := by
+  have post := ofSplTransfer w spl
+  have transport (i : Fin n) (wr : s.mem (w.b.slotPtr i.val + ABI.accIsWritableOffset) ≠ 0)
+      (len : s.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset) = 165) :
+      ((tx.commit t).acctOrEmpty (w.b.key i)).splAmount = splBalance t (w.b.slotPtr i.val) ∧
+        splBalance s (w.b.slotPtr i.val) = (w.b.acct i).splAmount := by
+    have size := (congrArg UInt64.toNat len).symm.trans (w.len_pre i)
+    have fit : 72 ≤ (w.b.acct i).data.size := size ▸ (by decide : 72 ≤ (165 : UInt64).toNat)
+    have atView : s.mem (views i + ABI.accIsWritableOffset) ≠ 0 := w.cursor i ▸ wr
+    exact ⟨WireCommitPost.readSplBalance w post i ((w.writable i).mp atView) fit, w.splBalance_pre i fit⟩
+  obtain ⟨srcPost, srcPre⟩ := transport src spl.pre.1 spl.pre.2.2.2.2.1
+  obtain ⟨dstPost, dstPre⟩ := transport dst spl.pre.2.1 spl.pre.2.2.2.2.2.1
+  rw [srcPost, dstPost, ← srcPre, ← dstPre]
+  exact spl.effect.conserves
+
+end WireCommitPost
+
+/-- Signed change of a key-indexed observable on a finite accounting domain. -/
+def ChainAccountDelta (c c' : Chain) (f : Pubkey → Option ChainAcct → Int) (keys : List Pubkey) : Int :=
+  (keys.map (fun k => f k (c'.accts k))).sum - (keys.map (fun k => f k (c.accts k))).sum
+
+/-- Only dirty keys contribute to the delta, in any order and with the domain's original multiplicities. -/
+theorem sum_delta_lift {w : WireBundle tx T views s} {dirty : List (Fin n)} (post : WireCommitPost w dirty t)
+    (f : Pubkey → Option ChainAcct → Int) (keys : List Pubkey) :
+    ChainAccountDelta tx.chain (tx.commit t) f keys =
+      ChainAccountDelta tx.chain (tx.commit t) f (keys.filter (dirtyKeys w.b dirty).contains) := by
+  induction keys with
+  | nil => rfl
+  | cons k ks ih =>
+    unfold ChainAccountDelta at *
+    by_cases mem : k ∈ dirtyKeys w.b dirty
+    · simp only [List.filter_cons_of_pos (List.contains_iff_mem.mpr mem), List.map_cons, List.sum_cons]
+      omega
+    · have no : ¬ (dirtyKeys w.b dirty).contains k = true := mem ∘ List.contains_iff_mem.mp
+      simp only [List.filter_cons_of_neg no, List.map_cons, List.sum_cons, post.unchanged k mem]
+      omega
+
+theorem sum_invariant_lift {w : WireBundle tx T views s} {dirty : List (Fin n)} (post : WireCommitPost w dirty t)
+    (f : Pubkey → Option ChainAcct → Int) (keys : List Pubkey)
+    (balanced : ChainAccountDelta tx.chain (tx.commit t) f (keys.filter (dirtyKeys w.b dirty).contains) = 0) :
+    (keys.map (fun k => f k ((tx.commit t).accts k))).sum = (keys.map (fun k => f k (tx.chain.accts k))).sum := by
+  exact Int.sub_eq_zero.mp ((sum_delta_lift post f keys).trans balanced)
+
+/-- The bundle argument distinguishes this tactic from WireAuto's existing zero-argument tactic. -/
+macro "svm_wire_commit" ppSpace colGt w:term : tactic => `(tactic| first
+  | exact WireCommitPost.ofStepFrame $w (by assumption)
+  | exact WireCommitPost.ofMemStackOr $w (by assumption)
+  | exact WireCommitPost.ofSplTransfer $w (by assumption)
+  | exact WireCommitPost.ofFrame $w (by assumption)
+  | exact WireCommitPost.ofAccountWrites $w (by assumption) (by assumption)
+  | exact WireCommitPost.ofWritesWithin $w (by assumption) (by assumption)
+  | exact WireCommitPost.ofDataWrites $w (by assumption) (by assumption))
+
+-- Infer the bundle from the new goal and leave other goals to the original WireAuto elaborator.
+open Lean Elab Tactic in
+elab_rules : tactic
+  | `(tactic| svm_wire_commit) => withMainContext do
+    let target ← instantiateMVars (← getMainTarget)
+    unless target.isAppOfArity ``WireCommitPost 8 do throwUnsupportedSyntax
+    let wire ← Term.exprToSyntax (target.getArg! 5)
+    evalTactic (← `(tactic| svm_wire_commit $wire))
+
+/-- SPL token units, with zero contribution from missing accounts. -/
+def tokenUnits (k : Pubkey) (a : Option ChainAcct) : Int :=
+  (a.getD (emptyChainAcct k)).splAmount.toNat
+
+theorem tokenUnits_lookup (c : Chain) (k : Pubkey) : tokenUnits k (c.accts k) = (c.acctOrEmpty k).splAmount.toNat := by
+  unfold tokenUnits Chain.acctOrEmpty
+  cases c.accts k <;> rfl
+
+/-- A finite ledger containing the debit and credit once may interleave arbitrarily many clean keys. -/
+theorem spl_sum_lift (w : WireBundle tx T views s) {src dst : Fin n} {mint auth : AccountView} {amt : UInt64}
+    (spl : SplTransferAuto.SplTransferPostGen s t (w.b.slotPtr src.val) mint (w.b.slotPtr dst.val) auth amt)
+    (keys : List Pubkey)
+    (domain : keys.filter (dirtyKeys w.b [src, dst]).contains = [w.b.key src, w.b.key dst]) :
+    (keys.map (fun k => tokenUnits k ((tx.commit t).accts k))).sum =
+      (keys.map (fun k => tokenUnits k (tx.chain.accts k))).sum := by
+  apply sum_invariant_lift (WireCommitPost.ofSplTransfer w spl)
+  rw [domain]
+  have balance := congrArg Int.ofNat (WireCommitPost.spl_conservation w spl)
+  simp only [ChainAccountDelta, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil,
+    Int.add_zero, tokenUnits_lookup]
+  exact Int.sub_eq_zero.mpr balance
+
+namespace Benchmark
+
+svm_struct Record where
+  | counter : u64
+  | epoch : u64
+
+private def records : ArrayLayout := ⟨16, 16, 4, by decide, by decide⟩
+
+private def four (pid : Pubkey) : WireSlotTable 4 where
+  slot i := match i.val with
+    | 0 => { owner? := some pid, dataLen := .min 16, writable := some true }
+    | 1 => { owner? := some pid, dataLen := .min 80, magic := some 41, writable := some false }
+    | 2 => { dataLen := .exact 32, signer := some true }
+    | _ => { dataLen := .min 1, writable := some false }
+
+private def six : WireSlotTable 6 where
+  slot i := match i.val with
+    | 1 | 3 => { owner? := some splTokenProgId, dataLen := .exact 165, writable := some true }
+    | 2 => { owner? := some splTokenProgId, dataLen := .exact 82 }
+    | 5 => { dataLen := .min 16, writable := some false }
+    | _ => { writable := some false }
+
+open Lean Elab Command in
+local elab "measure_wire " label:str decl:command : command => do
+  let start ← IO.getNumHeartbeats
+  withScope (fun sc => { sc with opts := Elab.async.set sc.opts false }) (elabCommand decl)
+  let used := (← IO.getNumHeartbeats) - start
+  if used ≥ 1500000 then throwError "{label.getString} used {used} raw heartbeats, limit 1500000"
+  logInfo m!"{label.getString} used {used / 1000} heartbeats ({used} raw)"
+
+measure_wire "4-account record update and array lookup"
+theorem four_write (tx : WireInput) {v : Fin 4 → AccountView} (bounds : tx.Bounds)
+    (parse : parseAccounts (four tx.pid) ACC_MEM_LO tx.pre = .ok v s) (amount : UInt64)
+    (write : Record.set_counter (AccountView.dataPtr (v 0)) amount s = .ok () t) (j : Fin 4) :
+    Record.readBytes ((tx.commit t).acctOrEmpty (accKey s (v 0))).data =
+        { Record.read s (AccountView.dataPtr (v 0)) with counter := amount } ∧
+      Record.readBytes (sliceBytes ((tx.commit t).acctOrEmpty (accKey s (v 1))).data (records.elemOff j) 16) =
+        Record.read s (records.elemPtr (AccountView.dataPtr (v 1)) j) ∧
+      (tx.commit t).accts (accKey s (v 3)) = tx.chain.accts (accKey s (v 3)) := by
+  let w : WireBundle tx (four tx.pid) v s := by svm_wire_extract
+  have size := w.minLength 0 (k := 16) rfl
+  have hv := w.fitSpan 0 (width := Record.size) size
+  rw [w.data_cursor 0] at write
+  have raw : storeU64 (w.b.dataPtr 0) 0 amount s = .ok () t := write
+  have fr := StepFrame.of_storeU64 raw
+  rw [UInt64.add_zero] at fr
+  have frame : StepFrame (dirtyData w.b [0]) 0 s t :=
+    fr.weaken (inDirtyDataSlots_of_wspan w.b List.mem_cons_self (w.canonical 0)
+      (Nat.le_trans (by decide : 8 ≤ 16) size))
+  have post : WireCommitPost w [0] t := by svm_wire_commit
+  rw [w.key_pre 0, w.key_pre 1, w.key_pre 3, w.data_cursor 0, w.data_cursor 1]
+  have read := post.readStruct 0 (w.writableOf 0 rfl) (svm_codec Record) size
+  have clean := TxCommitAuto.acctOrEmpty_congr (post.untouched (i := 1) (by decide))
+  rw [clean]
+  exact ⟨read.trans (Record.set_counter_read _ _ hv write),
+    w.readArray 1 records (svm_codec Record) (w.minLength 1 (k := 80) rfl) (by decide) j.isLt,
+    post.untouched (by decide)⟩
+
+measure_wire "6-account signed SPL transfer and ledger sum"
+theorem six_signed (tx : WireInput) {v : Fin 6 → AccountView} (bounds : tx.Bounds)
+    (parse : parseAccounts six ACC_MEM_LO tx.pre = .ok v s) (empty : EmptyEvidence tx six)
+    (policy : CpiPolicyAgave (bytesToPubkey s.callerProgramId) s.cpiHandler) (token : accKey s (v 0) = splTokenProgId)
+    {amt seed : UInt64} {dec bump : UInt8} {tag : UInt32}
+    (seedLo : ACC_MEM_LO.toNat ≤ seed.toNat) (seedEnd : seed.toNat + 32 < 2 ^ 64)
+    (run : CPI.tokenTransferCheckedSigned (v 0) (v 1) (v 2) (v 3) (v 4) amt dec tag seed bump s = .ok () t)
+    (keys : List Pubkey)
+    (domain : keys.filter [accKey s (v 1), accKey s (v 3)].contains = [accKey s (v 1), accKey s (v 3)]) :
+    (keys.map (fun k => tokenUnits k ((tx.commit t).accts k))).sum =
+      (keys.map (fun k => tokenUnits k (tx.chain.accts k))).sum ∧
+      (tx.commit t).accts (accKey s (v 5)) = tx.chain.accts (accKey s (v 5)) := by
+  let w : WireBundle tx six v s := by svm_wire_extract
+  let slots := w.transferSlots 0 1 2 3 4 (by decide) ((w.key_pre 0).symm.trans token)
+  obtain ⟨geo, _, disj⟩ := SplTransferAuto.TransferGeometry.of_context (w.transferContext slots)
+  simp only [w.cursor] at run
+  have spl := (SplTransferAuto.spl_transfer_checked_signed_postgen_spec policy (w.room (by decide)) geo
+    seedLo seedEnd (fun _ => disj) run).1
+  have post : WireCommitPost w [1, 3] t := by svm_wire_commit w
+  rw [w.key_pre 1, w.key_pre 3] at domain
+  rw [w.key_pre 5]
+  exact ⟨spl_sum_lift w spl keys domain, post.untouched (by decide)⟩
+
+open Harness
+
+private def zeroBytes (n : Nat) : ByteArray := ⟨Array.replicate n 0⟩
+
+private def fourFixture : HarnessTx where
+  programId := testPubkey 9
+  accounts := [
+    { key := testPubkey 1, owner := testPubkey 9, data := zeroBytes 16, isWritable := true },
+    { key := testPubkey 2, owner := testPubkey 9, data := (zeroBytes 80).set! 0 41 },
+    { key := testPubkey 3, data := zeroBytes 32, isSigner := true },
+    { key := testPubkey 4, data := zeroBytes 1 }]
+
+private def writeRecord (pid : Pubkey) (input : Ptr) : SolanaM Unit := do
+  let v ← parseAccounts (four pid) input
+  Record.set_counter (AccountView.dataPtr (v 0)) 37
+
+private def runFour (metas : List TxAccMeta) (signers : List Pubkey) : UInt64 :=
+  let c := fourFixture.toChain
+  let pid := fourFixture.programId
+  let next := executeChainTxn c pid (writeRecord pid) metas signers .empty
+  (Record.readBytes (next.acctOrEmpty (testPubkey 1)).data).counter
+
+#guard runFour fourFixture.toMetas fourFixture.toSigners == 37
+#guard runFour fourFixture.toMetas [] == 0
+#guard runFour (fourFixture.toMetas.set 3 ⟨testPubkey 2, false⟩) fourFixture.toSigners == 0
+
+private def tokenData (mint authority : Pubkey) (amount : UInt64) : ByteArray :=
+  (bytesOfList (pubkeyToBytes mint ++ pubkeyToBytes authority ++ u64LeBytes amount ++ List.replicate 93 0)).set! 108 1
+
+/-- Execute a real PDA-signed debit and credit and read both token accounts from the committed chain. -/
+private def runSix : Bool := Id.run do
+  let pid := testPubkey 20
+  let seed := testPubkey 21
+  let mint := testPubkey 22
+  let derive := fun bump => pdaDerive (pda3SeedsBytes 7 seed bump) (pubkeyToBytes pid)
+  let some bump := ([255, 254, 253, 252] : List UInt8).find? (fun b => Ed25519.isOffCurveBytes (derive b))
+    | return false
+  let authority := bytesToPubkey (derive bump)
+  let fixture : HarnessTx := { programId := pid, accounts := [
+    { key := splTokenProgId, executable := true },
+    { key := testPubkey 1, owner := splTokenProgId, data := tokenData mint authority 9, isWritable := true },
+    { key := mint, owner := splTokenProgId, data := (zeroBytes 82).set! 45 1 },
+    { key := testPubkey 3, owner := splTokenProgId, data := tokenData mint authority 2, isWritable := true },
+    { key := authority }, { key := seed, data := zeroBytes 16 }] }
+  let entry := fun input => do
+    let v ← parseAccounts six input
+    CPI.tokenTransferCheckedSigned (v 0) (v 1) (v 2) (v 3) (v 4) 4 0 7 (AccountView.keyPtr (v 5)) bump
+  let post := executeChainTxn fixture.toChain pid entry fixture.toMetas [] .empty
+  return (post.acctOrEmpty (testPubkey 1)).splAmount == 5 && (post.acctOrEmpty (testPubkey 3)).splAmount == 6
+
+#guard runSix
+
+end Benchmark
+
+end LeanSVM.Verify.HandlerWireAuto
+
+open LeanSVM.Verify in
+#eval Hygiene.auditNamespace "LeanSVM.Verify.HandlerWireAuto."

@@ -72,7 +72,8 @@ theorem slotDisjoint {j : Fin n} (hNe : i ≠ j)
     (Nat.lt_of_lt_of_le i.isLt b.hLen) (Nat.lt_of_lt_of_le j.isLt b.hLen)
     (fun h => hNe (Fin.ext h)) (b.hNonDup i hi) (b.hNonDup j hj)
 
-private theorem accts_unchanged_of_slotFrame
+/-- A frame on account memory suffices even when non-account memory is unconstrained. -/
+theorem accts_unchanged_of_slotFrame
     (hFrame : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat →
       ¬ b.inDirtySlots (dirty.map Fin.val) x → sPost.mem x = b.sPre.mem x)
     (hAbsent : CoversAbsentWritable b dirty) {key : Pubkey} (hClean : key ∉ dirtyKeys b dirty) :
@@ -207,7 +208,8 @@ theorem SlotReadback.readArray (h : SlotReadback b sPost i)
   simpa only [TypedStructArray.readSlotBytes, TypedStructArray.readSlot, hp]
     using h.readStructAt layout.elem (layout.slotOffNat j) hOffset
 
-private theorem readback_of_fields (hw : WritableSlot b i)
+/-- Exact committed data and metadata from the two header fields determining owner and size. -/
+theorem readback_of_fields (hw : WritableSlot b i)
     (hOwner : accOwner sPost (b.slotPtr i.val) = (b.acct i).owner)
     (hLen : (sPost.readU64 (b.slotPtr i.val + ABI.accDataLenOffset)).toNat = (b.acct i).data.size) :
     SlotReadback b sPost i := by
@@ -388,23 +390,25 @@ private theorem token_fields_in_full_slot (hnd : b.nonDup i = true) {x : Ptr}
     rw [u64_add_toNat_noWrap (by omega), h72, h8] at hx
     omega
 
-private theorem transfer_slotFrame (slots : TransferSlots b) {sMid sAfter : SvmState}
+/-- Enclose the general SPL footprint, including native lamports, in the two canonical slots. -/
+theorem transfer_slotFrame {source destination : Fin n}
+    (src : b.nonDup source = true) (dst : b.nonDup destination = true) {sMid sAfter : SvmState}
     (hCpi : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat →
       ¬ SplTokenSpecs.SplTransferFootprintGen
-        (b.slotPtr slots.source.val) (b.slotPtr slots.destination.val) x →
+        (b.slotPtr source.val) (b.slotPtr destination.val) x →
       sAfter.mem x = sMid.mem x) :
     ∀ x, ACC_MEM_LO.toNat ≤ x.toNat →
-      ¬ b.inDirtySlots ([slots.source, slots.destination].map Fin.val) x →
+      ¬ b.inDirtySlots ([source, destination].map Fin.val) x →
       sAfter.mem x = sMid.mem x := by
   intro x hLo hOut
   apply hCpi x hLo
-  have hSrc := fun h => hOut ⟨slots.source, by simp, slots.source_nonDup,
-    token_fields_in_full_slot slots.source_nonDup h⟩
-  have hDst := fun h => hOut ⟨slots.destination, by simp, slots.destination_nonDup,
-    token_fields_in_full_slot slots.destination_nonDup h⟩
+  have hSrc := fun h => hOut ⟨source, by simp, src,
+    token_fields_in_full_slot src h⟩
+  have hDst := fun h => hOut ⟨destination, by simp, dst,
+    token_fields_in_full_slot dst h⟩
   rintro (h | h | h | h)
   · exact hSrc (Or.inl h)
-  · change inSpan (b.dataPtr slots.destination.val + 64) 8 x at h
+  · change inSpan (b.dataPtr destination.val + 64) 8 x at h
     apply hDst (Or.inl ⟨h.1, ?_⟩)
     have h8 : (8 : UInt64).toNat = 8 := rfl
     have h65 : (65 : UInt64).toNat = 65 := rfl
@@ -539,7 +543,7 @@ private theorem transfer_commit (slots : TransferSlots b) {sMid sAfter : SvmStat
     (hDstAmount : splBalance sAfter (b.slotPtr slots.destination.val) =
       splBalance sMid (b.slotPtr slots.destination.val) + amount) :
     TransferFrame b dirty sPost slots amount := by
-  have hCpiSlots := transfer_slotFrame slots hCpi
+  have hCpiSlots := transfer_slotFrame slots.source_nonDup slots.destination_nonDup hCpi
   have coreRead : ∀ j ∈ dirty, SlotReadback b sPost j ∧
       ((commitTx c metas signers sPost).acctOrEmpty (b.key j)).lamports = (b.acct j).lamports := by
     intro j hj

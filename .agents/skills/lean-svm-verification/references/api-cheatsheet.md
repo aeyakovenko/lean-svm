@@ -714,3 +714,9 @@ Open `LeanSVM.Verify.TxCommitAuto`. Reference: [tx-commit-auto.md](tx-commit-aut
 
 ## §39 `UInt64ArithAuto` (`import LeanSVM.Verify.UInt64ArithAuto`)
 - `svm_u64_norm`, `svm_u64_arith`, `@[svm_u64_norm]`, `BiasedU64`: normalizes `UInt64`/`Int64` checked ops (`checkedAdd64`/`Sub`/`Mul`/`Div`, `mulDiv64`/`Ceil`/`Sat`), clamps, `absDiff`, and biased-signed deltas into exact `Nat`/`Int` facts and closes via `omega` (437–1,353 hb).
+
+## §41 `HandlerWireAuto` (`import LeanSVM.Verify.HandlerWireAuto`)
+
+- `SlotReq`, `WireSlotTable`, `parseAccounts`, `WireBundle.ofParse` and `svm_wire_extract` bind views to accounts.
+- `WireCommitPost`, `svm_wire_commit w` and `sum_delta_lift` lift data and CPI frames to finite ledger observations.
+  [Checked examples and benchmark coverage](handler-wire-auto.md)
