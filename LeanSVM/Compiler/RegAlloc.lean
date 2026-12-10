@@ -11,6 +11,7 @@
 -/
 import LeanSVM.Compiler.IR
 import LeanSVM.SBPF.ISA
+import LeanSVM.SBPF.Peephole
 import Std.Data.HashMap
 import Std.Data.HashSet
 
@@ -102,10 +103,18 @@ private structure LiveInterval where
   crossesCall  : Bool
   preferReg?   : Option SBPF.Reg := none
   coalesceSrc? : Option VReg := none
+  forbidR5     : Bool := false -- live across an `r5`-scratch site
   deriving Repr, Inhabited
 
-/-- Compute exact per-block `liveIn` / `liveOut` dataflow sets + register coalescing hints. -/
-private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInterval := Id.run do
+private def termEdges : Term → List (BlockId × Array VReg)
+  | .jmp t a => [(t, a)]
+  | .br _ t ta e ea | .brCmp _ _ _ t ta e ea | .brCmpImm _ _ _ t ta e ea => [(t, ta), (e, ea)]
+  | _ => []
+
+/-- Compute exact per-block `liveIn` / `liveOut` dataflow sets + register coalescing hints.
+    Also returns `liveOut` (identical to `Validate.computeLivenessCert`'s). -/
+private def computeIntervals (f : Func) (blocks : Array Block) :
+    Array LiveInterval × Std.HashMap BlockId (Std.HashSet VReg) := Id.run do
   let mut blkUse : Std.HashMap BlockId (Std.HashSet VReg) := {}
   let mut blkDef : Std.HashMap BlockId (Std.HashSet VReg) := {}
   let mut useCounts : Std.HashMap VReg Nat := {}
@@ -163,11 +172,7 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
           let p := tb.params[i]!
           if !h.contains p then h := h.insert p args[i]!
         return h
-    match blk.term with
-    | .jmp t a => coalesceHints := recordEdgeHints coalesceHints t a
-    | .br _ t ta e ea | .brCmp _ _ _ t ta e ea | .brCmpImm _ _ _ t ta e ea =>
-      coalesceHints := recordEdgeHints (recordEdgeHints coalesceHints t ta) e ea
-    | _ => pure ()
+    for (t, a) in termEdges blk.term do coalesceHints := recordEdgeHints coalesceHints t a
     blkUse := blkUse.insert blk.id uses
     blkDef := blkDef.insert blk.id defs
 
@@ -191,7 +196,9 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
       bi := bi - 1
       let blk := blocks[bi]!
       let mut outSet := liveOut.getD blk.id {}
-      for s in blk.term.succs do
+      for (s, args) in termEdges blk.term do
+        -- Edge args are live-out (as in `Validate`); they are already in `blkUse`, so `liveIn` is unchanged.
+        outSet := args.foldl (·.insert ·) outSet
         let sIn := liveIn.getD s {}
         let sPs := blkParams.getD s {}
         for v in sIn.toList do
@@ -283,11 +290,7 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
         m.insert args[0]! SBPF.Reg.r1
       else m
     for blk in blocks do
-      match blk.term with
-      | .jmp t a => paramPref := hintRetEdge paramPref t a
-      | .br _ t ta e ea | .brCmp _ _ _ t ta e ea | .brCmpImm _ _ _ t ta e ea =>
-        paramPref := hintRetEdge (hintRetEdge paramPref t ta) e ea
-      | _ => pure ()
+      for (t, a) in termEdges blk.term do paramPref := hintRetEdge paramPref t a
 
   let mut intervals : Array LiveInterval := #[]
   for (v, dPos) in firstDef.toList do
@@ -308,8 +311,8 @@ private def computeIntervals (f : Func) (blocks : Array Block) : Array LiveInter
       preferReg? := pref?
       coalesceSrc? := coalesceHints.get? v
     }
-  return intervals.qsort (fun a b =>
-    if a.startPos != b.startPos then a.startPos < b.startPos else a.vreg < b.vreg)
+  return (intervals.qsort (fun a b =>
+    if a.startPos != b.startPos then a.startPos < b.startPos else a.vreg < b.vreg), liveOut)
 
 /-- Run coalescing linear-scan allocation with caller-saved and callee-saved register pools. -/
 private def runLinearScan (intervals : Array LiveInterval)
@@ -339,7 +342,7 @@ private def runLinearScan (intervals : Array LiveInterval)
     activeSpills := stillSpilled
 
     let basePool : Array SBPF.Reg :=
-      if iv.crossesCall then calleeRegs else callerRegs ++ calleeRegs
+      (if iv.crossesCall then calleeRegs else callerRegs ++ calleeRegs).filter (!iv.forbidR5 || · != SBPF.Reg.r5)
 
     let hintReg? : Option SBPF.Reg :=
       match iv.preferReg? with
@@ -374,7 +377,7 @@ private def runLinearScan (intervals : Array LiveInterval)
       let mut bestEnd : Nat := iv.endPos
       for idx in [0:active.size] do
         let (aiv, ar) := active[idx]!
-        if !iv.crossesCall || calleeRegs.contains ar then
+        if basePool.contains ar then -- every active reg came from `callerRegs ++ calleeRegs`
           if aiv.useCount < bestScore || (aiv.useCount == bestScore && aiv.endPos > bestEnd) then
             bestScore := aiv.useCount
             bestEnd := aiv.endPos
@@ -459,24 +462,79 @@ def funcUsesScratchR5 (f : Func) (locs : Std.HashMap VReg Loc) : Bool :=
     | .brCmp _ _ r _ _ _ _ => isNonReg r
     | _ => false
 
+/-- Mirror of `Validate.checkAllocCert`'s `r5`-scratch checks (`stmtRegSafety` `r5Ok`, `edgeMemTmpOk`,
+    `termR5Ok`) under `locs`. Returns `(safe, scratch positions, params of memTmp edge targets)`, with
+    positions numbered as in `computeIntervals` (`bStart`, one per stmt, `bEnd`). -/
+private def analyzeR5Scratch (blocks : Array Block) (liveOut : Std.HashMap BlockId (Std.HashSet VReg))
+    (locs : Std.HashMap VReg Loc) : Bool × Array Nat × Array VReg := Id.run do
+  let loc (v : VReg) : Loc := locs.getD v (.reg SBPF.Reg.r0)
+  let isR5 (v : VReg) : Bool := loc v == .reg SBPF.Reg.r5
+  let nonReg (v : VReg) : Bool := !(loc v matches .reg _)
+  let memTmp (dst src : VReg) : Bool :=
+    match loc dst, loc src with
+    | .stack _, .stack _ => true
+    | .stack _, .imm v   => (SBPF.fitsInt32 v).isNone
+    | _, _               => false
+  let mut ok := true
+  let mut sites : Array Nat := #[]
+  let mut params : Array VReg := #[]
+  let mut bEnd := 0
+  for blk in blocks do
+    bEnd := bEnd + blk.stmts.size + 2
+    let bOut := liveOut.getD blk.id {}
+    let outR5 := bOut.toList.any isR5
+    for (t, args) in termEdges blk.term do
+      if let some tb := blocks.find? (·.id == t) then
+        if (tb.params.zip args).any (fun (p, a) => memTmp p a) then
+          ok := ok && !outR5 && !tb.params.any isR5
+          sites := sites.push bEnd
+          params := params ++ tb.params
+    if let .brCmp _ l r _ _ _ _ := blk.term then
+      if nonReg r then
+        ok := ok && !isR5 l && !outR5
+        sites := sites.push bEnd
+    let mut live := blk.term.usedRegs.foldl (·.insert ·) bOut -- edge args are already in `bOut`
+    let mut pos := bEnd
+    for s in blk.stmts.reverse do
+      pos := pos - 1
+      let opsOk? : Option Bool :=
+        match s with
+        | .binOp _ d l r | .cmp _ d l r => if nonReg r then some (!isR5 l && !isR5 d) else none
+        | .store _ b _ v => if nonReg v then some (!isR5 b) else none
+        | _ => none
+      if let some opsOk := opsOk? then
+        ok := ok && opsOk && live.toList.all (fun u => some u == s.defReg? || !isR5 u)
+        sites := sites.push pos
+      if let some d := s.defReg? then live := live.erase d
+      live := s.usedRegs.foldl (·.insert ·) live
+  return (ok, sites, params)
+
 /-- Allocate physical sBPF registers (and minimal stack spill slots only if required) for `f`. -/
-def allocateRegisters (f : Func) : AllocResult :=
+def allocateRegisters (f : Func) : AllocResult := Id.run do
   let ordered := orderBlocksRPO f
   let rematConsts := collectRematConsts f
-  let allIntervals := computeIntervals f ordered
+  let (allIntervals, liveOut) := computeIntervals f ordered
   -- Exclude rematerialized constants from register/spill allocation!
   let intervals := allIntervals.filter (fun iv => !rematConsts.contains iv.vreg)
   let addImmLocs (m : Std.HashMap VReg Loc) : Std.HashMap VReg Loc :=
     rematConsts.fold (init := m) fun acc v val => acc.insert v (.imm val)
   let callee := #[SBPF.Reg.r6, SBPF.Reg.r7, SBPF.Reg.r8, SBPF.Reg.r9]
   let callerFull := #[SBPF.Reg.r1, SBPF.Reg.r2, SBPF.Reg.r3, SBPF.Reg.r4, SBPF.Reg.r5]
-  let (locs1, stack1, spills1) := runLinearScan intervals callerFull callee f.stackAllocBytes
-  let locs1Full := addImmLocs locs1
-  if spills1 == 0 && !funcUsesScratchR5 f locs1Full then
-    { locs := locs1Full, orderedBlocks := ordered, totalStackBytes := stack1, spillCount := 0, usesScratch := false }
-  else
-    let callerSpill := #[SBPF.Reg.r1, SBPF.Reg.r2, SBPF.Reg.r3, SBPF.Reg.r4]
-    let (locs2, stack2, spills2) := runLinearScan intervals callerSpill callee f.stackAllocBytes
-    { locs := addImmLocs locs2, orderedBlocks := ordered, totalStackBytes := stack2, spillCount := spills2, usesScratch := true }
+  -- Keep `r5` for intervals not live across an `r5`-scratch site (#46): start from the `.imm` sites,
+  -- add each scan's spill-induced sites until the `Validate`-exact check passes, else drop `r5`.
+  let mut forbid := (analyzeR5Scratch ordered liveOut (addImmLocs {})).2
+  for _ in [0:4] do
+    let marked := intervals.map fun iv => { iv with
+      forbidR5 := forbid.2.contains iv.vreg || forbid.1.any (fun p => iv.startPos ≤ p && p ≤ iv.endPos) }
+    let (locs1, stack1, spills1) := runLinearScan marked callerFull callee f.stackAllocBytes
+    let locs1Full := addImmLocs locs1
+    let (ok, sites, params) := analyzeR5Scratch ordered liveOut locs1Full
+    if ok && (stack1 ≤ 4096 || f.stackAllocBytes > 4096) then
+      return { locs := locs1Full, orderedBlocks := ordered, totalStackBytes := stack1, spillCount := spills1,
+               usesScratch := spills1 > 0 || funcUsesScratchR5 f locs1Full }
+    forbid := (forbid.1 ++ sites, forbid.2 ++ params)
+  let callerSpill := #[SBPF.Reg.r1, SBPF.Reg.r2, SBPF.Reg.r3, SBPF.Reg.r4]
+  let (locs2, stack2, spills2) := runLinearScan intervals callerSpill callee f.stackAllocBytes
+  return { locs := addImmLocs locs2, orderedBlocks := ordered, totalStackBytes := stack2, spillCount := spills2, usesScratch := true }
 
 end LeanSVM.Compiler

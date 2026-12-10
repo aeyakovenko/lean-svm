@@ -420,6 +420,35 @@ def keccak256Entry (input : Ptr) : SolanaM Unit := do
   let rc ← keccak256 sliceDesc 1 (AccountView.dataPtr outAcc)
   SolanaM.require (rc == 0) Err.invalidArgument
 
+/-- Issue #46: 64-bit mask loop with 9 live values; `r5` must stay usable outside the `.and64`
+    scratch site (per-interval `forbidR5`), giving 0 spills under `--certify`. -/
+def mask64LoopCore (ptr : Ptr) (n : UInt64) : SolanaM UInt64 := do
+  let rec go (i a0 a1 : UInt64) : SolanaM UInt64 := do
+    if _h : i < n then
+      let m := (← loadU64 ptr (i * 8)) &&& 0x00FF00FF00FF00FF
+      let x1 := a0 + m
+      let x2 := a1 ^^^ m
+      let x3 := x1 + i
+      let x4 := x2 ^^^ i
+      go (i + 1) (x1 + x2 + x3 + x4) ((x2 ^^^ x3) + (x4 + a0) + a1)
+    else
+      pure (a0 + a1)
+  termination_by n.toNat - i.toNat
+  decreasing_by have := Verify.u64_succ_toNat _h; have := UInt64.lt_iff_toNat_lt.mp _h; omega
+  go 0 1 2
+
+def mask64LoopEntry (input : Ptr) : SolanaM Unit := do
+  let (outAcc, ix, _) ← Input.parse1 input
+  let writable ← AccountView.isWritable outAcc
+  SolanaM.require writable Err.invalidAccountData
+  let dlen ← AccountView.dataLen outAcc
+  SolanaM.require (dlen >= 8) Err.invalidAccountData
+  SolanaM.require (ix.len >= 8) Err.invalidInstructionData
+  let n ← loadU64 ix.ptr 0
+  SolanaM.require (n <= 1024 && n * 8 + 8 <= ix.len) Err.invalidInstructionData
+  let res ← mask64LoopCore (ix.ptr + 8) n
+  AccountView.writeDataU64 outAcc 0 res
+
 section SoundnessChecks
 open Lean Elab Command in
 run_cmd do
@@ -483,6 +512,13 @@ run_cmd do
       throwError "REGRESSION: keccak256Entry did not emit .callSyscall \"sol_keccak256\"!"
     if LeanSVM.SBPF.hashSyscallName "sol_keccak256" != 0xd7793abb then
       throwError "REGRESSION: unexpected Murmur3-32 syscall hash for sol_keccak256!"
+  -- 7. Issue #46: the mask loop must certify with 0 spills, 0 stack bytes and an `lddw` mask.
+  match LeanSVM.Compiler.compileEntrypointCertified env ``mask64LoopEntry with
+  | .error e => throwError s!"REGRESSION (Issue #46): mask64LoopEntry failed --certify: {e}"
+  | .ok c =>
+    unless c.lowerValid && c.optValid && c.refinementValid && c.spillCount == 0 && c.stackBytes == 0 &&
+        (c.insns.any fun i => i matches .lddw _ 0x00FF00FF00FF00FF) do
+      throwError s!"REGRESSION (Issue #46): mask64LoopEntry spills={c.spillCount} stack={c.stackBytes} (or invalid/no lddw)"
 end SoundnessChecks
 
 /-- Kernel-decided regressions for `Validate` & `ISA.assemble` TCB hardening:

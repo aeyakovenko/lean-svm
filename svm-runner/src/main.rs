@@ -2088,6 +2088,40 @@ fn test_pda_return_data() {
     );
 }
 
+/// Issue #46: certified 64-bit mask loop (9 live values) must match a Rust reference.
+fn test_mask64_loop() {
+    let so = load_so("mask64_loop.so");
+    let mut svm = LiteSVM::new();
+    let payer = Keypair::new();
+    let program_id = Address::new_unique();
+    svm.add_program(program_id, &so).unwrap();
+    svm.airdrop(&payer.pubkey(), 1_000_000_000).unwrap();
+    let out = Address::new_unique();
+    let acc = Account { lamports: 1_000_000, data: vec![0u8; 8], owner: program_id, ..Default::default() };
+    svm.set_account(out, acc).unwrap();
+    let mk_ix = |meta: AccountMeta, data: Vec<u8>| Instruction { program_id, accounts: vec![meta], data };
+    let words = [0x0102_0304_0506_0708u64, u64::MAX, 0x8000_0000_0000_0001, 0x00FF_00FF_00FF_00FF, 0xDEAD_BEEF_CAFE_BABE];
+    for n in 0..=words.len() {
+        let (mut data, mut a0, mut a1) = ((n as u64).to_le_bytes().to_vec(), 1u64, 2u64);
+        for (i, &w) in words[..n].iter().enumerate() {
+            data.extend_from_slice(&w.to_le_bytes());
+            let m = w & 0x00FF_00FF_00FF_00FF;
+            let (x1, x2) = (a0.wrapping_add(m), a1 ^ m);
+            let (x3, x4) = (x1.wrapping_add(i as u64), x2 ^ i as u64);
+            (a0, a1) = (x1.wrapping_add(x2).wrapping_add(x3).wrapping_add(x4), (x2 ^ x3).wrapping_add(x4.wrapping_add(a0)).wrapping_add(a1));
+        }
+        send_ix(&mut svm, &payer, &[], mk_ix(AccountMeta::new(out, false), data)).expect("mask64Loop failed");
+        let got = u64::from_le_bytes(svm.get_account(&out).unwrap().data[0..8].try_into().unwrap());
+        assert_eq!(got, a0.wrapping_add(a1), "mask64Loop mismatch for n={n}");
+    }
+    let mut ro = 1u64.to_le_bytes().to_vec();
+    ro.extend_from_slice(&42u64.to_le_bytes());
+    send_ix(&mut svm, &payer, &[], mk_ix(AccountMeta::new_readonly(out, false), ro)).expect_err("readonly out must be rejected");
+    send_ix(&mut svm, &payer, &[], mk_ix(AccountMeta::new(out, false), vec![0u8; 7])).expect_err("short ix must be rejected");
+    send_ix(&mut svm, &payer, &[], mk_ix(AccountMeta::new(out, false), 2u64.to_le_bytes().to_vec())).expect_err("truncated payload must be rejected");
+    println!("  [PASS] Mask64Loop (certified, Issue #46): {:>5} B ELF | n=0..=5 parity + 3 guards", so.len());
+}
+
 fn main() {
     println!("==================================================================================");
     println!("  lean-svm Full LiteSVM Verification & CU Benchmarks (SPL Token + Token-2022)");
@@ -2098,6 +2132,7 @@ fn main() {
     test_hashcheck();
     test_keccak256();
     test_pda_return_data();
+    test_mask64_loop();
     test_amm();
     test_lending();
     test_dutch_auction();
