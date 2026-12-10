@@ -30,8 +30,40 @@
      `probeUninitViaCallee`, `probeUninitBelow`, `probeUninitMemcpy`, `probeUninitHash`). (I, Grok
      R63) Descriptor slice pointers stored into frame buffers must stay inside their `stackAlloc`
      buffer (`probeDescHash`), entry `memcpy`/`memmove` checks full length (`probeFarHi`), and
-     entry dynamic-offset `stackAlloc` accesses force auto-outlined callees inline or reject
-     `@[noinline]` callees (`probeDeadRead`, `probeDeadStore`, `ctrlDeadReadAutoInline`).
+     entry dynamic-offset `stackAlloc` accesses are rejected, with outlined calls or without
+     (`probeDeadRead`, `probeDeadStore`, `probeDeadReadAutoInline`, `probeBranchDynEntry`, vs the
+     guarded `ctrlDeadReadGuarded`). A compiler-known out-of-buffer offset is rejected outright
+     (`probeDeadReadKnownOff`). (J, Grok
+     R66 N1-N3) A `stackAlloc` pointer that is stored and loaded back, or that reaches an outlined
+     helper as a parameter / through a context struct, is checked like the direct pointer: indexed
+     accesses (`probeEntryReload`, `probeSplitReload`, `probeBoxLoad`, `probeBoxStore`, ...),
+     `memcpy` (`probeEntryMemcpy`, `probeCpyBoxLen`) and hash / PDA descriptor slices, pointer and
+     length (`probeParamHash`, `probeBoxHash`, `probeKeccakBox`, `probeBlakeBox`, `probeEntryHash`,
+     `probeHashLenConst`, `probeHashLenDyn`, `probePdaParam`) and CPI meta / signer-seed pointers
+     (`probeCpiMeta`, `probeCpiSeed`). In-bounds uses stay exact
+     (`ctrlEntryReloadGuarded`, `ctrlReloadInBounds`, `ctrlCtxStruct`, `ctrlHashBox`). The
+     unbounded `probeEntryReloadAuto` is rejected. (K, Qwen4
+     Cluster C hunt) The same holds in an entrypoint that makes no outlined call, also when the
+     reloaded pointer may be one of several buffers or has no exact fact at all (`reloadOob64`,
+     `storeReloadAltOob`, `probeBranchStoreReload`, `probeSel9Reload`, `probeDynOffReload`,
+     `probeSlotCopyReload`, `probeHalvesReload`, `probeLoopReload`, vs `ctrlAltReloadOk`). (L, Grok
+     R106) A `stackAlloc` pointer stored in a `sol_invoke_signed_c` descriptor must fit its buffer
+     together with its paired length or count, not just with its first byte: instruction
+     `data_len` (`probeAssignLen`, the certified counterexample), `metas_len * 16` and the 32-byte
+     meta keys (`probeMetasLen`, `probeMetaKey`), `infos_len * 56` and the account-info pointers
+     (`probeInfosLen`, `probeInfoData`, `probeInfoOwner`), `seeds_len * 16`, the seed count of a
+     group and each seed `len` (`probeSeedsLen`, `probeSeedArrLen`, `probeSeedLen`). A length the
+     compiler has no bound for is rejected, however it got there (`probeLenDyn`,
+     `probeLenBranch`, `probeLenNarrow`, `probeLenMemcpy`, `probeLenRetData`,
+     `probeLenRetDataHelper`, `probeLenByHelper`, `probeDataByHelper`, `probeXorData`,
+     `probeCpiWriteAlias`, `probeCpiWriteAliasHelper`, `probeSeedsTwoWay`), also when the
+     descriptor is built by the caller and invoked by a helper (`probeLenViaHelper`,
+     `probeLenVia2`, `probeLenBox`, `probeRootInexact`, `probeCpiWriteAlias2`) or built by a
+     helper over the caller's buffer (`probeLenConstHelper`, `probeLenParam`, `probeLenPacked`,
+     `probeLenComputed`). In-bounds descriptors stay exact and outlined (`ctrlAssignIn`,
+     `ctrlAssignFit`, `ctrlMetasIn`, `ctrlSeedsIn`, `ctrlSeedsTwoWay`, `ctrlViaHelper`,
+     `ctrlVia2`, `ctrlBox`, `ctrlLenParam`, `ctrlLenPacked`, `ctrlLenComputedInput`,
+     `ctrlSeedBuilder`, `ctrlTokenCpi`).
   3. [LOW-MEDIUM] Silent deletion of `.err` recovery branches on trapping hardware syscalls
      (`probeSysShaCatch`, `probeSysGetClockCatch`, `probeSysMemcpyCatch`, `probeHelperCatch`,
      `probeArgCatch`), also behind an identity `SvmStep` wrapper (Grok R45 F2: `probeLaunder`,
@@ -870,7 +902,7 @@ def probeFarHi (input : Ptr) : SolanaM Unit := do
   let v ← loadU64 dst 8
   if v == 99 then SolanaM.fail 77 else pure ()
 
-/-- Auto-outlined helper alongside an entry dynamic-offset `stackAlloc` read: forced inline. -/
+/-- Auto-outlined helper alongside an entry dynamic-offset `stackAlloc` read. -/
 def touchAutoDead (c : UInt64) : SolanaM Unit := do
   let x ← stackAlloc 8
   storeU64 x 0 c
@@ -880,7 +912,55 @@ def touchAutoDead (c : UInt64) : SolanaM Unit := do
   let t3 := t2 ^^^ 7
   if t3 == 999999 then SolanaM.fail 5 else pure ()
 
-def ctrlDeadReadAutoInline (input : Ptr) : SolanaM Unit := do
+/-- Inlining the callee does not make the unbounded offset safe (see `probeBranchDynEntry`):
+    rejected. -/
+def probeDeadReadAutoInline (input : Ptr) : SolanaM Unit := do
+  let m ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchAutoDead 1
+  touchAutoDead 2
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let v ← loadU64 (b + m) 0
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- The same read behind a guard that keeps it inside `b`: exact. -/
+def ctrlDeadReadGuarded (input : Ptr) : SolanaM Unit := do
+  let m ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchAutoDead 1
+  touchAutoDead 2
+  let b ← stackAlloc 8
+  storeU64 b 0 0x0706050403020100
+  if m < 8 then
+    let v ← loadU8 (b + m) 0
+    if v.toUInt64 == m then SolanaM.fail 77 else pure ()
+  else pure ()
+
+/-- A call-free entrypoint is not laid out like `SolanaM` either: exclusive branches share their
+    stack slots in sBPF, while the `SolanaM` cursor depends on the path taken. With `c = 0` and
+    `m = 8` the model reads `a` (99) and the sBPF frame reads the unused half of the other
+    branch's slot (0), so an offset the compiler cannot bound must be rejected here too. -/
+def probeBranchDynEntry (input : Ptr) : SolanaM Unit := do
+  let c ← loadU64 input 0
+  let m ← loadU64 input 8
+  if c == 0 then
+    let a ← stackAlloc 8
+    storeU64 a 0 99
+  else
+    let a ← stackAlloc 16
+    storeU64 a 0 55
+    storeU64 a 8 66
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let v ← loadU64 (b + m) 0
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- The offset is parked in a stack slot: the compiler still knows it is `0` or `24`, i.e.
+    `[0, 32)` of the 8-byte `b`, a provably out-of-buffer access (rejected like `b + 24`). -/
+def probeDeadReadKnownOff (input : Ptr) : SolanaM Unit := do
   let m ← loadU64 input 0
   let a ← stackAlloc 8
   storeU64 a 0 99
@@ -893,6 +973,625 @@ def ctrlDeadReadAutoInline (input : Ptr) : SolanaM Unit := do
   let off ← loadU64 tmp 0
   let v ← loadU64 (b + off) 0
   if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- A pointer that is one of two `stackAlloc` buffers, read in bounds of both: each candidate is
+    checked (lean-svm#53), so it is exact and the callee stays outlined. -/
+def ctrlPhiRead (input : Ptr) : SolanaM Unit := do
+  let m ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchAutoDead 1
+  touchAutoDead 2
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let p := if m == 1 then a else b
+  let v ← loadU64 p 0
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-! ### 2J. Reloaded / parameter-derived stack pointers and descriptor slices (Grok R66)
+
+  A `stackAlloc` pointer that is stored and loaded back (frame slot, input memory, `memcpy`,
+  return data, byte-wise, through a helper), or that reaches an outlined helper as a parameter or
+  through a context struct, is still a pointer into that buffer: indexing it at an offset (or
+  handing a syscall a descriptor slice whose pointer or length is) not provably inside the buffer
+  must be rejected like the direct access (`probeDeadRead`), because the bytes next to the buffer
+  differ between `SolanaM`'s single stack cursor and sBPF's per-call frames. -/
+
+/-- Loads the pointer parked in `box` and indexes it. -/
+@[noinline] def loadBox (box : Ptr) (k : UInt64) : SolanaM UInt64 := do
+  let p ← loadU64 box 0
+  loadU64 (p + k) 0
+
+/-- Stores through the pointer parked in `box`. -/
+@[noinline] def pokeBox (box : Ptr) (k c : UInt64) : SolanaM Unit := do
+  let p ← loadU64 box 0
+  storeU64 (p + k) 0 c
+
+@[noinline] def loadParam (p : Ptr) (k : UInt64) : SolanaM UInt64 := loadU64 (p + k) 0
+
+/-- N1: the entry reloads its own `stackAlloc` pointer from a slot, then indexes it. -/
+def probeEntryReload (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let p ← loadU64 box 0
+  let v ← loadU64 (p + k) 0
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- N1: the reloaded pointer is rebuilt from two `u32` halves. -/
+def probeSplitReload (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let lo ← loadU32 box 0
+  let hi ← loadU32 box 4
+  let p := lo.toNat.toUInt64 ||| (hi.toNat.toUInt64 <<< 32)
+  let v ← loadU64 (p + k) 0
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- N1: byte-wise reassembly of the parked pointer. -/
+def probeBytesReload (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let b0 ← loadU8 box 0
+  let b1 ← loadU8 box 1
+  let b2 ← loadU8 box 2
+  let b3 ← loadU8 box 3
+  let b4 ← loadU8 box 4
+  let p := b0.toUInt64 ||| (b1.toUInt64 <<< 8) ||| (b2.toUInt64 <<< 16) ||| (b3.toUInt64 <<< 24) |||
+    (b4.toUInt64 <<< 32)
+  let v ← loadU64 (p + k) 0
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- N1: an `@[noinline]` helper loads the parked pointer and indexes it. -/
+def probeBoxLoad (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let v ← loadBox box k
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- N1: an `@[noinline]` helper stores through the parked pointer. -/
+def probeBoxStore (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 7
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  pokeBox box k 99
+  let v ← loadU64 a 0
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- The plain parameter form (already rejected before R66). -/
+def probeParamLoad (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let v ← loadParam b k
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- N1 variants: the pointer is parked in INPUT memory (outside the frame). -/
+def probeInputReload (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  storeU64 input 64 b
+  let p ← loadU64 input 64
+  let v ← loadU64 (p + k) 0
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- ... copied to a second slot with `memcpy`. -/
+def probeMemcpyReload (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let box2 ← stackAlloc 8
+  memcpy box2 box 8
+  let p ← loadU64 box2 0
+  let v ← loadU64 (p + k) 0
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- ... round-tripped through return data. -/
+def probeRetDataReload (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  setReturnData box 8
+  let box2 ← stackAlloc 8
+  let pid ← stackAlloc 32
+  let _ ← getReturnData box2 8 pid
+  let p ← loadU64 box2 0
+  let v ← loadU64 (p + k) 0
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+@[noinline] def putBox (box p : Ptr) : SolanaM Unit := storeU64 box 0 p
+@[noinline] def getBox (box : Ptr) : SolanaM Ptr := loadU64 box 0
+
+/-- ... parked by one helper and fetched by another. -/
+def probeHelperReload (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let box ← stackAlloc 8
+  putBox box b
+  let p ← getBox box
+  let v ← loadU64 (p + k) 0
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- ... parked through a pointer that was itself loaded from memory. -/
+def probeIndirectPark (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let box ← stackAlloc 8
+  storeU64 box 0 0
+  let bb ← stackAlloc 8
+  storeU64 bb 0 box
+  let q ← loadU64 bb 0
+  storeU64 q 0 b
+  let p ← loadU64 box 0
+  let v ← loadU64 (p + k) 0
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- ... with one byte of the parked pointer overwritten (lands on the callee's slot on the
+    `SolanaM` cursor, on `b` itself in the sBPF entry frame). -/
+def probePartialOverwrite (_input : Ptr) : SolanaM Unit := do
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  storeU8 box 0 0xF0
+  let p ← loadU64 box 0
+  let v ← loadU64 p 0
+  if v == 42 then SolanaM.fail 77 else pure ()
+
+/-- The whole reload pattern inside an outlined helper's own frame. -/
+@[noinline] def ownReload (k : UInt64) : SolanaM UInt64 := do
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let p ← loadU64 box 0
+  loadU64 (p + k) 0
+
+def probeOwnReload (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let v ← ownReload k
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+@[noinline] def derefBox (box : Ptr) : SolanaM UInt64 := do
+  let p ← loadU64 box 0
+  loadU64 p 0
+
+/-- A helper parks `p + k` (its parameter) in its own frame, and a nested helper dereferences it. -/
+@[noinline] def relayCtx (p : Ptr) (k : UInt64) : SolanaM UInt64 := do
+  let ctx ← stackAlloc 8
+  storeU64 ctx 0 (p + k)
+  derefBox ctx
+
+def probeRelayCtx (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let v ← relayCtx b k
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- N3: constant-length `memcpy` from the reloaded pointer. -/
+def probeEntryMemcpy (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let p ← loadU64 box 0
+  let dst : UInt64 := 0x400000000
+  memcpy dst (p + k) 8
+  let v ← loadU64 dst 0
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- N3 in a helper: the copy LENGTH leaves the reloaded pointer's buffer. -/
+@[noinline] def cpyBoxLen (box : Ptr) : SolanaM UInt64 := do
+  let p ← loadU64 box 0
+  let t ← stackAlloc 24
+  memcpy t p 24
+  loadU64 t 16
+
+def probeCpyBoxLen (_input : Ptr) : SolanaM Unit := do
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let v ← cpyBoxLen box
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- N2: `sol_sha256` descriptor slice built from the parameter itself. -/
+@[noinline] def hashParam (p : Ptr) (k : UInt64) : SolanaM UInt64 := do
+  let desc ← stackAlloc 16
+  storeU64 desc 0 (p + k)
+  storeU64 desc 8 8
+  let out ← stackAlloc 32
+  let _ ← sha256 desc 1 out
+  loadU64 out 0
+
+def probeParamHash (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 0x1111222233334444
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 1
+  let h ← hashParam b k
+  SolanaM.fail h
+
+/-- N2: descriptor slices built from the pointer a helper loads from `box`. -/
+@[noinline] def hashBox (box : Ptr) (k : UInt64) : SolanaM UInt64 := do
+  let p ← loadU64 box 0
+  let desc ← stackAlloc 16
+  storeU64 desc 0 (p + k)
+  storeU64 desc 8 8
+  let out ← stackAlloc 32
+  let _ ← sha256 desc 1 out
+  loadU64 out 0
+
+@[noinline] def keccakBox (box : Ptr) (k : UInt64) : SolanaM UInt64 := do
+  let p ← loadU64 box 0
+  let desc ← stackAlloc 16
+  storeU64 desc 0 (p + k)
+  storeU64 desc 8 8
+  let out ← stackAlloc 32
+  let _ ← keccak256 desc 1 out
+  loadU64 out 0
+
+@[noinline] def blakeBox (box : Ptr) (k : UInt64) : SolanaM UInt64 := do
+  let p ← loadU64 box 0
+  let desc ← stackAlloc 16
+  storeU64 desc 0 (p + k)
+  storeU64 desc 8 8
+  let out ← stackAlloc 32
+  let _ ← blake3 desc 1 out
+  loadU64 out 0
+
+def probeBoxHash (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 0x1111222233334444
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 1
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let h ← hashBox box k
+  SolanaM.fail h
+
+def probeKeccakBox (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 0x1111222233334444
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 1
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let h ← keccakBox box k
+  SolanaM.fail h
+
+def probeBlakeBox (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 0x1111222233334444
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 1
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let h ← blakeBox box k
+  SolanaM.fail h
+
+/-- N2: the entry builds the descriptor from its reloaded pointer. -/
+def probeEntryHash (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 0x1111222233334444
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 1
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let p ← loadU64 box 0
+  let desc ← stackAlloc 16
+  storeU64 desc 0 (p + k)
+  storeU64 desc 8 8
+  let out ← stackAlloc 32
+  let _ ← sha256 desc 1 out
+  let h ← loadU64 out 0
+  SolanaM.fail h
+
+/-- N2: the slice LENGTH (constant or dynamic) leaves the parameter's buffer. -/
+@[noinline] def hashParam24 (p : Ptr) : SolanaM UInt64 := do
+  let desc ← stackAlloc 16
+  storeU64 desc 0 p
+  storeU64 desc 8 24
+  let out ← stackAlloc 32
+  let _ ← sha256 desc 1 out
+  loadU64 out 0
+
+def probeHashLenConst (_input : Ptr) : SolanaM Unit := do
+  let a ← stackAlloc 8
+  storeU64 a 0 0x1111222233334444
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 1
+  let h ← hashParam24 b
+  SolanaM.fail h
+
+@[noinline] def hashParamLen (p : Ptr) (n : UInt64) : SolanaM UInt64 := do
+  let desc ← stackAlloc 16
+  storeU64 desc 0 p
+  storeU64 desc 8 n
+  let out ← stackAlloc 32
+  let _ ← sha256 desc 1 out
+  loadU64 out 0
+
+def probeHashLenDyn (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 0x1111222233334444
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 1
+  let h ← hashParamLen b n
+  SolanaM.fail h
+
+/-- N2: PDA seed descriptor built from the parameter. -/
+@[noinline] def pdaParam (p : Ptr) (k : UInt64) : SolanaM UInt64 := do
+  let desc ← stackAlloc 16
+  storeU64 desc 0 (p + k)
+  storeU64 desc 8 8
+  let pid ← stackAlloc 32
+  storeU64 pid 0 0
+  storeU64 pid 8 0
+  storeU64 pid 16 0
+  storeU64 pid 24 0
+  let out ← stackAlloc 32
+  let _ ← createProgramAddress desc 1 pid out
+  loadU64 out 0
+
+def probePdaParam (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 0x1111222233334444
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 1
+  let h ← pdaParam b k
+  SolanaM.fail h
+
+/-- N2: CPI descriptors. `p + k` as an account-meta key pointer and as a signer-seed slice
+    (buffers reached from the `sol_invoke_signed_c` arguments through stored pointers). -/
+@[noinline] def cpiMetaParam (p : Ptr) (k : UInt64) : SolanaM UInt64 := do
+  let pid ← stackAlloc 32
+  storeU64 pid 0 1
+  storeU64 pid 8 0
+  storeU64 pid 16 0
+  storeU64 pid 24 0
+  let mt ← stackAlloc 16
+  storeU64 mt 0 (p + k)
+  storeU64 mt 8 0
+  let ix ← stackAlloc 40
+  storeU64 ix 0 pid
+  storeU64 ix 8 mt
+  storeU64 ix 16 1
+  storeU64 ix 24 0
+  storeU64 ix 32 0
+  sysInvokeSignedC ix 0 0 0 0
+
+def probeCpiMeta (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 0x1111222233334444
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 1
+  let h ← cpiMetaParam b k
+  SolanaM.fail h
+
+@[noinline] def cpiSeedBox (box : Ptr) (k : UInt64) : SolanaM UInt64 := do
+  let p ← loadU64 box 0
+  let pid ← stackAlloc 32
+  storeU64 pid 0 1
+  storeU64 pid 8 0
+  storeU64 pid 16 0
+  storeU64 pid 24 0
+  let ix ← stackAlloc 40
+  storeU64 ix 0 pid
+  storeU64 ix 8 0
+  storeU64 ix 16 0
+  storeU64 ix 24 0
+  storeU64 ix 32 0
+  let seed ← stackAlloc 16
+  storeU64 seed 0 (p + k)
+  storeU64 seed 8 8
+  let signers ← stackAlloc 16
+  storeU64 signers 0 seed
+  storeU64 signers 8 1
+  sysInvokeSignedC ix 0 0 signers 1
+
+def probeCpiSeed (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 0x1111222233334444
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 1
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let h ← cpiSeedBox box k
+  SolanaM.fail h
+
+/-- Auto-outlined callee next to an entry reload at an unbounded offset. -/
+def touchAutoReload (c : UInt64) : SolanaM Unit := do
+  let x ← stackAlloc 8
+  storeU64 x 0 c
+  log64 c 0 0 0 0
+  let t1 := c + 1
+  let t2 := t1 * 3
+  let t3 := t2 ^^^ 7
+  let t4 := t3 + c
+  if t4 == 999999 then SolanaM.fail 5 else pure ()
+
+/-- Inlining the callee does not make the reloaded pointer's unbounded offset safe: rejected. -/
+def probeEntryReloadAuto (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchAutoReload 1
+  touchAutoReload 2
+  let b ← stackAlloc 8
+  storeU64 b 0 0
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let p ← loadU64 box 0
+  let v ← loadU64 (p + k) 0
+  if v == 99 then SolanaM.fail 77 else pure ()
+
+/-- The same reload behind a guard that keeps the access inside `b`: exact. -/
+def ctrlEntryReloadGuarded (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchAutoReload 1
+  touchAutoReload 2
+  let b ← stackAlloc 8
+  storeU64 b 0 0x0706050403020100
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let p ← loadU64 box 0
+  if k < 8 then
+    let v ← loadU8 (p + k) 0
+    if v.toUInt64 == k then SolanaM.fail 77 else pure ()
+  else pure ()
+
+/-- In-bounds use of a reloaded pointer next to an outlined call stays outlined and exact. -/
+def ctrlReloadInBounds (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 99
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 (k + 5)
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let p ← loadU64 box 0
+  let v ← loadU64 p 0
+  if v == 5 then SolanaM.fail 33 else pure ()
+
+/-- Context struct of buffer pointers read at in-bounds offsets by an outlined helper. -/
+@[noinline] def readCtx (ctx : Ptr) : SolanaM UInt64 := do
+  let p ← loadU64 ctx 0
+  let q ← loadU64 ctx 8
+  let x ← loadU64 p 8
+  let y ← loadU64 q 0
+  storeU64 p 0 (x + y)
+  loadU64 p 0
+
+def ctrlCtxStruct (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let b1 ← stackAlloc 16
+  storeU64 b1 0 1
+  storeU64 b1 8 k
+  touchWord
+  let b2 ← stackAlloc 8
+  storeU64 b2 0 7
+  let ctx ← stackAlloc 16
+  storeU64 ctx 0 b1
+  storeU64 ctx 8 b2
+  let v ← readCtx ctx
+  if v == 7 then pure () else SolanaM.fail v
+
+/-- In-bounds descriptor slices from a reloaded pointer and from parameters. -/
+@[noinline] def hashBoxOk (box q : Ptr) : SolanaM UInt64 := do
+  let p ← loadU64 box 0
+  let desc ← stackAlloc 32
+  storeU64 desc 0 q
+  storeU64 desc 8 8
+  storeU64 desc 16 p
+  storeU64 desc 24 8
+  let out ← stackAlloc 32
+  let _ ← sha256 desc 2 out
+  loadU64 out 0
+
+def ctrlHashBox (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let a ← stackAlloc 8
+  storeU64 a 0 0x1111222233334444
+  touchWord
+  let b ← stackAlloc 8
+  storeU64 b 0 k
+  let box ← stackAlloc 8
+  storeU64 box 0 b
+  let h ← hashBoxOk box a
+  SolanaM.fail h
 
 /-! ### Positive controls -/
 
@@ -1007,6 +1706,685 @@ def ctrlRecoverAfterSys (_input : Ptr) : SolanaM Unit := fun s =>
       match userCheck rc s1 with
       | .ok _ s2 => .err 9 s2
       | .err _ s2 => .ok () s2
+
+/-! ### (K) Stack-reloaded pointers in a call-free entrypoint (Qwen4 Cluster C hunt)
+
+A `stackAlloc` pointer stored into a stack slot and loaded back must be checked like the direct
+pointer, also when it may be one of several buffers and when the entrypoint makes no outlined
+call. The first two are the certified-ELF counterexamples of the hunt. The rest are variants of
+the same class where the compiler has no exact fact for the pointer at all. -/
+
+/-- A 16-byte buffer pointer, stored and reloaded, then a 64-byte `memset`. -/
+def reloadOob64 (input : Ptr) : SolanaM Unit := do
+  let (_o, _ix, _p) ← Input.parse1 input
+  let buf ← stackAlloc 16
+  storeU64 buf 0 1
+  let slot ← stackAlloc 8
+  storeU64 slot 0 buf
+  let q ← loadU64 slot 0
+  memset q 0xFF 64
+  log64 q 0 0 0 0
+
+/-- A pointer that is a 32-byte or a 16-byte buffer, stored and reloaded, then a 32-byte `memset`. -/
+def storeReloadAltOob (input : Ptr) : SolanaM Unit := do
+  let (_, ix, _) ← Input.parse1 input
+  let c ← loadU64 ix.ptr 0
+  let big ← stackAlloc 32
+  let small ← stackAlloc 16
+  storeU64 small 0 1
+  storeU64 big 0 2
+  let p : Ptr := if c == 0 then small else big
+  let slot ← stackAlloc 8
+  storeU64 slot 0 p
+  let q ← loadU64 slot 0
+  memset q 0xFF 32
+  log64 q 0 0 0 0
+
+/-- The two buffers reach the slot on different branches. -/
+def probeBranchStoreReload (input : Ptr) : SolanaM Unit := do
+  let c ← loadU64 input 0
+  let big ← stackAlloc 32
+  let small ← stackAlloc 16
+  let slot ← stackAlloc 8
+  if c == 0 then storeU64 slot 0 small else storeU64 slot 0 big
+  let q ← loadU64 slot 0
+  memset q 0xFF 32
+  log64 q 0 0 0 0
+
+/-- More candidate buffers than the compiler tracks: the pointer has no exact fact. -/
+def probeSel9Reload (input : Ptr) : SolanaM Unit := do
+  let c ← loadU64 input 0
+  let b0 ← stackAlloc 32
+  let b1 ← stackAlloc 32
+  let b2 ← stackAlloc 32
+  let b3 ← stackAlloc 32
+  let b4 ← stackAlloc 32
+  let b5 ← stackAlloc 32
+  let b6 ← stackAlloc 32
+  let b7 ← stackAlloc 32
+  let b8 ← stackAlloc 16
+  let p : Ptr :=
+    if c == 0 then b0 else if c == 1 then b1 else if c == 2 then b2 else if c == 3 then b3
+    else if c == 4 then b4 else if c == 5 then b5 else if c == 6 then b6 else if c == 7 then b7
+    else b8
+  let slot ← stackAlloc 8
+  storeU64 slot 0 p
+  let q ← loadU64 slot 0
+  memset q 0xFF 32
+  log64 q 0 0 0 0
+
+/-- The stored pointer already carries an input-chosen offset. -/
+def probeDynOffReload (input : Ptr) : SolanaM Unit := do
+  let c ← loadU64 input 0
+  let buf ← stackAlloc 16
+  let slot ← stackAlloc 8
+  storeU64 slot 0 (buf + c)
+  let q ← loadU64 slot 0
+  memset q 0xFF 8
+  log64 (← loadU64 buf 0) 0 0 0 0
+
+/-- The slot is copied with `memcpy` before the reload. -/
+def probeSlotCopyReload (_input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 16
+  let s1 ← stackAlloc 8
+  let s2 ← stackAlloc 8
+  storeU64 s1 0 buf
+  memcpy s2 s1 8
+  let q ← loadU64 s2 0
+  memset q 0xFF 64
+  log64 q 0 0 0 0
+
+/-- The pointer is reloaded as two 32-bit halves and reassembled. -/
+def probeHalvesReload (_input : Ptr) : SolanaM Unit := do
+  let buf ← stackAlloc 16
+  let s1 ← stackAlloc 16
+  storeU64 s1 0 buf
+  let lo ← loadU32 s1 0
+  let hi ← loadU32 s1 4
+  let q : UInt64 := lo.toUInt64 ||| (hi.toUInt64 <<< 32)
+  memset q 0xFF 64
+  log64 q 0 0 0 0
+
+/-- The slot is advanced in a loop, so the reloaded pointer walks out of its buffer. -/
+def probeLoopReload (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input 0
+  let buf ← stackAlloc 16
+  let slot ← stackAlloc 8
+  storeU64 slot 0 buf
+  let mut i : UInt64 := 0
+  for _ in [0:4] do
+    let q ← loadU64 slot 0
+    storeU64 slot 0 (q + 8)
+    i := i + n
+  let q ← loadU64 slot 0
+  memset q 0xFF 8
+  log64 i 0 0 0 0
+
+/-- In-bounds for BOTH candidate buffers: must compile with exact semantics. -/
+def ctrlAltReloadOk (input : Ptr) : SolanaM Unit := do
+  let c ← loadU64 input 0
+  let big ← stackAlloc 32
+  let small ← stackAlloc 16
+  storeU64 small 8 1
+  storeU64 big 8 2
+  let p : Ptr := if c == 0 then small else big
+  let slot ← stackAlloc 8
+  storeU64 slot 0 p
+  let q ← loadU64 slot 0
+  memset q 0xFF 8
+  let a ← loadU64 q 0
+  let b ← loadU64 q 8
+  if a == 0xFFFFFFFFFFFFFFFF && b == (if c == 0 then 1 else 2) then pure () else SolanaM.fail 21
+
+/-! ### Grok R106: `sol_invoke_signed_c` descriptor LENGTHS
+
+A `stackAlloc` pointer stored in a CPI descriptor was only checked for its first byte. The
+syscall reads `data_len` bytes of instruction data, `metas_len * 16` bytes of metas (and 32
+bytes per meta key), 32 / 16 / `data_len` / 32 bytes behind each account info pointer,
+`seeds_len * 16` bytes per signer group and `len` bytes per seed. With an outlined call
+between two buffers, the bytes past the end of a buffer are not the same in both layouts. -/
+
+/-- System `Assign` skeleton: a 32-byte `owner` (`0x11`), an outlined call, then `data`
+    (`dataSz` bytes), the program id, one account info and the instruction with
+    `data_len = dataLen`. Returns `(ix, info, data)`. -/
+@[inline] def assignSetup (dataSz dataLen : UInt64) : SolanaM (Ptr × Ptr × Ptr) := do
+  let owner ← stackAlloc 32
+  memset owner 0x11 32
+  touchWord
+  let data ← stackAlloc dataSz
+  storeU32 data 0 1
+  storeU32 data 4 0x11111111
+  let pid ← stackAlloc 32
+  memset pid 0 32
+  let info ← stackAlloc 56
+  memset info 0 56
+  storeU64 info 32 owner
+  let ix ← stackAlloc 40
+  memset ix 0 40
+  storeU64 ix 0 pid
+  storeU64 ix 24 data
+  storeU64 ix 32 dataLen
+  return (ix, info, data)
+
+def cpiFinish (rc : UInt64) : SolanaM Unit :=
+  if rc == 0 then SolanaM.fail 77 else SolanaM.fail 88
+
+/-- The R106 witness (`Cx106.probeAssignLen`): `data_len = 36` over an 8-byte buffer. `SolanaM`
+    returned 88, the certified IR 77. -/
+def probeAssignLen (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 36
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+def ctrlAssignIn (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+/-- Exact-fit 36-byte data: the `Assign` compare runs, on the same bytes in both models. -/
+def ctrlAssignFit (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, data) ← assignSetup 36 36
+  memset (data + 4) 0x11 32
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+/-- `metas_len = 3` over a one-meta (16-byte) buffer. -/
+def probeMetasLen (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let key ← stackAlloc 32
+  memset key 0 32
+  let metas ← stackAlloc 16
+  storeU64 metas 0 key
+  storeU64 metas 8 0
+  storeU64 ix 8 metas
+  storeU64 ix 16 3
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+def ctrlMetasIn (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let key ← stackAlloc 32
+  memset key 0 32
+  let metas ← stackAlloc 16
+  storeU64 metas 0 key
+  storeU64 metas 8 0
+  storeU64 ix 8 metas
+  storeU64 ix 16 1
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+/-- A meta key pointer with 8 of its 32 bytes inside the buffer. -/
+def probeMetaKey (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let key ← stackAlloc 8
+  storeU64 key 0 0
+  let metas ← stackAlloc 16
+  storeU64 metas 0 key
+  storeU64 metas 8 0
+  storeU64 ix 8 metas
+  storeU64 ix 16 1
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+/-- `infos_len = 2` over a one-info (56-byte) buffer. -/
+def probeInfosLen (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  cpiFinish (← sysInvokeSignedC ix info 2 0 0)
+
+/-- Account-info `data` on the stack (the callee may also grow it). -/
+def probeInfoData (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let d ← stackAlloc 8
+  storeU64 d 0 0
+  storeU64 info 24 d
+  storeU64 info 16 36
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+/-- An account-info `owner` pointer with 8 of its 32 bytes inside the buffer. -/
+def probeInfoOwner (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let o ← stackAlloc 8
+  storeU64 o 0 0
+  storeU64 info 32 o
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+/-- One seed `sd`, one group `signers -> arr -> sd`, with the three lengths as given. -/
+@[inline] def seedSetup (seedLen arrCnt : UInt64) : SolanaM Ptr := do
+  let sd ← stackAlloc 8
+  storeU64 sd 0 7
+  let arr ← stackAlloc 16
+  storeU64 arr 0 sd
+  storeU64 arr 8 seedLen
+  let signers ← stackAlloc 16
+  storeU64 signers 0 arr
+  storeU64 signers 8 arrCnt
+  return signers
+
+/-- `seeds_len = 2` over a one-group (16-byte) signer array. -/
+def probeSeedsLen (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let signers ← seedSetup 8 1
+  cpiFinish (← sysInvokeSignedC ix info 1 signers 2)
+
+/-- A signer group of 3 seeds over a one-seed (16-byte) array. -/
+def probeSeedArrLen (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let signers ← seedSetup 8 3
+  cpiFinish (← sysInvokeSignedC ix info 1 signers 1)
+
+/-- A 32-byte seed over an 8-byte buffer. -/
+def probeSeedLen (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let signers ← seedSetup 32 1
+  cpiFinish (← sysInvokeSignedC ix info 1 signers 1)
+
+def ctrlSeedsIn (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let sd ← stackAlloc 8
+  storeU64 sd 0 7
+  let arr ← stackAlloc 32
+  storeU64 arr 0 sd
+  storeU64 arr 8 8
+  storeU64 arr 16 (sd + 4)
+  storeU64 arr 24 4
+  let signers ← stackAlloc 16
+  storeU64 signers 0 arr
+  storeU64 signers 8 2
+  cpiFinish (← sysInvokeSignedC ix info 1 signers 1)
+
+/-- `data_len` read from the input. -/
+def probeLenDyn (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  storeU64 ix 32 n
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+/-- `data_len` is 36 on one path and 8 on the other. -/
+def probeLenBranch (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  if n == 0 then storeU64 ix 32 36 else storeU64 ix 32 8
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+/-- `data_len` patched by a one-byte store. -/
+def probeLenNarrow (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  storeU8 ix 32 36
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+/-- `data_len` copied in by `memcpy`. -/
+def probeLenMemcpy (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let rd ← stackAlloc 8
+  storeU64 rd 0 36
+  memcpy (ix + 32) rd 8
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+/-- `data_len` overwritten by `sol_get_return_data` (a write on success only). -/
+def probeLenRetData (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let rd ← stackAlloc 8
+  storeU64 rd 0 36
+  let _ ← sysSetReturnData rd 8
+  let pk ← stackAlloc 32
+  let _ ← sysGetReturnData (ix + 32) 8 pk
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+@[noinline] def patchLenRetData (p : Ptr) : SolanaM Unit := do
+  let pk ← stackAlloc 32
+  let _ ← sysGetReturnData p 8 pk
+
+/-- The same overwrite made by an outlined helper. -/
+def probeLenRetDataHelper (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let rd ← stackAlloc 8
+  storeU64 rd 0 36
+  let _ ← sysSetReturnData rd 8
+  patchLenRetData (ix + 32)
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+@[noinline] def setIxLen (ix : Ptr) (n : UInt64) : SolanaM Unit := do
+  storeU64 ix 32 n
+
+/-- `data_len` written by an outlined helper. -/
+def probeLenByHelper (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  setIxLen ix 36
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+@[noinline] def setIxData (ix p : Ptr) : SolanaM Unit := do
+  storeU64 ix 24 p
+
+/-- The data pointer stored by an outlined helper. -/
+def probeDataByHelper (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, data) ← assignSetup 8 36
+  storeU64 ix 24 0
+  setIxData ix data
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+/-- The data pointer laundered through two xors. -/
+def probeXorData (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, data) ← assignSetup 8 36
+  storeU64 ix 24 ((data ^^^ 0x5555) ^^^ 0x5555)
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+@[noinline] def invokeIx (ix info : Ptr) : SolanaM UInt64 := do
+  sysInvokeSignedC ix info 1 0 0
+
+/-- Entry-built descriptor, `sol_invoke_signed_c` in an outlined helper: the entry (the owner
+    of the buffers) walks it. -/
+def probeLenViaHelper (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 36
+  cpiFinish (← invokeIx ix info)
+
+def ctrlViaHelper (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  cpiFinish (← invokeIx ix info)
+
+/-- `owner`, an outlined call, an 8-byte `data`, program id and account info: `(data, info, pid)`
+    for a helper that builds the instruction itself. -/
+@[inline] def dataSetup : SolanaM (Ptr × Ptr × Ptr) := do
+  let owner ← stackAlloc 32
+  memset owner 0x11 32
+  touchWord
+  let data ← stackAlloc 8
+  storeU32 data 0 1
+  storeU32 data 4 0x11111111
+  let pid ← stackAlloc 32
+  memset pid 0 32
+  let info ← stackAlloc 56
+  memset info 0 56
+  storeU64 info 32 owner
+  return (data, info, pid)
+
+@[noinline] def invokeData36 (data info pid : Ptr) : SolanaM UInt64 := do
+  let ix ← stackAlloc 40
+  memset ix 0 40
+  storeU64 ix 0 pid
+  storeU64 ix 24 data
+  storeU64 ix 32 36
+  sysInvokeSignedC ix info 1 0 0
+
+/-- Callee-built descriptor with a constant 36-byte length over the entry's 8-byte buffer. -/
+def probeLenConstHelper (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (data, info, pid) ← dataSetup
+  cpiFinish (← invokeData36 data info pid)
+
+@[noinline] def invokeData (data info pid : Ptr) (n : UInt64) : SolanaM UInt64 := do
+  let ix ← stackAlloc 40
+  memset ix 0 40
+  storeU64 ix 0 pid
+  storeU64 ix 24 data
+  storeU64 ix 32 n
+  sysInvokeSignedC ix info 1 0 0
+
+/-- Callee-built descriptor, the length a parameter: the caller bounds it. -/
+def probeLenParam (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (data, info, pid) ← dataSetup
+  cpiFinish (← invokeData data info pid 36)
+
+def ctrlLenParam (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (data, info, pid) ← dataSetup
+  cpiFinish (← invokeData data info pid 8)
+
+@[noinline] def invokePacked (data info pid : Ptr) (packed : UInt64) : SolanaM UInt64 := do
+  let ix ← stackAlloc 40
+  memset ix 0 40
+  storeU64 ix 0 pid
+  storeU64 ix 24 data
+  storeU64 ix 32 (packed >>> 8)
+  sysInvokeSignedC ix info 1 0 0
+
+/-- The length packed into the high bits of a parameter (`(len <<< 8) ||| n`). -/
+def probeLenPacked (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (data, info, pid) ← dataSetup
+  cpiFinish (← invokePacked data info pid 9217)
+
+def ctrlLenPacked (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (data, info, pid) ← dataSetup
+  cpiFinish (← invokePacked data info pid 2049)
+
+@[noinline] def invokeMul (data info pid : Ptr) (n : UInt64) : SolanaM UInt64 := do
+  let ix ← stackAlloc 40
+  memset ix 0 40
+  storeU64 ix 0 pid
+  storeU64 ix 24 data
+  storeU64 ix 32 (n * 4)
+  sysInvokeSignedC ix info 1 0 0
+
+/-- A callee-computed length the caller cannot bound: an unbounded access of its buffer. -/
+def probeLenComputed (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (data, info, pid) ← dataSetup
+  cpiFinish (← invokeMul data info pid 9)
+
+/-- The same helper over the input region stays accepted. -/
+def ctrlLenComputedInput (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input 0
+  let (_, info, pid) ← dataSetup
+  cpiFinish (← invokeMul (input + 8) info pid n)
+
+/-- The first CPI may write through `lamports`, which points into the instruction of the
+    second: nothing is known about that instruction afterwards. -/
+def probeCpiWriteAlias (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let info2 ← stackAlloc 56
+  memset info2 0 56
+  storeU64 info2 8 (ix + 24)
+  let _ ← sysInvokeSignedC ix info2 1 0 0
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+/-- The same, the first CPI made by an outlined helper. -/
+def probeCpiWriteAliasHelper (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let info2 ← stackAlloc 56
+  memset info2 0 56
+  storeU64 info2 8 (ix + 24)
+  let _ ← invokeIx ix info2
+  cpiFinish (← sysInvokeSignedC ix info 1 0 0)
+
+@[noinline] def forwardIx (ix info : Ptr) : SolanaM UInt64 := do
+  let r ← invokeIx ix info
+  return r + 0
+
+/-- Three levels: the entry, a forwarding helper, the invoking helper. -/
+def probeLenVia2 (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 36
+  cpiFinish (← forwardIx ix info)
+
+def ctrlVia2 (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  cpiFinish (← forwardIx ix info)
+
+@[noinline] def invokeBox (box : Ptr) : SolanaM UInt64 := do
+  let ix ← loadU64 box 0
+  let info ← loadU64 box 8
+  sysInvokeSignedC ix info 1 0 0
+
+/-- The helper loads the descriptor pointers from a caller-owned box. -/
+def probeLenBox (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 36
+  let box ← stackAlloc 16
+  storeU64 box 0 ix
+  storeU64 box 8 info
+  cpiFinish (← invokeBox box)
+
+def ctrlBox (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let box ← stackAlloc 16
+  storeU64 box 0 ix
+  storeU64 box 8 info
+  cpiFinish (← invokeBox box)
+
+@[noinline] def invokeAt (ix info : Ptr) (k : UInt64) : SolanaM UInt64 := do
+  sysInvokeSignedC (ix + (k &&& 8)) info 1 0 0
+
+/-- The helper invokes at `ix` or at `ix + 8`: there is no exact place in the entry's memory to
+    walk, although the 40 bytes fit the 48-byte buffer either way. -/
+def probeRootInexact (input : Ptr) : SolanaM Unit := do
+  let k ← loadU64 input 0
+  let (data, info, pid) ← dataSetup
+  let ix ← stackAlloc 48
+  memset ix 0 48
+  storeU64 ix 0 pid
+  storeU64 ix 24 data
+  storeU64 ix 32 36
+  cpiFinish (← invokeAt ix info k)
+
+@[noinline] def invokeTwice (ix info2 info : Ptr) : SolanaM UInt64 := do
+  let _ ← sysInvokeSignedC ix info2 1 0 0
+  sysInvokeSignedC ix info 1 0 0
+
+/-- Both CPIs in one helper: the first may write through `lamports` into the instruction the
+    second reads. -/
+def probeCpiWriteAlias2 (input : Ptr) : SolanaM Unit := do
+  let _ ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let info2 ← stackAlloc 56
+  memset info2 0 56
+  storeU64 info2 8 (ix + 24)
+  cpiFinish (← invokeTwice ix info2 info)
+
+/-- Two-layout signer seeds (a 4-seed / 5-seed dispatcher): `sbuf` holds the tag at 0, the
+    signer group at 80 and the seeds at 16 or at 96. `tagLen` is the tag seed length of the
+    second layout. After the branch the seed words have no flow-sensitive fact. -/
+@[inline] def seedsTwoWay (sbuf : Ptr) (sel tagLen : UInt64) : SolanaM Unit := do
+  storeU64 sbuf 0 0x4142434445464748
+  storeU64 sbuf 8 7
+  if sel == 0 then
+    let arr := sbuf + 16
+    storeU64 arr 0 sbuf
+    storeU64 arr 8 8
+    storeU64 arr 16 (sbuf + 8)
+    storeU64 arr 24 1
+    storeU64 (sbuf + 80) 0 arr
+    storeU64 (sbuf + 80) 8 2
+  else
+    let arr := sbuf + 96
+    storeU64 arr 0 sbuf
+    storeU64 arr 8 tagLen
+    storeU64 arr 16 (sbuf + 8)
+    storeU64 arr 24 8
+    storeU64 arr 32 (sbuf + 8)
+    storeU64 arr 40 1
+    storeU64 (sbuf + 80) 0 arr
+    storeU64 (sbuf + 80) 8 3
+
+def ctrlSeedsTwoWay (input : Ptr) : SolanaM Unit := do
+  let sel ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let sbuf ← stackAlloc 144
+  seedsTwoWay sbuf sel 8
+  cpiFinish (← sysInvokeSignedC ix info 1 (sbuf + 80) 1)
+
+/-- One of the two layouts has a 200-byte seed over the 144-byte buffer. -/
+def probeSeedsTwoWay (input : Ptr) : SolanaM Unit := do
+  let sel ← loadU64 input 0
+  let (ix, info, _) ← assignSetup 8 8
+  let sbuf ← stackAlloc 144
+  seedsTwoWay sbuf sel 200
+  cpiFinish (← sysInvokeSignedC ix info 1 (sbuf + 80) 1)
+
+/-- A seed builder shared by two outlined CPI helpers: auto-outlined first, then inlined into
+    both on the retry, where its stores and lengths are visible. Its constant status word
+    leaves a dead error arm in the caller that must not count as a returned stack pointer. -/
+def writeSeeds3 (sbuf : Ptr) (keyPtr : Ptr) (bump : UInt8) : SolanaM Ptr := do
+  let seedsArr   := sbuf + 8
+  let signersArr := sbuf + 56
+  storeU32 sbuf 0 0x41414141
+  storeU8  sbuf 4 bump
+  storeU64 seedsArr 0  sbuf
+  storeU64 seedsArr 8  4
+  storeU64 seedsArr 16 keyPtr
+  storeU64 seedsArr 24 32
+  storeU64 seedsArr 32 (sbuf + 4)
+  storeU64 seedsArr 40 1
+  storeU64 signersArr 0 seedsArr
+  storeU64 signersArr 8 3
+  return signersArr
+
+@[noinline] def burnSigned (tokenProg account mint : AccountView) (amount : UInt64)
+    (keyPtr : Ptr) (bump : UInt8) : SolanaM Unit := do
+  let buf ← stackAlloc 344
+  let metas := buf + 40
+  let infos := buf + 88
+  let data  := buf + 256
+  let sbuf  := buf + 272
+  storeU8  data 0 8
+  storeU64 data 1 amount
+  CPI.writeMeta metas        account 1 0
+  CPI.writeMeta (metas + 16) mint    1 0
+  CPI.writeAccountInfo infos        account
+  CPI.writeAccountInfo (infos + 56) mint
+  CPI.writeInstruction buf (AccountView.keyPtr tokenProg) metas 2 data 9
+  let signersArr ← writeSeeds3 sbuf keyPtr bump
+  let rc ← sysInvokeSignedC buf infos 2 signersArr 1
+  SolanaM.require (rc == 0) rc
+
+@[noinline] def mintSigned (tokenProg account mint : AccountView) (amount : UInt64)
+    (keyPtr : Ptr) (bump : UInt8) : SolanaM Unit := do
+  let buf ← stackAlloc 344
+  let metas := buf + 40
+  let infos := buf + 88
+  let data  := buf + 256
+  let sbuf  := buf + 272
+  storeU8  data 0 7
+  storeU64 data 1 amount
+  CPI.writeMeta metas        mint    1 0
+  CPI.writeMeta (metas + 16) account 1 0
+  CPI.writeAccountInfo infos        mint
+  CPI.writeAccountInfo (infos + 56) account
+  CPI.writeInstruction buf (AccountView.keyPtr tokenProg) metas 2 data 9
+  let signersArr ← writeSeeds3 sbuf keyPtr bump
+  let rc ← sysInvokeSignedC buf infos 2 signersArr 1
+  SolanaM.require (rc == 0) rc
+
+def ctrlSeedBuilder (input : Ptr) : SolanaM Unit := do
+  let amt ← loadU64 input 0
+  let a := input + 16
+  let b := input + 10400
+  let c := input + 20800
+  if amt == 0 then burnSigned c a b amt (AccountView.keyPtr a) 254
+  else mintSigned c a b amt (AccountView.keyPtr a) 253
+
+/-- The in-tree CPI helpers stay outlined and exact: signer seeds built in the caller and
+    handed to the shared `cpiExecTransferChecked` are walked by the caller. -/
+def ctrlTokenCpi (input : Ptr) : SolanaM Unit := do
+  let amt ← loadU64 input 0
+  let a := input + 16
+  let b := input + 10400
+  let c := input + 20800
+  let d := input + 31200
+  let e := input + 41600
+  if amt == 0 then CPI.tokenTransferChecked e a b c d 5 6
+  else CPI.tokenTransferCheckedSigned e a b c d 5 6 0x41424344 (AccountView.keyPtr a) 254
 
 /-! ### 4. Statement hygiene: `False` / `True` behind plain definitions (Grok R45 F3)
 
@@ -1125,7 +2503,8 @@ private def expectReject (env : Environment) (nm : Name) (frag : String) : Comma
       throwError s!"lean-svm#48 REGRESSION: `{nm}` rejected for an unexpected reason (want `{frag}`): {e}"
 
 /-- The entrypoint must certify and agree with `SolanaM.runEntry` on every grid input. -/
-private def expectExact (env : Environment) (nm : Name) (fn : Ptr → SolanaM Unit) : CommandElabM Unit := do
+private def expectExact (env : Environment) (nm : Name) (fn : Ptr → SolanaM Unit)
+    (grid : List ByteArray := grid) : CommandElabM Unit := do
   match compileEntrypointCertified env nm with
   | .error e => throwError s!"lean-svm#48 REGRESSION: `{nm}` must compile, got: {e}"
   | .ok res =>
@@ -1187,12 +2566,38 @@ run_cmd do
       ``probeHelperBufPoke, ``probeReachLeak, ``probeDescHash, ``probeDeadRead,
       ``probeDeadStore, ``probeFarHi] do
     expectReject env nm "stackAlloc-derived pointer"
-  expectExact env ``ctrlDeadReadAutoInline ctrlDeadReadAutoInline
-  match compileEntrypointCertified env ``ctrlDeadReadAutoInline with
+  expectExactOrReject env ``probeDeadReadKnownOff probeDeadReadKnownOff "stackAlloc-derived pointer"
+  let gridOff := [mkInput 8 0, mkInput 16 0, mkInput 24 0, mkInput 16 1, mkInput 24 1, mkInput 4096 0]
+  let gridR66 := grid ++ gridOff
+  -- An unbounded entry offset is rejected with or without outlined calls: branch-shared slots
+  -- make a call-free frame differ from `SolanaM` too (`probeBranchDynEntry`).
+  for nm in [``probeDeadReadAutoInline, ``probeBranchDynEntry] do
+    expectReject env nm "not provably inside its stackAlloc buffer"
+  expectExact env ``ctrlDeadReadGuarded ctrlDeadReadGuarded gridR66
+  -- Grok R66 N1-N3: reloaded / parameter-derived stack pointers and descriptor slices.
+  for nm in [``probeEntryReload, ``probeSplitReload, ``probeBytesReload, ``probeBoxLoad,
+      ``probeBoxStore, ``probeParamLoad, ``probeInputReload, ``probeMemcpyReload,
+      ``probeRetDataReload, ``probeHelperReload, ``probeIndirectPark, ``probePartialOverwrite,
+      ``probeOwnReload, ``probeRelayCtx, ``probeEntryMemcpy, ``probeCpyBoxLen, ``probeParamHash,
+      ``probeBoxHash, ``probeKeccakBox, ``probeBlakeBox, ``probeEntryHash, ``probeHashLenConst,
+      ``probeHashLenDyn, ``probePdaParam, ``probeCpiMeta, ``probeCpiSeed] do
+    expectReject env nm "stackAlloc-derived pointer"
+  expectReject env ``probeEntryReloadAuto "not provably inside its stackAlloc buffer"
+  expectExact env ``ctrlPhiRead ctrlPhiRead
+  expectExact env ``ctrlEntryReloadGuarded ctrlEntryReloadGuarded gridR66
+  match compileEntrypointCertified env ``ctrlPhiRead with
   | .ok res =>
-    unless res.helperCount == 0 do
-      throwError "Grok R63 REGRESSION: `touchAutoDead` was not forced inline"
-  | .error e => throwError s!"Grok R63 REGRESSION: `ctrlDeadReadAutoInline`: {e}"
+    unless res.helperCount ≥ 1 do
+      throwError "lean-svm#53 REGRESSION: the callee of `ctrlPhiRead` was not outlined"
+  | .error e => throwError s!"lean-svm#53 REGRESSION: `ctrlPhiRead`: {e}"
+  expectExact env ``ctrlReloadInBounds ctrlReloadInBounds gridR66
+  expectExact env ``ctrlCtxStruct ctrlCtxStruct gridR66
+  expectExact env ``ctrlHashBox ctrlHashBox gridR66
+  for nm in [``ctrlReloadInBounds, ``ctrlCtxStruct, ``ctrlHashBox] do
+    match compileEntrypointCertified env nm with
+    | .ok res =>
+      unless res.helperCount ≥ 1 do throwError s!"Grok R66 REGRESSION: `{nm}`'s helper was not outlined"
+    | .error e => throwError s!"Grok R66 REGRESSION: `{nm}`: {e}"
   -- Fresh-stack zeros: uninitialized reads in reused outlined frames are exact.
   expectExact env ``probeReadUninit probeReadUninit
   expectExact env ``probeUninitViaCallee probeUninitViaCallee
@@ -1235,6 +2640,40 @@ run_cmd do
     unless res.helperCount ≥ 1 do
       throwError "Grok R45 F1 REGRESSION: `dynIndexArray` (@[noinline]) was not outlined"
   | .error e => throwError s!"Grok R45 F1 REGRESSION: `ctrlDynIndexArray`: {e}"
+  -- (K) Stack-reloaded pointers in a call-free entrypoint (Qwen4 Cluster C hunt): mandatory rejects.
+  for nm in [``reloadOob64, ``storeReloadAltOob, ``probeBranchStoreReload, ``probeSel9Reload,
+      ``probeDynOffReload, ``probeSlotCopyReload, ``probeHalvesReload, ``probeLoopReload] do
+    expectReject env nm "not provably inside its stackAlloc buffer"
+  expectExact env ``ctrlAltReloadOk ctrlAltReloadOk
+  -- (L) Grok R106: `sol_invoke_signed_c` descriptor lengths. Mandatory rejects, by the walk...
+  for nm in [``probeAssignLen, ``probeMetasLen, ``probeMetaKey, ``probeInfoData, ``probeInfoOwner,
+      ``probeSeedArrLen, ``probeSeedLen, ``probeLenDyn, ``probeLenBranch, ``probeLenNarrow,
+      ``probeLenMemcpy, ``probeLenRetData, ``probeLenRetDataHelper, ``probeLenByHelper,
+      ``probeDataByHelper, ``probeLenViaHelper, ``probeCpiWriteAlias, ``probeCpiWriteAliasHelper,
+      ``probeSeedsTwoWay, ``probeLenVia2, ``probeLenBox, ``probeCpiWriteAlias2] do
+    expectReject env nm "inside a `sol_invoke_signed_c` descriptor"
+  -- ... by the top-level buffer check, by the callee's access relayed to the entry, and by the
+  -- lost fact of the laundered pointer.
+  for nm in [``probeInfosLen, ``probeSeedsLen] do
+    expectReject env nm "stackAlloc-derived pointer to `sol_invoke_signed_c`"
+  for nm in [``probeLenConstHelper, ``probeLenParam, ``probeLenPacked, ``probeLenComputed,
+      ``probeRootInexact] do
+    expectReject env nm "may access memory outside its stackAlloc buffer"
+  expectReject env ``probeXorData "not provably inside its stackAlloc buffer"
+  -- In-bounds descriptors certify, agree with `SolanaM`, and keep their helpers outlined.
+  for (nm, fn, minHelpers) in
+      [(``ctrlAssignIn, ctrlAssignIn, 1), (``ctrlAssignFit, ctrlAssignFit, 1),
+       (``ctrlMetasIn, ctrlMetasIn, 1), (``ctrlSeedsIn, ctrlSeedsIn, 1),
+       (``ctrlSeedsTwoWay, ctrlSeedsTwoWay, 1), (``ctrlViaHelper, ctrlViaHelper, 2),
+       (``ctrlLenParam, ctrlLenParam, 2), (``ctrlLenPacked, ctrlLenPacked, 2),
+       (``ctrlLenComputedInput, ctrlLenComputedInput, 2), (``ctrlSeedBuilder, ctrlSeedBuilder, 3),
+       (``ctrlTokenCpi, ctrlTokenCpi, 2), (``ctrlVia2, ctrlVia2, 3), (``ctrlBox, ctrlBox, 2)] do
+    expectExact env nm fn
+    match compileEntrypointCertified env nm with
+    | .ok res =>
+      unless res.helperCount ≥ minHelpers do
+        throwError s!"Grok R106 REGRESSION: `{nm}` has {res.helperCount} helpers, want {minHelpers}"
+    | .error e => throwError s!"Grok R106 REGRESSION: `{nm}`: {e}"
 
 -- Grok R45 F3 / R52 F2-F4: the audit must reject EVERY `HygProbe` theorem (for the expected
 -- reason) and accept the `HygCtrl` theorems.
