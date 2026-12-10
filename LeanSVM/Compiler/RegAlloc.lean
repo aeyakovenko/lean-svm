@@ -8,9 +8,13 @@
   - Prioritizes callee-saved `r6..r9` for call/syscall-crossing live ranges.
   - Supports multi-parameter functions (`params[0..4]` prefer `r1..r5`).
   - Guarantees **0 spill bytes** whenever live values fit in registers.
+  - Excludes scratch `r5` PER INTERVAL (issue #46): only intervals whose live ranges
+    actually cross an `r5` scratch reload / remat / memTmp edge-move point lose `r5`,
+    verified against an exact mirror of `Validate.checkAllocCert`'s `r5` constraints.
 -/
 import LeanSVM.Compiler.IR
 import LeanSVM.SBPF.ISA
+import LeanSVM.SBPF.Peephole
 import Std.Data.HashMap
 import Std.Data.HashSet
 
@@ -102,6 +106,7 @@ private structure LiveInterval where
   crossesCall  : Bool
   preferReg?   : Option SBPF.Reg := none
   coalesceSrc? : Option VReg := none
+  forbidR5     : Bool := false
   deriving Repr, Inhabited
 
 /-- Compute exact per-block `liveIn` / `liveOut` dataflow sets + register coalescing hints. -/
@@ -339,7 +344,9 @@ private def runLinearScan (intervals : Array LiveInterval)
     activeSpills := stillSpilled
 
     let basePool : Array SBPF.Reg :=
-      if iv.crossesCall then calleeRegs else callerRegs ++ calleeRegs
+      if iv.crossesCall then calleeRegs
+      else if iv.forbidR5 then callerRegs.filter (fun r => r != SBPF.Reg.r5) ++ calleeRegs
+      else callerRegs ++ calleeRegs
 
     let hintReg? : Option SBPF.Reg :=
       match iv.preferReg? with
@@ -459,8 +466,232 @@ def funcUsesScratchR5 (f : Func) (locs : Std.HashMap VReg Loc) : Bool :=
     | .brCmp _ _ r _ _ _ _ => isNonReg r
     | _ => false
 
-/-- Allocate physical sBPF registers (and minimal stack spill slots only if required) for `f`. -/
-def allocateRegisters (f : Func) : AllocResult :=
+/-- Outgoing `(targetBlockId, edgeArgs)` edges of a terminator. Exact local mirror of
+    `Validate.Term.edges` (that module imports this one, so it cannot be imported back). -/
+private def termEdges (t : Term) : List (BlockId × Array VReg) :=
+  match t with
+  | .jmp tgt args => [(tgt, args)]
+  | .br _ t ta e ea => [(t, ta), (e, ea)]
+  | .brCmp _ _ _ t ta e ea => [(t, ta), (e, ea)]
+  | .brCmpImm _ _ _ t ta e ea => [(t, ta), (e, ea)]
+  | .ret _ | .unreach => []
+
+/-- Direct operand uses of a terminator (excluding edge arguments). Exact local mirror of
+    `Validate.Term.directUses`. -/
+private def termDirectUses (t : Term) : Array VReg :=
+  match t with
+  | .jmp _ _ => #[]
+  | .br c _ _ _ _ => #[c]
+  | .brCmp _ l r _ _ _ _ => #[l, r]
+  | .brCmpImm _ l _ _ _ _ _ => #[l]
+  | .ret v => #[v]
+  | .unreach => #[]
+
+/-- Exact replica of the `liveOut` half of `Validate.computeLivenessCert`: the validator seeds every
+    block liveOut with its outgoing edge args (the interval liveness above does not), so the
+    `r5` exclusion sets below are derived from the validator own fixed point. -/
+private def computeValidatorLiveOut (f : Func) (blocks : Array Block) :
+    Std.HashMap BlockId (Std.HashSet VReg) := Id.run do
+  let mut blkUse : Std.HashMap BlockId (Std.HashSet VReg) := {}
+  let mut blkDef : Std.HashMap BlockId (Std.HashSet VReg) := {}
+  let mut blkParams : Std.HashMap BlockId (Std.HashSet VReg) := {}
+  for blk in blocks do
+    let mut ps : Std.HashSet VReg := {}
+    let mut defs : Std.HashSet VReg := {}
+    let mut uses : Std.HashSet VReg := {}
+    for bp in blk.params do
+      ps := ps.insert bp
+      defs := defs.insert bp
+    if blk.id == 0 then
+      for fp in f.params do defs := defs.insert fp
+    for s in blk.stmts do
+      for u in s.usedRegs do
+        if !defs.contains u then uses := uses.insert u
+      if let some d := s.defReg? then defs := defs.insert d
+    for u in blk.term.usedRegs do
+      if !defs.contains u then uses := uses.insert u
+    blkParams := blkParams.insert blk.id ps
+    blkDef := blkDef.insert blk.id defs
+    blkUse := blkUse.insert blk.id uses
+
+  let mut liveIn : Std.HashMap BlockId (Std.HashSet VReg) := {}
+  let mut liveOut : Std.HashMap BlockId (Std.HashSet VReg) := {}
+  for blk in blocks do
+    liveIn := liveIn.insert blk.id (blkUse.getD blk.id {})
+    let mut out0 : Std.HashSet VReg := {}
+    for (_, args) in termEdges blk.term do
+      for a in args do out0 := out0.insert a
+    liveOut := liveOut.insert blk.id out0
+
+  let mut changed := true
+  while changed do
+    changed := false
+    let mut bi := blocks.size
+    while bi > 0 do
+      bi := bi - 1
+      let blk := blocks[bi]!
+      let mut outSet := liveOut.getD blk.id {}
+      for (sid, args) in termEdges blk.term do
+        let sIn := liveIn.getD sid {}
+        let sPs := blkParams.getD sid {}
+        for v in sIn.toList do
+          if !sPs.contains v && !outSet.contains v then
+            outSet := outSet.insert v
+            changed := true
+        for a in args do
+          if !outSet.contains a then
+            outSet := outSet.insert a
+            changed := true
+      liveOut := liveOut.insert blk.id outSet
+
+      let mut inSet := liveIn.getD blk.id {}
+      let bDef := blkDef.getD blk.id {}
+      for v in outSet.toList do
+        if !bDef.contains v && !inSet.contains v then
+          inSet := inSet.insert v
+          changed := true
+      liveIn := liveIn.insert blk.id inSet
+
+  return liveOut
+
+/-- True iff the location of `v` is a non-register under `locs` (exact mirror of
+    `Validate.isNonRegLoc` on top of the `CodeGen.getLoc` `.reg r0` default). -/
+private def locIsNonReg (locs : Std.HashMap VReg Loc) (v : VReg) : Bool :=
+  match locs.getD v (.reg SBPF.Reg.r0) with
+  | .reg _ => false
+  | .stack _ | .imm _ => true
+
+/-- True iff `CodeGen.emitStmt` reloads the second operand of `s` through scratch `r5` under `locs`
+    (exact mirror of `Validate.stmtUsesScratchR5`). -/
+private def stmtScratchesR5 (locs : Std.HashMap VReg Loc) (s : Stmt) : Bool :=
+  match s with
+  | .binOp _ _ _ r => locIsNonReg locs r
+  | .cmp _ _ _ r => locIsNonReg locs r
+  | .store _ _ _ v => locIsNonReg locs v
+  | _ => false
+
+/-- Exact mirror of `Validate.moveUsesMemTmpR5`: does the edge move `(dst, src)` route through
+    `memTmp = r5` in `CodeGen.emitSingleLocMove`? -/
+private def edgeMoveUsesMemTmp (dst src : Loc) : Bool :=
+  match dst, src with
+  | .stack _, .stack _ => true
+  | .stack _, .imm v => (SBPF.fitsInt32 v).isNone
+  | _, _ => false
+
+/-- Set-version of the `liveBefore` recursion inside `Validate.checkStmtsBackward`. -/
+private def r5LiveBefore (live : Std.HashSet VReg) (s : Stmt) : Std.HashSet VReg :=
+  let defReg? := s.defReg?
+  let kept := live.filter (fun u => some u != defReg?)
+  let added := s.usedRegs.toList.foldl
+    (fun acc u => if !live.contains u || some u == defReg? then acc.insert u else acc)
+    ({ } : Std.HashSet VReg)
+  kept.union added
+
+/-- Per-statement `r5` exclusion sets for one block, mirroring the `r5` constraints
+    `Validate.checkAllocCert` derives from its backward liveness pass: index `i` holds the exact set
+    of vregs forbidden from `r5` at statement `i` when that statement reloads through scratch `r5`
+    (its checked operands, its destination, and every other still-live vreg). -/
+private def r5BlockForbid (blk : Block) (vLiveOut : Std.HashMap BlockId (Std.HashSet VReg)) :
+    Array (Std.HashSet VReg) := Id.run do
+  let tDirect : Std.HashSet VReg :=
+    termDirectUses blk.term |>.toList.foldl (fun acc v => acc.insert v) ({ } : Std.HashSet VReg)
+  let mut live := (vLiveOut.getD blk.id {}).union tDirect
+  let mut forbRev : Array (Std.HashSet VReg) := #[]
+  for si in (List.range blk.stmts.size).reverse do
+    let s := blk.stmts[si]!
+    let defReg? := s.defReg?
+    let forb : Std.HashSet VReg :=
+      match s with
+      | .binOp _ _ l _ | .cmp _ _ l _ =>
+        match defReg? with
+        | some d => ((live.filter (fun u => u != d)).insert l).insert d
+        | none => live.insert l
+      | .store _ b _ _ => live.insert b
+      | _ => {}
+    forbRev := forbRev.push forb
+    live := r5LiveBefore live s
+  return forbRev.reverse
+
+/-- Vregs forbidden from `r5` at positions whose second operand is a statically rematerialized
+    `.imm`. These are exactly the known scratch points available before the first linear scan.
+    Marking their validator-live intervals up front prevents the scan from creating an immediate
+    `r5` conflict and then having to repair it. -/
+private def r5StaticForbid (blocks : Array Block)
+    (rematConsts : Std.HashMap VReg UInt64)
+    (vLiveOut : Std.HashMap BlockId (Std.HashSet VReg))
+    (forbidByBlock : Std.HashMap BlockId (Array (Std.HashSet VReg))) :
+    Std.HashSet VReg := Id.run do
+  let mut out : Std.HashSet VReg := {}
+  for blk in blocks do
+    if let some forbArr := forbidByBlock.get? blk.id then
+      for si in [0:blk.stmts.size] do
+        let s := blk.stmts[si]!
+        let usesRemat := match s with
+          | .binOp _ _ _ r => rematConsts.contains r
+          | .cmp _ _ _ r => rematConsts.contains r
+          | .store _ _ _ v => rematConsts.contains v
+          | _ => false
+        if usesRemat && si < forbArr.size then
+          for v in forbArr[si]!.toList do
+            out := out.insert v
+    match blk.term with
+    | .brCmp _ l r _ _ _ _ =>
+      if rematConsts.contains r then
+        out := out.insert l
+        for v in (vLiveOut.getD blk.id {}).toList do
+          out := out.insert v
+    | _ => pure ()
+  return out
+
+/-- All vregs sitting in `r5` at positions where `Validate.checkAllocCert` forbids `r5` under
+    `locs`: checked operands and live-set members at scratch-reload statements, `brCmp` scratch
+    operands, and `liveOut` plus target params of every edge whose moves route through `memTmp`.
+    Empty exactly when the candidate respects every `r5` constraint of the validator. -/
+private def r5Conflicts (blocks : Array Block) (blkMap : Std.HashMap BlockId Block)
+    (vLiveOut : Std.HashMap BlockId (Std.HashSet VReg))
+    (forbidByBlock : Std.HashMap BlockId (Array (Std.HashSet VReg)))
+    (locs : Std.HashMap VReg Loc) : List VReg := Id.run do
+  let isR5 (v : VReg) : Bool := locs.getD v (.reg SBPF.Reg.r0) == .reg SBPF.Reg.r5
+  let mut out : List VReg := []
+  for blk in blocks do
+    let liveOutSet := vLiveOut.getD blk.id {}
+    if let some forbArr := forbidByBlock.get? blk.id then
+      for si in [0:blk.stmts.size] do
+        if stmtScratchesR5 locs blk.stmts[si]! then
+          if si < forbArr.size then
+            for v in forbArr[si]!.toList do
+              if isR5 v then out := v :: out
+    match blk.term with
+    | .brCmp _ l r _ _ _ _ =>
+      if locIsNonReg locs r then
+        if isR5 l then out := l :: out
+        for v in liveOutSet.toList do
+          if isR5 v then out := v :: out
+    | _ => pure ()
+    for (tgt, args) in termEdges blk.term do
+      if let some tb := blkMap.get? tgt then
+        let memTmpMove := List.zip tb.params.toList args.toList |>.any (fun p =>
+          edgeMoveUsesMemTmp (locs.getD p.1 (.reg SBPF.Reg.r0))
+            (locs.getD p.2 (.reg SBPF.Reg.r0)))
+        if memTmpMove then
+          for v in liveOutSet.toList do
+            if isR5 v then out := v :: out
+          for p in tb.params do
+            if isR5 p then out := p :: out
+  return out
+
+/-- How many ban-and-rescan passes the per-interval `r5` exclusion may take before the global
+    no-`r5` scan becomes the only candidate. -/
+private def r5MaxExclusionPasses : Nat := 4
+
+/-- Allocate physical sBPF registers (and minimal stack spill slots only if required) for `f`.
+    Issue #46: `r5` is no longer dropped globally for a whole function whenever a spill or a
+    64-bit rematerialized constant occurs somewhere in it. Each pass instead scans with the full
+    caller-saved pool, collects the vregs sitting in `r5` at positions where the validator forbids
+    `r5` (exact mirror above), and rescans with exactly those intervals excluded from `r5`. The
+    global no-`r5` scan remains as the guaranteed floor, and the per-interval candidate is selected
+    only when it is no worse in both spill count and stack size. -/
+def allocateRegisters (f : Func) : AllocResult := Id.run do
   let ordered := orderBlocksRPO f
   let rematConsts := collectRematConsts f
   let allIntervals := computeIntervals f ordered
@@ -470,13 +701,46 @@ def allocateRegisters (f : Func) : AllocResult :=
     rematConsts.fold (init := m) fun acc v val => acc.insert v (.imm val)
   let callee := #[SBPF.Reg.r6, SBPF.Reg.r7, SBPF.Reg.r8, SBPF.Reg.r9]
   let callerFull := #[SBPF.Reg.r1, SBPF.Reg.r2, SBPF.Reg.r3, SBPF.Reg.r4, SBPF.Reg.r5]
-  let (locs1, stack1, spills1) := runLinearScan intervals callerFull callee f.stackAllocBytes
-  let locs1Full := addImmLocs locs1
-  if spills1 == 0 && !funcUsesScratchR5 f locs1Full then
-    { locs := locs1Full, orderedBlocks := ordered, totalStackBytes := stack1, spillCount := 0, usesScratch := false }
-  else
-    let callerSpill := #[SBPF.Reg.r1, SBPF.Reg.r2, SBPF.Reg.r3, SBPF.Reg.r4]
-    let (locs2, stack2, spills2) := runLinearScan intervals callerSpill callee f.stackAllocBytes
-    { locs := addImmLocs locs2, orderedBlocks := ordered, totalStackBytes := stack2, spillCount := spills2, usesScratch := true }
+  let callerNoR5 := #[SBPF.Reg.r1, SBPF.Reg.r2, SBPF.Reg.r3, SBPF.Reg.r4]
+  let mut blkMap : Std.HashMap BlockId Block := {}
+  for blk in ordered do blkMap := blkMap.insert blk.id blk
+  let vLiveOut := computeValidatorLiveOut f ordered
+  let mut forbidByBlock : Std.HashMap BlockId (Array (Std.HashSet VReg)) := {}
+  for blk in ordered do
+    forbidByBlock := forbidByBlock.insert blk.id (r5BlockForbid blk vLiveOut)
+  let mut banned : Std.HashSet VReg :=
+    r5StaticForbid ordered rematConsts vLiveOut forbidByBlock
+  let mut best? : Option (Std.HashMap VReg Loc × Nat × Nat) := none
+  for _pass in [0:r5MaxExclusionPasses] do
+    let scanIvs := intervals.map (fun iv => { iv with forbidR5 := banned.contains iv.vreg })
+    let (locs, stack, spills) := runLinearScan scanIvs callerFull callee f.stackAllocBytes
+    let locsF := addImmLocs locs
+    let conflicts := r5Conflicts ordered blkMap vLiveOut forbidByBlock locsF
+    if conflicts.isEmpty then
+      best? := some (locsF, stack, spills)
+      break
+    let mut grew := false
+    for v in conflicts do
+      if !banned.contains v then
+        banned := banned.insert v
+        grew := true
+    if !grew then break
+  -- Global no-`r5` fallback scan: no vreg is ever allocated `r5`, so every `r5` constraint of the
+  -- validator holds trivially. This is the pre-fix behaviour and the guaranteed floor.
+  let (locsG, stackG, spillsG) := runLinearScan intervals callerNoR5 callee f.stackAllocBytes
+  let locsGF := addImmLocs locsG
+  let (finalLocs, stackTotal, spills) :=
+    match best? with
+    | some (locsB, stackB, spillsB) =>
+      if spillsB < spillsG || (spillsB == spillsG && stackB ≤ stackG) then
+        (locsB, stackB, spillsB)
+      else
+        (locsGF, stackG, spillsG)
+    | none => (locsGF, stackG, spillsG)
+  { locs := finalLocs
+    orderedBlocks := ordered
+    totalStackBytes := stackTotal
+    spillCount := spills
+    usesScratch := funcUsesScratchR5 f finalLocs }
 
 end LeanSVM.Compiler

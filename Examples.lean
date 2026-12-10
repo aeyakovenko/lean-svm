@@ -14,5 +14,6 @@ import Examples.TypedVault
 import Examples.TypedTransferHook
 import Examples.TypedPerpPool
 import Examples.Issue48Regression
+import Examples.Issue46Regression
 import Examples.CertifyRegression
 import Examples.ClusterCRegression
