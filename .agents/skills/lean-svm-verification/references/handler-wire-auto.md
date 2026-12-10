@@ -166,17 +166,19 @@ example {tx : WireInput} {T : WireSlotTable n} {v s t} {w : WireBundle tx T v s}
 
 A handler that requires `n ≤ count` and reads only its first `n` accounts uses `parseAccountsPrefix`
 with the same `WireSlotTable`. `PrefixWireBundle.ofParse` (or `svm_wire_extract_prefix`) needs only
-`tx.Bounds`, the successful parse and `EmptyEvidence`. Nothing is assumed about the number, keys,
-duplicate markers or presence of the accounts after the prefix. With `noDup := false` the key proof
+`tx.Bounds`, the successful parse and `PrefixPresenceEvidence` (found by `svm_prefix_presence`, and slots
+with `allowMissing := true` owe none). Nothing is assumed about the number, keys, duplicate markers or presence
+of the accounts after the prefix. With `noDup := false` the key proof
 is `((tx.metas.take n).map TxAccMeta.key).Nodup`. `PrefixParsed.ofCursors` adapts an existing
 unpacker, and `WireBundle.toPrefix` turns an exact-count bundle into a prefix bundle.
 
 The prefix bundle has the same accessors as `WireBundle` (`cursor`, `data_cursor`, `key_pre`,
 `fitSpan`, `readStruct`, `readArray`, `ownerOf`, `minLength`, ...). `OwnedSlot w owner i` packages
-"writable and owned by `owner`", and `OwnedSlot.ofTable rfl rfl` reads both facts from the table.
+"writable, owned by `owner` and not `cpiMutable`", and `OwnedSlot.ofTable rfl rfl` reads all three facts
+from the table.
 
 `PrefixCommitPost.ofMemStackOr w frame` is the one lifter. It takes a single
-`MemStackOr s t (dirtyData w.b dirty)` (or use `ofStepFrame`, `ofWritesWithin`, `ofDataWrites`, or
+`MemStackOr s t (dirtyData w.b dirty.slots)` (or use `ofStepFrame`, `ofWritesWithin`, `ofDataWrites`, or
 `svm_wire_commit_prefix w`). `w.dirty_of_field` converts the `WSpan (dataPtr + off) width` footprint
 left by `svm_struct_writes` and `svm_field_chain` into `dirtyData`.
 
@@ -212,6 +214,96 @@ For ledger arguments, `prefix_sum_delta_lift`, `prefix_sum_invariant_lift` and
 `prefix_spl_sum_lift` play the same role as the exact-count sum combinators, but reason through
 `acctOrEmpty` so absent writable trailing keys stay generic.
 
+## Prefix v4: CPI-mutable slots, strict parsers, mid-handler SPL commits
+
+**`SlotReq.cpiMutable := true`** marks a writable prefix slot owned by a CPI callee, whose lamports and
+data length may change during the call. The parser ignores the flag. `PrefixCommitPost.written` (and so
+`owned`, `ownedStruct`, `readStruct`, `readArray`, `readSplBalance`) covers every writable slot with
+`cpiMutable = false`. The readers take a trailing `fixed` argument that defaults to `rfl` on a concrete
+table. `OwnedSlot` has a third field `fixed`, so a `cpiMutable` slot can never be an owned slot.
+`acct`, `unchanged`, `untouched` and `metadata` are unchanged for every key outside `dirty.keys`.
+
+`PrefixCommitPost.ofCpiFrame` and `ofCpiAccountWrites` owe readbacks or header facts only for the dirty
+slots that are not `cpiMutable`. `ofFrame` and `ofAccountWrites` keep their old premises. For the flagged
+slot itself, `w.commitSlot t i wr` gives the committed account as `readChainAcctFromSlot` at the post
+state, and `w.commitSplBalance` and `w.commitToken` read token fields at the post-state length.
+
+```lean
+import LeanSVM.Verify
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerWireAuto LeanSVM.Verify.TxCommitFrame
+
+def escrow (pid : Pubkey) : WireSlotTable 2 where
+  slot i := match i.val with
+    | 0 => { owner? := some pid, dataLen := .min 16, writable := some true }
+    | _ => { dataLen := .min 1, writable := some true, cpiMutable := true }
+
+example {tx : WireInput} {v s t} {w : PrefixWireBundle tx (escrow tx.pid) v s}
+    (post : PrefixCommitPost w (⟨[0, 1], []⟩ : PrefixDirty w) t) :
+    ((tx.commit t).acctOrEmpty (w.b.key 0)).lamports = (w.b.acct 0).lamports ∧
+      (tx.commit t).accts (w.b.key 1) = some (readChainAcctFromSlot t (w.b.key 1)
+        (w.b.slotPtr (1 : Fin 2).val) (w.b.acct 1).executable) :=
+  ⟨(post.owned (.ofTable rfl rfl)).lamports, w.commitSlot t 1 (w.writableOf 1 rfl)⟩
+```
+
+**`StrictParseAdapter`** bridges `Input.parseStrict1` ... `parseStrict8`, or any hand-written
+`Input.firstAccount` / `AccountView.nextCursor` chain, into a prefix bundle without `parseAccountsPrefix`.
+`StrictParseAdapter.ofParseStrictN run header` takes the successful run and the handler's own header
+checks. The views are `StrictParseAdapter.pack [a0, ..., a6]`, and `pack l i` reduces to the `i`-th view.
+`StrictParseAdapter.ofWalk a0 rest` takes a chain as a `StrictWalk`. `PrefixWireBundle.ofStrictN bounds
+adapter` (or `svm_wire_extract_prefix`) then builds the bundle. Use `allowMissing := true` on slots the
+handler does not check.
+
+```lean
+import LeanSVM.Verify
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerWireAuto
+
+def pair : WireSlotTable 2 where
+  slot i := if i.val = 0 then { dataLen := .min 8, writable := some true } else { allowMissing := true }
+
+example (tx : WireInput) {a0 a1 : AccountView} {ix : LeanSVM.ByteSlice} {pid : Ptr} {s : SvmState}
+    (bounds : tx.Bounds)
+    (run : Input.parseStrict2 ACC_MEM_LO Err.invalidAccountData tx.pre = .ok (a0, a1, ix, pid) s)
+    (header : ∀ i, (pair.slot i).header tx.pre (StrictParseAdapter.pack [a0, a1] i) = true) :
+    accKey s a0 ≠ accKey s a1 := by
+  let w : PrefixWireBundle tx pair _ s := .ofStrictN bounds (.ofParseStrict2 run header)
+  have k0 : accKey s a0 = w.b.key 0 := w.key_pre 0
+  have k1 : accKey s a1 = w.b.key 1 := w.key_pre 1
+  rw [k0, k1]
+  exact w.key_ne (by decide)
+```
+
+**`TokenCommitBridge.ofSplTransferSlots`** commits one SPL transfer `m → u` taken at any mid-handler
+state. `SplTransferSlots w m u` holds the two slot indices, their transaction-level writability, their key
+bytes at `m` (`w.key_at`) and the `SplTransferPostGen m u`. `SplTransferSlots.ofTransferSlots` reuses a
+`w.transferSlots` geometry. The two premises say the rest of the handler kept both token slots between `u`
+and the final state: `w.slotKept frame (by decide)` for a `dirtyData` frame over other slots, or
+`AccMemUnchanged.refl` when the transfer is last. The result `SplTransferCommit w x t` has `debit`,
+`credit`, `srcInit`, `dstInit` (`isInitSplTokenV1`), `srcMint`, `dstMint`, `srcOwner`, `dstOwner`,
+`dstDelegate` and the conditional `srcDelegate` (a delegated transfer may clear the source allowance),
+all against state `m`. It makes no lamports claim, and works for `cpiMutable` token slots.
+`w.tokenFieldsAt i fit kept` links `m` back to the chain account, after which `c.delta`, `c.preserved`,
+`c.srcBridge` and `c.dstBridge` speak about `w.b.acct`.
+
+```lean
+import LeanSVM.Verify
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerWireAuto LeanSVM.Verify.TxCommitFrame
+
+example {tx : WireInput} {T : WireSlotTable n} {v s m u t} {w : PrefixWireBundle tx T v s}
+    (x : SplTransferSlots w m u) {dirty : List (Fin n)} (after : MemStackOr u t (dirtyData w.b dirty))
+    (srcOut : x.src ∉ dirty) (dstOut : x.dst ∉ dirty)
+    (srcPre : TokenFieldsAt w x.src m) (dstPre : TokenFieldsAt w x.dst m) :
+    (x.srcPost t).splAmount.toNat + x.amt.toNat = (w.b.acct x.src).splAmount.toNat ∧
+      (x.dstPost t).splAmount.toNat = (w.b.acct x.dst).splAmount.toNat + x.amt.toNat :=
+  (TokenCommitBridge.ofSplTransferSlots x (w.slotKept after srcOut) (w.slotKept after dstOut)).delta
+    srcPre dstPre
+```
+
+**Zero-stack setter chains.** `svm_struct_writes run with frame` and `svm_field_chain` no longer need a
+`StackRoom` when every write in the chain is a `writeU8`/`writeU16`/`writeU32`/`writeU64`, pubkey store or
+`pubkeyCopy` setter. They leave `frame : MemStackOr s t W` with the same `W` as the room path, plus the
+exact `frame_pure : HandlerStepAuto.SetterFrame W s t` (`mem`, `sp`, `toMemStackOr`, `room`). A chain with
+a stack-using step still needs a budget.
+
 ## Build-time checks
 
 `Benchmark.four_write` parses four slots, commits a typed counter write, reads an array element from a
@@ -226,3 +318,7 @@ lamport and trailing-account preservation under the same 1,500-heartbeat ceiling
 account, and show an absent writable trailing account being materialized. `HandlerStepAuto.SelfTest.prefix_touchCell`
 drives `svm_struct_writes` and `svm_read_frame` through the prefix lifter, and `touchCell_chain` does the same
 for `svm_field_chain` by proving the body over an abstract data pointer and instantiating it at the slot.
+`Benchmark.cpi_mutable_commit`, `strict_seven` and `mid_transfer` cover the v4 APIs under the same ceiling,
+with `fail_if_success` checks that a `cpiMutable` slot is never an `OwnedSlot` and has no fixed-header
+readback. `HandlerStepAuto.SelfTest.touchCell_bare`, `stampKey_bare` and `prefix_touchCell_bare` run the
+setter tactics with no `StackRoom` in scope (limit 2,000 heartbeats).

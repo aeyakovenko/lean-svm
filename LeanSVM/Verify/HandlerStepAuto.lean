@@ -330,6 +330,68 @@ private theorem require_not {b : Bool} (h : (!b) = true) : ¬ b = true := by
   intro hb
   simp only [hb, Bool.not_true, Bool.false_eq_true] at h
 
+/-- The frame of a chain of pure setters: memory changes only inside `W` and the stack pointer never moves.
+Unlike `StepFrame`, it becomes a `MemStackOr` without any `StackRoom` hypothesis. -/
+structure SetterFrame (W : Ptr → Prop) (s t : SvmState) : Prop where
+  mem : memEqOutside t.mem s.mem W
+  sp : t.stackSp = s.stackSp
+
+namespace SetterFrame
+
+variable {W W₁ W₂ : Ptr → Prop} {u : SvmState}
+
+theorem refl (W : Ptr → Prop) (s : SvmState) : SetterFrame W s s := ⟨fun _ _ => rfl, rfl⟩
+
+theorem of_eq (eq : t = s) (W : Ptr → Prop) : SetterFrame W s t := eq ▸ refl W s
+
+theorem trans (l : SetterFrame W₁ s t) (r : SetterFrame W₂ t u) : SetterFrame (fun x => W₁ x ∨ W₂ x) s u :=
+  ⟨fun x hx => (r.mem x fun h => hx (Or.inr h)).trans (l.mem x fun h => hx (Or.inl h)), r.sp.trans l.sp⟩
+
+theorem weaken (h : SetterFrame W₁ s t) (sub : ∀ x, W₁ x → W₂ x) : SetterFrame W₂ s t :=
+  ⟨fun x hx => h.mem x fun hw => hx (sub x hw), h.sp⟩
+
+theorem of_writeU8 {a : Ptr} {v : UInt8} (eq : t = s.writeU8 a v) : SetterFrame (WSpan a 1) s t :=
+  eq ▸ ⟨fun _ hx => mem_writeU8_of_not_wspan s v hx, rfl⟩
+
+theorem of_writeU16 {a : Ptr} {v : UInt16} (eq : t = s.writeU16 a v) : SetterFrame (WSpan a 2) s t :=
+  eq ▸ ⟨fun _ hx => mem_writeU16_of_not_wspan s v hx, rfl⟩
+
+theorem of_writeU32 {a : Ptr} {v : UInt32} (eq : t = s.writeU32 a v) : SetterFrame (WSpan a 4) s t :=
+  eq ▸ ⟨fun _ hx => mem_writeU32_of_not_wspan s v hx, rfl⟩
+
+theorem of_writeU64 {a : Ptr} {v : UInt64} (eq : t = s.writeU64 a v) : SetterFrame (WSpan a 8) s t :=
+  eq ▸ ⟨fun _ hx => mem_writeU64_of_not_wspan s v hx, rfl⟩
+
+theorem of_writePubkey {a : Ptr} {k : Pubkey} (eq : t = writePubkey s a k) : SetterFrame (WSpan a 32) s t :=
+  eq ▸ ⟨fun _ hx => mem_writePubkey_of_not_wspan s k hx, rfl⟩
+
+/-- `pubkeyCopy` loads four words and stores them at `dst`, also when the two keys overlap. -/
+theorem of_pubkeyCopy {dst src : Ptr} (run : pubkeyCopy dst src s = .ok () t) : SetterFrame (WSpan dst 32) s t := by
+  have sp := PeelFrameAuto.pubkeyCopy_stackSp run
+  unfold LeanSVM.pubkeyCopy rawLoadU64 rawStoreU64 at run
+  simp only [Bind.bind, SolanaM.bind] at run
+  cases run
+  exact ⟨fun _ hx => mem_write4x64_of_not_wspan s _ _ _ _ hx, sp⟩
+
+/-- No stack bound is needed: the write set is already outside the stack clause of `MemStackOr`. -/
+theorem toMemStackOr (h : SetterFrame W s t) : MemStackOr s t W :=
+  fun x hx => h.mem x fun hw => hx (Or.inr hw)
+
+theorem room {n : Nat} (h : SetterFrame W s t) (budget : StackRoom s n) : StackRoom t n := by
+  unfold StackRoom at *
+  rw [h.sp]
+  exact budget
+
+theorem transLeft (l : SetterFrame (fun _ => False) s t) (r : SetterFrame W t u) : SetterFrame W s u :=
+  (l.trans r).weaken fun _ h => h.elim False.elim id
+
+theorem transRight (l : SetterFrame W s t) (r : SetterFrame (fun _ => False) t u) : SetterFrame W s u :=
+  (l.trans r).weaken fun _ h => h.elim id False.elim
+
+theorem atPost {post : SvmState} (fr : SetterFrame W s t) (eq : post = t) : SetterFrame W s post := eq ▸ fr
+
+end SetterFrame
+
 open Lean Meta Elab Tactic
 
 private inductive NamedBinder where
@@ -470,6 +532,8 @@ private structure StepCursor where
   frameRoom : Option Expr
   names : NamedPlan := {}
   advanced : Bool := false
+  pureName : Option Name := none
+  pure : Option Expr := none
 
 private def addHyp (n : Name) (pf : Expr) (ty? : Option Expr := none) (fresh := true) : TacticM Expr :=
   withMainContext do
@@ -688,7 +752,44 @@ private def applyRule (rule : Rule) (run : Expr) (room : Option Expr) : TacticM 
     unless ← x.mvarId!.isAssigned do throwError "could not infer a parameter of step rule {rule.thm}"
   instantiateMVars (mkAppN lemma xs)
 
-private def setFrame (c : StepCursor) (leaf : Expr) : TacticM StepCursor := withMainContext do
+/-- The exact-memory leaf of a zero-stack setter, read off the post-state fact its step rule emitted. -/
+private def setterLeaf? (pf ty : Expr) : MetaM (Option Expr) := do
+  let some (_, lhs, rhs) := ty.eq? | return none
+  let lemma? := match rhs.getAppFn.constName?, lhs.getAppFn.constName? with
+    | some ``SvmState.writeU8, _ => some ``SetterFrame.of_writeU8
+    | some ``SvmState.writeU16, _ => some ``SetterFrame.of_writeU16
+    | some ``SvmState.writeU32, _ => some ``SetterFrame.of_writeU32
+    | some ``SvmState.writeU64, _ => some ``SetterFrame.of_writeU64
+    | some ``writePubkey, _ => some ``SetterFrame.of_writePubkey
+    | _, some ``pubkeyCopy => some ``SetterFrame.of_pubkeyCopy
+    | _, _ => none
+  let some lemma := lemma? | return none
+  try
+    return some (← mkAppM lemma #[pf])
+  catch _ =>
+    return none
+
+/-- Extend the room-free accumulator in lockstep with the `StepFrame` one. Any other write ends it. -/
+private def setPure (c : StepCursor) (leaf : Expr) (pureLeaf : Option Expr) (emptyWall : Expr → Bool) :
+    TacticM (Option Expr) := withMainContext do
+  let some name := c.pureName | return none
+  let some exact := pureLeaf | return none
+  let leafTy ← inferType leaf
+  let exactTy ← inferType exact
+  unless (← isDefEq (exactTy.getArg! 0) (leafTy.getArg! 0)) && (← isDefEq (exactTy.getArg! 1) (leafTy.getArg! 2)) &&
+      (← isDefEq exactTy.appArg! leafTy.appArg!) do
+    return none
+  let pf ← match c.frame, c.pure with
+    | none, _ => pure exact
+    | some prev, some acc => do
+      let rule := if emptyWall (← inferType prev) then ``SetterFrame.transLeft
+        else if emptyWall leafTy then ``SetterFrame.transRight else ``SetterFrame.trans
+      mkAppM rule #[acc, exact]
+    | some _, none => return none
+  some <$> addHyp name pf (some (← Core.betaReduce (← inferType pf))) false
+
+private def setFrame (c : StepCursor) (leaf : Expr) (pureLeaf : Option Expr := none) :
+    TacticM StepCursor := withMainContext do
   let emptyWall (ty : Expr) :=
     let w := ty.getArg! 0
     w.isLambda && w.bindingBody!.isConstOf ``False
@@ -713,7 +814,8 @@ private def setFrame (c : StepCursor) (leaf : Expr) : TacticM StepCursor := with
       let budget ← if ← isDefEq spent (mkNatLit 0) then pure n
         else if !ty.appArg!.hasFVar then whnfD ty.appArg! else pure ty.appArg!
       some <$> addHyp `hroom pf (some (mkApp ty.appFn! budget)) false
-  return { c with frame := frame, room }
+  let exact ← setPure c leaf pureLeaf emptyWall
+  return { c with frame := frame, room, pure := exact }
 
 /-- Use the generated record law when the corresponding span is available in the context. -/
 private def recordUpdate? (op pre eq ty : Expr) : TacticM (Option (Expr × Expr)) := do
@@ -761,6 +863,7 @@ private partial def unpack (c : StepCursor) (op pre pf ty : Expr) (fact : Name)
   let mut pendingFacts : Array (Name × Expr × Expr) := #[]
   let mut frame := none
   let mut sym := none
+  let mut pureLeaf := none
   while body.isAppOfArity ``And 2 do
     let a := body.getArg! 0
     let b := body.appArg!
@@ -772,6 +875,7 @@ private partial def unpack (c : StepCursor) (op pre pf ty : Expr) (fact : Name)
     else
       -- Keep the two legacy hdiv names per division when adding the natural positivity fact.
       let label := if fact == `hdiv && a.isAppOf ``LT.lt then `hdivPos else fact
+      if c.pureName.isSome && pureLeaf.isNone then pureLeaf ← setterLeaf? left a
       let factPf ← normalizedFact left a
       let factTy ← inferType factPf
       pendingFacts := pendingFacts.push (label, factPf, factTy)
@@ -798,13 +902,14 @@ private partial def unpack (c : StepCursor) (op pre pf ty : Expr) (fact : Name)
   else unless ← isDefEq pre lhs.appArg! do
     throwError "a state-changing step spec must include a StepFrame"
   let cCommitted ← commitFacts c facts.toList
-  let c' ← if let some leaf := frame then setFrame cCommitted leaf else pure cCommitted
+  let c' ← if let some leaf := frame then setFrame cCommitted leaf pureLeaf else pure cCommitted
   let run ← addHyp (← c'.run.getUserName) p (some runTy) false
   let mut old := temps.push cCommitted.run
   if cCommitted.frame != c'.frame then
     if let some fr := cCommitted.frame then old := old.push (Expr.fvarId! fr)
     if let some hr := cCommitted.room then
       if cCommitted.initialRoom != some hr then old := old.push (Expr.fvarId! hr)
+    if let some acc := cCommitted.pure then old := old.push (Expr.fvarId! acc)
   if c.names.binders.isEmpty then discard old
   return { c' with run := Expr.fvarId! run, advanced := true }
 
@@ -823,12 +928,21 @@ private def finish (c : StepCursor) : TacticM StepCursor := withMainContext do
   let room ← withMainContext do
     if let some hr := c.room then return some (← addHyp `hroom (← mkAppM ``roomAtPost #[hr, eq]) none false)
     return none
+  let exact ← withMainContext do
+    let some name := c.pureName | return none
+    let wall := Expr.lam `_ (mkConst ``Ptr) (mkConst ``False) .default
+    let pf ← match c.frame, c.pure with
+      | none, _ => mkAppM ``SetterFrame.of_eq #[eq, wall]
+      | some _, some acc => mkAppM ``SetterFrame.atPost #[acc, eq]
+      | some _, none => return none
+    return some (← addHyp name pf none false)
   let mut old := #[c.run]
+  if let some acc := c.pure then old := old.push (Expr.fvarId! acc)
   if let some fr := c.frame then old := old.push (Expr.fvarId! fr)
   if let some hr := c.room then
     if c.initialRoom != some hr then old := old.push (Expr.fvarId! hr)
   if c.names.binders.isEmpty then discard old
-  return { c with frame := frame, room, advanced := true }
+  return { c with frame := frame, room, pure := exact, advanced := true }
 
 private inductive Mode where
   | one | body | branches | loops
@@ -895,7 +1009,8 @@ private def pruneInconsistent (g : MVarId) : TacticM Bool :=
   checkedClose g (withReducible (g.contradictionCore { useDecide := false, emptyType := false }))
 
 private partial def peel (h : Ident) (room frame : Option Ident) (mode : Mode)
-    (branched := false) (names : NamedPlan := {}) (memName : Name := `hmem) : TacticM Unit :=
+    (branched := false) (names : NamedPlan := {}) (memName : Name := `hmem)
+    (pureName : Option Name := none) : TacticM Unit :=
     withMainContext do
   let id ← getFVarId h
   let some (_, lhs, rhs) := (head (← instantiateMVars (← id.getType))).eq?
@@ -929,7 +1044,15 @@ private partial def peel (h : Ident) (room frame : Option Ident) (mode : Mode)
   let env ← getEnv
   -- Lean initializes attributes at import time. The defining module can already use the core rules.
   let rules := if isAttribute env `svm_step_spec then specs.getState env else coreSpecs
-  let c ← drive ⟨rules, id, fr, hr, name, memName, hr, initRoom, names, branched⟩ mode
+  -- Exact setter frames are tracked only when no budget is available, so every room path is unchanged.
+  let pureName := if initRoom.isNone then pureName else none
+  let resumed := match pureName, fr with
+    | some pn, some _ => (ctx.findFromUserName? pn).bind fun d =>
+      if d.type.isAppOfArity ``SetterFrame 3 && d.type.appArg! == s && d.type.getArg! 1 == start then
+        some d.toExpr
+      else none
+    | _, _ => none
+  let c ← drive ⟨rules, id, fr, hr, name, memName, hr, initRoom, names, branched, pureName, resumed⟩ mode
   if mode == Mode.branches || mode == Mode.loops then
     let handled ← withMainContext do
       if c.advanced && (← pruneInconsistent (← getMainGoal)) then
@@ -955,7 +1078,7 @@ private partial def peel (h : Ident) (room frame : Option Ident) (mode : Mode)
       for g in arms do
         setGoals [g]
         unless ← pruneInconsistent g do
-          peel h room (some (mkIdent name)) mode true c.names c.memName
+          peel h room (some (mkIdent name)) mode true c.names c.memName c.pureName
           remaining := remaining ++ (← getGoals)
       setGoals (remaining ++ side)
       return true
@@ -963,15 +1086,23 @@ private partial def peel (h : Ident) (room frame : Option Ident) (mode : Mode)
   unless c.advanced do
     if mode == Mode.one then throwErrorAt h "no straight-line step at this boundary"
     return
+  let wall := Expr.lam `_ (mkConst ``Ptr) (mkConst ``False) .default
+  let fr ← withMainContext do
+    match c.frame with
+    | some fr => pure fr
+    | none => addHyp name (← mkAppM ``StepFrame.refl #[wall, mkNatLit 0, s])
+  let exact ← withMainContext do
+    match c.pureName, c.frame with
+    | some pn, none => some <$> addHyp pn (← mkAppM ``SetterFrame.refl #[wall, s]) none false
+    | _, _ => pure c.pure
+  -- Each new hypothesis changes the goal, so the frame is assembled in the context that contains them.
   withMainContext do
-    let fr ← match c.frame with
-      | some fr => pure fr
-      | none =>
-        let wall := Expr.lam `_ (mkConst ``Ptr) (mkConst ``False) .default
-        addHyp name (← mkAppM ``StepFrame.refl #[wall, mkNatLit 0, s])
     if let some hr := c.frameRoom then
       let mem ← mkAppM ``StepFrame.to_memStackOr #[fr, ← mkAppM ``And.right #[hr]]
       let _ ← addHyp c.memName mem none false
+      pure ()
+    else if let some acc := exact then
+      let _ ← addHyp c.memName (← mkAppM ``SetterFrame.toMemStackOr #[acc]) none false
       pure ()
 
 /-- Peel one recognized action, leaving the residual run under the same name. -/
@@ -1002,7 +1133,9 @@ syntax "svm_peel_named_branches " ident " as " "[" sepBy(svmNamedBinder, ",") "]
 syntax "svm_peel_named_loop " ident " as " "[" sepBy(svmNamedBinder, ",") "]"
     (" using " ident)? (" with " ident)? : tactic
 
-/-- Peel a straight-line write prefix and keep a single named `MemStackOr` hypothesis. -/
+/-- Peel a straight-line write prefix and keep a single named `MemStackOr` hypothesis. With no `StackRoom`
+in scope, a chain whose only writes are `writeU8`/`writeU16`/`writeU32`/`writeU64`/pubkey setters still
+yields it, through the exact `SetterFrame` accumulator `<frame>_pure`. -/
 syntax "svm_struct_writes " ident (" using " ident)? " with " ident : tactic
 
 /-- Peel a write chain, bind the frame, then continue with the remaining proof script. -/
@@ -1042,7 +1175,8 @@ private def peelNamed (h : Ident) (bs : Array Syntax) (room frame : Option Ident
   let wantMem := room.isSome || frame.isSome
   let step := mkIdent (frameStepName memName)
   clearNamedMem? memName
-  peel h room (some step) mode false (parseNamedBinders bs) memName
+  let pureName := if wantMem then some (Name.mkSimple (memName.toString ++ "_pure")) else none
+  peel h room (some step) mode false (parseNamedBinders bs) memName pureName
   if wantMem then ensureNamedMem memName
 
 elab_rules : tactic
@@ -1148,6 +1282,106 @@ private theorem touchCell_preserves_spare_raw {p src q : UInt64} {s t : SvmState
   unfold touchCell at _run
   svm_field_chain _run using _room with frame =>
     svm_disjoint_reads
+
+/-- Zero-stack setter chain: no `StackRoom` anywhere in the context, same frame and same typed readback. -/
+private theorem touchCell_bare {p src q : UInt64} {s t : SvmState}
+    (_valid : SpanValid p Cell.size) (_run : touchCell p src s = .ok q t) :
+    (Cell.read t p).spare = (Cell.read s p).spare ∧ (Cell.read t p).flag = 7 ∧
+      MemStackOr s t (fun x => SymExec.WSpan (p + Cell.amountOff) 8 x ∨ SymExec.WSpan (p + Cell.flagOff) 1 x) ∧
+      t.stackSp = s.stackSp := by
+  check_named_budget
+    unfold touchCell at _run
+    svm_struct_writes _run with frame
+    refine ⟨by svm_read_frame, ?_, frame, frame_pure.sp⟩
+    rw [hpost, hupdate_1]
+
+private theorem touchCell_bare_raw {p src q : UInt64} {s t : SvmState}
+    (_valid : SpanValid p Cell.size) (_run : touchCell p src s = .ok q t) :
+    t.readU32 (p + Cell.spareOff) = s.readU32 (p + Cell.spareOff) := by
+  unfold touchCell at _run
+  svm_field_chain _run with frame =>
+    svm_disjoint_reads
+
+/-- Every pure setter width: a 32-byte key copy, `u16`, `u32`, a pubkey store and a `u64`. -/
+def stampKey (p src : UInt64) (k : Pubkey) : SolanaM Unit := do
+  pubkeyCopy p src
+  storeU16 p 32 5
+  storeU32 p 40 6
+  storePubkeyAt p 48 k
+  storeU64 p 80 9
+
+private theorem stampKey_bare {p src : UInt64} {k : Pubkey} {s t : SvmState}
+    (_run : stampKey p src k s = .ok () t) :
+    MemStackOr s t (fun x => (((SymExec.WSpan p 32 x ∨ SymExec.WSpan (p + 32) 2 x) ∨ SymExec.WSpan (p + 40) 4 x) ∨
+      SymExec.WSpan (p + 48) 32 x) ∨ SymExec.WSpan (p + 80) 8 x) := by
+  check_named_budget
+    unfold stampKey at _run
+    svm_struct_writes _run with frame
+    exact frame
+
+/-- A chain that spends stack is not a setter chain: with no budget it yields no frame, with one it does. -/
+def scaleCell (p a b d : UInt64) : SolanaM Unit := do
+  let r ← Math.mulDiv64 a b d
+  Cell.set_amount p r
+
+example {p a b d : UInt64} {s t : SvmState} {n : Nat} (_room : StackRoom s (n + 80))
+    (_run : scaleCell p a b d s = .ok () t) : True := by
+  fail_if_success
+    have _ : MemStackOr s t (SymExec.WSpan (p + Cell.amountOff) 8) := by
+      clear _room
+      unfold scaleCell at _run
+      svm_struct_writes _run with frame
+      all_goals first | exact frame | assumption
+  have _ : MemStackOr s t (SymExec.WSpan (p + Cell.amountOff) 8) := by
+    unfold scaleCell at _run
+    svm_struct_writes _run using _room with frame
+    exact frame
+  trivial
+
+/-- Without room the frame is exactly the written spans: a written field is not transported, and the
+footprint cannot be narrowed to one of the two writes. -/
+example {p src q : UInt64} {s t : SvmState} (_valid : SpanValid p Cell.size)
+    (_run : touchCell p src s = .ok q t) : True := by
+  fail_if_success
+    have : (Cell.read t p).amount = (Cell.read s p).amount := by
+      unfold touchCell at _run
+      svm_struct_writes _run with frame
+      svm_read_frame
+  fail_if_success
+    have : MemStackOr s t (SymExec.WSpan (p + Cell.flagOff) 1) := by
+      unfold touchCell at _run
+      svm_struct_writes _run with frame
+      first | exact frame | exact frame_pure.toMemStackOr | assumption
+  trivial
+
+/-- Room-free frames survive a branch: each arm keeps its own exact footprint. -/
+def toggleCell (p : UInt64) (flag : Bool) : SolanaM Unit := do
+  Cell.set_amount p 1
+  if flag then Cell.set_flag p 2 else Cell.set_spare p 3
+
+example {p : UInt64} {flag : Bool} {s t : SvmState} (_run : toggleCell p flag s = .ok () t) :
+    MemStackOr s t (fun x => SymExec.WSpan (p + Cell.amountOff) 8 x ∨
+      (SymExec.WSpan (p + Cell.flagOff) 1 x ∨ SymExec.WSpan (p + Cell.spareOff) 4 x)) := by
+  unfold toggleCell at _run
+  svm_peel_named_branches _run as [] with frame
+  · exact frame.weaken fun x hx => hx.elim Or.inl fun h => Or.inr (Or.inl h)
+  · exact frame.weaken fun x hx => hx.elim Or.inl fun h => Or.inr (Or.inr h)
+
+/-- A peel that stops at a branch before any write still leaves the empty frame, with or without room. -/
+def probeCell (p : UInt64) : SolanaM Unit := do
+  let amount ← Cell.get_amount p
+  if amount = 0 then Cell.set_flag p 2 else Cell.set_spare p 3
+
+example {p : UInt64} {s t : SvmState} (_run : probeCell p s = .ok () t) : MemStackOr s s (fun _ => False) := by
+  unfold probeCell at _run
+  svm_struct_writes _run with frame
+  exact frame
+
+example {p : UInt64} {s t : SvmState} {n : Nat} (_room : StackRoom s n) (_run : probeCell p s = .ok () t) :
+    MemStackOr s s (fun _ => False) := by
+  unfold probeCell at _run
+  svm_struct_writes _run using _room with frame
+  exact frame
 
 /-- A straight-line benchmark with two writes to a typed account. -/
 def update (p src fee scale divisor : UInt64) : SolanaM UInt64 := do
@@ -1459,6 +1693,39 @@ example {tx : WireInput} {v : Fin 1 → AccountView} {s t : SvmState} {src q : U
   have _ : (Cell.read t (w.b.dataPtr (0 : Fin 1).val)).spare =
       (Cell.read s (w.b.dataPtr (0 : Fin 1).val)).spare := by svm_read_frame
   trivial
+
+/-- The same prefix proof with no stack budget at all: neither `w.room` nor any other `StackRoom`. -/
+private theorem prefix_touchCell_bare {tx : WireInput} {v : Fin 1 → AccountView} {s t : SvmState} {src q : UInt64}
+    (bounds : tx.Bounds) (parse : parseAccountsPrefix (cellPrefix tx.pid) ACC_MEM_LO tx.pre = .ok v s)
+    (run : touchCell (AccountView.dataPtr (v 0)) src s = .ok q t) :
+    (Cell.readBytes ((tx.commit t).acctOrEmpty (accKey s (v 0))).data).spare =
+        (Cell.read s (AccountView.dataPtr (v 0))).spare ∧
+      (Cell.readBytes ((tx.commit t).acctOrEmpty (accKey s (v 0))).data).flag = 7 ∧
+      ((tx.commit t).acctOrEmpty (accKey s (v 0))).owner = tx.pid := by
+  check_named_budget
+    let w : PrefixWireBundle tx (cellPrefix tx.pid) v s := by svm_wire_extract_prefix
+    have own : OwnedSlot w tx.pid 0 := .ofTable rfl rfl
+    have size := w.minLength 0 (k := 16) rfl
+    have fit : Cell.size.toNat ≤ (w.b.acct 0).data.size := Nat.le_trans (by decide) size
+    have _valid := w.fitSpan 0 fit
+    rw [w.data_cursor 0, w.key_pre 0] at *
+    unfold touchCell at run
+    svm_struct_writes run with frame
+    have amountDirty : ∀ x,
+        SymExec.WSpan (w.b.dataPtr (0 : Fin 1).val + Cell.amountOff) 8 x → dirtyData w.b [0] x :=
+      w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size)
+    have flagDirty : ∀ x,
+        SymExec.WSpan (w.b.dataPtr (0 : Fin 1).val + Cell.flagOff) 1 x → dirtyData w.b [0] x :=
+      w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size)
+    have post : PrefixCommitPost w ((([0] : List (Fin 1)) : PrefixDirty w)) t :=
+      .ofMemStackOr (dirty := ((([0] : List (Fin 1)) : PrefixDirty w))) w
+      (frame.weaken fun x hx => hx.elim (amountDirty x) (flagDirty x))
+    have read : Cell.readBytes ((tx.commit t).acctOrEmpty (w.b.key 0)).data =
+        Cell.read t (w.b.dataPtr (0 : Fin 1).val) :=
+      post.ownedStruct own (svm_codec Cell) fit
+    rw [read]
+    refine ⟨by svm_read_frame, ?_, (post.owned own).owner⟩
+    rw [hpost, hupdate_1]
 
 /-- A footprint that leaves the slot's original data is not a commit footprint. -/
 example {tx : WireInput} {v : Fin 1 → AccountView} {s : SvmState} (w : PrefixWireBundle tx (cellPrefix tx.pid) v s)
