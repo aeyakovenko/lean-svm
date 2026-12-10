@@ -564,6 +564,10 @@ private def getContext : MetaM Context := do
             let h ← mkAppM ``And.left #[← mkAppM ``storeI64_step #[proof]]
             if let some e ← FrameClose.edgeOf? h (← inferType h) then
               ctx := { ctx with edges := ctx.edges.push e }
+          else if head == ``pubkeyCopy then
+            let h ← mkAppM ``SymFrame.of_pubkeyCopy #[proof]
+            if let some e ← FrameClose.edgeOf? h (← inferType h) then
+              ctx := { ctx with edges := ctx.edges.push e }
     if let some (_, lhs, rhs) := ty.eq? then
       if rhs.isFVar && isReader lhs then
         ctx := { ctx with preReads := ctx.preReads.push proof }
@@ -577,6 +581,36 @@ private def getContext : MetaM Context := do
         ctx := { ctx with edges := ctx.edges.push e }
   for (op, s, t, h) in runs do
     if let some e ← zeroSpanEdge ctx op s t h then
+      ctx := { ctx with edges := ctx.edges.push e }
+  let w32 ← ptr 32
+  for (op, s, t, h) in runs do
+    unless op.isAppOfArity ``pubkeyCopy 2 do continue
+    let dst := op.getArg! 0
+    let src := op.getArg! 1
+    let mut disj? := none
+    for (a, b, c, d, pf) in ctx.disjoint do
+      let okAB ← same dst a
+      let okCD ← same src c
+      let okB ← withDefault (isDefEq b w32)
+      let okD ← withDefault (isDefEq d w32)
+      if okAB && okCD && okB && okD then
+        disj? := some pf
+        break
+    let some disj := disj? | continue
+    let mut dstNW? := none
+    let mut srcNW? := none
+    for (base, size, hv) in ctx.valid do
+      let ok32 ← withDefault (isDefEq size w32)
+      unless ok32 do continue
+      if dstNW?.isNone && (← same dst base) then
+        dstNW? := some (← mkAppM ``Nat.le_of_lt #[← mkAppM ``And.right #[hv]])
+      if srcNW?.isNone && (← same src base) then
+        srcNW? := some (← mkAppM ``Nat.le_of_lt #[← mkAppM ``And.right #[hv]])
+    let some dstNW := dstNW? | continue
+    let some srcNW := srcNW? | continue
+    let iff ← mkAppM ``pubkeyCopy_ok_iff #[dst, src, s, t, disj, dstNW, srcNW]
+    let eq ← mkAppM ``Iff.mp #[iff, h]
+    if let some e ← FrameClose.edgeOf? eq (← inferType eq) then
       ctx := { ctx with edges := ctx.edges.push e }
   return { ctx with runs }
 
@@ -1038,6 +1072,18 @@ private def fieldWrite? (info : StructInfo) (p h : Expr) :
     return some (i, s, v, ← mkAppM ``Iff.mpr #[iff, h])
   return none
 
+private def pubkeyCopyWriteEq? (ctx : Context) (h : Expr) : TacticM (Option Expr) := do
+  let some (op, s, t, run) := run? (← inferType h) | return none
+  unless op.isAppOfArity ``pubkeyCopy 2 do return none
+  let dst := op.getArg! 0
+  let src := op.getArg! 1
+  let w32 ← ptr 32
+  let some disj ← findDisjoint ctx dst w32 src w32 | return none
+  let some hd ← noWrap ctx dst w32 | return none
+  let some hs ← noWrap ctx src w32 | return none
+  let iff ← mkAppM ``pubkeyCopy_ok_iff #[dst, src, s, t, disj, hd, hs]
+  return some (← mkAppM ``Iff.mp #[iff, run])
+
 /-- `S.read t p = S.zero` from a run `zeroWords p 0 n s = .ok () t` with `8 * n = S.size`. -/
 private def zeroBase (ctx : Context) (info : StructInfo) (hv p t : Expr) :
     MetaM (Option (Array Expr × Expr)) := do
@@ -1077,6 +1123,15 @@ private partial def structChain (ctx : Context) (info : StructInfo) (hv p : Expr
   for e in edges do
     let some h := e.writeEq? | continue
     let some (i, s, v, run) ← fieldWrite? info p h | continue
+    let lemma := info.ns ++ Name.mkSimple ("read_after_set_" ++ info.fields[i]!.toString)
+    let step ← mkAppM ``And.left #[mkAppN (mkConst lemma) #[p, v, s, t, hv, run]]
+    let (vals, ih) ← structChain ctx info hv p stops s (t :: seen)
+    let vals := vals.set! i v
+    return (vals, ← chainUpdate step ih vals info t p)
+  for (_, _, t', h) in ctx.runs do
+    unless t' == t do continue
+    let some eq ← pubkeyCopyWriteEq? ctx h | continue
+    let some (i, s, v, run) ← fieldWrite? info p eq | continue
     let lemma := info.ns ++ Name.mkSimple ("read_after_set_" ++ info.fields[i]!.toString)
     let step ← mkAppM ``And.left #[mkAppN (mkConst lemma) #[p, v, s, t, hv, run]]
     let (vals, ih) ← structChain ctx info hv p stops s (t :: seen)
@@ -1198,10 +1253,15 @@ syntax (name := svmStructUpdate) "svm_struct_update" (" using " "[" term,* "]")?
 /-- Close a conjunction of field readbacks, unchanged accounts, and handler write footprints. -/
 syntax (name := svmPresClose) "svm_pres_close" (" using " "[" term,* "]")? : tactic
 
+/-- Specialized alias for whole-struct initialization goals: exact readback plus frame. -/
+syntax (name := svmStructInit) "svm_struct_init" (" using " "[" term,* "]")? : tactic
+
 elab_rules : tactic
   | `(tactic| svm_struct_update $[using [$ts,*]]?) =>
     runCloser false ((ts.map (·.getElems)).getD #[])
   | `(tactic| svm_pres_close $[using [$ts,*]]?) =>
+    runCloser true ((ts.map (·.getElems)).getD #[])
+  | `(tactic| svm_struct_init $[using [$ts,*]]?) =>
     runCloser true ((ts.map (·.getElems)).getD #[])
 
 end Tactics
@@ -1218,6 +1278,12 @@ local elab "measure_struct_update " c:command : command => do
   logInfo m!"StructUpdateAuto elaboration: {n / 1000} heartbeats"
   if n ≥ 15000 * 1000 then throwError "StructUpdateAuto exceeded its 15,000 heartbeat budget"
 
+local elab "measure_struct_init " c:command : command => do
+  let (_, n) ← Lean.withHeartbeats
+    (withScope (fun sc => { sc with opts := Elab.async.set sc.opts false }) (elabCommand c))
+  logInfo m!"StructInitAuto elaboration: {n / 1000} heartbeats"
+  if n ≥ 2000 * 1000 then throwError "StructInitAuto exceeded its 2,000 heartbeat budget"
+
 svm_struct Book where
   | tag : u8 @ 0
   | status : u8 @ 1
@@ -1233,6 +1299,133 @@ svm_struct Book where
   | expires : u64 @ 112
 
 private def codec : TypedStructCodec Book := svm_codec Book
+
+svm_struct Init20 where
+  f0 : u64
+  f1 : u64
+  f2 : u64
+  f3 : u64
+  f4 : u64
+  f5 : u64
+  f6 : u64
+  f7 : u64
+  f8 : u64
+  f9 : u64
+  f10 : u64
+  f11 : u64
+  f12 : u64
+  f13 : u64
+  f14 : u64
+  f15 : u64
+  f16 : u64
+  f17 : u64
+  f18 : u64
+  f19 : u64
+
+measure_struct_init private theorem init20_struct_init
+    (p : Ptr)
+    (s0 s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 : SvmState)
+    (s11 s12 s13 s14 s15 s16 s17 s18 s19 s20 s21 : SvmState)
+    (v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 : UInt64)
+    (v10 v11 v12 v13 v14 v15 v16 v17 v18 v19 : UInt64)
+    (hp : SpanValid p Init20.size)
+    (h0 : CPI.zeroWords p 0 (Init20.size >>> 3) s0 = .ok () s1)
+    (h1 : Init20.set_f0 p v0 s1 = .ok () s2)
+    (h2 : Init20.set_f1 p v1 s2 = .ok () s3)
+    (h3 : Init20.set_f2 p v2 s3 = .ok () s4)
+    (h4 : Init20.set_f3 p v3 s4 = .ok () s5)
+    (h5 : Init20.set_f4 p v4 s5 = .ok () s6)
+    (h6 : Init20.set_f5 p v5 s6 = .ok () s7)
+    (h7 : Init20.set_f6 p v6 s7 = .ok () s8)
+    (h8 : Init20.set_f7 p v7 s8 = .ok () s9)
+    (h9 : Init20.set_f8 p v8 s9 = .ok () s10)
+    (h10 : Init20.set_f9 p v9 s10 = .ok () s11)
+    (h11 : Init20.set_f10 p v10 s11 = .ok () s12)
+    (h12 : Init20.set_f11 p v11 s12 = .ok () s13)
+    (h13 : Init20.set_f12 p v12 s13 = .ok () s14)
+    (h14 : Init20.set_f13 p v13 s14 = .ok () s15)
+    (h15 : Init20.set_f14 p v14 s15 = .ok () s16)
+    (h16 : Init20.set_f15 p v15 s16 = .ok () s17)
+    (h17 : Init20.set_f16 p v16 s17 = .ok () s18)
+    (h18 : Init20.set_f17 p v17 s18 = .ok () s19)
+    (h19 : Init20.set_f18 p v18 s19 = .ok () s20)
+    (h20 : Init20.set_f19 p v19 s20 = .ok () s21) :
+    Init20.read s21 p =
+      ⟨v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16,
+        v17, v18, v19⟩ := by
+  svm_struct_init
+
+private theorem init20_struct_frame
+    (p : Ptr)
+    (s0 s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 : SvmState)
+    (s11 s12 s13 s14 s15 s16 s17 s18 s19 s20 s21 : SvmState)
+    (v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 : UInt64)
+    (v10 v11 v12 v13 v14 v15 v16 v17 v18 v19 : UInt64)
+    (hp : SpanValid p Init20.size)
+    (h0 : CPI.zeroWords p 0 (Init20.size >>> 3) s0 = .ok () s1)
+    (h1 : Init20.set_f0 p v0 s1 = .ok () s2)
+    (h2 : Init20.set_f1 p v1 s2 = .ok () s3)
+    (h3 : Init20.set_f2 p v2 s3 = .ok () s4)
+    (h4 : Init20.set_f3 p v3 s4 = .ok () s5)
+    (h5 : Init20.set_f4 p v4 s5 = .ok () s6)
+    (h6 : Init20.set_f5 p v5 s6 = .ok () s7)
+    (h7 : Init20.set_f6 p v6 s7 = .ok () s8)
+    (h8 : Init20.set_f7 p v7 s8 = .ok () s9)
+    (h9 : Init20.set_f8 p v8 s9 = .ok () s10)
+    (h10 : Init20.set_f9 p v9 s10 = .ok () s11)
+    (h11 : Init20.set_f10 p v10 s11 = .ok () s12)
+    (h12 : Init20.set_f11 p v11 s12 = .ok () s13)
+    (h13 : Init20.set_f12 p v12 s13 = .ok () s14)
+    (h14 : Init20.set_f13 p v13 s14 = .ok () s15)
+    (h15 : Init20.set_f14 p v14 s15 = .ok () s16)
+    (h16 : Init20.set_f15 p v15 s16 = .ok () s17)
+    (h17 : Init20.set_f16 p v16 s17 = .ok () s18)
+    (h18 : Init20.set_f17 p v17 s18 = .ok () s19)
+    (h19 : Init20.set_f18 p v18 s19 = .ok () s20)
+    (h20 : Init20.set_f19 p v19 s20 = .ok () s21) :
+    Init20.read s21 p =
+      ⟨v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16,
+        v17, v18, v19⟩ ∧
+    MemStackOr s0 s21 (inSpan p Init20.size) := by
+  constructor
+  · exact init20_struct_init p s0 s1 s2 s3 s4 s5 s6 s7 s8 s9 s10 s11 s12 s13 s14 s15 s16 s17
+      s18 s19 s20 s21 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 v16 v17 v18 v19
+      hp h0 h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17 h18 h19 h20
+  · svm_struct_init
+
+private def init20Handler (p : Ptr)
+    (v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 : UInt64)
+    (v10 v11 v12 v13 v14 v15 v16 v17 v18 v19 : UInt64) : SolanaM Unit := do
+  CPI.zeroWords p 0 (Init20.size >>> 3)
+  Init20.set_f0 p v0
+  Init20.set_f1 p v1
+  Init20.set_f2 p v2
+  Init20.set_f3 p v3
+  Init20.set_f4 p v4
+  Init20.set_f5 p v5
+  Init20.set_f6 p v6
+  Init20.set_f7 p v7
+  Init20.set_f8 p v8
+  Init20.set_f9 p v9
+  Init20.set_f10 p v10
+  Init20.set_f11 p v11
+  Init20.set_f12 p v12
+  Init20.set_f13 p v13
+  Init20.set_f14 p v14
+  Init20.set_f15 p v15
+  Init20.set_f16 p v16
+  Init20.set_f17 p v17
+  Init20.set_f18 p v18
+  Init20.set_f19 p v19
+
+private theorem init20_handler_writes (p : Ptr)
+    (v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 : UInt64)
+    (v10 v11 v12 v13 v14 v15 v16 v17 v18 v19 : UInt64)
+    (hp : SpanValid p Init20.size) :
+    WritesWithin (inSpan p Init20.size)
+      (init20Handler p v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 v16 v17 v18 v19) := by
+  unfold init20Handler
+  svm_struct_init
 
 measure_struct_update private theorem mixed_update
     (p : Ptr) (s₀ s₁ s₂ s₃ s₄ s₅ : SvmState) (pre : Book) (v u : UInt64)
@@ -1426,6 +1619,65 @@ private theorem handler_writes (p src : Ptr) (x : UInt16) (hp : SpanValid p 120)
   unfold handler
   svm_pres_close
 
+private theorem copy_owner_init (p src : Ptr)
+    (s0 s1 s2 s3 s4 s5 s6 : SvmState)
+    (tag status : UInt8) (flags : UInt16) (total : UInt64)
+    (hp : SpanValid p Bench.Book.size) (hs : SpanValid src 32)
+    (hd : spansDisjoint p Bench.Book.size src 32)
+    (h0 : CPI.zeroWords p 0 (Bench.Book.size >>> 3) s0 = .ok () s1)
+    (h1 : storeU8 p 0 tag s1 = .ok () s2)
+    (h2 : storeU8 p 1 status s2 = .ok () s3)
+    (h3 : storeU16 p 2 flags s3 = .ok () s4)
+    (h4 : storeU64 p 8 total s4 = .ok () s5)
+    (h5 : pubkeyCopy (p + Bench.Book.ownerOff) src s5 = .ok () s6) :
+    Bench.Book.read s6 p =
+      ⟨tag, status, flags, 0, total, 0, 0, readPubkey s0 src, Pubkey.zero, 0, 0, 0⟩ ∧
+    MemStackOr s0 s6 (inSpan p Bench.Book.size) := by
+  have hd' : spansDisjoint (p + Bench.Book.ownerOff) 32 src 32 :=
+    spansDisjoint_sub_left hp (by decide) hd
+  have hs32 : SpanValid src 32 := hs
+  have hcopy : s6 = writePubkey s5 (p + Bench.Book.ownerOff) (readPubkey s5 src) := by
+    have hDstNW : (p + Bench.Book.ownerOff).toNat + 32 ≤ 2 ^ 64 :=
+      (hp.field_noWrap (by decide)).2.1
+    have hSrcNW : src.toNat + 32 ≤ 2 ^ 64 := Nat.le_of_lt hs32.2
+    exact (pubkeyCopy_ok_iff (p + Bench.Book.ownerOff) src s5 s6 hd' hDstNW hSrcNW).mp h5
+  have hsrc : readPubkey s5 src = readPubkey s0 src := by
+    have hsEq : AccMemUnchanged s0 s5 src 32 := by
+      svm_pres_close
+    exact WireAuto.readPubkey_of_unchanged hs32 hsEq
+  have hread :
+      Bench.Book.read s6 p =
+        ⟨tag, status, flags, 0, total, 0, 0, readPubkey s5 src, Pubkey.zero, 0, 0, 0⟩ := by
+    have h0' : Bench.Book.read s1 p = Bench.Book.zero := Bench.Book.zeroWords_read p hp h0
+    have h1' : Bench.Book.set_tag p tag s1 = .ok () s2 := by
+      simpa [Bench.Book.set_tag] using h1
+    have hTag : Bench.Book.read s2 p = { Bench.Book.zero with tag := tag } := by
+      simpa [h0'] using Bench.Book.set_tag_read p tag hp h1'
+    have h2' : Bench.Book.set_status p status s2 = .ok () s3 := by
+      simpa [Bench.Book.set_status] using h2
+    have hStatus : Bench.Book.read s3 p = { Bench.Book.zero with tag := tag, status := status } := by
+      simpa [hTag] using Bench.Book.set_status_read p status hp h2'
+    have h3' : Bench.Book.set_flags p flags s3 = .ok () s4 := by
+      simpa [Bench.Book.set_flags] using h3
+    have hFlags :
+        Bench.Book.read s4 p = { Bench.Book.zero with tag := tag, status := status, flags := flags } := by
+      simpa [hStatus] using Bench.Book.set_flags_read p flags hp h3'
+    have h4' : Bench.Book.set_total p total s4 = .ok () s5 := by
+      simpa [Bench.Book.set_total] using h4
+    have hTotal :
+        Bench.Book.read s5 p =
+          { Bench.Book.zero with tag := tag, status := status, flags := flags, total := total } := by
+      simpa [hFlags] using Bench.Book.set_total_read p total hp h4'
+    have h5' : Bench.Book.set_owner p (readPubkey s5 src) s5 = .ok () s6 := by
+      simpa [Bench.Book.set_owner] using
+        (storePubkeyAt_ok_iff p Bench.Book.ownerOff (readPubkey s5 src) s5 s6).mpr hcopy
+    simpa [hTotal, Bench.Book.zero] using Bench.Book.set_owner_read p (readPubkey s5 src) hp h5'
+  have hframe : MemStackOr s0 s6 (inSpan p Bench.Book.size) := by
+    have _ := hd'
+    have _ := hs32
+    svm_pres_close
+  exact ⟨by simpa [hsrc] using hread, hframe⟩
+
 end LeanSVM.Verify.StructUpdateAuto.Tests
 
 namespace LeanSVM.Verify.StructUpdateAuto.Tests
@@ -1460,6 +1712,25 @@ example (p : Ptr) (s t : SvmState) (x : UInt8)
     True := by
   fail_if_success
     have : t.readU64 (p + 8) = s.readU64 (p + 8) := by svm_struct_update
+  trivial
+
+example (p src : Ptr) (s0 s1 s2 s3 s4 s5 s6 : SvmState)
+    (tag status : UInt8) (flags : UInt16) (total : UInt64)
+    (hp : SpanValid p Bench.Book.size) (_hs : SpanValid src 32)
+    (hd : spansDisjoint p Bench.Book.size src 32)
+    (_h0 : CPI.zeroWords p 0 (Bench.Book.size >>> 3) s0 = .ok () s1)
+    (_h1 : storeU8 p 0 tag s1 = .ok () s2)
+    (_h2 : storeU8 p 1 status s2 = .ok () s3)
+    (_h3 : storeU16 p 2 flags s3 = .ok () s4)
+    (_h4 : storeU64 p 8 total s4 = .ok () s5)
+    (_h5 : pubkeyCopy (p + Bench.Book.ownerOff) src s5 = .ok () s6) :
+    True := by
+  have hd' : spansDisjoint (p + Bench.Book.ownerOff) 32 src 32 :=
+    spansDisjoint_sub_left hp (by decide) hd
+  have _ := hd'
+  fail_if_success
+    have : (Bench.Book.read s6 p).owner = readPubkey s0 (src + 8) := by
+      svm_struct_init
   trivial
 
 end LeanSVM.Verify.StructUpdateAuto.Tests
