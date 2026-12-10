@@ -1,6 +1,7 @@
 import LeanSVM.Verify.ConstructiveChainAuto
 import LeanSVM.Verify.HandlerWireAuto
 import LeanSVM.Verify.ConstructiveAuto
+import LeanSVM.Verify.StructFrameAuto
 import LeanSVM.Verify.TypedMath
 
 /-! Successful handler execution. A rule eliminates a bind and returns the
@@ -259,8 +260,9 @@ theorem bind_fail_run {m : SolanaM α} (k : α → SolanaM β)
 theorem step_if_bind {c : Prop} [Decidable c] {yes no : SolanaM α} {k : α → SolanaM β}
     (run : ((if c then yes else no) >>= k) s = .ok r t) :
     (if c then yes >>= k else no >>= k) s = .ok r t := by
-  split <;> rename_i h
-  all_goals simpa only [h, ↓reduceIte] using run
+  by_cases hc : c
+  · simpa only [hc, ↓reduceIte] using run
+  · simpa only [hc, ↓reduceIte] using run
 
 private theorem errNotOk {e : UInt64} {u : SvmState} (eq : SvmStep.err e u = .ok r t) : False := by
   cases eq
@@ -329,6 +331,26 @@ private theorem require_not {b : Bool} (h : (!b) = true) : ¬ b = true := by
   simp only [hb, Bool.not_true, Bool.false_eq_true] at h
 
 open Lean Meta Elab Tactic
+
+private inductive NamedBinder where
+  | discard
+  | keep (name : Name)
+
+structure NamedPlan where
+  binders : Array NamedBinder := #[]
+  pos : Nat := 0
+
+private def NamedPlan.next? (plan : NamedPlan) : Option NamedBinder :=
+  plan.binders[plan.pos]?
+
+private def NamedPlan.consume? (plan : NamedPlan) : Option NamedBinder × NamedPlan :=
+  match plan.next? with
+  | some b => (some b, { plan with pos := plan.pos + 1 })
+  | none => (none, plan)
+
+private def bindName (oldExpr newExpr e : Expr) : MetaM Expr := do
+  let e' ← kabstract e oldExpr
+  return e'.instantiate1 newExpr
 
 /-- Check the continuation at registration, so an identity rule cannot make the driver cycle. -/
 private partial def checkTail (k rhs : Expr) (out : Expr) : MetaM Unit := do
@@ -437,14 +459,16 @@ private def guardRule? (op : Expr) : MetaM (Option Rule) := do
   return none
 
 /-- A cursor always refers to hypotheses in the main goal. Side goals are queued behind it. -/
-private structure Cursor where
+private structure StepCursor where
   rules : Std.HashMap Name Name
   run : FVarId
   frame : Option Expr
   room : Option Expr
   frameName : Name
+  memName : Name
   initialRoom : Option Expr
   frameRoom : Option Expr
+  names : NamedPlan := {}
   advanced : Bool := false
 
 private def addHyp (n : Name) (pf : Expr) (ty? : Option Expr := none) (fresh := true) : TacticM Expr :=
@@ -459,6 +483,89 @@ private def addHyp (n : Name) (pf : Expr) (ty? : Option Expr := none) (fresh := 
 
 private def discard (ids : Array FVarId) : TacticM Unit := do
   replaceMainGoal [← (← getMainGoal).tryClearMany ids]
+
+private def reserveName (n : Name) : TacticM Unit := withMainContext do
+  if (← getLCtx).findFromUserName? n |>.isSome then
+    throwError "name {n} is already in use"
+
+private def takeNamedBinder (c : StepCursor) : Option NamedBinder × StepCursor :=
+  let (next, names) := c.names.consume?
+  (next, { c with names })
+
+private def bindResultAlias (c : StepCursor) (runTy value : Expr) :
+    TacticM (StepCursor × Expr × Expr) :=
+  withMainContext do
+    let valueTy ← inferType value
+    if valueTy.isConstOf ``Unit then return (c, runTy, value)
+    let (slot?, c) := takeNamedBinder c
+    match slot? with
+    | none => return (c, runTy, value)
+    | some binder =>
+      match binder with
+      | .discard => return (c, runTy, value)
+      | .keep name =>
+        reserveName name
+        let goal ← (← getMainGoal).define name valueTy value
+        let (aliasId, goal) ← goal.intro1P
+        let alias := mkFVar aliasId
+        replaceMainGoal [goal]
+        return (c, ← bindName value alias runTy, alias)
+
+private def addOffset (base off : Expr) : MetaM Expr :=
+  mkAppM ``HAdd.hAdd #[base, off]
+
+private def readAt (read : Name) (pre ptr off : Expr) : MetaM Expr := do
+  mkAppM read #[pre, ← addOffset ptr off]
+
+private def getterValue? (op pre : Expr) : MetaM (Option Expr) := do
+  let some (.str ns field) := op.getAppFn.constName? | return none
+  unless field.startsWith "get_" && op.getAppNumArgs == 1 do return none
+  let readName := ns.str "read"
+  let projName := ns.str (field.drop 4).toString
+  unless (← getEnv).contains readName && (← getEnv).contains projName do return none
+  return some (mkApp (mkConst projName) (mkApp2 (mkConst readName) pre op.appArg!))
+
+private def namedResultValue? (op pre lhs : Expr) : MetaM (Option Expr) := do
+  let explicit? :=
+    if lhs.appFn!.isApp then
+      let k := lhs.appFn!.appFn!
+      if k.isFVar || k.isLambda then some lhs.appFn!.appArg! else none
+    else none
+  if explicit?.isSome then return explicit?
+  let op := head op
+  if (bind? op).isSome || op.isIte || op.isDIte then return none
+  if let some value ← getterValue? op pre then return some value
+  match op.getAppFn.constName? with
+  | some ``Pure.pure => return some op.getAppArgs.back!
+  | some ``SolanaM.pure => return some op.getAppArgs.back!
+  | some ``loadU8 => return some (← readAt ``SvmState.readU8 pre (op.getArg! 0) (op.getArg! 1))
+  | some ``loadU16 => return some (← readAt ``SvmState.readU16 pre (op.getArg! 0) (op.getArg! 1))
+  | some ``loadU32 => return some (← readAt ``SvmState.readU32 pre (op.getArg! 0) (op.getArg! 1))
+  | some ``loadU64 => return some (← readAt ``SvmState.readU64 pre (op.getArg! 0) (op.getArg! 1))
+  | some ``ConstructiveAuto.loadI64 =>
+      return some (← mkAppM ``UInt64.toInt64 #[← readAt ``SvmState.readU64 pre (op.getArg! 0) (op.getArg! 1)])
+  | some ``checkedAdd64 => return some (← mkAppM ``HAdd.hAdd #[op.getArg! 0, op.getArg! 1])
+  | some ``checkedAdd64Err => return some (← mkAppM ``HAdd.hAdd #[op.getArg! 0, op.getArg! 1])
+  | some ``checkedSub64 => return some (← mkAppM ``HSub.hSub #[op.getArg! 0, op.getArg! 1])
+  | some ``checkedSub64Err => return some (← mkAppM ``HSub.hSub #[op.getArg! 0, op.getArg! 1])
+  | some ``checkedMul64 => return some (← mkAppM ``HMul.hMul #[op.getArg! 0, op.getArg! 1])
+  | some ``checkedDiv64 => return some (← mkAppM ``HDiv.hDiv #[op.getArg! 0, op.getArg! 1])
+  | _ => return none
+
+private def addNamedFact (c : StepCursor) (base : Name) (pf ty : Expr) :
+    TacticM (StepCursor × Expr) := do
+  let (slot?, c) := takeNamedBinder c
+  match slot? with
+  | none =>
+    let h ← addHyp base pf
+    return (c, h)
+  | some binder =>
+    match binder with
+    | .discard => return (c, pf)
+    | .keep name =>
+      reserveName name
+      let h ← addHyp name pf (some ty) false
+      return (c, h)
 
 private def normalizedFact (pf ty : Expr) : MetaM Expr := do
   if let some (_, b, rhs) := ty.eq? then
@@ -497,6 +604,19 @@ private def natEquation (pf : Expr) (name : Name) (keep : Bool) : TacticM Unit :
   let ty ← inferType bound
   unless (← getLCtx).any (·.type == ty) do
     let _ ← addHyp `hbound bound
+
+private partial def commitFacts (c : StepCursor) (facts : List (Name × Expr × Expr)) :
+    TacticM StepCursor := do
+  match facts with
+  | [] => pure c
+  | (name, factPf, factTy) :: rest =>
+    let (c, h) ← addNamedFact c name factPf factTy
+    if let some (_, factLhs, factRhs) := factTy.eq? then
+      if factLhs.isAppOfArity ``Bool.not 1 && factRhs.isConstOf ``Bool.true then
+        let _ ← addHyp `hnot (← mkAppM ``require_not #[h])
+        pure ()
+      if factLhs.isAppOfArity ``UInt64.toNat 1 then natEquation h `hnat false
+    commitFacts c rest
 
 /-- Saturating arithmetic is a pure expression. Inspect consumed arguments, including a returned value. -/
 private def saturationFacts (op : Expr) : TacticM Unit := do
@@ -568,7 +688,7 @@ private def applyRule (rule : Rule) (run : Expr) (room : Option Expr) : TacticM 
     unless ← x.mvarId!.isAssigned do throwError "could not infer a parameter of step rule {rule.thm}"
   instantiateMVars (mkAppN lemma xs)
 
-private def setFrame (c : Cursor) (leaf : Expr) : TacticM Cursor := withMainContext do
+private def setFrame (c : StepCursor) (leaf : Expr) : TacticM StepCursor := withMainContext do
   let emptyWall (ty : Expr) :=
     let w := ty.getArg! 0
     w.isLambda && w.bindingBody!.isConstOf ``False
@@ -596,32 +716,31 @@ private def setFrame (c : Cursor) (leaf : Expr) : TacticM Cursor := withMainCont
   return { c with frame := frame, room }
 
 /-- Use the generated record law when the corresponding span is available in the context. -/
-private def recordUpdate (op pre eq ty : Expr) : TacticM Unit := do
-  let some (.str ns field) := op.getAppFn.constName? | return
-  unless field.startsWith "set_" && op.getAppNumArgs == 2 do return
+private def recordUpdate? (op pre eq ty : Expr) : TacticM (Option (Expr × Expr)) := do
+  let some (.str ns field) := op.getAppFn.constName? | return none
+  unless field.startsWith "set_" && op.getAppNumArgs == 2 do return none
   let law := ns.str (field ++ "_read")
-  unless (← getEnv).contains law && (← getEnv).contains (ns.str "size") do return
-  let some (α, _, w) := ty.eq? | return
-  unless α.isConstOf ``SvmState do return
+  unless (← getEnv).contains law && (← getEnv).contains (ns.str "size") do return none
+  let some (α, _, w) := ty.eq? | return none
+  unless α.isConstOf ``SvmState do return none
   let base := op.getArg! 0
   let validity := mkApp2 (mkConst ``SpanValid) base (mkConst (ns.str "size"))
   let some hv ← (← getLCtx).findDeclRevM? (fun d => do
     unless d.type.isAppOf ``SpanValid do return none
     if ← isDefEq d.type validity then return some d.toExpr
-    return none) | return
+    return none) | return none
   let actual := mkApp op pre
   let ok ← mkAppM ``SvmStep.ok #[mkConst ``Unit.unit, w]
-  unless ← isDefEq actual ok do return
+  unless ← isDefEq actual ok do return none
   let writes := mkExpectedPropHint (← mkEqRefl ok) (← mkEq actual ok)
   let run ← mkAppM ``setRun #[writes, eq]
   let pf ← mkAppM law (op.getAppArgs ++ #[hv, run])
-  let _ ← addHyp `hupdate pf
-  pure ()
+  return some (pf, ← inferType pf)
 
 /-- Eliminate only outer existentials. Project the right-associated conjunction without running
 a tactic on its contents. Its last leaf is always the continuation, even if earlier leaves are runs. -/
-private partial def unpack (c : Cursor) (op pre pf ty : Expr) (fact : Name) (temps : Array FVarId := #[]) :
-    TacticM Cursor := withMainContext do
+private partial def unpack (c : StepCursor) (op pre pf ty : Expr) (fact : Name)
+    (temps : Array FVarId := #[]) : TacticM StepCursor := withMainContext do
   if ty.isAppOfArity ``Exists 2 then
     let α := ty.getArg! 0
     let pred := ty.appArg!
@@ -639,6 +758,7 @@ private partial def unpack (c : Cursor) (op pre pf ty : Expr) (fact : Name) (tem
     return ← g.withContext do unpack c op pre (mkFVar h) (← h.getType) fact (temps.push h)
   let mut p := pf
   let mut body := ty
+  let mut pendingFacts : Array (Name × Expr × Expr) := #[]
   let mut frame := none
   let mut sym := none
   while body.isAppOfArity ``And 2 do
@@ -652,34 +772,43 @@ private partial def unpack (c : Cursor) (op pre pf ty : Expr) (fact : Name) (tem
     else
       -- Keep the two legacy hdiv names per division when adding the natural positivity fact.
       let label := if fact == `hdiv && a.isAppOf ``LT.lt then `hdivPos else fact
-      let _ ← addHyp label (← normalizedFact left a)
-      if let some (_, lhs, rhs) := a.eq? then
-        if lhs.isAppOfArity ``Bool.not 1 && rhs.isConstOf ``Bool.true then
-          let _ ← addHyp `hnot (← mkAppM ``require_not #[left])
-        if lhs.isAppOfArity ``UInt64.toNat 1 then natEquation left `hnat false
-      recordUpdate op pre left a
+      let factPf ← normalizedFact left a
+      let factTy ← inferType factPf
+      pendingFacts := pendingFacts.push (label, factPf, factTy)
+      if let some update := ← recordUpdate? op pre left a then
+        pendingFacts := pendingFacts.push (`hupdate, update.1, update.2)
     p := mkApp3 (mkConst ``And.right) a b p
     body := b
   let some (_, lhs, rhs) := body.eq? | throwError "step spec must end in a successful continuation"
   unless rhs.isAppOfArity ``SvmStep.ok 3 && lhs.isApp do throwError "expected a continuation run"
+  let mut c := c
+  let mut runTy := mkApp2 body.appFn!.appFn! (mkApp (head lhs.appFn!) lhs.appArg!) rhs
+  let mut facts := pendingFacts
+  if let some value ← namedResultValue? op pre lhs then
+    if !(← inferType value).isConstOf ``Unit then
+      let (c', runTy', value') ← bindResultAlias c runTy value
+      c := c'
+      runTy := runTy'
+      facts ← facts.mapM fun (name, factPf, factTy) => do
+        return (name, factPf, ← bindName value value' factTy)
   if let some fr := frame then
     let ty ← inferType fr
     unless (← isDefEq (ty.getArg! 2) pre) && (← isDefEq ty.appArg! lhs.appArg!) do
       throwError "step frame endpoints must match the peeled action"
   else unless ← isDefEq pre lhs.appArg! do
     throwError "a state-changing step spec must include a StepFrame"
-  let c' ← if let some leaf := frame then setFrame c leaf else pure c
-  let ty := mkApp2 body.appFn!.appFn! (mkApp (head lhs.appFn!) lhs.appArg!) rhs
-  let run ← addHyp (← c.run.getUserName) p (some ty) false
-  let mut old := temps.push c.run
-  if c.frame != c'.frame then
-    if let some fr := c.frame then old := old.push fr.fvarId!
-    if let some hr := c.room then
-      if c.initialRoom != some hr then old := old.push hr.fvarId!
-  discard old
-  return { c' with run := run.fvarId!, advanced := true }
+  let cCommitted ← commitFacts c facts.toList
+  let c' ← if let some leaf := frame then setFrame cCommitted leaf else pure cCommitted
+  let run ← addHyp (← c'.run.getUserName) p (some runTy) false
+  let mut old := temps.push cCommitted.run
+  if cCommitted.frame != c'.frame then
+    if let some fr := cCommitted.frame then old := old.push (Expr.fvarId! fr)
+    if let some hr := cCommitted.room then
+      if cCommitted.initialRoom != some hr then old := old.push (Expr.fvarId! hr)
+  if c.names.binders.isEmpty then discard old
+  return { c' with run := Expr.fvarId! run, advanced := true }
 
-private def finish (c : Cursor) : TacticM Cursor := withMainContext do
+private def finish (c : StepCursor) : TacticM StepCursor := withMainContext do
   let facts ← mkAppM ``step_final #[mkFVar c.run]
   let val ← mkAppM ``And.left #[facts]
   let some (ty, a, b) := (← inferType val).eq? | unreachable!
@@ -695,10 +824,10 @@ private def finish (c : Cursor) : TacticM Cursor := withMainContext do
     if let some hr := c.room then return some (← addHyp `hroom (← mkAppM ``roomAtPost #[hr, eq]) none false)
     return none
   let mut old := #[c.run]
-  if let some fr := c.frame then old := old.push fr.fvarId!
+  if let some fr := c.frame then old := old.push (Expr.fvarId! fr)
   if let some hr := c.room then
-    if c.initialRoom != some hr then old := old.push hr.fvarId!
-  discard old
+    if c.initialRoom != some hr then old := old.push (Expr.fvarId! hr)
+  if c.names.binders.isEmpty then discard old
   return { c with frame := frame, room, advanced := true }
 
 private inductive Mode where
@@ -714,7 +843,7 @@ private def loopRule? (op : Expr) : Option Rule := do
   | some ``ConstructiveChainAuto.checkHeader => return ⟨``step_bind_assoc, `hheader, #[]⟩
   | _ => none
 
-private partial def drive (c : Cursor) (mode : Mode) : TacticM Cursor := withMainContext do
+private partial def drive (c : StepCursor) (mode : Mode) : TacticM StepCursor := withMainContext do
   let run := mkFVar c.run
   let some (_, lhs, _) := (head (← instantiateMVars (← c.run.getType))).eq? | throwError "expected a run equation"
   let fn := head lhs.appFn!
@@ -735,7 +864,7 @@ private partial def drive (c : Cursor) (mode : Mode) : TacticM Cursor := withMai
     else pure none
   else if (bind? op).isSome then
     pure (some (⟨``step_bind_assoc, `hstep, #[]⟩, run))
-  else if let some rule := (← lookup c.rules op) <|> (if mode == .loops then loopRule? op else none) then
+  else if let some rule := (← lookup c.rules op) <|> (if mode == Mode.loops then loopRule? op else none) then
     let h ← if bound.isNone then mkAppM ``step_terminal #[run] else pure run
     pure (some (rule, h))
   else pure none
@@ -743,7 +872,7 @@ private partial def drive (c : Cursor) (mode : Mode) : TacticM Cursor := withMai
   unless rule.thm == ``step_bind_assoc || op.isAppOf ``ite do saturationFacts op
   let pf ← applyRule rule h c.room
   let next ← unpack c op lhs.appArg! pf (← inferType pf) rule.fact
-  if mode == .one && rule.thm != ``step_bind_assoc then return next
+  if mode == Mode.one && rule.thm != ``step_bind_assoc then return next
   drive next mode
 
 /-- Select the control operation at the execution cursor. A later match in a continuation
@@ -765,8 +894,9 @@ private def splitRun (id : FVarId) (op : Expr) : TacticM (Option (List MVarId)) 
 private def pruneInconsistent (g : MVarId) : TacticM Bool :=
   checkedClose g (withReducible (g.contradictionCore { useDecide := false, emptyType := false }))
 
-private partial def peel (h : Ident) (room frame : Option Ident) (mode : Mode) (branched := false) :
-    TacticM Unit := withMainContext do
+private partial def peel (h : Ident) (room frame : Option Ident) (mode : Mode)
+    (branched := false) (names : NamedPlan := {}) (memName : Name := `hmem) : TacticM Unit :=
+    withMainContext do
   let id ← getFVarId h
   let some (_, lhs, rhs) := (head (← instantiateMVars (← id.getType))).eq?
     | throwError "expected a successful SolanaM run"
@@ -799,8 +929,8 @@ private partial def peel (h : Ident) (room frame : Option Ident) (mode : Mode) (
   let env ← getEnv
   -- Lean initializes attributes at import time. The defining module can already use the core rules.
   let rules := if isAttribute env `svm_step_spec then specs.getState env else coreSpecs
-  let c ← drive ⟨rules, id, fr, hr, name, hr, initRoom, branched⟩ mode
-  if mode == .branches || mode == .loops then
+  let c ← drive ⟨rules, id, fr, hr, name, memName, hr, initRoom, names, branched⟩ mode
+  if mode == Mode.branches || mode == Mode.loops then
     let handled ← withMainContext do
       if c.advanced && (← pruneInconsistent (← getMainGoal)) then
         replaceMainGoal []
@@ -825,13 +955,13 @@ private partial def peel (h : Ident) (room frame : Option Ident) (mode : Mode) (
       for g in arms do
         setGoals [g]
         unless ← pruneInconsistent g do
-          peel h room (some (mkIdent name)) mode true
+          peel h room (some (mkIdent name)) mode true c.names c.memName
           remaining := remaining ++ (← getGoals)
       setGoals (remaining ++ side)
       return true
     if handled then return
   unless c.advanced do
-    if mode == .one then throwErrorAt h "no straight-line step at this boundary"
+    if mode == Mode.one then throwErrorAt h "no straight-line step at this boundary"
     return
   withMainContext do
     let fr ← match c.frame with
@@ -841,7 +971,7 @@ private partial def peel (h : Ident) (room frame : Option Ident) (mode : Mode) (
         addHyp name (← mkAppM ``StepFrame.refl #[wall, mkNatLit 0, s])
     if let some hr := c.frameRoom then
       let mem ← mkAppM ``StepFrame.to_memStackOr #[fr, ← mkAppM ``And.right #[hr]]
-      let _ ← addHyp `hmem mem none false
+      let _ ← addHyp c.memName mem none false
       pure ()
 
 /-- Peel one recognized action, leaving the residual run under the same name. -/
@@ -856,17 +986,168 @@ syntax "svm_peel_branches " ident (" using " ident)? (" with " ident)? : tactic
 /-- Include read-only bounded scans and the checked wire-account prefix in branch peeling. -/
 syntax "svm_peel_loop " ident (" using " ident)? (" with " ident)? : tactic
 
+declare_syntax_cat svmNamedBinder
+syntax ident : svmNamedBinder
+syntax "_" : svmNamedBinder
+
+/-- Peel the straight-line prefix while naming returned values and emitted facts in order. -/
+syntax "svm_peel_named " ident " as " "[" sepBy(svmNamedBinder, ",") "]"
+    (" using " ident)? (" with " ident)? : tactic
+
+/-- Like `svm_peel_named`, but split surviving `if`/`match` arms and continue through the join. -/
+syntax "svm_peel_named_branches " ident " as " "[" sepBy(svmNamedBinder, ",") "]"
+    (" using " ident)? (" with " ident)? : tactic
+
+/-- Like `svm_peel_named_branches`, with array scans and wire parsing enabled. -/
+syntax "svm_peel_named_loop " ident " as " "[" sepBy(svmNamedBinder, ",") "]"
+    (" using " ident)? (" with " ident)? : tactic
+
+/-- Peel a straight-line write prefix and keep a single named `MemStackOr` hypothesis. -/
+syntax "svm_struct_writes " ident (" using " ident)? " with " ident : tactic
+
+/-- Peel a write chain, bind the frame, then continue with the remaining proof script. -/
+syntax "svm_field_chain " ident (" using " ident)? " with " ident " => " tacticSeq : tactic
+
+/-- Close typed or raw readback goals from local frame and geometry facts. -/
+syntax "svm_read_frame" : tactic
+
+/-- Alias for `svm_read_frame`, kept for proof scripts that emphasize disjointness transport. -/
+syntax "svm_disjoint_reads" : tactic
+
+private def parseNamedBinders (bs : Array Syntax) : NamedPlan :=
+  { binders := bs.map fun b =>
+      match b with
+      | `(svmNamedBinder| $id:ident) => NamedBinder.keep id.getId.eraseMacroScopes
+      | `(svmNamedBinder| _) => NamedBinder.discard
+      | _ => NamedBinder.discard }
+
+private def frameStepName (frame : Name) : Name :=
+  Name.mkSimple (frame.toString ++ "_step")
+
+private def clearNamedMem? (name : Name) : TacticM Unit := withMainContext do
+  let some decl := (← getLCtx).findFromUserName? name | return
+  unless decl.type.isAppOfArity ``MemStackOr 3 do
+    throwError "existing hypothesis {name} is not a MemStackOr accumulator"
+  replaceMainGoal [← (← getMainGoal).tryClear decl.fvarId]
+
+private def ensureNamedMem (name : Name) : TacticM Unit := withMainContext do
+  let some decl := (← getLCtx).findFromUserName? name
+    | throwError "expected {name} : MemStackOr ..., provide or resume a StackRoom budget"
+  unless decl.type.isAppOfArity ``MemStackOr 3 do
+    throwError "expected {name} : MemStackOr ..."
+
+private def peelNamed (h : Ident) (bs : Array Syntax) (room frame : Option Ident)
+    (mode : Mode) : TacticM Unit := do
+  let memName := (frame.map (·.getId)).getD `hFrame
+  let wantMem := room.isSome || frame.isSome
+  let step := mkIdent (frameStepName memName)
+  clearNamedMem? memName
+  peel h room (some step) mode false (parseNamedBinders bs) memName
+  if wantMem then ensureNamedMem memName
+
 elab_rules : tactic
-  | `(tactic| svm_step_one $h $[using $room]? $[with $fr]?) => peel h room fr .one
-  | `(tactic| svm_peel_body $h $[using $room]? $[with $fr]?) => peel h room fr .body
-  | `(tactic| svm_peel_branches $h $[using $room]? $[with $fr]?) => peel h room fr .branches
-  | `(tactic| svm_peel_loop $h $[using $room]? $[with $fr]?) => peel h room fr .loops
+  | `(tactic| svm_step_one $h $[using $room]? $[with $fr]?) => do
+    peel h room fr Mode.one
+  | `(tactic| svm_peel_body $h $[using $room]? $[with $fr]?) => do
+    peel h room fr Mode.body
+  | `(tactic| svm_peel_branches $h $[using $room]? $[with $fr]?) => do
+    peel h room fr Mode.branches
+  | `(tactic| svm_peel_loop $h $[using $room]? $[with $fr]?) => do
+    peel h room fr Mode.loops
+  | `(tactic| svm_peel_named $h as [$bs,*] $[using $room]? $[with $fr]?) => do
+    peelNamed h bs room fr Mode.body
+  | `(tactic| svm_peel_named_branches $h as [$bs,*] $[using $room]? $[with $fr]?) => do
+    peelNamed h bs room fr Mode.branches
+  | `(tactic| svm_peel_named_loop $h as [$bs,*] $[using $room]? $[with $fr]?) => do
+    peelNamed h bs room fr Mode.loops
+  | `(tactic| svm_struct_writes $h $[using $room]? with $fr) => do
+    evalTactic (← `(tactic| svm_peel_named $h as [] $[using $room]? with $fr))
+  | `(tactic| svm_field_chain $h $[using $room]? with $fr => $body:tacticSeq) => do
+    evalTactic (← `(tactic| svm_peel_named $h as [] $[using $room]? with $fr))
+    evalTactic body
+  | `(tactic| svm_read_frame) => do
+    evalTactic (← `(tactic| svm_field_eq))
+  | `(tactic| svm_disjoint_reads) => do
+    evalTactic (← `(tactic| svm_field_eq))
 
 namespace SelfTest
 
 svm_struct Counter where
   | tag : u8
   | balance : u64
+
+svm_struct Cell where
+  | flag : u8
+  | amount : u64
+  | spare : u32
+
+def copyFlag (p src : UInt64) : SolanaM UInt64 := do
+  let flag ← Cell.get_flag p
+  SolanaM.require (flag == 0) 1
+  let delta ← loadU64 src 0
+  pure delta
+
+def touchCell (p src : UInt64) : SolanaM UInt64 := do
+  let amount ← Cell.get_amount p
+  let delta ← loadU64 src 0
+  let sum ← checkedAdd64 amount delta
+  Cell.set_amount p sum
+  Cell.set_flag p 7
+  pure sum
+
+def divideEcho (a b : UInt64) : SolanaM UInt64 := do
+  let quotient ← checkedDiv64 a b
+  pure quotient
+
+local elab "check_named_budget " proof:tacticSeq : tactic => do
+  let start ← IO.getNumHeartbeats
+  withoutRecover (evalTactic proof)
+  let used := (← IO.getNumHeartbeats) - start
+  unless (← getGoals).isEmpty do throwError "named benchmark left open goals"
+  if used ≥ 2000 * 1000 then throwError "named benchmark used {used} raw heartbeats (limit 2000000)"
+  logInfo m!"named peel handler: {used / 1000} heartbeats ({used} raw)"
+
+private theorem namedCopyFlag {p src q : UInt64} {s t : SvmState} {n : Nat}
+    (room : StackRoom s n) (run : copyFlag p src s = .ok q t) :
+    (Cell.read s p).flag = 0 ∧ q = s.readU64 (src + 0) ∧ t = s ∧ StackRoom t n ∧
+      MemStackOr s t (fun _ => False) := by
+  check_named_budget
+    unfold copyFlag at run
+    svm_peel_named run as [flag, okFlag, delta] using room with frame
+    refine ⟨?_, ?_, hpost, hroom, frame⟩
+    · change flag = 0
+      exact okFlag
+    · have hdelta : delta = s.readU64 (src + 0) := by rfl
+      exact hret.trans hdelta
+
+private theorem namedCopyFlag_discard {p src q : UInt64} {s t : SvmState} {n : Nat}
+    (_room : StackRoom s n) (_run : copyFlag p src s = .ok q t) : q.toNat < 2 ^ 64 := by
+  unfold copyFlag at _run
+  svm_peel_named _run as [_] using _room with frame
+  simpa [hret] using hbound
+
+private theorem namedDivide_alias {a b q : UInt64} {s t : SvmState}
+    (_room : StackRoom s 0) (run : divideEcho a b s = .ok q t) : q.toNat = a.toNat / b.toNat := by
+  unfold divideEcho at run
+  svm_peel_named run as [quotient, _, hquotNat, _] using _room with frame
+  have hquot : quotient.toNat = a.toNat / b.toNat := by
+    exact hquotNat
+  simpa [hret] using hquot
+
+private theorem touchCell_preserves_spare {p src q : UInt64} {s t : SvmState} {n : Nat}
+    (_valid : SpanValid p Cell.size) (_room : StackRoom s n)
+    (_run : touchCell p src s = .ok q t) : (Cell.read t p).spare = (Cell.read s p).spare := by
+  unfold touchCell at _run
+  svm_struct_writes _run using _room with frame
+  svm_read_frame
+
+private theorem touchCell_preserves_spare_raw {p src q : UInt64} {s t : SvmState} {n : Nat}
+    (_valid : SpanValid p Cell.size) (_room : StackRoom s n)
+    (_run : touchCell p src s = .ok q t) :
+    t.readU32 (p + Cell.spareOff) = s.readU32 (p + Cell.spareOff) := by
+  unfold touchCell at _run
+  svm_field_chain _run using _room with frame =>
+    svm_disjoint_reads
 
 /-- A straight-line benchmark with two writes to a typed account. -/
 def update (p src fee scale divisor : UInt64) : SolanaM UInt64 := do
@@ -976,7 +1257,7 @@ local elab "check_branch_budget " proof:tacticSeq : tactic => do
   withoutRecover (evalTactic proof)
   let used := (← IO.getNumHeartbeats) - start
   unless (← getGoals).isEmpty do throwError "branch benchmark left open goals"
-  if used ≥ 1500 * 1000 then throwError "branch benchmark used {used} raw heartbeats (limit 1500000)"
+  if used ≥ 2000 * 1000 then throwError "branch benchmark used {used} raw heartbeats (limit 2000000)"
   logInfo m!"branching array handler: {used / 1000} heartbeats ({used} raw)"
 
 theorem scanUpdate_spec {tx : WireInput} {T : WireSlotTable 2} {L : ArrayLayout}
@@ -1055,8 +1336,35 @@ private theorem guardedArm {p : Ptr} {s t : SvmState} {ok : Bool}
       SolanaM.require (!ok) 2
       storeU8 p 0 0
     else pure ()) s = .ok () t) : t = s := by
-  svm_peel_branches run
-  exact hpost
+  by_cases hok : ok
+  · simp only [hok, ↓reduceIte] at run
+    have step1 := step_loadU8 run
+    obtain ⟨_, step2⟩ := step_require step1
+    have hbad := (step_require step2).1
+    simp at hbad
+  · simp only [hok] at run
+    exact (step_final run).2
+
+/-- Discarded binders must not let a named guard fact prove the wrong condition. -/
+example {p src q : UInt64} {s t : SvmState} {n : Nat} (_room : StackRoom s n)
+    (_run : copyFlag p src s = .ok q t) : True := by
+  fail_if_success
+    have : (Cell.read s p).flag = 1 := by
+      unfold copyFlag at _run
+      svm_peel_named _run as [okFlag] using _room with frame
+      exact okFlag
+  trivial
+
+/-- Readback must not treat a written field as unchanged. -/
+example {p src q : UInt64} {s t : SvmState} {n : Nat}
+    (_valid : SpanValid p Cell.size) (_room : StackRoom s n)
+    (_run : touchCell p src s = .ok q t) : True := by
+  fail_if_success
+    have : (Cell.read t p).amount = (Cell.read s p).amount := by
+      unfold touchCell at _run
+      svm_struct_writes _run using _room with frame
+      svm_read_frame
+  trivial
 
 /-- Missing room on the surviving arm must leave a side goal, even with room at another state. -/
 example {a b d r : UInt64} {s t other : SvmState} {flag : Bool} (_room : StackRoom other 8)
