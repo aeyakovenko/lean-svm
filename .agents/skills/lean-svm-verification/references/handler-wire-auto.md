@@ -190,12 +190,12 @@ left by `svm_struct_writes` and `svm_field_chain` into `dirtyData`.
 #check PrefixCommitPost.untouched    -- clean prefix slot: database entry unchanged
 #check PrefixCommitPost.unchanged    -- any clean key that is present or read-only
 #check PrefixCommitPost.acct         -- any clean key: `acctOrEmpty` unchanged, no side condition
-#check PrefixCommitPost.metadata     -- every key: owner, lamports, executable and length preserved
+#check PrefixCommitPost.metadata     -- clean keys: owner, lamports, executable and length preserved
 ```
 
 `commitTx` materializes an absent writable account as the empty account. For that reason equality of
 the `accts` lookup on a trailing key needs presence or read-only (`unchanged`), while `acct` and
-`metadata` hold for every key.
+`metadata` holds for every clean key (`key ∉ dirty.keys`).
 
 ## Prefix v3 helpers
 

@@ -18,6 +18,7 @@ def DataLen.accepts : DataLen → Nat → Bool
   | .min k, len => k ≤ len
 
 structure SlotReq where
+  allowMissing : Bool := false
   owner? : Option Pubkey := none
   dataLen : DataLen := .min 0
   writable : Option Bool := none
@@ -56,9 +57,43 @@ def SlotReq.header (r : SlotReq) (s : SvmState) (p : AccountView) : Bool :=
     (s.mem (p + ABI.accIsWritableOffset) != 0) (s.mem (p + ABI.accIsSignerOffset) != 0)
     (s.readU32 (AccountView.dataPtr p))
 
+/-- A local reason that the empty-account image cannot satisfy a slot requirement. -/
+inductive RejectsEmpty (wr sg : Bool) (r : SlotReq) : Prop where
+  | owner (owner : Pubkey) (req : r.owner? = some owner) (ne : owner ≠ Pubkey.zero)
+  | dataLen (h : r.dataLen.accepts 0 = false)
+  | writable (req : r.writable = some true) (h : wr = false)
+  | signer (req : r.signer = some true) (h : sg = false)
+  | magic (h : r.magic.isSome = true)
+
+theorem RejectsEmpty.accepts_false {wr sg : Bool} {r : SlotReq}
+    (reject : RejectsEmpty wr sg r) : r.accepts Pubkey.zero 0 wr sg 0 = false := by
+  cases reject with
+  | owner owner req ne =>
+    simp [SlotReq.accepts, req, Option.all_some, beq_iff_eq, ne]
+  | dataLen h =>
+    simp [SlotReq.accepts, h]
+  | writable req h =>
+    simp [SlotReq.accepts, req, h]
+  | signer req h =>
+    simp [SlotReq.accepts, req, h]
+  | magic h =>
+    cases hm : r.magic with
+    | none =>
+        simp [hm] at h
+    | some m =>
+        simp [SlotReq.accepts, hm]
+
 /-- Exactly the database evidence needed for a descriptor that can accept the missing-account image. -/
 def EmptyEvidence (tx : WireInput) (T : WireSlotTable n) : Prop :=
   ∀ (i : Fin n) (hi : i.val < tx.metas.length),
+    (T.slot i).accepts Pubkey.zero 0 (metaIsWritable tx.metas tx.metas[i.val].key)
+      (tx.signers.contains tx.metas[i.val].key) 0 = true →
+    tx.chain.accts tx.metas[i.val].key ≠ none
+
+/-- Prefix bundles need presence only for slots that do not opt out with `allowMissing := true`. -/
+def PrefixPresenceEvidence (tx : WireInput) (T : WireSlotTable n) : Prop :=
+  ∀ (i : Fin n) (hi : i.val < tx.metas.length),
+    (T.slot i).allowMissing = false →
     (T.slot i).accepts Pubkey.zero 0 (metaIsWritable tx.metas tx.metas[i.val].key)
       (tx.signers.contains tx.metas[i.val].key) 0 = true →
     tx.chain.accts tx.metas[i.val].key ≠ none
@@ -69,6 +104,39 @@ theorem EmptyEvidence.ofLength {T : WireSlotTable n} {tx : WireInput}
   intro i _ checked
   simp [SlotReq.accepts, positive i] at checked
 
+/-- Any explicit proof that the empty-account image is rejected suffices. -/
+theorem EmptyEvidence.ofRejectsEmpty {T : WireSlotTable n} {tx : WireInput}
+    (reject : ∀ (i : Fin n) (hi : i.val < tx.metas.length),
+      (T.slot i).accepts Pubkey.zero 0 (metaIsWritable tx.metas tx.metas[i.val].key)
+        (tx.signers.contains tx.metas[i.val].key) 0 = false) : EmptyEvidence tx T := by
+  intro i hi ok
+  intro missing
+  have bad := reject i hi
+  cases bad.symm.trans ok
+
+theorem EmptyEvidence.ofWitness {T : WireSlotTable n} {tx : WireInput}
+    (reject : ∀ (i : Fin n) (hi : i.val < tx.metas.length),
+      RejectsEmpty (metaIsWritable tx.metas tx.metas[i.val].key)
+        (tx.signers.contains tx.metas[i.val].key) (T.slot i)) : EmptyEvidence tx T := by
+  apply EmptyEvidence.ofRejectsEmpty
+  intro i hi
+  exact (reject i hi).accepts_false
+
+theorem EmptyEvidence.ofOwnerWitness {T : WireSlotTable n} {tx : WireInput}
+    (reject : ∀ i,
+      (∃ owner, (T.slot i).owner? = some owner ∧ owner ≠ Pubkey.zero) ∨
+        (T.slot i).dataLen.accepts 0 = false ∨ (T.slot i).magic.isSome = true) :
+    EmptyEvidence tx T := by
+  intro i _ ok
+  rcases reject i with ⟨owner, req, ne⟩ | len | magic
+  · simp [SlotReq.accepts, req, Option.all_some, ne] at ok
+  · simp [SlotReq.accepts, len] at ok
+  · cases h : (T.slot i).magic with
+    | none =>
+        simp_all [SlotReq.accepts]
+    | some m =>
+        simp_all [SlotReq.accepts]
+
 /-- Declared owner, length or magic can independently rule out the empty System account. -/
 theorem EmptyEvidence.ofRequirements {T : WireSlotTable n} {tx : WireInput}
     (reject : ∀ i, (T.slot i).owner?.all (· == Pubkey.zero) = false ∨
@@ -77,12 +145,226 @@ theorem EmptyEvidence.ofRequirements {T : WireSlotTable n} {tx : WireInput}
   rcases reject i with owner | len | magic
   · simp [SlotReq.accepts, owner] at ok
   · simp [SlotReq.accepts, len] at ok
-  · cases h : (T.slot i).magic <;> simp_all [SlotReq.accepts]
+  · cases h : (T.slot i).magic with
+    | none =>
+        simp_all [SlotReq.accepts]
+    | some m =>
+        simp_all [SlotReq.accepts]
 
-macro "svm_wire_presence" : tactic => `(tactic| first
-  | assumption
-  | exact EmptyEvidence.ofLength (of_decide_eq_true rfl)
-  | exact EmptyEvidence.ofRequirements (of_decide_eq_true rfl))
+/-- Positive-size checks discharge conditional prefix presence for all such slots. -/
+theorem PrefixPresenceEvidence.ofLength {T : WireSlotTable n} {tx : WireInput}
+    (positive : ∀ i, (T.slot i).allowMissing = false → (T.slot i).dataLen.accepts 0 = false) :
+    PrefixPresenceEvidence tx T := by
+  intro i _ need checked
+  simp [SlotReq.accepts, positive i need] at checked
+
+/-- Owner, length or magic can independently rule out the empty image on required prefix slots. -/
+theorem PrefixPresenceEvidence.ofRequirements {T : WireSlotTable n} {tx : WireInput}
+    (reject : ∀ i, (T.slot i).allowMissing = false →
+      (T.slot i).owner?.all (· == Pubkey.zero) = false ∨
+        (T.slot i).dataLen.accepts 0 = false ∨ (T.slot i).magic.isSome = true) :
+    PrefixPresenceEvidence tx T := by
+  intro i _ need ok
+  rcases reject i need with owner | len | magic
+  · simp [SlotReq.accepts, owner] at ok
+  · simp [SlotReq.accepts, len] at ok
+  · cases h : (T.slot i).magic with
+    | none =>
+        simp_all [SlotReq.accepts]
+    | some m =>
+        simp_all [SlotReq.accepts]
+
+/-- Any explicit rejection proof discharges the conditional prefix presence obligation. -/
+theorem PrefixPresenceEvidence.ofRejectsEmpty {T : WireSlotTable n} {tx : WireInput}
+    (reject : ∀ (i : Fin n) (hi : i.val < tx.metas.length), (T.slot i).allowMissing = false →
+      (T.slot i).accepts Pubkey.zero 0 (metaIsWritable tx.metas tx.metas[i.val].key)
+        (tx.signers.contains tx.metas[i.val].key) 0 = false) :
+    PrefixPresenceEvidence tx T := by
+  intro i hi need ok
+  intro missing
+  have bad := reject i hi need
+  cases bad.symm.trans ok
+
+theorem PrefixPresenceEvidence.ofWitness {T : WireSlotTable n} {tx : WireInput}
+    (reject : ∀ (i : Fin n) (hi : i.val < tx.metas.length), (T.slot i).allowMissing = false →
+      RejectsEmpty (metaIsWritable tx.metas tx.metas[i.val].key)
+        (tx.signers.contains tx.metas[i.val].key) (T.slot i)) :
+    PrefixPresenceEvidence tx T := by
+  apply PrefixPresenceEvidence.ofRejectsEmpty
+  intro i hi need
+  exact (reject i hi need).accepts_false
+
+theorem PrefixPresenceEvidence.ofOwnerWitness {T : WireSlotTable n} {tx : WireInput}
+    (reject : ∀ i, (T.slot i).allowMissing = false →
+      (∃ owner, (T.slot i).owner? = some owner ∧ owner ≠ Pubkey.zero) ∨
+        (T.slot i).dataLen.accepts 0 = false ∨ (T.slot i).magic.isSome = true) :
+    PrefixPresenceEvidence tx T := by
+  apply PrefixPresenceEvidence.ofRequirements
+  intro i need
+  rcases reject i need with ⟨owner, req, ne⟩ | len | magic
+  · left
+    simp [req, Option.all_some, ne]
+  · exact Or.inr <| Or.inl len
+  · exact Or.inr <| Or.inr magic
+
+open Lean Elab Tactic Meta Macro
+
+private def finSize? (ty : Expr) : MetaM (Option Nat) := do
+  let ty ← whnf ty
+  if ty.isAppOfArity ``Fin 1 then
+    getNatValue? (ty.getArg! 0)
+  else
+    return none
+
+private partial def mkFinCasesDepth
+    (fuel : Nat)
+    (name : Name)
+    (body : TSyntax `Lean.Parser.Tactic.tacticSeq) : MacroM (TSyntax `Lean.Parser.Tactic.tacticSeq) := do
+  let i := mkIdent name
+  let target ← `(Lean.Parser.Tactic.elimTarget| $i:ident)
+  if fuel <= 1 then
+    let j := mkIdent (name.appendAfter "_tail")
+    let hj ← `(term| ($(j):ident).isLt)
+    `(tacticSeq| cases $target using Fin.cases with
+      | zero =>
+        $body
+      | succ $j:ident =>
+        exact False.elim (Nat.not_lt_zero _ $hj))
+  else
+    let jName := name.appendAfter "_tail"
+    let j := mkIdent jName
+    let rest ← mkFinCasesDepth (fuel - 1) jName body
+    `(tacticSeq| cases $target using Fin.cases with
+      | zero =>
+        $body
+      | succ $j:ident =>
+        $rest)
+
+private def tryCloseWith (stx : TSyntax `tactic) : TacticM Bool := do
+  let saved ← Tactic.saveState
+  try
+    evalTactic stx
+    if (← getGoals).isEmpty then
+      return true
+    saved.restore
+    return false
+  catch _ =>
+    saved.restore
+    return false
+
+private def normalizeRejectsEmptyGoal : TacticM Unit := withMainContext do
+  let goal ← getMainGoal
+  let target ← getMainTarget
+  let targetNew ←
+    if target.isAppOfArity ``RejectsEmpty 3 then
+      let args := target.getAppArgs
+      let reqNew ← withTransparency .all <| reduceAll (args[2]!)
+      pure <| mkAppN (mkConst ``RejectsEmpty) #[args[0]!, args[1]!, reqNew]
+    else
+      withTransparency .all <| reduceAll target
+  replaceMainGoal [← goal.change targetNew (checkDefEq := false)]
+
+syntax "svm_fin_cases " ident " => " tacticSeq : tactic
+
+elab_rules : tactic
+  | `(tactic| svm_fin_cases $i:ident => $body:tacticSeq) => withMainContext do
+      let some decl := (← getLCtx).findFromUserName? i.getId
+        | throwError "svm_fin_cases expected a local Fin variable"
+      let some fuel := (← finSize? decl.type)
+        | throwError "svm_fin_cases expected a local Fin variable"
+      let tac ← liftMacroM <| mkFinCasesDepth fuel decl.userName body
+      evalTactic tac
+
+elab "svm_rejects_empty" : tactic => do
+  normalizeRejectsEmptyGoal
+  if ← tryCloseWith (← `(tactic| assumption)) then
+    return
+  if ← tryCloseWith (← `(tactic| apply RejectsEmpty.dataLen
+      decide)) then
+    return
+  if ← tryCloseWith (← `(tactic| apply RejectsEmpty.magic
+      rfl)) then
+    return
+  if ← tryCloseWith (← `(tactic| apply RejectsEmpty.owner
+      · rfl
+      · assumption)) then
+    return
+  if ← tryCloseWith (← `(tactic| apply RejectsEmpty.writable
+      · rfl
+      · decide)) then
+    return
+  if ← tryCloseWith (← `(tactic| apply RejectsEmpty.signer
+      · rfl
+      · decide)) then
+    return
+  throwError "svm_rejects_empty could not find a rejecting witness"
+
+elab "svm_wire_presence" : tactic => do
+  if ← tryCloseWith (← `(tactic| assumption)) then
+    return
+  if ← tryCloseWith (← `(tactic| exact EmptyEvidence.ofLength (of_decide_eq_true rfl))) then
+    return
+  if ← tryCloseWith (← `(tactic| exact EmptyEvidence.ofRequirements (of_decide_eq_true rfl))) then
+    return
+  if ← tryCloseWith (← `(tactic| exact EmptyEvidence.ofOwnerWitness (by
+      intro i
+      svm_fin_cases i =>
+        first
+          | exact Or.inr <| Or.inl (by decide)
+          | exact Or.inr <| Or.inr rfl
+          | exact Or.inl ⟨_, rfl, by first | assumption | decide⟩))) then
+    return
+  if ← tryCloseWith (← `(tactic| exact EmptyEvidence.ofWitness (by
+      intro i hi
+      svm_fin_cases i =>
+        svm_rejects_empty))) then
+    return
+  if ← tryCloseWith (← `(tactic| exact EmptyEvidence.ofRejectsEmpty (by
+      intro i hi
+      svm_fin_cases i =>
+        apply Bool.eq_false_iff.mpr
+        intro h
+        dsimp at h
+        first
+          | simp [SlotReq.accepts, DataLen.accepts, *] at h
+          | omega))) then
+    return
+  throwError "svm_wire_presence could not prove presence for this slot table"
+
+elab "svm_prefix_presence" : tactic => do
+  if ← tryCloseWith (← `(tactic| assumption)) then
+    return
+  if ← tryCloseWith (← `(tactic| exact PrefixPresenceEvidence.ofLength (of_decide_eq_true rfl))) then
+    return
+  if ← tryCloseWith (← `(tactic| exact PrefixPresenceEvidence.ofRequirements (of_decide_eq_true rfl))) then
+    return
+  if ← tryCloseWith (← `(tactic| exact PrefixPresenceEvidence.ofOwnerWitness (by
+      intro i need
+      svm_fin_cases i =>
+        first
+          | cases need
+          | exact Or.inr <| Or.inl (by decide)
+          | exact Or.inr <| Or.inr rfl
+          | exact Or.inl ⟨_, rfl, by first | assumption | decide⟩))) then
+    return
+  if ← tryCloseWith (← `(tactic| exact PrefixPresenceEvidence.ofWitness (by
+      intro i hi need
+      svm_fin_cases i =>
+        first
+          | cases need
+          | svm_rejects_empty))) then
+    return
+  if ← tryCloseWith (← `(tactic| exact PrefixPresenceEvidence.ofRejectsEmpty (by
+      intro i hi need
+      svm_fin_cases i =>
+        apply Bool.eq_false_iff.mpr
+        intro h
+        dsimp at h
+        first
+          | simp [SlotReq.accepts, DataLen.accepts, *] at h
+          | omega))) then
+    return
+  throwError "svm_prefix_presence could not prove presence for this slot table"
 
 private def walk (strict : Bool) : {n : Nat} → (Fin n → SlotReq) → AccountView → SolanaM (Fin n → AccountView)
   | 0, _, _ => pure Fin.elim0
@@ -783,19 +1065,20 @@ structure PrefixWireBundle (tx : WireInput) (T : WireSlotTable n) (views : Fin n
   b : tx.Slots n
   parsed : PrefixParsed tx T views s
   canonical : ∀ i, b.nonDup i = true
-  lookup : ∀ i, tx.chain.accts (b.key i) = some (b.acct i)
+  source : ∀ i, tx.chain.acctOrEmpty (b.key i) = b.acct i
+  lookup : ∀ i, (T.slot i).allowMissing = false → tx.chain.accts (b.key i) = some (b.acct i)
   checked : ∀ i, (T.slot i).accepts (b.acct i).owner (b.acct i).data.size
     (metaIsWritable tx.metas (b.key i)) (tx.signers.contains (b.key i)) (byteArrayReadU32 (b.acct i).data 0)
 
 /-- An exact-count bundle is a prefix bundle with no trailing accounts. -/
 def WireBundle.toPrefix (w : WireBundle tx T views s) : PrefixWireBundle tx T views s :=
-  ⟨w.b, w.parsed.toPrefix, w.canonical, w.lookup, w.checked⟩
+  ⟨w.b, w.parsed.toPrefix, w.canonical, fun _ => rfl, fun i _ => w.lookup i, w.checked⟩
 
 namespace PrefixWireBundle
 
 /-- With marker checks disabled, only the keys of the first `n` metas must be distinct. -/
 def ofParsed (bounds : tx.Bounds) (parsed : PrefixParsed tx T views s)
-    (empty : EmptyEvidence tx T := by svm_wire_presence)
+    (present : PrefixPresenceEvidence tx T := by svm_prefix_presence)
     (keys : T.noDup = false → ((tx.metas.take n).map TxAccMeta.key).Nodup := by exact fun h => nomatch h) :
     PrefixWireBundle tx T views s := by
   let b : tx.Slots n := {
@@ -812,9 +1095,11 @@ def ofParsed (bounds : tx.Bounds) (parsed : PrefixParsed tx T views s)
           _ ((parsed.cursor i) ▸ parsed.marker i h) }
   have checked (i : Fin n) := (chainHeader (tx := tx) b i rfl (T.slot i)).symm.trans
     ((parsed.cursor i) ▸ parsed.header i)
-  refine ⟨b, parsed, fun _ => rfl, fun i => ?_, checked⟩
+  refine ⟨b, parsed, fun _ => rfl, fun _ => rfl, fun i => ?_, checked⟩
   cases h : tx.chain.accts (b.key i) with
-  | some a => exact congrArg some (TxCommitAuto.acctOrEmpty_eq h).symm
+  | some _ =>
+    intro _
+    exact congrArg some (TxCommitAuto.acctOrEmpty_eq h).symm
   | none =>
     have zero : b.acct i = emptyChainAcct (b.key i) := by
       change tx.chain.acctOrEmpty _ = _
@@ -822,21 +1107,22 @@ def ofParsed (bounds : tx.Bounds) (parsed : PrefixParsed tx T views s)
       rfl
     have check := checked i
     rw [zero] at check
-    exact (empty i (Nat.lt_of_lt_of_le i.isLt b.hLen) check h).elim
+    intro need
+    exact (present i (Nat.lt_of_lt_of_le i.isLt b.hLen) need check h).elim
 
 def ofParse (bounds : tx.Bounds) (run : parseAccountsPrefix T ACC_MEM_LO tx.pre = .ok views s)
-    (empty : EmptyEvidence tx T := by svm_wire_presence)
+    (present : PrefixPresenceEvidence tx T := by svm_prefix_presence)
     (keys : T.noDup = false → ((tx.metas.take n).map TxAccMeta.key).Nodup := by exact fun h => nomatch h) :
     PrefixWireBundle tx T views s :=
-  ofParsed bounds (parseAccountsPrefix_ok bounds run) empty keys
+  ofParsed bounds (parseAccountsPrefix_ok bounds run) present keys
 
 end PrefixWireBundle
 
 macro "svm_wire_extract_prefix" : tactic => `(tactic| first
   | exact PrefixWireBundle.ofParse (by assumption) (by assumption)
-      (by svm_wire_presence) (by first | assumption | exact fun h => nomatch h)
+      (by svm_prefix_presence) (by first | assumption | exact fun h => nomatch h)
   | exact PrefixWireBundle.ofParsed (by assumption) (by assumption)
-      (by svm_wire_presence) (by first | assumption | exact fun h => nomatch h))
+      (by svm_prefix_presence) (by first | assumption | exact fun h => nomatch h))
 
 namespace PrefixWireBundle
 
@@ -852,6 +1138,26 @@ theorem key_pre (i : Fin n) : accKey s (views i) = w.b.key i := by
   have same := congrArg (fun st => accKey st (w.b.slotPtr i.val)) w.parsed.state
   have key : accKey w.b.sPre (w.b.slotPtr i.val) = w.b.key i := (w.b.slot_info (w.canonical i)).2.2.2.1
   exact same.trans ((serializeTxWithCpi_accKey ..).trans key)
+
+theorem acctOrEmpty_pre (i : Fin n) : tx.chain.acctOrEmpty (w.b.key i) = w.b.acct i :=
+  w.source i
+
+theorem present (i : Fin n) (need : (T.slot i).allowMissing = false) :
+    tx.chain.accts (w.b.key i) ≠ none := by
+  intro missing
+  rw [w.lookup i need] at missing
+  cases missing
+
+theorem stableOfTable (i : Fin n)
+    (stable : (T.slot i).allowMissing = false ∨ (T.slot i).writable = some false) :
+    tx.chain.accts (w.b.key i) ≠ none ∨ metaIsWritable tx.metas (w.b.key i) = false := by
+  rcases stable with need | ro
+  · exact Or.inl (w.present i need)
+  · have h := w.checked i
+    simp only [SlotReq.accepts, Bool.and_eq_true] at h
+    have wr : metaIsWritable tx.metas (w.b.key i) = false := by
+      exact (beq_iff_eq.mp (by simpa only [ro, Option.all_some] using h.1.1.2)).symm
+    exact Or.inr wr
 
 theorem key_ne {i j : Fin n} (ne : i ≠ j) : w.b.key i ≠ w.b.key j :=
   w.b.key_ne ne (w.canonical i) (w.canonical j)
@@ -1145,10 +1451,14 @@ theorem ofFrame
   refine ⟨fun i wr => ?_, live, acctEq⟩
   by_cases hk : w.b.key i ∈ dirty.keys
   · exact read i hk wr
-  have same := live (w.b.key i) hk (by simp [w.lookup i])
+  have sameAcct : (tx.commit t).acctOrEmpty (w.b.key i) = w.b.acct i := by
+    exact (acctEq (w.b.key i) hk).trans (w.acctOrEmpty_pre i)
   have committed := commitTx_writable_at_slot tx.chain tx.metas tx.signers t wr
     (Nat.lt_of_lt_of_le i.isLt w.b.hLen) rfl (w.b.hNonDup i (w.canonical i))
-  have account := Option.some.inj (committed.symm.trans (same.trans (w.lookup i)))
+  have account :
+      readChainAcctFromSlot t (w.b.key i) (w.b.slotPtr i.val)
+        (tx.chain.acctOrEmpty (w.b.key i)).executable = w.b.acct i := by
+    exact (TxCommitAuto.acctOrEmpty_eq committed).symm.trans sameAcct
   let rb := readback_of_fields ⟨w.canonical i, wr⟩ (congrArg ChainAcct.owner account) (by
     have size := congrArg (fun a : ChainAcct => a.data.size) account
     simp only [readChainAcctFromSlot, readByteArray_size] at size
@@ -1415,11 +1725,14 @@ theorem unlisted {key : Pubkey} (outside : key ∉ tx.metas.map TxAccMeta.key) :
 
 include post
 
-/-- A clean prefix slot keeps its database entry: its presence is part of the bundle. -/
-theorem untouched {i : Fin n} (outside : i ∉ dirty.slots) (hExtra : w.b.key i ∉ dirty.extraKeys) :
+/-- A clean stable prefix slot keeps its database entry. -/
+theorem untouched {i : Fin n}
+    (stable : (T.slot i).allowMissing = false ∨ (T.slot i).writable = some false)
+    (outside : i ∉ dirty.slots) (hExtra : w.b.key i ∉ dirty.extraKeys) :
     (tx.commit t).accts (w.b.key i) = tx.chain.accts (w.b.key i) := by
-  exact post.present _ (PrefixDirty.cleanKeyOfSlot outside hExtra) fun missing =>
-    nomatch (w.lookup i).symm.trans missing
+  exact (w.stableOfTable i stable).elim
+    (post.present _ (PrefixDirty.cleanKeyOfSlot outside hExtra))
+    (readOnly (t := t))
 
 /-- Any key outside the dirty prefix slots, trailing or not, keeps its database entry if it is already
 present or read-only. An absent writable trailing account is materialized as the empty account: use `acct`. -/
@@ -1590,6 +1903,13 @@ private def two (pid : Pubkey) : WireSlotTable 2 where
     | 0 => { owner? := some pid, dataLen := .min 16, writable := some true }
     | _ => { owner? := some pid, dataLen := .min 80, magic := some 41, writable := some false }
 
+private def five (pid : Pubkey) : WireSlotTable 5 where
+  slot i := match i.val with
+    | 0 => { owner? := some pid, dataLen := .min 16, writable := some true }
+    | 1 => { owner? := some pid, writable := some false }
+    | 2 | 3 => { allowMissing := true, writable := some false, signer := some true }
+    | _ => { owner? := some pid, dataLen := .min 8, writable := some false }
+
 open Lean Elab Command in
 local elab "measure_wire " label:str decl:command : command => do
   let start ← IO.getNumHeartbeats
@@ -1681,8 +2001,38 @@ theorem prefix_write (tx : WireInput) {v : Fin 2 → AccountView} (bounds : tx.B
   have clean1 : (1 : Fin 2) ∉ dirty0.slots := by simp [dirty0]
   have extra1 : w.b.key (1 : Fin 2) ∉ dirty0.extraKeys := by simp [dirty0]
   exact ⟨(post.ownedStruct own (svm_codec Record) size).trans (Record.set_counter_read _ _ hv write),
-    kept.owner, kept.lamports, post.untouched (i := 1) clean1 extra1,
+    kept.owner, kept.lamports, post.untouched (i := 1) (Or.inl rfl) clean1 extra1,
     post.acct extra fun mem => other (List.mem_singleton.mp mem)⟩
+
+measure_wire "5-account prefix with unchecked signers and symbolic owner"
+example (tx : WireInput) (pidNe : tx.pid ≠ Pubkey.zero)
+    {v : Fin 5 → AccountView} (bounds : tx.Bounds)
+    (parse : parseAccountsPrefix (five tx.pid) ACC_MEM_LO tx.pre = .ok v s) :
+    PrefixWireBundle tx (five tx.pid) v s := by
+  exact PrefixWireBundle.ofParse bounds parse (present := by
+    apply PrefixPresenceEvidence.ofOwnerWitness
+    intro i need
+    cases i using Fin.cases with
+    | zero =>
+        exact Or.inl ⟨tx.pid, by simp [five], pidNe⟩
+    | succ i1 =>
+        cases i1 using Fin.cases with
+        | zero =>
+            exact Or.inl ⟨tx.pid, by simp [five], pidNe⟩
+        | succ i2 =>
+            cases i2 using Fin.cases with
+            | zero =>
+                cases need
+            | succ i3 =>
+                cases i3 using Fin.cases with
+                | zero =>
+                    cases need
+                | succ i4 =>
+                    cases i4 using Fin.cases with
+                    | zero =>
+                        exact Or.inl ⟨tx.pid, by simp [five], pidNe⟩
+                    | succ i5 =>
+                        exact False.elim (Nat.not_lt_zero _ i5.isLt))
 
 section PrefixSoundness
 
@@ -1749,6 +2099,32 @@ example : True := by
 
 end PrefixSoundness
 
+section OptionalPrefixSoundness
+
+variable {tx : WireInput} {v : Fin 5 → AccountView} {t : SvmState}
+  {w : PrefixWireBundle tx (five tx.pid) v s}
+
+local notation "dirty0" => ((([0] : List (Fin 5)) : PrefixDirty w))
+
+/-- A read-only unchecked slot still transports through `untouched` without a manual presence proof. -/
+example (post : PrefixCommitPost w dirty0 t) :
+    (tx.commit t).accts (w.b.key 2) = tx.chain.accts (w.b.key 2) := by
+  have _ : tx.chain.accts (w.b.key 2) ≠ none ∨ metaIsWritable tx.metas (w.b.key 2) = false := by
+    exact w.stableOfTable 2 (Or.inr rfl)
+  have clean2 : (2 : Fin 5) ∉ ((([0] : List (Fin 5)) : PrefixDirty w)).slots := by
+    simp
+  have extra2 : w.b.key (2 : Fin 5) ∉ ((([0] : List (Fin 5)) : PrefixDirty w)).extraKeys := by
+    simp
+  exact post.untouched (i := 2) (Or.inr rfl) clean2 extra2
+
+/-- The unchecked signer slot has no owner witness, so it cannot become an `OwnedSlot`. -/
+example : True := by
+  fail_if_success
+    have _ : OwnedSlot w tx.pid 2 := .ofTable rfl rfl
+  trivial
+
+end OptionalPrefixSoundness
+
 private def loose : WireSlotTable 2 where
   noDup := false
   slot i := if i.val = 0 then { dataLen := .min 1, writable := some true } else { dataLen := .min 1 }
@@ -1757,13 +2133,13 @@ private def loose : WireSlotTable 2 where
 example (tx : WireInput) {v : Fin 2 → AccountView} {s : SvmState} (bounds : tx.Bounds)
     (run : parseAccountsPrefix loose ACC_MEM_LO tx.pre = .ok v s)
     (keys : ((tx.metas.take 2).map TxAccMeta.key).Nodup) : PrefixWireBundle tx loose v s := by
-  exact PrefixWireBundle.ofParse bounds run (by svm_wire_presence) (fun _ => by assumption)
+  exact PrefixWireBundle.ofParse bounds run (by svm_prefix_presence) (fun _ => by assumption)
 
 example (tx : WireInput) {v : Fin 2 → AccountView} {s : SvmState} (_bounds : tx.Bounds)
     (_run : parseAccountsPrefix loose ACC_MEM_LO tx.pre = .ok v s) : True := by
   fail_if_success
     have _ : PrefixWireBundle tx loose v s := by
-      exact PrefixWireBundle.ofParse _bounds _run (by svm_wire_presence) (fun _ => by assumption)
+      exact PrefixWireBundle.ofParse _bounds _run (by svm_prefix_presence) (fun _ => by assumption)
   trivial
 
 open Harness

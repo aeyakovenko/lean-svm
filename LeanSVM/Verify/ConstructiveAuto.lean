@@ -39,7 +39,7 @@ private theorem readPubkey_of_eqHi {s1 s2 : SvmState} {lo p : UInt64}
     (hpLo : lo.toNat ≤ p.toNat) (hpNW : p.toNat + 32 ≤ 2 ^ 64) : readPubkey s2 p = readPubkey s1 p :=
   (readbackAbove hEq).readPubkey_eq_of_disj hpLo hpNW (fun _ _ h => h)
 /-! SPL Token v1 PDA-signed transfer liveness. -/
-private theorem accountHeaderAbove {s t : SvmState} {a : AccountView}
+theorem accountHeaderAbove {s t : SvmState} {a : AccountView}
     (h : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → t.mem x = s.mem x)
     (lo : STACK_MEM_HI.toNat ≤ a.toNat) (hi : a.toNat + 88 < 2 ^ 64) :
     t.readU64 (a + ABI.accDataLenOffset) = s.readU64 (a + ABI.accDataLenOffset) ∧
@@ -86,7 +86,7 @@ private def pda3Buffer {α : Type} (src mint dst auth : AccountView) (tag : UInt
   k p signers
 /-- Modular spec for the 104-byte PDA-3 signer-seeds + `accs4` stack buffer written by
   `CPI.tokenTransferCheckedSigned`. -/
-private theorem writePda3Sbuf_spec
+theorem writePda3Sbuf_spec
     (s : SvmState) (src mint dst auth : AccountView) (tagU32 : UInt32) (keySeedPtr : Ptr) (bump : UInt8)
     (hSpLo : 104 ≤ s.stackSp.toNat) :
     let sbuf := s.stackSp - 104
@@ -222,7 +222,7 @@ private theorem infoListClock (accounts : List AccountView) (p : Ptr)
     exact same.trans (ih (p + 56) tail)
 
 /-- Modular spec for the 344-byte `TransferChecked` CPI stack frame inside `CPI.cpiExecTransferChecked`. -/
-private theorem writeTransferCheckedBuf_spec
+theorem writeTransferCheckedBuf_spec
     (st : SvmState) (tokProg src mint dst auth : AccountView) (amount : UInt64) (dec : UInt8)
     (hSpLo : 344 ≤ st.stackSp.toNat) (hSpHi : st.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hSrcHi : STACK_MEM_HI.toNat ≤ src.toNat) (hSrcNW : src.toNat + 88 < 2 ^ 64)
@@ -343,7 +343,7 @@ private theorem writeTransferCheckedBuf_spec
     rw [instrOutside x (fit _ _ (by omega) (by omega)), infoOutside x (fit _ _ (by omega) (by omega)),
       metaOutside x (fit _ _ (by omega) (by omega)), dataOutside x (fit _ _ (by omega) (by omega))]
 /-- Prove `cpiSignedBySeeds` for a 3-seed PDA buffer written by `writePda3Sbuf_spec`. -/
-private theorem pda3_signedBySeeds_ok
+theorem pda3_signedBySeeds_ok
     (s stSbuf sPre : SvmState) (seed : Ptr) (authority : AccountView) (tagU32 : UInt32) (bump : UInt8) (sbuf : Ptr)
     (hCallerL : s.callerProgramId.length = 32) (hCidPre : sPre.callerProgramId = s.callerProgramId)
     (hSbufLo : 0 < sbuf.toNat) (hSbufHi : sbuf.toNat + 104 ≤ STACK_MEM_HI.toNat)
@@ -458,7 +458,7 @@ open Lean Elab Tactic in
 local elab "unfoldTransferChecked" : tactic => do
   let name := mkPrivateNameCore `LeanSVM.CPI `LeanSVM.CPI.cpiExecTransferChecked
   evalTactic (← `(tactic| unfold $(mkIdent name):ident))
-private theorem tokenTransferCheckedSigned_eq_body
+theorem tokenTransferCheckedSigned_eq_body
     (tokProg src mint dst auth : AccountView) (amt : UInt64) (dec : UInt8)
     (tag : UInt32) (seed : Ptr) (bump : UInt8) :
     CPI.tokenTransferCheckedSigned tokProg src mint dst auth amt dec tag seed bump =
@@ -487,7 +487,7 @@ private theorem tokenTransferChecked_eq_body
   simp only [accountBuffer, transferCheckedBody, transferCheckedBuffer, transferCheckedData,
     writeMetasList, writeInfosList, bind_assoc, pure_bind, u64_add_assoc, UInt64.reduceAdd]
 
-private theorem decodedDataLen (mem : UInt64 → UInt8) (p : Ptr) (n : Nat)
+theorem decodedDataLen (mem : UInt64 → UInt8) (p : Ptr) (n : Nat)
     {info : CpiAccountInfo} (member : info ∈ decodeCpiInfos mem p n) :
     memReadU64 mem (info.infoPtr + 16) = info.dataLen := by
   induction n generalizing p with
@@ -495,7 +495,7 @@ private theorem decodedDataLen (mem : UInt64 → UInt8) (p : Ptr) (n : Nat)
   | succ n ih =>
     rw [decodeCpiInfos, List.mem_cons] at member
     exact member.elim (fun h => h ▸ rfl) (ih (p + 56))
-private theorem cpiNoGrowth (mem next : UInt64 → UInt8) (inv : CpiInvocation) (infos : List CpiAccountInfo)
+theorem cpiNoGrowth (mem next : UInt64 → UInt8) (inv : CpiInvocation) (infos : List CpiAccountInfo)
     (sizes : ∀ info ∈ infos, memReadU64 next (info.infoPtr + 16) = info.dataLen) :
     cpiTotalDataIncrease mem next inv infos = 0 := by
   induction infos with
@@ -570,7 +570,7 @@ private theorem findPrivilege (mem : Ptr → UInt8) (key : Ptr) (infos : List Cp
         · exact ⟨other, tail, eq⟩
       · exact fun other member => allowed other (List.mem_cons_of_mem _ member)
 
-private theorem balanceWriteAllowed {s : SvmState} {inv : CpiInvocation} {proposed : Ptr → UInt8}
+theorem balanceWriteAllowed {s : SvmState} {inv : CpiInvocation} {proposed : Ptr → UInt8}
     {i : CpiAccountInfo} {idx : Nat} {x : Ptr}
     (member : i ∈ inv.infos) (wr : cpiCalleeIsWritable s.mem inv idx i = true)
     (own : memEq32 s.mem i.ownerPtr inv.progKeyPtr = true) (size : i.dataLen = 165)
@@ -880,7 +880,7 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
     readBalanceOfMemory postEq sb.noWrap callee.2.1,
     readBalanceOfMemory postEq db.noWrap callee.2.2⟩
 
-private theorem transferBodyRun {st t : SvmState} {token src mint dst auth : AccountView}
+theorem transferBodyRun {st t : SvmState} {token src mint dst auth : AccountView}
     {p signers amount : Ptr} {dec : UInt8}
     (h0 : st.readU64 (p + 0) = src) (h1 : st.readU64 (p + 8) = mint)
     (h2 : st.readU64 (p + 16) = dst) (h3 : st.readU64 (p + 24) = auth)

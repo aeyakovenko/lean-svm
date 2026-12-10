@@ -1445,6 +1445,21 @@ example {tx : WireInput} {v : Fin 1 → AccountView} {s t : SvmState} {src q : U
         (Cell.read s (w.b.dataPtr (0 : Fin 1).val)).amount := by svm_read_frame
   trivial
 
+/-- `svm_struct_writes` finds an in-scope `StackRoom` without an explicit `using` binder. -/
+example {tx : WireInput} {v : Fin 1 → AccountView} {s t : SvmState} {src q : UInt64}
+    (bounds : tx.Bounds) (parse : parseAccountsPrefix (cellPrefix tx.pid) ACC_MEM_LO tx.pre = .ok v s)
+    (run : touchCell (AccountView.dataPtr (v 0)) src s = .ok q t) : True := by
+  let w : PrefixWireBundle tx (cellPrefix tx.pid) v s := by svm_wire_extract_prefix
+  have _valid := w.fitSpan 0 (Nat.le_trans (by decide) (w.minLength 0 (k := 16) rfl) :
+    Cell.size.toNat ≤ (w.b.acct 0).data.size)
+  have _room := w.room (k := 0) (Nat.zero_le _)
+  rw [w.data_cursor 0] at run
+  unfold touchCell at run
+  svm_struct_writes run with frame
+  have _ : (Cell.read t (w.b.dataPtr (0 : Fin 1).val)).spare =
+      (Cell.read s (w.b.dataPtr (0 : Fin 1).val)).spare := by svm_read_frame
+  trivial
+
 /-- A footprint that leaves the slot's original data is not a commit footprint. -/
 example {tx : WireInput} {v : Fin 1 → AccountView} {s : SvmState} (w : PrefixWireBundle tx (cellPrefix tx.pid) v s)
     (_size : (w.b.acct 0).data.size = 16) : True := by
