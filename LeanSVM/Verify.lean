@@ -60,3 +60,4 @@ import LeanSVM.Verify.HandlerStepAuto
 import LeanSVM.Verify.TypedArrayAuto
 import LeanSVM.Verify.ConstructiveChainAuto
 import LeanSVM.Verify.CpiInvokeAuto
+import LeanSVM.Verify.CpiChainStepAuto

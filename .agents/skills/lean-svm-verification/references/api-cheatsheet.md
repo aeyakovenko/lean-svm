@@ -707,3 +707,7 @@ Open `LeanSVM.Verify.TxCommitAuto`. Reference: [tx-commit-auto.md](tx-commit-aut
 
 ## §38 `SharePoolMath` (`import LeanSVM.Verify.SharePoolMath`)
 - `PoolConfig` + `PoolConfig.SafeOffset` (`vAssets ≤ vShares`, `safeOffset_inflation_no_profit`), `mintShares`/`redeemAssets`/`burnSharesForAssets`, `UInt64` checked bridges, `SharePoolTrace` (`late_depositor_cash_floor`, `pool_solvent_invariant`), `ExitReceipt` (`onDeposit`/`onRequestExit`/`onCancelExit`/`onExecuteExitCapped`, `trace_reward_window_capped`, `cumulative_partial_exits_le_cap`, `requireCooldownElapsed64`).
+
+## §40 `CpiChainStepAuto` (`import LeanSVM.Verify.CpiChainStepAuto`)
+- `CalleeContract`, `CalleeFaithfulWitness`, `compose_caller_callee_step`: composes caller pre/post frames with a key-resolved PDA-authorized callee CPI through `commitTx`, lifting joint `Chain` invariants & clean-key preservation (1,000 hb benchmark).
+- `MultiProgTrace` (`directCalleeStep`, `callerViaCpiStep`, `advanceSlot`, `preserves`, `refines`): generic multi-program interleaved trace invariance & refinement.
