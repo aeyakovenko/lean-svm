@@ -197,6 +197,21 @@ left by `svm_struct_writes` and `svm_field_chain` into `dirtyData`.
 the `accts` lookup on a trailing key needs presence or read-only (`unchanged`), while `acct` and
 `metadata` hold for every key.
 
+## Prefix v3 helpers
+
+`PrefixDirty` splits the dirty support into checked prefix `slots` and trailing `extraKeys`.
+Use `PrefixCommitPost.ofFrame` or `ofAccountWrites` when a handler writes owned prefix data and
+also dirties a finite list of trailing CPI-written accounts.
+
+`PrefixWireBundle.transferSlots`, `transferContext`, `splBalance_pre` and `fullBundle` mirror the
+exact-count SPL helpers for prefix parsers. `PrefixCommitPost.ofSplTransfer` and
+`ofOptionalSplTransfer` then lift required or optional SPL transfers plus owned-slot writes into a
+single commit theorem.
+
+For ledger arguments, `prefix_sum_delta_lift`, `prefix_sum_invariant_lift` and
+`prefix_spl_sum_lift` play the same role as the exact-count sum combinators, but reason through
+`acctOrEmpty` so absent writable trailing keys stay generic.
+
 ## Build-time checks
 
 `Benchmark.four_write` parses four slots, commits a typed counter write, reads an array element from a

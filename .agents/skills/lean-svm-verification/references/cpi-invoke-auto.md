@@ -317,7 +317,8 @@ returns `AccMemUnchanged s t p len` in one application. Its side conditions are 
 the caller's stack pointer, that every view satisfies `inAccMem a 88`, and that each view is read-only, not owned
 by the callee, or has a data window that does not wrap past `2^64`. `callArgs_infos_below`,
 `metasFirst_infos_below`, `infosFirst_infos_below`, `unsigned_infos_below` and `CpiBufLayout.Fits.infos_below`
-discharge the first for the built-in and custom layouts. `preserve_caller_stack_window` takes an arbitrary disjointness fact instead.
+discharge the first for the built-in and custom layouts.
+`preserve_caller_stack_window` takes an arbitrary disjointness fact instead.
 Writeback updates the length cell of each info record, so a span overlapping the info array is not covered.
 `readU8`, `readU16`, `readU32`, `readU64` and `readPubkey` on the window read fields back without an
 account-memory `SpanValid`.
@@ -335,5 +336,7 @@ account-memory `SpanValid`.
 #check unsigned_infos_below
 ```
 
-The v3 benchmarks `callerLocalSurvives`, `allocatedLocalSurvives` and `unsignedLocalSurvives` run under a 2,000-heartbeat ceiling, and
-`#guard exerciseCallerStack` checks that runtime writeback drops a callee's proposed write to a caller local.
+The v3 benchmarks `callerLocalSurvives`, `allocatedLocalSurvives` and
+`unsignedLocalSurvives` run under a 2,000-heartbeat ceiling, and
+`#guard exerciseCallerStack` checks that runtime writeback drops a callee's
+proposed write to a caller local.

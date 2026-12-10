@@ -1411,9 +1411,15 @@ private theorem prefix_touchCell {tx : WireInput} {v : Fin 1 → AccountView} {s
     rw [w.data_cursor 0, w.key_pre 0] at *
     unfold touchCell at run
     svm_struct_writes run using _room with frame
-    have post : PrefixCommitPost w [0] t := .ofMemStackOr w (frame.weaken fun x hx => hx.elim
-      (w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size) x)
-      (w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size) x))
+    have amountDirty : ∀ x,
+        SymExec.WSpan (w.b.dataPtr (0 : Fin 1).val + Cell.amountOff) 8 x → dirtyData w.b [0] x :=
+      w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size)
+    have flagDirty : ∀ x,
+        SymExec.WSpan (w.b.dataPtr (0 : Fin 1).val + Cell.flagOff) 1 x → dirtyData w.b [0] x :=
+      w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size)
+    have post : PrefixCommitPost w ((([0] : List (Fin 1)) : PrefixDirty w)) t :=
+      .ofMemStackOr (dirty := ((([0] : List (Fin 1)) : PrefixDirty w))) w
+      (frame.weaken fun x hx => hx.elim (amountDirty x) (flagDirty x))
     have read : Cell.readBytes ((tx.commit t).acctOrEmpty (w.b.key 0)).data =
         Cell.read t (w.b.dataPtr (0 : Fin 1).val) :=
       post.ownedStruct own (svm_codec Cell) fit
@@ -1476,9 +1482,15 @@ example {tx : WireInput} {v : Fin 1 → AccountView} {s t : SvmState} {src q : U
   rw [w.data_cursor 0, w.key_pre 0] at *
   obtain ⟨raw, frame⟩ := touchCell_chain (w.fitSpan 0 (Nat.le_trans (by decide) size))
     (w.room (k := 0) (Nat.zero_le _)) run
-  have post : PrefixCommitPost w [0] t := .ofMemStackOr w (frame.weaken fun x hx => hx.elim
-    (w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size) x)
-    (w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size) x))
+  have amountDirty : ∀ x,
+      SymExec.WSpan (w.b.dataPtr (0 : Fin 1).val + Cell.amountOff) 8 x → dirtyData w.b [0] x :=
+    w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size)
+  have flagDirty : ∀ x,
+      SymExec.WSpan (w.b.dataPtr (0 : Fin 1).val + Cell.flagOff) 1 x → dirtyData w.b [0] x :=
+    w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size)
+  have post : PrefixCommitPost w ((([0] : List (Fin 1)) : PrefixDirty w)) t :=
+    .ofMemStackOr (dirty := ((([0] : List (Fin 1)) : PrefixDirty w))) w
+    (frame.weaken fun x hx => hx.elim (amountDirty x) (flagDirty x))
   exact ⟨(post.owned own).lamports, raw⟩
 
 end PrefixCompose

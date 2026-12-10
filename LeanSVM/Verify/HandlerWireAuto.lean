@@ -521,6 +521,12 @@ theorem transferContext (slots : TransferSlots w.b) :
 
 end WireBundle
 
+/-- Bridge committed account readback with the raw SPL balance field before and after a handler. -/
+structure TokenCommitBridge (key : Pubkey) (slot : AccountView) (pre post : ChainAcct)
+    (s t : SvmState) : Prop where
+  postBalance : post.splAmount = splBalance t slot
+  preBalance : splBalance s slot = pre.splAmount
+
 namespace WireCommitPost
 
 variable (w : WireBundle tx T views s) {dirty : List (Fin n)}
@@ -587,6 +593,13 @@ theorem readSplBalance {dirty : List (Fin n)} (post : WireCommitPost w dirty t) 
   rw [read.data_eq]
   have endBound := read.span_valid.2
   exact byteArrayReadU64_readByteArray _ _ _ _ fit (by omega)
+
+theorem spl_balance_readback_after_commit {dirty : List (Fin n)} (post : WireCommitPost w dirty t)
+    (i : Fin n) (wr : metaIsWritable tx.metas (w.b.key i) = true)
+    (fit : 72 ≤ (w.b.acct i).data.size) :
+    TokenCommitBridge (w.b.key i) (w.b.slotPtr i.val) (w.b.acct i)
+      ((tx.commit t).acctOrEmpty (w.b.key i)) s t := by
+  exact ⟨WireCommitPost.readSplBalance w post i wr fit, w.splBalance_pre i fit⟩
 
 theorem spl_conservation {src dst : Fin n} {mint auth : AccountView} {amt : UInt64}
     (spl : SplTransferPostGen s t (w.b.slotPtr src.val) mint (w.b.slotPtr dst.val) auth amt) :
@@ -957,6 +970,31 @@ theorem magicOf (i : Fin n) {m : UInt32} (req : (T.slot i).magic = some m) :
   simp only [req, Option.all_some, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at magic
   exact ⟨magic.1, magic.2.symm⟩
 
+theorem splBalance_pre (i : Fin n) (fit : 72 ≤ (w.b.acct i).data.size) :
+    splBalance s (w.b.slotPtr i.val) = (w.b.acct i).splAmount := by
+  have rd := serializeTx_slot_readU64 tx.chain tx.metas tx.signers tx.ix tx.pid w.b.hB
+    (Nat.lt_of_lt_of_le i.isLt w.b.hLen) (w.b.hNonDup i (w.canonical i)) 64 fit
+  have same : splBalance s (w.b.slotPtr i.val) = splBalance tx.pre (w.b.slotPtr i.val) :=
+    congrArg (fun st => splBalance st (w.b.slotPtr i.val)) w.parsed.state
+  change splBalance w.b.sPre (w.b.slotPtr i.val) = (w.b.acct i).splAmount at rd
+  exact same.trans ((splBalance_serializeTxWithCpi ..).trans rd)
+
+/-- Slot geometry from a checked prefix supplies the usual five-account transfer witness. -/
+def transferSlots (token src mint dst auth : Fin n) (ne : src ≠ dst)
+    (id : w.b.key token = splTokenProgId) : TransferSlots w.b :=
+  ⟨token, src, mint, dst, auth, w.canonical _, w.canonical _, w.canonical _, w.canonical _,
+    w.canonical _, ne, id⟩
+
+theorem transferContext (slots : TransferSlots w.b) :
+    AgaveAuto.TransferContext s (w.b.slotPtr slots.token.val) (w.b.slotPtr slots.source.val)
+      (w.b.slotPtr slots.mint.val) (w.b.slotPtr slots.destination.val)
+      (w.b.slotPtr slots.authority.val) :=
+  AgaveAuto.TransferContext.of_bundle (dirty := []) slots fun x _ => congrFun w.mem_pre x
+
+/-- The canonical full-transaction bundle shares the same serialized input as the checked prefix. -/
+def fullBundle (w : PrefixWireBundle tx T views s) : tx.Slots tx.metas.length :=
+  FrameAuto.CommitCoverage.fullBundle (progId := tx.pid) w.b.hB
+
 /-- A field write inside the original data of a dirty prefix slot lies in the commit footprint. This is the
 footprint shape produced by `svm_struct_writes` and `svm_field_chain` for typed setters. -/
 theorem dirty_of_field {dirty : List (Fin n)} {i : Fin n} (hi : i ∈ dirty) {off : UInt64} {width : Nat}
@@ -999,32 +1037,136 @@ theorem flag_pre (o : OwnedSlot w owner i) : s.mem (views i + ABI.accIsWritableO
 
 end OwnedSlot
 
+/-- Dirty support for a prefix handler: owned prefix slots plus any additional dirty account keys. -/
+structure PrefixDirty (w : PrefixWireBundle tx T views s) where
+  slots : List (Fin n)
+  extraKeys : List Pubkey := []
+
+namespace PrefixDirty
+
+variable {w : PrefixWireBundle tx T views s}
+
+instance : Coe (List (Fin n)) (PrefixDirty w) where
+  coe slots := ⟨slots, []⟩
+
+/-- Prefix-slot dirty keys followed by any explicitly declared extra dirty keys. -/
+def keys (dirty : PrefixDirty w) : List Pubkey :=
+  dirtyKeys w.b dirty.slots ++ dirty.extraKeys
+
+theorem mem_keys_iff {dirty : PrefixDirty w} {key : Pubkey} :
+    key ∈ dirty.keys ↔ key ∈ dirtyKeys w.b dirty.slots ∨ key ∈ dirty.extraKeys := by
+  simp [keys]
+
+theorem cleanPrefix {dirty : PrefixDirty w} {key : Pubkey} (clean : key ∉ dirty.keys) :
+    key ∉ dirtyKeys w.b dirty.slots := by
+  intro hk
+  exact clean ((mem_keys_iff (dirty := dirty)).2 (Or.inl hk))
+
+theorem cleanKeyOfSlot {dirty : PrefixDirty w} {i : Fin n} (hSlot : i ∉ dirty.slots)
+    (hExtra : w.b.key i ∉ dirty.extraKeys) : w.b.key i ∉ dirty.keys := by
+  intro hk
+  rcases (mem_keys_iff (dirty := dirty)).1 hk with hk | hk
+  · obtain ⟨j, hj, hEq⟩ := List.mem_map.mp hk
+    exact w.key_ne (fun h : j = i => hSlot (h ▸ hj)) hEq
+  · exact hExtra hk
+
+theorem mem_keys_of_slot {dirty : PrefixDirty w} {i : Fin n} (hi : i ∈ dirty.slots) :
+    w.b.key i ∈ dirty.keys :=
+  (mem_keys_iff (dirty := dirty)).2 (Or.inl (List.mem_map_of_mem hi))
+
+theorem mem_keys_of_extra {dirty : PrefixDirty w} {key : Pubkey} (hi : key ∈ dirty.extraKeys) :
+    key ∈ dirty.keys :=
+  (mem_keys_iff (dirty := dirty)).2 (Or.inr hi)
+
+/-- Add more dirty prefix slots while preserving the explicit trailing dirty keys. -/
+def addSlots (dirty : PrefixDirty w) (more : List (Fin n)) : PrefixDirty w :=
+  ⟨more ++ dirty.slots, dirty.extraKeys⟩
+
+def slotNats (dirty : PrefixDirty w) : List Nat :=
+  ((List.finRange tx.metas.length).filter fun i =>
+    (w.fullBundle.nonDup i) && dirty.keys.contains (w.fullBundle.key i)).map Fin.val
+
+/-- Full-slot footprint of every canonical transaction account whose key is dirty. -/
+def footprint (dirty : PrefixDirty w) : Ptr → Prop :=
+  (w.fullBundle).inDirtySlots dirty.slotNats
+
+theorem mem_slotNats_iff {dirty : PrefixDirty w} {i : Fin tx.metas.length} :
+    i.val ∈ dirty.slotNats ↔ w.fullBundle.nonDup i = true ∧ w.fullBundle.key i ∈ dirty.keys := by
+  unfold slotNats
+  constructor
+  · intro hi
+    obtain ⟨j, hj, hEq⟩ := List.mem_map.mp hi
+    have hji : j = i := Fin.ext hEq
+    have hj' := List.mem_filter.mp hj
+    have hPred : (w.fullBundle.nonDup j && dirty.keys.contains (w.fullBundle.key j)) = true := by
+      simpa [List.mem_finRange] using hj'.2
+    simpa [hji, Bool.and_eq_true, List.contains_iff_mem] using hPred
+  · intro hi
+    apply List.mem_map_of_mem
+    apply List.mem_filter.mpr
+    refine ⟨by simp, ?_⟩
+    simp only [Bool.and_eq_true, List.contains_iff_mem]
+    exact hi
+
+theorem footprint_key {dirty : PrefixDirty w} {i : Fin tx.metas.length}
+    (hi : i.val ∈ dirty.slotNats) : w.fullBundle.key i ∈ dirty.keys :=
+  (mem_slotNats_iff (dirty := dirty)).1 hi |>.2
+
+end PrefixDirty
+
 /-- Commit facts of a prefix handler whose account writes stay inside the data of `dirty` prefix slots.
 `written` covers every writable prefix slot. `present` and `acct` cover every other key of the transaction,
 including the unchecked trailing accounts. -/
-structure PrefixCommitPost (w : PrefixWireBundle tx T views s) (dirty : List (Fin n)) (t : SvmState) : Prop where
+structure PrefixCommitPost (w : PrefixWireBundle tx T views s) (dirty : PrefixDirty w)
+    (t : SvmState) : Prop where
   written : ∀ i, metaIsWritable tx.metas (w.b.key i) = true → SlotReadback w.b t i ∧
     ((tx.commit t).acctOrEmpty (w.b.key i)).lamports = (w.b.acct i).lamports
-  present : ∀ key ∉ dirtyKeys w.b dirty, tx.chain.accts key ≠ none → (tx.commit t).accts key = tx.chain.accts key
-  acct : ∀ key ∉ dirtyKeys w.b dirty, (tx.commit t).acctOrEmpty key = tx.chain.acctOrEmpty key
+  present : ∀ key ∉ dirty.keys, tx.chain.accts key ≠ none → (tx.commit t).accts key = tx.chain.accts key
+  acct : ∀ key ∉ dirty.keys, (tx.commit t).acctOrEmpty key = tx.chain.acctOrEmpty key
 
 namespace PrefixCommitPost
 
-variable (w : PrefixWireBundle tx T views s) {dirty : List (Fin n)}
+variable (w : PrefixWireBundle tx T views s) {dirty : PrefixDirty w}
 
 private theorem emptyData {d : ByteArray} (zero : d.size = 0) : d = ByteArray.empty := by
   cases d with
   | mk a => exact congrArg ByteArray.mk (Array.eq_empty_of_size_eq_zero zero)
 
+/-- Lift exact clean-key account facts plus dirty-slot readbacks to the prefix commit record. -/
+theorem ofFrame
+    (live : ∀ key, key ∉ dirty.keys → tx.chain.accts key ≠ none →
+      (tx.commit t).accts key = tx.chain.accts key)
+    (acctEq : ∀ key, key ∉ dirty.keys →
+      (tx.commit t).acctOrEmpty key = tx.chain.acctOrEmpty key)
+    (read : ∀ i, w.b.key i ∈ dirty.keys → metaIsWritable tx.metas (w.b.key i) = true →
+      SlotReadback w.b t i ∧
+        ((tx.commit t).acctOrEmpty (w.b.key i)).lamports = (w.b.acct i).lamports) :
+    PrefixCommitPost w dirty t := by
+  refine ⟨fun i wr => ?_, live, acctEq⟩
+  by_cases hk : w.b.key i ∈ dirty.keys
+  · exact read i hk wr
+  have same := live (w.b.key i) hk (by simp [w.lookup i])
+  have committed := commitTx_writable_at_slot tx.chain tx.metas tx.signers t wr
+    (Nat.lt_of_lt_of_le i.isLt w.b.hLen) rfl (w.b.hNonDup i (w.canonical i))
+  have account := Option.some.inj (committed.symm.trans (same.trans (w.lookup i)))
+  let rb := readback_of_fields ⟨w.canonical i, wr⟩ (congrArg ChainAcct.owner account) (by
+    have size := congrArg (fun a : ChainAcct => a.data.size) account
+    simp only [readChainAcctFromSlot, readByteArray_size] at size
+    exact size)
+  exact ⟨rb, rb.lamports_eq_read.trans (congrArg ChainAcct.lamports account)⟩
+
 /-- The one lifter: an owned-slot bundle and a single frame give every commit fact. No hypothesis mentions
 the account count, the trailing accounts, or their duplicate markers. -/
-theorem ofMemStackOr (frame : MemStackOr s t (dirtyData w.b dirty)) : PrefixCommitPost w dirty t := by
-  have mem : MemStackOr w.b.sPre t (dirtyData w.b dirty) :=
+theorem ofMemStackOr (frame : MemStackOr s t (dirtyData w.b dirty.slots)) :
+    PrefixCommitPost w dirty t := by
+  have mem : MemStackOr w.b.sPre t (dirtyData w.b dirty.slots) :=
     fun x hx => (frame x hx).trans (congrFun w.mem_pre x)
-  have present {key : Pubkey} {a : ChainAcct} (clean : key ∉ dirtyKeys w.b dirty)
+  have present {key : Pubkey} {a : ChainAcct} (clean : key ∉ dirty.keys)
       (old : tx.chain.accts key = some a) : (tx.commit t).accts key = some a := by
+    have cleanPrefix : key ∉ dirtyKeys w.b dirty.slots := PrefixDirty.cleanPrefix clean
     refine commitTx_unchanged_of_not_dirtyKey_some tx.chain tx.metas tx.signers tx.ix tx.pid t
-      (· ∈ dirtyKeys w.b dirty) w.b.hB (fun x lo out => mem x fun region => ?_) clean old
+      (· ∈ dirtyKeys w.b dirty.slots) w.b.hB (fun x lo out => mem x fun region => ?_)
+      cleanPrefix old
     have stack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
     rcases region with below | data
     · omega
@@ -1032,12 +1174,10 @@ theorem ofMemStackOr (frame : MemStackOr s t (dirtyData w.b dirty)) : PrefixComm
       obtain ⟨d, hd, eq⟩ := List.mem_map.mp hi
       exact out i.val (Nat.lt_of_lt_of_le i.isLt w.b.hLen) (w.b.hNonDup i nd)
         (List.mem_map.mpr ⟨d, hd, congrArg w.b.key (Fin.ext eq)⟩) inside
-  refine ⟨fun i wr => readback_of_header ⟨w.canonical i, wr⟩
-    (w.b.hdr_unchanged_of_inDirtyDataSlots mem (w.canonical i)), fun key clean live => ?_, fun key clean => ?_⟩
-  · cases old : tx.chain.accts key with
-    | none => exact absurd old live
-    | some a => exact present clean old
-  · cases old : tx.chain.accts key with
+  have view : ∀ key, key ∉ dirty.keys → (tx.commit t).acctOrEmpty key = tx.chain.acctOrEmpty key := by
+    intro key clean
+    have cleanPrefix : key ∉ dirtyKeys w.b dirty.slots := PrefixDirty.cleanPrefix clean
+    cases old : tx.chain.accts key with
     | some a =>
       unfold Chain.acctOrEmpty
       rw [present clean old, old]
@@ -1049,38 +1189,215 @@ theorem ofMemStackOr (frame : MemStackOr s t (dirtyData w.b dirty)) : PrefixComm
       | true =>
         obtain ⟨m, hm, hit⟩ := List.any_eq_true.mp wr
         simp only [Bool.and_eq_true, beq_iff_eq] at hit
-        obtain ⟨j, hj, rfl, nd⟩ := txAccSpecs_exists_nonDup_of_mem tx.chain tx.metas tx.signers ⟨m, hm, hit.1⟩
-        let F : tx.Slots tx.metas.length := FrameAuto.CommitCoverage.fullBundle w.b.hB
+        obtain ⟨j, hj, rfl, nd⟩ := txAccSpecs_exists_nonDup_of_mem tx.chain tx.metas tx.signers
+          ⟨m, hm, hit.1⟩
+        let F := w.fullBundle
         let jF : Fin tx.metas.length := ⟨j, hj⟩
         have ndF : F.nonDup jF = true := (FrameAuto.CommitCoverage.full_nonDup w.b.hB jF).2 nd
-        have memF : MemStackOr F.sPre t (F.inDirtyDataSlots (dirty.map Fin.val)) := by
+        have memF : MemStackOr F.sPre t (F.inDirtyDataSlots (dirty.slots.map Fin.val)) := by
           refine mem.weaken fun x hx => ?_
           obtain ⟨i, hi, ndi, inside⟩ := hx
           exact ⟨⟨i.val, Nat.lt_of_lt_of_le i.isLt w.b.hLen⟩, hi,
             (FrameAuto.CommitCoverage.full_nonDup w.b.hB _).2 (w.b.hNonDup i ndi), inside⟩
-        obtain ⟨rb, lam⟩ := readback_of_header (b := F) ⟨ndF, wr⟩ (F.hdr_unchanged_of_inDirtyDataSlots memF ndF)
+        obtain ⟨rb, lam⟩ := readback_of_header (b := F) ⟨ndF, wr⟩
+          (F.hdr_unchanged_of_inDirtyDataSlots memF ndF)
         have blank : tx.chain.acctOrEmpty (tx.metas[j]'hj).key =
-            { key := (tx.metas[j]'hj).key, owner := Pubkey.zero, lamports := 0, data := ByteArray.empty,
-              executable := false } := by
+            { key := (tx.metas[j]'hj).key, owner := Pubkey.zero, lamports := 0,
+              data := ByteArray.empty, executable := false } := by
           simp only [Chain.acctOrEmpty, old]
         have size := rb.data_size_eq
         change _ = (tx.chain.acctOrEmpty (tx.metas[j]'hj).key).data.size at size
         rw [blank]
         exact chainAcct_ext ((tx.commit t).keysConsistent _ _ rb.lookup)
-          (rb.owner_eq.trans (congrArg ChainAcct.owner blank)) (lam.trans (congrArg ChainAcct.lamports blank))
+          (rb.owner_eq.trans (congrArg ChainAcct.owner blank))
+          (lam.trans (congrArg ChainAcct.lamports blank))
           (emptyData (size.trans (congrArg (fun a : ChainAcct => a.data.size) blank)))
           (rb.executable_eq.trans (congrArg ChainAcct.executable blank))
+  exact ofFrame w
+    (fun key clean live => by
+      cases old : tx.chain.accts key with
+      | none => exact absurd old live
+      | some a => simpa [old] using present (key := key) (a := a) clean old)
+    view fun i _ wr =>
+    readback_of_header ⟨w.canonical i, wr⟩ (w.b.hdr_unchanged_of_inDirtyDataSlots mem (w.canonical i))
 
-theorem ofStepFrame {k : Nat} (frame : StepFrame (dirtyData w.b dirty) k s t) : PrefixCommitPost w dirty t :=
+theorem ofStepFrame {k : Nat} (frame : StepFrame (dirtyData w.b dirty.slots) k s t) :
+    PrefixCommitPost w dirty t :=
   ofMemStackOr w (frame.to_memStackOr (w.room (k := 0) (Nat.zero_le _)).2)
 
-theorem ofWritesWithin {m : SolanaM α} {a : α} (writes : WritesWithin (stackOrRegion (dirtyData w.b dirty)) m)
+theorem ofWritesWithin {m : SolanaM α} {a : α}
+    (writes : WritesWithin (stackOrRegion (dirtyData w.b dirty.slots)) m)
     (run : m s = .ok a t) : PrefixCommitPost w dirty t :=
   ofMemStackOr w (MemStackOr.of_writesWithin writes run)
 
-theorem ofDataWrites {m : SolanaM α} {a : α} (writes : WritesWithin (dirtyData w.b dirty) m)
+theorem ofDataWrites {m : SolanaM α} {a : α} (writes : WritesWithin (dirtyData w.b dirty.slots) m)
     (run : m s = .ok a t) : PrefixCommitPost w dirty t :=
   ofMemStackOr w (MemStackOr.of_acc_writesWithin writes run)
+
+/-- Dirty keys may write whole account frames as long as every clean key stays untouched. -/
+theorem ofAccountWrites
+    (frame : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → ¬ dirty.footprint x → t.mem x = s.mem x)
+    (headers : ∀ i, metaIsWritable tx.metas (w.b.key i) = true → w.b.key i ∈ dirty.keys →
+      accOwner t (w.b.slotPtr i.val) = (w.b.acct i).owner ∧
+      t.readU64 (w.b.slotPtr i.val + ABI.accLamportsOffset) = (w.b.acct i).lamports ∧
+      (t.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset)).toNat = (w.b.acct i).data.size) :
+    PrefixCommitPost w dirty t := by
+  have memAbove : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → ¬ dirty.footprint x →
+      t.mem x = tx.pre.mem x := by
+    intro x lo clean
+    exact (frame x lo clean).trans (congrFun w.mem_pre x)
+  have live : ∀ key, key ∉ dirty.keys → tx.chain.accts key ≠ none →
+      (tx.commit t).accts key = tx.chain.accts key := by
+    intro key clean old
+    cases hOld : tx.chain.accts key with
+    | none => exact absurd hOld old
+    | some a =>
+      refine commitTx_unchanged_of_not_dirtyKey_some tx.chain tx.metas tx.signers tx.ix tx.pid t
+        (fun k => k ∈ dirty.keys) w.b.hB ?_ clean hOld
+      intro x lo out
+      apply memAbove x lo
+      intro hDirty
+      obtain ⟨i, hi, hnd, inside⟩ := hDirty
+      exact out i.val i.isLt ((FrameAuto.CommitCoverage.full_nonDup w.b.hB i).1 hnd)
+        (PrefixDirty.footprint_key (w := w) (dirty := dirty) hi) inside
+  have view : ∀ key, key ∉ dirty.keys → (tx.commit t).acctOrEmpty key = tx.chain.acctOrEmpty key := by
+    intro key clean
+    cases old : tx.chain.accts key with
+    | some a =>
+      unfold Chain.acctOrEmpty
+      rw [live key clean (by simp [old]), old]
+    | none =>
+      cases wr : metaIsWritable tx.metas key with
+      | false =>
+        unfold Chain.acctOrEmpty
+        rw [commitTx_readOnly_eq tx.chain tx.metas tx.signers t wr]
+      | true =>
+        obtain ⟨m, hm, hit⟩ := List.any_eq_true.mp wr
+        simp only [Bool.and_eq_true, beq_iff_eq] at hit
+        obtain ⟨j, hj, rfl, nd⟩ := txAccSpecs_exists_nonDup_of_mem tx.chain tx.metas tx.signers
+          ⟨m, hm, hit.1⟩
+        let jF : Fin tx.metas.length := ⟨j, hj⟩
+        have hndF : w.fullBundle.nonDup jF = true := (FrameAuto.CommitCoverage.full_nonDup w.b.hB jF).2 nd
+        have cleanJ : jF.val ∉ dirty.slotNats := by
+          intro hjDirty
+          exact clean (PrefixDirty.footprint_key (w := w) (dirty := dirty) hjDirty)
+        have hHeader : AccMemUnchanged w.fullBundle.sPre t (w.fullBundle.slotPtr jF.val) 88 := by
+          intro x hx
+          have lo : ACC_MEM_LO.toNat ≤ x.toNat := by
+            have base := (w.fullBundle.slot_info hndF).1
+            unfold inSpan at hx
+            omega
+          have cleanX : ¬ dirty.footprint x := by
+            intro hDirty
+            obtain ⟨k, hk, hndk, hInK⟩ := hDirty
+            by_cases hEq : k = jF
+            · exact cleanJ (hEq ▸ hk)
+            · have hNe : k.val ≠ jF.val := fun hVal => hEq (Fin.ext hVal)
+              have hFullJ : inSlotFull (w.fullBundle.slotPtr jF.val) (w.fullBundle.acct jF).data.size x := by
+                have hx' := hx
+                have h88 : (88 : UInt64).toNat = 88 := rfl
+                unfold inSpan at hx'
+                rw [h88] at hx'
+                unfold inSlotFull inSpanNat
+                exact ⟨hx'.1, by omega⟩
+              exact inSlotFull_disjoint_of_ne tx.chain tx.metas tx.signers tx.ix tx.pid w.b.hB
+                k.isLt jF.isLt hNe ((FrameAuto.CommitCoverage.full_nonDup w.b.hB k).1 hndk) nd hFullJ hInK
+          exact ((frame x lo cleanX).trans (congrFun w.mem_pre x)).symm
+        obtain ⟨rb, lam⟩ := readback_of_header (b := w.fullBundle)
+          ⟨hndF, wr⟩ hHeader
+        have blank : tx.chain.acctOrEmpty (tx.metas[j]'hj).key =
+            { key := (tx.metas[j]'hj).key, owner := Pubkey.zero, lamports := 0,
+              data := ByteArray.empty, executable := false } := by
+          simp only [Chain.acctOrEmpty, old]
+        have size := rb.data_size_eq
+        change _ = (tx.chain.acctOrEmpty (tx.metas[j]'hj).key).data.size at size
+        rw [blank]
+        exact chainAcct_ext ((tx.commit t).keysConsistent _ _ rb.lookup)
+          (rb.owner_eq.trans (congrArg ChainAcct.owner blank))
+          (lam.trans (congrArg ChainAcct.lamports blank))
+          (emptyData (size.trans (congrArg (fun a : ChainAcct => a.data.size) blank)))
+          (rb.executable_eq.trans (congrArg ChainAcct.executable blank))
+  exact ofFrame w live view fun i hk wr =>
+    let facts := headers i wr hk
+    let rb := readback_of_fields ⟨w.canonical i, wr⟩ facts.1 facts.2.2
+    ⟨rb, rb.lamports_eq_read.trans facts.2.1⟩
+
+open SplTransferAuto
+
+/-- Specialize `ofAccountWrites` to one required SPL transfer between two checked prefix slots. -/
+theorem ofSplTransfer {src dst : Fin n} {mint auth : AccountView} {amt : UInt64}
+    (frame : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat →
+      ¬ (PrefixDirty.addSlots dirty [src, dst]).footprint x → t.mem x = s.mem x)
+    (headers : ∀ i, metaIsWritable tx.metas (w.b.key i) = true →
+      w.b.key i ∈ (PrefixDirty.addSlots dirty [src, dst]).keys → i ≠ src → i ≠ dst →
+      accOwner t (w.b.slotPtr i.val) = (w.b.acct i).owner ∧
+      t.readU64 (w.b.slotPtr i.val + ABI.accLamportsOffset) = (w.b.acct i).lamports ∧
+      (t.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset)).toNat = (w.b.acct i).data.size)
+    (srcLamports : ((tx.commit t).acctOrEmpty (w.b.key src)).lamports = (w.b.acct src).lamports)
+    (dstLamports : ((tx.commit t).acctOrEmpty (w.b.key dst)).lamports = (w.b.acct dst).lamports)
+    (spl : SplTransferPostGen s t (w.b.slotPtr src.val) mint (w.b.slotPtr dst.val) auth amt) :
+    PrefixCommitPost w (PrefixDirty.addSlots dirty [src, dst]) t := by
+  apply ofAccountWrites (w := w) (dirty := PrefixDirty.addSlots dirty [src, dst]) frame
+  intro i wr hk
+  have aligned (j : Fin n) (owner : accOwner t (w.b.slotPtr j.val) = accOwner s (w.b.slotPtr j.val))
+      (size : t.readU64 (w.b.slotPtr j.val + ABI.accDataLenOffset) =
+        s.readU64 (w.b.slotPtr j.val + ABI.accDataLenOffset))
+      (lamports : ((tx.commit t).acctOrEmpty (w.b.key j)).lamports = (w.b.acct j).lamports)
+      (writable : metaIsWritable tx.metas (w.b.key j) = true) :
+      accOwner t (w.b.slotPtr j.val) = (w.b.acct j).owner ∧
+        t.readU64 (w.b.slotPtr j.val + ABI.accLamportsOffset) = (w.b.acct j).lamports ∧
+        (t.readU64 (w.b.slotPtr j.val + ABI.accDataLenOffset)).toNat = (w.b.acct j).data.size := by
+    have rb := readback_of_fields ⟨w.canonical j, writable⟩ (owner.trans (w.owner_pre j))
+      ((congrArg UInt64.toNat size).trans (w.len_pre j))
+    exact ⟨owner.trans (w.owner_pre j), rb.lamports_eq_read.symm.trans lamports,
+      (congrArg UInt64.toNat size).trans (w.len_pre j)⟩
+  by_cases hs : i = src
+  · subst i
+    exact aligned src (spl.srcOwner.trans spl.pre.2.2.1.symm)
+      (spl.srcLen.trans spl.pre.2.2.2.2.1.symm) srcLamports wr
+  by_cases hd : i = dst
+  · subst i
+    exact aligned dst (spl.dstOwner.trans spl.pre.2.2.2.1.symm)
+      (spl.dstLen.trans spl.pre.2.2.2.2.2.1.symm) dstLamports wr
+  exact headers i wr hk hs hd
+
+inductive OptionalSplTransferPostGen (s t : SvmState) (src : Ptr) (mint dst auth : AccountView)
+    (amt : UInt64) : Type where
+  | none
+  | some (post : SplTransferPostGen s t src mint dst auth amt)
+
+/-- The optional-transfer version adds `src` and `dst` only when the transfer postcondition is present. -/
+theorem ofOptionalSplTransfer {src dst : Fin n} {mint auth : AccountView} {amt : UInt64}
+    (spl : OptionalSplTransferPostGen s t (w.b.slotPtr src.val) mint (w.b.slotPtr dst.val) auth amt)
+    (frame : match spl with
+      | .some _ => ∀ x, ACC_MEM_LO.toNat ≤ x.toNat →
+          ¬ (PrefixDirty.addSlots dirty [src, dst]).footprint x → t.mem x = s.mem x
+      | .none => ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → ¬ dirty.footprint x → t.mem x = s.mem x)
+    (headers : match spl with
+      | .some _ => ∀ i, metaIsWritable tx.metas (w.b.key i) = true →
+          w.b.key i ∈ (PrefixDirty.addSlots dirty [src, dst]).keys → i ≠ src → i ≠ dst →
+          accOwner t (w.b.slotPtr i.val) = (w.b.acct i).owner ∧
+            t.readU64 (w.b.slotPtr i.val + ABI.accLamportsOffset) = (w.b.acct i).lamports ∧
+            (t.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset)).toNat = (w.b.acct i).data.size
+      | .none => ∀ i, metaIsWritable tx.metas (w.b.key i) = true → w.b.key i ∈ dirty.keys →
+          accOwner t (w.b.slotPtr i.val) = (w.b.acct i).owner ∧
+            t.readU64 (w.b.slotPtr i.val + ABI.accLamportsOffset) = (w.b.acct i).lamports ∧
+            (t.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset)).toNat = (w.b.acct i).data.size)
+    (lamports : match spl with
+      | .some _ =>
+          ((tx.commit t).acctOrEmpty (w.b.key src)).lamports = (w.b.acct src).lamports ∧
+            ((tx.commit t).acctOrEmpty (w.b.key dst)).lamports = (w.b.acct dst).lamports
+      | .none => True) :
+    PrefixCommitPost w
+      (match spl with | .some _ => PrefixDirty.addSlots dirty [src, dst] | .none => dirty) t := by
+  cases spl with
+  | none =>
+    simpa using ofAccountWrites (w := w) (dirty := dirty) frame headers
+  | some spl =>
+    have srcLamports := lamports.1
+    have dstLamports := lamports.2
+    simpa using ofSplTransfer (w := w) (dirty := dirty) (src := src) (dst := dst)
+      (mint := mint) (auth := auth) (amt := amt) frame headers srcLamports dstLamports spl
 
 variable {w} (post : PrefixCommitPost w dirty t)
 
@@ -1099,37 +1416,59 @@ theorem unlisted {key : Pubkey} (outside : key ∉ tx.metas.map TxAccMeta.key) :
 include post
 
 /-- A clean prefix slot keeps its database entry: its presence is part of the bundle. -/
-theorem untouched {i : Fin n} (outside : i ∉ dirty) :
+theorem untouched {i : Fin n} (outside : i ∉ dirty.slots) (hExtra : w.b.key i ∉ dirty.extraKeys) :
     (tx.commit t).accts (w.b.key i) = tx.chain.accts (w.b.key i) := by
-  refine post.present _ (fun mem => ?_) (fun missing => nomatch (w.lookup i).symm.trans missing)
-  obtain ⟨j, hj, eq⟩ := List.mem_map.mp mem
-  exact w.key_ne (fun e : j = i => outside (e ▸ hj)) eq
+  exact post.present _ (PrefixDirty.cleanKeyOfSlot outside hExtra) fun missing =>
+    nomatch (w.lookup i).symm.trans missing
 
 /-- Any key outside the dirty prefix slots, trailing or not, keeps its database entry if it is already
 present or read-only. An absent writable trailing account is materialized as the empty account: use `acct`. -/
-theorem unchanged {key : Pubkey} (clean : key ∉ dirtyKeys w.b dirty)
+theorem unchanged {key : Pubkey} (clean : key ∉ dirty.keys)
     (stable : tx.chain.accts key ≠ none ∨ metaIsWritable tx.metas key = false) :
     (tx.commit t).accts key = tx.chain.accts key :=
   stable.elim (post.present key clean) (readOnly (t := t))
 
-/-- Owner, lamports, executable bit and data length of every account in the database are preserved. -/
-theorem metadata (key : Pubkey) :
+/-- Owner, lamports, executable bit and data length are preserved outside the dirty key set. -/
+theorem metadata {key : Pubkey} (clean : key ∉ dirty.keys) :
     ((tx.commit t).acctOrEmpty key).owner = (tx.chain.acctOrEmpty key).owner ∧
       ((tx.commit t).acctOrEmpty key).lamports = (tx.chain.acctOrEmpty key).lamports ∧
       ((tx.commit t).acctOrEmpty key).executable = (tx.chain.acctOrEmpty key).executable ∧
       ((tx.commit t).acctOrEmpty key).data.size = (tx.chain.acctOrEmpty key).data.size := by
-  by_cases mem : key ∈ dirtyKeys w.b dirty
-  · obtain ⟨i, _, rfl⟩ := List.mem_map.mp mem
-    cases wr : metaIsWritable tx.metas (w.b.key i) with
-    | false =>
-      have same := TxCommitAuto.acctOrEmpty_congr (readOnly (t := t) wr)
-      rw [same]
-      exact ⟨rfl, rfl, rfl, rfl⟩
-    | true =>
-      obtain ⟨rb, lam⟩ := post.written i wr
-      exact ⟨rb.owner_eq, lam, rb.executable_eq, rb.data_size_eq⟩
-  · rw [post.acct key mem]
-    exact ⟨rfl, rfl, rfl, rfl⟩
+  rw [post.acct key clean]
+  exact ⟨rfl, rfl, rfl, rfl⟩
+
+theorem readSplBalance (i : Fin n) (wr : metaIsWritable tx.metas (w.b.key i) = true)
+    (fit : 72 ≤ (w.b.acct i).data.size) :
+    ((tx.commit t).acctOrEmpty (w.b.key i)).splAmount = splBalance t (w.b.slotPtr i.val) := by
+  have read := post.written i wr
+  unfold ChainAcct.splAmount
+  rw [read.1.data_eq]
+  have endBound := read.1.span_valid.2
+  exact byteArrayReadU64_readByteArray _ _ _ _ fit (by omega)
+
+theorem spl_balance_readback_after_commit (i : Fin n)
+    (wr : metaIsWritable tx.metas (w.b.key i) = true) (fit : 72 ≤ (w.b.acct i).data.size) :
+    TokenCommitBridge (w.b.key i) (w.b.slotPtr i.val) (w.b.acct i)
+      ((tx.commit t).acctOrEmpty (w.b.key i)) s t := by
+  exact ⟨post.readSplBalance i wr fit, w.splBalance_pre i fit⟩
+
+theorem spl_conservation {src dst : Fin n} {mint auth : AccountView} {amt : UInt64}
+    (spl : SplTransferPostGen s t (w.b.slotPtr src.val) mint (w.b.slotPtr dst.val) auth amt) :
+    ((tx.commit t).acctOrEmpty (w.b.key src)).splAmount.toNat +
+      ((tx.commit t).acctOrEmpty (w.b.key dst)).splAmount.toNat =
+      (w.b.acct src).splAmount.toNat + (w.b.acct dst).splAmount.toNat := by
+  have transport (i : Fin n) (wr : s.mem (w.b.slotPtr i.val + ABI.accIsWritableOffset) ≠ 0)
+      (len : s.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset) = 165) :
+      TokenCommitBridge (w.b.key i) (w.b.slotPtr i.val) (w.b.acct i)
+        ((tx.commit t).acctOrEmpty (w.b.key i)) s t := by
+    have size := (congrArg UInt64.toNat len).symm.trans (w.len_pre i)
+    have fit : 72 ≤ (w.b.acct i).data.size := size ▸ (by decide : 72 ≤ (165 : UInt64).toNat)
+    have atView : s.mem (views i + ABI.accIsWritableOffset) ≠ 0 := w.cursor i ▸ wr
+    exact post.spl_balance_readback_after_commit i ((w.writable i).mp atView) fit
+  have srcB := transport src spl.pre.1 spl.pre.2.2.2.2.1
+  have dstB := transport dst spl.pre.2.1 spl.pre.2.2.2.2.2.1
+  rw [srcB.postBalance, dstB.postBalance, ← srcB.preBalance, ← dstB.preBalance]
+  exact spl.effect.conserves
 
 theorem readStruct (i : Fin n) (wr : metaIsWritable tx.metas (w.b.key i) = true)
     (codec : TypedStructCodec α) (fit : codec.size.toNat ≤ (w.b.acct i).data.size) :
@@ -1165,8 +1504,60 @@ theorem ownedStruct {owner : Pubkey} {i : Fin n} (o : OwnedSlot w owner i)
 
 end PrefixCommitPost
 
+/-- Signed change of an `acctOrEmpty`-based observable on a finite accounting domain. -/
+def ChainAccountViewDelta (c c' : Chain) (f : Pubkey → ChainAcct → Int) (keys : List Pubkey) : Int :=
+  (keys.map (fun k => f k (c'.acctOrEmpty k))).sum - (keys.map (fun k => f k (c.acctOrEmpty k))).sum
+
+/-- Only dirty keys contribute to an `acctOrEmpty`-based delta in prefix mode. -/
+theorem prefix_sum_delta_lift {w : PrefixWireBundle tx T views s} {dirty : PrefixDirty w}
+    (post : PrefixCommitPost w dirty t) (f : Pubkey → ChainAcct → Int) (keys : List Pubkey) :
+    ChainAccountViewDelta tx.chain (tx.commit t) f keys =
+      ChainAccountViewDelta tx.chain (tx.commit t) f (keys.filter dirty.keys.contains) := by
+  induction keys with
+  | nil => rfl
+  | cons k ks ih =>
+    unfold ChainAccountViewDelta at *
+    by_cases mem : k ∈ dirty.keys
+    · simp only [List.filter_cons_of_pos (List.contains_iff_mem.mpr mem), List.map_cons, List.sum_cons]
+      omega
+    · have no : ¬ dirty.keys.contains k = true := mem ∘ List.contains_iff_mem.mp
+      simp only [List.filter_cons_of_neg no, List.map_cons, List.sum_cons, post.acct k mem]
+      omega
+
+theorem prefix_sum_invariant_lift {w : PrefixWireBundle tx T views s} {dirty : PrefixDirty w}
+    (post : PrefixCommitPost w dirty t) (f : Pubkey → ChainAcct → Int) (keys : List Pubkey)
+    (balanced : ChainAccountViewDelta tx.chain (tx.commit t) f (keys.filter dirty.keys.contains) = 0) :
+    (keys.map (fun k => f k ((tx.commit t).acctOrEmpty k))).sum =
+      (keys.map (fun k => f k (tx.chain.acctOrEmpty k))).sum := by
+  exact Int.sub_eq_zero.mp ((prefix_sum_delta_lift post f keys).trans balanced)
+
+/-- A finite ledger may interleave clean keys with a prefix SPL transfer and extra dirty accounts. -/
+theorem prefix_spl_sum_lift (w : PrefixWireBundle tx T views s) {dirty : PrefixDirty w}
+    {src dst : Fin n} {mint auth : AccountView} {amt : UInt64}
+    (post : PrefixCommitPost w (PrefixDirty.addSlots dirty [src, dst]) t)
+    (spl : SplTransferAuto.SplTransferPostGen s t (w.b.slotPtr src.val) mint (w.b.slotPtr dst.val) auth amt)
+    (keys : List Pubkey)
+    (domain : keys.filter (PrefixDirty.keys (PrefixDirty.addSlots dirty [src, dst])).contains =
+      [w.b.key src, w.b.key dst]) :
+    (keys.map (fun k => tokenUnits k ((tx.commit t).accts k))).sum =
+      (keys.map (fun k => tokenUnits k (tx.chain.accts k))).sum := by
+  have stable : (keys.map (fun k => (((tx.commit t).acctOrEmpty k).splAmount.toNat : Int))).sum =
+      (keys.map (fun k => (((tx.chain.acctOrEmpty k).splAmount.toNat : Int)))).sum := by
+    exact prefix_sum_invariant_lift (post := post) (f := fun _ a => (a.splAmount.toNat : Int)) keys <| by
+      rw [domain]
+      have balance := congrArg Int.ofNat (PrefixCommitPost.spl_conservation post spl)
+      simp only [ChainAccountViewDelta, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil,
+        Int.add_zero]
+      exact Int.sub_eq_zero.mpr balance
+  simpa [tokenUnits_lookup] using stable
+
 /-- Close a `PrefixCommitPost` goal from a frame in the local context. -/
 macro "svm_wire_commit_prefix" ppSpace colGt w:term : tactic => `(tactic| first
+  | exact PrefixCommitPost.ofOptionalSplTransfer $w (by assumption) (by assumption) (by assumption) (by assumption)
+  | exact PrefixCommitPost.ofSplTransfer $w (by assumption) (by assumption) (by assumption)
+      (by assumption) (by assumption)
+  | exact PrefixCommitPost.ofFrame $w (by assumption) (by assumption) (by assumption)
+  | exact PrefixCommitPost.ofAccountWrites $w (by assumption) (by assumption)
   | exact PrefixCommitPost.ofStepFrame $w (by assumption)
   | exact PrefixCommitPost.ofMemStackOr $w (by assumption)
   | exact PrefixCommitPost.ofWritesWithin $w (by assumption) (by assumption)
@@ -1270,6 +1661,7 @@ theorem prefix_write (tx : WireInput) {v : Fin 2 → AccountView} (bounds : tx.B
       (tx.commit t).accts (accKey s (v 1)) = tx.chain.accts (accKey s (v 1)) ∧
       (tx.commit t).acctOrEmpty extra = tx.chain.acctOrEmpty extra := by
   let w : PrefixWireBundle tx (two tx.pid) v s := by svm_wire_extract_prefix
+  let dirty0 : PrefixDirty w := ([0] : List (Fin 2))
   have own : OwnedSlot w tx.pid 0 := .ofTable rfl rfl
   have size := w.minLength 0 (k := 16) rfl
   have hv := w.fitSpan 0 (width := Record.size) size
@@ -1280,27 +1672,32 @@ theorem prefix_write (tx : WireInput) {v : Fin 2 → AccountView} (bounds : tx.B
   have frame : StepFrame (dirtyData w.b [0]) 0 s t :=
     fr.weaken (inDirtyDataSlots_of_wspan w.b List.mem_cons_self (w.canonical 0)
       (Nat.le_trans (by decide : 8 ≤ 16) size))
-  have post : PrefixCommitPost w [0] t := by svm_wire_commit_prefix w
+  have post : PrefixCommitPost w dirty0 t := by
+    change PrefixCommitPost w (([0] : List (Fin 2)) : PrefixDirty w) t
+    svm_wire_commit_prefix w
   rw [w.key_pre 0] at other
   rw [w.key_pre 0, w.key_pre 1, w.data_cursor 0]
   have kept := post.owned own
+  have clean1 : (1 : Fin 2) ∉ dirty0.slots := by simp [dirty0]
+  have extra1 : w.b.key (1 : Fin 2) ∉ dirty0.extraKeys := by simp [dirty0]
   exact ⟨(post.ownedStruct own (svm_codec Record) size).trans (Record.set_counter_read _ _ hv write),
-    kept.owner, kept.lamports, post.untouched (by decide),
+    kept.owner, kept.lamports, post.untouched (i := 1) clean1 extra1,
     post.acct extra fun mem => other (List.mem_singleton.mp mem)⟩
 
 section PrefixSoundness
 
 variable {tx : WireInput} {v : Fin 2 → AccountView} {w : PrefixWireBundle tx (two tx.pid) v s}
 
+local notation "dirty0" => ((([0] : List (Fin 2)) : PrefixDirty w))
+
 /-- A clean key keeps its database entry once it is known to be present. -/
-example (post : PrefixCommitPost w [0] t) {key : Pubkey} (clean : key ∉ dirtyKeys w.b [0])
+example (post : PrefixCommitPost w dirty0 t) {key : Pubkey} (clean : key ∉ PrefixDirty.keys dirty0)
     (live : tx.chain.accts key ≠ none) : (tx.commit t).accts key = tx.chain.accts key := by
-  first
-    | exact post.present key clean (by assumption)
-    | exact post.unchanged clean (by assumption)
+  exact post.unchanged clean (Or.inl live)
 
 /-- Without presence the same script must fail: `commitTx` materializes an absent writable trailing account. -/
-example (_post : PrefixCommitPost w [0] t) {key : Pubkey} (_clean : key ∉ dirtyKeys w.b [0]) : True := by
+example (_post : PrefixCommitPost w dirty0 t) {key : Pubkey}
+    (_clean : key ∉ PrefixDirty.keys dirty0) : True := by
   fail_if_success
     have : (tx.commit t).accts key = tx.chain.accts key := by
       first
@@ -1331,12 +1728,15 @@ example (bounds : tx.Bounds) (parse : parseAccountsPrefix (two tx.pid) ACC_MEM_L
   trivial
 
 /-- The lifter accepts a frame over the dirty data and rejects one over a wider footprint. -/
-example (frame : MemStackOr s t (dirtyData w.b [0])) : PrefixCommitPost w [0] t := by
+example (frame : MemStackOr s t (dirtyData w.b [0])) : PrefixCommitPost w dirty0 t := by
+  change PrefixCommitPost w (([0] : List (Fin 2)) : PrefixDirty w) t
   svm_wire_commit_prefix w
 
 example (_frame : MemStackOr s t (fun _ => True)) : True := by
   fail_if_success
-    have _ : PrefixCommitPost w [0] t := by svm_wire_commit_prefix w
+    have _ : PrefixCommitPost w dirty0 t := by
+      change PrefixCommitPost w (([0] : List (Fin 2)) : PrefixDirty w) t
+      svm_wire_commit_prefix w
   trivial
 
 /-- Ownership of a slot is read from the table: the read-only slot is not an owned slot. -/
