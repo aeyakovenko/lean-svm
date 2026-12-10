@@ -307,3 +307,33 @@ Committed callee-owned writes and read-only frames read back directly through `S
 
 The v2 benchmark suite exercises `metasBeforeInfosAccMem`, `unsignedForwardWitness`, and `customSlicesSignedForward`
 against `STACK_MEM_HI` accounts under a strict 1,500-heartbeat ceiling, alongside `#guard exerciseV2Calls`.
+
+## Caller-stack frame windows below `STACK_MEM_HI`
+
+`CallerStackWindow s p len` is a live caller local: `s.stackSp ≤ p` and `p + len ≤ STACK_MEM_HI`. Build it with
+`CallerStackWindow.of_alloc` from an aligned `stackAlloc`, narrow it with `sub`, and carry it down the stack with
+`descend` or `of_stepFrame`. `CpiInvokeSpec.preserve_caller_stack` (and `CpiForwardSpec.preserve_caller_stack`)
+returns `AccMemUnchanged s t p len` in one application. Its side conditions are that the info array lies below
+the caller's stack pointer, that every view satisfies `inAccMem a 88`, and that each view is read-only, not owned
+by the callee, or has a data window that does not wrap past `2^64`. `callArgs_infos_below`,
+`metasFirst_infos_below`, `infosFirst_infos_below`, `unsigned_infos_below` and `CpiBufLayout.Fits.infos_below`
+discharge the first for the built-in and custom layouts. `preserve_caller_stack_window` takes an arbitrary disjointness fact instead.
+Writeback updates the length cell of each info record, so a span overlapping the info array is not covered.
+`readU8`, `readU16`, `readU32`, `readU64` and `readPubkey` on the window read fields back without an
+account-memory `SpanValid`.
+
+```lean
+#check CallerStackWindow
+#check CallerStackWindow.of_alloc
+#check CallerStackWindow.readU64
+#check cpiAccountWritable_false_of_outside
+#check cpiAccountWritable_false_of_callerStack
+#check CpiInvokeSpec.preserve_caller_stack_window
+#check CpiInvokeSpec.preserve_caller_stack
+#check CpiForwardSpec.preserve_caller_stack
+#check metasFirst_infos_below
+#check unsigned_infos_below
+```
+
+The v3 benchmarks `callerLocalSurvives`, `allocatedLocalSurvives` and `unsignedLocalSurvives` run under a 2,000-heartbeat ceiling, and
+`#guard exerciseCallerStack` checks that runtime writeback drops a callee's proposed write to a caller local.

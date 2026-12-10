@@ -3295,10 +3295,11 @@ theorem SignedCpiCallSpec.writeback_lamports {call : CpiCallArgs} {u t : SvmStat
   rw [hWr]
   rfl
 
-/-- Exclude `x` in `[STACK_MEM_HI, 2^64)` from an account's write window by read-only flag or disjointness. -/
-theorem cpiAccountWritable_false_of_disjoint {mem prop : Ptr → UInt8} {inv : CpiInvocation}
+/-- Exclude any `x` outside the info record's length cell from an account's write window, by read-only flag
+or field-by-field disjointness. The address may lie on either side of `STACK_MEM_HI`. -/
+theorem cpiAccountWritable_false_of_outside {mem prop : Ptr → UInt8} {inv : CpiInvocation}
     {s : SvmState} {a : AccountView} {ip x : Ptr}
-    (hip : ip.toNat + 24 ≤ STACK_MEM_HI.toNat) (hx : STACK_MEM_HI.toNat ≤ x.toNat)
+    (hip : ip.toNat + 24 ≤ STACK_MEM_HI.toNat) (hx : x.toNat < ip.toNat + 16 ∨ ip.toNat + 24 ≤ x.toNat)
     (ha : AccWindow a)
     (disj : s.readU8 (a + ABI.accIsWritableOffset) = 0 ∨
       ((x.toNat < (a + ABI.accLamportsOffset).toNat ∨ (a + ABI.accLamportsOffset).toNat + 8 ≤ x.toNat) ∧
@@ -3365,7 +3366,7 @@ theorem cpiAccountWritable_false_of_disjoint {mem prop : Ptr → UInt8} {inv : C
               · omega
             · omega
           have d1 := dSub (P := a.ownerPtr) (W := 32) (by omega) hOwn
-          have d2 := dSub (P := ip + 16) (W := 8) (by omega) (Or.inr (by omega))
+          have d2 := dSub (P := ip + 16) (W := 8) (by omega) (hx.imp (by omega) (by omega))
           have d3 := dSub (P := a + ABI.accLamportsOffset + 8) (W := 8) (by omega) hDl
           have mlLe := mlMax (memReadU64 prop (ip + 16))
           have d4 := dSub (P := a.dataPtr)
@@ -3381,6 +3382,24 @@ theorem cpiAccountWritable_false_of_disjoint {mem prop : Ptr → UInt8} {inv : C
         · have hf : memEq32 mem a.ownerPtr inv.progKeyPtr = false := Bool.eq_false_iff.mpr hOwnFlag
           simp only [AccountView.ownerPtr] at hf ⊢
           simp [hf]
+
+/-- Exclude `x` in `[STACK_MEM_HI, 2^64)` from an account's write window by read-only flag or disjointness. -/
+theorem cpiAccountWritable_false_of_disjoint {mem prop : Ptr → UInt8} {inv : CpiInvocation}
+    {s : SvmState} {a : AccountView} {ip x : Ptr}
+    (hip : ip.toNat + 24 ≤ STACK_MEM_HI.toNat) (hx : STACK_MEM_HI.toNat ≤ x.toNat)
+    (ha : AccWindow a)
+    (disj : s.readU8 (a + ABI.accIsWritableOffset) = 0 ∨
+      ((x.toNat < (a + ABI.accLamportsOffset).toNat ∨ (a + ABI.accLamportsOffset).toNat + 8 ≤ x.toNat) ∧
+       (memEq32 mem a.ownerPtr inv.progKeyPtr = false ∨
+         ((x.toNat < a.ownerPtr.toNat ∨ a.ownerPtr.toNat + 32 ≤ x.toNat) ∧
+          (x.toNat < (a + ABI.accLamportsOffset + 8).toNat ∨ (a + ABI.accLamportsOffset + 8).toNat + 8 ≤ x.toNat) ∧
+          a.dataPtr.toNat + (s.readU64 (a + ABI.accDataLenOffset)).toNat +
+            MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64 ∧
+          (x.toNat < a.dataPtr.toNat ∨
+            a.dataPtr.toNat + (s.readU64 (a + ABI.accDataLenOffset)).toNat +
+              MAX_PERMITTED_DATA_INCREASE.toNat ≤ x.toNat))))) :
+    cpiAccountWritable mem prop inv (expectedCpiInfo s ip a) x = false :=
+  cpiAccountWritable_false_of_outside hip (Or.inr (Nat.le_trans hip hx)) ha disj
 
 private theorem infoMember_window {s : SvmState} {info : CpiAccountInfo} (p : Ptr) (views : List AccountView)
     (bound : p.toNat + 56 * views.length ≤ STACK_MEM_HI.toNat)
@@ -4445,6 +4464,240 @@ end CpiMarshalForward
 
 end CpiForwardSection
 
+/-! ## Caller-stack frame windows below `STACK_MEM_HI` -/
+
+section CallerStackWindows
+
+open WireAuto.CpiBufAuto (inAccMem)
+
+/-- A live caller-stack span `[p, p + len)`: at or above the caller's stack pointer, entirely below
+`STACK_MEM_HI`. Local buffers of the calling handler have this shape. -/
+structure CallerStackWindow (s : SvmState) (p len : Ptr) : Prop where
+  live : s.stackSp.toNat ≤ p.toNat
+  top : p.toNat + len.toNat ≤ STACK_MEM_HI.toNat
+
+namespace CallerStackWindow
+
+variable {s s' t : SvmState} {p len off : Ptr}
+
+/-- The buffer returned by an aligned `stackAlloc` is a caller-stack window of the allocating frame. -/
+theorem of_alloc {s₀ : SvmState} {size : UInt64} (aligned : ((size + 7) &&& 0xfffffffffffffff8) = size)
+    (room : StackRoom s₀ size.toNat) (alloc : stackAlloc size s₀ = .ok p s) : CallerStackWindow s p size := by
+  obtain ⟨sp, total, _, _⟩ := HandlerAuto.stackAlloc_buf aligned room.1 alloc
+  have hi := room.2
+  exact ⟨Nat.le_of_eq (congrArg UInt64.toNat sp.symm), by omega⟩
+
+/-- A window stays live while the stack pointer only descends. -/
+theorem descend (h : CallerStackWindow s p len) (sp : s'.stackSp.toNat ≤ s.stackSp.toNat) :
+    CallerStackWindow s' p len :=
+  ⟨Nat.le_trans sp h.live, h.top⟩
+
+theorem of_stepFrame {W : Ptr → Prop} {k : Nat} (h : CallerStackWindow s p len) (frame : StepFrame W k s s') :
+    CallerStackWindow s' p len :=
+  h.descend frame.spLe
+
+theorem noWrap (h : CallerStackWindow s p len) : p.toNat + len.toNat < 2 ^ 64 :=
+  Nat.lt_of_le_of_lt h.top (by decide)
+
+theorem addr (h : CallerStackWindow s p len) {width : Ptr} (fit : off.toNat + width.toNat ≤ len.toNat) :
+    (p + off).toNat = p.toNat + off.toNat :=
+  have nw := h.noWrap
+  u64_add_toNat_noWrap (by omega)
+
+/-- Any field of a window is a window. -/
+theorem sub (h : CallerStackWindow s p len) {width : Ptr} (fit : off.toNat + width.toNat ≤ len.toNat) :
+    CallerStackWindow s (p + off) width := by
+  have at_ := h.addr fit
+  have live := h.live
+  have top := h.top
+  exact ⟨by omega, by omega⟩
+
+/-- Restrict span agreement to a field. Unlike `AccMemUnchanged.subspan`, no account-memory bound is needed. -/
+theorem field (h : CallerStackWindow s p len) (same : AccMemUnchanged s t p len) {width : Ptr}
+    (fit : off.toNat + width.toNat ≤ len.toNat) : AccMemUnchanged s t (p + off) width := by
+  have at_ := h.addr fit
+  intro x hx
+  unfold inSpan at hx
+  exact same x ⟨by omega, by omega⟩
+
+theorem readU8 (h : CallerStackWindow s p len) (same : AccMemUnchanged s t p len)
+    (fit : off.toNat + 1 ≤ len.toNat) : t.readU8 (p + off) = s.readU8 (p + off) :=
+  (readU8_eq_of_memEqRange (h.field same (width := 1) fit)).symm
+
+theorem readU16 (h : CallerStackWindow s p len) (same : AccMemUnchanged s t p len)
+    (fit : off.toNat + 2 ≤ len.toNat) : t.readU16 (p + off) = s.readU16 (p + off) :=
+  have at_ := h.addr (width := 2) fit
+  have nw := h.noWrap
+  (readU16_eq_of_memEqRange (by omega) (h.field same (width := 2) fit)).symm
+
+theorem readU32 (h : CallerStackWindow s p len) (same : AccMemUnchanged s t p len)
+    (fit : off.toNat + 4 ≤ len.toNat) : t.readU32 (p + off) = s.readU32 (p + off) :=
+  have at_ := h.addr (width := 4) fit
+  have nw := h.noWrap
+  (readU32_eq_of_memEqRange (by omega) (h.field same (width := 4) fit)).symm
+
+theorem readU64 (h : CallerStackWindow s p len) (same : AccMemUnchanged s t p len)
+    (fit : off.toNat + 8 ≤ len.toNat) : t.readU64 (p + off) = s.readU64 (p + off) :=
+  have at_ := h.addr (width := 8) fit
+  have nw := h.noWrap
+  (readU64_eq_of_memEqRange (by omega) (h.field same (width := 8) fit)).symm
+
+theorem readPubkey (h : CallerStackWindow s p len) (same : AccMemUnchanged s t p len)
+    (fit : off.toNat + 32 ≤ len.toNat) : readPubkey t (p + off) = readPubkey s (p + off) :=
+  have at_ := h.addr (width := 32) fit
+  have nw := h.noWrap
+  (readPubkey_eq_of_memEqRange (by omega) (h.field same (width := 32) fit)).symm
+
+end CallerStackWindow
+
+/-- A stack address outside the info record is in no write window of a view in account memory.
+The data limit rules out a window that wraps past `2^64` onto the stack. -/
+theorem cpiAccountWritable_false_of_callerStack {mem prop : Ptr → UInt8} {inv : CpiInvocation}
+    {s : SvmState} {a : AccountView} {ip x : Ptr}
+    (hip : ip.toNat + 24 ≤ STACK_MEM_HI.toNat) (hx : x.toNat < STACK_MEM_HI.toNat)
+    (info : x.toNat < ip.toNat + 16 ∨ ip.toNat + 24 ≤ x.toNat) (ma : inAccMem a 88)
+    (guard : s.readU8 (a + ABI.accIsWritableOffset) = 0 ∨ memEq32 mem a.ownerPtr inv.progKeyPtr = false ∨
+      a.dataPtr.toNat + (s.readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64) :
+    cpiAccountWritable mem prop inv (expectedCpiInfo s ip a) x = false := by
+  have ⟨lam, own, dl, data⟩ := AccWindow.field_addrs ma
+  have lo := ma.1
+  refine cpiAccountWritable_false_of_outside hip info (AccWindow.of_inAccMem ma) ?_
+  rcases guard with ro | foreign | limit
+  · exact Or.inl ro
+  · exact Or.inr ⟨Or.inl (by omega), Or.inl foreign⟩
+  · exact Or.inr ⟨Or.inl (by omega), Or.inr ⟨Or.inl (by omega), Or.inl (by omega), limit, Or.inl (by omega)⟩⟩
+
+private theorem infoMember_range {s : SvmState} {info : CpiAccountInfo} (p : Ptr) (views : List AccountView)
+    (bound : p.toNat + 56 * views.length ≤ STACK_MEM_HI.toNat)
+    (member : info ∈ expectedCpiInfosList s p views) :
+    ∃ a ∈ views, info = expectedCpiInfo s info.infoPtr a ∧ p.toNat ≤ info.infoPtr.toNat ∧
+      info.infoPtr.toNat + 56 ≤ p.toNat + 56 * views.length := by
+  induction views generalizing p with
+  | nil => contradiction
+  | cons a rest ih =>
+    simp only [List.length_cons, Nat.mul_succ] at bound ⊢
+    have limit : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
+    have h56 : (56 : UInt64).toNat = 56 := rfl
+    rcases List.mem_cons.mp member with rfl | tail
+    · exact ⟨a, List.mem_cons_self, rfl, by
+        dsimp only [expectedCpiInfo]
+        omega⟩
+    · have addr : (p + 56).toNat = p.toNat + 56 := u64_add_toNat_noWrap (by omega)
+      obtain ⟨b, hb, fields, lo, hi⟩ := ih (p + 56) (by omega) tail
+      exact ⟨b, List.mem_cons_of_mem _ hb, fields, by omega, by omega⟩
+
+/-- Preserve a caller-stack window across any `CpiInvokeSpec` whose info array is disjoint from it.
+`scratch` is the only stack hypothesis: writeback touches the length cell of each info record. -/
+theorem CpiInvokeSpec.preserve_caller_stack_window {s u t : SvmState} {call : CpiCallArgs}
+    {program : AccountView} {ix : ByteSlice} {entries : List MetaEntry} {views : List AccountView}
+    {k : Nat} {p len : Ptr}
+    (wire : CpiInvokeSpec s u call program ix entries views)
+    (frame : StepFrame (writableByte call u) k s t) (window : CallerStackWindow s p len)
+    (scratch : call.infosPtr.toNat + 56 * views.length ≤ p.toNat ∨ p.toNat + len.toNat ≤ call.infosPtr.toNat)
+    (mems : ∀ a ∈ views, inAccMem a 88)
+    (guard : ∀ a ∈ views, s.readU8 (a + ABI.accIsWritableOffset) = 0 ∨
+      memEq32 u.mem a.ownerPtr (call.inv u).progKeyPtr = false ∨
+      a.dataPtr.toNat + (s.readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64) :
+    AccMemUnchanged s t p len := by
+  apply wire.preserve frame window.live
+  intro info member x hx
+  obtain ⟨a, ha, eq, lo, hi⟩ := infoMember_range call.infosPtr views wire.infosEnd member
+  have top := window.top
+  have bound := wire.infosEnd
+  unfold inSpan at hx
+  rw [eq]
+  exact cpiAccountWritable_false_of_callerStack (by omega) (by omega)
+    (scratch.elim (fun h => Or.inr (by omega)) (fun h => Or.inl (by omega))) (mems a ha) (guard a ha)
+
+/-- The 1-line form: the info array lives in the callee scratch frame below the caller's stack pointer,
+so every live caller buffer is disjoint from it. -/
+theorem CpiInvokeSpec.preserve_caller_stack {s u t : SvmState} {call : CpiCallArgs}
+    {program : AccountView} {ix : ByteSlice} {entries : List MetaEntry} {views : List AccountView}
+    {k : Nat} {p len : Ptr}
+    (wire : CpiInvokeSpec s u call program ix entries views)
+    (frame : StepFrame (writableByte call u) k s t) (window : CallerStackWindow s p len)
+    (below : call.infosPtr.toNat + 56 * views.length ≤ s.stackSp.toNat)
+    (mems : ∀ a ∈ views, inAccMem a 88)
+    (guard : ∀ a ∈ views, s.readU8 (a + ABI.accIsWritableOffset) = 0 ∨
+      memEq32 u.mem a.ownerPtr (call.inv u).progKeyPtr = false ∨
+      a.dataPtr.toNat + (s.readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64) :
+    AccMemUnchanged s t p len :=
+  wire.preserve_caller_stack_window frame window (Or.inl (Nat.le_trans below window.live)) mems guard
+
+/-- A layout that fits the scratch frame `[lo, hi)` keeps its info array below `hi`. -/
+theorem CpiBufLayout.Fits.infos_below {L : CpiBufLayout} {lo hi : Ptr} (fit : L.Fits lo hi) :
+    L.call.infosPtr.toNat + 56 * L.views.length ≤ hi.toNat :=
+  fit.infosBounds.2
+
+/-- The `invokeSigned` buffer keeps its info array below the caller's stack pointer. -/
+theorem callArgs_infos_below {s : SvmState} {reserve : UInt64} {entries : List MetaEntry}
+    {views : List AccountView} {groups count : Ptr}
+    (fit : 40 + 16 * entries.length + 56 * views.length ≤ reserve.toNat) (room : StackRoom s reserve.toNat) :
+    (callArgs (s.stackSp - reserve) entries views groups count).infosPtr.toNat + 56 * views.length ≤
+      s.stackSp.toNat := by
+  have sub : (s.stackSp - reserve).toNat = s.stackSp.toNat - reserve.toNat := u64_sub_toNat_noWrap room.1
+  have lt := s.stackSp.toNat_lt
+  have r1 := room.1
+  have at_ : (s.stackSp - reserve + UInt64.ofNat (40 + 16 * entries.length)).toNat =
+      (s.stackSp - reserve).toNat + (40 + 16 * entries.length) := u64_add_ofNat_toNat_noWrap (by omega)
+  change (s.stackSp - reserve + UInt64.ofNat (40 + 16 * entries.length)).toNat + _ ≤ _
+  omega
+
+/-- `metasFirstLayout` at the reserved buffer keeps its info array below the caller's stack pointer. -/
+theorem metasFirst_infos_below {s : SvmState} {reserve : UInt64} {entries : List MetaEntry}
+    {views : List AccountView} {groups count : Ptr}
+    (fit : 40 + 16 * entries.length + 56 * views.length ≤ reserve.toNat) (room : StackRoom s reserve.toNat) :
+    (metasFirstLayout (s.stackSp - reserve) entries views groups count).call.infosPtr.toNat +
+      56 * views.length ≤ s.stackSp.toNat :=
+  callArgs_infos_below (groups := groups) (count := count) fit room
+
+/-- `infosFirstLayout` at the reserved buffer keeps its info array below the caller's stack pointer. -/
+theorem infosFirst_infos_below {s : SvmState} {reserve : UInt64} {entries : List MetaEntry}
+    {views : List AccountView} {groups count : Ptr}
+    (fit : 40 + 56 * views.length ≤ reserve.toNat) (room : StackRoom s reserve.toNat) :
+    (infosFirstLayout (s.stackSp - reserve) entries views groups count).call.infosPtr.toNat +
+      56 * views.length ≤ s.stackSp.toNat := by
+  have sub : (s.stackSp - reserve).toNat = s.stackSp.toNat - reserve.toNat := u64_sub_toNat_noWrap room.1
+  have lt := s.stackSp.toNat_lt
+  have r1 := room.1
+  have at_ : (s.stackSp - reserve + 40).toNat = (s.stackSp - reserve).toNat + 40 :=
+    u64_add_ofNat_toNat_noWrap (k := 40) (by omega)
+  change (s.stackSp - reserve + 40).toNat + _ ≤ _
+  omega
+
+/-- Either unsigned layout at the reserved buffer keeps its info array below the caller's stack pointer. -/
+theorem unsigned_infos_below {s : SvmState} {reserve : UInt64} {entries : List MetaEntry}
+    {views : List AccountView} {order : CpiMarshalOrder}
+    (fit : 40 + 16 * entries.length + 56 * views.length ≤ reserve.toNat) (room : StackRoom s reserve.toNat) :
+    (unsignedLayout (s.stackSp - reserve) entries views order).call.infosPtr.toNat + 56 * views.length ≤
+      s.stackSp.toNat := by
+  cases order with
+  | metasFirst => exact metasFirst_infos_below fit room
+  | infosFirst => exact infosFirst_infos_below (Nat.le_trans (by omega) fit) room
+
+/-- Caller-stack preservation straight from a forward CPI bundle. -/
+theorem CpiForwardSpec.preserve_caller_stack {s u t : SvmState} {call : CpiCallArgs}
+    {program : AccountView} {ix : ByteSlice} {entries : List MetaEntry} {views : List AccountView}
+    {reserve : Nat} {p len : Ptr}
+    (fwd : CpiForwardSpec s u t call program ix entries views reserve) (window : CallerStackWindow s p len)
+    (below : call.infosPtr.toNat + 56 * views.length ≤ s.stackSp.toNat)
+    (mems : ∀ a ∈ views, inAccMem a 88)
+    (guard : ∀ a ∈ views, s.readU8 (a + ABI.accIsWritableOffset) = 0 ∨
+      memEq32 u.mem a.ownerPtr (call.inv u).progKeyPtr = false ∨
+      a.dataPtr.toNat + (s.readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64) :
+    AccMemUnchanged s t p len :=
+  fwd.wire.preserve_caller_stack fwd.frame window below mems guard
+
+/-- The window also survives the call as a window of the post-state. -/
+theorem CpiForwardSpec.caller_stack_after {s u t : SvmState} {call : CpiCallArgs}
+    {program : AccountView} {ix : ByteSlice} {entries : List MetaEntry} {views : List AccountView}
+    {reserve : Nat} {p len : Ptr}
+    (fwd : CpiForwardSpec s u t call program ix entries views reserve) (window : CallerStackWindow s p len) :
+    CallerStackWindow t p len :=
+  window.of_stepFrame fwd.frame
+
+end CallerStackWindows
+
 namespace Benchmark
 
 open Lean Elab Command in
@@ -4767,6 +5020,189 @@ private def exerciseV2Calls : Bool := Id.run do
     sCustom.readU64 (target + 72) == 555 && sCustom.cpiTrace.length == 1
 
 #guard exerciseV2Calls
+
+section CallerStackBench
+
+open WireAuto.CpiBufAuto (inAccMem)
+
+open Lean Elab Command in
+local elab "measure_cpi_v3_proof " decl:command : command => do
+  let start ← IO.getNumHeartbeats
+  withScope (fun scope => { scope with opts := Elab.async.set scope.opts false }) (elabCommand decl)
+  let used := (← IO.getNumHeartbeats) - start
+  if used ≥ 2000 * 1000 then throwError "CPI v3 proof exceeded 2,000 heartbeats ({used / 1000})"
+  logInfo m!"CPI v3 proof used {used / 1000} heartbeats"
+
+measure_cpi_v3_proof
+/-- A 48-byte caller local survives a signed metas-first CPI: one application, then typed field reads. -/
+private theorem callerLocalSurvives {s t : SvmState} {program market extra : AccountView} {p group q : Ptr}
+    (room : StackRoom s 168) (mems : ∀ a ∈ [extra, market], inAccMem a 88)
+    (extraRo : s.readU8 (extra + ABI.accIsWritableOffset) = 0)
+    (marketSpan : market.dataPtr.toNat + (s.readU64 (market + ABI.accDataLenOffset)).toNat +
+      MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)
+    (buffer : CallerStackWindow s q 48)
+    (run : invokeMetasFirst 168 program ⟨p, 9⟩ [(market, 1, 1)] [extra, market] group 1 s = .ok () t) :
+    t.readU64 (q + 8) = s.readU64 (q + 8) ∧ readPubkey t (q + 16) = readPubkey s (q + 16) ∧
+      t.readU8 (q + 47) = s.readU8 (q + 47) ∧ CallerStackWindow t q 48 := by
+  have mc : [(market, (1 : UInt8), (1 : UInt8))].length ≤ 255 := Nat.le_add_right 1 254
+  have vc : [extra, market].length ≤ 255 := Nat.le_add_right 2 253
+  obtain ⟨u, _, wire, _, frame⟩ :=
+    invokeMetasFirst_inAccMem_spec rfl (by exact Nat.le_refl 168) room mc vc mems run
+  have same := wire.preserve_caller_stack frame buffer (metasFirst_infos_below (by exact Nat.le_refl 168) room)
+    mems (forall_mem_two (Or.inl extraRo) (Or.inr (Or.inr marketSpan)))
+  exact ⟨buffer.readU64 same (by decide), buffer.readPubkey same (by decide), buffer.readU8 same (by decide),
+    buffer.of_stepFrame frame⟩
+
+measure_cpi_v3_proof
+/-- The original `invokeSigned` layout and a freshly allocated local buffer. -/
+private theorem allocatedLocalSurvives {s₀ s t : SvmState} {program market : AccountView} {p group q : Ptr}
+    (roomAlloc : StackRoom s₀ 32) (alloc : stackAlloc 32 s₀ = .ok q s)
+    (room : StackRoom s 112) (mems : ∀ a ∈ [market], inAccMem a 88)
+    (marketSpan : market.dataPtr.toNat + (s.readU64 (market + ABI.accDataLenOffset)).toNat +
+      MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)
+    (run : invokeSigned 112 program ⟨p, 9⟩ [(market, 1, 1)] [market] group 1 s = .ok () t) :
+    AccMemUnchanged s t q 32 ∧ t.readU64 (q + 24) = s.readU64 (q + 24) := by
+  have buffer : CallerStackWindow s q 32 := .of_alloc rfl roomAlloc alloc
+  have mc : [(market, (1 : UInt8), (1 : UInt8))].length ≤ 255 := Nat.le_add_right 1 254
+  have vc : [market].length ≤ 255 := Nat.le_add_right 1 254
+  obtain ⟨u, _, wire, _, frame⟩ := invokeSigned_inAccMem_spec rfl (by exact Nat.le_refl 112) room mc vc mems run
+  have same := wire.preserve_caller_stack frame buffer (callArgs_infos_below (by exact Nat.le_refl 112) room)
+    mems (forall_mem_singleton (Or.inr (Or.inr marketSpan)))
+  exact ⟨same, buffer.readU64 same (by decide)⟩
+
+measure_cpi_v3_proof
+/-- An unsigned infos-first call (`sysInvokeC` shape): the same single application. -/
+private theorem unsignedLocalSurvives {s t : SvmState} {program target extra : AccountView} {p q : Ptr}
+    (room : StackRoom s 168) (mems : ∀ a ∈ [extra, target], inAccMem a 88)
+    (extraRo : s.readU8 (extra + ABI.accIsWritableOffset) = 0)
+    (foreign : accOwner s target ≠ accKey s program) (progMem : inAccMem program 88)
+    (buffer : CallerStackWindow s q 24)
+    (run : invokeUnsigned 168 program ⟨p, 9⟩ [(target, 1, 1)] [extra, target] .infosFirst s = .ok () t) :
+    t.readU64 (q + 16) = s.readU64 (q + 16) ∧ t.readU32 (q + 4) = s.readU32 (q + 4) := by
+  have mc : [(target, (1 : UInt8), (1 : UInt8))].length ≤ 255 := Nat.le_add_right 1 254
+  have vc : [extra, target].length ≤ 255 := Nat.le_add_right 2 253
+  have wins : ∀ a ∈ [extra, target], AccWindow a := fun a ha => AccWindow.of_inAccMem (mems a ha)
+  obtain ⟨u, _, wire, _, frame⟩ := invokeUnsigned_spec rfl (by exact Nat.le_refl 168) room mc vc wins run
+  have notOwned := wire.not_owned_of_accOwner room.2
+    (wins target (List.mem_cons_of_mem _ List.mem_cons_self)) (AccWindow.of_inAccMem progMem) foreign
+  have same := wire.preserve_caller_stack frame buffer (unsigned_infos_below (by exact Nat.le_refl 168) room)
+    mems (forall_mem_two (Or.inl extraRo) (Or.inr (Or.inl notOwned)))
+  exact ⟨buffer.readU64 same (by decide), buffer.readU32 same (by decide)⟩
+
+/-- The forward bundle of an unsigned infos-first call feeds the same lemma. -/
+example {s u t : SvmState} {program : AccountView} {ix : ByteSlice} {entries : List MetaEntry}
+    {views : List AccountView} {reserve : UInt64} {p len : Ptr}
+    (fwd : CpiForwardSpec s u t (infosFirstLayout (s.stackSp - reserve) entries views 0 0).call program ix
+      entries views reserve.toNat)
+    (fit : 40 + 16 * entries.length + 56 * views.length ≤ reserve.toNat) (room : StackRoom s reserve.toNat)
+    (window : CallerStackWindow s p len) (mems : ∀ a ∈ views, inAccMem a 88)
+    (ro : ∀ a ∈ views, s.readU8 (a + ABI.accIsWritableOffset) = 0) : AccMemUnchanged s t p len :=
+  fwd.preserve_caller_stack window (unsigned_infos_below (order := .infosFirst) fit room) mems
+    fun a ha => Or.inl (ro a ha)
+
+section CallerStackSoundness
+
+variable {s u t : SvmState} {call : CpiCallArgs} {program : AccountView} {ix : ByteSlice}
+  {entries : List MetaEntry} {views : List AccountView} {k : Nat} {p len : Ptr}
+
+/-- All four hypotheses present: one application. -/
+example (wire : CpiInvokeSpec s u call program ix entries views) (frame : StepFrame (writableByte call u) k s t)
+    (window : CallerStackWindow s p len) (below : call.infosPtr.toNat + 56 * views.length ≤ s.stackSp.toNat)
+    (mems : ∀ a ∈ views, inAccMem a 88)
+    (guard : ∀ a ∈ views, s.readU8 (a + ABI.accIsWritableOffset) = 0 ∨
+      memEq32 u.mem a.ownerPtr (call.inv u).progKeyPtr = false ∨
+      a.dataPtr.toNat + (s.readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64) :
+    AccMemUnchanged s t p len := by
+  first
+    | exact wire.preserve_caller_stack frame window (by assumption) mems (by assumption)
+    | exact wire.preserve_caller_stack_window frame window (by first | assumption | omega) mems (by assumption)
+
+/-- Without the info array below the caller's stack pointer, writeback may hit the window. -/
+example (_wire : CpiInvokeSpec s u call program ix entries views)
+    (_frame : StepFrame (writableByte call u) k s t)
+    (_window : CallerStackWindow s p len) (_mems : ∀ a ∈ views, inAccMem a 88)
+    (_guard : ∀ a ∈ views, s.readU8 (a + ABI.accIsWritableOffset) = 0 ∨
+      memEq32 u.mem a.ownerPtr (call.inv u).progKeyPtr = false ∨
+      a.dataPtr.toNat + (s.readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64) :
+    True := by
+  fail_if_success
+    have : AccMemUnchanged s t p len := by
+      first
+        | exact _wire.preserve_caller_stack _frame _window (by assumption) _mems (by assumption)
+        | exact _wire.preserve_caller_stack_window _frame _window (by first | assumption | omega) _mems
+            (by assumption)
+  trivial
+
+/-- Without the per-view guard, an owned data window could wrap past `2^64` onto the stack. -/
+example (_wire : CpiInvokeSpec s u call program ix entries views)
+    (_frame : StepFrame (writableByte call u) k s t)
+    (_window : CallerStackWindow s p len) (_below : call.infosPtr.toNat + 56 * views.length ≤ s.stackSp.toNat)
+    (_mems : ∀ a ∈ views, inAccMem a 88) : True := by
+  fail_if_success
+    have : AccMemUnchanged s t p len := by
+      first
+        | exact _wire.preserve_caller_stack _frame _window (by assumption) _mems (by assumption)
+        | exact _wire.preserve_caller_stack_window _frame _window (by first | assumption | omega) _mems
+            (by assumption)
+  trivial
+
+/-- A window overlapping the info array is not covered by the disjointness side condition. -/
+example (_window : CallerStackWindow s call.infosPtr 56) (_one : views.length = 1) : True := by
+  fail_if_success
+    have : call.infosPtr.toNat + 56 * views.length ≤ call.infosPtr.toNat ∨
+        call.infosPtr.toNat + (56 : UInt64).toNat ≤ call.infosPtr.toNat := by
+      have width : (56 : UInt64).toNat = 56 := rfl
+      omega
+  trivial
+
+/-- A span ending at `STACK_MEM_HI` is a window. One byte further is not. -/
+example (live : s.stackSp.toNat ≤ p.toNat) (top : p.toNat + len.toNat ≤ STACK_MEM_HI.toNat) :
+    CallerStackWindow s p len :=
+  ⟨live, by omega⟩
+
+example (_live : s.stackSp.toNat ≤ p.toNat) (_top : p.toNat + len.toNat ≤ STACK_MEM_HI.toNat + 1) : True := by
+  fail_if_success
+    have : CallerStackWindow s p len := ⟨_live, by omega⟩
+  trivial
+
+/-- A span below the caller's stack pointer is callee scratch, not a window. -/
+example (_dead : p.toNat < s.stackSp.toNat) (_top : p.toNat + len.toNat ≤ STACK_MEM_HI.toNat) : True := by
+  fail_if_success
+    have : CallerStackWindow s p len := ⟨by omega, _top⟩
+  trivial
+
+end CallerStackSoundness
+
+/-- A callee that credits the target and also proposes a write into the caller's stack local. -/
+private def scribblingHandler (local_ : Ptr) : VerifyCpiHandler := fun mem inv => Id.run do
+  let some target := cpiMetaInfo mem inv 0 | return (1, mem)
+  return (0, memWriteU64 (memWriteU64 mem target.lamportsPtr 888) local_ 0xdead)
+
+/-- Runtime writeback applies the credit and drops the proposed write to the caller's local. -/
+private def exerciseCallerStack : Bool := Id.run do
+  let program : AccountView := STACK_MEM_HI + 0x100
+  let extra : AccountView := STACK_MEM_HI + 0x200
+  let target : AccountView := STACK_MEM_HI + 0x300
+  let data := STACK_MEM_HI + 0x4000
+  let group := data + 32
+  let descriptors := group + 16
+  let bump := descriptors + 16
+  let buffer := STACK_MEM_HI - 64
+  let caller := 0x55 :: List.replicate 31 0
+  let s := { SvmState.empty with callerProgramId := caller, cpiHandler := scribblingHandler buffer }
+  let s := { s with stackSp := buffer }
+  let s := (s.writeU64 program.keyPtr 99).writeU64 extra.keyPtr 42
+  let s := (s.writeBytes target.keyPtr (pdaDerive [2] caller)).writeU8 (target + 2) 1
+  let s := ((s.writeU64 (target + 72) 10).writeU64 (target + 80) 0).writeU8 bump 2
+  let s := (s.writeU64 descriptors bump).writeU64 (descriptors + 8) 1
+  let s := ((s.writeU64 group descriptors).writeU64 (group + 8) 1).writeU64 buffer 7
+  let .ok () post := invokeMetasFirst 168 program ⟨data, 9⟩ [(target, 1, 1)] [extra, target] group 1 s
+    | return false
+  return post.readU64 (target + 72) == 888 && post.readU64 buffer == 7 && post.cpiTrace.length == 1
+
+#guard exerciseCallerStack
+
+end CallerStackBench
 
 end Benchmark
 

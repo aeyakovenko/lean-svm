@@ -162,6 +162,41 @@ example {tx : WireInput} {T : WireSlotTable n} {v s t} {w : WireBundle tx T v s}
   exact localBound
 ```
 
+## Check a prefix and tolerate trailing accounts
+
+A handler that requires `n ≤ count` and reads only its first `n` accounts uses `parseAccountsPrefix`
+with the same `WireSlotTable`. `PrefixWireBundle.ofParse` (or `svm_wire_extract_prefix`) needs only
+`tx.Bounds`, the successful parse and `EmptyEvidence`. Nothing is assumed about the number, keys,
+duplicate markers or presence of the accounts after the prefix. With `noDup := false` the key proof
+is `((tx.metas.take n).map TxAccMeta.key).Nodup`. `PrefixParsed.ofCursors` adapts an existing
+unpacker, and `WireBundle.toPrefix` turns an exact-count bundle into a prefix bundle.
+
+The prefix bundle has the same accessors as `WireBundle` (`cursor`, `data_cursor`, `key_pre`,
+`fitSpan`, `readStruct`, `readArray`, `ownerOf`, `minLength`, ...). `OwnedSlot w owner i` packages
+"writable and owned by `owner`", and `OwnedSlot.ofTable rfl rfl` reads both facts from the table.
+
+`PrefixCommitPost.ofMemStackOr w frame` is the one lifter. It takes a single
+`MemStackOr s t (dirtyData w.b dirty)` (or use `ofStepFrame`, `ofWritesWithin`, `ofDataWrites`, or
+`svm_wire_commit_prefix w`). `w.dirty_of_field` converts the `WSpan (dataPtr + off) width` footprint
+left by `svm_struct_writes` and `svm_field_chain` into `dirtyData`.
+
+```lean
+#check parseAccountsPrefix
+#check PrefixWireBundle.ofParse
+#check OwnedSlot.ofTable
+#check PrefixCommitPost.ofMemStackOr
+#check PrefixCommitPost.owned        -- lookup, owner, lamports, executable, size, data of an owned slot
+#check PrefixCommitPost.ownedStruct  -- typed readback of an owned slot
+#check PrefixCommitPost.untouched    -- clean prefix slot: database entry unchanged
+#check PrefixCommitPost.unchanged    -- any clean key that is present or read-only
+#check PrefixCommitPost.acct         -- any clean key: `acctOrEmpty` unchanged, no side condition
+#check PrefixCommitPost.metadata     -- every key: owner, lamports, executable and length preserved
+```
+
+`commitTx` materializes an absent writable account as the empty account. For that reason equality of
+the `accts` lookup on a trailing key needs presence or read-only (`unchanged`), while `acct` and
+`metadata` hold for every key.
+
 ## Build-time checks
 
 `Benchmark.four_write` parses four slots, commits a typed counter write, reads an array element from a
@@ -170,3 +205,9 @@ PDA-signed SPL call, lifts the committed balance sum across a finite ledger, and
 account. Each benchmark measures the whole theorem command synchronously and fails at 1,500 heartbeats.
 Executable fixtures check a committed write, signature and duplicate rejection, and a PDA-signed
 transfer of four units between two distinct token accounts.
+`Benchmark.prefix_write` parses a two-slot prefix, commits a typed write to the owned slot and derives owner,
+lamport and trailing-account preservation under the same 1,500-heartbeat ceiling. Executable fixtures accept
+2, 4 and 5 accounts (including a trailing duplicate), reject 1, show the exact parser rejecting an extra
+account, and show an absent writable trailing account being materialized. `HandlerStepAuto.SelfTest.prefix_touchCell`
+drives `svm_struct_writes` and `svm_read_frame` through the prefix lifter, and `touchCell_chain` does the same
+for `svm_field_chain` by proving the body over an abstract data pointer and instantiating it at the slot.

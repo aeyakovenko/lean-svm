@@ -1384,6 +1384,105 @@ example {flag : Bool} {s t : SvmState} {r : UInt64}
       all_goals exact hret
   exact r.toNat_lt
 
+section PrefixCompose
+
+open HandlerWireAuto TxCommitFrame
+
+/-- One owned, writable `Cell` account. Anything may follow it. -/
+private def cellPrefix (pid : Pubkey) : WireSlotTable 1 where
+  slot _ := { owner? := some pid, dataLen := .min 16, writable := some true }
+
+/-- Engine #16 v2 with Engine #11 v3: parse a prefix, peel the typed writes, lift the frame once, and read
+the committed record back with `svm_read_frame`. -/
+private theorem prefix_touchCell {tx : WireInput} {v : Fin 1 → AccountView} {s t : SvmState} {src q : UInt64}
+    (bounds : tx.Bounds) (parse : parseAccountsPrefix (cellPrefix tx.pid) ACC_MEM_LO tx.pre = .ok v s)
+    (run : touchCell (AccountView.dataPtr (v 0)) src s = .ok q t) :
+    (Cell.readBytes ((tx.commit t).acctOrEmpty (accKey s (v 0))).data).spare =
+        (Cell.read s (AccountView.dataPtr (v 0))).spare ∧
+      (Cell.readBytes ((tx.commit t).acctOrEmpty (accKey s (v 0))).data).flag = 7 ∧
+      ((tx.commit t).acctOrEmpty (accKey s (v 0))).owner = tx.pid := by
+  check_named_budget
+    let w : PrefixWireBundle tx (cellPrefix tx.pid) v s := by svm_wire_extract_prefix
+    have own : OwnedSlot w tx.pid 0 := .ofTable rfl rfl
+    have size := w.minLength 0 (k := 16) rfl
+    have fit : Cell.size.toNat ≤ (w.b.acct 0).data.size := Nat.le_trans (by decide) size
+    have _valid := w.fitSpan 0 fit
+    have _room := w.room (k := 0) (Nat.zero_le _)
+    rw [w.data_cursor 0, w.key_pre 0] at *
+    unfold touchCell at run
+    svm_struct_writes run using _room with frame
+    have post : PrefixCommitPost w [0] t := .ofMemStackOr w (frame.weaken fun x hx => hx.elim
+      (w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size) x)
+      (w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size) x))
+    have read : Cell.readBytes ((tx.commit t).acctOrEmpty (w.b.key 0)).data =
+        Cell.read t (w.b.dataPtr (0 : Fin 1).val) :=
+      post.ownedStruct own (svm_codec Cell) fit
+    rw [read]
+    refine ⟨by svm_read_frame, ?_, (post.owned own).owner⟩
+    rw [hpost, hupdate_1]
+
+/-- After the same peel, readback transports the untouched field and refuses the written one. -/
+example {tx : WireInput} {v : Fin 1 → AccountView} {s t : SvmState} {src q : UInt64}
+    (bounds : tx.Bounds) (parse : parseAccountsPrefix (cellPrefix tx.pid) ACC_MEM_LO tx.pre = .ok v s)
+    (run : touchCell (AccountView.dataPtr (v 0)) src s = .ok q t) : True := by
+  let w : PrefixWireBundle tx (cellPrefix tx.pid) v s := by svm_wire_extract_prefix
+  have _valid := w.fitSpan 0 (Nat.le_trans (by decide) (w.minLength 0 (k := 16) rfl) :
+    Cell.size.toNat ≤ (w.b.acct 0).data.size)
+  have _room := w.room (k := 0) (Nat.zero_le _)
+  rw [w.data_cursor 0] at run
+  unfold touchCell at run
+  svm_struct_writes run using _room with frame
+  have _ : (Cell.read t (w.b.dataPtr (0 : Fin 1).val)).spare =
+      (Cell.read s (w.b.dataPtr (0 : Fin 1).val)).spare := by svm_read_frame
+  fail_if_success
+    have _ : (Cell.read t (w.b.dataPtr (0 : Fin 1).val)).amount =
+        (Cell.read s (w.b.dataPtr (0 : Fin 1).val)).amount := by svm_read_frame
+  trivial
+
+/-- A footprint that leaves the slot's original data is not a commit footprint. -/
+example {tx : WireInput} {v : Fin 1 → AccountView} {s : SvmState} (w : PrefixWireBundle tx (cellPrefix tx.pid) v s)
+    (_size : (w.b.acct 0).data.size = 16) : True := by
+  have _ : ∀ x, SymExec.WSpan (w.b.dataPtr (0 : Fin 1).val + 8) 8 x → dirtyData w.b [0] x :=
+    w.dirty_of_field List.mem_cons_self (by
+      have width : (8 : UInt64).toNat = 8 := rfl
+      omega)
+  fail_if_success
+    have : ∀ x, SymExec.WSpan (w.b.dataPtr (0 : Fin 1).val + 12) 8 x → dirtyData w.b [0] x :=
+      w.dirty_of_field List.mem_cons_self (by
+        have width : (12 : UInt64).toNat = 12 := rfl
+        omega)
+  trivial
+
+/-- A handler-body lemma over an abstract data pointer: `svm_field_chain` returns the raw field frame
+and the write footprint. -/
+private theorem touchCell_chain {p src q : UInt64} {s t : SvmState} {n : Nat}
+    (_valid : SpanValid p Cell.size) (_room : StackRoom s n) (_run : touchCell p src s = .ok q t) :
+    t.readU32 (p + Cell.spareOff) = s.readU32 (p + Cell.spareOff) ∧
+      MemStackOr s t (fun x => SymExec.WSpan (p + Cell.amountOff) 8 x ∨ SymExec.WSpan (p + Cell.flagOff) 1 x) := by
+  unfold touchCell at _run
+  svm_field_chain _run using _room with frame =>
+    exact ⟨by svm_disjoint_reads, frame⟩
+
+/-- Instantiate it at a prefix slot: the footprint lifts through `dirty_of_field` to the commit. -/
+example {tx : WireInput} {v : Fin 1 → AccountView} {s t : SvmState} {src q : UInt64}
+    (bounds : tx.Bounds) (parse : parseAccountsPrefix (cellPrefix tx.pid) ACC_MEM_LO tx.pre = .ok v s)
+    (run : touchCell (AccountView.dataPtr (v 0)) src s = .ok q t) :
+    ((tx.commit t).acctOrEmpty (accKey s (v 0))).lamports = (tx.chain.acctOrEmpty (accKey s (v 0))).lamports ∧
+      t.readU32 (AccountView.dataPtr (v 0) + Cell.spareOff) =
+        s.readU32 (AccountView.dataPtr (v 0) + Cell.spareOff) := by
+  let w : PrefixWireBundle tx (cellPrefix tx.pid) v s := by svm_wire_extract_prefix
+  have own : OwnedSlot w tx.pid 0 := .ofTable rfl rfl
+  have size := w.minLength 0 (k := 16) rfl
+  rw [w.data_cursor 0, w.key_pre 0] at *
+  obtain ⟨raw, frame⟩ := touchCell_chain (w.fitSpan 0 (Nat.le_trans (by decide) size))
+    (w.room (k := 0) (Nat.zero_le _)) run
+  have post : PrefixCommitPost w [0] t := .ofMemStackOr w (frame.weaken fun x hx => hx.elim
+    (w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size) x)
+    (w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size) x))
+  exact ⟨(post.owned own).lamports, raw⟩
+
+end PrefixCompose
+
 end SelfTest
 
 end LeanSVM.Verify.HandlerStepAuto

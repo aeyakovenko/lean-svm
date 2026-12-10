@@ -676,6 +676,502 @@ theorem spl_sum_lift (w : WireBundle tx T views s) {src dst : Fin n} {mint auth 
     Int.add_zero, tokenUnits_lookup]
   exact Int.sub_eq_zero.mpr balance
 
+/-! ## Prefix bundles: `n` checked leading accounts followed by unchecked trailing accounts -/
+
+/-- Require at least `n` accounts, then walk only the first `n` cursors. Later accounts stay unparsed. -/
+def parseAccountsPrefix (T : WireSlotTable n) (input : Ptr) : SolanaM (Fin n → AccountView) := do
+  let count ← Input.numAccounts input
+  SolanaM.require (decide (n ≤ count.toNat)) Err.invalidAccountData
+  walk T.noDup T.slot (Input.firstAccount input)
+
+/-- `Parsed` with a lower bound on the account count. Nothing is recorded about accounts past the prefix. -/
+structure PrefixParsed (tx : WireInput) (T : WireSlotTable n) (views : Fin n → AccountView) (s : SvmState) :
+    Prop where
+  count : n ≤ tx.metas.length
+  state : s = tx.pre
+  cursor : ∀ i, views i = accPtr ACC_MEM_LO (txAccSpecs tx.chain tx.metas tx.signers) i.val
+  marker : ∀ i, T.noDup = true → tx.pre.mem (views i) = ABI.nonDupMarker
+  header : ∀ i, (T.slot i).header tx.pre (views i) = true
+
+theorem Parsed.toPrefix (parsed : Parsed tx T views s) : PrefixParsed tx T views s :=
+  ⟨Nat.le_of_eq parsed.count, parsed.state, parsed.cursor, parsed.marker, parsed.header⟩
+
+theorem parseAccountsPrefix_ok (bounds : tx.Bounds)
+    (run : parseAccountsPrefix T ACC_MEM_LO tx.pre = .ok views s) : PrefixParsed tx T views s := by
+  have valid := serializeTxWithCpi_valid_input_of_bounds tx.chain tx.metas tx.signers tx.ix tx.pid tx.cpi bounds
+  obtain ⟨count, _, read, rest⟩ := (bind_ok_iff ..).mp run
+  cases read
+  obtain ⟨⟨⟩, _, guard, walkRun⟩ := (bind_ok_iff ..).mp rest
+  obtain ⟨hcount, rfl⟩ := (require_ok_iff ..).mp guard
+  have le := of_decide_eq_true hcount
+  have small : tx.metas.length < 2 ^ 64 := Nat.lt_of_le_of_lt bounds.1 (by decide)
+  rw [valid.numAccsEq, txAccSpecs_length, UInt64.toNat_ofNat', Nat.mod_eq_of_lt small] at le
+  have first : accPtr ACC_MEM_LO (txAccSpecs tx.chain tx.metas tx.signers) 0 = Input.firstAccount ACC_MEM_LO := by
+    unfold accPtr Input.firstAccount
+    cases txAccSpecs tx.chain tx.metas tx.signers with
+    | nil => exact u64_add_0 _
+    | cons _ _ => exact u64_add_0 _
+  rw [← first] at walkRun
+  obtain ⟨state, facts⟩ := walk_ok valid (by simpa only [txAccSpecs_length, Nat.zero_add] using le) walkRun
+  exact ⟨le, state, fun i => by simpa using (facts i).1, fun i => (facts i).2.1, fun i => (facts i).2.2⟩
+
+/-- Adapt a handler that reads its own prefix cursors and header guards after an `n ≤ count` check. -/
+theorem PrefixParsed.ofCursors (bounds : tx.Bounds) (count : n ≤ tx.metas.length) (state : s = tx.pre)
+    (cursors : ∀ i : Fin n, cursorAt ACC_MEM_LO i.val tx.pre = .ok (views i) s)
+    (marker : ∀ i, T.noDup = true → tx.pre.mem (views i) = ABI.nonDupMarker)
+    (header : ∀ i, (T.slot i).header tx.pre (views i) = true) : PrefixParsed tx T views s := by
+  refine ⟨count, state, fun i => ?_, marker, header⟩
+  have valid := serializeTxWithCpi_valid_input_of_bounds tx.chain tx.metas tx.signers tx.ix tx.pid tx.cpi bounds
+  have fit : i.val ≤ (txAccSpecs tx.chain tx.metas tx.signers).length := by
+    rw [txAccSpecs_length]
+    exact Nat.le_of_lt (Nat.lt_of_lt_of_le i.isLt count)
+  exact (SvmStep.ok.inj ((cursors i).symm.trans (valid.cursorAt_valid i.val fit))).1
+
+private theorem firstKey_nonDup (c : Chain) (all : List TxAccMeta) (signers : List Pubkey) :
+    ∀ (ms : List TxAccMeta) (seenRev : List Pubkey) (j : Nat) (hj : j < ms.length),
+      (ms[j]'hj).key ∉ seenRev → (∀ i (hi : i < j), (ms[i]'(Nat.lt_trans hi hj)).key ≠ (ms[j]'hj).key) →
+      ((txAccSpecsAux c all signers seenRev ms)[j]'(Nat.lt_of_lt_of_eq hj
+        (txAccSpecsAux_length c all signers ms seenRev).symm)).isDup = false := by
+  intro ms
+  induction ms with
+  | nil => exact fun _ _ hj => absurd hj (Nat.not_lt_zero _)
+  | cons m rest ih =>
+    intro seenRev j hj fresh first
+    cases j with
+    | zero =>
+      dsimp only [txAccSpecsAux, List.getElem_cons_zero]
+      rw [findKeyIdx_eq_none_of_forall_ne m.key seenRev.reverse
+        fun x hx eq => fresh (eq ▸ List.mem_reverse.mp hx)]
+      rfl
+    | succ j =>
+      dsimp only [txAccSpecsAux, List.getElem_cons_succ]
+      refine ih (m.key :: seenRev) j (Nat.lt_of_succ_lt_succ hj) (fun mem => ?_)
+        fun i hi => first (i + 1) (Nat.succ_lt_succ hi)
+      rcases List.mem_cons.mp mem with eq | old
+      · exact first 0 (Nat.zero_lt_succ j) eq.symm
+      · exact fresh old
+
+/-- Distinct keys inside the prefix make every prefix slot canonical, whatever follows it. -/
+theorem prefix_nonDup_of_nodup (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) {n : Nat}
+    (keys : ((metas.take n).map TxAccMeta.key).Nodup) {j : Nat} (hn : j < n) (hj : j < metas.length) :
+    ((txAccSpecs c metas signers)[j]'(Nat.lt_of_lt_of_eq hj (txAccSpecs_length c metas signers).symm)).isDup =
+      false := by
+  refine firstKey_nonDup c metas signers metas [] j hj List.not_mem_nil fun i hi eq => ?_
+  have len : ((metas.take n).map TxAccMeta.key).length = min n metas.length := by
+    rw [List.length_map, List.length_take]
+  have at_ (k : Nat) (hk : k < n) (hk' : k < metas.length) :
+      ((metas.take n).map TxAccMeta.key)[k]'(by omega) = (metas[k]'hk').key := by
+    rw [List.getElem_map, List.getElem_take]
+  exact List.pairwise_iff_getElem.mp keys i j (by omega) (by omega) hi
+    ((at_ i (by omega) (by omega)).trans (eq.trans (at_ j hn hj).symm))
+
+/-- The pre-run facts of a handler that checks `n` leading accounts and tolerates any trailing ones. -/
+structure PrefixWireBundle (tx : WireInput) (T : WireSlotTable n) (views : Fin n → AccountView) (s : SvmState) where
+  b : tx.Slots n
+  parsed : PrefixParsed tx T views s
+  canonical : ∀ i, b.nonDup i = true
+  lookup : ∀ i, tx.chain.accts (b.key i) = some (b.acct i)
+  checked : ∀ i, (T.slot i).accepts (b.acct i).owner (b.acct i).data.size
+    (metaIsWritable tx.metas (b.key i)) (tx.signers.contains (b.key i)) (byteArrayReadU32 (b.acct i).data 0)
+
+/-- An exact-count bundle is a prefix bundle with no trailing accounts. -/
+def WireBundle.toPrefix (w : WireBundle tx T views s) : PrefixWireBundle tx T views s :=
+  ⟨w.b, w.parsed.toPrefix, w.canonical, w.lookup, w.checked⟩
+
+namespace PrefixWireBundle
+
+/-- With marker checks disabled, only the keys of the first `n` metas must be distinct. -/
+def ofParsed (bounds : tx.Bounds) (parsed : PrefixParsed tx T views s)
+    (empty : EmptyEvidence tx T := by svm_wire_presence)
+    (keys : T.noDup = false → ((tx.metas.take n).map TxAccMeta.key).Nodup := by exact fun h => nomatch h) :
+    PrefixWireBundle tx T views s := by
+  let b : tx.Slots n := {
+    hB := bounds
+    hLen := parsed.count
+    hNonDup := fun i _ => by
+      cases h : T.noDup with
+      | false =>
+        exact prefix_nonDup_of_nodup tx.chain tx.metas tx.signers (keys h) i.isLt
+          (Nat.lt_of_lt_of_le i.isLt parsed.count)
+      | true =>
+        exact nonDup_of_marker_on_validInput
+          (serializeTxWithCpi_valid_input_of_bounds tx.chain tx.metas tx.signers tx.ix tx.pid tx.cpi bounds)
+          _ ((parsed.cursor i) ▸ parsed.marker i h) }
+  have checked (i : Fin n) := (chainHeader (tx := tx) b i rfl (T.slot i)).symm.trans
+    ((parsed.cursor i) ▸ parsed.header i)
+  refine ⟨b, parsed, fun _ => rfl, fun i => ?_, checked⟩
+  cases h : tx.chain.accts (b.key i) with
+  | some a => exact congrArg some (TxCommitAuto.acctOrEmpty_eq h).symm
+  | none =>
+    have zero : b.acct i = emptyChainAcct (b.key i) := by
+      change tx.chain.acctOrEmpty _ = _
+      simp only [Chain.acctOrEmpty, h]
+      rfl
+    have check := checked i
+    rw [zero] at check
+    exact (empty i (Nat.lt_of_lt_of_le i.isLt b.hLen) check h).elim
+
+def ofParse (bounds : tx.Bounds) (run : parseAccountsPrefix T ACC_MEM_LO tx.pre = .ok views s)
+    (empty : EmptyEvidence tx T := by svm_wire_presence)
+    (keys : T.noDup = false → ((tx.metas.take n).map TxAccMeta.key).Nodup := by exact fun h => nomatch h) :
+    PrefixWireBundle tx T views s :=
+  ofParsed bounds (parseAccountsPrefix_ok bounds run) empty keys
+
+end PrefixWireBundle
+
+macro "svm_wire_extract_prefix" : tactic => `(tactic| first
+  | exact PrefixWireBundle.ofParse (by assumption) (by assumption)
+      (by svm_wire_presence) (by first | assumption | exact fun h => nomatch h)
+  | exact PrefixWireBundle.ofParsed (by assumption) (by assumption)
+      (by svm_wire_presence) (by first | assumption | exact fun h => nomatch h))
+
+namespace PrefixWireBundle
+
+variable (w : PrefixWireBundle tx T views s)
+
+theorem cursor (i : Fin n) : views i = w.b.slotPtr i.val := w.parsed.cursor i
+
+theorem data_cursor (i : Fin n) : AccountView.dataPtr (views i) = w.b.dataPtr i.val :=
+  congrArg AccountView.dataPtr (w.cursor i)
+
+theorem key_pre (i : Fin n) : accKey s (views i) = w.b.key i := by
+  rw [w.cursor i]
+  have same := congrArg (fun st => accKey st (w.b.slotPtr i.val)) w.parsed.state
+  have key : accKey w.b.sPre (w.b.slotPtr i.val) = w.b.key i := (w.b.slot_info (w.canonical i)).2.2.2.1
+  exact same.trans ((serializeTxWithCpi_accKey ..).trans key)
+
+theorem key_ne {i j : Fin n} (ne : i ≠ j) : w.b.key i ≠ w.b.key j :=
+  w.b.key_ne ne (w.canonical i) (w.canonical j)
+
+theorem sizeNat (i : Fin n) : (UInt64.ofNat (w.b.acct i).data.size).toNat = (w.b.acct i).data.size := by
+  have info := w.b.slot_info (w.canonical i)
+  exact Nat.mod_eq_of_lt (by omega)
+
+theorem dataSpan (i : Fin n) : SpanValid (w.b.dataPtr i.val) (UInt64.ofNat (w.b.acct i).data.size) :=
+  (w.b.slot_spanValid (w.canonical i)).1
+
+theorem fitSpan (i : Fin n) {width : UInt64} (fit : width.toNat ≤ (w.b.acct i).data.size) :
+    SpanValid (w.b.dataPtr i.val) width :=
+  SpanValid.mono (by rwa [w.sizeNat i]) (w.dataSpan i)
+
+theorem keySpan (i : Fin n) : SpanValid (AccountView.keyPtr (w.b.slotPtr i.val)) 32 :=
+  w.b.keyPtr_spanValid (w.canonical i)
+
+theorem data_disjoint {i j : Fin n} (ne : i ≠ j) {a b : UInt64}
+    (ha : a.toNat ≤ (w.b.acct i).data.size) (hb : b.toNat ≤ (w.b.acct j).data.size) :
+    spansDisjoint (w.b.dataPtr i.val) a (w.b.dataPtr j.val) b :=
+  w.b.lift_disj_data ne (w.canonical i) (w.canonical j) ha hb
+
+theorem data_apart {i j : Fin n} (ne : i ≠ j) :
+    spansDisjoint (w.b.dataPtr i.val) (UInt64.ofNat (w.b.acct i).data.size)
+      (w.b.dataPtr j.val) (UInt64.ofNat (w.b.acct j).data.size) :=
+  w.data_disjoint ne (Nat.le_of_eq (w.sizeNat i)) (Nat.le_of_eq (w.sizeNat j))
+
+include w in
+theorem initial : MemStackOr tx.pre s (fun _ => False) :=
+  w.parsed.state ▸ MemStackOr.refl tx.pre _
+
+include w in
+theorem room {k : Nat} (fits : k ≤ STACK_MEM_HI.toNat) : StackRoom s k :=
+  w.parsed.state ▸ (show StackRoom tx.pre k from ⟨fits, Nat.le_refl _⟩)
+
+theorem mem_pre : s.mem = w.b.sPre.mem := (congrArg SvmState.mem w.parsed.state).trans rfl
+
+theorem signer (i : Fin n) : s.mem (views i + ABI.accIsSignerOffset) ≠ 0 ↔ w.b.key i ∈ tx.signers := by
+  rw [w.mem_pre, w.cursor i]
+  exact (w.b.slot_info (w.canonical i)).2.2.2.2.2.2.2.1
+
+theorem writable (i : Fin n) :
+    s.mem (views i + ABI.accIsWritableOffset) ≠ 0 ↔ metaIsWritable tx.metas (w.b.key i) = true := by
+  rw [w.mem_pre, w.cursor i]
+  exact (w.b.slot_info (w.canonical i)).2.2.2.2.2.2.2.2.1
+
+theorem byte_pre (i : Fin n) {off : Nat} (fit : off < (w.b.acct i).data.size) :
+    byteArrayRead (w.b.acct i).data off = s.mem (w.b.dataPtr i.val + UInt64.ofNat off) := by
+  rw [w.mem_pre]
+  exact ((w.b.slot_info (w.canonical i)).2.2.2.2.2.2.2.2.2 off fit).symm
+
+theorem readStruct (i : Fin n) (codec : TypedStructCodec α) (fit : codec.size.toNat ≤ (w.b.acct i).data.size) :
+    codec.readBytes (w.b.acct i).data = codec.read s (w.b.dataPtr i.val) :=
+  codec.readBytes_eq (w.fitSpan i fit)
+    fun _ h => w.byte_pre i (Nat.lt_of_lt_of_le h fit)
+
+theorem arrayValid (i : Fin n) (L : ArrayLayout) (fit : L.totalSize ≤ (w.b.acct i).data.size) :
+    L.Valid (w.b.dataPtr i.val) :=
+  ArrayLayout.Valid.of_spanValid L (w.dataSpan i) (by rwa [w.sizeNat i])
+
+theorem readArray (i : Fin n) (L : ArrayLayout) (codec : TypedStructCodec α)
+    (fit : L.totalSize ≤ (w.b.acct i).data.size) (width : codec.size.toNat ≤ L.stride) {j : Nat} (hj : j < L.cap) :
+    codec.readBytes (sliceBytes (w.b.acct i).data (L.elemOff j) codec.size.toNat) =
+      codec.read s (L.elemPtr (w.b.dataPtr i.val) j) :=
+  (StructArrayLens.readElem_eq_readBytes_codec codec (w.arrayValid i L fit) hj width
+    fun _ h => w.byte_pre i (Nat.lt_of_lt_of_le h fit)).symm
+
+theorem owner_pre (i : Fin n) : accOwner s (w.b.slotPtr i.val) = (w.b.acct i).owner := by
+  have same := congrArg (fun st => accOwner st (w.b.slotPtr i.val)) w.parsed.state
+  have pre : accOwner w.b.sPre (w.b.slotPtr i.val) = (w.b.acct i).owner := (w.b.slot_info (w.canonical i)).2.2.2.2.1
+  exact same.trans ((serializeTxWithCpi_accOwner ..).trans pre)
+
+theorem len_pre (i : Fin n) : (s.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset)).toNat = (w.b.acct i).data.size :=
+  (congrArg (fun st : SvmState => (st.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset)).toNat)
+    w.parsed.state).trans (lenNat (tx := tx) w.b (w.canonical i))
+
+theorem dataLength (i : Fin n) : (T.slot i).dataLen.accepts (w.b.acct i).data.size = true := by
+  have h := w.checked i
+  simp only [SlotReq.accepts, Bool.and_eq_true] at h
+  exact h.1.1.1.2
+
+theorem exactLength (i : Fin n) {k : Nat} (req : (T.slot i).dataLen = .exact k) :
+    (w.b.acct i).data.size = k := by
+  have h := w.dataLength i
+  simpa only [req, DataLen.accepts, beq_iff_eq] using h
+
+theorem minLength (i : Fin n) {k : Nat} (req : (T.slot i).dataLen = .min k) :
+    k ≤ (w.b.acct i).data.size := by
+  have h := w.dataLength i
+  simpa only [req, DataLen.accepts, decide_eq_true_eq] using h
+
+theorem ownerOf (i : Fin n) {owner : Pubkey} (req : (T.slot i).owner? = some owner) :
+    (w.b.acct i).owner = owner := by
+  have h := w.checked i
+  simp only [SlotReq.accepts, Bool.and_eq_true] at h
+  exact (beq_iff_eq.mp (by simpa only [req, Option.all_some] using h.1.1.1.1)).symm
+
+theorem writableOf (i : Fin n) {wr : Bool} (req : (T.slot i).writable = some wr) :
+    metaIsWritable tx.metas (w.b.key i) = wr := by
+  have h := w.checked i
+  simp only [SlotReq.accepts, Bool.and_eq_true] at h
+  exact (beq_iff_eq.mp (by simpa only [req, Option.all_some] using h.1.1.2)).symm
+
+theorem signerOf (i : Fin n) {sg : Bool} (req : (T.slot i).signer = some sg) :
+    tx.signers.contains (w.b.key i) = sg := by
+  have h := w.checked i
+  simp only [SlotReq.accepts, Bool.and_eq_true] at h
+  exact (beq_iff_eq.mp (by simpa only [req, Option.all_some] using h.1.2)).symm
+
+theorem magicOf (i : Fin n) {m : UInt32} (req : (T.slot i).magic = some m) :
+    4 ≤ (w.b.acct i).data.size ∧ byteArrayReadU32 (w.b.acct i).data 0 = m := by
+  have h := w.checked i
+  simp only [SlotReq.accepts, Bool.and_eq_true] at h
+  have magic := h.2
+  simp only [req, Option.all_some, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at magic
+  exact ⟨magic.1, magic.2.symm⟩
+
+/-- A field write inside the original data of a dirty prefix slot lies in the commit footprint. This is the
+footprint shape produced by `svm_struct_writes` and `svm_field_chain` for typed setters. -/
+theorem dirty_of_field {dirty : List (Fin n)} {i : Fin n} (hi : i ∈ dirty) {off : UInt64} {width : Nat}
+    (fit : off.toNat + width ≤ (w.b.acct i).data.size) :
+    ∀ x, SymExec.WSpan (w.b.dataPtr i.val + off) width x → dirtyData w.b dirty x := by
+  intro x hx
+  have span := (w.dataSpan i).2
+  rw [w.sizeNat i] at span
+  have at_ : (w.b.dataPtr i.val + off).toNat = (w.b.dataPtr i.val).toNat + off.toNat :=
+    u64_add_toNat_noWrap (by omega)
+  have inside := (SymExec.WSpan.iff_inSpanNat (by omega)).mp hx
+  exact ⟨i, List.mem_map_of_mem hi, w.canonical i, by
+    unfold inSpanNat at inside ⊢
+    omega⟩
+
+end PrefixWireBundle
+
+/-- A prefix slot the handler may mutate: writable in the transaction and owned by `owner`. -/
+structure OwnedSlot (w : PrefixWireBundle tx T views s) (owner : Pubkey) (i : Fin n) : Prop where
+  writable : metaIsWritable tx.metas (w.b.key i) = true
+  owned : (w.b.acct i).owner = owner
+
+namespace OwnedSlot
+
+variable {w : PrefixWireBundle tx T views s} {owner : Pubkey} {i : Fin n}
+
+/-- Both facts are read off the slot table: no handler-specific reasoning is needed. -/
+theorem ofTable (wr : (T.slot i).writable = some true) (own : (T.slot i).owner? = some owner) :
+    OwnedSlot w owner i :=
+  ⟨w.writableOf i wr, w.ownerOf i own⟩
+
+theorem writableSlot (o : OwnedSlot w owner i) : WritableSlot w.b i := ⟨w.canonical i, o.writable⟩
+
+theorem owner_pre (o : OwnedSlot w owner i) : accOwner s (views i) = owner := by
+  rw [w.cursor i]
+  exact (w.owner_pre i).trans o.owned
+
+theorem flag_pre (o : OwnedSlot w owner i) : s.mem (views i + ABI.accIsWritableOffset) ≠ 0 :=
+  (w.writable i).mpr o.writable
+
+end OwnedSlot
+
+/-- Commit facts of a prefix handler whose account writes stay inside the data of `dirty` prefix slots.
+`written` covers every writable prefix slot. `present` and `acct` cover every other key of the transaction,
+including the unchecked trailing accounts. -/
+structure PrefixCommitPost (w : PrefixWireBundle tx T views s) (dirty : List (Fin n)) (t : SvmState) : Prop where
+  written : ∀ i, metaIsWritable tx.metas (w.b.key i) = true → SlotReadback w.b t i ∧
+    ((tx.commit t).acctOrEmpty (w.b.key i)).lamports = (w.b.acct i).lamports
+  present : ∀ key ∉ dirtyKeys w.b dirty, tx.chain.accts key ≠ none → (tx.commit t).accts key = tx.chain.accts key
+  acct : ∀ key ∉ dirtyKeys w.b dirty, (tx.commit t).acctOrEmpty key = tx.chain.acctOrEmpty key
+
+namespace PrefixCommitPost
+
+variable (w : PrefixWireBundle tx T views s) {dirty : List (Fin n)}
+
+private theorem emptyData {d : ByteArray} (zero : d.size = 0) : d = ByteArray.empty := by
+  cases d with
+  | mk a => exact congrArg ByteArray.mk (Array.eq_empty_of_size_eq_zero zero)
+
+/-- The one lifter: an owned-slot bundle and a single frame give every commit fact. No hypothesis mentions
+the account count, the trailing accounts, or their duplicate markers. -/
+theorem ofMemStackOr (frame : MemStackOr s t (dirtyData w.b dirty)) : PrefixCommitPost w dirty t := by
+  have mem : MemStackOr w.b.sPre t (dirtyData w.b dirty) :=
+    fun x hx => (frame x hx).trans (congrFun w.mem_pre x)
+  have present {key : Pubkey} {a : ChainAcct} (clean : key ∉ dirtyKeys w.b dirty)
+      (old : tx.chain.accts key = some a) : (tx.commit t).accts key = some a := by
+    refine commitTx_unchanged_of_not_dirtyKey_some tx.chain tx.metas tx.signers tx.ix tx.pid t
+      (· ∈ dirtyKeys w.b dirty) w.b.hB (fun x lo out => mem x fun region => ?_) clean old
+    have stack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+    rcases region with below | data
+    · omega
+    · obtain ⟨i, hi, nd, inside⟩ := w.b.inDirtyDataSlots_sub_inDirtySlots data
+      obtain ⟨d, hd, eq⟩ := List.mem_map.mp hi
+      exact out i.val (Nat.lt_of_lt_of_le i.isLt w.b.hLen) (w.b.hNonDup i nd)
+        (List.mem_map.mpr ⟨d, hd, congrArg w.b.key (Fin.ext eq)⟩) inside
+  refine ⟨fun i wr => readback_of_header ⟨w.canonical i, wr⟩
+    (w.b.hdr_unchanged_of_inDirtyDataSlots mem (w.canonical i)), fun key clean live => ?_, fun key clean => ?_⟩
+  · cases old : tx.chain.accts key with
+    | none => exact absurd old live
+    | some a => exact present clean old
+  · cases old : tx.chain.accts key with
+    | some a =>
+      unfold Chain.acctOrEmpty
+      rw [present clean old, old]
+    | none =>
+      cases wr : metaIsWritable tx.metas key with
+      | false =>
+        unfold Chain.acctOrEmpty
+        rw [commitTx_readOnly_eq tx.chain tx.metas tx.signers t wr]
+      | true =>
+        obtain ⟨m, hm, hit⟩ := List.any_eq_true.mp wr
+        simp only [Bool.and_eq_true, beq_iff_eq] at hit
+        obtain ⟨j, hj, rfl, nd⟩ := txAccSpecs_exists_nonDup_of_mem tx.chain tx.metas tx.signers ⟨m, hm, hit.1⟩
+        let F : tx.Slots tx.metas.length := FrameAuto.CommitCoverage.fullBundle w.b.hB
+        let jF : Fin tx.metas.length := ⟨j, hj⟩
+        have ndF : F.nonDup jF = true := (FrameAuto.CommitCoverage.full_nonDup w.b.hB jF).2 nd
+        have memF : MemStackOr F.sPre t (F.inDirtyDataSlots (dirty.map Fin.val)) := by
+          refine mem.weaken fun x hx => ?_
+          obtain ⟨i, hi, ndi, inside⟩ := hx
+          exact ⟨⟨i.val, Nat.lt_of_lt_of_le i.isLt w.b.hLen⟩, hi,
+            (FrameAuto.CommitCoverage.full_nonDup w.b.hB _).2 (w.b.hNonDup i ndi), inside⟩
+        obtain ⟨rb, lam⟩ := readback_of_header (b := F) ⟨ndF, wr⟩ (F.hdr_unchanged_of_inDirtyDataSlots memF ndF)
+        have blank : tx.chain.acctOrEmpty (tx.metas[j]'hj).key =
+            { key := (tx.metas[j]'hj).key, owner := Pubkey.zero, lamports := 0, data := ByteArray.empty,
+              executable := false } := by
+          simp only [Chain.acctOrEmpty, old]
+        have size := rb.data_size_eq
+        change _ = (tx.chain.acctOrEmpty (tx.metas[j]'hj).key).data.size at size
+        rw [blank]
+        exact chainAcct_ext ((tx.commit t).keysConsistent _ _ rb.lookup)
+          (rb.owner_eq.trans (congrArg ChainAcct.owner blank)) (lam.trans (congrArg ChainAcct.lamports blank))
+          (emptyData (size.trans (congrArg (fun a : ChainAcct => a.data.size) blank)))
+          (rb.executable_eq.trans (congrArg ChainAcct.executable blank))
+
+theorem ofStepFrame {k : Nat} (frame : StepFrame (dirtyData w.b dirty) k s t) : PrefixCommitPost w dirty t :=
+  ofMemStackOr w (frame.to_memStackOr (w.room (k := 0) (Nat.zero_le _)).2)
+
+theorem ofWritesWithin {m : SolanaM α} {a : α} (writes : WritesWithin (stackOrRegion (dirtyData w.b dirty)) m)
+    (run : m s = .ok a t) : PrefixCommitPost w dirty t :=
+  ofMemStackOr w (MemStackOr.of_writesWithin writes run)
+
+theorem ofDataWrites {m : SolanaM α} {a : α} (writes : WritesWithin (dirtyData w.b dirty) m)
+    (run : m s = .ok a t) : PrefixCommitPost w dirty t :=
+  ofMemStackOr w (MemStackOr.of_acc_writesWithin writes run)
+
+variable {w} (post : PrefixCommitPost w dirty t)
+
+theorem readOnly {key : Pubkey} (ro : metaIsWritable tx.metas key = false) :
+    (tx.commit t).accts key = tx.chain.accts key :=
+  commitTx_readOnly_eq tx.chain tx.metas tx.signers t ro
+
+theorem unlisted {key : Pubkey} (outside : key ∉ tx.metas.map TxAccMeta.key) :
+    (tx.commit t).accts key = tx.chain.accts key := by
+  apply commitTx_readOnly_eq
+  refine Bool.eq_false_iff.mpr fun wr => ?_
+  obtain ⟨m, hm, hit⟩ := List.any_eq_true.mp wr
+  simp only [Bool.and_eq_true, beq_iff_eq] at hit
+  exact outside (List.mem_map.mpr ⟨m, hm, hit.1⟩)
+
+include post
+
+/-- A clean prefix slot keeps its database entry: its presence is part of the bundle. -/
+theorem untouched {i : Fin n} (outside : i ∉ dirty) :
+    (tx.commit t).accts (w.b.key i) = tx.chain.accts (w.b.key i) := by
+  refine post.present _ (fun mem => ?_) (fun missing => nomatch (w.lookup i).symm.trans missing)
+  obtain ⟨j, hj, eq⟩ := List.mem_map.mp mem
+  exact w.key_ne (fun e : j = i => outside (e ▸ hj)) eq
+
+/-- Any key outside the dirty prefix slots, trailing or not, keeps its database entry if it is already
+present or read-only. An absent writable trailing account is materialized as the empty account: use `acct`. -/
+theorem unchanged {key : Pubkey} (clean : key ∉ dirtyKeys w.b dirty)
+    (stable : tx.chain.accts key ≠ none ∨ metaIsWritable tx.metas key = false) :
+    (tx.commit t).accts key = tx.chain.accts key :=
+  stable.elim (post.present key clean) (readOnly (t := t))
+
+/-- Owner, lamports, executable bit and data length of every account in the database are preserved. -/
+theorem metadata (key : Pubkey) :
+    ((tx.commit t).acctOrEmpty key).owner = (tx.chain.acctOrEmpty key).owner ∧
+      ((tx.commit t).acctOrEmpty key).lamports = (tx.chain.acctOrEmpty key).lamports ∧
+      ((tx.commit t).acctOrEmpty key).executable = (tx.chain.acctOrEmpty key).executable ∧
+      ((tx.commit t).acctOrEmpty key).data.size = (tx.chain.acctOrEmpty key).data.size := by
+  by_cases mem : key ∈ dirtyKeys w.b dirty
+  · obtain ⟨i, _, rfl⟩ := List.mem_map.mp mem
+    cases wr : metaIsWritable tx.metas (w.b.key i) with
+    | false =>
+      have same := TxCommitAuto.acctOrEmpty_congr (readOnly (t := t) wr)
+      rw [same]
+      exact ⟨rfl, rfl, rfl, rfl⟩
+    | true =>
+      obtain ⟨rb, lam⟩ := post.written i wr
+      exact ⟨rb.owner_eq, lam, rb.executable_eq, rb.data_size_eq⟩
+  · rw [post.acct key mem]
+    exact ⟨rfl, rfl, rfl, rfl⟩
+
+theorem readStruct (i : Fin n) (wr : metaIsWritable tx.metas (w.b.key i) = true)
+    (codec : TypedStructCodec α) (fit : codec.size.toNat ≤ (w.b.acct i).data.size) :
+    codec.readBytes ((tx.commit t).acctOrEmpty (w.b.key i)).data = codec.read t (w.b.dataPtr i.val) :=
+  (post.written i wr).1.readStruct codec fit
+
+theorem readArray (i : Fin n) (wr : metaIsWritable tx.metas (w.b.key i) = true)
+    (L : ArrayLayout) (codec : TypedStructCodec α) (fit : L.totalSize ≤ (w.b.acct i).data.size)
+    (width : codec.size.toNat ≤ L.stride) {j : Nat} (hj : j < L.cap) :
+    codec.readBytes (sliceBytes ((tx.commit t).acctOrEmpty (w.b.key i)).data (L.elemOff j) codec.size.toNat) =
+      codec.read t (L.elemPtr (w.b.dataPtr i.val) j) := by
+  rw [(post.written i wr).1.data_eq]
+  exact (StructArrayLens.readElem_eq_readBytes_codec codec (w.arrayValid i L fit) hj width
+    fun off h => byteArrayRead_readByteArray _ _ _ off (Nat.lt_of_lt_of_le h fit)).symm
+
+/-- Header preservation and typed readback of an owned slot, in one record. -/
+structure Owned (w : PrefixWireBundle tx T views s) (owner : Pubkey) (i : Fin n) (t : SvmState) : Prop where
+  lookup : (tx.commit t).accts (w.b.key i) = some ((tx.commit t).acctOrEmpty (w.b.key i))
+  owner : ((tx.commit t).acctOrEmpty (w.b.key i)).owner = owner
+  lamports : ((tx.commit t).acctOrEmpty (w.b.key i)).lamports = (w.b.acct i).lamports
+  executable : ((tx.commit t).acctOrEmpty (w.b.key i)).executable = (w.b.acct i).executable
+  size : ((tx.commit t).acctOrEmpty (w.b.key i)).data.size = (w.b.acct i).data.size
+  data : ((tx.commit t).acctOrEmpty (w.b.key i)).data = readByteArray t (w.b.dataPtr i.val) (w.b.acct i).data.size
+
+theorem owned {owner : Pubkey} {i : Fin n} (o : OwnedSlot w owner i) : Owned w owner i t :=
+  have ⟨rb, lam⟩ := post.written i o.writable
+  ⟨rb.lookup, rb.owner_eq.trans o.owned, lam, rb.executable_eq, rb.data_size_eq, rb.data_eq⟩
+
+theorem ownedStruct {owner : Pubkey} {i : Fin n} (o : OwnedSlot w owner i)
+    (codec : TypedStructCodec α) (fit : codec.size.toNat ≤ (w.b.acct i).data.size) :
+    codec.readBytes ((tx.commit t).acctOrEmpty (w.b.key i)).data = codec.read t (w.b.dataPtr i.val) :=
+  post.readStruct i o.writable codec fit
+
+end PrefixCommitPost
+
+/-- Close a `PrefixCommitPost` goal from a frame in the local context. -/
+macro "svm_wire_commit_prefix" ppSpace colGt w:term : tactic => `(tactic| first
+  | exact PrefixCommitPost.ofStepFrame $w (by assumption)
+  | exact PrefixCommitPost.ofMemStackOr $w (by assumption)
+  | exact PrefixCommitPost.ofWritesWithin $w (by assumption) (by assumption)
+  | exact PrefixCommitPost.ofDataWrites $w (by assumption) (by assumption))
+
 namespace Benchmark
 
 svm_struct Record where
@@ -697,6 +1193,11 @@ private def six : WireSlotTable 6 where
     | 2 => { owner? := some splTokenProgId, dataLen := .exact 82 }
     | 5 => { dataLen := .min 16, writable := some false }
     | _ => { writable := some false }
+
+private def two (pid : Pubkey) : WireSlotTable 2 where
+  slot i := match i.val with
+    | 0 => { owner? := some pid, dataLen := .min 16, writable := some true }
+    | _ => { owner? := some pid, dataLen := .min 80, magic := some 41, writable := some false }
 
 open Lean Elab Command in
 local elab "measure_wire " label:str decl:command : command => do
@@ -757,6 +1258,114 @@ theorem six_signed (tx : WireInput) {v : Fin 6 → AccountView} (bounds : tx.Bou
   rw [w.key_pre 5]
   exact ⟨spl_sum_lift w spl keys domain, post.untouched (by decide)⟩
 
+measure_wire "2-account checked prefix with unchecked trailing accounts"
+theorem prefix_write (tx : WireInput) {v : Fin 2 → AccountView} (bounds : tx.Bounds)
+    (parse : parseAccountsPrefix (two tx.pid) ACC_MEM_LO tx.pre = .ok v s) (amount : UInt64)
+    (write : Record.set_counter (AccountView.dataPtr (v 0)) amount s = .ok () t)
+    {extra : Pubkey} (other : extra ≠ accKey s (v 0)) :
+    Record.readBytes ((tx.commit t).acctOrEmpty (accKey s (v 0))).data =
+        { Record.read s (AccountView.dataPtr (v 0)) with counter := amount } ∧
+      ((tx.commit t).acctOrEmpty (accKey s (v 0))).owner = tx.pid ∧
+      ((tx.commit t).acctOrEmpty (accKey s (v 0))).lamports = (tx.chain.acctOrEmpty (accKey s (v 0))).lamports ∧
+      (tx.commit t).accts (accKey s (v 1)) = tx.chain.accts (accKey s (v 1)) ∧
+      (tx.commit t).acctOrEmpty extra = tx.chain.acctOrEmpty extra := by
+  let w : PrefixWireBundle tx (two tx.pid) v s := by svm_wire_extract_prefix
+  have own : OwnedSlot w tx.pid 0 := .ofTable rfl rfl
+  have size := w.minLength 0 (k := 16) rfl
+  have hv := w.fitSpan 0 (width := Record.size) size
+  rw [w.data_cursor 0] at write
+  have raw : storeU64 (w.b.dataPtr 0) 0 amount s = .ok () t := write
+  have fr := StepFrame.of_storeU64 raw
+  rw [UInt64.add_zero] at fr
+  have frame : StepFrame (dirtyData w.b [0]) 0 s t :=
+    fr.weaken (inDirtyDataSlots_of_wspan w.b List.mem_cons_self (w.canonical 0)
+      (Nat.le_trans (by decide : 8 ≤ 16) size))
+  have post : PrefixCommitPost w [0] t := by svm_wire_commit_prefix w
+  rw [w.key_pre 0] at other
+  rw [w.key_pre 0, w.key_pre 1, w.data_cursor 0]
+  have kept := post.owned own
+  exact ⟨(post.ownedStruct own (svm_codec Record) size).trans (Record.set_counter_read _ _ hv write),
+    kept.owner, kept.lamports, post.untouched (by decide),
+    post.acct extra fun mem => other (List.mem_singleton.mp mem)⟩
+
+section PrefixSoundness
+
+variable {tx : WireInput} {v : Fin 2 → AccountView} {w : PrefixWireBundle tx (two tx.pid) v s}
+
+/-- A clean key keeps its database entry once it is known to be present. -/
+example (post : PrefixCommitPost w [0] t) {key : Pubkey} (clean : key ∉ dirtyKeys w.b [0])
+    (live : tx.chain.accts key ≠ none) : (tx.commit t).accts key = tx.chain.accts key := by
+  first
+    | exact post.present key clean (by assumption)
+    | exact post.unchanged clean (by assumption)
+
+/-- Without presence the same script must fail: `commitTx` materializes an absent writable trailing account. -/
+example (_post : PrefixCommitPost w [0] t) {key : Pubkey} (_clean : key ∉ dirtyKeys w.b [0]) : True := by
+  fail_if_success
+    have : (tx.commit t).accts key = tx.chain.accts key := by
+      first
+        | exact _post.present key _clean (by assumption)
+        | exact _post.unchanged _clean (by assumption)
+  trivial
+
+/-- A prefix bundle bounds the account count from below only. -/
+example : 2 ≤ tx.metas.length := by
+  first
+    | exact w.parsed.count
+    | exact Nat.le_of_eq w.parsed.count
+
+example : True := by
+  fail_if_success
+    have : 2 = tx.metas.length := by
+      first
+        | exact w.parsed.count
+        | exact Nat.le_antisymm w.parsed.count (by assumption)
+        | omega
+  trivial
+
+/-- The exact-count bundle cannot be extracted from a prefix parse. -/
+example (bounds : tx.Bounds) (parse : parseAccountsPrefix (two tx.pid) ACC_MEM_LO tx.pre = .ok v s) : True := by
+  have _ : PrefixWireBundle tx (two tx.pid) v s := by svm_wire_extract_prefix
+  fail_if_success
+    have _ : WireBundle tx (two tx.pid) v s := by svm_wire_extract
+  trivial
+
+/-- The lifter accepts a frame over the dirty data and rejects one over a wider footprint. -/
+example (frame : MemStackOr s t (dirtyData w.b [0])) : PrefixCommitPost w [0] t := by
+  svm_wire_commit_prefix w
+
+example (_frame : MemStackOr s t (fun _ => True)) : True := by
+  fail_if_success
+    have _ : PrefixCommitPost w [0] t := by svm_wire_commit_prefix w
+  trivial
+
+/-- Ownership of a slot is read from the table: the read-only slot is not an owned slot. -/
+example : OwnedSlot w tx.pid 0 := .ofTable rfl rfl
+
+example : True := by
+  fail_if_success
+    have _ : OwnedSlot w tx.pid 1 := .ofTable rfl rfl
+  trivial
+
+end PrefixSoundness
+
+private def loose : WireSlotTable 2 where
+  noDup := false
+  slot i := if i.val = 0 then { dataLen := .min 1, writable := some true } else { dataLen := .min 1 }
+
+/-- Marker checks disabled: distinct keys are needed inside the prefix only. -/
+example (tx : WireInput) {v : Fin 2 → AccountView} {s : SvmState} (bounds : tx.Bounds)
+    (run : parseAccountsPrefix loose ACC_MEM_LO tx.pre = .ok v s)
+    (keys : ((tx.metas.take 2).map TxAccMeta.key).Nodup) : PrefixWireBundle tx loose v s := by
+  exact PrefixWireBundle.ofParse bounds run (by svm_wire_presence) (fun _ => by assumption)
+
+example (tx : WireInput) {v : Fin 2 → AccountView} {s : SvmState} (_bounds : tx.Bounds)
+    (_run : parseAccountsPrefix loose ACC_MEM_LO tx.pre = .ok v s) : True := by
+  fail_if_success
+    have _ : PrefixWireBundle tx loose v s := by
+      exact PrefixWireBundle.ofParse _bounds _run (by svm_wire_presence) (fun _ => by assumption)
+  trivial
+
 open Harness
 
 private def zeroBytes (n : Nat) : ByteArray := ⟨Array.replicate n 0⟩
@@ -782,6 +1391,29 @@ private def runFour (metas : List TxAccMeta) (signers : List Pubkey) : UInt64 :=
 #guard runFour fourFixture.toMetas fourFixture.toSigners == 37
 #guard runFour fourFixture.toMetas [] == 0
 #guard runFour (fourFixture.toMetas.set 3 ⟨testPubkey 2, false⟩) fourFixture.toSigners == 0
+
+private def writePrefix (pid : Pubkey) (input : Ptr) : SolanaM Unit := do
+  let v ← parseAccountsPrefix (two pid) input
+  Record.set_counter (AccountView.dataPtr (v 0)) 37
+
+private def runWith (entry : Pubkey → Ptr → SolanaM Unit) (metas : List TxAccMeta) : Chain :=
+  executeChainTxn fourFixture.toChain fourFixture.programId (entry fourFixture.programId) metas
+    fourFixture.toSigners .empty
+
+private def counterOf (c : Chain) : UInt64 := (Record.readBytes (c.acctOrEmpty (testPubkey 1)).data).counter
+
+-- The prefix parser accepts exactly 2 accounts, 2 + 2 trailing accounts, and a trailing duplicate of slot 0.
+#guard counterOf (runWith writePrefix (fourFixture.toMetas.take 2)) == 37
+#guard counterOf (runWith writePrefix fourFixture.toMetas) == 37
+#guard counterOf (runWith writePrefix (fourFixture.toMetas ++ [⟨testPubkey 1, false⟩])) == 37
+-- It rejects a transaction with fewer accounts than the prefix.
+#guard counterOf (runWith writePrefix (fourFixture.toMetas.take 1)) == 0
+-- The exact-count parser rejects one extra account.
+#guard counterOf (runWith writeRecord (fourFixture.toMetas ++ [⟨testPubkey 2, false⟩])) == 0
+-- An absent writable trailing account is materialized by the commit, as the empty account.
+#guard (fourFixture.toChain.accts (testPubkey 7)).isNone &&
+  ((runWith writePrefix (fourFixture.toMetas ++ [⟨testPubkey 7, true⟩])).accts (testPubkey 7)).isSome &&
+  ((runWith writePrefix (fourFixture.toMetas ++ [⟨testPubkey 7, true⟩])).acctOrEmpty (testPubkey 7)).data.size == 0
 
 private def tokenData (mint authority : Pubkey) (amount : UInt64) : ByteArray :=
   (bytesOfList (pubkeyToBytes mint ++ pubkeyToBytes authority ++ u64LeBytes amount ++ List.replicate 93 0)).set! 108 1
