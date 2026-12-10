@@ -711,3 +711,6 @@ Open `LeanSVM.Verify.TxCommitAuto`. Reference: [tx-commit-auto.md](tx-commit-aut
 ## §40 `CpiChainStepAuto` (`import LeanSVM.Verify.CpiChainStepAuto`)
 - `CalleeContract`, `CalleeFaithfulWitness`, `compose_caller_callee_step`: composes caller pre/post frames with a key-resolved PDA-authorized callee CPI through `commitTx`, lifting joint `Chain` invariants & clean-key preservation (1,000 hb benchmark).
 - `MultiProgTrace` (`directCalleeStep`, `callerViaCpiStep`, `advanceSlot`, `preserves`, `refines`): generic multi-program interleaved trace invariance & refinement.
+
+## §39 `UInt64ArithAuto` (`import LeanSVM.Verify.UInt64ArithAuto`)
+- `svm_u64_norm`, `svm_u64_arith`, `@[svm_u64_norm]`, `BiasedU64`: normalizes `UInt64`/`Int64` checked ops (`checkedAdd64`/`Sub`/`Mul`/`Div`, `mulDiv64`/`Ceil`/`Sat`), clamps, `absDiff`, and biased-signed deltas into exact `Nat`/`Int` facts and closes via `omega` (437–1,353 hb).
