@@ -1,10 +1,11 @@
-import LeanSVM.Verify.AccountFrameAuto
+import LeanSVM.Verify.ConstructiveChainAuto
+import LeanSVM.Verify.HandlerWireAuto
 import LeanSVM.Verify.ConstructiveAuto
 import LeanSVM.Verify.TypedMath
 
-/-! Successful straight-line handler execution. A rule eliminates a bind and returns the
+/-! Successful handler execution. A rule eliminates a bind and returns the
 continuation in the rightmost conjunct. Writes also supply a footprint and a stack cost.
-The two tactics share the same head-indexed dispatcher and proof-term builder. -/
+The tactics share the same head-indexed dispatcher and proof-term builder. -/
 
 namespace LeanSVM.Verify.HandlerStepAuto
 
@@ -69,6 +70,165 @@ theorem step_mul {a b : UInt64} {k : UInt64 → SolanaM β}
   let ⟨bound, next⟩ := step_checkedMul64 run
   ⟨bound, MathAuto.toNat_mul_eq bound, next⟩
 
+theorem step_div {a b err : UInt64} {k : UInt64 → SolanaM β}
+    (run : (checkedDiv64 a b err >>= k) s = .ok r t) :
+    b ≠ 0 ∧ (a / b).toNat = a.toNat / b.toNat ∧ 0 < b.toNat ∧ k (a / b) s = .ok r t := by
+  obtain ⟨nz, eq, next⟩ := step_checkedDiv64 run
+  exact ⟨nz, eq, Nat.pos_of_ne_zero (fun h => nz (UInt64.toNat_inj.mp h)), next⟩
+
+theorem step_subErr {a b err : UInt64} {k : UInt64 → SolanaM β}
+    (run : (checkedSub64Err a b err >>= k) s = .ok r t) :
+    b.toNat ≤ a.toNat ∧ (a - b).toNat = a.toNat - b.toNat ∧ k (a - b) s = .ok r t :=
+  step_sub run
+
+private theorem natResultBound {v : UInt64} {n : Nat} (eq : v.toNat = n) : n < 2 ^ 64 :=
+  eq ▸ v.toNat_lt
+
+open TypedArrayAuto
+open SvmPeel (PureOp)
+
+/-- A successful read-only traversal supplies the concrete check at every in-range element. -/
+theorem step_arrayForAll {L : ArrayLayout} {base : Ptr} {check : UInt64 → Ptr → SolanaM Unit}
+    [hp : ∀ i p, PureOp (check i p)] {k : Unit → SolanaM β}
+    (run : (arrayForAll L base check >>= k) s = .ok r t) :
+    (∀ i, i < L.cap → check (UInt64.ofNat i) (L.elemPtr base i) s = .ok () s) ∧ k () s = .ok r t := by
+  obtain ⟨⟨⟩, u, scan, next⟩ := step_bind run
+  obtain ⟨rfl, all⟩ := array_forAll_pure_spec
+    (fun i => check (UInt64.ofNat i) (L.elemPtr base i) s = .ok () s) (fun i st _ ok => by
+    obtain rfl := (hp _ _).pureM.eq_state ok
+    exact ⟨rfl, ok⟩) scan
+  exact ⟨all, next⟩
+
+private theorem findFrom {L : ArrayLayout} {base : Ptr} {pred : UInt64 → Ptr → SolanaM Bool}
+    [hp : ∀ i p, PureOp (pred i p)] (lo : UInt64) (hle : lo.toNat ≤ L.cap) {idx : UInt64}
+    (run : arrayFindFirstFrom L base pred lo s = .ok idx t) :
+    t = s ∧ lo.toNat ≤ idx.toNat ∧ idx.toNat ≤ L.cap ∧
+    (idx.toNat < L.cap → pred idx (L.elemPtr base idx.toNat) s = .ok true s) ∧
+    (∀ j : UInt64, lo.toNat ≤ j.toNat → j.toNat < idx.toNat → pred j (L.elemPtr base j.toNat) s = .ok false s) := by
+  rw [arrayFindFirstFrom] at run
+  split at run
+  · rename_i lt
+    obtain ⟨b, u, ok, tail⟩ := step_bind run
+    have state := (hp _ _).pureM.eq_state ok
+    subst u
+    cases b with
+    | true =>
+      obtain ⟨rfl, rfl⟩ := step_final tail
+      exact ⟨rfl, Nat.le_refl _, hle, fun _ => ok, fun j ge lt => (Nat.not_lt_of_ge ge lt).elim⟩
+    | false =>
+      have succ := LoopAuto.idx_succ_toNat lt
+      have fit := UInt64.lt_iff_toNat_lt.mp lt
+      rw [L.capU64_toNat] at fit
+      obtain ⟨state, ge, le, hit, skipped⟩ := findFrom (lo + 1) (by omega) tail
+      refine ⟨state, by omega, le, hit, fun j hj before => ?_⟩
+      rcases Nat.eq_or_lt_of_le hj with eq | after
+      · exact UInt64.toNat_inj.mp eq ▸ ok
+      · exact skipped j (by omega) before
+  · obtain ⟨rfl, rfl⟩ := step_final run
+    rw [L.capU64_toNat]
+    have ge := Nat.le_of_not_lt (fun h => ‹¬ lo < L.capU64› (UInt64.lt_iff_toNat_lt.mpr h))
+    rw [L.capU64_toNat] at ge
+    exact ⟨rfl, hle, Nat.le_refl _, fun h => (Nat.lt_irrefl _ h).elim, fun _ _ _ => by omega⟩
+termination_by L.cap - lo.toNat
+decreasing_by
+  change L.cap - (lo + 1).toNat < L.cap - lo.toNat
+  rw [LoopAuto.idx_succ_toNat ‹lo < L.capU64›]
+  have h := UInt64.lt_iff_toNat_lt.mp ‹lo < L.capU64›
+  rw [L.capU64_toNat] at h
+  omega
+
+/-- The first hit, all skipped callbacks and the capacity sentinel are measured in the input state. -/
+theorem step_arrayFindFirst {L : ArrayLayout} {base : Ptr} {pred : UInt64 → Ptr → SolanaM Bool}
+    [∀ i p, PureOp (pred i p)] {k : UInt64 → SolanaM β}
+    (run : (arrayFindFirst L base pred >>= k) s = .ok r t) :
+    ∃ idx, idx.toNat ≤ L.cap ∧
+      (idx.toNat < L.cap → pred idx (L.elemPtr base idx.toNat) s = .ok true s) ∧
+      (∀ j : UInt64, j.toNat < idx.toNat → pred j (L.elemPtr base j.toNat) s = .ok false s) ∧
+      k idx s = .ok r t := by
+  obtain ⟨idx, u, scan, next⟩ := step_bind run
+  obtain ⟨state, _, bound, hit, skipped⟩ := findFrom 0 (Nat.zero_le _) scan
+  subst u
+  exact ⟨idx, bound, hit, fun j => skipped j (Nat.zero_le _), next⟩
+
+/-- The pure transition observed by a successful fold. The fallback is unreachable on its visited prefix. -/
+def foldValue (step : SolanaM α) (s : SvmState) (fallback : α) : α :=
+  match step s with
+  | .ok value _ => value
+  | .err _ _ => fallback
+
+theorem step_arrayFold {L : ArrayLayout} {base : Ptr} {step : UInt64 → Ptr → α → SolanaM α} {init : α}
+    [hp : ∀ i p a, PureOp (step i p a)] {k : α → SolanaM β}
+    (run : (arrayFold L base step init >>= k) s = .ok r t) :
+    k (natFold (fun i a => foldValue (step (UInt64.ofNat i) (L.elemPtr base i) a) s a) L.cap init) s =
+      .ok r t := by
+  obtain ⟨v, u, scan, next⟩ := step_bind run
+  let f := fun (i : Nat) (a : α) => foldValue (step (UInt64.ofNat i) (L.elemPtr base i) a) s a
+  have inv := forLoop_inv (body := fun i a => step i (L.elemPtr base i.toNat) a)
+    (Inv := fun i a st => st = s ∧ a = natFold f i.toNat init) (hi := L.capU64)
+    (fun i a st b u hi ⟨hst, ha⟩ ok => by
+      subst st
+      obtain rfl := (hp _ _ _).pureM.eq_state ok
+      refine ⟨rfl, ?_⟩
+      rw [LoopAuto.idx_succ_toNat hi, natFold_succ, ← ha]
+      simp only [f, foldValue, UInt64.ofNat_toNat, ok])
+    UInt64.zero_le (a := init) ⟨rfl, rfl⟩ scan
+  obtain ⟨rfl, eq⟩ := inv
+  rw [L.capU64_toNat] at eq
+  exact eq ▸ next
+
+/-- Lift a state-changing bounded fold by composing one callback frame per visited element.
+The caller chooses the record invariant, write region and per-element stack cost. -/
+theorem step_arrayFold_framed {L : ArrayLayout} {base : Ptr} {step : UInt64 → Ptr → α → SolanaM α} {init : α}
+    {k : α → SolanaM β} {W : Ptr → Prop} {cost : Nat} {Inv : Nat → α → SvmState → Prop}
+    (initial : Inv 0 init s)
+    (element : ∀ i a st b u, i < L.capU64 → Inv i.toNat a st → StepFrame W (i.toNat * cost) s st →
+      step i (L.elemPtr base i.toNat) a st = .ok b u → Inv (i.toNat + 1) b u ∧ StepFrame W cost st u)
+    (run : (arrayFold L base step init >>= k) s = .ok r t) :
+    ∃ b u, Inv L.cap b u ∧ StepFrame W (L.cap * cost) s u ∧ k b u = .ok r t := by
+  obtain ⟨b, u, scan, next⟩ := step_bind run
+  have inv := forLoop_inv (body := fun i a => step i (L.elemPtr base i.toNat) a)
+    (Inv := fun i a st => Inv i.toNat a st ∧ StepFrame W (i.toNat * cost) s st) (hi := L.capU64)
+    (fun i a st v st' hi ⟨prev, fr⟩ ok => by
+      obtain ⟨post, leaf⟩ := element i a st v st' hi prev fr ok
+      rw [LoopAuto.idx_succ_toNat hi, Nat.succ_mul]
+      exact ⟨post, fr.trans_same leaf⟩)
+    UInt64.zero_le (a := init) ⟨initial, StepFrame.refl _ _ _⟩ scan
+  rw [L.capU64_toNat] at inv
+  exact ⟨b, u, inv.1, inv.2, next⟩
+
+/-- A check may use stack scratch. Transport its record predicate to the input array
+with the lens and keep the cumulative stack cost for the handler continuation. -/
+theorem step_arrayForAll_lens {L : ArrayLayout} {read : SvmState → Ptr → α} {base : Ptr}
+    {check : UInt64 → Ptr → SolanaM Unit} {k : Unit → SolanaM β} {P : Nat → α → Prop} {cost : Nat}
+    (lens : StructArrayLens L read) (valid : L.Valid base) (high : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (element : ∀ i st u, i < L.capU64 → check i (L.elemPtr base i.toNat) st = .ok () u →
+      P i.toNat (read st (L.elemPtr base i.toNat)) ∧ StepFrame (fun _ => False) cost st u)
+    (run : (arrayForAll L base check >>= k) s = .ok r t) :
+    ∃ u, (∀ i, i < L.cap → P i (read s (L.elemPtr base i))) ∧
+      StepFrame (fun _ => False) (L.cap * cost) s u ∧ k () u = .ok r t := by
+  let all := fun (n : Nat) (_ : Unit) (_ : SvmState) => ∀ j, j < n → P j (read s (L.elemPtr base j))
+  obtain ⟨⟨⟩, u, facts, frame, next⟩ := step_arrayFold_framed (L := L) (base := base)
+    (step := fun i p _ => check i p) (init := ()) (Inv := all) (cost := cost) (W := fun _ => False)
+    (fun _ h => (Nat.not_lt_zero _ h).elim) (fun i _ st ⟨⟩ u hi prev fr ok => by
+      obtain ⟨fact, leaf⟩ := element i st u hi ok
+      have fit := UInt64.lt_iff_toNat_lt.mp hi
+      rw [L.capU64_toNat] at fit
+      rw [lens.readElem_eq_of_memStackOr_empty valid fit (fr.to_memStackOr high)] at fact
+      refine ⟨fun j hj => ?_, leaf⟩
+      rcases Nat.lt_or_eq_of_le (Nat.le_of_lt_succ hj) with lt | rfl
+      · exact prev j lt
+      · exact fact) run
+  exact ⟨u, facts, frame, next⟩
+
+open HandlerWireAuto in
+theorem step_parseAccounts {tx : WireInput} {T : WireSlotTable n} {k : (Fin n → AccountView) → SolanaM β}
+    (bounds : tx.Bounds) (run : (parseAccounts T ACC_MEM_LO >>= k) tx.pre = .ok r t) :
+    ∃ views, Parsed tx T views tx.pre ∧ k views tx.pre = .ok r t := by
+  obtain ⟨views, u, ok, next⟩ := step_bind run
+  have parsed := parseAccounts_ok bounds ok
+  obtain rfl := parsed.state
+  exact ⟨views, parsed, next⟩
+
 /-- Eliminate a failed arm even when do notation has pushed a continuation inside it. -/
 theorem step_if_fail {c : Prop} [Decidable c] {bad good : SolanaM β}
     (fails : ∀ st, ∃ e, bad st = .err e st) (run : (if c then bad else good) s = .ok r t) :
@@ -99,7 +259,17 @@ theorem bind_fail_run {m : SolanaM α} (k : α → SolanaM β)
 theorem step_if_bind {c : Prop} [Decidable c] {yes no : SolanaM α} {k : α → SolanaM β}
     (run : ((if c then yes else no) >>= k) s = .ok r t) :
     (if c then yes >>= k else no >>= k) s = .ok r t := by
-  split <;> rename_i h <;> simpa only [h, ↓reduceIte] using run
+  split <;> rename_i h
+  all_goals simpa only [h, ↓reduceIte] using run
+
+private theorem errNotOk {e : UInt64} {u : SvmState} (eq : SvmStep.err e u = .ok r t) : False := by
+  cases eq
+
+private theorem impossibleRun {m : SolanaM β} (fails : ∀ st, ∃ e, m st = .err e st)
+    (run : m s = .ok r t) : False := by
+  obtain ⟨_, err⟩ := fails s
+  rw [err] at run
+  contradiction
 
 /-- The full remaining budget after any framed step, including a data-dependent allocation. -/
 theorem remainingRoom {W : Ptr → Prop} {n cost : Nat} (room : StackRoom s n) (fr : StepFrame W cost s t) :
@@ -154,6 +324,10 @@ private theorem require_beq {α : Type} [BEq α] [LawfulBEq α] {a b : α} (h : 
 private theorem require_bne {α : Type} [BEq α] [LawfulBEq α] {a b : α} (h : (a != b) = true) :
     a ≠ b := bne_iff_ne.mp h
 
+private theorem require_not {b : Bool} (h : (!b) = true) : ¬ b = true := by
+  intro hb
+  simp only [hb, Bool.not_true, Bool.false_eq_true] at h
+
 open Lean Meta Elab Tactic
 
 /-- Check the continuation at registration, so an identity rule cannot make the driver cycle. -/
@@ -167,15 +341,25 @@ private partial def checkTail (k rhs : Expr) (out : Expr) : MetaM Unit := do
     unless lhs.isApp && lhs.appFn!.isApp && lhs.appFn!.appFn! == k && rhs == tailRhs do
       throwError "step spec must end in the original continuation and successful result"
 
+/-- Core entries in the same overridable index as downstream step specs. -/
+private def arithmeticRules : List (Name × Name × Name) := [
+  (``checkedAdd64, ``step_add, `hadd), (``checkedAdd64Err, ``step_checkedAddErr, `hadd),
+  (``checkedSub64, ``step_sub, `hsub), (``checkedSub64Err, ``step_subErr, `hsub),
+  (``checkedMul64, ``step_mul, `hmul), (``checkedDiv64, ``step_div, `hdiv),
+  (``Math.mulDiv64, ``step_mulDiv64, `hmulDiv), (``Math.mulDiv64Ceil, ``step_mulDiv64Ceil, `hmulDiv)]
+
+private def coreSpecs : Std.HashMap Name Name :=
+  .ofList (arithmeticRules.map fun (op, thm, _) => (op, thm))
+
 /-- Index only bind eliminators. Local and scoped attributes obey Lean's normal section rules. -/
 private initialize specs : SimpleScopedEnvExtension (Name × Name) (Std.HashMap Name Name) ← do
   let ext ← registerSimpleScopedEnvExtension {
-    initial := ({} : Std.HashMap Name Name)
+    initial := coreSpecs
     addEntry := fun m (head, thm) => m.insert head thm
   }
   registerBuiltinAttribute {
     name := `svm_step_spec
-    descr := "successful bind eliminator for svm_peel_body and svm_step_one"
+    descr := "successful bind eliminator for handler peeling tactics"
     add := fun decl _ kind => MetaM.run' do
       let (head, rule) ← RuleRegistry.ofTheorem decl
       unless rule.bindForm do throwError "svm_step_spec expects a successful bind as its last premise"
@@ -197,11 +381,6 @@ private structure Rule where
 private def builtin? (n : Name) : Option Rule := do
   match n with
   | ``ConstructiveAuto.loadI64 => return ⟨``step_loadI64, `hread, #[]⟩
-  | ``checkedAdd64 => return ⟨``step_add, `hadd, #[]⟩
-  | ``checkedSub64 => return ⟨``step_sub, `hsub, #[]⟩
-  | ``checkedMul64 => return ⟨``step_mul, `hmul, #[]⟩
-  | ``checkedDiv64 => return ⟨``step_checkedDiv64, `hdiv, #[]⟩
-  | ``checkedAdd64Err => return ⟨``step_checkedAddErr, `hadd, #[]⟩
   | ``sysMemset => return ⟨``step_memset, `hbytes, #[]⟩
   | ``sysMemcpy => return ⟨``step_memcpy, `hbytes, #[]⟩
   | ``getClockSlot => return ⟨``AgaveAuto.step_getClockSlot, `hclock, #[]⟩
@@ -226,7 +405,9 @@ private def bind? (e : Expr) : Option (Expr × Expr) :=
 private def lookup (rules : Std.HashMap Name Name) (op : Expr) : MetaM (Option Rule) := do
   let some n := op.getAppFn.constName? | return none
   let lookupName (n : Name) : MetaM (Option Rule) := do
-    if let some thm := rules[n]? then return some { thm }
+    if let some thm := rules[n]? then
+      let fact := (arithmeticRules.find? (fun (op, lemma, _) => op == n && lemma == thm)).map (·.2.2)
+      return some { thm, fact := fact.getD `hstep }
     return builtin? n
   if let some r ← lookupName n then return some r
   if ← isMatcher n then return none
@@ -289,6 +470,45 @@ private def normalizedFact (pf ty : Expr) : MetaM Expr := do
         if let some h ← observing? (mkAppM rule #[pf]) then return h
   return pf
 
+private def saturationLaw? (e : Expr) : Option Expr := do
+  if e.isAppOfArity ``satAdd64 2 then return mkAppN (mkConst ``satAdd64_toNat) e.getAppArgs
+  if e.isAppOfArity ``satSub64 2 then return mkAppN (mkConst ``satSub64_toNat) e.getAppArgs
+  none
+
+/-- Rewrite just the natural RHS with earlier exact word equations, including across resumed calls. -/
+private def natEquation (pf : Expr) (name : Name) (keep : Bool) : TacticM Unit := withMainContext do
+  let some (_, lhs, rhs) := (← inferType pf).eq? | return
+  unless lhs.isAppOfArity ``UInt64.toNat 1 do return
+  let rewriteWord : Simp.Simproc := fun e => do
+    if e.isAppOfArity ``UInt64.toNat 1 then
+      if let some proof := saturationLaw? e.appArg! then
+        return .visit { expr := (← inferType proof).appArg!, proof? := proof }
+      let fact ← (← getLCtx).findDeclRevM? fun d => do
+        let some (_, word, value) := d.type.eq? | return none
+        return if word == e && word != value then some (value, d.toExpr) else none
+      if let some (value, proof) := fact then return .done { expr := value, proof? := proof }
+    return .continue
+  let ctx ← Simp.mkContext { zeta := false } (congrTheorems := ← getSimpCongrTheorems)
+  let (result, _) ← Simp.main rhs ctx (methods := { pre := rewriteWord })
+  let eq ← if result.expr != rhs then mkEqTrans pf (← result.getProof) else pure pf
+  if keep || result.expr != rhs then
+    let _ ← addHyp name eq
+  let bound ← mkAppM ``natResultBound #[eq]
+  let ty ← inferType bound
+  unless (← getLCtx).any (·.type == ty) do
+    let _ ← addHyp `hbound bound
+
+/-- Saturating arithmetic is a pure expression. Inspect consumed arguments, including a returned value. -/
+private def saturationFacts (op : Expr) : TacticM Unit := do
+  op.forEach fun e => do
+    if e.hasLooseBVars then return
+    let some pf := saturationLaw? e | return
+    withMainContext do
+      let ty ← inferType pf
+      unless (← getLCtx).any (·.type == ty) do
+        let _ ← addHyp `hsat pf
+        natEquation pf `hnat false
+
 private def isRoom (ty : Expr) : Bool :=
   ty.isAppOfArity ``StackRoom 2 || ty.isAppOfArity ``PeelFrameAuto.StackRoom 2
 
@@ -307,6 +527,16 @@ private def roomBound? (room : Option Expr) (ty : Expr) : MetaM (Option Expr) :=
   let bound ← mkLe (ty.getArg! 2) (loTy.getArg! 2)
   unless ← isDefEq (← mkDecide bound) (mkConst ``Bool.true) do return none
   return some (← mkAppM ``Nat.le_trans #[← mkDecideProof bound, lo])
+
+/-- A speculative discharge commits only a finished proof in the current context. -/
+private def checkedClose (g : MVarId) (attempt : TacticM Bool) : TacticM Bool := do
+  let saved ← saveState
+  let count := (← Core.getMessageLog).toList.length
+  if (← withoutRecover (observing? attempt)) == some true then
+    let pf ← instantiateMVars (mkMVar g)
+    if !pf.hasSorry && !pf.hasMVar && (← Core.getMessageLog).toList.length == count then return true
+  saved.restore
+  return false
 
 /-- Most rules have just one explicit argument. For stack rules (and user specs), match the
 run first, then discharge the instantiated premises or return them as ordinary Lean goals. -/
@@ -332,7 +562,7 @@ private def applyRule (rule : Rule) (run : Expr) (room : Option Expr) : TacticM 
       else
         let goal ← mkFreshExprSyntheticOpaqueMVar ty
         if let some proof ← roomBound? room ty then goal.mvarId!.assign proof
-        else unless ← Engine.closeSide goal.mvarId! do appendGoals [goal.mvarId!]
+        else unless ← checkedClose goal.mvarId! (Engine.closeSide goal.mvarId!) do appendGoals [goal.mvarId!]
         x.mvarId!.assign goal
   for x in xs do
     unless ← x.mvarId!.isAssigned do throwError "could not infer a parameter of step rule {rule.thm}"
@@ -420,7 +650,13 @@ private partial def unpack (c : Cursor) (op pre pf ty : Expr) (fact : Name) (tem
     else if a.isAppOfArity ``StackStep 3 && sym.isSome then
       frame := some (← mkAppM ``StepFrame.of_symexec #[sym.get!, left])
     else
-      let _ ← addHyp fact (← normalizedFact left a)
+      -- Keep the two legacy hdiv names per division when adding the natural positivity fact.
+      let label := if fact == `hdiv && a.isAppOf ``LT.lt then `hdivPos else fact
+      let _ ← addHyp label (← normalizedFact left a)
+      if let some (_, lhs, rhs) := a.eq? then
+        if lhs.isAppOfArity ``Bool.not 1 && rhs.isConstOf ``Bool.true then
+          let _ ← addHyp `hnot (← mkAppM ``require_not #[left])
+        if lhs.isAppOfArity ``UInt64.toNat 1 then natEquation left `hnat false
       recordUpdate op pre left a
     p := mkApp3 (mkConst ``And.right) a b p
     body := b
@@ -446,8 +682,10 @@ private partial def unpack (c : Cursor) (op pre pf ty : Expr) (fact : Name) (tem
 private def finish (c : Cursor) : TacticM Cursor := withMainContext do
   let facts ← mkAppM ``step_final #[mkFVar c.run]
   let val ← mkAppM ``And.left #[facts]
-  let some (_, a, b) := (← inferType val).eq? | unreachable!
-  unless a == b do let _ ← addHyp `hret val
+  let some (ty, a, b) := (← inferType val).eq? | unreachable!
+  unless a == b do
+    let _ ← addHyp `hret val
+    if ty.isConstOf ``UInt64 then natEquation (← mkCongrArg (mkConst ``UInt64.toNat) val) `hretNat true
   let eq ← addHyp `hpost (← mkAppM ``And.right #[facts])
   let frame ← withMainContext do
     let pf ← if let some fr := c.frame then mkAppM ``frameAtPost #[fr, eq]
@@ -463,14 +701,29 @@ private def finish (c : Cursor) : TacticM Cursor := withMainContext do
   discard old
   return { c with frame := frame, room, advanced := true }
 
-private partial def drive (c : Cursor) (one : Bool) : TacticM Cursor := withMainContext do
+private inductive Mode where
+  | one | body | branches | loops
+  deriving BEq
+
+private def loopRule? (op : Expr) : Option Rule := do
+  match op.getAppFn.constName? with
+  | some ``arrayForAll => return ⟨``step_arrayForAll, `hall, #[]⟩
+  | some ``arrayFindFirst => return ⟨``step_arrayFindFirst, `hfind, #[]⟩
+  | some ``arrayFold => return ⟨``step_arrayFold, `hfold, #[]⟩
+  | some ``HandlerWireAuto.parseAccounts => return ⟨``step_parseAccounts, `hparsed, #[]⟩
+  | some ``ConstructiveChainAuto.checkHeader => return ⟨``step_bind_assoc, `hheader, #[]⟩
+  | _ => none
+
+private partial def drive (c : Cursor) (mode : Mode) : TacticM Cursor := withMainContext do
   let run := mkFVar c.run
-  let some (_, lhs, _) := (← c.run.getType).eq? | throwError "expected a run equation"
+  let some (_, lhs, _) := (head (← instantiateMVars (← c.run.getType))).eq? | throwError "expected a run equation"
   let fn := head lhs.appFn!
   let bound := bind? fn
   let op := head (bound.map (·.1) |>.getD fn)
   if bound.isNone && (op.isAppOf ``Pure.pure || op.isAppOf ``SolanaM.pure) then
+    saturationFacts op
     return ← finish c
+  if op.isIte || op.isDIte then saturationFacts (op.getArg! 1)
   let next? ← if op.isAppOf ``ite then do
     if let some rule ← guardRule? op then
       if bound.isSome then
@@ -482,19 +735,41 @@ private partial def drive (c : Cursor) (one : Bool) : TacticM Cursor := withMain
     else pure none
   else if (bind? op).isSome then
     pure (some (⟨``step_bind_assoc, `hstep, #[]⟩, run))
-  else if let some rule ← lookup c.rules op then
+  else if let some rule := (← lookup c.rules op) <|> (if mode == .loops then loopRule? op else none) then
     let h ← if bound.isNone then mkAppM ``step_terminal #[run] else pure run
     pure (some (rule, h))
   else pure none
   let some (rule, h) := next? | return c
+  unless rule.thm == ``step_bind_assoc || op.isAppOf ``ite do saturationFacts op
   let pf ← applyRule rule h c.room
   let next ← unpack c op lhs.appArg! pf (← inferType pf) rule.fact
-  if one && rule.thm != ``step_bind_assoc then return next
-  drive next one
+  if mode == .one && rule.thm != ``step_bind_assoc then return next
+  drive next mode
 
-private def peel (h : Ident) (room frame : Option Ident) (one : Bool) : TacticM Unit := withMainContext do
+/-- Select the control operation at the execution cursor. A later match in a continuation
+or in a returned data value must never select the branch to split. -/
+private def splitRun (id : FVarId) (op : Expr) : TacticM (Option (List MVarId)) := do
+  let g ← getMainGoal
+  if op.isIte || op.isDIte then
+    let name := (← getLCtx).getUnusedName `hbranch
+    let (yes, no) ← g.byCasesDec (op.getArg! 1) (op.getArg! 2) name
+    return some [← simpIfLocalDecl yes.mvarId id (useNewSemantics := true),
+      ← simpIfLocalDecl no.mvarId id (useNewSemantics := true)]
+  if let some matcher ← matchMatcherApp? op then
+    for discr in matcher.discrs do saturationFacts discr
+    let (deps, goal) ← (← getMainGoal).revert #[id]
+    let arms ← Split.splitMatch goal op
+    return some (← arms.mapM fun arm => return (← arm.introNP deps.size).2)
+  return none
+
+private def pruneInconsistent (g : MVarId) : TacticM Bool :=
+  checkedClose g (withReducible (g.contradictionCore { useDecide := false, emptyType := false }))
+
+private partial def peel (h : Ident) (room frame : Option Ident) (mode : Mode) (branched := false) :
+    TacticM Unit := withMainContext do
   let id ← getFVarId h
-  let some (_, lhs, rhs) := (← id.getType).eq? | throwError "expected a successful SolanaM run"
+  let some (_, lhs, rhs) := (head (← instantiateMVars (← id.getType))).eq?
+    | throwError "expected a successful SolanaM run"
   unless lhs.isApp && rhs.isAppOfArity ``SvmStep.ok 3 do throwError "expected a successful SolanaM run"
   let s := lhs.appArg!
   let name := (frame.map (·.getId)).getD `hframe
@@ -523,10 +798,40 @@ private def peel (h : Ident) (room frame : Option Ident) (one : Bool) : TacticM 
       if let some initial := initRoom then hr := some (← mkAppM ``remainingRoom #[initial, f])
   let env ← getEnv
   -- Lean initializes attributes at import time. The defining module can already use the core rules.
-  let rules := if isAttribute env `svm_step_spec then specs.getState env else {}
-  let c ← drive ⟨rules, id, fr, hr, name, hr, initRoom, false⟩ one
+  let rules := if isAttribute env `svm_step_spec then specs.getState env else coreSpecs
+  let c ← drive ⟨rules, id, fr, hr, name, hr, initRoom, branched⟩ mode
+  if mode == .branches || mode == .loops then
+    let handled ← withMainContext do
+      if c.advanced && (← pruneInconsistent (← getMainGoal)) then
+        replaceMainGoal []
+        return true
+      unless (← getLCtx).contains c.run do return false
+      let some (_, lhs, _) := (head (← instantiateMVars (← c.run.getType))).eq? | return false
+      let fn := head lhs.appFn!
+      if let some fails ← fails? fn then
+        let bad ← mkAppM ``impossibleRun #[fails, mkFVar c.run]
+        (← getMainGoal).assign (← mkFalseElim (← getMainTarget) bad)
+        replaceMainGoal []
+        return true
+      let op := head ((bind? fn).map (·.1) |>.getD fn)
+      if (head (mkApp op lhs.appArg!)).isAppOfArity ``SvmStep.err 3 then
+        let bad ← mkAppM ``errNotOk #[mkFVar c.run]
+        (← getMainGoal).assign (← mkFalseElim (← getMainTarget) bad)
+        replaceMainGoal []
+        return true
+      let some arms ← withoutRecover (splitRun c.run op) | return false
+      let side := (← getGoals).tail!
+      let mut remaining := []
+      for g in arms do
+        setGoals [g]
+        unless ← pruneInconsistent g do
+          peel h room (some (mkIdent name)) mode true
+          remaining := remaining ++ (← getGoals)
+      setGoals (remaining ++ side)
+      return true
+    if handled then return
   unless c.advanced do
-    if one then throwErrorAt h "no straight-line step at this boundary"
+    if mode == .one then throwErrorAt h "no straight-line step at this boundary"
     return
   withMainContext do
     let fr ← match c.frame with
@@ -545,9 +850,17 @@ syntax "svm_step_one " ident (" using " ident)? (" with " ident)? : tactic
 /-- Peel the straight-line prefix and expose the accumulated frame at the stopping state. -/
 syntax "svm_peel_body " ident (" using " ident)? (" with " ident)? : tactic
 
+/-- Peel every successful control-flow arm, retaining its local arithmetic, room and frame facts. -/
+syntax "svm_peel_branches " ident (" using " ident)? (" with " ident)? : tactic
+
+/-- Include read-only bounded scans and the checked wire-account prefix in branch peeling. -/
+syntax "svm_peel_loop " ident (" using " ident)? (" with " ident)? : tactic
+
 elab_rules : tactic
-  | `(tactic| svm_step_one $h $[using $room]? $[with $fr]?) => peel h room fr true
-  | `(tactic| svm_peel_body $h $[using $room]? $[with $fr]?) => peel h room fr false
+  | `(tactic| svm_step_one $h $[using $room]? $[with $fr]?) => peel h room fr .one
+  | `(tactic| svm_peel_body $h $[using $room]? $[with $fr]?) => peel h room fr .body
+  | `(tactic| svm_peel_branches $h $[using $room]? $[with $fr]?) => peel h room fr .branches
+  | `(tactic| svm_peel_loop $h $[using $room]? $[with $fr]?) => peel h room fr .loops
 
 namespace SelfTest
 
@@ -576,7 +889,7 @@ def update (p src fee scale divisor : UInt64) : SolanaM UInt64 := do
 
 local elab "check_body_budget " proof:tacticSeq : tactic => do
   let start ← IO.getNumHeartbeats
-  evalTactic proof
+  withoutRecover (evalTactic proof)
   let used := (← IO.getNumHeartbeats) - start
   if used ≥ 2500 * 1000 then throwError "15-step handler used {used / 1000} heartbeats (limit 2500)"
   logInfo m!"15-step handler with record, room and memory postconditions: {used / 1000} heartbeats"
@@ -624,7 +937,9 @@ private theorem branchBoundary {s t : SvmState} {p q : Prop} [Decidable p] [Deci
 
 private theorem loopBoundary {n : Nat} {init r : UInt64} {body : Nat → UInt64 → SolanaM UInt64}
     {s t : SvmState} {ok : Bool}
-    (run : (do SolanaM.require ok 1; forRange n body init) s = .ok r t) :
+    (run : (do
+      SolanaM.require ok 1
+      forRange n body init) s = .ok r t) :
     ok = true ∧ forRange n body init s = .ok r t := by
   svm_peel_body run
   fail_if_success svm_step_one run
@@ -638,6 +953,128 @@ private theorem cpiBoundary {p rc : UInt64} {s t : SvmState}
   svm_peel_body run
   fail_if_success svm_step_one run
   exact ⟨_, hframe, run⟩
+
+open HandlerWireAuto
+
+/-- Check every element tag before applying a signed direction to the header balance. -/
+def scanUpdate (T : WireSlotTable 2) (L : ArrayLayout) (pid delta fee : UInt64) (increase : Bool) :
+    SolanaM UInt64 := do
+  let views ← parseAccounts T ACC_MEM_LO
+  let p := AccountView.dataPtr (views 0)
+  ConstructiveChainAuto.checkHeader (views 0) (views 1) pid L.totalSizeU64 1
+  arrayForAll L p fun _ elem => do
+    let tag ← Counter.get_tag elem
+    SolanaM.require (tag != 0) Err.invalidAccountData
+  let old ← Counter.get_balance p
+  let amount := satSub64 delta fee
+  let q ← if increase then checkedAdd64Err old amount else checkedSub64Err old amount
+  Counter.set_balance p q
+  return q
+
+local elab "check_branch_budget " proof:tacticSeq : tactic => do
+  let start ← IO.getNumHeartbeats
+  withoutRecover (evalTactic proof)
+  let used := (← IO.getNumHeartbeats) - start
+  unless (← getGoals).isEmpty do throwError "branch benchmark left open goals"
+  if used ≥ 1500 * 1000 then throwError "branch benchmark used {used} raw heartbeats (limit 1500000)"
+  logInfo m!"branching array handler: {used / 1000} heartbeats ({used} raw)"
+
+theorem scanUpdate_spec {tx : WireInput} {T : WireSlotTable 2} {L : ArrayLayout}
+    {pid delta fee q : UInt64} {increase : Bool} {post : SvmState}
+    (bounds : tx.Bounds) (room : StackRoom tx.pre 16)
+    (run : scanUpdate T L pid delta fee increase tx.pre = .ok q post) :
+    ∃ views, Parsed tx T views tx.pre ∧
+      let p := AccountView.dataPtr (views 0)
+      let old := (Counter.read tx.pre p).balance.toNat
+      (∀ i, i < L.cap → (Counter.read tx.pre (L.elemPtr p i)).tag ≠ 0) ∧
+      q.toNat = (if increase then old + (delta.toNat - fee.toNat) else old - (delta.toNat - fee.toNat)) ∧
+      post = tx.pre.writeU64 (p + Counter.balanceOff) q ∧ StackRoom post 16 := by
+  check_branch_budget
+    unfold scanUpdate at run
+    svm_peel_loop run using room
+    all_goals
+      refine ⟨_, hparsed, fun i hi => ?_, ?_, hpost.trans ?_, hroom⟩
+      · have ok := hall i hi
+        svm_peel_body ok
+        exact hreq
+      · simpa only [hbranch, Bool.false_eq_true, ↓reduceIte] using hretNat
+      · rw [hst, hret]
+
+/-- Constructor, literal and catch-all arms in a bound match after a write. -/
+private theorem matchArms {choice : Option Bool} {tag : UInt8} {a b q p : UInt64} {s t : SvmState}
+    (room : StackRoom s 8)
+    (run : (do
+      storeU8 p 0 tag
+      let v ← match choice with
+        | none => SolanaM.fail 1
+        | some flag => match flag with
+          | true => checkedMul64 a b
+          | false => match tag with
+            | 7 => checkedDiv64 a b
+            | _ => fun st => .err 2 st
+      pure v) s = .ok q t) :
+    (q.toNat = a.toNat * b.toNat ∨ q.toNat = a.toNat / b.toNat) ∧ StackRoom t 8 := by
+  svm_peel_branches run using room
+  all_goals exact ⟨by first | exact Or.inl hretNat | exact Or.inr hretNat, hroom⟩
+
+/-- A first match constrains the returned index and the skipped prefix, even at zero capacity. -/
+private theorem scanIndex {L : ArrayLayout} {p idx : UInt64} {s t : SvmState}
+    (pred : UInt64 → Ptr → SolanaM Bool) [∀ i ptr, PureOp (pred i ptr)]
+    (run : arrayFindFirst L p pred s = .ok idx t) :
+    t = s ∧ idx.toNat ≤ L.cap ∧
+    ∀ j : UInt64, j.toNat < idx.toNat → pred j (L.elemPtr p j.toNat) s = .ok false s := by
+  svm_peel_loop run
+  exact ⟨hpost, hret ▸ hfind, hret ▸ hfind_2⟩
+
+private theorem scanFold {L : ArrayLayout} {p init n : UInt64} {s t : SvmState}
+    (run : arrayFold L p (fun _ ptr acc => pure (satAdd64 acc ptr)) init s = .ok n t) :
+    n = natFold (fun i acc => satAdd64 acc (L.elemPtr p i)) L.cap init ∧ t = s := by
+  svm_peel_loop run
+  exact ⟨hret, hpost⟩
+
+private theorem saturation {a b c r : UInt64} {s t : SvmState}
+    (run : (pure (satAdd64 (satSub64 a b) c) : SolanaM UInt64) s = .ok r t) :
+    r.toNat = min (2 ^ 64 - 1) (a.toNat - b.toNat + c.toNat) ∧ t = s := by
+  svm_peel_body run
+  exact ⟨hretNat, hpost⟩
+
+private theorem rounded {a b d r : UInt64} {s t : SvmState} (room : StackRoom s 16)
+    (run : (do
+      let lo ← Math.mulDiv64 a b d
+      Math.mulDiv64Ceil lo b d) s = .ok r t) :
+    r.toNat = (a.toNat * b.toNat / d.toNat * b.toNat + d.toNat - 1) / d.toNat ∧
+    (a.toNat * b.toNat / d.toNat * b.toNat + d.toNat - 1) / d.toNat < 2 ^ 64 ∧ StackRoom t 0 := by
+  svm_peel_body run using room
+  exact ⟨hretNat, by assumption, hroom⟩
+
+/-- A contradictory guard can become visible only after the straight-line prefix of the arm. -/
+private theorem guardedArm {p : Ptr} {s t : SvmState} {ok : Bool}
+    (run : (if ok then do
+      let tag ← loadU8 p 0
+      SolanaM.require (tag != 0) 1
+      SolanaM.require (!ok) 2
+      storeU8 p 0 0
+    else pure ()) s = .ok () t) : t = s := by
+  svm_peel_branches run
+  exact hpost
+
+/-- Missing room on the surviving arm must leave a side goal, even with room at another state. -/
+example {a b d r : UInt64} {s t other : SvmState} {flag : Bool} (_room : StackRoom other 8)
+    (_run : (if flag then SolanaM.fail 1 else Math.mulDiv64 a b d) s = .ok r t) : r.toNat < 2 ^ 64 := by
+  fail_if_success
+    have _ : r.toNat = a.toNat * b.toNat / d.toNat := by
+      svm_peel_branches _run
+      all_goals assumption
+  exact r.toNat_lt
+
+/-- Accepting only the first feasible arm would incorrectly identify the return on the second arm. -/
+example {flag : Bool} {s t : SvmState} {r : UInt64}
+    (_run : (if flag then pure 1 else pure 2 : SolanaM UInt64) s = .ok r t) : r.toNat < 2 ^ 64 := by
+  fail_if_success
+    have _ : r = 1 := by
+      svm_peel_branches _run
+      all_goals exact hret
+  exact r.toNat_lt
 
 end SelfTest
 
