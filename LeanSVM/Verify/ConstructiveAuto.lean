@@ -544,9 +544,10 @@ structure TransferInputs (s : SvmState) (token src mint dst auth : AccountView)
   debit : amount.toNat ≤ (splBalance s src).toNat
   credit : (splBalance s dst).toNat + amount.toNat < 2 ^ 64
 
-/-- Input facts for a PDA-signed classic SPL Token transfer without any global canonical-key
-    requirement on the four `AccountInfo` slots. This allows duplicated keys among `src`, `mint`,
-    `dst`, and `auth`, as long as the transfer-relevant non-aliasing facts still hold. -/
+/-- Input facts for a PDA-signed classic SPL Token transfer without a global canonical-key
+    requirement on the four `AccountInfo` slots. The `src` and `mint` keys stay distinct, an
+    `auth` alias is legal only as the very same view, and the `src`/`dst` slots stay disjoint
+    from the whole `mint` slot, so no legal-alias shape can corrupt a neighbour slot. -/
 structure TransferInputsGeneral (s : SvmState) (token src mint dst auth : AccountView)
     (amount : UInt64) (decimals : UInt8) : Prop where
   handler : s.cpiHandler = defaultCpiHandler
@@ -576,13 +577,24 @@ structure TransferInputsGeneral (s : SvmState) (token src mint dst auth : Accoun
   sourceAuthority : readPubkey s (src.dataPtr + 32) = accKey s auth
   distinct : accKey s src ≠ accKey s dst
   mintDistinct : accKey s mint ≠ accKey s dst
+  srcMintDistinct : accKey s src ≠ accKey s mint
+  authCanonical : (accKey s auth = accKey s src → auth = src) ∧
+    (accKey s auth = accKey s dst → auth = dst) ∧ (accKey s auth = accKey s mint → auth = mint)
   balanceDisjoint : spansDisjoint (src.dataPtr + 64) 8 (dst.dataPtr + 64) 8
+  srcMintDisjoint : spansDisjoint src 253 mint 170
+  dstMintDisjoint : spansDisjoint dst 253 mint 170
   debit : amount.toNat ≤ (splBalance s src).toNat
   credit : (splBalance s dst).toNat + amount.toNat < 2 ^ 64
 
+/-- Lift canonical `TransferInputs` to `TransferInputsGeneral`. The key-separation fields follow
+    from `canonical` plus the 165 vs 82 data lengths. The cross-slot disjointness against `mint`
+    is an extra premise, because `canonical` never forbade two distinct keys in overlapping
+    slots. -/
 theorem TransferInputs.toGeneral {s : SvmState} {token src mint dst auth : AccountView}
     {amount : UInt64} {decimals : UInt8}
-    (input : TransferInputs s token src mint dst auth amount decimals) :
+    (input : TransferInputs s token src mint dst auth amount decimals)
+    (hSrcMintDisj : spansDisjoint src 253 mint 170)
+    (hDstMintDisj : spansDisjoint dst 253 mint 170) :
     TransferInputsGeneral s token src mint dst auth amount decimals := by
   refine {
     handler := input.handler
@@ -612,15 +624,27 @@ theorem TransferInputs.toGeneral {s : SvmState} {token src mint dst auth : Accou
     sourceAuthority := input.sourceAuthority
     distinct := input.distinct
     balanceDisjoint := input.balanceDisjoint
+    srcMintDisjoint := hSrcMintDisj
+    dstMintDisjoint := hDstMintDisj
     debit := input.debit
     credit := input.credit
     mintDistinct := ?_
+    srcMintDistinct := ?_
+    authCanonical := ?_
   }
-  intro hEq
-  have hViewEq := input.canonical mint (by simp) dst (by simp) hEq
-  have hSizes := input.mintSize
-  rw [hViewEq, input.destSize] at hSizes
-  contradiction
+  · intro hEq
+    have hViewEq := input.canonical mint (by simp) dst (by simp) hEq
+    have hSizes := input.mintSize
+    rw [hViewEq, input.destSize] at hSizes
+    contradiction
+  · intro hEq
+    have hViewEq := input.canonical src (by simp) mint (by simp) hEq
+    have hSizes := input.sourceSize
+    rw [hViewEq, input.mintSize] at hSizes
+    contradiction
+  · exact ⟨fun h => input.canonical auth (by simp) src (by simp) h,
+      fun h => input.canonical auth (by simp) dst (by simp) h,
+      fun h => input.canonical auth (by simp) mint (by simp) h⟩
 
 private theorem nonzeroPtr {p : Ptr} (h : 0 < p.toNat) : p ≠ 0 := by
   rintro rfl
@@ -1938,11 +1962,16 @@ private theorem signedTransferCommit {c : Chain} {metas : List TxAccMeta} {ix : 
     obtain ⟨t, exec, balance⟩ := run
     exact ⟨t, agaveStep_of_exec bounds signed exec, exec, balance⟩
 
-private theorem signedTransferGeneral_srcMintAlias
+/-- Positive regression (Grok R109 High): `auth` equal to the `src` view is a legal SPL shape,
+because the authority is not size-checked, so the general success theorem still applies and
+`authCanonical` confirms the alias really is the same view. Arbitrary trailing accounts are
+extra state slots outside the fixed four-account CPI, so they cannot enter the premises. -/
+private theorem signedTransferGeneral_srcAuthAlias
     {s : SvmState} {token src mint dst auth : AccountView}
     {amount : UInt64} {dec bump : UInt8} {tag : UInt32} {seed : Ptr}
     (input : TransferInputsGeneral s token src mint dst auth amount dec)
-    (alias : accKey s src = accKey s mint) (room : StackRoom s 449) (seedSpan : inAccMem seed 32)
+    (alias : auth = src) (trailers : List AccountView)
+    (room : StackRoom s 449) (seedSpan : inAccMem seed 32)
     (callerLen : s.callerProgramId.length = 32)
     (pda : pdaDerive (pda3SeedsBytes tag (readPubkey s seed) bump) s.callerProgramId =
       pubkeyToBytes (accKey s auth))
@@ -1950,8 +1979,49 @@ private theorem signedTransferGeneral_srcMintAlias
     ∃ t,
       CPI.tokenTransferCheckedSigned token src mint dst auth amount dec tag seed bump s = .ok () t ∧
       TransferPost src dst amount s t := by
-  have _ := alias
+  have _ : auth = src := input.authCanonical.1 (congrArg (accKey s) alias)
+  have _ := trailers
   exact tokenTransferCheckedSigned_exec_ok_general input room seedSpan callerLen pda offCurve
+
+/-- Negative regression (Grok R109 High): `TransferInputsGeneral` rejects a `src`/`mint` key
+alias. The alias cannot serve as the structure's own `srcMintDistinct` witness, and the field
+refutes the aliased configuration outright. -/
+example {s : SvmState} {token src mint dst auth : AccountView}
+    {amount : UInt64} {decimals : UInt8}
+    (input : TransferInputsGeneral s token src mint dst auth amount decimals)
+    (alias : accKey s src = accKey s mint) : False := by
+  fail_if_success
+    have rebuilt : TransferInputsGeneral s token src mint dst auth amount decimals :=
+      { input with srcMintDistinct := alias }
+  exact input.srcMintDistinct alias
+
+/-- Negative regression (Grok R109 Medium): an overlapping `mint = src + 8` is rejected. The
+overlap equation cannot serve as the structure's `srcMintDisjoint` witness, and the
+disjointness field refutes the overlap arithmetically (the `src` slot fits without wrapping). -/
+example {s : SvmState} {token src mint dst auth : AccountView}
+    {amount : UInt64} {decimals : UInt8}
+    (input : TransferInputsGeneral s token src mint dst auth amount decimals)
+    (hOvl : mint = src + 8) : False := by
+  fail_if_success
+    have rebuilt : TransferInputsGeneral s token src mint dst auth amount decimals :=
+      { input with srcMintDisjoint := hOvl }
+  have hd := input.srcMintDisjoint
+  rw [hOvl] at hd
+  simp only [spansDisjoint] at hd
+  have noWrap : (src + 8).toNat = src.toNat + 8 :=
+    u64_add_toNat_noWrap (by
+      have h8 : (8 : UInt64).toNat = 8 := rfl
+      have hSpan := input.sourceSpan.2
+      omega)
+  rw [noWrap] at hd
+  have h253 : (253 : UInt64).toNat = 253 := rfl
+  have h170 : (170 : UInt64).toNat = 170 := rfl
+  rw [h253, h170] at hd
+  have contra : False := by
+    rcases hd with hLeft | hRight
+    · omega
+    · omega
+  exact contra
 
 example {s : SvmState} {token src mint dst auth : AccountView}
     {amount : UInt64} {dec bump : UInt8} {tag : UInt32} {seed : Ptr}
