@@ -156,10 +156,11 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
       AccountView.writeDataU64 outAcc 8  (← loadU64 rentBuf 8)
       AccountView.writeDataU64 outAcc 16 (← loadU64 rentBuf 16)
     else if tag == 6 then
-      -- `sol_set_return_data`: write `x` (8 bytes) into stack buffer and publish `y` bytes of return data.
+      -- `sol_set_return_data`: publish the 8 stored bytes. Instruction length `y` is not provably
+      -- inside this buffer, so a variable length stays a real rejection (lean-svm#61).
       let retBuf ← stackAlloc 8
       storeU64 retBuf 0 x
-      setReturnData retBuf y
+      setReturnData retBuf 8
     else if tag == 7 then
       -- `instDecidableEqBool` regression: `decide (b1 = b2)` on all 4 Bool truth-table pairs
       -- (catches the fixed bug where `instDecidableEqBool` previously returned `arg 0`!).
