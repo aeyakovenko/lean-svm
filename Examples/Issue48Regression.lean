@@ -894,6 +894,129 @@ def ctrlDeadReadAutoInline (input : Ptr) : SolanaM Unit := do
   let v ← loadU64 (b + off) 0
   if v == 99 then SolanaM.fail 77 else pure ()
 
+/-! ### 2J. Multi-base pointer facts across pointer-swapping loops (lean-svm#53) -/
+
+/-- Outlined tail-recursive `sol_sha256` chain swapping two 32-byte caller buffers each round. -/
+@[noinline] def swapHashChain (desc cur out i : UInt64) : SolanaM Unit := do
+  if h : i < 5 then
+    storeU64 desc 0 cur
+    storeU64 desc 8 32
+    let rc ← sha256 desc 1 out
+    SolanaM.require (rc == 0) Err.invalidArgument
+    swapHashChain desc out cur (i + 1)
+  else
+    pure ()
+termination_by (5 : UInt64).toNat - i.toNat
+decreasing_by
+  have := LeanSVM.Verify.u64_succ_toNat h
+  have := UInt64.lt_iff_toNat_lt.mp h
+  omega
+
+def ctrlSwapHashChain (input : Ptr) : SolanaM Unit := do
+  let x ← loadU64 input 0
+  let desc ← stackAlloc 16
+  let a ← stackAlloc 32
+  let b ← stackAlloc 32
+  storeU64 a 0 x
+  storeU64 a 8 2
+  storeU64 a 16 3
+  storeU64 a 24 4
+  swapHashChain desc a b 0
+  let v ← loadU64 b 0
+  if v == 0 then SolanaM.fail 1 else pure ()
+
+/-- Outlined Merkle climb: two slices with conditional node side, swapping `cur` and `out`. -/
+@[noinline] def swapMerkleClimb (desc sib cur out idx i : UInt64) : SolanaM Unit := do
+  if h : i < 5 then
+    let right := idx &&& 1 == 1
+    storeU64 desc 0 (if right then sib else cur)
+    storeU64 desc 8 32
+    storeU64 desc 16 (if right then cur else sib)
+    storeU64 desc 24 32
+    let rc ← sha256 desc 2 out
+    SolanaM.require (rc == 0) Err.invalidArgument
+    swapMerkleClimb desc sib out cur (idx >>> 1) (i + 1)
+  else
+    pure ()
+termination_by (5 : UInt64).toNat - i.toNat
+decreasing_by
+  have := LeanSVM.Verify.u64_succ_toNat h
+  have := UInt64.lt_iff_toNat_lt.mp h
+  omega
+
+def ctrlSwapMerkleClimb (input : Ptr) : SolanaM Unit := do
+  let idx ← loadU64 input 0
+  let desc ← stackAlloc 32
+  let sib ← stackAlloc 32
+  let a ← stackAlloc 32
+  let b ← stackAlloc 32
+  storeU64 sib 0 11
+  storeU64 sib 8 22
+  storeU64 sib 16 33
+  storeU64 sib 24 44
+  storeU64 a 0 1
+  storeU64 a 8 2
+  storeU64 a 16 3
+  storeU64 a 24 4
+  swapMerkleClimb desc sib a b idx 0
+  let v ← loadU64 b 0
+  if v == 0 then SolanaM.fail 1 else pure ()
+
+/-- Conditional read across two `stackAlloc` buffers in an outlined helper: must preserve both
+    bounds AND fresh-stack zeros on reused frames (`uninitZeroWords` reads every base in `.ptrs`). -/
+@[noinline] def selectBufRead (c : UInt64) : SolanaM UInt64 := do
+  let a ← stackAlloc 8
+  let b ← stackAlloc 8
+  let p : Ptr := if c &&& 1 == 0 then a else b
+  let v ← loadU64 p 0
+  storeU64 a 0 c
+  storeU64 b 0 (c + 1)
+  pure v
+
+def ctrlSwapUninitRead (input : Ptr) : SolanaM Unit := do
+  let x ← loadU64 input 0
+  let r1 ← selectBufRead x
+  let r2 ← selectBufRead (x + 1)
+  if r1 + r2 == 0 then pure () else SolanaM.fail 77
+
+/-- Negative probe: `swapHashChain` accesses `[0, 32)` on both swapped arguments, so passing a
+    16-byte buffer for either argument must still be rejected. -/
+def probeSwapUndersizedBuf (_input : Ptr) : SolanaM Unit := do
+  let desc ← stackAlloc 16
+  let a ← stackAlloc 16
+  let b ← stackAlloc 32
+  storeU64 a 0 1
+  storeU64 a 8 2
+  swapHashChain desc a b 0
+  let v ← loadU64 b 0
+  if v == 0 then SolanaM.fail 1 else pure ()
+
+/-- Negative probe: swapping buffers while advancing an offset each round has unbounded drift
+    and must still be rejected. -/
+@[noinline] def swapDrifting (desc cur out i : UInt64) : SolanaM Unit := do
+  if h : i < 5 then
+    storeU64 desc 0 cur
+    storeU64 desc 8 32
+    let rc ← sha256 desc 1 out
+    SolanaM.require (rc == 0) Err.invalidArgument
+    swapDrifting desc (out + 8) cur (i + 1)
+  else
+    pure ()
+termination_by (5 : UInt64).toNat - i.toNat
+decreasing_by
+  have := LeanSVM.Verify.u64_succ_toNat h
+  have := UInt64.lt_iff_toNat_lt.mp h
+  omega
+
+def probeSwapDriftingOff (_input : Ptr) : SolanaM Unit := do
+  let desc ← stackAlloc 16
+  let a ← stackAlloc 64
+  let b ← stackAlloc 64
+  storeU64 a 0 1
+  swapDrifting desc a b 0
+  let v ← loadU64 b 0
+  if v == 0 then SolanaM.fail 1 else pure ()
+
 /-! ### Positive controls -/
 
 /-- Non-recursive helper inlined in NON-tail position inside a tail-recursive loop. -/
@@ -1185,8 +1308,17 @@ run_cmd do
       ``probeScalarRelay, ``probeMemsetClobber, ``probeMemcpyRead, ``probeStaticAbove,
       ``probeUnboundedStackIdx, ``probeBranchLayout, ``probeAcrossCall, ``probeEntryBufPoke,
       ``probeHelperBufPoke, ``probeReachLeak, ``probeDescHash, ``probeDeadRead,
-      ``probeDeadStore, ``probeFarHi] do
+      ``probeDeadStore, ``probeFarHi, ``probeSwapUndersizedBuf, ``probeSwapDriftingOff] do
     expectReject env nm "stackAlloc-derived pointer"
+  -- lean-svm#53: multi-base pointer facts across swapping tail loops and conditional stack reads.
+  expectExact env ``ctrlSwapHashChain ctrlSwapHashChain
+  expectExact env ``ctrlSwapMerkleClimb ctrlSwapMerkleClimb
+  expectExact env ``ctrlSwapUninitRead ctrlSwapUninitRead
+  for nm in [``ctrlSwapHashChain, ``ctrlSwapMerkleClimb, ``ctrlSwapUninitRead] do
+    match compileEntrypointCertified env nm with
+    | .ok res =>
+      unless res.helperCount ≥ 1 do throwError s!"lean-svm#53 REGRESSION: `{nm}`'s helper was not outlined"
+    | .error e => throwError s!"lean-svm#53 REGRESSION: `{nm}`: {e}"
   expectExact env ``ctrlDeadReadAutoInline ctrlDeadReadAutoInline
   match compileEntrypointCertified env ``ctrlDeadReadAutoInline with
   | .ok res =>

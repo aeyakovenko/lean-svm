@@ -126,9 +126,10 @@ structure EscSummary where
       `srcs[x]`, at byte offsets `[lo, hi)` relative to that source's value (`none`: unknown
       offsets). Callers check it against their own `stackAlloc` buffers (Grok R52, `Cx65`). -/
   accesses   : Array (Nat × Option (Int × Int)) := #[]
-  /-- `(k, lo, hi)`: on every return path the helper's result is value parameter `k` plus a byte
-      offset in `[lo, hi]` (keeps caller-buffer pointers bounded across calls). -/
-  retPtr     : Option (Nat × Int × Int) := none
+  /-- `(k, lo, hi)` entries: on every return path the helper's result is one of these value
+      parameters `k` plus a byte offset in `[lo, hi]` (keeps caller-buffer pointers bounded across
+      calls, including branches/swaps selecting between multiple buffer parameters). -/
+  retPtr     : Option (Array (Nat × Int × Int)) := none
   /-- The helper (or a callee) runs a descriptor syscall (`isDescriptorSyscall`), which may read
       any buffer reachable from its arguments (`uninitZeroWords`). -/
   deepReads  : Bool := false
@@ -1937,28 +1938,68 @@ private def memSizeBytes' : SBPF.MemSize → Nat
 private inductive PtrBase where
   | alloc (v : VReg)
   | param (k : Nat)
-  deriving BEq, Repr
+  deriving BEq, Repr, Inhabited
 
-/-- Abstract value of `escPtrFacts`: an unsigned scalar in `[lo, hi]`, or `base + o` for a byte
-    offset `o ∈ [lo, hi]` (kept within `±2^32`, so pointer arithmetic never wraps). -/
+private def PtrBase.lt : PtrBase → PtrBase → Bool
+  | .alloc a, .alloc b => a < b
+  | .alloc _, .param _ => true
+  | .param _, .alloc _ => false
+  | .param a, .param b => a < b
+
+/-- Abstract value of `escPtrFacts`: an unsigned scalar in `[lo, hi]`, or a bounded non-empty
+    sorted set of `(base, lo, hi)` pointer ranges (`base + o` for `o ∈ [lo, hi]`, kept within
+    `±2^32` so pointer arithmetic never wraps). Tracking multiple bases lets pointer-swapping
+    tail loops (e.g. ping-pong hash chains / Merkle walks, lean-svm#53) keep exact per-buffer
+    offset bounds across joins while failing closed when the set exceeds `maxPtrBases`. -/
 private inductive IvFact where
   | scalar (lo hi : Nat)
-  | ptr (b : PtrBase) (lo hi : Int)
+  | ptrs (bs : Array (PtrBase × Int × Int))
   deriving BEq, Repr
 
 namespace IvFact
 
 private def u64Max : Nat := 0xFFFFFFFFFFFFFFFF
 private def offCap : Nat := 0x100000000
+private def maxPtrBases : Nat := 16
+
+private def mkPtrs (bs : Array (PtrBase × Int × Int)) : Option IvFact :=
+  if bs.isEmpty || bs.size > maxPtrBases then none
+  else if bs.all fun (_, lo, hi) => -(offCap : Int) ≤ lo && hi ≤ (offCap : Int) then
+    some (.ptrs bs)
+  else none
+
+/-- Sorted deduplicating merge of two canonical pointer-base arrays (`none` if > `maxPtrBases`). -/
+private def mergePtrs (xs ys : Array (PtrBase × Int × Int)) : Option IvFact := Id.run do
+  let mut out : Array (PtrBase × Int × Int) := #[]
+  let mut i : Nat := 0
+  let mut j : Nat := 0
+  while i < xs.size && j < ys.size do
+    let (bx, lx, hx) := xs[i]!
+    let (by_, ly, hy) := ys[j]!
+    if bx == by_ then
+      out := out.push (bx, min lx ly, max hx hy)
+      i := i + 1; j := j + 1
+    else if PtrBase.lt bx by_ then
+      out := out.push (bx, lx, hx); i := i + 1
+    else
+      out := out.push (by_, ly, hy); j := j + 1
+    if out.size > maxPtrBases then return none
+  while i < xs.size do
+    out := out.push xs[i]!; i := i + 1
+    if out.size > maxPtrBases then return none
+  while j < ys.size do
+    out := out.push ys[j]!; j := j + 1
+    if out.size > maxPtrBases then return none
+  return mkPtrs out
+
+private def shiftPtrs (bs : Array (PtrBase × Int × Int)) (dlo dhi : Int) : Option IvFact :=
+  mkPtrs (bs.map fun (b, lo, hi) => (b, lo + dlo, hi + dhi))
 
 /-- Least common shape of two facts (`none` = unknown). -/
 private def join : IvFact → IvFact → Option IvFact
   | .scalar a b, .scalar c d => some (.scalar (min a c) (max b d))
-  | .ptr p a b, .ptr q c d => if p == q then some (.ptr p (min a c) (max b d)) else none
+  | .ptrs xs, .ptrs ys => mergePtrs xs ys
   | _, _ => none
-
-private def mkPtr (b : PtrBase) (lo hi : Int) : Option IvFact :=
-  if -(offCap : Int) ≤ lo && hi ≤ (offCap : Int) then some (.ptr b lo hi) else none
 
 private def mkScalar (lo hi : Nat) : Option IvFact :=
   if hi ≤ u64Max then some (.scalar lo hi) else none
@@ -1987,15 +2028,15 @@ private def scalarOp (op : BinOp) (a b : Nat × Nat) : Option IvFact :=
   | .and32 => mkScalar 0 (min (min ahi bhi) 0xFFFFFFFF)
   | .div32 | .mod32 | .or32 | .xor32 | .lsh32 | .rsh32 => mkScalar 0 0xFFFFFFFF
 
-/-- Transfer of `binOp op` (pointer ± bounded scalar keeps its base). -/
+/-- Transfer of `binOp op` (pointer ± bounded scalar keeps its base(s)). -/
 private def binOp (op : BinOp) (fa fb : Option IvFact) : Option IvFact :=
   match op, fa, fb with
-  | .add64, some (.ptr p lo hi), some (.scalar slo shi)
-  | .add64, some (.scalar slo shi), some (.ptr p lo hi) =>
-    if shi ≤ offCap then mkPtr p (lo + slo) (hi + shi) else none
-  | .sub64, some (.ptr p lo hi), some (.scalar slo shi) =>
-    if shi ≤ offCap then mkPtr p (lo - shi) (hi - slo) else none
-  | .add64, some (.ptr ..), _ | .add64, _, some (.ptr ..) | .sub64, some (.ptr ..), _ => none
+  | .add64, some (.ptrs bs), some (.scalar slo shi)
+  | .add64, some (.scalar slo shi), some (.ptrs bs) =>
+    if shi ≤ offCap then shiftPtrs bs slo shi else none
+  | .sub64, some (.ptrs bs), some (.scalar slo shi) =>
+    if shi ≤ offCap then shiftPtrs bs (-(shi : Int)) (-(slo : Int)) else none
+  | .add64, some (.ptrs ..), _ | .add64, _, some (.ptrs ..) | .sub64, some (.ptrs ..), _ => none
   | _, _, _ => scalarOp op (range fa) (range fb)
 
 /-- Transfer of `binImm op` (the immediate is sign-extended for 64-bit ops, zero-extended for
@@ -2003,15 +2044,15 @@ private def binOp (op : BinOp) (fa fb : Option IvFact) : Option IvFact :=
 private def binImm (op : BinOp) (fa : Option IvFact) (imm : Int32) : Option IvFact :=
   let i : Int := imm.toInt
   match op, fa with
-  | .add64, some (.ptr p lo hi) => mkPtr p (lo + i) (hi + i)
-  | .sub64, some (.ptr p lo hi) => mkPtr p (lo - i) (hi - i)
+  | .add64, some (.ptrs bs) => shiftPtrs bs i i
+  | .sub64, some (.ptrs bs) => shiftPtrs bs (-i) (-i)
   | .add64, some (.scalar lo hi) =>
     if i ≥ 0 then mkScalar (lo + i.toNat) (hi + i.toNat)
     else if (-i).toNat ≤ lo then mkScalar (lo - (-i).toNat) (hi - (-i).toNat) else none
   | .sub64, some (.scalar lo hi) =>
     if i < 0 then mkScalar (lo + (-i).toNat) (hi + (-i).toNat)
     else if i.toNat ≤ lo then mkScalar (lo - i.toNat) (hi - i.toNat) else none
-  | _, some (.ptr ..) => none
+  | _, some (.ptrs ..) => none
   | _, _ =>
     let b : Nat := if op.is32 then imm.toUInt32.toNat else (Int64.ofInt i).toUInt64.toNat
     scalarOp op (range fa) (b, b)
@@ -2053,7 +2094,7 @@ private def refine (op : CmpOp) (cur : Option IvFact) (b : Nat × Nat) : Option 
     | .uge => some (max lo blo, hi)
     | _ => none
   match r, cur with
-  | some (l, h), some (.ptr ..) => if l ≤ h && h ≤ offCap then some (.scalar l h) else cur
+  | some (l, h), some (.ptrs ..) => if l ≤ h && h ≤ offCap then some (.scalar l h) else cur
   | some (l, h), _ => if l ≤ h && (l, h) != (lo, hi) then some (.scalar l h) else cur
   | none, _ => cur
 
@@ -2096,7 +2137,7 @@ private def escPtrFacts (f : Func) (valRegs : Array VReg) (allocExt : Std.HashMa
   for k in [0:valRegs.size] do
     let v := valRegs[k]!
     seeds := seeds.insert v
-    facts := facts.insert v (if single v then some (.ptr (.param k) 0 0) else none)
+    facts := facts.insert v (if single v then some (.ptrs #[(.param k, 0, 0)]) else none)
   -- Refined facts holding on each CFG edge `(pred, target)` (only the narrowed `VReg`s).
   let mut edgeRef : Std.HashMap (BlockId × BlockId) (Std.HashMap VReg IvFact) := {}
   let entryId? := f.blocks[0]?.map (·.id)
@@ -2130,13 +2171,23 @@ private def escPtrFacts (f : Func) (valRegs : Array VReg) (allocExt : Std.HashMa
       let retFact (r : VReg) (wantFallible : Bool) : Option (Option IvFact) := Id.run do
         let some (lbl, args) := callOf.get? r | return some none
         let some sm := summaries.get? lbl | return some none
-        let some (k, lo, hi) := sm.retPtr | return some none
+        let some rps := sm.retPtr | return some none
         let directCnt := if sm.usesPack then min sm.numVals 4 else sm.numVals
-        if !sm.final || sm.fallible != wantFallible || k ≥ directCnt then return some none
-        match facts.get? (args.getD k 0) with
-        | none => return none
-        | some (some (.ptr b l h)) => return some (IvFact.mkPtr b (l + lo) (h + hi))
-        | some _ => return some none
+        if !sm.final || sm.fallible != wantFallible || rps.isEmpty then return some none
+        let mut acc : Option IvFact := none
+        for (k, lo, hi) in rps do
+          if k ≥ directCnt then return some none
+          match facts.get? (args.getD k 0) with
+          | none => return none
+          | some (some (.ptrs bs)) =>
+            let some shifted := IvFact.shiftPtrs bs lo hi | return some none
+            match acc with
+            | none => acc := some shifted
+            | some prev =>
+              let some merged := IvFact.join prev shifted | return some none
+              acc := some merged
+          | some _ => return some none
+        return some acc
       let mut upd : Array (VReg × Option IvFact) := #[]
       for i in [0:blk.params.size] do
         let pv := blk.params[i]!
@@ -2163,7 +2214,7 @@ private def escPtrFacts (f : Func) (valRegs : Array VReg) (allocExt : Std.HashMa
           else
             let r? : Option (Option IvFact) := match s with
               | .constImm _ c => some (some (.scalar c.toNat c.toNat))
-              | .stackAddr _ _ => some (if allocExt.contains d then some (.ptr (.alloc d) 0 0) else none)
+              | .stackAddr _ _ => some (if allocExt.contains d then some (.ptrs #[(.alloc d, 0, 0)]) else none)
               | .mov _ src => get? src
               | .binOp op _ a b => do
                 let fa ← get? a
@@ -2565,18 +2616,21 @@ private def accessUnknown (st : EscAbs) (b : Nat) (why : String) (culprit : Opti
 private def access (st : EscAbs) (b : Nat) (fact? : Option IvFact) (allocExt : Std.HashMap VReg Nat)
     (off : Int) (n? : Option Nat) (why : String) (direct : Bool := false) : EscAbs :=
   match fact? with
-  | some (.ptr (.alloc a) lo hi) =>
-    match allocExt.get? a, n? with
-    | some sz, some n =>
-      if 0 ≤ lo + off && hi + off + n ≤ sz then st
-      else st.failLayout s!"{why} ({n} bytes at offsets [{lo + off}, {hi + off + n}) of a {sz}-byte buffer)" true
-    | some sz, none => st.failLayout s!"{why} (an unbounded byte count from a {sz}-byte buffer)" true
-    | none, _ => st.failLayout why (direct := direct)
-  | some (.ptr (.param k) lo hi) =>
-    if k < st.nVals then
-      let (st, pb) := st.bitOf (.param k)
-      st.recordAcc (Nat.log2 pb) (n?.map fun n => (lo + off, hi + off + n))
-    else st.accessUnknown b why (direct := direct)
+  | some (.ptrs bs) =>
+    bs.foldl (init := st) fun st (base, lo, hi) =>
+      match base with
+      | .alloc a =>
+        match allocExt.get? a, n? with
+        | some sz, some n =>
+          if 0 ≤ lo + off && hi + off + n ≤ sz then st
+          else st.failLayout s!"{why} ({n} bytes at offsets [{lo + off}, {hi + off + n}) of a {sz}-byte buffer)" true
+        | some sz, none => st.failLayout s!"{why} (an unbounded byte count from a {sz}-byte buffer)" true
+        | none, _ => st.failLayout why (direct := direct)
+      | .param k =>
+        if k < st.nVals then
+          let (st, pb) := st.bitOf (.param k)
+          st.recordAcc (Nat.log2 pb) (n?.map fun n => (lo + off, hi + off + n))
+        else st.accessUnknown b why (direct := direct)
   | _ => st.accessUnknown b s!"{why} (the pointer is not one stackAlloc buffer plus a compiler-boundable offset)"
       (direct := direct)
 
@@ -2641,15 +2695,33 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
     | some o, some n => bits o (o + n)
     | _, _ => 0
   -- Where `v + off` (a span of `n` bytes) may lie: `.inl` frame range, `.inr (k, range)` behind param `k`.
-  let where? (v : VReg) (off : Int) (n : Nat) (exact : Bool) : Option ((Int × Int) ⊕ (Nat × Int × Int)) :=
+  -- For `exact = true` (must-writes), only a singleton exact-offset base qualifies; for `exact = false`
+  -- (may-reads), every possible base in `.ptrs bs` is included so no uninitialized read is missed.
+  let whereMany (v : VReg) (off : Int) (n : Nat) (exact : Bool) :
+      Array ((Int × Int) ⊕ (Nat × Int × Int)) :=
     match facts.get? v with
-    | some (.ptr (.alloc a) lo hi) =>
-      match allocOff.get? a with
-      | some o => if exact && lo != hi then none else some (.inl (o + lo + off, o + hi + off + n))
-      | none => none
-    | some (.ptr (.param k) lo hi) =>
-      if k < nV && !(exact && lo != hi) then some (.inr (k, lo + off, hi + off + n)) else none
-    | _ => none
+    | some (.ptrs bs) =>
+      if exact then
+        match bs with
+        | #[(.alloc a, lo, hi)] =>
+          if lo == hi then
+            match allocOff.get? a with
+            | some o => #[.inl (o + lo + off, o + hi + off + n)]
+            | none => #[]
+          else #[]
+        | #[(.param k, lo, hi)] =>
+          if k < nV && lo == hi then #[.inr (k, lo + off, hi + off + n)] else #[]
+        | _ => #[]
+      else
+        bs.foldl (init := #[]) fun acc (base, lo, hi) =>
+          match base with
+          | .alloc a =>
+            match allocOff.get? a with
+            | some o => acc.push (.inl (o + lo + off, o + hi + off + n))
+            | none => acc
+          | .param k =>
+            if k < nV then acc.push (.inr (k, lo + off, hi + off + n)) else acc
+    | _ => #[]
   let framesIn (m : Nat) : Nat := Id.run do
     let mut r := 0
     for i in [0:st.srcs.size] do
@@ -2713,33 +2785,33 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
           let mut wrP : Array (Nat × Nat) := #[]
           match s with
           | .store sz base off _ | .storeImm sz base off _ =>
-            match where? base off.toInt (memSizeBytes' sz) true with
-            | some (.inl (l, h)) => wrF := bits l h
-            | some (.inr (k, l, h)) => wrP := wrP.push (k, pbits l h)
-            | none => pure ()
+            for loc in whereMany base off.toInt (memSizeBytes' sz) true do
+              match loc with
+              | .inl (l, h) => wrF := wrF ||| bits l h
+              | .inr (k, l, h) => wrP := wrP.push (k, pbits l h)
           | .storeStack sz off v =>
             if sz == .b8 then lastStackStore := lastStackStore.insert off.toInt v
             wrF := bits off.toInt (off.toInt + memSizeBytes' sz)
           | .storeStackImm sz off _ => wrF := bits off.toInt (off.toInt + memSizeBytes' sz)
           | .load sz d base off =>
             if !valSet.contains d then
-              match where? base off.toInt (memSizeBytes' sz) false with
-              | some (.inl (l, h)) => rdF := bits l h
-              | some (.inr (k, l, h)) => rdP := rdP.push (k, l, h)
-              | none => pure ()
+              for loc in whereMany base off.toInt (memSizeBytes' sz) false do
+                match loc with
+                | .inl (l, h) => rdF := rdF ||| bits l h
+                | .inr (k, l, h) => rdP := rdP.push (k, l, h)
           | .syscall _ sym args =>
             for (i, r?, isWrite) in syscallBufs sym (lenOf args) do
               match r?, isWrite with
               | some (_, hi), false =>
-                match where? (args.getD i 0) 0 hi false with
-                | some (.inl (l, h)) => rdF := rdF ||| bits l h
-                | some (.inr (k, l, h)) => rdP := rdP.push (k, l, h)
-                | none => pure ()
+                for loc in whereMany (args.getD i 0) 0 hi false do
+                  match loc with
+                  | .inl (l, h) => rdF := rdF ||| bits l h
+                  | .inr (k, l, h) => rdP := rdP.push (k, l, h)
               | some (lo, _), true =>
-                match where? (args.getD i 0) 0 lo true with
-                | some (.inl (l, h)) => wrF := wrF ||| bits l h
-                | some (.inr (k, l, h)) => wrP := wrP.push (k, pbits l h)
-                | none => pure ()
+                for loc in whereMany (args.getD i 0) 0 lo true do
+                  match loc with
+                  | .inl (l, h) => wrF := wrF ||| bits l h
+                  | .inr (k, l, h) => wrP := wrP.push (k, pbits l h)
               | none, _ => pure ()
             if isDescriptorSyscall sym || !isModeledSyscall sym then rdF := rdF ||| framesIn st.allFrame
           | .call _ lbl args =>
@@ -2748,7 +2820,7 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
               let directCnt := if sm.usesPack then min sm.numVals 4 else sm.numVals
               let packBase? : Option Int := if sm.usesPack then
                   (facts.get? (args.getD 4 0)).bind fun
-                    | .ptr (.alloc a) lo hi => if lo == hi then (allocOff.get? a).map (· + lo) else none
+                    | .ptrs #[(.alloc a, lo, hi)] => if lo == hi then (allocOff.get? a).map (· + lo) else none
                     | _ => none
                 else none
               let argV (k : Nat) : Option VReg :=
@@ -2757,16 +2829,16 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
               if sm.final then
                 for (k, rlo, rhi) in sm.reads do
                   if let some v := argV k then
-                    match where? v rlo 0 false with
-                    | some (.inl (l, h)) => rdF := rdF ||| bits l (h + rhi - rlo)
-                    | some (.inr (j, l, h)) => rdP := rdP.push (j, l, h + rhi - rlo)
-                    | none => pure ()
+                    for loc in whereMany v rlo 0 false do
+                      match loc with
+                      | .inl (l, h) => rdF := rdF ||| bits l (h + rhi - rlo)
+                      | .inr (j, l, h) => rdP := rdP.push (j, l, h + rhi - rlo)
                 for (k, wlo, whi) in sm.mustWrites do
                   if let some v := argV k then
-                    match where? v wlo 0 true with
-                    | some (.inl (l, _)) => wrF := wrF ||| bits l (l + whi - wlo)
-                    | some (.inr (j, l, _)) => wrP := wrP.push (j, pbits l (l + whi - wlo))
-                    | none => pure ()
+                    for loc in whereMany v wlo 0 true do
+                      match loc with
+                      | .inl (l, _) => wrF := wrF ||| bits l (l + whi - wlo)
+                      | .inr (j, l, _) => wrP := wrP.push (j, pbits l (l + whi - wlo))
               if sm.deepReads || !sm.final then
                 rdF := rdF ||| framesIn (st.allFrame ||| args.foldl (fun acc v => acc ||| st.mask v) 0)
             | none => rdF := rdF ||| framesIn (st.allFrame ||| args.foldl (fun acc v => acc ||| st.mask v) 0)
@@ -3109,13 +3181,18 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
             let mut hop1 : Array Nat := #[]
             let mut deeper : Array Nat := #[]
             for k in [0:sm.numVals] do
-              -- A pointer into ONE of our buffers, read only inside a known range: just those words.
+              -- Pointer(s) into our own buffers, read only inside a known range: union those words.
               let exactHop? : Option Nat :=
                 match argFact0 k, accOf k with
-                | some (.ptr (.alloc a) lo hi), some (rlo, rhi) =>
-                  (soff.get? a).bind fun o =>
-                    (escWordRange (o + lo + rlo) (hi + rhi - lo - rlo).toNat).map fun ws =>
-                      ws.foldl (fun acc w => acc ||| st.words.getD w 0) st.localAny
+                | some (.ptrs bs), some (rlo, rhi) =>
+                  bs.foldl (init := some 0) fun acc? (base, lo, hi) => do
+                    let acc ← acc?
+                    match base with
+                    | .alloc a =>
+                      let o ← soff.get? a
+                      let ws ← escWordRange (o + lo + rlo) (hi + rhi - lo - rlo).toNat
+                      pure (ws.foldl (fun acc' w => acc' ||| st.words.getD w 0) (acc ||| st.localAny))
+                    | .param _ => none
                 | _, _ => none
               match exactHop? with
               | some h =>
@@ -3178,28 +3255,33 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                 match sm.srcs[x]?, r? with
                 | some (.param k), some (rlo, rhi) =>
                   match argFact k with
-                  | some (.ptr (.alloc a) lo hi) =>
-                    match allocExt.get? a with
-                    | some sz =>
-                      if !(0 ≤ lo + rlo && hi + rhi ≤ sz) then
-                        st := st.failLayout
-                          s!"{whyCall} (argument {k}: offsets [{lo + rlo}, {hi + rhi}) of a {sz}-byte buffer)"
-                          true cul
-                    | none => st := st.failLayout whyCall (culprit := cul) (direct := isDirectArg k)
-                  | some (.ptr (.param j) lo hi) =>
-                    if j < nVals then
-                      let (st', pb) := st.bitOf (.param j)
-                      st := st'.recordAcc (Nat.log2 pb) (some (lo + rlo, hi + rhi))
-                    else st := st.accessUnknown (valMask.getD k 0) whyCall cul (direct := isDirectArg k)
+                  | some (.ptrs bs) =>
+                    for (base, lo, hi) in bs do
+                      match base with
+                      | .alloc a =>
+                        match allocExt.get? a with
+                        | some sz =>
+                          if !(0 ≤ lo + rlo && hi + rhi ≤ sz) then
+                            st := st.failLayout
+                              s!"{whyCall} (argument {k}: offsets [{lo + rlo}, {hi + rhi}) of a {sz}-byte buffer)"
+                              true cul
+                        | none => st := st.failLayout whyCall (culprit := cul) (direct := isDirectArg k)
+                      | .param j =>
+                        if j < nVals then
+                          let (st', pb) := st.bitOf (.param j)
+                          st := st'.recordAcc (Nat.log2 pb) (some (lo + rlo, hi + rhi))
+                        else st := st.accessUnknown (valMask.getD k 0) whyCall cul (direct := isDirectArg k)
                   | _ =>
                     let why := s!"{whyCall} (argument {k} is not one stackAlloc buffer plus a bounded offset)"
                     st := st.accessUnknown (valMask.getD k 0) why cul (direct := isDirectArg k)
                 | some (.param k), none =>
                   let why := s!"{whyCall} (it accesses argument {k} at offsets it cannot bound)"
                   match argFact k with
-                  | some (.ptr (.alloc _) _ _) =>
-                    -- Provably one of OUR buffers, accessed at unbounded offsets: definite.
-                    st := st.failLayout why true cul
+                  | some (.ptrs bs) =>
+                    if bs.any fun (base, _, _) => match base with | .alloc _ => true | .param _ => false then
+                      -- Provably may be one of OUR buffers, accessed at unbounded offsets: definite.
+                      st := st.failLayout why true cul
+                    else st := st.accessUnknown (valMask.getD k 0) why cul (direct := isDirectArg k)
                   | _ => st := st.accessUnknown (valMask.getD k 0) why cul (direct := isDirectArg k)
                 | src?, _ =>
                   let what := match src? with
@@ -3297,8 +3379,11 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
       match acc, x with
       | some a, some b => IvFact.join a b
       | _, _ => none
-  let retPtr : Option (Nat × Int × Int) := match retJoin with
-    | some (.ptr (.param k) lo hi) => some (k, lo, hi)
+  let retPtr : Option (Array (Nat × Int × Int)) := match retJoin with
+    | some (.ptrs bs) =>
+      let ps := bs.filterMap fun (base, lo, hi) =>
+        match base with | .param k => some (k, lo, hi) | .alloc _ => none
+      if ps.size == bs.size && !ps.isEmpty then some ps else none
     | _ => none
   let init : InitInfo :=
     if layoutOnly || st.escape.isSome then {}
