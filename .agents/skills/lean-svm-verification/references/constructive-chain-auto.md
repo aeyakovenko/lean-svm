@@ -1,10 +1,158 @@
 ## §34. ConstructiveChainAuto
 
-Import `LeanSVM.Verify` or `LeanSVM.Verify.ConstructiveChainAuto`. The module builds multi-transaction
-`ProgramAgaveTrace`s from successful handler runs. It replaces the per-proof bundle, readback,
-commit and `ChainDataBounded` boilerplate of constructive liveness and exit traces: `slot_basic`,
-`slot_rd8`, `slot_disj88`, `agaveStep_of_dispatch_ok`, `bounds_of_cdb`, `cdb_update3` and the
-hand-written `WithdrawPost`-style records.
+Import `LeanSVM.Verify` or `LeanSVM.Verify.ConstructiveChainAuto`. Both entry points build an Agave step
+from a successful run of the program on its serialized input. Use `LocalTxSetup` when a liveness theorem
+bounds data only for the accounts in each transaction. Existing proofs with `ChainDataBounded` can use
+`ChainTxSetup` or convert it with `S.toLocal`.
+
+### Local transactions and exact database frames
+
+- `LocalTxSetup c metas signers ix pid` takes the size bound for each `c.acctOrEmpty m.key` with
+  `m ∈ metas`, the account count bound, packet size bound and distinct keys, in that order.
+  `LocalTxSetup.ofLookups` accepts a size bound for each successful database lookup. An absent
+  account contributes zero bytes. `S.bounds` synthesizes `AgaveTxBounds` and `S.slots` covers all metas.
+  The slot facts, instruction readers, separation lemmas and SPL transfer helpers below work with either setup.
+- `constructive_local_step S signed run frame writable` and `constructive_agave_step_local` return
+  `LocalStepPost P pid prog S dirty t`. Use `constructive_local_step_of_execFramed` for an existential
+  forward certificate, or `constructive_local_step_of_txExecution` to include a CPI footprint.
+  Both return the same post-state witness for the commit and the handler's postcondition.
+  `constructive_local_step_of_stepFrame` accepts an exact run with an `AccountFrameAuto.StepFrame`.
+- `p.step` is the Agave step and `p.exec` identifies the result of `executeChainTxn`. For
+  `k ∉ metas.map TxAccMeta.key`, `p.lookup` proves exact equality of the two `accts k` entries,
+  including `none`. Within the transaction, `p.view` preserves the defaulted view outside the dirty slots.
+- `p.readback hw` works for **every writable slot**, including a clean slot and a newly created slot.
+  Its `lookup` gives presence and its `data_eq` gives the bytes from post-execution memory.
+  `p.readStruct hw key codec fit` returns the committed account and its exact decoded record.
+  `p.readArray hw key layout codec fit stride` returns one account with the element equality
+  `layout.readBytes codec a.data j = codec.read t (layout.elemPtr base j)` for every index below `layout.cap`.
+  `S.readArray` supplies the matching pre-state equation. For a `TypedStructArray`, use `(p.readback hw).readArray` to
+  read both its header and its elements.
+- `p.chain` tracks all meta keys. `ConstructiveLocalTrace.refl`, `tick`, `trans` and `snoc` compose
+  transactions and slot advances. `tr.lookup k outside` preserves the exact database entry outside
+  the accumulated lists. `tr.shape k` preserves owner, executable bit and size for every key.
+  `tr.setup next` transports a local setup for the next instruction from the start of the trace to
+  its end. The new instruction can change metas, signers, payload and program ID.
+
+This example hands a second transaction its local setup, appends its committed run, and preserves
+a foreign key even when its initial database entry is absent.
+
+```lean
+import LeanSVM.Verify
+
+open LeanSVM LeanSVM.Verify TxCommitFrame ConstructiveChainAuto
+
+example {P : AgavePolicy} {pid : Pubkey} {prog : SvmProgram} {c₀ c : Chain} {ks : List Pubkey}
+    {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {dirty : List (Fin ms.length)}
+    {key : Pubkey} (tr : ConstructiveLocalTrace P pid prog ks c₀ c) (next : LocalTxSetup c₀ ms sg ix pid)
+    (signed : P.Signed sg) {t : SvmState} (run : prog ACC_MEM_LO (serializeTx c ms sg ix pid) = .ok () t)
+    (frame : MemStackOr (tr.setup next).slots.sPre t (dirtyData (tr.setup next).slots dirty))
+    (wr : ∀ i ∈ dirty, metaIsWritable ms ((tr.setup next).slots.key i) = true)
+    (out : key ∉ ks ++ ms.map TxAccMeta.key) :
+    ∃ c', ConstructiveLocalTrace P pid prog (ks ++ ms.map TxAccMeta.key) c₀ c' ∧ c'.accts key = c₀.accts key := by
+  have p := constructive_local_step (tr.setup next) signed run frame wr
+  have both := tr.snoc p
+  exact ⟨_, both, both.lookup key out⟩
+```
+
+The same element decoder connects a writable account to its database bytes on both sides of the commit.
+Only the layout fit, element stride and writability enter the readback proof.
+
+```lean
+import LeanSVM.Verify
+
+open LeanSVM LeanSVM.Verify ConstructiveChainAuto
+
+example {c ms sg ix pid P prog dirty t} {S : LocalTxSetup c ms sg ix pid}
+    (p : LocalStepPost P pid prog S dirty t) (i : Fin ms.length)
+    (hw : ms[i.val].isWritable = true) (L : TypedArrayAuto.ArrayLayout) {α : Type} (codec : TypedStructCodec α)
+    (fit : L.totalSize ≤ (S.slots.acct i).data.size) (stride : codec.size.toNat ≤ L.stride) :
+    ∃ a, (commitTx c ms sg t).accts ms[i.val].key = some a ∧ ∀ j < L.cap,
+      L.readBytes codec a.data j = codec.read t (L.elemPtr (S.slots.dataPtr i.val) j) :=
+  p.readArray (S.metaWritable i hw) ms[i.val].key L codec fit stride
+```
+
+### Forward dispatch combinators
+
+| Helper | Input and result |
+| --- | --- |
+| `fwd_parseAccounts_N 6 S len` | Certifies `Input.parse6` and returns its slot pointers, instruction and program ID. |
+| `fwd_parseAccounts_N 6 S len strict err` | Certifies the strict parser, discharging its nonduplicate checks. |
+| `fwd_checkHeader state auth …` | Checks state owner, size, magic and writability, then the authority signature. |
+| `fwd_read_bind read next` | Prepends a successful state-preserving action to a framed continuation. |
+| `fwd_struct_load_store get store` | Combines a generated getter and setter and carries the exact updated record. |
+| `fwd_array_scan_hit hit test` | Runs a pure first-match scan through the known hit and returns its exact index. |
+| `fwd_checked_arith op s bound next` | Runs checked add, subtract or multiply and passes the result to `next`. |
+| `fwd_commitTx_readback frame hw` | Reads any writable canonical slot from the committed database. |
+
+The parser macro supports arities 1 through 8. The header action takes a state slot and a possibly
+different signing authority. It runs `checkOwnedMagic`, `checkWritable` and `checkSigner`, in order.
+Pass separately chosen account and signature error codes when the handler overrides the defaults.
+
+The following six-account entrypoint checks a tag and a signed authority, then updates a typed field.
+The proof uses the actual parser and setter. `dataFootprint` widens the setter's span to the dirty slot.
+
+```lean
+import LeanSVM.Verify
+
+open LeanSVM LeanSVM.Verify ConstructiveChainAuto TxCommitFrame
+
+svm_struct Counter where
+  | magic : u32 @ 0
+  | value : u64 @ 8
+
+private def bump (input : Ptr) : SolanaM Unit := do
+  let (st, auth, _, _, _, _, ins, pid) ← Input.parseStrict6 input Err.invalidAccountData
+  let tag ← loadU8 ins.ptr 0
+  if tag == 1 then
+    checkHeader st auth pid Counter.size 7
+    let n ← Counter.get_value (AccountView.dataPtr st)
+    Counter.set_value (AccountView.dataPtr st) (n + 1)
+  else SolanaM.fail Err.invalidInstructionData
+
+example {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+    (S : LocalTxSetup c ms sg ix pid) (six : 6 ≤ ms.length) (h₀ : 0 < ms.length) (h₁ : 1 < ms.length)
+    (owner : (S.slots.acct ⟨0, h₀⟩).owner = pid) (size : (S.slots.acct ⟨0, h₀⟩).data.size = Counter.size.toNat)
+    (magic : byteArrayReadU32 (S.slots.acct ⟨0, h₀⟩).data 0 = 7) (wr : ms[0].isWritable = true)
+    (sign : ms[1].key ∈ sg) (packet : 0 < ix.size) (tag : byteArrayRead ix 0 = 1) :
+    ExecAuto.ExecFramed (bump ACC_MEM_LO) S.slots.sPre (dirtyData S.slots [⟨0, h₀⟩])
+      (fun _ t => let base := AccountView.dataPtr (S.slots.slotPtr 0)
+        Counter.read t base = { Counter.read S.slots.sPre base with
+          value := (Counter.read S.slots.sPre base).value + 1 }) := by
+  have f := S.facts 0 h₀
+  have hdr := fwd_checkHeader (len := Counter.size) f (S.facts 1 h₁) owner size (by decide) magic
+    (S.metaWritable ⟨0, h₀⟩ wr) sign
+  let base := AccountView.dataPtr (S.slots.slotPtr 0)
+  have span := f.spanValid (w := Counter.size) (Nat.le_of_eq size.symm)
+  have get := (Counter.get_value_ok_iff base _ S.slots.sPre _).mpr ⟨rfl, rfl⟩
+  unfold bump
+  apply fwd_read_bind (fwd_parseAccounts_N 6 S six strict Err.invalidAccountData)
+  apply fwd_read_bind (TxForward.fwd_loadU8 _ _ _)
+  rw [ite_eq_left (S.ixTag 0 packet tag)]
+  apply fwd_read_bind hdr
+  apply ExecAuto.ExecFramed.weaken (fwd_struct_load_store (set := fun n => Counter.set_value base (n + 1))
+    get (Counter.set_value_succeeds _ _ _ span))
+  exact S.dataFootprint (i := ⟨0, h₀⟩) List.mem_cons_self (Nat.le_of_eq size.symm)
+```
+
+```lean
+import LeanSVM.Verify
+
+open LeanSVM LeanSVM.Verify ConstructiveChainAuto
+
+example {a b : UInt64} {s : SvmState} {k : UInt64 → SolanaM Unit} {W : Ptr → Prop}
+    {Q : Unit → SvmState → Prop} (fits : a.toNat + b.toNat < 2 ^ 64)
+    (next : ExecAuto.ExecFramed (k (a + b)) s W Q) :
+    ExecAuto.ExecFramed (checkedAdd64 a b >>= k) s W Q :=
+  fwd_checked_arith (checkedAdd64 a b) s fits next
+
+example {L : TypedArrayAuto.ArrayLayout} {base : Ptr} {k : Nat} {s : SvmState}
+    {pred : UInt64 → Ptr → SolanaM Bool} (hit : k < L.cap)
+    (test : ∀ i ≤ k, pred (UInt64.ofNat i) (L.elemPtr base i) s = .ok (decide (i = k)) s) :
+    TypedArrayAuto.arrayFindFirst L base pred s = .ok (UInt64.ofNat k) s :=
+  (fwd_array_scan_hit hit test).run
+```
+
+### Chain-wide setup and trace API
 
 - `AgavePolicy` bundles `isOffCurve`, `isProgPda`, `allowedSigners`, `allowedInboundPdas` and
   `guard`. `P.Step`, `P.Trace` and `P.Signed signers` are the corresponding
@@ -160,8 +308,12 @@ example {c : Chain} {user state pid : Pubkey} {ix : ByteArray}
     ExecAuto.ExecFramed (initProg ACC_MEM_LO) S.slots.sPre (dirtyData S.slots [⟨0, by simp [initMetas]⟩])
       (fun _ t => t = S.slots.sPre.writeU64 (AccountView.dataPtr (S.slots.slotPtr 0) + 0) 42) := by
   have f := S.facts 0 (by simp [initMetas])
-  have g := f.field (off := 0) (w := 8) (by change 0 + 8 ≤ _; omega)
-  have op := S.ixTag 0 (by change 0 < _; omega) tag
+  have g := f.field (off := 0) (w := 8) (by
+    change 0 + 8 ≤ _
+    omega)
+  have op := S.ixTag 0 (by
+    change 0 < _
+    omega) tag
   have hp := TxForward.fwd_parse2 S.slots (by simp [initMetas])
   unfold initProg
   svm_chain_fwd S using [hp]
@@ -268,6 +420,20 @@ example {s : SvmState} {p q : Ptr} {v : UInt64} {w : UInt8} :
   heartbeat budget.
 
 ### Benchmarks (module self-tests)
+
+Each new benchmark fails the build at 1,500 heartbeats.
+
+| Six-account local benchmark | Heartbeats |
+| --- | ---: |
+| Strict parse, opcode dispatch, five header checks and a typed field update | 372 |
+| Lift that execution through `commitTx` and decode the committed counter | 652 |
+| Build from per-meta lookup bounds, commit twice and prove the final counter and foreign-key lookup | 218 |
+
+The second call checks the magic from the first commit and increments the committed counter again.
+The three rows measure separate proof declarations. The composition theorem calls the two checked
+lemmas and proves a net increment of two with exact equality of the foreign database entry.
+
+The original benchmarks keep their original limits.
 
 - Eight-account setup: validity, environment, all slot facts, pairwise disjointness of all data
   regions and SPL `amount`/`mint`/`owner` readbacks take about 360 heartbeats. The self-test fails

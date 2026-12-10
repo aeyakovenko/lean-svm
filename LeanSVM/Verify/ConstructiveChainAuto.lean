@@ -23,11 +23,21 @@
     6. Tactics `svm_chain_fwd S using [...]` (forward execution from an opaque serialized pre-state),
        `svm_slots_writable`, `svm_agave_chain [p₁, …, pₙ]` and `svm_touched_sub`.
 
-  Strictly `[propext, Classical.choice, Quot.sound]`; no `sorry`, no heartbeat overrides.
+    7. `LocalTxSetup` uses only the data sizes of transaction accounts. `constructive_local_step`
+       commits a successful run and `ConstructiveLocalTrace` transports local setups across commits.
 -/
 import LeanSVM.Verify.AccountFrameAuto
+import LeanSVM.Verify.TypedArrayAuto
 import LeanSVM.Verify.DoStep
 import LeanSVM.Verify.Hygiene
+
+namespace LeanSVM.Verify.TypedArrayAuto.ArrayLayout
+
+/-- Decode element `j` of a fixed-stride layout from the account's database bytes. -/
+def readBytes {α : Type} (L : ArrayLayout) (codec : TypedStructCodec α) (data : ByteArray) (j : Nat) : α :=
+  codec.readBytes (sliceBytes data (L.elemOff j) codec.size.toNat)
+
+end LeanSVM.Verify.TypedArrayAuto.ArrayLayout
 
 namespace LeanSVM.Verify.ConstructiveChainAuto
 
@@ -73,6 +83,171 @@ structure ChainTxSetup (c : Chain) (metas : List TxAccMeta) (signers : List Pubk
   packet : ix.size ≤ PACKET_DATA_SIZE
   keys : (metas.map TxAccMeta.key).Nodup
 
+/-- Canonical transaction inputs with data bounds on precisely the serialized account views. -/
+structure LocalTxSetup (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
+    (progId : Pubkey) : Prop where
+  sizes : ∀ m ∈ metas, (c.acctOrEmpty m.key).data.size ≤ MAX_PERMITTED_DATA_LENGTH
+  count : metas.length ≤ MAX_TX_ACCOUNTS
+  packet : ix.size ≤ PACKET_DATA_SIZE
+  keys : (metas.map TxAccMeta.key).Nodup
+
+namespace LocalTxSetup
+
+variable {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey}
+
+/-- Accept size bounds phrased as database lookups. Absent entries serialize with empty data. -/
+theorem ofLookups
+    (sizes : ∀ m ∈ metas, ∀ a, c.accts m.key = some a → a.data.size ≤ MAX_PERMITTED_DATA_LENGTH)
+    (count : metas.length ≤ MAX_TX_ACCOUNTS) (packet : ix.size ≤ PACKET_DATA_SIZE)
+    (keys : (metas.map TxAccMeta.key).Nodup) : LocalTxSetup c metas signers ix progId := by
+  refine ⟨fun m hm => ?_, count, packet, keys⟩
+  unfold Chain.acctOrEmpty
+  cases h : c.accts m.key with
+  | none => exact Nat.zero_le _
+  | some a => exact sizes m hm a h
+
+theorem bounds (S : LocalTxSetup c metas signers ix progId) : AgaveTxBounds c metas signers ix :=
+  TxBuilderAuto.agaveTxBounds_of_slot_sizes S.count S.packet S.sizes
+
+def slots (S : LocalTxSetup c metas signers ix progId) : TxSlotBundle c metas signers ix progId metas.length :=
+  AgaveConstructiveStep.ofBounds S.bounds S.keys
+
+theorem nonDup (S : LocalTxSetup c metas signers ix progId) (i : Fin metas.length) : S.slots.nonDup i = true :=
+  rfl
+
+/-- Read an array element from the serialized input using the same decoder as the local commit. -/
+theorem readArray (S : LocalTxSetup c metas signers ix progId) (i : Fin metas.length)
+    (L : TypedArrayAuto.ArrayLayout) {α : Type} (codec : TypedStructCodec α)
+    (fit : L.totalSize ≤ (S.slots.acct i).data.size) (stride : codec.size.toNat ≤ L.stride) {j : Nat}
+    (hj : j < L.cap) :
+    codec.read S.slots.sPre (L.elemPtr (S.slots.dataPtr i.val) j) = L.readBytes codec (S.slots.acct i).data j :=
+  TypedArrayAuto.StructArrayLens.readElem_serializeTx_codec codec S.slots rfl fit stride hj
+
+/-- The serialized input satisfies `ValidSerializedInput`. -/
+theorem valid (S : LocalTxSetup c metas signers ix progId) :
+    ValidSerializedInput (serializeTx c metas signers ix progId) ACC_MEM_LO (txAccSpecs c metas signers)
+      (UInt64.ofNat ix.size) :=
+  S.slots.validInput
+
+/-- The Agave transaction environment with a stack budget of `k ≤ STACK_MEM_HI` bytes. -/
+theorem env (S : LocalTxSetup c metas signers ix progId) {k : Nat} (room : k ≤ STACK_MEM_HI.toNat) :
+    AgaveTxEnv c metas signers ix progId (serializeTx c metas signers ix progId) k :=
+  AgaveTxEnv.ofBounds (serializeTxWithCpi_default c metas signers ix progId).symm S.bounds S.keys
+    ⟨room, Nat.le_refl _⟩
+
+/-- The pre-state account of slot `i`, named by its plain key (`hk` is `rfl` by default). -/
+theorem acct_eq (S : LocalTxSetup c metas signers ix progId) (i : Fin metas.length) (key : Pubkey)
+    (hk : S.slots.key i = key := by rfl) : S.slots.acct i = c.acctOrEmpty key :=
+  hk ▸ rfl
+
+/-- Stack room of the serialized pre-state. -/
+theorem room (S : LocalTxSetup c metas signers ix progId) {k : Nat} (h : k ≤ STACK_MEM_HI.toNat) :
+    StackRoom S.slots.sPre k :=
+  ⟨h, Nat.le_refl _⟩
+
+/-- The program ID pointer reads back the program ID. -/
+theorem progIdRead (S : LocalTxSetup c metas signers ix progId) :
+    readPubkey S.slots.sPre S.slots.progIdPtr = progId :=
+  S.slots.lift_progId
+
+/-- A writable dirty slot is a `WritableSlot` of the bundle. -/
+theorem writableSlot (S : LocalTxSetup c metas signers ix progId) {i : Fin metas.length}
+    (h : metaIsWritable metas (S.slots.key i) = true) : WritableSlot S.slots i :=
+  ⟨rfl, h⟩
+
+/-- A writable meta at index `i` makes slot `i` writable. -/
+theorem metaWritable (S : LocalTxSetup c metas signers ix progId) (i : Fin metas.length)
+    (h : (metas[i.val]'i.isLt).isWritable = true) : metaIsWritable metas (S.slots.key i) = true :=
+  ChainLiveness.metaIsWritable_of_getElem metas i.isLt h
+
+/-- Distinct slots hold distinct keys. -/
+theorem key_ne (S : LocalTxSetup c metas signers ix progId) {i j : Fin metas.length} (hne : i ≠ j) :
+    S.slots.key i ≠ S.slots.key j :=
+  S.slots.key_ne hne rfl rfl
+
+/-- The padded serialized slots of distinct indices are disjoint. -/
+theorem slotDisjoint (S : LocalTxSetup c metas signers ix progId) {i j : Fin metas.length} (hne : i ≠ j) :
+    SlotDisjoint S.slots i j :=
+  TxCommitFrame.slotDisjoint hne rfl rfl
+
+/-- Fields inside the (padded) data regions of two distinct slots are disjoint. -/
+theorem dataDisjoint (S : LocalTxSetup c metas signers ix progId) {i j : Fin metas.length} (hne : i ≠ j)
+    {oi wi oj wj : UInt64}
+    (hi : oi.toNat + wi.toNat ≤ (S.slots.acct i).data.size + ABI.maxPermittedDataIncrease.toNat)
+    (hj : oj.toNat + wj.toNat ≤ (S.slots.acct j).data.size + ABI.maxPermittedDataIncrease.toNat) :
+    spansDisjoint (AccountView.dataPtr (S.slots.slotPtr i) + oi) wi (AccountView.dataPtr (S.slots.slotPtr j) + oj) wj :=
+  slots_disjoint (slot_data_subspan rfl hi) (slot_data_subspan rfl hj) hne rfl rfl
+
+/-- A field in one slot's data is disjoint from the key field of another slot. -/
+theorem key_data_disjoint (S : LocalTxSetup c metas signers ix progId) {i j : Fin metas.length} (hne : j ≠ i)
+    {off w : UInt64} (fit : off.toNat + w.toNat ≤ (S.slots.acct j).data.size + ABI.maxPermittedDataIncrease.toNat) :
+    spansDisjoint (AccountView.dataPtr (S.slots.slotPtr j) + off) w (AccountView.keyPtr (S.slots.slotPtr i)) 32 :=
+  slots_disjoint (slot_data_subspan rfl fit) (slot_subspan (off := ABI.accKeyOffset) (w := 32) rfl
+    (by
+        change 8 + 32 ≤ 88 + _ + _
+        omega)) hne rfl rfl
+
+/-- The full headers plus data of two distinct slots are disjoint. -/
+theorem slotSpanDisjoint (S : LocalTxSetup c metas signers ix progId) {i j : Fin metas.length} (hne : i ≠ j)
+    {wi wj : UInt64} (hi : wi.toNat ≤ slotSize S.slots i) (hj : wj.toNat ≤ slotSize S.slots j) :
+    spansDisjoint (S.slots.slotPtr i) wi (S.slots.slotPtr j) wj :=
+  slots_disjoint (slot_base_span hi) (slot_base_span hj) hne rfl rfl
+
+/-- The serialized instruction length. -/
+theorem ixLen (S : LocalTxSetup c metas signers ix progId) : (TxBuilderAuto.ixSlice S.slots).len.toNat = ix.size := by
+  have h := S.bounds.2.2
+  exact Nat.mod_eq_of_lt (by omega)
+
+/-- A serialized instruction byte. -/
+theorem ixByte (S : LocalTxSetup c metas signers ix progId) (off : UInt64) (fit : off.toNat < ix.size) :
+    S.slots.sPre.readU8 ((TxBuilderAuto.ixSlice S.slots).ptr + off) = byteArrayRead ix off.toNat := by
+  have r := TxBuilderAuto.readIxByte S.slots off.toNat fit
+  rwa [UInt64.ofNat_toNat] at r
+
+/-- The instruction tag test selecting a handler arm (`if op == tag`), in the form `svm_fwd` uses. -/
+theorem ixTag (S : LocalTxSetup c metas signers ix progId) (off : UInt64) (fit : off.toNat < ix.size)
+    {w : UInt8} (tag : byteArrayRead ix off.toNat = w) :
+    (S.slots.sPre.readU8 ((TxBuilderAuto.ixSlice S.slots).ptr + off) == w) = true := by
+  rw [S.ixByte off fit, tag]
+  exact beq_self_eq_true w
+
+/-- The instruction tag test of a skipped arm. -/
+theorem ixTag_ne (S : LocalTxSetup c metas signers ix progId) (off : UInt64) (fit : off.toNat < ix.size)
+    {v w : UInt8} (tag : byteArrayRead ix off.toNat = v) (hne : v ≠ w) :
+    ¬ (S.slots.sPre.readU8 ((TxBuilderAuto.ixSlice S.slots).ptr + off) == w) = true := by
+  rw [S.ixByte off fit, tag]
+  exact fun h => hne (beq_iff_eq.mp h)
+
+/-- A serialized little-endian instruction word. -/
+theorem ixWord (S : LocalTxSetup c metas signers ix progId) (off : UInt64) (fit : off.toNat + 8 ≤ ix.size) :
+    S.slots.sPre.readU64 ((TxBuilderAuto.ixSlice S.slots).ptr + off) = byteArrayReadU64 ix off.toNat :=
+  TxBuilderAuto.readIxWord S.slots off fit
+
+/-- Data regions of distinct listed slots are pairwise disjoint (`AccountFrameAuto.DisjointSpans`). -/
+theorem regions_disjoint (S : LocalTxSetup c metas signers ix progId) (ids : List (Fin metas.length))
+    (nodup : ids.Nodup) (width : Fin metas.length → UInt64)
+    (fit : ∀ i ∈ ids, (width i).toNat ≤ (S.slots.acct i).data.size + ABI.maxPermittedDataIncrease.toNat) :
+    AccountFrameAuto.DisjointSpans
+      (ids.map fun (i : Fin metas.length) => (AccountView.dataPtr (S.slots.slotPtr i), width i)) := by
+  unfold AccountFrameAuto.DisjointSpans
+  rw [List.pairwise_map]
+  refine List.Pairwise.imp_of_mem (R := fun i j => i ≠ j) (fun {i j} hi hj hne => ?_)
+    (List.nodup_iff_pairwise_ne.mp nodup)
+  have d := S.dataDisjoint (oi := 0) (oj := 0) hne (by simpa using fit i hi) (by simpa using fit j hj)
+  simpa only [u64_add_0] using d
+
+/-- Widen a struct or array frame at the slot's data base to the transaction's dirty footprint. -/
+theorem dataFootprint (S : LocalTxSetup c metas signers ix progId) {dirty : List (Fin metas.length)}
+    {i : Fin metas.length} (hi : i ∈ dirty) {w : UInt64} (fit : w.toNat ≤ (S.slots.acct i).data.size) :
+    ∀ x, inSpan (S.slots.dataPtr i.val) w x → dirtyData S.slots dirty x :=
+  fun _ => WireAuto.in_dirtyData_base hi rfl (Nat.le_trans fit (Nat.le_add_right _ _))
+
+end LocalTxSetup
+
+theorem ChainTxSetup.toLocal {c metas signers ix progId} (S : ChainTxSetup c metas signers ix progId) :
+    LocalTxSetup c metas signers ix progId :=
+  .ofLookups (fun m _ => S.bounded m.key) S.count S.packet S.keys
+
 namespace ChainTxSetup
 
 variable {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray}
@@ -82,7 +257,7 @@ variable {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : Byte
 theorem bounds (S : ChainTxSetup c metas signers ix progId) : AgaveTxBounds c metas signers ix :=
   ChainLiveness.agaveTxBounds_of_chainDataBounded c metas signers ix S.bounded S.count S.packet
 
-/-- The full slot bundle; every slot is a canonical (non-duplicate) entry. -/
+/-- The full slot bundle. Every slot is a canonical (non-duplicate) entry. -/
 def slots (S : ChainTxSetup c metas signers ix progId) : TxSlotBundle c metas signers ix progId metas.length :=
   AgaveConstructiveStep.ofChainDataBounded S.bounded S.count S.packet S.keys
 
@@ -94,48 +269,47 @@ theorem nonDup (S : ChainTxSetup c metas signers ix progId) (i : Fin metas.lengt
 theorem valid (S : ChainTxSetup c metas signers ix progId) :
     ValidSerializedInput (serializeTx c metas signers ix progId) ACC_MEM_LO (txAccSpecs c metas signers)
       (UInt64.ofNat ix.size) :=
-  S.slots.validInput
+  S.toLocal.valid
 
 /-- The Agave transaction environment with a stack budget of `k ≤ STACK_MEM_HI` bytes. -/
 theorem env (S : ChainTxSetup c metas signers ix progId) {k : Nat} (room : k ≤ STACK_MEM_HI.toNat) :
     AgaveTxEnv c metas signers ix progId (serializeTx c metas signers ix progId) k :=
-  AgaveTxEnv.ofBounds (serializeTxWithCpi_default c metas signers ix progId).symm S.bounds S.keys
-    ⟨room, Nat.le_refl _⟩
+  S.toLocal.env room
 
 /-- The pre-state account of slot `i`, named by its plain key (`hk` is `rfl` by default). -/
 theorem acct_eq (S : ChainTxSetup c metas signers ix progId) (i : Fin metas.length) (key : Pubkey)
     (hk : S.slots.key i = key := by rfl) : S.slots.acct i = c.acctOrEmpty key :=
-  hk ▸ rfl
+  S.toLocal.acct_eq i key hk
 
 /-- Stack room of the serialized pre-state. -/
 theorem room (S : ChainTxSetup c metas signers ix progId) {k : Nat} (h : k ≤ STACK_MEM_HI.toNat) :
     StackRoom S.slots.sPre k :=
-  ⟨h, Nat.le_refl _⟩
+  S.toLocal.room h
 
 /-- The program ID pointer reads back the program ID. -/
 theorem progIdRead (S : ChainTxSetup c metas signers ix progId) :
     readPubkey S.slots.sPre S.slots.progIdPtr = progId :=
-  S.slots.lift_progId
+  S.toLocal.progIdRead
 
 /-- A writable dirty slot is a `WritableSlot` of the bundle. -/
 theorem writableSlot (S : ChainTxSetup c metas signers ix progId) {i : Fin metas.length}
     (h : metaIsWritable metas (S.slots.key i) = true) : WritableSlot S.slots i :=
-  ⟨rfl, h⟩
+  S.toLocal.writableSlot h
 
 /-- A writable meta at index `i` makes slot `i` writable. -/
 theorem metaWritable (S : ChainTxSetup c metas signers ix progId) (i : Fin metas.length)
     (h : (metas[i.val]'i.isLt).isWritable = true) : metaIsWritable metas (S.slots.key i) = true :=
-  ChainLiveness.metaIsWritable_of_getElem metas i.isLt h
+  S.toLocal.metaWritable i h
 
 /-- Distinct slots hold distinct keys. -/
 theorem key_ne (S : ChainTxSetup c metas signers ix progId) {i j : Fin metas.length} (hne : i ≠ j) :
     S.slots.key i ≠ S.slots.key j :=
-  S.slots.key_ne hne rfl rfl
+  S.toLocal.key_ne hne
 
 /-- The padded serialized slots of distinct indices are disjoint. -/
 theorem slotDisjoint (S : ChainTxSetup c metas signers ix progId) {i j : Fin metas.length} (hne : i ≠ j) :
     SlotDisjoint S.slots i j :=
-  TxCommitFrame.slotDisjoint hne rfl rfl
+  S.toLocal.slotDisjoint hne
 
 /-- Fields inside the (padded) data regions of two distinct slots are disjoint. -/
 theorem dataDisjoint (S : ChainTxSetup c metas signers ix progId) {i j : Fin metas.length} (hne : i ≠ j)
@@ -143,63 +317,53 @@ theorem dataDisjoint (S : ChainTxSetup c metas signers ix progId) {i j : Fin met
     (hi : oi.toNat + wi.toNat ≤ (S.slots.acct i).data.size + ABI.maxPermittedDataIncrease.toNat)
     (hj : oj.toNat + wj.toNat ≤ (S.slots.acct j).data.size + ABI.maxPermittedDataIncrease.toNat) :
     spansDisjoint (AccountView.dataPtr (S.slots.slotPtr i) + oi) wi (AccountView.dataPtr (S.slots.slotPtr j) + oj) wj :=
-  slots_disjoint (slot_data_subspan rfl hi) (slot_data_subspan rfl hj) hne rfl rfl
+  S.toLocal.dataDisjoint hne hi hj
 
 /-- A field in one slot's data is disjoint from the key field of another slot. -/
 theorem key_data_disjoint (S : ChainTxSetup c metas signers ix progId) {i j : Fin metas.length} (hne : j ≠ i)
     {off w : UInt64} (fit : off.toNat + w.toNat ≤ (S.slots.acct j).data.size + ABI.maxPermittedDataIncrease.toNat) :
     spansDisjoint (AccountView.dataPtr (S.slots.slotPtr j) + off) w (AccountView.keyPtr (S.slots.slotPtr i)) 32 :=
-  slots_disjoint (slot_data_subspan rfl fit) (slot_subspan (off := ABI.accKeyOffset) (w := 32) rfl
-    (by change 8 + 32 ≤ 88 + _ + _; omega)) hne rfl rfl
+  S.toLocal.key_data_disjoint hne fit
 
 /-- The full headers plus data of two distinct slots are disjoint. -/
 theorem slotSpanDisjoint (S : ChainTxSetup c metas signers ix progId) {i j : Fin metas.length} (hne : i ≠ j)
     {wi wj : UInt64} (hi : wi.toNat ≤ slotSize S.slots i) (hj : wj.toNat ≤ slotSize S.slots j) :
     spansDisjoint (S.slots.slotPtr i) wi (S.slots.slotPtr j) wj :=
-  slots_disjoint (slot_base_span hi) (slot_base_span hj) hne rfl rfl
+  S.toLocal.slotSpanDisjoint hne hi hj
 
 /-- The serialized instruction length. -/
-theorem ixLen (S : ChainTxSetup c metas signers ix progId) : (TxBuilderAuto.ixSlice S.slots).len.toNat = ix.size := by
-  have h := S.bounds.2.2
-  exact Nat.mod_eq_of_lt (by omega)
+theorem ixLen (S : ChainTxSetup c metas signers ix progId) : (TxBuilderAuto.ixSlice S.slots).len.toNat = ix.size :=
+  S.toLocal.ixLen
 
 /-- A serialized instruction byte. -/
 theorem ixByte (S : ChainTxSetup c metas signers ix progId) (off : UInt64) (fit : off.toNat < ix.size) :
-    S.slots.sPre.readU8 ((TxBuilderAuto.ixSlice S.slots).ptr + off) = byteArrayRead ix off.toNat := by
-  have r := TxBuilderAuto.readIxByte S.slots off.toNat fit
-  rwa [UInt64.ofNat_toNat] at r
+    S.slots.sPre.readU8 ((TxBuilderAuto.ixSlice S.slots).ptr + off) = byteArrayRead ix off.toNat :=
+  S.toLocal.ixByte off fit
 
 /-- The instruction tag test selecting a handler arm (`if op == tag`), in the form `svm_fwd` uses. -/
 theorem ixTag (S : ChainTxSetup c metas signers ix progId) (off : UInt64) (fit : off.toNat < ix.size)
     {w : UInt8} (tag : byteArrayRead ix off.toNat = w) :
-    (S.slots.sPre.readU8 ((TxBuilderAuto.ixSlice S.slots).ptr + off) == w) = true := by
-  rw [S.ixByte off fit, tag]
-  exact beq_self_eq_true w
+    (S.slots.sPre.readU8 ((TxBuilderAuto.ixSlice S.slots).ptr + off) == w) = true :=
+  S.toLocal.ixTag off fit tag
 
 /-- The instruction tag test of a skipped arm. -/
 theorem ixTag_ne (S : ChainTxSetup c metas signers ix progId) (off : UInt64) (fit : off.toNat < ix.size)
     {v w : UInt8} (tag : byteArrayRead ix off.toNat = v) (hne : v ≠ w) :
-    ¬ (S.slots.sPre.readU8 ((TxBuilderAuto.ixSlice S.slots).ptr + off) == w) = true := by
-  rw [S.ixByte off fit, tag]
-  exact fun h => hne (beq_iff_eq.mp h)
+    ¬ (S.slots.sPre.readU8 ((TxBuilderAuto.ixSlice S.slots).ptr + off) == w) = true :=
+  S.toLocal.ixTag_ne off fit tag hne
 
 /-- A serialized little-endian instruction word. -/
 theorem ixWord (S : ChainTxSetup c metas signers ix progId) (off : UInt64) (fit : off.toNat + 8 ≤ ix.size) :
     S.slots.sPre.readU64 ((TxBuilderAuto.ixSlice S.slots).ptr + off) = byteArrayReadU64 ix off.toNat :=
-  TxBuilderAuto.readIxWord S.slots off fit
+  S.toLocal.ixWord off fit
 
 /-- Data regions of distinct listed slots are pairwise disjoint (`AccountFrameAuto.DisjointSpans`). -/
 theorem regions_disjoint (S : ChainTxSetup c metas signers ix progId) (ids : List (Fin metas.length))
     (nodup : ids.Nodup) (width : Fin metas.length → UInt64)
     (fit : ∀ i ∈ ids, (width i).toNat ≤ (S.slots.acct i).data.size + ABI.maxPermittedDataIncrease.toNat) :
     AccountFrameAuto.DisjointSpans
-      (ids.map fun (i : Fin metas.length) => (AccountView.dataPtr (S.slots.slotPtr i), width i)) := by
-  unfold AccountFrameAuto.DisjointSpans
-  rw [List.pairwise_map]
-  refine List.Pairwise.imp_of_mem (R := fun i j => i ≠ j) (fun {i j} hi hj hne => ?_)
-    (List.nodup_iff_pairwise_ne.mp nodup)
-  have d := S.dataDisjoint (oi := 0) (oj := 0) hne (by simpa using fit i hi) (by simpa using fit j hj)
-  simpa only [u64_add_0] using d
+      (ids.map fun (i : Fin metas.length) => (AccountView.dataPtr (S.slots.slotPtr i), width i)) :=
+  S.toLocal.regions_disjoint ids nodup width fit
 
 end ChainTxSetup
 
@@ -244,6 +408,10 @@ theorem ChainTxSetup.facts (S : ChainTxSetup c metas signers ix progId) (k : Nat
     SlotFacts S.slots k hk :=
   slotFacts S.slots hk rfl
 
+theorem LocalTxSetup.facts (S : LocalTxSetup c metas signers ix progId) (k : Nat) (hk : k < metas.length) :
+    SlotFacts S.slots k hk :=
+  slotFacts S.slots hk rfl
+
 namespace SlotFacts
 
 variable {b : TxSlotBundle c metas signers ix progId n} {k : Nat} {hk : k < n} (h : SlotFacts b k hk)
@@ -265,15 +433,19 @@ theorem field {off : UInt64} {w : Nat} (fit : off.toNat + w ≤ (b.acct ⟨k, hk
     (AccountView.dataPtr (b.slotPtr k) + off).toNat = (AccountView.dataPtr (b.slotPtr k)).toNat + off.toNat ∧
       (AccountView.dataPtr (b.slotPtr k) + off).toNat + w ≤ 2 ^ 64 ∧
       STACK_MEM_HI.toNat ≤ (AccountView.dataPtr (b.slotPtr k) + off).toNat :=
-  h.dataSpan.field_noWrap (by rw [h.sizeNat]; exact fit)
+  h.dataSpan.field_noWrap (by simpa only [h.sizeNat] using fit)
 
 /-- The 32-byte key field of the slot header is a valid span. -/
 theorem keySpan : SpanValid (AccountView.keyPtr (b.slotPtr k)) 32 := by
   have hf := h.fits
   have ha := h.above
   have e : (AccountView.keyPtr (b.slotPtr k)).toNat = (b.slotPtr k).toNat + 8 :=
-    u64_add_toNat_noWrap (b := ABI.accKeyOffset) (by change _ + 8 < _; omega)
-  exact ⟨by rw [e]; omega, by rw [e]; change _ + 8 + 32 < _; omega⟩
+    u64_add_toNat_noWrap (b := ABI.accKeyOffset) (by
+        change _ + 8 < _
+        omega)
+  rw [SpanValid, e]
+  change _ ≤ _ + 8 ∧ _ + 8 + 32 < _
+  omega
 
 /-- A prefix of the account data is a valid span. -/
 theorem spanValid {w : UInt64} (fit : w.toNat ≤ (b.acct ⟨k, hk⟩).data.size) :
@@ -298,24 +470,24 @@ theorem owned (ho : (b.acct ⟨k, hk⟩).owner = progId) :
 
 theorem readU8 (off : UInt64) (fit : off.toNat + 1 ≤ (b.acct ⟨k, hk⟩).data.size) :
     b.sPre.readU8 (AccountView.dataPtr (b.slotPtr k) + off) = byteArrayRead (b.acct ⟨k, hk⟩).data off.toNat :=
-  (rb_u8_of_mem h.mem_of (by rw [h.sizeNat]; exact fit)).symm
+  (rb_u8_of_mem h.mem_of (by simpa only [h.sizeNat] using fit)).symm
 
 theorem readU16 (off : UInt64) (fit : off.toNat + 2 ≤ (b.acct ⟨k, hk⟩).data.size) :
     b.sPre.readU16 (AccountView.dataPtr (b.slotPtr k) + off) = byteArrayReadU16 (b.acct ⟨k, hk⟩).data off.toNat :=
-  (rb_u16_of_mem h.mem_of h.dataSpan (by rw [h.sizeNat]; exact fit)).symm
+  (rb_u16_of_mem h.mem_of h.dataSpan (by simpa only [h.sizeNat] using fit)).symm
 
 theorem readU32 (off : UInt64) (fit : off.toNat + 4 ≤ (b.acct ⟨k, hk⟩).data.size) :
     b.sPre.readU32 (AccountView.dataPtr (b.slotPtr k) + off) = byteArrayReadU32 (b.acct ⟨k, hk⟩).data off.toNat :=
-  (rb_u32_of_mem h.mem_of h.dataSpan (by rw [h.sizeNat]; exact fit)).symm
+  (rb_u32_of_mem h.mem_of h.dataSpan (by simpa only [h.sizeNat] using fit)).symm
 
 theorem readU64 (off : UInt64) (fit : off.toNat + 8 ≤ (b.acct ⟨k, hk⟩).data.size) :
     b.sPre.readU64 (AccountView.dataPtr (b.slotPtr k) + off) = byteArrayReadU64 (b.acct ⟨k, hk⟩).data off.toNat :=
-  (rb_u64_of_mem h.mem_of h.dataSpan (by rw [h.sizeNat]; exact fit)).symm
+  (rb_u64_of_mem h.mem_of h.dataSpan (by simpa only [h.sizeNat] using fit)).symm
 
 theorem readPubkey (off : UInt64) (fit : off.toNat + 32 ≤ (b.acct ⟨k, hk⟩).data.size) :
     Verify.readPubkey b.sPre (AccountView.dataPtr (b.slotPtr k) + off) =
       byteArrayReadPubkey (b.acct ⟨k, hk⟩).data off.toNat :=
-  (rb_pubkey_of_mem h.mem_of h.dataSpan (by rw [h.sizeNat]; exact fit)).symm
+  (rb_pubkey_of_mem h.mem_of h.dataSpan (by simpa only [h.sizeNat] using fit)).symm
 
 /-- Decode a typed record at the start of the account data. -/
 theorem readStruct {α : Type} (codec : TypedStructCodec α)
@@ -383,7 +555,7 @@ theorem bounded_of_shape {c c' : Chain} (hc : ChainDataBounded c)
     (shape : ∀ key, AcctShape (c.acctOrEmpty key) (c'.acctOrEmpty key)) : ChainDataBounded c' := by
   intro key a ha
   have hs := (shape key).size
-  have post : c'.acctOrEmpty key = a := by unfold Chain.acctOrEmpty; rw [ha]
+  have post : c'.acctOrEmpty key = a := acctOrEmpty_of_lookup ha
   rw [post] at hs
   rw [hs]
   unfold Chain.acctOrEmpty
@@ -456,6 +628,120 @@ theorem constructive_agave_step_of_txExecution (S : ChainTxSetup c metas signers
   obtain ⟨⟨⟩, t, cert, post⟩ := exec
   exact ⟨t, constructive_agave_step S signed cert.run (cert.mem.weaken footprint) writable, post⟩
 
+/-- A data-only frame preserves the header of every writable slot, including clean writable slots. -/
+theorem fwd_commitTx_readback {n : Nat} {b : TxSlotBundle c metas signers ix progId n}
+    {written : List (Fin n)} (frame : MemStackOr b.sPre t (dirtyData b written))
+    {i : Fin n} (hw : WritableSlot b i) : SlotReadback b t i :=
+  (readback_of_header hw (b.hdr_unchanged_of_inDirtyDataSlots frame hw.1)).1
+
+/-- The successful transaction and its data footprint, suitable for a second local setup. -/
+structure LocalStepPost (P : AgavePolicy) (progId : Pubkey) (prog : SvmProgram)
+    (S : LocalTxSetup c metas signers ix progId) (dirty : List (Fin metas.length)) (t : SvmState) : Prop where
+  step : P.Step progId prog c (commitTx c metas signers t) signers
+  exec : executeChainTxn c progId prog metas signers ix = commitTx c metas signers t
+  frame : MemStackOr S.slots.sPre t (dirtyData S.slots dirty)
+  writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true
+
+/-- Commit a successful execution from locally bounded serialized accounts. -/
+theorem constructive_local_step (S : LocalTxSetup c metas signers ix progId) (signed : P.Signed signers)
+    (run : prog ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () t)
+    (frame : MemStackOr S.slots.sPre t (dirtyData S.slots dirty))
+    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true) :
+    LocalStepPost P progId prog S dirty t :=
+  ⟨AgaveConstructiveStep.target_of_ok S.slots signed run,
+    ChainLiveness.executeChainTxn_of_ok c progId prog metas signers ix run, frame, writable⟩
+
+/-- Local analogue of `constructive_agave_step`. -/
+theorem constructive_agave_step_local (S : LocalTxSetup c metas signers ix progId) (signed : P.Signed signers)
+    (run : prog ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () t)
+    (frame : MemStackOr S.slots.sPre t (dirtyData S.slots dirty))
+    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true) :
+    LocalStepPost P progId prog S dirty t :=
+  constructive_local_step S signed run frame writable
+
+theorem constructive_local_step_of_stepFrame (S : LocalTxSetup c metas signers ix progId)
+    (signed : P.Signed signers) {k : Nat}
+    (run : prog ACC_MEM_LO S.slots.sPre = .ok () t)
+    (frame : StepFrame (dirtyData S.slots dirty) k S.slots.sPre t)
+    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true) :
+    LocalStepPost P progId prog S dirty t :=
+  constructive_local_step S signed run (frame.to_memStackOr (Nat.le_refl _)) writable
+
+theorem constructive_local_step_of_execFramed (S : LocalTxSetup c metas signers ix progId)
+    (signed : P.Signed signers) {Post : Unit → SvmState → Prop}
+    (exec : ExecAuto.ExecFramed (prog ACC_MEM_LO) S.slots.sPre (dirtyData S.slots dirty) Post)
+    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true) :
+    ∃ t, LocalStepPost P progId prog S dirty t ∧ Post () t := by
+  obtain ⟨⟨⟩, t, run, frame, _, post⟩ := exec
+  exact ⟨t, constructive_local_step S signed run frame writable, post⟩
+
+theorem constructive_local_step_of_txExecution (S : LocalTxSetup c metas signers ix progId)
+    (signed : P.Signed signers) {W : Ptr → Prop} {Post : Unit → SvmState → Prop}
+    (exec : TxForward.TxExecution W (prog ACC_MEM_LO) S.slots.sPre Post)
+    (footprint : ∀ x, W x → dirtyData S.slots dirty x)
+    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true) :
+    ∃ t, LocalStepPost P progId prog S dirty t ∧ Post () t := by
+  obtain ⟨⟨⟩, t, cert, post⟩ := exec
+  exact ⟨t, constructive_local_step S signed cert.run (cert.mem.weaken footprint) writable, post⟩
+
+private theorem shape_of_readbacks {n : Nat} {b : TxSlotBundle c metas signers ix progId n}
+    {written : List (Fin n)} (view : CleanView b written t) (reads : ∀ i ∈ written, SlotReadback b t i)
+    (key : Pubkey) : AcctShape (c.acctOrEmpty key) ((commitTx c metas signers t).acctOrEmpty key) := by
+  by_cases hk : key ∈ dirtyKeys b written
+  · obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hk
+    have r := reads i hi
+    exact ⟨r.owner_eq, r.executable_eq, r.data_size_eq⟩
+  · rw [view key hk]
+    exact AcctShape.refl _
+
+namespace LocalStepPost
+
+variable {S : LocalTxSetup c metas signers ix progId} (p : LocalStepPost P progId prog S dirty t)
+include p
+
+theorem readback {i : Fin metas.length} (hw : metaIsWritable metas (S.slots.key i) = true) :
+    SlotReadback S.slots t i :=
+  fwd_commitTx_readback p.frame (S.writableSlot hw)
+
+theorem view : CleanView S.slots dirty t :=
+  (lift_data_open (b := S.slots) rfl p.frame fun i hi => S.writableSlot (p.writable i hi)).1
+
+theorem shape (key : Pubkey) : AcctShape (c.acctOrEmpty key) ((commitTx c metas signers t).acctOrEmpty key) :=
+  shape_of_readbacks p.view (fun i hi => p.readback (p.writable i hi)) key
+
+omit p in
+/-- Preserve the exact database entry of any key absent from the meta list. -/
+theorem lookup (_post : LocalStepPost P progId prog S dirty t) {key : Pubkey} (out : key ∉ metas.map TxAccMeta.key) :
+    (commitTx c metas signers t).accts key = c.accts key := by
+  apply commitTx_readOnly_eq
+  apply Bool.eq_false_iff.mpr
+  intro hw
+  obtain ⟨m, hm, h⟩ := List.any_eq_true.mp hw
+  exact out (List.mem_map.mpr ⟨m, hm, beq_iff_eq.mp (Bool.and_eq_true_iff.mp h).1⟩)
+
+/-- A database witness and its exact decoded record. The slot can have been absent at input. -/
+theorem readStruct {i : Fin metas.length} (hw : metaIsWritable metas (S.slots.key i) = true)
+    (key : Pubkey) {α : Type} (codec : TypedStructCodec α) (fit : codec.size.toNat ≤ (S.slots.acct i).data.size)
+    (hk : S.slots.key i = key := by rfl) :
+    ∃ a, (commitTx c metas signers t).accts key = some a ∧
+      codec.readBytes a.data = codec.read t (S.slots.dataPtr i.val) := by
+  have r := p.readback hw
+  subst key
+  exact ⟨_, r.lookup, r.readStruct codec fit⟩
+
+/-- A database witness with exact element readbacks across the entire fixed-stride array. -/
+theorem readArray {i : Fin metas.length} (hw : metaIsWritable metas (S.slots.key i) = true)
+    (key : Pubkey) (L : TypedArrayAuto.ArrayLayout) {α : Type} (codec : TypedStructCodec α)
+    (fit : L.totalSize ≤ (S.slots.acct i).data.size) (stride : codec.size.toNat ≤ L.stride)
+    (hk : S.slots.key i = key := by rfl) :
+    ∃ a, (commitTx c metas signers t).accts key = some a ∧ ∀ j < L.cap,
+      L.readBytes codec a.data j = codec.read t (L.elemPtr (S.slots.dataPtr i.val) j) := by
+  have r := p.readback hw
+  subst key
+  exact ⟨_, r.lookup, fun _ hj => (TypedArrayAuto.StructArrayLens.slotReadback_codec codec r fit stride hj).symm⟩
+
+end LocalStepPost
+
 namespace StepPost
 
 variable {S : ChainTxSetup c metas signers ix progId} (p : StepPost P progId prog S dirty t)
@@ -467,13 +753,8 @@ theorem slot_eq : (commitTx c metas signers t).slot = c.slot := rfl
 
 /-- Owner, executable bit and data length of every account are unchanged. -/
 theorem shape (key : Pubkey) :
-    AcctShape (c.acctOrEmpty key) ((commitTx c metas signers t).acctOrEmpty key) := by
-  by_cases hk : key ∈ dirtyKeys S.slots dirty
-  · obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hk
-    have r := p.readback i hi
-    exact ⟨r.owner_eq, r.executable_eq, r.data_size_eq⟩
-  · rw [p.view key hk]
-    exact AcctShape.refl _
+    AcctShape (c.acctOrEmpty key) ((commitTx c metas signers t).acctOrEmpty key) :=
+  shape_of_readbacks p.view p.readback key
 
 /-- The committed chain still satisfies `ChainDataBounded`. -/
 theorem bounded : ChainDataBounded (commitTx c metas signers t) :=
@@ -483,7 +764,7 @@ theorem bounded : ChainDataBounded (commitTx c metas signers t) :=
 theorem lookup {key : Pubkey} {a : ChainAcct} (hk : key ∉ dirtyKeys S.slots dirty) (ha : c.accts key = some a) :
     (commitTx c metas signers t).accts key = some a := by
   obtain ⟨a', ha'⟩ := Option.ne_none_iff_exists'.mp (commit_present (metas := metas) (signers := signers)
-    (t := t) (key := key) (by rw [ha]; exact Option.some_ne_none a))
+    (t := t) (key := key) (Option.ne_none_iff_exists'.mpr ⟨a, ha⟩))
   have v := p.view key hk
   unfold Chain.acctOrEmpty at v
   simp only [ha, ha'] at v
@@ -559,6 +840,49 @@ end Step
 /-- Advance the clock slot without touching accounts. -/
 def advanceSlot (c : Chain) (slot : UInt64) : Chain := { c with slot := slot }
 
+/-- A trace carrying exact database equality outside its transaction keys and sizes for the next setup. -/
+structure ConstructiveLocalTrace (P : AgavePolicy) (progId : Pubkey) (prog : SvmProgram)
+    (touched : List Pubkey) (c c' : Chain) : Prop where
+  trace : P.Trace progId prog c c'
+  slotLe : c.slot.toNat ≤ c'.slot.toNat
+  lookup : ∀ key ∉ touched, c'.accts key = c.accts key
+  shape : ∀ key, AcctShape (c.acctOrEmpty key) (c'.acctOrEmpty key)
+
+namespace ConstructiveLocalTrace
+
+variable {P : AgavePolicy} {pid : Pubkey} {prog : SvmProgram} {ks js : List Pubkey} {c₀ c c' : Chain}
+
+theorem refl : ConstructiveLocalTrace P pid prog [] c c :=
+  ⟨.refl c, Nat.le_refl _, fun _ _ => rfl, fun k => AcctShape.refl (c.acctOrEmpty k)⟩
+
+theorem trans (h : ConstructiveLocalTrace P pid prog ks c₀ c) (g : ConstructiveLocalTrace P pid prog js c c') :
+    ConstructiveLocalTrace P pid prog (ks ++ js) c₀ c' :=
+  ⟨h.trace.trans g.trace, Nat.le_trans h.slotLe g.slotLe,
+    fun k hk => (g.lookup k fun hj => hk (List.mem_append_right _ hj)).trans
+      (h.lookup k fun hi => hk (List.mem_append_left _ hi)),
+    fun k => (h.shape k).trans (g.shape k)⟩
+
+theorem tick {slot : UInt64} (hs : c.slot.toNat ≤ slot.toNat) :
+    ConstructiveLocalTrace P pid prog [] c (advanceSlot c slot) :=
+  ⟨.single (ProgramAgaveStep.tick hs rfl), hs, fun _ _ => rfl, fun k => AcctShape.refl (c.acctOrEmpty k)⟩
+
+/-- Transport any next transaction's local setup, even when its account list changes. -/
+theorem setup (h : ConstructiveLocalTrace P pid prog ks c c') {ms sg ix nextPid}
+    (S : LocalTxSetup c ms sg ix nextPid) : LocalTxSetup c' ms sg ix nextPid :=
+  ⟨fun m hm => (h.shape m.key).size ▸ S.sizes m hm, S.count, S.packet, S.keys⟩
+
+end ConstructiveLocalTrace
+
+theorem LocalStepPost.chain {c ms sg ix pid P prog dirty t} {S : LocalTxSetup c ms sg ix pid}
+    (p : LocalStepPost P pid prog S dirty t) :
+    ConstructiveLocalTrace P pid prog (ms.map TxAccMeta.key) c (commitTx c ms sg t) :=
+  ⟨.single p.step, Nat.le_refl _, fun _ => p.lookup, p.shape⟩
+
+theorem ConstructiveLocalTrace.snoc {c₀ c ks ms sg ix pid P prog dirty t} {S : LocalTxSetup c ms sg ix pid}
+    (h : ConstructiveLocalTrace P pid prog ks c₀ c) (p : LocalStepPost P pid prog S dirty t) :
+    ConstructiveLocalTrace P pid prog (ks ++ ms.map TxAccMeta.key) c₀ (commitTx c ms sg t) :=
+  h.trans p.chain
+
 /-- A `ProgramAgaveTrace` that carries data bounds, slot monotonicity, the unchanged view of every
     untouched key, account presence and account shape. -/
 structure ConstructiveChainTrace (P : AgavePolicy) (progId : Pubkey) (prog : SvmProgram)
@@ -579,7 +903,7 @@ variable {P : AgavePolicy} {progId : Pubkey} {prog : SvmProgram} {touched t₁ t
 theorem refl (hc : ChainDataBounded c) : ConstructiveChainTrace P progId prog [] c c :=
   ⟨.refl c, hc, Nat.le_refl _, fun _ _ => rfl, fun _ => AcctShape.refl _, fun _ h => h⟩
 
-/-- Concatenate two traces; the touched keys accumulate. -/
+/-- Concatenate two traces. The touched keys accumulate. -/
 theorem trans (h₁ : ConstructiveChainTrace P progId prog t₁ c₀ c₁)
     (h₂ : ConstructiveChainTrace P progId prog t₂ c₁ c₂) :
     ConstructiveChainTrace P progId prog (t₁ ++ t₂) c₀ c₂ :=
@@ -606,7 +930,7 @@ theorem snocTick (h : ConstructiveChainTrace P progId prog touched c₀ c) {slot
 /-- An untouched present account keeps its exact database entry. -/
 theorem lookup (h : ConstructiveChainTrace P progId prog touched c c') {key : Pubkey} {a : ChainAcct}
     (hk : key ∉ touched) (ha : c.accts key = some a) : c'.accts key = some a := by
-  obtain ⟨a', ha'⟩ := Option.ne_none_iff_exists'.mp (h.present key (by rw [ha]; exact Option.some_ne_none a))
+  obtain ⟨a', ha'⟩ := Option.ne_none_iff_exists'.mp (h.present key (Option.ne_none_iff_exists'.mpr ⟨a, ha⟩))
   have v := h.view key hk
   unfold Chain.acctOrEmpty at v
   simp only [ha, ha'] at v
@@ -615,7 +939,7 @@ theorem lookup (h : ConstructiveChainTrace P progId prog touched c c') {key : Pu
 /-- A present account stays present with the same owner, executable bit and data length. -/
 theorem lookup_some (h : ConstructiveChainTrace P progId prog touched c c') {key : Pubkey} {a : ChainAcct}
     (ha : c.accts key = some a) : ∃ a', c'.accts key = some a' ∧ AcctShape a a' := by
-  obtain ⟨a', ha'⟩ := Option.ne_none_iff_exists'.mp (h.present key (by rw [ha]; exact Option.some_ne_none a))
+  obtain ⟨a', ha'⟩ := Option.ne_none_iff_exists'.mp (h.present key (Option.ne_none_iff_exists'.mpr ⟨a, ha⟩))
   have s := h.shape key
   unfold Chain.acctOrEmpty at s
   simp only [ha, ha'] at s
@@ -701,16 +1025,16 @@ macro "svm_agave_chain" " [" ps:term,+ "]" : tactic => do
 
 /-- Forward-execute a handler from the serialized pre-state of a setup. The pre-state and the
     instruction slice are first made opaque (`generalize … at *`), so branch and guard selection
-    never unfolds `serializeTx`; state the needed facts (and rule instances such as
+    keeps `serializeTx` opaque. State the needed facts (and rule instances such as
     `TxForward.fwd_parse6 S.slots _`) as hypotheses before calling it. -/
 macro "svm_chain_fwd " S:term : tactic =>
-  `(tactic| (try generalize TxSlotBundle.sPre (ChainTxSetup.slots $S) = sPre at *
-             try generalize TxBuilderAuto.ixSlice (ChainTxSetup.slots $S) = ixs at *
+  `(tactic| (try generalize TxSlotBundle.sPre ($S).slots = sPre at *
+             try generalize TxBuilderAuto.ixSlice ($S).slots = ixs at *
              svm_fwd))
 
 macro "svm_chain_fwd " S:term " using " "[" rules:term,* "]" : tactic =>
-  `(tactic| (try generalize TxSlotBundle.sPre (ChainTxSetup.slots $S) = sPre at *
-             try generalize TxBuilderAuto.ixSlice (ChainTxSetup.slots $S) = ixs at *
+  `(tactic| (try generalize TxSlotBundle.sPre ($S).slots = sPre at *
+             try generalize TxBuilderAuto.ixSlice ($S).slots = ixs at *
              svm_fwd using [$rules,*]))
 
 /-- Close `∀ i ∈ [⟨k₁, _⟩, …], metaIsWritable metas (S.slots.key i) = true` for literal metas whose
@@ -719,7 +1043,7 @@ macro "svm_slots_writable" : tactic =>
   `(tactic| (simp only [List.forall_mem_cons, List.not_mem_nil, false_imp_iff, imp_true_iff, and_true,
                forall_const]
              repeat' apply And.intro
-             all_goals exact ChainTxSetup.metaWritable _ _ rfl))
+             all_goals exact ChainLiveness.metaIsWritable_of_getElem _ _ rfl))
 
 /-! ### 8. Raw-write frames -/
 
@@ -808,7 +1132,7 @@ elab "svm_raw_close" : tactic => do
   evalTactic (← `(tactic| svm_frame_close))
 
 /-- Peel the outermost raw write of a `MemStackOr s₀ t W` goal, closing its footprint inclusion with
-    `svm_wall_sub`; stops at `t = s₀` (syntactic, so the serialized pre-state is never unfolded). -/
+    `svm_wall_sub`. It stops at `t = s₀` (syntactic, so the serialized pre-state is never unfolded). -/
 private partial def dirtyFrame (g : MVarId) : TacticM Unit := g.withContext do
   let t := (← instantiateMVars (← g.getType)).consumeMData
   unless t.isAppOfArity ``MemStackOr 3 do throwError "svm_dirty_frame: expected `MemStackOr s₀ t W`"
@@ -864,7 +1188,7 @@ structure SplTransferFacts (src mint dst : ChainAcct) (mintKey authKey : Pubkey)
   debit : amount.toNat ≤ src.splAmount.toNat
   credit : dst.splAmount.toNat + amount.toNat < 2 ^ 64
 
-namespace ChainTxSetup
+namespace LocalTxSetup
 
 variable {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey}
 
@@ -874,15 +1198,17 @@ private theorem fit64 {n : Nat} (h : 72 ≤ n) :
   have e₂ : (8 : UInt64).toNat = 8 := rfl
   omega
 
-private theorem span_of {S : ChainTxSetup c metas signers ix progId} {i : Fin metas.length} {w : Nat}
-    (h : w ≤ 88 + (S.slots.acct i).data.size) : WireAuto.CpiBufAuto.inAccMem (S.slots.slotPtr i) w :=
+private theorem span_of {S : LocalTxSetup c metas signers ix progId} {i : Fin metas.length} {w : Nat}
+    (h : w ≤ 88 + (S.slots.acct i).data.size) : WireAuto.CpiBufAuto.inAccMem (S.slots.slotPtr i) w := by
   have f := S.facts i.val i.isLt
-  ⟨f.above, by have hf := f.fits; simp only [Fin.eta] at hf; omega⟩
+  have hf := f.fits
+  simp only [Fin.eta] at hf
+  exact ⟨f.above, by omega⟩
 
 /-- The serialized `TransferInputs` of a classic SPL Token transfer between four distinct slots. The
     accounts and keys are named through equations (keys default to `rfl`), so callers never rewrite
     inside the bundle. -/
-theorem transferInputs (S : ChainTxSetup c metas signers ix progId) {tok src mint dst auth : Fin metas.length}
+theorem transferInputs (S : LocalTxSetup c metas signers ix progId) {tok src mint dst auth : Fin metas.length}
     {srcA mintA dstA : ChainAcct} {mintKey authKey : Pubkey} {amount : UInt64} {decimals : UInt8}
     (distinct : [src, mint, dst, auth].Nodup) (wSrc : metaIsWritable metas (S.slots.key src) = true)
     (wDst : metaIsWritable metas (S.slots.key dst) = true) (hSrc : S.slots.acct src = srcA)
@@ -912,17 +1238,28 @@ theorem transferInputs (S : ChainTxSetup c metas signers ix progId) {tok src min
       (h : accKey S.slots.sPre (S.slots.slotPtr i) = accKey S.slots.sPre (S.slots.slotPtr j)) :
       S.slots.slotPtr i = S.slots.slotPtr j :=
     absurd (((S.facts i.val i.isLt).key.symm.trans h).trans (S.facts j.val j.isLt).key) (S.key_ne hne)
-  refine ⟨rfl, by change (0 : UInt64) ≤ MAX_TX_DATA_ALLOC; decide, span_of (by omega), span_of (by omega),
+  have alloc : (0 : UInt64) ≤ MAX_TX_DATA_ALLOC := by decide
+  refine ⟨rfl, alloc, span_of (by omega), span_of (by omega),
     span_of (by omega), span_of (by omega), span_of (by omega), (S.facts tok.val tok.isLt).key.trans tokenId,
     fs.owner.trans facts.srcOwner,
-    fm.owner.trans facts.mintOwner, fd.owner.trans facts.dstOwner, fs.dataLen.trans (by rw [srcE]; rfl),
-    fm.dataLen.trans (by rw [mintE]; rfl), fd.dataLen.trans (by rw [dstE]; rfl), fs.writable_ne wSrc,
-    fd.writable_ne wDst, (fm.readU8 45 (by rw [mintE]; decide)).trans facts.mintInit,
-    (fm.readU8 44 (by rw [mintE]; decide)).trans facts.mintDecimals, (fs.splState (by omega)).trans facts.srcInit,
+    fm.owner.trans facts.mintOwner, fd.owner.trans facts.dstOwner, fs.dataLen.trans (congrArg UInt64.ofNat srcE),
+    fm.dataLen.trans (congrArg UInt64.ofNat mintE), fd.dataLen.trans (congrArg UInt64.ofNat dstE), fs.writable_ne wSrc,
+    fd.writable_ne wDst, (fm.readU8 45 (by
+        rw [mintE]
+        decide)).trans facts.mintInit,
+    (fm.readU8 44 (by
+        rw [mintE]
+        decide)).trans facts.mintDecimals, (fs.splState (by omega)).trans facts.srcInit,
     (fd.splState (by omega)).trans facts.dstInit, ?_, ?_,
-    (fs.readU32 109 (by rw [srcE]; decide)).trans facts.srcNative,
-    (fd.readU32 109 (by rw [dstE]; decide)).trans facts.dstNative,
-    ((fs.readPubkey 32 (by rw [srcE]; decide)).trans facts.srcAuthority).trans (S.facts auth.val auth.isLt).key.symm,
+    (fs.readU32 109 (by
+        rw [srcE]
+        decide)).trans facts.srcNative,
+    (fd.readU32 109 (by
+        rw [dstE]
+        decide)).trans facts.dstNative,
+    ((fs.readPubkey 32 (by
+        rw [srcE]
+        decide)).trans facts.srcAuthority).trans (S.facts auth.val auth.isLt).key.symm,
     ?_, ?_,
     S.dataDisjoint sd (fit64 (by omega)) (fit64 (by omega)), (fs.splAmount (by omega)).symm ▸ facts.debit,
     (fd.splAmount (by omega)).symm ▸ facts.credit⟩
@@ -935,14 +1272,16 @@ theorem transferInputs (S : ChainTxSetup c metas signers ix progId) {tok src min
   · exact fun h => S.key_ne sd ((fs.key.symm.trans h).trans fd.key)
   · intro a ha b hb hab
     simp only [List.mem_cons, List.not_mem_nil, or_false] at ha hb
-    rcases ha with rfl | rfl | rfl | rfl <;> rcases hb with rfl | rfl | rfl | rfl <;>
+    rcases ha with rfl | rfl | rfl | rfl
+    all_goals rcases hb with rfl | rfl | rfl | rfl
+    all_goals
       first
       | rfl
       | exact keyEq ‹_› hab
       | exact keyEq (Ne.symm ‹_›) hab
 
 /-- The two balance words of a transfer lie in the data of the dirty source and destination slots. -/
-theorem transferWrites_dirty (S : ChainTxSetup c metas signers ix progId) {src dst : Fin metas.length}
+theorem transferWrites_dirty (S : LocalTxSetup c metas signers ix progId) {src dst : Fin metas.length}
     {dirty : List (Fin metas.length)} (hs : src ∈ dirty) (hd : dst ∈ dirty)
     (fs : 72 ≤ (S.slots.acct src).data.size)
     (fd : 72 ≤ (S.slots.acct dst).data.size) :
@@ -953,7 +1292,126 @@ theorem transferWrites_dirty (S : ChainTxSetup c metas signers ix progId) {src d
   · exact WireAuto.in_dirtyData_padded (b := S.slots) hs rfl (off := 64) (w := 8) (fit64 fs) hx
   · exact WireAuto.in_dirtyData_padded (b := S.slots) hd rfl (off := 64) (w := 8) (fit64 fd) hx
 
+end LocalTxSetup
+
+namespace ChainTxSetup
+
+variable {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey}
+
+/-- The serialized `TransferInputs` of a classic SPL Token transfer between four distinct slots. The
+    accounts and keys are named through equations (keys default to `rfl`), so callers never rewrite
+    inside the bundle. -/
+theorem transferInputs (S : ChainTxSetup c metas signers ix progId) {tok src mint dst auth : Fin metas.length}
+    {srcA mintA dstA : ChainAcct} {mintKey authKey : Pubkey} {amount : UInt64} {decimals : UInt8}
+    (distinct : [src, mint, dst, auth].Nodup) (wSrc : metaIsWritable metas (S.slots.key src) = true)
+    (wDst : metaIsWritable metas (S.slots.key dst) = true) (hSrc : S.slots.acct src = srcA)
+    (hMint : S.slots.acct mint = mintA) (hDst : S.slots.acct dst = dstA)
+    (facts : SplTransferFacts srcA mintA dstA mintKey authKey amount decimals)
+    (tokenId : S.slots.key tok = splTokenProgId := by rfl) (hMintKey : S.slots.key mint = mintKey := by rfl)
+    (hAuthKey : S.slots.key auth = authKey := by rfl) :
+    ConstructiveAuto.TransferInputs S.slots.sPre (S.slots.slotPtr tok) (S.slots.slotPtr src) (S.slots.slotPtr mint)
+      (S.slots.slotPtr dst) (S.slots.slotPtr auth) amount decimals :=
+  S.toLocal.transferInputs distinct wSrc wDst hSrc hMint hDst facts tokenId hMintKey hAuthKey
+
+/-- The two balance words of a transfer lie in the data of the dirty source and destination slots. -/
+theorem transferWrites_dirty (S : ChainTxSetup c metas signers ix progId) {src dst : Fin metas.length}
+    {dirty : List (Fin metas.length)} (hs : src ∈ dirty) (hd : dst ∈ dirty)
+    (fs : 72 ≤ (S.slots.acct src).data.size)
+    (fd : 72 ≤ (S.slots.acct dst).data.size) :
+    ∀ x, ConstructiveAuto.transferBalanceWrites (S.slots.slotPtr src) (S.slots.slotPtr dst) x →
+      dirtyData S.slots dirty x :=
+  S.toLocal.transferWrites_dirty hs hd fs fd
+
 end ChainTxSetup
+
+/-! ### Constructive dispatch combinators -/
+
+section Forward
+
+open TxForward TypedArrayAuto
+
+/-- Select the tuple-valued SDK parser for 1 through 8 accounts. The strict form checks the prefix markers. -/
+syntax "fwd_parseAccounts_N " num term:max term:max (" strict " term:max)? : term
+
+macro_rules
+  | `(fwd_parseAccounts_N $n:num $S $len $[strict $err]?) => do
+    let arity := n.getNat
+    unless 1 ≤ arity && arity ≤ 8 do
+      Lean.Macro.throwErrorAt n "expected a parser arity from 1 through 8"
+    let stem := if err.isSome then "fwd_parseStrict" else "fwd_parse"
+    let rule := Lean.mkIdentFrom n (`LeanSVM.Verify.TxForward ++ Lean.Name.mkSimple s!"{stem}{arity}")
+    match err with
+    | some code => `($rule ($S).slots $code $len (fun _ _ => rfl))
+    | none => `($rule ($S).slots $len)
+
+/-- Prepend an exact state-preserving action to a framed continuation. -/
+theorem fwd_read_bind {α β : Type} {m : SolanaM α} {k : α → SolanaM β} {s : SvmState}
+    {v : α} {W : Ptr → Prop} {Q : β → SvmState → Prop}
+    (read : TxExecState (fun _ => False) m s v s) (next : ExecAuto.ExecFramed (k v) s W Q) :
+    ExecAuto.ExecFramed (m >>= k) s W Q := by
+  obtain ⟨r, t, run, post⟩ := next
+  exact ⟨r, t, (bind_ok_iff ..).mpr ⟨v, s, read.run, run⟩, post⟩
+
+/-- The standard owned state account and signing authority checks in execution order. -/
+@[inline] def checkHeader (state auth : AccountView) (pid : Ptr) (len : UInt64) (magic : UInt32)
+    (err : UInt64 := Err.invalidAccountData) (sigErr : UInt64 := Err.missingRequiredSignature) : SolanaM Unit := do
+  checkOwnedMagic state pid len magic err
+  checkWritable state err
+  checkSigner auth sigErr
+
+/-- Run the owner, length and discriminator checks on the state account, check its writable bit
+and check the signer on a possibly different authority slot. All input facts refer to chain data. -/
+theorem fwd_checkHeader {c ms sg ix pid n} {b : TxSlotBundle c ms sg ix pid n} {i j : Nat} {hi hj}
+    (state : SlotFacts b i hi) (auth : SlotFacts b j hj) {len : UInt64} {magic : UInt32}
+    (owner : (b.acct ⟨i, hi⟩).owner = pid) (size : (b.acct ⟨i, hi⟩).data.size = len.toNat)
+    (fit : 4 ≤ len.toNat) (tag : byteArrayReadU32 (b.acct ⟨i, hi⟩).data 0 = magic)
+    (wr : metaIsWritable ms (b.key ⟨i, hi⟩) = true) (sign : b.key ⟨j, hj⟩ ∈ sg)
+    (err : UInt64 := Err.invalidAccountData) (sigErr : UInt64 := Err.missingRequiredSignature) :
+    TxExecState (fun _ => False)
+      (checkHeader (b.slotPtr i) (b.slotPtr j) b.progIdPtr len magic err sigErr) b.sPre () b.sPre := by
+  have length := state.dataLen.trans ((congrArg UInt64.ofNat size).trans UInt64.ofNat_toNat)
+  have word := (state.readU32 0 (size ▸ fit)).trans tag
+  simp only [u64_add_0] at word
+  have owned := fwd_checkOwned _ _ _ _ (state.owned owner) length
+  have magicOk := fwd_checkMagic _ _ err _ word
+  have writable := fwd_checkWritable _ err _ (state.writable_ne wr)
+  have signer := fwd_checkSigner _ sigErr _ (auth.signer_ne sign)
+  apply fwd_of_eq
+  have header := (bind_ok_iff (checkOwned (b.slotPtr i) b.progIdPtr len)
+    (fun _ => checkMagic (b.slotPtr i) magic err) ..).mpr ⟨(), _, owned.run, magicOk.run⟩
+  exact (bind_ok_iff ..).mpr ⟨(), _, header, (bind_ok_iff ..).mpr ⟨(), _, writable.run, signer.run⟩⟩
+
+/-- Compose a generated struct getter and setter. The setter's exact record update and span frame
+flow through the bind. Supply its generated `set_*_succeeds` lemma at the computed value. -/
+theorem fwd_struct_load_store {α : Type} {get : SolanaM α} {set : α → SolanaM Unit} {v : α}
+    {s : SvmState} {W : Ptr → Prop} {Q : SvmState → Prop}
+    (load : get s = .ok v s)
+    (store : ∃ t, set v s = .ok () t ∧ Q t ∧ MemStackOr s t W ∧ t.stackSp = s.stackSp) :
+    ExecAuto.ExecFramed (get >>= set) s W (fun _ t => Q t) := by
+  obtain ⟨t, run, post, frame, sp⟩ := store
+  exact fwd_read_bind (fwd_of_eq load) (ExecAuto.ExecFramed.of_eq run frame sp post)
+
+/-- Run a read-only first-match scan. Matching at `k` and missing at all preceding indices
+determines the exact result. The predicate only needs to execute through the first hit. -/
+theorem fwd_array_scan_hit {L : ArrayLayout} {base : Ptr} {pred : UInt64 → Ptr → SolanaM Bool}
+    {s : SvmState} {k : Nat} (hit : k < L.cap)
+    (test : ∀ i ≤ k, pred (UInt64.ofNat i) (L.elemPtr base i) s = .ok (decide (i = k)) s) :
+    TxExecState (fun _ => False) (arrayFindFirst L base pred) s (UInt64.ofNat k) s := by
+  obtain ⟨idx, run, _, _, eq, _⟩ := array_findFirst_pure_constructive (· = k) s hit rfl
+    (fun i hi => ⟨_, test i hi, decide_eq_true_iff⟩)
+  rw [← eq, UInt64.ofNat_toNat]
+  exact fwd_of_eq run
+
+/-- Prepend checked add, subtract or multiply to a framed continuation. The chosen arithmetic
+rule proves the exact result at the same state and consumes only its arithmetic side condition. -/
+macro "fwd_checked_arith " op:term:max s:term:max bound:term:max next:term:max : term =>
+  `(fwd_read_bind (m := $op) (s := $s) (by
+      first
+      | exact TxForward.fwd_checkedAdd64 _ _ _ $bound
+      | exact TxForward.fwd_checkedSub64 _ _ _ _ $bound
+      | exact TxForward.fwd_checkedMul64 _ _ _ $bound) $next)
+
+end Forward
 
 /-! ### 10. Self-tests and benchmarks -/
 
@@ -1006,7 +1464,9 @@ private theorem ledger_init (S : ChainTxSetup c L [user] ix pid) (tag : byteArra
     ExecAuto.ExecFramed (ledgerProg ACC_MEM_LO) S.slots.sPre (dirtyData S.slots [⟨0, slot!⟩])
       (fun _ t => t = S.slots.sPre.writeU64 ((dp S) + 0) LEDGER_MAGIC) := by
   have f := S.facts 0 slot!
-  have g₀ := f.field (off := 0) (w := 8) (by change 0 + 8 ≤ _; omega)
+  have g₀ := f.field (off := 0) (w := 8) (by
+      change 0 + 8 ≤ _
+      omega)
   have op := S.ixTag 0 packet tag
   have hp := TxForward.fwd_parse6 S.slots slot!
   unfold ledgerProg
@@ -1019,10 +1479,12 @@ private theorem ledger_bump (S : ChainTxSetup c L [user] ix pid) (tag : byteArra
     ExecAuto.ExecFramed (ledgerProg ACC_MEM_LO) S.slots.sPre (dirtyData S.slots [⟨0, slot!⟩])
       (fun _ t => t = S.slots.sPre.writeU64 ((dp S) + 8) (S.slots.sPre.readU64 ((dp S) + 8) + 1)) := by
   have f := S.facts 0 slot!
-  have g₈ := f.field (off := 8) (w := 8) (by change 8 + 8 ≤ _; omega)
+  have g₈ := f.field (off := 8) (w := 8) (by
+      change 8 + 8 ≤ _
+      omega)
   have op₀ := S.ixTag_ne 0 packet tag (w := 0) (by decide)
   have op₁ := S.ixTag 0 packet tag
-  have mg : (S.slots.sPre.readU64 ((dp S) + 0) == LEDGER_MAGIC) = true := by rw [magic]; rfl
+  have mg : (S.slots.sPre.readU64 ((dp S) + 0) == LEDGER_MAGIC) = true := beq_iff_eq.mpr magic
   have hp := TxForward.fwd_parse6 S.slots slot!
   unfold ledgerProg
   svm_chain_fwd S using [hp]
@@ -1042,10 +1504,16 @@ private theorem ledger_exit (S : ChainTxSetup c L [user] ix pid) (tag : byteArra
   have room : StackRoom S.slots.sPre 377 := S.room (by decide)
   have signer : S.slots.sPre.mem (S.slots.slotPtr 1 + ABI.accIsSignerOffset) ≠ 0 :=
     (S.facts 1 slot!).signer_ne (List.mem_singleton_self _)
-  have op₀ := S.ixTag_ne 0 (by change 0 < _; omega) tag (w := 0) (by decide)
-  have op₁ := S.ixTag_ne 0 (by change 0 < _; omega) tag (w := 1) (by decide)
+  have op₀ := S.ixTag_ne 0 (by
+      change 0 < _
+      omega) tag (w := 0) (by decide)
+  have op₁ := S.ixTag_ne 0 (by
+      change 0 < _
+      omega) tag (w := 1) (by decide)
   have word : S.slots.sPre.readU64 ((TxBuilderAuto.ixSlice S.slots).ptr + 1) = amount :=
-    (S.ixWord 1 (by change 1 + 8 ≤ _; omega)).trans amt
+    (S.ixWord 1 (by
+        change 1 + 8 ≤ _
+        omega)).trans amt
   have hp := TxForward.fwd_parse6 S.slots slot!
   unfold ledgerProg
   generalize TxSlotBundle.slotPtr (ChainTxSetup.slots S) 0 = a₀ at *
@@ -1055,7 +1523,9 @@ private theorem ledger_exit (S : ChainTxSetup c L [user] ix pid) (tag : byteArra
   generalize TxSlotBundle.slotPtr (ChainTxSetup.slots S) 4 = a₄ at *
   generalize TxSlotBundle.slotPtr (ChainTxSetup.slots S) 5 = a₅ at *
   svm_chain_fwd S using [hp]
-  all_goals (rw [← word]; assumption)
+  all_goals
+    rw [← word]
+    assumption
 
 private theorem ledger_keys (keys : ((ledgerMetas state user src mint dst).map TxAccMeta.key).Nodup) :
     src ∉ [state, state] ∧ mint ∉ [state, state] ∧ dst ∉ [state, state] ∧ state ∉ [src, dst] := by
@@ -1065,7 +1535,7 @@ private theorem ledger_keys (keys : ((ledgerMetas state user src mint dst).map T
     ⟨Ne.symm keys.1.2.2.2.1, Ne.symm keys.1.2.2.2.1⟩, keys.1.2.1, keys.1.2.2.2.1⟩
 
 /-- **Benchmark**: three constructive Agave transactions (init, guarded counter update, SPL
-    transfer), each consuming the committed state of the previous one; the composed trace keeps a
+    transfer), each consuming the committed state of the previous one. The composed trace keeps a
     foreign account bit-for-bit, `ChainDataBounded` holds at every step without re-proof, and the
     final balances and counter are exact. -/
 private theorem ledger_three_tx {P : AgavePolicy} {c₀ : Chain} {foreign : Pubkey} {ix₀ ix₁ ix₂ : ByteArray}
@@ -1087,7 +1557,9 @@ private theorem ledger_three_tx {P : AgavePolicy} {c₀ : Chain} {foreign : Pubk
       (c₃.acctOrEmpty dst).splAmount = dstA.splAmount + amount := by
   have ⟨srcOut, mintOut, dstOut, stateOut⟩ := ledger_keys keys
   check_chain_budget "3-tx constructive Agave trace (init, update, SPL transfer)" 5000
-    have count : (ledgerMetas state user src mint dst).length ≤ MAX_TX_ACCOUNTS := by change 6 ≤ 255; decide
+    have count : (ledgerMetas state user src mint dst).length ≤ MAX_TX_ACCOUNTS := by
+        change 6 ≤ 255
+        decide
     have e₀' : (0 : UInt64).toNat = 0 := rfl
     have e₈ : (8 : UInt64).toNat = 8 := rfl
     -- tx 1: init
@@ -1098,29 +1570,49 @@ private theorem ledger_three_tx {P : AgavePolicy} {c₀ : Chain} {foreign : Pubk
       (S₀.acct_eq ⟨0, slot!⟩ state).trans (acctOrEmpty_of_lookup hState)
     have size₀ : (S₀.slots.acct ⟨0, slot!⟩).data.size = 16 := by rw [a₀, stSize]
     obtain ⟨_, p₁, rfl⟩ := constructive_agave_step_of_execFramed (P := P) S₀ signed
-      (ledger_init S₀ tag₀ len₀.1 (by rw [size₀]; decide)) (by svm_slots_writable)
+      (ledger_init S₀ tag₀ len₀.1 (by
+          rw [size₀]
+          decide)) (by svm_slots_writable)
     -- tx 2: the guarded update reads the magic written by tx 1 and the counter carried through it
     let S₁ : ChainTxSetup _ (ledgerMetas state user src mint dst) [user] ix₁ pid :=
       ⟨p₁.bounded, count, len₁.2, keys⟩
     have f₁ := S₁.facts 0 slot!
-    have g₀ := f₀.field (off := 0) (w := 8) (by rw [size₀]; decide)
-    have g₈ := f₀.field (off := 8) (w := 8) (by rw [size₀]; decide)
+    have g₀ := f₀.field (off := 0) (w := 8) (by
+        rw [size₀]
+        decide)
+    have g₈ := f₀.field (off := 8) (w := 8) (by
+        rw [size₀]
+        decide)
     have disj : spansDisjoint (AccountView.dataPtr (S₀.slots.slotPtr 0) + 0) 8
         (AccountView.dataPtr (S₀.slots.slotPtr 0) + 8) 8 := Or.inl (by omega)
     have a₁ := S₁.acct_eq ⟨0, slot!⟩ state
     have size₁ : (S₁.slots.acct ⟨0, slot!⟩).data.size = 16 := by
       rw [a₁, (p₁.shape state).size, acctOrEmpty_of_lookup hState, stSize]
-    have m₁ := f₁.readU64 0 (by rw [size₁]; decide)
-    have n₁ := f₁.readU64 8 (by rw [size₁]; decide)
+    have m₁ := f₁.readU64 0 (by
+        rw [size₁]
+        decide)
+    have n₁ := f₁.readU64 8 (by
+        rw [size₁]
+        decide)
     rw [a₁] at m₁ n₁
-    have magic := m₁.trans ((p₁.readU64 (List.mem_singleton_self _) state 0 (by rw [size₀]; decide)).trans
+    have magic := m₁.trans ((p₁.readU64 (List.mem_singleton_self _) state 0 (by
+        rw [size₀]
+        decide)).trans
       (readU64_writeU64_same' _ _ _))
-    have carried := n₁.trans ((p₁.readU64 (List.mem_singleton_self _) state 8 (by rw [size₀]; decide)).trans
+    have carried := n₁.trans ((p₁.readU64 (List.mem_singleton_self _) state 8 (by
+        rw [size₀]
+        decide)).trans
       ((readU64_writeU64_disjoint_span _ _ _ _ g₀.2.1 g₈.2.1 disj).trans
-        (f₀.readU64 8 (by rw [size₀]; decide))))
+        (f₀.readU64 8 (by
+            rw [size₀]
+            decide))))
     rw [a₀] at carried
     obtain ⟨_, p₂, rfl⟩ := constructive_agave_step_of_execFramed (P := P) S₁ signed
-      (ledger_bump S₁ tag₁ len₁.1 (by rw [size₁]; decide) magic (by rw [carried]; exact counter))
+      (ledger_bump S₁ tag₁ len₁.1 (by
+          rw [size₁]
+          decide) magic (by
+          rw [carried]
+          exact counter))
       (by svm_slots_writable)
     -- tx 3: SPL transfer of `amount` from `src` to `dst`, authorized by `user`
     let S₂ : ChainTxSetup _ (ledgerMetas state user src mint dst) [user] ix₂ pid :=
@@ -1132,15 +1624,21 @@ private theorem ledger_three_tx {P : AgavePolicy} {c₀ : Chain} {foreign : Pubk
       (S₂.acct_eq ⟨3, slot!⟩ mint).trans ((tr₂.view mint mintOut).trans (acctOrEmpty_of_lookup hMint))
     have eDst : S₂.slots.acct ⟨4, slot!⟩ = dstA :=
       (S₂.acct_eq ⟨4, slot!⟩ dst).trans ((tr₂.view dst dstOut).trans (acctOrEmpty_of_lookup hDst))
-    have fit₂ : 72 ≤ (S₂.slots.acct ⟨2, slot!⟩).data.size := by rw [eSrc, spl.srcSize]; decide
-    have fit₄ : 72 ≤ (S₂.slots.acct ⟨4, slot!⟩).data.size := by rw [eDst, spl.dstSize]; decide
+    have fit₂ : 72 ≤ (S₂.slots.acct ⟨2, slot!⟩).data.size := by
+        rw [eSrc, spl.srcSize]
+        decide
+    have fit₄ : 72 ≤ (S₂.slots.acct ⟨4, slot!⟩).data.size := by
+        rw [eDst, spl.dstSize]
+        decide
     have exit := ledger_exit S₂ tag₂ len₂.1 amt eSrc eMint eDst spl
     have writes := S₂.transferWrites_dirty (dirty := [⟨2, slot!⟩, ⟨4, slot!⟩]) List.mem_cons_self
       (List.mem_cons_of_mem _ List.mem_cons_self) fit₂ fit₄
     have wr : ∀ i ∈ ([⟨2, slot!⟩, ⟨4, slot!⟩] : List (Fin 6)),
         metaIsWritable (ledgerMetas state user src mint dst) (S₂.slots.key i) = true := by svm_slots_writable
     obtain ⟨t₃, p₃, b₃⟩ := constructive_agave_step_of_txExecution (P := P) S₂ signed exit writes wr
-    have counted := (p₂.readU64 (List.mem_singleton_self _) state 8 (by rw [size₁]; decide)).trans
+    have counted := (p₂.readU64 (List.mem_singleton_self _) state 8 (by
+        rw [size₁]
+        decide)).trans
       ((readU64_writeU64_same' _ _ _).trans (congrArg (· + 1) carried))
     have srcAmt := (p₃.splAmount List.mem_cons_self src fit₂).trans b₃.1
     have dstAmt := (p₃.splAmount (List.mem_cons_of_mem _ List.mem_cons_self) dst fit₄).trans b₃.2
@@ -1150,6 +1648,87 @@ private theorem ledger_three_tx {P : AgavePolicy} {c₀ : Chain} {foreign : Pubk
     · svm_agave_chain [p₁, p₂, p₃]
     · rw [p₃.view state stateOut]
       exact counted
+
+/-! #### Local six-account dispatch and composition -/
+
+svm_struct Counter where
+  | magic : u32 @ 0
+  | value : u64 @ 8
+
+private def counterDispatch (input : Ptr) : SolanaM Unit := do
+  let (st, auth, _, _, _, _, ins, pid) ← Input.parseStrict6 input Err.invalidAccountData
+  let tag ← loadU8 ins.ptr 0
+  if tag == 1 then
+    checkHeader st auth pid Counter.size 7
+    let n ← Counter.get_value (AccountView.dataPtr st)
+    Counter.set_value (AccountView.dataPtr st) (n + 1)
+  else SolanaM.fail Err.invalidInstructionData
+
+local macro "sidx" : term => `(⟨0, slot!⟩)
+local notation "baseOf" S => AccountView.dataPtr (TxSlotBundle.slotPtr (LocalTxSetup.slots S) 0)
+
+private theorem counter_run (S : LocalTxSetup c L [user] ix pid) (owner : (S.slots.acct sidx).owner = pid)
+    (size : (S.slots.acct sidx).data.size = Counter.size.toNat)
+    (magic : byteArrayReadU32 (S.slots.acct sidx).data 0 = 7)
+    (packet : 0 < ix.size) (tag : byteArrayRead ix 0 = 1) :
+    ExecAuto.ExecFramed (counterDispatch ACC_MEM_LO) S.slots.sPre (dirtyData S.slots [sidx])
+      (fun _ t => Counter.read t (baseOf S) =
+        { Counter.read S.slots.sPre (baseOf S) with value := (Counter.read S.slots.sPre (baseOf S)).value + 1 }) := by
+  check_chain_budget "6-account local dispatch (parse, tag, header, typed update)" 1500
+    have f := S.facts 0 slot!
+    have header := fwd_checkHeader (len := Counter.size) f (S.facts 1 slot!) owner size (by decide) magic
+      (S.metaWritable sidx rfl) (List.mem_singleton_self _)
+    have span := f.spanValid (w := Counter.size) (Nat.le_of_eq size.symm)
+    have get := (Counter.get_value_ok_iff (baseOf S) _ S.slots.sPre _).mpr ⟨rfl, rfl⟩
+    unfold counterDispatch
+    apply fwd_read_bind (fwd_parseAccounts_N 6 S slot! strict Err.invalidAccountData)
+    apply fwd_read_bind (TxForward.fwd_loadU8 _ _ _)
+    rw [ite_eq_left (S.ixTag 0 packet tag)]
+    apply fwd_read_bind header
+    apply ExecAuto.ExecFramed.weaken (fwd_struct_load_store
+      (set := fun v => Counter.set_value (baseOf S) (v + 1)) get (Counter.set_value_succeeds _ _ _ span))
+    exact S.dataFootprint (i := sidx) List.mem_cons_self (Nat.le_of_eq size.symm)
+
+private theorem counter_commit {P : AgavePolicy} (S : LocalTxSetup c L [user] ix pid)
+    (signed : P.Signed [user]) (owner : (c.acctOrEmpty state).owner = pid)
+    (size : (c.acctOrEmpty state).data.size = Counter.size.toNat)
+    (magic : (Counter.readBytes (c.acctOrEmpty state).data).magic = 7)
+    (packet : 0 < ix.size) (tag : byteArrayRead ix 0 = 1) :
+    ∃ t, LocalStepPost P pid counterDispatch S [sidx] t ∧
+      Counter.readBytes ((commitTx c L [user] t).acctOrEmpty state).data =
+        { Counter.readBytes (c.acctOrEmpty state).data with
+          value := (Counter.readBytes (c.acctOrEmpty state).data).value + 1 } := by
+  check_chain_budget "6-account local commit and exact struct readback" 1500
+    have acct := S.acct_eq sidx state
+    have len := (congrArg (fun a : ChainAcct => a.data.size) acct).trans size
+    have fit := Nat.le_of_eq len.symm
+    have start := (S.facts 0 slot!).readStruct (svm_codec Counter) fit
+    have pre := start.trans (congrArg (fun a : ChainAcct => Counter.readBytes a.data) acct)
+    obtain ⟨t, p, post⟩ := constructive_local_step_of_execFramed S signed
+      (counter_run S (acct ▸ owner) len (acct ▸ magic) packet tag) (by svm_slots_writable)
+    have read := (p.readback (S.metaWritable sidx rfl)).readStruct (svm_codec Counter) fit
+    exact ⟨t, p, read.trans (post.trans (congrArg (fun a : Counter => { a with value := a.value + 1 }) pre))⟩
+
+/-- Both invocations parse and execute the entrypoint. The second guard consumes committed bytes. -/
+private theorem local_two_tx {P : AgavePolicy} {foreign : Pubkey}
+    (sizes : ∀ m ∈ L, ∀ a, c.accts m.key = some a → a.data.size ≤ MAX_PERMITTED_DATA_LENGTH)
+    (keys : ((L).map TxAccMeta.key).Nodup) (signed : P.Signed [user])
+    (owner : (c.acctOrEmpty state).owner = pid) (size : (c.acctOrEmpty state).data.size = Counter.size.toNat)
+    (magic : (Counter.readBytes (c.acctOrEmpty state).data).magic = 7) (tag : byteArrayRead ix 0 = 1)
+    (packet : 0 < ix.size ∧ ix.size ≤ PACKET_DATA_SIZE) (out : foreign ∉ (L).map TxAccMeta.key) :
+    ∃ c', ConstructiveLocalTrace P pid counterDispatch ((L).map TxAccMeta.key ++ (L).map TxAccMeta.key) c c' ∧
+      c'.accts foreign = c.accts foreign ∧ (Counter.readBytes (c'.acctOrEmpty state).data).value =
+        (Counter.readBytes (c.acctOrEmpty state).data).value + 1 + 1 := by
+  check_chain_budget "6-account local setup and two committed counter transactions" 1500
+    let S : LocalTxSetup c L [user] ix pid := .ofLookups sizes (show 6 ≤ 255 by decide) packet.2 keys
+    obtain ⟨_, p, first⟩ := counter_commit S signed owner size magic packet.1 tag
+    have shape := p.shape state
+    obtain ⟨_, q, second⟩ := counter_commit (p.chain.setup S) signed (shape.owner.trans owner) (shape.size.trans size)
+      ((congrArg Counter.magic first).trans magic) packet.1 tag
+    have tr := p.chain.snoc q
+    have foreignEq := (q.lookup (key := foreign) out).trans (p.lookup out)
+    refine ⟨_, tr, foreignEq, ?_⟩
+    rw [second, first]
 
 end Ledger
 
