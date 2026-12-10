@@ -458,12 +458,22 @@ private def runRule? (op : Name) : Option (Name × Bool) :=
 private def stackBound? (s : Expr) : TacticM (Option Expr) := do
   let bound := mkNatLE (mkNatLit 8) (mkApp (mkConst ``UInt64.toNat) (mkApp (mkConst ``SvmState.stackSp) s))
   if let some id ← findLocalDeclWithType? bound then return some (mkFVar id)
+  let saved ← saveState
+  let msgCount := (← Core.getMessageLog).toList.length
   let goal ← mkFreshExprSyntheticOpaqueMVar bound
   let tac ← `(tactic| simp -failIfUnchanged only [MathSpecs.StackRoom, UInt64.le_iff_toNat_le,
     UInt64.reduceToNat] at * <;> first | omega | grind only)
-  if (← observing? (Tactic.run goal.mvarId! (evalTactic tac))) == some [] then
-    return some (← instantiateMVars goal)
-  return none
+  let res ← withoutRecover (observing? (Tactic.run goal.mvarId! (evalTactic tac)))
+  match res with
+  | some [] =>
+    let pf ← instantiateMVars goal
+    if !pf.hasSorry && !pf.hasMVar && (← Core.getMessageLog).toList.length == msgCount then
+      return some pf
+    saved.restore
+    return none
+  | _ =>
+    saved.restore
+    return none
 
 /-- Project right-associated postconditions without eliminating a run that other hypotheses depend on. -/
 private partial def projectFacts (proof type : Expr) : Array Expr :=
@@ -592,6 +602,13 @@ example (a b : UInt64) : (min a b).toNat = min a.toNat b.toNat ∧ (a + b).toNat
   svm_u64_norm
   guard_target = (a + b).toNat < 2 ^ 64
   exact (a + b).toNat_lt
+
+/-- Missing or wrong-state `StackRoom` must never synthesize `sorryAx` or close an invalid goal. -/
+example (a b d r : UInt64) (s t u : SvmState)
+    (_wrongRoom : MathSpecs.StackRoom s 16)
+    (_run : Math.mulDiv64 a b d t = .ok r u) : True := by
+  fail_if_success (have _ : r.toNat = a.toNat * b.toNat / d.toNat := by svm_u64_arith)
+  trivial
 
 end Bench
 
