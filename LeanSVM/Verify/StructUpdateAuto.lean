@@ -567,7 +567,10 @@ private def getContext : MetaM Context := do
           else if head == ``pubkeyCopy then
             let h ← mkAppM ``SymFrame.of_pubkeyCopy #[proof]
             if let some e ← FrameClose.edgeOf? h (← inferType h) then
-              ctx := { ctx with edges := ctx.edges.push e }
+              let duplicate := ctx.edges.any fun old =>
+                old.src == e.src && old.dst == e.dst && old.region == e.region
+              unless duplicate do
+                ctx := { ctx with edges := ctx.edges.push e }
     if let some (_, lhs, rhs) := ty.eq? then
       if rhs.isFVar && isReader lhs then
         ctx := { ctx with preReads := ctx.preReads.push proof }
