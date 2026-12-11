@@ -452,13 +452,15 @@ def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
         `delegateOption == 1`, `delegate == auth.key`, `delegatedAmount >= amount`)
       - Self-transfer (`src.key == dst.key`): validates privileges/frozen/balance and returns `Ok`
         WITHOUT decrementing `delegated_amount` (matching real `spl-token`)
-      - Delegate exhaustion (`newDelegated == 0`): clears BOTH `delegateOption` (`+72..76`) AND all
-        32 bytes of `delegate` (`+76..108`) (`COption::None`)
+      - Delegate exhaustion (`newDelegated == 0`): sets `delegateOption` (`+72..76`) to `0`
+        (`COption::None`, leaving the 32-byte `delegate` key `+76..108` unmodified per
+        `spl-token`'s `pack_coption_key`)
       - `SetAuthority` (op 6, data `[6, authType, newOpt, newAuth?]` len 3/35): target writable
         Token-owned, current authority signer; `MintTokens`/`FreezeAccount` on 82B mint
         (`@45==1`, option `@0`/`@46` must be `1` and key match, so revoked `None` can never be
         re-enabled), `AccountOwner` on 165B account (`state@108==1`, owner match, `newOpt==1`
-        required, clears delegate `@72..108`/`@121..129` and native close-auth `@129..165`),
+        required, clears delegate option `@72..76` & `@121..129` and native close-auth tag
+        `@129..133` while leaving key slots untouched per `pack_coption_key`),
         `CloseAccount` on 165B account (close-auth if set else owner must sign)
       - `InitializeAccount3`: zeroes ALL remaining bytes `+72..165` before setting `state := 1`
       **Explicit model abstractions**: SPL Token-2022 extensions (`TransferFee`, `TransferHook`,
@@ -514,8 +516,8 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
               if isDelegate then
                 let newDel := delAmt - amt
                 let md := memWriteU64 mem (src.dataPtr + 121) newDel
-                -- When delegate allowance hits 0, clear BOTH delegate_option (+72..76) AND 32B delegate (+76..108)
-                if newDel == 0 then memZeroBytes md (src.dataPtr + 72) 36 else md
+                -- When delegate allowance hits 0, clear delegate_option (+72..76) only per pack_coption_key
+                if newDel == 0 then memWriteU32 md (src.dataPtr + 72) 0 else md
               else mem
             let m1 := memWriteU64 m0 (src.dataPtr + 64) (srcAmt - amt)
             let dstAmt := memReadU64 m1 (dst.dataPtr + 64)
@@ -677,7 +679,7 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
                     if isDelegate then
                       let newDel := delAmt - amt
                       let md := memWriteU64 mem (src.dataPtr + 121) newDel
-                      if newDel == 0 then memZeroBytes md (src.dataPtr + 72) 36 else md
+                      if newDel == 0 then memWriteU32 md (src.dataPtr + 72) 0 else md
                     else mem
                   let m1 := memWriteU64 m0 (src.dataPtr + 64) (srcAmt - amt)
                   (0, memWriteU64 m1 (mint.dataPtr + 36) (sup - amt))
@@ -696,7 +698,7 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
             let setOpt (m : UInt64 → UInt8) (off : UInt64) : UInt64 → UInt8 :=
               let m1 := memWriteU32 m (tgt.dataPtr + off) newOpt.toUInt32
               if newOpt == 1 then memCopyBytes m1 (tgt.dataPtr + off + 4) (inv.dataPtr + 3) 32
-              else memZeroBytes m1 (tgt.dataPtr + off + 4) 32
+              else m1
             if !lenOk || !baseOk then (1, mem)
             else if authType == 0 then
               -- MintTokens: 82B mint, mint_authority_option@0==1, mint_authority@4..36==auth
@@ -716,10 +718,10 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
                  !memEq32 mem (tgt.dataPtr + 32) auth.keyPtr || newOpt != 1 then (1, mem)
               else
                 let m1 := memCopyBytes mem (tgt.dataPtr + 32) (inv.dataPtr + 3) 32
-                let m2 := memZeroBytes m1 (tgt.dataPtr + 72) 36
+                let m2 := memWriteU32 m1 (tgt.dataPtr + 72) 0
                 let m3 := memWriteU64 m2 (tgt.dataPtr + 121) 0
                 let m4 := if memReadU32 mem (tgt.dataPtr + 109) != 0 then
-                  memZeroBytes m3 (tgt.dataPtr + 129) 36 else m3
+                  memWriteU32 m3 (tgt.dataPtr + 129) 0 else m3
                 (0, m4)
             else if authType == 3 then
               -- CloseAccount: 165B acct, state@108==1, close-auth@133..165 if set else owner signs
@@ -3116,7 +3118,7 @@ theorem sysInvokeSignedC_spl_v1_valid_delegate_succeeds :
         s'.readU64 (0x400000500 + 88 + 64) == 350 &&
         s'.readU64 (0x400000100 + 88 + 121) == 0 &&
         s'.readU32 (0x400000100 + 88 + 72) == 0 &&
-        s'.readU64 (0x400000100 + 88 + 76) == 0
+        s'.readU64 (0x400000100 + 88 + 76) == 9
       | _ => false) = true := rfl
 
 /-- Null `metasPtr == 0` with `metasLen > 0` is strictly rejected (`rc = 1`), closing the
@@ -3320,7 +3322,7 @@ theorem sysInvokeSignedC_foreign_owner_blocks_adversarial_write :
     Combined verification of all 8 real SPL Token v1 checks at the raw `SvmState.mem` byte level
     under `defaultCpiHandler`: wrong owner, spoofed/Token-2022 size (`170 ≠ 165`), mint mismatch,
     frozen (`state = 2`), uninitialized (`state = 0`), unauthorized signer, insufficient delegate
-    allowance, and valid delegate transfer with allowance decrement & full 36-byte `COption::None` clear. -/
+    allowance, and valid delegate transfer with allowance decrement & 4-byte `COption::None` clear. -/
 theorem sysInvokeSignedC_spl_v1_security_checks :
     splV1TransferRejected (mkSplV1TransferTestState false 165 2 1 1 4 0 0 0) = true ∧
     splV1TransferRejected (mkSplV1TransferTestState true  170 2 1 1 4 0 0 0) = true ∧
@@ -3335,7 +3337,7 @@ theorem sysInvokeSignedC_spl_v1_security_checks :
         s'.readU64 (0x400000500 + 88 + 64) == 350 &&
         s'.readU64 (0x400000100 + 88 + 121) == 0 &&
         s'.readU32 (0x400000100 + 88 + 72) == 0 &&
-        s'.readU64 (0x400000100 + 88 + 76) == 0
+        s'.readU64 (0x400000100 + 88 + 76) == 9
       | _ => false) = true :=
   ⟨sysInvokeSignedC_spl_v1_rejects_wrong_owner,
    sysInvokeSignedC_spl_v1_rejects_bad_size,

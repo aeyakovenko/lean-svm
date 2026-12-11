@@ -620,14 +620,15 @@ theorem tokenTransferCheckedSigned_self_ok
 /-! ### 6. Exact handler-level effect of a distinct-account `TransferChecked` -/
 
 /-- Delegate bookkeeping of a successful transfer: the allowance is decremented when the authority
-    is the (non-owner) delegate, and the 36 delegate bytes at `+72` are cleared once it reaches zero. -/
+    is the (non-owner) delegate, and the 4-byte delegate tag at `+72` is cleared to 0 once it
+    reaches zero (leaving `+76..108` unmodified per `pack_coption_key`). -/
 def splDelegateMem (mem : UInt64 → UInt8) (src auth : CpiAccountInfo) (amt : UInt64) : UInt64 → UInt8 :=
   let isDel := !memEq32 mem (src.dataPtr + 32) auth.keyPtr && (memReadU32 mem (src.dataPtr + 72) == 1) &&
     memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (memReadU64 mem (src.dataPtr + 121) ≥ amt)
   if isDel then
     let newDel := memReadU64 mem (src.dataPtr + 121) - amt
     let md := memWriteU64 mem (src.dataPtr + 121) newDel
-    if newDel == 0 then memZeroBytes md (src.dataPtr + 72) 36 else md
+    if newDel == 0 then memWriteU32 md (src.dataPtr + 72) 0 else md
   else mem
 
 /-- Token-balance bookkeeping on top of `splDelegateMem`: source debit and destination credit. -/
@@ -708,7 +709,7 @@ theorem splTransfer_handler_result
   let m0 := if isDel then
       let newDel := memReadU64 mem (src.dataPtr + 121) - amt
       let md := memWriteU64 mem (src.dataPtr + 121) newDel
-      if newDel == 0 then memZeroBytes md (src.dataPtr + 72) 36 else md
+      if newDel == 0 then memWriteU32 md (src.dataPtr + 72) 0 else md
     else mem
   let m1 := memWriteU64 m0 (src.dataPtr + 64) (memReadU64 mem (src.dataPtr + 64) - amt)
   let dstAmt := memReadU64 m1 (dst.dataPtr + 64)
@@ -777,13 +778,16 @@ theorem splDelegateMem_frame {mem : UInt64 → UInt8} {src auth : CpiAccountInfo
       splDelegateMem mem src auth amt x = mem x := by
   intro x h121 h72
   obtain ⟨o72, o121⟩ := srcData_offsets hSrc
-  have h72NW : (src.dataPtr + 72).toNat + 36 ≤ 2 ^ 64 := by omega
+  have h72NW : (src.dataPtr + 72).toNat + 4 ≤ 2 ^ 64 := by omega
   have h121NW : (src.dataPtr + 121).toNat + 8 ≤ 2 ^ 64 := by omega
+  have h72_4 : ¬ inSpanNat (src.dataPtr + 72) 4 x := fun hin => h72 (by
+    unfold inSpanNat at hin ⊢
+    omega)
   unfold splDelegateMem
   dsimp only
   split
   · split
-    · rw [memZeroBytes_outside _ _ x 36 h72NW h72, memWriteU64_outside mem _ x _ h121NW h121]
+    · rw [memWriteU32_outside _ _ x 0 h72NW h72_4, memWriteU64_outside mem _ x _ h121NW h121]
     · exact memWriteU64_outside mem _ x _ h121NW h121
   · rfl
 
@@ -811,28 +815,55 @@ theorem splDelegateMem_amount {mem : UInt64 → UInt8} {src auth : CpiAccountInf
     memReadU64 (splDelegateMem mem src auth amt) (src.dataPtr + 121) =
       memReadU64 mem (src.dataPtr + 121) - amt := by
   obtain ⟨o72, o121⟩ := srcData_offsets hSrc
-  have h72NW : (src.dataPtr + 72).toNat + 36 ≤ 2 ^ 64 := by omega
+  have h72NW : (src.dataPtr + 72).toNat + 4 ≤ 2 ^ 64 := by omega
   have h121NW : (src.dataPtr + 121).toNat + 8 ≤ 2 ^ 64 := by omega
   unfold splDelegateMem
   dsimp only
   rw [ite_eq_left (delegate_cond h)]
   split
-  · rw [memReadU64_congr h121NW (m2 := memWriteU64 mem (src.dataPtr + 121) (memReadU64 mem (src.dataPtr + 121) - amt))
-      (fun x hx => memZeroBytes_outside _ _ x 36 h72NW (fun hin => by
-              unfold inSpan at hx
-              unfold inSpanNat at hin
-              omega)),
+  · rw [memReadU64_congr h121NW
+      (m2 := memWriteU64 mem (src.dataPtr + 121) (memReadU64 mem (src.dataPtr + 121) - amt))
+      (fun x hx => memWriteU32_outside _ _ x 0 h72NW (fun hin => by
+        unfold inSpan at hx
+        unfold inSpanNat at hin
+        omega)),
       memReadU64_writeU64_same]
   · rw [memReadU64_writeU64_same]
 
 theorem splDelegateMem_clears {mem : UInt64 → UInt8} {src auth : CpiAccountInfo} {amt : UInt64}
-    (h : DelegateSpend mem src auth amt) (hZero : memReadU64 mem (src.dataPtr + 121) - amt = 0) :
-    ∀ x, inSpanNat (src.dataPtr + 72) 36 x → splDelegateMem mem src auth amt x = 0 := by
-  intro x hx
-  unfold splDelegateMem
-  dsimp only
-  rw [ite_eq_left (delegate_cond h), ite_eq_left (by rw [hZero]; rfl)]
-  exact memZeroBytes_inside _ _ x 36 hx
+    (hSrc : (src.dataPtr + 64).toNat + 65 ≤ 2 ^ 64) (h : DelegateSpend mem src auth amt)
+    (hZero : memReadU64 mem (src.dataPtr + 121) - amt = 0) :
+    (∀ x, inSpanNat (src.dataPtr + 72) 4 x → splDelegateMem mem src auth amt x = 0) ∧
+    (∀ x, inSpanNat (src.dataPtr + 76) 32 x → splDelegateMem mem src auth amt x = mem x) := by
+  obtain ⟨o72, o121⟩ := srcData_offsets hSrc
+  have h72NW : (src.dataPtr + 72).toNat + 4 ≤ 2 ^ 64 := by omega
+  have h121NW : (src.dataPtr + 121).toNat + 8 ≤ 2 ^ 64 := by omega
+  have h4 : (4 : UInt64).toNat = 4 := rfl
+  have e76 : src.dataPtr + 76 = src.dataPtr + 72 + 4 := by
+    rw [u64_add_assoc]
+    rfl
+  have o76 : (src.dataPtr + 76).toNat = (src.dataPtr + 72).toNat + 4 := by
+    rw [e76, u64_add_toNat_noWrap (by omega), h4]
+  have hZeroBool : (memReadU64 mem (src.dataPtr + 121) - amt == 0) = true := by
+    rw [hZero]
+    rfl
+  constructor
+  · intro x hx
+    unfold splDelegateMem
+    dsimp only
+    rw [ite_eq_left (delegate_cond h), ite_eq_left hZeroBool]
+    exact memWriteU32_zero_inside _ _ x h72NW hx
+  · intro x hx
+    unfold splDelegateMem
+    dsimp only
+    rw [ite_eq_left (delegate_cond h), ite_eq_left hZeroBool]
+    rw [memWriteU32_outside _ _ x 0 h72NW (fun hin => by
+      unfold inSpanNat at hx hin
+      omega)]
+    exact memWriteU64_outside mem _ x _ h121NW (fun hin => by
+      unfold inSpan at hin
+      unfold inSpanNat at hx
+      omega)
 
 private theorem disj_sub {a la b lb c lc : UInt64} (h : spansDisjoint a la b lb) (hc : b.toNat ≤ c.toNat)
     (hlc : c.toNat + lc.toNat ≤ b.toNat + lb.toNat) : spansDisjoint a la c lc := by
@@ -1034,10 +1065,32 @@ theorem splTransferResultMem_noDelegate {mem : UInt64 → UInt8} {src dst auth :
 theorem splTransferResultMem_delegateCleared {mem : UInt64 → UInt8} {src dst auth : CpiAccountInfo}
     {amt : UInt64} (g : SplHandlerGeom src dst) (h : DelegateSpend mem src auth amt)
     (hZero : memReadU64 mem (src.dataPtr + 121) - amt = 0) :
-    ∀ x, inSpanNat (src.dataPtr + 72) 36 x → splTransferResultMem mem src dst auth amt x = 0 := by
-  intro x hx
-  rw [result_eq_m0 g (by unfold inSpanNat at hx ⊢; omega)]
-  exact splDelegateMem_clears h hZero x hx
+    (∀ x, inSpanNat (src.dataPtr + 72) 4 x → splTransferResultMem mem src dst auth amt x = 0) ∧
+    (∀ x, inSpanNat (src.dataPtr + 76) 32 x → splTransferResultMem mem src dst auth amt x = mem x) := by
+  obtain ⟨o72, _⟩ := srcData_offsets g.srcData
+  have h4 : (4 : UInt64).toNat = 4 := rfl
+  have e76 : src.dataPtr + 76 = src.dataPtr + 72 + 4 := by
+    rw [u64_add_assoc]
+    rfl
+  have h72Lt : (src.dataPtr + 72).toNat + (4 : UInt64).toNat < 2 ^ 64 := by
+    have := g.srcData
+    omega
+  have o76 : (src.dataPtr + 76).toNat = (src.dataPtr + 72).toNat + 4 := by
+    rw [e76, u64_add_toNat_noWrap h72Lt, h4]
+  have hClears := splDelegateMem_clears g.srcData h hZero
+  constructor
+  · intro x hx
+    have hx57 : inSpanNat (src.dataPtr + 72) 57 x := by
+      unfold inSpanNat at hx ⊢
+      omega
+    rw [result_eq_m0 g hx57]
+    exact hClears.1 x hx
+  · intro x hx
+    have hx57 : inSpanNat (src.dataPtr + 72) 57 x := by
+      unfold inSpanNat at hx ⊢
+      omega
+    rw [result_eq_m0 g hx57]
+    exact hClears.2 x hx
 
 theorem splTransferResultMem_delegateKept {mem : UInt64 → UInt8} {src dst auth : CpiAccountInfo}
     {amt : UInt64} (g : SplHandlerGeom src dst) (h : DelegateSpend mem src auth amt)
@@ -1072,7 +1125,8 @@ def SplDistinctEffect (mem mem' : UInt64 → UInt8) (src dst auth : CpiAccountIn
     memReadU64 mem' (src.dataPtr + 121) = memReadU64 mem (src.dataPtr + 121) - amt) ∧
   (¬ DelegateSpend mem src auth amt → ∀ x, inSpanNat (src.dataPtr + 72) 57 x → mem' x = mem x) ∧
   (DelegateSpend mem src auth amt → memReadU64 mem (src.dataPtr + 121) - amt = 0 →
-    ∀ x, inSpanNat (src.dataPtr + 72) 36 x → mem' x = 0) ∧
+    (∀ x, inSpanNat (src.dataPtr + 72) 4 x → mem' x = 0) ∧
+    (∀ x, inSpanNat (src.dataPtr + 76) 32 x → mem' x = mem x)) ∧
   (DelegateSpend mem src auth amt → memReadU64 mem (src.dataPtr + 121) - amt ≠ 0 →
     ∀ x, inSpanNat (src.dataPtr + 72) 36 x → mem' x = mem x) ∧
   ((memReadU32 mem (src.dataPtr + 109) != 0) = true →

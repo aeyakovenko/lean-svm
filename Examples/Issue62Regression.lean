@@ -127,12 +127,12 @@ def rej (s : SvmState) : Bool :=
 /-- Data base of the target account in every test state. -/
 def tgtData : UInt64 := 0x400000100 + 88
 
-/-- Issue repro: `SetAuthority(MintTokens, None)` succeeds and zeroes the key. -/
+/-- Issue repro: `SetAuthority(MintTokens, None)` clears the tag while preserving the key. -/
 theorem mintTokens_revoke_succeeds :
     ok0 (mkSetAuthState true 0 0 (tgtLen := 82) (dataLen := 3) (authKey := 4)
       (mintOpt := 1) (mintAuth := 4))
-      (fun s' => s'.readU32 tgtData == 0 && s'.readU64 (tgtData + 4) == 0 &&
-        s'.readU64 (tgtData + 28) == 0) = true := rfl
+      (fun s' => s'.readU32 tgtData == 0 && s'.readU64 (tgtData + 4) == 4 &&
+        s'.readU64 (tgtData + 28) == 4) = true := rfl
 
 /-- `SetAuthority(MintTokens, Some k)` rotates the mint authority. -/
 theorem mintTokens_rotate_succeeds :
@@ -159,7 +159,7 @@ theorem mintTokens_revoke_then_reenable_fails :
        let s6 := s5.writeU64 0x200000093 9
        let s7 := s6.writeU64 0x20000009B 9
        (match runSetAuth s7 with
-        | .err 1 s8 => s8.readU32 tgtData == 0 && s8.readU64 (tgtData + 4) == 0
+        | .err 1 s8 => s8.readU32 tgtData == 0 && s8.readU64 (tgtData + 4) == 4
         | _ => false)
      | _ => false) = true := rfl
 
@@ -178,12 +178,12 @@ theorem mintTokens_meta_nonsigner_rejected :
     rej (mkSetAuthState true 0 0 (tgtLen := 82) (dataLen := 3) (authKey := 4)
       (mintOpt := 1) (mintAuth := 4) (authSigMeta := 0)) = true := rfl
 
-/-- `SetAuthority(FreezeAccount, None)` revokes the freeze authority. -/
+/-- `SetAuthority(FreezeAccount, None)` clears the freeze authority tag and preserves the key. -/
 theorem freezeAccount_revoke_succeeds :
     ok0 (mkSetAuthState true 1 0 (tgtLen := 82) (dataLen := 3) (authKey := 4)
       (freezeOpt := 1) (freezeKey := 4))
       (fun s' => s'.readU32 (tgtData + 46) == 0 &&
-        s'.readU64 (tgtData + 50) == 0) = true := rfl
+        s'.readU64 (tgtData + 50) == 4) = true := rfl
 
 /-- `SetAuthority(FreezeAccount, Some k)` rotates the freeze authority. -/
 theorem freezeAccount_rotate_succeeds :
@@ -197,16 +197,16 @@ theorem freezeAccount_revoked_cannot_be_reenabled :
     rej (mkSetAuthState true 1 1 (tgtLen := 82) (dataLen := 35) (authKey := 4)
       (freezeOpt := 0) (freezeKey := 0) (newAuthKey := 9)) = true := rfl
 
-/-- `SetAuthority(AccountOwner, Some k)` on a native account rotates the owner
-    and clears the delegate, delegated amount, and close authority. -/
+/-- `SetAuthority(AccountOwner, Some k)` on a native account rotates the owner,
+    sets delegate/close tags to `0` while preserving key slots, and zeroes delegated amount. -/
 theorem accountOwner_rotate_clears_delegate_and_native_close :
     ok0 (mkSetAuthState false 2 1 (tgtLen := 165) (dataLen := 35) (authKey := 4)
       (ownerKey := 4) (newAuthKey := 9) (delOpt := 1) (delKey := 8) (delAmt := 300)
       (isNative := 1) (closeOpt := 1) (closeKey := 7))
       (fun s' => s'.readU64 (tgtData + 32) == 9 && s'.readU64 (tgtData + 56) == 9 &&
-        s'.readU32 (tgtData + 72) == 0 && s'.readU64 (tgtData + 76) == 0 &&
+        s'.readU32 (tgtData + 72) == 0 && s'.readU64 (tgtData + 76) == 8 &&
         s'.readU64 (tgtData + 121) == 0 && s'.readU32 (tgtData + 129) == 0 &&
-        s'.readU64 (tgtData + 133) == 0) = true := rfl
+        s'.readU64 (tgtData + 133) == 7) = true := rfl
 
 /-- `SetAuthority(AccountOwner, Some k)` on a non-native account preserves the
     close authority. -/
@@ -221,12 +221,12 @@ theorem accountOwner_none_rejected :
     rej (mkSetAuthState false 2 0 (tgtLen := 165) (dataLen := 3) (authKey := 4)
       (ownerKey := 4)) = true := rfl
 
-/-- `SetAuthority(CloseAccount, None)` signed by the close authority revokes it. -/
+/-- `SetAuthority(CloseAccount, None)` signed by the close authority clears tag and preserves key. -/
 theorem closeAccount_by_close_authority_succeeds :
     ok0 (mkSetAuthState false 3 0 (tgtLen := 165) (dataLen := 3) (authKey := 8)
       (ownerKey := 4) (closeOpt := 1) (closeKey := 8))
       (fun s' => s'.readU32 (tgtData + 129) == 0 &&
-        s'.readU64 (tgtData + 133) == 0) = true := rfl
+        s'.readU64 (tgtData + 133) == 8) = true := rfl
 
 /-- `SetAuthority(CloseAccount, Some k)` signed by the owner works when no
     close authority is set. -/

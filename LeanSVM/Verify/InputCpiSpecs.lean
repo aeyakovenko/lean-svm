@@ -1119,7 +1119,7 @@ private def splTransferStep (mem : UInt64 → UInt8) (inv : CpiInvocation)
             if isDelegate then
               let newDel := delAmt - amt
               let md := memWriteU64 mem (src.dataPtr + 121) newDel
-              if newDel == 0 then memZeroBytes md (src.dataPtr + 72) 36 else md
+              if newDel == 0 then memWriteU32 md (src.dataPtr + 72) 0 else md
             else mem
           let m1 := memWriteU64 m0 (src.dataPtr + 64) (srcAmt - amt)
           let dstAmt := memReadU64 m1 (dst.dataPtr + 64)
@@ -1231,15 +1231,16 @@ private theorem splTransferStep_ok
               have h121Eq : src.dataPtr + 121 = src.dataPtr + 64 + 57 := by rw [u64_add_assoc]; rfl
               have h121NW : (src.dataPtr + 121).toNat + 8 ≤ 2 ^ 64 := by
                 rw [h121Eq, u64_add_toNat_noWrap (by omega), h57]; omega
-              have h72NW : (src.dataPtr + 72).toNat + 36 ≤ 2 ^ 64 := by
-                rw [h72Eq, u64_add_toNat_noWrap (by omega), h8]; omega
+              have h72NW : (src.dataPtr + 72).toNat + 4 ≤ 2 ^ 64 := by
+                rw [h72Eq, u64_add_toNat_noWrap (by omega), h8]
+                omega
               let isDel := !memEq32 mem (src.dataPtr + 32) auth.keyPtr &&
                 (memReadU32 mem (src.dataPtr + 72) == 1) &&
                 memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (memReadU64 mem (src.dataPtr + 121) ≥ amt)
               let m0 := if isDel then
                   let newDel := memReadU64 mem (src.dataPtr + 121) - amt
                   let md := memWriteU64 mem (src.dataPtr + 121) newDel
-                  if newDel == 0 then memZeroBytes md (src.dataPtr + 72) 36 else md
+                  if newDel == 0 then memWriteU32 md (src.dataPtr + 72) 0 else md
                 else mem
               let m1 := memWriteU64 m0 (src.dataPtr + 64) (memReadU64 mem (src.dataPtr + 64) - amt)
               let dstAmt := memReadU64 m1 (dst.dataPtr + 64)
@@ -1263,10 +1264,14 @@ private theorem splTransferStep_ok
                   dsimp only [m0]; split
                   · have hx121 : ¬ inSpan (src.dataPtr + 121) 8 x := fun hin => hxS <| by
                       unfold inSpan at hin ⊢; rw [h121Eq, u64_add_toNat_noWrap (by omega), h57] at hin; omega
-                    have hx72 : ¬ inSpanNat (src.dataPtr + 72) 36 x := fun hin => hxS <| by
-                      unfold inSpanNat at hin; unfold inSpan; rw [h72Eq, u64_add_toNat_noWrap (by omega), h8] at hin; omega
+                    have hx72 : ¬ inSpanNat (src.dataPtr + 72) 4 x := fun hin => hxS <| by
+                      unfold inSpanNat at hin
+                      unfold inSpan
+                      rw [h72Eq, u64_add_toNat_noWrap (by omega), h8] at hin
+                      omega
                     split
-                    · rw [memZeroBytes_outside _ _ x 36 h72NW hx72, memWriteU64_outside mem _ x _ h121NW hx121]
+                    · rw [memWriteU32_outside _ _ x 0 h72NW hx72,
+                        memWriteU64_outside mem _ x _ h121NW hx121]
                     · exact memWriteU64_outside mem _ x _ h121NW hx121
                   · rfl
                 by_cases hNat : (memReadU32 mem (src.dataPtr + 109) != 0) = true
@@ -1313,7 +1318,7 @@ private theorem splTransferStep_ok
             let m0 := if isDel then
                 let newDel := memReadU64 mem (src.dataPtr + 121) - amt
                 let md := memWriteU64 mem (src.dataPtr + 121) newDel
-                if newDel == 0 then memZeroBytes md (src.dataPtr + 72) 36 else md
+                if newDel == 0 then memWriteU32 md (src.dataPtr + 72) 0 else md
               else mem
             let m1 := memWriteU64 m0 (src.dataPtr + 64) (memReadU64 mem (src.dataPtr + 64) - amt)
             change (if memReadU64 m1 (dst.dataPtr + 64) + amt < memReadU64 m1 (dst.dataPtr + 64) then (1, mem)
@@ -1325,18 +1330,23 @@ private theorem splTransferStep_ok
               have h65 : (65 : UInt64).toNat = 65 := rfl
               have h72Eq : src.dataPtr + 72 = src.dataPtr + 64 + 8 := by rw [u64_add_assoc]; rfl
               have h121Eq : src.dataPtr + 121 = src.dataPtr + 64 + 57 := by rw [u64_add_assoc]; rfl
-              have h72NW : (src.dataPtr + 72).toNat + 36 ≤ 2 ^ 64 := by
-                rw [h72Eq, u64_add_toNat_noWrap (by omega), h8]; omega
+              have h72NW : (src.dataPtr + 72).toNat + 4 ≤ 2 ^ 64 := by
+                rw [h72Eq, u64_add_toNat_noWrap (by omega), h8]
+                omega
               have h121NW : (src.dataPtr + 121).toNat + 8 ≤ 2 ^ 64 := by
                 rw [h121Eq, u64_add_toNat_noWrap (by omega), h57]; omega
               have hm0_out : ∀ x : UInt64, ¬ inSpan (src.dataPtr + 64) 65 x → m0 x = mem x := by
                 intro x hx; dsimp only [m0]; split
                 · have hx121 : ¬ inSpan (src.dataPtr + 121) 8 x := fun hin => hx <| by
                     unfold inSpan at hin ⊢; rw [h121Eq, u64_add_toNat_noWrap (by omega), h57] at hin; omega
-                  have hx72 : ¬ inSpanNat (src.dataPtr + 72) 36 x := fun hin => hx <| by
-                    unfold inSpanNat at hin; unfold inSpan; rw [h72Eq, u64_add_toNat_noWrap (by omega), h8] at hin; omega
+                  have hx72 : ¬ inSpanNat (src.dataPtr + 72) 4 x := fun hin => hx <| by
+                    unfold inSpanNat at hin
+                    unfold inSpan
+                    rw [h72Eq, u64_add_toNat_noWrap (by omega), h8] at hin
+                    omega
                   split
-                  · rw [memZeroBytes_outside _ _ _ 36 h72NW hx72, memWriteU64_outside mem _ x _ h121NW hx121]
+                  · rw [memWriteU32_outside _ _ _ 0 h72NW hx72,
+                      memWriteU64_outside mem _ x _ h121NW hx121]
                   · exact memWriteU64_outside mem _ x _ h121NW hx121
                 · rfl
               have hSubDisj : spansDisjoint (src.dataPtr + 64) 8 (dst.dataPtr + 64) 8 := by

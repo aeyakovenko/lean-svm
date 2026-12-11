@@ -63,6 +63,79 @@ theorem memWriteU64_eq_writeU64_fun (s : SvmState) (p v : UInt64) :
     memWriteU64 s.mem p v = (s.writeU64 p v).mem :=
   funext (memWriteU64_eq_writeU64_mem s p v)
 
+theorem memWriteU32_outside (mem : UInt64 → UInt8) (p x : UInt64) (v : UInt32)
+    (hp : p.toNat + 4 ≤ 2 ^ 64) (hx : ¬ inSpanNat p 4 x) :
+    memWriteU32 mem p v x = mem x := by
+  unfold memWriteU32 memWriteU8
+  unfold inSpanNat at hx
+  have hn1 : (1 : UInt64).toNat = 1 := rfl
+  have hn2 : (2 : UInt64).toNat = 2 := rfl
+  have hn3 : (3 : UInt64).toNat = 3 := rfl
+  have h1 : (p + 1).toNat = p.toNat + 1 := by
+    rw [u64_add_toNat_noWrap (by omega), hn1]
+  have h2 : (p + 2).toNat = p.toNat + 2 := by
+    rw [u64_add_toNat_noWrap (by omega), hn2]
+  have h3 : (p + 3).toNat = p.toNat + 3 := by
+    rw [u64_add_toNat_noWrap (by omega), hn3]
+  have hne0 : x ≠ p := by
+    intro h
+    apply hx
+    subst h
+    exact ⟨Nat.le_refl _, by omega⟩
+  have hne1 : x ≠ p + 1 := by
+    intro h
+    apply hx
+    rw [h, h1]
+    exact ⟨by omega, by omega⟩
+  have hne2 : x ≠ p + 2 := by
+    intro h
+    apply hx
+    rw [h, h2]
+    exact ⟨by omega, by omega⟩
+  have hne3 : x ≠ p + 3 := by
+    intro h
+    apply hx
+    rw [h, h3]
+    exact ⟨by omega, by omega⟩
+  simp [hne0, hne1, hne2, hne3]
+
+theorem memWriteU32_zero_inside (mem : UInt64 → UInt8) (p x : UInt64)
+    (hp : p.toNat + 4 ≤ 2 ^ 64) (hx : inSpanNat p 4 x) :
+    memWriteU32 mem p 0 x = 0 := by
+  unfold memWriteU32 memWriteU8
+  unfold inSpanNat at hx
+  have hn1 : (1 : UInt64).toNat = 1 := rfl
+  have hn2 : (2 : UInt64).toNat = 2 := rfl
+  have hn3 : (3 : UInt64).toNat = 3 := rfl
+  have h1 : (p + 1).toNat = p.toNat + 1 := by
+    rw [u64_add_toNat_noWrap (by omega), hn1]
+  have h2 : (p + 2).toNat = p.toNat + 2 := by
+    rw [u64_add_toNat_noWrap (by omega), hn2]
+  have h3 : (p + 3).toNat = p.toNat + 3 := by
+    rw [u64_add_toNat_noWrap (by omega), hn3]
+  have hcases : x = p ∨ x = p + 1 ∨ x = p + 2 ∨ x = p + 3 := by
+    have h0' : x.toNat = p.toNat ∨ x.toNat = p.toNat + 1 ∨
+        x.toNat = p.toNat + 2 ∨ x.toNat = p.toNat + 3 := by omega
+    rcases h0' with h | h | h | h
+    · left
+      exact UInt64.toNat_inj.mp h
+    · right
+      left
+      exact UInt64.toNat_inj.mp (by omega)
+    · right
+      right
+      left
+      exact UInt64.toNat_inj.mp (by omega)
+    · right
+      right
+      right
+      exact UInt64.toNat_inj.mp (by omega)
+  rcases hcases with rfl | rfl | rfl | rfl
+  · simp
+  · simp
+  · simp
+  · simp
+
 theorem memWriteU64_outside (mem : UInt64 → UInt8) (p x v : UInt64)
     (hp : p.toNat + 8 ≤ 2 ^ 64) (hx : ¬ inSpan p 8 x) :
     memWriteU64 mem p v x = mem x := by
@@ -383,50 +456,71 @@ theorem defaultCpiHandler_splTransferChecked_ok
               let m0 := if isDel then
                   let newDel := delAmt - amt
                   let md := memWriteU64 mem (src.dataPtr + 121) newDel
-                  if newDel == 0 then memZeroBytes md (src.dataPtr + 72) 36 else md
+                  if newDel == 0 then memWriteU32 md (src.dataPtr + 72) 0 else md
                 else mem
               let m1 := memWriteU64 m0 (src.dataPtr + 64) (srcAmt - amt)
               by_cases hOv : memReadU64 m1 (dst.dataPtr + 64) + amt < memReadU64 m1 (dst.dataPtr + 64)
               · change (if memReadU64 m1 (dst.dataPtr + 64) + amt < memReadU64 m1 (dst.dataPtr + 64) then (1, mem)
                   else (0, memWriteU64 m1 (dst.dataPtr + 64) (memReadU64 m1 (dst.dataPtr + 64) + amt))) = (0, mem') at hOk
-                simp only [hOv, ↓reduceIte] at hOk; cases hOk
+                simp only [hOv, ↓reduceIte] at hOk
+                cases hOk
               · change (if memReadU64 m1 (dst.dataPtr + 64) + amt < memReadU64 m1 (dst.dataPtr + 64) then (1, mem)
                   else (0, memWriteU64 m1 (dst.dataPtr + 64) (memReadU64 m1 (dst.dataPtr + 64) + amt))) = (0, mem') at hOk
                 simp only [hOv, ↓reduceIte] at hOk
                 cases hOk
                 have hNoOv : ¬ (memReadU64 m1 (dst.dataPtr + 64) + amt < memReadU64 m1 (dst.dataPtr + 64)) := hOv
                 have hSrc64NW : (src.dataPtr + 64).toNat + 8 ≤ 2 ^ 64 := by omega
-                have hSrc72NW : (src.dataPtr + 72).toNat + 36 ≤ 2 ^ 64 := by
+                have hSrc72NW : (src.dataPtr + 72).toNat + 4 ≤ 2 ^ 64 := by
                   have h8 : (8 : UInt64).toNat = 8 := rfl
                   have h72 : src.dataPtr + 72 = src.dataPtr + 64 + 8 := by
-                    rw [u64_add_assoc]; rfl
-                  rw [h72, u64_add_toNat_noWrap (by rw [h8]; omega), h8]; omega
+                    rw [u64_add_assoc]
+                    rfl
+                  rw [h72, u64_add_toNat_noWrap (by rw [h8]
+                                                    omega), h8]
+                  omega
                 have hSrc121NW : (src.dataPtr + 121).toNat + 8 ≤ 2 ^ 64 := by
                   have h57 : (57 : UInt64).toNat = 57 := rfl
                   have h121 : src.dataPtr + 121 = src.dataPtr + 64 + 57 := by
-                    rw [u64_add_assoc]; rfl
-                  rw [h121, u64_add_toNat_noWrap (by rw [h57]; omega), h57]; omega
+                    rw [u64_add_assoc]
+                    rfl
+                  rw [h121, u64_add_toNat_noWrap (by rw [h57]
+                                                     omega), h57]
+                  omega
                 have hm0_out : ∀ x : UInt64, ¬ inSpan (src.dataPtr + 64) 65 x → m0 x = mem x := by
                   intro x hx
                   dsimp only [m0]
                   split
                   · have hx121 : ¬ inSpan (src.dataPtr + 121) 8 x := by
-                      intro hin; apply hx; unfold inSpan at hin ⊢
+                      intro hin
+                      apply hx
+                      unfold inSpan at hin ⊢
                       have h57 : (57 : UInt64).toNat = 57 := rfl
-                      have h121 : src.dataPtr + 121 = src.dataPtr + 64 + 57 := by rw [u64_add_assoc]; rfl
-                      rw [h121, u64_add_toNat_noWrap (by rw [h57]; omega), h57] at hin
+                      have h121 : src.dataPtr + 121 = src.dataPtr + 64 + 57 := by
+                        rw [u64_add_assoc]
+                        rfl
+                      rw [h121, u64_add_toNat_noWrap (by rw [h57]
+                                                         omega), h57] at hin
                       have h8 : (8 : UInt64).toNat = 8 := rfl
                       have h65 : (65 : UInt64).toNat = 65 := rfl
-                      rw [h8] at hin; rw [h65]; omega
-                    have hx72 : ¬ inSpanNat (src.dataPtr + 72) 36 x := by
-                      intro hin; apply hx; unfold inSpanNat at hin; unfold inSpan
+                      rw [h8] at hin
+                      rw [h65]
+                      omega
+                    have hx72 : ¬ inSpanNat (src.dataPtr + 72) 4 x := by
+                      intro hin
+                      apply hx
+                      unfold inSpanNat at hin
+                      unfold inSpan
                       have h8 : (8 : UInt64).toNat = 8 := rfl
-                      have h72 : src.dataPtr + 72 = src.dataPtr + 64 + 8 := by rw [u64_add_assoc]; rfl
-                      rw [h72, u64_add_toNat_noWrap (by rw [h8]; omega), h8] at hin
+                      have h72 : src.dataPtr + 72 = src.dataPtr + 64 + 8 := by
+                        rw [u64_add_assoc]
+                        rfl
+                      rw [h72, u64_add_toNat_noWrap (by rw [h8]
+                                                        omega), h8] at hin
                       have h65 : (65 : UInt64).toNat = 65 := rfl
-                      rw [h65]; omega
+                      rw [h65]
+                      omega
                     split
-                    · rw [memZeroBytes_outside _ _ _ 36 hSrc72NW hx72,
+                    · rw [memWriteU32_outside _ _ x 0 hSrc72NW hx72,
                           memWriteU64_outside mem (src.dataPtr + 121) x _ hSrc121NW hx121]
                     · exact memWriteU64_outside mem (src.dataPtr + 121) x _ hSrc121NW hx121
                   · rfl
