@@ -1758,6 +1758,16 @@ theorem defaultCpiHandler_fails_no_signer_non_assign
               · simp -zeta only [h8, Bool.false_eq_true, ↓reduceIte]
                 have h18 : (opSpl == 18) = false := hOpSplNe18
                 simp -zeta only [h18, Bool.false_eq_true, ↓reduceIte]
+                by_cases h6 : (opSpl == 6) = true
+                · simp -zeta only [h6, ↓reduceIte]
+                  split
+                  · rfl
+                  · cases inv.infos with
+                    | nil => rfl
+                    | cons _ r0 => cases r0 with
+                      | nil => rfl
+                      | cons s1 _ => simp [hNoSig 1 s1]
+                · simp -zeta only [h6, Bool.false_eq_true, ↓reduceIte]
   · simp -zeta only [↓reduceIte]
     by_cases hLen : inv.dataLen < 4
     · simp -zeta only [hLen, ↓reduceIte]

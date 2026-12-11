@@ -1017,7 +1017,8 @@ theorem defaultCpiHandler_splInitializeAccount3_succeeds
     show ((18 : UInt8) == 3) = false by decide,
     show ((18 : UInt8) == 12) = false by decide,
     show ((18 : UInt8) == 7) = false by decide,
-    show ((18 : UInt8) == 8) = false by decide]
+    show ((18 : UInt8) == 8) = false by decide,
+    show ((18 : UInt8) == 6) = false by decide]
 
 /-! ### 4. Satisfiable PDA Abstractions (A4/C11)
 

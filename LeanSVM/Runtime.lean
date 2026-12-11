@@ -384,8 +384,8 @@ def cpiTotalDataIncrease (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvo
         signer, writable, System-owned, and all-zero account data (`memAllZero`).
     - **SPL Token v1 ONLY** (`Tokenkeg...` — Token-2022 `TokenzQd...` is explicitly rejected here
       and out of SPL v1 scope because extensions like `TransferFee`/`TransferHook` alter semantics):
-      `Transfer` (op 3), `TransferChecked` (op 12), `MintTo` (op 7), `Burn` (op 8), and
-      `InitializeAccount3` (op 18), enforcing REAL `spl-token` v1 checks:
+      `Transfer` (op 3), `TransferChecked` (op 12), `MintTo` (op 7), `Burn` (op 8),
+      `SetAuthority` (op 6), and `InitializeAccount3` (op 18), enforcing REAL `spl-token` v1 checks:
       - `account.owner == TOKEN_PROGRAM_ID`, exact account size `dataLen == 165` & mint size `82`
       - `src.mint == dst.mint` (and `== mint.key`, `mint.is_initialized == 1`, `mint.decimals == dec`
         for `TransferChecked`)
@@ -399,6 +399,12 @@ def cpiTotalDataIncrease (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvo
         WITHOUT decrementing `delegated_amount` (matching real `spl-token`)
       - Delegate exhaustion (`newDelegated == 0`): clears BOTH `delegateOption` (`+72..76`) AND all
         32 bytes of `delegate` (`+76..108`) (`COption::None`)
+      - `SetAuthority` (op 6, data `[6, authType, newOpt, newAuth?]` len 3/35): target writable
+        Token-owned, current authority signer; `MintTokens`/`FreezeAccount` on 82B mint
+        (`@45==1`, option `@0`/`@46` must be `1` and key match, so revoked `None` can never be
+        re-enabled), `AccountOwner` on 165B account (`state@108==1`, owner match, `newOpt==1`
+        required, clears delegate `@72..108`/`@121..129` and native close-auth `@129..165`),
+        `CloseAccount` on 165B account (close-auth if set else owner must sign)
       - `InitializeAccount3`: zeroes ALL remaining bytes `+72..165` before setting `state := 1`
       **Explicit model abstractions**: SPL Token-2022 extensions (`TransferFee`, `TransferHook`,
       `ConfidentialTransfer`, etc.) and multisig (`355B`) authorities are not modeled;
@@ -620,6 +626,54 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
                     else mem
                   let m1 := memWriteU64 m0 (src.dataPtr + 64) (srcAmt - amt)
                   (0, memWriteU64 m1 (mint.dataPtr + 36) (sup - amt))
+          | _ => (1, mem)
+      else if op == 6 then
+        -- SPL Token v1 SetAuthority(authType: u8, newAuth: COption<Pubkey>): [target(W), curAuth(S)]
+        if inv.dataLen < 3 then (1, mem)
+        else match inv.infos with
+          | tgt :: auth :: _ =>
+            let authType := mem (inv.dataPtr + 1)
+            let newOpt := mem (inv.dataPtr + 2)
+            let lenOk := (newOpt == 0 && inv.dataLen == 3) || (newOpt == 1 && inv.dataLen == 35)
+            let baseOk := cpiCalleeIsWritable mem inv 0 tgt &&
+              cpiCalleeIsSigner mem inv 1 auth &&
+              memEq32 mem tgt.ownerPtr inv.progKeyPtr
+            let setOpt (m : UInt64 → UInt8) (off : UInt64) : UInt64 → UInt8 :=
+              let m1 := memWriteU32 m (tgt.dataPtr + off) newOpt.toUInt32
+              if newOpt == 1 then memCopyBytes m1 (tgt.dataPtr + off + 4) (inv.dataPtr + 3) 32
+              else memZeroBytes m1 (tgt.dataPtr + off + 4) 32
+            if !lenOk || !baseOk then (1, mem)
+            else if authType == 0 then
+              -- MintTokens: 82B mint, mint_authority_option@0==1, mint_authority@4..36==auth
+              if !validMintSize tgt.dataLen || mem (tgt.dataPtr + 45) != 1 ||
+                 memReadU32 mem tgt.dataPtr != 1 ||
+                 !memEq32 mem (tgt.dataPtr + 4) auth.keyPtr then (1, mem)
+              else (0, setOpt mem 0)
+            else if authType == 1 then
+              -- FreezeAccount: 82B mint, freeze_authority_option@46==1, freeze_authority@50..82==auth
+              if !validMintSize tgt.dataLen || mem (tgt.dataPtr + 45) != 1 ||
+                 memReadU32 mem (tgt.dataPtr + 46) != 1 ||
+                 !memEq32 mem (tgt.dataPtr + 50) auth.keyPtr then (1, mem)
+              else (0, setOpt mem 46)
+            else if authType == 2 then
+              -- AccountOwner: 165B acct, state@108==1, owner@32..64==auth, newOpt must be 1
+              if !validTokSize tgt.dataLen || mem (tgt.dataPtr + 108) != 1 ||
+                 !memEq32 mem (tgt.dataPtr + 32) auth.keyPtr || newOpt != 1 then (1, mem)
+              else
+                let m1 := memCopyBytes mem (tgt.dataPtr + 32) (inv.dataPtr + 3) 32
+                let m2 := memZeroBytes m1 (tgt.dataPtr + 72) 36
+                let m3 := memWriteU64 m2 (tgt.dataPtr + 121) 0
+                let m4 := if memReadU32 mem (tgt.dataPtr + 109) != 0 then
+                  memZeroBytes m3 (tgt.dataPtr + 129) 36 else m3
+                (0, m4)
+            else if authType == 3 then
+              -- CloseAccount: 165B acct, state@108==1, close-auth@133..165 if set else owner signs
+              let closeOpt := memReadU32 mem (tgt.dataPtr + 129)
+              let authOk := if closeOpt == 1 then memEq32 mem (tgt.dataPtr + 133) auth.keyPtr
+                else memEq32 mem (tgt.dataPtr + 32) auth.keyPtr
+              if !validTokSize tgt.dataLen || mem (tgt.dataPtr + 108) != 1 || !authOk then (1, mem)
+              else (0, setOpt mem 129)
+            else (1, mem)
           | _ => (1, mem)
       else if op == 18 then
         -- SPL Token v1 InitializeAccount3(owner: Pubkey): [acc(W), mint]
