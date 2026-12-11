@@ -210,6 +210,7 @@ def stmtUsesScratchR5 (alloc : AllocResult) (s : Stmt) : Bool :=
   | .binOp _ _ _ r => isNonRegLoc alloc r
   | .cmp _ _ _ r   => isNonRegLoc alloc r
   | .store _ _ _ v => isNonRegLoc alloc v
+  | .rodataLoad _ d _ _ _ => isNonRegLoc alloc d
   | _              => false
 
 /-- Check `r5` scratch safety and call callee-saved safety for statement `s` with live-after set `liveAfter`. -/
@@ -567,5 +568,70 @@ def validateSbpfProgram (entryName : String) (insns : Array Insn) (rodataSize : 
     .ok ()
   else
     .error s!"[lean-svm] post-peephole sBPF translation validation failed for '{entryName}'"
+
+/-! ### 4. Read-only `.rodata` table side certificate (lean-svm#47) -/
+
+/-- One certificate entry `(roOff, byteLen, align)` is well formed for a pool of `rodataSize`
+    bytes: element-width alignment (`1/2/4/8`), an `align`-aligned offset, a whole number of
+    elements, a non-empty span, and the whole span inside the pool. -/
+def checkRodataTable (rodataSize : Nat) (t : RodataTable) : Bool :=
+  (t.align == 1 || t.align == 2 || t.align == 4 || t.align == 8) &&
+  t.roOff.toNat % t.align == 0 &&
+  t.byteLen % t.align == 0 &&
+  decide (0 < t.byteLen) &&
+  decide (t.roOff.toNat + t.byteLen ≤ rodataSize)
+
+/-- A `.rodataLoad` is certified iff its `(roOff, nElems * stride, stride)` is a recorded table
+    entry and its element count keeps the bounds-check immediate exact. Other statements pass. -/
+def stmtRodataCertified (tables : List RodataTable) : Stmt → Bool
+  | .rodataLoad sz _ _ roOff n =>
+    decide (0 < n) && decide (n ≤ rodataMaxElems) &&
+    tables.any (fun t =>
+      t.roOff == roOff && t.align == rodataStride sz && t.byteLen == n * rodataStride sz)
+  | _ => true
+
+/-- Program-level `.rodata` certificate check: the pool stays inside the low 4 GiB window, every
+    recorded table is well formed, and every `.rodataLoad` of every function is bound to one. -/
+def checkRodataCert (prog : Program) (tables : Array RodataTable) : Bool :=
+  decide (prog.rodata.size ≤ rodataMaxPoolBytes) &&
+  tables.toList.all (checkRodataTable prog.rodata.size) &&
+  (prog.entry :: prog.helpers.toList).all fun f =>
+    f.blocks.toList.all fun blk => blk.stmts.toList.all (stmtRodataCertified tables.toList)
+
+/-- **THEOREM (`checkRodataCert` Soundness)**: every `.rodataLoad sz _ _ roOff n` of a certified
+    program reads a non-empty table of at most `rodataMaxElems` elements whose offset is
+    `stride`-aligned and whose whole span `[roOff, roOff + n * stride)` lies inside `prog.rodata`,
+    itself at most `rodataMaxPoolBytes` long. -/
+theorem checkRodataCert_sound (prog : Program) (tables : Array RodataTable)
+    (h : checkRodataCert prog tables = true) :
+    prog.rodata.size ≤ rodataMaxPoolBytes ∧
+    ∀ f ∈ prog.entry :: prog.helpers.toList, ∀ blk ∈ f.blocks.toList,
+      ∀ sz d i roOff n, Stmt.rodataLoad sz d i roOff n ∈ blk.stmts.toList →
+        0 < n ∧ n ≤ rodataMaxElems ∧ roOff.toNat % rodataStride sz = 0 ∧
+        roOff.toNat + n * rodataStride sz ≤ prog.rodata.size := by
+  unfold checkRodataCert at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+  rcases h with ⟨⟨hSize, hTables⟩, hFuncs⟩
+  refine ⟨hSize, ?_⟩
+  intro f hf blk hblk sz d i roOff n hs
+  have hStmt := hFuncs f hf blk hblk _ hs
+  simp only [stmtRodataCertified, Bool.and_eq_true, decide_eq_true_eq, List.any_eq_true,
+    beq_iff_eq] at hStmt
+  rcases hStmt with ⟨⟨hPos, hMax⟩, t, ht, ⟨hOff, hAlign⟩, hLen⟩
+  have hT := hTables t ht
+  simp only [checkRodataTable, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hT
+  rcases hT with ⟨⟨⟨⟨_, hMod⟩, _⟩, _⟩, hFit⟩
+  rw [hOff, hAlign] at hMod
+  rw [hOff, hLen] at hFit
+  exact ⟨hPos, hMax, hMod, hFit⟩
+
+/-- Fail-closed `Except` wrapper of `checkRodataCert` for the compiler drivers. -/
+def validateRodataCert (entryName : String) (prog : Program) (tables : Array RodataTable) :
+    Except String Unit :=
+  if checkRodataCert prog tables then
+    .ok ()
+  else
+    .error s!"[lean-svm] .rodata table certificate validation failed for '{entryName}'"
+
 
 end LeanSVM.Compiler

@@ -17,3 +17,4 @@ import Examples.Issue48Regression
 import Examples.Issue46Regression
 import Examples.CertifyRegression
 import Examples.ClusterCRegression
+import Examples.Issue47Regression

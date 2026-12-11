@@ -158,6 +158,12 @@ inductive Stmt where
   | stackAddr (dst : VReg) (stackOff : Int16)
   | syscall (dst? : Option VReg) (sym : String) (args : Array VReg)
   | call (dst? : Option VReg) (fnLabel : String) (args : Array VReg)
+  /-- Read-only `.rodata` table lookup (lean-svm#47): element `idx` (width `sz`, little-endian,
+      zero-extended) of the `nElems`-element table interned at pool offset `roOff`. Total: reads the
+      immutable program image (`IRState.rodataBytes`), never `IRState.mem`, and yields `0` when
+      `idx ≥ nElems`. `CodeGen` emits an unguarded `ldx`, so `Lower` always dominates it by an
+      explicit `idx < nElems` branch. -/
+  | rodataLoad (sz : SBPF.MemSize) (dst idx : VReg) (roOff : UInt32) (nElems : Nat)
   deriving Repr, BEq, Inhabited
 
 /-- SSA basic block terminator (supports block parameters for zero-overhead SSA). -/
@@ -205,10 +211,63 @@ def RodataPool.internString (pool : RodataPool) (s : String) : RodataPool × UIn
   let (pool', off) := pool.internBytes utf8
   (pool', off, utf8.size.toUInt64)
 
+/-- `log2` of the element byte width of a `.rodataLoad` (`lsh64` scale of the index). -/
+def rodataShift : SBPF.MemSize → Nat
+  | .b1 => 0
+  | .b2 => 1
+  | .b4 => 2
+  | .b8 => 3
+
+/-- Element byte width (`= 2 ^ rodataShift sz`), which is also the required table alignment. -/
+def rodataStride : SBPF.MemSize → Nat
+  | .b1 => 1
+  | .b2 => 2
+  | .b4 => 4
+  | .b8 => 8
+
+/-- Largest table element count: keeps `Int32.ofNat n` exact under `signExt32` in the
+    `brCmpImm .uge idx n` bounds branch (lean-svm#47). -/
+def rodataMaxElems : Nat := 2147483647
+
+/-- Largest `.rodata` pool size accepted once a table is interned: the image mapped at VA `0`
+    (8-byte prefix, pool, tail padding) then stays inside the low 4 GiB window. -/
+def rodataMaxPoolBytes : Nat := 2147483648
+
+/-- Side certificate entry for one interned read-only table: pool span `[roOff, roOff + byteLen)`
+    aligned to `align` (the element width). -/
+structure RodataTable where
+  roOff   : UInt32
+  byteLen : Nat
+  align   : Nat
+  deriving Repr, BEq, DecidableEq, Inhabited
+
+/-- Intern a little-endian table image at an `align`-aligned pool offset. Zero padding is inserted
+    before the table (never part of the dedup key), an equal earlier blob is reused only when its
+    offset is already `align`-aligned, and pools that would leave the 4 GiB window are rejected. -/
+def RodataPool.internTable (pool : RodataPool) (data : ByteArray) (align : Nat) :
+    Except String (RodataPool × UInt32) :=
+  if align = 0 then .error "rodata table alignment must be positive"
+  else if pool.bytes.size > rodataMaxPoolBytes then
+    .error s!".rodata pool already exceeds {rodataMaxPoolBytes} bytes"
+  else
+    match pool.entries.find? (fun p => p.1 == data && p.2.toNat % align == 0) with
+    | some (_, off) => .ok (pool, off)
+    | none =>
+      let pad := (align - pool.bytes.size % align) % align
+      let off := pool.bytes.size + pad
+      if off + data.size > rodataMaxPoolBytes then
+        .error s!".rodata pool would exceed {rodataMaxPoolBytes} bytes"
+      else
+        let padded := pool.bytes ++ ByteArray.mk (Array.replicate pad 0)
+        .ok ({ bytes := padded ++ data, entries := (data, off.toUInt32) :: pool.entries },
+          off.toUInt32)
+
 structure Program where
   entry   : Func
   helpers : Array Func := #[]
   rodata  : ByteArray
+  /-- Side certificate of every read-only table `Lower` interned in `rodata` (lean-svm#47). -/
+  rodataTables : Array RodataTable := #[]
 
 /-! ### Statement / Terminator Queries -/
 
@@ -229,6 +288,7 @@ def Stmt.defReg? : Stmt → Option VReg
   | .stackAddr d _         => some d
   | .syscall d? _ _        => d?
   | .call d? _ _           => d?
+  | .rodataLoad _ d _ _ _  => some d
 
 def Stmt.hasSideEffect : Stmt → Bool
   | .binOp op _ _ _   => op.mayTrap
@@ -240,6 +300,7 @@ def Stmt.hasSideEffect : Stmt → Bool
   | .storeStackImm .. => true
   | .syscall ..       => true
   | .call ..          => true
+  | .rodataLoad ..    => true -- unguarded `ldx` in `CodeGen`: never dropped or speculated
   | _                 => false
 
 def Stmt.isCallLike : Stmt → Bool
@@ -263,6 +324,7 @@ def Stmt.usedRegs : Stmt → Array VReg
   | .stackAddr _ _         => #[]
   | .syscall _ _ args      => args
   | .call _ _ args         => args
+  | .rodataLoad _ _ i _ _  => #[i]
 
 def Term.usedRegs : Term → Array VReg
   | .jmp _ args                     => args
@@ -304,6 +366,7 @@ def formatStmt : Stmt → String
   | .syscall (some d) s a  => s!"  v{d} = syscall {s}({fmtVRegs a})"
   | .call none s a         => s!"  call {s}({fmtVRegs a})"
   | .call (some d) s a     => s!"  v{d} = call {s}({fmtVRegs a})"
+  | .rodataLoad sz d i off n => s!"  v{d} = rodata.{repr sz} [.rodata+{off} + v{i}*{rodataStride sz}] (n={n})"
 
 def formatTerm : Term → String
   | .jmp t a              => s!"  jmp bb{t}({fmtVRegs a})"

@@ -561,6 +561,16 @@ theorem checkStmtBytesLoaded_sound {p : Svm.Program} {rodataBase : UInt64} {f : 
       injection h with hEq; subst hEq
       exact ⟨checkStraightBytesAt_sound _ _ hC, rfl⟩
     · cases h
+  | rodataLoad _ _ _ _ _ =>
+    unfold checkStmtBytesLoaded at h
+    unfold StmtBytesLoaded
+    dsimp only at h ⊢
+    split at h
+    · rename_i hC
+      injection h with hEq
+      subst hEq
+      exact ⟨checkStraightBytesAt_sound _ _ hC, rfl⟩
+    · cases h
 
 def checkStmtListBytesLoaded (p : Svm.Program) (rodataBase : UInt64) (f : Func) (alloc : AllocResult)
     (funcEntryPc : String → Nat) : Nat → List Stmt → Option Nat

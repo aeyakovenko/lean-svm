@@ -795,7 +795,7 @@ theorem prod_opt_always_terminates_and_monotonic {σ : Type} (sys : IRSyscallSem
         simp only [arrSz2, beq_self_eq_true, Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte, evalIRProgBlocks.evalIRProgStmts, add64_ne_div64, add64_ne_mod64, add64_ne_div32, add64_ne_mod32, evalBinImm_add64, Bool.false_or, Bool.false_and, evalIRStmt, evalIRTerm, sx32_m1,
           IRState.setVReg, prodOpt_find_8, bindBP2]
         simpa [s3, s2, s1, p46, IRState.setVReg, hMem] using hRun
-  let st0 := initFuncIRState prodOptEntry [inputPtr] mem sp ro
+  let st0 := initFuncIRState prodOptEntry [inputPtr] mem sp ro ByteArray.empty
   have hSt0V0 : st0.vregs 0 = inputPtr := by simp [st0, initFuncIRState, prodOptEntry, LowerProofs.bindParallelVals, IRState.setVReg]
   have hSt0Mem : st0.mem = mem := rfl
   by_cases hLt1 : loadBytes mem inputPtr .b8 < 1
@@ -1189,7 +1189,7 @@ theorem prod_solanaM_exact_equiv_all_inputs
         simp [Bind.bind, SolanaM.bind, SolanaM.require, SolanaM.fail, hNotGe1]
       rw [hRunSol]
       refine ⟨rfl, fun {σ} sys env => ⟨2, ?_⟩⟩
-      let st0 := initFuncIRState prodOptEntry [inputPtr] s.mem sp 0
+      let st0 := initFuncIRState prodOptEntry [inputPtr] s.mem sp 0 ByteArray.empty
       have hSt0V0 : st0.vregs 0 = inputPtr := by
         simp [st0, initFuncIRState, prodOptEntry, LowerProofs.bindParallelVals, IRState.setVReg]
       have hSt0Mem : st0.mem = s.mem := rfl
@@ -1220,7 +1220,7 @@ theorem prod_solanaM_exact_equiv_all_inputs
       dsimp only at hProc
       rcases hProc with ⟨hRv, hMemEq, hMetaEq⟩
       refine ⟨hMetaEq, fun {σ} sys env => ?_⟩
-      let st0 := initFuncIRState prodOptEntry [inputPtr] s.mem sp 0
+      let st0 := initFuncIRState prodOptEntry [inputPtr] s.mem sp 0 ByteArray.empty
       have hSt0V0 : st0.vregs 0 = inputPtr := by
         simp [st0, initFuncIRState, prodOptEntry, LowerProofs.bindParallelVals, IRState.setVReg]
       have hSt0Mem : st0.mem = s.mem := rfl
@@ -1316,6 +1316,11 @@ theorem prod_solanaM_exact_equiv_all_inputs
     prodRawProg prodOptProg prodOptCert prod_validate_opt).2.1
     fuelOpt inputPtr s.mem sp 0 s.toMeta _ _ _ (by rw [hMeta]; exact hOptSol)
 
+/-- The production counter program reads no `.rodata` table (lean-svm#47), kernel-checked. -/
+private theorem prodOptProg_rodataFree :
+    (prodOptProg.entry :: prodOptProg.helpers.toList).all funcRodataFree = true := by
+  decide +kernel
+
 /-- **HEADLINE REAL-`SolanaM` → SHIPPED 1,160-BYTE ELF THEOREM (`prod_elf_matches_solanaM_all_inputs`)**:
     For **EVERY** `Svm.Program` `p` loaded from the actual shipped 1,160-byte `prodElfBytes`
     (`p.version = .v3`, `p.entryPc = 0`, `p.text = prodTextWords`), **EVERY** `Svm.SyscallHandler σ`,
@@ -1349,12 +1354,15 @@ theorem prod_elf_matches_solanaM_all_inputs {σ : Type}
   rcases (prod_solanaM_exact_equiv_all_inputs (mst0.regs Reg.r1) (mst0.regs Reg.r10) s).2.1 sys env with
     ⟨fuel, hEval⟩
   have hLoaded := prod_bytes_loaded_of_text hVer hEp hTxt
-  have hNoSpill : NoSpillsProg prodOptProg (fun _ => (0, 0)) := fun _ _ => Nat.le_refl 0
+  have hNoSpill : NoSpillsProg prodOptProg (fun _ => (0, 0)) :=
+    ⟨fun _ _ => Nat.le_refl 0, fun f hf => List.all_eq_true.mp prodOptProg_rodataFree f hf⟩
   have hSafe : TraceSpillSafe prodOptProg sys (fun _ => (0, 0)) fuel prodOptProg.entry 0
-      (initFuncIRState prodOptProg.entry [mst0.regs Reg.r1] s.mem (mst0.regs Reg.r10) 0) env 0 (fun _ => False) :=
+      (initFuncIRState prodOptProg.entry [mst0.regs Reg.r1] s.mem (mst0.regs Reg.r10) 0
+        prodOptProg.rodata) env 0 (fun _ => False) :=
     traceSpillSafe_of_noSpills_leafHelpers prodOptProg sys (fun _ => (0, 0))
       hNoSpill (fun _ hm => by cases hm) fuel prodOptProg.entry 0
-      (initFuncIRState prodOptProg.entry [mst0.regs Reg.r1] s.mem (mst0.regs Reg.r10) 0) env 0 (fun _ => False)
+      (initFuncIRState prodOptProg.entry [mst0.regs Reg.r1] s.mem (mst0.regs Reg.r10) 0
+        prodOptProg.rodata) env 0 (fun _ => False)
       (List.mem_cons_self ..) (fun _ hF => hF) ⟨by decide, Or.inr (by decide)⟩
   exact evalIRProg_refines_svm_exit_static p h prodOptProg sys prodEntryCert []
     prodEntryPc prodBlockPc (fun _ => (0, 0)) fuel (mst0.regs Reg.r1) (mst0.regs Reg.r10) 0
@@ -1404,12 +1412,15 @@ theorem prod_elf_universal_exit_monotonicity {σ : Type}
   rcases prod_opt_always_terminates_and_monotonic sys (mst0.regs Reg.r1) mst0.mem (mst0.regs Reg.r10) 0 env with
     ⟨fuel, rv, irMem', hEval, hPost⟩
   have hLoaded := prod_bytes_loaded_of_text hVer hEp hTxt
-  have hNoSpill : NoSpillsProg prodOptProg (fun _ => (0, 0)) := fun _ _ => Nat.le_refl 0
+  have hNoSpill : NoSpillsProg prodOptProg (fun _ => (0, 0)) :=
+    ⟨fun _ _ => Nat.le_refl 0, fun f hf => List.all_eq_true.mp prodOptProg_rodataFree f hf⟩
   have hSafe : TraceSpillSafe prodOptProg sys (fun _ => (0, 0)) fuel prodOptProg.entry 0
-      (initFuncIRState prodOptProg.entry [mst0.regs Reg.r1] mst0.mem (mst0.regs Reg.r10) 0) env 0 (fun _ => False) :=
+      (initFuncIRState prodOptProg.entry [mst0.regs Reg.r1] mst0.mem (mst0.regs Reg.r10) 0
+        prodOptProg.rodata) env 0 (fun _ => False) :=
     traceSpillSafe_of_noSpills_leafHelpers prodOptProg sys (fun _ => (0, 0))
       hNoSpill (fun _ hm => by cases hm) fuel prodOptProg.entry 0
-      (initFuncIRState prodOptProg.entry [mst0.regs Reg.r1] mst0.mem (mst0.regs Reg.r10) 0) env 0 (fun _ => False)
+      (initFuncIRState prodOptProg.entry [mst0.regs Reg.r1] mst0.mem (mst0.regs Reg.r10) 0
+        prodOptProg.rodata) env 0 (fun _ => False)
       (List.mem_cons_self ..) (fun _ hF => hF) ⟨by decide, Or.inr (by decide)⟩
   rcases evalIRProg_refines_svm_exit_static p h prodOptProg sys prodEntryCert []
       prodEntryPc prodBlockPc (fun _ => (0, 0)) fuel (mst0.regs Reg.r1) (mst0.regs Reg.r10) 0

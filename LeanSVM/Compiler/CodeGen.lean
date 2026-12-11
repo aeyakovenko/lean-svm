@@ -125,6 +125,13 @@ private def emitEdgeMoves (alloc : AllocResult) (blkMap : Std.HashMap BlockId Bl
         moves := moves.push (getLoc alloc tgtBlk.params[i]!, getLoc alloc args[i]!)
       return emitParallelLocMoves moves Reg.r0 Reg.r5 out
 
+/-- Scale a `.rodataLoad` index held in `d` by the element width (`lsh64` by `log2 stride`). Byte
+    tables need no shift. -/
+def emitRodataScale (sz : MemSize) (d : Reg) (acc : Array Insn) : Array Insn :=
+  match sz with
+  | .b1 => acc
+  | _ => acc.push (.alu64Imm .lsh d (Int32.ofNat (rodataShift sz)))
+
 /-- Emit sBPF instructions for a single IR statement. -/
 def emitStmt (f : Func) (alloc : AllocResult) (stmt : Stmt) (cmpCounter : Nat) (out : Array Insn) :
     Array Insn × Nat :=
@@ -318,6 +325,22 @@ def emitStmt (f : Func) (alloc : AllocResult) (stmt : Stmt) (cmpCounter : Nat) (
       | some d => storeVReg alloc d Reg.r0 o2
       | none => o2
     (o3, cmpCounter)
+  | .rodataLoad sz dst idx roOff _ =>
+    -- lean-svm#47: `addr = (idx <<< log2 stride) + (rodataBase + roOff)`, then one unguarded `ldx`.
+    -- `Lower` dominates this statement by the `idx < nElems` branch.
+    match getLoc alloc dst with
+    | .reg dr =>
+      let (ir, o1) := loadVReg alloc idx dr out
+      let o2 := if dr == ir then o1 else o1.push (.alu64Reg .mov dr ir)
+      let o3 := (emitRodataScale sz dr o2).push (.lddwRodata Reg.r0 roOff)
+      (o3.push (.alu64Reg .add dr Reg.r0) |>.push (.ldx sz dr dr 0), cmpCounter)
+    | .stack soff =>
+      let (ir, o1) := loadVReg alloc idx Reg.r0 out
+      let o2 := if ir == Reg.r0 then o1 else o1.push (.alu64Reg .mov Reg.r0 ir)
+      let o3 := (emitRodataScale sz Reg.r0 o2).push (.lddwRodata Reg.r5 roOff)
+      (o3.push (.alu64Reg .add Reg.r0 Reg.r5) |>.push (.ldx sz Reg.r0 Reg.r0 0)
+        |>.push (.stx .b8 Reg.r10 Reg.r0 soff), cmpCounter)
+    | .imm _ => (out, cmpCounter)
 
 /-- Generate sBPF machine instructions for a single SSA `Func` given a pre-computed `AllocResult`. -/
 def generateFuncCodeWithAlloc (f : Func) (alloc : AllocResult) : Array Insn := Id.run do

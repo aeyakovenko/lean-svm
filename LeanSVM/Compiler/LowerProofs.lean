@@ -64,6 +64,9 @@ structure IRState where
   mem        : UInt64 → UInt8
   stackPtr   : UInt64
   rodataBase : UInt64
+  /-- Immutable `.rodata` pool image (`Program.rodata`) read by `.rodataLoad` (lean-svm#47). No
+      statement, store, call or syscall ever changes it. -/
+  rodataBytes : ByteArray
 
 def IRState.setVReg (st : IRState) (r : VReg) (v : UInt64) : IRState :=
   { st with vregs := fun r' => if r' == r then v else st.vregs r' }
@@ -87,6 +90,12 @@ def IRState.setMem (st : IRState) (m : UInt64 → UInt8) : IRState :=
 
 @[simp] theorem IRState.setVReg_rodata (st : IRState) (r : VReg) (v : UInt64) :
     (st.setVReg r v).rodataBase = st.rodataBase := rfl
+
+@[simp] theorem IRState.setVReg_rodataBytes (st : IRState) (r : VReg) (v : UInt64) :
+    (st.setVReg r v).rodataBytes = st.rodataBytes := rfl
+
+@[simp] theorem IRState.setMem_rodataBytes (st : IRState) (m : UInt64 → UInt8) :
+    (st.setMem m).rodataBytes = st.rodataBytes := rfl
 
 @[simp] theorem IRState.setMem_vregs (st : IRState) (m : UInt64 → UInt8) :
     (st.setMem m).vregs = st.vregs := rfl
@@ -128,6 +137,14 @@ def bindBlockParams (params args : Array VReg) (st : IRState) : IRState :=
 
 @[simp] theorem bindParallelVals_rodata (st : IRState) (bs : List (VReg × UInt64)) :
     (bindParallelVals st bs).rodataBase = st.rodataBase := by
+  induction bs generalizing st with
+  | nil => rfl
+  | cons kv rest ih =>
+    rcases kv with ⟨p, v⟩
+    exact ih (st.setVReg p v)
+
+@[simp] theorem bindParallelVals_rodataBytes (st : IRState) (bs : List (VReg × UInt64)) :
+    (bindParallelVals st bs).rodataBytes = st.rodataBytes := by
   induction bs generalizing st with
   | nil => rfl
   | cons kv rest ih =>
@@ -179,6 +196,22 @@ theorem bindParallelVals_vregs_mem_nodup (st : IRState) (ps : List VReg) (vs : L
 @[simp] theorem bindBlockParams_singleton (p a : VReg) (st : IRState) :
     bindBlockParams #[p] #[a] st = st.setVReg p (st.vregs a) := rfl
 
+/-- Byte `i` of the immutable `.rodata` pool image (`0` past its end). -/
+def rodataByte (ro : ByteArray) (i : Nat) : UInt8 := ro.data.getD i 0
+
+/-- Value of `.rodataLoad sz _ idx roOff n` over the immutable pool image `ro` (lean-svm#47):
+    the little-endian zero-extended `sz`-wide element at pool offset `roOff + idx * stride` when
+    `idx < n`, and `0` otherwise. Offsets are exact naturals (no wraparound) and no mutable
+    memory is consulted. -/
+def rodataLoadVal (ro : ByteArray) (sz : MemSize) (roOff : UInt32) (n : Nat) (idx : UInt64) : UInt64 :=
+  if idx.toNat < n then
+    loadBytes (fun a => rodataByte ro (roOff.toNat + idx.toNat * rodataStride sz + a.toNat)) 0 sz
+  else 0
+
+@[simp] theorem rodataLoadVal_oob (ro : ByteArray) (sz : MemSize) (roOff : UInt32) (n : Nat)
+    (idx : UInt64) (h : n ≤ idx.toNat) : rodataLoadVal ro sz roOff n idx = 0 := by
+  simp [rodataLoadVal, Nat.not_lt.mpr h]
+
 /-- Small-step operational semantics of a single `SbfIR` statement.
     Returns `none` on hardware-trapping division/modulo by zero or external calls/syscalls. -/
 def evalIRStmt (s : Stmt) (st : IRState) : Option IRState :=
@@ -212,6 +245,8 @@ def evalIRStmt (s : Stmt) (st : IRState) : Option IRState :=
   | .stackAddr d off =>
     some (st.setVReg d (st.stackPtr + signExt16 off))
   | .syscall .. | .call .. => none
+  | .rodataLoad sz d idx roOff n =>
+    some (st.setVReg d (rodataLoadVal st.rodataBytes sz roOff n (st.vregs idx)))
 
 /-- Sequential evaluation of a list of `SbfIR` statements. -/
 def evalIRStmts : List Stmt → IRState → Option IRState
@@ -597,6 +632,10 @@ theorem packValToLayout_width_exact : ∀ (v : Val) (layout : ValLayout) (st st'
     | strLit _ _ => dsimp only at h; rw [lowerM_throw_eq] at h; cases h
     | structVal _ => dsimp only at h; rw [lowerM_throw_eq] at h; cases h
     | fnRef _ => dsimp only at h; rw [lowerM_throw_eq] at h; cases h
+    | tableRef _ =>
+      dsimp only at h
+      rw [lowerM_throw_eq] at h
+      cases h
   | v, .struct fieldLayouts, st, st', regs, h => by
     unfold packValToLayout at h; dsimp only at h
     cases v with
@@ -646,6 +685,10 @@ theorem packValToLayout_width_exact : ∀ (v : Val) (layout : ValLayout) (st st'
     | strLit _ _ => dsimp only at h; rw [lowerM_throw_eq] at h; cases h
     | dynCtor _ _ _ => dsimp only at h; rw [lowerM_throw_eq] at h; cases h
     | fnRef _ => dsimp only at h; rw [lowerM_throw_eq] at h; cases h
+    | tableRef _ =>
+      dsimp only at h
+      rw [lowerM_throw_eq] at h
+      cases h
   | v, .taggedSum ctorLayouts maxPay, st, st', regs, h => by
     unfold packValToLayout at h; dsimp only at h
     cases v with
@@ -695,6 +738,10 @@ theorem packValToLayout_width_exact : ∀ (v : Val) (layout : ValLayout) (st st'
     | strLit _ _ => dsimp only at h; rw [lowerM_throw_eq] at h; cases h
     | structVal _ => dsimp only at h; rw [lowerM_throw_eq] at h; cases h
     | fnRef _ => dsimp only at h; rw [lowerM_throw_eq] at h; cases h
+    | tableRef _ =>
+      dsimp only at h
+      rw [lowerM_throw_eq] at h
+      cases h
 termination_by _ layout _ _ _ _ => sizeOf layout
 decreasing_by
   all_goals simp_wf
@@ -2737,6 +2784,7 @@ def isStraightIRStmt : Stmt → Bool
   | .neg64 _ _ | .load _ _ _ _ | .store _ _ _ _ | .storeImm _ _ _ _
   | .loadStack _ _ _ | .storeStack _ _ _ | .storeStackImm _ _ _ | .stackAddr _ _ => true
   | .cmp .. | .syscall .. | .call .. => false
+  | .rodataLoad .. => false -- needs the `.rodata` mirror side condition: handled on its own path
 
 /-- True iff `s` is any intra-procedural `SbfIR` statement (including `.cmp`, excluding external
     `.syscall`/`.call`). -/
@@ -3135,6 +3183,7 @@ private theorem emitStmt_noStore_of_nonMem (f : Func) (alloc : AllocResult) (s :
   | cmp _ _ _ _ => simp [isStraightIRStmt] at hStraight
   | syscall _ _ _ => simp [isStraightIRStmt] at hStraight
   | call _ _ _ => simp [isStraightIRStmt] at hStraight
+  | rodataLoad _ _ _ _ _ => simp [isStraightIRStmt] at hStraight
 
 private theorem array_push_append (a b : Array α) (x : α) :
     (a ++ b).push x = a ++ b.push x :=
@@ -3402,6 +3451,7 @@ private theorem emitStmt_append_straight (f : Func) (alloc : AllocResult) (s : S
   | cmp _ _ _ _ => simp [isStraightIRStmt] at hs
   | syscall _ _ _ => simp [isStraightIRStmt] at hs
   | call _ _ _ => simp [isStraightIRStmt] at hs
+  | rodataLoad _ _ _ _ _ => simp [isStraightIRStmt] at hs
 
 theorem emitStmtList_cons_straight (f : Func) (alloc : AllocResult) (s : Stmt) (rest : List Stmt)
     (hs : isStraightIRStmt s = true) (hRest : ∀ t ∈ rest, isStraightIRStmt t = true) (cnt : Nat) :
@@ -3754,6 +3804,7 @@ theorem evalIRStmt_refines_emitStmt (f : Func) (alloc : AllocResult)
   | cmp _ _ _ _ => simp [isStraightIRStmt] at hsStraight
   | syscall _ _ _ => simp [isStraightIRStmt] at hsStraight
   | call _ _ _ => simp [isStraightIRStmt] at hsStraight
+  | rodataLoad _ _ _ _ _ => simp [isStraightIRStmt] at hsStraight
 
 private theorem checkStmtsBackward_cons_some (base total : Nat) (alloc : AllocResult)
     (s : Stmt) (rest : List Stmt) (liveAfter liveRes : List VReg)
@@ -4495,7 +4546,7 @@ theorem evalIRStmt_vreg_of_defReg_ne (s : Stmt) (st st' : IRState) (r : VReg)
   | syscall _ _ _ | call _ _ _ =>
     simp only [evalIRStmt] at hExec; cases hExec
   | constImm d _ | constRodata d _ | mov d _ | neg64 d _ | cmp _ d _ _ | load _ d _ _
-  | loadStack _ d _ | stackAddr d _ =>
+  | loadStack _ d _ | stackAddr d _ | rodataLoad _ d _ _ _ =>
     simp only [Stmt.defReg?, ne_eq, Option.some.injEq] at hNe
     simp only [evalIRStmt, Option.some.injEq] at hExec
     rw [← hExec, IRState.setVReg_ne _ d r _ (Ne.symm hNe)]

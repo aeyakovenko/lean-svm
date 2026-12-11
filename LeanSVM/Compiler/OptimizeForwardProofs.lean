@@ -911,9 +911,9 @@ theorem checkSwitchDispatchStep_sound {σ : Type} (sys : IRSyscallSem σ) (f f' 
   have hInitEq : ∀ args mem sp ro, initFuncIRState f args mem sp ro = initFuncIRState f' args mem sp ro := by
     intro args mem sp ro; unfold initFuncIRState; rw [hPar]
   constructor
-  · intro fuel args mem sp ro env rv mem' env' h
+  · intro fuel args mem sp ro rb env rv mem' env' h
     rw [← hInitEq]; exact hSimFwd P fuel 0 _ env rv mem' env' h
-  · intro fuel args mem sp ro env rv mem' env' h
+  · intro fuel args mem sp ro rb env rv mem' env' h
     rw [hInitEq]; exact hSimBwd P fuel 0 b01 _ env rv mem' env' hf01 h
 
 end LeanSVM.Compiler.OptimizeProofs

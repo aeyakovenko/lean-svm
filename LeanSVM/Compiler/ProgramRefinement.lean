@@ -1262,8 +1262,8 @@ def evalCallArgs (irst : IRState) (args : Array VReg) :
 
 /-- Bind a function's `params` from incoming register arguments `(r1..r5)` into a fresh `IRState`. -/
 def initFuncIRState (f : Func) (args : List UInt64) (mem : UInt64 → UInt8)
-    (stackPtr rodataBase : UInt64) : IRState :=
-  let st0 : IRState := { vregs := fun _ => 0, mem, stackPtr, rodataBase }
+    (stackPtr rodataBase : UInt64) (rodataBytes : ByteArray) : IRState :=
+  let st0 : IRState := { vregs := fun _ => 0, mem, stackPtr, rodataBase, rodataBytes }
   bindParallelVals st0 (f.params.toList.zip args)
 
 /-- Fuel-indexed full operational semantics for a multi-function `Program` with:
@@ -1310,7 +1310,7 @@ where
         | some hf =>
           if args.size == hf.params.size then
             let calleeSt := initFuncIRState hf (args.toList.map irst.vregs)
-              irst.mem (irst.stackPtr + 4096) irst.rodataBase
+              irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
             match evalIRProgBlocks prog sys hf fuel 0 calleeSt env with
             | .stuck => none
             | .halted rv mem' env' =>
@@ -1328,7 +1328,7 @@ where
 def evalIRProg {σ : Type} (prog : Program) (sys : IRSyscallSem σ) (fuel : Nat)
     (inputPtr : UInt64) (mem : UInt64 → UInt8) (stackPtr rodataBase : UInt64) (env : σ) :
     IRProgOutcome σ :=
-  let st0 := initFuncIRState prog.entry [inputPtr] mem stackPtr rodataBase
+  let st0 := initFuncIRState prog.entry [inputPtr] mem stackPtr rodataBase prog.rodata
   evalIRProgBlocks prog sys prog.entry fuel 0 st0 env
 
 /-! ## 4. Spill-Aware Refinement Relation & Full-Program Validator -/
@@ -1815,9 +1815,267 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
   | cmp _ _ _ _ => simp [isStraightIRStmt] at hsStraight
   | syscall _ _ _ => simp [isStraightIRStmt] at hsStraight
   | call _ _ _ => simp [isStraightIRStmt] at hsStraight
+  | rodataLoad _ _ _ _ _ => simp [isStraightIRStmt] at hsStraight
+
+/-! ### `.rodataLoad` codegen soundness (lean-svm#47) -/
+
+/-- Index scaled by the element width, exactly as `CodeGen` computes it (`lsh64` by `log2 stride`,
+    or no shift for byte tables). -/
+def rodataScaled (sz : MemSize) (idx : UInt64) : UInt64 :=
+  match sz with
+  | .b1 => idx
+  | .b2 => idx <<< 1
+  | .b4 => idx <<< 2
+  | .b8 => idx <<< 3
+
+/-- Virtual address the `ldx` emitted for `.rodataLoad sz _ idx roOff _` reads. -/
+def rodataAddr (rodataBase : UInt64) (sz : MemSize) (roOff : UInt32) (idx : UInt64) : UInt64 :=
+  rodataScaled sz idx + (rodataBase + roOff.toUInt64)
+
+private theorem signExt16_zero_add (a : UInt64) : a + signExt16 0 = a := by
+  have h : signExt16 0 = 0 := by decide
+  rw [h, UInt64.add_zero]
+
+/-- Executing the scaling prefix of `.rodataLoad` leaves `d = rodataScaled sz (regs d)`. -/
+private theorem rodataScale_exec (sz : MemSize) (d : Reg) (acc : Array Insn) (st : MachState) :
+    let st1 := execStraight acc.toList st
+    let st' := execStraight (emitRodataScale sz d acc).toList st
+    st'.regs d = rodataScaled sz (st1.regs d) ∧
+    (∀ r', r' ≠ d → st'.regs r' = st1.regs r') ∧
+    st'.mem = st1.mem ∧ st'.rodataBase = st1.rodataBase := by
+  cases sz with
+  | b1 => exact ⟨rfl, fun _ _ => rfl, rfl, rfl⟩
+  | b2 =>
+    simp only [emitRodataScale, Array.toList_push, execStraight_append, execStraight_cons,
+      execStraight_nil, execInsn, setReg_same, setReg_mem, setReg_rodata, rodataScaled, rodataShift,
+      evalAlu64]
+    exact ⟨rfl, fun r' hr => setReg_ne _ d r' _ hr, trivial, trivial⟩
+  | b4 =>
+    simp only [emitRodataScale, Array.toList_push, execStraight_append, execStraight_cons,
+      execStraight_nil, execInsn, setReg_same, setReg_mem, setReg_rodata, rodataScaled, rodataShift,
+      evalAlu64]
+    exact ⟨rfl, fun r' hr => setReg_ne _ d r' _ hr, trivial, trivial⟩
+  | b8 =>
+    simp only [emitRodataScale, Array.toList_push, execStraight_append, execStraight_cons,
+      execStraight_nil, execInsn, setReg_same, setReg_mem, setReg_rodata, rodataScaled, rodataShift,
+      evalAlu64]
+    exact ⟨rfl, fun r' hr => setReg_ne _ d r' _ hr, trivial, trivial⟩
+
+
+/-- `CodeGen.emitStmt .rodataLoad` with a register destination (lean-svm#47): `[mov] [lsh]
+    lddwRodata r0, add, ldx` leaves the element in `dr`, clobbering only `r0` and `dr`. -/
+theorem emitStmt_rodataLoad_reg_sound (f : Func) (alloc : AllocResult) (sz : MemSize)
+    (dst idx : VReg) (roOff : UInt32) (n : Nat) (cnt : Nat) (st : MachState) (dr : Reg)
+    (hdst : getLoc alloc dst = .reg dr) (hdr0 : dr ≠ Reg.r0) :
+    let (insns, _) := emitStmt f alloc (.rodataLoad sz dst idx roOff n) cnt #[]
+    let st' := execStraight insns.toList st
+    st'.regs dr =
+      loadBytes st.mem (rodataAddr st.rodataBase sz roOff (readLoc st (getLoc alloc idx))) sz ∧
+    (∀ r', r' ≠ Reg.r0 → r' ≠ dr → st'.regs r' = st.regs r') ∧
+    st'.mem = st.mem := by
+  simp only [emitStmt, hdst]
+  have hL := loadVReg_sound alloc idx dr st
+  rcases hp : loadVReg alloc idx dr #[] with ⟨ir, o1⟩
+  rw [hp] at hL
+  dsimp only at hL
+  -- state after the optional `mov dr, ir`
+  have hMov : ∀ (o2 : Array Insn), o2 = (if dr == ir then o1 else o1.push (.alu64Reg .mov dr ir)) →
+      (execStraight o2.toList st).regs dr = readLoc st (getLoc alloc idx) ∧
+      (∀ r', r' ≠ dr → (execStraight o2.toList st).regs r' = st.regs r') ∧
+      (execStraight o2.toList st).mem = st.mem ∧
+      (execStraight o2.toList st).rodataBase = st.rodataBase := by
+    intro o2 ho2
+    cases hEq : (dr == ir) with
+    | true =>
+      have hdi : dr = ir := eq_of_beq hEq
+      rw [ho2]
+      simp only [hEq, ↓reduceIte]
+      rw [hdi]
+      exact ⟨hL.1, fun r' hr => hL.2.1 r' (hdi ▸ hr), hL.2.2.1, hL.2.2.2⟩
+    | false =>
+      rw [ho2]
+      simp only [hEq, Bool.false_eq_true, ↓reduceIte, Array.toList_push, execStraight_append,
+        execStraight_cons, execStraight_nil, execInsn, evalAlu64, setReg_same, setReg_mem,
+        setReg_rodata, hL.1, hL.2.2.1, hL.2.2.2, true_and, and_true]
+      intro r' hr
+      rw [setReg_ne _ dr r' _ hr]
+      exact hL.2.1 r' hr
+  have hM := hMov _ rfl
+  have hS := rodataScale_exec sz dr (if dr == ir then o1 else o1.push (.alu64Reg .mov dr ir)) st
+  dsimp only at hS
+  dsimp only
+  rw [Array.toList_push, execStraight_append, Array.toList_push, execStraight_append,
+    Array.toList_push, execStraight_append]
+  simp only [execStraight_cons, execStraight_nil, execInsn, evalAlu64, readLoc, setReg_same,
+    setReg_mem, setReg_ne _ Reg.r0 dr _ hdr0, hS.1, hS.2.2.1, hS.2.2.2, hM.1,
+    hM.2.2.1, hM.2.2.2, signExt16_zero_add, rodataAddr, true_and, and_true]
+  intro r' hr0 hne
+  rw [setReg_ne _ dr r' _ hne, setReg_ne _ dr r' _ hne, setReg_ne _ Reg.r0 r' _ hr0,
+    hS.2.1 r' hne, hM.2.1 r' hne]
+
+/-- `CodeGen.emitStmt .rodataLoad` with a spilled destination (lean-svm#47): `[mov] [lsh]
+    lddwRodata r5, add, ldx, stx` leaves the element in the spill slot, clobbering only `r0`, `r5`
+    and that slot. -/
+theorem emitStmt_rodataLoad_stack_sound (f : Func) (alloc : AllocResult) (sz : MemSize)
+    (dst idx : VReg) (roOff : UInt32) (n : Nat) (cnt : Nat) (st : MachState) (soff : Int16)
+    (hdst : getLoc alloc dst = .stack soff) :
+    let (insns, _) := emitStmt f alloc (.rodataLoad sz dst idx roOff n) cnt #[]
+    let st' := execStraight insns.toList st
+    readLoc st' (.stack soff) =
+      loadBytes st.mem (rodataAddr st.rodataBase sz roOff (readLoc st (getLoc alloc idx))) sz ∧
+    (∀ r', r' ≠ Reg.r0 → r' ≠ Reg.r5 → st'.regs r' = st.regs r') ∧
+    (∀ o, Int.natAbs (o.toInt - soff.toInt) ≥ 8 → readLoc st' (.stack o) = readLoc st (.stack o)) ∧
+    (∃ v, st'.mem = storeBytes st.mem (st.regs Reg.r10 + signExt16 soff) .b8 v) := by
+  simp only [emitStmt, hdst]
+  have hL := loadVReg_sound alloc idx Reg.r0 st
+  rcases hp : loadVReg alloc idx Reg.r0 #[] with ⟨ir, o1⟩
+  rw [hp] at hL
+  dsimp only at hL
+  have hMov : ∀ (o2 : Array Insn), o2 = (if ir == Reg.r0 then o1 else o1.push (.alu64Reg .mov Reg.r0 ir)) →
+      (execStraight o2.toList st).regs Reg.r0 = readLoc st (getLoc alloc idx) ∧
+      (∀ r', r' ≠ Reg.r0 → (execStraight o2.toList st).regs r' = st.regs r') ∧
+      (execStraight o2.toList st).mem = st.mem ∧
+      (execStraight o2.toList st).rodataBase = st.rodataBase := by
+    intro o2 ho2
+    cases hEq : (ir == Reg.r0) with
+    | true =>
+      have hdi : ir = Reg.r0 := eq_of_beq hEq
+      rw [ho2]
+      simp only [hEq, ↓reduceIte]
+      rw [← hdi]
+      exact ⟨hL.1, fun r' hr => hL.2.1 r' (hdi ▸ hr), hL.2.2.1, hL.2.2.2⟩
+    | false =>
+      rw [ho2]
+      simp only [hEq, Bool.false_eq_true, ↓reduceIte, Array.toList_push, execStraight_append,
+        execStraight_cons, execStraight_nil, execInsn, evalAlu64, setReg_same, setReg_mem,
+          setReg_rodata, hL.1, hL.2.2.1, hL.2.2.2, true_and, and_true]
+      intro r' hr
+      rw [setReg_ne _ Reg.r0 r' _ hr]
+      exact hL.2.1 r' hr
+  have hM := hMov _ rfl
+  have hS := rodataScale_exec sz Reg.r0
+    (if ir == Reg.r0 then o1 else o1.push (.alu64Reg .mov Reg.r0 ir)) st
+  dsimp only at hS
+  have h05 : Reg.r0 ≠ Reg.r5 := by decide
+  have h100 : Reg.r10 ≠ Reg.r0 := by decide
+  have h105 : Reg.r10 ≠ Reg.r5 := by decide
+  dsimp only
+  rw [Array.toList_push, execStraight_append, Array.toList_push, execStraight_append,
+    Array.toList_push, execStraight_append, Array.toList_push, execStraight_append]
+  simp only [execStraight_cons, execStraight_nil, execInsn, evalAlu64, readLoc, setReg_same,
+    setReg_mem, setMem_regs, setMem_mem, setReg_ne _ Reg.r5 Reg.r0 _ h05, setReg_ne _ Reg.r0 Reg.r10 _ h100,
+    setReg_ne _ Reg.r5 Reg.r10 _ h105, hS.1, hS.2.1 Reg.r10 h100, hS.2.2.1, hS.2.2.2, hM.1,
+    hM.2.1 Reg.r10 h100, hM.2.2.1, hM.2.2.2, signExt16_zero_add, rodataAddr,
+    loadBytes_storeBytes_b8_same, true_and]
+  refine ⟨?_, ?_, ⟨_, rfl⟩⟩
+  · intro r' hr0 h5
+    rw [setReg_ne _ Reg.r0 r' _ hr0, setReg_ne _ Reg.r0 r' _ hr0, setReg_ne _ Reg.r5 r' _ h5,
+      hS.2.1 r' hr0, hM.2.1 r' hr0]
+  · intro o hdisj
+    exact loadBytes_storeBytes_b8_nonOverlapping_stack st.mem (st.regs Reg.r10) o soff _ hdisj
+
+
+/-- `loadBytes` only depends on the `width` bytes it reads, wherever each memory keeps them. -/
+theorem loadBytes_congr_bytes (m1 m2 : UInt64 → UInt8) (a1 a2 : UInt64) (sz : MemSize)
+    (h : ∀ k < memSizeNat sz, m1 (a1 + UInt64.ofNat k) = m2 (a2 + UInt64.ofNat k)) :
+    loadBytes m1 a1 sz = loadBytes m2 a2 sz := by
+  have h0 : m1 a1 = m2 a2 := by
+    have hw : 0 < memSizeNat sz := by
+      cases sz
+      all_goals decide
+    simpa using h 0 hw
+  cases sz with
+  | b1 => simp [loadBytes, h0]
+  | b2 =>
+    have h1 : m1 (a1 + 1) = m2 (a2 + 1) := h 1 (by decide)
+    simp [loadBytes, h0, h1]
+  | b4 =>
+    have h1 : m1 (a1 + 1) = m2 (a2 + 1) := h 1 (by decide)
+    have h2 : m1 (a1 + 2) = m2 (a2 + 2) := h 2 (by decide)
+    have h3 : m1 (a1 + 3) = m2 (a2 + 3) := h 3 (by decide)
+    simp [loadBytes, h0, h1, h2, h3]
+  | b8 =>
+    have h1 : m1 (a1 + 1) = m2 (a2 + 1) := h 1 (by decide)
+    have h2 : m1 (a1 + 2) = m2 (a2 + 2) := h 2 (by decide)
+    have h3 : m1 (a1 + 3) = m2 (a2 + 3) := h 3 (by decide)
+    have h4 : m1 (a1 + 4) = m2 (a2 + 4) := h 4 (by decide)
+    have h5 : m1 (a1 + 5) = m2 (a2 + 5) := h 5 (by decide)
+    have h6 : m1 (a1 + 6) = m2 (a2 + 6) := h 6 (by decide)
+    have h7 : m1 (a1 + 7) = m2 (a2 + 7) := h 7 (by decide)
+    simp [loadBytes, h0, h1, h2, h3, h4, h5, h6, h7]
+
+/-- Flat memory `mem` mirrors the immutable pool image `ro` at virtual address `base`: the
+    loader-side fact (ELF `PF_R` segment, never writable) the `.rodataLoad` refinement relies on. -/
+def RodataMirror (mem : UInt64 → UInt8) (base : UInt64) (ro : ByteArray) : Prop :=
+  ∀ k < ro.size, mem (base + UInt64.ofNat k) = rodataByte ro k
+
+private theorem rodataScaled_eq_mul (sz : MemSize) (idx : UInt64) :
+    rodataScaled sz idx = idx * UInt64.ofNat (rodataStride sz) := by
+  cases sz with
+  | b1 => simp [rodataScaled, rodataStride]
+  | b2 =>
+    show idx <<< 1 = idx * 2
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_shiftLeft, UInt64.toNat_mul, Nat.shiftLeft_eq]
+    rfl
+  | b4 =>
+    show idx <<< 2 = idx * 4
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_shiftLeft, UInt64.toNat_mul, Nat.shiftLeft_eq]
+    rfl
+  | b8 =>
+    show idx <<< 3 = idx * 8
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_shiftLeft, UInt64.toNat_mul, Nat.shiftLeft_eq]
+    rfl
+
+/-- **THEOREM (`.rodataLoad` side-condition discharge)** (lean-svm#47): for an in-bounds index of a
+    table whose span fits the pool, flat memory that mirrors the pool at `base` holds exactly the
+    value the IR op reads from the immutable image. -/
+theorem rodataLoad_mem_eq_of_mirror (mem : UInt64 → UInt8) (base : UInt64) (ro : ByteArray)
+    (sz : MemSize) (roOff : UInt32) (n : Nat) (idx : UInt64)
+    (hMir : RodataMirror mem base ro) (hIdx : idx.toNat < n)
+    (hFit : roOff.toNat + n * rodataStride sz ≤ ro.size) :
+    loadBytes mem (rodataAddr base sz roOff idx) sz = rodataLoadVal ro sz roOff n idx := by
+  unfold rodataLoadVal
+  simp only [hIdx, ↓reduceIte]
+  apply loadBytes_congr_bytes
+  intro k hk
+  have hkS : k < rodataStride sz := by
+    cases sz
+    all_goals exact hk
+  have hk8 : k < 8 := by
+    have hle : memSizeNat sz ≤ 8 := by
+      cases sz
+      all_goals decide
+    omega
+  have hMul : idx.toNat * rodataStride sz + k < n * rodataStride sz := by
+    have h1 : (idx.toNat + 1) * rodataStride sz ≤ n * rodataStride sz :=
+      Nat.mul_le_mul_right _ hIdx
+    rw [Nat.add_mul, Nat.one_mul] at h1
+    omega
+  have hLt : roOff.toNat + idx.toNat * rodataStride sz + k < ro.size := by omega
+  have hK : ((0 : UInt64) + UInt64.ofNat k).toNat = k := by
+    rw [UInt64.zero_add, UInt64.toNat_ofNat']
+    exact Nat.mod_eq_of_lt (by omega)
+  have hAddr : rodataAddr base sz roOff idx + UInt64.ofNat k =
+      base + UInt64.ofNat (roOff.toNat + idx.toNat * rodataStride sz + k) := by
+    rw [rodataAddr, rodataScaled_eq_mul, UInt64.ofNat_add, UInt64.ofNat_add, UInt64.ofNat_mul,
+      UInt64.ofNat_toNat]
+    have hRo : UInt64.ofNat roOff.toNat = roOff.toUInt64 := by
+      apply UInt64.toNat_inj.mp
+      rw [UInt64.toNat_ofNat', UInt32.toNat_toUInt64]
+      exact Nat.mod_eq_of_lt (Nat.lt_trans roOff.toNat_lt (by decide))
+    rw [hRo]
+    ac_rfl
+  rw [hK, hAddr]
+  exact hMir _ hLt
 
 /-- Memory safety precondition for a single `SbfIR` memory-accessing statement `s`:
-    user loads/stores never touch any active compiler spill slot in `S`. -/
+    user loads/stores never touch any active compiler spill slot in `S`. For `.rodataLoad`
+    (lean-svm#47) the unguarded `ldx` must additionally read, from flat memory, exactly the value
+    the IR op reads from the immutable image (`rodataLoad_mem_eq_of_mirror` discharges this from an
+    in-bounds index and a `.rodata` mirror). -/
 def stmtMemDisjointFromSpills (S : UInt64 → Prop) (irst : IRState) (s : Stmt) : Prop :=
   match s with
   | .load sz _ b off =>
@@ -1832,6 +2090,11 @@ def stmtMemDisjointFromSpills (S : UInt64 → Prop) (irst : IRState) (s : Stmt) 
     ∀ k < memSizeNat sz, ¬ S (irst.stackPtr + signExt16 off + UInt64.ofNat k)
   | .storeStackImm sz off _ =>
     ∀ k < memSizeNat sz, ¬ S (irst.stackPtr + signExt16 off + UInt64.ofNat k)
+  | .rodataLoad sz _ idx roOff n =>
+    (∀ k < memSizeNat sz,
+      ¬ S (rodataAddr irst.rodataBase sz roOff (irst.vregs idx) + UInt64.ofNat k)) ∧
+    loadBytes irst.mem (rodataAddr irst.rodataBase sz roOff (irst.vregs idx)) sz =
+      rodataLoadVal irst.rodataBytes sz roOff n (irst.vregs idx)
   | _ => True
 
 /-- **HEADLINE THEOREM (`evalIRStmt_refines_emitStmt_spill`)**:
@@ -2138,8 +2401,167 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
   | cmp _ _ _ _ => simp [isStraightIRStmt] at hsStraight
   | syscall _ _ _ => simp [isStraightIRStmt] at hsStraight
   | call _ _ _ => simp [isStraightIRStmt] at hsStraight
+  | rodataLoad _ _ _ _ _ => simp [isStraightIRStmt] at hsStraight
 
 /-! ## 6. Compositional Bridges: `.cmp`, `storeVReg`, Edge Moves, Entry Prologue, Call Args -/
+
+/-- `.rodataLoad` writes machine memory only at its own destination spill slot (lean-svm#47):
+    the `.rodataLoad` counterpart of `emitStmt_nonMem_preserves_mem_outside_spill`. -/
+theorem emitStmt_rodataLoad_preserves_mem_outside_spill (f : Func) (alloc : AllocResult)
+    (base total : Nat) (sz : MemSize) (d idx : VReg) (roOff : UInt32) (n : Nat) (cnt : Nat)
+    (st : MachState)
+    (hDstV : stmtDstValid base total alloc (.rodataLoad sz d idx roOff n) = true) :
+    MemAgreeOutside (inFrameSpill (st.regs Reg.r10) base total)
+      (execStraight (emitStmt f alloc (.rodataLoad sz d idx roOff n) cnt #[]).1.toList st).mem
+      st.mem := by
+  have hdstP := stmtDstValid_sound base total alloc (.rodataLoad sz d idx roOff n) d hDstV rfl
+  cases hloc : getLoc alloc d with
+  | imm v => exact absurd hloc (hdstP.2.2.2.1 (fun _ _ h => by cases h) v)
+  | reg dr =>
+    have hdr0 : dr ≠ Reg.r0 := fun h => hdstP.2.1 (hloc.trans (congrArg Loc.reg h))
+    have hE := emitStmt_rodataLoad_reg_sound f alloc sz d idx roOff n cnt st dr hloc hdr0
+    intro a _
+    exact congrFun hE.2.2 a
+  | stack soff =>
+    rw [hloc] at hdstP
+    have hB := (locWellFormed_sound base total).2.1 soff hdstP.1
+    have hE := emitStmt_rodataLoad_stack_sound f alloc sz d idx roOff n cnt st soff hloc
+    dsimp only at hE
+    rcases hE.2.2.2 with ⟨v, hv⟩
+    intro a ha
+    rw [hv]
+    exact storeBytes_spill_preserves_outside st.mem (st.regs Reg.r10) base total soff v
+      hB.2.1 hB.1 a ha
+
+/-- **THEOREM (`evalIRStmt_refines_emitStmt_spill_rodataLoad`)** (lean-svm#47):
+    the `.rodataLoad` counterpart of `evalIRStmt_refines_emitStmt_spill`. Under the statement's
+    side condition (`stmtMemDisjointFromSpills`: the accessed bytes avoid every spill slot and flat
+    memory holds the immutable image's value there), the unguarded `[mov] [lsh] lddwRodata add ldx
+    [stx]` sequence refines the total IR op and preserves `IRRefinesMachSpill` across `liveAfter`,
+    for register and spilled destinations and operands alike. -/
+theorem evalIRStmt_refines_emitStmt_spill_rodataLoad (f : Func) (alloc : AllocResult)
+    (base total : Nat) (outerSpills : UInt64 → Prop)
+    (sz : MemSize) (d idx : VReg) (roOff : UInt32) (n : Nat) (liveAfter : List VReg)
+    (hDstV : stmtDstValid base total alloc (.rodataLoad sz d idx roOff n) = true)
+    (hRegS : stmtRegSafety alloc (.rodataLoad sz d idx roOff n) liveAfter = true)
+    (hInterf : ∀ d', (Stmt.rodataLoad sz d idx roOff n).defReg? = some d' → ∀ u ∈ liveAfter, u ≠ d' →
+      locsConflict (getLoc alloc d') (getLoc alloc u) = false)
+    (hLiveAfterValid : ∀ u ∈ liveAfter, vregLocValid base total alloc u = true)
+    (irst irst' : IRState) (mst : MachState) (cnt : Nat)
+    (hMemDisj : stmtMemDisjointFromSpills
+      (fun a => outerSpills a ∨ inFrameSpill irst.stackPtr base total a) irst
+      (.rodataLoad sz d idx roOff n))
+    (hStep : evalIRStmt (.rodataLoad sz d idx roOff n) irst = some irst')
+    (hRef : IRRefinesMachSpill alloc base total outerSpills
+      (liveBeforeStmt (.rodataLoad sz d idx roOff n) liveAfter) irst mst) :
+    IRRefinesMachSpill alloc base total outerSpills liveAfter irst'
+      (execStraight (emitStmt f alloc (.rodataLoad sz d idx roOff n) cnt #[]).1.toList mst) := by
+  simp only [evalIRStmt, Option.some.injEq] at hStep
+  have hdstP := stmtDstValid_sound base total alloc (.rodataLoad sz d idx roOff n) d hDstV rfl
+  have hIdx : irst.vregs idx = readLoc mst (getLoc alloc idx) := by
+    apply hRef.live_eq idx
+    unfold liveBeforeStmt
+    have hUse : idx ∈ (Stmt.rodataLoad sz d idx roOff n).usedRegs.toList := by
+      simp [Stmt.usedRegs]
+    by_cases hDef : some idx = (Stmt.rodataLoad sz d idx roOff n).defReg?
+    · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hUse, by simp [hDef]⟩)
+    · by_cases hIn : liveAfter.contains idx
+      · exact List.mem_append_left _ (List.mem_filter.mpr
+          ⟨List.contains_iff_mem.mp hIn, by simp [bne, beq_false_of_ne hDef]⟩)
+      · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hUse, by
+          simp only [Bool.or_eq_true, Bool.not_eq_true', Bool.eq_false_iff]
+          exact Or.inl hIn⟩)
+  have hLivePre : ∀ u ∈ liveAfter, u ≠ d → irst.vregs u = readLoc mst (getLoc alloc u) := by
+    intro u hu hne
+    have hne' : some u ≠ (Stmt.rodataLoad sz d idx roOff n).defReg? :=
+      fun h => hne (Option.some.inj h)
+    apply hRef.live_eq u
+    unfold liveBeforeStmt
+    exact List.mem_append_left _ (List.mem_filter.mpr ⟨hu, by simp [bne, beq_false_of_ne hne']⟩)
+  have hVal : loadBytes mst.mem
+      (rodataAddr mst.rodataBase sz roOff (readLoc mst (getLoc alloc idx))) sz =
+      rodataLoadVal irst.rodataBytes sz roOff n (irst.vregs idx) := by
+    rw [← hRef.rodata_eq, ← hIdx, ← hMemDisj.2]
+    exact (loadBytes_eq_of_mem_agree irst.mem mst.mem _ sz
+      (fun k hk => hRef.mem_agree _ (hMemDisj.1 k hk))).symm
+  have hRo : (execStraight (emitStmt f alloc (.rodataLoad sz d idx roOff n) cnt #[]).1.toList
+      mst).rodataBase = mst.rodataBase := execStraight_rodata _ _
+  cases hloc : getLoc alloc d with
+  | imm v => exact absurd hloc (hdstP.2.2.2.1 (fun _ _ h => by cases h) v)
+  | reg dr =>
+    have hdr0 : dr ≠ Reg.r0 := fun h => hdstP.2.1 (hloc.trans (congrArg Loc.reg h))
+    have hdr10 : dr ≠ Reg.r10 := fun h => hdstP.2.2.1 (hloc.trans (congrArg Loc.reg h))
+    have hE := emitStmt_rodataLoad_reg_sound f alloc sz d idx roOff n cnt mst dr hloc hdr0
+    dsimp only at hE
+    have hR10 := hE.2.1 Reg.r10 (by decide) hdr10.symm
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · rw [← hStep, IRState.setVReg_mem, IRState.setVReg_stackPtr, hE.2.2]
+      exact hRef.mem_agree
+    · rw [← hStep, IRState.setVReg_stackPtr, hR10, hRef.sp_eq]
+    · rw [← hStep, IRState.setVReg_rodata, hRo, hRef.rodata_eq]
+    · intro u hu
+      by_cases hud : u = d
+      · subst hud
+        rw [← hStep, IRState.setVReg_same, hloc]
+        exact (hE.1.trans hVal).symm
+      · rw [← hStep, IRState.setVReg_ne _ d u _ hud, hLivePre u hu hud]
+        have huProps := vregLocValid_sound base total alloc u (hLiveAfterValid u hu)
+        have hnc := locsConflict_false_sound (getLoc alloc d) (getLoc alloc u)
+          (hInterf d rfl u hu hud)
+        cases hlocU : getLoc alloc u with
+        | imm _ => rfl
+        | reg ru =>
+          have hru0 : ru ≠ Reg.r0 := fun h => huProps.2.1 (hlocU.trans (congrArg Loc.reg h))
+          have hruD : ru ≠ dr := fun h => hnc.1 dr ru hloc hlocU h.symm
+          exact (hE.2.1 ru hru0 hruD).symm
+        | stack ou =>
+          unfold readLoc
+          rw [hR10, hE.2.2]
+  | stack soff =>
+    have hE := emitStmt_rodataLoad_stack_sound f alloc sz d idx roOff n cnt mst soff hloc
+    dsimp only at hE
+    have hR10 := hE.2.1 Reg.r10 (by decide) (by decide)
+    have hWf := hdstP.1
+    rw [hloc] at hWf
+    have hB := (locWellFormed_sound base total).2.1 soff hWf
+    refine ⟨?_, ?_, ?_, ?_⟩
+    · rw [← hStep, IRState.setVReg_mem, IRState.setVReg_stackPtr]
+      rcases hE.2.2.2 with ⟨v, hv⟩
+      intro a hna
+      rw [hv, hRef.mem_agree a hna]
+      symm
+      apply storeBytes_spill_preserves_outside mst.mem (mst.regs Reg.r10) base total soff v
+        hB.2.1 hB.1 a
+      rw [← hRef.sp_eq]
+      exact fun hin => hna (Or.inr hin)
+    · rw [← hStep, IRState.setVReg_stackPtr, hR10, hRef.sp_eq]
+    · rw [← hStep, IRState.setVReg_rodata, hRo, hRef.rodata_eq]
+    · intro u hu
+      by_cases hud : u = d
+      · subst hud
+        rw [← hStep, IRState.setVReg_same, hloc]
+        exact (hE.1.trans hVal).symm
+      · rw [← hStep, IRState.setVReg_ne _ d u _ hud, hLivePre u hu hud]
+        have huProps := vregLocValid_sound base total alloc u (hLiveAfterValid u hu)
+        have hnc := locsConflict_false_sound (getLoc alloc d) (getLoc alloc u)
+          (hInterf d rfl u hu hud)
+        cases hlocU : getLoc alloc u with
+        | imm _ => rfl
+        | reg ru =>
+          have hru0 : ru ≠ Reg.r0 := fun h => huProps.2.1 (hlocU.trans (congrArg Loc.reg h))
+          have hru5 : ru ≠ Reg.r5 := by
+            unfold stmtRegSafety stmtUsesScratchR5 isNonRegLoc at hRegS
+            simp only [hloc, ↓reduceIte, Bool.and_eq_true, Stmt.isCallLike, Bool.false_eq_true,
+              and_true, Bool.true_and, List.all_eq_true, Bool.or_eq_true, beq_iff_eq,
+              bne_iff_ne, Stmt.defReg?, Option.some.injEq] at hRegS
+            rcases hRegS u hu with h | h
+            · exact absurd h hud
+            · exact fun hEq => h (hlocU.trans (congrArg Loc.reg hEq))
+          exact (hE.2.1 ru hru0 hru5).symm
+        | stack ou =>
+          exact (hE.2.2.1 ou (by
+            have hG := hnc.2 soff ou hloc hlocU
+            omega)).symm
 
 /-- Storing return value `r0` (or `targetReg`) via `storeVReg alloc d srcReg #[]` refines
     updating `irst.setVReg d val` while preserving all live-after vregs `u ≠ d` and all memory

@@ -15,7 +15,9 @@ import Lean
 import Lean.Compiler.LCNF.Basic
 import Lean.Compiler.LCNF.PhaseExt
 import LeanSVM.Runtime
+import LeanSVM.Rodata
 import LeanSVM.Compiler.IR
+import LeanSVM.Compiler.Validate
 import Std.Data.HashMap
 
 namespace LeanSVM.Compiler
@@ -56,6 +58,9 @@ inductive Val where
   | reg (v : VReg)
   | natLit (n : Nat)
   | strLit (roOff : UInt32) (byteLen : UInt64)
+  /-- Reference to a top-level table constant (`ByteArray` / `Array UInt16|32|64`), usable only as
+      the table argument of `LeanSVM.rodataGetU8|16|32|64` (lean-svm#47). Never materialized. -/
+  | tableRef (declName : Name)
   | structVal (fields : Array Val)
   | ctorVal (tag : Nat) (fields : Array Val)
   /-- Dynamically-tagged unboxed constructor (e.g., `SvmStep` / `Option` / `Except` across a branch merge).
@@ -204,6 +209,8 @@ structure LowerState where
   curBlock        : BlockId := 0
   nextVReg        : Nat := 0
   rodata          : RodataPool := {}
+  /-- Side certificate of every read-only table interned in `rodata` (lean-svm#47). -/
+  rodataTables    : Array RodataTable := #[]
   stackAllocBytes : Nat := 0
   /-- Reusable 8-byte stack slot for fallible outlined `SolanaM α` helper out-pointers. -/
   callRetSlotOff? : Option Int16 := none
@@ -300,6 +307,102 @@ private def internString (s : String) : LowerM (UInt32 × UInt64) := do
   let (pool', off, len) := st.rodata.internString s
   set { st with rodata := pool' }
   return (off, len)
+
+/-- Element type / `OfNat` instance / bit width of a `.rodata` table of element size `sz`. -/
+def rodataElemNames : SBPF.MemSize → Name × Name × Nat
+  | .b1 => (``UInt8, ``UInt8.instOfNat, 8)
+  | .b2 => (``UInt16, ``UInt16.instOfNat, 16)
+  | .b4 => (``UInt32, ``UInt32.instOfNat, 32)
+  | .b8 => (``UInt64, ``UInt64.instOfNat, 64)
+
+/-- One table element: exactly `@OfNat.ofNat T (lit n) (@T.instOfNat (lit n))` with `n < 2 ^ bits`.
+    Anything else (arithmetic, casts, calls, variables) is rejected, never evaluated. -/
+def rodataParseElem (sz : SBPF.MemSize) (e : Expr) : Except String Nat :=
+  let (ty, inst, bits) := rodataElemNames sz
+  match e with
+  | .app (.app (.app (.const ``OfNat.ofNat _) (.const t _)) (.lit (.natVal n)))
+      (.app (.const i _) (.lit (.natVal m))) =>
+    if t == ty && i == inst && n == m && n < 2 ^ bits then .ok n
+    else .error s!"table element is not an in-range `{ty}` numeric literal"
+  | _ => .error s!"table element is not a `{ty}` numeric literal"
+
+/-- A closed list literal of table elements: `[]`, `x :: xs`, or the `let`-chunked form Lean
+    elaborates long `[..]` literals into (each bound chunk is itself such a literal and is referenced
+    only as a list tail). Structural recursion, no evaluation. -/
+def rodataParseList (sz : SBPF.MemSize) (lets : List (List Nat)) : Expr → Except String (List Nat)
+  | .app (.const ``List.nil _) (.const t _) =>
+    if t == (rodataElemNames sz).1 then .ok [] else .error "table literal has the wrong element type"
+  | .app (.app (.app (.const ``List.cons _) (.const t _)) hd) tl =>
+    if t != (rodataElemNames sz).1 then .error "table literal has the wrong element type"
+    else
+      match rodataParseElem sz hd, rodataParseList sz lets tl with
+      | .ok x, .ok xs => .ok (x :: xs)
+      | .error e, _ => .error e
+      | _, .error e => .error e
+  | .bvar i =>
+    match lets[i]? with
+    | some xs => .ok xs
+    | none => .error "table literal is not closed"
+  | .letE _ (.app (.const ``List _) (.const t _)) val body _ =>
+    if t != (rodataElemNames sz).1 then .error "table literal has the wrong element type"
+    else
+      match rodataParseList sz lets val with
+      | .ok xs => rodataParseList sz (xs :: lets) body
+      | .error e => .error e
+  | _ => .error "table is not a closed list literal"
+
+/-- A closed table literal: `#[..]` / `Array.mk [..]` of the element type, wrapped in
+    `ByteArray.mk` for byte tables. -/
+def rodataParseTable (sz : SBPF.MemSize) (e : Expr) : Except String (List Nat) :=
+  let arr (a : Expr) : Except String (List Nat) :=
+    match a with
+    | .app (.app (.const c _) (.const t _)) l =>
+      if (c == ``List.toArray || c == ``Array.mk) && t == (rodataElemNames sz).1 then
+        rodataParseList sz [] l
+      else .error "table is not an array literal of the expected element type"
+    | _ => .error "table is not an array literal"
+  match sz, e with
+  | .b1, .app (.const ``ByteArray.mk _) a => arr a
+  | .b1, _ => .error "byte table is not a `ByteArray.mk #[..]` literal"
+  | _, a => arr a
+
+/-- Resolve a table constant to its literal elements (lean-svm#47). Fail-closed: the constant must
+    be a plain definition (no `opaque`, `partial`, `extern`, `implemented_by`, no universe or value
+    parameters) whose kernel value is a closed table literal, possibly behind at most `fuel` plain
+    0-argument aliases. The kernel value is inspected syntactically and never evaluated. -/
+def rodataResolveTable (env : Environment) (sz : SBPF.MemSize) : Nat → Name → Except String (List Nat)
+  | 0, n => .error s!"table constant `{n}` is not a closed literal (alias chain too deep)"
+  | fuel + 1, n =>
+    match env.find? n with
+    | some (.defnInfo d) =>
+      if !d.levelParams.isEmpty then .error s!"table constant `{n}` is universe polymorphic"
+      else if (Compiler.getImplementedBy? env n).isSome || isExtern env n then
+        .error s!"table constant `{n}` has `implemented_by`/`extern` code"
+      else
+        match d.value with
+        | .const n' [] => rodataResolveTable env sz fuel n'
+        | v =>
+          match rodataParseTable sz v with
+          | .ok xs => .ok xs
+          | .error e => .error s!"table constant `{n}`: {e}"
+    | _ => .error s!"table constant `{n}` is not a plain definition"
+
+/-- Little-endian image of table elements (each `< 2 ^ (8 * stride)`), by explicit shifts. -/
+def rodataSerialize (sz : SBPF.MemSize) (xs : List Nat) : ByteArray :=
+  xs.foldl (fun acc x =>
+    (List.range (rodataStride sz)).foldl (fun a k => a.push (UInt8.ofNat ((x >>> (8 * k)) % 256))) acc)
+    ByteArray.empty
+
+/-- True iff `declName` is a 0-argument constant whose declared type is a `.rodata` table type
+    (`ByteArray`, `Array UInt16`, `Array UInt32`, `Array UInt64`). -/
+def isRodataTableConst (env : Environment) (declName : Name) : Bool :=
+  match env.find? declName with
+  | some ci =>
+    match ci.type with
+    | .const ``ByteArray _ => true
+    | .app (.const ``Array _) (.const t _) => t == ``UInt16 || t == ``UInt32 || t == ``UInt64
+    | _ => false
+  | none => false
 
 /-- Allocate `size` bytes (8-byte aligned) on the sBPF stack frame (`r10 - total`), 0 heap! -/
 private def allocStack (size : Nat) : LowerM VReg := do
@@ -1036,6 +1139,47 @@ def hardwareIntrinsicRuntimeArity? : Name → Option Nat
   | ``LeanSVM.sysTryFindProgramAddress => some 5
   | _ => none
 
+/-- Lower `LeanSVM.rodataGetU8|16|32|64 tbl idx` (lean-svm#47).
+    Fail-closed: `tbl` must be a `Val.tableRef` whose constant resolves to a closed literal, and
+    every rejection happens before any IR is emitted. The element count `n` (never a byte length)
+    is compared BEFORE the index is scaled, with `n ≤ rodataMaxElems` so the `brCmpImm` immediate is
+    exact under `signExt32`. The dedicated `.rodataLoad` is emitted only on the in-bounds edge and
+    the out-of-bounds edge yields the constant `0`. An empty table is the constant `0`. -/
+def lowerRodataGet (sz : SBPF.MemSize) (fnName : String) (tbl idx : Val) : LowerM Val := do
+  let declName ← match tbl with
+    | .tableRef n => pure n
+    | _ => throw s!"LeanSVM.{fnName} requires a top-level literal table constant (zero heap allocation)"
+  let elems ← match rodataResolveTable (← get).env sz 8 declName with
+    | .ok xs => pure xs
+    | .error e => throw s!"LeanSVM.{fnName}: {e}"
+  let n := elems.length
+  if n > rodataMaxElems then
+    throw s!"LeanSVM.{fnName}: table `{declName}` has more than {rodataMaxElems} elements"
+  if n == 0 then
+    return .reg (← emitConst 0)
+  let st ← get
+  let (pool', off) ← match st.rodata.internTable (rodataSerialize sz elems) (rodataStride sz) with
+    | .ok r => pure r
+    | .error e => throw s!"LeanSVM.{fnName}: {e}"
+  let entry : RodataTable := { roOff := off, byteLen := n * rodataStride sz, align := rodataStride sz }
+  let tables := if st.rodataTables.contains entry then st.rodataTables else st.rodataTables.push entry
+  set { st with rodata := pool', rodataTables := tables }
+  let i ← valToReg idx
+  let inBlk ← newBlock #[]
+  let oobBlk ← newBlock #[]
+  let res ← freshVReg
+  let joinBlk ← newBlock #[res]
+  setTerm (.brCmpImm .uge i (Int32.ofNat n) oobBlk #[] inBlk #[])
+  switchBlock inBlk
+  let v ← freshVReg
+  emit (.rodataLoad sz v i off n)
+  setTerm (.jmp joinBlk #[v])
+  switchBlock oobBlk
+  let z ← emitConst 0
+  setTerm (.jmp joinBlk #[z])
+  switchBlock joinBlk
+  return .reg res
+
 /-- Lower saturating unsigned narrowing (`UInt{32,16,8}.ofNatTruncate`):
     `if v > maxVal then maxVal else v` (clamping instead of modular wraparound!). -/
 def lowerClampScalar (v : Val) (maxVal : UInt64) : LowerM Val := do
@@ -1080,6 +1224,15 @@ def isBuiltinScalarBEq (nm : Name) : Bool :=
 
 private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonErased : Array Val) : LowerM (Option Val) := do
   match baseName with
+  -- === Read-only `.rodata` lookup tables (lean-svm#47) ===
+  | ``LeanSVM.rodataGetU8 =>
+    return some (← lowerRodataGet .b1 "rodataGetU8" (vals.getD 0 .erased) (vals.getD 1 .erased))
+  | ``LeanSVM.rodataGetU16 =>
+    return some (← lowerRodataGet .b2 "rodataGetU16" (vals.getD 0 .erased) (vals.getD 1 .erased))
+  | ``LeanSVM.rodataGetU32 =>
+    return some (← lowerRodataGet .b4 "rodataGetU32" (vals.getD 0 .erased) (vals.getD 1 .erased))
+  | ``LeanSVM.rodataGetU64 =>
+    return some (← lowerRodataGet .b8 "rodataGetU64" (vals.getD 0 .erased) (vals.getD 1 .erased))
   -- === LeanSVM Hardware Memory Intrinsics ===
   | ``LeanSVM.rawLoadU8 =>
     let ptr ← valToReg (vals.getD 0 .erased)
@@ -6076,6 +6229,9 @@ partial def lowerCode
         -- 0. Recognize 0-arg references to builtin scalar `BEq`/`DecidableEq` primitives as `.fnRef`
         if args.isEmpty && isBuiltinScalarBEq declName then
           pure (.fnRef declName)
+        else if args.isEmpty && isRodataTableConst env declName then
+          -- lean-svm#47: recognized before any layout / lowering of the (unrepresentable) table
+          pure (.tableRef declName)
         else
         -- 1. Check recognized primitives & hardware intrinsics first
         match ← tryLowerPrimitive declName argVals with
@@ -6892,11 +7048,15 @@ def lowerEntrypoint (env : Environment) (entryName : Name) : Except String Progr
     let initState : LowerState := { env, callCounts := counts, outlineRejected := rejected }
     match action.run initState with
     | .ok (fn, finalSt) =>
-      return {
+      let prog : Program := {
         entry := foldDecidedZeroTests fn
         helpers := finalSt.outlinedHelpers.map foldDecidedZeroTests
         rodata := finalSt.rodata.bytes
+        rodataTables := finalSt.rodataTables
       }
+      -- lean-svm#47: fail closed unless every `.rodataLoad` is bound to a well-formed table entry
+      validateRodataCert entryName.toString prog prog.rodataTables
+      return prog
     | .error e =>
       match e.splitOn inlineRetryTag with
       | [msg, rest] =>

@@ -260,7 +260,8 @@ theorem certified_full_pipeline_fault_free_svm_run {σ : Type}
     (hRawEval : evalIRProg rawProg sys fuel inputPtr irMem rootSp rodataBase env = .halted rv irMem' env')
     (hOptSafe : ∀ fuel',
       TraceSpillSafe optProg sys funcBounds fuel' optProg.entry 0
-        (initFuncIRState optProg.entry [inputPtr] irMem rootSp rodataBase) env 0 (fun _ => False))
+        (initFuncIRState optProg.entry [inputPtr] irMem rootSp rodataBase optProg.rodata) env 0
+        (fun _ => False))
     (hPc0 : m0.pc = p.entryPc)
     (hFr0 : m0.frames = [])
     (hR1 : mst0.regs Reg.r1 = inputPtr)

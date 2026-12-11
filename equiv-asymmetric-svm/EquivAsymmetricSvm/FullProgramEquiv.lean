@@ -1059,6 +1059,11 @@ def StmtSpillSafe (base total : Nat) (outerSpills : UInt64 → Prop) (irst : IRS
     ∀ k < memSizeNat sz, ¬active (irst.stackPtr + signExt16 off + UInt64.ofNat k)
   | .storeStackImm sz off _ =>
     ∀ k < memSizeNat sz, ¬active (irst.stackPtr + signExt16 off + UInt64.ofNat k)
+  | .rodataLoad sz _ idx roOff n =>
+    (∀ k < memSizeNat sz,
+      ¬active (rodataAddr irst.rodataBase sz roOff (irst.vregs idx) + UInt64.ofNat k)) ∧
+    loadBytes irst.mem (rodataAddr irst.rodataBase sz roOff (irst.vregs idx)) sz =
+      rodataLoadVal irst.rodataBytes sz roOff n (irst.vregs idx)
   | _ => True
 
 /-- Exact set of VM private spill bytes that may be written during an `evalIRProgBlocks` execution
@@ -1108,7 +1113,7 @@ where
         | some hf =>
           if args.size == hf.params.size then
             let calleeSt := initFuncIRState hf (args.toList.map irst.vregs)
-              irst.mem (irst.stackPtr + 4096) irst.rodataBase
+              irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
             TraceDirtySpills prog sys funcBounds fuel hf 0 calleeSt env a ∨
             match evalIRProgBlocks prog sys hf fuel 0 calleeSt env with
             | .stuck => False
@@ -1177,7 +1182,7 @@ where
         | some hf =>
           if args.size == hf.params.size then
             let calleeSt := initFuncIRState hf (args.toList.map irst.vregs)
-              irst.mem (irst.stackPtr + 4096) irst.rodataBase
+              irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
             let dirtyCallee := fun a => dirty a ∨ inFrameSpill irst.stackPtr base total a
             TraceSpillSafe prog sys funcBounds fuel hf 0 calleeSt env (depth + 1) dirtyCallee ∧
             match evalIRProgBlocks prog sys hf fuel 0 calleeSt env with
@@ -1268,7 +1273,8 @@ theorem traceDirtySpills_subset_anyStackFrame {σ : Type}
                     rcases hSD with hCalleeD | hAfterD
                     · have hHfMem : hf ∈ prog.entry :: prog.helpers.toList :=
                         List.mem_cons_of_mem _ (List.mem_of_find?_eq_some hH)
-                      have hSpC : (initFuncIRState hf (args.toList.map irstS.vregs) irstS.mem (irstS.stackPtr + 4096) irstS.rodataBase).stackPtr =
+                      have hSpC : (initFuncIRState hf (args.toList.map irstS.vregs) irstS.mem
+                          (irstS.stackPtr + 4096) irstS.rodataBase irstS.rodataBytes).stackPtr =
                           rootSp + UInt64.ofNat ((depth + 1) * 4096) := by
                         have hBP : ∀ (ps : List (VReg × UInt64)) (s0 : IRState), (bindParallelVals s0 ps).stackPtr = s0.stackPtr := by
                           intro ps; induction ps with
@@ -1489,13 +1495,14 @@ private theorem readLoc_preserved_across_call (alloc : AllocResult) (base total 
 /-- Helper: `initFuncIRState` initializes every `p ∈ f.params` to the corresponding argument value
     (when `f.params` has no duplicates and `args.length = f.params.size`). -/
 private theorem initFuncIRState_lookup (f : Func) (argVals : List UInt64)
-    (mem : UInt64 → UInt8) (sp ro : UInt64)
+    (mem : UInt64 → UInt8) (sp ro : UInt64) (rb : ByteArray)
     (hLen : f.params.size = argVals.length) (hNoDup : listNoDup f.params.toList = true) :
     (∀ (i : Nat) (hi : i < f.params.toList.length),
-      (initFuncIRState f argVals mem sp ro).vregs f.params.toList[i] = argVals[i]'(by simpa [hLen] using hi)) ∧
-    (initFuncIRState f argVals mem sp ro).mem = mem ∧
-    (initFuncIRState f argVals mem sp ro).stackPtr = sp ∧
-    (initFuncIRState f argVals mem sp ro).rodataBase = ro := by
+      (initFuncIRState f argVals mem sp ro rb).vregs f.params.toList[i] =
+        argVals[i]'(by simpa [hLen] using hi)) ∧
+    (initFuncIRState f argVals mem sp ro rb).mem = mem ∧
+    (initFuncIRState f argVals mem sp ro rb).stackPtr = sp ∧
+    (initFuncIRState f argVals mem sp ro rb).rodataBase = ro := by
   have hAux : ∀ (ps : List VReg) (vs : List UInt64) (st0 : IRState),
       (hL : ps.length = vs.length) → listNoDup ps = true →
       (∀ (i : Nat) (hi : i < ps.length),
@@ -1529,7 +1536,8 @@ private theorem initFuncIRState_lookup (f : Func) (argVals : List UInt64)
           have hne : u ≠ p := fun h => hu (h ▸ List.mem_cons_self ..)
           have hnot : u ∉ rest := fun h => hu (List.mem_cons_of_mem p h)
           rw [hS.2.1 u hnot]; simp [IRState.setVReg, hne]
-  have hM := hAux f.params.toList argVals { vregs := fun _ => 0, mem, stackPtr := sp, rodataBase := ro }
+  have hM := hAux f.params.toList argVals
+    { vregs := fun _ => 0, mem, stackPtr := sp, rodataBase := ro, rodataBytes := rb }
     (by simpa using hLen) hNoDup
   exact ⟨hM.1, hM.2.2.1, hM.2.2.2.1, hM.2.2.2.2⟩
 
@@ -2864,7 +2872,7 @@ theorem evalIRProgBlocks_refines_svm_run_v3 {σ : Type}
                 have hSzBeq : (args.size == hf.params.size) = true := beq_iff_eq.mpr hHelperMeta
                 rw [hSzBeq] at hTermGoal; simp only [↓reduceIte] at hTermGoal
                 let calleeSt := initFuncIRState hf (args.toList.map irstS.vregs)
-                  irstS.mem (irstS.stackPtr + 4096) irstS.rodataBase
+                  irstS.mem (irstS.stackPtr + 4096) irstS.rodataBase irstS.rodataBytes
                 cases hEvCallee : evalIRProgBlocks prog sys hf fuel 0 calleeSt envS with
                 | stuck => rw [hEvCallee] at hTermGoal; exact False.elim hTermGoal
                 | halted cRv cMem' cEnv' =>
@@ -2954,7 +2962,8 @@ theorem evalIRProgBlocks_refines_svm_run_v3 {σ : Type}
                       · exact h1
                       · exact Array.mem_toList_iff.mpr (hHfB0Ok.2 v h2)
                   have hInitLook := initFuncIRState_lookup hf (args.toList.map irstS.vregs)
-                    irstS.mem (irstS.stackPtr + 4096) irstS.rodataBase (by simp [hHelperMeta]) hHfNoDupP
+                    irstS.mem (irstS.stackPtr + 4096) irstS.rodataBase irstS.rodataBytes
+                    (by simp [hHelperMeta]) hHfNoDupP
                   have hSpCallee : calleeSt.stackPtr = rootSp + UInt64.ofNat ((depth + 1) * 4096) := by
                     rw [hInitLook.2.2.1, hSpS]; exact frame_sp_succ rootSp depth
                   have hCalleeSpEq : calleeSt.stackPtr = mstCalleeEntry.regs Reg.r10 := by
@@ -3260,7 +3269,8 @@ theorem evalIRProgBlocks_refines_svm_run_v3 {σ : Type}
                     dsimp only [postDirtyOf] at ha ⊢
                     simp only [evalIRProgBlocks.evalIRProgStmts, TraceDirtySpills.TraceStmtsDirty,
                       hFindH, hSzBeq, ↓reduceIte]
-                    rw [show initFuncIRState hf (List.map irstS.vregs args.toList) irstS.mem (irstS.stackPtr + 4096) irstS.rodataBase = calleeSt from rfl, hEvCallee]
+                    rw [show initFuncIRState hf (List.map irstS.vregs args.toList) irstS.mem
+                        (irstS.stackPtr + 4096) irstS.rodataBase irstS.rodataBytes = calleeSt from rfl, hEvCallee]
                     dsimp only
                     rw [hSp1Eq] at ha
                     rcases ha with (h1 | hTr) | hCur | hRestD | hJ
@@ -3280,6 +3290,102 @@ theorem evalIRProgBlocks_refines_svm_run_v3 {σ : Type}
                     rcases hRunCallee (cu1 - 1 - nonLabelCount proMoves) (by omega) with ⟨cuRet, hCuRet, h4⟩
                     have h5 := hRunPost cuRet (by omega)
                     exact ⟨cuRet - nonLabelCount post, by omega, h1.trans (h2.trans (h3.trans (h4.trans h5)))⟩
+            | rodataLoad sz d idx roOff n =>
+              -- lean-svm#47: straight-line emitted code, refined through its own side condition
+              dsimp only [StmtLoadedFull] at hStmtL
+              have hEvUnfold : evalIRProgBlocks.evalIRProgStmts prog sys fuel
+                  (Stmt.rodataLoad sz d idx roOff n :: rest) irstS envS =
+                  match evalIRStmt (.rodataLoad sz d idx roOff n) irstS with
+                  | none => none
+                  | some irst1 => evalIRProgBlocks.evalIRProgStmts prog sys fuel rest irst1 envS := by
+                simp only [evalIRProgBlocks.evalIRProgStmts]
+                rfl
+              have hDirtyUnfold : ∀ a, TraceDirtySpills.TraceStmtsDirty prog sys funcBounds fuel f
+                  (Stmt.rodataLoad sz d idx roOff n :: rest) irstS envS a =
+                  match evalIRStmt (.rodataLoad sz d idx roOff n) irstS with
+                  | none => False
+                  | some irst1 => TraceDirtySpills.TraceStmtsDirty prog sys funcBounds fuel f rest irst1 envS a := by
+                intro a
+                simp only [TraceDirtySpills.TraceStmtsDirty]
+              rw [hEvUnfold] at hTermGoal
+              cases hEv1 : evalIRStmt (.rodataLoad sz d idx roOff n) irstS with
+              | none =>
+                rw [hEv1] at hTermGoal
+                exact False.elim hTermGoal
+              | some irst1 =>
+                rw [hEv1] at hTermGoal
+                have hSafeRest : TraceSpillSafe.TraceStmtsSafe prog sys funcBounds fuel f rest irst1
+                    envS depth dirtyS := by
+                  simpa only [hEv1] using hSafeAfterS
+                have hSpEq : irst1.stackPtr = irstS.stackPtr :=
+                  (evalIRStmt_preserves_sp_rodata _ irstS irst1 hEv1).1
+                have hTermGoal1 : match evalIRProgBlocks.evalIRProgStmts prog sys fuel rest irst1 envS with
+                    | none => False
+                    | some (irst2, env2) =>
+                      match evalIRTerm blk.term irst2 with
+                      | .ret v => v = rv ∧ irst2.mem = irMem' ∧ env2 = env'
+                      | .trap => False
+                      | .jump tgt args =>
+                        match findBlock? f.blocks.toList tgt with
+                        | none => False
+                        | some tb =>
+                          args.size = tb.params.size ∧
+                          evalIRProgBlocks prog sys f fuel tgt (LowerProofs.bindBlockParams tb.params args irst2) env2 =
+                            .halted rv irMem' env' ∧
+                          TraceSpillSafe prog sys funcBounds fuel f tgt
+                            (LowerProofs.bindBlockParams tb.params args irst2) env2 depth
+                            (fun a => dirtyS a ∨ inFrameSpill irst1.stackPtr base total a ∨
+                              TraceDirtySpills.TraceStmtsDirty prog sys funcBounds fuel f rest irst1 envS a) := by
+                  have hDEq : (fun a => dirtyS a ∨ inFrameSpill irstS.stackPtr base total a ∨
+                      TraceDirtySpills.TraceStmtsDirty prog sys funcBounds fuel f
+                        (Stmt.rodataLoad sz d idx roOff n :: rest) irstS envS a) =
+                      (fun a => dirtyS a ∨ inFrameSpill irst1.stackPtr base total a ∨
+                      TraceDirtySpills.TraceStmtsDirty prog sys funcBounds fuel f rest irst1 envS a) := by
+                    funext a
+                    rw [hSpEq, hDirtyUnfold a, hEv1]
+                  simpa only [hDEq] using hTermGoal
+                have hLiveBefSub : ∀ u ∈ liveBeforeStmt (.rodataLoad sz d idx roOff n) liveMid, u ∈ liveB := by
+                  intro u hu
+                  unfold liveBeforeStmt at hu
+                  rcases List.mem_append.mp hu with h1 | h2
+                  · rcases List.mem_filter.mp h1 with ⟨huM, huNe⟩
+                    exact hMidSubB u huM (fun d' hd => by
+                      rw [hd] at huNe
+                      simpa only [bne_iff_ne, ne_eq, Option.some.injEq] using huNe)
+                  · exact hUsesInB u (List.mem_filter.mp h2).1
+                have hRefIR1 := evalIRStmt_refines_emitStmt_spill_rodataLoad f alloc base total dirtyS
+                  sz d idx roOff n liveMid hDstV hRegS hInterf hLiveMidValid
+                  irstS irst1 mstS 0 hSpillSafeS hEv1 (hRefIRS.mono hLiveBefSub)
+                let insns := (emitStmt f alloc (.rodataLoad sz d idx roOff n) 0 #[]).1.toList
+                let mst1 := execStraight insns mstS
+                rcases execStraight_uniform_v3 p h insns mstS mS envS hRefMS (by
+                    rw [hPcS]
+                    exact hStmtL.1) with
+                  ⟨m1, hPc1, hFr1, hRefM1, hRun1⟩
+                have hOuterPres1 : ∀ a, outerSp a → mst1.mem a = mstS.mem a := by
+                  intro a ha
+                  have hOut := emitStmt_rodataLoad_preserves_mem_outside_spill f alloc base total
+                    sz d idx roOff n 0 mstS hDstV a
+                  apply hOut
+                  rw [← hRefIRS.sp_eq, hSpS]
+                  exact fun hInCur => hCurDisjOuter a hInCur ha
+                have hRoPres1 : mst1.rodataBase = mstS.rodataBase :=
+                  (hRefIR1.rodata_eq.symm.trans
+                    (evalIRStmt_preserves_sp_rodata _ irstS irst1 hEv1).2).trans hRefIRS.rodata_eq
+                rcases stmts_ih midPc liveMid irst1 envS mst1 m1 dirtyS hOuterInS hImmRest hCallsRest hChkRest hRestL
+                    hSafeRest hTermGoal1 (by rw [hPc1, hPcS, hStmtL.2]) (hFr1.trans hFrS) (hSpEq.trans hSpS)
+                    hRefIR1 hRefM1 with
+                  ⟨cuPost, hMatchRest⟩
+                refine ⟨nonLabelCount insns + cuPost,
+                  svmRunMatchesHalted_prepend p h outerSp
+                    (postDirtyOf (Stmt.rodataLoad sz d idx roOff n :: rest) dirtyS irstS envS)
+                    (postDirtyOf rest dirtyS irst1 envS) rv irMem' env' mstS mst1 mS m1 envS envS
+                    (nonLabelCount insns) cuPost hFr1 hRoPres1 hOuterPres1 ?_
+                    (fun cu hCu => ⟨cu - nonLabelCount insns, Nat.le_refl _, hRun1 cu (by omega)⟩) hMatchRest⟩
+                intro a ha
+                dsimp only [postDirtyOf] at ha ⊢
+                rw [← hSpEq, hDirtyUnfold a, hEvUnfold, hEv1]
+                exact ha
             | _ => simp [isStraightIRStmt] at hStraight
 
 /-! ### 6. Top-Level Whole-Program End-to-End Theorems (`SbfIR` → `Svm.run` & Bounty Transfer) -/
@@ -3317,7 +3423,7 @@ theorem lowered_program_refines_asymmetric_svm_run {σ : Type}
     (hEntryOneParam : prog.entry.params.size = 1)
     (hEval : evalIRProg prog sys fuel inputPtr irMem rootSp rodataBase env = .halted rv irMem' env')
     (hSafe : TraceSpillSafe prog sys funcBounds fuel prog.entry 0
-      (initFuncIRState prog.entry [inputPtr] irMem rootSp rodataBase) env 0 (fun _ => False))
+      (initFuncIRState prog.entry [inputPtr] irMem rootSp rodataBase prog.rodata) env 0 (fun _ => False))
     (hPc0 : m0.pc = p.entryPc)
     (hFr0 : m0.frames = [])
     (hMem0 : mst0.mem = irMem)
@@ -3383,8 +3489,8 @@ theorem lowered_program_refines_asymmetric_svm_run {σ : Type}
   rcases execStraight_uniform_v3 p h proMoves mst0 m0 env hRefM0
       (by rw [hPc0, ← hLoadedProg.entry_pc_eq]; exact hLoadedProg.entry_loaded.prologue_safe) with
     ⟨mB0, hPcB0, hFrB0, hRefMB0, hRunPro⟩
-  let initSt := initFuncIRState prog.entry [inputPtr] irMem rootSp rodataBase
-  have hInitLook := initFuncIRState_lookup prog.entry [inputPtr] irMem rootSp rodataBase
+  let initSt := initFuncIRState prog.entry [inputPtr] irMem rootSp rodataBase prog.rodata
+  have hInitLook := initFuncIRState_lookup prog.entry [inputPtr] irMem rootSp rodataBase prog.rodata
     (by simp [hEntryOneParam]) hENoDupP
   have hB0LiveSub : ∀ v ∈ blockEntryLive prog.entry entryCert.inCert 0, v ∈ prog.entry.params.toList := by
     intro v hv
@@ -3477,7 +3583,8 @@ theorem lowered_program_builds_compiled_program_refines {σ : Type}
         evalIRProg prog sys fuel (mst0.regs Reg.r1) mst0.mem (mst0.regs Reg.r10) mst0.rodataBase env0 =
           .halted (specStep st0).2 irMem' env' ∧
         TraceSpillSafe prog sys funcBounds fuel prog.entry 0
-          (initFuncIRState prog.entry [mst0.regs Reg.r1] mst0.mem (mst0.regs Reg.r10) mst0.rodataBase)
+          (initFuncIRState prog.entry [mst0.regs Reg.r1] mst0.mem (mst0.regs Reg.r10) mst0.rodataBase
+            prog.rodata)
           env0 0 (fun _ => False) ∧
         (∀ cuCost, (∀ cu, cuCost ≤ cu →
           ∃ sDet mstDet,
@@ -3541,7 +3648,8 @@ theorem lowered_program_preserves_bounty_inv {σ : Type}
         evalIRProg prog sys fuel (mst0.regs Reg.r1) mst0.mem (mst0.regs Reg.r10) mst0.rodataBase env0 =
           .halted (specStep st0).2 irMem' env' ∧
         TraceSpillSafe prog sys funcBounds fuel prog.entry 0
-          (initFuncIRState prog.entry [mst0.regs Reg.r1] mst0.mem (mst0.regs Reg.r10) mst0.rodataBase)
+          (initFuncIRState prog.entry [mst0.regs Reg.r1] mst0.mem (mst0.regs Reg.r10) mst0.rodataBase
+            prog.rodata)
           env0 0 (fun _ => False) ∧
         (∀ cuCost, (∀ cu, cuCost ≤ cu →
           ∃ sDet mstDet,

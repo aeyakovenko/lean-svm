@@ -24,6 +24,7 @@ import EquivAsymmetricSvm.ProductionCerts
 import EquivAsymmetricSvm.ProductionEndToEnd
 import EquivAsymmetricSvm.ProductionFaultFreedom
 import EquivAsymmetricSvm.ConcreteMultiTx
+import EquivAsymmetricSvm.RodataTableEquiv
 
 namespace EquivAsymmetricSvm
 

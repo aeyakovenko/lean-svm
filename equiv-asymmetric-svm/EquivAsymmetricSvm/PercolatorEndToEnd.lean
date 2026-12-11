@@ -585,7 +585,13 @@ theorem vaultProgram_text_eq : vaultProgram.text = vaultTextLit :=
 theorem vaultProgram_verify_ok : Svm.verify vaultProgram = .ok () :=
   verify_ok_of_fuel vaultProgram vaultElf_unpacked.2.2.2.2.2.2.2.2.2.1 vaultElf_unpacked.2.2.2.2.2.2.2.2.2.2.1
 
+/-- The vault program reads no `.rodata` table (lean-svm#47), kernel-checked on the concrete IR. -/
+private theorem vaultIRProg_rodataFree :
+    (vaultIRProg.entry :: vaultIRProg.helpers.toList).all funcRodataFree = true := by
+  decide +kernel
+
 theorem vaultIRProg_noSpills : NoSpillsProg vaultIRProg vaultFuncBounds := by
+  refine ⟨?_, fun f hf => List.all_eq_true.mp vaultIRProg_rodataFree f hf⟩
   intro f hf
   exact of_decide_eq_true (List.all_eq_true.mp vaultElf_unpacked.1 f hf)
 
@@ -637,6 +643,7 @@ def stmtUsesScratchR5Pure (xs : List (VReg × Loc)) (s : Stmt) : Bool :=
   | .binOp _ _ _ r => isNonRegLocPure xs r
   | .cmp _ _ _ r => isNonRegLocPure xs r
   | .store _ _ _ v => isNonRegLocPure xs v
+  | .rodataLoad _ d _ _ _ => isNonRegLocPure xs d
   | _ => false
 
 def stmtRegSafetyPure (xs : List (VReg × Loc)) (s : Stmt) (liveAfter : List VReg) : Bool :=
@@ -942,7 +949,8 @@ private theorem stmtBytesLoaded_congr_text {p1 p2 : Svm.Program} (hT : p1.text =
       straightBytesAt_congr_text hT hPost, hNext⟩
   | constImm _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _
   | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _ | loadStack _ _ _
-  | storeStack _ _ _ | storeStackImm _ _ _ | stackAddr _ _ | constRodata _ _ =>
+  | storeStack _ _ _ | storeStackImm _ _ _ | stackAddr _ _ | constRodata _ _
+  | rodataLoad _ _ _ _ _ =>
     exact ⟨straightBytesAt_congr_text hT h.1, h.2⟩
 
 private theorem stmtListBytesLoaded_congr_text {p1 p2 : Svm.Program} (hT : p1.text = p2.text)
@@ -1964,7 +1972,8 @@ theorem percolator_round4_static_elf_bounty_transfer
         (∀ irFuel,
           TraceSpillSafe (compileSolanaProg sp) solanaSyscallSem funcBounds irFuel
             (compileSolanaProg sp).entry 0
-            (initFuncIRState (compileSolanaProg sp).entry [mst0.regs Reg.r1] st0.mem (mst0.regs Reg.r10) rodataBase)
+            (initFuncIRState (compileSolanaProg sp).entry [mst0.regs Reg.r1] st0.mem (mst0.regs Reg.r10) rodataBase
+              (compileSolanaProg sp).rodata)
             st0.toMeta 0 (fun _ => False)) ∧
         ∀ (s' : Svm.VmState) (mst' : MachState),
           s'.toMachine.getReg ⟨0, by decide⟩ = (specStep st0).2 →

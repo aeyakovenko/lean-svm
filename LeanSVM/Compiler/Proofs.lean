@@ -5299,7 +5299,7 @@ theorem stmtDstValid_sound (base total : Nat) (alloc : AllocResult) (s : Stmt) (
       | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _ | neg64 _ _
       | cmp _ _ _ _ | load _ _ _ _ | store _ _ _ _ | storeImm _ _ _ _
       | loadStack _ _ _ | storeStack _ _ _ | storeStackImm _ _ _ | stackAddr _ _
-      | syscall _ _ _ | call _ _ _ => cases h.2
+      | syscall _ _ _ | call _ _ _ | rodataLoad _ _ _ _ _ => cases h.2
     · intro d' val v hs himm; subst hs; subst himm
       exact eq_of_beq h.2
 

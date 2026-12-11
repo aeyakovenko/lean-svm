@@ -61,7 +61,12 @@ private def elfReadLE (bytes : ByteArray) (offset count : Nat) : Nat :=
 /-- Read back the strict sBPF v3 ELF profile produced by the certified compiler.
     Check the executable segment and named text section against the assembled instructions,
     and check the read-only load segment against the certified program's constants. -/
-def verifyCertifiedElfBytes (elf text rodata : ByteArray) : Except String Unit := do
+def verifyCertifiedElfBytes (elf text rodata : ByteArray)
+    (tables : Array RodataTable := #[]) : Except String Unit := do
+  -- lean-svm#47: every recorded table `(roOff, byteLen, align)` is `align`-aligned and its whole
+  -- span lies inside the certified pool (whose bytes are compared with the ELF segment below).
+  if !(tables.toList.all (checkRodataTable rodata.size)) then
+    throw "read-only table certificate does not fit the certified rodata"
   let read := elfReadLE elf
   let hasRodata := rodata.size != 0
   let phCount := if hasRodata then 2 else 1
@@ -110,6 +115,14 @@ def verifyCertifiedElfBytes (elf text rodata : ByteArray) : Except String Unit :
       read (textSection + 16) 8 != entry || read (textSection + 24) 8 != textOffset ||
       read (textSection + 32) 8 != text.size || read (textSection + 48) 8 != 8 then
     throw "ELF text section does not match the executable segment"
+
+/-- Final certified read-only data check (lean-svm#47): the optimized program's `.rodataLoad`s are
+    all bound to the table certificate recorded by `Lower` (`checkRodataCert`), and the shipped ELF
+    carries exactly the certified pool with every table span aligned and in bounds. -/
+def verifyCertifiedRodata (elf text : ByteArray) (optProg : Program)
+    (tables : Array RodataTable) : Except String Unit := do
+  validateRodataCert optProg.entry.name optProg tables
+  verifyCertifiedElfBytes elf text optProg.rodata tables
 
 /-- Diagnostic helper: find first failing optimization step in a trace for clear error reporting. -/
 private def firstFailingStepDiag (funcName : String) (trace : List (OptStep × OptStepCert)) : String :=
@@ -191,7 +204,7 @@ def compileEntrypointCertified (env : Environment) (entryName : Name) (opts : Co
   -- `AssembledText` is NOT trusted) and check the ELF's executable segment and `.text` section
   -- byte-for-byte against it (rodata lives at VA `0x8` when present, see `SBPF.emitElf`).
   let text ← SBPF.assemble allInsns (if optProg.rodata.size > 0 then 8 else 0) optProg.rodata.size
-  (verifyCertifiedElfBytes elfBytes text.bytes optProg.rodata).mapError
+  (verifyCertifiedRodata elfBytes text.bytes optProg prog.rodataTables).mapError
     fun err => s!"[lean-svm] ELF verification failed for {entryName}: {err}"
 
   return {
@@ -364,13 +377,110 @@ theorem compileEntrypointCertified_certifies_all
                       split at h
                       · cases h
                       · rename_i text _
-                        cases hCheck : verifyCertifiedElfBytes elfPair.1 text.bytes
-                            (OptimizeProofs.optimizeProgramWithCert prog).1.rodata with
+                        cases hCheck : verifyCertifiedRodata elfPair.1 text.bytes
+                            (OptimizeProofs.optimizeProgramWithCert prog).1 prog.rodataTables with
                         | error _ => simp [hCheck, Except.mapError] at h
                         | ok _ =>
                           rw [hCheck] at h
                           cases h
                           exact ⟨hLC, hOC, hRef,
                             OptimizeProofs.validateOptProgram_solana_sound prog _ _ hOC⟩
+
+
+/-- **THEOREM (`compileEntrypointCertified` Enforces the `.rodata` Table Certificate)** (lean-svm#47):
+    whenever `compileEntrypointCertified env entryName opts = .ok r`, the certified optimized
+    program passes `checkRodataCert` against the table certificate recorded by `Lower`. By
+    `checkRodataCert_sound`, every `.rodataLoad sz _ _ roOff n` in the shipped program then reads a
+    `stride`-aligned span `[roOff, roOff + n * stride)` inside `r.optProg.rodata`, with
+    `0 < n ≤ 2^31 - 1` and a pool of at most `2^31` bytes. -/
+theorem compileEntrypointCertified_certifies_rodata
+    (env : Lean.Environment) (entryName : Lean.Name) (opts : CompileOptions)
+    (r : CertifiedCompileResult)
+    (h : compileEntrypointCertified env entryName opts = .ok r) :
+    checkRodataCert r.optProg r.rawProg.rodataTables = true := by
+  unfold compileEntrypointCertified at h
+  dsimp only [bind, Except.bind, pure, Except.pure] at h
+  cases hLow : lowerEntrypoint env entryName with
+  | error _ =>
+    rw [hLow] at h
+    cases h
+  | ok prog =>
+    rw [hLow] at h
+    dsimp only at h
+    cases hLC : OptimizeProofs.certifyLoweredProg prog with
+    | false =>
+      rw [hLC] at h
+      simp at h
+    | true =>
+      rw [hLC] at h
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+      cases hOC : OptimizeProofs.validateOptProgram prog
+          (OptimizeProofs.optimizeProgramWithCert prog).1
+          (OptimizeProofs.optimizeProgramWithCert prog).2 with
+      | false =>
+        rw [hOC] at h
+        simp at h
+      | true =>
+        rw [hOC] at h
+        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+        cases hCfg : validateProgramCFG (OptimizeProofs.optimizeProgramWithCert prog).1 with
+        | error _ =>
+          rw [hCfg] at h
+          cases h
+        | ok _ =>
+          rw [hCfg] at h
+          dsimp only at h
+          cases hValE : validateFuncAlloc (OptimizeProofs.optimizeProgramWithCert prog).1.entry
+              (buildFuncCert (OptimizeProofs.optimizeProgramWithCert prog).1.entry).alloc with
+          | error _ =>
+            rw [hValE] at h
+            cases h
+          | ok _ =>
+            rw [hValE] at h
+            dsimp only at h
+            split at h
+            · cases h
+            · cases hRef : validateProgramRefinement (OptimizeProofs.optimizeProgramWithCert prog).1
+                  (buildFuncCert (OptimizeProofs.optimizeProgramWithCert prog).1.entry)
+                  ((OptimizeProofs.optimizeProgramWithCert prog).1.helpers.toList.map buildFuncCert) with
+              | false =>
+                rw [hRef] at h
+                simp at h
+              | true =>
+                rw [hRef] at h
+                simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
+                split at h
+                · cases h
+                · cases hValS : validateSbpfProgram entryName.toString _
+                      (OptimizeProofs.optimizeProgramWithCert prog).1.rodata.size with
+                  | error _ =>
+                    rw [hValS] at h
+                    cases h
+                  | ok _ =>
+                    rw [hValS] at h
+                    dsimp only at h
+                    cases hElf : emitElf _ (OptimizeProofs.optimizeProgramWithCert prog).1.rodata with
+                    | error _ =>
+                      rw [hElf] at h
+                      cases h
+                    | ok elfPair =>
+                      rw [hElf] at h
+                      dsimp only at h
+                      split at h
+                      · cases h
+                      · rename_i text _
+                        cases hCheck : verifyCertifiedRodata elfPair.1 text.bytes
+                            (OptimizeProofs.optimizeProgramWithCert prog).1 prog.rodataTables with
+                        | error _ => simp [hCheck, Except.mapError] at h
+                        | ok _ =>
+                          rw [hCheck] at h
+                          cases h
+                          unfold verifyCertifiedRodata validateRodataCert at hCheck
+                          cases hRoC : checkRodataCert (OptimizeProofs.optimizeProgramWithCert prog).1
+                              prog.rodataTables with
+                          | false =>
+                            rw [hRoC] at hCheck
+                            cases hCheck
+                          | true => rfl
 
 end LeanSVM.Compiler.Proofs

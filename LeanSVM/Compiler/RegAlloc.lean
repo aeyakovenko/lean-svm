@@ -381,7 +381,7 @@ private def runLinearScan (intervals : Array LiveInterval)
       let mut bestEnd : Nat := iv.endPos
       for idx in [0:active.size] do
         let (aiv, ar) := active[idx]!
-        if !iv.crossesCall || calleeRegs.contains ar then
+        if basePool.contains ar then
           if aiv.useCount < bestScore || (aiv.useCount == bestScore && aiv.endPos > bestEnd) then
             bestScore := aiv.useCount
             bestEnd := aiv.endPos
@@ -461,6 +461,7 @@ def funcUsesScratchR5 (f : Func) (locs : Std.HashMap VReg Loc) : Bool :=
       | .binOp _ _ _ r => isNonReg r
       | .cmp _ _ _ r => isNonReg r
       | .store _ _ _ v => isNonReg v
+      | .rodataLoad _ d _ _ _ => isNonReg d
       | _ => false) ||
     match blk.term with
     | .brCmp _ _ r _ _ _ _ => isNonReg r
@@ -568,6 +569,7 @@ private def stmtScratchesR5 (locs : Std.HashMap VReg Loc) (s : Stmt) : Bool :=
   | .binOp _ _ _ r => locIsNonReg locs r
   | .cmp _ _ _ r => locIsNonReg locs r
   | .store _ _ _ v => locIsNonReg locs v
+  | .rodataLoad _ d _ _ _ => locIsNonReg locs d
   | _ => false
 
 /-- Exact mirror of `Validate.moveUsesMemTmpR5`: does the edge move `(dst, src)` route through
@@ -607,6 +609,7 @@ private def r5BlockForbid (blk : Block) (vLiveOut : Std.HashMap BlockId (Std.Has
         | some d => ((live.filter (fun u => u != d)).insert l).insert d
         | none => live.insert l
       | .store _ b _ _ => live.insert b
+      | .rodataLoad _ d _ _ _ => live.filter (fun u => u != d)
       | _ => {}
     forbRev := forbRev.push forb
     live := r5LiveBefore live s

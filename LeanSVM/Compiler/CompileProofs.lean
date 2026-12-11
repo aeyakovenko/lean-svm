@@ -966,7 +966,7 @@ private theorem evalIRProgStmts_cons_eq {σ : Type} (prog : Program) (sys : IRSy
         | some hf =>
           if args.size == hf.params.size then
             let calleeSt := initFuncIRState hf (args.toList.map irst.vregs)
-              irst.mem (irst.stackPtr + 4096) irst.rodataBase
+              irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
             match evalIRProgBlocks prog sys hf fuel 0 calleeSt env with
             | .stuck => none
             | .halted rv mem' env' =>
@@ -1005,7 +1005,8 @@ private theorem evalIRProgStmts_append {σ : Type} (prog : Program) (sys : IRSys
         by_cases hEq : (args.size == hf.params.size) = true
         · simp only [hEq, ↓reduceIte]
           cases evalIRProgBlocks prog sys hf fuel 0
-              (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096) irst.rodataBase) env with
+              (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
+                irst.rodataBase irst.rodataBytes) env with
           | stuck => rfl
           | halted rv m' e' => exact ih _ _
         · have hF : (args.size == hf.params.size) = false := Bool.eq_false_iff.mpr hEq
@@ -1117,7 +1118,8 @@ theorem evalIRProgBlocks_fuel_mono {σ : Type} (prog : Program) (sys : IRSyscall
             by_cases hEq : (args.size == hf.params.size) = true
             · simp only [hEq, ↓reduceIte] at h ⊢
               cases hCall : evalIRProgBlocks prog sys hf (k + 1) 0
-                  (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096) irst.rodataBase) env with
+                  (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
+                    irst.rodataBase irst.rodataBytes) env with
               | stuck => rw [hCall] at h; cases h
               | halted rv mc ec =>
                 rw [hCall] at h
@@ -1878,6 +1880,7 @@ private theorem bindBlockParams_env_match (numVars : Nat) (params args : List VR
     (returning `retVar`) to get full `evalIRProgBlocks` execution of `compileSolanaFunc fn`! -/
 private theorem compileSolanaFunc_from_body (sp : SolanaProg) (fn : SolanaFunc) (isEntry : Bool)
     (evalFuel : Nat) (argVals : List UInt64) (s0 : SvmState) (stackPtr rodataBase : UInt64)
+    {rodataBytes : ByteArray}
     (hWf : fn.wf = true) (hArgLen : argVals.length = fn.numParams)
     (hBody :
       let st0 : BuildSt := { blocks := [], nextBid := 1, nextVReg := 0 }
@@ -1928,7 +1931,8 @@ private theorem compileSolanaFunc_from_body (sp : SolanaProg) (fn : SolanaFunc) 
       evalSolanaFunc sp.helpers evalFuel fn argVals s0 = some (rv, s1) →
       ∃ irFuel,
         evalIRProgBlocks (compileSolanaProg sp) solanaSyscallSem (compileSolanaFunc fn isEntry)
-          irFuel 0 (initFuncIRState (compileSolanaFunc fn isEntry) argVals s0.mem stackPtr rodataBase) s0.toMeta =
+          irFuel 0 (initFuncIRState (compileSolanaFunc fn isEntry) argVals s0.mem stackPtr rodataBase
+            rodataBytes) s0.toMeta =
           .halted rv s1.mem s1.toMeta := by
   intro rv s1 hFn
   simp only [SolanaFunc.wf, Bool.and_eq_true, decide_eq_true_eq] at hWf
@@ -1995,6 +1999,7 @@ private theorem compileSolanaFunc_from_body (sp : SolanaProg) (fn : SolanaFunc) 
   have hBodyInF := hExtSelf _ _ hBodyBlkRaw
   -- Evaluate block 0: `zeroStmts` on `initFuncIRState`
   let irst0 := initFuncIRState (compileSolanaFunc fn isEntry) argVals s0.mem stackPtr rodataBase
+    rodataBytes
   rcases hEZ.2.2.2.2.2 (compileSolanaProg sp) solanaSyscallSem 0 irst0 s0.toMeta with
     ⟨irst1, hEvZero, hZeroVals, hZeroPres, hZMem, hZSp, hZRo⟩
   have hInitMapLen : initMap.length = fn.numVars := by
@@ -2018,7 +2023,7 @@ private theorem compileSolanaFunc_from_body (sp : SolanaProg) (fn : SolanaFunc) 
       have hFP : (compileSolanaFunc fn isEntry).params.toList = fnParams := by
         simp [compileSolanaFunc, st0, fnParams]
       have hLookup := bindParallelVals_vregs_mem_nodup
-        { vregs := fun _ => 0, mem := s0.mem, stackPtr, rodataBase }
+        { vregs := fun _ => 0, mem := s0.mem, stackPtr, rodataBase, rodataBytes }
         fnParams argVals (by rw [hFR0.1, hArgLen]) hFR0.2.2.2.2.2 i hiFP
       have hArgGet : argVals.getD i 0 = argVals[i]'(by omega) := by simp [List.getD, show i < argVals.length by omega]
       rw [hArgGet]
@@ -3206,7 +3211,8 @@ theorem compileStmts_sound (sp : SolanaProg) (hHelpersWf : sp.helpers.all Solana
                   evalSolanaFunc sp.helpers k hf (args.map env) s = some (rvC, s1) →
                   ∃ callFuel,
                     evalIRProgBlocks (compileSolanaProg sp) solanaSyscallSem (compileSolanaFunc hf false) callFuel 0
-                      (initFuncIRState (compileSolanaFunc hf false) (args.map env) s.mem (irst.stackPtr + 4096) irst.rodataBase) s.toMeta =
+                      (initFuncIRState (compileSolanaFunc hf false) (args.map env) s.mem (irst.stackPtr + 4096)
+                        irst.rodataBase irst.rodataBytes) s.toMeta =
                       .halted rvC s1.mem s1.toMeta := by
                 have hHfBodyWf : hf.body.all (SolanaStmt.wf hf.numVars) = true := by
                   simp only [SolanaFunc.wf, Bool.and_eq_true] at hHfWf; exact hHfWf.2
@@ -3218,7 +3224,8 @@ theorem compileStmts_sound (sp : SolanaProg) (hHelpersWf : sp.helpers.all Solana
               have hContinue : ∀ (rvC : UInt64) (s1 : SvmState),
                   (∃ callFuel,
                     evalIRProgBlocks (compileSolanaProg sp) solanaSyscallSem (compileSolanaFunc hf false) callFuel 0
-                      (initFuncIRState (compileSolanaFunc hf false) (args.map env) s.mem (irst.stackPtr + 4096) irst.rodataBase) s.toMeta =
+                      (initFuncIRState (compileSolanaFunc hf false) (args.map env) s.mem (irst.stackPtr + 4096)
+                        irst.rodataBase irst.rodataBytes) s.toMeta =
                       .halted rvC s1.mem s1.toMeta) →
                   (match evalSolanaStmts sp.helpers k
                     (Option.casesOn dst? env (fun d => updateEnv env d rvC)) rest s1 with
@@ -3343,6 +3350,7 @@ theorem compileStmts_sound (sp : SolanaProg) (hHelpersWf : sp.helpers.all Solana
 /-- Soundness of compiling ANY well-formed `SolanaFunc` inside `sp`! -/
 theorem compileSolanaFunc_sound (sp : SolanaProg) (fn : SolanaFunc) (isEntry : Bool := true)
     (evalFuel : Nat) (argVals : List UInt64) (s0 : SvmState) (stackPtr rodataBase : UInt64)
+    {rodataBytes : ByteArray}
     (hHelpersWf : sp.helpers.all SolanaFunc.wf = true)
     (hFnWf : fn.wf = true)
     (hArgLen : argVals.length = fn.numParams)
@@ -3350,7 +3358,8 @@ theorem compileSolanaFunc_sound (sp : SolanaProg) (fn : SolanaFunc) (isEntry : B
     (hEval : evalSolanaFunc sp.helpers evalFuel fn argVals s0 = some (rv, s1)) :
     ∃ irFuel,
       evalIRProgBlocks (compileSolanaProg sp) solanaSyscallSem (compileSolanaFunc fn isEntry)
-        irFuel 0 (initFuncIRState (compileSolanaFunc fn isEntry) argVals s0.mem stackPtr rodataBase) s0.toMeta =
+        irFuel 0 (initFuncIRState (compileSolanaFunc fn isEntry) argVals s0.mem stackPtr rodataBase
+          rodataBytes) s0.toMeta =
         .halted rv s1.mem s1.toMeta := by
   have hBodyWf : fn.body.all (SolanaStmt.wf fn.numVars) = true := by
     simp only [SolanaFunc.wf, Bool.and_eq_true] at hFnWf; exact hFnWf.2

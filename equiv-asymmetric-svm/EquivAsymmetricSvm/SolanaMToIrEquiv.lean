@@ -37,10 +37,22 @@ def funcCallFree (f : Func) : Bool :=
       | .call _ _ _ => false
       | _ => true
 
+/-- Static check that a compiled IR function contains no `.rodataLoad` statement (lean-svm#47).
+    Its `.rodata`-mirror side condition is a loader fact, never discharged automatically. -/
+def funcRodataFree (f : Func) : Bool :=
+  f.blocks.toList.all fun b =>
+    b.stmts.toList.all fun s =>
+      match s with
+      | .rodataLoad _ _ _ _ _ => false
+      | _ => true
+
 /-- Zero-spill condition on `funcBounds`: every function in `prog` uses zero spill slots
-    (`totalStackBytes ≤ alignedBaseStack stackAllocBytes`). -/
+    (`totalStackBytes ≤ alignedBaseStack stackAllocBytes`) and reads no `.rodata` table
+    (`funcRodataFree`, lean-svm#47), so every `StmtSpillSafe` obligation is vacuous. -/
 def NoSpillsProg (prog : Program) (funcBounds : String → Nat × Nat) : Prop :=
-  ∀ f ∈ prog.entry :: prog.helpers.toList, (funcBounds f.labelPrefix).2 ≤ (funcBounds f.labelPrefix).1
+  (∀ f ∈ prog.entry :: prog.helpers.toList,
+    (funcBounds f.labelPrefix).2 ≤ (funcBounds f.labelPrefix).1) ∧
+  (∀ f ∈ prog.entry :: prog.helpers.toList, funcRodataFree f = true)
 
 private theorem inFrameSpill_false_of_le (sp : UInt64) (base total : Nat) (hLe : total ≤ base) (a : UInt64) :
     ¬inFrameSpill sp base total a := by
@@ -64,7 +76,7 @@ theorem traceDirtySpills_false_of_noSpills {σ : Type}
     intro f bid irst env a hfMem hDirty
     unfold TraceDirtySpills at hDirty
     rcases hDirty with hFrame | hRest
-    · exact inFrameSpill_false_of_le irst.stackPtr _ _ (hNoSpill f hfMem) a hFrame
+    · exact inFrameSpill_false_of_le irst.stackPtr _ _ (hNoSpill.1 f hfMem) a hFrame
     · cases hBlk : findBlock? f.blocks.toList bid with
       | none => rw [hBlk] at hRest; exact hRest
       | some blk =>
@@ -131,7 +143,8 @@ theorem traceDirtySpills_false_of_noSpills {σ : Type}
                 · simp only [hSz] at hTerm; exact hTerm
 
 private theorem stmtSpillSafe_of_false (base total : Nat) (dirty : UInt64 → Prop) (irst : IRState) (s : Stmt)
-    (hLe : total ≤ base) (hDirty : ∀ a, ¬dirty a) :
+    (hLe : total ≤ base) (hDirty : ∀ a, ¬dirty a)
+    (hRo : ∀ sz d i off n, s ≠ .rodataLoad sz d i off n) :
     StmtSpillSafe base total dirty irst s := by
   have hNone : ∀ a, ¬(dirty a ∨ inFrameSpill irst.stackPtr base total a) := by
     intro a h
@@ -145,6 +158,7 @@ private theorem stmtSpillSafe_of_false (base total : Nat) (dirty : UInt64 → Pr
   | storeImm _ _ _ _ => intro k _; exact hNone _
   | storeStack _ _ _ => intro k _; exact hNone _
   | storeStackImm _ _ _ => intro k _; exact hNone _
+  | rodataLoad sz d i off n => exact absurd rfl (hRo sz d i off n)
   | _ => trivial
 
 /-- Automatic `TraceSpillSafe` discharge for any zero-spill program whose helper functions
@@ -175,14 +189,21 @@ theorem traceSpillSafe_of_noSpills_leafHelpers {σ : Type}
       have hStmtsSafe : ∀ (stmts : List Stmt) (irst0 : IRState) (env0 : σ) (dirty0 : UInt64 → Prop),
           (∀ a, ¬dirty0 a) →
           (funcCallFree f = true → ∀ s ∈ stmts, match s with | .call _ _ _ => False | _ => True) →
+          (∀ s ∈ stmts, ∀ sz d i off n, s ≠ .rodataLoad sz d i off n) →
           TraceSpillSafe.TraceStmtsSafe prog sys funcBounds k f stmts irst0 env0 depth dirty0 := by
         intro stmts
         induction stmts with
-        | nil => intro _ _ _ _ _; unfold TraceSpillSafe.TraceStmtsSafe; trivial
-        | cons s rest ihS =>
-          intro irst0 env0 dirty0 hD0 hNoCallRest
+        | nil =>
+          intro _ _ _ _ _ _
           unfold TraceSpillSafe.TraceStmtsSafe
-          refine ⟨stmtSpillSafe_of_false _ _ dirty0 irst0 s (hNoSpill f hfMem) hD0, ?_⟩
+          trivial
+        | cons s rest ihS =>
+          intro irst0 env0 dirty0 hD0 hNoCallRest hRoRest
+          have hRoSub : ∀ s' ∈ rest, ∀ sz d i off n, s' ≠ .rodataLoad sz d i off n :=
+            fun s' hs' => hRoRest s' (List.mem_cons_of_mem _ hs')
+          unfold TraceSpillSafe.TraceStmtsSafe
+          refine ⟨stmtSpillSafe_of_false _ _ dirty0 irst0 s (hNoSpill.1 f hfMem) hD0
+            (hRoRest s (List.mem_cons_self ..)), ?_⟩
           have hSubRest : funcCallFree f = true → ∀ s' ∈ rest, match s' with | .call _ _ _ => False | _ => True :=
             fun hCF s' hs' => hNoCallRest hCF s' (List.mem_cons_of_mem _ hs')
           cases s with
@@ -192,7 +213,7 @@ theorem traceSpillSafe_of_noSpills_leafHelpers {σ : Type}
             | none => trivial
             | some res =>
               rcases res with ⟨rv, mem', env'⟩
-              exact ihS _ env' dirty0 hD0 hSubRest
+              exact ihS _ env' dirty0 hD0 hSubRest hRoSub
           | call dst? fnLabel args =>
             dsimp only
             have hD1Lt : depth + 1 < Svm.maxCallDepth := by
@@ -212,7 +233,7 @@ theorem traceSpillSafe_of_noSpills_leafHelpers {σ : Type}
                   (fun a h => by
                     rcases h with h1 | h2
                     · exact hD0 a h1
-                    · exact inFrameSpill_false_of_le irst0.stackPtr _ _ (hNoSpill f hfMem) a h2)
+                    · exact inFrameSpill_false_of_le irst0.stackPtr _ _ (hNoSpill.1 f hfMem) a h2)
                   ⟨hD1Lt, Or.inl hHfLeaf⟩, ?_⟩
                 cases evalIRProgBlocks prog sys hf k 0 _ env0 with
                 | stuck => trivial
@@ -222,13 +243,13 @@ theorem traceSpillSafe_of_noSpills_leafHelpers {σ : Type}
                       rcases h with h1 | h2
                       · exact hD0 a h1
                       · exact traceDirtySpills_false_of_noSpills prog sys funcBounds hNoSpill k hf 0 _ env0 a hHfMem h2)
-                    hSubRest
+                    hSubRest hRoSub
               · simp only [hAr]; trivial
           | _ =>
             dsimp only
             cases evalIRStmt _ irst0 with
             | none => trivial
-            | some irst1 => exact ihS irst1 env0 dirty0 hD0 hSubRest
+            | some irst1 => exact ihS irst1 env0 dirty0 hD0 hSubRest hRoSub
       have hNoCallBlk : funcCallFree f = true →
           ∀ s ∈ blk.stmts.toList, match s with | .call _ _ _ => False | _ => True := by
         intro hCF s hs
@@ -236,7 +257,14 @@ theorem traceSpillSafe_of_noSpills_leafHelpers {σ : Type}
         have hB := List.all_eq_true.mp hCF blk hBlkMem
         have hS := List.all_eq_true.mp hB s hs
         cases s <;> simp at hS ⊢
-      refine ⟨hStmtsSafe blk.stmts.toList irst env dirty hDirty hNoCallBlk, ?_⟩
+      have hRoBlk : ∀ s ∈ blk.stmts.toList, ∀ sz d i off n, s ≠ .rodataLoad sz d i off n := by
+        intro s hs sz d i off n hEq
+        have hF := hNoSpill.2 f hfMem
+        unfold funcRodataFree at hF
+        have hS := List.all_eq_true.mp (List.all_eq_true.mp hF blk hBlkMem) s hs
+        rw [hEq] at hS
+        cases hS
+      refine ⟨hStmtsSafe blk.stmts.toList irst env dirty hDirty hNoCallBlk hRoBlk, ?_⟩
       cases evalIRProgBlocks.evalIRProgStmts prog sys k blk.stmts.toList irst env with
       | none => trivial
       | some p1 =>
@@ -257,7 +285,7 @@ theorem traceSpillSafe_of_noSpills_leafHelpers {σ : Type}
               intro a h
               rcases h with h1 | h2 | h3
               · exact hDirty a h1
-              · exact inFrameSpill_false_of_le irst.stackPtr _ _ (hNoSpill f hfMem) a h2
+              · exact inFrameSpill_false_of_le irst.stackPtr _ _ (hNoSpill.1 f hfMem) a h2
               · have hDBlk : TraceDirtySpills prog sys funcBounds (k + 1) f bid irst env a := by
                   unfold TraceDirtySpills; rw [hBlk]; exact Or.inr (Or.inl h3)
                 exact traceDirtySpills_false_of_noSpills prog sys funcBounds hNoSpill (k + 1) f bid irst env a hfMem hDBlk
@@ -307,7 +335,8 @@ theorem solanaProg_compiled_refines_asymmetric_svm_run
     (hTraceSafe : ∀ irFuel,
       TraceSpillSafe (compileSolanaProg sp) solanaSyscallSem funcBounds irFuel
         (compileSolanaProg sp).entry 0
-        (initFuncIRState (compileSolanaProg sp).entry [inputPtr] s0.mem rootSp rodataBase)
+        (initFuncIRState (compileSolanaProg sp).entry [inputPtr] s0.mem rootSp rodataBase
+          (compileSolanaProg sp).rodata)
         s0.toMeta 0 (fun _ => False))
     (hPc0 : m0.pc = p.entryPc)
     (hFr0 : m0.frames = [])
@@ -408,7 +437,8 @@ theorem solanaProg_builds_compiled_program_refines
         (∀ irFuel,
           TraceSpillSafe (compileSolanaProg sp) solanaSyscallSem funcBounds irFuel
             (compileSolanaProg sp).entry 0
-            (initFuncIRState (compileSolanaProg sp).entry [mst0.regs Reg.r1] st0.mem (mst0.regs Reg.r10) mst0.rodataBase)
+            (initFuncIRState (compileSolanaProg sp).entry [mst0.regs Reg.r1] st0.mem (mst0.regs Reg.r10) mst0.rodataBase
+              (compileSolanaProg sp).rodata)
             st0.toMeta 0 (fun _ => False)) ∧
         (∀ cuCost, (∀ cu, cuCost ≤ cu →
           ∃ sDet mstDet,
@@ -476,7 +506,8 @@ theorem solanaProg_preserves_bounty_inv_in_svm
         (∀ irFuel,
           TraceSpillSafe (compileSolanaProg sp) solanaSyscallSem funcBounds irFuel
             (compileSolanaProg sp).entry 0
-            (initFuncIRState (compileSolanaProg sp).entry [mst0.regs Reg.r1] st0.mem (mst0.regs Reg.r10) mst0.rodataBase)
+            (initFuncIRState (compileSolanaProg sp).entry [mst0.regs Reg.r1] st0.mem (mst0.regs Reg.r10) mst0.rodataBase
+              (compileSolanaProg sp).rodata)
             st0.toMeta 0 (fun _ => False)) ∧
         (∀ cuCost, (∀ cu, cuCost ≤ cu →
           ∃ sDet mstDet,

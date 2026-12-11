@@ -5,6 +5,7 @@ import LeanSVM.Blake3
 import LeanSVM.Shake256
 import LeanSVM.Ed25519
 import LeanSVM.Runtime
+import LeanSVM.Rodata
 import LeanSVM.Input
 import LeanSVM.Math
 import LeanSVM.CPI
@@ -28,3 +29,4 @@ import LeanSVM.Compiler.OptimizeForwardProofs
 import LeanSVM.Compiler.OptimizeEndToEnd
 import LeanSVM.Compiler.Driver
 import LeanSVM.Compiler.Certify
+import LeanSVM.Compiler.RodataProofs
