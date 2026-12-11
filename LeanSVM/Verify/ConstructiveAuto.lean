@@ -541,6 +541,7 @@ structure TransferInputs (s : SvmState) (token src mint dst auth : AccountView)
   canonical : ∀ a ∈ [src, mint, dst, auth], ∀ b ∈ [src, mint, dst, auth],
     accKey s a = accKey s b → a = b
   balanceDisjoint : spansDisjoint (src.dataPtr + 64) 8 (dst.dataPtr + 64) 8
+  srcDstDisjoint : spansDisjoint src 253 dst 253
   debit : amount.toNat ≤ (splBalance s src).toNat
   credit : (splBalance s dst).toNat + amount.toNat < 2 ^ 64
 
@@ -581,6 +582,7 @@ structure TransferInputsGeneral (s : SvmState) (token src mint dst auth : Accoun
   authCanonical : (accKey s auth = accKey s src → auth = src) ∧
     (accKey s auth = accKey s dst → auth = dst) ∧ (accKey s auth = accKey s mint → auth = mint)
   balanceDisjoint : spansDisjoint (src.dataPtr + 64) 8 (dst.dataPtr + 64) 8
+  srcDstDisjoint : spansDisjoint src 253 dst 253
   srcMintDisjoint : spansDisjoint src 253 mint 170
   dstMintDisjoint : spansDisjoint dst 253 mint 170
   debit : amount.toNat ≤ (splBalance s src).toNat
@@ -624,6 +626,7 @@ theorem TransferInputs.toGeneral {s : SvmState} {token src mint dst auth : Accou
     sourceAuthority := input.sourceAuthority
     distinct := input.distinct
     balanceDisjoint := input.balanceDisjoint
+    srcDstDisjoint := input.srcDstDisjoint
     srcMintDisjoint := hSrcMintDisj
     dstMintDisjoint := hDstMintDisj
     debit := input.debit
@@ -704,11 +707,92 @@ theorem balanceWriteAllowed {s : SvmState} {inv : CpiInvocation} {proposed : Ptr
   have lower := within.1
   have upper := within.2
   have width : (8 : UInt64).toNat = 8 := rfl
-  apply cpiAddrWritable_of_owned_data _ _ _ _ _ member (cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ wr) own
-  · rw [size]; decide
-  · rw [size, UInt64.lt_iff_toNat_lt, u64_sub_toNat_noWrap (by omega)]
-    change x.toNat - i.dataPtr.toNat < 165
-    omega
+  have hNWLen : i.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64 := by
+    rw [size]
+    decide
+  have hLenMax : i.dataLen ≤ MAX_ACCOUNT_DATA_LEN := by
+    rw [size]
+    decide
+  apply cpiAddrWritable_of_owned_data _ _ _ _ _ member
+    (cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ wr) own hNWLen hLenMax
+  rw [size, UInt64.lt_iff_toNat_lt, u64_sub_toNat_noWrap (by omega)]
+  change x.toNat - i.dataPtr.toNat < 165
+  omega
+
+private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr → UInt8}
+    {inv : CpiInvocation} {src mint dst auth : AccountView}
+    {si mi di ai : CpiAccountInfo}
+    (hInfos : inv.infos = [si, mi, di, ai])
+    (hMetas : decodeCpiMetas pre.mem inv.metasPtr inv.metasLen.toNat =
+      [⟨src.keyPtr, true, false⟩, ⟨mint.keyPtr, false, false⟩,
+       ⟨dst.keyPtr, true, false⟩, ⟨auth.keyPtr, false, true⟩])
+    (hSiLen : si.dataLen = 165) (hDiLen : di.dataLen = 165)
+    (hSiSlot : memReadU64 pre.mem (si.lamportsPtr + 8) = 165)
+    (hDiSlot : memReadU64 pre.mem (di.lamportsPtr + 8) = 165)
+    (hSiInfo : memReadU64 proposed (si.infoPtr + 16) = 165)
+    (hDiInfo : memReadU64 proposed (di.infoPtr + 16) = 165)
+    (hSiSlotProp : memReadU64 proposed (si.lamportsPtr + 8) = 165)
+    (hDiSlotProp : memReadU64 proposed (di.lamportsPtr + 8) = 165)
+    (hMiNeSrc : memEq32 pre.mem mi.keyPtr src.keyPtr = false)
+    (hMiNeDst : memEq32 pre.mem mi.keyPtr dst.keyPtr = false)
+    (hAiInfo : memReadU64 proposed (ai.infoPtr + 16) = ai.dataLen)
+    (hAiSrc : memEq32 pre.mem ai.keyPtr src.keyPtr = true →
+      ai.dataLen = 165 ∧ memReadU64 pre.mem (ai.lamportsPtr + 8) = 165 ∧
+        memReadU64 proposed (ai.lamportsPtr + 8) = 165)
+    (hAiDst : memEq32 pre.mem ai.keyPtr dst.keyPtr = true →
+      ai.dataLen = 165 ∧ memReadU64 pre.mem (ai.lamportsPtr + 8) = 165 ∧
+        memReadU64 proposed (ai.lamportsPtr + 8) = 165) :
+    cpiDataLensValid pre.mem proposed inv inv.infos = true := by
+  have h165 : ((165 : UInt64) ≤ MAX_ACCOUNT_DATA_LEN) ∧
+      ((165 : UInt64).toNat ≤ (165 : UInt64).toNat + MAX_PERMITTED_DATA_INCREASE.toNat) := by
+    simp only [MAX_ACCOUNT_DATA_LEN, MAX_PERMITTED_DATA_INCREASE]
+    decide
+  have hCheck (info : CpiAccountInfo)
+      (hL : info.dataLen = 165)
+      (hS0 : memReadU64 pre.mem (info.lamportsPtr + 8) = 165)
+      (hI1 : memReadU64 proposed (info.infoPtr + 16) = 165)
+      (hS1 : memReadU64 proposed (info.lamportsPtr + 8) = 165) :
+      (if !cpiMetaAllowsWrite pre.mem inv info || !memEq32 pre.mem info.ownerPtr inv.progKeyPtr then true
+       else
+         let newInfoLen := memReadU64 proposed (info.infoPtr + 16)
+         let newSlotLen := memReadU64 proposed (info.lamportsPtr + 8)
+         (info.dataLen == memReadU64 pre.mem (info.lamportsPtr + 8)) &&
+         (info.dataLen ≤ MAX_ACCOUNT_DATA_LEN) &&
+         (newInfoLen == newSlotLen) &&
+         (newInfoLen.toNat ≤ info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&
+         (newInfoLen ≤ MAX_ACCOUNT_DATA_LEN)) = true := by
+    split
+    · rfl
+    · simp only [hL, hS0, hI1, hS1, beq_self_eq_true, decide_eq_true_eq.mpr h165.1,
+        decide_eq_true_eq.mpr h165.2, Bool.and_self]
+  unfold cpiDataLensValid
+  rw [hInfos, List.all_eq_true]
+  intro info hMem
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hMem
+  rcases hMem with rfl | rfl | rfl | rfl
+  · exact hCheck info hSiLen hSiSlot hSiInfo hSiSlotProp
+  · have hNotW : cpiMetaAllowsWrite pre.mem inv info = false := by
+      unfold cpiMetaAllowsWrite
+      split
+      · rfl
+      · rw [hMetas]
+        simp [hMiNeSrc, hMiNeDst]
+    simp [hNotW]
+  · exact hCheck info hDiLen hDiSlot hDiInfo hDiSlotProp
+  · by_cases hW : cpiMetaAllowsWrite pre.mem inv info = true
+    · unfold cpiMetaAllowsWrite at hW
+      split at hW
+      · cases hW
+      · rw [hMetas] at hW
+        simp only [List.any_cons, List.any_nil, Bool.true_and, Bool.false_and, Bool.or_false,
+          Bool.false_or, Bool.or_eq_true] at hW
+        rcases hW with hEq | hEq
+        · obtain ⟨hL, hS0, hS1⟩ := hAiSrc hEq
+          exact hCheck info hL hS0 (hAiInfo.trans hL) hS1
+        · obtain ⟨hL, hS0, hS1⟩ := hAiDst hEq
+          exact hCheck info hL hS0 (hAiInfo.trans hL) hS1
+    · have hWf : cpiMetaAllowsWrite pre.mem inv info = false := Bool.eq_false_iff.mpr hW
+      simp [hWf]
 
 private theorem readBalanceOfMemory {t : SvmState} {proposed : Ptr → UInt8}
     {a : AccountView} {v : UInt64} (frame : ∀ x, t.mem x = proposed x)
@@ -974,23 +1058,22 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
     dsimp only [proposed]
     rw [memWriteU64_outside _ _ _ _ db.noWrap (fun hx => h (.inr hx)),
       memWriteU64_outside _ _ _ _ sb.noWrap (fun hx => h (.inl hx))]
-  have growth : cpiTotalDataIncrease pre.mem proposed inv inv.infos = 0 := by
-    have lenEq (p : Ptr) (fit : p.toNat + 24 ≤ STACK_MEM_HI.toNat) :
-        memReadU64 proposed (p + 16) = memReadU64 pre.mem (p + 16) := by
-      have hp := offsetNat p 16 16 rfl (by omega)
-      simp only [memReadU64_eq_readU64]
-      exact readU64_eq_of_memEqRange (s1 := { pre with mem := proposed }) (s2 := pre) (by omega)
-        fun x hx => outside x fun h => by
-          have upper := hx.2
-          have width : (8 : UInt64).toNat = 8 := rfl
-          rcases h with h | h
-          · have hx1 := h.1
-            have hs1 := sb.1
-            omega
-          · have hx1 := h.1
-            have hd1 := db.1
-            omega
-    apply cpiNoGrowth
+  have lenEq (p : Ptr) (fit : p.toNat + 24 ≤ STACK_MEM_HI.toNat) :
+      memReadU64 proposed (p + 16) = memReadU64 pre.mem (p + 16) := by
+    have hp := offsetNat p 16 16 rfl (by omega)
+    simp only [memReadU64_eq_readU64]
+    exact readU64_eq_of_memEqRange (s1 := { pre with mem := proposed }) (s2 := pre) (by omega)
+      fun x hx => outside x fun h => by
+        have upper := hx.2
+        have width : (8 : UInt64).toNat = 8 := rfl
+        rcases h with h | h
+        · have hx1 := h.1
+          have hs1 := sb.1
+          omega
+        · have hx1 := h.1
+          have hd1 := db.1
+          omega
+  have propInfoLen : ∀ info ∈ inv.infos, memReadU64 proposed (info.infoPtr + 16) = info.dataLen := by
     intro info member
     rw [← decodedDataLen pre.mem infos 4 member]
     rw [actualInfos] at member
@@ -1011,12 +1094,126 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
     · apply lenEq
       dsimp only [si, mi, di, ai, expectedCpiInfo]
       omega
+  have growth : cpiTotalDataIncrease pre.mem proposed inv inv.infos = 0 :=
+    cpiNoGrowth pre.mem proposed inv inv.infos propInfoLen
+  have slotLenProp (a : AccountView) (hSpan : inAccMem a 253) (hSz : s.readU64 (a + ABI.accDataLenOffset) = 165)
+      (hDisj : ∀ x, inSpan (a + 80) 8 x → ¬ transferBalanceWrites src dst x) :
+      memReadU64 pre.mem (a + ABI.accLamportsOffset + 8) = 165 ∧
+        memReadU64 proposed (a + ABI.accLamportsOffset + 8) = 165 := by
+    have hAddr : a + ABI.accLamportsOffset + 8 = a + ABI.accDataLenOffset := by
+      dsimp only [ABI.accLamportsOffset, ABI.accDataLenOffset]
+      rw [UInt64.add_assoc]
+      rfl
+    have h80Nat : (80 : UInt64).toNat = 80 := rfl
+    have h80NoWrap : (a + 80).toNat = a.toNat + 80 :=
+      u64_add_toNat_noWrap (by
+        have := hSpan.2
+        omega)
+    have hIn : inAccMem (a + 80) 8 := ⟨by
+      have := hSpan.1
+      omega, by
+      have := hSpan.2
+      omega⟩
+    have hPre : memReadU64 pre.mem (a + 80) = 165 := (read64 _ hIn).trans hSz
+    have hProp : memReadU64 proposed (a + 80) = memReadU64 pre.mem (a + 80) := by
+      simp only [memReadU64_eq_readU64]
+      exact readU64_eq_of_memEqRange (s1 := { pre with mem := proposed }) (s2 := pre) hIn.noWrap
+        (fun x hx => outside x (hDisj x hx))
+    rw [hAddr]
+    exact ⟨hPre, hProp.trans hPre⟩
+  have h80Nat : (80 : UInt64).toNat = 80 := rfl
+  have h88Nat : ABI.accDataOffset.toNat = 88 := rfl
+  have h64Nat : (64 : UInt64).toNat = 64 := rfl
+  have hS152 : (src.dataPtr + 64).toNat = src.toNat + 152 := by
+    have h88 : src.dataPtr.toNat = src.toNat + 88 :=
+      u64_add_toNat_noWrap (by
+        have := input.sourceSpan.2
+        omega)
+    have h64 : (src.dataPtr + 64).toNat = src.dataPtr.toNat + 64 :=
+      u64_add_toNat_noWrap (by
+        have := input.sourceSpan.2
+        omega)
+    omega
+  have hD152 : (dst.dataPtr + 64).toNat = dst.toNat + 152 := by
+    have h88 : dst.dataPtr.toNat = dst.toNat + 88 :=
+      u64_add_toNat_noWrap (by
+        have := input.destSpan.2
+        omega)
+    have h64 : (dst.dataPtr + 64).toNat = dst.dataPtr.toNat + 64 :=
+      u64_add_toNat_noWrap (by
+        have := input.destSpan.2
+        omega)
+    omega
+  have hSrcLen := slotLenProp src input.sourceSpan input.sourceSize (fun x hx h => by
+    have h1 := hx.1
+    have h2 := hx.2
+    have h80 : (src + 80).toNat = src.toNat + 80 :=
+      u64_add_toNat_noWrap (by
+        have := input.sourceSpan.2
+        omega)
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    rcases h with hs | hd
+    · have := hs.1
+      omega
+    · have hDisj := input.srcDstDisjoint
+      simp only [spansDisjoint] at hDisj
+      have h253 : (253 : UInt64).toNat = 253 := rfl
+      have := hd.1
+      have := hd.2
+      omega)
+  have hDstLen := slotLenProp dst input.destSpan input.destSize (fun x hx h => by
+    have h1 := hx.1
+    have h2 := hx.2
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    have h80 : (dst + 80).toNat = dst.toNat + 80 :=
+      u64_add_toNat_noWrap (by
+        have := input.destSpan.2
+        omega)
+    rcases h with hs | hd
+    · have hDisj := input.srcDstDisjoint
+      simp only [spansDisjoint] at hDisj
+      have h253 : (253 : UInt64).toNat = 253 := rfl
+      have := hs.1
+      have := hs.2
+      omega
+    · have := hd.1
+      omega)
+  have hMiNeSrc : memEq32 pre.mem mi.keyPtr src.keyPtr = false := by
+    cases h : memEq32 pre.mem mi.keyPtr src.keyPtr
+    · rfl
+    · exfalso
+      have eq := input.canonical mint (by simp) src (by simp) ((keyEq _ _ (hdr _ (by simp)) (hdr _ (by simp))).mp h)
+      have sz := input.mintSize
+      rw [eq, input.sourceSize] at sz
+      contradiction
+  have hMiNeDst : memEq32 pre.mem mi.keyPtr dst.keyPtr = false := mintDst
+  have dataLens : cpiDataLensValid pre.mem proposed inv inv.infos = true := by
+    refine cpiDataLensValid_of_transfer (inv := inv) actualInfos actualMetas siSize diSize
+      hSrcLen.1 hDstLen.1 ?_ ?_ hSrcLen.2 hDstLen.2 hMiNeSrc hMiNeDst ?_ ?_ ?_
+    · exact (propInfoLen si (by
+        rw [actualInfos]
+        exact List.mem_cons_self)).trans siSize
+    · exact (propInfoLen di (by
+        rw [actualInfos]
+        exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self))).trans diSize
+    · exact propInfoLen ai (by
+        rw [actualInfos]
+        exact List.mem_cons_of_mem _
+          (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)))
+    · intro hEq
+      have eq := input.canonical auth (by simp) src (by simp) ((keyEq _ _ authH (hdr _ (by simp))).mp hEq)
+      subst eq
+      exact ⟨siSize, hSrcLen.1, hSrcLen.2⟩
+    · intro hEq
+      have eq := input.canonical auth (by simp) dst (by simp) ((keyEq _ _ authH (hdr _ (by simp))).mp hEq)
+      subst eq
+      exact ⟨diSize, hDstLen.1, hDstLen.2⟩
   have handler : pre.cpiHandler pre.mem inv = (0, proposed) := by
     rw [handPre, hc, input.handler]
     exact callee.1
   obtain ⟨post, run⟩ := AgaveAuto.invoke_ok (al := 4) (sp := signers) (sl := count)
     (nonzeroPtr (p := buf) (by omega)) (fun _ => nonzeroPtr (p := infos) (by omega)) (by decide)
-    priv handler (by
+    priv dataLens handler (by
       change pre.txDataAllocated ≤ pre.txDataAllocated + cpiTotalDataIncrease pre.mem proposed inv inv.infos ∧
         pre.txDataAllocated + cpiTotalDataIncrease pre.mem proposed inv inv.infos ≤ MAX_TX_DATA_ALLOC
       rw [growth, u64_add_0, usagePre, budget]
@@ -1325,23 +1522,22 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
     dsimp only [proposed]
     rw [memWriteU64_outside _ _ _ _ db.noWrap (fun hx => h (.inr hx)),
       memWriteU64_outside _ _ _ _ sb.noWrap (fun hx => h (.inl hx))]
-  have growth : cpiTotalDataIncrease pre.mem proposed inv inv.infos = 0 := by
-    have lenEq (p : Ptr) (fit : p.toNat + 24 ≤ STACK_MEM_HI.toNat) :
-        memReadU64 proposed (p + 16) = memReadU64 pre.mem (p + 16) := by
-      have hp := offsetNat p 16 16 rfl (by omega)
-      simp only [memReadU64_eq_readU64]
-      exact readU64_eq_of_memEqRange (s1 := { pre with mem := proposed }) (s2 := pre) (by omega)
-        fun x hx => outside x fun h => by
-          have upper := hx.2
-          have width : (8 : UInt64).toNat = 8 := rfl
-          rcases h with h | h
-          · have hx1 := h.1
-            have hs1 := sb.1
-            omega
-          · have hx1 := h.1
-            have hd1 := db.1
-            omega
-    apply cpiNoGrowth
+  have lenEq (p : Ptr) (fit : p.toNat + 24 ≤ STACK_MEM_HI.toNat) :
+      memReadU64 proposed (p + 16) = memReadU64 pre.mem (p + 16) := by
+    have hp := offsetNat p 16 16 rfl (by omega)
+    simp only [memReadU64_eq_readU64]
+    exact readU64_eq_of_memEqRange (s1 := { pre with mem := proposed }) (s2 := pre) (by omega)
+      fun x hx => outside x fun h => by
+        have upper := hx.2
+        have width : (8 : UInt64).toNat = 8 := rfl
+        rcases h with h | h
+        · have hx1 := h.1
+          have hs1 := sb.1
+          omega
+        · have hx1 := h.1
+          have hd1 := db.1
+          omega
+  have propInfoLen : ∀ info ∈ inv.infos, memReadU64 proposed (info.infoPtr + 16) = info.dataLen := by
     intro info member
     rw [← decodedDataLen pre.mem infos 4 member]
     rw [actualInfos] at member
@@ -1362,12 +1558,122 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
     · apply lenEq
       dsimp only [si, mi, di, ai, expectedCpiInfo]
       omega
+  have growth : cpiTotalDataIncrease pre.mem proposed inv inv.infos = 0 :=
+    cpiNoGrowth pre.mem proposed inv inv.infos propInfoLen
+  have slotLenProp (a : AccountView) (hSpan : inAccMem a 253) (hSz : s.readU64 (a + ABI.accDataLenOffset) = 165)
+      (hDisj : ∀ x, inSpan (a + 80) 8 x → ¬ transferBalanceWrites src dst x) :
+      memReadU64 pre.mem (a + ABI.accLamportsOffset + 8) = 165 ∧
+        memReadU64 proposed (a + ABI.accLamportsOffset + 8) = 165 := by
+    have hAddr : a + ABI.accLamportsOffset + 8 = a + ABI.accDataLenOffset := by
+      dsimp only [ABI.accLamportsOffset, ABI.accDataLenOffset]
+      rw [UInt64.add_assoc]
+      rfl
+    have h80Nat : (80 : UInt64).toNat = 80 := rfl
+    have h80NoWrap : (a + 80).toNat = a.toNat + 80 :=
+      u64_add_toNat_noWrap (by
+        have := hSpan.2
+        omega)
+    have hIn : inAccMem (a + 80) 8 := ⟨by
+      have := hSpan.1
+      omega, by
+      have := hSpan.2
+      omega⟩
+    have hPre : memReadU64 pre.mem (a + 80) = 165 := (read64 _ hIn).trans hSz
+    have hProp : memReadU64 proposed (a + 80) = memReadU64 pre.mem (a + 80) := by
+      simp only [memReadU64_eq_readU64]
+      exact readU64_eq_of_memEqRange (s1 := { pre with mem := proposed }) (s2 := pre) hIn.noWrap
+        (fun x hx => outside x (hDisj x hx))
+    rw [hAddr]
+    exact ⟨hPre, hProp.trans hPre⟩
+  have h80Nat : (80 : UInt64).toNat = 80 := rfl
+  have h88Nat : ABI.accDataOffset.toNat = 88 := rfl
+  have h64Nat : (64 : UInt64).toNat = 64 := rfl
+  have hS152 : (src.dataPtr + 64).toNat = src.toNat + 152 := by
+    have h88 : src.dataPtr.toNat = src.toNat + 88 :=
+      u64_add_toNat_noWrap (by
+        have := input.sourceSpan.2
+        omega)
+    have h64 : (src.dataPtr + 64).toNat = src.dataPtr.toNat + 64 :=
+      u64_add_toNat_noWrap (by
+        have := input.sourceSpan.2
+        omega)
+    omega
+  have hD152 : (dst.dataPtr + 64).toNat = dst.toNat + 152 := by
+    have h88 : dst.dataPtr.toNat = dst.toNat + 88 :=
+      u64_add_toNat_noWrap (by
+        have := input.destSpan.2
+        omega)
+    have h64 : (dst.dataPtr + 64).toNat = dst.dataPtr.toNat + 64 :=
+      u64_add_toNat_noWrap (by
+        have := input.destSpan.2
+        omega)
+    omega
+  have hSrcLen := slotLenProp src input.sourceSpan input.sourceSize (fun x hx h => by
+    have h1 := hx.1
+    have h2 := hx.2
+    have h80 : (src + 80).toNat = src.toNat + 80 :=
+      u64_add_toNat_noWrap (by
+        have := input.sourceSpan.2
+        omega)
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    rcases h with hs | hd
+    · have := hs.1
+      omega
+    · have hDisj := input.srcDstDisjoint
+      simp only [spansDisjoint] at hDisj
+      have h253 : (253 : UInt64).toNat = 253 := rfl
+      have := hd.1
+      have := hd.2
+      omega)
+  have hDstLen := slotLenProp dst input.destSpan input.destSize (fun x hx h => by
+    have h1 := hx.1
+    have h2 := hx.2
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    have h80 : (dst + 80).toNat = dst.toNat + 80 :=
+      u64_add_toNat_noWrap (by
+        have := input.destSpan.2
+        omega)
+    rcases h with hs | hd
+    · have hDisj := input.srcDstDisjoint
+      simp only [spansDisjoint] at hDisj
+      have h253 : (253 : UInt64).toNat = 253 := rfl
+      have := hs.1
+      have := hs.2
+      omega
+    · have := hd.1
+      omega)
+  have hMiNeSrc : memEq32 pre.mem mi.keyPtr src.keyPtr = false := by
+    cases h : memEq32 pre.mem mi.keyPtr src.keyPtr
+    · rfl
+    · exact False.elim (input.srcMintDistinct ((keyEq _ _ (hdr _ (by simp)) (hdr _ (by simp))).mp h).symm)
+  have hMiNeDst : memEq32 pre.mem mi.keyPtr dst.keyPtr = false := mintDst
+  have dataLens : cpiDataLensValid pre.mem proposed inv inv.infos = true := by
+    refine cpiDataLensValid_of_transfer (inv := inv) actualInfos actualMetas siSize diSize
+      hSrcLen.1 hDstLen.1 ?_ ?_ hSrcLen.2 hDstLen.2 hMiNeSrc hMiNeDst ?_ ?_ ?_
+    · exact (propInfoLen si (by
+        rw [actualInfos]
+        exact List.mem_cons_self)).trans siSize
+    · exact (propInfoLen di (by
+        rw [actualInfos]
+        exact List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self))).trans diSize
+    · exact propInfoLen ai (by
+        rw [actualInfos]
+        exact List.mem_cons_of_mem _
+          (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ List.mem_cons_self)))
+    · intro hEq
+      have eq := input.authCanonical.1 ((keyEq _ _ authH (hdr _ (by simp))).mp hEq)
+      subst eq
+      exact ⟨siSize, hSrcLen.1, hSrcLen.2⟩
+    · intro hEq
+      have eq := input.authCanonical.2.1 ((keyEq _ _ authH (hdr _ (by simp))).mp hEq)
+      subst eq
+      exact ⟨diSize, hDstLen.1, hDstLen.2⟩
   have handler : pre.cpiHandler pre.mem inv = (0, proposed) := by
     rw [handPre, hc, input.handler]
     exact callee.1
   obtain ⟨post, run⟩ := AgaveAuto.invoke_ok (al := 4) (sp := signers) (sl := count)
     (nonzeroPtr (p := buf) (by omega)) (fun _ => nonzeroPtr (p := infos) (by omega)) (by decide)
-    priv handler (by
+    priv dataLens handler (by
       change pre.txDataAllocated ≤ pre.txDataAllocated + cpiTotalDataIncrease pre.mem proposed inv inv.infos ∧
         pre.txDataAllocated + cpiTotalDataIncrease pre.mem proposed inv inv.infos ≤ MAX_TX_DATA_ALLOC
       rw [growth, u64_add_0, usagePre, budget]

@@ -171,13 +171,23 @@ private theorem cpiAddrWritable_of_owned_alloc_data (origMem proposedMem : UInt6
     (hLen0 : info.dataLen = 0) (hNewLen : memReadU64 proposedMem (info.infoPtr + 16) = space)
     (hSpLe : space ≤ MAX_PERMITTED_DATA_INCREASE) (hIn : a - info.dataPtr < space) :
     cpiAddrWritable origMem proposedMem inv a = true := by
-  unfold cpiAddrWritable; refine List.any_eq_true.mpr ⟨info, hMem, ?_⟩
+  unfold cpiAddrWritable
+  refine List.any_eq_true.mpr ⟨info, hMem, ?_⟩
   unfold cpiAccountWritable cpiWriteWindowOf
-  simp only [hWrt, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hOwn, hNewLen, hLen0,
-    show (0 : UInt64) + MAX_PERMITTED_DATA_INCREASE = MAX_PERMITTED_DATA_INCREASE by decide, hSpLe, CpiWriteWindow.contains]
   have hGt : space > 0 := by
-    have := UInt64.lt_iff_toNat_lt.mp hIn; have : (0 : UInt64).toNat = 0 := rfl; exact UInt64.lt_iff_toNat_lt.mpr (by omega)
-  simp [hGt, hIn]
+    have hlt := UInt64.lt_iff_toNat_lt.mp hIn
+    have h0 : (0 : UInt64).toNat = 0 := rfl
+    exact UInt64.lt_iff_toNat_lt.mpr (by omega)
+  have hCap : cpiCappedDataLen 0 space = space := by
+    unfold cpiCappedDataLen
+    simp [hGt, hSpLe]
+  have hLeMax : space ≤ MAX_ACCOUNT_DATA_LEN := by
+    have hle : MAX_PERMITTED_DATA_INCREASE ≤ MAX_ACCOUNT_DATA_LEN := by decide
+    exact UInt64.le_trans hSpLe hle
+  have hWb : cpiWritebackDataLen 0 space = space := by
+    unfold cpiWritebackDataLen
+    simp [hCap, hLeMax]
+  simp [hWrt, hOwn, hNewLen, hLen0, hWb, CpiWriteWindow.contains, hIn]
 
 def mirrorWritePdaSigner3 (sbuf : Ptr) (tagU32 : UInt32) (keySeedPtr : Ptr) (bump : UInt8) : SolanaM Ptr := do
   let seedsArr := sbuf + 8; let signersArr := sbuf + 56
@@ -692,7 +702,15 @@ private theorem mirrorExecTransferChecked_ok_core
       have : (8 : UInt64).toNat = 8 := rfl; have : (165 : UInt64).toNat = 165 := rfl
       exact UInt64.lt_iff_toNat_lt.mpr (by rw [u64_sub_toNat_noWrap (by omega)]; omega)
     rw [cpiAddrWritable_of_owned_data sPrep.mem proposedMem inv info x hMemI
-      (cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv idx info hWI) hOwnI (by rw [hDL]; decide) hIn]; rfl
+      (cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv idx info hWI) hOwnI
+      (by
+        rw [hDL]
+        decide)
+      (by
+        rw [hDL]
+        decide)
+      hIn]
+    rfl
   have hSrcBalPre : memReadU64 sPrep.mem (AccountView.dataPtr source + 64) = splBalance s0 source := by
     unfold splBalance SPL_TOKEN_AMOUNT_OFF; exact u64_eq_abv _ (by omega) (by omega) hAboveEq
   have hDstBalPre : memReadU64 sPrep.mem (AccountView.dataPtr dest + 64) = splBalance s0 dest := by
@@ -1921,7 +1939,21 @@ theorem tokenInitializeAccount3_ok
   have hInAcc : ∀ x, inSpanNat (AccountView.dataPtr acc) 165 x → s1.mem x = proposedMem x := fun x hx => by
     rw [hMem1 x]; have hIn : x - AccountView.dataPtr acc < 165 := by
       unfold inSpanNat at hx; exact UInt64.lt_iff_toNat_lt.mpr (by rw [u64_sub_toNat_noWrap (by omega)]; have : (165 : UInt64).toNat = 165 := rfl; omega)
-    rw [cpiAddrWritable_of_owned_data sPrep.mem proposedMem inv _ x (by rw [hInvInfos]; simp) hWrtMeta hAccOwn (by rw [hAccSz]; decide) (by rw [hAccSz]; exact hIn)]; rfl
+    rw [cpiAddrWritable_of_owned_data sPrep.mem proposedMem inv _ x
+      (by
+        rw [hInvInfos]
+        simp)
+      hWrtMeta hAccOwn
+      (by
+        rw [hAccSz]
+        decide)
+      (by
+        rw [hAccSz]
+        decide)
+      (by
+        rw [hAccSz]
+        exact hIn)]
+    rfl
   have hPostFr : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → ¬ inSpanNat (AccountView.dataPtr acc) 165 x → s1.mem x = s0.mem x := fun x hx hOut => by
     rw [hMem1 x]; split
     · rw [hFr x hOut]; exact hAbv x hx
@@ -2701,7 +2733,15 @@ private theorem mirrorExecTransferChecked_general_core
       have h64 : (AccountView.dataPtr acc + 64).toNat = acc.toNat + 152 := by rw [ptr_add 64 64 (by omega), hD]
       exact UInt64.lt_iff_toNat_lt.mpr (by rw [u64_sub_toNat_noWrap (by omega)]; omega)
     rw [cpiAddrWritable_of_owned_data sPrep.mem proposedMem inv info x hMemI
-      (cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv idx info hWI) hOwnI (by rw [hDL]; decide) hIn]; rfl
+      (cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv idx info hWI) hOwnI
+      (by
+        rw [hDL]
+        decide)
+      (by
+        rw [hDL]
+        decide)
+      hIn]
+    rfl
   have hS32 : (AccountView.dataPtr source + 32).toNat = source.toNat + 120 := by rw [ptr_add 32 32 (by omega), hSrcD]
   have hD32 : (AccountView.dataPtr dest + 32).toNat = dest.toNat + 120 := by rw [ptr_add 32 32 (by omega), hDstD]
   have hS108 : (AccountView.dataPtr source + 108).toNat = source.toNat + 196 := by rw [ptr_add 108 108 (by omega), hSrcD]

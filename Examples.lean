@@ -22,3 +22,4 @@ import Examples.Issue63Regression
 import Examples.Issue62Regression
 import Examples.Issue60Regression
 import Examples.Issue54Regression
+import Examples.Issue66Regression

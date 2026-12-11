@@ -729,14 +729,23 @@ theorem sysInvokeSignedC_ok0_elim
             · exact hr
             · exact absurd (by simp [bne_iff_ne, hr]) hRcNe
           subst hRc0
-          by_cases hOv : (s.txDataAllocated + cpiTotalDataIncrease s.mem proposedMem inv inv.infos < s.txDataAllocated ||
-              s.txDataAllocated + cpiTotalDataIncrease s.mem proposedMem inv inv.infos > MAX_TX_DATA_ALLOC) = true
-          · simp only [inv, hOv, ↓reduceIte] at h; cases h
-          · simp only [inv, hOv, Bool.false_eq_true, ↓reduceIte] at h
-            injection h with _ hs'
-            refine ⟨hBad.1.1, UInt64.not_lt.mp hBad.2, hPrivT, proposedMem, hCall,
-              by rw [← hs'], by rw [← hs'], by rw [← hs'], by rw [← hs'], fun a => ?_⟩
-            rw [← hs']; dsimp only; rw [filterMap_any_contains_eq_cpiAddrWritable]; rfl
+          by_cases hDL : (!cpiDataLensValid s.mem proposedMem inv inv.infos) = true
+          · simp only [inv, hDL, ↓reduceIte] at h
+            cases h
+          · simp only [inv, hDL, Bool.false_eq_true, ↓reduceIte] at h
+            by_cases hOv : (s.txDataAllocated +
+                cpiTotalDataIncrease s.mem proposedMem inv inv.infos < s.txDataAllocated ||
+                s.txDataAllocated + cpiTotalDataIncrease s.mem proposedMem inv inv.infos > MAX_TX_DATA_ALLOC) = true
+            · simp only [inv, hOv, ↓reduceIte] at h
+              cases h
+            · simp only [inv, hOv, Bool.false_eq_true, ↓reduceIte] at h
+              injection h with _ hs'
+              refine ⟨hBad.1.1, UInt64.not_lt.mp hBad.2, hPrivT, proposedMem, hCall,
+                by rw [← hs'], by rw [← hs'], by rw [← hs'], by rw [← hs'], fun a => ?_⟩
+              rw [← hs']
+              dsimp only
+              rw [filterMap_any_contains_eq_cpiAddrWritable]
+              rfl
 
 /-- Universal frame lift through `sysInvokeSignedC`: if `proposedMem x = s.mem x`, then `s'.mem x = s.mem x`. -/
 theorem sysInvokeSignedC_mem_eq_of_proposed_eq
@@ -786,11 +795,18 @@ theorem sysInvokeSignedC_swap_handler
         · simp only [hRcNe, ↓reduceIte] at h ⊢
           cases h
         · simp only [hRcNe, Bool.false_eq_true, ↓reduceIte] at h ⊢
-          by_cases hOv : (s.txDataAllocated + cpiTotalDataIncrease s.mem proposedMem inv inv.infos < s.txDataAllocated ||
-              s.txDataAllocated + cpiTotalDataIncrease s.mem proposedMem inv inv.infos > MAX_TX_DATA_ALLOC) = true
-          · simp only [inv, hOv, ↓reduceIte] at h ⊢
+          by_cases hDL : (!cpiDataLensValid s.mem proposedMem inv inv.infos) = true
+          · simp only [inv, hDL, ↓reduceIte] at h ⊢
             cases h
-          · simp only [inv, hOv, Bool.false_eq_true, ↓reduceIte] at h ⊢; cases h; rfl
+          · simp only [inv, hDL, Bool.false_eq_true, ↓reduceIte] at h ⊢
+            by_cases hOv : (s.txDataAllocated +
+                cpiTotalDataIncrease s.mem proposedMem inv inv.infos < s.txDataAllocated ||
+                s.txDataAllocated + cpiTotalDataIncrease s.mem proposedMem inv inv.infos > MAX_TX_DATA_ALLOC) = true
+            · simp only [inv, hOv, ↓reduceIte] at h ⊢
+              cases h
+            · simp only [inv, hOv, Bool.false_eq_true, ↓reduceIte] at h ⊢
+              cases h
+              rfl
 
 /-- Return-data-handler-swap lemma for `sysInvokeSignedC`. -/
 theorem sysInvokeSignedC_swap_returnDataHandler
@@ -823,11 +839,18 @@ theorem sysInvokeSignedC_swap_returnDataHandler
         · simp only [hRcNe, ↓reduceIte] at h ⊢
           cases h
         · simp only [hRcNe, Bool.false_eq_true, ↓reduceIte] at h ⊢
-          by_cases hOv : (s.txDataAllocated + cpiTotalDataIncrease s.mem proposedMem inv inv.infos < s.txDataAllocated ||
-              s.txDataAllocated + cpiTotalDataIncrease s.mem proposedMem inv inv.infos > MAX_TX_DATA_ALLOC) = true
-          · simp only [inv, hOv, ↓reduceIte] at h ⊢
+          by_cases hDL : (!cpiDataLensValid s.mem proposedMem inv inv.infos) = true
+          · simp only [inv, hDL, ↓reduceIte] at h ⊢
             cases h
-          · simp only [inv, hOv, Bool.false_eq_true, ↓reduceIte, hAgree] at h ⊢; cases h; rfl
+          · simp only [inv, hDL, Bool.false_eq_true, ↓reduceIte] at h ⊢
+            by_cases hOv : (s.txDataAllocated +
+                cpiTotalDataIncrease s.mem proposedMem inv inv.infos < s.txDataAllocated ||
+                s.txDataAllocated + cpiTotalDataIncrease s.mem proposedMem inv inv.infos > MAX_TX_DATA_ALLOC) = true
+            · simp only [inv, hOv, ↓reduceIte] at h ⊢
+              cases h
+            · simp only [inv, hOv, Bool.false_eq_true, ↓reduceIte, hAgree] at h ⊢
+              cases h
+              rfl
 
 /-- `Pubkey`-level return-data attribution & stale-clearing theorem for `sysInvokeSignedC`:
     under `CpiReturnDataFromCallee s.cpiReturnDataHandler`, after `sysInvokeSignedC ... s = .ok 0 s'`,
@@ -873,22 +896,28 @@ theorem cpiAddrWritable_of_owned_data (origMem proposedMem : UInt64 → UInt8) (
     (hMem : info ∈ inv.infos) (hWrt : cpiMetaAllowsWrite origMem inv info = true)
     (hOwn : memEq32 origMem info.ownerPtr inv.progKeyPtr = true)
     (hNWLen : info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)
+    (hLenMax : info.dataLen ≤ MAX_ACCOUNT_DATA_LEN)
     (hIn : a - info.dataPtr < info.dataLen) :
     cpiAddrWritable origMem proposedMem inv a = true := by
-  unfold cpiAddrWritable; refine List.any_eq_true.mpr ⟨info, hMem, ?_⟩
+  unfold cpiAddrWritable
+  refine List.any_eq_true.mpr ⟨info, hMem, ?_⟩
   unfold cpiAccountWritable cpiWriteWindowOf
   simp only [hWrt, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hOwn, CpiWriteWindow.contains]
-  have hLe : info.dataLen ≤
-      (if memReadU64 proposedMem (info.infoPtr + 16) > info.dataLen then
-        if memReadU64 proposedMem (info.infoPtr + 16) ≤ info.dataLen + MAX_PERMITTED_DATA_INCREASE then
-          memReadU64 proposedMem (info.infoPtr + 16)
-        else info.dataLen + MAX_PERMITTED_DATA_INCREASE
-      else info.dataLen) := by
+  have hCapGe : info.dataLen ≤ cpiCappedDataLen info.dataLen
+      (memReadU64 proposedMem (info.infoPtr + 16)) := by
+    unfold cpiCappedDataLen
     split
-    · rename_i hgt; split
+    · rename_i hgt
+      split
       · exact UInt64.le_of_lt hgt
       · exact UInt64.le_iff_toNat_le.mpr (by rw [u64_add_toNat_noWrap hNWLen]; omega)
     · exact UInt64.le_refl _
+  have hLe : info.dataLen ≤ cpiWritebackDataLen info.dataLen
+      (memReadU64 proposedMem (info.infoPtr + 16)) := by
+    unfold cpiWritebackDataLen
+    split
+    · exact hCapGe
+    · exact hLenMax
   simp [UInt64.lt_of_lt_of_le hIn hLe]
 
 theorem cpiAddrWritable_of_owned_dataLen (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation)

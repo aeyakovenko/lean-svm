@@ -291,6 +291,9 @@ theorem invoke_ok {s : SvmState} {ip ap al sp sl : UInt64} {proposed : Ptr → U
     (ixPtr : ip ≠ 0) (infosPtr : al ≠ 0 → ap ≠ 0) (infosLen : al ≤ 255)
     (priv : cpiPrivilegesValid s.mem (decodeCpiInvocation s.mem ip ap al sp sl
       s.callerProgramId s.txDataAllocated) = true)
+    (dataLens : cpiDataLensValid s.mem proposed (decodeCpiInvocation s.mem ip ap al sp sl
+      s.callerProgramId s.txDataAllocated) (decodeCpiInvocation s.mem ip ap al sp sl
+      s.callerProgramId s.txDataAllocated).infos = true)
     (callee : s.cpiHandler s.mem (decodeCpiInvocation s.mem ip ap al sp sl
       s.callerProgramId s.txDataAllocated) = (0, proposed))
     (budget : let inv := decodeCpiInvocation s.mem ip ap al sp sl s.callerProgramId s.txDataAllocated
@@ -306,7 +309,8 @@ theorem invoke_ok {s : SvmState} {ip ap al sp sl : UInt64} {proposed : Ptr → U
   have notOver := UInt64.not_lt.mpr budget.2
   unfold sysInvokeSignedC
   simp only [beq_eq_false_iff_ne.mpr ixPtr, infoGuard, notTooMany, decide_false, Bool.or_self,
-    Bool.false_eq_true, ↓reduceIte, priv, Bool.not_true, callee, bne_self_eq_false, notWrap, notOver]
+    Bool.false_eq_true, ↓reduceIte, priv, Bool.not_true, callee, bne_self_eq_false, dataLens,
+    Bool.not_true, notWrap, notOver]
   exact ⟨_, rfl⟩
 
 /-- Close buffer writes and frames using local run equations, stack bounds, and privilege evidence. -/

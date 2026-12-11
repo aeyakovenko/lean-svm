@@ -80,6 +80,7 @@ def mkSetAuthState (mint : Bool) (authType newOpt : UInt8)
       if off >= 8 && off < 16 then leB 1 (off - 8)
       else if off >= 40 && off < 72 then tokB (off - 40)
       else if off >= 72 && off < 80 then leB 5000 (off - 72)
+      else if off >= 80 && off < 88 then leB tgtLen (off - 80)
       else if off >= 88 then
         let d := off - 88
         if mint then

@@ -1261,7 +1261,9 @@ theorem transferInputs (S : LocalTxSetup c metas signers ix progId) {tok src min
         rw [srcE]
         decide)).trans facts.srcAuthority).trans (S.facts auth.val auth.isLt).key.symm,
     ?_, ?_,
-    S.dataDisjoint sd (fit64 (by omega)) (fit64 (by omega)), (fs.splAmount (by omega)).symm ▸ facts.debit,
+    S.dataDisjoint sd (fit64 (by omega)) (fit64 (by omega)),
+    S.slotSpanDisjoint sd (by simp [slotSize, srcSz]) (by simp [slotSize, dstSz]),
+    (fs.splAmount (by omega)).symm ▸ facts.debit,
     (fd.splAmount (by omega)).symm ▸ facts.credit⟩
   · have r := fs.splMint (by omega)
     simp only [Verify.splMint, SPL_TOKEN_MINT_OFF, u64_add_0] at r

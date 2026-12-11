@@ -88,6 +88,9 @@ def memAllZero (mem : UInt64 → UInt8) (ptr : UInt64) : Nat → Bool
 /-- Agave `MAX_PERMITTED_DATA_INCREASE` (10 KiB per realloc / CPI allocate). -/
 abbrev MAX_PERMITTED_DATA_INCREASE : UInt64 := 10240
 
+/-- Agave `MAX_ACCOUNT_DATA_LEN` (10 MiB absolute per-account data-length cap). -/
+abbrev MAX_ACCOUNT_DATA_LEN : UInt64 := 10 * 1024 * 1024
+
 /-- Agave `MAX_PERMITTED_ACCOUNTS_DATA_ALLOCATIONS_PER_TRANSACTION` (20 MiB per tx). -/
 abbrev MAX_TX_DATA_ALLOC : UInt64 := 20971520
 
@@ -288,6 +291,43 @@ structure CpiWriteWindow where
   maxLen          : UInt64
   isOwned         : Bool
 
+/-- Capped CPI writeback data length before the absolute Agave account-size clamp:
+    growth beyond `origLen` is limited to `MAX_PERMITTED_DATA_INCREASE`. -/
+def cpiCappedDataLen (origLen newLen : UInt64) : UInt64 :=
+  if newLen > origLen then
+    if newLen ≤ origLen + MAX_PERMITTED_DATA_INCREASE then newLen
+    else origLen + MAX_PERMITTED_DATA_INCREASE
+  else origLen
+
+/-- Agave CPI writeback data length (`cpiWritebackDataLen`): the capped length clamped
+    by `MAX_ACCOUNT_DATA_LEN` (`if capped ≤ MAX_ACCOUNT_DATA_LEN then capped else
+    MAX_ACCOUNT_DATA_LEN`, where `capped = cpiCappedDataLen origLen newLen`). -/
+def cpiWritebackDataLen (origLen newLen : UInt64) : UInt64 :=
+  if cpiCappedDataLen origLen newLen ≤ MAX_ACCOUNT_DATA_LEN then
+    cpiCappedDataLen origLen newLen
+  else MAX_ACCOUNT_DATA_LEN
+
+/-- The clamped writeback length never exceeds `origLen + MAX_PERMITTED_DATA_INCREASE`
+    (assuming that sum does not wrap), matching the pre-clamp cap. -/
+theorem cpiWritebackDataLen_le {origLen newLen : UInt64}
+    (hNoWrap : origLen ≤ origLen + MAX_PERMITTED_DATA_INCREASE) :
+    cpiWritebackDataLen origLen newLen ≤ origLen + MAX_PERMITTED_DATA_INCREASE := by
+  have hcap : cpiCappedDataLen origLen newLen ≤ origLen + MAX_PERMITTED_DATA_INCREASE := by
+    unfold cpiCappedDataLen
+    split
+    · split
+      · assumption
+      · exact UInt64.le_refl _
+    · exact hNoWrap
+  unfold cpiWritebackDataLen
+  split
+  · exact hcap
+  · rename_i hNotLe
+    have hlt : MAX_ACCOUNT_DATA_LEN ≤ cpiCappedDataLen origLen newLen := by
+      rw [UInt64.le_iff_toNat_le] at hNotLe ⊢
+      omega
+    exact UInt64.le_trans hlt hcap
+
 /-- Compute the Agave write window for one `SolAccountInfo` (returns `none` if not callee-writable).
     Enforces Agave's account-ownership rule: `owner`, `data_len`, and `data` require
     `memEq32 origMem info.ownerPtr inv.progKeyPtr = true`; non-owned writable accounts may
@@ -303,10 +343,7 @@ def cpiWriteWindowOf (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocati
       if !isOwned then 0
       else
         let newLen := memReadU64 proposedMem (info.infoPtr + 16)
-        if newLen > info.dataLen then
-          if newLen ≤ info.dataLen + MAX_PERMITTED_DATA_INCREASE then newLen
-          else info.dataLen + MAX_PERMITTED_DATA_INCREASE
-        else info.dataLen
+        cpiWritebackDataLen info.dataLen newLen
     some {
       lamportsPtr     := info.lamportsPtr
       lamportsAllowed := lamportsAllowed
@@ -370,6 +407,24 @@ def cpiTotalDataIncrease (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvo
           if delta ≤ MAX_PERMITTED_DATA_INCREASE then delta else MAX_PERMITTED_DATA_INCREASE
         else 0
     inc + cpiTotalDataIncrease origMem proposedMem inv rest
+
+/-- Agave CPI data-length validation for callee-owned writable accounts (`calleeKey` is the
+    32-byte callee program-ID pointer `inv.progKeyPtr`): entry `dataLen` must match the
+    account-view slot at `lamportsPtr + 8` and be within `MAX_ACCOUNT_DATA_LEN`, and the proposed
+    `data_len` at `infoPtr + 16` and at `lamportsPtr + 8` must agree, grow by at most
+    `MAX_PERMITTED_DATA_INCREASE`, and stay within `MAX_ACCOUNT_DATA_LEN`. -/
+def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
+    (infos : List CpiAccountInfo) : Bool :=
+  infos.all fun info =>
+    if !cpiMetaAllowsWrite origMem inv info || !memEq32 origMem info.ownerPtr inv.progKeyPtr then true
+    else
+      let newInfoLen := memReadU64 propMem (info.infoPtr + 16)
+      let newSlotLen := memReadU64 propMem (info.lamportsPtr + 8)
+      (info.dataLen == memReadU64 origMem (info.lamportsPtr + 8)) &&
+      (info.dataLen ≤ MAX_ACCOUNT_DATA_LEN) &&
+      (newInfoLen == newSlotLen) &&
+      (newInfoLen.toNat ≤ info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&
+      (newInfoLen ≤ MAX_ACCOUNT_DATA_LEN)
 
 /-- Built-in Agave-faithful CPI handler for canonical Solana programs:
     - **System Program** (`1111...1111`):
@@ -2609,7 +2664,9 @@ theorem sysTryFindProgramAddress_spec
       else
         let growth := cpiTotalDataIncrease s.mem proposedMem inv inv.infos
         let newTxAlloc := s.txDataAllocated + growth
-        if newTxAlloc < s.txDataAllocated || newTxAlloc > MAX_TX_DATA_ALLOC then
+        if !cpiDataLensValid s.mem proposedMem inv inv.infos then
+          .err 1 s
+        else if newTxAlloc < s.txDataAllocated || newTxAlloc > MAX_TX_DATA_ALLOC then
           .err 1 s
         else
           let windows := inv.infos.filterMap (cpiWriteWindowOf s.mem proposedMem inv)
@@ -2653,15 +2710,18 @@ theorem sysInvokeSignedC_preserves_non_writable
       · cases hstep
       · split at hstep
         · cases hstep
-        · cases hstep
-          constructor
-          · intro hne; exact absurd rfl hne
-          · intro a inv proposedMem hnw
-            dsimp only at hnw ⊢
-            rw [filterMap_any_contains_eq_cpiAddrWritable]
-            change (if cpiAddrWritable s.mem proposedMem inv a then proposedMem a else s.mem a) = s.mem a
-            rw [hnw]
-            rfl
+        · split at hstep
+          · cases hstep
+          · cases hstep
+            constructor
+            · intro hne
+              exact absurd rfl hne
+            · intro a inv proposedMem hnw
+              dsimp only at hnw ⊢
+              rw [filterMap_any_contains_eq_cpiAddrWritable]
+              change (if cpiAddrWritable s.mem proposedMem inv a then proposedMem a else s.mem a) = s.mem a
+              rw [hnw]
+              rfl
 
 /-- **THEOREM (`sysInvokeSignedC_readonly_account_preserved`)**:
     Corollary of `sysInvokeSignedC_preserves_non_writable`: if EVERY `SolAccountInfo` in a CPI
@@ -2734,7 +2794,10 @@ theorem sysInvokeSignedC_preserves_caller_meta
       · cases hstep
       · split at hstep
         · cases hstep
-        · cases hstep; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        · split at hstep
+          · cases hstep
+          · cases hstep
+            exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- **THEOREM (`sysInvokeSignedC_preserves_foreign_account_data` — Universal Agave Ownership Isolation, A3/C10)**:
     For ANY `s : SvmState` (quantified over ALL possible `s.cpiHandler` callees!), any memory address
@@ -2778,23 +2841,11 @@ theorem sysInvokeSignedC_preserves_foreign_account_data
     · by_cases hOwn : memEq32 s.mem info.ownerPtr
           (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen s.callerProgramId s.txDataAllocated).progKeyPtr = true
       · simp only [hOwn, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
-        have hMaxLe :
-          (if memReadU64 (s.cpiHandler s.mem
-              (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen s.callerProgramId s.txDataAllocated)).2
-                (info.infoPtr + 16) > info.dataLen then
-            if memReadU64 (s.cpiHandler s.mem
-              (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen s.callerProgramId s.txDataAllocated)).2
-                (info.infoPtr + 16) ≤ info.dataLen + MAX_PERMITTED_DATA_INCREASE then
-              memReadU64 (s.cpiHandler s.mem
-                (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen s.callerProgramId s.txDataAllocated)).2
-                (info.infoPtr + 16)
-            else info.dataLen + MAX_PERMITTED_DATA_INCREASE
-          else info.dataLen) ≤ info.dataLen + MAX_PERMITTED_DATA_INCREASE := by
-          split
-          · split
-            · assumption
-            · exact UInt64.le_refl _
-          · exact hNoWrap
+        have hMaxLe : cpiWritebackDataLen info.dataLen
+          (memReadU64 (s.cpiHandler s.mem
+            (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+              s.callerProgramId s.txDataAllocated)).2 (info.infoPtr + 16))
+          ≤ info.dataLen + MAX_PERMITTED_DATA_INCREASE := cpiWritebackDataLen_le hNoWrap
         have hDataF : ¬ (a - info.dataPtr < _) := fun hlt => hNoData (UInt64.lt_of_lt_of_le hlt hMaxLe)
         simp [decide_eq_false hNoOwn, decide_eq_false hNoLen1, decide_eq_false hNoLen2,
               decide_eq_false hDataF]
@@ -2836,15 +2887,17 @@ theorem sysInvokeSignedC_returnData_spec
       · cases hstep
       · split at hstep
         · cases hstep
-        · cases hstep
-          refine ⟨rfl, ?_, ?_⟩
-          · intro hNone
-            simp [hNone]
-          · intro pid rdata hSome
-            simp only [hSome, List.isEmpty_iff]
-            by_cases hEmp : rdata = []
-            · simp [hEmp]
-            · simp [hEmp]
+        · split at hstep
+          · cases hstep
+          · cases hstep
+            refine ⟨rfl, ?_, ?_⟩
+            · intro hNone
+              simp [hNone]
+            · intro pid rdata hSome
+              simp only [hSome, List.isEmpty_iff]
+              by_cases hEmp : rdata = []
+              · simp [hEmp]
+              · simp [hEmp]
 
 /-- **THEOREM (`sysInvokeSignedC_clears_stale_returnData`)**:
     If `s.cpiReturnDataHandler s.mem inv = none` (in particular under the default
@@ -2908,7 +2961,10 @@ theorem sysInvokeSignedC_cpiTrace_spec
       · cases hstep
       · split at hstep
         · cases hstep
-        · cases hstep; exact ⟨fun _ => rfl, fun h => absurd rfl h⟩
+        · split at hstep
+          · cases hstep
+          · cases hstep
+            exact ⟨fun _ => rfl, fun h => absurd rfl h⟩
 
 private def readLeU64Byte (v : UInt64) (off : UInt64) : UInt8 :=
   (v >>> (off * 8)).toUInt8
@@ -2981,6 +3037,7 @@ def mkSplV1TransferTestState (srcOwnOk : Bool) (srcLen : UInt64) (dstMint : UInt
       if off >= 8 && off < 16 then readLeU64Byte 1 (off - 8)
       else if off >= 40 && off < 72 then if srcOwnOk then progByte (off - 40) else 0
       else if off >= 72 && off < 80 then readLeU64Byte 5000 (off - 72)
+      else if off >= 80 && off < 88 then readLeU64Byte srcLen (off - 80)
       else if off >= 88 && off < 96 then readLeU64Byte 2 (off - 88)
       else if off >= 120 && off < 128 then readLeU64Byte 4 (off - 120)
       else if off >= 152 && off < 160 then readLeU64Byte 1000 (off - 152)
@@ -2993,6 +3050,7 @@ def mkSplV1TransferTestState (srcOwnOk : Bool) (srcLen : UInt64) (dstMint : UInt
     else if page == 0x4000003 then
       if off >= 8 && off < 16 then readLeU64Byte 2 (off - 8)
       else if off >= 40 && off < 72 then progByte (off - 40)
+      else if off >= 80 && off < 88 then readLeU64Byte 82 (off - 80)
       else if off == 132 then 6
       else if off == 133 then 1
       else 0
@@ -3000,6 +3058,7 @@ def mkSplV1TransferTestState (srcOwnOk : Bool) (srcLen : UInt64) (dstMint : UInt
       if off >= 8 && off < 16 then readLeU64Byte dstKey (off - 8)
       else if off >= 40 && off < 72 then progByte (off - 40)
       else if off >= 72 && off < 80 then readLeU64Byte 2000 (off - 72)
+      else if off >= 80 && off < 88 then readLeU64Byte 165 (off - 80)
       else if off >= 88 && off < 96 then readLeU64Byte dstMint (off - 88)
       else if off >= 152 && off < 160 then readLeU64Byte 50 (off - 152)
       else if off == 196 then dstSt
@@ -3167,6 +3226,7 @@ theorem sysInvokeSignedC_spl_v1_initAccount3_zeroes_dirty_tail :
       else if page == 0x4000001 then
         if off >= 8 && off < 16 then readLeU64Byte 1 (off - 8)
         else if off >= 40 && off < 72 then readTokProgByte (off - 40)
+        else if off >= 80 && off < 88 then readLeU64Byte 165 (off - 80)
         -- Dirty pre-existing bytes across +72..165 (except state@108=0 so init is allowed)
         else if off == 196 then 0
         else if off >= 160 && off < 253 then 0xAB
