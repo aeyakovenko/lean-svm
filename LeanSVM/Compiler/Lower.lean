@@ -209,6 +209,7 @@ structure LowerState where
   curBlock        : BlockId := 0
   nextVReg        : Nat := 0
   rodata          : RodataPool := {}
+  svmStateReuseErr : Option String := none
   /-- Side certificate of every read-only table interned in `rodata` (lean-svm#47). -/
   rodataTables    : Array RodataTable := #[]
   stackAllocBytes : Nat := 0
@@ -568,6 +569,209 @@ private def isErasedType (ty : Expr) : Bool :=
   | .const n _ =>
     n == ``Unit || n == ``PUnit || n == ``LeanSVM.SvmState || n == `lcErased
   | _ => false
+
+private def isKnownNonSvmType (n : Name) : Bool :=
+  n == ``Nat || n == ``Int || n == ``Bool || n == ``Char ||
+  n == ``UInt8 || n == ``UInt16 || n == ``UInt32 || n == ``UInt64 || n == ``USize ||
+  n == ``BitVec || n == ``Fin || n == ``String || n == ``ByteArray ||
+  n == ``Unit || n == ``PUnit || n == ``Empty || n == ``PEmpty ||
+  n == `lcErased || n == `lcAny || n == ``LeanSVM.Ptr ||
+  n == ``LeanSVM.AccountView || n == ``LeanSVM.ByteSlice
+
+private def isPropSort : Expr → Bool
+  | .forallE _ _ b _ => isPropSort b
+  | .sort .zero => true
+  | _ => false
+
+private def isTypeSort : Expr → Bool
+  | .forallE _ _ b _ => isTypeSort b
+  | .sort .zero => false
+  | .sort _ => true
+  | _ => false
+
+private partial def typeSvmStateCount (env : Environment) (ty : Expr) (fuel : Nat := 32)
+    (visited : Std.HashSet Name := {}) : Nat :=
+  if fuel == 0 then
+    2
+  else
+    let ty := ty.consumeMData
+    match ty with
+    | .forallE _ dom body _ =>
+      min 2 (typeSvmStateCount env dom (fuel - 1) visited +
+        typeSvmStateCount env body (fuel - 1) visited)
+    | .lam _ dom body _ =>
+      min 2 (typeSvmStateCount env dom (fuel - 1) visited +
+        typeSvmStateCount env body (fuel - 1) visited)
+    | .letE _ t _ body _ =>
+      min 2 (typeSvmStateCount env t (fuel - 1) visited +
+        typeSvmStateCount env body (fuel - 1) visited)
+    | _ =>
+      let head := ty.getAppFn
+      let args := ty.getAppArgs
+      match head with
+      | .const n lvls =>
+        if n == ``LeanSVM.SvmState then
+          1
+        else if isKnownNonSvmType n then
+          0
+        else
+          let argsSum := args.foldl (fun acc a =>
+            min 2 (acc + typeSvmStateCount env a (fuel - 1) visited)) 0
+          if argsSum >= 2 then
+            2
+          else if visited.contains n then
+            argsSum
+          else
+            let vis' := visited.insert n
+            match env.find? n with
+            | some (.defnInfo di) =>
+              if isPropSort di.type then 0
+              else if isTypeSort di.type then
+                let body := di.value.instantiateLevelParams di.levelParams lvls
+                max argsSum (typeSvmStateCount env (body.beta args) (fuel - 1) vis')
+              else
+                argsSum
+            | some (.inductInfo ii) =>
+              if isPropSort ii.type then 0
+              else
+                let ctorMax := ii.ctors.foldl (init := 0) fun acc ctorName =>
+                  match env.find? ctorName with
+                  | some (.ctorInfo ci) =>
+                    let rec fields (skip : Nat) : Expr → Nat
+                      | .forallE _ dom body _ =>
+                        if skip > 0 then fields (skip - 1) body
+                        else min 2 (typeSvmStateCount env dom (fuel - 1) vis' + fields 0 body)
+                      | _ => 0
+                    let cty := ci.type.instantiateLevelParams ci.levelParams lvls
+                    max acc (fields ci.numParams cty)
+                  | _ => max acc 2
+                max argsSum ctorMax
+            | _ => argsSum
+      | _ =>
+        args.foldl (fun acc a =>
+          min 2 (acc + typeSvmStateCount env a (fuel - 1) visited)) 0
+
+private def typeContainsSvmState (env : Environment) (ty : Expr) : Bool :=
+  typeSvmStateCount env ty > 0
+
+private def letValSvmUses (env : Environment) (dType : Expr) (v : LetValue .pure)
+    (svmFVars : Std.HashSet FVarId) (owner : Std.HashMap FVarId FVarId) :
+    Std.HashMap FVarId Nat :=
+  let canon (f : FVarId) : FVarId := owner.getD f f
+  let add (m : Std.HashMap FVarId Nat) (f : FVarId) : Std.HashMap FVarId Nat :=
+    if svmFVars.contains f then
+      let c := canon f
+      m.insert c (m.getD c 0 + 1)
+    else m
+  match v with
+  | .const _ _ args _ =>
+    args.foldl (fun m a => match a with | .fvar f => add m f | _ => m) {}
+  | .fvar fid args =>
+    args.foldl (fun m a => match a with | .fvar f => add m f | _ => m) (add {} fid)
+  | .proj _ _ f =>
+    if svmFVars.contains f && typeContainsSvmState env dType then
+      let c := canon f
+      ({} : Std.HashMap FVarId Nat).insert c 1
+    else {}
+  | _ => {}
+
+private def sumSvmMaps (a b : Std.HashMap FVarId Nat) : Std.HashMap FVarId Nat :=
+  b.fold (fun m k v => m.insert k (m.getD k 0 + v)) a
+
+private def maxSvmMaps (a b : Std.HashMap FVarId Nat) : Std.HashMap FVarId Nat :=
+  b.fold (fun m k v => m.insert k (max (m.getD k 0) v)) a
+
+private partial def svmStateUseCounts (env : Environment) (c : Code .pure)
+    (svmFVars : Std.HashSet FVarId)
+    (jpUses : Std.HashMap FVarId (Std.HashMap FVarId Nat))
+    (owner : Std.HashMap FVarId FVarId := {}) : Std.HashMap FVarId Nat :=
+  let canon (f : FVarId) : FVarId := owner.getD f f
+  let addArg (m : Std.HashMap FVarId Nat) (a : Arg .pure) : Std.HashMap FVarId Nat :=
+    match a with
+    | .fvar f =>
+      if svmFVars.contains f then
+        let c := canon f
+        m.insert c (m.getD c 0 + 1)
+      else m
+    | _ => m
+  match c with
+  | .let d k =>
+    let dU := letValSvmUses env d.type d.value svmFVars owner
+    let svmFVars' :=
+      if !dU.isEmpty || typeContainsSvmState env d.type then svmFVars.insert d.fvarId else svmFVars
+    sumSvmMaps dU (svmStateUseCounts env k svmFVars' jpUses owner)
+  | .fun d k _ =>
+    let fnSvm := d.params.foldl (init := svmFVars) fun s p =>
+      if typeContainsSvmState env p.type then s.insert p.fvarId else s
+    sumSvmMaps (svmStateUseCounts env d.value fnSvm jpUses owner)
+      (svmStateUseCounts env k svmFVars jpUses owner)
+  | .jp d k =>
+    let jpSvm := d.params.foldl (init := svmFVars) fun s p =>
+      if typeContainsSvmState env p.type then s.insert p.fvarId else s
+    let u := svmStateUseCounts env d.value jpSvm jpUses owner
+    let paramIds := d.params.map (·.fvarId)
+    let stripped := u.fold (fun m f n => if paramIds.contains f then m else m.insert f n) {}
+    let paramReuse := u.fold (fun r f n => r || (paramIds.contains f && n > 1)) false
+    let stripped' := if paramReuse then
+      paramIds.foldl (fun m f => if u.getD f 0 > 1 then m.insert f (u.getD f 0) else m) stripped
+      else stripped
+    maxSvmMaps stripped' (svmStateUseCounts env k svmFVars (jpUses.insert d.fvarId stripped) owner)
+  | .jmp j args =>
+    sumSvmMaps (args.foldl addArg {}) (jpUses.getD j {})
+  | .cases cs =>
+    let discrCanon := canon cs.discr
+    cs.alts.foldl (init := ({} : Std.HashMap FVarId Nat)) fun acc a =>
+      let bc := match a with
+        | .alt _ params body _ =>
+          let sv := params.foldl (init := svmFVars) fun s p =>
+            if typeContainsSvmState env p.type then s.insert p.fvarId else s
+          let pCount := params.foldl (fun n p => n + typeSvmStateCount env p.type) 0
+          let owner' :=
+            if pCount == 1 && svmFVars.contains cs.discr then
+              params.foldl (init := owner) fun om p =>
+                if typeContainsSvmState env p.type then om.insert p.fvarId discrCanon else om
+            else owner
+          let bodyU := svmStateUseCounts env body sv jpUses owner'
+          if pCount > 1 then bodyU.insert discrCanon 2
+          else bodyU
+        | .default body => svmStateUseCounts env body svmFVars jpUses owner
+        | .ctorAlt _ body _ => svmStateUseCounts env body svmFVars jpUses owner
+      maxSvmMaps acc bc
+  | .return fid =>
+    if svmFVars.contains fid then
+      let c := canon fid
+      ({} : Std.HashMap FVarId Nat).insert c 1
+    else {}
+  | .unreach _ => {}
+
+private def hasSvmStateReuse (env : Environment) (params : Array (Param .pure))
+    (body : Code .pure) : Bool :=
+  let svmFVars : Std.HashSet FVarId :=
+    params.foldl (init := {}) fun s p =>
+      if typeContainsSvmState env p.type then s.insert p.fvarId else s
+  (svmStateUseCounts env body svmFVars {}).fold (fun r _ n => r || n > 1) false
+
+private def countSvmStateParams (env : Environment) (params : Array (Param .pure)) : Nat :=
+  params.foldl (fun acc p => acc + typeSvmStateCount env p.type) 0
+
+private partial def codeFabricatesSvmState (c : Code .pure) : Bool :=
+  match c with
+  | .let d k =>
+    let fab := match d.value with
+      | .const n _ _ _ => n == ``LeanSVM.SvmState.mk || n == ``LeanSVM.SvmState.empty
+      | _ => false
+    fab || codeFabricatesSvmState k
+  | .fun d k _ => codeFabricatesSvmState d.value || codeFabricatesSvmState k
+  | .jp d k => codeFabricatesSvmState d.value || codeFabricatesSvmState k
+  | .jmp _ _ => false
+  | .cases cs =>
+    cs.alts.any fun a =>
+      match a with
+      | .alt _ _ body _ => codeFabricatesSvmState body
+      | .default body => codeFabricatesSvmState body
+      | .ctorAlt _ body _ => codeFabricatesSvmState body
+  | .return _ => false
+  | .unreach _ => false
 
 private def peelForallTy (e : Expr) : Expr :=
   match e with
@@ -6217,6 +6421,26 @@ partial def lowerCode
         else
           match envMap.getD fid .erased with
           | .fnRef fnName | .structVal #[.fnRef fnName] =>
+            match lookupDecl? env fnName with
+            | some fnDecl =>
+              match fnDecl.value with
+              | .code fnBody =>
+                if codeFabricatesSvmState fnBody then
+                  throw (s!"helper '{fnName}' fabricates a fresh SvmState " ++
+                    "(`SvmState.mk`/`SvmState.empty`) (lean-svm#54)")
+                let err? : Option String :=
+                  if countSvmStateParams env fnDecl.params > 1 then
+                    some (s!"helper '{fnName}' has multiple live SvmState parameters, " ++
+                      "SvmState is fully erased (lean-svm#54)")
+                  else if hasSvmStateReuse env fnDecl.params fnBody then
+                    some (s!"helper '{fnName}' reuses an SvmState value more than once " ++
+                      "on a path (lean-svm#54)")
+                  else none
+                if let some msg := err? then
+                  modify fun s =>
+                    if s.svmStateReuseErr.isNone then { s with svmStateReuseErr := some msg } else s
+              | .extern _ => pure ()
+            | none => pure ()
             -- Static zero-allocation dispatch for known function references (e.g. custom `BEq` in `bne`)!
             lowerCode (.let { decl with value := .const fnName [] args } k) envMap jpMap onReturn (fuel - 1) isDirectEntryRet
             return ()
@@ -6258,6 +6482,26 @@ partial def lowerCode
               pure (.ctorVal tag fields)
           else
             -- 3. Check for tail-recursive self-call inside a recursive loop!
+            match lookupDecl? env declName with
+            | some recDecl =>
+              match recDecl.value with
+              | .code recBody =>
+                if codeFabricatesSvmState recBody then
+                  throw (s!"helper '{declName}' fabricates a fresh SvmState " ++
+                    "(`SvmState.mk`/`SvmState.empty`) (lean-svm#54)")
+                let err? : Option String :=
+                  if countSvmStateParams env recDecl.params > 1 then
+                    some (s!"helper '{declName}' has multiple live SvmState parameters, " ++
+                      "SvmState is fully erased (lean-svm#54)")
+                  else if hasSvmStateReuse env recDecl.params recBody then
+                    some (s!"helper '{declName}' reuses an SvmState value more than once " ++
+                      "on a path (lean-svm#54)")
+                  else none
+                if let some msg := err? then
+                  modify fun s =>
+                    if s.svmStateReuseErr.isNone then { s with svmStateReuseErr := some msg } else s
+              | .extern _ => pure ()
+            | none => pure ()
             let recLoop? := (← get).activeRecLoops.find? (fun e => e.1 == declName)
             match recLoop?, k with
             | some (_, loopBlk, _, paramLayouts), .return retFid =>
@@ -6281,6 +6525,28 @@ partial def lowerCode
                 | .code calleeBody =>
                   -- 0-arg reference to a parameterized helper (e.g. `let _x := customBeq` inside a `BEq` instance):
                   -- bind as a static `.fnRef` instead of silently padding missing args with `.erased`!
+                  let svmParamN := countSvmStateParams env calleeDecl.params
+                  if svmParamN > 1 then
+                    let msg := s!"helper '{declName}' has multiple live SvmState" ++
+                      s!" parameters ({svmParamN}), SvmState is fully erased" ++
+                      " (0 registers) so the compiler cannot distinguish" ++
+                      " aliased ghost copies (lean-svm#54)"
+                    modify fun s =>
+                      if s.svmStateReuseErr.isNone then { s with svmStateReuseErr := some msg } else s
+                  else if hasSvmStateReuse env calleeDecl.params calleeBody then
+                    let msg := s!"helper '{declName}' reuses an SvmState value" ++
+                      " more than once on a path, SvmState is fully erased" ++
+                      " (0 registers) so a saved copy and live state are" ++
+                      " indistinguishable in compiled sBPF (lean-svm#54)"
+                    modify fun s =>
+                      if s.svmStateReuseErr.isNone then { s with svmStateReuseErr := some msg } else s
+                  if codeFabricatesSvmState calleeBody then
+                    let msg := s!"helper '{declName}' fabricates a fresh SvmState" ++
+                      " (`SvmState.mk`/`SvmState.empty`), SvmState is fully erased" ++
+                      " (0 registers) so a fabricated state is indistinguishable" ++
+                      " from the live state in compiled sBPF (lean-svm#54)"
+                    modify fun s =>
+                      if s.svmStateReuseErr.isNone then { s with svmStateReuseErr := some msg } else s
                   if args.isEmpty && calleeDecl.params.size > 0 then
                     pure (.fnRef declName)
                   else
@@ -6473,8 +6739,10 @@ partial def lowerCode
                               "return and reused by the next call, so the pointer would alias/dangle (remove " ++
                               "@[noinline] or pass a caller-allocated buffer)")
                           -- Auto-outline candidate: undo the attempt and inline it into the caller frame.
-                          let rejected := (← get).outlineRejected.insert declName
-                          set { snapshot with outlineRejected := rejected }
+                          let curSt2 ← get
+                          let rejected := curSt2.outlineRejected.insert declName
+                          let keptErr := snapshot.svmStateReuseErr <|> curSt2.svmStateReuseErr
+                          set { snapshot with outlineRejected := rejected, svmStateReuseErr := keptErr }
                           pure none
                         | none =>
                           modify fun st => { st with
@@ -7101,8 +7369,17 @@ def lowerEntrypoint (env : Environment) (entryName : Name) : Except String Progr
         envMap := envMap.insert p.fvarId .erased
       else
         throw s!"Solana entrypoint '{entryName}' has unexpected extra parameter '{p.binderName}' (expected `(input : Ptr) : SolanaM Unit` or `(input : Ptr) : UInt64`)"
+    if codeFabricatesSvmState body then
+      throw (s!"entrypoint '{entryName}' fabricates a fresh SvmState (`SvmState.mk`/`SvmState.empty`)," ++
+        " SvmState is fully erased in sBPF (lean-svm#54)")
     lowerCode body envMap {} lowerEntryReturn 100000 true
+    if countSvmStateParams env decl.params > 1 || hasSvmStateReuse env decl.params body then
+      throw (s!"entrypoint '{entryName}' reuses an SvmState value more than once" ++
+        " on a path (or takes multiple SvmState parameters), SvmState is fully" ++
+        " erased in sBPF (lean-svm#54)")
     let st ← get
+    if let some err := st.svmStateReuseErr then
+      throw err
     let fn : Func := {
       name := entryName.toString
       params := irParams
