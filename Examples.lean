@@ -20,3 +20,4 @@ import Examples.ClusterCRegression
 import Examples.Issue47Regression
 import Examples.Issue63Regression
 import Examples.Issue62Regression
+import Examples.Issue60Regression

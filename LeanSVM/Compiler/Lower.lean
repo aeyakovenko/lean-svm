@@ -1208,19 +1208,14 @@ def lowerClampScalar (v : Val) (maxVal : UInt64) : LowerM Val := do
     `BEq.beq` implementation instead of ignoring custom equality! -/
 def isBuiltinScalarBEq (nm : Name) : Bool :=
   let (base, _) := stripRedArg nm
-  base == `UInt64.beq || base == `UInt32.beq || base == `UInt16.beq ||
-  base == `UInt8.beq  || base == `USize.beq  || base == ``Nat.beq    ||
-  base == ``Bool.beq  || base == `Char.beq   ||
+  base == ``Nat.beq || base == ``Bool.beq ||
   base == ``UInt64.decEq || base == ``UInt32.decEq || base == ``UInt16.decEq ||
-  base == ``UInt8.decEq  || base == ``USize.decEq  || base == ``Nat.decEq    ||
-  base == ``Bool.decEq   || base == `Char.decEq    ||
+  base == ``UInt8.decEq || base == ``USize.decEq || base == ``Nat.decEq ||
+  base == ``Bool.decEq ||
   base == ``instDecidableEqUInt64 || base == ``instDecidableEqUInt32 ||
-  base == ``instDecidableEqUInt16 || base == ``instDecidableEqUInt8  ||
-  base == ``instDecidableEqUSize  || base == ``instDecidableEqNat    ||
-  base == ``instDecidableEqBool   || base == ``instDecidableEqChar   ||
-  base == `instBEqUInt64 || base == `instBEqUInt32 || base == `instBEqUInt16 ||
-  base == `instBEqUInt8  || base == `instBEqUSize  || base == `instBEqNat    ||
-  base == `instBEqBool   || base == `instBEqChar
+  base == ``instDecidableEqUInt16 || base == ``instDecidableEqUInt8 ||
+  base == ``instDecidableEqUSize || base == ``instDecidableEqNat ||
+  base == ``instDecidableEqBool || base == ``instDecidableEqChar
 
 private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonErased : Array Val) : LowerM (Option Val) := do
   match baseName with
@@ -1466,9 +1461,9 @@ private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonE
   | ``UInt64.xor  => some <$> lowerBinScalar .xor64 none (vals.getD 0 .erased) (vals.getD 1 .erased)
   | ``UInt64.shiftLeft  => some <$> lowerBinScalar .lsh64 none (vals.getD 0 .erased) (vals.getD 1 .erased)
   | ``UInt64.shiftRight => some <$> lowerBinScalar .rsh64 none (vals.getD 0 .erased) (vals.getD 1 .erased)
-  | ``UInt64.decEq | `UInt64.beq => some <$> lowerCmpScalar .eq  (vals.getD 0 .erased) (vals.getD 1 .erased)
-  | ``UInt64.decLt | `UInt64.blt => some <$> lowerCmpScalar .ult (vals.getD 0 .erased) (vals.getD 1 .erased)
-  | ``UInt64.decLe | `UInt64.ble => some <$> lowerCmpScalar .ule (vals.getD 0 .erased) (vals.getD 1 .erased)
+  | ``UInt64.decEq => some <$> lowerCmpScalar .eq  (vals.getD 0 .erased) (vals.getD 1 .erased)
+  | ``UInt64.decLt => some <$> lowerCmpScalar .ult (vals.getD 0 .erased) (vals.getD 1 .erased)
+  | ``UInt64.decLe => some <$> lowerCmpScalar .ule (vals.getD 0 .erased) (vals.getD 1 .erased)
 
   -- === UInt32 Arithmetic & Bitwise ===
   | ``UInt32.add => some <$> lowerBinScalar .add32 none (vals.getD 0 .erased) (vals.getD 1 .erased)
@@ -1481,9 +1476,9 @@ private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonE
   | ``UInt32.xor  => some <$> lowerBinScalar .xor32 none (vals.getD 0 .erased) (vals.getD 1 .erased)
   | ``UInt32.shiftLeft  => some <$> lowerBinScalar .lsh32 none (vals.getD 0 .erased) (vals.getD 1 .erased)
   | ``UInt32.shiftRight => some <$> lowerBinScalar .rsh32 none (vals.getD 0 .erased) (vals.getD 1 .erased)
-  | ``UInt32.decEq | `UInt32.beq => some <$> lowerCmpScalar .eq  (vals.getD 0 .erased) (vals.getD 1 .erased)
-  | ``UInt32.decLt | `UInt32.blt => some <$> lowerCmpScalar .ult (vals.getD 0 .erased) (vals.getD 1 .erased)
-  | ``UInt32.decLe | `UInt32.ble => some <$> lowerCmpScalar .ule (vals.getD 0 .erased) (vals.getD 1 .erased)
+  | ``UInt32.decEq => some <$> lowerCmpScalar .eq  (vals.getD 0 .erased) (vals.getD 1 .erased)
+  | ``UInt32.decLt => some <$> lowerCmpScalar .ult (vals.getD 0 .erased) (vals.getD 1 .erased)
+  | ``UInt32.decLe => some <$> lowerCmpScalar .ule (vals.getD 0 .erased) (vals.getD 1 .erased)
 
   -- === UInt16 Arithmetic & Bitwise ===
   | ``UInt16.add => some <$> lowerBinScalar .add64 (some 0xFFFF) (vals.getD 0 .erased) (vals.getD 1 .erased)
@@ -1496,9 +1491,9 @@ private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonE
   | ``UInt16.xor  => some <$> lowerBinScalar .xor64 none (vals.getD 0 .erased) (vals.getD 1 .erased)
   | ``UInt16.shiftLeft  => some <$> lowerMaskedShift true  15 0xFFFF (vals.getD 0 .erased) (vals.getD 1 .erased)
   | ``UInt16.shiftRight => some <$> lowerMaskedShift false 15 0xFFFF (vals.getD 0 .erased) (vals.getD 1 .erased)
-  | ``UInt16.decEq | `UInt16.beq => some <$> lowerCmpScalar .eq  (vals.getD 0 .erased) (vals.getD 1 .erased)
-  | ``UInt16.decLt | `UInt16.blt => some <$> lowerCmpScalar .ult (vals.getD 0 .erased) (vals.getD 1 .erased)
-  | ``UInt16.decLe | `UInt16.ble => some <$> lowerCmpScalar .ule (vals.getD 0 .erased) (vals.getD 1 .erased)
+  | ``UInt16.decEq => some <$> lowerCmpScalar .eq  (vals.getD 0 .erased) (vals.getD 1 .erased)
+  | ``UInt16.decLt => some <$> lowerCmpScalar .ult (vals.getD 0 .erased) (vals.getD 1 .erased)
+  | ``UInt16.decLe => some <$> lowerCmpScalar .ule (vals.getD 0 .erased) (vals.getD 1 .erased)
 
   -- === UInt8 Arithmetic & Bitwise ===
   | ``UInt8.add => some <$> lowerBinScalar .add64 (some 0xFF) (vals.getD 0 .erased) (vals.getD 1 .erased)
@@ -1511,9 +1506,9 @@ private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonE
   | ``UInt8.xor  => some <$> lowerBinScalar .xor64 none (vals.getD 0 .erased) (vals.getD 1 .erased)
   | ``UInt8.shiftLeft  => some <$> lowerMaskedShift true  7 0xFF (vals.getD 0 .erased) (vals.getD 1 .erased)
   | ``UInt8.shiftRight => some <$> lowerMaskedShift false 7 0xFF (vals.getD 0 .erased) (vals.getD 1 .erased)
-  | ``UInt8.decEq | `UInt8.beq => some <$> lowerCmpScalar .eq  (vals.getD 0 .erased) (vals.getD 1 .erased)
-  | ``UInt8.decLt | `UInt8.blt => some <$> lowerCmpScalar .ult (vals.getD 0 .erased) (vals.getD 1 .erased)
-  | ``UInt8.decLe | `UInt8.ble => some <$> lowerCmpScalar .ule (vals.getD 0 .erased) (vals.getD 1 .erased)
+  | ``UInt8.decEq => some <$> lowerCmpScalar .eq  (vals.getD 0 .erased) (vals.getD 1 .erased)
+  | ``UInt8.decLt => some <$> lowerCmpScalar .ult (vals.getD 0 .erased) (vals.getD 1 .erased)
+  | ``UInt8.decLe => some <$> lowerCmpScalar .ule (vals.getD 0 .erased) (vals.getD 1 .erased)
 
   -- === Exact Lean `Nat` ops (overflow-checked `add`/`mul`, saturating `sub`, total `div`/`mod`) ===
   | ``Nat.add => some <$> lowerNatAdd (vals.getD 0 .erased) (vals.getD 1 .erased)
@@ -1685,12 +1680,14 @@ private def isSvmStepType (ty : Expr) : Bool :=
 
 /-- Conservatively check whether `c` can transitively produce `SvmStep.err`.
     Fail-safe by default: returns `true` on `SvmStep.err`, `SolanaM.fail`, `SolanaM.require`,
-    `sysInvokeSignedC`, unknown/external `SvmStep` functions, dynamic closure calls, or fuel
-    exhaustion. Recurses into all called LCNF declarations so wrappers like
-    `checkDexVaultAndMint` (which only call `checkTokenProg` / `requireKeyEq`) are ALWAYS
-    classified as fallible! -/
+    `sysInvokeSignedC`, unknown/external `SvmStep` functions, dynamic closure calls, fuel
+    exhaustion, or a `.return` when the enclosing declaration returns `SvmStep` (lean-svm#60:
+    forwarding an `SvmStep` parameter/projection that might be `.err`). Recurses into
+    all called LCNF declarations so wrappers like `checkDexVaultAndMint` (which only call
+    `checkTokenProg` / `requireKeyEq`) are ALWAYS classified as fallible! -/
 private partial def codeMayFail (env : Environment) (c : Code .pure)
-    (visited : Std.HashSet Name := {}) (fuel : Nat := 32) : Bool :=
+    (visited : Std.HashSet Name := {}) (fuel : Nat := 32)
+    (retIsSvmStep : Bool := false) : Bool :=
   if fuel == 0 then true
   else match c with
   | .let d k =>
@@ -1712,20 +1709,29 @@ private partial def codeMayFail (env : Environment) (c : Code .pure)
           match lookupDecl? env n with
           | some subDecl =>
             match subDecl.value with
-            | .code subBody => codeMayFail env subBody (visited.insert n) (fuel - 1)
+            | .code subBody =>
+              codeMayFail env subBody (visited.insert n) (fuel - 1)
+                (isSvmStepType subDecl.type)
             | .extern _ => isSvmStepType subDecl.type
           | none =>
             match env.find? n with
             | some ci => isSvmStepType ci.type
             | none => true
       | .fvar _ args => !args.isEmpty
+      | .proj _ _ _ _ => retIsSvmStep
       | _ => false
-    declMayFail || codeMayFail env k visited fuel
-  | .jp d k => codeMayFail env d.value visited fuel || codeMayFail env k visited fuel
-  | .fun d k _ => codeMayFail env d.value visited fuel || codeMayFail env k visited fuel
+    declMayFail || codeMayFail env k visited fuel retIsSvmStep
+  | .jp d k =>
+    codeMayFail env d.value visited fuel retIsSvmStep ||
+    codeMayFail env k visited fuel retIsSvmStep
+  | .fun d k _ =>
+    codeMayFail env d.value visited fuel retIsSvmStep ||
+    codeMayFail env k visited fuel retIsSvmStep
   | .cases cs => cs.alts.any fun a =>
     match a with
-    | .alt _ _ body _ | .default body | .ctorAlt _ body _ => codeMayFail env body visited fuel
+    | .alt _ _ body _ | .default body | .ctorAlt _ body _ =>
+      codeMayFail env body visited fuel retIsSvmStep
+  | .return _ => retIsSvmStep
   | _ => false
 
 private def shouldInlineSmallHelper (callCounts : Std.HashMap Name Nat) (n : Name) : Bool :=
@@ -1820,18 +1826,10 @@ private def isNonPointerPropagatingPrim (baseName : Name) : Bool :=
   baseName == ``LeanSVM.sysGetReturnData || baseName == ``LeanSVM.sysCreateProgramAddress ||
   baseName == ``LeanSVM.sysTryFindProgramAddress ||
   baseName == ``LeanSVM.sysInvokeSignedC ||
-  baseName == ``UInt64.decEq || baseName == `UInt64.beq ||
-  baseName == ``UInt64.decLt || baseName == `UInt64.blt ||
-  baseName == ``UInt64.decLe || baseName == `UInt64.ble ||
-  baseName == ``UInt32.decEq || baseName == `UInt32.beq ||
-  baseName == ``UInt32.decLt || baseName == `UInt32.blt ||
-  baseName == ``UInt32.decLe || baseName == `UInt32.ble ||
-  baseName == ``UInt16.decEq || baseName == `UInt16.beq ||
-  baseName == ``UInt16.decLt || baseName == `UInt16.blt ||
-  baseName == ``UInt16.decLe || baseName == `UInt16.ble ||
-  baseName == ``UInt8.decEq || baseName == `UInt8.beq ||
-  baseName == ``UInt8.decLt || baseName == `UInt8.blt ||
-  baseName == ``UInt8.decLe || baseName == `UInt8.ble ||
+  baseName == ``UInt64.decEq || baseName == ``UInt64.decLt || baseName == ``UInt64.decLe ||
+  baseName == ``UInt32.decEq || baseName == ``UInt32.decLt || baseName == ``UInt32.decLe ||
+  baseName == ``UInt16.decEq || baseName == ``UInt16.decLt || baseName == ``UInt16.decLe ||
+  baseName == ``UInt8.decEq || baseName == ``UInt8.decLt || baseName == ``UInt8.decLe ||
   baseName == ``Nat.beq || baseName == ``Nat.decEq ||
   baseName == ``Nat.ble || baseName == ``Nat.decLe ||
   baseName == ``Nat.blt || baseName == ``Nat.decLt ||
@@ -5768,7 +5766,7 @@ private def isInfallibleSvmHelper (env : Environment) (d : Decl .pure) : Bool :=
     if cnt > 12 then false
     else
       match d.value with
-      | .code body => isSvmStepScalarType d.type && !codeMayFail env body
+      | .code body => isSvmStepScalarType d.type && !codeMayFail env body {} 32 true
       | _ => false
 
 private def isFallibleSvmHelper (env : Environment) (d : Decl .pure) : Bool :=
@@ -5778,7 +5776,7 @@ private def isFallibleSvmHelper (env : Environment) (d : Decl .pure) : Bool :=
     if cnt > 12 then false
     else
       match d.value with
-      | .code body => isSvmStepScalarType d.type && codeMayFail env body
+      | .code body => isSvmStepScalarType d.type && codeMayFail env body {} 32 true
       | _ => false
 
 private def isScalarHelper (env : Environment) (d : Decl .pure) : Bool :=
@@ -6516,7 +6514,7 @@ partial def lowerCode
                         pure (callArgs.push outPtrReg, some outOff)
                       else
                         pure (callArgs, none)
-                    if isSvmUnit && !codeMayFail env calleeBody then
+                    if isSvmUnit && !codeMayFail env calleeBody {} 32 true then
                       -- Transitively-verified infallible `SolanaM Unit` helper: 1-instruction `call`, ZERO error check!
                       emit (.call none fnLabel passArgs)
                       pure (.ctorVal 0 #[.erased, .erased])
@@ -6835,10 +6833,13 @@ where
 
   extractLoopVal (v : Val) : LowerM VReg :=
     match v with
-    | .ctorVal _ fields => valToReg (fields.getD 0 .erased)
-    | .dynCtor _ ps _ =>
-      if h : 0 < ps.size then return ps[0]
-      else throw "infallible SvmStep helper dynamic return missing payload register"
+    | .ctorVal 0 fields => valToReg (fields.getD 0 .erased)
+    | .ctorVal tag _ =>
+      throw (s!"infallible SvmStep helper nonzero constructor tag ({tag}) " ++
+        "cannot be unwrapped without a tag check (lean-svm#60)")
+    | .dynCtor _ _ _ =>
+      throw ("infallible SvmStep helper dynamic return (dynCtor) " ++
+        "cannot be unwrapped without a tag check (lean-svm#60)")
     | other => valToReg other
 
   lowerSwitch (tagReg : VReg) (payloadRegs : Array VReg)
@@ -6983,9 +6984,99 @@ def foldDecidedZeroTests (f : Func) : Func :=
       | _ => b
   { f with blocks := blocks' }
 
-/-- Lower a top-level Lean 4 Solana entrypoint declaration (`input : Ptr → SolanaM Unit` or `Ptr → UInt64`)
-    from its monomorphic LCNF into an unoptimized `SbfIR.Program`. -/
+/-- Exact Lean 4 toolchain `Init.*` modules whose `@[implemented_by]` intrinsics are
+    built into Lean itself (never a user-spoofable module-root prefix). -/
+private def allowedCoreImplByModules : Std.HashSet Name :=
+  Std.HashSet.ofList [
+    `Init.Prelude, `Init.Core, `Init.Data.Array.Basic, `Init.Data.Array.BasicAux,
+    `Init.Data.Array.Attach, `Init.Data.ByteArray.Basic, `Init.Data.List.Attach,
+    `Init.Data.List.BasicAux, `Init.Data.Option.Attach, `Init.Data.Ord.Basic,
+    `Init.Data.Repr, `Init.Data.String.Decode, `Init.Data.String.Slice,
+    `Init.Data.String.Pattern.Basic, `Init.Data.String.Pattern.String,
+    `Init.Data.Vector.Attach, `Init.Data.Format.Basic, `Init.Data.Nat.Internal.Linear,
+    `Init.Data.Nat.Internal.SOM, `Init.Data.Int.Linear, `Init.Data.RArray,
+    `Init.Data.Float.Model.Unpacked.Basic, `Init.Data.Float.Model.Unpacked.Round,
+    `Init.Data.Float.Model.Unpacked.Sign, `Init.Data.FloatArray.Basic,
+    `Init.Data.Dyadic.Basic, `Init.Data.AC, `Init.Data.Iterators.Basic,
+    `Init.Data.Iterators.Combinators.Monadic.Append, `Init.Dynamic, `Init.Meta.Defs,
+    `Init.MetaTypes, `Init.ShareCommon, `Init.System.IO, `Init.System.IOError,
+    `Init.System.ST, `Init.Util, `Init.WFExtrinsicFix, `Init.While
+  ]
+
+private def isAllowedCoreImplByModule (env : Environment) (nm : Name) : Bool :=
+  match env.getModuleIdxFor? nm with
+  | some idx => allowedCoreImplByModules.contains (env.header.moduleNames[idx.toNat]!)
+  | none => false
+
+private def peelLambdaCount : Expr → Nat × Expr
+  | .lam _ _ b _ =>
+    let (n, body) := peelLambdaCount b
+    (n + 1, body)
+  | e => (0, e)
+
+private def isCasesOnCtorIdxBody (p : Name) (numCtors : Nat) (e : Expr) : Bool :=
+  let fn := e.getAppFn
+  let args := e.getAppArgs
+  if fn.constName? != some (p.str "casesOn") || args.size < numCtors then false
+  else
+    let start := args.size - numCtors
+    (List.range numCtors).all fun i =>
+      let (_, armBody) := peelLambdaCount args[start + i]!
+      armBody == .lit (.natVal i)
+
+/-- True iff `nm` is Lean's compiler-generated `T.ctorIdx` for a safe multi-constructor
+    non-`Prop` inductive whose kernel body is `T.casesOn` returning `0, 1, ...` and whose
+    `T.ctorIdx._impl` is literally the unsafe `getObjTagNat` body at the exact arity. -/
+private def isAutoInductCtorIdx (env : Environment) (nm implNm : Name) : Bool :=
+  if implNm != nm.str "_impl" then false
+  else match nm with
+  | .str p "ctorIdx" =>
+    match env.find? p, env.find? nm, env.find? implNm with
+    | some (.inductInfo ind), some (.defnInfo nmDef), some (.defnInfo implDef) =>
+      let wantArity := ind.numParams + ind.numIndices + 1
+      let (nmArity, nmBody) := peelLambdaCount nmDef.value
+      let (implArity, implBody) := peelLambdaCount implDef.value
+      let isObjTag := match implBody with
+        | .app (.app (.const ``getObjTagNat _) tyArg) (.bvar 0) =>
+          tyArg.getAppFn.constName? == some p
+        | _ => false
+      !ind.isUnsafe && ind.numCtors > 1 &&
+        peelForallTy nmDef.type == .const ``Nat [] &&
+        nmArity == wantArity && isCasesOnCtorIdxBody p ind.numCtors nmBody &&
+        implDef.safety == .unsafe && implArity == wantArity && isObjTag
+    | _, _, _ => false
+  | _ => false
+
+private def checkNoImplementedBy (env : Environment) (entryName : Name) :
+    Except String Unit := do
+  let mut work : Array Name := #[entryName]
+  let mut seen : Std.HashSet Name := {}
+  while !work.isEmpty do
+    let nm := work.back!
+    work := work.pop
+    if !seen.contains nm then
+      seen := seen.insert nm
+      if let some implNm := Compiler.getImplementedBy? env nm then
+        let autoCtor := isAutoInductCtorIdx env nm implNm
+        if !isAllowedCoreImplByModule env nm && !autoCtor then
+          throw (s!"entrypoint '{entryName}' transitively depends on '{nm}' which has `@[implemented_by]` " ++
+            "(lean-svm#60: native replacement code is invisible to the sBPF compiler and certifier)")
+      match env.find? nm with
+      | some ci =>
+        for dep in ci.getUsedConstantsAsSet do
+          if !seen.contains dep then work := work.push dep
+      | none => pure ()
+      -- Follow `@[csimp]` constant replacements so `@[csimp]` -> `@[implemented_by]` is caught.
+      if let some ent := (Compiler.CSimp.ext.getState env).map.find? nm then
+        if !seen.contains ent.toDeclName then work := work.push ent.toDeclName
+      -- Also walk LCNF references so `@[csimp]` rewrites to `@[implemented_by]` targets are caught.
+      if let some lcnfDecl := lookupDecl? env nm then
+        if let .code body := lcnfDecl.value then
+          for dep in codeConstRefs body #[] do
+            if !seen.contains dep then work := work.push dep
+
 def lowerEntrypoint (env : Environment) (entryName : Name) : Except String Program := do
+  checkNoImplementedBy env entryName
   let some decl := lookupDecl? env entryName
     | throw s!"entrypoint declaration '{entryName}' not found in LCNF environment (ensure module is built and imported)"
   let body ← match decl.value with
