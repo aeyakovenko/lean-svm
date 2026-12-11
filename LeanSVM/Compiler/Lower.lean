@@ -4135,16 +4135,31 @@ private def accessBase (st : EscAbs) (b : Nat) (base : PtrBase) (lo hi : Int)
     let k := match r with | .param k | .slot k _ => k
     if k < st.nVals then
       let (st, sb) := st.bitOf r.toEscSrc
-      st.recordAcc (Nat.log2 sb) (n?.map fun n => (lo + off, hi + off + n))
-    else st.accessUnknown b why (direct := direct)
+      let slotVia := match r with
+        | .slot _ _ => st.hasFrame (st.viaParam.getD k 0)
+        | .param _ => false
+      if st.layoutOnly && (direct || st.hasFrame b || slotVia) then
+        st.failLayout why (direct := true)
+      else st.recordAcc (Nat.log2 sb) (n?.map fun n => (lo + off, hi + off + n))
+    else st.accessUnknown b why (direct := direct || st.hasFrame b)
 
 private def access (st : EscAbs) (b : Nat) (fact? : Option IvFact) (allocExt : Std.HashMap VReg Nat)
     (off : Int) (n? : Option Nat) (why : String) (direct : Bool := false) : EscAbs :=
   match fact? with
   | some (.ptr base lo hi) => st.accessBase b base lo hi allocExt off n? why direct
   | some (.alts (x :: xs)) =>
-    (x :: xs).foldl (init := st) fun st (base, lo, hi) =>
-      st.accessBase b base lo hi allocExt off n? why direct
+    let bs := x :: xs
+    let remB := bs.foldl (init := b) fun m (base, _, _) =>
+      match base with
+      | .alloc a =>
+        match st.srcs.findIdx? (· == .frame a) with
+        | some i => natAndNot m (1 <<< i)
+        | none => m
+      | .sym _ => m
+    bs.foldl (init := st) fun st (base, lo, hi) =>
+      let bAlt := match base with | .alloc _ => b | .sym _ => remB
+      let dirAlt := match base with | .alloc _ => direct | .sym _ => direct && st.hasFrame remB
+      st.accessBase bAlt base lo hi allocExt off n? why dirAlt
   | _ => st.accessUnknown b
       s!"{why} (the pointer is not one stackAlloc buffer plus a compiler-boundable offset)"
       (direct := direct)
@@ -4869,14 +4884,16 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
       | some _, some #[v] => (cpiDefs.get? v).bind fun (l, sh) => (cpiRegSym l).map (·, sh)
       | _, _ => none
   -- Exact `stackAlloc` addresses an array pointer word may hold (`none`: not enumerable).
-  let cpiArr (mEnv : Std.HashMap (VReg × Int) MemVal) (al : VReg) (o : Int) :
+  let cpiArr (st : EscAbs) (mEnv : Std.HashMap (VReg × Int) MemVal) (al : VReg) (o : Int) :
       Option (Array (VReg × Int)) :=
+    let wm := cpiWord st al o
     let exact (vs? : Option (Array MemVal)) : Option (Array (VReg × Int)) :=
       vs?.bind fun vs =>
         vs.foldl (init := some #[]) fun acc mv =>
           match acc, mv.fact? with
           | some bs, some (.ptr (.alloc ta) tlo thi) => if tlo == thi then some (bs.push (ta, tlo)) else none
-          | some bs, some (.scalar ..) => some bs
+          | some bs, some (.scalar lo hi) =>
+            if (lo == 0 && hi == 0) || !st.hasFrame wm then some bs else none
           | _, _ => none
     -- A flow-sensitive fact joined over branches is a range: the stores list the exact addresses.
     exact (cpiVals mEnv al o) <|> exact (cpiVals {} al o)
@@ -4917,12 +4934,12 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
       | some vs =>
         vs.foldl (init := st) fun st mv =>
           match mv.fact?, mv.sym? with
-          | some (.scalar ..), _ => st
           | some (.ptr base tlo thi), _ => cpiTgt st al wm base tlo thi n? ls? mul what
           | some (.alts bs), _ =>
             bs.foldl (init := st) fun acc (base, tlo, thi) => cpiTgt acc al wm base tlo thi n? ls? mul what
           | none, some sr => cpiTgt st al wm (.sym sr) 0 0 n? ls? mul what
           -- A pointer that is no pointer into THIS frame may still point into a caller's.
+          | some (.scalar ..), _ => st.accessUnknown (natAndNot wm st.frameBits) s!"{cpiWhy} ({what})"
           | none, none => st.accessUnknown (natAndNot wm st.frameBits) s!"{cpiWhy} ({what})"
       | none =>
         if st.hasFrame wm && cpiTainted al o then
@@ -4943,7 +4960,7 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
     let mc := cpiLen mEnv al (b0 + 16)
     st := cpiPtr st mEnv al (b0 + 8) (mc.map (· * 16)) (cpiLenSym mEnv al (b0 + 16)) 16 "account metas"
     if mc != some 0 then
-      match cpiArr mEnv al (b0 + 8), mc with
+      match cpiArr st mEnv al (b0 + 8), mc with
       | some bases, some c =>
         if c ≤ 255 then
           for (ta, tlo) in bases do
@@ -5001,7 +5018,7 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
       let n? := cpiLen mEnv al (b + 8)
       st := cpiPtr st mEnv al b (n?.map (· * 16)) (cpiLenSym mEnv al (b + 8)) 16 "signer seeds array"
       if n? != some 0 then
-        match cpiArr mEnv al b, n? with
+        match cpiArr st mEnv al b, n? with
         | some bases, some m =>
           if m ≤ 64 then
             for (ta, tlo) in bases do
@@ -5048,7 +5065,12 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
         -- A descriptor in a caller's memory: the owner of the buffer walks it.
         let rk := match sr with | .param k | .slot k _ => k
         let w := (kind, sr, lo, cnt?, late || cpiLate)
-        if layoutOnly || st.cpiWalks.contains w then st
+        let slotVia := match sr with
+          | .slot _ _ => st.hasFrame (st.viaParam.getD rk 0)
+          | .param _ => false
+        if layoutOnly && slotVia then
+          st.failLayout s!"{cpiWhy} ({what} in memory the compiler cannot name)" (direct := true)
+        else if layoutOnly || st.cpiWalks.contains w then st
         else if rk ≥ st.nVals then
           st.failLayout s!"{cpiWhy} ({what} in memory the compiler cannot name)" (direct := true)
         else if lo != hi then
@@ -5242,7 +5264,6 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                         st'.recordAcc (Nat.log2 sb) (some (tlo, thi + lhi))
                       else fallback st0
                   match pMv.fact?, lMv.fact? with
-                  | some (.scalar ..), _ => pure ()
                   | some (.ptr base tlo thi), some (.scalar _ lhi) =>
                     st := checkTgt st base tlo thi lhi
                   -- A slice pointer that may be any of several buffers: every one is checked
@@ -5438,7 +5459,14 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                 | some (.fact (.ptr (.sym sr) lo hi)) =>
                   st := relay st sr (wRange?.map fun (wlo, whi) => (lo + wlo, hi + whi))
                 | some (.sym sr) => st := relay st sr none
-                | some .nonFrame | some (.fact (.scalar ..)) => pure ()
+                | some .nonFrame => pure ()
+                | some (.fact (.scalar ..)) =>
+                  let vm := valMask.getD k 0
+                  if st.hasFrame vm then
+                    for idxS in [0:st.srcs.size] do
+                      if (vm ||| reach.getD k 0) &&& (1 <<< idxS) != 0 then
+                        if let .frame a := st.srcs[idxS]! then cAllocs := cAllocs.insert a
+                    if st.hasFrame st.localAny then cAll := true
                 | none =>
                   let vm := valMask.getD k 0
                   if st.hasFrame vm then
@@ -5480,8 +5508,10 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                       let (st', rb) := stIn.bitOf (mkBit rk ro)
                       (st', rb ||| st'.viaParam[rk]!)
                     else (stIn, fb)
-                  | some .nonFrame | some (.fact (.scalar ..)) =>
-                    (stIn, natAndNot fb stIn.frameBits)
+                  | some .nonFrame =>
+                    if stIn.layoutOnly && stIn.hasFrame (stIn.viaParam.getD k 0) then (stIn, fb)
+                    else (stIn, natAndNot fb stIn.frameBits)
+                  | some (.fact (.scalar ..)) => (stIn, fb)
                   | some (.fact (.alts ..)) | none => (stIn, fb)
               for src in sm.srcs do
                 match src with
@@ -5522,7 +5552,9 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                           | none => smap := smap.push fb
                         else smap := smap.push fb
                       | { nonFrame := true, .. } =>
-                        smap := smap.push (natAndNot fb st.frameBits)
+                        if st.layoutOnly && st.hasFrame (st.viaParam.getD k 0) then
+                          smap := smap.push fb
+                        else smap := smap.push (natAndNot fb st.frameBits)
                       | _ =>
                         if k < directCnt then
                           match poff.get? a with
@@ -5564,8 +5596,11 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                           smap := smap.push (sb ||| st.viaParam[rk]!)
                         | none => smap := smap.push fb
                       else smap := smap.push fb
-                    | some .nonFrame | some (.fact (.scalar ..)) =>
-                      smap := smap.push (natAndNot fb st.frameBits)
+                    | some .nonFrame =>
+                      if st.layoutOnly && st.hasFrame (st.viaParam.getD k 0) then
+                        smap := smap.push fb
+                      else smap := smap.push (natAndNot fb st.frameBits)
+                    | some (.fact (.scalar ..)) => smap := smap.push fb
                     | some (.fact (.alts ..)) | none => smap := smap.push fb
                   | _, none => smap := smap.push fb
               return (st, smap)
@@ -5626,7 +5661,7 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                     | _ => false
                   | none => false
                 let slotDf :=
-                  if offs.isEmpty then isDirectArg k else stAcc.hasFrame bSrc && !vals.isEmpty
+                  if offs.isEmpty then isDirectArg k || stAcc.hasFrame bSrc else stAcc.hasFrame bSrc
                 let why := match offs, r? with
                   | [], some _ => s!"{whyCall} (argument {k} is not one stackAlloc buffer plus a bounded offset)"
                   | [], none => s!"{whyCall} (it accesses argument {k} at offsets it cannot bound)"
@@ -5650,12 +5685,20 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                       if offs.isEmpty then s!"{whyCall} (it accesses argument {k} at offsets it cannot bound)"
                       else s!"{whyCall} (through reloaded pointer at unbounded offsets)"
                     st0.failLayout why true cul
-                  | none, _ => st0.failLayout whyCall (culprit := cul) (direct := isDirectArg k)
+                  | none, _ => st0.failLayout whyCall (culprit := cul) (direct := true)
                 | .sym sr =>
                   let rk := match sr with | .param j => j | .slot j _ => j
                   if rk < nVals then
                     let (st', sb) := st0.bitOf sr.toEscSrc
-                    st'.recordAcc (Nat.log2 sb) (r?.map fun (rlo, rhi) => (lo + rlo, hi + rhi))
+                    let slotVia := match sr with
+                      | .slot _ _ => st'.hasFrame (st'.viaParam.getD rk 0)
+                      | .param _ => false
+                    let argFrame := match tgt with
+                      | .param _ => st'.hasFrame (valMask.getD k 0)
+                      | .slot _ _ => false
+                    if st'.layoutOnly && (slotVia || argFrame) then
+                      st'.failLayout whyCall (culprit := cul) (direct := true)
+                    else st'.recordAcc (Nat.log2 sb) (r?.map fun (rlo, rhi) => (lo + rlo, hi + rhi))
                   else fallback st0
               match resolveMemSym mEnv cAll cAllocs cSlots (argMv k) offs with
               | some (.fact (.ptr base lo hi)) => checkBase st0 base lo hi
@@ -5667,14 +5710,25 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                 let rk := match sr with | .param j => j | .slot j _ => j
                 if rk < nVals then
                   let (st', sb) := st0.bitOf sr.toEscSrc
-                  st'.recordAcc (Nat.log2 sb) r?
+                  let slotVia := match sr with
+                    | .slot _ _ => st'.hasFrame (st'.viaParam.getD rk 0)
+                    | .param _ => false
+                  let argFrame := match tgt with
+                    | .param _ => st'.hasFrame (valMask.getD k 0)
+                    | .slot _ _ => false
+                  if st'.layoutOnly && (slotVia || argFrame) then
+                    st'.failLayout whyCall (culprit := cul) (direct := true)
+                  else st'.recordAcc (Nat.log2 sb) r?
                 else fallback st0
-              | some .nonFrame | some (.fact (.scalar ..)) =>
+              | some .nonFrame =>
                 let src := tgt.toEscSrc
                 let bSrc := match sm.srcs.findIdx? (· == src) with
                   | some x => srcMap.getD x 0
                   | none => valMask.getD k 0
-                st0.accessUnknown (natAndNot bSrc st0.frameBits) whyCall cul (direct := false)
+                if st0.layoutOnly && st0.hasFrame bSrc then
+                  st0.accessUnknown bSrc whyCall cul (direct := true)
+                else st0.accessUnknown (natAndNot bSrc st0.frameBits) whyCall cul (direct := false)
+              | some (.fact (.scalar ..)) => fallback st0
               | none => fallback st0
             if sm.final then
               for (x, r?) in sm.accesses do
@@ -5686,16 +5740,15 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                     | some (.reachAt k _) => s!"a pointer it loads from argument {k} at an unknown offset"
                     | some (.deep k _) => s!"a pointer reachable from argument {k}"
                     | _ => "a pointer it derives from its arguments"
-                  let slotDf := match src? with
-                    | some src => !(dfSt.srcVals dfArgTgt src).isEmpty
-                    | none => true
                   let why := s!"{whyCall} (through {what})"
                   let bSrc := srcMap.getD x 0
-                  st := st.accessUnknown bSrc why cul (direct := st.hasFrame bSrc && slotDf)
+                  st := st.accessUnknown bSrc why cul (direct := st.hasFrame bSrc)
               for sa in sm.scaledAccesses do
                 let fallbackScaled (st0 : EscAbs) : EscAbs :=
                   let st1 := checkSymAccess st0 sa.target none
-                  if sa.fallbackMask != 0 then st1.accessUnknown (mapSrc sa.fallbackMask) whyCall cul
+                  if sa.fallbackMask != 0 then
+                    st1.accessUnknown (mapSrc sa.fallbackMask) whyCall cul
+                      (direct := st1.hasFrame (mapSrc sa.fallbackMask))
                   else st1
                 let (sk, soffs) := match sa.scale with | .param k => (k, []) | .slot k offs => (k, offs)
                 match resolveMemSym mEnv cAll cAllocs cSlots (argMv sk) soffs with
@@ -5708,16 +5761,20 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                   else st := fallbackScaled st
                 | some (.fact (.ptr (.sym scaleSym) slo shi)) =>
                   let (tk, toffs) := match sa.target with | .param k => (k, []) | .slot k offs => (k, offs)
-                  if slo == shi then
+                  if slo == 0 && shi == 0 then
                     match resolveMemSym mEnv cAll cAllocs cSlots (argMv tk) toffs with
                     | some (.fact (.ptr (.sym tgtSym) tlo thi)) =>
                       if tlo == thi then
                         let fm := mapSrc sa.fallbackMask
+                        if st.hasFrame fm then
+                          st := st.accessUnknown fm whyCall cul (direct := true)
                         st := st.recordScaledAcc
                           { sa with target := tgtSym, offLo := sa.offLo + tlo, scale := scaleSym, fallbackMask := fm }
                       else st := fallbackScaled st
                     | some (.sym tgtSym) =>
                       let fm := mapSrc sa.fallbackMask
+                      if st.hasFrame fm then
+                        st := st.accessUnknown fm whyCall cul (direct := true)
                       st := st.recordScaledAcc
                         { sa with target := tgtSym, scale := scaleSym, fallbackMask := fm }
                     | _ => st := fallbackScaled st
@@ -5728,11 +5785,15 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                   | some (.fact (.ptr (.sym tgtSym) tlo thi)) =>
                     if tlo == thi then
                       let fm := mapSrc sa.fallbackMask
+                      if st.hasFrame fm then
+                        st := st.accessUnknown fm whyCall cul (direct := true)
                       st := st.recordScaledAcc
                         { sa with target := tgtSym, offLo := sa.offLo + tlo, scale := scaleSym, fallbackMask := fm }
                     else st := fallbackScaled st
                   | some (.sym tgtSym) =>
                     let fm := mapSrc sa.fallbackMask
+                    if st.hasFrame fm then
+                      st := st.accessUnknown fm whyCall cul (direct := true)
                     st := st.recordScaledAcc
                       { sa with target := tgtSym, scale := scaleSym, fallbackMask := fm }
                   | _ => st := fallbackScaled st
@@ -5763,8 +5824,8 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
                       (some (.alts (bs.map fun (b, lo, hi) => (b, lo + off, hi + off)))) cnt? late
                   | some (.sym sr') =>
                     st := cpiRoot st mEnvC kind (some (.ptr (.sym sr') off off)) cnt? late
-                  | some .nonFrame | some (.fact (.scalar ..)) => pure ()
-                  | none =>
+                  | some .nonFrame => pure ()
+                  | some (.fact (.scalar ..)) | none =>
                     if st.hasFrame (valMask.getD k 0 ||| reach.getD k 0) then
                       st := st.failLayout (s!"{cpiWhy} `{sm.name}` reads (the compiler cannot resolve " ++
                         "the descriptor it is handed)") (culprit := cul) (direct := true)
