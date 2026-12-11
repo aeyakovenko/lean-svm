@@ -2542,21 +2542,21 @@ theorem sysTryFindProgramAddress_spec
 @[noinline] def sysInvokeSignedC (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64)
     (s : SvmState) : SvmStep UInt64 :=
   if ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255 then
-    .ok 1 s
+    .err 1 s
   else
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
       s.callerProgramId s.txDataAllocated
     if !cpiPrivilegesValid s.mem inv then
-      .ok 1 s
+      .err 1 s
     else
       let (rc, proposedMem) := s.cpiHandler s.mem inv
       if rc != 0 then
-        .ok rc s
+        .err rc s
       else
         let growth := cpiTotalDataIncrease s.mem proposedMem inv inv.infos
         let newTxAlloc := s.txDataAllocated + growth
         if newTxAlloc < s.txDataAllocated || newTxAlloc > MAX_TX_DATA_ALLOC then
-          .ok 1 s
+          .err 1 s
         else
           let windows := inv.infos.filterMap (cpiWriteWindowOf s.mem proposedMem inv)
           let (nextRetData, nextRetProgId) :=
@@ -2592,17 +2592,13 @@ theorem sysInvokeSignedC_preserves_non_writable
   unfold sysInvokeSignedC at hstep
   split at hstep
   · cases hstep
-    exact ⟨fun _ => rfl, fun _ _ => rfl⟩
   · dsimp only at hstep
     split at hstep
     · cases hstep
-      exact ⟨fun _ => rfl, fun _ _ => rfl⟩
     · split at hstep
       · cases hstep
-        exact ⟨fun _ => rfl, fun _ _ => rfl⟩
       · split at hstep
         · cases hstep
-          exact ⟨fun _ => rfl, fun _ _ => rfl⟩
         · cases hstep
           constructor
           · intro hne; exact absurd rfl hne
@@ -2676,14 +2672,14 @@ theorem sysInvokeSignedC_preserves_caller_meta
     s'.cpiHandler = s.cpiHandler := by
   unfold sysInvokeSignedC at hstep
   split at hstep
-  · cases hstep; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · cases hstep
   · dsimp only at hstep
     split at hstep
-    · cases hstep; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    · cases hstep
     · split at hstep
-      · cases hstep; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      · cases hstep
       · split at hstep
-        · cases hstep; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+        · cases hstep
         · cases hstep; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- **THEOREM (`sysInvokeSignedC_preserves_foreign_account_data` — Universal Agave Ownership Isolation, A3/C10)**:
@@ -2783,9 +2779,7 @@ theorem sysInvokeSignedC_returnData_spec
     split at hstep
     · cases hstep
     · split at hstep
-      · rename_i hrc
-        injection hstep with hrc0 _
-        simp [hrc0] at hrc
+      · cases hstep
       · split at hstep
         · cases hstep
         · cases hstep
@@ -2852,16 +2846,14 @@ theorem sysInvokeSignedC_cpiTrace_spec
     (rc ≠ 0 → s'.cpiTrace = s.cpiTrace) := by
   unfold sysInvokeSignedC at hstep
   split at hstep
-  · cases hstep; exact ⟨fun h => absurd h (by decide), fun _ => rfl⟩
+  · cases hstep
   · dsimp only at hstep
     split at hstep
-    · cases hstep; exact ⟨fun h => absurd h (by decide), fun _ => rfl⟩
+    · cases hstep
     · split at hstep
-      · rename_i hrc
-        cases hstep
-        exact ⟨fun h0 => absurd (beq_iff_eq.mpr h0) (by simpa using hrc), fun _ => rfl⟩
+      · cases hstep
       · split at hstep
-        · cases hstep; exact ⟨fun h => absurd h (by decide), fun _ => rfl⟩
+        · cases hstep
         · cases hstep; exact ⟨fun _ => rfl, fun h => absurd rfl h⟩
 
 private def readLeU64Byte (v : UInt64) (off : UInt64) : UInt8 :=
@@ -2981,7 +2973,7 @@ theorem sysInvokeSignedC_spl_transfer_mutates_balances :
     | _ => false) = true := rfl
 
 def splV1TransferRejected (st : SvmState) : Bool :=
-  match sysInvokeSignedC 0x200000040 0x200000100 4 0 0 st with | .ok 1 _ => true | _ => false
+  match sysInvokeSignedC 0x200000040 0x200000100 4 0 0 st with | .err 1 _ => true | _ => false
 
 theorem sysInvokeSignedC_spl_v1_rejects_wrong_owner :
     splV1TransferRejected (mkSplV1TransferTestState false 165 2 1 1 4 0 0 0) = true := rfl
@@ -3091,7 +3083,7 @@ theorem sysInvokeSignedC_spl_v1_native_wsol_burn_rejected :
         else 0
       else 0
     (match sysInvokeSignedC 0x200000040 0x200000100 3 0 0 { SvmState.empty with mem := mem } with
-      | .ok 1 _ => true | _ => false) = true := rfl
+      | .err 1 _ => true | _ => false) = true := rfl
 
 /-- `InitializeAccount3` on a dirty 165-byte buffer zeroes ALL remaining bytes `+72..165`
     (`delegate_option`, `delegate`, `is_native`, `delegated_amount`, `close_authority`) before
@@ -3312,15 +3304,15 @@ private def mkSysTransferPrecondState (fromDataLen fromOwnerW0 : UInt64) (fromSi
 
 private theorem sysTransfer_rejects_nonempty :
     (match sysInvokeSignedC 0x200000040 0x200000100 2 0 0 (mkSysTransferPrecondState 1 0 1) with
-      | .ok 1 _ => true | _ => false) = true := rfl
+      | .err 1 _ => true | _ => false) = true := rfl
 
 private theorem sysTransfer_rejects_foreign_owner :
     (match sysInvokeSignedC 0x200000040 0x200000100 2 0 0 (mkSysTransferPrecondState 0 1 1) with
-      | .ok 1 _ => true | _ => false) = true := rfl
+      | .err 1 _ => true | _ => false) = true := rfl
 
 private theorem sysTransfer_rejects_unsigned :
     (match sysInvokeSignedC 0x200000040 0x200000100 2 0 0 (mkSysTransferPrecondState 0 0 0) with
-      | .ok 1 _ => true | _ => false) = true := rfl
+      | .err 1 _ => true | _ => false) = true := rfl
 
 private theorem sysTransfer_accepts_valid :
     (match sysInvokeSignedC 0x200000040 0x200000100 2 0 0 (mkSysTransferPrecondState 0 0 1) with
@@ -3334,9 +3326,12 @@ private theorem sysTransfer_accepts_valid :
     3. Unsigned payer (`isSigner = 0`, Agave `MissingRequiredSignature`),
     and accepts a valid System-owned, empty-data, writable signer payer! -/
 theorem sysInvokeSignedC_system_transfer_agave_preconditions :
-    (match sysInvokeSignedC 0x200000040 0x200000100 2 0 0 (mkSysTransferPrecondState 1 0 1) with | .ok 1 _ => true | _ => false) = true ∧
-    (match sysInvokeSignedC 0x200000040 0x200000100 2 0 0 (mkSysTransferPrecondState 0 1 1) with | .ok 1 _ => true | _ => false) = true ∧
-    (match sysInvokeSignedC 0x200000040 0x200000100 2 0 0 (mkSysTransferPrecondState 0 0 0) with | .ok 1 _ => true | _ => false) = true ∧
+    (match sysInvokeSignedC 0x200000040 0x200000100 2 0 0 (mkSysTransferPrecondState 1 0 1) with
+      | .err 1 _ => true | _ => false) = true ∧
+    (match sysInvokeSignedC 0x200000040 0x200000100 2 0 0 (mkSysTransferPrecondState 0 1 1) with
+      | .err 1 _ => true | _ => false) = true ∧
+    (match sysInvokeSignedC 0x200000040 0x200000100 2 0 0 (mkSysTransferPrecondState 0 0 0) with
+      | .err 1 _ => true | _ => false) = true ∧
     (match sysInvokeSignedC 0x200000040 0x200000100 2 0 0 (mkSysTransferPrecondState 0 0 1) with
       | .ok 0 s' => s'.readU64 (0x400000100 + 72) == 4000 && s'.readU64 (0x400000300 + 72) == 1100
       | _ => false) = true :=
@@ -3364,10 +3359,12 @@ theorem sysInvokeSignedC_system_allocate_agave_preconditions :
       let s1m := ((s1.writeU64 metasPtr (acc + 8)).writeU8 (metasPtr + 8) 1).writeU8 (metasPtr + 9) sig
       ((((((s1m.writeU64 ixPtr sysKeyPtr).writeU64 (ixPtr + 8) metasPtr).writeU64 (ixPtr + 16) 1).writeU64
         (ixPtr + 24) dataPtr).writeU64 (ixPtr + 32) 12).writeU32 dataPtr 8).writeU64 (dataPtr + 4) 8
-    (match sysInvokeSignedC ixPtr infosPtr 1 0 0 (mkAlloc 0 0 0) with | .ok 1 _ => true | _ => false) = true ∧
-    (match sysInvokeSignedC ixPtr infosPtr 1 0 0 (mkAlloc 7 1 0) with | .ok 1 _ => true | _ => false) = true ∧
+    (match sysInvokeSignedC ixPtr infosPtr 1 0 0 (mkAlloc 0 0 0) with
+      | .err 1 _ => true | _ => false) = true ∧
+    (match sysInvokeSignedC ixPtr infosPtr 1 0 0 (mkAlloc 7 1 0) with
+      | .err 1 _ => true | _ => false) = true ∧
     (match sysInvokeSignedC ixPtr infosPtr 1 0 0 (mkAlloc 0 1 (MAX_TX_DATA_ALLOC - 4)) with
-      | .ok 1 _ => true | _ => false) = true := by
+      | .err 1 _ => true | _ => false) = true := by
   exact ⟨rfl, rfl, rfl⟩
 
 set_option maxRecDepth 20000 in
@@ -3391,9 +3388,12 @@ theorem sysInvokeSignedC_system_assign_agave_preconditions_and_noop :
       let s1m := ((s1.writeU64 metasPtr (acc + 8)).writeU8 (metasPtr + 8) wr).writeU8 (metasPtr + 9) sig
       ((((((s1m.writeU64 ixPtr sysKeyPtr).writeU64 (ixPtr + 8) metasPtr).writeU64 (ixPtr + 16) 1).writeU64
         (ixPtr + 24) dataPtr).writeU64 (ixPtr + 32) 36).writeU32 dataPtr 1).writeU64 (dataPtr + 4) newOwner
-    (match sysInvokeSignedC ixPtr infosPtr 1 0 0 (mkAssign 0 99 4 0 0 1) with | .ok 1 _ => true | _ => false) = true ∧
-    (match sysInvokeSignedC ixPtr infosPtr 1 0 0 (mkAssign 42 99 4 0 1 1) with | .ok 1 _ => true | _ => false) = true ∧
-    (match sysInvokeSignedC ixPtr infosPtr 1 0 0 (mkAssign 0 99 4 0xFF 1 1) with | .ok 1 _ => true | _ => false) = true ∧
+    (match sysInvokeSignedC ixPtr infosPtr 1 0 0 (mkAssign 0 99 4 0 0 1) with
+      | .err 1 _ => true | _ => false) = true ∧
+    (match sysInvokeSignedC ixPtr infosPtr 1 0 0 (mkAssign 42 99 4 0 1 1) with
+      | .err 1 _ => true | _ => false) = true ∧
+    (match sysInvokeSignedC ixPtr infosPtr 1 0 0 (mkAssign 0 99 4 0xFF 1 1) with
+      | .err 1 _ => true | _ => false) = true ∧
     (match sysInvokeSignedC ixPtr infosPtr 1 0 0 (mkAssign 42 42 4 0xFF 0 0) with
       | .ok 0 s' => s'.readU64 (acc + 40) == 42 && s'.readU8 (acc + 88) == 0xFF
       | _ => false) = true := by
@@ -3445,10 +3445,14 @@ theorem sysInvokeSignedC_pda_seeds_and_privilege_escalation :
       -- SolSignerSeedsC: 1 signer group with 1 seed [seedByte] (len 1)
       ((((s3.writeU8 seedBuf seedByte).writeU64 seedsArr seedBuf).writeU64
         (seedsArr + 8) 1).writeU64 signersArr seedsArr).writeU64 (signersArr + 8) 1
-    (match sysInvokeSignedC ixPtr infosPtr 1 0 0 (base progId 1 0x02 expectedPda) with | .ok 1 _ => true | _ => false) = true ∧
-    (match sysInvokeSignedC ixPtr infosPtr 1 signersArr 1 (base progId 0 0x02 expectedPda) with | .ok 1 _ => true | _ => false) = true ∧
-    (match sysInvokeSignedC ixPtr infosPtr 1 signersArr 1 (base wrongProgId 1 0x02 expectedPda) with | .ok 1 _ => true | _ => false) = true ∧
-    (match sysInvokeSignedC ixPtr infosPtr 1 signersArr 1 (base progId 1 0x01 onCurveDigest) with | .ok 1 _ => true | _ => false) = true ∧
+    (match sysInvokeSignedC ixPtr infosPtr 1 0 0 (base progId 1 0x02 expectedPda) with
+      | .err 1 _ => true | _ => false) = true ∧
+    (match sysInvokeSignedC ixPtr infosPtr 1 signersArr 1 (base progId 0 0x02 expectedPda) with
+      | .err 1 _ => true | _ => false) = true ∧
+    (match sysInvokeSignedC ixPtr infosPtr 1 signersArr 1 (base wrongProgId 1 0x02 expectedPda) with
+      | .err 1 _ => true | _ => false) = true ∧
+    (match sysInvokeSignedC ixPtr infosPtr 1 signersArr 1 (base progId 1 0x01 onCurveDigest) with
+      | .err 1 _ => true | _ => false) = true ∧
     (match sysInvokeSignedC ixPtr infosPtr 1 signersArr 1 (base progId 1 0x02 expectedPda) with
       | .ok 0 s' => s'.readU64 (infosPtr + 16) == 8 && s'.readU64 (pdaAcc + 80) == 8 && s'.txDataAllocated == 8
       | _ => false) = true := by

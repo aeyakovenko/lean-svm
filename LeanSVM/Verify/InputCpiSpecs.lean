@@ -721,7 +721,8 @@ theorem sysInvokeSignedC_ok0_elim
       | mk rc proposedMem =>
         simp only [inv, hCall] at h
         by_cases hRcNe : (rc != 0) = true
-        · simp only [hRcNe, ↓reduceIte] at h; injection h with hRc0 _; rw [hRc0] at hRcNe; cases hRcNe
+        · simp only [hRcNe, ↓reduceIte] at h
+          cases h
         · simp only [hRcNe, Bool.false_eq_true, ↓reduceIte] at h
           have hRc0 : rc = 0 := by
             by_cases hr : rc = 0
@@ -768,23 +769,27 @@ theorem sysInvokeSignedC_swap_handler
       .ok rc { s' with cpiHandler := h2 } := by
   unfold sysInvokeSignedC at h ⊢
   by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255) = true
-  · simp only [hBad, ↓reduceIte] at h ⊢; cases h; rfl
+  · simp only [hBad, ↓reduceIte] at h ⊢
+    cases h
   · simp only [hBad, Bool.false_eq_true, ↓reduceIte] at h ⊢
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
       s.callerProgramId s.txDataAllocated
     by_cases hPriv : (!cpiPrivilegesValid s.mem inv) = true
-    · simp only [inv, hPriv, ↓reduceIte] at h ⊢; cases h; rfl
+    · simp only [inv, hPriv, ↓reduceIte] at h ⊢
+      cases h
     · simp only [inv, hPriv, Bool.false_eq_true, ↓reduceIte] at h ⊢
       cases hCall : s.cpiHandler s.mem inv with
       | mk rc0 proposedMem =>
         have hCall2 : h2 s.mem inv = (rc0, proposedMem) := hAgree.symm.trans hCall
         simp only [inv, hCall, hCall2] at h ⊢
         by_cases hRcNe : (rc0 != 0) = true
-        · simp only [hRcNe, ↓reduceIte] at h ⊢; cases h; rfl
+        · simp only [hRcNe, ↓reduceIte] at h ⊢
+          cases h
         · simp only [hRcNe, Bool.false_eq_true, ↓reduceIte] at h ⊢
           by_cases hOv : (s.txDataAllocated + cpiTotalDataIncrease s.mem proposedMem inv inv.infos < s.txDataAllocated ||
               s.txDataAllocated + cpiTotalDataIncrease s.mem proposedMem inv inv.infos > MAX_TX_DATA_ALLOC) = true
-          · simp only [inv, hOv, ↓reduceIte] at h ⊢; cases h; rfl
+          · simp only [inv, hOv, ↓reduceIte] at h ⊢
+            cases h
           · simp only [inv, hOv, Bool.false_eq_true, ↓reduceIte] at h ⊢; cases h; rfl
 
 /-- Return-data-handler-swap lemma for `sysInvokeSignedC`. -/
@@ -802,22 +807,26 @@ theorem sysInvokeSignedC_swap_returnDataHandler
       .ok rc { s' with cpiReturnDataHandler := hRet2 } := by
   unfold sysInvokeSignedC at h ⊢
   by_cases hBad : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255) = true
-  · simp only [hBad, ↓reduceIte] at h ⊢; cases h; rfl
+  · simp only [hBad, ↓reduceIte] at h ⊢
+    cases h
   · simp only [hBad, Bool.false_eq_true, ↓reduceIte] at h ⊢
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
       s.callerProgramId s.txDataAllocated
     by_cases hPriv : (!cpiPrivilegesValid s.mem inv) = true
-    · simp only [inv, hPriv, ↓reduceIte] at h ⊢; cases h; rfl
+    · simp only [inv, hPriv, ↓reduceIte] at h ⊢
+      cases h
     · simp only [inv, hPriv, Bool.false_eq_true, ↓reduceIte] at h ⊢
       cases hCall : s.cpiHandler s.mem inv with
       | mk rc0 proposedMem =>
         simp only [inv, hCall] at h ⊢
         by_cases hRcNe : (rc0 != 0) = true
-        · simp only [hRcNe, ↓reduceIte] at h ⊢; cases h; rfl
+        · simp only [hRcNe, ↓reduceIte] at h ⊢
+          cases h
         · simp only [hRcNe, Bool.false_eq_true, ↓reduceIte] at h ⊢
           by_cases hOv : (s.txDataAllocated + cpiTotalDataIncrease s.mem proposedMem inv inv.infos < s.txDataAllocated ||
               s.txDataAllocated + cpiTotalDataIncrease s.mem proposedMem inv inv.infos > MAX_TX_DATA_ALLOC) = true
-          · simp only [inv, hOv, ↓reduceIte] at h ⊢; cases h; rfl
+          · simp only [inv, hOv, ↓reduceIte] at h ⊢
+            cases h
           · simp only [inv, hOv, Bool.false_eq_true, ↓reduceIte, hAgree] at h ⊢; cases h; rfl
 
 /-- `Pubkey`-level return-data attribution & stale-clearing theorem for `sysInvokeSignedC`:

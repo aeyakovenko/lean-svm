@@ -1526,11 +1526,11 @@ theorem calleeLinked_syscall_rejection_preserves_caller
         (fun mem i => (caller.cpiHandler mem i, caller.cpiReturnDataHandler mem i))
         caller.mem inv).1.1 = 1) :
     let s := withCalleeLinkedCpi caller calleeProgId calleeEntry
-    sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok 1 s := by
+    sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .err 1 s := by
   let s := withCalleeLinkedCpi caller calleeProgId calleeEntry
   have hRc : (s.cpiHandler s.mem (decodeCpiInvocation s.mem
       ixPtr infosPtr infosLen seedsPtr seedsLen s.callerProgramId s.txDataAllocated)).1 = 1 := hReject
-  change sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok 1 s
+  change sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .err 1 s
   unfold sysInvokeSignedC
   split
   · rfl

@@ -2516,6 +2516,25 @@ private def expectExact (env : Environment) (nm : Name) (fn : Ptr → SolanaM Un
           throwError s!"lean-svm#48 REGRESSION: `{nm}` sBPF IR returned {got} but SolanaM.runEntry returned {want}"
       | none => throwError s!"lean-svm#48 REGRESSION: `{nm}` sBPF IR got stuck (SolanaM.runEntry returned {want})"
 
+/-- Like `expectExact`, but for controls whose CPI fails: with #63 a failed CPI aborts the
+    whole instruction (`.err rc s`), and `solanaSyscallSem` returns `none` on `.err`, so the
+    certified IR is stuck exactly when `SolanaM.runEntry` aborts non-zero. Both sides must
+    abort cleanly — a stuck IR is never accepted when the Lean exit is `0`. -/
+private def expectExactOrCpiAbort (env : Environment) (nm : Name) (fn : Ptr → SolanaM Unit)
+    (grid : List ByteArray := grid) : CommandElabM Unit := do
+  match compileEntrypointCertified env nm with
+  | .error e => throwError s!"lean-svm#48 REGRESSION: `{nm}` must compile, got: {e}"
+  | .ok res =>
+    for inBuf in grid do
+      let want := leanRc fn inBuf
+      match irRc res inBuf with
+      | some got =>
+        unless got == want do
+          throwError s!"lean-svm#48 REGRESSION: `{nm}` sBPF IR returned {got} but SolanaM.runEntry returned {want}"
+      | none =>
+        unless want != 0 do
+          throwError s!"lean-svm#48 REGRESSION: `{nm}` sBPF IR got stuck but SolanaM.runEntry returned {want}"
+
 /-- Either rejected with `frag` OR exact (fail-closed or correct, never silently wrong). -/
 private def expectExactOrReject (env : Environment) (nm : Name) (fn : Ptr → SolanaM Unit)
     (frag : String) : CommandElabM Unit := do
@@ -2661,6 +2680,7 @@ run_cmd do
     expectReject env nm "may access memory outside its stackAlloc buffer"
   expectReject env ``probeXorData "not provably inside its stackAlloc buffer"
   -- In-bounds descriptors certify, agree with `SolanaM`, and keep their helpers outlined.
+  -- With #63 a failing CPI aborts both sides, so these controls use `expectExactOrCpiAbort`.
   for (nm, fn, minHelpers) in
       [(``ctrlAssignIn, ctrlAssignIn, 1), (``ctrlAssignFit, ctrlAssignFit, 1),
        (``ctrlMetasIn, ctrlMetasIn, 1), (``ctrlSeedsIn, ctrlSeedsIn, 1),
@@ -2668,7 +2688,7 @@ run_cmd do
        (``ctrlLenParam, ctrlLenParam, 2), (``ctrlLenPacked, ctrlLenPacked, 2),
        (``ctrlLenComputedInput, ctrlLenComputedInput, 2), (``ctrlSeedBuilder, ctrlSeedBuilder, 3),
        (``ctrlTokenCpi, ctrlTokenCpi, 2), (``ctrlVia2, ctrlVia2, 3), (``ctrlBox, ctrlBox, 2)] do
-    expectExact env nm fn
+    expectExactOrCpiAbort env nm fn
     match compileEntrypointCertified env nm with
     | .ok res =>
       unless res.helperCount ≥ minHelpers do
