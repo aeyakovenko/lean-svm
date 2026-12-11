@@ -103,7 +103,8 @@ def mkSetAuthPatState (mint : Bool) (authType newOpt : UInt8)
       else if off < 32 then metaB 0x400000308 0 1 (off - 16)
       else 0
     else if page == 0x4000001 then
-      if off >= 8 && off < 16 then leB 1 (off - 8)
+      if off == 2 then 1
+      else if off >= 8 && off < 16 then leB 1 (off - 8)
       else if off >= 40 && off < 72 then tokB (off - 40)
       else if off >= 72 && off < 80 then leB 5000 (off - 72)
       else if off >= 80 && off < 88 then leB tgtLen (off - 80)
@@ -128,7 +129,8 @@ def mkSetAuthPatState (mint : Bool) (authType newOpt : UInt8)
           else 0
       else 0
     else if page == 0x4000003 then
-      if off >= 8 && off < 40 then keyPat authSeed (off - 8)
+      if off == 1 then 1
+      else if off >= 8 && off < 40 then keyPat authSeed (off - 8)
       else if off >= 72 && off < 80 then leB 1000 (off - 72)
       else 0
     else 0
@@ -211,7 +213,8 @@ theorem transferChecked_delegate_exhaust_preserves_32B_key :
         else if off < 64 then metaB 0x400000708 0 1 (off - 48)
         else 0
       else if page == 0x4000001 then
-        if off >= 8 && off < 16 then leB 1 (off - 8)
+        if off == 2 then 1
+        else if off >= 8 && off < 16 then leB 1 (off - 8)
         else if off >= 40 && off < 72 then tokB (off - 40)
         else if off >= 72 && off < 80 then leB 5000 (off - 72)
         else if off >= 80 && off < 88 then leB 165 (off - 80)
@@ -231,7 +234,8 @@ theorem transferChecked_delegate_exhaust_preserves_32B_key :
         else if off == 133 then 1
         else 0
       else if page == 0x4000005 then
-        if off >= 8 && off < 16 then leB 3 (off - 8)
+        if off == 2 then 1
+        else if off >= 8 && off < 16 then leB 3 (off - 8)
         else if off >= 40 && off < 72 then tokB (off - 40)
         else if off >= 72 && off < 80 then leB 2000 (off - 72)
         else if off >= 80 && off < 88 then leB 165 (off - 80)
@@ -240,7 +244,8 @@ theorem transferChecked_delegate_exhaust_preserves_32B_key :
         else if off == 196 then 1
         else 0
       else if page == 0x4000007 then
-        if off >= 8 && off < 40 then keyPat 0x60 (off - 8)
+        if off == 1 then 1
+        else if off >= 8 && off < 40 then keyPat 0x60 (off - 8)
         else 0
       else 0
     (match sysInvokeSignedC 0x200000040 0x200000100 4 0 0 { SvmState.empty with mem := mem } with
@@ -279,7 +284,8 @@ theorem burn_delegate_exhaust_preserves_32B_key :
         else if off < 48 then metaB 0x400000708 0 1 (off - 32)
         else 0
       else if page == 0x4000001 then
-        if off >= 8 && off < 16 then leB 1 (off - 8)
+        if off == 2 then 1
+        else if off >= 8 && off < 16 then leB 1 (off - 8)
         else if off >= 40 && off < 72 then tokB (off - 40)
         else if off >= 72 && off < 80 then leB 5000 (off - 72)
         else if off >= 80 && off < 88 then leB 165 (off - 80)
@@ -292,14 +298,16 @@ theorem burn_delegate_exhaust_preserves_32B_key :
         else if off >= 209 && off < 217 then leB 300 (off - 209)
         else 0
       else if page == 0x4000003 then
-        if off >= 8 && off < 40 then keyPat 0x10 (off - 8)
+        if off == 2 then 1
+        else if off >= 8 && off < 40 then keyPat 0x10 (off - 8)
         else if off >= 40 && off < 72 then tokB (off - 40)
         else if off >= 80 && off < 88 then leB 82 (off - 80)
         else if off >= 124 && off < 132 then leB 1000 (off - 124)
         else if off == 133 then 1
         else 0
       else if page == 0x4000007 then
-        if off >= 8 && off < 40 then keyPat 0x60 (off - 8)
+        if off == 1 then 1
+        else if off >= 8 && off < 40 then keyPat 0x60 (off - 8)
         else 0
       else 0
     (match sysInvokeSignedC 0x200000040 0x200000100 3 0 0 { SvmState.empty with mem := mem } with

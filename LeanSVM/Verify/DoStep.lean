@@ -290,7 +290,7 @@ theorem do_sysInvokeSignedC_returnData_ok
     (hPol : CpiReturnDataFromCallee s.cpiReturnDataHandler)
     (h : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok 0 s') :
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      s.callerProgramId s.txDataAllocated
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     s'.returnData = [] ∨
       (s'.returnDataProgramId = pubkeyToBytes (readPubkey s inv.progKeyPtr) ∧
        pad32 s'.returnDataProgramId = pubkeyToBytes (readPubkey s inv.progKeyPtr)) := by
@@ -301,7 +301,7 @@ theorem do_sysInvokeSignedC_returnData_ok
     have hBytes : s'.returnDataProgramId =
         pubkeyToBytes (readPubkey s
           (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-            s.callerProgramId s.txDataAllocated).progKeyPtr) := by
+            s.callerProgramId s.txDataAllocated s.callerSlotPrivileges).progKeyPtr) := by
       simpa [memReadBytes_32_eq_pubkeyToBytes] using hPid
     exact ⟨hBytes, by rw [hBytes]; exact pad32_eq_self rfl⟩
 

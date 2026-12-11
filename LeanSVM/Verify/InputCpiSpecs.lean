@@ -697,7 +697,7 @@ theorem sysInvokeSignedC_ok0_elim
     (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64) (s s' : SvmState)
     (h : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok 0 s') :
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      s.callerProgramId s.txDataAllocated
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     ixPtr ≠ 0 ∧ infosLen ≤ 255 ∧ cpiPrivilegesValid s.mem inv = true ∧
     ∃ proposedMem : UInt64 → UInt8,
       s.cpiHandler s.mem inv = (0, proposedMem) ∧
@@ -711,7 +711,7 @@ theorem sysInvokeSignedC_ok0_elim
   · simp -zeta only [hBad, Bool.false_eq_true, ↓reduceIte] at h
     simp only [Bool.or_eq_true, beq_iff_eq, decide_eq_true_eq, not_or] at hBad
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      s.callerProgramId s.txDataAllocated
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     by_cases hPriv : (!cpiPrivilegesValid s.mem inv) = true
     · simp only [inv, hPriv, ↓reduceIte] at h; cases h
     · simp only [inv, hPriv, Bool.false_eq_true, ↓reduceIte] at h
@@ -754,7 +754,7 @@ theorem sysInvokeSignedC_mem_eq_of_proposed_eq
     {x : UInt64}
     (hProp : ∀ proposedMem,
       s.cpiHandler s.mem (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-        s.callerProgramId s.txDataAllocated) = (0, proposedMem) →
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) = (0, proposedMem) →
       proposedMem x = s.mem x) :
     s'.mem x = s.mem x := by
   obtain ⟨_, _, _, proposedMem, hCall, _, _, _, _, hMem⟩ :=
@@ -769,10 +769,10 @@ theorem sysInvokeSignedC_swap_handler
     (h2 : VerifyCpiHandler)
     (hAgree : s.cpiHandler s.mem
         (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-          s.callerProgramId s.txDataAllocated) =
+          s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) =
       h2 s.mem
         (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-          s.callerProgramId s.txDataAllocated))
+          s.callerProgramId s.txDataAllocated s.callerSlotPrivileges))
     (h : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok rc s') :
     sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen { s with cpiHandler := h2 } =
       .ok rc { s' with cpiHandler := h2 } := by
@@ -782,7 +782,7 @@ theorem sysInvokeSignedC_swap_handler
     cases h
   · simp only [hBad, Bool.false_eq_true, ↓reduceIte] at h ⊢
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      s.callerProgramId s.txDataAllocated
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     by_cases hPriv : (!cpiPrivilegesValid s.mem inv) = true
     · simp only [inv, hPriv, ↓reduceIte] at h ⊢
       cases h
@@ -814,10 +814,10 @@ theorem sysInvokeSignedC_swap_returnDataHandler
     (hRet2 : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8))
     (hAgree : s.cpiReturnDataHandler s.mem
         (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-          s.callerProgramId s.txDataAllocated) =
+          s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) =
       hRet2 s.mem
         (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-          s.callerProgramId s.txDataAllocated))
+          s.callerProgramId s.txDataAllocated s.callerSlotPrivileges))
     (h : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok rc s') :
     sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen { s with cpiReturnDataHandler := hRet2 } =
       .ok rc { s' with cpiReturnDataHandler := hRet2 } := by
@@ -827,7 +827,7 @@ theorem sysInvokeSignedC_swap_returnDataHandler
     cases h
   · simp only [hBad, Bool.false_eq_true, ↓reduceIte] at h ⊢
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      s.callerProgramId s.txDataAllocated
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     by_cases hPriv : (!cpiPrivilegesValid s.mem inv) = true
     · simp only [inv, hPriv, ↓reduceIte] at h ⊢
       cases h
@@ -861,7 +861,7 @@ theorem sysInvokeSignedC_ok0_returnData_from_callee
     (hPol : CpiReturnDataFromCallee s.cpiReturnDataHandler)
     (h : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok 0 s') :
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      s.callerProgramId s.txDataAllocated
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     s'.cpiReturnDataHandler = s.cpiReturnDataHandler ∧
     (s'.returnData = [] ∨
       (s'.returnDataProgramId = pubkeyToBytes (readPubkey s inv.progKeyPtr) ∧
@@ -875,7 +875,7 @@ theorem sysInvokeSignedC_ok0_returnData_from_callee
     have hBytes : s'.returnDataProgramId =
         pubkeyToBytes (readPubkey s
           (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-            s.callerProgramId s.txDataAllocated).progKeyPtr) := by
+            s.callerProgramId s.txDataAllocated s.callerSlotPrivileges).progKeyPtr) := by
       simpa [memReadBytes_32_eq_pubkeyToBytes] using hPid
     exact ⟨hBytes, by rw [hBytes]; exact pad32_eq_self rfl⟩
 
@@ -1375,7 +1375,7 @@ theorem cpiSignedBySeeds_eq_false_of_zero (mem : UInt64 → UInt8) (callerProgId
 
 theorem cpiCalleeIsSigner_eq_false_of_no_auth (mem : UInt64 → UInt8) (inv : CpiInvocation)
     (idx : Nat) (info : CpiAccountInfo)
-    (hNoSig : info.isSigner = false)
+    (hNoSig : (cpiCallerPrivileges inv.callerSlotPrivileges mem info).1 = false)
     (hNoSeeds : cpiSignedBySeeds mem inv.callerProgramId info.keyPtr inv.seedsPtr inv.seedsLen = false) :
     cpiCalleeIsSigner mem inv idx info = false := by
   unfold cpiCalleeIsSigner; split
@@ -1397,7 +1397,7 @@ private theorem splTransferStep_fails_no_pda_auth
     {src dst auth : CpiAccountInfo} {srcIdx dstIdx authIdx : Nat} {amt : UInt64}
     (hDel0 : memReadU32 mem (src.dataPtr + 72) = 0)
     (hNoAuth : memEq32 mem (src.dataPtr + 32) auth.keyPtr = true →
-      auth.isSigner = false ∧
+      (cpiCallerPrivileges inv.callerSlotPrivileges mem auth).1 = false ∧
       (inv.seedsLen = 0 ∨ cpiSignedBySeeds mem inv.callerProgramId auth.keyPtr inv.seedsPtr inv.seedsLen = false)) :
     splTransferStep mem inv src dst auth srcIdx dstIdx authIdx amt = (1, mem) := by
   unfold splTransferStep; dsimp only
@@ -1547,7 +1547,7 @@ theorem defaultCpiHandler_splTransfer_fails_no_pda_auth
     (hInfos : inv.infos = src :: dst :: auth :: rest)
     (hDel0 : memReadU32 mem (src.dataPtr + 72) = 0)
     (hNoAuth : memEq32 mem (src.dataPtr + 32) auth.keyPtr = true →
-      auth.isSigner = false ∧
+      (cpiCallerPrivileges inv.callerSlotPrivileges mem auth).1 = false ∧
       (inv.seedsLen = 0 ∨ cpiSignedBySeeds mem inv.callerProgramId auth.keyPtr inv.seedsPtr inv.seedsLen = false)) :
     defaultCpiHandler mem inv = (1, mem) := by
   by_cases hL9 : inv.dataLen ≥ 9
@@ -1568,7 +1568,7 @@ theorem defaultCpiHandler_splTransferChecked_fails_no_pda_auth
     (hInfos : inv.infos = src :: mint :: dst :: auth :: rest)
     (hDel0 : memReadU32 mem (src.dataPtr + 72) = 0)
     (hNoAuth : memEq32 mem (src.dataPtr + 32) auth.keyPtr = true →
-      auth.isSigner = false ∧
+      (cpiCallerPrivileges inv.callerSlotPrivileges mem auth).1 = false ∧
       (inv.seedsLen = 0 ∨ cpiSignedBySeeds mem inv.callerProgramId auth.keyPtr inv.seedsPtr inv.seedsLen = false)) :
     defaultCpiHandler mem inv = (1, mem) := by
   have ⟨hNotSys, hIsTok⟩ := isSplTokenV1Inv_flags hProg
@@ -1598,15 +1598,16 @@ theorem defaultCpiHandler_splTransferChecked_fails_offCurve_no_seeds
     (hInfos : inv.infos = src :: mint :: dst :: auth :: rest)
     (hDel0 : memReadU32 s.mem (src.dataPtr + 72) = 0)
     (hOff : isOffCurve (readPubkey s (src.dataPtr + 32)))
-    (hOnCurveSigners : auth.isSigner = true → ¬ isOffCurve (readPubkey s auth.keyPtr))
+    (hOnCurveSigners : (cpiCallerPrivileges inv.callerSlotPrivileges s.mem auth).1 = true →
+      ¬ isOffCurve (readPubkey s auth.keyPtr))
     (hSeeds : inv.seedsLen = 0 ∨
       cpiSignedBySeeds s.mem inv.callerProgramId auth.keyPtr inv.seedsPtr inv.seedsLen = false) :
     defaultCpiHandler s.mem inv = (1, s.mem) :=
   defaultCpiHandler_splTransferChecked_fails_no_pda_auth s.mem inv src mint dst auth rest
     hProg hOp hInfos hDel0 fun hEq => by
       have hPkEq := (memEq32_iff_readPubkey s (src.dataPtr + 32) auth.keyPtr).mp hEq
-      have hNotSig : auth.isSigner = false := by
-        cases hs : auth.isSigner
+      have hNotSig : (cpiCallerPrivileges inv.callerSlotPrivileges s.mem auth).1 = false := by
+        cases hs : (cpiCallerPrivileges inv.callerSlotPrivileges s.mem auth).1
         · rfl
         · exact absurd (hPkEq ▸ hOff) (hOnCurveSigners hs)
       exact ⟨hNotSig, hSeeds⟩
@@ -1846,19 +1847,19 @@ theorem cpiPolicy_single_writable_no_signer_frame
     (hCpi : sPre.cpiHandler = h)
     (hSys : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen sPre = .ok 0 s')
     (hProgPtr : (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      sPre.callerProgramId sPre.txDataAllocated).progKeyPtr = calleeProgKeyPtr)
+      sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges).progKeyPtr = calleeProgKeyPtr)
     (hNe1 : sPre.mem (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      sPre.callerProgramId sPre.txDataAllocated).dataPtr ≠ 1)
+      sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges).dataPtr ≠ 1)
     (hNe18 : sPre.mem (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      sPre.callerProgramId sPre.txDataAllocated).dataPtr ≠ 18)
+      sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges).dataPtr ≠ 18)
     (hNoSig : ∀ idx info, cpiCalleeIsSigner sPre.mem
       (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-        sPre.callerProgramId sPre.txDataAllocated) idx info = false)
+        sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges) idx info = false)
     (hNotSelf : readPubkey sPre calleeProgKeyPtr ≠ progId)
     (hOnlyWrt : ∀ info ∈ (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      sPre.callerProgramId sPre.txDataAllocated).infos,
+      sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges).infos,
       cpiMetaAllowsWrite sPre.mem (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-        sPre.callerProgramId sPre.txDataAllocated) info = true → info = info0)
+        sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges) info = true → info = info0)
     (hInfo0Lam : info0.lamportsPtr = acc0 + ABI.accLamportsOffset)
     (hInfo0Dlen : info0.dataLen = sPre.readU64 (acc0 + ABI.accDataLenOffset))
     (hInfo0Data : info0.dataPtr = AccountView.dataPtr acc0)
@@ -1875,7 +1876,7 @@ theorem cpiPolicy_single_writable_no_signer_frame
          a.toNat < acc0.toNat + 88 + (sPre.readU64 (acc0 + ABI.accDataLenOffset)).toNat + 10240) →
       s'.mem a = sPre.mem a) := by
   let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-    sPre.callerProgramId sPre.txDataAllocated
+    sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges
   obtain ⟨_, _, _, proposedMem, hHandOk, hSpS', _, _, _, hMemS'⟩ :=
     sysInvokeSignedC_ok0_elim ixPtr infosPtr infosLen seedsPtr seedsLen sPre s' hSys
   rw [hCpi] at hHandOk
@@ -1932,14 +1933,14 @@ theorem cpiPolicyAgave_single_writable_frame
     (hCpi : sPre.cpiHandler = h)
     (hSys : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen sPre = .ok 0 s')
     (hProgPtr : (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      sPre.callerProgramId sPre.txDataAllocated).progKeyPtr = calleeProgKeyPtr)
+      sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges).progKeyPtr = calleeProgKeyPtr)
     (hNotSpl : readPubkey sPre calleeProgKeyPtr ≠ splTokenProgId)
     (hNotSys : readPubkey sPre calleeProgKeyPtr ≠ systemProgId)
     (hNotSelf : readPubkey sPre calleeProgKeyPtr ≠ progId)
     (hOnlyWrt : ∀ info ∈ (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      sPre.callerProgramId sPre.txDataAllocated).infos,
+      sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges).infos,
       cpiMetaAllowsWrite sPre.mem (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-        sPre.callerProgramId sPre.txDataAllocated) info = true → info = info0)
+        sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges) info = true → info = info0)
     (hInfo0Owner : info0.ownerPtr = AccountView.ownerPtr acc0)
     (hInfo0Lam : info0.lamportsPtr = acc0 + ABI.accLamportsOffset)
     (hInfo0Dlen : info0.dataLen = sPre.readU64 (acc0 + ABI.accDataLenOffset))
@@ -1955,7 +1956,7 @@ theorem cpiPolicyAgave_single_writable_frame
          a.toNat < acc0.toNat + 88 + (sPre.readU64 (acc0 + ABI.accDataLenOffset)).toNat + 10240) →
       s'.mem a = sPre.mem a) := by
   let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-    sPre.callerProgramId sPre.txDataAllocated
+    sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges
   obtain ⟨_, _, _, proposedMem, hHandOk, hSpS', _, _, _, hMemS'⟩ :=
     sysInvokeSignedC_ok0_elim ixPtr infosPtr infosLen seedsPtr seedsLen sPre s' hSys
   rw [hCpi] at hHandOk
@@ -2012,19 +2013,19 @@ theorem cpiPolicyAgave_single_writable_no_signer_frame
     (hCpi : sPre.cpiHandler = h)
     (hSys : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen sPre = .ok 0 s')
     (hProgPtr : (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      sPre.callerProgramId sPre.txDataAllocated).progKeyPtr = calleeProgKeyPtr)
+      sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges).progKeyPtr = calleeProgKeyPtr)
     (hNe1 : sPre.mem (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      sPre.callerProgramId sPre.txDataAllocated).dataPtr ≠ 1)
+      sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges).dataPtr ≠ 1)
     (hNe18 : sPre.mem (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      sPre.callerProgramId sPre.txDataAllocated).dataPtr ≠ 18)
+      sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges).dataPtr ≠ 18)
     (hNoSig : ∀ idx info, cpiCalleeIsSigner sPre.mem
       (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-        sPre.callerProgramId sPre.txDataAllocated) idx info = false)
+        sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges) idx info = false)
     (hNotSelf : readPubkey sPre calleeProgKeyPtr ≠ progId)
     (hOnlyWrt : ∀ info ∈ (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      sPre.callerProgramId sPre.txDataAllocated).infos,
+      sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges).infos,
       cpiMetaAllowsWrite sPre.mem (decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-        sPre.callerProgramId sPre.txDataAllocated) info = true → info = info0)
+        sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges) info = true → info = info0)
     (hInfo0Owner : info0.ownerPtr = AccountView.ownerPtr acc0)
     (hInfo0Lam : info0.lamportsPtr = acc0 + ABI.accLamportsOffset)
     (hInfo0Dlen : info0.dataLen = sPre.readU64 (acc0 + ABI.accDataLenOffset))
@@ -2042,7 +2043,7 @@ theorem cpiPolicyAgave_single_writable_no_signer_frame
          a.toNat < acc0.toNat + 88 + (sPre.readU64 (acc0 + ABI.accDataLenOffset)).toNat + 10240) →
       s'.mem a = sPre.mem a) := by
   let inv := decodeCpiInvocation sPre.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-    sPre.callerProgramId sPre.txDataAllocated
+    sPre.callerProgramId sPre.txDataAllocated sPre.callerSlotPrivileges
   obtain ⟨_, _, _, proposedMem, hHandOk, _, _, _, _, _⟩ :=
     sysInvokeSignedC_ok0_elim ixPtr infosPtr infosLen seedsPtr seedsLen sPre s' hSys
   rw [hCpi] at hHandOk

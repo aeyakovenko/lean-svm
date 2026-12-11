@@ -160,6 +160,20 @@ theorem metaWritable (S : LocalTxSetup c metas signers ix progId) (i : Fin metas
     (h : (metas[i.val]'i.isLt).isWritable = true) : metaIsWritable metas (S.slots.key i) = true :=
   ChainLiveness.metaIsWritable_of_getElem metas i.isLt h
 
+/-- A signer slot holds caller signer privilege in the serialized state. -/
+theorem accCallerSigner (S : LocalTxSetup c metas signers ix progId) {i : Fin metas.length}
+    (hs : S.slots.key i ∈ signers) :
+    SplTokenSpecs.accCallerSigner S.slots.sPre (S.slots.slotPtr i.val) = true :=
+  (SplTokenSpecs.accCallerSigner_iff_mem_signers c metas signers ix progId S.bounds rfl i.isLt
+    (S.slots.hNonDup i (S.nonDup i))).mpr hs
+
+/-- A writable slot holds caller writable privilege in the serialized state. -/
+theorem accCallerWritable (S : LocalTxSetup c metas signers ix progId) {i : Fin metas.length}
+    (hw : metaIsWritable metas (S.slots.key i) = true) :
+    SplTokenSpecs.accCallerWritable S.slots.sPre (S.slots.slotPtr i.val) = true :=
+  (SplTokenSpecs.accCallerWritable_iff_metaIsWritable c metas signers ix progId S.bounds rfl i.isLt
+    (S.slots.hNonDup i (S.nonDup i))).mpr hw
+
 /-- Distinct slots hold distinct keys. -/
 theorem key_ne (S : LocalTxSetup c metas signers ix progId) {i j : Fin metas.length} (hne : i ≠ j) :
     S.slots.key i ≠ S.slots.key j :=
@@ -1243,8 +1257,8 @@ theorem transferInputs (S : LocalTxSetup c metas signers ix progId) {tok src min
     span_of (by omega), span_of (by omega), span_of (by omega), (S.facts tok.val tok.isLt).key.trans tokenId,
     fs.owner.trans facts.srcOwner,
     fm.owner.trans facts.mintOwner, fd.owner.trans facts.dstOwner, fs.dataLen.trans (congrArg UInt64.ofNat srcE),
-    fm.dataLen.trans (congrArg UInt64.ofNat mintE), fd.dataLen.trans (congrArg UInt64.ofNat dstE), fs.writable_ne wSrc,
-    fd.writable_ne wDst, (fm.readU8 45 (by
+    fm.dataLen.trans (congrArg UInt64.ofNat mintE), fd.dataLen.trans (congrArg UInt64.ofNat dstE),
+    S.accCallerWritable wSrc, S.accCallerWritable wDst, (fm.readU8 45 (by
         rw [mintE]
         decide)).trans facts.mintInit,
     (fm.readU8 44 (by
@@ -1504,8 +1518,8 @@ private theorem ledger_exit (S : ChainTxSetup c L [user] ix pid) (tag : byteArra
     (auth := ⟨1, slot!⟩) (by simp)
     (S.metaWritable ⟨2, slot!⟩ rfl) (S.metaWritable ⟨4, slot!⟩ rfl) hSrc hMint hDst spl
   have room : StackRoom S.slots.sPre 377 := S.room (by decide)
-  have signer : S.slots.sPre.mem (S.slots.slotPtr 1 + ABI.accIsSignerOffset) ≠ 0 :=
-    (S.facts 1 slot!).signer_ne (List.mem_singleton_self _)
+  have signer : SplTokenSpecs.accCallerSigner S.slots.sPre (S.slots.slotPtr 1) = true :=
+    S.toLocal.accCallerSigner (i := ⟨1, slot!⟩) (List.mem_singleton_self _)
   have op₀ := S.ixTag_ne 0 (by
       change 0 < _
       omega) tag (w := 0) (by decide)

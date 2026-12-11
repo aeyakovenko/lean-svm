@@ -53,6 +53,7 @@ structure SvmMeta where
   cpiTrace            : List CpiInvocation := []
   secp256k1RecoverHandler : ByteArray → UInt64 → ByteArray → Except UInt64 ByteArray :=
     fun _ recoveryId _ => if recoveryId > 3 then .error 2 else .error 3
+  callerSlotPrivileges : UInt64 → Option (Bool × Bool) := fun _ => none
 
 def _root_.LeanSVM.SvmState.toMeta (s : SvmState) : SvmMeta where
   logs                := s.logs
@@ -71,6 +72,7 @@ def _root_.LeanSVM.SvmState.toMeta (s : SvmState) : SvmMeta where
   cpiReturnDataHandler := s.cpiReturnDataHandler
   cpiTrace            := s.cpiTrace
   secp256k1RecoverHandler := s.secp256k1RecoverHandler
+  callerSlotPrivileges := s.callerSlotPrivileges
 
 def _root_.LeanSVM.SvmState.ofMemMeta (mem : UInt64 → UInt8) (md : SvmMeta) : SvmState where
   mem                 := mem
@@ -90,6 +92,7 @@ def _root_.LeanSVM.SvmState.ofMemMeta (mem : UInt64 → UInt8) (md : SvmMeta) : 
   cpiReturnDataHandler := md.cpiReturnDataHandler
   cpiTrace            := md.cpiTrace
   secp256k1RecoverHandler := md.secp256k1RecoverHandler
+  callerSlotPrivileges := md.callerSlotPrivileges
 
 theorem _root_.LeanSVM.SvmState.ofMemMeta_toMeta (s : SvmState) :
     SvmState.ofMemMeta s.mem s.toMeta = s := by

@@ -327,6 +327,113 @@ private theorem dataWord (account : AccountView) (offset : UInt64) :
     account + (ABI.accDataOffset + offset) = AccountView.dataPtr account + offset :=
   (UInt64.add_assoc ..).symm
 
+private def PreservesPriv {α : Type} (m : SolanaM α) : Prop :=
+  ∀ s a t, m s = .ok a t → t.callerSlotPrivileges = s.callerSlotPrivileges
+
+private theorem PreservesPriv.bind {α β : Type} {m : SolanaM α} {k : α → SolanaM β}
+    (hm : PreservesPriv m) (hk : ∀ a, PreservesPriv (k a)) : PreservesPriv (m >>= k) := by
+  intro s b t h
+  obtain ⟨a, u, h1, h2⟩ := (bind_ok_iff ..).mp h
+  exact (hk a u b t h2).trans (hm s a u h1)
+
+private theorem preservesPriv_sysInvokeSignedC (ixPtr infosPtr infosLen seedsPtr seedsLen : Ptr) :
+    PreservesPriv (LeanSVM.sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen) := by
+  intro s rc t h
+  unfold LeanSVM.sysInvokeSignedC at h
+  split at h
+  · cases h
+  · dsimp only at h
+    split at h
+    · cases h
+    · split at h
+      · cases h
+      · split at h
+        · cases h
+        · split at h
+          · cases h
+          · cases h
+            rfl
+
+private theorem tokenTransferChecked_callerSlotPrivileges
+    {tokProg source mint dest authority : AccountView} {amount : UInt64} {decimals : UInt8}
+    {s t : SvmState}
+    (h : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals s = .ok () t) :
+    t.callerSlotPrivileges = s.callerSlotPrivileges := by
+  have hDef : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals s =
+      (do
+        let accs4 ← stackAlloc 32
+        storeU64 accs4 0 source
+        storeU64 accs4 8 mint
+        storeU64 accs4 16 dest
+        storeU64 accs4 24 authority
+        SplTokenSpecs.mirrorExecTransferChecked tokProg accs4 amount decimals 0) s := rfl
+  rw [hDef] at h
+  have hpMeta : ∀ p a w sg, PreservesPriv (CPI.writeMeta p a w sg) := fun _ _ _ _ s _ t r => by
+    cases r
+    rfl
+  have hpInfo : ∀ p a, PreservesPriv (CPI.writeAccountInfo p a) := fun _ _ s _ t r => by
+    cases r
+    rfl
+  have hpIx : ∀ p pk mp nm dp dl, PreservesPriv (CPI.writeInstruction p pk mp nm dp dl) :=
+      fun _ _ _ _ _ _ s _ t r => by
+    cases r
+    rfl
+  have hpMir : ∀ accs4,
+      PreservesPriv (SplTokenSpecs.mirrorExecTransferChecked tokProg accs4 amount decimals 0) := by
+    intro accs4
+    unfold SplTokenSpecs.mirrorExecTransferChecked
+    refine PreservesPriv.bind (fun _ _ _ r => by
+        cases r
+        rfl) fun _ =>
+      PreservesPriv.bind (fun _ _ _ r => by
+        cases r
+        rfl) fun _ =>
+      PreservesPriv.bind (fun _ _ _ r => by
+        cases r
+        rfl) fun _ =>
+      PreservesPriv.bind (fun _ _ _ r => by
+        cases r
+        rfl) fun _ =>
+      PreservesPriv.bind (fun _ _ _ r => by
+        cases r
+        rfl) fun _ =>
+      PreservesPriv.bind (fun _ _ _ r => by
+        cases r
+        rfl) fun _ =>
+      PreservesPriv.bind (fun _ _ _ r => by
+        cases r
+        rfl) fun _ =>
+      PreservesPriv.bind (fun _ _ _ r => by
+        cases r
+        rfl) fun _ =>
+      PreservesPriv.bind (hpMeta _ _ _ _) fun _ =>
+      PreservesPriv.bind (hpMeta _ _ _ _) fun _ =>
+      PreservesPriv.bind (hpMeta _ _ _ _) fun _ =>
+      PreservesPriv.bind (hpMeta _ _ _ _) fun _ =>
+      PreservesPriv.bind (hpInfo _ _) fun _ =>
+      PreservesPriv.bind (hpInfo _ _) fun _ =>
+      PreservesPriv.bind (hpInfo _ _) fun _ =>
+      PreservesPriv.bind (hpInfo _ _) fun _ =>
+      PreservesPriv.bind (hpIx _ _ _ _ _ _) fun _ =>
+      PreservesPriv.bind (preservesPriv_sysInvokeSignedC _ _ _ _ _) fun _ s _ t r => by
+        obtain ⟨_, rfl⟩ := (require_ok_iff ..).mp r
+        rfl
+  refine (PreservesPriv.bind (fun _ _ _ r => by
+      cases r
+      rfl) fun _ =>
+    PreservesPriv.bind (fun _ _ _ r => by
+      cases r
+      rfl) fun _ =>
+    PreservesPriv.bind (fun _ _ _ r => by
+      cases r
+      rfl) fun _ =>
+    PreservesPriv.bind (fun _ _ _ r => by
+      cases r
+      rfl) fun _ =>
+    PreservesPriv.bind (fun _ _ _ r => by
+      cases r
+      rfl) fun _ => hpMir _) s () t h
+
 private theorem step_loadU8_of_eq {p o : UInt64} {s : SvmState} :
     loadU8 p o s = .ok (s.readU8 (p + o)) s := rfl
 
@@ -863,6 +970,16 @@ theorem entrypoint_swap_dir0_spl_v2
     exact cpiPolicy_default progId
   obtain ⟨postIn, symIn, privIn, spIn, _, handIn, callerIn⟩ :=
     spl_transfer_checked_postgen_spec hPol2 hMidRoom hGeo1 (fun _ => hDisj75) hCpi1Run
+  have hPrivCpi1 : sCpi1.callerSlotPrivileges = b.sPre.callerSlotPrivileges := by
+    have hP1 : s₁.callerSlotPrivileges = b.sPre.callerSlotPrivileges := by
+      rcases MathSpecs.mulDiv64_state_eq _ _ _ _ _ _ hMul1 with rfl | rfl
+      · rfl
+      · rfl
+    have hP2 : s₂.callerSlotPrivileges = s₁.callerSlotPrivileges := by
+      rcases MathSpecs.mulDiv64_state_eq _ _ _ _ _ _ hMul2 with rfl | rfl
+      · rfl
+      · rfl
+    exact (tokenTransferChecked_callerSlotPrivileges hCpi1Run).trans (hP2.trans hP1)
   have hStepIn : StepFrame (AgaveAuto.transferWrites (b.slotPtr 7) (b.slotPtr 5)) 376 s₂ sCpi1 := by
     have hSp : sCpi1.stackSp.toNat = s₂.stackSp.toNat - 376 := by
       have h376 : (376 : UInt64).toNat = 376 := rfl
@@ -1092,21 +1209,28 @@ theorem entrypoint_swap_dir0_spl_v2
     intro hNotSig
     have hInf2 := b.slot_info nd2
     dsimp only [pdaSlot] at hInf2
-    have hNotIn : sCpi1.mem (b.slotPtr 2 + ABI.accIsSignerOffset) = 0 := by
-      apply Classical.byContradiction
-      intro hNe
-      apply hNotSig
-      apply hInf2.2.2.2.2.2.2.2.1.mp
-      have h1 : ABI.accIsSignerOffset.toNat = 1 := rfl
-      have hAdd : (b.slotPtr 2 + ABI.accIsSignerOffset).toNat = (b.slotPtr 2).toNat + 1 :=
-        u64_add_toNat_noWrap (by omega)
-      have hEq := hAgreeCpi1 pdaSlot
-        ⟨Fin.ne_of_val_ne (show (2 : Nat) ≠ 7 from by decide),
-         Fin.ne_of_val_ne (show (2 : Nat) ≠ 5 from by decide)⟩ nd2
-        (b.slotPtr 2 + ABI.accIsSignerOffset)
-        (by dsimp only [pdaSlot]; omega) (by dsimp only [pdaSlot]; omega)
-      change b.sPre.mem (b.slotPtr 2 + ABI.accIsSignerOffset) ≠ 0
-      rwa [← hEq]
+    have hPreSig : SplTokenSpecs.accCallerSigner b.sPre (b.slotPtr 2) = false := by
+      apply Bool.eq_false_iff.mpr
+      intro hT
+      exact hNotSig ((SplTokenSpecs.accCallerSigner_iff_mem_signers c metas signers ix progId b.hB rfl
+        (Nat.lt_of_lt_of_le pdaSlot.isLt b.hLen) (b.hNonDup pdaSlot nd2)).mp hT)
+    have h1 : ABI.accIsSignerOffset.toNat = 1 := rfl
+    have hAdd : (b.slotPtr 2 + ABI.accIsSignerOffset).toNat = (b.slotPtr 2).toNat + 1 :=
+      u64_add_toNat_noWrap (by omega)
+    have hEq := hAgreeCpi1 pdaSlot
+      ⟨Fin.ne_of_val_ne (show (2 : Nat) ≠ 7 from by decide),
+       Fin.ne_of_val_ne (show (2 : Nat) ≠ 5 from by decide)⟩ nd2
+      (b.slotPtr 2 + ABI.accIsSignerOffset)
+      (by
+        dsimp only [pdaSlot]
+        omega)
+      (by
+        dsimp only [pdaSlot]
+        omega)
+    have hNotIn : SplTokenSpecs.accCallerSigner sCpi1 (b.slotPtr 2) = false := by
+      unfold SplTokenSpecs.accCallerSigner
+      rw [hPrivCpi1, hEq]
+      exact hPreSig
     have hPda0 := (privOut.2.2 hNotIn).1
     have hCallerCpi1 : sCpi1.callerProgramId = pubkeyToBytes progId :=
       callerIn.trans hPreCaller

@@ -77,7 +77,8 @@ def mkSetAuthState (mint : Bool) (authType newOpt : UInt8)
       else if off < 32 then metaB 0x400000308 0 authSigMeta (off - 16)
       else 0
     else if page == 0x4000001 then
-      if off >= 8 && off < 16 then leB 1 (off - 8)
+      if off == 2 then tgtWInfo
+      else if off >= 8 && off < 16 then leB 1 (off - 8)
       else if off >= 40 && off < 72 then tokB (off - 40)
       else if off >= 72 && off < 80 then leB 5000 (off - 72)
       else if off >= 80 && off < 88 then leB tgtLen (off - 80)
@@ -102,7 +103,8 @@ def mkSetAuthState (mint : Bool) (authType newOpt : UInt8)
           else 0
       else 0
     else if page == 0x4000003 then
-      if off >= 8 && off < 40 then leB authKey ((off - 8) &&& 7)
+      if off == 1 then authSigInfo
+      else if off >= 8 && off < 40 then leB authKey ((off - 8) &&& 7)
       else if off >= 72 && off < 80 then leB 1000 (off - 72)
       else 0
     else 0

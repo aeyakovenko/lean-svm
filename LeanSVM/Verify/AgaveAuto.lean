@@ -266,7 +266,7 @@ end CpiFrame
 theorem invoke_privileges {s t : SvmState} {ip ap al sp sl : UInt64}
     (run : sysInvokeSignedC ip ap al sp sl s = .ok 0 t) :
     cpiPrivilegesValid s.mem (decodeCpiInvocation s.mem ip ap al sp sl
-      s.callerProgramId s.txDataAllocated) = true :=
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) = true :=
   (sysInvokeSignedC_ok0_elim ip ap al sp sl s t run).2.2.1
 
 /-- Discharge the runtime guard from a resolved table and per-meta writable and signer evidence.
@@ -278,10 +278,12 @@ theorem cpiPrivileges_of_resolved {mem : Ptr → UInt8} {inv : CpiInvocation}
     (resolved : resolveCpiInfos mem inv = some infos)
     (privileges : ∀ (i : Nat) (hm : i < (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).length)
       (hi : i < infos.length),
-      (!((decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[i]'hm).isWritable || (infos[i]'hi).isWritable) =
-        true ∧
-      (!((decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[i]'hm).isSigner || (infos[i]'hi).isSigner ||
-        cpiSignedBySeeds mem inv.callerProgramId (infos[i]'hi).keyPtr inv.seedsPtr inv.seedsLen) = true) :
+      (!((decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[i]'hm).isWritable ||
+        (cpiCallerPrivileges inv.callerSlotPrivileges mem (infos[i]'hi)).2) = true ∧
+      (!((decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[i]'hm).isSigner ||
+        (cpiCallerPrivileges inv.callerSlotPrivileges mem (infos[i]'hi)).1 ||
+        cpiSignedBySeeds mem inv.callerProgramId (infos[i]'hi).keyPtr inv.seedsPtr inv.seedsLen) =
+        true) :
     cpiPrivilegesValid mem inv = true :=
   (cpiMetasResolveOk_eq_true_iff mem inv).mpr
     ⟨seedCount, seedPtr, metaCount, metaPtr, infos, resolved, privileges⟩
@@ -290,13 +292,15 @@ theorem cpiPrivileges_of_resolved {mem : Ptr → UInt8} {inv : CpiInvocation}
 theorem invoke_ok {s : SvmState} {ip ap al sp sl : UInt64} {proposed : Ptr → UInt8}
     (ixPtr : ip ≠ 0) (infosPtr : al ≠ 0 → ap ≠ 0) (infosLen : al ≤ 255)
     (priv : cpiPrivilegesValid s.mem (decodeCpiInvocation s.mem ip ap al sp sl
-      s.callerProgramId s.txDataAllocated) = true)
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) = true)
     (dataLens : cpiDataLensValid s.mem proposed (decodeCpiInvocation s.mem ip ap al sp sl
-      s.callerProgramId s.txDataAllocated) (decodeCpiInvocation s.mem ip ap al sp sl
-      s.callerProgramId s.txDataAllocated).infos = true)
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) (decodeCpiInvocation s.mem ip ap al sp sl
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges).infos = true)
     (callee : s.cpiHandler s.mem (decodeCpiInvocation s.mem ip ap al sp sl
-      s.callerProgramId s.txDataAllocated) = (0, proposed))
-    (budget : let inv := decodeCpiInvocation s.mem ip ap al sp sl s.callerProgramId s.txDataAllocated
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) = (0, proposed))
+    (budget :
+      let inv := decodeCpiInvocation s.mem ip ap al sp sl
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       let used := s.txDataAllocated + cpiTotalDataIncrease s.mem proposed inv inv.infos
       s.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC) :
     ∃ t, sysInvokeSignedC ip ap al sp sl s = .ok 0 t := by
@@ -536,8 +540,9 @@ theorem step_tokenTransferChecked {token src mint dst authority : AccountView}
     ∃ u, CPI.tokenTransferChecked token src mint dst authority amt decimals s = .ok () u ∧
       amt.toNat ≤ (splBalance s src).toNat ∧ (splBalance s dst).toNat + amt.toNat < 2 ^ 64 ∧
       splBalance u src = splBalance s src - amt ∧ splBalance u dst = splBalance s dst + amt ∧
-      s.mem (src + ABI.accIsWritableOffset) ≠ 0 ∧ s.mem (dst + ABI.accIsWritableOffset) ≠ 0 ∧
-      s.mem (authority + ABI.accIsSignerOffset) ≠ 0 ∧
+      SplTokenSpecs.accCallerWritable s src = true ∧
+      SplTokenSpecs.accCallerWritable s dst = true ∧
+      SplTokenSpecs.accCallerSigner s authority = true ∧
       SymFrame (transferWrites src dst) s u ∧ MathSpecs.StackStep s u 376 ∧ f () u = .ok r t := by
   obtain ⟨⟨⟩, u, hu, next⟩ := (bind_ok_iff _ _ _ _ _).mp run
   obtain ⟨sp, _, _, slot, debit, credit, source, dest, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
@@ -561,8 +566,9 @@ theorem step_tokenTransferCheckedSigned {token src mint dst authority : AccountV
     ∃ u, CPI.tokenTransferCheckedSigned token src mint dst authority amt decimals tag seed bump s = .ok () u ∧
       amt.toNat ≤ (splBalance s src).toNat ∧ (splBalance s dst).toNat + amt.toNat < 2 ^ 64 ∧
       splBalance u src = splBalance s src - amt ∧ splBalance u dst = splBalance s dst + amt ∧
-      s.mem (src + ABI.accIsWritableOffset) ≠ 0 ∧ s.mem (dst + ABI.accIsWritableOffset) ≠ 0 ∧
-      (s.mem (authority + ABI.accIsSignerOffset) = 0 →
+      SplTokenSpecs.accCallerWritable s src = true ∧
+      SplTokenSpecs.accCallerWritable s dst = true ∧
+      (SplTokenSpecs.accCallerSigner s authority = false →
         pdaDerive (pda3SeedsBytes tag (readPubkey s seed) bump) s.callerProgramId =
           pubkeyToBytes (accKey s authority)) ∧
       SymFrame (transferWrites src dst) s u ∧ MathSpecs.StackStep s u 448 ∧ f () u = .ok r t := by
@@ -639,7 +645,8 @@ private theorem splHandler {s t : SvmState} {token src mint dst authority : Acco
     (run : (do
       CPI.tokenTransferChecked token src mint dst authority 5 6
       log64 0 0 0 0 0) s = .ok () t) :
-    SymFrame (transferWrites src dst) s t ∧ s.mem (authority + ABI.accIsSignerOffset) ≠ 0 := by
+    SymFrame (transferWrites src dst) s t ∧
+      SplTokenSpecs.accCallerSigner s authority = true := by
   svm_symexec run
   exact ⟨by svm_frame_close, by assumption⟩
 
@@ -650,7 +657,7 @@ private theorem signedHandler {s t : SvmState} {token src mint dst authority : A
     (seedLo : ACC_MEM_LO.toNat ≤ seed.toNat) (seedEnd : seed.toNat + 32 < 2 ^ 64)
     (run : CPI.tokenTransferCheckedSigned token src mint dst authority 5 6 tag seed bump s = .ok () t) :
     splBalance t dst = splBalance s dst + 5 ∧
-      (s.mem (authority + ABI.accIsSignerOffset) = 0 →
+      (SplTokenSpecs.accCallerSigner s authority = false →
         pdaDerive (pda3SeedsBytes tag (readPubkey s seed) bump) s.callerProgramId =
           pubkeyToBytes (accKey s authority)) := by
   svm_symexec run

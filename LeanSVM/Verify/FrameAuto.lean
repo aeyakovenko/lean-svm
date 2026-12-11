@@ -87,15 +87,16 @@ theorem lift_spl_commit (slots : TransferSlots b) {α : Type} {handler : SolanaM
       ∃ mid after, CPI.tokenTransferChecked (b.slotPtr slots.token.val) (b.slotPtr slots.source.val)
         (b.slotPtr slots.mint.val) (b.slotPtr slots.destination.val)
         (b.slotPtr slots.authority.val) amount decimals mid = .ok () after ∧
-      mid.cpiHandler = hCpi ∧ 376 ≤ mid.stackSp.toNat ∧ mid.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
+      mid.cpiHandler = hCpi ∧ mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges ∧
+      376 ≤ mid.stackSp.toNat ∧ mid.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
       MemStackOr sPre mid (dirtyData b dirty) ∧ MemStackOr after final (dirtyData b dirty))
     (hRun : handler sPre = .ok r sPost)
     (hw : ∀ i ∈ dirty, WritableSlot b i)
     (hCover : CommitCoverage b (slots.source :: slots.destination :: dirty))
     (hCleanSrc : slots.source ∉ dirty) (hCleanDst : slots.destination ∉ dirty) :
     TransferFrame b dirty sPost slots amount ∧ b.key slots.authority ∈ signers := by
-  obtain ⟨mid, after, hTransfer, hHandler, hRoom, hStack, hPrefix, hTail⟩ := spec sPost hRun
-  exact splTransfer_of_memStackOr slots hPol hHandler hPre hPrefix hTail hw hCover.covers
+  obtain ⟨mid, after, hTransfer, hHandler, hPriv, hRoom, hStack, hPrefix, hTail⟩ := spec sPost hRun
+  exact splTransfer_of_memStackOr slots hPol hHandler hPriv hPre hPrefix hTail hw hCover.covers
     hCleanSrc hCleanDst hRoom hStack hTransfer
 
 end Commit

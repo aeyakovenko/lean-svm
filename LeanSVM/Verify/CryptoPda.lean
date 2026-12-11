@@ -1106,8 +1106,9 @@ theorem cpiSignedBySeeds_implies_offCurve
 /-- **PDD Genesis Theorem 2 (`nonSigner_cpi_requires_pda_and_offCurve`)**:
     Under Agave's `cpiPrivilegesValid mem inv = true`, whenever a CPI `SolAccountMeta` `m`
     requests signer privilege (`m.isSigner = true`) for an account whose matching `SolAccountInfo`
-    `info` is NOT a transaction signer (`info.isSigner = false`), the account MUST be validly
-    signed by PDA seeds (`cpiSignedBySeeds = true`) AND MUST lie OFF the Ed25519 curve
+    `info` has no caller signer privilege (`cpiCallerPrivileges ... .1 = false`, which subsumes
+    `info.isSigner = false` under the new `callerSlotPrivileges` guard), the account MUST be
+    validly signed by PDA seeds (`cpiSignedBySeeds = true`) AND MUST lie OFF the Ed25519 curve
     (`ConcreteIsOffCurvePda (memReadPubkey mem info.keyPtr)`). -/
 theorem nonSigner_cpi_requires_pda_and_offCurve
     {mem : UInt64 → UInt8} {inv : CpiInvocation} {m : CpiAccountMeta} {info : CpiAccountInfo}
@@ -1115,7 +1116,8 @@ theorem nonSigner_cpi_requires_pda_and_offCurve
     (hm : m ∈ decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)
     (hmSig : m.isSigner = true)
     (hFind : inv.infos.find? (fun i => memEq32 mem i.keyPtr m.pubkeyPtr) = some info)
-    (hNotSig : info.isSigner = false) :
+    (_hNotSig : info.isSigner = false)
+    (hCaller : (cpiCallerPrivileges inv.callerSlotPrivileges mem info).1 = false) :
     cpiSignedBySeeds mem inv.callerProgramId info.keyPtr inv.seedsPtr inv.seedsLen = true ∧
     ConcreteIsOffCurvePda (memReadPubkey mem info.keyPtr) := by
   have hMetasNe0 : (inv.metasLen == 0) = false := by
@@ -1132,25 +1134,48 @@ theorem nonSigner_cpi_requires_pda_and_offCurve
     · simp only [hMetasNe0, Bool.false_eq_true, ↓reduceIte, List.all_eq_true] at hPriv
       have hmOk := hPriv m hm
       rw [hFind] at hmOk
-      simp only [hmSig, hNotSig, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hmOk
-      exact ⟨hmOk.2, cpiSignedBySeeds_implies_offCurve hmOk.2⟩
+      simp only [hmSig, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hmOk
+      have hSeeds : cpiSignedBySeeds mem inv.callerProgramId info.keyPtr inv.seedsPtr inv.seedsLen = true := by
+        cases hOr : (cpiCallerPrivileges inv.callerSlotPrivileges mem info).1 ||
+            cpiSignedBySeeds mem inv.callerProgramId info.keyPtr inv.seedsPtr inv.seedsLen with
+        | false =>
+          have h2 := hmOk.2
+          rw [hOr] at h2
+          cases h2
+        | true =>
+          simp only [Bool.or_eq_true] at hOr
+          cases hOr with
+          | inl hC =>
+            rw [hCaller] at hC
+            cases hC
+          | inr hS => exact hS
+      exact ⟨hSeeds, cpiSignedBySeeds_implies_offCurve hSeeds⟩
 
 /-- **Callee-Signer Corollary (`nonSigner_cpiCalleeIsSigner_requires_pda_and_offCurve`)**:
-    When `cpiCalleeIsSigner mem inv idx info = true` and `info.isSigner = false`, the account
-    is provably PDA-signed AND off-curve (`ConcreteIsOffCurvePda (memReadPubkey mem info.keyPtr)`). -/
+    When `cpiCalleeIsSigner mem inv idx info = true` and the caller holds no signer privilege
+    (`cpiCallerPrivileges ... .1 = false`, subsuming `info.isSigner = false` under the new
+    `callerSlotPrivileges` guard), the account is provably PDA-signed AND off-curve
+    (`ConcreteIsOffCurvePda (memReadPubkey mem info.keyPtr)`). -/
 theorem nonSigner_cpiCalleeIsSigner_requires_pda_and_offCurve
     {mem : UInt64 → UInt8} {inv : CpiInvocation} {idx : Nat} {info : CpiAccountInfo}
-    (hNotSig : info.isSigner = false)
+    (_hNotSig : info.isSigner = false)
+    (hCaller : (cpiCallerPrivileges inv.callerSlotPrivileges mem info).1 = false)
     (hCalleeSig : cpiCalleeIsSigner mem inv idx info = true) :
     cpiSignedBySeeds mem inv.callerProgramId info.keyPtr inv.seedsPtr inv.seedsLen = true ∧
     ConcreteIsOffCurvePda (memReadPubkey mem info.keyPtr) := by
   unfold cpiCalleeIsSigner at hCalleeSig
-  simp only [hNotSig, Bool.false_or] at hCalleeSig
   split at hCalleeSig
   · cases hCalleeSig
   · split at hCalleeSig
     · simp only [Bool.and_eq_true] at hCalleeSig
-      exact ⟨hCalleeSig.2, cpiSignedBySeeds_implies_offCurve hCalleeSig.2⟩
+      have hSeeds : cpiSignedBySeeds mem inv.callerProgramId info.keyPtr inv.seedsPtr inv.seedsLen = true := by
+        simp only [Bool.or_eq_true] at hCalleeSig
+        cases hCalleeSig.2 with
+        | inl hC =>
+          rw [hCaller] at hC
+          cases hC
+        | inr hS => exact hS
+      exact ⟨hSeeds, cpiSignedBySeeds_implies_offCurve hSeeds⟩
     · cases hCalleeSig
 
 private theorem list_find?_eq_some {α : Type} {p : α → Bool} :
@@ -1174,7 +1199,9 @@ theorem nonSigner_cpi_meta_requires_offCurve
     (hPriv : cpiPrivilegesValid mem inv = true)
     (hm : m ∈ decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)
     (hmSig : m.isSigner = true)
-    (hAllNotSig : ∀ info ∈ inv.infos, memEq32 mem info.keyPtr m.pubkeyPtr = true → info.isSigner = false) :
+    (hAllNotSig : ∀ info ∈ inv.infos, memEq32 mem info.keyPtr m.pubkeyPtr = true → info.isSigner = false)
+    (hAllCaller : ∀ info ∈ inv.infos, memEq32 mem info.keyPtr m.pubkeyPtr = true →
+      (cpiCallerPrivileges inv.callerSlotPrivileges mem info).1 = false) :
     ConcreteIsOffCurvePda (memReadPubkey mem m.pubkeyPtr) := by
   have hMetasNe0 : (inv.metasLen == 0) = false := by
     cases h0 : (inv.metasLen == 0)
@@ -1194,7 +1221,8 @@ theorem nonSigner_cpi_meta_requires_offCurve
       | some info =>
         have ⟨hMemInfo, hEqKey⟩ := list_find?_eq_some hFind
         have hNotSig := hAllNotSig info hMemInfo hEqKey
-        have hOff := (nonSigner_cpi_requires_pda_and_offCurve hPrivCopy hm hmSig hFind hNotSig).2
+        have hCaller := hAllCaller info hMemInfo hEqKey
+        have hOff := (nonSigner_cpi_requires_pda_and_offCurve hPrivCopy hm hmSig hFind hNotSig hCaller).2
         have hPkEq : memReadPubkey mem info.keyPtr = memReadPubkey mem m.pubkeyPtr :=
           (memEq32_iff_readPubkey { SvmState.empty with mem := mem } info.keyPtr m.pubkeyPtr).mp hEqKey
         rwa [← hPkEq]

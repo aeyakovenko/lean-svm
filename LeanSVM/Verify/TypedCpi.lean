@@ -173,7 +173,7 @@ theorem cpi_preserves_other_slots
     (hSys : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok rc s')
     (hWrtConfined :
       let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-        s.callerProgramId s.txDataAllocated
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       ∀ info ∈ inv.infos, cpiMetaAllowsWrite s.mem inv info = true →
         ∃ j : Fin k, j.val ∈ dirty ∧ b.nonDup j = true ∧
           (info.infoPtr + 16).toNat + 8 ≤ STACK_MEM_HI.toNat ∧
@@ -271,7 +271,7 @@ theorem cpi_preserves_other_slot_fields
     (hSys : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok rc s')
     (hWrtConfined :
       let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-        s.callerProgramId s.txDataAllocated
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       ∀ info ∈ inv.infos, cpiMetaAllowsWrite s.mem inv info = true →
         ∃ j : Fin k, j.val ∈ dirty ∧ b.nonDup j = true ∧
           (info.infoPtr + 16).toNat + 8 ≤ STACK_MEM_HI.toNat ∧
@@ -663,9 +663,9 @@ theorem systemTransfer_ok
     (hOk : CPI.systemTransfer sysProg fromAcc toAcc lamports s = .ok () s') :
     s'.stackSp = s.stackSp - 200 ∧ s'.cpiHandler = s.cpiHandler ∧
     s'.callerProgramId = s.callerProgramId ∧ s'.slot = s.slot ∧
-    s.mem (fromAcc + ABI.accIsSignerOffset) ≠ 0 ∧
-    s.mem (fromAcc + ABI.accIsWritableOffset) ≠ 0 ∧
-    s.mem (toAcc + ABI.accIsWritableOffset) ≠ 0 ∧
+    SplTokenSpecs.accCallerSigner s fromAcc = true ∧
+    SplTokenSpecs.accCallerWritable s fromAcc = true ∧
+    SplTokenSpecs.accCallerWritable s toAcc = true ∧
     lamports.toNat ≤ (s.readU64 (fromAcc + ABI.accLamportsOffset)).toNat ∧
     (s.readU64 (toAcc + ABI.accLamportsOffset)).toNat + lamports.toNat < 2 ^ 64 ∧
     s'.readU64 (fromAcc + ABI.accLamportsOffset) = s.readU64 (fromAcc + ABI.accLamportsOffset) - lamports ∧
@@ -746,7 +746,16 @@ theorem systemTransfer_ok
       rw [writeInstruction_slot hIx, writeAccountInfo_slot hI1, writeAccountInfo_slot hI0,
           writeMeta_slot hM1, writeMeta_slot hM0]
       change sA.slot = s.slot; rw [hsA]
-    let inv := decodeCpiInvocation sPrep.mem b (b + 72) 2 0 0 sPrep.callerProgramId sPrep.txDataAllocated
+    have hPrepPriv : sPrep.callerSlotPrivileges = s.callerSlotPrivileges := by
+      rw [SplTokenSpecs.writeInstruction_callerSlotPrivileges hIx,
+          SplTokenSpecs.writeAccountInfo_callerSlotPrivileges hI1,
+          SplTokenSpecs.writeAccountInfo_callerSlotPrivileges hI0,
+          SplTokenSpecs.writeMeta_callerSlotPrivileges hM1,
+          SplTokenSpecs.writeMeta_callerSlotPrivileges hM0]
+      change sA.callerSlotPrivileges = s.callerSlotPrivileges
+      rw [hsA]
+    let inv := decodeCpiInvocation sPrep.mem b (b + 72) 2 0 0
+      sPrep.callerProgramId sPrep.txDataAllocated sPrep.callerSlotPrivileges
     have hInvProg : inv.progKeyPtr = AccountView.keyPtr sysProg := hSIx.2.2.2.2.1
     have hInvDP : inv.dataPtr = b + 184 := hSIx.2.2.2.2.2.2.2.1
     have hInvDL : inv.dataLen = 12 := hSIx.2.2.2.2.2.2.2.2.1
@@ -867,18 +876,35 @@ theorem systemTransfer_ok
       exact readU64_eq_of_memEqRange hTLamNW fun x hx =>
         hAbv x (by unfold inSpan at hx; omega)
     rw [hFLamPre] at hBalLe hFromPost; rw [hTLamPre] at hNoOv hToPost
-    have hSig0 : s.mem (fromAcc + ABI.accIsSignerOffset) ≠ 0 := fun hz => by
-      unfold cpiCalleeIsSigner at hCS0; dsimp only at hCS0
-      have hSL0 : inv.seedsLen = 0 := rfl
-      rw [hSL0, cpiSignedBySeeds_eq_false_of_zero] at hCS0
-      simp only [hz, bne_self_eq_false, Bool.false_or, Bool.and_false] at hCS0
-      split at hCS0
-      · cases hCS0
-      · split at hCS0 <;> cases hCS0
-    have hWrt0 : s.mem (fromAcc + ABI.accIsWritableOffset) ≠ 0 := fun hz => by
-      unfold cpiCalleeIsWritable at hCW0; dsimp only at hCW0; simp [hz] at hCW0
-    have hWrt1 : s.mem (toAcc + ABI.accIsWritableOffset) ≠ 0 := fun hz => by
-      unfold cpiCalleeIsWritable at hCW1; dsimp only at hCW1; simp [hz] at hCW1
+    have hSig0 : SplTokenSpecs.accCallerSigner s fromAcc = true := by
+      by_cases hSig : SplTokenSpecs.accCallerSigner s fromAcc = true
+      · exact hSig
+      · have hSigF : SplTokenSpecs.accCallerSigner s fromAcc = false := Bool.eq_false_iff.mpr hSig
+        have hF := SplTokenSpecs.accCallerSigner_false_of_cpi (s0 := s) (sPrep := sPrep)
+          (info := SplTokenSpecs.tcInfo s (b + 72) fromAcc) rfl rfl hFromLo (by omega) hAbv hSigF
+        have hF' : (cpiCallerPrivileges inv.callerSlotPrivileges sPrep.mem
+            (SplTokenSpecs.tcInfo s (b + 72) fromAcc)).1 = false := by
+          change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).1 = false
+          rw [hPrepPriv]
+          exact hF
+        have hSd := SplTokenSpecs.signedBySeeds_of_cpi_nonSigner hF' hCS0
+        have hSL0 : inv.seedsLen = 0 := rfl
+        rw [hSL0, cpiSignedBySeeds_eq_false_of_zero] at hSd
+        cases hSd
+    have hWrt0 : SplTokenSpecs.accCallerWritable s fromAcc = true := by
+      have hw := SplTokenSpecs.writable_nz_of_cpi hCW0
+      change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).2 = true at hw
+      have hw' : (cpiCallerPrivileges s.callerSlotPrivileges sPrep.mem
+          (SplTokenSpecs.tcInfo s (b + 72) fromAcc)).2 = true := by
+        rwa [← hPrepPriv]
+      exact SplTokenSpecs.accCallerWritable_of_cpi rfl rfl hFromLo (by omega) hAbv hw'
+    have hWrt1 : SplTokenSpecs.accCallerWritable s toAcc = true := by
+      have hw := SplTokenSpecs.writable_nz_of_cpi hCW1
+      change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).2 = true at hw
+      have hw' : (cpiCallerPrivileges s.callerSlotPrivileges sPrep.mem
+          (SplTokenSpecs.tcInfo s (b + 72 + 56) toAcc)).2 = true := by
+        rwa [← hPrepPriv]
+      exact SplTokenSpecs.accCallerWritable_of_cpi rfl rfl hToLo (by omega) hAbv hw'
     have hInWrt : ∀ (info : CpiAccountInfo) (acc : AccountView) (idx : Nat), info ∈ inv.infos →
         cpiCalleeIsWritable sPrep.mem inv idx info = true → info.lamportsPtr = acc + ABI.accLamportsOffset →
         (acc + ABI.accLamportsOffset).toNat + 8 ≤ 2 ^ 64 →

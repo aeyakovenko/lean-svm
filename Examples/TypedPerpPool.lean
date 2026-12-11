@@ -358,6 +358,9 @@ theorem entrypoint_deposit_chain_conserves
     (by decide) (by decide) (by decide) hTokId u.pool_some u.pool_writable (by rw [u.pool_size]; decide)
     (hK2 ▸ hUserAta) (hK3 ▸ hVaultAta) hUserInit hVaultInit hUserDel0 hUserNonNat (hOrMint ▸ hMintSz)
     hPreMid (by decide) (by decide) (by decide) (by rw [hsMidDef]; exact hHand)
+    (by
+      rw [hsMidDef]
+      rfl)
     (by rw [hsMidDef]; change 376 ≤ STACK_MEM_HI.toNat; decide)
     (by rw [hsMidDef]; change STACK_MEM_HI.toNat ≤ STACK_MEM_HI.toNat; decide) hCpiOk
   have ⟨hPreHdr, _, hPreSlots⟩ := poolLayout.readBytes_pre u.tx (u.allNonDup ⟨1, by decide⟩) (by rw [hOrP, u.pool_size]; decide)

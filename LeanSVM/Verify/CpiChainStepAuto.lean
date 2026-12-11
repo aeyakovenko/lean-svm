@@ -24,7 +24,7 @@ def CalleeContract.Admitted (C : CalleeContract) (caller : Pubkey) (mem : Memory
   isProgInv C.programId mem inv ∧ inv.callerProgramId = pubkeyToBytes caller ∧
     (∃ m info, (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[C.authorityMeta]? = some m ∧
       cpiMetaInfo mem inv C.authorityMeta = some info ∧ cpiInfoKey mem info = C.authority ∧
-      m.isSigner = true ∧ info.isSigner = false ∧
+      m.isSigner = true ∧ (cpiCallerPrivileges inv.callerSlotPrivileges mem info).1 = false ∧
       cpiSignedBySeeds mem inv.callerProgramId info.keyPtr inv.seedsPtr inv.seedsLen = true) ∧ C.Pre mem inv
 
 /-- A canonical account slot includes its header and its permitted realloc window. -/
@@ -147,7 +147,8 @@ structure Bindings (C : CalleeContract) (b : TxSlotBundle c ms sg ix caller n) (
   sender : s.callerProgramId = pubkeyToBytes caller
   signer : ∃ m, (expectedCpiMetasList q.entries)[C.authorityMeta]? = some m ∧ m.isSigner = true
   authority : ∀ u, q.Wire s u → ∀ info, cpiMetaInfo u.mem ((q.call s).inv u) C.authorityMeta = some info →
-    cpiInfoKey u.mem info = C.authority ∧ info.isSigner = false
+    cpiInfoKey u.mem info = C.authority ∧
+      (cpiCallerPrivileges ((q.call s).inv u).callerSlotPrivileges u.mem info).1 = false
   pre : ∀ u, q.Wire s u → C.Pre u.mem ((q.call s).inv u)
 
 theorem Bindings.header {q : SignedInvoke} {s a} (site : q.Bindings C b s) (ha : a ∈ q.program :: q.views) :
@@ -164,7 +165,10 @@ theorem admitted {q : SignedInvoke} {s u t : SvmState} (site : q.Bindings C b s)
   rw [← wire.metas] at idx
   obtain ⟨info, resolved, rights⟩ := resolveMeta ok.privileges idx
   obtain ⟨auth, outer⟩ := site.authority u wire info resolved
-  have seeds := (rights.signer signer).resolve_left (by rw [outer]; decide)
+  have seeds := (rights.signer signer).resolve_left (by
+    rw [outer]
+    intro h
+    cases h)
   exact ⟨⟨congrArg Pubkey.w0 key, congrArg Pubkey.w1 key, congrArg Pubkey.w2 key, congrArg Pubkey.w3 key⟩,
     wire.caller.trans site.sender, ⟨m, info, idx, resolved, auth, signer, outer, seeds⟩, site.pre u wire⟩
 

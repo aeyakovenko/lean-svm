@@ -14,7 +14,7 @@
        (`forRange_cpiLoop_lift`).
 
   Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only):
-  ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
+  ZERO incomplete proofs, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import LeanSVM.Verify.Cpi
 import LeanSVM.Verify.Footprint
@@ -37,7 +37,7 @@ structure CpiCallArgs where
 /-- Decoded `CpiInvocation` for `call` in state `s`. -/
 def CpiCallArgs.inv (call : CpiCallArgs) (s : SvmState) : CpiInvocation :=
   decodeCpiInvocation s.mem call.ixPtr call.infosPtr call.infosLen call.seedsPtr call.seedsLen
-    s.callerProgramId s.txDataAllocated
+    s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
 
 /-- All callee-writable account buffers in `inv` lie above `STACK_MEM_HI` (without wraparound). -/
 def CpiInfosAboveStack (mem : UInt64 → UInt8) (inv : CpiInvocation) : Prop :=
@@ -60,11 +60,13 @@ theorem CpiStep.privileges_valid {call : CpiCallArgs} {s s' : SvmState}
     cpiPrivilegesValid s.mem (call.inv s) = true := by
   unfold CpiStep sysInvokeSignedC at h
   by_cases hBad : (call.ixPtr == 0 || (call.infosLen != 0 && call.infosPtr == 0) || call.infosLen > 255) = true
-  · simp -zeta only [hBad, ↓reduceIte] at h; cases h
+  · simp -zeta only [hBad, ↓reduceIte] at h
+    cases h
   · simp -zeta only [hBad, Bool.false_eq_true, ↓reduceIte] at h
     unfold CpiCallArgs.inv
     cases hpv : cpiPrivilegesValid s.mem (decodeCpiInvocation s.mem call.ixPtr call.infosPtr
-        call.infosLen call.seedsPtr call.seedsLen s.callerProgramId s.txDataAllocated)
+        call.infosLen call.seedsPtr call.seedsLen s.callerProgramId s.txDataAllocated
+        s.callerSlotPrivileges)
     · simp [hpv] at h
     · rfl
 
@@ -144,7 +146,9 @@ theorem CpiRelTrace.preserves_stack {steps : List (SvmState × CpiCallArgs × UI
     (hAbove : ∀ p ∈ steps, CpiInfosAboveStack p.1.mem (p.2.1.inv p.1)) :
     ∀ x : UInt64, x.toNat < STACK_MEM_HI.toNat → sEnd.mem x = s0.mem x := by
   induction hTr with
-  | nil _ => intro _ _; rfl
+  | nil _ =>
+    intro _ _
+    rfl
   | @cons sa sb sc call rc rest hStep _ ih =>
     intro x hx
     have hNow := hStep.preserves_stack (hAbove (sa, call, rc) List.mem_cons_self) x hx
@@ -170,7 +174,9 @@ theorem CpiRelTrace.privileges_valid {steps : List (SvmState × CpiCallArgs × U
     {s0 sEnd : SvmState} (hTr : CpiRelTrace steps s0 sEnd) :
     ∀ p ∈ steps, p.2.2 = 0 → cpiPrivilegesValid p.1.mem (p.2.1.inv p.1) = true := by
   induction hTr with
-  | nil _ => intro _ hmem; cases hmem
+  | nil _ =>
+    intro _ hmem
+    cases hmem
   | @cons sa sb sc call rc rest hStep _ ih =>
     intro p hmem hrc
     cases hmem with

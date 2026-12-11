@@ -1188,7 +1188,7 @@ theorem splTransfer_bundle_preserves_slot
     (splBalance s (b.slotPtr iDst.val)).toNat + amt.toNat < 2 ^ 64 ∧
     splBalance s' (b.slotPtr iSrc.val) = splBalance s (b.slotPtr iSrc.val) - amt ∧
     splBalance s' (b.slotPtr iDst.val) = splBalance s (b.slotPtr iDst.val) + amt ∧
-    s.mem (b.slotPtr iAuth.val + ABI.accIsSignerOffset) ≠ 0 := by
+    SplTokenSpecs.accCallerSigner s (b.slotPtr iAuth.val) = true := by
   have hTok := b.slot_hdr_info_of_unchanged hNdTok (b.hdr_unchanged_of_inDirtyDataSlots hPre hNdTok)
   have hSrc := b.slot_hdr_info_of_unchanged hNdSrc (b.hdr_unchanged_of_inDirtyDataSlots hPre hNdSrc)
   have hMint := b.slot_hdr_info_of_unchanged hNdMint (b.hdr_unchanged_of_inDirtyDataSlots hPre hNdMint)
@@ -1386,6 +1386,7 @@ theorem splTransfer_bundle_commitTx
     (hCleanTok : iTok.val ∉ dirty) (hCleanSrc : iSrc.val ∉ dirty)
     (hCleanMint : iMint.val ∉ dirty) (hCleanDst : iDst.val ∉ dirty) (hCleanAuth : iAuth.val ∉ dirty)
     (hHand : sMid.cpiHandler = hCpi)
+    (hPriv : sMid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
     (hSpLo : 376 ≤ sMid.stackSp.toNat) (hSpHi : sMid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     {amt : UInt64} {dec : UInt8}
     (hOk : CPI.tokenTransferChecked (b.slotPtr iTok.val) (b.slotPtr iSrc.val)
@@ -1437,7 +1438,8 @@ theorem splTransfer_bundle_commitTx
       hAgreeSrc := hAg iSrc 253 hNdSrc hCleanSrc (by rw [hOrS, hSrcInit.2.1]; omega)
       hAgreeMint := hAg iMint 170 hNdMint hCleanMint (by omega)
       hAgreeDst := hAg iDst 253 hNdDst hCleanDst (by rw [hOrD, hDstInit.2.1]; omega)
-      hAgreeAuth := hAg iAuth 88 hNdAuth hCleanAuth (by omega) }
+      hAgreeAuth := hAg iAuth 88 hNdAuth hCleanAuth (by omega)
+      hPriv := hPriv }
   have hC := SplTokenSpecs.commitTx_tokenTransferChecked_ok b.hB hPol S hHand hSpLo hSpHi hOk
   exact ⟨hC.1, hC.2.1, hC.2.2.1⟩
 
@@ -1467,6 +1469,7 @@ theorem splTransfer_bundle_structArray_commitTx
     (hPre : MemStackOr b.sPre sMid (b.inDirtyDataSlots [iTarget.val]))
     (hCleanTok : iTok.val ≠ iTarget.val) (hCleanMint : iMint.val ≠ iTarget.val) (hCleanAuth : iAuth.val ≠ iTarget.val)
     (hHand : sMid.cpiHandler = hCpi)
+    (hPriv : sMid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
     (hSpLo : 376 ≤ sMid.stackSp.toNat) (hSpHi : sMid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     {amt : UInt64} {dec : UInt8}
     (hOk : CPI.tokenTransferChecked (b.slotPtr iTok.val) (b.slotPtr iSrc.val)
@@ -1567,7 +1570,8 @@ theorem splTransfer_bundle_structArray_commitTx
       hAgreeMint := hAg iMint 170 hNdMint (by simpa using hCleanMint) (by omega)
       hAgreeDst := hAg iDst 253 hNdDst (by intro hm; exact hNeTD (Fin.ext (List.mem_singleton.mp hm)).symm)
         (by rw [hOrD, hDstInit.2.1]; omega)
-      hAgreeAuth := hAg iAuth 88 hNdAuth (by simpa using hCleanAuth) (by omega) }
+      hAgreeAuth := hAg iAuth 88 hNdAuth (by simpa using hCleanAuth) (by omega)
+      hPriv := hPriv }
   have hC := SplTokenSpecs.commitTx_tokenTransferChecked_ok b.hB hPol S hHand hSpLo hSpHi hOk
   refine ⟨hC.1, ⟨tgt', hTgtC, hTgtO, hTgtS, hTgtE, hTgtH, hTgtL⟩, hC.2.1, hC.2.2.1, ?_⟩
   intro key a hkT hkS hkD hGet

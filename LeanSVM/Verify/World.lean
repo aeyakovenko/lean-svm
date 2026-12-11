@@ -310,7 +310,14 @@ def serializeTx (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
     callerProgramId     := pubkeyToBytes progId
     txDataAllocated     := 0
     cpiHandler          := defaultCpiHandler
-    cpiTrace            := [] }
+    cpiTrace            := []
+    callerSlotPrivileges := fun p =>
+      let specs := txAccSpecs c metas signers
+      let idxs := List.range specs.length
+      (idxs.find? fun i => p == accPtr ACC_MEM_LO specs i + ABI.accLamportsOffset).bind fun i =>
+        match specs[i]? with
+        | some spec => if spec.isDup then none else some (spec.isSigner != 0, spec.isWritable != 0)
+        | none => none }
 
 /-! #### Soundness Theorems for `serializeTx`: `ValidSerializedInput` & Signer Unforgeability -/
 

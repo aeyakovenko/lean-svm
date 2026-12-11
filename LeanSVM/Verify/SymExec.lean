@@ -959,7 +959,7 @@ theorem step_zeroWords {base off n : UInt64} {f : Unit → SolanaM β}
 /-- The exact writeback window enforced by the CPI runtime for this invocation. -/
 def cpiWriteback (s : SvmState) (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64) (p : Ptr) : Prop :=
   let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-    s.callerProgramId s.txDataAllocated
+    s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
   cpiAddrWritable s.mem (s.cpiHandler s.mem inv).2 inv p = true
 
 /-- Keep the return code and runtime writeback frame. A nonzero code preserves the entire input state. -/
@@ -967,7 +967,8 @@ theorem step_sysInvokeSignedC {ip ap al sp sl : UInt64} {f : UInt64 → SolanaM 
     (h : (sysInvokeSignedC ip ap al sp sl >>= f) s = .ok r s') :
     ∃ rc s₁, sysInvokeSignedC ip ap al sp sl s = .ok rc s₁ ∧ (rc ≠ 0 → s₁ = s) ∧
       (rc = 0 →
-        let inv := decodeCpiInvocation s.mem ip ap al sp sl s.callerProgramId s.txDataAllocated
+        let inv := decodeCpiInvocation s.mem ip ap al sp sl
+          s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
         ip ≠ 0 ∧ al ≤ 255 ∧ cpiPrivilegesValid s.mem inv = true) ∧
       SymFrame (cpiWriteback s ip ap al sp sl) s s₁ ∧
       MathSpecs.StackStep s s₁ 0 ∧ f rc s₁ = .ok r s' := by

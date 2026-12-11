@@ -248,7 +248,7 @@ theorem sysInvokeSignedC_preserves_caller_frame
     (hstep : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok rc s')
     (hAccsAboveStack :
       let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-        s.callerProgramId s.txDataAllocated
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       ∀ info ∈ inv.infos,
         cpiMetaAllowsWrite s.mem inv info = true →
         STACK_MEM_HI.toNat ≤ info.lamportsPtr.toNat ∧ info.lamportsPtr.toNat + 8 ≤ 2 ^ 64 ∧

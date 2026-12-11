@@ -187,13 +187,20 @@ theorem cpiCalleeIsWritable_implies_cpiMetaAllowsWrite (mem : UInt64 → UInt8)
     (inv : CpiInvocation) (idx : Nat) (info : CpiAccountInfo)
     (h : cpiCalleeIsWritable mem inv idx info = true) :
     cpiMetaAllowsWrite mem inv info = true := by
-  unfold cpiCalleeIsWritable at h; unfold cpiMetaAllowsWrite
-  by_cases hBad : (!info.isWritable || inv.metasLen == 0 || inv.metasPtr == 0) = true
-  · simp [hBad] at h
-  · simp only [hBad, Bool.false_eq_true, ↓reduceIte] at h ⊢
+  unfold cpiCalleeIsWritable at h
+  unfold cpiMetaAllowsWrite
+  cases hBad : (!(cpiCallerPrivileges inv.callerSlotPrivileges mem info).2 ||
+      inv.metasLen == 0 || inv.metasPtr == 0) with
+  | false =>
+    simp only [hBad] at h ⊢
     cases hGet : (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[idx]? with
     | none => simp [hGet] at h
-    | some m => rw [hGet] at h; exact list_any_of_getElem? hGet h
+    | some m =>
+      rw [hGet] at h
+      exact list_any_of_getElem? hGet h
+  | true =>
+    simp only [hBad, ↓reduceIte] at h
+    cases h
 
 /-- **General Agave CPI Runtime Policy (`CpiPolicy progId h`)**:
     Models ANY Agave-valid CPI handler `h : CpiHandler` executed inside `progId`:
@@ -516,9 +523,11 @@ private theorem splProgMatch_eq_false_of_not_spl {mem : UInt64 → UInt8} {inv :
 
 /-- C8 (Read-only caller cannot be escalated): `info.isWritable = false → cpiMetaAllowsWrite = false`. -/
 theorem cpiMetaAllowsWrite_false_of_caller_ro (mem : UInt64 → UInt8)
-    (inv : CpiInvocation) (info : CpiAccountInfo) (hRO : info.isWritable = false) :
+    (inv : CpiInvocation) (info : CpiAccountInfo)
+    (hRO : (cpiCallerPrivileges inv.callerSlotPrivileges mem info).2 = false) :
     cpiMetaAllowsWrite mem inv info = false := by
-  unfold cpiMetaAllowsWrite; simp [hRO]
+  unfold cpiMetaAllowsWrite
+  simp [hRO]
 
 /-- If every writable meta in `decodeCpiMetas` has a different pubkey from `info.keyPtr`,
     then `cpiMetaAllowsWrite mem inv info = false`. -/
@@ -528,12 +537,14 @@ theorem cpiMetaAllowsWrite_false_of_metas_not_writable (mem : UInt64 → UInt8)
       m.isWritable = true → memEq32 mem info.keyPtr m.pubkeyPtr = false) :
     cpiMetaAllowsWrite mem inv info = false := by
   unfold cpiMetaAllowsWrite
-  by_cases hBad : (!info.isWritable || inv.metasLen == 0 || inv.metasPtr == 0) = true
-  · simp [hBad]
+  by_cases hBad : (!(cpiCallerPrivileges inv.callerSlotPrivileges mem info).2 ||
+      inv.metasLen == 0 || inv.metasPtr == 0) = false
   · simp only [hBad, Bool.false_eq_true, ↓reduceIte, List.any_eq_false]
-    intro m hm hc
-    simp only [Bool.and_eq_true] at hc
-    rw [h m hm hc.1] at hc; cases hc.2
+    intro m hm
+    cases hw : m.isWritable with
+    | false => simp
+    | true => simp [h m hm hw]
+  · simp [hBad]
 
 /-- If `cpiMetaAllowsWrite = false`, then `cpiCalleeIsWritable` is `false` at every meta index. -/
 theorem cpiCalleeIsWritable_false_of_metaAllowsWrite_false (mem : UInt64 → UInt8)

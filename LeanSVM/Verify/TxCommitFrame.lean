@@ -462,9 +462,10 @@ private theorem transfer_geometry (slots : TransferSlots b) {sMid : SvmState}
 
 private theorem transfer_readback (hnd : b.nonDup i = true) (hClean : i ∉ dirty)
     {sMid sAfter : SvmState}
+    (hPriv : sMid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
     (hPre : MemStackOr b.sPre sMid (dirtyData b dirty))
     (hTail : MemStackOr sAfter sPost (dirtyData b dirty))
-    (hWritable : sMid.mem (b.slotPtr i.val + ABI.accIsWritableOffset) ≠ 0)
+    (hWritable : SplTokenSpecs.accCallerWritable sMid (b.slotPtr i.val) = true)
     (hOwnerMid : accOwner sMid (b.slotPtr i.val) = splTokenProgId)
     (hOwnerAfter : accOwner sAfter (b.slotPtr i.val) = splTokenProgId)
     (hLenMid : sMid.readU64 (b.slotPtr i.val + ABI.accDataLenOffset) = 165)
@@ -476,14 +477,10 @@ private theorem transfer_readback (hnd : b.nonDup i = true) (hClean : i ∉ dirt
   have hv := header_span b hnd
   have hHead := b.hdr_unchanged_of_inDirtyDataSlots hPre hnd
   have hHeadTail := hTail.accMemUnchanged hv (fun _ hx => header_not_dirtyData hnd hx)
-  have hs := b.slot_info hnd
   have hInfo := b.slot_hdr_info_of_unchanged hnd hHead
-  have hWrite := hHead.readU8 (off := ABI.accIsWritableOffset) hv (by decide)
   have hW : metaIsWritable metas (b.key i) = true :=
-    hs.2.2.2.2.2.2.2.2.1.mp (by
-      change b.sPre.readU8 (b.slotPtr i.val + ABI.accIsWritableOffset) ≠ 0
-      rw [hWrite]
-      exact hWritable)
+    (SplTokenSpecs.accCallerWritable_iff_metaIsWritable c metas signers ix progId b.hB hPriv
+      (Nat.lt_of_lt_of_le i.isLt b.hLen) (b.hNonDup i hnd)).mp hWritable
   have hOwner : accOwner sPost (b.slotPtr i.val) = (b.acct i).owner := by
     have hEq := hHeadTail.readPubkey (off := ABI.accOwnerOffset) hv (by decide)
     change accOwner sAfter (b.slotPtr i.val) = accOwner sPost (b.slotPtr i.val) at hEq
@@ -612,6 +609,7 @@ theorem splTransfer_of_memStackOr (slots : TransferSlots b)
     {sPre sMid sAfter : SvmState} {hCpi : VerifyCpiHandler}
     {amount : UInt64} {decimals : UInt8}
     (hPol : CpiPolicyAgave progId hCpi) (hHandler : sMid.cpiHandler = hCpi)
+    (hPriv : sMid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
     (hPre : sPre.mem = b.sPre.mem)
     (hPrefix : MemStackOr sPre sMid (dirtyData b dirty))
     (hTail : MemStackOr sAfter sPost (dirtyData b dirty))
@@ -632,18 +630,14 @@ theorem splTransfer_of_memStackOr (slots : TransferSlots b)
     SplTokenSpecs.tokenTransferChecked_general_ok hPol hHandler hRoom hStack tokLo tokNW tokId
       srcLo srcNW dstLo dstNW mintLo mintNW authLo authNW distinct disjoint hRun
   refine ⟨transfer_commit slots hw hAbsent hCleanSrc hCleanDst hPrefix hTail frame
-    (transfer_readback slots.source_nonDup hCleanSrc hPrefix hTail srcWritable
+    (transfer_readback slots.source_nonDup hCleanSrc hPriv hPrefix hTail srcWritable
       srcOwnerMid srcOwnerAfter srcLenMid srcLenAfter)
-    (transfer_readback slots.destination_nonDup hCleanDst hPrefix hTail dstWritable
+    (transfer_readback slots.destination_nonDup hCleanDst hPriv hPrefix hTail dstWritable
       dstOwnerMid dstOwnerAfter dstLenMid dstLenAfter)
     debit credit srcAmount dstAmount, ?_⟩
-  have hnd := slots.authority_nonDup
-  have hHeader := b.hdr_unchanged_of_inDirtyDataSlots hPrefix hnd
-  have hs := hHeader.readU8 (off := ABI.accIsSignerOffset) (header_span b hnd) (by decide)
-  apply (b.slot_info hnd).2.2.2.2.2.2.2.1.mp
-  change b.sPre.readU8 (b.slotPtr slots.authority.val + ABI.accIsSignerOffset) ≠ 0
-  rw [hs]
-  exact signed
+  exact (SplTokenSpecs.accCallerSigner_iff_mem_signers c metas signers ix progId b.hB hPriv
+    (Nat.lt_of_lt_of_le slots.authority.isLt b.hLen)
+    (b.hNonDup slots.authority slots.authority_nonDup)).mp signed
 
 
 /-- Lift a whole handler's successful run using its phase spec. The first and last
@@ -656,15 +650,16 @@ theorem handler_lift_splTransfer (slots : TransferSlots b)
       ∃ mid after, CPI.tokenTransferChecked (b.slotPtr slots.token.val) (b.slotPtr slots.source.val)
         (b.slotPtr slots.mint.val) (b.slotPtr slots.destination.val)
         (b.slotPtr slots.authority.val) amount decimals mid = .ok () after ∧
-      mid.cpiHandler = hCpi ∧ 376 ≤ mid.stackSp.toNat ∧ mid.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
+      mid.cpiHandler = hCpi ∧ mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges ∧
+      376 ≤ mid.stackSp.toNat ∧ mid.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
       MemStackOr sPre mid (dirtyData b dirty) ∧ MemStackOr after final (dirtyData b dirty))
     (hRun : handler sPre = .ok () sPost)
     (hw : ∀ j ∈ dirty, WritableSlot b j)
     (hAbsent : CoversAbsentWritable b (slots.source :: slots.destination :: dirty))
     (hCleanSrc : slots.source ∉ dirty) (hCleanDst : slots.destination ∉ dirty) :
     TransferFrame b dirty sPost slots amount ∧ b.key slots.authority ∈ signers := by
-  obtain ⟨mid, after, hCpi, hHandler, hRoom, hStack, hPrefix, hTail⟩ := spec sPost hRun
-  exact splTransfer_of_memStackOr slots hPol hHandler hPre hPrefix hTail hw hAbsent
+  obtain ⟨mid, after, hCpi, hHandler, hPriv, hRoom, hStack, hPrefix, hTail⟩ := spec sPost hRun
+  exact splTransfer_of_memStackOr slots hPol hHandler hPriv hPre hPrefix hTail hw hAbsent
     hCleanSrc hCleanDst hRoom hStack hCpi
 
 /-- The PDA-signed transfer uses the same commit frame and connects the unsigned
@@ -673,6 +668,7 @@ theorem splTransferSigned_of_memStackOr (slots : TransferSlots b)
     {sPre sMid sAfter : SvmState} {hCpi : VerifyCpiHandler}
     {amount : UInt64} {decimals : UInt8} {tag : UInt32} {seed : Ptr} {bump : UInt8}
     (hPol : CpiPolicyAgave progId hCpi) (hHandler : sMid.cpiHandler = hCpi)
+    (hPriv : sMid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
     (hPre : sPre.mem = b.sPre.mem)
     (hPrefix : MemStackOr sPre sMid (dirtyData b dirty))
     (hTail : MemStackOr sAfter sPost (dirtyData b dirty))
@@ -697,22 +693,20 @@ theorem splTransferSigned_of_memStackOr (slots : TransferSlots b)
     SplTokenSpecs.tokenTransferCheckedSigned_general_ok hPol hHandler hRoom hStack tokLo tokNW tokId
       srcLo srcNW dstLo dstNW mintLo mintNW authLo authNW hSeedLo hSeedNW distinct disjoint hRun
   refine ⟨transfer_commit slots hw hAbsent hCleanSrc hCleanDst hPrefix hTail frame
-    (transfer_readback slots.source_nonDup hCleanSrc hPrefix hTail srcWritable
+    (transfer_readback slots.source_nonDup hCleanSrc hPriv hPrefix hTail srcWritable
       srcOwnerMid srcOwnerAfter srcLenMid srcLenAfter)
-    (transfer_readback slots.destination_nonDup hCleanDst hPrefix hTail dstWritable
+    (transfer_readback slots.destination_nonDup hCleanDst hPriv hPrefix hTail dstWritable
       dstOwnerMid dstOwnerAfter dstLenMid dstLenAfter)
     debit credit srcAmount dstAmount, fun hNotSign => ?_⟩
   have hnd := slots.authority_nonDup
   have hHeader := b.hdr_unchanged_of_inDirtyDataSlots hPrefix hnd
   rw [← (b.slot_hdr_info_of_unchanged hnd hHeader).1]
   apply signed
-  apply Classical.byContradiction
-  intro hNe
+  apply Bool.eq_false_iff.mpr
+  intro hSig
   apply hNotSign
-  apply (b.slot_info hnd).2.2.2.2.2.2.2.1.mp
-  change b.sPre.readU8 (b.slotPtr slots.authority.val + ABI.accIsSignerOffset) ≠ 0
-  rw [hHeader.readU8 (off := ABI.accIsSignerOffset) (header_span b hnd) (by decide)]
-  exact hNe
+  exact (SplTokenSpecs.accCallerSigner_iff_mem_signers c metas signers ix progId b.hB hPriv
+    (Nat.lt_of_lt_of_le slots.authority.isLt b.hLen) (b.hNonDup _ hnd)).mp hSig
 
 /-- Reuse a CPI-free spec proved under the default handler for an execution with an
     arbitrary serialized CPI handler. -/

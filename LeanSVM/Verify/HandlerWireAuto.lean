@@ -892,14 +892,19 @@ theorem spl_conservation {src dst : Fin n} {mint auth : AccountView} {amt : UInt
       ((tx.commit t).acctOrEmpty (w.b.key dst)).splAmount.toNat
       = (w.b.acct src).splAmount.toNat + (w.b.acct dst).splAmount.toNat := by
   have post := ofSplTransfer w spl
-  have transport (i : Fin n) (wr : s.mem (w.b.slotPtr i.val + ABI.accIsWritableOffset) ≠ 0)
+  have transport (i : Fin n) (wr : SplTokenSpecs.accCallerWritable s (w.b.slotPtr i.val) = true)
       (len : s.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset) = 165) :
       ((tx.commit t).acctOrEmpty (w.b.key i)).splAmount = splBalance t (w.b.slotPtr i.val) ∧
         splBalance s (w.b.slotPtr i.val) = (w.b.acct i).splAmount := by
     have size := (congrArg UInt64.toNat len).symm.trans (w.len_pre i)
     have fit : 72 ≤ (w.b.acct i).data.size := size ▸ (by decide : 72 ≤ (165 : UInt64).toNat)
-    have atView : s.mem (views i + ABI.accIsWritableOffset) ≠ 0 := w.cursor i ▸ wr
-    exact ⟨WireCommitPost.readSplBalance w post i ((w.writable i).mp atView) fit, w.splBalance_pre i fit⟩
+    have hPriv : s.callerSlotPrivileges =
+        (serializeTx tx.chain tx.metas tx.signers tx.ix tx.pid).callerSlotPrivileges := by
+      rw [w.parsed.state]
+      rfl
+    have hW := (SplTokenSpecs.accCallerWritable_iff_metaIsWritable tx.chain tx.metas tx.signers tx.ix tx.pid
+      w.b.hB hPriv (Nat.lt_of_lt_of_le i.isLt w.b.hLen) (w.b.hNonDup i (w.canonical i))).mp wr
+    exact ⟨WireCommitPost.readSplBalance w post i hW fit, w.splBalance_pre i fit⟩
   obtain ⟨srcPost, srcPre⟩ := transport src spl.pre.1 spl.pre.2.2.2.2.1
   obtain ⟨dstPost, dstPre⟩ := transport dst spl.pre.2.1 spl.pre.2.2.2.2.2.1
   rw [srcPost, dstPost, ← srcPre, ← dstPre]
@@ -2100,15 +2105,20 @@ theorem spl_conservation (_post : PrefixCommitPost w dirty t)
     ((tx.commit t).acctOrEmpty (w.b.key src)).splAmount.toNat +
       ((tx.commit t).acctOrEmpty (w.b.key dst)).splAmount.toNat =
       (w.b.acct src).splAmount.toNat + (w.b.acct dst).splAmount.toNat := by
-  have transport (i : Fin n) (wr : s.mem (w.b.slotPtr i.val + ABI.accIsWritableOffset) ≠ 0)
+  have transport (i : Fin n) (wr : SplTokenSpecs.accCallerWritable s (w.b.slotPtr i.val) = true)
       (len : s.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset) = 165)
       (kept : t.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset) = 165) :
       TokenCommitBridge (w.b.key i) (w.b.slotPtr i.val) (w.b.acct i)
         ((tx.commit t).acctOrEmpty (w.b.key i)) s t := by
     have size := (congrArg UInt64.toNat len).symm.trans (w.len_pre i)
     have fit : 72 ≤ (w.b.acct i).data.size := size ▸ (by decide : 72 ≤ (165 : UInt64).toNat)
-    have atView : s.mem (views i + ABI.accIsWritableOffset) ≠ 0 := w.cursor i ▸ wr
-    exact ⟨w.commitSplBalance t i ((w.writable i).mp atView) (kept ▸ (by decide : 72 ≤ (165 : UInt64).toNat)),
+    have hPriv : s.callerSlotPrivileges =
+        (serializeTx tx.chain tx.metas tx.signers tx.ix tx.pid).callerSlotPrivileges := by
+      rw [w.parsed.state]
+      rfl
+    have hW := (SplTokenSpecs.accCallerWritable_iff_metaIsWritable tx.chain tx.metas tx.signers tx.ix tx.pid
+      w.b.hB hPriv (Nat.lt_of_lt_of_le i.isLt w.b.hLen) (w.b.hNonDup i (w.canonical i))).mp wr
+    exact ⟨w.commitSplBalance t i hW (kept ▸ (by decide : 72 ≤ (165 : UInt64).toNat)),
       w.splBalance_pre i fit⟩
   have srcB := transport src spl.pre.1 spl.pre.2.2.2.2.1 spl.srcLen
   have dstB := transport dst spl.pre.2.1 spl.pre.2.2.2.2.2.1 spl.dstLen

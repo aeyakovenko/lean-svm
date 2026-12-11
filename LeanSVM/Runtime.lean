@@ -138,7 +138,7 @@ structure CpiInvocation where
   seedsLen        : UInt64
   callerProgramId : List UInt8 := List.replicate 32 0
   txDataAllocated : UInt64 := 0
-  deriving Repr, BEq
+  callerSlotPrivileges : UInt64 → Option (Bool × Bool) := fun _ => none
 
 /-- Decode `n` consecutive 16-byte `SolAccountMeta` entries starting at `metasPtr`. -/
 def decodeCpiMetas (mem : UInt64 → UInt8) (metasPtr : UInt64) : Nat → List CpiAccountMeta
@@ -169,7 +169,8 @@ def decodeCpiInfos (mem : UInt64 → UInt8) (infosPtr : UInt64) : Nat → List C
 def decodeCpiInvocation (mem : UInt64 → UInt8)
     (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64)
     (callerProgramId : List UInt8 := List.replicate 32 0)
-    (txDataAllocated : UInt64 := 0) : CpiInvocation :=
+    (txDataAllocated : UInt64 := 0)
+    (callerSlotPrivileges : UInt64 → Option (Bool × Bool) := fun _ => none) : CpiInvocation :=
   { progKeyPtr      := memReadU64 mem ixPtr
     metasPtr        := memReadU64 mem (ixPtr + 8)
     metasLen        := memReadU64 mem (ixPtr + 16)
@@ -179,7 +180,8 @@ def decodeCpiInvocation (mem : UInt64 → UInt8)
     seedsPtr        := seedsPtr
     seedsLen        := seedsLen
     callerProgramId := callerProgramId
-    txDataAllocated := txDataAllocated }
+    txDataAllocated := txDataAllocated
+    callerSlotPrivileges := callerSlotPrivileges }
 
 /-- Decode one PDA signer seed slice array (`numSeeds` × 16-byte `SolSignerSeedC [addr, len]`),
     enforcing Agave's `MAX_SEED_LEN = 32` bound on each seed. -/
@@ -222,6 +224,18 @@ def cpiSignedBySeeds (mem : UInt64 → UInt8) (callerProgId : List UInt8)
   if seedsLen == 0 || seedsLen > MAX_CPI_SIGNERS || seedsPtr == 0 then false
   else cpiSignedBySeedsLoop mem callerProgId keyPtr seedsPtr seedsLen.toNat
 
+/-- Caller (original) `(isSigner, isWritable)` for `info`: ghost `priv` keyed by
+    `lamportsPtr` (or `keyPtr`) wins, otherwise serialized header bytes at `acc+1`/`acc+2`
+    (`acc = lamportsPtr - 72`). Never reads caller-mutable `SolAccountInfo` bytes 48/49. -/
+def cpiCallerPrivileges (priv : UInt64 → Option (Bool × Bool)) (mem : UInt64 → UInt8)
+    (info : CpiAccountInfo) : Bool × Bool :=
+  match priv info.lamportsPtr with
+  | some p => p
+  | none =>
+    match priv info.keyPtr with
+    | some p => p
+    | none => (mem (info.lamportsPtr - 71) != 0, mem (info.lamportsPtr - 70) != 0)
+
 /-- Agave `sol_invoke_signed_c` privilege-escalation guard:
     - Enforces `seedsLen <= 16` and non-null `seedsPtr` when `seedsLen > 0`.
     - Enforces `metasLen <= 255` and non-null `metasPtr` when `metasLen > 0`
@@ -239,8 +253,10 @@ def cpiPrivilegesValid (mem : UInt64 → UInt8) (inv : CpiInvocation) : Bool :=
       match inv.infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr) with
       | none => false
       | some info =>
-        (!m.isWritable || info.isWritable) &&
-        (!m.isSigner || info.isSigner ||
+        let (origSigner, origWritable) :=
+          cpiCallerPrivileges inv.callerSlotPrivileges mem info
+        (!m.isWritable || origWritable) &&
+        (!m.isSigner || origSigner ||
           cpiSignedBySeeds mem inv.callerProgramId info.keyPtr inv.seedsPtr inv.seedsLen)
 
 /-- Effective callee signer privilege for `inv.infos[idx]`:
@@ -251,7 +267,7 @@ def cpiCalleeIsSigner (mem : UInt64 → UInt8) (inv : CpiInvocation) (idx : Nat)
     (info : CpiAccountInfo) : Bool :=
   if inv.metasLen == 0 || inv.metasPtr == 0 then false
   else
-    let auth := info.isSigner ||
+    let auth := (cpiCallerPrivileges inv.callerSlotPrivileges mem info).1 ||
       cpiSignedBySeeds mem inv.callerProgramId info.keyPtr inv.seedsPtr inv.seedsLen
     match (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[idx]? with
     | some m => m.isSigner && memEq32 mem info.keyPtr m.pubkeyPtr && auth
@@ -263,7 +279,8 @@ def cpiCalleeIsSigner (mem : UInt64 → UInt8) (inv : CpiInvocation) (idx : Nat)
     NEVER falls back to caller privileges when `metasPtr == 0` or `metasLen == 0`! -/
 def cpiCalleeIsWritable (mem : UInt64 → UInt8) (inv : CpiInvocation) (idx : Nat)
     (info : CpiAccountInfo) : Bool :=
-  if !info.isWritable || inv.metasLen == 0 || inv.metasPtr == 0 then false
+  if !(cpiCallerPrivileges inv.callerSlotPrivileges mem info).2 ||
+      inv.metasLen == 0 || inv.metasPtr == 0 then false
   else
     match (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[idx]? with
     | some m => m.isWritable && memEq32 mem info.keyPtr m.pubkeyPtr
@@ -275,7 +292,8 @@ def cpiCalleeIsWritable (mem : UInt64 → UInt8) (inv : CpiInvocation) (idx : Na
     (`m.isWritable = true` for a matching pubkey). -/
 def cpiMetaAllowsWrite (origMem : UInt64 → UInt8) (inv : CpiInvocation)
     (info : CpiAccountInfo) : Bool :=
-  if !info.isWritable || inv.metasLen == 0 || inv.metasPtr == 0 then false
+  if !(cpiCallerPrivileges inv.callerSlotPrivileges origMem info).2 ||
+      inv.metasLen == 0 || inv.metasPtr == 0 then false
   else
     (decodeCpiMetas origMem inv.metasPtr inv.metasLen.toNat).any
       (fun m => m.isWritable && memEq32 origMem info.keyPtr m.pubkeyPtr)
@@ -835,6 +853,10 @@ structure SvmState where
       `InvalidRecoveryId`, `InvalidSignature`) leaving memory untouched. -/
   secp256k1RecoverHandler : ByteArray → UInt64 → ByteArray → Except UInt64 ByteArray :=
     fun _ recoveryId _ => if recoveryId > 3 then .error 2 else .error 3
+  /-- Caller instruction-account privileges keyed by slot `lamportsPtr` (or `keyPtr`):
+      `some (isSigner, isWritable)` from the initial serialized input. Agave checks CPI
+      metas against these, never caller-mutable `SolAccountInfo` bytes 48/49. -/
+  callerSlotPrivileges : UInt64 → Option (Bool × Bool) := fun _ => none
 
 namespace SvmState
 
@@ -2656,7 +2678,7 @@ theorem sysTryFindProgramAddress_spec
     .err 1 s
   else
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      s.callerProgramId s.txDataAllocated
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     if !cpiPrivilegesValid s.mem inv then
       .err 1 s
     else
@@ -2698,7 +2720,7 @@ theorem sysInvokeSignedC_preserves_non_writable
     (rc ≠ 0 → s' = s) ∧
     (∀ a : UInt64,
       let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-        s.callerProgramId s.txDataAllocated
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       let proposedMem := (s.cpiHandler s.mem inv).2
       cpiAddrWritable s.mem proposedMem inv a = false →
       s'.mem a = s.mem a) := by
@@ -2732,8 +2754,8 @@ theorem sysInvokeSignedC_readonly_account_preserved
     (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64) (s s' : SvmState) (rc : UInt64)
     (hstep : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok rc s')
     (hro : ∀ info ∈ (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      s.callerProgramId s.txDataAllocated).infos,
-      info.isWritable = false) :
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges).infos,
+      (cpiCallerPrivileges s.callerSlotPrivileges s.mem info).2 = false) :
     ∀ a : UInt64, s'.mem a = s.mem a := by
   intro a
   have hframe := (sysInvokeSignedC_preserves_non_writable ixPtr infosPtr infosLen seedsPtr seedsLen s s' rc hstep).2 a
@@ -2741,7 +2763,12 @@ theorem sysInvokeSignedC_readonly_account_preserved
   unfold cpiAddrWritable
   rw [List.any_eq_false]
   intro info hmem
-  simp [cpiAccountWritable, cpiWriteWindowOf, cpiMetaAllowsWrite, hro info hmem]
+  have hPriv := hro info hmem
+  have hPriv' : (cpiCallerPrivileges
+      (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges).callerSlotPrivileges
+      s.mem info).2 = false := hPriv
+  simp [cpiAccountWritable, cpiWriteWindowOf, cpiMetaAllowsWrite, hPriv']
 
 /-- **THEOREM (`sysInvokeSignedC_callee_readonly_meta_preserved`)**:
     Even when the caller holds `info.isWritable = true`, if EVERY `SolAccountMeta` passed to the
@@ -2752,7 +2779,7 @@ theorem sysInvokeSignedC_callee_readonly_meta_preserved
     (hstep : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok rc s')
     (hroMeta :
       let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-        s.callerProgramId s.txDataAllocated
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       ∀ m ∈ decodeCpiMetas s.mem inv.metasPtr inv.metasLen.toNat, m.isWritable = false) :
     ∀ a : UInt64, s'.mem a = s.mem a := by
   intro a
@@ -2762,8 +2789,10 @@ theorem sysInvokeSignedC_callee_readonly_meta_preserved
   rw [List.any_eq_false]
   intro info _
   have hAllF : (decodeCpiMetas s.mem
-      (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen s.callerProgramId s.txDataAllocated).metasPtr
-      (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen s.callerProgramId s.txDataAllocated).metasLen.toNat).any
+      (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges).metasPtr
+      (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges).metasLen.toNat).any
       (fun m => m.isWritable && memEq32 s.mem info.keyPtr m.pubkeyPtr) = false := by
     rw [List.any_eq_false]
     intro m hm
@@ -2814,7 +2843,7 @@ theorem sysInvokeSignedC_preserves_foreign_account_data
     (a : UInt64)
     (hForeign :
       let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-        s.callerProgramId s.txDataAllocated
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       ∀ info ∈ inv.infos,
         cpiMetaAllowsWrite s.mem inv info = true →
         ¬ (a - info.lamportsPtr < 8) ∧
@@ -2841,12 +2870,13 @@ theorem sysInvokeSignedC_preserves_foreign_account_data
     rcases hOwnOrOut with hNotOwn | ⟨hNoWrap, hNoOwn, hNoLen1, hNoLen2, hNoData⟩
     · simp [hNotOwn]
     · by_cases hOwn : memEq32 s.mem info.ownerPtr
-          (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen s.callerProgramId s.txDataAllocated).progKeyPtr = true
+          (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+            s.callerProgramId s.txDataAllocated s.callerSlotPrivileges).progKeyPtr = true
       · simp only [hOwn, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
         have hMaxLe : cpiWritebackDataLen info.dataLen
           (memReadU64 (s.cpiHandler s.mem
             (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-              s.callerProgramId s.txDataAllocated)).2 (info.infoPtr + 16))
+              s.callerProgramId s.txDataAllocated s.callerSlotPrivileges)).2 (info.infoPtr + 16))
           ≤ info.dataLen + MAX_PERMITTED_DATA_INCREASE := cpiWritebackDataLen_le hNoWrap
         have hDataF : ¬ (a - info.dataPtr < _) := fun hlt => hNoData (UInt64.lt_of_lt_of_le hlt hMaxLe)
         simp [decide_eq_false hNoOwn, decide_eq_false hNoLen1, decide_eq_false hNoLen2,
@@ -2872,7 +2902,7 @@ theorem sysInvokeSignedC_returnData_spec
     (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64) (s s' : SvmState)
     (hstep : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok 0 s') :
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      s.callerProgramId s.txDataAllocated
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     s'.cpiReturnDataHandler = s.cpiReturnDataHandler ∧
     (s.cpiReturnDataHandler s.mem inv = none →
       s'.returnData = [] ∧ s'.returnDataProgramId = []) ∧
@@ -2910,7 +2940,7 @@ theorem sysInvokeSignedC_clears_stale_returnData
     (hstep : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok 0 s')
     (hNone : s.cpiReturnDataHandler s.mem
       (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-        s.callerProgramId s.txDataAllocated) = none) :
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) = none) :
     s'.returnData = [] ∧ s'.returnDataProgramId = [] :=
   (sysInvokeSignedC_returnData_spec ixPtr infosPtr infosLen seedsPtr seedsLen s s' hstep).2.1 hNone
 
@@ -2923,13 +2953,13 @@ theorem sysInvokeSignedC_returnData_from_callee
     (hPol : CpiReturnDataFromCallee s.cpiReturnDataHandler)
     (hstep : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok 0 s') :
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      s.callerProgramId s.txDataAllocated
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     s'.returnData = [] ∨ s'.returnDataProgramId = memReadBytes s.mem inv.progKeyPtr 32 := by
   have hSpec := sysInvokeSignedC_returnData_spec ixPtr infosPtr infosLen seedsPtr seedsLen s s' hstep
   dsimp only
   cases hCall : s.cpiReturnDataHandler s.mem
       (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-        s.callerProgramId s.txDataAllocated) with
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) with
   | none =>
     exact Or.inl (hSpec.2.1 hCall).1
   | some p =>
@@ -2950,7 +2980,7 @@ theorem sysInvokeSignedC_cpiTrace_spec
     (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64) (s s' : SvmState) (rc : UInt64)
     (hstep : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok rc s') :
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-      s.callerProgramId s.txDataAllocated
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     (rc = 0 → s'.cpiTrace = s.cpiTrace ++ [inv]) ∧
     (rc ≠ 0 → s'.cpiTrace = s.cpiTrace) := by
   unfold sysInvokeSignedC at hstep
@@ -2999,6 +3029,8 @@ private def readInfoByte (acc len : UInt64) (sig w : UInt8) (off : UInt64) : UIn
   else if off < 40 then readLeU64Byte (acc + 40) (off - 32)
   else if off == 48 then sig
   else if off == 49 then w
+  else if off == 1 then sig
+  else if off == 2 then w
   else 0
 
 /-- Helper constructing a parameterized SPL Token v1 `TransferChecked` CPI test state
@@ -3036,7 +3068,9 @@ def mkSplV1TransferTestState (srcOwnOk : Bool) (srcLen : UInt64) (dstMint : UInt
       else if off < 64 then readMetaByte 0x400000708 0 1 (off - 48)
       else 0
     else if page == 0x4000001 then
-      if off >= 8 && off < 16 then readLeU64Byte 1 (off - 8)
+      if off == 1 then 0
+      else if off == 2 then 1
+      else if off >= 8 && off < 16 then readLeU64Byte 1 (off - 8)
       else if off >= 40 && off < 72 then if srcOwnOk then progByte (off - 40) else 0
       else if off >= 72 && off < 80 then readLeU64Byte 5000 (off - 72)
       else if off >= 80 && off < 88 then readLeU64Byte srcLen (off - 80)
@@ -3050,14 +3084,18 @@ def mkSplV1TransferTestState (srcOwnOk : Bool) (srcLen : UInt64) (dstMint : UInt
       else if off >= 209 && off < 217 then readLeU64Byte delAmt (off - 209)
       else 0
     else if page == 0x4000003 then
-      if off >= 8 && off < 16 then readLeU64Byte 2 (off - 8)
+      if off == 1 then 0
+      else if off == 2 then 0
+      else if off >= 8 && off < 16 then readLeU64Byte 2 (off - 8)
       else if off >= 40 && off < 72 then progByte (off - 40)
       else if off >= 80 && off < 88 then readLeU64Byte 82 (off - 80)
       else if off == 132 then 6
       else if off == 133 then 1
       else 0
     else if page == 0x4000005 then
-      if off >= 8 && off < 16 then readLeU64Byte dstKey (off - 8)
+      if off == 1 then 0
+      else if off == 2 then 1
+      else if off >= 8 && off < 16 then readLeU64Byte dstKey (off - 8)
       else if off >= 40 && off < 72 then progByte (off - 40)
       else if off >= 72 && off < 80 then readLeU64Byte 2000 (off - 72)
       else if off >= 80 && off < 88 then readLeU64Byte 165 (off - 80)
@@ -3067,7 +3105,9 @@ def mkSplV1TransferTestState (srcOwnOk : Bool) (srcLen : UInt64) (dstMint : UInt
       else if off >= 197 && off < 201 then readLeU64Byte isNative.toUInt64 (off - 197)
       else 0
     else if page == 0x4000007 then
-      if off >= 8 && off < 16 then readLeU64Byte authKey (off - 8)
+      if off == 1 then 1
+      else if off == 2 then 0
+      else if off >= 8 && off < 16 then readLeU64Byte authKey (off - 8)
       else 0
     else 0
   { SvmState.empty with mem := mem }
@@ -3179,7 +3219,9 @@ theorem sysInvokeSignedC_spl_v1_native_wsol_burn_rejected :
         else if off < 48 then readMetaByte 0x400000708 0 1 (off - 32)
         else 0
       else if page == 0x4000001 then
-        if off >= 8 && off < 16 then readLeU64Byte 1 (off - 8)
+        if off == 1 then 0
+        else if off == 2 then 1
+        else if off >= 8 && off < 16 then readLeU64Byte 1 (off - 8)
         else if off >= 40 && off < 72 then readTokProgByte (off - 40)
         else if off >= 88 && off < 96 then readLeU64Byte 2 (off - 88)
         else if off >= 120 && off < 128 then readLeU64Byte 4 (off - 120)
@@ -3188,13 +3230,17 @@ theorem sysInvokeSignedC_spl_v1_native_wsol_burn_rejected :
         else if off >= 197 && off < 201 then readLeU64Byte 1 (off - 197) -- is_native = 1!
         else 0
       else if page == 0x4000003 then
-        if off >= 8 && off < 16 then readLeU64Byte 2 (off - 8)
+        if off == 1 then 0
+        else if off == 2 then 0
+        else if off >= 8 && off < 16 then readLeU64Byte 2 (off - 8)
         else if off >= 40 && off < 72 then readTokProgByte (off - 40)
         else if off >= 124 && off < 132 then readLeU64Byte 1000 (off - 124)
         else if off == 133 then 1
         else 0
       else if page == 0x4000007 then
-        if off >= 8 && off < 16 then readLeU64Byte 4 (off - 8)
+        if off == 1 then 1
+        else if off == 2 then 0
+        else if off >= 8 && off < 16 then readLeU64Byte 4 (off - 8)
         else 0
       else 0
     (match sysInvokeSignedC 0x200000040 0x200000100 3 0 0 { SvmState.empty with mem := mem } with
@@ -3226,7 +3272,9 @@ theorem sysInvokeSignedC_spl_v1_initAccount3_zeroes_dirty_tail :
         else if off < 32 then readMetaByte 0x400000308 0 0 (off - 16)
         else 0
       else if page == 0x4000001 then
-        if off >= 8 && off < 16 then readLeU64Byte 1 (off - 8)
+        if off == 1 then 0
+        else if off == 2 then 1
+        else if off >= 8 && off < 16 then readLeU64Byte 1 (off - 8)
         else if off >= 40 && off < 72 then readTokProgByte (off - 40)
         else if off >= 80 && off < 88 then readLeU64Byte 165 (off - 80)
         -- Dirty pre-existing bytes across +72..165 (except state@108=0 so init is allowed)
@@ -3234,7 +3282,9 @@ theorem sysInvokeSignedC_spl_v1_initAccount3_zeroes_dirty_tail :
         else if off >= 160 && off < 253 then 0xAB
         else 0
       else if page == 0x4000003 then
-        if off >= 8 && off < 16 then readLeU64Byte 2 (off - 8)
+        if off == 1 then 0
+        else if off == 2 then 0
+        else if off >= 8 && off < 16 then readLeU64Byte 2 (off - 8)
         else if off >= 40 && off < 72 then readTokProgByte (off - 40)
         else if off == 133 then 1
         else 0
@@ -3269,7 +3319,9 @@ theorem sysInvokeSignedC_callee_readonly_meta_blocks_adversarial_write :
       else if page == 0x2000002 then
         if off < 16 then readMetaByte 0x400000108 0 0 off else 0   -- callee meta.isWritable = 0!
       else if page == 0x4000001 then
-        if off >= 8 && off < 16 then readLeU64Byte 1 (off - 8) else 0
+        if off == 1 then 0
+        else if off == 2 then 1
+        else if off >= 8 && off < 16 then readLeU64Byte 1 (off - 8) else 0
       else 0
     let advHandler : (UInt64 → UInt8) → CpiInvocation → UInt64 × (UInt64 → UInt8) :=
       fun m _ => (0, memWriteU64 m (0x400000100 + 88) 0xDEADBEEF)
@@ -3298,7 +3350,9 @@ theorem sysInvokeSignedC_foreign_owner_blocks_adversarial_write :
       else if page == 0x2000002 then
         if off < 16 then readMetaByte 0x400000108 1 0 off else 0
       else if page == 0x4000001 then
-        if off >= 8 && off < 16 then readLeU64Byte 1 (off - 8)
+        if off == 1 then 0
+        else if off == 2 then 1
+        else if off >= 8 && off < 16 then readLeU64Byte 1 (off - 8)
         else if off >= 40 && off < 48 then readLeU64Byte 0x5555555555555555 (off - 40)
         else if off >= 72 && off < 80 then readLeU64Byte 1000 (off - 72)
         else if off >= 88 && off < 96 then readLeU64Byte 0xCAFEBABE (off - 88)
@@ -3361,7 +3415,8 @@ theorem sysInvokeSignedC_system_allocate_and_assign :
     let infosPtr  : UInt64 := 0x200000100
     let pdaAcc    : UInt64 := 0x400000200
     -- Write dirty byte at pdaAcc.data[0] to confirm Allocate zeroes it
-    let s0 := SvmState.empty.writeU8 (pdaAcc + 88) 0xAB
+    let s0 := (SvmState.empty.writeU8 (pdaAcc + 88) 0xAB).writeU8 (pdaAcc + 1) 1
+    let s0 := s0.writeU8 (pdaAcc + 2) 1
     -- Write SolAccountInfo for pdaAcc (dataLen = 0, signer = 1, writable = 1, owner = System)
     let s1 := ((((((s0.writeU64 infosPtr (pdaAcc + 8)).writeU64 (infosPtr + 8) (pdaAcc + 72)).writeU64
       (infosPtr + 16) 0).writeU64 (infosPtr + 24) (pdaAcc + 88)).writeU64 (infosPtr + 32) (pdaAcc + 40)).writeU8
@@ -3407,12 +3462,16 @@ private def mkSysTransferPrecondState (fromDataLen fromOwnerW0 : UInt64) (fromSi
       else if off < 112 then readInfoByte 0x400000300 0 0 1 (off - 56)
       else 0
     else if page == 0x4000001 then
-      if off >= 8 && off < 16 then readLeU64Byte 1 (off - 8)
+      if off == 1 then fromSig
+      else if off == 2 then 1
+      else if off >= 8 && off < 16 then readLeU64Byte 1 (off - 8)
       else if off >= 40 && off < 48 then readLeU64Byte fromOwnerW0 (off - 40)
       else if off >= 72 && off < 80 then readLeU64Byte 5000 (off - 72)
       else 0
     else if page == 0x4000003 then
-      if off >= 8 && off < 16 then readLeU64Byte 2 (off - 8)
+      if off == 1 then 0
+      else if off == 2 then 1
+      else if off >= 8 && off < 16 then readLeU64Byte 2 (off - 8)
       else if off >= 72 && off < 80 then readLeU64Byte 100 (off - 72)
       else 0
     else 0
@@ -3468,7 +3527,8 @@ theorem sysInvokeSignedC_system_allocate_agave_preconditions :
     let infosPtr  : UInt64 := 0x200000100
     let acc       : UInt64 := 0x400000200
     let mkAlloc (ownerW0 : UInt64) (sig : UInt8) (prevAlloc : UInt64) : SvmState :=
-      let s0 := { SvmState.empty.writeU64 (acc + 40) ownerW0 with txDataAllocated := prevAlloc }
+      let s0 := { (SvmState.empty.writeU64 (acc + 40) ownerW0).writeU8 (acc + 1) sig with txDataAllocated := prevAlloc }
+      let s0 := s0.writeU8 (acc + 2) 1
       let s1 := ((((((s0.writeU64 infosPtr (acc + 8)).writeU64 (infosPtr + 8) (acc + 72)).writeU64
         (infosPtr + 16) 0).writeU64 (infosPtr + 24) (acc + 88)).writeU64
         (infosPtr + 32) (acc + 40)).writeU8 (infosPtr + 48) sig).writeU8 (infosPtr + 49) 1
@@ -3497,7 +3557,8 @@ theorem sysInvokeSignedC_system_assign_agave_preconditions_and_noop :
     let infosPtr  : UInt64 := 0x200000100
     let acc       : UInt64 := 0x400000200
     let mkAssign (curOwner newOwner : UInt64) (dLen : UInt64) (dByte : UInt8) (sig wr : UInt8) : SvmState :=
-      let s0 := (SvmState.empty.writeU64 (acc + 40) curOwner).writeU8 (acc + 88) dByte
+      let s0 := ((SvmState.empty.writeU64 (acc + 40) curOwner).writeU8 (acc + 88) dByte).writeU8 (acc + 1) sig
+      let s0 := s0.writeU8 (acc + 2) wr
       let s1 := ((((((s0.writeU64 infosPtr (acc + 8)).writeU64 (infosPtr + 8) (acc + 72)).writeU64
         (infosPtr + 16) dLen).writeU64 (infosPtr + 24) (acc + 88)).writeU64
         (infosPtr + 32) (acc + 40)).writeU8 (infosPtr + 48) sig).writeU8 (infosPtr + 49) wr
@@ -3547,7 +3608,10 @@ theorem sysInvokeSignedC_pda_seeds_and_privilege_escalation :
       [0, 150, 206, 30, 34, 187, 90, 153, 103, 101, 13, 117, 114, 66, 39, 158,
        115, 229, 239, 148, 6, 227, 190, 150, 63, 236, 182, 203, 116, 251, 92, 39]
     let base (caller : List UInt8) (infoW : UInt8) (seedByte : UInt8) (pdaBytes : List UInt8) : SvmState :=
-      let s0 := { SvmState.empty.writeBytes (pdaAcc + 8) pdaBytes with callerProgramId := caller }
+      let s0 :=
+        { (SvmState.empty.writeBytes (pdaAcc + 8) pdaBytes).writeU8 (pdaAcc + 1) 0 with
+            callerProgramId := caller }
+      let s0 := { s0.writeU8 (pdaAcc + 2) infoW with callerProgramId := caller }
       -- SolAccountInfo: isSigner = 0, isWritable = infoW
       let s1 := ((((((s0.writeU64 infosPtr (pdaAcc + 8)).writeU64 (infosPtr + 8) (pdaAcc + 72)).writeU64
         (infosPtr + 16) 0).writeU64 (infosPtr + 24) (pdaAcc + 88)).writeU64

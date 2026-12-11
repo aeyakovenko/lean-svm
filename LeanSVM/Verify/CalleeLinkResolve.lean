@@ -318,14 +318,16 @@ private theorem metas_all_ok_iff_resolve (mem : UInt64 → UInt8) (inv : CpiInvo
       match inv.infos.find? (fun info => memEq32 mem info.keyPtr m.pubkeyPtr) with
       | none => false
       | some info =>
-        (!m.isWritable || info.isWritable) &&
-        (!m.isSigner || info.isSigner ||
+        (!m.isWritable || (cpiCallerPrivileges inv.callerSlotPrivileges mem info).2) &&
+        (!m.isSigner || (cpiCallerPrivileges inv.callerSlotPrivileges mem info).1 ||
           cpiSignedBySeeds mem inv.callerProgramId info.keyPtr inv.seedsPtr inv.seedsLen)) = true ↔
     ∃ resolved,
       resolveKeys (cpiInfoKey mem) inv.infos (metas.map (cpiMetaKey mem)) = some resolved ∧
       ∀ (i : Nat) (hm : i < metas.length) (hr : i < resolved.length),
-        (!(metas[i]'hm).isWritable || (resolved[i]'hr).isWritable) = true ∧
-        (!(metas[i]'hm).isSigner || (resolved[i]'hr).isSigner ||
+        (!(metas[i]'hm).isWritable ||
+          (cpiCallerPrivileges inv.callerSlotPrivileges mem (resolved[i]'hr)).2) = true ∧
+        (!(metas[i]'hm).isSigner ||
+          (cpiCallerPrivileges inv.callerSlotPrivileges mem (resolved[i]'hr)).1 ||
           cpiSignedBySeeds mem inv.callerProgramId (resolved[i]'hr).keyPtr inv.seedsPtr inv.seedsLen) = true := by
   induction metas with
   | nil => simp [resolveKeys]
@@ -362,9 +364,9 @@ theorem cpiMetasResolveOk_eq_true_iff (mem : UInt64 → UInt8) (inv : CpiInvocat
         ∀ (i : Nat) (hm : i < (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).length)
           (hr : i < resolved.length),
           (!((decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[i]'hm).isWritable ||
-            (resolved[i]'hr).isWritable) = true ∧
+            (cpiCallerPrivileges inv.callerSlotPrivileges mem (resolved[i]'hr)).2) = true ∧
           (!((decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)[i]'hm).isSigner ||
-            (resolved[i]'hr).isSigner ||
+            (cpiCallerPrivileges inv.callerSlotPrivileges mem (resolved[i]'hr)).1 ||
             cpiSignedBySeeds mem inv.callerProgramId (resolved[i]'hr).keyPtr inv.seedsPtr inv.seedsLen) = true := by
   unfold cpiMetasResolveOk cpiPrivilegesValid
   by_cases hSeed : (inv.seedsLen > MAX_CPI_SIGNERS || (inv.seedsLen != 0 && inv.seedsPtr == 0)) = true
@@ -401,24 +403,26 @@ theorem cpiMetasResolveOk_of_subset_unique (mem : UInt64 → UInt8) (inv₁ inv�
     (hMetasPtr : inv₂.metasPtr = inv₁.metasPtr) (hMetasLen : inv₂.metasLen = inv₁.metasLen)
     (hSeedsPtr : inv₂.seedsPtr = inv₁.seedsPtr) (hSeedsLen : inv₂.seedsLen = inv₁.seedsLen)
     (hCaller : inv₂.callerProgramId = inv₁.callerProgramId)
+    (hCallerPriv : inv₂.callerSlotPrivileges = inv₁.callerSlotPrivileges)
     (hNd1 : (inv₁.infos.map (cpiInfoKey mem)).Nodup) (hNd2 : (inv₂.infos.map (cpiInfoKey mem)).Nodup)
     (hSub : ∀ info ∈ inv₁.infos, info ∈ inv₂.infos) (hOk : cpiMetasResolveOk mem inv₁ = true) :
     cpiMetasResolveOk mem inv₂ = true := by
   obtain ⟨hS1, hS2, hM1, hM2, resolved, hRes1, hPriv⟩ := (cpiMetasResolveOk_eq_true_iff mem inv₁).mp hOk
   have hRes2 := resolveCpiInfos_eq_of_subset_unique mem inv₁ inv₂ resolved hMetasPtr hMetasLen hNd1 hNd2 hSub hRes1
   refine (cpiMetasResolveOk_eq_true_iff mem inv₂).mpr ?_
-  rw [hSeedsLen, hSeedsPtr, hMetasLen, hMetasPtr, hCaller]
+  rw [hSeedsLen, hSeedsPtr, hMetasLen, hMetasPtr, hCaller, hCallerPriv]
   exact ⟨hS1, hS2, hM1, hM2, resolved, by simpa [← hMetasPtr, ← hMetasLen] using hRes2, hPriv⟩
 
 theorem cpiMetasResolveOk_of_perm_unique (mem : UInt64 → UInt8) (inv₁ inv₂ : CpiInvocation)
     (hMetasPtr : inv₂.metasPtr = inv₁.metasPtr) (hMetasLen : inv₂.metasLen = inv₁.metasLen)
     (hSeedsPtr : inv₂.seedsPtr = inv₁.seedsPtr) (hSeedsLen : inv₂.seedsLen = inv₁.seedsLen)
     (hCaller : inv₂.callerProgramId = inv₁.callerProgramId)
+    (hCallerPriv : inv₂.callerSlotPrivileges = inv₁.callerSlotPrivileges)
     (hNd1 : (inv₁.infos.map (cpiInfoKey mem)).Nodup) (hPerm : inv₁.infos.Perm inv₂.infos)
     (hOk : cpiMetasResolveOk mem inv₁ = true) :
     cpiMetasResolveOk mem inv₂ = true :=
   cpiMetasResolveOk_of_subset_unique mem inv₁ inv₂ hMetasPtr hMetasLen hSeedsPtr hSeedsLen hCaller
-    hNd1 ((hPerm.map _).nodup_iff.mp hNd1) (fun _ hx => hPerm.mem_iff.mp hx) hOk
+    hCallerPriv hNd1 ((hPerm.map _).nodup_iff.mp hNd1) (fun _ hx => hPerm.mem_iff.mp hx) hOk
 
 /-! ===========================================================================
     SECTION 3: PRIVILEGE MERGING & DUPLICATE-META CANONICALIZATION
@@ -428,7 +432,7 @@ theorem cpiMetasResolveOk_of_perm_unique (mem : UInt64 → UInt8) (inv₁ inv₂
 def cpiMetaAllowsSign (mem : UInt64 → UInt8) (inv : CpiInvocation) (info : CpiAccountInfo) : Bool :=
   if inv.metasLen == 0 || inv.metasPtr == 0 then false
   else
-    let auth := info.isSigner ||
+    let auth := (cpiCallerPrivileges inv.callerSlotPrivileges mem info).1 ||
       cpiSignedBySeeds mem inv.callerProgramId info.keyPtr inv.seedsPtr inv.seedsLen
     auth && (decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat).any
       (fun m => m.isSigner && memEq32 mem info.keyPtr m.pubkeyPtr)

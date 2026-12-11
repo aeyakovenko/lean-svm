@@ -185,7 +185,7 @@ open CpiInvokeAuto MathSpecs in
 for a non-transaction-signer validation account certifies the exact mint-specific PDA and requested size. -/
 theorem validation_allocate_cpi {s t : SvmState} {system validation mint : AccountView} {seeds tag bump : Ptr}
     (room : StackRoom s 144) (header : AccountHeader validation)
-    (ns : s.mem (validation + ABI.accIsSignerOffset) = 0)
+    (ns : SplTokenSpecs.accCallerSigner s validation = false)
     (table : SeedTable s seeds [⟨tag, 19⟩, ⟨mint.keyPtr, 32⟩, ⟨bump, 1⟩])
     (label : s.readBytes tag 19 = "extra-account-metas".toUTF8.data.toList)
     (run : systemAllocateWithSeeds system validation HookConfig.size seeds 3 s = .ok () t) :

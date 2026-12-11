@@ -444,9 +444,11 @@ theorem entrypoint_cancel_commit_wire
   rcases hCpiOk with ⟨_, _, _, hDebit, _, hBalEsc, hBalSel, _, _, _, _, _, _, _, _, _, _,
     _, _, _, hWr4Mem, hWr5Mem, hPdaOk, hCpiMemAbove⟩
   have wr4 : metaIsWritable metas (b.key escrowSlot) = true :=
-    (b.slot_info nd4).2.2.2.2.2.2.2.2.1.mp hWr4Mem
+    (SplTokenSpecs.accCallerWritable_iff_metaIsWritable c metas signers ix progId b.hB rfl
+      (Nat.lt_of_lt_of_le escrowSlot.isLt b.hLen) (b.hNonDup escrowSlot nd4)).mp hWr4Mem
   have wr5 : metaIsWritable metas (b.key sellerNftSlot) = true :=
-    (b.slot_info nd5).2.2.2.2.2.2.2.2.1.mp hWr5Mem
+    (SplTokenSpecs.accCallerWritable_iff_metaIsWritable c metas signers ix progId b.hB rfl
+      (Nat.lt_of_lt_of_le sellerNftSlot.isLt b.hLen) (b.hNonDup sellerNftSlot nd5)).mp hWr5Mem
   have hDP1 : (b.dataPtr 1).toNat = (b.slotPtr 1).toNat + 88 :=
     dataPtr_toNat_of_lt (a := b.slotPtr 1) (by omega)
   have hDP4 : (b.dataPtr 4).toNat = (b.slotPtr 4).toNat + 88 :=
@@ -540,10 +542,11 @@ theorem entrypoint_cancel_commit_wire
         (byteArrayRead (b.acct auctionSlot).data 1)) (pubkeyToBytes progId) =
         pubkeyToBytes (b.key pdaSlot) := by
     intro hNotSig
-    have hNotIn : b.sPre.mem (b.slotPtr 2 + ABI.accIsSignerOffset) = 0 := by
-      apply Classical.byContradiction
-      intro hNe
-      exact hNotSig ((b.slot_info nd2).2.2.2.2.2.2.2.1.mp hNe)
+    have hNotIn : SplTokenSpecs.accCallerSigner b.sPre (b.slotPtr 2) = false := by
+      apply Bool.eq_false_iff.mpr
+      intro hT
+      exact hNotSig ((SplTokenSpecs.accCallerSigner_iff_mem_signers c metas signers ix progId b.hB rfl
+        (Nat.lt_of_lt_of_le pdaSlot.isLt b.hLen) (b.hNonDup pdaSlot nd2)).mp hT)
     have hPda0 := hPdaOk hNotIn
     have hBumpPre : b.sPre.readU8 (AccountView.dataPtr (b.slotPtr 1) + aBump) =
         byteArrayRead (b.acct auctionSlot).data 1 := by
