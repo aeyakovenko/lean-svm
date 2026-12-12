@@ -1,0 +1,91 @@
+import LeanSVM.Compiler.LowerSemantics
+
+/-! A small concrete lowering fragment, using the upstream Mono and IR
+operational semantics on arbitrary inputs. This is a reference lowering,
+not a theorem about the production MetaM Lower pass. -/
+namespace LeanSVM.Compiler.LoweringScalarFragment
+
+open LeanSVM LeanSVM.SBPF
+open LowerSource LowerSemantics LowerObservation
+open LowerProofs ProgramRefinement CompileProofs
+
+inductive ScalarFragment where
+  | literal (v : UInt64)
+  | add (a b : UInt64)
+
+def source : ScalarFragment → MonoProgram
+  | .literal v =>
+    mkProg (.letBind 1 (.atom (.lit (.uint64 v))) (.ret 1))
+  | .add a b =>
+    mkProg (.letBind 1 (.atom (.lit (.uint64 a)))
+      (.letBind 2 (.atom (.lit (.uint64 b)))
+        (.letBind 3 (.app `UInt64.add [.var 1, .var 2]) (.ret 3))))
+
+def lower : ScalarFragment → Program
+  | .literal v =>
+    { entry := { name := "entry", params := #[0],
+                 blocks := #[{ id := 0, stmts := #[.constImm 1 v], term := .ret 1 }] }
+      rodata := ByteArray.empty }
+  | .add a b =>
+    { entry := { name := "entry", params := #[0],
+                 blocks := #[{ id := 0,
+                               stmts := #[.constImm 1 a, .constImm 2 b, .binOp .add64 3 1 2],
+                               term := .ret 3 }] }
+      rodata := ByteArray.empty }
+
+def result : ScalarFragment → UInt64
+  | .literal v => v
+  | .add a b => a + b
+
+def output (f : ScalarFragment) (x : Input) : Output :=
+  ⟨result f, x.initMem, x.hostState⟩
+
+theorem source_halts (f : ScalarFragment) (x : Input) :
+    MonoHalts (source f) [] x (output f x) := by
+  cases f with
+  | literal v =>
+    refine .step (.letVal rfl) ?_
+    exact .step (.retTop rfl) (.refl _)
+  | add a b =>
+    refine .step (.letVal rfl) ?_
+    refine .step (.letVal rfl) ?_
+    refine .step (.letVal rfl) ?_
+    exact .step (.retTop rfl) (.refl _)
+
+theorem lowered_halts (f : ScalarFragment) (x : Input) :
+    IRHalts (lower f) x (output f x) := by
+  refine ⟨1, ?_⟩
+  cases f <;>
+    unfold IRHaltsWithFuel evalIRProg <;>
+    simp [lower, output, result, evalIRProgBlocks, evalIRProgBlocks.evalIRProgStmts,
+      evalIRStmt, evalIRTerm, initFuncIRState, findBlock?, bindParallelVals,
+      IRState.setVReg, evalBinOp]
+
+/-- No refinement premise: both sides actually run, and source determinism
+    establishes the correspondence for every halting source observation. -/
+theorem lower_refines (f : ScalarFragment) :
+    LowerRefines (source f) [] (lower f) := by
+  intro x y hy
+  have eq := monoHalts_deterministic hy (source_halts f x)
+  subst y
+  exact ⟨output f x, lowered_halts f x, ObsEq.refl x _⟩
+
+/-- Reverse direction on halting observations, using IR determinism. -/
+theorem lower_reverse (f : ScalarFragment) (x : Input) (y : Output)
+    (hy : IRHalts (lower f) x y) :
+    ∃ z, MonoHalts (source f) [] x z ∧ ObsEq x y z := by
+  have eq := IRHalts_deterministic hy (lowered_halts f x)
+  subst y
+  exact ⟨output f x, source_halts f x, ObsEq.refl x _⟩
+
+theorem exact_outputs (f : ScalarFragment) (x : Input) (a b : Output)
+    (ha : MonoHalts (source f) [] x a) (hb : IRHalts (lower f) x b) :
+    a = b :=
+  (monoHalts_deterministic ha (source_halts f x)).trans
+    (IRHalts_deterministic hb (lowered_halts f x)).symm
+
+end LeanSVM.Compiler.LoweringScalarFragment
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from
+  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.LoweringScalarFragment.")
