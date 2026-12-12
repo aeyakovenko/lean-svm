@@ -82,7 +82,7 @@ theorem checkedLower_sound (env : Lean.Environment) (entry : Lean.Name)
       split at h
       · rename_i hc
         cases h
-        exact ⟨hs, hp, check_sound _ _ hc⟩
+        exact ⟨rfl, rfl, check_sound _ _ hc⟩
       · cases h
 
 theorem literal_accepts :
