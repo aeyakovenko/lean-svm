@@ -32,3 +32,7 @@ jobs:
         run: |
           lake build Examples.ScalarValidatorInput
           lake env lean Examples/ScalarValidatorFixture.lean
+      - name: Check production input-dependent addition
+        run: |
+          lake build Examples.ScalarValidatorAddInput
+          lake env lean Examples/ScalarValidatorAddFixture.lean

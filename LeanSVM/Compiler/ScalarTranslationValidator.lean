@@ -26,6 +26,11 @@ def recognize (m : MonoProgram) : Option { f : ScalarFragment // m = source f } 
     if h : n = `entry ∧ dn = `entry ∧ fn = `UInt64.add then
       some ⟨.add a b, by rcases h with ⟨rfl, rfl, rfl⟩; rfl⟩
     else none
+  | ⟨n, [⟨dn, [0], .letBind 1 (.atom (.lit (.uint64 b)))
+      (.letBind 2 (.app fn [.var 0, .var 1]) (.ret 2))⟩]⟩ =>
+    if h : n = `entry ∧ dn = `entry ∧ fn = `UInt64.add then
+      some ⟨.inputAdd b, by rcases h with ⟨rfl, rfl, rfl⟩; rfl⟩
+    else none
   | _ => none
 
 def check (m : MonoProgram) (p : Program) : Bool :=
@@ -88,6 +93,12 @@ theorem changed_literal_rejected :
 
 theorem unsupported_source_rejected :
     check unboundVarProg (lower (.literal 42)) = false := by decide
+
+theorem input_add_accepts :
+    check (source (.inputAdd 7)) (lower (.inputAdd 7)) = true := by decide
+
+theorem changed_input_add_rejected :
+    check (source (.inputAdd 7)) (lower (.inputAdd 8)) = false := by decide
 
 end LeanSVM.Compiler.ScalarTranslationValidator
 

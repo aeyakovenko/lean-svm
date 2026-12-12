@@ -12,6 +12,7 @@ open LowerProofs ProgramRefinement CompileProofs Proofs
 inductive ScalarFragment where
   | literal (v : UInt64)
   | add (a b : UInt64)
+  | inputAdd (b : UInt64)
 
 def source : ScalarFragment → MonoProgram
   | .literal v =>
@@ -20,6 +21,10 @@ def source : ScalarFragment → MonoProgram
     mkProg (.letBind 1 (.atom (.lit (.uint64 a)))
       (.letBind 2 (.atom (.lit (.uint64 b)))
         (.letBind 3 (.app `UInt64.add [.var 1, .var 2]) (.ret 3))))
+
+  | .inputAdd b =>
+    mkProg (.letBind 1 (.atom (.lit (.uint64 b)))
+      (.letBind 2 (.app `UInt64.add [.var 0, .var 1]) (.ret 2)))
 
 def lower : ScalarFragment → Program
   | .literal v =>
@@ -33,12 +38,26 @@ def lower : ScalarFragment → Program
                                term := .ret 3 }], nextVReg := 4 }
       rodata := ByteArray.empty }
 
-def result : ScalarFragment → UInt64
-  | .literal v => v
-  | .add a b => a + b
+  | .inputAdd b =>
+    { entry := { name := "entry", params := #[0],
+                 blocks := #[{ id := 0,
+                               stmts := #[.constImm 1 b, .binOp .add64 2 0 1],
+                               term := .ret 2 }], nextVReg := 3 }
+      rodata := ByteArray.empty }
+
+def result : ScalarFragment → Input → UInt64
+  | .literal v, _ => v
+  | .add a b, _ => a + b
+  | .inputAdd b, x => x.ptr + b
 
 def output (f : ScalarFragment) (x : Input) : Output :=
-  ⟨result f, x.initMem, x.hostState⟩
+  ⟨result f x, x.initMem, x.hostState⟩
+
+private theorem add_mask (a b : UInt64) :
+    (a + b) &&& (0xFFFFFFFFFFFFFFFF : UInt64) = a + b := by
+  apply UInt64.toBitVec_inj.mp
+  change (a + b).toBitVec &&& BitVec.allOnes 64 = (a + b).toBitVec
+  exact BitVec.and_allOnes
 
 theorem source_halts (f : ScalarFragment) (x : Input) :
     MonoHalts (source f) [] x (output f x) := by
@@ -51,12 +70,17 @@ theorem source_halts (f : ScalarFragment) (x : Input) :
     refine .step (.letVal rfl) ?_
     refine .step (.letVal rfl) ?_
     refine .step (.retTop rfl) ?_
-    have hm : (a + b) &&& (0xFFFFFFFFFFFFFFFF : UInt64) = a + b := by
-      apply UInt64.toBitVec_inj.mp
-      change (a + b).toBitVec &&& BitVec.allOnes 64 = (a + b).toBitVec
-      exact BitVec.and_allOnes
+    have hm := add_mask a b
     change MonoStepStar _ _ (.halted ⟨(a + b) &&& 0xFFFFFFFFFFFFFFFF, x.initMem, x.hostState⟩) (.halted ⟨a + b, x.initMem, x.hostState⟩)
     rw [hm]
+    exact .refl _
+
+  | inputAdd b =>
+    refine .step (.letVal rfl) ?_
+    refine .step (.letVal rfl) ?_
+    refine .step (.retTop rfl) ?_
+    change MonoStepStar _ _ (.halted ⟨(x.ptr + b) &&& 0xFFFFFFFFFFFFFFFF, x.initMem, x.hostState⟩) (.halted ⟨x.ptr + b, x.initMem, x.hostState⟩)
+    rw [add_mask]
     exact .refl _
 
 theorem lowered_halts (f : ScalarFragment) (x : Input) :
