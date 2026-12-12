@@ -187,6 +187,41 @@ theorem JpEnvRel.nil (ctx : LowerCtx) (jps : List (MonoVar × MonoJp)) (st : IRS
     JpEnvRel ctx [] jps st :=
   .mk (fun _ hq => absurd hq (by simp)) (fun _ hq => absurd hq (by simp))
 
+mutual
+/-- Registers recursively occurring in constructor representations must also survive. -/
+def avoids (r : VReg) : VarRep → Bool
+  | .reg s => r != s
+  | .ctorTag _ fs => avoidsFields r fs
+  | _ => true
+def avoidsFields (r : VReg) : List VarRep → Bool
+  | [] => true
+  | f :: fs => avoids r f && avoidsFields r fs
+end
+
+@[simp] theorem avoidsFields_eq (r : VReg) (fs : List VarRep) :
+    avoidsFields r fs = fs.all (avoids r) := by
+  induction fs with
+  | nil => rfl
+  | cons f fs ih => simp [avoidsFields, ih]
+
+/-- Compute a finite join-point closure, retaining cycles without recursive unfolding. -/
+def jpClosure (ctx : LowerCtx) (roots : List (MonoVar × Nat)) : List Nat :=
+  Nat.repeat (fun ids => (ids ++ ids.flatMap (fun i =>
+    match ctx.cert.nodes[i]? with
+    | none => []
+    | some n => n.jpMap.map Prod.snd)).eraseDups) ctx.cert.nodes.size (roots.map Prod.snd)
+
+/-- A closed finite set of join nodes whose captured representations avoid the write. -/
+def jpProtected (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat)) : Prop :=
+  let ids := jpClosure ctx roots
+  (∀ q ∈ roots, q.2 ∈ ids) ∧ ∀ i ∈ ids, ∃ n, ctx.cert.nodes[i]? = some n ∧
+    (∀ p ∈ n.varMap, avoids r p.2 = true) ∧ ∀ q ∈ n.jpMap, q.2 ∈ ids
+
+instance (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat)) :
+    Decidable (jpProtected ctx r roots) := by
+  unfold jpProtected
+  infer_instance
+
 /-- Continuation correspondence: the source frame stack `k`, the certificate frame records `ks`
     and the waiting caller cursors `cs` have the same shape, each frame resumes at a certificate
     node whose source code is the frame body, located right after the caller's pending `.call`
@@ -206,6 +241,11 @@ inductive KontRel (ctx : LowerCtx) (x : Input) : MonoKont → List CallFrameRel 
       c.st.rodataBytes = ctx.target.rodata →
       (∀ p ∈ n'.varMap, p.1 ≠ dst → ∃ val, e0.vars p.1 = some val ∧ p.2.Matches c.st val) →
       JpEnvRel ctx n'.jpMap e0.jps c.st →
+      -- Return compatibility is finite syntax, independent of simulation or execution.
+      (∀ d, n'.callDepth? = some d → ks.length = d) →
+      (∀ p ∈ n'.varMap, p.1 = dst → ∃ r, fr.dst? = some r ∧ p.2 = .reg r) →
+      (∀ r, fr.dst? = some r →
+        (∀ p ∈ n'.varMap, p.1 ≠ dst → avoids r p.2 = true) ∧ jpProtected ctx r n'.jpMap) →
       KontRel ctx x k ks cs → KontRel ctx x (.call dst body e0 :: k) (fr :: ks) (c :: cs)
 
 /-- State correspondence at node `n`: the source runs exactly `n.srcCode` with continuation

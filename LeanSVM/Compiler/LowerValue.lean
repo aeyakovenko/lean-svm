@@ -111,29 +111,7 @@ instance (m : VarMap) (a : MonoAtom) (rep : VarRep) : Decidable (ValueRel m a re
   all_goals simp only [ValueRel]
   all_goals infer_instance
 
-/-- Registers recursively occurring in constructor representations must also survive. -/
-def avoids (r : VReg) : VarRep → Bool
-  | .reg s => r != s
-  | .ctorTag _ fs => fs.all (avoids r)
-  | _ => true
-
-/-- Compute a finite join-point closure, retaining cycles without recursive unfolding. -/
-def jpClosure (ctx : LowerCtx) (roots : List (MonoVar × Nat)) : List Nat :=
-  Nat.repeat (fun ids => (ids ++ ids.flatMap (fun i =>
-    match ctx.cert.nodes[i]? with
-    | none => []
-    | some n => n.jpMap.map Prod.snd)).eraseDups) ctx.cert.nodes.size (roots.map Prod.snd)
-
-/-- A closed finite set of join nodes whose captured representations avoid the write. -/
-def jpProtected (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat)) : Prop :=
-  let ids := jpClosure ctx roots
-  (∀ q ∈ roots, q.2 ∈ ids) ∧ ∀ i ∈ ids, ∃ n, ctx.cert.nodes[i]? = some n ∧
-    (∀ p ∈ n.varMap, avoids r p.2 = true) ∧ ∀ q ∈ n.jpMap, q.2 ∈ ids
-
-instance (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat)) :
-    Decidable (jpProtected ctx r roots) := by
-  unfold jpProtected
-  infer_instance
+export LeanSVM.Compiler.LowerCertificate (avoids jpClosure jpProtected)
 
 /-- A local value action. Saved caller cursors are untouched by all three actions. -/
 inductive Action where
