@@ -56,6 +56,25 @@ open ExtensionType
   ty == ConfidentialTransferFeeConfig || ty == DefaultAccountState ||
   ty == MintCloseAuthority || ty == ConfidentialMintBurn || ty == ScaledUiAmount
 
+/-- Extensions forbidden by the KYC-compatible custody policy.
+    Permits `DefaultAccountState` and `PermanentDelegate` (alongside metadata/group
+    extensions), while always rejecting accounting- and ABI-breaking extensions. -/
+@[inline] def isRejectedKycMintExtension (ty : UInt16) : Bool :=
+  ty == TransferFeeConfig || ty == TransferHook ||
+  ty == NonTransferable || ty == InterestBearingConfig || ty == Pausable ||
+  ty == PermissionedBurn || ty == ConfidentialTransferMint ||
+  ty == ConfidentialTransferFeeConfig ||
+  ty == MintCloseAuthority || ty == ConfidentialMintBurn || ty == ScaledUiAmount
+
+/-- Match a key or an account owner against the canonical legacy SPL Token program. -/
+@[noinline] def keyIsSplToken (key : Ptr) : SolanaM Bool := do
+  let w0 ← loadU64 key 0
+  let w1 ← loadU64 key 8
+  let w2 ← loadU64 key 16
+  let w3 ← loadU64 key 24
+  return w0 == CPI.TOKEN_PROG_W0 && w1 == CPI.TOKEN_PROG_W1 &&
+         w2 == CPI.TOKEN_PROG_W2 && w3 == CPI.TOKEN_PROG_W3
+
 /-- Match a key or an account owner against the canonical Token-2022 program. -/
 @[noinline] def keyIsToken2022 (key : Ptr) : SolanaM Bool := do
   let w0 ← loadU64 key 0
@@ -65,8 +84,18 @@ open ExtensionType
   return w0 == CPI.TOKEN_2022_W0 && w1 == CPI.TOKEN_2022_W1 &&
          w2 == CPI.TOKEN_2022_W2 && w3 == CPI.TOKEN_2022_W3
 
-/-- Search selectors use the low 16 bits. A separate value selects the mint policy walk. -/
+/-- Pin `tokProg` to canonical legacy SPL Token (`Tokenkeg...`) OR Token-2022 (`TokenzQd...`)
+    with a caller-supplied error code (avoids colliding with `LeanSVM.CPI.checkTokenOr2022Prog`). -/
+@[noinline] def checkTokenOr2022ProgWithErr (tokProg : AccountView)
+    (err : UInt64 := Err.incorrectProgramId) : SolanaM Unit := do
+  let key := AccountView.keyPtr tokProg
+  let isSpl ← keyIsSplToken key
+  let is2022 ← keyIsToken2022 key
+  SolanaM.require (isSpl || is2022) err
+
+/-- Search selectors use the low 16 bits. Values `≥ 65536` select mint custody policies. -/
 abbrev MINT_POLICY : UInt32 := 65536
+abbrev KYC_MINT_POLICY : UInt32 := 65537
 
 /-- Tail-recursive TLV walk. `remaining` is the number of bytes at and after `cursor`.
     Every initialized entry consumes at least four bytes, including zero-length values. -/
@@ -83,7 +112,8 @@ abbrev MINT_POLICY : UInt32 := 65536
   if _hHeader : 4 ≤ remaining then
     let size := (← loadU16 dataPtr (cursor + 2)).toUInt64
     if _hSize : size ≤ remaining - 4 then
-      SolanaM.require (selector != MINT_POLICY || !isRejectedMintExtension ty) Err.invalidAccountData
+      SolanaM.require ((selector != MINT_POLICY || !isRejectedMintExtension ty) &&
+        (selector != KYC_MINT_POLICY || !isRejectedKycMintExtension ty)) Err.invalidAccountData
       let payload := cursor + 4
       let found := if found == 0 && selector == ty.toUInt32 then payload else found
       scanExtensions dataPtr (remaining - 4 - size) (payload + size) found selector
@@ -122,6 +152,32 @@ decreasing_by
 @[inline] def requireSafeMintTlv (mintPtr : AccountView) : SolanaM Unit := do
   let len ← requireAccountType mintPtr ACCT_TYPE_MINT
   let _ ← scanAccountExtensions (AccountView.dataPtr mintPtr) len MINT_POLICY
+
+/-- Apply the KYC-compatible custody policy to an extended Token-2022 mint with a valid type byte.
+    An 82-byte base-only mint has no type byte and is outside this policy's input format. -/
+@[inline] def requireKycMintTlv (mintPtr : AccountView) : SolanaM Unit := do
+  let len ← requireAccountType mintPtr ACCT_TYPE_MINT
+  let _ ← scanAccountExtensions (AccountView.dataPtr mintPtr) len KYC_MINT_POLICY
+
+/-- Validate a collateral mint across legacy SPL Token (82B) and Token-2022 (82B or extended TLV).
+    Rejects accounting/ABI-breaking extensions under both modes, and when `allowKyc = false`, also
+    rejects `freeze_authority` and KYC-only extensions (`DefaultAccountState`, `PermanentDelegate`). -/
+@[inline] def requireCollateralMint (mint tokProg : AccountView) (decimals : UInt8)
+    (allowKyc : Bool) (ownerErr lenErr uninitErr paramErr : UInt64) : SolanaM Unit := do
+  SolanaM.require (← pubkeyEq (AccountView.ownerPtr mint) (AccountView.keyPtr tokProg)) ownerErr
+  let ptr := AccountView.dataPtr mint
+  let len ← AccountView.dataLen mint
+  if len == BASE_MINT_SIZE then
+    pure ()
+  else
+    SolanaM.require (← keyIsToken2022 (AccountView.keyPtr tokProg)) lenErr
+    SolanaM.require (TLV_START_OFF <= len && len != 355) lenErr
+    SolanaM.require ((← loadU8 ptr ACCOUNT_TYPE_OFF) == ACCT_TYPE_MINT) lenErr
+    let _ ← scanAccountExtensions ptr len (if allowKyc then KYC_MINT_POLICY else MINT_POLICY)
+  SolanaM.require ((← loadU8 ptr 45) == 1) uninitErr
+  SolanaM.require ((← loadU8 ptr 44) == decimals) paramErr
+  if !allowKyc then
+    SolanaM.require ((← loadU32 ptr 46) == 0) paramErr
 
 /-- Require the canonical Token-2022 owner and a live transfer flag in the source token account. -/
 @[inline] def requireTransferringFlag (tokAcc : AccountView) : SolanaM Unit := do

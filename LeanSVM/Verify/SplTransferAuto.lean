@@ -41,7 +41,7 @@ private theorem scanKeep {s : SvmState} {ptr : Ptr} {selector : UInt32}
   | empty => intro _; rfl
   | padding _ => intro _; rfl
   | uninitialized _ _ => intro _; rfl
-  | @entry ty cursor remaining size found result _ _ _ _ _ _ _ _ ih =>
+  | @entry ty cursor remaining size found result _ _ _ _ _ _ _ _ _ ih =>
       intro nz
       have hif : (if found = 0 ∧ selector = ty.toUInt32 then cursor + 4 else found) = found :=
         ite_eq_right_iff.mpr (fun hc => absurd hc.1 nz)
@@ -77,7 +77,7 @@ private theorem TlvScan.nonzero {s : SvmState} {ptr : Ptr} {target : UInt16}
       | empty => exact absurd rfl h0
       | padding _ => exact absurd rfl h1
       | uninitialized _ htag => exact absurd (tag.symm.trans htag) present
-      | @entry ty _ _ _ _ _ htag _ _ _ _ _ _ rest =>
+      | @entry ty _ _ _ _ _ htag _ _ _ _ _ _ _ rest =>
           have hty : ty = target := htag.trans tag
           have hne := found_ne_zero (found := found) (target.toUInt32 = ty.toUInt32) (by rw [hty]) header inv
           rw [scanKeep rest hne]
@@ -88,7 +88,7 @@ private theorem TlvScan.nonzero {s : SvmState} {ptr : Ptr} {target : UInt16}
       | empty => exact absurd rfl h0
       | padding _ => exact absurd rfl h1
       | uninitialized _ htag => exact absurd htag tag
-      | entry _ _ _ hh hlen hfits _ rest' =>
+      | entry _ _ _ hh hlen hfits _ _ rest' =>
           cases length.trans hlen.symm
           refine ih rest' ?_
           have h4 : (4 : UInt64).toNat = 4 := rfl
