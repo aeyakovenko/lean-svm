@@ -1120,7 +1120,7 @@ private theorem list_find?_unique_ext {α : Type} (l : List α) (f : α → Bool
         · exact hmem
       exact ih ha' fun y hy hfy => huniq y (List.mem_cons_of_mem x hy) hfy
 
-private theorem bundle_callerSlotPrivileges_at {i : Fin k} (hnd : b.nonDup i = true) :
+theorem bundle_callerSlotPrivileges_at {i : Fin k} (hnd : b.nonDup i = true) :
     b.sPre.callerSlotPrivileges (b.slotPtr i.val + ABI.accLamportsOffset) =
       some (decide (b.key i ∈ signers), metaIsWritable metas (b.key i)) := by
   have hi : i.val < metas.length := Nat.lt_of_lt_of_le i.isLt b.hLen
@@ -1189,7 +1189,24 @@ private theorem bundle_callerSlotPrivileges_at {i : Fin k} (hnd : b.nonDup i = t
     cases metaIsWritable metas (metas[i.val]'hi).key
     · decide
     · decide
-  dsimp only [TxSlotBundle.sPre, serializeTx, TxSlotBundle.slotPtr, TxSlotBundle.specs] at hFind ⊢
+  have hI := b.slot_info hnd
+  have hLo := hI.1
+  have hNW := hI.2.1
+  have hLam : (b.slotPtr i.val + ABI.accLamportsOffset).toNat = (b.slotPtr i.val).toNat + 72 := by
+    rw [u64_add_toNat_noWrap (by
+      change _ + 72 < 2 ^ 64
+      omega)]
+    rfl
+  have hNZ : (b.slotPtr i.val + ABI.accLamportsOffset == 0) = false := by
+    apply beq_false_of_ne
+    intro eq
+    have z := congrArg UInt64.toNat eq
+    rw [hLam] at z
+    change _ + 72 = 0 at z
+    omega
+  dsimp only [TxSlotBundle.sPre, serializeTx, TxSlotBundle.slotPtr, TxSlotBundle.specs,
+    pinCpiCallerSlots] at hFind hNZ ⊢
+  simp only [hNZ, Bool.false_eq_true, ↓reduceIte]
   rw [hFind]
   simp only [Option.bind_some, hSpec, hNdSpec, Bool.false_eq_true, ↓reduceIte, hSigB, hWrtB]
 

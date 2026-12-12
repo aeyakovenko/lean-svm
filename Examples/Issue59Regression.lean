@@ -141,8 +141,11 @@ private theorem sysInvokeSignedC_rejects_dirty_baseline
   unfold sysInvokeSignedC
   simp only [hBad, Bool.false_eq_true, ↓reduceIte]
   rw [hPriv]
-  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, hBase, Option.isSome_some,
-    Option.getD_some, hDirty, Bool.not_false, Bool.true_and]
+  simp only [Bool.not_true, Bool.false_or]
+  split
+  · rfl
+  · simp only [hBase, Option.isSome_some, Option.getD_some, hDirty, Bool.not_false,
+      Bool.true_and, ↓reduceIte]
 
 private theorem committed_writeback_rejection_preserves_caller
     (s : SvmState) (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64)
@@ -161,19 +164,21 @@ private theorem committed_writeback_rejection_preserves_caller
   unfold sysInvokeSignedC
   simp only [hBad, Bool.false_eq_true, ↓reduceIte]
   rw [hPriv]
-  simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-  cases hB : s.cpiBaselineMem with
-  | some _ => simp [hB] at hNoBase
-  | none =>
-    simp only [Option.isSome_none, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-    have h1 : (s.cpiHandler s.mem (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges)).1 = 0 := hRc0
-    have h2 : cpiCommittedWritebackOk s.mem (s.cpiHandler s.mem (decodeCpiInvocation s.mem ixPtr
-        infosPtr infosLen seedsPtr seedsLen s.callerProgramId s.txDataAllocated s.callerSlotPrivileges)).2
-        (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
-          s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) = false := hComF
-    rw [h1, h2, hMode]
-    rfl
+  simp only [Bool.not_true, Bool.false_or]
+  split
+  · rfl
+  · cases hB : s.cpiBaselineMem with
+    | some _ => simp [hB] at hNoBase
+    | none =>
+      simp only [Option.isSome_none, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      have h1 : (s.cpiHandler s.mem (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+          s.callerProgramId s.txDataAllocated s.callerSlotPrivileges)).1 = 0 := hRc0
+      have h2 : cpiCommittedWritebackOk s.mem (s.cpiHandler s.mem (decodeCpiInvocation s.mem ixPtr
+          infosPtr infosLen seedsPtr seedsLen s.callerProgramId s.txDataAllocated s.callerSlotPrivileges)).2
+          (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+            s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) = false := hComF
+      rw [h1, h2, hMode]
+      rfl
 
 /-! ### Case 1: Repro A (`P -> Q -> System Program Transfer`) -/
 

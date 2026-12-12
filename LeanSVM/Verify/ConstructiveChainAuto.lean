@@ -28,6 +28,7 @@
 -/
 import LeanSVM.Verify.AccountFrameAuto
 import LeanSVM.Verify.TypedArrayAuto
+import LeanSVM.Verify.TypedCpiExt
 import LeanSVM.Verify.DoStep
 import LeanSVM.Verify.Hygiene
 
@@ -1220,6 +1221,17 @@ private theorem span_of {S : LocalTxSetup c metas signers ix progId} {i : Fin me
   simp only [Fin.eta] at hf
   exact ⟨f.above, by omega⟩
 
+/-- A canonical serialized transaction gives each account a pinned caller slot. -/
+theorem callerAccount (S : LocalTxSetup c metas signers ix progId) (i : Fin metas.length) :
+    CallerAccount S.slots.sPre (S.slots.slotPtr i.val) := by
+  have hI := S.slots.slot_info (S.nonDup i)
+  refine ⟨hI.1, by
+    have bound := hI.2.1
+    omega, ?_⟩
+  have known := S.slots.bundle_callerSlotPrivileges_at (S.nonDup i)
+  rw [known]
+  simp
+
 /-- The serialized `TransferInputs` of a classic SPL Token transfer between four distinct slots. The
     accounts and keys are named through equations (keys default to `rfl`), so callers never rewrite
     inside the bundle. -/
@@ -1286,7 +1298,14 @@ theorem transferInputs (S : LocalTxSetup c metas signers ix progId) {tok src min
     (by
       change ¬ ([] : List (List UInt8)).contains (pubkeyToBytes splTokenProgId)
       intro hc
-      cases hc)⟩
+      cases hc), (by
+      intro a ha
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
+      rcases ha with rfl | rfl | rfl | rfl
+      · exact S.callerAccount src
+      · exact S.callerAccount mint
+      · exact S.callerAccount dst
+      · exact S.callerAccount auth)⟩
   · have r := fs.splMint (by omega)
     simp only [Verify.splMint, SPL_TOKEN_MINT_OFF, u64_add_0] at r
     exact (r.trans facts.srcMint).trans fm.key.symm

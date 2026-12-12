@@ -17,6 +17,7 @@ theorem sysInvokeSignedC_succeeds (ixPtr infosPtr infosLen seedsPtr seedsLen : U
     (hInv : inv = decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges)
     (hPriv : cpiPrivilegesValid s.mem inv = true)
+    (hAccs : cpiAccountInfosValid inv = true)
     (hBase : s.cpiBaselineMem.isSome = true →
       cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
         s.cpiBaselineSlots = true)
@@ -63,8 +64,8 @@ theorem sysInvokeSignedC_succeeds (ixPtr infosPtr infosLen seedsPtr seedsLen : U
       s.txDataAllocated) := UInt64.not_lt.mpr hNoWrap
   have budget : ¬ (s.txDataAllocated + cpiTotalDataIncrease s.mem propMem inv inv.infos >
       MAX_TX_DATA_ALLOC) := UInt64.not_lt.mpr hBudget
-  simp only [hPriv, base, hCall, wb, hLens, noWrap, budget, Bool.not_true, Bool.false_eq_true,
-    ↓reduceIte]
+  simp only [hPriv, hAccs, base, hCall, wb, hLens, noWrap, budget, Bool.not_true, Bool.or_self,
+    Bool.false_eq_true, ↓reduceIte]
   rfl
 
 private theorem parseHelpers {s : SvmState} {input : Ptr} {accs : List SerializedAccSpec}

@@ -635,6 +635,7 @@ structure TransferInputs (s : SvmState) (token src mint dst auth : AccountView)
     ∀ slot ∈ s.cpiBaselineSlots, STACK_MEM_HI.toNat ≤ slot.1.toNat ∧
       slot.1.toNat + 88 + (memReadU64 (s.cpiBaselineMem.getD s.mem) (slot.1 + 80)).toNat < 2 ^ 64
   directMode : ¬ s.linkedCalleeProgs.contains (pubkeyToBytes splTokenProgId)
+  callerSlots : ∀ a ∈ [src, mint, dst, auth], CallerAccount s a
 
 /-- Input facts for a PDA-signed classic SPL Token transfer without a global canonical-key
     requirement on the four `AccountInfo` slots. The `src` and `mint` keys stay distinct, an
@@ -686,6 +687,7 @@ structure TransferInputsGeneral (s : SvmState) (token src mint dst auth : Accoun
     ∀ slot ∈ s.cpiBaselineSlots, STACK_MEM_HI.toNat ≤ slot.1.toNat ∧
       slot.1.toNat + 88 + (memReadU64 (s.cpiBaselineMem.getD s.mem) (slot.1 + 80)).toNat < 2 ^ 64
   directMode : ¬ s.linkedCalleeProgs.contains (pubkeyToBytes splTokenProgId)
+  callerSlots : ∀ a ∈ [src, mint, dst, auth], CallerAccount s a
 
 /-- Lift canonical `TransferInputs` to `TransferInputsGeneral`. The key-separation fields follow
     from `canonical` plus the 165 vs 82 data lengths. The cross-slot disjointness against `mint`
@@ -698,6 +700,7 @@ theorem TransferInputs.toGeneral {s : SvmState} {token src mint dst auth : Accou
     (hDstMintDisj : spansDisjoint dst 253 mint 170) :
     TransferInputsGeneral s token src mint dst auth amount decimals := by
   refine {
+    callerSlots := input.callerSlots
     handler := input.handler
     budget := input.budget
     tokenSpan := input.tokenSpan
@@ -1445,9 +1448,14 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
     intro hCom
     rw [modeDirect] at hCom
     cases hCom
+  have layouts : expectedCpiInfosList s infos [src, mint, dst, auth] = [si, mi, di, ai] := by
+    simp only [expectedCpiInfosList, si, mi, di, ai, UInt64.add_assoc]
+    rfl
+  have pinned : cpiAccountInfosValid inv = true := expectedCpiInfosList_valid s inv infos
+    [src, mint, dst, auth] (actualInfos.trans layouts.symm) prePriv input.callerSlots
   obtain ⟨post, run⟩ := AgaveAuto.invoke_ok (al := 4) (sp := signers) (sl := count)
     (nonzeroPtr (p := buf) (by omega)) (fun _ => nonzeroPtr (p := infos) (by omega)) (by decide)
-    priv dataLens baseOk handler commitOk (by
+    priv pinned dataLens baseOk handler commitOk (by
       change pre.txDataAllocated ≤ pre.txDataAllocated + cpiTotalDataIncrease pre.mem proposed inv inv.infos ∧
         pre.txDataAllocated + cpiTotalDataIncrease pre.mem proposed inv inv.infos ≤ MAX_TX_DATA_ALLOC
       rw [growth, u64_add_0, usagePre, budget]
@@ -1968,9 +1976,14 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
     intro hCom
     rw [modeDirect] at hCom
     cases hCom
+  have layouts : expectedCpiInfosList s infos [src, mint, dst, auth] = [si, mi, di, ai] := by
+    simp only [expectedCpiInfosList, si, mi, di, ai, UInt64.add_assoc]
+    rfl
+  have pinned : cpiAccountInfosValid inv = true := expectedCpiInfosList_valid s inv infos
+    [src, mint, dst, auth] (actualInfos.trans layouts.symm) prePriv input.callerSlots
   obtain ⟨post, run⟩ := AgaveAuto.invoke_ok (al := 4) (sp := signers) (sl := count)
     (nonzeroPtr (p := buf) (by omega)) (fun _ => nonzeroPtr (p := infos) (by omega)) (by decide)
-    priv dataLens baseOk handler commitOk (by
+    priv pinned dataLens baseOk handler commitOk (by
       change pre.txDataAllocated ≤ pre.txDataAllocated + cpiTotalDataIncrease pre.mem proposed inv inv.infos ∧
         pre.txDataAllocated + cpiTotalDataIncrease pre.mem proposed inv inv.infos ≤ MAX_TX_DATA_ALLOC
       rw [growth, u64_add_0, usagePre, budget]

@@ -175,7 +175,7 @@ def marshalCpiCalleeStateWith (calleeProgId : Pubkey) (mem : UInt64 → UInt8)
       cpiHandler       := innerCpi
       cpiBaselineMem   := some calMem
       cpiBaselineSlots := cpiBaselineSlotsOf specs
-      callerSlotPrivileges := fun p =>
+      callerSlotPrivileges := pinCpiCallerSlots fun p =>
         let idxs := List.range specs.length
         (idxs.find? fun i => p == accPtr ACC_MEM_LO specs i + ABI.accLamportsOffset).bind fun i =>
           match specs[i]? with
@@ -2859,6 +2859,41 @@ def expectedCpiInfo (s : SvmState) (infoPtr : Ptr) (acc : AccountView) : CpiAcco
     isSigner    := s.mem (acc + ABI.accIsSignerOffset) != 0
     isWritable  := s.mem (acc + ABI.accIsWritableOffset) != 0 }
 
+/-- A CPI account is an input-memory header and belongs to the installed caller slot table. -/
+def CallerAccount (s : SvmState) (acc : AccountView) : Prop :=
+  ACC_MEM_LO.toNat ≤ acc.toNat ∧ acc.toNat + 88 ≤ 2 ^ 64 ∧
+    (!(s.callerSlotPrivileges 0).isSome ||
+      (s.callerSlotPrivileges (acc + ABI.accLamportsOffset)).isSome) = true
+
+theorem expectedCpiInfo_pinned (s : SvmState) (p acc : UInt64)
+    (h : CallerAccount s acc) : cpiAccountInfoPinned (expectedCpiInfo s p acc) = true := by
+  have lo := h.1
+  have nw := h.2.1
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  have h32 : (32 : UInt64).toNat = 32 := rfl
+  have h40 : (40 : UInt64).toNat = 40 := rfl
+  have h64 : (64 : UInt64).toNat = 64 := rfl
+  have h72n : (72 : UInt64).toNat = 72 := rfl
+  have h72 : (acc + 72).toNat = acc.toNat + 72 := by
+    rw [u64_add_toNat_noWrap (by omega), h72n]
+  have hLam : ACC_MEM_LO ≤ acc + 72 := UInt64.le_iff_toNat_le.mpr (by omega)
+  have key : acc + 8 = acc + 72 - 64 := by
+    apply UInt64.toNat_inj.mp
+    rw [u64_add_toNat_noWrap (by omega),
+      u64_sub_toNat_noWrap (by omega), h72, h8, h64]
+    rfl
+  have owner : acc + 40 = acc + 72 - 32 := by
+    apply UInt64.toNat_inj.mp
+    rw [u64_add_toNat_noWrap (by omega),
+      u64_sub_toNat_noWrap (by omega), h72, h40, h32]
+    rfl
+  have data : acc + 88 = acc + 72 + 16 := by
+    rw [UInt64.add_assoc]
+    rfl
+  simp [cpiAccountInfoPinned, expectedCpiInfo, AccountView.keyPtr, AccountView.ownerPtr,
+    AccountView.dataPtr, ABI.accLamportsOffset, ABI.accKeyOffset, ABI.accOwnerOffset,
+    ABI.accDataOffset, hLam, key, owner, data]
+
 /-- Write a list of `SolAccountMeta` entries at consecutive 16-byte offsets starting at `metasPtr`. -/
 def writeMetasList (metasPtr : Ptr) : List (AccountView × UInt8 × UInt8) → SolanaM Unit
   | [] => pure ()
@@ -2882,6 +2917,27 @@ def expectedCpiMetasList : List (AccountView × UInt8 × UInt8) → List CpiAcco
 def expectedCpiInfosList (s : SvmState) (infosPtr : Ptr) : List AccountView → List CpiAccountInfo
   | [] => []
   | acc :: rest => expectedCpiInfo s infosPtr acc :: expectedCpiInfosList s (infosPtr + 56) rest
+
+theorem expectedCpiInfosList_valid (s : SvmState) (inv : CpiInvocation) (p : Ptr)
+    (views : List AccountView) (infos : inv.infos = expectedCpiInfosList s p views)
+    (priv : inv.callerSlotPrivileges = s.callerSlotPrivileges)
+    (slots : ∀ a ∈ views, CallerAccount s a) : cpiAccountInfosValid inv = true := by
+  unfold cpiAccountInfosValid
+  rw [infos, priv]
+  clear infos priv
+  simp only [Bool.and_eq_true]
+  constructor
+  · induction views generalizing p with
+    | nil => rfl
+    | cons a rest ih =>
+      simp only [expectedCpiInfosList, List.all_cons, Bool.and_eq_true]
+      exact ⟨expectedCpiInfo_pinned s p a (slots a (by simp)),
+        ih (p + 56) (fun v hv => slots v (by simp [hv]))⟩
+  · induction views generalizing p with
+    | nil => rfl
+    | cons a rest ih =>
+      simp only [expectedCpiInfosList, List.all_cons, Bool.and_eq_true]
+      exact ⟨(slots a (by simp)).2.2, ih (p + 56) (fun v hv => slots v (by simp [hv]))⟩
 
 theorem decodeCpiMetas_congr {m1 m2 : UInt64 → UInt8} :
     ∀ (p : Ptr) (n : Nat),

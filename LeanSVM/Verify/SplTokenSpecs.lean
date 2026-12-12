@@ -1489,7 +1489,24 @@ private theorem serializeTx_callerSlotPrivileges_at
     cases metaIsWritable metas (metas[j]'hj).key
     · decide
     · decide
-  dsimp only [serializeTx]
+  have hI := serializeTx_slot_info c metas signers ix progId hB hj hnd
+  have hLo := hI.1
+  have hNW := hI.2.1
+  have hLam : (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset).toNat =
+      (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j).toNat + 72 := by
+    rw [u64_add_toNat_noWrap (by
+      change _ + 72 < 2 ^ 64
+      omega)]
+    rfl
+  have hNZ : (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset == 0) = false := by
+    apply beq_false_of_ne
+    intro eq
+    have z := congrArg UInt64.toNat eq
+    rw [hLam] at z
+    change _ + 72 = 0 at z
+    omega
+  dsimp only [serializeTx, pinCpiCallerSlots]
+  simp only [hNZ, Bool.false_eq_true, ↓reduceIte]
   rw [hFind]
   simp only [Option.bind_some, hSpec, hnd, Bool.false_eq_true, ↓reduceIte, hSigB, hWrtB]
 

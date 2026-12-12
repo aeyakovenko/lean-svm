@@ -293,6 +293,8 @@ theorem invoke_ok {s : SvmState} {ip ap al sp sl : UInt64} {proposed : Ptr → U
     (ixPtr : ip ≠ 0) (infosPtr : al ≠ 0 → ap ≠ 0) (infosLen : al ≤ 255)
     (priv : cpiPrivilegesValid s.mem (decodeCpiInvocation s.mem ip ap al sp sl
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) = true)
+    (pinned : cpiAccountInfosValid (decodeCpiInvocation s.mem ip ap al sp sl
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) = true)
     (dataLens : cpiDataLensValid s.mem proposed (decodeCpiInvocation s.mem ip ap al sp sl
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) (decodeCpiInvocation s.mem ip ap al sp sl
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges).infos = true)
@@ -334,7 +336,7 @@ theorem invoke_ok {s : SvmState} {ip ap al sp sl : UInt64} {proposed : Ptr → U
   have notOver := UInt64.not_lt.mpr budget.2
   unfold sysInvokeSignedC
   simp only [beq_eq_false_iff_ne.mpr ixPtr, infoGuard, notTooMany, decide_false, Bool.or_self,
-    Bool.false_eq_true, ↓reduceIte, priv, Bool.not_true, baseGuard, callee, bne_self_eq_false,
+    Bool.false_eq_true, ↓reduceIte, priv, pinned, Bool.not_true, Bool.or_self, baseGuard, callee, bne_self_eq_false,
     commitGuard, dataLens, notWrap, notOver]
   exact ⟨_, rfl⟩
 

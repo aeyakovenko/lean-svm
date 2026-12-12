@@ -126,6 +126,13 @@ structure CpiAccountInfo where
   isWritable  : Bool
   deriving Repr, BEq
 
+/-- SIMD-0459 pins account pointers to the serialized input header geometry. -/
+def cpiAccountInfoPinned (info : CpiAccountInfo) : Bool :=
+  info.lamportsPtr ≥ ACC_MEM_LO &&
+  info.keyPtr == info.lamportsPtr - 64 &&
+  info.ownerPtr == info.lamportsPtr - 32 &&
+  info.dataPtr == info.lamportsPtr + 16
+
 /-- Decoded CPI call passed to `sol_invoke_signed_c(ixPtr, infosPtr, infosLen, seedsPtr, seedsLen)`. -/
 structure CpiInvocation where
   progKeyPtr      : UInt64
@@ -139,6 +146,16 @@ structure CpiInvocation where
   callerProgramId : List UInt8 := List.replicate 32 0
   txDataAllocated : UInt64 := 0
   callerSlotPrivileges : UInt64 → Option (Bool × Bool) := fun _ => none
+
+/-- Mark an authoritative caller slot table at address zero, which is never a pinned account pointer.
+    This preserves the function-valued state ABI and distinguishes an absent table from an empty table. -/
+def pinCpiCallerSlots (slots : UInt64 → Option (Bool × Bool)) : UInt64 → Option (Bool × Bool) :=
+  fun p => if p == 0 then some (false, false) else slots p
+
+/-- Every CPI info must name a serialized caller slot when a privilege map is installed. -/
+def cpiAccountInfosValid (inv : CpiInvocation) : Bool :=
+  inv.infos.all cpiAccountInfoPinned && inv.infos.all fun info =>
+    !(inv.callerSlotPrivileges 0).isSome || (inv.callerSlotPrivileges info.lamportsPtr).isSome
 
 /-- Decode `n` consecutive 16-byte `SolAccountMeta` entries starting at `metasPtr`. -/
 def decodeCpiMetas (mem : UInt64 → UInt8) (metasPtr : UInt64) : Nat → List CpiAccountMeta
@@ -463,20 +480,22 @@ def cpiLamportsSumDedup (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvoc
   | [] => 0
   | info :: rest =>
     if !cpiMetaAllowsWrite origMem inv info then cpiLamportsSumDedup origMem proposedMem inv mem rest
-    else if rest.any (fun j => j.lamportsPtr == info.lamportsPtr) then
+    else if rest.any (fun j => cpiMetaAllowsWrite origMem inv j && j.lamportsPtr == info.lamportsPtr) then
       cpiLamportsSumDedup origMem proposedMem inv mem rest
     else (memReadU64 mem info.lamportsPtr).toNat +
       cpiLamportsSumDedup origMem proposedMem inv mem rest
 
-/-- Repeating a lamport slot already present in the suffix never changes its exact sum. -/
+/-- Repeating a writable lamport slot already present as writable in the suffix preserves its exact sum. -/
 theorem lamports_sum_duplicate_invariant (origMem proposedMem mem : UInt64 → UInt8)
     (inv : CpiInvocation) (info : CpiAccountInfo) (infos : List CpiAccountInfo)
-    (duplicate : ∃ other ∈ infos, other.lamportsPtr = info.lamportsPtr) :
+    (duplicate : ∃ other ∈ infos,
+      cpiMetaAllowsWrite origMem inv other = true ∧ other.lamportsPtr = info.lamportsPtr) :
     cpiLamportsSumDedup origMem proposedMem inv mem (info :: infos) =
       cpiLamportsSumDedup origMem proposedMem inv mem infos := by
-  have seen : infos.any (fun other => other.lamportsPtr == info.lamportsPtr) = true := by
-    obtain ⟨other, member, same⟩ := duplicate
-    exact List.any_eq_true.mpr ⟨other, member, by simp [same]⟩
+  have seen : infos.any (fun other =>
+      cpiMetaAllowsWrite origMem inv other && other.lamportsPtr == info.lamportsPtr) = true := by
+    obtain ⟨other, member, writable, same⟩ := duplicate
+    exact List.any_eq_true.mpr ⟨other, member, by simp [writable, same]⟩
   simp [cpiLamportsSumDedup, seen]
 
 /-- Byte-for-byte equality of 32 bytes at `a` in `m1` vs `b` in `m2`. -/
@@ -957,9 +976,10 @@ structure SvmState where
       `InvalidRecoveryId`, `InvalidSignature`) leaving memory untouched. -/
   secp256k1RecoverHandler : ByteArray → UInt64 → ByteArray → Except UInt64 ByteArray :=
     fun _ recoveryId _ => if recoveryId > 3 then .error 2 else .error 3
-  /-- Caller instruction-account privileges keyed by slot `lamportsPtr` (or `keyPtr`):
-      `some (isSigner, isWritable)` from the initial serialized input. Agave checks CPI
-      metas against these, never caller-mutable `SolAccountInfo` bytes 48/49. -/
+  /-- Caller instruction-account privileges keyed by slot `lamportsPtr` (or `keyPtr`).
+      Install authoritative tables with `pinCpiCallerSlots`: its reserved address-zero marker
+      requires every CPI info to resolve at its lamports pointer. The default unmarked empty
+      table uses serialized header privileges, never mutable `SolAccountInfo` flags 48/49. -/
   callerSlotPrivileges : UInt64 → Option (Bool × Bool) := fun _ => none
 
 namespace SvmState
@@ -2788,6 +2808,7 @@ theorem cpiModeOf_with_cpiReturnDataHandler (s : SvmState)
 
 /-- Cross-program invocation via `sol_invoke_signed_c`.
     Decodes `SolInstruction` and all `infosLen` `SolAccountInfo` structs from `s.mem`,
+    pins every account pointer and authoritative caller slot (`cpiAccountInfosValid`),
     enforces Agave's CPI privilege-escalation guard (`cpiPrivilegesValid`),
     invokes `s.cpiHandler`, enforces Agave's 20 MiB per-transaction data-allocation budget
     (`MAX_TX_DATA_ALLOC`), and commits memory updates strictly within Agave's
@@ -2799,7 +2820,7 @@ theorem cpiModeOf_with_cpiReturnDataHandler (s : SvmState)
   else
     let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
-    if !cpiPrivilegesValid s.mem inv then
+    if !cpiPrivilegesValid s.mem inv || !cpiAccountInfosValid inv then
       .err 1 s
     else if s.cpiBaselineMem.isSome &&
         !cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
@@ -2835,6 +2856,31 @@ theorem cpiModeOf_with_cpiReturnDataHandler (s : SvmState)
             returnDataProgramId := nextRetProgId,
             cpiBaselineMem := if s.cpiBaselineMem.isSome then some newMem else s.cpiBaselineMem,
             cpiTrace := s.cpiTrace ++ [inv] }
+
+/-- Invalid pointer geometry or an unknown authoritative caller slot rejects before the callee runs. -/
+theorem sysInvokeSignedC_rejects_invalid_account_infos
+    (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64) (s : SvmState)
+    (invalid : cpiAccountInfosValid (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) = false) :
+    sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .err 1 s := by
+  unfold sysInvokeSignedC
+  split
+  · rfl
+  · dsimp only
+    simp only [invalid, Bool.not_false, Bool.or_true, ↓reduceIte]
+
+/-- Every successful CPI has pinned pointers and resolves every authoritative caller slot. -/
+theorem sysInvokeSignedC_account_infos_valid
+    (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64) (s t : SvmState) (rc : UInt64)
+    (run : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok rc t) :
+    cpiAccountInfosValid (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) = true := by
+  cases valid : cpiAccountInfosValid (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) with
+  | true => rfl
+  | false =>
+    rw [sysInvokeSignedC_rejects_invalid_account_infos ixPtr infosPtr infosLen seedsPtr seedsLen s valid] at run
+    cases run
 
 /-- **THEOREM (`sysInvokeSignedC_preserves_non_writable` — Universal Agave Write-Protection Frame)**:
     For ANY `s : SvmState` (quantified over ALL possible `s.cpiHandler` callees — even adversarial
