@@ -59,7 +59,7 @@ structure IRLoc where
 /-- Lowering rule applying at a certificate node. -/
 inductive LowerRule where
   | val | layout | scalar | arith | mem | syscall | rodata | control | ret
-  | zeroFold | inline | helperCall | helperRet | argPack | fallibleRet
+  | zeroFold | inline | helperCall | helperRet | argPack | fallibleRet | arithDiamond
   deriving DecidableEq, Repr
 
 /-- One certificate node: a source code point related to an IR program point.
