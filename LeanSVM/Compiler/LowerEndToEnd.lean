@@ -33,8 +33,8 @@ open LeanSVM.Compiler.LowerValue LeanSVM.Compiler.ProgramRefinement
 /-- Dispatch a certificate node to the validator for its declared rule. Unsupported rules
     (`.arith`, `.argPack`, `.fallibleRet`) are rejected outright, never defaulted. Memory
     loads dispatch to `LowerMemory.checkMemory`, whose soundness is conditional on loads
-    reading outside the private region, and syscalls dispatch to the unconditional
-    memset/log64 specialization of `LowerEffects.checkSyscall`. -/
+    reading outside the private region. Syscalls dispatch to the general checker
+    `LowerEffects.checkSyscall`, simulated when the private region is empty. -/
 def validateLowerNode (ctx : LowerCtx) (n : LowerNode) : Bool :=
   match n.rule with
   | .val => LowerValue.checkValue ctx n
@@ -42,7 +42,7 @@ def validateLowerNode (ctx : LowerCtx) (n : LowerNode) : Bool :=
   | .scalar => LowerScalar.checkScalar ctx n
   | .arith => false
   | .mem => LowerMemory.checkMemory ctx n
-  | .syscall => LowerEffects.checkMemsetLog64 ctx n
+  | .syscall => LowerEffects.checkSyscall ctx n
   | .rodata => LowerRodata.checkRodataGet ctx n
   | .control => LowerControl.checkControl ctx n
   | .ret => LowerReturn.checkReturn ctx n
@@ -56,12 +56,15 @@ def validateLowerNode (ctx : LowerCtx) (n : LowerNode) : Bool :=
   | .fallibleRet => false
   | .arithDiamond => LowerArithmetic.checkArithmeticDiamond ctx n
 
-/-- Every accepted node is simulated under the source-state invariant that any load in the
-    current source state reads outside the input private region. All rules except memory
-    loads are in fact unconditional and merely forget that hypothesis here. -/
+/-- No input byte is private. This invariant also covers every modeled syscall. -/
+def EmptyPrivate (x : Input) (_ : MonoState) : Prop :=
+  ∀ a, ¬ x.privateRegion a
+
+/-- Every accepted node is simulated when the input private region is empty. Memory loads
+    then read observable bytes, and every modeled syscall respects memory agreement. -/
 theorem validateLowerNode_sound (ctx : LowerCtx) (n : LowerNode)
     (h : validateLowerNode ctx n = true) :
-    NodeSimulationFor LowerMemory.LoadsOutsidePrivate ctx n := by
+    NodeSimulationFor EmptyPrivate ctx n := by
   cases hr : n.rule with
   | val =>
     have h' : LowerValue.checkValue ctx n = true := by
@@ -80,11 +83,15 @@ theorem validateLowerNode_sound (ctx : LowerCtx) (n : LowerNode)
   | mem =>
     have h' : LowerMemory.checkMemory ctx n = true := by
       simpa [validateLowerNode, hr] using h
-    exact LowerMemory.checkMemory_sound_for ctx n h'
+    intro ks x ms ic cs hr he
+    exact LowerMemory.checkMemory_sound_for ctx n h' ks x ms ic cs hr
+      (LowerMemory.loadsOutsidePrivate_no_private x he ms)
   | syscall =>
-    have h' : LowerEffects.checkMemsetLog64 ctx n = true := by
+    have h' : LowerEffects.checkSyscall ctx n = true := by
       simpa [validateLowerNode, hr] using h
-    exact (LowerEffects.checkSyscall_memset_log64_sound ctx n h').toFor _
+    intro ks x ms ic cs hr he
+    exact LowerEffects.checkSyscall_sound_observable h' x
+      (fun _ sym _ _ _ => LowerEffects.respects_empty he sym) ks ms ic cs hr
   | rodata =>
     have h' : LowerRodata.checkRodataGet ctx n = true := by
       simpa [validateLowerNode, hr] using h
@@ -247,7 +254,7 @@ def validateLowerProgram (m : MonoProgram) (ro : MonoRodata) (p : Program)
   c.nodes.toList.all (validateLowerNode ⟨m, ro, p, c⟩)
 
 /-- Soundness of the whole-program validator: every node is simulated for the
-    load-visibility invariant, the root binding gives the entry correspondence, and the
+    empty-private-region invariant, the root binding gives the entry correspondence, and the
     links are valid, so `simulation_compose_for` yields the refinement. The private region
     is cleared for the composition and grown back afterwards, which is sound because source
     and IR halting do not depend on it and observational equality weakens with inclusion. -/
@@ -260,15 +267,15 @@ theorem validateLowerProgram_sound (m : MonoProgram) (ro : MonoRodata) (p : Prog
   have hnodes := h.2
   have hEntry : EntryRel ⟨m, ro, p, c⟩ := checkRootBinding_sound m ro p c hroot
   have hSim : ∀ n ∈ c.nodes.toList,
-      NodeSimulationFor LowerMemory.LoadsOutsidePrivate ⟨m, ro, p, c⟩ n := by
+      NodeSimulationFor EmptyPrivate ⟨m, ro, p, c⟩ n := by
     intro n hn
     exact validateLowerNode_sound ⟨m, ro, p, c⟩ n (List.all_eq_true.mp hnodes n hn)
   intro x y hHalts
   let x' : Input := { x with privateRegion := fun _ => False }
   have hHalts' : MonoHalts m ro x' y := hHalts
-  obtain ⟨z, hzIR, hzObs⟩ := simulation_compose_for LowerMemory.LoadsOutsidePrivate
+  obtain ⟨z, hzIR, hzObs⟩ := simulation_compose_for EmptyPrivate
     ⟨m, ro, p, c⟩ hlinks hEntry hSim x' y hHalts'
-    (fun s _ => LowerMemory.loadsOutsidePrivate_no_private x' (fun _ ha => ha) s)
+    (fun _ _ _ ha => ha)
   have hzIR' : IRHalts p x z := hzIR
   refine ⟨z, hzIR', ?_⟩
   exact ⟨hzObs.1, hzObs.2.1, MemAgreeOutside.mono hzObs.2.2 (fun _ ha => ha.elim)⟩

@@ -3,7 +3,7 @@
   Reify monomorphic LCNF (`monoExt`, then `baseExt`) as a checked `MonoProgram`.
 -/
 import Lean
-import LeanSVM.Compiler.LowerSource
+import LeanSVM.Compiler.LowerSemantics
 import LeanSVM.Verify.Hygiene
 namespace LeanSVM.Compiler.LowerExtract
 open Lean Lean.Compiler.LCNF LeanSVM.Compiler.LowerSource
@@ -150,7 +150,8 @@ private theorem bound_of_ok (env : Environment) (n : Name) (src : Decl .pure)
   refine ⟨?_, ⟨hName.symm, hConv⟩⟩
   rw [hName, hEq]
   exact hLook
-private def closure (env : Environment) (fuel : Nat) (stack seen acc : List Name) :
+private def closure (env : Environment) (stop : Name → Bool)
+    (fuel : Nat) (stack seen acc : List Name) :
     Except String (List Name) :=
   match fuel with
   | 0 => if stack.isEmpty then .ok acc.reverse else .error "fuel exhausted"
@@ -158,16 +159,16 @@ private def closure (env : Environment) (fuel : Nat) (stack seen acc : List Name
     match stack with
     | [] => .ok acc.reverse
     | n :: rest =>
-      if seen.contains n then closure env fuel rest seen acc
+      if seen.contains n || stop n then closure env stop fuel rest seen acc
       else
         match lookupMonoDecl? env n with
-        | none => closure env fuel rest (n :: seen) acc
+        | none => closure env stop fuel rest (n :: seen) acc
         | some src =>
           match src.value with
-          | .extern _ => closure env fuel rest (n :: seen) acc
+          | .extern _ => closure env stop fuel rest (n :: seen) acc
           | .code body => do
             let refs ← refsCode codeFuel body
-            closure env fuel (refs ++ rest) (n :: seen) (n :: acc)
+            closure env stop fuel (refs ++ rest) (n :: seen) (n :: acc)
 private def materialize (env : Environment) : List Name → Except String (List MonoDecl)
   | [] => .ok []
   | n :: ns =>
@@ -232,7 +233,7 @@ def extractMono (env : Environment) (entry : Name) (fuel : Nat := 256) :
       match src.value with
       | .extern _ => .error "extern entry"
       | .code _ =>
-        match closure env fuel [entry] [] [] with
+        match closure env (fun _ => false) fuel [entry] [] [] with
         | .error msg => .error msg
         | .ok names =>
           match materialize env names with
@@ -322,5 +323,172 @@ theorem witness_code_fuel_rejected_kernel :
     refsCode 0 (.return ⟨`v⟩) = .error "reference traversal fuel exhausted" ∧
       lowerCode witnessCtorInfo 0 (1, [(⟨`v⟩, 0)]) (.return ⟨`v⟩) =
         .error "lowering fuel exhausted" := ⟨rfl, rfl⟩
+
+/-- Supported syscall boundary: symbol, runtime arity, and whether it returns a scalar. -/
+def syscallModel? (fn : Name) : Option (String × Nat × Bool) :=
+  if fn == `LeanSVM.sysLog64 then some ("sol_log_64_", 5, false)
+  else if fn == `LeanSVM.sysLogComputeUnits then some ("sol_log_compute_units_", 0, false)
+  else if fn == `LeanSVM.sysMemcpy then some ("sol_memcpy_", 3, false)
+  else if fn == `LeanSVM.sysMemset then some ("sol_memset_", 3, false)
+  else if fn == `LeanSVM.sysMemcmp then some ("sol_memcmp_", 4, false)
+  else if fn == `LeanSVM.sysSha256 then some ("sol_sha256", 3, true)
+  else if fn == `LeanSVM.sysKeccak256 then some ("sol_keccak256", 3, true)
+  else if fn == `LeanSVM.sysBlake3 then some ("sol_blake3", 3, true)
+  else if fn == `LeanSVM.sysGetClock then some ("sol_get_clock_sysvar", 1, true)
+  else if fn == `LeanSVM.sysGetRent then some ("sol_get_rent_sysvar", 1, true)
+  else if fn == `LeanSVM.sysSetReturnData then some ("sol_set_return_data", 2, false)
+  else if fn == `LeanSVM.sysGetReturnData then some ("sol_get_return_data", 3, true)
+  else none
+
+/-- Implementations of modeled primitives must not enter the source declaration closure. -/
+def modeledPrimitive (fn : Name) : Bool :=
+  (LowerSemantics.loadOps.lookup fn).isSome ||
+  (LowerSemantics.storeOps.lookup fn).isSome ||
+  (LowerSemantics.scalarBinOps.lookup fn).isSome ||
+  (LowerSemantics.scalarUnOps.lookup fn).isSome ||
+  (syscallModel? fn).isSome
+
+/-- Expand a syscall into its scalar host action and erased `SvmStep.ok` layout.
+    The temporary shadows the destination only inside the immediately following constructor.
+    All original variable IDs, including the destination in `body`, are preserved. -/
+def syscallBinding (dst : MonoVar) (rhs : MonoRhs) (body : MonoCode) : Except String MonoCode := do
+  match rhs with
+  | .app fn args =>
+    match syscallModel? fn with
+    | none => return .letBind dst rhs body
+    | some (sym, arity, scalar) =>
+      if args.length != arity + 1 then throw "syscall requires runtime arguments and state"
+      return .letBind dst (.externCall sym (args.take arity))
+        (.letBind dst (.ctor 0 [if scalar then .var dst else .erased, .erased]) body)
+  | _ => return .letBind dst rhs body
+
+/-- Total syntax translation, rejecting exhaustion instead of truncating source code. -/
+def translateForLower : Nat → MonoCode → Except String MonoCode
+  | 0, _ => .error "production extraction fuel exhausted"
+  | fuel + 1, code => do
+    match code with
+    | .letBind v rhs body => syscallBinding v rhs (← translateForLower fuel body)
+    | .cases v alts dflt =>
+      let alts ← alts.mapM fun (tag, ps, body) => do
+        return (tag, ps, ← translateForLower fuel body)
+      let dflt ← dflt.mapM (translateForLower fuel)
+      return .cases v alts dflt
+    | .jp j ps jb body => return .jp j ps (← translateForLower fuel jb) (← translateForLower fuel body)
+    | .jmp j args => return .jmp j args
+    | .ret v => return .ret v
+    | .unreach => return .unreach
+
+/-- Normalize only a verified trailing state token at the production entrypoint. -/
+def normalizeForLower (entry : Name) (src : Decl .pure) (raw : MonoDecl) : Except String MonoDecl := do
+  let body ← translateForLower codeFuel raw.body
+  if raw.name == entry then
+    match raw.params with
+    | [0] => return { raw with body }
+    | [0, 1] =>
+      if src.params[1]?.any (fun p => p.type == .const `LeanSVM.SvmState []) then
+        return { raw with params := [0], body := .letBind 1 (.atom .erased) body }
+      else throw "entry trailing parameter is not SvmState"
+    | _ => throw "unsupported production entry parameters"
+  else return { raw with body }
+
+/-- Binding includes the actual LCNF conversion, normalization, and primitive boundary. -/
+def ForLowerDeclBound (env : Environment) (entry : Name) (d : MonoDecl) : Prop :=
+  ∃ src raw, lookupMonoDecl? env d.name = some src ∧
+    toMonoDecl (ctorInfoFromEnv env) src = .ok raw ∧
+    normalizeForLower entry src raw = .ok d ∧ modeledPrimitive d.name = false
+
+private def materializeForLower (env : Environment) (entry : Name) :
+    List Name → Except String (List MonoDecl)
+  | [] => .ok []
+  | n :: ns =>
+    if modeledPrimitive n then .error "primitive in declaration closure"
+    else match lookupMonoDecl? env n with
+    | none => .error "missing production declaration"
+    | some src =>
+      match toMonoDecl (ctorInfoFromEnv env) src with
+      | .error msg => .error msg
+      | .ok raw =>
+        match normalizeForLower entry src raw with
+        | .error msg => .error msg
+        | .ok d =>
+          if d.name == n then
+            match materializeForLower env entry ns with
+            | .error msg => .error msg
+            | .ok rest => .ok (d :: rest)
+          else .error "production declaration name mismatch"
+
+private theorem materializeForLower_bound (env : Environment) (entry : Name) :
+    ∀ names ds, materializeForLower env entry names = .ok ds →
+      ∀ d ∈ ds, ForLowerDeclBound env entry d := by
+  intro names
+  induction names with
+  | nil =>
+    intro ds h d hd
+    cases h
+    cases hd
+  | cons n ns ih =>
+    intro ds h d hd
+    unfold materializeForLower at h
+    split at h
+    · cases h
+    · rename_i hprim
+      split at h
+      · cases h
+      · rename_i src hl
+        split at h
+        · cases h
+        · rename_i raw hc
+          split at h
+          · cases h
+          · rename_i out hn
+            split at h
+            · rename_i he
+              have heq : out.name = n := by simpa using he
+              split at h
+              · cases h
+              · rename_i rest hr
+                cases h
+                rcases List.mem_cons.mp hd with hd | hd
+                · subst d
+                  exact ⟨src, raw, heq ▸ hl, hc, hn, heq ▸ Bool.eq_false_iff.mpr hprim⟩
+                · exact ih rest hr d hd
+            · cases h
+
+/-- Production extraction stops at modeled primitives, retains ordinary helpers, and erases
+    the verified entry state parameter without renumbering its source variables.
+    Rodata construction is currently unsupported, so this fragment has no source tables. -/
+def extractForLower (env : Environment) (entry : Name) :
+    Except String (MonoProgram × LowerSemantics.MonoRodata) :=
+  if modeledPrimitive entry then .error "primitive entry"
+  else match closure env modeledPrimitive 256 [entry] [] [] with
+  | .error msg => .error msg
+  | .ok names =>
+    match materializeForLower env entry names with
+    | .error msg => .error msg
+    | .ok ds =>
+      if checkMonoProgram ⟨entry, ds⟩ then .ok (⟨entry, ds⟩, [])
+      else .error "production source check failed"
+
+/-- The bound names the rewritten declarations and excludes modeled primitive implementations. -/
+theorem extractForLower_bound (env : Environment) (entry : Name)
+    (m : MonoProgram) (ro : LowerSemantics.MonoRodata)
+    (h : extractForLower env entry = .ok (m, ro)) :
+    m.entry = entry ∧ checkMonoProgram m = true ∧ ro = [] ∧
+      ∀ d ∈ m.decls, ForLowerDeclBound env entry d := by
+  unfold extractForLower at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · rename_i names hc
+      split at h
+      · cases h
+      · rename_i ds hm
+        split at h
+        · rename_i hcheck
+          cases h
+          exact ⟨rfl, hcheck, rfl, materializeForLower_bound env entry names ds hm⟩
+        · cases h
+
 end LeanSVM.Compiler.LowerExtract
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.LowerExtract."
