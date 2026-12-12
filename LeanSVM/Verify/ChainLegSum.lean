@@ -6,7 +6,7 @@
   isolation, and callee-linked verification).
 
   Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only):
-  zero `sorry`, zero `axiom`, zero `bv_decide`, zero `native_decide`, zero warnings.
+  No proof placeholders, custom axioms, compiler-trusted tactics, or warnings.
 -/
 
 namespace LeanSVM.Verify.ChainLegSum
@@ -48,8 +48,10 @@ theorem sumN_eq_zero_iff (f : Nat → Nat) (n : Nat) :
   induction n with
   | zero =>
     constructor
-    · intro _ i hi; omega
-    · intro _; rfl
+    · intro _ i hi
+      omega
+    · intro _
+      rfl
   | succ m ih =>
     simp only [sumN]
     constructor
@@ -68,7 +70,8 @@ theorem sumN_le_at (f : Nat → Nat) (n i : Nat) (hi : i < n) :
   | zero => omega
   | succ m ih =>
     by_cases h : i = m
-    · subst h; exact Nat.le_add_left _ _
+    · subst h
+      exact Nat.le_add_left _ _
     · exact Nat.le_add_right_of_le (ih (by omega))
 
 theorem sumN_pos_exists (f : Nat → Nat) (n : Nat) (h : 0 < sumN f n) :
@@ -118,8 +121,10 @@ theorem countN_eq_zero_iff (p : Nat → Bool) (n : Nat) :
   induction n with
   | zero =>
     constructor
-    · intro _ i hi; omega
-    · intro _; rfl
+    · intro _ i hi
+      omega
+    · intro _
+      rfl
   | succ m ih =>
     simp only [countN]
     constructor
@@ -128,9 +133,12 @@ theorem countN_eq_zero_iff (p : Nat → Bool) (n : Nat) :
         cases hval : p m
         · rfl
         · simp [hval] at h
-      have h0 : countN p m = 0 := by simp [hpm] at h; exact h
+      have h0 : countN p m = 0 := by
+        simp [hpm] at h
+        exact h
       by_cases him : i = m
-      · subst him; exact hpm
+      · subst him
+        exact hpm
       · exact ih.mp h0 i (by omega)
     · intro h
       have h0 := ih.mpr (fun i hi => h i (by omega))
@@ -296,6 +304,62 @@ theorem sumListMap_update_nodup {α : Type} [DecidableEq α] (f : α → Nat) (k
       simp only [sumListMap, hka, ite_false]
       omega
 
+/-- Changes supported on a duplicate-free subset balance exactly, without subtraction. -/
+theorem sumListMap_delta_nodup {α : Type} (f f' : α → Nat)
+    (keys dirty : List α) (hk : keys.Nodup) (hd : dirty.Nodup)
+    (hsub : ∀ k ∈ dirty, k ∈ keys) (hframe : ∀ k ∈ keys, k ∉ dirty → f' k = f k) :
+    sumListMap f' keys + sumListMap f dirty = sumListMap f keys + sumListMap f' dirty := by
+  classical
+  induction dirty generalizing f' with
+  | nil => simpa [sumListMap] using sumListMap_congr f' f keys (fun k hm => hframe k hm (by simp))
+  | cons k ds ih =>
+    obtain ⟨hnot, hds⟩ := List.nodup_cons.mp hd
+    let g := fun x => if x = k then f k else f' x
+    have hupdate := sumListMap_update_nodup f' keys k (f k) hk (hsub k (by simp))
+    have htail : sumListMap g ds = sumListMap f' ds := by
+      apply sumListMap_congr
+      intro x hx
+      have hne : x ≠ k := fun he => hnot (he ▸ hx)
+      simp [g, hne]
+    have hrec := ih g hds (fun x hx => hsub x (by simp [hx])) (by
+      intro x hx hn
+      by_cases he : x = k
+      · simp [g, he]
+      · exact (ite_eq_right he).trans (hframe x hx (by simp [he, hn])))
+    change sumListMap g keys + f' k = sumListMap f' keys + f k at hupdate
+    rw [htail] at hrec
+    simp only [sumListMap]
+    omega
+
+theorem sumListMap_delta_one {α : Type} (f f' : α → Nat)
+    (keys : List α) (k : α) (hk : keys.Nodup) (hm : k ∈ keys)
+    (hf : ∀ x ∈ keys, x ≠ k → f' x = f x) :
+    sumListMap f' keys + f k = sumListMap f keys + f' k := by
+  simpa [sumListMap] using sumListMap_delta_nodup f f' keys [k] hk (by simp)
+    (by simpa) (by simpa using hf)
+
+theorem sumListMap_delta_two {α : Type} (f f' : α → Nat)
+    (keys : List α) (a b : α) (hk : keys.Nodup) (ha : a ∈ keys) (hb : b ∈ keys) (hab : a ≠ b)
+    (hf : ∀ x ∈ keys, x ≠ a → x ≠ b → f' x = f x) :
+    sumListMap f' keys + (f a + f b) = sumListMap f keys + (f' a + f' b) := by
+  simpa [sumListMap] using sumListMap_delta_nodup f f' keys [a, b] hk (by simp [hab])
+    (by simpa using And.intro ha hb) (by simpa using hf)
+
+/-- Append a fresh key with any value, retaining duplicate freedom. -/
+theorem sumListMap_add_key {α : Type} (f : α → Nat) (keys : List α) (k : α)
+    (hk : keys.Nodup) (hfresh : k ∉ keys) :
+    (keys ++ [k]).Nodup ∧ sumListMap f (keys ++ [k]) = sumListMap f keys + f k := by
+  refine ⟨List.nodup_append.mpr ⟨hk, by simp, ?_⟩, ?_⟩
+  · intro a ha b hb he
+    have hb' : b = k := List.mem_singleton.mp hb
+    exact hfresh ((he.trans hb') ▸ ha)
+  · simp [sumListMap_append, sumListMap]
+
+theorem sumListMap_add_key_zero {α : Type} (f : α → Nat) (keys : List α) (k : α)
+    (hk : keys.Nodup) (hfresh : k ∉ keys) (hz : f k = 0) :
+    sumListMap f (keys ++ [k]) = sumListMap f keys := by
+  simpa [hz] using (sumListMap_add_key f keys k hk hfresh).2
+
 theorem sumListMap_zero_one_nodup {α : Type} [DecidableEq α] (f : α → Nat) (ks : List α)
     (k0 : α) (hnd : ks.Nodup) (hmem : k0 ∈ ks) :
     sumListMap (fun k => if k = k0 then 0 else f k) ks = sumListMap f ks - f k0 := by
@@ -357,7 +421,9 @@ theorem countKeys_eq_zero_iff {α : Type} (p : α → Bool) (ks : List α) :
         cases hval : p k
         · rfl
         · simp [hval] at h
-      have h2 : countKeys p ks = 0 := by simp [hkfalse] at h; exact h
+      have h2 : countKeys p ks = 0 := by
+        simp [hkfalse] at h
+        exact h
       rcases List.mem_cons.mp hk' with rfl | hk'
       · exact hkfalse
       · exact ih.mp h2 k' hk'
