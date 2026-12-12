@@ -620,6 +620,8 @@ structure TransferInputs (s : SvmState) (token src mint dst auth : AccountView)
   sourceNonNative : s.readU32 (src.dataPtr + 109) = 0
   destNonNative : s.readU32 (dst.dataPtr + 109) = 0
   sourceAuthority : readPubkey s (src.dataPtr + 32) = accKey s auth
+  noMatchingDelegate : s.readU32 (src.dataPtr + 72) ≠ 1 ∨
+    readPubkey s (src.dataPtr + 76) ≠ accKey s auth
   distinct : accKey s src ≠ accKey s dst
   canonical : ∀ a ∈ [src, mint, dst, auth], ∀ b ∈ [src, mint, dst, auth],
     accKey s a = accKey s b → a = b
@@ -665,6 +667,8 @@ structure TransferInputsGeneral (s : SvmState) (token src mint dst auth : Accoun
   sourceNonNative : s.readU32 (src.dataPtr + 109) = 0
   destNonNative : s.readU32 (dst.dataPtr + 109) = 0
   sourceAuthority : readPubkey s (src.dataPtr + 32) = accKey s auth
+  noMatchingDelegate : s.readU32 (src.dataPtr + 72) ≠ 1 ∨
+    readPubkey s (src.dataPtr + 76) ≠ accKey s auth
   distinct : accKey s src ≠ accKey s dst
   mintDistinct : accKey s mint ≠ accKey s dst
   srcMintDistinct : accKey s src ≠ accKey s mint
@@ -719,6 +723,7 @@ theorem TransferInputs.toGeneral {s : SvmState} {token src mint dst auth : Accou
     sourceNonNative := input.sourceNonNative
     destNonNative := input.destNonNative
     sourceAuthority := input.sourceAuthority
+    noMatchingDelegate := input.noMatchingDelegate
     distinct := input.distinct
     balanceDisjoint := input.balanceDisjoint
     srcDstDisjoint := input.srcDstDisjoint
@@ -1228,6 +1233,19 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
     (by change memEq32 pre.mem (src.dataPtr + 32) auth.keyPtr = true
         rw [memEq32_iff_readPubkey, pk _ (sourceField 32 32 (by decide)), sameKey _ authH]
         exact input.sourceAuthority)
+    (by
+      change (memReadU32 pre.mem (src.dataPtr + 72) == 1 &&
+        memEq32 pre.mem (src.dataPtr + 76) auth.keyPtr) = false
+      rw [read32 _ (sourceField 72 4 (by decide))]
+      rcases input.noMatchingDelegate with tag | key
+      · simp [tag]
+      · have different : memEq32 pre.mem (src.dataPtr + 76) auth.keyPtr = false := by
+          apply Bool.eq_false_iff.mpr
+          intro matching
+          rw [memEq32_iff_readPubkey, pk _ (sourceField 76 32 (by decide)),
+            sameKey _ authH] at matching
+          exact key matching
+        simp [different])
     srcDst input.balanceDisjoint sb.noWrap db.noWrap
     (by
       change (memReadU64 pre.mem (inv.dataPtr + 1)).toNat ≤ _
@@ -1742,6 +1760,19 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
     (by change memEq32 pre.mem (src.dataPtr + 32) auth.keyPtr = true
         rw [memEq32_iff_readPubkey, pk _ (sourceField 32 32 (by decide)), sameKey _ authH]
         exact input.sourceAuthority)
+    (by
+      change (memReadU32 pre.mem (src.dataPtr + 72) == 1 &&
+        memEq32 pre.mem (src.dataPtr + 76) auth.keyPtr) = false
+      rw [read32 _ (sourceField 72 4 (by decide))]
+      rcases input.noMatchingDelegate with tag | key
+      · simp [tag]
+      · have different : memEq32 pre.mem (src.dataPtr + 76) auth.keyPtr = false := by
+          apply Bool.eq_false_iff.mpr
+          intro matching
+          rw [memEq32_iff_readPubkey, pk _ (sourceField 76 32 (by decide)),
+            sameKey _ authH] at matching
+          exact key matching
+        simp [different])
     srcDst input.balanceDisjoint sb.noWrap db.noWrap
     (by
       change (memReadU64 pre.mem (inv.dataPtr + 1)).toNat ≤ _

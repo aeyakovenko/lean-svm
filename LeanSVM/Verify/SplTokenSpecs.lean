@@ -2619,16 +2619,17 @@ private theorem defaultCpiHandler_splTransferChecked_midFrame
   by_cases hNatMis : ((memReadU32 mem (src.dataPtr + 109) != 0) != (memReadU32 mem (dst.dataPtr + 109) != 0)) = true
   · simp only [hNatMis, ↓reduceIte] at hOk; cases hOk
   simp only [hNatMis, Bool.false_eq_true, ↓reduceIte] at hOk
-  by_cases hNoAuth : (!memEq32 mem (src.dataPtr + 32) auth.keyPtr &&
-      !(!memEq32 mem (src.dataPtr + 32) auth.keyPtr && memReadU32 mem (src.dataPtr + 72) == 1 &&
-        memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (memReadU64 mem (src.dataPtr + 121) ≥ memReadU64 mem (inv.dataPtr + 1)))) = true
+  by_cases hNoAuth : (!(if memReadU32 mem (src.dataPtr + 72) == 1 &&
+      memEq32 mem (src.dataPtr + 76) auth.keyPtr then
+      decide (memReadU64 mem (src.dataPtr + 121) ≥ memReadU64 mem (inv.dataPtr + 1))
+      else memEq32 mem (src.dataPtr + 32) auth.keyPtr)) = true
   · simp only [hNoAuth, ↓reduceIte] at hOk; cases hOk
   simp only [hNoAuth, Bool.false_eq_true, ↓reduceIte] at hOk
   by_cases hLowBal : memReadU64 mem (src.dataPtr + 64) < memReadU64 mem (inv.dataPtr + 1)
   · simp only [hLowBal, ↓reduceIte] at hOk; cases hOk
   simp only [hLowBal, hNotSelf, Bool.false_eq_true, ↓reduceIte] at hOk
   let amt := memReadU64 mem (inv.dataPtr + 1)
-  let isDel := !memEq32 mem (src.dataPtr + 32) auth.keyPtr && (memReadU32 mem (src.dataPtr + 72) == 1) &&
+  let isDel := (memReadU32 mem (src.dataPtr + 72) == 1) &&
     memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (memReadU64 mem (src.dataPtr + 121) ≥ amt)
   let m0 := if isDel then
       let newDel := memReadU64 mem (src.dataPtr + 121) - amt
@@ -2769,16 +2770,17 @@ private theorem defaultCpiHandler_splTransferChecked_both_core
       by_cases hNatMis : ((memReadU32 mem (src.dataPtr + 109) != 0) != (memReadU32 mem (dst.dataPtr + 109) != 0)) = true
       · simp only [hNatMis, ↓reduceIte] at hOk; cases hOk
       simp only [hNatMis, Bool.false_eq_true, ↓reduceIte] at hOk
-      by_cases hNoAuth : (!memEq32 mem (src.dataPtr + 32) auth.keyPtr &&
-          !(!memEq32 mem (src.dataPtr + 32) auth.keyPtr && memReadU32 mem (src.dataPtr + 72) == 1 &&
-            memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (memReadU64 mem (src.dataPtr + 121) ≥ memReadU64 mem (inv.dataPtr + 1)))) = true
+      by_cases hNoAuth : (!(if memReadU32 mem (src.dataPtr + 72) == 1 &&
+          memEq32 mem (src.dataPtr + 76) auth.keyPtr then
+          decide (memReadU64 mem (src.dataPtr + 121) ≥ memReadU64 mem (inv.dataPtr + 1))
+          else memEq32 mem (src.dataPtr + 32) auth.keyPtr)) = true
       · simp only [hNoAuth, ↓reduceIte] at hOk; cases hOk
       simp only [hNoAuth, Bool.false_eq_true, ↓reduceIte] at hOk
       by_cases hLowBal : memReadU64 mem (src.dataPtr + 64) < memReadU64 mem (inv.dataPtr + 1)
       · simp only [hLowBal, ↓reduceIte] at hOk; cases hOk
       simp only [hLowBal, hNotSelf, Bool.false_eq_true, ↓reduceIte] at hOk
       let amt := memReadU64 mem (inv.dataPtr + 1)
-      let isDel := !memEq32 mem (src.dataPtr + 32) auth.keyPtr && (memReadU32 mem (src.dataPtr + 72) == 1) &&
+      let isDel := (memReadU32 mem (src.dataPtr + 72) == 1) &&
         memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (memReadU64 mem (src.dataPtr + 121) ≥ amt)
       let m0 := if isDel then
           let newDel := memReadU64 mem (src.dataPtr + 121) - amt

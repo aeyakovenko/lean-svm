@@ -1215,8 +1215,9 @@ private def splTransferStep (mem : UInt64 → UInt8) (inv : CpiInvocation)
       let isOwner := memEq32 mem (src.dataPtr + 32) auth.keyPtr
       let delOpt := memReadU32 mem (src.dataPtr + 72)
       let delAmt := memReadU64 mem (src.dataPtr + 121)
-      let isDelegate := !isOwner && delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr && delAmt ≥ amt
-      if !isOwner && !isDelegate then (1, mem)
+      let isDelegate := delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr && delAmt ≥ amt
+      if !(if delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr then
+        decide (delAmt ≥ amt) else isOwner) then (1, mem)
       else
         let srcAmt := memReadU64 mem (src.dataPtr + 64)
         if srcAmt < amt then (1, mem)
@@ -1301,9 +1302,10 @@ private theorem splTransferStep_ok
       have hNatEq : (memReadU32 mem (src.dataPtr + 109) != 0) = (memReadU32 mem (dst.dataPtr + 109) != 0) := by
         cases ha : (memReadU32 mem (src.dataPtr + 109) != 0) <;>
         cases hb : (memReadU32 mem (dst.dataPtr + 109) != 0) <;> simp [ha, hb] at hNatMis ⊢
-      by_cases hNoAuth : (!memEq32 mem (src.dataPtr + 32) auth.keyPtr &&
-          !(!memEq32 mem (src.dataPtr + 32) auth.keyPtr && (memReadU32 mem (src.dataPtr + 72) == 1) &&
-            memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (memReadU64 mem (src.dataPtr + 121) ≥ amt))) = true
+      by_cases hNoAuth : (!(if memReadU32 mem (src.dataPtr + 72) == 1 &&
+          memEq32 mem (src.dataPtr + 76) auth.keyPtr then
+          decide (memReadU64 mem (src.dataPtr + 121) ≥ amt)
+          else memEq32 mem (src.dataPtr + 32) auth.keyPtr)) = true
       · simp only [hNoAuth, ↓reduceIte] at hOk; cases hOk
       · simp only [hNoAuth, Bool.false_eq_true, ↓reduceIte] at hOk
         have hAuth : memEq32 mem (src.dataPtr + 32) auth.keyPtr = true ∨ memReadU32 mem (src.dataPtr + 72) = 1 := by
@@ -1312,14 +1314,9 @@ private theorem splTransferStep_ok
           · right
             have hoF : memEq32 mem (src.dataPtr + 32) auth.keyPtr = false := by
               cases hq : memEq32 mem (src.dataPtr + 32) auth.keyPtr <;> simp [hq] at ho ⊢
-            simp only [hoF, Bool.not_false, Bool.true_and, Bool.not_eq_true'] at hNoAuth
-            have hDelT : ((memReadU32 mem (src.dataPtr + 72) == 1) &&
-                memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (memReadU64 mem (src.dataPtr + 121) ≥ amt)) = true := by
-              cases hd : ((memReadU32 mem (src.dataPtr + 72) == 1) &&
-                  memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (memReadU64 mem (src.dataPtr + 121) ≥ amt))
-              · exact absurd hd hNoAuth
-              · rfl
-            simp only [Bool.and_eq_true] at hDelT; exact beq_iff_eq.mp hDelT.1.1
+            by_cases tag : memReadU32 mem (src.dataPtr + 72) = 1
+            · exact tag
+            · simp [tag, hoF] at hNoAuth
         by_cases hLowBal : memReadU64 mem (src.dataPtr + 64) < amt
         · simp only [hLowBal, ↓reduceIte] at hOk; cases hOk
         · simp only [hLowBal, ↓reduceIte] at hOk
@@ -1341,7 +1338,7 @@ private theorem splTransferStep_ok
               have h72NW : (src.dataPtr + 72).toNat + 4 ≤ 2 ^ 64 := by
                 rw [h72Eq, u64_add_toNat_noWrap (by omega), h8]
                 omega
-              let isDel := !memEq32 mem (src.dataPtr + 32) auth.keyPtr &&
+              let isDel :=
                 (memReadU32 mem (src.dataPtr + 72) == 1) &&
                 memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (memReadU64 mem (src.dataPtr + 121) ≥ amt)
               let m0 := if isDel then
@@ -1403,7 +1400,7 @@ private theorem splTransferStep_ok
             refine ⟨hOwnT, ?_⟩
             have hNatF : (memReadU32 mem (src.dataPtr + 109) != 0) = false := by rw [hNonNat]; rfl
             simp only [hDel0, hNatF, show ((0 : UInt32) == 1) = false by decide,
-              Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hOk
+              Bool.false_and, Bool.false_eq_true, ↓reduceIte] at hOk
             by_cases hSelf : memEq32 mem src.keyPtr dst.keyPtr = true
             · simp only [hSelf, ↓reduceIte] at hOk; cases hOk; intro _ _ _; rfl
             · simp only [hSelf, Bool.false_eq_true, ↓reduceIte] at hOk
@@ -1419,7 +1416,7 @@ private theorem splTransferStep_ok
           · intro hNotSelf hNonNat hDisj hSrcNW hDstNW
             have hNatF : (memReadU32 mem (src.dataPtr + 109) != 0) = false := by rw [hNonNat]; rfl
             simp only [hNotSelf, hNatF, Bool.false_eq_true, ↓reduceIte] at hOk
-            let isDel := !memEq32 mem (src.dataPtr + 32) auth.keyPtr &&
+            let isDel :=
               (memReadU32 mem (src.dataPtr + 72) == 1) &&
               memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (memReadU64 mem (src.dataPtr + 121) ≥ amt)
             let m0 := if isDel then

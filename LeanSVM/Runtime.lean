@@ -459,14 +459,25 @@ def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
 /-- Deduplicated lamport sum over writable infos, keyed by `lamportsPtr` (slot address):
     distinct-slot aliasing cannot mint lamports. -/
 def cpiLamportsSumDedup (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation)
-    (mem : UInt64 → UInt8) : List CpiAccountInfo → UInt64
+    (mem : UInt64 → UInt8) : List CpiAccountInfo → Nat
   | [] => 0
   | info :: rest =>
     if !cpiMetaAllowsWrite origMem inv info then cpiLamportsSumDedup origMem proposedMem inv mem rest
     else if rest.any (fun j => j.lamportsPtr == info.lamportsPtr) then
       cpiLamportsSumDedup origMem proposedMem inv mem rest
-    else memReadU64 mem info.lamportsPtr +
+    else (memReadU64 mem info.lamportsPtr).toNat +
       cpiLamportsSumDedup origMem proposedMem inv mem rest
+
+/-- Repeating a lamport slot already present in the suffix never changes its exact sum. -/
+theorem lamports_sum_duplicate_invariant (origMem proposedMem mem : UInt64 → UInt8)
+    (inv : CpiInvocation) (info : CpiAccountInfo) (infos : List CpiAccountInfo)
+    (duplicate : ∃ other ∈ infos, other.lamportsPtr = info.lamportsPtr) :
+    cpiLamportsSumDedup origMem proposedMem inv mem (info :: infos) =
+      cpiLamportsSumDedup origMem proposedMem inv mem infos := by
+  have seen : infos.any (fun other => other.lamportsPtr == info.lamportsPtr) = true := by
+    obtain ⟨other, member, same⟩ := duplicate
+    exact List.any_eq_true.mpr ⟨other, member, by simp [same]⟩
+  simp [cpiLamportsSumDedup, seen]
 
 /-- Byte-for-byte equality of 32 bytes at `a` in `m1` vs `b` in `m2`. -/
 def memEq32Across (m1 m2 : UInt64 → UInt8) (a b : UInt64) : Bool :=
@@ -517,6 +528,15 @@ def cpiCommittedWritebackOk (origMem proposedMem : UInt64 → UInt8) (inv : CpiI
     memEq32 origMem info.ownerPtr inv.progKeyPtr ||
     memEq32Across proposedMem origMem info.ownerPtr info.ownerPtr
 
+/-- Accepted committed proposals conserve mathematical lamports, without a word-size bound. -/
+theorem committed_lamports_conserved_nat (origMem proposedMem : UInt64 → UInt8)
+    (inv : CpiInvocation) (accepted : cpiCommittedWritebackOk origMem proposedMem inv = true) :
+    cpiLamportsSumDedup origMem proposedMem inv proposedMem inv.infos =
+      cpiLamportsSumDedup origMem proposedMem inv origMem inv.infos := by
+  unfold cpiCommittedWritebackOk at accepted
+  simp only [Bool.and_eq_true, beq_iff_eq] at accepted
+  exact accepted.1.symm
+
 /-- Built-in Agave-faithful CPI handler for canonical Solana programs:
     - **System Program** (`1111...1111`):
       - `Transfer` (op 2): enforces `from` signer, both writable, `from.dataLen == 0`
@@ -539,8 +559,9 @@ def cpiCommittedWritebackOk (origMem proposedMem : UInt64 → UInt8) (inv : CpiI
       - Native wSOL (`is_native` @ `+109..113`): rejected in `Burn` (`NativeNotSupported`);
         in `Transfer`/`TransferChecked`, rejects native/non-native mismatch and updates BOTH
         token `amount` AND account `lamports` when transferring native wSOL
-      - Authority check: `auth` signed AND (`auth.key == src.owner` OR valid delegate with
-        `delegateOption == 1`, `delegate == auth.key`, `delegatedAmount >= amount`)
+      - Authority check: `auth` signed AND delegate-first precedence (if `delegateOption == 1` and
+        `delegate == auth.key`, requires `delegatedAmount >= amount` and decrements allowance even
+        when `owner == delegate`; otherwise falls back to `auth.key == src.owner`)
       - Self-transfer (`src.key == dst.key`): validates privileges/frozen/balance and returns `Ok`
         WITHOUT decrementing `delegated_amount` (matching real `spl-token`)
       - Delegate exhaustion (`newDelegated == 0`): sets `delegateOption` (`+72..76`) to `0`
@@ -594,8 +615,9 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
         let isOwner := memEq32 mem (src.dataPtr + 32) auth.keyPtr
         let delOpt := memReadU32 mem (src.dataPtr + 72)
         let delAmt := memReadU64 mem (src.dataPtr + 121)
-        let isDelegate := !isOwner && delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr && delAmt ≥ amt
-        if !isOwner && !isDelegate then (1, mem)
+        let isDelegate := delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr && delAmt ≥ amt
+        if !(if delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr then
+          decide (delAmt ≥ amt) else isOwner) then (1, mem)
         else
           let srcAmt := memReadU64 mem (src.dataPtr + 64)
           if srcAmt < amt then (1, mem)
@@ -759,8 +781,9 @@ def defaultCpiHandler (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 ×
               let isOwner := memEq32 mem (src.dataPtr + 32) auth.keyPtr
               let delOpt := memReadU32 mem (src.dataPtr + 72)
               let delAmt := memReadU64 mem (src.dataPtr + 121)
-              let isDelegate := !isOwner && delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr && delAmt ≥ amt
-              if !isOwner && !isDelegate then (1, mem)
+              let isDelegate := delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr && delAmt ≥ amt
+              if !(if delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr then
+                decide (delAmt ≥ amt) else isOwner) then (1, mem)
               else
                 let srcAmt := memReadU64 mem (src.dataPtr + 64)
                 let sup := memReadU64 mem (mint.dataPtr + 36)

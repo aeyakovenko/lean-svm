@@ -651,10 +651,10 @@ theorem tokenTransferCheckedSigned_self_ok
 /-! ### 6. Exact handler-level effect of a distinct-account `TransferChecked` -/
 
 /-- Delegate bookkeeping of a successful transfer: the allowance is decremented when the authority
-    is the (non-owner) delegate, and the 4-byte delegate tag at `+72` is cleared to 0 once it
+    matches the configured delegate, and the 4-byte delegate tag at `+72` is cleared to 0 once it
     reaches zero (leaving `+76..108` unmodified per `pack_coption_key`). -/
 def splDelegateMem (mem : UInt64 → UInt8) (src auth : CpiAccountInfo) (amt : UInt64) : UInt64 → UInt8 :=
-  let isDel := !memEq32 mem (src.dataPtr + 32) auth.keyPtr && (memReadU32 mem (src.dataPtr + 72) == 1) &&
+  let isDel := (memReadU32 mem (src.dataPtr + 72) == 1) &&
     memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (memReadU64 mem (src.dataPtr + 121) ≥ amt)
   if isDel then
     let newDel := memReadU64 mem (src.dataPtr + 121) - amt
@@ -725,17 +725,17 @@ theorem splTransfer_handler_result
   by_cases hNatMis : ((memReadU32 mem (src.dataPtr + 109) != 0) != (memReadU32 mem (dst.dataPtr + 109) != 0)) = true
   · simp only [hNatMis, ↓reduceIte] at hOk; cases hOk
   simp only [hNatMis, Bool.false_eq_true, ↓reduceIte] at hOk
-  by_cases hNoAuth : (!memEq32 mem (src.dataPtr + 32) auth.keyPtr &&
-      !(!memEq32 mem (src.dataPtr + 32) auth.keyPtr && memReadU32 mem (src.dataPtr + 72) == 1 &&
-        memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide
-            (memReadU64 mem (src.dataPtr + 121) ≥ memReadU64 mem (inv.dataPtr + 1)))) = true
+  by_cases hNoAuth : (!(if memReadU32 mem (src.dataPtr + 72) == 1 &&
+      memEq32 mem (src.dataPtr + 76) auth.keyPtr then
+      decide (memReadU64 mem (src.dataPtr + 121) ≥ memReadU64 mem (inv.dataPtr + 1))
+      else memEq32 mem (src.dataPtr + 32) auth.keyPtr)) = true
   · simp only [hNoAuth, ↓reduceIte] at hOk; cases hOk
   simp only [hNoAuth, Bool.false_eq_true, ↓reduceIte] at hOk
   by_cases hLowBal : memReadU64 mem (src.dataPtr + 64) < memReadU64 mem (inv.dataPtr + 1)
   · simp only [hLowBal, ↓reduceIte] at hOk; cases hOk
   simp only [hLowBal, hNotSelf, Bool.false_eq_true, ↓reduceIte] at hOk
   let amt := memReadU64 mem (inv.dataPtr + 1)
-  let isDel := !memEq32 mem (src.dataPtr + 32) auth.keyPtr && (memReadU32 mem (src.dataPtr + 72) == 1) &&
+  let isDel := (memReadU32 mem (src.dataPtr + 72) == 1) &&
     memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (memReadU64 mem (src.dataPtr + 121) ≥ amt)
   let m0 := if isDel then
       let newDel := memReadU64 mem (src.dataPtr + 121) - amt
@@ -783,9 +783,9 @@ structure SplHandlerGeom (src dst : CpiAccountInfo) : Prop where
   dlDst : spansDisjoint dst.lamportsPtr 8 (dst.dataPtr + 64) 8
   ll : spansDisjoint src.lamportsPtr 8 dst.lamportsPtr 8
 
-/-- The authority spends a delegated allowance (it is not the owner and the allowance covers `amt`). -/
+/-- The authority matches the configured delegate and the allowance covers `amt`. -/
 def DelegateSpend (mem : UInt64 → UInt8) (src auth : CpiAccountInfo) (amt : UInt64) : Prop :=
-  memEq32 mem (src.dataPtr + 32) auth.keyPtr = false ∧ memReadU32 mem (src.dataPtr + 72) = 1 ∧
+  memReadU32 mem (src.dataPtr + 72) = 1 ∧
   memEq32 mem (src.dataPtr + 76) auth.keyPtr = true ∧ amt ≤ memReadU64 mem (src.dataPtr + 121)
 
 private theorem srcData_offsets {P : UInt64} (h : (P + 64).toNat + 65 ≤ 2 ^ 64) :
@@ -826,20 +826,20 @@ theorem splDelegateMem_noDelegate {mem : UInt64 → UInt8} {src auth : CpiAccoun
     (h : ¬ DelegateSpend mem src auth amt) : splDelegateMem mem src auth amt = mem := by
   unfold splDelegateMem
   dsimp only
-  have : (!memEq32 mem (src.dataPtr + 32) auth.keyPtr && (memReadU32 mem (src.dataPtr + 72) == 1) &&
+  have : ((memReadU32 mem (src.dataPtr + 72) == 1) &&
       memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (memReadU64 mem (src.dataPtr + 121) ≥ amt)) = false := by
     refine Bool.eq_false_iff.mpr (fun hc => h ?_)
-    simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, decide_eq_true_eq] at hc
-    exact ⟨hc.1.1.1, hc.1.1.2, hc.1.2, hc.2⟩
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
+    exact ⟨hc.1.1, hc.1.2, hc.2⟩
   rw [this]
   simp
 
 private theorem delegate_cond {mem : UInt64 → UInt8} {src auth : CpiAccountInfo} {amt : UInt64}
     (h : DelegateSpend mem src auth amt) :
-    (!memEq32 mem (src.dataPtr + 32) auth.keyPtr && (memReadU32 mem (src.dataPtr + 72) == 1) &&
+    ((memReadU32 mem (src.dataPtr + 72) == 1) &&
       memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (memReadU64 mem (src.dataPtr + 121) ≥ amt)) = true := by
-  obtain ⟨h1, h2, h3, h4⟩ := h
-  simp [h1, h2, h3, h4]
+  obtain ⟨h1, h2, h3⟩ := h
+  simp [h1, h2, h3]
 
 theorem splDelegateMem_amount {mem : UInt64 → UInt8} {src auth : CpiAccountInfo} {amt : UInt64}
     (hSrc : (src.dataPtr + 64).toNat + 65 ≤ 2 ^ 64) (h : DelegateSpend mem src auth amt) :
@@ -1145,6 +1145,113 @@ theorem splTransferResultMem_statusKept {mem : UInt64 → UInt8} {src dst auth :
   rw [result_eq_m0 g (by unfold inSpanNat; omega)]
   exact splDelegateMem_frame g.srcData x (fun hin => by unfold inSpan at hin; omega)
     (fun hin => by unfold inSpanNat at hin; omega)
+
+/-- A matching delegate spends allowance even when its authority is also the owner.
+    Exhausting the allowance clears the option tag while preserving the delegate key. -/
+theorem transfer_checked_matching_delegate_effect
+    (mem mem' : UInt64 → UInt8) (inv : CpiInvocation)
+    (src mint dst auth : CpiAccountInfo) (rest : List CpiAccountInfo)
+    (hProg : isSplTokenV1Inv mem inv) (hLen : inv.dataLen ≥ 10) (hOp : mem inv.dataPtr = 12)
+    (hInfos : inv.infos = src :: mint :: dst :: auth :: rest)
+    (hNotSelf : memEq32 mem src.keyPtr dst.keyPtr = false) (g : SplHandlerGeom src dst)
+    (matchingOwner : memEq32 mem (src.dataPtr + 32) auth.keyPtr = true ∧
+      DelegateSpend mem src auth (memReadU64 mem (inv.dataPtr + 1)))
+    (hOk : defaultCpiHandler mem inv = (0, mem')) :
+    memReadU64 mem' (src.dataPtr + 121) =
+      memReadU64 mem (src.dataPtr + 121) - memReadU64 mem (inv.dataPtr + 1) ∧
+    (memReadU64 mem (src.dataPtr + 121) - memReadU64 mem (inv.dataPtr + 1) = 0 →
+      (∀ x, inSpanNat (src.dataPtr + 72) 4 x → mem' x = 0) ∧
+      (∀ x, inSpanNat (src.dataPtr + 76) 32 x → mem' x = mem x)) := by
+  rw [splTransfer_handler_result mem mem' inv src mint dst auth rest hProg hLen hOp hInfos hNotSelf hOk]
+  exact ⟨splTransferResultMem_delegateAmount g matchingOwner.2,
+    splTransferResultMem_delegateCleared g matchingOwner.2⟩
+
+/-- With no matching delegate, a non-native transfer writes only its two balance words. -/
+theorem transfer_owner_only_balance_frame
+    (mem mem' : UInt64 → UInt8) (inv : CpiInvocation)
+    (src mint dst auth : CpiAccountInfo) (rest : List CpiAccountInfo)
+    (hProg : isSplTokenV1Inv mem inv) (hLen : inv.dataLen ≥ 10) (hOp : mem inv.dataPtr = 12)
+    (hInfos : inv.infos = src :: mint :: dst :: auth :: rest)
+    (hNotSelf : memEq32 mem src.keyPtr dst.keyPtr = false) (g : SplHandlerGeom src dst)
+    (noMatchingDelegate : (memReadU32 mem (src.dataPtr + 72) == 1 &&
+      memEq32 mem (src.dataPtr + 76) auth.keyPtr) = false)
+    (hNonNative : memReadU32 mem (src.dataPtr + 109) = 0)
+    (hOk : defaultCpiHandler mem inv = (0, mem')) :
+    ∀ x, ¬ inSpan (src.dataPtr + 64) 8 x → ¬ inSpan (dst.dataPtr + 64) 8 x → mem' x = mem x := by
+  have noSpend : ¬ DelegateSpend mem src auth (memReadU64 mem (inv.dataPtr + 1)) := by
+    intro spend
+    simp [spend.1, spend.2.1] at noMatchingDelegate
+  rw [splTransfer_handler_result mem mem' inv src mint dst auth rest hProg hLen hOp hInfos hNotSelf hOk]
+  unfold splTransferResultMem splBalanceMem
+  rw [splDelegateMem_noDelegate noSpend]
+  simp only [hNonNative, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
+  intro x hSrc hDst
+  rw [memWriteU64_outside _ _ x _ g.dstData hDst,
+    memWriteU64_outside _ _ x _ g.s64 hSrc]
+
+/-- Burn uses the matching delegate allowance even if the same key owns the account. -/
+theorem burn_matching_delegate_effect
+    (mem mem' : UInt64 → UInt8) (inv : CpiInvocation)
+    (src mint auth : CpiAccountInfo) (rest : List CpiAccountInfo)
+    (hProg : isSplTokenV1Inv mem inv) (hLen : inv.dataLen ≥ 9) (hOp : mem inv.dataPtr = 8)
+    (hInfos : inv.infos = src :: mint :: auth :: rest)
+    (matchingOwner : memEq32 mem (src.dataPtr + 32) auth.keyPtr = true ∧
+      DelegateSpend mem src auth (memReadU64 mem (inv.dataPtr + 1)))
+    (hSrc : (src.dataPtr + 64).toNat + 65 ≤ 2 ^ 64)
+    (hMint : (mint.dataPtr + 36).toNat + 8 ≤ 2 ^ 64)
+    (disjoint : spansDisjoint (mint.dataPtr + 36) 8 (src.dataPtr + 64) 65)
+    (hOk : defaultCpiHandler mem inv = (0, mem')) :
+    memReadU64 mem' (src.dataPtr + 121) =
+      memReadU64 mem (src.dataPtr + 121) - memReadU64 mem (inv.dataPtr + 1) := by
+  rcases hProg with ⟨hw0, hw1, hw2, hw3⟩
+  have hNotSys : ((memReadU64 mem inv.progKeyPtr ||| memReadU64 mem (inv.progKeyPtr + 8) |||
+      memReadU64 mem (inv.progKeyPtr + 16) ||| memReadU64 mem (inv.progKeyPtr + 24)) == 0) = false := by
+    rw [hw0, hw1, hw2, hw3]
+    decide
+  have hIsTok :
+      (memReadU64 mem inv.progKeyPtr == 0x93a165d7e1f6dd06 &&
+      memReadU64 mem (inv.progKeyPtr + 8) == 0xac79ebce46e1cbd9 &&
+      memReadU64 mem (inv.progKeyPtr + 16) == 0x91375b5fed85b41c &&
+      memReadU64 mem (inv.progKeyPtr + 24) == 0xa900ff7e85f58c3a) = true := by
+    rw [hw0, hw1, hw2, hw3]
+    decide
+  have hLen1 : ¬ inv.dataLen < 1 := by
+    have length : 9 ≤ inv.dataLen.toNat := UInt64.le_iff_toNat_le.mp hLen
+    intro bad
+    have short : inv.dataLen.toNat < 1 := UInt64.lt_iff_toNat_lt.mp bad
+    omega
+  have hLen9 : ¬ inv.dataLen < 9 := UInt64.not_lt.mpr hLen
+  obtain ⟨_, tag, key, allowance⟩ := matchingOwner
+  unfold defaultCpiHandler at hOk
+  simp only [hNotSys, hIsTok, hLen1, hLen9, hOp, hInfos, Bool.false_eq_true, ↓reduceIte,
+    show ((8 : UInt8) == 3) = false by decide, show ((8 : UInt8) == 12) = false by decide,
+    show ((8 : UInt8) == 7) = false by decide, show ((8 : UInt8) == 8) = true by decide] at hOk
+  split at hOk
+  · cases hOk
+  simp only [tag, key, allowance, beq_self_eq_true, Bool.and_self, decide_true,
+    Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hOk
+  split at hOk
+  · cases hOk
+  have result : mem' = memWriteU64
+      (memWriteU64 (splDelegateMem mem src auth (memReadU64 mem (inv.dataPtr + 1)))
+        (src.dataPtr + 64)
+        (memReadU64 mem (src.dataPtr + 64) - memReadU64 mem (inv.dataPtr + 1)))
+      (mint.dataPtr + 36)
+      (memReadU64 mem (mint.dataPtr + 36) - memReadU64 mem (inv.dataPtr + 1)) := by
+    simpa [splDelegateMem, tag, key, allowance] using (Prod.mk.inj hOk).2.symm
+  obtain ⟨_, o121⟩ := srcData_offsets hSrc
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  have h65 : (65 : UInt64).toNat = 65 := rfl
+  have allowanceNW : (src.dataPtr + 121).toNat + 8 ≤ 2 ^ 64 := by omega
+  have sourceDisj : spansDisjoint (src.dataPtr + 64) 8 (src.dataPtr + 121) 8 := by
+    unfold spansDisjoint
+    omega
+  have mintDisj : spansDisjoint (mint.dataPtr + 36) 8 (src.dataPtr + 121) 8 := by
+    unfold spansDisjoint at disjoint ⊢
+    omega
+  rw [result, memReadU64_writeU64_disjoint _ _ _ _ hMint allowanceNW mintDisj,
+    memReadU64_writeU64_disjoint _ _ _ _ (by omega) allowanceNW sourceDisj]
+  exact splDelegateMem_amount hSrc ⟨tag, key, allowance⟩
 
 /-- Exact effect of a successful distinct-account `TransferChecked` on `mem'`. -/
 def SplDistinctEffect (mem mem' : UInt64 → UInt8) (src dst auth : CpiAccountInfo) (amt : UInt64) : Prop :=

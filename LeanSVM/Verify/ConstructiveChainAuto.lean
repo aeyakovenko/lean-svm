@@ -1199,6 +1199,7 @@ structure SplTransferFacts (src mint dst : ChainAcct) (mintKey authKey : Pubkey)
   srcNative : src.splIsNative = 0
   dstNative : dst.splIsNative = 0
   srcAuthority : src.splOwner = authKey
+  noMatchingDelegate : src.splDelegateOpt ≠ 1 ∨ src.splDelegate ≠ authKey
   debit : amount.toNat ≤ src.splAmount.toNat
   credit : dst.splAmount.toNat + amount.toNat < 2 ^ 64
 
@@ -1274,7 +1275,7 @@ theorem transferInputs (S : LocalTxSetup c metas signers ix progId) {tok src min
     ((fs.readPubkey 32 (by
         rw [srcE]
         decide)).trans facts.srcAuthority).trans (S.facts auth.val auth.isLt).key.symm,
-    ?_, ?_,
+    ?_, ?_, ?_,
     S.dataDisjoint sd (fit64 (by omega)) (fit64 (by omega)),
     S.slotSpanDisjoint sd (by simp [slotSize, srcSz]) (by simp [slotSize, dstSz]),
     (fs.splAmount (by omega)).symm ▸ facts.debit,
@@ -1292,6 +1293,17 @@ theorem transferInputs (S : LocalTxSetup c metas signers ix progId) {tok src min
   · have r := fd.splMint (by omega)
     simp only [Verify.splMint, SPL_TOKEN_MINT_OFF, u64_add_0] at r
     exact (r.trans facts.dstMint).trans fm.key.symm
+  · rcases facts.noMatchingDelegate with tag | key
+    · left
+      rw [fs.readU32 72 (by
+        rw [srcE]
+        decide)]
+      exact tag
+    · right
+      rw [fs.readPubkey 76 (by
+        rw [srcE]
+        decide), (S.facts auth.val auth.isLt).key]
+      exact key
   · exact fun h => S.key_ne sd ((fs.key.symm.trans h).trans fd.key)
   · intro a ha b hb hab
     simp only [List.mem_cons, List.not_mem_nil, or_false] at ha hb

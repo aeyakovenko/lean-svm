@@ -425,11 +425,10 @@ theorem defaultCpiHandler_splTransferChecked_ok
       by_cases hNatMis : ((memReadU32 mem (src.dataPtr + 109) != 0) != (memReadU32 mem (dst.dataPtr + 109) != 0)) = true
       · simp only [hNatMis, ↓reduceIte] at hOk; cases hOk
       · simp only [hNatMis] at hOk
-        by_cases hNoAuth : (!memEq32 mem (src.dataPtr + 32) auth.keyPtr &&
-            !(!memEq32 mem (src.dataPtr + 32) auth.keyPtr &&
-              memReadU32 mem (src.dataPtr + 72) == 1 &&
-              memEq32 mem (src.dataPtr + 76) auth.keyPtr &&
-              decide (memReadU64 mem (src.dataPtr + 121) ≥ memReadU64 mem (inv.dataPtr + 1)))) = true
+        by_cases hNoAuth : (!(if memReadU32 mem (src.dataPtr + 72) == 1 &&
+            memEq32 mem (src.dataPtr + 76) auth.keyPtr then
+            decide (memReadU64 mem (src.dataPtr + 121) ≥ memReadU64 mem (inv.dataPtr + 1))
+            else memEq32 mem (src.dataPtr + 32) auth.keyPtr)) = true
         · simp only [hNoAuth, ↓reduceIte] at hOk; cases hOk
         · simp only [hNoAuth] at hOk
           by_cases hLowBal : memReadU64 mem (src.dataPtr + 64) < memReadU64 mem (inv.dataPtr + 1)
@@ -452,7 +451,7 @@ theorem defaultCpiHandler_splTransferChecked_ok
               let isOwner := memEq32 mem (src.dataPtr + 32) auth.keyPtr
               let delOpt := memReadU32 mem (src.dataPtr + 72)
               let delAmt := memReadU64 mem (src.dataPtr + 121)
-              let isDel := !isOwner && delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (delAmt ≥ amt)
+              let isDel := delOpt == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr && decide (delAmt ≥ amt)
               let m0 := if isDel then
                   let newDel := delAmt - amt
                   let md := memWriteU64 mem (src.dataPtr + 121) newDel
@@ -594,6 +593,8 @@ theorem defaultCpiHandler_splTransferChecked_succeeds
     (hSrcNonNat : memReadU32 mem (src.dataPtr + 109) = 0)
     (hDstNonNat : memReadU32 mem (dst.dataPtr + 109) = 0)
     (hAuthOwner : memEq32 mem (src.dataPtr + 32) auth.keyPtr = true)
+    (noMatchingDelegate : (memReadU32 mem (src.dataPtr + 72) == 1 &&
+      memEq32 mem (src.dataPtr + 76) auth.keyPtr) = false)
     (hNotSelf : memEq32 mem src.keyPtr dst.keyPtr = false)
     (hDisj : spansDisjoint (src.dataPtr + 64) 8 (dst.dataPtr + 64) 8)
     (hSrcNW : (src.dataPtr + 64).toNat + 8 ≤ 2 ^ 64)
@@ -635,7 +636,7 @@ theorem defaultCpiHandler_splTransferChecked_succeeds
   · unfold defaultCpiHandler
     simp only [hNotSys, hIsTok, hLen1, hLen10, hOp, hInfos, hW0, hW2, hS3, hSrcOwn, hMintOwn,
       hDstOwn, hSrcSz, hDstSz, hMintSz, hMintInit, hMintDec, hSrcSt, hDstSt, hSrcMint, hSrcDstMint,
-      hSrcNonNat, hDstNonNat, hAuthOwner, hNotSelf, hNotLtBal, hDstRead, hNotOv,
+      hSrcNonNat, hDstNonNat, hAuthOwner, noMatchingDelegate, hNotSelf, hNotLtBal, hDstRead, hNotOv,
       Bool.false_eq_true, Bool.not_true, Bool.false_and, Bool.and_true, Bool.false_or,
       bne_self_eq_false, beq_self_eq_true, ↓reduceIte,
       show ((12 : UInt8) == 3) = false by decide]
