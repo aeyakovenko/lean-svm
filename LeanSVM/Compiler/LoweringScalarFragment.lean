@@ -7,7 +7,7 @@ namespace LeanSVM.Compiler.LoweringScalarFragment
 
 open LeanSVM LeanSVM.SBPF
 open LowerSource LowerSemantics LowerObservation
-open LowerProofs ProgramRefinement CompileProofs
+open LowerProofs ProgramRefinement CompileProofs Proofs
 
 inductive ScalarFragment where
   | literal (v : UInt64)
@@ -24,13 +24,13 @@ def source : ScalarFragment → MonoProgram
 def lower : ScalarFragment → Program
   | .literal v =>
     { entry := { name := "entry", params := #[0],
-                 blocks := #[{ id := 0, stmts := #[.constImm 1 v], term := .ret 1 }] }
+                 blocks := #[{ id := 0, stmts := #[.constImm 1 v], term := .ret 1 }], nextVReg := 2 }
       rodata := ByteArray.empty }
   | .add a b =>
     { entry := { name := "entry", params := #[0],
                  blocks := #[{ id := 0,
                                stmts := #[.constImm 1 a, .constImm 2 b, .binOp .add64 3 1 2],
-                               term := .ret 3 }] }
+                               term := .ret 3 }], nextVReg := 4 }
       rodata := ByteArray.empty }
 
 def result : ScalarFragment → UInt64
@@ -50,7 +50,14 @@ theorem source_halts (f : ScalarFragment) (x : Input) :
     refine .step (.letVal rfl) ?_
     refine .step (.letVal rfl) ?_
     refine .step (.letVal rfl) ?_
-    exact .step (.retTop rfl) (.refl _)
+    refine .step (.retTop rfl) ?_
+    have hm : (a + b) &&& (0xFFFFFFFFFFFFFFFF : UInt64) = a + b := by
+      apply UInt64.toBitVec_inj.mp
+      change (a + b).toBitVec &&& BitVec.allOnes 64 = (a + b).toBitVec
+      exact BitVec.and_allOnes
+    change MonoStepStar _ _ (.halted ⟨(a + b) &&& 0xFFFFFFFFFFFFFFFF, x.initMem, x.hostState⟩) (.halted ⟨a + b, x.initMem, x.hostState⟩)
+    rw [hm]
+    exact .refl _
 
 theorem lowered_halts (f : ScalarFragment) (x : Input) :
     IRHalts (lower f) x (output f x) := by
@@ -59,7 +66,8 @@ theorem lowered_halts (f : ScalarFragment) (x : Input) :
     unfold IRHaltsWithFuel evalIRProg <;>
     simp [lower, output, result, evalIRProgBlocks, evalIRProgBlocks.evalIRProgStmts,
       evalIRStmt, evalIRTerm, initFuncIRState, findBlock?, bindParallelVals,
-      IRState.setVReg, evalBinOp]
+      IRState.setVReg, Proofs.evalBinOp, BinOp.is32, BinOp.toAluOp, evalAlu64, BEq.beq]
+
 
 /-- No refinement premise: both sides actually run, and source determinism
     establishes the correspondence for every halting source observation. -/
