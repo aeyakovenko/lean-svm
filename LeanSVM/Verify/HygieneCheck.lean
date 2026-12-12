@@ -22,6 +22,10 @@ open Lean Elab Command in
 #eval show CommandElabM Unit from
   liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.")
 
+open Lean Elab Command in
+#eval show CommandElabM Unit from
+  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.ConstructiveCpiFwd.")
+
 end LeanSVM.Verify.HygieneCheck
 
 namespace LeanSVM.Verify.HygieneSelfTest
