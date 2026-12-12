@@ -170,13 +170,14 @@ def findJpIn (jps : List (MonoVar × MonoJp)) (j : MonoVar) : Option MonoJp :=
 
 /-- Join-point correspondence, recursive through the captured environments: every active join
     point resolves to a source closure whose body is the srcCode of its certificate node, whose
-    parameters are all represented by that node, whose captured variables match under `st`, and
-    whose captured join points `jp.jps` are in turn related to that node's `jpMap`. -/
+    parameters are represented by the leading entries of that node's `varMap` in order, whose
+    captured variables match under `st`, and whose captured join points `jp.jps` are in turn
+    related to that node's `jpMap`. -/
 inductive JpEnvRel (ctx : LowerCtx) :
     List (MonoVar × Nat) → List (MonoVar × MonoJp) → IRState → Prop
   | mk {jpMap : List (MonoVar × Nat)} {jps : List (MonoVar × MonoJp)} {st : IRState} :
       (∀ q ∈ jpMap, ∃ jp n', findJpIn jps q.1 = some jp ∧ ctx.cert.nodes[q.2]? = some n' ∧
-        n'.srcCode = jp.body ∧ (∀ v ∈ jp.params, ∃ e ∈ n'.varMap, e.1 = v) ∧
+        n'.srcCode = jp.body ∧ (n'.varMap.take jp.params.length).map Prod.fst = jp.params ∧
         ∀ e ∈ n'.varMap, e.1 ∉ jp.params → ∃ val, jp.vars e.1 = some val ∧ e.2.Matches st val) →
       (∀ q ∈ jpMap, ∀ jp n', findJpIn jps q.1 = some jp → ctx.cert.nodes[q.2]? = some n' →
         JpEnvRel ctx n'.jpMap jp.jps st) →
@@ -964,7 +965,7 @@ theorem nested_outer_rel (st : IRState) :
   · intro q hq
     have hq' : q = (1, 0) := List.mem_singleton.mp hq
     subst hq'
-    exact ⟨nestedOuter, nestedNodeOuter, rfl, rfl, rfl, fun v hv => absurd hv (by simp [nestedOuter]),
+    exact ⟨nestedOuter, nestedNodeOuter, rfl, rfl, rfl, rfl,
       fun e he => absurd he (by simp [nestedNodeOuter])⟩
   · intro q hq jp n' hf hn
     have hq' : q = (1, 0) := List.mem_singleton.mp hq
@@ -982,11 +983,11 @@ theorem nested_env_rel (st : IRState) :
   · intro q hq
     rcases List.mem_cons.mp hq with h | h
     · subst h
-      exact ⟨nestedInner, nestedNodeInner, rfl, rfl, rfl, fun v hv => absurd hv (by simp [nestedInner]),
+      exact ⟨nestedInner, nestedNodeInner, rfl, rfl, rfl, rfl,
         fun e he => absurd he (by simp [nestedNodeInner])⟩
     · have h' : q = (1, 0) := List.mem_singleton.mp h
       subst h'
-      exact ⟨nestedOuter, nestedNodeOuter, rfl, rfl, rfl, fun v hv => absurd hv (by simp [nestedOuter]),
+      exact ⟨nestedOuter, nestedNodeOuter, rfl, rfl, rfl, rfl,
         fun e he => absurd he (by simp [nestedNodeOuter])⟩
   · intro q hq jp n' hf hn
     rcases List.mem_cons.mp hq with h | h
