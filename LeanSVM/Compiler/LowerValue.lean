@@ -35,7 +35,7 @@ local instance : LawfulBEq VarRep where
   eq_of_beq := (rep_beq _ _).mp
   rfl := (rep_beq _ _).mpr rfl
 
-local instance : DecidableEq VarRep := fun a b => decidable_of_iff _ (rep_beq a b)
+instance : DecidableEq VarRep := fun a b => decidable_of_iff _ (rep_beq a b)
 
 local instance : BEq MonoAtom := ⟨fun a b => decide (a = b)⟩
 local instance : LawfulBEq MonoAtom where
@@ -82,7 +82,7 @@ local instance : LawfulBEq MonoCode where
   eq_of_beq := (code_beq _ _).mp
   rfl := (code_beq _ _).mpr rfl
 
-local instance : DecidableEq MonoCode := fun a b => decidable_of_iff _ (code_beq a b)
+instance : DecidableEq MonoCode := fun a b => decidable_of_iff _ (code_beq a b)
 
 /-- Computable equality exported for subsequent per-rule validators. -/
 def varRepDecidableEq : DecidableEq VarRep := inferInstance
