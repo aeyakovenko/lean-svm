@@ -29,6 +29,7 @@ import LeanSVM.Compiler.CompileProofs
 import LeanSVM.Compiler.OptimizeProofs
 import LeanSVM.Compiler.OptimizeForwardProofs
 import LeanSVM.Compiler.OptimizeEndToEnd
+import LeanSVM.Compiler.LowerObservation
 import LeanSVM.Compiler.Driver
 import LeanSVM.Compiler.Certify
 import LeanSVM.Compiler.RodataProofs
