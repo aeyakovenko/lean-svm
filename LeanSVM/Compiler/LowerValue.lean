@@ -84,6 +84,11 @@ local instance : LawfulBEq MonoCode where
 
 local instance : DecidableEq MonoCode := fun a b => decidable_of_iff _ (code_beq a b)
 
+/-- Computable equality exported for subsequent per-rule validators. -/
+def varRepDecidableEq : DecidableEq VarRep := inferInstance
+
+def monoCodeDecidableEq : DecidableEq MonoCode := inferInstance
+
 /-- Exact compile-time representation of a source literal. -/
 def literalRep : MonoLit → VarRep
   | .nat n => .constNat n
@@ -204,7 +209,7 @@ theorem value_sound {m : VarMap} {env : MonoEnv} {st : IRState}
     subst rep
     exact ⟨.erased, rfl, True.intro⟩
 
-private theorem matches_write (r : VReg) (w : UInt64) (st : IRState) (rep : VarRep) :
+theorem matches_write (r : VReg) (w : UInt64) (st : IRState) (rep : VarRep) :
     ∀ v, avoids r rep = true → rep.Matches st v → rep.Matches (st.setVReg r w) v := by
   induction rep using VarRep.rec
     (motive_2 := fun fs => ∀ vs, fs.all (avoids r) = true →

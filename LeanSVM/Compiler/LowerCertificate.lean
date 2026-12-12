@@ -457,6 +457,22 @@ def NodeSimulation (ctx : LowerCtx) (n : LowerNode) : Prop :=
         StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
         StateRel ctx n' ks' x (.running code env k mc) ic' cs')
 
+/-- Per-node simulation under an explicit source-state invariant. -/
+def NodeSimulationFor (P : Input → MonoState → Prop) (ctx : LowerCtx) (n : LowerNode) : Prop :=
+  ∀ (ks : List CallFrameRel) (x : Input) (ms : MonoState) (ic : IRCursor) (cs : List IRCursor),
+    StateRel ctx n ks x ms ic cs → P x ms →
+    (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
+      ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
+        ObsEq x y z) ∧
+    (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
+      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
+        StateRel ctx n' ks' x (.running code env k mc) ic' cs')
+
+theorem NodeSimulation.toFor {ctx : LowerCtx} {n : LowerNode}
+    (h : NodeSimulation ctx n) (P : Input → MonoState → Prop) : NodeSimulationFor P ctx n :=
+  fun ks x ms ic cs hr _ => h ks x ms ic cs hr
+
 /-- A rule checker is sound when every node it accepts is simulated. -/
 def RuleSound (check : LowerCtx → LowerNode → Bool) : Prop :=
   ∀ ctx n, check ctx n = true → NodeSimulation ctx n
@@ -591,6 +607,51 @@ theorem simulation_star (ctx : LowerCtx)
       rcases ih y hc n' ks' x ic' cs' hMem hRel' hGood' with ⟨ic'', z, hS2, hRet, hObs⟩
       exact ⟨ic'', z, (hBot ic cs ic' cs' rfl rfl).trans hS2, hRet, hObs⟩
 
+/-- Induction along the source run, threading its reachable-state invariant. -/
+theorem simulation_star_for (P : Input → MonoState → Prop) (ctx : LowerCtx)
+    (hSim : ∀ n ∈ ctx.cert.nodes.toList, NodeSimulationFor P ctx n) :
+    ∀ {ms t : MonoState}, MonoStepStar ctx.source ctx.rodata ms t →
+      ∀ (y : Output), t = .halted y → ∀ (n : LowerNode) (ks : List CallFrameRel) (x : Input)
+        (ic : IRCursor) (cs : List IRCursor),
+        n ∈ ctx.cert.nodes.toList → StateRel ctx n ks x ms ic cs →
+        StackGood ctx.target (ic :: cs) →
+        (∀ s, MonoStepStar ctx.source ctx.rodata ms s → P x s) →
+        ∃ ic' z, IRSegs ctx.target (bottom ic cs) ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
+          ObsEq x y z := by
+  intro ms t hStar
+  induction hStar with
+  | refl s =>
+    intro y hs n ks x ic cs _ hRel _ _
+    rcases hRel with ⟨code, env, k, mc, hms, _⟩
+    rw [hms] at hs
+    cases hs
+  | @step a b c hStep hRest ih =>
+    intro y hc n ks x ic cs hn hRel hGood hInv
+    have hN := hSim n hn ks x a ic cs hRel (hInv a (.refl _))
+    cases b with
+    | halted o =>
+      have hEq : o = y := by
+        cases hRest with
+        | refl => injection hc
+        | step h _ => cases h
+      subst hEq
+      obtain ⟨_, hcs⟩ := hRel.halt_nil hStep
+      subst hcs
+      exact hN.1 o hStep
+    | trapped =>
+      cases hRest with
+      | refl => cases hc
+      | step h _ => cases h
+    | running code env k mc =>
+      rcases hN.2 code env k mc hStep with ⟨j, _, n', ks', ic', cs', hn', hSegs, hRel'⟩
+      have hMem : n' ∈ ctx.cert.nodes.toList := by
+        rw [Array.mem_toList_iff]
+        exact Array.mem_of_getElem? hn'
+      obtain ⟨hGood', hBot⟩ := hSegs.good_bottom hGood
+      rcases ih y hc n' ks' x ic' cs' hMem hRel' hGood'
+          (fun s hs => hInv s (.step hStep hs)) with ⟨ic'', z, hS2, hRet, hObs⟩
+      exact ⟨ic'', z, (hBot ic cs ic' cs' rfl rfl).trans hS2, hRet, hObs⟩
+
 /-- Entry correspondence: whenever the source starts running, the entry node relates the initial
     source state (empty continuation, empty frame stack) to the initial IR cursor (empty caller
     stack). -/
@@ -629,6 +690,39 @@ theorem simulation_compose (ctx : LowerCtx) (hLinks : checkNodeLinks ctx = true)
       rw [Array.mem_toList_iff]
       exact Array.mem_of_getElem? hn
     rcases simulation_star ctx hSim hHalts y rfl n [] x _ [] hMem hRel True.intro with
+      ⟨ic', z, hS, hRet, hObs⟩
+    exact ⟨z, (irRun_iff_evalIRProg ctx.target x z).mp ⟨blk, hBlk, ic', hS, hRet⟩, hObs⟩
+
+/-- Composition with an invariant at every reachable source state. -/
+theorem simulation_compose_for (P : Input → MonoState → Prop) (ctx : LowerCtx) (hLinks : checkNodeLinks ctx = true)
+    (hEntry : EntryRel ctx)
+    (hSim : ∀ n ∈ ctx.cert.nodes.toList, NodeSimulationFor P ctx n) :
+    ∀ x y, MonoHalts ctx.source ctx.rodata x y →
+      (∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s → P x s) →
+      ∃ z, IRHalts ctx.target x z ∧ ObsEq x y z := by
+  have _hValid := checkNodeLinks_sound ctx hLinks
+  intro x y hHalts hInv
+  unfold MonoHalts at hHalts
+  have hNotHalted : ∀ o, MonoState.init ctx.source x ≠ .halted o := by
+    intro o hEq
+    unfold MonoState.init at hEq
+    split at hEq
+    · split at hEq
+      · cases hEq
+      · cases hEq
+    · cases hEq
+  generalize hInit : MonoState.init ctx.source x = s0 at hHalts hInv
+  cases s0 with
+  | halted o => exact absurd hInit (hNotHalted o)
+  | trapped =>
+    cases hHalts with
+    | step h _ => cases h
+  | running code env k mc =>
+    rcases hEntry x code env k mc hInit with ⟨blk, hBlk, n, hn, hRel⟩
+    have hMem : n ∈ ctx.cert.nodes.toList := by
+      rw [Array.mem_toList_iff]
+      exact Array.mem_of_getElem? hn
+    rcases simulation_star_for P ctx hSim hHalts y rfl n [] x _ [] hMem hRel True.intro hInv with
       ⟨ic', z, hS, hRet, hObs⟩
     exact ⟨z, (irRun_iff_evalIRProg ctx.target x z).mp ⟨blk, hBlk, ic', hS, hRet⟩, hObs⟩
 
