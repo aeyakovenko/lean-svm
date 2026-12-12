@@ -23,7 +23,7 @@ private def repsEq : List VarRep → List VarRep → Bool
   | _, _ => false
 end
 local instance : BEq VarRep := ⟨repEq⟩
-private theorem rep_beq (a : VarRep) : ∀ b, repEq a b = true ↔ a = b := by
+theorem rep_beq (a : VarRep) : ∀ b, repEq a b = true ↔ a = b := by
   induction a using VarRep.rec
     (motive_2 := fun xs => ∀ ys, repsEq xs ys = true ↔ xs = ys)
   all_goals intros
@@ -67,7 +67,7 @@ private def defaultEq : Option MonoCode → Option MonoCode → Bool
 end
 local instance : BEq MonoCode := ⟨codeEq⟩
 
-private theorem code_beq (a : MonoCode) : ∀ b, codeEq a b = true ↔ a = b := by
+theorem code_beq (a : MonoCode) : ∀ b, codeEq a b = true ↔ a = b := by
   induction a using MonoCode.rec
     (motive_2 := fun xs => ∀ ys, altsEq xs ys = true ↔ xs = ys)
     (motive_3 := fun x => ∀ y, defaultEq x y = true ↔ x = y)
