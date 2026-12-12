@@ -26,3 +26,7 @@ jobs:
           git rev-parse HEAD
           lean --version
           lake build LeanSVM.Compiler.LoweringScalarFragment
+      - name: Check translation validator and mutation regressions
+        run: lake build LeanSVM.Compiler.ScalarTranslationValidator
+      - name: Check production lowering fixture
+        run: lake env lean Examples/ScalarValidatorFixture.lean
