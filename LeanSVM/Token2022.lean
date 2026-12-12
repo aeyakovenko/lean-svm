@@ -138,7 +138,7 @@ decreasing_by
 abbrev EXECUTE_DISCRIMINATOR : UInt64 := 0x1a66fb4bc5652569
 
 /-- First eight bytes of SHA-256 of `spl-transfer-hook-interface:initialize-extra-account-meta-list`.
-    The SPL wire interface hashes `initialize-extra-account-metas`; use
+    The SPL wire interface hashes `initialize-extra-account-metas`. Use
     `INIT_EXTRA_ACCOUNT_METAS_DISCRIMINATOR` for that instruction. -/
 abbrev INIT_EXTRA_META_LIST_DISCRIMINATOR : UInt64 := 0x0eeb8d3d13940beb
 
@@ -164,7 +164,7 @@ abbrev EXTRA_META_ENTRY_SIZE : UInt64 := 35
   storeU64 group 8 seedCount
 
 /-- System `Allocate` signed by one PDA derived from `seedCount` C seed descriptors. -/
-@[noinline] def systemAllocateWithSeeds (sysProg pdaAcc : AccountView) (space : UInt64)
+@[inline] def systemAllocateWithSeeds (sysProg pdaAcc : AccountView) (space : UInt64)
     (seeds : Ptr) (seedCount : UInt64) : SolanaM Unit := do
   CPI.checkSystemProg sysProg
   let buf ← stackAlloc 144
@@ -180,7 +180,7 @@ abbrev EXTRA_META_ENTRY_SIZE : UInt64 := 35
   SolanaM.require (rc == 0) rc
 
 /-- System `Assign` signed by one PDA derived from `seedCount` C seed descriptors. -/
-@[noinline] def systemAssignWithSeeds (sysProg pdaAcc : AccountView) (newOwner : Ptr)
+@[inline] def systemAssignWithSeeds (sysProg pdaAcc : AccountView) (newOwner : Ptr)
     (seeds : Ptr) (seedCount : UInt64) : SolanaM Unit := do
   CPI.checkSystemProg sysProg
   let buf ← stackAlloc 168

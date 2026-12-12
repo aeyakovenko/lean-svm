@@ -26,6 +26,7 @@
 -/
 import Lean
 import LeanSVM.Compiler.Driver
+import LeanSVM.Compiler.SpillSafe
 import LeanSVM.Compiler.ProgramRefinement
 import LeanSVM.Compiler.OptimizeEndToEnd
 
@@ -144,6 +145,8 @@ def compileEntrypointCertified (env : Environment) (entryName : Name) (opts : Co
     Except String CertifiedCompileResult := do
   -- Stage 1: LCNF Mono → SbfIR
   let prog ← lowerEntrypoint env entryName
+  if let some err := validateTraceSpillSafe prog then
+    throw err
   let rawIrDump :=
     if opts.dumpIR then
       String.intercalate "\n\n" ((prog.entry :: prog.helpers.toList).map formatFunc)
@@ -278,7 +281,16 @@ theorem compileEntrypoint_deterministic (env : Lean.Environment) (entryName : Le
   cases hLow : lowerEntrypoint env entryName with
   | error e => rw [hLow] at h1; cases h1
   | ok prog =>
-    rw [hLow] at h1 h2; dsimp only at h1 h2
+    rw [hLow] at h1 h2
+    dsimp only at h1 h2
+    have hSafe : validateTraceSpillSafe prog = none := by
+      cases hs : validateTraceSpillSafe prog with
+      | some e =>
+        rw [hs] at h1
+        cases h1
+      | none => rfl
+    rw [hSafe] at h1 h2
+    dsimp only at h1 h2
     generalize removeDeadHelpers { entry := optimizeFunc prog.entry, helpers := prog.helpers.map optimizeFunc, rodata := prog.rodata } = optProg at h1 h2
     cases hCfg : validateProgramCFG optProg with
     | error e => rw [hCfg] at h1; cases h1
@@ -339,7 +351,16 @@ theorem compileEntrypointCertified_certifies_all
   cases hLow : lowerEntrypoint env entryName with
   | error _ => rw [hLow] at h; cases h
   | ok prog =>
-    rw [hLow] at h; dsimp only at h
+    rw [hLow] at h
+    dsimp only at h
+    have hSafe : validateTraceSpillSafe prog = none := by
+      cases hs : validateTraceSpillSafe prog with
+      | some _ =>
+        rw [hs] at h
+        cases h
+      | none => rfl
+    rw [hSafe] at h
+    dsimp only at h
     cases hLC : OptimizeProofs.certifyLoweredProg prog with
     | false => rw [hLC] at h; simp at h
     | true =>
@@ -409,6 +430,14 @@ theorem compileEntrypointCertified_certifies_rodata
     cases h
   | ok prog =>
     rw [hLow] at h
+    dsimp only at h
+    have hSafe : validateTraceSpillSafe prog = none := by
+      cases hs : validateTraceSpillSafe prog with
+      | some _ =>
+        rw [hs] at h
+        cases h
+      | none => rfl
+    rw [hSafe] at h
     dsimp only at h
     cases hLC : OptimizeProofs.certifyLoweredProg prog with
     | false =>

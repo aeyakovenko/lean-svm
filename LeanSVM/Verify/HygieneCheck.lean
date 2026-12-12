@@ -15,6 +15,7 @@
 -/
 import LeanSVM.Verify
 import LeanSVM.Verify.Hygiene
+import LeanSVM.Compiler.SpillSafeProofs
 
 namespace LeanSVM.Verify.HygieneCheck
 
@@ -25,6 +26,10 @@ open Lean Elab Command in
 open Lean Elab Command in
 #eval show CommandElabM Unit from
   liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.ConstructiveCpiFwd.")
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from
+  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillSafeProofs.")
 
 end LeanSVM.Verify.HygieneCheck
 
@@ -60,7 +65,9 @@ private theorem sample_complete_witness (n : Nat) :
 private theorem sample_list_witness (n : Nat) :
     ∃ rs : List SampleSettleRecord, (∀ r ∈ rs, r.validComplete) ∧ rs.length = n :=
   ⟨List.replicate n ⟨0, 0, 0, 0, 0⟩, fun r hr => by
-    have := List.eq_of_mem_replicate hr; subst this; simp [SampleSettleRecord.validComplete],
+    have := List.eq_of_mem_replicate hr
+    subst this
+    simp [SampleSettleRecord.validComplete],
     List.length_replicate⟩
 
 open Lean Elab Command in
@@ -119,7 +126,9 @@ private theorem priv_ne_zero : ∃ x : Nat, x ≠ 0 := ⟨1, by decide⟩
 private theorem priv_ne_zero_iff : ∃ x : Nat, (x ≠ 0) ↔ True :=
   ⟨1, ⟨fun _ => trivial, fun _ => by decide⟩⟩
 private theorem priv_hidden_iff : True ↔ hiddenExistential :=
-  ⟨fun _ => ⟨1, by change (1 : Nat) ≠ 0; decide⟩, fun _ => trivial⟩
+  ⟨fun _ => ⟨1, by
+    change (1 : Nat) ≠ 0
+    decide⟩, fun _ => trivial⟩
 private theorem priv_under_not : ¬ (∃ x : Nat, x ≠ x) := fun ⟨_, hx⟩ => hx rfl
 
 theorem pub_self_eq : ∃ x : Nat, x = x := ⟨0, rfl⟩

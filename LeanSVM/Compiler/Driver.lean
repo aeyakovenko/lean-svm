@@ -12,6 +12,7 @@ import LeanSVM.Compiler.Optimize
 import LeanSVM.Compiler.RegAlloc
 import LeanSVM.Compiler.CodeGen
 import LeanSVM.Compiler.Validate
+import LeanSVM.Compiler.SpillSafe
 import LeanSVM.Compiler.ProgramRefinement
 import LeanSVM.SBPF.ISA
 import LeanSVM.SBPF.ELF
@@ -47,6 +48,8 @@ def compileEntrypoint (env : Environment) (entryName : Name) (opts : CompileOpti
     Except String CompileResult := do
   -- Stage 1: LCNF Mono → SbfIR
   let prog ← lowerEntrypoint env entryName
+  if let some err := validateTraceSpillSafe prog then
+    throw err
   let rawIrDump :=
     if opts.dumpIR then
       String.intercalate "\n\n" ((prog.entry :: prog.helpers.toList).map formatFunc)
