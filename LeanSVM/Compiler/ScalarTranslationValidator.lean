@@ -47,11 +47,38 @@ theorem check_sound (m : MonoProgram) (p : Program) (h : check m p = true) :
 same environment and entrypoint. Never accept without the structural gate.
 This is an opt-in research entrypoint, not the default certify driver. -/
 def checkedLower (env : Lean.Environment) (entry : Lean.Name) :
-    Except String (MonoProgram × Program) := do
-  let m ← LowerExtract.extractMono env entry
-  let p ← lowerEntrypoint env entry
-  if check m p then pure (m, p)
-  else throw "scalar translation validator: unsupported or nonmatching source/IR"
+    Except String (MonoProgram × Program) :=
+  match LowerExtract.extractMono env entry with
+  | .error msg => .error msg
+  | .ok m =>
+    match lowerEntrypoint env entry with
+    | .error msg => .error msg
+    | .ok p =>
+      if check m p then .ok (m, p)
+      else .error "scalar translation validator: unsupported or nonmatching source/IR"
+
+/-- A successful production wrapper result binds both outputs to the exact
+    environment/entrypoint calls and carries the semantic checker guarantee.
+    Extraction's semantic adequacy to the Lean entrypoint remains separate. -/
+theorem checkedLower_sound (env : Lean.Environment) (entry : Lean.Name)
+    (m : MonoProgram) (p : Program)
+    (h : checkedLower env entry = .ok (m, p)) :
+    LowerExtract.extractMono env entry = .ok m ∧
+    lowerEntrypoint env entry = .ok p ∧ LowerRefines m [] p := by
+  unfold checkedLower at h
+  cases hs : LowerExtract.extractMono env entry with
+  | error msg => simp [hs] at h
+  | ok src =>
+    simp only [hs] at h
+    cases hp : lowerEntrypoint env entry with
+    | error msg => simp [hp] at h
+    | ok raw =>
+      simp only [hp] at h
+      split at h
+      · rename_i hc
+        cases h
+        exact ⟨hs, hp, check_sound _ _ hc⟩
+      · cases h
 
 theorem literal_accepts :
     check (source (.literal 42)) (lower (.literal 42)) = true := by decide
