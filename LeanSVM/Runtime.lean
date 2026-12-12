@@ -298,6 +298,13 @@ def cpiMetaAllowsWrite (origMem : UInt64 → UInt8) (inv : CpiInvocation)
     (decodeCpiMetas origMem inv.metasPtr inv.metasLen.toNat).any
       (fun m => m.isWritable && memEq32 origMem info.keyPtr m.pubkeyPtr)
 
+/-- CPI writeback mode: `.direct` (arbitrary `cpiHandler`, per-instruction ownership windows)
+    vs `.committed` (linked nested execution in `CalleeLink`, copy back every writable account). -/
+inductive CpiWritebackMode where
+  | direct
+  | committed
+  deriving DecidableEq, Repr, Inhabited, BEq
+
 /-- Precomputed per-account Agave write window for one CPI call (computed ONCE per account
     at CPI commit rather than re-evaluated on every byte read!). -/
 structure CpiWriteWindow where
@@ -347,21 +354,24 @@ theorem cpiWritebackDataLen_le {origLen newLen : UInt64}
     exact UInt64.le_trans hlt hcap
 
 /-- Compute the Agave write window for one `SolAccountInfo` (returns `none` if not callee-writable).
-    Enforces Agave's account-ownership rule: `owner`, `data_len`, and `data` require
-    `memEq32 origMem info.ownerPtr inv.progKeyPtr = true`; non-owned writable accounts may
-    only receive non-decreasing lamport credits. -/
+    `.direct`: per-instruction ownership — `owner`/`data_len`/`data` require callee ownership;
+    non-owned writable accounts may only receive non-decreasing lamport credits.
+    `.committed`: linked nested execution already enforced per-instruction ownership, so every
+    writable account's lamports/owner/data_len/data is copied back (subject to the guards in
+    `cpiCommittedWritebackOk`). -/
 def cpiWriteWindowOf (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation)
-    (info : CpiAccountInfo) : Option CpiWriteWindow :=
+    (info : CpiAccountInfo) (mode : CpiWritebackMode := .direct) : Option CpiWriteWindow :=
   if !cpiMetaAllowsWrite origMem inv info then none
   else
     let isOwned := memEq32 origMem info.ownerPtr inv.progKeyPtr
     let lamportsAllowed :=
-      isOwned || memReadU64 proposedMem info.lamportsPtr ≥ memReadU64 origMem info.lamportsPtr
+      mode == .committed || isOwned ||
+        memReadU64 proposedMem info.lamportsPtr ≥ memReadU64 origMem info.lamportsPtr
     let maxLen :=
-      if !isOwned then 0
-      else
+      if mode == .committed || isOwned then
         let newLen := memReadU64 proposedMem (info.infoPtr + 16)
         cpiWritebackDataLen info.dataLen newLen
+      else 0
     some {
       lamportsPtr     := info.lamportsPtr
       lamportsAllowed := lamportsAllowed
@@ -369,7 +379,7 @@ def cpiWriteWindowOf (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocati
       infoPtr         := info.infoPtr
       dataPtr         := info.dataPtr
       maxLen          := maxLen
-      isOwned         := isOwned
+      isOwned         := isOwned || mode == .committed
     }
 
 /-- O(1) address-membership check against a precomputed `CpiWriteWindow`. -/
@@ -390,24 +400,26 @@ def cpiWriteWindowOf (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocati
     - `lamports` (8B) may be modified freely by the account's owner, or credited (non-decreasing)
       by any callee holding the account writable. -/
 def cpiAccountWritable (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation)
-    (info : CpiAccountInfo) (a : UInt64) : Bool :=
-  match cpiWriteWindowOf origMem proposedMem inv info with
+    (info : CpiAccountInfo) (a : UInt64) (mode : CpiWritebackMode := .direct) : Bool :=
+  match cpiWriteWindowOf origMem proposedMem inv info mode with
   | none => false
   | some w => w.contains a
 
 /-- Returns `true` iff address `a` lies within an account field writable by the callee in `inv`. -/
-def cpiAddrWritable (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation) (a : UInt64) : Bool :=
-  inv.infos.any (cpiAccountWritable origMem proposedMem inv · a)
+def cpiAddrWritable (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation) (a : UInt64)
+    (mode : CpiWritebackMode := .direct) : Bool :=
+  inv.infos.any (cpiAccountWritable origMem proposedMem inv · a mode)
 
 theorem filterMap_any_contains_eq_cpiAddrWritable (origMem proposedMem : UInt64 → UInt8)
-    (inv : CpiInvocation) (infos : List CpiAccountInfo) (a : UInt64) :
-    (infos.filterMap (cpiWriteWindowOf origMem proposedMem inv)).any (·.contains a) =
-      infos.any (cpiAccountWritable origMem proposedMem inv · a) := by
+    (inv : CpiInvocation) (infos : List CpiAccountInfo) (a : UInt64)
+    (mode : CpiWritebackMode := .direct) :
+    (infos.filterMap (cpiWriteWindowOf origMem proposedMem inv · mode)).any (·.contains a) =
+      infos.any (cpiAccountWritable origMem proposedMem inv · a mode) := by
   induction infos with
   | nil => rfl
   | cons info rest ih =>
     simp only [List.filterMap_cons, List.any_cons]
-    cases h : cpiWriteWindowOf origMem proposedMem inv info with
+    cases h : cpiWriteWindowOf origMem proposedMem inv info mode with
     | none => simp [cpiAccountWritable, h, ih]
     | some w => simp [cpiAccountWritable, h, ih]
 
@@ -443,6 +455,67 @@ def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
       (newInfoLen == newSlotLen) &&
       (newInfoLen.toNat ≤ info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&
       (newInfoLen ≤ MAX_ACCOUNT_DATA_LEN)
+
+/-- Deduplicated lamport sum over writable infos, keyed by `lamportsPtr` (slot address):
+    distinct-slot aliasing cannot mint lamports. -/
+def cpiLamportsSumDedup (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation)
+    (mem : UInt64 → UInt8) : List CpiAccountInfo → UInt64
+  | [] => 0
+  | info :: rest =>
+    if !cpiMetaAllowsWrite origMem inv info then cpiLamportsSumDedup origMem proposedMem inv mem rest
+    else if rest.any (fun j => j.lamportsPtr == info.lamportsPtr) then
+      cpiLamportsSumDedup origMem proposedMem inv mem rest
+    else memReadU64 mem info.lamportsPtr +
+      cpiLamportsSumDedup origMem proposedMem inv mem rest
+
+/-- Byte-for-byte equality of 32 bytes at `a` in `m1` vs `b` in `m2`. -/
+def memEq32Across (m1 m2 : UInt64 → UInt8) (a b : UInt64) : Bool :=
+  memReadU64 m1 a == memReadU64 m2 b &&
+  memReadU64 m1 (a + 8) == memReadU64 m2 (b + 8) &&
+  memReadU64 m1 (a + 16) == memReadU64 m2 (b + 16) &&
+  memReadU64 m1 (a + 24) == memReadU64 m2 (b + 24)
+
+/-- Byte-range equality of `n` bytes at `base` in `m1` vs `m2` (Bool-valued `memEqRange`). -/
+def memEqRangeBool (m1 m2 : UInt64 → UInt8) (base : UInt64) : Nat → Bool
+  | 0 => true
+  | k + 1 => m1 base == m2 base && memEqRangeBool m1 m2 (base + 1) k
+
+/-- Agave-faithful direct-diff guard for a linked callee executing directly (without a
+    nested CPI to the account owner): for every non-dup callee slot `(slotPtr, isWritable)`
+    (slot layout: owner @ `+40`, lamports @ `+72`, data_len @ `+80`, data @ `+88`),
+    - read-only slots must be completely unchanged,
+    - writable slots NOT owned by `progId` may only be credited (`newLam ≥ oldLam`) with
+      owner and data unchanged (non-owner cannot debit, change owner, resize, or mutate data),
+    - writable slots owned by `progId` may only grow data by at most
+      `MAX_PERMITTED_DATA_INCREASE`. -/
+def cpiDirectDiffValid (baseMem curMem : UInt64 → UInt8) (progId : List UInt8)
+    (slots : List (UInt64 × Bool)) : Bool :=
+  slots.all fun slot =>
+    let slotPtr := slot.1
+    let isW := slot.2
+    let oldLam := memReadU64 baseMem (slotPtr + 72)
+    let newLam := memReadU64 curMem (slotPtr + 72)
+    let oldLen := memReadU64 baseMem (slotPtr + 80)
+    let newLen := memReadU64 curMem (slotPtr + 80)
+    let oldOwnEq := memReadBytes baseMem (slotPtr + 40) 32 == progId
+    let ownSame := memEqRangeBool baseMem curMem (slotPtr + 40) 32
+    let dataSame := newLen == oldLen &&
+      memEqRangeBool baseMem curMem (slotPtr + 88) oldLen.toNat
+    if !isW then newLam == oldLam && ownSame && dataSame
+    else if !oldOwnEq then newLam ≥ oldLam && ownSame && dataSame
+    else newLen ≤ oldLen + MAX_PERMITTED_DATA_INCREASE
+
+/-- Committed-writeback guards: lamport conservation (deduped by slot) and no owner change
+    on non-zero-data accounts. -/
+def cpiCommittedWritebackOk (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvocation) : Bool :=
+  cpiLamportsSumDedup origMem proposedMem inv origMem inv.infos ==
+    cpiLamportsSumDedup origMem proposedMem inv proposedMem inv.infos &&
+  inv.infos.all fun info =>
+    !cpiMetaAllowsWrite origMem inv info ||
+    info.dataLen == 0 ||
+    memEq32 proposedMem info.ownerPtr inv.progKeyPtr ||
+    memEq32 origMem info.ownerPtr inv.progKeyPtr ||
+    memEq32Across proposedMem origMem info.ownerPtr info.ownerPtr
 
 /-- Built-in Agave-faithful CPI handler for canonical Solana programs:
     - **System Program** (`1111...1111`):
@@ -843,6 +916,14 @@ structure SvmState where
   /-- Pluggable CPI callee semantics `(mem, inv) ↦ (rc, proposedMem)` constrained by
       Agave's writable-account writeback boundary in `sysInvokeSignedC`. -/
   cpiHandler : (UInt64 → UInt8) → CpiInvocation → UInt64 × (UInt64 → UInt8) := defaultCpiHandler
+  /-- Programs registered by `withCalleeLinkedCpi` that receive `.committed` writeback mode
+      in `sysInvokeSignedC`; every other program uses `.direct` mode. -/
+  linkedCalleeProgs : List (List UInt8) := []
+  /-- Baseline memory snapshot for the Agave-faithful direct-diff guard (`cpiDirectDiffValid`)
+      while a linked callee executes; `none` outside linked execution. -/
+  cpiBaselineMem : Option (UInt64 → UInt8) := none
+  /-- Non-dup callee slots `(slotPtr, isWritable)` checked by `cpiDirectDiffValid`. -/
+  cpiBaselineSlots : List (UInt64 × Bool) := []
   /-- Optional CPI callee return-data semantics `(mem, inv) ↦ Option (programId, data)`.
       Defaults to `fun _ _ => none` (callee sets no return data; any pre-CPI return data is cleared). -/
   cpiReturnDataHandler : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8) := fun _ _ => none
@@ -2666,6 +2747,22 @@ theorem sysTryFindProgramAddress_spec
               (by rw [h32]; exact hNoWrap) (by rw [h32]; exact hOutAddr)]
         simp [SvmState.writeU8, hNeBump]
 
+/-- Writeback mode for a CPI from `s` to `inv`: `.committed` iff the callee program is
+    registered in `s.linkedCalleeProgs`, else `.direct`. -/
+def cpiModeOf (s : SvmState) (inv : CpiInvocation) : CpiWritebackMode :=
+  if s.linkedCalleeProgs.contains (memReadBytes s.mem inv.progKeyPtr 32) then
+    .committed
+  else .direct
+
+theorem cpiModeOf_with_cpiHandler (s : SvmState)
+    (h : (UInt64 → UInt8) → CpiInvocation → UInt64 × (UInt64 → UInt8)) (inv : CpiInvocation) :
+    cpiModeOf { s with cpiHandler := h } inv = cpiModeOf s inv := rfl
+
+theorem cpiModeOf_with_cpiReturnDataHandler (s : SvmState)
+    (h : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8))
+    (inv : CpiInvocation) :
+    cpiModeOf { s with cpiReturnDataHandler := h } inv = cpiModeOf s inv := rfl
+
 /-- Cross-program invocation via `sol_invoke_signed_c`.
     Decodes `SolInstruction` and all `infosLen` `SolAccountInfo` structs from `s.mem`,
     enforces Agave's CPI privilege-escalation guard (`cpiPrivilegesValid`),
@@ -2681,10 +2778,17 @@ theorem sysTryFindProgramAddress_spec
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
     if !cpiPrivilegesValid s.mem inv then
       .err 1 s
+    else if s.cpiBaselineMem.isSome &&
+        !cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
+          s.cpiBaselineSlots then
+      .err 1 s
     else
       let (rc, proposedMem) := s.cpiHandler s.mem inv
       if rc != 0 then
         .err rc s
+      else if cpiModeOf s inv == .committed &&
+          !cpiCommittedWritebackOk s.mem proposedMem inv then
+        .err 1 s
       else
         let growth := cpiTotalDataIncrease s.mem proposedMem inv inv.infos
         let newTxAlloc := s.txDataAllocated + growth
@@ -2693,18 +2797,20 @@ theorem sysTryFindProgramAddress_spec
         else if newTxAlloc < s.txDataAllocated || newTxAlloc > MAX_TX_DATA_ALLOC then
           .err 1 s
         else
-          let windows := inv.infos.filterMap (cpiWriteWindowOf s.mem proposedMem inv)
+          let windows := inv.infos.filterMap (cpiWriteWindowOf s.mem proposedMem inv · (cpiModeOf s inv))
           let (nextRetData, nextRetProgId) :=
             match s.cpiReturnDataHandler s.mem inv with
             | none => ([], [])
             | some (pid, rdata) =>
               if rdata.isEmpty then ([], []) else (rdata, pid)
+          let newMem := fun a =>
+            if windows.any (·.contains a) then proposedMem a else s.mem a
           .ok 0 { s with
-            mem := fun a =>
-              if windows.any (·.contains a) then proposedMem a else s.mem a,
+            mem := newMem,
             txDataAllocated := newTxAlloc,
             returnData := nextRetData,
             returnDataProgramId := nextRetProgId,
+            cpiBaselineMem := if s.cpiBaselineMem.isSome then some newMem else s.cpiBaselineMem,
             cpiTrace := s.cpiTrace ++ [inv] }
 
 /-- **THEOREM (`sysInvokeSignedC_preserves_non_writable` — Universal Agave Write-Protection Frame)**:
@@ -2722,7 +2828,7 @@ theorem sysInvokeSignedC_preserves_non_writable
       let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
       let proposedMem := (s.cpiHandler s.mem inv).2
-      cpiAddrWritable s.mem proposedMem inv a = false →
+      cpiAddrWritable s.mem proposedMem inv a (cpiModeOf s inv) = false →
       s'.mem a = s.mem a) := by
   unfold sysInvokeSignedC at hstep
   split at hstep
@@ -2736,16 +2842,21 @@ theorem sysInvokeSignedC_preserves_non_writable
         · cases hstep
         · split at hstep
           · cases hstep
-          · cases hstep
-            constructor
-            · intro hne
-              exact absurd rfl hne
-            · intro a inv proposedMem hnw
-              dsimp only at hnw ⊢
-              rw [filterMap_any_contains_eq_cpiAddrWritable]
-              change (if cpiAddrWritable s.mem proposedMem inv a then proposedMem a else s.mem a) = s.mem a
-              rw [hnw]
-              rfl
+          · split at hstep
+            · cases hstep
+            · split at hstep
+              · cases hstep
+              · cases hstep
+                constructor
+                · intro hne
+                  exact absurd rfl hne
+                · intro a inv proposedMem hnw
+                  dsimp only at hnw ⊢
+                  rw [filterMap_any_contains_eq_cpiAddrWritable (mode := cpiModeOf s inv)]
+                  change (if cpiAddrWritable s.mem proposedMem inv a (cpiModeOf s inv) then
+                    proposedMem a else s.mem a) = s.mem a
+                  rw [hnw]
+                  rfl
 
 /-- **THEOREM (`sysInvokeSignedC_readonly_account_preserved`)**:
     Corollary of `sysInvokeSignedC_preserves_non_writable`: if EVERY `SolAccountInfo` in a CPI
@@ -2827,8 +2938,12 @@ theorem sysInvokeSignedC_preserves_caller_meta
         · cases hstep
         · split at hstep
           · cases hstep
-          · cases hstep
-            exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+          · split at hstep
+            · cases hstep
+            · split at hstep
+              · cases hstep
+              · cases hstep
+                exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- **THEOREM (`sysInvokeSignedC_preserves_foreign_account_data` — Universal Agave Ownership Isolation, A3/C10)**:
     For ANY `s : SvmState` (quantified over ALL possible `s.cpiHandler` callees!), any memory address
@@ -2847,7 +2962,8 @@ theorem sysInvokeSignedC_preserves_foreign_account_data
       ∀ info ∈ inv.infos,
         cpiMetaAllowsWrite s.mem inv info = true →
         ¬ (a - info.lamportsPtr < 8) ∧
-        (memEq32 s.mem info.ownerPtr inv.progKeyPtr = false ∨
+        ((memEq32 s.mem info.ownerPtr inv.progKeyPtr = false ∧
+          cpiModeOf s inv = .direct) ∨
          (info.dataLen ≤ info.dataLen + MAX_PERMITTED_DATA_INCREASE ∧
           ¬ (a - info.ownerPtr < 32) ∧
           ¬ (a - (info.infoPtr + 16) < 8) ∧
@@ -2867,12 +2983,13 @@ theorem sysInvokeSignedC_preserves_foreign_account_data
     have ⟨hNoLamp, hOwnOrOut⟩ := hForeign info hmem hmaw
     have hLampF : decide (a - info.lamportsPtr < 8) = false := decide_eq_false hNoLamp
     simp only [hLampF, Bool.and_false, Bool.false_or]
-    rcases hOwnOrOut with hNotOwn | ⟨hNoWrap, hNoOwn, hNoLen1, hNoLen2, hNoData⟩
-    · simp [hNotOwn]
+    rcases hOwnOrOut with ⟨hNotOwn, hMode⟩ | ⟨hNoWrap, hNoOwn, hNoLen1, hNoLen2, hNoData⟩
+    · simp [hNotOwn, hMode,
+        show (CpiWritebackMode.direct == CpiWritebackMode.committed) = false from rfl]
     · by_cases hOwn : memEq32 s.mem info.ownerPtr
           (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
             s.callerProgramId s.txDataAllocated s.callerSlotPrivileges).progKeyPtr = true
-      · simp only [hOwn, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and]
+      · simp only [hOwn, ↓reduceIte, Bool.or_true]
         have hMaxLe : cpiWritebackDataLen info.dataLen
           (memReadU64 (s.cpiHandler s.mem
             (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
@@ -2882,7 +2999,21 @@ theorem sysInvokeSignedC_preserves_foreign_account_data
         simp [decide_eq_false hNoOwn, decide_eq_false hNoLen1, decide_eq_false hNoLen2,
               decide_eq_false hDataF]
       · have hOwnF := Bool.eq_false_iff.mpr hOwn
-        simp [hOwnF]
+        have hMaxLe :
+            (if cpiModeOf s (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+                s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) == CpiWritebackMode.committed then
+              cpiWritebackDataLen info.dataLen
+                (memReadU64 (s.cpiHandler s.mem
+                  (decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+                    s.callerProgramId s.txDataAllocated s.callerSlotPrivileges)).2 (info.infoPtr + 16))
+            else 0) ≤ info.dataLen + MAX_PERMITTED_DATA_INCREASE := by
+          split
+          · exact cpiWritebackDataLen_le hNoWrap
+          · exact UInt64.zero_le
+        have hDataF : ¬ (a - info.dataPtr < _) :=
+          fun hlt => hNoData (UInt64.lt_of_lt_of_le hlt hMaxLe)
+        simp [hOwnF, decide_eq_false hNoOwn, decide_eq_false hNoLen1,
+          decide_eq_false hNoLen2, decide_eq_false hDataF]
 
 /-- Policy predicate on `SvmState.cpiReturnDataHandler`: whenever a CPI callee sets non-empty
     return data, its `returnDataProgramId` equals the invoked callee program ID
@@ -2921,15 +3052,19 @@ theorem sysInvokeSignedC_returnData_spec
         · cases hstep
         · split at hstep
           · cases hstep
-          · cases hstep
-            refine ⟨rfl, ?_, ?_⟩
-            · intro hNone
-              simp [hNone]
-            · intro pid rdata hSome
-              simp only [hSome, List.isEmpty_iff]
-              by_cases hEmp : rdata = []
-              · simp [hEmp]
-              · simp [hEmp]
+          · split at hstep
+            · cases hstep
+            · split at hstep
+              · cases hstep
+              · cases hstep
+                refine ⟨rfl, ?_, ?_⟩
+                · intro hNone
+                  simp [hNone]
+                · intro pid rdata hSome
+                  simp only [hSome, List.isEmpty_iff]
+                  by_cases hEmp : rdata = []
+                  · simp [hEmp]
+                  · simp [hEmp]
 
 /-- **THEOREM (`sysInvokeSignedC_clears_stale_returnData`)**:
     If `s.cpiReturnDataHandler s.mem inv = none` (in particular under the default
@@ -2995,8 +3130,12 @@ theorem sysInvokeSignedC_cpiTrace_spec
         · cases hstep
         · split at hstep
           · cases hstep
-          · cases hstep
-            exact ⟨fun _ => rfl, fun h => absurd rfl h⟩
+          · split at hstep
+            · cases hstep
+            · split at hstep
+              · cases hstep
+              · cases hstep
+                exact ⟨fun _ => rfl, fun h => absurd rfl h⟩
 
 private def readLeU64Byte (v : UInt64) (off : UInt64) : UInt8 :=
   (v >>> (off * 8)).toUInt8

@@ -734,7 +734,7 @@ theorem systemTransfer_ok
           hSI0.2.2.2.2.2.2.2.2.2.2.2 x (fun hin => by unfold inSpanNat at hin; omega),
           hSM1.2.2.2.2.2.2.2 x (fun hin => by unfold inSpanNat at hin; omega),
           hSM0.2.2.2.2.2.2.2 x (fun hin => by unfold inSpanNat at hin; omega)]
-    obtain ⟨_, _, _, proposedMem, hHandCall, hSp', hH', hC', hSl', hMem'⟩ :=
+    obtain ⟨_, _, _, proposedMem, hHandCall, hSp', hH', hC', hSl', hMem', _, _⟩ :=
       sysInvokeSignedC_ok0_elim b (b + 72) 2 0 0 sPrep s' hSys
     have hPrepSp : sPrep.stackSp = b := by
       rw [hSIx.1, hSI1.1, hSI0.1, hSM1.1, hSM0.1]; change sA.stackSp = b; rw [hsA]
@@ -921,11 +921,21 @@ theorem systemTransfer_ok
         rcases hLamOk with hO | hL
         · simp [hO]
         · simp [hL]
-      have hAW : cpiAddrWritable sPrep.mem proposedMem inv x = true := by
-        unfold cpiAddrWritable; refine List.any_eq_true.mpr ⟨info, hMemI, ?_⟩
+      have hAW : cpiAddrWritable sPrep.mem proposedMem inv x (cpiModeOf sPrep inv) = true := by
+        unfold cpiAddrWritable
+        refine List.any_eq_true.mpr ⟨info, hMemI, ?_⟩
         unfold cpiAccountWritable cpiWriteWindowOf
-        simp [cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv idx info hWI, CpiWriteWindow.contains, hIn, hAllow]
-      rw [hAW]; rfl
+        cases cpiModeOf sPrep inv with
+        | direct =>
+          have hDirNe : (CpiWritebackMode.direct == CpiWritebackMode.committed) = false := rfl
+          simp [cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv idx info hWI,
+            CpiWriteWindow.contains, hIn, hAllow, hDirNe]
+        | committed =>
+          have hComEq : (CpiWritebackMode.committed == CpiWritebackMode.committed) = true := rfl
+          simp [cpiMetaAllowsWrite_of_calleeWritable sPrep.mem inv idx info hWI,
+            CpiWriteWindow.contains, hIn, hComEq]
+      rw [hAW]
+      rfl
     have hFromOwn : memEq32 sPrep.mem (AccountView.ownerPtr fromAcc) inv.progKeyPtr = true := by
       rw [memEq32_iff_readPubkey sPrep]
       have hFO := (memIsZero32_iff_readPubkey sPrep (AccountView.ownerPtr fromAcc)).mp hOwn0

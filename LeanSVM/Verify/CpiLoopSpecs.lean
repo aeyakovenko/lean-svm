@@ -94,7 +94,8 @@ theorem CpiStep.preserves_stack {call : CpiCallArgs} {rc : UInt64} {s s' : SvmSt
 
 theorem CpiStep.preserves_non_writable {call : CpiCallArgs} {rc : UInt64} {s s' : SvmState}
     (h : CpiStep call rc s s') (a : UInt64)
-    (hnw : cpiAddrWritable s.mem (s.cpiHandler s.mem (call.inv s)).2 (call.inv s) a = false) :
+    (hnw : cpiAddrWritable s.mem (s.cpiHandler s.mem (call.inv s)).2 (call.inv s) a
+      (cpiModeOf s (call.inv s)) = false) :
     s'.mem a = s.mem a :=
   (sysInvokeSignedC_preserves_non_writable call.ixPtr call.infosPtr call.infosLen call.seedsPtr
     call.seedsLen s s' rc h).2 a hnw
@@ -160,7 +161,8 @@ theorem CpiRelTrace.preserves_stack {steps : List (SvmState × CpiCallArgs × UI
 theorem CpiRelTrace.preserves_non_writable {steps : List (SvmState × CpiCallArgs × UInt64)}
     {s0 sEnd : SvmState} (hTr : CpiRelTrace steps s0 sEnd) (a : UInt64)
     (hnw : ∀ p ∈ steps,
-      cpiAddrWritable p.1.mem (p.1.cpiHandler p.1.mem (p.2.1.inv p.1)).2 (p.2.1.inv p.1) a = false) :
+      cpiAddrWritable p.1.mem (p.1.cpiHandler p.1.mem (p.2.1.inv p.1)).2 (p.2.1.inv p.1) a
+        (cpiModeOf p.1 (p.2.1.inv p.1)) = false) :
     sEnd.mem a = s0.mem a := by
   induction hTr with
   | nil _ => rfl
@@ -292,7 +294,9 @@ theorem runCpiCalls_spec (calls : List CpiCallArgs) (s0 sEnd : SvmState) (rcs : 
       ((∀ p ∈ steps, CpiInfosAboveStack p.1.mem (p.2.1.inv p.1)) →
         ∀ x : UInt64, x.toNat < STACK_MEM_HI.toNat → sEnd.mem x = s0.mem x) ∧
       (∀ a : UInt64,
-        (∀ p ∈ steps, cpiAddrWritable p.1.mem (p.1.cpiHandler p.1.mem (p.2.1.inv p.1)).2 (p.2.1.inv p.1) a = false) →
+        (∀ p ∈ steps,
+          cpiAddrWritable p.1.mem (p.1.cpiHandler p.1.mem (p.2.1.inv p.1)).2 (p.2.1.inv p.1) a
+            (cpiModeOf p.1 (p.2.1.inv p.1)) = false) →
         sEnd.mem a = s0.mem a) ∧
       (∃ suffix,
         sEnd.cpiTrace = s0.cpiTrace ++ suffix ∧

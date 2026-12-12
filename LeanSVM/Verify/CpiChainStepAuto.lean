@@ -34,20 +34,22 @@ def CalleeContract.DirtyByte (C : CalleeContract) (mem : Memory) (inv : CpiInvoc
 
 /-- Only *accepted* proposal bytes need confinement. Scratch writes disappear at transaction commit. -/
 def CalleeContract.Effect (C : CalleeContract) (mem next : Memory) (inv : CpiInvocation) : Prop :=
-  C.Post mem next inv ∧ ∀ p, STACK_MEM_HI.toNat ≤ p.toNat → cpiAddrWritable mem next inv p = true →
+  C.Post mem next inv ∧ ∀ p mode, STACK_MEM_HI.toNat ≤ p.toNat →
+    cpiAddrWritable mem next inv p mode = true →
     ¬ C.DirtyByte mem inv p → next p = mem p
 
 /-- Adapt a proposal contract using the runtime write windows of its forwarded accounts. -/
 theorem CalleeContract.of_write_windows {C : CalleeContract} {caller : Pubkey} {handler : VerifyCpiHandler}
     (contract : CpiContract handler (C.Admitted caller) C.Post)
-    (cover : ∀ mem next inv, C.Admitted caller mem inv → ∀ info ∈ inv.infos, ∀ p,
-      STACK_MEM_HI.toNat ≤ p.toNat → cpiAccountWritable mem next inv info p = true → C.DirtyByte mem inv p) :
+    (cover : ∀ mem next inv, C.Admitted caller mem inv → ∀ info ∈ inv.infos, ∀ p mode,
+      STACK_MEM_HI.toNat ≤ p.toNat → cpiAccountWritable mem next inv info p mode = true →
+      C.DirtyByte mem inv p) :
     CpiContract handler (C.Admitted caller) C.Effect := by
   intro mem inv next success admitted
   refine ⟨contract _ _ _ success admitted, ?_⟩
-  intro p high writable clean
+  intro p mode high writable clean
   obtain ⟨info, member, allowed⟩ := List.any_eq_true.mp writable
-  exact (clean (cover _ _ _ admitted info member p high allowed)).elim
+  exact (clean (cover _ _ _ admitted info member p mode high allowed)).elim
 
 /-- The two projections interpret the caller and callee's joint persistent state at the transaction boundaries.
 The transition proof consumes the wire postcondition independently of any transaction or invariant. -/
@@ -98,7 +100,8 @@ structure CalleeFaithfulWitness (C : CalleeContract) (caller : Pubkey) (entry : 
   privileges : cpiMetasResolveOk mem inv = true
   marshal : marshalCpiCalleeState C.programId mem inv = some start
   run : entry start = .ok 0 finish
-  debit : cpiCalleeHasIllegalDebit mem inv finish = false
+  diffValid : cpiDirectDiffValid (finish.cpiBaselineMem.getD start.mem) finish.mem
+    (pubkeyToBytes C.programId) start.cpiBaselineSlots = true
 
 theorem CalleeFaithfulWitness.exercise {entry : SolanaM UInt64} {fallback : VerifyCpiHandler}
     (w : CalleeFaithfulWitness C caller entry)
@@ -108,7 +111,7 @@ theorem CalleeFaithfulWitness.exercise {entry : SolanaM UInt64} {fallback : Veri
       C.Effect w.mem next w.inv ∧ law.transition (law.input w.mem w.inv) (law.output w.mem next w.inv) := by
   intro next
   have ok := calleeLinkedCpiHandler_callee_succeeds _ _ fallback _ _ _ _ w.admitted.1 w.privileges
-    w.marshal w.run w.debit
+    w.marshal w.run w.diffValid
   have effect := law.contract _ _ _ ok w.admitted
   exact ⟨ok, effect, law.refine _ _ _ effect.1⟩
 
@@ -198,7 +201,7 @@ private theorem calleeFrame {q : SignedInvoke} {s u t : SvmState} {dirty : List 
   have clean := fun h => outside (Or.inr (dirtySlot slots h))
   rw [ok.writeback]
   split
-  · next accepted => exact (effect.2 p above accepted clean).trans (wire.above p (Nat.le_trans layout.room.2 above))
+  · next accepted => exact (effect.2 p _ above accepted clean).trans (wire.above p (Nat.le_trans layout.room.2 above))
   · exact wire.above p (Nat.le_trans layout.room.2 above)
 
 private theorem widenSlots {xs ys : List Nat} (sub : ∀ i ∈ xs, i ∈ ys) {p}
@@ -416,7 +419,10 @@ private structure MarketLayout (mem : Memory) (inv : CpiInvocation) (info : CpiA
   endPtr : info.dataPtr.toNat + info.dataLen.toNat ≤ 2 ^ 64
   separate : ¬ inSpan info.lamportsPtr 8 info.dataPtr
   canonical : ∀ other ∈ inv.infos, cpiMetaAllowsWrite mem inv other = true → other = info
-  spans : ∀ p, inSpanNat info.dataPtr info.dataLen.toNat p ∨ inSpan info.lamportsPtr 8 p →
+  spans : ∀ p, STACK_MEM_HI.toNat ≤ p.toNat →
+    (inSpanNat info.ownerPtr 32 p ∨ inSpanNat (info.infoPtr + 16) 8 p ∨
+      inSpanNat (info.lamportsPtr + 8) 8 p ∨ inSpanNat info.dataPtr info.dataLen.toNat p ∨
+      inSpan info.lamportsPtr 8 p) →
     inSlotFull (info.keyPtr - ABI.accKeyOffset) info.dataLen.toNat p
 
 private def marketByte (mem next : Memory) (inv : CpiInvocation) :=
@@ -478,13 +484,19 @@ private theorem marketFaithful (core authority caller : Pubkey) :
     simp only [marketByte, idx, Option.map_some, Option.getD_some]
     exact ((by simpa using byte : commitCpiCalleeWritable mem inv t info.dataPtr = _).trans
       (marketPublished marshal layout.payload ((calleeEntryOfProgram_ok0_iff ..).mp run))).symm
-  · intro p _ _ clean
+  · intro p _mode high _ clean
     have outside (j : CpiAccountInfo) (hj : j ∈ inv.infos) (hw : cpiMetaAllowsWrite mem inv j = true) :
-        ¬ (inSpanNat j.dataPtr j.dataLen.toNat p ∨ inSpan j.lamportsPtr 8 p) := by
+        ¬ (inSpanNat j.ownerPtr 32 p ∨ inSpanNat (j.infoPtr + 16) 8 p ∨
+          inSpanNat (j.lamportsPtr + 8) 8 p ∨ inSpanNat j.dataPtr j.dataLen.toNat p ∨
+          inSpan j.lamportsPtr 8 p) := by
       cases layout.canonical j hj hw
-      exact fun h => clean ⟨0, List.mem_cons_self, info, idx, layout.spans _ h⟩
-    exact commitCpiCalleeWritable_preserves_outside _ _ _ _ (fun j hj hw _ hx => outside j hj hw (.inl hx))
-      (fun j hj hw hx => outside j hj hw (.inr hx))
+      exact fun h => clean ⟨0, List.mem_cons_self, info, idx, layout.spans _ high h⟩
+    exact commitCpiCalleeWritable_preserves_outside _ _ _ _
+      (fun j hj hw hx => outside j hj hw (.inl hx))
+      (fun j hj hw hx => outside j hj hw (.inr (.inl hx)))
+      (fun j hj hw hx => outside j hj hw (.inr (.inr (.inl hx))))
+      (fun j hj hw hx => outside j hj hw (.inr (.inr (.inr (.inl hx)))))
+      (fun j hj hw hx => outside j hj hw (.inr (.inr (.inr (.inr hx)))))
 
 private def publishLaw (core authority caller journal market : Pubkey) :
     CalleeChainLaw (marketContract core authority) caller (linkedMarket core) Unit (UInt8 × UInt8) where

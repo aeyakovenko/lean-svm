@@ -38,7 +38,13 @@ theorem sysInvokeSignedC_err_preserves_state
         · split at h
           · cases h
             exact ⟨rfl, rfl, rfl⟩
-          · cases h
+          · split at h
+            · cases h
+              exact ⟨rfl, rfl, rfl⟩
+            · split at h
+              · cases h
+                exact ⟨rfl, rfl, rfl⟩
+              · cases h
 
 /-- SPL Token `TransferChecked` state matching the issue repro parameters.
     The proven test state is patched so the transfer amount is `9` and the

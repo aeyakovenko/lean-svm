@@ -351,8 +351,12 @@ private theorem preservesPriv_sysInvokeSignedC (ixPtr infosPtr infosLen seedsPtr
         · cases h
         · split at h
           · cases h
-          · cases h
-            rfl
+          · split at h
+            · cases h
+            · split at h
+              · cases h
+              · cases h
+                rfl
 
 private theorem tokenTransferChecked_callerSlotPrivileges
     {tokProg source mint dest authority : AccountView} {amount : UInt64} {decimals : UInt8}

@@ -960,7 +960,7 @@ theorem step_zeroWords {base off n : UInt64} {f : Unit → SolanaM β}
 def cpiWriteback (s : SvmState) (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64) (p : Ptr) : Prop :=
   let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
     s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
-  cpiAddrWritable s.mem (s.cpiHandler s.mem inv).2 inv p = true
+  cpiAddrWritable s.mem (s.cpiHandler s.mem inv).2 inv p (cpiModeOf s inv) = true
 
 /-- Keep the return code and runtime writeback frame. A nonzero code preserves the entire input state. -/
 theorem step_sysInvokeSignedC {ip ap al sp sl : UInt64} {f : UInt64 → SolanaM β}

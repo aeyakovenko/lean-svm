@@ -26,3 +26,4 @@ import Examples.Issue55Regression
 import Examples.Issue66Regression
 import Examples.Issue64Regression
 import Examples.Issue67Regression
+import Examples.Issue59Regression

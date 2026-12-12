@@ -423,7 +423,10 @@ private theorem decodeOneInfo_eq {sPrep sInfo s0 : SvmState} {ptr : Ptr} {acc : 
 private theorem memStackOr_of_cpi_proposed {s0 sPrep s1 : SvmState}
     {proposedMem : UInt64 → UInt8} {inv : CpiInvocation} {P Q : UInt64 → Prop}
     (hMemPre : MemStackOr s0 sPrep (fun _ => False))
-    (hMem1 : ∀ a, s1.mem a = if cpiAddrWritable sPrep.mem proposedMem inv a then proposedMem a else sPrep.mem a)
+    (hMem1 : ∀ a, s1.mem a =
+      if cpiAddrWritable sPrep.mem proposedMem inv a (cpiModeOf sPrep inv) then
+        proposedMem a
+      else sPrep.mem a)
     (hFr : memEqOutside proposedMem sPrep.mem P)
     (hPQ : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → P x → Q x) :
     MemStackOr s0 s1 Q := fun x hx => by
@@ -527,7 +530,7 @@ private theorem systemAllocateSigned_prep_and_frame
     (fun x hx => by rw [hPdaOut x (fun hin => by unfold inSpanNat at hx hin; omega), hS_Ix.2.2.2.2.2.2.2.2.2 x (fun hin => by unfold inSpanNat at hx hin; omega)])
     hS_I.2.2.2.2.1 hS_I.2.2.2.2.2.1 (hS_I.2.2.2.2.2.2.1.trans hDL0) hS_I.2.2.2.2.2.2.2.1 hS_I.2.2.2.2.2.2.2.2.1
     (hS_I.2.2.2.2.2.2.2.2.2.1.trans hSig0) (hS_I.2.2.2.2.2.2.2.2.2.2.1.trans hWrt0)
-  obtain ⟨_, _, _, proposedMem, hHandCall, hSp1, hH1, hC1, hSl1, hMem1⟩ :=
+  obtain ⟨_, _, _, proposedMem, hHandCall, hSp1, hH1, hC1, hSl1, hMem1, _, _⟩ :=
     sysInvokeSignedC_ok0_elim b (b + 56) 1 (b + 128 + 56) 1 sPrep s1 hSys
   have hPrepSp : sPrep.stackSp = b := by
     rw [hPSp, hS_Ix.1, hS_I.1, hS_M.1, hsA]; rfl
@@ -758,7 +761,7 @@ private theorem systemAssignSigned_slot_and_memStackOr
     (fun x hx => by rw [hPdaOut x (fun hin => by unfold inSpanNat at hx hin; omega), hS_Ix.2.2.2.2.2.2.2.2.2 x (fun hin => by unfold inSpanNat at hx hin; omega)])
     hS_I.2.2.2.2.1 hS_I.2.2.2.2.2.1 (hS_I.2.2.2.2.2.2.1.trans hDL0) hS_I.2.2.2.2.2.2.2.1 hS_I.2.2.2.2.2.2.2.2.1
     (hS_I.2.2.2.2.2.2.2.2.2.1.trans hSig0) (hS_I.2.2.2.2.2.2.2.2.2.2.1.trans hWrt0)
-  obtain ⟨_, _, _, proposedMem, hHandCall, _, _, _, hSl1, hMem1⟩ :=
+  obtain ⟨_, _, _, proposedMem, hHandCall, _, _, _, hSl1, hMem1, _, _⟩ :=
     sysInvokeSignedC_ok0_elim b (b + 56) 1 (b + 152 + 56) 1 sPrep s1 hSys
   have hPrepHand : sPrep.cpiHandler = hCpi := by
     rw [hPH, hS_Ix.2.1, hS_I.2.1, hS_M.2.1]; change sD1.cpiHandler = hCpi
@@ -964,7 +967,7 @@ private theorem tokenInitializeAccount3_slot_and_memStackOr
         hS_M0.2.2.2.2.2.2.2 _ (fun hin => by unfold inSpanNat at hin; omega),
         hsD1, mem_writePubkey_outside_span _ _ _ _ (by omega) (fun hin => by unfold inSpan at hin; omega),
         hsD0, u64_add_0, mem_writeU8_same]
-  obtain ⟨_, _, _, proposedMem, hHandCall, _, _, _, hSl1, hMem1⟩ :=
+  obtain ⟨_, _, _, proposedMem, hHandCall, _, _, _, hSl1, hMem1, _, _⟩ :=
     sysInvokeSignedC_ok0_elim b (b + 72) 2 0 0 sPrep s1 hSys
   have hPrepHand : sPrep.cpiHandler = hCpi := by
     rw [hS_Ix.2.1, hS_I1.2.1, hS_I0.2.1, hS_M1.2.1, hS_M0.2.1, hsD1, hsD0, hsA]; exact hHand

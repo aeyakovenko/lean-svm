@@ -296,8 +296,15 @@ theorem invoke_ok {s : SvmState} {ip ap al sp sl : UInt64} {proposed : Ptr → U
     (dataLens : cpiDataLensValid s.mem proposed (decodeCpiInvocation s.mem ip ap al sp sl
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) (decodeCpiInvocation s.mem ip ap al sp sl
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges).infos = true)
+    (baseOk : s.cpiBaselineMem.isSome = true →
+      cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
+        s.cpiBaselineSlots = true)
     (callee : s.cpiHandler s.mem (decodeCpiInvocation s.mem ip ap al sp sl
       s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) = (0, proposed))
+    (commitOk : cpiModeOf s (decodeCpiInvocation s.mem ip ap al sp sl
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) == .committed →
+      cpiCommittedWritebackOk s.mem proposed (decodeCpiInvocation s.mem ip ap al sp sl
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) = true)
     (budget :
       let inv := decodeCpiInvocation s.mem ip ap al sp sl
         s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
@@ -308,13 +315,27 @@ theorem invoke_ok {s : SvmState} {ip ap al sp sl : UInt64} {proposed : Ptr → U
     by_cases len : al = 0
     · simp [len]
     · simp [len, infosPtr len]
+  have baseGuard : (s.cpiBaselineMem.isSome &&
+      !cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
+        s.cpiBaselineSlots) = false := by
+    cases hBase : s.cpiBaselineMem.isSome with
+    | false => rfl
+    | true => simp [baseOk hBase]
+  have commitGuard : (cpiModeOf s (decodeCpiInvocation s.mem ip ap al sp sl
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) == CpiWritebackMode.committed &&
+      !cpiCommittedWritebackOk s.mem proposed (decodeCpiInvocation s.mem ip ap al sp sl
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges)) = false := by
+    cases hMode : cpiModeOf s (decodeCpiInvocation s.mem ip ap al sp sl
+        s.callerProgramId s.txDataAllocated s.callerSlotPrivileges) == CpiWritebackMode.committed with
+    | false => rfl
+    | true => simp [commitOk hMode]
   have notTooMany : ¬ al > 255 := UInt64.not_lt.mpr infosLen
   have notWrap := UInt64.not_lt.mpr budget.1
   have notOver := UInt64.not_lt.mpr budget.2
   unfold sysInvokeSignedC
   simp only [beq_eq_false_iff_ne.mpr ixPtr, infoGuard, notTooMany, decide_false, Bool.or_self,
-    Bool.false_eq_true, ↓reduceIte, priv, Bool.not_true, callee, bne_self_eq_false, dataLens,
-    Bool.not_true, notWrap, notOver]
+    Bool.false_eq_true, ↓reduceIte, priv, Bool.not_true, baseGuard, callee, bne_self_eq_false,
+    commitGuard, dataLens, notWrap, notOver]
   exact ⟨_, rfl⟩
 
 /-- Close buffer writes and frames using local run equations, stack bounds, and privilege evidence. -/

@@ -49,6 +49,9 @@ structure SvmMeta where
   callerProgramId     : List UInt8 := List.replicate 32 0
   txDataAllocated     : UInt64 := 0
   cpiHandler          : (UInt64 → UInt8) → CpiInvocation → UInt64 × (UInt64 → UInt8) := defaultCpiHandler
+  linkedCalleeProgs   : List (List UInt8) := []
+  cpiBaselineMem      : Option (UInt64 → UInt8) := none
+  cpiBaselineSlots    : List (UInt64 × Bool) := []
   cpiReturnDataHandler : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8) := fun _ _ => none
   cpiTrace            : List CpiInvocation := []
   secp256k1RecoverHandler : ByteArray → UInt64 → ByteArray → Except UInt64 ByteArray :=
@@ -69,6 +72,9 @@ def _root_.LeanSVM.SvmState.toMeta (s : SvmState) : SvmMeta where
   callerProgramId     := s.callerProgramId
   txDataAllocated     := s.txDataAllocated
   cpiHandler          := s.cpiHandler
+  linkedCalleeProgs   := s.linkedCalleeProgs
+  cpiBaselineMem      := s.cpiBaselineMem
+  cpiBaselineSlots    := s.cpiBaselineSlots
   cpiReturnDataHandler := s.cpiReturnDataHandler
   cpiTrace            := s.cpiTrace
   secp256k1RecoverHandler := s.secp256k1RecoverHandler
@@ -89,6 +95,9 @@ def _root_.LeanSVM.SvmState.ofMemMeta (mem : UInt64 → UInt8) (md : SvmMeta) : 
   callerProgramId     := md.callerProgramId
   txDataAllocated     := md.txDataAllocated
   cpiHandler          := md.cpiHandler
+  linkedCalleeProgs   := md.linkedCalleeProgs
+  cpiBaselineMem      := md.cpiBaselineMem
+  cpiBaselineSlots    := md.cpiBaselineSlots
   cpiReturnDataHandler := md.cpiReturnDataHandler
   cpiTrace            := md.cpiTrace
   secp256k1RecoverHandler := md.secp256k1RecoverHandler
