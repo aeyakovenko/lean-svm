@@ -1,0 +1,162 @@
+import LeanSVM.Verify.CpiInvokeAuto
+import LeanSVM.Verify.Hygiene
+
+/-! General straight-line CPI staging lemmas: configuration preservation of the marshalling primitives, the
+    PDA signer buffer writer, and the one-opcode-plus-`u64` instruction-data marshalling stage. -/
+
+open LeanSVM hiding addU64At subU64At requireNonDup requireSigner requireWritable requireKeyEq requireKeyNe getClockSlot
+open LeanSVM.Verify LeanSVM.Verify.MathSpecs LeanSVM.Verify.CpiInvokeAuto
+open LeanSVM.Verify.WireAuto.CpiBufAuto (inAccMem)
+
+namespace LeanSVM.Verify.CpiStaging
+
+/-- Marshalling never touches the baseline snapshot or linked-callee table. -/
+def CfgKept (s t : SvmState) : Prop :=
+  t.cpiBaselineMem = s.cpiBaselineMem ∧ t.cpiBaselineSlots = s.cpiBaselineSlots ∧
+    t.linkedCalleeProgs = s.linkedCalleeProgs
+
+theorem CfgKept.refl (s : SvmState) : CfgKept s s := ⟨rfl, rfl, rfl⟩
+
+theorem CfgKept.trans {s u t : SvmState} (h : CfgKept u t) (g : CfgKept s u) : CfgKept s t :=
+  ⟨h.1.trans g.1, h.2.1.trans g.2.1, h.2.2.trans g.2.2⟩
+
+theorem CfgKept.storeU8 {p : Ptr} {off : Ptr} {v : UInt8} {s t : SvmState}
+    (run : storeU8 p off v s = .ok () t) : CfgKept s t := by
+  cases run
+  exact ⟨rfl, rfl, rfl⟩
+
+theorem CfgKept.storeU64 {p : Ptr} {off : Ptr} {v : UInt64} {s t : SvmState}
+    (run : storeU64 p off v s = .ok () t) : CfgKept s t := by
+  cases run
+  exact ⟨rfl, rfl, rfl⟩
+
+theorem CfgKept.writeMetasList (p : Ptr) (es : List MetaEntry) {s t : SvmState}
+    (run : writeMetasList p es s = .ok () t) : CfgKept s t := by
+  induction es generalizing p s with
+  | nil =>
+    cases run
+    exact ⟨rfl, rfl, rfl⟩
+  | cons e es ih =>
+    obtain ⟨_, u, head, tail⟩ := (bind_ok_iff ..).mp run
+    have hu : CfgKept s u := by
+      cases head
+      exact ⟨rfl, rfl, rfl⟩
+    exact (ih _ tail).trans hu
+
+theorem CfgKept.writeInfosList (p : Ptr) (vs : List AccountView) {s t : SvmState}
+    (run : writeInfosList p vs s = .ok () t) : CfgKept s t := by
+  induction vs generalizing p s with
+  | nil =>
+    cases run
+    exact ⟨rfl, rfl, rfl⟩
+  | cons a vs ih =>
+    obtain ⟨_, u, head, tail⟩ := (bind_ok_iff ..).mp run
+    have hu : CfgKept s u := by
+      cases head
+      exact ⟨rfl, rfl, rfl⟩
+    exact (ih _ tail).trans hu
+
+theorem CfgKept.writeInstruction {ixPtr pk mp nm dp dl : UInt64} {s t : SvmState}
+    (run : CPI.writeInstruction ixPtr pk mp nm dp dl s = .ok () t) : CfgKept s t := by
+  cases run
+  exact ⟨rfl, rfl, rfl⟩
+
+theorem CfgKept.writePdaSigner3 {sbuf : Ptr} {tagU32 : UInt32} {keySeedPtr : Ptr} {bump : UInt8}
+    {s t : SvmState} {ret : Ptr}
+    (run : CPI.writePdaSigner3 sbuf tagU32 keySeedPtr bump s = .ok ret t) : CfgKept s t := by
+  simp only [CPI.writePdaSigner3, storeU32, rawStoreU32, Bind.bind, SolanaM.bind, Pure.pure,
+    SolanaM.pure] at run
+  cases run
+  exact ⟨rfl, rfl, rfl⟩
+
+/-- The 3-seed PDA signer writer: return value, scalar frame, written buffer contents, outside-span
+    preservation, and configuration preservation, bridged from `SplTokenSpecs.mirrorWritePdaSigner3`. -/
+theorem writePdaSigner3_ok_spec (sbuf : Ptr) (tagU32 : UInt32) (keySeedPtr : Ptr) (bump : UInt8)
+    (s s' : SvmState) (ret : Ptr) (hNW : sbuf.toNat + 72 ≤ 2 ^ 64)
+    (hOk : CPI.writePdaSigner3 sbuf tagU32 keySeedPtr bump s = .ok ret s') :
+    ret = sbuf + 56 ∧ s'.stackSp = s.stackSp ∧ s'.cpiHandler = s.cpiHandler ∧
+    s'.callerProgramId = s.callerProgramId ∧ s'.txDataAllocated = s.txDataAllocated ∧ s'.slot = s.slot ∧
+    SplTokenSpecs.Pda3BufAt s' sbuf tagU32 keySeedPtr bump ∧
+    (∀ x : UInt64, ¬ inSpanNat sbuf 72 x → s'.mem x = s.mem x) ∧ CfgKept s s' := by
+  have hm : SplTokenSpecs.mirrorWritePdaSigner3 sbuf tagU32 keySeedPtr bump s = .ok ret s' := hOk
+  obtain ⟨r, sp, hd, cp, tx, sl, buf, out⟩ :=
+    SplTokenSpecs.mirrorWritePdaSigner3_ok_spec sbuf tagU32 keySeedPtr bump s s' ret hNW hm
+  exact ⟨r, sp, hd, cp, tx, sl, buf, out, CfgKept.writePdaSigner3 hOk⟩
+
+/-- Stage `[op, amount_le]` instruction data, the metas, the infos and the instruction header into the scratch
+    buffer `[buf, buf + reserve)`: the marshalled wire, scratch frame, readiness facts and write frame. -/
+theorem stageWord
+    {s : SvmState} {reserve buf km ki kd : Ptr} {L : CpiBufLayout}
+    (program : AccountView) (op : UInt8) (amount : UInt64)
+    (bg : CpiScratchBudget s reserve buf)
+    (fit : L.Fits buf s.stackSp)
+    (mems : ∀ a ∈ L.views, inAccMem a 88)
+    (ixEq : L.ixPtr = buf) (me : L.metasPtr = buf + km) (ie : L.infosPtr = buf + ki)
+    (hx : 40 ≤ kd.toNat)
+    (hm : km.toNat + 16 * L.entries.length ≤ kd.toNat)
+    (hi : ki.toNat + 56 * L.views.length ≤ kd.toNat)
+    (hd : kd.toNat + 9 ≤ reserve.toNat) :
+    ∃ s2 sM sI u,
+      (storeU8 (buf + kd) 0 op >>= fun _ => storeU64 (buf + kd) 1 amount)
+        { s with stackSp := buf } = .ok () s2 ∧
+      writeMetasList L.metasPtr L.entries s2 = .ok () sM ∧
+      writeInfosList L.infosPtr L.views sM = .ok () sI ∧
+      CPI.writeInstruction buf program.keyPtr L.metasPtr
+        (UInt64.ofNat L.entries.length) (buf + kd) 9 sI = .ok () u ∧
+      CpiInvokeSpec s u L.call program ⟨buf + kd, 9⟩ L.entries L.views ∧
+      CpiScratchFrame buf s.stackSp s u ∧
+      CfgKept s u ∧
+      MetasReady u L.metasPtr L.entries ∧
+      InfosReady s u L.infosPtr L.views ∧
+      IxHdrReady u buf program.keyPtr L.metasPtr (UInt64.ofNat L.entries.length) (buf + kd) 9 ∧
+      BytesReady u (buf + kd) ([op] ++ u64ToLeBytes amount) ∧
+      ∀ x, ¬ inSpanNat buf kd.toNat x → u.mem x = s2.mem x := by
+  subst ixEq
+  have sc0 : CpiScratchFrame L.ixPtr s.stackSp s { s with stackSp := L.ixPtr } :=
+    ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
+  have wins : ∀ a ∈ L.views, AccWindow a := fun a ha => AccWindow.of_inAccMem88 (mems a ha)
+  obtain ⟨s2, hOp, sc2, brIx2, -⟩ := bg.op_u64_seq sc0 kd op amount hd
+  obtain ⟨sM, hM⟩ := writeMetasList_ok L.entries L.metasPtr s2
+  obtain ⟨sI, hI⟩ := writeInfosList_ok L.views L.infosPtr sM
+  obtain ⟨u, hX⟩ := writeInstruction_ok L.ixPtr program.keyPtr L.metasPtr
+    (UInt64.ofNat L.entries.length) (L.ixPtr + kd) 9 sI
+  obtain ⟨wire, -, scX, wMem⟩ := bg.marshal_metasFirst_within (L := L) (wAll := kd.toNat) (kM := km)
+    (kI := ki) (wM := 16 * L.entries.length) (wI := 56 * L.views.length) program ⟨L.ixPtr + kd, 9⟩ fit
+    sc2 wins rfl me ie rfl rfl (by omega) hx hm hi hM hI hX
+  have hIx := bg.hi0 (w := 40) (by omega)
+  have hdr := IxHdrReady.of_write hIx hX
+  have wMem' : ∀ x, ¬ inSpanNat L.ixPtr kd.toNat x → u.mem x = s2.mem x := by
+    simpa only [u64_add_0] using wMem
+  have metasU := wire.metas
+  change decodeCpiMetas u.mem (u.readU64 (L.ixPtr + 8)) (u.readU64 (L.ixPtr + 16)).toNat = _ at metasU
+  rw [hdr.2.2.1, hdr.2.2.2.1] at metasU
+  have cnt : (UInt64.ofNat L.entries.length).toNat = L.entries.length := by
+    have := fit.metasCount
+    exact UInt64.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt this (by decide))
+  have cntV : (UInt64.ofNat L.views.length).toNat = L.views.length := by
+    have := fit.viewsCount
+    exact UInt64.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt this (by decide))
+  rw [cnt] at metasU
+  have infosU := wire.infos
+  change decodeCpiInfos u.mem L.infosPtr (UInt64.ofNat L.views.length).toNat = _ at infosU
+  rw [cntV] at infosU
+  have hOpCfg : CfgKept { s with stackSp := L.ixPtr } s2 := by
+    obtain ⟨_, s1, h1, h2⟩ := (bind_ok_iff ..).mp hOp
+    exact (CfgKept.storeU64 h2).trans (CfgKept.storeU8 h1)
+  have hXCfg : CfgKept sI u := CfgKept.writeInstruction hX
+  have cfg : CfgKept s u :=
+    hXCfg.trans ((CfgKept.writeInfosList _ _ hI).trans ((CfgKept.writeMetasList _ _ hM).trans hOpCfg))
+  have lim := fit.stackLimit
+  have mb := fit.metasBounds.2
+  refine ⟨s2, sM, sI, u, hOp, hM, hI, hX, wire, scX, cfg, ⟨by omega, metasU⟩,
+    ⟨wire.infosEnd, infosU⟩, hdr, ?_, wMem'⟩
+  have off := bg.off_toNat (k := kd) (by omega)
+  refine brIx2.preserve (W := inSpanNat L.ixPtr kd.toNat) wMem' fun x hx' => ?_
+  unfold inSpanNat at hx' ⊢
+  simp only [List.length_append, List.length_singleton] at hx'
+  have l8 : (u64ToLeBytes amount).length = 8 := rfl
+  omega
+
+end LeanSVM.Verify.CpiStaging
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiStaging."
