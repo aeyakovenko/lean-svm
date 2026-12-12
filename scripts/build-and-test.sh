@@ -17,6 +17,8 @@ lake exe lean-svm build Examples.BondingCurve Examples.BondingCurve.entrypoint -
 lake exe lean-svm build Examples.CompilerRegression Examples.CompilerRegression.entrypoint -o build/compiler_regression.so
 lake exe lean-svm build Examples.CompilerRegression Examples.CompilerRegression.keccak256Entry -o build/keccak256.so --certify
 lake exe lean-svm build Examples.PdaReturnData Examples.PdaReturnData.entrypoint -o build/pda_return_data.so --certify
+lake exe lean-svm build Examples.Falcon512Verify Examples.Falcon512Verify.entrypoint -o build/falcon512_verify.so --certify
+lake exe lean-svm build Examples.FnDsa512Verify Examples.FnDsa512Verify.entrypoint -o build/fndsa512_verify.so --certify
 
 echo "=== 2a. Generate deterministic LeanSVM.Keccak256 parity vectors (0..=1029) ==="
 lake env lean --run scripts/gen_keccak_vectors.lean > build/keccak_vectors.txt
@@ -41,6 +43,15 @@ for pair in "Examples.Counter:Examples.Counter.entrypoint:counter.so:" \
   sha=$(sha256sum "build/$outf" | awk '{print $1}')
   echo "  [REPRO OK] build/$outf  sha256=$sha"
 done
+
+echo "=== 2c. Falcon-512 and FN-DSA-512: pure Lean verifiers (NTT + schoolbook spec) vs reference vectors ==="
+lake build falcon-vectors fndsa-vectors
+.lake/build/bin/falcon-vectors tests/falcon512/vectors.json
+.lake/build/bin/fndsa-vectors tests/fndsa512/vectors.json
+
+# Independent source-model inverse transform oracle; not compiled sBPF parity.
+python3 tests/falcon512/intt_oracle.py
+lake env lean --run tests/falcon512/InttParity.lean
 
 echo "=== 3. Compile hand-rolled #![no_std] Rust baselines (if Solana platform-tools installed) ==="
 SOLANA_TOOLS="${SOLANA_TOOLS:-$HOME/.cache/solana/v1.58/platform-tools}"

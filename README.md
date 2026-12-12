@@ -166,6 +166,82 @@ Every single theorem across **both** core `lean-svm` and `equiv-asymmetric-svm` 
 
 ---
 
+## Falcon-512 Post-Quantum Signature Verification
+
+A zero-heap, on-chain verifier for **Falcon-512** (NIST round-3 format, the same wire format as the reference `falcon_verify`), written in Lean 4 and compiled by `lean-svm`, with a pure Lean reference to test it against.
+
+| Piece | What it is |
+|---|---|
+| `LeanSVM/Shake256.lean` | lean-svm's FIPS 202 SHAKE-256 (domain `0x1F`, multi-block squeeze, kernel-checked NIST vectors). `HashToPoint` reads it block by block: `Shake256.absorb`, then `Shake256.rateBytes` with `Keccak256.permute` between blocks. |
+| `LeanSVM/Falcon512.lean` | Pure verifier: public-key decoding, compressed and padded `s₂` decoding (rejects `-0`, \|s₂ᵢ\| > 2047, nonzero padding and trailing bytes), `HashToPoint`, and the norm bound `‖s₁‖² + ‖s₂‖² ≤ 34034726`. `verifySpec` uses the schoolbook negacyclic product (the definition *is* the spec); `verify` uses an NTT with `ψ = 10302`. |
+| `LeanSVM/NttCorrect.lean` | The proof that the NTT verifier equals its schoolbook specification: `mulNtt_eq_mulSpec` and `verify_eq_verifySpec`, for every input. The generic lemmas are reused by `LeanSVM/FnDsaNttCorrect.lean`. |
+| `Examples/Falcon512Verify.lean` | On-chain program. Account 0 holds the 897-byte public key; account 1 is a program-owned scratch account (27,904 bytes); instruction data is `sigLen:u16 ‖ sig ‖ msg`. It succeeds iff the signature verifies, and otherwise fails with custom errors 1–7. Twiddle tables are computed in-program, so no table is trusted. Builds with `--certify` (lowering, optimisation and refinement all CERTIFIED, 0 unverified peephole rewrites). |
+| `Examples/Falcon512Refine.lean`, `Examples/Falcon512DecodeRefine.lean` | Work in progress: proofs that parts of the on-chain program match the pure reference (see *Proved* below). |
+| `tests/falcon512/` | 50 vectors: the **12 official round-3 reference KATs** (Falcon-512, padded and compressed), 13 tampered variants, and 13 synthetic multi-block and exact-norm-bound vectors. `falcon-vectors` checks `verify = verifySpec = expected`, NTT against schoolbook, and SHAKE256 and `HashToPoint` against `hashlib`. |
+
+**On LiteSVM (`svm-runner`):** all 50 vectors match. A reference KAT verifies in **≈ 502k CU** (certified ELF, 11,176 B), well inside the 1.4M per-transaction limit. The rough costs are about 13k CU per Keccak-f permutation, about 62k CU for decoding, and the rest for the twiddle tables and three NTTs. A 666-byte padded signature plus a short message fits in one 1,232-byte transaction when the key lives in an account.
+
+**Proved** (zero `sorry`; axioms ⊆ `propext`, `Classical.choice`, `Quot.sound`):
+- `ψ⁵¹² ≡ −1` and `ψ¹⁰²⁴ ≡ 1`; the inverse tables are pointwise inverses; `n·n⁻¹ ≡ 1`.
+- Every intermediate fits in `u64`, and the norm accumulator cannot overflow.
+- A decoded key has 512 coefficients, all `< q`; a decoded `s₂` coefficient lies in `[−2047, 2047]`, and a set sign bit means it is strictly negative.
+- The program's constants equal the spec's.
+- `verify = verifySpec` for **every** input (`LeanSVM.NttCorrect.verify_eq_verifySpec`). The in-place NTT product equals the schoolbook negacyclic product exactly, so the fast verifier and the specification agree everywhere, not only on the test vectors.
+- Parts of the on-chain program refine the pure reference (`Examples/Falcon512Refine.lean`, `Examples/Falcon512DecodeRefine.lean` and `Examples/Falcon512SigRefine.lean`, work in progress): the forward and inverse NTT levels, the pointwise product, the norm accumulation, the twiddle-table set-up (the tables in memory equal `zetas` and `izetas`), the public-key decoder and the signature decoder (`sigPhase_refines`: accepts exactly when `Falcon512.decodeS2` does). Each is proved under stated hypotheses, such as reduced inputs and non-overlapping scratch regions.
+
+**Not proved yet:**
+- Refinement of the rest of the on-chain program against `LeanSVM.Falcon512.verify`: Keccak and `HashToPoint`, and the composition for the entrypoint. These are differential-tested on LiteSVM.
+
+This code verifies signatures only. It has no key generation or signing, and it has not been audited.
+
+```bash
+lake build falcon-vectors && .lake/build/bin/falcon-vectors tests/falcon512/vectors.json
+lake exe lean-svm build Examples.Falcon512Verify Examples.Falcon512Verify.entrypoint -o build/falcon512_verify.so --certify
+cargo run --manifest-path svm-runner/Cargo.toml --release -- falcon512
+```
+
+## FN-DSA-512 Verification (`fn-dsa` 0.4.0 compatible)
+
+A zero-account, zero-allocation on-chain verifier for **FN-DSA-512** (the draft standardisation of Falcon), byte-compatible with Thomas Pornin's `fn-dsa-vrfy` 0.4.0 in raw-message mode with a domain-separation context: `VerifyingKeyStandard::decode(pk)?.verify(sig, &DomainContext(ctx), &HASH_ID_RAW, msg)`. It sits beside the round-3 verifier above rather than replacing it: FN-DSA changes the encodings and the hashing, so a round-3 signature does not verify here and the reverse. The standard was still a draft when that crate was released, so a later revision may change the formats.
+
+What differs from round-3 Falcon (all read from the `fn-dsa` sources):
+
+| | Round-3 Falcon (above) | FN-DSA (`fn-dsa` 0.4.0) |
+|---|---|---|
+| Public key | 512 × 14-bit big-endian coefficients of `h` | 512 × 14-bit **little-endian** fields holding `h` in **NTT form** (`ĥ`), as `fn-dsa`'s key generation stores it |
+| NTT root | `ψ = 10302` | `ψ = 49 = 7²` (`fn-dsa`'s `GM` table), so the transforms line up slot for slot |
+| Signature | compressed or padded, MSB-first, \|s₂ᵢ\| ≤ 2047 | exactly 666 bytes, **LSB-first**, \|s₂ᵢ\| ≤ 840 (`B_INF`) |
+| Message hash | `HashToPoint(nonce ‖ msg)`, big-endian samples | `hk = SHAKE256(pk)`, `μ = SHAKE256(hk ‖ 0x00 ‖ len(ctx) ‖ ctx ‖ msg)`, `HashToPoint(nonce ‖ μ)` with **little-endian** samples |
+| Accept | `‖s₁‖² + ‖s₂‖² ≤ 34034726` | the same bound, plus every \|s₁ᵢ\| ≤ 840 and `‖s₂‖² ≠ 0` (the saturating `u32` formula in `fn-dsa`) |
+
+| Piece | What it is |
+|---|---|
+| `LeanSVM/FnDsa512.lean` | Pure verifier. `verifySpec` interpolates `h` from `ĥ` with the explicit formula `hₖ = n⁻¹ Σ ĥᵢ ωᵢ⁻ᵏ` and uses the schoolbook product (the definitions are the spec); `verify` uses `fn-dsa`'s NTT order. |
+| `LeanSVM/FnDsaNttCorrect.lean` | The proof that the NTT verifier equals the interpolation-plus-schoolbook specification: `mulKeyNtt_eq_mulKeySpec` and `verify_eq_verifySpec`, for every input. It reuses the generic lemmas of `LeanSVM/NttCorrect.lean` with `ψ = 49`. |
+| `Examples/FnDsa512Verify.lean` | On-chain program. **No accounts**; instruction data is `pk[897] ‖ sig[666] ‖ ctxLen:u8 ‖ ctx ‖ msg`; scratch space is the program's own 32 KiB heap region (a fresh one per invocation, CPI included). The verdict is success or failure: custom error 2 bad layout, 3 bad key, 4 bad signature encoding, 5 norm check failed, 7 hash fuel. Builds with `--certify` (10,872 B ELF, 0 unverified peephole rewrites). It is meant to be called by CPI, like a precompile: 1,564 + \|ctx\| + \|msg\| bytes of instruction data do not fit a 1,232-byte transaction, but fit the 10 KiB CPI limit. |
+| `tests/fndsa512/` | `vectors.json` is generated by `svm-runner fndsa512-gen` from a fixed seed, and every `expect` is the verdict of `fn-dsa-vrfy` itself: 52 vectors (19 valid, 33 invalid), including real signatures with context and message lengths around the SHAKE256 rate, header, key-coefficient, signature-encoding (`-0`, 841, unused bits) and context-boundary mutations, and forgeries under a deliberately weak key `h = λ` (which `fn-dsa-vrfy` accepts as an encoding) that hit the exact boundaries `\|s₁ᵢ\| = 840 / 841` and `‖s₁‖² + ‖s₂‖² = ⌊β²⌋ / ⌊β²⌋ + 1`. `fndsa-vectors` checks `verify = verifySpec = expected`, `NTT ∘ keyPoly = id`, and the hashed key, `μ` and `HashToPoint` against `fn-dsa-comm`. |
+
+**On LiteSVM (`svm-runner fndsa512`):** all 52 vectors match, then a seeded differential fuzz of fresh `fn-dsa` signatures with random mutations of the signature, key, context and message is compared with `fn-dsa-vrfy` input by input (`FNDSA_FUZZ=n`, `FNDSA_SEED=s`; 30,300 cases run when this was written, 0 mismatches). A 152-byte message under a 21-byte context verifies in **≈ 533k CU**, and the most expensive valid case seen (fuzz: contexts up to 255 B, messages up to 699 B) in ≈ 635k CU, inside the 1.4M per-transaction limit. A Keccak-f permutation costs about 13k CU, and hashing the 897-byte key alone takes 7 of them.
+
+**Proved** (zero `sorry`; axioms ⊆ `propext`, `Classical.choice`, `Quot.sound`):
+- `7¹⁰²⁴ ≡ −1`, `ψ = 7²`, `ψ⁵¹² ≡ −1`, `ψ¹⁰²⁴ ≡ 1`, `ψ⁻¹ = 1254`, `n·n⁻¹ ≡ 1`, and the inverse tables are pointwise inverses.
+- A decoded key has 512 coefficients, all `< q`; a decoded `s₂` coefficient lies in `[−840, 840]`, and a set sign bit means it is strictly negative.
+- On every reachable input, `fn-dsa`'s `u32` acceptance formula equals "not saturated, `‖s₂‖² ≠ 0`, and the total is within `⌊β²⌋`", and a `u64` accumulator cannot overflow.
+- The program's constants equal the spec's, and its scratch layout fits the 32 KiB heap.
+- `verify = verifySpec` for **every** input (`LeanSVM.FnDsaNttCorrect.verify_eq_verifySpec`). The NTT-domain product equals interpolation plus the schoolbook product, so the fast verifier and the specification agree everywhere, not only on the test vectors.
+
+**Not proved yet:**
+- Equality with `fn-dsa-vrfy`, and refinement of the on-chain program against `LeanSVM.FnDsa512.verify`. Both are differential-tested; the HashToPoint fuel (64 squeeze blocks) is a bound `fn-dsa` does not have, which could only matter with probability far below 2⁻¹⁰⁰⁰⁰.
+
+This verifies signatures only (no key generation or signing), and it has not been audited.
+
+```bash
+cargo run --manifest-path svm-runner/Cargo.toml --release -- fndsa512-gen   # regenerate vectors (needs no .so)
+lake build fndsa-vectors && .lake/build/bin/fndsa-vectors tests/fndsa512/vectors.json
+lake exe lean-svm build Examples.FnDsa512Verify Examples.FnDsa512Verify.entrypoint -o build/fndsa512_verify.so --certify
+cargo run --manifest-path svm-runner/Cargo.toml --release -- fndsa512
+```
+
 ## Quick Start
 
 ```bash

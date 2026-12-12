@@ -1,0 +1,67 @@
+name: build-and-test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      SOLANA_TOOLS: ${{ github.workspace }}/.solana/v1.58/platform-tools
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lean (elan)
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust (stable)
+        run: |
+          rustup update stable
+          rustup default stable
+          rustc --version
+
+      - name: Cache Solana platform-tools v1.58
+        id: platform-tools
+        uses: actions/cache@v4
+        with:
+          path: .solana/v1.58/platform-tools
+          key: solana-platform-tools-v1.58-${{ runner.os }}
+
+      - name: Install Solana platform-tools v1.58
+        if: steps.platform-tools.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$SOLANA_TOOLS"
+          curl -sSfL https://github.com/anza-xyz/platform-tools/releases/download/v1.58/platform-tools-linux-x86_64.tar.bz2 \
+            | tar xj -C "$SOLANA_TOOLS"
+
+      - name: Cache Lake build
+        uses: actions/cache@v4
+        with:
+          path: .lake
+          key: lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ github.sha }}
+          restore-keys: |
+            lake-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            svm-runner/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('svm-runner/Cargo.lock') }}
+          restore-keys: cargo-${{ runner.os }}-
+
+      - name: Build, prove, and test on LiteSVM
+        run: bash scripts/build-and-test.sh
