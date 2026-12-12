@@ -1,0 +1,927 @@
+/-
+  LeanSVM.Compiler.LowerCertificate
+  Step 6 of the compiler-verification chain (`aeyakovenko/lean-svm#69`): shared compositional
+  lowering-certificate data structures (`VarRep`, `VarMap`, `IRLoc`, `LowerRule`, `LowerNode`,
+  `HelperBinding`, `LowerCert`, `LowerCtx`), the state-correspondence relation `StateRel`
+  (parameterized by an explicit call-frame stack `KontRel`, an IR cursor stack and a join-point
+  correspondence `JpEnvRel`), the per-node obligation `NodeSimulation`, the executable link checker
+  `checkNodeLinks` with its soundness theorem, the balanced IR stack execution `StackSegs`
+  (lifted to `IRSegs` through `IRStep.call`), and the graph-composition theorem
+  `simulation_compose` which turns per-node simulations into `LowerRefines`, together with an
+  end-to-end non-vacuity witness. Steps 7-20 plug in per-rule checkers via `RuleSound`.
+-/
+import LeanSVM.Compiler.LowerObservation
+import LeanSVM.Compiler.LowerSource
+import LeanSVM.Compiler.LowerSemantics
+import LeanSVM.Compiler.LowerIRBridge
+import LeanSVM.Verify.Hygiene
+
+namespace LeanSVM.Compiler.LowerCertificate
+
+open LeanSVM
+open LeanSVM.SBPF
+open LeanSVM.Compiler
+open LeanSVM.Compiler.Proofs
+open LeanSVM.Compiler.LowerProofs
+open LeanSVM.Compiler.ProgramRefinement
+open LeanSVM.Compiler.CompileProofs
+open LeanSVM.Compiler.LowerObservation
+open LeanSVM.Compiler.LowerSource
+open LeanSVM.Compiler.LowerSemantics
+open LeanSVM.Compiler.LowerIRBridge
+
+
+/-! ## 1. Certificate data structures -/
+
+/-- How a source variable is represented at an IR cursor. -/
+inductive VarRep where
+  | reg (r : VReg)
+  | constScalar (v : UInt64)
+  | constNat (n : Nat)
+  | erased
+  | ctorTag (tag : Nat) (fields : List VarRep)
+
+/-- Pure finite association list from source variables to their IR representation. -/
+abbrev VarMap := List (MonoVar × VarRep)
+
+/-- First representation recorded for `v`. -/
+def VarMap.lookup? (m : VarMap) (v : MonoVar) : Option VarRep :=
+  (m.find? (fun p => p.1 == v)).map (·.2)
+
+/-- Static IR program point: `none` is the entry function, `some l` the helper whose
+    `Func.labelPrefix` is `l` (exactly what `IRStep.call` resolves through `findHelper?`). -/
+structure IRLoc where
+  helperLabel? : Option String
+  blockId      : BlockId
+  stmtIdx      : Nat
+  deriving DecidableEq
+
+/-- Lowering rule applying at a certificate node. -/
+inductive LowerRule where
+  | val | layout | scalar | arith | mem | syscall | rodata | control | ret
+  | zeroFold | inline | helperCall | helperRet | argPack | fallibleRet
+  deriving DecidableEq, Repr
+
+/-- One certificate node: a source code point related to an IR program point.
+    `jpMap` lists the active source join points (variable ↦ certificate node of the join body),
+    `callDepth? = some d` pins the number of pending source call frames at this node. -/
+structure LowerNode where
+  id         : Nat
+  srcCode    : MonoCode
+  irLoc      : IRLoc
+  varMap     : VarMap
+  jpMap      : List (MonoVar × Nat)
+  callDepth? : Option Nat
+  rule       : LowerRule
+  succs      : List Nat
+
+/-- Binds a source declaration to a target helper (by `Func.labelPrefix`) and its entry node. -/
+structure HelperBinding where
+  declName    : Lean.Name
+  helperLabel : String
+  entryNode   : Nat
+
+/-- A lowering certificate: a graph of nodes with an entry and helper bindings. -/
+structure LowerCert where
+  nodes   : Array LowerNode
+  entry   : Nat
+  helpers : Array HelperBinding
+
+/-- Everything a certificate talks about. -/
+structure LowerCtx where
+  source : MonoProgram
+  rodata : MonoRodata
+  target : Program
+  cert   : LowerCert
+
+/-- One pending source call frame: the certificate node the callee returns to and the caller's
+    destination register of the matching IR `.call`. -/
+structure CallFrameRel where
+  retNode : Nat
+  dst?    : Option VReg
+
+/-! ## 2. Static IR resolution -/
+
+/-- Function designated by an IR location (helpers are found by label, as `IRStep.call` does). -/
+def IRLoc.func? (p : Program) (l : IRLoc) : Option Func :=
+  match l.helperLabel? with
+  | none => some p.entry
+  | some lbl => findHelper? p.helpers.toList lbl
+
+/-- Block designated by an IR location with an in-bounds statement index. -/
+def IRLoc.Resolves (p : Program) (l : IRLoc) : Prop :=
+  ∃ f blk, l.func? p = some f ∧ findBlock? f.blocks.toList l.blockId = some blk ∧
+    l.stmtIdx ≤ blk.stmts.size
+
+/-- Executable counterpart of `IRLoc.Resolves`. -/
+def checkIRLoc (p : Program) (l : IRLoc) : Bool :=
+  match l.func? p with
+  | none => false
+  | some f =>
+    match findBlock? f.blocks.toList l.blockId with
+    | none => false
+    | some blk => decide (l.stmtIdx ≤ blk.stmts.size)
+
+theorem checkIRLoc_sound (p : Program) (l : IRLoc) (h : checkIRLoc p l = true) :
+    l.Resolves p := by
+  unfold checkIRLoc at h
+  cases hf : l.func? p with
+  | none => simp [hf] at h
+  | some f =>
+    cases hb : findBlock? f.blocks.toList l.blockId with
+    | none => simp [hf, hb] at h
+    | some blk =>
+      simp only [hf, hb, decide_eq_true_eq] at h
+      exact ⟨f, blk, hf, hb, h⟩
+
+/-- Every source rodata table is embedded byte-for-byte in the target `.rodata` pool at the span
+    recorded by one of the target's table certificates. -/
+def RodataBound (ro : MonoRodata) (p : Program) : Prop :=
+  ∀ t ∈ ro, ∃ tb ∈ p.rodataTables.toList, tb.byteLen = t.2.size ∧
+    tb.roOff.toNat + tb.byteLen ≤ p.rodata.size ∧
+    ∀ i, i < tb.byteLen → p.rodata.data[tb.roOff.toNat + i]? = t.2.data[i]?
+
+instance (ro : MonoRodata) (p : Program) : Decidable (RodataBound ro p) := by
+  unfold RodataBound
+  infer_instance
+
+/-! ## 3. State correspondence -/
+
+mutual
+/-- A variable representation matches a runtime value under IR state `st`. -/
+def VarRep.Matches (st : IRState) : VarRep → MonoVal → Prop
+  | .reg r, .scalar v => st.vregs r = v
+  | .constScalar a, .scalar v => a = v
+  | .constNat a, .nat b => a = b
+  | .erased, .erased => True
+  | .ctorTag t fs, .ctor t' vs => t = t' ∧ VarRep.MatchesList st fs vs
+  | _, _ => False
+
+/-- Pointwise `VarRep.Matches` over field lists. -/
+def VarRep.MatchesList (st : IRState) : List VarRep → List MonoVal → Prop
+  | [], [] => True
+  | r :: rs, v :: vs => VarRep.Matches st r v ∧ VarRep.MatchesList st rs vs
+  | _, _ => False
+end
+
+/-- Innermost-first lookup in a captured join-point environment. -/
+def findJpIn (jps : List (MonoVar × MonoJp)) (j : MonoVar) : Option MonoJp :=
+  (jps.find? (fun p => p.1 == j)).map (·.2)
+
+/-- Join-point correspondence, recursive through the captured environments: every active join
+    point resolves to a source closure whose body is the srcCode of its certificate node, whose
+    parameters are all represented by that node, whose captured variables match under `st`, and
+    whose captured join points `jp.jps` are in turn related to that node's `jpMap`. -/
+inductive JpEnvRel (ctx : LowerCtx) :
+    List (MonoVar × Nat) → List (MonoVar × MonoJp) → IRState → Prop
+  | mk {jpMap : List (MonoVar × Nat)} {jps : List (MonoVar × MonoJp)} {st : IRState} :
+      (∀ q ∈ jpMap, ∃ jp n', findJpIn jps q.1 = some jp ∧ ctx.cert.nodes[q.2]? = some n' ∧
+        n'.srcCode = jp.body ∧ (∀ v ∈ jp.params, ∃ e ∈ n'.varMap, e.1 = v) ∧
+        ∀ e ∈ n'.varMap, e.1 ∉ jp.params → ∃ val, jp.vars e.1 = some val ∧ e.2.Matches st val) →
+      (∀ q ∈ jpMap, ∀ jp n', findJpIn jps q.1 = some jp → ctx.cert.nodes[q.2]? = some n' →
+        JpEnvRel ctx n'.jpMap jp.jps st) →
+      JpEnvRel ctx jpMap jps st
+
+theorem JpEnvRel.nil (ctx : LowerCtx) (jps : List (MonoVar × MonoJp)) (st : IRState) :
+    JpEnvRel ctx [] jps st :=
+  .mk (fun _ hq => absurd hq (by simp)) (fun _ hq => absurd hq (by simp))
+
+/-- Continuation correspondence: the source frame stack `k`, the certificate frame records `ks`
+    and the waiting caller cursors `cs` have the same shape, each frame resumes at a certificate
+    node whose source code is the frame body, located right after the caller's pending `.call`
+    statement, and whose saved variables (all but the call destination) match the frame's
+    captured environment and whose saved join points are related to the node's `jpMap`. -/
+inductive KontRel (ctx : LowerCtx) (x : Input) : MonoKont → List CallFrameRel → List IRCursor → Prop
+  | nil : KontRel ctx x [] [] []
+  | cons {dst : MonoVar} {body : MonoCode} {e0 : MonoEnv} {k : MonoKont} {fr : CallFrameRel}
+      {ks : List CallFrameRel} {c : IRCursor} {cs : List IRCursor} {l : String}
+      {a : Array VReg} {rest : List Stmt} {n' : LowerNode} :
+      c.stmts = .call fr.dst? l a :: rest → ctx.cert.nodes[fr.retNode]? = some n' →
+      n'.srcCode = body → n'.irLoc.func? ctx.target = some c.func →
+      n'.irLoc.blockId = c.bid →
+      (∃ blk, findBlock? c.func.blocks.toList c.bid = some blk ∧
+        rest = blk.stmts.toList.drop n'.irLoc.stmtIdx) →
+      c.st.stackPtr = x.initStackSp + UInt64.ofNat (4096 * ks.length) →
+      c.st.rodataBytes = ctx.target.rodata →
+      (∀ p ∈ n'.varMap, p.1 ≠ dst → ∃ val, e0.vars p.1 = some val ∧ p.2.Matches c.st val) →
+      JpEnvRel ctx n'.jpMap e0.jps c.st →
+      KontRel ctx x k ks cs → KontRel ctx x (.call dst body e0 :: k) (fr :: ks) (c :: cs)
+
+/-- State correspondence at node `n`: the source runs exactly `n.srcCode` with continuation
+    related to the call-frame stack `ks` / caller cursors `cs`, the IR cursor `ic` sits at
+    `n.irLoc`, memory agrees outside the compiler-private region, host metadata and rodata image agree, the
+    IR hardware call-frame pointer is exactly `initStackSp + 4096 * ks.length` (decoupled from the
+    source-level `mc.sp`), every `varMap` entry matches, and the join points correspond. -/
+def StateRel (ctx : LowerCtx) (n : LowerNode) (ks : List CallFrameRel) (x : Input)
+    (ms : MonoState) (ic : IRCursor) (cs : List IRCursor) : Prop :=
+  ∃ code env k mc, ms = .running code env k mc ∧ code = n.srcCode ∧
+    KontRel ctx x k ks cs ∧ (∀ d, n.callDepth? = some d → ks.length = d) ∧
+    n.irLoc.func? ctx.target = some ic.func ∧ ic.bid = n.irLoc.blockId ∧
+    (∃ blk, findBlock? ic.func.blocks.toList ic.bid = some blk ∧
+      ic.stmts = blk.stmts.toList.drop n.irLoc.stmtIdx) ∧
+    MemAgreeOutside x.privateRegion mc.mem ic.st.mem ∧ ic.env = mc.host ∧
+    ic.st.stackPtr = x.initStackSp + UInt64.ofNat (4096 * ks.length) ∧
+    ic.st.rodataBytes = ctx.target.rodata ∧
+    (∀ p ∈ n.varMap, ∃ val, env.vars p.1 = some val ∧ p.2.Matches ic.st val) ∧
+    JpEnvRel ctx n.jpMap env.jps ic.st
+
+/-! ## 4. Balanced IR stack execution -/
+
+/-- Bottom (outermost caller) cursor of the stack `c :: cs`. -/
+def bottom : IRCursor → List IRCursor → IRCursor
+  | c, [] => c
+  | _, c1 :: cs => bottom c1 cs
+
+/-- Initial cursor of the callee that `IRStep.call` starts from caller cursor `c`. -/
+def calleeInit (c : IRCursor) (hf : Func) (blk0 : Block) (args : Array VReg) : IRCursor :=
+  { func := hf, bid := 0, stmts := blk0.stmts.toList
+    st := initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096)
+      c.st.rodataBase c.st.rodataBytes
+    env := c.env }
+
+/-- Caller cursor after the callee returned `rv`, `m`, `e`. -/
+def callRet (c : IRCursor) (dst? : Option VReg) (rest : List Stmt) (rv : UInt64)
+    (m : UInt64 → UInt8) (e : SvmMeta) : IRCursor :=
+  { c with stmts := rest, st := hostResult c.st dst? rv m, env := e }
+
+/-- Caller `c` is at a `.call` whose callee, started from its initial cursor, reached `ce`. -/
+def CallsInto (p : Program) (c ce : IRCursor) (dst? : Option VReg) (rest : List Stmt) : Prop :=
+  ∃ lbl args hf blk0, c.stmts = .call dst? lbl args :: rest ∧
+    findHelper? p.helpers.toList lbl = some hf ∧ (args.size == hf.params.size) = true ∧
+    findBlock? hf.blocks.toList 0 = some blk0 ∧ IRSegs p (calleeInit c hf blk0 args) ce
+
+/-- Invariant of an IR stack: every callee cursor is reachable from its caller's call. -/
+def StackGood (p : Program) : List IRCursor → Prop
+  | [] => True
+  | [_] => True
+  | ce :: c :: cs => (∃ dst? rest, CallsInto p c ce dst? rest) ∧ StackGood p (c :: cs)
+
+/-- One stack step: a local segment of the current cursor, entering a callee, or returning. -/
+inductive StackStep (p : Program) : List IRCursor → List IRCursor → Prop
+  | local {c c' : IRCursor} {cs : List IRCursor} :
+      IRStep p c c' → StackStep p (c :: cs) (c' :: cs)
+  | push {c : IRCursor} {cs : List IRCursor} {dst? : Option VReg} {lbl : String}
+      {args : Array VReg} {rest : List Stmt} {hf : Func} {blk0 : Block} :
+      c.stmts = .call dst? lbl args :: rest → findHelper? p.helpers.toList lbl = some hf →
+      (args.size == hf.params.size) = true → findBlock? hf.blocks.toList 0 = some blk0 →
+      StackStep p (c :: cs) (calleeInit c hf blk0 args :: c :: cs)
+  | pop {ce c : IRCursor} {cs : List IRCursor} {dst? : Option VReg} {lbl : String}
+      {args : Array VReg} {rest : List Stmt} {rv : UInt64} {m : UInt64 → UInt8} {e : SvmMeta} :
+      c.stmts = .call dst? lbl args :: rest → ce.Ret rv m e →
+      StackStep p (ce :: c :: cs) (callRet c dst? rest rv m e :: cs)
+
+/-- Reflexive-transitive closure of `StackStep`. -/
+inductive StackSegs (p : Program) : List IRCursor → List IRCursor → Prop
+  | refl (s : List IRCursor) : StackSegs p s s
+  | step {a b c : List IRCursor} : StackStep p a b → StackSegs p b c → StackSegs p a c
+
+theorem StackSegs.trans {p : Program} {a b c : List IRCursor} (h1 : StackSegs p a b)
+    (h2 : StackSegs p b c) : StackSegs p a c :=
+  match h1 with
+  | .refl _ => h2
+  | .step s r => .step s (StackSegs.trans r h2)
+
+/-- Local `IRSegs` of the current cursor lift to the stack. -/
+theorem StackSegs.of_segs {p : Program} {c c' : IRCursor} (h : IRSegs p c c')
+    (cs : List IRCursor) : StackSegs p (c :: cs) (c' :: cs) :=
+  match h with
+  | .refl _ => .refl _
+  | .step s r => .step (.local s) (StackSegs.of_segs r cs)
+
+theorem StackStep.right_cons {p : Program} {s s' : List IRCursor} (h : StackStep p s s') :
+    ∃ c cs, s' = c :: cs := by
+  cases h with
+  | «local» _ => exact ⟨_, _, rfl⟩
+  | push _ _ _ _ => exact ⟨_, _, rfl⟩
+  | pop _ _ => exact ⟨_, _, rfl⟩
+
+/-- A stack step preserves `StackGood` and induces an `IRSegs` between bottom cursors. -/
+theorem StackStep.good_bottom {p : Program} {s s' : List IRCursor} (h : StackStep p s s')
+    (hg : StackGood p s) :
+    StackGood p s' ∧ ∀ c cs c' cs', s = c :: cs → s' = c' :: cs' →
+      IRSegs p (bottom c cs) (bottom c' cs') := by
+  cases h with
+  | «local» hst =>
+    rename_i c c' cs
+    refine ⟨?_, ?_⟩
+    · cases cs with
+      | nil => exact True.intro
+      | cons c1 cs1 =>
+        obtain ⟨⟨dst?, rest, lbl, args, hf, blk0, h1, h2, h3, h4, h5⟩, hg2⟩ := hg
+        exact ⟨⟨dst?, rest, lbl, args, hf, blk0, h1, h2, h3, h4, h5.trans (IRSegs.single hst)⟩,
+          hg2⟩
+    · intro c0 cs0 c1 cs1 e1 e2
+      cases e1
+      cases e2
+      cases cs with
+      | nil => exact IRSegs.single hst
+      | cons _ _ => exact IRSegs.refl _
+  | push hs hH hSz hB =>
+    rename_i c cs dst? lbl args rest hf blk0
+    refine ⟨⟨⟨dst?, rest, lbl, args, hf, blk0, hs, hH, hSz, hB, IRSegs.refl _⟩, hg⟩, ?_⟩
+    intro c0 cs0 c1 cs1 e1 e2
+    cases e1
+    cases e2
+    exact IRSegs.refl _
+  | pop hs hRet =>
+    rename_i ce c cs dst? lbl args rest rv m e
+    obtain ⟨⟨dst2?, rest2, lbl2, args2, hf, blk0, h1, h2, h3, h4, h5⟩, hg2⟩ := hg
+    rw [hs] at h1
+    injection h1 with h1a h1b
+    injection h1a with ha hb hc
+    subst ha
+    subst hb
+    subst hc
+    subst h1b
+    have hCall : IRStep p c (callRet c dst? rest rv m e) :=
+      IRStep.call (c := c) hs h2 h3 h4 h5 hRet
+    refine ⟨?_, ?_⟩
+    · cases cs with
+      | nil => exact True.intro
+      | cons c1 cs1 =>
+        obtain ⟨⟨dst3?, rest3, lbl3, args3, hf3, blk3, k1, k2, k3, k4, k5⟩, hg3⟩ := hg2
+        exact ⟨⟨dst3?, rest3, lbl3, args3, hf3, blk3, k1, k2, k3, k4,
+          k5.trans (IRSegs.single hCall)⟩, hg3⟩
+    · intro c0 cs0 c1 cs1 e1 e2
+      cases e1
+      cases e2
+      cases cs with
+      | nil => exact IRSegs.single hCall
+      | cons _ _ => exact IRSegs.refl _
+
+/-- Balanced stack runs preserve `StackGood` and lift to `IRSegs` between the bottom cursors. -/
+theorem StackSegs.good_bottom {p : Program} {s t : List IRCursor} (h : StackSegs p s t)
+    (hg : StackGood p s) :
+    StackGood p t ∧ ∀ c cs c' cs', s = c :: cs → t = c' :: cs' →
+      IRSegs p (bottom c cs) (bottom c' cs') := by
+  induction h with
+  | refl s =>
+    refine ⟨hg, ?_⟩
+    intro c cs c' cs' e1 e2
+    rw [e1] at e2
+    injection e2 with h1 h2
+    subst h1
+    subst h2
+    exact IRSegs.refl _
+  | @step a b c hst _ ih =>
+    obtain ⟨hgb, hbot⟩ := hst.good_bottom hg
+    obtain ⟨hgc, hbot2⟩ := ih hgb
+    refine ⟨hgc, ?_⟩
+    intro c0 cs0 c1 cs1 e1 e2
+    obtain ⟨cb, csb, eb⟩ := hst.right_cons
+    exact (hbot c0 cs0 cb csb e1 eb).trans (hbot2 cb csb c1 cs1 eb e2)
+
+/-! ### Frame-depth and nested join-point regression lemmas -/
+
+theorem bindParallelVals_stackPtr (st : IRState) (l : List (VReg × UInt64)) :
+    (bindParallelVals st l).stackPtr = st.stackPtr := by
+  induction l generalizing st with
+  | nil => rfl
+  | cons a l ih => exact (ih _).trans rfl
+
+/-- Entering a callee advances the hardware call-frame pointer by exactly one frame. -/
+theorem calleeInit_stackPtr (c : IRCursor) (hf : Func) (blk0 : Block) (args : Array VReg) :
+    (calleeInit c hf blk0 args).st.stackPtr = c.st.stackPtr + 4096 := by
+  simp [calleeInit, initFuncIRState]
+
+/-- Pushing a call frame at frame depth `d` reaches frame depth `d + 1`. -/
+theorem calleeInit_depth (c : IRCursor) (hf : Func) (blk0 : Block) (args : Array VReg)
+    (x : Input) (d : Nat) (h : c.st.stackPtr = x.initStackSp + UInt64.ofNat (4096 * d)) :
+    (calleeInit c hf blk0 args).st.stackPtr = x.initStackSp + UInt64.ofNat (4096 * (d + 1)) := by
+  rw [calleeInit_stackPtr, h, Nat.mul_succ, UInt64.ofNat_add, UInt64.add_assoc]
+  rfl
+
+/-- Regression: from depth `0` (empty frame stack) the callee starts at `initStackSp + 4096`. -/
+theorem calleeInit_depth_one (c : IRCursor) (hf : Func) (blk0 : Block) (args : Array VReg)
+    (x : Input) (h : c.st.stackPtr = x.initStackSp + UInt64.ofNat (4096 * 0)) :
+    (calleeInit c hf blk0 args).st.stackPtr = x.initStackSp + 4096 := by
+  rw [calleeInit_depth c hf blk0 args x 0 h]
+  rfl
+
+/-- Pure lookup/`bindAll` facts used by the join-point preservation lemma. -/
+theorem bindAll_jps (e : MonoEnv) (ps : List MonoVar) (xs : List MonoVal) (e' : MonoEnv)
+    (h : bindAll e ps xs = some e') : e'.jps = e.jps := by
+  induction ps generalizing e xs with
+  | nil =>
+    cases xs with
+    | nil =>
+      simp only [bindAll, Option.some.injEq] at h
+      subst h
+      rfl
+    | cons _ _ => simp [bindAll] at h
+  | cons p ps ih =>
+    cases xs with
+    | nil => simp [bindAll] at h
+    | cons x xs =>
+      exact (ih _ _ h).trans rfl
+
+/-- Jumping to a related join point preserves `JpEnvRel` for the target node and the captured
+    join-point environment (the nested correspondence closes across `jmpTarget`). -/
+theorem JpEnvRel.jmp {ctx : LowerCtx} {jpMap : List (MonoVar × Nat)} {env : MonoEnv}
+    {st : IRState} (hR : JpEnvRel ctx jpMap env.jps st) {q : MonoVar × Nat} (hq : q ∈ jpMap)
+    {args : List MonoAtom} {e' : MonoEnv} {b : MonoCode} {n' : LowerNode}
+    (hJ : jmpTarget env q.1 args = some (e', b)) (hn : ctx.cert.nodes[q.2]? = some n') :
+    JpEnvRel ctx n'.jpMap e'.jps st := by
+  cases hR with
+  | mk h1 h2 =>
+    unfold jmpTarget at hJ
+    cases hf : env.findJp q.1 with
+    | none => simp [hf] at hJ
+    | some jp =>
+      cases hev : evalAtoms env args with
+      | none => simp [hf, hev] at hJ
+      | some xs =>
+        simp only [hf, hev, Option.map_eq_some_iff] at hJ
+        obtain ⟨e1, hb, hpair⟩ := hJ
+        have he' : e' = e1 := (Prod.mk.inj hpair).1.symm
+        subst he'
+        have hjps := bindAll_jps _ _ _ _ hb
+        have hf' : findJpIn env.jps q.1 = some jp := hf
+        rw [hjps]
+        exact h2 q hq jp n' hf' hn
+
+/-! ## 5. Per-node obligation -/
+
+/-- Per-node simulation obligation (what each lowering-rule checker must establish). A halting
+    step is only possible with an empty source continuation, which `StateRel` ties to an empty
+    frame / caller stack (`StateRel.halt_nil`), a running step is matched by balanced IR stack
+    steps (`push`/`pop` for `letCall`/`retFrame`) to a successor node with its own frame stack. -/
+def NodeSimulation (ctx : LowerCtx) (n : LowerNode) : Prop :=
+  ∀ (ks : List CallFrameRel) (x : Input) (ms : MonoState) (ic : IRCursor) (cs : List IRCursor),
+    StateRel ctx n ks x ms ic cs →
+    (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
+      ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
+        ObsEq x y z) ∧
+    (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
+      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
+        StateRel ctx n' ks' x (.running code env k mc) ic' cs')
+
+/-- A rule checker is sound when every node it accepts is simulated. -/
+def RuleSound (check : LowerCtx → LowerNode → Bool) : Prop :=
+  ∀ ctx n, check ctx n = true → NodeSimulation ctx n
+
+theorem KontRel.nil_left {ctx : LowerCtx} {x : Input} {ks : List CallFrameRel} {cs : List IRCursor}
+    (h : KontRel ctx x [] ks cs) : ks = [] ∧ cs = [] := by
+  cases h
+  exact ⟨rfl, rfl⟩
+
+/-- A related state that halts has an empty continuation, hence an empty frame and caller stack. -/
+theorem StateRel.halt_nil {ctx : LowerCtx} {n : LowerNode} {ks : List CallFrameRel} {x : Input}
+    {ms : MonoState} {ic : IRCursor} {cs : List IRCursor} {y : Output}
+    (hRel : StateRel ctx n ks x ms ic cs) (hStep : MonoStep ctx.source ctx.rodata ms (.halted y)) :
+    ks = [] ∧ cs = [] := by
+  rcases hRel with ⟨code, env, k, mc, hms, _, hK, _⟩
+  subst hms
+  cases hStep
+  exact KontRel.nil_left hK
+
+/-! ## 6. Link checker -/
+
+/-- Executable check of one helper binding: the declaration exists, the label resolves through
+    `findHelper?`, and the entry node sits at block `0`, statement `0` of that helper. -/
+def checkHelper (ctx : LowerCtx) (b : HelperBinding) : Bool :=
+  (findDecl ctx.source b.declName).isSome &&
+  match findHelper? ctx.target.helpers.toList b.helperLabel with
+  | none => false
+  | some f =>
+    match ctx.cert.nodes[b.entryNode]? with
+    | none => false
+    | some n => decide (n.irLoc = ⟨some b.helperLabel, 0, 0⟩) &&
+        (findBlock? f.blocks.toList 0).isSome
+
+theorem checkHelper_sound (ctx : LowerCtx) (b : HelperBinding) (h : checkHelper ctx b = true) :
+    (∃ d, findDecl ctx.source b.declName = some d) ∧
+    (∃ f, findHelper? ctx.target.helpers.toList b.helperLabel = some f ∧
+      (∃ blk, findBlock? f.blocks.toList 0 = some blk) ∧
+      ∃ n, ctx.cert.nodes[b.entryNode]? = some n ∧ n.irLoc = ⟨some b.helperLabel, 0, 0⟩) := by
+  unfold checkHelper at h
+  simp only [Bool.and_eq_true, Option.isSome_iff_exists] at h
+  obtain ⟨hd, hr⟩ := h
+  refine ⟨hd, ?_⟩
+  cases hf : findHelper? ctx.target.helpers.toList b.helperLabel with
+  | none => simp [hf] at hr
+  | some f =>
+    simp only [hf] at hr
+    cases hn : ctx.cert.nodes[b.entryNode]? with
+    | none => simp [hn] at hr
+    | some n =>
+      simp only [hn, Bool.and_eq_true, decide_eq_true_eq, Option.isSome_iff_exists] at hr
+      exact ⟨f, rfl, hr.2, n, rfl, hr.1⟩
+
+/-- Structural validity of a certificate against its source and target programs. -/
+structure NodeLinksValid (ctx : LowerCtx) : Prop where
+  entry_lt : ctx.cert.entry < ctx.cert.nodes.size
+  succs_lt : ∀ n ∈ ctx.cert.nodes.toList, ∀ k ∈ n.succs, k < ctx.cert.nodes.size
+  jps_lt : ∀ n ∈ ctx.cert.nodes.toList, ∀ q ∈ n.jpMap, q.2 < ctx.cert.nodes.size
+  locs : ∀ n ∈ ctx.cert.nodes.toList, n.irLoc.Resolves ctx.target
+  helpers : ∀ b ∈ ctx.cert.helpers.toList,
+    (∃ d, findDecl ctx.source b.declName = some d) ∧
+    (∃ f, findHelper? ctx.target.helpers.toList b.helperLabel = some f ∧
+      (∃ blk, findBlock? f.blocks.toList 0 = some blk) ∧
+      ∃ n, ctx.cert.nodes[b.entryNode]? = some n ∧ n.irLoc = ⟨some b.helperLabel, 0, 0⟩)
+  rodata : RodataBound ctx.rodata ctx.target
+
+/-- Executable link checker. -/
+def checkNodeLinks (ctx : LowerCtx) : Bool :=
+  decide (ctx.cert.entry < ctx.cert.nodes.size) &&
+  ctx.cert.nodes.toList.all (fun n =>
+    n.succs.all (fun k => decide (k < ctx.cert.nodes.size)) &&
+    n.jpMap.all (fun q => decide (q.2 < ctx.cert.nodes.size)) && checkIRLoc ctx.target n.irLoc) &&
+  ctx.cert.helpers.toList.all (checkHelper ctx) &&
+  decide (RodataBound ctx.rodata ctx.target)
+
+theorem checkNodeLinks_sound (ctx : LowerCtx) (h : checkNodeLinks ctx = true) :
+    NodeLinksValid ctx := by
+  simp only [checkNodeLinks, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
+  rcases h with ⟨⟨⟨hEntry, hNodes⟩, hHelpers⟩, hRo⟩
+  refine ⟨hEntry, ?_, ?_, ?_, ?_, hRo⟩
+  · intro n hn k hk
+    exact (hNodes n hn).1.1 k hk
+  · intro n hn q hq
+    exact (hNodes n hn).1.2 q hq
+  · intro n hn
+    exact checkIRLoc_sound _ _ (hNodes n hn).2
+  · intro b hb
+    exact checkHelper_sound ctx b (hHelpers b hb)
+
+/-! ## 7. Graph composition -/
+
+/-- Generalized induction: a halting source run from a related state is matched by an IR run from
+    the bottom cursor of the (balanced, well-formed) IR stack. -/
+theorem simulation_star (ctx : LowerCtx)
+    (hSim : ∀ n ∈ ctx.cert.nodes.toList, NodeSimulation ctx n) :
+    ∀ {ms t : MonoState}, MonoStepStar ctx.source ctx.rodata ms t →
+      ∀ (y : Output), t = .halted y → ∀ (n : LowerNode) (ks : List CallFrameRel) (x : Input)
+        (ic : IRCursor) (cs : List IRCursor),
+        n ∈ ctx.cert.nodes.toList → StateRel ctx n ks x ms ic cs →
+        StackGood ctx.target (ic :: cs) →
+        ∃ ic' z, IRSegs ctx.target (bottom ic cs) ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
+          ObsEq x y z := by
+  intro ms t hStar
+  induction hStar with
+  | refl s =>
+    intro y hs n ks x ic cs _ hRel _
+    rcases hRel with ⟨code, env, k, mc, hms, _⟩
+    rw [hms] at hs
+    cases hs
+  | @step a b c hStep hRest ih =>
+    intro y hc n ks x ic cs hn hRel hGood
+    have hN := hSim n hn ks x a ic cs hRel
+    cases b with
+    | halted o =>
+      have hEq : o = y := by
+        cases hRest with
+        | refl => injection hc
+        | step h _ => cases h
+      subst hEq
+      obtain ⟨_, hcs⟩ := hRel.halt_nil hStep
+      subst hcs
+      exact hN.1 o hStep
+    | trapped =>
+      cases hRest with
+      | refl => cases hc
+      | step h _ => cases h
+    | running code env k mc =>
+      rcases hN.2 code env k mc hStep with ⟨j, _, n', ks', ic', cs', hn', hSegs, hRel'⟩
+      have hMem : n' ∈ ctx.cert.nodes.toList := by
+        rw [Array.mem_toList_iff]
+        exact Array.mem_of_getElem? hn'
+      obtain ⟨hGood', hBot⟩ := hSegs.good_bottom hGood
+      rcases ih y hc n' ks' x ic' cs' hMem hRel' hGood' with ⟨ic'', z, hS2, hRet, hObs⟩
+      exact ⟨ic'', z, (hBot ic cs ic' cs' rfl rfl).trans hS2, hRet, hObs⟩
+
+/-- Entry correspondence: whenever the source starts running, the entry node relates the initial
+    source state (empty continuation, empty frame stack) to the initial IR cursor (empty caller
+    stack). -/
+def EntryRel (ctx : LowerCtx) : Prop :=
+  ∀ x code env k mc, MonoState.init ctx.source x = .running code env k mc →
+    ∃ blk, findBlock? ctx.target.entry.blocks.toList 0 = some blk ∧
+      ∃ n, ctx.cert.nodes[ctx.cert.entry]? = some n ∧
+        StateRel ctx n [] x (.running code env k mc) (initCursor ctx.target x blk) []
+
+/-- Key theorem: a valid certificate whose entry relates the initial states and whose every node
+    is simulated proves `LowerRefines`. -/
+theorem simulation_compose (ctx : LowerCtx) (hLinks : checkNodeLinks ctx = true)
+    (hEntry : EntryRel ctx)
+    (hSim : ∀ n ∈ ctx.cert.nodes.toList, NodeSimulation ctx n) :
+    LowerRefines ctx.source ctx.rodata ctx.target := by
+  have _hValid := checkNodeLinks_sound ctx hLinks
+  intro x y hHalts
+  unfold MonoHalts at hHalts
+  have hNotHalted : ∀ o, MonoState.init ctx.source x ≠ .halted o := by
+    intro o hEq
+    unfold MonoState.init at hEq
+    split at hEq
+    · split at hEq
+      · cases hEq
+      · cases hEq
+    · cases hEq
+  generalize hInit : MonoState.init ctx.source x = s0 at hHalts
+  cases s0 with
+  | halted o => exact absurd hInit (hNotHalted o)
+  | trapped =>
+    cases hHalts with
+    | step h _ => cases h
+  | running code env k mc =>
+    rcases hEntry x code env k mc hInit with ⟨blk, hBlk, n, hn, hRel⟩
+    have hMem : n ∈ ctx.cert.nodes.toList := by
+      rw [Array.mem_toList_iff]
+      exact Array.mem_of_getElem? hn
+    rcases simulation_star ctx hSim hHalts y rfl n [] x _ [] hMem hRel True.intro with
+      ⟨ic', z, hS, hRet, hObs⟩
+    exact ⟨z, (irRun_iff_evalIRProg ctx.target x z).mp ⟨blk, hBlk, ic', hS, hRet⟩, hObs⟩
+
+/-! ## 8. End-to-end non-vacuity witness -/
+
+/-! ## 8. End-to-end non-vacuity witness -/
+
+/-- Target block `0`: compute `v1 := 42`, then return `v1`. -/
+def witnessBlk : Block :=
+  { id := 0, stmts := #[.constImm 1 42], term := .ret 1 }
+
+/-- Target: a single entry function holding `witnessBlk`. -/
+def witnessTarget : Program :=
+  { entry := { name := "cert_witness", params := #[0], blocks := #[witnessBlk] }
+    rodata := ByteArray.empty }
+
+/-- Source: `entry(p) := let x := 42, return x`. -/
+def witnessSource : MonoProgram :=
+  { entry := `entry
+    decls := [{ name := `entry, params := [0]
+                body := .letBind 1 (.atom (.lit (.uint64 42))) (.ret 1) }] }
+
+/-- Node `0`: the `let` (IR statement `0`). -/
+def witnessNode0 : LowerNode :=
+  { id := 0, srcCode := .letBind 1 (.atom (.lit (.uint64 42))) (.ret 1)
+    irLoc := ⟨none, 0, 0⟩, varMap := [], jpMap := [], callDepth? := some 0
+    rule := .val, succs := [1] }
+
+/-- Node `1`: the `ret` (IR terminator, `v1` holds the value). -/
+def witnessNode1 : LowerNode :=
+  { id := 1, srcCode := .ret 1, irLoc := ⟨none, 0, 1⟩, varMap := [(1, .reg 1)]
+    jpMap := [], callDepth? := some 0, rule := .ret, succs := [] }
+
+/-- Cursor after executing the IR statement `v1 := 42`. -/
+def witnessAfter (ic : IRCursor) : IRCursor :=
+  { ic with stmts := [], st := ic.st.setVReg 1 42 }
+
+/-- Two-node certificate. -/
+def witnessCert : LowerCert :=
+  { nodes := #[witnessNode0, witnessNode1], entry := 0, helpers := #[] }
+
+def witnessCtx : LowerCtx :=
+  { source := witnessSource, rodata := [], target := witnessTarget, cert := witnessCert }
+
+/-- Witness 1: a valid two-node certificate passes the link checker. -/
+theorem witness_links_ok : checkNodeLinks witnessCtx = true := by decide
+
+/-- Witness 2: a dangling successor index is rejected. -/
+theorem witness_dangling_succ_rejected :
+    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := #[
+      { id := 0, srcCode := .ret 0, irLoc := ⟨none, 0, 0⟩, varMap := [], jpMap := []
+        callDepth? := none, rule := .val, succs := [99] }] } } = false := by decide
+
+/-- Witness 3: a statement index beyond the block is rejected. -/
+theorem witness_bad_stmt_idx_rejected :
+    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := #[
+      { id := 0, srcCode := .ret 0, irLoc := ⟨none, 0, 5⟩, varMap := [], jpMap := []
+        callDepth? := none, rule := .val, succs := [] }] } } = false := by decide
+
+/-- Witness 3b: a nonexistent block is rejected. -/
+theorem witness_bad_block_rejected :
+    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := #[
+      { id := 0, srcCode := .ret 0, irLoc := ⟨none, 7, 0⟩, varMap := [], jpMap := []
+        callDepth? := none, rule := .val, succs := [] }] } } = false := by decide
+
+/-- Witness 4: a helper bound by `Func.name` instead of an existing `labelPrefix` is rejected. -/
+theorem witness_bad_helper_rejected :
+    checkNodeLinks { witnessCtx with cert := { witnessCert with
+      helpers := #[⟨`entry, "no_such_fn_", 0⟩] } } = false := by decide
+
+/-- Witness 5: a dangling join-point node index is rejected. -/
+theorem witness_bad_jp_rejected :
+    checkNodeLinks { witnessCtx with cert := { witnessCert with nodes := #[
+      { id := 0, srcCode := .ret 0, irLoc := ⟨none, 0, 0⟩, varMap := [], jpMap := [(3, 42)]
+        callDepth? := none, rule := .val, succs := [] }] } } = false := by decide
+
+/-- Witness 6: a source rodata table absent from the target pool is rejected. -/
+theorem witness_unbound_rodata_rejected :
+    checkNodeLinks { witnessCtx with rodata := [(0, ByteArray.mk #[1, 2])] } = false := by
+  decide
+
+/-- Witness 7: the entry correspondence holds (empty continuation, empty frame stack). -/
+theorem witness_entry : EntryRel witnessCtx := by
+  intro x code env k mc hInit
+  have hI : MonoState.init witnessCtx.source x =
+      .running (.letBind 1 (.atom (.lit (.uint64 42))) (.ret 1))
+        (MonoEnv.empty.bind 0 (.scalar x.ptr)) []
+        ⟨x.initMem, x.hostState, x.initStackSp⟩ := rfl
+  rw [hI] at hInit
+  cases hInit
+  refine ⟨witnessBlk, rfl, witnessNode0, rfl, ?_⟩
+  refine ⟨_, _, _, _, rfl, rfl, KontRel.nil, ?_, rfl, rfl, ⟨witnessBlk, rfl, rfl⟩, ?_, rfl, ?_, rfl,
+    ?_, ?_⟩
+  · intro d hd
+    cases hd
+    rfl
+  · intro a _
+    rfl
+  · exact (by simp : x.initStackSp = x.initStackSp + UInt64.ofNat (4096 * ([] : List CallFrameRel).length))
+  · intro p hp
+    cases hp
+  · exact JpEnvRel.nil _ _ _
+
+/-- Witness 8: node `0` (`let x := 42`) is simulated by the IR statement `v1 := 42`. -/
+theorem witness_node0 : NodeSimulation witnessCtx witnessNode0 := by
+  intro ks x ms ic cs hRel
+  obtain ⟨code, env, k, mc, hms, hcode, hK, hD, hF, hB, ⟨blk, hBlk, hSt⟩, hMem, hEnv, hSp,
+    hRo, hVars, hJp⟩ := hRel
+  subst hms
+  subst hcode
+  refine ⟨?_, ?_⟩
+  · intro y hy
+    cases hy
+  · intro code' env' k' mc' hStep
+    cases hStep with
+    | letVal hE =>
+      have hE' : evalRhs witnessCtx.source witnessCtx.rodata env mc
+          (.atom (.lit (.uint64 42))) = .val (.scalar 42) mc := rfl
+      rw [hE'] at hE
+      cases hE
+      have hf : ic.func = witnessTarget.entry := (Option.some.inj hF).symm
+      have hb : ic.bid = 0 := hB
+      have hBlk' := hBlk
+      rw [hf, hb] at hBlk'
+      have hBlk0 : findBlock? witnessTarget.entry.blocks.toList 0 = some witnessBlk := rfl
+      rw [hBlk0] at hBlk'
+      have hbk : witnessBlk = blk := Option.some.inj hBlk'
+      subst hbk
+      have hs : ic.stmts = [.constImm 1 42] := hSt
+      refine ⟨1, (by simp [witnessNode0]), witnessNode1, ks, witnessAfter ic, cs, rfl, ?_, ?_⟩
+      · refine .step (.local (IRStep.plain (s := .constImm 1 42) (rest := []) hs rfl rfl))
+          (.refl _)
+      · refine ⟨_, _, _, _, rfl, rfl, hK, hD, hF, hB, ⟨witnessBlk, hBlk, rfl⟩, hMem, hEnv, hSp,
+          hRo, ?_, ?_⟩
+        · intro p hp
+          have hp1 : p = (1, .reg 1) := List.mem_singleton.mp hp
+          subst hp1
+          exact ⟨.scalar 42, by simp [MonoEnv.bind], by simp [VarRep.Matches, witnessAfter]⟩
+        · exact JpEnvRel.nil _ _ _
+    | letCall hE =>
+      have hE' : evalRhs witnessCtx.source witnessCtx.rodata env mc
+          (.atom (.lit (.uint64 42))) = .val (.scalar 42) mc := rfl
+      rw [hE'] at hE
+      cases hE
+
+/-- Witness 9: node `1` (`return x`) is simulated by the IR terminator `ret v1`. -/
+theorem witness_node1 : NodeSimulation witnessCtx witnessNode1 := by
+  intro ks x ms ic cs hRel
+  obtain ⟨code, env, k, mc, hms, hcode, hK, hD, hF, hB, ⟨blk, hBlk, hSt⟩, hMem, hEnv, hSp,
+    hRo, hVars, hJp⟩ := hRel
+  subst hms
+  subst hcode
+  have hf : ic.func = witnessTarget.entry := (Option.some.inj hF).symm
+  have hb : ic.bid = 0 := hB
+  have hBlk' := hBlk
+  rw [hf, hb] at hBlk'
+  have hBlk0 : findBlock? witnessTarget.entry.blocks.toList 0 = some witnessBlk := rfl
+  rw [hBlk0] at hBlk'
+  have hbk : witnessBlk = blk := Option.some.inj hBlk'
+  subst hbk
+  have hs : ic.stmts = [] := hSt
+  refine ⟨?_, ?_⟩
+  · intro y hy
+    cases hy with
+    | retTop hr =>
+      obtain ⟨val, hv, hm⟩ := hVars (1, .reg 1) (List.mem_singleton.mpr rfl)
+      rw [hv] at hr
+      cases val with
+      | scalar v =>
+        have hv1 : ic.st.vregs 1 = v := hm
+        have hvr : v = _ := Option.some.inj hr
+        refine ⟨ic, ⟨_, ic.st.mem, ic.env⟩, .refl _, ⟨hs, witnessBlk, hBlk, ?_, rfl, rfl⟩,
+          rfl, hEnv.symm, hMem⟩
+        show IRTermResult.ret (ic.st.vregs 1) = IRTermResult.ret _
+        rw [hv1, hvr]
+      | nat _ => exact absurd hm (by simp [VarRep.Matches])
+      | ctor _ _ => exact absurd hm (by simp [VarRep.Matches])
+      | erased => exact absurd hm (by simp [VarRep.Matches])
+  · intro code' env' k' mc' hStep
+    cases hStep with
+    | retFrame hx =>
+      have hks : ks = [] := List.length_eq_zero_iff.mp (hD 0 rfl)
+      subst hks
+      cases hK
+
+/-- Every node of the witness certificate is simulated. -/
+theorem witness_sim : ∀ n ∈ witnessCtx.cert.nodes.toList, NodeSimulation witnessCtx n := by
+  intro n hn
+  have h : n = witnessNode0 ∨ n = witnessNode1 := by
+    simpa [witnessCtx, witnessCert] using hn
+  rcases h with rfl | rfl
+  · exact witness_node0
+  · exact witness_node1
+
+/-- END-TO-END non-vacuity: `simulation_compose` applied to the concrete witness certificate
+    (valid links, entry correspondence, every node simulated) yields `LowerRefines`. -/
+theorem witness_simulation_compose :
+    LowerRefines witnessSource [] witnessTarget :=
+  simulation_compose witnessCtx witness_links_ok witness_entry witness_sim
+
+/-- The witness source halts with exit code `42`. -/
+theorem witness_halts (x : Input) :
+    MonoHalts witnessSource [] x ⟨42, x.initMem, x.hostState⟩ :=
+  .step (.letVal rfl) (.step (.retTop rfl) (.refl _))
+
+/-- Consequence: the lowered witness provably returns `42` (the refinement is not vacuous). -/
+theorem witness_target_returns (x : Input) :
+    ∃ z, IRHalts witnessTarget x z ∧ z.retCode = 42 := by
+  obtain ⟨z, hz, hObs⟩ := witness_simulation_compose x _ (witness_halts x)
+  exact ⟨z, hz, hObs.1.symm⟩
+
+/-! ## 9. Nested join-point regression witness (`inner` jumps to `outer`) -/
+
+/-- Outer join point `1`: body `return v1`, nothing captured. -/
+def nestedOuter : MonoJp := ⟨[], .ret 1, fun _ => none, []⟩
+
+/-- Inner join point `2`: body `jmp 1`, capturing the outer join point. -/
+def nestedInner : MonoJp := ⟨[], .jmp 1 [], fun _ => none, [(1, nestedOuter)]⟩
+
+/-- Environment with `inner` (innermost) and `outer` both active. -/
+def nestedEnv : MonoEnv := ⟨fun _ => none, [(2, nestedInner), (1, nestedOuter)]⟩
+
+/-- Certificate node `0` for the outer join body. -/
+def nestedNodeOuter : LowerNode :=
+  { id := 0, srcCode := .ret 1, irLoc := ⟨none, 0, 0⟩, varMap := [], jpMap := []
+    callDepth? := none, rule := .control, succs := [] }
+
+/-- Certificate node `1` for the inner join body: it jumps to node `0`'s join point. -/
+def nestedNodeInner : LowerNode :=
+  { id := 1, srcCode := .jmp 1 [], irLoc := ⟨none, 0, 0⟩, varMap := [], jpMap := [(1, 0)]
+    callDepth? := none, rule := .control, succs := [0] }
+
+def nestedCtx : LowerCtx :=
+  { witnessCtx with cert := { witnessCert with nodes := #[nestedNodeOuter, nestedNodeInner] } }
+
+theorem nested_outer_rel (st : IRState) :
+    JpEnvRel nestedCtx [(1, 0)] [(1, nestedOuter)] st := by
+  refine .mk ?_ ?_
+  · intro q hq
+    have hq' : q = (1, 0) := List.mem_singleton.mp hq
+    subst hq'
+    exact ⟨nestedOuter, nestedNodeOuter, rfl, rfl, rfl, fun v hv => absurd hv (by simp [nestedOuter]),
+      fun e he => absurd he (by simp [nestedNodeOuter])⟩
+  · intro q hq jp n' hf hn
+    have hq' : q = (1, 0) := List.mem_singleton.mp hq
+    subst hq'
+    have hn' : nestedNodeOuter = n' := Option.some.inj hn
+    have hj : nestedOuter = jp := Option.some.inj hf
+    subst hn'
+    subst hj
+    exact JpEnvRel.nil _ _ _
+
+/-- Both active join points of `nestedEnv` correspond, including `inner`'s captured `outer`. -/
+theorem nested_env_rel (st : IRState) :
+    JpEnvRel nestedCtx [(2, 1), (1, 0)] nestedEnv.jps st := by
+  refine .mk ?_ ?_
+  · intro q hq
+    rcases List.mem_cons.mp hq with h | h
+    · subst h
+      exact ⟨nestedInner, nestedNodeInner, rfl, rfl, rfl, fun v hv => absurd hv (by simp [nestedInner]),
+        fun e he => absurd he (by simp [nestedNodeInner])⟩
+    · have h' : q = (1, 0) := List.mem_singleton.mp h
+      subst h'
+      exact ⟨nestedOuter, nestedNodeOuter, rfl, rfl, rfl, fun v hv => absurd hv (by simp [nestedOuter]),
+        fun e he => absurd he (by simp [nestedNodeOuter])⟩
+  · intro q hq jp n' hf hn
+    rcases List.mem_cons.mp hq with h | h
+    · subst h
+      have hn' : nestedNodeInner = n' := Option.some.inj hn
+      have hj : nestedInner = jp := Option.some.inj hf
+      subst hn'
+      subst hj
+      exact nested_outer_rel st
+    · have h' : q = (1, 0) := List.mem_singleton.mp h
+      subst h'
+      have hn' : nestedNodeOuter = n' := Option.some.inj hn
+      subst hn'
+      exact JpEnvRel.nil _ _ _
+
+/-- The jump `jmp inner` from the nested environment succeeds. -/
+theorem nested_jmp_inner :
+    jmpTarget nestedEnv 2 [] = some (⟨nestedInner.vars, nestedInner.jps⟩, .jmp 1 []) := rfl
+
+/-- Regression for `jp_break`: jumping to `inner` preserves `JpEnvRel` for the inner node's
+    `jpMap` against the captured `inner.jps`, and the subsequent jump to `outer` succeeds too. -/
+theorem nested_jmp_preserves (st : IRState) :
+    JpEnvRel nestedCtx nestedNodeInner.jpMap (⟨nestedInner.vars, nestedInner.jps⟩ : MonoEnv).jps
+        st ∧
+      jmpTarget ⟨nestedInner.vars, nestedInner.jps⟩ 1 [] =
+        some (⟨nestedOuter.vars, nestedOuter.jps⟩, .ret 1) :=
+  ⟨JpEnvRel.jmp (nested_env_rel st) (q := (2, 1)) (List.mem_cons_self) nested_jmp_inner rfl,
+    rfl⟩
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.LowerCertificate."
+
+end LeanSVM.Compiler.LowerCertificate
