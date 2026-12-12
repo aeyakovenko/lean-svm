@@ -1308,7 +1308,7 @@ instance : Monad SolanaM where
 @[inline] def runEntry (m : SolanaM Unit) (s : SvmState) : UInt64 × SvmState :=
   match m s with
   | .ok () s' => (0, s')
-  | .err code s' => (code, s')
+  | .err code s' => (if code == 0 then Err.customBase else code, s')
 
 end SolanaM
 
@@ -1400,7 +1400,8 @@ theorem sysMemcpy_overlap_traps (dst src len : UInt64) (s : SvmState)
     | n + 1 =>
       let off := (len.toNat - (n + 1)).toUInt64
       loop n (st.writeU8 (dst + off) val.toUInt8)
-  .ok () (loop len.toNat s)
+  if dst == 0 && len != 0 then .err Err.invalidInstructionData s
+  else .ok () (loop len.toNat s)
 
 /-- Pure byte-wise lexicographic comparison matching Solana `sol_memcmp_`:
     scans `remaining` bytes starting at `offset`, returning `(lhs - rhs : UInt32)` (the exact
@@ -2454,105 +2455,99 @@ theorem sysGetReturnData_spec (dataOutPtr len programIdOutPtr : UInt64) (s : Svm
 /-- Derive a Program Derived Address via
     `sol_create_program_address(seedsPtr, seedsLen, programIdPtr, addressPtr)`.
     Matches Agave `SyscallCreateProgramAddress`:
-    - Returns `.ok 1 s` without mutating memory on null `addressPtr`/`programIdPtr`,
+    - Returns `.err Err.invalidInstructionData s` on null `programIdPtr`,
       `seedsLen > MAX_PDA_SEEDS` (`16`), `(seedsLen != 0 && seedsPtr == 0)`, or any seed slice
       with `len > MAX_PDA_SEED_LEN` (`32`) or `(len != 0 && ptr == 0)`.
-    - Aborts with `.err Err.invalidArgument s` when `seedsLen != 0 && seedsPtr.toNat % 8 != 0`
+    - Returns `.err Err.invalidInstructionData s` when `seedsLen != 0 && seedsPtr.toNat % 8 != 0`
       (Agave `translate_slice::<VmSlice<u8>>` 8-byte alignment check).
     - Computes `digest = SHA256(seedBytes ++ programId ++ "ProgramDerivedAddress")`.
     - Checks `LeanSVM.Ed25519.isOffCurveBytes digest`: if ON-CURVE, returns `.ok 1 s` WITHOUT
-      writing `addressPtr`; if OFF-CURVE, writes 32 bytes to `addressPtr` and returns `.ok 0 s'`. -/
+      writing `addressPtr`. If OFF-CURVE, validates the output pointer, writes 32 bytes,
+      and returns `.ok 0 s'`. -/
 @[noinline] def sysCreateProgramAddress (seedsPtr seedsLen programIdPtr addressPtr : UInt64)
     (s : SvmState) : SvmStep UInt64 :=
-  if addressPtr == 0 || programIdPtr == 0 || seedsLen > MAX_PDA_SEEDS ||
+  if programIdPtr == 0 || seedsLen > MAX_PDA_SEEDS ||
      (seedsLen != 0 && seedsPtr == 0) then
-    .ok 1 s
+    .err Err.invalidInstructionData s
   else if seedsLen != 0 && seedsPtr.toNat % 8 != 0 then
-    .err Err.invalidArgument s
+    .err Err.invalidInstructionData s
   else
     match decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat with
-    | none => .ok 1 s
+    | none => .err Err.invalidInstructionData s
     | some seedBytes =>
       let progId := s.readBytes programIdPtr 32
       let digest := Sha256.hash (seedBytes ++ progId ++ pdaMarkerBytes)
       if LeanSVM.Ed25519.isOffCurveBytes digest then
-        .ok 0 (s.writeBytes addressPtr digest)
+        if addressPtr == 0 then .err Err.invalidInstructionData s
+        else .ok 0 (s.writeBytes addressPtr digest)
       else
         .ok 1 s
 
-/-- **THEOREM (`sysCreateProgramAddress_spec` — Null/Bound Safety, Ed25519 Off-Curve Guard & Frame)**:
-    Pure kernel Lean (ZERO `bv_decide`):
-    1. Null `addressPtr`, null `programIdPtr`, `seedsLen > 16`, or `(seedsLen ≠ 0 ∧ seedsPtr = 0)`
-       returns `.ok 1 s` without mutating memory.
-    2. For valid decoded `seedBytes` with 8-byte aligned non-null `seedsPtr` (when `seedsLen ≠ 0`),
-       if `digest = Sha256.hash (seedBytes ++ progId ++ pdaMarkerBytes)`
-       lies ON the Ed25519 curve (`isOffCurveBytes digest = false`), returns `.ok 1 s` WITHOUT
-       writing `addressPtr`!
-    3. If `digest` lies OFF the Ed25519 curve (`isOffCurveBytes digest = true`) and `addressPtr`
-       does not wrap, returns `.ok 0 s'` with `s'.readBytes addressPtr 32 = digest` and every
-       byte outside `[addressPtr, addressPtr + 32)` preserved unchanged! -/
+/-- Input validation precedes derivation. Output pointers are checked only for an off-curve PDA.
+    Successful derivation writes exactly the digest and preserves every byte outside its span. -/
 theorem sysCreateProgramAddress_spec (seedsPtr seedsLen programIdPtr addressPtr : UInt64)
     (s : SvmState) :
-    ((addressPtr = 0 ∨ programIdPtr = 0 ∨ seedsLen > MAX_PDA_SEEDS ∨ (seedsLen ≠ 0 ∧ seedsPtr = 0)) →
-      sysCreateProgramAddress seedsPtr seedsLen programIdPtr addressPtr s = .ok 1 s) ∧
+    ((programIdPtr = 0 ∨ seedsLen > MAX_PDA_SEEDS ∨ (seedsLen ≠ 0 ∧ seedsPtr = 0) ∨
+      (seedsLen ≠ 0 ∧ seedsPtr.toNat % 8 ≠ 0)) →
+      sysCreateProgramAddress seedsPtr seedsLen programIdPtr addressPtr s = .err Err.invalidInstructionData s) ∧
     (∀ seedBytes,
-      addressPtr ≠ 0 → programIdPtr ≠ 0 → seedsLen ≤ MAX_PDA_SEEDS →
+      programIdPtr ≠ 0 → seedsLen ≤ MAX_PDA_SEEDS →
       (seedsLen = 0 ∨ (seedsPtr ≠ 0 ∧ seedsPtr.toNat % 8 = 0)) →
       decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat = some seedBytes →
       let digest := Sha256.hash (seedBytes ++ s.readBytes programIdPtr 32 ++ pdaMarkerBytes)
       (LeanSVM.Ed25519.isOffCurveBytes digest = false →
         sysCreateProgramAddress seedsPtr seedsLen programIdPtr addressPtr s = .ok 1 s) ∧
       (LeanSVM.Ed25519.isOffCurveBytes digest = true →
-        addressPtr.toNat + 32 ≤ 2 ^ 64 →
+        addressPtr ≠ 0 → addressPtr.toNat + 32 ≤ 2 ^ 64 →
         ∃ s', sysCreateProgramAddress seedsPtr seedsLen programIdPtr addressPtr s = .ok 0 s' ∧
           s'.readBytes addressPtr 32 = digest ∧
           ∀ x : UInt64, (x.toNat < addressPtr.toNat ∨ addressPtr.toNat + 32 ≤ x.toNat) →
             s'.mem x = s.mem x)) := by
   constructor
   · intro hBad
-    unfold sysCreateProgramAddress
-    rcases hBad with rfl | rfl | hGt | ⟨hNe, rfl⟩
-    · simp
-    · simp
-    · have hT : decide (seedsLen > MAX_PDA_SEEDS) = true := decide_eq_true hGt
-      simp [hT]
-    · have hBne : (seedsLen != 0) = true := bne_iff_ne.mpr hNe
-      simp [hBne]
-  · intro seedBytes hAddr hProg hLen hSp hDec
-    have hCond : (addressPtr == 0 || programIdPtr == 0 || seedsLen > MAX_PDA_SEEDS ||
+    rcases hBad with hProg | hLen | ⟨hLen, hPtr⟩ | ⟨hLen, hAlign⟩
+    · simp [sysCreateProgramAddress, hProg]
+    · simp [sysCreateProgramAddress, hLen]
+    · simp [sysCreateProgramAddress, hLen, hPtr]
+    · simp [sysCreateProgramAddress, hLen, hAlign]
+  · intro seedBytes hProg hLen hSp hDec
+    have hInput : (programIdPtr == 0 || seedsLen > MAX_PDA_SEEDS ||
         (seedsLen != 0 && seedsPtr == 0)) = false := by
-      have h1 : (addressPtr == 0) = false := beq_false_of_ne hAddr
-      have h2 : (programIdPtr == 0) = false := beq_false_of_ne hProg
-      have h3 : decide (seedsLen > MAX_PDA_SEEDS) = false :=
-        decide_eq_false (UInt64.not_lt.mpr hLen)
-      have h4 : (seedsLen != 0 && seedsPtr == 0) = false := by
-        rcases hSp with rfl | ⟨hpn, _⟩
-        · rfl
-        · simp [beq_false_of_ne hpn]
-      simp [h1, h2, h3, h4]
-    have hAlignCond : (seedsLen != 0 && seedsPtr.toNat % 8 != 0) = false := by
-      rcases hSp with rfl | ⟨_, hmod⟩
-      · rfl
-      · simp [hmod]
+      rcases hSp with hZero | ⟨hPtr, _⟩
+      · simp [hProg, hZero]
+      · simp [hProg, UInt64.not_lt.mpr hLen, hPtr]
+    have hAlign : (seedsLen != 0 && seedsPtr.toNat % 8 != 0) = false := by
+      rcases hSp with hZero | ⟨_, hMod⟩
+      · simp [hZero]
+      · simp [hMod]
     dsimp only
     constructor
     · intro hOn
       unfold sysCreateProgramAddress
-      rw [hCond]; simp only [Bool.false_eq_true, ↓reduceIte, hAlignCond, hDec, hOn]
-    · intro hOff hNoWrap
+      rw [hInput]
+      simp only [Bool.false_eq_true, ↓reduceIte, hAlign, hDec, hOn]
+    · intro hOff hAddr hNoWrap
       unfold sysCreateProgramAddress
-      rw [hCond]; simp only [Bool.false_eq_true, ↓reduceIte, hAlignCond, hDec, hOff]
+      rw [hInput]
+      simp only [Bool.false_eq_true, ↓reduceIte, hAlign, hDec, hOff, beq_false_of_ne hAddr]
       refine ⟨_, rfl, ?_, ?_⟩
       · have h32 : (Sha256.hash (seedBytes ++ s.readBytes programIdPtr 32 ++ pdaMarkerBytes)).length = 32 :=
           Sha256.hash_length _
         have hrb := SvmState.readBytes_writeBytes_same s addressPtr _
-          (by rw [h32]; exact hNoWrap)
+          (by
+            rw [h32]
+            exact hNoWrap)
         rwa [h32] at hrb
       · intro x hout
         have h32 : (Sha256.hash (seedBytes ++ s.readBytes programIdPtr 32 ++ pdaMarkerBytes)).length = 32 :=
           Sha256.hash_length _
         exact SvmState.writeBytes_mem_outside s addressPtr _ x
-          (by rw [h32]; exact hNoWrap) (by rw [h32]; exact hout)
+          (by
+            rw [h32]
+            exact hNoWrap)
+          (by
+            rw [h32]
+            exact hout)
 
 /-- Agave `sol_try_find_program_address` bump search (`for _ in 0..u8::MAX`, i.e.,
     `bump = 255, 254, ..., 1`): returns the first `(digest, bump)` whose SHA-256 PDA digest
@@ -2658,59 +2653,59 @@ theorem tryFindPda_none_spec (seedBytes progId : List UInt8)
 def applyPdaResult (addressPtr bumpPtr : UInt64) (s : SvmState) :
     Option (List UInt8 × UInt8) → SvmStep UInt64
   | none => .ok 1 s
-  | some (digest, bump) => .ok 0 ((s.writeU8 bumpPtr bump).writeBytes addressPtr digest)
+  | some (digest, bump) =>
+    if addressPtr == 0 || bumpPtr == 0 ||
+        (addressPtr.toNat ≤ bumpPtr.toNat && bumpPtr.toNat < addressPtr.toNat + 32) then
+      .err Err.invalidInstructionData s
+    else .ok 0 ((s.writeU8 bumpPtr bump).writeBytes addressPtr digest)
 
 /-- Run `tryFindPda` on decoded seed bytes and commit via `applyPdaResult`. -/
 def tryFindPdaDecoded (programIdPtr addressPtr bumpPtr : UInt64) (s : SvmState) :
     Option (List UInt8) → SvmStep UInt64
-  | none => .ok 1 s
+  | none => .err Err.invalidInstructionData s
   | some seedBytes =>
     applyPdaResult addressPtr bumpPtr s (tryFindPda seedBytes (s.readBytes programIdPtr 32))
 
 /-- Find the canonical Program Derived Address and bump seed via
     `sol_try_find_program_address(seedsPtr, seedsLen, programIdPtr, addressPtr, bumpPtr)`.
     Matches Agave `SyscallTryFindProgramAddress`:
-    - Enforces `seedsLen ≤ 15` (`seedsLen < MAX_PDA_SEEDS = 16`, leaving room for the 1-byte bump
-      seed), each seed `len ≤ 32`, non-null `programIdPtr`/`addressPtr`/`bumpPtr`/seed pointers,
-      and non-overlapping `bumpPtr ∉ [addressPtr, addressPtr + 32)`.
+    - Validates at most 16 input seeds and their pointers and alignment before derivation.
+      With 16 seeds every appended bump exceeds the seed bound, so it returns `.ok 1`.
+    - Validates output pointers and their disjointness only after finding an off-curve digest.
     - Searches `bump = 255` down to `1` (`tryFindPda seedBytes progId`); on first off-curve
       digest, writes 1B `bump` to `bumpPtr` and 32B `digest` to `addressPtr` and returns `.ok 0 s'`.
-    - Returns `.ok 1 s` without modifying memory on invalid inputs or if no bump succeeds. -/
+    - Invalid pointers, seed lengths, alignment, or overlap return `.err Err.invalidInstructionData s`.
+      If no bump succeeds, returns `.ok 1 s` without modifying memory. -/
 @[noinline] def sysTryFindProgramAddress
     (seedsPtr seedsLen programIdPtr addressPtr bumpPtr : UInt64)
     (s : SvmState) : SvmStep UInt64 :=
-  if addressPtr == 0 || bumpPtr == 0 || programIdPtr == 0 ||
-     seedsLen ≥ MAX_PDA_SEEDS || (seedsLen != 0 && seedsPtr == 0) ||
-     (addressPtr.toNat ≤ bumpPtr.toNat && bumpPtr.toNat < addressPtr.toNat + 32) then
-    .ok 1 s
+  if programIdPtr == 0 || seedsLen > MAX_PDA_SEEDS ||
+     (seedsLen != 0 && (seedsPtr == 0 || seedsPtr.toNat % 8 != 0)) then
+    .err Err.invalidInstructionData s
   else
-    tryFindPdaDecoded programIdPtr addressPtr bumpPtr s
-      (decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat)
+    match decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat with
+    | none => .err Err.invalidInstructionData s
+    | some seedBytes =>
+      if seedsLen == MAX_PDA_SEEDS then .ok 1 s
+      else tryFindPdaDecoded programIdPtr addressPtr bumpPtr s (some seedBytes)
 
-/-- **THEOREM (`sysTryFindProgramAddress_spec` — Null/Bound/Overlap Safety, Canonical Off-Curve PDA & Frame)**:
-    Pure kernel Lean (ZERO `bv_decide`):
-    1. Null pointers, `seedsLen ≥ 16`, `(seedsLen ≠ 0 ∧ seedsPtr = 0)`, or overlapping `bumpPtr`
-       return `.ok 1 s` without mutating memory.
-    2. For valid decoded `seedBytes`, when `tryFindPda` returns `none`, returns `.ok 1 s`
-       without mutating memory.
-    3. When `tryFindPda` returns `some (digest, bump)` and `addressPtr` does not wrap,
-       returns `.ok 0 s'` where `s'.readBytes addressPtr 32 = digest`, `s'.readU8 bumpPtr = bump`,
-       `digest` is the exact canonical off-curve PDA, and every byte outside
-       `[addressPtr, addressPtr + 32) ∪ {bumpPtr}` is preserved unchanged! -/
+/-- Input null, bounds and alignment checks precede derivation. Output validation follows
+    successful derivation, whose writes preserve all bytes outside the address and bump spans. -/
 theorem sysTryFindProgramAddress_spec
     (seedsPtr seedsLen programIdPtr addressPtr bumpPtr : UInt64) (s : SvmState) :
-    ((addressPtr = 0 ∨ bumpPtr = 0 ∨ programIdPtr = 0 ∨ seedsLen ≥ MAX_PDA_SEEDS ∨
-      (seedsLen ≠ 0 ∧ seedsPtr = 0) ∨
-      (addressPtr.toNat ≤ bumpPtr.toNat ∧ bumpPtr.toNat < addressPtr.toNat + 32)) →
-      sysTryFindProgramAddress seedsPtr seedsLen programIdPtr addressPtr bumpPtr s = .ok 1 s) ∧
+    ((programIdPtr = 0 ∨ seedsLen > MAX_PDA_SEEDS ∨ (seedsLen ≠ 0 ∧ seedsPtr = 0) ∨
+      (seedsLen ≠ 0 ∧ seedsPtr.toNat % 8 ≠ 0)) →
+      sysTryFindProgramAddress seedsPtr seedsLen programIdPtr addressPtr bumpPtr s =
+        .err Err.invalidInstructionData s) ∧
     (∀ seedBytes,
-      addressPtr ≠ 0 → bumpPtr ≠ 0 → programIdPtr ≠ 0 → seedsLen < MAX_PDA_SEEDS →
-      (seedsLen = 0 ∨ seedsPtr ≠ 0) →
-      (bumpPtr.toNat < addressPtr.toNat ∨ addressPtr.toNat + 32 ≤ bumpPtr.toNat) →
+      programIdPtr ≠ 0 → seedsLen ≤ MAX_PDA_SEEDS →
+      (seedsLen = 0 ∨ (seedsPtr ≠ 0 ∧ seedsPtr.toNat % 8 = 0)) →
       decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat = some seedBytes →
-      (tryFindPda seedBytes (s.readBytes programIdPtr 32) = none →
+      ((seedsLen = MAX_PDA_SEEDS ∨ tryFindPda seedBytes (s.readBytes programIdPtr 32) = none) →
         sysTryFindProgramAddress seedsPtr seedsLen programIdPtr addressPtr bumpPtr s = .ok 1 s) ∧
       (∀ digest bump,
+        seedsLen < MAX_PDA_SEEDS → addressPtr ≠ 0 → bumpPtr ≠ 0 →
+        (bumpPtr.toNat < addressPtr.toNat ∨ addressPtr.toNat + 32 ≤ bumpPtr.toNat) →
         tryFindPda seedBytes (s.readBytes programIdPtr 32) = some (digest, bump) →
         addressPtr.toNat + 32 ≤ 2 ^ 64 →
         ∃ s', sysTryFindProgramAddress seedsPtr seedsLen programIdPtr addressPtr bumpPtr s = .ok 0 s' ∧
@@ -2719,75 +2714,83 @@ theorem sysTryFindProgramAddress_spec
           LeanSVM.Ed25519.isOffCurveBytes digest = true ∧
           ∀ x : UInt64,
             (x.toNat < addressPtr.toNat ∨ addressPtr.toNat + 32 ≤ x.toNat) →
-            x ≠ bumpPtr →
-            s'.mem x = s.mem x)) := by
+            x ≠ bumpPtr → s'.mem x = s.mem x)) := by
   constructor
   · intro hBad
+    have hInput : (programIdPtr == 0 || seedsLen > MAX_PDA_SEEDS ||
+        (seedsLen != 0 && (seedsPtr == 0 || seedsPtr.toNat % 8 != 0))) = true := by
+      rcases hBad with hProg | hLen | ⟨hLen, hPtr⟩ | ⟨hLen, hAlign⟩
+      · simp [hProg]
+      · simp [hLen]
+      · simp [hLen, hPtr]
+      · simp [hLen, hAlign]
     unfold sysTryFindProgramAddress
-    rcases hBad with rfl | rfl | rfl | hGe | ⟨hNe, rfl⟩ | ⟨h1, h2⟩
-    · simp
-    · simp
-    · simp
-    · have hT : decide (seedsLen ≥ MAX_PDA_SEEDS) = true := decide_eq_true hGe
-      simp [hT]
-    · have hBne : (seedsLen != 0) = true := bne_iff_ne.mpr hNe
-      simp [hBne]
-    · have hT1 : decide (addressPtr.toNat ≤ bumpPtr.toNat) = true := decide_eq_true h1
-      have hT2 : decide (bumpPtr.toNat < addressPtr.toNat + 32) = true := decide_eq_true h2
-      simp [hT1, hT2]
-  · intro seedBytes hAddr hBump hProg hLen hSp hDisj hDec
-    have hCond : (addressPtr == 0 || bumpPtr == 0 || programIdPtr == 0 ||
-        seedsLen ≥ MAX_PDA_SEEDS || (seedsLen != 0 && seedsPtr == 0) ||
-        (addressPtr.toNat ≤ bumpPtr.toNat && bumpPtr.toNat < addressPtr.toNat + 32)) = false := by
-      have h1 : (addressPtr == 0) = false := beq_false_of_ne hAddr
-      have h2 : (bumpPtr == 0) = false := beq_false_of_ne hBump
-      have h3 : (programIdPtr == 0) = false := beq_false_of_ne hProg
-      have h4 : decide (seedsLen ≥ MAX_PDA_SEEDS) = false :=
-        decide_eq_false (UInt64.not_le.mpr hLen)
-      have h5 : (seedsLen != 0 && seedsPtr == 0) = false := by
-        rcases hSp with rfl | hpn
-        · rfl
-        · simp [beq_false_of_ne hpn]
-      have h6 : (decide (addressPtr.toNat ≤ bumpPtr.toNat) &&
-          decide (bumpPtr.toNat < addressPtr.toNat + 32)) = false := by
-        rcases hDisj with hlt | hge
-        · have : decide (addressPtr.toNat ≤ bumpPtr.toNat) = false :=
-            decide_eq_false (Nat.not_le.mpr hlt)
-          simp [this]
-        · have : decide (bumpPtr.toNat < addressPtr.toNat + 32) = false :=
-            decide_eq_false (Nat.not_lt.mpr hge)
-          simp [this]
-      simp [h1, h2, h3, h4, h5, h6]
+    rw [hInput]
+    rfl
+  · intro seedBytes hProg hLen hSp hDec
+    have hInput : (programIdPtr == 0 || seedsLen > MAX_PDA_SEEDS ||
+        (seedsLen != 0 && (seedsPtr == 0 || seedsPtr.toNat % 8 != 0))) = false := by
+      rcases hSp with hZero | ⟨hPtr, hMod⟩
+      · simp [hProg, hZero]
+      · simp [hProg, UInt64.not_lt.mpr hLen, hPtr, hMod]
     constructor
     · intro hNone
       unfold sysTryFindProgramAddress
-      rw [hCond]; simp only [Bool.false_eq_true, ↓reduceIte]
-      rw [hDec]
-      unfold tryFindPdaDecoded; dsimp only
-      rw [hNone]
-      rfl
-    · intro digest bump hSome hNoWrap
+      rw [hInput]
+      simp only [Bool.false_eq_true, ↓reduceIte, hDec]
+      rcases hNone with hFull | hNone
+      · rw [beq_iff_eq.mpr hFull]
+        rfl
+      · split
+        · rfl
+        · unfold tryFindPdaDecoded
+          dsimp only
+          rw [hNone]
+          rfl
+    · intro digest bump hLt hAddr hBump hDisj hSome hNoWrap
       rcases tryFindPda_some_spec seedBytes (s.readBytes programIdPtr 32) hSome with
         ⟨_, _, _, h32, hOff, _⟩
+      have hOverlap : (decide (addressPtr.toNat ≤ bumpPtr.toNat) &&
+          decide (bumpPtr.toNat < addressPtr.toNat + 32)) = false := by
+        rcases hDisj with hLo | hHi
+        · simp [Nat.not_le.mpr hLo]
+        · simp [Nat.not_lt.mpr hHi]
       have hEq : sysTryFindProgramAddress seedsPtr seedsLen programIdPtr addressPtr bumpPtr s =
           SvmStep.ok 0 ((s.writeU8 bumpPtr bump).writeBytes addressPtr digest) := by
         unfold sysTryFindProgramAddress
-        rw [hCond]; simp only [Bool.false_eq_true, ↓reduceIte]
-        rw [hDec]
-        unfold tryFindPdaDecoded; dsimp only
+        rw [hInput]
+        simp only [Bool.false_eq_true, ↓reduceIte, hDec]
+        rw [beq_false_of_ne (UInt64.ne_of_lt hLt)]
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        unfold tryFindPdaDecoded
+        dsimp only
         rw [hSome]
-        rfl
+        unfold applyPdaResult
+        simp only [beq_false_of_ne hAddr, beq_false_of_ne hBump, hOverlap,
+          Bool.false_or, Bool.false_eq_true, ↓reduceIte]
       refine ⟨(s.writeU8 bumpPtr bump).writeBytes addressPtr digest, hEq, ?_, ?_, hOff, ?_⟩
       · have hrb := SvmState.readBytes_writeBytes_same (s.writeU8 bumpPtr bump) addressPtr digest
-          (by rw [h32]; exact hNoWrap)
+          (by
+            rw [h32]
+            exact hNoWrap)
         rwa [h32] at hrb
       · unfold SvmState.readU8
         rw [SvmState.writeBytes_mem_outside (s.writeU8 bumpPtr bump) addressPtr digest bumpPtr
-              (by rw [h32]; exact hNoWrap) (by rw [h32]; exact hDisj)]
+              (by
+                rw [h32]
+                exact hNoWrap)
+              (by
+                rw [h32]
+                exact hDisj)]
         simp [SvmState.writeU8]
       · intro x hOutAddr hNeBump
         rw [SvmState.writeBytes_mem_outside (s.writeU8 bumpPtr bump) addressPtr digest x
-              (by rw [h32]; exact hNoWrap) (by rw [h32]; exact hOutAddr)]
+              (by
+                rw [h32]
+                exact hNoWrap)
+              (by
+                rw [h32]
+                exact hOutAddr)]
         simp [SvmState.writeU8, hNeBump]
 
 /-- Writeback mode for a CPI from `s` to `inv`: `.committed` iff the callee program is

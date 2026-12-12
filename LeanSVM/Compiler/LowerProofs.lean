@@ -1877,7 +1877,7 @@ theorem lowerNatAdd_sound :
         else
           ∃ st', evalIRSteps f 2 lst.curBlock st = .halted Err.arithmeticOverflow st' ∧
             st'.mem = st.mem) := by
-  refine ⟨fun x y lst hlt => by simp [lowerNatAdd, hlt, pure, StateT.pure, Except.pure], ?_⟩
+  refine ⟨fun x y lst hlt => by simp [lowerNatAdd, lowerNatAddWithOverflow, hlt, pure, StateT.pure, Except.pure], ?_⟩
   intro ra rb lst hWF hEmpty hRaLt st
   have hCurLt : lst.curBlock < lst.blocks.size := hWF.cur_lt
   let n := lst.blocks.size
@@ -1901,7 +1901,9 @@ theorem lowerNatAdd_sound :
       exact blocks1_update_cur lst.blocks lst.curBlock blkCur0 hCurLt
         (fun b => { b with term := .brCmp .ult sum ra ovfBlkId #[] okBlkId #[] })
     let b0s : Block := { b0 with stmts := #[.constImm errReg Err.arithmeticOverflow] }
-    unfold lowerNatAdd; dsimp only
+    unfold lowerNatAdd lowerNatAddWithOverflow lowerNatOverflowExit
+    dsimp only
+    simp only [bind_assoc, pure_bind]
     rw [lowerM_bind_ok _ _ _ _ _ (lowerM_valToReg_reg ra lst)]
     rw [lowerM_bind_ok _ _ _ _ _ (lowerM_valToReg_reg rb lst)]
     rw [lowerM_bind_ok _ _ _ _ _ (lowerM_freshVReg _)]
@@ -2009,7 +2011,7 @@ theorem lowerNatMul_sound :
         else
           ∃ st', evalIRSteps f 3 lst.curBlock st = .halted Err.arithmeticOverflow st' ∧
             st'.mem = st.mem) := by
-  refine ⟨fun x y lst hlt => by simp [lowerNatMul, hlt, pure, StateT.pure, Except.pure], ?_⟩
+  refine ⟨fun x y lst hlt => by simp [lowerNatMul, lowerNatMulWithOverflow, hlt, pure, StateT.pure, Except.pure], ?_⟩
   intro ra rb lst hWF hEmpty hRaLt hRbLt st
   have hCurLt : lst.curBlock < lst.blocks.size := hWF.cur_lt
   let n := lst.blocks.size
@@ -2038,7 +2040,9 @@ theorem lowerNatMul_sound :
         (fun b => { b with term := .brCmpImm .eq ra 0 okBlkId #[] nzBlkId #[] })
     let b0s : Block := { b0 with stmts := #[.binOp .div64 quot prod ra] }
     let b1s : Block := { b1 with stmts := #[.constImm errReg Err.arithmeticOverflow] }
-    unfold lowerNatMul; dsimp only
+    unfold lowerNatMul lowerNatMulWithOverflow lowerNatOverflowExit
+    dsimp only
+    simp only [bind_assoc, pure_bind]
     rw [lowerM_bind_ok _ _ _ _ _ (lowerM_valToReg_reg ra lst)]
     rw [lowerM_bind_ok _ _ _ _ _ (lowerM_valToReg_reg rb lst)]
     rw [lowerM_bind_ok _ _ _ _ _ (lowerM_freshVReg _)]

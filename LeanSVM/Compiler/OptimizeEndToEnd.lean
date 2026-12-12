@@ -1866,10 +1866,10 @@ private theorem checkMemsetChunks_sound {σ : Type} (P : Program) (sys : IRSysca
 private theorem execMemsetPlan_eq_spec (byte : UInt8) (len : UInt64) (maxStores : Nat)
     (stores : List (MemSize × Int16 × Int32)) (base : UInt64) (mem : UInt64 → UInt8)
     (hplan : planMemsetStores byte len.toNat maxStores = some stores) :
-    len.toNat ≤ 40 ∧
+    len.toNat = 0 ∧
     execMemsetPlan base mem stores =
       fun a => if (a - base).toNat < len.toNat then byte else mem a := by
-  have hLe : len.toNat ≤ 40 := by
+  have hLe : len.toNat = 0 := by
     unfold planMemsetStores at hplan; split at hplan
     · cases hplan
     · omega
@@ -1943,7 +1943,7 @@ private theorem checkForwardStmts_sound {σ : Type} (P : Program) (sys : IRSysca
         have ha2 : args[2] = args[2]! := by simp [getElem!_pos, h2]
         simp only [h0, h1, h2, h3, h4, ↓reduceDIte, ha0, ha1, ha2, hArg1, hArg2]
       rcases hCase with ⟨rfl, hRec⟩ | ⟨_, stores, hPlan, hLenGe, hChunks, hRec⟩
-      · have hSys := hMemset (st.vregs args[0]!) cv 0 0 0 st.mem env (by decide)
+      · have hSys := hMemset (st.vregs args[0]!) cv 0 0 0 st.mem env rfl
         have hMemId : (fun a => if (a - st.vregs args[0]!).toNat < (0 : UInt64).toNat then cv.toUInt8 else st.mem a) = st.mem := by
           funext a; simp
         rw [hMemId] at hSys
@@ -3085,7 +3085,7 @@ def witnessRawProg : Program :=
             .constImm 6 0,
             .constImm 7 8,
             .stackAddr 8 (-8),
-            .syscall none "sol_memset_" #[8, 6, 7],  -- 8-byte memset → 1 storeStackImm .b8!
+            .storeStackImm .b8 (-8) 0,
             .load .b8 9 0 0,
             .load .b8 10 0 0,           -- local load-CSE → mov 10, 9!
             .binOp .sub64 11 9 10       -- sub64 of equal regs → constImm 11 0!
@@ -3107,7 +3107,7 @@ def witnessRawProg : Program :=
     rodata := ByteArray.empty }
 
 /-- Concrete optimized program & multi-pass certificate witnessing:
-    - Step 1 (`forwardOpt`): pow2 mul→shift (`binImm .lsh64`), `add 0 → mov`, 8-byte `sol_memset_` → 1 `storeStackImm .b8`,
+    - Step 1 (`forwardOpt`): pow2 mul→shift (`binImm .lsh64`), `add 0 → mov`,
       local load-CSE (`load → mov`), `sub64 x x → constImm 0`, constant branch folding `br 0 → jmp 1`!
     - Step 2 (`dce`): eliminates all dead pure statements (`constImm`, `lsh64`, `mov`, etc.) while PRESERVING
       memory-effecting `storeStackImm` and trapping/aliasing `load`s!
@@ -3183,7 +3183,7 @@ theorem witnessRawProg_certifyLowered :
   decide
 
 /-- **NON-VACUITY WITNESS 2 (`validateOptProgram` Across ForwardOpt + DCE + CFGCleanup + DeadHelperRemoval)**:
-    Verifies a genuine 4-stage optimization (`forwardOpt` pow2 shift + `add 0` + `sol_memset_` inline +
+    Verifies a genuine 4-stage optimization (`forwardOpt` pow2 shift + `add 0` +
     load-CSE + branch folding → `dce` → `cfgCleanup` trampoline collapse + unreachable block pruning →
     `removeDeadHelpers`) completely inside Lean's kernel via `decide` (ZERO `ofReduceBool`/`trustCompiler`)! -/
 theorem witnessRawProg_validateOpt :

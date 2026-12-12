@@ -210,7 +210,7 @@ theorem pda_syscalls_bump_lt_255_kernel_verified :
   have hSent254 : (mkState 254).readU8 sentinel = 0x77 := by decide
   refine ⟨?_, ?_, ?_⟩
   · have hSpec := (sysCreateProgramAddress_spec seedsArr 2 progPtr outPtr (mkState 255)).2
-      (vaultSeed ++ [255]) (by decide) (by decide) (by decide) (Or.inr (by decide)) hDec255
+      (vaultSeed ++ [255]) (by decide) (by decide) (Or.inr (by decide)) hDec255
     apply hSpec.1
     rw [hProg255, ← sha256_eq_leanSvm_hash]
     exact vault_bump255_is_on_curve
@@ -219,15 +219,15 @@ theorem pda_syscalls_bump_lt_255_kernel_verified :
       rw [hProg0, tryFindPda_eq_fast]
       exact vault_tryFindPda_fast_eq
     have hSpec := (sysTryFindProgramAddress_spec seedsArr 1 progPtr outPtr bumpOut (mkState 0)).2
-      vaultSeed (by decide) (by decide) (by decide) (by decide) (Or.inr (by decide))
-      (Or.inr (by decide)) hDec1
-    rcases hSpec.2 expectedVaultPda 254 hFind (by decide) with ⟨s', hOk, hPda, hBump, _, hFrame⟩
+      vaultSeed (by decide) (by decide) (Or.inr (by decide)) hDec1
+    rcases hSpec.2 expectedVaultPda 254 (by decide) (by decide) (by decide)
+      (Or.inr (by decide)) hFind (by decide) with ⟨s', hOk, hPda, hBump, _, hFrame⟩
     refine ⟨s', hOk, hPda, hBump, ?_⟩
     change s'.mem sentinel = 0x77
     rw [hFrame sentinel (Or.inr (by decide)) (by decide)]
     exact hSent0
   · have hSpec := (sysCreateProgramAddress_spec seedsArr 2 progPtr outPtr (mkState 254)).2
-      (vaultSeed ++ [254]) (by decide) (by decide) (by decide) (Or.inr (by decide)) hDec254
+      (vaultSeed ++ [254]) (by decide) (by decide) (Or.inr (by decide)) hDec254
     have hDig : Sha256.hash (vaultSeed ++ [254] ++ (mkState 254).readBytes progPtr 32 ++ pdaMarkerBytes) =
         expectedVaultPda := by
       rw [hProg254, ← sha256_eq_leanSvm_hash]
@@ -236,7 +236,7 @@ theorem pda_syscalls_bump_lt_255_kernel_verified :
         (Sha256.hash (vaultSeed ++ [254] ++ (mkState 254).readBytes progPtr 32 ++ pdaMarkerBytes)) = true := by
       rw [hDig]
       exact vault_bump254_digest_and_off_curve.2
-    rcases hSpec.2 hOff (by decide) with ⟨s', hOk, hPda, hFrame⟩
+    rcases hSpec.2 hOff (by decide) (by decide) with ⟨s', hOk, hPda, hFrame⟩
     refine ⟨s', hOk, ?_, ?_⟩
     · rw [hPda, hDig]
     · change s'.mem sentinel = 0x77

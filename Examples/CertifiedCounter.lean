@@ -122,6 +122,7 @@ theorem certifiedCounter_increment_overflow_rejected
     hw, ho0, ho1, ho2, ho3, hd, hi, hop, h11, hmax, hovf, beq_self_eq_true,
     bne_iff_ne, ne_eq, not_true_eq_false, not_false_eq_true, decide_true, decide_false,
     Bool.false_eq_true, ↓reduceIte]
+  rfl
 
 /-- **Universal Monotonicity & Frame Safety (`certifiedCounter_monotonic_on_ok`)**:
     For ANY initial state `s`, ANY `acc`, `progId`, `ixPtr`, `ixLen`:

@@ -86,6 +86,7 @@ structure JpInfo where
   paramRegs    : Array VReg      -- flat VReg params of the target basic block
   paramLayouts : Array ValLayout -- exact multi-register layout of each LCNF parameter
   paramFVars   : Array FVarId := #[] -- LCNF parameters (for `trapErrVars` propagation)
+  entryErrNormalizer : Bool := false -- exact runEntry error normalization, safe at an entry exit
 
 /-- Symbolic value location relative to an outlined helper's flat parameters:
     either flat parameter `k`, or an 8-byte word dereferenced through offsets `offs`. -/
@@ -157,6 +158,8 @@ structure EscSummary where
   srcs       : Array EscSrc := #[]
   /-- Sources flowing to the helper's result (return register or fallible out-slot). -/
   toRet      : Nat := 0
+  /-- Sources flowing through the separate error payload slot. -/
+  toErr      : Nat := 0
   /-- Sources stored into memory not attributable to any source (unknown pointers, return data). -/
   toUnknown  : Nat := 0
   /-- `(x, off?, mask)`: sources in `mask` are stored through a pointer whose provenance is source
@@ -213,7 +216,9 @@ structure LowerState where
   /-- Side certificate of every read-only table interned in `rodata` (lean-svm#47). -/
   rodataTables    : Array RodataTable := #[]
   stackAllocBytes : Nat := 0
-  /-- Reusable 8-byte stack slot for fallible outlined `SolanaM α` helper out-pointers. -/
+  /-- Arithmetic failure in a helper must abort rather than return a catchable payload. -/
+  helperArithmetic : Bool := false
+  /-- Reusable 16-byte stack buffer for fallible outlined `SolanaM α` helper out-pointers. -/
   callRetSlotOff? : Option Int16 := none
   /-- Reusable stack arg-pack buffer `(baseOff, byteCap)` for `> 5`-arg outlined helpers. -/
   callArgsPack?   : Option (Int16 × Nat) := none
@@ -422,24 +427,24 @@ private def allocStack (size : Nat) : LowerM VReg := do
 private def noteAllocExt (r : VReg) (bytes : Nat) : LowerM Unit :=
   modify fun st => { st with allocExt := st.allocExt.insert r bytes }
 
-/-- Reuse ONE single 8-byte stack slot per function for fallible scalar helper out-pointers. -/
+/-- Reuse two payload words per function for fallible helpers: success and exact error. -/
 private def getOrAllocCallRetSlot : LowerM (VReg × Int16) := do
   let st ← get
   match st.callRetSlotOff? with
   | some sOff =>
     let r ← freshVReg
     emit (.stackAddr r sOff)
-    noteAllocExt r 8
+    noteAllocExt r 16
     return (r, sOff)
   | none =>
-    let newTotal := st.stackAllocBytes + 8
+    let newTotal := st.stackAllocBytes + 16
     if newTotal > 4096 then
       throw s!"stack allocation exceeds Solana 4KB frame limit ({newTotal} bytes)"
     let sOff := Int16.ofInt (-(newTotal : Int))
     set { st with stackAllocBytes := newTotal, callRetSlotOff? := some sOff }
     let r ← freshVReg
     emit (.stackAddr r sOff)
-    noteAllocExt r 8
+    noteAllocExt r 16
     return (r, sOff)
 
 /-- Reuse a stack arg-pack buffer of at least `needBytes` bytes for `> 5`-arg outlined helpers. -/
@@ -1106,7 +1111,8 @@ private def lowerEntryReturn (v : Val) : LowerM Unit := do
     let r ← ensureNonZeroErrVal codeVal
     setTerm (.ret r)
   | .structVal fields =>
-    -- e.g. `SolanaM.runEntry` returning `(code, st)`
+    -- `SolanaM.runEntry` normalizes only its error branch before constructing this pair.
+    -- Preserve the raw UInt64 here, including successful zero and every nonzero code.
     let r ← valToReg (fields.getD 0 .erased)
     setTerm (.ret r)
   | .dynCtor tag payloads _ =>
@@ -1169,20 +1175,107 @@ def lowerMaskedShift (isLeft : Bool) (shiftMask valMask : UInt64) (a b : Val) : 
     emit (.binOp .rsh64 dst aMasked bMasked)
     return .reg dst
 
+/-- An overflow at the entrypoint reports the representation failure as an exit code. -/
+def lowerNatOverflowExit : LowerM VReg := do
+  let errReg ← emitConst Err.arithmeticOverflow
+  setTerm (.ret errReg)
+  return errReg
+
+/-- A helper overflow is a VM fault, never a value in the helper return convention. -/
+private def lowerNatOverflow : LowerM VReg := do
+  let errReg ← emitConst Err.arithmeticOverflow
+  let zeroReg ← emitConst 0
+  let fault ← freshVReg
+  emit (.binOp .div64 fault errReg zeroReg)
+  setTerm (.ret fault)
+  return errReg
+
+/-- Add two canonical residues without overflowing the machine word. -/
+private def lowerFinAdd (a b : VReg) (bound : UInt64) : LowerM VReg := do
+  let n ← emitConst bound
+  let gap ← freshVReg
+  emit (.binOp .sub64 gap n b)
+  let wrap ← newBlock #[]
+  let plain ← newBlock #[]
+  let result ← freshVReg
+  let join ← newBlock #[result]
+  setTerm (.brCmp .uge a gap wrap #[] plain #[])
+  switchBlock wrap
+  let reduced ← freshVReg
+  emit (.binOp .sub64 reduced a gap)
+  setTerm (.jmp join #[reduced])
+  switchBlock plain
+  let sum ← freshVReg
+  emit (.binOp .add64 sum a b)
+  setTerm (.jmp join #[sum])
+  switchBlock join
+  return result
+
+/-- Fin arithmetic uses residues, including bounds whose intermediate product exceeds 64 bits. -/
+private def lowerFinArithmetic (op : BinOp) (bound : Nat) (a b : Val) : LowerM Val := do
+  if bound == 0 || bound > 18446744073709551616 then
+    throw "Fin arithmetic requires a positive concrete bound at most 2^64"
+  let ra ← valToReg a
+  let rb ← valToReg b
+  if bound == 18446744073709551616 then
+    let r ← freshVReg
+    emit (.binOp op r ra rb)
+    return .structVal #[.reg r]
+  let n := bound.toUInt64
+  if op == .add64 then
+    return .structVal #[.reg (← lowerFinAdd ra rb n)]
+  if op == .sub64 then
+    let nr ← emitConst n
+    let neg ← freshVReg
+    emit (.binOp .sub64 neg nr rb)
+    -- `neg = n` for a zero subtrahend is also supported by lowerFinAdd.
+    return .structVal #[.reg (← lowerFinAdd ra neg n)]
+  -- Binary multiplication in the residue ring. Every addition stays below the bound.
+  let acc ← freshVReg
+  let x ← freshVReg
+  let y ← freshVReg
+  let loop ← newBlock #[acc, x, y]
+  let body ← newBlock #[]
+  let out ← newBlock #[]
+  let zeroReg ← emitConst 0
+  setTerm (.jmp loop #[zeroReg, ra, rb])
+  switchBlock loop
+  setTerm (.brCmpImm .eq y 0 out #[] body #[])
+  switchBlock body
+  let bit ← freshVReg
+  emit (.binImm .and64 bit y 1)
+  let add ← newBlock #[]
+  let skip ← newBlock #[]
+  let nextAcc ← freshVReg
+  let advance ← newBlock #[nextAcc]
+  setTerm (.brCmpImm .eq bit 0 skip #[] add #[])
+  switchBlock add
+  let sum ← lowerFinAdd acc x n
+  setTerm (.jmp advance #[sum])
+  switchBlock skip
+  setTerm (.jmp advance #[acc])
+  switchBlock advance
+  let doubled ← lowerFinAdd x x n
+  let half ← freshVReg
+  emit (.binImm .rsh64 half y 1)
+  setTerm (.jmp loop #[nextAcc, doubled, half])
+  switchBlock out
+  return .structVal #[.reg acc]
+
 /-- Lower Lean's unbounded `Nat.add` with checked unsigned 64-bit overflow trapping:
     - Constant path: folds `x + y` at compile time when `< 2^64`, or emits immediate
-      `Err.arithmeticOverflow` exit when `x + y ≥ 2^64`.
-    - Dynamic path: computes `sum = ra + rb`; if `sum < ra` (iff `ra.toNat + rb.toNat ≥ 2^64`),
-      exits with `Err.arithmeticOverflow` instead of silently wrapping modulo `2^64`!
+      the supplied overflow action when `x + y ≥ 2^64`.
+    - Dynamic path: computes `sum = ra + rb`. If `sum < ra` (iff `ra.toNat + rb.toNat ≥ 2^64`),
+      invokes the supplied overflow action. Entry overflow exits with `Err.arithmeticOverflow`,
+      while outlined helpers trap before any caller recovery branch can execute.
     Guarantees every successful execution matches unbounded Lean `Nat.add` bit-for-bit. -/
-def lowerNatAdd (a b : Val) : LowerM Val := do
+def lowerNatAddWithOverflow (onOverflow : LowerM VReg) (a b : Val) : LowerM Val := do
   match a, b with
   | .natLit x, .natLit y =>
     if x + y < 18446744073709551616 then
       return .natLit (x + y)
     else
-      let errReg ← emitConst Err.arithmeticOverflow
-      setTerm (.ret errReg)
+      let errReg ← onOverflow
       let deadBlk ← newBlock #[]
       switchBlock deadBlk
       return .reg errReg
@@ -1195,26 +1288,25 @@ def lowerNatAdd (a b : Val) : LowerM Val := do
     let okBlk ← newBlock #[]
     setTerm (.brCmp .ult sum ra ovfBlk #[] okBlk #[])
     switchBlock ovfBlk
-    let errReg ← emitConst Err.arithmeticOverflow
-    setTerm (.ret errReg)
+    let _ ← onOverflow
     switchBlock okBlk
     return .reg sum
 
 /-- Lower Lean's unbounded `Nat.mul` with checked unsigned 64-bit overflow trapping:
     - Constant path: folds `x * y` at compile time when `< 2^64`, or emits immediate
-      `Err.arithmeticOverflow` exit when `x * y ≥ 2^64`.
+      the supplied overflow action when `x * y ≥ 2^64`.
     - Dynamic path: computes `prod = ra * rb`; if `ra == 0`, succeeds immediately (`0 * b = 0`);
-      otherwise computes `quot = prod / ra` (safe because `ra ≠ 0`) and exits with
-      `Err.arithmeticOverflow` iff `quot ≠ rb` (iff `ra.toNat * rb.toNat ≥ 2^64`)!
+      otherwise computes `quot = prod / ra` (safe because `ra ≠ 0`) and invokes the overflow
+      action iff `quot ≠ rb` (iff `ra.toNat * rb.toNat ≥ 2^64`). Entry overflow exits with
+      `Err.arithmeticOverflow`, while outlined helpers trap before caller recovery can execute.
     Guarantees every successful execution matches unbounded Lean `Nat.mul` bit-for-bit. -/
-def lowerNatMul (a b : Val) : LowerM Val := do
+def lowerNatMulWithOverflow (onOverflow : LowerM VReg) (a b : Val) : LowerM Val := do
   match a, b with
   | .natLit x, .natLit y =>
     if x * y < 18446744073709551616 then
       return .natLit (x * y)
     else
-      let errReg ← emitConst Err.arithmeticOverflow
-      setTerm (.ret errReg)
+      let errReg ← onOverflow
       let deadBlk ← newBlock #[]
       switchBlock deadBlk
       return .reg errReg
@@ -1232,10 +1324,16 @@ def lowerNatMul (a b : Val) : LowerM Val := do
     emit (.binOp .div64 quot prod ra)
     setTerm (.brCmp .eq quot rb okBlk #[] ovfBlk #[])
     switchBlock ovfBlk
-    let errReg ← emitConst Err.arithmeticOverflow
-    setTerm (.ret errReg)
+    let _ ← onOverflow
     switchBlock okBlk
     return .reg prod
+
+/-- Entry arithmetic uses the transaction exit convention. -/
+def lowerNatAdd (a b : Val) : LowerM Val :=
+  lowerNatAddWithOverflow lowerNatOverflowExit a b
+
+def lowerNatMul (a b : Val) : LowerM Val :=
+  lowerNatMulWithOverflow lowerNatOverflowExit a b
 
 /-- Lower Lean's saturating `Nat.sub` (`if a < b then 0 else a - b`) so `(0 : Nat) - 1 = 0`
     matches Lean semantics instead of wrapping modulo `2^64`. -/
@@ -1715,9 +1813,19 @@ private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonE
   | ``UInt8.decLe => some <$> lowerCmpScalar .ule (vals.getD 0 .erased) (vals.getD 1 .erased)
 
   -- === Exact Lean `Nat` ops (overflow-checked `add`/`mul`, saturating `sub`, total `div`/`mod`) ===
-  | ``Nat.add => some <$> lowerNatAdd (vals.getD 0 .erased) (vals.getD 1 .erased)
+  | ``Fin.add | ``Fin.mul | ``Fin.sub =>
+    let .natLit bound := vals.getD 0 .erased
+      | throw "Fin arithmetic requires a concrete bound"
+    let op := if baseName == ``Fin.add then BinOp.add64
+      else if baseName == ``Fin.mul then BinOp.mul64 else BinOp.sub64
+    some <$> lowerFinArithmetic op bound (vals.getD 1 .erased) (vals.getD 2 .erased)
+  | ``Nat.add =>
+    let overflow := if (← get).helperArithmetic then lowerNatOverflow else lowerNatOverflowExit
+    some <$> lowerNatAddWithOverflow overflow (vals.getD 0 .erased) (vals.getD 1 .erased)
   | ``Nat.sub => some <$> lowerSaturatingSub (vals.getD 0 .erased) (vals.getD 1 .erased)
-  | ``Nat.mul => some <$> lowerNatMul (vals.getD 0 .erased) (vals.getD 1 .erased)
+  | ``Nat.mul =>
+    let overflow := if (← get).helperArithmetic then lowerNatOverflow else lowerNatOverflowExit
+    some <$> lowerNatMulWithOverflow overflow (vals.getD 0 .erased) (vals.getD 1 .erased)
   | ``Nat.div => some <$> lowerNatDivMod .div64 (vals.getD 0 .erased) (vals.getD 1 .erased)
   | ``Nat.mod => some <$> lowerNatDivMod .mod64 (vals.getD 0 .erased) (vals.getD 1 .erased)
   | ``Nat.beq | ``Nat.decEq => some <$> lowerCmpScalar .eq  (vals.getD 0 .erased) (vals.getD 1 .erased)
@@ -1824,8 +1932,7 @@ private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonE
   -- === Non-zero `SolanaM.fail` normalization (prevents `fail 0` from exiting with Solana SUCCESS!) ===
   | ``LeanSVM.SolanaM.fail =>
     let codeVal := nonErased.getD 0 .erased
-    let r ← ensureNonZeroErrVal codeVal
-    return some (.ctorVal 1 #[.reg r, .erased])
+    return some (.ctorVal 1 #[codeVal, .erased])
 
   -- === Zero-cost Unit / PUnit / SvmState constructors ===
   | ``Unit.unit | ``PUnit.unit => return some .erased
@@ -1882,16 +1989,53 @@ private def isSvmStepType (ty : Expr) : Bool :=
   | .const n _ => n == ``LeanSVM.SvmStep
   | _ => false
 
+/-- Can a runtime value of LCNF type `ty` contain an `SvmStep` (e.g. the `.ok` payload of a
+    `SolanaM Box` / `SolanaM (SvmStep α)` wrapper, Grok R45 F2)? Erased types and the
+    scalar/pointer/state shapes never do. Other inductives are decided by their constructor field
+    types. Type aliases are unfolded. Anything unrecognized (`lcAny`, functions, type variables,
+    an exhausted `fuel`) fails safe: `true`. -/
+private partial def typeMayHoldSvmStep (env : Environment) (ty : Expr) (fuel : Nat := 32)
+    (seen : Std.HashSet Name := {}) : Bool :=
+  let ty := ty.consumeMData
+  if fuel == 0 then true
+  else if (ty.find? fun e => e.isConstOf ``LeanSVM.SvmStep).isSome then true
+  else if isErasedType ty || ty.isSort then false
+  else match ty.getAppFn with
+    | .bvar _ => false -- a type parameter: its instantiation was already scanned above
+    | .const n us =>
+      if n == ``Nat || n == ``Int || n == ``Bool || n == ``UInt8 || n == ``UInt16 ||
+          n == ``UInt32 || n == ``UInt64 || n == ``USize || n == ``Fin || n == ``BitVec ||
+          n == ``Char || n == ``String || n == ``Float || seen.contains n then false
+      else match env.find? n with
+        | some (.inductInfo iv) =>
+          let seen := seen.insert n
+          iv.ctors.any fun c =>
+            match env.find? c with
+            | some (.ctorInfo cv) =>
+              let rec fields : Expr → Bool
+                | .forallE _ d b _ => typeMayHoldSvmStep env d (fuel - 1) seen || fields b
+                | _ => false
+              fields cv.type
+            | _ => true
+        | some (.defnInfo dv) =>
+          typeMayHoldSvmStep env ((dv.value.instantiateLevelParams dv.levelParams us).beta
+            ty.getAppArgs) (fuel - 1) seen
+        | _ => true
+    | _ => true
+
+/-- Unknown returns can forward an error only when an argument may contain a step.
+    Locally constructed errors and errors from called declarations are checked separately. -/
+private def helperMayForwardStep (env : Environment) (d : Decl .pure) : Bool :=
+  isSvmStepType d.type && d.params.any (fun p => typeMayHoldSvmStep env p.type)
+
 /-- Conservatively check whether `c` can transitively produce `SvmStep.err`.
-    Fail-safe by default: returns `true` on `SvmStep.err`, `SolanaM.fail`, `SolanaM.require`,
-    `sysInvokeSignedC`, unknown/external `SvmStep` functions, dynamic closure calls, fuel
-    exhaustion, or a `.return` when the enclosing declaration returns `SvmStep` (lean-svm#60:
-    forwarding an `SvmStep` parameter/projection that might be `.err`). Recurses into
-    all called LCNF declarations so wrappers like `checkDexVaultAndMint` (which only call
-    `checkTokenProg` / `requireKeyEq`) are ALWAYS classified as fallible! -/
+    Errors, fallible primitives, unknown step calls, dynamic closures and fuel exhaustion are
+    fallible. `knownOk` tracks locally proven successful constructors, aliases and total calls.
+    Unknown returns are fallible only when `retMayForwardStep` permits forwarding a step input.
+    Recursing through called declarations keeps error-producing wrappers fallible. -/
 private partial def codeMayFail (env : Environment) (c : Code .pure)
     (visited : Std.HashSet Name := {}) (fuel : Nat := 32)
-    (retIsSvmStep : Bool := false) : Bool :=
+    (retMayForwardStep : Bool := false) (knownOk : Std.HashSet FVarId := {}) : Bool :=
   if fuel == 0 then true
   else match c with
   | .let d k =>
@@ -1900,8 +2044,7 @@ private partial def codeMayFail (env : Environment) (c : Code .pure)
       | .const n _ _ _ =>
         let (baseName, _) := stripRedArg n
         if baseName == ``LeanSVM.SvmStep.err || baseName == ``LeanSVM.SolanaM.fail ||
-           baseName == ``LeanSVM.SolanaM.require || baseName == ``LeanSVM.sysInvokeSignedC ||
-           baseName == ``Nat.add || baseName == ``Nat.mul then
+           baseName == ``LeanSVM.SolanaM.require || baseName == ``LeanSVM.sysInvokeSignedC then
           true
         else if baseName == ``LeanSVM.SvmStep.ok || isCtor env baseName then
           false
@@ -1915,27 +2058,35 @@ private partial def codeMayFail (env : Environment) (c : Code .pure)
             match subDecl.value with
             | .code subBody =>
               codeMayFail env subBody (visited.insert n) (fuel - 1)
-                (isSvmStepType subDecl.type)
+                (helperMayForwardStep env subDecl)
             | .extern _ => isSvmStepType subDecl.type
           | none =>
             match env.find? n with
             | some ci => isSvmStepType ci.type
             | none => true
       | .fvar _ args => !args.isEmpty
-      | .proj _ _ _ _ => retIsSvmStep
+      | .proj _ _ _ _ => false
       | _ => false
-    declMayFail || codeMayFail env k visited fuel retIsSvmStep
+    let knownOk := match d.value with
+      | .const n _ _ _ =>
+        if (stripRedArg n).1 == ``LeanSVM.SvmStep.ok || (!declMayFail && isSvmStepType d.type) then
+          knownOk.insert d.fvarId
+        else knownOk
+      | .fvar f args =>
+        if args.isEmpty && knownOk.contains f then knownOk.insert d.fvarId else knownOk
+      | _ => knownOk
+    declMayFail || codeMayFail env k visited fuel retMayForwardStep knownOk
   | .jp d k =>
-    codeMayFail env d.value visited fuel retIsSvmStep ||
-    codeMayFail env k visited fuel retIsSvmStep
+    codeMayFail env d.value visited fuel retMayForwardStep knownOk ||
+    codeMayFail env k visited fuel retMayForwardStep knownOk
   | .fun d k _ =>
-    codeMayFail env d.value visited fuel retIsSvmStep ||
-    codeMayFail env k visited fuel retIsSvmStep
+    codeMayFail env d.value visited fuel retMayForwardStep knownOk ||
+    codeMayFail env k visited fuel retMayForwardStep knownOk
   | .cases cs => cs.alts.any fun a =>
     match a with
     | .alt _ _ body _ | .default body | .ctorAlt _ body _ =>
-      codeMayFail env body visited fuel retIsSvmStep
-  | .return _ => retIsSvmStep
+      codeMayFail env body visited fuel retMayForwardStep knownOk
+  | .return f => retMayForwardStep && !knownOk.contains f
   | _ => false
 
 private def shouldInlineSmallHelper (callCounts : Std.HashMap Name Nat) (n : Name) : Bool :=
@@ -2455,7 +2606,7 @@ private def scalarOp (op : BinOp) (a b : Nat × Nat) : Option IvFact :=
   | .sub64 => if bhi ≤ alo then mkScalar (alo - bhi) (ahi - blo) else none
   | .mul64 => mkScalar (alo * blo) (ahi * bhi)
   | .div64 => if blo > 0 then mkScalar (alo / bhi) (ahi / blo) else mkScalar 0 ahi
-  | .mod64 => mkScalar 0 (min ahi (bhi - 1))
+  | .mod64 => if bhi > 0 then mkScalar 0 (min ahi (bhi - 1)) else none
   | .and64 => mkScalar 0 (min ahi bhi)
   | .or64 | .xor64 => mkScalar 0 (min (2 ^ (Nat.log2 (max ahi bhi) + 1) - 1) (ahi + bhi))
   | .lsh64 => if bhi < 64 then mkScalar (alo * 2 ^ blo) (ahi * 2 ^ bhi) else none
@@ -2463,6 +2614,9 @@ private def scalarOp (op : BinOp) (a b : Nat × Nat) : Option IvFact :=
   | .arsh64 | .add32 | .sub32 | .mul32 => none
   | .and32 => mkScalar 0 (min (min ahi bhi) 0xFFFFFFFF)
   | .div32 | .mod32 | .or32 | .xor32 | .lsh32 | .rsh32 => mkScalar 0 0xFFFFFFFF
+
+/-- A zero divisor upper bound carries no successful modulo result range. -/
+example (alo ahi blo : Nat) : scalarOp .mod64 (alo, ahi) (blo, 0) = none := rfl
 
 /-- Transfer of `binOp op` (pointer ± bounded scalar keeps its base). -/
 private def binOp (op : BinOp) (fa fb : Option IvFact) : Option IvFact :=
@@ -3186,7 +3340,7 @@ private def computeDirectFrame (f : Func) (valRegs : Array VReg) (packReg? : Opt
             st := st.joinPt d (st.read (st.tgtOf base) off.toInt (memSizeBytes' sz))
         | .store sz base off v =>
           let isOut := match outPtr? with
-            | some (outReg, outOff) => base == outReg && off == outOff
+            | some (outReg, outOff) => base == outReg && (off == outOff || off.toInt == outOff.toInt + 8)
             | none => false
           if !isOut then
             st := st.write (st.tgtOf base) off.toInt (some (memSizeBytes' sz)) (st.ptOf v) true
@@ -3260,6 +3414,12 @@ private def computeDirectFrame (f : Func) (valRegs : Array VReg) (packReg? : Opt
             if let some d := d? then
               let rv := (maskVals st sm.toRet).dfDegrade
               if sm.fallible then st := st.joinCallRet d rv else st := st.joinPt d rv
+            if sm.fallible then
+              let errorValues := (maskVals st sm.toErr).dfDegrade
+              let outOff? := if sm.usesPack then packBase?.map (· + sm.retPackOff + 8)
+                else soff.get? (args.back?.getD 0) |>.map (· + 8)
+              if let some off := outOff? then
+                st := st.physWrite off (some 8) errorValues
             -- Stores into unattributable memory.
             let uv := (maskVals st sm.toUnknown).dfDegrade
             if !uv.isEmpty then st := (st.joinFrameAny uv).setEsc
@@ -3813,6 +3973,7 @@ private structure EscAbs where
   /-- Sources stored into unattributable memory (also models return data). -/
   unknownSt  : Nat := 0
   retMask    : Nat := 0
+  errMask    : Nat := 0
   /-- `(source bit index, exact param offset?)` → sources stored through such pointers. -/
   toMem      : Std.HashMap (Nat × Option Int) Nat := {}
   escape     : Option String := none
@@ -4751,7 +4912,10 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
             | none => if args.any mayA then #[none] else #[]
             | some sm => Id.run do
               let directCnt := if sm.usesPack then min sm.numVals 4 else sm.numVals
-              let argOf (k : Nat) : Option VReg := if k < directCnt then args[k]? else none
+              let packBase? := if sm.usesPack then soff.get? (args.getD 4 0) else none
+              let argOf (k : Nat) : Option VReg :=
+                if k < directCnt then args[k]?
+                else packBase?.bind fun base => lastStack.get? (base + ((k - 4) * 8 : Int))
               let argMay (k : Nat) : Bool := (argOf k).all mayA
               let srcParam (src : EscSrc) : Option Nat :=
                 match src with
@@ -5189,13 +5353,18 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
           | none => pure ()
         | .store sz base off v =>
           let isOut := match outPtr? with
-            | some (outReg, outOff) => base == outReg && off == outOff
+            | some (outReg, outOff) => base == outReg && (off == outOff || off.toInt == outOff.toInt + 8)
             | none => false
           if isOut then
             let m := st.mask v
             if st.hasFrame m then
               st := st.fail "returns a stackAlloc-derived pointer through its fallible result slot"
-            if st.retMask ||| m != st.retMask then st := { st with retMask := st.retMask ||| m, changed := true }
+            let isError := outPtr?.any (fun (_, outOff) => off.toInt == outOff.toInt + 8)
+            if isError then
+              if st.errMask ||| m != st.errMask then
+                st := { st with errMask := st.errMask ||| m, changed := true }
+            else if st.retMask ||| m != st.retMask then
+              st := { st with retMask := st.retMask ||| m, changed := true }
           else
             if (st.hasFrame (st.mask v) || directFrame.contains v) ||
                 (descBufs.contains base && sz == .b8 && !isSmallScalarVal factOf v) then
@@ -5636,6 +5805,7 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
               return r
             let worst := (List.range sm.numVals).foldl (fun acc k => acc ||| valMask[k]! ||| reach[k]!) 0
             let retM := if sm.final then mapSrc sm.toRet else worst
+            let errM := if sm.final then mapSrc sm.toErr else worst
             let unkM := if sm.final then mapSrc sm.toUnknown else worst
             st := st.store 0 none none none unkM
               s!"passes a stackAlloc-derived pointer to outlined helper `{lbl}` that may store it into unknown memory"
@@ -5896,19 +6066,21 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
               if sm.usesPack then
                 match packBase? with
                 | some pb =>
-                  match escWordRange (pb + sm.retPackOff) 8 with
-                  | some ws =>
-                    for w in ws do
-                      let (ws', c) := EscAbs.orInto st.words w retM
-                      st := { st with words := ws', changed := st.changed || c }
-                  | none => pure ()
+                  for (delta, mask) in [(0, retM), (8, errM)] do
+                    match escWordRange (pb + sm.retPackOff + delta) 8 with
+                    | some ws =>
+                      for w in ws do
+                        let (ws', c) := EscAbs.orInto st.words w mask
+                        st := { st with words := ws', changed := st.changed || c }
+                    | none => pure ()
                 | none =>
-                  st := st.store 0 none none none retM
+                  st := st.store 0 none none none (retM ||| errM)
                     s!"receives a stackAlloc-derived pointer from outlined helper `{lbl}` through an unknown slot"
               else
                 let outArg := args.back?.getD 0
-                st := st.store (st.mask outArg) (localSpanOf factOf outArg 0 (some 8)) none (some 8) retM
-                  s!"receives a stackAlloc-derived pointer from outlined helper `{lbl}` into memory outside its frame"
+                for (offset, mask) in [(0, retM), (8, errM)] do
+                  st := st.store (st.mask outArg) (localSpanOf factOf outArg offset (some 8)) none (some 8) mask
+                    s!"receives a stackAlloc-derived pointer from outlined helper `{lbl}` into memory outside its frame"
             else if let some d := d? then
               st := st.join d retM
         | _ => pure ()
@@ -5934,9 +6106,15 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
     let fOf (v : VReg) : Option IvFact := bEnv.get? v <|> facts.get? v
     match outPtr? with
     | some (outReg, outOff) =>
-      for s in blk.stmts do
-        if let .store _ base off v := s then
-          if base == outReg && off == outOff then retFacts := retFacts.push (fOf v)
+      -- Pointer/range summaries describe successful values. Error payloads share the ABI
+      -- slot but never flow through the caller's success continuation.
+      let succeeds := match blk.term with
+        | .ret tag => cst.get? tag == some 0
+        | _ => false
+      if succeeds then
+        for s in blk.stmts do
+          if let .store _ base off v := s then
+            if base == outReg && off == outOff then retFacts := retFacts.push (fOf v)
     | none => if let .ret rv := blk.term then retFacts := retFacts.push (fOf rv)
   let retJoin : Option IvFact := match retFacts[0]? with
     | none => none
@@ -5963,6 +6141,7 @@ private def stackEscapeAnalysis (f : Func) (valRegs : Array VReg) (packReg? : Op
     final := true
     srcs := st.srcs
     toRet := clear st.retMask
+    toErr := clear st.errMask
     toUnknown := clear st.unknownSt
     toMem := st.toMem.fold (fun acc (x, off?) m => acc.push (x, off?, clear m)) #[]
     accesses := st.acc.fold (fun acc x r => acc.push (x, r)) #[]
@@ -6031,7 +6210,7 @@ private def isInfallibleSvmHelper (env : Environment) (d : Decl .pure) : Bool :=
     if cnt > 12 then false
     else
       match d.value with
-      | .code body => isSvmStepScalarType d.type && !codeMayFail env body {} 32 true
+      | .code body => isSvmStepScalarType d.type && !codeMayFail env body {} 32 (helperMayForwardStep env d)
       | _ => false
 
 private def isFallibleSvmHelper (env : Environment) (d : Decl .pure) : Bool :=
@@ -6041,7 +6220,7 @@ private def isFallibleSvmHelper (env : Environment) (d : Decl .pure) : Bool :=
     if cnt > 12 then false
     else
       match d.value with
-      | .code body => isSvmStepScalarType d.type && codeMayFail env body {} 32 true
+      | .code body => isSvmStepScalarType d.type && codeMayFail env body {} 32 (helperMayForwardStep env d)
       | _ => false
 
 private def isScalarHelper (env : Environment) (d : Decl .pure) : Bool :=
@@ -6108,9 +6287,7 @@ def isTrapCapableIntrinsic (baseName : Name) : Bool :=
     baseName == ``LeanSVM.rawStoreU8 || baseName == ``LeanSVM.rawStoreU16 ||
     baseName == ``LeanSVM.rawStoreU32 || baseName == ``LeanSVM.rawStoreU64 ||
     baseName == ``LeanSVM.rawStackAlloc || baseName == ``LeanSVM.sysLog ||
-    baseName == ``LeanSVM.sysLog64 || baseName == ``LeanSVM.sysLogComputeUnits ||
-    baseName == ``LeanSVM.sysMemset || baseName == ``LeanSVM.sysTryFindProgramAddress ||
-    baseName == ``LeanSVM.sysInvokeSignedC)
+    baseName == ``LeanSVM.sysLog64 || baseName == ``LeanSVM.sysLogComputeUnits)
 
 /-- Conservatively check whether `c` (transitively through called declarations) invokes a
     trap-capable hardware intrinsic: worklist reachability over `const` references with a global
@@ -6133,40 +6310,6 @@ private def codeMayTrapErr (env : Environment) (c : Code .pure) (budget : Nat :=
       if let .code body := d.value then
         work := codeConstRefs body work
   return false
-
-/-- Can a runtime value of LCNF type `ty` contain an `SvmStep` (e.g. the `.ok` payload of a
-    `SolanaM Box` / `SolanaM (SvmStep α)` wrapper, Grok R45 F2)? Erased types and the
-    scalar/pointer/state shapes never do; any other inductive is decided by its constructor field
-    types; type aliases are unfolded. Anything unrecognized (`lcAny`, functions, type variables,
-    an exhausted `fuel`) fails safe: `true`. -/
-private partial def typeMayHoldSvmStep (env : Environment) (ty : Expr) (fuel : Nat := 32)
-    (seen : Std.HashSet Name := {}) : Bool :=
-  let ty := ty.consumeMData
-  if fuel == 0 then true
-  else if (ty.find? fun e => e.isConstOf ``LeanSVM.SvmStep).isSome then true
-  else if isErasedType ty || ty.isSort then false
-  else match ty.getAppFn with
-    | .bvar _ => false -- a type parameter: its instantiation was already scanned above
-    | .const n us =>
-      if n == ``Nat || n == ``Int || n == ``Bool || n == ``UInt8 || n == ``UInt16 ||
-          n == ``UInt32 || n == ``UInt64 || n == ``USize || n == ``Fin || n == ``BitVec ||
-          n == ``Char || n == ``String || n == ``Float || seen.contains n then false
-      else match env.find? n with
-        | some (.inductInfo iv) =>
-          let seen := seen.insert n
-          iv.ctors.any fun c =>
-            match env.find? c with
-            | some (.ctorInfo cv) =>
-              let rec fields : Expr → Bool
-                | .forallE _ d b _ => typeMayHoldSvmStep env d (fuel - 1) seen || fields b
-                | _ => false
-              fields cv.type
-            | _ => true
-        | some (.defnInfo dv) =>
-          typeMayHoldSvmStep env ((dv.value.instantiateLevelParams dv.levelParams us).beta
-            ty.getAppArgs) (fuel - 1) seen
-        | _ => true
-    | _ => true
 
 /-- Mark `fid` as possibly carrying a hardware-syscall `.err` originating from `origin`. -/
 private def markTrapErrVar (fid : FVarId) (origin : Name) : LowerM Unit :=
@@ -6208,14 +6351,54 @@ private def noteTrapErrLet (decl : LetDecl .pure) : LowerM Unit := do
     if let some o := st.trapErrVars.get? struct then markTrapErrVar decl.fvarId o
   | _ => pure ()
 
+/-- Raw entry return of exactly `code`, optionally paired with the erased state. -/
+private def returnsEntryCode (code : FVarId) : Code .pure → Bool
+  | .return fid => fid == code
+  | .let d (.return fid) =>
+    fid == d.fvarId && match d.value with
+    | .const n _ args _ =>
+      n == ``Prod.mk &&
+        (args.filter fun a => match a with | .fvar _ => true | _ => false)[0]? == some (.fvar code)
+    | _ => false
+  | _ => false
+
+/-- Recognize only the pure `if code == 0 then customBase else code` entry exit.
+    This accepts the inlined runEntry shape without accepting hardware-error recovery. -/
+private def isEntryErrNormalizer (code : FVarId) (body : Code .pure) : Bool := Id.run do
+  let .let zero (.let cmp (.cases cs)) := body | return false
+  let isLit (d : LetDecl .pure) (n : UInt64) : Bool := match d.value with
+    | .lit (.uint64 v) => v == n
+    | .lit (.nat v) => v == n.toNat
+    | _ => false
+  unless isLit zero 0 && cs.discr == cmp.fvarId && cs.typeName == ``Bool && cs.alts.size == 2 do
+    return false
+  let .const name _ args _ := cmp.value | return false
+  unless name == ``UInt64.decEq && args == #[.fvar code, .fvar zero.fvarId] do
+    return false
+  return cs.alts.all fun alt =>
+    let check (tag : Nat) (branch : Code .pure) :=
+      if tag == 0 then returnsEntryCode code branch
+      else if tag == 1 then
+        match branch with
+        | .let base k => isLit base Err.customBase && returnsEntryCode base.fvarId k
+        | _ => false
+      else false
+    match alt with
+    | .alt name _ branch _ =>
+      if name == ``Bool.false then check 0 branch
+      else if name == ``Bool.true then check 1 branch
+      else false
+    | .ctorAlt info branch _ => check info.cidx branch
+    | .default _ => false
+
 /-- `body` (the `SvmStep.err` alternative of a `cases` on `discr`, binding fields `params`) is
     the standard monadic error propagation: re-return the discriminant, rebuild
     `SvmStep.err code st` from the alternative's own `code` field, or be unreachable. When the
-    return goes straight to the entrypoint exit (`atEntryExit`), the `SolanaM.runEntry` shapes
-    `return code` / `return (code, st)` are accepted too: the (non-zero) error code becomes the
-    failing exit code, just as the compiled program fails by aborting. -/
+    return goes straight to the entrypoint exit (`atEntryExit`), raw code returns and the
+    exact `SolanaM.runEntry` zero-normalizing error branch are accepted, including a
+    jump to a validated normalization join point. All these shapes preserve a failing exit. -/
 private def isStdErrPropagation (discr : FVarId) (params : Array (Param .pure)) (body : Code .pure)
-    (atEntryExit : Bool) : Bool :=
+    (atEntryExit : Bool) (jps : Std.HashMap FVarId JpInfo := {}) : Bool :=
   let isCode (a : Arg .pure) : Bool :=
     match a, params[0]? with
     | .fvar c, some p => c == p.fvarId
@@ -6224,7 +6407,10 @@ private def isStdErrPropagation (discr : FVarId) (params : Array (Param .pure)) 
     match (args.filter fun a => match a with | .fvar _ => true | _ => false)[0]? with
     | some a => isCode a
     | none => false
+  (atEntryExit && params[0]?.any (fun p => isEntryErrNormalizer p.fvarId body)) ||
   match body with
+  | .jmp fid args =>
+    atEntryExit && (jps.get? fid).any (·.entryErrNormalizer) && firstRuntimeArgIsCode args
   | .return fid => fid == discr || (atEntryExit && isCode (.fvar fid))
   | .unreach _ => true
   | .let d (.return fid) =>
@@ -6241,7 +6427,7 @@ private def isStdErrPropagation (discr : FVarId) (params : Array (Param .pure)) 
     syscall error handles `.err` with anything but standard propagation: compiled sBPF aborts the
     VM on that syscall error, so the recovery branch would otherwise be silently deleted. -/
 private def checkTrapErrAlts (env : Environment) (cs : Cases .pure) (origin : Name)
-    (atEntryExit : Bool) : LowerM Unit := do
+    (atEntryExit : Bool) (jps : Std.HashMap FVarId JpInfo) : LowerM Unit := do
   let errIdx := getCtorIdx env ``LeanSVM.SvmStep.err
   let isErrAlt (a : Alt .pure) : Bool :=
     match a with
@@ -6252,9 +6438,9 @@ private def checkTrapErrAlts (env : Environment) (cs : Cases .pure) (origin : Na
   for a in cs.alts do
     let ok := match a with
       | .alt c params body _ =>
-        getCtorIdx env c != errIdx || isStdErrPropagation cs.discr params body atEntryExit
-      | .ctorAlt info body _ => info.cidx != errIdx || isStdErrPropagation cs.discr #[] body atEntryExit
-      | .default body => hasExplicitErr || isStdErrPropagation cs.discr #[] body atEntryExit
+        getCtorIdx env c != errIdx || isStdErrPropagation cs.discr params body atEntryExit jps
+      | .ctorAlt info body _ => info.cidx != errIdx || isStdErrPropagation cs.discr #[] body atEntryExit jps
+      | .default body => hasExplicitErr || isStdErrPropagation cs.discr #[] body atEntryExit jps
     unless ok do
       throw (s!"unsupported recovery from a hardware syscall error: a `match` on the `SvmStep` result of " ++
         s!"`{origin}` handles `.err` without propagating it, but `{origin}` (directly or through a " ++
@@ -6614,7 +6800,8 @@ partial def lowerCode
                   let autoOut ← shouldAutoOutlineM calleeDecl
                   let isSvmUnit := isSvmUnitHelper env calleeDecl
                   let isInfallibleSvm := isInfallibleSvmHelper env calleeDecl
-                  let isFallibleSvm := isFallibleSvmHelper env calleeDecl
+                  let isFallibleSvm := isFallibleSvmHelper env calleeDecl ||
+                    (isSvmUnit && codeMayFail env calleeBody {} 32 (helperMayForwardStep env calleeDecl))
                   let isScalar := isScalarHelper env calleeDecl
                   -- `@[noinline]` helpers MUST be outlined (escape-gate failures are errors);
                   -- auto-outline candidates failing the gate are inlined instead.
@@ -6650,13 +6837,14 @@ partial def lowerCode
                         let savedCurBlk := (← get).curBlock
                         let savedNextVReg := (← get).nextVReg
                         let savedStack := (← get).stackAllocBytes
+                        let savedArithmetic := (← get).helperArithmetic
                         let savedRetSlot := (← get).callRetSlotOff?
                         let savedArgsPack := (← get).callArgsPack?
                         let savedAllocExt := (← get).allocExt
                         let savedCtx ← getInlineCtx
                         modify fun st => { st with
                           blocks := #[], curBlock := 0, nextVReg := 0,
-                          stackAllocBytes := 0, callRetSlotOff? := none, allocExt := {},
+                          stackAllocBytes := 0, callRetSlotOff? := none, allocExt := {}, helperArithmetic := true,
                           callArgsPack? := none, activeRecLoops := [], inlineStack := [], loopNesting := 0
                         }
                         let hEntryBlk ← newBlock #[]
@@ -6700,7 +6888,7 @@ partial def lowerCode
                               pure (some (op, 0))
                           else pure none
                         let helperRet : Val → LowerM Unit :=
-                          if isSvmUnit then lowerEntryReturn
+                          if isSvmUnit && !isFallibleSvm then lowerEntryReturn
                           else if isInfallibleSvm then fun rv => do
                             let r ← extractLoopVal rv
                             setTerm (.ret r)
@@ -6712,8 +6900,10 @@ partial def lowerCode
                               let z ← emitConst 0
                               setTerm (.ret z)
                             | .ctorVal 1 fields =>
-                              let er ← ensureNonZeroErrVal (fields.getD 0 .erased)
-                              setTerm (.ret er)
+                              let er ← valToReg (fields.getD 0 .erased)
+                              emit (.store .b8 outPtrReg (Int16.ofInt (outOff.toInt + 8)) er)
+                              let tag ← emitConst 1
+                              setTerm (.ret tag)
                             | .dynCtor tag payloads _ =>
                               if h : 0 < payloads.size then
                                 let okB ← newBlock
@@ -6724,8 +6914,9 @@ partial def lowerCode
                                 let z ← emitConst 0
                                 setTerm (.ret z)
                                 switchBlock errB
-                                let er ← ensureNonZeroErrReg payloads[0]
-                                setTerm (.ret er)
+                                emit (.store .b8 outPtrReg (Int16.ofInt (outOff.toInt + 8)) payloads[0])
+                                let one ← emitConst 1
+                                setTerm (.ret one)
                               else
                                 throw s!"fallible outlined helper '{declName}' dynamic SvmStep missing payload register"
                             | other =>
@@ -6811,6 +7002,7 @@ partial def lowerCode
                             curBlock := savedCurBlk
                             nextVReg := savedNextVReg
                             stackAllocBytes := savedStack
+                            helperArithmetic := savedArithmetic
                             callRetSlotOff? := savedRetSlot
                             callArgsPack? := savedArgsPack
                             allocExt := savedAllocExt
@@ -6824,7 +7016,7 @@ partial def lowerCode
                       | throw s!"outlined helper '{declName}' has unrepresentable parameter type"
                     let totalPassSlots := numValArgs + (if isFallibleSvm then 1 else 0)
                     let usesPack := totalPassSlots > 5
-                    let packBytes := (totalPassSlots - 4) * 8
+                    let packBytes := (totalPassSlots - 4) * 8 + (if isFallibleSvm then 8 else 0)
                     let retPackOff : Int16 := Int16.ofInt ((numValArgs - 4) * 8)
                     let mut callArgs : Array VReg := #[]
                     for idx in [0:calleeDecl.params.size] do
@@ -6843,7 +7035,7 @@ partial def lowerCode
                         pure (callArgs.push outPtrReg, some outOff)
                       else
                         pure (callArgs, none)
-                    if isSvmUnit && !codeMayFail env calleeBody {} 32 true then
+                    if isSvmUnit && !codeMayFail env calleeBody {} 32 (helperMayForwardStep env calleeDecl) then
                       -- Transitively-verified infallible `SolanaM Unit` helper: 1-instruction `call`, ZERO error check!
                       emit (.call none fnLabel passArgs)
                       pure (.ctorVal 0 #[.erased, .erased])
@@ -6856,12 +7048,16 @@ partial def lowerCode
                       let errBlk ← newBlock #[]
                       setTerm (.brCmpImm .eq resReg 0 okBlk #[] errBlk #[])
                       switchBlock errBlk
-                      let envErr := envMap.insert decl.fvarId (.ctorVal 1 #[.reg resReg, .erased])
+                      let errPayload ← freshVReg
+                      emit (.loadStack .b8 errPayload (Int16.ofInt (outSlotOff.toInt + 8)))
+                      let envErr := envMap.insert decl.fvarId (.ctorVal 1 #[.reg errPayload, .erased])
                       lowerCode k envErr jpMap onReturn fuel isDirectEntryRet
                       switchBlock okBlk
-                      let valReg ← freshVReg
-                      emit (.loadStack .b8 valReg outSlotOff)
-                      let envOk := envMap.insert decl.fvarId (.ctorVal 0 #[.reg valReg, .erased])
+                      let okVal ← if isSvmUnit then pure Val.erased else do
+                        let valReg ← freshVReg
+                        emit (.loadStack .b8 valReg outSlotOff)
+                        pure (.reg valReg)
+                      let envOk := envMap.insert decl.fvarId (.ctorVal 0 #[okVal, .erased])
                       lowerCode k envOk jpMap onReturn fuel isDirectEntryRet
                       return ()
                     else
@@ -7049,7 +7245,8 @@ partial def lowerCode
     let jpBlk ← newBlock pRegs
     let jpMap' := jpMap.insert jpDecl.fvarId
       { blockId := jpBlk, paramRegs := pRegs, paramLayouts := pLayouts,
-        paramFVars := jpDecl.params.map (·.fvarId) }
+        paramFVars := jpDecl.params.map (·.fvarId)
+        entryErrNormalizer := jpDecl.params[0]?.any (fun p => isEntryErrNormalizer p.fvarId jpDecl.value) }
     -- Lower `k` first so all incoming `jmp jpBlk args` edges exist before lowering `jpDecl.value`!
     lowerCode k envMap jpMap' onReturn (fuel - 1) isDirectEntryRet
     let savedBlk := (← get).curBlock
@@ -7074,7 +7271,7 @@ partial def lowerCode
   | .cases cs =>
     if let some origin := (← get).trapErrVars.get? cs.discr then
       if cs.typeName == ``LeanSVM.SvmStep then
-        checkTrapErrAlts env cs origin isDirectEntryRet
+        checkTrapErrAlts env cs origin isDirectEntryRet jpMap
         -- The `.ok` payload may itself hold the marked step (`SolanaM Box` / `SolanaM (SvmStep α)`
         -- wrappers, Grok R45 F2). The state and the `.err` code never do, and marking them would
         -- taint everything after a trapping syscall.
@@ -7276,10 +7473,26 @@ where
         maxStack := max maxStack (← get).stackAllocBytes
       modify fun st => { st with stackAllocBytes := maxStack, callRetSlotOff? := savedRetSlot, callArgsPack? := savedArgsPack }
 
+/-- Determine a join parameter's zero-ness only when every incoming edge supplies a local
+    literal and every literal agrees on zero-ness. Mixed zero/nonzero edges remain dynamic. -/
+private def incomingParamZero? (f : Func) (b : Block) (r : VReg) : Option Bool := do
+  let i ← (List.range b.params.size).find? (fun i => b.params[i]? == some r)
+  let incoming := f.blocks.toList.flatMap fun pred =>
+    pred.term.edges.filterMap fun (target, args) =>
+      if target == b.id then some (pred, args) else none
+  let values ← incoming.mapM fun (pred, args) => do
+    let arg ← args[i]?
+    match pred.stmts.toList.reverse.find? (fun stmt => stmt.defReg? == some arg) with
+    | some (.constImm _ value) => some (value == 0)
+    | _ => none
+  let first ← values.head?
+  if values.all (· == first) then some first else none
+
 /-- Fold redundant zero-test branches (`r == 0` / `r != 0`) in non-entry blocks whose
     unique predecessor `p` across `f` already branched on `r == 0` / `r != 0` with
     distinct targets (`pt != pe`), provided neither `b.params` nor `b.stmts` redefines
-    `r`. Preserves `b.stmts` intact and rewrites `b.term` to `.jmp`. -/
+    `r`. Also folds joins whose incoming literal tags agree on zero-ness.
+    Preserves `b.stmts` intact and rewrites `b.term` to `.jmp`. -/
 def foldDecidedZeroTests (f : Func) : Func :=
   let entryId := f.blocks[0]?.map (·.id)
   let (blkMap, preds) := f.blocks.foldl
@@ -7290,6 +7503,16 @@ def foldDecidedZeroTests (f : Func) : Func :=
         m.insert s ((m.getD s #[]).push b.id)
       (bm', ps')
   let blocks' := f.blocks.map fun b =>
+    let b := match b.term with
+      | .brCmpImm op r imm t ta e ea =>
+        if imm == 0 && (op == .eq || op == .ne) &&
+            !b.stmts.any (fun stmt => stmt.defReg? == some r) then
+          match incomingParamZero? f b r with
+          | some isZero =>
+            { b with term := if (op == .eq) == isZero then .jmp t ta else .jmp e ea }
+          | none => b
+        else b
+      | _ => b
     if some b.id == entryId then b
     else
       match preds.getD b.id #[] with

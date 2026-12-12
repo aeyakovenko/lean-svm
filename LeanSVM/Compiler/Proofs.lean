@@ -3190,7 +3190,8 @@ theorem funcUsesScratchR5_complete (f : Func) (locs : Std.HashMap VReg Loc)
   simp only [Array.any_eq_false] at h
   obtain ⟨bi, hbi, rfl⟩ := Array.mem_iff_getElem.mp hblk
   have hblkFalse : _ = false := Bool.eq_false_iff.mpr (h bi hbi)
-  obtain ⟨hStmts0, hTerm⟩ := Bool.or_eq_false_iff.mp hblkFalse
+  obtain ⟨hSites, _⟩ := Bool.or_eq_false_iff.mp hblkFalse
+  obtain ⟨hStmts0, hTerm⟩ := Bool.or_eq_false_iff.mp hSites
   simp only [Array.any_eq_false] at hStmts0
   constructor
   · intro s hs
@@ -5323,6 +5324,7 @@ theorem checkProgramCFG_sound (prog : Program) (h : checkProgramCFG prog = true)
   unfold checkProgramCFG at h
   dsimp only at h
   simp only [Bool.and_eq_true, List.all_eq_true] at h
+  rcases h with ⟨⟨h, _⟩, _⟩
   rcases h with ⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hentryCFG⟩, _⟩, hentryCalls⟩, hhelpers⟩
   have hBlocksExtract : ∀ (f : Func), checkBlocksCFG f.params f.blocks.toList = true →
       f.params.size ≤ 5 ∧

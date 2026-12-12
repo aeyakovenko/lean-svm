@@ -447,26 +447,6 @@ private def collectRematConsts (f : Func) : Std.HashMap VReg UInt64 := Id.run do
       remat := remat.insert v val
   return remat
 
-/-- Check whether `CodeGen` will ever use `Reg.r5` as a scratch register for `f` under `locs`
-    (any non-register operand in a second-operand `loadVReg _ _ r5` position). -/
-def funcUsesScratchR5 (f : Func) (locs : Std.HashMap VReg Loc) : Bool :=
-  let isNonReg (v : VReg) : Bool :=
-    match locs.get? v with
-    | some (.reg _) => false
-    | some (.stack _) | some (.imm _) => true
-    | none => false
-  f.blocks.any fun blk =>
-    (blk.stmts.any fun s =>
-      match s with
-      | .binOp _ _ _ r => isNonReg r
-      | .cmp _ _ _ r => isNonReg r
-      | .store _ _ _ v => isNonReg v
-      | .rodataLoad _ d _ _ _ => isNonReg d
-      | _ => false) ||
-    match blk.term with
-    | .brCmp _ _ r _ _ _ _ => isNonReg r
-    | _ => false
-
 /-- Outgoing `(targetBlockId, edgeArgs)` edges of a terminator. Exact local mirror of
     `Validate.Term.edges` (that module imports this one, so it cannot be imported back). -/
 private def termEdges (t : Term) : List (BlockId × Array VReg) :=
@@ -579,6 +559,33 @@ private def edgeMoveUsesMemTmp (dst src : Loc) : Bool :=
   | .stack _, .stack _ => true
   | .stack _, .imm v => (SBPF.fitsInt32 v).isNone
   | _, _ => false
+
+/-- Check whether `CodeGen` will ever use `Reg.r5` as a scratch register for `f` under `locs`
+    (any non-register operand in a second-operand `loadVReg _ _ r5` position). -/
+def funcUsesScratchR5 (f : Func) (locs : Std.HashMap VReg Loc) : Bool :=
+  let isNonReg (v : VReg) : Bool :=
+    match locs.get? v with
+    | some (.reg _) => false
+    | some (.stack _) | some (.imm _) => true
+    | none => false
+  f.blocks.any fun blk =>
+    (blk.stmts.any fun s =>
+      match s with
+      | .binOp _ _ _ r => isNonReg r
+      | .cmp _ _ _ r => isNonReg r
+      | .store _ _ _ v => isNonReg v
+      | .rodataLoad _ d _ _ _ => isNonReg d
+      | _ => false) ||
+    (match blk.term with
+     | .brCmp _ _ r _ _ _ _ => isNonReg r
+     | _ => false) ||
+    (termEdges blk.term).any fun (tgt, args) =>
+      match f.blocks.find? (fun tb => tb.id == tgt) with
+      | none => false
+      | some tb =>
+        (List.zip tb.params.toList args.toList).any fun (dst, src) =>
+          edgeMoveUsesMemTmp (locs.getD dst (.reg SBPF.Reg.r0))
+            (locs.getD src (.reg SBPF.Reg.r0))
 
 /-- Set-version of the `liveBefore` recursion inside `Validate.checkStmtsBackward`. -/
 private def r5LiveBefore (live : Std.HashSet VReg) (s : Stmt) : Std.HashSet VReg :=

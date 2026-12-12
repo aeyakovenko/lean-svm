@@ -2384,11 +2384,16 @@ private theorem memsetClock (dst val len : Ptr) (n : Nat) (s : SvmState) :
     exact SameClockStack.trans ⟨rfl, rfl, rfl, rfl⟩ (ih _)
 
 @[svm_fwd_rule]
-theorem zeroBytes_exec (p len : Ptr) (s : SvmState) (nowrap : p.toNat + len.toNat ≤ 2 ^ 64) :
+theorem zeroBytes_exec (p len : Ptr) (s : SvmState) (nowrap : p.toNat + len.toNat ≤ 2 ^ 64)
+    (valid : p ≠ 0 ∨ len = 0) :
     TxExecution (inSpan p len) (StructUpdateAuto.zeroBytes p len) s (fun _ t =>
       ∀ i, i < len.toNat → t.mem (p + UInt64.ofNat i) = 0) := by
   let t := sysMemset.loop p 0 len len.toNat s
-  have run : StructUpdateAuto.zeroBytes p len s = .ok () t := rfl
+  have run : StructUpdateAuto.zeroBytes p len s = .ok () t := by
+    rcases valid with hn | hz
+    · simp [StructUpdateAuto.zeroBytes, memset, sysMemset, beq_false_of_ne hn, t]
+    · subst len
+      simp [StructUpdateAuto.zeroBytes, memset, sysMemset, sysMemset.loop, t]
   have clock := memsetClock p 0 len len.toNat s
   have writes := StructUpdateAuto.zeroBytes_writesWithin nowrap s () t run
   exact ⟨(), t, ⟨run, fun x h => writes x (fun hx => h (.inr hx)),

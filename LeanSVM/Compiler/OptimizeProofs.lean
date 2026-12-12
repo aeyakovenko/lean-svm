@@ -141,86 +141,23 @@ theorem certifyLoweredProg_sound (prog : Program) (h : certifyLoweredProg prog =
 
 /-! ## 2. `sol_memset_` Syscall Specification & `solanaSyscallSem` Compatibility -/
 
-/-- Exact byte-write specification of Solana's `sol_memset_` syscall for small constant lengths (`≤ 40` B),
-    required by `forwardOptPass`'s inline `sol_memset_` expansion. -/
+/-- Zero-length memset can be eliminated for every destination, including null. Nonempty
+    calls retain their trapping behavior until expansion carries a pointer-validity proof. -/
 def MemsetSyscallSpec {σ : Type} (sys : IRSyscallSem σ) : Prop :=
   ∀ (dst val len r4 r5 : UInt64) (mem : UInt64 → UInt8) (env : σ),
-    len.toNat ≤ 40 →
+    len.toNat = 0 →
     sys.call "sol_memset_" (dst, val, len, r4, r5) mem env =
       some (0, fun a =>
         if (a - dst).toNat < len.toNat then val.toUInt8 else mem a, env)
-
-private theorem sysMemset_loop_spec (dst val len : UInt64) (hLen : len.toNat ≤ 40) :
-    ∀ (i : Nat) (_hi : i ≤ len.toNat) (s : SvmState),
-      (sysMemset.loop dst val len i s).toMeta = s.toMeta ∧
-      ∀ a : UInt64,
-        (sysMemset.loop dst val len i s).mem a =
-          if len.toNat - i ≤ (a - dst).toNat ∧ (a - dst).toNat < len.toNat then val.toUInt8 else s.mem a := by
-  intro i
-  induction i with
-  | zero =>
-    intro hi s
-    refine ⟨rfl, fun a => ?_⟩
-    unfold sysMemset.loop
-    split
-    · omega
-    · rfl
-  | succ n ih =>
-    intro hi s
-    unfold sysMemset.loop
-    have hRec := ih (by omega) (s.writeU8 (dst + (len.toNat - (n + 1)).toUInt64) val.toUInt8)
-    refine ⟨hRec.1, fun a => ?_⟩
-    rw [hRec.2 a]
-    have hIdxLt : len.toNat - (n + 1) < 2 ^ 64 := by omega
-    have hOffToNat : ((len.toNat - (n + 1)).toUInt64).toNat = len.toNat - (n + 1) := by
-      change (len.toNat - (n + 1)) % 2 ^ 64 = len.toNat - (n + 1)
-      exact Nat.mod_eq_of_lt hIdxLt
-    have hEqIff : a = dst + (len.toNat - (n + 1)).toUInt64 ↔ (a - dst).toNat = len.toNat - (n + 1) := by
-      constructor
-      · intro heq; subst heq
-        have hsub : dst + (len.toNat - (n + 1)).toUInt64 - dst = (len.toNat - (n + 1)).toUInt64 := by
-          apply UInt64.toBitVec_inj.mp
-          rw [UInt64.toBitVec_sub, UInt64.toBitVec_add, BitVec.add_comm]
-          exact BitVec.add_sub_cancel _ _
-        rw [hsub, hOffToNat]
-      · intro hsub
-        have h1 : a - dst = (len.toNat - (n + 1)).toUInt64 := UInt64.toNat_inj.mp (by rw [hsub, hOffToNat])
-        have h2 := congrArg (dst + ·) h1
-        have h3 : dst + (a - dst) = a := by
-          apply UInt64.toBitVec_inj.mp
-          rw [UInt64.toBitVec_add, UInt64.toBitVec_sub, BitVec.add_comm]
-          exact BitVec.sub_add_cancel _ _
-        simpa [h3] using h2
-    by_cases hRange : len.toNat - n ≤ (a - dst).toNat ∧ (a - dst).toNat < len.toNat
-    · have hOuter : len.toNat - (n + 1) ≤ (a - dst).toNat ∧ (a - dst).toNat < len.toNat := by omega
-      simp [hRange, hOuter]
-    · simp only [hRange, ↓reduceIte]
-      unfold SvmState.writeU8; dsimp only
-      by_cases hCur : (a - dst).toNat = len.toNat - (n + 1)
-      · have hEq := hEqIff.mpr hCur
-        have hOuter : len.toNat - (n + 1) ≤ (a - dst).toNat ∧ (a - dst).toNat < len.toNat := by omega
-        rw [ite_eq_left_iff.mpr (fun hn => absurd hOuter hn), hEq, beq_self_eq_true]; rfl
-      · have hNe : a ≠ dst + (len.toNat - (n + 1)).toUInt64 := fun heq => hCur (hEqIff.mp heq)
-        have hNotOuter : ¬ (len.toNat - (n + 1) ≤ (a - dst).toNat ∧ (a - dst).toNat < len.toNat) := by omega
-        rw [beq_false_of_ne hNe]
-        simp only [Bool.false_eq_true, hNotOuter, ↓reduceIte]
 
 /-- **THEOREM (`solanaSyscallSem` satisfies `MemsetSyscallSpec`)**:
     `CompileProofs.solanaSyscallSem` (wrapping `LeanSVM.sysMemset`) satisfies `MemsetSyscallSpec`! -/
 theorem solanaSyscallSem_memsetSpec : MemsetSyscallSpec CompileProofs.solanaSyscallSem := by
   intro dst val len r4 r5 mem env hLen
-  unfold CompileProofs.solanaSyscallSem sysMemset
-  dsimp only
-  have ⟨hMeta, hMem⟩ := sysMemset_loop_spec dst val len hLen len.toNat (Nat.le_refl _) (SvmState.ofMemMeta mem env)
-  have hMetaEq : (sysMemset.loop dst val len len.toNat (SvmState.ofMemMeta mem env)).toMeta = env := by
-    rw [hMeta, SvmState.toMeta_ofMemMeta]
-  have hMemEq : (sysMemset.loop dst val len len.toNat (SvmState.ofMemMeta mem env)).mem =
-      fun a => if (a - dst).toNat < len.toNat then val.toUInt8 else mem a := by
-    funext a
-    have ha := hMem a
-    simp only [Nat.sub_self, Nat.zero_le, true_and, SvmState.mem_ofMemMeta] at ha
-    exact ha
-  rw [hMetaEq, hMemEq]
+  have hZero : len = 0 := UInt64.toNat_inj.mp hLen
+  subst len
+  simp [CompileProofs.solanaSyscallSem, sysMemset, sysMemset.loop,
+    SvmState.toMeta_ofMemMeta]
   rfl
 
 /-! ## 3. Unconditional Dead-Helper Elimination Soundness (`removeDeadHelpers_evalIRProg_sound`) -/

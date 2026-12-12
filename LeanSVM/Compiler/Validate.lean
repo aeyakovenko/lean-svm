@@ -152,6 +152,62 @@ def checkBlocksCFG (params : Array VReg) (blocks : List Block) : Bool :=
       | some tb => args.size == tb.params.size
       | none    => false
 
+/-- Total queue traversal. At most one new ID is queued for each edge, so the initial seed
+    count plus the edge count bounds the number of queue removals, including missing targets. -/
+private def visitReachable (edges : Std.HashMap BlockId (List BlockId)) :
+    Nat → Nat → Array (BlockId × Nat) → Std.HashSet BlockId → List BlockId → List BlockId
+  | 0, _, _, _, reached => reached
+  | steps + 1, cursor, queue, visited, reached =>
+    if h : cursor < queue.size then Id.run do
+      let (id, remaining) := queue[cursor]
+      let mut queue := queue
+      let mut visited := visited
+      let mut reached := reached
+      if remaining > 0 then
+        for target in edges.getD id [] do
+          if !visited.contains target then
+            visited := visited.insert target
+            reached := target :: reached
+            queue := queue.push (target, remaining - 1)
+      return visitReachable edges steps (cursor + 1) queue visited reached
+    else reached
+
+/-- Breadth-first CFG traversal, bounded by path length `fuel`. Each discovered ID is queued
+    once. The adjacency map and visited set give expected O(B + E) work for a whole CFG. -/
+def reachableBlockIds (blocks : List Block) (fuel : Nat) (seeds : List BlockId) : List BlockId := Id.run do
+  let mut edges : Std.HashMap BlockId (List BlockId) := {}
+  let mut steps := seeds.length
+  for blk in blocks do
+    let targets := blk.term.edges.map Prod.fst
+    steps := steps + targets.length
+    edges := edges.insert blk.id (targets ++ edges.getD blk.id [])
+  let mut visited : Std.HashSet BlockId := {}
+  let mut queue : Array (BlockId × Nat) := #[]
+  for id in seeds do
+    if !visited.contains id then
+      visited := visited.insert id
+      queue := queue.push (id, fuel)
+  return visitReachable edges steps 0 queue visited seeds
+
+/-- First reachable impossible branch, for both certification and diagnostics. -/
+def reachableUnreachBlock? (f : Func) : Option BlockId :=
+  let reached := reachableBlockIds f.blocks.toList f.blocks.size [0]
+  let visited : Std.HashSet BlockId := Std.HashSet.ofList reached
+  f.blocks.toList.findSome? fun blk =>
+    if visited.contains blk.id then
+      match blk.term with
+      | .unreach => some blk.id
+      | _ => none
+    else none
+
+/-- A reachable impossible branch is a compiler error, never an executable exit. -/
+def checkNoReachableUnreach (f : Func) : Bool :=
+  let reached := Std.HashSet.ofList (reachableBlockIds f.blocks.toList f.blocks.size [0])
+  f.blocks.toList.all fun blk =>
+    match blk.term with
+    | .unreach => !reached.contains blk.id
+    | _ => true
+
 /-- Check interprocedural `Program` CFG, entrypoint/helper role discipline, static IR stack bounds,
     and call-target integrity. -/
 def checkProgramCFG (prog : Program) : Bool :=
@@ -170,10 +226,12 @@ def checkProgramCFG (prog : Program) : Bool :=
   checkBlocksCFG prog.entry.params prog.entry.blocks.toList &&
   checkBlocksStackBounds (alignedBaseStack prog.entry.stackAllocBytes) prog.entry.blocks.toList &&
   checkCalls prog.entry &&
-  prog.helpers.toList.all fun h =>
+  (prog.helpers.toList.all fun h =>
     checkBlocksCFG h.params h.blocks.toList &&
     checkBlocksStackBounds (alignedBaseStack h.stackAllocBytes) h.blocks.toList &&
-    checkCalls h
+    checkCalls h)
+  && checkNoReachableUnreach prog.entry
+  && prog.helpers.toList.all checkNoReachableUnreach
 
 /-- True iff `v` is explicitly allocated in `alloc.locs` to a well-formed location. -/
 def vregLocValid (baseStackAligned totalStackBytes : Nat) (alloc : AllocResult) (v : VReg) : Bool :=

@@ -102,6 +102,7 @@ theorem counter_increment_overflow_rejected
     hw, ho0, ho1, ho2, ho3, hd, hi, hop, h10, h11, hmax, hovf, beq_self_eq_true,
     bne_iff_ne, ne_eq, not_true_eq_false, not_false_eq_true, decide_true, decide_false,
     Bool.false_eq_true, ↓reduceIte]
+  rfl
 
 /-- Formal theorem: Any account NOT owned by `progId` is unconditionally rejected with `Err.illegalOwner`. -/
 theorem counter_rejects_wrong_owner
@@ -113,6 +114,7 @@ theorem counter_rejects_wrong_owner
   unfold AccountView.isWritable AccountView.ownerPtr pubkeyEq rawLoadU8 rawLoadU64
   simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure, SolanaM.require, SolanaM.fail,
     hw, hne, bne_iff_ne, ne_eq, not_false_eq_true, Bool.false_eq_true, ↓reduceIte]
+  rfl
 
 open LeanSVM.Verify LeanSVM.Verify.ConstructiveAuto in
 /-- **Constructive liveness**: a valid owned writable 8-byte counter increments (`op = 1`) without

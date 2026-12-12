@@ -170,13 +170,13 @@ end VRange
 
 /-! ### Small Constant-Length `sol_memset_` Inline Expansion (`<= 5` stores) -/
 
-/-- Plan a sequence of `<= maxStores` immediate stores (`(MemSize, offset, imm32)`) that
-    writes `byte` to every byte in `[base, base + len)`, or `none` if `len` exceeds the budget.
-    Uses 8-byte `storeImm .b8` (`0` or `-1`) for `0x00`/`0xFF` (up to 40 bytes in 5 stores)
-    and 4-byte `storeImm .b4` for arbitrary constant bytes (up to 20 bytes in 5 stores). -/
+/-- Plan destination-independent memset elimination. Nonempty calls remain syscalls because
+    expansion must preserve a null destination fault. The store planner remains available
+    below for future expansions that carry a destination-validity proof. -/
 def planMemsetStores (byte : UInt8) (len : Nat) (maxStores : Nat := 5) :
     Option (List (SBPF.MemSize × Int16 × Int32)) :=
-  if len > 40 then none
+  -- Nonempty expansions need a proof that the destination is non-null.
+  if len > 0 then none
   else
     let rec go (rem off : Nat) (fuel : Nat) : Option (List (SBPF.MemSize × Int16 × Int32)) :=
       if rem == 0 then some []

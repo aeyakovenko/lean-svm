@@ -1661,7 +1661,7 @@ def ctrlInner (input : Ptr) : SolanaM Unit := do
   SolanaM.require (rc == 0) Err.invalidArgument
   if x == 0 then SolanaM.fail 12 else pure ()
 
-/-- `SolanaM.runEntry` entrypoint shape (`.err code st ↦ (code, st)` at the entry exit). -/
+/-- `SolanaM.runEntry` entrypoint shape, normalizing error zero to `Err.customBase` at the exit. -/
 def ctrlRunEntry (input : Ptr) (s : SvmState) : UInt64 × SvmState :=
   SolanaM.runEntry (ctrlInner input) s
 

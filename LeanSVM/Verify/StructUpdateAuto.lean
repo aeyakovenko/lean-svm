@@ -287,6 +287,8 @@ private theorem memcpy_loop (dst src len : Ptr) (i : Nat) (s : SvmState) :
     (h : sysMemset dst val len s = .ok () t) :
     ByteEffect dst len s t (dst.toNat + len.toNat ≤ 2 ^ 64) (fun _ => val.toUInt8) := by
   unfold sysMemset at h
+  split at h
+  · cases h
   rw [memset_loop] at h
   cases h
   obtain ⟨hm, hs, ht⟩ := loop_frame dst len (fun _ _ => val.toUInt8) len.toNat s (Nat.le_refl _)

@@ -153,10 +153,13 @@ decreasing_by
 
 /-- Formal theorem: `mulDiv64` rejects division by zero with `Err.arithmeticOverflow`. -/
 theorem mulDiv64_div_zero (a b : UInt64) (s : SvmState) :
-    SolanaM.runEntry (do let _ ← mulDiv64 a b 0; pure ()) s = (Err.arithmeticOverflow, s) := by
+    SolanaM.runEntry (do
+      let _ ← mulDiv64 a b 0
+      pure ()) s = (Err.arithmeticOverflow, s) := by
   unfold SolanaM.runEntry mulDiv64
   simp only [Bind.bind, SolanaM.bind, SolanaM.require, SolanaM.fail, bne_self_eq_false,
     Bool.false_eq_true, ↓reduceIte]
+  rfl
 
 /-- Formal theorem: `mulDiv64` on 32-bit operands computes exact `(a * b) / denom` without overflow. -/
 theorem mulDiv64_fast_exact (a b denom : UInt64) (s : SvmState)

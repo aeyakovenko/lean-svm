@@ -152,7 +152,10 @@ def compileEntrypointCertified (env : Environment) (entryName : Name) (opts : Co
   -- Stage 1b: Post-Lowering Structural & ABI Certification (`certifyLoweredProg`)
   let lowerValid := certifyLoweredProg prog
   if !lowerValid then
-    throw s!"[lean-svm] Post-lowering IR certification failed for {entryName} (certifyLoweredProg = false)"
+    let bad := (prog.entry :: prog.helpers.toList).findSome? fun f =>
+      (reachableUnreachBlock? f).map fun id => s!"{f.name}: reachable .unreach in block {id}"
+    let diag := bad.getD "certifyLoweredProg = false"
+    throw s!"[lean-svm] Post-lowering IR certification failed for {entryName} ({diag})"
 
   -- Stage 2: Certified SSA IR Optimization + Interprocedural Dead Helper Elimination
   let (optProg, optCert) := optimizeProgramWithCert prog

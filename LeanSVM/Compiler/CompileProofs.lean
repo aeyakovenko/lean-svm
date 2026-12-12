@@ -608,7 +608,7 @@ def evalSolanaStmts (helpers : List SolanaFunc) :
               evalSolanaStmts helpers fuel env1 rest s'
           else pure none
 
-/-- Exact `SolanaM` execution of a `SolanaFunc` returning `(rv, s')` (matching `SolanaM.runEntry` on `.err`!). -/
+/-- Raw-word execution of a `SolanaFunc`, preserving its explicit return and error payloads. -/
 def evalSolanaFunc (helpers : List SolanaFunc) (fuel : Nat) (fn : SolanaFunc) (argVals : List UInt64)
     (s0 : SvmState) : Option (UInt64 × SvmState) :=
   match evalSolanaStmts helpers fuel (initLocalEnv fn.numParams argVals) fn.body s0 with
@@ -960,38 +960,6 @@ private theorem emitZeroLocals_spec (k : Nat) (st : BuildSt) :
         · exact hZ r hIn
       · intro u hu
         rw [hPres u (Nat.lt_succ_of_lt hu)]; exact IRState.setVReg_ne irst st.nextVReg u 0 (Nat.ne_of_lt hu)
-
-private theorem evalIRProgStmts_cons_eq {σ : Type} (prog : Program) (sys : IRSyscallSem σ) (fuel : Nat)
-    (s : Stmt) (rest : List Stmt) (irst : IRState) (env : σ) :
-    evalIRProgBlocks.evalIRProgStmts prog sys fuel (s :: rest) irst env =
-      match s with
-      | .syscall dst? sym args =>
-        match sys.call sym (evalCallArgs irst args) irst.mem env with
-        | none => none
-        | some (rv, mem', env') =>
-          let irst1 := irst.setMem mem'
-          let irst2 := match dst? with | some d => irst1.setVReg d rv | none => irst1
-          evalIRProgBlocks.evalIRProgStmts prog sys fuel rest irst2 env'
-      | .call dst? fnLabel args =>
-        match findHelper? prog.helpers.toList fnLabel with
-        | none => none
-        | some hf =>
-          if args.size == hf.params.size then
-            let calleeSt := initFuncIRState hf (args.toList.map irst.vregs)
-              irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
-            match evalIRProgBlocks prog sys hf fuel 0 calleeSt env with
-            | .stuck => none
-            | .halted rv mem' env' =>
-              let irst1 := irst.setMem mem'
-              let irst2 := match dst? with | some d => irst1.setVReg d rv | none => irst1
-              evalIRProgBlocks.evalIRProgStmts prog sys fuel rest irst2 env'
-          else none
-      | _ =>
-        match evalIRStmt s irst with
-        | none => none
-        | some irst1 => evalIRProgBlocks.evalIRProgStmts prog sys fuel rest irst1 env := by
-  conv => lhs; unfold evalIRProgBlocks.evalIRProgStmts
-  rfl
 
 private theorem evalIRProgStmts_append {σ : Type} (prog : Program) (sys : IRSyscallSem σ) (fuel : Nat)
     (ss1 ss2 : List Stmt) (irst : IRState) (env : σ) :
@@ -3140,6 +3108,7 @@ theorem compileStmts_sound (sp : SolanaProg) (hHelpersWf : sp.helpers.all Solana
                   [.syscall rDst? sym argRegs] irst s.toMeta = some (irst2, meta1) := by
                 rw [evalIRProgStmts_cons_eq]
                 simp only [argRegs, ← hPackEq, hMem, hSys, evalIRProgBlocks.evalIRProgStmts, irst2, irst1]
+                rfl
               simp only [hStm, evalIRTerm, hMidBlkInF]
               have hSz : (nextArgs.toArray.size == midBlk.params.size) = true := by
                 simp [hNextArgsLen, ← Array.length_toList, hMidBlkP, midParams, hFR.1]
@@ -3319,6 +3288,7 @@ theorem compileStmts_sound (sp : SolanaProg) (hHelpersWf : sp.helpers.all Solana
                     rw [evalIRProgStmts_cons_eq]
                     simp only [hFindIR, hArSz, ↓reduceIte, argRegs, hArgsMapEq, hMem,
                       hCallMono, evalIRProgBlocks.evalIRProgStmts, irst2, irst1]
+                    rfl
                   rw [show blkE.stmts.toList = [.call rDst? fnLabel argRegs] from rfl, hStm]
                   dsimp only [blkE]
                   simp only [evalIRTerm, hMidBlkInF]

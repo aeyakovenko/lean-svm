@@ -447,22 +447,30 @@ theorem createProgramAddress (seedsPtr seedsLen programIdPtr addressPtr : UInt64
   intro s rc s' hok x hx
   unfold LeanSVM.createProgramAddress sysCreateProgramAddress at hok
   split at hok
-  · cases hok; rfl
+  · cases hok
   · split at hok
     · cases hok
     · split at hok
-      · cases hok; rfl
+      · cases hok
       · dsimp only at hok
         split at hok
+        · split at hok
+          · cases hok
+          · cases hok
+            have hout : x.toNat < addressPtr.toNat ∨ addressPtr.toNat + 32 ≤ x.toNat := by
+              unfold inSpan at hx
+              have h32u : (32 : UInt64).toNat = 32 := rfl
+              rw [h32u] at hx
+              omega
+            exact SvmState.writeBytes_mem_outside s addressPtr _ x
+              (by rw [Sha256.hash_length]
+                  exact hNoWrap)
+              (by rw [Sha256.hash_length]
+                  exact hout)
         · cases hok
-          have h32u : (32 : UInt64).toNat = 32 := rfl
-          have hout : x.toNat < addressPtr.toNat ∨ addressPtr.toNat + 32 ≤ x.toNat := by
-            unfold inSpan at hx; omega
-          exact SvmState.writeBytes_mem_outside s addressPtr _ x
-            (by rw [Sha256.hash_length]; exact hNoWrap) (by rw [Sha256.hash_length]; exact hout)
-        · cases hok; rfl
+          rfl
 
-/-- `tryFindProgramAddress` only ever writes within `[addressPtr, addressPtr + 32) ∪ {bumpPtr}`. -/
+/-- `tryFindProgramAddress` only ever writes within the address and bump spans. -/
 theorem tryFindProgramAddress (seedsPtr seedsLen programIdPtr addressPtr bumpPtr : UInt64)
     (hNoWrap : addressPtr.toNat + 32 ≤ 2 ^ 64) :
     WritesWithin (fun x => inSpan addressPtr 32 x ∨ inSpan bumpPtr 1 x)
@@ -470,30 +478,50 @@ theorem tryFindProgramAddress (seedsPtr seedsLen programIdPtr addressPtr bumpPtr
   intro s rc s' hok x hx
   unfold LeanSVM.tryFindProgramAddress sysTryFindProgramAddress at hok
   split at hok
-  · cases hok; rfl
-  · cases hDec : decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat with
-    | none =>
-      rw [hDec] at hok; unfold tryFindPdaDecoded at hok; cases hok; rfl
-    | some seedBytes =>
-      rw [hDec] at hok; unfold tryFindPdaDecoded at hok; dsimp only at hok
-      cases hFind : tryFindPda seedBytes (s.readBytes programIdPtr 32) with
-      | none =>
-        rw [hFind] at hok; unfold applyPdaResult at hok; cases hok; rfl
-      | some p =>
-        rw [hFind] at hok; unfold applyPdaResult at hok; cases hok
-        rcases tryFindPda_some_spec seedBytes (s.readBytes programIdPtr 32) hFind with
-          ⟨_, _, _, h32, _, _⟩
-        have h32u : (32 : UInt64).toNat = 32 := rfl
-        have h1u : (1 : UInt64).toNat = 1 := rfl
-        have hOutAddr : x.toNat < addressPtr.toNat ∨ addressPtr.toNat + 32 ≤ x.toNat := by
-          have hna : ¬ inSpan addressPtr 32 x := fun ha => hx (Or.inl ha)
-          unfold inSpan at hna; omega
-        have hNeBump : x ≠ bumpPtr := by
-          intro heq; subst heq
-          apply hx; right; unfold inSpan; rw [h1u]; omega
-        rw [SvmState.writeBytes_mem_outside (s.writeU8 bumpPtr p.2) addressPtr p.1 x
-              (by rw [h32]; exact hNoWrap) (by rw [h32]; exact hOutAddr)]
-        simp [SvmState.writeU8, hNeBump]
+  · cases hok
+  · split at hok
+    · cases hok
+    · split at hok
+      · cases hok
+        rfl
+      · rename_i seedBytes _ _
+        unfold tryFindPdaDecoded at hok
+        dsimp only at hok
+        cases hFind : tryFindPda seedBytes (s.readBytes programIdPtr 32) with
+        | none =>
+          rw [hFind] at hok
+          cases hok
+          rfl
+        | some p =>
+          rcases p with ⟨digest, bump⟩
+          rw [hFind] at hok
+          dsimp only [applyPdaResult] at hok
+          split at hok
+          · cases hok
+          · cases hok
+            rcases tryFindPda_some_spec seedBytes (s.readBytes programIdPtr 32) hFind with
+              ⟨_, _, _, h32, _, _⟩
+            have hOutAddr : x.toNat < addressPtr.toNat ∨ addressPtr.toNat + 32 ≤ x.toNat := by
+              have hna : ¬ inSpan addressPtr 32 x := fun ha => hx (Or.inl ha)
+              unfold inSpan at hna
+              have h32u : (32 : UInt64).toNat = 32 := rfl
+              rw [h32u] at hna
+              omega
+            have hNeBump : x ≠ bumpPtr := by
+              intro heq
+              subst heq
+              apply hx
+              right
+              unfold inSpan
+              have h1u : (1 : UInt64).toNat = 1 := rfl
+              rw [h1u]
+              omega
+            rw [SvmState.writeBytes_mem_outside (s.writeU8 bumpPtr bump) addressPtr digest x
+                  (by rw [h32]
+                      exact hNoWrap)
+                  (by rw [h32]
+                      exact hOutAddr)]
+            simp [SvmState.writeU8, hNeBump]
 
 /-- `getReturnData` only ever writes within `[dataOutPtr, dataOutPtr + len) ∪ [programIdOutPtr, programIdOutPtr + 32)`. -/
 theorem getReturnData (dataOutPtr len programIdOutPtr : UInt64)
@@ -735,27 +763,50 @@ theorem sysKeccak256 (valsPtr valsLen resultPtr : UInt64) :
 
 theorem createProgramAddress (seedsPtr seedsLen programIdPtr addressPtr : UInt64) :
     PreservesCpiTrace (LeanSVM.createProgramAddress seedsPtr seedsLen programIdPtr addressPtr) := by
-  intro s _ s' h; unfold LeanSVM.createProgramAddress sysCreateProgramAddress at h
+  intro s _ s' h
+  unfold LeanSVM.createProgramAddress sysCreateProgramAddress at h
   split at h
-  · cases h; rfl
+  · cases h
   · split at h
     · cases h
     · split at h
-      · cases h; rfl
-      · dsimp only at h; split at h <;> cases h <;> simp [writeBytes_cpiTrace]
+      · cases h
+      · dsimp only at h
+        split at h
+        · split at h
+          · cases h
+          · cases h
+            simp [writeBytes_cpiTrace]
+        · cases h
+          rfl
 
 theorem tryFindProgramAddress (seedsPtr seedsLen programIdPtr addressPtr bumpPtr : UInt64) :
     PreservesCpiTrace (LeanSVM.tryFindProgramAddress seedsPtr seedsLen programIdPtr addressPtr bumpPtr) := by
-  intro s _ s' h; unfold LeanSVM.tryFindProgramAddress sysTryFindProgramAddress at h
+  intro s _ s' h
+  unfold LeanSVM.tryFindProgramAddress sysTryFindProgramAddress at h
   split at h
-  · cases h; rfl
-  · cases hDec : decodeSignerSeedGroup s.mem seedsPtr seedsLen.toNat with
-    | none => rw [hDec] at h; unfold tryFindPdaDecoded at h; cases h; rfl
-    | some sb =>
-      rw [hDec] at h; unfold tryFindPdaDecoded at h; dsimp only at h
-      cases hFind : tryFindPda sb (s.readBytes programIdPtr 32) with
-      | none => rw [hFind] at h; unfold applyPdaResult at h; cases h; rfl
-      | some p => rw [hFind] at h; unfold applyPdaResult at h; cases h; simp [writeBytes_cpiTrace]
+  · cases h
+  · split at h
+    · cases h
+    · split at h
+      · cases h
+        rfl
+      · rename_i seedBytes _ _
+        unfold tryFindPdaDecoded at h
+        dsimp only at h
+        cases hFind : tryFindPda seedBytes (s.readBytes programIdPtr 32) with
+        | none =>
+          rw [hFind] at h
+          cases h
+          rfl
+        | some p =>
+          rcases p with ⟨digest, bump⟩
+          rw [hFind] at h
+          dsimp only [applyPdaResult] at h
+          split at h
+          · cases h
+          · cases h
+            simp [writeBytes_cpiTrace]
 
 end PreservesCpiTrace
 

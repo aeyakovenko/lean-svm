@@ -22,7 +22,8 @@ open LeanSVM
 
 namespace Examples.CpiKeyResolution
 
-@[noinline] private def invokeTransfer (sysProg : AccountView) (buf metas infos data metasLen infosLen : UInt64) :
+/-- Keep descriptor counts and stack-buffer provenance visible to the compiler's bounds check. -/
+@[inline] private def invokeTransfer (sysProg : AccountView) (buf metas infos data metasLen infosLen : UInt64) :
     SolanaM Unit := do
   LeanSVM.CPI.writeInstruction buf (AccountView.keyPtr sysProg) metas metasLen data 12
   let rc ← sysInvokeSignedC buf infos infosLen 0 0

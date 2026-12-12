@@ -1323,6 +1323,47 @@ where
         | none => none
         | some irst1 => evalIRProgStmts prog sys fuel rest irst1 env
 
+/-- Materialize the recursive evaluator equations in their defining module so downstream
+    proofs do not independently generate declarations with identical global names. -/
+theorem evalIRProgStmts_nil {σ : Type} (prog : Program) (sys : IRSyscallSem σ)
+    (fuel : Nat) (irst : IRState) (env : σ) :
+    evalIRProgBlocks.evalIRProgStmts prog sys fuel [] irst env = some (irst, env) := by
+  unfold evalIRProgBlocks.evalIRProgStmts
+  rfl
+
+theorem evalIRProgStmts_cons_eq {σ : Type} (prog : Program) (sys : IRSyscallSem σ) (fuel : Nat)
+    (s : Stmt) (rest : List Stmt) (irst : IRState) (env : σ) :
+    evalIRProgBlocks.evalIRProgStmts prog sys fuel (s :: rest) irst env =
+      match s with
+      | .syscall dst? sym args =>
+        match sys.call sym (evalCallArgs irst args) irst.mem env with
+        | none => none
+        | some (rv, mem', env') =>
+          let irst1 := irst.setMem mem'
+          let irst2 := match dst? with | some d => irst1.setVReg d rv | none => irst1
+          evalIRProgBlocks.evalIRProgStmts prog sys fuel rest irst2 env'
+      | .call dst? fnLabel args =>
+        match findHelper? prog.helpers.toList fnLabel with
+        | none => none
+        | some hf =>
+          if args.size == hf.params.size then
+            let calleeSt := initFuncIRState hf (args.toList.map irst.vregs)
+              irst.mem (irst.stackPtr + 4096) irst.rodataBase irst.rodataBytes
+            match evalIRProgBlocks prog sys hf fuel 0 calleeSt env with
+            | .stuck => none
+            | .halted rv mem' env' =>
+              let irst1 := irst.setMem mem'
+              let irst2 := match dst? with | some d => irst1.setVReg d rv | none => irst1
+              evalIRProgBlocks.evalIRProgStmts prog sys fuel rest irst2 env'
+          else none
+      | _ =>
+        match evalIRStmt s irst with
+        | none => none
+        | some irst1 => evalIRProgBlocks.evalIRProgStmts prog sys fuel rest irst1 env := by
+  conv =>
+    lhs
+    unfold evalIRProgBlocks.evalIRProgStmts
+
 /-- Top-level execution of a compiled `LeanSVM.Compiler.Program` entrypoint `prog.entry`
     starting at block `0` with Solana input pointer `inputPtr` in `r1`. -/
 def evalIRProg {σ : Type} (prog : Program) (sys : IRSyscallSem σ) (fuel : Nat)
