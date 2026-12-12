@@ -62,9 +62,22 @@ inductive LowerRule where
   | zeroFold | inline | helperCall | helperRet | argPack | fallibleRet | arithDiamond
   deriving DecidableEq, Repr
 
+/-- Exact resume-node index and source destination of an exposed inline frame. -/
+abbrev InlineSite := Option (Nat × MonoVar)
+
+/-- Finite continuation shape, independent of the hardware call depth. -/
+inductive KontMode where
+  | direct (site : InlineSite)
+  | loop (site : InlineSite) (dsts : List MonoVar)
+  deriving DecidableEq
+
+def KontMode.site : KontMode → InlineSite
+  | .direct i | .loop i _ => i
+
 /-- One certificate node: a source code point related to an IR program point.
     `jpMap` lists the active source join points (variable ↦ certificate node of the join body),
-    `callDepth? = some d` pins the number of pending source call frames at this node. -/
+    `callDepth? = some d` pins the number of pending hardware call frames at this node.
+    `kont` records inline returns and arbitrarily many trivial source tail frames. -/
 structure LowerNode where
   id         : Nat
   srcCode    : MonoCode
@@ -74,6 +87,7 @@ structure LowerNode where
   callDepth? : Option Nat
   rule       : LowerRule
   succs      : List Nat
+  kont       : KontMode := .direct none
 
 /-- Binds a source declaration to a target helper (by `Func.labelPrefix`) and its entry node. -/
 structure HelperBinding where
@@ -227,8 +241,9 @@ instance (ctx : LowerCtx) (r : VReg) (roots : List (MonoVar × Nat)) :
     node whose source code is the frame body, located right after the caller's pending `.call`
     statement, and whose saved variables (all but the call destination) match the frame's
     captured environment and whose saved join points are related to the node's `jpMap`. -/
-inductive KontRel (ctx : LowerCtx) (x : Input) : MonoKont → List CallFrameRel → List IRCursor → Prop
-  | nil : KontRel ctx x [] [] []
+inductive KontRel (ctx : LowerCtx) (x : Input) :
+    KontMode → MonoKont → List CallFrameRel → List IRCursor → Prop
+  | nil : KontRel ctx x (.direct none) [] [] []
   | cons {dst : MonoVar} {body : MonoCode} {e0 : MonoEnv} {k : MonoKont} {fr : CallFrameRel}
       {ks : List CallFrameRel} {c : IRCursor} {cs : List IRCursor} {l : String}
       {a : Array VReg} {rest : List Stmt} {n' : LowerNode} :
@@ -246,7 +261,51 @@ inductive KontRel (ctx : LowerCtx) (x : Input) : MonoKont → List CallFrameRel 
       (∀ p ∈ n'.varMap, p.1 = dst → ∃ r, fr.dst? = some r ∧ p.2 = .reg r) →
       (∀ r, fr.dst? = some r →
         (∀ p ∈ n'.varMap, p.1 ≠ dst → avoids r p.2 = true) ∧ jpProtected ctx r n'.jpMap) →
-      KontRel ctx x k ks cs → KontRel ctx x (.call dst body e0 :: k) (fr :: ks) (c :: cs)
+      KontRel ctx x n'.kont k ks cs →
+      KontRel ctx x (.direct none) (.call dst body e0 :: k) (fr :: ks) (c :: cs)
+  | inline {j : Nat} {dst : MonoVar} {body : MonoCode} {e0 : MonoEnv}
+      {k : MonoKont} {ks : List CallFrameRel} {cs : List IRCursor} {t : LowerNode} :
+      ctx.cert.nodes[j]? = some t → t.srcCode = body → t.jpMap = [] →
+      (∀ d, t.callDepth? = some d → ks.length = d) →
+      (∀ p ∈ t.varMap, p.1 ≠ dst →
+        ∃ v, e0.vars p.1 = some v ∧ ∀ st, p.2.Matches st v) →
+      KontRel ctx x t.kont k ks cs →
+      KontRel ctx x (.direct (some (j, dst))) (.call dst body e0 :: k) ks cs
+  | lift {i : InlineSite} {ds : List MonoVar} {k : MonoKont}
+      {ks : List CallFrameRel} {cs : List IRCursor} :
+      KontRel ctx x (.direct i) k ks cs → KontRel ctx x (.loop i ds) k ks cs
+  | tail {i : InlineSite} {ds : List MonoVar} {dst : MonoVar} {e0 : MonoEnv}
+      {k : MonoKont} {ks : List CallFrameRel} {cs : List IRCursor} :
+      dst ∈ ds → KontRel ctx x (.loop i ds) k ks cs →
+      KontRel ctx x (.loop i ds) (.call dst (.ret dst) e0 :: k) ks cs
+
+/-- Ordinary edges preserve continuation mode and may forget the hardware depth. -/
+abbrev Flow (n s : LowerNode) : Prop :=
+  s.kont = n.kont ∧ (s.callDepth? = none ∨ s.callDepth? = n.callDepth?)
+
+theorem Flow.move {n s : LowerNode} {ctx : LowerCtx} {x : Input}
+    {k : MonoKont} {ks : List CallFrameRel} {cs : List IRCursor}
+    (h : Flow n s) (hk : KontRel ctx x n.kont k ks cs) :
+    KontRel ctx x s.kont k ks cs := by
+  rw [h.1]
+  exact hk
+
+theorem Flow.depth {n s : LowerNode} {ks : List CallFrameRel}
+    (h : Flow n s) (hd : ∀ d, n.callDepth? = some d → ks.length = d) :
+    ∀ d, s.callDepth? = some d → ks.length = d := by
+  intro d hs
+  rcases h.2 with he | he
+  · simp [he] at hs
+  · exact hd d (he ▸ hs)
+
+theorem KontRel.start {ctx : LowerCtx} {x : Input} {m : KontMode} {i : InlineSite}
+    {k : MonoKont} {ks : List CallFrameRel} {cs : List IRCursor}
+    (he : m.site = i) (h : KontRel ctx x (.direct i) k ks cs) :
+    KontRel ctx x m k ks cs := by
+  subst i
+  cases m with
+  | direct => exact h
+  | loop => exact .lift h
 
 /-- State correspondence at node `n`: the source runs exactly `n.srcCode` with continuation
     related to the call-frame stack `ks` / caller cursors `cs`, the IR cursor `ic` sits at
@@ -256,7 +315,7 @@ inductive KontRel (ctx : LowerCtx) (x : Input) : MonoKont → List CallFrameRel 
 def StateRel (ctx : LowerCtx) (n : LowerNode) (ks : List CallFrameRel) (x : Input)
     (ms : MonoState) (ic : IRCursor) (cs : List IRCursor) : Prop :=
   ∃ code env k mc, ms = .running code env k mc ∧ code = n.srcCode ∧
-    KontRel ctx x k ks cs ∧ (∀ d, n.callDepth? = some d → ks.length = d) ∧
+    KontRel ctx x n.kont k ks cs ∧ (∀ d, n.callDepth? = some d → ks.length = d) ∧
     n.irLoc.func? ctx.target = some ic.func ∧ ic.bid = n.irLoc.blockId ∧
     (∃ blk, findBlock? ic.func.blocks.toList ic.bid = some blk ∧
       ic.stmts = blk.stmts.toList.drop n.irLoc.stmtIdx) ∧
@@ -518,10 +577,14 @@ theorem NodeSimulation.toFor {ctx : LowerCtx} {n : LowerNode}
 def RuleSound (check : LowerCtx → LowerNode → Bool) : Prop :=
   ∀ ctx n, check ctx n = true → NodeSimulation ctx n
 
-theorem KontRel.nil_left {ctx : LowerCtx} {x : Input} {ks : List CallFrameRel} {cs : List IRCursor}
-    (h : KontRel ctx x [] ks cs) : ks = [] ∧ cs = [] := by
-  cases h
-  exact ⟨rfl, rfl⟩
+theorem KontRel.nil_left {ctx : LowerCtx} {x : Input}
+    {ks : List CallFrameRel} {cs : List IRCursor} {m : KontMode}
+    (h : KontRel ctx x m [] ks cs) : ks = [] ∧ cs = [] := by
+  cases h with
+  | nil => exact ⟨rfl, rfl⟩
+  | lift h =>
+    cases h
+    exact ⟨rfl, rfl⟩
 
 /-- A related state that halts has an empty continuation, hence an empty frame and caller stack. -/
 theorem StateRel.halt_nil {ctx : LowerCtx} {n : LowerNode} {ks : List CallFrameRel} {x : Input}

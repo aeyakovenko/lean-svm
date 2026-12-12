@@ -72,7 +72,7 @@ def checkMemory (ctx : LowerCtx) (n : LowerNode) : Bool :=
     | none => false
     | some s => decide (fn = a.name ∧ findDecl ctx.source fn = none ∧ a.operands n.varMap args ∧
         s.srcCode = body ∧ s.irLoc = { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 1 } ∧
-        (s.callDepth? = none ∨ s.callDepth? = n.callDepth?) ∧
+        (Flow n s) ∧
         (dst, a.rep) ∈ s.varMap ∧ (∀ q ∈ s.jpMap, q ∈ n.jpMap) ∧
         (a.load = true → jpProtected ctx a.reg s.jpMap) ∧
         ∀ p ∈ s.varMap, if p.1 = dst then p.2 = a.rep else
@@ -254,11 +254,7 @@ theorem checkMemory_sound_observable (ctx : LowerCtx) (n : LowerNode)
           obtain ⟨rest, hrest, hseg⟩ := access_run ha ic blk hf hb hblk hstmts
           refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
           refine ⟨body, env.bind dst (a.result ic.st mc), k, a.machine ic.st mc, rfl,
-            hbody.symm, hk, ?_, ?_, ?_, ⟨blk, hblk, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
-          · intro d hs
-            rcases hdepth with he | he
-            · simp [he] at hs
-            · exact hd d (he ▸ hs)
+            hbody.symm, hdepth.move hk, hdepth.depth hd, ?_, ?_, ⟨blk, hblk, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
           · simpa [hloc, IRLoc.func?] using hf
           · simpa [hloc] using hb
           · simpa [hloc] using hrest.symm

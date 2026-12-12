@@ -217,7 +217,7 @@ def checkRodataGet (ctx : LowerCtx) (n : LowerNode) : Bool :=
                                   tableCertOf ctx.target off bytes.size (rodataStride sz) &&
                                   !(findDecl ctx.source fn).isSome &&
                                   decide (s.srcCode = body) &&
-                                  decide (s.callDepth? = none ∨ s.callDepth? = n.callDepth?) &&
+                                  decide (Flow n s) &&
                                   decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&
                                   decide (s.irLoc.helperLabel? = n.irLoc.helperLabel?) &&
                                   decide (s.irLoc.blockId = bJoinBlk.id) &&
@@ -441,7 +441,7 @@ theorem checkRodataGet_sound : RuleSound checkRodataGet := by
                                     and_assoc] at h
                                   obtain ⟨hterm0, hstmtEnd, hinP, hszI, hrIdxI, hlenI, hinTerm, hoobP,
                                     hzVal, hoobTerm, heid, hmod, -, hlenMax, -, -, -, hbytes, -, hnoDecl,
-                                    hbody, hdepth, hjpsub, hhelper, hjoinId, hstmtIdx, -,
+                                    hbody, hkont, hdepth, hjpsub, hhelper, hjoinId, hstmtIdx, -,
                                     hjpv, hjpz, hjpr, hvars⟩ := h
                                   have hdrop : b0.stmts.toList.drop n.irLoc.stmtIdx = [] := by
                                     simp [hstmtEnd]
@@ -580,12 +580,8 @@ theorem checkRodataGet_sound : RuleSound checkRodataGet := by
                                           StackSegs.of_segs hseg cs, ?_⟩
                                         refine ⟨body,
                                           env.bind dst (.scalar (rodataLoadVal bytes sz 0 (bytes.size / rodataStride sz)
-                                            (ic.st.vregs rIdx))), k, mc, rfl, hbody.symm, hk, ?_,
-                                          ?_, ?_, ?_, ?_, hh, ?_, ?_, ?_, ?_⟩
-                                        · intro d hs
-                                          rcases hdepth with he | he
-                                          · simp [he] at hs
-                                          · exact hd d (he ▸ hs)
+                                            (ic.st.vregs rIdx))), k, mc, rfl, hbody.symm, Flow.move ⟨hkont, hdepth⟩ hk,
+                                          Flow.depth ⟨hkont, hdepth⟩ hd, ?_, ?_, ?_, ?_, hh, ?_, ?_, ?_, ?_⟩
                                         · simp only [IRLoc.func?, hhelper]
                                           exact hf
                                         · exact hjoinId.symm
@@ -653,12 +649,8 @@ theorem checkRodataGet_sound : RuleSound checkRodataGet := by
                                           StackSegs.of_segs hseg cs, ?_⟩
                                         refine ⟨body,
                                           env.bind dst (.scalar (rodataLoadVal bytes sz 0 (bytes.size / rodataStride sz)
-                                            (ic.st.vregs rIdx))), k, mc, rfl, hbody.symm, hk, ?_,
-                                          ?_, ?_, ?_, ?_, hh, ?_, ?_, ?_, ?_⟩
-                                        · intro d hs
-                                          rcases hdepth with he | he
-                                          · simp [he] at hs
-                                          · exact hd d (he ▸ hs)
+                                            (ic.st.vregs rIdx))), k, mc, rfl, hbody.symm, Flow.move ⟨hkont, hdepth⟩ hk,
+                                          Flow.depth ⟨hkont, hdepth⟩ hd, ?_, ?_, ?_, ?_, hh, ?_, ?_, ?_, ?_⟩
                                         · simp only [IRLoc.func?, hhelper]
                                           exact hf
                                         · exact hjoinId.symm

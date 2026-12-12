@@ -493,7 +493,7 @@ def checkArithmeticDiamond (ctx : LowerCtx) (n : LowerNode) : Bool :=
       | some p =>
         decide (ValueRel n.varMap a0 (.reg p.rNum)) && decide (ValueRel n.varMap a1 (.reg p.rDen)) &&
         decide (∃ q ∈ s.varMap, q.1 = dst) && decide (s.srcCode = body) &&
-        decide (s.callDepth? = none ∨ s.callDepth? = n.callDepth?) &&
+        decide (Flow n s) &&
         decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&
         p.written.all (fun r => decide (jpProtected ctx r s.jpMap)) &&
         s.varMap.all (fun q =>
@@ -579,12 +579,8 @@ theorem checkArithmeticDiamond_sound : RuleSound checkArithmeticDiamond := by
                 rfl
               rw [this, hf', hF]
             refine ⟨j, by simp [hsucc], s, ks, ic', cs, hs, StackSegs.of_segs hsegs cs, ?_⟩
-            refine ⟨body, env.bind dst _, k, mc, rfl, hbody.symm, hk, ?_, hfs, ?_,
+            refine ⟨body, env.bind dst _, k, mc, rfl, hbody.symm, hdepth.move hk, hdepth.depth hd, hfs, ?_,
               ⟨jb, ?_, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩
-            · intro d hs'
-              rcases hdepth with he | he
-              · simp [he] at hs'
-              · exact hd d (he ▸ hs')
             · rw [hloc, hb']
             · rw [hf', hb']
               exact hj

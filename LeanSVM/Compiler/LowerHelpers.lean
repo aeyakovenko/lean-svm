@@ -46,7 +46,7 @@ def checkHelperCall (ctx : LowerCtx) (n : LowerNode) : Bool :=
       decide (hf.isEntry = false ∧ decl.params.length = args.length ∧ regs.size = hf.params.size ∧
       c.srcCode = decl.body ∧ c.irLoc = ⟨some lbl, 0, 0⟩ ∧
       (c.callDepth? = none ∨ c.callDepth? = n.callDepth?.map (· + 1)) ∧
-      c.jpMap = [] ∧ resumeSafe ctx n s dst rd ∧
+      c.jpMap = [] ∧ c.kont.site = none ∧ Flow n s ∧ resumeSafe ctx n s dst rd ∧
       (∀ p ∈ decl.params, ∃ e ∈ c.varMap, e.1 = p) ∧
       (∀ p ∈ n.varMap, p.1 ≠ dst → p ∈ s.varMap) ∧ n.jpMap = s.jpMap) &&
       c.varMap.all (fun p => match p.2 with
@@ -98,7 +98,7 @@ theorem checkHelperCall_sound : RuleSound checkHelperCall := by
     all_goals try contradiction
     rename_i im him
     simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
-    obtain ⟨⟨_, _, harity, hsize, hbody, hloc, hdepth, hj, hresume, _⟩, hv⟩ := h
+    obtain ⟨⟨_, _, harity, hsize, hbody, hloc, hdepth, hj, hcsite, hflow, hresume, _⟩, hv⟩ := h
     intro ks x ms ic cs hrel
     obtain ⟨code, env, k, mc, hms, he, hk, hd, hfunc, hb,
       ⟨blk, hblock, hstmts⟩, hm, hh, hsp, hro, hvars, hjps⟩ := hrel
@@ -123,8 +123,9 @@ theorem checkHelperCall_sound : RuleSound checkHelperCall := by
       rcases hresume.2.2.1 with hz | hz
       · simp [hz] at heq
       · exact hd d (hz ▸ heq)
-    have hk' : KontRel ctx x (.call dst body env :: k)
+    have hk' : KontRel ctx x c.kont (.call dst body env :: k)
         (⟨jr, rd⟩ :: ks) (ic :: cs) := by
+      apply KontRel.start hcsite
       apply KontRel.cons hcall' hs
       · simpa [resumeSafe, hcode] using hresume.1
       · simpa [hresume.2.1, IRLoc.func?] using hfunc
@@ -143,7 +144,7 @@ theorem checkHelperCall_sound : RuleSound checkHelperCall := by
       · intro r hr
         have hr' : rd = some r := hr
         exact hresume.2.2.2.2.2.2 r (by simp [hr'])
-      · exact hk
+      · exact hflow.move hk
     subst ms
     rw [he, hcode]
     refine ⟨?_, ?_⟩
@@ -213,7 +214,7 @@ def returnSite? (ctx : LowerCtx) (n : LowerNode) (v : MonoVar) : Option (VReg ×
 /-- Dynamic return edges conservatively cover every certificate node. The saved frame selects
     the actual resume node. The call depth must be pinned and positive. -/
 def checkHelperReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  n.rule == .helperRet && n.irLoc.helperLabel?.isSome &&
+  n.rule == .helperRet && decide (n.kont = .direct none) && n.irLoc.helperLabel?.isSome &&
   (match n.irLoc.func? ctx.target with | some hf => hf.isEntry == false | none => false) &&
   (match n.callDepth? with | some (_ + 1) => true | _ => false) &&
   (List.range ctx.cert.nodes.size).all (n.succs.contains ·) &&
@@ -265,7 +266,7 @@ private theorem return_run {ctx : LowerCtx} {n : LowerNode} {v : MonoVar} {r : V
 theorem checkHelperReturn_sound : RuleSound checkHelperReturn := by
   intro ctx n h
   simp only [checkHelperReturn, Bool.and_eq_true, List.all_eq_true] at h
-  obtain ⟨⟨⟨⟨⟨_, _⟩, _⟩, hdepth⟩, hedges⟩, h⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨_, hmode⟩, _⟩, _⟩, hdepth⟩, hedges⟩, h⟩ := h
   have hpositive : ∃ d, n.callDepth? = some (d + 1) := by
     cases heq : n.callDepth? with
     | none => simp [heq] at hdepth
@@ -280,6 +281,7 @@ theorem checkHelperReturn_sound : RuleSound checkHelperReturn := by
     intro ks x ms ic cs hrel
     obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb,
       ⟨blk, hblk, hstmts⟩, hm, hh, hsp, hro, hv, hj⟩ := hrel
+    rw [of_decide_eq_true hmode] at hk
     obtain ⟨ce, rv, heval, hseg, hret⟩ := return_run hsite ic blk hf hb hblk hstmts hv
     subst ms
     rw [hc, hcode]
@@ -347,13 +349,13 @@ def incTarget : Program :=
     helpers := #[incFunc], rodata := ByteArray.empty }
 def callNode : LowerNode :=
   ⟨0, .letBind 2 (.app `inc [.var 1]) (.ret 2), ⟨none, 0, 1⟩,
-    [(1, .reg 1)], [], some 0, .helperCall, [1, 2]⟩
+    [(1, .reg 1)], [], some 0, .helperCall, [1, 2], .direct none⟩
 def calleeNode : LowerNode :=
-  ⟨1, incBody, ⟨some "inc", 0, 0⟩, [(10, .reg 3)], [], some 1, .arith, [3]⟩
+  ⟨1, incBody, ⟨some "inc", 0, 0⟩, [(10, .reg 3)], [], some 1, .arith, [3], .direct none⟩
 def resumeNode : LowerNode :=
-  ⟨2, .ret 2, ⟨none, 0, 2⟩, [(2, .reg 2), (1, .reg 1)], [], some 0, .ret, []⟩
+  ⟨2, .ret 2, ⟨none, 0, 2⟩, [(2, .reg 2), (1, .reg 1)], [], some 0, .ret, [], .direct none⟩
 def returnNode : LowerNode :=
-  ⟨3, .ret 11, ⟨some "inc", 0, 1⟩, [(11, .reg 4)], [], some 1, .helperRet, [0, 1, 2, 3]⟩
+  ⟨3, .ret 11, ⟨some "inc", 0, 1⟩, [(11, .reg 4)], [], some 1, .helperRet, [0, 1, 2, 3], .direct none⟩
 def incCtx : LowerCtx :=
   ⟨incSource, [], incTarget, ⟨#[callNode, calleeNode, resumeNode, returnNode], 0, #[⟨`inc, "inc", 1⟩]⟩⟩
 theorem inc_checked : checkMonoProgram incSource = true ∧

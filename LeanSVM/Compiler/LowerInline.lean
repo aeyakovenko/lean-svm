@@ -1,0 +1,1012 @@
+import LeanSVM.Compiler.LowerControl
+import LeanSVM.Compiler.LowerScalar
+import LeanSVM.Compiler.LowerHelpers
+import LeanSVM.Compiler.LowerReturn
+
+/-! Step 17: finite continuation modes for direct inlining and unbounded tail recursion. -/
+
+namespace LeanSVM.Compiler.LowerInline
+
+open LeanSVM LeanSVM.SBPF LeanSVM.Compiler LeanSVM.Compiler.Proofs
+open LeanSVM.Compiler.LowerProofs LeanSVM.Compiler.LowerSource
+open LeanSVM.Compiler.LowerSemantics LeanSVM.Compiler.LowerObservation
+open LeanSVM.Compiler.LowerIRBridge LeanSVM.Compiler.LowerCertificate
+open LeanSVM.Compiler.LowerValue LeanSVM.Compiler.LowerLayout
+
+attribute [local instance] instDecidableEqVarRep instDecidableEqMonoCode
+
+def stable : VarRep → Bool
+  | .constScalar _ | .constNat _ | .erased => true
+  | _ => false
+
+theorem stable_sound {r : VarRep} {v : MonoVal} {st : IRState}
+    (h : stable r = true) (hm : r.Matches st v) : ∀ st', r.Matches st' v := by
+  intro st'
+  cases r
+  all_goals cases v
+  all_goals first | contradiction | exact hm
+
+def checkUnique (m : VarMap) : Bool :=
+  m.all (fun p => m.all (fun q => decide (p.1 ≠ q.1 ∨ p.2 = q.2)))
+
+theorem lookup_mem {m : VarMap} {k : MonoVar} {r : VarRep}
+    (h : m.lookup? k = some r) : (k, r) ∈ m := by
+  unfold VarMap.lookup? at h
+  obtain ⟨p, hp, heq⟩ := Option.map_eq_some_iff.mp h
+  have hp' := List.mem_of_find?_eq_some hp
+  have hx := List.find?_some hp
+  have hx' : p.1 = k := by simpa using hx
+  have heq' : p = (k, r) := Prod.ext hx' heq
+  exact heq' ▸ hp'
+
+theorem lookup_eq_of_mem {m : VarMap} (hu : checkUnique m = true)
+    {p : MonoVar × VarRep} (hp : p ∈ m) : m.lookup? p.1 = some p.2 := by
+  induction m with
+  | nil => simp at hp
+  | cons q m ih =>
+    have hu' : checkUnique m = true := by
+      simp only [checkUnique, List.all_eq_true] at hu ⊢
+      intro x hx y hy
+      exact hu x (List.mem_cons_of_mem q hx) y (List.mem_cons_of_mem q hy)
+    have huniq : p.1 = q.1 → p.2 = q.2 := by
+      intro hkey
+      have hall := List.all_eq_true.mp hu p hp
+      have hdec := of_decide_eq_true (List.all_eq_true.mp hall q List.mem_cons_self)
+      cases hdec with
+      | inl hne => exact absurd hkey hne
+      | inr heq => exact heq
+    rcases List.mem_cons.mp hp with rfl | hpm
+    · unfold VarMap.lookup?
+      simp
+    ·
+      by_cases hkey : q.1 = p.1
+      · unfold VarMap.lookup?
+        simp [hkey, huniq hkey.symm]
+      · have h1 := ih hu' hpm
+        have hbeq : (q.1 == p.1) = false := by simp [hkey]
+        have hgoal : VarMap.lookup? (q :: m) p.1 = VarMap.lookup? m p.1 := by
+          unfold VarMap.lookup?
+          simp [hbeq]
+        rw [hgoal]
+        exact h1
+
+/-- Environment untouched by a `bindAll` whose parameter list omits the variable. -/
+theorem bindAll_not_mem {e : MonoEnv} {ps : List MonoVar} {xs : List MonoVal} {e' : MonoEnv}
+    (h : bindAll e ps xs = some e') {p : MonoVar} (hp : p ∉ ps) : e'.vars p = e.vars p := by
+  induction ps generalizing e xs with
+  | nil =>
+    cases xs with
+    | nil =>
+      simp [bindAll] at h
+      subst h
+      rfl
+    | cons x xs => simp [bindAll] at h
+  | cons q ps ih =>
+    cases xs with
+    | nil => simp [bindAll] at h
+    | cons x xs =>
+      simp only [bindAll] at h
+      have hpq : p ≠ q := fun he => hp (he ▸ List.mem_cons_self)
+      have hp' : p ∉ ps := fun hm => hp (List.mem_cons_of_mem q hm)
+      have h1 := ih (e := e.bind q x) h hp'
+      simp only [MonoEnv.bind, hpq, ↓reduceIte] at h1
+      exact h1
+
+/-- The value bound at an index by `bindAll` (parameters are distinct). -/
+theorem bindAll_getElem {e : MonoEnv} {ps : List MonoVar} {xs : List MonoVal} {e' : MonoEnv}
+    (hn : ps.Nodup) (h : bindAll e ps xs = some e') :
+    ∀ (i : Nat) {p : MonoVar} {v : MonoVal}, ps[i]? = some p → xs[i]? = some v →
+      e'.vars p = some v := by
+  induction ps generalizing e xs with
+  | nil =>
+    intro i p v hp _
+    simp at hp
+  | cons q ps ih =>
+    cases xs with
+    | nil =>
+      intro i p v hp hx
+      simp at hx
+    | cons x xs =>
+      intro i p v hp hx
+      simp only [bindAll] at h
+      have hn' := List.nodup_cons.mp hn
+      cases i with
+      | zero =>
+        simp only [List.getElem?_cons_zero, Option.some.injEq] at hp hx
+        subst hp
+        subst hx
+        have h1 := bindAll_not_mem h hn'.1
+        rw [h1]
+        simp [MonoEnv.bind]
+      | succ i =>
+        simp only [List.getElem?_cons_succ] at hp hx
+        exact ih hn'.2 h i hp hx
+
+/-- Decomposition of a successful evaluation of a cons atom list. -/
+theorem evalAtoms_cons_some {e : MonoEnv} {a : MonoAtom} {as : List MonoAtom}
+    {xs : List MonoVal} (h : evalAtoms e (a :: as) = some xs) :
+    ∃ x ys, xs = x :: ys ∧ evalAtom e a = some x ∧ evalAtoms e as = some ys := by
+  cases ha : evalAtom e a with
+  | none => simp [evalAtoms, ha] at h
+  | some x =>
+    cases has : evalAtoms e as with
+    | none => simp [evalAtoms, ha, has] at h
+    | some ys =>
+      refine ⟨x, ys, ?_, rfl, rfl⟩
+      simp [evalAtoms, ha, has] at h
+      exact h.symm
+
+/-- Evaluated atoms have the same length as the atom list. -/
+theorem evalAtoms_length {e : MonoEnv} {as : List MonoAtom} {xs : List MonoVal}
+    (h : evalAtoms e as = some xs) : xs.length = as.length := by
+  induction as generalizing xs with
+  | nil =>
+    simp [evalAtoms] at h
+    subst h
+    rfl
+  | cons a as ih =>
+    obtain ⟨x, ys, rfl, _, hys⟩ := evalAtoms_cons_some h
+    simp only [List.length_cons]
+    rw [ih hys]
+
+/-- The value evaluated at an index by `evalAtoms`. -/
+theorem evalAtoms_getElem {e : MonoEnv} {as : List MonoAtom} {xs : List MonoVal}
+    (h : evalAtoms e as = some xs) :
+    ∀ (i : Nat) {a : MonoAtom} {v : MonoVal}, as[i]? = some a → xs[i]? = some v →
+      evalAtom e a = some v := by
+  induction as generalizing xs with
+  | nil =>
+    intro i a v ha _
+    simp at ha
+  | cons b as ih =>
+    obtain ⟨x, ys, rfl, hb, hys⟩ := evalAtoms_cons_some h
+    intro i a v ha hx
+    cases i with
+    | zero =>
+      simp only [List.getElem?_cons_zero, Option.some.injEq] at ha hx
+      subst ha
+      subst hx
+      exact hb
+    | succ i =>
+      simp only [List.getElem?_cons_succ] at ha hx
+      exact ih hys i ha hx
+
+/-- The representation assigned to each parameter by a callee-entry map. -/
+def checkParams (cm sm : VarMap) : List MonoVar → List MonoAtom → Bool
+  | [], [] => true
+  | p :: ps, a :: as =>
+    (match sm.lookup? p with
+    | none => false
+    | some r => decide (ValueRel cm a r)) && checkParams cm sm ps as
+  | _, _ => false
+
+theorem checkParams_length {cm sm : VarMap} {ps : List MonoVar} {as : List MonoAtom}
+    (h : checkParams cm sm ps as = true) : ps.length = as.length := by
+  induction ps generalizing as with
+  | nil =>
+    cases as with
+    | nil => rfl
+    | cons a as => simp [checkParams] at h
+  | cons p ps ih =>
+    cases as with
+    | nil => simp [checkParams] at h
+    | cons a as =>
+      simp only [checkParams] at h
+      obtain ⟨_, htail⟩ := Bool.and_eq_true_iff.mp h
+      simp only [List.length_cons, ih htail]
+
+theorem checkParams_getElem {cm sm : VarMap} {ps : List MonoVar} {as : List MonoAtom}
+    (h : checkParams cm sm ps as = true) :
+    ∀ (i : Nat) {p : MonoVar} {a : MonoAtom}, ps[i]? = some p → as[i]? = some a →
+      ∃ r, sm.lookup? p = some r ∧ ValueRel cm a r := by
+  induction ps generalizing as with
+  | nil =>
+    intro i p a hp _
+    simp at hp
+  | cons q ps ih =>
+    cases as with
+    | nil =>
+      intro i p a hp ha
+      simp at ha
+    | cons b as =>
+      intro i p a hp ha
+      simp only [checkParams] at h
+      obtain ⟨hhead, htail⟩ := Bool.and_eq_true_iff.mp h
+      cases i with
+      | zero =>
+        simp only [List.getElem?_cons_zero, Option.some.injEq] at hp ha
+        subst hp
+        subst ha
+        cases hl : sm.lookup? q with
+        | none => simp [hl] at hhead
+        | some r =>
+          rw [hl] at hhead
+          exact ⟨r, rfl, of_decide_eq_true hhead⟩
+      | succ i =>
+        simp only [List.getElem?_cons_succ] at hp ha
+        exact ih htail i hp ha
+
+/-- Evaluating all arguments and binding the callee parameters, with matches. -/
+theorem params_match_aux {cm sm : VarMap} {env : MonoEnv} {st : IRState}
+    (hm : ∀ p ∈ cm, ∃ v, env.vars p.1 = some v ∧ p.2.Matches st v)
+    (hu : checkUnique sm = true) :
+    ∀ (ps : List MonoVar) (as : List MonoAtom) (e0 : MonoEnv), ps.Nodup →
+      checkParams cm sm ps as = true →
+      ∃ xs e', evalAtoms env as = some xs ∧ bindAll e0 ps xs = some e' ∧
+        ∀ p ∈ sm, p.1 ∈ ps → ∃ v, e'.vars p.1 = some v ∧ p.2.Matches st v := by
+  intro ps
+  induction ps with
+  | nil =>
+    intro as e0 _ hchk
+    cases as with
+    | nil =>
+      refine ⟨[], e0, rfl, rfl, ?_⟩
+      intro p _ hp1
+      simp at hp1
+    | cons a as => simp [checkParams] at hchk
+  | cons q ps ih =>
+    intro as e0 hn hchk
+    cases as with
+    | nil => simp [checkParams] at hchk
+    | cons a as =>
+      simp only [checkParams] at hchk
+      obtain ⟨hhead, htail⟩ := Bool.and_eq_true_iff.mp hchk
+      cases hl : sm.lookup? q with
+      | none => simp [hl] at hhead
+      | some r =>
+        have hrel : ValueRel cm a r := by
+          rw [hl] at hhead
+          exact of_decide_eq_true hhead
+        obtain ⟨v, hv, hvm⟩ := value_sound hm hrel
+        have hn' := List.nodup_cons.mp hn
+        obtain ⟨xs, e', hatoms, hbind, htailmatch⟩ :=
+          ih as (e0.bind q v) hn'.2 htail
+        refine ⟨v :: xs, e', ?_, hbind, ?_⟩
+        · simp [evalAtoms, hv, hatoms]
+        · intro p hp hp1
+          simp only [List.mem_cons] at hp1
+          cases hp1 with
+          | inl hpq =>
+            have hp1eq : p.1 = q := hpq
+            have hlookup := lookup_eq_of_mem hu hp
+            rw [hp1eq, hl] at hlookup
+            have hrep : p.2 = r := (Option.some.inj hlookup).symm
+            refine ⟨v, ?_, ?_⟩
+            · have hnot : p.1 ∉ ps := by
+                rw [hp1eq]
+                exact hn'.1
+              have hvars := bindAll_not_mem hbind hnot
+              rw [hvars]
+              simp [MonoEnv.bind, hp1eq]
+            · rw [hrep]
+              exact hvm
+          | inr hptail =>
+            exact htailmatch p hp hptail
+
+theorem params_match {cm sm : VarMap} {ps : List MonoVar} {as : List MonoAtom}
+    {env : MonoEnv} {st : IRState}
+    (hm : ∀ p ∈ cm, ∃ v, env.vars p.1 = some v ∧ p.2.Matches st v)
+    (hn : ps.Nodup) (hu : checkUnique sm = true)
+    (hchk : checkParams cm sm ps as = true)
+    (huns : ∀ p ∈ sm, p.1 ∈ ps) :
+    ∃ xs e', evalAtoms env as = some xs ∧ bindAll MonoEnv.empty ps xs = some e' ∧
+      ∀ p ∈ sm, ∃ v, e'.vars p.1 = some v ∧ p.2.Matches st v :=
+  let ⟨xs, e', h1, h2, h3⟩ := params_match_aux hm hu ps as MonoEnv.empty hn hchk
+  ⟨xs, e', h1, h2, fun p hp => h3 p hp (huns p hp)⟩
+
+/-- Evaluation of a declared application is a `.call` outcome. -/
+theorem evalApp_call {src : MonoProgram} {ro : MonoRodata} {env : MonoEnv} {mc : MonoMach}
+    {fn : Lean.Name} {args : List MonoAtom} {decl : MonoDecl} {xs : List MonoVal}
+    {e' : MonoEnv}
+    (hdecl : findDecl src fn = some decl) (hatoms : evalAtoms env args = some xs)
+    (hbind : bindAll MonoEnv.empty decl.params xs = some e') :
+    evalRhs src ro env mc (.app fn args) = .call decl.body e' := by
+  simp [evalRhs, hatoms, hdecl, hbind]
+
+/-- The IR statement at a node is not a hardware call (inline entries execute none). -/
+def headNotCall (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  match n.irLoc.func? ctx.target with
+  | none => false
+  | some f =>
+    match findBlock? f.blocks.toList n.irLoc.blockId with
+    | none => false
+    | some blk =>
+      match blk.stmts.toList[n.irLoc.stmtIdx]? with
+      | some (.call ..) => false
+      | _ => true
+
+def checkDirect (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  match n.kont, n.srcCode with
+  | .direct (some (j, dst)), .ret v =>
+    match ctx.cert.nodes[j]?, n.varMap.lookup? v with
+    | some t, some r =>
+      decide (j ∈ n.succs ∧ t.irLoc = n.irLoc ∧ (dst, r) ∈ t.varMap ∧
+        ∀ p ∈ t.varMap, p.1 = dst → p.2 = r)
+    | _, _ => false
+  | _, _ => false
+
+theorem checkDirect_sound : RuleSound checkDirect := by
+  intro ctx n h
+  unfold checkDirect at h
+  split at h
+  next j dst v hmode hcode =>
+    split at h
+    next t r ht hr =>
+      obtain ⟨hj, hloc, _, hdst⟩ := of_decide_eq_true h
+      intro ks x ms ic cs hrel
+      obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, hl,
+        hmem, hen, hsp, hro, hv, hjp⟩ := hrel
+      rw [hmode] at hk
+      cases hk with
+      | inline ht' hbody htjp hdepth hsave hrest =>
+        cases Option.some.inj (ht.symm.trans ht')
+        subst ms
+        rw [hc, hcode]
+        refine ⟨?_, ?_⟩
+        · intro y hstep
+          cases hstep
+        · intro code' env' k' mc' hstep
+          cases hstep with
+          | retFrame hx =>
+            refine ⟨j, hj, t, ks, ic, cs, ht, .refl _, ?_⟩
+            refine ⟨_, _, _, _, rfl, hbody.symm, hrest, hdepth,
+              hloc ▸ hf, hloc ▸ hb, hloc ▸ hl, hmem, hen, hsp, hro, ?_, ?_⟩
+            · intro p hp
+              by_cases he : p.1 = dst
+              · obtain ⟨val, hval, hm⟩ := hv _ (lookup_mem hr)
+                cases hval.symm.trans hx
+                exact ⟨_, by simp [MonoEnv.bind, he], (hdst p hp he) ▸ hm⟩
+              · obtain ⟨val, hval, hm⟩ := hsave p hp he
+                exact ⟨val, by simpa [MonoEnv.bind, he] using hval, hm ic.st⟩
+            · rw [htjp]
+              exact JpEnvRel.nil _ _ _
+    next => contradiction
+  next => contradiction
+
+def checkInline (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  n.rule == .inline && match n.srcCode, n.succs with
+  | .letBind dst (.app fn args) cont, [j] => Id.run do
+    let some decl := findDecl ctx.source fn | return false
+    let some s := ctx.cert.nodes[j]? | return false
+    let [jr] := s.succs | return false
+    let some t := ctx.cert.nodes[jr]? | return false
+    return decide (
+      s.srcCode = decl.body ∧ s.rule = .inline ∧
+      s.kont = .direct (some (jr, dst)) ∧ s.irLoc = n.irLoc ∧ s.jpMap = [] ∧
+      s.callDepth? = n.callDepth? ∧ decl.params.Nodup ∧
+      (∀ p ∈ s.varMap, p.1 ∈ decl.params) ∧ t.srcCode = cont ∧ t.jpMap = [] ∧ Flow n t ∧
+      (∀ p ∈ t.varMap, p.1 ≠ dst → p ∈ n.varMap ∧ stable p.2 = true) ∧
+      checkUnique s.varMap = true ∧ checkParams n.varMap s.varMap decl.params args = true ∧
+      checkDirect ctx s = true ∧ headNotCall ctx n = true)
+  | _, _ => false
+
+theorem checkInline_sound : RuleSound checkInline := by
+  intro ctx n h
+  simp only [checkInline, Bool.and_eq_true] at h
+  obtain ⟨_, h⟩ := h
+  split at h
+  next dst fn args cont j hcode hsucc =>
+    dsimp only [Id.run, Bind.bind, Pure.pure] at h
+    split at h
+    all_goals try contradiction
+    rename_i decl hdecl
+    split at h
+    all_goals try contradiction
+    rename_i s hs
+    split at h
+    all_goals try contradiction
+    rename_i jr hsr
+    split at h
+    all_goals try contradiction
+    rename_i t ht
+    obtain ⟨hbody, _, hmode, hloc, hsjp, hdep, hn, huns, hcont, htjp,
+      hflow, hsave, hu, hp, _, _⟩ := of_decide_eq_true h
+    intro ks x ms ic cs hrel
+    obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, hl,
+      hmem, hen, hsp, hro, hv, hjp⟩ := hrel
+    obtain ⟨xs, e', ha, hbind, hmatch⟩ := params_match hv hn hu hp huns
+    have hcall := evalApp_call (ro := ctx.rodata) (mc := mc) hdecl ha hbind
+    subst ms
+    rw [hc, hcode]
+    refine ⟨?_, ?_⟩
+    · intro y hstep
+      cases hstep
+    · intro code' env' k' mc' hstep
+      cases hstep with
+      | letVal he => cases hcall.symm.trans he
+      | letCall he =>
+        cases hcall.symm.trans he
+        refine ⟨j, by simp [hsucc], s, ks, ic, cs, hs, .refl _, ?_⟩
+        refine ⟨_, _, _, _, rfl, hbody.symm, ?_, ?_, hloc ▸ hf,
+          hloc ▸ hb, hloc ▸ hl, hmem, hen, hsp, hro, hmatch, ?_⟩
+        · rw [hmode]
+          refine .inline ht hcont htjp (hflow.depth hd) ?_ (hflow.move hk)
+          intro p hp hpd
+          obtain ⟨hp', hstable⟩ := hsave p hp hpd
+          obtain ⟨v, hv, hm⟩ := hv p hp'
+          exact ⟨v, hv, stable_sound hstable hm⟩
+        · intro d hs
+          exact hd d (hdep.symm.trans hs)
+        · rw [hsjp]
+          exact JpEnvRel.nil _ _ _
+  next => contradiction
+
+def checkTailParams (cm sm : VarMap) :
+    List MonoVar → List MonoAtom → List VReg → List VReg → Bool
+  | [], [], [], [] => true
+  | p :: ps, a :: as, hp :: hps, ir :: irs =>
+    (match sm.lookup? p with
+    | some (.reg hr) => decide (hr = hp)
+    | _ => false) &&
+    decide (ValueRel cm a (.reg ir)) &&
+    checkTailParams cm sm ps as hps irs
+  | _, _, _, _ => false
+
+theorem checkTailParams_length {cm sm : VarMap} {ps : List MonoVar}
+    {as : List MonoAtom} {hps irs : List VReg}
+    (h : checkTailParams cm sm ps as hps irs = true) :
+    ps.length = as.length ∧ ps.length = hps.length ∧ ps.length = irs.length := by
+  induction ps generalizing as hps irs with
+  | nil =>
+    cases as with
+    | nil =>
+      cases hps with
+      | nil =>
+        cases irs with
+        | nil => exact ⟨rfl, rfl, rfl⟩
+        | cons ir irs => simp [checkTailParams] at h
+      | cons hp hps => simp [checkTailParams] at h
+    | cons a as => simp [checkTailParams] at h
+  | cons p ps ih =>
+    cases as with
+    | nil => simp [checkTailParams] at h
+    | cons a as =>
+      cases hps with
+      | nil => simp [checkTailParams] at h
+      | cons hp hps =>
+        cases irs with
+        | nil => simp [checkTailParams] at h
+        | cons ir irs =>
+          simp only [checkTailParams, Bool.and_eq_true] at h
+          obtain ⟨h1, h2, h3⟩ := ih h.2
+          exact ⟨by simp only [List.length_cons, h1],
+            by simp only [List.length_cons, h2],
+            by simp only [List.length_cons, h3]⟩
+
+theorem checkTailParams_getElem {cm sm : VarMap} {ps : List MonoVar}
+    {as : List MonoAtom} {hps irs : List VReg}
+    (h : checkTailParams cm sm ps as hps irs = true) :
+    ∀ (i : Nat) {p : MonoVar} {a : MonoAtom} {hp ir : VReg},
+      ps[i]? = some p → as[i]? = some a → hps[i]? = some hp → irs[i]? = some ir →
+      sm.lookup? p = some (.reg hp) ∧ ValueRel cm a (.reg ir) := by
+  induction ps generalizing as hps irs with
+  | nil =>
+    intro i p a hp ir hpi _ _ _
+    simp at hpi
+  | cons q ps ih =>
+    cases as with
+    | nil =>
+      intro i p a hp ir _ hai _ _
+      simp at hai
+    | cons b as =>
+      cases hps with
+      | nil =>
+        intro i p a hp ir _ _ hpi _
+        simp at hpi
+      | cons hq hps =>
+        cases irs with
+        | nil =>
+          intro i p a hp ir _ _ _ hii
+          simp at hii
+        | cons iq irs =>
+          intro i p a hp ir hpi hai hphi hii
+          simp only [checkTailParams, Bool.and_eq_true] at h
+          cases i with
+          | zero =>
+            simp only [List.getElem?_cons_zero, Option.some.injEq] at hpi hai hphi hii
+            subst hpi
+            subst hai
+            subst hphi
+            subst hii
+            cases hl : sm.lookup? q with
+            | none => simp [hl] at h
+            | some rep =>
+              cases rep with
+              | reg hr =>
+                simp [hl] at h
+                exact ⟨by rw [h.1.1], h.1.2⟩
+              | constScalar a2 => simp [hl] at h
+              | constNat a2 => simp [hl] at h
+              | erased => simp [hl] at h
+              | ctorTag a2 a3 => simp [hl] at h
+          | succ i =>
+            simp only [List.getElem?_cons_succ] at hpi hai hphi hii
+            exact ih h.2 i hpi hai hphi hii
+
+/-- A tail jump's arguments evaluate and bind in the callee entry environment. -/
+theorem tail_exists_aux {cm sm : VarMap} {env : MonoEnv} {st : IRState}
+    (hm : ∀ p ∈ cm, ∃ v, env.vars p.1 = some v ∧ p.2.Matches st v) :
+    ∀ (ps : List MonoVar) (as : List MonoAtom) (hps irs : List VReg) (e0 : MonoEnv),
+      checkTailParams cm sm ps as hps irs = true →
+      ∃ xs e', evalAtoms env as = some xs ∧ bindAll e0 ps xs = some e' := by
+  intro ps
+  induction ps with
+  | nil =>
+    intro as hps irs e0 hchk
+    cases as with
+    | nil =>
+      cases hps with
+      | nil =>
+        cases irs with
+        | nil => exact ⟨[], e0, rfl, rfl⟩
+        | cons ir irs => simp [checkTailParams] at hchk
+      | cons hp hps => simp [checkTailParams] at hchk
+    | cons a as => simp [checkTailParams] at hchk
+  | cons q ps ih =>
+    intro as hps irs e0 hchk
+    cases as with
+    | nil => simp [checkTailParams] at hchk
+    | cons a as =>
+      cases hps with
+      | nil => simp [checkTailParams] at hchk
+      | cons hp hps =>
+        cases irs with
+        | nil => simp [checkTailParams] at hchk
+        | cons ir irs =>
+          simp only [checkTailParams, Bool.and_eq_true] at hchk
+          obtain ⟨v, hv, _⟩ := value_sound hm (of_decide_eq_true hchk.1.2)
+          obtain ⟨xs, e', hatoms, hbind⟩ := ih as hps irs (e0.bind q v) hchk.2
+          exact ⟨v :: xs, e', by simp [evalAtoms, hv, hatoms], hbind⟩
+
+theorem tail_exists {cm sm : VarMap} {env : MonoEnv} {st : IRState}
+    {ps : List MonoVar} {as : List MonoAtom} {hps irs : List VReg}
+    (hm : ∀ p ∈ cm, ∃ v, env.vars p.1 = some v ∧ p.2.Matches st v)
+    (hchk : checkTailParams cm sm ps as hps irs = true) :
+    ∃ xs e', evalAtoms env as = some xs ∧
+      bindAll MonoEnv.empty ps xs = some e' :=
+  tail_exists_aux hm ps as hps irs MonoEnv.empty hchk
+
+/-- After the IR jump binds the header parameters, the header map matches in the
+    callee entry environment. -/
+theorem tail_params_match {cm sm : VarMap} {env : MonoEnv} {st st' : IRState}
+    {ps : List MonoVar} {as : List MonoAtom} {xs : List MonoVal} {e' : MonoEnv}
+    {hdrP irA : Array VReg}
+    (hm : ∀ p ∈ cm, ∃ v, env.vars p.1 = some v ∧ p.2.Matches st v)
+    (hn : ps.Nodup) (hu : checkUnique sm = true)
+    (hchk : checkTailParams cm sm ps as hdrP.toList irA.toList = true)
+    (hatoms : evalAtoms env as = some xs)
+    (hbind : bindAll MonoEnv.empty ps xs = some e')
+    (huns : ∀ p ∈ sm, p.1 ∈ ps)
+    (hst' : st' = LowerProofs.bindBlockParams hdrP irA st)
+    (hNoDupHdr : listNoDup hdrP.toList = true)
+    (hLenA : hdrP.size = irA.size) :
+    ∀ q ∈ sm, ∃ v, e'.vars q.1 = some v ∧ q.2.Matches st' v := by
+  intro q hq
+  obtain ⟨i, hi, hqi⟩ := List.mem_iff_getElem.mp (huns q hq)
+  have hlen := checkTailParams_length hchk
+  have hpsget : ps[i]? = some q.1 := List.getElem?_eq_some_iff.mpr ⟨hi, hqi⟩
+  have hi_lt : i < ps.length := hi
+  have hxslen : xs.length = as.length := evalAtoms_length hatoms
+  have hi_as : i < as.length := hlen.1 ▸ hi_lt
+  have hi_xs : i < xs.length := hxslen.symm ▸ hi_as
+  have hi_hdr : i < hdrP.toList.length := hlen.2.1 ▸ hi_lt
+  have hi_ir : i < irA.toList.length := hlen.2.2 ▸ hi_lt
+  have hasget : as[i]? = some (as[i]'hi_as) :=
+    List.getElem?_eq_some_iff.mpr ⟨hi_as, rfl⟩
+  have hxsget : xs[i]? = some (xs[i]'hi_xs) :=
+    List.getElem?_eq_some_iff.mpr ⟨hi_xs, rfl⟩
+  have hpget : hdrP.toList[i]? = some (hdrP.toList[i]'hi_hdr) :=
+    List.getElem?_eq_some_iff.mpr ⟨hi_hdr, rfl⟩
+  have hirget : irA.toList[i]? = some (irA.toList[i]'hi_ir) :=
+    List.getElem?_eq_some_iff.mpr ⟨hi_ir, rfl⟩
+  obtain ⟨hlk, hrel⟩ := checkTailParams_getElem hchk i hpsget hasget hpget hirget
+  have hqlookup := lookup_eq_of_mem hu hq
+  have hqrep : q.2 = .reg (hdrP.toList[i]'hi_hdr) :=
+    Option.some.inj (hqlookup.symm.trans hlk)
+  obtain ⟨v2, hv2, hmatchir⟩ := value_sound hm hrel
+  have hv2eq : v2 = xs[i]'hi_xs :=
+    Option.some.inj (hv2.symm.trans (evalAtoms_getElem hatoms i hasget hxsget))
+  have hscalar : ∃ s, xs[i]'hi_xs = .scalar s ∧
+      st.vregs (irA.toList[i]'hi_ir) = s := by
+    cases v2 with
+    | scalar s => exact ⟨s, hv2eq.symm, hmatchir⟩
+    | nat a => simp [VarRep.Matches] at hmatchir
+    | ctor a a2 => simp [VarRep.Matches] at hmatchir
+    | erased => simp [VarRep.Matches] at hmatchir
+  obtain ⟨s, hsx, hsir⟩ := hscalar
+  refine ⟨xs[i]'hi_xs, ?_, ?_⟩
+  · have hbindv := bindAll_getElem hn hbind i hpsget hxsget
+    exact hbindv
+  · rw [hqrep, hst', hsx]
+    have hbindlookup := (ProgramRefinement.bindBlockParams_lookup st hdrP irA
+      hLenA hNoDupHdr).1 i hi_hdr
+    exact hbindlookup.trans hsir
+
+def checkTailCall (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  n.rule == .inline && match n.srcCode, n.succs, n.kont with
+  | .letBind dst (.app fn args) cont, [j], .loop i ds => Id.run do
+    let some decl := findDecl ctx.source fn | return false
+    let some s := ctx.cert.nodes[j]? | return false
+    let some f := n.irLoc.func? ctx.target | return false
+    let some blk := findBlock? f.blocks.toList n.irLoc.blockId | return false
+    let some hdr := findBlock? f.blocks.toList s.irLoc.blockId | return false
+    let .jmp tgt irArgs := blk.term | return false
+    return decide (
+      cont = .ret dst ∧ dst ∈ ds ∧ s.kont = .loop i ds ∧ s.srcCode = decl.body ∧
+      s.jpMap = [] ∧ s.callDepth? = n.callDepth? ∧ decl.params.Nodup ∧
+      (∀ p ∈ s.varMap, p.1 ∈ decl.params) ∧
+      s.irLoc.helperLabel? = n.irLoc.helperLabel? ∧
+      n.irLoc.stmtIdx = blk.stmts.size ∧ s.irLoc.stmtIdx = 0 ∧ tgt = s.irLoc.blockId ∧
+      irArgs.size = hdr.params.size ∧ listNoDup hdr.params.toList = true ∧
+      checkUnique s.varMap = true ∧
+      checkTailParams n.varMap s.varMap decl.params args hdr.params.toList irArgs.toList = true)
+  | _, _, _ => false
+
+theorem checkTailCall_sound : RuleSound checkTailCall := by
+  intro ctx n h
+  simp only [checkTailCall, Bool.and_eq_true] at h
+  obtain ⟨_, h⟩ := h
+  split at h
+  next dst fn args cont j i ds hcode hsucc hmode =>
+    dsimp only [Id.run, Bind.bind, Pure.pure] at h
+    split at h
+    all_goals try contradiction
+    rename_i decl hdecl
+    split at h
+    all_goals try contradiction
+    rename_i s hnodeS
+    split at h
+    all_goals try contradiction
+    rename_i f hfunc
+    split at h
+    all_goals try contradiction
+    rename_i blk hblk
+    split at h
+    all_goals try contradiction
+    rename_i hdrBlk hblk2
+    split at h
+    all_goals try contradiction
+    rename_i tgt irArgs hterm
+    obtain ⟨hcont, hdst, hmode', hsrc, hjpS, hdepthS, hnodupP, huns,
+      hslabel, hstmtidx, hs0, htgt, hsize, hnodupHdr, huniqS, htailparams⟩ := of_decide_eq_true h
+    subst cont
+    intro ks x ms ic cs hrel
+    obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb,
+      ⟨blk0, hblk0, hstmts⟩, hmem2, henv, hsp, hro, hv, hjp2⟩ := hrel
+    rw [hmode] at hk
+    subst ms
+    rw [hc, hcode]
+    have hfjk : ic.func = f := Option.some.inj (hf.symm.trans hfunc)
+    have hblkf : findBlock? f.blocks.toList n.irLoc.blockId = some blk0 := by
+      rw [← hfjk, ← hb]
+      exact hblk0
+    cases Option.some.inj (hblk.symm.trans hblkf)
+    have hstmts0 : ic.stmts = [] := by
+      rw [hstmts, hstmtidx]
+      simp
+    refine ⟨?_, ?_⟩
+    · intro y hstep
+      cases hstep
+    · intro code' env' k' mc' hstep
+      obtain ⟨xs, e', hatoms, hbind⟩ := tail_exists hv htailparams
+      have hcall := evalApp_call (ro := ctx.rodata) (mc := mc) hdecl hatoms hbind
+      have hLenEq : hdrBlk.params.size = irArgs.size := hsize.symm
+      have htarget : findBlock? ic.func.blocks.toList tgt = some hdrBlk := by
+        rw [htgt, hfjk]
+        exact hblk2
+      cases hstep with
+      | letVal heval => cases hcall.symm.trans heval
+      | letCall heval =>
+        cases hcall.symm.trans heval
+        have hjump := IRStep.jump (p := ctx.target) (c := ic) (blk := blk) (tb := hdrBlk)
+          (tgt := tgt) (args := irArgs) hstmts0 hblk0
+          (by simp [hterm, evalIRTerm]) htarget (by simp [hsize])
+        refine ⟨j, by simp [hsucc], s, ks, _, cs, hnodeS,
+          StackSegs.of_segs (IRSegs.single hjump) cs, ?_⟩
+        refine ⟨_, _, _, _, rfl, hsrc.symm, ?_, ?_, ?_, ?_, ⟨hdrBlk, htarget, ?_⟩,
+          ?_, henv, ?_, ?_, ?_, ?_⟩
+        · rw [hmode']
+          exact .tail hdst hk
+        · intro d hs
+          exact hd d (hdepthS.symm.trans hs)
+        · show s.irLoc.func? ctx.target = some ic.func
+          unfold IRLoc.func?
+          rw [hslabel]
+          exact hf
+        · exact htgt
+        · rw [hs0, List.drop_zero]
+        · have he := (ProgramRefinement.bindBlockParams_lookup ic.st hdrBlk.params irArgs
+            hLenEq hnodupHdr).2.2.1
+          change ProgramRefinement.MemAgreeOutside _ _
+            (LowerProofs.bindBlockParams hdrBlk.params irArgs ic.st).mem
+          rw [he]
+          exact hmem2
+        · have he := (ProgramRefinement.bindBlockParams_lookup ic.st hdrBlk.params irArgs
+            hLenEq hnodupHdr).2.2.2.1
+          change (LowerProofs.bindBlockParams hdrBlk.params irArgs ic.st).stackPtr = _
+          rw [he]
+          exact hsp
+        · change (LowerProofs.bindBlockParams hdrBlk.params irArgs ic.st).rodataBytes = _
+          simpa [LowerProofs.bindBlockParams] using hro
+        · exact tail_params_match hv hnodupP huniqS htailparams hatoms hbind huns rfl
+            hnodupHdr hLenEq
+        · rw [hjpS]
+          exact JpEnvRel.nil _ _ _
+  next => contradiction
+
+def checkUnwind (ctx : LowerCtx) (n : LowerNode) (ds : List MonoVar) : Bool :=
+  match n.srcCode with
+  | .ret v => ds.all fun d => n.succs.any fun j =>
+    ctx.cert.nodes[j]?.toList.any fun t =>
+      decide (t.srcCode = .ret d ∧ t.kont = n.kont ∧ t.irLoc = n.irLoc ∧
+        t.callDepth? = n.callDepth? ∧ t.jpMap = [] ∧
+        ∀ p ∈ t.varMap, p.1 = d ∧ (v, p.2) ∈ n.varMap)
+  | _ => false
+
+theorem unwind_sound {ctx : LowerCtx} {n : LowerNode} {i : InlineSite} {ds : List MonoVar}
+    (hm : n.kont = .loop i ds) (hu : checkUnwind ctx n ds = true)
+    (base : NodeSimulation ctx {n with kont := .direct i}) : NodeSimulation ctx n := by
+  intro ks x ms ic cs hr
+  obtain ⟨code, env, k, mc, he, hc, hk, hd,
+    hf, hb, hl, hmem, hen, hsp, hro, hv, hjp⟩ := hr
+  rw [hm] at hk
+  cases hk with
+  | lift h =>
+    exact base ks x ms ic cs
+      ⟨code, env, k, mc, he, hc, h, hd, hf, hb, hl, hmem, hen, hsp, hro, hv, hjp⟩
+  | @tail _ _ dst e0 k _ _ hdmem h =>
+    simp only [checkUnwind] at hu
+    split at hu
+    next v hvcode =>
+      simp only [List.all_eq_true, List.any_eq_true, decide_eq_true_eq] at hu
+      obtain ⟨j, hj, t, ht, hs, htmode, hloc, htdep, htjp, hav⟩ := hu dst hdmem
+      have ht : ctx.cert.nodes[j]? = some t := by simpa using ht
+      subst ms
+      rw [hc, hvcode]
+      refine ⟨?_, ?_⟩
+      · intro y hstep
+        cases hstep
+      · intro code' env' k' mc' hstep
+        cases hstep with
+        | retFrame hx =>
+          refine ⟨j, hj, t, ks, ic, cs, ht, .refl _, ?_⟩
+          refine ⟨_, _, _, _, rfl, hs.symm, ?_, ?_, ?_, ?_, ?_,
+            hmem, hen, hsp, hro, ?_, ?_⟩
+          · rw [htmode, hm]
+            exact h
+          · rw [htdep]
+            exact hd
+          · rw [hloc]
+            exact hf
+          · rw [hloc]
+            exact hb
+          · rw [hloc]
+            exact hl
+          · intro p hp
+            obtain ⟨heq, hp'⟩ := hav p hp
+            obtain ⟨y, hy, hmatch⟩ := hv _ hp'
+            cases hy.symm.trans hx
+            exact ⟨_, by simp [MonoEnv.bind, heq], hmatch⟩
+          · rw [htjp]
+            exact JpEnvRel.nil _ _ _
+    next => contradiction
+
+def checkBase (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  checkDirect ctx n || LowerReturn.checkReturn ctx {n with rule := .ret} ||
+    LowerHelpers.checkHelperReturn ctx {n with rule := .helperRet}
+
+theorem checkBase_sound : RuleSound checkBase := by
+  intro ctx n h
+  simp only [checkBase, Bool.or_eq_true] at h
+  rcases h with (h | h) | h
+  · exact checkDirect_sound _ _ h
+  · exact LowerReturn.checkReturn_sound _ {n with rule := .ret} h
+  · exact LowerHelpers.checkHelperReturn_sound _ {n with rule := .helperRet} h
+
+def checkInlineRet (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  n.rule == .inline && match n.kont with
+  | .direct _ => checkDirect ctx n
+  | .loop i ds => checkUnwind ctx n ds && checkBase ctx {n with kont := .direct i}
+
+theorem checkInlineRet_sound : RuleSound checkInlineRet := by
+  intro ctx n h
+  obtain ⟨_, h⟩ := Bool.and_eq_true_iff.mp h
+  split at h
+  · exact checkDirect_sound _ _ h
+  next i ds he =>
+    obtain ⟨hu, hb⟩ := Bool.and_eq_true_iff.mp h
+    exact unwind_sound he hu (checkBase_sound _ _ hb)
+
+/-- The caller still executes a binding after its inlined helper returns. -/
+def inlineCont : MonoCode := .letBind 3 (.atom (.var 1)) (.ret 3)
+def inlineSource : MonoProgram :=
+  ⟨`entry, [⟨`entry, [0], .letBind 1 (.app `helperId [.var 0]) inlineCont⟩,
+    ⟨`helperId, [2], .ret 2⟩]⟩
+def inlineNode0 : LowerNode :=
+  { id := 0, srcCode := .letBind 1 (.app `helperId [.var 0]) inlineCont
+    irLoc := ⟨none, 0, 0⟩, varMap := [(0, .reg 0)], jpMap := []
+    callDepth? := some 0, rule := .inline, succs := [1] }
+def inlineNode1 : LowerNode :=
+  { id := 1, srcCode := .ret 2, irLoc := ⟨none, 0, 0⟩
+    varMap := [(2, .reg 0)], jpMap := [], callDepth? := some 0
+    rule := .inline, succs := [2], kont := .direct (some (2, 1)) }
+def inlineNode2 : LowerNode :=
+  { id := 2, srcCode := inlineCont, irLoc := ⟨none, 0, 0⟩
+    varMap := [(1, .reg 0)], jpMap := [], callDepth? := some 0, rule := .val, succs := [3] }
+def inlineNode3 : LowerNode :=
+  { id := 3, srcCode := .ret 3, irLoc := ⟨none, 0, 1⟩
+    varMap := [(3, .reg 2)], jpMap := [], callDepth? := some 0, rule := .ret, succs := [] }
+def inlineBlk : Block :=
+  { id := 0, stmts := #[.mov 2 0], term := .ret 2 }
+def inlineTarget : Program :=
+  { entry := { name := "inline", params := #[0], blocks := #[inlineBlk] }
+    rodata := ByteArray.empty }
+def inlineCtx : LowerCtx :=
+  ⟨inlineSource, [], inlineTarget, ⟨#[inlineNode0, inlineNode1, inlineNode2, inlineNode3], 0, #[]⟩⟩
+theorem inline_checked :
+    checkMonoProgram inlineSource = true ∧ checkProgramCFG inlineTarget = true ∧
+    checkNodeLinks inlineCtx = true ∧ checkInline inlineCtx inlineNode0 = true ∧
+    checkInlineRet inlineCtx inlineNode1 = true ∧ checkValue inlineCtx inlineNode2 = true ∧
+    LowerReturn.checkReturn inlineCtx inlineNode3 = true := by decide
+
+theorem inline_simulations : ∀ n ∈ inlineCtx.cert.nodes.toList, NodeSimulation inlineCtx n := by
+  intro n hn
+  simp only [inlineCtx, List.mem_cons, List.not_mem_nil, or_false] at hn
+  rcases hn with rfl | rfl | rfl | rfl
+  · exact checkInline_sound _ _ inline_checked.2.2.2.1
+  · exact checkInlineRet_sound _ _ inline_checked.2.2.2.2.1
+  · exact checkValue_sound _ _ inline_checked.2.2.2.2.2.1
+  · exact LowerReturn.checkReturn_sound _ _ inline_checked.2.2.2.2.2.2
+
+/-- A countdown with a real zero exit and a recursive back-edge. -/
+def tailCall : MonoCode := .letBind 1 (.app `loop [.var 2]) (.ret 1)
+def tailSub : MonoCode := .letBind 2 (.app `UInt64.sub [.var 0, .var 7]) tailCall
+def tailBody : MonoCode := .letBind 7 (.atom (.lit (.uint64 1))) tailSub
+def tailHeader : MonoCode := .cases 0 [(0, [], .ret 0)] (some tailBody)
+def tailStart : MonoCode := .letBind 1 (.app `loop [.var 0]) (.ret 1)
+def tailSource : MonoProgram :=
+  ⟨`entry, [⟨`entry, [0], tailStart⟩, ⟨`loop, [0], tailHeader⟩]⟩
+def loopNode (id : Nat) (code : MonoCode) (bid stmt : Nat) (vars : VarMap)
+    (rule : LowerRule) (succs : List Nat) : LowerNode :=
+  { id := id, srcCode := code, irLoc := ⟨none, bid, stmt⟩, varMap := vars
+    jpMap := [], callDepth? := some 0, rule := rule, succs := succs, kont := .loop none [1] }
+def tailNode0 : LowerNode := loopNode 0 tailHeader 3 0 [(0, .reg 3)] .control [1, 4]
+def tailNode1 : LowerNode := loopNode 1 tailBody 1 0 [(0, .reg 3)] .val [2]
+def tailNode2 : LowerNode := loopNode 2 tailSub 1 1 [(0, .reg 3), (7, .reg 1)] .scalar [3]
+def tailNode3 : LowerNode := loopNode 3 tailCall 1 2 [(2, .reg 2)] .inline [0]
+def tailNode4 : LowerNode := loopNode 4 (.ret 0) 2 0 [(0, .reg 3)] .inline [5]
+def tailNode5 : LowerNode := loopNode 5 (.ret 1) 2 0 [(1, .reg 3)] .inline [5]
+def tailNode6 : LowerNode := loopNode 6 tailStart 0 0 [(0, .reg 0)] .inline [0]
+def tailPreheader : Block := { id := 0, stmts := #[], term := .jmp 3 #[0] }
+def tailBlk0 : Block :=
+  { id := 3, params := #[3], stmts := #[], term := .brCmpImm .eq 3 0 2 #[] 1 #[] }
+def tailBlk1 : Block :=
+  { id := 1, stmts := #[.constImm 1 1, .binOp .sub64 2 3 1], term := .jmp 3 #[2] }
+def tailBlk2 : Block := { id := 2, stmts := #[], term := .ret 3 }
+def tailTarget : Program :=
+  { entry := { name := "countdown", params := #[0], blocks := #[tailPreheader, tailBlk0, tailBlk1, tailBlk2] }
+    rodata := ByteArray.empty }
+def tailCtx : LowerCtx :=
+  ⟨tailSource, [], tailTarget,
+    ⟨#[tailNode0, tailNode1, tailNode2, tailNode3, tailNode4, tailNode5, tailNode6], 6, #[]⟩⟩
+theorem tail_checked :
+    checkMonoProgram tailSource = true ∧ checkProgramCFG tailTarget = true ∧
+    checkNodeLinks tailCtx = true ∧ LowerControl.checkControl tailCtx tailNode0 = true ∧
+    checkValue tailCtx tailNode1 = true ∧ LowerScalar.checkScalar tailCtx tailNode2 = true ∧
+    checkTailCall tailCtx tailNode3 = true ∧ checkInlineRet tailCtx tailNode4 = true ∧
+    checkInlineRet tailCtx tailNode5 = true ∧ checkTailCall tailCtx tailNode6 = true := by decide
+
+theorem tail_simulations : ∀ n ∈ tailCtx.cert.nodes.toList, NodeSimulation tailCtx n := by
+  intro n hn
+  simp only [tailCtx, List.mem_cons, List.not_mem_nil, or_false] at hn
+  rcases hn with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact LowerControl.checkControl_sound _ _ tail_checked.2.2.2.1
+  · exact checkValue_sound _ _ tail_checked.2.2.2.2.1
+  · exact LowerScalar.checkScalar_sound _ _ tail_checked.2.2.2.2.2.1
+  · exact checkTailCall_sound _ _ tail_checked.2.2.2.2.2.2.1
+  · exact checkInlineRet_sound _ _ tail_checked.2.2.2.2.2.2.2.1
+  · exact checkInlineRet_sound _ _ tail_checked.2.2.2.2.2.2.2.2.1
+  · exact checkTailCall_sound _ _ tail_checked.2.2.2.2.2.2.2.2.2
+
+/-- Without the self-edge, a pending tail frame has nowhere to resume. -/
+theorem missing_unwind_rejected :
+    checkInlineRet tailCtx {tailNode5 with succs := []} = false := by decide
+
+theorem ordinary_entry_inline_rejected :
+    LowerReturn.checkReturn inlineCtx {inlineNode1 with rule := .ret} = false := by decide
+
+theorem ordinary_entry_loop_rejected :
+    LowerReturn.checkReturn tailCtx {tailNode4 with rule := .ret} = false := by decide
+
+theorem ordinary_helper_inline_rejected :
+    LowerHelpers.checkHelperReturn LowerHelpers.incCtx
+      {LowerHelpers.returnNode with kont := .direct (some (2, 1))} = false := by decide
+
+theorem ordinary_helper_loop_rejected :
+    LowerHelpers.checkHelperReturn LowerHelpers.incCtx
+      {LowerHelpers.returnNode with kont := .loop none [1]} = false := by decide
+
+theorem inline_entry : EntryRel inlineCtx := by
+  intro x code env k mc hinit
+  change MonoState.running _ (MonoEnv.empty.bind 0 (.scalar x.ptr)) []
+    ⟨x.initMem, x.hostState, x.initStackSp⟩ = _ at hinit
+  cases hinit
+  refine ⟨inlineBlk, rfl, inlineNode0, rfl, ?_⟩
+  refine ⟨_, _, _, _, rfl, rfl, .nil, ?_, rfl, rfl, ⟨inlineBlk, rfl, rfl⟩,
+    ?_, rfl, ?_, rfl, ?_, ?_⟩
+  · intro d hd
+    cases hd
+    rfl
+  · intro a _
+    rfl
+  · simp [initCursor, ProgramRefinement.initFuncIRState]
+  · intro p hp
+    have he : p = (0, .reg 0) := List.mem_singleton.mp hp
+    subst p
+    exact ⟨.scalar x.ptr, by simp [MonoEnv.bind], rfl⟩
+  · exact JpEnvRel.nil _ _ _
+
+theorem inline_refines : LowerRefines inlineSource [] inlineTarget :=
+  simulation_compose inlineCtx inline_checked.2.2.1 inline_entry inline_simulations
+
+/-- The real caller executes its non-tail continuation after the helper returns. -/
+theorem inline_source_halts (x : Input) :
+    MonoHalts inlineSource [] x ⟨x.ptr, x.initMem, x.hostState⟩ := by
+  refine .step (.letCall rfl) ?_
+  refine .step (.retFrame rfl) ?_
+  refine .step (.letVal rfl) ?_
+  exact .step (.retTop rfl) (.refl _)
+
+theorem inline_end_to_end (x : Input) :
+    ∃ z, IRHalts inlineTarget x z ∧ ObsEq x ⟨x.ptr, x.initMem, x.hostState⟩ z :=
+  inline_refines x _ (inline_source_halts x)
+
+theorem tail_entry : EntryRel tailCtx := by
+  intro x code env k mc hinit
+  change MonoState.running _ (MonoEnv.empty.bind 0 (.scalar x.ptr)) []
+    ⟨x.initMem, x.hostState, x.initStackSp⟩ = _ at hinit
+  cases hinit
+  refine ⟨tailPreheader, rfl, tailNode6, rfl, ?_⟩
+  refine ⟨_, _, _, _, rfl, rfl, .lift .nil, ?_, rfl, rfl, ⟨tailPreheader, rfl, rfl⟩,
+    ?_, rfl, ?_, rfl, ?_, ?_⟩
+  · intro d hd
+    cases hd
+    rfl
+  · intro a _
+    rfl
+  · simp [initCursor, ProgramRefinement.initFuncIRState]
+  · intro p hp
+    have he : p = (0, .reg 0) := List.mem_singleton.mp hp
+    subst p
+    exact ⟨.scalar x.ptr, by simp [MonoEnv.bind], rfl⟩
+  · exact JpEnvRel.nil _ _ _
+
+theorem tail_refines : LowerRefines tailSource [] tailTarget :=
+  simulation_compose tailCtx tail_checked.2.2.1 tail_entry tail_simulations
+
+/-- Two recursive iterations, the zero exit, two source-frame unwinds, and the final return. -/
+theorem tail_source_halts (x : Input) :
+    MonoHalts tailSource [] {x with ptr := 2} ⟨0, x.initMem, x.hostState⟩ := by
+  refine .step (.letCall rfl) ?_
+  refine .step (.casesTake (e' := MonoEnv.empty.bind 0 (.scalar 2)) (b := tailBody) rfl) ?_
+  refine .step (.letVal rfl) ?_
+  refine .step (.letVal (x := .scalar 1) rfl) ?_
+  refine .step (.letCall (e' := MonoEnv.empty.bind 0 (.scalar 1)) (cb := tailHeader) rfl) ?_
+  refine .step (.casesTake (e' := MonoEnv.empty.bind 0 (.scalar 1)) (b := tailBody) rfl) ?_
+  refine .step (.letVal rfl) ?_
+  refine .step (.letVal (x := .scalar 0) rfl) ?_
+  refine .step (.letCall (e' := MonoEnv.empty.bind 0 (.scalar 0)) (cb := tailHeader) rfl) ?_
+  refine .step (.casesTake (e' := MonoEnv.empty.bind 0 (.scalar 0)) (b := .ret 0) rfl) ?_
+  refine .step (.retFrame rfl) ?_
+  refine .step (.retFrame rfl) ?_
+  refine .step (.retFrame rfl) ?_
+  exact .step (.retTop rfl) (.refl _)
+
+/-- Graph composition executes the terminating target through the checked back-edge and returns. -/
+theorem tail_end_to_end (x : Input) :
+    ∃ z, IRHalts tailTarget {x with ptr := 2} z ∧
+      ObsEq {x with ptr := 2} ⟨0, x.initMem, x.hostState⟩ z :=
+  tail_refines _ _ (tail_source_halts x)
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.LowerInline."
+end LeanSVM.Compiler.LowerInline

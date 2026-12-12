@@ -236,7 +236,7 @@ def checkJmp (f : Func) (b : Block) (n s : LowerNode) : Bool :=
 
 def succOk (n s : LowerNode) (body : MonoCode) : Bool :=
   decide (s.srcCode = body) &&
-    decide (s.callDepth? = none ∨ s.callDepth? = n.callDepth?) &&
+    decide (Flow n s) &&
     decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&
     s.varMap.all (fun p => decide (p ∈ n.varMap))
 
@@ -401,12 +401,8 @@ theorem checkZeroFold_sound : RuleSound checkZeroFold := by
                         refine ⟨j, by simp [hsucc], s, ks,
                           { ic with bid := tgt, stmts := tb.stmts.toList, st := ic.st }, cs,
                           hn, StackSegs.of_segs hseg cs, ?_⟩
-                        refine ⟨body, env, k, mc, rfl, hsrc.symm, hk, ?_, ?_, ?_, ?_, hm, hh,
+                        refine ⟨body, env, k, mc, rfl, hsrc.symm, hdepth.move hk, hdepth.depth hd, ?_, ?_, ?_, hm, hh,
                           hsp, hro, ?_, ?_⟩
-                        · intro d hs
-                          rcases hdepth with he | he
-                          · simp [he] at hs
-                          · exact hd d (he ▸ hs)
                         · rw [hsil]
                           simp [IRLoc.func?]
                           exact hf

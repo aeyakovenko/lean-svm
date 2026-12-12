@@ -307,7 +307,7 @@ def termAt (ctx : LowerCtx) (n : LowerNode) : Option Term :=
     against all parameter writes. -/
 def edgeCheck (ctx : LowerCtx) (n s : LowerNode) (tgt : BlockId) (args : Array VReg) : Bool :=
   decide (s.irLoc = ⟨n.irLoc.helperLabel?, tgt, 0⟩) &&
-  decide (s.callDepth? = none ∨ s.callDepth? = n.callDepth?) &&
+  decide (Flow n s) &&
   match blockAt ctx n tgt with
   | none => false
   | some tb =>
@@ -329,7 +329,7 @@ theorem edge_run {ctx : LowerCtx} {n s : LowerNode} {t : Term} {tgt : BlockId} {
       args.size = tb.params.size ∧
       listNoDup tb.params.toList = true ∧ (∀ pr ∈ tb.params.toList, jpProtected ctx pr s.jpMap) ∧
       s.irLoc = ⟨n.irLoc.helperLabel?, tgt, 0⟩ ∧
-      (s.callDepth? = none ∨ s.callDepth? = n.callDepth?) ∧
+      (Flow n s) ∧
       IRStep ctx.target ic (jumpCursor ic tb tgt args) := by
   unfold edgeCheck at hC
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hC
@@ -363,7 +363,7 @@ theorem jump_rel {ctx : LowerCtx} {n s : LowerNode} {ks : List CallFrameRel} {x 
     (hrel : StateRel ctx n ks x (.running n.srcCode env k mc) ic cs)
     (hfind : findBlock? ic.func.blocks.toList tgt = some tb)
     (hloc : s.irLoc = ⟨n.irLoc.helperLabel?, tgt, 0⟩)
-    (hdep : s.callDepth? = none ∨ s.callDepth? = n.callDepth?)
+    (hdep : Flow n s)
     (hcode : code' = s.srcCode)
     (hv : ∀ p ∈ s.varMap, ∃ val, env'.vars p.1 = some val ∧
       p.2.Matches (jumpCursor ic tb tgt args).st val)
@@ -373,11 +373,7 @@ theorem jump_rel {ctx : LowerCtx} {n s : LowerNode} {ks : List CallFrameRel} {x 
     _, _⟩ := hrel
   cases hms
   unfold jumpCursor
-  refine ⟨code', env', k, mc, rfl, hcode, hk, ?_, ?_, ?_, ⟨tb, hfind, ?_⟩, ?_, hh, ?_, ?_, hv, hj⟩
-  · intro d hs
-    rcases hdep with he | he
-    · simp [he] at hs
-    · exact hd d (he ▸ hs)
+  refine ⟨code', env', k, mc, rfl, hcode, hdep.move hk, hdep.depth hd, ?_, ?_, ⟨tb, hfind, ?_⟩, ?_, hh, ?_, ?_, hv, hj⟩
   · rw [hloc]
     exact hf
   · rw [hloc]
@@ -392,7 +388,7 @@ theorem same_rel {ctx : LowerCtx} {n s : LowerNode} {ks : List CallFrameRel} {x 
     {env env' : MonoEnv} {k : MonoKont} {mc : MonoMach} {ic : IRCursor} {cs : List IRCursor}
     {code' : MonoCode}
     (hrel : StateRel ctx n ks x (.running n.srcCode env k mc) ic cs)
-    (hloc : s.irLoc = n.irLoc) (hdep : s.callDepth? = none ∨ s.callDepth? = n.callDepth?)
+    (hloc : s.irLoc = n.irLoc) (hdep : Flow n s)
     (hcode : code' = s.srcCode)
     (hv : ∀ p ∈ s.varMap, ∃ val, env'.vars p.1 = some val ∧ p.2.Matches ic.st val)
     (hj : JpEnvRel ctx s.jpMap env'.jps ic.st) :
@@ -400,12 +396,8 @@ theorem same_rel {ctx : LowerCtx} {n s : LowerNode} {ks : List CallFrameRel} {x 
   obtain ⟨code, env0, k0, mc0, hms, _, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩, hm, hh, hsp, hro,
     _, _⟩ := hrel
   cases hms
-  refine ⟨code', env', k, mc, rfl, hcode, hk, ?_, (hloc ▸ hf), (hloc ▸ hb),
+  refine ⟨code', env', k, mc, rfl, hcode, hdep.move hk, hdep.depth hd, (hloc ▸ hf), (hloc ▸ hb),
     ⟨blk, hblk, hloc ▸ hstmts⟩, hm, hh, hsp, hro, hv, hj⟩
-  intro d hs
-  rcases hdep with he | he
-  · simp [he] at hs
-  · exact hd d (he ▸ hs)
 
 /-! ## 3. Dynamic branches -/
 
@@ -660,7 +652,7 @@ def checkFold (ctx : LowerCtx) (n : LowerNode) (d : MonoVar)
     match ctx.cert.nodes[i]? with
     | none => false
     | some s =>
-      decide (s.irLoc = n.irLoc) && decide (s.callDepth? = none ∨ s.callDepth? = n.callDepth?) &&
+      decide (s.irLoc = n.irLoc) && decide (Flow n s) &&
       decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&
       match alts.find? (fun a => a.1 == tag) with
       | some (_, ps, b) =>
@@ -776,7 +768,7 @@ def checkJp (ctx : LowerCtx) (n : LowerNode) (j : MonoVar) (ps : List MonoVar)
     | none => false
     | some s =>
       decide (s.srcCode = body) && decide (s.irLoc = n.irLoc) &&
-      decide (s.callDepth? = none ∨ s.callDepth? = n.callDepth?) &&
+      decide (Flow n s) &&
       decide (∀ p ∈ s.varMap, p ∈ n.varMap) && decide (∃ q ∈ s.jpMap, q.1 = j) &&
       s.jpMap.all (fun q => if q.1 = j then jpEntryOK ctx n ps jb q.2 else decide (q ∈ n.jpMap))
   | _ => false

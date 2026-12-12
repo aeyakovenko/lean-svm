@@ -32,7 +32,7 @@ def checkSyscall (ctx : LowerCtx) (n : LowerNode) : Bool :=
     | none => false
     | some s =>
       decide (s.srcCode = body) && decide (s.irLoc = { n.irLoc with stmtIdx := n.irLoc.stmtIdx + 1 }) &&
-      decide (s.callDepth? = none ∨ s.callDepth? = n.callDepth?) &&
+      decide (Flow n s) &&
       decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) && (irSym == sym) && decide (args.length ≤ 5) &&
       arguments n.varMap args rs &&
       (match d with
@@ -187,12 +187,8 @@ theorem checkSyscall_sound_observable {ctx n} (hc : checkSyscall ctx n = true)
             rw [← hh] at hcall'
             have hseg := syscall_run ha ic blk hf hb hblk hstmts hcall'
             refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
-            refine ⟨body, env.bind dst (.scalar rv), k, _, rfl, hbody.symm, hk, ?_, ?_, ?_,
+            refine ⟨body, env.bind dst (.scalar rv), k, _, rfl, hbody.symm, hdepth.move hk, hdepth.depth hd, ?_, ?_,
               ⟨blk, hblk, ?_⟩, ?_, rfl, ?_, ?_, ?_, ?_⟩
-            · intro depth hs
-              rcases hdepth with he | he
-              · simp [he] at hs
-              · exact hd depth (he ▸ hs)
             · simpa [hloc, IRLoc.func?] using hf
             · simpa [hloc] using hb
             · simp [hloc]

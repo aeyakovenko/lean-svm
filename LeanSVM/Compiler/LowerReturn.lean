@@ -276,7 +276,8 @@ private theorem error_run {p : Program} {ic : IRCursor} {blk : Block} {r : VReg}
 /-- Validate a top-level return at its exact IR cursor. Both the function identity and zero
     call depth are checked, since helper returns require a different continuation rule. -/
 def checkReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
-  n.rule == .ret && decide (n.callDepth? = some 0) && decide (n.irLoc.helperLabel? = none) &&
+  n.rule == .ret && decide (n.kont = .direct none) &&
+  decide (n.callDepth? = some 0) && decide (n.irLoc.helperLabel? = none) &&
   match n.srcCode with
   | .ret x =>
     match n.varMap.lookup? x, n.irLoc.func? ctx.target with
@@ -296,7 +297,7 @@ def checkReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
 theorem checkReturn_sound : RuleSound checkReturn := by
   intro ctx n h
   simp only [checkReturn, Bool.and_eq_true, decide_eq_true_eq] at h
-  obtain ⟨⟨⟨_, hd⟩, _⟩, h⟩ := h
+  obtain ⟨⟨⟨⟨_, hmode⟩, hd⟩, _⟩, h⟩ := h
   split at h
   next x hc =>
     split at h
@@ -309,6 +310,7 @@ theorem checkReturn_sound : RuleSound checkReturn := by
           ⟨blk, hblk, hstmts⟩, hmem, hhost, hsp, hro, hvars, hjp⟩ := hrel
         have hks : ks = [] := List.length_eq_zero_iff.mp (hdepth 0 hd)
         subst ks
+        rw [hmode] at hk
         cases hk
         have heq : f = ic.func := Option.some.inj (hf.symm.trans hfunc)
         subst f

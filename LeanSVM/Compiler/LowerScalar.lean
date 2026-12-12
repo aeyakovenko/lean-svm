@@ -633,7 +633,7 @@ def sliceOk (ctx : LowerCtx) (n s : LowerNode) (dst : MonoVar) (fn : Lean.Name) 
   decide (s.irLoc = { n.irLoc with stmtIdx := n.irLoc.stmtIdx + sh.len }) &&
   decide (ws.Nodup) && decide (a ∉ ws) && decide (b ∉ ws) &&
   decide (s.srcCode = body) &&
-  decide (s.callDepth? = none ∨ s.callDepth? = n.callDepth?) &&
+  decide (Flow n s) &&
   decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&
   decide (∀ w ∈ ws, jpProtected ctx w s.jpMap) &&
   s.varMap.all (fun p =>
@@ -777,12 +777,8 @@ theorem checkScalarWith_sound (production : Bool) : RuleSound (checkScalarWith p
             obtain ⟨hmem, hsptr, hrod⟩ := hch.fields
             refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
             refine ⟨body, env.bind dst (.scalar (sh.out (ic.st.vregs a) (ic.st.vregs b))), k, mc, rfl,
-              hbody.symm, hk, ?_, ?_, ?_,
+              hbody.symm, hdepth.move hk, hdepth.depth hd, ?_, ?_,
               ⟨blk, hblkc, rfl⟩, ?_, hh, ?_, ?_, ?_, ?_⟩
-            · intro d hs
-              rcases hdepth with he | he
-              · simp [he] at hs
-              · exact hd d (he ▸ hs)
             · simpa [hloc, IRLoc.func?] using hf
             · simpa [hloc] using hb'
             · simpa [hmem] using hm

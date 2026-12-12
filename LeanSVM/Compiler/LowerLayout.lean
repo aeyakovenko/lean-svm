@@ -43,7 +43,7 @@ def checkLayout (ctx : LowerCtx) (n : LowerNode) : Bool :=
       | none => false
       | some act =>
         decide (∃ p ∈ s.varMap, p.1 = dst) && decide (s.srcCode = body) &&
-        decide (s.callDepth? = none ∨ s.callDepth? = n.callDepth?) &&
+        decide (Flow n s) &&
         decide (∀ q ∈ s.jpMap, q ∈ n.jpMap) &&
         (match act.write with
         | none => true
@@ -175,12 +175,8 @@ theorem checkLayout_sound : RuleSound checkLayout := by
             subst mc'
             obtain ⟨hf', hb', hseg⟩ := action_run ha ic blk hf hb hblk hstmts
             refine ⟨j, by simp [hsucc], s, ks, _, cs, hn, StackSegs.of_segs hseg cs, ?_⟩
-            refine ⟨body, env.bind dst val, k, mc, rfl, hbody.symm, hk, ?_, hf', hb',
+            refine ⟨body, env.bind dst val, k, mc, rfl, hbody.symm, hdepth.move hk, hdepth.depth hd, hf', hb',
               ⟨blk, hblk, rfl⟩, ?_, hh, ?_, ?_, ?_, ?_⟩
-            · intro d hs
-              rcases hdepth with he | he
-              · simp [he] at hs
-              · exact hd d (he ▸ hs)
             · cases act
               all_goals exact hm
             · cases act
