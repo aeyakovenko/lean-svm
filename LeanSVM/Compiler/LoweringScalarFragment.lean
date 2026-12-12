@@ -61,12 +61,16 @@ theorem source_halts (f : ScalarFragment) (x : Input) :
 
 theorem lowered_halts (f : ScalarFragment) (x : Input) :
     IRHalts (lower f) x (output f x) := by
+  have hd64 : (BinOp.add64 == BinOp.div64) = false := rfl
+  have hm64 : (BinOp.add64 == BinOp.mod64) = false := rfl
+  have hd32 : (BinOp.add64 == BinOp.div32) = false := rfl
+  have hm32 : (BinOp.add64 == BinOp.mod32) = false := rfl
   refine ⟨1, ?_⟩
   cases f <;>
     unfold IRHaltsWithFuel evalIRProg <;>
     simp [lower, output, result, evalIRProgBlocks, evalIRProgBlocks.evalIRProgStmts,
       evalIRStmt, evalIRTerm, initFuncIRState, findBlock?, bindParallelVals,
-      IRState.setVReg, Proofs.evalBinOp, BinOp.is32, BinOp.toAluOp, evalAlu64, BEq.beq]
+      IRState.setVReg, Proofs.evalBinOp, BinOp.is32, BinOp.toAluOp, evalAlu64, hd64, hm64, hd32, hm32]
 
 
 /-- No refinement premise: both sides actually run, and source determinism
