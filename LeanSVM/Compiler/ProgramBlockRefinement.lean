@@ -12,9 +12,11 @@
   `cmp_diamond_refines_spill`, `evalIRStmt_refines_emitStmt_spill(_rodataLoad)` and
   `ProgramMachine.applyStraight_ok_eq_execInsn`.
 
-  Scope: `.syscall`/`.call` statements and register-divisor `div`/`mod` are rejected (the machine
-  traps on a zero divisor and the reused theorems only speak about total `execInsn`),
-  immediate `div`/`mod` need a non-zero immediate. The compare counter `cnt` is universally
+  Scope: `.syscall`/`.call` statements are rejected. Register-divisor `div64`/`mod64`/`div32`/
+  `mod32` `.binOp`s are accepted (Step 25b): the checked machine only traps on a zero divisor, and
+  the IR already steps to `none` there, so `StraightOk` (no trap, no control) of the emitted code
+  follows from the divisor register holding the IR operand (`binOp_straightOk`). Immediate
+  `div`/`mod` need a non-zero immediate. The compare counter `cnt` is universally
   quantified. Memory safety of each statement (`MemSafeRun`, including the `.rodataLoad` image
   equation) is a dynamic premise on the IR run. The whole-function bridge to
   `generateFuncCodeWithAlloc` and `checkAllocCert` are left to later steps.
@@ -55,6 +57,14 @@ def insnTF : Insn → Bool
   | .alu32Imm op _ imm => (op != .div && op != .mod) || (zeroExt32 imm).toUInt32 != 0
   | _ => true
 
+def insnNC : Insn → Bool
+  | .label _ | .ja _ | .jccReg .. | .jccImm .. | .callLocal _ | .callSyscall _ | .exit => false
+  | _ => true
+
+theorem insnTF_nc (i : Insn) (h : insnTF i = true) : insnNC i = true := by
+  cases i
+  all_goals first | rfl | exact absurd h (by simp [insnTF])
+
 def toMach (ms : MachineState) : MachState :=
   { regs := ms.regs, mem := ms.mem, rodataBase := ms.rodataBase }
 
@@ -78,10 +88,10 @@ theorem machineRun_stepTo (insns : Array Insn) (ro : ByteArray) (n : Nat) (s s1 
   rw [hSt]
   simp only [hLt, ↓reduceDIte, hEl]
 
-theorem stepAt_plain (insns : Array Insn) (s : MachineState) (i : Insn) (h : insnTF i = true) :
+theorem stepAt_plain (insns : Array Insn) (s : MachineState) (i : Insn) (h : insnNC i = true) :
     stepAt insns s i = applyStraight s i := by
   cases i
-  all_goals first | rfl | exact absurd h (by simp [insnTF])
+  all_goals first | rfl | exact absurd h (by simp [insnNC])
 
 theorem execInsnChecked_tf (i : Insn) (m : MachState) (h : insnTF i = true) :
     execInsnChecked i m = .ok (execInsn i m) := by
@@ -113,9 +123,79 @@ theorem execInsn_rodataBase (i : Insn) (m : MachState) :
   cases i
   all_goals first | rfl | skip
 
+/-- The straight-line run of `L` from `m` never traps (and contains no control instruction). -/
+def StraightOk : List Insn → MachState → Prop
+  | [], _ => True
+  | i :: L, m => insnNC i = true ∧ execInsnChecked i m = .ok (execInsn i m) ∧
+      StraightOk L (execInsn i m)
+
+theorem StraightOk_append (A B : List Insn) (m : MachState) :
+    StraightOk (A ++ B) m ↔ StraightOk A m ∧ StraightOk B (execStraight A m) := by
+  induction A generalizing m with
+  | nil => simp [StraightOk]
+  | cons a A ih =>
+    simp only [List.cons_append, StraightOk, ih, execStraight_cons, and_assoc]
+
+theorem StraightOk_tf (L : List Insn) (m : MachState) (h : ∀ i ∈ L, insnTF i = true) :
+    StraightOk L m := by
+  induction L generalizing m with
+  | nil => trivial
+  | cons i L ih =>
+    have hi := h i (List.mem_cons_self ..)
+    exact ⟨insnTF_nc i hi, execInsnChecked_tf i m hi,
+      ih _ (fun j hj => h j (List.mem_cons_of_mem _ hj))⟩
+
+theorem StraightOk_push (arr : Array Insn) (x : Insn) (m : MachState)
+    (ha : StraightOk arr.toList m) (hx : insnTF x = true) : StraightOk (arr.push x).toList m := by
+  rw [Array.toList_push, StraightOk_append]
+  exact ⟨ha, StraightOk_tf _ _ (by simpa using hx)⟩
+
+/-- Non-zero divisor guard for the trapping `div`/`mod` operators (low 32 bits for `*32`). -/
+def DivOk (op : BinOp) (v : UInt64) : Prop :=
+  ((op = .div64 ∨ op = .mod64) → v ≠ 0) ∧ ((op = .div32 ∨ op = .mod32) → v.toUInt32 ≠ 0)
+
+theorem alu64_ok (op : BinOp) (d s : Reg) (m : MachState) (h32 : op.is32 = false)
+    (hg : DivOk op (m.regs s)) :
+    execInsnChecked (.alu64Reg op.toAluOp d s) m = .ok (execInsn (.alu64Reg op.toAluOp d s) m) := by
+  obtain ⟨h1, -⟩ := hg
+  cases op
+  all_goals simp_all (config := {decide := true})
+    [BinOp.toAluOp, execInsnChecked, evalAlu64Checked, execInsn, bind, Except.bind,
+     pure, Except.pure]
+
+theorem alu32_ok (op : BinOp) (d s : Reg) (m : MachState) (h32 : op.is32 = true)
+    (hg : DivOk op (m.regs s)) :
+    execInsnChecked (.alu32Reg op.toAluOp d s) m = .ok (execInsn (.alu32Reg op.toAluOp d s) m) := by
+  obtain ⟨-, h2⟩ := hg
+  cases op
+  all_goals simp_all (config := {decide := true})
+    [BinOp.toAluOp, execInsnChecked, evalAlu32SBPFChecked, execInsn, bind, Except.bind,
+     pure, Except.pure]
+
+theorem emitAlu_ok (op : BinOp) (d s : Reg) (acc : Array Insn) (st0 : MachState)
+    (hacc : StraightOk acc.toList st0) (hg : DivOk op ((execStraight acc.toList st0).regs s)) :
+    StraightOk ((if op.is32 then
+                   let acc1 := acc.push (.alu32Reg op.toAluOp d s)
+                   if op.toAluOp.signExtendsInAlu32 then acc1.push (.alu32Reg .mov d d) else acc1
+                 else acc.push (.alu64Reg op.toAluOp d s)).toList) st0 := by
+  have hOne : ∀ i : Insn, insnNC i = true →
+      execInsnChecked i (execStraight acc.toList st0) = .ok (execInsn i (execStraight acc.toList st0)) →
+      StraightOk (acc.push i).toList st0 := by
+    intro i hnc hok
+    rw [Array.toList_push, StraightOk_append]
+    exact ⟨hacc, hnc, hok, trivial⟩
+  cases h32 : op.is32
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    exact hOne _ rfl (alu64_ok op d s _ h32 hg)
+  · simp only [↓reduceIte]
+    have h1 := hOne _ rfl (alu32_ok op d s _ h32 hg)
+    cases hsx : op.toAluOp.signExtendsInAlu32
+    · simpa only [Bool.false_eq_true, ↓reduceIte] using h1
+    · simp only [↓reduceIte]
+      exact StraightOk_push _ _ _ h1 (by simp (config := {decide := true}) [insnTF, bne])
+
 theorem straight_run (insns : Array Insn) (ro : ByteArray) (L : List Insn) :
-    ∀ s : MachineState, s.status = .running → Placed insns s.pc L →
-      (∀ i ∈ L, insnTF i = true) →
+    ∀ s : MachineState, s.status = .running → Placed insns s.pc L → StraightOk L (toMach s) →
       machineRun insns ro L.length s =
         { s with regs := (execStraight L (toMach s)).regs,
                  mem := (execStraight L (toMach s)).mem, pc := s.pc + L.length } := by
@@ -125,13 +205,11 @@ theorem straight_run (insns : Array Insn) (ro : ByteArray) (L : List Insn) :
     cases s
     rfl
   | cons i L ih =>
-    intro s hSt hPl hTF
-    have hI : insnTF i = true := hTF i (List.mem_cons_self ..)
-    have hTail : ∀ j ∈ L, insnTF j = true := fun j hj => hTF j (List.mem_cons_of_mem _ hj)
+    intro s hSt hPl hOk
+    obtain ⟨hI, hOk1, hTail⟩ := hOk
     have hStep := machineRun_stepTo insns ro 0 s s i rfl hSt hPl.1
     rw [stepAt_plain insns s i hI] at hStep
-    have hOk := execInsnChecked_tf i (toMach s) hI
-    have hApp := applyStraight_ok_eq_execInsn s i (execInsn i (toMach s)) hOk
+    have hApp := applyStraight_ok_eq_execInsn s i (execInsn i (toMach s)) hOk1
     have hLen : (i :: L).length = 1 + L.length := by
       simp only [List.length_cons]
       omega
@@ -141,19 +219,19 @@ theorem straight_run (insns : Array Insn) (ro : ByteArray) (L : List Insn) :
       rw [Nat.zero_add] at hStep
       rw [hStep]
       exact hApp
-    generalize hM : execInsn i (toMach s) = m1 at hRun1
+    generalize hM : execInsn i (toMach s) = m1 at hRun1 hTail
     have hRb : m1.rodataBase = s.rodataBase := by
       rw [← hM]
       exact execInsn_rodataBase i (toMach s)
-    have hIH := ih { s with regs := m1.regs, mem := m1.mem, pc := s.pc + 1, status := .running }
-      rfl hPl.2.2 hTail
-    rw [hLen, machineRun_add, hRun1, hIH]
     have hTM : toMach (MachineState.mk (s.pc + 1) m1.regs m1.mem s.host s.frames s.rodataBase
         Status.running) = m1 := by
       cases m1
       unfold toMach
       simp only at hRb
       simp only [hRb]
+    have hIH := ih { s with regs := m1.regs, mem := m1.mem, pc := s.pc + 1, status := .running }
+      rfl hPl.2.2 (hTM ▸ hTail)
+    rw [hLen, machineRun_add, hRun1, hIH]
     rw [hTM, ← hM, ← execStraight_cons]
     have hPc : s.pc + 1 + L.length = s.pc + (L.length + 1) := by omega
     rw [hPc, ← hSt, Nat.add_comm L.length 1]
@@ -176,7 +254,7 @@ theorem runsTo_plain (insns : Array Insn) (ro : ByteArray) (s : MachineState) (i
     (hI : insnTF i = true) : RunsTo insns ro s (advance s (execInsn i (toMach s))) := by
   subst hp
   refine ⟨0 + 1, ?_⟩
-  rw [machineRun_stepTo insns ro 0 s s i rfl hSt hG, stepAt_plain insns s i hI]
+  rw [machineRun_stepTo insns ro 0 s s i rfl hSt hG, stepAt_plain insns s i (insnTF_nc i hI)]
   exact applyStraight_ok_eq_execInsn s i _ (execInsnChecked_tf i (toMach s) hI)
 
 theorem runsTo_label (insns : Array Insn) (ro : ByteArray) (s : MachineState) (l : String)
@@ -510,6 +588,8 @@ def stmtKind (fc : FuncCert) (s : Stmt) (la : List VReg) : Bool :=
   | .syscall .. => false
   | .call .. => false
   | .rodataLoad .. => (stmtCode fc s 0).all insnTF
+  | .binOp op _ _ _ =>
+    isStraightIRStmt s && stmtImmWellFormed s && (op.mayTrap || (stmtCode fc s 0).all insnTF)
   | _ => isStraightIRStmt s && stmtImmWellFormed s && (stmtCode fc s 0).all insnTF
 
 def stmtOk (fc : FuncCert) (s : Stmt) (la : List VReg) : Bool :=
@@ -559,6 +639,175 @@ theorem storeVReg_tf (alloc : AllocResult) (v : VReg) (src : Reg) :
   | stack _ => exact push_tf _ _ hNil rfl
   | imm _ => exact hNil
 
+theorem mayTrap_not_comm (op : BinOp) (h : op.mayTrap = true) : op.isCommutative = false := by
+  cases op
+  all_goals simp_all [BinOp.mayTrap, BinOp.isCommutative]
+
+theorem binOp_straightOk (f : Func) (alloc : AllocResult) (op : BinOp)
+    (dst lhs rhs : VReg) (cnt : Nat) (st : MachState) (hop : op.mayTrap = true)
+    (hDstNotImm : ∀ val, getLoc alloc dst ≠ .imm val)
+    (hDstNotR10 : getLoc alloc dst ≠ .reg Reg.r10)
+    (hRhsNotR0 : getLoc alloc rhs ≠ .reg Reg.r0)
+    (hDiv : DivOk op (readLoc st (getLoc alloc rhs))) :
+    StraightOk (emitStmt f alloc (.binOp op dst lhs rhs) cnt #[]).1.toList st := by
+  unfold emitStmt
+  dsimp only
+  let lhsScratch : Reg :=
+    match getLoc alloc dst with
+    | .reg dr => if getLoc alloc rhs != .reg dr then dr else Reg.r0
+    | _ => Reg.r0
+  have hlhsScr_notR10 : lhsScratch ≠ Reg.r10 := by
+    cases h : getLoc alloc dst with
+    | reg dr =>
+      cases hne : (getLoc alloc rhs != .reg dr) with
+      | true =>
+        have : lhsScratch = dr := by simp only [lhsScratch, h, hne, ↓reduceIte]
+        rw [this]
+        exact fun heq => hDstNotR10 (h.trans (congrArg Loc.reg heq))
+      | false =>
+        have : lhsScratch = Reg.r0 := by
+          simp only [lhsScratch, h, hne, Bool.false_eq_true, ↓reduceIte]
+        rw [this]
+        decide
+    | stack _ =>
+      have : lhsScratch = Reg.r0 := by simp only [lhsScratch, h]
+      rw [this]
+      decide
+    | imm _ =>
+      have : lhsScratch = Reg.r0 := by simp only [lhsScratch, h]
+      rw [this]
+      decide
+  have hlhsScr_neRhs : Loc.reg lhsScratch ≠ getLoc alloc rhs := by
+    cases h : getLoc alloc dst with
+    | reg dr =>
+      cases hne : (getLoc alloc rhs != .reg dr) with
+      | true =>
+        have : lhsScratch = dr := by simp only [lhsScratch, h, hne, ↓reduceIte]
+        rw [this]
+        intro heq
+        rw [← heq] at hne
+        simp [bne] at hne
+      | false =>
+        have : lhsScratch = Reg.r0 := by
+          simp only [lhsScratch, h, hne, Bool.false_eq_true, ↓reduceIte]
+        rw [this]
+        exact hRhsNotR0.symm
+    | stack _ =>
+      have : lhsScratch = Reg.r0 := by simp only [lhsScratch, h]
+      rw [this]
+      exact hRhsNotR0.symm
+    | imm _ =>
+      have : lhsScratch = Reg.r0 := by simp only [lhsScratch, h]
+      rw [this]
+      exact hRhsNotR0.symm
+  have hRapp := loadVReg_append alloc rhs Reg.r5 (loadVReg alloc lhs lhsScratch #[]).2
+  have hL := loadVReg_sound alloc lhs lhsScratch st
+  have hNil : ∀ i ∈ (#[] : Array Insn).toList, insnTF i = true := fun i hi => by simp at hi
+  have hLtf := loadVReg_tf alloc lhs lhsScratch #[] hNil
+  rcases hpL : loadVReg alloc lhs lhsScratch #[] with ⟨lr, o1⟩
+  rw [hpL] at hL hRapp hLtf
+  dsimp only at hL hRapp hLtf
+  let st1 := execStraight o1.toList st
+  have hR := loadVReg_sound alloc rhs Reg.r5 st1
+  have hRtf := loadVReg_tf alloc rhs Reg.r5 o1 hLtf
+  rcases hpR : loadVReg alloc rhs Reg.r5 #[] with ⟨rr, o20⟩
+  rw [hpR] at hR hRapp
+  dsimp only at hR hRapp
+  have ho2_eq : loadVReg alloc rhs Reg.r5 o1 = (rr, o1 ++ o20) := by
+    have h := hRapp
+    rcases hp : loadVReg alloc rhs Reg.r5 o1 with ⟨r_, o_⟩
+    rw [hp] at h
+    dsimp only at h
+    refine Prod.ext h.1 (Array.ext' ?_)
+    rw [Array.toList_append]
+    exact h.2
+  dsimp only
+  rw [ho2_eq]
+  dsimp only
+  rw [ho2_eq] at hRtf
+  let st2 := execStraight (o1 ++ o20).toList st
+  have hst2_eq : st2 = execStraight o20.toList st1 := by simp [st2, st1, execStraight_append]
+  have hst2_rr : st2.regs rr = readLoc st (getLoc alloc rhs) := by
+    rw [hst2_eq]
+    have hread : readLoc st1 (getLoc alloc rhs) = readLoc st (getLoc alloc rhs) := by
+      cases hr : getLoc alloc rhs with
+      | reg r => exact hL.2.1 r (fun h => hlhsScr_neRhs ((congrArg Loc.reg h.symm).trans hr.symm))
+      | stack off =>
+        have hr10 : st1.regs Reg.r10 = st.regs Reg.r10 := hL.2.1 Reg.r10 hlhsScr_notR10.symm
+        have hm1 : st1.mem = st.mem := hL.2.2.1
+        simp only [readLoc, hr10, hm1]
+      | imm v => rfl
+    exact hR.1.trans hread
+  have hrrNotR0 : rr ≠ Reg.r0 := by
+    have hrr := loadVReg_result_reg alloc rhs Reg.r5
+    rw [hpR] at hrr
+    dsimp only at hrr
+    cases hr : getLoc alloc rhs with
+    | reg r =>
+      rw [hr] at hrr
+      rw [hrr]
+      exact fun h => hRhsNotR0 (hr.trans (congrArg Loc.reg h))
+    | stack _ =>
+      rw [hr] at hrr
+      rw [hrr]
+      exact (by decide : Reg.r5 ≠ Reg.r0)
+    | imm _ =>
+      rw [hr] at hrr
+      rw [hrr]
+      exact (by decide : Reg.r5 ≠ Reg.r0)
+  have hgd : DivOk op (st2.regs rr) := by
+    rw [hst2_rr]
+    exact hDiv
+  have hacc : StraightOk (o1 ++ o20).toList st := StraightOk_tf _ _ hRtf
+  have hMovTf : ∀ a b : Reg, insnTF (.alu64Reg .mov a b) = true := fun a b => by
+    simp (config := {decide := true}) [insnTF, bne]
+  have hStx : ∀ off, insnTF (.stx .b8 Reg.r10 Reg.r0 off) = true := fun _ => rfl
+  cases hdst : getLoc alloc dst with
+  | imm val => exact absurd hdst (hDstNotImm val)
+  | reg dr =>
+    dsimp only
+    cases h1 : (dr == lr) with
+    | true =>
+      simp only [↓reduceIte]
+      exact emitAlu_ok op dr rr _ st hacc hgd
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      cases h2 : (dr == rr) with
+      | true =>
+        have hdrrr : dr = rr := eq_of_beq h2
+        simp only [↓reduceIte]
+        rw [mayTrap_not_comm op hop]
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        refine StraightOk_push _ _ _ (emitAlu_ok op Reg.r0 rr _ st
+          (StraightOk_push _ _ _ hacc (hMovTf _ _)) ?_) (hMovTf _ _)
+        rw [Array.toList_push, execStraight_append]
+        simp only [execStraight_cons, execStraight_nil, execInsn, setReg_ne _ Reg.r0 rr _ hrrNotR0]
+        exact hgd
+      | false =>
+        have hdrneR : dr ≠ rr := ne_of_beq_false h2
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        refine emitAlu_ok op dr rr _ st (StraightOk_push _ _ _ hacc (hMovTf _ _)) ?_
+        rw [Array.toList_push, execStraight_append]
+        simp only [execStraight_cons, execStraight_nil, execInsn, setReg_ne _ dr rr _ hdrneR.symm]
+        exact hgd
+  | stack off =>
+    dsimp only
+    have hmid : StraightOk (if lr == Reg.r0 then (o1 ++ o20) else (o1 ++ o20).push
+        (.alu64Reg .mov Reg.r0 lr)).toList st ∧
+        DivOk op ((execStraight (if lr == Reg.r0 then (o1 ++ o20) else (o1 ++ o20).push
+        (.alu64Reg .mov Reg.r0 lr)).toList st).regs rr) := by
+      cases hl0 : (lr == Reg.r0) with
+      | true =>
+        simp only [↓reduceIte]
+        exact ⟨hacc, hgd⟩
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        refine ⟨StraightOk_push _ _ _ hacc (hMovTf _ _), ?_⟩
+        rw [Array.toList_push, execStraight_append]
+        simp only [execStraight_cons, execStraight_nil, execInsn, setReg_ne _ Reg.r0 rr _ hrrNotR0]
+        exact hgd
+    exact StraightOk_push _ _ _ (emitAlu_ok op Reg.r0 rr _ st hmid.1 hmid.2) (hStx off)
+
 theorem execStraight_rodataBase (L : List Insn) (m : MachState) :
     (execStraight L m).rodataBase = m.rodataBase := by
   induction L generalizing m with
@@ -575,12 +824,18 @@ theorem toMach_upd (ms : MachineState) (m : MachState) (p : Nat)
   simp only at h
   simp [toMach, upd, h]
 
-theorem straight_exec (insns : Array Insn) (ro : ByteArray) (L : List Insn) (ms : MachineState)
-    (basePc : Nat) (hTF : ∀ i ∈ L, insnTF i = true) (hPl : Placed insns basePc L)
+theorem straight_exec_ok (insns : Array Insn) (ro : ByteArray) (L : List Insn) (ms : MachineState)
+    (basePc : Nat) (hOk : StraightOk L (toMach ms)) (hPl : Placed insns basePc L)
     (hpc : ms.pc = basePc) (hSt : ms.status = .running) :
     RunsTo insns ro ms (upd ms (execStraight L (toMach ms)) (basePc + L.length)) := by
   subst hpc
-  exact ⟨L.length, straight_run insns ro L ms hSt hPl hTF⟩
+  exact ⟨L.length, straight_run insns ro L ms hSt hPl hOk⟩
+
+theorem straight_exec (insns : Array Insn) (ro : ByteArray) (L : List Insn) (ms : MachineState)
+    (basePc : Nat) (hTF : ∀ i ∈ L, insnTF i = true) (hPl : Placed insns basePc L)
+    (hpc : ms.pc = basePc) (hSt : ms.status = .running) :
+    RunsTo insns ro ms (upd ms (execStraight L (toMach ms)) (basePc + L.length)) :=
+  straight_exec_ok insns ro L ms basePc (StraightOk_tf L _ hTF) hPl hpc hSt
 
 /-- Outcome of simulating a statement (or block) from `ms`, ending at `endPc` in `ms'`. -/
 def StmtResult (fc : FuncCert) (la : List VReg) (sp : UInt64) (priv : UInt64 → Prop)
@@ -591,7 +846,7 @@ def StmtResult (fc : FuncCert) (la : List VReg) (sp : UInt64) (priv : UInt64 →
 
 theorem result_of_straight (fc : FuncCert) (la : List VReg) (sp : UInt64) (priv : UInt64 → Prop)
     (irst' : IRState) (insns : Array Insn) (ro : ByteArray) (ms : MachineState) (basePc : Nat)
-    (L : List Insn) (hTF : ∀ i ∈ L, insnTF i = true) (hPl : Placed insns basePc L)
+    (L : List Insn) (hOk : StraightOk L (toMach ms)) (hPl : Placed insns basePc L)
     (hpc : ms.pc = basePc) (hSt : ms.status = .running)
     (hRef : IRRefinesMachSpill fc.alloc (fcBase fc) (fcTotal fc) priv la irst'
       (execStraight L (toMach ms)))
@@ -600,15 +855,17 @@ theorem result_of_straight (fc : FuncCert) (la : List VReg) (sp : UInt64) (priv 
   have hRb : (execStraight L (toMach ms)).rodataBase = ms.rodataBase :=
     execStraight_rodataBase L (toMach ms)
   refine ⟨upd ms (execStraight L (toMach ms)) (basePc + L.length),
-    straight_exec insns ro L ms basePc hTF hPl hpc hSt, rfl, ?_, rfl, rfl⟩
+    straight_exec_ok insns ro L ms basePc hOk hPl hpc hSt, rfl, ?_, rfl, rfl⟩
   refine BlockStateRel.ofRef ?_ hsp hPriv hSt
   rw [toMach_upd ms _ _ hRb]
   exact hRef
 
 theorem stmtKind_straight (fc : FuncCert) (s : Stmt) (la : List VReg)
-    (hS : isStraightIRStmt s = true) (h : stmtKind fc s la = true) :
+    (hS : isStraightIRStmt s = true) (hNb : ∀ op d l r, s ≠ .binOp op d l r)
+    (h : stmtKind fc s la = true) :
     stmtImmWellFormed s = true ∧ (stmtCode fc s 0).all insnTF = true := by
   cases s
+  case binOp op d l r => exact absurd rfl (hNb op d l r)
   all_goals simp_all [stmtKind, isStraightIRStmt]
 
 theorem stmtCode_cnt (fc : FuncCert) (s : Stmt) (c : Nat) (h : isCmpStmt s = false) :
@@ -616,9 +873,33 @@ theorem stmtCode_cnt (fc : FuncCert) (s : Stmt) (c : Nat) (h : isCmpStmt s = fal
   unfold stmtCode
   rw [(emitStmt_cnt fc.func fc.alloc s c 0 #[] h).1]
 
+theorem stmt_sim_straight_ok (fc : FuncCert) (s : Stmt) (la : List VReg)
+    (hG : stmtGen fc s la = true) (hS : isStraightIRStmt s = true)
+    (hImm : stmtImmWellFormed s = true) (cnt : Nat) (insns : Array Insn) (ro : ByteArray)
+    (basePc : Nat) (sp : UInt64) (priv : UInt64 → Prop) (irst irst' : IRState)
+    (ms : MachineState) (hPl : Placed insns basePc (stmtCode fc s cnt)) (hpc : ms.pc = basePc)
+    (hRel : BlockStateRel fc (liveBeforeStmt s la) sp priv irst ms)
+    (hStep : evalIRStmt s irst = some irst')
+    (hMem : stmtMemDisjointFromSpills
+      (fun a => priv a ∨ inFrameSpill irst.stackPtr (fcBase fc) (fcTotal fc) a) irst s)
+    (hOk : StraightOk (stmtCode fc s 0) (toMach ms)) :
+    StmtResult fc la sp priv irst' insns ro ms (basePc + (stmtCode fc s cnt).length) := by
+  obtain ⟨hD, hU, hR, hL, hI⟩ := stmtGen_sound fc s la hG
+  have hNc : isCmpStmt s = false := by
+    cases s
+    all_goals simp_all [isStraightIRStmt, isCmpStmt]
+  rw [stmtCode_cnt fc s cnt hNc] at hPl ⊢
+  have hRef := evalIRStmt_refines_emitStmt_spill fc.func fc.alloc (fcBase fc) (fcTotal fc) priv s
+    la hS hImm hD hU hR hI hL irst irst' (toMach ms) cnt hMem hStep hRel.toRef
+  refine result_of_straight fc la sp priv irst' insns ro ms basePc _ hOk hPl hpc
+    hRel.2.2.2.2.2.2 ?_ (hStep |> evalIRStmt_sp s irst irst' |>.trans hRel.1) hRel.2.2.1
+  rw [← stmtCode_cnt fc s cnt hNc]
+  exact hRef
+
 theorem stmt_sim_straight (fc : FuncCert) (s : Stmt) (la : List VReg)
     (hG : stmtGen fc s la = true) (hK : stmtKind fc s la = true)
-    (hS : isStraightIRStmt s = true) (cnt : Nat) (insns : Array Insn) (ro : ByteArray)
+    (hS : isStraightIRStmt s = true) (hNb : ∀ op d l r, s ≠ .binOp op d l r) (cnt : Nat)
+    (insns : Array Insn) (ro : ByteArray)
     (basePc : Nat) (sp : UInt64) (priv : UInt64 → Prop) (irst irst' : IRState)
     (ms : MachineState) (hPl : Placed insns basePc (stmtCode fc s cnt)) (hpc : ms.pc = basePc)
     (hRel : BlockStateRel fc (liveBeforeStmt s la) sp priv irst ms)
@@ -626,21 +907,66 @@ theorem stmt_sim_straight (fc : FuncCert) (s : Stmt) (la : List VReg)
     (hMem : stmtMemDisjointFromSpills
       (fun a => priv a ∨ inFrameSpill irst.stackPtr (fcBase fc) (fcTotal fc) a) irst s) :
     StmtResult fc la sp priv irst' insns ro ms (basePc + (stmtCode fc s cnt).length) := by
-  obtain ⟨hD, hU, hR, hL, hI⟩ := stmtGen_sound fc s la hG
-  obtain ⟨hImm, hTF0⟩ := stmtKind_straight fc s la hS hK
-  have hNc : isCmpStmt s = false := by
-    cases s
-    all_goals simp_all [isStraightIRStmt, isCmpStmt]
-  rw [stmtCode_cnt fc s cnt hNc] at hPl ⊢
-  have hTF : ∀ i ∈ stmtCode fc s 0, insnTF i = true := by
-    intro i hi
-    exact List.all_eq_true.mp hTF0 i hi
-  have hRef := evalIRStmt_refines_emitStmt_spill fc.func fc.alloc (fcBase fc) (fcTotal fc) priv s
-    la hS hImm hD hU hR hI hL irst irst' (toMach ms) cnt hMem hStep hRel.toRef
-  refine result_of_straight fc la sp priv irst' insns ro ms basePc _ hTF hPl hpc hRel.2.2.2.2.2.2 ?_
-    (hStep |> evalIRStmt_sp s irst irst' |>.trans hRel.1) hRel.2.2.1
-  rw [← stmtCode_cnt fc s cnt hNc]
-  exact hRef
+  obtain ⟨hImm, hTF0⟩ := stmtKind_straight fc s la hS hNb hK
+  exact stmt_sim_straight_ok fc s la hG hS hImm cnt insns ro basePc sp priv irst irst' ms hPl hpc
+    hRel hStep hMem (StraightOk_tf _ _ (fun i hi => List.all_eq_true.mp hTF0 i hi))
+
+/-- Every used vreg is live before its statement. -/
+theorem used_mem_liveBefore (s : Stmt) (la : List VReg) (u : VReg) (hu : u ∈ s.usedRegs.toList) :
+    u ∈ liveBeforeStmt s la := by
+  unfold liveBeforeStmt
+  by_cases hDef : some u = s.defReg?
+  · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hu, by simp [hDef]⟩)
+  · by_cases hIn : la.contains u
+    · exact List.mem_append_left _ (List.mem_filter.mpr
+        ⟨List.contains_iff_mem.mp hIn, by simp [bne, beq_false_of_ne hDef]⟩)
+    · exact List.mem_append_right _ (List.mem_filter.mpr ⟨hu, by
+        simp only [Bool.or_eq_true, Bool.not_eq_true', Bool.eq_false_iff]
+        exact Or.inl hIn⟩)
+
+/-- A successful IR `binOp` implies the non-zero divisor guard. -/
+theorem divOk_of_eval (op : BinOp) (d l r : VReg) (irst irst' : IRState)
+    (h : evalIRStmt (.binOp op d l r) irst = some irst') : DivOk op (irst.vregs r) := by
+  unfold evalIRStmt at h
+  dsimp only at h
+  constructor
+  · intro ho hz
+    rcases ho with rfl | rfl
+    all_goals simp (config := {decide := true}) [hz] at h
+  · intro ho hz
+    rcases ho with rfl | rfl
+    all_goals simp (config := {decide := true}) [hz] at h
+
+theorem stmt_sim_binOp (fc : FuncCert) (op : BinOp) (d l r : VReg) (la : List VReg)
+    (hG : stmtGen fc (.binOp op d l r) la = true)
+    (hK : stmtKind fc (.binOp op d l r) la = true) (cnt : Nat) (insns : Array Insn)
+    (ro : ByteArray) (basePc : Nat) (sp : UInt64) (priv : UInt64 → Prop) (irst irst' : IRState)
+    (ms : MachineState) (hPl : Placed insns basePc (stmtCode fc (.binOp op d l r) cnt))
+    (hpc : ms.pc = basePc)
+    (hRel : BlockStateRel fc (liveBeforeStmt (.binOp op d l r) la) sp priv irst ms)
+    (hStep : evalIRStmt (.binOp op d l r) irst = some irst')
+    (hMem : stmtMemDisjointFromSpills
+      (fun a => priv a ∨ inFrameSpill irst.stackPtr (fcBase fc) (fcTotal fc) a) irst
+      (.binOp op d l r)) :
+    StmtResult fc la sp priv irst' insns ro ms
+      (basePc + (stmtCode fc (.binOp op d l r) cnt).length) := by
+  simp only [stmtKind, Bool.and_eq_true, Bool.or_eq_true] at hK
+  obtain ⟨⟨hS, hImm⟩, hKo⟩ := hK
+  refine stmt_sim_straight_ok fc _ la hG hS hImm cnt insns ro basePc sp priv irst irst' ms hPl hpc
+    hRel hStep hMem ?_
+  rcases hKo with hm | hTF0
+  · obtain ⟨hD, hU, -, -, -⟩ := stmtGen_sound fc _ la hG
+    have hdstP := stmtDstValid_sound (fcBase fc) (fcTotal fc) fc.alloc (.binOp op d l r) d hD rfl
+    have hNI : ∀ v, getLoc fc.alloc d ≠ .imm v := hdstP.2.2.2.1 (fun _ _ h => by cases h)
+    have hrV := vregLocValid_sound (fcBase fc) (fcTotal fc) fc.alloc r
+      (hU r (by simp [Stmt.usedRegs]))
+    have hRead : irst.vregs r = readLoc (toMach ms) (getLoc fc.alloc r) :=
+      hRel.2.2.2.1 r (used_mem_liveBefore _ la r (by simp [Stmt.usedRegs]))
+    have hDiv : DivOk op (readLoc (toMach ms) (getLoc fc.alloc r)) := by
+      rw [← hRead]
+      exact divOk_of_eval op d l r irst irst' hStep
+    exact binOp_straightOk fc.func fc.alloc op d l r 0 (toMach ms) hm hNI hdstP.2.2.1 hrV.2.1 hDiv
+  · exact StraightOk_tf _ _ (fun i hi => List.all_eq_true.mp hTF0 i hi)
 
 theorem stmt_sim_rodata (fc : FuncCert) (sz : MemSize) (d idx : VReg) (roOff : UInt32) (n : Nat)
     (la : List VReg) (hG : stmtGen fc (.rodataLoad sz d idx roOff n) la = true)
@@ -665,7 +991,7 @@ theorem stmt_sim_rodata (fc : FuncCert) (sz : MemSize) (d idx : VReg) (roOff : U
   have hRef := evalIRStmt_refines_emitStmt_spill_rodataLoad fc.func fc.alloc (fcBase fc)
     (fcTotal fc) priv sz d idx roOff n la hD hR hI hL irst irst' (toMach ms) cnt hMem hStep
     hRel.toRef
-  refine result_of_straight fc la sp priv irst' insns ro ms basePc _ hTF hPl hpc hRel.2.2.2.2.2.2 ?_
+  refine result_of_straight fc la sp priv irst' insns ro ms basePc _ (StraightOk_tf _ _ hTF) hPl hpc hRel.2.2.2.2.2.2 ?_
     (hStep |> evalIRStmt_sp _ irst irst' |>.trans hRel.1) hRel.2.2.1
   rw [← stmtCode_cnt fc _ cnt hNc]
   exact hRef
@@ -762,9 +1088,13 @@ theorem stmt_sim (fc : FuncCert) (s : Stmt) (la : List VReg) (hOk : stmtOk fc s 
       ms hPl hpc hRel hStep hMem
   | syscall _ _ _ => simp [stmtKind] at hK
   | call _ _ _ => simp [stmtKind] at hK
+  | binOp op d l r =>
+    exact stmt_sim_binOp fc op d l r la hG hK cnt insns ro basePc sp priv irst irst' ms hPl hpc
+      hRel hStep hMem
   | _ =>
-    exact stmt_sim_straight fc _ la hG hK (by simp [isStraightIRStmt]) cnt insns ro basePc sp priv
-      irst irst' ms hPl hpc hRel hStep hMem
+    exact stmt_sim_straight fc _ la hG hK (by simp [isStraightIRStmt])
+      (fun op d l r h => by cases h) cnt insns ro basePc sp priv irst irst' ms hPl hpc hRel hStep
+      hMem
 
 /-! ## Block level -/
 
@@ -850,8 +1180,8 @@ def blockLiveOut (fc : FuncCert) (b : Block) : List VReg :=
   lookupLive fc.outCert b.id ++
     b.term.directUses.filter (fun u => !(lookupLive fc.outCert b.id).contains u)
 
-/-- Executable per-block check. Rejected: `.syscall`/`.call` statements, register-divisor
-    `div`/`mod`, and any allocation whose spill slot / register collides with a live value. -/
+/-- Executable per-block check. Rejected: `.syscall`/`.call` statements and any allocation whose
+    spill slot / register collides with a live value. -/
 def checkBlockRefinement (fc : FuncCert) (b : Block) : Bool :=
   (blockLiveOut fc b).all (vregLocValid (fcBase fc) (fcTotal fc) fc.alloc) &&
   (checkBody fc b.stmts.toList (blockLiveOut fc b)).isSome
@@ -1076,6 +1406,137 @@ theorem wFc_runs (ro : ByteArray) :
   simp only [readLoc, toMach] at h1
   rw [hR10] at h1
   exact h1.symm
+
+/-! ## Guarded register-divisor `div`/`mod` witness (Step 25b) -/
+
+/-- `v2 := 7`, `v3 := v2 / v1` (`div64` or `div32`) with `v1` a live-in divisor. -/
+def gBlk (op : BinOp) : Block :=
+  { id := 0
+    stmts := #[.constImm 2 7, .binOp op 3 2 1]
+    term := .ret 3 }
+
+def gLocs : Std.HashMap VReg Loc :=
+  ((({} : Std.HashMap VReg Loc).insert 1 (.reg Reg.r6)).insert 2 (.reg Reg.r7)).insert 3
+    (.reg Reg.r8)
+
+def gFc (op : BinOp) : FuncCert :=
+  { func := { name := "g", params := #[], blocks := #[gBlk op] }
+    alloc :=
+      { locs := gLocs
+        orderedBlocks := #[gBlk op], totalStackBytes := 0, spillCount := 0, usesScratch := false }
+    inCert := [(0, [1])]
+    outCert := [(0, [3])] }
+
+
+
+theorem gFc_facts (op : BinOp) :
+    (gFc op).outCert = [(0, [3])] ∧ fcBase (gFc op) = 0 ∧ fcTotal (gFc op) = 0 ∧
+    (gFc op).alloc.locs[1]? = some (.reg Reg.r6) ∧ (gFc op).alloc.locs[2]? = some (.reg Reg.r7) ∧
+    (gFc op).alloc.locs[3]? = some (.reg Reg.r8) ∧
+    getLoc (gFc op).alloc 1 = .reg Reg.r6 ∧ getLoc (gFc op).alloc 2 = .reg Reg.r7 ∧
+    getLoc (gFc op).alloc 3 = .reg Reg.r8 := by
+  refine ⟨rfl, by simp [fcBase, gFc, alignedBaseStack], rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  all_goals simp only [gFc, gLocs, getLoc, Std.HashMap.getElem?_insert, Std.HashMap.getD_insert,
+    Nat.reduceBEq, Bool.false_eq_true, ↓reduceIte]
+
+theorem gAccept_core (op : BinOp) (hop : op = .div64 ∨ op = .div32) (fc : FuncCert)
+    (hOut : fc.outCert = [(0, [3])]) (hB : fcBase fc = 0) (hT : fcTotal fc = 0)
+    (hv1 : fc.alloc.locs[1]? = some (.reg Reg.r6)) (hv2 : fc.alloc.locs[2]? = some (.reg Reg.r7))
+    (hv3 : fc.alloc.locs[3]? = some (.reg Reg.r8))
+    (hg1 : getLoc fc.alloc 1 = .reg Reg.r6) (hg2 : getLoc fc.alloc 2 = .reg Reg.r7)
+    (hg3 : getLoc fc.alloc 3 = .reg Reg.r8) :
+    checkBlockRefinement fc (gBlk op) = true ∧
+    checkBody fc (gBlk op).stmts.toList (blockLiveOut fc (gBlk op)) = some [1] := by
+  rcases hop with rfl | rfl
+  all_goals
+    simp (config := {decide := true}) [checkBlockRefinement, blockLiveOut, gBlk, hOut, hB, hT,
+      checkBody, stmtOk, stmtGen, stmtKind, stmtCode, hv1, hv2, hv3, hg1, hg2, hg3,
+      vregLocValid, lookupLive, Term.directUses, stmtDstValid, Stmt.usedRegs, Stmt.defReg?,
+      stmtRegSafety, stmtUsesScratchR5, isNonRegLoc, locsConflict, liveBeforeStmt,
+      isStraightIRStmt, stmtImmWellFormed, emitStmt, loadVReg, emitConst64, insnTF, locWellFormed,
+      BinOp.mayTrap]
+
+/-- Machine code of `gBlk op` under the accepted allocation: `mov r7 7`, `mov r8 r7`, `div r8 r6`. -/
+def gCodeL (op : BinOp) : List Insn :=
+  [.alu64Imm .mov Reg.r7 7, .alu64Reg .mov Reg.r8 Reg.r7,
+   if op.is32 then .alu32Reg .div Reg.r8 Reg.r6 else .alu64Reg .div Reg.r8 Reg.r6]
+
+theorem gCode_core (op : BinOp) (hop : op = .div64 ∨ op = .div32) (fc : FuncCert)
+    (hg1 : getLoc fc.alloc 1 = .reg Reg.r6) (hg2 : getLoc fc.alloc 2 = .reg Reg.r7)
+    (hg3 : getLoc fc.alloc 3 = .reg Reg.r8) : blockCode fc (gBlk op) 0 = gCodeL op := by
+  rcases hop with rfl | rfl
+  all_goals
+    simp (config := {decide := true}) [blockCode, gBlk, stmtsCode, stmtCode, emitStmt, loadVReg,
+      emitConst64, hg1, hg2, hg3, gCodeL, BinOp.toAluOp, fitsInt32]
+
+/-- Entry IR state: the divisor `v1 = 2`, everything else zero. -/
+def gIr0 : IRState :=
+  { vregs := fun v => if v == 1 then 2 else 0, mem := fun _ => 0, stackPtr := wSp,
+    rodataBase := 0, rodataBytes := ByteArray.empty }
+
+/-- Entry machine state: `r6 = 2` (the divisor), `r10 = wSp`, everything else zero. -/
+def gMs0 : MachineState :=
+  { pc := 0, regs := fun r => if r == Reg.r10 then wSp else if r == Reg.r6 then 2 else 0,
+    mem := fun _ => 0, host := {}, frames := [], rodataBase := 0, status := .running }
+
+def gInsns (op : BinOp) : Array Insn := (gCodeL op).toArray
+
+theorem gPlaced (op : BinOp) : Placed (gInsns op) 0 (gCodeL op) := by
+  unfold gInsns gCodeL
+  cases op.is32
+  all_goals simp [Placed]
+
+theorem gRel0 (fc : FuncCert) (hg1 : getLoc fc.alloc 1 = .reg Reg.r6) :
+    BlockStateRel fc [1] wSp (fun _ => True) gIr0 gMs0 := by
+  refine ⟨rfl, rfl, fun _ _ => trivial, ?_, fun _ h => absurd trivial h, rfl, rfl⟩
+  intro v hv
+  simp only [List.mem_singleton] at hv
+  subst hv
+  rw [hg1]
+  simp (config := {decide := true})
+
+def gIrF : IRState := (gIr0.setVReg 2 7).setVReg 3 3
+
+theorem gEval (op : BinOp) (hop : op = .div64 ∨ op = .div32) :
+    evalIRStmts (gBlk op).stmts.toList gIr0 = some gIrF := by
+  rcases hop with rfl | rfl
+  all_goals
+    simp (config := {decide := true}) [gBlk, evalIRStmts, evalIRStmt, gIrF, gIr0, IRState.setVReg,
+      evalBinOp, evalAlu64, evalAlu32, BinOp.toAluOp]
+
+theorem gMemSafe (fc : FuncCert) (op : BinOp) :
+    MemSafeRun fc (fun _ => True) (gBlk op).stmts.toList gIr0 := by
+  simp [MemSafeRun, gBlk, stmtMemDisjointFromSpills]
+
+/-- The accepted guarded-division blocks run through `BlockSimulation`: from the entry state the
+    machine reaches pc `3` with `v3 = 7 / 2 = 3` in `r8`. -/
+theorem gFc_runs (op : BinOp) (hop : op = .div64 ∨ op = .div32) (ro : ByteArray) :
+    ∃ ms', RunsTo (gInsns op) ro gMs0 ms' ∧ ms'.pc = 3 ∧ ms'.regs Reg.r8 = 3 ∧
+      ms'.status = .running := by
+  obtain ⟨hO, hB, hT, hv1, hv2, hv3, hg1, hg2, hg3⟩ := gFc_facts op
+  obtain ⟨hAcc, hLive⟩ := gAccept_core op hop _ hO hB hT hv1 hv2 hv3 hg1 hg2 hg3
+  obtain ⟨liveIn, hLive', hSim⟩ := checkBlockRefinement_sound _ _ hAcc
+  rw [hLive] at hLive'
+  have hIn : liveIn = [1] := (Option.some.inj hLive').symm
+  subst hIn
+  have hPl : Placed (gInsns op) 0 (blockCode (gFc op) (gBlk op) 0) := by
+    rw [gCode_core op hop _ hg1 hg2 hg3]
+    exact gPlaced op
+  obtain ⟨ms', hRun, hpc, hRel, -, -⟩ := hSim 0 (gInsns op) ro 0 wSp (fun _ => True) gIr0 gIrF
+    gMs0 hPl rfl (gRel0 _ hg1) (gEval op hop) (gMemSafe _ op)
+  have hOut : blockLiveOut (gFc op) (gBlk op) = [3] := by
+    simp (config := {decide := true}) [blockLiveOut, gBlk, hO, lookupLive, Term.directUses]
+  rw [hOut] at hRel
+  have hLen : (blockCode (gFc op) (gBlk op) 0).length = 3 := by
+    rw [gCode_core op hop _ hg1 hg2 hg3]
+    rfl
+  have h3 := hRel.2.2.2.1 3 (by simp)
+  rw [hg3] at h3
+  refine ⟨ms', hRun, by rw [hpc, hLen], ?_, hRel.2.2.2.2.2.2⟩
+  have : gIrF.vregs 3 = 3 := by
+    simp [gIrF, IRState.setVReg]
+  rw [this] at h3
+  exact h3.symm
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.ProgramBlockRefinement."
 
