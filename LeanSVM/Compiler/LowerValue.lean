@@ -189,7 +189,7 @@ def checkValue (ctx : LowerCtx) (n : LowerNode) : Bool :=
             | some r => avoids r p.2)
   | _, _ => false
 
-private theorem value_sound {m : VarMap} {env : MonoEnv} {st : IRState}
+theorem value_sound {m : VarMap} {env : MonoEnv} {st : IRState}
     (hm : ∀ p ∈ m, ∃ v, env.vars p.1 = some v ∧ p.2.Matches st v)
     {a : MonoAtom} {rep : VarRep} (h : ValueRel m a rep) :
     ∃ v, evalAtom env a = some v ∧ rep.Matches st v := by
@@ -232,7 +232,7 @@ private theorem matches_write (r : VReg) (w : UInt64) (st : IRState) (rep : VarR
     cases vs
     all_goals simp_all [VarRep.MatchesList, List.all_eq_true]
 
-private theorem jp_write {ctx : LowerCtx} {r : VReg} {roots : List (MonoVar × Nat)}
+theorem jp_write {ctx : LowerCtx} {r : VReg} {roots : List (MonoVar × Nat)}
     (hp : jpProtected ctx r roots) {jps : List (MonoVar × MonoJp)} {st : IRState}
     (h : JpEnvRel ctx roots jps st) (w : UInt64) : JpEnvRel ctx roots jps (st.setVReg r w) := by
   obtain ⟨hr, hc⟩ := hp
@@ -256,7 +256,7 @@ private theorem jp_write {ctx : LowerCtx} {r : VReg} {roots : List (MonoVar × N
       subst n'
       exact ih q hq jp n hf hn hs
 
-private theorem action_run {ctx : LowerCtx} {n s : LowerNode} {act : Action}
+theorem action_run {ctx : LowerCtx} {n s : LowerNode} {act : Action}
     (ha : action? ctx n s = some act) (ic : IRCursor) (blk : Block)
     (hf : n.irLoc.func? ctx.target = some ic.func) (hb : ic.bid = n.irLoc.blockId)
     (hblk : findBlock? ic.func.blocks.toList ic.bid = some blk)
@@ -295,14 +295,14 @@ private theorem action_run {ctx : LowerCtx} {n s : LowerNode} {act : Action}
         rw [hrest]
         exact IRSegs.single (IRStep.plain (hs.trans hd) rfl rfl)
 
-private theorem action_matches (act : Action) (st : IRState) (r : VReg) (v : MonoVal)
+theorem action_matches (act : Action) (st : IRState) (r : VReg) (v : MonoVal)
     (hr : act.write = some r) (hv : act.input.Matches st v) :
     (VarRep.reg r).Matches (act.apply st) v := by
   cases act
   all_goals cases v
   all_goals simp_all [Action.write, Action.input, Action.apply, VarRep.Matches, IRState.setVReg]
 
-private theorem action_preserves (act : Action) (st : IRState) (rep : VarRep) (v : MonoVal)
+theorem action_preserves (act : Action) (st : IRState) (rep : VarRep) (v : MonoVal)
     (h : match act.write with | none => True | some r => avoids r rep = true)
     (hm : rep.Matches st v) : rep.Matches (act.apply st) v := by
   cases act with
@@ -310,7 +310,7 @@ private theorem action_preserves (act : Action) (st : IRState) (rep : VarRep) (v
   | imm r w => exact matches_write r w st rep v h hm
   | mov r s => exact matches_write r (st.vregs s) st rep v h hm
 
-private theorem jp_subset {ctx : LowerCtx} {a b : List (MonoVar × Nat)} {jps} {st}
+theorem jp_subset {ctx : LowerCtx} {a b : List (MonoVar × Nat)} {jps} {st}
     (h : ∀ q ∈ a, q ∈ b) (hr : JpEnvRel ctx b jps st) : JpEnvRel ctx a jps st := by
   cases hr with
   | mk hv hj => exact .mk (fun q hq => hv q (h q hq)) (fun q hq => hj q (h q hq))
