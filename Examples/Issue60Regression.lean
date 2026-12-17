@@ -184,16 +184,17 @@ def cpiCatchTest (input : Ptr) : SolanaM Unit := fun s =>
   | .ok rc t => .err (rc + 13) t
   | .err _ t => .ok () t
 
-def cpiPropagateTest (input : Ptr) : SolanaM Unit := do
-  let rc ← sysInvokeSignedC input 0 0 0 0
+-- A null instruction: lean-svm#95 rejects a descriptor read out of untracked input bytes.
+def cpiPropagateTest (_input : Ptr) : SolanaM Unit := do
+  let rc ← sysInvokeSignedC 0 0 0 0 0
   SolanaM.require (rc == 0) rc
 
 def cpiRunEntryTest (input : Ptr) (s : SvmState) : UInt64 × SvmState :=
   SolanaM.runEntry (cpiPropagateTest input) s
 
-def cpiRunEntryInlineTest (input : Ptr) (s : SvmState) : UInt64 × SvmState :=
+def cpiRunEntryInlineTest (_input : Ptr) (s : SvmState) : UInt64 × SvmState :=
   SolanaM.runEntry (do
-    let rc ← sysInvokeSignedC input 0 0 0 0
+    let rc ← sysInvokeSignedC 0 0 0 0 0
     SolanaM.require (rc == 0) rc) s
 
 def cpiBadNormalizeTest (input : Ptr) (s : SvmState) : UInt64 × SvmState :=

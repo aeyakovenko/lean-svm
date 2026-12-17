@@ -29,6 +29,7 @@ import Examples.Issue67Regression
 import Examples.Issue59Regression
 import Examples.Issue68Regression
 import Examples.Issue58Regression
+import Examples.Issue95Regression
 import Examples.CertificateRegression
 import Examples.StrictDiagnostics
 import Examples.StrictFallibleReplay

@@ -11,7 +11,8 @@ inductive CertificationMode where
   | strict
   deriving BEq, DecidableEq
 
-/-- Both compatibility and strict certification enforce static spill-write safety (`validateTraceSpillSafe`). -/
+/-- Both compatibility and strict certification enforce static spill-access (read and write) safety
+    (`validateTraceSpillSafe`). -/
 def CertificationMode.checkStaticSpills : CertificationMode → Bool
   | .compat => true
   | .strict => true

@@ -232,7 +232,7 @@ def spillFrameSlot (sp frameLo : Int) (stackAllocBytes : Nat) (off : Int16) : Sp
     .stackPtr bl 0 off.toInt off.toInt else .unknown
 def spillStmtEnv (sp frameLo : Int) (stackAllocBytes : Nat) (env : SpillEnv) : Stmt → SpillEnv
   | .constImm d val => env.set d (.const val)
-  | .constRodata d _ => env.set d .rodataPtr
+  | .constRodata d off => env.set d (.rodataPtr off.toNat)
   | .mov d src => env.set d (env.get src)
   | .binOp op d l r => env.set d (spillBinTransfer op (env.get l) (env.get r))
   | .binImm op d l i =>

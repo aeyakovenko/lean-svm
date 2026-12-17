@@ -1,4 +1,4 @@
-/- Static call-graph and spill-write safety gates (lean-svm#58). -/
+/- Static call-graph and spill-access (read and write) safety gates (lean-svm#58, lean-svm#95). -/
 import LeanSVM.Compiler.IR
 import Std.Data.HashMap
 namespace LeanSVM.Compiler
@@ -40,18 +40,22 @@ def checkCallGraph (prog : Program) : Option String := Id.run do
   return none
 private def spillRequire (o : Option α) (e : String) : Except String α := o.elim (.error e) .ok
 inductive SpillVal where
-  | bot | unknown | const (v : UInt64) | inputPtr (lo hi : Int) | rodataPtr
+  | bot | unknown | const (v : UInt64) | inputPtr (lo hi : Int) | rodataPtr (off : Int)
   | purePtrBox (bytes : Nat) | range (lo hi : Int) | bits (lo hi : Int) (mask value : UInt64)
   | accOffset (ks : Array Nat) (lo hi : Int) | header (k : Nat) (length : Bool) (lo hi : Int)
   | accCursor (k : Nat) | accLength (k : Nat) | numAccs (lo hi : Nat) | numAccsSub (k : Nat) (lo hi : Int)
   | stride (k : Nat) (pad : Int) (aligned : Bool) (lo hi : Int)
   | stackPtr (boxLo boxHi lo hi : Int)
+  /-- Address of the instruction-data length word, directly after all `k` accounts. Agave caps that
+      length at 10 KiB (`MAX_INSTRUCTION_DATA_LEN`). -/
+  | ixCursor (k : Option Nat)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 def spillAddr : SpillVal → SpillVal
   | .accOffset ks l h => .inputPtr (8 + ks.foldl min 255 * 8 + l)
       (8 + ks.foldl max 0 * 10500000 + h)
   | .accCursor k => .inputPtr (8 + k * 8) (8 + k * 10500000)
-  | .accLength k => .inputPtr (88 + k * 8) (88 + k * 10500000) | v => v
+  | .accLength k => .inputPtr (88 + k * 8) (88 + k * 10500000)
+  | .ixCursor k => .inputPtr (8 + k.getD 0 * 8) (8 + k.getD 255 * 10500000) | v => v
 def spillRange : SpillVal → Int × Int
   | .const v => (v.toNat, v.toNat)
   | .range l h | .bits l h .. | .header _ _ l h | .numAccsSub _ l h => (l, h)
@@ -60,8 +64,14 @@ private def spillScalar (v : SpillVal) : SpillVal := match v with
   | .header _ true l h | .stride _ _ _ l h => .range l h | _ => v
 def spillCapacity : SpillVal → Nat
   | .stackPtr _ bh _ h => (bh - h).toNat | .purePtrBox n => n | _ => 0
+/-- Outside a join of two instruction-data cursors, one after `k` accounts is the cursor of slot `k`. -/
+def SpillVal.slot : SpillVal → SpillVal
+  | .ixCursor (some k) => .accCursor k | v => v
 def SpillVal.join (a b : SpillVal) (widen : Bool := false) : SpillVal :=
   if a == .bot then b else if b == .bot || a == b then a else
+  if let (.ixCursor _, .ixCursor _) := (a, b) then .ixCursor none else
+  let (a, b) := (a.slot, b.slot)
+  if a == b then a else
   match a, b with
   | .accCursor k, .accCursor j => .accOffset #[k, j] 0 0
   | .accOffset ks l h, .accCursor j | .accCursor j, .accOffset ks l h =>
@@ -78,31 +88,42 @@ def SpillVal.join (a b : SpillVal) (widen : Bool := false) : SpillVal :=
     | .stackPtr bl bh l h, .stackPtr cl ch x y =>
       if bl == cl && bh == ch then .stackPtr bl bh (min l x) (max h y)
       else .purePtrBox (min (spillCapacity a) (spillCapacity b))
-    | .purePtrBox _, .stackPtr .. | .stackPtr .., .purePtrBox _ | .purePtrBox _, .purePtrBox _ =>
-      .purePtrBox (min (spillCapacity a) (spillCapacity b))
+    | .purePtrBox _, .stackPtr .. | .stackPtr .., .purePtrBox _ | .purePtrBox _, .purePtrBox _
+    | .inputPtr .., .stackPtr .. | .stackPtr .., .inputPtr ..
+    | .inputPtr .., .purePtrBox _ | .purePtrBox _, .inputPtr .. =>
+      -- An input pointer lies above every frame, so it is a box up to the end of the input range.
+      let room (v : SpillVal) : Nat := match spillAddr v with
+        | .inputPtr _ h => (0xFFFFFFFF00000000 - 0x400000000 - h).toNat | v => spillCapacity v
+      .purePtrBox (min (room a) (room b))
     | .const _, .const _ | .range .., .const _ | .const _, .range .. | .range .., .range .. =>
       let ((x, y), (l, h)) := (spillRange a, spillRange b)
       .range (if widen && l < x then 0 else min x l)
         (if widen && h > y then 18446744073709551615 else max y h)
     | _, _ => .unknown
 def spillInput (l h : Int) : Bool := 0x300000000 < 0x400000000 + l && 0x400000000 + h < 0xFFFFFFFF00000000
+/-- Shift an input-region address without its account provenance. -/
+private def SpillVal.shiftInput (a : SpillVal) (d : Int) : SpillVal :=
+  match spillAddr a with
+  | .inputPtr l h => if spillInput (l + d) (h + d) then .inputPtr (l + d) (h + d) else .unknown
+  | _ => .unknown
 private def SpillVal.shift (a : SpillVal) (d : Int) : SpillVal :=
   match a with
   | .accOffset k l h =>
-    if -8 ≤ l + d && h + d < 10500000 then .accOffset k (l + d) (h + d) else .unknown
+    if -8 ≤ l + d && h + d < 10500000 then .accOffset k (l + d) (h + d) else a.shiftInput d
   | .accCursor k | .accLength k =>
     if d == 0 then a else if a == .accCursor k && d == 80 then .accLength k else
     let base : Int := if a == .accLength k then 88 else 8
     let (l, h) : Int × Int := (base + k * 8 + d, base + k * 10500000 + d)
     if spillInput l h then
       .accOffset #[k] (base - 8 + d) (base - 8 + d) else .unknown
-  | .inputPtr 0 0 => if d == 8 then .accCursor 0 else
-    if spillInput d d then .inputPtr d d else .unknown
-  | .inputPtr l h =>
-    if spillInput (l + d) (h + d) then .inputPtr (l + d) (h + d) else .unknown
+  | .inputPtr 0 0 => if d == 8 then .accCursor 0 else a.shiftInput d
+  | .inputPtr .. => a.shiftInput d
+  | .ixCursor _ => if d == 0 then a else a.shiftInput d
   | .stackPtr bl bh l h => if bl ≤ l + d && h + d < bh then .stackPtr bl bh (l + d) (h + d) else .unknown
   | .purePtrBox n => if 0 ≤ d && d < n then .purePtrBox (n - d.toNat) else .unknown
-  | .rodataPtr => .rodataPtr | _ => .unknown
+  | .rodataPtr o => .rodataPtr (o + d)
+  | .const c => .const ((c.toNat + d) % 2^64).toNat.toUInt64
+  | _ => .unknown
 def spillBin (op : BinOp) (a b : SpillVal) : SpillVal :=
   let ((l, h), (x, y)) := (spillRange b, spillRange a)
   let bounded (l h : Int) (m : UInt64 := 0) (v : UInt64 := 0) : SpillVal :=
@@ -139,12 +160,14 @@ def spillBin (op : BinOp) (a b : SpillVal) : SpillVal :=
     else if op == .and64 then match a with
       | .bits _ _ m v => if m &&& c == c then .const (v &&& c) else bounded 0 (min y h)
       | _ => bounded 0 (min y h)
+    else if op == .mod64 && 0 < l then bounded 0 (min y (h - 1))
     else .unknown
   | .inputPtr .., _ | .stackPtr .., _ | .accCursor .., _ | .accOffset .., _ =>
     if op == .add64 then shift a l h else if op == .sub64 then shift a (-h) (-l) else .unknown
   | _, _ =>
     if op == .add64 then bounded (x + l) (y + h)
-    else if op == .mul64 then bounded (x * l) (y * h) else .unknown
+    else if op == .mul64 then bounded (x * l) (y * h)
+    else if op == .mod64 && 0 < l then bounded 0 (min y (h - 1)) else .unknown
 def spillCmp (op : CmpOp) (a b : SpillVal) : Option Bool :=
   let ((x, y), (l, h)) := (spillRange a, spillRange b)
   if x == y && l == h then some (op.evalU64 x.toNat.toUInt64 l.toNat.toUInt64) else
@@ -162,18 +185,33 @@ private structure SpillState where
   cpiTouched : Array Nat := #[] -- Prior writable CPI exposure, also invalidating the original stride.
   minAccounts : Nat := 0
   spans : Std.HashMap Nat Nat := {}
+  below : Array (VReg × VReg) := #[] -- Pairs `(a, b)` whose current values satisfy `a ≤ b`.
   deriving Inhabited
 private def SpillState.get (s : SpillState) (r : VReg) : SpillVal := s.regs.getD r .unknown
 private def SpillState.put (s : SpillState) (r : VReg) (v : SpillVal) : SpillState :=
   let v := match v with | .range l h => if l == h && 0 ≤ l then .const l.toNat.toUInt64 else v | _ => v
   let regs := if v == .unknown then s.regs.erase r else s.regs.insert r v
-  { s with regs }
+  { s with regs, below := if s.below.isEmpty then s.below else s.below.filter fun (a, b) => a != r && b != r }
+/-- Record the order a taken unsigned comparison `a op c` establishes. -/
+private def SpillState.learn (s : SpillState) (op : CmpOp) (a c : VReg) : SpillState :=
+  match op with
+  | .ule | .ult => { s with below := s.below.push (a, c) }
+  | .uge | .ugt => { s with below := s.below.push (c, a) }
+  | _ => s
 private def SpillState.pruneRegs (s : SpillState) (live : Std.HashMap VReg Bool) : SpillState :=
   let regs := s.regs.fold (fun acc r v =>
     if live.contains r || (match v with | .header _ false _ _ => true | _ => false) then
       acc.insert r v
     else acc) ({} : Std.HashMap VReg SpillVal)
   { s with regs }
+/-- With exactly `k` accounts, every copy of the count is `k` and the cursor of slot `k` addresses
+    the instruction-data length. -/
+private def SpillState.countIs (s : SpillState) (k : Nat) : SpillState :=
+  let mark (v : SpillVal) := match v with
+    | .numAccs .. => .numAccs k k
+    | .accCursor j => if j == k then .ixCursor (some k) else v
+    | _ => v
+  { s with regs := s.regs.map fun _ v => mark v, mem := s.mem.map fun _ v => mark v }
 private def spillRefine (s : SpillState) (r : VReg) (op : CmpOp) (v : SpillVal) := Id.run do
   match spillAddr (s.get r) with | .inputPtr .. | .stackPtr .. => return s | _ => pure ()
   let ((l, h), (x, y)) := (spillRange v, spillRange (s.get r))
@@ -183,10 +221,12 @@ private def spillRefine (s : SpillState) (r : VReg) (op : CmpOp) (v : SpillVal) 
     if op == .ult then min y (h - 1) else if op == .ne && l == h && y == h then y - 1 else y
   if hi < lo then return { s with reachable := false }
   if let .numAccs .. := s.get r then
-    return { (s.put r (.numAccs lo.toNat hi.toNat)) with minAccounts := max s.minAccounts lo.toNat }
+    let t := { (s.put r (.numAccs lo.toNat hi.toNat)) with minAccounts := max s.minAccounts lo.toNat }
+    return if lo == hi then t.countIs lo.toNat else t
   if let .numAccsSub k .. := s.get r then
     let n := if k ≤ s.minAccounts then k + lo.toNat else 0
-    return { (s.put r (.numAccsSub k lo hi)) with minAccounts := max s.minAccounts n }
+    let t := { (s.put r (.numAccsSub k lo hi)) with minAccounts := max s.minAccounts n }
+    return if lo == 0 && hi == 0 then t.countIs k else t
   if let .header k len .. := s.get r then
     let pad := if !s.cpiTouched.contains k then 10343 else 95
     let n := if len then ((lo.toNat + pad) / 8) * 8 else 10336
@@ -211,15 +251,22 @@ private def spillJoin (a b : SpillState) (widen : Bool := false) : SpillState ×
   let (spans, sc) := spillMerge a.spans b.spans 0 min
   let s := { a with regs := regs, mem := mem, spans := spans,
                     minAccounts := min a.minAccounts b.minAccounts
+                    below := a.below.filter b.below.contains
                     layoutClean := a.layoutClean && b.layoutClean,
                     cpiTouched := a.cpiTouched ++ b.cpiTouched.filter (fun k => !a.cpiTouched.contains k) }
-  (s, rc || mc || sc || (s.layoutClean, s.cpiTouched, s.minAccounts) !=
-    (a.layoutClean, a.cpiTouched, a.minAccounts))
+  (s, rc || mc || sc || (s.layoutClean, s.cpiTouched, s.minAccounts, s.below) !=
+    (a.layoutClean, a.cpiTouched, a.minAccounts, a.below))
 def spillWritable (p : SpillVal) (n : Nat) : Bool :=
   match spillAddr p with
   | .inputPtr l h => spillInput l (h + n)
   | .stackPtr bl bh l h => bl ≤ l && l ≤ h && h + n ≤ bh
   | .purePtrBox k => n ≤ k | _ => n == 0
+/-- A read of `n` bytes at `p` provably misses every spill slot: a writable region, a span inside
+    the rodata image, or a numeric span that ends below or starts above the stack mapping. -/
+def spillReadable (rodataSize : Nat) (p : SpillVal) (n : Nat) : Bool :=
+  let (lo, hi) := spillRange p
+  spillWritable p n || hi + n ≤ 0x200000000 || (0x300000000 ≤ lo && hi + n ≤ 2^64) ||
+  match p with | .rodataPtr o => 0 ≤ o && o + n ≤ rodataSize | _ => false
 private def spillRead (s : SpillState) (p : SpillVal) (n : Nat) : SpillVal :=
   match p with
   | .accCursor k => if n == 1 then .header k false 0 255 else .unknown
@@ -229,6 +276,7 @@ private def spillRead (s : SpillState) (p : SpillVal) (n : Nat) : SpillVal :=
     else if n < 8 then .range 0 (2^(8*n) - 1) else .unknown
   | .stackPtr _ _ l h =>
     if l == h && n == 8 && spillWritable p n then s.mem.getD l .unknown else .unknown
+  | .ixCursor _ => if n == 8 && s.layoutClean then .range 0 10240 else .unknown
   | _ => if n < 8 then .range 0 (2^(8*n) - 1) else .unknown
 private def spillWrite (s : SpillState) (p : SpillVal) (n : Nat) (v : SpillVal) : SpillState := Id.run do
   let clean := match p with
@@ -322,6 +370,40 @@ private def spillSysWrites (s : SpillState) (sym : String) (args : Array SpillVa
     return writes
   else if sym == "sol_log_" || sym == "sol_log_64_" || sym == "sol_log_compute_units_" ||
       sym == "sol_set_return_data" then some #[]
+  else none
+/-- Every memory span a supported syscall reads, with descriptor words resolved in the pre-call
+    state. An untracked pointer or length, or a count above the syscall's own limit, yields a span
+    `spillReadable` rejects. A null descriptor table is refused by the syscall before any read.
+    CPI account infos are read through the windows the write walk trusts, plus the header flags. -/
+private def spillSysReads (s : SpillState) (sym : String) (args : Array SpillVal) :
+    Option (Array (SpillVal × Nat)) :=
+  let a (i : Nat) := args[i]?.getD .unknown
+  let word (p : SpillVal) (off : Nat) := spillRead s (p.shift off) 8
+  let len (v : SpillVal) := (spillRange v).2.toNat
+  let table (p : SpillVal) (count stride cap : Nat) (entry : SpillVal → Array (SpillVal × Nat)) :=
+    if p == .const 0 then #[] else if count > cap then #[(.unknown, count)] else
+    (Array.range count).foldl (fun out i => out ++ entry (p.shift ((i * stride : Nat) : Int)))
+      #[(p, count * stride)]
+  let slices (p : SpillVal) (count cap : Nat) :=
+    table p count 16 cap fun e => #[(word e 0, len (word e 8))]
+  if sym == "sol_memcpy_" || sym == "sol_memmove_" then some #[(a 1, len (a 2))]
+  else if sym == "sol_memcmp_" then some #[(a 0, len (a 2)), (a 1, len (a 2))]
+  else if sym == "sol_sha256" || sym == "sol_keccak256" || sym == "sol_blake3" then
+    some (slices (a 0) (len (a 1)) 20000)
+  else if sym == "sol_secp256k1_recover" then some #[(a 0, 32), (a 2, 64)]
+  else if sym == "sol_create_program_address" || sym == "sol_try_find_program_address" then
+    some ((slices (a 0) (len (a 1)) 16).push (a 2, 32))
+  else if sym == "sol_log_" || sym == "sol_set_return_data" then some #[(a 0, len (a 1))]
+  else if sym == "sol_invoke_signed_c" then
+    let ix := a 0
+    if ix == .const 0 then some #[] else
+    some (#[(ix, 40), (word ix 0, 32), (word ix 24, len (word ix 32))] ++
+      table (word ix 8) (len (word ix 16)) 16 255 (fun m => #[(word m 0, 32)]) ++
+      table (a 1) (len (a 2)) 56 255 (fun info => #[(word info 0, 32), ((word info 8).shift (-71), 2),
+        (word info 8, 16), (word info 24, 10485760), (word info 32, 32)]) ++
+      table (a 3) (len (a 4)) 16 16 fun g => slices (word g 0) (len (word g 8)) 16)
+  else if sym == "sol_memset_" || sym == "sol_get_clock_sysvar" || sym == "sol_get_rent_sysvar" ||
+      sym == "sol_get_return_data" || sym == "sol_log_64_" || sym == "sol_log_compute_units_" then some #[]
   else none
 private def spillEdges : Term → Array (BlockId × Array VReg)
   | .br _ t a e c | .brCmp _ _ _ t a e c | .brCmpImm _ _ _ t a e c => #[(t, a), (e, c)]
@@ -495,7 +577,7 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
     let key (b : Block) (s : SpillState) := (b.id, #[(f.nextVReg, s.minAccounts.toUInt64)] ++
       (sizes.filterMap fun r => match s.get r with | .const n => some (r, n) | _ => none) ++
       (b.params.filterMap fun r => match s.get r with
-        | .accCursor k => some (r, (k + 256).toUInt64)
+        | .accCursor k | .ixCursor (some k) => some (r, (k + 256).toUInt64)
         | .numAccsSub k .. => some (r, (k + 512).toUInt64) | _ => none) ++
       (b.params.filterMap fun r =>
         match s.get r with | .const n => if n ≤ 1 then some (r, n) else none | _ => none) ++
@@ -534,25 +616,37 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
             let get := s.get
             let mut value := SpillVal.unknown
             let mut write : Option (SpillVal × Nat × SpillVal) := none
+            let mut reads : Array (SpillVal × Nat) := #[]
             let mut calls := #[]
             let frame (off : Int16) := SpillVal.stackPtr (sp - f.stackAllocBytes) sp (sp + off.toInt) (sp + off.toInt)
             match st with
-            | .constImm _ v => value := .const v | .constRodata .. => value := .rodataPtr
+            | .constImm _ v => value := .const v | .constRodata _ off => value := .rodataPtr off.toNat
             | .mov _ r => value := get r
             | .cmp op _ l r =>
               value := (spillCmp op (get l) (get r)).map (fun b => .const (if b then 1 else 0))
                 |>.getD (.range 0 1)
-            | .binOp op _ a c => value := spillEval s op (get a) (get c)
+            | .binOp op _ a c =>
+              value := if op == .sub64 && s.below.contains (c, a) then
+                  .range 0 ((spillRange (get a)).2 - (spillRange (get c)).1)
+                else spillEval s op (get a) (get c)
             | .binImm op _ a im => value := spillEval s op (get a) (.const im.toInt64.toUInt64)
             | .stackAddr _ off => value := spillBox f sp off.toInt
-            | .load sz _ r off => value := spillRead s ((get r).shift off.toInt) (rodataStride sz)
-            | .loadStack sz _ off => value := spillRead s (frame off) (rodataStride sz)
+            | .load sz _ r off =>
+              reads := #[((get r).shift off.toInt, rodataStride sz)]
+              value := spillRead s ((get r).shift off.toInt) (rodataStride sz)
+            | .loadStack sz _ off =>
+              reads := #[(frame off, rodataStride sz)]
+              value := spillRead s (frame off) (rodataStride sz)
+            | .rodataLoad sz _ idx off n =>
+              unless (spillRange (get idx)).2 < n && off.toNat + n * rodataStride sz ≤ prog.rodata.size do
+                throw s!"unsafe source: {formatStmt st}, {repr (get idx)}"
             | .store sz r off v => write := some ((get r).shift off.toInt, rodataStride sz, get v)
             | .storeImm sz r off _ => write := some ((get r).shift off.toInt, rodataStride sz, .unknown)
             | .storeStack sz off v => write := some (frame off, rodataStride sz, get v)
             | .storeStackImm sz off _ => write := some (frame off, rodataStride sz, .unknown)
             | .syscall _ sym args =>
               let a := args.map get
+              reads ← spillRequire (spillSysReads s sym a) s!"unsupported syscall {sym}"
               let clean := s.layoutClean && spillCanonical s a
               let mut restore := clean
               let layout := s.layoutClean
@@ -613,6 +707,9 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
                                    cpiTouched := out.cpiTouched }
                 calls := calls.push (st.defReg?.map (fun d => ns.put d (live rv)) |>.getD ns)
             | _ => pure ()
+            for (p, n) in reads do
+              unless spillReadable prog.rodata.size p n do
+                throw s!"unsafe source: {formatStmt st}, {repr p}, {n} bytes"
             if let some (p, n, v) := write then
               unless spillWritable p n do throw s!"unsafe destination: {formatStmt st}, {repr p}"
               s := spillWrite s p n v
@@ -661,7 +758,7 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
                     let q := if op == .eq then q.invert else q
                     match s.get a with
                     | .const x => ns := spillRefine s c q.flip (.const x)
-                    | _ => ns := spillRefine s a q (s.get c)
+                    | _ => ns := (spillRefine s a q (s.get c)).learn q a c
             let forks := counts.foldl (fun paths (r, p) => paths.flatMap fun t =>
               let count := match t.get r, spillAddr (t.get p) with
                 | .numAccsSub .., _ | _, .stackPtr .. => true

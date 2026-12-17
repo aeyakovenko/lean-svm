@@ -1,4 +1,4 @@
-/- Local facts about the spill-write abstraction. No whole-interpreter simulation is claimed. -/
+/- Local facts about the spill-access abstraction. No whole-interpreter simulation is claimed. -/
 import LeanSVM.Compiler.SpillSafe
 import LeanSVM.Verify.Hygiene
 
@@ -117,7 +117,7 @@ theorem spillVal_join_sound (sp frameLo l h x y : Int) (w : UInt64)
   · rcases same with ⟨rfl, rfl⟩
     simpa [SpillVal.join] using model
   · have neq : (SpillVal.range l h == SpillVal.range x y) = false := by simp_all
-    simp only [SpillVal.join, neq]
+    simp only [SpillVal.join, SpillVal.slot, neq]
     simp [SpillVal.Models, spillAddr, spillRange] at model ⊢
     omega
 

@@ -135,11 +135,14 @@ private def straight (stmts : Array Stmt) (bytes : Nat := 0) : Program :=
 #guard (checkSpillSafety (straight #[.load .b8 1 0 0, .store .b8 1 0 0])).isSome
 #guard (checkSpillSafety (straight #[.constImm 1 0x200000f00, .storeImm .b8 1 0 1])).isSome
 #guard (checkSpillSafety (straight #[.constRodata 1 0, .store .b8 1 0 0])).isSome
+-- The accepting hash and PDA calls pass no slices: lean-svm#95 walks every descriptor they read.
 private def syscallProgram (sym : String) (bad : Bool) : Program :=
-  let args := if sym == "sol_sha256" || sym == "sol_keccak256" || sym == "sol_get_return_data" then
-    (if bad then #[0, 1, 2] else #[0, 1, 0])
-    else if bad then #[2, 1, 1, 2, 2] else #[0, 1, 1, 0, 0]
-  straight #[.constImm 1 8, .constImm 2 0x200000f00, .syscall none sym args]
+  let hash := sym == "sol_sha256" || sym == "sol_keccak256"
+  let pda := sym == "sol_create_program_address" || sym == "sol_try_find_program_address"
+  let args := if hash || sym == "sol_get_return_data" then
+    (if bad then #[0, 1, 2] else #[0, if hash then 3 else 1, 0])
+    else if bad then #[2, 1, 1, 2, 2] else #[0, if pda then 3 else 1, 1, 0, 0]
+  straight #[.constImm 1 8, .constImm 2 0x200000f00, .constImm 3 0, .syscall none sym args]
 #guard (["sol_memcpy_", "sol_memmove_", "sol_memset_", "sol_memcmp_", "sol_sha256",
     "sol_keccak256", "sol_get_clock_sysvar", "sol_get_rent_sysvar",
     "sol_create_program_address", "sol_try_find_program_address", "sol_get_return_data"].all
@@ -218,10 +221,14 @@ private def snapshotProgram (initBox : Bool) : Program :=
 #guard (checkSpillSafety (snapshotProgram false)).isSome
 
 -- CPI writeback follows descriptor pointers, even when the descriptor itself is a safe box.
+-- The instruction at `-96` names one writable meta at `-112`, so the info at `-56` is written back.
 private def cpiDescriptor (bad : Bool) : Program :=
-  straight #[.stackAddr 1 (-56), .constImm 2 1, .constImm 3 0x200000f00,
-    .store .b8 1 8 (if bad then 3 else 0), .store .b8 1 24 0, .store .b8 1 32 0,
-    .syscall none "sol_invoke_signed_c" #[0, 1, 2, 0, 0]] 56
+  straight #[.stackAddr 1 (-56), .stackAddr 4 (-96), .stackAddr 5 (-112), .constImm 2 1,
+    .constImm 3 0x200000f00, .constImm 6 0,
+    .store .b8 4 0 0, .store .b8 4 8 5, .store .b8 4 16 2, .store .b8 4 24 0, .store .b8 4 32 6,
+    .store .b8 5 0 0, .store .b8 5 8 2,
+    .store .b8 1 0 0, .store .b8 1 8 (if bad then 3 else 0), .store .b8 1 24 0, .store .b8 1 32 0,
+    .syscall none "sol_invoke_signed_c" #[4, 1, 2, 6, 6]] 112
 #guard (checkSpillSafety (cpiDescriptor false)).isNone
 #guard (checkSpillSafety (cpiDescriptor true)).isSome
 
@@ -347,11 +354,14 @@ run_cmd do
       unless (e.splitOn "TraceSpillSafe").length > 1 do throwError s!"wrong cursor rejection: {e}"
 
 -- Empty or entirely read-only metas grant no CPI write windows, regardless of info pointers.
+-- The info at `-112` points below the stack mapping: readable (lean-svm#95), never writable.
 private def readonlyCpi (writable : Bool) : Program :=
-  straight #[.stackAddr 1 (-40), .stackAddr 2 (-56), .constImm 3 1,
-    .constImm 4 0, .constImm 5 40, .syscall none "sol_memset_" #[1, 4, 5],
-    .store .b8 1 8 2, .store .b8 1 16 3, .constImm 6 (if writable then 1 else 0), .store .b8 2 8 6,
-    .syscall none "sol_invoke_signed_c" #[1, 0, 3, 0, 0]] 56
+  straight #[.stackAddr 1 (-40), .stackAddr 2 (-56), .stackAddr 7 (-112), .constImm 3 1,
+    .constImm 4 0, .constImm 5 40, .constImm 8 256, .syscall none "sol_memset_" #[1, 4, 5],
+    .store .b8 1 8 2, .store .b8 1 16 3, .constImm 6 (if writable then 1 else 0),
+    .store .b8 2 0 0, .store .b8 2 8 6,
+    .store .b8 7 0 8, .store .b8 7 8 8, .store .b8 7 24 8, .store .b8 7 32 8,
+    .syscall none "sol_invoke_signed_c" #[1, 7, 3, 4, 4]] 112
 #guard (checkSpillSafety (readonlyCpi false)).isNone
 #guard (checkSpillSafety (readonlyCpi true)).isSome
 
@@ -469,9 +479,9 @@ run_cmd unless (checkSpillSafety selectedAccountDataIR).isNone do
 #guard (checkSpillSafety (cursorSummaryIR 1 #[.constImm 4 0x200000f00]
   #[.call none "next" #[3, 4]])).isSome
 
--- A read-only CPI preserves the serialized layout.
+-- A CPI that grants no write window (here a null instruction) preserves the serialized layout.
 #guard (checkSpillSafety (cursorSummaryIR 1 #[.constImm 4 0,
-  .syscall none "sol_invoke_signed_c" #[0, 0, 4, 0, 0]] #[.call none "next" #[3, 2]])).isNone
+  .syscall none "sol_invoke_signed_c" #[4, 4, 4, 4, 4]] #[.call none "next" #[3, 2]])).isNone
 -- A varying skip count grants a bounded pointer, never an exact account index.
 #guard (checkSpillSafety (cursorSummaryIR 1 #[.load .b1 4 0 120, .binImm .and64 5 4 1]
   #[.call none "skip" #[3, 5, 2]])).isNone
@@ -567,12 +577,13 @@ private def ownWriteProg : Program :=
 #guard (checkSpillSafety (poc #[cpiStmts 13 25] lenTail)).isSome
 #guard (checkSpillSafety ownWriteProg).isSome
 
--- Only the AccountInfo count differs, isolating the 255/256 count boundary.
+-- Only the AccountInfo count differs, isolating the 255/256 count boundary. The info table is
+-- null, which the syscall refuses before reading it (lean-svm#95).
 private def readonlyCountBoundary (count : UInt64) : Program :=
   let p := readonlyCpi false
   let b := p.entry.blocks[0]!
-  let stmts := b.stmts.pop ++ #[.constImm 7 count,
-    .syscall none "sol_invoke_signed_c" #[1, 0, 7, 0, 0]]
+  let stmts := b.stmts.pop ++ #[.constImm 9 count,
+    .syscall none "sol_invoke_signed_c" #[1, 4, 9, 4, 4]]
   { p with entry := { p.entry with blocks := #[{ b with stmts }] } }
 #guard (checkSpillSafety (readonlyCountBoundary 255)).isNone
 #guard (checkSpillSafety (readonlyCountBoundary 256)).isSome
