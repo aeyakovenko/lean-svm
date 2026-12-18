@@ -182,8 +182,11 @@ lake build
 lake exe lean-svm build Examples.Amm Examples.Amm.entrypoint -o build/amm.so
 
 # Certified build (skips unverified whole-pass peephole so shipped .so == certified pre-peephole ELF):
-lake exe lean-svm build Examples.Amm Examples.Amm.entrypoint -o build/amm.cert.so --certify
-lake exe lean-svm certify Examples.Amm Examples.Amm.entrypoint
+lake exe lean-svm build Examples.Counter Examples.Counter.entrypoint -o build/counter.cert.so --certify
+lake exe lean-svm certify Examples.Counter Examples.Counter.entrypoint
+
+# Match an existing ELF and check the common raw, optimized and allocated frame layout.
+lake exe lean-svm certify Examples.Counter Examples.Counter.entrypoint --check-frame-layout build/counter.cert.so
 
 # Optional flags:
 #   --certify      Emit exact certified pre-peephole ELF (skips unverified peephole)
@@ -193,6 +196,13 @@ lake exe lean-svm certify Examples.Amm Examples.Amm.entrypoint
 # 3. Run full build + compile + LiteSVM verification & head-to-head Rust benchmarks
 ./scripts/build-and-test.sh
 ```
+
+The optional frame check compares every ELF byte with a fresh strict compilation.
+[`ReplayLayout.check_sound`](LeanSVM/Compiler/ReplayLayout.lean) proves ABI scratch containment and
+frame safety at the initial sBPF stack pointer with only reachable spill slots private. A syscall-free
+result also permits `noSyscalls_hostContract_priv` and `noSyscalls_preservesRodata`.
+Full replay still requires separate evidence for memory accesses, source correspondence and,
+where applicable, the cursor allocation frontier and syscall effects.
 
 ---
 

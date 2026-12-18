@@ -7,6 +7,7 @@
 import Lean
 import LeanSVM.Compiler.CertifyBase
 import LeanSVM.Compiler.CertificateArtifact
+import LeanSVM.Compiler.ReplayLayout
 import LeanSVM.Verify.DiffOracleVectors
 
 open Lean
@@ -17,7 +18,7 @@ private def usage : String :=
   "lean-svm: Native Lean 4 → Solana sBPF v3 Optimizing Compiler\n\n" ++
   "Usage:\n" ++
   "  lean-svm build <ModuleName> <EntrypointDecl> -o <output.so> [options]\n" ++
-  "  lean-svm certify <ModuleName> <EntrypointDecl>\n" ++
+  "  lean-svm certify <ModuleName> <EntrypointDecl> [--check-frame-layout <ELF>]\n" ++
   "  lean-svm --oracle [--self-test]\n\n" ++
   "Options:\n" ++
   "  -o <path>         Output Solana sBPF v3 ELF64 .so file path (required for build)\n" ++
@@ -57,8 +58,13 @@ def main (args : List String) : IO UInt32 := do
     return if allOk then 0 else 1
   | ["--oracle"] | ["oracle"] =>
     runOracleStdinLoop (← IO.getStdin)
-  | "certify" :: modStr :: declStr :: ["--certify-strict"]
-  | "certify" :: modStr :: declStr :: [] =>
+  | "certify" :: modStr :: declStr :: flags =>
+    let checkElf? ← match flags with
+      | [] | ["--certify-strict"] => pure none
+      | ["--check-frame-layout", path] => pure (some path)
+      | _ =>
+        IO.eprintln usage
+        return 1
     initSearchPath (← findSysroot)
     let lakeLib : System.FilePath := ".lake/build/lib/lean"
     let sp ← searchPathRef.get
@@ -71,11 +77,27 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"error: failed to import Lean module '{modStr}': {e}"
       IO.eprintln "hint: run `lake build` first so the module .olean is up to date"
       return 1
-    match diagnoseStrict env declName {} with
+    let result := if checkElf?.isSome then compileEntrypointCertifiedStrict env declName
+                  else (diagnoseStrict env declName {}).mapError reprStr
+    match result with
     | .error err =>
-      IO.eprintln s!"certify error ({declStr}): {repr err}"
+      IO.eprintln s!"certify error ({declStr}): {err}"
       return 1
     | .ok res =>
+      if let some path := checkElf? then
+        unless (← IO.FS.readBinFile path).data == res.elfBytes.data do
+          IO.eprintln s!"frame check failed: {path} differs from strict compiler output"
+          return 1
+        let some ev := res.lowerEvidence? | do
+          IO.eprintln s!"frame check failed: {declStr} has no lowering evidence"
+          return 1
+        let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩
+        let layout := ReplayLayout.inferFrame res.rawProg
+        unless ReplayLayout.check ctx res.optProg res.entryCert res.helperCerts layout do
+          IO.eprintln s!"frame check failed: {declStr} rejected the inferred layout"
+          return 1
+        IO.println s!"Frame layout passed (depth {layout.maxDepth}, {path})."
+        IO.println s!"Syscall-free IR = {SpillReachability.hasNoSyscalls res.optProg}. Full replay was not checked."
       IO.println res.formatCertStats
       return 0
   | "build" :: modStr :: declStr :: rest =>
