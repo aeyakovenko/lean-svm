@@ -451,23 +451,8 @@ theorem commitCpiCalleeWritableGo_outside_all {origMem : UInt64 → UInt8} {inv 
 /-- Pointwise 8-byte agreement implies `memReadU64` equality across possibly distinct pointers. -/
 theorem memReadU64_eq_of_8bytes_ptrs {m1 m2 : UInt64 → UInt8} {p1 p2 : UInt64}
     (hb : ∀ k : Nat, k < 8 → m1 (p1 + UInt64.ofNat k) = m2 (p2 + UInt64.ofNat k)) :
-    memReadU64 m1 p1 = memReadU64 m2 p2 := by
-  have h0 : m1 p1 = m2 p2 := by simpa [u64_add_0] using hb 0 (by decide)
-  have h1 : m1 (p1 + 1) = m2 (p2 + 1) := hb 1 (by decide)
-  have h2 : m1 (p1 + 2) = m2 (p2 + 2) := hb 2 (by decide)
-  have h3 : m1 (p1 + 3) = m2 (p2 + 3) := hb 3 (by decide)
-  have h4 : m1 (p1 + 4) = m2 (p2 + 4) := hb 4 (by decide)
-  have h5 : m1 (p1 + 4 + 1) = m2 (p2 + 4 + 1) := by
-    rw [u64_add_assoc p1 4 1, u64_add_assoc p2 4 1]
-    exact hb 5 (by decide)
-  have h6 : m1 (p1 + 4 + 2) = m2 (p2 + 4 + 2) := by
-    rw [u64_add_assoc p1 4 2, u64_add_assoc p2 4 2]
-    exact hb 6 (by decide)
-  have h7 : m1 (p1 + 4 + 3) = m2 (p2 + 4 + 3) := by
-    rw [u64_add_assoc p1 4 3, u64_add_assoc p2 4 3]
-    exact hb 7 (by decide)
-  unfold memReadU64 memReadU32
-  rw [h0, h1, h2, h3, h4, h5, h6, h7]
+    memReadU64 m1 p1 = memReadU64 m2 p2 :=
+  CpiCommitted.word_eq hb
 
 /-- Pointwise 8-byte agreement implies `memReadU64` equality at the same pointer. -/
 theorem memReadU64_eq_of_8bytes {m1 m2 : UInt64 → UInt8} {p : UInt64}

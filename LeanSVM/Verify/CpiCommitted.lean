@@ -11,33 +11,76 @@ open LeanSVM.Verify.WireAuto.CpiBufAuto (inAccMem)
 
 namespace LeanSVM.Verify.CpiCommitted
 
+/-- Equal byte ranges have equal reads, even at different base pointers. -/
+theorem bytes_eq {m₁ m₂ : Ptr → UInt8} {p q : Ptr} {n : Nat}
+    (same : ∀ k : Nat, k < n → m₁ (p + UInt64.ofNat k) = m₂ (q + UInt64.ofNat k)) :
+    memReadBytes m₁ p n = memReadBytes m₂ q n := by
+  induction n generalizing p q with
+  | zero => rfl
+  | succ n ih =>
+    simp only [memReadBytes, List.cons.injEq]
+    refine ⟨by simpa using same 0 (by omega), ih (p := p + 1) (q := q + 1) ?_⟩
+    intro k hk
+    rw [UInt64.add_assoc, UInt64.add_assoc, UInt64.add_comm 1 (UInt64.ofNat k)]
+    simpa only [UInt64.ofNat_add, show UInt64.ofNat 1 = 1 from rfl] using same (k + 1) (by omega)
+
+/-- The two pointers can be in different address spaces. -/
+theorem word_eq {m₁ m₂ : Ptr → UInt8} {p q : Ptr}
+    (same : ∀ k : Nat, k < 8 → m₁ (p + UInt64.ofNat k) = m₂ (q + UInt64.ofNat k)) :
+    memReadU64 m₁ p = memReadU64 m₂ q := by
+  apply u64ToLeBytes_injective
+  rw [← memReadBytes_8_eq_u64ToLeBytes, ← memReadBytes_8_eq_u64ToLeBytes]
+  exact bytes_eq same
+
+private theorem writableByteAt {mem prop : Ptr → UInt8} {inv : CpiInvocation} {info : CpiAccountInfo}
+    {x : Ptr} (active : info ∈ cpiActiveInfos mem inv) (wr : cpiMetaAllowsWrite mem inv info = true)
+    (nw : info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)
+    (inside : x - info.dataPtr < info.dataLen) (limit : x - info.dataPtr < MAX_ACCOUNT_DATA_LEN) :
+    cpiAddrWritable mem prop inv x .committed = true := by
+  have span (n) : x - info.dataPtr < cpiWritebackDataLen info.dataLen n := by
+    unfold cpiWritebackDataLen
+    split
+    · unfold cpiCappedDataLen
+      split
+      · rename_i gt
+        split
+        · exact UInt64.lt_trans inside gt
+        · apply UInt64.lt_of_lt_of_le inside
+          rw [UInt64.le_iff_toNat_le, u64_add_toNat_noWrap nw]
+          omega
+      · exact inside
+    · exact limit
+  refine List.any_eq_true.mpr ⟨_, active, ?_⟩
+  have linked : (CpiWritebackMode.committed == CpiWritebackMode.committed) = true := rfl
+  simp [cpiAccountWritable, cpiWriteWindowOf, CpiWriteWindow.contains, wr, linked, span]
+
 /-- Committed mode copies every byte of a writable account's original data window, whatever its owner. -/
 theorem committed_addr_writable {mem prop : Ptr → UInt8} {inv : CpiInvocation} {info : CpiAccountInfo}
     {x : Ptr} (hMem : info ∈ cpiActiveInfos mem inv) (hWrt : cpiMetaAllowsWrite mem inv info = true)
     (hLenMax : info.dataLen ≤ MAX_ACCOUNT_DATA_LEN) (hIn : x - info.dataPtr < info.dataLen) :
-    cpiAddrWritable mem prop inv x .committed = true := by
-  have nw : info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64 :=
-    Nat.lt_of_le_of_lt (Nat.add_le_add_right (UInt64.le_iff_toNat_le.mp hLenMax) _) (by decide)
-  unfold cpiAddrWritable
-  refine List.any_eq_true.mpr ⟨info, hMem, ?_⟩
-  have hCapGe : info.dataLen ≤ cpiCappedDataLen info.dataLen (memReadU64 prop (info.infoPtr + 16)) := by
-    unfold cpiCappedDataLen
-    split
-    · rename_i hgt
-      split
-      · exact UInt64.le_of_lt hgt
-      · refine UInt64.le_iff_toNat_le.mpr ?_
-        rw [u64_add_toNat_noWrap nw]
-        omega
-    · exact UInt64.le_refl _
-  have hLe : info.dataLen ≤ cpiWritebackDataLen info.dataLen (memReadU64 prop (info.infoPtr + 16)) := by
-    unfold cpiWritebackDataLen
-    split
-    · exact hCapGe
-    · exact hLenMax
-  unfold cpiAccountWritable cpiWriteWindowOf
-  have hc : (CpiWritebackMode.committed == CpiWritebackMode.committed) = true := rfl
-  simp [hWrt, CpiWriteWindow.contains, hc, UInt64.lt_of_lt_of_le hIn hLe]
+    cpiAddrWritable mem prop inv x .committed = true :=
+  writableByteAt hMem hWrt
+    (Nat.lt_of_le_of_lt (Nat.add_le_add_right (UInt64.le_iff_toNat_le.mp hLenMax) _) (by decide))
+    hIn (UInt64.lt_of_lt_of_le hIn hLenMax)
+
+/-- Committed writeback depends on the writable window, independently of account ownership. -/
+theorem activeWord {call : CpiCallArgs} {u t : SvmState} {info : CpiAccountInfo} {off : UInt64}
+    (run : SignedCpiCallSpec call u t) (mode : cpiModeOf u (call.inv u) = .committed)
+    (active : info ∈ cpiActiveInfos u.mem (call.inv u)) (wr : cpiMetaAllowsWrite u.mem (call.inv u) info = true)
+    (nw : info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)
+    (fit : off.toNat + 8 ≤ info.dataLen.toNat) (limit : off.toNat + 8 ≤ MAX_ACCOUNT_DATA_LEN.toNat) :
+    t.readU64 (info.dataPtr + off) = memReadU64 (proposal call u) (info.dataPtr + off) := by
+  rw [← memReadU64_eq_readU64]
+  apply word_eq
+  intro k hk
+  rw [run.writeback, mode, ite_eq_left]
+  have sub : info.dataPtr + off + UInt64.ofNat k - info.dataPtr = off + UInt64.ofNat k := by
+    rw [UInt64.add_assoc, UInt64.add_comm info.dataPtr, UInt64.add_sub_cancel]
+  have lt (len : UInt64) (bound : off.toNat + 8 ≤ len.toNat) :
+      info.dataPtr + off + UInt64.ofNat k - info.dataPtr < len := by
+    rw [sub, UInt64.lt_iff_toNat_lt, UInt64.toNat_add, UInt64.toNat_ofNat']
+    exact Nat.lt_of_le_of_lt (Nat.mod_le ..) (by omega)
+  exact writableByteAt active wr nw (lt _ fit) (lt _ limit)
 
 /-- Every `CpiAccountInfo` in the marshalled info list is the expected info of one of the views. -/
 theorem infoMember {s : SvmState} {info : CpiAccountInfo} (p : Ptr) (views : List AccountView)
@@ -97,77 +140,16 @@ theorem committed_view_u64 {s u t : SvmState} {call : CpiCallArgs} {program b : 
     (lenMax : s.readU64 (b + ABI.accDataLenOffset) ≤ MAX_ACCOUNT_DATA_LEN)
     (fit : off.toNat + 8 ≤ (s.readU64 (b + ABI.accDataLenOffset)).toNat) :
     t.readU64 (b.dataPtr + off) = memReadU64 (proposal call u) (b.dataPtr + off) := by
-  have idxDec : (decodeCpiMetas u.mem (call.inv u).metasPtr (call.inv u).metasLen.toNat)[i]? =
-      some (expectedCpiMeta b w sg) := by rw [spec.wire.metas, idx]
-  obtain ⟨_, _, nonnull, _⟩ := (cpiMetasResolveOk_eq_true_iff u.mem (call.inv u)).mp spec.ok.privileges
-  have hLenNz : (call.inv u).metasLen ≠ 0 := by
-    intro hz
-    have hLe := (List.getElem?_eq_some_iff.mp idxDec).1
-    rw [decodeCpiMetas_length, hz] at hLe
-    exact Nat.not_lt_zero _ hLe
-  have hWNW := wb.2
-  have hCpiPriv := SplTokenSpecs.cpiCallerPrivileges_eq_accCaller_hi (s0 := s) (sPrep := u)
-    (acc := b) (info := expectedCpiInfo s infoPtr b) rfl rfl wb.1 (by omega)
-    fun x hx => spec.wire.above x (Nat.le_trans hi hx)
-  have hCallerW : (cpiCallerPrivileges (call.inv u).callerSlotPrivileges u.mem
-      (expectedCpiInfo s infoPtr b)).2 = true := by
-    change (cpiCallerPrivileges u.callerSlotPrivileges u.mem (expectedCpiInfo s infoPtr b)).2 = true
-    rw [spec.wire.privileges, hCpiPriv, wrtCaller]
-  have hBad : (!(cpiCallerPrivileges (call.inv u).callerSlotPrivileges u.mem
-      (expectedCpiInfo s infoPtr b)).2 || (call.inv u).metasLen == 0 ||
-      (call.inv u).metasPtr == 0) = false := by
-    simp [hCallerW, beq_false_of_ne hLenNz, beq_false_of_ne (nonnull hLenNz)]
-  have hWrt : cpiMetaAllowsWrite u.mem (call.inv u) (expectedCpiInfo s infoPtr b) = true := by
-    unfold cpiMetaAllowsWrite
-    simp only [hBad, Bool.false_eq_true, ↓reduceIte, List.any_eq_true]
-    refine ⟨expectedCpiMeta b w sg, List.mem_of_getElem? idxDec, ?_⟩
-    simp [expectedCpiMeta, expectedCpiInfo, bne_iff_ne.mpr wnz, memEq32_self]
+  have hWrt := spec.ok.writable_view (infoPtr := infoPtr) spec.wire hi wb idx wnz wrtCaller
   have hFind : ((call.inv u).infos.find? fun j =>
       memEq32 u.mem j.keyPtr (expectedCpiInfo s infoPtr b).keyPtr) =
       some (expectedCpiInfo s infoPtr b) :=
     spec.wire.find_infos_of_resolve hi wb windows found
   have hActive := mem_cpiActiveInfos_of_writable_find? u.mem (call.inv u)
     (expectedCpiInfo s infoPtr b) spec.ok.privileges hWrt hFind
-  have byteEq : ∀ k : UInt64, k.toNat < 8 →
-      t.mem (b.dataPtr + off + k) = proposal call u (b.dataPtr + off + k) := fun k hk => by
-    rw [spec.ok.writeback (b.dataPtr + off + k)]
-    have hAdd : cpiAddrWritable u.mem (proposal call u) (call.inv u) (b.dataPtr + off + k)
-        (cpiModeOf u (call.inv u)) = true := by
-      rw [com]
-      have hl : (expectedCpiInfo s infoPtr b).dataLen = s.readU64 (b + ABI.accDataLenOffset) := rfl
-      have hd : (expectedCpiInfo s infoPtr b).dataPtr = b.dataPtr := rfl
-      have lm : (expectedCpiInfo s infoPtr b).dataLen ≤ MAX_ACCOUNT_DATA_LEN := by
-        rw [hl]
-        exact lenMax
-      refine committed_addr_writable hActive hWrt lm ?_
-      have hSub : b.dataPtr + off + k - b.dataPtr = off + k := by
-        apply UInt64.toBitVec_inj.mp
-        rw [UInt64.toBitVec_sub, UInt64.toBitVec_add, UInt64.toBitVec_add,
-          BitVec.add_assoc, BitVec.add_comm b.dataPtr.toBitVec, BitVec.add_sub_cancel]
-        exact UInt64.toBitVec_add.symm
-      have hOk : off.toNat + k.toNat < (s.readU64 (b + ABI.accDataLenOffset)).toNat := by omega
-      have hNW : off.toNat + k.toNat < 2 ^ 64 :=
-        Nat.lt_trans hOk (UInt64.toNat_lt _)
-      rw [hd, hSub, hl, UInt64.lt_iff_toNat_lt, u64_add_toNat_noWrap hNW]
-      exact hOk
-    simp only [hAdd, ite_true]
-  have b0 := byteEq 0 (by decide)
-  rw [UInt64.add_zero] at b0
-  have b1 := byteEq 1 (by decide)
-  have b2 := byteEq 2 (by decide)
-  have b3 := byteEq 3 (by decide)
-  have b4 := byteEq 4 (by decide)
-  have b5 : t.mem (b.dataPtr + off + 4 + 1) = proposal call u (b.dataPtr + off + 4 + 1) := by
-    rw [UInt64.add_assoc]
-    exact byteEq 5 (by decide)
-  have b6 : t.mem (b.dataPtr + off + 4 + 2) = proposal call u (b.dataPtr + off + 4 + 2) := by
-    rw [UInt64.add_assoc]
-    exact byteEq 6 (by decide)
-  have b7 : t.mem (b.dataPtr + off + 4 + 3) = proposal call u (b.dataPtr + off + 4 + 3) := by
-    rw [UInt64.add_assoc]
-    exact byteEq 7 (by decide)
-  simp only [SvmState.readU64, memReadU64, SvmState.readU32, memReadU32,
-    b0, b1, b2, b3, b4, b5, b6, b7]
+  have maxLen := UInt64.le_iff_toNat_le.mp lenMax
+  exact activeWord (info := expectedCpiInfo s infoPtr b) (off := off) spec.ok com hActive hWrt
+    (Nat.lt_of_le_of_lt (Nat.add_le_add_right maxLen _) (by decide)) fit (Nat.le_trans fit maxLen)
 
 /-- Committed post-call `UInt64` of a writable meta's account data equals the callee proposal, resolving the
     marshalled `CpiAccountInfo` from the views (`Nodup` keys) and discharging the header windows. -/

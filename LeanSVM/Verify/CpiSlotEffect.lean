@@ -283,32 +283,8 @@ theorem committedWord {s t : SvmState} {call : CpiCallArgs} {resolved views}
   have ptr := shape.ptrs.2.2.2.1
   have lo := shape.accLo
   have small : MAX_PERMITTED_DATA_INCREASE.toNat ≤ STACK_MEM_HI.toNat := by decide
-  have add := u64_add_toNat_noWrap (a := resolved[i].dataLen) (b := MAX_PERMITTED_DATA_INCREASE) (by omega)
-  have offset := u64_add_toNat_noWrap (a := resolved[i].dataPtr) (b := off) (by omega)
-  have span (n) : off.toNat + 8 ≤ (cpiWritebackDataLen resolved[i].dataLen n).toNat := by
-    unfold cpiWritebackDataLen
-    split
-    · unfold cpiCappedDataLen
-      split
-      · rename_i gt
-        split
-        · exact Nat.le_trans fit (Nat.le_of_lt (UInt64.lt_iff_toNat_lt.mp gt))
-        · omega
-      · exact fit
-    · exact limit
-  dsimp only
-  rw [memReadU64_eq_readU64 { SvmState.empty with mem := proposal call s }]
-  have eight : (8 : UInt64).toNat = 8 := rfl
-  refine readU64_eq_of_memEqRange (by omega) fun x hx => ?_
-  unfold inSpan at hx
-  have inside (n) : x - resolved[i].dataPtr < cpiWritebackDataLen resolved[i].dataLen n := by
-    have := span n
-    rw [UInt64.lt_iff_toNat_lt, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))]
-    omega
-  rw [run.writeback, mode, ite_eq_left]
-  refine List.any_eq_true.mpr ⟨_, resolved_active res hi passed run.privileges wr, ?_⟩
-  have linked : (CpiWritebackMode.committed == CpiWritebackMode.committed) = true := rfl
-  simp [cpiAccountWritable, cpiWriteWindowOf, CpiWriteWindow.contains, wr, linked, inside]
+  exact CpiCommitted.activeWord (off := off) run mode
+    (resolved_active res hi passed run.privileges wr) wr (by omega) fit limit
 
 open TxCommitFrame
 
