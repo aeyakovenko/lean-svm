@@ -288,7 +288,7 @@ private theorem infoListCpiCfg (accounts : List AccountView) (p : Ptr)
       exact ⟨rfl, rfl, rfl, rfl⟩
     exact same.trans (ih (p + 56) tail)
 
-private theorem cpiMetaFlagsValid_congr {m1 m2 : Ptr → UInt8} :
+theorem cpiMetaFlagsValid_congr {m1 m2 : Ptr → UInt8} :
     ∀ (p : Ptr) (n : Nat),
       p.toNat + 16 * n < 2 ^ 64 →
       (∀ x : Ptr, inSpanNat p (16 * n) x → m1 x = m2 x) →

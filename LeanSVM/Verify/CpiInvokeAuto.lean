@@ -4464,105 +4464,7 @@ private theorem layout_add_ne_zero {buf k : Ptr} (pos : 0 < buf.toNat)
   rw [u64_add_toNat_noWrap (by omega), hz] at eq
   omega
 
-private theorem cpiMetaFlagsValid_congr {m1 m2 : Ptr → UInt8} :
-    ∀ (p : Ptr) (n : Nat),
-      p.toNat + 16 * n < 2 ^ 64 →
-      (∀ x : UInt64, inSpanNat p (16 * n) x → m1 x = m2 x) →
-      cpiMetaFlagsValid m1 p n = cpiMetaFlagsValid m2 p n := by
-  intro p n
-  induction n generalizing p with
-  | zero => exact fun _ _ => rfl
-  | succ k ih =>
-    intro hNW hEq
-    have h16 : (16 : UInt64).toNat = 16 := rfl
-    have h8n : (8 : UInt64).toNat = 8 := rfl
-    have h9n : (9 : UInt64).toNat = 9 := rfl
-    have hP16 : (p + 16).toNat = p.toNat + 16 := by
-      rw [u64_add_toNat_noWrap (by
-        rw [h16]
-        omega), h16]
-    have hP8 : (p + 8).toNat = p.toNat + 8 := by
-      rw [u64_add_toNat_noWrap (by
-        rw [h8n]
-        omega), h8n]
-    have hP9 : (p + 9).toNat = p.toNat + 9 := by
-      rw [u64_add_toNat_noWrap (by
-        rw [h9n]
-        omega), h9n]
-    have h8 : m1 (p + 8) = m2 (p + 8) :=
-      hEq (p + 8) ⟨by omega, by omega⟩
-    have h9 : m1 (p + 9) = m2 (p + 9) :=
-      hEq (p + 9) ⟨by omega, by omega⟩
-    have hTail := ih (p + 16) (by
-      rw [hP16]
-      omega) fun x hx =>
-      hEq x ⟨by
-        unfold inSpanNat at hx
-        rw [hP16] at hx
-        omega,
-        by
-        unfold inSpanNat at hx
-        rw [hP16] at hx
-        omega⟩
-    unfold cpiMetaFlagsValid
-    rw [h8, h9, hTail]
-
-private theorem cpiMetaFlagsValid_of_writeMetasList :
-    ∀ (entries : List MetaEntry) (metasPtr : Ptr) (s s' : SvmState),
-      metasPtr.toNat + 16 * entries.length < 2 ^ 64 →
-      (∀ e ∈ entries, e.2.1 ≤ 1 ∧ e.2.2 ≤ 1) →
-      writeMetasList metasPtr entries s = .ok () s' →
-      cpiMetaFlagsValid s'.mem metasPtr entries.length = true := by
-  intro entries
-  induction entries with
-  | nil =>
-    intro metasPtr s s' _ _ h
-    unfold writeMetasList at h
-    rw [pure_ok_iff] at h
-    rfl
-  | cons entry rest ih =>
-    rcases entry with ⟨acc, w, sg⟩
-    intro metasPtr s s' hNW hFlags h
-    unfold writeMetasList at h
-    rcases (bind_ok_iff _ _ () s s').mp h with ⟨_, s1, h1, h2⟩
-    have h16 : (16 : UInt64).toNat = 16 := rfl
-    have hLen : (⟨acc, w, sg⟩ :: rest).length = rest.length + 1 := rfl
-    have hNW0 : metasPtr.toNat + 16 * (rest.length + 1) < 2 ^ 64 := hLen ▸ hNW
-    have hP16 : (metasPtr + 16).toNat = metasPtr.toNat + 16 := by
-      rw [u64_add_toNat_noWrap (by
-        rw [h16]
-        omega), h16]
-    have hs1 := writeMeta_ok_spec metasPtr acc w sg s s1 (by omega) h1
-    have hs2 := writeMetasList_ok_spec rest (metasPtr + 16) s1 s'
-      (by
-        rw [hP16]
-        omega) h2
-    have hB8 : s'.mem (metasPtr + 8) = w := by
-      rw [hs2.2.2.2.2.2.2 _ fun hin => by
-        unfold inSpanNat at hin
-        have h8 : (8 : UInt64).toNat = 8 := rfl
-        rw [hP16, u64_add_toNat_noWrap (by
-          rw [h8]
-          omega), h8] at hin
-        omega]
-      exact hs1.2.2.2.2.2.1
-    have hB9 : s'.mem (metasPtr + 9) = sg := by
-      rw [hs2.2.2.2.2.2.2 _ fun hin => by
-        unfold inSpanNat at hin
-        have h9 : (9 : UInt64).toNat = 9 := rfl
-        rw [hP16, u64_add_toNat_noWrap (by
-          rw [h9]
-          omega), h9] at hin
-        omega]
-      exact hs1.2.2.2.2.2.2.1
-    have hSelf := hFlags (acc, w, sg) List.mem_cons_self
-    have hTail := ih (metasPtr + 16) s1 s' (by
-      rw [hP16]
-      omega)
-      (fun e he => hFlags e (List.mem_cons_of_mem _ he)) h2
-    rw [hLen]
-    unfold cpiMetaFlagsValid
-    simp [hB8, hB9, hSelf.1, hSelf.2, hTail]
+open ConstructiveAuto (cpiMetaFlagsValid_congr cpiMetaFlagsValid_of_writeMetasList)
 
 private theorem expectedCpiMetasList_length (es : List MetaEntry) :
     (expectedCpiMetasList es).length = es.length := by
@@ -4570,7 +4472,7 @@ private theorem expectedCpiMetasList_length (es : List MetaEntry) :
   | nil => rfl
   | cons _ _ ih => simp [expectedCpiMetasList, ih]
 
-private theorem marshalLayout_metaFlags {lo hi : Ptr} {s₀ s u : SvmState} (order : CpiMarshalOrder)
+theorem marshalLayout_metaFlags {lo hi : Ptr} {s₀ s u : SvmState} (order : CpiMarshalOrder)
     (L : CpiBufLayout) (program : AccountView) (ix : ByteSlice)
     (fit : L.Fits lo hi) (windows : ∀ a ∈ L.views, AccWindow a) (scratch : CpiScratchFrame lo hi s₀ s)
     (flags : ∀ e ∈ L.entries, e.2.1 ≤ 1 ∧ e.2.2 ≤ 1)

@@ -110,7 +110,8 @@ theorem stageWord
       InfosReady s u L.infosPtr L.views ∧
       IxHdrReady u buf program.keyPtr L.metasPtr (UInt64.ofNat L.entries.length) (buf + kd) 9 ∧
       BytesReady u (buf + kd) ([op] ++ u64ToLeBytes amount) ∧
-      ∀ x, ¬ inSpanNat buf kd.toNat x → u.mem x = s2.mem x := by
+      (∀ x, ¬ inSpanNat buf kd.toNat x → u.mem x = s2.mem x) ∧
+      ((∀ e ∈ L.entries, e.2.1 ≤ 1 ∧ e.2.2 ≤ 1) → cpiMetaFlagsValid u.mem L.metasPtr L.entries.length = true) := by
   subst ixEq
   have sc0 : CpiScratchFrame L.ixPtr s.stackSp s { s with stackSp := L.ixPtr } :=
     ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ _ => rfl⟩
@@ -148,8 +149,14 @@ theorem stageWord
     hXCfg.trans ((CfgKept.writeInfosList _ _ hI).trans ((CfgKept.writeMetasList _ _ hM).trans hOpCfg))
   have lim := fit.stackLimit
   have mb := fit.metasBounds.2
+  have valid := CpiMarshalForward.marshalLayout_metaFlags (u := u) .metasFirst L program
+    ⟨L.ixPtr + kd, 9⟩ fit wins sc2
+  have stage : marshalLayout .metasFirst L program ⟨L.ixPtr + kd, 9⟩ s2 = .ok () u := by
+    unfold marshalLayout
+    simp only [bind_ok_iff]
+    exact ⟨(), sM, hM, (), sI, hI, hX⟩
   refine ⟨s2, sM, sI, u, hOp, hM, hI, hX, wire, scX, cfg, ⟨by omega, metasU⟩,
-    ⟨wire.infosEnd, infosU⟩, hdr, ?_, wMem'⟩
+    ⟨wire.infosEnd, infosU⟩, hdr, ?_, wMem', fun flags => valid flags stage⟩
   have off := bg.off_toNat (k := kd) (by omega)
   refine brIx2.preserve (W := inSpanNat L.ixPtr kd.toNat) wMem' fun x hx' => ?_
   unfold inSpanNat at hx' ⊢
