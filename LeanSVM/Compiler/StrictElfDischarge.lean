@@ -461,7 +461,8 @@ def witnessFullCert : FullReplayCertificate :=
     frameCert := { maxDepth := 0, maxFrameBytes := 64, entryRank := 0, helperRanks := [] },
     hFrameLayout := by decide, hCertFrames := by decide,
     spillCert := ⟨0x200000000,
-      ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .const 0, [], []⟩, []⟩, [], false⟩,
+      ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .const 0, [], [], false, false⟩, []⟩,
+      [], false⟩,
     hSpillProgFrame := by decide,
     entryParam := 0, hSpillEntryParams := rfl, hSpillEntryEnv := rfl,
     syscallPreservesRodata := fun _ _ _ _ _ => noSyscalls_preservesRodata (by decide),
@@ -1299,7 +1300,8 @@ def evilMatcherFuncCert : FuncCert :=
                totalStackBytes := 24, spillCount := 1, usesScratch := false } }
 def evilMatcherSpillCert : SpillProgCert :=
   ⟨0x200000000,
-    ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], []⟩, []⟩, [], false⟩
+    ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], [], false, false⟩, []⟩,
+    [], false⟩
 
 theorem evilMatcher_rejected_legacy :
     checkSpillProg { evilMatcherSpillCert with frameLo := 0x300000000 } evilMatcherProg = false := by
@@ -1630,7 +1632,7 @@ def evilWalkBb7 : Block :=
   { parseIxOnlyBb7 with stmts := parseIxOnlyBb7.stmts.set! 4 (.binImm .add64 13 5 (-1)) }
 def evilWalkBb10 : Block :=
   { id := 10,
-    stmts := #[.load .b8 14 4 0, .store .b8 0 88 14, .stackAddr 15 (-64),
+    stmts := #[.load .b8 14 4 0, .store .b8 0 96 14, .stackAddr 15 (-64),
       .syscall (some 16) "sol_get_clock_sysvar" #[15],
       .syscall none "sol_log_64_" #[14, 16, 1, 0, 0]],
     term := .ret 16 }
@@ -1664,16 +1666,22 @@ def evilWalkSpillCert : SpillProgCert :=
         (8, ⟨[(0, .inputPtr 0 0), (4, .accWalk false .dup), (5, .accIdx true false true), (1, .accCount)]⟩),
         (7, ⟨[(0, .inputPtr 0 0), (4, .accWalk false .nonDup), (5, .accIdx true false true), (1, .accCount)]⟩),
         (10, ⟨[(0, .inputPtr 0 0), (4, .accWalk false .atEnd), (5, .accIdx true false false), (1, .accCount)]⟩)],
-       ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], []⟩, []⟩ }
+       ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], [], false, false⟩, []⟩ }
+private def evilWalkBadEntry : Func :=
+  { evilWalkEntry with
+    blocks := evilWalkEntry.blocks.set! 4
+      { evilWalkBb7 with stmts := #[.syscall none "sol_log_64_" #[4, 5, 1, 0, 4]] ++ evilWalkBb7.stmts } }
+private def evilWalkBadCert : FuncCert :=
+  { evilWalkCert with
+    func := evilWalkBadEntry,
+    alloc := { evilWalkCert.alloc with orderedBlocks := evilWalkBadEntry.blocks } }
 theorem evilWalk_check :
     checkSpillProgFrame evilWalkFrameCert evilWalkCert []
       (sbpfInitStackSp.toNat : Int) evilWalkSpillCert evilWalkProg = true ∧
-    checkSpillProgFrame evilWalkFrameCert evilWalkCert [] (sbpfInitStackSp.toNat : Int) evilWalkSpillCert
-      { evilWalkProg with
-        entry := { evilWalkEntry with
-          blocks := evilWalkEntry.blocks.set! 4
-            { evilWalkBb7 with stmts := #[.syscall none "sol_log_64_" #[]] ++ evilWalkBb7.stmts } } } =
-      false := by
+    checkFrameLayout evilWalkFrameCert { evilWalkProg with entry := evilWalkBadEntry } = true ∧
+    checkCertFrames evilWalkFrameCert evilWalkBadCert [] = true ∧
+    checkSpillProgFrame evilWalkFrameCert evilWalkBadCert [] (sbpfInitStackSp.toNat : Int) evilWalkSpillCert
+      { evilWalkProg with entry := evilWalkBadEntry } = false := by
   decide +kernel
 private def EvilLoc (x : Input) (f : Func) (fc : FuncCert) (d : Nat)
     (saved : List (UInt64 × Nat × Nat)) (loc : Location) (ir : IRState) : Prop :=
@@ -1797,6 +1805,130 @@ theorem evilWalk_runtimeAdmissibility {x : Input} {s : SvmState}
       cases hDrop
       trivial
     | n + 5 => omega
+
+/-! ## 6. Stage 2H Helper-Walk Witnesses (`entry → fn_0_` Loop & `entry → fn_1_ → fn_2_` Step-Helper) -/
+private def mkWalkCert (f : Func) : FuncCert :=
+  { func := f, inCert := [(0, [])], outCert := [(0, [])],
+    alloc := { locs := {}, orderedBlocks := f.blocks,
+               totalStackBytes := 16, spillCount := 0, usesScratch := false } }
+private def callEntry (fn : String) : Func :=
+  { name := "entry", params := #[0], stackAllocBytes := 0, nextVReg := 2,
+    blocks := #[{ id := 0, stmts := #[.call (some 1) fn #[0]], term := .ret 1 }] }
+private def helperLoopFn0 : Func :=
+  { evilWalkEntry with
+    name := "fn_0_", labelPrefix := "fn_0_", isEntry := false, stackAllocBytes := 0,
+    blocks := evilWalkEntry.blocks.set! 5
+      { id := 10, stmts := #[.load .b8 14 4 0], term := .ret 14 } }
+def helperLoopProg : Program :=
+  { entry := callEntry "fn_0_", helpers := #[helperLoopFn0], rodata := .empty }
+def helperLoopEntryCert : FuncCert := mkWalkCert helperLoopProg.entry
+def helperLoopHelperCerts : List FuncCert := [mkWalkCert helperLoopFn0]
+def helperLoopFrameCert : FrameLayoutCert :=
+  { maxDepth := 1, maxFrameBytes := 64, entryRank := 1, helperRanks := [("fn_0_", 0)] }
+def helperLoopSpillCert : SpillProgCert :=
+  { frameLo := 0x200000000, useAccWalk := true,
+    entry := ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)],
+      ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], [], false, false⟩, []⟩,
+    helpers := [("fn_0_", ⟨evilWalkSpillCert.entry.blocks,
+      ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], [], true, false⟩, []⟩)] }
+theorem helperLoop_check :
+    checkSpillProgFrame helperLoopFrameCert helperLoopEntryCert helperLoopHelperCerts
+      (sbpfInitStackSp.toNat : Int) helperLoopSpillCert helperLoopProg = true := by
+  decide +kernel
+theorem helperLoop_runtimeAdmissibility {x : Input} {s : SvmState}
+    (hContract : RuntimeInputContract x s) (hSp : x.initStackSp = sbpfInitStackSp)
+    (hPriv : x.privateRegion = frameSpillPrivate helperLoopProg helperLoopFrameCert
+      helperLoopEntryCert helperLoopHelperCerts x.initStackSp)
+    (hRo : x.rodataBase.toNat + helperLoopProg.rodata.size ≤ STACK_MEM_LO.toNat)
+    (hCpiPriv : HostRespectsPrivate
+      (frameSpillPrivate helperLoopProg helperLoopFrameCert helperLoopEntryCert
+        helperLoopHelperCerts x.initStackSp)
+      x.hostState.cpiHandler x.hostState.cpiReturnDataHandler) :
+    RuntimeAdmissibility helperLoopProg helperLoopEntryCert helperLoopHelperCerts x :=
+  runtimeAdmissibility_of_frameSpill (by decide) (by decide) helperLoop_check
+    rfl rfl hContract hSp hPriv (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv
+    (noSyscalls_preservesRodata (by decide)) (noSyscalls_hostContract_priv _ (by decide) x)
+
+private def stepHelperFn2 : Func :=
+  { name := "fn_2_", labelPrefix := "fn_2_", isEntry := false, params := #[20],
+    stackAllocBytes := 0, nextVReg := 27,
+    blocks := #[
+      { id := 0, stmts := #[.load .b1 21 20 0], term := .brCmpImm .eq 21 255 1 #[] 2 #[] },
+      { id := 1, stmts := #[.load .b8 22 20 80, .binImm .add64 23 22 10343,
+          .binImm .and64 24 23 (-8), .binOp .add64 25 20 24], term := .ret 25 },
+      { id := 2, stmts := #[.binImm .add64 26 20 8], term := .ret 26 }] }
+private def stepHelperFn1 : Func :=
+  { name := "fn_1_", labelPrefix := "fn_1_", isEntry := false, params := #[0],
+    stackAllocBytes := 0, nextVReg := 15,
+    blocks := #[
+      { id := 0, stmts := #[.load .b8 1 0 0, .binImm .add64 2 0 8, .constImm 3 0],
+        term := .jmp 5 #[2, 3] },
+      { id := 5, params := #[4, 5], stmts := #[], term := .brCmp .ult 5 1 6 #[] 10 #[] },
+      { id := 6, stmts := #[.call (some 7) "fn_2_" #[4], .binImm .add64 8 5 1],
+        term := .jmp 5 #[7, 8] },
+      { id := 10, stmts := #[.load .b8 14 4 0], term := .ret 14 }] }
+def stepHelperProg : Program :=
+  { entry := callEntry "fn_1_", helpers := #[stepHelperFn1, stepHelperFn2], rodata := .empty }
+def stepHelperEntryCert : FuncCert := mkWalkCert stepHelperProg.entry
+def stepHelperHelperCerts : List FuncCert := [mkWalkCert stepHelperFn1, mkWalkCert stepHelperFn2]
+def stepHelperFrameCert : FrameLayoutCert :=
+  { maxDepth := 2, maxFrameBytes := 64, entryRank := 2,
+    helperRanks := [("fn_1_", 1), ("fn_2_", 0)] }
+def stepHelperSpillCert : SpillProgCert :=
+  { frameLo := 0x200000000, useAccWalk := true,
+    entry := ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)],
+      ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], [], false, false⟩, []⟩,
+    helpers := [
+      ("fn_1_", ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩),
+          (5, ⟨[(4, .accWalk false .any), (5, .accIdx false false false), (1, .accCount)]⟩),
+          (6, ⟨[(4, .accWalk false .inBounds), (5, .accIdx false false true), (1, .accCount)]⟩),
+          (10, ⟨[(4, .accWalk false .atEnd), (5, .accIdx false false false), (1, .accCount)]⟩)],
+        ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], [], true, false⟩, []⟩),
+      ("fn_2_", ⟨[(0, ⟨[(20, .accWalk false .inBounds)]⟩),
+          (1, ⟨[(20, .accWalk false .nonDup)]⟩),
+          (2, ⟨[(20, .accWalk false .dup)]⟩)],
+        ⟨#[20], ⟨[(20, .accWalk false .inBounds)]⟩,
+          .accWalk true .any, [], [], true, true⟩, []⟩)] }
+theorem stepHelperLoop_check :
+    checkSpillProgFrame stepHelperFrameCert stepHelperEntryCert stepHelperHelperCerts
+      (sbpfInitStackSp.toNat : Int) stepHelperSpillCert stepHelperProg = true ∧
+    checkSpillProgFrame stepHelperFrameCert stepHelperEntryCert stepHelperHelperCerts
+      (sbpfInitStackSp.toNat : Int)
+      { stepHelperSpillCert with
+        helpers := [stepHelperSpillCert.helpers[0]!,
+          ("fn_2_", { stepHelperSpillCert.helpers[1]!.2 with
+            summary := { stepHelperSpillCert.helpers[1]!.2.summary with preservesAccClean := false } })] }
+      stepHelperProg = false := by
+  decide +kernel
+theorem stepHelperLoop_runtimeAdmissibility {x : Input} {s : SvmState}
+    (hContract : RuntimeInputContract x s) (hSp : x.initStackSp = sbpfInitStackSp)
+    (hPriv : x.privateRegion = frameSpillPrivate stepHelperProg stepHelperFrameCert
+      stepHelperEntryCert stepHelperHelperCerts x.initStackSp)
+    (hRo : x.rodataBase.toNat + stepHelperProg.rodata.size ≤ STACK_MEM_LO.toNat)
+    (hCpiPriv : HostRespectsPrivate
+      (frameSpillPrivate stepHelperProg stepHelperFrameCert stepHelperEntryCert
+        stepHelperHelperCerts x.initStackSp)
+      x.hostState.cpiHandler x.hostState.cpiReturnDataHandler) :
+    RuntimeAdmissibility stepHelperProg stepHelperEntryCert stepHelperHelperCerts x :=
+  runtimeAdmissibility_of_frameSpill (by decide) (by decide) stepHelperLoop_check.1
+    rfl rfl hContract hSp hPriv (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv
+    (noSyscalls_preservesRodata (by decide)) (noSyscalls_hostContract_priv _ (by decide) x)
+theorem stepHelperLoop_exec_2accts :
+    let emptyChain : Chain := { accts := fun _ => none }
+    let metas : List TxAccMeta := [⟨Pubkey.zero, false⟩, ⟨Pubkey.zero, false⟩]
+    let ix := ByteArray.mk #[1, 2, 3]
+    let s := serializeTxWithCpiSp emptyChain metas [] ix Pubkey.zero defaultCpiHandler sbpfInitStackSp
+    ValidSerializedInput s ACC_MEM_LO (txAccSpecs emptyChain metas []) 3 ∧
+    evalIRProgBlocks stepHelperProg CompileProofs.solanaSyscallSem stepHelperProg.entry 20 0
+      (initFuncIRState stepHelperProg.entry [ACC_MEM_LO] s.mem sbpfInitStackSp 0 ByteArray.empty)
+      s.toMeta = .halted 3 s.mem s.toMeta := by
+  intro emptyChain metas ix s
+  refine ⟨serializeTxWithCpiSp_valid_input emptyChain metas [] ix Pubkey.zero defaultCpiHandler
+      sbpfInitStackSp (by decide)
+      (fun m _ => by
+        simp [emptyChain, Chain.acctOrEmpty]
+        decide) (by decide), ?_⟩
+  cbv
 
 end LeanSVM.Compiler.StrictElfDischarge
 open Lean Elab Command in
