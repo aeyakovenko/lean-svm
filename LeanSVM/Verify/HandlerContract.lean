@@ -106,21 +106,30 @@ def Foreign (owner : Pubkey) : Contract → Pubkey → Prop
   | .invoke child body, _ => body.Foreign owner child.program
   | _, pid => pid ≠ owner
 
-/-- Foreign programs may credit lamports but cannot edit the owner's data. -/
-theorem foreign_data (ok : a.Enabled pda s db) (other : a.Foreign (db k).owner s.program) :
-    (a.apply db k).data = (db k).data := by
+/-- A foreign call can credit a protected account. Its data stays fixed and its balance
+    cannot decrease. This includes every descendant call, subject to non-reentry. -/
+theorem foreign_frame (ok : a.Enabled pda s db) (other : a.Foreign (db k).owner s.program) :
+    (a.apply db k).data = (db k).data ∧ (db k).lamports.toNat ≤ (a.apply db k).lamports.toNat := by
   induction a generalizing s db with
   | store x i v =>
     have ne : k ≠ x := fun e => other ((e.symm ▸ ok.2.1 : (db k).owner = s.program).symm)
     simp [apply, ne]
-  | transfer =>
-    simp only [apply]
-    repeat' first | split | rfl
+  | transfer src dst amount =>
+    have ne : k ≠ src := fun e => other ((e.symm ▸ ok.2.2.2.1 : (db k).owner = s.program).symm)
+    by_cases dest : k = dst
+    · subst dst
+      simp [apply, ne, UInt64.toNat_add, Nat.mod_eq_of_lt ok.2.2.2.2.2]
+    · simp [apply, ne, dest]
   | seq a b ha hb =>
     have far : b.Foreign (a.apply db k).owner s.program := (a.metadata db k).2.1.symm ▸ other.2
-    exact (hb ok.2 far).trans (ha ok.1 other.1)
+    obtain ⟨data, lam⟩ := ha ok.1 other.1
+    obtain ⟨data', lam'⟩ := hb ok.2 far
+    exact ⟨data'.trans data, Nat.le_trans lam lam'⟩
   | invoke _ _ h => exact h ok.2 other
-  | _ => rfl
+  | _ => exact ⟨rfl, Nat.le_refl _⟩
+
+theorem foreign_data (ok : a.Enabled pda s db) (other : a.Foreign (db k).owner s.program) :
+    (a.apply db k).data = (db k).data := (foreign_frame ok other).1
 
 /-- The byte footprint includes writes in nested calls. -/
 def Writes (k : Pubkey) (j : Nat) : Contract → Prop
@@ -253,6 +262,72 @@ theorem refines {prog : Ptr → SolanaM Unit} {ix : ByteArray}
   cases v with
   | ok en bytes => exact ⟨iff_of_true rfl en, commit_eq bytes⟩
   | err h => exact ⟨iff_of_false Bool.false_ne_true h, rfl⟩
+
+/-- Committed ownership boundary. A foreign program can neither erase a live account
+    of the protected owner nor create a nonempty account in that owner's name. -/
+structure Protects (owner : Pubkey) (c : Chain) (result : Pubkey → Option ChainAcct) : Prop where
+  keep : ∀ k old, c.accts k = some old → old.owner = owner →
+    ∃ balance, result k = some { old with lamports := balance }
+  source : ∀ k new, result k = some new → new.owner = owner → new.data ≠ ByteArray.empty →
+    ∃ old balance, c.accts k = some old ∧ new = { old with lamports := balance }
+
+private theorem protected_lookup {owner : Pubkey} (ok : a.Enabled pda s c.acctOrEmpty)
+    (other : a.Foreign owner s.program) (owns : (c.acctOrEmpty k).owner = owner) :
+    let result := a.apply c.acctOrEmpty k
+    result = { c.acctOrEmpty k with lamports := result.lamports } ∧
+    (c.acctOrEmpty k).lamports.toNat ≤ result.lamports.toNat := by
+  obtain ⟨data, credit⟩ := foreign_frame ok (owns.symm ▸ other)
+  obtain ⟨key, own, exe, _⟩ := a.metadata c.acctOrEmpty k
+  refine ⟨?_, credit⟩
+  dsimp only
+  rw [← data, ← key, ← own, ← exe]
+
+variable {success : Bool} {result : Pubkey → Option ChainAcct}
+
+/-- A key is unchanged or it is a writable slot of an enabled transaction. -/
+theorem Outcome.lookup (step : a.Outcome pda s c success result) (k : Pubkey) :
+    result k = c.accts k ∨
+    (a.Enabled pda s c.acctOrEmpty ∧ metaIsWritable s.metas k = true ∧
+      let r := a.apply c.acctOrEmpty k
+      result k = if r.lamports == 0 then none else some r) := by
+  obtain ⟨enabled, rfl⟩ := step
+  by_cases write : success = true ∧ metaIsWritable s.metas k = true
+  · exact .inr ⟨enabled.mp write.1, write.2, by simp only [commit, write.1, write.2, ite_true]⟩
+  left
+  unfold commit
+  split
+  · exact ite_eq_right (fun h => write ⟨‹_›, h⟩)
+  · rfl
+
+theorem Outcome.protects {owner : Pubkey} (step : a.Outcome pda s c success result)
+    (other : a.Foreign owner s.program)
+    (live : ∀ k, metaIsWritable s.metas k = true → ∀ r, c.accts k = some r → r.lamports ≠ 0) :
+    Protects owner c result := by
+  constructor
+  · intro k old found owns
+    rcases step.lookup k with keep | ⟨ok, wr, write⟩
+    · exact ⟨old.lamports, keep.trans found⟩
+    have pre : c.acctOrEmpty k = old := by simp [Chain.acctOrEmpty, found]
+    obtain ⟨same, credit⟩ := protected_lookup (k := k) ok other (pre ▸ owns)
+    rw [pre] at same credit
+    have nz : (a.apply c.acctOrEmpty k).lamports ≠ 0 := by
+      intro zero
+      rw [zero] at credit
+      exact live k wr _ found (UInt64.toNat_inj.mp (Nat.eq_zero_of_le_zero credit))
+    simp only [beq_iff_eq, ite_eq_right nz] at write
+    exact ⟨_, write.trans (congrArg some same)⟩
+  · intro k new found owns nonempty
+    rcases step.lookup k with keep | ⟨ok, _, write⟩
+    · exact ⟨new, new.lamports, keep.symm.trans found, rfl⟩
+    rw [write] at found
+    split at found
+    · contradiction
+    cases found
+    have before := (a.metadata c.acctOrEmpty k).2.1.symm.trans owns
+    have same := (protected_lookup ok other before).1
+    cases h : c.accts k with
+    | some old => exact ⟨old, _, rfl, by simpa [Chain.acctOrEmpty, h] using same⟩
+    | none => exact False.elim (nonempty (by simpa [Chain.acctOrEmpty, h] using congrArg ChainAcct.data same))
 
 end Contract
 end LeanSVM.Verify.HandlerContract
