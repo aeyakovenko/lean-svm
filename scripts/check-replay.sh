@@ -19,6 +19,8 @@ for name, count in [("counter", 99), ("overflow", 2**64 - 1)]:
     Path(f"build/{name}.input").write_bytes(image)
 Path("build/truncated.input").write_bytes(image[:-1])
 Path("build/noaccounts.input").write_bytes(pack("<QQ", 0, 0) + owner)
+# A second occurrence of account 0 uses the eight-byte duplicate descriptor.
+Path("build/twoaccounts.input").write_bytes(pack("<Q", 2) + image[8:-41] + bytes(8) + image[-41:])
 elf = bytearray(Path("build/counter.cert.so").read_bytes())
 elf[-1] ^= 1
 Path("build/mismatch.so").write_bytes(elf)
@@ -60,11 +62,25 @@ grep -Fq "Program return code = 0." build/stack.input.log
 lake env .lake/build/bin/lean-svm certify Examples.CompilerRegression Examples.CompilerRegression.rentEntrypoint \
   --check-input build/rent.so build/counter.input 1000 >build/rent.input.log
 grep -Fq "Program return code = 0." build/rent.input.log
-# A helper whose entire frame is a clock buffer can be called from either depth.
-clock=Examples.ClockReplay.clockEntrypoint
-lake env .lake/build/bin/lean-svm build Examples.ClockReplay "$clock" -o build/clock.so --certify
-for image in counter noaccounts; do
-  lake env .lake/build/bin/lean-svm certify Examples.ClockReplay "$clock" \
-    --check-input build/clock.so "build/$image.input" 1000 >"build/$image.clock.log"
-  grep -Fq "Program return code = 0." "build/$image.clock.log"
-done
+# Unpacked and directly returned clock results, then an ordinary shared allocation.
+check_helper() {
+  local decl="Examples.ClockReplay.$1"
+  local elf="build/$1.so"
+  shift
+  lake env .lake/build/bin/lean-svm build Examples.ClockReplay "$decl" -o "$elf" --certify
+  for image in "$@"; do
+    lake env .lake/build/bin/lean-svm certify Examples.ClockReplay "$decl" \
+      --check-input "$elf" "build/$image.input" 1000 >"$elf.$image.log"
+    grep -Fq "Program return code = 0." "$elf.$image.log"
+  done
+}
+check_helper clockEntrypoint counter noaccounts
+check_helper slotEntrypoint counter
+check_helper bufferEntrypoint counter
+# Once the deeper frame is actually entered, the allocation must still match its source pointer.
+if lake env .lake/build/bin/lean-svm certify Examples.ClockReplay Examples.ClockReplay.bufferEntrypoint \
+    --check-input build/bufferEntrypoint.so build/twoaccounts.input 1000 >build/buffer.reject.log 2>&1; then
+  echo "Unexpected replay acceptance for a displaced ordinary allocation" >&2
+  exit 1
+fi
+grep -Fq "input replay rejected" build/buffer.reject.log
