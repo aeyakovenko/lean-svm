@@ -189,7 +189,88 @@ theorem NativeAccounting.of_transfers
   obtain ⟨a, ha, na, flow⟩ := paid k b hb nb
   exact .inl ⟨a, ha, na, Nat.le_of_eq flow⟩
 
+open AgaveAuto ExitViewAuto
+
+/-- A clean account may receive lamports, for instance as the destination of a close. -/
+structure CreditFrame (c post : Chain) (dirty : Pubkey → Prop) extends AccountFrame c post dirty where
+  credit : ∀ k a b, ¬ dirty k → c.accts k = some a → post.accts k = some b →
+    a.lamports.toNat ≤ b.lamports.toNat
+
+variable {D : Pubkey → Prop} {n : Nat} {ix : ByteArray} {pid : Pubkey}
+
+theorem CreditFrame.accounting (f : CreditFrame c raw D)
+    (clear : ∀ k, D k → ∀ b, raw.accts k = some b → ¬ NativeAccount b) : NativeAccounting c raw := by
+  intro k b hb nb
+  have clean : ¬ D k := fun dirty => clear k dirty b hb nb
+  cases old : c.accts k with
+  | none => exact absurd ((f.absent k clean old b hb).2.symm.trans nb.2.1) (by decide)
+  | some a =>
+    obtain ⟨z, hz, own, data, _⟩ := f.present k a clean old
+    cases Option.some.inj (hz.symm.trans hb)
+    have le := f.credit _ _ _ clean old hz
+    unfold NativeAccount ChainAcct.splIsNative at nb
+    rw [own, data] at nb
+    exact .inl ⟨a, rfl, nb, by
+      unfold ChainAcct.splAmount
+      rw [data]
+      exact Nat.add_le_add_left le _⟩
+
+theorem ExitViewAuto.ExistingFunded.creditFrame {b : TxSlotBundle c ms sg ix pid n}
+    {W : Ptr → Prop} {slots : List Nat} (funded : ExistingFunded c ms)
+    (frame : MemStackOr b.sPre post W) (avoid : SlotsAvoid c ms sg D W)
+    (cover : ∀ x, W x → b.inDirtySlots slots x)
+    (keys : ∀ i : Fin n, i.val ∈ slots → D (b.key i) ∨
+      ∃ z, (commitTx c ms sg post).accts (b.key i) = some z ∧ (b.acct i).lamports.toNat ≤ z.lamports.toNat) :
+    CreditFrame c (commitTx c ms sg post) D := by
+  refine ⟨funded.frameOfWrites frame avoid cover fun i h => (keys i h).imp_right
+    fun ⟨_, hz, _⟩ gone => (nomatch hz.symm.trans gone), ?_⟩
+  intro k a z clean old hz
+  by_cases hit : ∃ i : Fin n, b.key i = k ∧ i.val ∈ slots
+  · obtain ⟨i, rfl, hi⟩ := hit
+    obtain ⟨_, eq, le⟩ := (keys i hi).resolve_left clean
+    cases Option.some.inj (eq.symm.trans hz)
+    exact (show b.acct i = a from acctOrEmpty_eq_of_lookup old) ▸ le
+  have same := b.commitTx_untouched_of_memStackOr rfl (frame.weaken cover)
+    (key := k) (fun i _ eq mem => hit ⟨i, eq, mem⟩) (fun no => nomatch old.symm.trans no) (funded k)
+  cases Option.some.inj (hz.symm.trans (same.trans old))
+  exact Nat.le_refl _
+
+theorem ExitViewAuto.ExistingFunded.slotCreditFrame {b : TxSlotBundle c ms sg ix pid n} {slots : List Nat}
+    (funded : ExistingFunded c ms) (frame : MemStackOr b.sPre post (b.inDirtySlots slots))
+    (keys : ∀ i : Fin n, i.val ∈ slots → D (b.key i)) : CreditFrame c (commitTx c ms sg post) D :=
+  funded.creditFrame frame (SlotsAvoid.of_dirtySlots keys) (fun _ => id) fun i hi => .inl (keys i hi)
+
+theorem ExitViewAuto.ExistingFunded.mixedCreditFrame {b : TxSlotBundle c ms sg ix pid n} {whole data : List Nat}
+    (funded : ExistingFunded c ms)
+    (frame : MemStackOr b.sPre post fun x => b.inDirtySlots whole x ∨ b.inDirtyDataSlots data x)
+    (full : ∀ i : Fin n, i.val ∈ whole → D (b.key i)) (partialKeys : ∀ i : Fin n, i.val ∈ data → D (b.key i)) :
+    CreditFrame c (commitTx c ms sg post) D := by
+  refine funded.slotCreditFrame (b := b) (slots := whole ++ data) (frame.weaken ?_) fun i hi =>
+    (List.mem_append.mp hi).elim (full i) (partialKeys i)
+  rintro x (⟨i, hi, nd, hit⟩ | sub)
+  · exact ⟨i, List.mem_append_left _ hi, nd, hit⟩
+  obtain ⟨i, hi, nd, hit⟩ := b.inDirtyDataSlots_sub_inDirtySlots sub
+  exact ⟨i, List.mem_append_right _ hi, nd, hit⟩
+
+theorem ExitViewAuto.ExistingFunded.dataCreditFrame {b : TxSlotBundle c ms sg ix pid n}
+    {slots : List Nat} (funded : ExistingFunded c ms) (frame : MemStackOr b.sPre post (b.inDirtyDataSlots slots))
+    (keys : ∀ i : Fin n, i.val ∈ slots → D (b.key i)) : CreditFrame c (commitTx c ms sg post) D :=
+  funded.slotCreditFrame (b := b) (frame.weaken fun _ => b.inDirtyDataSlots_sub_inDirtySlots) keys
+
+/-- A committed account of a different size cannot be a native token account. -/
+theorem NativeAccount.exclude {k : Pubkey} {z : ChainAcct} (write : raw.accts k = some z)
+    (size : z.data.size ≠ 165) : ∀ b, raw.accts k = some b → ¬ NativeAccount b := by
+  intro b read native
+  cases Option.some.inj (write.symm.trans read)
+  exact size native.2.1
+
 end LeanSVM.Verify
+#print axioms LeanSVM.Verify.NativeAccount.exclude
+#print axioms LeanSVM.Verify.ExitViewAuto.ExistingFunded.creditFrame
+#print axioms LeanSVM.Verify.ExitViewAuto.ExistingFunded.dataCreditFrame
+#print axioms LeanSVM.Verify.ExitViewAuto.ExistingFunded.slotCreditFrame
+#print axioms LeanSVM.Verify.ExitViewAuto.ExistingFunded.mixedCreditFrame
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CreditFrame."
 #print axioms LeanSVM.Verify.ReserveKept.readback
 #print axioms LeanSVM.Verify.NativeAccounting.of_transfers
 #print axioms LeanSVM.Verify.SplTransferAuto.SplTransferPostGen.reserves
