@@ -313,10 +313,16 @@ def displacedClockSite? (ctx : LowerCtx) (n : LowerNode) :
     else none
   | _ => none
 
+/-- A clock read either returns the raw load result or unpacks it to continue. -/
+inductive ClockUse where
+  | direct
+  | bind (slot state : MonoVar) (body : MonoCode)
+  deriving DecidableEq
+
 /-- Matched source shape for a real `LeanSVM.getClockSlot` displaced 40-byte clock-slot region:
     `rawStackAlloc 40` -> `cases` -> `sol_get_clock_sysvar` -> `ctor 0` -> `cases` ->
     optional `const 0` -> `UInt64.decEq rc 0` -> `cases` (ok arm = tag 1) ->
-    `rawLoadU64` -> `cases` (tag 0 -> `[slotVar, s3Var]`). -/
+    `rawLoadU64` followed by a return or a successful `cases` arm. -/
 structure BranchedClockShape where
   allocRes : MonoVar
   sizeAtom : MonoAtom
@@ -333,10 +339,13 @@ structure BranchedClockShape where
   cmpSwap : Bool
   loadRes : MonoVar
   loadStateAtom : MonoAtom
-  slotVar : MonoVar
-  s3Var : MonoVar
-  body : MonoCode
+  use : ClockUse
   deriving DecidableEq
+
+def BranchedClockShape.body (shape : BranchedClockShape) : MonoCode :=
+  match shape.use with
+  | .direct => .ret shape.loadRes
+  | .bind _ _ body => body
 
 /-- Matched IR shape for a branched displaced 40-byte clock-slot region. -/
 structure BranchedClockIR where
@@ -352,31 +361,35 @@ structure BranchedClockIR where
   rSlot : VReg
 
 def matchClockOkArm (ptrVar : MonoVar) :
-    MonoCode → Option (MonoVar × MonoAtom × MonoVar × MonoVar × MonoCode)
+    MonoCode → Option (MonoVar × MonoAtom × ClockUse)
+  | .letBind loadRes (.app loadFn [.var ptrVar2, loadStateAtom]) (.ret result) =>
+    if loadFn == `LeanSVM.rawLoadU64 && ptrVar2 == ptrVar && result == loadRes then
+      some (loadRes, loadStateAtom, .direct)
+    else none
   | .letBind loadRes (.app loadFn [.var ptrVar2, loadStateAtom])
       (.cases loadRes' altsLoad _) =>
     if loadFn == `LeanSVM.rawLoadU64 && ptrVar2 == ptrVar && loadRes' == loadRes then
       match altsLoad.find? (fun a => a.1 == 0) with
       | some (_, [slotVar, s3Var], body) =>
-        some (loadRes, loadStateAtom, slotVar, s3Var, body)
+        some (loadRes, loadStateAtom, .bind slotVar s3Var body)
       | _ => none
     else none
   | _ => none
 
 def matchClockCmp (ptrVar rcValVar : MonoVar) :
     MonoCode → Option (Option MonoVar × MonoVar × MonoAtom × Bool ×
-      MonoVar × MonoAtom × MonoVar × MonoVar × MonoCode)
+      MonoVar × MonoAtom × ClockUse)
   | .letBind zeroVar (.atom (.lit (.uint64 0)))
       (.letBind cmpVar (.app cmpFn [a1, a2]) (.cases cmpVar' altsCmp _)) =>
     if cmpFn == `UInt64.decEq && cmpVar' == cmpVar then
       match altsCmp.find? (fun a => a.1 == 1) with
       | some (_, [], okArm) =>
         match matchClockOkArm ptrVar okArm with
-        | some (loadRes, loadStateAtom, slotVar, s3Var, body) =>
+        | some (loadRes, loadStateAtom, use) =>
           if a1 == .var rcValVar then
-            some (some zeroVar, cmpVar, a2, false, loadRes, loadStateAtom, slotVar, s3Var, body)
+            some (some zeroVar, cmpVar, a2, false, loadRes, loadStateAtom, use)
           else if a2 == .var rcValVar then
-            some (some zeroVar, cmpVar, a1, true, loadRes, loadStateAtom, slotVar, s3Var, body)
+            some (some zeroVar, cmpVar, a1, true, loadRes, loadStateAtom, use)
           else none
         | none => none
       | _ => none
@@ -386,11 +399,11 @@ def matchClockCmp (ptrVar rcValVar : MonoVar) :
       match altsCmp.find? (fun a => a.1 == 1) with
       | some (_, [], okArm) =>
         match matchClockOkArm ptrVar okArm with
-        | some (loadRes, loadStateAtom, slotVar, s3Var, body) =>
+        | some (loadRes, loadStateAtom, use) =>
           if a1 == .var rcValVar then
-            some (none, cmpVar, a2, false, loadRes, loadStateAtom, slotVar, s3Var, body)
+            some (none, cmpVar, a2, false, loadRes, loadStateAtom, use)
           else if a2 == .var rcValVar then
-            some (none, cmpVar, a1, true, loadRes, loadStateAtom, slotVar, s3Var, body)
+            some (none, cmpVar, a1, true, loadRes, loadStateAtom, use)
           else none
         | none => none
       | _ => none
@@ -412,10 +425,10 @@ def matchBranchedClockCode : MonoCode → Option BranchedClockShape
           | some (_, [rcValVar, s2Var], rest) =>
             match matchClockCmp ptrVar rcValVar rest with
             | some (zeroVar?, cmpVar, zeroAtom, cmpSwap,
-                loadRes, loadStateAtom, slotVar, s3Var, body) =>
+                loadRes, loadStateAtom, use) =>
               some ⟨allocRes, sizeAtom, stateAtom, ptrVar, s1Var, rcVar, rcPair,
                 rcValVar, s2Var, zeroVar?, cmpVar, zeroAtom, cmpSwap,
-                loadRes, loadStateAtom, slotVar, s3Var, body⟩
+                loadRes, loadStateAtom, use⟩
             | none => none
           | _ => none
         else none

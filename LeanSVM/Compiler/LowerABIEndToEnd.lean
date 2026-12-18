@@ -1266,12 +1266,23 @@ private theorem site_tail_cert {rf ctx n site dst sizeAtom stateAtom body} {ic :
       rw [List.drop_add_one_eq_tail_drop, ht]
       rfl
 
-theorem allocationABI_core_cert {priv : Input → Ptr → Prop} {ctx n}
+/-- ABI call frames bound the hardware depth of an ordinary allocation, even when
+    several helper bodies contain identical source code. -/
+def FrameAllocationReady (rf : RegFactsCert) (ctx : LowerCtx) (x : Input) (ms : MonoState) : Prop :=
+  ∀ code env k mc, ms = .running code env k mc →
+    ∀ n ∈ ctx.cert.nodes.toList, n.srcCode = code →
+      ∀ site, LowerStackAlloc.nodeSiteWithFacts? (atLoc ctx.target rf n.irLoc) ctx n = some site →
+        ∀ d, n.callDepth? = some d →
+          LowerStackAlloc.checkStackAllocNodeCert rf ctx n = true → d ≤ k.length →
+          mc.sp = (x.initStackSp + UInt64.ofNat (4096 * d) + Proofs.signExt16 site.off) +
+            UInt64.ofNat (LowerStackAlloc.align8 site.bytes)
+
+private theorem allocationABI_in_frame {priv : Input → Ptr → Prop} {ctx n}
     (rf : RegFactsCert) (hn : n ∈ ctx.cert.nodes.toList)
     (h : checkAllocABICert rf ctx n = true) :
     ∀ ks x ms ic cs, LowerCursorDisplaced.ScratchRel priv ctx n ks x ms ic cs →
       StackFactsOk ctx.target rf (ic :: cs) →
-      AllocationReadyCert rf ctx x ms →
+      FrameAllocationReady rf ctx x ms →
       (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
         ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
           CursorObsEqOutside priv x y z) ∧
@@ -1308,7 +1319,9 @@ theorem allocationABI_core_cert {priv : Input → Ptr → Prop} {ctx n}
   obtain ⟨d, hd'⟩ := Option.isSome_iff_exists.mp hdepth
   have hfront : LowerStackAlloc.Frontier site mc ic.st := by
     unfold LowerStackAlloc.Frontier
-    rw [hready code env k mc hms n hn hc.symm site hsite d hd' hcheck, hsp, hd d hd']
+    have depth := ABIFramesScoped.length_le hk.1
+    rw [hd d hd'] at depth
+    rw [hready code env k mc hms n hn hc.symm site hsite d hd' hcheck depth, hsp, hd d hd']
   let cursor := AllocationCursor.mk mc.sp mc.host.stackSp ic.env.stackSp
   have hop := LowerStackAlloc.stackAlloc_simulationABI_sites hinst ctx.rodata cursor mc ic
     ⟨hcursor, hfront⟩
@@ -1373,6 +1386,24 @@ theorem allocationABI_core_cert {priv : Input → Ptr → Prop} {ctx n}
         [.scalar (UInt64.ofNat site.bytes), .erased] mc = _ at heval
       rw [LowerStackAlloc.source_allocation] at heval
       contradiction
+
+theorem allocationABI_core_cert {priv : Input → Ptr → Prop} {ctx n}
+    (rf : RegFactsCert) (hn : n ∈ ctx.cert.nodes.toList)
+    (h : checkAllocABICert rf ctx n = true) :
+    ∀ ks x ms ic cs, LowerCursorDisplaced.ScratchRel priv ctx n ks x ms ic cs →
+      StackFactsOk ctx.target rf (ic :: cs) →
+      AllocationReadyCert rf ctx x ms →
+      (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
+        ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
+          CursorObsEqOutside priv x y z) ∧
+      (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
+        ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+          StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
+          LowerCursorDisplaced.ScratchRel priv ctx n' ks' x (.running code env k mc) ic' cs') := by
+  intro ks x ms ic cs hr hrf hready
+  apply allocationABI_in_frame rf hn h ks x ms ic cs hr hrf
+  intro code e k mc he node mem hc site alloc d hd ha _
+  exact hready code e k mc he node mem hc site alloc d hd ha
 
 private theorem allocationABI_core {priv : Input → Ptr → Prop} {ctx n}
     (hn : n ∈ ctx.cert.nodes.toList) (h : checkAllocABI ctx n = true) :
@@ -1835,10 +1866,11 @@ private def NarrowScratchRel (priv : Input → Ptr → Prop) (ctx : LowerCtx) (n
   LowerCursorDisplaced.ScratchRel priv ctx n ks x ms ic cs ∧
     StackNarrowFactsOk ctx.target (computeNarrowFacts ctx.target) (ic :: cs)
 
-private def NarrowScratchNodeSim (priv : Input → Ptr → Prop) (ctx : LowerCtx) (n : LowerNode) : Prop :=
+private def NarrowScratchNodeSim (priv : Input → Ptr → Prop) (ctx : LowerCtx) (n : LowerNode)
+    (ready : Input → MonoState → Prop := Cursor.AllocationReady ctx) : Prop :=
   ∀ ks x ms ic cs, NarrowScratchRel priv ctx n ks x ms ic cs →
     LowerCursorDisplaced.BoundaryABIInvariant ctx { x with privateRegion := priv x } ms →
-    Cursor.AllocationReady ctx x ms →
+    ready x ms →
     LowerCursorDisplaced.DisplacedClockReady priv ctx x ms →
     (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
       ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
@@ -1909,6 +1941,34 @@ private theorem narrow_scratch_ordinary {priv ctx n}
     rw [hsp]
     exact hrC'
 
+/-- Relax the syntactic frontier only when every matching node is a checked ordinary
+    allocation. In particular, a displaced clock cannot justify an unrelated allocation. -/
+def FrameFrontier (ctx : LowerCtx) (x : Input) (s : MonoState) : Prop :=
+  (∀ code env k mc, s = .running code env k mc →
+    ∀ n ∈ ctx.cert.nodes.toList, n.srcCode = code → checkAllocABI ctx n = true) ∧
+  FrameAllocationReady (computeRegFacts ctx.target) ctx x s
+
+private theorem narrow_frame_step {priv ctx n} (hn : n ∈ ctx.cert.nodes.toList)
+    (sim : NarrowScratchNodeSim priv ctx n) :
+    NarrowScratchNodeSim priv ctx n (fun x s => Cursor.AllocationReady ctx x s ∨ FrameFrontier ctx x s) := by
+  intro ks x ms ic cs hr habi hready hclock
+  rcases hready with all | ⟨ordinary, ready⟩
+  · exact sim ks x ms ic cs hr habi all hclock
+  obtain ⟨hsr, hnf⟩ := hr
+  have checked : checkAllocABI ctx n = true := by
+    obtain ⟨code, env, k, mc, hms, _, rel⟩ := hsr
+    obtain ⟨_, _, _, _, eq, hc, _⟩ := rel
+    cases eq
+    exact ordinary code env k mc hms n hn hc.symm
+  have ⟨_, _, _, _, _, _, rel⟩ := hsr
+  obtain ⟨hh, step⟩ := allocationABI_in_frame (computeRegFacts ctx.target) hn checked
+    ks x ms ic cs hsr (withFacts_rel.mp rel).2 ready
+  refine ⟨hh, Or.inl ?_⟩
+  intro code env k mc hs
+  obtain ⟨j, hj, n', ks', ic', cs', node, seg, rel'⟩ := step code env k mc hs
+  exact ⟨j, hj, n', ks', ic', cs', node, seg, rel',
+    StackSegs_preserves_narrowFacts (computeNarrow_checked ctx.target) seg hnf⟩
+
 private theorem narrow_scratch_star (priv : Input → Ptr → Prop) (ctx : LowerCtx)
     (hsim : ∀ n ∈ ctx.cert.nodes.toList, NarrowScratchNodeSim priv ctx n) :
     ∀ k ms y n ks x ic cs,
@@ -1918,7 +1978,8 @@ private theorem narrow_scratch_star (priv : Input → Ptr → Prop) (ctx : Lower
       StackGood ctx.target (ic :: cs) →
       (∀ s, MonoStepStar ctx.source ctx.rodata ms s →
         LowerCursorDisplaced.BoundaryABIInvariant ctx { x with privateRegion := priv x } s) →
-      (∀ s, MonoStepStar ctx.source ctx.rodata ms s → Cursor.AllocationReady ctx x s) →
+      (∀ s, MonoStepStar ctx.source ctx.rodata ms s →
+        Cursor.AllocationReady ctx x s ∨ FrameFrontier ctx x s) →
       (∀ s, MonoStepStar ctx.source ctx.rodata ms s →
         LowerCursorDisplaced.DisplacedClockReady priv ctx x s) →
       ∃ ic' z, IRSegs ctx.target (bottom ic cs) ic' ∧
@@ -1927,7 +1988,7 @@ private theorem narrow_scratch_star (priv : Input → Ptr → Prop) (ctx : Lower
   induction k using Nat.strongRecOn with
   | ind k ih =>
     intro ms y n ks x ic cs hsteps hn hr hg habi hready hclock
-    obtain ⟨hh, hnext⟩ := hsim n hn ks x ms ic cs hr
+    obtain ⟨hh, hnext⟩ := narrow_frame_step hn (hsim n hn) ks x ms ic cs hr
       (habi ms (.refl _)) (hready ms (.refl _)) (hclock ms (.refl _))
     cases hsteps with
     | zero =>
@@ -1985,13 +2046,13 @@ private theorem narrow_scratch_compose (priv : Input → Ptr → Prop) (ctx : Lo
     (x : Input)
     (habi : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
       LowerCursorDisplaced.BoundaryABIInvariant ctx { x with privateRegion := priv x } s)
-    (hready : Cursor.ReachableFrontierAt ctx x)
+    (hready : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
+      Cursor.AllocationReady ctx x s ∨ FrameFrontier ctx x s)
     (hclock : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
       LowerCursorDisplaced.DisplacedClockReady priv ctx x s) :
     LowerRefinesCursorAt priv ctx.source ctx.rodata ctx.target x := by
   intro y hy
   unfold MonoHalts at hy
-  unfold Cursor.ReachableFrontierAt at hready
   generalize hinit : MonoState.init ctx.source x = s at hy habi hready hclock
   cases s with
   | halted o =>
@@ -2095,18 +2156,20 @@ private theorem checkCursorScratchNodeCertWith_nil_mono (rf : RegFactsCert) (nf 
         (checkABICoreFactsCert_nil_mono rf nf ctx n .exactHost habi))
     · exact Bool.or_eq_true_iff.mpr (Or.inr hsys)
 
-/-- Whole-program scratch-aware cursor validator supporting ABI scratch (fallible/packed helpers)
-    together with displaced 40-byte clock-buffer stack allocations strictly below `-16..-8`. -/
+/-- The ABI-aware route bounds IR call depth by the number of source continuations. -/
+def checkScratchFrames (rf : RegFactsCert) (nf : NarrowFactsCert) (ctx : LowerCtx) : Bool :=
+  let outs := helperOutSummaries ctx.target nf
+  let tbl := buildABITables ctx
+  checkMonoProgram ctx.source && checkProgramCFG ctx.target && OptimizeProofs.certifyLoweredProg ctx.target &&
+    checkRodataCert ctx.target ctx.target.rodataTables && checkFunctionKinds ctx.target &&
+    checkRootBindingABI ctx.source ctx.rodata ctx.target ctx.cert && checkNodeLinksABI ctx &&
+    ctx.cert.nodes.toList.all (checkCursorScratchNodeCertWithTbl tbl outs rf nf ctx)
+
+/-- Whole-program scratch-aware cursor validator including displaced clock buffers. -/
 def validateLowerProgramABICursorScratchWith (rf : RegFactsCert) (nf : NarrowFactsCert)
     (m : MonoProgram) (ro : MonoRodata) (p : Program) (cert : LowerCert) : Bool :=
-  let ctx : LowerCtx := ⟨m, ro, p, cert⟩
-  let outs := helperOutSummaries p nf
-  let tbl := buildABITables ctx
   checkRegFacts p rf && (nf.isEmpty || checkNarrowFacts p nf) &&
-    ((checkMonoProgram m && checkProgramCFG p && OptimizeProofs.certifyLoweredProg p &&
-        checkRodataCert p p.rodataTables && checkFunctionKinds p &&
-        checkRootBindingABI m ro p cert && checkNodeLinksABI ctx &&
-        cert.nodes.toList.all (checkCursorScratchNodeCertWithTbl tbl outs rf nf ctx)) ||
+    (checkScratchFrames rf nf ⟨m, ro, p, cert⟩ ||
       validateLowerProgramABICert rf nf m ro p cert .allocationCursor)
 
 def validateLowerProgramABICursorScratch (m : MonoProgram) (ro : MonoRodata) (p : Program)
@@ -2130,6 +2193,51 @@ def ReachableDisplacedClockAt (priv : Input → Ptr → Prop) (ctx : LowerCtx) (
   ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
     LowerCursorDisplaced.DisplacedClockReady priv ctx x s
 
+/-- Frame-specific readiness is only available on a certificate whose checked node
+    simulations preserve the ABI stack relation. -/
+def ReplayFrontier (ctx : LowerCtx) (x : Input) (s : MonoState) : Prop :=
+  Cursor.AllocationReady ctx x s ∨
+    (checkScratchFrames (computeRegFacts ctx.target) (computeNarrowFacts ctx.target) ctx = true ∧
+      FrameFrontier ctx x s)
+
+theorem validateLowerProgramABICursorScratch_sound_replay (m : MonoProgram) (ro : MonoRodata)
+    (p : Program) (cert : LowerCert) (priv : Input → Ptr → Prop) (x : Input)
+    (h : validateLowerProgramABICursorScratch m ro p cert = true)
+    (hscratch : ReachableScratchAt priv ⟨m, ro, p, cert⟩ x)
+    (haccess : ∀ s, MonoStepStar m ro (MonoState.init m x) s →
+      LowerCursorDisplaced.BoundaryLoadsOutsidePrivate ⟨m, ro, p, cert⟩
+        { x with privateRegion := priv x } s)
+    (hfrontier : ∀ s, MonoStepStar m ro (MonoState.init m x) s →
+      ReplayFrontier ⟨m, ro, p, cert⟩ x s)
+    (hclock : ReachableDisplacedClockAt priv ⟨m, ro, p, cert⟩ x) :
+    LowerRefinesCursorAt priv m ro p x := by
+  have h := validateLowerProgramABICursorScratch_to_computed h
+  unfold validateLowerProgramABICursorScratchWith at h
+  obtain ⟨⟨_, _⟩, hmain⟩ := by simpa only [Bool.and_eq_true] using h
+  by_cases hdisp : checkScratchFrames (computeRegFacts p) (computeNarrowFacts p) ⟨m, ro, p, cert⟩ = true
+  · simp only [checkScratchFrames, Bool.and_eq_true, List.all_eq_true] at hdisp
+    obtain ⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hkind⟩, hroot⟩, _⟩, hnodes⟩ := hdisp
+    apply narrow_scratch_compose priv ⟨m, ro, p, cert⟩
+      (narrow_lift_entry (ctx := ⟨m, ro, p, cert⟩) (computeNarrow_checked p)
+        (lift_entry (ctx := ⟨m, ro, p, cert⟩) (compute_checked p)
+          (checkRootBindingABI_sound m ro p cert hroot)))
+      ?_ x (fun s hs => ⟨hscratch s hs, haccess s hs⟩)
+      (fun s hs => (hfrontier s hs).imp_right And.right) hclock
+    intro n hn
+    have hnode : checkCursorScratchNode ⟨m, ro, p, cert⟩ n = true := by
+      have htbl := hnodes n hn
+      rw [checkCursorScratchNodeCertWithTbl_build] at htbl
+      exact htbl
+    exact checkCursorScratchNode_sound hkind hn hnode
+  · have hcur := (Bool.or_eq_true_iff.mp hmain).resolve_left hdisp
+    have hready : Cursor.ReachableFrontierAt ⟨m, ro, p, cert⟩ x :=
+      fun s hs => (hfrontier s hs).resolve_right fun policy => hdisp policy.1
+    have hcur' : validateLowerProgramABI m ro p cert .allocationCursor = true :=
+      Bool.or_eq_true_iff.mpr (Or.inr hcur)
+    exact LowerCursorScratchCompose.lowerRefinesCursorAt_mono
+      (validateLowerProgramABI_stackAlloc_sound_at m ro p cert x hcur' hready)
+      (fun _ hF => False.elim hF)
+
 /-- Whole-program soundness for scratch-aware cursor validation with ABI scratch and displaced
     clock buffers, yielding `LowerRefinesCursorAt priv` ready for `LowerScratchObs` composition.
     Load separation is scoped to certificate-node boundaries (`BoundaryLoadsOutsidePrivate`),
@@ -2144,27 +2252,7 @@ theorem validateLowerProgramABICursorScratch_sound_at (m : MonoProgram) (ro : Mo
     (hfrontier : Cursor.ReachableFrontierAt ⟨m, ro, p, cert⟩ x)
     (hclock : ReachableDisplacedClockAt priv ⟨m, ro, p, cert⟩ x) :
     LowerRefinesCursorAt priv m ro p x := by
-  have h := validateLowerProgramABICursorScratch_to_computed h
-  unfold validateLowerProgramABICursorScratchWith at h
-  obtain ⟨⟨_, _⟩, hmain⟩ := by simpa only [Bool.and_eq_true] using h
-  obtain hdisp | hcur := Bool.or_eq_true_iff.mp hmain
-  · simp only [Bool.and_eq_true, List.all_eq_true] at hdisp
-    obtain ⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hkind⟩, hroot⟩, _⟩, hnodes⟩ := hdisp
-    apply narrow_scratch_compose priv ⟨m, ro, p, cert⟩
-      (narrow_lift_entry (ctx := ⟨m, ro, p, cert⟩) (computeNarrow_checked p)
-        (lift_entry (ctx := ⟨m, ro, p, cert⟩) (compute_checked p)
-          (checkRootBindingABI_sound m ro p cert hroot)))
-      ?_ x (fun s hs => ⟨hscratch s hs, haccess s hs⟩) hfrontier hclock
-    intro n hn
-    have hnode : checkCursorScratchNode ⟨m, ro, p, cert⟩ n = true := by
-      have htbl := hnodes n hn
-      rw [checkCursorScratchNodeCertWithTbl_build] at htbl
-      exact htbl
-    exact checkCursorScratchNode_sound hkind hn hnode
-  · have hcur' : validateLowerProgramABI m ro p cert .allocationCursor = true :=
-      Bool.or_eq_true_iff.mpr (Or.inr hcur)
-    exact LowerCursorScratchCompose.lowerRefinesCursorAt_mono
-      (validateLowerProgramABI_stackAlloc_sound_at m ro p cert x hcur' hfrontier)
-      (fun _ hF => False.elim hF)
+  exact validateLowerProgramABICursorScratch_sound_replay m ro p cert priv x h hscratch haccess
+    (fun s hs => Or.inl (hfrontier s hs)) hclock
 
 end LeanSVM.Compiler.LowerABIEndToEnd

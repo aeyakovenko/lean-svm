@@ -525,7 +525,7 @@ theorem LowerProgramReplay.direct_sound_all (r : LowerProgramReplay .direct)
 theorem LowerProgramReplay.cursor_validate (r : LowerProgramReplay .cursorScratch) :
     validateLowerProgramABICursorScratchWith r.regFacts.cert r.narrowFacts.cert
       r.monoProg r.rodata r.target r.cert = true := by
-  unfold validateLowerProgramABICursorScratchWith
+  unfold validateLowerProgramABICursorScratchWith checkScratchFrames
   dsimp only
   simp only [Bool.and_eq_true, Bool.or_eq_true]
   refine ⟨⟨r.regFacts.hCheck, Or.inr r.narrowFacts.hCheck⟩, Or.inl ?_⟩
