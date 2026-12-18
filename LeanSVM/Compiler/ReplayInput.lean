@@ -1,5 +1,6 @@
 /- Replay one input in the existing Mono semantics and transport its result to optimized IR. -/
 import LeanSVM.Compiler.ReplayLayout
+import LeanSVM.Compiler.ReplaySyscall
 import LeanSVM.Compiler.CertifiedIR
 
 set_option autoImplicit false
@@ -108,7 +109,10 @@ private def inBounds (size : Nat) (slots : Std.HashSet Ptr) : MonoState → Bool
           (STACK_MEM_LO.toNat ≤ p.toNat ∧ mc.sp.toNat ≤ p.toNat ∧ stop ≤ sbpfInitStackSp.toNat)) &&
         (List.range (memSizeNat w)).all fun i => !(slots.contains (p + UInt64.ofNat i))
       | _ => false
-  | .running (.letBind _ (.externCall ..) _) .. => false
+  | .running (.letBind _ (.externCall sym args) _) env _ mc =>
+    match (evalAtoms env args).bind sysArgs with
+    | some a => ReplaySyscall.check (fun b => mc.sp ≤ b && b < sbpfInitStackSp) sym a.1
+    | none => false
   | _ => true
 
 private theorem inBounds_sound {size ctx x s} (h : inBounds size (reserved ctx x) s = true) :
@@ -120,9 +124,12 @@ private theorem inBounds_sound {size ctx x s} (h : inBounds size (reserved ctx x
       List.mem_range, Bool.not_eq_true'] at h
     exact Bool.noConfusion ((h.2 i hi).symm.trans (Std.HashSet.contains_iff_mem.mpr (reserved_mem priv)))
   · intro dst args body env k mc p cnt out hs
-    simp [hs, inBounds] at h
-  · intro dst sym args body env k mc xs ca rv mem host mem2 hs
-    simp [hs, inBounds] at h
+    simp only [hs, inBounds] at h
+    split at h
+    all_goals simp [ReplaySyscall.check] at h
+  · intro dst sym args body env k mc xs ca rv mem host mem2 hs ev sys agree call
+    simp only [hs, inBounds, ev, Option.bind_some, sys] at h
+    exact ReplaySyscall.respects h _ _ _ _ _ _ _ _ agree call
 
 private def ready (size : Nat) (slots : Std.HashSet Ptr) (points : List (MonoCode × Option Ptr))
     (s : MonoState) := inBounds size slots s && frontier points s
