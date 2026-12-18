@@ -2,6 +2,7 @@ import LeanSVM.Verify.CpiInvokeAuto
 import LeanSVM.Verify.TxBuilderAuto
 import LeanSVM.Verify.TxCommitFrame
 import LeanSVM.Verify.CpiReadback
+import LeanSVM.Verify.CalleeLinkDepth
 
 /-! CPI account resolution, signed writeback and typed caller-side commits. -/
 namespace LeanSVM.Verify.CpiSlotEffect
@@ -9,7 +10,152 @@ open LeanSVM LeanSVM.Verify
 variable {mem : UInt64 → UInt8} {inv : CpiInvocation}
 open CpiInvokeAuto CpiCommitAuto
 
-open LeanSVM.Verify.WireAuto.CpiBufAuto (inAccMem)
+open LeanSVM.Verify.WireAuto.CpiBufAuto
+open LeanSVM.Verify.CalleeLinkDepth
+
+/-- If all linked programs are already on the stack, external calls either fail the reentrancy
+    check or go to the fallback. Only a direct self-call may run registered code. -/
+theorem stack_policy {reg : ProgramRegistry} {pid : Pubkey} {stack : List Pubkey}
+    {fallback : VerifyCpiFullHandler} (d : Nat) (linked : List (List UInt8))
+    (covered : ∀ key, key ∉ pid :: stack → reg key = none)
+    (spl : splTokenProgId ∉ pid :: stack) (sys : systemProgId ∉ pid :: stack)
+    (policy : CpiPolicyAgave pid fun m i => (fallback m i).1) :
+    CpiPolicyAgave pid fun m i => (depthCpiFullHandler reg (d + 1) fallback (pid :: stack) linked m i).1 := by
+  have outside (m : UInt64 → UInt8) (i : CpiInvocation)
+      (absent : memReadPubkey m i.progKeyPtr ∉ pid :: stack) :
+      depthCpiFullHandler reg (d + 1) fallback (pid :: stack) linked m i = fallback m i := by
+    have no : isIndirectReentrancy i (pid :: stack) (memReadPubkey m i.progKeyPtr) = false := by
+      simp only [isIndirectReentrancy, List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte]
+      simp only [Bool.and_eq_false_iff]
+      exact Or.inl (by simpa using absent)
+    simp only [depthCpiFullHandler, no, Bool.false_eq_true, ↓reduceIte, covered _ absent]
+  constructor
+  · intro m i builtin
+    have absent : memReadPubkey m i.progKeyPtr ∉ pid :: stack := by
+      let s := { SvmState.empty with mem := m }
+      rcases builtin with tok | system
+      · exact (show memReadPubkey m i.progKeyPtr = splTokenProgId from
+          (isSplTokenV1Inv_iff_readPubkey s i).mp tok).symm ▸ spl
+      · exact (show memReadPubkey m i.progKeyPtr = systemProgId from
+          (isSystemProgInv_iff_readPubkey s i).mp system).symm ▸ sys
+    simp only [outside m i absent]
+    exact policy.1 m i builtin
+  · intro m n i nt ns other ok
+    apply policy.2 m n i nt ns other
+    by_cases present : memReadPubkey m i.progKeyPtr ∈ pid :: stack
+    · have ne : memReadPubkey m i.progKeyPtr ≠ pid :=
+        fun eq => other ((isProgInv_iff_readPubkey pid { SvmState.empty with mem := m } i).mpr eq)
+      have reject : isIndirectReentrancy i (pid :: stack) (memReadPubkey m i.progKeyPtr) = true := by
+        simp only [isIndirectReentrancy, List.isEmpty_cons, Bool.false_eq_true, ↓reduceIte]
+        exact (Bool.and_eq_true _ _).mpr ⟨by simpa using present, bne_iff_ne.mpr ne⟩
+      simp [depthCpiFullHandler, reject] at ok
+    · simp only [outside _ _ present] at ok
+      exact ok
+
+section Serialization
+variable {s v : SvmState} {input : Ptr} {specs : List SerializedAccSpec} {width : UInt64}
+
+/-- A non-duplicate slot includes the header and all of its original data. -/
+theorem slot_bounds (valid : ValidSerializedInput s input specs width) {j : Nat}
+    (hj : j < specs.length) (nd : specs[j].isDup = false) :
+    let a := accPtr input specs j
+    let n := 88 + (s.readU64 (a + ABI.accDataLenOffset)).toNat
+    inAccMem a n ∧ n ≤ specs[j].stride.toNat := by
+  have shape := valid.slotsValid j hj
+  simp only [ValidAccSlot, nd, Bool.false_eq_true, ↓reduceIte] at shape
+  obtain ⟨_, _, _, _, _, _, _, len, fit⟩ := shape
+  have stride : 88 + specs[j].dataLen.toNat ≤ specs[j].stride.toNat := by
+    simp only [SerializedAccSpec.stride, nd, Bool.false_eq_true, ↓reduceIte]
+    exact Nat.le_trans (Nat.le_trans (Nat.le_add_right _ _) (Nat.le_add_right _ _)) (accStride_bounds _ fit).1
+  have offset := accOffsetNat_add_stride_le_total hj
+  have lo := valid.aboveAccLo
+  have hi := valid.noWrap
+  have stack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  simp only [len, inAccMem, valid.accPtr_toNat (Nat.le_of_lt hj)]
+  exact ⟨⟨by omega, by omega⟩, stride⟩
+
+/-- Distinct caller keys on a list of original slots suffice for the CPI writeback geometry.
+    The source views may be reordered and need only preserve their data lengths. -/
+theorem serialized_geometry {views : List AccountView} {p : Ptr}
+    (valid : ValidSerializedInput s input specs width)
+    (slots : ∀ a ∈ views, ∃ j : Nat, ∃ h : j < specs.length, specs[j].isDup = false ∧ a = accPtr input specs j)
+    (unchanged : ∀ a ∈ views, v.readU64 (a + ABI.accDataLenOffset) = s.readU64 (a + ABI.accDataLenOffset))
+    (unique : (views.map (accKey v)).Nodup)
+    (fit : p.toNat + 56 * views.length ≤ STACK_MEM_HI.toNat) :
+    CpiSlotsGeom (expectedCpiInfosList v p views) views := by
+  apply CpiSlotsGeom.of_expected fit
+  · intro a ha
+    obtain ⟨_, hj, nd, rfl⟩ := slots a ha
+    exact (slot_bounds valid hj nd).1.mono (Nat.le_add_right ..)
+  · intro a ha
+    rw [unchanged a ha]
+    obtain ⟨_, hj, nd, rfl⟩ := slots a ha
+    have limit := (slot_bounds valid hj nd).1.2
+    rw [dataPtr_toNat_of_lt (by omega)]
+    omega
+  · intro i j hi hj ne
+    have mi := List.getElem_mem hi
+    have mj := List.getElem_mem hj
+    rw [unchanged _ mi, unchanged _ mj]
+    obtain ⟨a, ha, na, ea⟩ := slots _ mi
+    obtain ⟨b, hb, nb, eb⟩ := slots _ mj
+    have diff : a ≠ b := by
+      rintro rfl
+      apply ne
+      apply (unique.getElem_inj (hi := by simpa using hi) (hj := by simpa using hj)).mp
+      rw [List.getElem_map, List.getElem_map, ea, eb]
+    rw [ea, eb]
+    have sa := (slot_bounds valid ha na).2
+    have sb := (slot_bounds valid hb nb).2
+    have sep := valid.slots_disjoint ha hb diff
+    unfold spansDisjoint at sep
+    omega
+
+/-- A span contained in a serialized slot. Selection is independent of the slot's position. -/
+structure Region (input : Ptr) (specs : List SerializedAccSpec) (j : Nat) (base width : Ptr) : Prop where
+  idx : j < specs.length
+  span : SpanValid base width
+  lo : (accPtr input specs j).toNat ≤ base.toNat
+  hi : base.toNat + width.toNat ≤ (accPtr input specs j).toNat + specs[j].stride.toNat
+
+variable {j k : Nat} {a b l n : Ptr}
+
+theorem Region.disjoint (ra : Region input specs j a l) (rb : Region input specs k b n)
+    (valid : ValidSerializedInput s input specs width) (ne : j ≠ k) : spansDisjoint a l b n :=
+  (valid.slots_disjoint ra.idx rb.idx ne).imp
+    (fun h => Nat.le_trans ra.hi (Nat.le_trans h rb.lo)) (fun h => Nat.le_trans rb.hi (Nat.le_trans h ra.lo))
+
+theorem Region.field (r : Region input specs j a l) {off : Ptr} (fit : off.toNat + n.toNat ≤ l.toNat) :
+    Region input specs j (a + off) n := by
+  have ⟨low, high⟩ := r.span
+  have lo := r.lo
+  have hi := r.hi
+  have eq := u64_add_toNat_noWrap (a := a) (b := off) (by omega)
+  exact ⟨r.idx, ⟨by omega, by omega⟩, by omega, by omega⟩
+
+theorem record (valid : ValidSerializedInput s input specs width)
+    (hj : j < specs.length) (nd : specs[j].isDup = false)
+    (fit : l ≤ s.readU64 (accPtr input specs j + ABI.accDataLenOffset)) :
+    Region input specs j (AccountView.dataPtr (accPtr input specs j)) l := by
+  obtain ⟨⟨lo, hi⟩, bound⟩ := slot_bounds valid hj nd
+  have lim := UInt64.le_iff_toNat_le.mp fit
+  have eq := dataPtr_toNat_of_lt (a := accPtr input specs j) (by omega)
+  exact ⟨hj, ⟨by omega, by omega⟩, by omega, by omega⟩
+
+theorem header_avoids (valid : ValidSerializedInput s input specs width)
+    (hj : j < specs.length) (nd : specs[j].isDup = false)
+    (other : Region input specs k (AccountView.dataPtr (accPtr input specs k)) n) :
+    Avoids (accPtr input specs j) 88 (inSpan (AccountView.dataPtr (accPtr input specs k)) n) := by
+  obtain ⟨⟨lo, hi⟩, bound⟩ := slot_bounds valid hj nd
+  have n88 : (88 : UInt64).toNat = 88 := rfl
+  have r : Region input specs j (accPtr input specs j) 88 :=
+    ⟨hj, ⟨lo, by omega⟩, Nat.le_refl _, by omega⟩
+  apply Avoids.span
+  by_cases same : j = k
+  · subst k
+    exact Or.inl (Nat.le_of_eq (dataPtr_toNat_of_lt r.span.2).symm)
+  · exact r.disjoint other valid same
+end Serialization
 
 /-- Extra executable accounts are searched only after the supplied account list. -/
 theorem resolve_append {α κ : Type} [DecidableEq κ] {f : α → κ} {vs ks rs} (extra : List α)
