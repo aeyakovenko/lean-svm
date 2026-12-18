@@ -4219,20 +4219,15 @@ private theorem accSpan_bounds {s : SvmState} {b : AccountView}
 
 private theorem u8_one_ne_zero : (1 : UInt8) ≠ 0 := by decide
 
-theorem SignedCpiCallSpec.resolve_owned_view {call : CpiCallArgs} {s u t : SvmState}
+/-- Caller privileges and a writable callee meta determine write access independently of ownership. -/
+theorem SignedCpiCallSpec.writable_view {call : CpiCallArgs} {s u t : SvmState}
     {program b : AccountView} {ix : ByteSlice} {entries : List MetaEntry} {views : List AccountView}
     {i : Nat} {w sg : UInt8} {infoPtr : Ptr}
     (ok : SignedCpiCallSpec call u t) (wire : CpiInvokeSpec s u call program ix entries views)
-    (hi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (wb : AccWindow b) (wp : AccWindow program)
-    (windows : ∀ v ∈ views, AccWindow v)
+    (hi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (wb : AccWindow b)
     (idx : (expectedCpiMetasList entries)[i]? = some (expectedCpiMeta b w sg))
-    (found : resolveKey (cpiInfoKey s.mem) (expectedCpiInfosList s call.infosPtr views) (accKey s b) =
-      some (expectedCpiInfo s infoPtr b))
-    (wnz : w ≠ 0) (wrtCaller : SplTokenSpecs.accCallerWritable s b = true)
-    (owned : accOwner s b = accKey s program) :
-    let info := expectedCpiInfo s infoPtr b
-    info ∈ cpiActiveInfos u.mem (call.inv u) ∧ cpiMetaAllowsWrite u.mem (call.inv u) info = true ∧
-      memEq32 u.mem info.ownerPtr (call.inv u).progKeyPtr = true := by
+    (wnz : w ≠ 0) (wrtCaller : SplTokenSpecs.accCallerWritable s b = true) :
+    cpiMetaAllowsWrite u.mem (call.inv u) (expectedCpiInfo s infoPtr b) = true := by
   have idxDec : (decodeCpiMetas u.mem (call.inv u).metasPtr (call.inv u).metasLen.toNat)[i]? =
       some (expectedCpiMeta b w sg) := by
     rw [wire.metas, idx]
@@ -4254,11 +4249,26 @@ theorem SignedCpiCallSpec.resolve_owned_view {call : CpiCallArgs} {s u t : SvmSt
       (expectedCpiInfo s infoPtr b)).2 || (call.inv u).metasLen == 0 ||
       (call.inv u).metasPtr == 0) = false := by
     simp [hCallerW, beq_false_of_ne hLenNz, beq_false_of_ne (nonnull hLenNz)]
-  have hWrt : cpiMetaAllowsWrite u.mem (call.inv u) (expectedCpiInfo s infoPtr b) = true := by
-    unfold cpiMetaAllowsWrite
-    simp only [hBad, Bool.false_eq_true, ↓reduceIte, List.any_eq_true]
-    refine ⟨expectedCpiMeta b w sg, List.mem_of_getElem? idxDec, ?_⟩
-    simp [expectedCpiMeta, expectedCpiInfo, bne_iff_ne.mpr wnz, memEq32_self]
+  unfold cpiMetaAllowsWrite
+  simp only [hBad, Bool.false_eq_true, ↓reduceIte, List.any_eq_true]
+  refine ⟨expectedCpiMeta b w sg, List.mem_of_getElem? idxDec, ?_⟩
+  simp [expectedCpiMeta, expectedCpiInfo, bne_iff_ne.mpr wnz, memEq32_self]
+
+theorem SignedCpiCallSpec.resolve_owned_view {call : CpiCallArgs} {s u t : SvmState}
+    {program b : AccountView} {ix : ByteSlice} {entries : List MetaEntry} {views : List AccountView}
+    {i : Nat} {w sg : UInt8} {infoPtr : Ptr}
+    (ok : SignedCpiCallSpec call u t) (wire : CpiInvokeSpec s u call program ix entries views)
+    (hi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (wb : AccWindow b) (wp : AccWindow program)
+    (windows : ∀ v ∈ views, AccWindow v)
+    (idx : (expectedCpiMetasList entries)[i]? = some (expectedCpiMeta b w sg))
+    (found : resolveKey (cpiInfoKey s.mem) (expectedCpiInfosList s call.infosPtr views) (accKey s b) =
+      some (expectedCpiInfo s infoPtr b))
+    (wnz : w ≠ 0) (wrtCaller : SplTokenSpecs.accCallerWritable s b = true)
+    (owned : accOwner s b = accKey s program) :
+    let info := expectedCpiInfo s infoPtr b
+    info ∈ cpiActiveInfos u.mem (call.inv u) ∧ cpiMetaAllowsWrite u.mem (call.inv u) info = true ∧
+      memEq32 u.mem info.ownerPtr (call.inv u).progKeyPtr = true := by
+  have hWrt := ok.writable_view (infoPtr := infoPtr) wire hi wb idx wnz wrtCaller
   have hFind : ((call.inv u).infos.find? fun j =>
       memEq32 u.mem j.keyPtr (expectedCpiInfo s infoPtr b).keyPtr) =
       some (expectedCpiInfo s infoPtr b) := by
