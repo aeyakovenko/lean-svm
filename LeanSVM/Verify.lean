@@ -128,6 +128,7 @@ import LeanSVM.Verify.TxCpiFrameAuto
 import LeanSVM.Verify.TxCpiWallAuto
 import LeanSVM.Verify.CheckedDispatch
 import LeanSVM.Verify.HandlerCertified
+import LeanSVM.Verify.StrictInput
 import LeanSVM.Verify.CpiReadback
 import LeanSVM.Verify.ExitViewAuto
 import LeanSVM.Verify.AccountFunding
