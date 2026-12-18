@@ -530,10 +530,11 @@ theorem lowerPrivate_sub_observation {cert : FrameLayoutCert} {ctx : LowerCtx} {
   exact ⟨hSub, fun a ha => hObs.1 a (hSub a ha), fun a ha => hObs.2.1 a (hSub a ha),
     fun a hGe ha => hObs.2.2.1 a hGe (hSub a ha)⟩
 
-/-- Universal discharge of `LowerHelperABI.ABIScratch` and `ReachableScratchAt`. -/
-theorem reachableScratchAt_of_layout {cert : FrameLayoutCert} {ctx : LowerCtx}
-    (_hLay : checkFrameLayout cert ctx.target = true) (hD : checkCertCallDepths cert ctx = true)
-    (x : Input) : ReachableScratchAt (lowerPrivate ctx) ctx x := by
+/-- The ABI obligation needs only the reserved offsets. Other scratch buffers
+    may be treated separately by consumers that check the executed path. -/
+theorem reachableScratchAt_of_cover {cert : FrameLayoutCert} {ctx : LowerCtx}
+    {priv : Input → Ptr → Prop} {x : Input} (hD : checkCertCallDepths cert ctx = true)
+    (cover : ∀ a, abiScratchPrivate ctx x a → priv x a) : ReachableScratchAt priv ctx x := by
   intro _ _ code env k mc _ n hn _ depth hdepth _ call m hc hm hb off hoff
   have hNode := List.all_eq_true.mp hD n hn
   have hNE : (reservedOffsets call m).isEmpty = false := by
@@ -547,7 +548,13 @@ theorem reachableScratchAt_of_layout {cert : FrameLayoutCert} {ctx : LowerCtx}
     have hEqD := hdepth d hCD
     subst hEqD
     intro i hi
-    exact Or.inl ⟨n, hn, depth, call, m, off, hc, hm, hb, hCD, hoff, i, hi, rfl⟩
+    exact cover _ ⟨n, hn, depth, call, m, off, hc, hm, hb, hCD, hoff, i, hi, rfl⟩
+
+/-- Universal discharge of `LowerHelperABI.ABIScratch` and `ReachableScratchAt`. -/
+theorem reachableScratchAt_of_layout {cert : FrameLayoutCert} {ctx : LowerCtx}
+    (_hLay : checkFrameLayout cert ctx.target = true) (hD : checkCertCallDepths cert ctx = true)
+    (x : Input) : ReachableScratchAt (lowerPrivate ctx) ctx x :=
+  reachableScratchAt_of_cover hD (fun _ h => Or.inl h)
 
 /-! ### 3. Concrete Non-Vacuous Depth-2 Regression Witness (Helper Depth 1 → Depth 2) -/
 private def mkWCert (f : Func) (tot : Nat) : FuncCert :=

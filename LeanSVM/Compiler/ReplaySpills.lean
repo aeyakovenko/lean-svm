@@ -403,7 +403,7 @@ private def hidden (p : Program) (x : Input) (ec : FuncCert) (hs : List FuncCert
 def check (p : Program) (layout : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert)
     (fuel : Nat) (x : Input) : Bool :=
   x.initStackSp == sbpfInitStackSp && x.ptr == ACC_MEM_LO &&
-    checkFrameLayout layout p && checkCertFrames layout ec hs && hasNoSyscalls p &&
+    checkFrameLayout layout p && checkCertFrames layout ec hs &&
     ((List.range p.rodata.size).all fun k => x.initMem (x.rodataBase + UInt64.ofNat k) == rodataByte p.rodata k) &&
     (root p x ec hs fuel).isSome
 
@@ -412,7 +412,7 @@ private theorem check_sound {p layout ec hs fuel x} (h : check p layout ec hs fu
     RuntimeAdmissibility p ec hs x := by
   simp only [check, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range,
     Option.isSome_iff_exists] at h
-  obtain ⟨⟨⟨⟨⟨⟨sp, ptr⟩, frame⟩, certs⟩, sys⟩, mirror⟩, out, checked⟩ := h
+  obtain ⟨⟨⟨⟨⟨sp, ptr⟩, frame⟩, certs⟩, mirror⟩, out, checked⟩ := h
   obtain ⟨depth, size, _⟩ := checkFrameLayout_parts frame
   have b := sbpfInitStackSp_frame_bounds size depth
   rw [← sp] at b
@@ -448,7 +448,9 @@ private theorem check_sound {p layout ec hs fuel x} (h : check p layout ec hs fu
     · assumption
     · cases ok
   · intro f fc d saved dst sym args ss D ir env hr
-    exact (noSyscalls_unreachable sys (reach_to_irReach hr.toReach)).elim
+    obtain ⟨_ | n, _, _, _, _, _, ok⟩ := reachable geom checked hr
+    · cases ok
+    simp [audit, access, touched, evalIRStmt] at ok
 
 /-- A successful result is a checked run of the extracted source plus a check of every
     optimized IR memory access on the same input. -/
