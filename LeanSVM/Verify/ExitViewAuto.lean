@@ -145,10 +145,6 @@ theorem post_view {S : LocalTxSetup c ms sg ix pid} {dirty : List (Fin ms.length
   subst hk
   exact (p.readback (S.metaWritable i hw)).readStruct codec fit
 
-open Lean Elab Command in
-#eval show CommandElabM Unit from
-  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.ExitViewAuto.")
-
 /-- Eliminate a checked read before any continuation, without unfolding the continuation. -/
 theorem checked {α : Type} {s : SvmState} {test : SolanaM Bool} {ok : Bool} {err : UInt64} {next : Unit → SolanaM α}
     (read : TxExecState (fun _ => False) test s ok s) (guard : ok = true) :
@@ -167,4 +163,28 @@ theorem distinct {α : Type} {s : SvmState} {x₁ x₂ : Ptr} {err : UInt64} {ne
     simp only [Bind.bind, SolanaM.bind, (fwd_pubkeyEq_false _ _ _ ne).run]
     rfl
 
+
+section Funded
+variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+
+/-- A data-only transaction needs every writable account to survive zero-lamport deletion. -/
+def Funded (chain : Chain) (metas : List TxAccMeta) : Prop :=
+  ∀ i : Fin metas.length, metaIsWritable metas metas[i].key = true → (chain.acctOrEmpty metas[i].key).lamports ≠ 0
+
+/-- Data-only commits preserve lamports even for a later transaction with different metas. -/
+theorem Funded.after {P : AgavePolicy} {prog : SvmProgram} {S : LocalTxSetup c ms sg ix pid}
+    {dirty : List (Fin ms.length)} {post : SvmState} {next : List TxAccMeta}
+    (live : Funded c next) (step : LocalStepPost P pid prog S dirty post) : Funded (commitTx c ms sg post) next := by
+  intro i hw
+  have keep (key : Pubkey) :
+      ((commitTx c ms sg post).acctOrEmpty key).lamports = (c.acctOrEmpty key).lamports := by
+    by_cases h : key ∈ dirty.map S.slots.key
+    · obtain ⟨j, hj, rfl⟩ := List.mem_map.mp h
+      exact step.lamports_eq (step.writable j hj)
+    · rw [step.view key h]
+  rw [keep]
+  exact live i hw
+
+end Funded
 end LeanSVM.Verify.ExitViewAuto
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.ExitViewAuto."
