@@ -241,6 +241,21 @@ theorem ExistingFunded.frameOfWrites {b : TxSlotBundle c ms sg ix pid n} {W : Pt
     (fun missing => nomatch ha.symm.trans missing) (funded k)
   exact nomatch gone.symm.trans (unchanged.trans ha)
 
+/-- A CPI may write entire slots while the enclosing handler writes only account data elsewhere. -/
+theorem ExistingFunded.mixedFrame {b : TxSlotBundle c ms sg ix pid n} {whole data : List Nat} {D : Pubkey → Prop}
+    (funded : ExistingFunded c ms)
+    (frame : MemStackOr b.sPre sPost fun x => b.inDirtySlots whole x ∨ b.inDirtyDataSlots data x)
+    (full : ∀ i : Fin n, i.val ∈ whole → D (b.key i)) (partialKeys : ∀ i : Fin n, i.val ∈ data → D (b.key i)) :
+    AccountFrame c (commitTx c ms sg sPost) D := by
+  refine funded.frameOfWrites (b := b) (slots := whole ++ data) frame
+    ((SlotsAvoid.of_dirtySlots full).union (SlotsAvoid.of_dirtyDataSlots partialKeys)) ?_
+    (fun i hi => .inl ((List.mem_append.mp hi).elim (full i) (partialKeys i)))
+  rintro x (h | h)
+  · obtain ⟨i, mem, nd, hit⟩ := h
+    exact ⟨i, List.mem_append_left _ mem, nd, hit⟩
+  · obtain ⟨i, mem, nd, hit⟩ := b.inDirtyDataSlots_sub_inDirtySlots h
+    exact ⟨i, List.mem_append_right _ mem, nd, hit⟩
+
 theorem ExistingFunded.dataFrame {b : TxSlotBundle c ms sg ix pid n} {slots : List Nat} {D : Pubkey → Prop}
     (funded : ExistingFunded c ms) (frame : MemStackOr b.sPre sPost (b.inDirtyDataSlots slots))
     (keys : ∀ i : Fin n, i.val ∈ slots → D (b.key i)) : AccountFrame c (commitTx c ms sg sPost) D :=
