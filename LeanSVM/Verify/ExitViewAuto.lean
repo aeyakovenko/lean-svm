@@ -149,4 +149,22 @@ open Lean Elab Command in
 #eval show CommandElabM Unit from
   liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.ExitViewAuto.")
 
+/-- Eliminate a checked read before any continuation, without unfolding the continuation. -/
+theorem checked {α : Type} {s : SvmState} {test : SolanaM Bool} {ok : Bool} {err : UInt64} {next : Unit → SolanaM α}
+    (read : TxExecState (fun _ => False) test s ok s) (guard : ok = true) :
+    (test >>= fun b => SolanaM.require b err >>= next) s = next () s :=
+  by simp only [Bind.bind, SolanaM.bind, read.run, require_succeeds _ _ _ guard]
+
+theorem sameKey {α : Type} {s : SvmState} {x₁ x₂ : Ptr} {err : UInt64} {next : Unit → SolanaM α}
+    (eq : readPubkey s x₁ = readPubkey s x₂) :
+    (pubkeyEq x₁ x₂ >>= fun b => SolanaM.require b err >>= next) s = next () s :=
+  checked (fwd_pubkeyEq _ _ _) (decide_eq_true eq)
+
+theorem distinct {α : Type} {s : SvmState} {x₁ x₂ : Ptr} {err : UInt64} {next : Unit → SolanaM α}
+    (ne : readPubkey s x₁ ≠ readPubkey s x₂) :
+    (pubkeyEq x₁ x₂ >>= fun flag => SolanaM.require (!flag) err >>= next) s = next () s :=
+  by
+    simp only [Bind.bind, SolanaM.bind, (fwd_pubkeyEq_false _ _ _ ne).run]
+    rfl
+
 end LeanSVM.Verify.ExitViewAuto
