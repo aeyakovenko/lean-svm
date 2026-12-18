@@ -253,16 +253,50 @@ theorem encode_words {st : SvmState} {fields : Words}
 
 open TxForward
 
+/-- The same offsets describe the input at every initial stack pointer. -/
+theorem stack8 (s : SvmState) (sp p : UInt64) :
+    SvmState.readU8 { s with stackSp := sp } p = s.readU8 p := rfl
+theorem stack32 (s : SvmState) (sp p : UInt64) :
+    SvmState.readU32 { s with stackSp := sp } p = s.readU32 p := rfl
+theorem stack64 (s : SvmState) (sp p : UInt64) :
+    SvmState.readU64 { s with stackSp := sp } p = s.readU64 p := rfl
+theorem stackKey (s : SvmState) (sp p : UInt64) :
+    readPubkey { s with stackSp := sp } p = readPubkey s p := rfl
+
+/-- Setting the deployment stack pointer does not change the input account layout. -/
+theorem stack_input {st : SvmState} {ptr specs len} (sp : UInt64)
+    (valid : ValidSerializedInput st ptr specs len) :
+    ValidSerializedInput { st with stackSp := sp } ptr specs len := by
+  refine ⟨valid.aboveAccLo, valid.noWrap, valid.lenLt64, valid.numAccsEq, ?_, valid.ixLenEq⟩
+  intro k hk
+  have old := valid.slotsValid k hk
+  unfold ValidAccSlot at old ⊢
+  split at old
+  · rw [ite_eq_left (by assumption)]
+    exact old
+  · rw [ite_eq_right (by assumption)]
+    exact old
+
 /-- Verify a list of field writes during forward execution. The execution certificate
     supplies the frame for every other slot. The handler may also establish a typed view. -/
+theorem execute_words_at (sp : UInt64) {m : SolanaM Unit} {Q : SvmState → Prop} {fields : Words}
+    (slots : ∀ j, b.nonDup j = true) (fits : Fits (b.acct i).data.size fields)
+    (run : TxExecution (dirtyData b [i]) m { b.sPre with stackSp := sp } fun _ t => Q t ∧
+      ∃ w, MemStackOr { b.sPre with stackSp := sp } w (fun _ => False) ∧
+        t.mem = (writeWords (b.dataPtr i) w fields).mem) :
+    TxExecution (dirtyData b [i]) m { b.sPre with stackSp := sp } fun _ t =>
+      Q t ∧ Encodes c s ((words (b.key i) fields).apply c.acctOrEmpty) t := by
+  obtain ⟨u, t, cert, view, _, pre, writes⟩ := run
+  exact ⟨u, t, cert, view, encode_words slots fits pre cert.mem writes⟩
+
+/-- The canonical serializer starts at the top of the stack. -/
 theorem execute_words {m : SolanaM Unit} {Q : SvmState → Prop} {fields : Words}
     (slots : ∀ j, b.nonDup j = true) (fits : Fits (b.acct i).data.size fields)
     (run : TxExecution (dirtyData b [i]) m b.sPre fun _ t => Q t ∧
       ∃ w, MemStackOr b.sPre w (fun _ => False) ∧ t.mem = (writeWords (b.dataPtr i) w fields).mem) :
     TxExecution (dirtyData b [i]) m b.sPre fun _ t =>
-      Q t ∧ Encodes c s ((words (b.key i) fields).apply c.acctOrEmpty) t := by
-  obtain ⟨u, t, cert, view, _, pre, writes⟩ := run
-  exact ⟨u, t, cert, view, encode_words slots fits pre cert.mem writes⟩
+      Q t ∧ Encodes c s ((words (b.key i) fields).apply c.acctOrEmpty) t :=
+  execute_words_at STACK_MEM_HI slots fits run
 
 end Contract
 end LeanSVM.Verify.HandlerContract

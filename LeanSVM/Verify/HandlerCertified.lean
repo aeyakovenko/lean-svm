@@ -23,6 +23,50 @@ theorem commit_bounds {t : SvmState} (bounds : AgaveTxBounds c s.metas s.signers
   rw [len]
   exact Nat.lt_of_le_of_lt (Nat.le_add_right _ _) span.2.1
 
+/-- Commit the machine's account memory only on a zero return. A nonzero
+    return discards every write, even if the handler changed memory before failing. -/
+def machineAccounts (c : Chain) (s : Scope) (z : Output) : Pubkey → Option ChainAcct :=
+  if z.retCode == 0 then (commitTx c s.metas s.signers (machineSvmState z)).accts else c.accts
+
+/-- Deterministic, trap-free execution of the bound binary, with the same success bit
+    and the same persistent accounts as the functional contract. -/
+def CheckedResult {sz hex} (art : CheckedArtifact sz hex) (x : Input)
+    (a : Contract) (pda : Pubkey → Pubkey → Prop) (s : Scope) (c : Chain) : Prop :=
+  ∃ (load : LoadedArtifact) (z : Output),
+    load.elfBytes = art.result.elfBytes ∧ load.elfBytes.size = sz ∧ load.sha256Hex = hex ∧
+    ArtifactBinding load art.result.insns art.result.optProg.rodata ∧
+    MachineHalts art.result.insns art.result.optProg.rodata x z ∧
+    (∀ n, (machineRun art.result.insns art.result.optProg.rodata n (initState x)).status ≠ .trapped) ∧
+    (∀ other, MachineHalts art.result.insns art.result.optProg.rodata x other → other = z) ∧
+    a.Outcome pda s c (z.retCode == 0) (machineAccounts c s z)
+
+/-- Both checked ABIs, both outcomes. Validation is at the actual serialized entry
+    stack. Error normalization in the checked dispatcher includes a source error of zero. -/
+theorem Validates.checked_result {sz hex} (art : CheckedArtifact sz hex)
+    {prog : Ptr → SolanaM Unit} {lowerPriv : Input → Ptr → Prop} {x : Input} {entry : SvmState}
+    (obs : CheckedCursorRuntimeObligations art prog lowerPriv x entry ∨
+      DirectRuntimeObligations art prog lowerPriv x entry)
+    (bounds : AgaveTxBounds c s.metas s.signers ix)
+    (valid : a.Validates pda s c (prog x.ptr entry)) : CheckedResult art x a pda s c := by
+  generalize run : prog x.ptr entry = result at valid
+  cases valid with
+  | @ok t enabled bytes =>
+    have proof : ∃ rel, CheckedOutcomeCore art rel x 0 t :=
+      obs.elim (fun h => ⟨_, checked_cursor_refines_dispatch_ok art h run⟩)
+        (fun h => ⟨_, checked_refines_dispatch_ok art h run⟩)
+    obtain ⟨_, l, z, h, n, d, b, halt, rc, _, mem, safe, det⟩ := proof
+    refine ⟨l, z, h, n, d, b, halt, safe, det, iff_of_true (by simp [rc]) enabled, ?_⟩
+    simp only [machineAccounts, rc, BEq.rfl, ite_true]
+    rw [mem.commitTx_eq (commit_bounds bounds bytes), commit_eq bytes]
+  | @err e t disabled =>
+    let code := if e == 0 then Err.customBase else e
+    have proof : ∃ rel, CheckedOutcomeCore art rel x code t ∧ code ≠ 0 :=
+      obs.elim (fun h => ⟨_, checked_cursor_refines_dispatch_err art h run⟩)
+        (fun h => ⟨_, checked_refines_dispatch_err art h run⟩)
+    obtain ⟨_, ⟨l, z, h, n, d, b, halt, rc, _, _, safe, det⟩, nz⟩ := proof
+    refine ⟨l, z, h, n, d, b, halt, safe, det, ?_⟩
+    simp [Outcome, machineAccounts, rc, nz, disabled]
+
 /-- Validate at the actual admissible entry state, including its stack pointer. Both
     checked ABIs preserve all account memory, even when host observations differ. -/
 theorem Validates.checked {sz hex} (art : CheckedArtifact sz hex)
@@ -33,13 +77,21 @@ theorem Validates.checked {sz hex} (art : CheckedArtifact sz hex)
     (valid : a.Validates pda s c (prog x.ptr entry)) (enabled : a.Enabled pda s c.acctOrEmpty) :
     ∃ load z, CheckedElfExec art x load z ∧
       (commitTx c s.metas s.signers (machineSvmState z)).accts = a.commit s c := by
-  obtain ⟨t, run, bytes⟩ := valid.success enabled
-  have outcome : ∃ rel, CheckedOutcomeCore art rel x 0 t :=
-    obs.elim (fun cursor => ⟨_, checked_cursor_refines_dispatch_ok art cursor run⟩)
-      (fun direct => ⟨_, checked_refines_dispatch_ok art direct run⟩)
-  obtain ⟨_, l, z, h, n, d, b, halt, rc, _, mem, safe, det⟩ := outcome
-  refine ⟨l, z, ⟨h, n, d, b, halt, rc, safe, det⟩, ?_⟩
-  rw [mem.commitTx_eq (commit_bounds bounds bytes), commit_eq bytes]
+  obtain ⟨l, z, h, n, d, b, halt, safe, det, en, result⟩ := valid.checked_result art obs bounds
+  have rc := en.mpr enabled
+  refine ⟨l, z, ⟨h, n, d, b, halt, beq_iff_eq.mp rc, safe, det⟩, ?_⟩
+  simpa only [machineAccounts, rc, ite_true] using result
+
+/-- Every halting execution has the success bit and committed database predicted by any
+    other validation of this contract, including a run at the canonical stack pointer. -/
+theorem CheckedResult.agrees {sz hex} {art : CheckedArtifact sz hex} {x : Input} {success accounts}
+    (checked : CheckedResult art x a pda s c) (model : a.Outcome pda s c success accounts)
+    {z : Output} (halt : MachineHalts art.result.insns art.result.optProg.rodata x z) :
+    (z.retCode == 0) = success ∧ machineAccounts c s z = accounts := by
+  obtain ⟨_, out, _, _, _, _, _, _, det, actual⟩ := checked
+  cases det z halt
+  have eq := Bool.eq_iff_iff.mpr (actual.1.trans model.1.symm)
+  exact ⟨eq, actual.2.trans (by rw [eq, ← model.2])⟩
 
 /-- The enabled functional step determines the exact database written by the machine.
     This statement requires runtime evidence for the input, but no handler success,
