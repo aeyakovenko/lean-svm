@@ -1621,6 +1621,183 @@ theorem syscallInit_runtimeAdmissibility {x : Input} {s : SvmState}
     · cases hS4
     · cases hS5
 
+/-! ## 5. Stage 2G Walk Witness: Down-Counting Loop, Post-Walk Store, and Syscalls -/
+private def noSysList : List Stmt → Bool
+  | [] => true
+  | .syscall .. :: _ => false
+  | _ :: rest => noSysList rest
+def evilWalkBb7 : Block :=
+  { parseIxOnlyBb7 with stmts := parseIxOnlyBb7.stmts.set! 4 (.binImm .add64 13 5 (-1)) }
+def evilWalkBb10 : Block :=
+  { id := 10,
+    stmts := #[.load .b8 14 4 0, .store .b8 0 88 14, .stackAddr 15 (-64),
+      .syscall (some 16) "sol_get_clock_sysvar" #[15],
+      .syscall none "sol_log_64_" #[14, 16, 1, 0, 0]],
+    term := .ret 16 }
+/-- Concrete `useAccWalk = true` witness reusing `parseIxOnly`:
+    EvilMatcher `binImm .add64 ... (-1)` down-counting walk (`bb5`/`bb6`/`bb8`/`bb7`), followed
+    after walk exit in `bb10` by an account-data store (`≥ ACC_MEM_LO`) and post-walk syscalls
+    (`sol_get_clock_sysvar` on stack + `sol_log_64_`). -/
+def evilWalkEntry : Func :=
+  { name := "entry", params := #[0], stackAllocBytes := 64, nextVReg := 17,
+    blocks := #[
+      { id := 0, stmts := #[.load .b8 1 0 0, .binImm .add64 2 0 8, .mov 3 1],
+        term := .jmp 5 #[2, 3] },
+      { id := 5, params := #[4, 5], stmts := #[], term := .brCmpImm .eq 5 0 10 #[] 6 #[] },
+      parseIxOnlyEntry.blocks[2]!,
+      { id := 8, stmts := #[.binImm .add64 7 4 8, .binImm .add64 8 5 (-1)], term := .jmp 5 #[7, 8] },
+      evilWalkBb7, evilWalkBb10] }
+def evilWalkProg : Program := { parseIxOnlyProg with entry := evilWalkEntry }
+def evilWalkCert : FuncCert :=
+  let a := parseIxOnlyCert.alloc
+  { func := evilWalkEntry,
+    alloc := { a with orderedBlocks := evilWalkEntry.blocks, totalStackBytes := 80 },
+    inCert := parseIxOnlyCert.inCert,
+    outCert := parseIxOnlyCert.outCert }
+def evilWalkFrameCert : FrameLayoutCert := { parseIxOnlyFrameCert with maxFrameBytes := 80 }
+def evilWalkSpillCert : SpillProgCert :=
+  { parseIxOnlySpillCert with
+    entry :=
+      ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩),
+        (5, ⟨[(0, .inputPtr 0 0), (4, .accWalk false .any), (5, .accIdx true false false), (1, .accCount)]⟩),
+        (6, ⟨[(0, .inputPtr 0 0), (4, .accWalk false .inBounds), (5, .accIdx true false true), (1, .accCount)]⟩),
+        (8, ⟨[(0, .inputPtr 0 0), (4, .accWalk false .dup), (5, .accIdx true false true), (1, .accCount)]⟩),
+        (7, ⟨[(0, .inputPtr 0 0), (4, .accWalk false .nonDup), (5, .accIdx true false true), (1, .accCount)]⟩),
+        (10, ⟨[(0, .inputPtr 0 0), (4, .accWalk false .atEnd), (5, .accIdx true false false), (1, .accCount)]⟩)],
+       ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], []⟩, []⟩ }
+theorem evilWalk_check :
+    checkSpillProgFrame evilWalkFrameCert evilWalkCert []
+      (sbpfInitStackSp.toNat : Int) evilWalkSpillCert evilWalkProg = true ∧
+    checkSpillProgFrame evilWalkFrameCert evilWalkCert [] (sbpfInitStackSp.toNat : Int) evilWalkSpillCert
+      { evilWalkProg with
+        entry := { evilWalkEntry with
+          blocks := evilWalkEntry.blocks.set! 4
+            { evilWalkBb7 with stmts := #[.syscall none "sol_log_64_" #[]] ++ evilWalkBb7.stmts } } } =
+      false := by
+  decide +kernel
+private def EvilLoc (x : Input) (f : Func) (fc : FuncCert) (d : Nat)
+    (saved : List (UInt64 × Nat × Nat)) (loc : Location) (ir : IRState) : Prop :=
+  f = evilWalkEntry ∧ fc = evilWalkCert ∧ d = 0 ∧ saved = [] ∧
+  match loc with
+  | .block _ => True
+  | .stmts ss => noSysList ss = true ∨ ∃ n < 5,
+      ss = evilWalkBb10.stmts.toList.drop n ∧
+        (n = 3 → ir.vregs 15 = x.initStackSp + Proofs.signExt16 (-64))
+private theorem evilWalk_reach_inv {f fc d saved loc ir env x}
+    (hr : Reach evilWalkProg evilWalkCert [] x f fc d saved loc ir env) :
+    EvilLoc x f fc d saved loc ir := by
+  induction hr with
+  | entry => exact ⟨rfl, rfl, rfl, rfl, trivial⟩
+  | callee _ hFind _ _ _ _ => cases hFind
+  | resume _ hFind _ _ _ => cases hFind
+  | jump _ _ _ _ _ _ ih =>
+    rcases ih with ⟨rfl, rfl, rfl, rfl, _⟩
+    exact ⟨rfl, rfl, rfl, rfl, trivial⟩
+  | body _ hb ih =>
+    rcases ih with ⟨rfl, rfl, rfl, rfl, _⟩
+    refine ⟨rfl, rfl, rfl, rfl, ?_⟩
+    have hMem := List.mem_of_find?_eq_some hb
+    simp only [evilWalkEntry, List.mem_cons, List.not_mem_nil, or_false] at hMem
+    rcases hMem with rfl | rfl | rfl | rfl | rfl | rfl
+    all_goals try exact Or.inl (by decide)
+    exact Or.inr ⟨0, by decide, rfl, fun h => by cases h⟩
+  | plain hPre hs ih =>
+    rcases ih with ⟨rfl, rfl, rfl, rfl, hL⟩
+    refine ⟨rfl, rfl, rfl, rfl, ?_⟩
+    rcases hL with hNo | ⟨n, hn, hDrop, _⟩
+    · left
+      cases ‹Stmt›
+      all_goals simp only [noSysList] at hNo
+      all_goals try exact False.elim (Bool.noConfusion hNo)
+      all_goals exact hNo
+    · match n with
+      | 0 =>
+        cases hDrop
+        exact Or.inr ⟨1, by decide, rfl, fun h => by cases h⟩
+      | 1 =>
+        cases hDrop
+        exact Or.inr ⟨2, by decide, rfl, fun h => by cases h⟩
+      | 2 =>
+        cases hDrop
+        have hSp1 := reach_stackPtr hPre
+        simp only [evalIRStmt, Option.some.injEq] at hs
+        refine Or.inr ⟨3, by decide, rfl, fun _ => ?_⟩
+        simp [← hs, IRState.setVReg, hSp1]
+      | 3 | 4 =>
+        cases hDrop
+        cases hs
+      | n + 5 => omega
+  | syscall _ _ ih =>
+    rcases ih with ⟨rfl, rfl, rfl, rfl, hL⟩
+    refine ⟨rfl, rfl, rfl, rfl, ?_⟩
+    rcases hL with hNo | ⟨n, hn, hDrop, _⟩
+    · cases hNo
+    · match n with
+      | 0 | 1 | 2 => cases hDrop
+      | 3 =>
+        cases hDrop
+        exact Or.inr ⟨4, by decide, rfl, fun h => by cases h⟩
+      | 4 =>
+        cases hDrop
+        exact Or.inl rfl
+      | n + 5 => omega
+/-- End-to-end `RuntimeAdmissibility` discharge via `runtimeAdmissibility_of_frameSpill` for
+    `evilWalkProg` (`useAccWalk = true` with `add64 (-1)` loop, post-walk account store,
+    stack `sol_get_clock_sysvar`, and `sol_log_64_`). -/
+theorem evilWalk_runtimeAdmissibility {x : Input} {s : SvmState}
+    (hContract : RuntimeInputContract x s) (hSp : x.initStackSp = sbpfInitStackSp)
+    (hPriv : x.privateRegion = frameSpillPrivate evilWalkProg evilWalkFrameCert evilWalkCert [] x.initStackSp)
+    (hRo : x.rodataBase.toNat + evilWalkProg.rodata.size ≤ STACK_MEM_LO.toNat)
+    (hCpiPriv : HostRespectsPrivate
+      (frameSpillPrivate evilWalkProg evilWalkFrameCert evilWalkCert [] x.initStackSp)
+      x.hostState.cpiHandler x.hostState.cpiReturnDataHandler) :
+    RuntimeAdmissibility evilWalkProg evilWalkCert [] x := by
+  refine runtimeAdmissibility_of_frameSpill (by decide) (by decide)
+    evilWalk_check.1 rfl rfl hContract hSp hPriv
+    (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv
+    (fun _ _ _ _ _ _ _ _ _ _ _ _ _ k hk => absurd hk (Nat.not_lt_zero _)) ?_
+  intro f fc d saved dst sym args ss D ir env hr _ _ _ _ _
+  obtain ⟨rfl, rfl, rfl, rfl, hL⟩ := evilWalk_reach_inv hr.toReach
+  have hSpIr : ir.stackPtr = x.initStackSp := by simpa using reach_stackPtr hr.toReach
+  rcases hL with hNo | ⟨n, hn, hDrop, h15⟩
+  · cases hNo
+  · match n with
+    | 0 | 1 | 2 => cases hDrop
+    | 3 =>
+      cases hDrop
+      intro _ _ _
+      have hV15 : (evalCallArgs ir #[15]).1.toNat = 0x200000fc0 := by
+        change (ir.vregs 15).toNat = 0x200000fc0
+        rw [h15 rfl, hSp]
+        decide
+      refine ⟨by omega, fun addr ⟨hALo, hAHi⟩ hAct => ?_⟩
+      rcases hAct with ⟨off, k, hLo, hHi, hIn, rfl⟩ | ⟨_, hNil, _⟩
+      · simp only [show fcBase evilWalkCert = 64 from by decide,
+          show fcTotal evilWalkCert = 80 from by decide] at hLo hHi
+        have hSpN : ir.stackPtr.toNat = 0x200001000 := by
+          rw [hSpIr, hSp]
+          decide
+        have hSE : (Proofs.signExt16 off).toNat = 2 ^ 64 - (-off.toInt).toNat := by
+          change (BitVec.ofInt 64 off.toInt).toNat = _
+          rw [BitVec.toNat_ofInt]
+          change (off.toInt % (2 ^ 64 : Int)).toNat = _
+          rw [← Int.add_emod_right, Int.emod_eq_of_lt (by omega) (by omega)]
+          omega
+        have hMid : (ir.stackPtr + Proofs.signExt16 off).toNat =
+            ir.stackPtr.toNat - (-off.toInt).toNat := by
+          rw [UInt64.toNat_add, hSE]
+          have hEq : ir.stackPtr.toNat + (2 ^ 64 - (-off.toInt).toNat) =
+              (ir.stackPtr.toNat - (-off.toInt).toNat) + 2 ^ 64 := by omega
+          rw [hEq, Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+        rw [UInt64.toNat_add, hMid, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega),
+          Nat.mod_eq_of_lt (by omega)] at hALo
+        omega
+      · cases hNil
+    | 4 =>
+      cases hDrop
+      trivial
+    | n + 5 => omega
+
 end LeanSVM.Compiler.StrictElfDischarge
 open Lean Elab Command in
 #eval show CommandElabM Unit from liftTermElabM do

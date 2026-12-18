@@ -133,78 +133,116 @@ def checkSpillAccessFrame (spLo spHi frameLo : Int) (stackAllocBytes rodataSize 
   | .call _ _ _ =>
       written.all fun iv => ancSpills.all fun anc => decide (iv.2 ≤ anc.1 ∨ anc.2 ≤ iv.1)
   | _ => true
+private def syscallPostEnv (useWalk : Bool) (env : SpillEnv) (dst? : Option VReg) : SpillEnv :=
+  let base := match dst? with | some d => env.set d .unknown | none => env
+  if useWalk then base.scrubWalk else base
 private abbrev AccessFn := Nat → Int → Int → Nat → SpillEnv → List (Int × Int) → Stmt → Bool
 private def stepSpillStmtWith (acc : AccessFn) (cert : SpillProgCert) (u : Nat) (spLo spHi : Int)
-    (stackAllocBytes : Nat) (st : SpillEnv × List (Int × Int)) :
-    Stmt → Option (SpillEnv × List (Int × Int))
+    (stackAllocBytes : Nat) (st : SpillEnv × List (Int × Int) × Bool) :
+    Stmt → Option (SpillEnv × List (Int × Int) × Bool)
   | .syscall dst? sym args =>
-      if cert.useAccWalk then none
-      else some (match dst? with | some d => st.1.set d .unknown | none => st.1,
-        writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2 (.syscall dst? sym args))
+      some (syscallPostEnv cert.useAccWalk st.1 dst?,
+        writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2.1 (.syscall dst? sym args),
+        if cert.useAccWalk then false else st.2.2)
   | .call dst? fnLabel args => match lookupKey cert.helpers fnLabel with
       | none => none
-      | some hfc => let postEnv := callPostEnv st.1 dst? hfc.summary.calleeRetVal
+      | some hfc => let postEnv0 := callPostEnv st.1 dst? hfc.summary.calleeRetVal
+          let postEnv := if cert.useAccWalk then postEnv0.scrubWalk else postEnv0
           let calW := hfc.summary.calleeWrites.map (fun iv => (iv.1 + 4096, iv.2 + 4096))
-          if checkSpillCallSummary 0 4096 st.1 postEnv dst? args hfc.summary st.2 &&
+          if checkSpillCallSummary 0 4096 st.1 postEnv0 dst? args hfc.summary st.2.1 &&
               acc u spLo spHi stackAllocBytes st.1 calW (.call dst? fnLabel args) then
-            some (postEnv, writtenAfterCall hfc.summary.calleeWrites st.2)
+            some (postEnv, writtenAfterCall hfc.summary.calleeWrites st.2.1,
+              if cert.useAccWalk then false else st.2.2)
           else none
-  | s => let postEnv := spillStmtEnvRange spLo spHi cert.frameLo stackAllocBytes st.1 s cert.useAccWalk
-      let postW := writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2 s
-      if checkSpillStmtRange spLo spHi cert.frameLo stackAllocBytes st.1 postEnv s cert.useAccWalk &&
-          acc u spLo spHi stackAllocBytes st.1 st.2 s then some (postEnv, postW) else none
+  | s => let postEnv := spillStmtEnvRange spLo spHi cert.frameLo stackAllocBytes st.1 s cert.useAccWalk st.2.2
+      let postW := writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2.1 s
+      let postClean := spillStmtClean spLo spHi st.1 s st.2.2
+      if checkSpillStmtRange spLo spHi cert.frameLo stackAllocBytes st.1 postEnv s cert.useAccWalk st.2.2 &&
+          acc u spLo spHi stackAllocBytes st.1 st.2.1 s then some (postEnv, postW, postClean) else none
 private def runSpillStmtsWith (acc : AccessFn) (cert : SpillProgCert) (u : Nat) (spLo spHi : Int)
-    (stackAllocBytes : Nat) : SpillEnv × List (Int × Int) → List Stmt →
-    Option (SpillEnv × List (Int × Int))
+    (stackAllocBytes : Nat) : SpillEnv × List (Int × Int) × Bool → List Stmt →
+    Option (SpillEnv × List (Int × Int) × Bool)
   | st, [] => some st
   | st, s :: rest =>
       (stepSpillStmtWith acc cert u spLo spHi stackAllocBytes st s).bind
         (runSpillStmtsWith acc cert u spLo spHi stackAllocBytes · rest)
 def stepSpillStmt (cert : SpillProgCert) (spLo spHi : Int) (stackAllocBytes : Nat)
-    (st : SpillEnv × List (Int × Int)) : Stmt → Option (SpillEnv × List (Int × Int)) :=
-  stepSpillStmtWith (fun _ lo hi sa e _ s => checkSpillAccess lo hi cert.frameLo sa e s 0)
-    cert 0 spLo spHi stackAllocBytes st
+    (st : SpillEnv × List (Int × Int)) : Stmt → Option (SpillEnv × List (Int × Int)) := fun s =>
+  (stepSpillStmtWith (fun _ lo hi sa e _ s => checkSpillAccess lo hi cert.frameLo sa e s 0)
+    cert 0 spLo spHi stackAllocBytes (st.1, st.2, true) s).map fun r => (r.1, r.2.1)
 def runSpillStmts (cert : SpillProgCert) (spLo spHi : Int) (stackAllocBytes : Nat) :
-    SpillEnv × List (Int × Int) → List Stmt → Option (SpillEnv × List (Int × Int)) :=
-  runSpillStmtsWith (fun _ lo hi sa e _ s => checkSpillAccess lo hi cert.frameLo sa e s 0)
-    cert 0 spLo spHi stackAllocBytes
-def checkEdgeTo (fc : SpillFuncCert) (blocks : Array Block) (srcEnv : SpillEnv)
-    (srcW : List (Int × Int)) (tgt : BlockId) (args : Array VReg)
+    SpillEnv × List (Int × Int) → List Stmt → Option (SpillEnv × List (Int × Int)) := fun st ss =>
+  (runSpillStmtsWith (fun _ lo hi sa e _ s => checkSpillAccess lo hi cert.frameLo sa e s 0)
+    cert 0 spLo spHi stackAllocBytes (st.1, st.2, true) ss).map fun r => (r.1, r.2.1)
+def checkEdgeTo (cleanSet : List BlockId) (fc : SpillFuncCert) (blocks : Array Block) (srcEnv : SpillEnv)
+    (srcW : List (Int × Int)) (srcClean : Bool) (tgt : BlockId) (args : Array VReg)
     (useWalk : Bool := false) : Bool :=
+  let tgtClean := !useWalk || tgt ∈ cleanSet
   match findBlock? blocks.toList tgt, lookupKey fc.blocks tgt with
   | some tb, some tgtEnv =>
+      (tgtClean || !tgtEnv.hasWalk) && (!useWalk || !tgtClean || srcClean) &&
       checkSpillEdge srcEnv tgtEnv tb.params args useWalk && writtenLe srcW (blockWritten fc tgt)
   | _, _ => false
-private def checkBranchTerm (fc : SpillFuncCert) (blocks : Array Block)
-    (exitSt : SpillEnv × List (Int × Int)) (t : Term)
+private def checkBranchTerm (cleanSet : List BlockId) (fc : SpillFuncCert) (blocks : Array Block)
+    (exitSt : SpillEnv × List (Int × Int) × Bool) (t : Term)
     (tB : BlockId) (tA : Array VReg) (eB : BlockId) (eA : Array VReg)
     (useWalk : Bool := false) : Bool :=
-  checkEdgeTo fc blocks (spillRefineBranch exitSt.1 t true useWalk) exitSt.2 tB tA useWalk &&
-  checkEdgeTo fc blocks (spillRefineBranch exitSt.1 t false useWalk) exitSt.2 eB eA useWalk
-def checkSpillTerm (fc : SpillFuncCert) (blocks : Array Block) (exitSt : SpillEnv × List (Int × Int))
-    (t : Term) (useWalk : Bool := false) : Bool :=
+  checkEdgeTo cleanSet fc blocks (spillRefineBranch exitSt.1 t true useWalk) exitSt.2.1 exitSt.2.2 tB tA useWalk &&
+  checkEdgeTo cleanSet fc blocks (spillRefineBranch exitSt.1 t false useWalk) exitSt.2.1 exitSt.2.2 eB eA useWalk
+def checkSpillTerm (cleanSet : List BlockId) (fc : SpillFuncCert) (blocks : Array Block)
+    (exitSt : SpillEnv × List (Int × Int) × Bool) (t : Term) (useWalk : Bool := false) : Bool :=
   match t with
-  | .jmp tgt args => checkEdgeTo fc blocks exitSt.1 exitSt.2 tgt args useWalk
-  | .br cond tB tA eB eA => checkBranchTerm fc blocks exitSt (.br cond tB tA eB eA) tB tA eB eA useWalk
+  | .jmp tgt args => checkEdgeTo cleanSet fc blocks exitSt.1 exitSt.2.1 exitSt.2.2 tgt args useWalk
+  | .br cond tB tA eB eA =>
+      checkBranchTerm cleanSet fc blocks exitSt (.br cond tB tA eB eA) tB tA eB eA useWalk
   | .brCmp op l r tB tA eB eA =>
-      checkBranchTerm fc blocks exitSt (.brCmp op l r tB tA eB eA) tB tA eB eA useWalk
+      checkBranchTerm cleanSet fc blocks exitSt (.brCmp op l r tB tA eB eA) tB tA eB eA useWalk
   | .brCmpImm op l imm tB tA eB eA =>
-      checkBranchTerm fc blocks exitSt (.brCmpImm op l imm tB tA eB eA) tB tA eB eA useWalk
+      checkBranchTerm cleanSet fc blocks exitSt (.brCmpImm op l imm tB tA eB eA) tB tA eB eA useWalk
   | .ret v => SpillVal.le (exitSt.1.get v) fc.summary.calleeRetVal &&
-      writtenLe exitSt.2 fc.summary.calleeWrites
+      writtenLe exitSt.2.1 fc.summary.calleeWrites
   | .unreach => true
+private def termTargets : Term → List BlockId
+  | .jmp tgt _ => [tgt]
+  | .br _ tB _ eB _ | .brCmp _ _ _ tB _ eB _ | .brCmpImm _ _ _ tB _ eB _ => [tB, eB]
+  | _ => []
+private def computeWalkCleanBlocks (acc : AccessFn) (cert : SpillProgCert) (u : Nat) (spLo spHi : Int)
+    (fc : SpillFuncCert) (f : Func) : List BlockId :=
+  if !cert.useAccWalk || u != 0 then []
+  else
+    let allIds := f.blocks.toList.map (·.id)
+    (List.range f.blocks.size).foldl (fun clean _ =>
+      f.blocks.toList.foldl (fun cur b =>
+        let ok := if b.id ∈ cur then
+            match lookupKey fc.blocks b.id with
+            | some e =>
+              match runSpillStmtsWith acc cert u spLo spHi f.stackAllocBytes
+                  (e, blockWritten fc b.id, true) b.stmts.toList with
+              | some (_, _, true) => true
+              | _ => false
+            | none => false
+          else false
+        if ok then cur else cur.filter (fun id => !(id ∈ termTargets b.term))) clean) allIds
 private def checkSpillBlockWith (acc : AccessFn) (cert : SpillProgCert) (u : Nat) (spLo spHi : Int)
-    (fc : SpillFuncCert) (stackAllocBytes : Nat) (blocks : Array Block) (b : Block) : Bool :=
-  match (lookupKey fc.blocks b.id).bind
-      (fun e => runSpillStmtsWith acc cert u spLo spHi stackAllocBytes (e, blockWritten fc b.id) b.stmts.toList) with
-  | none => false | some exitSt => checkSpillTerm fc blocks exitSt b.term cert.useAccWalk
+    (cleanSet : List BlockId) (fc : SpillFuncCert) (stackAllocBytes : Nat) (blocks : Array Block)
+    (b : Block) : Bool :=
+  let initClean := !cert.useAccWalk || b.id ∈ cleanSet
+  match lookupKey fc.blocks b.id with
+  | none => false
+  | some e => (initClean || !e.hasWalk) &&
+      match runSpillStmtsWith acc cert u spLo spHi stackAllocBytes
+          (e, blockWritten fc b.id, initClean) b.stmts.toList with
+      | none => false
+      | some exitSt => checkSpillTerm cleanSet fc blocks exitSt b.term cert.useAccWalk
 private def checkSpillFuncWith (acc : AccessFn) (cert : SpillProgCert) (u : Nat) (spLo spHi : Int)
     (fc : SpillFuncCert) (f : Func) : Bool :=
+  let cleanSet := computeWalkCleanBlocks acc cert u spLo spHi fc f
   decide (fc.summary.calleeParams = f.params) &&
   writtenLe fc.summary.calleeInit (blockWritten fc 0) &&
   fc.summary.calleeWrites.all (fun iv => decide (iv.2 ≤ -4096)) &&
+  (!cert.useAccWalk || u != 0 || 0 ∈ cleanSet) &&
   (match lookupKey fc.blocks 0 with | some e => fc.summary.calleeEntry.le e | none => false) &&
-  f.blocks.toList.all (checkSpillBlockWith acc cert u spLo spHi fc f.stackAllocBytes f.blocks)
+  f.blocks.toList.all (checkSpillBlockWith acc cert u spLo spHi cleanSet fc f.stackAllocBytes f.blocks)
 private def checkSpillProgWith (acc : AccessFn) (maxDepth : Nat) (initStackSp : Int)
     (cert : SpillProgCert) (p : Program) : Bool :=
   let (eLo, eHi) := nodeSpBounds initStackSp (depthsOfNode p maxDepth 0)
@@ -533,26 +571,35 @@ private theorem checkSpillFuncWith_parts {acc cert u spLo spHi fc f}
     fc.summary.calleeParams = f.params ∧
     writtenLe fc.summary.calleeInit (blockWritten fc 0) = true ∧
     (∃ e0, lookupKey fc.blocks 0 = some e0 ∧ fc.summary.calleeEntry.le e0 = true) ∧
-    (∀ b ∈ f.blocks.toList, checkSpillBlockWith acc cert u spLo spHi fc f.stackAllocBytes f.blocks b = true) ∧
-    (∀ iv ∈ fc.summary.calleeWrites, iv.2 ≤ -4096) := by
+    (∀ b ∈ f.blocks.toList, checkSpillBlockWith acc cert u spLo spHi
+      (computeWalkCleanBlocks acc cert u spLo spHi fc f) fc f.stackAllocBytes f.blocks b = true) ∧
+    (∀ iv ∈ fc.summary.calleeWrites, iv.2 ≤ -4096) ∧
+    (!cert.useAccWalk || u != 0 || 0 ∈ computeWalkCleanBlocks acc cert u spLo spHi fc f) = true := by
   simp only [checkSpillFuncWith, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true] at h
   have h0 := h.1.2
   split at h0
   all_goals try contradiction
-  exact ⟨h.1.1.1.1, h.1.1.1.2, ⟨_, ‹_›, h0⟩, h.2, h.1.1.2⟩
+  exact ⟨h.1.1.1.1.1, h.1.1.1.1.2, ⟨_, ‹_›, h0⟩, h.2, h.1.1.1.2, h.1.1.2⟩
 private theorem checkSpillBlockWith_at {acc cert u spLo spHi fc f bid b entryEnv}
     (hFunc : checkSpillFuncWith acc cert u spLo spHi fc f = true)
     (hFind : findBlock? f.blocks.toList bid = some b) (hEnv : lookupKey fc.blocks bid = some entryEnv) :
+    let cleanSet := computeWalkCleanBlocks acc cert u spLo spHi fc f
+    let initClean := !cert.useAccWalk || bid ∈ cleanSet
+    (initClean = false → entryEnv.hasWalk = false) ∧
     ∃ exitSt, runSpillStmtsWith acc cert u spLo spHi f.stackAllocBytes
-        (entryEnv, blockWritten fc bid) b.stmts.toList = some exitSt ∧
-      checkSpillTerm fc f.blocks exitSt b.term cert.useAccWalk = true := by
+        (entryEnv, blockWritten fc bid, initClean) b.stmts.toList = some exitSt ∧
+      checkSpillTerm cleanSet fc f.blocks exitSt b.term cert.useAccWalk = true := by
   unfold findBlock? at hFind
   have hBlk := (checkSpillFuncWith_parts hFunc).2.2.2.1 b (List.mem_of_find?_eq_some hFind)
-  have hBeq := List.find?_some hFind
-  simp only [checkSpillBlockWith, beq_iff_eq.mp hBeq, hEnv, Option.bind_some] at hBlk
+  have hBeq := beq_iff_eq.mp (List.find?_some (p := fun (blk : Block) => blk.id == bid) hFind)
+  simp only [checkSpillBlockWith, hBeq, hEnv] at hBlk
   split at hBlk
-  all_goals try contradiction
-  exact ⟨_, ‹_›, hBlk⟩
+  · simp only [Bool.and_false] at hBlk
+    cases hBlk
+  · simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at hBlk
+    refine ⟨fun hF => ?_, _, ‹_›, hBlk.2⟩
+    have hOr := hBlk.1
+    simp_all
 private theorem spillEnvModels_syscall {sp frameLo : Int} {env : SpillEnv} {ir : IRState}
     {dst? : Option VReg} {rv : UInt64} {mem' : UInt64 → UInt8} (hMod : SpillEnvModels sp frameLo env ir) :
     SpillEnvModels sp frameLo
@@ -568,6 +615,30 @@ private theorem spillEnvModels_syscall {sp frameLo : Int} {env : SpillEnv} {ir :
     · simp only [SpillEnv.set, SpillEnv.get, SpillEnv.getList, beq_false_of_ne (Ne.symm hrd),
         Bool.false_eq_true, ↓reduceIte, retState, IRState.setVReg_ne _ d r rv hrd]
       exact hMod.2 r
+private theorem spillEnvModels_syscall_walk {sp frameLo : Int} {env : SpillEnv} {ir : IRState}
+    {dst? : Option VReg} {rv : UInt64} {mem' : UInt64 → UInt8}
+    {walk? : Option SpillWalkSpec} {useWalk accClean : Bool}
+    (hWalk : walk?.isSome = useWalk)
+    (hMod : SpillEnvModels sp frameLo env ir walk? accClean) :
+    SpillEnvModels sp frameLo (syscallPostEnv useWalk env dst?) (retState ir dst? rv mem') walk?
+      (if useWalk then false else accClean) := by
+  dsimp only [syscallPostEnv]
+  cases walk? with
+  | none =>
+    have hUW : useWalk = false := hWalk.symm
+    subst hUW
+    cases dst?
+    all_goals exact spillEnvModels_syscall hMod
+  | some ws =>
+    have hUW : useWalk = true := hWalk.symm
+    subst hUW
+    have hSp : (retState ir dst? rv mem').stackPtr = ir.stackPtr := (retState_fields ir dst? rv mem').1
+    have hRegsEq : ∀ r, dst? ≠ some r → (retState ir dst? rv mem').vregs r = ir.vregs r := fun r hNe => by
+      cases dst? with
+      | none => rfl
+      | some d => exact IRState.setVReg_ne _ d r rv fun h => hNe (congrArg some h.symm)
+    exact spillEnvModels_scrubWalk sp frameLo env ir (retState ir dst? rv mem')
+      dst? (some ws) accClean hSp hRegsEq hMod
 private theorem checkSpillCallSummary_shift (callerSp : Int) (callerEnv postEnv : SpillEnv)
     (dst? : Option VReg) (args : Array VReg) (summary : SpillCallSummary) (w : List (Int × Int)) :
     checkSpillCallSummary callerSp (callerSp + 4096) callerEnv postEnv dst? args summary w =
@@ -578,9 +649,10 @@ private theorem checkSpillCallSummary_shift (callerSp : Int) (callerEnv postEnv 
 private theorem stepSpillStmtWith_plain_check {acc cert u spLo spHi stackAllocBytes st s st'}
     (hNS : ∀ d sym a, s ≠ .syscall d sym a) (hNC : ∀ d l a, s ≠ .call d l a)
     (hStep : stepSpillStmtWith acc cert u spLo spHi stackAllocBytes st s = some st') :
-    checkSpillStmtRange spLo spHi cert.frameLo stackAllocBytes st.1 st'.1 s cert.useAccWalk = true ∧
-    acc u spLo spHi stackAllocBytes st.1 st.2 s = true ∧
-    st'.2 = writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2 s := by
+    checkSpillStmtRange spLo spHi cert.frameLo stackAllocBytes st.1 st'.1 s cert.useAccWalk st.2.2 = true ∧
+    acc u spLo spHi stackAllocBytes st.1 st.2.1 s = true ∧
+    st'.2.1 = writtenAfterStmt spLo spHi cert.frameLo stackAllocBytes st.1 st.2.1 s ∧
+    st'.2.2 = spillStmtClean spLo spHi st.1 s st.2.2 := by
   cases s
   all_goals try exact absurd rfl (hNS _ _ _)
   all_goals try exact absurd rfl (hNC _ _ _)
@@ -588,45 +660,35 @@ private theorem stepSpillStmtWith_plain_check {acc cert u spLo spHi stackAllocBy
   all_goals split at hStep
   all_goals try contradiction
   all_goals cases hStep
-  all_goals exact ⟨(Bool.and_eq_true _ _ |>.mp ‹_›).1, (Bool.and_eq_true _ _ |>.mp ‹_›).2, rfl⟩
-private theorem stepSpillStmtWith_syscall_none {acc cert u spLo spHi sa st dst sym args midSt rest postSt}
-    {walk? : Option SpillWalkSpec} (hWalk : walk?.isSome = cert.useAccWalk)
+  all_goals exact ⟨(Bool.and_eq_true _ _ |>.mp ‹_›).1, (Bool.and_eq_true _ _ |>.mp ‹_›).2, rfl, rfl⟩
+private theorem stepSpillStmtWith_syscall {acc cert u spLo spHi sa st dst sym args midSt rest postSt}
     (hStep : stepSpillStmtWith acc cert u spLo spHi sa st (.syscall dst sym args) = some midSt)
     (hRest : runSpillStmtsWith acc cert u spLo spHi sa midSt rest = some postSt) :
-    walk? = none ∧
     runSpillStmtsWith acc cert u spLo spHi sa
-      (Option.casesOn (motive := fun _ => SpillEnv) dst st.1 (fun d => st.1.set d .unknown),
-        writtenAfterStmt spLo spHi cert.frameLo sa st.1 st.2 (.syscall dst sym args))
+      (syscallPostEnv cert.useAccWalk st.1 dst,
+        writtenAfterStmt spLo spHi cert.frameLo sa st.1 st.2.1 (.syscall dst sym args),
+        if cert.useAccWalk then false else st.2.2)
       rest = some postSt := by
-  cases walk? with
-  | none =>
-    have hUW : cert.useAccWalk = false := hWalk.symm
-    simp only [stepSpillStmtWith, hUW, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hStep
-    cases dst
-    all_goals exact ⟨rfl, hStep ▸ hRest⟩
-  | some _ =>
-    have hUW : cert.useAccWalk = true := hWalk.symm
-    simp only [stepSpillStmtWith, hUW, ↓reduceIte] at hStep
-    cases hStep
+  simp only [stepSpillStmtWith, Option.some.injEq] at hStep
+  exact hStep ▸ hRest
 private def RetModelsOpt (walk? : Option SpillWalkSpec) (sp frameLo : Int)
-    (v : SpillVal) (rv : UInt64) (mem : UInt64 → UInt8) : Prop :=
+    (v : SpillVal) (rv : UInt64) (_mem : UInt64 → UInt8) : Prop :=
   match walk? with
   | none => v.Models sp frameLo rv
-  | some ws =>
-      (∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → mem a = ws.initMem a) ∧
-      ∃ kr ≤ ws.accs.length, v.ModelsWalk ws kr sp frameLo rv
+  | some ws => ∃ kr ≤ ws.accs.length, v.ModelsWalk ws kr sp frameLo rv
 private theorem stepSpillStmtWith_call_sound {acc fcert cert p} {x : Input}
     {u d : Nat} {spLo spHi : Int} {stackAllocBytes : Nat} {f : Func} {b : Block}
-    {preSt postSt : SpillEnv × List (Int × Int)} {dst? : Option VReg} {fnLabel : String}
+    {preSt postSt : SpillEnv × List (Int × Int) × Bool} {dst? : Option VReg} {fnLabel : String}
     {args : Array VReg} {ir : IRState} {hf : Func}
-    (walk? : Option SpillWalkSpec := none)
+    (walk? : Option SpillWalkSpec := none) (hWalk : walk?.isSome = cert.useAccWalk)
+    {accClean : Bool}
     (hLay : checkFrameLayout fcert p = true)
     (hProg : checkSpillProgWith acc fcert.maxDepth x.initStackSp.toNat cert p = true)
     (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
     (hu : u ∈ reachNodesAtDepth p d) (hFu : funcOfNode p u = some f)
     (hb : b ∈ f.blocks.toList) (hs : Stmt.call dst? fnLabel args ∈ b.stmts.toList)
     (hSpD : ir.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d)
-    (hMod : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk?)
+    (hMod : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk? accClean)
     (hStep : stepSpillStmtWith acc cert u spLo spHi stackAllocBytes preSt (.call dst? fnLabel args) = some postSt)
     (hFind : findHelper? p.helpers.toList fnLabel = some hf) :
     ∃ idx hfc e0, findHelperIdx? p.helpers.toList fnLabel = some idx ∧
@@ -639,14 +701,19 @@ private theorem stepSpillStmtWith_call_sound {acc fcert cert p} {x : Input}
         (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth (idx + 1))).2 ∧
       (ir.stackPtr + 4096).toNat = ir.stackPtr.toNat + 4096 ∧
       (ir.stackPtr + 4096).toNat = x.initStackSp.toNat + 4096 * (d + 1) ∧
-      postSt.2 = writtenAfterCall hfc.summary.calleeWrites preSt.2 ∧
+      postSt.2.1 = writtenAfterCall hfc.summary.calleeWrites preSt.2.1 ∧
+      postSt.2.2 = (if cert.useAccWalk then false else preSt.2.2) ∧
       SpillEnvModels ((ir.stackPtr + 4096).toNat : Int) cert.frameLo e0
         (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096) ir.rodataBase ir.rodataBytes)
-        walk? ∧
+        walk? (!cert.useAccWalk || 0 ∈ computeWalkCleanBlocks acc cert (idx + 1)
+          (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth (idx + 1))).1
+          (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth (idx + 1))).2 hfc hf) ∧
       (∀ rv mem', RetModelsOpt walk? ((ir.stackPtr + 4096).toNat : Int) cert.frameLo
           hfc.summary.calleeRetVal rv mem' →
-        SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo postSt.1 (retState ir dst? rv mem') walk?) ∧
-      checkSpillCallSummary 0 4096 preSt.1 postSt.1 dst? args hfc.summary preSt.2 = true ∧
+        SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo postSt.1 (retState ir dst? rv mem') walk?
+          (if cert.useAccWalk then false else preSt.2.2)) ∧
+      checkSpillCallSummary 0 4096 preSt.1 (callPostEnv preSt.1 dst? hfc.summary.calleeRetVal)
+        dst? args hfc.summary preSt.2.1 = true ∧
       writtenLe hfc.summary.calleeInit (blockWritten hfc 0) = true ∧
       acc u spLo spHi stackAllocBytes preSt.1
         (hfc.summary.calleeWrites.map (fun iv => (iv.1 + 4096, iv.2 + 4096))) (.call dst? fnLabel args) = true ∧
@@ -668,7 +735,12 @@ private theorem stepSpillStmtWith_call_sound {acc fcert cert p} {x : Input}
     cases hMem
   obtain ⟨_, hLook', hFuncH⟩ := (checkSpillProgWith_parts hProg).2.2.2 idx hf hGet hNe
   cases (hLblEq ▸ hLook : lookupKey cert.helpers hf.labelPrefix = some hfc).symm.trans hLook'
-  obtain ⟨hParamsEq, hInitLe, ⟨e0, hBlk0, hLe0⟩, _, hWritesBd⟩ := checkSpillFuncWith_parts hFuncH
+  obtain ⟨hParamsEq, hInitLe, ⟨e0, hBlk0, hLe0⟩, _, hWritesBd, _⟩ := checkSpillFuncWith_parts hFuncH
+  have hCleanFalse : ∀ hW : cert.useAccWalk = true,
+      (!cert.useAccWalk || 0 ∈ computeWalkCleanBlocks acc cert (idx + 1)
+        (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth (idx + 1))).1
+        (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth (idx + 1))).2 hfc hf) = false :=
+    fun hW => by simp [computeWalkCleanBlocks, hW]
   have hStackHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have hSpNat : ir.stackPtr.toNat = x.initStackSp.toNat + 4096 * d := hSpD ▸ sp_4096_toNat (by omega)
   have hSpCalNat : (ir.stackPtr + 4096).toNat = x.initStackSp.toNat + 4096 * (d + 1) := by
@@ -678,12 +750,12 @@ private theorem stepSpillStmtWith_call_sound {acc fcert cert p} {x : Input}
     rw [hSpCalNat, hSpNat, Nat.mul_add, Nat.mul_one, Nat.add_assoc]
   have hBdV := nodeSpBounds_mem (initStackSp := x.initStackSp.toNat) (depthsOfNode_mem hd1 hReachV)
   have hShift : checkSpillCallSummary (ir.stackPtr.toNat : Int) ((ir.stackPtr.toNat : Int) + 4096)
-      preSt.1 (callPostEnv preSt.1 dst? hfc.summary.calleeRetVal) dst? args hfc.summary preSt.2 = true := by
+      preSt.1 (callPostEnv preSt.1 dst? hfc.summary.calleeRetVal) dst? args hfc.summary preSt.2.1 = true := by
     rw [checkSpillCallSummary_shift]
     exact hCond
-  have hC := spillEnv_le_sound_walk _ _ _ e0 _ walk? hLe0
+  have hC := spillEnv_le_sound_walk _ _ _ e0 _ walk? false hLe0
     (spillCall_sound_walk (ir.stackPtr.toNat : Int) ((ir.stackPtr.toNat : Int) + 4096) cert.frameLo preSt.1 _
-      dst? args hfc.summary ir (ir.stackPtr + 4096) preSt.2 walk? hMod (by omega) hShift)
+      dst? args hfc.summary ir (ir.stackPtr + 4096) preSt.2.1 walk? accClean hMod (by omega) hShift)
   have hIntEq : ((x.initStackSp.toNat + 4096 * (d + 1) : Nat) : Int) =
       (x.initStackSp.toNat : Int) + 4096 * (d : Int) + 4096 := by omega
   have hSpInt : ((x.initStackSp.toNat + 4096 * d : Nat) : Int) + 4096 =
@@ -692,55 +764,87 @@ private theorem stepSpillStmtWith_call_sound {acc fcert cert p} {x : Input}
     rw [hSpCalNat, hSpNat, hIntEq, hSpInt]
   have hCallModels : SpillEnvModels ((ir.stackPtr + 4096).toNat : Int) cert.frameLo e0
       (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096) ir.rodataBase ir.rodataBytes)
-      walk? := by
+      walk? (!cert.useAccWalk || 0 ∈ computeWalkCleanBlocks acc cert (idx + 1)
+        (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth (idx + 1))).1
+        (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth (idx + 1))).2 hfc hf) := by
     unfold enterCallState at hC
     rw [hParamsEq, hSpNat, hSpInt] at hC
     rw [hSpCalNat, hIntEq]
-    exact hC
+    cases hW : cert.useAccWalk
+    · rw [hW] at hWalk
+      cases walk? with
+      | none => simpa [SpillEnvModels, initFuncIRState, hW] using hC
+      | some ws => exact Bool.noConfusion hWalk
+    · simpa [initFuncIRState, computeWalkCleanBlocks, hW] using hC
+  have hRetEq : ∀ rv mem', returnToCallerState ir dst? rv mem' = retState ir dst? rv mem' := fun rv mem' => by
+    cases dst?
+    all_goals rfl
   exact ⟨idx, hfc, e0, hIdx, hGet, hEdge, hReachV, hd1, hLblEq ▸ hLook, hBlk0,
-    by omega, by omega, hSpCalInc, hSpCalNat, rfl, hCallModels,
+    by omega, by omega, hSpCalInc, hSpCalNat, rfl, rfl, hCallModels,
     fun rv mem' hRet => by
       cases walk? with
       | none =>
-        exact spillReturn_sound_walk (ir.stackPtr.toNat : Int) ((ir.stackPtr.toNat : Int) + 4096)
-          cert.frameLo cert.frameLo preSt.1 _ dst? args hfc.summary ir rv mem' preSt.2 none
-          (Int.le_refl _) hMod (hCalSpEq ▸ hRet) (fun _ h => nomatch h) hShift
+        have hRes := spillReturn_sound_walk (ir.stackPtr.toNat : Int) ((ir.stackPtr.toNat : Int) + 4096)
+          cert.frameLo cert.frameLo preSt.1 _ dst? args hfc.summary ir rv mem' preSt.2.1 none accClean
+          (Int.le_refl _) hMod (hCalSpEq ▸ hRet) hShift
+        have hW : cert.useAccWalk = false := hWalk.symm
+        simpa [SpillEnvModels, hW, hRetEq] using hRes
       | some ws =>
-        obtain ⟨hMemR, kr, hkr, hRW⟩ := hRet
-        exact spillReturn_sound_walk (ir.stackPtr.toNat : Int) ((ir.stackPtr.toNat : Int) + 4096)
-          cert.frameLo cert.frameLo preSt.1 _ dst? args hfc.summary ir rv mem' preSt.2 (some ws)
-          (Int.le_refl _) hMod ⟨kr, hkr, hCalSpEq ▸ hRW⟩
-          (fun _ hEq => by
-            cases hEq
-            exact hMemR) hShift,
+        have hW : cert.useAccWalk = true := hWalk.symm
+        obtain ⟨kr, hkr, hRW⟩ := hRet
+        have hRes := spillReturn_sound_walk (ir.stackPtr.toNat : Int) ((ir.stackPtr.toNat : Int) + 4096)
+          cert.frameLo cert.frameLo preSt.1 _ dst? args hfc.summary ir rv mem' preSt.2.1 (some ws)
+          accClean (Int.le_refl _) hMod ⟨kr, hkr, hCalSpEq ▸ hRW⟩ hShift
+        simpa [hW, hRetEq] using hRes,
     hCond, hInitLe, hAcc, hWritesBd⟩
-private theorem checkEdgeTo_sound {sp frameLo : Int} {fc : SpillFuncCert} {blocks : Array Block}
-    {srcEnv : SpillEnv} {srcW : List (Int × Int)} {tgt : BlockId} {args : Array VReg} {tb : Block}
-    {ir : IRState} {D : Ptr → Prop}
+private theorem checkEdgeTo_sound {sp frameLo : Int} {cleanSet : List BlockId}
+    {fc : SpillFuncCert} {blocks : Array Block}
+    {srcEnv : SpillEnv} {srcW : List (Int × Int)} {srcClean : Bool}
+    {tgt : BlockId} {args : Array VReg} {tb : Block} {ir : IRState} {D : Ptr → Prop}
     {walk? : Option SpillWalkSpec} {useWalk : Bool} (hWalk : walk?.isSome = useWalk)
-    (hEdge : checkEdgeTo fc blocks srcEnv srcW tgt args useWalk = true)
+    (hEdge : checkEdgeTo cleanSet fc blocks srcEnv srcW srcClean tgt args useWalk = true)
     (hFind : findBlock? blocks.toList tgt = some tb)
-    (hMod : SpillEnvModels sp frameLo srcEnv ir walk?)
+    (hMod : SpillEnvModels sp frameLo srcEnv ir walk? srcClean)
     (hW : SpillWrittenModels D ir.stackPtr srcW) :
     ∃ tgtEnv, lookupKey fc.blocks tgt = some tgtEnv ∧
-      SpillEnvModels sp frameLo tgtEnv (bindBlockParams tb.params args ir) walk? ∧
+      SpillEnvModels sp frameLo tgtEnv (bindBlockParams tb.params args ir) walk?
+        (!useWalk || tgt ∈ cleanSet) ∧
       SpillWrittenModels D (bindBlockParams tb.params args ir).stackPtr (blockWritten fc tgt) := by
   simp only [checkEdgeTo, hFind] at hEdge
   cases hLook : lookupKey fc.blocks tgt with
   | none => simp [hLook] at hEdge
   | some tgtEnv =>
-    simp only [hLook, Bool.and_eq_true] at hEdge
-    refine ⟨tgtEnv, rfl, spillBlockEntry_sound_walk _ _ _ _ _ _ _ walk? useWalk hWalk hMod hEdge.1, ?_⟩
-    simpa only [LowerProofs.bindBlockParams, bindParallelVals_stackPtr] using writtenLe_sound hEdge.2 hW
-private theorem checkSpillTerm_jump {sp frameLo : Int} {fc : SpillFuncCert} {blocks : Array Block}
-    {exitSt : SpillEnv × List (Int × Int)} {t : Term} {ir : IRState} {tgt : BlockId} {args : Array VReg}
-    {tb : Block} {D : Ptr → Prop}
+    simp only [hLook, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at hEdge
+    cases walk? with
+    | none =>
+      have hUW : useWalk = false := hWalk.symm
+      subst hUW
+      refine ⟨tgtEnv, rfl, spillBlockEntry_sound _ _ _ _ _ _ _ hMod hEdge.1.2, ?_⟩
+      simpa only [LowerProofs.bindBlockParams, bindParallelVals_stackPtr] using writtenLe_sound hEdge.2 hW
+    | some ws =>
+      have hUW : useWalk = true := hWalk.symm
+      subst hUW
+      have hClean : (!true || tgt ∈ cleanSet) = true → srcClean = true := fun hTgt => by
+        have hOr := hEdge.1.1.2
+        simp_all
+      have hNoWalk : (!true || tgt ∈ cleanSet) = false → tgtEnv.hasWalk = false := fun hF => by
+        have hOr := hEdge.1.1.1
+        simp_all
+      refine ⟨tgtEnv, rfl, spillBlockEntry_sound_walk _ _ _ _ _ _ _ (some ws) true
+        srcClean (!true || tgt ∈ cleanSet) rfl hClean hNoWalk hMod hEdge.1.2, ?_⟩
+      simpa only [LowerProofs.bindBlockParams, bindParallelVals_stackPtr] using writtenLe_sound hEdge.2 hW
+private theorem checkSpillTerm_jump {sp frameLo : Int} {cleanSet : List BlockId}
+    {fc : SpillFuncCert} {blocks : Array Block}
+    {exitSt : SpillEnv × List (Int × Int) × Bool} {t : Term} {ir : IRState}
+    {tgt : BlockId} {args : Array VReg} {tb : Block} {D : Ptr → Prop}
     {walk? : Option SpillWalkSpec} {useWalk : Bool} (hWalk : walk?.isSome = useWalk)
-    (hTerm : checkSpillTerm fc blocks exitSt t useWalk = true) (hMod : SpillEnvModels sp frameLo exitSt.1 ir walk?)
-    (hW : SpillWrittenModels D ir.stackPtr exitSt.2)
+    (hTerm : checkSpillTerm cleanSet fc blocks exitSt t useWalk = true)
+    (hMod : SpillEnvModels sp frameLo exitSt.1 ir walk? exitSt.2.2)
+    (hW : SpillWrittenModels D ir.stackPtr exitSt.2.1)
     (hEval : evalIRTerm t ir = .jump tgt args) (hFind : findBlock? blocks.toList tgt = some tb) :
     ∃ tgtEnv, lookupKey fc.blocks tgt = some tgtEnv ∧
-      SpillEnvModels sp frameLo tgtEnv (bindBlockParams tb.params args ir) walk? ∧
+      SpillEnvModels sp frameLo tgtEnv (bindBlockParams tb.params args ir) walk?
+        (!useWalk || tgt ∈ cleanSet) ∧
       SpillWrittenModels D (bindBlockParams tb.params args ir).stackPtr (blockWritten fc tgt) := by
   cases t
   all_goals simp only [evalIRTerm] at hEval
@@ -752,21 +856,21 @@ private theorem checkSpillTerm_jump {sp frameLo : Int} {fc : SpillFuncCert} {blo
   all_goals obtain ⟨rfl, rfl⟩ := IRTermResult.jump.inj hEval
   all_goals rename_i hCond
   · exact checkEdgeTo_sound hWalk hTerm.1 hFind
-      (spillRefineBranch_sound_walk sp frameLo exitSt.1 _ ir true walk? useWalk hWalk hMod hCond) hW
+      (spillRefineBranch_sound_walk sp frameLo exitSt.1 _ ir true walk? useWalk exitSt.2.2 hWalk hMod hCond) hW
   · exact checkEdgeTo_sound hWalk hTerm.2 hFind
-      (spillRefineBranch_sound_walk sp frameLo exitSt.1 _ ir false walk? useWalk hWalk hMod
+      (spillRefineBranch_sound_walk sp frameLo exitSt.1 _ ir false walk? useWalk exitSt.2.2 hWalk hMod
         (Bool.eq_false_iff.mpr hCond)) hW
   · exact checkEdgeTo_sound hWalk hTerm.1 hFind
-      (spillRefineBranch_sound_walk sp frameLo exitSt.1 _ ir true walk? useWalk hWalk hMod hCond) hW
+      (spillRefineBranch_sound_walk sp frameLo exitSt.1 _ ir true walk? useWalk exitSt.2.2 hWalk hMod hCond) hW
   · exact checkEdgeTo_sound hWalk hTerm.2 hFind
-      (spillRefineBranch_sound_walk sp frameLo exitSt.1 _ ir false walk? useWalk hWalk hMod
+      (spillRefineBranch_sound_walk sp frameLo exitSt.1 _ ir false walk? useWalk exitSt.2.2 hWalk hMod
         (Bool.eq_false_iff.mpr hCond)) hW
   · exact checkEdgeTo_sound hWalk hTerm.1 hFind
-      (spillRefineBranch_sound_walk sp frameLo exitSt.1 _ ir true walk? useWalk hWalk hMod hCond) hW
+      (spillRefineBranch_sound_walk sp frameLo exitSt.1 _ ir true walk? useWalk exitSt.2.2 hWalk hMod hCond) hW
   · exact checkEdgeTo_sound hWalk hTerm.2 hFind
-      (spillRefineBranch_sound_walk sp frameLo exitSt.1 _ ir false walk? useWalk hWalk hMod
+      (spillRefineBranch_sound_walk sp frameLo exitSt.1 _ ir false walk? useWalk exitSt.2.2 hWalk hMod
         (Bool.eq_false_iff.mpr hCond)) hW
-private abbrev BlocksSoundWith {σ : Type} (_acc : AccessFn) (fcert : FrameLayoutCert)
+private abbrev BlocksSoundWith {σ : Type} (acc : AccessFn) (fcert : FrameLayoutCert)
     (x : Input) (cert : SpillProgCert) (p : Program) (sys : IRSyscallSem σ)
     (walk? : Option SpillWalkSpec) (fuel : Nat) : Prop :=
   ∀ u d hf hfc bid entryEnv ir env rv mem' env',
@@ -775,7 +879,10 @@ private abbrev BlocksSoundWith {σ : Type} (_acc : AccessFn) (fcert : FrameLayou
       lookupKey cert.helpers hf.labelPrefix = some hfc) →
     ir.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d →
     lookupKey hfc.blocks bid = some entryEnv →
-    SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo entryEnv ir walk? →
+    SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo entryEnv ir walk?
+      (!cert.useAccWalk || bid ∈ computeWalkCleanBlocks acc cert u
+        (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth u)).1
+        (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth u)).2 hfc hf) →
     evalIRProgBlocks p sys hf fuel bid ir env = .halted rv mem' env' →
     RetModelsOpt walk? (ir.stackPtr.toNat : Int) cert.frameLo hfc.summary.calleeRetVal rv mem'
 private theorem calIr_stackPtr {ir : IRState} {x : Input} {d : Nat}
@@ -791,8 +898,10 @@ private theorem calIr_stackPtr {ir : IRState} {x : Input} {d : Nat}
 private theorem call_ret_env_sound {σ : Type} {acc fcert cert p} {x : Input}
     {sys : IRSyscallSem σ} {walk? : Option SpillWalkSpec} {fuel u d : Nat} {spLo spHi : Int} {sa : Nat}
     {f : Func} {b : Block}
-    {preSt postSt : SpillEnv × List (Int × Int)} {dst? : Option VReg} {fnLabel : String}
+    {preSt postSt : SpillEnv × List (Int × Int) × Bool} {dst? : Option VReg} {fnLabel : String}
     {args : Array VReg} {ir : IRState} {env : σ} {hf : Func} {rv : UInt64} {mem' : Ptr → UInt8} {env' : σ}
+    {accClean : Bool}
+    (hWalk : walk?.isSome = cert.useAccWalk)
     (hLay : checkFrameLayout fcert p = true)
     (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
     (hProg : checkSpillProgWith acc fcert.maxDepth x.initStackSp.toNat cert p = true)
@@ -800,17 +909,17 @@ private theorem call_ret_env_sound {σ : Type} {acc fcert cert p} {x : Input}
     (hu : u ∈ reachNodesAtDepth p d) (hFu : funcOfNode p u = some f)
     (hb : b ∈ f.blocks.toList) (hs : Stmt.call dst? fnLabel args ∈ b.stmts.toList)
     (hSpD : ir.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d)
-    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk?)
+    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk? accClean)
     (hStep : stepSpillStmtWith acc cert u spLo spHi sa preSt (.call dst? fnLabel args) = some postSt)
     (hFind : findHelper? p.helpers.toList fnLabel = some hf)
     (hCall : evalIRProgBlocks p sys hf fuel 0
       (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096) ir.rodataBase ir.rodataBytes)
       env = .halted rv mem' env') :
     SpillEnvModels ((retState ir dst? rv mem').stackPtr.toNat : Int) cert.frameLo postSt.1
-      (retState ir dst? rv mem') walk? ∧
+      (retState ir dst? rv mem') walk? (if cert.useAccWalk then false else preSt.2.2) ∧
     (retState ir dst? rv mem').stackPtr = ir.stackPtr := by
-  obtain ⟨idx, hfc, e0, _, hGet, _, hRV, hd1, hLook, hBlk0, _, _, _, _, _, hCM, hRF, _, _, _, _⟩ :=
-    stepSpillStmtWith_call_sound walk? hLay hProg hSpHi hu hFu hb hs hSpD hPre hStep hFind
+  obtain ⟨idx, hfc, e0, _, hGet, _, hRV, hd1, hLook, hBlk0, _, _, _, _, _, _, hCM, hRF, _, _, _, _⟩ :=
+    stepSpillStmtWith_call_sound walk? hWalk hLay hProg hSpHi hu hFu hb hs hSpD hPre hStep hFind
   let calIr := initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
     ir.rodataBase ir.rodataBytes
   have ⟨hCalSp0, hCalSp⟩ := calIr_stackPtr hSpD hf (args.toList.map ir.vregs) ir.mem
@@ -828,13 +937,14 @@ private theorem evalIRProgStmts_spill_step_with {σ : Type} {acc : AccessFn} {fc
     (hBlocksIH : BlocksSoundWith acc fcert x cert p sys walk? fuel)
     {u d : Nat} {f : Func} {b : Block} (hu : u ∈ reachNodesAtDepth p d) (hFu : funcOfNode p u = some f)
     (hb : b ∈ f.blocks.toList) {spLo spHi : Int} {ss : List Stmt} (hSub : ∀ s ∈ ss, s ∈ b.stmts.toList)
-    {preSt postSt : SpillEnv × List (Int × Int)} {ir ir' : IRState} {env env' : σ}
+    {preSt postSt : SpillEnv × List (Int × Int) × Bool} {ir ir' : IRState} {env env' : σ}
     (hLo : spLo ≤ (ir.stackPtr.toNat : Int)) (hHi : (ir.stackPtr.toNat : Int) ≤ spHi)
     (hSpD : ir.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d)
     (hRun : runSpillStmtsWith acc cert u spLo spHi f.stackAllocBytes preSt ss = some postSt)
-    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk?)
+    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk? preSt.2.2)
     (hEval : evalIRProgBlocks.evalIRProgStmts p sys fuel ss ir env = some (ir', env')) :
-    SpillEnvModels (ir'.stackPtr.toNat : Int) cert.frameLo postSt.1 ir' walk? ∧ ir'.stackPtr = ir.stackPtr := by
+    SpillEnvModels (ir'.stackPtr.toNat : Int) cert.frameLo postSt.1 ir' walk? postSt.2.2 ∧
+    ir'.stackPtr = ir.stackPtr := by
   induction ss generalizing preSt ir env with
   | nil => rw [evalIRProgStmts_nil] at hEval
            cases hEval
@@ -849,10 +959,10 @@ private theorem evalIRProgStmts_spill_step_with {σ : Type} {acc : AccessFn} {fc
       split at hEval
       all_goals try contradiction
       rename_i rv1 mem1 env1 hSys
-      obtain ⟨rfl, hRest'⟩ := stepSpillStmtWith_syscall_none hWalk hStep hRest
+      have hRest' := stepSpillStmtWith_syscall hStep hRest
       have hSpRet := (retState_fields ir dst rv1 mem1).1
       have hIH := ih hTail (hSpRet ▸ hLo) (hSpRet ▸ hHi) (hSpRet.trans hSpD) hRest'
-        (hSpRet ▸ spillEnvModels_syscall hPre) hEval
+        (hSpRet ▸ spillEnvModels_syscall_walk hWalk hPre) hEval
       exact ⟨hIH.1, hIH.2.trans hSpRet⟩
     | call dst fnLabel args =>
       dsimp only at hEval
@@ -864,21 +974,28 @@ private theorem evalIRProgStmts_spill_step_with {σ : Type} {acc : AccessFn} {fc
       split at hEval
       all_goals try contradiction
       rename_i rv mem' env1 hCall
-      obtain ⟨hRet, hSpRet⟩ := call_ret_env_sound hLay hSpHi hProg hBlocksIH hu hFu hb
+      obtain ⟨hRet, hSpRet⟩ := call_ret_env_sound hWalk hLay hSpHi hProg hBlocksIH hu hFu hb
         (hSub _ (List.mem_cons_self ..)) hSpD hPre hStep hFind hCall
-      have hIH := ih hTail (hSpRet ▸ hLo) (hSpRet ▸ hHi) (hSpRet.trans hSpD) hRest hRet hEval
+      have hCalClean : midSt.2.2 = (if cert.useAccWalk then false else preSt.2.2) := by
+        obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hCF, _, _, _, _, _, _⟩ :=
+          stepSpillStmtWith_call_sound walk? hWalk hLay hProg hSpHi hu hFu hb
+            (hSub _ (List.mem_cons_self ..)) hSpD hPre hStep hFind
+        exact hCF
+      have hIH := ih hTail (hSpRet ▸ hLo) (hSpRet ▸ hHi) (hSpRet.trans hSpD) hRest
+        (hCalClean ▸ hRet) hEval
       exact ⟨hIH.1, hIH.2.trans hSpRet⟩
     | _ =>
       dsimp only at hEval
       split at hEval
       all_goals try contradiction
       rename_i ir1 hS
-      have ⟨hChk, _, _⟩ := stepSpillStmtWith_plain_check (fun _ _ _ h => by cases h)
+      have ⟨hChk, _, _, hCleanEq⟩ := stepSpillStmtWith_plain_check (fun _ _ _ h => by cases h)
         (fun _ _ _ h => by cases h) hStep
       have hSp1 := evalIRStmt_sp _ ir ir1 hS
       have hIH := ih hTail (hSp1 ▸ hLo) (hSp1 ▸ hHi) (hSp1.trans hSpD) hRest
-        (hSp1 ▸ spillTransferRange_sound_walk (ir.stackPtr.toNat : Int) spLo spHi cert.frameLo
-          f.stackAllocBytes preSt.1 midSt.1 _ ir ir1 walk? cert.useAccWalk hWalk hLo hHi hPre hS hChk) hEval
+        (hSp1 ▸ hCleanEq ▸ spillTransferRange_sound_walk (ir.stackPtr.toNat : Int) spLo spHi cert.frameLo
+          f.stackAllocBytes preSt.1 midSt.1 _ ir ir1 walk? cert.useAccWalk preSt.2.2 hWalk hLo hHi
+          hPre hS hChk) hEval
       exact ⟨hIH.1, hIH.2.trans hSp1⟩
 private theorem evalIRProgBlocks_spill_sound_with {σ : Type} {acc fcert cert p} {x : Input}
     {sys : IRSyscallSem σ} {walk? : Option SpillWalkSpec}
@@ -904,7 +1021,7 @@ private theorem evalIRProgBlocks_spill_sound_with {σ : Type} {acc fcert cert p}
     have hStackHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
     have hSpNat : ir.stackPtr.toNat = x.initStackSp.toNat + 4096 * d := hSpD ▸ sp_4096_toNat (by omega)
     have hBd := nodeSpBounds_mem (initStackSp := x.initStackSp.toNat) (depthsOfNode_mem hd hu)
-    obtain ⟨exitSt, hRun, hTermChk⟩ := checkSpillBlockWith_at hFuncH hFind hBlkEnv
+    obtain ⟨_, exitSt, hRun, hTermChk⟩ := checkSpillBlockWith_at hFuncH hFind hBlkEnv
     have ⟨hExitMod, hSp1⟩ := evalIRProgStmts_spill_step_with hWalk hLay hSpHi hProg ih hu hFu
       (List.mem_of_find?_eq_some hFind) (fun _ h => h) (hSpNat ▸ hBd.1) (hSpNat ▸ hBd.2) hSpD
       hRun hMod hStmts
@@ -923,8 +1040,8 @@ private theorem evalIRProgBlocks_spill_sound_with {σ : Type} {acc fcert cert p}
         exact spillVal_le_sound _ _ (exitSt.1.get _) hfc.summary.calleeRetVal (ir1.vregs _)
           hLeRet ((hSp1 ▸ hExitMod).2 _)
       | some ws =>
-        obtain ⟨hMem, k, hk, hRegs⟩ := (hSp1 ▸ hExitMod).2
-        exact ⟨hMem, k, hk, spillVal_le_sound_walk ws k _ _ (exitSt.1.get _)
+        obtain ⟨_, _, k, hk, hRegs⟩ := (hSp1 ▸ hExitMod).2
+        exact ⟨k, hk, spillVal_le_sound_walk ws k _ _ (exitSt.1.get _)
           hfc.summary.calleeRetVal (ir1.vregs _) hLeRet (hRegs _)⟩
     · cases hEval
     · rename_i tgt args hTerm
@@ -991,54 +1108,64 @@ private theorem spillPtrBelowAccLo_shift_isWalk {spHi spLo : Int} {pv : SpillVal
     change false = true at hW
     exact Bool.noConfusion hW
 private theorem writtenAfterStmt_store_walk (D : UInt64 → Prop) (sp spLo spHi frameLo : Int) (sa : Nat)
-    (env postEnv : SpillEnv) (w : List (Int × Int)) (s : Stmt) (ir ir' : IRState)
+    (env : SpillEnv) (w : List (Int × Int)) (s : Stmt) (ir ir' : IRState)
     (ws : SpillWalkSpec) (k : Nat) (sz : MemSize) (b : VReg) (o : Int16)
     (hEqS : (∃ v, s = .store sz b o v) ∨ (∃ imm, s = .storeImm sz b o imm))
     (hLo : spLo ≤ sp) (hHi : sp ≤ spHi) (hSp : (ir.stackPtr.toNat : Int) = sp)
     (hRegs : ∀ r : VReg, (env.get r).ModelsWalk ws k sp frameLo (ir.vregs r))
-    (hChk : checkSpillStmtRange spLo spHi frameLo sa env postEnv s true = true)
     (hW : SpillWrittenModels D ir.stackPtr w) (hEval : evalIRStmt s ir = some ir') :
     SpillWrittenModels (ProgramRefinement.stmtNextDirty D ir s) ir'.stackPtr
       (writtenAfterStmt spLo spHi frameLo sa env w s) := by
-  have hStr : 0 < rodataStride sz := by
-    cases sz
-    all_goals decide
-  have hBelow : spillPtrBelowAccLo spHi (spillShiftAddrRange spLo spHi (env.get b) o) (rodataStride sz) = true := by
+  by_cases hWalkB : (env.get b).isWalk = true
+  · have hNotStack : ∀ n, writtenInsertVal spLo spHi (spillShiftAddrRange spLo spHi (env.get b) o) n w = w := by
+      intro n
+      generalize hP : env.get b = pv at hWalkB ⊢
+      cases pv with
+      | accWalk next kind =>
+        cases next
+        · dsimp only [spillShiftAddrRange]
+          split
+          all_goals split
+          all_goals simp [writtenInsertVal, spillAddr]
+        · simp [spillShiftAddrRange, writtenInsertVal, spillAddr]
+      | accWalkOff _ _ | accIdx _ _ _ | accDupByte | accWalkDataLen | accWalkStride _ | accCount =>
+        simp [spillShiftAddrRange, writtenInsertVal, spillAddr]
+      | _ => exact Bool.noConfusion hWalkB
+    have hSub : ∀ a, ProgramRefinement.stmtNextDirty D ir s a → D a :=
+      fun _ => ProgramRefinement.stmtNextDirty_sub D ir _
+    have hSp' := ProgramBlockRefinement.evalIRStmt_sp s ir ir' hEval
     rcases hEqS with ⟨v, rfl⟩ | ⟨imm, rfl⟩
-    all_goals exact (Bool.and_eq_true _ _ |>.mp (Bool.and_eq_true _ _ |>.mp hChk).1).2
-  have hBMod : (env.get b).Models sp frameLo (ir.vregs b) := by
-    have hB := hRegs b
-    generalize env.get b = pv at hB hBelow ⊢
-    have hNW : pv.isWalk = false := by
-      cases hWT : pv.isWalk
-      · rfl
-      · exact absurd hWT (fun hT => spillPtrBelowAccLo_shift_isWalk hStr hT hBelow)
-    cases pv
-    all_goals simp_all [SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.ModelsWalk]
-  have hEnv1 : SpillEnvModels sp frameLo ⟨[(b, env.get b)]⟩ ir := ⟨hSp, fun r => by
-    by_cases hrb : r = b
-    · subst hrb
-      simpa [SpillEnv.get, SpillEnv.getList] using hBMod
-    · simp [SpillEnv.get, SpillEnv.getList, beq_false_of_ne (Ne.symm hrb), SpillVal.Models, spillAddr]⟩
-  rcases hEqS with ⟨v, rfl⟩ | ⟨imm, rfl⟩
-  · have hEqW : writtenAfterStmt spLo spHi frameLo sa env w (.store sz b o v) =
-        writtenAfterStmt spLo spHi frameLo sa ⟨[(b, env.get b)]⟩ w (.store sz b o v) := by
-      simp [writtenAfterStmt, SpillEnv.get, SpillEnv.getList]
-    rw [hEqW]
-    exact writtenAfterStmt_sound D sp spLo spHi frameLo sa ⟨[(b, env.get b)]⟩ w
-      (.store sz b o v) ir ir' hLo hHi hEnv1 hW hEval
-  · have hEqW : writtenAfterStmt spLo spHi frameLo sa env w (.storeImm sz b o imm) =
-        writtenAfterStmt spLo spHi frameLo sa ⟨[(b, env.get b)]⟩ w (.storeImm sz b o imm) := by
-      simp [writtenAfterStmt, SpillEnv.get, SpillEnv.getList]
-    rw [hEqW]
-    exact writtenAfterStmt_sound D sp spLo spHi frameLo sa ⟨[(b, env.get b)]⟩ w
-      (.storeImm sz b o imm) ir ir' hLo hHi hEnv1 hW hEval
+    all_goals
+      simp only [writtenAfterStmt, hNotStack]
+      exact hSp' ▸ spillWrittenModels_mono hSub hW
+  · have hNW : (env.get b).isWalk = false := Bool.eq_false_iff.mpr hWalkB
+    have hBMod : (env.get b).Models sp frameLo (ir.vregs b) := by
+      have hB := hRegs b
+      generalize env.get b = pv at hB hNW ⊢
+      cases pv
+      all_goals simp_all [SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.ModelsWalk]
+    have hEnv1 : SpillEnvModels sp frameLo ⟨[(b, env.get b)]⟩ ir := ⟨hSp, fun r => by
+      by_cases hrb : r = b
+      · subst hrb
+        simpa [SpillEnv.get, SpillEnv.getList] using hBMod
+      · simp [SpillEnv.get, SpillEnv.getList, beq_false_of_ne (Ne.symm hrb), SpillVal.Models, spillAddr]⟩
+    rcases hEqS with ⟨v, rfl⟩ | ⟨imm, rfl⟩
+    · have hEqW : writtenAfterStmt spLo spHi frameLo sa env w (.store sz b o v) =
+          writtenAfterStmt spLo spHi frameLo sa ⟨[(b, env.get b)]⟩ w (.store sz b o v) := by
+        simp [writtenAfterStmt, SpillEnv.get, SpillEnv.getList]
+      rw [hEqW]
+      exact writtenAfterStmt_sound D sp spLo spHi frameLo sa ⟨[(b, env.get b)]⟩ w
+        (.store sz b o v) ir ir' hLo hHi hEnv1 hW hEval
+    · have hEqW : writtenAfterStmt spLo spHi frameLo sa env w (.storeImm sz b o imm) =
+          writtenAfterStmt spLo spHi frameLo sa ⟨[(b, env.get b)]⟩ w (.storeImm sz b o imm) := by
+        simp [writtenAfterStmt, SpillEnv.get, SpillEnv.getList]
+      rw [hEqW]
+      exact writtenAfterStmt_sound D sp spLo spHi frameLo sa ⟨[(b, env.get b)]⟩ w
+        (.storeImm sz b o imm) ir ir' hLo hHi hEnv1 hW hEval
 private theorem writtenAfterStmt_sound_walk (D : UInt64 → Prop) (sp spLo spHi frameLo : Int) (sa : Nat)
-    (env postEnv : SpillEnv) (w : List (Int × Int)) (s : Stmt) (ir ir' : IRState)
-    (walk? : Option SpillWalkSpec := none) (useWalk : Bool := false)
-    (hWalk : walk?.isSome = useWalk)
-    (hLo : spLo ≤ sp) (hHi : sp ≤ spHi) (hEnv : SpillEnvModels sp frameLo env ir walk?)
-    (hChk : checkSpillStmtRange spLo spHi frameLo sa env postEnv s useWalk = true)
+    (env : SpillEnv) (w : List (Int × Int)) (s : Stmt) (ir ir' : IRState)
+    (walk? : Option SpillWalkSpec := none) {accClean : Bool}
+    (hLo : spLo ≤ sp) (hHi : sp ≤ spHi) (hEnv : SpillEnvModels sp frameLo env ir walk? accClean)
     (hW : SpillWrittenModels D ir.stackPtr w) (hEval : evalIRStmt s ir = some ir') :
     SpillWrittenModels (ProgramRefinement.stmtNextDirty D ir s) ir'.stackPtr
       (writtenAfterStmt spLo spHi frameLo sa env w s) := by
@@ -1046,17 +1173,15 @@ private theorem writtenAfterStmt_sound_walk (D : UInt64 → Prop) (sp spLo spHi 
   | none =>
     exact writtenAfterStmt_sound D sp spLo spHi frameLo sa env w s ir ir' hLo hHi hEnv hW hEval
   | some ws =>
-    have hUW : useWalk = true := hWalk.symm
-    subst hUW
-    obtain ⟨hSp, _, k, _, hRegs⟩ := hEnv
+    obtain ⟨hSp, _, _, k, _, hRegs⟩ := hEnv
     have hSp' := ProgramBlockRefinement.evalIRStmt_sp s ir ir' hEval
     cases s with
     | store sz b o v =>
-      exact writtenAfterStmt_store_walk D sp spLo spHi frameLo sa env postEnv w _ ir ir'
-        ws k sz b o (Or.inl ⟨v, rfl⟩) hLo hHi hSp hRegs hChk hW hEval
+      exact writtenAfterStmt_store_walk D sp spLo spHi frameLo sa env w _ ir ir'
+        ws k sz b o (Or.inl ⟨v, rfl⟩) hLo hHi hSp hRegs hW hEval
     | storeImm sz b o imm =>
-      exact writtenAfterStmt_store_walk D sp spLo spHi frameLo sa env postEnv w _ ir ir'
-        ws k sz b o (Or.inr ⟨imm, rfl⟩) hLo hHi hSp hRegs hChk hW hEval
+      exact writtenAfterStmt_store_walk D sp spLo spHi frameLo sa env w _ ir ir'
+        ws k sz b o (Or.inr ⟨imm, rfl⟩) hLo hHi hSp hRegs hW hEval
     | storeStack sz o _ | storeStackImm sz o _ =>
       exact writtenAfterStmt_sound D sp spLo spHi frameLo sa ⟨[]⟩ w _ ir ir'
         hLo hHi ⟨hSp, fun _ => trivial⟩ hW hEval
@@ -1069,19 +1194,19 @@ private theorem stepSpillStmtWith_plain_sound {acc cert u spLo spHi sa D preSt m
     (hNS : ∀ d sym a, s ≠ .syscall d sym a) (hNC : ∀ d l a, s ≠ .call d l a)
     (hLo : spLo ≤ (ir.stackPtr.toNat : Int)) (hHi : (ir.stackPtr.toNat : Int) ≤ spHi)
     (hStep : stepSpillStmtWith acc cert u spLo spHi sa preSt s = some midSt)
-    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk?)
-    (hW : SpillWrittenModels D ir.stackPtr preSt.2)
+    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk? preSt.2.2)
+    (hW : SpillWrittenModels D ir.stackPtr preSt.2.1)
     (he : evalIRStmt s ir = some ir1) :
     ir1.stackPtr = ir.stackPtr ∧
-    SpillEnvModels (ir1.stackPtr.toNat : Int) cert.frameLo midSt.1 ir1 walk? ∧
-    SpillWrittenModels (stmtNextDirty D ir s) ir1.stackPtr midSt.2 := by
-  have ⟨hChk, _, hWEq⟩ := stepSpillStmtWith_plain_check hNS hNC hStep
+    SpillEnvModels (ir1.stackPtr.toNat : Int) cert.frameLo midSt.1 ir1 walk? midSt.2.2 ∧
+    SpillWrittenModels (stmtNextDirty D ir s) ir1.stackPtr midSt.2.1 := by
+  have ⟨hChk, _, hWEq, hCleanEq⟩ := stepSpillStmtWith_plain_check hNS hNC hStep
   have hSp1 := evalIRStmt_sp _ ir ir1 he
   exact ⟨hSp1,
-    hSp1 ▸ spillTransferRange_sound_walk _ spLo spHi cert.frameLo sa preSt.1 midSt.1 _ ir ir1
-      walk? cert.useAccWalk hWalk hLo hHi hPre he hChk,
-    hWEq ▸ writtenAfterStmt_sound_walk D _ spLo spHi cert.frameLo sa preSt.1 midSt.1 preSt.2 s ir ir1
-      walk? cert.useAccWalk hWalk hLo hHi hPre hChk hW he⟩
+    hSp1 ▸ hCleanEq ▸ spillTransferRange_sound_walk _ spLo spHi cert.frameLo sa preSt.1 midSt.1 _ ir ir1
+      walk? cert.useAccWalk preSt.2.2 hWalk hLo hHi hPre he hChk,
+    hWEq ▸ writtenAfterStmt_sound_walk D _ spLo spHi cert.frameLo sa preSt.1 preSt.2.1 s ir ir1
+      walk? hLo hHi hPre hW he⟩
 private theorem calleeInit_written_below_sound {D P : Ptr → Prop} {callerSp calleeSp : UInt64}
     {callerWritten calleeInit : List (Int × Int)}
     (hCalSp : calleeSp.toNat = callerSp.toNat + 4096)
@@ -1171,7 +1296,7 @@ private theorem writtenAfterCall_sound {D D_blk E P : Ptr → Prop} {callerSp ca
     · exact hBlkW z hz a (by omega) (by omega) hDB
     · exact hPAnc (z.1 + 4096, z.2 + 4096) (List.mem_map.mpr ⟨z, hz, rfl⟩) a hLo hHi hP
     · exact hLat a (by omega) hE
-private abbrev BlocksWrittenWith (_acc : AccessFn) (fcert : FrameLayoutCert) (_ec : FuncCert)
+private abbrev BlocksWrittenWith (acc : AccessFn) (fcert : FrameLayoutCert) (_ec : FuncCert)
     (hs : List FuncCert) (x : Input) (cert : SpillProgCert) (p : Program)
     (walk? : Option SpillWalkSpec) (fuel : Nat) : Prop :=
   ∀ u d hf hfc bid entryEnv ir env rv mem' env' D,
@@ -1180,7 +1305,10 @@ private abbrev BlocksWrittenWith (_acc : AccessFn) (fcert : FrameLayoutCert) (_e
       lookupKey cert.helpers hf.labelPrefix = some hfc) →
     ir.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d →
     lookupKey hfc.blocks bid = some entryEnv →
-    SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo entryEnv ir walk? →
+    SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo entryEnv ir walk?
+      (!cert.useAccWalk || bid ∈ computeWalkCleanBlocks acc cert u
+        (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth u)).1
+        (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth u)).2 hfc hf) →
     SpillWrittenModels D ir.stackPtr (blockWritten hfc bid) →
     evalIRProgBlocks p CompileProofs.solanaSyscallSem hf fuel bid ir env = .halted rv mem' env' →
     SpillWrittenModels (evalIRBlocksDirty p hs x hf fuel d bid ir env D) ir.stackPtr hfc.summary.calleeWrites
@@ -1220,13 +1348,14 @@ private theorem call_written_step {acc fcert cert p ec hs} {x : Input}
     (hBlocks : BlocksWrittenWith acc fcert ec hs x cert p walk? fuel)
     {u d : Nat} {f : Func} {b : Block} (hd : d ≤ fcert.maxDepth) (hu : u ∈ reachNodesAtDepth p d)
     (hFu : funcOfNode p u = some f) (hb : b ∈ f.blocks.toList)
-    {spLo spHi : Int} {sa : Nat} {preSt postSt : SpillEnv × List (Int × Int)}
+    {spLo spHi : Int} {sa : Nat} {preSt postSt : SpillEnv × List (Int × Int) × Bool}
     {dst? : Option VReg} {fnLabel : String} {args : Array VReg} {D P : Ptr → Prop}
     {ir : IRState} {env : Host} {hf : Func} {rv : UInt64} {mem' : Ptr → UInt8} {env' : Host}
+    {accClean : Bool}
     (hStmt : Stmt.call dst? fnLabel args ∈ b.stmts.toList)
     (hSp0 : ir.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d)
-    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk?)
-    (hW : SpillWrittenModels D ir.stackPtr preSt.2)
+    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk? accClean)
+    (hW : SpillWrittenModels D ir.stackPtr preSt.2.1)
     (hStep : stepSpillStmtWith acc cert u spLo spHi sa preSt (.call dst? fnLabel args) = some postSt)
     (hFind : findHelper? p.helpers.toList fnLabel = some hf)
     (hCall : evalIRProgBlocks p CompileProofs.solanaSyscallSem hf fuel 0
@@ -1240,23 +1369,23 @@ private theorem call_written_step {acc fcert cert p ec hs} {x : Input}
         (ir.stackPtr.toNat : Int) + iv.1 ≤ (a.toNat : Int) →
         (a.toNat : Int) < (ir.stackPtr.toNat : Int) + iv.2 → ¬ P a) :
     SpillEnvModels ((retState ir dst? rv mem').stackPtr.toNat : Int) cert.frameLo postSt.1
-      (retState ir dst? rv mem') walk? ∧
+      (retState ir dst? rv mem') walk? (if cert.useAccWalk then false else preSt.2.2) ∧
     (retState ir dst? rv mem').stackPtr = ir.stackPtr ∧
     SpillWrittenModels (fun a =>
       evalIRBlocksDirty p hs x hf fuel (d + 1) 0
         (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
           ir.rodataBase ir.rodataBytes) env (fun b => D b ∨ LaterSpills x hs d b) a ∨
       P a ∨ LaterSpills x hs d a)
-      (retState ir dst? rv mem').stackPtr postSt.2 := by
+      (retState ir dst? rv mem').stackPtr postSt.2.1 := by
   obtain ⟨idx, hfc, e0, _, hGet, _, hRV, hd1, hLook, hBlk0, _, _,
-      hSpCalInc, _, hWEq, hCM, hRF, hSum, hInitLe, hAcc, hWritesBd⟩ :=
-    stepSpillStmtWith_call_sound walk? hLay hProg hSpHi hu hFu hb hStmt hSp0 hPre hStep hFind
+      hSpCalInc, _, hWEq, _, hCM, hRF, hSum, hInitLe, hAcc, hWritesBd⟩ :=
+    stepSpillStmtWith_call_sound walk? hWalk hLay hProg hSpHi hu hFu hb hStmt hSp0 hPre hStep hFind
   let calIr := initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
     ir.rodataBase ir.rodataBytes
   have ⟨hCalSp0, hCalSp⟩ := calIr_stackPtr hSp0 hf (args.toList.map ir.vregs) ir.mem
     ir.rodataBase ir.rodataBytes
   have hRetM : SpillEnvModels ((retState ir dst? rv mem').stackPtr.toNat : Int) cert.frameLo postSt.1
-      (retState ir dst? rv mem') walk? :=
+      (retState ir dst? rv mem') walk? (if cert.useAccWalk then false else preSt.2.2) :=
     (retState_fields ir dst? rv mem').1 ▸ hRF rv mem'
       (hCalSp0 ▸ evalIRProgBlocks_spill_sound_with hWalk hLay hSpHi hProg fuel (idx + 1) (d + 1) hf hfc 0 e0
         calIr env rv mem' env' hd1 hRV hGet (Or.inr ⟨idx, rfl, hGet, hLook⟩) hCalSp hBlk0
@@ -1295,16 +1424,16 @@ private theorem evalIRProgStmts_written_step {acc : AccessFn} {fcert ec hs cert 
     {u d : Nat} {f : Func} {b : Block} (hd : d ≤ fcert.maxDepth) (hu : u ∈ reachNodesAtDepth p d)
     (hFu : funcOfNode p u = some f) (hb : b ∈ f.blocks.toList)
     {spLo spHi : Int} {ss : List Stmt} (hSub : ∀ s ∈ ss, s ∈ b.stmts.toList)
-    {preSt postSt : SpillEnv × List (Int × Int)} {ir ir' : IRState} {env env' : Host}
+    {preSt postSt : SpillEnv × List (Int × Int) × Bool} {ir ir' : IRState} {env env' : Host}
     {D D' : Ptr → Prop}
     (hLo : spLo ≤ (ir.stackPtr.toNat : Int)) (hHi : (ir.stackPtr.toNat : Int) ≤ spHi)
     (hSpD : ir.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d)
     (hRun : runSpillStmtsWith acc cert u spLo spHi f.stackAllocBytes preSt ss = some postSt)
-    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk?)
-    (hW : SpillWrittenModels D ir.stackPtr preSt.2)
+    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk? preSt.2.2)
+    (hW : SpillWrittenModels D ir.stackPtr preSt.2.1)
     (hEvD : evalIRStmtsDirtyWith (fun p hs x hf d' => evalIRBlocksDirty p hs x hf fuel d')
       p hs x fuel d ss ir env D = some (D', ir', env')) :
-    SpillWrittenModels D' ir'.stackPtr postSt.2 := by
+    SpillWrittenModels D' ir'.stackPtr postSt.2.1 := by
   induction ss generalizing preSt ir env D with
   | nil =>
     dsimp only [evalIRStmtsDirtyWith] at hEvD
@@ -1320,12 +1449,13 @@ private theorem evalIRProgStmts_written_step {acc : AccessFn} {fcert ec hs cert 
       split at hEvD
       all_goals try contradiction
       rename_i rv1 mem1 env1 hSys
-      obtain ⟨rfl, hRest'⟩ := stepSpillStmtWith_syscall_none hWalk hStep hRest
+      have hRest' := stepSpillStmtWith_syscall hStep hRest
       have hSpRet := (retState_fields ir dst rv1 mem1).1
-      have hW1 := writtenAfterSyscall_sound D (ir.stackPtr.toNat : Int) spLo spHi cert.frameLo
-        f.stackAllocBytes preSt.1 preSt.2 dst sym args ir rv1 mem1 env env1 hLo hHi hPre hW hSys
+      have hW1 := writtenAfterSyscall_sound_walk D (ir.stackPtr.toNat : Int) spLo spHi cert.frameLo
+        f.stackAllocBytes preSt.1 preSt.2.1 dst sym args ir rv1 mem1 env env1 walk? preSt.2.2
+        hLo hHi hPre hW hSys
       exact ih hTail (hSpRet ▸ hLo) (hSpRet ▸ hHi) (hSpRet.trans hSpD) hRest'
-        (hSpRet ▸ spillEnvModels_syscall hPre) hW1 hEvD
+        (hSpRet ▸ spillEnvModels_syscall_walk hWalk hPre) hW1 hEvD
     | call dst fnLabel args =>
       dsimp only [evalIRStmtsDirtyWith] at hEvD
       split at hEvD
@@ -1340,7 +1470,12 @@ private theorem evalIRProgStmts_written_step {acc : AccessFn} {fcert ec hs cert 
         hWalk hLay hCert _hSpLo hSpHi hProg hBlocksIH hd hu hFu hb
         (hSub _ (List.mem_cons_self ..)) hSpD hPre hW hStep hFind hCall
         (fun _ => False.elim) (fun _ _ _ _ _ _ _ hF => hF)
-      exact ih hTail (hSpRet ▸ hLo) (hSpRet ▸ hHi) (hSpRet.trans hSpD) hRest hRetEnv
+      have hCalClean : midSt.2.2 = (if cert.useAccWalk then false else preSt.2.2) := by
+        obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hCF, _, _, _, _, _, _⟩ :=
+          stepSpillStmtWith_call_sound walk? hWalk hLay hProg hSpHi hu hFu hb
+            (hSub _ (List.mem_cons_self ..)) hSpD hPre hStep hFind
+        exact hCF
+      exact ih hTail (hSpRet ▸ hLo) (hSpRet ▸ hHi) (hSpRet.trans hSpD) hRest (hCalClean ▸ hRetEnv)
         (spillWrittenModels_mono (fun _ => Or.inl) hWMid) hEvD
     | _ =>
       obtain ⟨ir1, hS, hEvRest⟩ :=
@@ -1374,7 +1509,7 @@ private theorem evalIRProgBlocks_written_sound {acc : AccessFn} {fcert ec hs cer
     have hStackHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
     have hSpNat : ir.stackPtr.toNat = x.initStackSp.toNat + 4096 * d := hSpD ▸ sp_4096_toNat (by omega)
     have hBd := nodeSpBounds_mem (initStackSp := x.initStackSp.toNat) (depthsOfNode_mem hd hu)
-    obtain ⟨exitSt, hRun, hTermChk⟩ := checkSpillBlockWith_at hFuncH hFind hBlkEnv
+    obtain ⟨_, exitSt, hRun, hTermChk⟩ := checkSpillBlockWith_at hFuncH hFind hBlkEnv
     obtain ⟨D1, hStmtsD⟩ := ProgramEndToEnd.evalIRStmtsDirty_of_eval (p := p) (hs := hs) (x := x)
       (depth := d) (D := D) hStmts
     have hEqEnd : evalIRStmtsDirtyWith (fun p hs x hf d' => evalIRBlocksDirty p hs x hf fuel d')
@@ -1437,9 +1572,9 @@ private abbrev CalAncDisjoint (acc : AccessFn) (fcert : FrameLayoutCert) (ec : F
 private theorem call_resume_spill_sound {acc fcert cert p ec hs} {x : Input}
     {u d fuel : Nat} {spLo spHi : Int} {sa : Nat} {f : Func} {fc : FuncCert}
     {saved : List (UInt64 × Nat × Nat)} {b : Block}
-    {preSt postSt : SpillEnv × List (Int × Int)} {dst? : Option VReg} {fnLabel : String}
+    {preSt postSt : SpillEnv × List (Int × Int) × Bool} {dst? : Option VReg} {fnLabel : String}
     {args : Array VReg} {D : Ptr → Prop} {ir : IRState} {env : Host} {hf : Func}
-    {rv : UInt64} {mem' : Ptr → UInt8} {env' : Host}
+    {rv : UInt64} {mem' : Ptr → UInt8} {env' : Host} {accClean : Bool}
     (walk? : Option SpillWalkSpec := none) (hWalk : walk?.isSome = cert.useAccWalk)
     (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
     (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
@@ -1450,18 +1585,18 @@ private theorem call_resume_spill_sound {acc fcert cert p ec hs} {x : Input}
     (hCU : fc ∈ nodeCerts ec hs p u) (hSav : SavedAncestors p ec hs x d u saved)
     (hb : b ∈ f.blocks.toList) (hStmt : Stmt.call dst? fnLabel args ∈ b.stmts.toList)
     (hSp0 : ir.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d)
-    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk?)
-    (hW : SpillWrittenModels D ir.stackPtr preSt.2)
+    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk? accClean)
+    (hW : SpillWrittenModels D ir.stackPtr preSt.2.1)
     (hStep : stepSpillStmtWith acc cert u spLo spHi sa preSt (.call dst? fnLabel args) = some postSt)
     (hFind : findHelper? p.helpers.toList fnLabel = some hf)
     (hCall : evalIRProgBlocks p CompileProofs.solanaSyscallSem hf fuel 0
       (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096) ir.rodataBase ir.rodataBytes)
       env = .halted rv mem' env') :
     SpillEnvModels ((retState ir dst? rv mem').stackPtr.toNat : Int) cert.frameLo postSt.1
-      (retState ir dst? rv mem') walk? ∧
+      (retState ir dst? rv mem') walk? (if cert.useAccWalk then false else preSt.2.2) ∧
     (retState ir dst? rv mem').stackPtr = ir.stackPtr ∧
     SpillWrittenModels (CertifiedAdmissibility.callNextDirty p hs x fc d saved D ir env hf args fuel)
-      (retState ir dst? rv mem').stackPtr postSt.2 :=
+      (retState ir dst? rv mem').stackPtr postSt.2.1 :=
   call_written_step (P := fun a => D a ∧ ActiveAndSaved fc ir.stackPtr saved a)
     hWalk hLay hCert hSpLo hSpHi hProg
     (evalIRProgBlocks_written_sound hWalk hLay hCert hSpLo hSpHi hProg fuel)
@@ -1536,15 +1671,17 @@ private def LocModelsWith (acc : AccessFn) (cert : SpillProgCert) (maxDepth : Na
     (p : Program) (u : Nat) (f : Func) (fcert : SpillFuncCert) (D : Ptr → Prop)
     (loc : Location) (ir : IRState) (walk? : Option SpillWalkSpec := none) : Prop :=
   let (spLo, spHi) := nodeSpBounds initStackSp (depthsOfNode p maxDepth u)
+  let cleanSet := computeWalkCleanBlocks acc cert u spLo spHi fcert f
   spLo ≤ (ir.stackPtr.toNat : Int) ∧ (ir.stackPtr.toNat : Int) ≤ spHi ∧
   match loc with
   | .block bid => ∃ env, lookupKey fcert.blocks bid = some env ∧
-      SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo env ir walk? ∧
+      SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo env ir walk?
+        (!cert.useAccWalk || bid ∈ cleanSet) ∧
       SpillWrittenModels D ir.stackPtr (blockWritten fcert bid)
-  | .stmts ss => ∃ env w exitSt,
-      SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo env ir walk? ∧
+  | .stmts ss => ∃ env w accClean exitSt,
+      SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo env ir walk? accClean ∧
       SpillWrittenModels D ir.stackPtr w ∧
-      runSpillStmtsWith acc cert u spLo spHi f.stackAllocBytes (env, w) ss = some exitSt
+      runSpillStmtsWith acc cert u spLo spHi f.stackAllocBytes (env, w, accClean) ss = some exitSt
 private theorem stmtStepsD_spill_step_with {acc fcert cert p ec hs x}
     (walk? : Option SpillWalkSpec := none) (hWalk : walk?.isSome = cert.useAccWalk)
     (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
@@ -1558,15 +1695,15 @@ private theorem stmtStepsD_spill_step_with {acc fcert cert p ec hs x}
     (hb : b ∈ f.blocks.toList) {spLo spHi : Int} {ss : List Stmt} (hSub : ∀ s ∈ ss, s ∈ b.stmts.toList)
     (hSpD : ∀ {ir0 : IRState}, ir0.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d →
       spLo ≤ (ir0.stackPtr.toNat : Int) ∧ (ir0.stackPtr.toNat : Int) ≤ spHi)
-    {D : Ptr → Prop} {preSt postSt : SpillEnv × List (Int × Int)} {ir ir' : IRState} {env env' : Host}
+    {D : Ptr → Prop} {preSt postSt : SpillEnv × List (Int × Int) × Bool} {ir ir' : IRState} {env env' : Host}
     {D' : Ptr → Prop}
     (hSp0 : ir.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d)
     (hRun : runSpillStmtsWith acc cert u spLo spHi f.stackAllocBytes preSt ss = some postSt)
-    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk?)
-    (hW : SpillWrittenModels D ir.stackPtr preSt.2)
+    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk? preSt.2.2)
+    (hW : SpillWrittenModels D ir.stackPtr preSt.2.1)
     (hSteps : StmtStepsD p hs x fc d saved D ss ir env D' ir' env') :
-    SpillEnvModels (ir'.stackPtr.toNat : Int) cert.frameLo postSt.1 ir' walk? ∧
-      SpillWrittenModels D' ir'.stackPtr postSt.2 := by
+    SpillEnvModels (ir'.stackPtr.toNat : Int) cert.frameLo postSt.1 ir' walk? postSt.2.2 ∧
+      SpillWrittenModels D' ir'.stackPtr postSt.2.1 := by
   induction hSteps generalizing preSt with
   | nil =>
     cases hRun
@@ -1580,17 +1717,24 @@ private theorem stmtStepsD_spill_step_with {acc fcert cert p ec hs x}
   | @syscall D dst sym args rest ir env rv mem' env' D'' ir'' env'' hc _ ih =>
     obtain ⟨midSt, hStep, hRest⟩ := Option.bind_eq_some_iff.mp hRun
     have ⟨hLo, hHi⟩ := hSpD hSp0
-    obtain ⟨rfl, hRest'⟩ := stepSpillStmtWith_syscall_none hWalk hStep hRest
+    have hRest' := stepSpillStmtWith_syscall hStep hRest
     have hSpRet := (retState_fields ir dst rv mem').1
-    have hW1 := writtenAfterSyscall_sound D (ir.stackPtr.toNat : Int) spLo spHi cert.frameLo
-      f.stackAllocBytes preSt.1 preSt.2 dst sym args ir rv mem' env env' hLo hHi hPre hW hc
+    have hW1 := writtenAfterSyscall_sound_walk D (ir.stackPtr.toNat : Int) spLo spHi cert.frameLo
+      f.stackAllocBytes preSt.1 preSt.2.1 dst sym args ir rv mem' env env' walk? preSt.2.2
+      hLo hHi hPre hW hc
     exact ih (fun t ht => hSub t (List.mem_cons_of_mem _ ht)) (hSpRet.trans hSp0) hRest'
-      (hSpRet ▸ spillEnvModels_syscall hPre) hW1
+      (hSpRet ▸ spillEnvModels_syscall_walk hWalk hPre) hW1
   | @resume D dst fnLabel args rest ir env hf fuel rv mem' env' D'' ir'' env'' hFind hArgs hCall _ ih =>
     obtain ⟨midSt, hStep, hRest⟩ := Option.bind_eq_some_iff.mp hRun
     obtain ⟨hRetM, hSpRet, hW1⟩ := call_resume_spill_sound walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc
       hd hu hFu hCU hSav hb (hSub _ (List.mem_cons_self ..)) hSp0 hPre hW hStep hFind hCall
-    exact ih (fun t ht => hSub t (List.mem_cons_of_mem _ ht)) (hSpRet.trans hSp0) hRest hRetM hW1
+    have hCalClean : midSt.2.2 = (if cert.useAccWalk then false else preSt.2.2) := by
+      obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hCF, _, _, _, _, _, _⟩ :=
+        stepSpillStmtWith_call_sound walk? hWalk hLay hProg hSpHi hu hFu hb
+          (hSub _ (List.mem_cons_self ..)) hSp0 hPre hStep hFind
+      exact hCF
+    exact ih (fun t ht => hSub t (List.mem_cons_of_mem _ ht)) (hSpRet.trans hSp0) hRest
+      (hCalClean ▸ hRetM) hW1
 private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D loc ir env}
     (walk? : Option SpillWalkSpec := none) (hWalk : walk?.isSome = cert.useAccWalk)
     (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
@@ -1611,7 +1755,7 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
   induction hr with
   | entry =>
     obtain ⟨_, hInitEmp, hEntryChk, _⟩ := checkSpillProgWith_parts hProg
-    obtain ⟨_, hInitLe, ⟨e0, hBlk0, hLe0⟩, _, _⟩ := checkSpillFuncWith_parts hEntryChk
+    obtain ⟨_, hInitLe, ⟨e0, hBlk0, hLe0⟩, _, _, hClean0⟩ := checkSpillFuncWith_parts hEntryChk
     let st0 := initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata
     have hSp0 : st0.stackPtr = x.initStackSp := initFuncIRState_stackPtr ..
     have hBd0 := nodeSpBounds_mem (initStackSp := x.initStackSp.toNat)
@@ -1625,9 +1769,21 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
         (nodeSpBounds (x.initStackSp.toNat : Int) (depthsOfNode p fcert.maxDepth 0)).2 := by
       rw [hSp0]
       simpa only [hZ0, Int.mul_zero, Int.add_zero] using hBd0.2
-    have hM0 : SpillEnvModels (st0.stackPtr.toNat : Int) cert.frameLo e0 st0 walk? := by
-      rw [hSp0]
-      exact spillEnv_le_sound_walk _ _ _ e0 st0 walk? hLe0 hInit
+    have hCleanInit : (!cert.useAccWalk || 0 ∈ computeWalkCleanBlocks acc cert 0
+        (nodeSpBounds (x.initStackSp.toNat : Int) (depthsOfNode p fcert.maxDepth 0)).1
+        (nodeSpBounds (x.initStackSp.toNat : Int) (depthsOfNode p fcert.maxDepth 0)).2
+        cert.entry p.entry) = true := by
+      cases hUW : cert.useAccWalk
+      · rfl
+      · simp [hUW] at hClean0
+        simpa [hUW] using hClean0
+    have hM0 : SpillEnvModels (st0.stackPtr.toNat : Int) cert.frameLo e0 st0 walk?
+        (!cert.useAccWalk || 0 ∈ computeWalkCleanBlocks acc cert 0
+          (nodeSpBounds (x.initStackSp.toNat : Int) (depthsOfNode p fcert.maxDepth 0)).1
+          (nodeSpBounds (x.initStackSp.toNat : Int) (depthsOfNode p fcert.maxDepth 0)).2
+          cert.entry p.entry) := by
+      rw [hSp0, hCleanInit]
+      exact spillEnv_le_sound_walk _ _ _ e0 st0 walk? true hLe0 hInit
     have hW0 : SpillWrittenModels (ActiveAndSaved ec x.initStackSp []) st0.stackPtr (blockWritten cert.entry 0) := by
       rw [hInitEmp] at hInitLe
       exact writtenLe_sound hInitLe (fun _ h => nomatch h)
@@ -1637,33 +1793,34 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
   | body hrPre hb ih =>
     obtain ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, bEnv, hBlkEnv, hMod, hW⟩ := ih
     have hFuncChk := checkSpillProgWith_at hProg hd hu hFu hHas
-    obtain ⟨exitSt, hRun, _⟩ := checkSpillBlockWith_at hFuncChk hb hBlkEnv
-    exact ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, bEnv, blockWritten fcert' _, exitSt, hMod, hW, hRun⟩
+    obtain ⟨_, exitSt, hRun, _⟩ := checkSpillBlockWith_at hFuncChk hb hBlkEnv
+    exact ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, bEnv, blockWritten fcert' _,
+      _, exitSt, hMod, hW, hRun⟩
   | @plain fCur _ _ _ _ _ _ _ _ _ _ he ih =>
-    obtain ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, preEnv, w, exitSt, hMod, hW, hRun⟩ := ih
+    obtain ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, preEnv, w, ac, exitSt, hMod, hW, hRun⟩ := ih
     obtain ⟨midSt, hStep, hRest⟩ := Option.bind_eq_some_iff.mp hRun
     obtain ⟨hSp1, hM1, hW1⟩ := stepSpillStmtWith_plain_sound walk? hWalk (fun _ _ _ h => by cases h ▸ he)
       (fun _ _ _ h => by cases h ▸ he) hLo hHi hStep hMod hW he
-    exact ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hSp1 ▸ hLo, hSp1 ▸ hHi, midSt.1, midSt.2, exitSt,
-      hM1, hW1, hRest⟩
+    exact ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hSp1 ▸ hLo, hSp1 ▸ hHi, midSt.1, midSt.2.1,
+      midSt.2.2, exitSt, hM1, hW1, hRest⟩
   | @syscall fCur _ _ _ _ dst sym args _ ir env rv mem' env' _ hSys ih =>
-    obtain ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, preEnv, w, exitSt, hMod, hW, hRun⟩ := ih
+    obtain ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, preEnv, w, ac, exitSt, hMod, hW, hRun⟩ := ih
     obtain ⟨midSt, hStep, hRest⟩ := Option.bind_eq_some_iff.mp hRun
-    obtain ⟨rfl, hRest'⟩ := stepSpillStmtWith_syscall_none hWalk hStep hRest
+    have hRest' := stepSpillStmtWith_syscall hStep hRest
     have hSpRet := (retState_fields ir dst rv mem').1
-    exact ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hSpRet ▸ hLo, hSpRet ▸ hHi, _, _, exitSt,
-      hSpRet ▸ spillEnvModels_syscall hMod,
-      writtenAfterSyscall_sound _ (ir.stackPtr.toNat : Int) _ _ cert.frameLo
-        fCur.stackAllocBytes preEnv w dst sym args ir rv mem' env env' hLo hHi hMod hW hSys,
+    exact ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hSpRet ▸ hLo, hSpRet ▸ hHi, _, _, _, exitSt,
+      hSpRet ▸ spillEnvModels_syscall_walk hWalk hMod,
+      writtenAfterSyscall_sound_walk _ (ir.stackPtr.toNat : Int) _ _ cert.frameLo
+        fCur.stackAllocBytes preEnv w dst sym args ir rv mem' env env' walk? ac hLo hHi hMod hW hSys,
       hRest'⟩
   | @callee _ fcCur dCur savedCur _ _ _ args _ ir _ hf hcCur hrPre hFind _ hMemHc hNameHc ih =>
-    obtain ⟨u, fcert', hd, hu, hFu, hCU, hSav, _, _, _, preEnv, w, exitSt, hMod, hW, hRun⟩ := ih
+    obtain ⟨u, fcert', hd, hu, hFu, hCU, hSav, _, _, _, preEnv, w, ac, exitSt, hMod, hW, hRun⟩ := ih
     obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
     obtain ⟨_, b, hb, hsSub⟩ := (reach_to_irReach hrPre.toReach).loc_in_prog
     have hSpPre := reach_stackPtr hrPre.toReach
     obtain ⟨idx, hfc, e0, _, hGet, hEdge, hRV, hd1, hLook, hBlk0, hLoV, hHiV,
-        hSpCalInc, hSpCal, _, hCM, _, hSum, hInitLe, _, _⟩ :=
-      stepSpillStmtWith_call_sound walk? hLay hProg hSpHi hu hFu hb (hsSub _ (List.mem_cons_self ..))
+        hSpCalInc, hSpCal, _, _, hCM, _, hSum, hInitLe, _, _⟩ :=
+      stepSpillStmtWith_call_sound walk? hWalk hLay hProg hSpHi hu hFu hb (hsSub _ (List.mem_cons_self ..))
         hSpPre hMod hStep hFind
     simp only [checkSpillCallSummary, Bool.and_eq_true, List.all_eq_true] at hSum
     have hMinCal : 4096 ≤ (ir.stackPtr + (4096 : UInt64)).toNat := by
@@ -1703,18 +1860,25 @@ private theorem reach_spill_models_with {acc fcert cert p ec hs x f fc d saved D
         rw [hCalSp0] at hALo hAHi
         exact hW0 iv hMem a hALo hAHi⟩
   | @resume _ _ dCur _ _ dst _ args _ ir _ hf _ rv mem' _ hrPre hFind _ hCall ih =>
-    obtain ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, preEnv, w, exitSt, hMod, hW, hRun⟩ := ih
+    obtain ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, preEnv, w, ac, exitSt, hMod, hW, hRun⟩ := ih
     obtain ⟨postSt, hStep, hRest⟩ := Option.bind_eq_some_iff.mp hRun
     obtain ⟨_, b, hb, hsSub⟩ := (reach_to_irReach hrPre.toReach).loc_in_prog
     have hSpPre := reach_stackPtr hrPre.toReach
     obtain ⟨hRetM, hSpRet, hW1⟩ := call_resume_spill_sound walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc
       hd hu hFu hCU hSav hb (hsSub _ (List.mem_cons_self ..)) hSpPre hMod hW hStep hFind hCall
-    exact ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hSpRet ▸ hLo, hSpRet ▸ hHi, postSt.1, postSt.2, exitSt,
-      hRetM, hW1, hRest⟩
+    exact ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hSpRet ▸ hLo, hSpRet ▸ hHi, postSt.1, postSt.2.1,
+      postSt.2.2, exitSt,
+      by have hCalClean : postSt.2.2 = (if cert.useAccWalk then false else ac) := by
+           obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hCF, _, _, _, _, _, _⟩ :=
+             stepSpillStmtWith_call_sound walk? hWalk hLay hProg hSpHi hu hFu hb
+               (hsSub _ (List.mem_cons_self ..)) hSpPre hMod hStep hFind
+           exact hCF
+         exact hCalClean ▸ hRetM,
+      hW1, hRest⟩
   | @jump _ _ _ _ _ _ irPre _ b _ ir1 _ _ args tb hrPre hb hSteps ht hTgt _ ih =>
     obtain ⟨u, fcert', hd, hu, hFu, hCU, hSav, hHas, hLo, hHi, bEnv, hBlkEnv, hMod, hW⟩ := ih
     have hFuncChk := checkSpillProgWith_at hProg hd hu hFu hHas
-    obtain ⟨exitSt, hRun, hTermChk⟩ := checkSpillBlockWith_at hFuncChk hb hBlkEnv
+    obtain ⟨_, exitSt, hRun, hTermChk⟩ := checkSpillBlockWith_at hFuncChk hb hBlkEnv
     have hSpPre := reach_stackPtr hrPre.toReach
     have ⟨hExitM, hExitW⟩ := stmtStepsD_spill_step_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc
       hd hu hFu hCU hSav (List.mem_of_find?_eq_some hb) (fun _ h => h)
@@ -1768,7 +1932,7 @@ theorem reach_stmtMemDisjointFromSpills {fcert scert p ec hs x}
       (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata))
     (hNoWalk : scert.useAccWalk = false := by decide) : AccessSafe p ec hs x := by
   intro f fc d saved D s ss ir env hr
-  obtain ⟨_, _, _, _, _, _, _, _, hLo, hHi, preEnv, _, _, hMod, _, hRun⟩ :=
+  obtain ⟨_, _, _, _, _, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, hRun⟩ :=
     reach_spill_models_with none hNoWalk.symm hLay hCert hSpLo hSpHi hProg
       (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ hAcc iv hIv => by
         dsimp only at hAcc
@@ -2071,12 +2235,13 @@ private theorem valModelsOpt_range {walk? : Option SpillWalkSpec} {k : Nat} {sp 
   | none => exact spillRange_models sp frameLo v w hMod
   | some ws => exact spillRange_modelsWalk sp frameLo v w hMod
 private theorem with_envModels_reg_val {sp frameLo : Int} {env : SpillEnv} {ir : IRState}
-    {walk? : Option SpillWalkSpec} (hMod : SpillEnvModels sp frameLo env ir walk?) (r : VReg)
+    {walk? : Option SpillWalkSpec} {accClean : Bool}
+    (hMod : SpillEnvModels sp frameLo env ir walk? accClean) (r : VReg)
     {P : Prop} (hK : ∀ k, ValModelsOpt walk? k sp frameLo (env.get r) (ir.vregs r) → P) : P := by
   cases walk? with
   | none => exact hK 0 (hMod.2 r)
   | some ws =>
-    obtain ⟨_, k, _, hRegs⟩ := hMod.2
+    obtain ⟨_, _, k, _, hRegs⟩ := hMod.2
     exact hK k (hRegs r)
 private theorem shiftAddrRange_sound_opt {sp spLo spHi frameLo : Int} {p : SpillVal} {w : UInt64}
     {off : Int16} {walk? : Option SpillWalkSpec} {k : Nat}
@@ -2288,9 +2453,9 @@ private theorem rodataMirror_storeBytes {mem : UInt64 → UInt8} {base addr val 
 private theorem evalIRStmt_rodata_pres {spLo spHi frameLo : Int}
     {stackAllocBytes roSize : Nat} {ancSpills allSpills written : List (Int × Int)}
     {preEnv : SpillEnv} {s : Stmt} {ir ir' : IRState} {base : UInt64} {ro : ByteArray}
-    {walk? : Option SpillWalkSpec}
+    {walk? : Option SpillWalkSpec} {accClean : Bool}
     (hLo : spLo ≤ (ir.stackPtr.toNat : Int)) (hHi : (ir.stackPtr.toNat : Int) ≤ spHi)
-    (hMod : SpillEnvModels (ir.stackPtr.toNat : Int) frameLo preEnv ir walk?)
+    (hMod : SpillEnvModels (ir.stackPtr.toNat : Int) frameLo preEnv ir walk? accClean)
     (hAcc : checkSpillAccessFrame spLo spHi frameLo stackAllocBytes roSize
       ancSpills allSpills preEnv written s = true)
     (hEval : evalIRStmt s ir = some ir')
@@ -2330,7 +2495,7 @@ private theorem evalIRStmt_rodata_pres {spLo spHi frameLo : Int}
     simp only [evalIRStmt, Option.some.injEq] at hEval
     subst hEval
     exact ⟨hBase, hBytes, hMir⟩
-private abbrev BlocksRodataSound (fcert : FrameLayoutCert) (_ec : FuncCert) (_hs : List FuncCert)
+private abbrev BlocksRodataSound (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert)
     (scert : SpillProgCert) (p : Program) (x : Input) (walk? : Option SpillWalkSpec) (fuel : Nat) : Prop :=
   ∀ u d hf hfc bid entryEnv ir env rv mem' env',
     d ≤ fcert.maxDepth → u ∈ reachNodesAtDepth p d → funcOfNode p u = some hf →
@@ -2338,7 +2503,12 @@ private abbrev BlocksRodataSound (fcert : FrameLayoutCert) (_ec : FuncCert) (_hs
       lookupKey scert.helpers hf.labelPrefix = some hfc) →
     ir.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d →
     lookupKey hfc.blocks bid = some entryEnv →
-    SpillEnvModels (ir.stackPtr.toNat : Int) scert.frameLo entryEnv ir walk? →
+    SpillEnvModels (ir.stackPtr.toNat : Int) scert.frameLo entryEnv ir walk?
+      (!scert.useAccWalk || bid ∈ computeWalkCleanBlocks (fun u lo hi sa e w s =>
+        checkSpillAccessFrame lo hi scert.frameLo sa p.rodata.size
+          (ancSpillIntervals p fcert ec hs u) (allReachSpillIntervalsFor p fcert ec hs u) e w s)
+        scert u (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth u)).1
+        (nodeSpBounds x.initStackSp.toNat (depthsOfNode p fcert.maxDepth u)).2 hfc hf) →
     IRReach p x hf (.block bid) ir env →
     ir.rodataBase = x.rodataBase → ir.rodataBytes = p.rodata → RodataMirror ir.mem x.rodataBase p.rodata →
     evalIRProgBlocks p CompileProofs.solanaSyscallSem hf fuel bid ir env = .halted rv mem' env' →
@@ -2360,9 +2530,9 @@ private theorem initFuncIRState_rodata (f : Func) (args : List UInt64) (mem : UI
     (f.params.toList.zip args)
 private theorem call_resume_rodata_sound {fcert ec hs scert p} {x : Input} {fuel u d : Nat}
     {spLo spHi : Int} {sa : Nat} {f : Func} {b : Block}
-    {preSt postSt : SpillEnv × List (Int × Int)} {dst? : Option VReg} {fnLabel : String}
+    {preSt postSt : SpillEnv × List (Int × Int) × Bool} {dst? : Option VReg} {fnLabel : String}
     {args : Array VReg} {rest : List Stmt} {ir : IRState} {env : Host} {hf : Func}
-    {rv : UInt64} {mem1 : Ptr → UInt8} {env1 : Host}
+    {rv : UInt64} {mem1 : Ptr → UInt8} {env1 : Host} {accClean : Bool}
     {walk? : Option SpillWalkSpec} (hWalk : walk?.isSome = scert.useAccWalk)
     (hLay : checkFrameLayout fcert p = true)
     (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
@@ -2371,7 +2541,7 @@ private theorem call_resume_rodata_sound {fcert ec hs scert p} {x : Input} {fuel
     (hu : u ∈ reachNodesAtDepth p d) (hFu : funcOfNode p u = some f)
     (hb : b ∈ f.blocks.toList) (hStmt : Stmt.call dst? fnLabel args ∈ b.stmts.toList)
     (hSpD : ir.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d)
-    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) scert.frameLo preSt.1 ir walk?)
+    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) scert.frameLo preSt.1 ir walk? accClean)
     (hStep : stepSpillStmtWith (fun u lo hi sa e w s =>
         checkSpillAccessFrame lo hi scert.frameLo sa p.rodata.size
           (ancSpillIntervals p fcert ec hs u) (allReachSpillIntervalsFor p fcert ec hs u) e w s)
@@ -2384,13 +2554,13 @@ private theorem call_resume_rodata_sound {fcert ec hs scert p} {x : Input} {fuel
       (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096) ir.rodataBase ir.rodataBytes)
       env = .halted rv mem1 env1) :
     SpillEnvModels ((retState ir dst? rv mem1).stackPtr.toNat : Int) scert.frameLo postSt.1
-      (retState ir dst? rv mem1) walk? ∧
+      (retState ir dst? rv mem1) walk? (if scert.useAccWalk then false else preSt.2.2) ∧
     (retState ir dst? rv mem1).stackPtr = ir.stackPtr ∧
     (retState ir dst? rv mem1).rodataBase = x.rodataBase ∧
     (retState ir dst? rv mem1).rodataBytes = p.rodata ∧
     RodataMirror (retState ir dst? rv mem1).mem x.rodataBase p.rodata := by
-  obtain ⟨idx, hfc, e0, _, hGet, _, hRV, hd1, hLook, hBlk0, _, _, _, _, _, hCM, _, _, _, _, _⟩ :=
-    stepSpillStmtWith_call_sound walk? hLay hProg hSpHi hu hFu hb hStmt hSpD hPre hStep hFind
+  obtain ⟨idx, hfc, e0, _, hGet, _, hRV, hd1, hLook, hBlk0, _, _, _, _, _, _, hCM, _, _, _, _, _⟩ :=
+    stepSpillStmtWith_call_sound walk? hWalk hLay hProg hSpHi hu hFu hb hStmt hSpD hPre hStep hFind
   let calIr := initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
     ir.rodataBase ir.rodataBytes
   have ⟨hCalSp0, hCalSp⟩ := calIr_stackPtr hSpD hf (args.toList.map ir.vregs) ir.mem
@@ -2400,7 +2570,7 @@ private theorem call_resume_rodata_sound {fcert ec hs scert p} {x : Input} {fuel
   have hMir1 := hBlocks (idx + 1) (d + 1) hf hfc 0 e0 calIr env rv mem1 env1
     hd1 hRV hGet (Or.inr ⟨idx, rfl, hGet, hLook⟩) hCalSp hBlk0 (hCalSp0.symm ▸ hCM)
     (.callee hReach hFind hLen) (hP.1.trans hBase) (hP.2.1.trans hBytes) (hP.2.2.symm ▸ hMir) hCall
-  have ⟨hRetMod, hSpRet⟩ := call_ret_env_sound hLay hSpHi hProg
+  have ⟨hRetMod, hSpRet⟩ := call_ret_env_sound hWalk hLay hSpHi hProg
     (evalIRProgBlocks_spill_sound_with hWalk hLay hSpHi hProg _) hu hFu hb hStmt hSpD hPre hStep hFind hCall
   have hF := retState_fields ir dst? rv mem1
   exact ⟨hRetMod, hSpRet, hF.2.1.trans hBase, hF.2.2.1.trans hBytes, hF.2.2.2.symm ▸ hMir1⟩
@@ -2414,7 +2584,7 @@ private theorem evalIRProgStmts_rodata_step {fcert ec hs scert p} {x : Input} {f
     (hBlocksIH : BlocksRodataSound fcert ec hs scert p x walk? fuel)
     {u d : Nat} {f : Func} {b : Block} (hu : u ∈ reachNodesAtDepth p d) (hFu : funcOfNode p u = some f)
     (hb : b ∈ f.blocks.toList) {spLo spHi : Int} {ss : List Stmt} (hSub : ∀ s ∈ ss, s ∈ b.stmts.toList)
-    {preSt postSt : SpillEnv × List (Int × Int)} {ir ir' : IRState} {env env' : Host}
+    {preSt postSt : SpillEnv × List (Int × Int) × Bool} {ir ir' : IRState} {env env' : Host}
     (hLo : spLo ≤ (ir.stackPtr.toNat : Int)) (hHi : (ir.stackPtr.toNat : Int) ≤ spHi)
     (hSpD : ir.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d)
     (hr : IRReach p x f (.stmts ss) ir env)
@@ -2422,7 +2592,7 @@ private theorem evalIRProgStmts_rodata_step {fcert ec hs scert p} {x : Input} {f
         checkSpillAccessFrame lo hi scert.frameLo sa p.rodata.size
           (ancSpillIntervals p fcert ec hs u) (allReachSpillIntervalsFor p fcert ec hs u) e w s)
       scert u spLo spHi f.stackAllocBytes preSt ss = some postSt)
-    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) scert.frameLo preSt.1 ir walk?)
+    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) scert.frameLo preSt.1 ir walk? preSt.2.2)
     (hBase : ir.rodataBase = x.rodataBase) (hBytes : ir.rodataBytes = p.rodata)
     (hMir : RodataMirror ir.mem x.rodataBase p.rodata)
     (hEval : evalIRProgBlocks.evalIRProgStmts p CompileProofs.solanaSyscallSem fuel ss ir env = some (ir', env')) :
@@ -2442,11 +2612,11 @@ private theorem evalIRProgStmts_rodata_step {fcert ec hs scert p} {x : Input} {f
       split at hEval
       all_goals try contradiction
       rename_i rv mem1 env1 hSys
-      obtain ⟨rfl, hRest'⟩ := stepSpillStmtWith_syscall_none hWalk hStep hRest
+      have hRest' := stepSpillStmtWith_syscall hStep hRest
       have hF := retState_fields ir dst rv mem1
       have hMir1 := hSysRo f dst sym args rest ir env rv mem1 env1 hr hSys hMir
       exact ih hTail (hF.1 ▸ hLo) (hF.1 ▸ hHi) (hF.1.trans hSpD) (.syscall hr hSys) hRest'
-        (hF.1 ▸ spillEnvModels_syscall hPre) (hF.2.1.trans hBase) (hF.2.2.1.trans hBytes)
+        (hF.1 ▸ spillEnvModels_syscall_walk hWalk hPre) (hF.2.1.trans hBase) (hF.2.2.1.trans hBytes)
         (hF.2.2.2.symm ▸ hMir1) hEval
     | call dst fnLabel args =>
       dsimp only at hEval
@@ -2462,19 +2632,24 @@ private theorem evalIRProgStmts_rodata_step {fcert ec hs scert p} {x : Input} {f
       rename_i rv mem1 env1 hCall
       obtain ⟨hRetMod, hSpRet, hB1, hBy1, hM1⟩ := call_resume_rodata_sound hWalk hLay hSpHi hProg hBlocksIH
         hu hFu hb (hSub _ (List.mem_cons_self ..)) hSpD hPre hStep hFind hLen hr hBase hBytes hMir hCall
+      have hCalClean : midSt.2.2 = (if scert.useAccWalk then false else preSt.2.2) := by
+        obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hCF, _, _, _, _, _, _⟩ :=
+          stepSpillStmtWith_call_sound walk? hWalk hLay hProg hSpHi hu hFu hb
+            (hSub _ (List.mem_cons_self ..)) hSpD hPre hStep hFind
+        exact hCF
       exact ih hTail (hSpRet ▸ hLo) (hSpRet ▸ hHi) (hSpRet.trans hSpD)
-        (.resume hr hFind hLen hCall) hRest hRetMod hB1 hBy1 hM1 hEval
+        (.resume hr hFind hLen hCall) hRest (hCalClean ▸ hRetMod) hB1 hBy1 hM1 hEval
     | _ =>
       dsimp only at hEval
       split at hEval
       all_goals try contradiction
       rename_i ir1 hS
-      have ⟨hChk, hAcc, _⟩ := stepSpillStmtWith_plain_check (fun _ _ _ h => by cases h)
+      have ⟨hChk, hAcc, _, hCleanEq⟩ := stepSpillStmtWith_plain_check (fun _ _ _ h => by cases h)
         (fun _ _ _ h => by cases h) hStep
       have hSp1 := evalIRStmt_sp _ ir ir1 hS
       have ⟨hB1, hBy1, hM1⟩ := evalIRStmt_rodata_pres hLo hHi hPre hAcc hS hRoBound hBase hBytes hMir
-      have hM' := spillTransferRange_sound_walk (ir.stackPtr.toNat : Int) spLo spHi scert.frameLo
-        f.stackAllocBytes preSt.1 midSt.1 _ ir ir1 walk? scert.useAccWalk hWalk hLo hHi hPre hS hChk
+      have hM' := hCleanEq ▸ spillTransferRange_sound_walk (ir.stackPtr.toNat : Int) spLo spHi scert.frameLo
+        f.stackAllocBytes preSt.1 midSt.1 _ ir ir1 walk? scert.useAccWalk preSt.2.2 hWalk hLo hHi hPre hS hChk
       exact ih hTail (hSp1 ▸ hLo) (hSp1 ▸ hHi) (hSp1.trans hSpD) (.plain hr hS) hRest
         (hSp1 ▸ hM') hB1 hBy1 hM1 hEval
 private theorem evalIRProgBlocks_rodata_sound {fcert ec hs scert p} {x : Input}
@@ -2504,7 +2679,7 @@ private theorem evalIRProgBlocks_rodata_sound {fcert ec hs scert p} {x : Input}
     have hStackHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
     have hSpNat : ir.stackPtr.toNat = x.initStackSp.toNat + 4096 * d := hSpD ▸ sp_4096_toNat (by omega)
     have hBd := nodeSpBounds_mem (initStackSp := x.initStackSp.toNat) (depthsOfNode_mem hd hu)
-    obtain ⟨exitSt, hRun, hTermChk⟩ := checkSpillBlockWith_at hFuncH hFind hBlkEnv
+    obtain ⟨_, exitSt, hRun, hTermChk⟩ := checkSpillBlockWith_at hFuncH hFind hBlkEnv
     have ⟨hExitMod, hSp1⟩ := evalIRProgStmts_spill_step_with hWalk hLay hSpHi hProg
       (evalIRProgBlocks_spill_sound_with hWalk hLay hSpHi hProg _) hu hFu
       (List.mem_of_find?_eq_some hFind) (fun _ h => h) (hSpNat ▸ hBd.1) (hSpNat ▸ hBd.2) hSpD
@@ -2570,7 +2745,7 @@ private theorem reach_rodata_mirror {fcert scert p ec hs x f fc d saved D loc ir
   | body _ _ ih => exact ih
   | plain hrPre he ih =>
     obtain ⟨hB, hBy, hM⟩ := ih
-    obtain ⟨_, _, _, _, _, _, _, _, hLo, hHi, preEnv, _, _, hMod, _, hRun⟩ :=
+    obtain ⟨_, _, _, _, _, _, _, _, hLo, hHi, preEnv, _, _, _, hMod, _, hRun⟩ :=
       reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hInit hrPre
     obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
     have ⟨_, hAcc, _⟩ := stepSpillStmtWith_plain_check (fun _ _ _ h => by cases h ▸ he)
@@ -2587,7 +2762,7 @@ private theorem reach_rodata_mirror {fcert scert p ec hs x f fc d saved D loc ir
     exact ⟨hP.1.trans ih.1, hP.2.1.trans ih.2.1, hP.2.2.symm ▸ ih.2.2⟩
   | @resume _ _ _ _ _ dst _ args _ ir _ hf _ _ _ _ hrPre hFind hArgsSz hCall ih =>
     obtain ⟨hB, hBy, hM⟩ := ih
-    obtain ⟨u, _, _, hu, hFu, _, _, _, _, _, preEnv, _, _, hMod, _, hRun⟩ :=
+    obtain ⟨u, _, _, hu, hFu, _, _, _, _, _, preEnv, _, _, _, hMod, _, hRun⟩ :=
       reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hInit hrPre
     obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
     obtain ⟨_, b, hb, hsSub⟩ := (reach_to_irReach hrPre.toReach).loc_in_prog
@@ -2601,7 +2776,7 @@ private theorem reach_rodata_mirror {fcert scert p ec hs x f fc d saved D loc ir
     obtain ⟨u, fcert', hd, hu, hFu, _, _, hHas, hLo, hHi, bEnv, hBlkEnv, hMod, _⟩ :=
       reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hInit hrPre
     have hFuncChk := checkSpillProgWith_at hProg hd hu hFu hHas
-    obtain ⟨exitSt, hRun, _⟩ := checkSpillBlockWith_at hFuncChk hb hBlkEnv
+    obtain ⟨_, exitSt, hRun, _⟩ := checkSpillBlockWith_at hFuncChk hb hBlkEnv
     obtain ⟨fuel, hEv⟩ := hSteps.toEval
     have ⟨hB1, hBy1, hM1⟩ := evalIRProgStmts_rodata_step hWalk hLay hSpHi hProg hRoBound hSysRo
       (evalIRProgBlocks_rodata_sound hWalk hLay hSpHi hProg hRoBound hSysRo fuel) hu hFu
@@ -2632,7 +2807,7 @@ theorem reach_access_disjoint_frameSpills_walk {fcert scert p ec hs} {x : Input}
   have hCalAnc := calAncDisjoint_frame scert hLay hCert hSpLo hSpHi
   refine ⟨?_, ?_⟩
   · intro f fc d saved D s ss ir env hr
-    obtain ⟨u, _, hd, hu, _, hCU, hSav, _, hLo, hHi, preEnv, w, _, hMod, hW, hRun⟩ :=
+    obtain ⟨u, _, hd, hu, _, hCU, hSav, _, hLo, hHi, preEnv, w, _, _, hMod, hW, hRun⟩ :=
       reach_spill_models_with walk? hWalk hLay hCert hSpLo hSpHi hProg hCalAnc hInit hr
     obtain ⟨_, hStep, _⟩ := Option.bind_eq_some_iff.mp hRun
     have hSz : ∀ sz : MemSize, rodataStride sz = memSizeNat sz := fun | .b1 | .b2 | .b4 | .b8 => rfl
@@ -2759,7 +2934,7 @@ theorem initEntry_models_walk {p : Program} {x : Input} {sp frameLo : Int} {r0 :
   | none => exact initEntry_models hParams hSp hPtr
   | some ws =>
     refine ⟨by simp [initFuncIRState, bindParallelVals_stackPtr, hSp],
-      fun a ha => (initFuncIRState_rodata ..).2.2 ▸ hMem ws rfl a ha, 0, Nat.zero_le _, fun r => ?_⟩
+      fun _ a ha => (initFuncIRState_rodata ..).2.2 ▸ hMem ws rfl a ha, fun _ => rfl, 0, Nat.zero_le _, fun r => ?_⟩
     by_cases hr : r = r0
     · subst hr
       simpa [initFuncIRState, hParams, bindParallelVals, IRState.setVReg, SpillEnv.get, SpillEnv.getList]
@@ -3627,14 +3802,14 @@ theorem calleeInit_readback_accepted (mem : UInt64 → UInt8) (host : Host) :
    witness_frame_discharge calleeInitSpillCert (by decide) (by decide) (by decide) (by decide)
      calleeInit_check.1 rfl rfl rfl (fun _ hk => absurd hk (Nat.not_lt_zero _)) (by decide)
      (emptyRodata_preservesRodata rfl)⟩
-/-- Concrete unguarded looping `parseIxOnly` witness (`#110` Stage 2E-B):
-    loops over serialized accounts (`bb5` → `bb6` → `bb7`/`bb8` → `bb5` → `bb10`) WITHOUT
-    any `dataLen ≤ 10485760` runtime guard in `bb7`, backed by `useAccWalk = true` (`SpillWalkSpec`). -/
 def parseIxOnlyBb7 : Block :=
   { id := 7,
     stmts := #[.load .b8 9 4 80, .binImm .add64 10 9 10343, .binImm .and64 11 10 (-8),
                .binOp .add64 12 4 11, .binImm .add64 13 5 1],
     term := .jmp 5 #[12, 13] }
+/-- Concrete unguarded looping `parseIxOnly` witness (`#110` Stage 2E-B):
+    loops over serialized accounts (`bb5` → `bb6` → `bb7`/`bb8` → `bb5` → `bb10`) WITHOUT
+    any `dataLen ≤ 10485760` runtime guard in `bb7`, backed by `useAccWalk = true` (`SpillWalkSpec`). -/
 def parseIxOnlyEntry : Func :=
   { name := "entry", params := #[0], stackAllocBytes := 0, nextVReg := 15,
     blocks := #[
