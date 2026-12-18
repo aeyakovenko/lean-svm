@@ -164,6 +164,34 @@ theorem stageWord
   have l8 : (u64ToLeBytes amount).length = 8 := rfl
   omega
 
+/-- A seed writer beyond the staged packet preserves all four slices and the CPI flag checks. -/
+theorem afterSeeds {s u t : SvmState} {L : CpiBufLayout} {program : AccountView}
+    {p seeds : Ptr} {width : Nat} {payload : List UInt8}
+    (before : L.Fits L.ixPtr p) (endData : p.toNat + payload.length ≤ seeds.toNat)
+    (frame : memEqOutside t.mem u.mem (inSpanNat seeds width))
+    (metas : MetasReady u L.metasPtr L.entries)
+    (infos : InfosReady s u L.infosPtr L.views)
+    (hdr : IxHdrReady u L.ixPtr program.keyPtr L.metasPtr (UInt64.ofNat L.entries.length) p 9)
+    (bytes : BytesReady u p payload)
+    (ok : cpiMetaFlagsValid u.mem L.metasPtr L.entries.length = true) :
+    MetasReady t L.metasPtr L.entries ∧ InfosReady s t L.infosPtr L.views ∧
+      IxHdrReady t L.ixPtr program.keyPtr L.metasPtr (UInt64.ofNat L.entries.length) p 9 ∧
+      BytesReady t p payload ∧
+      cpiMetaFlagsValid t.mem (L.call.inv t).metasPtr (L.call.inv t).metasLen.toNat = true := by
+  have clean {q : Ptr} {n : Nat} (bound : q.toNat + n ≤ seeds.toNat) :
+      ∀ x, inSpanNat q n x → ¬inSpanNat seeds width x :=
+    fun _ inside overlap => Nat.not_lt.mpr (Nat.le_trans bound overlap.1) inside.2
+  have sep : p.toNat ≤ seeds.toNat := by omega
+  have outside := clean (Nat.le_trans before.metasBounds.2 sep)
+  have final := hdr.preserve frame (clean (Nat.le_trans before.ixBounds.2 sep))
+  refine ⟨metas.preserve frame outside, infos.preserve frame (clean (Nat.le_trans before.infosBounds.2 sep)),
+    final, bytes.preserve frame (clean endData), ?_⟩
+  change cpiMetaFlagsValid t.mem (t.readU64 (L.ixPtr + 8)) (t.readU64 (L.ixPtr + 16)).toNat = true
+  have cnt := UInt64.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt before.metasCount (by decide))
+  rw [final.2.2.1, final.2.2.2.1, cnt]
+  exact (ConstructiveAuto.cpiMetaFlagsValid_congr _ _ (Nat.lt_of_le_of_lt metas.1 (by decide))
+    (fun x hx => frame x (outside x hx))).trans ok
+
 end LeanSVM.Verify.CpiStaging
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiStaging."
