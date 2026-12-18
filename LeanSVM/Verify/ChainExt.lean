@@ -72,7 +72,7 @@ theorem commitTx_not_writable_eq (c : Chain) (metas : List TxAccMeta) (signers :
   commitTx_readOnly_eq c metas signers sPost hRO
 
 /-- Helper: `commitAcctsGo` either leaves `acc k` untouched OR commits `readChainAcctFromSlot`
-    from some writable non-duplicate slot `j` matching `k`. -/
+    (reaping to `none` if `lamports == 0`) from some writable non-duplicate slot `j` matching `k`. -/
 theorem commitAcctsGo_lookup (allMetas : List TxAccMeta) (allSpecs : List SerializedAccSpec)
     (sPost : SvmState) (idx : Nat) (ms : List TxAccMeta) (ss : List SerializedAccSpec)
     (acc : Pubkey → Option ChainAcct) (k : Pubkey) :
@@ -81,9 +81,10 @@ theorem commitAcctsGo_lookup (allMetas : List TxAccMeta) (allSpecs : List Serial
       (ms[j]'hj1).key = k ∧
       metaIsWritable allMetas k = true ∧
       (ss[j]'hj2).isDup = false ∧
+      let aPost := readChainAcctFromSlot sPost k (accPtr ACC_MEM_LO allSpecs (idx + j))
+        ((ss[j]'hj2).isExecutable != 0)
       commitAcctsGo allMetas allSpecs sPost idx ms ss acc k =
-        some (readChainAcctFromSlot sPost k (accPtr ACC_MEM_LO allSpecs (idx + j))
-          ((ss[j]'hj2).isExecutable != 0))) := by
+        if aPost.lamports == 0 then none else some aPost) := by
   induction ms generalizing idx ss acc with
   | nil => exact Or.inl rfl
   | cons m ms' ih =>
@@ -95,7 +96,8 @@ theorem commitAcctsGo_lookup (allMetas : List TxAccMeta) (allSpecs : List Serial
       · simp only [hcond, ↓reduceIte]
         let acc1 : Pubkey → Option ChainAcct := fun x =>
           if x == m.key then
-            some (readChainAcctFromSlot sPost m.key (accPtr ACC_MEM_LO allSpecs idx) (sp.isExecutable != 0))
+            let aPost := readChainAcctFromSlot sPost m.key (accPtr ACC_MEM_LO allSpecs idx) (sp.isExecutable != 0)
+            if aPost.lamports == 0 then none else some aPost
           else acc x
         have hrec := ih (idx + 1) ss' acc1
         rcases hrec with hEq | ⟨j', hj1, hj2, hKey, hW, hND, hVal⟩
@@ -121,7 +123,7 @@ theorem commitAcctsGo_lookup (allMetas : List TxAccMeta) (allSpecs : List Serial
 
 /-- **Master `commitTx` Slot Characterization (`commitTx_accts_cases`)**:
     For ANY account `k`, `(commitTx c metas signers sPost).accts k` is EITHER unchanged (`c.accts k`),
-    OR equals `some (readChainAcctFromSlot sPost k (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j) ...)`
+    OR commits `readChainAcctFromSlot` (reaping to `none` when `lamports == 0`, else `some aPost`)
     at a writable non-duplicate slot `j < metas.length` with `(metas[j]).key = k`! -/
 theorem commitTx_accts_cases (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
     (sPost : SvmState) (k : Pubkey) :
@@ -130,9 +132,10 @@ theorem commitTx_accts_cases (c : Chain) (metas : List TxAccMeta) (signers : Lis
       (metas[j]'hj).key = k ∧
       metaIsWritable metas k = true ∧
       ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false ∧
+      let aPost := readChainAcctFromSlot sPost k (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
+        (((txAccSpecs c metas signers)[j]'(txAccSpecs_length c metas signers ▸ hj)).isExecutable != 0)
       (commitTx c metas signers sPost).accts k =
-        some (readChainAcctFromSlot sPost k (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
-          (((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isExecutable != 0))) := by
+        if aPost.lamports == 0 then none else some aPost) := by
   unfold commitTx
   dsimp only
   rcases commitAcctsGo_lookup metas (txAccSpecs c metas signers) sPost 0 metas

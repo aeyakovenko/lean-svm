@@ -293,6 +293,10 @@ theorem entrypoint_cancel_commit_wire
     (hNonNat : ∀ h4 : 4 < metas.length,
       byteArrayReadU32 ((TxCommitFrame.AgaveConstructiveStep.ofBounds (progId := progId) bounds nodup).acct
         ⟨4, h4⟩).data 109 = 0)
+    (hAuctLam : ∀ h1 : 1 < metas.length, (c.acctOrEmpty (metas[1]'h1).key).lamports ≠ 0)
+    (hEscLam : ∀ h4 : 4 < metas.length, (c.acctOrEmpty (metas[4]'h4).key).lamports ≠ 0)
+    (hSelLam : ∀ h5 : 5 < metas.length, (c.acctOrEmpty (metas[5]'h5).key).lamports ≠ 0)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0)
     (exec : executeChainTxn c progId entrypoint metas signers ix = c')
     (changed : c' ≠ c) :
     let b := TxCommitFrame.AgaveConstructiveStep.ofBounds (progId := progId) bounds nodup
@@ -578,7 +582,11 @@ theorem entrypoint_cancel_commit_wire
   have fit4 : 72 ≤ (wire.slots.acct escrowSlot).data.size := by
     dsimp only [wire, ChainWireEnv.slots, escrowSlot]; omega
   have fit5 : 72 ≤ (wire.slots.acct sellerNftSlot).data.size := by
-    dsimp only [wire, ChainWireEnv.slots, sellerNftSlot]; omega
+    dsimp only [wire, ChainWireEnv.slots, sellerNftSlot]
+    omega
+  have hLam1 : (wire.slots.acct auctionSlot).lamports ≠ 0 := hAuctLam (by omega)
+  have hLam4 : (wire.slots.acct escrowSlot).lamports ≠ 0 := hEscLam (by omega)
+  have hLam5 : (wire.slots.acct sellerNftSlot).lamports ≠ 0 := hSelLam (by omega)
   refine ⟨h7, ?_, ?_, ?_, ?_, hDebitPost, ?_, ?_, ?_, ?_, ?_, hSelSig, hPdaAuth, ?_⟩
   · change c'.accts (b.key auctionSlot) = some (c'.acctOrEmpty (b.key auctionSlot))
     svm_commit_wire with wire
@@ -600,6 +608,7 @@ theorem entrypoint_cancel_commit_wire
   · change (c'.acctOrEmpty (b.key sellerNftSlot)).lamports = (b.acct sellerNftSlot).lamports
     svm_commit_wire with wire
   · intro key clean notNew
+    have hKeyLive := hLive key
     svm_commit_wire with wire
 
 end FormalVerification

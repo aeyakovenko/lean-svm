@@ -342,7 +342,10 @@ private theorem header_disjoint_dirtyDataRanges (hB : AgaveTxBounds c metas sign
 theorem commitTx_multiSlot_frame (hB : AgaveTxBounds c metas signers ix)
     (hPre : sPre.mem = (serializeTx c metas signers ix progId).mem)
     (hWr : WritesOnlyRanges sPre sPost (dirtyDataRanges c metas signers dirty))
-    (hValid : DirtySlotsValid c metas signers dirty) (hAbsent : DirtyCoversAbsent c metas dirty) :
+    (hValid : DirtySlotsValid c metas signers dirty) (hAbsent : DirtyCoversAbsent c metas dirty)
+    (hDirtyLive : ∀ i ∈ dirty, ∀ (hi : i < metas.length),
+      (c.acctOrEmpty (metas[i]'hi).key).lamports ≠ 0)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0) :
     MultiSlotCommitFrame c metas signers sPost dirty := by
   have hStack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have hWrS : WritesOnlyRanges (serializeTx c metas signers ix progId) sPost
@@ -352,7 +355,8 @@ theorem commitTx_multiSlot_frame (hB : AgaveTxBounds c metas signers ix)
     cases hOld : c.accts k with
     | none => rw [commitTx_readOnly_eq c metas signers sPost (hAbsent k hClean hOld), hOld]
     | some oldAcct =>
-      rw [commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost k oldAcct hB hOld]
+      rw [commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost k oldAcct hB hOld
+        (fun hW => hLive k hW oldAcct hOld)]
       intro j hj hKey hnd
       dsimp only
       intro x hx
@@ -416,7 +420,12 @@ theorem commitTx_multiSlot_frame (hB : AgaveTxBounds c metas signers ix)
     have hLenNat : (sPost.readU64 (slotBasePtr c metas signers i + ABI.accDataLenOffset)).toNat =
         (c.acctOrEmpty (metas[i]'hi).key).data.size := by
       rw [hLenEq, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-    have hCommit := commitTx_writable_at_slot c metas signers sPost hWrt hi rfl hnd
+    have hPostLam : sPost.readU64
+        (accPtr ACC_MEM_LO (txAccSpecs c metas signers) i + ABI.accLamportsOffset) ≠ 0 := by
+      change sPost.readU64 (slotBasePtr c metas signers i + ABI.accLamportsOffset) ≠ 0
+      rw [hLamEq]
+      exact hDirtyLive i hiMem hi
+    have hCommit := commitTx_slot_live c metas signers sPost hWrt hi rfl hnd hPostLam
     have hAcct : (commitTx c metas signers sPost).acctOrEmpty (metas[i]'hi).key =
         readChainAcctFromSlot sPost (metas[i]'hi).key (slotBasePtr c metas signers i)
           (c.acctOrEmpty (metas[i]'hi).key).executable := by
@@ -438,9 +447,12 @@ theorem commitTx_multiSlot_frame_ranges {ranges : List (Ptr × Nat)}
       (slotDataPtr c metas signers i).toNat ≤ r.1.toNat ∧
       r.1.toNat + r.2 ≤ (slotDataPtr c metas signers i).toNat +
         (c.acctOrEmpty (metas[i]'hi).key).data.size)
-    (hValid : DirtySlotsValid c metas signers dirty) (hAbsent : DirtyCoversAbsent c metas dirty) :
+    (hValid : DirtySlotsValid c metas signers dirty) (hAbsent : DirtyCoversAbsent c metas dirty)
+    (hDirtyLive : ∀ i ∈ dirty, ∀ (hi : i < metas.length),
+      (c.acctOrEmpty (metas[i]'hi).key).lamports ≠ 0)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0) :
     MultiSlotCommitFrame c metas signers sPost dirty := by
-  refine commitTx_multiSlot_frame hB hPre (hWr.weaken ?_) hValid hAbsent
+  refine commitTx_multiSlot_frame hB hPre (hWr.weaken ?_) hValid hAbsent hDirtyLive hLive
   intro x ⟨r, hr, hIn⟩
   obtain ⟨i, hiMem, hiLt, hLo, hHi⟩ := hSub r hr
   refine ⟨(slotDataPtr c metas signers i, (c.acctOrEmpty (metas[i]'hiLt).key).data.size),

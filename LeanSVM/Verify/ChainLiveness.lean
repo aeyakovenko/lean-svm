@@ -587,23 +587,29 @@ theorem commitTx_writable_slot_u64 (sPost : SvmState) {k : Pubkey} {oldAcct : Ch
     (hB : AgaveTxBounds c metas signers ix) (hOld : c.accts k = some oldAcct)
     {j : Nat} (hj : j < metas.length) (hkj : (metas[j]'hj).key = k)
     (hnd : ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false) (hw : (metas[j]'hj).isWritable = true)
+    (hLamNz : sPost.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) ≠ 0)
     (hMetaEq : ∀ x : UInt64, inSlotOwnerDataLen (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j) x → sPost.mem x = (serializeTx c metas signers ix progId).mem x)
     (off : UInt64) (hfit : off.toNat + 8 ≤ oldAcct.data.size) {val : UInt64}
     (hPost : sPost.readU64 (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j) + off) = val) :
     ∃ a', (commitTx c metas signers sPost).accts k = some a' ∧ a'.owner = oldAcct.owner ∧ a'.data.size = oldAcct.data.size ∧ byteArrayReadU64 a'.data off.toNat = val := by
   have hWrt : metaIsWritable metas k = true := by rw [← hkj]; exact metaIsWritable_of_getElem metas hj hw
   obtain ⟨a', hGet', hOwn', hSz', _, _, _, _, hU64', _⟩ :=
-    commitTx_writable_slot_read c metas signers ix progId sPost k oldAcct hB hOld j hj hkj hnd hWrt (fun x hx => hMetaEq x (Or.inl hx)) (fun x hx => hMetaEq x (Or.inr hx))
+    commitTx_writable_slot_read c metas signers ix progId sPost k oldAcct hB hOld j hj hkj hnd hWrt hLamNz
+      (fun x hx => hMetaEq x (Or.inl hx)) (fun x hx => hMetaEq x (Or.inr hx))
   have hR := hU64' off.toNat hfit; rw [UInt64.ofNat_toNat] at hR; exact ⟨a', hGet', hOwn', hSz', hR.trans hPost⟩
 /-- Post-commit SPL `splAmount` readback on a writable non-dup slot. -/
 theorem commitTx_writable_slot_splAmount (sPost : SvmState) {k : Pubkey} {oldAcct : ChainAcct}
     (hB : AgaveTxBounds c metas signers ix) (hOld : c.accts k = some oldAcct) (hSz : 72 ≤ oldAcct.data.size)
     {j : Nat} (hj : j < metas.length) (hkj : (metas[j]'hj).key = k)
     (hnd : ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false) (hw : (metas[j]'hj).isWritable = true)
+    (hLamNz : sPost.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) ≠ 0)
     (hMetaEq : ∀ x : UInt64, inSlotOwnerDataLen (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j) x → sPost.mem x = (serializeTx c metas signers ix progId).mem x)
     {val : UInt64} (hPost : splBalance sPost (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j) = val) :
     ∃ a', (commitTx c metas signers sPost).accts k = some a' ∧ a'.owner = oldAcct.owner ∧ a'.data.size = oldAcct.data.size ∧ a'.splAmount = val :=
-  commitTx_writable_slot_u64 c metas signers ix progId sPost hB hOld hj hkj hnd hw hMetaEq SPL_TOKEN_AMOUNT_OFF (by have : SPL_TOKEN_AMOUNT_OFF.toNat = 64 := rfl; omega) hPost
+  commitTx_writable_slot_u64 c metas signers ix progId sPost hB hOld hj hkj hnd hw hLamNz hMetaEq
+    SPL_TOKEN_AMOUNT_OFF (by
+      have : SPL_TOKEN_AMOUNT_OFF.toNat = 64 := rfl
+      omega) hPost
 
 end SlotReadback
 

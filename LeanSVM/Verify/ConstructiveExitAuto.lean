@@ -57,7 +57,8 @@ theorem ExitStep.readU64 {S : LocalTxSetup c ms sg ix pid} (p : ExitStep P pid p
     `c'` with the Agave step, the dirty slots' bytes, every other key unchanged and every `LocalTxSetup` transported. -/
 theorem exists_agave_step_of_run (S : LocalTxSetup c ms sg ix pid) (signed : P.Signed sg)
     (run : prog ACC_MEM_LO S.slots.sPre = .ok () t) (frame : MemStackOr S.slots.sPre t (dirtyData S.slots dirty))
-    (writable : ∀ i ∈ dirty, metaIsWritable ms (S.slots.key i) = true) :
+    (writable : ∀ i ∈ dirty, metaIsWritable ms (S.slots.key i) = true)
+    (live : ∀ i : Fin ms.length, metaIsWritable ms (S.slots.key i) = true → (S.slots.acct i).lamports ≠ 0) :
     ∃ c', executeChainTxn c pid prog ms sg ix = c' ∧ P.Step pid prog c c' sg ∧ c'.slot = c.slot ∧
       (∀ i ∈ dirty, c'.accts (S.slots.key i) = some (c'.acctOrEmpty (S.slots.key i)) ∧
         (c'.acctOrEmpty (S.slots.key i)).data =
@@ -66,7 +67,7 @@ theorem exists_agave_step_of_run (S : LocalTxSetup c ms sg ix pid) (signed : P.S
       (∀ key ∉ ms.map TxAccMeta.key, c'.accts key = c.accts key) ∧
       (∀ key, AcctShape (c.acctOrEmpty key) (c'.acctOrEmpty key)) ∧
       ∀ {ms' sg' ix' pid'}, LocalTxSetup c ms' sg' ix' pid' → LocalTxSetup c' ms' sg' ix' pid' :=
-  have p := constructive_local_step (P := P) S signed run frame writable
+  have p := constructive_local_step (P := P) S signed run frame writable live
   ⟨_, p.exec, p.step, rfl, fun i hi => ⟨(p.readback (writable i hi)).lookup, (p.readback (writable i hi)).data_eq⟩,
     p.view, fun _ => p.lookup, p.shape, p.chain.setup⟩
 
@@ -75,9 +76,11 @@ theorem exists_exit_step_of_txExecution (S : LocalTxSetup c ms sg ix pid) (signe
     {W : Ptr → Prop} {Q : SvmState → Prop}
     (exec : TxForward.TxExecution W (prog ACC_MEM_LO) S.slots.sPre fun _ t => Q t)
     (footprint : ∀ x, W x → dirtyData S.slots dirty x)
-    (writable : ∀ i ∈ dirty, metaIsWritable ms (S.slots.key i) = true) : ∃ t, ExitStep P pid prog S dirty t ∧ Q t :=
+    (writable : ∀ i ∈ dirty, metaIsWritable ms (S.slots.key i) = true)
+    (live : ∀ i : Fin ms.length, metaIsWritable ms (S.slots.key i) = true → (S.slots.acct i).lamports ≠ 0) :
+    ∃ t, ExitStep P pid prog S dirty t ∧ Q t :=
   let ⟨⟨⟩, t, cert, post⟩ := exec
-  ⟨t, ⟨constructive_local_step S signed cert.run (cert.mem.weaken footprint) writable, cert.run⟩, post⟩
+  ⟨t, ⟨constructive_local_step S signed cert.run (cert.mem.weaken footprint) writable live, cert.run⟩, post⟩
 
 /-! ### 2. Exit traces -/
 
@@ -281,14 +284,26 @@ local notation "tp" S => AccountView.dataPtr (TxSlotBundle.slotPtr (LocalTxSetup
 local notation "vp" S => AccountView.dataPtr (TxSlotBundle.slotPtr (LocalTxSetup.slots S) 1)
 local notation "word" c:max k:max => byteArrayReadU64 (ChainAcct.data (Chain.acctOrEmpty c k)) 0
 
+private theorem exitLive (S : LocalTxSetup c M [user] ix pid)
+    (tLam : (c.acctOrEmpty ticket).lamports ≠ 0) (vLam : (c.acctOrEmpty vault).lamports ≠ 0) :
+    ∀ i : Fin 3, metaIsWritable M (S.slots.key i) = true → (S.slots.acct i).lamports ≠ 0 := by
+  intro i hw
+  match i with
+  | ⟨0, _⟩ => exact (S.acct_eq ⟨0, slot!⟩ ticket) ▸ tLam
+  | ⟨1, _⟩ => exact (S.acct_eq ⟨1, slot!⟩ vault) ▸ vLam
+  | ⟨2, _⟩ =>
+    have hK := S.keys
+    simp_all [TxSlotBundle.key, TxSlotBundle.accMeta, metaIsWritable, exitMetas]
+
 /-- A request commits the unlock slot `c.slot + DELAY` to the ticket. -/
 private theorem request_commit (S : LocalTxSetup c M [user] ix pid) (signed : P.Signed [user])
     (tag : byteArrayRead ix 0 = 0) (packet : 0 < ix.size) (size : 8 ≤ (c.acctOrEmpty ticket).data.size)
+    (tLam : (c.acctOrEmpty ticket).lamports ≠ 0) (vLam : (c.acctOrEmpty vault).lamports ≠ 0)
     (fits : c.slot.toNat + DELAY.toNat < 2 ^ 64) :
     ∃ t, ExitStep P pid exitProg S [⟨0, slot!⟩] t ∧ word (commitTx c M [user] t) ticket = c.slot + DELAY := by
   obtain ⟨t, p, q⟩ : ∃ t, ExitStep P pid exitProg S [⟨0, slot!⟩] t ∧ t.readU64 ((tp S) + 0) = c.slot + DELAY := by
     refine exists_exit_step_of_txExecution S signed (W := dirtyData S.slots [⟨0, slot!⟩]) ?_ (fun _ h => h)
-      (by svm_slots_writable)
+      (by svm_slots_writable) (exitLive S tLam vLam)
     have g := (S.facts 0 slot!).field (off := 0) (w := 8) size
     have op := S.ixTag 0 packet tag
     have hp := TxForward.fwd_parse3 S.slots slot!
@@ -303,14 +318,16 @@ private theorem request_commit (S : LocalTxSetup c M [user] ix pid) (signed : P.
 /-- A due payout commits the vault word plus one. Tag `1` implies a non-empty instruction (`byteArrayRead`). -/
 private theorem payout_commit (S : LocalTxSetup c M [user] ix pid) (signed : P.Signed [user])
     (tag : byteArrayRead ix 0 = 1) (tsize : 8 ≤ (c.acctOrEmpty ticket).data.size)
-    (vsize : 8 ≤ (c.acctOrEmpty vault).data.size) (live : word c ticket ≠ 0) (due : word c ticket ≤ c.slot) :
+    (vsize : 8 ≤ (c.acctOrEmpty vault).data.size)
+    (tLam : (c.acctOrEmpty ticket).lamports ≠ 0) (vLam : (c.acctOrEmpty vault).lamports ≠ 0)
+    (live : word c ticket ≠ 0) (due : word c ticket ≤ c.slot) :
     ∃ t, ExitStep P pid exitProg S [⟨1, slot!⟩] t ∧ word (commitTx c M [user] t) vault = word c vault + 1 := by
   have packet : 0 < ix.size := Decidable.byContradiction fun h => absurd ((dite_eq_right h).symm.trans tag) (by decide)
   have tw : S.slots.sPre.readU64 ((tp S) + 0) = word c ticket := (S.facts 0 slot!).readU64 0 tsize
   obtain ⟨t, p, q⟩ : ∃ t, ExitStep P pid exitProg S [⟨1, slot!⟩] t ∧
       t.readU64 ((vp S) + 0) = S.slots.sPre.readU64 ((vp S) + 0) + 1 := by
     refine exists_exit_step_of_txExecution S signed (W := dirtyData S.slots [⟨1, slot!⟩]) ?_ (fun _ h => h)
-      (by svm_slots_writable)
+      (by svm_slots_writable) (exitLive S tLam vLam)
     have g := (S.facts 1 slot!).field (off := 0) (w := 8) vsize
     have op := S.ixTag_ne 0 packet tag (w := 0) (by decide)
     have hp := TxForward.fwd_parse3 S.slots slot!
@@ -327,7 +344,9 @@ private theorem payout_commit (S : LocalTxSetup c M [user] ix pid) (signed : P.S
 /-- **Self-test**: `request → advanceSlot → withdraw` as one Agave trace. The withdrawal reads the request's write. -/
 private theorem delayed_exit_demo {foreign : Pubkey} {ix₁ : ByteArray} (S : LocalTxSetup c M [user] ix pid)
     (signed : P.Signed [user]) (tsize : 8 ≤ (c.acctOrEmpty ticket).data.size) (tag₀ : byteArrayRead ix 0 = 0)
-    (vsize : 8 ≤ (c.acctOrEmpty vault).data.size) (fits : c.slot.toNat + DELAY.toNat < 2 ^ 64) (len₀ : 0 < ix.size)
+    (vsize : 8 ≤ (c.acctOrEmpty vault).data.size)
+    (tLam : (c.acctOrEmpty ticket).lamports ≠ 0) (vLam : (c.acctOrEmpty vault).lamports ≠ 0)
+    (fits : c.slot.toNat + DELAY.toNat < 2 ^ 64) (len₀ : 0 < ix.size)
     (tag₁ : byteArrayRead ix₁ 0 = 1) (len₁ : ix₁.size ≤ PACKET_DATA_SIZE) (out : foreign ∉ (M).map TxAccMeta.key) :
     ∃ c', P.Trace pid exitProg c c' ∧ c'.slot = c.slot + DELAY ∧ c'.accts foreign = c.accts foreign ∧
       word c' ticket = c.slot + DELAY ∧ word c' vault = word c vault + 1 := by
@@ -337,9 +356,14 @@ private theorem delayed_exit_demo {foreign : Pubkey} {ix₁ : ByteArray} (S : Lo
   have vClean : vault ∉ metaKeys M [⟨0, slot!⟩] := by simp [metaKeys, exitMetas, Ne.symm ne]
   obtain ⟨t₁, t₂, D, q₁, q₂⟩ := delayed_exit (P := P) (d₂ := [⟨1, slot!⟩]) (slot := c.slot + DELAY) S
     (setup_ix (sg' := [user]) (ix' := ix₁) S len₁) (wait_of_delay fits)
-    (request_commit S signed tag₀ len₀ tsize fits)
+    (request_commit S signed tag₀ len₀ tsize tLam vLam fits)
     (fun t₁ p₁ q₁ S' => payout_commit S' signed tag₁ ((p₁.shape ticket).size ▸ tsize)
-      ((p₁.shape vault).size ▸ vsize) (fun h => live (q₁.symm.trans h)) (UInt64.le_of_eq q₁))
+      ((p₁.shape vault).size ▸ vsize)
+      ((p₁.lamports_eq (i := ⟨0, slot!⟩) (S.metaWritable ⟨0, slot!⟩ rfl)).symm ▸
+        (S.acct_eq ⟨0, slot!⟩ ticket) ▸ tLam)
+      ((p₁.lamports_eq (i := ⟨1, slot!⟩) (S.metaWritable ⟨1, slot!⟩ rfl)).symm ▸
+        (S.acct_eq ⟨1, slot!⟩ vault) ▸ vLam)
+      (fun h => live (q₁.symm.trans h)) (UInt64.le_of_eq q₁))
   refine ⟨_, by svm_exit_chain [D.exit], rfl, D.exit.toLocal.lookup foreign (by simpa using out), ?_, ?_⟩
   · exact (congrArg (fun a : ChainAcct => byteArrayReadU64 a.data 0)
       (D.withdraw.view ticket (show ticket ∉ metaKeys M [⟨1, slot!⟩] by simp [metaKeys, exitMetas, ne]))).trans q₁
@@ -348,30 +372,34 @@ private theorem delayed_exit_demo {foreign : Pubkey} {ix₁ : ByteArray} (S : Lo
 /-- **Self-test**: two payouts as a crank chain. Each step reads the never-dirtied ticket from the initial chain. -/
 private theorem crank_demo (S : LocalTxSetup c M [user] ix pid) (signed : P.Signed [user])
     (tsize : 8 ≤ (c.acctOrEmpty ticket).data.size) (vsize : 8 ≤ (c.acctOrEmpty vault).data.size)
+    (tLam : (c.acctOrEmpty ticket).lamports ≠ 0) (vLam : (c.acctOrEmpty vault).lamports ≠ 0)
     (live : word c ticket ≠ 0) (due : word c ticket ≤ c.slot) (tag : byteArrayRead ix 0 = 1) :
     ∃ c', P.Trace pid exitProg c c' ∧ word c' vault = word c vault + 1 + 1 := by
   have ne : ticket ≠ vault := S.key_ne (i := ⟨0, slot!⟩) (j := ⟨1, slot!⟩) (Fin.ne_of_val_ne Nat.zero_ne_one)
   obtain ⟨c', tr, paid⟩ := crank_chain (P := P) (pid := pid) (prog := exitProg)
-    (fun i c' => word c' vault = Nat.repeat (· + 1) i (word c vault))
+    (fun i c' => word c' vault = Nat.repeat (· + 1) i (word c vault) ∧ (c'.acctOrEmpty vault).lamports ≠ 0)
     [⟨M, [user], ix, [⟨1, slot!⟩]⟩, ⟨M, [user], ix, [⟨1, slot!⟩]⟩] (by simpa using S)
     (fun i h c' tr inv S' => by
       obtain rfl | rfl := Nat.le_one_iff_eq_zero_or_eq_one.mp (Nat.le_of_lt_succ h)
       all_goals
         have tv := tr.untouched ticket (by simp [metaKeys, exitMetas, ne])
         obtain ⟨t, p, q⟩ := payout_commit S' signed tag (tv ▸ tsize) ((tr.toLocal.shape vault).size ▸ vsize)
-          (tv ▸ live) (UInt64.le_trans (tv ▸ due) (UInt64.le_iff_toNat_le.mpr tr.toLocal.slotLe))
-        exact ⟨t, p, q.trans (congrArg (· + 1) inv)⟩)
-    rfl
-  exact ⟨c', tr.toLocal.trace, paid⟩
+          (tv ▸ tLam) inv.2 (tv ▸ live) (UInt64.le_trans (tv ▸ due) (UInt64.le_iff_toNat_le.mpr tr.toLocal.slotLe))
+        exact ⟨t, p, q.trans (congrArg (· + 1) inv.1),
+          (p.lamports_eq (S'.metaWritable ⟨1, slot!⟩ rfl)).symm ▸ (S'.acct_eq ⟨1, slot!⟩ vault) ▸ inv.2⟩)
+    ⟨rfl, vLam⟩
+  exact ⟨c', tr.toLocal.trace, paid.1⟩
 
 /-- **Self-test**: the one-shot bundle on a payout. The executed chain's vault holds the old word plus one. -/
 private theorem one_shot_demo (S : LocalTxSetup c M [user] ix pid) (signed : P.Signed [user])
     (tsize : 8 ≤ (c.acctOrEmpty ticket).data.size) (vsize : 8 ≤ (c.acctOrEmpty vault).data.size)
+    (tLam : (c.acctOrEmpty ticket).lamports ≠ 0) (vLam : (c.acctOrEmpty vault).lamports ≠ 0)
     (live : word c ticket ≠ 0) (due : word c ticket ≤ c.slot) (tag : byteArrayRead ix 0 = 1) :
     ∃ c' a, executeChainTxn c pid exitProg M [user] ix = c' ∧ P.Step pid exitProg c c' [user] ∧
       c'.accts vault = some a ∧ byteArrayReadU64 a.data 0 = word c vault + 1 ∧ word c vault + 1 ≠ word c vault := by
-  obtain ⟨t, p, q⟩ := payout_commit S signed tag tsize vsize live due
+  obtain ⟨t, p, q⟩ := payout_commit S signed tag tsize vsize tLam vLam live due
   obtain ⟨c', exec, step, _, present, _⟩ := exists_agave_step_of_run (P := P) S signed p.run p.frame p.writable
+    (exitLive S tLam vLam)
   cases exec.symm.trans p.exec
   exact ⟨_, _, exec, step, (present ⟨1, slot!⟩ (by simp)).1, q, by simp⟩
 

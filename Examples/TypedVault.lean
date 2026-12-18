@@ -208,8 +208,10 @@ private theorem peel_nonInit {c : Chain} {metas : List TxAccMeta} {signers : Lis
     · simp only [h2, ↓reduceIte] at h ⊢; exact h
     · simp only [h2, Bool.false_eq_true, ↓reduceIte, fail_ok_iff] at h
 
-private theorem commit_vault_receipt {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey}
-    (u : VaultAccs.Bundle c metas signers ix progId) {sPost : SvmState}
+private theorem commit_vault_receipt {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {progId : Pubkey} (u : VaultAccs.Bundle c metas signers ix progId) {sPost : SvmState}
+    (hVL : u.vaultAcct.lamports ≠ 0) (hRL : u.receiptAcct.lamports ≠ 0)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0)
     (hW : MemStackOr u.tx.sPre sPost (fun x => inFieldSpans u.vaultData [⟨VaultState.totalDepositsOff, 8⟩] x ∨
                                               inFieldSpans u.receiptData [⟨UserReceipt.balanceOff, 8⟩] x)) :
     ∃ v' r' : ChainAcct, (commitTx c metas signers sPost).accts u.vaultKey = some v' ∧
@@ -218,29 +220,56 @@ private theorem commit_vault_receipt {c : Chain} {metas : List TxAccMeta} {signe
       UserReceipt.readBytes r'.data = UserReceipt.read sPost u.receiptData ∧
       VaultState.readBytes u.vaultAcct.data = VaultState.read u.tx.sPre u.vaultData ∧
       UserReceipt.readBytes u.receiptAcct.data = UserReceipt.read u.tx.sPre u.receiptData ∧
-      (∀ k, k ≠ u.vaultKey → k ≠ u.receiptKey → (c.accts k = none → metaIsWritable metas k = false) → (commitTx c metas signers sPost).accts k = c.accts k) := by
-  have hOrV : u.tx.acct ⟨1, by decide⟩ = u.vaultAcct := by unfold TxSlotBundle.acct Chain.acctOrEmpty; rw [u.vault_some]
-  have hOrR : u.tx.acct ⟨2, by decide⟩ = u.receiptAcct := by unfold TxSlotBundle.acct Chain.acctOrEmpty; rw [u.receipt_some]
+      (∀ k, k ≠ u.vaultKey → k ≠ u.receiptKey →
+        (c.accts k = none → metaIsWritable metas k = false) →
+        (commitTx c metas signers sPost).accts k = c.accts k) := by
+  have hOrV : u.tx.acct ⟨1, by decide⟩ = u.vaultAcct := by
+    unfold TxSlotBundle.acct Chain.acctOrEmpty
+    rw [u.vault_some]
+  have hOrR : u.tx.acct ⟨2, by decide⟩ = u.receiptAcct := by
+    unfold TxSlotBundle.acct Chain.acctOrEmpty
+    rw [u.receipt_some]
   have hFrame : MemStackOr u.tx.sPre sPost (u.tx.inDirtyDataSlots [1, 2]) := MemStackOr.weaken (fun _ hx => hx.elim
-    (u.tx.inFieldSpan_sub_dirty (u.allNonDup ⟨1, by decide⟩) (by decide) u.vault_spanValid (by rw [hOrV, u.vault_size]; exact Nat.le_refl _) (by decide))
-    (u.tx.inFieldSpan_sub_dirty (u.allNonDup ⟨2, by decide⟩) (by decide) u.receipt_spanValid (by rw [hOrR, u.receipt_size]; exact Nat.le_refl _) (by decide))) hW
-  obtain ⟨v', hCv, _, _, _, hRbV⟩ := VaultState.readBytes_commitTx u.tx rfl hFrame (u.allNonDup ⟨1, by decide⟩) u.vault_some (by rw [u.vault_size]; exact Nat.le_refl _) u.vault_writable
-  obtain ⟨r', hCr, _, _, _, hRbR⟩ := UserReceipt.readBytes_commitTx u.tx rfl hFrame (u.allNonDup ⟨2, by decide⟩) u.receipt_some (by rw [u.receipt_size]; exact Nat.le_refl _) u.receipt_writable
-  have hPreV := (VaultState.readBytes_eq_read_pre u.tx (u.allNonDup ⟨1, by decide⟩) (by rw [hOrV, u.vault_size]; exact Nat.le_refl _)).symm
-  have hPreR := (UserReceipt.readBytes_eq_read_pre u.tx (u.allNonDup ⟨2, by decide⟩) (by rw [hOrR, u.receipt_size]; exact Nat.le_refl _)).symm
-  rw [hOrV] at hPreV; rw [hOrR] at hPreR
+    (u.tx.inFieldSpan_sub_dirty (u.allNonDup ⟨1, by decide⟩) (by decide) u.vault_spanValid (by
+      rw [hOrV, u.vault_size]
+      exact Nat.le_refl _) (by decide))
+    (u.tx.inFieldSpan_sub_dirty (u.allNonDup ⟨2, by decide⟩) (by decide) u.receipt_spanValid (by
+      rw [hOrR, u.receipt_size]
+      exact Nat.le_refl _) (by decide))) hW
+  obtain ⟨v', hCv, _, _, _, hRbV⟩ := VaultState.readBytes_commitTx u.tx rfl hFrame
+    (u.allNonDup ⟨1, by decide⟩) u.vault_some (by
+      rw [u.vault_size]
+      exact Nat.le_refl _) u.vault_writable hVL
+  obtain ⟨r', hCr, _, _, _, hRbR⟩ := UserReceipt.readBytes_commitTx u.tx rfl hFrame
+    (u.allNonDup ⟨2, by decide⟩) u.receipt_some (by
+      rw [u.receipt_size]
+      exact Nat.le_refl _) u.receipt_writable hRL
+  have hPreV := (VaultState.readBytes_eq_read_pre u.tx (u.allNonDup ⟨1, by decide⟩) (by
+    rw [hOrV, u.vault_size]
+    exact Nat.le_refl _)).symm
+  have hPreR := (UserReceipt.readBytes_eq_read_pre u.tx (u.allNonDup ⟨2, by decide⟩) (by
+    rw [hOrR, u.receipt_size]
+    exact Nat.le_refl _)).symm
+  rw [hOrV] at hPreV
+  rw [hOrR] at hPreR
   dsimp only [VaultAccs.Bundle.vaultData, VaultAccs.Bundle.receiptData] at hRbV hRbR
   dsimp only at hPreV hPreR
-  refine ⟨v', r', hCv, hCr, hRbV, hRbR, hPreV.symm, hPreR.symm, fun k hkV hkR hNN => u.commit_untouched rfl hFrame (fun i hi hm => ?_) hNN⟩
+  refine ⟨v', r', hCv, hCr, hRbV, hRbR, hPreV.symm, hPreR.symm,
+    fun k hkV hkR hNN => u.commit_untouched rfl hFrame (fun i hi hm => ?_) hNN (hLive k)⟩
   rcases List.mem_cons.mp hm with h1 | h2
-  · have : i = ⟨1, by decide⟩ := Fin.ext h1; subst this; exact hkV hi.symm
-  · have : i = ⟨2, by decide⟩ := Fin.ext (List.mem_singleton.mp h2); subst this; exact hkR hi.symm
+  · have : i = ⟨1, by decide⟩ := Fin.ext h1
+    subst this
+    exact hkV hi.symm
+  · have : i = ⟨2, by decide⟩ := Fin.ext (List.mem_singleton.mp h2)
+    subst this
+    exact hkR hi.symm
 
 /-- Lift a successful deposit from the real entrypoint to both persistent records.
     The three-slot prefix may be followed by arbitrary transaction metas. -/
 theorem entrypoint_deposit_commit_wire {c c' : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
     {ix : ByteArray} {progId : Pubkey} (bounds : AgaveTxBounds c metas signers ix)
     (room : 1 ≤ ix.size) (opcode : byteArrayRead ix 0 = 1)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0)
     (exec : executeChainTxn c progId entrypoint metas signers ix = c') (changed : c' ≠ c) :
     ∃ u : VaultAccs.Bundle c metas signers ix progId,
       let v := c'.acctOrEmpty u.vaultKey
@@ -291,6 +320,8 @@ theorem entrypoint_deposit_commit_wire {c c' : Chain} {metas : List TxAccMeta} {
   change _ = UserReceipt.read u.tx.sPre (u.tx.dataPtr r.val) at preR
   rw [← preV] at readV
   rw [← preR] at readR
+  have hLamV : (wire.slots.acct v).lamports ≠ 0 := oldV ▸ hLive _ u.vault_writable _ u.vault_some
+  have hLamR : (wire.slots.acct r).lamports ≠ 0 := oldR ▸ hLive _ u.receipt_writable _ u.receipt_some
   refine ⟨u, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · change c'.accts (u.tx.key v) = some (c'.acctOrEmpty (u.tx.key v))
     svm_commit_wire with wire
@@ -304,51 +335,98 @@ theorem entrypoint_deposit_commit_wire {c c' : Chain} {metas : List TxAccMeta} {
     have oldLamports : (u.tx.acct v).lamports = u.vaultAcct.lamports := congrArg ChainAcct.lamports oldV
     svm_commit_wire with wire
   · intro key clean notNew
+    have hKeyLive := hLive key
     svm_commit_wire with wire
 
-theorem entrypoint_deposit_chain_conserves {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey}
-    (hB : AgaveTxBounds c metas signers ix) (hFit : 1 ≤ ix.size) (hOp : byteArrayRead ix 0 = 1) {sPost : SvmState}
-    (h : entrypoint ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () sPost) :
+theorem entrypoint_deposit_chain_conserves {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {progId : Pubkey} (hB : AgaveTxBounds c metas signers ix) (hFit : 1 ≤ ix.size)
+    (hOp : byteArrayRead ix 0 = 1)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0)
+    {sPost : SvmState} (h : entrypoint ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () sPost) :
     ∃ u : VaultAccs.Bundle c metas signers ix progId, ∃ v' r' : ChainAcct,
       let amt := u.tx.sPre.readU64 (afterAccsPtr ACC_MEM_LO u.tx.specs + 8 + 1)
-      (commitTx c metas signers sPost).accts u.vaultKey = some v' ∧ (commitTx c metas signers sPost).accts u.receiptKey = some r' ∧
-      VaultState.readBytes v'.data = { VaultState.readBytes u.vaultAcct.data with totalDeposits := (VaultState.readBytes u.vaultAcct.data).totalDeposits + amt } ∧
-      UserReceipt.readBytes r'.data = { UserReceipt.readBytes u.receiptAcct.data with balance := (UserReceipt.readBytes u.receiptAcct.data).balance + amt } ∧
+      (commitTx c metas signers sPost).accts u.vaultKey = some v' ∧
+      (commitTx c metas signers sPost).accts u.receiptKey = some r' ∧
+      VaultState.readBytes v'.data =
+        { VaultState.readBytes u.vaultAcct.data with
+          totalDeposits := (VaultState.readBytes u.vaultAcct.data).totalDeposits + amt } ∧
+      UserReceipt.readBytes r'.data =
+        { UserReceipt.readBytes u.receiptAcct.data with
+          balance := (UserReceipt.readBytes u.receiptAcct.data).balance + amt } ∧
       (VaultState.readBytes v'.data).totalDeposits.toNat + (UserReceipt.readBytes r'.data).balance.toNat =
-        (VaultState.readBytes u.vaultAcct.data).totalDeposits.toNat + (UserReceipt.readBytes u.receiptAcct.data).balance.toNat + 2 * amt.toNat ∧
-      (∀ k, k ≠ u.vaultKey → k ≠ u.receiptKey → (c.accts k = none → metaIsWritable metas k = false) → (commitTx c metas signers sPost).accts k = c.accts k) := by
+        (VaultState.readBytes u.vaultAcct.data).totalDeposits.toNat +
+          (UserReceipt.readBytes u.receiptAcct.data).balance.toNat + 2 * amt.toNat ∧
+      (∀ k, k ≠ u.vaultKey → k ≠ u.receiptKey →
+        (c.accts k = none → metaIsWritable metas k = false) →
+        (commitTx c metas signers sPost).accts k = c.accts k) := by
   obtain ⟨u, _, _, hDep⟩ := peel_nonInit hB (by decide) hFit hOp h
   simp only [show ((1 : UInt8) == 1) = true from rfl, ↓reduceIte] at hDep
-  have hOrV : u.tx.acct ⟨1, by decide⟩ = u.vaultAcct := by unfold TxSlotBundle.acct Chain.acctOrEmpty; rw [u.vault_some]
-  have hOrR : u.tx.acct ⟨2, by decide⟩ = u.receiptAcct := by unfold TxSlotBundle.acct Chain.acctOrEmpty; rw [u.receipt_some]
-  have hD := u.disj_data (i := ⟨1, by decide⟩) (j := ⟨2, by decide⟩) (szI := VaultState.size) (szJ := UserReceipt.size) (by decide) (by rw [hOrV, u.vault_size]; exact Nat.le_refl _) (by rw [hOrR, u.receipt_size]; exact Nat.le_refl _)
-  have ⟨hvEq, hrEq, hvNat, hrNat, _, hW⟩ := processDeposit_conserves u.vault_spanValid u.receipt_spanValid hD hDep
-  obtain ⟨v', r', hCv, hCr, hRbV, hRbR, hPreV, hPreR, hUnt⟩ := commit_vault_receipt u hW
+  have hOrV : u.tx.acct ⟨1, by decide⟩ = u.vaultAcct := by
+    unfold TxSlotBundle.acct Chain.acctOrEmpty
+    rw [u.vault_some]
+  have hOrR : u.tx.acct ⟨2, by decide⟩ = u.receiptAcct := by
+    unfold TxSlotBundle.acct Chain.acctOrEmpty
+    rw [u.receipt_some]
+  have hD := u.disj_data (i := ⟨1, by decide⟩) (j := ⟨2, by decide⟩) (szI := VaultState.size)
+    (szJ := UserReceipt.size) (by decide) (by
+      rw [hOrV, u.vault_size]
+      exact Nat.le_refl _) (by
+      rw [hOrR, u.receipt_size]
+      exact Nat.le_refl _)
+  have ⟨hvEq, hrEq, hvNat, hrNat, _, hW⟩ :=
+    processDeposit_conserves u.vault_spanValid u.receipt_spanValid hD hDep
+  obtain ⟨v', r', hCv, hCr, hRbV, hRbR, hPreV, hPreR, hUnt⟩ :=
+    commit_vault_receipt u (hLive _ u.vault_writable _ u.vault_some)
+      (hLive _ u.receipt_writable _ u.receipt_some) hLive hW
   dsimp only [VaultAccs.Bundle.vaultData, VaultAccs.Bundle.receiptData] at hRbV hRbR hPreV hPreR
   refine ⟨u, v', r', hCv, hCr, ?_, ?_, ?_, hUnt⟩
   · rw [hRbV, hvEq, ← hPreV]
   · rw [hRbR, hrEq, ← hPreR]
-  · rw [hRbV, hRbR, hvNat, hrNat, ← hPreV, ← hPreR]; generalize (u.tx.sPre.readU64 _) = a; omega
+  · rw [hRbV, hRbR, hvNat, hrNat, ← hPreV, ← hPreR]
+    generalize (u.tx.sPre.readU64 _) = a
+    omega
 
-theorem entrypoint_withdraw_chain_sound {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey}
-    (hB : AgaveTxBounds c metas signers ix) (hFit : 1 ≤ ix.size) (hOp : byteArrayRead ix 0 = 2) {sPost : SvmState}
-    (h : entrypoint ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () sPost) :
+theorem entrypoint_withdraw_chain_sound {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {progId : Pubkey} (hB : AgaveTxBounds c metas signers ix) (hFit : 1 ≤ ix.size)
+    (hOp : byteArrayRead ix 0 = 2)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0)
+    {sPost : SvmState} (h : entrypoint ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () sPost) :
     ∃ u : VaultAccs.Bundle c metas signers ix progId, ∃ v' r' : ChainAcct,
       let amt := u.tx.sPre.readU64 (afterAccsPtr ACC_MEM_LO u.tx.specs + 8 + 1)
       (UserReceipt.readBytes u.receiptAcct.data).owner ∈ signers ∧
-      (commitTx c metas signers sPost).accts u.vaultKey = some v' ∧ (commitTx c metas signers sPost).accts u.receiptKey = some r' ∧
-      (VaultState.readBytes v'.data).totalDeposits.toNat + amt.toNat = (VaultState.readBytes u.vaultAcct.data).totalDeposits.toNat ∧
-      (UserReceipt.readBytes r'.data).balance.toNat + amt.toNat = (UserReceipt.readBytes u.receiptAcct.data).balance.toNat := by
+      (commitTx c metas signers sPost).accts u.vaultKey = some v' ∧
+      (commitTx c metas signers sPost).accts u.receiptKey = some r' ∧
+      (VaultState.readBytes v'.data).totalDeposits.toNat + amt.toNat =
+        (VaultState.readBytes u.vaultAcct.data).totalDeposits.toNat ∧
+      (UserReceipt.readBytes r'.data).balance.toNat + amt.toNat =
+        (UserReceipt.readBytes u.receiptAcct.data).balance.toNat := by
   obtain ⟨u, _, _, hWdr⟩ := peel_nonInit hB (by decide) hFit hOp h
-  simp only [show ((2 : UInt8) == 1) = false from rfl, show ((2 : UInt8) == 2) = true from rfl, Bool.false_eq_true, ↓reduceIte] at hWdr
-  have hOrV : u.tx.acct ⟨1, by decide⟩ = u.vaultAcct := by unfold TxSlotBundle.acct Chain.acctOrEmpty; rw [u.vault_some]
-  have hOrR : u.tx.acct ⟨2, by decide⟩ = u.receiptAcct := by unfold TxSlotBundle.acct Chain.acctOrEmpty; rw [u.receipt_some]
-  have hD := u.disj_data (i := ⟨1, by decide⟩) (j := ⟨2, by decide⟩) (szI := VaultState.size) (szJ := UserReceipt.size) (by decide) (by rw [hOrV, u.vault_size]; exact Nat.le_refl _) (by rw [hOrR, u.receipt_size]; exact Nat.le_refl _)
-  have ⟨hOwn, _, _, _, _, hvNat, hrNat, hW⟩ := processWithdraw_conserves_and_auth u.vault_spanValid u.receipt_spanValid hD hWdr
-  obtain ⟨v', r', hCv, hCr, hRbV, hRbR, hPreV, hPreR, _⟩ := commit_vault_receipt u hW
+  simp only [show ((2 : UInt8) == 1) = false from rfl, show ((2 : UInt8) == 2) = true from rfl,
+    Bool.false_eq_true, ↓reduceIte] at hWdr
+  have hOrV : u.tx.acct ⟨1, by decide⟩ = u.vaultAcct := by
+    unfold TxSlotBundle.acct Chain.acctOrEmpty
+    rw [u.vault_some]
+  have hOrR : u.tx.acct ⟨2, by decide⟩ = u.receiptAcct := by
+    unfold TxSlotBundle.acct Chain.acctOrEmpty
+    rw [u.receipt_some]
+  have hD := u.disj_data (i := ⟨1, by decide⟩) (j := ⟨2, by decide⟩) (szI := VaultState.size)
+    (szJ := UserReceipt.size) (by decide) (by
+      rw [hOrV, u.vault_size]
+      exact Nat.le_refl _) (by
+      rw [hOrR, u.receipt_size]
+      exact Nat.le_refl _)
+  have ⟨hOwn, _, _, _, _, hvNat, hrNat, hW⟩ :=
+    processWithdraw_conserves_and_auth u.vault_spanValid u.receipt_spanValid hD hWdr
+  obtain ⟨v', r', hCv, hCr, hRbV, hRbR, hPreV, hPreR, _⟩ :=
+    commit_vault_receipt u (hLive _ u.vault_writable _ u.vault_some)
+      (hLive _ u.receipt_writable _ u.receipt_some) hLive hW
   dsimp only [VaultAccs.Bundle.vaultData, VaultAccs.Bundle.receiptData] at hRbV hRbR hPreV hPreR
-  have hK := u.tx.lift_read_keyPtr (u.allNonDup ⟨0, by decide⟩); dsimp only at hK
-  have hAuthKey : (UserReceipt.readBytes u.receiptAcct.data).owner = u.userKey := by dsimp only [VaultAccs.Bundle.userPtr, VaultAccs.Bundle.userKey] at hOwn ⊢; rw [hPreR, hOwn]; exact hK
+  have hK := u.tx.lift_read_keyPtr (u.allNonDup ⟨0, by decide⟩)
+  dsimp only at hK
+  have hAuthKey : (UserReceipt.readBytes u.receiptAcct.data).owner = u.userKey := by
+    dsimp only [VaultAccs.Bundle.userPtr, VaultAccs.Bundle.userKey] at hOwn ⊢
+    rw [hPreR, hOwn]
+    exact hK
   exact ⟨u, v', r', hAuthKey ▸ u.user_signer, hCv, hCr, by rw [hRbV, hvNat, ← hPreV], by rw [hRbR, hrNat, ← hPreR]⟩
 
 /-! ### Agave deposit and withdrawal with committed readback -/
@@ -395,6 +473,7 @@ theorem entrypoint_deposit_agave_step
     (env : AgaveTxEnv c metas signers ix progId s 0)
     (signed : ∀ key ∈ signers, allowed key ∧ ¬ curve key)
     (fits : 1 ≤ ix.size) (tag : byteArrayRead ix 0 = 1)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0)
     (run : entrypoint ACC_MEM_LO s = .ok () t) :
     let c' := commitTx c metas signers t
     ProgramAgaveStep progId entrypoint curve pda allowed inbound guard c c' signers ∧
@@ -413,7 +492,7 @@ theorem entrypoint_deposit_agave_step
   obtain ⟨step, hSize⟩ := wire_balance_instruction env signed fits (Or.inl tag) run
   have hRun := (env.hSer.trans (serializeTxWithCpi_default ..)) ▸ run
   obtain ⟨u, v', r', hVault, hReceipt, hv, hr, hTotal, hClean⟩ :=
-    entrypoint_deposit_chain_conserves env.hBounds fits tag hRun
+    entrypoint_deposit_chain_conserves env.hBounds fits tag hLive hRun
   have hAmount := read_balance_amount u hSize
   exact ⟨step, u, v', r', hVault, hReceipt, hAmount ▸ hv, hAmount ▸ hr, hAmount ▸ hTotal,
     fun k hv hr hp => hClean k hv hr fun hn => (hp hn).elim⟩
@@ -426,6 +505,7 @@ theorem entrypoint_withdraw_agave_step
     (env : AgaveTxEnv c metas signers ix progId s 0)
     (signed : ∀ key ∈ signers, allowed key ∧ ¬ curve key)
     (fits : 1 ≤ ix.size) (tag : byteArrayRead ix 0 = 2)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0)
     (run : entrypoint ACC_MEM_LO s = .ok () t) :
     let c' := commitTx c metas signers t
     let amount := (byteArrayReadU64 ix 1).toNat
@@ -440,7 +520,7 @@ theorem entrypoint_withdraw_agave_step
   obtain ⟨step, hSize⟩ := wire_balance_instruction env signed fits (Or.inr tag) run
   have hRun := (env.hSer.trans (serializeTxWithCpi_default ..)) ▸ run
   obtain ⟨u, v', r', hOwner, hVault, hReceipt, hv, hr⟩ :=
-    entrypoint_withdraw_chain_sound env.hBounds fits tag hRun
+    entrypoint_withdraw_chain_sound env.hBounds fits tag hLive hRun
   have hAmount := read_balance_amount u hSize
   exact ⟨step, u, v', r', hOwner, hVault, hReceipt, hAmount ▸ hv, hAmount ▸ hr⟩
 
@@ -534,6 +614,13 @@ private def bundle (total op : UInt8) :
     *constructed* (`svm_tx_step` runs the real `entrypoint` through `VaultAccs.unpack`, `checkMagic`, `add_*`, and
     the Agave commit) as a `ProgramAgaveStep`; the committed vault and receipt both read `3`, and the
     signer's account is untouched. -/
+private theorem genesis_lamports (total : UInt8) (m : TxAccMeta) (hm : m ∈ metas) :
+    ((genesis total).acctOrEmpty m.key).lamports ≠ 0 := by
+  change m ∈ [⟨userKey, false⟩, ⟨vaultKey, true⟩, ⟨receiptKey, true⟩] at hm
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with rfl | rfl | rfl
+  all_goals simp [genesis, Chain.acctOrEmpty, putChainAcct, mkChainAcct, userKey, vaultKey, receiptKey]
+
 theorem deposit_live :
     ∃ c', Step (genesis 0) c' signers ∧
       (VaultState.readBytes (c'.acctOrEmpty vaultKey).data).totalDeposits = 3 ∧
@@ -545,6 +632,8 @@ theorem deposit_live :
   have hClean : userKey ∉ dirtyKeys b [vaultSlot, receiptSlot] := by
     change userKey ∉ [vaultKey, receiptKey]
     decide
+  have hLam : ∀ i : Fin metas.length, (b.acct i).lamports ≠ 0 :=
+    fun i => genesis_lamports 0 _ (List.getElem_mem i.isLt)
   svm_tx_step b dirty [vaultSlot, receiptSlot]
 
 /-- **Constructive liveness + safety (withdraw)**: the receipt owner withdrawing `3` of `5` leaves both
@@ -560,6 +649,8 @@ theorem withdraw_live :
   have hClean : userKey ∉ dirtyKeys b [vaultSlot, receiptSlot] := by
     change userKey ∉ [vaultKey, receiptKey]
     decide
+  have hLam : ∀ i : Fin metas.length, (b.acct i).lamports ≠ 0 :=
+    fun i => genesis_lamports 5 _ (List.getElem_mem i.isLt)
   svm_tx_step b dirty [vaultSlot, receiptSlot]
 end Live
 

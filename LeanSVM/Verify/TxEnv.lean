@@ -162,18 +162,22 @@ theorem writable_of_check {i : Fin metas.length} (h : env.isWritable i.val = tru
   exact (congrFun env.preMem (env.slotPtr i.val + ABI.accIsWritableOffset)) ▸ bne_iff_ne.mp h
 
 /-- Read the exact committed account, including lengths and owners that a CPI may have changed. -/
-theorem commit_writable (i : Fin metas.length) (t : SvmState) (writable : metaIsWritable metas (env.key i) = true) :
+theorem commit_writable (i : Fin metas.length) (t : SvmState)
+    (writable : metaIsWritable metas (env.key i) = true)
+    (live : t.readU64 (env.slotPtr i.val + ABI.accLamportsOffset) ≠ 0) :
     (commitTx c metas signers t).accts (env.key i) =
       some (readChainAcctFromSlot t (env.key i) (env.slotPtr i.val) (env.acct i).executable) :=
-  commitTx_writable_at_slot c metas signers t writable i.isLt rfl (env.slots.hNonDup i rfl)
+  commitTx_slot_live c metas signers t writable i.isLt rfl (env.slots.hNonDup i rfl) live
 
 /-- Use the existing data-only commit theorem for a caller-specified dirty set. -/
 theorem commit_frame {t : SvmState} {dirty : List (Fin metas.length)}
     (frame : MemStackOr sPre t (dirtyData env.slots dirty))
     (writable : ∀ i ∈ dirty, WritableSlot env.slots i)
-    (coverage : CoversAbsentWritable env.slots dirty) :
+    (coverage : CoversAbsentWritable env.slots dirty)
+    (dirtyLive : ∀ i ∈ dirty, (env.acct i).lamports ≠ 0)
+    (live : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     DataFrame env.slots dirty t :=
-  of_memStackOr env.preMem frame writable coverage
+  of_memStackOr env.preMem frame writable coverage dirtyLive live
 
 theorem commit_modified {t : SvmState} {dirty : List (Fin metas.length)} {i : Fin metas.length}
     (commit : DataFrame env.slots dirty t) (mem : i ∈ dirty) : SlotReadback env.slots t i :=

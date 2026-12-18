@@ -177,14 +177,15 @@ theorem commitTx_untouched_of_not_in_dirty
     (hNotDirty : ∀ (j : Nat) (hj : j < metas.length),
       ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false →
       (metas[j]'hj).key = k → j ∉ dirtySlots)
-    (hNotNewWritable : c.accts k = none → metaIsWritable metas k = false) :
+    (hNotNewWritable : c.accts k = none → metaIsWritable metas k = false)
+    (hLive : metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0) :
     (commitTx c metas signers sPost).accts k = c.accts k := by
   cases hC : c.accts k with
   | none =>
     rw [commitTx_readOnly_eq c metas signers sPost (hNotNewWritable hC), hC]
   | some a =>
     by_cases hWrt : metaIsWritable metas k = true
-    · apply commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost k a hB hC
+    · apply commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost k a hB hC (fun h => hLive h a hC)
       intro j hj hkj hnd _ x hx
       have hOr : c.acctOrEmpty (metas[j]'hj).key = a := by unfold Chain.acctOrEmpty; rw [hkj, hC]
       exact hCleanMem j hj (hNotDirty j hj hnd hkj) hnd (hkj ▸ hWrt) x (by rw [hOr]; exact hx)
@@ -209,9 +210,11 @@ theorem commitTx_untouched_of_not_in_dirtySlots_full
     (hNotDirty : ∀ (j : Nat) (hj : j < metas.length),
       ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false →
       (metas[j]'hj).key = k → j ∉ dirtySlots)
-    (hNotNewWritable : c.accts k = none → metaIsWritable metas k = false) :
+    (hNotNewWritable : c.accts k = none → metaIsWritable metas k = false)
+    (hLive : metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0) :
     (commitTx c metas signers sPost).accts k = c.accts k := by
-  apply commitTx_untouched_of_not_in_dirty c metas signers ix progId sPost dirtySlots hB _ hNotDirty hNotNewWritable
+  apply commitTx_untouched_of_not_in_dirty c metas signers ix progId sPost
+    dirtySlots hB _ hNotDirty hNotNewWritable hLive
   intro j hj hjClean hnd _ x hx
   have hI := serializeTx_slot_info c metas signers ix progId hB hj hnd
   have hP40 := ptr_add_nat (b := accPtr ACC_MEM_LO (txAccSpecs c metas signers) j) 40 40 (by have := hI.2.1; omega)
@@ -238,9 +241,10 @@ theorem commitTx_unchanged_of_not_dirtyKey_some
         ¬ inSlotFull (accPtr ACC_MEM_LO (txAccSpecs c metas signers) i)
             (c.acctOrEmpty (metas[i]'hi).key).data.size x) →
       sPost.mem x = (serializeTx c metas signers ix progId).mem x)
-    {k : Pubkey} {a : ChainAcct} (hNotDirty : ¬ DirtyKeys k) (hOld : c.accts k = some a) :
+    {k : Pubkey} {a : ChainAcct} (hNotDirty : ¬ DirtyKeys k) (hOld : c.accts k = some a)
+    (hLive : metaIsWritable metas k = true → a.lamports ≠ 0) :
     (commitTx c metas signers sPost).accts k = some a := by
-  apply commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost k a hB hOld
+  apply commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost k a hB hOld hLive
   intro j hj hkj hnd _ x hx
   have hI := serializeTx_slot_info c metas signers ix progId hB hj hnd
   have hOr : c.acctOrEmpty (metas[j]'hj).key = a := by unfold Chain.acctOrEmpty; rw [hkj, hOld]
@@ -269,12 +273,13 @@ theorem commitTx_eq_of_not_dirtyKeysWithNew
         ¬ inSlotFull (accPtr ACC_MEM_LO (txAccSpecs c metas signers) i)
             (c.acctOrEmpty (metas[i]'hi).key).data.size x) →
       sPost.mem x = (serializeTx c metas signers ix progId).mem x)
-    {k : Pubkey} (hClean : ¬ dirtyKeysWithNew c metas DirtyKeys k) :
+    {k : Pubkey} (hClean : ¬ dirtyKeysWithNew c metas DirtyKeys k)
+    (hLive : metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0) :
     (commitTx c metas signers sPost).accts k = c.accts k := by
   cases hC : c.accts k with
   | some a =>
     exact commitTx_unchanged_of_not_dirtyKey_some c metas signers ix progId sPost DirtyKeys hB hMem
-      (fun h => hClean (Or.inl h)) hC
+      (fun h => hClean (Or.inl h)) hC (fun h => hLive h a hC)
   | none =>
     have hRO : metaIsWritable metas k = false := by
       cases hw : metaIsWritable metas k with
@@ -402,6 +407,44 @@ theorem commitTx_not_dirtyKey_pos_size_pre
   cases hC : c.accts k with
   | some a =>
     have hEq := commitTx_unchanged_of_not_dirtyKey_some c metas signers ix progId sPost DirtyKeys hB hMem hNotDirty hC
+      (fun hWrt => by
+        obtain ⟨j, hj, hkj, hnd, _⟩ := commitTx_writable_slot c metas signers sPost hWrt
+        obtain ⟨hLamPost, _⟩ := commitTx_writable_at_slot_some c metas signers sPost hWrt hj hkj hnd hPost
+        have hI := serializeTx_slot_info c metas signers ix progId hB hj hnd
+        have hOr : c.acctOrEmpty (metas[j]'hj).key = a := by
+          unfold Chain.acctOrEmpty
+          rw [hkj, hC]
+        have hP72 : (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset).toNat =
+            (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j).toNat + 72 :=
+          u64_add_toNat_noWrap (by
+            have : ABI.accLamportsOffset.toNat = 72 := rfl
+            rw [hOr] at hI
+            omega)
+        have hLamEq : sPost.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) =
+            a.lamports := by
+          have h1 := readU64_eq_of_memEqRange (s1 := sPost) (s2 := serializeTx c metas signers ix progId)
+            (by
+              rw [hP72, hOr] at *
+              omega) fun x hx => by
+            apply hMem x (by
+              unfold inSpan at hx
+              have := hI.1
+              omega)
+            intro i hi hndi hDirtyI
+            have hInJ : inSlotFull (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
+                (c.acctOrEmpty (metas[j]'hj).key).data.size x := by
+              unfold inSpan at hx
+              unfold inSlotFull inSpanNat
+              have : (8 : UInt64).toNat = 8 := rfl
+              omega
+            exact inSlotFull_disjoint_of_ne c metas signers ix progId hB hi hj
+              (fun hEq => by
+                subst hEq
+                exact hNotDirty (hkj ▸ hDirtyI)) hndi hnd hInJ
+          rw [h1, hI.2.2.2.2.2.1, hOr]
+        exact fun h0 => hLamPost (by
+          change sPost.readU64 _ = 0
+          rw [hLamEq, h0]))
     rw [hEq] at hPost; cases hPost; rfl
   | none =>
     have h0 := (commitTx_noNoneToLive_of_not_dirtyKey c metas signers ix progId sPost DirtyKeys hB hMem hNotDirty hC hPost).1
@@ -419,9 +462,8 @@ theorem commitTx_slot_eq
     (hWrt : metaIsWritable metas k = true)
     (hPost : (commitTx c metas signers sPost).accts k = some a') :
     a' = readChainAcctFromSlot sPost k (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
-      (c.acctOrEmpty k).executable := by
-  have hC := commitTx_writable_at_slot c metas signers sPost hWrt hj hkj hnd
-  rw [hC] at hPost; cases hPost; rfl
+      (c.acctOrEmpty k).executable :=
+  (commitTx_writable_at_slot_some c metas signers sPost hWrt hj hkj hnd hPost).2
 
 /-- One-line `owner` readback of a writable non-dup slot `j` after `commitTx`. -/
 theorem commitTx_slot_owner
@@ -749,6 +791,12 @@ theorem commitTx_frozenSpans_preserved
     (hCpi : VerifyCpiHandler) (sPost : SvmState)
     (k : Pubkey) (a : ChainAcct) (frozen written : List FieldSpan)
     (hB : AgaveTxBounds c metas signers ix) (hOld : c.accts k = some a)
+    (hLamNz : ∀ (j : Nat) (hj : j < metas.length),
+      ((txAccSpecs c metas signers)[j]'(by
+        rw [txAccSpecs_length]
+        exact hj)).isDup = false →
+      (metas[j]'hj).key = k → metaIsWritable metas k = true →
+      sPost.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) ≠ 0)
     (hDisj : FieldSpan.allDisjoint frozen written = true)
     (hWrittenFit : ∀ w ∈ written, w.off.toNat + w.size.toNat ≤ a.data.size)
     (hSlotWrites : ∀ (j : Nat) (hj : j < metas.length),
@@ -788,7 +836,7 @@ theorem commitTx_frozenSpans_preserved
       have ⟨hMetaEq, hDataEq⟩ := hSlotWrites j hj hnd hkj
       obtain ⟨a', hCommit, hOwn', hSz', hExec', hByte', _, _, _, _⟩ :=
         commitTx_writable_slot_read c metas signers ix progId sPost k a hB hOld j hj hkj hnd hWrt
-          (fun x hx => hMetaEq x (Or.inl hx)) (fun x hx => hMetaEq x (Or.inr hx))
+          (hLamNz j hj hnd hkj hWrt) (fun x hx => hMetaEq x (Or.inl hx)) (fun x hx => hMetaEq x (Or.inr hx))
       refine ⟨a', hCommit, hOwn', hSz', hExec', fun i ⟨f, hfMem, hlo, hhi⟩ => ?_⟩
       by_cases hi : i < a.data.size
       · rw [hByte' i hi]
@@ -826,6 +874,12 @@ theorem commitTx_frozenSpans_preserved_of_writesWithin
     (hOk : m (serializeTxWithCpi c metas signers ix progId hCpi) = .ok () sPost)
     (k : Pubkey) (a : ChainAcct) (frozen written : List FieldSpan)
     (hB : AgaveTxBounds c metas signers ix) (hOld : c.accts k = some a)
+    (hLamNz : ∀ (j : Nat) (hj : j < metas.length),
+      ((txAccSpecs c metas signers)[j]'(by
+        rw [txAccSpecs_length]
+        exact hj)).isDup = false →
+      (metas[j]'hj).key = k → metaIsWritable metas k = true →
+      sPost.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) ≠ 0)
     (hDisj : FieldSpan.allDisjoint frozen written = true)
     (hWrittenFit : ∀ w ∈ written, w.off.toNat + w.size.toNat ≤ a.data.size)
     (hSlotSub : ∀ (j : Nat) (hj : j < metas.length),
@@ -850,7 +904,7 @@ theorem commitTx_frozenSpans_preserved_of_writesWithin
       (∀ f ∈ frozen, ∀ off : Nat, f.off.toNat ≤ off → off + 32 ≤ f.off.toNat + f.size.toNat →
         byteArrayReadPubkey a'.data off = byteArrayReadPubkey a.data off) :=
   commitTx_frozenSpans_preserved c metas signers ix progId hCpi sPost k a frozen written
-    hB hOld hDisj hWrittenFit fun j hj hnd hkj =>
+    hB hOld hLamNz hDisj hWrittenFit fun j hj hnd hkj =>
       let ⟨hMeta, hData⟩ := hSlotSub j hj hnd hkj
       ⟨fun x hx => hw _ () sPost hOk x (hMeta x hx),
        fun i hi hNotW => hw _ () sPost hOk _ (fun hW => hNotW (hData i hi hW))⟩
@@ -906,8 +960,10 @@ theorem commitTx_splTransfer_and_stateSlot_frame
             (c.acctOrEmpty (metas[i]'hi).key).data.size x) →
       sPost.mem x = (serializeTx c metas signers ix progId).mem x) ∧
     (∀ k a, ¬ AllDirty k → c.accts k = some a →
+      (metaIsWritable metas k = true → a.lamports ≠ 0) →
       (commitTx c metas signers sPost).accts k = some a) ∧
     (∀ k, ¬ dirtyKeysWithNew c metas AllDirty k →
+      (metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0) →
       (commitTx c metas signers sPost).accts k = c.accts k) ∧
     (∀ k a', ¬ AllDirty k → c.accts k = none →
       (commitTx c metas signers sPost).accts k = some a' → a'.data.size = 0) := by
@@ -955,10 +1011,10 @@ theorem commitTx_splTransfer_and_stateSlot_frame
     fun P hPOwn => ⟨not_pred_of_splOwner hProgNeSpl S.hSrcInit.1 hPOwn,
                     not_pred_of_splOwner hProgNeSpl S.hDstInit.1 hPOwn⟩,
     hMemAll,
-    fun k a hClean hOld =>
-      commitTx_unchanged_of_not_dirtyKey_some c metas signers ix progId sPost AllDirty hB hMemAll hClean hOld,
-    fun k hClean =>
-      commitTx_eq_of_not_dirtyKeysWithNew c metas signers ix progId sPost AllDirty hB hMemAll hClean,
+    fun k a hClean hOld hLive =>
+      commitTx_unchanged_of_not_dirtyKey_some c metas signers ix progId sPost AllDirty hB hMemAll hClean hOld hLive,
+    fun k hClean hLive =>
+      commitTx_eq_of_not_dirtyKeysWithNew c metas signers ix progId sPost AllDirty hB hMemAll hClean hLive,
     fun k a' hClean hNone hPost =>
       (commitTx_noNoneToLive_of_not_dirtyKey c metas signers ix progId sPost AllDirty hB hMemAll hClean hNone hPost).1⟩
 
@@ -971,6 +1027,7 @@ theorem commitTx_tokenTransferChecked_and_stateSlots_frame
     {hCpi : VerifyCpiHandler} (hProgNeSpl : progId ≠ splTokenProgId)
     (hB : AgaveTxBounds c metas signers ix) (hPol : CpiPolicyAgave progId hCpi)
     {sMid sPost : SvmState} (S : SplTransferSlots c metas signers ix progId sMid)
+    (hSrcLam : S.srcAcct.lamports ≠ 0) (hDstLam : S.dstAcct.lamports ≠ 0)
     (StateDirtyKeys : Pubkey → Prop)
     (hMidWrites : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat →
       (∀ (i : Nat) (hi : i < metas.length),
@@ -1000,19 +1057,22 @@ theorem commitTx_tokenTransferChecked_and_stateSlots_frame
       dst'.splState = 1 ∧ dst'.splDelegateOpt = S.dstAcct.splDelegateOpt ∧ dst'.splIsNative = 0 ∧
       S.dstAcct.splAmount.toNat + amount.toNat < 2 ^ 64 ∧ dst'.splAmount = S.dstAcct.splAmount + amount) ∧
     (∀ k a, ¬ AllDirty k → c.accts k = some a →
+      (metaIsWritable metas k = true → a.lamports ≠ 0) →
       (commitTx c metas signers sPost).accts k = some a) ∧
     (∀ k, ¬ dirtyKeysWithNew c metas AllDirty k →
+      (metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0) →
       (commitTx c metas signers sPost).accts k = c.accts k) ∧
     (∀ k a', ¬ AllDirty k → c.accts k = none →
       (commitTx c metas signers sPost).accts k = some a' → a'.data.size = 0) := by
   intro srcKey dstKey AllDirty
   obtain ⟨hAuthSig, ⟨src', hSrcC, hSrcInit, hSrcOwn, hSrcSz, hSrcM, hSrcO, hSrcSt, hSrcD, hSrcN, hSrcLe, hSrcAmt⟩,
     ⟨dst', hDstC, hDstInit, hDstOwn, hDstSz, hDstM, hDstO, hDstSt, hDstD, hDstN, hDstOv, hDstAmt⟩, hOther⟩ :=
-    commitTx_tokenTransferChecked_ok hB hPol S hHand hSpLo hSpHi hOk
+    commitTx_tokenTransferChecked_ok hB hPol S hSrcLam hDstLam hHand hSpLo hSpHi hOk
   -- Derive `hPostFrame` via `tokenTransferChecked_ok` would need preconds; instead use `hOther` + `hMidWrites` directly!
   have hUnch : ∀ k a, ¬ AllDirty k → c.accts k = some a →
-      (commitTx c metas signers sPost).accts k = some a := fun k a hClean hOld => by
-    refine hOther k a (fun h => hClean (Or.inl h)) (fun h => hClean (Or.inr (Or.inl h))) hOld ?_
+      (metaIsWritable metas k = true → a.lamports ≠ 0) →
+      (commitTx c metas signers sPost).accts k = some a := fun k a hClean hOld hLive => by
+    refine hOther k a (fun h => hClean (Or.inl h)) (fun h => hClean (Or.inr (Or.inl h))) hOld hLive ?_
     intro j hj hkj hnd x hx
     have hI := serializeTx_slot_info c metas signers ix progId hB hj hnd
     have hOr : c.acctOrEmpty (metas[j]'hj).key = a := by unfold Chain.acctOrEmpty; rw [hkj, hOld]
@@ -1027,9 +1087,10 @@ theorem commitTx_tokenTransferChecked_and_stateSlots_frame
     exact inSlotFull_disjoint_of_ne c metas signers ix progId hB hi hj
       (fun hEq => by subst hEq; exact hClean (Or.inr (Or.inr (hkj ▸ hSt)))) hndi hnd hInJ
   have hNoNew : ∀ k, ¬ dirtyKeysWithNew c metas AllDirty k →
-      (commitTx c metas signers sPost).accts k = c.accts k := fun k hClean => by
+      (metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0) →
+      (commitTx c metas signers sPost).accts k = c.accts k := fun k hClean hLive => by
     cases hC : c.accts k with
-    | some a => exact hUnch k a (fun h => hClean (Or.inl h)) hC
+    | some a => exact hUnch k a (fun h => hClean (Or.inl h)) hC (fun hW => hLive hW a hC)
     | none =>
       have hRO : metaIsWritable metas k = false := by
         cases hw : metaIsWritable metas k with
@@ -1111,6 +1172,7 @@ theorem commitTx_tokenTransferCheckedSigned_and_stateSlots_frame
     {hCpi : VerifyCpiHandler} (hProgNeSpl : progId ≠ splTokenProgId)
     (hB : AgaveTxBounds c metas signers ix) (hPol : CpiPolicyAgave progId hCpi)
     {sMid sPost : SvmState} (S : SplTransferSlots c metas signers ix progId sMid)
+    (hSrcLam : S.srcAcct.lamports ≠ 0) (hDstLam : S.dstAcct.lamports ≠ 0)
     (StateDirtyKeys : Pubkey → Prop)
     (hMidWrites : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat →
       (∀ (i : Nat) (hi : i < metas.length),
@@ -1144,18 +1206,21 @@ theorem commitTx_tokenTransferCheckedSigned_and_stateSlots_frame
       dst'.splState = 1 ∧ dst'.splDelegateOpt = S.dstAcct.splDelegateOpt ∧ dst'.splIsNative = 0 ∧
       S.dstAcct.splAmount.toNat + amount.toNat < 2 ^ 64 ∧ dst'.splAmount = S.dstAcct.splAmount + amount) ∧
     (∀ k a, ¬ AllDirty k → c.accts k = some a →
+      (metaIsWritable metas k = true → a.lamports ≠ 0) →
       (commitTx c metas signers sPost).accts k = some a) ∧
     (∀ k, ¬ dirtyKeysWithNew c metas AllDirty k →
+      (metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0) →
       (commitTx c metas signers sPost).accts k = c.accts k) ∧
     (∀ k a', ¬ AllDirty k → c.accts k = none →
       (commitTx c metas signers sPost).accts k = some a' → a'.data.size = 0) := by
   intro srcKey dstKey AllDirty
   obtain ⟨hPda, ⟨src', hSrcC, hSrcInit, hSrcOwn, hSrcSz, hSrcM, hSrcO, hSrcSt, hSrcD, hSrcN, hSrcLe, hSrcAmt⟩,
     ⟨dst', hDstC, hDstInit, hDstOwn, hDstSz, hDstM, hDstO, hDstSt, hDstD, hDstN, hDstOv, hDstAmt⟩, hOther⟩ :=
-    commitTx_tokenTransferCheckedSigned_ok hB hPol S hHand hCaller hSpLo hSpHi hSeedLo hSeedNW hOk
+    commitTx_tokenTransferCheckedSigned_ok hB hPol S hSrcLam hDstLam hHand hCaller hSpLo hSpHi hSeedLo hSeedNW hOk
   have hUnch : ∀ k a, ¬ AllDirty k → c.accts k = some a →
-      (commitTx c metas signers sPost).accts k = some a := fun k a hClean hOld => by
-    refine hOther k a (fun h => hClean (Or.inl h)) (fun h => hClean (Or.inr (Or.inl h))) hOld ?_
+      (metaIsWritable metas k = true → a.lamports ≠ 0) →
+      (commitTx c metas signers sPost).accts k = some a := fun k a hClean hOld hLive => by
+    refine hOther k a (fun h => hClean (Or.inl h)) (fun h => hClean (Or.inr (Or.inl h))) hOld hLive ?_
     intro j hj hkj hnd x hx
     have hI := serializeTx_slot_info c metas signers ix progId hB hj hnd
     have hOr : c.acctOrEmpty (metas[j]'hj).key = a := by unfold Chain.acctOrEmpty; rw [hkj, hOld]
@@ -1170,9 +1235,10 @@ theorem commitTx_tokenTransferCheckedSigned_and_stateSlots_frame
     exact inSlotFull_disjoint_of_ne c metas signers ix progId hB hi hj
       (fun hEq => by subst hEq; exact hClean (Or.inr (Or.inr (hkj ▸ hSt)))) hndi hnd hInJ
   have hNoNew : ∀ k, ¬ dirtyKeysWithNew c metas AllDirty k →
-      (commitTx c metas signers sPost).accts k = c.accts k := fun k hClean => by
+      (metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0) →
+      (commitTx c metas signers sPost).accts k = c.accts k := fun k hClean hLive => by
     cases hC : c.accts k with
-    | some a => exact hUnch k a (fun h => hClean (Or.inl h)) hC
+    | some a => exact hUnch k a (fun h => hClean (Or.inl h)) hC (fun hW => hLive hW a hC)
     | none =>
       have hRO : metaIsWritable metas k = false := by
         cases hw : metaIsWritable metas k with

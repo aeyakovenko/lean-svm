@@ -736,10 +736,14 @@ private theorem stepWithPost (b : TxSlotBundle c metas signers ix pid n) {t : Sv
     (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k)
     (run : prog ACC_MEM_LO b.sPre = .ok () t)
     (mem : MemStackOr b.sPre t (dirtyData b dirty)) (hw : ∀ i ∈ dirty, WritableSlot b i)
-    (cover : CommitCoverage b dirty) (specs : List (SlotSpec b t))
+    (cover : CommitCoverage b dirty)
+    (hDirtyLive : ∀ i ∈ dirty, (b.acct i).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
+    (specs : List (SlotSpec b t))
     (hs : ∀ v ∈ specs, v.slot ∈ dirty) :
     Step c (commitTx c metas signers t) signers ∧ MultiSlotPost b dirty t specs :=
-  ⟨AgaveConstructiveStep.target_of_ok b hSign run, commit_dirty_and_clean rfl mem hw cover specs hs⟩
+  ⟨AgaveConstructiveStep.target_of_ok b hSign run,
+    commit_dirty_and_clean rfl mem hw cover hDirtyLive hLive specs hs⟩
 
 private def txSignersAllowed (isOffCurve : IsOffCurvePda) (allowedSigners : Pubkey → Prop)
     (signers : List Pubkey) : Prop :=
@@ -750,42 +754,76 @@ private def txSlotsWritable {c : Chain} {metas : List TxAccMeta} {signers : List
     (dirty : List (Fin n)) : Prop :=
   ∀ i ∈ dirty, WritableSlot b i
 
+private def txSlotsLive {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} {n : Nat} (b : TxSlotBundle c metas signers ix pid n)
+    (dirty : List (Fin n)) : Prop :=
+  ∀ i ∈ dirty, (b.acct i).lamports ≠ 0
+
+private def txChainLive (c : Chain) (metas : List TxAccMeta) : Prop :=
+  ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0
+
+theorem txSlotsLive_of_bundle_all {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} {n : Nat} (b : TxSlotBundle c metas signers ix pid n)
+    (dirty : List (Fin n)) (hAll : ∀ i : Fin n, (b.acct i).lamports ≠ 0) :
+    ∀ i ∈ dirty, (b.acct i).lamports ≠ 0 :=
+  fun i _ => hAll i
+
+theorem txChainLive_of_bundle_all {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} {n : Nat} (b : TxSlotBundle c metas signers ix pid n)
+    (hLen : metas.length ≤ n) (hAll : ∀ i : Fin n, (b.acct i).lamports ≠ 0) :
+    ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0 := by
+  intro key hw a ha
+  obtain ⟨j, hj, hkj, _⟩ := commitTx_writable_slot c metas signers b.sPre hw
+  have hi := hAll ⟨j, Nat.lt_of_lt_of_le hj hLen⟩
+  unfold TxSlotBundle.acct TxSlotBundle.key TxSlotBundle.accMeta Chain.acctOrEmpty at hi
+  simp only [hkj, ha] at hi
+  exact hi
+
 private theorem stepWithReadback (b : TxSlotBundle c metas signers ix pid n) {t : SvmState}
     (hSign : txSignersAllowed isOffCurve allowedSigners signers)
     (run : prog ACC_MEM_LO b.sPre = .ok () t)
     (mem : MemStackOr b.sPre t (dirtyData b dirty)) (hw : txSlotsWritable b dirty)
-    (cover : CommitCoverage b dirty) :
+    (cover : CommitCoverage b dirty)
+    (hDirtyLive : txSlotsLive b dirty) (hLive : txChainLive c metas) :
     Step c (commitTx c metas signers t) signers ∧ MultiSlotPost b dirty t [] :=
-  stepWithPost b hSign run mem hw cover [] (fun _ h => absurd h List.not_mem_nil)
+  stepWithPost b hSign run mem hw cover hDirtyLive hLive [] (fun _ h => absurd h List.not_mem_nil)
 
 theorem fwd_to_agaveStep (b : TxSlotBundle c metas signers ix pid n)
     (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k)
     (hExec : ExecFramed (prog ACC_MEM_LO) b.sPre (dirtyData b dirty) Post)
     (hw : ∀ i ∈ dirty, WritableSlot b i) (cover : CommitCoverage b dirty)
+    (hDirtyLive : ∀ i ∈ dirty, (b.acct i).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (specs : ∀ t, List (SlotSpec b t)) (hs : ∀ t, Post () t → ∀ v ∈ specs t, v.slot ∈ dirty) :
     ∃ t, Step c (commitTx c metas signers t) signers ∧ Post () t ∧ MultiSlotPost b dirty t (specs t) := by
   obtain ⟨⟨⟩, t, run, mem, _, post⟩ := hExec
   have h := stepWithPost (isProgPda := isProgPda) (allowedInboundPdas := allowedInboundPdas)
-    (matcherIxGuard := matcherIxGuard) b hSign run mem hw cover (specs t) (hs t post)
+    (matcherIxGuard := matcherIxGuard) b hSign run mem hw cover hDirtyLive hLive (specs t) (hs t post)
   exact ⟨t, h.1, post, h.2⟩
 
 theorem fwd_to_agaveTrace_snoc (b : TxSlotBundle c metas signers ix pid n)
     (trace : Trace cStart c) (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k)
     (hExec : ExecFramed (prog ACC_MEM_LO) b.sPre (dirtyData b dirty) Post)
     (hw : ∀ i ∈ dirty, WritableSlot b i) (cover : CommitCoverage b dirty)
+    (hDirtyLive : ∀ i ∈ dirty, (b.acct i).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (specs : ∀ t, List (SlotSpec b t)) (hs : ∀ t, Post () t → ∀ v ∈ specs t, v.slot ∈ dirty) :
     ∃ t, Trace cStart (commitTx c metas signers t) ∧ Post () t ∧ MultiSlotPost b dirty t (specs t) := by
-  obtain ⟨t, step, post, slots⟩ := fwd_to_agaveStep b hSign hExec hw cover specs hs
+  obtain ⟨t, step, post, slots⟩ :=
+    fwd_to_agaveStep b hSign hExec hw cover hDirtyLive hLive specs hs
   exact ⟨t, trace.step step, post, slots⟩
 
 theorem fwd_to_agaveTrace_cons (b : TxSlotBundle c metas signers ix pid n)
     (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k)
     (hExec : ExecFramed (prog ACC_MEM_LO) b.sPre (dirtyData b dirty) Post)
     (hw : ∀ i ∈ dirty, WritableSlot b i) (cover : CommitCoverage b dirty)
+    (hDirtyLive : ∀ i ∈ dirty, (b.acct i).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (specs : ∀ t, List (SlotSpec b t)) (hs : ∀ t, Post () t → ∀ v ∈ specs t, v.slot ∈ dirty)
     (next : ∀ t, Post () t → MultiSlotPost b dirty t (specs t) → Trace (commitTx c metas signers t) cEnd) :
     Trace c cEnd := by
-  obtain ⟨t, step, post, slots⟩ := fwd_to_agaveStep b hSign hExec hw cover specs hs
+  obtain ⟨t, step, post, slots⟩ :=
+    fwd_to_agaveStep b hSign hExec hw cover hDirtyLive hLive specs hs
   exact (ProgramAgaveTrace.single step).trans (next t post slots)
 
 /-- A concrete program trace that preserves account lookups at every protected key between its endpoints. -/
@@ -828,12 +866,14 @@ theorem fwd_to_framedAgaveTrace {b : TxSlotBundle c metas signers ix pid n}
     (D : DirtySlotSet b) (prev : FramedTrace cStart c)
     (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k)
     (hExec : ExecFramed (prog ACC_MEM_LO) b.sPre (dirtyData b D.slots) Post)
+    (hDirtyLive : ∀ i ∈ D.slots, (b.acct i).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (clean : ∀ k, keep k → k ∉ dirtyKeys b D.slots) :
     ∃ t, FramedTrace cStart (commitTx c metas signers t) ∧ Post () t ∧ MultiSlotPost b D.slots t [] := by
   obtain ⟨⟨⟩, t, run, mem, _, post⟩ := hExec
   have step := AgaveConstructiveStep.target_of_ok (isProgPda := isProgPda)
     (allowedInboundPdas := allowedInboundPdas) (matcherIxGuard := matcherIxGuard) b hSign run
-  have slots := D.commit rfl mem [] (fun _ h => absurd h List.not_mem_nil)
+  have slots := D.commit rfl mem hDirtyLive hLive [] (fun _ h => absurd h List.not_mem_nil)
   exact ⟨t, prev.commit step slots clean, post, slots⟩
 
 end Agave
@@ -1915,8 +1955,21 @@ private def compileStep (bundleSyntax : Term) (dirtySyntax : Option Term) (rules
     let hSign ← requireProof (← whnf sign) (← `(tactic| first | assumption | simp [*]))
     let writable := mkAppN (mkConst ``txSlotsWritable) (bs.getAppArgs ++ #[bundle, dirty])
     let hw ← requireProof (← whnfCore writable) (← `(tactic| svm_wire_writable))
+    let stxBundle ← Term.exprToSyntax bundle
+    let dirtyLive := mkAppN (mkConst ``txSlotsLive) (bs.getAppArgs ++ #[bundle, dirty])
+    let hDirtyLive ← requireProof (← whnfCore dirtyLive)
+      (← `(tactic| first
+        | assumption
+        | (apply txSlotsLive_of_bundle_all
+           assumption)))
+    let chainLive := mkAppN (mkConst ``txChainLive) #[bs.getArg! 0, bs.getArg! 1]
+    let hLive ← requireProof (← whnfCore chainLive)
+      (← `(tactic| first
+        | assumption
+        | (apply txChainLive_of_bundle_all $stxBundle (by first | exact Nat.le_refl _ | decide)
+           assumption)))
     let pair := mkAppN (mkConst ``stepWithReadback)
-      (bs.getAppArgs ++ args.extract 1 7 ++ #[dirty, bundle, t, hSign, run, mem, hw, cover])
+      (bs.getAppArgs ++ args.extract 1 7 ++ #[dirty, bundle, t, hSign, run, mem, hw, cover, hDirtyLive, hLive])
     let step ← mkAppM ``And.left #[pair]
     let g ← getMainGoal
     let target ← instantiateMVars (← g.getType)
@@ -2078,6 +2131,14 @@ private theorem endToEnd :
     (pre_u64_eq b (i := vault) rfl (off := 8) (by rw [hSize]; decide)).symm.trans (by decide)
   have hSign : ∀ k ∈ signers, k = ownerKey ∧ ¬ False := by simp [signers]
   have hClean : ownerKey ∉ dirtyKeys b [vault] := by decide
+  have h0 : ((bundle genesis genesisSize).acct ⟨0, by decide⟩).lamports ≠ 0 := by decide
+  have h1 : ((bundle genesis genesisSize).acct ⟨1, by decide⟩).lamports ≠ 0 := by decide
+  have hLam : ∀ i : Fin metas.length, ((bundle genesis genesisSize).acct i).lamports ≠ 0 := by
+    intro ⟨i, hi⟩
+    rcases i with _ | _ | i
+    · exact h0
+    · exact h1
+    · exact absurd hi (by simp [metas, mkMetas])
   svm_tx_step b
   all_goals first
     | exact commitTx_readOnly_eq genesis metas signers _ (k := ownerKey) rfl
@@ -2134,9 +2195,11 @@ private abbrev CounterFrame :=
     (fun _ => False) (fun _ => True) (· = ownerKey)
 
 private theorem advanceCounter {c : Chain} (trace : CounterFrame genesis c)
-    (size : (c.acctOrEmpty vaultKey).data.size = 17) (old : UInt8)
+    (size : (c.acctOrEmpty vaultKey).data.size = 17)
+    (lam : (c.acctOrEmpty vaultKey).lamports ≠ 0) (old : UInt8)
     (pre : byteArrayRead (c.acctOrEmpty vaultKey).data 0 = old) :
     ∃ c', CounterFrame genesis c' ∧ (c'.acctOrEmpty vaultKey).data.size = 17 ∧
+      (c'.acctOrEmpty vaultKey).lamports ≠ 0 ∧
       byteArrayRead (c'.acctOrEmpty vaultKey).data 0 = old + 1 := by
   let b : TxSlotBundle c traceMetas [] opcode programId traceMetas.length :=
     mkBundle (by decide) (by decide) (by decide) (by
@@ -2155,10 +2218,23 @@ private theorem advanceCounter {c : Chain} (trace : CounterFrame genesis c)
     rintro _ rfl
     change ownerKey ∉ [vaultKey]
     decide
+  have hDirtyLive : ∀ i ∈ [traceSlot], (b.acct i).lamports ≠ 0 := by
+    intro i hi
+    obtain rfl := List.mem_singleton.mp hi
+    exact lam
+  have hLive : ∀ key, metaIsWritable traceMetas key = true →
+      ∀ a, c.accts key = some a → a.lamports ≠ 0 := by
+    intro key hwKey a ha
+    have hk : key = vaultKey :=
+      (show vaultKey = key by simpa [metaIsWritable, traceMetas, mkMetas] using hwKey).symm
+    rw [hk] at ha
+    change (c.acctOrEmpty vaultKey).lamports ≠ 0 at lam
+    simpa [Chain.acctOrEmpty, ha] using lam
   obtain ⟨t, hTrace, hWord, hSlots⟩ := fwd_to_framedAgaveTrace ⟨[traceSlot], hw, cover⟩ trace
-    (by simp) (tickCounterExec b rfl old size pre) clean
+    (by simp) (tickCounterExec b rfl old size pre) hDirtyLive hLive clean
   have slot := hSlots.readback traceSlot (by simp)
-  refine ⟨commitTx c traceMetas [] t, hTrace, (commitSlot_dataSize slot).trans size, ?_⟩
+  refine ⟨commitTx c traceMetas [] t, hTrace, (commitSlot_dataSize slot).trans size,
+    (hSlots.lamports_all vaultKey).symm ▸ lam, ?_⟩
   have fit : (0 : UInt64).toNat + 1 ≤ (b.acct traceSlot).data.size := by
     change 1 ≤ (c.acctOrEmpty vaultKey).data.size
     rw [size]
@@ -2169,11 +2245,11 @@ private theorem advanceCounter {c : Chain} (trace : CounterFrame genesis c)
 private theorem fiveTransactions :
     ∃ c', Reachable genesis c' ∧ byteArrayRead (c'.acctOrEmpty vaultKey).data 0 = 47 ∧
       (c'.acctOrEmpty ownerKey).lamports = (genesis.acctOrEmpty ownerKey).lamports := by
-  obtain ⟨_, tr₁, sz₁, v₁⟩ := advanceCounter (.refl genesis) rfl 42 rfl
-  obtain ⟨_, tr₂, sz₂, v₂⟩ := advanceCounter tr₁ sz₁ 43 v₁
-  obtain ⟨_, tr₃, sz₃, v₃⟩ := advanceCounter tr₂ sz₂ 44 v₂
-  obtain ⟨_, tr₄, sz₄, v₄⟩ := advanceCounter tr₃ sz₃ 45 v₃
-  obtain ⟨c', tr₅, _, v₅⟩ := advanceCounter tr₄ sz₄ 46 v₄
+  obtain ⟨_, tr₁, sz₁, lam₁, v₁⟩ := advanceCounter (.refl genesis) rfl (by decide) 42 rfl
+  obtain ⟨_, tr₂, sz₂, lam₂, v₂⟩ := advanceCounter tr₁ sz₁ lam₁ 43 v₁
+  obtain ⟨_, tr₃, sz₃, lam₃, v₃⟩ := advanceCounter tr₂ sz₂ lam₂ 44 v₂
+  obtain ⟨_, tr₄, sz₄, lam₄, v₄⟩ := advanceCounter tr₃ sz₃ lam₃ 45 v₃
+  obtain ⟨c', tr₅, _, _, v₅⟩ := advanceCounter tr₄ sz₄ lam₄ 46 v₄
   exact ⟨c', tr₅.trace, v₅, tr₅.read rfl ChainAcct.lamports⟩
 
 end SelfTest
@@ -2239,7 +2315,8 @@ private theorem sixAccountTransaction {c : Chain} (b : TxSlotBundle c metas sigs
     (dst : b.sPre.readU8 (AccountView.dataPtr (b.slotPtr 2)) = 20)
     (stats : b.sPre.readU8 (AccountView.dataPtr (b.slotPtr 3)) = 30)
     (fees : b.sPre.readU8 (AccountView.dataPtr (b.slotPtr 4)) = 40)
-    (size : ∀ i : Slot, 1 ≤ (b.acct i).data.size) :
+    (size : ∀ i : Slot, 1 ≤ (b.acct i).data.size)
+    (lam : ∀ i : Slot, (b.acct i).lamports ≠ 0) :
     ∃ c', Step c c' sigs ∧
       byteArrayRead (c'.acctOrEmpty (b.key (⟨3, by decide⟩ : Slot))).data 0 = 31 ∧
       (c'.acctOrEmpty (b.key (⟨1, by decide⟩ : Slot))).data.size = (b.acct ⟨1, by decide⟩).data.size ∧

@@ -918,7 +918,7 @@ def pdaChain : Chain :=
   { accts := fun key => some
       { key := key
         owner := splToken2022ProgId
-        lamports := 0
+        lamports := 1
         data := readByteArray { mem := pdaFixture }
           (fixtureInfo (if key == fixturePda then 0 else if key.w0 == 22 then 1 else 2)).dataPtr
           (if key.w0 == 22 then 275 else 165) }

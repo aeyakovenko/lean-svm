@@ -108,29 +108,37 @@ private theorem commitAcctsGo_hit_of_nodup (allMetas : List TxAccMeta)
       (ms.map TxAccMeta.key).Nodup →
       metaIsWritable allMetas (ms[j]'hj1).key = true →
       (ss[j]'hj2).isDup = false →
+      sPost.readU64 (accPtr ACC_MEM_LO allSpecs (idx + j) + ABI.accLamportsOffset) ≠ 0 →
       commitAcctsGo allMetas allSpecs sPost idx ms ss acc (ms[j]'hj1).key =
         some (readChainAcctFromSlot sPost (ms[j]'hj1).key
           (accPtr ACC_MEM_LO allSpecs (idx + j)) ((ss[j]'hj2).isExecutable != 0))
-  | idx, m :: ms', sp :: ss', acc, 0, _, _, hNodup, hW, hND => by
+  | idx, m :: ms', sp :: ss', acc, 0, _, _, hNodup, hW, hND, hLive => by
     simp only [List.map_cons, List.nodup_cons] at hNodup
-    simp only [List.getElem_cons_zero, Nat.add_zero] at hW hND ⊢
+    simp only [List.getElem_cons_zero, Nat.add_zero] at hW hND hLive ⊢
     unfold commitAcctsGo
     rw [commitAcctsGo_eq_of_not_mem allMetas allSpecs sPost m.key (idx + 1) ms' ss' _ hNodup.1]
-    simp only [hW, hND, Bool.not_false, Bool.and_true, ↓reduceIte, beq_self_eq_true]
-  | idx, _ :: ms', _ :: ss', acc, j + 1, hj1, hj2, hNodup, hW, hND => by
+    have hNz : (readChainAcctFromSlot sPost m.key (accPtr ACC_MEM_LO allSpecs idx)
+        (sp.isExecutable != 0)).lamports ≠ 0 := hLive
+    simp only [hW, hND, Bool.not_false, Bool.and_true, ↓reduceIte, beq_self_eq_true,
+      beq_false_of_ne hNz, Bool.false_eq_true]
+  | idx, _ :: ms', _ :: ss', acc, j + 1, hj1, hj2, hNodup, hW, hND, hLive => by
     simp only [List.map_cons, List.nodup_cons] at hNodup
     simp only [List.getElem_cons_succ] at hW hND ⊢
     unfold commitAcctsGo
     rw [show idx + (j + 1) = idx + 1 + j by omega]
     exact commitAcctsGo_hit_of_nodup allMetas allSpecs sPost (idx + 1) ms' ss'
       _ j (Nat.lt_of_succ_lt_succ hj1) (Nat.lt_of_succ_lt_succ hj2) hNodup.2 hW hND
+      (by
+        rw [show idx + 1 + j = idx + (j + 1) by omega]
+        exact hLive)
 
-/-- Exact `commitTx` lookup for any writable non-duplicate slot `j` in a `Nodup`-keyed tx. -/
+/-- Exact `commitTx` lookup for any live writable non-duplicate slot `j` in a `Nodup`-keyed tx. -/
 theorem commitTx_slot_lookup (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
     (sPost : SvmState) (hNodup : (metas.map TxAccMeta.key).Nodup)
     (j : Nat) (hj : j < metas.length)
     (hW : metaIsWritable metas (metas[j]'hj).key = true)
-    (hND : ((txAccSpecs c metas signers)[j]'(txAccSpecs_length .. ▸ hj)).isDup = false) :
+    (hND : ((txAccSpecs c metas signers)[j]'(txAccSpecs_length .. ▸ hj)).isDup = false)
+    (hLive : sPost.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) ≠ 0) :
     (commitTx c metas signers sPost).accts (metas[j]'hj).key =
       some (readChainAcctFromSlot sPost (metas[j]'hj).key
         (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
@@ -142,7 +150,7 @@ theorem commitTx_slot_lookup (c : Chain) (metas : List TxAccMeta) (signers : Lis
     exact hj
   simpa only [Nat.zero_add] using
     commitAcctsGo_hit_of_nodup metas (txAccSpecs c metas signers) sPost 0 metas
-      (txAccSpecs c metas signers) c.accts j hj hj2 hNodup hW hND
+      (txAccSpecs c metas signers) c.accts j hj hj2 hNodup hW hND (by simpa only [Nat.zero_add] using hLive)
 
 /-! ### 2. Unified Step Certificate (`WitnessStepCert`) & `commitTx_step_exec` -/
 
@@ -200,6 +208,7 @@ theorem commitTx_step_exec {progId : Pubkey} {dispatch : Ptr → SolanaM Unit}
       ∀ (j : Nat) (hj : j < metas.length),
         metaIsWritable metas (metas[j]'hj).key = true →
         ((txAccSpecs c metas signers)[j]'(txAccSpecs_length .. ▸ hj)).isDup = false →
+        sPost.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) ≠ 0 →
         (commitTx c metas signers sPost).accts (metas[j]'hj).key =
           some (readChainAcctFromSlot sPost (metas[j]'hj).key
             (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
@@ -210,8 +219,8 @@ theorem commitTx_step_exec {progId : Pubkey} {dispatch : Ptr → SolanaM Unit}
     rw [hExec]
   · intro k hRO
     exact commitTx_not_writable_eq c metas signers sPost hRO
-  · intro hNodup j hj hW hND
-    exact commitTx_slot_lookup c metas signers sPost hNodup j hj hW hND
+  · intro hNodup j hj hW hND hLive
+    exact commitTx_slot_lookup c metas signers sPost hNodup j hj hW hND hLive
 
 /-! ### 3. Multi-Transaction Witness Chain Combinator (`WitnessChain`, `svm_witness_chain`) -/
 

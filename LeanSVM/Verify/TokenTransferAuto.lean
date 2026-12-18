@@ -163,7 +163,8 @@ def MintBurnAuthValid (op : MintBurnOp) (signers : List Pubkey) (progId : Pubkey
 private theorem commitTx_token_slot_readback {c metas signers ix progId sPost tokProg expectedMint}
     (hB : AgaveTxBounds c metas signers ix) (S : CpiWritableSlot c metas signers)
     (hLayout : Tok22AccountLayout S.acct tokProg expectedMint S.acct.splOwner)
-    (hMeta : TokenSlotMetaPreserved c metas signers ix progId sPost S.idx) {newAmt : UInt64}
+    (hMeta : TokenSlotMetaPreserved c metas signers ix progId sPost S.idx)
+    (hLamNz : sPost.readU64 (S.ptr + ABI.accLamportsOffset) ≠ 0) {newAmt : UInt64}
     (hAmtPost : sPost.readU64 (AccountView.dataPtr S.ptr + 64) = newAmt) :
     ∃ a', (commitTx c metas signers sPost).accts S.key = some a' ∧
       a'.owner = S.acct.owner ∧ a'.data.size = S.acct.data.size ∧
@@ -171,7 +172,7 @@ private theorem commitTx_token_slot_readback {c metas signers ix progId sPost to
       a'.splState = S.acct.splState ∧ SplTokBalance a' = newAmt ∧
       Tok22AccountLayout a' tokProg expectedMint S.acct.splOwner := by
   obtain ⟨a', hC, hOwn, hSz, hM, hO, hSt, hBal⟩ :=
-    commitTx_token_slot_core hB S hLayout.sizeGe hMeta hAmtPost
+    commitTx_token_slot_core hB S hLayout.sizeGe hMeta hLamNz hAmtPost
   exact ⟨a', hC, hOwn, hSz, hM, hO, hSt, hBal,
     ⟨hLayout.progValid, hOwn.trans hLayout.ownerEq, hSz.symm ▸ hLayout.sizeGe,
      fun hV1 => hSz.trans (hLayout.v1Exact hV1), hM.trans hLayout.mintEq, hO, hSt.symm ▸ hLayout.stateOk⟩⟩
@@ -202,9 +203,13 @@ structure UnifiedTokenCpiPrep (c : Chain) (metas : List TxAccMeta) (signers : Li
   hCreditNoOv : dst.acct.splAmount.toNat + amount.toNat < 2 ^ 64
   hSrcMeta : TokenSlotMetaPreserved c metas signers ix progId sPost src.idx
   hDstMeta : TokenSlotMetaPreserved c metas signers ix progId sPost dst.idx
+  hSrcLamPost : sPost.readU64 (src.ptr + ABI.accLamportsOffset) ≠ 0
+  hDstLamPost : sPost.readU64 (dst.ptr + ABI.accLamportsOffset) ≠ 0
   hSrcBalPost : sPost.readU64 (AccountView.dataPtr src.ptr + 64) = src.acct.splAmount - amount
   hDstBalPost : sPost.readU64 (AccountView.dataPtr dst.ptr + 64) = dst.acct.splAmount + amount
   hOtherAgree : NonParticipantAgree c metas signers ix progId sPost src.key dst.key IsExtraDirty
+  hOtherLive : ∀ k a, k ≠ src.key → k ≠ dst.key → ¬ IsExtraDirty k → c.accts k = some a →
+    metaIsWritable metas k = true → a.lamports ≠ 0
 
 def TokenSlotCommitPost (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
     (sPost : SvmState) (S : CpiWritableSlot c metas signers) (tokProg mint : Pubkey)
@@ -222,7 +227,7 @@ theorem commitTx_src (P : UnifiedTokenCpiPrep c metas signers ix progId sPost Is
     TokenSlotCommitPost c metas signers sPost P.src P.kind.progId P.expectedMint
       (P.src.acct.splAmount - P.amount) (P.src.acct.splAmount.toNat - P.amount.toNat) := by
   obtain ⟨src', hC, hOwn, hSz, hM, hO, hSt, hBal, hLay⟩ :=
-    commitTx_token_slot_readback P.hBounds P.src P.hSrcLayout P.hSrcMeta P.hSrcBalPost
+    commitTx_token_slot_readback P.hBounds P.src P.hSrcLayout P.hSrcMeta P.hSrcLamPost P.hSrcBalPost
   refine ⟨src', hC, hOwn, hSz, hM.trans P.hSrcLayout.mintEq, hO, hSt.trans P.hSrcActive, hBal, ?_, hLay⟩
   rw [hBal]
   exact u64_sub_toNat_noWrap P.hDebitLe
@@ -230,7 +235,7 @@ theorem commitTx_dst (P : UnifiedTokenCpiPrep c metas signers ix progId sPost Is
     TokenSlotCommitPost c metas signers sPost P.dst P.kind.progId P.expectedMint
       (P.dst.acct.splAmount + P.amount) (P.dst.acct.splAmount.toNat + P.amount.toNat) := by
   obtain ⟨dst', hC, hOwn, hSz, hM, hO, hSt, hBal, hLay⟩ :=
-    commitTx_token_slot_readback P.hBounds P.dst P.hDstLayout P.hDstMeta P.hDstBalPost
+    commitTx_token_slot_readback P.hBounds P.dst P.hDstLayout P.hDstMeta P.hDstLamPost P.hDstBalPost
   refine ⟨dst', hC, hOwn, hSz, hM.trans P.hDstLayout.mintEq, hO, hSt.trans P.hDstActive, hBal, ?_, hLay⟩
   rw [hBal]
   exact u64_add_toNat_noWrap P.hCreditNoOv
@@ -239,7 +244,7 @@ theorem commitTx_untouched (P : UnifiedTokenCpiPrep c metas signers ix progId sP
     (hkClean : ¬ IsExtraDirty k) (hGet : c.accts k = some a) :
     (commitTx c metas signers sPost).accts k = some a :=
   commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost k a P.hBounds hGet
-    (P.hOtherAgree k a hkS hkD hkClean hGet)
+    (fun hW => P.hOtherLive k a hkS hkD hkClean hGet hW) (P.hOtherAgree k a hkS hkD hkClean hGet)
 theorem commitTx_post (P : UnifiedTokenCpiPrep c metas signers ix progId sPost IsExtraDirty) :
     P.op.supportedBy P.kind ∧ TokenAuthValid signers progId P.src.acct P.amount P.auth ∧
     (∃ src' dst', (commitTx c metas signers sPost).accts P.src.key = some src' ∧
@@ -265,6 +270,7 @@ end UnifiedTokenCpiPrep
 
 theorem commitTx_self_transfer_ok {c metas signers ix progId sPost k acct}
     (hB : AgaveTxBounds c metas signers ix) (hGet : c.accts k = some acct)
+    (hLamNz : metaIsWritable metas k = true → acct.lamports ≠ 0)
     (hAgree : ∀ (j : Nat) (hj : j < metas.length), (metas[j]'hj).key = k →
       SlotNonDup c metas signers j hj →
       ∀ x : UInt64, inSpanNat (SlotPtr c metas signers j + 40) (48 + acct.data.size) x →
@@ -272,7 +278,7 @@ theorem commitTx_self_transfer_ok {c metas signers ix progId sPost k acct}
     ∃ acct', (commitTx c metas signers sPost).accts k = some acct' ∧
       acct' = acct ∧ SplTokBalance acct' = SplTokBalance acct ∧
       acct'.splMint = acct.splMint ∧ acct'.splOwner = acct.splOwner ∧ acct'.splState = acct.splState :=
-  ⟨acct, commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost k acct hB hGet hAgree,
+  ⟨acct, commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost k acct hB hGet hLamNz hAgree,
     rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ### 3. Modeled CPI-Execution Constructors for `UnifiedTokenCpiPrep` -/
@@ -327,7 +333,11 @@ noncomputable def UnifiedTokenCpiPrep.of_splTransfer_cpi {c metas signers ix pro
     (hLen : inv.dataLen ≥ 10) (hOp : (serializeTx c metas signers ix progId).mem inv.dataPtr = 12)
     (hResolved : resolveDefaultCpiInfos (serializeTx c metas signers ix progId).mem inv =
       some (srcInfo :: mintInfo :: dstInfo :: authInfo :: rest))
-    (hCpiOk : defaultCpiHandler (serializeTx c metas signers ix progId).mem inv = (0, sPost.mem)) :
+    (hCpiOk : defaultCpiHandler (serializeTx c metas signers ix progId).mem inv = (0, sPost.mem))
+    (hSrcLamPost : sPost.readU64 (src.ptr + ABI.accLamportsOffset) ≠ 0)
+    (hDstLamPost : sPost.readU64 (dst.ptr + ABI.accLamportsOffset) ≠ 0)
+    (hOtherLive : ∀ k a, k ≠ src.key → k ≠ dst.key → ¬ IsExtraDirty k → c.accts k = some a →
+      metaIsWritable metas k = true → a.lamports ≠ 0) :
     UnifiedTokenCpiPrep c metas signers ix progId sPost IsExtraDirty := by
   let sPre := serializeTx c metas signers ix progId
   let amt := memReadU64 sPre.mem (inv.dataPtr + 1)
@@ -364,7 +374,7 @@ noncomputable def UnifiedTokenCpiPrep.of_splTransfer_cpi {c metas signers ix pro
   exact ⟨.splV1, .transferChecked12, trivial, auth, hBounds, src, dst, hDistinct, expectedMint, amt,
     hSrcLayout, hDstLayout, hSrcActive, hDstActive,
     ⟨hSigner, slot_accountAuthBound_of_mem hBounds src hSrcSz hAuthKey hAuthRaw⟩,
-    hLe, hNoOv, hSrcMeta, hDstMeta, hSB, hDB, hOther⟩
+    hLe, hNoOv, hSrcMeta, hDstMeta, hSrcLamPost, hDstLamPost, hSB, hDB, hOther, hOtherLive⟩
 
 /-- **Modeled Token-2022 `TransferChecked` CPI Constructor (`UnifiedTokenCpiPrep.of_token2022_transferChecked_cpi`)**:
     Derives balances, no-wrap bounds, frame, and owner/delegate-bound authority directly from a
@@ -386,7 +396,11 @@ noncomputable def UnifiedTokenCpiPrep.of_token2022_transferChecked_cpi
     (hInfos : inv.infos = [srcInfo, mintInfo, dstInfo, authInfo])
     (hNoPermDel : Token2022Cpi.permanentDelegate (serializeTx c metas signers ix progId).mem
       mintInfo authInfo = false)
-    (hCpiOk : token2022CpiHandler (serializeTx c metas signers ix progId).mem inv = (0, sPost.mem)) :
+    (hCpiOk : token2022CpiHandler (serializeTx c metas signers ix progId).mem inv = (0, sPost.mem))
+    (hSrcLamPost : sPost.readU64 (src.ptr + ABI.accLamportsOffset) ≠ 0)
+    (hDstLamPost : sPost.readU64 (dst.ptr + ABI.accLamportsOffset) ≠ 0)
+    (hOtherLive : ∀ k a, k ≠ src.key → k ≠ dst.key → ¬ IsExtraDirty k → c.accts k = some a →
+      metaIsWritable metas k = true → a.lamports ≠ 0) :
     UnifiedTokenCpiPrep c metas signers ix progId sPost IsExtraDirty := by
   let sPre := serializeTx c metas signers ix progId
   let amt := memReadU64 sPre.mem (inv.dataPtr + 1)
@@ -414,21 +428,22 @@ noncomputable def UnifiedTokenCpiPrep.of_token2022_transferChecked_cpi
   exact ⟨.token2022, .transferChecked12, trivial, auth, hBounds, src, dst, hDistinct, expectedMint, amt,
     hSrcLayout, hDstLayout, hSrcActive, hDstActive,
     ⟨hSigner, slot_accountAuthBound_of_mem hBounds src hSrcSz hAuthKey hAuthRaw⟩,
-    hLe, hNoOv, hSrcMeta, hDstMeta, hSB, hDB, hOther⟩
+    hLe, hNoOv, hSrcMeta, hDstMeta, hSrcLamPost, hDstLamPost, hSB, hDB, hOther, hOtherLive⟩
 
 /-! ### 4. Modeled SPL Token v1 MintTo / Burn CPI Discharge -/
 
 private theorem commitTx_mint_slot_readback {c metas signers ix progId sPost tokProg decimals}
     (hB : AgaveTxBounds c metas signers ix) (S : CpiWritableSlot c metas signers)
     (hLayout : Tok22MintLayout S.acct tokProg decimals)
-    (hMeta : MintSlotMetaPreserved c metas signers ix progId sPost S.idx) {newSupply : UInt64}
+    (hMeta : MintSlotMetaPreserved c metas signers ix progId sPost S.idx)
+    (hLamNz : sPost.readU64 (S.ptr + ABI.accLamportsOffset) ≠ 0) {newSupply : UInt64}
     (hSupPost : sPost.readU64 (AccountView.dataPtr S.ptr + 36) = newSupply) :
     ∃ m', (commitTx c metas signers sPost).accts S.key = some m' ∧
       m'.owner = S.acct.owner ∧ m'.data.size = S.acct.data.size ∧
       splMintDecimals m' = decimals ∧ splMintInitialized m' = 1 ∧
       splMintSupply m' = newSupply ∧ Tok22MintLayout m' tokProg decimals := by
   obtain ⟨m', hC, hOwn, hSz, hDec, hInit, hSup⟩ :=
-    commitTx_mint_slot_core hB S hLayout.sizeGe hMeta hSupPost
+    commitTx_mint_slot_core hB S hLayout.sizeGe hMeta hLamNz hSupPost
   exact ⟨m', hC, hOwn, hSz, hDec.trans hLayout.decEq, hInit.trans hLayout.initEq, hSup,
     ⟨hLayout.progValid, hOwn.trans hLayout.ownerEq, hSz.symm ▸ hLayout.sizeGe,
      fun hV1 => hSz.trans (hLayout.v1Exact hV1), hDec.trans hLayout.decEq, hInit.trans hLayout.initEq⟩⟩
@@ -457,11 +472,15 @@ structure UnifiedMintBurnPrep (op : MintBurnOp) (c : Chain) (metas : List TxAccM
     | .burn => amount.toNat ≤ (splMintSupply mint.acct).toNat ∧ amount.toNat ≤ tok.acct.splAmount.toNat
   hMintMeta : MintSlotMetaPreserved c metas signers ix progId sPost mint.idx
   hTokMeta : TokenSlotMetaPreserved c metas signers ix progId sPost tok.idx
+  hMintLamPost : sPost.readU64 (mint.ptr + ABI.accLamportsOffset) ≠ 0
+  hTokLamPost : sPost.readU64 (tok.ptr + ABI.accLamportsOffset) ≠ 0
   hSupPost : sPost.readU64 (AccountView.dataPtr mint.ptr + 36) =
     match op with | .mintTo => splMintSupply mint.acct + amount | .burn => splMintSupply mint.acct - amount
   hBalPost : sPost.readU64 (AccountView.dataPtr tok.ptr + 64) =
     match op with | .mintTo => tok.acct.splAmount + amount | .burn => tok.acct.splAmount - amount
   hOtherAgree : NonParticipantAgree c metas signers ix progId sPost mint.key tok.key IsExtraDirty
+  hOtherLive : ∀ k a, k ≠ mint.key → k ≠ tok.key → ¬ IsExtraDirty k → c.accts k = some a →
+    metaIsWritable metas k = true → a.lamports ≠ 0
 
 def MintBurnCommitPost {op c metas signers ix progId sPost IsExtraDirty}
     (P : UnifiedMintBurnPrep op c metas signers ix progId sPost IsExtraDirty)
@@ -488,16 +507,16 @@ theorem commitTx_untouched (P : UnifiedMintBurnPrep op c metas signers ix progId
     (hkClean : ¬ IsExtraDirty k) (hGet : c.accts k = some a) :
     (commitTx c metas signers sPost).accts k = some a :=
   commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost k a P.hBounds hGet
-    (P.hOtherAgree k a hkM hkT hkClean hGet)
+    (fun hW => P.hOtherLive k a hkM hkT hkClean hGet hW) (P.hOtherAgree k a hkM hkT hkClean hGet)
 theorem commitTx_mintTo (P : UnifiedMintBurnPrep .mintTo c metas signers ix progId sPost IsExtraDirty)
     (cap : Nat) (hCap : (splMintSupply P.mint.acct).toNat + P.amount.toNat ≤ cap) :
     MintBurnCommitPost P (splMintSupply P.mint.acct + P.amount) (P.tok.acct.splAmount + P.amount)
       ((splMintSupply P.mint.acct).toNat + P.amount.toNat)
       (P.tok.acct.splAmount.toNat + P.amount.toNat) cap := by
   obtain ⟨m', hCM, _, _, _, _, hSupEq, hMLay⟩ :=
-    commitTx_mint_slot_readback P.hBounds P.mint P.hMintLayout P.hMintMeta P.hSupPost
+    commitTx_mint_slot_readback P.hBounds P.mint P.hMintLayout P.hMintMeta P.hMintLamPost P.hSupPost
   obtain ⟨t', hCT, _, _, _, _, hStEq, hBalEq, hTLay⟩ :=
-    commitTx_token_slot_readback P.hBounds P.tok P.hTokLayout P.hTokMeta P.hBalPost
+    commitTx_token_slot_readback P.hBounds P.tok P.hTokLayout P.hTokMeta P.hTokLamPost P.hBalPost
   obtain ⟨hSNat, hBNat, hGap⟩ := mintTo_adds_supply_and_bal P.hArithOk.1 P.hArithOk.2 hSupEq hBalEq
   exact ⟨P.hAuthValid,
     ⟨m', t', hCM, hCT, hSupEq, hBalEq, hSNat, hBNat, by omega, hMLay, hTLay,
@@ -509,9 +528,9 @@ theorem commitTx_burn (P : UnifiedMintBurnPrep .burn c metas signers ix progId s
       ((splMintSupply P.mint.acct).toNat - P.amount.toNat)
       (P.tok.acct.splAmount.toNat - P.amount.toNat) cap := by
   obtain ⟨m', hCM, _, _, _, _, hSupEq, hMLay⟩ :=
-    commitTx_mint_slot_readback P.hBounds P.mint P.hMintLayout P.hMintMeta P.hSupPost
+    commitTx_mint_slot_readback P.hBounds P.mint P.hMintLayout P.hMintMeta P.hMintLamPost P.hSupPost
   obtain ⟨t', hCT, _, _, _, _, hStEq, hBalEq, hTLay⟩ :=
-    commitTx_token_slot_readback P.hBounds P.tok P.hTokLayout P.hTokMeta P.hBalPost
+    commitTx_token_slot_readback P.hBounds P.tok P.hTokLayout P.hTokMeta P.hTokLamPost P.hBalPost
   obtain ⟨hSNat, hBNat, hGap⟩ := burn_subs_supply_and_bal P.hArithOk.1 P.hArithOk.2 hSupEq hBalEq
   exact ⟨P.hAuthValid,
     ⟨m', t', hCM, hCT, hSupEq, hBalEq, hSNat, hBNat, by omega, hMLay, hTLay,
@@ -579,7 +598,11 @@ noncomputable def UnifiedMintBurnPrep.of_splMintTo_cpi {c metas signers ix progI
     (hLen : inv.dataLen ≥ 9) (hOp : (serializeTx c metas signers ix progId).mem inv.dataPtr = 7)
     (hResolved : resolveDefaultCpiInfos (serializeTx c metas signers ix progId).mem inv =
       some (mintInfo :: tokInfo :: authInfo :: rest))
-    (hCpiOk : defaultCpiHandler (serializeTx c metas signers ix progId).mem inv = (0, sPost.mem)) :
+    (hCpiOk : defaultCpiHandler (serializeTx c metas signers ix progId).mem inv = (0, sPost.mem))
+    (hMintLamPost : sPost.readU64 (mint.ptr + ABI.accLamportsOffset) ≠ 0)
+    (hTokLamPost : sPost.readU64 (tok.ptr + ABI.accLamportsOffset) ≠ 0)
+    (hOtherLive : ∀ k a, k ≠ mint.key → k ≠ tok.key → ¬ IsExtraDirty k → c.accts k = some a →
+      metaIsWritable metas k = true → a.lamports ≠ 0) :
     UnifiedMintBurnPrep .mintTo c metas signers ix progId sPost IsExtraDirty := by
   let sPre := serializeTx c metas signers ix progId
   let amt := memReadU64 sPre.mem (inv.dataPtr + 1)
@@ -607,7 +630,8 @@ noncomputable def UnifiedMintBurnPrep.of_splMintTo_cpi {c metas signers ix progI
     hDistinct hMintSz hTokSz (fun x hM hT =>
       hFrRaw x (fun ⟨hL, hR⟩ => hM ⟨by omega, by omega⟩) (fun ⟨hL, hR⟩ => hT ⟨by omega, by omega⟩))
   exact ⟨auth, hBounds, mint, tok, hDistinct, decimals, amt, hMintLayout, hTokLayout, hTokActive,
-    ⟨hSigner, hAuthB⟩, ⟨hSOv, hBOv⟩, hMintMeta, hTokMeta, hSup, hBal, hOther⟩
+    ⟨hSigner, hAuthB⟩, ⟨hSOv, hBOv⟩, hMintMeta, hTokMeta, hMintLamPost, hTokLamPost,
+    hSup, hBal, hOther, hOtherLive⟩
 
 /-- **Modeled SPL Token v1 `Burn` (op 8) CPI Constructor (`UnifiedMintBurnPrep.of_splBurn_cpi`)**:
     Derives owner/delegate-bound authority, no-underflow bounds, post-CPI supply & holder balance,
@@ -626,7 +650,11 @@ noncomputable def UnifiedMintBurnPrep.of_splBurn_cpi {c metas signers ix progId 
     (hLen : inv.dataLen ≥ 9) (hOp : (serializeTx c metas signers ix progId).mem inv.dataPtr = 8)
     (hResolved : resolveDefaultCpiInfos (serializeTx c metas signers ix progId).mem inv =
       some (tokInfo :: mintInfo :: authInfo :: rest))
-    (hCpiOk : defaultCpiHandler (serializeTx c metas signers ix progId).mem inv = (0, sPost.mem)) :
+    (hCpiOk : defaultCpiHandler (serializeTx c metas signers ix progId).mem inv = (0, sPost.mem))
+    (hMintLamPost : sPost.readU64 (mint.ptr + ABI.accLamportsOffset) ≠ 0)
+    (hTokLamPost : sPost.readU64 (tok.ptr + ABI.accLamportsOffset) ≠ 0)
+    (hOtherLive : ∀ k a, k ≠ mint.key → k ≠ tok.key → ¬ IsExtraDirty k → c.accts k = some a →
+      metaIsWritable metas k = true → a.lamports ≠ 0) :
     UnifiedMintBurnPrep .burn c metas signers ix progId sPost IsExtraDirty := by
   let sPre := serializeTx c metas signers ix progId
   let amt := memReadU64 sPre.mem (inv.dataPtr + 1)
@@ -648,7 +676,7 @@ noncomputable def UnifiedMintBurnPrep.of_splBurn_cpi {c metas signers ix progId 
         (fun ⟨hL, hR⟩ => hT ⟨by omega, by omega⟩) (fun ⟨hL, hR⟩ => hT ⟨by omega, by omega⟩))
   exact ⟨auth, hBounds, mint, tok, hDistinct, decimals, amt, hMintLayout, hTokLayout, hTokActive,
     ⟨hSigner, slot_accountAuthBound_of_mem hBounds tok hTokSz hAuthKey hAuthRaw⟩,
-    ⟨hSLe, hBLe⟩, hMintMeta, hTokMeta, hSup, hBal, hOther⟩
+    ⟨hSLe, hBLe⟩, hMintMeta, hTokMeta, hMintLamPost, hTokLamPost, hSup, hBal, hOther, hOtherLive⟩
 
 /-! ### 5. Positive + Negative Kernel Sanity Lemmas -/
 

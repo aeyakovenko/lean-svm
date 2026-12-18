@@ -356,18 +356,25 @@ theorem cpi_commitTx_multiSlot_frame (hB : AgaveTxBounds c metas signers ix)
     (hRSub : ∀ r ∈ ranges, ∃ i ∈ dirty, ∃ (hi : i < metas.length),
       (slotDataPtr c metas signers i).toNat ≤ r.1.toNat ∧
       r.1.toNat + r.2 ≤ (slotDataPtr c metas signers i).toNat + (c.acctOrEmpty (metas[i]'hi).key).data.size)
-    (hValid : DirtySlotsValid c metas signers dirty) (hAbsent : DirtyCoversAbsent c metas dirty) :
+    (hValid : DirtySlotsValid c metas signers dirty) (hAbsent : DirtyCoversAbsent c metas dirty)
+    (hDirtyLive : ∀ i ∈ dirty, ∀ (hi : i < metas.length),
+      (c.acctOrEmpty (metas[i]'hi).key).lamports ≠ 0)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0) :
     MultiSlotCommitFrame c metas signers t dirty :=
-  commitTx_multiSlot_frame_ranges hB hPre (writesOnlyRanges_of_stepFrame hFr hHi hWSub) hRSub hValid hAbsent
+  commitTx_multiSlot_frame_ranges hB hPre
+    (writesOnlyRanges_of_stepFrame hFr hHi hWSub) hRSub hValid hAbsent hDirtyLive hLive
 theorem cpi_commitTx_singleSlot_frame (hB : AgaveTxBounds c metas signers ix)
     (hPre : sPre.mem = (serializeTx c metas signers ix progId).mem)
     (hHi : sPre.stackSp.toNat ≤ STACK_MEM_HI.toNat) (hFr : StepFrame W k sPre t)
     (hWSub : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → W x → InAnyRange [(slotDataPtr c metas signers dIdx + off, len)] x)
     (hd : dIdx < metas.length) (hNW : (slotDataPtr c metas signers dIdx).toNat + off.toNat < 2 ^ 64)
     (hFit : off.toNat + len ≤ (c.acctOrEmpty (metas[dIdx]'hd).key).data.size)
-    (hValid : DirtySlotsValid c metas signers [dIdx]) (hAbsent : DirtyCoversAbsent c metas [dIdx]) :
+    (hValid : DirtySlotsValid c metas signers [dIdx]) (hAbsent : DirtyCoversAbsent c metas [dIdx])
+    (hDirtyLive : (c.acctOrEmpty (metas[dIdx]'hd).key).lamports ≠ 0)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0) :
     MultiSlotCommitFrame c metas signers t [dIdx] := by
   refine cpi_commitTx_multiSlot_frame hB hPre hHi hFr hWSub ?_ hValid hAbsent
+    (fun i hiMem hi => (List.mem_singleton.mp hiMem ▸ hDirtyLive)) hLive
   intro r hr
   simp only [List.mem_singleton] at hr
   subst hr
@@ -526,6 +533,8 @@ private theorem bench_post_cpi_commit_readback
     (hNW : (slotDataPtr c metas signers dIdx).toNat + 128 < 2 ^ 64)
     (hWSub : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → W x → InAnyRange [(slotDataPtr c metas signers dIdx + 64, 8)] x)
     (hValid : DirtySlotsValid c metas signers [dIdx]) (hAbsent : DirtyCoversAbsent c metas [dIdx])
+    (hDirtyLive : (c.acctOrEmpty (metas[dIdx]'hd).key).lamports ≠ 0)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0)
     (hClean : kClean ∉ dirtyKeysOfMetas metas [dIdx]) :
     (commitTx c metas signers t).accts kClean = c.accts kClean ∧
     byteArrayReadU64 ((commitTx c metas signers t).acctOrEmpty (metas[dIdx]'hd).key).data 0 =

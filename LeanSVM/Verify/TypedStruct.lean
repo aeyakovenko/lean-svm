@@ -1008,12 +1008,13 @@ private def parseFieldKind (stx : Syntax) : CommandElabM SvmFieldKind :=
       (hFrame : LeanSVM.Verify.MemStackOr s0 sPost (b.inDirtyDataSlots dirty))
       {i : Fin k} (hnd : b.nonDup i = true) {oldAcct : LeanSVM.Verify.ChainAcct}
       (hOld : c.accts (b.key i) = some oldAcct) ($hSzId : ($szId).toNat ≤ oldAcct.data.size)
-      (hWrt : LeanSVM.Verify.metaIsWritable metas (b.key i) = true) :
+      (hWrt : LeanSVM.Verify.metaIsWritable metas (b.key i) = true)
+      (hLive : oldAcct.lamports ≠ 0) :
       ∃ a', (LeanSVM.Verify.commitTx c metas signers sPost).accts (b.key i) = some a' ∧
         a'.owner = oldAcct.owner ∧ a'.data.size = oldAcct.data.size ∧ a'.executable = oldAcct.executable ∧
         $rbId a'.data = $readId sPost (b.dataPtr i.val) := by
     obtain ⟨a', hC, hO, hS, hE, hB8, hB16, hB32, hB64, hBPk⟩ :=
-      b.commitTx_dirty_readback_of_dataWrites hs0 hFrame hnd hOld hWrt
+      b.commitTx_dirty_readback_of_dataWrites hs0 hFrame hnd hOld hWrt hLive
     rw [← hS] at hB8 hB16 hB32 hB64 hBPk $hSzId
     refine ⟨a', hC, hO, hS, hE, ?_⟩; unfold $rbId $readId; rw [$[$rbRws],*]))
   let vId := mkP "v"; let writeId := mkP "write"

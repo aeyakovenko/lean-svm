@@ -953,7 +953,8 @@ private theorem forwardInstruction_commit {c : Chain} {m : List TxAccMeta} {sg :
     {pda allowed inbound : Pubkey → Prop} {guard : ByteArray → Prop}
     (env : AgaveTxEnv c m sg ix pid s 145) (resource : Fin m.length) (index : resource.val = 2)
     (signed : ∀ key ∈ sg, allowed key ∧ ¬ curve key)
-    (run : forwardInstruction ACC_MEM_LO s = .ok () t) :
+    (run : forwardInstruction ACC_MEM_LO s = .ok () t)
+    (live : t.readU64 (env.slotPtr resource.val + ABI.accLamportsOffset) ≠ 0) :
     ProgramAgaveStep pid forwardInstruction curve pda allowed inbound guard c (commitTx c m sg t) sg ∧
     (commitTx c m sg t).accts (env.key resource) =
       some (readChainAcctFromSlot t (env.key resource) (env.slotPtr resource.val) (env.acct resource).executable) ∧
@@ -968,7 +969,8 @@ private theorem forwardInstruction_commit {c : Chain} {m : List TxAccMeta} {sg :
       have writable : env.isWritable resource.val = true := by
         rw [index]
         exact bne_iff_ne.mpr h_wr_2
-      refine ⟨env.target_step signed h_entry_run, env.commit_writable resource t (env.writable_of_check writable),
+      refine ⟨env.target_step signed h_entry_run,
+        env.commit_writable resource t (env.writable_of_check writable) live,
         ⟨_, _, _, invoked, rfl, rfl, ?_, ?_⟩⟩
       · exact CpiCallSpec.programKey_of_header (by assumption)
       · rw [CpiCallSpec.instructionData_of_header (by assumption)]

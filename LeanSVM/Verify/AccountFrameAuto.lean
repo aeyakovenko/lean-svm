@@ -398,17 +398,20 @@ theorem sPre_stackHi : b.sPre.stackSp.toNat ≤ STACK_MEM_HI.toNat := Nat.le_ref
 theorem to_commitTx_dirty {dirty : List Nat} {key : Pubkey}
     (h : StepFrame (b.inDirtyDataSlots dirty) k b.sPre s')
     (hNotDirty : ∀ i : Fin m, b.nonDup i = true → b.key i = key → i.val ∉ dirty)
-    (hNotNew : c.accts key = none → metaIsWritable metas key = false) :
+    (hNotNew : c.accts key = none → metaIsWritable metas key = false)
+    (hLive : metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     (commitTx c metas signers s').accts key = c.accts key :=
   b.commitTx_untouched_of_memStackOr rfl
     ((h.to_memStackOr sPre_stackHi).weaken fun _ => b.inDirtyDataSlots_sub_inDirtySlots)
-    hNotDirty hNotNew
+    hNotDirty hNotNew hLive
 
 /-- The full data-only commit frame (`DataFrame`) for a run from the serialized pre-state. -/
 theorem to_dataFrame {dirty : List (Fin m)} (h : StepFrame (dirtyData b dirty) k b.sPre s')
-    (hw : ∀ i ∈ dirty, WritableSlot b i) (hAbsent : CoversAbsentWritable b dirty) :
+    (hw : ∀ i ∈ dirty, WritableSlot b i) (hAbsent : CoversAbsentWritable b dirty)
+    (hDirtyLive : ∀ i ∈ dirty, (b.acct i).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     DataFrame b dirty s' :=
-  of_memStackOr rfl (h.to_memStackOr sPre_stackHi) hw hAbsent
+  of_memStackOr rfl (h.to_memStackOr sPre_stackHi) hw hAbsent hDirtyLive hLive
 
 end Commit
 
@@ -417,9 +420,11 @@ theorem to_agave_commit {c : Chain} {metas : List TxAccMeta} {signers : List Pub
     {progId : Pubkey} {sPre : SvmState} {kEnv : Nat} {cpi : VerifyCpiHandler}
     (env : AgaveTxEnv c metas signers ix progId sPre kEnv cpi) {dirty : List (Fin metas.length)}
     (h : StepFrame (dirtyData env.slots dirty) k sPre s')
-    (hw : ∀ i ∈ dirty, WritableSlot env.slots i) (hAbsent : CoversAbsentWritable env.slots dirty) :
+    (hw : ∀ i ∈ dirty, WritableSlot env.slots i) (hAbsent : CoversAbsentWritable env.slots dirty)
+    (hDirtyLive : ∀ i ∈ dirty, (env.acct i).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     DataFrame env.slots dirty s' :=
-  env.commit_frame (h.to_memStackOr env.hStack.2) hw hAbsent
+  env.commit_frame (h.to_memStackOr env.hStack.2) hw hAbsent hDirtyLive hLive
 
 end StepFrame
 
@@ -1238,11 +1243,14 @@ private theorem commit_clean {c : Chain} {metas : List TxAccMeta} {signers : Lis
     {ix : ByteArray} {progId : Pubkey} (b : TxSlotBundle c metas signers ix progId 2) {t : SvmState}
     (h : StepFrame (b.inDirtyDataSlots [0]) 64 b.sPre t)
     (hClean : b.key ⟨0, by decide⟩ ≠ b.key ⟨1, by decide⟩)
-    (hNew : c.accts (b.key ⟨1, by decide⟩) = none → metaIsWritable metas (b.key ⟨1, by decide⟩) = false) :
+    (hNew : c.accts (b.key ⟨1, by decide⟩) = none → metaIsWritable metas (b.key ⟨1, by decide⟩) = false)
+    (hLive : metaIsWritable metas (b.key ⟨1, by decide⟩) = true →
+      ∀ a, c.accts (b.key ⟨1, by decide⟩) = some a → a.lamports ≠ 0) :
     (commitTx c metas signers t).accts (b.key ⟨1, by decide⟩) = c.accts (b.key ⟨1, by decide⟩) :=
   h.to_commitTx_dirty (fun i _ hk hi => by
     have hi0 : i = ⟨0, by decide⟩ := Fin.ext (List.mem_singleton.mp hi)
-    subst hi0; exact hClean hk) hNew
+    subst hi0
+    exact hClean hk) hNew hLive
 
 /-- `dirtyData` targets with a `Fin` slot index. -/
 private theorem dirtyData_store {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
@@ -1258,13 +1266,16 @@ private theorem commit_after_store {c : Chain} {metas : List TxAccMeta} {signers
     {v : UInt64} (hnd : b.nonDup ⟨1, by decide⟩ = true) (hsz : 24 ≤ (b.acct ⟨1, by decide⟩).data.size)
     (hClean : b.key ⟨1, by decide⟩ ≠ b.key ⟨0, by decide⟩)
     (hNew : c.accts (b.key ⟨0, by decide⟩) = none → metaIsWritable metas (b.key ⟨0, by decide⟩) = false)
+    (hLive : metaIsWritable metas (b.key ⟨0, by decide⟩) = true →
+      ∀ a, c.accts (b.key ⟨0, by decide⟩) = some a → a.lamports ≠ 0)
     (h : storeU64 (b.dataPtr 1) 16 v b.sPre = .ok () t) :
     (commitTx c metas signers t).accts (b.key ⟨0, by decide⟩) = c.accts (b.key ⟨0, by decide⟩) := by
   svm_symexec h
   have frame : StepFrame (b.inDirtyDataSlots [1]) 0 b.sPre t := by svm_step_compose
   exact frame.to_commitTx_dirty (fun i _ hk hi => hClean (by
     have hi1 : i = ⟨1, by decide⟩ := Fin.ext (List.mem_singleton.mp hi)
-    subst hi1; exact hk)) hNew
+    subst hi1
+    exact hk)) hNew hLive
 
 end SelfTest
 

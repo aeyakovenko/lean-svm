@@ -242,14 +242,20 @@ structure CommittedAccounts (b : TxSlotBundle c ms sg ix caller n) (dirty : List
   unchanged : ∀ pk, CleanKey b dirty pk → c'.accts pk = c.accts pk
 
 theorem committedAccounts {dirty : List Nat} {s : SvmState}
-    (frame : MemStackOr b.sPre s (b.inDirtySlots dirty)) (covers : CoversNew b dirty) :
+    (frame : MemStackOr b.sPre s (b.inDirtySlots dirty)) (covers : CoversNew b dirty)
+    (slotLive : ∀ j : Fin n, TxCommitFrame.WritableSlot b j →
+      s.readU64 (b.slotPtr j.val + ABI.accLamportsOffset) ≠ 0)
+    (cleanLive : ∀ pk, CleanKey b dirty pk → metaIsWritable ms pk = true →
+      ∀ a, c.accts pk = some a → a.lamports ≠ 0) :
     CommittedAccounts b dirty s (commitTx c ms sg s) := by
-  refine ⟨fun j hw => commitTx_writable_at_slot c ms sg s hw.2 (Nat.lt_of_lt_of_le j.isLt b.hLen) rfl
-    (b.hNonDup j hw.1), ?_⟩
+  refine ⟨fun j hw => commitTx_slot_live c ms sg s hw.2 (Nat.lt_of_lt_of_le j.isLt b.hLen) rfl
+    (b.hNonDup j hw.1) (slotLive j hw), ?_⟩
   intro pk clean
   cases wr : metaIsWritable ms pk with
   | false => exact commitTx_readOnly_eq _ _ _ _ wr
-  | true => exact b.commitTx_untouched_of_memStackOr rfl frame (fun i nd key => clean i nd key wr) (covers pk clean)
+  | true =>
+    exact b.commitTx_untouched_of_memStackOr rfl frame (key := pk)
+      (fun i nd key => clean i nd key wr) (covers pk clean) (fun hw => cleanLive pk clean hw)
 
 /-- Combine prefix, callee writeback, and post-call frames into a full step frame and commit readback. -/
 theorem composeInvokeFrame {q : SignedInvoke} (s₀ : SvmState) {s u t finish : SvmState} {d₁ d₂ d₃ : List Nat}
@@ -259,7 +265,11 @@ theorem composeInvokeFrame {q : SignedInvoke} (s₀ : SvmState) {s u t finish : 
     (layout : q.Layout s) (wire : q.Wire s u) (ok : SignedCpiCallSpec (q.call s) u t)
     (raw : StepFrame (writableByte (q.call s) u) q.reserve.toNat s t)
     (effect : C.Effect u.mem (proposal (q.call s) u) ((q.call s).inv u))
-    (slots : SlotBinding b C d₂ u.mem ((q.call s).inv u)) (covers : CoversNew b (d₁ ++ d₂ ++ d₃)) :
+    (slots : SlotBinding b C d₂ u.mem ((q.call s).inv u)) (covers : CoversNew b (d₁ ++ d₂ ++ d₃))
+    (slotLive : ∀ j : Fin n, TxCommitFrame.WritableSlot b j →
+      finish.readU64 (b.slotPtr j.val + ABI.accLamportsOffset) ≠ 0)
+    (cleanLive : ∀ pk, CleanKey b (d₁ ++ d₂ ++ d₃) pk → metaIsWritable ms pk = true →
+      ∀ a, c.accts pk = some a → a.lamports ≠ 0) :
     StepFrame (b.inDirtySlots (d₁ ++ d₂ ++ d₃)) (k₁ + q.reserve.toNat + k₃) s₀ finish ∧
       CommittedAccounts b (d₁ ++ d₂ ++ d₃) finish (commitTx c ms sg finish) := by
   have middle := calleeFrame wire ok layout effect slots
@@ -273,7 +283,8 @@ theorem composeInvokeFrame {q : SignedInvoke} (s₀ : SvmState) {s u t finish : 
     (mem x hx).trans (congrFun hMem₀ x)
   exact ⟨⟨fun x hx => mem x (by simpa only [stackOrRegion, hSp₀] using hx),
     (preFrame.stack.trans raw.stack).trans postFrame.stack,
-    postFrame.slotEq.trans (raw.slotEq.trans preFrame.slotEq)⟩, committedAccounts (b := b) memPre covers⟩
+    postFrame.slotEq.trans (raw.slotEq.trans preFrame.slotEq)⟩,
+    committedAccounts (b := b) memPre covers slotLive cleanLive⟩
 
 /-- Read one byte even when the callee changed a slot's size. The bound uses the post-state length. -/
 theorem CommittedAccounts.byte {dirty : List Nat} {s : SvmState} (reads : CommittedAccounts b dirty s c')
@@ -342,6 +353,10 @@ theorem compose_caller_callee_step {γ : Type} {pre : Ptr → SolanaM γ} {reque
     (site : (request a).Bindings C b s)
     (slots : ∀ u, (request a).Wire s u → SlotBinding b C d₂ u.mem (((request a).call s).inv u))
     (covers : CoversNew b (d₁ ++ d₂ ++ d₃))
+    (slotLive : ∀ j : Fin n, TxCommitFrame.WritableSlot b j →
+      finish.readU64 (b.slotPtr j.val + ABI.accLamportsOffset) ≠ 0)
+    (cleanLive : ∀ pk, CleanKey b (d₁ ++ d₂ ++ d₃) pk → metaIsWritable ms pk = true →
+      ∀ a, c.accts pk = some a → a.lamports ≠ 0)
     (input : ∀ u, (request a).Wire s u → law.before c = law.input u.mem (((request a).call s).inv u))
     (output : ∀ u, (request a).Wire s u → SignedCpiCallSpec ((request a).call s) u t →
       C.Post u.mem (proposal ((request a).call s) u) (((request a).call s).inv u) →
@@ -356,7 +371,7 @@ theorem compose_caller_callee_step {γ : Type} {pre : Ptr → SolanaM γ} {reque
   have admitted := SignedInvoke.admitted site layout wire ok
   have effect := wire.lift ok (installed ▸ law.contract) admitted
   have ⟨frame, reads⟩ := composeInvokeFrame (b.sPreCpi handler) rfl rfl preFrame postFrame layout wire ok raw effect
-    (slots u wire) covers
+    (slots u wire) covers slotLive cleanLive
   have rel : law.Rel c (commitTx c ms sg finish) := by
     unfold CalleeChainLaw.Rel
     rw [input u wire, output u wire ok effect.1 reads]
@@ -602,6 +617,10 @@ private theorem publishAfterCrank {genesis : Chain} {core : Pubkey} {p : Publish
     (size : 1 ≤ (b.acct j).data.size)
     (sizes : ∀ i ∈ [j, m], 0 < (finish.readU64 (b.slotPtr i.val + ABI.accDataLenOffset)).toNat)
     (covers : CoversNew b [m.val, j.val])
+    (slotLive : ∀ j : Fin n, TxCommitFrame.WritableSlot b j →
+      finish.readU64 (b.slotPtr j.val + ABI.accLamportsOffset) ≠ 0)
+    (cleanLive : ∀ pk, CleanKey b [m.val, j.val] pk → metaIsWritable ms pk = true →
+      ∀ a, c.accts pk = some a → a.lamports ≠ 0)
     (binding : ∀ u, (publish p).Wire s u → SlotBinding b (marketContract core (b.key m)) [m.val]
       u.mem (((publish p).call s).inv u))
     (payload : ∀ u, (publish p).Wire s u → p.value = u.mem (((publish p).call s).inv u).dataPtr)
@@ -619,7 +638,7 @@ private theorem publishAfterCrank {genesis : Chain} {core : Pubkey} {p : Publish
     endFrame.weaken fun x h => b.inDirtyDataSlots_sub_inDirtySlots
       (inDirtyDataSlots_of_wspan b List.mem_cons_self jw.1 size x h)
   have step := compose_caller_callee_step (request := publish) (post := acknowledge) (JointInv := Inv)
-    law pre invoke post prepFrame frame installed layout site binding covers (fun _ _ => rfl)
+    law pre invoke post prepFrame frame installed layout site binding covers slotLive cleanLive (fun _ _ => rfl)
     (fun u wire ok _ reads => by
       obtain ⟨info, idx, addr, accepted⟩ := market u wire
       exact publishedPair ok info idx addr journal accepted (payload u wire) post apart jw mw sizes reads)

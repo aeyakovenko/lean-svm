@@ -296,10 +296,11 @@ theorem entrypoint_deposit_chain_conserves
     {mUser mVault mMint : TxAccMeta} {userAtaAcct vaultAtaAcct : ChainAcct}
     (hM2 : metas[2]? = some mUser) (hUserAta : c.accts mUser.key = some userAtaAcct)
     (hUserInit : userAtaAcct.isInitSplTokenV1) (hUserDel0 : userAtaAcct.splDelegateOpt = 0)
-    (hUserNonNat : userAtaAcct.splIsNative = 0)
+    (hUserNonNat : userAtaAcct.splIsNative = 0) (hUserLam : userAtaAcct.lamports ≠ 0)
     (hM3 : metas[3]? = some mVault) (hVaultAta : c.accts mVault.key = some vaultAtaAcct)
-    (hVaultInit : vaultAtaAcct.isInitSplTokenV1)
+    (hVaultInit : vaultAtaAcct.isInitSplTokenV1) (hVaultLam : vaultAtaAcct.lamports ≠ 0)
     (hM4 : metas[4]? = some mMint) (hMintSz : 82 ≤ (c.acctOrEmpty mMint.key).data.size)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0)
     (hHand : (serializeTx c metas signers ix progId).cpiHandler = hCpi) {sPost : SvmState}
     (h : entrypoint ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () sPost) :
     ∃ u : PoolAccs.Bundle c metas signers ix progId, let amt := byteArrayReadU64 ix 1
@@ -355,8 +356,11 @@ theorem entrypoint_deposit_chain_conserves
     (iTok := ⟨5, by decide⟩) (iSrc := ⟨2, by decide⟩) (iMint := ⟨4, by decide⟩)
     (iDst := ⟨3, by decide⟩) (iAuth := ⟨0, by decide⟩) (iTarget := ⟨1, by decide⟩)
     (u.allNonDup _) (u.allNonDup _) (u.allNonDup _) (u.allNonDup _) (u.allNonDup _) (u.allNonDup _)
-    (by decide) (by decide) (by decide) hTokId u.pool_some u.pool_writable (by rw [u.pool_size]; decide)
-    (hK2 ▸ hUserAta) (hK3 ▸ hVaultAta) hUserInit hVaultInit hUserDel0 hUserNonNat (hOrMint ▸ hMintSz)
+    (by decide) (by decide) (by decide) hTokId u.pool_some (hLive _ u.pool_writable _ u.pool_some)
+    u.pool_writable (by
+      rw [u.pool_size]
+      decide)
+    (hK2 ▸ hUserAta) (hK3 ▸ hVaultAta) hUserLam hVaultLam hUserInit hVaultInit hUserDel0 hUserNonNat (hOrMint ▸ hMintSz)
     hPreMid (by decide) (by decide) (by decide) (by rw [hsMidDef]; exact hHand)
     (by
       rw [hsMidDef]
@@ -371,7 +375,8 @@ theorem entrypoint_deposit_chain_conserves
   rw [hAmtEq] at hUL hUA hVO hVA
   exact ⟨u, hFit10, u.user_signer, hNeKeys, hTokId,
     ⟨pool', hPC, by rw [hPH', hrHdr, ← hPreHdr'], by rw [hPL, hSlotListMid, ← hPreSlots]⟩,
-    ⟨ua', hUC, hUL, hUA⟩, ⟨va', hVC, hVO, hVA⟩, hUnt⟩
+    ⟨ua', hUC, hUL, hUA⟩, ⟨va', hVC, hVO, hVA⟩,
+    fun k a hk1 hk2 hk3 hGet => hUnt k a hk1 hk2 hk3 hGet (fun hw => hLive k hw a hGet)⟩
 
 -- Expose the SDK's shared transfer executor to symbolic execution.
 local macro "transferCheckedExecutor" : term =>
@@ -387,6 +392,7 @@ theorem entrypoint_deposit_agave_step
     (env : AgaveTxEnv c metas signers ix progId s 376)
     (signed : ∀ key ∈ signers, allowed key ∧ ¬ curve key)
     (fits : 1 ≤ ix.size) (tag : byteArrayRead ix 0 = 1)
+    (hVaultLam : 3 < metas.length → t.readU64 (env.slotPtr 3 + ABI.accLamportsOffset) ≠ 0)
     (run : entrypoint ACC_MEM_LO s = .ok () t) :
     let c' := commitTx c metas signers t
     ProgramAgaveStep progId entrypoint curve pda allowed inbound guard c c' signers ∧
@@ -414,13 +420,14 @@ theorem entrypoint_deposit_agave_step
   let vault : Fin metas.length := ⟨3, by omega⟩
   have hWritable := env.writable_of_check (i := vault) (bne_iff_ne.mpr h_wr_3)
   exact ⟨env.target_step signed entryRun, h_count, bne_iff_ne.mpr h_sig_0, h_len_1, htokProg,
-    ⟨vault, rfl, env.commit_writable vault t hWritable⟩,
+    ⟨vault, rfl, env.commit_writable vault t hWritable (hVaultLam (by omega))⟩,
     ⟨_, _, hPost ▸ hZero ▸ h_cpi, rfl, rfl, CpiCallSpec.programKey_of_header (by assumption)⟩⟩
 
 theorem entrypoint_openSlot_chain_isolates
     {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey}
-    (hB : AgaveTxBounds c metas signers ix) (hOp : byteArrayRead ix 0 = 2) {sPost : SvmState}
-    (h : entrypoint ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () sPost) :
+    (hB : AgaveTxBounds c metas signers ix) (hOp : byteArrayRead ix 0 = 2)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0)
+    {sPost : SvmState} (h : entrypoint ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () sPost) :
     ∃ u : PoolAccs.Bundle c metas signers ix progId,
       let idx := byteArrayRead ix 1; let side := byteArrayRead ix 2
       let qty := byteArrayReadU64 ix 3; let margin := byteArrayReadU64 ix 11; let price := byteArrayReadU64 ix 19
@@ -456,7 +463,9 @@ theorem entrypoint_openSlot_chain_isolates
   have ⟨hAct0, _, hHdr1, hSol, _, hKeep, hList, hWr⟩ := processOpenSlot_spec u.pool_spanValid hIdxNat hOpen
   have hDirty := poolLayout.writesWithinLayout_dirty u.tx (u.allNonDup ⟨1, by decide⟩) (by rw [hOrP, u.pool_size]; decide) hWr
   obtain ⟨pool', hPC, _, _, _, hPostH, hPostSlots, hPostL⟩ :=
-    poolLayout.readBytes_commitTx u.tx rfl hDirty (u.allNonDup ⟨1, by decide⟩) u.pool_some (by rw [u.pool_size]; decide) u.pool_writable
+    poolLayout.readBytes_commitTx u.tx rfl hDirty (u.allNonDup ⟨1, by decide⟩) u.pool_some (by
+      rw [u.pool_size]
+      decide) u.pool_writable (hLive _ u.pool_writable _ u.pool_some)
   have ⟨hPreH, hPreSlots, hPreL⟩ := poolLayout.readBytes_pre u.tx (u.allNonDup ⟨1, by decide⟩) (by rw [hOrP, u.pool_size]; decide)
   rw [hOrP] at hPreH hPreSlots hPreL
   have hAdmSign : (poolLayout.readHdrBytes u.poolAcct.data).admin ∈ signers := by
@@ -476,7 +485,9 @@ theorem entrypoint_openSlot_chain_isolates
       have := congrArg UInt64.toNat heq
       rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (Nat.lt_trans hj NUM_SLOTS.toNat_lt), UInt8.toNat_toUInt64] at this; exact this))]
   · exact fun k hk hNN => u.commit_untouched rfl hDirty (fun i hi hm => by
-      have : i = ⟨1, by decide⟩ := Fin.ext (List.mem_singleton.mp hm); subst this; exact hk hi.symm) hNN
+      have : i = ⟨1, by decide⟩ := Fin.ext (List.mem_singleton.mp hm)
+      subst this
+      exact hk hi.symm) hNN (hLive k)
 
 theorem entrypoint_sumCheck_chain_sound
     {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey}
@@ -683,13 +694,26 @@ theorem init_two_pools_trace {P : AgavePolicy} {c₀ : Chain} {poolA poolB forei
     (freshA : byteArrayReadU32 a.data 0 = 0) (freshB : byteArrayReadU32 b.data 0 = 0)
     (tagA : byteArrayRead ixA 0 = 0) (tagB : byteArrayRead ixB 0 = 0)
     (lenA : 9 ≤ ixA.size ∧ ixA.size ≤ PACKET_DATA_SIZE) (lenB : 9 ≤ ixB.size ∧ ixB.size ≤ PACKET_DATA_SIZE)
-    (hForeign : c₀.accts foreign = some fa) (out : foreign ∉ [poolA, poolB]) :
+    (hForeign : c₀.accts foreign = some fa) (out : foreign ∉ [poolA, poolB])
+    (aLam : a.lamports ≠ 0) (bLam : b.lamports ≠ 0) (faLam : fa.lamports ≠ 0)
+    (ataLam : ∀ k ∈ [userAta, vaultAta], ∀ x, c₀.accts k = some x → x.lamports ≠ 0) :
     ∃ c₂, P.Trace pid entrypoint c₀ c₂ ∧ ConstructiveChainTrace P pid entrypoint [poolA, poolB] c₀ c₂ ∧
       c₂.accts foreign = some fa ∧
       PoolHdr.readBytes (c₂.acctOrEmpty poolA).data = ⟨POOL_MAGIC, user, 0, 0, byteArrayReadU64 ixA 1⟩ ∧
       PoolHdr.readBytes (c₂.acctOrEmpty poolB).data = ⟨POOL_MAGIC, user, 0, 0, byteArrayReadU64 ixB 1⟩ := by
   have count (p : Pubkey) : (poolMetas user p userAta vaultAta mint).length ≤ MAX_TX_ACCOUNTS := by
-    change 6 ≤ 255; decide
+    change 6 ≤ 255
+    decide
+  have liveA : ∀ key, metaIsWritable (poolMetas user poolA userAta vaultAta mint) key = true →
+      ∀ x, c₀.accts key = some x → x.lamports ≠ 0 := by
+    intro key hw x hx
+    simp only [poolMetas, metaIsWritable, List.any_cons, List.any_nil, Bool.or_false, Bool.and_false,
+      Bool.and_true, Bool.false_or, Bool.or_eq_true, beq_iff_eq] at hw
+    rcases hw with rfl | rfl | rfl
+    · rw [hx] at hA
+      exact Option.some.inj hA ▸ aLam
+    · exact ataLam _ (by simp) x hx
+    · exact ataLam _ (by simp) x hx
   -- tx 1: `Init` on pool A
   let SA : ChainTxSetup c₀ (poolMetas user poolA userAta vaultAta mint) [user] ixA pid :=
     ⟨hc, count _, lenA.2, keysA⟩
@@ -697,6 +721,29 @@ theorem init_two_pools_trace {P : AgavePolicy} {c₀ : Chain} {poolA poolB forei
   obtain ⟨t₁, run₁, frame₁, hdr₁⟩ :=
     init_step SA tagA lenA.1 (by rw [eA]; exact ownA) (by rw [eA]; exact sizeA) (by rw [eA]; exact freshA)
   have p₁ := constructive_agave_step (P := P) SA signed run₁ frame₁ (by svm_slots_writable)
+    (fun i hi => by
+      rw [List.mem_singleton.mp hi, eA]
+      exact aLam) liveA
+  have liveB : ∀ key, metaIsWritable (poolMetas user poolB userAta vaultAta mint) key = true →
+      ∀ x, (commitTx c₀ (poolMetas user poolA userAta vaultAta mint) [user] t₁).accts key = some x →
+        x.lamports ≠ 0 := by
+    intro key hw x hx
+    cases wrA : metaIsWritable (poolMetas user poolA userAta vaultAta mint) key with
+    | true =>
+      obtain ⟨j, hj, hkj, hnd, _⟩ :=
+        commitTx_writable_slot c₀ (poolMetas user poolA userAta vaultAta mint) [user] t₁ wrA
+      obtain ⟨hLamPost, rfl⟩ :=
+        commitTx_writable_at_slot_some c₀ (poolMetas user poolA userAta vaultAta mint) [user] t₁ wrA hj hkj hnd hx
+      exact hLamPost
+    | false =>
+      rw [commitTx_readOnly_eq _ _ _ t₁ wrA] at hx
+      simp only [poolMetas, metaIsWritable, List.any_cons, List.any_nil, Bool.or_false, Bool.and_false,
+        Bool.and_true, Bool.false_or, Bool.or_eq_true, beq_iff_eq] at hw
+      rcases hw with rfl | rfl | rfl
+      · rw [hx] at hB
+        exact Option.some.inj hB ▸ bLam
+      · exact ataLam _ (by simp) x hx
+      · exact ataLam _ (by simp) x hx
   -- tx 2: `Init` on pool B, whose account tx 1 left untouched
   let SB : ChainTxSetup _ (poolMetas user poolB userAta vaultAta mint) [user] ixB pid :=
     ⟨p₁.bounded, count _, lenB.2, keysB⟩
@@ -706,10 +753,13 @@ theorem init_two_pools_trace {P : AgavePolicy} {c₀ : Chain} {poolA poolB forei
   obtain ⟨t₂, run₂, frame₂, hdr₂⟩ :=
     init_step SB tagB lenB.1 (by rw [eB]; exact ownB) (by rw [eB]; exact sizeB) (by rw [eB]; exact freshB)
   have p₂ := constructive_agave_step (P := P) SB signed run₂ frame₂ (by svm_slots_writable)
+    (fun i hi => by
+      rw [List.mem_singleton.mp hi, eB]
+      exact bLam) liveB
   have tr := p₁.chain.trans p₂.chain
   have rA := p₁.readStruct (List.mem_singleton_self _) poolA (svm_codec PoolHdr) (by rw [eA, sizeA]; decide)
   have rB := p₂.readStruct (List.mem_singleton_self _) poolB (svm_codec PoolHdr) (by rw [eB, sizeB]; decide)
-  refine ⟨_, tr.trace, tr, tr.lookup out hForeign, ?_, rB.trans hdr₂⟩
+  refine ⟨_, tr.trace, tr, tr.lookup out hForeign faLam, ?_, rB.trans hdr₂⟩
   rw [p₂.view poolA (show poolA ∉ [poolB] by simpa using hAB)]
   exact rA.trans hdr₁
 

@@ -102,6 +102,7 @@ theorem commitTx_slot_readback_of_writesWithin
     {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey}
     {m : SolanaM Unit} {R : UInt64 → Prop} {sPost : SvmState} {k : Pubkey} {oldAcct : ChainAcct}
     (hB : AgaveTxBounds c metas signers ix) (hOld : c.accts k = some oldAcct)
+    (hLamNz : metaIsWritable metas k = true → oldAcct.lamports ≠ 0)
     (hW : WritesWithin R m)
     (hRun : m (serializeTx c metas signers ix progId) = .ok () sPost)
     (hAvoid : ∀ (j : Nat) (hj : j < metas.length),
@@ -111,7 +112,7 @@ theorem commitTx_slot_readback_of_writesWithin
         inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + 40)
           (48 + oldAcct.data.size) x → ¬ R x) :
     (commitTx c metas signers sPost).accts k = some oldAcct :=
-  commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost k oldAcct hB hOld
+  commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost k oldAcct hB hOld hLamNz
     fun j hj hKey hND x hx => hW _ () sPost hRun x (hAvoid j hj hKey hND x hx)
 
 /-! ### 2. Opcode Dispatch Peeling Lemmas -/
@@ -253,7 +254,8 @@ macro "svm_dispatch_frame" : tactic =>
           | omega)
     | solve
       | apply commitTx_slot_readback_of_writesWithin
-        all_goals (first | assumption | svm_disjoint_ptrs | omega))
+        all_goals (first | assumption | svm_disjoint_ptrs | omega | (intro _
+                                                                     assumption)))
 
 /-! ### 4. Self-Contained Synthetic Multi-Opcode Dispatch-Framing Benchmarks (`< 20k` Heartbeats) -/
 
@@ -354,6 +356,7 @@ private theorem bench_commit_writesWithin_clean
     {m : SolanaM Unit} {sPost : SvmState} {kClean : Pubkey} {oldAcct : ChainAcct}
     {dirtyPtr dirtyLen : UInt64}
     (hB : AgaveTxBounds c metas signers ix) (hOld : c.accts kClean = some oldAcct)
+    (hLamNz : metaIsWritable metas kClean = true → oldAcct.lamports ≠ 0)
     (hW : WritesWithin (inSpan dirtyPtr dirtyLen) m)
     (hRun : m (serializeTx c metas signers ix progId) = .ok () sPost)
     (hSep : ∀ (j : Nat) (hj : j < metas.length),
@@ -363,7 +366,7 @@ private theorem bench_commit_writesWithin_clean
         (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + 40).toNat) :
     (commitTx c metas signers sPost).accts kClean = some oldAcct := by
   check_frame_budget "commitTx_slot_readback_of_writesWithin clean account"
-    refine commitTx_slot_readback_of_writesWithin hB hOld hW hRun ?_
+    refine commitTx_slot_readback_of_writesWithin hB hOld hLamNz hW hRun ?_
     intro j hj hKey hND x hx
     have hD := hSep j hj hKey hND
     svm_disjoint_ptrs

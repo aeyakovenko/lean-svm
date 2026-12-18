@@ -245,6 +245,10 @@ theorem composeLinkedStep {linked : List (List UInt8)} {Admit : Memory → CpiIn
       Admit u.mem (((request a).call s).inv u))
     (slots : ∀ u, (request a).Wire s u → SlotBinding b C d₂ u.mem (((request a).call s).inv u))
     (covers : CoversNew b (d₁ ++ d₂ ++ d₃))
+    (slotLive : ∀ j : Fin n, TxCommitFrame.WritableSlot b j →
+      finish.readU64 (b.slotPtr j.val + ABI.accLamportsOffset) ≠ 0)
+    (cleanLive : ∀ pk, CleanKey b (d₁ ++ d₂ ++ d₃) pk → metaIsWritable ms pk = true →
+      ∀ a, c.accts pk = some a → a.lamports ≠ 0)
     (input : ∀ u, (request a).Wire s u → meaning.before c = meaning.input u.mem (((request a).call s).inv u))
     (output : ∀ u, (request a).Wire s u → SignedCpiCallSpec ((request a).call s) u t →
       cpiModeOf u (((request a).call s).inv u) = .committed →
@@ -265,6 +269,7 @@ theorem composeLinkedStep {linked : List (List UInt8)} {Admit : Memory → CpiIn
   have eff := wire.lift ok (installed ▸ contract) (adm u wire ok)
   have ⟨frame, reads⟩ := composeInvokeFrame (serializeTxWithLinkedCpi c ms sg ix caller handler linked)
     (serializeTxWithLinkedCpi_mem ..) rfl preFrame postFrame layout wire ok raw eff (slots u wire) covers
+    slotLive cleanLive
   have hMode : cpiModeOf u (((request a).call s).inv u) = .committed :=
     cpiModeOf_committed (target (adm u wire ok))
       ((marshal_linkedCalleeProgs (s := { s with stackSp := s.stackSp - (request a).reserve }) prep).symm ▸
@@ -326,16 +331,20 @@ theorem opContractFwd_exitTrace (signed : P.Signed sg) {ds : List Pubkey} (foot 
     frame k (hk ∘ foot k) ▸ AcctShape.refl _) (fun k out => frame k (out ∘ foot k))⟩
 theorem opContractFwd_exitStep (signed : P.Signed sg)
     (frame : ∀ t, prog ACC_MEM_LO S.slots.sPre = .ok () t → MemStackOr S.slots.sPre t (dirtyData S.slots dirty))
-    (writable : ∀ i ∈ dirty, metaIsWritable ms (S.slots.key i) = true) :
+    (writable : ∀ i ∈ dirty, metaIsWritable ms (S.slots.key i) = true)
+    (live : ∀ i : Fin ms.length, metaIsWritable ms (S.slots.key i) = true → (S.slots.acct i).lamports ≠ 0) :
     ∃ t, ExitStep P pid prog S dirty t ∧ F.Spec c ms sg ix defaultCpiHandler [] (commitTx c ms sg t) :=
   let ⟨t, run, spec, _⟩ := opContractFwd_run F S hOp enabled env
-  ⟨t, ⟨constructive_local_step S signed run (frame t run) writable, run⟩, spec⟩
+  ⟨t, ⟨constructive_local_step S signed run (frame t run) writable live, run⟩, spec⟩
 theorem opContractFwd_exitStepLamports (signed : P.Signed sg)
     (frame : ∀ t, prog ACC_MEM_LO S.slots.sPre = .ok () t → MemStackOr S.slots.sPre t (dirtySlots S dirty))
-    (writable : ∀ i ∈ dirty, metaIsWritable ms (S.slots.key i) = true) :
+    (writable : ∀ i ∈ dirty, metaIsWritable ms (S.slots.key i) = true)
+    (lamLive : ∀ t, prog ACC_MEM_LO S.slots.sPre = .ok () t →
+      ∀ i : Fin ms.length, metaIsWritable ms (S.slots.key i) = true →
+      t.readU64 (S.slots.slotPtr i.val + ABI.accLamportsOffset) ≠ 0) :
     ∃ t, ExitStepLamports P pid prog S dirty t ∧ F.Spec c ms sg ix defaultCpiHandler [] (commitTx c ms sg t) :=
   let ⟨t, run, spec, _⟩ := opContractFwd_run F S hOp enabled env
-  ⟨t, ⟨signed, frame t run, writable, run⟩, spec⟩
+  ⟨t, ⟨signed, frame t run, writable, lamLive t run, run⟩, spec⟩
 omit S hOp enabled env
 
 /-! ### 5. Self-test: multi-account counter with CPI & exit witnesses -/
@@ -344,6 +353,7 @@ private def counter : SvmProgram := fun input => do
   SolanaM.require (ix.len ≥ 1) 2
   requireWritable acct
   SolanaM.require ((← acct.dataLen) ≥ 1) 3
+  SolanaM.require ((← rawLoadU64 (acct + ABI.accLamportsOffset)) ≠ 0) 4
   if (← loadU8 ix.ptr) == 0 then
     storeU8 acct.dataPtr 0 ((← loadU8 acct.dataPtr) + 1)
   else
@@ -351,7 +361,8 @@ private def counter : SvmProgram := fun input => do
     SolanaM.fail 1
 private def count (c : Chain) (k : Pubkey) : UInt8 := byteArrayRead (c.acctOrEmpty k).data 0
 private def Ready (c : Chain) (ms : List TxAccMeta) (ix : ByteArray) : Prop :=
-  0 < ix.size ∧ ∃ m rest, ms = m :: rest ∧ metaIsWritable ms m.key = true ∧ 0 < (c.acctOrEmpty m.key).data.size
+  0 < ix.size ∧ ∃ m rest, ms = m :: rest ∧ metaIsWritable ms m.key = true ∧
+    0 < (c.acctOrEmpty m.key).data.size ∧ (c.acctOrEmpty m.key).lamports ≠ 0
 private abbrev cell (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) : Ptr :=
   AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c ms sg) 0) + 0
 private abbrev bump (s : SvmState) (p : Ptr) : SvmState := s.writeU8 p (s.readU8 p + 1)
@@ -362,17 +373,20 @@ private theorem counter_facts (bounds : AgaveTxBounds c ms sg ix) {s : SvmState}
     (UInt64.ofNat ix.size).toNat = ix.size ∧
       (s.readU8 (p0 + ABI.accIsWritableOffset) ≠ 0 ↔ metaIsWritable ms m.key = true) ∧
       (s.readU64 (p0 + ABI.accDataLenOffset)).toNat = (c.acctOrEmpty m.key).data.size ∧
+      s.readU64 (p0 + ABI.accLamportsOffset) = (c.acctOrEmpty m.key).lamports ∧
       (0 < ix.size → s.readU8 (afterAccsPtr ACC_MEM_LO (txAccSpecs c ms sg) + 8 + 0) = byteArrayRead ix 0) := by
   subst hMs
-  obtain ⟨_, _, _, _, _, _, len, _, wr, _⟩ :=
+  obtain ⟨_, _, _, _, _, lam, len, _, wr, _⟩ :=
     serializeTx_slot_info c (m :: rest) sg ix pid bounds (j := 0) (Nat.zero_lt_succ _) rfl
   let p0 := accPtr ACC_MEM_LO (txAccSpecs c (m :: rest) sg) 0
   have hR64 := readU64_eq_of_mem_eq (p := p0 + ABI.accDataLenOffset) fun k _ => congrFun hMem _
+  have hL64 := readU64_eq_of_mem_eq (p := p0 + ABI.accLamportsOffset) fun k _ => congrFun hMem _
   refine ⟨Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.le_trans (Nat.le_add_left ix.size _) (Nat.le_add_right _ 32))
-    bounds.2.2), by simpa only [SvmState.readU8, hMem, p0, List.getElem_cons_zero] using wr, ?_,
+    bounds.2.2), by simpa only [SvmState.readU8, hMem, p0, List.getElem_cons_zero] using wr, ?_, ?_,
     fun hp => (congrFun hMem _).trans (ChainLiveness.serializeTx_ix_readU8 c _ sg ix pid bounds 0 hp)⟩
-  simp only [p0, hR64, len, List.getElem_cons_zero, UInt64.toNat_ofNat',
-    Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.le_add_right _ _) (bounds.2.1 m List.mem_cons_self))]
+  · simp only [p0, hR64, len, List.getElem_cons_zero, UInt64.toNat_ofNat',
+      Nat.mod_eq_of_lt (Nat.lt_of_le_of_lt (Nat.le_add_right _ _) (bounds.2.1 m List.mem_cons_self))]
+  · simp only [p0, hL64, lam, List.getElem_cons_zero]
 private theorem counter_run (bounds : AgaveTxBounds c ms sg ix) {s : SvmState}
     (hMem : s.mem = (serializeTx c ms sg ix pid).mem) :
     counter ACC_MEM_LO s = .ok () t ↔ (byteArrayRead ix 0 = 0 ∧ Ready c ms ix) ∧ t = bump s (cell c ms sg) := by
@@ -388,39 +402,45 @@ private theorem counter_run (bounds : AgaveTxBounds c ms sg ix) {s : SvmState}
     simp only [bind_ok_iff, AccountView.dataLen, rawLoadU64_ok_iff, require_ok_iff, loadU8_ok_iff, wrIff,
       decide_eq_true_eq, ge_iff_le, UInt64.le_iff_toNat_le, ixLen, txAccSpecs_length,
       show UInt64.toNat 1 = 1 from rfl] at body len
-    obtain ⟨⟨⟩, _, ⟨guard, rfl⟩, ⟨⟩, _, ⟨wr, rfl⟩, _, _, ⟨rfl, rfl⟩, ⟨⟩, _, ⟨size, rfl⟩, _, _, ⟨rfl, rfl⟩, body⟩ := body
+    obtain ⟨⟨⟩, _, ⟨guard, rfl⟩, ⟨⟩, _, ⟨wr, rfl⟩, _, _, ⟨rfl, rfl⟩, ⟨⟩, _, ⟨size, rfl⟩,
+      _, _, ⟨rfl, rfl⟩, ⟨⟩, _, ⟨nz, rfl⟩, _, _, ⟨rfl, rfl⟩, body⟩ := body
     obtain ⟨m, rest, rfl⟩ : ∃ m rest, ms = m :: rest :=
       match ms, len with | [], h => (Nat.not_lt_zero 0 h).elim | m :: r, _ => ⟨m, r, rfl⟩
     split at body
     · next hOp =>
       obtain ⟨_, _, ⟨rfl, rfl⟩, rfl⟩ := by simpa only [bind_ok_iff, loadU8_ok_iff, storeU8_ok_iff] using body
-      have ⟨_, fw, fl, fi⟩ := counter_facts bounds hMem rfl
-      exact ⟨⟨(fi guard).symm.trans (beq_iff_eq.mp hOp), guard, m, rest, rfl, fw.mp wr, fl ▸ size⟩, rfl⟩
+      have ⟨_, fw, fl, fLam, fi⟩ := counter_facts bounds hMem rfl
+      exact ⟨⟨(fi guard).symm.trans (beq_iff_eq.mp hOp), guard, m, rest, rfl, fw.mp wr, fl ▸ size, fLam ▸ nz⟩, rfl⟩
     · exact absurd ((bind_ok_iff ..).mp body).choose_spec.choose_spec.2 (by simp [fail_ok_iff])
-  · rintro ⟨⟨op0, pos, m, rest, rfl, wr, size⟩, rfl⟩
-    have ⟨_, fw, fl, fi⟩ := counter_facts bounds hMem rfl
+  · rintro ⟨⟨op0, pos, m, rest, rfl, wr, size, nz⟩, rfl⟩
+    have ⟨_, fw, fl, fLam, fi⟩ := counter_facts bounds hMem rfl
     refine (bind_ok_iff ..).mpr ⟨_, _, hv.parse1_valid (by simp [txAccSpecs_length]), ?_⟩
     simp only [bind_ok_iff, AccountView.dataLen, rawLoadU64_ok_iff, require_ok_iff, loadU8_ok_iff, wrIff,
       decide_eq_true_eq, ge_iff_le, UInt64.le_iff_toNat_le, ixLen, show UInt64.toNat 1 = 1 from rfl]
-    refine ⟨(), _, ⟨pos, rfl⟩, (), _, ⟨fw.mpr wr, rfl⟩, _, _, ⟨rfl, rfl⟩, (), _, ⟨fl ▸ size, rfl⟩, _, _, ⟨rfl, rfl⟩, ?_⟩
+    refine ⟨(), _, ⟨pos, rfl⟩, (), _, ⟨fw.mpr wr, rfl⟩, _, _, ⟨rfl, rfl⟩, (), _, ⟨fl ▸ size, rfl⟩,
+      _, _, ⟨rfl, rfl⟩, (), _, ⟨fLam ▸ nz, rfl⟩, _, _, ⟨rfl, rfl⟩, ?_⟩
     simp only [(fi pos).trans op0, beq_self_eq_true, ↓reduceIte, bind_ok_iff, loadU8_ok_iff, storeU8_ok_iff]
     exact ⟨_, _, ⟨rfl, rfl⟩, rfl⟩
 private theorem counter_commit {m : TxAccMeta} {rest : List TxAccMeta} (bounds : AgaveTxBounds c (m :: rest) sg ix)
-    (wr : metaIsWritable (m :: rest) m.key = true) (size : 0 < (c.acctOrEmpty m.key).data.size) {s : SvmState}
+    (wr : metaIsWritable (m :: rest) m.key = true) (size : 0 < (c.acctOrEmpty m.key).data.size)
+    (live : (c.acctOrEmpty m.key).lamports ≠ 0) {s : SvmState}
     (hMem : s.mem = (serializeTx c (m :: rest) sg ix pid).mem) :
     AcctShape (c.acctOrEmpty m.key) ((commitTx c (m :: rest) sg (bump s (cell c (m :: rest) sg))).acctOrEmpty m.key) ∧
-      count (commitTx c (m :: rest) sg (bump s (cell c (m :: rest) sg))) m.key = count c m.key + 1 ∧ ∀ k, k ≠ m.key →
-        (commitTx c (m :: rest) sg (bump s (cell c (m :: rest) sg))).acctOrEmpty k = c.acctOrEmpty k := by
+      count (commitTx c (m :: rest) sg (bump s (cell c (m :: rest) sg))) m.key = count c m.key + 1 ∧
+      ((commitTx c (m :: rest) sg (bump s (cell c (m :: rest) sg))).acctOrEmpty m.key).lamports =
+        (c.acctOrEmpty m.key).lamports := by
   let b : TxSlotBundle c (m :: rest) sg ix pid 1 :=
     ⟨bounds, Nat.succ_le_succ (Nat.zero_le _), fun _ => true, fun ⟨0, _⟩ _ => rfl⟩
-  have hFrame : MemStackOr s (bump s (b.dataPtr 0)) (dirtyData b [⟨0, Nat.zero_lt_one⟩]) := fun x hx =>
-    mem_writeU8_ne s _ x _ fun eq => hx (.inr (eq ▸
-      in_dirtyData List.mem_cons_self rfl (off := 0) (size := 1) size ⟨Nat.le_refl _, by simp⟩))
-  obtain ⟨hView, hReads⟩ := WireAuto.lift_data_open hMem hFrame fun i hi => List.mem_singleton.mp hi ▸ ⟨rfl, wr⟩
-  have rb := hReads ⟨0, Nat.zero_lt_one⟩ List.mem_cons_self
+  have hFrame : MemStackOr b.sPre (bump s (b.dataPtr 0)) (b.inDirtyDataSlots [0]) := fun x hx =>
+    (mem_writeU8_ne s _ x _ fun eq => hx (.inr ⟨⟨0, Nat.zero_lt_one⟩, List.mem_cons_self, rfl, by
+      have hSz : 0 < (b.acct ⟨0, Nat.zero_lt_one⟩).data.size := size
+      unfold inSpanNat
+      rw [eq, show b.dataPtr 0 = b.dataPtr (⟨0, Nat.zero_lt_one⟩ : Fin 1).val from rfl]
+      exact ⟨Nat.le_refl _, by omega⟩⟩)).trans (congrFun hMem x)
+  have ⟨rb, lamEq⟩ := TxCommitFrame.readback_of_header (b := b) (i := ⟨0, Nat.zero_lt_one⟩) ⟨rfl, wr⟩ live
+    (b.hdr_unchanged_of_inDirtyDataSlots hFrame rfl)
   rw [show cell c (m :: rest) sg = b.dataPtr 0 from u64_add_0 _]
-  refine ⟨⟨rb.owner_eq, rb.executable_eq, rb.data_size_eq⟩, ?_,
-    fun k hne => hView k fun hm => hne (by simpa [dirtyKeys, TxSlotBundle.key, TxSlotBundle.accMeta] using hm)⟩
+  refine ⟨⟨rb.owner_eq, rb.executable_eq, rb.data_size_eq⟩, ?_, lamEq⟩
   rw [count, ← show b.key ⟨0, Nat.zero_lt_one⟩ = m.key from rfl, rb.data_eq,
     byteArrayRead_readByteArray _ _ _ 0 (by exact size), show UInt64.ofNat 0 = 0 from rfl, u64_add_0]
   have hInit := serializeTx_data_byte c (m :: rest) sg ix pid bounds.2.1 bounds.2.2 (k := 0)
@@ -431,20 +451,19 @@ private theorem counter_step (bounds : AgaveTxBounds c ms sg ix)
     (run : counter ACC_MEM_LO (serializeTxWithLinkedCpi c ms sg ix pid hCpi linked) = .ok () t) :
     ∃ m rest, ms = m :: rest ∧ AcctShape (c.acctOrEmpty m.key) ((commitTx c ms sg t).acctOrEmpty m.key) ∧
       count (commitTx c ms sg t) m.key = count c m.key + 1 ∧
-      ∀ k, k ≠ m.key → (commitTx c ms sg t).acctOrEmpty k = c.acctOrEmpty k := by
-  obtain ⟨⟨_, _, m, rest, rfl, wr, size⟩, rfl⟩ := (counter_run bounds (serializeTxWithLinkedCpi_mem ..)).mp run
-  exact ⟨m, rest, rfl, counter_commit bounds wr size (serializeTxWithLinkedCpi_mem _ _ _ _ pid hCpi linked)⟩
+      ((commitTx c ms sg t).acctOrEmpty m.key).lamports = (c.acctOrEmpty m.key).lamports := by
+  obtain ⟨⟨_, _, m, rest, rfl, wr, size, live⟩, rfl⟩ := (counter_run bounds (serializeTxWithLinkedCpi_mem ..)).mp run
+  exact ⟨m, rest, rfl, counter_commit bounds wr size live (serializeTxWithLinkedCpi_mem _ _ _ _ pid hCpi linked)⟩
 private def counterContract (pid : Pubkey) (op : UInt8) : OpContractFwd pid counter op where
   Enabled := fun c ms _ ix _ _ => op = 0 ∧ Ready c ms ix
-  Foot := fun ms k => ms.head?.map TxAccMeta.key = some k
+  Foot := fun ms k => metaIsWritable ms k = true
   Spec := fun c ms _ _ _ _ y => ∀ k, ms.head?.map TxAccMeta.key = some k →
-    AcctShape (c.acctOrEmpty k) (y.acctOrEmpty k) ∧ count y k = count c k + 1
+    AcctShape (c.acctOrEmpty k) (y.acctOrEmpty k) ∧ count y k = count c k + 1 ∧
+    (y.acctOrEmpty k).lamports = (c.acctOrEmpty k).lamports
   sound bounds _ run _ first := by
-    obtain ⟨_, _, rfl, sp, cnt, _⟩ := counter_step bounds run
-    exact Option.some.inj first ▸ ⟨sp, cnt⟩
-  frame bounds _ run k out := by
-    obtain ⟨_, _, rfl, _, _, fr⟩ := counter_step bounds run
-    exact fr k fun h => out (by simp [h])
+    obtain ⟨_, _, rfl, sp, cnt, lam⟩ := counter_step bounds run
+    exact Option.some.inj first ▸ ⟨sp, cnt, lam⟩
+  frame _ _ _ k out := by simp only [Chain.acctOrEmpty, commitTx_not_writable_eq _ _ _ _ (Bool.eq_false_iff.mpr out)]
   complete bounds hOp en :=
     ⟨_, (counter_run bounds (serializeTxWithLinkedCpi_mem ..)).mpr ⟨⟨hOp.trans en.1, en.2⟩, rfl⟩⟩
 private theorem counter_fail_mut (bounds : AgaveTxBounds c ms sg ix) (ready : Ready c ms ix)
@@ -453,8 +472,8 @@ private theorem counter_fail_mut (bounds : AgaveTxBounds c ms sg ix) (ready : Re
   let s := serializeTxWithLinkedCpi c ms sg ix pid hCpi linked
   have hMem : s.mem = (serializeTx c ms sg ix pid).mem := serializeTxWithLinkedCpi_mem ..
   have hv := validSerializedInput_of_mem_eq hMem (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
-  obtain ⟨pos, m, rest, rfl, wr, size⟩ := ready
-  have ⟨ixLen, fw, fl, fi⟩ := counter_facts bounds hMem rfl
+  obtain ⟨pos, m, rest, rfl, wr, size, nz⟩ := ready
+  have ⟨ixLen, fw, fl, fLam, fi⟩ := counter_facts bounds hMem rfl
   let p0 := accPtr ACC_MEM_LO (txAccSpecs c (m :: rest) sg) 0
   have hR1 := (require_ok_iff ((UInt64.ofNat ix.size) ≥ 1) 2 () s s).mpr
     ⟨decide_eq_true (UInt64.le_iff_toNat_le.mpr (ixLen.symm ▸ Nat.succ_le_of_lt pos)), rfl⟩
@@ -463,24 +482,30 @@ private theorem counter_fail_mut (bounds : AgaveTxBounds c ms sg ix) (ready : Re
     ⟨rfl, rfl⟩
   have hR2 := (require_ok_iff (s.readU64 (p0 + ABI.accDataLenOffset) ≥ 1) 3 () s s).mpr
     ⟨decide_eq_true (UInt64.le_iff_toNat_le.mpr (fl.symm ▸ Nat.succ_le_of_lt size)), rfl⟩
+  have hLam := (rawLoadU64_ok_iff (p0 + ABI.accLamportsOffset) (s.readU64 (p0 + ABI.accLamportsOffset)) s s).mpr
+    ⟨rfl, rfl⟩
+  have hR3 := (require_ok_iff (s.readU64 (p0 + ABI.accLamportsOffset) ≠ 0) 4 () s s).mpr
+    ⟨decide_eq_true (fLam ▸ nz), rfl⟩
   have hLd := (loadU8_ok_iff (afterAccsPtr ACC_MEM_LO (txAccSpecs c (m :: rest) sg) + 8) 0
     (s.readU8 (afterAccsPtr ACC_MEM_LO (txAccSpecs c (m :: rest) sg) + 8 + 0)) s s).mpr ⟨rfl, rfl⟩
   refine ⟨s.writeU8 (cell c (m :: rest) sg) 99, ?_, readU8_writeU8_same ..⟩
   change counter ACC_MEM_LO s = _
   simp only [counter, Bind.bind, SolanaM.bind, hv.parse1_valid (s := s) (by simp [txAccSpecs_length]), p0, hR1, hWr,
-    AccountView.dataLen, hL, hR2, hLd, beq_false_of_ne fun h => bad ((fi pos).symm.trans h),
+    AccountView.dataLen, hL, hR2, hLam, hR3, hLd, beq_false_of_ne fun h => bad ((fi pos).symm.trans h),
     Bool.false_eq_true, ↓reduceIte, storeU8, rawStoreU8, SolanaM.fail, cell]
-private theorem counter_lifts {a k : Pubkey} (ne : k ≠ a)
-    (trace : Star (TxStep pid counter fun _ ms _ _ _ _ => ms.head?.map TxAccMeta.key = some a) c c') :
+private theorem counter_lifts {a k : Pubkey}
+    (trace : Star (TxStep pid counter fun _ ms _ _ _ _ => ms.head?.map TxAccMeta.key = some a ∧
+      metaIsWritable ms k = false) c c') :
     (c'.acctOrEmpty a).data.size = (c.acctOrEmpty a).data.size ∧ c'.acctOrEmpty k = c.acctOrEmpty k ∧
       Star (Stutter fun n n' : UInt8 => n' = n + 1) (count c a) (count c' a) := by
   let K : ∀ op, OpContract pid counter op := fun op => (counterContract pid op).toOpContract
   obtain ⟨_, rfl, path⟩ := OpContract.refines_stutter K (R := fun y n => count y a = n)
     (AStep := fun n n' => n' = n + 1)
-    (fun _ _ _ ⟨_, _, _, _, _, adm, spec, _⟩ rel => ⟨_, rfl, .inr (rel ▸ (spec a adm).2)⟩) trace rfl
+    (fun _ _ _ ⟨_, _, _, _, _, adm, spec, _⟩ rel => ⟨_, rfl, .inr (rel ▸ (spec a adm.1).2.1)⟩) trace rfl
   exact ⟨OpContract.dispatch_inv K (Inv := fun y => (y.acctOrEmpty a).data.size = (c.acctOrEmpty a).data.size)
-    (fun _ _ ⟨_, _, _, _, _, adm, spec, _⟩ inv => (spec a adm).1.size.trans inv) trace rfl,
-    OpContract.dispatch_frame K trace fun _ _ _ _ _ _ adm foot => ne (Option.some.inj (foot.symm.trans adm)), path⟩
+    (fun _ _ ⟨_, _, _, _, _, adm, spec, _⟩ inv => (spec a adm.1).1.size.trans inv) trace rfl,
+    OpContract.dispatch_frame K trace fun _ _ _ _ _ _ adm foot =>
+      absurd (adm.2.symm.trans foot) Bool.false_ne_true, path⟩
 private theorem counter_lifts_star_two_step {a : Pubkey}
     (trace : Star (TxStep pid counter fun _ ms _ _ _ _ => ms.head?.map TxAccMeta.key = some a) c c') :
     Star (fun p q : UInt8 × Bool => (p.2 = false ∧ q = (p.1, true)) ∨ (p.2 = true ∧ q = (p.1 + 1, false)))
@@ -490,11 +515,11 @@ private theorem counter_lifts_star_two_step {a : Pubkey}
     (R := fun y p => p = (count y a, false)) (AStep := Half) (fun _ _ _ _ _ _ y _ adm rel sp _ => by
       subst rel
       exact ⟨(count y a, false), rfl, (Star.single (R := Half) (b := (count _ a, true)) (.inl ⟨rfl, rfl⟩)).trans
-        (Star.single (R := Half) (.inr ⟨rfl, by rw [(sp a adm).2]⟩))⟩) trace rfl
+        (Star.single (R := Half) (.inr ⟨rfl, by rw [(sp a adm).2.1]⟩))⟩) trace rfl
   exact path
 private abbrev dK0 : Pubkey := Pubkey.mk 1 0 0 0
 private abbrev dK1 : Pubkey := Pubkey.mk 2 0 0 0
-private abbrev dMs : List TxAccMeta := [⟨dK0, true⟩, ⟨dK1, true⟩]
+private abbrev dMs : List TxAccMeta := [⟨dK0, true⟩, ⟨dK1, false⟩]
 private def chainOf (xs : List ChainAcct) : Chain where
   accts k := xs.find? (·.key == k)
   keysConsistent := fun _ _ h => beq_iff_eq.mp (List.find?_some (p := fun a : ChainAcct => a.key == _) h)
@@ -510,34 +535,41 @@ private theorem counter_trace_witness (pid : Pubkey) : let c0 := demoChain pid
       Star (Stutter fun n n' : UInt8 => n' = n + 1) (count c0 dK0) (count c2 dK0) := by
   intro c0 c1 c2
   obtain ⟨t1, run1, hSt1, hSp1, hFr1⟩ := (counterContract pid 0).txStep (hCpi := defaultCpiHandler) (linked := [])
-    (Adm := fun _ m _ _ _ _ => m.head?.map TxAccMeta.key = some dK0)
-    (demoSetup pid c0 ⟨#[0]⟩ rfl rfl (by decide)).bounds rfl rfl
-    ⟨rfl, ⟨by decide, ⟨dK0, true⟩, [⟨dK1, true⟩], rfl, rfl, Nat.zero_lt_one⟩⟩
+    (Adm := fun _ m _ _ _ _ => m.head?.map TxAccMeta.key = some dK0 ∧ metaIsWritable m dK1 = false)
+    (demoSetup pid c0 ⟨#[0]⟩ rfl rfl (by decide)).bounds rfl ⟨rfl, rfl⟩
+    ⟨rfl, ⟨by decide, ⟨dK0, true⟩, [⟨dK1, false⟩], rfl, rfl, Nat.zero_lt_one,
+      by simp [c0, demoChain, chainOf, Chain.acctOrEmpty]⟩⟩
   have hEq1 : c1 = commitTx c0 dMs [] t1 := by simp only [c1, executeChainTxnWithLinkedCpi, run1]
   have hS1 := demoSetup pid c1 ⟨#[1]⟩ (hEq1 ▸ (hSp1 dK0 rfl).1.size)
-    (hEq1 ▸ congrArg (·.data.size) (hFr1 dK1 fun h => absurd (Option.some.inj h) (by decide))) (by decide)
+    (hEq1 ▸ congrArg (·.data.size) (hFr1 dK1 (by simp [counterContract, metaIsWritable]))) (by decide)
   have ⟨_, hErr, _⟩ := counter_fail_mut (pid := pid) (hCpi := defaultCpiHandler) (linked := []) hS1.bounds
-    ⟨by decide, ⟨dK0, true⟩, [⟨dK1, true⟩], rfl, rfl, (hEq1 ▸ (hSp1 dK0 rfl).1.size) ▸ Nat.zero_lt_one⟩ (by decide)
+    ⟨by decide, ⟨dK0, true⟩, [⟨dK1, false⟩], rfl, rfl, (hEq1 ▸ (hSp1 dK0 rfl).1.size) ▸ Nat.zero_lt_one,
+      hEq1 ▸ (hSp1 dK0 rfl).2.2 ▸ by simp [c0, demoChain, chainOf, Chain.acctOrEmpty]⟩ (by decide)
   have hEq2 : c2 = c1 := by simp only [c2, executeChainTxnWithLinkedCpi, hErr]
-  have hL2 := counter_lifts (by decide : dK1 ≠ dK0)
-    (((Star.refl c0).snoc (hEq1 ▸ hSt1)).snoc (.tx c1 dMs [] ⟨#[1]⟩ defaultCpiHandler [] hS1.bounds rfl))
-  exact ⟨hEq2, (congrArg (count · dK0) hEq2).trans (hEq1 ▸ (hSp1 dK0 rfl).2), hL2.2.1, hL2.2.2⟩
+  have hL2 := counter_lifts
+    (((Star.refl c0).snoc (hEq1 ▸ hSt1)).snoc (.tx c1 dMs [] ⟨#[1]⟩ defaultCpiHandler [] hS1.bounds ⟨rfl, rfl⟩))
+  exact ⟨hEq2, (congrArg (count · dK0) hEq2).trans (hEq1 ▸ (hSp1 dK0 rfl).2.1), hL2.2.1, hL2.2.2⟩
 private theorem counter_exit_chain (P : AgavePolicy) (pid : Pubkey) : let c0 := demoChain pid
     ∃ t1 t2, counter ACC_MEM_LO (serializeTx c0 dMs [] ⟨#[0]⟩ pid) = .ok () t1 ∧ let c1 := commitTx c0 dMs [] t1
       counter ACC_MEM_LO (serializeTx c1 dMs [] ⟨#[0]⟩ pid) = .ok () t2 ∧ let c2 := commitTx c1 dMs [] t2
       ExitTrace P pid counter [dK0, dK0] [dK0, dK1, dK0, dK1] c0 c2 ∧ count c2 dK0 = 2 := by
   intro c0
-  let step (x : Chain) (h0 : (x.acctOrEmpty dK0).data.size = 1) (h1 : (x.acctOrEmpty dK1).data.size = 1) :=
+  let step (x : Chain) (h0 : (x.acctOrEmpty dK0).data.size = 1) (h1 : (x.acctOrEmpty dK1).data.size = 1)
+      (hl0 : (x.acctOrEmpty dK0).lamports ≠ 0) :=
     opContractFwd_exitTrace (P := P) (counterContract pid 0) (demoSetup pid x ⟨#[0]⟩ h0 h1 (by decide)) rfl
-      ⟨rfl, ⟨by decide, ⟨dK0, true⟩, [⟨dK1, true⟩], rfl, rfl, h0 ▸ Nat.zero_lt_one⟩⟩ (.inl ⟨rfl, rfl⟩)
-      (fun _ h => nomatch h) (fun k hk => List.mem_singleton.mpr (Option.some.inj hk).symm)
+      ⟨rfl, ⟨by decide, ⟨dK0, true⟩, [⟨dK1, false⟩], rfl, rfl, h0 ▸ Nat.zero_lt_one, hl0⟩⟩ (.inl ⟨rfl, rfl⟩)
+      (fun _ h => nomatch h)
+      (fun k hk => List.mem_singleton.mpr (by simpa [counterContract, metaIsWritable] using hk : dK0 = k).symm)
       (fun _ sp k hk => (sp k (List.mem_singleton.mp hk ▸ rfl)).1)
-  obtain ⟨t1, run1, sp1, ex1⟩ := step c0 rfl rfl
-  obtain ⟨t2, run2, sp2, ex2⟩ := exitTrace_snoc ex1 (step _ (sp1 dK0 rfl).1.size (ex1.toLocal.shape dK1).size)
-  exact ⟨t1, t2, run1, run2, ex2, (sp2 dK0 rfl).2.trans (congrArg (· + 1) (sp1 dK0 rfl).2)⟩
+  obtain ⟨t1, run1, sp1, ex1⟩ := step c0 rfl rfl (by simp [c0, demoChain, chainOf, Chain.acctOrEmpty])
+  have hl1 : ((commitTx c0 dMs [] t1).acctOrEmpty dK0).lamports ≠ 0 := by
+    rw [(sp1 dK0 rfl).2.2]
+    simp [c0, demoChain, chainOf, Chain.acctOrEmpty]
+  obtain ⟨t2, run2, sp2, ex2⟩ := exitTrace_snoc ex1 (step _ (sp1 dK0 rfl).1.size (ex1.toLocal.shape dK1).size hl1)
+  exact ⟨t1, t2, run1, run2, ex2, (sp2 dK0 rfl).2.1.trans (congrArg (· + 1) (sp1 dK0 rfl).2.1)⟩
 private structure CounterLayout (mem : Memory) (inv : CpiInvocation) (info : CpiAccountInfo) : Prop where
   ok : cpiMetasResolveOk mem inv = true ∧ cpiCalleeMarshalBoundsBool mem inv = true
-  op : 0 < inv.dataLen.toNat ∧ mem inv.dataPtr = 0 ∧ 0 < info.dataLen.toNat ∧
+  op : 0 < inv.dataLen.toNat ∧ mem inv.dataPtr = 0 ∧ 0 < info.dataLen.toNat ∧ memReadU64 mem info.lamportsPtr ≠ 0 ∧
     info.dataPtr.toNat + info.dataLen.toNat ≤ 2 ^ 64 ∧ ¬ inSpan info.lamportsPtr 8 info.dataPtr
   res : resolveCpiInfos mem inv = some [info]
   rw : cpiMetaAllowsWrite mem inv info = true ∧ memEq32 mem info.ownerPtr inv.progKeyPtr = true
@@ -572,11 +604,12 @@ private theorem counterLinkedSpec {pid auth : Pubkey} {Admit : Memory → CpiInv
   wire {mem inv s t sPost} frame same spec _ := by
     obtain ⟨info, L⟩ := (hAdm frame.1).2
     have hSp0 := spec (cpiInfoKey mem info) (by simp [calleeViewMetas, cpiResolved, L.res, L.rw.1])
-    have hB := calleeView_writeback_slot0_byte same L.res L.rw.1 L.rw.2 L.op.2.2.2.1 L.op.2.2.1 L.op.2.2.2.2 hSp0.1.size
+    have hB := calleeView_writeback_slot0_byte same L.res L.rw.1 L.rw.2
+      L.op.2.2.2.2.1 L.op.2.2.1 L.op.2.2.2.2.2 hSp0.1.size
     have hC0 : count (calleeViewChain mem inv) (cpiInfoKey mem info) = mem info.dataPtr := by
       simp [count, Chain.acctOrEmpty, calleeViewChain, cpiResolved, L.res, memBytes,
         byteArrayRead_readByteArray _ _ _ 0 L.op.2.2.1, show (UInt64.ofNat 0 : UInt64) = 0 from rfl]
-    exact ⟨⟨info, cpiMetaInfo0 L.res, (hB.trans hSp0.2).trans (congrArg (· + 1) hC0)⟩, fun _ _ high _ clean =>
+    exact ⟨⟨info, cpiMetaInfo0 L.res, (hB.trans hSp0.2.1).trans (congrArg (· + 1) hC0)⟩, fun _ _ high _ clean =>
       commitCpiCalleeWritable_outside_single L.pool
         (fun p hp h => ⟨0, List.mem_cons_self, info, cpiMetaInfo0 L.res, L.spans p hp h⟩) high clean⟩
   live {mem inv} admitted := by
@@ -587,7 +620,7 @@ private theorem counterLinkedSpec {pid auth : Pubkey} {Admit : Memory → CpiInv
       have v := CalleeTxView.of_marshal hMar
       refine ⟨s, L.ok.1, hMar, ⟨rfl, ⟨by simpa [calleeViewIx, memBytes_size] using L.op.1,
         ⟨cpiInfoKey mem info, true⟩, [], by simp [calleeViewMetas, metaIsWritable, Chain.acctOrEmpty,
-          calleeViewChain, cpiResolved, L.res, L.rw.1, memBytes_size, L.op.2.2.1]⟩⟩, fun sPost top => ?_⟩
+          calleeViewChain, cpiResolved, L.res, L.rw.1, memBytes_size, L.op.2.2.1, L.op.2.2.2.1]⟩⟩, fun sPost top => ?_⟩
       obtain ⟨pre, _⟩ := (counter_run v.bounds (serializeTxWithLinkedCpi_mem ..)).mp top
       refine ⟨bump s (AccountView.dataPtr (accPtr ACC_MEM_LO (cpiCalleeAccSpecs mem inv) 0)),
         (counter_run v.bounds (v.mem (pid := pid))).mpr ⟨pre, ?_⟩,
@@ -629,13 +662,13 @@ private abbrev mpMsU : List TxAccMeta := [⟨dK0, true⟩, ⟨dK1, false⟩, ⟨
 private def mpC1 : Chain :=
   executeChainTxnWithLinkedCpi mpC0 mpCaller uCaller mpMsU [] ⟨#[0]⟩ mpHCpi [pubkeyToBytes mpCallee]
 private theorem multiProg_c1_eval : (count mpC1 dK0 == 1 && (mpC1.acctOrEmpty dK0).data.size == 1 &&
-    (mpC1.acctOrEmpty dK1).data.size == 1) = true := by decide +kernel
+    (mpC1.acctOrEmpty dK1).data.size == 1 && (mpC1.acctOrEmpty dK0).lamports == 1) = true := by decide +kernel
 private theorem multiProg_counter_caller_test :
     let progId : Bool → Pubkey := fun b => bif b then mpCaller else mpCallee
     let disp : Bool → SvmProgram := fun b => bif b then uCaller else counter
     let Adm : Bool → TxPred := fun b c ms sg ix hC l =>
       bif b then c = mpC0 ∧ ms = mpMsU ∧ sg = [] ∧ ix = ⟨#[0]⟩ ∧ hC = mpHCpi ∧ l = [pubkeyToBytes mpCallee]
-      else ms.head?.map TxAccMeta.key = some dK0
+      else ms.head?.map TxAccMeta.key = some dK0 ∧ metaIsWritable ms dK1 = false
     let c2 := executeChainTxnWithLinkedCpi mpC1 mpCallee counter dMs [] ⟨#[0]⟩ defaultCpiHandler []
     let c3 := executeChainTxnWithLinkedCpi c2 mpCallee counter dMs [] ⟨#[1]⟩ defaultCpiHandler []
     let AStep : ((UInt8 × UInt8) × Bool) → ((UInt8 × UInt8) × Bool) → Prop := fun p q =>
@@ -656,30 +689,32 @@ private theorem multiProg_counter_caller_test :
   have hB0 : AgaveTxBounds mpC0 mpMsU [] ⟨#[0]⟩ := ⟨by decide, fun m hm => (List.mem_cons.mp hm).elim
     (· ▸ by decide) fun hm => (List.mem_cons.mp hm).elim (· ▸ by decide) (List.mem_singleton.mp · ▸ by decide),
     by decide⟩
-  have ⟨⟨hCnt1, hSz10⟩, hSz11⟩ : (count mpC1 dK0 = 1 ∧ (mpC1.acctOrEmpty dK0).data.size = 1) ∧
-      (mpC1.acctOrEmpty dK1).data.size = 1 := by simpa only [Bool.and_eq_true, beq_iff_eq] using multiProg_c1_eval
+  have ⟨⟨⟨hCnt1, hSz10⟩, hSz11⟩, hLam10⟩ : ((count mpC1 dK0 = 1 ∧ (mpC1.acctOrEmpty dK0).data.size = 1) ∧
+      (mpC1.acctOrEmpty dK1).data.size = 1) ∧ (mpC1.acctOrEmpty dK0).lamports = 1 := by
+    simpa only [Bool.and_eq_true, beq_iff_eq] using multiProg_c1_eval
   obtain ⟨t2, run2, hSt2, hSp2, hFr2⟩ := (counterContract mpCallee 0).txStep (hCpi := defaultCpiHandler)
-    (linked := []) (Adm := Adm false) (demoSetup mpCallee mpC1 ⟨#[0]⟩ hSz10 hSz11 (by decide)).bounds rfl rfl
-    ⟨rfl, ⟨by decide, ⟨dK0, true⟩, [⟨dK1, true⟩], rfl, rfl, hSz10 ▸ Nat.zero_lt_one⟩⟩
+    (linked := []) (Adm := Adm false) (demoSetup mpCallee mpC1 ⟨#[0]⟩ hSz10 hSz11 (by decide)).bounds rfl ⟨rfl, rfl⟩
+    ⟨rfl, ⟨by decide, ⟨dK0, true⟩, [⟨dK1, false⟩], rfl, rfl, hSz10 ▸ Nat.zero_lt_one, hLam10 ▸ by decide⟩⟩
   have hEq2 : c2 = commitTx mpC1 dMs [] t2 := by simp only [c2, executeChainTxnWithLinkedCpi, run2]
   have hSz20 : (c2.acctOrEmpty dK0).data.size = 1 := hEq2 ▸ (hSp2 dK0 rfl).1.size.trans hSz10
   have hS2 := demoSetup mpCallee c2 ⟨#[1]⟩ hSz20 (hEq2 ▸ (congrArg (·.data.size)
-    (hFr2 dK1 fun h => absurd (Option.some.inj h) (by decide))).trans hSz11) (by decide)
+    (hFr2 dK1 (by simp [counterContract, metaIsWritable]))).trans hSz11) (by decide)
   have hFail := counter_fail_mut (pid := mpCallee) (hCpi := defaultCpiHandler) (linked := []) hS2.bounds
-    ⟨by decide, ⟨dK0, true⟩, [⟨dK1, true⟩], rfl, rfl, hSz20 ▸ Nat.zero_lt_one⟩ (by decide)
+    ⟨by decide, ⟨dK0, true⟩, [⟨dK1, false⟩], rfl, rfl, hSz20 ▸ Nat.zero_lt_one,
+      hEq2 ▸ (hSp2 dK0 rfl).2.2 ▸ hLam10 ▸ by decide⟩ (by decide)
   have ⟨_, hErr, _⟩ := hFail
   have hEq3 : c3 = c2 := by simp only [c3, executeChainTxnWithLinkedCpi, hErr]
   have hSt1 : TxStep (progId true) (disp true) (Adm true) mpC0 mpC1 :=
     .tx mpC0 mpMsU [] ⟨#[0]⟩ mpHCpi [pubkeyToBytes mpCallee] hB0 ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have hSt3 : TxStep (progId false) (disp false) (Adm false) c2 c3 :=
-    .tx c2 dMs [] ⟨#[1]⟩ defaultCpiHandler [] hS2.bounds rfl
+    .tx c2 dMs [] ⟨#[1]⟩ defaultCpiHandler [] hS2.bounds ⟨rfl, rfl⟩
   have hTrace : Star (MultiProgTxStep progId disp Adm) mpC0 c3 :=
     (((Star.refl mpC0).snoc (.step true hSt1)).snoc (.step false (hEq2 ▸ hSt2))).snoc (.step false hSt3)
   have sim : MultiProgSim Adm K R AStep := fun b x ms sg ix hC l y a adm rel sp fr => match b with
     | false => ⟨((count y dK0, count y dK1), false), rfl, Star.single (.inl ⟨congrArg Prod.snd rel, by
         have hK1 : count y dK1 = count x dK1 := congrArg (fun z : ChainAcct => byteArrayRead z.data 0)
-          (fr dK1 fun h => absurd (Option.some.inj (h.symm.trans adm)) (by decide))
-        rw [rel, (sp dK0 adm).2, hK1]⟩)⟩
+          (fr dK1 (by simpa [K, counterContract] using adm.2))
+        rw [rel, (sp dK0 adm.1).2.1, hK1]⟩)⟩
     | true => by
       obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := adm
       have hK1 : count y dK1 = count mpC0 dK1 := congrArg (fun z : ChainAcct => byteArrayRead z.data 0)
@@ -693,7 +728,7 @@ private theorem multiProg_counter_caller_test :
             rfl⟩)))⟩
   obtain ⟨a', hR3, hInv3, hPath3⟩ := multiProg_preserves_inv K sim (GlobalInv := GlobalInv)
     (fun _ _ hInv hSt => hSt.elim (·.2 ▸ hInv) (·.elim (·.2 ▸ hInv) (·.2 ▸ hInv))) hTrace rfl rfl
-  have hCnt2 : count c2 dK0 = 2 := hEq2 ▸ (hSp2 dK0 rfl).2.trans (congrArg (· + 1) hCnt1)
+  have hCnt2 : count c2 dK0 = 2 := hEq2 ▸ (hSp2 dK0 rfl).2.1.trans (congrArg (· + 1) hCnt1)
   exact ⟨hSt1, hEq2 ▸ hSt2, hSt3, hEq3, hCnt1, hCnt2, (congrArg (count · dK0) hEq3).trans hCnt2,
     (congrArg (Prod.snd ∘ Prod.fst) hR3).symm.trans hInv3, hFail, hTrace, ⟨a', hR3, hInv3, hPath3⟩⟩
 open Lean Elab Command in

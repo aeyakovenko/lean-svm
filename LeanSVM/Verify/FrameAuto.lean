@@ -72,9 +72,11 @@ def CleanAccounts (b : TxSlotBundle c metas signers ix progId n) (dirty : List (
 /-- Lift an instantiated data-only handler frame, independently of its return value. -/
 theorem lift_data_commit (hPre : sPre.mem = b.sPre.mem)
     (hFrame : MemStackOr sPre sPost (dirtyData b dirty))
-    (hw : ∀ i ∈ dirty, WritableSlot b i) (hCover : CommitCoverage b dirty) :
+    (hw : ∀ i ∈ dirty, WritableSlot b i) (hCover : CommitCoverage b dirty)
+    (hDirtyLive : ∀ i ∈ dirty, (b.acct i).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     CleanAccounts b dirty sPost ∧ ∀ i ∈ dirty, SlotReadback b sPost i :=
-  let h := of_memStackOr hPre hFrame hw hCover.covers
+  let h := of_memStackOr hPre hFrame hw hCover.covers hDirtyLive hLive
   ⟨h.unchanged, h.readback⟩
 
 /-- Lift a successful handler with one classic SPL Token `TransferChecked`, using the
@@ -89,15 +91,20 @@ theorem lift_spl_commit (slots : TransferSlots b) {α : Type} {handler : SolanaM
         (b.slotPtr slots.authority.val) amount decimals mid = .ok () after ∧
       mid.cpiHandler = hCpi ∧ mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges ∧
       376 ≤ mid.stackSp.toNat ∧ mid.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
+      after.readU64 (b.slotPtr slots.source.val + ABI.accLamportsOffset) ≠ 0 ∧
+      after.readU64 (b.slotPtr slots.destination.val + ABI.accLamportsOffset) ≠ 0 ∧
       MemStackOr sPre mid (dirtyData b dirty) ∧ MemStackOr after final (dirtyData b dirty))
     (hRun : handler sPre = .ok r sPost)
     (hw : ∀ i ∈ dirty, WritableSlot b i)
     (hCover : CommitCoverage b (slots.source :: slots.destination :: dirty))
+    (hDirtyLive : ∀ i ∈ dirty, (b.acct i).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (hCleanSrc : slots.source ∉ dirty) (hCleanDst : slots.destination ∉ dirty) :
     TransferFrame b dirty sPost slots amount ∧ b.key slots.authority ∈ signers := by
-  obtain ⟨mid, after, hTransfer, hHandler, hPriv, hRoom, hStack, hPrefix, hTail⟩ := spec sPost hRun
+  obtain ⟨mid, after, hTransfer, hHandler, hPriv, hRoom, hStack, hSrcLam, hDstLam, hPrefix, hTail⟩ :=
+    spec sPost hRun
   exact splTransfer_of_memStackOr slots hPol hHandler hPriv hPre hPrefix hTail hw hCover.covers
-    hCleanSrc hCleanDst hRoom hStack hTransfer
+    hDirtyLive hLive hSrcLam hDstLam hCleanSrc hCleanDst hRoom hStack hTransfer
 
 end Commit
 

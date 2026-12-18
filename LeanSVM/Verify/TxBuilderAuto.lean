@@ -239,11 +239,17 @@ theorem agaveStep_of_execOk (b : TxSlotBundle c metas signers ix pid n)
 theorem agaveStep_of_execFramed (b : TxSlotBundle c metas signers ix pid n)
     (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k)
     (hExec : ExecFramed (prog ACC_MEM_LO) b.sPre (dirtyData b dirty) Post)
-    (hw : ∀ i ∈ dirty, WritableSlot b i) (hCover : CommitCoverage b dirty) :
+    (hw : ∀ i ∈ dirty, WritableSlot b i) (hCover : CommitCoverage b dirty)
+    (hDirtyLive : ∀ i ∈ dirty, (b.acct i).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     ∃ sPost, Step c (commitTx c metas signers sPost) signers ∧ Post () sPost ∧
-      CleanAccounts b dirty sPost ∧ ∀ i ∈ dirty, SlotReadback b sPost i := by
+      CleanAccounts b dirty sPost ∧ (∀ i ∈ dirty, SlotReadback b sPost i) ∧
+      ∀ i, ((commitTx c metas signers sPost).acctOrEmpty (b.key i)).lamports = (b.acct i).lamports := by
   obtain ⟨⟨⟩, sPost, hRun, hFrame, _, hPost⟩ := hExec
-  exact ⟨sPost, AgaveConstructiveStep.target_of_ok b hSign hRun, hPost, lift_data_commit rfl hFrame hw hCover⟩
+  have hDF := TxCommitFrame.of_memStackOr rfl hFrame hw hCover.covers hDirtyLive hLive
+  exact ⟨sPost, AgaveConstructiveStep.target_of_ok b hSign hRun, hPost,
+    lift_data_commit rfl hFrame hw hCover hDirtyLive hLive |>.1,
+    lift_data_commit rfl hFrame hw hCover hDirtyLive hLive |>.2, fun i => hDF.lamports_unchanged (b.key i)⟩
 
 theorem agaveTrace_snoc (hTrace : Trace cStart c) (hStep : Step c cEnd signers) :
     Trace cStart cEnd :=
@@ -253,10 +259,14 @@ theorem agaveTrace_snoc (hTrace : Trace cStart c) (hStep : Step c cEnd signers) 
 theorem agaveTrace_snoc_execFramed (b : TxSlotBundle c metas signers ix pid n)
     (hTrace : Trace cStart c) (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k)
     (hExec : ExecFramed (prog ACC_MEM_LO) b.sPre (dirtyData b dirty) Post)
-    (hw : ∀ i ∈ dirty, WritableSlot b i) (hCover : CommitCoverage b dirty) :
+    (hw : ∀ i ∈ dirty, WritableSlot b i) (hCover : CommitCoverage b dirty)
+    (hDirtyLive : ∀ i ∈ dirty, (b.acct i).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     ∃ sPost, Trace cStart (commitTx c metas signers sPost) ∧ Post () sPost ∧
-      CleanAccounts b dirty sPost ∧ ∀ i ∈ dirty, SlotReadback b sPost i := by
-  obtain ⟨sPost, hStep, hFacts⟩ := agaveStep_of_execFramed b hSign hExec hw hCover
+      CleanAccounts b dirty sPost ∧ (∀ i ∈ dirty, SlotReadback b sPost i) ∧
+      ∀ i, ((commitTx c metas signers sPost).acctOrEmpty (b.key i)).lamports = (b.acct i).lamports := by
+  obtain ⟨sPost, hStep, hFacts⟩ :=
+    agaveStep_of_execFramed b hSign hExec hw hCover hDirtyLive hLive
   exact ⟨sPost, agaveTrace_snoc hTrace hStep, hFacts⟩
 
 /-- Prove the rest of a trace from the actual commit and readbacks of its first transaction. -/
@@ -264,10 +274,13 @@ theorem agaveTrace_cons_execFramed (b : TxSlotBundle c metas signers ix pid n)
     (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k)
     (hExec : ExecFramed (prog ACC_MEM_LO) b.sPre (dirtyData b dirty) Post)
     (hw : ∀ i ∈ dirty, WritableSlot b i) (hCover : CommitCoverage b dirty)
+    (hDirtyLive : ∀ i ∈ dirty, (b.acct i).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (next : ∀ sPost, Post () sPost → CleanAccounts b dirty sPost →
       (∀ i ∈ dirty, SlotReadback b sPost i) → Trace (commitTx c metas signers sPost) cEnd) :
     Trace c cEnd := by
-  obtain ⟨sPost, hStep, hPost, hClean, hReadback⟩ := agaveStep_of_execFramed b hSign hExec hw hCover
+  obtain ⟨sPost, hStep, hPost, hClean, hReadback, _⟩ :=
+    agaveStep_of_execFramed b hSign hExec hw hCover hDirtyLive hLive
   exact (ProgramAgaveTrace.single hStep).trans (next sPost hPost hClean hReadback)
 
 end AgaveTrace
@@ -507,8 +520,10 @@ private theorem counterExec {c : Chain} (delta old : UInt8)
 
 private theorem counterTx {c : Chain} (delta old : UInt8)
     (hTrace : CounterTrace counterGenesis c) (hSize : (c.acctOrEmpty counterKey).data.size = 1)
+    (hLam : (c.acctOrEmpty counterKey).lamports ≠ 0)
     (hOld : byteArrayRead (c.acctOrEmpty counterKey).data 0 = old) :
     ∃ c', CounterTrace counterGenesis c' ∧ (c'.acctOrEmpty counterKey).data.size = 1 ∧
+      (c'.acctOrEmpty counterKey).lamports ≠ 0 ∧
       byteArrayRead (c'.acctOrEmpty counterKey).data 0 = old + delta := by
   let b := counterBundle c delta hSize
   have hSign : ∀ key ∈ counterSigners, key = counterKey ∧ ¬ False := by
@@ -527,12 +542,29 @@ private theorem counterTx {c : Chain} (delta old : UInt8)
       omega
     subst i
     exact List.mem_map_of_mem List.mem_cons_self
-  obtain ⟨sPost, hNext, hPost, _, hRead⟩ :=
-    agaveTrace_snoc_execFramed b hTrace hSign (counterExec delta old hSize hOld) hWritable hCover
+  have hDirtyLive : ∀ i ∈ [counterSlot], (b.acct i).lamports ≠ 0 := by
+    intro i hi
+    obtain rfl := List.mem_singleton.mp hi
+    exact hLam
+  have hLive : ∀ key, metaIsWritable counterMetas key = true →
+      ∀ a, c.accts key = some a → a.lamports ≠ 0 := by
+    intro key hw a ha
+    have hk : key = counterKey :=
+      (show counterKey = key by simpa [metaIsWritable, counterMetas, mkMetas] using hw).symm
+    rw [hk] at ha
+    change (c.acctOrEmpty counterKey).lamports ≠ 0 at hLam
+    simpa [Chain.acctOrEmpty, ha] using hLam
+  obtain ⟨sPost, hNext, hPost, _, hRead, hLamEq⟩ :=
+    agaveTrace_snoc_execFramed b hTrace hSign (counterExec delta old hSize hOld)
+      hWritable hCover hDirtyLive hLive
   have hSlot := hRead counterSlot (by simp)
   have hCommittedSize := hSlot.data_size_eq
   have hCommittedData := hSlot.data_eq
-  refine ⟨commitTx c counterMetas counterSigners sPost, hNext, hCommittedSize.trans hSize, ?_⟩
+  refine ⟨commitTx c counterMetas counterSigners sPost, hNext, hCommittedSize.trans hSize, ?_, ?_⟩
+  · have hLamPost := hLamEq counterSlot
+    change ((commitTx c counterMetas counterSigners sPost).acctOrEmpty counterKey).lamports =
+      (c.acctOrEmpty counterKey).lamports at hLamPost
+    exact hLamPost.symm ▸ hLam
   change byteArrayRead ((commitTx c counterMetas counterSigners sPost).acctOrEmpty (b.key counterSlot)).data 0 = _
   rw [hCommittedData, byteArrayRead_readByteArray _ _ _ _ (by
     change 0 < (c.acctOrEmpty counterKey).data.size
@@ -543,9 +575,10 @@ private theorem counterTx {c : Chain} (delta old : UInt8)
 private theorem twoTransactions :
     ∃ final, CounterTrace counterGenesis final ∧ byteArrayRead (final.acctOrEmpty counterKey).data 0 = 27 := by
   have hSize : (counterGenesis.acctOrEmpty counterKey).data.size = 1 := rfl
+  have hLam : (counterGenesis.acctOrEmpty counterKey).lamports ≠ 0 := by decide
   have hZero : byteArrayRead (counterGenesis.acctOrEmpty counterKey).data 0 = 0 := rfl
-  obtain ⟨_, hFirst, hSize1, hFirstValue⟩ := counterTx 14 0 (.refl _) hSize hZero
-  obtain ⟨final, hSecond, _, hFinalValue⟩ := counterTx 13 14 hFirst hSize1 hFirstValue
+  obtain ⟨_, hFirst, hSize1, hLam1, hFirstValue⟩ := counterTx 14 0 (.refl _) hSize hLam hZero
+  obtain ⟨final, hSecond, _, _, hFinalValue⟩ := counterTx 13 14 hFirst hSize1 hLam1 hFirstValue
   exact ⟨final, hSecond, hFinalValue⟩
 
 end SelfTests

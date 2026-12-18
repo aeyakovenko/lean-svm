@@ -97,23 +97,26 @@ theorem commit_unchanged_readOnly (readOnly : metaIsWritable metas pk = false) :
   (congrArg (fun chain => chain.accts pk) wire.committed).trans
     (commitTx_readOnly_eq c metas signers wire.post readOnly)
 
-/-- An absent writable account is materialized at commit, even when its data is outside the footprint. -/
+/-- Untouched accounts preserve their pre-chain lookup when writable live accounts stay nonzero. -/
 theorem commit_unchanged_other (effect : CommitEffect wire dirty)
     (clean : CleanKey wire.slots dirty pk)
-    (notNew : c.accts pk = none → metaIsWritable metas pk = false) :
+    (notNew : c.accts pk = none → metaIsWritable metas pk = false)
+    (live : metaIsWritable metas pk = true → ∀ a, c.accts pk = some a → a.lamports ≠ 0) :
     c'.accts pk = c.accts pk := by
   cases writable : metaIsWritable metas pk with
   | false => exact commit_unchanged_readOnly wire writable
   | true =>
     exact wire.committed.symm ▸ wire.slots.commitTx_untouched_of_memStackOr rfl
       (effect.frame.weaken fun _ => wire.slots.inDirtyDataSlots_sub_inDirtySlots)
-      (fun i nd key => clean i nd key writable) notNew
+      (fun i nd key => clean i nd key writable) notNew live
 
 theorem commit_unchanged_clean_slot (effect : CommitEffect wire dirty)
     (nd : wire.slots.nonDup j = true) (clean : j.val ∉ dirty)
-    (notNew : c.accts (wire.slots.key j) = none → metaIsWritable metas (wire.slots.key j) = false) :
+    (notNew : c.accts (wire.slots.key j) = none → metaIsWritable metas (wire.slots.key j) = false)
+    (live : metaIsWritable metas (wire.slots.key j) = true →
+      ∀ a, c.accts (wire.slots.key j) = some a → a.lamports ≠ 0) :
     c'.accts (wire.slots.key j) = c.accts (wire.slots.key j) := by
-  apply commit_unchanged_other wire effect _ notNew
+  apply commit_unchanged_other wire effect _ notNew live
   intro i ni eq _ mem
   have same : i = j := Classical.byContradiction fun ne => wire.slots.key_ne ne ni nd eq
   exact clean (same ▸ mem)
@@ -139,13 +142,22 @@ structure CommitReadback (wire : ChainWireEnv c progId entry metas signers ix n 
   span_valid : STACK_MEM_HI.toNat ≤ (wire.slots.dataPtr j.val).toNat ∧
     (wire.slots.dataPtr j.val).toNat + (wire.slots.acct j).data.size < 2 ^ 64
 
-theorem commit_lookup (nd : wire.slots.nonDup j = true) (writable : metaIsWritable metas (wire.slots.key j) = true) :
+theorem commit_lookup (nd : wire.slots.nonDup j = true) (writable : metaIsWritable metas (wire.slots.key j) = true)
+    (live : wire.post.readU64 (wire.slots.slotPtr j.val + ABI.accLamportsOffset) ≠ 0) :
     c'.accts (wire.slots.key j) = some (c'.acctOrEmpty (wire.slots.key j)) := by
-  have lookup := commitTx_writable_at_slot c metas signers wire.post writable
-    (Nat.lt_of_lt_of_le j.isLt wire.slots.hLen) rfl (wire.slots.hNonDup j nd)
+  have lookup := commitTx_slot_live c metas signers wire.post writable
+    (Nat.lt_of_lt_of_le j.isLt wire.slots.hLen) rfl (wire.slots.hNonDup j nd) live
   have same := congrArg (fun chain => chain.accts (wire.slots.key j)) wire.committed
   have committed := same.trans lookup
   exact committed.trans (congrArg some (acctOrEmpty_eq committed).symm)
+
+theorem commit_lookup_of_effect (effect : CommitEffect wire dirty) (nd : wire.slots.nonDup j = true)
+    (writable : metaIsWritable metas (wire.slots.key j) = true)
+    (live : (wire.slots.acct j).lamports ≠ 0) :
+    c'.accts (wire.slots.key j) = some (c'.acctOrEmpty (wire.slots.key j)) := by
+  have hL := (readback_of_header ⟨nd, writable⟩ live
+    (wire.slots.hdr_unchanged_of_inDirtyDataSlots effect.frame nd)).1.lookup
+  rwa [← wire.committed] at hL
 
 private theorem data_span (nd : wire.slots.nonDup j = true) :
     STACK_MEM_HI.toNat ≤ (wire.slots.dataPtr j.val).toNat ∧
@@ -181,11 +193,12 @@ private theorem clean_byte (effect : CommitEffect wire dirty) (nd : wire.slots.n
 /-- Read the committed data from post-state memory. Writable canonical slots are read back from
 the serialized writeback. A clean canonical slot can also be read when it is read-only. -/
 theorem commit_mem_to_acct (effect : CommitEffect wire dirty) (nd : wire.slots.nonDup j = true)
-    (access : metaIsWritable metas (wire.slots.key j) = true ∨ j.val ∉ dirty) :
+    (access : metaIsWritable metas (wire.slots.key j) = true ∨ j.val ∉ dirty)
+    (live : metaIsWritable metas (wire.slots.key j) = true → (wire.slots.acct j).lamports ≠ 0) :
     CommitReadback wire j (c'.acctOrEmpty (wire.slots.key j)) := by
   cases writable : metaIsWritable metas (wire.slots.key j) with
   | true =>
-    have ⟨read, lamports⟩ := readback_of_header ⟨nd, writable⟩
+    have ⟨read, lamports⟩ := readback_of_header ⟨nd, writable⟩ (live writable)
       (wire.slots.hdr_unchanged_of_inDirtyDataSlots effect.frame nd)
     have same := congrArg (fun chain => chain.acctOrEmpty (wire.slots.key j)) wire.committed
     rw [same]
@@ -370,6 +383,69 @@ private def proveNotNew (c metas key : Expr) : TacticM Expr := do
       return ← mkAppOptM ``notNew_of_present #[c, metas, key, rhs.appArg!, decl.toExpr]
   proveSide type (← `(tactic| (intro h; contradiction)))
 
+private def zeroU64 : MetaM Expr := do
+  mkAppOptM ``OfNat.ofNat #[some (mkConst ``UInt64), some (mkRawNatLit 0), none]
+
+private def proveKeyLive (c metas key : Expr) : TacticM Expr := do
+  let aTy := mkConst ``ChainAcct
+  let lookup := mkApp2 (mkConst ``Chain.accts) c key
+  let z ← zeroU64
+  let liveBody ← withLocalDeclD `a aTy fun a => do
+    let hEq ← mkEq lookup (← mkAppOptM ``Option.some #[some aTy, some a])
+    let nz ← mkAppM ``Ne #[mkApp (mkConst ``ChainAcct.lamports) a, z]
+    mkForallFVars #[a] (← mkArrow hEq nz)
+  let type ← mkArrow (← writableTest metas key true) liveBody
+  if let some fact ← localFact? type then return fact
+  let metasStx ← Term.exprToSyntax metas
+  let keyStx ← Term.exprToSyntax key
+  proveSide type (← `(tactic| first
+    | assumption
+    | (intro hRw
+       have hFalse : metaIsWritable $metasStx $keyStx = false := by first | assumption | rfl
+       rw [hFalse] at hRw
+       exact Bool.noConfusion hRw)
+    | (intro _ _ ha
+       first
+       | assumption
+       | (have hSome : _ = _ := Option.some.inj (ha.symm.trans (by assumption))
+          try rw [← hSome]
+          assumption))))
+
+private def proveSlotLive (metas slots j : Expr) : TacticM Expr := do
+  let key ← mkAppM ``TxSlotBundle.key #[slots, j]
+  let acct ← mkAppM ``TxSlotBundle.acct #[slots, j]
+  let z ← zeroU64
+  let nz ← mkAppM ``Ne #[mkApp (mkConst ``ChainAcct.lamports) acct, z]
+  let wTest ← writableTest metas key true
+  let type ← mkArrow wTest nz
+  if let some fact ← localFact? type then return fact
+  if let some fact ← localFact? nz then return .lam `_ wTest fact .default
+  let metasStx ← Term.exprToSyntax metas
+  let keyStx ← Term.exprToSyntax key
+  let saved ← saveState
+  for decl in ← getLCtx do
+    if decl.isImplementationDetail then continue
+    let some (_, lhs, rhs) := (← instantiateMVars decl.type).eq? | continue
+    if lhs.isAppOfArity ``Chain.accts 2 && rhs.isAppOf ``Option.some then
+      if ← withReducible (isDefEq lhs.appArg! key) then
+        let aLam ← mkAppM ``Ne #[mkApp (mkConst ``ChainAcct.lamports) rhs.appArg!, z]
+        if let some hLam ← localFact? aLam then
+          let hAcct ← mkAppM ``acctOrEmpty_eq #[decl.toExpr]
+          let hBody ← mkEqRec (← mkLambdaFVars #[] nz) hAcct hLam
+          return .lam `_ wTest hBody .default
+  saved.restore
+  proveSide type (← `(tactic| first
+    | (intro hRw
+       have hFalse : metaIsWritable $metasStx $keyStx = false := by
+         first
+         | assumption
+         | (simp only [TxSlotBundle.key, TxSlotBundle.accMeta]
+            rfl)
+       rw [hFalse] at hRw
+       exact Bool.noConfusion hRw)
+    | (intro _
+       assumption)))
+
 private def preserveLookup (wire key : Expr) : TacticM Expr := do
   let args := ← wireArgs wire
   let c := args[0]!
@@ -381,15 +457,16 @@ private def preserveLookup (wire key : Expr) : TacticM Expr := do
   let (dirty, effect) ← wireEffect wire
   let slots ← mkAppM ``ChainWireEnv.slots #[wire]
   let notNew ← proveNotNew c metas key
+  let live ← proveKeyLive c metas key
   let clean ← mkAppM ``CleanKey #[slots, dirty, key]
   if let some clean ← localFact? clean then
-    return ← mkAppM ``commit_unchanged_other #[wire, effect, clean, notNew]
+    return ← mkAppM ``commit_unchanged_other #[wire, effect, clean, notNew, live]
   unless key.isAppOf ``TxSlotBundle.key do
     throwError "svm_commit_wire needs a CleanKey proof for {key}"
   let j := key.appArg!
   let nd ← proveCanonical slots j
   let clean ← proveCleanIndex dirty j
-  mkAppM ``commit_unchanged_clean_slot #[wire, effect, nd, clean, notNew]
+  mkAppM ``commit_unchanged_clean_slot #[wire, effect, nd, clean, notNew, live]
 
 private def slotReadback (wire account : Expr) : TacticM Expr := do
   let args := ← wireArgs wire
@@ -408,10 +485,13 @@ private def slotReadback (wire account : Expr) : TacticM Expr := do
     else if let some hw ← localFact? writable then mkAppOptM ``Or.inl #[writable, clean, hw]
     else
       let proof ← proveSide (mkOr writable clean) (← `(tactic| first
-        | right; first | assumption | decide
-        | left; first | assumption | rfl))
+        | right
+          first | assumption | decide
+        | left
+          first | assumption | rfl))
       pure proof
-  let cert ← mkAppM ``commit_mem_to_acct #[wire, effect, nd, access]
+  let live ← proveSlotLive args[3]! slots j
+  let cert ← mkAppM ``commit_mem_to_acct #[wire, effect, nd, access, live]
   if let some lookup := lookup then
     mkAppM ``CommitReadback.of_lookup #[cert, lookup]
   else
@@ -521,7 +601,23 @@ private def closeWire (goal : MVarId) (wire : Expr) : TacticM Unit := do
         let slots ← mkAppM ``ChainWireEnv.slots #[wire]
         let args := ← wireArgs wire
         let writable ← proveSide (← writableTest args[3]! key true) (← `(tactic| rfl))
-        mkAppM ``commit_lookup #[wire, ← proveCanonical slots key.appArg!, writable]
+        let j := key.appArg!
+        let nd ← proveCanonical slots j
+        let savedEff ← saveState
+        let effect? ← try
+            let (_, e) ← wireEffect wire
+            pure (some e)
+          catch _ =>
+            savedEff.restore
+            pure none
+        if let some effect := effect? then
+          let live := mkApp (← proveSlotLive args[3]! slots j) writable
+          mkAppM ``commit_lookup_of_effect #[wire, effect, nd, writable, live]
+        else
+          let fn ← mkAppM ``commit_lookup #[wire, nd, writable]
+          let liveTy := (← whnfR (← inferType fn)).bindingDomain!
+          let live ← proveSide liveTy (← `(tactic| first | assumption | decide))
+          pure (mkApp fn live)
       else
         preserveLookup wire lhs.appArg!
     else if lhs.isAppOfArity ``Chain.acctOrEmpty 2 then
@@ -608,7 +704,8 @@ private theorem wire_eight (bounds : AgaveTxBounds c benchMetas signers ix)
     (exec : executeChainTxn c progId handler benchMetas signers ix = c') (changed : c' ≠ c)
     (fit : ∀ j : Fin 5, j.val ∈ [0, 1, 2] → 8 ≤ ((slots (progId := progId) bounds).acct j).data.size)
     (srcFit : 165 ≤ ((slots (progId := progId) bounds).acct 3).data.size)
-    (dstFit : 165 ≤ ((slots (progId := progId) bounds).acct 4).data.size) :
+    (dstFit : 165 ≤ ((slots (progId := progId) bounds).acct 4).data.size)
+    (lam : ∀ j : Fin 5, j.val < 4 → ((slots (progId := progId) bounds).acct j).lamports ≠ 0) :
     let b := slots (progId := progId) bounds
     ∃ post : SvmState, handler ACC_MEM_LO b.sPre = .ok () post ∧
       Counter.readBytes (c'.acctOrEmpty (b.key 0)).data = Counter.read post (b.dataPtr 0) ∧
@@ -633,6 +730,10 @@ private theorem wire_eight (bounds : AgaveTxBounds c benchMetas signers ix)
     have fit1 : 8 ≤ (b.acct 1).data.size := fit 1 (by decide)
     have fit2 : 8 ≤ (b.acct 2).data.size := fit 2 (by decide)
     have fit3 : 72 ≤ (b.acct 3).data.size := Nat.le_trans (by decide) srcFit
+    have lam0 : (b.acct 0).lamports ≠ 0 := lam 0 (by decide)
+    have lam1 : (b.acct 1).lamports ≠ 0 := lam 1 (by decide)
+    have lam2 : (b.acct 2).lamports ≠ 0 := lam 2 (by decide)
+    have lam3 : (b.acct 3).lamports ≠ 0 := lam 3 (by decide)
     have w0 : metaIsWritable benchMetas (b.key 0) = true := (b.slot_info (i := 0) rfl).2.2.2.2.2.2.2.2.1.mp h_wr_0
     have w1 : metaIsWritable benchMetas (b.key 1) = true := (b.slot_info (i := 1) rfl).2.2.2.2.2.2.2.2.1.mp h_wr_1
     have w2 : metaIsWritable benchMetas (b.key 2) = true := (b.slot_info (i := 2) rfl).2.2.2.2.2.2.2.2.1.mp h_wr_2

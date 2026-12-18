@@ -12,7 +12,8 @@
   - Signer flags do NOT live in persistent `Chain` state; `serializeTx` computes `isSigner`
     freshly on EVERY transaction ONLY from the verified `signers` list (`∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k`).
   - `ValidSerializedInput` is a THEOREM (`serializeTx_valid_input`), not an assumed hypothesis.
-  - `commitTx` writes back ALL writable accounts in `metas` from `sPost` (propagating both
+  - `commitTx` writes back ALL writable accounts in `metas` from `sPost` (reaping any writable
+    account with post-tx `lamports == 0` to `none` per Agave, and otherwise propagating both
     program-owned state and CPI-mutated SPL/System accounts across multi-tx traces), and
     `executeChainTxn` atomically reverts on `.err`.
   - Non-debit of PDA-owned SPL vaults under `externalTx` is DERIVED from SPL Token v1's
@@ -985,9 +986,12 @@ def readChainAcctFromSlot (sPost : SvmState) (key : Pubkey) (p : Ptr) (exec : Bo
   { key := key, owner := owner, lamports := lamports, data := data, executable := exec }
 
 /-- Write back ALL writable non-duplicate accounts in `metas` from `sPost` into `accts`.
-    Propagates BOTH `progId`-owned account mutations AND CPI-mutated writable accounts
-    (SPL Token v1 balances, System Program allocations/assignments, external matchers),
-    while leaving read-only accounts and accounts not in `metas` untouched! -/
+    Matches real Agave (`solana_svm::transaction_processor`): any writable account whose
+    post-transaction `lamports == 0` is deleted/reaped (`none`, NOT a 0-lamport tombstone),
+    while live accounts (`lamports != 0`) write back `some aPost` (propagating BOTH `progId`-owned
+    account mutations AND CPI-mutated writable accounts such as SPL Token v1 balances, System
+    Program allocations/assignments, and external matchers). Read-only accounts and accounts not
+    in `metas` are left untouched! -/
 def commitAcctsGo (allMetas : List TxAccMeta) (allSpecs : List SerializedAccSpec) (sPost : SvmState)
     (idx : Nat) : List TxAccMeta → List SerializedAccSpec → (Pubkey → Option ChainAcct) →
     (Pubkey → Option ChainAcct)
@@ -996,7 +1000,7 @@ def commitAcctsGo (allMetas : List TxAccMeta) (allSpecs : List SerializedAccSpec
       if metaIsWritable allMetas m.key && !spec.isDup then
         let p := accPtr ACC_MEM_LO allSpecs idx
         let aPost := readChainAcctFromSlot sPost m.key p (spec.isExecutable != 0)
-        fun k => if k == m.key then some aPost else acc k
+        fun k => if k == m.key then (if aPost.lamports == 0 then none else some aPost) else acc k
       else acc
     commitAcctsGo allMetas allSpecs sPost (idx + 1) ms' ss' acc'
   | _, _, acc => acc
@@ -1022,17 +1026,21 @@ private theorem commitAcctsGo_keysConsistent (allMetas : List TxAccMeta)
       · dsimp only at ha'
         split at ha'
         · rename_i heq
-          cases ha'
-          exact (beq_iff_eq.mp heq).symm
+          split at ha'
+          · cases ha'
+          · cases ha'
+            exact (beq_iff_eq.mp heq).symm
         · exact hkc k' a' ha'
       · exact hkc k' a' ha'
 
 /-- Commit a succeeding transaction's writable account updates back to persistent `Chain` state.
-    Writes back ALL writable non-duplicate accounts in `metas` from `sPost` — a sound
-    over-approximation that propagates both `progId`-owned state and CPI-mutated writable
-    accounts (SPL Token v1, System Program, external matchers), while `sysInvokeSignedC` enforces
-    Agave's ownership/lamport rules on callees and programs establish `WritesWithin` their own
-    accounts + CPI targets.
+    Writes back ALL writable non-duplicate accounts in `metas` from `sPost` — reaping any
+    writable account with post-transaction `lamports == 0` to `none` (exact Agave 0-lamport
+    account deletion semantics, allowing closed accounts to be re-created cleanly at the same
+    pubkey), and otherwise writing `some aPost` (propagating both `progId`-owned state and
+    CPI-mutated writable accounts such as SPL Token v1, System Program, and external matchers).
+    `sysInvokeSignedC` enforces Agave's ownership/lamport rules on callees and programs establish
+    `WritesWithin` their own accounts + CPI targets.
 
     Note (Issue #81): Agave (`svm/src/transaction_processor.rs:1188-1199`) runs a post-transaction
     rent-state verification (`InsufficientFundsForRent`) rejecting transactions that leave a writable
@@ -1093,13 +1101,14 @@ theorem commitTx_readOnly_eq (c : Chain) (metas : List TxAccMeta) (signers : Lis
         · simp only [beq_iff_eq, hkm, ↓reduceIte]
       · rfl
 
-/-- Single-account writable commit lookup lemma (avoids unfolding `readChainAcctFromSlot`). -/
+/-- Single-account writable commit lookup lemma (models Agave 0-lamport reaping). -/
 theorem commitTx_single_writable (c : Chain) (m : TxAccMeta) (signers : List Pubkey) (sPost : SvmState)
     (hw : m.isWritable = true) :
+    let aPost := readChainAcctFromSlot sPost m.key
+      (accPtr ACC_MEM_LO (txAccSpecs c [m] signers) 0)
+      (c.acctOrEmpty m.key).executable
     (commitTx c [m] signers sPost).accts m.key =
-      some (readChainAcctFromSlot sPost m.key
-        (accPtr ACC_MEM_LO (txAccSpecs c [m] signers) 0)
-        (c.acctOrEmpty m.key).executable) := by
+      if aPost.lamports == 0 then none else some aPost := by
   unfold commitTx
   dsimp only
   have hSpec : txAccSpecs c [m] signers =
@@ -1116,6 +1125,38 @@ theorem commitTx_single_writable (c : Chain) (m : TxAccMeta) (signers : List Pub
   unfold commitAcctsGo commitAcctsGo
   simp only [hW, Bool.not_false, Bool.and_true, ↓reduceIte, beq_self_eq_true]
   cases hEx : (c.acctOrEmpty m.key).executable <;> simp
+
+/-- Single-account writable commit reaping: 0 post-lamports deletes the account (`none`). -/
+theorem commitTx_single_writable_reaped (c : Chain) (m : TxAccMeta) (signers : List Pubkey)
+    (sPost : SvmState) (hw : m.isWritable = true)
+    (hZero : sPost.readU64
+      (accPtr ACC_MEM_LO (txAccSpecs c [m] signers) 0 + ABI.accLamportsOffset) = 0) :
+    (commitTx c [m] signers sPost).accts m.key = none := by
+  have h := commitTx_single_writable c m signers sPost hw
+  dsimp only at h
+  have hLam : (readChainAcctFromSlot sPost m.key
+      (accPtr ACC_MEM_LO (txAccSpecs c [m] signers) 0)
+      (c.acctOrEmpty m.key).executable).lamports = 0 := hZero
+  rw [hLam] at h
+  simpa using h
+
+/-- Single-account writable commit live writeback: nonzero post-lamports commits `some aPost`. -/
+theorem commitTx_single_writable_live (c : Chain) (m : TxAccMeta) (signers : List Pubkey)
+    (sPost : SvmState) (hw : m.isWritable = true)
+    (hLive : sPost.readU64
+      (accPtr ACC_MEM_LO (txAccSpecs c [m] signers) 0 + ABI.accLamportsOffset) ≠ 0) :
+    (commitTx c [m] signers sPost).accts m.key =
+      some (readChainAcctFromSlot sPost m.key
+        (accPtr ACC_MEM_LO (txAccSpecs c [m] signers) 0)
+        (c.acctOrEmpty m.key).executable) := by
+  have h := commitTx_single_writable c m signers sPost hw
+  dsimp only at h
+  have hBeq : ((readChainAcctFromSlot sPost m.key
+      (accPtr ACC_MEM_LO (txAccSpecs c [m] signers) 0)
+      (c.acctOrEmpty m.key).executable).lamports == 0) = false :=
+    beq_false_of_ne hLive
+  rw [hBeq] at h
+  simpa using h
 
 /-- Execute one Solana transaction against `entrypoint` on persistent account database `c`:
     serializes `c` into a fresh `SvmState`, runs `entrypoint ACC_MEM_LO`, commits writable
@@ -1662,9 +1703,28 @@ theorem chainTrace_real_handler_witness :
   have hC2AcctEq : c2.accts ownerKey =
       some (readChainAcctFromSlot (sPre1.writeU64 (AccountView.dataPtr p0 + 0) 42) ownerKey p0 false) := by
     rw [hC2]
+    have hLamPost : (sPre1.writeU64 (AccountView.dataPtr p0 + 0) 42).readU64
+        (p0 + ABI.accLamportsOffset) ≠ 0 := by
+      have hDisj : spansDisjoint (AccountView.dataPtr p0 + 0) 8 (p0 + ABI.accLamportsOffset) 8 := by
+        rw [hP0Eq]
+        unfold AccountView.dataPtr spansDisjoint
+        decide
+      have hP0DataNW : (AccountView.dataPtr p0 + 0).toNat + 8 ≤ 2 ^ 64 := by
+        rw [hP0Eq]
+        unfold AccountView.dataPtr
+        decide
+      have hP0LamNW : (p0 + ABI.accLamportsOffset).toNat + 8 ≤ 2 ^ 64 := by
+        rw [hP0Eq]
+        decide
+      rw [readU64_writeU64_disjoint_span _ _ _ _ hP0DataNW hP0LamNW hDisj]
+      unfold ValidAccSlot at hSlot1
+      have hLamPre : sPre1.readU64 (p0 + ABI.accLamportsOffset) = 1000 := by
+        simpa [hSpecs1, sPre1, p0] using hSlot1.2.2.2.2.2.2.1
+      rw [hLamPre]
+      decide
     simpa [metas, c1, c0, initAcct, Chain.acctOrEmpty, p0] using
-      commitTx_single_writable c1 { key := ownerKey, isWritable := true } [ownerKey]
-        (sPre1.writeU64 (AccountView.dataPtr p0 + 0) 42) rfl
+      commitTx_single_writable_live c1 { key := ownerKey, isWritable := true } [ownerKey]
+        (sPre1.writeU64 (AccountView.dataPtr p0 + 0) 42) rfl (by simpa [metas, p0] using hLamPost)
   have hC2Acct : ∃ a, c2.accts ownerKey = some a ∧ byteArrayReadU64 a.data 0 = 42 := by
     refine ⟨_, hC2AcctEq, ?_⟩
     dsimp only [readChainAcctFromSlot]
@@ -1753,5 +1813,239 @@ theorem chainTrace_real_handler_witness :
       have hNe0 := ((requireSigner_ok_iff ..).mp hReqSig).1
       exact hNe0 hSig2
   exact ⟨hTr, hC2Acct, hC3⟩
+
+private theorem reaped_txAccSpecs (c1 : Chain) (k : Pubkey) (hNone : c1.accts k = none) :
+    txAccSpecs c1 [{ key := k, isWritable := true }] [] =
+      [{ isDup := false, dupIdx := ABI.nonDupMarker, isSigner := 0, isWritable := 1,
+         isExecutable := 0, key := k, owner := Pubkey.zero, lamports := 0, dataLen := 0 }] := by
+  have hEmpty : c1.acctOrEmpty k =
+      { key := k, owner := Pubkey.zero, lamports := 0, data := ByteArray.empty, executable := false } := by
+    unfold Chain.acctOrEmpty
+    rw [hNone]
+  unfold txAccSpecs txAccSpecsAux txAccSpecsAux
+  rw [hEmpty]
+  simp [findKeyIdx, metaIsWritable]
+
+private theorem reaped_tot (c1 : Chain) (k : Pubkey) (hNone : c1.accts k = none) :
+    totalAccsBytes (txAccSpecs c1 [{ key := k, isWritable := true }] []) = 10336 := by
+  rw [reaped_txAccSpecs c1 k hNone]
+  have hAdd : (0 + ABI.accStrideRoundAdd).toNat = 10343 := by decide
+  have hStr : ((0 + ABI.accStrideRoundAdd) &&& ABI.align8Mask).toNat = 10336 := by
+    rw [align8Mask_toNat, hAdd]
+  change ((0 + ABI.accStrideRoundAdd) &&& ABI.align8Mask).toNat + 0 = 10336
+  rw [hStr]
+
+private theorem reaped_valid_input (c1 : Chain) (k progId : Pubkey) (hNone : c1.accts k = none) :
+    ValidSerializedInput
+      (serializeTx c1 [{ key := k, isWritable := true }] [] ByteArray.empty progId)
+      ACC_MEM_LO (txAccSpecs c1 [{ key := k, isWritable := true }] []) 0 := by
+  have hTot1 := reaped_tot c1 k hNone
+  have hIx0 : UInt64.ofNat ByteArray.empty.size = 0 := rfl
+  rw [← hIx0]
+  refine serializeTx_valid_input c1 [{ key := k, isWritable := true }] [] ByteArray.empty progId
+    (by simp) ?_ ?_
+  · intro m hm
+    have hmEq : m = { key := k, isWritable := true } := by simpa using hm
+    subst hmEq
+    unfold Chain.acctOrEmpty
+    rw [hNone]
+    change (0 : Nat) + ABI.accStrideRoundAdd.toNat < 2 ^ 64
+    have hA : ABI.accStrideRoundAdd.toNat = 10343 := by decide
+    rw [hA]
+    exact Nat.lt_trans (by decide : 0 + 10343 < 2 ^ 16)
+      (Nat.pow_lt_pow_right (by decide) (by decide))
+  · rw [hTot1]
+    have hB : ByteArray.empty.size = 0 := rfl
+    rw [hB]
+    have hL : ACC_MEM_LO.toNat = 2 ^ 34 := by decide
+    rw [hL]
+    exact Nat.lt_trans
+      (by have : (2 ^ 34 : Nat) + 8 + 10336 + 8 + 0 + 32 < 2 ^ 34 + 2 ^ 34 := by decide
+          omega)
+      (by rw [show (2 ^ 34 : Nat) + 2 ^ 34 = 2 ^ 35 by omega]
+          exact Nat.pow_lt_pow_right (by decide) (by decide))
+
+private theorem reaped_reserializes_of_none
+    (c1 : Chain) (k progId : Pubkey) (hNone : c1.accts k = none) :
+    let metas : List TxAccMeta := [{ key := k, isWritable := true }]
+    let sNext := serializeTx c1 metas [] ByteArray.empty progId
+    let pNext := accPtr ACC_MEM_LO (txAccSpecs c1 metas []) 0
+    readPubkey sNext (AccountView.ownerPtr pNext) = Pubkey.zero ∧
+    sNext.readU64 (pNext + ABI.accLamportsOffset) = 0 ∧
+    sNext.readU64 (pNext + ABI.accDataLenOffset) = 0 := by
+  intro metas sNext pNext
+  have hSpecs1 := reaped_txAccSpecs c1 k hNone
+  have hValid1 := reaped_valid_input c1 k progId hNone
+  have hLt : 0 < (txAccSpecs c1 metas []).length := by
+    rw [show metas = [{ key := k, isWritable := true }] from rfl, hSpecs1]
+    simp
+  have hSlot1 := hValid1.slotsValid 0 hLt
+  unfold ValidAccSlot at hSlot1
+  have hND : ((txAccSpecs c1 [{ key := k, isWritable := true }] [])[0]'hLt).isDup = false := by
+    simp [hSpecs1]
+  simp only [hND, Bool.false_eq_true, ↓reduceIte] at hSlot1
+  have hOwn : ((txAccSpecs c1 [{ key := k, isWritable := true }] [])[0]'hLt).owner =
+      Pubkey.zero := by simp [hSpecs1]
+  have hLam : ((txAccSpecs c1 [{ key := k, isWritable := true }] [])[0]'hLt).lamports =
+      0 := by simp [hSpecs1]
+  have hLen : ((txAccSpecs c1 [{ key := k, isWritable := true }] [])[0]'hLt).dataLen =
+      0 := by simp [hSpecs1]
+  exact ⟨hSlot1.2.2.2.2.2.1.trans hOwn, hSlot1.2.2.2.2.2.2.1.trans hLam,
+    hSlot1.2.2.2.2.2.2.2.1.trans hLen⟩
+
+/-- **Agave 0-Lamport Reaping + Fresh Re-Serialization (`commitTx_reaped_reserializes_empty`)**:
+    For ANY initial chain `c0` (regardless of `k`'s prior owner or data) and ANY `sPost` whose
+    post-transaction `lamports = 0` (regardless of `owner`, `dataLen`, or nonzero `data` bytes in
+    `sPost`), `commitTx` deletes `k` (`accts k = none`, NOT a permanent tombstone!), AND a
+    subsequent `serializeTx` on `c1` serializes `k` as a fresh zeroed System-owned (`Pubkey.zero`)
+    0-byte account ready for re-creation. -/
+theorem commitTx_reaped_reserializes_empty
+    (c0 : Chain) (k : Pubkey) (sPost : SvmState) (progId : Pubkey)
+    (hZero : sPost.readU64
+      (accPtr ACC_MEM_LO (txAccSpecs c0 [{ key := k, isWritable := true }] []) 0 +
+        ABI.accLamportsOffset) = 0) :
+    (commitTx c0 [{ key := k, isWritable := true }] [] sPost).accts k = none ∧
+    let c1 := commitTx c0 [{ key := k, isWritable := true }] [] sPost
+    let metas : List TxAccMeta := [{ key := k, isWritable := true }]
+    let sNext := serializeTx c1 metas [] ByteArray.empty progId
+    let pNext := accPtr ACC_MEM_LO (txAccSpecs c1 metas []) 0
+    readPubkey sNext (AccountView.ownerPtr pNext) = Pubkey.zero ∧
+    sNext.readU64 (pNext + ABI.accLamportsOffset) = 0 ∧
+    sNext.readU64 (pNext + ABI.accDataLenOffset) = 0 := by
+  have hReaped : (commitTx c0 [{ key := k, isWritable := true }] [] sPost).accts k = none :=
+    commitTx_single_writable_reaped c0 { key := k, isWritable := true } [] sPost rfl hZero
+  exact ⟨hReaped, reaped_reserializes_of_none _ k progId hReaped⟩
+
+/-- **Concrete Reaping Witness (`commitTx_zero_lamports_reaped_witness`)**:
+    Instantiates `commitTx_reaped_reserializes_empty` on a concrete `progId`-owned account whose
+    post-transaction state writes `MAGIC_CLOSED = 0xDEADBEEF` into data and zeroes `lamports`. -/
+theorem commitTx_zero_lamports_reaped_witness :
+    let progId : Pubkey := ⟨1, 2, 3, 4⟩
+    let k : Pubkey := ⟨10, 20, 30, 40⟩
+    let closedAcct : ChainAcct :=
+      { key := k, owner := progId, lamports := 1000,
+        data := ByteArray.mk #[0, 0, 0, 0, 0, 0, 0, 0], executable := false }
+    let c0 : Chain :=
+      { accts := fun x => if x == k then some closedAcct else none
+        slot := 0
+        keysConsistent := by
+          intro x a hx
+          split at hx
+          · rename_i heq
+            cases hx
+            exact (beq_iff_eq.mp heq).symm
+          · cases hx }
+    let metas : List TxAccMeta := [{ key := k, isWritable := true }]
+    let sPre := serializeTx c0 metas [] ByteArray.empty progId
+    let p0 := accPtr ACC_MEM_LO (txAccSpecs c0 metas []) 0
+    let sPost := (sPre.writeU64 (p0 + ABI.accLamportsOffset) 0).writeU32
+      (AccountView.dataPtr p0) 0xDEADBEEF
+    let c1 := commitTx c0 metas [] sPost
+    let sNext := serializeTx c1 metas [] ByteArray.empty progId
+    let pNext := accPtr ACC_MEM_LO (txAccSpecs c1 metas []) 0
+    readPubkey sPost (AccountView.ownerPtr p0) = progId ∧
+    sPost.readU32 (AccountView.dataPtr p0) = 0xDEADBEEF ∧
+    c1.accts k = none ∧
+    readPubkey sNext (AccountView.ownerPtr pNext) = Pubkey.zero ∧
+    sNext.readU64 (pNext + ABI.accLamportsOffset) = 0 ∧
+    sNext.readU64 (pNext + ABI.accDataLenOffset) = 0 := by
+  intro progId k closedAcct c0 metas sPre p0 sPost c1 sNext pNext
+  have hSpecs0 : txAccSpecs c0 metas [] =
+      [{ isDup := false, dupIdx := ABI.nonDupMarker, isSigner := 0, isWritable := 1,
+         isExecutable := 0, key := k, owner := progId, lamports := 1000, dataLen := 8 }] := rfl
+  have hP0Eq : p0 = ACC_MEM_LO + 8 := by
+    dsimp only [p0, accPtr]
+    rw [hSpecs0]
+    decide
+  have hTot0 : totalAccsBytes (txAccSpecs c0 metas []) = 10344 := by
+    rw [hSpecs0]
+    have hAdd : (8 + ABI.accStrideRoundAdd).toNat = 10351 := by decide
+    have hStr : ((8 + ABI.accStrideRoundAdd) &&& ABI.align8Mask).toNat = 10344 := by
+      rw [align8Mask_toNat, hAdd]
+    change ((8 + ABI.accStrideRoundAdd) &&& ABI.align8Mask).toNat + 0 = 10344
+    rw [hStr]
+  have hValid0 : ValidSerializedInput sPre
+      ACC_MEM_LO (txAccSpecs c0 metas []) (UInt64.ofNat ByteArray.empty.size) :=
+    serializeTx_valid_input c0 metas [] ByteArray.empty progId (by decide)
+      (by intro m hm
+          have : m = { key := k, isWritable := true } := by simpa [metas] using hm
+          subst this
+          decide)
+      (by rw [hTot0]
+          decide)
+  have hLen0 : 0 < (txAccSpecs c0 metas []).length := by
+    rw [hSpecs0]
+    decide
+  have hSlot0 := hValid0.slotsValid 0 hLen0
+  have hSlot0F : (txAccSpecs c0 metas [])[0]'hLen0 =
+      { isDup := false, dupIdx := ABI.nonDupMarker, isSigner := 0, isWritable := 1,
+        isExecutable := 0, key := k, owner := progId, lamports := 1000, dataLen := 8 } := by
+    simp [hSpecs0]
+  simp only [ValidAccSlot, hSlot0F, Bool.false_eq_true, ↓reduceIte] at hSlot0
+  have hOwnPre : readPubkey sPre (AccountView.ownerPtr p0) = progId := hSlot0.2.2.2.2.2.1
+  dsimp only [sPost, c1, sNext, pNext]
+  generalize hsPre : sPre = sv0 at hOwnPre
+  let sLam := sv0.writeU64 (p0 + ABI.accLamportsOffset) 0
+  let sPostV := sLam.writeU32 (AccountView.dataPtr p0) 0xDEADBEEF
+  have hOwnNW : (AccountView.ownerPtr p0).toNat + 32 ≤ 2 ^ 64 := by
+    rw [hP0Eq]
+    unfold AccountView.ownerPtr
+    decide
+  have hDataNW : (AccountView.dataPtr p0).toNat + 4 ≤ 2 ^ 64 := by
+    rw [hP0Eq]
+    unfold AccountView.dataPtr
+    decide
+  have hLamNW : (p0 + ABI.accLamportsOffset).toNat + 8 ≤ 2 ^ 64 := by
+    rw [hP0Eq]
+    decide
+  have hOwnPost : readPubkey sPostV (AccountView.ownerPtr p0) = progId := by
+    have hEqPre : readPubkey sPostV (AccountView.ownerPtr p0) =
+        readPubkey sv0 (AccountView.ownerPtr p0) := by
+      apply readPubkey_eq_of_memEqRange hOwnNW
+      intro x hx
+      rw [show sPostV.mem x = sLam.mem x from
+        mem_writeU32_outside sLam (AccountView.dataPtr p0) x 0xDEADBEEF hDataNW
+          (fun hin => by
+            rw [hP0Eq] at hx hin
+            unfold AccountView.ownerPtr ABI.accOwnerOffset inSpan at hx
+            unfold AccountView.dataPtr ABI.accDataOffset inSpan at hin
+            have h40 : (ACC_MEM_LO + 8 + 40).toNat = ACC_MEM_LO.toNat + 48 := by decide
+            have h88 : (ACC_MEM_LO + 8 + 88).toNat = ACC_MEM_LO.toNat + 96 := by decide
+            have h32 : (32 : UInt64).toNat = 32 := rfl
+            have h4 : (4 : UInt64).toNat = 4 := rfl
+            omega)]
+      exact mem_writeU64_outside_span sv0 (p0 + ABI.accLamportsOffset) x 0 hLamNW
+        (fun hin => by
+          rw [hP0Eq] at hx hin
+          unfold AccountView.ownerPtr ABI.accOwnerOffset inSpan at hx
+          unfold ABI.accLamportsOffset inSpan at hin
+          have h40 : (ACC_MEM_LO + 8 + 40).toNat = ACC_MEM_LO.toNat + 48 := by decide
+          have h72 : (ACC_MEM_LO + 8 + 72).toNat = ACC_MEM_LO.toNat + 80 := by decide
+          have h32 : (32 : UInt64).toNat = 32 := rfl
+          have h8 : (8 : UInt64).toNat = 8 := rfl
+          omega)
+    rw [hEqPre]
+    exact hOwnPre
+  have hMagicPost : sPostV.readU32 (AccountView.dataPtr p0) = 0xDEADBEEF :=
+    readU32_writeU32_same sLam (AccountView.dataPtr p0) 0xDEADBEEF
+  have hLamZero : sPostV.readU64 (p0 + ABI.accLamportsOffset) = 0 := by
+    have hEqRange : sPostV.readU64 (p0 + ABI.accLamportsOffset) =
+        sLam.readU64 (p0 + ABI.accLamportsOffset) := by
+      apply readU64_eq_of_memEqRange hLamNW
+      intro x hx
+      apply mem_writeU32_outside sLam (AccountView.dataPtr p0) x 0xDEADBEEF hDataNW
+      intro hin
+      rw [hP0Eq] at hx hin
+      unfold ABI.accLamportsOffset inSpan at hx
+      unfold AccountView.dataPtr ABI.accDataOffset inSpan at hin
+      have h72 : (ACC_MEM_LO + 8 + 72).toNat = ACC_MEM_LO.toNat + 80 := by decide
+      have h88 : (ACC_MEM_LO + 8 + 88).toNat = ACC_MEM_LO.toNat + 96 := by decide
+      have h8 : (8 : UInt64).toNat = 8 := rfl
+      have h4 : (4 : UInt64).toNat = 4 := rfl
+      omega
+    rw [hEqRange]
+    exact SvmState.readU64_writeU64_same sv0 (p0 + ABI.accLamportsOffset) 0
+  have hRes := commitTx_reaped_reserializes_empty c0 k sPostV progId hLamZero
+  exact ⟨hOwnPost, hMagicPost, hRes⟩
 
 end LeanSVM.Verify

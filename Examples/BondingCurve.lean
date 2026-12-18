@@ -335,6 +335,8 @@ theorem entrypoint_initCurve_commit_wire
     (bounds : AgaveTxBounds c metas signers ix)
     (nodup : (metas.map TxAccMeta.key).Nodup)
     (room : 1 ≤ ix.size) (opcode : byteArrayRead ix 0 = 0)
+    (hCurveLam : ∀ h0 : 0 < metas.length, (c.acctOrEmpty (metas[0]'h0).key).lamports ≠ 0)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0)
     (exec : executeChainTxn c progId entrypoint metas signers ix = c')
     (changed : c' ≠ c) :
     let b := TxCommitFrame.AgaveConstructiveStep.ofBounds (progId := progId) bounds nodup
@@ -452,6 +454,7 @@ theorem entrypoint_initCurve_commit_wire
   have fit56 : 56 + 8 ≤ (wire.slots.acct curveSlot).data.size := by omega
   have fit64 : 64 + 8 ≤ (wire.slots.acct curveSlot).data.size := by omega
   have fit88 : 88 + 8 ≤ (wire.slots.acct curveSlot).data.size := by omega
+  have hLam0 : (wire.slots.acct curveSlot).lamports ≠ 0 := hCurveLam (by omega)
   refine ⟨h2, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · change c'.accts (b.key curveSlot) = some (c'.acctOrEmpty (b.key curveSlot))
     svm_commit_wire with wire
@@ -476,6 +479,7 @@ theorem entrypoint_initCurve_commit_wire
   · change (c'.acctOrEmpty (b.key curveSlot)).lamports = (b.acct curveSlot).lamports
     svm_commit_wire with wire
   · intro key clean notNew
+    have hKeyLive := hLive key
     svm_commit_wire with wire
 
 private theorem tokenBurn_stackSp {tp a m auth amt : AccountView} {s t : SvmState}

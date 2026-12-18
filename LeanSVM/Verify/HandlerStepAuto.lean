@@ -1630,7 +1630,10 @@ private def cellPrefix (pid : Pubkey) : WireSlotTable 1 where
 the committed record back with `svm_read_frame`. -/
 private theorem prefix_touchCell {tx : WireInput} {v : Fin 1 → AccountView} {s t : SvmState} {src q : UInt64}
     (bounds : tx.Bounds) (parse : parseAccountsPrefix (cellPrefix tx.pid) ACC_MEM_LO tx.pre = .ok v s)
-    (run : touchCell (AccountView.dataPtr (v 0)) src s = .ok q t) :
+    (run : touchCell (AccountView.dataPtr (v 0)) src s = .ok q t)
+    (slotLive : (tx.chain.acctOrEmpty (accKey s (v 0))).lamports ≠ 0)
+    (cleanLive : ∀ key ≠ accKey s (v 0), metaIsWritable tx.metas key = true →
+      ∀ a, tx.chain.accts key = some a → a.lamports ≠ 0) :
     (Cell.readBytes ((tx.commit t).acctOrEmpty (accKey s (v 0))).data).spare =
         (Cell.read s (AccountView.dataPtr (v 0))).spare ∧
       (Cell.readBytes ((tx.commit t).acctOrEmpty (accKey s (v 0))).data).flag = 7 ∧
@@ -1653,7 +1656,11 @@ private theorem prefix_touchCell {tx : WireInput} {v : Fin 1 → AccountView} {s
       w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size)
     have post : PrefixCommitPost w ((([0] : List (Fin 1)) : PrefixDirty w)) t :=
       .ofMemStackOr (dirty := ((([0] : List (Fin 1)) : PrefixDirty w))) w
-      (frame.weaken fun x hx => hx.elim (amountDirty x) (flagDirty x))
+        (frame.weaken fun x hx => hx.elim (amountDirty x) (flagDirty x))
+        (fun i _ => by
+          rw [Subsingleton.elim i 0, ← w.acctOrEmpty_pre 0]
+          exact slotLive)
+        (fun key clean hw a ha => cleanLive key (fun e => clean (e ▸ List.mem_singleton_self _)) hw a ha)
     have read : Cell.readBytes ((tx.commit t).acctOrEmpty (w.b.key 0)).data =
         Cell.read t (w.b.dataPtr (0 : Fin 1).val) :=
       post.ownedStruct own (svm_codec Cell) fit
@@ -1697,7 +1704,10 @@ example {tx : WireInput} {v : Fin 1 → AccountView} {s t : SvmState} {src q : U
 /-- The same prefix proof with no stack budget at all: neither `w.room` nor any other `StackRoom`. -/
 private theorem prefix_touchCell_bare {tx : WireInput} {v : Fin 1 → AccountView} {s t : SvmState} {src q : UInt64}
     (bounds : tx.Bounds) (parse : parseAccountsPrefix (cellPrefix tx.pid) ACC_MEM_LO tx.pre = .ok v s)
-    (run : touchCell (AccountView.dataPtr (v 0)) src s = .ok q t) :
+    (run : touchCell (AccountView.dataPtr (v 0)) src s = .ok q t)
+    (slotLive : (tx.chain.acctOrEmpty (accKey s (v 0))).lamports ≠ 0)
+    (cleanLive : ∀ key ≠ accKey s (v 0), metaIsWritable tx.metas key = true →
+      ∀ a, tx.chain.accts key = some a → a.lamports ≠ 0) :
     (Cell.readBytes ((tx.commit t).acctOrEmpty (accKey s (v 0))).data).spare =
         (Cell.read s (AccountView.dataPtr (v 0))).spare ∧
       (Cell.readBytes ((tx.commit t).acctOrEmpty (accKey s (v 0))).data).flag = 7 ∧
@@ -1719,7 +1729,11 @@ private theorem prefix_touchCell_bare {tx : WireInput} {v : Fin 1 → AccountVie
       w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size)
     have post : PrefixCommitPost w ((([0] : List (Fin 1)) : PrefixDirty w)) t :=
       .ofMemStackOr (dirty := ((([0] : List (Fin 1)) : PrefixDirty w))) w
-      (frame.weaken fun x hx => hx.elim (amountDirty x) (flagDirty x))
+        (frame.weaken fun x hx => hx.elim (amountDirty x) (flagDirty x))
+        (fun i _ => by
+          rw [Subsingleton.elim i 0, ← w.acctOrEmpty_pre 0]
+          exact slotLive)
+        (fun key clean hw a ha => cleanLive key (fun e => clean (e ▸ List.mem_singleton_self _)) hw a ha)
     have read : Cell.readBytes ((tx.commit t).acctOrEmpty (w.b.key 0)).data =
         Cell.read t (w.b.dataPtr (0 : Fin 1).val) :=
       post.ownedStruct own (svm_codec Cell) fit
@@ -1754,7 +1768,10 @@ private theorem touchCell_chain {p src q : UInt64} {s t : SvmState} {n : Nat}
 /-- Instantiate it at a prefix slot: the footprint lifts through `dirty_of_field` to the commit. -/
 example {tx : WireInput} {v : Fin 1 → AccountView} {s t : SvmState} {src q : UInt64}
     (bounds : tx.Bounds) (parse : parseAccountsPrefix (cellPrefix tx.pid) ACC_MEM_LO tx.pre = .ok v s)
-    (run : touchCell (AccountView.dataPtr (v 0)) src s = .ok q t) :
+    (run : touchCell (AccountView.dataPtr (v 0)) src s = .ok q t)
+    (slotLive : (tx.chain.acctOrEmpty (accKey s (v 0))).lamports ≠ 0)
+    (cleanLive : ∀ key ≠ accKey s (v 0), metaIsWritable tx.metas key = true →
+      ∀ a, tx.chain.accts key = some a → a.lamports ≠ 0) :
     ((tx.commit t).acctOrEmpty (accKey s (v 0))).lamports = (tx.chain.acctOrEmpty (accKey s (v 0))).lamports ∧
       t.readU32 (AccountView.dataPtr (v 0) + Cell.spareOff) =
         s.readU32 (AccountView.dataPtr (v 0) + Cell.spareOff) := by
@@ -1772,7 +1789,11 @@ example {tx : WireInput} {v : Fin 1 → AccountView} {s t : SvmState} {src q : U
     w.dirty_of_field List.mem_cons_self (Nat.le_trans (by decide) size)
   have post : PrefixCommitPost w ((([0] : List (Fin 1)) : PrefixDirty w)) t :=
     .ofMemStackOr (dirty := ((([0] : List (Fin 1)) : PrefixDirty w))) w
-    (frame.weaken fun x hx => hx.elim (amountDirty x) (flagDirty x))
+      (frame.weaken fun x hx => hx.elim (amountDirty x) (flagDirty x))
+      (fun i _ => by
+        rw [Subsingleton.elim i 0, ← w.acctOrEmpty_pre 0]
+        exact slotLive)
+      (fun key clean hw a ha => cleanLive key (fun e => clean (e ▸ List.mem_singleton_self _)) hw a ha)
   exact ⟨(post.owned own).lamports, raw⟩
 
 end PrefixCompose

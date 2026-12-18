@@ -702,6 +702,7 @@ private theorem readPubkey_eq_of_prefix64 {s1 s2 : SvmState} {base : Ptr} {off :
 theorem commitTx_token_slot_core {c metas signers ix progId sPost}
     (hB : AgaveTxBounds c metas signers ix) (S : CpiWritableSlot c metas signers)
     (hSz165 : 165 ≤ S.acct.data.size) (hMeta : TokenSlotMetaPreserved c metas signers ix progId sPost S.idx)
+    (hLamNz : sPost.readU64 (S.ptr + ABI.accLamportsOffset) ≠ 0)
     {newAmt : UInt64} (hAmtPost : sPost.readU64 (AccountView.dataPtr S.ptr + 64) = newAmt) :
     ∃ a', (commitTx c metas signers sPost).accts S.key = some a' ∧
       a'.owner = S.acct.owner ∧ a'.data.size = S.acct.data.size ∧
@@ -709,7 +710,7 @@ theorem commitTx_token_slot_core {c metas signers ix progId sPost}
       a'.splState = S.acct.splState ∧ a'.splAmount = newAmt := by
   obtain ⟨a', hC, hOwn, hSz, _, hB1, _, _, hU64, hPk⟩ :=
     commitTx_writable_slot_read c metas signers ix progId sPost S.key S.acct
-      hB S.hGet S.idx S.hLt rfl S.hNd S.hWrt hMeta.ownUnch hMeta.lenUnch
+      hB S.hGet S.idx S.hLt rfl S.hNd S.hWrt hLamNz hMeta.ownUnch hMeta.lenUnch
   obtain ⟨hPHi, hPD⟩ := slot_bounds (progId := progId) hB S
   dsimp only [CpiWritableSlot.ptr] at hPHi hPD
   refine ⟨a', hC, hOwn, hSz, ?_, ?_, ?_, ?_⟩
@@ -728,6 +729,7 @@ theorem commitTx_token_slot_core {c metas signers ix progId sPost}
 theorem commitTx_mint_slot_core {c metas signers ix progId sPost}
     (hB : AgaveTxBounds c metas signers ix) (S : CpiWritableSlot c metas signers)
     (hSz82 : 82 ≤ S.acct.data.size) (hMeta : MintSlotMetaPreserved c metas signers ix progId sPost S.idx)
+    (hLamNz : sPost.readU64 (S.ptr + ABI.accLamportsOffset) ≠ 0)
     {newSupply : UInt64} (hSupPost : sPost.readU64 (AccountView.dataPtr S.ptr + 36) = newSupply) :
     ∃ m', (commitTx c metas signers sPost).accts S.key = some m' ∧
       m'.owner = S.acct.owner ∧ m'.data.size = S.acct.data.size ∧
@@ -736,7 +738,7 @@ theorem commitTx_mint_slot_core {c metas signers ix progId sPost}
       byteArrayReadU64 m'.data 36 = newSupply := by
   obtain ⟨m', hC, hOwn, hSz, _, hB1, _, _, hU64, _⟩ :=
     commitTx_writable_slot_read c metas signers ix progId sPost S.key S.acct
-      hB S.hGet S.idx S.hLt rfl S.hNd S.hWrt hMeta.ownUnch hMeta.lenUnch
+      hB S.hGet S.idx S.hLt rfl S.hNd S.hWrt hLamNz hMeta.ownUnch hMeta.lenUnch
   refine ⟨m', hC, hOwn, hSz, ?_, ?_, ?_⟩
   · rw [hB1 44 (by omega), show (UInt64.ofNat 44) = (44 : UInt64) from rfl, hMeta.decUnch]
     exact slot_readU8 hB S 44 (by omega)

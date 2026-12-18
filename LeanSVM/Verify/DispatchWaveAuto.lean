@@ -93,20 +93,23 @@ theorem dispatch_inv_trace {Inv : Chain → Prop} (h : TxPreserves progId (prog 
 /-! ### 2. `FieldUnchanged` & `FieldFrameAcrossOps` -/
 /-- Account `k` keeps its owner, its data size and every byte of the field `f` from `c` to `c'`. -/
 def FieldUnchanged (k : Pubkey) (f : FieldSpan) (c c' : Chain) : Prop :=
-  ∀ a, c.accts k = some a → ∃ a', c'.accts k = some a' ∧ a'.owner = a.owner ∧ a'.data.size = a.data.size ∧
-    ∀ i, f.off.toNat ≤ i → i < f.endNat → byteArrayRead a'.data i = byteArrayRead a.data i
+  ∀ a, c.accts k = some a → a.lamports ≠ 0 →
+    ∃ a', c'.accts k = some a' ∧ a'.lamports ≠ 0 ∧ a'.owner = a.owner ∧ a'.data.size = a.data.size ∧
+      ∀ i, f.off.toNat ≤ i → i < f.endNat → byteArrayRead a'.data i = byteArrayRead a.data i
 namespace FieldUnchanged
-theorem refl : FieldUnchanged k f c c := fun _ h => ⟨_, h, rfl, rfl, fun _ _ _ => rfl⟩
-theorem trans (h1 : FieldUnchanged k f c1 c2) (h2 : FieldUnchanged k f c2 c3) : FieldUnchanged k f c1 c3 := fun a hA =>
-  have ⟨a1, hA1, hO1, hS1, hB1⟩ := h1 a hA
-  have ⟨a2, hA2, hO2, hS2, hB2⟩ := h2 a1 hA1
-  ⟨a2, hA2, hO2.trans hO1, hS2.trans hS1, fun i hl hu => (hB2 i hl hu).trans (hB1 i hl hu)⟩
-theorem of_accts_eq (h : c2.accts = c1.accts) : FieldUnchanged k f c1 c2 := fun a g => h ▸ refl a (h ▸ g)
+theorem refl : FieldUnchanged k f c c := fun _ h hLam => ⟨_, h, hLam, rfl, rfl, fun _ _ _ => rfl⟩
+theorem trans (h1 : FieldUnchanged k f c1 c2) (h2 : FieldUnchanged k f c2 c3) : FieldUnchanged k f c1 c3 :=
+  fun a hA hLam =>
+    have ⟨a1, hA1, hL1, hO1, hS1, hB1⟩ := h1 a hA hLam
+    have ⟨a2, hA2, hL2, hO2, hS2, hB2⟩ := h2 a1 hA1 hL1
+    ⟨a2, hA2, hL2, hO2.trans hO1, hS2.trans hS1, fun i hl hu => (hB2 i hl hu).trans (hB1 i hl hu)⟩
+theorem of_accts_eq (h : c2.accts = c1.accts) : FieldUnchanged k f c1 c2 := fun a g hLam => h ▸ refl a (h ▸ g) hLam
 /-- A `u64` inside the field reads back identically. -/
 theorem readU64 (h : FieldUnchanged k f c1 c2) {a a' : ChainAcct} (hA : c1.accts k = some a)
-    (hA' : c2.accts k = some a') {off : Nat} (hLo : f.off.toNat ≤ off) (hHi : off + 8 ≤ f.endNat) :
+    (hA' : c2.accts k = some a') (hLam : a.lamports ≠ 0) {off : Nat}
+    (hLo : f.off.toNat ≤ off) (hHi : off + 8 ≤ f.endNat) :
     byteArrayReadU64 a'.data off = byteArrayReadU64 a.data off := by
-  obtain ⟨a2, hA2, _, _, hBy⟩ := h a hA
+  obtain ⟨a2, hA2, _, _, _, hBy⟩ := h a hA hLam
   cases hA'.symm.trans hA2
   exact byteArrayReadU64_eq_of_bytes fun i hi => hBy (off + i) (by omega) (by omega)
 end FieldUnchanged
@@ -121,6 +124,7 @@ theorem FieldFrameAcrossOps.trace (h : FieldFrameAcrossOps progId prog k f write
     (hTick : ∀ c1 c2, Inv c1 → c1.slot.toNat ≤ c2.slot.toNat → c2.accts = c1.accts → Inv c2)
     (hExt : ∀ e c1 c2, Inv c1 → e ≠ progId → AgaveExternalIxStep e isOffCurve isProgPda allowedSigners c1 c2 → Inv c2)
     (hInit : Inv c0) {a0 : ChainAcct} (hA : c0.accts k = some a0) (hOwn : a0.owner = progId)
+    (hLam0 : a0.lamports ≠ 0)
     (hTr : ProgramAgaveTrace progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas guard c0 cN) :
     FieldUnchanged k f c0 cN :=
   (dispatch_inv_trace (Inv := fun c => Inv c ∧ FieldUnchanged k f c0 c)
@@ -128,16 +132,23 @@ theorem FieldFrameAcrossOps.trace (h : FieldFrameAcrossOps progId prog k f write
       hI.2.trans (if hw : ixOpcode ix ∈ writers then hGate c metas sg ix hCpi sPost hw hB hPol hRun hI.1
         else h c metas sg ix hCpi sPost hw hB hPol hRun)⟩)
     (fun c1 c2 hI hSlot hAcc => ⟨hTick c1 c2 hI.1 hSlot hAcc, hI.2.trans (.of_accts_eq hAcc)⟩)
-    (fun e c1 c2 hI hNe hE => ⟨hExt e c1 c2 hI.1 hNe hE, hI.2.trans fun _ hA1 =>
-      have ⟨_, hA1', hO1, _⟩ := hI.2 a0 hA
-      have ⟨_, _, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hE hA1' (hO1.trans hOwn)
-      Option.some.inj (hA1'.symm.trans hA1) ▸ ⟨_, hPost, rfl, rfl, fun _ _ _ => rfl⟩⟩) ⟨hInit, .refl⟩ hTr).2
+    (fun e c1 c2 hI hNe hE => ⟨hExt e c1 c2 hI.1 hNe hE, hI.2.trans fun _ hA1 _ =>
+      have ⟨a1', hA1', hL1', hO1, _⟩ := hI.2 a0 hA hLam0
+      have ⟨lam', hMono, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hE hA1' (hO1.trans hOwn)
+      Option.some.inj (hA1'.symm.trans hA1) ▸
+        ⟨{ a1' with lamports := lam' }, hPost,
+          fun h0 => hL1' (UInt64.toBitVec_inj.mp (BitVec.eq_of_toNat_eq (by
+            dsimp only at h0
+            rw [h0] at hMono
+            exact Nat.eq_zero_of_le_zero hMono))),
+          rfl, rfl, fun _ _ _ => rfl⟩⟩)
+    ⟨hInit, .refl⟩ hTr).2
 /-! ### 3. `commitTx` Readback Bridges -/
-/-- The footprint `W` misses the owner/length header and the field `f` of every slot of `k`. -/
+/-- The footprint `W` misses the header (`owner`/`lamports`/`dataLen`) and the field `f` of every slot of `k`. -/
 abbrev FieldAvoids (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (k : Pubkey) (f : FieldSpan)
     (W : Ptr → Prop) : Prop :=
   ∀ (j : Nat) (hj : j < metas.length), ((txAccSpecs c metas signers)[j]'(specIdxLt hj)).isDup = false →
-    (metas[j]'hj).key = k → (∀ x, inSlotOwnerDataLen (slotBasePtr c metas signers j) x → ¬ W x) ∧
+    (metas[j]'hj).key = k → (∀ x, inSpanNat (slotBasePtr c metas signers j + 40) 48 x → ¬ W x) ∧
     ∀ i, f.off.toNat ≤ i → i < f.endNat → ¬ W (slotDataPtr c metas signers j + UInt64.ofNat i)
 /-- Account memory outside `W` survives a `StepFrame` from the serialized pre-state. -/
 private theorem stepFrame_acc_mem (hFr : StepFrame W n (serializeTxWithCpi c metas signers ix progId hCpi) sPost)
@@ -148,16 +159,83 @@ private theorem stepFrame_acc_mem (hFr : StepFrame W n (serializeTxWithCpi c met
 /-- **Untouched-field commit readback** from a `StepFrame` whose footprint avoids the field. -/
 theorem commit_readback_untouched_field (f : FieldSpan) (hB : AgaveTxBounds c metas signers ix)
     (hFr : StepFrame W n (serializeTxWithCpi c metas signers ix progId hCpi) sPost)
-    (hAvoid : FieldAvoids c metas signers k f W) : FieldUnchanged k f c (commitTx c metas signers sPost) := fun a hA =>
+    (hAvoid : FieldAvoids c metas signers k f W) :
+    FieldUnchanged k f c (commitTx c metas signers sPost) := by
+  intro a hA hLam
+  have hLamPost : ∀ (j : Nat) (hj : j < metas.length), (metas[j]'hj).key = k →
+      ((txAccSpecs c metas signers)[j]'(specIdxLt hj)).isDup = false →
+      metaIsWritable metas k = true →
+      sPost.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) ≠ 0 := by
+    intro j hj hkj hnd _
+    have hI := serializeTx_slot_info c metas signers ix progId hB hj hnd
+    have hOr : c.acctOrEmpty (metas[j]'hj).key = a := by
+      unfold Chain.acctOrEmpty
+      rw [hkj, hA]
+    have hNW := hI.2.1
+    rw [hOr] at hNW
+    have h40 : (40 : UInt64).toNat = 40 := rfl
+    have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    have hAccLo := hI.1
+    have hP40 := u64_add_toNat_noWrap (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) j) (b := 40) (by omega)
+    rw [h40] at hP40
+    have hP72 := u64_add_toNat_noWrap
+      (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) j) (b := ABI.accLamportsOffset) (by
+        rw [h72]
+        omega)
+    rw [h72] at hP72
+    have hEq := readU64_eq_of_memEqRange
+      (s1 := sPost) (s2 := serializeTxWithCpi c metas signers ix progId hCpi)
+      (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) (by omega) fun x hx => by
+        unfold inSpan at hx
+        exact stepFrame_acc_mem hFr x (by omega) ((hAvoid j hj hnd hkj).1 x (by
+          change inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + 40) 48 x
+          unfold inSpanNat
+          omega))
+    rw [hEq, serializeTxWithCpi_readU64]
+    have hPre := hI.2.2.2.2.2.1
+    rw [hkj] at hPre
+    simpa [Chain.acctOrEmpty, hA, hPre] using hLam
   have ⟨a', h1, hO, hSz, _, hBy⟩ := commitTx_preserves_frozen_bytes_of_mem_agree c metas signers ix progId
-    hCpi sPost W k a (fun i => f.off.toNat ≤ i ∧ i < f.endNat) hB hA (stepFrame_acc_mem hFr) fun j hj hnd hk =>
-      ⟨(hAvoid j hj hnd hk).1, fun i _ hi => (hAvoid j hj hnd hk).2 i hi.1 hi.2⟩
-  ⟨a', h1, hO, hSz, fun i hl hu => hBy i ⟨hl, hu⟩⟩
+    hCpi sPost W k a (fun i => f.off.toNat ≤ i ∧ i < f.endNat) hB hA hLamPost (stepFrame_acc_mem hFr)
+    fun j hj hnd hk =>
+      ⟨fun x hx => (hAvoid j hj hnd hk).1 x (by
+          have hI := serializeTx_slot_info c metas signers ix progId hB hj hnd
+          have hOr : c.acctOrEmpty (metas[j]'hj).key = a := by
+            unfold Chain.acctOrEmpty
+            rw [hk, hA]
+          have hNW := hI.2.1
+          rw [hOr] at hNW
+          have h40 : (40 : UInt64).toNat = 40 := rfl
+          have h80 : (80 : UInt64).toNat = 80 := rfl
+          have hP40 := u64_add_toNat_noWrap (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) j) (b := 40) (by omega)
+          have hP80 := u64_add_toNat_noWrap (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) j) (b := 80) (by omega)
+          rw [h40] at hP40
+          rw [h80] at hP80
+          change inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + 40) 48 x
+          unfold inSlotOwnerDataLen at hx
+          unfold inSpanNat at hx ⊢
+          rcases hx with hOw | hDL
+          · omega
+          · omega),
+       fun i _ hi => (hAvoid j hj hnd hk).2 i hi.1 hi.2⟩
+  have hLam' : a'.lamports ≠ 0 := by
+    by_cases hWrt : metaIsWritable metas k = true
+    · obtain ⟨j, hj, hkj, hnd, _⟩ := commitTx_writable_slot c metas signers sPost hWrt
+      have hLA := commitTx_acctOrEmpty_writable_lamports c metas signers sPost hWrt hj hkj hnd
+      simp only [Chain.acctOrEmpty, h1] at hLA
+      rw [hLA]
+      exact hLamPost j hj hkj hnd hWrt
+    · rw [commitTx_readOnly_eq c metas signers sPost (Bool.eq_false_iff.mpr hWrt), hA] at h1
+      cases h1
+      exact hLam
+  exact ⟨a', h1, hLam', hO, hSz, fun i hl hu => hBy i ⟨hl, hu⟩⟩
 /-- **Updated-`u64` commit readback**: a writable non-duplicate slot commits the post-state memory word. -/
 theorem commit_readback_updated_u64 {a : ChainAcct} {j off : Nat} (hB : AgaveTxBounds c metas signers ix)
     (hFr : StepFrame W n (serializeTxWithCpi c metas signers ix progId hCpi) sPost)
     (hOld : c.accts k = some a) (hj : j < metas.length) (hk : (metas[j]'hj).key = k)
     (hnd : ((txAccSpecs c metas signers)[j]'(specIdxLt hj)).isDup = false) (hWrt : metaIsWritable metas k = true)
+    (hLamNz : sPost.readU64 (slotBasePtr c metas signers j + ABI.accLamportsOffset) ≠ 0)
     (hFit : off + 8 ≤ a.data.size) (hHdr : ∀ x, inSlotOwnerDataLen (slotBasePtr c metas signers j) x → ¬ W x) :
     ∃ a', (commitTx c metas signers sPost).accts k = some a' ∧ a'.owner = a.owner ∧ a'.data.size = a.data.size ∧
       byteArrayReadU64 a'.data off = sPost.readU64 (slotDataPtr c metas signers j + UInt64.ofNat off) := by
@@ -167,7 +245,7 @@ theorem commit_readback_updated_u64 {a : ChainAcct} {j off : Nat} (hB : AgaveTxB
     stepFrame_acc_mem hFr x (inSlotHeaderOrData_ge_accLo hI.1 hI.2.1
       (hx.elim Or.inl fun h => Or.inr (Or.inl h))) (hHdr x hx)
   obtain ⟨a', h1, hO, hSz, _, _, _, _, h64, _⟩ := commitTx_writable_slot_read c metas signers ix progId
-    sPost k a hB hOld j hj hk hnd hWrt (fun x hx => hMem x (Or.inl hx)) (fun x hx => hMem x (Or.inr hx))
+    sPost k a hB hOld j hj hk hnd hWrt hLamNz (fun x hx => hMem x (Or.inl hx)) (fun x hx => hMem x (Or.inr hx))
   exact ⟨a', h1, hO, hSz, h64 off hFit⟩
 /-- Finite-key account sum `∑ k ∈ keys, val (c.acctOrEmpty k)`. -/
 abbrev acctSum (val : ChainAcct → Nat) (keys : List Pubkey) (c : Chain) := sumListMap (val <| c.acctOrEmpty ·) keys
@@ -336,11 +414,11 @@ private theorem spec0_nonDup : ∀ {metas : List TxAccMeta} (h0 : 0 < metas.leng
 private theorem slot0_store_avoids (hB : AgaveTxBounds c metas signers ix) {j : Nat} (hj : j < metas.length)
     (hnd : ((txAccSpecs c metas signers)[j]'(specIdxLt hj)).isDup = false) {o : UInt64} (ho : o.toNat ≤ 8)
     (hjo : j = 0 → o.toNat = 8) :
-    (∀ x, inSlotOwnerDataLen (slotBasePtr c metas signers j) x → ¬ WSpan (slotDataPtr c metas signers 0 + o) 8 x) ∧
+    (∀ x, inSpanNat (slotBasePtr c metas signers j + 40) 48 x → ¬ WSpan (slotDataPtr c metas signers 0 + o) 8 x) ∧
     ∀ i, (0 : UInt64).toNat ≤ i → i < FieldSpan.endNat ⟨0, 8⟩ →
       ¬ WSpan (slotDataPtr c metas signers 0 + o) 8 (slotDataPtr c metas signers j + UInt64.ofNat i) := by
   have h0 : 0 < metas.length := Nat.lt_of_le_of_lt (Nat.zero_le j) hj
-  have : ABI.maxPermittedDataIncrease.toNat = 10240 ∧ (40 : UInt64).toNat = 40 ∧ (80 : UInt64).toNat = 80 := by decide
+  have : ABI.maxPermittedDataIncrease.toNat = 10240 ∧ (40 : UInt64).toNat = 40 := by decide
   have hI0 := (serializeTx_slot_info c metas signers ix Pubkey.zero hB h0 (spec0_nonDup h0)).2.1
   have hIj := (serializeTx_slot_info c metas signers ix Pubkey.zero hB hj hnd).2.1
   have hSep : j ≠ 0 → _ := fun hne =>
@@ -351,23 +429,22 @@ private theorem slot0_store_avoids (hB : AgaveTxBounds c metas signers ix) {j : 
     fun h => hSep (Nat.ne_of_gt h)
   have hD := And.intro (dataPtr_toNat_of_lt (a := p 0) (by omega)) (dataPtr_toNat_of_lt (a := p j) (by omega))
   have hW := u64_add_toNat_noWrap (a := AccountView.dataPtr (p 0)) (b := o) (by omega)
-  have hH := And.intro (u64_add_toNat_noWrap (a := p j) (b := 40) (by omega))
-    (u64_add_toNat_noWrap (a := p j) (b := 80) (by omega))
+  have hH := u64_add_toNat_noWrap (a := p j) (b := 40) (by omega)
   refine ⟨fun x hx hw => ?_, fun i _ hi hw => ?_⟩
-  · simp only [WSpan, inSlotOwnerDataLen, inSpanNat] at hx hw
+  · simp only [WSpan, inSpanNat] at hx hw
     omega
   · have hi : i < 8 := hi
     have hN := UInt64.toNat_ofNat_of_lt' (Nat.lt_trans hi (by decide))
     have hJ := u64_add_toNat_noWrap (a := AccountView.dataPtr (p j)) (b := UInt64.ofNat i) (by omega)
     unfold WSpan at hw
     omega
-/-- `k` is a program-owned account whose balance word `[0, 8)` is nonzero: the non-bankrupt trace invariant. -/
+/-- `k` is a live program-owned account whose balance word `[0, 8)` is nonzero: the non-bankrupt trace invariant. -/
 private def Solvent (progId k : Pubkey) (c : Chain) : Prop :=
-  ∃ a, c.accts k = some a ∧ a.owner = progId ∧ 8 ≤ a.data.size ∧ byteArrayReadU64 a.data 0 ≠ 0
+  ∃ a, c.accts k = some a ∧ a.owner = progId ∧ a.lamports ≠ 0 ∧ 8 ≤ a.data.size ∧ byteArrayReadU64 a.data 0 ≠ 0
 private theorem Solvent.frame (h : Solvent progId k c) (u : FieldUnchanged k ⟨0, 8⟩ c c') : Solvent progId k c' :=
-  have ⟨_, hA, hO, hSz, hNz⟩ := h
-  have ⟨a', hA', hO', hS', _⟩ := u _ hA
-  ⟨a', hA', hO'.trans hO, hS' ▸ hSz, (u.readU64 hA hA' (off := 0) (by decide) (by decide)) ▸ hNz⟩
+  have ⟨_, hA, hO, hLam, hSz, hNz⟩ := h
+  have ⟨a', hA', hLam', hO', hS', _⟩ := u _ hA hLam
+  ⟨a', hA', hO'.trans hO, hLam', hS' ▸ hSz, (u.readU64 hA hA' hLam (off := 0) (by decide) (by decide)) ▸ hNz⟩
 /-- Opcode 1 fixes the balance word of EVERY account although it stores into `[8, 16)` of the same account.
     `svm_field_unchanged` regression: it skips the older `True`-footprint frame without a `FieldAvoids` to pick
     the concrete `WSpan` store frame. -/
@@ -383,7 +460,7 @@ private theorem stamp_safe (progId k : Pubkey) :
     serialized balance is the nonzero chain balance, so the bankruptcy guard rejects). -/
 private theorem reset_gated (progId k : Pubkey) : BranchPreserves progId (entryArg mockArg) 3 hReset
     (fun _ c c' => Solvent progId k c → FieldUnchanged k ⟨0, 8⟩ c c') := by
-  intro c metas signers ix hCpi sPost _ hB _ hRun ⟨a, hA, _, hSz, hNz⟩
+  intro c metas signers ix hCpi sPost _ hB _ hRun ⟨a, hA, _, _, hSz, hNz⟩
   obtain ⟨hZero, hSt⟩ := hReset_run hRun
   refine commit_readback_untouched_field _ hB (StepFrame.of_storeU64 hSt) fun j hj hnd hk =>
     slot0_store_avoids hB hj hnd (by decide) fun h0 => absurd ?_ hNz
@@ -405,15 +482,19 @@ private theorem mock_gated (progId k : Pubkey) : TxPreserves progId (mockProg AC
       fun c metas sg ix hCpi sPost hOp hB hPol hRun _ => stamp_safe progId k c metas sg ix hCpi sPost hOp hB hPol hRun
 private theorem solvent_ext {e : Pubkey} (hS : Solvent progId k c) (hNe : e ≠ progId)
     (hE : AgaveExternalIxStep e isOffCurve isProgPda allowedSigners c c') : Solvent progId k c' :=
-  have ⟨_, hA, hO, hR⟩ := hS
-  have ⟨_, _, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hE hA hO
-  ⟨_, hPost, hO, hR⟩
+  have ⟨_, hA, hO, hLam, hR⟩ := hS
+  have ⟨lam', hMono, hPost⟩ := ProgramAgaveStep.externalTx_preserves_progOwned hNe hE hA hO
+  ⟨_, hPost, hO,
+    fun h0 => hLam (UInt64.toBitVec_inj.mp (BitVec.eq_of_toNat_eq (by
+      dsimp only at h0
+      rw [h0] at hMono
+      exact Nat.eq_zero_of_le_zero hMono))), hR⟩
 /-- **Gated-writer trace** (`dispatch_inv_trace`, `FieldFrameAcrossOps.trace`): across ANY `ProgramAgaveTrace` of
     `mockProg` a solvent program-owned account stays solvent and its balance word is bit-for-bit frozen, although
     opcode 3 writes that word: the `Solvent` invariant gates the writer off (non-bankrupt is never reset). -/
 private theorem mock_trace (hInit : Solvent progId k c0) (hTr : ProgramAgaveTrace progId mockProg isOffCurve
     isProgPda allowedSigners allowedInboundPdas guard c0 cN) : Solvent progId k cN ∧ FieldUnchanged k ⟨0, 8⟩ c0 cN :=
-  have ⟨_, hA, hOwn, _⟩ := id hInit
+  have ⟨_, hA, hOwn, hLam0, _⟩ := id hInit
   have hTx : TxPreserves progId (mockProg ACC_MEM_LO) (fun _ => True) (fun _ c c' => Solvent progId k c →
       Solvent progId k c') := fun c metas sg ix hCpi sPost h1 hB hPol hRun hS =>
     hS.frame (mock_gated progId k c metas sg ix hCpi sPost h1 hB hPol hRun hS)
@@ -421,12 +502,12 @@ private theorem mock_trace (hInit : Solvent progId k c0) (hTr : ProgramAgaveTrac
     (hAcc : c2.accts = c1.accts) => hS.frame (.of_accts_eq hAcc)
   have hFu := (mock_fieldFrame progId k).trace
     (fun c metas sg ix hCpi sPost _ => mock_gated progId k c metas sg ix hCpi sPost trivial)
-    hTx hTick (fun _ _ _ hS => solvent_ext hS) hInit hA hOwn hTr
+    hTx hTick (fun _ _ _ hS => solvent_ext hS) hInit hA hOwn hLam0 hTr
   ⟨hInit.frame hFu, hFu⟩
 /-- **Real same-account store, both readbacks**: after opcode 1 on slot 0 the commit reads `7` at offset 8
     (`commit_readback_updated_u64`) and the SAME account's balance word is unchanged (`FieldUnchanged.readU64`). -/
 example {old : ChainAcct} (hB : AgaveTxBounds c metas signers ix) (hj : 0 < metas.length)
-    (hOld : c.accts (metas[0]'hj).key = some old) (hFit : 8 + 8 ≤ old.data.size)
+    (hOld : c.accts (metas[0]'hj).key = some old) (hLam : old.lamports ≠ 0) (hFit : 8 + 8 ≤ old.data.size)
     (hRun : hStamp (slotBasePtr c metas signers 0) (serializeTxWithCpi c metas signers ix progId hCpi) = .ok () sPost) :
     ∃ a', (commitTx c metas signers sPost).accts (metas[0]'hj).key = some a' ∧
       byteArrayReadU64 a'.data 8 = 7 ∧ byteArrayReadU64 a'.data 0 = byteArrayReadU64 old.data 0 := by
@@ -435,11 +516,58 @@ example {old : ChainAcct} (hB : AgaveTxBounds c metas signers ix) (hj : 0 < meta
   have hFr := StepFrame.of_storeU64 hSt
   have hAvoid : FieldAvoids c metas signers (metas[0]'hj).key ⟨0, 8⟩ (WSpan (slotDataPtr c metas signers 0 + 8) 8) :=
     fun j hj' hnd' _ => slot0_store_avoids hB hj' hnd' (by decide) fun _ => rfl
+  have hLamNz : sPost.readU64 (slotBasePtr c metas signers 0 + ABI.accLamportsOffset) ≠ 0 := by
+    have hI := (serializeTx_slot_info c metas signers ix progId hB hj hnd).2.1
+    have hOr : c.acctOrEmpty (metas[0]'hj).key = old := by
+      unfold Chain.acctOrEmpty
+      rw [hOld]
+    rw [hOr] at hI
+    have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
+    have h40 : (40 : UInt64).toNat = 40 := rfl
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    dsimp only [slotBasePtr] at hI ⊢
+    have hP40 := u64_add_toNat_noWrap (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) (b := 40) (by omega)
+    rw [h40] at hP40
+    have hP72 := u64_add_toNat_noWrap
+      (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) (b := ABI.accLamportsOffset) (by
+        rw [h72]
+        omega)
+    rw [h72] at hP72
+    have hEq := readU64_eq_of_memEqRange
+      (s1 := sPost) (s2 := serializeTxWithCpi c metas signers ix progId hCpi)
+      (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0 + ABI.accLamportsOffset) (by omega) fun x hx => by
+        unfold inSpan at hx
+        have hAccLo := (serializeTx_slot_info c metas signers ix progId hB hj hnd).1
+        exact stepFrame_acc_mem hFr x (by omega) ((hAvoid 0 hj hnd rfl).1 x (by
+          dsimp only [slotBasePtr]
+          unfold inSpanNat
+          omega))
+    rw [hEq, serializeTxWithCpi_readU64]
+    have hPre := (serializeTx_slot_info c metas signers ix progId hB hj hnd).2.2.2.2.2.1
+    simpa [Chain.acctOrEmpty, hOld, hPre] using hLam
   obtain ⟨a', hA', _, _, h8⟩ := commit_readback_updated_u64 hB hFr hOld hj rfl hnd
-    ((serializeTx_slot_info c metas signers ix progId hB hj hnd).2.2.2.2.2.2.2.2.1.mp hWr) hFit (hAvoid 0 hj hnd rfl).1
+    ((serializeTx_slot_info c metas signers ix progId hB hj hnd).2.2.2.2.2.2.2.2.1.mp hWr) hLamNz hFit
+    fun x hx => (hAvoid 0 hj hnd rfl).1 x (by
+      have hI := (serializeTx_slot_info c metas signers ix progId hB hj hnd).2.1
+      have hOr : c.acctOrEmpty (metas[0]'hj).key = old := by
+        unfold Chain.acctOrEmpty
+        rw [hOld]
+      rw [hOr] at hI
+      have h40 : (40 : UInt64).toNat = 40 := rfl
+      have h80 : (80 : UInt64).toNat = 80 := rfl
+      dsimp only [slotBasePtr] at hx ⊢
+      have hP40 := u64_add_toNat_noWrap (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) (b := 40) (by omega)
+      have hP80 := u64_add_toNat_noWrap (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) 0) (b := 80) (by omega)
+      rw [h40] at hP40
+      rw [h80] at hP80
+      unfold inSlotOwnerDataLen at hx
+      unfold inSpanNat at hx ⊢
+      rcases hx with hOw | hDL
+      · omega
+      · omega)
   have hU : FieldUnchanged (metas[0]'hj).key ⟨0, 8⟩ c (commitTx c metas signers sPost) := by svm_field_unchanged
   exact ⟨a', hA', h8.trans ((storeU64_ok_iff _ _ _ _ _ _).mp hSt ▸ readU64_writeU64_same' _ _ _),
-    hU.readU64 hOld hA' (by decide) (by decide)⟩
+    hU.readU64 hOld hA' hLam (by decide) (by decide)⟩
 /-- `svm_field_unchanged` on its three other goal shapes, and `multiAccountCommitLift` on a one-slot dirty set. -/
 example {val : ChainAcct → Nat} (hB : AgaveTxBounds c metas signers ix) (hPol : CpiPolicyAgave progId hCpi)
     (hEq : c'.accts = c.accts) (hOp : ixOpcode ix ∉ [(3 : UInt8)]) (h0 : 0 < metas.length) (hk : keys.Nodup)

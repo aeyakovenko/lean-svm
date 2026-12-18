@@ -578,11 +578,17 @@ theorem bounded_of_shape {c c' : Chain} (hc : ChainDataBounded c)
   | none => exact Nat.zero_le _
   | some old => exact hc key old hOld
 
-/-- `commitTx` never removes an account. -/
+/-- `commitTx` never removes a live writable or read-only account. -/
 theorem commit_present {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {t : SvmState}
-    {key : Pubkey} (h : c.accts key ≠ none) : (commitTx c metas signers t).accts key ≠ none := by
+    {key : Pubkey} (h : c.accts key ≠ none)
+    (hLam : ∀ a, c.accts key = some a → metaIsWritable metas key = true →
+      ∀ (j : Nat) (hj : j < metas.length), (metas[j]'hj).key = key →
+        ((txAccSpecs c metas signers)[j]'(txAccSpecs_length c metas signers ▸ hj)).isDup = false →
+        t.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) ≠ 0) :
+    (commitTx c metas signers t).accts key ≠ none := by
   obtain ⟨a, ha⟩ := Option.ne_none_iff_exists'.mp h
   obtain ⟨a', ha'⟩ := DoStep.commitTx_some_of_some c metas signers t ha
+    (fun j hj hkj hnd hw => hLam a ha hw j hj hkj hnd)
   rw [ha']
   exact Option.some_ne_none a'
 
@@ -601,36 +607,54 @@ structure StepPost (P : AgavePolicy) (progId : Pubkey) (prog : SvmProgram)
   exec : executeChainTxn c progId prog metas signers ix = commitTx c metas signers t
   view : CleanView S.slots dirty t
   readback : ∀ i ∈ dirty, SlotReadback S.slots t i
+  lamports_all : ∀ key,
+    ((commitTx c metas signers t).acctOrEmpty key).lamports = (c.acctOrEmpty key).lamports
 
 /-- Lift a successful run whose writes stay in the stack and the dirty slots' data to the
     committed Agave transaction. -/
 theorem constructive_agave_step (S : ChainTxSetup c metas signers ix progId) (signed : P.Signed signers)
     (run : prog ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () t)
     (frame : MemStackOr (serializeTx c metas signers ix progId) t (dirtyData S.slots dirty))
-    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true) :
+    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true)
+    (dirtyLive : ∀ i ∈ dirty, (S.slots.acct i).lamports ≠ 0)
+    (live : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     StepPost P progId prog S dirty t :=
-  have lifted := lift_data_open (b := S.slots) rfl frame fun i hi => S.writableSlot (writable i hi)
+  have lifted := lift_data_open (b := S.slots) rfl frame
+    (fun i hi => S.writableSlot (writable i hi)) dirtyLive live
+  have lamAll : ∀ key,
+      ((commitTx c metas signers t).acctOrEmpty key).lamports = (c.acctOrEmpty key).lamports := by
+    intro key
+    by_cases hk : key ∈ dirtyKeys S.slots dirty
+    · obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hk
+      have hw := S.writableSlot (writable i hi)
+      exact (readback_of_header hw (dirtyLive i hi)
+        (S.slots.hdr_unchanged_of_inDirtyDataSlots frame hw.1)).2
+    · exact congrArg ChainAcct.lamports (lifted.1 key hk)
   ⟨AgaveConstructiveStep.target_of_ok S.slots signed run,
-    ChainLiveness.executeChainTxn_of_ok c progId prog metas signers ix run, lifted.1, lifted.2⟩
+    ChainLiveness.executeChainTxn_of_ok c progId prog metas signers ix run, lifted.1, lifted.2, lamAll⟩
 
 /-- The `StepFrame` form (`AccountFrameAuto`, any stack budget). -/
 theorem constructive_agave_step_of_stepFrame (S : ChainTxSetup c metas signers ix progId)
     (signed : P.Signed signers) {k : Nat}
     (run : prog ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () t)
     (frame : StepFrame (dirtyData S.slots dirty) k (serializeTx c metas signers ix progId) t)
-    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true) :
+    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true)
+    (dirtyLive : ∀ i ∈ dirty, (S.slots.acct i).lamports ≠ 0)
+    (live : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     StepPost P progId prog S dirty t :=
-  constructive_agave_step S signed run (frame.to_memStackOr (Nat.le_refl _)) writable
+  constructive_agave_step S signed run (frame.to_memStackOr (Nat.le_refl _)) writable dirtyLive live
 
 /-- The `ExecFramed` form produced by `svm_fwd` certificates. -/
 theorem constructive_agave_step_of_execFramed (S : ChainTxSetup c metas signers ix progId)
     (signed : P.Signed signers) {Post : Unit → SvmState → Prop}
     (exec : ExecAuto.ExecFramed (prog ACC_MEM_LO) (serializeTx c metas signers ix progId)
       (dirtyData S.slots dirty) Post)
-    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true) :
+    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true)
+    (dirtyLive : ∀ i ∈ dirty, (S.slots.acct i).lamports ≠ 0)
+    (live : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     ∃ t, StepPost P progId prog S dirty t ∧ Post () t := by
   obtain ⟨⟨⟩, t, run, mem, _, post⟩ := exec
-  exact ⟨t, constructive_agave_step S signed run mem writable, post⟩
+  exact ⟨t, constructive_agave_step S signed run mem writable dirtyLive live, post⟩
 
 /-- The `TxExecution` form (rich `svm_fwd` certificates, including CPIs that move the stack), whose
     footprint `W` (e.g. `ConstructiveAuto.transferBalanceWrites`) lies in the dirty slots' data. -/
@@ -638,16 +662,18 @@ theorem constructive_agave_step_of_txExecution (S : ChainTxSetup c metas signers
     (signed : P.Signed signers) {W : Ptr → Prop} {Post : Unit → SvmState → Prop}
     (exec : TxForward.TxExecution W (prog ACC_MEM_LO) (serializeTx c metas signers ix progId) Post)
     (footprint : ∀ x, W x → dirtyData S.slots dirty x)
-    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true) :
+    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true)
+    (dirtyLive : ∀ i ∈ dirty, (S.slots.acct i).lamports ≠ 0)
+    (live : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     ∃ t, StepPost P progId prog S dirty t ∧ Post () t := by
   obtain ⟨⟨⟩, t, cert, post⟩ := exec
-  exact ⟨t, constructive_agave_step S signed cert.run (cert.mem.weaken footprint) writable, post⟩
+  exact ⟨t, constructive_agave_step S signed cert.run (cert.mem.weaken footprint) writable dirtyLive live, post⟩
 
-/-- A data-only frame preserves the header of every writable slot, including clean writable slots. -/
+/-- A data-only frame preserves the header of every live writable slot, including clean writable slots. -/
 theorem fwd_commitTx_readback {n : Nat} {b : TxSlotBundle c metas signers ix progId n}
     {written : List (Fin n)} (frame : MemStackOr b.sPre t (dirtyData b written))
-    {i : Fin n} (hw : WritableSlot b i) : SlotReadback b t i :=
-  (readback_of_header hw (b.hdr_unchanged_of_inDirtyDataSlots frame hw.1)).1
+    {i : Fin n} (hw : WritableSlot b i) (hLive : (b.acct i).lamports ≠ 0) : SlotReadback b t i :=
+  (readback_of_header hw hLive (b.hdr_unchanged_of_inDirtyDataSlots frame hw.1)).1
 
 /-- The successful transaction and its data footprint, suitable for a second local setup. -/
 structure LocalStepPost (P : AgavePolicy) (progId : Pubkey) (prog : SvmProgram)
@@ -656,48 +682,54 @@ structure LocalStepPost (P : AgavePolicy) (progId : Pubkey) (prog : SvmProgram)
   exec : executeChainTxn c progId prog metas signers ix = commitTx c metas signers t
   frame : MemStackOr S.slots.sPre t (dirtyData S.slots dirty)
   writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true
+  live : ∀ i : Fin metas.length, metaIsWritable metas (S.slots.key i) = true → (S.slots.acct i).lamports ≠ 0
 
 /-- Commit a successful execution from locally bounded serialized accounts. -/
 theorem constructive_local_step (S : LocalTxSetup c metas signers ix progId) (signed : P.Signed signers)
     (run : prog ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () t)
     (frame : MemStackOr S.slots.sPre t (dirtyData S.slots dirty))
-    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true) :
+    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true)
+    (live : ∀ i : Fin metas.length, metaIsWritable metas (S.slots.key i) = true → (S.slots.acct i).lamports ≠ 0) :
     LocalStepPost P progId prog S dirty t :=
   ⟨AgaveConstructiveStep.target_of_ok S.slots signed run,
-    ChainLiveness.executeChainTxn_of_ok c progId prog metas signers ix run, frame, writable⟩
+    ChainLiveness.executeChainTxn_of_ok c progId prog metas signers ix run, frame, writable, live⟩
 
 /-- Local analogue of `constructive_agave_step`. -/
 theorem constructive_agave_step_local (S : LocalTxSetup c metas signers ix progId) (signed : P.Signed signers)
     (run : prog ACC_MEM_LO (serializeTx c metas signers ix progId) = .ok () t)
     (frame : MemStackOr S.slots.sPre t (dirtyData S.slots dirty))
-    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true) :
+    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true)
+    (live : ∀ i : Fin metas.length, metaIsWritable metas (S.slots.key i) = true → (S.slots.acct i).lamports ≠ 0) :
     LocalStepPost P progId prog S dirty t :=
-  constructive_local_step S signed run frame writable
+  constructive_local_step S signed run frame writable live
 
 theorem constructive_local_step_of_stepFrame (S : LocalTxSetup c metas signers ix progId)
     (signed : P.Signed signers) {k : Nat}
     (run : prog ACC_MEM_LO S.slots.sPre = .ok () t)
     (frame : StepFrame (dirtyData S.slots dirty) k S.slots.sPre t)
-    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true) :
+    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true)
+    (live : ∀ i : Fin metas.length, metaIsWritable metas (S.slots.key i) = true → (S.slots.acct i).lamports ≠ 0) :
     LocalStepPost P progId prog S dirty t :=
-  constructive_local_step S signed run (frame.to_memStackOr (Nat.le_refl _)) writable
+  constructive_local_step S signed run (frame.to_memStackOr (Nat.le_refl _)) writable live
 
 theorem constructive_local_step_of_execFramed (S : LocalTxSetup c metas signers ix progId)
     (signed : P.Signed signers) {Post : Unit → SvmState → Prop}
     (exec : ExecAuto.ExecFramed (prog ACC_MEM_LO) S.slots.sPre (dirtyData S.slots dirty) Post)
-    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true) :
+    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true)
+    (live : ∀ i : Fin metas.length, metaIsWritable metas (S.slots.key i) = true → (S.slots.acct i).lamports ≠ 0) :
     ∃ t, LocalStepPost P progId prog S dirty t ∧ Post () t := by
   obtain ⟨⟨⟩, t, run, frame, _, post⟩ := exec
-  exact ⟨t, constructive_local_step S signed run frame writable, post⟩
+  exact ⟨t, constructive_local_step S signed run frame writable live, post⟩
 
 theorem constructive_local_step_of_txExecution (S : LocalTxSetup c metas signers ix progId)
     (signed : P.Signed signers) {W : Ptr → Prop} {Post : Unit → SvmState → Prop}
     (exec : TxForward.TxExecution W (prog ACC_MEM_LO) S.slots.sPre Post)
     (footprint : ∀ x, W x → dirtyData S.slots dirty x)
-    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true) :
+    (writable : ∀ i ∈ dirty, metaIsWritable metas (S.slots.key i) = true)
+    (live : ∀ i : Fin metas.length, metaIsWritable metas (S.slots.key i) = true → (S.slots.acct i).lamports ≠ 0) :
     ∃ t, LocalStepPost P progId prog S dirty t ∧ Post () t := by
   obtain ⟨⟨⟩, t, cert, post⟩ := exec
-  exact ⟨t, constructive_local_step S signed cert.run (cert.mem.weaken footprint) writable, post⟩
+  exact ⟨t, constructive_local_step S signed cert.run (cert.mem.weaken footprint) writable live, post⟩
 
 /-- Preserve the exact database entry of any key absent from the meta list. -/
 theorem lookup_of_not_meta {key : Pubkey} (out : key ∉ metas.map TxAccMeta.key) :
@@ -726,10 +758,22 @@ include p
 
 theorem readback {i : Fin metas.length} (hw : metaIsWritable metas (S.slots.key i) = true) :
     SlotReadback S.slots t i :=
-  fwd_commitTx_readback p.frame (S.writableSlot hw)
+  fwd_commitTx_readback p.frame (S.writableSlot hw) (p.live i hw)
 
 theorem view : CleanView S.slots dirty t :=
-  (lift_data_open (b := S.slots) rfl p.frame fun i hi => S.writableSlot (p.writable i hi)).1
+  (lift_data_open (b := S.slots) rfl p.frame (fun i hi => S.writableSlot (p.writable i hi))
+    (fun i hi => p.live i (p.writable i hi)) (fun key hw a ha => by
+      obtain ⟨j, hj, hkj, _⟩ := commitTx_writable_slot c metas signers t hw
+      have hL := p.live ⟨j, hj⟩ (by
+        dsimp only [TxSlotBundle.key, TxSlotBundle.accMeta]
+        exact hkj ▸ hw)
+      unfold TxSlotBundle.acct TxSlotBundle.key TxSlotBundle.accMeta Chain.acctOrEmpty at hL
+      simpa [hkj, ha] using hL)).1
+
+theorem lamports_eq {i : Fin metas.length} (hw : metaIsWritable metas (S.slots.key i) = true) :
+    ((commitTx c metas signers t).acctOrEmpty (S.slots.key i)).lamports = (S.slots.acct i).lamports :=
+  (readback_of_header (S.writableSlot hw) (p.live i hw)
+    (S.slots.hdr_unchanged_of_inDirtyDataSlots p.frame (S.writableSlot hw).1)).2
 
 theorem shape (key : Pubkey) : AcctShape (c.acctOrEmpty key) ((commitTx c metas signers t).acctOrEmpty key) :=
   shape_of_readbacks p.view (fun i hi => p.readback (p.writable i hi)) key
@@ -781,24 +825,28 @@ theorem shape (key : Pubkey) :
 theorem bounded : ChainDataBounded (commitTx c metas signers t) :=
   bounded_of_shape S.bounded p.shape
 
-/-- An untouched present account is committed bit-for-bit unchanged. -/
-theorem lookup {key : Pubkey} {a : ChainAcct} (hk : key ∉ dirtyKeys S.slots dirty) (ha : c.accts key = some a) :
+/-- An untouched live present account is committed bit-for-bit unchanged. -/
+theorem lookup {key : Pubkey} {a : ChainAcct} (hk : key ∉ dirtyKeys S.slots dirty)
+    (ha : c.accts key = some a) (hLam : a.lamports ≠ 0) :
     (commitTx c metas signers t).accts key = some a := by
-  obtain ⟨a', ha'⟩ := Option.ne_none_iff_exists'.mp (commit_present (metas := metas) (signers := signers)
-    (t := t) (key := key) (Option.ne_none_iff_exists'.mpr ⟨a, ha⟩))
   have v := p.view key hk
   unfold Chain.acctOrEmpty at v
-  simp only [ha, ha'] at v
-  rw [ha', v]
+  rw [ha] at v
+  cases hc' : (commitTx c metas signers t).accts key with
+  | none =>
+    rw [hc'] at v
+    exact absurd (congrArg ChainAcct.lamports v).symm hLam
+  | some a' =>
+    rw [hc'] at v
+    exact congrArg some v
 
-/-- Every untouched account that is present or not writable keeps its exact database entry. -/
+/-- Every untouched account that is live-present or read-only keeps its exact database entry. -/
 theorem lookup_eq {key : Pubkey} (hk : key ∉ dirtyKeys S.slots dirty)
-    (h : c.accts key ≠ none ∨ metaIsWritable metas key = false) :
+    (h : (∃ a, c.accts key = some a ∧ a.lamports ≠ 0) ∨ metaIsWritable metas key = false) :
     (commitTx c metas signers t).accts key = c.accts key := by
-  rcases h with h | h
-  · obtain ⟨a, ha⟩ := Option.ne_none_iff_exists'.mp h
-    rw [ha]
-    exact p.lookup hk ha
+  rcases h with ⟨a, ha, hLam⟩ | h
+  · rw [ha]
+    exact p.lookup hk ha hLam
   · exact commitTx_readOnly_eq c metas signers t h
 
 /-! Readers name the committed account by a plain key (`hk : S.slots.key i = key`, `rfl` by default),
@@ -913,7 +961,7 @@ structure ConstructiveChainTrace (P : AgavePolicy) (progId : Pubkey) (prog : Svm
   slotLe : c.slot.toNat ≤ c'.slot.toNat
   view : ∀ key ∉ touched, c'.acctOrEmpty key = c.acctOrEmpty key
   shape : ∀ key, AcctShape (c.acctOrEmpty key) (c'.acctOrEmpty key)
-  present : ∀ key, c.accts key ≠ none → c'.accts key ≠ none
+  present : ∀ key a, c.accts key = some a → a.lamports ≠ 0 → ∃ a', c'.accts key = some a' ∧ a'.lamports ≠ 0
 
 namespace ConstructiveChainTrace
 
@@ -922,7 +970,7 @@ variable {P : AgavePolicy} {progId : Pubkey} {prog : SvmProgram} {touched t₁ t
 
 /-- The empty trace. -/
 theorem refl (hc : ChainDataBounded c) : ConstructiveChainTrace P progId prog [] c c :=
-  ⟨.refl c, hc, Nat.le_refl _, fun _ _ => rfl, fun _ => AcctShape.refl _, fun _ h => h⟩
+  ⟨.refl c, hc, Nat.le_refl _, fun _ _ => rfl, fun _ => AcctShape.refl _, fun _ _ ha hLam => ⟨_, ha, hLam⟩⟩
 
 /-- Concatenate two traces. The touched keys accumulate. -/
 theorem trans (h₁ : ConstructiveChainTrace P progId prog t₁ c₀ c₁)
@@ -931,7 +979,10 @@ theorem trans (h₁ : ConstructiveChainTrace P progId prog t₁ c₀ c₁)
   ⟨h₁.trace.trans h₂.trace, h₂.bounded, Nat.le_trans h₁.slotLe h₂.slotLe,
     fun key hk => (h₂.view key fun m => hk (List.mem_append_right _ m)).trans
       (h₁.view key fun m => hk (List.mem_append_left _ m)),
-    fun key => (h₁.shape key).trans (h₂.shape key), fun key h => h₂.present key (h₁.present key h)⟩
+    fun key => (h₁.shape key).trans (h₂.shape key),
+    fun key a ha hLam =>
+      let ⟨a₁, ha₁, hl₁⟩ := h₁.present key a ha hLam
+      h₂.present key a₁ ha₁ hl₁⟩
 
 /-- Enlarge the touched set. -/
 theorem widen (h : ConstructiveChainTrace P progId prog t₁ c c') (sub : ∀ k ∈ t₁, k ∈ t₂) :
@@ -941,26 +992,34 @@ theorem widen (h : ConstructiveChainTrace P progId prog t₁ c c') (sub : ∀ k 
 /-- A slot advance with unchanged accounts (`ProgramAgaveStep.tick`). -/
 theorem tick (hc : ChainDataBounded c) {slot : UInt64} (hs : c.slot.toNat ≤ slot.toNat) :
     ConstructiveChainTrace P progId prog [] c (advanceSlot c slot) :=
-  ⟨.single (ProgramAgaveStep.tick hs rfl), hc, hs, fun _ _ => rfl, fun _ => AcctShape.refl _, fun _ h => h⟩
+  ⟨.single (ProgramAgaveStep.tick hs rfl), hc, hs, fun _ _ => rfl, fun _ => AcctShape.refl _,
+    fun _ _ ha hLam => ⟨_, ha, hLam⟩⟩
 
 /-- Append a slot advance. -/
 theorem snocTick (h : ConstructiveChainTrace P progId prog touched c₀ c) {slot : UInt64}
     (hs : c.slot.toNat ≤ slot.toNat) : ConstructiveChainTrace P progId prog touched c₀ (advanceSlot c slot) := by
   simpa using h.trans (tick (P := P) (progId := progId) (prog := prog) h.bounded hs)
 
-/-- An untouched present account keeps its exact database entry. -/
+/-- An untouched live present account keeps its exact database entry. -/
 theorem lookup (h : ConstructiveChainTrace P progId prog touched c c') {key : Pubkey} {a : ChainAcct}
-    (hk : key ∉ touched) (ha : c.accts key = some a) : c'.accts key = some a := by
-  obtain ⟨a', ha'⟩ := Option.ne_none_iff_exists'.mp (h.present key (Option.ne_none_iff_exists'.mpr ⟨a, ha⟩))
+    (hk : key ∉ touched) (ha : c.accts key = some a) (hLam : a.lamports ≠ 0) :
+    c'.accts key = some a := by
   have v := h.view key hk
   unfold Chain.acctOrEmpty at v
-  simp only [ha, ha'] at v
-  rw [ha', v]
+  rw [ha] at v
+  cases hc' : c'.accts key with
+  | none =>
+    rw [hc'] at v
+    exact absurd (congrArg ChainAcct.lamports v).symm hLam
+  | some a' =>
+    rw [hc'] at v
+    exact congrArg some v
 
-/-- A present account stays present with the same owner, executable bit and data length. -/
+/-- A live present account stays present with the same owner, executable bit and data length. -/
 theorem lookup_some (h : ConstructiveChainTrace P progId prog touched c c') {key : Pubkey} {a : ChainAcct}
-    (ha : c.accts key = some a) : ∃ a', c'.accts key = some a' ∧ AcctShape a a' := by
-  obtain ⟨a', ha'⟩ := Option.ne_none_iff_exists'.mp (h.present key (Option.ne_none_iff_exists'.mpr ⟨a, ha⟩))
+    (ha : c.accts key = some a) (hLam : a.lamports ≠ 0) :
+    ∃ a', c'.accts key = some a' ∧ AcctShape a a' := by
+  obtain ⟨a', ha', _⟩ := h.present key a ha hLam
   have s := h.shape key
   unfold Chain.acctOrEmpty at s
   simp only [ha, ha'] at s
@@ -984,7 +1043,17 @@ variable {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : Byte
 /-- One constructive transaction as a chain trace. -/
 theorem chain (p : StepPost P progId prog S dirty t) :
     ConstructiveChainTrace P progId prog (dirtyKeys S.slots dirty) c (commitTx c metas signers t) :=
-  ⟨.single p.step, p.bounded, Nat.le_refl _, p.view, p.shape, fun _ h => commit_present h⟩
+  ⟨.single p.step, p.bounded, Nat.le_refl _, p.view, p.shape, fun key a ha hLam => by
+    have hLam' : ((commitTx c metas signers t).acctOrEmpty key).lamports ≠ 0 := by
+      rw [p.lamports_all]
+      simpa [Chain.acctOrEmpty, ha] using hLam
+    cases hc' : (commitTx c metas signers t).accts key with
+    | none =>
+      unfold Chain.acctOrEmpty at hLam'
+      rw [hc'] at hLam'
+      exact absurd rfl hLam'
+    | some a' =>
+      exact ⟨a', rfl, by simpa [Chain.acctOrEmpty, hc'] using hLam'⟩⟩
 
 end StepPost
 
@@ -1615,11 +1684,12 @@ private theorem ledger_keys (keys : ((ledgerMetas state user src mint dst).map T
 private theorem ledger_three_tx {P : AgavePolicy} {c₀ : Chain} {foreign : Pubkey} {ix₀ ix₁ ix₂ : ByteArray}
     {amount : UInt64} {st srcA mintA dstA fa : ChainAcct}
     (hc : ChainDataBounded c₀) (keys : ((ledgerMetas state user src mint dst).map TxAccMeta.key).Nodup)
-    (signed : P.Signed [user]) (hState : c₀.accts state = some st) (stSize : st.data.size = 16)
-    (counter : (byteArrayReadU64 st.data 8).toNat + 1 < 2 ^ 64)
-    (hSrc : c₀.accts src = some srcA) (hMint : c₀.accts mint = some mintA) (hDst : c₀.accts dst = some dstA)
+    (signed : P.Signed [user]) (hState : c₀.accts state = some st) (stLam : st.lamports ≠ 0)
+    (stSize : st.data.size = 16) (counter : (byteArrayReadU64 st.data 8).toNat + 1 < 2 ^ 64)
+    (hSrc : c₀.accts src = some srcA) (srcLam : srcA.lamports ≠ 0) (hMint : c₀.accts mint = some mintA)
+    (hDst : c₀.accts dst = some dstA) (dstLam : dstA.lamports ≠ 0)
     (spl : SplTransferFacts srcA mintA dstA mint user amount 6)
-    (hForeign : c₀.accts foreign = some fa) (out : foreign ∉ [state, state, src, dst])
+    (hForeign : c₀.accts foreign = some fa) (faLam : fa.lamports ≠ 0) (out : foreign ∉ [state, state, src, dst])
     (tag₀ : byteArrayRead ix₀ 0 = 0) (tag₁ : byteArrayRead ix₁ 0 = 1) (tag₂ : byteArrayRead ix₂ 0 = 2)
     (amt : byteArrayReadU64 ix₂ 1 = amount) (len₀ : 1 ≤ ix₀.size ∧ ix₀.size ≤ PACKET_DATA_SIZE)
     (len₁ : 1 ≤ ix₁.size ∧ ix₁.size ≤ PACKET_DATA_SIZE)
@@ -1634,6 +1704,16 @@ private theorem ledger_three_tx {P : AgavePolicy} {c₀ : Chain} {foreign : Pubk
     have count : (ledgerMetas state user src mint dst).length ≤ MAX_TX_ACCOUNTS := by
         change 6 ≤ 255
         decide
+    have liveOf : ∀ {c' : Chain}, (∀ k, (c'.acctOrEmpty k).lamports = (c₀.acctOrEmpty k).lamports) →
+        ∀ key, metaIsWritable (ledgerMetas state user src mint dst) key = true →
+        ∀ a, c'.accts key = some a → a.lamports ≠ 0 := by
+      intro c' hLam key hw a ha
+      rw [← acctOrEmpty_of_lookup ha, hLam key]
+      simp [ledgerMetas, metaIsWritable] at hw
+      rcases hw with rfl | rfl | rfl
+      · exact acctOrEmpty_of_lookup hState ▸ stLam
+      · exact acctOrEmpty_of_lookup hSrc ▸ srcLam
+      · exact acctOrEmpty_of_lookup hDst ▸ dstLam
     have e₀' : (0 : UInt64).toNat = 0 := rfl
     have e₈ : (8 : UInt64).toNat = 8 := rfl
     -- tx 1: init
@@ -1647,6 +1727,10 @@ private theorem ledger_three_tx {P : AgavePolicy} {c₀ : Chain} {foreign : Pubk
       (ledger_init S₀ tag₀ len₀.1 (by
           rw [size₀]
           decide)) (by svm_slots_writable)
+      (fun i hi => by
+        rcases List.mem_singleton.mp hi with rfl
+        exact a₀ ▸ stLam)
+      (liveOf fun _ => rfl)
     -- tx 2: the guarded update reads the magic written by tx 1 and the counter carried through it
     let S₁ : ChainTxSetup _ (ledgerMetas state user src mint dst) [user] ix₁ pid :=
       ⟨p₁.bounded, count, len₁.2, keys⟩
@@ -1688,6 +1772,11 @@ private theorem ledger_three_tx {P : AgavePolicy} {c₀ : Chain} {foreign : Pubk
           rw [carried]
           exact counter))
       (by svm_slots_writable)
+      (fun i hi => by
+        rcases List.mem_singleton.mp hi with rfl
+        exact (congrArg ChainAcct.lamports a₁).trans (p₁.lamports_all state) ▸
+          acctOrEmpty_of_lookup hState ▸ stLam)
+      (liveOf p₁.lamports_all)
     -- tx 3: SPL transfer of `amount` from `src` to `dst`, authorized by `user`
     let S₂ : ChainTxSetup _ (ledgerMetas state user src mint dst) [user] ix₂ pid :=
       ⟨p₂.bounded, count, len₂.2, keys⟩
@@ -1710,6 +1799,12 @@ private theorem ledger_three_tx {P : AgavePolicy} {c₀ : Chain} {foreign : Pubk
     have wr : ∀ i ∈ ([⟨2, slot!⟩, ⟨4, slot!⟩] : List (Fin 6)),
         metaIsWritable (ledgerMetas state user src mint dst) (S₂.slots.key i) = true := by svm_slots_writable
     obtain ⟨t₃, p₃, b₃⟩ := constructive_agave_step_of_txExecution (P := P) S₂ signed exit writes wr
+      (fun i hi => by
+        rcases List.mem_cons.mp hi with rfl | hi
+        · exact eSrc ▸ srcLam
+        · rcases List.mem_singleton.mp hi with rfl
+          exact eDst ▸ dstLam)
+      (liveOf fun k => (p₂.lamports_all k).trans (p₁.lamports_all k))
     have counted := (p₂.readU64 (List.mem_singleton_self _) state 8 (by
         rw [size₁]
         decide)).trans
@@ -1718,7 +1813,7 @@ private theorem ledger_three_tx {P : AgavePolicy} {c₀ : Chain} {foreign : Pubk
     have dstAmt := (p₃.splAmount (List.mem_cons_of_mem _ List.mem_cons_self) dst fit₄).trans b₃.2
     rw [(S₂.facts 2 slot!).splAmount fit₂, eSrc] at srcAmt
     rw [(S₂.facts 4 slot!).splAmount fit₄, eDst] at dstAmt
-    refine ⟨_, ?_, ((tr₂.trans p₃.chain).lookup out hForeign), ?_, srcAmt, dstAmt⟩
+    refine ⟨_, ?_, ((tr₂.trans p₃.chain).lookup out hForeign faLam), ?_, srcAmt, dstAmt⟩
     · svm_agave_chain [p₁, p₂, p₃]
     · rw [p₃.view state stateOut]
       exact counted
@@ -1767,7 +1862,8 @@ private theorem counter_commit {P : AgavePolicy} (S : LocalTxSetup c L [user] ix
     (signed : P.Signed [user]) (owner : (c.acctOrEmpty state).owner = pid)
     (size : (c.acctOrEmpty state).data.size = Counter.size.toNat)
     (magic : (Counter.readBytes (c.acctOrEmpty state).data).magic = 7)
-    (packet : 0 < ix.size) (tag : byteArrayRead ix 0 = 1) :
+    (packet : 0 < ix.size) (tag : byteArrayRead ix 0 = 1)
+    (live : ∀ i : Fin 6, metaIsWritable L (S.slots.key i) = true → (S.slots.acct i).lamports ≠ 0) :
     ∃ t, LocalStepPost P pid counterDispatch S [sidx] t ∧
       Counter.readBytes ((commitTx c L [user] t).acctOrEmpty state).data =
         { Counter.readBytes (c.acctOrEmpty state).data with
@@ -1779,7 +1875,7 @@ private theorem counter_commit {P : AgavePolicy} (S : LocalTxSetup c L [user] ix
     have start := (S.facts 0 slot!).readStruct (svm_codec Counter) fit
     have pre := start.trans (congrArg (fun a : ChainAcct => Counter.readBytes a.data) acct)
     obtain ⟨t, p, post⟩ := constructive_local_step_of_execFramed S signed
-      (counter_run S (acct ▸ owner) len (acct ▸ magic) packet tag) (by svm_slots_writable)
+      (counter_run S (acct ▸ owner) len (acct ▸ magic) packet tag) (by svm_slots_writable) live
     have read := (p.readback (S.metaWritable sidx rfl)).readStruct (svm_codec Counter) fit
     exact ⟨t, p, read.trans (post.trans (congrArg (fun a : Counter => { a with value := a.value + 1 }) pre))⟩
 
@@ -1787,6 +1883,7 @@ private theorem counter_commit {P : AgavePolicy} (S : LocalTxSetup c L [user] ix
 private theorem local_two_tx {P : AgavePolicy} {foreign : Pubkey}
     (sizes : ∀ m ∈ L, ∀ a, c.accts m.key = some a → a.data.size ≤ MAX_PERMITTED_DATA_LENGTH)
     (keys : ((L).map TxAccMeta.key).Nodup) (signed : P.Signed [user])
+    (live : ∀ k, metaIsWritable L k = true → (c.acctOrEmpty k).lamports ≠ 0)
     (owner : (c.acctOrEmpty state).owner = pid) (size : (c.acctOrEmpty state).data.size = Counter.size.toNat)
     (magic : (Counter.readBytes (c.acctOrEmpty state).data).magic = 7) (tag : byteArrayRead ix 0 = 1)
     (packet : 0 < ix.size ∧ ix.size ≤ PACKET_DATA_SIZE) (out : foreign ∉ (L).map TxAccMeta.key) :
@@ -1795,10 +1892,21 @@ private theorem local_two_tx {P : AgavePolicy} {foreign : Pubkey}
         (Counter.readBytes (c.acctOrEmpty state).data).value + 1 + 1 := by
   check_chain_budget "6-account local setup and two committed counter transactions" 1500
     let S : LocalTxSetup c L [user] ix pid := .ofLookups sizes (show 6 ≤ 255 by decide) packet.2 keys
-    obtain ⟨_, p, first⟩ := counter_commit S signed owner size magic packet.1 tag
+    have lam₁ : ∀ i : Fin 6, metaIsWritable L (S.slots.key i) = true → (S.slots.acct i).lamports ≠ 0 := by
+      intro i hw
+      rw [S.acct_eq i (S.slots.key i) rfl]
+      exact live _ hw
+    obtain ⟨_, p, first⟩ := counter_commit S signed owner size magic packet.1 tag lam₁
     have shape := p.shape state
-    obtain ⟨_, q, second⟩ := counter_commit (p.chain.setup S) signed (shape.owner.trans owner) (shape.size.trans size)
-      ((congrArg Counter.magic first).trans magic) packet.1 tag
+    let S' := p.chain.setup S
+    have lam₂ : ∀ i : Fin 6, metaIsWritable L (S'.slots.key i) = true → (S'.slots.acct i).lamports ≠ 0 := by
+      intro i hw
+      have hK : S'.slots.key i = S.slots.key i := by dsimp only [TxSlotBundle.key, TxSlotBundle.accMeta]
+      have hw' : metaIsWritable L (S.slots.key i) = true := hK ▸ hw
+      rw [S'.acct_eq i (S'.slots.key i) rfl, hK, p.lamports_eq hw']
+      exact lam₁ i hw'
+    obtain ⟨_, q, second⟩ := counter_commit S' signed (shape.owner.trans owner) (shape.size.trans size)
+      ((congrArg Counter.magic first).trans magic) packet.1 tag lam₂
     have tr := p.chain.snoc q
     have foreignEq := (q.lookup (key := foreign) out).trans (p.lookup out)
     refine ⟨_, tr, foreignEq, ?_⟩

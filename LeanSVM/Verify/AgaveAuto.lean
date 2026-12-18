@@ -151,7 +151,11 @@ structure AccountFrame (c post : Chain) (dirty : Pubkey → Prop) : Prop where
 /-- Commit a handler frame with arbitrary byte writes and an explicit clean-slot avoidance proof. -/
 theorem accountFrame_of_avoid {s t : SvmState} {dirty : Pubkey → Prop} {W : Ptr → Prop}
     (bounds : AgaveTxBounds c metas signers ix) (pre : s.mem = (serializeTx c metas signers ix pid).mem)
-    (frame : MemStackOr s t W) (avoid : SlotsAvoid c metas signers dirty W) :
+    (frame : MemStackOr s t W) (avoid : SlotsAvoid c metas signers dirty W)
+    (live : ∀ k a, ¬ dirty k → c.accts k = some a → metaIsWritable metas k = true →
+      ∀ (j : Nat) (hj : j < metas.length), (metas[j]'hj).key = k →
+        ((txAccSpecs c metas signers)[j]'(txAccSpecs_length c metas signers ▸ hj)).isDup = false →
+        t.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) ≠ 0) :
     AccountFrame c (commitTx c metas signers t) dirty := by
   have hMem (x : Ptr) (hx : ACC_MEM_LO.toNat ≤ x.toNat) (hn : ¬ W x) :
       t.mem x = (serializeTxWithCpi c metas signers ix pid defaultCpiHandler).mem x := by
@@ -161,7 +165,8 @@ theorem accountFrame_of_avoid {s t : SvmState} {dirty : Pubkey → Prop} {W : Pt
       Nat.not_lt_of_ge (Nat.le_trans (by decide : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat) hx) hs) hn)
   refine ⟨fun k a clean old => ?_, fun k clean missing a lookup => ?_⟩
   · apply commitTx_preserves_acct_outside_written_slots
-      c metas signers ix pid defaultCpiHandler t W k a bounds old hMem
+      c metas signers ix pid defaultCpiHandler t W k a bounds old
+      (fun j hj key nd hw => live k a clean old hw j hj key nd) hMem
     intro j hj nd key x hx
     exact avoid j hj nd (key ▸ clean) x (by rwa [key, acctOrEmpty_eq_of_lookup old])
   · exact commitTx_preserves_universal_acct_pred
@@ -874,9 +879,11 @@ theorem commit_mem {metas : List TxAccMeta} {ix : ByteArray} {n : Nat}
     {b : TxSlotBundle c metas sg ix pid n} {s : SvmState} (prev : Trace c₀ c)
     (step : Step c (commitTx c metas sg s) sg) (dirty : DirtySlotSet b)
     (frame : MemStackOr b.sPre s (dirtyData b dirty.slots))
+    (dirtyLive : ∀ i ∈ dirty.slots, (b.acct i).lamports ≠ 0)
+    (live : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0)
     (clean : ∀ k, keep k → k ∉ dirtyKeys b dirty.slots) :
     Trace c₀ (commitTx c metas sg s) :=
-  prev.commit step (dirty.commit rfl frame [] (fun _ h => (List.not_mem_nil h).elim)) clean
+  prev.commit step (dirty.commit rfl frame dirtyLive live [] (fun _ h => (List.not_mem_nil h).elim)) clean
 
 /-- Transport an arbitrary predicate on protected lookups across the entire trace. -/
 theorem preserves (trace : Trace c t) (Inv : Pubkey → Option ChainAcct → Prop)
@@ -1115,13 +1122,16 @@ private theorem sixAccountReadback
     (b : TxSlotBundle c metas signers ix pid 6) (s : SvmState)
     (frame : MemStackOr b.sPre s (dirtyData b (List.finRange 6)))
     (coverage : CommitCoverage b (List.finRange 6)) (writable : ∀ i, WritableSlot b i)
+    (dirtyLive : ∀ i ∈ List.finRange 6, (b.acct i).lamports ≠ 0)
+    (live : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (α : Fin 6 → Type) (codec : ∀ i, TypedStructCodec (α i))
     (fit : ∀ i, (codec i).size.toNat ≤ (b.acct i).data.size) :
     ∀ i, (commitTx c metas signers s).accts (b.key i) = some (postAcct b s i) ∧
       (codec i).readBytes (postAcct b s i).data = (codec i).read s (b.dataPtr i.val) ∧
       (codec i).readBytes (readAccDataBytes s (b.slotPtr i.val)) = (codec i).read s (b.dataPtr i.val) := by
   check_agave_budget "six-account commit readback"
-    have post := WireAuto.commit_dirty_and_clean rfl frame (fun i _ => writable i) coverage [] (by simp)
+    have post := WireAuto.commit_dirty_and_clean rfl frame (fun i _ => writable i)
+      coverage dirtyLive live [] (by simp)
     intro i
     have slot := post.readback i (List.mem_finRange i)
     have len := readAccDataLen_of_dataFrame frame (writable i).1
@@ -1185,7 +1195,12 @@ private theorem closeAccountFrame {c : Chain} {metas : List TxAccMeta} {signers 
     {ix : ByteArray} {pid : Pubkey} {s : SvmState} {W : Ptr → Prop} {dirty : Pubkey → Prop}
     (bounds : AgaveTxBounds c metas signers ix)
     (frame : MemStackOr (serializeTx c metas signers ix pid) s W)
-    (avoids : SlotsAvoid c metas signers dirty W) : AccountFrame c (commitTx c metas signers s) dirty := by
+    (avoids : SlotsAvoid c metas signers dirty W)
+    (live : ∀ k a, ¬ dirty k → c.accts k = some a → metaIsWritable metas k = true →
+      ∀ (j : Nat) (hj : j < metas.length), (metas[j]'hj).key = k →
+        ((txAccSpecs c metas signers)[j]'(txAccSpecs_length c metas signers ▸ hj)).isDup = false →
+        s.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) ≠ 0) :
+    AccountFrame c (commitTx c metas signers s) dirty := by
   svm_agave_close
 
 private abbrev key (v : UInt64) : Pubkey := ⟨v, 0, 0, 0⟩
@@ -1207,7 +1222,7 @@ private abbrev Trace :=
     (fun _ => False) (fun _ => True) (· ≠ key 1)
 
 private def genesis : Chain where
-  accts k := if k = key 1 then some { emptyChainAcct (key 1) with data := ⟨#[0]⟩ } else none
+  accts k := if k = key 1 then some { emptyChainAcct (key 1) with lamports := 1, data := ⟨#[0]⟩ } else none
   keysConsistent := by
     intro k a h
     split at h
@@ -1216,7 +1231,8 @@ private def genesis : Chain where
       exact eq.symm
     · cases h
 
-private abbrev OneByte (c : Chain) : Prop := (c.acctOrEmpty (key 1)).data.size = 1
+private abbrev OneByte (c : Chain) : Prop :=
+  (c.acctOrEmpty (key 1)).data.size = 1 ∧ (c.acctOrEmpty (key 1)).lamports ≠ 0
 
 private theorem transaction {c : Chain} (size : OneByte c) : Trace c (next c) ∧ OneByte (next c) := by
   let b : TxSlotBundle c metas [] ix pid 1 := TxBuilderAuto.mkBundle
@@ -1224,7 +1240,7 @@ private theorem transaction {c : Chain} (size : OneByte c) : Trace c (next c) �
       intro m hm
       obtain rfl := List.mem_singleton.mp hm
       change (c.acctOrEmpty (key 1)).data.size ≤ MAX_PERMITTED_DATA_LENGTH
-      rw [size]
+      rw [size.1]
       decide)
   let d : DirtySlotSet b :=
     ⟨List.finRange 1, fun i _ => by
@@ -1240,7 +1256,7 @@ private theorem transaction {c : Chain} (size : OneByte c) : Trace c (next c) �
     right
     have hp : AccountView.dataPtr (Input.firstAccount ACC_MEM_LO) = b.dataPtr 0 :=
       congrArg AccountView.dataPtr b.firstAcc_eq
-    have hsize : (b.acct 0).data.size = 1 := size
+    have hsize : (b.acct 0).data.size = 1 := size.1
     have hv := (b.slot_spanValid (i := (0 : Fin 1)) rfl).1.2
     rw [hsize] at hv
     have noWrap : (b.dataPtr 0).toNat + 1 ≤ 2 ^ 64 := Nat.le_of_lt hv
@@ -1256,14 +1272,30 @@ private theorem transaction {c : Chain} (size : OneByte c) : Trace c (next c) �
   have clean (k : Pubkey) (hk : k ≠ key 1) : k ∉ dirtyKeys b d.slots := by
     change k ∉ [key 1]
     simpa using hk
-  have slot := (d.commit rfl hFrame [] (by simp)).readback 0 (List.mem_finRange 0)
+  have hDirtyLive : ∀ i ∈ d.slots, (b.acct i).lamports ≠ 0 := by
+    intro i _
+    have : i = 0 := Fin.ext (Nat.eq_zero_of_le_zero (Nat.le_of_lt_succ i.isLt))
+    subst i
+    exact size.2
+  have hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0 := by
+    intro k hw a ha
+    have hk : k = key 1 := by
+      simp only [metaIsWritable, metas, List.any_cons, List.any_nil, Bool.or_false,
+        Bool.and_true, beq_iff_eq] at hw
+      exact hw.symm
+    rw [hk] at ha
+    have hL := size.2
+    simpa [Chain.acctOrEmpty, ha] using hL
+  have post := d.commit rfl hFrame hDirtyLive hLive [] (by simp)
+  have slot := post.readback 0 (List.mem_finRange 0)
   have start : Trace c c := TxForward.FramedAgaveTrace.refl c
-  exact ⟨by svm_agave_step, slot.data_size_eq.trans size⟩
+  exact ⟨by svm_agave_step, slot.data_size_eq.trans size.1,
+    (post.lamports_all (key 1)).symm ▸ size.2⟩
 
 private theorem tenTransactions : Trace genesis (next (next (next (next (next
     (next (next (next (next (next genesis)))))))))) := by
   check_agave_budget "ten Agave transactions"
-    obtain ⟨t₁, s₁⟩ := transaction (show OneByte genesis from rfl)
+    obtain ⟨t₁, s₁⟩ := transaction (show OneByte genesis from ⟨rfl, by decide⟩)
     obtain ⟨t₂, s₂⟩ := transaction s₁
     obtain ⟨t₃, s₃⟩ := transaction s₂
     obtain ⟨t₄, s₄⟩ := transaction s₃

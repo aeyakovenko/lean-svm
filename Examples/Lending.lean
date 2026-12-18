@@ -694,6 +694,7 @@ theorem entrypoint_initMarket_agave_step
     (env : AgaveTxEnv c metas signers ix progId s 40)
     (signed : ∀ key ∈ signers, allowed key ∧ ¬ curve key)
     (fits : 1 ≤ ix.size) (tag : byteArrayRead ix 0 = 0)
+    (hMktLam : 0 < metas.length → t.readU64 (env.slotPtr 0 + ABI.accLamportsOffset) ≠ 0)
     (run : entrypoint ACC_MEM_LO s = .ok () t) :
     let c' := commitTx c metas signers t
     ProgramAgaveStep progId entrypoint curve pda allowed inbound guard c c' signers ∧ 3 ≤ metas.length ∧
@@ -719,7 +720,7 @@ theorem entrypoint_initMarket_agave_step
   let market : Fin metas.length := ⟨0, by omega⟩
   have writable : env.isWritable market.val = true :=
     (SymExec.step_require (SymExec.step_isWritable initRun)).1
-  exact ⟨step, hCount, market, rfl, env.commit_writable market t (env.writable_of_check writable)⟩
+  exact ⟨step, hCount, market, rfl, env.commit_writable market t (env.writable_of_check writable) (hMktLam (by omega))⟩
 
 section ModernVerification
 
@@ -1191,6 +1192,8 @@ theorem entrypoint_initMarket_commit_wire
     (bounds : AgaveTxBounds c metas signers ix)
     (nodup : (metas.map TxAccMeta.key).Nodup)
     (room : 1 ≤ ix.size) (opcode : byteArrayRead ix 0 = 0)
+    (hMktLam : ∀ h0 : 0 < metas.length, (c.acctOrEmpty (metas[0]'h0).key).lamports ≠ 0)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0)
     (exec : executeChainTxn c progId entrypoint metas signers ix = c')
     (changed : c' ≠ c) :
     let b := TxCommitFrame.AgaveConstructiveStep.ofBounds (progId := progId) bounds nodup
@@ -1325,7 +1328,9 @@ theorem entrypoint_initMarket_commit_wire
   have fit40 : 40 + 8 ≤ (wire.slots.acct marketSlot).data.size := by
     rw [show wire.slots.acct marketSlot = b.acct marketSlot from rfl, sz0, h128]; decide
   have fit48 : 48 + 8 ≤ (wire.slots.acct marketSlot).data.size := by
-    rw [show wire.slots.acct marketSlot = b.acct marketSlot from rfl, sz0, h128]; decide
+    rw [show wire.slots.acct marketSlot = b.acct marketSlot from rfl, sz0, h128]
+    decide
+  have hLam0 : (wire.slots.acct marketSlot).lamports ≠ 0 := hMktLam (by omega)
   refine ⟨h3, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · change c'.accts (b.key marketSlot) = some (c'.acctOrEmpty (b.key marketSlot))
     svm_commit_wire with wire
@@ -1340,6 +1345,7 @@ theorem entrypoint_initMarket_commit_wire
   · change (c'.acctOrEmpty (b.key marketSlot)).lamports = (b.acct marketSlot).lamports
     svm_commit_wire with wire
   · intro key clean notNew
+    have hKeyLive := hLive key
     svm_commit_wire with wire
 
 private theorem cpiPolicy_default (progId : Pubkey) :

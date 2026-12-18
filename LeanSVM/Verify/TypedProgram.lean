@@ -508,7 +508,8 @@ theorem readBytes_commitTx {c : Chain} {metas : List TxAccMeta} {signers : List 
     {i : Fin k} (hnd : b.nonDup i = true) {oldAcct : ChainAcct}
     (hOld : c.accts (b.key i) = some oldAcct)
     (hSz : sa.totalSize.toNat ≤ oldAcct.data.size)
-    (hWrt : metaIsWritable metas (b.key i) = true) :
+    (hWrt : metaIsWritable metas (b.key i) = true)
+    (hLive : oldAcct.lamports ≠ 0) :
     ∃ a', (commitTx c metas signers sPost).accts (b.key i) = some a' ∧
       a'.owner = oldAcct.owner ∧ a'.data.size = oldAcct.data.size ∧ a'.executable = oldAcct.executable ∧
       sa.readHdrBytes a'.data = sa.readHdr sPost (b.dataPtr i.val) ∧
@@ -516,7 +517,7 @@ theorem readBytes_commitTx {c : Chain} {metas : List TxAccMeta} {signers : List 
         sa.readSlotBytes a'.data j = sa.readSlot sPost (b.dataPtr i.val) (UInt64.ofNat j)) ∧
       sa.slotListBytes a'.data = sa.slotList sPost (b.dataPtr i.val) := by
   obtain ⟨a', hC, hO, hS, hE, hB8, _, _, _, _⟩ :=
-    b.commitTx_dirty_readback_of_dataWrites hs0 hFrame hnd hOld hWrt
+    b.commitTx_dirty_readback_of_dataWrites hs0 hFrame hnd hOld hWrt hLive
   have hOr : b.acct i = oldAcct := by unfold TxSlotBundle.acct Chain.acctOrEmpty; rw [hOld]
   have hSv := (b.slot_spanValid hnd).1
   rw [hOr] at hSv
@@ -556,6 +557,7 @@ theorem readBytes_commitTx_of_accUnch {c : Chain} {metas : List TxAccMeta} {sign
     (hOld : c.accts (b.key i) = some oldAcct)
     (hSz : sa.totalSize.toNat ≤ oldAcct.data.size)
     (hWrt : metaIsWritable metas (b.key i) = true)
+    (hLive : oldAcct.lamports ≠ 0)
     (hHdrU : AccMemUnchanged b.sPre sPost (b.slotPtr i.val) 88)
     (hDataU : AccMemUnchanged sMid sPost (b.dataPtr i.val) (UInt64.ofNat (b.acct i).data.size)) :
     ∃ a', (commitTx c metas signers sPost).accts (b.key i) = some a' ∧
@@ -578,8 +580,17 @@ theorem readBytes_commitTx_of_accUnch {c : Chain} {metas : List TxAccMeta} {sign
       u64_add_toNat_noWrap (by have : (80 : UInt64).toNat = 80 := rfl; omega)
     unfold inSpanNat at hx
     exact (hHdrU x (by unfold inSpan; rw [h88]; omega)).symm
+  have hOr0 : b.acct i = oldAcct := by
+    unfold TxSlotBundle.acct Chain.acctOrEmpty
+    rw [hOld]
+  have hLamNz : sPost.readU64 (b.slotPtr i.val + ABI.accLamportsOffset) ≠ 0 := by
+    have hEq := (hHdrU.readU64 (off := ABI.accLamportsOffset) hSv88 (by decide)).symm
+    change sPost.readU64 (b.slotPtr i.val + ABI.accLamportsOffset) =
+        b.sPre.readU64 (b.slotPtr i.val + ABI.accLamportsOffset) at hEq
+    rw [hEq, hI.2.2.2.2.2.1]
+    exact (congrArg ChainAcct.lamports hOr0) ▸ hLive
   obtain ⟨a', hC, hO, hS, hE, hB8, _, _, _, _⟩ :=
-    b.commitTx_dirty_readback sPost hnd hOld hWrt hOwnU hLenU
+    b.commitTx_dirty_readback sPost hnd hOld hWrt hLamNz hOwnU hLenU
   have hOr : b.acct i = oldAcct := by unfold TxSlotBundle.acct Chain.acctOrEmpty; rw [hOld]
   have hSv := (b.slot_spanValid hnd).1
   rw [hOr] at hSv
@@ -1398,6 +1409,7 @@ theorem splTransfer_bundle_commitTx
     (hNeSD : iSrc ≠ iDst) (hTokId : b.key iTok = splTokenProgId)
     {srcAcct dstAcct : ChainAcct}
     (hSrcGet : c.accts (b.key iSrc) = some srcAcct) (hDstGet : c.accts (b.key iDst) = some dstAcct)
+    (hSrcLam : srcAcct.lamports ≠ 0) (hDstLam : dstAcct.lamports ≠ 0)
     (hSrcInit : srcAcct.isInitSplTokenV1) (hDstInit : dstAcct.isInitSplTokenV1)
     (hSrcDel0 : srcAcct.splDelegateOpt = 0) (hSrcNonNat : srcAcct.splIsNative = 0)
     (hMintSz : 82 ≤ (b.acct iMint).data.size)
@@ -1460,7 +1472,7 @@ theorem splTransfer_bundle_commitTx
       hAgreeDst := hAg iDst 253 hNdDst hCleanDst (by rw [hOrD, hDstInit.2.1]; omega)
       hAgreeAuth := hAg iAuth 88 hNdAuth hCleanAuth (by omega)
       hPriv := hPriv }
-  have hC := SplTokenSpecs.commitTx_tokenTransferChecked_ok b.hB hPol S hHand hSpLo hSpHi hOk
+  have hC := SplTokenSpecs.commitTx_tokenTransferChecked_ok b.hB hPol S hSrcLam hDstLam hHand hSpLo hSpHi hOk
   exact ⟨hC.1, hC.2.1, hC.2.2.1⟩
 
 /-- **1-Call DeFi Bridge for Account Mutation + User-Signed `CPI.tokenTransferChecked`**:
@@ -1479,9 +1491,11 @@ theorem splTransfer_bundle_structArray_commitTx
     (hTokId : b.key iTok = splTokenProgId)
     {tgtAcct srcAcct dstAcct : ChainAcct}
     (hTgtGet : c.accts (b.key iTarget) = some tgtAcct)
+    (hTgtLam : tgtAcct.lamports ≠ 0)
     (hTgtWrt : metaIsWritable metas (b.key iTarget) = true)
     (hTgtSz : sa.totalSize.toNat ≤ tgtAcct.data.size)
     (hSrcGet : c.accts (b.key iSrc) = some srcAcct) (hDstGet : c.accts (b.key iDst) = some dstAcct)
+    (hSrcLam : srcAcct.lamports ≠ 0) (hDstLam : dstAcct.lamports ≠ 0)
     (hSrcInit : srcAcct.isInitSplTokenV1) (hDstInit : dstAcct.isInitSplTokenV1)
     (hSrcDel0 : srcAcct.splDelegateOpt = 0) (hSrcNonNat : srcAcct.splIsNative = 0)
     (hMintSz : 82 ≤ (b.acct iMint).data.size)
@@ -1510,7 +1524,8 @@ theorem splTransfer_bundle_structArray_commitTx
       dst'.splState = 1 ∧ dst'.splDelegateOpt = dstAcct.splDelegateOpt ∧ dst'.splIsNative = 0 ∧
       dstAcct.splAmount.toNat + amt.toNat < 2 ^ 64 ∧ dst'.splAmount = dstAcct.splAmount + amt) ∧
     (∀ key a, key ≠ b.key iTarget → key ≠ b.key iSrc → key ≠ b.key iDst →
-      c.accts key = some a → (commitTx c metas signers sPost).accts key = some a) := by
+      c.accts key = some a → (metaIsWritable metas key = true → a.lamports ≠ 0) →
+      (commitTx c metas signers sPost).accts key = some a) := by
   have hOrS : b.acct iSrc = srcAcct := by unfold TxSlotBundle.acct Chain.acctOrEmpty; rw [hSrcGet]
   have hOrD : b.acct iDst = dstAcct := by unfold TxSlotBundle.acct Chain.acctOrEmpty; rw [hDstGet]
   have hOrT : b.acct iTarget = tgtAcct := by unfold TxSlotBundle.acct Chain.acctOrEmpty; rw [hTgtGet]
@@ -1557,7 +1572,7 @@ theorem splTransfer_bundle_structArray_commitTx
     have hSub := hSlotU.subspan hSv (off := 0) (subSz := 88) (by rw [h0, Nat.zero_add, h88, hS88]; omega)
     rw [u64_add_0] at hSub; exact hSub
   obtain ⟨tgt', hTgtC, hTgtO, hTgtS, hTgtE, hTgtH, _, hTgtL⟩ :=
-    sa.readBytes_commitTx_of_accUnch b hNdTgt hTgtGet hTgtSz hTgtWrt (hHdrPre.trans hHdrPost) hDataU
+    sa.readBytes_commitTx_of_accUnch b hNdTgt hTgtGet hTgtSz hTgtWrt hTgtLam (hHdrPre.trans hHdrPost) hDataU
   have hAg : ∀ (i : Fin k) (n : Nat), b.nonDup i = true → i.val ∉ [iTarget.val] →
       n ≤ 88 + (b.acct i).data.size →
       ∀ x, inSpanNat (b.slotPtr i.val) n x → sMid.mem x = b.sPre.mem x := fun i n hnd hcl hn x hx => by
@@ -1592,10 +1607,10 @@ theorem splTransfer_bundle_structArray_commitTx
         (by rw [hOrD, hDstInit.2.1]; omega)
       hAgreeAuth := hAg iAuth 88 hNdAuth (by simpa using hCleanAuth) (by omega)
       hPriv := hPriv }
-  have hC := SplTokenSpecs.commitTx_tokenTransferChecked_ok b.hB hPol S hHand hSpLo hSpHi hOk
+  have hC := SplTokenSpecs.commitTx_tokenTransferChecked_ok b.hB hPol S hSrcLam hDstLam hHand hSpLo hSpHi hOk
   refine ⟨hC.1, ⟨tgt', hTgtC, hTgtO, hTgtS, hTgtE, hTgtH, hTgtL⟩, hC.2.1, hC.2.2.1, ?_⟩
-  intro key a hkT hkS hkD hGet
-  refine hC.2.2.2 key a hkS hkD hGet fun j hj hkj hndj x hx => ?_
+  intro key a hkT hkS hkD hGet hLive
+  refine hC.2.2.2 key a hkS hkD hGet hLive fun j hj hkj hndj x hx => ?_
   have hjT : j ≠ iTarget.val := fun h => hkT (by subst h; exact hkj.symm)
   have hIJ := serializeTx_slot_info c metas signers ix progId b.hB hj hndj
   have hIT := b.slot_info hNdTgt

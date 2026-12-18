@@ -504,6 +504,9 @@ variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
 
 /-- Data-only `commitTx` preservation over `serializeTxWithLinkedCpi` (lamports may vary). -/
 theorem commit_acct_kept {k oldAcct} (hB : AgaveTxBounds c ms sg ix) (hOld : c.accts k = some oldAcct)
+    (hLamNz : ∀ j (hj : j < ms.length), (ms[j]'hj).key = k →
+      ((txAccSpecs c ms sg)[j]'(txAcc_len hj)).isDup = false → metaIsWritable ms k = true →
+      t.readU64 (accPtr ACC_MEM_LO (txAccSpecs c ms sg) j + ABI.accLamportsOffset) ≠ 0)
     (hKeep : ∀ j (hj : j < ms.length), (ms[j]'hj).key = k →
       ((txAccSpecs c ms sg)[j]'(txAcc_len hj)).isDup = false →
       let p := accPtr ACC_MEM_LO (txAccSpecs c ms sg) j
@@ -514,13 +517,14 @@ theorem commit_acct_kept {k oldAcct} (hB : AgaveTxBounds c ms sg ix) (hOld : c.a
       a'.owner = oldAcct.owner ∧ a'.data = oldAcct.data ∧ a'.executable = oldAcct.executable := by
   have hMem := serializeTxWithLinkedCpi_mem c ms sg ix progId hCpi linked
   obtain ⟨a', ha, hO, hD, hE⟩ := commitTx_data_unchanged_of_mem_agree c ms sg ix progId t k oldAcct hB hOld
-    fun j hj hk hnd => ⟨fun x hx => (hKeep j hj hk hnd x (.inl hx)).trans (congrFun hMem x),
+    hLamNz fun j hj hk hnd => ⟨fun x hx => (hKeep j hj hk hnd x (.inl hx)).trans (congrFun hMem x),
       fun x hx => (hKeep j hj hk hnd x (.inr (.inl hx))).trans (congrFun hMem x),
       fun x hx => (hKeep j hj hk hnd x (.inr (.inr hx))).trans (congrFun hMem x)⟩
   exact ⟨a', ha, acctOrEmpty_eq ha, hO, hD, hE⟩
 
 /-- Full-account `commitTx` preservation for one key over `serializeTxWithLinkedCpi`. -/
 theorem commit_slot_kept {k oldAcct} (hB : AgaveTxBounds c ms sg ix) (hOld : c.accts k = some oldAcct)
+    (hLamNz : metaIsWritable ms k = true → oldAcct.lamports ≠ 0)
     (hKeep : ∀ j (hj : j < ms.length), (ms[j]'hj).key = k →
       ((txAccSpecs c ms sg)[j]'(txAcc_len hj)).isDup = false →
       let p := accPtr ACC_MEM_LO (txAccSpecs c ms sg) j
@@ -528,7 +532,7 @@ theorem commit_slot_kept {k oldAcct} (hB : AgaveTxBounds c ms sg ix) (hOld : c.a
         t.mem x = (serializeTxWithLinkedCpi c ms sg ix progId hCpi linked).mem x) :
     (commitTx c ms sg t).accts k = some oldAcct ∧ (commitTx c ms sg t).acctOrEmpty k = oldAcct := by
   have hMem := serializeTxWithLinkedCpi_mem c ms sg ix progId hCpi linked
-  have hAc := commitTx_acct_unchanged_of_mem_agree c ms sg ix progId t k oldAcct hB hOld
+  have hAc := commitTx_acct_unchanged_of_mem_agree c ms sg ix progId t k oldAcct hB hOld hLamNz
     fun j hj hk hnd x hx => (hKeep j hj hk hnd x hx).trans (congrFun hMem x)
   exact ⟨hAc, acctOrEmpty_eq hAc⟩
 
@@ -536,11 +540,12 @@ theorem commit_slot_kept {k oldAcct} (hB : AgaveTxBounds c ms sg ix) (hOld : c.a
 theorem commit_all_unchanged_above_stack
     (hI0 : TxInv c ms sg ix progId hCpi linked (serializeTxWithLinkedCpi c ms sg ix progId hCpi linked))
     (hUnch : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat →
-      t.mem x = (serializeTxWithLinkedCpi c ms sg ix progId hCpi linked).mem x) :
+      t.mem x = (serializeTxWithLinkedCpi c ms sg ix progId hCpi linked).mem x)
+    (hLive : ∀ k a, metaIsWritable ms k = true → c.accts k = some a → a.lamports ≠ 0) :
     ∀ k oldAcct, c.accts k = some oldAcct →
       (commitTx c ms sg t).accts k = some oldAcct ∧ (commitTx c ms sg t).acctOrEmpty k = oldAcct :=
   fun _ _ hOld => commit_slot_kept (progId := progId) (hCpi := hCpi) (linked := linked)
-    hI0.bounds hOld fun j hj hk hnd x hx => by
+    hI0.bounds hOld (fun hW => hLive _ _ hW hOld) fun j hj hk hnd x hx => by
       have := hI0.valid0.accPtr_toNat (Nat.le_of_lt (txAcc_len hj))
       have : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
       have h40 := (hI0.slotHdrFacts hj hnd).off40
@@ -601,8 +606,10 @@ end WritableSlotCommit
 
 theorem commit_writable_slot {j : Nat} (hj : j < ms.length)
     (hnd : ((txAccSpecs c ms sg)[j]'(txAcc_len hj)).isDup = false)
-    (hw : metaIsWritable ms (ms[j]'hj).key = true) : WritableSlotCommit c ms sg t j hj :=
-  ⟨commitTx_writable_at_slot c ms sg t hw hj rfl hnd⟩
+    (hw : metaIsWritable ms (ms[j]'hj).key = true)
+    (hLamNz : t.readU64 (accPtr ACC_MEM_LO (txAccSpecs c ms sg) j + ABI.accLamportsOffset) ≠ 0) :
+    WritableSlotCommit c ms sg t j hj :=
+  ⟨commitTx_slot_live c ms sg t hw hj rfl hnd hLamNz⟩
 
 end CommitLinked
 

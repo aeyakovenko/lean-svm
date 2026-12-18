@@ -1227,7 +1227,8 @@ theorem calleeView_writeback_data_byte {mem : UInt64 → UInt8} {inv : CpiInvoca
       ¬ inSpanNat (resolved[j]'hj).dataPtr (resolved[j]'hj).dataLen.toNat
           ((resolved[i]'hi).dataPtr + UInt64.ofNat off) ∧
       ¬ inSpan (resolved[j]'hj).lamportsPtr 8 ((resolved[i]'hi).dataPtr + UInt64.ofNat off))
-    (hPostLen : off < (sPost.readU64 (accPtr ACC_MEM_LO (cpiCalleeAccSpecs mem inv) i + ABI.accDataLenOffset)).toNat) :
+    (hPostLen : off < (sPost.readU64 (accPtr ACC_MEM_LO (cpiCalleeAccSpecs mem inv) i + ABI.accDataLenOffset)).toNat)
+    (hLamNz : sPost.readU64 (accPtr ACC_MEM_LO (cpiCalleeAccSpecs mem inv) i + ABI.accLamportsOffset) ≠ 0) :
     commitCpiCalleeWritable mem inv t ((resolved[i]'hi).dataPtr + UInt64.ofNat off) =
       byteArrayRead ((commitTx (calleeViewChain mem inv) (calleeViewMetas mem inv) (calleeViewSigners mem inv)
         sPost).acctOrEmpty (cpiInfoKey mem (resolved[i]'hi))).data off := by
@@ -1263,8 +1264,8 @@ theorem calleeView_writeback_data_byte {mem : UInt64 → UInt8} {inv : CpiInvoca
   have hPtr : accPtr ACC_MEM_LO (txAccSpecs (calleeViewChain mem inv) (calleeViewMetas mem inv)
       (calleeViewSigners mem inv)) i = accPtr ACC_MEM_LO (cpiCalleeAccSpecs mem inv) i := by
     rw [← canonSpec_accPtr, hCan, canonSpec_accPtr]
-  have hCommit := commitTx_writable_at_slot (calleeViewChain mem inv) (calleeViewMetas mem inv)
-    (calleeViewSigners mem inv) sPost hWr him hKey hNd1
+  have hCommit := commitTx_slot_live (calleeViewChain mem inv) (calleeViewMetas mem inv)
+    (calleeViewSigners mem inv) sPost hWr him hKey hNd1 (by rwa [hPtr])
   have hAc : (commitTx (calleeViewChain mem inv) (calleeViewMetas mem inv) (calleeViewSigners mem inv)
       sPost).acctOrEmpty (cpiInfoKey mem (resolved[i]'hi)) =
       readChainAcctFromSlot sPost (cpiInfoKey mem (resolved[i]'hi))
@@ -1395,8 +1396,19 @@ theorem calleeView_writeback_slot0_byte {mem : UInt64 → UInt8} {inv : CpiInvoc
   have hNd1 : ((txAccSpecs (calleeViewChain mem inv) (calleeViewMetas mem inv)
       (calleeViewSigners mem inv))[0]'hLen).isDup = false := by
     simp [txAccSpecs, hMetas, txAccSpecsAux, findKeyIdx]
-  have hCommit := commitTx_writable_at_slot (calleeViewChain mem inv) (calleeViewMetas mem inv)
-    (calleeViewSigners mem inv) sPost hWr (j := 0) (by simp [hMetas]) (by simp [hMetas]) hNd1
+  have hLamNz : sPost.readU64 (accPtr ACC_MEM_LO (cpiCalleeAccSpecs mem inv) 0 + ABI.accLamportsOffset) ≠ 0 := by
+    intro hZ
+    have hReap := commitTx_slot_reaped (calleeViewChain mem inv) (calleeViewMetas mem inv)
+      (calleeViewSigners mem inv) sPost hWr (j := 0) (by simp [hMetas]) (by simp [hMetas]) hNd1
+      (by rwa [hPtr])
+    have hSize0 : ((calleeViewChain mem inv).acctOrEmpty (cpiInfoKey mem info)).data.size = 0 := by
+      rw [← hSzEq]
+      simp [Chain.acctOrEmpty, hReap]
+    have hPos : 0 < ((calleeViewChain mem inv).acctOrEmpty (cpiInfoKey mem info)).data.size := by
+      simpa [Chain.acctOrEmpty, calleeViewChain, cpiResolved, hRes, memBytes_size] using hFit
+    omega
+  have hCommit := commitTx_slot_live (calleeViewChain mem inv) (calleeViewMetas mem inv)
+    (calleeViewSigners mem inv) sPost hWr (j := 0) (by simp [hMetas]) (by simp [hMetas]) hNd1 (by rwa [hPtr])
   have hAc : (commitTx (calleeViewChain mem inv) (calleeViewMetas mem inv) (calleeViewSigners mem inv)
       sPost).acctOrEmpty (cpiInfoKey mem info) =
       readChainAcctFromSlot sPost (cpiInfoKey mem info)
@@ -1416,7 +1428,7 @@ theorem calleeView_writeback_slot0_byte {mem : UInt64 → UInt8} {inv : CpiInvoc
     (by simpa [show (UInt64.ofNat 0 : UInt64) = 0 from rfl, u64_add_0] using hSelfLam)
     (fun j hj hlt => by
       simp only [List.length_singleton] at hj
-      omega) hSize
+      omega) hSize hLamNz
   dsimp only [List.getElem_cons_zero] at hB
   rwa [show (UInt64.ofNat 0 : UInt64) = 0 from rfl, u64_add_0] at hB
 

@@ -520,11 +520,18 @@ section CommitTxReadback
 variable (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (progId : Pubkey)
   (sPost : SvmState)
 
-/-- Any existing account `c.accts k = some a` remains `some _` after `commitTx`. -/
-theorem commitTx_some_of_some {k : Pubkey} {a : ChainAcct} (hOld : c.accts k = some a) :
+/-- Any existing account `c.accts k = some a` with nonzero post-tx lamports (if writable)
+    remains `some _` after `commitTx`. -/
+theorem commitTx_some_of_some {k : Pubkey} {a : ChainAcct} (hOld : c.accts k = some a)
+    (hLamNz : ∀ (j : Nat) (hj : j < metas.length),
+      (metas[j]'hj).key = k →
+      ((txAccSpecs c metas signers)[j]'(txAccSpecs_length c metas signers ▸ hj)).isDup = false →
+      metaIsWritable metas k = true →
+      sPost.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) ≠ 0) :
     ∃ a', (commitTx c metas signers sPost).accts k = some a' := by
   by_cases hWrt : metaIsWritable metas k = true
-  · obtain ⟨_, _, _, _, hCommit⟩ := commitTx_writable_slot c metas signers sPost hWrt; exact ⟨_, hCommit⟩
+  · obtain ⟨j, hj, hkj, hnd, _⟩ := commitTx_writable_slot c metas signers sPost hWrt
+    exact ⟨_, commitTx_slot_live c metas signers sPost hWrt hj hkj hnd (hLamNz j hj hkj hnd hWrt)⟩
   · exact ⟨a, by rw [commitTx_readOnly_eq c metas signers sPost (Bool.eq_false_iff.mpr hWrt), hOld]⟩
 
 private theorem commitTx_writable_slot_geom {k : Pubkey} {a a' : ChainAcct}
@@ -537,11 +544,14 @@ private theorem commitTx_writable_slot_geom {k : Pubkey} {a a' : ChainAcct}
       a' = readChainAcctFromSlot sPost k p a.executable ∧
       p.toNat + 88 + a.data.size + ABI.maxPermittedDataIncrease.toNat < 2 ^ 64 ∧
       c.acctOrEmpty k = a := by
-  obtain ⟨j, hj, hkj, hnd, hCommit⟩ := commitTx_writable_slot c metas signers sPost hWrt
+  obtain ⟨j, hj, hkj, hnd, _⟩ := commitTx_writable_slot c metas signers sPost hWrt
+  obtain ⟨_, hCommit⟩ := commitTx_writable_at_slot_some c metas signers sPost hWrt hj hkj hnd hPost
   have hOr : c.acctOrEmpty k = a := by unfold Chain.acctOrEmpty; rw [hOld]
-  rw [hOr] at hCommit; rw [hCommit] at hPost; cases hPost
+  rw [hOr] at hCommit
   have hI := serializeTx_slot_info c metas signers ix Pubkey.zero hB hj hnd
-  exact ⟨j, hj, hkj, hnd, rfl, by rw [← hOr, ← hkj]; exact hI.2.1, hOr⟩
+  exact ⟨j, hj, hkj, hnd, hCommit, by
+    rw [← hOr, ← hkj]
+    exact hI.2.1, hOr⟩
 
 /-- **Uninitialized Account Zero-Length Lemma (`commitTx_none_implies_dataLen_zero_of_header_preserved`)**:
     If `c.accts k = none` and `[p + ABI.accDataLenOffset, +8)` is preserved at any non-duplicate
@@ -555,8 +565,9 @@ theorem commitTx_none_implies_dataLen_zero_of_header_preserved {k : Pubkey} {a2 
         sPost.mem x = (serializeTx c metas signers ix progId).mem x) :
     a2.data.size = 0 := by
   by_cases hWrt : metaIsWritable metas k = true
-  · obtain ⟨j, hj, hkj, hnd, hCommit⟩ := commitTx_writable_slot c metas signers sPost hWrt
-    rw [hCommit] at hPost; cases hPost
+  · obtain ⟨j, hj, hkj, hnd, _⟩ := commitTx_writable_slot c metas signers sPost hWrt
+    obtain ⟨_, hCommit⟩ := commitTx_writable_at_slot_some c metas signers sPost hWrt hj hkj hnd hPost
+    subst hCommit
     have hI := serializeTx_slot_info c metas signers ix progId hB hj hnd
     have hOr0 : (c.acctOrEmpty k).data.size = 0 := by unfold Chain.acctOrEmpty; rw [hNone]; rfl
     have hPHi : (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j).toNat + 88 + 0 +

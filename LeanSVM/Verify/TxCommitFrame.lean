@@ -76,12 +76,13 @@ theorem slotDisjoint {j : Fin n} (hNe : i ≠ j)
 theorem accts_unchanged_of_slotFrame
     (hFrame : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat →
       ¬ b.inDirtySlots (dirty.map Fin.val) x → sPost.mem x = b.sPre.mem x)
-    (hAbsent : CoversAbsentWritable b dirty) {key : Pubkey} (hClean : key ∉ dirtyKeys b dirty) :
+    (hAbsent : CoversAbsentWritable b dirty) {key : Pubkey} (hClean : key ∉ dirtyKeys b dirty)
+    (hLive : metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     (commitTx c metas signers sPost).accts key = c.accts key := by
   cases h : c.accts key with
   | none => rw [commitTx_readOnly_eq c metas signers sPost (hAbsent key hClean h), h]
   | some a =>
-    rw [commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost key a b.hB h]
+    rw [commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost key a b.hB h (fun hWrt => hLive hWrt a h)]
     intro j hj hKey hnd
     dsimp only
     intro x hx
@@ -120,9 +121,10 @@ theorem accts_unchanged_of_slotFrame
 /-- One application of the commit frame for an arbitrary list of dirty slots. -/
 theorem accts_unchanged_of_memStackOr {sPre : SvmState} (hPre : sPre.mem = b.sPre.mem)
     (hFrame : MemStackOr sPre sPost (b.inDirtySlots (dirty.map Fin.val)))
-    (hAbsent : CoversAbsentWritable b dirty) {key : Pubkey} (hClean : key ∉ dirtyKeys b dirty) :
+    (hAbsent : CoversAbsentWritable b dirty) {key : Pubkey} (hClean : key ∉ dirtyKeys b dirty)
+    (hLive : metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     (commitTx c metas signers sPost).accts key = c.accts key := by
-  apply accts_unchanged_of_slotFrame _ hAbsent hClean
+  apply accts_unchanged_of_slotFrame _ hAbsent hClean hLive
   intro x hLo hx
   have hStack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   rw [← hPre]
@@ -210,11 +212,12 @@ theorem SlotReadback.readArray (h : SlotReadback b sPost i)
 
 /-- Exact committed data and metadata from the two header fields determining owner and size. -/
 theorem readback_of_fields (hw : WritableSlot b i)
+    (hLamNz : sPost.readU64 (b.slotPtr i.val + ABI.accLamportsOffset) ≠ 0)
     (hOwner : accOwner sPost (b.slotPtr i.val) = (b.acct i).owner)
     (hLen : (sPost.readU64 (b.slotPtr i.val + ABI.accDataLenOffset)).toNat = (b.acct i).data.size) :
     SlotReadback b sPost i := by
-  have hCommit := commitTx_writable_at_slot c metas signers sPost hw.2
-    (Nat.lt_of_lt_of_le i.isLt b.hLen) rfl (b.hNonDup i hw.1)
+  have hCommit := commitTx_slot_live c metas signers sPost hw.2
+    (Nat.lt_of_lt_of_le i.isLt b.hLen) rfl (b.hNonDup i hw.1) hLamNz
   have hAcct : (commitTx c metas signers sPost).acctOrEmpty (b.key i) =
       readChainAcctFromSlot sPost (b.key i) (b.slotPtr i.val) (b.acct i).executable := by
     unfold Chain.acctOrEmpty
@@ -237,16 +240,19 @@ private theorem header_span (b : TxSlotBundle c metas signers ix progId n)
 
 /-- Readback when the complete serialized header agrees with the pre-state. -/
 theorem readback_of_header (hw : WritableSlot b i)
+    (hLive : (b.acct i).lamports ≠ 0)
     (hHeader : AccMemUnchanged b.sPre sPost (b.slotPtr i.val) 88) :
     SlotReadback b sPost i ∧
       ((commitTx c metas signers sPost).acctOrEmpty (b.key i)).lamports = (b.acct i).lamports := by
   obtain ⟨_, hOwner, hLen, _, _⟩ := b.slot_hdr_info_of_unchanged hw.1 hHeader
   have hLenNat := congrArg UInt64.toNat hLen
   rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (slot_size_lt b i)] at hLenNat
-  have hRead := readback_of_fields hw hOwner hLenNat
+  have hLamPost : sPost.readU64 (b.slotPtr i.val + ABI.accLamportsOffset) = (b.acct i).lamports := by
+    rw [← hHeader.readU64 (header_span b hw.1) (by decide)]
+    exact (b.slot_info hw.1).2.2.2.2.2.1
+  have hRead := readback_of_fields hw (hLamPost ▸ hLive) hOwner hLenNat
   refine ⟨hRead, ?_⟩
-  rw [hRead.lamports_eq_read, ← hHeader.readU64 (header_span b hw.1) (by decide)]
-  exact (b.slot_info hw.1).2.2.2.2.2.1
+  rw [hRead.lamports_eq_read, hLamPost]
 
 /-- The account-database frame for a successful commit. `readback` also supplies the
     original owner, executable bit and length for every committed dirty slot. -/
@@ -291,17 +297,19 @@ structure DataFrame (b : TxSlotBundle c metas signers ix progId n) (dirty : List
 
 theorem of_memStackOr {sPre : SvmState} (hPre : sPre.mem = b.sPre.mem)
     (hFrame : MemStackOr sPre sPost (dirtyData b dirty))
-    (hw : ∀ j ∈ dirty, WritableSlot b j) (hAbsent : CoversAbsentWritable b dirty) :
+    (hw : ∀ j ∈ dirty, WritableSlot b j) (hAbsent : CoversAbsentWritable b dirty)
+    (hDirtyLive : ∀ j ∈ dirty, (b.acct j).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     DataFrame b dirty sPost := by
   have hMem : MemStackOr b.sPre sPost (dirtyData b dirty) := by
     intro x hx
     rw [← hPre]
     exact hFrame x hx
-  have hRead := fun j hj => readback_of_header (hw j hj)
+  have hRead := fun j hj => readback_of_header (hw j hj) (hDirtyLive j hj)
     (b.hdr_unchanged_of_inDirtyDataSlots hMem (hw j hj).1)
   have frame : Frame b dirty sPost :=
     ⟨fun _ hClean => accts_unchanged_of_memStackOr hPre
-      (hFrame.weaken fun _ => b.inDirtyDataSlots_sub_inDirtySlots) hAbsent hClean,
+      (hFrame.weaken fun _ => b.inDirtyDataSlots_sub_inDirtySlots) hAbsent hClean (hLive _),
       fun j hj => (hRead j hj).1⟩
   refine ⟨frame, fun key => ?_⟩
   by_cases hk : key ∈ dirtyKeys b dirty
@@ -315,9 +323,11 @@ theorem handler_lift_cpiFree {handler : SolanaM Unit} {sPre : SvmState}
     (hPre : sPre.mem = b.sPre.mem)
     (spec : ∀ s, handler sPre = .ok () s → MemStackOr sPre s (dirtyData b dirty))
     (hRun : handler sPre = .ok () sPost)
-    (hw : ∀ j ∈ dirty, WritableSlot b j) (hAbsent : CoversAbsentWritable b dirty) :
+    (hw : ∀ j ∈ dirty, WritableSlot b j) (hAbsent : CoversAbsentWritable b dirty)
+    (hDirtyLive : ∀ j ∈ dirty, (b.acct j).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     DataFrame b dirty sPost :=
-  of_memStackOr hPre (spec sPost hRun) hw hAbsent
+  of_memStackOr hPre (spec sPost hRun) hw hAbsent hDirtyLive hLive
 
 
 private theorem dirtyData_from_serialized {sPre s : SvmState} (hPre : sPre.mem = b.sPre.mem)
@@ -466,6 +476,7 @@ private theorem transfer_readback (hnd : b.nonDup i = true) (hClean : i ∉ dirt
     (hPre : MemStackOr b.sPre sMid (dirtyData b dirty))
     (hTail : MemStackOr sAfter sPost (dirtyData b dirty))
     (hWritable : SplTokenSpecs.accCallerWritable sMid (b.slotPtr i.val) = true)
+    (hLamNz : sAfter.readU64 (b.slotPtr i.val + ABI.accLamportsOffset) ≠ 0)
     (hOwnerMid : accOwner sMid (b.slotPtr i.val) = splTokenProgId)
     (hOwnerAfter : accOwner sAfter (b.slotPtr i.val) = splTokenProgId)
     (hLenMid : sMid.readU64 (b.slotPtr i.val + ABI.accDataLenOffset) = 165)
@@ -492,7 +503,9 @@ private theorem transfer_readback (hnd : b.nonDup i = true) (hClean : i ∉ dirt
   have hLen : (sPost.readU64 (b.slotPtr i.val + ABI.accDataLenOffset)).toNat = (b.acct i).data.size := by
     rw [← hHeadTail.readU64 (off := ABI.accDataLenOffset) hv (by decide), hLenAfter, hSize]
     rfl
-  have hRead := readback_of_fields ⟨hnd, hW⟩ hOwner hLen
+  have hLamPost : sPost.readU64 (b.slotPtr i.val + ABI.accLamportsOffset) ≠ 0 := by
+    rwa [← hHeadTail.readU64 (off := ABI.accLamportsOffset) hv (by decide)]
+  have hRead := readback_of_fields ⟨hnd, hW⟩ hLamPost hOwner hLen
   have cleanData := fun {s t} (h : MemStackOr s t (dirtyData b dirty)) =>
     (b.slot_unchanged_of_memStackOr (h.weaken (fun _ => b.inDirtyDataSlots_sub_inDirtySlots))
       hnd (fun hMem => hClean (by
@@ -518,6 +531,8 @@ private theorem transfer_readback (hnd : b.nonDup i = true) (hClean : i ∉ dirt
 private theorem transfer_commit (slots : TransferSlots b) {sMid sAfter : SvmState} {amount : UInt64}
     (hw : ∀ j ∈ dirty, WritableSlot b j)
     (hAbsent : CoversAbsentWritable b (slots.source :: slots.destination :: dirty))
+    (hDirtyLive : ∀ j ∈ dirty, (b.acct j).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (hCleanSrc : slots.source ∉ dirty) (hCleanDst : slots.destination ∉ dirty)
     (hPre : MemStackOr b.sPre sMid (dirtyData b dirty))
     (hTail : MemStackOr sAfter sPost (dirtyData b dirty))
@@ -564,14 +579,14 @@ private theorem transfer_commit (slots : TransferSlots b) {sMid sAfter : SvmStat
       exact inSlotFull_disjoint_of_ne c metas signers ix progId b.hB
         (Nat.lt_of_lt_of_le k.isLt b.hLen) (Nat.lt_of_lt_of_le j.isLt b.hLen) hNe
         (b.hNonDup k hKnd) (b.hNonDup j hnd) hxFull hIn
-    exact readback_of_header (hw j hj)
+    exact readback_of_header (hw j hj) (hDirtyLive j hj)
       ((b.hdr_unchanged_of_inDirtyDataSlots hPre hnd).trans
         (hHeaderCpi.trans (hTail.accMemUnchanged (header_span b hnd)
           (fun _ hx => header_not_dirtyData hnd hx))))
   have frame : Frame b (slots.source :: slots.destination :: dirty) sPost := by
     constructor
     · intro key hClean
-      refine accts_unchanged_of_slotFrame ?_ hAbsent hClean
+      refine accts_unchanged_of_slotFrame ?_ hAbsent hClean (hLive key)
       intro x hLo hx
       have hAcc : ¬ x.toNat < STACK_MEM_HI.toNat :=
         Nat.not_lt.mpr (Nat.le_trans (by decide : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat) hLo)
@@ -646,6 +661,10 @@ theorem splTransfer_of_memStackOr (slots : TransferSlots b)
     (hTail : MemStackOr sAfter sPost (dirtyData b dirty))
     (hw : ∀ j ∈ dirty, WritableSlot b j)
     (hAbsent : CoversAbsentWritable b (slots.source :: slots.destination :: dirty))
+    (hDirtyLive : ∀ j ∈ dirty, (b.acct j).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
+    (hSrcLam : sAfter.readU64 (b.slotPtr slots.source.val + ABI.accLamportsOffset) ≠ 0)
+    (hDstLam : sAfter.readU64 (b.slotPtr slots.destination.val + ABI.accLamportsOffset) ≠ 0)
     (hCleanSrc : slots.source ∉ dirty) (hCleanDst : slots.destination ∉ dirty)
     (hRoom : 376 ≤ sMid.stackSp.toNat) (hStack : sMid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hRun : CPI.tokenTransferChecked (b.slotPtr slots.token.val) (b.slotPtr slots.source.val)
@@ -660,10 +679,10 @@ theorem splTransfer_of_memStackOr (slots : TransferSlots b)
     signed, frame, _, srcOwnerMid, dstOwnerMid, srcLenMid, dstLenMid, _, _⟩ :=
     SplTokenSpecs.tokenTransferChecked_general_ok hPol hHandler hRoom hStack tokLo tokNW tokId
       srcLo srcNW dstLo dstNW mintLo mintNW authLo authNW distinct disjoint hRun
-  refine ⟨transfer_commit slots hw hAbsent hCleanSrc hCleanDst hPrefix hTail frame
-    (transfer_readback slots.source_nonDup hCleanSrc hPriv hPrefix hTail srcWritable
+  refine ⟨transfer_commit slots hw hAbsent hDirtyLive hLive hCleanSrc hCleanDst hPrefix hTail frame
+    (transfer_readback slots.source_nonDup hCleanSrc hPriv hPrefix hTail srcWritable hSrcLam
       srcOwnerMid srcOwnerAfter srcLenMid srcLenAfter)
-    (transfer_readback slots.destination_nonDup hCleanDst hPriv hPrefix hTail dstWritable
+    (transfer_readback slots.destination_nonDup hCleanDst hPriv hPrefix hTail dstWritable hDstLam
       dstOwnerMid dstOwnerAfter dstLenMid dstLenAfter)
     debit credit srcAmount dstAmount, ?_⟩
   rcases signed with ⟨a, hMem, hKeyEq, hSigA⟩
@@ -685,15 +704,20 @@ theorem handler_lift_splTransfer (slots : TransferSlots b)
         (b.slotPtr slots.authority.val) amount decimals mid = .ok () after ∧
       mid.cpiHandler = hCpi ∧ mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges ∧
       376 ≤ mid.stackSp.toNat ∧ mid.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
+      after.readU64 (b.slotPtr slots.source.val + ABI.accLamportsOffset) ≠ 0 ∧
+      after.readU64 (b.slotPtr slots.destination.val + ABI.accLamportsOffset) ≠ 0 ∧
       MemStackOr sPre mid (dirtyData b dirty) ∧ MemStackOr after final (dirtyData b dirty))
     (hRun : handler sPre = .ok () sPost)
     (hw : ∀ j ∈ dirty, WritableSlot b j)
     (hAbsent : CoversAbsentWritable b (slots.source :: slots.destination :: dirty))
+    (hDirtyLive : ∀ j ∈ dirty, (b.acct j).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (hCleanSrc : slots.source ∉ dirty) (hCleanDst : slots.destination ∉ dirty) :
     TransferFrame b dirty sPost slots amount ∧ b.key slots.authority ∈ signers := by
-  obtain ⟨mid, after, hCpi, hHandler, hPriv, hRoom, hStack, hPrefix, hTail⟩ := spec sPost hRun
+  obtain ⟨mid, after, hCpi, hHandler, hPriv, hRoom, hStack, hSrcLam, hDstLam, hPrefix, hTail⟩ :=
+    spec sPost hRun
   exact splTransfer_of_memStackOr slots hPol hHandler hPriv hPre hPrefix hTail hw hAbsent
-    hCleanSrc hCleanDst hRoom hStack hCpi
+    hDirtyLive hLive hSrcLam hDstLam hCleanSrc hCleanDst hRoom hStack hCpi
 
 /-- The PDA-signed transfer uses the same commit frame and connects the unsigned
     authority slot to the seeds read by the CPI. -/
@@ -707,6 +731,10 @@ theorem splTransferSigned_of_memStackOr (slots : TransferSlots b)
     (hTail : MemStackOr sAfter sPost (dirtyData b dirty))
     (hw : ∀ j ∈ dirty, WritableSlot b j)
     (hAbsent : CoversAbsentWritable b (slots.source :: slots.destination :: dirty))
+    (hDirtyLive : ∀ j ∈ dirty, (b.acct j).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
+    (hSrcLam : sAfter.readU64 (b.slotPtr slots.source.val + ABI.accLamportsOffset) ≠ 0)
+    (hDstLam : sAfter.readU64 (b.slotPtr slots.destination.val + ABI.accLamportsOffset) ≠ 0)
     (hCleanSrc : slots.source ∉ dirty) (hCleanDst : slots.destination ∉ dirty)
     (hRoom : 449 ≤ sMid.stackSp.toNat) (hStack : sMid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hSeedLo : ACC_MEM_LO.toNat ≤ seed.toNat) (hSeedNW : seed.toNat + 32 < 2 ^ 64)
@@ -725,10 +753,10 @@ theorem splTransferSigned_of_memStackOr (slots : TransferSlots b)
     signed, frame, _, srcOwnerMid, dstOwnerMid, srcLenMid, dstLenMid, _, _⟩ :=
     SplTokenSpecs.tokenTransferCheckedSigned_general_ok hPol hHandler hRoom hStack tokLo tokNW tokId
       srcLo srcNW dstLo dstNW mintLo mintNW authLo authNW hSeedLo hSeedNW distinct disjoint hRun
-  refine ⟨transfer_commit slots hw hAbsent hCleanSrc hCleanDst hPrefix hTail frame
-    (transfer_readback slots.source_nonDup hCleanSrc hPriv hPrefix hTail srcWritable
+  refine ⟨transfer_commit slots hw hAbsent hDirtyLive hLive hCleanSrc hCleanDst hPrefix hTail frame
+    (transfer_readback slots.source_nonDup hCleanSrc hPriv hPrefix hTail srcWritable hSrcLam
       srcOwnerMid srcOwnerAfter srcLenMid srcLenAfter)
-    (transfer_readback slots.destination_nonDup hCleanDst hPriv hPrefix hTail dstWritable
+    (transfer_readback slots.destination_nonDup hCleanDst hPriv hPrefix hTail dstWritable hDstLam
       dstOwnerMid dstOwnerAfter dstLenMid dstLenAfter)
     debit credit srcAmount dstAmount, fun hNotSign => ?_⟩
   have hnd := slots.authority_nonDup
@@ -749,14 +777,16 @@ theorem handler_lift_cpiFree_withCpi {handler : SolanaM Unit} {hCpi : VerifyCpiH
     (hFree : CpiHandlerFree handler)
     (spec : ∀ s, handler b.sPre = .ok () s → MemStackOr b.sPre s (dirtyData b dirty))
     (hRun : handler (b.sPreCpi hCpi) = .ok () sPost)
-    (hw : ∀ j ∈ dirty, WritableSlot b j) (hAbsent : CoversAbsentWritable b dirty) :
+    (hw : ∀ j ∈ dirty, WritableSlot b j) (hAbsent : CoversAbsentWritable b dirty)
+    (hDirtyLive : ∀ j ∈ dirty, (b.acct j).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     DataFrame b dirty sPost := by
   have hRunDefault := hFree defaultCpiHandler (b.sPreCpi hCpi) sPost () hRun
   have hDefault : { b.sPreCpi hCpi with cpiHandler := defaultCpiHandler } = b.sPre :=
     serializeTxWithCpi_default c metas signers ix progId
   rw [hDefault] at hRunDefault
   have hMem := spec _ hRunDefault
-  exact of_memStackOr rfl (fun x hx => hMem x hx) hw hAbsent
+  exact of_memStackOr rfl (fun x hx => hMem x hx) hw hAbsent hDirtyLive hLive
 
 namespace AgaveConstructiveStep
 
@@ -796,10 +826,12 @@ theorem target_of_ok_with_frame (b : TxSlotBundle c metas signers ix progId n)
     (hSign : ∀ key ∈ signers, allowedSigners key ∧ ¬ isOffCurve key)
     (hRun : prog ACC_MEM_LO b.sPre = .ok () sPost)
     (hFrame : MemStackOr b.sPre sPost (dirtyData b dirty))
-    (hw : ∀ j ∈ dirty, WritableSlot b j) (hAbsent : CoversAbsentWritable b dirty) :
+    (hw : ∀ j ∈ dirty, WritableSlot b j) (hAbsent : CoversAbsentWritable b dirty)
+    (hDirtyLive : ∀ j ∈ dirty, (b.acct j).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     ProgramAgaveStep progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas
       matcherIxGuard c (commitTx c metas signers sPost) signers ∧ DataFrame b dirty sPost :=
-  ⟨target_of_ok b hSign hRun, of_memStackOr rfl hFrame hw hAbsent⟩
+  ⟨target_of_ok b hSign hRun, of_memStackOr rfl hFrame hw hAbsent hDirtyLive hLive⟩
 
 end AgaveConstructiveStep
 

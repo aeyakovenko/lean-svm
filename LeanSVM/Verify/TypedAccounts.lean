@@ -718,7 +718,15 @@ private def peelSlotChecks (sp : SlotSpec) (idx : Nat) (bId hRestId hChkId rflId
     elabCommand (← `(command| theorem $(mkAP "disj_data") {c m sg ix p} ($uId : $bundleId c m sg ix p) {$(mkAP "i") $(mkAP "j") : Fin $kLit} (hne : $(mkAP "i") ≠ $(mkAP "j")) {$(mkAP "szI") $(mkAP "szJ") : UInt64} (hI : ($(mkAP "szI")).toNat ≤ (($uId).tx.acct $(mkAP "i")).data.size) (hJ : ($(mkAP "szJ")).toNat ≤ (($uId).tx.acct $(mkAP "j")).data.size) : LeanSVM.Verify.spansDisjoint (($uId).tx.dataPtr ($(mkAP "i")).val) $(mkAP "szI") (($uId).tx.dataPtr ($(mkAP "j")).val) $(mkAP "szJ") := ($uId).tx.lift_disj_data hne (($uId).allNonDup $(mkAP "i")) (($uId).allNonDup $(mkAP "j")) hI hJ))
   else
     elabCommand (← `(command| theorem $(mkAP "disj_data") {c m sg ix p} ($uId : $bundleId c m sg ix p) {$(mkAP "i") $(mkAP "j") : Fin $kLit} (hne : $(mkAP "i") ≠ $(mkAP "j")) (hndi : ($uId).tx.nonDup $(mkAP "i") = true) (hndj : ($uId).tx.nonDup $(mkAP "j") = true) {$(mkAP "szI") $(mkAP "szJ") : UInt64} (hI : ($(mkAP "szI")).toNat ≤ (($uId).tx.acct $(mkAP "i")).data.size) (hJ : ($(mkAP "szJ")).toNat ≤ (($uId).tx.acct $(mkAP "j")).data.size) : LeanSVM.Verify.spansDisjoint (($uId).tx.dataPtr ($(mkAP "i")).val) $(mkAP "szI") (($uId).tx.dataPtr ($(mkAP "j")).val) $(mkAP "szJ") := ($uId).tx.lift_disj_data hne hndi hndj hI hJ))
-  elabCommand (← `(command| theorem $(mkAP "commit_untouched") {c m sg ix p} ($uId : $bundleId c m sg ix p) {s0 sPost : LeanSVM.SvmState} (hs0 : s0.mem = ($uId).tx.sPre.mem) {dirty : List Nat} (hFrame : LeanSVM.Verify.MemStackOr s0 sPost (($uId).tx.inDirtyDataSlots dirty)) {key : LeanSVM.Verify.Pubkey} (hNotDirty : ∀ i : Fin $kLit, ($uId).tx.key i = key → i.val ∉ dirty) (hNotNew : c.accts key = none → LeanSVM.Verify.metaIsWritable m key = false) : (LeanSVM.Verify.commitTx c m sg sPost).accts key = c.accts key := ($uId).tx.commitTx_untouched_of_memStackOr hs0 (hFrame.weaken fun _ => ($uId).tx.inDirtyDataSlots_sub_inDirtySlots) (fun i _ => hNotDirty i) hNotNew))
+  elabCommand (← `(command| theorem $(mkAP "commit_untouched") {c m sg ix p} ($uId : $bundleId c m sg ix p)
+      {s0 sPost : LeanSVM.SvmState} (hs0 : s0.mem = ($uId).tx.sPre.mem) {dirty : List Nat}
+      (hFrame : LeanSVM.Verify.MemStackOr s0 sPost (($uId).tx.inDirtyDataSlots dirty)) {key : LeanSVM.Verify.Pubkey}
+      (hNotDirty : ∀ i : Fin $kLit, ($uId).tx.key i = key → i.val ∉ dirty)
+      (hNotNew : c.accts key = none → LeanSVM.Verify.metaIsWritable m key = false)
+      (hLive : LeanSVM.Verify.metaIsWritable m key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
+      (LeanSVM.Verify.commitTx c m sg sPost).accts key = c.accts key :=
+    ($uId).tx.commitTx_untouched_of_memStackOr hs0
+      (hFrame.weaken fun _ => ($uId).tx.inDirtyDataSlots_sub_inDirtySlots) (fun i _ => hNotDirty i) hNotNew hLive))
   elabCommand (← `(command| end $bundleId))
   let hBId := mkAP "hB"; let hId := mkAP "h"; let s'Id := mkAP "s'"; let bId := mkAP "b"; let hndId := mkAP "hnd"; let hRestId := mkAP "hRest"; let hChkId := mkAP "hChk"; let hLenId := mkAP "hLen"
   let eqTerms ← (Array.range k).mapM fun idx => do

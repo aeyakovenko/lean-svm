@@ -354,13 +354,15 @@ theorem commitTx_untouched_of_memStackOr
     {s0 sPost : SvmState} (hs0 : s0.mem = b.sPre.mem) {dirty : List Nat}
     (hFrame : MemStackOr s0 sPost (b.inDirtySlots dirty)) {key : Pubkey}
     (hNotDirty : ∀ i : Fin k, b.nonDup i = true → b.key i = key → i.val ∉ dirty)
-    (hNotNewWritable : c.accts key = none → metaIsWritable metas key = false) :
+    (hNotNewWritable : c.accts key = none → metaIsWritable metas key = false)
+    (hLive : metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     (commitTx c metas signers sPost).accts key = c.accts key := by
   have hStackLt : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   cases hC : c.accts key with
   | none => rw [commitTx_readOnly_eq c metas signers sPost (hNotNewWritable hC), hC]
   | some oldAcct =>
-    rw [commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost key oldAcct b.hB hC]
+    rw [commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost key oldAcct b.hB hC
+      (fun hWrt => hLive hWrt oldAcct hC)]
     intro j hj hkj hnd _ x hx
     have hI := serializeTx_slot_info c metas signers ix progId b.hB hj hnd
     have hOr : c.acctOrEmpty (metas[j]'hj).key = oldAcct := by unfold Chain.acctOrEmpty; rw [hkj, hC]
@@ -386,6 +388,7 @@ theorem commitTx_dirty_readback
     (sPost : SvmState) {i : Fin k} (hnd : b.nonDup i = true)
     {oldAcct : ChainAcct} (hOld : c.accts (b.key i) = some oldAcct)
     (hWrt : metaIsWritable metas (b.key i) = true)
+    (hLamNz : sPost.readU64 (b.slotPtr i.val + ABI.accLamportsOffset) ≠ 0)
     (hOwnUnch : ∀ x : UInt64, inSpanNat (b.slotPtr i.val + 40) 32 x → sPost.mem x = b.sPre.mem x)
     (hLenUnch : ∀ x : UInt64, inSpanNat (b.slotPtr i.val + 80) 8 x → sPost.mem x = b.sPre.mem x) :
     ∃ a', (commitTx c metas signers sPost).accts (b.key i) = some a' ∧
@@ -396,14 +399,15 @@ theorem commitTx_dirty_readback
       (∀ off : Nat, off + 8 ≤ oldAcct.data.size → byteArrayReadU64 a'.data off = sPost.readU64 (b.dataPtr i.val + UInt64.ofNat off)) ∧
       (∀ off : Nat, off + 32 ≤ oldAcct.data.size → byteArrayReadPubkey a'.data off = readPubkey sPost (b.dataPtr i.val + UInt64.ofNat off)) :=
   commitTx_writable_slot_read c metas signers ix progId sPost (b.key i) oldAcct b.hB hOld
-    i.val (Nat.lt_of_lt_of_le i.isLt b.hLen) rfl (b.hNonDup i hnd) hWrt hOwnUnch hLenUnch
+    i.val (Nat.lt_of_lt_of_le i.isLt b.hLen) rfl (b.hNonDup i hnd) hWrt hLamNz hOwnUnch hLenUnch
 
 theorem commitTx_dirty_readback_of_dataWrites
     {s0 sPost : SvmState} (hs0 : s0.mem = b.sPre.mem) {dirty : List Nat}
     (hFrame : MemStackOr s0 sPost (b.inDirtyDataSlots dirty))
     {i : Fin k} (hnd : b.nonDup i = true)
     {oldAcct : ChainAcct} (hOld : c.accts (b.key i) = some oldAcct)
-    (hWrt : metaIsWritable metas (b.key i) = true) :
+    (hWrt : metaIsWritable metas (b.key i) = true)
+    (hLive : oldAcct.lamports ≠ 0) :
     ∃ a', (commitTx c metas signers sPost).accts (b.key i) = some a' ∧
       a'.owner = oldAcct.owner ∧ a'.data.size = oldAcct.data.size ∧ a'.executable = oldAcct.executable ∧
       (∀ off : Nat, off < oldAcct.data.size → byteArrayRead a'.data off = sPost.mem (b.dataPtr i.val + UInt64.ofNat off)) ∧
@@ -429,7 +433,25 @@ theorem commitTx_dirty_readback_of_dataWrites
       by_cases hEq : j = i
       · subst hEq; omega
       · have hd := b.slot_disj_nat hEq hjNd hnd; rcases hd with h | h <;> omega
-  exact b.commitTx_dirty_readback sPost hnd hOld hWrt
+  have hOr : c.acctOrEmpty (b.key i) = oldAcct := by
+    unfold Chain.acctOrEmpty
+    rw [hOld]
+  have h72 : (b.slotPtr i.val + ABI.accLamportsOffset).toNat = (b.slotPtr i.val).toNat + 72 :=
+    u64_add_toNat_noWrap (by
+      have : ABI.accLamportsOffset.toNat = 72 := rfl
+      omega)
+  have hLamEq : sPost.readU64 (b.slotPtr i.val + ABI.accLamportsOffset) = oldAcct.lamports := by
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    have hEq := readU64_eq_of_memEqRange (s1 := sPost) (s2 := b.sPre) (by
+      rw [h72]
+      omega)
+      fun x hx => by
+        unfold inSpan at hx
+        rw [h72] at hx
+        exact hHdrNotDirty x (by omega) (by omega)
+    change b.acct i = oldAcct at hOr
+    exact hEq.trans (hI.2.2.2.2.2.1.trans (congrArg ChainAcct.lamports hOr))
+  exact b.commitTx_dirty_readback sPost hnd hOld hWrt (hLamEq ▸ hLive)
     (fun x hx => hHdrNotDirty x (by unfold inSpanNat at hx; omega) (by unfold inSpanNat at hx; omega))
     (fun x hx => hHdrNotDirty x (by unfold inSpanNat at hx; omega) (by unfold inSpanNat at hx; omega))
 

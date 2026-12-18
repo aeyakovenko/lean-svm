@@ -529,6 +529,8 @@ theorem entrypoint_initPool_commit_wire
     (bounds : AgaveTxBounds c metas signers ix)
     (nodup : (metas.map TxAccMeta.key).Nodup)
     (room : 1 ≤ ix.size) (opcode : byteArrayRead ix 0 = 0)
+    (hPoolLam : ∀ h0 : 0 < metas.length, (c.acctOrEmpty (metas[0]'h0).key).lamports ≠ 0)
+    (hLive : ∀ k, metaIsWritable metas k = true → ∀ a, c.accts k = some a → a.lamports ≠ 0)
     (exec : executeChainTxn c progId entrypoint metas signers ix = c')
     (changed : c' ≠ c) :
     let b := TxCommitFrame.AgaveConstructiveStep.ofBounds (progId := progId) bounds nodup
@@ -665,6 +667,7 @@ theorem entrypoint_initPool_commit_wire
   have fit72 : 72 + 8 ≤ (wire.slots.acct poolSlot).data.size := by omega
   have fit80 : 80 + 8 ≤ (wire.slots.acct poolSlot).data.size := by omega
   have fit88 : 88 + 8 ≤ (wire.slots.acct poolSlot).data.size := by omega
+  have hLam0 : (wire.slots.acct poolSlot).lamports ≠ 0 := hPoolLam (by omega)
   refine ⟨h3, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · change c'.accts (b.key poolSlot) = some (c'.acctOrEmpty (b.key poolSlot))
     svm_commit_wire with wire
@@ -683,6 +686,7 @@ theorem entrypoint_initPool_commit_wire
   · change (c'.acctOrEmpty (b.key poolSlot)).lamports = (b.acct poolSlot).lamports
     svm_commit_wire with wire
   · intro key clean notNew
+    have hKeyLive := hLive key
     svm_commit_wire with wire
 
 private theorem cpiPolicy_default (progId : Pubkey) :

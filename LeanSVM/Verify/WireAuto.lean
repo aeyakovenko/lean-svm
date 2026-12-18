@@ -249,9 +249,11 @@ structure MultiSlotPost (b : TxSlotBundle c metas signers ix progId n) (dirty : 
 theorem commit_dirty_and_clean (hPre : sPre.mem = b.sPre.mem)
     (hFrame : MemStackOr sPre sPost (dirtyData b dirty))
     (hw : ∀ i ∈ dirty, WritableSlot b i) (hCover : CommitCoverage b dirty)
+    (hDirtyLive : ∀ i ∈ dirty, (b.acct i).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (specs : List (SlotSpec b sPost)) (hSpecs : ∀ v ∈ specs, v.slot ∈ dirty) :
     MultiSlotPost b dirty sPost specs := by
-  have h := of_memStackOr hPre hFrame hw hCover.covers
+  have h := of_memStackOr hPre hFrame hw hCover.covers hDirtyLive hLive
   refine ⟨h.unchanged, fun i hi => (h.readback i hi).lookup, fun i hi => (h.readback i hi).owner_eq,
     fun i _ => h.lamports_unchanged _, fun i hi => (h.readback i hi).data_size_eq,
     fun i hi => (h.readback i hi).executable_eq, fun i hi => (h.readback i hi).data_eq,
@@ -263,97 +265,127 @@ theorem commit_dirty_and_clean (hPre : sPre.mem = b.sPre.mem)
 /-- `commit_dirty_and_clean` for a certified dirty-slot set. -/
 theorem DirtySlotSet.commit (D : DirtySlotSet b) (hPre : sPre.mem = b.sPre.mem)
     (hFrame : MemStackOr sPre sPost (dirtyData b D.slots))
+    (hDirtyLive : ∀ i ∈ D.slots, (b.acct i).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (specs : List (SlotSpec b sPost)) (hSpecs : ∀ v ∈ specs, v.slot ∈ D.slots) :
     MultiSlotPost b D.slots sPost specs :=
-  commit_dirty_and_clean hPre hFrame D.writable D.cover specs hSpecs
-
-private theorem byteArray_eq_of_size_zero {a a' : ByteArray} (ha : a.size = 0) (ha' : a'.size = 0) :
-    a = a' := by
-  cases a; cases a'
-  simp only [ByteArray.size] at ha ha'
-  rw [Array.eq_empty_of_size_eq_zero ha, Array.eq_empty_of_size_eq_zero ha']
-
-private theorem chainAcct_ext {a a' : ChainAcct} (hk : a.key = a'.key) (ho : a.owner = a'.owner)
-    (hl : a.lamports = a'.lamports) (hd : a.data = a'.data) (he : a.executable = a'.executable) :
-    a = a' := by
-  cases a; cases a'
-  simp only at hk ho hl hd he
-  subst hk ho hl hd he
-  rfl
-
-/-- Extend `dirty` by every canonical materialization, so coverage holds by construction. -/
-private theorem extended_frame (hPre : sPre.mem = b.sPre.mem)
-    (hFrame : MemStackOr sPre sPost (dirtyData b dirty)) (hw : ∀ i ∈ dirty, WritableSlot b i) :
-    DataFrame (CommitCoverage.fullBundle (progId := progId) b.hB)
-      (dirty.map (Fin.castLE b.hLen) ++ CommitCoverage.materialized (progId := progId) b.hB) sPost := by
-  let full := CommitCoverage.fullBundle (progId := progId) b.hB
-  let all := dirty.map (Fin.castLE b.hLen) ++ CommitCoverage.materialized (progId := progId) b.hB
-  have hLift {i} (hi : b.nonDup i = true) : full.nonDup (Fin.castLE b.hLen i) = true :=
-    (CommitCoverage.full_nonDup b.hB _).2 (b.hNonDup i hi)
-  have hWrites : ∀ i ∈ all, WritableSlot full i := by
-    intro i hi
-    rcases List.mem_append.mp hi with hi | hi
-    · obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hi
-      exact ⟨hLift (hw j hj).1, (hw j hj).2⟩
-    · exact ((CommitCoverage.materialized_facts b.hB).1 hi).1
-  have hCover : CommitCoverage full all := by
-    intro key hk
-    obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hk
-    exact List.mem_map_of_mem (List.mem_append_right _ hi)
-  have hFull : MemStackOr sPre sPost (dirtyData full all) := hFrame.weaken fun _ ⟨i, hi, hn, hx⟩ => by
-    obtain ⟨j, hj, he⟩ := List.mem_map.mp hi
-    obtain rfl : j = i := Fin.ext he
-    exact ⟨Fin.castLE b.hLen j,
-      List.mem_map_of_mem (List.mem_append_left _ (List.mem_map_of_mem hj)), hLift hn, hx⟩
-  exact of_memStackOr hPre hFull hWrites hCover.covers
+  commit_dirty_and_clean hPre hFrame D.writable D.cover hDirtyLive hLive specs hSpecs
 
 /-- Every key outside `dirtyKeys b dirty` keeps its `acctOrEmpty` view after the commit.
 
 **`CleanView` vs `CleanAccounts` (read before relying on either).** `CleanView` compares
 `Chain.acctOrEmpty`, where an ABSENT account (`accts key = none`) reads as the empty System
-account. So an absent writable key that `commitTx` materializes as an empty account still
-satisfies `CleanView` even though the underlying map gained a `some` entry; `CleanView` therefore
-needs no `CommitCoverage` (see `lift_data_open`). `CleanAccounts` (`FrameAuto.lean`) is strictly
-stronger: it compares the exact `Chain.accts` map (presence bit included) and is only derivable
-with `CommitCoverage` (absent writable keys must sit in the dirty list; see
-`commit_dirty_and_clean`). Use `CleanView` for value-level reasoning about balances/data and
-`CleanAccounts` whenever account existence matters. -/
+account. An absent writable key not in `dirty` stays `lamports = 0` and is reaped back to `none`
+under Agave's 0-lamport reaping semantics, so `CleanView` needs no `CommitCoverage` (see
+`lift_data_open`). `CleanAccounts` (`FrameAuto.lean`) compares the exact `Chain.accts` map. -/
 def CleanView (b : TxSlotBundle c metas signers ix progId n) (dirty : List (Fin n))
     (sPost : SvmState) : Prop :=
   ∀ key ∉ dirtyKeys b dirty, (commitTx c metas signers sPost).acctOrEmpty key = c.acctOrEmpty key
 
-/-- Coverage-free lift: clean keys keep their `acctOrEmpty` view (absent writable keys are
-    materialized as the same empty account) and every dirty slot has its readback. -/
+private theorem cleanKey_mem_eq
+    (hMem : MemStackOr b.sPre sPost (dirtyData b dirty))
+    {key : Pubkey} (hClean : key ∉ dirtyKeys b dirty)
+    {j : Nat} (hj : j < metas.length) (hkj : (metas[j]'hj).key = key)
+    (hnd : ((txAccSpecs c metas signers)[j]'(txAccSpecs_length c metas signers ▸ hj)).isDup = false)
+    {x : Ptr} (hxLo : (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j).toNat ≤ x.toNat)
+    (hxHi : x.toNat < (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j).toNat + 88 +
+      (c.acctOrEmpty key).data.size + ABI.maxPermittedDataIncrease.toNat) :
+    sPost.mem x = b.sPre.mem x := by
+  have hStack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  have hI := serializeTx_slot_info c metas signers ix progId b.hB hj hnd
+  apply hMem x
+  rintro (hSt | ⟨d, hdM, hdNd, hdIn⟩)
+  · have hLo := hI.1
+    omega
+  · obtain ⟨q, hqM, hVal⟩ := List.mem_map.mp hdM
+    have hqd : q = d := Fin.ext hVal
+    subst hqd
+    have hNe : q.val ≠ j := fun hEq => hClean (by
+      have hqk : b.key q = key := by
+        unfold TxSlotBundle.key TxSlotBundle.accMeta
+        simp only [hEq, hkj]
+      exact hqk ▸ List.mem_map_of_mem hqM)
+    have hDisj := serializeTx_nonDup_disj_slots c metas signers ix progId b.hB
+      (Nat.lt_of_lt_of_le q.isLt b.hLen) hj hNe (b.hNonDup q hdNd) hnd
+    have hQD := dataPtr_toNat_of_lt (a := b.slotPtr q.val) (by
+      have hS := (b.slot_info hdNd).2.1
+      have hM : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+      omega)
+    unfold TxSlotBundle.dataPtr at hdIn
+    unfold inSpanNat at hdIn
+    rw [hQD] at hdIn
+    dsimp only [TxSlotBundle.slotPtr, TxSlotBundle.specs, TxSlotBundle.acct,
+      TxSlotBundle.key, TxSlotBundle.accMeta] at hdIn
+    rw [← hkj] at hxHi
+    rcases hDisj with h1 | h2
+    · omega
+    · omega
+
+/-- Coverage-free lift: clean keys keep their `acctOrEmpty` view (absent writable keys remain
+    reaped at 0 lamports) and every dirty slot has its readback. -/
 theorem lift_data_open (hPre : sPre.mem = b.sPre.mem)
-    (hFrame : MemStackOr sPre sPost (dirtyData b dirty)) (hw : ∀ i ∈ dirty, WritableSlot b i) :
+    (hFrame : MemStackOr sPre sPost (dirtyData b dirty)) (hw : ∀ i ∈ dirty, WritableSlot b i)
+    (hDirtyLive : ∀ i ∈ dirty, (b.acct i).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0) :
     CleanView b dirty sPost ∧ ∀ i ∈ dirty, SlotReadback b sPost i := by
-  have h := extended_frame hPre hFrame hw
-  refine ⟨fun key hClean => ?_, fun i hi => ?_⟩
-  · by_cases hk : key ∈ dirtyKeys (CommitCoverage.fullBundle (progId := progId) b.hB)
-        (dirty.map (Fin.castLE b.hLen) ++ CommitCoverage.materialized (progId := progId) b.hB)
-    · obtain ⟨i, hi, rfl⟩ := List.mem_map.mp hk
-      rcases List.mem_append.mp hi with hi | hi
-      · obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hi
-        exact absurd (List.mem_map_of_mem (f := b.key) hj) hClean
-      · have hNone := ((CommitCoverage.materialized_facts b.hB).1 hi).2
-        have hRead := h.readback i (List.mem_append_right _ hi)
-        have hEmpty : c.acctOrEmpty ((CommitCoverage.fullBundle (progId := progId) b.hB).key i) =
-            { key := (CommitCoverage.fullBundle (progId := progId) b.hB).key i, owner := Pubkey.zero,
-              lamports := 0, data := ByteArray.empty, executable := false } := by
-          unfold Chain.acctOrEmpty; rw [hNone]
-        apply chainAcct_ext
-        · rw [(commitTx c metas signers sPost).keysConsistent _ _ hRead.lookup, hEmpty]
-        · exact hRead.owner_eq
-        · exact h.lamports_unchanged _
-        · apply byteArray_eq_of_size_zero
-          · rw [hRead.data_size_eq]
-            exact congrArg (fun a => a.data.size) hEmpty
-          · rw [hEmpty]; rfl
-        · exact hRead.executable_eq
-    · exact h.acct_unchanged hk
-  · have read := h.readback (Fin.castLE b.hLen i) (List.mem_append_left _ (List.mem_map_of_mem hi))
-    exact ⟨hw i hi, read.lookup, read.data_eq, read.owner_eq, read.lamports_eq_read,
-      read.executable_eq, read.span_valid⟩
+  have hMem : MemStackOr b.sPre sPost (dirtyData b dirty) := fun x hx => by
+    rw [← hPre]
+    exact hFrame x hx
+  refine ⟨fun key hClean => ?_, fun i hi =>
+    (readback_of_header (hw i hi) (hDirtyLive i hi)
+      (b.hdr_unchanged_of_inDirtyDataSlots hMem (hw i hi).1)).1⟩
+  cases hC : c.accts key with
+  | none =>
+    by_cases hWrt : metaIsWritable metas key = true
+    · obtain ⟨j, hj, hkj, hnd, _⟩ := commitTx_writable_slot c metas signers sPost hWrt
+      have hI := serializeTx_slot_info c metas signers ix progId b.hB hj hnd
+      have hOr0 : (c.acctOrEmpty key).data.size = 0 := by
+        simp only [Chain.acctOrEmpty, hC, ByteArray.size_empty]
+      have hLam0 : (c.acctOrEmpty key).lamports = 0 := by
+        simp only [Chain.acctOrEmpty, hC]
+      have hNW : (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j).toNat + 88 + 0 +
+          ABI.maxPermittedDataIncrease.toNat < 2 ^ 64 := by
+        have hS := hI.2.1
+        rw [hkj, hOr0] at hS
+        exact hS
+      have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
+      have hP72 : (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset).toNat =
+          (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j).toNat + 72 :=
+        u64_add_toNat_noWrap (by omega)
+      have hLamEq :
+          sPost.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) = 0 := by
+        have hEq := readU64_eq_of_memEqRange (s1 := sPost) (s2 := b.sPre)
+          (by
+            rw [hP72]
+            omega) fun x hx => by
+            unfold inSpan at hx
+            have h8 : (8 : UInt64).toNat = 8 := rfl
+            exact cleanKey_mem_eq hMem hClean hj hkj hnd (by omega) (by omega)
+        rw [hEq]
+        have hPreLam := hI.2.2.2.2.2.1
+        rw [hkj, hLam0] at hPreLam
+        exact hPreLam
+      have hReap := commitTx_slot_reaped c metas signers sPost hWrt hj hkj hnd hLamEq
+      simp only [Chain.acctOrEmpty, hReap, hC]
+    · have hRO : metaIsWritable metas key = false := Bool.eq_false_iff.mpr hWrt
+      simp only [Chain.acctOrEmpty, commitTx_readOnly_eq c metas signers sPost hRO]
+  | some a =>
+    have hEq := commitTx_acct_unchanged_of_mem_agree c metas signers ix progId sPost key a b.hB hC
+      (fun hWrt => hLive key hWrt a hC) fun j hj hkj hnd x hx => by
+        have hI := serializeTx_slot_info c metas signers ix progId b.hB hj hnd
+        have hOr : c.acctOrEmpty (metas[j]'hj).key = a := by
+          simp only [Chain.acctOrEmpty, hkj, hC]
+        have hNW := hI.2.1
+        rw [hOr] at hNW
+        have h40 : (40 : UInt64).toNat = 40 := rfl
+        have hP40 := u64_add_toNat_noWrap
+          (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) j) (b := 40) (by omega)
+        unfold inSpanNat at hx
+        rw [hP40] at hx
+        have hSize : (c.acctOrEmpty key).data.size = a.data.size := by
+          simp only [Chain.acctOrEmpty, hC]
+        exact cleanKey_mem_eq hMem hClean hj hkj hnd (by omega) (by omega)
+    simp only [Chain.acctOrEmpty, hEq, hC]
 
 namespace MultiSlotPost
 
@@ -1563,7 +1595,7 @@ private def wireSide (g : MVarId) : TacticM Unit := do
   else if ty.isAppOf ``CommitCoverage then closeWith g (← `(tactic| svm_wire_cover))
   else if conclHead? ty == some ``TxCommitFrame.WritableSlot then
     closeWith g (← `(tactic| svm_wire_writable))
-  else closeWith g (← `(tactic| svm_wire_specs))
+  else closeWith g (← `(tactic| first | assumption | svm_wire_specs))
 
 /-- The pre-state: a local `s` with `s.mem = b.sPre.mem`, or `b.sPre` itself. -/
 private def preStateFor (b : Expr) : MetaM Expr := do
@@ -1592,19 +1624,19 @@ elab "svm_wire_commit" : tactic => withMainContext do
   let sPre ← Term.exprToSyntax (← preStateFor b)
   let lemma ←
     if ty.isAppOf ``MultiSlotPost then
-      `(tactic| refine commit_dirty_and_clean (sPre := $sPre) ?_ ?_ ?_ ?_ _ ?_)
+      `(tactic| refine commit_dirty_and_clean (sPre := $sPre) ?_ ?_ ?_ ?_ ?_ ?_ _ ?_)
     else if ty.isAppOf ``DataFrame then
       `(tactic| refine TxCommitFrame.of_memStackOr (sPre := $sPre) ?_ ?_ ?_
-        (CommitCoverage.covers ?_))
+        (CommitCoverage.covers ?_) ?_ ?_)
     else if ty.isAppOf ``CleanAccounts then
-      `(tactic| refine (commit_dirty_and_clean (sPre := $sPre) ?_ ?_ ?_ ?_ []
+      `(tactic| refine (commit_dirty_and_clean (sPre := $sPre) ?_ ?_ ?_ ?_ ?_ ?_ []
         (fun _ h => absurd h List.not_mem_nil)).clean)
     else if ty.isAppOf ``CleanView then
-      `(tactic| refine (lift_data_open (sPre := $sPre) ?_ ?_ ?_).1)
+      `(tactic| refine (lift_data_open (sPre := $sPre) ?_ ?_ ?_ ?_ ?_).1)
     else if head.isAppOf ``CleanAccounts then
-      `(tactic| refine FrameAuto.lift_data_commit (sPre := $sPre) ?_ ?_ ?_ ?_)
+      `(tactic| refine FrameAuto.lift_data_commit (sPre := $sPre) ?_ ?_ ?_ ?_ ?_ ?_)
     else if head.isAppOf ``CleanView then
-      `(tactic| refine lift_data_open (sPre := $sPre) ?_ ?_ ?_)
+      `(tactic| refine lift_data_open (sPre := $sPre) ?_ ?_ ?_ ?_ ?_)
     else
       throwError "svm_wire_commit: unsupported goal{indentExpr ty}"
   evalTactic lemma
@@ -1657,6 +1689,8 @@ private theorem selftest_dirty_incl : ∀ l ∈ [j, i], l ∈ [i, j] := by
     `[i, j]` with `MemStackOr.chain_dirty` and committed in one call. -/
 private theorem selftest_multi_phase {s₀ s₁ s₂ s₃ : SvmState} (hPre : s₀.mem = b.sPre.mem)
     (hw : ∀ l ∈ [i, j], WritableSlot b l) (hCover : CommitCoverage b [i, j])
+    (hDirtyLive : ∀ l ∈ [i, j], (b.acct l).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (h₁ : MemStackOr s₀ s₁ (fun _ => False))
     (h₂ : MemStackOr s₁ s₂ (inSpan (b.dataPtr i.val + 64) 8))
     (h₃ : MemStackOr s₂ s₃ (dirtyData b [j])) :
@@ -1667,6 +1701,8 @@ private theorem selftest_multi_phase {s₀ s₁ s₂ s₃ : SvmState} (hPre : s�
 
 private theorem selftest_typed {s₀ s₁ : SvmState} (hPre : s₀.mem = b.sPre.mem)
     (hw : WritableSlot b i) (hCover : CommitCoverage b [i])
+    (hDirtyLive : ∀ l ∈ [i], (b.acct l).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (hFit : hdrCodec.size.toNat ≤ (b.acct i).data.size) {v : Hdr}
     (hv : hdrCodec.read s₁ (b.dataPtr i.val) = v)
     (h₁ : MemStackOr s₀ s₁ (inSpan (b.dataPtr i.val + 40) 8)) :
@@ -1677,6 +1713,8 @@ private theorem selftest_typed {s₀ s₁ : SvmState} (hPre : s₀.mem = b.sPre.
 
 private theorem selftest_lift {s₀ s₁ s₂ : SvmState} (hPre : s₀.mem = b.sPre.mem)
     (hw : ∀ l ∈ [i, j], WritableSlot b l) (hCover : CommitCoverage b [i, j])
+    (hDirtyLive : ∀ l ∈ [i, j], (b.acct l).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (h₁ : MemStackOr s₀ s₁ (dirtyData b [j]))
     (h₂ : MemStackOr s₁ s₂ (fun x => inSpan (b.dataPtr i.val) 16 x ∨ x.toNat < 64)) :
     CleanAccounts b [i, j] s₂ ∧ ∀ l ∈ [i, j], SlotReadback b s₂ l := by
@@ -1684,11 +1722,15 @@ private theorem selftest_lift {s₀ s₁ s₂ : SvmState} (hPre : s₀.mem = b.s
 
 private theorem selftest_open {s₀ s₁ : SvmState} (hPre : s₀.mem = b.sPre.mem)
     (hw : ∀ l ∈ [i], WritableSlot b l)
+    (hDirtyLive : ∀ l ∈ [i], (b.acct l).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (h₁ : ∀ x : Ptr, STACK_MEM_HI.toNat ≤ x.toNat → s₁.mem x = s₀.mem x) : CleanView b [i] s₁ := by
   svm_wire_commit
 
 private theorem selftest_present {s₁ : SvmState} (hw : WritableSlot b i)
     (hP : ∀ m ∈ metas, c.accts m.key ≠ none)
+    (hDirtyLive : ∀ l ∈ [i], (b.acct l).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable metas key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
     (h₁ : MemStackOr b.sPre s₁ (inSpan (b.dataPtr i.val + 8) 8)) : DataFrame b [i] s₁ := by
   svm_wire_commit
 

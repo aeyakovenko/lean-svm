@@ -103,29 +103,32 @@ variable {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : Byte
 variable {m : SolanaM Unit} {R : UInt64 → Prop} {sPost : SvmState} {k : Pubkey} {oldAcct : ChainAcct}
 
 theorem commitTx_dataOwnerEq_of_writesWithin (hB : AgaveTxBounds c metas signers ix)
-    (hOld : c.accts k = some oldAcct) (hW : WritesWithin R m)
+    (hOld : c.accts k = some oldAcct) (hLive : metaIsWritable metas k = true → oldAcct.lamports ≠ 0)
+    (hW : WritesWithin R m)
     (hRun : m (serializeTx c metas signers ix progId) = .ok () sPost)
     (hAvoid : SlotAvoids c metas signers k oldAcct.data.size R) :
     ∃ postAcct, (commitTx c metas signers sPost).accts k = some postAcct ∧
       DataOwnerEq oldAcct postAcct :=
-  ⟨oldAcct, commitTx_slot_readback_of_writesWithin hB hOld hW hRun hAvoid, DataOwnerEq.refl oldAcct⟩
+  ⟨oldAcct, commitTx_slot_readback_of_writesWithin hB hOld hLive hW hRun hAvoid, DataOwnerEq.refl oldAcct⟩
 
 theorem commitTx_readU64_eq_of_writesWithin (off : Nat) (hB : AgaveTxBounds c metas signers ix)
-    (hOld : c.accts k = some oldAcct) (hW : WritesWithin R m)
+    (hOld : c.accts k = some oldAcct) (hLive : metaIsWritable metas k = true → oldAcct.lamports ≠ 0)
+    (hW : WritesWithin R m)
     (hRun : m (serializeTx c metas signers ix progId) = .ok () sPost)
     (hAvoid : SlotAvoids c metas signers k oldAcct.data.size R) :
     byteArrayReadU64 ((commitTx c metas signers sPost).acctOrEmpty k).data off =
       byteArrayReadU64 oldAcct.data off := by
-  have hEq := commitTx_slot_readback_of_writesWithin hB hOld hW hRun hAvoid
+  have hEq := commitTx_slot_readback_of_writesWithin hB hOld hLive hW hRun hAvoid
   simp [Chain.acctOrEmpty, hEq]
 
 theorem commitTx_readPubkey_eq_of_writesWithin (off : Nat) (hB : AgaveTxBounds c metas signers ix)
-    (hOld : c.accts k = some oldAcct) (hW : WritesWithin R m)
+    (hOld : c.accts k = some oldAcct) (hLive : metaIsWritable metas k = true → oldAcct.lamports ≠ 0)
+    (hW : WritesWithin R m)
     (hRun : m (serializeTx c metas signers ix progId) = .ok () sPost)
     (hAvoid : SlotAvoids c metas signers k oldAcct.data.size R) :
     byteArrayReadPubkey ((commitTx c metas signers sPost).acctOrEmpty k).data off =
       byteArrayReadPubkey oldAcct.data off := by
-  have hEq := commitTx_slot_readback_of_writesWithin hB hOld hW hRun hAvoid
+  have hEq := commitTx_slot_readback_of_writesWithin hB hOld hLive hW hRun hAvoid
   simp [Chain.acctOrEmpty, hEq]
 end CommitReadback
 end BasicLemmas

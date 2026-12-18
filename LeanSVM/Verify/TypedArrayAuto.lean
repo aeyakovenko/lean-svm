@@ -967,6 +967,7 @@ theorem readElem_eq_readBytes_commitTx {c : Chain} {metas : List TxAccMeta}
     {slot : Fin m} (hnd : b.nonDup slot = true) {oldAcct : ChainAcct}
     (hOld : c.accts (b.key slot) = some oldAcct)
     (hFit : L.totalSize ≤ oldAcct.data.size) (hWrt : metaIsWritable metas (b.key slot) = true)
+    (hLive : oldAcct.lamports ≠ 0)
     (readBytes : ByteArray → α) (elemSz : Nat) (hElemFit : elemSz ≤ L.stride)
     (hRB : ∀ (bytes : ByteArray) (st : SvmState) (p : Ptr),
       SpanValid p (UInt64.ofNat elemSz) →
@@ -979,8 +980,10 @@ theorem readElem_eq_readBytes_commitTx {c : Chain} {metas : List TxAccMeta}
         readBytes (sliceBytes a'.data (L.elemOff idx) elemSz) =
           readElem sPost (L.elemPtr (b.dataPtr slot.val) idx) := by
   obtain ⟨a', hC, hO, hS, hE, hB8, _, _, _, _⟩ :=
-    b.commitTx_dirty_readback_of_dataWrites hs0 hFrame hnd hOld hWrt
-  have hOr : b.acct slot = oldAcct := by unfold TxSlotBundle.acct Chain.acctOrEmpty; rw [hOld]
+    b.commitTx_dirty_readback_of_dataWrites hs0 hFrame hnd hOld hWrt hLive
+  have hOr : b.acct slot = oldAcct := by
+    unfold TxSlotBundle.acct Chain.acctOrEmpty
+    rw [hOld]
   have hv := bundle_dataSpanValid (L := L) b hnd (by rw [hOr]; exact hFit)
   refine ⟨a', hC, hO, hS, hE, fun idx hidx => ?_⟩
   exact (readElem_eq_readBytes hv hidx readBytes elemSz hElemFit hRB
@@ -994,14 +997,15 @@ theorem readElem_commitTx_codec {c : Chain} {metas : List TxAccMeta}
     {slot : Fin m} (hnd : b.nonDup slot = true) {oldAcct : ChainAcct}
     (hOld : c.accts (b.key slot) = some oldAcct)
     (hFit : L.totalSize ≤ oldAcct.data.size) (hElemFit : codec.size.toNat ≤ L.stride)
-    (hWrt : metaIsWritable metas (b.key slot) = true) :
+    (hWrt : metaIsWritable metas (b.key slot) = true)
+    (hLive : oldAcct.lamports ≠ 0) :
     ∃ a', (commitTx c metas signers sPost).accts (b.key slot) = some a' ∧
       a'.owner = oldAcct.owner ∧ a'.data.size = oldAcct.data.size ∧
       a'.executable = oldAcct.executable ∧
       ∀ idx : Nat, idx < L.cap →
         codec.readBytes (sliceBytes a'.data (L.elemOff idx) codec.size.toNat) =
           codec.read sPost (L.elemPtr (b.dataPtr slot.val) idx) :=
-  readElem_eq_readBytes_commitTx b hs0 hFrame hnd hOld hFit hWrt
+  readElem_eq_readBytes_commitTx b hs0 hFrame hnd hOld hFit hWrt hLive
     codec.readBytes codec.size.toNat hElemFit
     (fun _ _ _ hvE hm => codec.readBytes_eq (by simpa [UInt64.ofNat_toNat] using hvE)
       (by simpa [UInt64.ofNat_toNat] using hm))
