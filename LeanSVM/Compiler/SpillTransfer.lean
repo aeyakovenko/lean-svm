@@ -2710,10 +2710,7 @@ theorem spillCall_sound_walk (callerSp calleeSpInt frameLo : Int) (callerEnv pos
     subst hUW
     simpa [checkSpillCallSummary] using
       spillCall_sound callerSp calleeSpInt frameLo callerEnv postEnv dst? args summary callerSt
-        calleeSp callerWritten hCaller hCalleeSp (by
-          simp only [checkSpillCallSummary, Bool.false_and, Bool.not_false, callRetVal,
-            Bool.false_eq_true, ↓reduceIte] at hCheck ⊢
-          exact hCheck)
+        calleeSp callerWritten hCaller hCalleeSp hCheck
   | some ws =>
     have hUW : useWalk = true := hWalk.symm
     subst hUW
@@ -2791,10 +2788,7 @@ theorem spillReturn_sound_walk (callerSp calleeSpInt calleeFrameLo frameLo : Int
     have hUW : useWalk = false := hWalk.symm
     subst hUW
     exact spillReturn_sound callerSp calleeSpInt calleeFrameLo frameLo callerEnv postEnv dst? args
-      summary callerSt retVal retMem callerWritten hFrame hCaller hRet (by
-        simp only [checkSpillCallSummary, Bool.false_and, Bool.not_false, callRetVal,
-          Bool.false_eq_true, ↓reduceIte] at hCheck ⊢
-        exact hCheck)
+      summary callerSt retVal retMem callerWritten hFrame hCaller hRet hCheck
   | some ws =>
     have hUW : useWalk = true := hWalk.symm
     subst hUW

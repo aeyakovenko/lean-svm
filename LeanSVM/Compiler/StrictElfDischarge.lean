@@ -1384,192 +1384,55 @@ theorem parseIxOnly_runtimeAdmissibility {x : Input} {s : SvmState}
     rfl rfl hContract hSp hPriv (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv
     (noSyscalls_preservesRodata (by decide)) (noSyscalls_hostContract_priv _ (by decide) x)
 
-private def SysInitLoc (x : Input) (ir : IRState) : Func → FuncCert → Saved → Location → Prop
-  | f, fc, saved, loc =>
-    (f = syscallInitEntry ∧ fc = syscallInitEntryCert ∧ saved = [] ∧
-      ir.stackPtr = x.initStackSp ∧
-      (loc = .block 0 ∨ loc = .stmts syscallInitEntry.blocks[0]!.stmts.toList ∨
-        loc = .stmts [.call (some 1) "sysA" #[]] ∨ loc = .stmts [])) ∨
-    (f = siblingSpillB ∧ fc = siblingSpillBCert ∧ saved = [(x.initStackSp, 0, 0)] ∧
-      ir.stackPtr = x.initStackSp + 4096 ∧
-      (loc = .block 0 ∨ loc = .stmts siblingSpillB.blocks[0]!.stmts.toList ∨ loc = .stmts [])) ∨
-    (f = syscallInitHelperA ∧ fc = syscallInitHelperCerts[1] ∧ saved = [(x.initStackSp, 0, 0)] ∧
-      ir.stackPtr = x.initStackSp + 4096 ∧
-      (loc = .block 0 ∨ loc = .stmts syscallInitHelperA.blocks[0]!.stmts.toList ∨
-        (loc = .stmts [.constImm 11 85, .constImm 12 8,
-            .syscall (some 13) "sol_memset_" #[10, 11, 12], .loadStack .b8 14 (-8)] ∧
-          ir.vregs 10 = x.initStackSp + 4096 + Proofs.signExt16 (-8)) ∨
-        (loc = .stmts [.constImm 12 8,
-            .syscall (some 13) "sol_memset_" #[10, 11, 12], .loadStack .b8 14 (-8)] ∧
-          ir.vregs 10 = x.initStackSp + 4096 + Proofs.signExt16 (-8)) ∨
-        (loc = .stmts [.syscall (some 13) "sol_memset_" #[10, 11, 12], .loadStack .b8 14 (-8)] ∧
-          ir.vregs 10 = x.initStackSp + 4096 + Proofs.signExt16 (-8) ∧ ir.vregs 12 = 8) ∨
-        loc = .stmts [.loadStack .b8 14 (-8)] ∨ loc = .stmts []))
+private def SysInitLoc (x : Input) (f : Func) (fc : FuncCert) (d : Nat) (saved : Saved)
+    (loc : Location) : Prop :=
+  NoSysLoc f loc ∧
+  ((f = syscallInitEntry ∧ fc = syscallInitEntryCert ∧ d = 0 ∧ saved = []) ∨
+   (f = siblingSpillB ∧ fc = siblingSpillBCert ∧ d = 1 ∧ saved = [(x.initStackSp, 0, 0)]) ∨
+   (f = syscallInitHelperA ∧ fc = syscallInitHelperCerts[1] ∧ d = 1 ∧
+     saved = [(x.initStackSp, 0, 0)]))
 
 private theorem syscallInit_reach_inv {x : Input} {f fc d saved loc ir env}
     (hr : Reach syscallInitProg syscallInitEntryCert syscallInitHelperCerts x f fc d saved loc ir env) :
-    SysInitLoc x ir f fc saved loc := by
+    SysInitLoc x f fc d saved loc := by
   induction hr with
-  | entry => exact Or.inl ⟨rfl, rfl, rfl, rfl, Or.inl rfl⟩
-  | body _ hb ih =>
-    rcases ih with ⟨rfl, rfl, rfl, hSp, hL⟩ | ⟨rfl, rfl, rfl, hSp, hL⟩ | ⟨rfl, rfl, rfl, hSp, hL⟩
-    · rcases hL with hB | h | h | h
-      · simp [syscallInitEntry, findBlock?] at hb
-        rcases hb with ⟨rfl, rfl⟩
-        exact Or.inl ⟨rfl, rfl, rfl, hSp, Or.inr (Or.inl rfl)⟩
-      all_goals cases h
-    · rcases hL with hB | h | h
-      · simp [siblingSpillB, findBlock?] at hb
-        rcases hb with ⟨rfl, rfl⟩
-        exact Or.inr (Or.inl ⟨rfl, rfl, rfl, hSp, Or.inr (Or.inl rfl)⟩)
-      all_goals cases h
-    · rcases hL with hB | h | ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ | h | h
-      · simp [syscallInitHelperA, findBlock?] at hb
-        rcases hb with ⟨rfl, rfl⟩
-        exact Or.inr (Or.inr ⟨rfl, rfl, rfl, hSp, Or.inr (Or.inl rfl)⟩)
-      all_goals cases h
-  | plain _ hs ih =>
-    rcases ih with ⟨rfl, rfl, rfl, hSp, hL⟩ | ⟨rfl, rfl, rfl, hSp, hL⟩ | ⟨rfl, rfl, rfl, hSp, hL⟩
-    · rcases hL with hB | hS | hS2 | hS3
-      · cases hB
-      · dsimp only [syscallInitEntry] at hS
-        cases hS
-        cases hs
-      · cases hS2
-        cases hs
-      · cases hS3
-    · rcases hL with hB | hS | hS2
-      · cases hB
-      · dsimp only [siblingSpillB] at hS
-        cases hS
-        cases hs
-        exact Or.inr (Or.inl ⟨rfl, rfl, rfl, hSp, Or.inr (Or.inr rfl)⟩)
-      · cases hS2
-    · rcases hL with hB | hS | ⟨hS1, hv10⟩ | ⟨hS2, hv10⟩ | ⟨hS3, _⟩ | hS4 | hS5
-      · cases hB
-      · dsimp only [syscallInitHelperA] at hS
-        cases hS
-        cases hs
-        exact Or.inr (Or.inr ⟨rfl, rfl, rfl, hSp, Or.inr (Or.inr (Or.inl ⟨rfl, by simp [IRState.setVReg, hSp]⟩))⟩)
-      · cases hS1
-        cases hs
-        exact Or.inr (Or.inr ⟨rfl, rfl, rfl, hSp,
-          Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, by simp [IRState.setVReg, hv10]⟩)))⟩)
-      · cases hS2
-        cases hs
-        exact Or.inr (Or.inr ⟨rfl, rfl, rfl, hSp,
-          Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, by simp [IRState.setVReg, hv10], rfl⟩))))⟩)
-      · cases hS3
-        cases hs
-      · cases hS4
-        cases hs
-        exact Or.inr (Or.inr ⟨rfl, rfl, rfl, hSp,
-          Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl)))))⟩)
-      · cases hS5
-  | syscall _ _ ih =>
-    rcases ih with ⟨rfl, rfl, rfl, hSp, hL⟩ | ⟨rfl, rfl, rfl, hSp, hL⟩ | ⟨rfl, rfl, rfl, hSp, hL⟩
-    · rcases hL with hB | hS | hS2 | hS3
-      · cases hB
-      · dsimp only [syscallInitEntry] at hS
-        cases hS
-      · cases hS2
-      · cases hS3
-    · rcases hL with hB | hS | hS2
-      · cases hB
-      · dsimp only [siblingSpillB] at hS
-        cases hS
-      · cases hS2
-    · rcases hL with hB | hS | ⟨hS1, _⟩ | ⟨hS2, _⟩ | ⟨hS3, _⟩ | hS4 | hS5
-      · cases hB
-      · dsimp only [syscallInitHelperA] at hS
-        cases hS
-      · cases hS1
-      · cases hS2
-      · cases hS3
-        exact Or.inr (Or.inr ⟨rfl, rfl, rfl, hSp, Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))⟩)
-      · cases hS4
-      · cases hS5
-  | callee _ hFind _ hMem hName ih =>
-    rcases ih with ⟨rfl, rfl, rfl, hSp, hL⟩ | ⟨rfl, rfl, rfl, hSp, hL⟩ | ⟨rfl, rfl, rfl, hSp, hL⟩
-    · rcases hL with hB | hS | hS2 | hS3
-      · cases hB
-      · dsimp only [syscallInitEntry] at hS
-        cases hS
-        cases (by rfl : findHelper? syscallInitProg.helpers.toList "siblingB" =
-            some siblingSpillB).symm.trans hFind
+  | entry => exact ⟨trivial, Or.inl ⟨rfl, rfl, rfl, rfl⟩⟩
+  | body _ hb ih => exact ⟨fun _ hs => ⟨_, List.mem_of_find?_eq_some hb, hs⟩, ih.2⟩
+  | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih =>
+    exact ⟨fun s hs => ih.1 s (List.mem_cons_of_mem _ hs), ih.2⟩
+  | jump _ _ _ _ _ _ ih => exact ⟨trivial, ih.2⟩
+  | callee hPre hFind _ hMem hName ih =>
+    rcases ih with ⟨hNo, ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, _, _, _⟩ | ⟨rfl, _, _, _⟩⟩
+    · have hB := hNo _ (List.mem_cons_self ..)
+      simp only [syscallInitEntry, exists_eq_left, List.mem_cons,
+        List.not_mem_nil, or_false, Stmt.call.injEq] at hB
+      rcases hB with ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩
+      · simp only [syscallInitProg, findHelper?, List.find?] at hFind
+        cases hFind
         rcases List.mem_cons.mp hMem with rfl | hMem2
-        · exact Or.inr (Or.inl ⟨rfl, rfl, by
-            simp [hSp, show fcBase syscallInitEntryCert = 0 from by decide,
-              show fcTotal syscallInitEntryCert = 0 from by decide],
-            by simp [initFuncIRState, hSp], Or.inl rfl⟩)
+        · exact ⟨trivial, Or.inr (Or.inl ⟨rfl, rfl, rfl, by
+            simp [reach_stackPtr hPre,
+              show fcBase syscallInitEntryCert = 0 from by decide,
+              show fcTotal syscallInitEntryCert = 0 from by decide]⟩)⟩
         · rw [List.mem_singleton.mp hMem2] at hName
           exact absurd hName (by decide)
-      · cases hS2
-        cases (by rfl : findHelper? syscallInitProg.helpers.toList "sysA" =
-            some syscallInitHelperA).symm.trans hFind
+      · simp only [syscallInitProg, findHelper?, List.find?] at hFind
+        cases hFind
         rcases List.mem_cons.mp hMem with rfl | hMem2
         · exact absurd hName (by decide)
         · rw [List.mem_singleton.mp hMem2]
-          exact Or.inr (Or.inr ⟨rfl, rfl, by
-            simp [hSp, show fcBase syscallInitEntryCert = 0 from by decide,
-              show fcTotal syscallInitEntryCert = 0 from by decide],
-            by simp [initFuncIRState, hSp], Or.inl rfl⟩)
-      · cases hS3
-    · rcases hL with hB | hS | hS2
-      · cases hB
-      · dsimp only [siblingSpillB] at hS
-        cases hS
-      · cases hS2
-    · rcases hL with hB | hS | ⟨hS1, _⟩ | ⟨hS2, _⟩ | ⟨hS3, _⟩ | hS4 | hS5
-      · cases hB
-      · dsimp only [syscallInitHelperA] at hS
-        cases hS
-      · cases hS1
-      · cases hS2
-      · cases hS3
-      · cases hS4
-      · cases hS5
-  | resume _ hFind _ _ ih =>
-    rcases ih with ⟨rfl, rfl, rfl, hSp, hL⟩ | ⟨rfl, rfl, rfl, hSp, hL⟩ | ⟨rfl, rfl, rfl, hSp, hL⟩
-    · rcases hL with hB | hS | hS2 | hS3
-      · cases hB
-      · dsimp only [syscallInitEntry] at hS
-        cases hS
-        exact Or.inl ⟨rfl, rfl, rfl, hSp, Or.inr (Or.inr (Or.inl rfl))⟩
-      · cases hS2
-        exact Or.inl ⟨rfl, rfl, rfl, hSp, Or.inr (Or.inr (Or.inr rfl))⟩
-      · cases hS3
-    · rcases hL with hB | hS | hS2
-      · cases hB
-      · dsimp only [siblingSpillB] at hS
-        cases hS
-      · cases hS2
-    · rcases hL with hB | hS | ⟨hS1, _⟩ | ⟨hS2, _⟩ | ⟨hS3, _⟩ | hS4 | hS5
-      · cases hB
-      · dsimp only [syscallInitHelperA] at hS
-        cases hS
-      · cases hS1
-      · cases hS2
-      · cases hS3
-      · cases hS4
-      · cases hS5
-  | jump _ hb _ ht _ _ ih =>
-    rcases ih with ⟨rfl, rfl, rfl, _, hL⟩ | ⟨rfl, rfl, rfl, _, hL⟩ | ⟨rfl, rfl, rfl, _, hL⟩
-    · rcases hL with hB | h | h | h
-      · simp [syscallInitEntry, findBlock?] at hb
-        rcases hb with ⟨rfl, rfl⟩
-        simp [evalIRTerm] at ht
-      all_goals cases h
-    · rcases hL with hB | h | h
-      · simp [siblingSpillB, findBlock?] at hb
-        rcases hb with ⟨rfl, rfl⟩
-        simp [evalIRTerm] at ht
-      all_goals cases h
-    · rcases hL with hB | h | ⟨h, _⟩ | ⟨h, _⟩ | ⟨h, _⟩ | h | h
-      · simp [syscallInitHelperA, findBlock?] at hb
-        rcases hb with ⟨rfl, rfl⟩
-        simp [evalIRTerm] at ht
-      all_goals cases h
+          exact ⟨trivial, Or.inr (Or.inr ⟨rfl, rfl, rfl, by
+            simp [reach_stackPtr hPre,
+              show fcBase syscallInitEntryCert = 0 from by decide,
+              show fcTotal syscallInitEntryCert = 0 from by decide]⟩)⟩
+    · obtain ⟨b, hb, hs⟩ := hNo _ (List.mem_cons_self ..)
+      simp only [siblingSpillB, List.mem_singleton] at hb
+      subst hb
+      simp at hs
+    · obtain ⟨b, hb, hs⟩ := hNo _ (List.mem_cons_self ..)
+      simp only [syscallInitHelperA, List.mem_singleton] at hb
+      subst hb
+      simp at hs
 
 /-- End-to-end `RuntimeAdmissibility` (and `HostSafe`) discharge for `syscallInitProg` through
     `runtimeAdmissibility_of_frameSpill`: sibling B dirties `[sp1 - 64, sp1)` (`Dpre (sp1 - 8)`),
@@ -1590,38 +1453,30 @@ theorem syscallInit_runtimeAdmissibility {x : Input} {s : SvmState}
     rfl rfl hContract hSp hPriv (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv
     (fun _ _ _ _ _ _ _ _ _ _ _ _ _ k hk => absurd hk (Nat.not_lt_zero _)) ?_
   intro f fc d saved dst sym args ss D ir env hr _ _ _ _ _
-  have hInv := syscallInit_reach_inv hr.toReach
-  clear hr
-  rcases hInv with ⟨rfl, rfl, rfl, _, hL⟩ | ⟨rfl, rfl, rfl, _, hL⟩ | ⟨rfl, rfl, rfl, _, hL⟩
-  · rcases hL with hB | hS | hS2 | hS3
-    · cases hB
-    · dsimp only [syscallInitEntry] at hS
-      cases hS
-    · cases hS2
-    · cases hS3
-  · rcases hL with hB | hS | hS2
-    · cases hB
-    · dsimp only [siblingSpillB] at hS
-      cases hS
-    · cases hS2
-  · rcases hL with hB | hS | ⟨hS1, _⟩ | ⟨hS2, _⟩ | ⟨hS3, _⟩ | hS4 | hS5
-    · cases hB
-    · dsimp only [syscallInitHelperA] at hS
-      cases hS
-    · cases hS1
-    · cases hS2
-    · cases hS3
-      intro addr hAct _
-      rcases hAct with ⟨off, k, hLo, hHi, _, _⟩ | ⟨fr, hFr, ⟨off, k, hLo, hHi, _, _⟩⟩
-      · simp only [show fcBase syscallInitHelperCerts[1] = 8 from by decide,
-          show fcTotal syscallInitHelperCerts[1] = 8 from by decide] at hLo hHi
-        omega
-      · simp only [List.mem_singleton] at hFr
-        subst hFr
-        dsimp only at hLo hHi
-        omega
-    · cases hS4
-    · cases hS5
+  obtain ⟨hNo, ⟨rfl, _, _, _⟩ | ⟨rfl, _, _, _⟩ | ⟨rfl, rfl, _, rfl⟩⟩ := syscallInit_reach_inv hr.toReach
+  · obtain ⟨b, hb, hs⟩ := hNo _ (List.mem_cons_self ..)
+    simp only [syscallInitEntry, List.mem_singleton] at hb
+    subst hb
+    simp at hs
+  · obtain ⟨b, hb, hs⟩ := hNo _ (List.mem_cons_self ..)
+    simp only [siblingSpillB, List.mem_singleton] at hb
+    subst hb
+    simp at hs
+  · obtain ⟨b, hb, hs⟩ := hNo _ (List.mem_cons_self ..)
+    simp only [syscallInitHelperA, List.mem_singleton] at hb
+    subst hb
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hs
+    rcases hs with h | h | h | h | h
+    all_goals try cases h
+    intro addr hAct _
+    rcases hAct with ⟨off, k, hLo, hHi, _, _⟩ | ⟨fr, hFr, ⟨off, k, hLo, hHi, _, _⟩⟩
+    · simp only [show fcBase syscallInitHelperCerts[1] = 8 from by decide,
+        show fcTotal syscallInitHelperCerts[1] = 8 from by decide] at hLo hHi
+      omega
+    · simp only [List.mem_singleton] at hFr
+      subst hFr
+      dsimp only at hLo hHi
+      omega
 
 /-! ## 5. Stage 2G Walk Witness: Down-Counting Loop, Post-Walk Store, and Syscalls -/
 private def noSysList : List Stmt → Bool
@@ -1929,6 +1784,27 @@ theorem stepHelperLoop_exec_2accts :
         simp [emptyChain, Chain.acctOrEmpty]
         decide) (by decide), ?_⟩
   cbv
+theorem stepHelperLoop_runtimeAdmissibility_concrete (progId : Pubkey) :
+    let emptyChain : Chain := { accts := fun _ => none }
+    let metas : List TxAccMeta := [⟨Pubkey.zero, false⟩, ⟨Pubkey.zero, false⟩]
+    let ix := ByteArray.mk #[1, 2, 3]
+    let s := serializeTxWithCpiSp emptyChain metas [] ix progId defaultCpiHandler sbpfInitStackSp
+    let priv := frameSpillPrivate stepHelperProg stepHelperFrameCert
+      stepHelperEntryCert stepHelperHelperCerts sbpfInitStackSp
+    let x := Input.ofSvmState ACC_MEM_LO s sbpfInitStackSp 0 priv
+    RuntimeAdmissibility stepHelperProg stepHelperEntryCert stepHelperHelperCerts x := by
+  intro emptyChain metas ix s priv x
+  have hPrivAcc : ∀ addr : UInt64, priv addr → addr.toNat < ACC_MEM_LO.toNat := fun addr hP =>
+    Nat.lt_trans (frameSpillPrivate_subset_backendPrivate (p := stepHelperProg) (by decide) (by decide)
+      (by decide) (by decide) hP).2 (by decide)
+  have hContract := RuntimeInputContract.of_serializeTxWithCpiSp emptyChain metas [] ix progId
+    defaultCpiHandler sbpfInitStackSp 0 priv sbpfInitStackSp_geometry (by decide)
+    (fun m _ => by
+      simp [emptyChain, Chain.acctOrEmpty]
+      decide) (by decide) hPrivAcc
+  exact stepHelperLoop_runtimeAdmissibility hContract rfl rfl
+    (show (0 : UInt64).toNat + stepHelperProg.rodata.size ≤ STACK_MEM_LO.toNat from by decide)
+    (defaultCpiHandler_respects_private _)
 
 end LeanSVM.Compiler.StrictElfDischarge
 open Lean Elab Command in

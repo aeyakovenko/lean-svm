@@ -208,7 +208,6 @@ theorem view_of_dirtySlots (S : LocalTxSetup c ms sg ix pid)
     obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hm
     obtain rfl : ms[j].key = k := beq_iff_eq.mp (Bool.and_eq_true_iff.mp hk).1
     let jF : Fin ms.length := ⟨j, hj⟩
-    have info := S.slots.slot_info (S.nonDup jF)
     have hReap := commitTx_slot_reaped_of_mem_agree c ms sg ix pid t S.bounds new.1 new.2 hj rfl
       (S.slots.hNonDup jF (S.nonDup jF)) fun x lower upper =>
         header_kept S frame jF (lo := 72) (hi := 80) (by decide)
@@ -332,7 +331,7 @@ theorem exit (dirtyLive : ∀ i ∈ dirty, t.readU64 (S.slots.slotPtr i.val + AB
 end
 
 /-- The committed lamports of a writable slot, named by index and plain key, are its post-state lamport word. -/
-theorem lamports {S : LocalTxSetup c ms sg ix pid} (_p : ExitStepLamports P pid prog S dirty t)
+theorem lamports (S : LocalTxSetup c ms sg ix pid)
     (i : Fin ms.length) (key : Pubkey) (hk : S.slots.key i = key := by rfl)
     (hw : (ms[i.val]'i.isLt).isWritable = true := by rfl) :
     ((commitTx c ms sg t).acctOrEmpty key).lamports = t.readU64 (S.slots.slotPtr i + ABI.accLamportsOffset) := by
@@ -399,8 +398,8 @@ private theorem close_demo (S : LocalTxSetup c M [recipient] ix pid) (signed : P
     svm_chain_fwd S using [hp]
     exact ⟨(readU64_writeU64_disjoint_span _ _ _ _ w1.2.1 w0.2.1 apart).trans
       (SvmState.readU64_writeU64_same _ _ _), SvmState.readU64_writeU64_same _ _ _⟩
-  exact ⟨_, p.trace, (p.lamports ⟨0, slot!⟩ escrow).trans q0,
-    (p.lamports ⟨1, slot!⟩ recipient).trans
+  exact ⟨_, p.trace, (ExitStepLamports.lamports S ⟨0, slot!⟩ escrow).trans q0,
+    (ExitStepLamports.lamports S ⟨1, slot!⟩ recipient).trans
       (q1.trans (congr (congrArg _ (S.facts 1 slot!).lamports) (S.facts 0 slot!).lamports)),
     fun k out => p.view k (by simpa [dirtyKeys, TxSlotBundle.key, TxSlotBundle.accMeta, closeMetas] using out)⟩
 
