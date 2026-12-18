@@ -84,6 +84,21 @@ theorem checkCursor_sound {ctx layout} {x : Input} (h : checkCursor ctx layout =
   · intro _ _ _ _ _ _ _ n hn _ _ _ off
     exact (noClock n hn _ off).elim
 
+/-- Check cursor-scratch validation even when compilation originally selected the direct ABI. -/
+def checkCursorLowering (ctx : LowerCtx) (layout : FrameLayoutCert) : Bool :=
+  checkCursor ctx layout &&
+    LowerABIEndToEnd.validateLowerProgramABICursorScratch ctx.source ctx.rodata ctx.target ctx.cert
+
+theorem checkCursorLowering_sound {ctx layout} {x : Input} (h : checkCursorLowering ctx layout = true)
+    (sp : x.initStackSp = sbpfInitStackSp)
+    (acc : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s →
+      BoundaryAddrsInAccountMem (inferCursor ctx layout).loads ctx x s) :
+    LowerScratchObs.LowerRefinesCursorAt (lowerPrivate ctx) ctx.source ctx.rodata ctx.target x := by
+  obtain ⟨bundle, valid⟩ := Bool.and_eq_true _ _ |>.mp h
+  have obs := checkCursor_sound bundle sp acc
+  exact LowerABIEndToEnd.validateLowerProgramABICursorScratch_sound_at _ _ _ _ _ _ valid
+    obs.scratch obs.access obs.frontier obs.clock
+
 theorem inferred_depth_two : inferFrame RuntimeFrameSafety.witnessProg =
     { RuntimeFrameSafety.witnessCert with maxFrameBytes := 4096 } := by decide +kernel
 

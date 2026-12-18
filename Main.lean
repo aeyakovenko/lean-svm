@@ -18,7 +18,7 @@ private def usage : String :=
   "lean-svm: Native Lean 4 → Solana sBPF v3 Optimizing Compiler\n\n" ++
   "Usage:\n" ++
   "  lean-svm build <ModuleName> <EntrypointDecl> -o <output.so> [options]\n" ++
-  "  lean-svm certify <ModuleName> <EntrypointDecl> [--check-frame-layout <ELF>]\n" ++
+  "  lean-svm certify <ModuleName> <EntrypointDecl> [--check-frame-layout <ELF> | --check-cursor <ELF>]\n" ++
   "  lean-svm --oracle [--self-test]\n\n" ++
   "Options:\n" ++
   "  -o <path>         Output Solana sBPF v3 ELF64 .so file path (required for build)\n" ++
@@ -61,7 +61,7 @@ def main (args : List String) : IO UInt32 := do
   | "certify" :: modStr :: declStr :: flags =>
     let checkElf? ← match flags with
       | [] | ["--certify-strict"] => pure none
-      | ["--check-frame-layout", path] => pure (some path)
+      | ["--check-frame-layout", path] | ["--check-cursor", path] => pure (some path)
       | _ =>
         IO.eprintln usage
         return 1
@@ -97,6 +97,12 @@ def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"frame check failed: {declStr} rejected the inferred layout"
           return 1
         IO.println s!"Frame layout passed (depth {layout.maxDepth}, {path})."
+        if flags.head? == some "--check-cursor" then
+          unless ReplayLayout.checkCursorLowering ctx layout do
+            IO.eprintln s!"static cursor check failed: {declStr} rejected the allocation-free bundle"
+            return 1
+          IO.println s!"Cursor ABI and static bundle passed ({ctx.cert.nodes.size} nodes)."
+          IO.println "Dynamic loads remain unchecked."
         IO.println s!"Syscall-free IR = {SpillReachability.hasNoSyscalls res.optProg}. Full replay was not checked."
       IO.println res.formatCertStats
       return 0

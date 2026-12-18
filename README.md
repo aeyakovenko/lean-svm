@@ -188,6 +188,9 @@ lake exe lean-svm certify Examples.Counter Examples.Counter.entrypoint
 # Match an existing ELF and check the common raw, optimized and allocated frame layout.
 lake exe lean-svm certify Examples.Counter Examples.Counter.entrypoint --check-frame-layout build/counter.cert.so
 
+# Also verify the static cursor bundle for a program without source stack allocations.
+lake exe lean-svm certify Examples.Counter Examples.Counter.entrypoint --check-cursor build/counter.cert.so
+
 # Optional flags:
 #   --certify      Emit exact certified pre-peephole ELF (skips unverified peephole)
 #   --dump-ir      Print raw and optimized SbfIR
@@ -201,8 +204,12 @@ The optional frame check compares every ELF byte with a fresh strict compilation
 [`ReplayLayout.check_sound`](LeanSVM/Compiler/ReplayLayout.lean) proves ABI scratch containment and
 frame safety at the initial sBPF stack pointer with only reachable spill slots private. A syscall-free
 result also permits `noSyscalls_hostContract_priv` and `noSyscalls_preservesRodata`.
-Full replay still requires separate evidence for memory accesses, source correspondence and,
-where applicable, the cursor allocation frontier and syscall effects.
+The optional cursor check includes the frame check. It rejects allocation and displaced clock sites
+and verifies both `checkCursorReplayBundle` and `validateLowerProgramABICursorScratch`.
+`ReplayLayout.checkCursorLowering_sound` gives source-to-IR cursor refinement for the initial
+sBPF stack pointer once dynamic loads are proved to stay in account memory.
+Full replay still requires source correspondence, spill-safe accesses,
+machine and ELF replay evidence, and applicable syscall effects.
 
 ---
 
