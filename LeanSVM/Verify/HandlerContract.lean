@@ -208,6 +208,23 @@ inductive Validates (a : Contract) (pda : Pubkey → Pubkey → Prop) (s : Scope
       a.Enabled pda s c.acctOrEmpty → Encodes c s (a.apply c.acctOrEmpty) t → Validates a pda s c (.ok () t)
   | err {e : UInt64} {t : SvmState} : ¬ a.Enabled pda s c.acctOrEmpty → Validates a pda s c (.err e t)
 
+/-- Assemble a validator from guard necessity and a constructive execution proof. -/
+theorem Validates.of_runs {r : SvmStep Unit}
+    (required : ∀ t, r = .ok () t → a.Enabled pda s c.acctOrEmpty)
+    (forward : a.Enabled pda s c.acctOrEmpty →
+      ∃ t, r = .ok () t ∧ Encodes c s (a.apply c.acctOrEmpty) t) :
+    a.Validates pda s c r := by
+  cases r with
+  | ok _ t =>
+    have ok := required t rfl
+    obtain ⟨_, eq, bytes⟩ := forward ok
+    cases eq
+    exact .ok ok bytes
+  | err _ _ =>
+    refine .err fun enabled => ?_
+    obtain ⟨_, eq, _⟩ := forward enabled
+    cases eq
+
 /-- A validated enabled child cannot fail. The same lemma applies to a top-level handler. -/
 theorem Validates.success {r : SvmStep Unit} (v : a.Validates pda s c r)
     (enabled : a.Enabled pda s c.acctOrEmpty) :
