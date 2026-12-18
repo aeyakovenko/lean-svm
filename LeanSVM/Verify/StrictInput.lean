@@ -12,6 +12,40 @@ variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {
 /-- This is a property of the requested account keys, independent of serialization. -/
 def Aliased (n : Nat) (ms : List TxAccMeta) : Prop := ¬ ((ms.take n).map TxAccMeta.key).Nodup
 
+/-- Require a distinct prefix and preserve the exact flags and aliases in the remaining accounts. -/
+structure Prefix (n : Nat) (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray)
+    (pid : Pubkey) : Prop where
+  bounds : AgaveTxBounds c ms sg ix
+  unique : ((ms.take n).map TxAccMeta.key).Nodup
+
+namespace Prefix
+open ConstructiveChainAuto
+
+theorem ofLocal (n : Nat) (S : LocalTxSetup c ms sg ix pid) : Prefix n c ms sg ix pid :=
+  ⟨S.bounds, by rw [List.map_take]
+                exact S.keys.take⟩
+
+abbrev slots (S : Prefix n c ms sg ix pid) := canonical S.bounds pid
+
+theorem full (S : Prefix n c ms sg ix pid) (j : Fin ms.length) (hj : j.val < n) :
+    S.slots.nonDup j = true := by
+  have nd := txAccSpecs_prefix_nonDup c ms sg S.unique j.isLt hj
+  simp only [slots, canonical, nd, Bool.not_false]
+
+theorem facts (S : Prefix n c ms sg ix pid) (j : Nat) (hj : j < ms.length) (lt : j < n) :
+    SlotFacts S.slots j hj :=
+  slotFacts S.slots hj (S.full _ lt)
+
+theorem room (S : Prefix n c ms sg ix pid) {k : Nat} (h : k ≤ STACK_MEM_HI.toNat) :
+    MathSpecs.StackRoom S.slots.sPre k := ⟨h, Nat.le_refl _⟩
+
+theorem dirty (S : LocalTxSetup c ms sg ix pid) {ids : List (Fin ms.length)} :
+    ∀ p, TxCommitFrame.dirtyData (ofLocal n S).slots ids p → TxCommitFrame.dirtyData S.slots ids p := by
+  rintro p ⟨i, mem, _, hit⟩
+  exact ⟨i, mem, S.nonDup i, hit⟩
+
+end Prefix
+
 private def guards (specs : List SerializedAccSpec) (err : UInt64) (next : SolanaM α) :
     List Nat → SolanaM α
   | [] => next

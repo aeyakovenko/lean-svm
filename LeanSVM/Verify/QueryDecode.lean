@@ -12,30 +12,30 @@ def inputs (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray)
   let key := fun i => ms[(index i).val].key
   ⟨key, fun i => c.acctOrEmpty (key i), fun i => metaIsWritable ms (key i), fun i => decide (key i ∈ sg), ix, pid⟩
 
-def cursor (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length) : Cursor ι :=
-  ⟨fun i => S.slots.slotPtr (index i), TxBuilderAuto.ixSlice S.slots, S.slots.progIdPtr⟩
+def slotCursor (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length) : Cursor ι :=
+  ⟨fun i => b.slotPtr (index i), TxBuilderAuto.ixSlice b, b.progIdPtr⟩
 
 /-- Read the original accounts and instruction even after stack allocations or syscalls. -/
-theorem decode_after (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length) {t : SvmState}
-    (frame : MemStackOr S.slots.sPre t (fun _ => False)) (len : l ≤ ix.size) :
-    Decodes l (inputs c ms sg ix pid index) (cursor S index) t := by
-  let b := S.slots
-  have fact (i : ι) := S.facts (index i) (index i).isLt
+theorem decodeSlots (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
+    (full : ∀ i, b.nonDup (index i) = true) {t : SvmState}
+    (frame : MemStackOr b.sPre t (fun _ => False)) (len : l ≤ ix.size) :
+    Decodes l (inputs c ms sg ix pid index) (slotCursor b index) t := by
+  have fact (i : ι) := slotFacts b (index i).isLt (full i)
   have mem (i : ι) (k : Nat) (hk : k < ABI.maxPermittedDataIncrease.toNat) :
       byteArrayRead (b.acct (index i)).data k = b.sPre.mem (b.dataPtr (index i) + UInt64.ofNat k) :=
     (serializeTx_data_byte_padded c ms sg ix pid b.hB.2.1 b.hB.2.2 (index i).isLt
-      (b.hNonDup (index i) rfl) (Nat.lt_of_lt_of_le hk (Nat.le_add_left _ _))).symm
+      (b.hNonDup (index i) (full i)) (Nat.lt_of_lt_of_le hk (Nat.le_add_left _ _))).symm
   have span (i : ι) : SpanValid (b.dataPtr (index i)) ABI.maxPermittedDataIncrease := by
     have fit := (fact i).fits
     refine ⟨(fact i).dataSpan.1, ?_⟩
-    change (S.slots.slotPtr (index i) + ABI.accDataOffset).toNat + _ < _
+    change (b.slotPtr (index i) + ABI.accDataOffset).toNat + _ < _
     have off : ABI.accDataOffset.toNat = 88 := rfl
     rw [u64_add_toNat_noWrap (by omega)]
     omega
   have hdr (i : ι) : SpanValid (b.slotPtr (index i)) 88 := by
     have fit := (fact i).fits
     refine ⟨(fact i).above, ?_⟩
-    change (S.slots.slotPtr (index i)).toNat + 88 < _
+    change (b.slotPtr (index i)).toNat + 88 < _
     omega
   have program : SpanValid b.ixSlice.ptr (b.ixSlice.len + 32) ∧
       b.ixSlice.len.toNat + 32 ≤ (b.ixSlice.len + 32).toNat := by
@@ -85,7 +85,14 @@ theorem decode_after (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.le
   · intro o h
     have fit : o.toNat + 8 ≤ b.ixSlice.len.toNat := b.ixSlice_len_toNat.symm ▸ Nat.le_trans h len
     erw [(fwd_loadU64 ..).run, frame.readU64_outside b.ixSpanValid fit (fun _ _ => id)]
-    exact congrArg (fun v => SvmStep.ok v _) (S.ixWord o (Nat.le_trans h len))
+    exact congrArg (fun v => SvmStep.ok v _) (TxBuilderAuto.readIxWord b o (Nat.le_trans h len))
+
+abbrev cursor (S : LocalTxSetup c ms sg ix pid) := slotCursor (ι := ι) S.slots
+
+theorem decode_after (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length) {t : SvmState}
+    (frame : MemStackOr S.slots.sPre t (fun _ => False)) (len : l ≤ ix.size) :
+    Decodes l (inputs c ms sg ix pid index) (cursor S index) t :=
+  decodeSlots S.slots index (fun _ => S.nonDup _) frame len
 
 /-- The concrete transaction serializer implements every query primitive, even on
 empty or undersized accounts, at every initial stack pointer. -/

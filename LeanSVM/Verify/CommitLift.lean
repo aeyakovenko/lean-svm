@@ -329,6 +329,22 @@ private theorem txAccSpecsAux_dup_info (c : Chain) (allMetas : List TxAccMeta) (
       · simpa only [hListEq] using hEq
       · simpa only [hListEq] using hFirst i hi
 
+/-- Only earlier occurrences create duplicate stubs. Later keys may still contribute write access. -/
+theorem txAccSpecs_prefix_nonDup (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey)
+    {n : Nat} (unique : ((ms.take n).map TxAccMeta.key).Nodup) {j : Nat} (hj : j < ms.length) (lt : j < n) :
+    ((txAccSpecs c ms sg)[j]'(txAccSpecs_length c ms sg ▸ hj)).isDup = false := by
+  apply Bool.eq_false_iff.mpr
+  intro dup
+  obtain ⟨k, hk, _, eq, _⟩ := txAccSpecsAux_dup_info c ms sg [] ms j hj dup
+  simp only [List.length_nil, Nat.zero_add, List.reverse_nil, List.nil_append] at hk eq
+  have ne := List.pairwise_iff_getElem.mp unique k j
+    (by simp only [List.length_map, List.length_take]
+        omega)
+    (by simp only [List.length_map, List.length_take]
+        omega) hk
+  simp only [List.getElem_map, List.getElem_take] at ne eq
+  exact ne eq
+
 /-- **Duplicate-Slot Key Resolution (`txAccSpecs_dup_key_eq`)**:
     Under `metas.length ≤ 255`, if slot `k` in `txAccSpecs` is a duplicate stub with
     `dupIdx = UInt8.ofNat prev` (for `prev < metas.length`), then `prev < k`,

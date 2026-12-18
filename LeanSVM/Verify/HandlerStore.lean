@@ -99,29 +99,41 @@ private theorem original (nd : b.nonDup i = true) :
       b.sPre.mem (b.dataPtr i + UInt64.ofNat k) = byteArrayRead (b.acct i).data k :=
   (b.slot_info nd).2.2.2.2.2.2.2.2.2
 
+/-- Mark exactly the full serialized slots. Aliases affect flags but never own a second record. -/
+def canonical {ms sg} (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) :
+    TxSlotBundle c ms sg ix pid ms.length :=
+  ⟨bounds, Nat.le_refl _, fun j =>
+    !((txAccSpecs c ms sg)[j.val]'(by simpa only [txAccSpecs_length] using j.isLt)).isDup,
+    fun _ ok => by simpa using ok⟩
+
 /-- Once the new data is known, slot separation and the header proof supply the rest
     of the transaction. No account has to be funded to validate its raw bytes. -/
 theorem Contract.encode_data {data : ByteArray}
-    (slots : ∀ j, b.nonDup j = true) (mem : MemStackOr b.sPre post (dirtyData b [i]))
+    (slots : b.nonDup i = true) (mem : MemStackOr b.sPre post (dirtyData b [i]))
     (sameData : readByteArray post (b.dataPtr i) (b.acct i).data.size = data) :
     Encodes c s (replaceData c.acctOrEmpty (b.key i) data) post := by
-  intro j hj _ _ _
+  intro j hj _ _ full
+  let all := canonical b.hB s.program
+  have frame : MemStackOr all.sPre post (dirtyData all [i]) := mem.weaken fun _ hit => by
+    obtain ⟨k, hk, nd, span⟩ := hit
+    exact ⟨k, hk, by simp [all, canonical, b.hNonDup k nd], span⟩
   let q : Fin s.metas.length := ⟨j, hj⟩
-  have nd := slots q
-  change readChainAcctFromSlot post (b.key q) (b.slotPtr q) (b.acct q).executable = _
-  rw [raw_slot nd (b.hdr_unchanged_of_inDirtyDataSlots mem nd)]
-  change _ = replaceData c.acctOrEmpty (b.key i) data (b.key q)
+  have nd : all.nonDup q = true := by simp [all, canonical, q, full]
+  change readChainAcctFromSlot post (all.key q) (all.slotPtr q) (all.acct q).executable = _
+  rw [raw_slot nd (all.hdr_unchanged_of_inDirtyDataSlots frame nd)]
+  change { b.acct q with data := readByteArray post (b.dataPtr q) (b.acct q).data.size } =
+    replaceData c.acctOrEmpty (b.key i) data (b.key q)
   by_cases eq : q = i
   · subst i
     rw [sameData]
     simp [replaceData, TxSlotBundle.acct]
   have ne : b.key q ≠ b.key i := fun e => eq (Fin.ext
-    (txAccSpecs_nonDup_unique c _ s.signers q.isLt i.isLt (b.hNonDup q nd) (b.hNonDup i (slots i)) e))
-  have clean := (b.slot_unchanged_of_memStackOr
-    (mem.weaken fun _ => b.inDirtyDataSlots_sub_inDirtySlots) nd
+    (txAccSpecs_nonDup_unique c _ s.signers q.isLt i.isLt (all.hNonDup q nd) (b.hNonDup i slots) e))
+  have clean := (all.slot_unchanged_of_memStackOr
+    (frame.weaken fun _ => all.inDirtyDataSlots_sub_inDirtySlots) nd
     (by simpa using (show q.val ≠ i.val from fun e => eq (Fin.ext e)))).2
   have span := slot_bytes nd
-  have same : readByteArray post (b.dataPtr q) (b.acct q).data.size = (b.acct q).data := by
+  have same : readByteArray post (all.dataPtr q) (all.acct q).data.size = (all.acct q).data := by
     apply byteArray_ext_of_read_eq (readByteArray_size _ _ _)
     intro k hk
     rw [readByteArray_size] at hk
@@ -131,20 +143,21 @@ theorem Contract.encode_data {data : ByteArray}
     unfold inSpan
     rw [u64_add_ofNat_toNat_noWrap (by omega), UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
     omega
+  change readByteArray post (b.dataPtr q) (b.acct q).data.size = (b.acct q).data at same
   rw [same]
   simp [replaceData, ne, TxSlotBundle.acct]
 
 /-- Lift a field write at any canonical slot to the full transaction. The other accounts
     can be writable and unfunded. Their raw bytes are preserved and commit handles reaping. -/
 theorem Contract.encode_store {off width : Ptr} {bytes : List UInt8}
-    (slots : ∀ j, b.nonDup j = true)
+    (slots : b.nonDup i = true)
     (fit : off.toNat + width.toNat ≤ (b.acct i).data.size)
     (frame : MemStackOr b.sPre post (inSpan (b.dataPtr i + off) width))
     (written : memReadBytes post.mem (b.dataPtr i + off) width.toNat = bytes) :
     Encodes c s ((store (b.key i) off.toNat bytes).apply c.acctOrEmpty) post := by
   have mem : MemStackOr b.sPre post (dirtyData b [i]) :=
-    frame.weaken fun _ hx => in_dirtyData List.mem_cons_self (slots i) fit hx
-  have patching := patch_eq (slot_bytes (slots i)) fit (original (slots i)) frame written
+    frame.weaken fun _ hx => in_dirtyData List.mem_cons_self slots fit hx
+  have patching := patch_eq (slot_bytes slots) fit (original slots) frame written
   have repr := encode_data (s := s) slots mem patching
   have changeAt : (store (b.key i) off.toNat bytes).apply c.acctOrEmpty =
       replaceData c.acctOrEmpty (b.key i) (patch (b.acct i).data off.toNat bytes) := by
@@ -229,14 +242,14 @@ private theorem words_image {st : SvmState} {db : AccountDb} {p : Ptr} {key : Pu
     all_goals simp [replaceData, next, put, apply, e]
 
 theorem encode_words {st : SvmState} {fields : Words}
-    (slots : ∀ j, b.nonDup j = true) (fits : Fits (b.acct i).data.size fields)
+    (slots : b.nonDup i = true) (fits : Fits (b.acct i).data.size fields)
     (pre : MemStackOr b.sPre st (fun _ => False)) (mem : MemStackOr b.sPre post (dirtyData b [i]))
     (done : post.mem = (writeWords (b.dataPtr i) st fields).mem) :
     Encodes c s ((words (b.key i) fields).apply c.acctOrEmpty) post := by
-  have span := slot_bytes (slots i)
+  have span := slot_bytes slots
   have input (j) (hj : j < (b.acct i).data.size) :
       st.mem (b.dataPtr i + UInt64.ofNat j) = byteArrayRead (b.acct i).data j := by
-    rw [← original (slots i) j hj]
+    rw [← original slots j hj]
     apply pre
     unfold stackOrRegion
     rw [u64_add_ofNat_toNat_noWrap (by omega)]
@@ -280,7 +293,7 @@ theorem stack_input {st : SvmState} {ptr specs len} (sp : UInt64)
 /-- Verify a list of field writes during forward execution. The execution certificate
     supplies the frame for every other slot. The handler may also establish a typed view. -/
 theorem execute_words_at (sp : UInt64) {m : SolanaM Unit} {Q : SvmState → Prop} {fields : Words}
-    (slots : ∀ j, b.nonDup j = true) (fits : Fits (b.acct i).data.size fields)
+    (slots : b.nonDup i = true) (fits : Fits (b.acct i).data.size fields)
     (run : TxExecution (dirtyData b [i]) m { b.sPre with stackSp := sp } fun _ t => Q t ∧
       ∃ w, MemStackOr { b.sPre with stackSp := sp } w (fun _ => False) ∧
         t.mem = (writeWords (b.dataPtr i) w fields).mem) :
@@ -291,7 +304,7 @@ theorem execute_words_at (sp : UInt64) {m : SolanaM Unit} {Q : SvmState → Prop
 
 /-- The canonical serializer starts at the top of the stack. -/
 theorem execute_words {m : SolanaM Unit} {Q : SvmState → Prop} {fields : Words}
-    (slots : ∀ j, b.nonDup j = true) (fits : Fits (b.acct i).data.size fields)
+    (slots : b.nonDup i = true) (fits : Fits (b.acct i).data.size fields)
     (run : TxExecution (dirtyData b [i]) m b.sPre fun _ t => Q t ∧
       ∃ w, MemStackOr b.sPre w (fun _ => False) ∧ t.mem = (writeWords (b.dataPtr i) w fields).mem) :
     TxExecution (dirtyData b [i]) m b.sPre fun _ t =>

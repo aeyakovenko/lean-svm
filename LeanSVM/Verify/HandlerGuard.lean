@@ -100,32 +100,32 @@ theorem Guard.signed {i j : Fin n} (sp : UInt64) (slot : SlotFacts b i.val i.isL
   rfl
 
 /-- Route an instruction with a nonzero tag at the supplied stack pointer. -/
-theorem Guard.opcode (S : LocalTxSetup c ms sg ix pid) (sp : UInt64) {op : UInt8}
+theorem Guard.opcode (b : TxSlotBundle c ms sg ix pid ms.length) (sp : UInt64) {op : UInt8}
     (tag : byteArrayRead ix 0 = op) (nz : op ≠ 0)
-    (route : OpcodeInput op ACC_MEM_LO { S.slots.sPre with stackSp := sp } →
-      prog { S.slots.sPre with stackSp := sp } = body { S.slots.sPre with stackSp := sp })
-    (rest : Guard { S.slots.sPre with stackSp := sp } body P tail) :
-    Guard { S.slots.sPre with stackSp := sp } prog P tail := by
+    (route : OpcodeInput op ACC_MEM_LO { b.sPre with stackSp := sp } →
+      prog { b.sPre with stackSp := sp } = body { b.sPre with stackSp := sp })
+    (rest : Guard { b.sPre with stackSp := sp } body P tail) :
+    Guard { b.sPre with stackSp := sp } prog P tail := by
   have packet : 0 < ix.size := Decidable.byContradiction fun h => nz (tag.symm.trans (dite_eq_right h))
-  have len : 1 ≤ (TxBuilderAuto.ixSlice S.slots).len.toNat := S.ixLen ▸ packet
-  have byte := S.ixByte 0 packet
-  rw [u64_add_0] at byte
-  have opInput : OpcodeInput op ACC_MEM_LO { S.slots.sPre with stackSp := sp } :=
-    ⟨_, _, _, _, (Contract.stack_input sp S.slots.validInput).parseIxOnly_valid, len,
+  have len : 1 ≤ (TxBuilderAuto.ixSlice b).len.toNat := b.ixSlice_len_toNat ▸ packet
+  have byte := TxBuilderAuto.readIxByte b 0 packet
+  rw [show UInt64.ofNat 0 = 0 from rfl, u64_add_0] at byte
+  have opInput : OpcodeInput op ACC_MEM_LO { b.sPre with stackSp := sp } :=
+    ⟨_, _, _, _, (Contract.stack_input sp b.validInput).parseIxOnly_valid, len,
       (stack8 ..).trans (byte.trans tag)⟩
   intro t
   rw [route opInput, rest]
 
-theorem parsePair (S : LocalTxSetup c ms sg ix pid) (sp err : UInt64) (count : 2 ≤ ms.length) :
-    let b := S.slots
+theorem parsePair (b : TxSlotBundle c ms sg ix pid ms.length) (sp err : UInt64)
+    (count : 2 ≤ ms.length) (full : ∀ k : Fin ms.length, k.val < 2 → b.nonDup k = true) :
     let t := { b.sPre with stackSp := sp }
     Input.parseStrict2 ACC_MEM_LO err t = .ok (b.slotPtr 0, b.slotPtr 1, TxBuilderAuto.ixSlice b, b.progIdPtr) t := by
-  have hv := Contract.stack_input sp S.slots.validInput
-  have h2 : 2 ≤ S.slots.specs.length := by
+  have hv := Contract.stack_input sp b.validInput
+  have h2 : 2 ≤ b.specs.length := by
     rw [TxSlotBundle.specs, txAccSpecs_length]
     exact count
   have nd (k : Nat) (hk : k < 2) := hv.requireNonDup_at (k := k) (Nat.lt_of_lt_of_le hk h2)
-    (S.slots.hNonDup ⟨k, Nat.lt_of_lt_of_le hk count⟩ rfl) err
+    (b.hNonDup ⟨k, Nat.lt_of_lt_of_le hk count⟩ (full _ hk)) err
   simp only [Input.parseStrict2, Bind.bind, SolanaM.bind, hv.parse2_valid h2, nd 0 (by decide), nd 1 (by decide)]
   rfl
 
@@ -172,7 +172,7 @@ def update {α : Type} (p : Ptr) (prep : SolanaM α) (fields : α → Words) (fi
 theorem execute_update {s : Scope} {b : TxSlotBundle c s.metas s.signers ix s.program s.metas.length}
     {i : Fin s.metas.length} {sp : UInt64} {α : Type} {prep : SolanaM α} {x : α} {w : SvmState}
     {fields : α → Words} {finish : α → SolanaM Unit} {view : SvmState → Prop}
-    (slots : ∀ j, b.nonDup j = true) (fits : Fits (b.acct i).data.size (fields x))
+    (slots : b.nonDup i = true) (fits : Fits (b.acct i).data.size (fields x))
     (read : TxExecState (fun _ => False) prep { b.sPre with stackSp := sp } x w)
     (last : ∀ u, ∃ t, TxExecState (fun _ => False) (finish x) u () t ∧ t.mem = u.mem)
     (typed : ∀ u t, MemStackOr b.sPre u (fun _ => False) →
@@ -181,7 +181,7 @@ theorem execute_update {s : Scope} {b : TxSlotBundle c s.metas s.signers ix s.pr
       view t ∧ Encodes c s ((words (b.key i) (fields x)).apply c.acctOrEmpty) t := by
   refine execute_words_at sp slots fits ?_
   obtain ⟨t, stop, mem⟩ := last (writeWords (b.dataPtr i) w (fields x))
-  exact ⟨(), t, run_words (fields := fields) (finish := finish) (slots i) fits read stop,
+  exact ⟨(), t, run_words (fields := fields) (finish := finish) slots fits read stop,
     typed w t read.mem stop.mem, w, read.mem, mem⟩
 
 theorem logged (a b c d e : UInt64) (u : SvmState) :
@@ -232,6 +232,42 @@ def Written (a : RecordAction) (p : Ptr) (st t : SvmState) : Prop :=
 
 /-- A single validation proof for every action, dispatch route and admissible entry stack.
     Trailing accounts are allowed. A read-only record makes the transaction reject. -/
+theorem verifySlots (safe : Layout a) (b : TxSlotBundle c ms sg ix pid ms.length)
+    (count : 2 ≤ ms.length) (full : ∀ k : Fin ms.length, k.val < 2 → b.nonDup k = true)
+    {op : UInt8} (tag : byteArrayRead ix 0 = op) (nz : op ≠ 0) {sp : UInt64}
+    {clock : SolanaM UInt64} {w : SvmState}
+    (read : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } c.slot w)
+    (route : OpcodeInput op ACC_MEM_LO { b.sPre with stackSp := sp } →
+      prog { b.sPre with stackSp := sp } =
+        a.runEntry clock ACC_MEM_LO { b.sPre with stackSp := sp }) :
+    let i : Fin ms.length := ⟨0, by omega⟩
+    let j : Fin ms.length := ⟨1, count⟩
+    Verified (model a c (b.key i) (b.key j)) (fun _ _ => False) ⟨pid, ms, sg⟩ c
+      { b.sPre with stackSp := sp } prog (dirtyData b [i])
+        (Written a (b.dataPtr 0) b.sPre) := by
+  let i : Fin ms.length := ⟨0, by omega⟩
+  let j : Fin ms.length := ⟨1, count⟩
+  let fields := fun slot => (a.fields slot).words
+  let finish := fun slot => log64 a.event slot 0 0 0
+  let effect := update (b.dataPtr 0) clock fields finish
+  have gate : Guard { b.sPre with stackSp := sp } prog
+      ((model a c (b.key i) (b.key j)).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty)
+      effect := by
+    refine Guard.opcode b sp tag nz route ?_
+    unfold RecordAction.runEntry
+    refine Guard.of_read (parsePair b sp a.aliasErr count full) ?_
+    simp only [Writes.valid]
+    exact (Guard.signed (i := i) (j := j) sp
+      (slotFacts b i.isLt (full i (show 0 < 2 by decide))) (slotFacts b j.isLt (full j (show 1 < 2 by decide)))
+      (size := a.size) (off := a.authority) (magic := a.magic) safe.magic safe.authority
+      (e₀ := Err.invalidAccountData) (e₁ := Err.missingRequiredSignature) (e₂ := Err.illegalOwner)
+      (e₃ := Err.invalidAccountData) (e₄ := a.magicErr) (e₅ := a.authErr) (next := effect)).iff (enabled safe).symm
+  refine gate.verify fun ok => ?_
+  refine execute_update (s := ⟨pid, ms, sg⟩) (b := b) (i := i) (sp := sp)
+    (fields := fields) (finish := finish) (full i (show 0 < 2 by decide)) ?_ read (fun _ => logged ..) ?_
+  · exact ((enabled safe).mp ok).2.2.2.1.symm ▸ safe.fits _
+  exact fun u _ before after => ⟨u, before, after⟩
+
 theorem verify (safe : Layout a) (S : LocalTxSetup c ms sg ix pid) (count : 2 ≤ ms.length)
     {op : UInt8} (tag : byteArrayRead ix 0 = op) (nz : op ≠ 0) {sp : UInt64}
     {clock : SolanaM UInt64} {w : SvmState}
@@ -243,28 +279,8 @@ theorem verify (safe : Layout a) (S : LocalTxSetup c ms sg ix pid) (count : 2 �
     let j : Fin ms.length := ⟨1, count⟩
     Verified (model a c (S.slots.key i) (S.slots.key j)) (fun _ _ => False) ⟨pid, ms, sg⟩ c
       { S.slots.sPre with stackSp := sp } prog (dirtyData S.slots [i])
-        (Written a (S.slots.dataPtr 0) S.slots.sPre) := by
-  let i : Fin ms.length := ⟨0, by omega⟩
-  let j : Fin ms.length := ⟨1, count⟩
-  let fields := fun slot => (a.fields slot).words
-  let finish := fun slot => log64 a.event slot 0 0 0
-  let effect := update (S.slots.dataPtr 0) clock fields finish
-  have gate : Guard { S.slots.sPre with stackSp := sp } prog
-      ((model a c (S.slots.key i) (S.slots.key j)).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty)
-      effect := by
-    refine Guard.opcode S sp tag nz route ?_
-    unfold RecordAction.runEntry
-    refine Guard.of_read (parsePair S sp a.aliasErr count) ?_
-    simp only [Writes.valid]
-    exact (Guard.signed (i := i) (j := j) sp (S.facts i i.isLt) (S.facts j j.isLt)
-      (size := a.size) (off := a.authority) (magic := a.magic) safe.magic safe.authority
-      (e₀ := Err.invalidAccountData) (e₁ := Err.missingRequiredSignature) (e₂ := Err.illegalOwner)
-      (e₃ := Err.invalidAccountData) (e₄ := a.magicErr) (e₅ := a.authErr) (next := effect)).iff (enabled safe).symm
-  refine gate.verify fun ok => ?_
-  refine execute_update (s := ⟨pid, ms, sg⟩) (b := S.slots) (i := i) (sp := sp)
-    (fields := fields) (finish := finish) S.nonDup ?_ read (fun _ => logged ..) ?_
-  · exact ((enabled safe).mp ok).2.2.2.1.symm ▸ safe.fits _
-  exact fun u _ before after => ⟨u, before, after⟩
+        (Written a (S.slots.dataPtr 0) S.slots.sPre) :=
+  verifySlots safe S.slots count (fun j _ => S.nonDup j) tag nz read route
 
 end Record
 

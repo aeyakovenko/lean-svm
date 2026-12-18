@@ -95,7 +95,7 @@ theorem verify (safe : u.Safe) (S : LocalTxSetup c ms sg ix pid) (index : ι →
     have mem : MemStackOr S.slots.sPre (w.writeU8 p v) (inSpan p 1) :=
       MemStackOr.stack_then time.mem (fwd_rawStoreU8 p v w).mem
     have bytes := Contract.encode_store (s := ⟨pid, ms, sg⟩) (b := S.slots) (i := i)
-      (bytes := [v]) S.nonDup fit mem (congrArg (fun a => [a]) (readU8_writeU8_same w p v))
+      (bytes := [v]) (S.nonDup i) fit mem (congrArg (fun a => [a]) (readU8_writeU8_same w p v))
     have exec : TxExecState (dirtyData S.slots [i]) prog st () (w.writeU8 p v) :=
       ⟨perf, mem.weaken (fun _ hx => in_dirtyData List.mem_cons_self (S.nonDup i) fit hx),
         time.spGe, time.slotEq, time.clockUnixTs, time.clockEpoch⟩

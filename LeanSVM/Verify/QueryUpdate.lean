@@ -108,27 +108,29 @@ theorem enabled (safe : u.Safe) (index : ι → Fin ms.length) :
 open Contract in
 /-- Validate any checked update after routing. The action's pure layout proof covers
 authorization and bounds. No premise mentions the outcome of the transaction. -/
-theorem verify (safe : u.Safe) (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length)
+theorem verifySlots (safe : u.Safe) (b : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ j, b.nonDup (index j) = true)
     (sp : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
-    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } c.slot w)
-    (route : let st := { S.slots.sPre with stackSp := sp }
-      prog st = u.run clock (cursor S index) st) :
+    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } c.slot w)
+    (route : let st := { b.sPre with stackSp := sp }
+      prog st = u.run clock (slotCursor b index) st) :
     let i := index u.target
     let x := inputs c ms sg ix pid index
-    Verified (u.model x c.slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { S.slots.sPre with stackSp := sp }
-      prog (dirtyData S.slots [i]) (u.Written x c.slot (S.slots.dataPtr i) S.slots.sPre) := by
+    Verified (u.model x c.slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
+      prog (dirtyData b [i]) (u.Written x c.slot (b.dataPtr i) b.sPre) := by
   let i := index u.target
   let x := inputs c ms sg ix pid index
-  let st := { S.slots.sPre with stackSp := sp }
-  have result : Performs (prog st) w (S.slots.dataPtr i) (u.eval x c.slot) := by
+  let st := { b.sPre with stackSp := sp }
+  have result : Performs (prog st) w (b.dataPtr i) (u.eval x c.slot) := by
     rw [show prog st = _ from route]
-    exact u.performs (p := cursor S index) (x := x) S.ixLen (decode S index sp) time.run
+    exact u.performs (p := slotCursor b index) (x := x) b.ixSlice_len_toNat
+      (decodeSlots b index full (MemStackOr.refl _ _)) time.run
   dsimp only [model]
   cases eq : u.eval (inputs c ms sg ix pid index) c.slot with
   | error e =>
     rw [show u.eval x c.slot = _ from eq] at result
     obtain ⟨t, err⟩ := result
-    have disabled : ¬ (contract (S.slots.key i) (.error e)).Enabled (fun _ _ => False)
+    have disabled : ¬ (contract (b.key i) (.error e)).Enabled (fun _ _ => False)
         ⟨pid, ms, sg⟩ c.acctOrEmpty := by simp [contract, Enabled]
     refine ⟨?_, fun h => False.elim (disabled h)⟩
     rw [show prog _ = _ from err]
@@ -137,16 +139,27 @@ theorem verify (safe : u.Safe) (S : LocalTxSetup c ms sg ix pid) (index : ι →
     rw [show u.eval x c.slot = _ from eq] at result
     obtain ⟨event, ok⟩ := result
     obtain ⟨wr, own, fit⟩ := safe x c.slot fs eq
-    have run := run_words (b := S.slots) (i := i) (fields := fun _ => fs) (finish := fun _ => event.emit)
-      (S.nonDup i) fit time (fwd_log64 ..)
-    have done := (CheckedDispatch.bind_ok (f := fun _ => wordStores (S.slots.dataPtr i) fs event.emit) time.run)
-    have exec : TxExecState (dirtyData S.slots [i]) prog st () _ :=
+    have run := run_words (b := b) (i := i) (fields := fun _ => fs) (finish := fun _ => event.emit)
+      (full _) fit time (fwd_log64 ..)
+    have done := (CheckedDispatch.bind_ok (f := fun _ => wordStores (b.dataPtr i) fs event.emit) time.run)
+    have exec : TxExecState (dirtyData b [i]) prog st () _ :=
       { run with run := ok.trans (done.symm.trans run.run) }
-    have bytes := encode_words (s := ⟨pid, ms, sg⟩) (b := S.slots) (i := i) (fields := fs)
-      S.nonDup fit time.mem exec.mem rfl
+    have bytes := encode_words (s := ⟨pid, ms, sg⟩) (b := b) (i := i) (fields := fs)
+      (full _) fit time.mem exec.mem rfl
     refine ⟨?_, fun _ => ⟨(), _, exec, fs, w, eq, time.mem, rfl⟩⟩
     rw [show prog _ = _ from exec.run]
     exact .ok (words_enabled wr own fit) bytes
+
+theorem verify (safe : u.Safe) (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length)
+    (sp : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } c.slot w)
+    (route : let st := { S.slots.sPre with stackSp := sp }
+      prog st = u.run clock (cursor S index) st) :
+    let i := index u.target
+    let x := inputs c ms sg ix pid index
+    Verified (u.model x c.slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { S.slots.sPre with stackSp := sp }
+      prog (dirtyData S.slots [i]) (u.Written x c.slot (S.slots.dataPtr i) S.slots.sPre) :=
+  verifySlots u safe S.slots index (fun _ => S.nonDup _) sp time route
 
 end Update
 
