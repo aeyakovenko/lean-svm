@@ -4451,6 +4451,20 @@ theorem CpiForwardSpec.writeback_two_second_owned_u8 {s u t : SvmState} {call : 
   spec.writeback_view_owned_u8 hi winRw wp (forall_mem_two (AccWindow.of_inAccMem88 mRo) winRw)
     (i := 0) (w := w) (sg := sg) rfl (resolveKey_second distinct) wnz wrtCaller owned span fit
 
+/-- Nested CPI result after privilege checks. When the instruction is still being marshalled,
+    the writeback guard is needed once the staged registry agrees with the original registry. -/
+abbrev Admitted (s u : SvmState) (call : CpiCallArgs) (registry : Option (List (List UInt8)) := none) : Prop :=
+  let inv := call.inv u
+  cpiPrivilegesValid u.mem inv = true →
+  ∃ prop, cpiDataLensValid u.mem prop inv (cpiActiveInfos u.mem inv) = true ∧
+    s.cpiHandler u.mem inv = (0, prop) ∧
+    (let commit := cpiModeOf u inv == .committed → cpiCommittedWritebackOk u.mem prop inv = true
+     match registry with
+     | none => commit
+     | some original => u.linkedCalleeProgs = original → commit) ∧
+    let used := s.txDataAllocated + cpiTotalDataIncrease u.mem prop inv (cpiActiveInfos u.mem inv)
+    s.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC
+
 namespace CpiMarshalForward
 
 theorem one_le_maxCpiSigners : (1 : UInt64) ≤ MAX_CPI_SIGNERS := by decide
@@ -4649,14 +4663,7 @@ theorem of_wire_forward {lo : Ptr} {reserve : Nat} {s u : SvmState} {call : CpiC
     (baseOk : u.cpiBaselineMem.isSome = true →
       cpiDirectDiffValid (u.cpiBaselineMem.getD u.mem) u.mem u.callerProgramId
         u.cpiBaselineSlots = true)
-    (callee : cpiPrivilegesValid u.mem (call.inv u) = true →
-      ∃ prop, cpiDataLensValid u.mem prop (call.inv u) (cpiActiveInfos u.mem (call.inv u)) = true ∧
-        s.cpiHandler u.mem (call.inv u) = (0, prop) ∧
-        (cpiModeOf u (call.inv u) == .committed →
-          cpiCommittedWritebackOk u.mem prop (call.inv u) = true) ∧
-        let inv := call.inv u
-        let used := s.txDataAllocated + cpiTotalDataIncrease u.mem prop inv (cpiActiveInfos u.mem inv)
-        s.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC)
+    (callee : Admitted s u call)
     (callerSlots : ∀ a ∈ views, CallerAccount s a) :
     ∃ t, (do
         let rc ← sysInvokeSignedC call.ixPtr call.infosPtr call.infosLen call.seedsPtr call.seedsLen
@@ -4711,14 +4718,7 @@ theorem of_slices_forward {lo : Ptr} {reserve : Nat} {s u : SvmState} {L : CpiBu
     (baseOk : u.cpiBaselineMem.isSome = true →
       cpiDirectDiffValid (u.cpiBaselineMem.getD u.mem) u.mem u.callerProgramId
         u.cpiBaselineSlots = true)
-    (callee : cpiPrivilegesValid u.mem (L.call.inv u) = true →
-      ∃ prop, cpiDataLensValid u.mem prop (L.call.inv u) (cpiActiveInfos u.mem (L.call.inv u)) = true ∧
-        s.cpiHandler u.mem (L.call.inv u) = (0, prop) ∧
-        (cpiModeOf u (L.call.inv u) == .committed →
-          cpiCommittedWritebackOk u.mem prop (L.call.inv u) = true) ∧
-        let inv := L.call.inv u
-        let used := s.txDataAllocated + cpiTotalDataIncrease u.mem prop inv (cpiActiveInfos u.mem inv)
-        s.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC)
+    (callee : Admitted s u L.call)
     (callerSlots : ∀ a ∈ L.views, CallerAccount s a) :
     ∃ t, (do
         let rc ← sysInvokeSignedC L.call.ixPtr L.call.infosPtr L.call.infosLen L.call.seedsPtr L.call.seedsLen
@@ -4766,15 +4766,7 @@ theorem of_metasFirst_seq_forward {s₀ sIn : SvmState} {reserve buf kM kI : Ptr
       cpiDirectDiffValid (u.cpiBaselineMem.getD u.mem) u.mem u.callerProgramId
         u.cpiBaselineSlots = true)
     (callee : ∀ u, CpiInvokeSpec s₀ u L.call program ix L.entries L.views →
-      cpiPrivilegesValid u.mem (L.call.inv u) = true →
-      ∃ prop, cpiDataLensValid u.mem prop (L.call.inv u) (cpiActiveInfos u.mem (L.call.inv u)) = true ∧
-        s₀.cpiHandler u.mem (L.call.inv u) = (0, prop) ∧
-        (u.linkedCalleeProgs = sIn.linkedCalleeProgs →
-          cpiModeOf u (L.call.inv u) == .committed →
-          cpiCommittedWritebackOk u.mem prop (L.call.inv u) = true) ∧
-        let inv := L.call.inv u
-        let used := s₀.txDataAllocated + cpiTotalDataIncrease u.mem prop inv (cpiActiveInfos u.mem inv)
-        s₀.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC)
+      Admitted s₀ u L.call (some sIn.linkedCalleeProgs))
     (callerSlots : ∀ a ∈ L.views, CallerAccount s₀ a) :
     ∃ u t, (writeMetasList L.metasPtr L.entries >>= fun _ =>
         writeInfosList L.infosPtr L.views >>= fun _ =>
@@ -4856,18 +4848,7 @@ theorem metasFirst_tail_forward {s₀ sIn : SvmState} {reserve buf : Ptr} {wAll 
         u.cpiBaselineSlots = true)
     (callee : ∀ u, CpiInvokeSpec s₀ u (metasFirstLayout buf entries views groups count).call
         program ix entries views →
-      cpiPrivilegesValid u.mem ((metasFirstLayout buf entries views groups count).call.inv u) = true →
-      ∃ prop, cpiDataLensValid u.mem prop
-          ((metasFirstLayout buf entries views groups count).call.inv u)
-          (cpiActiveInfos u.mem ((metasFirstLayout buf entries views groups count).call.inv u)) = true ∧
-        s₀.cpiHandler u.mem ((metasFirstLayout buf entries views groups count).call.inv u) = (0, prop) ∧
-        (u.linkedCalleeProgs = sIn.linkedCalleeProgs →
-          cpiModeOf u ((metasFirstLayout buf entries views groups count).call.inv u) == .committed →
-          cpiCommittedWritebackOk u.mem prop
-            ((metasFirstLayout buf entries views groups count).call.inv u) = true) ∧
-        let inv := (metasFirstLayout buf entries views groups count).call.inv u
-        let used := s₀.txDataAllocated + cpiTotalDataIncrease u.mem prop inv (cpiActiveInfos u.mem inv)
-        s₀.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC)
+      Admitted s₀ u (metasFirstLayout buf entries views groups count).call (some sIn.linkedCalleeProgs))
     (callerSlots : ∀ a ∈ views, CallerAccount s₀ a) :
     let lay := metasFirstLayout buf entries views groups count
     ∃ u t, (writeMetasList lay.metasPtr entries >>= fun _ =>
@@ -4995,16 +4976,7 @@ theorem invokeLayout_forward {reserve : UInt64} {order : CpiMarshalOrder} {L : P
         u.cpiBaselineSlots = true)
     (callee : ∀ u, CpiInvokeSpec s u (L (s.stackSp - reserve)).call program ix
         (L (s.stackSp - reserve)).entries (L (s.stackSp - reserve)).views →
-      cpiPrivilegesValid u.mem ((L (s.stackSp - reserve)).call.inv u) = true →
-      ∃ prop, cpiDataLensValid u.mem prop ((L (s.stackSp - reserve)).call.inv u)
-          (cpiActiveInfos u.mem ((L (s.stackSp - reserve)).call.inv u)) = true ∧
-        s.cpiHandler u.mem ((L (s.stackSp - reserve)).call.inv u) = (0, prop) ∧
-        (u.linkedCalleeProgs = s.linkedCalleeProgs →
-          cpiModeOf u ((L (s.stackSp - reserve)).call.inv u) == .committed →
-          cpiCommittedWritebackOk u.mem prop ((L (s.stackSp - reserve)).call.inv u) = true) ∧
-        let inv := (L (s.stackSp - reserve)).call.inv u
-        let used := s.txDataAllocated + cpiTotalDataIncrease u.mem prop inv (cpiActiveInfos u.mem inv)
-        s.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC)
+      Admitted s u (L (s.stackSp - reserve)).call (some s.linkedCalleeProgs))
     (callerSlots : ∀ a ∈ (L (s.stackSp - reserve)).views, CallerAccount s a) :
     let lay := L (s.stackSp - reserve)
     ∃ u t, invokeLayout reserve order L program ix s = .ok () t ∧
@@ -5087,21 +5059,7 @@ private theorem metasFirst_forward_aux {reserve : UInt64} {order : CpiMarshalOrd
         u.cpiBaselineSlots = true)
     (callee : ∀ u, CpiInvokeSpec s u (metasFirstLayout (s.stackSp - reserve) entries views groups count).call
         program ix entries views →
-      cpiPrivilegesValid u.mem
-        ((metasFirstLayout (s.stackSp - reserve) entries views groups count).call.inv u) = true →
-      ∃ prop, cpiDataLensValid u.mem prop
-          ((metasFirstLayout (s.stackSp - reserve) entries views groups count).call.inv u)
-          (cpiActiveInfos u.mem
-            ((metasFirstLayout (s.stackSp - reserve) entries views groups count).call.inv u)) = true ∧
-        s.cpiHandler u.mem
-          ((metasFirstLayout (s.stackSp - reserve) entries views groups count).call.inv u) = (0, prop) ∧
-        (u.linkedCalleeProgs = s.linkedCalleeProgs →
-          let inv := (metasFirstLayout (s.stackSp - reserve) entries views groups count).call.inv u
-          cpiModeOf u inv == .committed →
-          cpiCommittedWritebackOk u.mem prop inv = true) ∧
-        let inv := (metasFirstLayout (s.stackSp - reserve) entries views groups count).call.inv u
-        let used := s.txDataAllocated + cpiTotalDataIncrease u.mem prop inv (cpiActiveInfos u.mem inv)
-        s.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC)
+      Admitted s u (metasFirstLayout (s.stackSp - reserve) entries views groups count).call (some s.linkedCalleeProgs))
     (callerSlots : ∀ a ∈ views, CallerAccount s a) :
     let lay := metasFirstLayout (s.stackSp - reserve) entries views groups count
     ∃ u t, invokeLayout reserve order (fun b => metasFirstLayout b entries views groups count) program ix s =
@@ -5162,15 +5120,7 @@ theorem invokeUnsigned_metasFirst_forward {reserve : UInt64} {s : SvmState} {pro
           u.cpiBaselineSlots = true)
     (callee : ∀ u, let lay := metasFirstLayout (s.stackSp - reserve) entries views 0 0
         CpiInvokeSpec s u lay.call program ix entries views →
-        cpiPrivilegesValid u.mem (lay.call.inv u) = true →
-        ∃ prop, cpiDataLensValid u.mem prop (lay.call.inv u) (cpiActiveInfos u.mem (lay.call.inv u)) = true ∧
-          s.cpiHandler u.mem (lay.call.inv u) = (0, prop) ∧
-          (u.linkedCalleeProgs = s.linkedCalleeProgs →
-            cpiModeOf u (lay.call.inv u) == .committed →
-            cpiCommittedWritebackOk u.mem prop (lay.call.inv u) = true) ∧
-          let inv := lay.call.inv u
-          let used := s.txDataAllocated + cpiTotalDataIncrease u.mem prop inv (cpiActiveInfos u.mem inv)
-          s.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC)
+        Admitted s u lay.call (some s.linkedCalleeProgs))
     (callerSlots : ∀ a ∈ views, CallerAccount s a) :
     let lay := metasFirstLayout (s.stackSp - reserve) entries views 0 0
     ∃ u t, invokeUnsigned reserve program ix entries views .metasFirst s = .ok () t ∧
@@ -5205,15 +5155,7 @@ theorem invokeUnsigned_infosFirst_forward {reserve : UInt64} {s : SvmState} {pro
           u.cpiBaselineSlots = true)
     (callee : ∀ u, let lay := infosFirstLayout (s.stackSp - reserve) entries views 0 0
         CpiInvokeSpec s u lay.call program ix entries views →
-        cpiPrivilegesValid u.mem (lay.call.inv u) = true →
-        ∃ prop, cpiDataLensValid u.mem prop (lay.call.inv u) (cpiActiveInfos u.mem (lay.call.inv u)) = true ∧
-          s.cpiHandler u.mem (lay.call.inv u) = (0, prop) ∧
-          (u.linkedCalleeProgs = s.linkedCalleeProgs →
-            cpiModeOf u (lay.call.inv u) == .committed →
-            cpiCommittedWritebackOk u.mem prop (lay.call.inv u) = true) ∧
-          let inv := lay.call.inv u
-          let used := s.txDataAllocated + cpiTotalDataIncrease u.mem prop inv (cpiActiveInfos u.mem inv)
-          s.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC)
+        Admitted s u lay.call (some s.linkedCalleeProgs))
     (callerSlots : ∀ a ∈ views, CallerAccount s a) :
     let lay := infosFirstLayout (s.stackSp - reserve) entries views 0 0
     ∃ u t, invokeUnsigned reserve program ix entries views .infosFirst s = .ok () t ∧
@@ -5278,15 +5220,7 @@ theorem invokeUnsigned_forward {reserve : UInt64} {order : CpiMarshalOrder} {s :
           u.cpiBaselineSlots = true)
     (callee : ∀ u, let lay := unsignedLayout (s.stackSp - reserve) entries views order
         CpiInvokeSpec s u lay.call program ix entries views →
-        cpiPrivilegesValid u.mem (lay.call.inv u) = true →
-        ∃ prop, cpiDataLensValid u.mem prop (lay.call.inv u) (cpiActiveInfos u.mem (lay.call.inv u)) = true ∧
-          s.cpiHandler u.mem (lay.call.inv u) = (0, prop) ∧
-          (u.linkedCalleeProgs = s.linkedCalleeProgs →
-            cpiModeOf u (lay.call.inv u) == .committed →
-            cpiCommittedWritebackOk u.mem prop (lay.call.inv u) = true) ∧
-          let inv := lay.call.inv u
-          let used := s.txDataAllocated + cpiTotalDataIncrease u.mem prop inv (cpiActiveInfos u.mem inv)
-          s.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC)
+        Admitted s u lay.call (some s.linkedCalleeProgs))
     (callerSlots : ∀ a ∈ views, CallerAccount s a) :
     let buf := s.stackSp - reserve
     let lay := unsignedLayout buf entries views order
@@ -5329,21 +5263,7 @@ theorem invokeMetasFirst_forward {reserve : UInt64} {s : SvmState} {program : Ac
         u.cpiBaselineSlots = true)
     (callee : ∀ u, CpiInvokeSpec s u (metasFirstLayout (s.stackSp - reserve) entries views groups count).call
         program ix entries views →
-      cpiPrivilegesValid u.mem
-        ((metasFirstLayout (s.stackSp - reserve) entries views groups count).call.inv u) = true →
-      ∃ prop, cpiDataLensValid u.mem prop
-          ((metasFirstLayout (s.stackSp - reserve) entries views groups count).call.inv u)
-          (cpiActiveInfos u.mem
-            ((metasFirstLayout (s.stackSp - reserve) entries views groups count).call.inv u)) = true ∧
-        s.cpiHandler u.mem
-          ((metasFirstLayout (s.stackSp - reserve) entries views groups count).call.inv u) = (0, prop) ∧
-        (u.linkedCalleeProgs = s.linkedCalleeProgs →
-          let inv := (metasFirstLayout (s.stackSp - reserve) entries views groups count).call.inv u
-          cpiModeOf u inv == .committed →
-          cpiCommittedWritebackOk u.mem prop inv = true) ∧
-        let inv := (metasFirstLayout (s.stackSp - reserve) entries views groups count).call.inv u
-        let used := s.txDataAllocated + cpiTotalDataIncrease u.mem prop inv (cpiActiveInfos u.mem inv)
-        s.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC)
+      Admitted s u (metasFirstLayout (s.stackSp - reserve) entries views groups count).call (some s.linkedCalleeProgs))
     (callerSlots : ∀ a ∈ views, CallerAccount s a) :
     let lay := metasFirstLayout (s.stackSp - reserve) entries views groups count
     ∃ u t, invokeMetasFirst reserve program ix entries views groups count s = .ok () t ∧
@@ -5379,19 +5299,7 @@ theorem invokeSigned_forward {reserve : UInt64} {s : SvmState} {program : Accoun
         u.cpiBaselineSlots = true)
     (callee : ∀ u, CpiInvokeSpec s u (callArgs (s.stackSp - reserve) entries views groups count)
         program ix entries views →
-      cpiPrivilegesValid u.mem ((callArgs (s.stackSp - reserve) entries views groups count).inv u) = true →
-      ∃ prop, cpiDataLensValid u.mem prop
-          ((callArgs (s.stackSp - reserve) entries views groups count).inv u)
-          (cpiActiveInfos u.mem ((callArgs (s.stackSp - reserve) entries views groups count).inv u)) = true ∧
-        s.cpiHandler u.mem
-          ((callArgs (s.stackSp - reserve) entries views groups count).inv u) = (0, prop) ∧
-        (u.linkedCalleeProgs = s.linkedCalleeProgs →
-          cpiModeOf u ((callArgs (s.stackSp - reserve) entries views groups count).inv u) == .committed →
-          cpiCommittedWritebackOk u.mem prop
-            ((callArgs (s.stackSp - reserve) entries views groups count).inv u) = true) ∧
-        let inv := (callArgs (s.stackSp - reserve) entries views groups count).inv u
-        let used := s.txDataAllocated + cpiTotalDataIncrease u.mem prop inv (cpiActiveInfos u.mem inv)
-        s.txDataAllocated ≤ used ∧ used ≤ MAX_TX_DATA_ALLOC)
+      Admitted s u (callArgs (s.stackSp - reserve) entries views groups count) (some s.linkedCalleeProgs))
     (callerSlots : ∀ a ∈ views, CallerAccount s a) :
     let call := callArgs (s.stackSp - reserve) entries views groups count
     ∃ u t, invokeSigned reserve program ix entries views groups count s = .ok () t ∧

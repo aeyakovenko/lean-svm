@@ -192,6 +192,39 @@ theorem afterSeeds {s u t : SvmState} {L : CpiBufLayout} {program : AccountView}
   exact (ConstructiveAuto.cpiMetaFlagsValid_congr _ _ (Nat.lt_of_le_of_lt metas.1 (by decide))
     (fun x hx => frame x (outside x hx))).trans ok
 
+/-- Forward a signed call with one PDA signer and the accounts in meta order. The packet
+    may have arbitrary read-only trailing accounts. The signer seeds and payload are local
+    to the calling program. -/
+theorem signed_one {s u : SvmState} {buf reserve : Ptr} {L : CpiBufLayout} {program auth : AccountView}
+    {ix : ByteSlice} (bg : CpiScratchBudget s reserve buf) (fit : L.Fits buf s.stackSp)
+    (sc : CpiScratchFrame buf s.stackSp s u) (wire : CpiInvokeSpec s u L.call program ix L.entries L.views)
+    (ptr : (L.call.inv u).metasPtr = L.metasPtr) (count : L.count = 1)
+    (signed : cpiSignedBySeeds u.mem u.callerProgramId auth.keyPtr L.groups L.count = true)
+    (flags : cpiMetaFlagsValid u.mem (L.call.inv u).metasPtr (L.call.inv u).metasLen.toNat = true)
+    (order : L.entries.map Prod.fst = L.views) (mems : ∀ a ∈ L.views, inAccMem a 88)
+    (caller : ∀ a ∈ L.views, CallerAccount s a) (distinct : (L.views.map (accKey s)).Nodup)
+    (slots : ∀ e ∈ L.entries, AgaveAuto.CallerSlotConsistent s e.1 (e.2.1 != 0))
+    (rights : ∀ e ∈ L.entries, (e.2.1 ≠ 0 → SplTokenSpecs.accCallerWritable s e.1 = true) ∧
+      (e.2.2 ≠ 0 → e.1 = auth))
+    (base : u.cpiBaselineMem = none) (callee : Admitted s u L.call) :
+    ∃ t, (do
+      let rc ← sysInvokeSignedC L.call.ixPtr L.call.infosPtr L.call.infosLen L.call.seedsPtr L.call.seedsLen
+      SolanaM.require (rc == 0) rc) u = .ok () t ∧
+      CpiForwardSpec s u t L.call program ix L.entries L.views reserve.toNat := by
+  have nz {p : Ptr} (le : buf.toNat ≤ p.toNat) : p ≠ 0 :=
+    UInt64.pos_iff_ne_zero.mp (UInt64.lt_iff_toNat_lt.mpr
+      (Nat.lt_of_lt_of_le (UInt64.lt_iff_toNat_lt.mp (UInt64.pos_iff_ne_zero.mpr bg.nz0)) le))
+  have member (e : MetaEntry) (he : e ∈ L.entries) : e.1 ∈ L.views :=
+    order ▸ List.mem_map_of_mem (f := Prod.fst) he
+  have win : ∀ a ∈ L.views, AccWindow a := fun a ha => AccWindow.of_inAccMem88 (mems a ha)
+  refine CpiMarshalForward.of_wire_forward (err := id) wire bg.room.2 sc.sp sc.slot sc.txAlloc bg.spBounds
+    (nz fit.ixBounds.1) (fun _ => ptr.symm ▸ nz fit.metasBounds.1) (fun _ => nz fit.infosBounds.1)
+    (cpiSignerSeedsValid_of_signedOne u.mem _ auth.keyPtr count signed) flags fit.metasCount fit.viewsCount
+    (fun e he => win _ (member e he)) win distinct ?_ (fun h => absurd h (by simp [base])) callee caller
+  intro e he
+  obtain ⟨wr, key⟩ := rights e he
+  exact ⟨e.1, member e he, rfl, slots e he, wr, fun h => .inr ((key h).symm ▸ signed)⟩
+
 end LeanSVM.Verify.CpiStaging
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiStaging."
