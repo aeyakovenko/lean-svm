@@ -833,16 +833,16 @@ theorem serializeTx_cpiTrace_empty (c : Chain) (metas : List TxAccMeta) (signers
     (ix : ByteArray) (progId : Pubkey) :
     (serializeTx c metas signers ix progId).cpiTrace = [] := rfl
 
-/-- **THEOREM (`serializeTx_data_byte`)**:
-    Every byte `i < a.data.size` of a non-duplicate account `k` is copied verbatim from `c`
-    into `AccountView.dataPtr (accPtr ACC_MEM_LO specs k) + i`! -/
-theorem serializeTx_data_byte (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
+/-- Reads in the serialized growth space of a fresh account return zero,
+just like a bounded read beyond the end of its byte array. -/
+theorem serializeTx_data_byte_padded (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
     (ix : ByteArray) (progId : Pubkey)
     (hDataSmall : ∀ m ∈ metas, (c.acctOrEmpty m.key).data.size + ABI.accStrideRoundAdd.toNat < 2 ^ 64)
     (hNoWrap : ACC_MEM_LO.toNat + 8 + totalAccsBytes (txAccSpecs c metas signers) + 8 + ix.size + 32 < 2 ^ 64)
     {k : Nat} (hk : k < metas.length)
-    (hNonDup : ((txAccSpecs c metas signers)[k]'(by rw [txAccSpecs_length]; exact hk)).isDup = false)
-    {i : Nat} (hi : i < (c.acctOrEmpty (metas[k]'hk).key).data.size) :
+    (hNonDup : ((txAccSpecs c metas signers)[k]'(by simpa only [txAccSpecs_length] using hk)).isDup = false)
+    {i : Nat} (hi : i < (c.acctOrEmpty (metas[k]'hk).key).data.size +
+      ABI.maxPermittedDataIncrease.toNat) :
     (serializeTx c metas signers ix progId).mem
       (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) k) + UInt64.ofNat i) =
       byteArrayRead (c.acctOrEmpty (metas[k]'hk).key).data i := by
@@ -889,11 +889,28 @@ theorem serializeTx_data_byte (c : Chain) (metas : List TxAccMeta) (signers : Li
   rw [readAccsMem_at c metas (txAccSpecs c metas signers) hLenEq.symm k hk' hk (88 + i) hOffLt]
   unfold slotByte
   have h88sub : 88 + i - 88 = i := by omega
-  simp [hNonDup, h88sub, show 88 + i < 88 + (c.acctOrEmpty (metas[k]'hk).key).data.size by omega,
+  simp [hNonDup, h88sub, byteArrayRead,
     show ¬ (88 + i < 88) by omega, show ¬ (88 + i < 80) by omega,
     show ¬ (88 + i < 72) by omega, show ¬ (88 + i < 40) by omega,
     show ¬ (88 + i < 8) by omega,
     show ¬ (88 + i = 1) by omega, show ¬ (88 + i = 2) by omega, show ¬ (88 + i = 3) by omega]
+  exact fun le lt => False.elim (Nat.not_lt_of_ge le lt)
+
+/-- **THEOREM (`serializeTx_data_byte`)**:
+    Every byte `i < a.data.size` of a non-duplicate account `k` is copied verbatim from `c`
+    into `AccountView.dataPtr (accPtr ACC_MEM_LO specs k) + i`! -/
+theorem serializeTx_data_byte (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
+    (ix : ByteArray) (progId : Pubkey)
+    (hDataSmall : ∀ m ∈ metas, (c.acctOrEmpty m.key).data.size + ABI.accStrideRoundAdd.toNat < 2 ^ 64)
+    (hNoWrap : ACC_MEM_LO.toNat + 8 + totalAccsBytes (txAccSpecs c metas signers) + 8 + ix.size + 32 < 2 ^ 64)
+    {k : Nat} (hk : k < metas.length)
+    (hNonDup : ((txAccSpecs c metas signers)[k]'(by simpa only [txAccSpecs_length] using hk)).isDup = false)
+    {i : Nat} (hi : i < (c.acctOrEmpty (metas[k]'hk).key).data.size) :
+    (serializeTx c metas signers ix progId).mem
+      (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c metas signers) k) + UInt64.ofNat i) =
+      byteArrayRead (c.acctOrEmpty (metas[k]'hk).key).data i :=
+  serializeTx_data_byte_padded c metas signers ix progId hDataSmall hNoWrap hk hNonDup
+    (Nat.lt_of_lt_of_le hi (Nat.le_add_right _ _))
 
 /-- **THEOREM (`serializeTx_ix_byte`)**:
     Every instruction-data byte `i < ix.size` is copied verbatim into `afterAccsPtr + 8 + i`! -/
