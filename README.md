@@ -211,6 +211,26 @@ sBPF stack pointer once dynamic loads are proved to stay in account memory.
 Full replay still requires source correspondence, spill-safe accesses,
 machine and ELF replay evidence, and applicable syscall effects.
 
+For an allocation-free program with no syscalls, use
+`--check-input <ELF> <serialized-input> <max-steps>` in place of `--check-cursor <ELF>`.
+The checker maps the raw input image at the account base and the ELF's read-only data
+at its assembled address. It rejects traps, external calls, out-of-image account reads
+or writes, and exhausted fuel. The limit bounds Mono transitions and IR traversal depth.
+A nonzero program return code still counts as a completed run.
+
+[`ReplayInput.replay_sound`](LeanSVM/Compiler/ReplayInput.lean) derives the dynamic load
+bounds from the actual Mono steps and proves agreement with optimized IR.
+[`ReplaySpills.replay_sound`](LeanSVM/Compiler/ReplaySpills.lean) checks every reached
+spill interval, the machine certificate, label uniqueness, and the exact ELF. Acceptance
+proves the extracted Mono program and the certified sBPF instructions both halt with
+equal return codes, observable host state and account bytes for this input. Spill checking
+is conservative and can reject safe stack reuse between sibling calls.
+
+Execution by an external loader depends on `LoaderAgreement`. Source extraction,
+input serialization, permissions and transaction rollback are outside this check.
+After `lake build`, run `./scripts/check-replay.sh` for Counter and Rent examples,
+including overflow, truncated input, an altered ELF and an insufficient step limit.
+
 ---
 
 ## Consensus Equivalence to `asymmetric-research/lean-svm` (`equiv-asymmetric-svm/`)

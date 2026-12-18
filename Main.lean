@@ -7,7 +7,7 @@
 import Lean
 import LeanSVM.Compiler.CertifyBase
 import LeanSVM.Compiler.CertificateArtifact
-import LeanSVM.Compiler.ReplayLayout
+import LeanSVM.Compiler.ReplaySpills
 import LeanSVM.Verify.DiffOracleVectors
 
 open Lean
@@ -19,6 +19,7 @@ private def usage : String :=
   "Usage:\n" ++
   "  lean-svm build <ModuleName> <EntrypointDecl> -o <output.so> [options]\n" ++
   "  lean-svm certify <ModuleName> <EntrypointDecl> [--check-frame-layout <ELF> | --check-cursor <ELF>]\n" ++
+  "  lean-svm certify <ModuleName> <EntrypointDecl> --check-input <ELF> <serialized-input> <max-steps>\n" ++
   "  lean-svm --oracle [--self-test]\n\n" ++
   "Options:\n" ++
   "  -o <path>         Output Solana sBPF v3 ELF64 .so file path (required for build)\n" ++
@@ -61,7 +62,8 @@ def main (args : List String) : IO UInt32 := do
   | "certify" :: modStr :: declStr :: flags =>
     let checkElf? ← match flags with
       | [] | ["--certify-strict"] => pure none
-      | ["--check-frame-layout", path] | ["--check-cursor", path] => pure (some path)
+      | ["--check-frame-layout", path] | ["--check-cursor", path]
+      | ["--check-input", path, _, _] => pure (some path)
       | _ =>
         IO.eprintln usage
         return 1
@@ -85,7 +87,8 @@ def main (args : List String) : IO UInt32 := do
       return 1
     | .ok res =>
       if let some path := checkElf? then
-        unless (← IO.FS.readBinFile path).data == res.elfBytes.data do
+        let elf ← IO.FS.readBinFile path
+        unless elf.data == res.elfBytes.data do
           IO.eprintln s!"frame check failed: {path} differs from strict compiler output"
           return 1
         let some ev := res.lowerEvidence? | do
@@ -97,13 +100,25 @@ def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"frame check failed: {declStr} rejected the inferred layout"
           return 1
         IO.println s!"Frame layout passed (depth {layout.maxDepth}, {path})."
-        if flags.head? == some "--check-cursor" then
+        if let ["--check-input", _, input, maxSteps] := flags then
+          let some fuel := maxSteps.toNat? | do
+            IO.eprintln "max-steps must be a natural number"
+            return 1
+          let bytes ← IO.FS.readBinFile input
+          let x := ReplayInput.ofBytes bytes res.optProg.rodata
+          let some y := ReplaySpills.replay elf ctx res.optProg res.optCert layout res.entryCert
+              res.helperCerts bytes.size fuel x | do
+            IO.eprintln "input replay rejected (ABI, effects, memory bounds, spill safety, trap or step limit)"
+            return 1
+          IO.println s!"Mono to machine replay passed ({bytes.size} bytes). Program return code = {y.retCode}."
+        else if flags.head? == some "--check-cursor" then
           unless ReplayLayout.checkCursorLowering ctx layout do
             IO.eprintln s!"static cursor check failed: {declStr} rejected the allocation-free bundle"
             return 1
           IO.println s!"Cursor ABI and static bundle passed ({ctx.cert.nodes.size} nodes)."
           IO.println "Dynamic loads remain unchecked."
-        IO.println s!"Syscall-free IR = {SpillReachability.hasNoSyscalls res.optProg}. Full replay was not checked."
+        unless flags.head? == some "--check-input" do
+          IO.println s!"Syscall-free IR = {SpillReachability.hasNoSyscalls res.optProg}. Full replay was not checked."
       IO.println res.formatCertStats
       return 0
   | "build" :: modStr :: declStr :: rest =>
