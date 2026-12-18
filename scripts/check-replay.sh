@@ -50,3 +50,15 @@ if lake env .lake/build/bin/lean-svm certify Examples.CompilerRegression Example
   exit 1
 fi
 grep -Fq "rejected the allocation-free bundle" build/rent.cursor.log
+# A 32-byte source allocation succeeds. Executing the rent syscall is still unsupported.
+stack=Examples.CompilerRegression.inlinedStackHelper
+lake env .lake/build/bin/lean-svm build Examples.CompilerRegression "$stack" -o build/stack.so --certify
+lake env .lake/build/bin/lean-svm certify Examples.CompilerRegression "$stack" \
+  --check-input build/stack.so build/counter.input 1000 >build/stack.input.log
+grep -Fq "Program return code = 0." build/stack.input.log
+if lake env .lake/build/bin/lean-svm certify Examples.CompilerRegression Examples.CompilerRegression.rentEntrypoint \
+    --check-input build/rent.so build/counter.input 1000 >build/rent.input.log 2>&1; then
+  echo "Unexpected replay acceptance for a reached rent syscall" >&2
+  exit 1
+fi
+grep -Fq "input replay rejected" build/rent.input.log
