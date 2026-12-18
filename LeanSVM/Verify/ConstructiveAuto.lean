@@ -1892,9 +1892,22 @@ private theorem transferInvoke {s st : SvmState} {token src mint dst auth : Acco
     readBalanceOfMemory postEq sb.noWrap callee.2.1,
     readBalanceOfMemory postEq db.noWrap callee.2.2⟩
 
+/-- A successful CPI resets a linked caller's guard to the committed memory. -/
+theorem invoke_baseline {ix infos n seeds k : Ptr} {s t : SvmState}
+    (ok : sysInvokeSignedC ix infos n seeds k s = .ok 0 t)
+    (linked : s.cpiBaselineMem.isSome = true) : t.cpiBaselineMem = some t.mem := by
+  unfold sysInvokeSignedC at ok
+  dsimp only at ok
+  repeat
+    split at ok
+    · cases ok
+  cases ok
+  simp only
+
 private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint dst auth : AccountView}
     {amount : UInt64} {dec : UInt8} {signers : Ptr}
-    (input : TransferInputsGeneral s token src mint dst auth amount dec) (room : StackRoom st 345)
+    (input : TransferInputsGeneral { s with cpiHandler := defaultCpiHandler } token src mint dst auth amount dec)
+    (spl : ∀ m i, isSplTokenV1Inv m i → s.cpiHandler m i = defaultCpiHandler m i) (room : StackRoom st 345)
     (prior : MemStackOr s st (fun _ => False))
     (hc : st.cpiHandler = s.cpiHandler) (budget : st.txDataAllocated = s.txDataAllocated)
     (privEq : st.callerSlotPrivileges = s.callerSlotPrivileges)
@@ -1913,7 +1926,8 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
       (transferCheckedBuffer token src mint dst auth amount dec fun b infos => do
         let rc ← sysInvokeSignedC b infos 4 signers (if signers == 0 then 0 else 1)
         SolanaM.require (rc == 0) rc) st (fun _ t =>
-      splBalance t src = splBalance s src - amount ∧ splBalance t dst = splBalance s dst + amount) := by
+      splBalance t src = splBalance s src - amount ∧ splBalance t dst = splBalance s dst + amount ∧
+        (s.cpiBaselineMem.isSome = true → t.cpiBaselineMem = some t.mem)) := by
   let buf := st.stackSp - 344
   let metas := buf + 40
   let infos := buf + 104
@@ -2198,10 +2212,10 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
         show di.keyPtr = dst.keyPtr from rfl, memEq32_self, srcDst, mintDst]
     simp only [resolveDefaultCpiInfos, hGuard, Bool.false_eq_true, ↓reduceIte,
       actualMetas, actualInfos, resolveCpiMetaInfos, hSrcFind, hMintFind, hDstFind, hAuthFind]
-  have callee := defaultCpiHandler_splTransferChecked_succeeds pre.mem inv si mi di ai' []
-    (by
-      rw [isSplTokenV1Inv_iff_readPubkey, invKey, sameKey _ input.tokenSpan]
-      exact input.tokenKey)
+  have tokenCall : isSplTokenV1Inv pre.mem inv := by
+    rw [isSplTokenV1Inv_iff_readPubkey, invKey, sameKey _ input.tokenSpan]
+    exact input.tokenKey
+  have callee := defaultCpiHandler_splTransferChecked_succeeds pre.mem inv si mi di ai' [] tokenCall
     (by
       rw [invLen]
       decide)
@@ -2233,7 +2247,8 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
         memEq32 pre.mem (src.dataPtr + 76) auth.keyPtr) = false
       rw [read32 _ (sourceField 72 4 (by decide))]
       rcases input.noMatchingDelegate with tag | key
-      · simp [tag]
+      · change s.readU32 (src.dataPtr + 72) ≠ 1 at tag
+        simp [tag]
       · have different : memEq32 pre.mem (src.dataPtr + 76) auth.keyPtr = false := by
           apply Bool.eq_false_iff.mpr
           intro matching
@@ -2405,7 +2420,7 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
       subst eq
       exact ⟨diSize, hDstLen.1, hDstLen.2⟩
   have handler : pre.cpiHandler pre.mem inv = (0, proposed) := by
-    rw [handPre, hc, input.handler]
+    rw [handPre, hc, spl _ _ tokenCall]
     exact callee.1
   have baseOk : pre.cpiBaselineMem.isSome = true →
       cpiDirectDiffValid (pre.cpiBaselineMem.getD pre.mem) pre.mem pre.callerProgramId
@@ -2508,7 +2523,8 @@ private theorem transferInvokeSignedGeneral {s st : SvmState} {token src mint ds
   exact ⟨(), post, ⟨execution, memFrame, spent, postSlot.trans slotPre,
     invokeMeta.2.2.2.2.1.trans timePre, invokeMeta.2.2.1.trans epochPre⟩,
     readBalanceOfMemory postEq sb.noWrap callee.2.1,
-    readBalanceOfMemory postEq db.noWrap callee.2.2⟩
+    readBalanceOfMemory postEq db.noWrap callee.2.2,
+    fun linked => invoke_baseline run (by rw [preBase, hBase, linked])⟩
 
 theorem transferBodyRun {st t : SvmState} {token src mint dst auth : AccountView}
     {p signers amount : Ptr} {dec : UInt8}
@@ -2593,10 +2609,14 @@ theorem tokenTransferCheckedSigned_succeeds {s : SvmState} {token src mint dst a
       rw [show st.stackSp = p from sp, pn]
       omega)
 
-theorem tokenTransferCheckedSigned_succeeds_general
+/-- A linked runtime need agree with SPL only at token invocations. The record update in
+the input checks leaves memory and all caller privileges unchanged. The post-state is ready
+for the enclosing callee’s final direct-write check. -/
+theorem tokenTransferCheckedSigned_succeeds_linked
     {s : SvmState} {token src mint dst auth : AccountView}
     {amount : UInt64} {dec bump : UInt8} {tag : UInt32} {seed : Ptr}
-    (input : TransferInputsGeneral s token src mint dst auth amount dec)
+    (input : TransferInputsGeneral { s with cpiHandler := defaultCpiHandler } token src mint dst auth amount dec)
+    (spl : ∀ m i, isSplTokenV1Inv m i → s.cpiHandler m i = defaultCpiHandler m i)
     (room : StackRoom s 449) (seedSpan : inAccMem seed 32)
     (callerLen : s.callerProgramId.length = 32)
     (pda : pdaDerive (pda3SeedsBytes tag (readPubkey s seed) bump) s.callerProgramId =
@@ -2606,7 +2626,8 @@ theorem tokenTransferCheckedSigned_succeeds_general
       (CPI.tokenTransferCheckedSigned token src mint dst auth amount dec tag seed bump) s
       (fun _ t =>
         splBalance t src = splBalance s src - amount ∧
-        splBalance t dst = splBalance s dst + amount) := by
+        splBalance t dst = splBalance s dst + amount ∧
+        (s.cpiBaselineMem.isSome = true → t.cpiBaselineMem = some t.mem)) := by
   have lo := room.1
   have hi := room.2
   have maxSp : STACK_MEM_HI.toNat = 0x300000000 := rfl
@@ -2654,7 +2675,7 @@ theorem tokenTransferCheckedSigned_succeeds_general
       omega
     simp [beq_eq_false_iff_ne.mpr hNe]
   obtain ⟨⟨⟩, post, exec, balances⟩ :=
-    transferInvokeSignedGeneral (st := st) (signers := p + 88) input stRoom frame handler alloc privSt
+    transferInvokeSignedGeneral (st := st) (signers := p + 88) input spl stRoom frame handler alloc privSt
       caller hBase hSlots hLinked hOrig
       (fun pre out above pid => by
         have hNe : p + 88 ≠ 0 := by
@@ -2670,6 +2691,25 @@ theorem tokenTransferCheckedSigned_succeeds_general
   · exact Nat.le_trans exec.spGe (by
       rw [show st.stackSp = p from sp, pn]
       omega)
+
+theorem tokenTransferCheckedSigned_succeeds_general
+    {s : SvmState} {token src mint dst auth : AccountView}
+    {amount : UInt64} {dec bump : UInt8} {tag : UInt32} {seed : Ptr}
+    (input : TransferInputsGeneral s token src mint dst auth amount dec)
+    (room : StackRoom s 449) (seedSpan : inAccMem seed 32)
+    (callerLen : s.callerProgramId.length = 32)
+    (pda : pdaDerive (pda3SeedsBytes tag (readPubkey s seed) bump) s.callerProgramId =
+      pubkeyToBytes (accKey s auth))
+    (offCurve : ConcreteIsOffCurvePda (accKey s auth)) :
+    TxExecution (transferBalanceWrites src dst)
+      (CPI.tokenTransferCheckedSigned token src mint dst auth amount dec tag seed bump) s
+      (fun _ t =>
+        splBalance t src = splBalance s src - amount ∧
+        splBalance t dst = splBalance s dst + amount) := by
+  have eq : { s with cpiHandler := defaultCpiHandler } = s := by rw [← input.handler]
+  obtain ⟨r, t, run, debit, credit, _⟩ := tokenTransferCheckedSigned_succeeds_linked (s := s) (eq.symm ▸ input)
+    (fun m i _ => by rw [input.handler]) room seedSpan callerLen pda offCurve
+  exact ⟨r, t, run, debit, credit⟩
 
 private theorem accountBufferRun (s : SvmState) (src mint dst auth : AccountView) (room : StackRoom s 377) :
     let p := s.stackSp - 32

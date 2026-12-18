@@ -267,17 +267,28 @@ theorem fwd_parse7 (b : TxSlotBundle c metas signers ix pid n) (len : 7 ≤ meta
         b.slotPtr 5, b.slotPtr 6, ixSlice b, b.progIdPtr) b.sPre :=
   fwd_of_eq (parse7_ok b len)
 
+/-- Strict parsing depends only on serialization and the first seven markers.
+This also applies to a marshalled CPI with a non-default caller and handler. -/
+theorem strict7_of_valid {s : SvmState} {i : Ptr} {specs : List SerializedAccSpec} {width : UInt64}
+    (valid : ValidSerializedInput s i specs width) (err : UInt64) (len : 7 ≤ specs.length)
+    (nd : ∀ j < 7, s.mem (accPtr i specs j) = ABI.nonDupMarker) :
+    Input.parseStrict7 i err s =
+      .ok (accPtr i specs 0, accPtr i specs 1, accPtr i specs 2, accPtr i specs 3,
+        accPtr i specs 4, accPtr i specs 5, accPtr i specs 6, ⟨afterAccsPtr i specs + 8, width⟩,
+        afterAccsPtr i specs + 8 + width) s := by
+  have hm : ∀ j < 7, AccountView.requireNonDup (accPtr i specs j) err s = .ok () s :=
+    fun _ hj => nonDup_run err (nd _ hj)
+  simp only [Input.parseStrict7, Bind.bind, SolanaM.bind, valid.parse7_valid len, hm, Nat.reduceLT]
+  rfl
+
 theorem fwd_parseStrict7 (b : TxSlotBundle c metas signers ix pid n) (err : UInt64) (len : 7 ≤ n)
     (nd : ∀ j : Fin n, j.val < 7 → b.nonDup j = true) :
     TxExecState (fun _ => False) (Input.parseStrict7 ACC_MEM_LO err) b.sPre
       (b.slotPtr 0, b.slotPtr 1, b.slotPtr 2, b.slotPtr 3, b.slotPtr 4,
-        b.slotPtr 5, b.slotPtr 6, ixSlice b, b.progIdPtr) b.sPre := by
-  apply fwd_of_eq
-  have hm : ∀ j < 7, AccountView.requireNonDup (b.slotPtr j) err b.sPre = .ok () b.sPre :=
-    fun _ hj => nonDup_run err (marker b len nd hj)
-  simp only [Input.parseStrict7, Bind.bind, SolanaM.bind, parse7_ok b (Nat.le_trans len b.hLen),
-    hm, Nat.reduceLT]
-  rfl
+        b.slotPtr 5, b.slotPtr 6, ixSlice b, b.progIdPtr) b.sPre :=
+  fwd_of_eq (strict7_of_valid b.validInput err
+    (by simpa only [TxSlotBundle.specs, txAccSpecs_length] using Nat.le_trans len b.hLen)
+    (fun _ hj => marker b len nd hj))
 
 theorem fwd_unpack7 (b : TxSlotBundle c metas signers ix pid n) (err : UInt64) (len : 7 ≤ n)
     (nd : ∀ j : Fin n, j.val < 7 → b.nonDup j = true) :
