@@ -299,23 +299,31 @@ theorem Outcome.lookup (step : a.Outcome pda s c success result) (k : Pubkey) :
   · exact ite_eq_right (fun h => write ⟨‹_›, h⟩)
   · rfl
 
+theorem Outcome.keep_credit {owner : Pubkey} (step : a.Outcome pda s c success result)
+    (other : a.Foreign owner s.program)
+    (live : ∀ k, metaIsWritable s.metas k = true → ∀ r, c.accts k = some r → r.lamports ≠ 0)
+    (k : Pubkey) (old : ChainAcct) (found : c.accts k = some old) (owns : old.owner = owner) :
+    ∃ lam, old.lamports.toNat ≤ lam.toNat ∧ result k = some { old with lamports := lam } := by
+  rcases step.lookup k with keep | ⟨ok, wr, write⟩
+  · exact ⟨old.lamports, Nat.le_refl _, keep.trans found⟩
+  have pre : c.acctOrEmpty k = old := by simp [Chain.acctOrEmpty, found]
+  obtain ⟨same, credit⟩ := protected_lookup (k := k) ok other (pre ▸ owns)
+  rw [pre] at same credit
+  have nz : (a.apply c.acctOrEmpty k).lamports ≠ 0 := by
+    intro zero
+    rw [zero] at credit
+    exact live k wr _ found (UInt64.toNat_inj.mp (Nat.eq_zero_of_le_zero credit))
+  simp only [beq_iff_eq, ite_eq_right nz] at write
+  exact ⟨_, credit, write.trans (congrArg some same)⟩
+
 theorem Outcome.protects {owner : Pubkey} (step : a.Outcome pda s c success result)
     (other : a.Foreign owner s.program)
     (live : ∀ k, metaIsWritable s.metas k = true → ∀ r, c.accts k = some r → r.lamports ≠ 0) :
     Protects owner c result := by
   constructor
   · intro k old found owns
-    rcases step.lookup k with keep | ⟨ok, wr, write⟩
-    · exact ⟨old.lamports, keep.trans found⟩
-    have pre : c.acctOrEmpty k = old := by simp [Chain.acctOrEmpty, found]
-    obtain ⟨same, credit⟩ := protected_lookup (k := k) ok other (pre ▸ owns)
-    rw [pre] at same credit
-    have nz : (a.apply c.acctOrEmpty k).lamports ≠ 0 := by
-      intro zero
-      rw [zero] at credit
-      exact live k wr _ found (UInt64.toNat_inj.mp (Nat.eq_zero_of_le_zero credit))
-    simp only [beq_iff_eq, ite_eq_right nz] at write
-    exact ⟨_, write.trans (congrArg some same)⟩
+    obtain ⟨lam, _, keep⟩ := step.keep_credit other live k old found owns
+    exact ⟨lam, keep⟩
   · intro k new found owns nonempty
     rcases step.lookup k with keep | ⟨ok, _, write⟩
     · exact ⟨new, new.lamports, keep.symm.trans found, rfl⟩

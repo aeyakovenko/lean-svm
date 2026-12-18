@@ -2,7 +2,21 @@ import LeanSVM.Verify.HandlerContract
 import LeanSVM.Verify.AccountFunding
 
 /-! Ledger preservation for fixed-size contracts without SPL calls. -/
-namespace LeanSVM.Verify.HandlerContract.Contract
+namespace LeanSVM.Verify
+
+/-- Reaping an already funded ledger is the identity. -/
+theorem LedgerFunds.reap_eq {c : Chain} (h : LedgerFunds c) : reapLedger c = c := by
+  have eq : (reapLedger c).accts = c.accts := by
+    funext k
+    apply Option.ext
+    intro a
+    exact reapLedger_some.trans ⟨And.left, fun ha => ⟨ha, h.live k a ha⟩⟩
+  cases c
+  unfold reapLedger
+  congr 1
+
+namespace HandlerContract.Contract
+
 variable {a : Contract} {s : Scope} {c next : Chain} {pda : Pubkey → Pubkey → Prop} {ok : Bool}
 
 /-- Calls outside the token program may credit a native account, never eroding its
@@ -46,5 +60,25 @@ theorem Outcome.ledger (run : a.Outcome pda s c ok next.accts) (token : a.Foreig
   cases found
   exact fun zero => alive (beq_iff_eq.mpr zero)
 
-end LeanSVM.Verify.HandlerContract.Contract
+/-- Contracts with no foreign subcalls preserve the owner and assignment rules of an external step. -/
+theorem Outcome.external {curve : IsOffCurvePda} {pdaKey allowed : Pubkey → Prop}
+    (run : a.Outcome pda s c ok next.accts) (localOnly : ∀ pid, s.program ≠ pid → a.Foreign pid s.program)
+    (token : s.program ≠ splTokenProgId) (slot : next.slot = c.slot)
+    (live : ExitViewAuto.ExistingFunded c s.metas) :
+    AgaveExternalIxStep s.program curve pdaKey allowed c next := by
+  refine ⟨Nat.le_of_eq (congrArg UInt64.toNat slot.symm), ?_, ?_, fun bad => (token bad).elim⟩
+  · intro k old found own
+    exact run.keep_credit (localOnly _ own.symm) live k old found rfl
+  intro target k new ne before found own j bound
+  have nz : new.data ≠ ByteArray.empty := fun h => by simp [h] at bound
+  obtain ⟨old, lam, was, rfl⟩ := (run.protects (localOnly _ ne.symm) live).source k new found own nz
+  rcases before with none | ⟨x, someX, other⟩
+  · simp [was] at none
+  rw [was] at someX
+  cases someX
+  exact absurd own other
+
+end HandlerContract.Contract
+end LeanSVM.Verify
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.LedgerFunds."
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.HandlerContract.Contract."
