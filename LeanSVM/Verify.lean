@@ -125,3 +125,4 @@ import LeanSVM.Verify.CheckedDispatch
 import LeanSVM.Verify.CpiReadback
 import LeanSVM.Verify.ExitViewAuto
 import LeanSVM.Verify.CpiSlotEffect
+import LeanSVM.Verify.SplExitAuto
