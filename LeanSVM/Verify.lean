@@ -124,3 +124,4 @@ import LeanSVM.Verify.TxCpiWallAuto
 import LeanSVM.Verify.CheckedDispatch
 import LeanSVM.Verify.CpiReadback
 import LeanSVM.Verify.ExitViewAuto
+import LeanSVM.Verify.CpiSlotEffect
