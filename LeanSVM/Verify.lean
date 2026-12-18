@@ -121,3 +121,6 @@ import LeanSVM.Verify.ConstructivePdaTransferAuto
 import LeanSVM.Verify.OpContractAuto
 import LeanSVM.Verify.TxCpiFrameAuto
 import LeanSVM.Verify.TxCpiWallAuto
+import LeanSVM.Verify.CheckedDispatch
+import LeanSVM.Verify.CpiReadback
+import LeanSVM.Verify.ExitViewAuto
