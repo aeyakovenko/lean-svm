@@ -91,29 +91,30 @@ private theorem raw_slot (nd : b.nonDup i = true)
   rw [key]
   rfl
 
-/-- Lift a field write at any canonical slot to the full transaction. The other accounts
-    can be writable and unfunded. Their raw bytes are preserved and commit handles reaping. -/
-theorem Contract.encode_store {off width : Ptr} {bytes : List UInt8}
-    (slots : ∀ j, b.nonDup j = true)
-    (fit : off.toNat + width.toNat ≤ (b.acct i).data.size)
-    (frame : MemStackOr b.sPre post (inSpan (b.dataPtr i + off) width))
-    (written : memReadBytes post.mem (b.dataPtr i + off) width.toNat = bytes) :
-    Encodes c s ((store (b.key i) off.toNat bytes).apply c.acctOrEmpty) post := by
-  have mem : MemStackOr b.sPre post (dirtyData b [i]) :=
-    frame.weaken fun _ hx => in_dirtyData List.mem_cons_self (slots i) fit hx
+def replaceData (db : AccountDb) (k : Pubkey) (data : ByteArray) : AccountDb :=
+  fun x => if x = k then { db x with data } else db x
+
+private theorem original (nd : b.nonDup i = true) :
+    ∀ k, k < (b.acct i).data.size →
+      b.sPre.mem (b.dataPtr i + UInt64.ofNat k) = byteArrayRead (b.acct i).data k :=
+  (b.slot_info nd).2.2.2.2.2.2.2.2.2
+
+/-- Once the new data is known, slot separation and the header proof supply the rest
+    of the transaction. No account has to be funded to validate its raw bytes. -/
+theorem Contract.encode_data {data : ByteArray}
+    (slots : ∀ j, b.nonDup j = true) (mem : MemStackOr b.sPre post (dirtyData b [i]))
+    (sameData : readByteArray post (b.dataPtr i) (b.acct i).data.size = data) :
+    Encodes c s (replaceData c.acctOrEmpty (b.key i) data) post := by
   intro j hj _ _ _
   let q : Fin s.metas.length := ⟨j, hj⟩
   have nd := slots q
   change readChainAcctFromSlot post (b.key q) (b.slotPtr q) (b.acct q).executable = _
   rw [raw_slot nd (b.hdr_unchanged_of_inDirtyDataSlots mem nd)]
-  have orig : ∀ k, k < (b.acct q).data.size →
-      b.sPre.mem (b.dataPtr q + UInt64.ofNat k) = byteArrayRead (b.acct q).data k :=
-    (b.slot_info nd).2.2.2.2.2.2.2.2.2
-  change _ = (store (b.key i) off.toNat bytes).apply c.acctOrEmpty (b.key q)
+  change _ = replaceData c.acctOrEmpty (b.key i) data (b.key q)
   by_cases eq : q = i
   · subst i
-    rw [patch_eq (slot_bytes nd) fit orig frame written]
-    simp [apply, TxSlotBundle.acct]
+    rw [sameData]
+    simp [replaceData, TxSlotBundle.acct]
   have ne : b.key q ≠ b.key i := fun e => eq (Fin.ext
     (txAccSpecs_nonDup_unique c _ s.signers q.isLt i.isLt (b.hNonDup q nd) (b.hNonDup i (slots i)) e))
   have clean := (b.slot_unchanged_of_memStackOr
@@ -124,14 +125,132 @@ theorem Contract.encode_store {off width : Ptr} {bytes : List UInt8}
     apply byteArray_ext_of_read_eq (readByteArray_size _ _ _)
     intro k hk
     rw [readByteArray_size] at hk
-    rw [byteArrayRead_readByteArray _ _ _ _ hk, ← orig k hk]
+    rw [byteArrayRead_readByteArray _ _ _ _ hk, ← original nd k hk]
     symm
     apply clean
     unfold inSpan
     rw [u64_add_ofNat_toNat_noWrap (by omega), UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
     omega
   rw [same]
-  simp [apply, ne, TxSlotBundle.acct]
+  simp [replaceData, ne, TxSlotBundle.acct]
 
+/-- Lift a field write at any canonical slot to the full transaction. The other accounts
+    can be writable and unfunded. Their raw bytes are preserved and commit handles reaping. -/
+theorem Contract.encode_store {off width : Ptr} {bytes : List UInt8}
+    (slots : ∀ j, b.nonDup j = true)
+    (fit : off.toNat + width.toNat ≤ (b.acct i).data.size)
+    (frame : MemStackOr b.sPre post (inSpan (b.dataPtr i + off) width))
+    (written : memReadBytes post.mem (b.dataPtr i + off) width.toNat = bytes) :
+    Encodes c s ((store (b.key i) off.toNat bytes).apply c.acctOrEmpty) post := by
+  have mem : MemStackOr b.sPre post (dirtyData b [i]) :=
+    frame.weaken fun _ hx => in_dirtyData List.mem_cons_self (slots i) fit hx
+  have patching := patch_eq (slot_bytes (slots i)) fit (original (slots i)) frame written
+  have repr := encode_data (s := s) slots mem patching
+  have changeAt : (store (b.key i) off.toNat bytes).apply c.acctOrEmpty =
+      replaceData c.acctOrEmpty (b.key i) (patch (b.acct i).data off.toNat bytes) := by
+    funext x
+    by_cases e : x = b.key i
+    all_goals simp [apply, replaceData, e, TxSlotBundle.acct]
+  rw [changeAt]
+  exact repr
+
+namespace Contract
+
+abbrev Words := List (UInt64 × UInt64)
+
+/-- A sequence of little-endian field assignments, in execution order. -/
+def words (key : Pubkey) : Words → Contract
+  | [] => .require true
+  | (off, v) :: rest => .seq (.store key off.toNat (u64ToLeBytes v)) (words key rest)
+
+def Fits (size : Nat) (fields : Words) : Prop := ∀ f ∈ fields, f.1.toNat + 8 ≤ size
+
+theorem words_enabled {db : AccountDb} {k : Pubkey} {pda : Pubkey → Pubkey → Prop}
+    {fields : Words} (wr : metaIsWritable s.metas k = true) (own : (db k).owner = s.program)
+    (fits : Fits (db k).data.size fields) : (words k fields).Enabled pda s db := by
+  induction fields generalizing db with
+  | nil => rfl
+  | cons f tail ih =>
+    let put := store k f.1.toNat (u64ToLeBytes f.2)
+    have shape := put.metadata db k
+    refine ⟨⟨wr, own, fits _ List.mem_cons_self⟩, ih (shape.2.1.trans own) ?_⟩
+    rw [shape.2.2.2]
+    exact fun _ h => fits _ (List.mem_cons_of_mem _ h)
+
+/-- Machine-side interpretation of a sequence of word stores. -/
+def writeWords (p : Ptr) (st : SvmState) : Words → SvmState
+  | [] => st
+  | (off, v) :: rest => writeWords p (st.writeU64 (p + off) v) rest
+
+private theorem words_image {st : SvmState} {db : AccountDb} {p : Ptr} {key : Pubkey} {fields : Words}
+    (span : STACK_MEM_HI.toNat ≤ p.toNat ∧ p.toNat + (db key).data.size < 2 ^ 64)
+    (initial : ∀ j, j < (db key).data.size → st.mem (p + UInt64.ofNat j) = byteArrayRead (db key).data j)
+    (fits : Fits (db key).data.size fields) :
+    (words key fields).apply db = replaceData db key
+      (readByteArray (writeWords p st fields) p (db key).data.size) := by
+  induction fields generalizing db st with
+  | nil =>
+    have eq : readByteArray st p (db key).data.size = (db key).data := by
+      apply byteArray_ext_of_read_eq (readByteArray_size ..)
+      intro j hj
+      rw [readByteArray_size] at hj
+      rw [byteArrayRead_readByteArray _ _ _ _ hj, initial j hj]
+    funext x
+    by_cases e : x = key
+    all_goals simp [words, apply, replaceData, writeWords, eq, e]
+  | cons f tail ih =>
+    obtain ⟨off, v⟩ := f
+    let put := store key off.toNat (u64ToLeBytes v)
+    let next := put.apply db
+    let t := st.writeU64 (p + off) v
+    have fit : off.toNat + 8 ≤ (db key).data.size := fits _ List.mem_cons_self
+    have safe : (p + off).toNat + 8 ≤ 2 ^ 64 := by
+      rw [u64_add_toNat_noWrap (by omega)]
+      omega
+    have frame : MemStackOr st t (inSpan (p + off) 8) :=
+      fun x hx => mem_writeU64_outside_span st _ x v safe (fun h => hx (.inr h))
+    have written : memReadBytes t.mem (p + off) 8 = u64ToLeBytes v :=
+      (memReadBytes_8_eq_u64ToLeBytes ..).trans (congrArg u64ToLeBytes (readU64_writeU64_same' ..))
+    have updated : readByteArray t p (db key).data.size = (next key).data := by
+      rw [patch_eq span fit initial frame written]
+      simp [next, put, apply]
+    have size : (next key).data.size = (db key).data.size := (put.metadata db key).2.2.2
+    have pre (j) (hj : j < (next key).data.size) :
+        t.mem (p + UInt64.ofNat j) = byteArrayRead (next key).data j := by
+      rw [← updated, byteArrayRead_readByteArray _ _ _ _ (size ▸ hj)]
+    have rest : Fits (next key).data.size tail := size.symm ▸ fun _ h => fits _ (List.mem_cons_of_mem _ h)
+    have run := ih (size.symm ▸ span) pre rest
+    rw [size] at run
+    change (words key tail).apply next = replaceData db key
+      (readByteArray (writeWords p t tail) p (db key).data.size)
+    rw [run]
+    funext x
+    by_cases e : x = key
+    all_goals simp [replaceData, next, put, apply, e]
+
+theorem encode_words {st : SvmState} {fields : Words}
+    (slots : ∀ j, b.nonDup j = true) (fits : Fits (b.acct i).data.size fields)
+    (pre : MemStackOr b.sPre st (fun _ => False)) (mem : MemStackOr b.sPre post (dirtyData b [i]))
+    (done : post.mem = (writeWords (b.dataPtr i) st fields).mem) :
+    Encodes c s ((words (b.key i) fields).apply c.acctOrEmpty) post := by
+  have span := slot_bytes (slots i)
+  have input (j) (hj : j < (b.acct i).data.size) :
+      st.mem (b.dataPtr i + UInt64.ofNat j) = byteArrayRead (b.acct i).data j := by
+    rw [← original (slots i) j hj]
+    apply pre
+    unfold stackOrRegion
+    rw [u64_add_ofNat_toNat_noWrap (by omega)]
+    simp only [or_false]
+    omega
+  rw [words_image (db := c.acctOrEmpty) (key := b.key i) span input fits]
+  apply encode_data slots mem
+  change readByteArray post (b.dataPtr i) (b.acct i).data.size =
+    readByteArray (writeWords (b.dataPtr i) st fields) (b.dataPtr i) (b.acct i).data.size
+  apply byteArray_ext_of_read_eq (by rw [readByteArray_size, readByteArray_size])
+  intro j hj
+  rw [readByteArray_size] at hj
+  rw [byteArrayRead_readByteArray _ _ _ _ hj, byteArrayRead_readByteArray _ _ _ _ hj, done]
+
+end Contract
 end LeanSVM.Verify.HandlerContract
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.HandlerContract."
