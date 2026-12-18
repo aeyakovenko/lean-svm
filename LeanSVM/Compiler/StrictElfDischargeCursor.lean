@@ -304,7 +304,7 @@ def witnessFullCursorCert : FullCursorReplayCertificate :=
    cursorWitnessElf, ⟨cursorWitnessLabels, cursorWitnessText, rfl, rfl, rfl, rfl, rfl, rfl⟩,
    cursorWitness_readback, dig, ⟨cursorWitnessShaChunk, rfl, rfl, rfl⟩, cursorWitnessElf.size,
    CertificateSHA256.toHex dig, rfl, rfl, cursorWitnessBundle, by decide +kernel, by decide, by decide,
-   ⟨0x200000000, ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .const 0, [], []⟩, []⟩, []⟩,
+   ⟨0x200000000, ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .const 0, [], []⟩, []⟩, [], false⟩,
    by decide, 0, rfl, rfl, fun x _ _ _ _ => noSyscalls_preservesRodata (by decide),
    fun x _ _ _ _ _ => noSyscalls_hostContract_priv _ (by decide) x⟩
 /-- Non-vacuous master discharge of `fullCursorReplay_to_checkedArtifact` (zero premises). -/

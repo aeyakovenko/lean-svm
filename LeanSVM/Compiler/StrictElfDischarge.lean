@@ -124,11 +124,25 @@ theorem runtimeAdmissibility_of_frameSpill {p : Program} {ec : FuncCert} {hs : L
   have hC := hCert
   simp only [checkFrameLayout, checkCertFrames, Bool.and_eq_true, decide_eq_true_eq] at hL hC
   have hBounds := sbpfInitStackSp_frame_bounds hL.1.1.2 hL.1.1.1
+  obtain ⟨specs, ixLen, hVal⟩ := hContract.serializedValid
+  let ws : SpillWalkSpec := ⟨s, specs, ixLen, hContract.ptrEq ▸ hVal⟩
+  let walk? : Option SpillWalkSpec := if scert.useAccWalk then some ws else none
+  have hWalk : walk?.isSome = scert.useAccWalk := by
+    cases hc : scert.useAccWalk
+    all_goals simp [walk?, hc]
+  have hInitMem : ∀ ws', walk? = some ws' → ∀ a : UInt64,
+      ACC_MEM_LO.toNat ≤ a.toNat → x.initMem a = ws'.initMem a := by
+    intro ws' hEq a _
+    cases hc : scert.useAccWalk
+    all_goals simp only [walk?, hc, Bool.false_eq_true, ↓reduceIte] at hEq
+    · cases hEq
+    · cases Option.some.inj hEq
+      exact congrFun hContract.inputRep.1 a
   have hInitSpill : SpillTransfer.SpillEnvModels (x.initStackSp.toNat : Int) scert.frameLo
       scert.entry.summary.calleeEntry
-      (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) :=
-    hEnv ▸ initEntry_models hParams rfl (hContract.ptrEq ▸ ⟨by decide, by decide⟩)
-  obtain ⟨hAccess, hFrame⟩ := reach_access_disjoint_frameSpills hLay hCert
+      (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) walk? :=
+    hEnv ▸ initEntry_models_walk walk? hInitMem rfl hParams rfl (hContract.ptrEq ▸ ⟨by decide, by decide⟩)
+  obtain ⟨hAccess, hFrame⟩ := reach_access_disjoint_frameSpills_walk walk? hWalk hLay hCert
     (hSp ▸ hBounds.1) (hSp ▸ hBounds.2) (hSp ▸ hProg) hPriv
     hInitSpill hRodata hRoBound hSysRo
   exact
@@ -447,7 +461,7 @@ def witnessFullCert : FullReplayCertificate :=
     frameCert := { maxDepth := 0, maxFrameBytes := 64, entryRank := 0, helperRanks := [] },
     hFrameLayout := by decide, hCertFrames := by decide,
     spillCert := ⟨0x200000000,
-      ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .const 0, [], []⟩, []⟩, []⟩,
+      ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .const 0, [], []⟩, []⟩, [], false⟩,
     hSpillProgFrame := by decide,
     entryParam := 0, hSpillEntryParams := rfl, hSpillEntryEnv := rfl,
     syscallPreservesRodata := fun _ _ _ _ _ => noSyscalls_preservesRodata (by decide),
@@ -1284,7 +1298,7 @@ def evilMatcherFuncCert : FuncCert :=
                totalStackBytes := 24, spillCount := 1, usesScratch := false } }
 def evilMatcherSpillCert : SpillProgCert :=
   ⟨0x200000000,
-    ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], []⟩, []⟩, []⟩
+    ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], []⟩, []⟩, [], false⟩
 
 theorem evilMatcher_rejected_legacy :
     checkSpillProg { evilMatcherSpillCert with frameLo := 0x300000000 } evilMatcherProg = false := by
@@ -1352,6 +1366,20 @@ theorem evilMatcher_abi_slot_reachable (progId : Pubkey) :
   have bs1 := Reach.plain bs0 rfl
   exact ⟨evilMatcher_slot_outside_priv (by decide), evilMatcher_slot_outside_priv (by decide),
     h24, _, _, Reach.plain bs1 rfl⟩
+
+/-- End-to-end `RuntimeAdmissibility` for the unguarded looping `parseIxOnlyProg`
+    (`useAccWalk = true`) discharged from `RuntimeInputContract` via `SpillWalkSpec`. -/
+theorem parseIxOnly_runtimeAdmissibility {x : Input} {s : SvmState}
+    (hContract : RuntimeInputContract x s) (hSp : x.initStackSp = sbpfInitStackSp)
+    (hPriv : x.privateRegion = frameSpillPrivate parseIxOnlyProg parseIxOnlyFrameCert
+      parseIxOnlyCert [] x.initStackSp)
+    (hRo : x.rodataBase.toNat + parseIxOnlyProg.rodata.size ≤ STACK_MEM_LO.toNat)
+    (hCpiPriv : HostRespectsPrivate (frameSpillPrivate parseIxOnlyProg parseIxOnlyFrameCert
+      parseIxOnlyCert [] x.initStackSp) x.hostState.cpiHandler x.hostState.cpiReturnDataHandler) :
+    RuntimeAdmissibility parseIxOnlyProg parseIxOnlyCert [] x :=
+  runtimeAdmissibility_of_frameSpill (by decide) (by decide) parseIxOnly_checkSpillProgFrame
+    rfl rfl hContract hSp hPriv (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv
+    (noSyscalls_preservesRodata (by decide)) (noSyscalls_hostContract_priv _ (by decide) x)
 
 end LeanSVM.Compiler.StrictElfDischarge
 open Lean Elab Command in
