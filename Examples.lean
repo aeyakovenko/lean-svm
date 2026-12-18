@@ -36,3 +36,4 @@ import Examples.StrictFallibleReplay
 import Examples.StrictFallibleRuntime
 import Examples.Issue85Regression
 import Examples.Issue86Regression
+import LeanSVM.Compiler.LowerTraceRegression

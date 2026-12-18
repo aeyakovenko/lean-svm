@@ -1132,8 +1132,8 @@ theorem log64_preserves_allocation_cursor (cursor : AllocationCursor) (mc : Mono
 
 namespace Step97
 
-/-- Unreferenced arity-compatible decoys precede the shared join, forcing an unpruned
-    search to try a decoy before `jpBlockHints` redirects directly to the real destination. -/
+/-- Each decoy has the right arity. Only the last candidate receives the shared jump,
+    so a search without pruning tries every decoy before finding the destination. -/
 def sharedJoinTarget (decoys : Nat) : Program :=
   let base := LowerTrace.capturedJoinTarget
   let extras := (List.range decoys).map fun i =>
@@ -1214,8 +1214,8 @@ theorem sharedJoin_fewer_attempts :
     LowerTrace.joinSearchAttempts LowerTrace.capturedJoinSource.entry (sharedJoinTarget 24)
       LowerTrace.capturedJoinSource true = .ok 1 ∧
     LowerTrace.joinSearchAttempts LowerTrace.capturedJoinSource.entry (sharedJoinTarget 24)
-      LowerTrace.capturedJoinSource false = .ok 2 ∧
-    1 < 2 := by
+      LowerTrace.capturedJoinSource false = .ok (24 + 1) ∧
+    1 < 24 + 1 := by
   refine ⟨?_, ?_, by decide⟩
   all_goals kernel_refl_before
 
