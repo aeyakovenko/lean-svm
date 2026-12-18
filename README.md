@@ -222,10 +222,12 @@ stack outputs for `sol_get_rent_sysvar` and `sol_get_clock_sysvar`. The CLI uses
 default host values. Each sysvar write must avoid active and saved spills and makes
 exactly its output bytes available for subsequent stack reads.
 
-For each executed allocation the source cursor must agree with every matching certificate
-node. Repeated inlining of the same source code at different stack offsets can therefore
-cause rejection. Raw stack accesses must stay between the current cursor and the initial
-stack pointer and avoid reserved ABI bytes.
+For each ordinary allocation the source cursor must agree with every matching
+certificate node. Repeated inlining of the same source code at different stack offsets
+can therefore cause rejection. A checked clock region may use different source and
+IR buffers. Replay predicts the reached buffers, checks every byte of both and requires
+boundary loads to avoid these bytes and reserved ABI slots. Raw stack accesses must
+stay between the current cursor and the initial stack pointer.
 
 [`ReplayInput.replay_sound`](LeanSVM/Compiler/ReplayInput.lean) derives the dynamic load
 bounds from the actual Mono steps and proves agreement with optimized IR.
@@ -240,7 +242,8 @@ the same addresses for spills.
 Execution by an external loader depends on `LoaderAgreement`. Source extraction,
 input serialization, permissions and transaction rollback are outside this check.
 After `lake build`, run `./scripts/check-replay.sh` for successful Counter, stack allocation
-and rent runs, overflow, truncated input, an altered ELF and an insufficient step limit.
+and rent runs, a clock helper called at two depths, overflow, truncated input, an altered
+ELF and an insufficient step limit.
 
 ---
 
