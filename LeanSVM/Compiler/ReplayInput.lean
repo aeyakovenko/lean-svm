@@ -98,10 +98,14 @@ private theorem run_sound {m ro size fuel s y} (h : run m ro size fuel s = some 
 
 /-- Load a serialized input image at the account base, with an empty host and the standard
     sBPF stack. The image is used verbatim. No serialization validity is assumed. -/
-def ofBytes (image : ByteArray) : Input :=
+def ofBytes (image : ByteArray) (rodata : ByteArray := .empty) : Input :=
+  let base := CertifiedAdmissibility.elfRodataBase rodata
   Input.ofSvmState ACC_MEM_LO {
-    mem := fun a => if a < ACC_MEM_LO then 0 else image[a.toNat - ACC_MEM_LO.toNat]?.getD 0
-    stackSp := sbpfInitStackSp }
+    mem := fun a =>
+      if ACC_MEM_LO ≤ a then image[a.toNat - ACC_MEM_LO.toNat]?.getD 0
+      else if base ≤ a then rodata[a.toNat - base.toNat]?.getD 0
+      else 0
+    stackSp := sbpfInitStackSp } (rodataBase := base)
 
 /-- Executable input check. Stack geometry is fixed to the sBPF entry frame. -/
 def replay (ctx : LowerCtx) (layout : RuntimeFrameSafety.FrameLayoutCert) (size fuel : Nat)
