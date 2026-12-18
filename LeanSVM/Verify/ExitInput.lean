@@ -25,6 +25,19 @@ structure ExitInput (s : SvmState) (prog : Ptr) (parent receipt owner : AccountV
 variable {s : SvmState} {prog size parent receipt owner parentOff ownerOff : Ptr} {magic : UInt32}
   {α : Type} {next : SolanaM α} {e₁ e₂ e₃ e₄ e₅ : UInt64}
 
+/-- Expose primitive boolean guards for forward execution through interleaved checks. -/
+theorem OwnedRecord.guards (h : OwnedRecord s prog size magic receipt) :
+    readPubkey s (ownerPtr receipt) = readPubkey s prog ∧
+    (s.readU64 (receipt + ABI.accDataLenOffset) == size) = true ∧
+    (s.readU32 (dataPtr receipt + 0) == magic) = true :=
+  ⟨h.1, beq_iff_eq.mpr h.2.1, beq_iff_eq.mpr h.2.2⟩
+
+theorem ExitInput.guards (h : ExitInput s prog parent receipt owner size magic parentOff ownerOff) :
+    (s.readU8 (owner + ABI.accIsSignerOffset) != 0) = true ∧
+    (decide (readPubkey s (dataPtr receipt + parentOff) = readPubkey s (keyPtr parent))) = true ∧
+    (decide (readPubkey s (dataPtr receipt + ownerOff) = readPubkey s (keyPtr owner))) = true :=
+  ⟨h.auth, decide_eq_true h.bound, decide_eq_true h.mine⟩
+
 /-- Discharge the three checks with the program's own error codes. -/
 theorem OwnedRecord.check (h : OwnedRecord s prog size magic receipt) :
     (do

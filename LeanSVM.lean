@@ -48,6 +48,7 @@ import LeanSVM.Compiler.LowerFactsChunksExample
 import LeanSVM.Compiler.ExecutionContractRegression
 import LeanSVM.Compiler.RuntimeFrameSafety
 import LeanSVM.Compiler.RuntimeHostSafety
+import LeanSVM.Compiler.HostCompatibility
 import LeanSVM.Compiler.MachineReplay
 import LeanSVM.Compiler.SpillTransfer
 import LeanSVM.Compiler.SpillReachability
