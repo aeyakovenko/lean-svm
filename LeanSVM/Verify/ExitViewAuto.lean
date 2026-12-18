@@ -128,6 +128,21 @@ theorem len_ge {n k : Nat} {hk : k < n} {b : TxSlotBundle c ms sg ix pid n}
   rw [f.dataLen, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
   exact fit
 
+/-- A checked slot length suffices to decode a record after installing a runtime with the same memory. -/
+theorem readSized {n : Nat} (b : TxSlotBundle c ms sg ix pid n) {st : SvmState} {j : Fin n}
+    (codec : TypedStructCodec α)
+    (same : st.mem = b.sPre.mem) (unique : b.nonDup j = true)
+    (size : st.readU64 (b.slotPtr j.val + ABI.accDataLenOffset) = codec.size) :
+    codec.read st (b.dataPtr j.val) = codec.readBytes (b.acct j).data := by
+  have pre : b.sPre.readU64 (b.slotPtr j.val + ABI.accDataLenOffset) = codec.size := by
+    exact (readU64_eq_of_mem_eq (fun _ _ => congrFun same.symm _)).trans size
+  have len := (b.slot_info unique).2.2.2.2.2.2.1
+  have fit : codec.size.toNat ≤ (b.acct j).data.size := by
+    rw [← pre, len, UInt64.toNat_ofNat']
+    exact Nat.mod_le _ _
+  exact (codec.read_local (b.slot_dataSpanValid_of_eq unique pre) (fun x _ => congrFun same.symm x)).trans
+    (TxBuilderAuto.readStruct b unique codec fit)
+
 /-- **Serialized typed view**: slot `i`'s data decodes, in the pre-state, to the typed view of account `key`. -/
 theorem pre_view (S : LocalTxSetup c ms sg ix pid) (i : Fin ms.length) (key : Pubkey) (codec : TypedStructCodec α)
     (fit : codec.size.toNat ≤ (c.acctOrEmpty key).data.size) (hk : S.slots.key i = key := by rfl) :
