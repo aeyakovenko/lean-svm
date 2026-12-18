@@ -678,7 +678,7 @@ private theorem decodeCpiCallerSlotsLoop_find_of_valid
         rw [List.find?_cons, hNeEq32]
         exact ih (idx + 1) (by omega) (by omega)
 
-theorem CallerSlotConsistent.of_validInput
+theorem CallerSlotConsistent.iff_exec
     {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
     (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen)
     (hLen : accs.length ≤ 255) {k : Nat} (hk : k < accs.length)
@@ -686,11 +686,11 @@ theorem CallerSlotConsistent.of_validInput
     (hUniq : ∀ j (hj : j < k), (accs[j]'(by omega)).isDup = false →
       (accs[j]'(by omega)).key ≠ (accs[k]'hk).key)
     {mustBeNonExec : Bool}
-    (hExec : (!mustBeNonExec || !(s.mem (accPtr ACC_MEM_LO accs k + ABI.accIsExecutableOffset) != 0)) = true)
     (hOrig : ∀ j (hj : j < accs.length), (accs[j]'hj).isDup = false →
       (s.callerSlotOrigDataLens (accPtr ACC_MEM_LO accs j)).getD (accs[j]'hj).dataLen =
         (accs[j]'hj).dataLen) :
-    CallerSlotConsistent s (accPtr ACC_MEM_LO accs k) mustBeNonExec := by
+    CallerSlotConsistent s (accPtr ACC_MEM_LO accs k) mustBeNonExec ↔
+      (!mustBeNonExec || !(s.mem (accPtr ACC_MEM_LO accs k + ABI.accIsExecutableOffset) != 0)) = true := by
   have hStackHi : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have hAccLt : ACC_MEM_LO.toNat + 8 ≤ 2 ^ 64 := by decide
   have hNum : ∀ mem, (∀ x, STACK_MEM_HI.toNat ≤ x.toNat → mem x = s.mem x) →
@@ -743,8 +743,29 @@ theorem CallerSlotConsistent.of_validInput
       simp only [decodeCpiCallerSlots, hNum mem hAgree, hLenNz, hLenLe, Bool.or_self,
         Bool.false_eq_true, ↓reduceIte, hNatEq]
       simpa only [← hFirstAcc, AccountView.keyPtr] using h0
-  right
-  refine ⟨_, hFind s.mem (fun _ _ => rfl), hExec, rfl, rfl, hFind⟩
+  have found := hFind s.mem (fun _ _ => rfl)
+  constructor
+  · rintro (⟨empty, _⟩ | ⟨cs, eq, exec, _⟩)
+    · rw [empty] at found
+      contradiction
+    cases Option.some.inj (eq.symm.trans found)
+    exact exec
+  exact fun ok => .inr ⟨_, found, ok, rfl, rfl, hFind⟩
+
+theorem CallerSlotConsistent.of_validInput
+    {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
+    (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen)
+    (hLen : accs.length ≤ 255) {k : Nat} (hk : k < accs.length)
+    (hNd : (accs[k]'hk).isDup = false)
+    (hUniq : ∀ j (hj : j < k), (accs[j]'(by omega)).isDup = false →
+      (accs[j]'(by omega)).key ≠ (accs[k]'hk).key)
+    {mustBeNonExec : Bool}
+    (hExec : (!mustBeNonExec || !(s.mem (accPtr ACC_MEM_LO accs k + ABI.accIsExecutableOffset) != 0)) = true)
+    (hOrig : ∀ j (hj : j < accs.length), (accs[j]'hj).isDup = false →
+      (s.callerSlotOrigDataLens (accPtr ACC_MEM_LO accs j)).getD (accs[j]'hj).dataLen =
+        (accs[j]'hj).dataLen) :
+    CallerSlotConsistent s (accPtr ACC_MEM_LO accs k) mustBeNonExec :=
+  (CallerSlotConsistent.iff_exec hv hLen hk hNd hUniq hOrig).mpr hExec
 
 private theorem findKeyIdx_none_not_mem (k : Pubkey) :
     ∀ (l : List Pubkey), findKeyIdx k l = none → k ∉ l
