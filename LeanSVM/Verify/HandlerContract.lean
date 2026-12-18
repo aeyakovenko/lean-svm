@@ -1,0 +1,243 @@
+import LeanSVM.Verify.CommitLift
+import LeanSVM.Verify.Hygiene
+
+/-!
+A functional transaction model for fixed-size accounts. A handler builds a contract from
+its decoded inputs. Guards concern the entry snapshot. Sequential effects and child
+contracts share a working database. Only the outer commit removes drained accounts.
+-/
+namespace LeanSVM.Verify.HandlerContract
+
+abbrev AccountDb := Pubkey → ChainAcct
+
+structure Scope where
+  program : Pubkey
+  metas : List TxAccMeta
+  signers : List Pubkey
+
+/-- Each child signer must either be inherited or authorized by the invoking program.
+    The call site proves the latter from its actual signer seeds. -/
+def Scope.grants (parent child : Scope) (pda : Pubkey → Pubkey → Prop) : Prop :=
+  (∀ k, metaIsWritable child.metas k = true → metaIsWritable parent.metas k = true) ∧
+  ∀ k ∈ child.signers, k ∈ parent.signers ∨ pda parent.program k
+
+inductive Contract where
+  | require (condition : Bool)
+  | signed (key : Pubkey)
+  | store (key : Pubkey) (offset : Nat) (bytes : List UInt8)
+  | transfer (src dst : Pubkey) (amount : UInt64)
+  | seq (first second : Contract)
+  | invoke (child : Scope) (body : Contract)
+
+def patch (data : ByteArray) (offset : Nat) (bytes : List UInt8) : ByteArray :=
+  ⟨Array.ofFn fun i : Fin data.size =>
+    if offset ≤ i.val then bytes[i.val - offset]?.getD data[i.val] else data[i.val]⟩
+
+@[simp] theorem patch_size (a : ByteArray) (i : Nat) (v : List UInt8) :
+    (patch a i v).size = a.size := by simp only [patch, ByteArray.size, Array.size_ofFn]
+
+theorem patch_byte {a : ByteArray} {i j : Nat} {v : List UInt8} (h : j < a.size) :
+    byteArrayRead (patch a i v) j =
+      if i ≤ j then v[j - i]?.getD a[j] else a[j] := by
+  rw [byteArrayRead, dite_eq_left (by simpa using h)]
+  change (Array.ofFn _)[j]'_ = _
+  exact Array.getElem_ofFn _
+
+namespace Contract
+
+/-- The effects are evaluated only on a successful transaction. -/
+def apply : Contract → AccountDb → AccountDb
+  | .require _, db | .signed _, db => db
+  | .store k i bytes, db => fun x =>
+    if x = k then { db x with data := patch (db x).data i bytes } else db x
+  | .transfer src dst amount, db => fun x =>
+    if x = src then { db x with lamports := (db x).lamports - amount }
+    else if x = dst then { db x with lamports := (db x).lamports + amount } else db x
+  | .seq a b, db => b.apply (a.apply db)
+  | .invoke _ body, db => body.apply db
+
+def Enabled (pda : Pubkey → Pubkey → Prop) : Contract → Scope → AccountDb → Prop
+  | .require b, _, _ => b = true
+  | .signed k, s, _ => k ∈ s.signers
+  | .store k i bytes, s, db =>
+    metaIsWritable s.metas k = true ∧ (db k).owner = s.program ∧ i + bytes.length ≤ (db k).data.size
+  | .transfer src dst amount, s, db =>
+    src ≠ dst ∧ metaIsWritable s.metas src = true ∧ metaIsWritable s.metas dst = true ∧
+    (db src).owner = s.program ∧ amount ≤ (db src).lamports ∧
+    (db dst).lamports.toNat + amount.toNat < 2 ^ 64
+  | .seq a b, s, db => a.Enabled pda s db ∧ b.Enabled pda s (a.apply db)
+  | .invoke child body, s, db => s.grants child pda ∧ body.Enabled pda child db
+
+variable {a b : Contract} {pda : Pubkey → Pubkey → Prop} {s : Scope} {db : AccountDb} {k : Pubkey}
+
+theorem metadata (a : Contract) (db : AccountDb) (k : Pubkey) :
+    (a.apply db k).key = (db k).key ∧ (a.apply db k).owner = (db k).owner ∧
+    (a.apply db k).executable = (db k).executable ∧ (a.apply db k).data.size = (db k).data.size := by
+  induction a generalizing db with
+  | seq a b ha hb =>
+    obtain ⟨ka, oa, ea, da⟩ := ha db
+    obtain ⟨kb, ob, eb, db'⟩ := hb (a.apply db)
+    exact ⟨kb.trans ka, ob.trans oa, eb.trans ea, db'.trans da⟩
+  | invoke _ _ h => exact h db
+  | store | transfer =>
+    simp only [apply]
+    repeat' first | split | simp
+  | _ => simp [apply]
+
+theorem readOnly (ok : a.Enabled pda s db) (ro : metaIsWritable s.metas k = false) :
+    a.apply db k = db k := by
+  induction a generalizing s db with
+  | store x i v =>
+    have ne : k ≠ x := fun e => Bool.noConfusion (ro.symm.trans (e.symm ▸ ok.1))
+    simp [apply, ne]
+  | transfer x y n =>
+    have nx : k ≠ x := fun e => Bool.noConfusion (ro.symm.trans (e.symm ▸ ok.2.1))
+    have ny : k ≠ y := fun e => Bool.noConfusion (ro.symm.trans (e.symm ▸ ok.2.2.1))
+    simp [apply, nx, ny]
+  | seq _ _ ha hb => exact (hb ok.2 ro).trans (ha ok.1 ro)
+  | invoke child _ h =>
+    exact h ok.2 (Bool.eq_false_iff.mpr fun hw => Bool.noConfusion (ro.symm.trans (ok.1.1 k hw)))
+  | _ => rfl
+
+/-- No contract in this subtree runs as the protected program. Recursive invocations
+    of the protected program require their own proof. -/
+def Foreign (owner : Pubkey) : Contract → Pubkey → Prop
+  | .seq a b, pid => a.Foreign owner pid ∧ b.Foreign owner pid
+  | .invoke child body, _ => body.Foreign owner child.program
+  | _, pid => pid ≠ owner
+
+/-- Foreign programs may credit lamports but cannot edit the owner's data. -/
+theorem foreign_data (ok : a.Enabled pda s db) (other : a.Foreign (db k).owner s.program) :
+    (a.apply db k).data = (db k).data := by
+  induction a generalizing s db with
+  | store x i v =>
+    have ne : k ≠ x := fun e => other ((e.symm ▸ ok.2.1 : (db k).owner = s.program).symm)
+    simp [apply, ne]
+  | transfer =>
+    simp only [apply]
+    repeat' first | split | rfl
+  | seq a b ha hb =>
+    have far : b.Foreign (a.apply db k).owner s.program := (a.metadata db k).2.1.symm ▸ other.2
+    exact (hb ok.2 far).trans (ha ok.1 other.1)
+  | invoke _ _ h => exact h ok.2 other
+  | _ => rfl
+
+/-- The byte footprint includes writes in nested calls. -/
+def Writes (k : Pubkey) (j : Nat) : Contract → Prop
+  | .store x i v => k = x ∧ i ≤ j ∧ j < i + v.length
+  | .seq a b => a.Writes k j ∨ b.Writes k j
+  | .invoke _ body => body.Writes k j
+  | _ => False
+
+theorem frame {j : Nat} (clean : ¬ a.Writes k j) (db : AccountDb) :
+    byteArrayRead (a.apply db k).data j = byteArrayRead (db k).data j := by
+  induction a generalizing db with
+  | seq _ _ ha hb =>
+    exact (hb (fun w => clean (.inr w)) _).trans (ha (fun w => clean (.inl w)) _)
+  | invoke _ _ h => exact h clean db
+  | transfer =>
+    simp only [apply]
+    repeat' first | split | rfl
+  | store x i v =>
+    by_cases e : k = x
+    · simp only [apply, ite_eq_left e]
+      by_cases hj : j < (db k).data.size
+      · rw [patch_byte hj, byteArrayRead, dite_eq_left hj]
+        split
+        · have miss : v.length ≤ j - i := by
+            have : i + v.length ≤ j := Nat.le_of_not_lt fun h => clean ⟨e, ‹i ≤ j›, h⟩
+            omega
+          rw [List.getElem?_eq_none miss]
+          rfl
+        · rfl
+      · simp [byteArrayRead, hj]
+    · simp [apply, e]
+  | _ => rfl
+
+/-- Closing an account moves its entire balance without intermediate deletion. -/
+def close (db : AccountDb) (src dst : Pubkey) : Contract :=
+  .transfer src dst (db src).lamports
+
+theorem close_balance {dst : Pubkey} (ok : (close db k dst).Enabled pda s db) :
+    ((close db k dst).apply db k).lamports = 0 ∧
+    ((close db k dst).apply db dst).lamports.toNat = (db dst).lamports.toNat + (db k).lamports.toNat := by
+  simp [close, apply, Ne.symm ok.1, UInt64.toNat_add, Nat.mod_eq_of_lt ok.2.2.2.2.2]
+
+/-- Only the outermost transaction performs reaping. Read-only accounts keep their
+    exact database entry, including absence. -/
+def commit (a : Contract) (s : Scope) (c : Chain) (key : Pubkey) : Option ChainAcct :=
+  let result := a.apply c.acctOrEmpty key
+  if metaIsWritable s.metas key then
+    if result.lamports == 0 then none else some result
+  else c.accts key
+
+theorem close_reaped {c : Chain} {dst : Pubkey} (ok : (close c.acctOrEmpty k dst).Enabled pda s c.acctOrEmpty) :
+    (close c.acctOrEmpty k dst).commit s c k = none := by
+  simp only [commit, ok.2.1, ite_true, (close_balance ok).1, BEq.rfl]
+
+/-- Compare raw canonical slots with the working database *before* rent reaping.
+    A duplicate can grant writability but cannot supply a second writeback. -/
+def Encodes (c : Chain) (s : Scope) (db : AccountDb) (t : SvmState) : Prop :=
+  let specs := txAccSpecs c s.metas s.signers
+  ∀ j (hj : j < s.metas.length),
+    let key := s.metas[j].key
+    metaIsWritable s.metas key = true →
+    (specs[j]'(txAccSpecs_length c s.metas s.signers ▸ hj)).isDup = false →
+    readChainAcctFromSlot t key (accPtr ACC_MEM_LO specs j) (c.acctOrEmpty key).executable = db key
+
+variable {c : Chain} {t : SvmState}
+
+/-- The serializer's canonical slot selection, privilege merging and deletion rule
+    agree with the functional commit for every key, even for an absent account. -/
+theorem commit_eq (bytes : Encodes c s (a.apply c.acctOrEmpty) t) :
+    (commitTx c s.metas s.signers t).accts = a.commit s c := by
+  funext k
+  cases w : metaIsWritable s.metas k with
+  | false => simpa [commit, w] using commitTx_readOnly_eq c s.metas s.signers t w
+  | true =>
+    obtain ⟨j, hj, rfl, nd, eq⟩ := commitTx_writable_slot c s.metas s.signers t w
+    dsimp only at eq
+    rw [bytes j hj w nd] at eq
+    simpa only [commit, w, ite_true] using eq
+
+/-- Local validation checks both outcomes. Success must realize all effects in raw
+    memory. Failure is permitted only if the contract is disabled. -/
+inductive Validates (a : Contract) (pda : Pubkey → Pubkey → Prop) (s : Scope) (c : Chain) :
+    SvmStep Unit → Prop where
+  | ok {t : SvmState} :
+      a.Enabled pda s c.acctOrEmpty → Encodes c s (a.apply c.acctOrEmpty) t → Validates a pda s c (.ok () t)
+  | err {e : UInt64} {t : SvmState} : ¬ a.Enabled pda s c.acctOrEmpty → Validates a pda s c (.err e t)
+
+/-- A validated enabled child cannot fail. The same lemma applies to a top-level handler. -/
+theorem Validates.success {r : SvmStep Unit} (v : a.Validates pda s c r)
+    (enabled : a.Enabled pda s c.acctOrEmpty) :
+    ∃ t, r = .ok () t ∧ Encodes c s (a.apply c.acctOrEmpty) t := by
+  cases v with
+  | ok _ bytes => exact ⟨_, rfl, bytes⟩
+  | err h => exact False.elim (h enabled)
+
+/-- Observable transaction result including rollback. No successful execution or
+    post-state property is assumed by the application contract. -/
+def Outcome (a : Contract) (pda : Pubkey → Pubkey → Prop) (s : Scope) (c : Chain)
+    (success : Bool) (accounts : Pubkey → Option ChainAcct) : Prop :=
+  (success = true ↔ a.Enabled pda s c.acctOrEmpty) ∧
+  accounts = if success then a.commit s c else c.accts
+
+def succeeded : SvmStep Unit → Bool
+  | .ok _ _ => true
+  | .err _ _ => false
+
+theorem refines {prog : Ptr → SolanaM Unit} {ix : ByteArray}
+    (v : a.Validates pda s c (prog ACC_MEM_LO (serializeTx c s.metas s.signers ix s.program))) :
+    a.Outcome pda s c (succeeded (prog ACC_MEM_LO (serializeTx c s.metas s.signers ix s.program)))
+      (executeChainTxn c s.program prog s.metas s.signers ix).accts := by
+  dsimp only [executeChainTxn]
+  generalize prog ACC_MEM_LO (serializeTx c s.metas s.signers ix s.program) = result at v ⊢
+  cases v with
+  | ok en bytes => exact ⟨iff_of_true rfl en, commit_eq bytes⟩
+  | err h => exact ⟨iff_of_false Bool.false_ne_true h, rfl⟩
+
+end Contract
+end LeanSVM.Verify.HandlerContract
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.HandlerContract."
