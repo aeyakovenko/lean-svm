@@ -18,6 +18,7 @@ for name, count in [("counter", 99), ("overflow", 2**64 - 1)]:
     image = pack("<Q", 1) + slot + pack("<Q", count) + bytes(10240 + 8) + pack("<QB", 1, 1) + owner
     Path(f"build/{name}.input").write_bytes(image)
 Path("build/truncated.input").write_bytes(image[:-1])
+Path("build/noaccounts.input").write_bytes(pack("<QQ", 0, 0) + owner)
 elf = bytearray(Path("build/counter.cert.so").read_bytes())
 elf[-1] ^= 1
 Path("build/mismatch.so").write_bytes(elf)
@@ -59,3 +60,11 @@ grep -Fq "Program return code = 0." build/stack.input.log
 lake env .lake/build/bin/lean-svm certify Examples.CompilerRegression Examples.CompilerRegression.rentEntrypoint \
   --check-input build/rent.so build/counter.input 1000 >build/rent.input.log
 grep -Fq "Program return code = 0." build/rent.input.log
+# A helper whose entire frame is a clock buffer can be called from either depth.
+clock=Examples.ClockReplay.clockEntrypoint
+lake env .lake/build/bin/lean-svm build Examples.ClockReplay "$clock" -o build/clock.so --certify
+for image in counter noaccounts; do
+  lake env .lake/build/bin/lean-svm certify Examples.ClockReplay "$clock" \
+    --check-input build/clock.so "build/$image.input" 1000 >"build/$image.clock.log"
+  grep -Fq "Program return code = 0." "build/$image.clock.log"
+done
