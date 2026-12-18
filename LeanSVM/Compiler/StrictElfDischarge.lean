@@ -53,33 +53,12 @@ def noSyscallsFunc (f : Func) : Bool :=
 def noSyscallsProg (p : Program) : Bool :=
   noSyscallsFunc p.entry && p.helpers.toList.all noSyscallsFunc
 
-private def NoSysLoc (f : Func) : Location → Prop
-  | .block _ => True
-  | .stmts ss => ∀ s ∈ ss, ∃ b ∈ f.blocks.toList, s ∈ b.stmts.toList
-
-private theorem reach_noSyscalls_inv {p ec hs x f fc d saved loc ir env}
-    (hNoSys : noSyscallsProg p = true) (hr : Reach p ec hs x f fc d saved loc ir env) :
-    noSyscallsFunc f = true ∧ NoSysLoc f loc := by
-  have hParts : noSyscallsFunc p.entry = true ∧
-      ∀ hf ∈ p.helpers.toList, noSyscallsFunc hf = true := by
-    unfold noSyscallsProg at hNoSys
-    simpa only [Bool.and_eq_true, List.all_eq_true] using hNoSys
-  induction hr with
-  | entry => exact ⟨hParts.1, trivial⟩
-  | body _ hb ih => exact ⟨ih.1, fun _ hs => ⟨_, List.mem_of_find?_eq_some hb, hs⟩⟩
-  | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih =>
-    exact ⟨ih.1, fun s hs => ih.2 s (List.mem_cons_of_mem _ hs)⟩
-  | callee _ hFind _ _ _ _ => exact ⟨hParts.2 _ (List.mem_of_find?_eq_some hFind), trivial⟩
-  | jump _ _ _ _ _ _ ih => exact ⟨ih.1, trivial⟩
-
 /-- Any syscall-free program vacuously discharges M12 `HostSafePriv` for any privacy region. -/
 theorem noSyscalls_hostContract_priv {p : Program} {ec : FuncCert} {hs : List FuncCert}
     (priv : Ptr → Prop) (hNoSys : noSyscallsProg p = true) (x : Input) :
     HostSafePriv p ec hs priv x := by
   intro f fc d saved dst sym args ss D ir env hr
-  obtain ⟨hFunc, hLoc⟩ := reach_noSyscalls_inv hNoSys hr.toReach
-  obtain ⟨b, hb, hsMem⟩ := hLoc _ (List.mem_cons_self ..)
-  cases List.all_eq_true.mp (List.all_eq_true.mp hFunc b hb) (.syscall dst sym args) hsMem
+  exact (noSyscalls_unreachable hNoSys (reach_to_irReach hr.toReach)).elim
 
 /-- Any syscall-free program vacuously discharges M12 `SyscallArgsSafe` / `HostMemoryContract`. -/
 theorem noSyscalls_hostContract {p : Program} {ec : FuncCert} {hs : List FuncCert}
@@ -1384,36 +1363,33 @@ theorem parseIxOnly_runtimeAdmissibility {x : Input} {s : SvmState}
     rfl rfl hContract hSp hPriv (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv
     (noSyscalls_preservesRodata (by decide)) (noSyscalls_hostContract_priv _ (by decide) x)
 
-private def SysInitLoc (x : Input) (f : Func) (fc : FuncCert) (d : Nat) (saved : Saved)
-    (loc : Location) : Prop :=
-  NoSysLoc f loc ∧
-  ((f = syscallInitEntry ∧ fc = syscallInitEntryCert ∧ d = 0 ∧ saved = []) ∨
-   (f = siblingSpillB ∧ fc = siblingSpillBCert ∧ d = 1 ∧ saved = [(x.initStackSp, 0, 0)]) ∨
-   (f = syscallInitHelperA ∧ fc = syscallInitHelperCerts[1] ∧ d = 1 ∧
-     saved = [(x.initStackSp, 0, 0)]))
+private theorem reach_head {p ec hs x f fc d saved s ss ir env}
+    (hr : Reach p ec hs x f fc d saved (.stmts (s :: ss)) ir env) :
+    ∃ b ∈ f.blocks.toList, s ∈ b.stmts.toList := by
+  obtain ⟨_, b, hb, hSub⟩ := (reach_to_irReach hr).loc_in_prog
+  exact ⟨b, hb, hSub _ (List.mem_cons_self ..)⟩
 
 private theorem syscallInit_reach_inv {x : Input} {f fc d saved loc ir env}
     (hr : Reach syscallInitProg syscallInitEntryCert syscallInitHelperCerts x f fc d saved loc ir env) :
-    SysInitLoc x f fc d saved loc := by
+    (f = syscallInitEntry ∧ fc = syscallInitEntryCert ∧ d = 0 ∧ saved = []) ∨
+    (f = siblingSpillB ∧ fc = siblingSpillBCert ∧ d = 1 ∧ saved = [(x.initStackSp, 0, 0)]) ∨
+    (f = syscallInitHelperA ∧ fc = syscallInitHelperCerts[1] ∧ d = 1 ∧ saved = [(x.initStackSp, 0, 0)]) := by
   induction hr with
-  | entry => exact ⟨trivial, Or.inl ⟨rfl, rfl, rfl, rfl⟩⟩
-  | body _ hb ih => exact ⟨fun _ hs => ⟨_, List.mem_of_find?_eq_some hb, hs⟩, ih.2⟩
-  | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih =>
-    exact ⟨fun s hs => ih.1 s (List.mem_cons_of_mem _ hs), ih.2⟩
-  | jump _ _ _ _ _ _ ih => exact ⟨trivial, ih.2⟩
+  | entry => exact Or.inl ⟨rfl, rfl, rfl, rfl⟩
+  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih | jump _ _ _ _ _ _ ih => exact ih
   | callee hPre hFind _ hMem hName ih =>
-    rcases ih with ⟨hNo, ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, _, _, _⟩ | ⟨rfl, _, _, _⟩⟩
-    · have hB := hNo _ (List.mem_cons_self ..)
-      simp only [syscallInitEntry, exists_eq_left, List.mem_cons,
+    have hB := reach_head hPre
+    rcases ih with ⟨rfl, rfl, rfl, rfl⟩ | ⟨rfl, _, _, _⟩ | ⟨rfl, _, _, _⟩
+    · simp only [syscallInitEntry, exists_eq_left, List.mem_cons,
         List.not_mem_nil, or_false, Stmt.call.injEq] at hB
       rcases hB with ⟨_, rfl, _⟩ | ⟨_, rfl, _⟩
       · simp only [syscallInitProg, findHelper?, List.find?] at hFind
         cases hFind
         rcases List.mem_cons.mp hMem with rfl | hMem2
-        · exact ⟨trivial, Or.inr (Or.inl ⟨rfl, rfl, rfl, by
+        · exact Or.inr (Or.inl ⟨rfl, rfl, rfl, by
             simp [reach_stackPtr hPre,
               show fcBase syscallInitEntryCert = 0 from by decide,
-              show fcTotal syscallInitEntryCert = 0 from by decide]⟩)⟩
+              show fcTotal syscallInitEntryCert = 0 from by decide]⟩)
         · rw [List.mem_singleton.mp hMem2] at hName
           exact absurd hName (by decide)
       · simp only [syscallInitProg, findHelper?, List.find?] at hFind
@@ -1421,15 +1397,15 @@ private theorem syscallInit_reach_inv {x : Input} {f fc d saved loc ir env}
         rcases List.mem_cons.mp hMem with rfl | hMem2
         · exact absurd hName (by decide)
         · rw [List.mem_singleton.mp hMem2]
-          exact ⟨trivial, Or.inr (Or.inr ⟨rfl, rfl, rfl, by
+          exact Or.inr (Or.inr ⟨rfl, rfl, rfl, by
             simp [reach_stackPtr hPre,
               show fcBase syscallInitEntryCert = 0 from by decide,
-              show fcTotal syscallInitEntryCert = 0 from by decide]⟩)⟩
-    · obtain ⟨b, hb, hs⟩ := hNo _ (List.mem_cons_self ..)
+              show fcTotal syscallInitEntryCert = 0 from by decide]⟩)
+    · obtain ⟨b, hb, hs⟩ := hB
       simp only [siblingSpillB, List.mem_singleton] at hb
       subst hb
       simp at hs
-    · obtain ⟨b, hb, hs⟩ := hNo _ (List.mem_cons_self ..)
+    · obtain ⟨b, hb, hs⟩ := hB
       simp only [syscallInitHelperA, List.mem_singleton] at hb
       subst hb
       simp at hs
@@ -1453,16 +1429,17 @@ theorem syscallInit_runtimeAdmissibility {x : Input} {s : SvmState}
     rfl rfl hContract hSp hPriv (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv
     (fun _ _ _ _ _ _ _ _ _ _ _ _ _ k hk => absurd hk (Nat.not_lt_zero _)) ?_
   intro f fc d saved dst sym args ss D ir env hr _ _ _ _ _
-  obtain ⟨hNo, ⟨rfl, _, _, _⟩ | ⟨rfl, _, _, _⟩ | ⟨rfl, rfl, _, rfl⟩⟩ := syscallInit_reach_inv hr.toReach
-  · obtain ⟨b, hb, hs⟩ := hNo _ (List.mem_cons_self ..)
+  have hB := reach_head hr.toReach
+  obtain ⟨rfl, _, _, _⟩ | ⟨rfl, _, _, _⟩ | ⟨rfl, rfl, _, rfl⟩ := syscallInit_reach_inv hr.toReach
+  · obtain ⟨b, hb, hs⟩ := hB
     simp only [syscallInitEntry, List.mem_singleton] at hb
     subst hb
     simp at hs
-  · obtain ⟨b, hb, hs⟩ := hNo _ (List.mem_cons_self ..)
+  · obtain ⟨b, hb, hs⟩ := hB
     simp only [siblingSpillB, List.mem_singleton] at hb
     subst hb
     simp at hs
-  · obtain ⟨b, hb, hs⟩ := hNo _ (List.mem_cons_self ..)
+  · obtain ⟨b, hb, hs⟩ := hB
     simp only [syscallInitHelperA, List.mem_singleton] at hb
     subst hb
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hs

@@ -2103,12 +2103,15 @@ def hasNoSyscalls (p : Program) : Bool :=
   (p.entry :: p.helpers.toList).all fun f =>
     f.blocks.toList.all fun b =>
       b.stmts.toList.all fun s => match s with | .syscall .. => false | _ => true
-theorem noSyscalls_preservesRodata {p : Program} {x : Input} (h : hasNoSyscalls p = true) :
-    SyscallPreservesRodata p x := by
-  intro f dst sym args ss ir env rv mem' env' hr _ _
+/-- One syntactic exclusion discharges both host and rodata obligations. -/
+theorem noSyscalls_unreachable {p : Program} {x : Input} {f dst sym args ss ir env}
+    (h : hasNoSyscalls p = true) (hr : IRReach p x f (.stmts (.syscall dst sym args :: ss)) ir env) : False := by
   obtain ⟨hfMem, b, hbMem, hSub⟩ := hr.loc_in_prog
   simp only [hasNoSyscalls, List.all_eq_true] at h
   exact Bool.noConfusion (h f hfMem b hbMem (.syscall dst sym args) (hSub _ (List.mem_cons_self ..)))
+theorem noSyscalls_preservesRodata {p : Program} {x : Input} (h : hasNoSyscalls p = true) :
+    SyscallPreservesRodata p x :=
+  fun _ _ _ _ _ _ _ _ _ _ hr => (noSyscalls_unreachable h hr).elim
 /-- Writing a byte list disjointly above `STACK_MEM_LO` preserves `RodataMirror` below `STACK_MEM_LO`. -/
 theorem rodataMirror_writeBytes_above_stack (s : SvmState) (ptr base : UInt64) (bs : List UInt8)
     (ro : ByteArray) (hMir : RodataMirror s.mem base ro)
@@ -2858,6 +2861,18 @@ private theorem reach_rodata_mirror {fcert scert p ec hs x f fc d saved D loc ir
       (.body (reach_to_irReach hrPre.toReach) hb) hRun hMod hB hBy hM hEv
     have hP := bindParallelVals_rodata ir1 (tb.params.toList.zip (args.toList.map ir1.vregs))
     exact ⟨hP.1.trans hB1, hP.2.1.trans hBy1, hP.2.2.symm ▸ hM1⟩
+/-- Frame safety for the reachable spill region alone, independent of any memory-access certificate. -/
+theorem frameSafe_of_frameSpill {fcert p ec hs} {x : Input}
+    (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
+    (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
+    (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
+    (hPrivEq : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp) :
+    FrameSafe p ec hs x := by
+  intro f fc d saved loc ir env hr
+  have hd := Nat.lt_of_le_of_lt (reach_depth_bound hLay hr) (checkFrameLayout_max hLay).1
+  obtain ⟨hNW, hLo, hHi, _, hDisj⟩ := reach_frame_disjoint hLay hCert hSpLo hSpHi hr
+  exact ⟨reach_stackPtr hr, hd, hNW, hLo, hHi, hPrivEq.symm ▸ reach_inFrameSpill_mem_private hLay hr, hDisj⟩
+
 /-- Call-graph-exact + ancestor/written-tracked spill-interval + `.rodataLoad` + account-walk discharge
     combining `RuntimeFrameSafety` + `SpillReachability`: simultaneously discharges `AccessSafe` (over `ReachD`)
     and `FrameSafe` (over `Reach`) for multi-depth helpers, sibling-overlapping slots, and walk loops. -/
@@ -2874,7 +2889,7 @@ theorem reach_access_disjoint_frameSpills_walk {fcert scert p ec hs} {x : Input}
     (hRoBound : x.rodataBase.toNat + p.rodata.size ≤ STACK_MEM_LO.toNat)
     (hSysRo : SyscallPreservesRodata p x) :
     AccessSafe p ec hs x ∧ FrameSafe p ec hs x := by
-  obtain ⟨hMaxD, hMaxF⟩ := checkFrameLayout_max hLay
+  have hMaxF := (checkFrameLayout_max hLay).2
   have hFSub : ∀ f fc d saved loc ir env, Reach p ec hs x f fc d saved loc ir env →
       ∀ a, inFrameSpill ir.stackPtr (fcBase fc) (fcTotal fc) a → x.privateRegion a :=
     fun _ _ _ _ _ _ _ hr a ha => hPrivEq.symm ▸ reach_inFrameSpill_mem_private hLay hr a ha
@@ -2969,10 +2984,7 @@ theorem reach_access_disjoint_frameSpills_walk {fcert scert p ec hs} {x : Input}
       omega
     | constImm _ _ | constRodata _ _ | mov _ _ | binOp _ _ _ _ | binImm _ _ _ _
     | neg64 _ _ | cmp _ _ _ _ | stackAddr _ _ | syscall _ _ _ | call _ _ _ => trivial
-  · intro f fc d saved loc ir env hr
-    have hd := reach_depth_bound hLay hr
-    obtain ⟨hNW, hLo, hHi, _, hDisj⟩ := reach_frame_disjoint hLay hCert hSpLo hSpHi hr
-    exact ⟨reach_stackPtr hr, Nat.lt_of_le_of_lt hd hMaxD, hNW, hLo, hHi, hFSub _ _ _ _ _ _ _ hr, hDisj⟩
+  · exact frameSafe_of_frameSpill hLay hCert hSpLo hSpHi hPrivEq
 theorem reach_access_disjoint_frameSpills {fcert scert p ec hs} {x : Input}
     (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
     (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
