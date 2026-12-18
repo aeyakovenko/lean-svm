@@ -1844,49 +1844,55 @@ def replay (source : MonoProgram) (p : Program) :
         if let some (shape, ir) := LowerCursorDisplaced.branchedClockSite? probeCtx probeNode then
           let fs := LowerRegFacts.atLoc p (← get).regFacts loc
           if LowerStackAlloc.allocSize? fs vars shape.sizeAtom == some 40 &&
-              ir.off.toInt + (LowerStackAlloc.align8 40 : Int) ≤ -16 then
-            let optAvoids (r? : Option VReg) (rep : VarRep) : Bool :=
-              match r? with
-              | none => true
-              | some r => LowerValue.avoids r rep
-            let isTemp (v : MonoVar) : Bool :=
-              v == shape.allocRes || v == shape.ptrVar || v == shape.s1Var ||
-                v == shape.rcVar || v == shape.rcPair || v == shape.rcValVar ||
-                v == shape.s2Var || v == shape.cmpVar || v == shape.loadRes ||
-                v == shape.slotVar || v == shape.s3Var ||
-                (match shape.zeroVar? with | none => false | some zv => v == zv)
-            let survived := vars.filter fun q =>
-              !isTemp q.1 && LowerValue.avoids ir.rPtr q.2 &&
-                LowerValue.avoids ir.rRc q.2 && optAvoids ir.rZeroImm? q.2 &&
-                LowerValue.avoids ir.rCmp q.2 && LowerValue.avoids ir.rSlot q.2
-            let zeroRep := match ir.rZeroImm? with
-              | some rZ =>
-                if rZ != ir.rCmp && rZ != ir.rSlot then VarRep.reg rZ else VarRep.constScalar 0
-              | none => VarRep.constScalar 0
-            let zeroEntry := match shape.zeroVar? with
-              | some zv =>
-                if zv != shape.slotVar && zv != shape.s3Var then
-                  [(zv, zeroRep)]
+              LowerCursorDisplaced.branchedClockFrame p ir then
+            let combined : ReplayM Nat := do
+              let optAvoids (r? : Option VReg) (rep : VarRep) : Bool :=
+                match r? with
+                | none => true
+                | some r => LowerValue.avoids r rep
+              let isTemp (v : MonoVar) : Bool :=
+                v == shape.allocRes || v == shape.ptrVar || v == shape.s1Var ||
+                  v == shape.rcVar || v == shape.rcPair || v == shape.rcValVar ||
+                  v == shape.s2Var || v == shape.cmpVar || v == shape.loadRes ||
+                  v == shape.slotVar || v == shape.s3Var ||
+                  (match shape.zeroVar? with | none => false | some zv => v == zv)
+              let survived := vars.filter fun q =>
+                !isTemp q.1 && LowerValue.avoids ir.rPtr q.2 &&
+                  LowerValue.avoids ir.rRc q.2 && optAvoids ir.rZeroImm? q.2 &&
+                  LowerValue.avoids ir.rCmp q.2 && LowerValue.avoids ir.rSlot q.2
+              let zeroRep := match ir.rZeroImm? with
+                | some rZ =>
+                  if rZ != ir.rCmp && rZ != ir.rSlot then VarRep.reg rZ else VarRep.constScalar 0
+                | none => VarRep.constScalar 0
+              let zeroEntry := match shape.zeroVar? with
+                | some zv =>
+                  if zv != shape.slotVar && zv != shape.s3Var then
+                    [(zv, zeroRep)]
+                  else []
+                | none => []
+              let cmpEntry :=
+                if shape.cmpVar != shape.slotVar && shape.cmpVar != shape.s3Var &&
+                    shape.cmpVar != shape.loadRes &&
+                    (match shape.zeroVar? with | none => true | some zv => zv != shape.cmpVar) then
+                  [(shape.cmpVar, VarRep.constScalar 1)]
                 else []
-              | none => []
-            let cmpEntry :=
-              if shape.cmpVar != shape.slotVar && shape.cmpVar != shape.s3Var &&
-                  shape.cmpVar != shape.loadRes &&
-                  (match shape.zeroVar? with | none => true | some zv => zv != shape.cmpVar) then
-                [(shape.cmpVar, VarRep.constScalar 1)]
-              else []
-            let postVars :=
-              (shape.slotVar, VarRep.reg ir.rSlot) :: (shape.s3Var, VarRep.erased) ::
-                (zeroEntry ++ cmpEntry ++ survived)
-            let id ← node code loc vars .mem kont jpMap depth reuse
-            let succ ← replay source p fuel shape.body ⟨loc.helperLabel?, ir.okBid, 1⟩ postVars
-              jpMap kont depth none
-            link id [succ]
-            let ctx ← context source p
-            let n ← requireSome "missing replay branched clock node" ctx.cert.nodes[id]?
-            unless LowerCursorDisplacedBranched.checkBranchedClockCert (← get).regFacts ctx n do
-              throw "replay branched clock allocation rejected"
-            return id
+              let postVars :=
+                (shape.slotVar, VarRep.reg ir.rSlot) :: (shape.s3Var, VarRep.erased) ::
+                  (zeroEntry ++ cmpEntry ++ survived)
+              let id ← node code loc vars .mem kont jpMap depth reuse
+              let succ ← replay source p fuel shape.body ⟨loc.helperLabel?, ir.okBid, 1⟩ postVars
+                jpMap kont depth none
+              link id [succ]
+              let ctx ← context source p
+              let n ← requireSome "missing replay branched clock node" ctx.cert.nodes[id]?
+              unless LowerCursorDisplacedBranched.checkBranchedClockCert (← get).regFacts ctx n do
+                throw "replay branched clock allocation rejected"
+              return id
+            -- Preserve ordinary replay if a newly recognized top-of-frame site
+            -- cannot use the combined transition with this continuation.
+            if ir.off == -40 then
+              if let some id ← attemptReplay combined then return id
+            else return ← combined
       let curSt ← get
       let isUnitFallible := match loc.helperLabel? with
         | some lbl => curSt.unitFallibleLabels.contains lbl

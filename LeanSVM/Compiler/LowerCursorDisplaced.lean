@@ -461,6 +461,15 @@ def branchedClockSite? (ctx : LowerCtx) (n : LowerNode) :
     else none
   | _ => none
 
+/-- An outgoing helper result need not occupy the top 16 bytes. When the clock
+    occupies the top of a helper frame, require every other reservation to end
+    below it. The combined-node checker also verifies the full LayoutProg. -/
+def branchedClockFrame (p : Program) (ir : BranchedClockIR) : Bool :=
+  decide (ir.off.toInt + (align8 40 : Int) ≤ -16) ||
+    (!ir.func.isEntry && ir.off == -40 &&
+      (irReservationsProg p ir.func ⟨40, ir.off, ir.rPtr, [], []⟩).all fun off =>
+        decide (off.toInt + 8 ≤ ir.off.toInt))
+
 /-- Unified displaced-clock stack offset extractor for both straight-line and branched sites.
     Only fires on genuinely combined displaced-clock certificate nodes whose single successor
     advances past the clock load (disjoint from single-step exact-frontier allocation nodes). -/
@@ -482,7 +491,7 @@ def displacedClockOff? (ctx : LowerCtx) (n : LowerNode) : Option Int16 :=
         | some (shape, ir) =>
           if s.srcCode == shape.body &&
               s.irLoc == ⟨n.irLoc.helperLabel?, ir.okBid, 1⟩ &&
-              decide (ir.off.toInt + (align8 40 : Int) ≤ -16) then
+              branchedClockFrame ctx.target ir then
             some ir.off
           else none
         | none => none
