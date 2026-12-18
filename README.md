@@ -214,15 +214,20 @@ machine and ELF replay evidence, and applicable syscall effects.
 For one concrete execution, use
 `--check-input <ELF> <serialized-input> <max-steps>` in place of `--check-cursor <ELF>`.
 The checker maps the raw input image at the account base and the ELF's read-only data
-at its assembled address. It rejects traps, external calls, out-of-image account reads
+at its assembled address. It rejects traps, unsupported syscalls, out-of-image account reads
 or writes, and exhausted fuel. The limit bounds Mono transitions and IR traversal depth.
 A nonzero program return code still counts as a completed run. Unexecuted branches
-may contain syscalls and stack allocation.
+may contain syscalls and stack allocation. Replay supports `sol_log_64_` and aligned
+stack outputs for `sol_get_rent_sysvar` and `sol_get_clock_sysvar`. The CLI uses the
+default host values. Each sysvar write must avoid active and saved spills and makes
+exactly its output bytes available for subsequent stack reads.
 
-For each executed allocation the source cursor must agree with every matching certificate
-node. Repeated inlining of the same source code at different stack offsets can therefore
-cause rejection. Raw stack accesses must stay between the current cursor and the initial
-stack pointer and avoid reserved ABI bytes.
+For each ordinary allocation the source cursor must agree with every matching
+certificate node. Repeated inlining of the same source code at different stack offsets
+can therefore cause rejection. A checked clock region may use different source and
+IR buffers. Replay predicts the reached buffers, checks every byte of both and requires
+boundary loads to avoid these bytes and reserved ABI slots. Raw stack accesses must
+stay between the current cursor and the initial stack pointer.
 
 [`ReplayInput.replay_sound`](LeanSVM/Compiler/ReplayInput.lean) derives the dynamic load
 bounds from the actual Mono steps and proves agreement with optimized IR.
@@ -236,9 +241,9 @@ the same addresses for spills.
 
 Execution by an external loader depends on `LoaderAgreement`. Source extraction,
 input serialization, permissions and transaction rollback are outside this check.
-After `lake build`, run `./scripts/check-replay.sh` for examples of successful Counter
-and stack allocation runs, overflow, truncated input, an altered ELF, an insufficient
-step limit and an unsupported rent syscall.
+After `lake build`, run `./scripts/check-replay.sh` for successful Counter, stack allocation
+and rent runs, a clock helper called at two depths, overflow, truncated input, an altered
+ELF and an insufficient step limit.
 
 ---
 

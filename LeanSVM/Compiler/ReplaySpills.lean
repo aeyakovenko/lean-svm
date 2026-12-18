@@ -1,4 +1,4 @@
-/- Concrete spill separation for one syscall-free input, including helper calls and loop back edges. -/
+/- Concrete spill separation for one input, including helper calls and loop back edges. -/
 import LeanSVM.Compiler.ReplayInput
 
 set_option autoImplicit false
@@ -129,6 +129,15 @@ private def audit (p : Program) (hs : List FuncCert) :
       match evalIRStmt s ir with
       | some ir' => audit p hs n d allowed (mark w ir s) f (.stmts ss) ir' env
       | none => match s with
+        | .syscall dst sym args =>
+          let ca := evalCallArgs ir args
+          if ReplaySyscall.check allowed sym ca.1 then
+            match solanaSyscallSem.call sym ca ir.mem env with
+            | none => none
+            | some (rv, mem, e) =>
+              audit p hs n d allowed (w.insertMany (ReplaySyscall.writes sym ca.1)) f
+                (.stmts ss) (retState ir dst rv mem) e
+          else none
         | .call dst name args => do
           let hf ← findHelper? p.helpers.toList name
           let init := initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
@@ -171,6 +180,26 @@ private theorem call_parts {p hs n d v w f dst name args ss ir env z hf}
   split at tail
   · exact ⟨wc, _, _, _, hc, by assumption, tail⟩
   · cases tail
+
+private theorem syscall_parts {p hs n d v w f dst sym args ss ir env z rv mem e D}
+    (c : Clear D w) (step : solanaSyscallSem.call sym (evalCallArgs ir args) ir.mem env = some (rv, mem, e))
+    (ok : audit p hs (n+1) d v w f (.stmts (.syscall dst sym args :: ss)) ir env = some z) :
+    ∃ w', Clear (stmtNextDirty D ir (.syscall dst sym args)) w' ∧
+      audit p hs n d v w' f (.stmts ss) (retState ir dst rv mem) e = some z := by
+  simp only [audit, access, touched, List.all_nil, Bool.and_self, ↓reduceIte, evalIRStmt, step] at ok
+  split at ok
+  · rename_i checked
+    refine ⟨_, ?_, ok⟩
+    intro a ha bad
+    rcases Std.HashSet.mem_insertMany_list.mp ha with old | new
+    · exact c a old bad.1
+    · exact bad.2 (ReplaySyscall.cleared checked (List.contains_iff_mem.mp new))
+  · cases ok
+
+private theorem same_sp (ir : IRState) (dst : Option VReg) (rv : UInt64) (mem : Mem) :
+    (retState ir dst rv mem).stackPtr = ir.stackPtr := by
+  cases dst
+  all_goals rfl
 
 private theorem plain_parts {p hs n d v w f s ss ir env z next}
     (step : evalIRStmt s ir = some next)
@@ -261,7 +290,13 @@ private theorem post {x hs p n d v w f loc ir env z D} (geom : Below x hs)
         exact c
       | cons s rest =>
         cases s with
-        | syscall => simp [audit, access, touched, evalIRStmt] at ok
+        | syscall =>
+          dsimp only [evalIRStmtsDirtyWith] at run
+          split at run
+          · contradiction
+          rename_i rv mem e' step
+          obtain ⟨_, c', tail⟩ := syscall_parts c step ok
+          exact ih c' tail m D' ir' e run
         | call dst name args =>
           dsimp only [evalIRStmtsDirtyWith] at run
           split at run
@@ -320,10 +355,12 @@ private theorem body_clear {x hs p fc d saved D ss ir env D' ir' e f n v w z}
     · cases ok
     exact ih (by rw [evalIRStmt_sp _ _ _ he]
                  exact live) (mark_clear c _ _) (plain_parts he ok)
-  | syscall =>
+  | syscall step _ ih =>
     cases n
     · cases ok
-    simp [audit, access, touched, evalIRStmt] at ok
+    obtain ⟨_, c', tail⟩ := syscall_parts c step ok
+    exact ih (by rw [same_sp]
+                 exact live) c' tail
   | resume find _ exec _ ih =>
     cases n
     · cases ok
@@ -358,10 +395,13 @@ private theorem reachable {p x ec hs fuel out f fc d saved D loc ir env} (geom :
     refine ⟨_, _, _, _, ?_, mark_clear c _ _, plain_parts he h⟩
     rw [evalIRStmt_sp _ _ _ he]
     exact live
-  | syscall _ _ ih =>
-    obtain ⟨_ | n, _, _, _, _, _, h⟩ := ih
+  | syscall _ step ih =>
+    obtain ⟨_ | n, _, _, _, live, c, h⟩ := ih
     · cases h
-    simp [audit, access, touched, evalIRStmt] at h
+    obtain ⟨_, c', tail⟩ := syscall_parts c step h
+    refine ⟨_, _, _, _, ?_, c', tail⟩
+    rw [same_sp]
+    exact live
   | callee _ hf _ hm hn ih =>
     obtain ⟨_ | n, v, w, _, live, c, h⟩ := ih
     · cases h
@@ -448,9 +488,14 @@ private theorem check_sound {p layout ec hs fuel x} (h : check p layout ec hs fu
     · assumption
     · cases ok
   · intro f fc d saved dst sym args ss D ir env hr
-    obtain ⟨_ | n, _, _, _, _, _, ok⟩ := reachable geom checked hr
+    obtain ⟨_ | n, _, _, _, live, _, ok⟩ := reachable geom checked hr
     · cases ok
-    simp [audit, access, touched, evalIRStmt] at ok
+    simp only [audit, access, touched, List.all_nil, Bool.and_self, ↓reduceIte, evalIRStmt] at ok
+    split at ok
+    · rename_i guard
+      intro act sub
+      exact RuntimeHostSafety.syscall_spillFrame act sub fun _ _ => ReplaySyscall.argsSafe live guard
+    · cases ok
 
 /-- A successful result is a checked run of the extracted source plus a check of every
     optimized IR memory access on the same input. -/

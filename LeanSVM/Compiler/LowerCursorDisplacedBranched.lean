@@ -90,7 +90,7 @@ def checkBranchedClockWithFacts (fs : List RegFact) (ctx : LowerCtx) (n : LowerN
         | none => decide (RegFact.eqImm ir.rZero 0 ∈ fs) &&
             ir.rZero != ir.rPtr && ir.rZero != ir.rRc
       checkStackAllocProg ctx.target ir.func site (.stackAddr ir.rPtr ir.off) &&
-      decide (ir.off.toInt + (align8 40 : Int) ≤ -16) &&
+      branchedClockFrame ctx.target ir &&
       (allocSize? fs n.varMap shape.sizeAtom == some 40) &&
       allocErased n.varMap shape.stateAtom &&
       zeroAtomSafe fs n.varMap shape ir.rZero &&

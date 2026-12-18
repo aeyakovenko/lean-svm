@@ -1012,21 +1012,22 @@ private theorem memcpy_loop_clear {S : Ptr → Prop} (dst src len : UInt64)
       dsimp only [SvmState.writeU8, offU64, offNat]
       simp only [beq_self_eq_true, ↓reduceIte]
     · exact memcpy_loop_clear dst src len hWrap hVisIdx k (by omega) _ _ hAgNext j hjLt (by omega)
-/-- Polymorphic M12 `HostSafe` discharge over any privacy predicate `priv` across all 17 syscalls. -/
-theorem reach_host_spillFrame_priv {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input}
-    {priv : Ptr → Prop} (hPriv : x.privateRegion = priv)
-    (hResp : HostRespectsPrivate priv x.hostState.cpiHandler x.hostState.cpiReturnDataHandler)
-    (hSafe : HostSafePriv p ec hs priv x) :
-    HostSafe p ec hs x := by
-  intro f fc d saved dst sym args ss D ir env hr hAct hDPriv
-  have hSub : ∀ a, D a → priv a := hPriv ▸ hDPriv
-  have hF : ∀ a, ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved a → priv a := fun a ha => hSub a (hAct a ha)
-  have hH := reach_host_handlers hr.toReach
+/-- The spill rule at one syscall requires only its current argument contract.
+    Requirements on handlers enter through the CPI case of `SyscallArgsSafe`. -/
+theorem syscall_spillFrame {A D priv : Ptr → Prop} {ir : IRState} {env : Host}
+    {dst : Option VReg} {sym : String} {args : Array VReg}
+    (hAct : ∀ a, A a → D a) (hSub : ∀ a, D a → priv a)
+    (hSafe : ∀ mem, MemAgreeOutside D ir.mem mem →
+      SyscallArgsSafe D A priv sym (evalCallArgs ir args) env ir.mem mem) :
+    (∀ a, A a → stmtNextDirty D ir (.syscall dst sym args) a) ∧
+    ∀ mem rv mem' env', MemAgreeOutside D ir.mem mem →
+      SpillFrame (stmtNextDirty D ir (.syscall dst sym args)) A
+        (fun m => solanaSyscallSem.call sym (evalCallArgs ir args) m env) ir.mem mem rv mem' env' := by
+  have hF : ∀ a, A a → priv a := fun a ha => hSub a (hAct a ha)
   constructor
   · intro a ha
     refine ⟨hAct a ha, ?_⟩
-    have hs := hSafe f fc d saved dst sym args ss D ir env hr hAct hSub ir.mem (fun _ _ => rfl)
-      (hH.1 ▸ hH.2.1 ▸ hResp)
+    have hs := hSafe ir.mem (fun _ _ => rfl)
     by_cases hSup : sym ∈ ExecutionContract.supportedHostSyscalls
     · simp only [ExecutionContract.supportedHostSyscalls, List.mem_cons, List.not_mem_nil, or_false] at hSup
       rcases hSup with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
@@ -1059,7 +1060,7 @@ theorem reach_host_spillFrame_priv {p : Program} {ec : FuncCert} {hs : List Func
       rw [hUn]
       exact False.elim
   · intro mem rv mem' env' hAg
-    have hs := hSafe f fc d saved dst sym args ss D ir env hr hAct hSub mem hAg (hH.1 ▸ hH.2.1 ▸ hResp)
+    have hs := hSafe mem hAg
     by_cases hSup : sym ∈ ExecutionContract.supportedHostSyscalls
     · simp only [ExecutionContract.supportedHostSyscalls, List.mem_cons, List.not_mem_nil, or_false] at hSup
       rcases hSup with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
@@ -1127,13 +1128,13 @@ theorem reach_host_spillFrame_priv {p : Program} {ec : FuncCert} {hs : List Func
             rw [hCmp]
             exact writeU32_eq_written _ _ a.2.2.2.1 addr _ hWrap hLo hHi)
       · simp only [solanaSyscallSem, sysSha256]
-        exact hash32_clear_spillFrame D (ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved)
+        exact hash32_clear_spillFrame D A
           Sha256.hash Sha256.hash_length _ env ir.mem mem rv mem' env' hAg hs
       · simp only [solanaSyscallSem, sysKeccak256]
-        exact hash32_clear_spillFrame D (ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved)
+        exact hash32_clear_spillFrame D A
           Keccak256.hash Keccak256.hash_length _ env ir.mem mem rv mem' env' hAg hs
       · simp only [solanaSyscallSem, sysBlake3]
-        exact hash32_clear_spillFrame D (ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved)
+        exact hash32_clear_spillFrame D A
           Blake3.hash Blake3.hash_length _ env ir.mem mem rv mem' env' hAg hs
       · exact spillFrame_noop_clear (secp256k1_spillFrame _ _ _ _ _ _ _ _ _ hAg hs)
       · exact spillFrame_clear_of (clock_spillFrame _ _ _ _ _ _ _ _ _ hAg hs)
@@ -1174,7 +1175,7 @@ theorem reach_host_spillFrame_priv {p : Program} {ec : FuncCert} {hs : List Func
       · exact spillFrame_noop_clear (createPda_spillFrame _ _ _ _ _ _ _ _ _ hAg hs)
       · exact spillFrame_noop_clear (pda_spillFrame _ _ _ _ _ _ _ _ _ hAg hs)
       · exact spillFrame_noop_clear
-          (invokeSigned_spillFrame_sub D (ProgramEndToEnd.ActiveAndSaved fc ir.stackPtr saved)
+          (invokeSigned_spillFrame_sub D A
             priv hSub hF _ _ _ _ _ _ _ hAg hs)
     · refine ⟨(fun hIR => by
           simp only [ExecutionContract.solanaSyscallSem_unsupported_none sym hSup] at hIR
@@ -1182,6 +1183,19 @@ theorem reach_host_spillFrame_priv {p : Program} {ec : FuncCert} {hs : List Func
         (fun hIR _ _ => by
           simp only [ExecutionContract.solanaSyscallSem_unsupported_none sym hSup] at hIR
           cases hIR)⟩
+
+/-- Polymorphic M12 `HostSafe` discharge over any privacy predicate `priv` across all 17 syscalls. -/
+theorem reach_host_spillFrame_priv {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input}
+    {priv : Ptr → Prop} (hPriv : x.privateRegion = priv)
+    (hResp : HostRespectsPrivate priv x.hostState.cpiHandler x.hostState.cpiReturnDataHandler)
+    (hSafe : HostSafePriv p ec hs priv x) :
+    HostSafe p ec hs x := by
+  intro f fc d saved dst sym args ss D ir env hr hAct hDPriv
+  have hSub : ∀ a, D a → priv a := hPriv ▸ hDPriv
+  have hH := reach_host_handlers hr.toReach
+  exact syscall_spillFrame hAct hSub fun mem agree =>
+    hSafe f fc d saved dst sym args ss D ir env hr hAct hSub mem agree (hH.1 ▸ hH.2.1 ▸ hResp)
+
 theorem reach_host_spillFrame {cert : FrameLayoutCert} {p : Program} {ec : FuncCert} {hs : List FuncCert} {x : Input}
     (_hLay : checkFrameLayout cert p = true) (_hCert : checkCertFrames cert ec hs = true)
     (hPriv : x.privateRegion = backendPrivate)
