@@ -3,133 +3,395 @@ import LeanSVM.Compiler.ReplayInput
 
 set_option autoImplicit false
 namespace LeanSVM.Compiler.ReplaySpills
-open LeanSVM SBPF Proofs LowerObservation LowerProofs ProgramRefinement ProgramMachine
+open LeanSVM LeanSVM.Verify SBPF Proofs LowerObservation LowerProofs ProgramRefinement ProgramMachine
 open ProgramBlockRefinement ProgramCallRefinement ProgramEndToEnd CertifiedAdmissibility
 open RuntimeFrameSafety SpillReachability CompileProofs ExecutionContract
+open LowerReachSafety LowerSemantics LowerCertificate CertifiedEmission CertifiedElf OptimizeProofs
 
-/-- Check every touched byte against the union of reachable spill intervals. -/
-private def access (visible : Ptr → Bool) (ir : IRState) (s : Stmt) : Bool :=
-  let span (p : Ptr) (w : MemSize) := (List.range (memSizeNat w)).all fun k => visible (p + UInt64.ofNat k)
+/-- Bytes known to have been written identically by the IR and the machine. -/
+private abbrev Written := Std.HashSet Ptr
+private abbrev Clear (D : Ptr → Prop) (w : Written) := ∀ a ∈ w, ¬ D a
+
+private def touched (ir : IRState) (s : Stmt) : List Ptr :=
+  let span (p : Ptr) (w : MemSize) := (List.range (memSizeNat w)).map fun k => p + UInt64.ofNat k
   match s with
   | .load w _ r off | .store w r off _ | .storeImm w r off _ =>
     span (ir.vregs r + signExt16 off) w
   | .loadStack w _ off | .storeStack w off _ | .storeStackImm w off _ =>
     span (ir.stackPtr + signExt16 off) w
-  | .rodataLoad w _ r off n =>
-    let p := rodataAddr ir.rodataBase w off (ir.vregs r)
-    span p w && loadBytes ir.mem p w == rodataLoadVal ir.rodataBytes w off n (ir.vregs r)
+  | .rodataLoad w _ r off _ => span (rodataAddr ir.rodataBase w off (ir.vregs r)) w
+  | _ => []
+
+private def mark (w : Written) (ir : IRState) (s : Stmt) : Written :=
+  if stmtIsStore s then w.insertMany ((touched ir s).filter fun a => a < STACK_MEM_HI) else w
+
+private theorem mark_clear {D w} (c : Clear D w) (ir : IRState) (s : Stmt) :
+    Clear (stmtNextDirty D ir s) (mark w ir s) := by
+  intro a ha h
+  unfold mark at ha
+  split at ha
+  · rcases Std.HashSet.mem_insertMany_list.mp ha with old | new
+    · exact c a old (stmtNextDirty_sub _ _ _ h)
+    have bytes := (List.mem_filter.mp (List.contains_iff_mem.mp new)).1
+    cases s
+    all_goals simp only [touched, List.mem_map, List.mem_range, stmtNextDirty,
+      stmtIsStore, stmtCleared, ↓reduceIte] at *
+    all_goals try contradiction
+    all_goals obtain ⟨k, hk, he⟩ := bytes
+    all_goals exact h.2 ⟨k, hk, he.symm⟩
+  · exact c a ha (stmtNextDirty_sub _ _ _ h)
+
+private def access (allowed : Ptr → Bool) (w : Written) (ir : IRState) (s : Stmt) : Bool :=
+  (touched ir s).all (fun a => if stmtIsStore s then allowed a else
+    decide (a.toNat < STACK_MEM_LO.toNat ∨ STACK_MEM_HI.toNat ≤ a.toNat) || w.contains a) &&
+  match s with
+  | .rodataLoad sz _ r off n =>
+    loadBytes ir.mem (rodataAddr ir.rodataBase sz off (ir.vregs r)) sz ==
+      rodataLoadVal ir.rodataBytes sz off n (ir.vregs r)
   | _ => true
 
-/-- A bounded traversal of the operational reachability rules. The production evaluator
-    supplies both the post-call state and the state at the block terminator. -/
-private def audit (p : Program) (visible : Ptr → Bool) (enter : String → Ptr → Bool) :
-    Nat → Func → Location → IRState → Host → Bool
-  | 0, _, _, _, _ => false
-  | n+1, f, .block bid, ir, env =>
-    match findBlock? f.blocks.toList bid with
-    | none => false
-    | some b =>
-      audit p visible enter n f (.stmts b.stmts.toList) ir env &&
-      match evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem n b.stmts.toList ir env with
-      | none => false
-      | some (ir', env') =>
-        match evalIRTerm b.term ir' with
-        | .ret _ => true
-        | .trap => false
-        | .jump tgt args =>
-          match findBlock? f.blocks.toList tgt with
-          | none => false
-          | some tb => audit p visible enter n f (.block tgt) (bindBlockParams tb.params args ir') env'
-  | _+1, _, .stmts [], _, _ => true
-  | n+1, f, .stmts (s :: ss), ir, env =>
-    access visible ir s &&
-    (match evalIRStmt s ir with
-      | none => true
-      | some ir' => audit p visible enter n f (.stmts ss) ir' env) &&
-    match s with
-    | .call dst name args =>
-      match findHelper? p.helpers.toList name with
-      | none => false
-      | some hf =>
-        let init := initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
-          ir.rodataBase ir.rodataBytes
-        enter hf.name (ir.stackPtr + 4096) && audit p visible enter n hf (.block 0) init env &&
-        match evalIRProgBlocks p solanaSyscallSem hf n 0 init env with
-        | .stuck => false
-        | .halted rv mem' env' => audit p visible enter n f (.stmts ss) (retState ir dst rv mem') env'
-    | _ => true
+private abbrev Protects (allowed : Ptr → Bool) (A : Ptr → Prop) := ∀ a, allowed a = true → ¬ A a
 
-private theorem audit_reachable {p x f loc ir env v enter n} (sys : hasNoSyscalls p = true)
-    (root : audit p v enter n p.entry (.block 0)
-      (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) x.hostState = true)
-    (hr : IRReach p x f loc ir env) : ∃ k, audit p v enter k f loc ir env = true := by
-  induction hr with
-  | entry => exact ⟨n, root⟩
-  | syscall hr _ => exact (noSyscalls_unreachable sys hr).elim
-  | body _ hb ih =>
-    obtain ⟨_ | k, h⟩ := ih
-    · cases h
-    simp only [audit, hb, Bool.and_eq_true] at h
-    exact ⟨k, h.1⟩
-  | plain _ he ih =>
-    obtain ⟨_ | k, h⟩ := ih
-    · cases h
-    simp only [audit, he, Bool.and_eq_true] at h
-    exact ⟨k, h.1.2⟩
-  | callee _ hf _ ih =>
-    obtain ⟨_ | k, h⟩ := ih
-    · cases h
-    simp only [audit, hf, Bool.and_eq_true] at h
-    exact ⟨k, h.2.1.2⟩
-  | @resume _ _ _ _ _ _ _ _ fuel _ _ _ _ hf _ he ih =>
-    obtain ⟨_ | k, h⟩ := ih
-    · cases h
-    simp only [audit, hf, Bool.and_eq_true] at h
-    have step := h.2.2
-    split at step
-    · cases step
-    rename_i ev
-    have a := (evalIRProgBlocks_fuel_mono p solanaSyscallSem k _ (Nat.le_max_left k fuel)).1 _ _ _ _ _ _ _ ev
-    have b := (evalIRProgBlocks_fuel_mono p solanaSyscallSem fuel _ (Nat.le_max_right k fuel)).1 _ _ _ _ _ _ _ he
-    cases a.symm.trans b
-    exact ⟨k, step⟩
-  | @jump _ _ _ _ _ fuel _ _ _ _ _ _ hb he ht htb _ ih =>
-    obtain ⟨_ | k, h⟩ := ih
-    · cases h
-    simp only [audit, hb, Bool.and_eq_true] at h
-    have step := h.2
-    split at step
-    · cases step
-    rename_i ev
-    have a := (evalIRProgBlocks_fuel_mono p solanaSyscallSem k _ (Nat.le_max_left k fuel)).2 _ _ _ _ _ ev
-    have b := (evalIRProgBlocks_fuel_mono p solanaSyscallSem fuel _ (Nat.le_max_right k fuel)).2 _ _ _ _ _ he
-    cases a.symm.trans b
-    exact ⟨k, by simpa only [ht, htb] using step⟩
-
-open LowerReachSafety LowerSemantics LowerCertificate CertifiedEmission CertifiedElf OptimizeProofs
-
-private def fromEntry (p : Program) (x : Input) (fuel : Nat) (v : Ptr → Bool)
-    (enter : String → Ptr → Bool) : Bool :=
-  audit p v enter fuel p.entry (.block 0)
-    (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) x.hostState
+private theorem safe {A D allowed w ir s}
+    (live : Protects allowed A) (c : Clear D w) (stack : ∀ a, D a → backendPrivate a)
+    (ok : access allowed w ir s = true) : stmtAccessSafe A D ir s := by
+  obtain ⟨bytes, mirror⟩ := Bool.and_eq_true _ _ |>.mp ok
+  have all : ∀ a ∈ touched ir s, ¬ (if stmtIsStore s then A else D) a := by
+    intro a ha
+    have h := List.all_eq_true.mp bytes a ha
+    by_cases hs : stmtIsStore s = true
+    all_goals simp only [hs, ↓reduceIte, Bool.false_eq_true] at h ⊢
+    · exact live a h
+    · simp only [Bool.or_eq_true, decide_eq_true_eq, Std.HashSet.contains_iff_mem] at h
+      rcases h with outside | hw
+      · intro hd
+        have := stack a hd
+        unfold backendPrivate at this
+        omega
+      · exact c a hw
+  cases s
+  all_goals simp only [stmtAccessSafe, stmtIsStore, ↓reduceIte, Bool.false_eq_true,
+    stmtMemDisjointFromSpills, touched, List.mem_map, List.mem_range] at all ⊢
+  all_goals try trivial
+  all_goals try refine ⟨?_, beq_iff_eq.mp mirror⟩
+  all_goals exact fun k hk => all _ ⟨k, hk, rfl⟩
 
 private def outside (sp : Ptr) (fc : FuncCert) (a : Ptr) : Bool :=
-  decide ((a.toNat : Int) < (sp.toNat : Int) - fcTotal fc ∨
-    (sp.toNat : Int) - fcBase fc ≤ (a.toNat : Int))
+  decide (fcTotal fc ≤ sp.toNat ∧ fcTotal fc ≤ 4096 ∧
+    ((a.toNat : Int) < (sp.toNat : Int) - fcTotal fc ∨ (sp.toNat : Int) - fcBase fc ≤ (a.toNat : Int)))
 
-/-- Only spill slots of helpers actually invoked can invalidate a run. -/
-private def clean (p : Program) (x : Input) (fuel : Nat) (sp : Ptr) (fc : FuncCert) : Bool :=
-  decide (fcTotal fc ≤ 4096) && (decide (fcTotal fc ≤ fcBase fc) ||
-    fromEntry p x fuel (outside sp fc) (fun _ _ => true))
+private theorem outside_safe (sp : Ptr) (fc : FuncCert) :
+    Protects (outside sp fc) (inFrameSpill sp (fcBase fc) (fcTotal fc)) := by
+  intro a ha spill
+  obtain ⟨lo, size, out⟩ := of_decide_eq_true ha
+  obtain ⟨_, al, ah⟩ := inFrameSpill_bounds_gen lo sp.toNat_lt size spill
+  omega
 
-/-- Force at most one whole-run separation check per helper and depth, even in a loop. -/
-private def table (p : Program) (x : Input) (fuel : Nat) (hs : List FuncCert) (depth : Nat) :=
-  (List.range (depth + 1)).map fun d =>
-    let sp := x.initStackSp + 4096 * UInt64.ofNat d
-    (sp, hs.map fun hc => (hc.func.name, Thunk.mk fun _ => clean p x fuel sp hc))
+private def enter (allowed : Ptr → Bool) (hs : List FuncCert) (name : String) (sp a : Ptr) : Bool :=
+  allowed a && hs.all fun hc => hc.func.name != name || outside sp hc a
 
-private def enterFrame (rows : List (Ptr × List (String × Thunk Bool))) (name : String) (sp : Ptr) : Bool :=
-  rows.any fun row => row.1 == sp && row.2.all fun hc => hc.1 != name || hc.2.get
+private theorem enter_safe {v hs name sp hc a} (hm : hc ∈ hs) (hn : hc.func.name = name)
+    (ok : enter v hs name sp a = true) : ¬ inFrameSpill sp (fcBase hc) (fcTotal hc) a := by
+  have current := List.all_eq_true.mp ((Bool.and_eq_true _ _).mp ok).2 _ hm
+  exact outside_safe _ _ a (by simpa only [hn, bne_self_eq_false, Bool.false_or] using current)
+
+/-- Enter and leave a helper with caller bytes only. Deeper spill slots may be dirty again. -/
+private def carry (d : Nat) (allowed : Ptr → Bool) (w : Written) : Written :=
+  w.filter fun a => allowed a && decide (d < 64 ∧ a.toNat < (sbpfInitStackSp + 4096 * UInt64.ofNat d).toNat)
+
+private abbrev Below (x : Input) (hs : List FuncCert) :=
+  ∀ d, d < 64 → ∀ a : Ptr, a.toNat < (sbpfInitStackSp + 4096 * UInt64.ofNat d).toNat → ¬ LaterSpills x hs d a
+
+private theorem carry_mem {x hs d allowed w a} (geom : Below x hs) (ha : a ∈ carry d allowed w) :
+    a ∈ w ∧ allowed a = true ∧ ¬ LaterSpills x hs d a := by
+  obtain ⟨h, ok⟩ := Std.HashSet.mem_filter.mp ha
+  simp only [Std.HashSet.get_eq, Bool.and_eq_true, decide_eq_true_eq] at ok
+  exact ⟨h, ok.1, geom d ok.2.1 a ok.2.2⟩
+
+/-- Follow the operational reachability rules. The production evaluator supplies the state
+    at each return and block terminator. The monitor tracks only stack visibility. -/
+private def audit (p : Program) (hs : List FuncCert) :
+    Nat → Nat → (Ptr → Bool) → Written → Func → Location → IRState → Host → Option Written
+  | 0, _, _, _, _, _, _, _ => none
+  | n+1, d, allowed, w, f, .block bid, ir, env => do
+    let b ← findBlock? f.blocks.toList bid
+    let w' ← audit p hs n d allowed w f (.stmts b.stmts.toList) ir env
+    let (ir', env') ← evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem n b.stmts.toList ir env
+    match evalIRTerm b.term ir' with
+    | .ret _ => some w'
+    | .trap => none
+    | .jump tgt args =>
+      let tb ← findBlock? f.blocks.toList tgt
+      audit p hs n d allowed w' f (.block tgt) (bindBlockParams tb.params args ir') env'
+  | _+1, _, _, w, _, .stmts [], _, _ => some w
+  | n+1, d, allowed, w, f, .stmts (s :: ss), ir, env =>
+    if access allowed w ir s then
+      match evalIRStmt s ir with
+      | some ir' => audit p hs n d allowed (mark w ir s) f (.stmts ss) ir' env
+      | none => match s with
+        | .call dst name args => do
+          let hf ← findHelper? p.helpers.toList name
+          let init := initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+            ir.rodataBase ir.rodataBytes
+          let next := enter allowed hs hf.name (ir.stackPtr + 4096)
+          let wc ← audit p hs n (d+1) next (carry d next w) hf (.block 0) init env
+          let .halted rv mem' env' := evalIRProgBlocks p solanaSyscallSem hf n 0 init env | none
+          audit p hs n d allowed (carry d allowed wc) f (.stmts ss) (retState ir dst rv mem') env'
+        | _ => none
+    else none
+
+private theorem same_call {p hf ir env n m r1 r2 mem1 mem2 e1 e2}
+    (a : evalIRProgBlocks p solanaSyscallSem hf n 0 ir env = .halted r1 mem1 e1)
+    (b : evalIRProgBlocks p solanaSyscallSem hf m 0 ir env = .halted r2 mem2 e2) :
+    r1 = r2 ∧ mem1 = mem2 ∧ e1 = e2 := by
+  have x := (evalIRProgBlocks_fuel_mono p solanaSyscallSem n _ (Nat.le_max_left n m)).1 _ _ _ _ _ _ _ a
+  have y := (evalIRProgBlocks_fuel_mono p solanaSyscallSem m _ (Nat.le_max_right n m)).1 _ _ _ _ _ _ _ b
+  exact IRProgOutcome.halted.inj (x.symm.trans y)
+
+private theorem same_body {p ir env n m ss ir1 ir2 e1 e2}
+    (a : evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem n ss ir env = some (ir1, e1))
+    (b : evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem m ss ir env = some (ir2, e2)) :
+    ir1 = ir2 ∧ e1 = e2 := by
+  have x := (evalIRProgBlocks_fuel_mono p solanaSyscallSem n _ (Nat.le_max_left n m)).2 _ _ _ _ _ a
+  have y := (evalIRProgBlocks_fuel_mono p solanaSyscallSem m _ (Nat.le_max_right n m)).2 _ _ _ _ _ b
+  exact Prod.mk.inj (Option.some.inj (x.symm.trans y))
+
+private theorem call_parts {p hs n d v w f dst name args ss ir env z hf}
+    (find : findHelper? p.helpers.toList name = some hf)
+    (ok : audit p hs (n+1) d v w f (.stmts (.call dst name args :: ss)) ir env = some z) :
+    let next := enter v hs hf.name (ir.stackPtr + 4096)
+    let init := initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+      ir.rodataBase ir.rodataBytes
+    ∃ wc rv mem e, audit p hs n (d+1) next (carry d next w) hf (.block 0) init env = some wc ∧
+      evalIRProgBlocks p solanaSyscallSem hf n 0 init env = .halted rv mem e ∧
+      audit p hs n d v (carry d v wc) f (.stmts ss) (retState ir dst rv mem) e = some z := by
+  simp only [audit, access, touched, List.all_nil, Bool.and_self, ↓reduceIte, evalIRStmt, find,
+    Bind.bind, Option.bind_some] at ok
+  obtain ⟨wc, hc, tail⟩ := Option.bind_eq_some_iff.mp ok
+  split at tail
+  · exact ⟨wc, _, _, _, hc, by assumption, tail⟩
+  · cases tail
+
+private theorem plain_parts {p hs n d v w f s ss ir env z next}
+    (step : evalIRStmt s ir = some next)
+    (ok : audit p hs (n+1) d v w f (.stmts (s :: ss)) ir env = some z) :
+    audit p hs n d v (mark w ir s) f (.stmts ss) next env = some z := by
+  simp only [audit, step] at ok
+  split at ok
+  · exact ok
+  · cases ok
+
+private theorem block_parts {p hs n d v w f bid ir env z b}
+    (find : findBlock? f.blocks.toList bid = some b)
+    (ok : audit p hs (n+1) d v w f (.block bid) ir env = some z) :
+    ∃ wc ir' e, audit p hs n d v w f (.stmts b.stmts.toList) ir env = some wc ∧
+      evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem n b.stmts.toList ir env = some (ir', e) ∧
+      (match evalIRTerm b.term ir' with
+       | .ret _ => some wc
+       | .trap => none
+       | .jump tgt args => (findBlock? f.blocks.toList tgt).bind fun tb =>
+          audit p hs n d v wc f (.block tgt) (bindBlockParams tb.params args ir') e) = some z := by
+  simp only [audit, find,
+    Bind.bind, Option.bind_some] at ok
+  obtain ⟨wc, hc, rest⟩ := Option.bind_eq_some_iff.mp ok
+  obtain ⟨⟨ir', e⟩, he, tail⟩ := Option.bind_eq_some_iff.mp rest
+  exact ⟨wc, ir', e, hc, he, tail⟩
+
+/-- The checked output underapproximates the bytes clean after an actual execution.
+    Its fuel need not be the fuel in a ReachD derivation. -/
+private def Post (p : Program) (hs : List FuncCert) (x : Input) (d : Nat)
+    (f : Func) (ir : IRState) (env : Host) (D : Ptr → Prop) (z : Written) : Location → Prop
+  | .block bid => ∀ m rv mem e, evalIRProgBlocks p solanaSyscallSem f m bid ir env = .halted rv mem e →
+      Clear (evalIRBlocksDirty p hs x f m d bid ir env D) z
+  | .stmts ss => ∀ m D' ir' e,
+      evalIRStmtsDirtyWith (fun p hs x hf d' => evalIRBlocksDirty p hs x hf m d')
+        p hs x m d ss ir env D = some (D', ir', e) → Clear D' z
+
+private theorem carry_clear {x hs D w} (geom : Below x hs) (c : Clear D w) (d : Nat) (v : Ptr → Bool) :
+    Clear (fun a => D a ∨ LaterSpills x hs d a) (carry d v w) := by
+  intro a ha
+  obtain ⟨hw, _, later⟩ := carry_mem geom ha
+  exact not_or.mpr ⟨c a hw, later⟩
+
+private theorem post {x hs p n d v w f loc ir env z D} (geom : Below x hs)
+    (c : Clear D w) (ok : audit p hs n d v w f loc ir env = some z) :
+    Post p hs x d f ir env D z loc := by
+  induction n generalizing d v w f loc ir env z D with
+  | zero => cases ok
+  | succ n ih =>
+    cases loc with
+    | block bid =>
+      intro m rv mem e run
+      cases m with
+      | zero => simp [evalIRProgBlocks] at run
+      | succ m =>
+        unfold evalIRProgBlocks at run
+        split at run
+        · contradiction
+        rename_i b hb
+        split at run
+        · contradiction
+        rename_i ir' e' body
+        obtain ⟨wc, _, _, checked, ev, term⟩ := block_parts hb ok
+        obtain ⟨rfl, rfl⟩ := same_body ev body
+        obtain ⟨D', he⟩ := evalIRStmtsDirty_of_eval (hs := hs) (x := x) (depth := d) (D := D) body
+        have cleared := ih c checked m D' _ _ he
+        simp only [evalIRBlocksDirty, hb, he]
+        split at run
+        · rename_i ht
+          rw [ht] at term ⊢
+          cases term
+          exact cleared
+        · contradiction
+        · rename_i tgt args ht
+          split at run
+          · contradiction
+          rename_i tb htb
+          split at run
+          · rename_i sz
+            simp only [ht, htb, sz, ↓reduceIte, Option.bind_some] at term ⊢
+            exact ih cleared term m rv mem e run
+          · contradiction
+    | stmts ss =>
+      intro m D' ir' e run
+      cases ss with
+      | nil =>
+        cases run
+        cases ok
+        exact c
+      | cons s rest =>
+        cases s with
+        | syscall => simp [audit, access, touched, evalIRStmt] at ok
+        | call dst name args =>
+          dsimp only [evalIRStmtsDirtyWith] at run
+          split at run
+          · contradiction
+          rename_i hf hfnd
+          split at run
+          case isFalse => contradiction
+          split at run
+          · contradiction
+          rename_i rv mem e' exec
+          obtain ⟨wc, _, _, _, checked, ev, tail⟩ := call_parts hfnd ok
+          obtain ⟨rfl, rfl, rfl⟩ := same_call ev exec
+          have cleared := ih (carry_clear geom c _ _) checked m _ _ _ exec
+          apply ih _ tail m D' ir' e run
+          exact fun a ha => cleared a (carry_mem geom ha).1
+        | _ =>
+          obtain ⟨_, step, rest⟩ := evalIRStmtsDirtyWith_plain_some
+            (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) run
+          exact ih (mark_clear c _ _) (plain_parts step ok) m D' ir' e rest
+
+private theorem resume {p hs x fc d saved D ir env f v w n dst name args ss hf fuel rv mem e z}
+    (geom : Below x hs) (live : Protects v (ActiveAndSaved fc ir.stackPtr saved)) (c : Clear D w)
+    (find : findHelper? p.helpers.toList name = some hf)
+    (exec : evalIRProgBlocks p solanaSyscallSem hf fuel 0
+      (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+        ir.rodataBase ir.rodataBytes) env = .halted rv mem e)
+    (ok : audit p hs (n+1) d v w f (.stmts (.call dst name args :: ss)) ir env = some z) :
+    ∃ wc, Protects v (ActiveAndSaved fc (retState ir dst rv mem).stackPtr saved) ∧
+      Clear (callNextDirty p hs x fc d saved D ir env hf args fuel) wc ∧
+      audit p hs n d v wc f (.stmts ss) (retState ir dst rv mem) e = some z := by
+  obtain ⟨wc, _, _, _, checked, ev, tail⟩ := call_parts find ok
+  obtain ⟨rfl, rfl, rfl⟩ := same_call ev exec
+  have clear := post geom (carry_clear geom c _ _) checked fuel _ _ _ exec
+  refine ⟨_, ?_, ?_, tail⟩
+  · cases dst
+    all_goals exact live
+  intro a ha bad
+  obtain ⟨hw, allowed, later⟩ := carry_mem geom ha
+  rcases bad with h | ⟨_, h⟩ | h
+  · exact clear a hw h
+  · exact live a allowed h
+  · exact later h
+
+private theorem body_clear {x hs p fc d saved D ss ir env D' ir' e f n v w z}
+    (geom : Below x hs) (live : Protects v (ActiveAndSaved fc ir.stackPtr saved)) (c : Clear D w)
+    (ok : audit p hs n d v w f (.stmts ss) ir env = some z)
+    (steps : StmtStepsD p hs x fc d saved D ss ir env D' ir' e) : Clear D' z := by
+  induction steps generalizing n w with
+  | nil =>
+    cases n
+    · cases ok
+    cases ok
+    exact c
+  | plain he _ ih =>
+    cases n
+    · cases ok
+    exact ih (by rw [evalIRStmt_sp _ _ _ he]
+                 exact live) (mark_clear c _ _) (plain_parts he ok)
+  | syscall =>
+    cases n
+    · cases ok
+    simp [audit, access, touched, evalIRStmt] at ok
+  | resume find _ exec _ ih =>
+    cases n
+    · cases ok
+    obtain ⟨_, live', c', tail⟩ := resume geom live c find exec ok
+    exact ih live' c' tail
+
+private def root (p : Program) (x : Input) (ec : FuncCert) (hs : List FuncCert) (fuel : Nat) :=
+  audit p hs fuel 0 (outside x.initStackSp ec) ∅ p.entry (.block 0)
+    (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) x.hostState
+
+private theorem reachable {p x ec hs fuel out f fc d saved D loc ir env} (geom : Below x hs)
+    (ok : root p x ec hs fuel = some out) (hr : ReachD p ec hs x f fc d saved D loc ir env) :
+    ∃ n v w z, Protects v (ActiveAndSaved fc ir.stackPtr saved) ∧ Clear D w ∧
+      audit p hs n d v w f loc ir env = some z := by
+  induction hr with
+  | entry =>
+    refine ⟨_, _, _, _, ?_, ?_, ok⟩
+    · simp only [initFuncIRState, LowerProofs.bindParallelVals_stackPtr]
+      intro a allowed bad
+      rcases bad with spill | ⟨_, absurdMem, _⟩
+      · exact outside_safe _ _ a allowed spill
+      · cases absurdMem
+    · simp [Clear]
+  | body _ hb ih =>
+    obtain ⟨_ | n, v, w, _, live, c, h⟩ := ih
+    · cases h
+    obtain ⟨_, _, _, body, _⟩ := block_parts hb h
+    exact ⟨_, _, _, _, live, c, body⟩
+  | plain _ he ih =>
+    obtain ⟨_ | n, v, w, _, live, c, h⟩ := ih
+    · cases h
+    refine ⟨_, _, _, _, ?_, mark_clear c _ _, plain_parts he h⟩
+    rw [evalIRStmt_sp _ _ _ he]
+    exact live
+  | syscall _ _ ih =>
+    obtain ⟨_ | n, _, _, _, _, _, h⟩ := ih
+    · cases h
+    simp [audit, access, touched, evalIRStmt] at h
+  | callee _ hf _ hm hn ih =>
+    obtain ⟨_ | n, v, w, _, live, c, h⟩ := ih
+    · cases h
+    obtain ⟨_, _, _, _, checked, _⟩ := call_parts hf h
+    refine ⟨_, _, _, _, ?_, ?_, checked⟩
+    · simp only [initFuncIRState, LowerProofs.bindParallelVals_stackPtr]
+      intro a ha bad
+      have old := ((Bool.and_eq_true _ _).mp ha).1
+      rcases bad with spill | ⟨fr, hfr, spill⟩
+      · exact enter_safe hm hn ha spill
+      rcases List.mem_cons.mp hfr with rfl | mem
+      · exact live a old (.inl spill)
+      · exact live a old (.inr ⟨fr, mem, spill⟩)
+    · intro a ha bad
+      obtain ⟨hw, allowed, _⟩ := carry_mem geom ha
+      exact bad.elim (c a hw) (enter_safe hm hn allowed)
+  | resume _ find _ exec ih =>
+    obtain ⟨_ | n, _, _, _, live, c, h⟩ := ih
+    · cases h
+    obtain ⟨_, live', c', tail⟩ := resume geom live c find exec h
+    exact ⟨_, _, _, _, live', c', tail⟩
+  | jump _ hb steps ht htb _ ih =>
+    obtain ⟨_ | n, _, _, _, live, c, h⟩ := ih
+    · cases h
+    obtain ⟨_, _, _, body, ev, term⟩ := block_parts hb h
+    obtain ⟨_, ev'⟩ := steps.toEval
+    obtain ⟨rfl, rfl⟩ := same_body ev ev'
+    simp only [ht, htb, Option.bind_some] at term
+    refine ⟨_, _, _, _, ?_, body_clear geom live c body steps, term⟩
+    simpa only [LowerProofs.bindBlockParams, LowerProofs.bindParallelVals_stackPtr, steps.stackPtr_eq] using live
 
 /-- Only bytes of reached spill slots can be private. Reachability uses no assumptions
     about the input's private-region annotation. -/
@@ -143,62 +405,14 @@ def check (p : Program) (layout : FrameLayoutCert) (ec : FuncCert) (hs : List Fu
   x.initStackSp == sbpfInitStackSp && x.ptr == ACC_MEM_LO &&
     checkFrameLayout layout p && checkCertFrames layout ec hs && hasNoSyscalls p &&
     ((List.range p.rodata.size).all fun k => x.initMem (x.rodataBase + UInt64.ofNat k) == rodataByte p.rodata k) &&
-    clean p x fuel x.initStackSp ec &&
-    fromEntry p x fuel (fun _ => true) (enterFrame (table p x fuel hs layout.maxDepth))
-
-private theorem reach_clean {p x fuel ec hs depth f fc d saved loc ir env}
-    (sys : hasNoSyscalls p = true) (entry : clean p x fuel x.initStackSp ec = true)
-    (root : fromEntry p x fuel (fun _ => true) (enterFrame (table p x fuel hs depth)) = true)
-    (hr : Reach p ec hs x f fc d saved loc ir env) :
-    clean p x fuel (x.initStackSp + 4096 * UInt64.ofNat d) fc = true := by
-  induction hr with
-  | entry => simpa using entry
-  | body _ _ ih | plain _ _ ih | syscall _ _ ih | resume _ _ _ _ ih | jump _ _ _ _ _ _ ih => exact ih
-  | callee hr hf _ hmem hname _ =>
-    obtain ⟨_ | n, good⟩ := audit_reachable sys root (reach_to_irReach hr)
-    · cases good
-    simp only [audit, hf, Bool.and_eq_true] at good
-    obtain ⟨_, hrw, ok⟩ := List.any_eq_true.mp good.2.1.1
-    obtain ⟨d, _, rfl⟩ := List.mem_map.mp hrw
-    simp only [Bool.and_eq_true, beq_iff_eq, List.all_map, List.all_eq_true] at ok
-    have active := ok.2 _ hmem
-    simpa [Thunk.get, hname, ok.1, reach_stackPtr hr, stackPtr_step] using active
-
-private theorem reach_disjoint {p x fuel ec hs depth f s ss ir env}
-    (sys : hasNoSyscalls p = true) (entry : clean p x fuel x.initStackSp ec = true)
-    (root : fromEntry p x fuel (fun _ => true) (enterFrame (table p x fuel hs depth)) = true)
-    (hr : IRReach p x f (.stmts (s :: ss)) ir env) :
-    stmtMemDisjointFromSpills (hidden p x ec hs) ir s := by
-  have atStmt : ∀ v enter, fromEntry p x fuel v enter = true → access v ir s = true := by
-    intro v enter h
-    obtain ⟨_ | n, good⟩ := audit_reachable sys h hr
-    · cases good
-    simp only [audit, Bool.and_eq_true] at good
-    exact good.1.1
-  have all : ∀ a, hidden p x ec hs a → ∃ v, access v ir s = true ∧ v a = false := by
-    rintro a ⟨_, reg, _, fc, _, _, _, ir', _, reached, lo, spill⟩
-    have hc := reach_clean (x := {x with privateRegion := reg}) sys entry root reached
-    rw [← reach_stackPtr reached] at hc
-    simp only [clean, Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true] at hc
-    obtain ⟨lt, al, ah⟩ := inFrameSpill_bounds_gen lo ir'.stackPtr.toNat_lt hc.1 spill
-    exact ⟨_, atStmt _ _ (hc.2.resolve_left (Nat.not_le.mpr lt)),
-      by simp [outside, show ¬ (_ ∨ _) from not_or.mpr ⟨Int.not_lt.mpr al, Int.not_le.mpr ah⟩]⟩
-  have h := atStmt _ _ root
-  cases s
-  all_goals simp only [access, stmtMemDisjointFromSpills, List.all_eq_true, List.mem_range,
-    Bool.and_eq_true, beq_iff_eq] at all h ⊢
-  all_goals try trivial
-  all_goals try refine ⟨?_, h.2⟩
-  all_goals intro k hk ha
-  all_goals obtain ⟨v, hv, bad⟩ := all _ ha
-  all_goals first | exact Bool.noConfusion (bad.symm.trans (hv k hk))
-                  | exact Bool.noConfusion (bad.symm.trans (hv.1 k hk))
+    (root p x ec hs fuel).isSome
 
 private theorem check_sound {p layout ec hs fuel x} (h : check p layout ec hs fuel x = true)
     (priv : x.privateRegion = hidden p x ec hs) :
     RuntimeAdmissibility p ec hs x := by
-  simp only [check, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨sp, ptr⟩, frame⟩, certs⟩, sys⟩, mirror⟩, entry⟩, root⟩ := h
+  simp only [check, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range,
+    Option.isSome_iff_exists] at h
+  obtain ⟨⟨⟨⟨⟨⟨sp, ptr⟩, frame⟩, certs⟩, sys⟩, mirror⟩, out, checked⟩ := h
   obtain ⟨depth, size, _⟩ := checkFrameLayout_parts frame
   have b := sbpfInitStackSp_frame_bounds size depth
   rw [← sp] at b
@@ -206,17 +420,35 @@ private theorem check_sound {p layout ec hs fuel x} (h : check p layout ec hs fu
     simp only [checkCertFrames, Bool.and_eq_true, decide_eq_true_eq] at certs
     exact certs.1
   have hmin : 4096 ≤ x.initStackSp.toNat := sp ▸ (by decide : 4096 ≤ sbpfInitStackSp.toNat)
-  refine RuntimeAdmissibility.ofGlobal (sp ▸ sbpfInitStackSp_geometry.2.2)
-    (by omega) (by omega) hmin (ptr ▸ Nat.le_refl _)
-    (fun a ha hp => backendPrivate_account_visible a ha (show hidden p x ec hs a from priv ▸ hp).1) mirror ?_
-    (fun _ _ _ _ _ _ _ _ hr => priv ▸ reach_disjoint sys entry root (reach_to_irReach hr))
-    (fun _ _ _ _ _ _ _ _ _ _ hr => noSyscalls_unreachable sys (reach_to_irReach hr))
-  intro f fc d saved loc ir env hr
-  obtain ⟨nw, lo, hi, back, sep⟩ := reach_frame_disjoint frame certs b.1 b.2 hr
-  refine ⟨reach_stackPtr hr, Nat.lt_of_le_of_lt (reach_depth_bound frame hr) depth, nw, lo, hi, ?_, sep⟩
-  intro a ha
-  rw [priv]
-  exact ⟨back a ha, _, _, _, _, _, _, _, _, hr, by omega, ha⟩
+  have geom : Below x hs := by
+    intro d hd
+    have nw : x.initStackSp.toNat + 4096 * LeanSVM.Compiler.maxCallDepth < 2^64 := by
+      rw [sp]
+      decide
+    exact laterSpills_ge_caller size certs nw (by rw [sp]) hd
+  have frames : FrameSafe p ec hs x := by
+    intro f fc d saved loc ir env hr
+    obtain ⟨nw, lo, hi, back, sep⟩ := reach_frame_disjoint frame certs b.1 b.2 hr
+    refine ⟨reach_stackPtr hr, Nat.lt_of_le_of_lt (reach_depth_bound frame hr) depth, nw, lo, hi, ?_, sep⟩
+    intro a ha
+    rw [priv]
+    exact ⟨back a ha, _, _, _, _, _, _, _, _, hr, by omega, ha⟩
+  refine ⟨sp ▸ sbpfInitStackSp_geometry.2.2, by omega, by omega, hmin, ptr ▸ Nat.le_refl _,
+    fun a ha hp => backendPrivate_account_visible a ha (show hidden p x ec hs a from priv ▸ hp).1,
+    mirror, frames, ?_, ?_⟩
+  · intro f fc d saved D s ss ir env hr
+    obtain ⟨_ | n, _, _, _, live, c, ok⟩ := reachable geom checked hr
+    · cases ok
+    have sub := ReachD.dirty_subset_private
+      (fun _ _ _ _ _ _ _ hr' => (frames _ _ _ _ _ _ _ hr').2.2.2.2.2.1) hr
+    rw [priv] at sub
+    apply safe live c (fun a ha => (sub a ha).1)
+    unfold audit at ok
+    split at ok
+    · assumption
+    · cases ok
+  · intro f fc d saved dst sym args ss D ir env hr
+    exact (noSyscalls_unreachable sys (reach_to_irReach hr.toReach)).elim
 
 /-- A successful result is a checked run of the extracted source plus a check of every
     optimized IR memory access on the same input. -/
@@ -247,6 +479,15 @@ theorem replay_sound {elf ctx p oc layout ec hs size fuel x y}
   exact ⟨image, mono, w, halt, fun _ load => load _ _ _ _ _ image labels base halt,
     rc.trans eq.1, host.trans (congrArg observeHost eq.2.1),
     fun a ha => (mem a ha).trans (eq.2.2 a (adm.account_visible a ha))⟩
+
+-- A sibling dirties an eight-byte slot. The next helper delegates initialization
+-- of that slot to a callee. A partial write cannot justify reading all eight bytes.
+#guard
+  let accepts := fun p => check p calleeInitFrameCert calleeInitEntryCert calleeInitHelperCerts 16
+    (ReplayInput.ofBytes .empty)
+  let narrow := calleeInitProg.helpers.modify 1 fun f =>
+    {f with blocks := f.blocks.modify 0 fun b => {b with stmts := b.stmts.set! 1 (.store .b4 20 0 21)}}
+  accepts calleeInitProg && !accepts {calleeInitProg with helpers := narrow}
 
 end LeanSVM.Compiler.ReplaySpills
 open Lean Elab Command in

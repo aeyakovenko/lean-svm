@@ -1323,7 +1323,7 @@ private theorem calleeInit_written_sound {D : Ptr → Prop} {callerSp calleeSp :
   calleeInit_written_below_sound hCalSp (fun _ hLt hSpill => by
     obtain ⟨_, hSpLo, _⟩ := inFrameSpill_bounds_gen (by omega) hCalHi hTot hSpill
     omega) hW hInitOk
-private theorem laterSpills_ge_caller {fcert : FrameLayoutCert} {ec : FuncCert}
+theorem laterSpills_ge_caller {fcert : FrameLayoutCert} {ec : FuncCert}
     {hs : List FuncCert} {x : Input} {d : Nat} {callerSp : UInt64}
     (hMaxF : fcert.maxFrameBytes ≤ 4096) (hCert : checkCertFrames fcert ec hs = true)
     (hNoWrap : x.initStackSp.toNat + 4096 * maxCallDepth < 2 ^ 64)
@@ -1414,7 +1414,7 @@ private theorem evalIRStmtsDirtyWith_plain {eb p hs x fuel d s rest ir env D}
   all_goals try exact absurd rfl (hNS _ _ _)
   all_goals try exact absurd rfl (hNC _ _ _)
   all_goals rfl
-private theorem evalIRStmtsDirtyWith_plain_some {eb p hs x fuel d s rest ir env D D' ir' env'}
+theorem evalIRStmtsDirtyWith_plain_some {eb p hs x fuel d s rest ir env D D' ir' env'}
     (hNS : ∀ d0 sym0 a0, s ≠ .syscall d0 sym0 a0) (hNC : ∀ d0 l0 a0, s ≠ .call d0 l0 a0)
     (hEv : ProgramEndToEnd.evalIRStmtsDirtyWith eb p hs x fuel d (s :: rest) ir env D = some (D', ir', env')) :
     ∃ ir1, evalIRStmt s ir = some ir1 ∧

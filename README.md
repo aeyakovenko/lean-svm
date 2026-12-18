@@ -223,8 +223,10 @@ bounds from the actual Mono steps and proves agreement with optimized IR.
 [`ReplaySpills.replay_sound`](LeanSVM/Compiler/ReplaySpills.lean) checks every reached
 spill interval, the machine certificate, label uniqueness, and the exact ELF. Acceptance
 proves the extracted Mono program and the certified sBPF instructions both halt with
-equal return codes, observable host state and account bytes for this input. Spill checking
-is conservative and can reject safe stack reuse between sibling calls.
+equal return codes, observable host state and account bytes for this input. Stores must
+avoid the current and saved spill slots. Stack reads require a write to each byte,
+including when a helper initializes its caller's buffer after another helper used
+the same addresses for spills.
 
 Execution by an external loader depends on `LoaderAgreement`. Source extraction,
 input serialization, permissions and transaction rollback are outside this check.
