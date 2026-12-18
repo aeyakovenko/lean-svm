@@ -1,3 +1,5 @@
+import LeanSVM.Verify.CpiCallerTransport
+import LeanSVM.Verify.SplTransport
 import LeanSVM.Verify.CpiInvokeAuto
 import LeanSVM.Verify.TxBuilderAuto
 import LeanSVM.Verify.TxCommitFrame
@@ -174,15 +176,9 @@ theorem data_headers (valid : ValidSerializedInput s input specs width)
   rintro x hx ⟨_, _, r, hw⟩
   exact header_avoids valid hj nd r x hx hw
 
-/-- The boundary check on return from a nested CPI uses the refreshed memory.
-Serialization gives the length bound for every non-duplicate baseline slot. -/
-theorem refreshed_valid (valid : ValidSerializedInput s ACC_MEM_LO specs width)
-    (frame : MemStackOr s v (DataByte ACC_MEM_LO specs)) (base : v.cpiBaselineMem = some v.mem)
-    (pid : List UInt8) :
-    cpiDirectDiffValid (v.cpiBaselineMem.getD s.mem) v.mem pid (cpiBaselineSlotsOf specs) = true := by
-  rw [base, Option.getD_some]
-  apply cpiDirectDiffValid_refl
-  intro sl h
+private theorem baseline_index {sl : Ptr × Bool} (h : sl ∈ cpiBaselineSlotsOf specs) :
+    ∃ j, ∃ lt : j < specs.length, specs[j].isDup = false ∧
+      sl = (accPtr ACC_MEM_LO specs j, specs[j].isWritable != 0) := by
   obtain ⟨⟨spec, i⟩, mem, eq⟩ := List.mem_filterMap.mp h
   obtain ⟨j, hj, pair⟩ := List.mem_iff_getElem.mp mem
   have lt : j < specs.length := by simpa using hj
@@ -195,6 +191,18 @@ theorem refreshed_valid (valid : ValidSerializedInput s ACC_MEM_LO specs width)
     simp [dup] at eq
   simp [real] at eq
   subst sl
+  exact ⟨j, lt, real, rfl⟩
+
+/-- The boundary check on return from a nested CPI uses the refreshed memory.
+Serialization gives the length bound for every non-duplicate baseline slot. -/
+theorem refreshed_valid (valid : ValidSerializedInput s ACC_MEM_LO specs width)
+    (frame : MemStackOr s v (DataByte ACC_MEM_LO specs)) (base : v.cpiBaselineMem = some v.mem)
+    (pid : List UInt8) :
+    cpiDirectDiffValid (v.cpiBaselineMem.getD s.mem) v.mem pid (cpiBaselineSlotsOf specs) = true := by
+  rw [base, Option.getD_some]
+  apply cpiDirectDiffValid_refl
+  intro sl h
+  obtain ⟨j, lt, real, rfl⟩ := baseline_index h
   have shape := valid.slotsValid j lt
   simp only [ValidAccSlot, real, Bool.false_eq_true, ↓reduceIte] at shape
   obtain ⟨_, _, _, _, _, _, _, len, fit⟩ := shape
@@ -220,6 +228,175 @@ theorem byte_of_read_eq {m m' : UInt64 → UInt8} {p q : Ptr} {n i : Nat}
       exact ih same.2 (by omega)
 
 variable {resolved : List CpiAccountInfo}
+
+variable {dirty : List Nat}
+section Owned
+local notation "addr" => accPtr ACC_MEM_LO specs
+
+variable (s specs) in
+/-- A byte in the original data of a writable slot owned by the executing program. -/
+def OwnedData (dirty : List Nat) (x : Ptr) : Prop :=
+  ∃ j, ∃ lt : j < specs.length, specs[j].isDup = false ∧ j ∈ dirty ∧
+    inSpan (AccountView.dataPtr (addr j)) (s.readU64 (addr j + ABI.accDataLenOffset)) x ∧
+    s.readU8 (addr j + ABI.accIsWritableOffset) ≠ 0 ∧ pubkeyToBytes (accOwner s (addr j)) = s.callerProgramId
+
+theorem OwnedData.word (valid : ValidSerializedInput s ACC_MEM_LO specs width)
+    {j : Nat} (hj : j < specs.length) (nd : specs[j].isDup = false) (mem : j ∈ dirty)
+    (wr : s.readU8 (addr j + ABI.accIsWritableOffset) ≠ 0)
+    (own : pubkeyToBytes (accOwner s (addr j)) = s.callerProgramId)
+    {off : Ptr} (fit : off.toNat + 8 ≤ (s.readU64 (addr j + ABI.accDataLenOffset)).toNat) :
+    ∀ x, inSpan (AccountView.dataPtr (addr j) + off) 8 x → OwnedData s specs dirty x := by
+  have hi := (record valid hj nd (UInt64.le_refl _)).span.2
+  exact fun _ hx => ⟨j, hj, nd, mem, inSpan_sub_offset (by omega) fit hx, wr, own⟩
+
+theorem OwnedData.data (valid : ValidSerializedInput s ACC_MEM_LO specs width)
+    {x : Ptr} (h : OwnedData s specs dirty x) : DataByte ACC_MEM_LO specs x :=
+  let ⟨j, hj, nd, _, hit, _⟩ := h
+  ⟨j, _, record valid hj nd (UInt64.le_refl _), hit⟩
+
+theorem OwnedData.notHeader (valid : ValidSerializedInput s ACC_MEM_LO specs width)
+    (x : Ptr) (h : OwnedData s specs dirty x) : ¬ CpiCallerFrame.CallerHeaderByte ACC_MEM_LO specs x := by
+  obtain ⟨j, hj, nd, _, hit, _⟩ := h
+  have shape := valid.slotsValid j hj
+  simp only [ValidAccSlot, nd, Bool.false_eq_true, ↓reduceIte] at shape
+  obtain ⟨_, _, _, _, _, _, _, len, _⟩ := shape
+  refine CpiCallerFrame.CallerHeaderByte.not_body valid hj nd (.inr ?_)
+  have hi := (slot_bounds valid hj nd).1.2
+  unfold inSpan at hit
+  rw [dataPtr_toNat_of_lt (by omega), len] at hit
+  exact ⟨hit.1, Nat.lt_of_lt_of_le hit.2 (Nat.le_add_right ..)⟩
+
+theorem clean_window (valid : ValidSerializedInput s ACC_MEM_LO specs width)
+    (frame : MemStackOr s v (OwnedData s specs dirty)) {j : Nat} (hj : j < specs.length)
+    (nd : specs[j].isDup = false) (clean : j ∉ dirty) {n : Ptr}
+    (fit : n.toNat ≤ 88 + (s.readU64 (addr j + ABI.accDataLenOffset)).toNat) : AccMemUnchanged v s (addr j) n := by
+  obtain ⟨span, le⟩ := slot_bounds valid hj nd
+  have r : Region ACC_MEM_LO specs j (addr j) n :=
+    ⟨hj, span.mono fit, Nat.le_refl _, Nat.add_le_add_left (Nat.le_trans fit le) _⟩
+  intro q hit
+  refine (frame.accMemUnchanged r.span ?_ q hit).symm
+  rintro x hx ⟨k, hk, ndk, mem, hw, _⟩
+  exact Avoids.span (r.disjoint (record valid hk ndk (UInt64.le_refl _)) valid
+    (fun e => clean (e ▸ mem))) x hx hw
+
+private theorem range_check {a n : Ptr} (span : SpanValid a n) (same : AccMemUnchanged s v a n) :
+    memEqRangeBool s.mem v.mem a n.toNat = true := by
+  apply (memEqRangeBool_eq_true_iff ..).mpr
+  intro i hi
+  apply same
+  have := span.2
+  have small := Nat.lt_of_lt_of_le hi (Nat.le_add_left n.toNat a.toNat)
+  have fit : (UInt64.ofNat i).toNat = i := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (Nat.lt_trans small this)]
+  unfold inSpan
+  rw [u64_add_toNat_noWrap (by omega), fit]
+  omega
+
+/-- The direct-write check before an inner CPI follows from a frame of owned data writes.
+    Lamports, owners, lengths, read-only data and foreign data stay fixed. -/
+theorem owned_valid (valid : ValidSerializedInput s ACC_MEM_LO specs width)
+    (frame : MemStackOr s v (OwnedData s specs dirty)) :
+    cpiDirectDiffValid s.mem v.mem s.callerProgramId (cpiBaselineSlotsOf specs) = true := by
+  apply List.all_eq_true.mpr
+  intro sl mem
+  obtain ⟨j, lt, real, rfl⟩ := baseline_index mem
+  let a := accPtr ACC_MEM_LO specs j
+  have header := data_headers valid (frame.weaken fun _ h => h.data valid) lt real
+  have shape := valid.slotsValid j lt
+  simp only [ValidAccSlot, real, Bool.false_eq_true, ↓reduceIte] at shape
+  obtain ⟨_, _, wr, _, _, _, _, len, fit⟩ := shape
+  have size : (memReadU64 s.mem (a + 80)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64 := by
+    change (s.readU64 (a + ABI.accDataLenOffset)).toNat + _ < _
+    rw [len]
+    exact Nat.lt_of_le_of_lt (Nat.add_le_add_left (by decide : MAX_PERMITTED_DATA_INCREASE.toNat ≤
+      ABI.accStrideRoundAdd.toNat) _) fit
+  have room : memReadU64 s.mem (a + 80) ≤ memReadU64 s.mem (a + 80) + MAX_PERMITTED_DATA_INCREASE := by
+    apply UInt64.le_iff_toNat_le.mpr
+    rw [u64_add_toNat_noWrap size]
+    exact Nat.le_add_right ..
+  have dl : memReadU64 v.mem (a + 80) = memReadU64 s.mem (a + 80) := header.dataLen
+  have lam : memReadU64 v.mem (a + 72) = memReadU64 s.mem (a + 72) := header.lamports
+  have own : memEqRangeBool s.mem v.mem (a + 40) 32 = true := by
+    apply (memEqRangeBool_eq_true_iff ..).mpr
+    intro i hi
+    refine byte_of_read_eq (n := 32) ?_ hi
+    rw [memReadBytes_32_eq_pubkeyToBytes, memReadBytes_32_eq_pubkeyToBytes]
+    exact congrArg pubkeyToBytes header.owner.symm
+  have same (no : ¬ (specs[j].isWritable ≠ 0 ∧ memReadBytes s.mem (a + 40) 32 = s.callerProgramId)) :
+      memEqRangeBool s.mem v.mem (a + 88) (memReadU64 s.mem (a + 80)).toNat = true := by
+    have r := record valid lt real (UInt64.le_refl _)
+    apply range_check r.span
+    apply frame.accMemUnchanged r.span
+    rintro q hit ⟨k, hk, ndk, _, changed, write, owner⟩
+    have other := record valid hk ndk (UInt64.le_refl _)
+    have eq : j = k := by
+      refine Classical.byContradiction fun ne => ?_
+      exact Avoids.span (r.disjoint other valid ne) q hit changed
+    subst k
+    apply no
+    rw [memReadBytes_32_eq_pubkeyToBytes, ← wr]
+    exact ⟨write, owner⟩
+  dsimp only
+  rw [dl, lam, own]
+  by_cases ok : specs[j].isWritable ≠ 0 ∧ memReadBytes s.mem (a + 40) 32 = s.callerProgramId
+  · simp [a] at ok room
+    simp [a, ok.1, ok.2, room]
+  · have unchanged := same ok
+    simp [a] at unchanged room
+    simp [a, unchanged, room]
+
+open ConstructiveAuto CpiCallerTransport
+
+/-- Direct writes to the program's own records preserve a signed SPL transfer on separate slots.
+    Slot certificates come from the initial serialized layout. The write footprint proves both
+    the runtime check against the original snapshot and preservation of the transfer accounts. -/
+theorem owned_transfer {token src mint dst auth : Nat} {amount : UInt64} {dec : UInt8}
+    (valid : ValidSerializedInput s ACC_MEM_LO specs width)
+    (frame : MemStackOr s v (OwnedData s specs dirty)) (plain : v = { s with mem := v.mem })
+    (base : s.cpiBaselineMem = some s.mem) (slots : s.cpiBaselineSlots = cpiBaselineSlotsOf specs)
+    (ht : token < specs.length) (nd : specs[token].isDup = false)
+    (source : CallerSlotCert s specs width src true) (coin : CallerSlotCert s specs width mint false)
+    (dest : CallerSlotCert s specs width dst true) (signer : CallerSlotCert s specs width auth false)
+    (clean : ∀ j ∈ [token, src, mint, dst, auth], j ∉ dirty)
+    (checks : TransferInputsGeneral { s with cpiHandler := defaultCpiHandler }
+      (addr token) (addr src) (addr mint) (addr dst) (addr auth) amount dec) :
+    TransferInputsGeneral { v with cpiHandler := defaultCpiHandler }
+      (addr token) (addr src) (addr mint) (addr dst) (addr auth) amount dec := by
+  rw [plain]
+  have cert {j m} (c : CallerSlotCert s specs width j m) :
+      AgaveAuto.CallerSlotConsistent { s with mem := v.mem, cpiHandler := defaultCpiHandler } (addr j) m :=
+    c.of_memStackOr rfl frame (OwnedData.notHeader valid)
+  refine SplTransport.transfer_after_writes checks rfl rfl rfl rfl ?_
+    (cert source) (cert coin) (cert dest) (cert signer) ?_ ?_ ?_ ?_ ?_
+  · intro _
+    have active : s.cpiBaselineMem.isSome = true := by simp [base]
+    have bounds := (checks.baseline active).2
+    constructor
+    · change cpiDirectDiffValid (s.cpiBaselineMem.getD v.mem) v.mem s.callerProgramId s.cpiBaselineSlots = true
+      rw [base, Option.getD_some, slots]
+      exact owned_valid valid frame
+    · intro slot mem
+      have eq : s.cpiBaselineMem.getD v.mem = s.cpiBaselineMem.getD s.mem := by simp [base]
+      change STACK_MEM_HI.toNat ≤ slot.1.toNat ∧
+        slot.1.toNat + 88 + (memReadU64 (s.cpiBaselineMem.getD v.mem) (slot.1 + 80)).toNat < 2 ^ 64
+      rw [eq]
+      exact bounds slot mem
+  · exact clean_window valid frame ht nd (clean _ (by simp)) (Nat.le_add_right ..)
+  · have h : s.readU64 (addr src + ABI.accDataLenOffset) = 165 := checks.sourceSize
+    exact clean_window valid frame source.lt source.nonDup (clean _ (by simp)) (by
+      rw [h]
+      decide)
+  · have h : s.readU64 (addr mint + ABI.accDataLenOffset) = 82 := checks.mintSize
+    exact clean_window valid frame coin.lt coin.nonDup (clean _ (by simp)) (by
+      rw [h]
+      decide)
+  · have h : s.readU64 (addr dst + ABI.accDataLenOffset) = 165 := checks.destSize
+    exact clean_window valid frame dest.lt dest.nonDup (clean _ (by simp)) (by
+      rw [h]
+      decide)
+  · exact clean_window valid frame signer.lt signer.nonDup (clean _ (by simp)) (Nat.le_add_right ..)
+
+end Owned
 
 /-- Read back the original resolved headers after writes confined to stack and account data. -/
 theorem committed_headers (valid : ValidSerializedInput s ACC_MEM_LO (cpiCalleeAccSpecs mem inv) width)
@@ -313,6 +490,58 @@ theorem amount_packet {p amt : UInt64} {op : UInt8}
 
 variable {s u : SvmState} {call : CpiCallArgs} {program : AccountView} {ix : ByteSlice}
   {entries : List MetaEntry} {views : List AccountView}
+
+/-- Bounds for the serialized callee follow from the individual Agave account limits. -/
+theorem marshal_bounds {resolved : List CpiAccountInfo}
+    (res : resolveCpiInfos mem inv = some resolved) (nd : (resolved.map (cpiInfoKey mem)).Nodup)
+    (count : resolved.length ≤ 255) (width : inv.dataLen ≤ MAX_ACCOUNT_DATA_LEN)
+    (cap : ∀ i ∈ resolved, i.dataLen ≤ MAX_ACCOUNT_DATA_LEN) : CpiCalleeMarshalBounds mem inv := by
+  let limit := MAX_ACCOUNT_DATA_LEN.toNat + ABI.accStrideRoundAdd.toNat
+  have room : limit < 2 ^ 64 := by decide
+  have size : ∀ i ∈ resolved, i.dataLen.toNat + ABI.accStrideRoundAdd.toNat < 2 ^ 64 :=
+    fun i hi => Nat.lt_of_le_of_lt (Nat.add_le_add_right (UInt64.le_iff_toNat_le.mp (cap i hi)) _) room
+  have total : totalAccsBytes (resolved.map (cpiCalleeAccSpec mem inv)) ≤ resolved.length * limit := by
+    clear res nd count size
+    induction resolved with
+    | nil => exact Nat.zero_le _
+    | cons i rest ih =>
+      have fit := UInt64.le_iff_toNat_le.mp (cap i List.mem_cons_self)
+      have le : i.dataLen.toNat + ABI.accStrideRoundAdd.toNat ≤ limit := Nat.add_le_add_right fit _
+      have stride := (accStride_bounds i.dataLen (Nat.lt_of_le_of_lt le room)).2
+      rw [List.length_cons, Nat.succ_mul, Nat.add_comm]
+      exact Nat.add_le_add (Nat.le_trans stride le) (ih fun x hx => cap x (List.mem_cons_of_mem _ hx))
+  unfold CpiCalleeMarshalBounds cpiCalleeAccSpecs
+  rw [res]
+  refine ⟨count, size, ?_⟩
+  dsimp only
+  rw [cpiCalleeAccSpecsOf_eq_map_of_nodup mem inv resolved nd]
+  have bound := Nat.le_trans total (Nat.mul_le_mul_right limit count)
+  have len := UInt64.le_iff_toNat_le.mp width
+  have : ACC_MEM_LO.toNat + 8 + 255 * limit + 8 + MAX_ACCOUNT_DATA_LEN.toNat + 32 < 2 ^ 64 := by decide
+  omega
+
+theorem info_sizes (wire : CpiInvokeSpec s u call program ix entries views)
+    (hi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (headers : ∀ a ∈ views, inAccMem a 88)
+    (cap : ∀ a ∈ views, s.readU64 (a + ABI.accDataLenOffset) ≤ MAX_ACCOUNT_DATA_LEN) :
+    ∀ info ∈ (call.inv u).infos, info.dataLen = memReadU64 u.mem (info.lamportsPtr + 8) ∧
+      info.dataLen ≤ MAX_ACCOUNT_DATA_LEN := by
+  have keep (a : AccountView) (ha : a ∈ views) : HdrEq s u a :=
+    HdrEq.of_unchanged (headers a ha) fun q hq => (wire.above q
+      (Nat.le_trans hi (Nat.le_trans (headers a ha).1 hq.1))).symm
+  rw [wire.infos]
+  clear wire headers hi
+  generalize call.infosPtr = p
+  induction views generalizing p with
+  | nil => simp [expectedCpiInfosList]
+  | cons a rest ih =>
+    intro i mem
+    rcases List.mem_cons.mp mem with rfl | tail
+    · refine ⟨?_, cap a List.mem_cons_self⟩
+      change s.readU64 (a + ABI.accDataLenOffset) = u.readU64 (a + ABI.accLamportsOffset + 8)
+      rw [UInt64.add_assoc]
+      exact (keep a List.mem_cons_self).dataLen.symm
+    exact ih (fun v hv => cap v (List.mem_cons_of_mem a hv))
+      (fun v hv => keep v (List.mem_cons_of_mem a hv)) _ _ tail
 
 private theorem keys (p : Ptr) (vs : List AccountView) (agree : ∀ v ∈ vs, accKey u v = accKey s v) :
     (expectedCpiInfosList s p vs).map (cpiInfoKey u.mem) = vs.map (accKey s) := by

@@ -1670,7 +1670,7 @@ private theorem marshalCpiCalleeState_cs0_eq {calleeProgId : Pubkey} {mem : UInt
   dsimp at hMem hSlots
   rw [← hMem, ← hSlots]
 
-private theorem memEqRangeBool_eq_true_iff (m1 m2 : UInt64 → UInt8) :
+theorem memEqRangeBool_eq_true_iff (m1 m2 : UInt64 → UInt8) :
     ∀ (base : UInt64) (n : Nat),
       memEqRangeBool m1 m2 base n = true ↔
         ∀ k : Nat, k < n → m1 (base + UInt64.ofNat k) = m2 (base + UInt64.ofNat k)

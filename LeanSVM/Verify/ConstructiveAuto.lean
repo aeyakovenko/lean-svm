@@ -703,6 +703,14 @@ theorem cpiNoGrowth (mem next : UInt64 → UInt8) (inv : CpiInvocation) (infos :
     simp [cpiTotalDataIncrease, sizes info List.mem_cons_self,
       ih (fun i hi => sizes i (List.mem_cons_of_mem _ hi)), UInt64.lt_irrefl]
 
+/-- Runtime checks needed before the transfer when a linked call tracks a memory snapshot. -/
+abbrev TransferBaseline (s : SvmState) : Prop :=
+  s.cpiBaselineMem.isSome = true →
+    cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
+      s.cpiBaselineSlots = true ∧
+    ∀ slot ∈ s.cpiBaselineSlots, STACK_MEM_HI.toNat ≤ slot.1.toNat ∧
+      slot.1.toNat + 88 + (memReadU64 (s.cpiBaselineMem.getD s.mem) (slot.1 + 80)).toNat < 2 ^ 64
+
 /-- The two balance words written by a distinct-account, non-native SPL Token transfer. -/
 def transferBalanceWrites (src dst : AccountView) (x : Ptr) : Prop :=
   inSpan (src.dataPtr + 64) 8 x ∨ inSpan (dst.dataPtr + 64) 8 x
@@ -745,11 +753,7 @@ structure TransferInputs (s : SvmState) (token src mint dst auth : AccountView)
   srcDstDisjoint : spansDisjoint src 253 dst 253
   debit : amount.toNat ≤ (splBalance s src).toNat
   credit : (splBalance s dst).toNat + amount.toNat < 2 ^ 64
-  baseline : s.cpiBaselineMem.isSome = true →
-    cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
-      s.cpiBaselineSlots = true ∧
-    ∀ slot ∈ s.cpiBaselineSlots, STACK_MEM_HI.toNat ≤ slot.1.toNat ∧
-      slot.1.toNat + 88 + (memReadU64 (s.cpiBaselineMem.getD s.mem) (slot.1 + 80)).toNat < 2 ^ 64
+  baseline : TransferBaseline s
   directMode : ¬ s.linkedCalleeProgs.contains (pubkeyToBytes splTokenProgId)
   callerSlots : ∀ a ∈ [src, mint, dst, auth], CallerAccount s a
   sourceSlotOk : AgaveAuto.CallerSlotConsistent s src true
@@ -801,11 +805,7 @@ structure TransferInputsGeneral (s : SvmState) (token src mint dst auth : Accoun
   dstMintDisjoint : spansDisjoint dst 253 mint 170
   debit : amount.toNat ≤ (splBalance s src).toNat
   credit : (splBalance s dst).toNat + amount.toNat < 2 ^ 64
-  baseline : s.cpiBaselineMem.isSome = true →
-    cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
-      s.cpiBaselineSlots = true ∧
-    ∀ slot ∈ s.cpiBaselineSlots, STACK_MEM_HI.toNat ≤ slot.1.toNat ∧
-      slot.1.toNat + 88 + (memReadU64 (s.cpiBaselineMem.getD s.mem) (slot.1 + 80)).toNat < 2 ^ 64
+  baseline : TransferBaseline s
   directMode : ¬ s.linkedCalleeProgs.contains (pubkeyToBytes splTokenProgId)
   callerSlots : ∀ a ∈ [src, mint, dst, auth], CallerAccount s a
   sourceSlotOk : AgaveAuto.CallerSlotConsistent s src true

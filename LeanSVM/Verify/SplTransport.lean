@@ -84,12 +84,15 @@ theorem acct_reads {s t : SvmState} {tp qv qm dt au : AccountView}
     | exact ((rg _ 1 (by assumption) (by assumption) (by decide)).2 _
         ⟨Nat.le_refl _, Nat.lt_add_one _⟩).symm
 
-/-- Strongest transport: the contract moves across any state keeping the five account windows and the
-CPI metadata, given no baseline snapshot.  No hypothesis on `linkedCalleeProgs` is needed, since
-`TailMeta` already equates it. -/
-theorem transfer_transport_core {s t : SvmState} {tp qv qm dt au : AccountView} {amt : UInt64}
-    {dec : UInt8} (I : TransferInputsGeneral s tp qv qm dt au amt dec) (M : TailMeta s t)
-    (hBase : s.cpiBaselineMem = none)
+/-- Transport the SPL account checks across direct ledger writes. The runtime recomputes
+    the baseline check and four caller slots against the new memory. -/
+theorem transfer_after_writes {s t : SvmState} {tp qv qm dt au : AccountView} {amt : UInt64}
+    {dec : UInt8} (I : TransferInputsGeneral s tp qv qm dt au amt dec)
+    (handler : t.cpiHandler = s.cpiHandler) (budget : t.txDataAllocated = s.txDataAllocated)
+    (privileges : t.callerSlotPrivileges = s.callerSlotPrivileges)
+    (linked : t.linkedCalleeProgs = s.linkedCalleeProgs) (baseline : TransferBaseline t)
+    (source : AgaveAuto.CallerSlotConsistent t qv true) (mint : AgaveAuto.CallerSlotConsistent t qm false)
+    (dest : AgaveAuto.CallerSlotConsistent t dt true) (authority : AgaveAuto.CallerSlotConsistent t au false)
     (aT : AccMemUnchanged t s tp 88) (aV : AccMemUnchanged t s qv 253)
     (aM : AccMemUnchanged t s qm 170) (aD : AccMemUnchanged t s dt 253)
     (aA : AccMemUnchanged t s au 88) :
@@ -102,16 +105,15 @@ theorem transfer_transport_core {s t : SvmState} {tp qv qm dt au : AccountView} 
       (hs : SplTokenSpecs.accCallerWritable s a = true) :
       SplTokenSpecs.accCallerWritable t a = true := by
     unfold SplTokenSpecs.accCallerWritable at hs ⊢
-    rw [M.2.2.2.1, h]
+    rw [privileges, h]
     exact hs
   have ca (a : AccountView) (h : CallerAccount s a) : CallerAccount t a := by
     unfold CallerAccount at h ⊢
-    rw [M.2.2.2.1]
+    rw [privileges]
     exact h
-  have hB : t.cpiBaselineMem = none := M.2.2.2.2.1.trans hBase
   exact
-    { handler := M.1.trans I.handler
-      budget := M.2.2.1.symm ▸ I.budget
+    { handler := handler.trans I.handler
+      budget := budget.symm ▸ I.budget
       tokenSpan := I.tokenSpan, sourceSpan := I.sourceSpan, mintSpan := I.mintSpan
       destSpan := I.destSpan, authoritySpan := I.authoritySpan
       tokenKey := kT.trans I.tokenKey
@@ -146,15 +148,25 @@ theorem transfer_transport_core {s t : SvmState} {tp qv qm dt au : AccountView} 
       srcMintDisjoint := I.srcMintDisjoint, dstMintDisjoint := I.dstMintDisjoint
       debit := bV.symm ▸ I.debit
       credit := bD.symm ▸ I.credit
-      baseline := fun h => absurd h (by simp [hB])
+      baseline := baseline
       directMode := by
-        rw [M.2.2.2.2.2.1]
+        rw [linked]
         exact I.directMode
       callerSlots := fun a ha => ca a (I.callerSlots a ha)
-      sourceSlotOk := M.2.2.2.2.2.2.2 qv true I.sourceSlotOk
-      mintSlotOk := M.2.2.2.2.2.2.2 qm false I.mintSlotOk
-      destSlotOk := M.2.2.2.2.2.2.2 dt true I.destSlotOk
-      authSlotOk := M.2.2.2.2.2.2.2 au false I.authSlotOk }
+      sourceSlotOk := source, mintSlotOk := mint, destSlotOk := dest, authSlotOk := authority }
+
+/-- A caller without a snapshot only needs to preserve the metadata and the five account windows. -/
+theorem transfer_transport_core {s t : SvmState} {tp qv qm dt au : AccountView} {amt : UInt64}
+    {dec : UInt8} (I : TransferInputsGeneral s tp qv qm dt au amt dec) (M : TailMeta s t)
+    (hBase : s.cpiBaselineMem = none)
+    (aT : AccMemUnchanged t s tp 88) (aV : AccMemUnchanged t s qv 253)
+    (aM : AccMemUnchanged t s qm 170) (aD : AccMemUnchanged t s dt 253)
+    (aA : AccMemUnchanged t s au 88) :
+    TransferInputsGeneral t tp qv qm dt au amt dec := by
+  obtain ⟨handler, _, budget, privileges, base, linked, _, slots⟩ := M
+  exact transfer_after_writes I handler budget privileges linked (fun h => absurd h (by simp [base, hBase]))
+    (slots _ _ I.sourceSlotOk) (slots _ _ I.mintSlotOk) (slots _ _ I.destSlotOk) (slots _ _ I.authSlotOk)
+    aT aV aM aD aA
 
 /-- Transport the SPL transfer contract across a state that kept the five account windows and the
 CPI metadata, with no baseline snapshot and no linked callee (drop-in form, `hLinked` is redundant,
