@@ -1332,7 +1332,7 @@ theorem AccWindow.of_inAccMem {a : AccountView} {n : Nat} (h : inAccMem a n)
 theorem AccWindow.of_inAccMem88 {a : AccountView} (h : inAccMem a 88) : AccWindow a :=
   ⟨h.1, Nat.le_of_lt h.2⟩
 
-private theorem keyAbove_window {s u : SvmState} {a : AccountView} (window : AccWindow a)
+theorem keyAbove_window {s u : SvmState} {a : AccountView} (window : AccWindow a)
     (agree : ∀ x, STACK_MEM_HI.toNat ≤ x.toNat → u.mem x = s.mem x) : accKey u a = accKey s a := by
   have ⟨lo, nw⟩ := window
   have addr : a.keyPtr.toNat = a.toNat + 8 := u64_add_ofNat_toNat_noWrap (k := 8) (by omega)
@@ -4219,7 +4219,7 @@ private theorem accSpan_bounds {s : SvmState} {b : AccountView}
 
 private theorem u8_one_ne_zero : (1 : UInt8) ≠ 0 := by decide
 
-private theorem SignedCpiCallSpec.resolve_owned_view {call : CpiCallArgs} {s u t : SvmState}
+theorem SignedCpiCallSpec.resolve_owned_view {call : CpiCallArgs} {s u t : SvmState}
     {program b : AccountView} {ix : ByteSlice} {entries : List MetaEntry} {views : List AccountView}
     {i : Nat} {w sg : UInt8} {infoPtr : Ptr}
     (ok : SignedCpiCallSpec call u t) (wire : CpiInvokeSpec s u call program ix entries views)
