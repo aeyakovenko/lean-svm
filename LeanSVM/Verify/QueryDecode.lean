@@ -15,10 +15,10 @@ def inputs (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray)
 def cursor (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length) : Cursor ι :=
   ⟨fun i => S.slots.slotPtr (index i), TxBuilderAuto.ixSlice S.slots, S.slots.progIdPtr⟩
 
-/-- The concrete transaction serializer implements every query primitive, even on
-empty or undersized accounts, at every initial stack pointer. -/
-theorem decode (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length) (sp : UInt64) (len : l ≤ ix.size) :
-    Decodes l (inputs c ms sg ix pid index) (cursor S index) { S.slots.sPre with stackSp := sp } := by
+/-- Read the original accounts and instruction even after stack allocations or syscalls. -/
+theorem decode_after (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length) {t : SvmState}
+    (frame : MemStackOr S.slots.sPre t (fun _ => False)) (len : l ≤ ix.size) :
+    Decodes l (inputs c ms sg ix pid index) (cursor S index) t := by
   let b := S.slots
   have fact (i : ι) := S.facts (index i) (index i).isLt
   have mem (i : ι) (k : Nat) (hk : k < ABI.maxPermittedDataIncrease.toNat) :
@@ -32,37 +32,66 @@ theorem decode (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length) 
     have off : ABI.accDataOffset.toNat = 88 := rfl
     rw [u64_add_toNat_noWrap (by omega)]
     omega
+  have hdr (i : ι) : SpanValid (b.slotPtr (index i)) 88 := by
+    have fit := (fact i).fits
+    refine ⟨(fact i).above, ?_⟩
+    change (S.slots.slotPtr (index i)).toNat + 88 < _
+    omega
+  have program : SpanValid b.ixSlice.ptr (b.ixSlice.len + 32) ∧
+      b.ixSlice.len.toNat + 32 ≤ (b.ixSlice.len + 32).toNat := by
+    have bound := b.validInput.noWrap
+    have after : (afterAccsPtr ACC_MEM_LO b.specs).toNat = ACC_MEM_LO.toNat + 8 + totalAccsBytes b.specs :=
+      b.validInput.accPtr_toNat (Nat.le_refl _)
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    have h32 : (32 : UInt64).toNat = 32 := rfl
+    refine ⟨⟨b.ixSpanValid.1, ?_⟩, ?_⟩
+    all_goals
+      simp only [TxSlotBundle.ixSlice, u64_add_toNat_noWrap (a := afterAccsPtr ACC_MEM_LO b.specs)
+        (b := 8) (by omega), u64_add_toNat_noWrap (a := UInt64.ofNat ix.size) (b := 32) (by omega)]
+      omega
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro k
-    rw [Contract.stackKey]
     cases k with
-    | program => exact b.lift_progId
-    | account i => exact (fact i).key
-    | owner i => exact (fact i).owner
-    | field i o h => exact (rb_pubkey_of_mem (mem i) (span i) h).symm
+    | program => exact (frame.readPubkey_outside program.1 program.2 (fun _ _ => id)).trans b.lift_progId
+    | account i =>
+      exact (frame.readPubkey_outside (hdr i) (off := ABI.accKeyOffset) (by decide)
+        (fun _ _ => id)).trans (fact i).key
+    | owner i =>
+      exact (frame.readPubkey_outside (hdr i) (off := ABI.accOwnerOffset) (by decide)
+        (fun _ _ => id)).trans (fact i).owner
+    | field i o h =>
+      exact (frame.readPubkey_outside (span i) h (fun _ _ => id)).trans (rb_pubkey_of_mem (mem i) (span i) h).symm
   · intro i
-    rw [(fwd_isWritable ..).run, Contract.stack8]
+    erw [(fwd_isWritable ..).run, frame.readU8_outside (hdr i) (off := ABI.accIsWritableOffset) (by decide) id]
     congr 1
     exact Bool.eq_iff_iff.mpr (bne_iff_ne.trans (fact i).writable)
   · intro i
-    rw [(fwd_isSigner ..).run, Contract.stack8]
+    erw [(fwd_isSigner ..).run, frame.readU8_outside (hdr i) (off := ABI.accIsSignerOffset) (by decide) id]
     congr 1
     exact Bool.eq_iff_iff.mpr (bne_iff_ne.trans ((fact i).signer.trans (iff_of_eq decide_eq_true_eq).symm))
   · intro i
-    rw [(fwd_dataLen ..).run, Contract.stack64]
+    erw [(fwd_dataLen ..).run,
+      frame.readU64_outside (hdr i) (off := ABI.accDataLenOffset) (by decide) (fun _ _ => id)]
     exact congrArg (fun v => SvmStep.ok v _) (fact i).dataLen
   · intro i o h
-    rw [(fwd_loadU8 ..).run, Contract.stack8]
+    erw [(fwd_loadU8 ..).run, frame.readU8_outside (span i) h id]
     exact congrArg (fun v => SvmStep.ok v _) (rb_u8_of_mem (mem i) h).symm
   · intro i o h
-    rw [(fwd_loadU32 ..).run, Contract.stack32]
+    erw [(fwd_loadU32 ..).run, frame.readU32_outside (span i) h (fun _ _ => id)]
     exact congrArg (fun v => SvmStep.ok v _) (rb_u32_of_mem (mem i) (span i) h).symm
   · intro i o h
-    rw [(fwd_loadU64 ..).run, Contract.stack64]
+    erw [(fwd_loadU64 ..).run, frame.readU64_outside (span i) h (fun _ _ => id)]
     exact congrArg (fun v => SvmStep.ok v _) (rb_u64_of_mem (mem i) (span i) h).symm
   · intro o h
-    rw [(fwd_loadU64 ..).run, Contract.stack64]
+    have fit : o.toNat + 8 ≤ b.ixSlice.len.toNat := b.ixSlice_len_toNat.symm ▸ Nat.le_trans h len
+    erw [(fwd_loadU64 ..).run, frame.readU64_outside b.ixSpanValid fit (fun _ _ => id)]
     exact congrArg (fun v => SvmStep.ok v _) (S.ixWord o (Nat.le_trans h len))
+
+/-- The concrete transaction serializer implements every query primitive, even on
+empty or undersized accounts, at every initial stack pointer. -/
+theorem decode (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length) (sp : UInt64) (len : l ≤ ix.size) :
+    Decodes l (inputs c ms sg ix pid index) (cursor S index) { S.slots.sPre with stackSp := sp } := by
+  exact decode_after S index (MemStackOr.refl S.slots.sPre _) len
 
 /-- Every query on any set of named slots computes its pure result and preserves
 the complete input state, on rejection as well as success. -/

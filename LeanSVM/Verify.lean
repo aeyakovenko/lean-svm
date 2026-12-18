@@ -41,6 +41,7 @@ import LeanSVM.Verify.TxCommitFrame
 import LeanSVM.Verify.HandlerStore
 import LeanSVM.Verify.HandlerGuard
 import LeanSVM.Verify.QueryUpdate
+import LeanSVM.Verify.QueryByte
 import LeanSVM.Verify.TypedArrayExt
 import LeanSVM.Verify.TypedTrail
 import LeanSVM.Verify.TypedCpiExt
