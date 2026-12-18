@@ -145,10 +145,6 @@ theorem post_view {S : LocalTxSetup c ms sg ix pid} {dirty : List (Fin ms.length
   subst hk
   exact (p.readback (S.metaWritable i hw)).readStruct codec fit
 
-open Lean Elab Command in
-#eval show CommandElabM Unit from
-  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.ExitViewAuto.")
-
 /-- Eliminate a checked read before any continuation, without unfolding the continuation. -/
 theorem checked {α : Type} {s : SvmState} {test : SolanaM Bool} {ok : Bool} {err : UInt64} {next : Unit → SolanaM α}
     (read : TxExecState (fun _ => False) test s ok s) (guard : ok = true) :
@@ -168,3 +164,4 @@ theorem distinct {α : Type} {s : SvmState} {x₁ x₂ : Ptr} {err : UInt64} {ne
     rfl
 
 end LeanSVM.Verify.ExitViewAuto
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.ExitViewAuto."
