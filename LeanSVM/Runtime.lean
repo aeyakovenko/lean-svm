@@ -338,46 +338,115 @@ private def scaleF64Nat (base : Nat) (bits : UInt64) : Nat :=
       else prod / 2 ^ (if exp == 0 then 1074 else 1075 - exp)
     Nat.min raw 18446744073709551615
 
+private theorem round53_of_lt_2p53 {n : Nat} (h : n < 9007199254740992) : round53 n = n := by
+  unfold round53
+  have hLog : Nat.log2 n ≤ 52 := by
+    by_cases hn : n = 0
+    · subst hn
+      exact Nat.zero_le _
+    · by_cases h53 : 53 ≤ Nat.log2 n
+      · have hp : 9007199254740992 ≤ 2 ^ Nat.log2 n := Nat.pow_le_pow_right (by decide : 2 > 0) h53
+        have hle := Nat.log2_self_le hn
+        omega
+      · omega
+  have hk : Nat.log2 n - 52 = 0 := by omega
+  simp [hk, roundDivPow2Even]
+
+private theorem scaleF64Nat_two_eq_of_lt (base : Nat) (h : base < 9007199254740992) :
+    scaleF64Nat base 0x4000000000000000 = Nat.min (base * 2) 18446744073709551615 := by
+  by_cases hb0 : base = 0
+  · subst hb0
+    rfl
+  · have hRoundBase : round53 base = base := round53_of_lt_2p53 h
+    have h2pos : (0 : Nat) < 2 := Nat.succ_pos 1
+    have hProdLt : base * 2 ^ 52 < 2 ^ 105 := by
+      have h1 : base * 2 ^ 52 < 2 ^ 53 * 2 ^ 52 := Nat.mul_lt_mul_of_pos_right h (Nat.pow_pos h2pos)
+      rwa [← Nat.pow_add] at h1
+    have hLogProd : Nat.log2 (base * 2 ^ 52) ≤ 104 := by
+      by_cases h105 : 105 ≤ Nat.log2 (base * 2 ^ 52)
+      · have hp : 2 ^ 105 ≤ 2 ^ Nat.log2 (base * 2 ^ 52) := Nat.pow_le_pow_right h2pos h105
+        have hle : 2 ^ 105 ≤ base * 2 ^ 52 :=
+          Nat.le_trans hp (Nat.log2_self_le (Nat.mul_ne_zero hb0 (Nat.ne_of_gt (Nat.pow_pos h2pos))))
+        omega
+      · omega
+    let k := Nat.log2 (base * 2 ^ 52) - 52
+    have hkLe : k ≤ 52 := by omega
+    have hMul : base * 2 ^ 52 = (base * 2 ^ (52 - k)) * 2 ^ k := by
+      rw [Nat.mul_assoc, ← Nat.pow_add, Nat.sub_add_cancel hkLe]
+    have hRoundProd : round53 (base * 4503599627370496) = base * 4503599627370496 := by
+      have h52 : (4503599627370496 : Nat) = 2 ^ 52 := rfl
+      rw [h52]
+      change roundDivPow2Even (base * 2 ^ 52) k * 2 ^ k = base * 2 ^ 52
+      rw [hMul, roundDivPow2Even_mul, ← hMul]
+    have hDiv : (base * 4503599627370496) / 2 ^ 51 = base * 2 := by
+      have h52 : (4503599627370496 : Nat) = 2 * 2 ^ 51 := rfl
+      rw [h52, ← Nat.mul_assoc, Nat.mul_div_cancel _ (Nat.pow_pos h2pos)]
+    unfold scaleF64Nat
+    dsimp only
+    rw [show (0x4000000000000000 : UInt64).toNat = 4611686018427387904 from rfl]
+    have hC1 : (decide (4611686018427387904 < 9223372036854775808) &&
+        ((4611686018427387904 / 4503599627370496) % 2048 == 2047) &&
+        (4611686018427387904 % 4503599627370496 == 0)) = false := rfl
+    have hC2 : (decide (4611686018427387904 ≥ 9223372036854775808) ||
+        ((4611686018427387904 / 4503599627370496) % 2048 == 2047) ||
+        ((4611686018427387904 / 4503599627370496) % 2048 == 0 &&
+          4611686018427387904 % 4503599627370496 == 0)) = false := rfl
+    have hE0 : ((4611686018427387904 / 4503599627370496) % 2048 == 0) = false := rfl
+    have hSig : 4503599627370496 + 4611686018427387904 % 4503599627370496 = 4503599627370496 := rfl
+    have hExpGe : ¬ ((4611686018427387904 / 4503599627370496) % 2048 ≥ 1075) := by decide
+    have hExpSub : 1075 - (4611686018427387904 / 4503599627370496) % 2048 = 51 := rfl
+    rw [hC1, hC2]
+    simp only [hE0, hSig, hExpGe, hExpSub, hRoundBase, hRoundProd, hDiv,
+      Bool.false_eq_true, ↓reduceIte]
+
+private theorem scaleF64Nat_mono {a b : Nat} (h : a ≤ b) (bits : UInt64) :
+    scaleF64Nat a bits ≤ scaleF64Nat b bits := by
+  have hMin : ∀ {x y c : Nat}, x ≤ y → Nat.min x c ≤ Nat.min y c := fun hxy =>
+    Nat.le_min.mpr ⟨Nat.le_trans (Nat.min_le_left _ _) hxy, Nat.min_le_right _ _⟩
+  unfold scaleF64Nat
+  dsimp only
+  have hProd : ∀ sig, round53 (round53 a * sig) ≤ round53 (round53 b * sig) := fun sig =>
+    round53_mono (Nat.mul_le_mul_right sig (round53_mono h))
+  split
+  · split
+    · exact Nat.zero_le _
+    · split
+      · simp only [beq_iff_eq] at *
+        omega
+      · exact Nat.le_refl _
+  · split
+    · exact Nat.le_refl _
+    · refine hMin ?_
+      split
+      · exact Nat.mul_le_mul_right _ (hProd _)
+      · exact Nat.div_le_div_right (hProd _)
+
 /-- Agave `Rent::minimum_balance(dataLen)` (`((128 + dataLen) * lamportsPerByteYear) * exemptionThreshold`):
-    fast-paths default `exemptionThresholdBits = 0x4000000000000000` (`2.0`) to
-    `Nat.min (base * 2) (2^64 - 1)` (preserving exact `base * 2` when `base * 2 ≤ 2^64 - 1`),
-    and decodes arbitrary IEEE-754 `f64` thresholds cleanly via `scaleF64Nat` with zero `Float` axioms. -/
+    fast-paths default `exemptionThresholdBits = 0x4000000000000000` (`2.0`) when `base < 2^53`
+    (where `f64` represents `base` and `base * 2` exactly), and decodes all other values
+    via `scaleF64Nat` for exact IEEE-754 `f64` parity (including rounding when `base ≥ 2^53`). -/
 def rentExemptMinBalance (r : RentSysvar) (dataLen : Nat) : Nat :=
   let base := (128 + dataLen) * r.lamportsPerByteYear.toNat
-  if r.exemptionThresholdBits == 0x4000000000000000 then
+  if r.exemptionThresholdBits == 0x4000000000000000 && base < 9007199254740992 then
     Nat.min (base * 2) 18446744073709551615
   else scaleF64Nat base r.exemptionThresholdBits
+
+theorem rentExemptMinBalance_eq_scaleF64Nat (r : RentSysvar) (dataLen : Nat) :
+    rentExemptMinBalance r dataLen =
+      scaleF64Nat ((128 + dataLen) * r.lamportsPerByteYear.toNat) r.exemptionThresholdBits := by
+  unfold rentExemptMinBalance
+  dsimp only
+  split
+  · next hc =>
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
+    rw [hc.1, scaleF64Nat_two_eq_of_lt _ hc.2]
+  · rfl
 
 /-- `rentExemptMinBalance` is monotone in `dataLen` for any `RentSysvar`. -/
 theorem rentExemptMinBalance_mono (r : RentSysvar) {a b : Nat} (h : a ≤ b) :
     rentExemptMinBalance r a ≤ rentExemptMinBalance r b := by
-  have hBase : (128 + a) * r.lamportsPerByteYear.toNat ≤ (128 + b) * r.lamportsPerByteYear.toNat :=
-    Nat.mul_le_mul_right _ (Nat.add_le_add_left h 128)
-  have hMin : ∀ {x y c : Nat}, x ≤ y → Nat.min x c ≤ Nat.min y c := fun hxy =>
-    Nat.le_min.mpr ⟨Nat.le_trans (Nat.min_le_left _ _) hxy, Nat.min_le_right _ _⟩
-  unfold rentExemptMinBalance
-  by_cases h2 : r.exemptionThresholdBits = 0x4000000000000000
-  · simp only [h2, beq_self_eq_true, ↓reduceIte]
-    exact hMin (Nat.mul_le_mul_right _ hBase)
-  · simp only [beq_iff_eq, h2, ↓reduceIte]
-    unfold scaleF64Nat
-    dsimp only
-    have hProd : ∀ sig, round53 (round53 ((128 + a) * r.lamportsPerByteYear.toNat) * sig) ≤
-        round53 (round53 ((128 + b) * r.lamportsPerByteYear.toNat) * sig) := fun sig =>
-      round53_mono (Nat.mul_le_mul_right sig (round53_mono hBase))
-    split
-    · split
-      · exact Nat.zero_le _
-      · split
-        · simp only [beq_iff_eq] at *
-          omega
-        · exact Nat.le_refl _
-    · split
-      · exact Nat.le_refl _
-      · refine hMin ?_
-        split
-        · exact Nat.mul_le_mul_right _ (hProd _)
-        · exact Nat.div_le_div_right (hProd _)
+  rw [rentExemptMinBalance_eq_scaleF64Nat, rentExemptMinBalance_eq_scaleF64Nat]
+  exact scaleF64Nat_mono (Nat.mul_le_mul_right _ (Nat.add_le_add_left h 128)) _
 
 /-- Exact IEEE-754 `f64` round-to-nearest-even parity for non-dyadic threshold `1.2` (`0x3ff3333333333333`)
     on a 165-byte SPL Token account (`(128 + 165) * 3480 * 1.2 = 1_223_568`). -/
@@ -394,6 +463,12 @@ theorem rentExemptMinBalance_saturation_rfl :
     rentExemptMinBalance { lamportsPerByteYear := 0xffffffffffffffff } 0 = 2 ^ 64 - 1 ∧
     rentExemptMinBalance { lamportsPerByteYear := 0, exemptionThresholdBits := 0x7ff0000000000000 } 0 = 0 :=
   ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Agave IEEE-754 `f64` rounding parity at `base ≥ 2^53` (`293 * 31479085450016299` rounds to `2^63`,
+    and `2^63 * 2.0` saturates `as u64` to `2^64 - 1`). -/
+theorem rentExemptMinBalance_large_base_rounds_rfl :
+    rentExemptMinBalance { lamportsPerByteYear := 31479085450016299 } 165 = 18446744073709551615 :=
+  rfl
 
 /-- Serialize `RentSysvar` to Agave's exact 24-byte `#[repr(C)]` layout (little-endian `u64` +
     `f64` bits + `u8` + **7 zeroed alignment padding bytes `17..23`** matching Agave `CloneZeroed`). -/

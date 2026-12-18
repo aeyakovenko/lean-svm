@@ -39,7 +39,9 @@ theorem solanaSyscallSem_unsupported_none (sym : String)
   all_goals first | rfl | exact absurd (by simp [supportedHostSyscalls]) hNotSup
 
 /-- Actual Agave/SVM input domain: serialized & aligned inputs, stack geometry, supported host
-    syscalls, observable account memory (`≥ ACC_MEM_LO`), and clean initial return data. -/
+    syscalls, observable account memory (`≥ ACC_MEM_LO`), and clean initial return data.
+    Covers top-level transaction executions (`cpiBaselineNone`), not CPI callee re-entry where
+    `marshalCpiCalleeStateWith` sets `cpiBaselineMem := some calMem`. -/
 structure RuntimeInputContract (x : Input) (s : SvmState) : Prop where
   inputRep : InputRep x s
   ptrEq : x.ptr = ACC_MEM_LO

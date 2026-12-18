@@ -1,8 +1,11 @@
 /- Local facts about the spill-write abstraction. No whole-interpreter simulation is claimed. -/
 import LeanSVM.Compiler.SpillSafe
+import LeanSVM.Verify.Layout
 import LeanSVM.Verify.Hygiene
 
 namespace LeanSVM.Compiler
+
+open LeanSVM LeanSVM.Verify
 
 /-- Integer addresses describe half-open regions without silently wrapping the endpoint. -/
 def spillRegionDisjointFromSpills (_sp frameLo : Int) (addr : UInt64) (n : Nat) : Prop :=
@@ -11,10 +14,11 @@ def spillRegionDisjointFromSpills (_sp frameLo : Int) (addr : UInt64) (n : Nat) 
 
 /-- Frame coordinates are relative to `sp`. A box must start above the caller's spill region.
     Unknown values impose no constraint. Account provenance is projected by `spillAddr`.
-    This local model records address bounds, rather than serialized-layout invariants. -/
+    Walk-domain constructors require a validated serialized input (`ModelsWalk`). -/
 def SpillVal.Models (sp frameLo : Int) (v : SpillVal) (w : UInt64) : Prop :=
   match spillAddr v with
-  | .bot => False
+  | .bot | .accCount | .accWalk .. | .accWalkOff .. | .accIdx .. | .accDupByte
+  | .accWalkDataLen | .accWalkStride .. => False
   | .const c => w = c
   | .inputPtr l h => 0x400000000 + l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ 0x400000000 + h
   | .stackPtr bl bh l h => frameLo ≤ sp + bl ∧ bl ≤ l ∧ h ≤ bh ∧
@@ -26,6 +30,57 @@ def SpillVal.Models (sp frameLo : Int) (v : SpillVal) (w : UInt64) : Prop :=
       w &&& mask = value &&& mask
   | .numAccs l h => l ≤ w.toNat ∧ w.toNat ≤ h
   | _ => True
+
+/-- Validated serialized-input witness backing loop-invariant account-walk values. -/
+structure SpillWalkSpec where
+  s0    : SvmState
+  accs  : List SerializedAccSpec
+  ixLen : UInt64
+  valid : ValidSerializedInput s0 ACC_MEM_LO accs ixLen
+
+abbrev SpillWalkSpec.initMem (ws : SpillWalkSpec) : UInt64 → UInt8 := ws.s0.mem
+
+def WalkKind.Satisfies (ws : SpillWalkSpec) (k : Nat) : WalkKind → Prop
+  | .any      => k ≤ ws.accs.length
+  | .inBounds => k < ws.accs.length
+  | .nonDup   => ∃ hk : k < ws.accs.length, (ws.accs[k]'hk).isDup = false
+  | .dup      => ∃ hk : k < ws.accs.length, (ws.accs[k]'hk).isDup = true
+  | .atEnd    => k = ws.accs.length
+
+def WalkKind.le (a b : WalkKind) : Bool :=
+  a == b || b == .any || (b == .inBounds && (a == .nonDup || a == .dup))
+
+def SpillVal.isWalkStep : SpillVal → Bool
+  | .accWalk .. | .accWalkOff .. | .accIdx .. | .accDupByte
+  | .accWalkDataLen | .accWalkStride .. => true
+  | _ => false
+
+def SpillVal.isWalk (v : SpillVal) : Bool :=
+  v.isWalkStep || v == .accCount
+
+def SpillVal.ModelsWalk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
+    (v : SpillVal) (w : UInt64) : Prop :=
+  match v with
+  | .accCount => w = UInt64.ofNat ws.accs.length
+  | .accWalk false kind => kind.Satisfies ws k ∧ w = accPtr ACC_MEM_LO ws.accs k
+  | .accWalk true kind => k + 1 ≤ ws.accs.length ∧ kind = .any ∧
+      w = accPtr ACC_MEM_LO ws.accs (k + 1)
+  | .accWalkOff kind off => kind.Satisfies ws k ∧ 0 ≤ off ∧
+      off ≤ (if kind == .nonDup then 10328 else 0) ∧
+      w = accPtr ACC_MEM_LO ws.accs k + UInt64.ofNat off.toNat
+  | .accIdx down next inBounds =>
+      (if next then k + 1 ≤ ws.accs.length ∧ !inBounds
+       else k ≤ ws.accs.length ∧ (inBounds → k < ws.accs.length)) ∧
+      w = UInt64.ofNat (let k' := if next then k + 1 else k
+        if down then ws.accs.length - k' else k')
+  | .accDupByte => ∃ _hk : k < ws.accs.length,
+      w = UInt64.ofNat (ws.initMem (accPtr ACC_MEM_LO ws.accs k)).toNat
+  | .accWalkDataLen => ∃ hk : k < ws.accs.length,
+      (ws.accs[k]'hk).isDup = false ∧ w = (ws.accs[k]'hk).dataLen
+  | .accWalkStride aligned => ∃ hk : k < ws.accs.length,
+      (ws.accs[k]'hk).isDup = false ∧
+      w = if aligned then (ws.accs[k]'hk).stride else (ws.accs[k]'hk).dataLen + ABI.accStrideRoundAdd
+  | _ => v.Models sp frameLo w
 
 namespace SpillSafeProofs
 
@@ -126,6 +181,136 @@ theorem emptyRegion_disjoint (sp frameLo : Int) (w : UInt64) :
     spillRegionDisjointFromSpills sp frameLo w 0 := by
   intro i hi
   omega
+
+theorem walkKind_le_sound {ws : SpillWalkSpec} {k : Nat} {a b : WalkKind}
+    (hLe : WalkKind.le a b = true) (hSat : a.Satisfies ws k) : b.Satisfies ws k := by
+  cases a
+  all_goals cases b
+  all_goals simp_all [WalkKind.le, WalkKind.Satisfies]
+  all_goals first | exact Nat.le_of_lt hSat | exact Nat.le_of_lt hSat.1 | exact hSat.1
+
+theorem modelsWalk_of_not_walkStep {ws : SpillWalkSpec} {k k' : Nat} {sp frameLo : Int}
+    {v : SpillVal} {w : UInt64} (hNo : v.isWalkStep = false)
+    (hMod : v.ModelsWalk ws k sp frameLo w) : v.ModelsWalk ws k' sp frameLo w := by
+  cases v
+  all_goals simp_all [SpillVal.isWalkStep, SpillVal.ModelsWalk]
+
+theorem modelsWalk_of_models {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
+    {v : SpillVal} {w : UInt64} (hNo : v.isWalk = false)
+    (hMod : v.Models sp frameLo w) : v.ModelsWalk ws k sp frameLo w := by
+  cases v
+  all_goals simp_all [SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.ModelsWalk]
+
+theorem accWalk_zero (accs : List SerializedAccSpec) :
+    accPtr ACC_MEM_LO accs 0 = ACC_MEM_LO + 8 := by
+  unfold accPtr
+  have h0 : accOffsetNat accs 0 = 0 := by
+    cases accs
+    · rfl
+    · rfl
+  simp [h0]
+
+theorem accWalk_next_of_dup {ws : SpillWalkSpec} {k : Nat}
+    (hk : k < ws.accs.length) (hDup : (ws.accs[k]'hk).isDup = true) :
+    accPtr ACC_MEM_LO ws.accs k + 8 = accPtr ACC_MEM_LO ws.accs (k + 1) := by
+  have hStride : (ws.accs[k]'hk).stride = 8 := by simp [SerializedAccSpec.stride, hDup]
+  have hOff := accOffsetNat_succ hk
+  have hTot := accOffsetNat_add_stride_le_total hk
+  have hNW := ws.valid.noWrap
+  have hpk := ws.valid.accPtr_toNat (Nat.le_of_lt hk)
+  have hpk1 := ws.valid.accPtr_toNat (Nat.succ_le_of_lt hk)
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  apply UInt64.toNat_inj.mp
+  rw [hpk1, hOff, hStride]
+  have hSumLt : (accPtr ACC_MEM_LO ws.accs k).toNat + (8 : UInt64).toNat < 2 ^ 64 := by
+    rw [hpk, h8]
+    rw [hStride, h8] at hTot
+    omega
+  rw [u64_add_toNat_noWrap hSumLt, hpk, h8]
+  omega
+
+theorem accWalk_next_of_nonDup {ws : SpillWalkSpec} {k : Nat}
+    (hk : k < ws.accs.length) (hNd : (ws.accs[k]'hk).isDup = false) :
+    accPtr ACC_MEM_LO ws.accs k + (ws.accs[k]'hk).stride = accPtr ACC_MEM_LO ws.accs (k + 1) := by
+  have hStride : (ws.accs[k]'hk).stride =
+      ((ws.accs[k]'hk).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask := by
+    simp [SerializedAccSpec.stride, hNd]
+  have hOff := accOffsetNat_succ hk
+  have hTot := accOffsetNat_add_stride_le_total hk
+  have hNW := ws.valid.noWrap
+  have hpk := ws.valid.accPtr_toNat (Nat.le_of_lt hk)
+  have hpk1 := ws.valid.accPtr_toNat (Nat.succ_le_of_lt hk)
+  apply UInt64.toNat_inj.mp
+  have hSumLt : (accPtr ACC_MEM_LO ws.accs k).toNat + (ws.accs[k]'hk).stride.toNat < 2 ^ 64 := by
+    rw [hpk]
+    omega
+  rw [hpk1, hOff, u64_add_toNat_noWrap hSumLt, hpk]
+  omega
+
+theorem accWalkOff_bounds {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
+    {kind : WalkKind} {off : Int} {w : UInt64} {n : Nat}
+    (hn : 0 < n) (hMod : (SpillVal.accWalkOff kind off).ModelsWalk ws k sp frameLo w)
+    (hRange : 0 ≤ off ∧ off + (n : Int) ≤ (if kind == .nonDup then 10336 else 8)) :
+    w.toNat + n < 2 ^ 64 ∧ 0x400000000 + 8 ≤ w.toNat := by
+  rcases hMod with ⟨hSat, hOff0, hOffHi, rfl⟩
+  have hkLe : k ≤ ws.accs.length := by
+    cases kind
+    all_goals simp only [WalkKind.Satisfies] at hSat
+    · exact hSat
+    · exact Nat.le_of_lt hSat
+    · exact Nat.le_of_lt hSat.1
+    · exact Nat.le_of_lt hSat.1
+    · exact Nat.le_of_eq hSat
+  have hpk := ws.valid.accPtr_toNat hkLe
+  have hAccLo : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have hNW := ws.valid.noWrap
+  have hOffTot := accOffsetNat_le_total hkLe
+  have hMaxOff : off.toNat + n ≤ (if kind == .nonDup then 10336 else 8) := by
+    split at hRange
+    all_goals split
+    all_goals omega
+  have hBound : (accPtr ACC_MEM_LO ws.accs k).toNat + off.toNat + n < 2 ^ 64 := by
+    cases kind
+    · simp at hMaxOff
+      omega
+    · simp at hMaxOff
+      omega
+    · obtain ⟨hk, hNd⟩ := hSat
+      have hSlot := ws.valid.slotsValid k hk
+      unfold ValidAccSlot at hSlot
+      simp only [hNd, Bool.false_eq_true, ↓reduceIte] at hSlot
+      have hStr := (accStride_bounds (ws.accs[k]'hk).dataLen hSlot.2.2.2.2.2.2.2.2).1
+      have hStrideEq : (ws.accs[k]'hk).stride =
+          ((ws.accs[k]'hk).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask := by
+        simp [SerializedAccSpec.stride, hNd]
+      have hAddTot := accOffsetNat_add_stride_le_total hk
+      have hMaxPad : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+      rw [hStrideEq] at hAddTot
+      omega
+    · simp at hMaxOff
+      omega
+    · simp at hMaxOff
+      omega
+  rw [u64_add_ofNat_toNat_noWrap (by omega)]
+  omega
+
+theorem spillRange_modelsWalk {ws : SpillWalkSpec} {k : Nat} (sp frameLo : Int)
+    (v : SpillVal) (w : UInt64) (model : v.ModelsWalk ws k sp frameLo w) :
+    (spillRange v).1 ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ (spillRange v).2 := by
+  have size := w.toNat_lt
+  cases v
+  case accDupByte =>
+    rcases model with ⟨_, rfl⟩
+    have h8 := UInt8.toNat_lt (ws.initMem (accPtr ACC_MEM_LO ws.accs k))
+    have hW : (UInt64.ofNat (ws.initMem (accPtr ACC_MEM_LO ws.accs k)).toNat).toNat < 256 := by
+      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (Nat.lt_trans h8 (by decide))]
+      exact h8
+    simp only [spillRange]
+    omega
+  all_goals try (simp only [SpillVal.ModelsWalk] at model
+                 exact spillRange_models sp frameLo _ w model)
+  all_goals simp only [spillRange]
+  all_goals omega
 
 open Lean Elab Command in
 #eval show CommandElabM Unit from

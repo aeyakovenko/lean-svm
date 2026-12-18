@@ -286,7 +286,9 @@ def StrictDischargeSpecOn (P : Input → SvmState → Prop) (c : FullReplayCerti
         (∀ other, MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x other →
           other = z)
 
-/-- End-to-end specification over `RuntimeInputContract` discharged by `fullReplay_to_checkedArtifact`. -/
+/-- End-to-end specification over `RuntimeInputContract` discharged by `fullReplay_to_checkedArtifact`.
+    `RuntimeInputContract` (`cpiBaselineNone`) covers top-level transaction executions, not CPI
+    callee re-entry where `marshalCpiCalleeStateWith` sets `cpiBaselineMem := some calMem`. -/
 abbrev StrictDischargeSpec (c : FullReplayCertificate) (progId : Pubkey) (dispatch : Entrypoint) :
     Prop :=
   StrictDischargeSpecOn RuntimeInputContract c progId dispatch

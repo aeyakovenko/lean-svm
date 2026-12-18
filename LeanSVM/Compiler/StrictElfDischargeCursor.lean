@@ -75,9 +75,9 @@ structure FullCursorReplayCertificate where
     HostSafePriv optReplay.optProg machineReplay.entryReplay.fc (machineReplay.helperReplays.map (·.fc))
       (cursorSpillPriv optReplay.optProg cursorBundle.frame machineReplay x.initStackSp) x
 
-/-- Per-input runtime preconditions for per-frame `frameSpillPrivate` admissibility. -/
-structure CursorRuntimeInput (c : FullCursorReplayCertificate) (x : Input) (s : SvmState) : Prop where
-  contract : RuntimeInputContract x s
+/-- Per-input certificate-specific runtime preconditions for per-frame `frameSpillPrivate` admissibility
+    (kept separate from `RuntimeInputContract` so `StrictCursorDischargeSpecOn` never duplicates `P x s`). -/
+structure CursorRuntimeInput (c : FullCursorReplayCertificate) (x : Input) : Prop where
   spEq : x.initStackSp = sbpfInitStackSp
   privEq : x.privateRegion = cursorSpillPriv c.optReplay.optProg c.cursorBundle.frame c.machineReplay
     x.initStackSp
@@ -113,13 +113,13 @@ theorem toArtifactBinding (c : FullCursorReplayCertificate) :
 /-- Compose M10, M11b (`reach_access_disjoint_frameSpills`), and M12 (`reach_host_spillFrame_priv`)
     into `RuntimeAdmissibility` under per-frame `frameSpillPrivate`. -/
 theorem toRuntimeAdmissibility (c : FullCursorReplayCertificate) {x : Input} {s : SvmState}
-    (hIn : CursorRuntimeInput c x s) :
+    (hContract : RuntimeInputContract x s) (hIn : CursorRuntimeInput c x) :
     RuntimeAdmissibility c.optReplay.optProg c.machineReplay.entryReplay.fc
       (c.machineReplay.helperReplays.map (·.fc)) x :=
   runtimeAdmissibility_of_frameSpill c.hFrameLayout c.hCertFrames c.hSpillProgFrame
-    c.hSpillEntryParams c.hSpillEntryEnv hIn.contract hIn.spEq hIn.privEq hIn.rodata hIn.roBound
-    hIn.cpiPriv (c.syscallPreservesRodata x s hIn.contract hIn.spEq hIn.roBound)
-    (c.hostSafe x s hIn.contract hIn.spEq hIn.privEq hIn.cpiPriv)
+    c.hSpillEntryParams c.hSpillEntryEnv hContract hIn.spEq hIn.privEq hIn.rodata hIn.roBound
+    hIn.cpiPriv (c.syscallPreservesRodata x s hContract hIn.spEq hIn.roBound)
+    (c.hostSafe x s hContract hIn.spEq hIn.privEq hIn.cpiPriv)
 /-- Discharge all five M13a-d `CursorObligations` via `LowerReachEndToEnd.cursorConditions_of_replay`. -/
 theorem toCursorObligations (c : FullCursorReplayCertificate) {x : Input}
     (hSp : x.initStackSp = sbpfInitStackSp) (hSrc : CursorSourceObligations c.cursorBundle c.lowerReplay.ctx x) :
@@ -132,12 +132,12 @@ theorem toCursorObligations (c : FullCursorReplayCertificate) {x : Input}
 /-- Discharge `CheckedCursorRuntimeObligations` via `checkedCursorRuntimeObligations_of_replay`. -/
 theorem toCheckedCursorRuntimeObligations (c : FullCursorReplayCertificate) (dispatch : Entrypoint)
     (hCorr : SourceCorrespondence dispatch c.lowerReplay.monoProg c.lowerReplay.rodata)
-    {x : Input} {s : SvmState} (hIn : CursorRuntimeInput c x s)
+    {x : Input} {s : SvmState} (hContract : RuntimeInputContract x s) (hIn : CursorRuntimeInput c x)
     (hSrc : CursorSourceObligations c.cursorBundle c.lowerReplay.ctx (abiObservationInput x)) :
     CheckedCursorRuntimeObligations c.toCheckedArtifact dispatch (lowerPrivate c.lowerReplay.ctx) x s :=
   checkedCursorRuntimeObligations_of_replay rfl hCorr
     (c.toCursorObligations (x := abiObservationInput x) hIn.spEq hSrc)
-    (c.toRuntimeAdmissibility hIn) hIn.contract.inputRep
+    (c.toRuntimeAdmissibility hContract hIn) hContract.inputRep
 end FullCursorReplayCertificate
 
 /-! ## 3. Master Capstone Theorem (`fullCursorReplay_to_checkedArtifact`) -/
@@ -151,7 +151,7 @@ def StrictCursorDischargeSpecOn (P : Input → SvmState → Prop)
     SourceCorrespondenceOn P dispatch c.lowerReplay.monoProg c.lowerReplay.rodata ∧
     TransactionRefinement progId dispatch c.lowerReplay.monoProg c.lowerReplay.rodata ∧
     ∀ (x : Input) (s post : SvmState) (rc : UInt64),
-      P x s → CursorRuntimeInput c x s →
+      P x s → CursorRuntimeInput c x →
       CursorSourceObligations c.cursorBundle c.lowerReplay.ctx (abiObservationInput x) →
       SolanaM.runEntry (dispatch x.ptr) s = (rc, post) →
       RuntimeAdmissibility c.optReplay.optProg c.machineReplay.entryReplay.fc
@@ -165,13 +165,16 @@ def StrictCursorDischargeSpecOn (P : Input → SvmState → Prop)
         (∀ n, (machineRun c.machineReplay.whole c.optReplay.optProg.rodata n (initState x)).status ≠ .trapped) ∧
         (∀ other, MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x other → other = z)
 
-/-- End-to-end cursor-scratch specification over `RuntimeInputContract`. -/
+/-- End-to-end cursor-scratch specification over `RuntimeInputContract`.
+    `RuntimeInputContract` (`cpiBaselineNone`) covers top-level transaction executions, not CPI
+    callee re-entry where `marshalCpiCalleeStateWith` sets `cpiBaselineMem := some calMem`. -/
 abbrev StrictCursorDischargeSpec (c : FullCursorReplayCertificate) (progId : Pubkey)
     (dispatch : Entrypoint) : Prop :=
   StrictCursorDischargeSpecOn RuntimeInputContract c progId dispatch
 
 /-- Domain-generalized cursor-scratch capstone (`fullCursorReplay_to_checkedArtifact_on`). -/
 theorem fullCursorReplay_to_checkedArtifact_on (P : Input → SvmState → Prop)
+    (hImpl : ∀ x s, P x s → RuntimeInputContract x s)
     (hAbi : ∀ x s, P x s → P (abiObservationInput x) s)
     (c : FullCursorReplayCertificate) (progId : Pubkey) (dispatch : Entrypoint)
     (hTxRef : TransactionRefinement progId dispatch c.lowerReplay.monoProg c.lowerReplay.rodata)
@@ -180,11 +183,12 @@ theorem fullCursorReplay_to_checkedArtifact_on (P : Input → SvmState → Prop)
   refine ⟨c.toCheckedArtifact, ⟨c.elfBytes, c.expectedSha256Hex, c.elfReplay.textChunk.bytes⟩,
     rfl, rfl, c.hSize, rfl, c.toArtifactBinding, hSource, hTxRef, ?_⟩
   intro x s post rc hP hIn hSrc hr
-  have ha := c.toRuntimeAdmissibility hIn
+  have hContract := hImpl x s hP
+  have ha := c.toRuntimeAdmissibility hContract hIn
   have hObs := c.toCursorObligations (x := abiObservationInput x) hIn.spEq hSrc
-  refine ⟨ha, hObs, fun hCorr => c.toCheckedCursorRuntimeObligations dispatch hCorr hIn hSrc, ?_⟩
+  refine ⟨ha, hObs, fun hCorr => c.toCheckedCursorRuntimeObligations dispatch hCorr hContract hIn hSrc, ?_⟩
   let xa := abiObservationInput x
-  have hContractAbi := runtimeInputContract_abiObservation hIn.contract
+  have hContractAbi := runtimeInputContract_abiObservation hContract
   obtain ⟨y, hy, hrep⟩ := hSource xa s hContractAbi.inputRep (hAbi x s hP) rc post hr
   have hl := c.lowerReplay.cursor_sound_checked (lowerPrivate c.lowerReplay.ctx) xa
     hObs.scratch hObs.access (fun st hst => c.hRegFacts ▸ hObs.frontier st hst) hObs.clock
@@ -211,7 +215,7 @@ theorem fullCursorReplay_to_checkedArtifact (c : FullCursorReplayCertificate) (p
     (dispatch : Entrypoint)
     (hSource : SourceCorrespondenceOn RuntimeInputContract dispatch c.lowerReplay.monoProg c.lowerReplay.rodata) :
     StrictCursorDischargeSpec c progId dispatch :=
-  fullCursorReplay_to_checkedArtifact_on RuntimeInputContract
+  fullCursorReplay_to_checkedArtifact_on RuntimeInputContract (fun _ _ h => h)
     (fun _ _ h => runtimeInputContract_abiObservation h) c progId dispatch
     (transactionRefinement_of_sourceCorrespondenceOn hSource) hSource
 
@@ -394,7 +398,7 @@ theorem witness_cursor_concrete_tx_halts (progId : Pubkey) :
     progId defaultCpiHandler sbpfInitStackSp 0 priv sbpfInitStackSp_geometry
     (by decide) (fun _ hm => nomatch hm) (by decide) hPrivAcc
   obtain ⟨_, _, hCurObs, z, hHalts, hRc, hHost, hMem, hNoTrap, _⟩ :=
-    hRef x s post 0 hContract ⟨hContract, rfl, rfl, rodataMirror_empty _ _,
+    hRef x s post 0 hContract ⟨rfl, rfl, rodataMirror_empty _ _,
       show (0 : UInt64).toNat + 0 ≤ STACK_MEM_LO.toNat from by decide,
       defaultCpiHandler_respects_private _⟩ (witness_cursor_srcObs (abiObservationInput x) rfl) rfl
   exact ⟨a, z, hCurObs cursorWitness_sourceCorr, hBytes, hBind, hHalts, hRc, hHost, hMem, hNoTrap⟩
