@@ -123,5 +123,41 @@ theorem of_commit {mem : Ptr → UInt8} {inv : CpiInvocation} {pid : Pubkey} {n 
   rw [readChainAcctFromSlot, readByteArray_size] at size
   exact size.trans initial.2
 
+open WireAuto.CpiBufAuto
+
+/-- The info's size was read before staging. The owner was read at invocation.
+A caller that preserves the header can refer both observations to its input. -/
+theorem Live.before_call {a : AccountView} {before staged u : SvmState}
+    (kept : HdrEq before staged a) (span : inAccMem a 88)
+    (hi : staged.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (above : ∀ p, staged.stackSp.toNat ≤ p.toNat → u.mem p = staged.mem p)
+    (h : Live t a (accOwner u a) (staged.readU64 (a + ABI.accDataLenOffset)).toNat) :
+    Live t a (accOwner before a) (before.readU64 (a + ABI.accDataLenOffset)).toNat := by
+  have hdr : HdrEq staged u a := HdrEq.of_unchanged span fun z hz =>
+    (above z (Nat.le_trans hi (Nat.le_trans span.1 hz.1))).symm
+  exact ⟨h.funded, h.owned.trans (kept.trans hdr).owner, h.length.trans (congrArg UInt64.toNat kept.dataLen)⟩
+
+/-- Recover the original owner and size at the ledger boundary. The states may differ
+    by metadata before the call or by logging after it. -/
+theorem Live.of_slot {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {progId : Pubkey} {n : Nat} (b : TxSlotBundle c ms sg ix progId n) {j : Fin n} {before t post : SvmState}
+    (serialized : b.sPre.mem = before.mem)
+    (nd : b.nonDup j = true) (same : t.mem = post.mem)
+    (alive : Live t (b.slotPtr j.val) (accOwner before (b.slotPtr j.val))
+      (before.readU64 (b.slotPtr j.val + ABI.accDataLenOffset)).toNat) :
+    CpiHeader.Live post (b.slotPtr j.val) (b.acct j).owner (b.acct j).data.size := by
+  obtain ⟨_, bound, _, _, owner, _, len, _⟩ := b.slot_info nd
+  have size := congrArg UInt64.toNat len
+  change (b.sPre.readU64 (b.slotPtr j.val + ABI.accDataLenOffset)).toNat =
+    (UInt64.ofNat (b.acct j).data.size).toNat at size
+  rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at size
+  have word (z) : post.readU64 z = t.readU64 z := congrArg (fun mem => memReadU64 mem z) same.symm
+  have own : accOwner post (b.slotPtr j.val) = accOwner t (b.slotPtr j.val) :=
+    congrArg (fun mem => memReadPubkey mem (AccountView.ownerPtr (b.slotPtr j.val))) same.symm
+  have prior := congrArg (fun mem => memReadPubkey mem (AccountView.ownerPtr (b.slotPtr j.val))) serialized.symm
+  have sz := congrArg (fun mem => memReadU64 mem (b.slotPtr j.val + ABI.accDataLenOffset)) serialized.symm
+  exact ⟨fun zero => alive.funded ((word _).symm.trans zero), own.trans (alive.owned.trans (prior.trans owner)),
+    (congrArg UInt64.toNat (word _)).trans (alive.length.trans ((congrArg UInt64.toNat sz).trans size))⟩
+
 end LeanSVM.Verify.CpiHeader
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiHeader."

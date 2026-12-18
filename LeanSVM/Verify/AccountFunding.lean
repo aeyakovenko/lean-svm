@@ -1,3 +1,4 @@
+import LeanSVM.Verify.SplTransferAuto
 import LeanSVM.Verify.ExitViewAuto
 import LeanSVM.Verify.MessageLayer
 import LeanSVM.Verify.Hygiene
@@ -139,7 +140,59 @@ theorem AgaveExternalIxStep.reap {ext : Pubkey} {off : IsOffCurvePda} {pda allow
     · exact .inl ⟨b, reapLedger_some.mpr ⟨hb, spl eq k b hb ib⟩, ib, keep⟩
     exact .inr auth
 
+/-- Native transfers move the same number of tokens and lamports. The equality is in
+natural numbers so neither an underflow nor an overflow can preserve it accidentally. -/
+def ReserveKept (s t : SvmState) (p : AccountView) : Prop :=
+  t.readU32 (p.dataPtr + 109) ≠ 0 →
+    s.readU32 (p.dataPtr + 109) ≠ 0 ∧
+    (splBalance t p).toNat + (s.readU64 (p + ABI.accLamportsOffset)).toNat =
+      (splBalance s p).toNat + (t.readU64 (p + ABI.accLamportsOffset)).toNat
+
+theorem SplTransferAuto.SplTransferPostGen.reserves {s t : SvmState}
+    {src mint dst authority : AccountView} {amt : UInt64}
+    (post : SplTransferAuto.SplTransferPostGen s t src mint dst authority amt)
+    (ne : accKey s src ≠ accKey s dst) :
+    ReserveKept s t src ∧ ReserveKept s t dst := by
+  obtain ⟨_, lo, hi, debit, credit⟩ := post.effect.2.resolve_left (fun same => ne same.1)
+  obtain ⟨sub, add⟩ := post.lamports ne
+  unfold ReserveKept
+  rw [post.srcNative, post.dstNative, debit, credit, u64_sub_toNat_noWrap lo, u64_add_toNat_noWrap hi]
+  constructor
+  · intro native
+    rw [ite_eq_right native] at sub
+    exact ⟨native, by omega⟩
+  · intro native
+    have srcNative := bne_iff_ne.mp ((post.distinct ne).2.trans (bne_iff_ne.mpr native))
+    rw [ite_eq_right srcNative] at add
+    exact ⟨native, by omega⟩
+
+/-- Lift a transfer receipt to the committed account. The witness for the input key and the
+    equalities for the two records come from the transaction's serializer and readback. -/
+theorem ReserveKept.readback {s t : SvmState} {p : AccountView} {a b : ChainAcct}
+    (flow : ReserveKept s t p) (own : a.owner = splTokenProgId) (size : a.data.size = 165)
+    (flag : s.readU32 (p.dataPtr + 109) = a.splIsNative)
+    (amt : splBalance s p = a.splAmount) (lam : s.readU64 (p + ABI.accLamportsOffset) = a.lamports)
+    (flag' : b.splIsNative = t.readU32 (p.dataPtr + 109))
+    (amt' : b.splAmount = splBalance t p) (lam' : b.lamports = t.readU64 (p + ABI.accLamportsOffset))
+    (native : NativeAccount b) :
+    NativeAccount a ∧ b.splAmount.toNat + a.lamports.toNat = a.splAmount.toNat + b.lamports.toNat := by
+  obtain ⟨old, eq⟩ := flow (fun zero => native.2.2 (flag'.trans zero))
+  rw [amt', lam', ← amt, ← lam]
+  exact ⟨⟨own, size, fun zero => old (flag.trans zero)⟩, eq⟩
+
+/-- A frame can include updated accounts when their native reserve is preserved exactly. -/
+theorem NativeAccounting.of_transfers
+    (paid : ∀ k b, raw.accts k = some b → NativeAccount b → ∃ a, c.accts k = some a ∧
+      NativeAccount a ∧ b.splAmount.toNat + a.lamports.toNat = a.splAmount.toNat + b.lamports.toNat) :
+    NativeAccounting c raw := by
+  intro k b hb nb
+  obtain ⟨a, ha, na, flow⟩ := paid k b hb nb
+  exact .inl ⟨a, ha, na, Nat.le_of_eq flow⟩
+
 end LeanSVM.Verify
+#print axioms LeanSVM.Verify.ReserveKept.readback
+#print axioms LeanSVM.Verify.NativeAccounting.of_transfers
+#print axioms LeanSVM.Verify.SplTransferAuto.SplTransferPostGen.reserves
 #print axioms LeanSVM.Verify.AgaveExternalIxStep.reap
 #print axioms LeanSVM.Verify.AgaveExternalIxStep.native_of_ne
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.LedgerFunds."
