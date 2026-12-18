@@ -3,7 +3,7 @@ import LeanSVM.Compiler.LowerCursorDisplaced
 /-!
 Kernel-verified simulation for real `LeanSVM.getClockSlot` displaced 40-byte clock-buffer
 regions (`rawStackAlloc 40` -> `cases` -> `sol_get_clock_sysvar` -> `ctor 0` -> `cases` ->
-optional `const 0` -> `UInt64.decEq rc 0` -> `cases` (tag 1) -> `rawLoadU64` -> `cases` (tag 0)).
+optional `const 0` -> `UInt64.decEq rc 0` -> `cases` (tag 1) -> `rawLoadU64` -> `ret` or `cases`).
 Because `sysGetClock` on a valid aligned buffer deterministically returns `0`, both source
 and IR deterministically take the ok branch and produce the exact host `Clock.slot` while
 preserving all memory outside `priv x`.
@@ -71,6 +71,39 @@ private def optNe (r? : Option VReg) (x : VReg) : Bool :=
   | none => true
   | some r => x != r
 
+/-- A tail load returns the complete success value. A continuation may also
+    retain the checked comparison, zero constant and unaffected input registers. -/
+private def checkClockPost (n s : LowerNode) (shape : BranchedClockShape)
+    (ir : BranchedClockIR) : ClockUse → Bool
+  | .direct => decide (s.varMap = [(shape.loadRes, .ctorTag 0 [.reg ir.rSlot, .erased])])
+  | .bind slotVar s3Var _ =>
+      (s3Var != slotVar) &&
+      varMapAvoids shape.allocRes s.varMap &&
+      varMapAvoids shape.ptrVar s.varMap &&
+      varMapAvoids shape.s1Var s.varMap &&
+      varMapAvoids shape.rcVar s.varMap &&
+      varMapAvoids shape.rcPair s.varMap &&
+      varMapAvoids shape.rcValVar s.varMap &&
+      varMapAvoids shape.s2Var s.varMap &&
+      (match shape.zeroVar? with
+        | none => true
+        | some zv => zv != shape.cmpVar && zv != shape.loadRes &&
+            zv != slotVar && zv != s3Var) &&
+      varMapAvoids shape.loadRes s.varMap &&
+      s.varMap.all (fun p =>
+        if p.1 = slotVar then decide (p.2 = .reg ir.rSlot)
+        else if p.1 = s3Var then decide (p.2 = .erased)
+        else if shape.zeroVar? = some p.1 then
+          decide (p.2 = .constScalar 0) ||
+            (match ir.rZeroImm? with
+             | some rZ => decide (p.2 = .reg rZ) && (rZ != ir.rCmp) && (rZ != ir.rSlot)
+             | none => false)
+        else if p.1 = shape.cmpVar then
+          decide (p.2 = .constScalar 1) && (shape.cmpVar != shape.loadRes)
+        else decide (p ∈ n.varMap) &&
+          avoids ir.rPtr p.2 && avoids ir.rRc p.2 && optAvoids ir.rZeroImm? p.2 &&
+          avoids ir.rCmp p.2 && avoids ir.rSlot p.2)
+
 /-- Check register preservation, displaced layout geometry, ABI separation, `rc == 0` branch
     determinism, and clock pointer non-escape for a branched `getClockSlot` node using
     precomputed register facts `fs` at `n.irLoc`. Allows an inline `zeroVar` to survive
@@ -108,7 +141,6 @@ def checkBranchedClockWithFacts (fs : List RegFact) (ctx : LowerCtx) (n : LowerN
       (shape.s2Var != shape.rcValVar) &&
       (match shape.zeroVar? with | none => true | some zv => zv != shape.ptrVar && zv != shape.rcValVar) &&
       (shape.cmpVar != shape.ptrVar) &&
-      (shape.s3Var != shape.slotVar) &&
       decide (findDecl ctx.source `LeanSVM.rawStackAlloc = none) &&
       decide (findDecl ctx.source `LeanSVM.rawLoadU64 = none) &&
       decide (findDecl ctx.source `UInt64.decEq = none) &&
@@ -134,31 +166,7 @@ def checkBranchedClockWithFacts (fs : List RegFact) (ctx : LowerCtx) (n : LowerN
       optJp ctx ir.rZeroImm? s.jpMap &&
       decide (jpProtected ctx ir.rCmp s.jpMap) &&
       decide (jpProtected ctx ir.rSlot s.jpMap) &&
-      varMapAvoids shape.allocRes s.varMap &&
-      varMapAvoids shape.ptrVar s.varMap &&
-      varMapAvoids shape.s1Var s.varMap &&
-      varMapAvoids shape.rcVar s.varMap &&
-      varMapAvoids shape.rcPair s.varMap &&
-      varMapAvoids shape.rcValVar s.varMap &&
-      varMapAvoids shape.s2Var s.varMap &&
-      (match shape.zeroVar? with
-        | none => true
-        | some zv => zv != shape.cmpVar && zv != shape.loadRes &&
-            zv != shape.slotVar && zv != shape.s3Var) &&
-      varMapAvoids shape.loadRes s.varMap &&
-      s.varMap.all (fun p =>
-        if p.1 = shape.slotVar then decide (p.2 = .reg ir.rSlot)
-        else if p.1 = shape.s3Var then decide (p.2 = .erased)
-        else if shape.zeroVar? = some p.1 then
-          decide (p.2 = .constScalar 0) ||
-            (match ir.rZeroImm? with
-             | some rZ => decide (p.2 = .reg rZ) && (rZ != ir.rCmp) && (rZ != ir.rSlot)
-             | none => false)
-        else if p.1 = shape.cmpVar then
-          decide (p.2 = .constScalar 1) && (shape.cmpVar != shape.loadRes)
-        else decide (p ∈ n.varMap) &&
-          avoids ir.rPtr p.2 && avoids ir.rRc p.2 && optAvoids ir.rZeroImm? p.2 &&
-          avoids ir.rCmp p.2 && avoids ir.rSlot p.2)
+      checkClockPost n s shape ir shape.use
   | _, _ => false
 
 /-- Check a branched `getClockSlot` node against a hoisted `RegFactsCert`. -/
@@ -180,14 +188,34 @@ private theorem monoAtom_beq_var {a : MonoAtom} {v : MonoVar}
   | lit _ => cases h
   | erased => cases h
 
+private def afterLoad (ρ : MonoEnv) (slot : UInt64) : ClockUse → MonoEnv
+  | .direct => ρ
+  | .bind v st _ => (ρ.bind v (.scalar slot)).bind st .erased
+
+private def unpackSteps : ClockUse → Nat
+  | .direct => 0
+  | .bind .. => 1
+
+private def ClockArm (ptr result : MonoVar) (st : MonoAtom) (use : ClockUse) (arm : MonoCode) : Prop :=
+  ∃ next, arm = .letBind result (.app `LeanSVM.rawLoadU64 [.var ptr, st]) next ∧
+    match use with
+    | .direct => next = .ret result
+    | .bind slot state body => ∃ alts dflt, next = .cases result alts dflt ∧
+        alts.find? (fun a => a.1 == 0) = some (0, [slot, state], body)
+
 private theorem matchClockOkArm_spec {ptrVar : MonoVar} {okArm : MonoCode}
-    {lR : MonoVar} {lS : MonoAtom} {slV s3V : MonoVar} {bd : MonoCode}
-    (hok : matchClockOkArm ptrVar okArm = some (lR, lS, slV, s3V, bd)) :
-    ∃ altsL dfltL,
-      okArm = .letBind lR (.app `LeanSVM.rawLoadU64 [.var ptrVar, lS]) (.cases lR altsL dfltL) ∧
-      altsL.find? (fun a => a.1 == 0) = some (0, [slV, s3V], bd) := by
+    {lR : MonoVar} {lS : MonoAtom} {use : ClockUse}
+    (hok : matchClockOkArm ptrVar okArm = some (lR, lS, use)) :
+    ClockArm ptrVar lR lS use okArm := by
   unfold matchClockOkArm at hok
   split at hok
+  · split at hok
+    · rename_i matched
+      simp only [Bool.and_eq_true, beq_iff_eq] at matched
+      obtain ⟨⟨rfl, rfl⟩, rfl⟩ := matched
+      cases hok
+      exact ⟨_, rfl, rfl⟩
+    · cases hok
   · split at hok
     next hlf =>
       simp only [Bool.and_eq_true, beq_iff_eq] at hlf
@@ -211,15 +239,15 @@ private theorem matchClockOkArm_spec {ptrVar : MonoVar} {okArm : MonoCode}
             | cons _ _ => simp at hok
             | nil =>
               cases hok
-              exact ⟨altsL, dfltL, rfl, hfl⟩
+              exact ⟨_, rfl, altsL, dfltL, rfl, hfl⟩
     next => simp at hok
   · simp at hok
 
 private theorem matchClockCmp_spec {ptrVar rcValVar : MonoVar} {rest : MonoCode}
     {zv? : Option MonoVar} {cmpV : MonoVar} {zA : MonoAtom} {sw : Bool}
-    {lR : MonoVar} {lS : MonoAtom} {slV s3V : MonoVar} {bd : MonoCode}
-    (hcmp : matchClockCmp ptrVar rcValVar rest = some (zv?, cmpV, zA, sw, lR, lS, slV, s3V, bd)) :
-    ∃ altsCmp dfltCmp altsL dfltL okArm cmpBody,
+    {lR : MonoVar} {lS : MonoAtom} {use : ClockUse}
+    (hcmp : matchClockCmp ptrVar rcValVar rest = some (zv?, cmpV, zA, sw, lR, lS, use)) :
+    ∃ altsCmp dfltCmp okArm cmpBody,
       (match zv? with
         | some zv => rest = .letBind zv (.atom (.lit (.uint64 0))) cmpBody
         | none => rest = cmpBody) ∧
@@ -227,8 +255,7 @@ private theorem matchClockCmp_spec {ptrVar rcValVar : MonoVar} {rest : MonoCode}
         (if sw then [zA, .var rcValVar] else [.var rcValVar, zA]))
         (.cases cmpV altsCmp dfltCmp) ∧
       altsCmp.find? (fun a => a.1 == 1) = some (1, [], okArm) ∧
-      okArm = .letBind lR (.app `LeanSVM.rawLoadU64 [.var ptrVar, lS]) (.cases lR altsL dfltL) ∧
-      altsL.find? (fun a => a.1 == 0) = some (0, [slV, s3V], bd) := by
+      ClockArm ptrVar lR lS use okArm := by
   unfold matchClockCmp at hcmp
   split at hcmp
   · rename_i zv cmpV2 cmpFn a1 a2 cmpV3 altsCmp dfltCmp
@@ -252,24 +279,24 @@ private theorem matchClockCmp_spec {ptrVar rcValVar : MonoVar} {rest : MonoCode}
           | none => simp [hok] at hcmp
           | some okTup =>
             rw [hok] at hcmp
-            rcases okTup with ⟨lR2, lS2, slV2, s3V2, bd2⟩
+            rcases okTup with ⟨lR2, lS2, use2⟩
             dsimp only at hcmp
-            obtain ⟨altsL, dfltL, hokEq, hfl⟩ := matchClockOkArm_spec hok
+            have hokEq := matchClockOkArm_spec hok
             split at hcmp
             next ha1 =>
               have ha1' : a1 = .var rcValVar := monoAtom_beq_var ha1
               cases hcmp
-              exact ⟨altsCmp, dfltCmp, altsL, dfltL, okArm,
+              exact ⟨altsCmp, dfltCmp, okArm,
                 .letBind cmpV (.app `UInt64.decEq [.var rcValVar, zA]) (.cases cmpV altsCmp dfltCmp),
-                by simp [ha1'], rfl, hfind3, hokEq, hfl⟩
+                by simp [ha1'], rfl, hfind3, hokEq⟩
             next =>
               split at hcmp
               next ha2 =>
                 have ha2' : a2 = .var rcValVar := monoAtom_beq_var ha2
                 cases hcmp
-                exact ⟨altsCmp, dfltCmp, altsL, dfltL, okArm,
+                exact ⟨altsCmp, dfltCmp, okArm,
                   .letBind cmpV (.app `UInt64.decEq [zA, .var rcValVar]) (.cases cmpV altsCmp dfltCmp),
-                  by simp [ha2'], rfl, hfind3, hokEq, hfl⟩
+                  by simp [ha2'], rfl, hfind3, hokEq⟩
               next => simp at hcmp
     next => simp at hcmp
   · rename_i cmpV2 cmpFn a1 a2 cmpV3 altsCmp dfltCmp
@@ -293,31 +320,31 @@ private theorem matchClockCmp_spec {ptrVar rcValVar : MonoVar} {rest : MonoCode}
           | none => simp [hok] at hcmp
           | some okTup =>
             rw [hok] at hcmp
-            rcases okTup with ⟨lR2, lS2, slV2, s3V2, bd2⟩
+            rcases okTup with ⟨lR2, lS2, use2⟩
             dsimp only at hcmp
-            obtain ⟨altsL, dfltL, hokEq, hfl⟩ := matchClockOkArm_spec hok
+            have hokEq := matchClockOkArm_spec hok
             split at hcmp
             next ha1 =>
               have ha1' : a1 = .var rcValVar := monoAtom_beq_var ha1
               cases hcmp
-              exact ⟨altsCmp, dfltCmp, altsL, dfltL, okArm,
+              exact ⟨altsCmp, dfltCmp, okArm,
                 .letBind cmpV (.app `UInt64.decEq [.var rcValVar, zA]) (.cases cmpV altsCmp dfltCmp),
-                by simp [ha1'], rfl, hfind3, hokEq, hfl⟩
+                by simp [ha1'], rfl, hfind3, hokEq⟩
             next =>
               split at hcmp
               next ha2 =>
                 have ha2' : a2 = .var rcValVar := monoAtom_beq_var ha2
                 cases hcmp
-                exact ⟨altsCmp, dfltCmp, altsL, dfltL, okArm,
+                exact ⟨altsCmp, dfltCmp, okArm,
                   .letBind cmpV (.app `UInt64.decEq [zA, .var rcValVar]) (.cases cmpV altsCmp dfltCmp),
-                  by simp [ha2'], rfl, hfind3, hokEq, hfl⟩
+                  by simp [ha2'], rfl, hfind3, hokEq⟩
               next => simp at hcmp
     next => simp at hcmp
   · simp at hcmp
 
 private theorem matchBranchedClockCode_spec {code : MonoCode} {shape : BranchedClockShape}
     (h : matchBranchedClockCode code = some shape) :
-    ∃ altsAlloc dfltAlloc altsRc dfltRc altsCmp dfltCmp altsLoad dfltLoad okArm cmpBody rcBody,
+    ∃ altsAlloc dfltAlloc altsRc dfltRc altsCmp dfltCmp okArm cmpBody rcBody,
       code = .letBind shape.allocRes (.app `LeanSVM.rawStackAlloc [shape.sizeAtom, shape.stateAtom])
         (.cases shape.allocRes altsAlloc dfltAlloc) ∧
       altsAlloc.find? (fun a => a.1 == 0) = some (0, [shape.ptrVar, shape.s1Var],
@@ -333,9 +360,7 @@ private theorem matchBranchedClockCode_spec {code : MonoCode} {shape : BranchedC
           else [.var shape.rcValVar, shape.zeroAtom]))
         (.cases shape.cmpVar altsCmp dfltCmp) ∧
       altsCmp.find? (fun a => a.1 == 1) = some (1, [], okArm) ∧
-      okArm = .letBind shape.loadRes (.app `LeanSVM.rawLoadU64 [.var shape.ptrVar, shape.loadStateAtom])
-        (.cases shape.loadRes altsLoad dfltLoad) ∧
-      altsLoad.find? (fun a => a.1 == 0) = some (0, [shape.slotVar, shape.s3Var], shape.body) := by
+      ClockArm shape.ptrVar shape.loadRes shape.loadStateAtom shape.use okArm := by
   unfold matchBranchedClockCode at h
   cases code with
   | letBind allocRes rhs k1 =>
@@ -437,15 +462,15 @@ private theorem matchBranchedClockCode_spec {code : MonoCode} {shape : BranchedC
                                                               | some tup =>
                                                                 rw [hcmp] at h
                                                                 rcases tup with
-                                                                  ⟨zv?, cmpV, zA, sw, lR, lS, slV, s3V, bd⟩
+                                                                  ⟨zv?, cmpV, zA, sw, lR, lS, use⟩
                                                                 cases h
-                                                                obtain ⟨altsCmp, dfltCmp, altsL, dfltL,
+                                                                obtain ⟨altsCmp, dfltCmp,
                                                                   okArm, cmpBody, hrestEq, hcmpEq, hfind3,
-                                                                  hokEq, hfl⟩ := matchClockCmp_spec hcmp
+                                                                  hokEq⟩ := matchClockCmp_spec hcmp
                                                                 exact ⟨altsAlloc, dfltAlloc, altsRc, dfltRc,
-                                                                  altsCmp, dfltCmp, altsL, dfltL, okArm,
+                                                                  altsCmp, dfltCmp, okArm,
                                                                   cmpBody, rest, rfl, hfind1, hfind2,
-                                                                  hrestEq, hcmpEq, hfind3, hokEq, hfl⟩
+                                                                  hrestEq, hcmpEq, hfind3, hokEq⟩
                                                     · simp [hsym] at h
                                                   | _ => simp at h
                                               | _ => simp at h
@@ -617,7 +642,7 @@ private theorem matchBranchedClock_disjoint_straight {code : MonoCode} {sh1 : Di
     {sh2 : BranchedClockShape}
     (h1 : matchDisplacedClockCode code = some sh1)
     (h2 : matchBranchedClockCode code = some sh2) : False := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, hc2, _⟩ := matchBranchedClockCode_spec h2
+  obtain ⟨_, _, _, _, _, _, _, _, _, hc2, _⟩ := matchBranchedClockCode_spec h2
   rw [hc2] at h1
   simp [matchDisplacedClockCode] at h1
 
@@ -776,18 +801,8 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
         | some s =>
           rw [hnode] at hrest
           dsimp only at hrest
-          simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, decide_eq_true_eq,
-            List.all_eq_true] at hrest
-          obtain ⟨hL, hsVars⟩ := hrest
-          obtain ⟨hL, havLoad⟩ := hL
-          obtain ⟨hL, havZero⟩ := hL
-          obtain ⟨hL, havS2⟩ := hL
-          obtain ⟨hL, havRcVal⟩ := hL
-          obtain ⟨hL, havRcPair⟩ := hL
-          obtain ⟨hL, havRc⟩ := hL
-          obtain ⟨hL, havS1⟩ := hL
-          obtain ⟨hL, havPtr⟩ := hL
-          obtain ⟨hL, havAlloc⟩ := hL
+          simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, decide_eq_true_eq] at hrest
+          obtain ⟨hL, hpost⟩ := hrest
           obtain ⟨hL, hjpSlot⟩ := hL
           obtain ⟨hL, hjpCmp⟩ := hL
           obtain ⟨hL, hjpZero⟩ := hL
@@ -807,7 +822,6 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
           obtain ⟨hL, hnoDecEq⟩ := hL
           obtain ⟨hL, hnoLoadDecl⟩ := hL
           obtain ⟨hL, hnoAllocDecl⟩ := hL
-          obtain ⟨hL, hs3NeSlot⟩ := hL
           obtain ⟨hL, hcmpNePtr⟩ := hL
           obtain ⟨hL, hzvNe⟩ := hL
           obtain ⟨hL, hs2NeRcVal⟩ := hL
@@ -828,9 +842,9 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
           obtain ⟨hallocProg, hdispOff⟩ := hL
           obtain ⟨hmatch, hfunc, blk0, okBlk, okRest, hblkFind, hdropSpec,
             htermSpec, hokFind, hokParams, hokStmts⟩ := branchedClockSite?_spec hsite
-          obtain ⟨altsAlloc, dfltAlloc, altsRc, dfltRc, altsCmp, dfltCmp, altsLoad, dfltLoad,
+          obtain ⟨altsAlloc, dfltAlloc, altsRc, dfltRc, altsCmp, dfltCmp,
             okArm, cmpBody, rcBody, hcodeSpec, hfind1, hfind2, hrcBodyEq, hcmpBodyEq,
-            hfind3, hokArmEq, hfind4⟩ := matchBranchedClockCode_spec hmatch
+            hfind3, next, hokArmEq, hnext⟩ := matchBranchedClockCode_spec hmatch
           intro ks x ms ic cs hr hrf hclockReady
           obtain ⟨code, env, k, mc, hms, hcursor, hsr⟩ := hr
           obtain ⟨c, e, kont, mach, he, hc, hk, hd, hf, hb,
@@ -1196,28 +1210,6 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
             simp only [evalRhs, hargsAlloc, hnoAllocDecl]
             change evalMemPrim ctx.rodata `LeanSVM.rawStackAlloc [.scalar 40, .erased] mc = _
             rfl
-          have hvarsPreserved : ∀ p ∈ s.varMap, p.1 ≠ shape.slotVar → p.1 ≠ shape.s3Var →
-              shape.zeroVar? ≠ some p.1 → p.1 ≠ shape.cmpVar →
-              ∃ v, env.vars p.1 = some v ∧ VarRep.Matches st5 p.2 v := by
-            intro p hp hneSlot hneS3 hneZero hneCmp
-            have hcheck := hsVars p hp
-            simp only [hneSlot, hneS3, hneZero, hneCmp, ↓reduceIte, Bool.and_eq_true,
-              decide_eq_true_eq] at hcheck
-            obtain ⟨⟨⟨⟨⟨hmem, hav1⟩, hav2⟩, hav3⟩, hav4⟩, hav5⟩ := hcheck
-            obtain ⟨v, hve, hvm⟩ := hv p hmem
-            refine ⟨v, hve, ?_⟩
-            have hm1 := setVReg_preserves_matches hav1 hvm b
-            have hm2a : VarRep.Matches (st1.setMem t2.mem) p.2 v :=
-              matches_regs_eq (a := st1) (b := st1.setMem t2.mem) rfl p.2 v hm1
-            have hm2 := setVReg_preserves_matches hav2 hm2a 0
-            have hm3 : VarRep.Matches st3 p.2 v := by
-              cases hzi : ir.rZeroImm? with
-              | none => simpa [st3, hzi, hst2Eq] using hm2
-              | some rZ =>
-                rw [hzi] at hav3
-                simpa [st3, hzi, hst2Eq] using setVReg_preserves_matches (by simpa [optAvoids] using hav3) hm2 0
-            have hm4 := setVReg_preserves_matches hav4 hm3 1
-            exact setVReg_preserves_matches hav5 hm4 s1.slot
           have hcodeEq : code = .letBind shape.allocRes
               (.app `LeanSVM.rawStackAlloc [shape.sizeAtom, shape.stateAtom])
               (.cases shape.allocRes altsAlloc dfltAlloc) := hc.trans hcodeSpec
@@ -1238,7 +1230,7 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
               | none => e5
             let e7 := e6.bind shape.cmpVar (.scalar 1)
             let e8 := e7.bind shape.loadRes (okVal (.scalar s1.slot))
-            let e9 := (e8.bind shape.slotVar (.scalar s1.slot)).bind shape.s3Var .erased
+            let e9 := afterLoad e8 s1.slot shape.use
             have hZeroEval : evalAtom e6 shape.zeroAtom = some (.scalar 0) :=
               eval_branched_zero hv hhere hzeroSafe
             have hLdStEval : evalAtom e7 shape.loadStateAtom = some .erased :=
@@ -1278,7 +1270,8 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
                 all_goals rfl
               simp only [evalRhs, hargs, hnoDecEq]
               exact eval_decEq_zero_zero ctx.rodata mc2
-            have htailSteps : MonoStepN ctx.source ctx.rodata 4 (.running cmpBody e6 k mc2)
+            have htailSteps : MonoStepN ctx.source ctx.rodata (unpackSteps shape.use + 3)
+                (.running cmpBody e6 k mc2)
                 (.running shape.body e9 k mc2) := by
               refine .succ hcmpStep ?_
               refine .succ (.casesTake (e' := e7) (b := okArm) (by
@@ -1293,8 +1286,17 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
                 simp only [evalRhs, hldA, hnoLoadDecl]
                 change RhsOut.val (okVal (.scalar (loadBytes t1.mem a .b8))) mc2 = _
                 rw [hread1])) ?_
-              exact .succ (.casesTake (by
-                simp [casesTarget, selectAlt, e9, e8, MonoEnv.bind, okVal, hfind4, bindAll])) (.zero _)
+              cases hu : shape.use with
+              | direct =>
+                simp only [hu] at hnext
+                simp only [BranchedClockShape.body, e9, hu, afterLoad, hnext, unpackSteps]
+                exact .zero _
+              | bind slot state body =>
+                rw [hu] at hnext
+                obtain ⟨alts, dflt, rfl, hfind⟩ := hnext
+                simp only [BranchedClockShape.body, e9, hu, afterLoad, unpackSteps]
+                exact .succ (.casesTake (by
+                  simp [casesTarget, selectAlt, e8, MonoEnv.bind, okVal, hfind, bindAll])) (.zero _)
             have hrcSteps : ∃ kMid, 0 < kMid ∧
                 MonoStepN ctx.source ctx.rodata kMid (.running rcBody e5 k mc2)
                   (.running shape.body e9 k mc2) := by
@@ -1304,7 +1306,7 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
                 dsimp only at hrcBodyEq
                 have he6 : e6 = e5 := by simp [e6, hzv]
                 rw [hrcBodyEq, ← he6]
-                exact ⟨4, by decide, htailSteps⟩
+                exact ⟨_, Nat.succ_pos _, htailSteps⟩
               | some zv =>
                 rw [hzv] at hrcBodyEq
                 dsimp only at hrcBodyEq
@@ -1313,7 +1315,7 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
                     (.running cmpBody e6 k mc2) := by
                   rw [hrcBodyEq, he6]
                   exact .letVal (by simp [evalRhs, evalAtom, litVal])
-                exact ⟨5, by decide, .succ hstepZ htailSteps⟩
+                exact ⟨_, Nat.succ_pos _, .succ hstepZ htailSteps⟩
             obtain ⟨kTail, _, hTailN⟩ := hrcSteps
             have hprefix : MonoStepN ctx.source ctx.rodata (kTail + 5)
                 (.running code env k mc) (.running shape.body e9 k mc2) := by
@@ -1338,8 +1340,9 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
             refine ⟨kTail + 5, .running shape.body e9 k mc2, by omega, hprefix,
               j, by simp, s, ks, icEnd, cs, hnode, StackSegs.of_segs hseg cs, ?_⟩
             have he9Jps : e9.jps = env.jps := by
-              cases hzv : shape.zeroVar?
-              all_goals simp [e9, e8, e7, e6, hzv, e5, e4, e3, e2, e1, MonoEnv.bind]
+              cases hu : shape.use
+              all_goals cases hzv : shape.zeroVar?
+              all_goals simp [e9, hu, afterLoad, e8, e7, e6, hzv, e5, e4, e3, e2, e1, MonoEnv.bind]
             apply scratchRel_of_rebased
             refine ⟨shape.body, e9, k, _, rfl, hsBody.symm,
               ⟨hframes, hfacts⟩, hsFlow.depth hd,
@@ -1347,18 +1350,59 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
               by simp [hsLoc, icEnd],
               ⟨okBlk, hokFind', by simpa [hsLoc, icEnd] using hokDrop.symm⟩,
               hmemEnd, hhostEnd, hspEnd.trans hsp, hroEnd.trans hro, ?_, by rwa [he9Jps]⟩
+            cases hu : shape.use
+            · simp only [hu, checkClockPost, decide_eq_true_eq] at hpost
+              intro p hp
+              rw [hpost] at hp
+              obtain rfl := List.mem_singleton.mp hp
+              refine ⟨okVal (.scalar s1.slot), by simp [e9, hu, afterLoad, e8, MonoEnv.bind], ?_⟩
+              simp [VarRep.Matches, VarRep.MatchesList, okVal, icEnd, st5, IRState.setVReg]
+            rename_i slotVar s3Var body
+            simp only [hu, checkClockPost, Bool.and_eq_true, bne_iff_ne, ne_eq, List.all_eq_true] at hpost
+            obtain ⟨hL, hsVars⟩ := hpost
+            obtain ⟨hL, havLoad⟩ := hL
+            obtain ⟨hL, havZero⟩ := hL
+            obtain ⟨hL, havS2⟩ := hL
+            obtain ⟨hL, havRcVal⟩ := hL
+            obtain ⟨hL, havRcPair⟩ := hL
+            obtain ⟨hL, havRc⟩ := hL
+            obtain ⟨hL, havS1⟩ := hL
+            obtain ⟨hL, havPtr⟩ := hL
+            obtain ⟨hs3NeSlot, havAlloc⟩ := hL
+            have hvarsPreserved : ∀ p ∈ s.varMap, p.1 ≠ slotVar → p.1 ≠ s3Var →
+                shape.zeroVar? ≠ some p.1 → p.1 ≠ shape.cmpVar →
+                ∃ v, env.vars p.1 = some v ∧ VarRep.Matches st5 p.2 v := by
+              intro p hp hneSlot hneS3 hneZero hneCmp
+              have hcheck := hsVars p hp
+              simp only [hneSlot, hneS3, hneZero, hneCmp, ↓reduceIte, Bool.and_eq_true,
+                decide_eq_true_eq] at hcheck
+              obtain ⟨⟨⟨⟨⟨hmem, hav1⟩, hav2⟩, hav3⟩, hav4⟩, hav5⟩ := hcheck
+              obtain ⟨v, hve, hvm⟩ := hv p hmem
+              refine ⟨v, hve, ?_⟩
+              have hm1 := setVReg_preserves_matches hav1 hvm b
+              have hm2a : VarRep.Matches (st1.setMem t2.mem) p.2 v :=
+                matches_regs_eq (a := st1) (b := st1.setMem t2.mem) rfl p.2 v hm1
+              have hm2 := setVReg_preserves_matches hav2 hm2a 0
+              have hm3 : VarRep.Matches st3 p.2 v := by
+                cases hzi : ir.rZeroImm? with
+                | none => simpa [st3, hzi, hst2Eq] using hm2
+                | some rZ =>
+                  rw [hzi] at hav3
+                  simpa [st3, hzi, hst2Eq] using setVReg_preserves_matches (by simpa [optAvoids] using hav3) hm2 0
+              have hm4 := setVReg_preserves_matches hav4 hm3 1
+              exact setVReg_preserves_matches hav5 hm4 s1.slot
             intro p hp
-            by_cases hps : p.1 = shape.slotVar
+            by_cases hps : p.1 = slotVar
             · have hcheck := hsVars p hp
               simp only [hps, ↓reduceIte, decide_eq_true_eq] at hcheck
-              refine ⟨.scalar s1.slot, by simp [e9, MonoEnv.bind, hps, Ne.symm hs3NeSlot], ?_⟩
+              refine ⟨.scalar s1.slot, by simp [e9, hu, afterLoad, MonoEnv.bind, hps, Ne.symm hs3NeSlot], ?_⟩
               rw [hcheck]
               simp [VarRep.Matches, icEnd, st5, IRState.setVReg]
-            · by_cases hps3 : p.1 = shape.s3Var
+            · by_cases hps3 : p.1 = s3Var
               · have hcheck := hsVars p hp
                 rw [hps3] at hcheck
                 simp only [hs3NeSlot, ↓reduceIte, decide_eq_true_eq] at hcheck
-                refine ⟨.erased, by simp [e9, MonoEnv.bind, hps3], ?_⟩
+                refine ⟨.erased, by simp [e9, hu, afterLoad, MonoEnv.bind, hps3], ?_⟩
                 rw [hcheck]
                 simp [VarRep.Matches]
               · by_cases hpz : shape.zeroVar? = some p.1
@@ -1368,7 +1412,7 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
                   simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at havZero
                   obtain ⟨⟨⟨hzCmp, hzLoad⟩, _⟩, _⟩ := havZero
                   refine ⟨.scalar 0, ?_, ?_⟩
-                  · simp [e9, e8, e7, e6, hpz, MonoEnv.bind, hps3, hps, hzLoad, hzCmp]
+                  · simp [e9, hu, afterLoad, e8, e7, e6, hpz, MonoEnv.bind, hps3, hps, hzLoad, hzCmp]
                   · obtain hconst | hreg := Bool.or_eq_true_iff.mp hcheck
                     · rw [of_decide_eq_true hconst]
                       rfl
@@ -1387,10 +1431,10 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
                     simp only [hpc, ↓reduceIte, Bool.and_eq_true, decide_eq_true_eq,
                       bne_iff_ne, ne_eq] at hcheck
                     obtain ⟨hpr, hcmpNeLoad⟩ := hcheck
-                    have hcmpNeS3 : shape.cmpVar ≠ shape.s3Var := hpc ▸ hps3
-                    have hcmpNeSlot : shape.cmpVar ≠ shape.slotVar := hpc ▸ hps
+                    have hcmpNeS3 : shape.cmpVar ≠ s3Var := hpc ▸ hps3
+                    have hcmpNeSlot : shape.cmpVar ≠ slotVar := hpc ▸ hps
                     refine ⟨.scalar 1, ?_, ?_⟩
-                    · simp [e9, e8, e7, MonoEnv.bind, hpc, hcmpNeS3, hcmpNeSlot, hcmpNeLoad]
+                    · simp [e9, hu, afterLoad, e8, e7, MonoEnv.bind, hpc, hcmpNeS3, hcmpNeSlot, hcmpNeLoad]
                     · rw [hpr]
                       rfl
                   · have hne1 : p.1 ≠ shape.allocRes := (varMapAvoids_iff _ _).mp havAlloc p hp
@@ -1405,18 +1449,18 @@ theorem branchedClock_sim_cert {priv : Input → Ptr → Prop} {ctx n}
                     refine ⟨v, ?_, hvm⟩
                     cases hzv : shape.zeroVar? with
                     | none =>
-                      simp [e9, e8, e7, e6, hzv, e5, e4, e3, e2, e1, MonoEnv.bind,
+                      simp [e9, hu, afterLoad, e8, e7, e6, hzv, e5, e4, e3, e2, e1, MonoEnv.bind,
                         hps3, hps, hne9, hpc, hne7, hne6, hne5, hne4, hne3, hne2, hne1, hve]
                     | some zv =>
                       have hnez : p.1 ≠ zv := by
                         intro heq
                         apply hpz
                         rw [hzv, heq]
-                      simp [e9, e8, e7, e6, hzv, e5, e4, e3, e2, e1, MonoEnv.bind,
+                      simp [e9, hu, afterLoad, e8, e7, e6, hzv, e5, e4, e3, e2, e1, MonoEnv.bind,
                         hps3, hps, hne9, hpc, hnez, hne7, hne6, hne5, hne4, hne3, hne2, hne1, hve]
 
 /-- Soundness of `checkBranchedClock`: a checked branched `getClockSlot` displaced clock-buffer
-    region deterministically executes 9 or 10 source steps matched by 5 or 6 IR steps (including
+    region deterministically executes 8 to 10 source steps matched by 5 or 6 IR steps (including
     the `brCmpImm` jump to `okBlk` and `load .b8 rSlot rPtr 0`), preserving `ScratchRel` and
     every memory byte outside `priv x`. -/
 theorem branchedClock_sim {priv : Input → Ptr → Prop} {ctx n}
