@@ -2185,7 +2185,8 @@ def stmtCleared (ir : IRState) : Stmt → UInt64 → Prop
       fun a => ∃ k < memSizeNat sz, a = ir.stackPtr + signExt16 off + UInt64.ofNat k
   | _ => fun _ => False
 
-/-- Byte addresses unconditionally overwritten (independent of dirty memory) when syscall `sym` succeeds. -/
+/-- Output byte addresses overwritten identically by IR and machine when syscall `sym` succeeds
+    and its source/read arguments are visible outside dirty memory `D`. -/
 def syscallCleared (ir : IRState) (sym : String) (args : Array VReg) (a : UInt64) : Prop :=
   let c := evalCallArgs ir args
   match sym with

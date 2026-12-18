@@ -1196,6 +1196,80 @@ private theorem evalIRStmtsDirtyWith_plain_some {eb p hs x fuel d s rest ir env 
   | some ir1 =>
     rw [hS] at hEv
     exact ⟨ir1, rfl, hEv⟩
+private theorem call_written_step {acc fcert cert p ec hs} {x : Input}
+    {walk? : Option SpillWalkSpec} {fuel : Nat}
+    (hWalk : walk?.isSome = cert.useAccWalk)
+    (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
+    (_hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
+    (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
+    (hProg : checkSpillProgWith acc fcert.maxDepth x.initStackSp.toNat cert p = true)
+    (hBlocks : BlocksWrittenWith acc fcert ec hs x cert p walk? fuel)
+    {u d : Nat} {f : Func} {b : Block} (hd : d ≤ fcert.maxDepth) (hu : u ∈ reachNodesAtDepth p d)
+    (hFu : funcOfNode p u = some f) (hb : b ∈ f.blocks.toList)
+    {spLo spHi : Int} {sa : Nat} {preSt postSt : SpillEnv × List (Int × Int)}
+    {dst? : Option VReg} {fnLabel : String} {args : Array VReg} {D P : Ptr → Prop}
+    {ir : IRState} {env : Host} {hf : Func} {rv : UInt64} {mem' : Ptr → UInt8} {env' : Host}
+    (hStmt : Stmt.call dst? fnLabel args ∈ b.stmts.toList)
+    (hSp0 : ir.stackPtr = x.initStackSp + 4096 * UInt64.ofNat d)
+    (hPre : SpillEnvModels (ir.stackPtr.toNat : Int) cert.frameLo preSt.1 ir walk?)
+    (hW : SpillWrittenModels D ir.stackPtr preSt.2)
+    (hStep : stepSpillStmtWith acc cert u spLo spHi sa preSt (.call dst? fnLabel args) = some postSt)
+    (hFind : findHelper? p.helpers.toList fnLabel = some hf)
+    (hCall : evalIRProgBlocks p CompileProofs.solanaSyscallSem hf fuel 0
+      (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096) ir.rodataBase ir.rodataBytes)
+      env = .halted rv mem' env')
+    (hPSub : ∀ a, P a → D a)
+    (hPAnc : ∀ (hfc : SpillFuncCert), acc u spLo spHi sa preSt.1
+        (hfc.summary.calleeWrites.map (fun iv => (iv.1 + 4096, iv.2 + 4096)))
+        (.call dst? fnLabel args) = true →
+      ∀ iv ∈ hfc.summary.calleeWrites.map (fun iv => (iv.1 + 4096, iv.2 + 4096)), ∀ a : Ptr,
+        (ir.stackPtr.toNat : Int) + iv.1 ≤ (a.toNat : Int) →
+        (a.toNat : Int) < (ir.stackPtr.toNat : Int) + iv.2 → ¬ P a) :
+    SpillEnvModels ((retState ir dst? rv mem').stackPtr.toNat : Int) cert.frameLo postSt.1
+      (retState ir dst? rv mem') walk? ∧
+    (retState ir dst? rv mem').stackPtr = ir.stackPtr ∧
+    SpillWrittenModels (fun a =>
+      evalIRBlocksDirty p hs x hf fuel (d + 1) 0
+        (initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+          ir.rodataBase ir.rodataBytes) env (fun b => D b ∨ LaterSpills x hs d b) a ∨
+      P a ∨ LaterSpills x hs d a)
+      (retState ir dst? rv mem').stackPtr postSt.2 := by
+  obtain ⟨idx, hfc, e0, _, hGet, _, hRV, hd1, hLook, hBlk0, _, _,
+      hSpCalInc, _, hWEq, hCM, hRF, hSum, hInitLe, hAcc, hWritesBd⟩ :=
+    stepSpillStmtWith_call_sound walk? hLay hProg hSpHi hu hFu hb hStmt hSp0 hPre hStep hFind
+  let calIr := initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
+    ir.rodataBase ir.rodataBytes
+  have ⟨hCalSp0, hCalSp⟩ := calIr_stackPtr hSp0 hf (args.toList.map ir.vregs) ir.mem
+    ir.rodataBase ir.rodataBytes
+  have hRetM : SpillEnvModels ((retState ir dst? rv mem').stackPtr.toNat : Int) cert.frameLo postSt.1
+      (retState ir dst? rv mem') walk? :=
+    (retState_fields ir dst? rv mem').1 ▸ hRF rv mem'
+      (hCalSp0 ▸ evalIRProgBlocks_spill_sound_with hWalk hLay hSpHi hProg fuel (idx + 1) (d + 1) hf hfc 0 e0
+        calIr env rv mem' env' hd1 hRV hGet (Or.inr ⟨idx, rfl, hGet, hLook⟩) hCalSp hBlk0
+        (hCalSp0.symm ▸ hCM) hCall)
+  have ⟨hMaxD, hMaxF⟩ := checkFrameLayout_max hLay
+  have hStackHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
+  have hHiEq : STACK_MEM_HI.toNat = 0x300000000 := rfl
+  have hNW : x.initStackSp.toNat + 4096 * maxCallDepth < 2 ^ 64 := by
+    have : maxCallDepth = 64 := rfl
+    omega
+  have hSpRet := (retState_fields ir dst? rv mem').1
+  refine ⟨hRetM, hSpRet, ?_⟩
+  simp only [checkSpillCallSummary, Bool.and_eq_true, List.all_eq_true] at hSum
+  have hLat := laterSpills_ge_caller hMaxF hCert hNW hSp0 (Nat.lt_of_le_of_lt hd hMaxD)
+  have hCalSpEq : calIr.stackPtr.toNat = ir.stackPtr.toNat + 4096 := hCalSp0 ▸ hSpCalInc
+  have hWCal0 : SpillWrittenModels (fun a => D a ∨ LaterSpills x hs d a) calIr.stackPtr
+      (blockWritten hfc 0) :=
+    writtenLe_sound hInitLe (calleeInit_written_below_sound hCalSpEq hLat hW hSum.1.2)
+  have hBlkW := hBlocks (idx + 1) (d + 1) hf hfc 0 e0 calIr env rv mem' env'
+    (fun a => D a ∨ LaterSpills x hs d a) hd1 hRV hGet (Or.inr ⟨idx, rfl, hGet, hLook⟩)
+    hCalSp hBlk0 (hCalSp0.symm ▸ hCM) hWCal0 hCall
+  rw [hWEq, hSpRet]
+  exact writtenAfterCall_sound (P := P)
+    (D_blk := evalIRBlocksDirty p hs x hf fuel (d + 1) 0 calIr env (fun a => D a ∨ LaterSpills x hs d a))
+    hCalSpEq hLat (fun _ h => (evalIRBlocksDirty_sub h).elim id
+      (fun hL => Or.inr (ProgramEndToEnd.LaterSpills_mono (Nat.le_succ d) hL)))
+    hPSub (hPAnc hfc hAcc) hWritesBd hW hBlkW
 private theorem evalIRProgStmts_written_step {acc : AccessFn} {fcert ec hs cert p} {x : Input}
     {walk? : Option SpillWalkSpec} {fuel : Nat}
     (hWalk : walk?.isSome = cert.useAccWalk)
@@ -1217,12 +1291,6 @@ private theorem evalIRProgStmts_written_step {acc : AccessFn} {fcert ec hs cert 
     (hEvD : evalIRStmtsDirtyWith (fun p hs x hf d' => evalIRBlocksDirty p hs x hf fuel d')
       p hs x fuel d ss ir env D = some (D', ir', env')) :
     SpillWrittenModels D' ir'.stackPtr postSt.2 := by
-  have ⟨hMaxD, hMaxF⟩ := checkFrameLayout_max hLay
-  have hStackHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
-  have hHiEq : STACK_MEM_HI.toNat = 0x300000000 := rfl
-  have hNW : x.initStackSp.toNat + 4096 * maxCallDepth < 2 ^ 64 := by
-    have : maxCallDepth = 64 := rfl
-    omega
   induction ss generalizing preSt ir env D with
   | nil =>
     dsimp only [evalIRStmtsDirtyWith] at hEvD
@@ -1262,42 +1330,12 @@ private theorem evalIRProgStmts_written_step {acc : AccessFn} {fcert ec hs cert 
       split at hEvD
       all_goals try contradiction
       rename_i rv1 mem1 env1 hCall
-      obtain ⟨idx, hfc, e0, _, hGet, _, hRV, hd1, hLook, hBlk0, _, _,
-          hSpCalInc, hSpCalNat, hWEq, hCM, hRF, hSum, hInitLe, _, hWritesBd⟩ :=
-        stepSpillStmtWith_call_sound walk? hLay hProg hSpHi hu hFu hb
-          (hSub _ (List.mem_cons_self ..)) hSpD hPre hStep hFind
-      let calIr := initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
-        ir.rodataBase ir.rodataBytes
-      have ⟨hCalSp0, hCalSp⟩ := calIr_stackPtr hSpD hf (args.toList.map ir.vregs) ir.mem
-        ir.rodataBase ir.rodataBytes
-      have hRetEnv : SpillEnvModels ((retState ir dst rv1 mem1).stackPtr.toNat : Int) cert.frameLo midSt.1
-          (retState ir dst rv1 mem1) walk? :=
-        (retState_fields ir dst rv1 mem1).1 ▸ hRF rv1 mem1
-          (hCalSp0 ▸ evalIRProgBlocks_spill_sound_with hWalk hLay hSpHi hProg fuel (idx + 1) (d + 1) hf hfc 0 e0
-            calIr env rv1 mem1 env1 hd1 hRV hGet (Or.inr ⟨idx, rfl, hGet, hLook⟩) hCalSp hBlk0
-            (hCalSp0.symm ▸ hCM) hCall)
-      have hSpRet := (retState_fields ir dst rv1 mem1).1
-      simp only [checkSpillCallSummary, Bool.and_eq_true, List.all_eq_true] at hSum
-      have hLat := laterSpills_ge_caller hMaxF hCert hNW hSpD (Nat.lt_of_le_of_lt hd hMaxD)
-      have hCalSpEq : calIr.stackPtr.toNat = ir.stackPtr.toNat + 4096 := hCalSp0 ▸ hSpCalInc
-      have hWCal0 : SpillWrittenModels (fun a => D a ∨ LaterSpills x hs d a) calIr.stackPtr
-          (blockWritten hfc 0) :=
-        writtenLe_sound hInitLe (calleeInit_written_below_sound hCalSpEq hLat hW hSum.1.2)
-      have hBlkW := hBlocksIH (idx + 1) (d + 1) hf hfc 0 e0 calIr env rv1 mem1 env1
-        (fun a => D a ∨ LaterSpills x hs d a) hd1 hRV hGet (Or.inr ⟨idx, rfl, hGet, hLook⟩)
-        hCalSp hBlk0 (hCalSp0.symm ▸ hCM) hWCal0 hCall
-      have hWMid : SpillWrittenModels
-          (evalIRBlocksDirty p hs x hf fuel (d + 1) 0 calIr env (fun a => D a ∨ LaterSpills x hs d a))
-          (retState ir dst rv1 mem1).stackPtr midSt.2 := by
-        rw [hWEq, hSpRet]
-        intro iv hMem a hALo hAHi hBad
-        exact (writtenAfterCall_sound (P := fun _ => False)
-          (D_blk := evalIRBlocksDirty p hs x hf fuel (d + 1) 0 calIr env (fun a => D a ∨ LaterSpills x hs d a))
-          hCalSpEq hLat (fun _ h => (evalIRBlocksDirty_sub h).elim id
-            (fun hL => Or.inr (ProgramEndToEnd.LaterSpills_mono (Nat.le_succ d) hL)))
-          (fun _ => False.elim) (fun _ _ _ _ _ hF => hF) hWritesBd hW hBlkW)
-          iv hMem a hALo hAHi (Or.inl hBad)
-      exact ih hTail (hSpRet ▸ hLo) (hSpRet ▸ hHi) (hSpRet.trans hSpD) hRest hRetEnv hWMid hEvD
+      obtain ⟨hRetEnv, hSpRet, hWMid⟩ := call_written_step (P := fun _ => False)
+        hWalk hLay hCert _hSpLo hSpHi hProg hBlocksIH hd hu hFu hb
+        (hSub _ (List.mem_cons_self ..)) hSpD hPre hW hStep hFind hCall
+        (fun _ => False.elim) (fun _ _ _ _ _ _ _ hF => hF)
+      exact ih hTail (hSpRet ▸ hLo) (hSpRet ▸ hHi) (hSpRet.trans hSpD) hRest hRetEnv
+        (spillWrittenModels_mono (fun _ => Or.inl) hWMid) hEvD
     | _ =>
       obtain ⟨ir1, hS, hEvRest⟩ :=
         evalIRStmtsDirtyWith_plain_some (fun _ _ _ h => by cases h) (fun _ _ _ h => by cases h) hEvD
@@ -1417,49 +1455,14 @@ private theorem call_resume_spill_sound {acc fcert cert p ec hs} {x : Input}
       (retState ir dst? rv mem') walk? ∧
     (retState ir dst? rv mem').stackPtr = ir.stackPtr ∧
     SpillWrittenModels (CertifiedAdmissibility.callNextDirty p hs x fc d saved D ir env hf args fuel)
-      (retState ir dst? rv mem').stackPtr postSt.2 := by
-  obtain ⟨idx, hfc, e0, _, hGet, _, hRV, hd1, hLook, hBlk0, _, _,
-      hSpCalInc, hSpCalNat, hWEq, hCM, hRF, hSum, hInitLe, hAcc, hWritesBd⟩ :=
-    stepSpillStmtWith_call_sound walk? hLay hProg hSpHi hu hFu hb hStmt hSp0 hPre hStep hFind
-  let calIr := initFuncIRState hf (args.toList.map ir.vregs) ir.mem (ir.stackPtr + 4096)
-    ir.rodataBase ir.rodataBytes
-  have ⟨hCalSp0, hCalSp⟩ := calIr_stackPtr hSp0 hf (args.toList.map ir.vregs) ir.mem
-    ir.rodataBase ir.rodataBytes
-  have hRetM : SpillEnvModels ((retState ir dst? rv mem').stackPtr.toNat : Int) cert.frameLo postSt.1
-      (retState ir dst? rv mem') walk? :=
-    (retState_fields ir dst? rv mem').1 ▸ hRF rv mem'
-      (hCalSp0 ▸ evalIRProgBlocks_spill_sound_with hWalk hLay hSpHi hProg fuel (idx + 1) (d + 1) hf hfc 0 e0
-        calIr env rv mem' env' hd1 hRV hGet (Or.inr ⟨idx, rfl, hGet, hLook⟩) hCalSp hBlk0
-        (hCalSp0.symm ▸ hCM) hCall)
-  have ⟨hMaxD, hMaxF⟩ := checkFrameLayout_max hLay
-  have hStackHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
-  have hHiEq : STACK_MEM_HI.toNat = 0x300000000 := rfl
-  have hNW : x.initStackSp.toNat + 4096 * maxCallDepth < 2 ^ 64 := by
-    have : maxCallDepth = 64 := rfl
-    omega
-  have hSpRet := (retState_fields ir dst? rv mem').1
-  refine ⟨hRetM, hSpRet, ?_⟩
-  simp only [checkSpillCallSummary, Bool.and_eq_true, List.all_eq_true] at hSum
-  have hLat := laterSpills_ge_caller hMaxF hCert hNW hSp0 (Nat.lt_of_le_of_lt hd hMaxD)
-  have hCalSpEq : calIr.stackPtr.toNat = ir.stackPtr.toNat + 4096 := hCalSp0 ▸ hSpCalInc
-  have hWCal0 : SpillWrittenModels (fun a => D a ∨ LaterSpills x hs d a) calIr.stackPtr
-      (blockWritten hfc 0) :=
-    writtenLe_sound hInitLe (calleeInit_written_below_sound hCalSpEq hLat hW hSum.1.2)
-  have hBlkW := evalIRProgBlocks_written_sound hWalk hLay hCert hSpLo hSpHi hProg fuel
-    (idx + 1) (d + 1) hf hfc 0 e0 calIr env rv mem' env' (fun a => D a ∨ LaterSpills x hs d a)
-    hd1 hRV hGet (Or.inr ⟨idx, rfl, hGet, hLook⟩) hCalSp hBlk0 (hCalSp0.symm ▸ hCM) hWCal0 hCall
-  have hPAnc : ∀ iv ∈ hfc.summary.calleeWrites.map (fun iv => (iv.1 + 4096, iv.2 + 4096)), ∀ a : Ptr,
-      (ir.stackPtr.toNat : Int) + iv.1 ≤ (a.toNat : Int) →
-      (a.toNat : Int) < (ir.stackPtr.toNat : Int) + iv.2 → ¬ (D a ∧ ActiveAndSaved fc ir.stackPtr saved a) :=
-    fun iv hIv a hALo hAHi ⟨_, hAct⟩ =>
+      (retState ir dst? rv mem').stackPtr postSt.2 :=
+  call_written_step (P := fun a => D a ∧ ActiveAndSaved fc ir.stackPtr saved a)
+    hWalk hLay hCert hSpLo hSpHi hProg
+    (evalIRProgBlocks_written_sound hWalk hLay hCert hSpLo hSpHi hProg fuel)
+    hd hu hFu hb hStmt hSp0 hPre hW hStep hFind hCall (fun _ h => h.1)
+    fun _ hAcc iv hIv a hALo hAHi ⟨_, hAct⟩ =>
       hCalAnc u d f fc saved spLo spHi sa preSt.1 _ dst? fnLabel args ir
         hd hu hFu hCU hSav hSp0 hAcc iv hIv a hALo hAHi hAct
-  rw [hWEq, hSpRet]
-  exact writtenAfterCall_sound (P := fun a => D a ∧ ActiveAndSaved fc ir.stackPtr saved a)
-    (D_blk := evalIRBlocksDirty p hs x hf fuel (d + 1) 0 calIr env (fun a => D a ∨ LaterSpills x hs d a))
-    hCalSpEq hLat (fun _ h => (evalIRBlocksDirty_sub h).elim id
-      (fun hL => Or.inr (ProgramEndToEnd.LaterSpills_mono (Nat.le_succ d) hL)))
-    (fun _ h => h.1) hPAnc hWritesBd hW hBlkW
 /-- Operational IR reachability from `(p, x)`, independent of spill certificates. -/
 inductive IRReach (p : Program) (x : Input) :
     Func → Location → IRState → Host → Prop where
@@ -2862,11 +2865,35 @@ def stackRodataSpillCert : SpillProgCert :=
    ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], []⟩, []⟩,
    [("stackHelper", ⟨[(0, ⟨[(10, .stackPtr (-4128) (-4096) (-4112) (-4112))]⟩)],
      ⟨#[10], ⟨[(10, .stackPtr (-4128) (-4096) (-4112) (-4112))]⟩, .unknown, [], []⟩, []⟩)], false⟩
-def stackRodataWitnessInput (mem : UInt64 → UInt8) (host : Host) : Input :=
+private def witnessInput (p : Program) (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert)
+    (mem : UInt64 → UInt8) (host : Host) (roBase : UInt64 := 0) : Input :=
   { ptr := ACC_MEM_LO, initMem := mem, initStackSp := STACK_MEM_LO + 4096,
-    hostState := host, rodataBase := 0x100000000,
-    privateRegion := frameSpillPrivate stackRodataWitnessProg stackRodataFrameCert stackRodataEntryCert
-      [stackRodataHelperCert] (STACK_MEM_LO + 4096) }
+    hostState := host, rodataBase := roBase,
+    privateRegion := frameSpillPrivate p fcert ec hs (STACK_MEM_LO + 4096) }
+private theorem witness_frame_discharge {p : Program} {ec : FuncCert} {hs : List FuncCert}
+    {fcert : FrameLayoutCert} (scert : SpillProgCert) {mem : UInt64 → UInt8} {host : Host}
+    {roBase : UInt64}
+    (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
+    (hLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ (STACK_MEM_LO + 4096).toNat)
+    (hHi : (STACK_MEM_LO + 4096).toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
+    (hProg : checkSpillProgFrame fcert ec hs ((STACK_MEM_LO + 4096).toNat : Int) scert p = true)
+    (hParams : p.entry.params = #[0])
+    (hCal : scert.entry.summary.calleeEntry = ⟨[(0, .inputPtr 0 0)]⟩)
+    (hNoWalk : scert.useAccWalk = false)
+    (hMir : RodataMirror mem roBase p.rodata)
+    (hRo : roBase.toNat + p.rodata.size ≤ STACK_MEM_LO.toNat)
+    (hSys : SyscallPreservesRodata p (witnessInput p fcert ec hs mem host roBase)) :
+    AccessSafe p ec hs (witnessInput p fcert ec hs mem host roBase) ∧
+    FrameSafe p ec hs (witnessInput p fcert ec hs mem host roBase) :=
+  reach_access_disjoint_frameSpills (fcert := fcert) (scert := scert)
+    hLay hCert hLo hHi hProg rfl
+    (hCal ▸ initEntry_models hParams rfl
+      ⟨show 0x400000000 + 0 ≤ (ACC_MEM_LO.toNat : Int) from by decide,
+       show (ACC_MEM_LO.toNat : Int) ≤ 0x400000000 + 0 from by decide⟩)
+    hMir hRo hSys hNoWalk
+def stackRodataWitnessInput (mem : UInt64 → UInt8) (host : Host) : Input :=
+  witnessInput stackRodataWitnessProg stackRodataFrameCert stackRodataEntryCert [stackRodataHelperCert]
+    mem host 0x100000000
 /-- End-to-end static discharge of BOTH `AccessSafe` and `FrameSafe` for `stackRodataWitnessProg`
     (combining `.rodataLoad`, `.storeStack`, `.loadStack`, `.stackAddr`, and rebased helper call). -/
 theorem stackRodataWitness_access_and_frame (mem : UInt64 → UInt8) (host : Host)
@@ -2875,18 +2902,8 @@ theorem stackRodataWitness_access_and_frame (mem : UInt64 → UInt8) (host : Hos
       (stackRodataWitnessInput mem host) ∧
     FrameSafe stackRodataWitnessProg stackRodataEntryCert [stackRodataHelperCert]
       (stackRodataWitnessInput mem host) :=
-  reach_access_disjoint_frameSpills (fcert := stackRodataFrameCert) (scert := stackRodataSpillCert)
-    (by decide) (by decide)
-    (show STACK_MEM_LO.toNat + 64 ≤ (STACK_MEM_LO + 4096).toNat from by decide)
-    (show (STACK_MEM_LO + 4096).toNat + 4096 * 1 ≤ STACK_MEM_HI.toNat from by decide)
-    (show checkSpillProgFrame stackRodataFrameCert stackRodataEntryCert [stackRodataHelperCert]
-        ((STACK_MEM_LO + 4096).toNat : Int) stackRodataSpillCert stackRodataWitnessProg = true from by decide) rfl
-    (initEntry_models rfl rfl
-      ⟨show 0x400000000 + 0 ≤ (ACC_MEM_LO.toNat : Int) from by decide,
-       show (ACC_MEM_LO.toNat : Int) ≤ 0x400000000 + 0 from by decide⟩)
-    hMir
-    (show (0x100000000 : UInt64).toNat + stackRodataWitnessProg.rodata.size ≤ STACK_MEM_LO.toNat from by decide)
-    (noSyscalls_preservesRodata (by decide))
+  witness_frame_discharge stackRodataSpillCert (by decide) (by decide) (by decide) (by decide)
+    (by decide) rfl rfl rfl hMir (by decide) (noSyscalls_preservesRodata (by decide))
 /-- Stage 2A non-vacuity witness: multi-depth helper `multiH` (reachable at depth 1 AND depth 2) plus
     sibling helper `multiB` (`spillCount = 2` on `[-16, 0)`) overlapping helper `multiA`'s ABI frame
     `[-16, 0)` at depth 1, exercising `-4096`/`+4096` pointer rebasing, `calleeInit`, and `written`. -/
@@ -2935,10 +2952,7 @@ def multiDepthSpillCert : SpillProgCert :=
     ("multiB", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .const 0, [], []⟩, []⟩),
     ("multiA", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .unknown, [], []⟩, []⟩)], false⟩
 def multiDepthInput (mem : UInt64 → UInt8) (host : Host) : Input :=
-  { ptr := ACC_MEM_LO, initMem := mem, initStackSp := STACK_MEM_LO + 4096,
-    hostState := host, rodataBase := 0,
-    privateRegion := frameSpillPrivate multiDepthProg multiDepthFrameCert multiDepthEntryCert
-      multiDepthHelperCerts (STACK_MEM_LO + 4096) }
+  witnessInput multiDepthProg multiDepthFrameCert multiDepthEntryCert multiDepthHelperCerts mem host
 /-- End-to-end Stage 2A non-vacuity: confirms `multiH` reaches BOTH depths `[1, 2]`, confirms sibling `multiB`
     overlaps `multiA`'s `allReachSpillIntervalsFor` slot `(-8, -7)` (`(-16, 0)` present), passes
     `Validate.lean` allocation/CFG validation (`validateProgramRefinement`), and discharges
@@ -2951,19 +2965,12 @@ theorem multiDepth_access_and_frame (mem : UInt64 → UInt8) (host : Host) :
     checkSpillProgFrame multiDepthFrameCert multiDepthEntryCert multiDepthHelperCerts
       ((STACK_MEM_LO + 4096).toNat : Int) multiDepthSpillCert multiDepthProg = true ∧
     AccessSafe multiDepthProg multiDepthEntryCert multiDepthHelperCerts (multiDepthInput mem host) ∧
-    FrameSafe multiDepthProg multiDepthEntryCert multiDepthHelperCerts (multiDepthInput mem host) := by
-  have hProg : checkSpillProgFrame multiDepthFrameCert multiDepthEntryCert multiDepthHelperCerts
+    FrameSafe multiDepthProg multiDepthEntryCert multiDepthHelperCerts (multiDepthInput mem host) :=
+  let hProg : checkSpillProgFrame multiDepthFrameCert multiDepthEntryCert multiDepthHelperCerts
       ((STACK_MEM_LO + 4096).toNat : Int) multiDepthSpillCert multiDepthProg = true := by decide
-  have hRo : (0 : UInt64).toNat + multiDepthProg.rodata.size ≤ STACK_MEM_LO.toNat := by decide
-  have hLo : STACK_MEM_LO.toNat + 64 ≤ (STACK_MEM_LO + 4096).toNat := by decide
-  have hHi : (STACK_MEM_LO + 4096).toNat + 4096 * 2 ≤ STACK_MEM_HI.toNat := by decide
-  exact ⟨by decide, by decide, by cbv, hProg,
-    reach_access_disjoint_frameSpills (fcert := multiDepthFrameCert) (scert := multiDepthSpillCert)
-      (by decide) (by decide) hLo hHi hProg rfl
-      (initEntry_models rfl rfl
-        ⟨show 0x400000000 + 0 ≤ (ACC_MEM_LO.toNat : Int) from by decide,
-         show (ACC_MEM_LO.toNat : Int) ≤ 0x400000000 + 0 from by decide⟩)
-      (rodataMirror_empty _ _) hRo (noSyscalls_preservesRodata (by decide))⟩
+  ⟨by decide, by decide, by cbv, hProg,
+   witness_frame_discharge multiDepthSpillCert (by decide) (by decide) (by decide) (by decide) hProg
+     rfl rfl rfl (rodataMirror_empty _ _) (by decide) (noSyscalls_preservesRodata (by decide))⟩
 /-- Concrete `ReachD` execution trace for `multiDepthProg`: exercises sibling dirtiness from
     `multiB` (`(-16, 0)` at depth 1) inside `multiA`, clearing of `sp + 4096 + signExt16 (-8)`
     by `multiA`'s `.storeStackImm`, and reaching `multiH` at BOTH depth 2 and depth 1. -/
@@ -3152,25 +3159,11 @@ theorem rodataClockWitness_preservesRodata (x : Input)
 theorem rodataClockWitness_access_and_frame (mem : UInt64 → UInt8) (host : Host)
     (hMir : RodataMirror mem 0x100000000 rodataClockProg.rodata) :
     AccessSafe rodataClockProg rodataClockCert []
-      { ptr := ACC_MEM_LO, initMem := mem, initStackSp := STACK_MEM_LO + 4096,
-        hostState := host, rodataBase := 0x100000000,
-        privateRegion := frameSpillPrivate rodataClockProg rodataClockFrameCert rodataClockCert []
-          (STACK_MEM_LO + 4096) } ∧
+      (witnessInput rodataClockProg rodataClockFrameCert rodataClockCert [] mem host 0x100000000) ∧
     FrameSafe rodataClockProg rodataClockCert []
-      { ptr := ACC_MEM_LO, initMem := mem, initStackSp := STACK_MEM_LO + 4096,
-        hostState := host, rodataBase := 0x100000000,
-        privateRegion := frameSpillPrivate rodataClockProg rodataClockFrameCert rodataClockCert []
-          (STACK_MEM_LO + 4096) } :=
-  reach_access_disjoint_frameSpills (fcert := rodataClockFrameCert) (scert := rodataClockSpillCert)
-    (by decide) (by decide)
-    (show STACK_MEM_LO.toNat + 64 ≤ (STACK_MEM_LO + 4096).toNat from by decide)
-    (show (STACK_MEM_LO + 4096).toNat + 4096 * 0 ≤ STACK_MEM_HI.toNat from by decide)
-    (show checkSpillProgFrame rodataClockFrameCert rodataClockCert []
-      ((STACK_MEM_LO + 4096).toNat : Int) rodataClockSpillCert rodataClockProg = true from by decide) rfl
-    (initEntry_models rfl (show ((STACK_MEM_LO + 4096).toNat : Int) = 0x200001000 from by decide)
-      ⟨show 0x400000000 + 0 ≤ (ACC_MEM_LO.toNat : Int) from by decide,
-       show (ACC_MEM_LO.toNat : Int) ≤ 0x400000000 + 0 from by decide⟩)
-    hMir
+      (witnessInput rodataClockProg rodataClockFrameCert rodataClockCert [] mem host 0x100000000) :=
+  witness_frame_discharge rodataClockSpillCert (by decide) (by decide) (by decide) (by decide) (by decide)
+    rfl rfl rfl hMir
     (show (0x100000000 : UInt64).toNat + rodataClockProg.rodata.size ≤ STACK_MEM_LO.toNat from by decide)
     (rodataClockWitness_preservesRodata _ rfl
       (show (0x100000000 : UInt64).toNat + rodataClockProg.rodata.size ≤ STACK_MEM_LO.toNat from by decide))
@@ -3206,106 +3199,252 @@ theorem accountWalk_checkSpillProgFrame :
   decide +kernel
 theorem accountWalk_access_and_frame (mem : UInt64 → UInt8) (host : Host) :
     AccessSafe accountWalkProg accountWalkCert []
-      { ptr := ACC_MEM_LO, initMem := mem, initStackSp := STACK_MEM_LO + 4096,
-        hostState := host, rodataBase := 0x100000000,
-        privateRegion := frameSpillPrivate accountWalkProg accountWalkFrameCert accountWalkCert []
-          (STACK_MEM_LO + 4096) } ∧
+      (witnessInput accountWalkProg accountWalkFrameCert accountWalkCert [] mem host 0x100000000) ∧
     FrameSafe accountWalkProg accountWalkCert []
-      { ptr := ACC_MEM_LO, initMem := mem, initStackSp := STACK_MEM_LO + 4096,
-        hostState := host, rodataBase := 0x100000000,
-        privateRegion := frameSpillPrivate accountWalkProg accountWalkFrameCert accountWalkCert []
-          (STACK_MEM_LO + 4096) } :=
-  reach_access_disjoint_frameSpills (fcert := accountWalkFrameCert) (scert := accountWalkSpillCert)
-    (by decide) (by decide)
-    (show STACK_MEM_LO.toNat + 64 ≤ (STACK_MEM_LO + 4096).toNat from by decide)
-    (show (STACK_MEM_LO + 4096).toNat + 4096 * 0 ≤ STACK_MEM_HI.toNat from by decide)
-    accountWalk_checkSpillProgFrame rfl
-    (initEntry_models rfl (show ((STACK_MEM_LO + 4096).toNat : Int) = 0x200001000 from by decide)
-      ⟨show 0x400000000 + 0 ≤ (ACC_MEM_LO.toNat : Int) from by decide,
-       show (ACC_MEM_LO.toNat : Int) ≤ 0x400000000 + 0 from by decide⟩)
-    (fun _ hk => absurd hk (Nat.not_lt_zero _))
+      (witnessInput accountWalkProg accountWalkFrameCert accountWalkCert [] mem host 0x100000000) :=
+  witness_frame_discharge accountWalkSpillCert (by decide) (by decide) (by decide) (by decide)
+    accountWalk_checkSpillProgFrame rfl rfl rfl (fun _ hk => absurd hk (Nat.not_lt_zero _))
     (show (0x100000000 : UInt64).toNat + accountWalkProg.rodata.size ≤ STACK_MEM_LO.toNat from by decide)
     (noSyscalls_preservesRodata (by decide))
 private theorem emptyRodata_preservesRodata {p : Program} {x : Input} (hEmpty : p.rodata.size = 0) :
     SyscallPreservesRodata p x := fun _ _ _ _ _ _ _ _ _ _ _ _ _ k hk => by
   rw [hEmpty] at hk
   exact absurd hk (Nat.not_lt_zero _)
-/-- Shared sibling helper whose compiler spill region `[-64, 0)` collides with depth-1 stack buffers. -/
+/-- Shared sibling helper with a real spilled vreg `30` at `.stack (-8)` inside `[-64, 0)`,
+    actually writing `99` to machine spill slot `[sp1 - 8, sp1)` during execution. -/
 def siblingSpillB : Func :=
   { name := "siblingB", labelPrefix := "siblingB", isEntry := false, params := #[],
     stackAllocBytes := 0, nextVReg := 31,
-    blocks := #[{ id := 0, stmts := #[.constImm 30 0], term := .ret 30 }] }
-/-- Syscall-initialized caller stack buffer witness (`#110` Item 1): sibling helper B has spill
-    `[-64, 0)` while helper A takes `stackAddr 10 (-8)`, fills 8 bytes via `sol_memset_`, and
-    reads `[-8]` back via `loadStack .b8 14 (-8)`. -/
+    blocks := #[{ id := 0, stmts := #[.constImm 30 99], term := .ret 30 }] }
+def siblingSpillBCert : FuncCert := mkSpillFuncCert siblingSpillB 64 8 [(30, .stack (-8))]
+/-- Real machine spill check: `siblingSpillBCert` has non-empty `locs` mapping vreg `30` to
+    `.stack (-8)`, and executing `siblingSpillB`'s emitted machine code actually writes byte `99`
+    to `sp1 + signExt16 (-8)`. -/
+theorem siblingSpillB_machine_spill :
+    siblingSpillBCert.alloc.locs.isEmpty = false ∧
+    siblingSpillBCert.alloc.locs[30]? = some (.stack (-8)) ∧
+    let sp1 : UInt64 := STACK_MEM_LO + 8192
+    let st0 : MachineState :=
+      { pc := 0, regs := fun r => if r == .r10 then sp1 else 0, mem := fun _ => 0,
+        host := SvmState.empty.toMeta, frames := [], rodataBase := 0, status := .running }
+    let code := generateFuncCodeWithAlloc siblingSpillB siblingSpillBCert.alloc
+    let st1 := machineRun code ByteArray.empty code.size st0
+    st1.mem (sp1 + signExt16 (-8)) = 99 ∧ st1.regs .r0 = 99 := by
+  refine ⟨by simp [siblingSpillBCert, mkSpillFuncCert], by simp [siblingSpillBCert, mkSpillFuncCert],
+    by cbv, by cbv⟩
+private theorem laterSpill_siblingB {p : Program} {fcert : FrameLayoutCert} {ec : FuncCert}
+    {hs : List FuncCert} (x : Input) (hPriv : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp)
+    (hMem : siblingSpillBCert ∈ hs) (hReach : reachableFrame p fcert ec hs 1 siblingSpillBCert 1) :
+    LaterSpills x hs 0 (x.initStackSp + 4096 + signExt16 (-8)) := by
+  have hMul1 : (4096 : UInt64) * UInt64.ofNat 1 = 4096 := by decide
+  have hSpill : inFrameSpill (x.initStackSp + 4096 * UInt64.ofNat 1)
+      (fcBase siblingSpillBCert) (fcTotal siblingSpillBCert)
+      (x.initStackSp + 4096 + signExt16 (-8)) := by
+    refine ⟨-8, 0, by decide, by decide, by decide, ?_⟩
+    rw [hMul1]
+    simp
+  exact ⟨hPriv ▸ ⟨1, siblingSpillBCert, 1, hReach, hSpill⟩,
+    1, siblingSpillBCert, by decide, by decide, hMem, hSpill⟩
+/-- Syscall-initialized caller stack buffer witness (`#110` Item 1 / Stage 2F-1): sibling helper B
+    runs FIRST with a real machine spill (`[-64, 0)`), then helper A takes `stackAddr 10 (-8)`,
+    fills 8 bytes with `85` (`0x55`) via `sol_memset_`, and reads `[-8]` back via `loadStack .b8 14 (-8)`. -/
 def syscallInitHelperA : Func :=
   { name := "sysA", labelPrefix := "sysA", isEntry := false, params := #[],
     stackAllocBytes := 8, nextVReg := 15,
     blocks := #[{ id := 0,
-                  stmts := #[.stackAddr 10 (-8), .constImm 11 0, .constImm 12 8,
+                  stmts := #[.stackAddr 10 (-8), .constImm 11 85, .constImm 12 8,
                     .syscall (some 13) "sol_memset_" #[10, 11, 12], .loadStack .b8 14 (-8)],
                   term := .ret 14 }] }
 def syscallInitEntry : Func :=
   { name := "entry", params := #[0], stackAllocBytes := 0, nextVReg := 2,
     blocks := #[{ id := 0,
-                  stmts := #[.call none "sysA" #[], .call none "siblingB" #[], .constImm 1 0],
+                  stmts := #[.call none "siblingB" #[], .call (some 1) "sysA" #[]],
                   term := .ret 1 }] }
 def syscallInitProg : Program :=
-  { entry := syscallInitEntry, helpers := #[syscallInitHelperA, siblingSpillB], rodata := .empty }
-def syscallInitEntryCert : FuncCert := mkSpillFuncCert syscallInitEntry 0 0
+  { entry := syscallInitEntry, helpers := #[siblingSpillB, syscallInitHelperA], rodata := .empty }
+def syscallInitEntryCert : FuncCert :=
+  mkSpillFuncCert syscallInitEntry 0 0 [(0, .reg .r1), (1, .reg .r2)]
 def syscallInitHelperCerts : List FuncCert :=
-  [mkSpillFuncCert syscallInitHelperA 8 0, mkSpillFuncCert siblingSpillB 64 8]
+  [siblingSpillBCert,
+   mkSpillFuncCert syscallInitHelperA 8 0
+     [(10, .reg .r1), (11, .reg .r2), (12, .reg .r3), (13, .reg .r4), (14, .reg .r1)]]
 def syscallInitFrameCert : FrameLayoutCert :=
-  { maxDepth := 1, maxFrameBytes := 64, entryRank := 1, helperRanks := [("sysA", 0), ("siblingB", 0)] }
+  { maxDepth := 1, maxFrameBytes := 64, entryRank := 1, helperRanks := [("siblingB", 0), ("sysA", 0)] }
 def syscallInitSpillCert : SpillProgCert :=
   ⟨0x200000000,
    ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], []⟩, []⟩,
-   [("sysA", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .unknown, [], []⟩, []⟩),
-    ("siblingB", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .const 0, [], []⟩, []⟩)], false⟩
+   [("siblingB", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .const 99, [], []⟩, []⟩),
+    ("sysA", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .unknown, [], []⟩, []⟩)], false⟩
 private theorem syscallInit_check :
     checkSpillProgFrame syscallInitFrameCert syscallInitEntryCert syscallInitHelperCerts
       ((STACK_MEM_LO + 4096).toNat : Int) syscallInitSpillCert syscallInitProg = true ∧
     checkSpillProgFrame syscallInitFrameCert syscallInitEntryCert syscallInitHelperCerts
       ((STACK_MEM_LO + 4096).toNat : Int) syscallInitSpillCert
       { syscallInitProg with
-        helpers := #[{ syscallInitHelperA with
-          blocks := #[{ id := 0, stmts := #[.stackAddr 10 (-8), .loadStack .b8 14 (-8)], term := .ret 14 }] },
-          siblingSpillB] } = false := by
+        helpers := #[siblingSpillB, { syscallInitHelperA with
+          blocks := #[{ id := 0, stmts := #[.stackAddr 10 (-8), .loadStack .b8 14 (-8)], term := .ret 14 }] }] } =
+      false := by
   decide +kernel
+/-- Connected `ReachD` trace for `syscallInitProg`: sibling B runs FIRST and dirties `bufByte`
+    (`Dpre bufByte`), then `sysA` executes `sol_memset_(sp1 - 8, 85, 8)` clearing `bufByte`
+    (`¬ Dpost bufByte`), reads back `0x5555555555555555` (eight `0x55` bytes), and returns it from `entry`. -/
+theorem syscallInit_reachD_trace (mem : UInt64 → UInt8) (host : Host) :
+    let x := witnessInput syscallInitProg syscallInitFrameCert syscallInitEntryCert
+      syscallInitHelperCerts mem host
+    let sp1 := x.initStackSp + 4096
+    let bufByte := sp1 + signExt16 (-8)
+    (∃ fcA Dpre irPre Dpost irPost,
+      ReachD syscallInitProg syscallInitEntryCert syscallInitHelperCerts x syscallInitHelperA fcA 1
+        [(x.initStackSp, 0, 0)] Dpre
+        (.stmts [.syscall (some 13) "sol_memset_" #[10, 11, 12], .loadStack .b8 14 (-8)]) irPre host ∧
+      Dpre bufByte ∧
+      ReachD syscallInitProg syscallInitEntryCert syscallInitHelperCerts x syscallInitHelperA fcA 1
+        [(x.initStackSp, 0, 0)] Dpost (.stmts [.loadStack .b8 14 (-8)]) irPost host ∧
+      ¬ Dpost bufByte ∧
+      irPost.vregs 10 = bufByte ∧ irPost.mem bufByte = 85) ∧
+    (∃ mem', evalIRProgBlocks syscallInitProg CompileProofs.solanaSyscallSem syscallInitEntry 2 0
+      (initFuncIRState syscallInitEntry [x.ptr] x.initMem x.initStackSp x.rodataBase syscallInitProg.rodata)
+      host = .halted 0x5555555555555555 mem' host) := by
+  let x := witnessInput syscallInitProg syscallInitFrameCert syscallInitEntryCert
+    syscallInitHelperCerts mem host
+  let ir0 := initFuncIRState syscallInitEntry [x.ptr] x.initMem x.initStackSp x.rodataBase syscallInitProg.rodata
+  have hE : ReachD syscallInitProg syscallInitEntryCert syscallInitHelperCerts x syscallInitEntry
+      syscallInitEntryCert 0 [] (ActiveAndSaved syscallInitEntryCert x.initStackSp [])
+      (.stmts syscallInitEntry.blocks[0]!.stmts.toList) ir0 host :=
+    .body .entry rfl
+  have hB : evalIRProgBlocks syscallInitProg CompileProofs.solanaSyscallSem siblingSpillB 1 0
+      (initFuncIRState siblingSpillB ([] : List UInt64) ir0.mem (ir0.stackPtr + 4096)
+        ir0.rodataBase ir0.rodataBytes) host = .halted 99 ir0.mem host := by
+    simp [evalIRProgBlocks, evalIRProgBlocks.evalIRProgStmts, findBlock?, evalIRStmt,
+      evalIRTerm, initFuncIRState, bindParallelVals, IRState.setVReg, siblingSpillB]
+  have hAfterB := ReachD.resume hE rfl rfl hB
+  let irA0 := initFuncIRState syscallInitHelperA ([] : List UInt64) (retState ir0 none 99 ir0.mem).mem
+    ((retState ir0 none 99 ir0.mem).stackPtr + 4096)
+    (retState ir0 none 99 ir0.mem).rodataBase (retState ir0 none 99 ir0.mem).rodataBytes
+  let D0 := fun a =>
+    callNextDirty syscallInitProg syscallInitHelperCerts x syscallInitEntryCert 0 []
+      (ActiveAndSaved syscallInitEntryCert x.initStackSp []) ir0 host siblingSpillB #[] 1 a ∨
+    inFrameSpill ((retState ir0 none 99 ir0.mem).stackPtr + 4096)
+      (fcBase syscallInitHelperCerts[1]) (fcTotal syscallInitHelperCerts[1]) a
+  have hA0 : ReachD syscallInitProg syscallInitEntryCert syscallInitHelperCerts x syscallInitHelperA
+      syscallInitHelperCerts[1] 1 [((retState ir0 none 99 ir0.mem).stackPtr, 0, 0)] D0
+      (.stmts syscallInitHelperA.blocks[0]!.stmts.toList) irA0 host :=
+    .body (.callee hAfterB rfl rfl (by simp [syscallInitHelperCerts]) rfl) rfl
+  let ir1 := irA0.setVReg 10 (irA0.stackPtr + signExt16 (-8))
+  let ir2 := ir1.setVReg 11 85
+  let irPre := ir2.setVReg 12 8
+  have hA1 : ReachD syscallInitProg syscallInitEntryCert syscallInitHelperCerts x syscallInitHelperA
+      syscallInitHelperCerts[1] 1 [((retState ir0 none 99 ir0.mem).stackPtr, 0, 0)]
+      (stmtNextDirty D0 irA0 (.stackAddr 10 (-8)))
+      (.stmts [.constImm 11 85, .constImm 12 8,
+        .syscall (some 13) "sol_memset_" #[10, 11, 12], .loadStack .b8 14 (-8)]) ir1 host :=
+    ReachD.plain hA0 rfl
+  have hA2 : ReachD syscallInitProg syscallInitEntryCert syscallInitHelperCerts x syscallInitHelperA
+      syscallInitHelperCerts[1] 1 [((retState ir0 none 99 ir0.mem).stackPtr, 0, 0)]
+      (stmtNextDirty (stmtNextDirty D0 irA0 (.stackAddr 10 (-8))) ir1 (.constImm 11 85))
+      (.stmts [.constImm 12 8, .syscall (some 13) "sol_memset_" #[10, 11, 12],
+        .loadStack .b8 14 (-8)]) ir2 host :=
+    ReachD.plain hA1 rfl
+  have hA3 : ReachD syscallInitProg syscallInitEntryCert syscallInitHelperCerts x syscallInitHelperA
+      syscallInitHelperCerts[1] 1 [((retState ir0 none 99 ir0.mem).stackPtr, 0, 0)]
+      (stmtNextDirty (stmtNextDirty (stmtNextDirty D0 irA0 (.stackAddr 10 (-8))) ir1 (.constImm 11 85))
+        ir2 (.constImm 12 8))
+      (.stmts [.syscall (some 13) "sol_memset_" #[10, 11, 12], .loadStack .b8 14 (-8)])
+      irPre host :=
+    ReachD.plain hA2 rfl
+  have hPre10 : irPre.vregs 10 = x.initStackSp + 4096 + signExt16 (-8) := rfl
+  have hPre11 : irPre.vregs 11 = 85 := rfl
+  have hPre12 : irPre.vregs 12 = 8 := rfl
+  have hArgs : evalCallArgs irPre #[10, 11, 12] = (x.initStackSp + 4096 + signExt16 (-8), 85, 8, 0, 0) := by
+    simp [evalCallArgs, hPre10, hPre11, hPre12]
+  have hSysCall : CompileProofs.solanaSyscallSem.call "sol_memset_" (evalCallArgs irPre #[10, 11, 12])
+      irPre.mem host =
+      some (0, memFillBytes irPre.mem (x.initStackSp + 4096 + signExt16 (-8)) 85 8, host) := by
+    rw [hArgs]
+    have hSp : x.initStackSp = STACK_MEM_LO + 4096 := rfl
+    have hDstNZ : (STACK_MEM_LO + 4096 + 4096 + signExt16 (-8) == 0) = false := by decide
+    rw [hSp]
+    simp only [CompileProofs.solanaSyscallSem, sysMemset, hDstNZ, Bool.false_and, Bool.false_eq_true,
+      ↓reduceIte]
+    rfl
+  have hA4 := ReachD.syscall hA3 hSysCall
+  have hDirty : LaterSpills x syscallInitHelperCerts 0 (x.initStackSp + 4096 + signExt16 (-8)) :=
+    laterSpill_siblingB x rfl (List.mem_cons_self ..)
+      ⟨by decide, by decide, List.mem_filter.mpr ⟨List.mem_cons_self .., rfl⟩⟩
+  have hClear : ∀ D1, ¬ stmtNextDirty D1 irPre
+      (.syscall (some 13) "sol_memset_" #[10, 11, 12])
+      (x.initStackSp + 4096 + signExt16 (-8)) := by
+    intro D1 hBad
+    dsimp only [stmtNextDirty, stmtIsStore, Bool.false_eq_true, ↓reduceIte, syscallCleared] at hBad
+    rw [hArgs] at hBad
+    exact hBad.2 ⟨0, show 0 < (8 : UInt64).toNat from by decide, (UInt64.add_zero _).symm⟩
+  have hMem85 : (retState irPre (some 13) 0 (memFillBytes irPre.mem
+      (x.initStackSp + 4096 + signExt16 (-8)) 85 8)).mem
+      (x.initStackSp + 4096 + signExt16 (-8)) = 85 := by
+    simp [retState, memFillBytes]
+  have hFillB0 : memFillBytes irPre.mem (x.initStackSp + 4096 + signExt16 (-8)) 85 8
+      (x.initStackSp + 4096 + signExt16 (-8)) = 85 := by
+    simp [memFillBytes]
+  have hFillB : ∀ off : UInt64, off.toNat < 8 →
+      memFillBytes irPre.mem (x.initStackSp + 4096 + signExt16 (-8)) 85 8
+        (x.initStackSp + 4096 + signExt16 (-8) + off) = 85 := fun off ho => by
+    simp only [memFillBytes, UInt64.add_comm, UInt64.add_sub_cancel, ho, ↓reduceIte]
+  have hRd85 : loadBytes (memFillBytes irPre.mem (x.initStackSp + 4096 + signExt16 (-8)) 85 8)
+      (x.initStackSp + 4096 + signExt16 (-8)) .b8 = 0x5555555555555555 := by
+    simp only [loadBytes, hFillB0, hFillB 1 (by decide), hFillB 2 (by decide),
+      hFillB 3 (by decide), hFillB 4 (by decide), hFillB 5 (by decide), hFillB 6 (by decide),
+      hFillB 7 (by decide)]
+    decide
+  have hEvSys : ∃ memA, evalIRProgBlocks syscallInitProg CompileProofs.solanaSyscallSem syscallInitHelperA 1 0
+      irA0 host = .halted 0x5555555555555555 memA host := by
+    refine ⟨(retState irPre (some 13) 0 (memFillBytes irPre.mem (x.initStackSp + 4096 + signExt16 (-8)) 85 8)).mem, ?_⟩
+    rw [evalIRProgBlocks]
+    simp only [syscallInitHelperA, findBlock?, List.find?, beq_self_eq_true,
+      evalIRProgBlocks.evalIRProgStmts, evalIRStmt, evalIRTerm]
+    have hPreEq : ((irA0.setVReg 10 (irA0.stackPtr + signExt16 (-8))).setVReg 11 85).setVReg 12 8 = irPre := rfl
+    rw [hPreEq, hSysCall]
+    dsimp only
+    simp only [IRState.setVReg, beq_self_eq_true, ↓reduceIte, IRState.setMem,
+      show irPre.stackPtr = x.initStackSp + 4096 from rfl, hRd85, retState]
+  obtain ⟨memA, hEvA⟩ := hEvSys
+  refine ⟨⟨_, _, irPre, _, _, hA3, Or.inl (Or.inr (Or.inr hDirty)), hA4, hClear _, hPre10, hMem85⟩, memA, ?_⟩
+  have hFindB : findHelper? syscallInitProg.helpers.toList "siblingB" = some siblingSpillB := rfl
+  have hFindA : findHelper? syscallInitProg.helpers.toList "sysA" = some syscallInitHelperA := rfl
+  rw [evalIRProgBlocks]
+  simp only [syscallInitEntry, findBlock?, List.find?, beq_self_eq_true, ↓reduceIte,
+    evalIRProgBlocks.evalIRProgStmts, hFindB, hFindA,
+    show (#[].size == siblingSpillB.params.size) = true from rfl,
+    show (#[].size == syscallInitHelperA.params.size) = true from rfl, List.map, evalIRTerm]
+  have hB' := hB
+  dsimp only [ir0, syscallInitEntry] at hB'
+  rw [hB']
+  dsimp only
+  have hA' := hEvA
+  dsimp only [irA0, retState, ir0, syscallInitEntry] at hA'
+  rw [hA']
+  rfl
 theorem syscallInit_readback_accepted (mem : UInt64 → UInt8) (host : Host) :
+    siblingSpillBCert.alloc.locs.isEmpty = false ∧
     checkSpillProgFrame syscallInitFrameCert syscallInitEntryCert syscallInitHelperCerts
       ((STACK_MEM_LO + 4096).toNat : Int) syscallInitSpillCert syscallInitProg = true ∧
     checkSpillProgFrame syscallInitFrameCert syscallInitEntryCert syscallInitHelperCerts
       ((STACK_MEM_LO + 4096).toNat : Int) syscallInitSpillCert
       { syscallInitProg with
-        helpers := #[{ syscallInitHelperA with
-          blocks := #[{ id := 0, stmts := #[.stackAddr 10 (-8), .loadStack .b8 14 (-8)], term := .ret 14 }] },
-          siblingSpillB] } = false ∧
+        helpers := #[siblingSpillB, { syscallInitHelperA with
+          blocks := #[{ id := 0, stmts := #[.stackAddr 10 (-8), .loadStack .b8 14 (-8)], term := .ret 14 }] }] } =
+      false ∧
     AccessSafe syscallInitProg syscallInitEntryCert syscallInitHelperCerts
-      { ptr := ACC_MEM_LO, initMem := mem, initStackSp := STACK_MEM_LO + 4096,
-        hostState := host, rodataBase := 0x100000000,
-        privateRegion := frameSpillPrivate syscallInitProg syscallInitFrameCert syscallInitEntryCert
-          syscallInitHelperCerts (STACK_MEM_LO + 4096) } ∧
+      (witnessInput syscallInitProg syscallInitFrameCert syscallInitEntryCert syscallInitHelperCerts mem host) ∧
     FrameSafe syscallInitProg syscallInitEntryCert syscallInitHelperCerts
-      { ptr := ACC_MEM_LO, initMem := mem, initStackSp := STACK_MEM_LO + 4096,
-        hostState := host, rodataBase := 0x100000000,
-        privateRegion := frameSpillPrivate syscallInitProg syscallInitFrameCert syscallInitEntryCert
-          syscallInitHelperCerts (STACK_MEM_LO + 4096) } :=
-  ⟨syscallInit_check.1, syscallInit_check.2,
-   reach_access_disjoint_frameSpills (fcert := syscallInitFrameCert) (scert := syscallInitSpillCert)
-     (by decide) (by decide)
-     (show STACK_MEM_LO.toNat + 64 ≤ (STACK_MEM_LO + 4096).toNat from by decide)
-     (show (STACK_MEM_LO + 4096).toNat + 4096 * 1 ≤ STACK_MEM_HI.toNat from by decide)
-     syscallInit_check.1 rfl
-     (initEntry_models rfl (show ((STACK_MEM_LO + 4096).toNat : Int) = 0x200001000 from by decide)
-       ⟨show 0x400000000 + 0 ≤ (ACC_MEM_LO.toNat : Int) from by decide,
-        show (ACC_MEM_LO.toNat : Int) ≤ 0x400000000 + 0 from by decide⟩)
-     (fun _ hk => absurd hk (Nat.not_lt_zero _))
-     (show (0x100000000 : UInt64).toNat + syscallInitProg.rodata.size ≤ STACK_MEM_LO.toNat from by decide)
+      (witnessInput syscallInitProg syscallInitFrameCert syscallInitEntryCert syscallInitHelperCerts mem host) :=
+  ⟨by simp [siblingSpillBCert, mkSpillFuncCert, Std.HashMap.isEmpty_insert], syscallInit_check.1, syscallInit_check.2,
+   witness_frame_discharge syscallInitSpillCert (by decide) (by decide) (by decide) (by decide)
+     syscallInit_check.1 rfl rfl rfl (fun _ hk => absurd hk (Nat.not_lt_zero _)) (by decide)
      (emptyRodata_preservesRodata rfl)⟩
-/-- Callee-initialized caller stack buffer witness (`#110` Item 1): sibling helper B has spill
-    `[-64, 0)` while helper A allocates `[-8, 0)`, calls `writePtr(p)` (`calleeWrites := [(-4104, -4096)]`),
-    and reads `[-8]` back via `loadStack .b8 12 (-8)`. -/
+/-- Callee-initialized caller stack buffer witness (`#110` Item 1 / Stage 2F-1): sibling helper B
+    runs FIRST with a real machine spill (`[-64, 0)`), then helper A allocates `[-8, 0)`, calls
+    `writePtr(p)` (`calleeWrites := [(-4104, -4096)]`) writing `7`, and reads `[-8]` back via
+    `loadStack .b8 12 (-8)`. -/
 def writePtrCallee : Func :=
   { name := "writePtr", labelPrefix := "writePtr", isEntry := false, params := #[20],
     stackAllocBytes := 0, nextVReg := 22,
@@ -3319,68 +3458,198 @@ def calleeInitHelperA : Func :=
 def calleeInitEntry : Func :=
   { name := "entry", params := #[0], stackAllocBytes := 0, nextVReg := 2,
     blocks := #[{ id := 0,
-                  stmts := #[.call none "calA" #[], .call none "siblingB" #[], .constImm 1 0],
+                  stmts := #[.call none "siblingB" #[], .call (some 1) "calA" #[]],
                   term := .ret 1 }] }
 def calleeInitProg : Program :=
-  { entry := calleeInitEntry, helpers := #[writePtrCallee, calleeInitHelperA, siblingSpillB], rodata := .empty }
-def calleeInitEntryCert : FuncCert := mkSpillFuncCert calleeInitEntry 0 0
+  { entry := calleeInitEntry, helpers := #[siblingSpillB, writePtrCallee, calleeInitHelperA], rodata := .empty }
+def calleeInitEntryCert : FuncCert :=
+  mkSpillFuncCert calleeInitEntry 0 0 [(0, .reg .r1), (1, .reg .r2)]
 def calleeInitHelperCerts : List FuncCert :=
-  [mkSpillFuncCert writePtrCallee 0 0, mkSpillFuncCert calleeInitHelperA 8 0,
-   mkSpillFuncCert siblingSpillB 64 8]
+  [siblingSpillBCert,
+   mkSpillFuncCert writePtrCallee 0 0 [(20, .reg .r1), (21, .reg .r2)],
+   mkSpillFuncCert calleeInitHelperA 8 0 [(10, .reg .r1), (11, .reg .r2), (12, .reg .r1)]]
 def calleeInitFrameCert : FrameLayoutCert :=
   { maxDepth := 2, maxFrameBytes := 64, entryRank := 2,
     helperRanks := [("calA", 1), ("siblingB", 0), ("writePtr", 0)] }
 def calleeInitSpillCert : SpillProgCert :=
   ⟨0x200000000,
    ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], []⟩, []⟩,
-   [("writePtr", ⟨[(0, ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))]⟩)],
+   [("siblingB", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .const 99, [], []⟩, []⟩),
+    ("writePtr", ⟨[(0, ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))]⟩)],
       ⟨#[20], ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))]⟩, .const 7, [], [(-4104, -4096)]⟩, []⟩),
-    ("calA", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .unknown, [], []⟩, []⟩),
-    ("siblingB", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .const 0, [], []⟩, []⟩)], false⟩
+    ("calA", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .unknown, [], []⟩, []⟩)], false⟩
 private theorem calleeInit_check :
     checkSpillProgFrame calleeInitFrameCert calleeInitEntryCert calleeInitHelperCerts
       ((STACK_MEM_LO + 4096).toNat : Int) calleeInitSpillCert calleeInitProg = true ∧
     checkSpillProgFrame calleeInitFrameCert calleeInitEntryCert calleeInitHelperCerts
       ((STACK_MEM_LO + 4096).toNat : Int)
       { calleeInitSpillCert with
-        helpers := [("writePtr", ⟨[(0, ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))]⟩)],
+        helpers := [("siblingB", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .const 99, [], []⟩, []⟩),
+          ("writePtr", ⟨[(0, ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))]⟩)],
             ⟨#[20], ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))]⟩, .const 7, [], []⟩, []⟩),
-          ("calA", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .unknown, [], []⟩, []⟩),
-          ("siblingB", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .const 0, [], []⟩, []⟩)] }
+          ("calA", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .unknown, [], []⟩, []⟩)] }
       calleeInitProg = false := by
   decide +kernel
+/-- Connected `ReachD` trace for `calleeInitProg`: sibling B runs FIRST and dirties `bufByte`
+    (`Dpre bufByte`), then `calA` calls `writePtr(bufByte)` clearing `bufByte` (`¬ Dpost bufByte`),
+    reads back `7`, and returns `7` from `entry`. -/
+theorem calleeInit_reachD_trace (mem : UInt64 → UInt8) (host : Host) :
+    let x := witnessInput calleeInitProg calleeInitFrameCert calleeInitEntryCert
+      calleeInitHelperCerts mem host
+    let sp1 := x.initStackSp + 4096
+    let bufByte := sp1 + signExt16 (-8)
+    (∃ fcA Dpre irPre Dpost irPost,
+      ReachD calleeInitProg calleeInitEntryCert calleeInitHelperCerts x calleeInitHelperA fcA 1
+        [(x.initStackSp, 0, 0)] Dpre
+        (.stmts [.call (some 11) "writePtr" #[10], .loadStack .b8 12 (-8)]) irPre host ∧
+      Dpre bufByte ∧
+      ReachD calleeInitProg calleeInitEntryCert calleeInitHelperCerts x calleeInitHelperA fcA 1
+        [(x.initStackSp, 0, 0)] Dpost (.stmts [.loadStack .b8 12 (-8)]) irPost host ∧
+      ¬ Dpost bufByte ∧
+      loadBytes irPost.mem bufByte .b8 = 7) ∧
+    (∃ mem', evalIRProgBlocks calleeInitProg CompileProofs.solanaSyscallSem calleeInitEntry 3 0
+      (initFuncIRState calleeInitEntry [x.ptr] x.initMem x.initStackSp x.rodataBase calleeInitProg.rodata)
+      host = .halted 7 mem' host) := by
+  let x := witnessInput calleeInitProg calleeInitFrameCert calleeInitEntryCert
+    calleeInitHelperCerts mem host
+  let ir0 := initFuncIRState calleeInitEntry [x.ptr] x.initMem x.initStackSp x.rodataBase calleeInitProg.rodata
+  have hE : ReachD calleeInitProg calleeInitEntryCert calleeInitHelperCerts x calleeInitEntry
+      calleeInitEntryCert 0 [] (ActiveAndSaved calleeInitEntryCert x.initStackSp [])
+      (.stmts calleeInitEntry.blocks[0]!.stmts.toList) ir0 host :=
+    .body .entry rfl
+  have hB : evalIRProgBlocks calleeInitProg CompileProofs.solanaSyscallSem siblingSpillB 1 0
+      (initFuncIRState siblingSpillB ([] : List UInt64) ir0.mem (ir0.stackPtr + 4096)
+        ir0.rodataBase ir0.rodataBytes) host = .halted 99 ir0.mem host := by
+    simp [evalIRProgBlocks, evalIRProgBlocks.evalIRProgStmts, findBlock?, evalIRStmt,
+      evalIRTerm, initFuncIRState, bindParallelVals, IRState.setVReg, siblingSpillB]
+  have hAfterB := ReachD.resume hE rfl rfl hB
+  let irA0 := initFuncIRState calleeInitHelperA ([] : List UInt64) (retState ir0 none 99 ir0.mem).mem
+    ((retState ir0 none 99 ir0.mem).stackPtr + 4096)
+    (retState ir0 none 99 ir0.mem).rodataBase (retState ir0 none 99 ir0.mem).rodataBytes
+  let D0 := fun a =>
+    callNextDirty calleeInitProg calleeInitHelperCerts x calleeInitEntryCert 0 []
+      (ActiveAndSaved calleeInitEntryCert x.initStackSp []) ir0 host siblingSpillB #[] 1 a ∨
+    inFrameSpill ((retState ir0 none 99 ir0.mem).stackPtr + 4096)
+      (fcBase calleeInitHelperCerts[2]) (fcTotal calleeInitHelperCerts[2]) a
+  have hA0 : ReachD calleeInitProg calleeInitEntryCert calleeInitHelperCerts x calleeInitHelperA
+      calleeInitHelperCerts[2] 1 [((retState ir0 none 99 ir0.mem).stackPtr, 0, 0)] D0
+      (.stmts calleeInitHelperA.blocks[0]!.stmts.toList) irA0 host :=
+    .body (.callee hAfterB rfl rfl (by simp [calleeInitHelperCerts]) rfl) rfl
+  let irPre := irA0.setVReg 10 (irA0.stackPtr + signExt16 (-8))
+  have hA1 : ReachD calleeInitProg calleeInitEntryCert calleeInitHelperCerts x calleeInitHelperA
+      calleeInitHelperCerts[2] 1 [((retState ir0 none 99 ir0.mem).stackPtr, 0, 0)]
+      (stmtNextDirty D0 irA0 (.stackAddr 10 (-8)))
+      (.stmts [.call (some 11) "writePtr" #[10], .loadStack .b8 12 (-8)]) irPre host :=
+    ReachD.plain hA0 rfl
+  have hPre10 : irPre.vregs 10 = x.initStackSp + 4096 + signExt16 (-8) := rfl
+  let memW := storeBytes irPre.mem (x.initStackSp + 4096 + signExt16 (-8)) .b8 7
+  have hEvW : evalIRProgBlocks calleeInitProg CompileProofs.solanaSyscallSem writePtrCallee 1 0
+      (initFuncIRState writePtrCallee [irPre.vregs 10] irPre.mem (irPre.stackPtr + 4096)
+        irPre.rodataBase irPre.rodataBytes) host = .halted 7 memW host := by
+    simp [evalIRProgBlocks, evalIRProgBlocks.evalIRProgStmts, findBlock?, evalIRStmt,
+      evalIRTerm, initFuncIRState, bindParallelVals, IRState.setVReg, writePtrCallee, hPre10,
+      show signExt16 0 = 0 from by decide, memW]
+  have hMemW : loadBytes memW (x.initStackSp + 4096 + signExt16 (-8)) .b8 = 7 :=
+    loadBytes_storeBytes_b8_same _ _ 7
+  have hA2 := ReachD.resume hA1 rfl rfl hEvW
+  have hDirty : LaterSpills x calleeInitHelperCerts 0 (x.initStackSp + 4096 + signExt16 (-8)) :=
+    laterSpill_siblingB x rfl (List.mem_cons_self ..)
+      ⟨by decide, by decide, List.mem_filter.mpr ⟨List.mem_cons_self .., rfl⟩⟩
+  have hNotPost : ¬ callNextDirty calleeInitProg calleeInitHelperCerts x calleeInitHelperCerts[2] 1
+      [((retState ir0 none 99 ir0.mem).stackPtr, 0, 0)]
+      (stmtNextDirty D0 irA0 (.stackAddr 10 (-8))) irPre host writePtrCallee #[10] 1
+      (x.initStackSp + 4096 + signExt16 (-8)) := by
+    rintro (hBlk | ⟨_, hAct⟩ | hLat)
+    · simp only [evalIRBlocksDirty, findBlock?, List.find?, beq_self_eq_true, ↓reduceIte,
+        evalIRStmtsDirtyWith, writePtrCallee, evalIRStmt, evalIRTerm, initFuncIRState,
+        IRState.setVReg, stmtNextDirty, stmtIsStore, stmtCleared] at hBlk
+      exact hBlk.2 ⟨0, by decide, by simp [bindParallelVals, hPre10, show signExt16 0 = 0 from by decide]⟩
+    · rcases hAct with ⟨off, k, hLo, hHi, _, _⟩ | ⟨fr, hFr, ⟨off, k, hLo, hHi, _, _⟩⟩
+      · simp only [show fcTotal calleeInitHelperCerts[2] = 8 from by decide,
+          show fcBase calleeInitHelperCerts[2] = 8 from by decide] at hLo hHi
+        omega
+      · simp only [List.mem_singleton] at hFr
+        subst hFr
+        dsimp only at hLo hHi
+        omega
+    · obtain ⟨_, d', hc', hd', hdMax, hMem', hSpill⟩ := hLat
+      have hTot : fcTotal hc' ≤ 64 := by
+        simp only [calleeInitHelperCerts, List.mem_cons, List.not_mem_nil, or_false] at hMem'
+        rcases hMem' with rfl | rfl | rfl
+        all_goals decide
+      have hSpNat : x.initStackSp.toNat = 0x200001000 := by
+        rw [show x.initStackSp = STACK_MEM_LO + 4096 from rfl]
+        decide
+      have hMax : maxCallDepth = 64 := rfl
+      have hSpD' := sp_4096_toNat (sp := x.initStackSp) (d := d') (by omega)
+      have hGe8192 : 8192 ≤ 4096 * d' := Nat.le_trans (by decide) (Nat.mul_le_mul_left 4096 hd')
+      have hSp1 : x.initStackSp.toNat + 4096 ≤ (x.initStackSp + 4096 * UInt64.ofNat d').toNat - 64 := by
+        rw [hSpD']
+        omega
+      obtain ⟨_, hALo, _⟩ := inFrameSpill_bounds_gen (by omega) (UInt64.toNat_lt _)
+        (Nat.le_trans hTot (by decide)) hSpill
+      have hByte : (x.initStackSp + 4096 + signExt16 (-8)).toNat = x.initStackSp.toNat + 4088 := by
+        rw [show x.initStackSp = STACK_MEM_LO + 4096 from rfl]
+        decide
+      omega
+  refine ⟨⟨_, _, irPre, _, _, hA1, Or.inl (Or.inr (Or.inr hDirty)), hA2, hNotPost, hMemW⟩, memW, ?_⟩
+  have hB2 : evalIRProgBlocks calleeInitProg CompileProofs.solanaSyscallSem siblingSpillB 2 0
+      (initFuncIRState siblingSpillB ([] : List UInt64) ir0.mem (ir0.stackPtr + 4096)
+        ir0.rodataBase ir0.rodataBytes) host = .halted 99 ir0.mem host := by
+    simp [evalIRProgBlocks, evalIRProgBlocks.evalIRProgStmts, findBlock?, evalIRStmt,
+      evalIRTerm, initFuncIRState, bindParallelVals, IRState.setVReg, siblingSpillB]
+  have hFindB : findHelper? calleeInitProg.helpers.toList "siblingB" = some siblingSpillB := rfl
+  have hFindW : findHelper? calleeInitProg.helpers.toList "writePtr" = some writePtrCallee := rfl
+  have hFindA : findHelper? calleeInitProg.helpers.toList "calA" = some calleeInitHelperA := rfl
+  have hEvA : evalIRProgBlocks calleeInitProg CompileProofs.solanaSyscallSem calleeInitHelperA 2 0
+      irA0 host = .halted 7 memW host := by
+    rw [evalIRProgBlocks]
+    simp only [calleeInitHelperA, findBlock?, List.find?, beq_self_eq_true, ↓reduceIte,
+      evalIRProgBlocks.evalIRProgStmts, evalIRStmt, hFindW,
+      show (#[10].size == writePtrCallee.params.size) = true from rfl, List.map, evalIRTerm]
+    have hPreEq : irA0.setVReg 10 (irA0.stackPtr + signExt16 (-8)) = irPre := rfl
+    have hW' : evalIRProgBlocks calleeInitProg CompileProofs.solanaSyscallSem writePtrCallee 1 0
+        (initFuncIRState writePtrCallee [irPre.vregs 10] irPre.mem (irPre.stackPtr + 4096)
+          irPre.rodataBase irPre.rodataBytes) host = .halted 7 memW host := hEvW
+    simp only [hPreEq]
+    rw [hW']
+    dsimp only
+    simp only [IRState.setVReg, beq_self_eq_true, ↓reduceIte, IRState.setMem,
+      show irPre.stackPtr = x.initStackSp + 4096 from rfl, hMemW]
+  rw [evalIRProgBlocks]
+  simp only [calleeInitEntry, findBlock?, List.find?, beq_self_eq_true, ↓reduceIte,
+    evalIRProgBlocks.evalIRProgStmts, hFindB, hFindA,
+    show (#[].size == siblingSpillB.params.size) = true from rfl,
+    show (#[].size == calleeInitHelperA.params.size) = true from rfl, List.map, evalIRTerm]
+  have hB' := hB2
+  dsimp only [ir0, calleeInitEntry] at hB'
+  rw [hB']
+  dsimp only
+  have hA' := hEvA
+  dsimp only [irA0, retState, ir0, calleeInitEntry] at hA'
+  rw [hA']
+  rfl
 theorem calleeInit_readback_accepted (mem : UInt64 → UInt8) (host : Host) :
+    siblingSpillBCert.alloc.locs.isEmpty = false ∧
+    validateProgramRefinement calleeInitProg calleeInitEntryCert calleeInitHelperCerts = true ∧
     checkSpillProgFrame calleeInitFrameCert calleeInitEntryCert calleeInitHelperCerts
       ((STACK_MEM_LO + 4096).toNat : Int) calleeInitSpillCert calleeInitProg = true ∧
     checkSpillProgFrame calleeInitFrameCert calleeInitEntryCert calleeInitHelperCerts
       ((STACK_MEM_LO + 4096).toNat : Int)
       { calleeInitSpillCert with
-        helpers := [("writePtr", ⟨[(0, ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))]⟩)],
+        helpers := [("siblingB", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .const 99, [], []⟩, []⟩),
+          ("writePtr", ⟨[(0, ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))]⟩)],
             ⟨#[20], ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))]⟩, .const 7, [], []⟩, []⟩),
-          ("calA", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .unknown, [], []⟩, []⟩),
-          ("siblingB", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .const 0, [], []⟩, []⟩)] }
+          ("calA", ⟨[(0, ⟨[]⟩)], ⟨#[], ⟨[]⟩, .unknown, [], []⟩, []⟩)] }
       calleeInitProg = false ∧
     AccessSafe calleeInitProg calleeInitEntryCert calleeInitHelperCerts
-      { ptr := ACC_MEM_LO, initMem := mem, initStackSp := STACK_MEM_LO + 4096,
-        hostState := host, rodataBase := 0x100000000,
-        privateRegion := frameSpillPrivate calleeInitProg calleeInitFrameCert calleeInitEntryCert
-          calleeInitHelperCerts (STACK_MEM_LO + 4096) } ∧
+      (witnessInput calleeInitProg calleeInitFrameCert calleeInitEntryCert calleeInitHelperCerts mem host) ∧
     FrameSafe calleeInitProg calleeInitEntryCert calleeInitHelperCerts
-      { ptr := ACC_MEM_LO, initMem := mem, initStackSp := STACK_MEM_LO + 4096,
-        hostState := host, rodataBase := 0x100000000,
-        privateRegion := frameSpillPrivate calleeInitProg calleeInitFrameCert calleeInitEntryCert
-          calleeInitHelperCerts (STACK_MEM_LO + 4096) } :=
-  ⟨calleeInit_check.1, calleeInit_check.2,
-   reach_access_disjoint_frameSpills (fcert := calleeInitFrameCert) (scert := calleeInitSpillCert)
-     (by decide) (by decide)
-     (show STACK_MEM_LO.toNat + 64 ≤ (STACK_MEM_LO + 4096).toNat from by decide)
-     (show (STACK_MEM_LO + 4096).toNat + 4096 * 2 ≤ STACK_MEM_HI.toNat from by decide)
-     calleeInit_check.1 rfl
-     (initEntry_models rfl (show ((STACK_MEM_LO + 4096).toNat : Int) = 0x200001000 from by decide)
-       ⟨show 0x400000000 + 0 ≤ (ACC_MEM_LO.toNat : Int) from by decide,
-        show (ACC_MEM_LO.toNat : Int) ≤ 0x400000000 + 0 from by decide⟩)
-     (fun _ hk => absurd hk (Nat.not_lt_zero _))
-     (show (0x100000000 : UInt64).toNat + calleeInitProg.rodata.size ≤ STACK_MEM_LO.toNat from by decide)
+      (witnessInput calleeInitProg calleeInitFrameCert calleeInitEntryCert calleeInitHelperCerts mem host) :=
+  ⟨by simp [siblingSpillBCert, mkSpillFuncCert, Std.HashMap.isEmpty_insert], by cbv,
+   calleeInit_check.1, calleeInit_check.2,
+   witness_frame_discharge calleeInitSpillCert (by decide) (by decide) (by decide) (by decide)
+     calleeInit_check.1 rfl rfl rfl (fun _ hk => absurd hk (Nat.not_lt_zero _)) (by decide)
      (emptyRodata_preservesRodata rfl)⟩
 /-- Concrete unguarded looping `parseIxOnly` witness (`#110` Stage 2E-B):
     loops over serialized accounts (`bb5` → `bb6` → `bb7`/`bb8` → `bb5` → `bb10`) WITHOUT

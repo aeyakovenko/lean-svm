@@ -1325,55 +1325,6 @@ theorem evalIRBlocksDirty_sub {p hs x f fuel depth bid irst env D a}
             · simp only [hSz, beq_iff_eq, ↓reduceIte] at h
               exact hSub1 a h
 
-private theorem evalIRStmtsDirtyWith_mono
-    {eb1 eb2 : Program → List FuncCert → Input → Func → Nat → BlockId → IRState → Host →
-      (UInt64 → Prop) → (UInt64 → Prop)}
-    {p : Program} {hs : List FuncCert} {x : Input} {fuel depth : Nat}
-    (hB : ∀ f d bid ir e (D1 D2 : UInt64 → Prop), (∀ a, D1 a → D2 a) →
-      ∀ a, eb1 p hs x f d bid ir e D1 a → eb2 p hs x f d bid ir e D2 a)
-    {ss irst env D1 D2 D1' irst1' env1' D2' irst2' env2'}
-    (hSub : ∀ a, D1 a → D2 a)
-    (h1 : evalIRStmtsDirtyWith eb1 p hs x fuel depth ss irst env D1 = some (D1', irst1', env1'))
-    (h2 : evalIRStmtsDirtyWith eb2 p hs x fuel depth ss irst env D2 = some (D2', irst2', env2')) :
-    irst1' = irst2' ∧ env1' = env2' ∧ ∀ a, D1' a → D2' a := by
-  induction ss generalizing irst env D1 D2 with
-  | nil =>
-    cases h1
-    cases h2
-    exact ⟨rfl, rfl, hSub⟩
-  | cons s rest ih =>
-    cases s with
-    | syscall dst sym args =>
-      dsimp only [evalIRStmtsDirtyWith] at h1 h2
-      cases hSys : solanaSyscallSem.call sym (evalCallArgs irst args) irst.mem env with
-      | none => simp [hSys] at h1
-      | some res =>
-        simp only [hSys] at h1 h2
-        exact ih (fun _ => stmtNextDirty_mono hSub irst (.syscall dst sym args)) h1 h2
-    | call dst name args =>
-      dsimp only [evalIRStmtsDirtyWith] at h1 h2
-      cases hFind : findHelper? p.helpers.toList name with
-      | none => simp [hFind] at h1
-      | some hf =>
-        simp only [hFind] at h1 h2
-        by_cases hSz : args.size = hf.params.size
-        · simp only [hSz, beq_self_eq_true, ↓reduceIte] at h1 h2
-          cases hCall : evalIRProgBlocks p solanaSyscallSem hf fuel 0
-              (initFuncIRState hf (args.toList.map irst.vregs) irst.mem (irst.stackPtr + 4096)
-                irst.rodataBase irst.rodataBytes) env with
-          | stuck => simp [hCall] at h1
-          | halted rv mem' env' =>
-            simp only [hCall] at h1 h2
-            exact ih (fun a ha => hB hf (depth + 1) 0 _ env _ _ (fun b hb => hb.imp (hSub b) id) a ha) h1 h2
-        · simp [hSz] at h1
-    | _ =>
-      dsimp only [evalIRStmtsDirtyWith] at h1 h2
-      split at h1
-      · contradiction
-      · rename_i irst1 hEv
-        simp only [hEv] at h2
-        exact ih (fun _ => stmtNextDirty_mono hSub irst _) h1 h2
-
 /-- Relates `evalIRStmtsDirtyWith` to the raw program-level statement evaluator. -/
 theorem evalIRStmtsDirtyWith_eq_prog
     {eb : Program → List FuncCert → Input → Func → Nat → BlockId → IRState → Host →
@@ -1430,79 +1381,6 @@ theorem evalIRStmtsDirty_of_eval {p hs x fuel depth ss irst env D irst' env'}
     rcases res with ⟨D', irst1, env1⟩
     simp only [hSt, Option.map_some, Option.some.injEq, Prod.mk.injEq] at hMap
     exact ⟨D', hMap.1 ▸ hMap.2 ▸ rfl⟩
-
-theorem evalIRBlocksDirty_mono {p hs x f fuel depth bid irst env} {D1 D2 : UInt64 → Prop}
-    (hSub : ∀ a, D1 a → D2 a) {a : UInt64}
-    (h : evalIRBlocksDirty p hs x f fuel depth bid irst env D1 a) :
-    evalIRBlocksDirty p hs x f fuel depth bid irst env D2 a := by
-  induction fuel generalizing f depth bid irst env D1 D2 a with
-  | zero => exact hSub a h
-  | succ fuel ih =>
-    dsimp only [evalIRBlocksDirty] at h ⊢
-    cases hBlk : findBlock? f.blocks.toList bid with
-    | none =>
-      simp only [hBlk] at h ⊢
-      exact hSub a h
-    | some blk =>
-      simp only [hBlk] at h ⊢
-      cases hStmts1 : evalIRStmtsDirtyWith (fun p hs x hf d => evalIRBlocksDirty p hs x hf fuel d)
-          p hs x fuel depth blk.stmts.toList irst env D1 with
-      | none =>
-        have hStmts2 : evalIRStmtsDirtyWith (fun p hs x hf d => evalIRBlocksDirty p hs x hf fuel d)
-            p hs x fuel depth blk.stmts.toList irst env D2 = none := by
-          have hE1 := evalIRStmtsDirtyWith_eq_prog
-            (eb := fun p hs x hf d => evalIRBlocksDirty p hs x hf fuel d)
-            (p := p) (hs := hs) (x := x) (fuel := fuel) (depth := depth)
-            (ss := blk.stmts.toList) (irst := irst) (env := env) (D := D1)
-          have hE2 := evalIRStmtsDirtyWith_eq_prog
-            (eb := fun p hs x hf d => evalIRBlocksDirty p hs x hf fuel d)
-            (p := p) (hs := hs) (x := x) (fuel := fuel) (depth := depth)
-            (ss := blk.stmts.toList) (irst := irst) (env := env) (D := D2)
-          rw [hStmts1] at hE1
-          cases h2 : evalIRStmtsDirtyWith (fun p hs x hf d => evalIRBlocksDirty p hs x hf fuel d)
-              p hs x fuel depth blk.stmts.toList irst env D2 with
-          | none => rfl
-          | some _ =>
-            simp only [h2, Option.map_some] at hE2
-            rw [← hE2] at hE1
-            cases hE1
-        simp only [hStmts1] at h
-        simp only [hStmts2]
-        exact hSub a h
-      | some res1 =>
-        rcases res1 with ⟨D1', irst1, env1⟩
-        have hProg : evalIRProgBlocks.evalIRProgStmts p solanaSyscallSem fuel blk.stmts.toList irst env =
-            some (irst1, env1) := by
-          rw [← evalIRStmtsDirtyWith_eq_prog
-            (eb := fun p hs x hf d => evalIRBlocksDirty p hs x hf fuel d) (D := D1), hStmts1]
-          rfl
-        obtain ⟨D2', hStmts2⟩ := evalIRStmtsDirty_of_eval (p := p) (hs := hs) (x := x)
-          (depth := depth) (D := D2) hProg
-        obtain ⟨_, _, hSub'⟩ := evalIRStmtsDirtyWith_mono
-          (p := p) (hs := hs) (x := x) (fuel := fuel) (depth := depth)
-          (fun _ _ _ _ _ _ _ hs0 _ => ih hs0) hSub hStmts1 hStmts2
-        simp only [hStmts1] at h
-        simp only [hStmts2]
-        cases hT : evalIRTerm blk.term irst1 with
-        | ret _ =>
-          simp only [hT] at h ⊢
-          exact hSub' a h
-        | trap =>
-          simp only [hT] at h ⊢
-          exact hSub' a h
-        | jump tgt args =>
-          simp only [hT] at h ⊢
-          cases hTgt : findBlock? f.blocks.toList tgt with
-          | none =>
-            simp only [hTgt] at h ⊢
-            exact hSub' a h
-          | some tb =>
-            simp only [hTgt] at h ⊢
-            by_cases hSz : args.size = tb.params.size
-            · simp only [hSz, beq_self_eq_true, ↓reduceIte] at h ⊢
-              exact ih hSub' h
-            · simp only [hSz, beq_iff_eq, ↓reduceIte] at h ⊢
-              exact hSub' a h
 
 private theorem stmtNextDirty_or (D E : UInt64 → Prop) (ir : IRState) (s : Stmt) {a : UInt64}
     (h : stmtNextDirty (fun b => D b ∨ E b) ir s a) : stmtNextDirty D ir s a ∨ E a := by
@@ -1641,6 +1519,12 @@ private theorem evalIRBlocksDirty_or_gen {p hs x fuel} {E : UInt64 → Prop} :
             · simp only [hSz, beq_iff_eq, ↓reduceIte] at hb ⊢
               exact hSub' b hb
 
+theorem evalIRBlocksDirty_mono {p hs x f fuel depth bid irst env} {D1 D2 : UInt64 → Prop}
+    (hSub : ∀ a, D1 a → D2 a) {a : UInt64}
+    (h : evalIRBlocksDirty p hs x f fuel depth bid irst env D1 a) :
+    evalIRBlocksDirty p hs x f fuel depth bid irst env D2 a :=
+  (evalIRBlocksDirty_or_gen (E := fun _ => False) (fun b hb => Or.inl (hSub b hb)) a h).elim id False.elim
+
 theorem evalIRBlocksDirty_or {p hs x f fuel depth bid irst env} {D E : UInt64 → Prop} {a : UInt64}
     (h : evalIRBlocksDirty p hs x f fuel depth bid irst env (fun b => D b ∨ E b) a) :
     evalIRBlocksDirty p hs x f fuel depth bid irst env D a ∨ E a :=
@@ -1683,6 +1567,7 @@ def StatementsAdmissible (p : Program) (hs : List FuncCert) (x : Input) (fuel : 
       ∃ D' : UInt64 → Prop,
         (∀ a, ActiveAndSaved fc ir.stackPtr S a → D' a) ∧
         (∀ a, D' a → x.privateRegion a) ∧
+        (∀ a, D' a → D a ∨ LaterSpills x hs depth a) ∧
         ∀ hf, findHelper? p.helpers.toList name = some hf → args.size = hf.params.size →
           (∀ hc ∈ hs, hc.func.name = hf.name →
             calleeSafe hf hc D'
@@ -2794,13 +2679,14 @@ theorem mixed_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : FuncC
       BlockStateRel fc out sp D' ir' z ∧ z.frames = s.frames ∧
       z.host = env' ∧ z.rodataBase = s.rodataBase ∧ Keeps x S s z ∧
       (∀ a, ActiveAndSaved fc sp S a → D' a) ∧
-      (∀ a, D' a → x.privateRegion a) ∧ cont D' ir' env' := by
+      (∀ a, D' a → x.privateRegion a) ∧
+      (∀ a, D' a → D a ∨ LaterSpills x hs depth a) ∧ cont D' ir' env' := by
   induction checked generalizing cnt D ir ir' env' s with
   | nil live =>
     simp only [evalIRProgStmts_nil, Option.some.injEq, Prod.mk.injEq] at he
     obtain ⟨rfl, rfl⟩ := he
     exact ⟨s, D, RunsTo.refl _ _ _, by simp [stmtsCode], hr, rfl, rfl, rfl, Keeps.refl x S s,
-      hAct, hPriv, had⟩
+      hAct, hPriv, fun _ => Or.inl, had⟩
   | cons stmt rest out mid tail head tailIH =>
     simp only [stmtsCode] at hp
     rw [Placed_append] at hp
@@ -2811,6 +2697,7 @@ theorem mixed_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : FuncC
         (hframes : z.frames = s.frames) (hhost : z.host = env1) (hkeep : Keeps x S s z)
         (hAct1 : ∀ a, ActiveAndSaved fc sp S a → D1 a)
         (hPriv1 : ∀ a, D1 a → x.privateRegion a)
+        (hSub1 : ∀ a, D1 a → D a ∨ LaterSpills x hs depth a)
         (had1 : StatementsAdmissible p hs x fuel fc depth S
           (fun hf hc retCal Dcal st env => BlocksAdmissible p hs x fuel hf hc (depth + 1)
             ((sp, fcBase fc, fcTotal fc) :: S) retCal Dcal 0 st env) cont D1 rest ir1 env1)
@@ -2821,14 +2708,15 @@ theorem mixed_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : FuncC
           BlockStateRel fc out sp D' ir' w ∧ w.frames = s.frames ∧
           w.host = env' ∧ w.rodataBase = s.rodataBase ∧ Keeps x S s w ∧
           (∀ a, ActiveAndSaved fc sp S a → D' a) ∧
-          (∀ a, D' a → x.privateRegion a) ∧ cont D' ir' env' := by
-      obtain ⟨w, D', hRun2, hpc2, hrel2, hframes2, hhost2, _, hkeep2, hAct', hPriv', hCont⟩ :=
+          (∀ a, D' a → x.privateRegion a) ∧
+          (∀ a, D' a → D a ∨ LaterSpills x hs depth a) ∧ cont D' ir' env' := by
+      obtain ⟨w, D', hRun2, hpc2, hrel2, hframes2, hhost2, _, hkeep2, hAct', hPriv', hSub2, hCont⟩ :=
         tailIH (emitStmt fc.func fc.alloc stmt cnt #[]).2 D1 ir1 ir' env' z
           (by simpa only [hpc] using hp.2) hrel (hframes ▸ hd) hAct1 hPriv1
           (by simpa only [hhost] using had1) (by simpa only [hhost] using he1)
       have hRunAll := hRun.trans hRun2
       refine ⟨w, D', hRunAll, ?_, hrel2, hframes2.trans hframes, hhost2, runsTo_base hRunAll,
-        Keeps.trans hkeep hkeep2, hAct', hPriv', hCont⟩
+        Keeps.trans hkeep hkeep2, hAct', hPriv', fun a ha => (hSub2 a ha).elim (hSub1 a) Or.inr, hCont⟩
       rw [hpc2, hpc]
       simp only [stmtsCode, List.length_append]
       omega
@@ -2852,7 +2740,7 @@ theorem mixed_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : FuncC
           (hr.1.symm ▸ hsafe) hAct
         exact finish ir1 s.host (stmtNextDirty D ir stmt) z hz hpc (hsp ▸ hrel) hframes hhost hkeep
           hAct1 (fun a ha => hPriv a (stmtNextDirty_sub D ir stmt ha))
-          (htail ir1 hstmt) he
+          (fun a ha => Or.inl (stmtNextDirty_sub D ir stmt ha)) (htail ir1 hstmt) he
     · cases stmt
       all_goals first | exact False.elim (hc rfl) | skip
       case syscall d sym args =>
@@ -2869,7 +2757,8 @@ theorem mixed_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : FuncC
             cases d
             all_goals exact hr.1
           exact finish _ env D' z hz hpc (hsp ▸ hrel) hframes hhost hkeep
-            (hr.1 ▸ hSyscAdm.2.1) (fun a ha => hPriv a (hSyscAdm.1 a ha)) (hTail rv mem env hcall) he
+            (hr.1 ▸ hSyscAdm.2.1) (fun a ha => hPriv a (hSyscAdm.1 a ha))
+            (fun a ha => Or.inl (hSyscAdm.1 a ha)) (hTail rv mem env hcall) he
       case call d name args =>
         have hsim : LocalCallSim p fc mid d name args := (checked_call p fc _ mid rfl head).2
         obtain ⟨hf, hh, harity⟩ := hsim.1
@@ -2881,7 +2770,7 @@ theorem mixed_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : FuncC
                    contradiction
         | halted rv mem env =>
           simp only [hcall] at he
-          obtain ⟨D', hAct', hPriv', hCallAdm⟩ := had
+          obtain ⟨D', hAct', hPriv', hSub', hCallAdm⟩ := had
           have hsafe := hCallAdm hf hh harity
           obtain ⟨z, hz, hpc, hrel, hframes, hhost, _, hkeep⟩ :=
             local_sim_keeps p ec hs fc x fuel depth S D D' d name args mid cnt ir s hf rv mem env hv ih
@@ -2891,7 +2780,7 @@ theorem mixed_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (fc : FuncC
             cases d
             all_goals exact hr.1
           exact finish _ env D' z hz hpc (hsp ▸ hrel) hframes hhost hkeep
-            (hr.1 ▸ hAct') hPriv' (hsafe.2 rv mem env hcall) he
+            (hr.1 ▸ hAct') hPriv' hSub' (hsafe.2 rv mem env hcall) he
 
 
 /-- Restrict register agreement to a smaller live set. -/
@@ -2941,7 +2830,7 @@ theorem blocks_sim (p : Program) (ec : FuncCert) (hs : List FuncCert) (x : Input
         b.stmts.toList (blockLiveOut fc b) L hchecked c D ir ir' env' s
         (by simpa only [hp, blockCode] using hplaced)
         (blockRel_mono fc _ L _ _ ir s hr hsub) hd hAct hPriv ha.1 hbody hstmts
-      obtain ⟨body, D', hrun, hpc, hrel, hframes, hhost, _, hkeep, hAct', hPriv', hCont⟩ :=
+      obtain ⟨body, D', hrun, hpc, hrel, hframes, hhost, _, hkeep, hAct', hPriv', _, hCont⟩ :=
         hrunstmts
       have htermpc : body.pc = o + termPc fc b := hpc.trans (by simpa only [hp, blockCode] using hlen)
       have hrelterm : BlockStateRel fc (liveAtTerm fc b) ir'.stackPtr D' ir' body :=
@@ -3314,6 +3203,9 @@ theorem demo_admissible : MachineAdmissible demoProgram demoEntryCert [demoHelpe
           · exact demo_entry_frame.2.2.2.2.1 a h0
           · cases hFr
           · exact demo_helper_frame.2.2.2.2.1 a h1,
+        fun a hD => hD.imp id fun h1 =>
+          ⟨demo_helper_frame.2.2.2.2.1 a h1, 1, demoHelperCert, by decide, by decide,
+            List.mem_cons_self .., h1⟩,
         fun hf hh ha => ?_⟩
       have he : hf = demoHelper := by
         simpa [demoProgram, findHelper?, demoHelper] using hh.symm

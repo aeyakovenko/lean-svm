@@ -588,7 +588,15 @@ theorem machineAdmissible_of_runtime {p ec hs x} (h : RuntimeAdmissibility p ec 
               | some hf' =>
                 rw [hOpt] at ha
                 exact (callNextDirty_sub ha).elim (hPrivAll hsuf a) (·.1)
-            refine ⟨D', hActD', hPrivD', fun g hg hargs => ?_⟩
+            refine ⟨D', hActD', hPrivD', fun a ha => ?_, fun g hg hargs => ?_⟩
+            · dsimp only [D'] at ha
+              cases hOpt : findHelper? p.helpers.toList name with
+              | none =>
+                rw [hOpt] at ha
+                exact ha
+              | some hf' =>
+                rw [hOpt] at ha
+                exact callNextDirty_sub ha
             have hD'Eq : D' = DcalRet g := by simp only [D', hg]
             constructor
             · intro gc hgc hname
