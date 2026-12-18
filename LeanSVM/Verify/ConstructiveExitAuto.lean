@@ -172,6 +172,19 @@ private partial def transportSetup (goal : Expr) (seen : List Expr) : MetaM Expr
   if let some (c, slot) := chain.cleanupAnnotations.app2? ``advanceSlot then
     if let some S ← observing? (at_ c) then return ← mkAppM ``setup_tick #[S, slot]
   for h in hyps do
+    if let some fn := (← whnfR (← inferType h)).getAppFn.constName? then
+      if let some res ← observing? (do
+          let f ← mkAppM (fn ++ `setup) #[h]
+          let (mvs, _, ret) ← forallMetaTelescope (← inferType f)
+          if !(← withReducible (isDefEq ret goal)) || mvs.isEmpty then failure
+          let setupTy ← whnfR (← inferType mvs.back!)
+          unless setupTy.isAppOfArity ``LocalTxSetup 5 do failure
+          let c₀ := setupTy.getArg! 0
+          if ← (chain :: seen).anyM (same c₀) then failure
+          let S0 ← at_ c₀
+          unless ← isDefEq mvs.back! S0 do failure
+          instantiateMVars (mkAppN f mvs)) then
+        return res
     let bridge := ((← whnfR (← inferType h)).getAppFn.constName?.map (· ++ `exit)).toList
     for path in [[], [``LocalStepPost.chain], [``ExitTrace.toLocal], [``ExitTrace.step, ``ExitTrace.toLocal]] ++
         bridge.map ([·, ``ExitTrace.toLocal]) do

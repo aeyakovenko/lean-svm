@@ -664,6 +664,49 @@ theorem metaIsWritable_of_slot_writable
     metaIsWritable metas (metas[j]'hj).key = true :=
   (serializeTx_slot_info c metas signers ix progId hB hj hnd).2.2.2.2.2.2.2.2.1.mp hW
 
+/-- Post-transaction `lamports` word at non-dup slot `j` equals `(c.acctOrEmpty (metas[j]'hj).key).lamports`
+    whenever `sPost` agrees with `serializeTx` on `[p + 72, p + 80)`. -/
+theorem commitTx_slot_lamports_of_mem_agree
+    (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (progId : Pubkey)
+    (sPost : SvmState) (hB : AgaveTxBounds c metas signers ix)
+    {j : Nat} (hj : j < metas.length)
+    (hnd : ((txAccSpecs c metas signers)[j]'(txAccSpecs_length c metas signers ▸ hj)).isDup = false)
+    (hLamMem : ∀ x : UInt64,
+      (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j).toNat + 72 ≤ x.toNat →
+      x.toNat < (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j).toNat + 80 →
+      sPost.mem x = (serializeTx c metas signers ix progId).mem x) :
+    sPost.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) =
+      (c.acctOrEmpty (metas[j]'hj).key).lamports := by
+  have hI := serializeTx_slot_info c metas signers ix progId hB hj hnd
+  have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  have hP72 := u64_add_toNat_noWrap (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
+    (b := ABI.accLamportsOffset) (by
+      have := hI.2.1
+      omega)
+  rw [readU64_eq_of_memEqRange (s2 := serializeTx c metas signers ix progId)
+    (by
+      have := hI.2.1
+      omega) fun x ⟨lo, hi⟩ => hLamMem x (by omega) (by omega)]
+  exact hI.2.2.2.2.2.1
+
+/-- When `c.accts k = none` and a writable non-dup slot `j` for `k` keeps `[p + 72, p + 80)` unchanged,
+    `commitTx` reaps `k` (`accts k = none`). -/
+theorem commitTx_slot_reaped_of_mem_agree
+    (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (progId : Pubkey)
+    (sPost : SvmState) (hB : AgaveTxBounds c metas signers ix)
+    {k : Pubkey} (hNone : c.accts k = none) (hw : metaIsWritable metas k = true)
+    {j : Nat} (hj : j < metas.length) (hkj : (metas[j]'hj).key = k)
+    (hnd : ((txAccSpecs c metas signers)[j]'(txAccSpecs_length c metas signers ▸ hj)).isDup = false)
+    (hLamMem : ∀ x : UInt64,
+      (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j).toNat + 72 ≤ x.toNat →
+      x.toNat < (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j).toNat + 80 →
+      sPost.mem x = (serializeTx c metas signers ix progId).mem x) :
+    (commitTx c metas signers sPost).accts k = none := by
+  refine commitTx_slot_reaped c metas signers sPost hw hj hkj hnd ?_
+  rw [commitTx_slot_lamports_of_mem_agree c metas signers ix progId sPost hB hj hnd hLamMem,
+    hkj, Chain.acctOrEmpty, hNone]
+
 /-- **Full-Slot Disjointness Including `+10240` Realloc Padding (`serializeTx_nonDup_disj_slots`)**:
     Any two distinct non-duplicate slots `i ≠ j` are strictly separated even including their
     full `88 + data.size + 10240` realloc buffers. -/
@@ -1400,38 +1443,6 @@ theorem inSlotFull_disjoint_of_ne
   unfold inSlotFull inSpanNat at hx hxi
   rcases hD with h1 | h2 <;> omega
 
-/-- **HEADLINE W6 THEOREM #1 WHEN LIVE (`commitTx_preserves_acct_outside_written_slots_of_some`)**:
-    Given `hPost : (commitTx c metas signers sPost).accts k = some a'`, if every non-dup slot `j`
-    matching `k` has `inSlotHeaderOrData` disjoint from `W`, then `a'.owner = a.owner`,
-    `a'.data = a.data`, and `a'.executable = a.executable` (without any nonzero-lamport premise!). -/
-theorem commitTx_preserves_acct_outside_written_slots_of_some
-    (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (progId : Pubkey)
-    (hCpi : VerifyCpiHandler) (sPost : SvmState)
-    (W : UInt64 → Prop) (k : Pubkey) (a a' : ChainAcct)
-    (hB : AgaveTxBounds c metas signers ix) (hOld : c.accts k = some a)
-    (hPost : (commitTx c metas signers sPost).accts k = some a')
-    (hMem : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → ¬ W x →
-      sPost.mem x = (serializeTxWithCpi c metas signers ix progId hCpi).mem x)
-    (hDisj : ∀ (j : Nat) (hj : j < metas.length),
-      ((txAccSpecs c metas signers)[j]'(txAccSpecs_length c metas signers ▸ hj)).isDup = false →
-      (metas[j]'hj).key = k →
-      ∀ x : UInt64, inSlotHeaderOrData (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j) a.data.size x → ¬ W x) :
-    a'.owner = a.owner ∧ a'.data = a.data ∧ a'.executable = a.executable := by
-  apply commitTx_data_unchanged_of_some c metas signers ix progId sPost k a a' hB hOld hPost
-  intro j hj hkj hnd
-  have hI := serializeTx_slot_info c metas signers ix progId hB hj hnd
-  have hOr : c.acctOrEmpty (metas[j]'hj).key = a := by
-    unfold Chain.acctOrEmpty
-    rw [hkj, hOld]
-  have hNW : (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j).toNat + 88 + a.data.size +
-      ABI.maxPermittedDataIncrease.toNat < 2 ^ 64 := by
-    rw [← hOr]
-    exact hI.2.1
-  have hD := hDisj j hj hnd hkj
-  exact ⟨fun x hx => hMem x (inSlotHeaderOrData_ge_accLo hI.1 hNW (Or.inl hx)) (hD x (Or.inl hx)),
-    fun x hx => hMem x (inSlotHeaderOrData_ge_accLo hI.1 hNW (Or.inr (Or.inl hx))) (hD x (Or.inr (Or.inl hx))),
-    fun x hx => hMem x (inSlotHeaderOrData_ge_accLo hI.1 hNW (Or.inr (Or.inr hx))) (hD x (Or.inr (Or.inr hx)))⟩
-
 /-- **HEADLINE W6 THEOREM #1 (`commitTx_preserves_acct_outside_written_slots`)**:
     Given ANY handler transition from `sPre := serializeTxWithCpi c metas signers ix progId hCpi`
     to `sPost` with write footprint `W` above `ACC_MEM_LO`: if every non-dup slot `j` matching `k`
@@ -1501,38 +1512,17 @@ theorem commitTx_preserves_acct_outside_dirty_slots
     (fun j hj hkj hndj hWrt => ?_)
     (fun x hx hNotW => hMem x hx fun i hi hndi hDirty hIn => hNotW ⟨i, hi, hndi, hDirty, hIn⟩) ?_
   · have hI := serializeTx_slot_info c metas signers ix progId hB hj hndj
-    have hOr : c.acctOrEmpty (metas[j]'hj).key = a := by
-      unfold Chain.acctOrEmpty
-      rw [hkj, hOld]
-    have hLamLt : (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j).toNat + ABI.accLamportsOffset.toNat <
-        2 ^ 64 := by
-      have : ABI.accLamportsOffset.toNat = 72 := rfl
-      rw [hOr] at hI
-      omega
-    have hP72 : (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset).toNat =
-        (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j).toNat + 72 :=
-      u64_add_toNat_noWrap hLamLt
-    have hEq := readU64_eq_of_memEqRange (s1 := sPost) (s2 := serializeTx c metas signers ix progId)
-      (a := accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset)
-      (by
-        have := hI.2.1
-        rw [hOr] at this
-        omega)
-      fun x hx => hMem x (by
-          unfold inSpan at hx
+    have hEq := commitTx_slot_lamports_of_mem_agree c metas signers ix progId sPost hB hj hndj
+      fun x hLo hHi => hMem x (by
           have := hI.1
-          omega)
-        fun i hi hndi hDirty hInI => by
-          have hne : i ≠ j := fun hEqI => hClean j hj hndj hkj (hEqI ▸ hDirty)
-          have hFullJ : inSlotFull (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
-              (c.acctOrEmpty (metas[j]'hj).key).data.size x := by
-            unfold inSpan at hx
-            unfold inSlotFull inSpanNat
-            rw [hOr]
-            have h8 : (8 : UInt64).toNat = 8 := rfl
-            omega
-          exact inSlotFull_disjoint_of_ne c metas signers ix progId hB hi hj hne hndi hndj hFullJ hInI
-    rw [hEq, hI.2.2.2.2.2.1, hOr]
+          omega) fun i hi hndi hDirty hInI => by
+        have hne : i ≠ j := fun hEqI => hClean j hj hndj hkj (hEqI ▸ hDirty)
+        have hFullJ : inSlotFull (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
+            (c.acctOrEmpty (metas[j]'hj).key).data.size x := by
+          unfold inSlotFull inSpanNat
+          omega
+        exact inSlotFull_disjoint_of_ne c metas signers ix progId hB hi hj hne hndi hndj hFullJ hInI
+    rw [hEq, hkj, Chain.acctOrEmpty, hOld]
     exact hLamNz hWrt
   · intro j hj hndj hkj x hx ⟨i, hi, hndi, hDirty, hInI⟩
     have hne : i ≠ j := fun hEq => hClean j hj hndj hkj (hEq ▸ hDirty)

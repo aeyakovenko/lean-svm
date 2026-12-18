@@ -27,7 +27,9 @@ structure OpContract (progId : Pubkey) (dispatch : SvmProgram) (op : UInt8) wher
     Spec c ms sg ix hCpi linked (commitTx c ms sg t)
   frame : ∀ {c ms sg ix hCpi linked t}, AgaveTxBounds c ms sg ix → byteArrayRead ix 0 = op →
     dispatch ACC_MEM_LO (serializeTxWithLinkedCpi c ms sg ix progId hCpi linked) = .ok () t →
-    ∀ k, ¬ Foot ms k → (commitTx c ms sg t).acctOrEmpty k = c.acctOrEmpty k
+    ∀ k, ¬ Foot ms k →
+      (metaIsWritable ms k = true → (c.acctOrEmpty k).lamports ≠ 0 ∨ c.acctOrEmpty k = emptyChainAcct k) →
+      (commitTx c ms sg t).acctOrEmpty k = c.acctOrEmpty k
 structure OpContractFwd (progId : Pubkey) (dispatch : SvmProgram) (op : UInt8) extends
     OpContract progId dispatch op where
   complete : ∀ {c ms sg ix hCpi linked}, AgaveTxBounds c ms sg ix → byteArrayRead ix 0 = op →
@@ -40,7 +42,9 @@ theorem OpContractFwd.forward (F : OpContractFwd progId dispatch op) (bounds : A
     ∃ t, dispatch ACC_MEM_LO (serializeTxWithLinkedCpi c ms sg ix progId hCpi linked) = .ok () t ∧
       executeChainTxnWithLinkedCpi c progId dispatch ms sg ix hCpi linked = commitTx c ms sg t ∧
       F.Spec c ms sg ix hCpi linked (commitTx c ms sg t) ∧
-      ∀ k, ¬ F.Foot ms k → (commitTx c ms sg t).acctOrEmpty k = c.acctOrEmpty k :=
+      ∀ k, ¬ F.Foot ms k →
+        (metaIsWritable ms k = true → (c.acctOrEmpty k).lamports ≠ 0 ∨ c.acctOrEmpty k = emptyChainAcct k) →
+        (commitTx c ms sg t).acctOrEmpty k = c.acctOrEmpty k :=
   have ⟨t, r⟩ := F.complete bounds hOp enabled
   ⟨t, r, by simp only [executeChainTxnWithLinkedCpi, r], F.sound bounds hOp r, F.frame bounds hOp r⟩
 
@@ -51,7 +55,9 @@ inductive TxStep (progId : Pubkey) (dispatch : SvmProgram) (Adm : TxPred) : Chai
 def Stutter {α : Type} (AStep : α → α → Prop) (a a' : α) : Prop := a' = a ∨ AStep a a'
 def Committed (K : ∀ op, OpContract progId dispatch op) (Adm : TxPred) (x y : Chain) : Prop :=
   ∃ ms sg ix hCpi linked, Adm x ms sg ix hCpi linked ∧ (K (byteArrayRead ix 0)).Spec x ms sg ix hCpi linked y ∧
-    ∀ k, ¬ (K (byteArrayRead ix 0)).Foot ms k → y.acctOrEmpty k = x.acctOrEmpty k
+    ∀ k, ¬ (K (byteArrayRead ix 0)).Foot ms k →
+      (metaIsWritable ms k = true → (x.acctOrEmpty k).lamports ≠ 0 ∨ x.acctOrEmpty k = emptyChainAcct k) →
+      y.acctOrEmpty k = x.acctOrEmpty k
 variable {Adm : TxPred} (K : ∀ op, OpContract progId dispatch op)
 theorem TxStep.committed (step : TxStep progId dispatch Adm c c') : c' = c ∨ Committed K Adm c c' := by
   cases step with | tx ms sg ix hCpi linked bounds adm =>
@@ -63,9 +69,14 @@ theorem OpContract.dispatch_inv {Inv : Chain → Prop} (pres : ∀ x y, Committe
     (trace : Star (TxStep progId dispatch Adm) c c') (start : Inv c) : Inv c' := by
   induction trace with | refl => exact start | snoc _ s ih => exact (s.committed K).elim (· ▸ ih) (pres _ _ · ih)
 theorem OpContract.dispatch_frame {k : Pubkey} (trace : Star (TxStep progId dispatch Adm) c c')
-    (clean : ∀ x ms sg ix hCpi linked, Adm x ms sg ix hCpi linked → ¬ (K (byteArrayRead ix 0)).Foot ms k) :
-    c'.acctOrEmpty k = c.acctOrEmpty k := OpContract.dispatch_inv K (Inv := fun y => y.acctOrEmpty k = c.acctOrEmpty k)
-  (fun _ _ ⟨_, _, _, _, _, adm, _, fr⟩ inv => (fr k (clean _ _ _ _ _ _ adm)).trans inv) trace rfl
+    (clean : ∀ x ms sg ix hCpi linked, Adm x ms sg ix hCpi linked → ¬ (K (byteArrayRead ix 0)).Foot ms k)
+    (live : ((c.acctOrEmpty k).lamports ≠ 0 ∨ c.acctOrEmpty k = emptyChainAcct k) ∨
+      ∀ x ms sg ix hCpi linked, Adm x ms sg ix hCpi linked → metaIsWritable ms k = false) :
+    c'.acctOrEmpty k = c.acctOrEmpty k :=
+  OpContract.dispatch_inv K (Inv := fun y => y.acctOrEmpty k = c.acctOrEmpty k)
+    (fun _ _ ⟨_, _, _, _, _, adm, _, fr⟩ inv =>
+      (fr k (clean _ _ _ _ _ _ adm) fun hw => live.elim (inv.symm ▸ ·)
+        (fun ro => Bool.noConfusion ((ro _ _ _ _ _ _ adm).symm.trans hw))).trans inv) trace rfl
 /-- Multi-program transaction step indexed by `ι` dispatching `(progId i, dispatch i)` with admission `Adm i`. -/
 inductive MultiProgTxStep {ι : Type} (progId : ι → Pubkey) (dispatch : ι → SvmProgram)
     (Adm : ι → TxPred) : Chain → Chain → Prop where
@@ -77,7 +88,9 @@ abbrev MultiProgSim {ι Abs : Type} {progId : ι → Pubkey} {dispatch : ι → 
     (R : Chain → Abs → Prop) (AStep : Abs → Abs → Prop) : Prop :=
   ∀ i x ms sg ix hCpi linked y a, Adm i x ms sg ix hCpi linked → R x a →
     (K i (byteArrayRead ix 0)).Spec x ms sg ix hCpi linked y →
-    (∀ k, ¬ (K i (byteArrayRead ix 0)).Foot ms k → y.acctOrEmpty k = x.acctOrEmpty k) →
+    (∀ k, ¬ (K i (byteArrayRead ix 0)).Foot ms k →
+      (metaIsWritable ms k = true → (x.acctOrEmpty k).lamports ≠ 0 ∨ x.acctOrEmpty k = emptyChainAcct k) →
+      y.acctOrEmpty k = x.acctOrEmpty k) →
     ∃ a', R y a' ∧ Star AStep a a'
 theorem multiProg_refines_star {ι Abs : Type} {progId : ι → Pubkey} {dispatch : ι → SvmProgram}
     {Adm : ι → TxPred} (K : ∀ i op, OpContract (progId i) (dispatch i) op)
@@ -105,7 +118,9 @@ theorem multiProg_preserves_inv {ι Abs : Type} {progId : ι → Pubkey} {dispat
 theorem OpContract.refines_star {α : Type} {R : Chain → α → Prop} {AStep : α → α → Prop}
     (sim : ∀ x ms sg ix hCpi linked y a, Adm x ms sg ix hCpi linked → R x a →
       (K (byteArrayRead ix 0)).Spec x ms sg ix hCpi linked y →
-      (∀ k, ¬ (K (byteArrayRead ix 0)).Foot ms k → y.acctOrEmpty k = x.acctOrEmpty k) →
+      (∀ k, ¬ (K (byteArrayRead ix 0)).Foot ms k →
+        (metaIsWritable ms k = true → (x.acctOrEmpty k).lamports ≠ 0 ∨ x.acctOrEmpty k = emptyChainAcct k) →
+        y.acctOrEmpty k = x.acctOrEmpty k) →
       ∃ a', R y a' ∧ Star AStep a a')
     (trace : Star (TxStep progId dispatch Adm) c c') {a : α} (start : R c a) :
     ∃ a', R c' a' ∧ Star AStep a a' :=
@@ -122,7 +137,9 @@ theorem OpContractFwd.txStep (F : OpContractFwd progId dispatch op) (bounds : Ag
     (hOp : byteArrayRead ix 0 = op) (adm : Adm c ms sg ix hCpi linked) (enabled : F.Enabled c ms sg ix hCpi linked) :
     ∃ t, dispatch ACC_MEM_LO (serializeTxWithLinkedCpi c ms sg ix progId hCpi linked) = .ok () t ∧
       TxStep progId dispatch Adm c (commitTx c ms sg t) ∧ F.Spec c ms sg ix hCpi linked (commitTx c ms sg t) ∧
-      ∀ k, ¬ F.Foot ms k → (commitTx c ms sg t).acctOrEmpty k = c.acctOrEmpty k :=
+      ∀ k, ¬ F.Foot ms k →
+        (metaIsWritable ms k = true → (c.acctOrEmpty k).lamports ≠ 0 ∨ c.acctOrEmpty k = emptyChainAcct k) →
+        (commitTx c ms sg t).acctOrEmpty k = c.acctOrEmpty k :=
   let ⟨t, r, ex, sp, fr⟩ := F.forward bounds hOp enabled
   ⟨t, r, ex ▸ .tx c ms sg ix hCpi linked bounds adm, sp, fr⟩
 
@@ -160,8 +177,12 @@ structure LinkedCpiSpec (C : CalleeContract) (Admit : Memory → CpiInvocation �
   wire : ∀ {mem inv s t sPost}, CalleeFrame C Admit mem inv s → sPost.mem = t.mem →
     K.Spec (calleeViewChain mem inv) (calleeViewMetas mem inv) (calleeViewSigners mem inv) (calleeViewIx mem inv)
       s.cpiHandler s.linkedCalleeProgs (calleeCommit mem inv sPost) →
-    (∀ k, ¬ K.Foot (calleeViewMetas mem inv) k → (calleeCommit mem inv sPost).acctOrEmpty k =
-      (calleeViewChain mem inv).acctOrEmpty k) → C.Effect mem (commitCpiCalleeWritable mem inv t) inv
+    (∀ k, ¬ K.Foot (calleeViewMetas mem inv) k →
+      (metaIsWritable (calleeViewMetas mem inv) k = true →
+        ((calleeViewChain mem inv).acctOrEmpty k).lamports ≠ 0 ∨
+        (calleeViewChain mem inv).acctOrEmpty k = emptyChainAcct k) →
+      (calleeCommit mem inv sPost).acctOrEmpty k = (calleeViewChain mem inv).acctOrEmpty k) →
+    C.Effect mem (commitCpiCalleeWritable mem inv t) inv
 theorem LinkedCpiSpec.effect {K : OpContract C.programId callee op} (L : LinkedCpiSpec C Admit callee op K)
     (frame : CalleeFrame C Admit mem inv s) (run : callee ACC_MEM_LO s = .ok () t) :
     C.Effect mem (commitCpiCalleeWritable mem inv t) inv :=
@@ -206,11 +227,16 @@ theorem composedTxStep_toLinked (step : ComposedTxStep b handler entry dirty bud
 theorem composedLinkedTxStep_opSpec {linked : List (List UInt8)}
     (step : ComposedLinkedTxStep b handler linked entry dirty budget finish c' Rel JointInv) {opA : UInt8}
     (A : OpContract caller entry opA) (hOp : byteArrayRead ix 0 = opA) : A.Spec c ms sg ix handler linked c' ∧
-    ∀ k, ¬ A.Foot ms k → c'.acctOrEmpty k = c.acctOrEmpty k :=
+    ∀ k, ¬ A.Foot ms k →
+      (metaIsWritable ms k = true → (c.acctOrEmpty k).lamports ≠ 0 ∨ c.acctOrEmpty k = emptyChainAcct k) →
+      c'.acctOrEmpty k = c.acctOrEmpty k :=
   step.committed ▸ ⟨A.sound b.hB hOp step.run, A.frame b.hB hOp step.run⟩
 theorem composedTxStep_opSpec (step : ComposedTxStep b handler entry dirty budget finish c' Rel JointInv)
     {opA : UInt8} (A : OpContract caller entry opA) (hOp : byteArrayRead ix 0 = opA) :
-    A.Spec c ms sg ix handler [] c' ∧ ∀ k, ¬ A.Foot ms k → c'.acctOrEmpty k = c.acctOrEmpty k :=
+    A.Spec c ms sg ix handler [] c' ∧
+    ∀ k, ¬ A.Foot ms k →
+      (metaIsWritable ms k = true → (c.acctOrEmpty k).lamports ≠ 0 ∨ c.acctOrEmpty k = emptyChainAcct k) →
+      c'.acctOrEmpty k = c.acctOrEmpty k :=
   composedLinkedTxStep_opSpec (composedTxStep_toLinked step) A hOp
 theorem cpiModeOf_committed {pid : Pubkey} {s : SvmState} {inv : CpiInvocation} (prog : isProgInv pid s.mem inv)
     (mem : pubkeyToBytes pid ∈ s.linkedCalleeProgs) : cpiModeOf s inv = .committed := by
@@ -315,20 +341,24 @@ variable (F : OpContractFwd pid prog op) (S : LocalTxSetup c ms sg ix pid) (hOp 
 include S hOp enabled env
 theorem opContractFwd_run : ∃ t, prog ACC_MEM_LO (serializeTx c ms sg ix pid) = .ok () t ∧
     F.Spec c ms sg ix defaultCpiHandler [] (commitTx c ms sg t) ∧
-    ∀ k, ¬ F.Foot ms k → (commitTx c ms sg t).acctOrEmpty k = c.acctOrEmpty k := by
+    ∀ k, ¬ F.Foot ms k →
+      (metaIsWritable ms k = true → (c.acctOrEmpty k).lamports ≠ 0 ∨ c.acctOrEmpty k = emptyChainAcct k) →
+      (commitTx c ms sg t).acctOrEmpty k = c.acctOrEmpty k := by
   obtain ⟨t, run⟩ := F.complete S.bounds hOp enabled
   obtain ⟨t, run⟩ : ∃ t, prog ACC_MEM_LO (serializeTxWithLinkedCpi c ms sg ix pid defaultCpiHandler []) = .ok () t :=
     env.elim (fun ⟨hH, hL⟩ => ⟨t, hH ▸ hL ▸ run⟩) fun free =>
       ⟨_, (serializeTxWithLinkedCpi_default c ms sg ix pid).symm ▸ free.transport_linked_to_default run⟩
   exact ⟨t, serializeTxWithLinkedCpi_default c ms sg ix pid ▸ run, F.sound S.bounds hOp run, F.frame S.bounds hOp run⟩
 theorem opContractFwd_exitTrace (signed : P.Signed sg) {ds : List Pubkey} (foot : ∀ k, F.Foot ms k → k ∈ ds)
+    (live : ∀ k ∉ ds, metaIsWritable ms k = true →
+      (c.acctOrEmpty k).lamports ≠ 0 ∨ c.acctOrEmpty k = emptyChainAcct k)
     (shape : ∀ y, F.Spec c ms sg ix defaultCpiHandler [] y → ∀ k ∈ ds, AcctShape (c.acctOrEmpty k) (y.acctOrEmpty k)) :
     ∃ t, prog ACC_MEM_LO (serializeTx c ms sg ix pid) = .ok () t ∧
       F.Spec c ms sg ix defaultCpiHandler [] (commitTx c ms sg t) ∧
       ExitTrace P pid prog ds (ms.map TxAccMeta.key) c (commitTx c ms sg t) :=
   let ⟨t, run, spec, frame⟩ := opContractFwd_run F S hOp enabled env
   ⟨t, run, spec, .commit (S := S) signed run (fun k => if hk : k ∈ ds then shape _ spec k hk else
-    frame k (hk ∘ foot k) ▸ AcctShape.refl _) (fun k out => frame k (out ∘ foot k))⟩
+    frame k (hk ∘ foot k) (live k hk) ▸ AcctShape.refl _) (fun k out => frame k (out ∘ foot k) (live k out))⟩
 theorem opContractFwd_exitStep (signed : P.Signed sg)
     (frame : ∀ t, prog ACC_MEM_LO S.slots.sPre = .ok () t → MemStackOr S.slots.sPre t (dirtyData S.slots dirty))
     (writable : ∀ i ∈ dirty, metaIsWritable ms (S.slots.key i) = true)
@@ -339,12 +369,11 @@ theorem opContractFwd_exitStep (signed : P.Signed sg)
 theorem opContractFwd_exitStepLamports (signed : P.Signed sg)
     (frame : ∀ t, prog ACC_MEM_LO S.slots.sPre = .ok () t → MemStackOr S.slots.sPre t (dirtySlots S dirty))
     (writable : ∀ i ∈ dirty, metaIsWritable ms (S.slots.key i) = true)
-    (lamLive : ∀ t, prog ACC_MEM_LO S.slots.sPre = .ok () t →
-      ∀ i : Fin ms.length, metaIsWritable ms (S.slots.key i) = true →
-      t.readU64 (S.slots.slotPtr i.val + ABI.accLamportsOffset) ≠ 0) :
+    (cleanLive : ∀ i : Fin ms.length, i ∉ dirty → metaIsWritable ms (S.slots.key i) = true →
+      (S.slots.acct i).lamports ≠ 0) :
     ∃ t, ExitStepLamports P pid prog S dirty t ∧ F.Spec c ms sg ix defaultCpiHandler [] (commitTx c ms sg t) :=
   let ⟨t, run, spec, _⟩ := opContractFwd_run F S hOp enabled env
-  ⟨t, ⟨signed, frame t run, writable, lamLive t run, run⟩, spec⟩
+  ⟨t, ⟨signed, frame t run, writable, cleanLive, run⟩, spec⟩
 omit S hOp enabled env
 
 /-! ### 5. Self-test: multi-account counter with CPI & exit witnesses -/
@@ -428,42 +457,128 @@ private theorem counter_commit {m : TxAccMeta} {rest : List TxAccMeta} (bounds :
     AcctShape (c.acctOrEmpty m.key) ((commitTx c (m :: rest) sg (bump s (cell c (m :: rest) sg))).acctOrEmpty m.key) ∧
       count (commitTx c (m :: rest) sg (bump s (cell c (m :: rest) sg))) m.key = count c m.key + 1 ∧
       ((commitTx c (m :: rest) sg (bump s (cell c (m :: rest) sg))).acctOrEmpty m.key).lamports =
-        (c.acctOrEmpty m.key).lamports := by
+        (c.acctOrEmpty m.key).lamports ∧
+      ∀ k ≠ m.key,
+        (metaIsWritable (m :: rest) k = true →
+          (c.acctOrEmpty k).lamports ≠ 0 ∨ c.acctOrEmpty k = emptyChainAcct k) →
+        (commitTx c (m :: rest) sg (bump s (cell c (m :: rest) sg))).acctOrEmpty k = c.acctOrEmpty k := by
   let b : TxSlotBundle c (m :: rest) sg ix pid 1 :=
     ⟨bounds, Nat.succ_le_succ (Nat.zero_le _), fun _ => true, fun ⟨0, _⟩ _ => rfl⟩
-  have hFrame : MemStackOr b.sPre (bump s (b.dataPtr 0)) (b.inDirtyDataSlots [0]) := fun x hx =>
+  have hCell : MemStackOr b.sPre (bump s (b.dataPtr 0)) (b.inDirtyDataSlots [0]) := fun x hx =>
     (mem_writeU8_ne s _ x _ fun eq => hx (.inr ⟨⟨0, Nat.zero_lt_one⟩, List.mem_cons_self, rfl, by
       have hSz : 0 < (b.acct ⟨0, Nat.zero_lt_one⟩).data.size := size
       unfold inSpanNat
       rw [eq, show b.dataPtr 0 = b.dataPtr (⟨0, Nat.zero_lt_one⟩ : Fin 1).val from rfl]
       exact ⟨Nat.le_refl _, by omega⟩⟩)).trans (congrFun hMem x)
   have ⟨rb, lamEq⟩ := TxCommitFrame.readback_of_header (b := b) (i := ⟨0, Nat.zero_lt_one⟩) ⟨rfl, wr⟩ live
-    (b.hdr_unchanged_of_inDirtyDataSlots hFrame rfl)
+    (b.hdr_unchanged_of_inDirtyDataSlots hCell rfl)
   rw [show cell c (m :: rest) sg = b.dataPtr 0 from u64_add_0 _]
-  refine ⟨⟨rb.owner_eq, rb.executable_eq, rb.data_size_eq⟩, ?_, lamEq⟩
-  rw [count, ← show b.key ⟨0, Nat.zero_lt_one⟩ = m.key from rfl, rb.data_eq,
-    byteArrayRead_readByteArray _ _ _ 0 (by exact size), show UInt64.ofNat 0 = 0 from rfl, u64_add_0]
-  have hInit := serializeTx_data_byte c (m :: rest) sg ix pid bounds.2.1 bounds.2.2 (k := 0)
-    (Nat.zero_lt_succ _) rfl (i := 0) size
-  rw [show UInt64.ofNat 0 = 0 from rfl, u64_add_0] at hInit
-  exact (mem_writeU8_same ..).trans (congrArg (· + 1) ((congrFun hMem (b.dataPtr 0)).trans hInit))
+  refine ⟨⟨rb.owner_eq, rb.executable_eq, rb.data_size_eq⟩, ?_, lamEq, fun k hne hLive => ?_⟩
+  · rw [count, ← show b.key ⟨0, Nat.zero_lt_one⟩ = m.key from rfl, rb.data_eq,
+      byteArrayRead_readByteArray _ _ _ 0 (by exact size), show UInt64.ofNat 0 = 0 from rfl, u64_add_0]
+    have hInit := serializeTx_data_byte c (m :: rest) sg ix pid bounds.2.1 bounds.2.2 (k := 0)
+      (Nat.zero_lt_succ _) rfl (i := 0) size
+    rw [show UInt64.ofNat 0 = 0 from rfl, u64_add_0] at hInit
+    exact (mem_writeU8_same ..).trans (congrArg (· + 1) ((congrFun hMem (b.dataPtr 0)).trans hInit))
+  · cases hWrtK : metaIsWritable (m :: rest) k with
+    | false =>
+      unfold Chain.acctOrEmpty
+      rw [commitTx_readOnly_eq c (m :: rest) sg (bump s (b.dataPtr 0)) hWrtK]
+    | true =>
+      have hDisjSlot (j : Nat) (hj : j < (m :: rest).length) (hkj : ((m :: rest)[j]'hj).key = k)
+          (hnd : ((txAccSpecs c (m :: rest) sg)[j]'(txAccSpecs_length .. ▸ hj)).isDup = false) :
+          ∀ x : UInt64, inSlotFull (accPtr ACC_MEM_LO (txAccSpecs c (m :: rest) sg) j)
+            (c.acctOrEmpty k).data.size x → (bump s (b.dataPtr 0)).mem x =
+              (serializeTx c (m :: rest) sg ix pid).mem x := by
+        intro x hx
+        have hj0 : j ≠ 0 := fun hjEq => hne (by
+          subst hjEq
+          exact hkj.symm)
+        have hD := serializeTx_nonDup_disj_slots c (m :: rest) sg ix pid bounds hj (Nat.zero_lt_succ _)
+          hj0 hnd rfl
+        have hI0 := serializeTx_slot_info c (m :: rest) sg ix pid bounds (Nat.zero_lt_succ _) rfl
+        have hPD0 : (b.dataPtr 0).toNat = (accPtr ACC_MEM_LO (txAccSpecs c (m :: rest) sg) 0).toNat + 88 :=
+          dataPtr_toNat_of_lt (a := accPtr ACC_MEM_LO (txAccSpecs c (m :: rest) sg) 0)
+            (by
+              have := hI0.2.1
+              omega)
+        refine (mem_writeU8_ne s (b.dataPtr 0) x _ fun hEq => ?_).trans (congrFun hMem x)
+        have hPad : ABI.maxPermittedDataIncrease.toNat = 10240 := by decide
+        unfold inSlotFull inSpanNat at hx
+        rw [hkj] at hD
+        rw [hEq, hPD0] at hx
+        rcases hD with h | h
+        · omega
+        · omega
+      rcases hLive hWrtK with hNz | hEmpty
+      · obtain ⟨a, ha⟩ : ∃ a, c.accts k = some a := by
+          cases hC : c.accts k with
+          | none => simp [Chain.acctOrEmpty, hC] at hNz
+          | some a => exact ⟨a, rfl⟩
+        have hEq := commitTx_acct_unchanged_of_mem_agree c (m :: rest) sg ix pid
+          (bump s (b.dataPtr 0)) k a bounds ha (fun _ => by simpa [Chain.acctOrEmpty, ha] using hNz)
+          fun j hj hkj hnd x hx => by
+            have hIJ := serializeTx_slot_info c (m :: rest) sg ix pid bounds hj hnd
+            have hOr : c.acctOrEmpty ((m :: rest)[j]'hj).key = a := by
+              unfold Chain.acctOrEmpty
+              rw [hkj, ha]
+            have hNW : (accPtr ACC_MEM_LO (txAccSpecs c (m :: rest) sg) j).toNat + 88 + a.data.size +
+                ABI.maxPermittedDataIncrease.toNat < 2 ^ 64 := by
+              rw [← hOr]
+              exact hIJ.2.1
+            have hP40 : (accPtr ACC_MEM_LO (txAccSpecs c (m :: rest) sg) j + 40).toNat =
+                (accPtr ACC_MEM_LO (txAccSpecs c (m :: rest) sg) j).toNat + 40 :=
+              u64_add_toNat_noWrap (by
+                have : (40 : UInt64).toNat = 40 := rfl
+                omega)
+            refine hDisjSlot j hj hkj hnd x ?_
+            unfold inSpanNat at hx
+            unfold inSlotFull inSpanNat
+            rw [Chain.acctOrEmpty, ha]
+            dsimp only
+            rw [hP40] at hx
+            omega
+        unfold Chain.acctOrEmpty
+        rw [hEq, ha]
+      · obtain ⟨j, hj, hkj, hnd, _⟩ := commitTx_writable_slot c (m :: rest) sg
+          (bump s (b.dataPtr 0)) hWrtK
+        have hLam0 : (bump s (b.dataPtr 0)).readU64
+            (accPtr ACC_MEM_LO (txAccSpecs c (m :: rest) sg) j + ABI.accLamportsOffset) = 0 := by
+          have hIJ := serializeTx_slot_info c (m :: rest) sg ix pid bounds hj hnd
+          have hLamEq := commitTx_slot_lamports_of_mem_agree c (m :: rest) sg ix pid
+            (bump s (b.dataPtr 0)) bounds hj hnd fun x hLo hHi =>
+              hDisjSlot j hj hkj hnd x (by
+                unfold inSlotFull inSpanNat
+                omega)
+          rw [hLamEq, hkj, hEmpty]
+          rfl
+        have hReap := commitTx_slot_reaped c (m :: rest) sg (bump s (b.dataPtr 0)) hWrtK hj hkj hnd hLam0
+        rw [hEmpty]
+        unfold Chain.acctOrEmpty
+        rw [hReap]
+        rfl
 private theorem counter_step (bounds : AgaveTxBounds c ms sg ix)
     (run : counter ACC_MEM_LO (serializeTxWithLinkedCpi c ms sg ix pid hCpi linked) = .ok () t) :
     ∃ m rest, ms = m :: rest ∧ AcctShape (c.acctOrEmpty m.key) ((commitTx c ms sg t).acctOrEmpty m.key) ∧
       count (commitTx c ms sg t) m.key = count c m.key + 1 ∧
-      ((commitTx c ms sg t).acctOrEmpty m.key).lamports = (c.acctOrEmpty m.key).lamports := by
+      ((commitTx c ms sg t).acctOrEmpty m.key).lamports = (c.acctOrEmpty m.key).lamports ∧
+      ∀ k ≠ m.key,
+        (metaIsWritable ms k = true → (c.acctOrEmpty k).lamports ≠ 0 ∨ c.acctOrEmpty k = emptyChainAcct k) →
+        (commitTx c ms sg t).acctOrEmpty k = c.acctOrEmpty k := by
   obtain ⟨⟨_, _, m, rest, rfl, wr, size, live⟩, rfl⟩ := (counter_run bounds (serializeTxWithLinkedCpi_mem ..)).mp run
   exact ⟨m, rest, rfl, counter_commit bounds wr size live (serializeTxWithLinkedCpi_mem _ _ _ _ pid hCpi linked)⟩
 private def counterContract (pid : Pubkey) (op : UInt8) : OpContractFwd pid counter op where
   Enabled := fun c ms _ ix _ _ => op = 0 ∧ Ready c ms ix
-  Foot := fun ms k => metaIsWritable ms k = true
+  Foot := fun ms k => ms.head?.map TxAccMeta.key = some k
   Spec := fun c ms _ _ _ _ y => ∀ k, ms.head?.map TxAccMeta.key = some k →
     AcctShape (c.acctOrEmpty k) (y.acctOrEmpty k) ∧ count y k = count c k + 1 ∧
     (y.acctOrEmpty k).lamports = (c.acctOrEmpty k).lamports
   sound bounds _ run _ first := by
-    obtain ⟨_, _, rfl, sp, cnt, lam⟩ := counter_step bounds run
+    obtain ⟨_, _, rfl, sp, cnt, lam, _⟩ := counter_step bounds run
     exact Option.some.inj first ▸ ⟨sp, cnt, lam⟩
-  frame _ _ _ k out := by simp only [Chain.acctOrEmpty, commitTx_not_writable_eq _ _ _ _ (Bool.eq_false_iff.mpr out)]
+  frame bounds _ run k out hLive := by
+    obtain ⟨_, _, rfl, _, _, _, fr⟩ := counter_step bounds run
+    exact fr k (fun eq => out (eq ▸ rfl)) hLive
   complete bounds hOp en :=
     ⟨_, (counter_run bounds (serializeTxWithLinkedCpi_mem ..)).mpr ⟨⟨hOp.trans en.1, en.2⟩, rfl⟩⟩
 private theorem counter_fail_mut (bounds : AgaveTxBounds c ms sg ix) (ready : Ready c ms ix)
@@ -493,19 +608,21 @@ private theorem counter_fail_mut (bounds : AgaveTxBounds c ms sg ix) (ready : Re
   simp only [counter, Bind.bind, SolanaM.bind, hv.parse1_valid (s := s) (by simp [txAccSpecs_length]), p0, hR1, hWr,
     AccountView.dataLen, hL, hR2, hLam, hR3, hLd, beq_false_of_ne fun h => bad ((fi pos).symm.trans h),
     Bool.false_eq_true, ↓reduceIte, storeU8, rawStoreU8, SolanaM.fail, cell]
-private theorem counter_lifts {a k : Pubkey}
-    (trace : Star (TxStep pid counter fun _ ms _ _ _ _ => ms.head?.map TxAccMeta.key = some a ∧
-      metaIsWritable ms k = false) c c') :
+private theorem counter_lifts {a k : Pubkey} (hne : k ≠ a)
+    (live : ((c.acctOrEmpty k).lamports ≠ 0 ∨ c.acctOrEmpty k = emptyChainAcct k) ∨
+      ∀ (_ : Chain) ms (_ : List Pubkey) (_ : ByteArray) (_ : VerifyCpiHandler) (_ : List (List UInt8)),
+        ms.head?.map TxAccMeta.key = some a → metaIsWritable ms k = false)
+    (trace : Star (TxStep pid counter fun _ ms _ _ _ _ => ms.head?.map TxAccMeta.key = some a) c c') :
     (c'.acctOrEmpty a).data.size = (c.acctOrEmpty a).data.size ∧ c'.acctOrEmpty k = c.acctOrEmpty k ∧
       Star (Stutter fun n n' : UInt8 => n' = n + 1) (count c a) (count c' a) := by
   let K : ∀ op, OpContract pid counter op := fun op => (counterContract pid op).toOpContract
   obtain ⟨_, rfl, path⟩ := OpContract.refines_stutter K (R := fun y n => count y a = n)
     (AStep := fun n n' => n' = n + 1)
-    (fun _ _ _ ⟨_, _, _, _, _, adm, spec, _⟩ rel => ⟨_, rfl, .inr (rel ▸ (spec a adm.1).2.1)⟩) trace rfl
+    (fun _ _ _ ⟨_, _, _, _, _, adm, spec, _⟩ rel => ⟨_, rfl, .inr (rel ▸ (spec a adm).2.1)⟩) trace rfl
   exact ⟨OpContract.dispatch_inv K (Inv := fun y => (y.acctOrEmpty a).data.size = (c.acctOrEmpty a).data.size)
-    (fun _ _ ⟨_, _, _, _, _, adm, spec, _⟩ inv => (spec a adm.1).1.size.trans inv) trace rfl,
-    OpContract.dispatch_frame K trace fun _ _ _ _ _ _ adm foot =>
-      absurd (adm.2.symm.trans foot) Bool.false_ne_true, path⟩
+    (fun _ _ ⟨_, _, _, _, _, adm, spec, _⟩ inv => (spec a adm).1.size.trans inv) trace rfl,
+    OpContract.dispatch_frame K trace (fun _ _ _ _ _ _ adm foot => hne (Option.some.inj (foot.symm.trans adm)))
+      live, path⟩
 private theorem counter_lifts_star_two_step {a : Pubkey}
     (trace : Star (TxStep pid counter fun _ ms _ _ _ _ => ms.head?.map TxAccMeta.key = some a) c c') :
     Star (fun p q : UInt8 × Bool => (p.2 = false ∧ q = (p.1, true)) ∨ (p.2 = true ∧ q = (p.1 + 1, false)))
@@ -519,7 +636,7 @@ private theorem counter_lifts_star_two_step {a : Pubkey}
   exact path
 private abbrev dK0 : Pubkey := Pubkey.mk 1 0 0 0
 private abbrev dK1 : Pubkey := Pubkey.mk 2 0 0 0
-private abbrev dMs : List TxAccMeta := [⟨dK0, true⟩, ⟨dK1, false⟩]
+private abbrev dMs : List TxAccMeta := [⟨dK0, true⟩, ⟨dK1, true⟩]
 private def chainOf (xs : List ChainAcct) : Chain where
   accts k := xs.find? (·.key == k)
   keysConsistent := fun _ _ h => beq_iff_eq.mp (List.find?_some (p := fun a : ChainAcct => a.key == _) h)
@@ -535,19 +652,21 @@ private theorem counter_trace_witness (pid : Pubkey) : let c0 := demoChain pid
       Star (Stutter fun n n' : UInt8 => n' = n + 1) (count c0 dK0) (count c2 dK0) := by
   intro c0 c1 c2
   obtain ⟨t1, run1, hSt1, hSp1, hFr1⟩ := (counterContract pid 0).txStep (hCpi := defaultCpiHandler) (linked := [])
-    (Adm := fun _ m _ _ _ _ => m.head?.map TxAccMeta.key = some dK0 ∧ metaIsWritable m dK1 = false)
-    (demoSetup pid c0 ⟨#[0]⟩ rfl rfl (by decide)).bounds rfl ⟨rfl, rfl⟩
-    ⟨rfl, ⟨by decide, ⟨dK0, true⟩, [⟨dK1, false⟩], rfl, rfl, Nat.zero_lt_one,
+    (Adm := fun _ m _ _ _ _ => m.head?.map TxAccMeta.key = some dK0)
+    (demoSetup pid c0 ⟨#[0]⟩ rfl rfl (by decide)).bounds rfl rfl
+    ⟨rfl, ⟨by decide, ⟨dK0, true⟩, [⟨dK1, true⟩], rfl, rfl, Nat.zero_lt_one,
       by simp [c0, demoChain, chainOf, Chain.acctOrEmpty]⟩⟩
   have hEq1 : c1 = commitTx c0 dMs [] t1 := by simp only [c1, executeChainTxnWithLinkedCpi, run1]
+  have hD1Live : (c0.acctOrEmpty dK1).lamports ≠ 0 := by simp [c0, demoChain, chainOf, Chain.acctOrEmpty]
   have hS1 := demoSetup pid c1 ⟨#[1]⟩ (hEq1 ▸ (hSp1 dK0 rfl).1.size)
-    (hEq1 ▸ congrArg (·.data.size) (hFr1 dK1 (by simp [counterContract, metaIsWritable]))) (by decide)
+    (hEq1 ▸ congrArg (·.data.size) (hFr1 dK1 (fun h => absurd (Option.some.inj h) (by decide))
+      fun _ => .inl hD1Live)) (by decide)
   have ⟨_, hErr, _⟩ := counter_fail_mut (pid := pid) (hCpi := defaultCpiHandler) (linked := []) hS1.bounds
-    ⟨by decide, ⟨dK0, true⟩, [⟨dK1, false⟩], rfl, rfl, (hEq1 ▸ (hSp1 dK0 rfl).1.size) ▸ Nat.zero_lt_one,
+    ⟨by decide, ⟨dK0, true⟩, [⟨dK1, true⟩], rfl, rfl, (hEq1 ▸ (hSp1 dK0 rfl).1.size) ▸ Nat.zero_lt_one,
       hEq1 ▸ (hSp1 dK0 rfl).2.2 ▸ by simp [c0, demoChain, chainOf, Chain.acctOrEmpty]⟩ (by decide)
   have hEq2 : c2 = c1 := by simp only [c2, executeChainTxnWithLinkedCpi, hErr]
-  have hL2 := counter_lifts
-    (((Star.refl c0).snoc (hEq1 ▸ hSt1)).snoc (.tx c1 dMs [] ⟨#[1]⟩ defaultCpiHandler [] hS1.bounds ⟨rfl, rfl⟩))
+  have hL2 := counter_lifts (by decide : dK1 ≠ dK0) (.inl (.inl hD1Live))
+    (((Star.refl c0).snoc (hEq1 ▸ hSt1)).snoc (.tx c1 dMs [] ⟨#[1]⟩ defaultCpiHandler [] hS1.bounds rfl))
   exact ⟨hEq2, (congrArg (count · dK0) hEq2).trans (hEq1 ▸ (hSp1 dK0 rfl).2.1), hL2.2.1, hL2.2.2⟩
 private theorem counter_exit_chain (P : AgavePolicy) (pid : Pubkey) : let c0 := demoChain pid
     ∃ t1 t2, counter ACC_MEM_LO (serializeTx c0 dMs [] ⟨#[0]⟩ pid) = .ok () t1 ∧ let c1 := commitTx c0 dMs [] t1
@@ -555,17 +674,29 @@ private theorem counter_exit_chain (P : AgavePolicy) (pid : Pubkey) : let c0 := 
       ExitTrace P pid counter [dK0, dK0] [dK0, dK1, dK0, dK1] c0 c2 ∧ count c2 dK0 = 2 := by
   intro c0
   let step (x : Chain) (h0 : (x.acctOrEmpty dK0).data.size = 1) (h1 : (x.acctOrEmpty dK1).data.size = 1)
-      (hl0 : (x.acctOrEmpty dK0).lamports ≠ 0) :=
+      (hl0 : (x.acctOrEmpty dK0).lamports ≠ 0) (hl1 : (x.acctOrEmpty dK1).lamports ≠ 0) :=
     opContractFwd_exitTrace (P := P) (counterContract pid 0) (demoSetup pid x ⟨#[0]⟩ h0 h1 (by decide)) rfl
-      ⟨rfl, ⟨by decide, ⟨dK0, true⟩, [⟨dK1, false⟩], rfl, rfl, h0 ▸ Nat.zero_lt_one, hl0⟩⟩ (.inl ⟨rfl, rfl⟩)
-      (fun _ h => nomatch h)
-      (fun k hk => List.mem_singleton.mpr (by simpa [counterContract, metaIsWritable] using hk : dK0 = k).symm)
+      ⟨rfl, ⟨by decide, ⟨dK0, true⟩, [⟨dK1, true⟩], rfl, rfl, h0 ▸ Nat.zero_lt_one, hl0⟩⟩ (.inl ⟨rfl, rfl⟩)
+      (fun _ h => nomatch h) (fun k hk => List.mem_singleton.mpr (Option.some.inj hk).symm)
+      (fun k hk _ => by
+        have hK1 : k = dK1 := by
+          have : metaIsWritable dMs k = true := by assumption
+          simp only [dMs, metaIsWritable, List.any_cons, List.any_nil, Bool.or_false,
+            Bool.and_true, Bool.or_eq_true, beq_iff_eq] at this
+          exact this.elim (fun h => absurd h.symm (fun eq => hk (List.mem_singleton.mpr eq))) Eq.symm
+        exact .inl (hK1 ▸ hl1))
       (fun _ sp k hk => (sp k (List.mem_singleton.mp hk ▸ rfl)).1)
-  obtain ⟨t1, run1, sp1, ex1⟩ := step c0 rfl rfl (by simp [c0, demoChain, chainOf, Chain.acctOrEmpty])
-  have hl1 : ((commitTx c0 dMs [] t1).acctOrEmpty dK0).lamports ≠ 0 := by
+  have hl1_0 : (c0.acctOrEmpty dK1).lamports ≠ 0 := by simp [c0, demoChain, chainOf, Chain.acctOrEmpty]
+  obtain ⟨t1, run1, sp1, ex1⟩ := step c0 rfl rfl
+    (by simp [c0, demoChain, chainOf, Chain.acctOrEmpty]) hl1_0
+  have hl0_1 : ((commitTx c0 dMs [] t1).acctOrEmpty dK0).lamports ≠ 0 := by
     rw [(sp1 dK0 rfl).2.2]
     simp [c0, demoChain, chainOf, Chain.acctOrEmpty]
-  obtain ⟨t2, run2, sp2, ex2⟩ := exitTrace_snoc ex1 (step _ (sp1 dK0 rfl).1.size (ex1.toLocal.shape dK1).size hl1)
+  have hl1_1 : ((commitTx c0 dMs [] t1).acctOrEmpty dK1).lamports ≠ 0 := by
+    rw [ex1.untouched dK1 (by decide)]
+    exact hl1_0
+  obtain ⟨t2, run2, sp2, ex2⟩ := exitTrace_snoc ex1
+    (step _ (sp1 dK0 rfl).1.size (ex1.toLocal.shape dK1).size hl0_1 hl1_1)
   exact ⟨t1, t2, run1, run2, ex2, (sp2 dK0 rfl).2.1.trans (congrArg (· + 1) (sp1 dK0 rfl).2.1)⟩
 private structure CounterLayout (mem : Memory) (inv : CpiInvocation) (info : CpiAccountInfo) : Prop where
   ok : cpiMetasResolveOk mem inv = true ∧ cpiCalleeMarshalBoundsBool mem inv = true
@@ -655,7 +786,8 @@ private def uCallerContract (callerId : Pubkey) (op : UInt8) : OpContract caller
   Foot := fun ms k => metaIsWritable ms k = true
   Spec := fun c ms sg ix hCpi linked y => y = executeChainTxnWithLinkedCpi c callerId uCaller ms sg ix hCpi linked
   sound _ _ run := by simp only [executeChainTxnWithLinkedCpi, run]
-  frame _ _ _ k out := by simp only [Chain.acctOrEmpty, commitTx_not_writable_eq _ _ _ _ (Bool.eq_false_iff.mpr out)]
+  frame _ _ _ k out _ := by
+    simp only [Chain.acctOrEmpty, commitTx_not_writable_eq _ _ _ _ (Bool.eq_false_iff.mpr out)]
 private def mpC0 : Chain := chainOf [⟨dK0, mpCallee, 1, ⟨#[0]⟩, false⟩,
   ⟨dK1, mpCaller, 1, ⟨#[7]⟩, false⟩, ⟨mpCallee, Pubkey.zero, 1, .empty, true⟩]
 private abbrev mpMsU : List TxAccMeta := [⟨dK0, true⟩, ⟨dK1, false⟩, ⟨mpCallee, false⟩]
@@ -668,13 +800,14 @@ private theorem multiProg_counter_caller_test :
     let disp : Bool → SvmProgram := fun b => bif b then uCaller else counter
     let Adm : Bool → TxPred := fun b c ms sg ix hC l =>
       bif b then c = mpC0 ∧ ms = mpMsU ∧ sg = [] ∧ ix = ⟨#[0]⟩ ∧ hC = mpHCpi ∧ l = [pubkeyToBytes mpCallee]
-      else ms.head?.map TxAccMeta.key = some dK0 ∧ metaIsWritable ms dK1 = false
+      else ms.head?.map TxAccMeta.key = some dK0
     let c2 := executeChainTxnWithLinkedCpi mpC1 mpCallee counter dMs [] ⟨#[0]⟩ defaultCpiHandler []
     let c3 := executeChainTxnWithLinkedCpi c2 mpCallee counter dMs [] ⟨#[1]⟩ defaultCpiHandler []
     let AStep : ((UInt8 × UInt8) × Bool) → ((UInt8 × UInt8) × Bool) → Prop := fun p q =>
       (p.2 = false ∧ q = ((p.1.1 + 1, p.1.2), false)) ∨ (p.2 = false ∧ q = (p.1, true)) ∨
         (p.2 = true ∧ q = ((p.1.1 + 1, p.1.2), false))
-    let R : Chain → ((UInt8 × UInt8) × Bool) → Prop := fun y p => p = ((count y dK0, count y dK1), false)
+    let R : Chain → ((UInt8 × UInt8) × Bool) → Prop := fun y p =>
+      p = ((count y dK0, count y dK1), false) ∧ (y.acctOrEmpty dK1).lamports = 1
     let GlobalInv : ((UInt8 × UInt8) × Bool) → Prop := fun p => p.1.2 = 7
     TxStep (progId true) (disp true) (Adm true) mpC0 mpC1 ∧ TxStep (progId false) (disp false) (Adm false) mpC1 c2 ∧
       TxStep (progId false) (disp false) (Adm false) c2 c3 ∧
@@ -692,44 +825,62 @@ private theorem multiProg_counter_caller_test :
   have ⟨⟨⟨hCnt1, hSz10⟩, hSz11⟩, hLam10⟩ : ((count mpC1 dK0 = 1 ∧ (mpC1.acctOrEmpty dK0).data.size = 1) ∧
       (mpC1.acctOrEmpty dK1).data.size = 1) ∧ (mpC1.acctOrEmpty dK0).lamports = 1 := by
     simpa only [Bool.and_eq_true, beq_iff_eq] using multiProg_c1_eval
+  have hLam11 : (mpC1.acctOrEmpty dK1).lamports = 1 := by
+    have hRO : metaIsWritable mpMsU dK1 = false := by decide
+    have hEq : mpC1.accts dK1 = mpC0.accts dK1 := by
+      simpa only [mpC1, executeChainTxnWithLinkedCpi] using by
+        cases h : uCaller ACC_MEM_LO (serializeTxWithLinkedCpi mpC0 mpMsU [] ⟨#[0]⟩ mpCaller mpHCpi
+          [pubkeyToBytes mpCallee]) with
+        | err => rfl
+        | ok _ s => exact commitTx_readOnly_eq mpC0 mpMsU [] s hRO
+    simp [Chain.acctOrEmpty, hEq, mpC0, chainOf]
   obtain ⟨t2, run2, hSt2, hSp2, hFr2⟩ := (counterContract mpCallee 0).txStep (hCpi := defaultCpiHandler)
-    (linked := []) (Adm := Adm false) (demoSetup mpCallee mpC1 ⟨#[0]⟩ hSz10 hSz11 (by decide)).bounds rfl ⟨rfl, rfl⟩
-    ⟨rfl, ⟨by decide, ⟨dK0, true⟩, [⟨dK1, false⟩], rfl, rfl, hSz10 ▸ Nat.zero_lt_one, hLam10 ▸ by decide⟩⟩
+    (linked := []) (Adm := Adm false) (demoSetup mpCallee mpC1 ⟨#[0]⟩ hSz10 hSz11 (by decide)).bounds rfl rfl
+    ⟨rfl, ⟨by decide, ⟨dK0, true⟩, [⟨dK1, true⟩], rfl, rfl, hSz10 ▸ Nat.zero_lt_one, hLam10 ▸ by decide⟩⟩
   have hEq2 : c2 = commitTx mpC1 dMs [] t2 := by simp only [c2, executeChainTxnWithLinkedCpi, run2]
   have hSz20 : (c2.acctOrEmpty dK0).data.size = 1 := hEq2 ▸ (hSp2 dK0 rfl).1.size.trans hSz10
-  have hS2 := demoSetup mpCallee c2 ⟨#[1]⟩ hSz20 (hEq2 ▸ (congrArg (·.data.size)
-    (hFr2 dK1 (by simp [counterContract, metaIsWritable]))).trans hSz11) (by decide)
+  have hK1Eq2 : c2.acctOrEmpty dK1 = mpC1.acctOrEmpty dK1 :=
+    hEq2 ▸ hFr2 dK1 (by simp [counterContract]) fun _ => .inl (hLam11 ▸ by decide)
+  have hS2 := demoSetup mpCallee c2 ⟨#[1]⟩ hSz20
+    ((congrArg (·.data.size) hK1Eq2).trans hSz11) (by decide)
   have hFail := counter_fail_mut (pid := mpCallee) (hCpi := defaultCpiHandler) (linked := []) hS2.bounds
-    ⟨by decide, ⟨dK0, true⟩, [⟨dK1, false⟩], rfl, rfl, hSz20 ▸ Nat.zero_lt_one,
+    ⟨by decide, ⟨dK0, true⟩, [⟨dK1, true⟩], rfl, rfl, hSz20 ▸ Nat.zero_lt_one,
       hEq2 ▸ (hSp2 dK0 rfl).2.2 ▸ hLam10 ▸ by decide⟩ (by decide)
   have ⟨_, hErr, _⟩ := hFail
   have hEq3 : c3 = c2 := by simp only [c3, executeChainTxnWithLinkedCpi, hErr]
   have hSt1 : TxStep (progId true) (disp true) (Adm true) mpC0 mpC1 :=
     .tx mpC0 mpMsU [] ⟨#[0]⟩ mpHCpi [pubkeyToBytes mpCallee] hB0 ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have hSt3 : TxStep (progId false) (disp false) (Adm false) c2 c3 :=
-    .tx c2 dMs [] ⟨#[1]⟩ defaultCpiHandler [] hS2.bounds ⟨rfl, rfl⟩
+    .tx c2 dMs [] ⟨#[1]⟩ defaultCpiHandler [] hS2.bounds rfl
   have hTrace : Star (MultiProgTxStep progId disp Adm) mpC0 c3 :=
     (((Star.refl mpC0).snoc (.step true hSt1)).snoc (.step false (hEq2 ▸ hSt2))).snoc (.step false hSt3)
   have sim : MultiProgSim Adm K R AStep := fun b x ms sg ix hC l y a adm rel sp fr => match b with
-    | false => ⟨((count y dK0, count y dK1), false), rfl, Star.single (.inl ⟨congrArg Prod.snd rel, by
-        have hK1 : count y dK1 = count x dK1 := congrArg (fun z : ChainAcct => byteArrayRead z.data 0)
-          (fr dK1 (by simpa [K, counterContract] using adm.2))
-        rw [rel, (sp dK0 adm.1).2.1, hK1]⟩)⟩
+    | false =>
+      have hFrK1 : y.acctOrEmpty dK1 = x.acctOrEmpty dK1 :=
+        fr dK1 (fun h => (by decide : dK0 ≠ dK1) (Option.some.inj
+          ((adm : Option.map TxAccMeta.key ms.head? = some dK0).symm.trans h))) fun _ =>
+          .inl (rel.2 ▸ by decide)
+      ⟨((count y dK0, count y dK1), false), ⟨rfl, hFrK1 ▸ rel.2⟩, Star.single (.inl ⟨congrArg Prod.snd rel.1, by
+        have hK1 : count y dK1 = count x dK1 := congrArg (fun z : ChainAcct => byteArrayRead z.data 0) hFrK1
+        rw [rel.1, (sp dK0 adm).2.1, hK1]⟩)⟩
     | true => by
       obtain ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ := adm
       have hK1 : count y dK1 = count mpC0 dK1 := congrArg (fun z : ChainAcct => byteArrayRead z.data 0)
-        (fr dK1 fun h => absurd (by simpa only [K, uCallerContract, metaIsWritable] using h) (by decide))
+        (fr dK1 (fun h => absurd (by simpa only [K, uCallerContract, metaIsWritable] using h) (by decide))
+          fun h => absurd h (by decide))
       have hY : y = mpC1 := sp
-      exact ⟨((count y dK0, count y dK1), false), rfl,
+      exact ⟨((count y dK0, count y dK1), false), ⟨rfl, hY ▸ hLam11⟩,
         (Star.single (R := AStep) (b := ((count mpC0 dK0, count mpC0 dK1), true))
-          (.inr (.inl ⟨congrArg Prod.snd rel, by rw [rel]⟩))).trans
+          (.inr (.inl ⟨congrArg Prod.snd rel.1, by rw [rel.1]⟩))).trans
           (Star.single (R := AStep) (.inr (.inr ⟨rfl, by
             rw [hK1, hY, hCnt1]
             rfl⟩)))⟩
+  have hLam01 : (mpC0.acctOrEmpty dK1).lamports = 1 := by simp [mpC0, chainOf, Chain.acctOrEmpty]
   obtain ⟨a', hR3, hInv3, hPath3⟩ := multiProg_preserves_inv K sim (GlobalInv := GlobalInv)
-    (fun _ _ hInv hSt => hSt.elim (·.2 ▸ hInv) (·.elim (·.2 ▸ hInv) (·.2 ▸ hInv))) hTrace rfl rfl
+    (fun _ _ hInv hSt => hSt.elim (·.2 ▸ hInv) (·.elim (·.2 ▸ hInv) (·.2 ▸ hInv)))
+    hTrace ⟨rfl, hLam01⟩ rfl
   have hCnt2 : count c2 dK0 = 2 := hEq2 ▸ (hSp2 dK0 rfl).2.1.trans (congrArg (· + 1) hCnt1)
   exact ⟨hSt1, hEq2 ▸ hSt2, hSt3, hEq3, hCnt1, hCnt2, (congrArg (count · dK0) hEq3).trans hCnt2,
-    (congrArg (Prod.snd ∘ Prod.fst) hR3).symm.trans hInv3, hFail, hTrace, ⟨a', hR3, hInv3, hPath3⟩⟩
+    (congrArg (Prod.snd ∘ Prod.fst) hR3.1).symm.trans hInv3, hFail, hTrace, ⟨a', hR3, hInv3, hPath3⟩⟩
 open Lean Elab Command in
 #eval show CommandElabM Unit from liftTermElabM (Hygiene.auditNamespace "LeanSVM.Verify.OpContractAuto.")

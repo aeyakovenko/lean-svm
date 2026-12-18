@@ -207,34 +207,14 @@ theorem view_of_dirtySlots (S : LocalTxSetup c ms sg ix pid)
   · obtain ⟨m, hm, hk⟩ := List.any_eq_true.mp new.2
     obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hm
     obtain rfl : ms[j].key = k := beq_iff_eq.mp (Bool.and_eq_true_iff.mp hk).1
-    have hReap := commitTx_slot_reaped c ms sg t new.2 hj rfl
-      (S.slots.hNonDup ⟨j, hj⟩ (S.nonDup ⟨j, hj⟩)) (by
-      let jF : Fin ms.length := ⟨j, hj⟩
-      have info := S.slots.slot_info (S.nonDup jF)
-      have hJV : jF.val = j := rfl
-      have hBound := info.2.1
-      rw [hJV] at hBound
-      have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
-      have h8 : (8 : UInt64).toNat = 8 := rfl
-      have hLam72 : (S.slots.slotPtr j + ABI.accLamportsOffset).toNat = (S.slots.slotPtr j).toNat + 72 :=
-        u64_add_toNat_noWrap (by
-          rw [h72]
-          omega)
-      have hkEq : S.slots.key jF = ms[j].key := by
-        dsimp only [TxSlotBundle.key, TxSlotBundle.accMeta, jF]
-      have hKept := readU64_eq_of_memEqRange (s2 := S.slots.sPre) (a := S.slots.slotPtr j + ABI.accLamportsOffset)
-        (by omega) fun x ⟨lower, upper⟩ =>
-          header_kept S frame jF (lo := 72) (hi := 80) (by decide)
-            (fun hd => absurd (hkEq ▸ List.mem_map_of_mem hd) clean) (by
-              rw [hJV]
-              omega) (by
-              rw [hJV]
-              omega)
-      change t.readU64 (S.slots.slotPtr j + ABI.accLamportsOffset) = 0
-      rw [hJV] at info
-      rw [hKept, info.2.2.2.2.2.1]
-      dsimp only [TxSlotBundle.acct, TxSlotBundle.key, TxSlotBundle.accMeta, Chain.acctOrEmpty, jF]
-      rw [new.1])
+    let jF : Fin ms.length := ⟨j, hj⟩
+    have info := S.slots.slot_info (S.nonDup jF)
+    have hReap := commitTx_slot_reaped_of_mem_agree c ms sg ix pid t S.bounds new.1 new.2 hj rfl
+      (S.slots.hNonDup jF (S.nonDup jF)) fun x lower upper =>
+        header_kept S frame jF (lo := 72) (hi := 80) (by decide)
+          (fun hd => absurd (show S.slots.key jF ∈ _ from List.mem_map_of_mem hd) clean)
+          (by simpa [TxSlotBundle.slotPtr, TxSlotBundle.specs] using lower)
+          (by simpa [TxSlotBundle.slotPtr, TxSlotBundle.specs] using upper)
     unfold Chain.acctOrEmpty
     rw [hReap, new.1]
   · have sub : ∀ x, dirtySlots S dirty x → S.slots.inDirtySlots (dirty.map Fin.val) x := fun x h => by
@@ -262,15 +242,15 @@ theorem lamportsField {n : Nat} {b : TxSlotBundle c ms sg ix pid n} {k : Nat} {h
   rw [u64_add_toNat_noWrap (show _ + ABI.accLamportsOffset.toNat < _ by omega)]
   omega
 
-/-- A signed successful run that may move lamports between its dirty slots. Owner, executable bit and data length
-    stay. `signed` and `run` are exactly the policy inputs of `constructive_local_step`. -/
+/-- A signed successful run that may move lamports between its dirty slots, including closing dirty slots
+    to `0` lamports (Agave reaping). Clean writable slots keep nonzero pre-state lamports. -/
 structure ExitStepLamports (P : AgavePolicy) (pid : Pubkey) (prog : SvmProgram) (S : LocalTxSetup c ms sg ix pid)
     (dirty : List (Fin ms.length)) (t : SvmState) : Prop where
   signed : P.Signed sg
   frame : MemStackOr S.slots.sPre t (dirtySlots S dirty)
   writable : ∀ i ∈ dirty, metaIsWritable ms (S.slots.key i) = true
-  lamLive : ∀ i : Fin ms.length, metaIsWritable ms (S.slots.key i) = true →
-    t.readU64 (S.slots.slotPtr i.val + ABI.accLamportsOffset) ≠ 0
+  cleanLive : ∀ i : Fin ms.length, i ∉ dirty → metaIsWritable ms (S.slots.key i) = true →
+    (S.slots.acct i).lamports ≠ 0
   run : prog ACC_MEM_LO S.slots.sPre = .ok () t
 
 /-- Commit a rich `svm_fwd` certificate whose footprint lies in the dirty slots' lamport words and data. -/
@@ -279,67 +259,81 @@ theorem exists_lamport_step_of_txExecution (S : LocalTxSetup c ms sg ix pid) (si
     (exec : TxForward.TxExecution W (prog ACC_MEM_LO) S.slots.sPre fun _ t => Q t)
     (footprint : ∀ x, W x → dirtySlots S dirty x)
     (writable : ∀ i ∈ dirty, metaIsWritable ms (S.slots.key i) = true)
-    (lamLive : ∀ t, prog ACC_MEM_LO S.slots.sPre = .ok () t →
-      ∀ i : Fin ms.length, metaIsWritable ms (S.slots.key i) = true →
-      t.readU64 (S.slots.slotPtr i.val + ABI.accLamportsOffset) ≠ 0) :
+    (cleanLive : ∀ i : Fin ms.length, i ∉ dirty → metaIsWritable ms (S.slots.key i) = true →
+      (S.slots.acct i).lamports ≠ 0) :
     ∃ t, ExitStepLamports P pid prog S dirty t ∧ Q t :=
   let ⟨⟨⟩, t, cert, post⟩ := exec
-  ⟨t, ⟨signed, cert.mem.weaken footprint, writable, lamLive t cert.run, cert.run⟩, post⟩
+  ⟨t, ⟨signed, cert.mem.weaken footprint, writable, cleanLive, cert.run⟩, post⟩
 
 namespace ExitStepLamports
+
+section
 
 variable {S : LocalTxSetup c ms sg ix pid} (p : ExitStepLamports P pid prog S dirty t)
 include p
 
 /-- Every clean live-or-writable account had nonzero lamports prior to commit. -/
-private theorem cleanLive {k : Pubkey} (clean : k ∉ dirty.map fun i => S.slots.key i)
+private theorem cleanKeyLive {k : Pubkey} (clean : k ∉ dirty.map fun i => S.slots.key i)
     (hw : metaIsWritable ms k = true) {a : ChainAcct} (ha : c.accts k = some a) : a.lamports ≠ 0 := by
   obtain ⟨j, hj, hkj, _⟩ := commitTx_writable_slot c ms sg t hw
   let jF : Fin ms.length := ⟨j, hj⟩
-  have info := S.slots.slot_info (S.nonDup jF)
-  have lam := lamportsField (S.facts j hj)
-  have h8 : (8 : UInt64).toNat = 8 := rfl
-  have hJV : jF.val = j := rfl
   have hkEq : S.slots.key jF = k := by
     dsimp only [TxSlotBundle.key, TxSlotBundle.accMeta, jF]
     exact hkj
-  have hKept := readU64_eq_of_memEqRange (s2 := S.slots.sPre) (a := S.slots.slotPtr j + ABI.accLamportsOffset)
-    lam.2.1 fun x ⟨lower, upper⟩ =>
-      header_kept S p.frame jF (lo := 72) (hi := 80) (by decide)
-        (fun hd => absurd (hkEq ▸ List.mem_map_of_mem hd) clean) (by
-          rw [lam.1] at lower
-          rw [hJV]
-          exact lower) (by
-          rw [lam.1, h8] at upper
-          rw [hJV]
-          omega)
-  have hPre : S.slots.sPre.readU64 (S.slots.slotPtr j + ABI.accLamportsOffset) = a.lamports := by
-    rw [info.2.2.2.2.2.1]
-    dsimp only [TxSlotBundle.acct, TxSlotBundle.key, TxSlotBundle.accMeta, Chain.acctOrEmpty, jF]
-    rw [hkj, ha]
-  have hNz := p.lamLive jF (by
-    rw [hkEq]
-    exact hw)
-  change t.readU64 (S.slots.slotPtr jF.val + ABI.accLamportsOffset) ≠ 0 at hNz
-  rw [hJV, hKept, hPre] at hNz
-  exact hNz
+  have hNotMem : jF ∉ dirty := fun hd => clean (hkEq ▸ List.mem_map_of_mem hd)
+  have hNz := p.cleanLive jF hNotMem (hkEq ▸ hw)
+  dsimp only [TxSlotBundle.acct, TxSlotBundle.key, TxSlotBundle.accMeta, Chain.acctOrEmpty, jF] at hNz
+  rwa [hkj, ha] at hNz
 
 /-- The transaction executes to the committed chain. -/
 theorem exec : executeChainTxn c pid prog ms sg ix = commitTx c ms sg t :=
   ChainLiveness.executeChainTxn_of_ok c pid prog ms sg ix p.run
 
-/-- Owner, executable bit and data length of every account are unchanged. -/
-theorem shape (k : Pubkey) : AcctShape (c.acctOrEmpty k) ((commitTx c ms sg t).acctOrEmpty k) :=
-  shape_of_readbacks (view_of_dirtySlots S p.frame fun _ => p.cleanLive)
-    (fun i hi => readback_of_dirtySlots S p.frame (p.writable i hi) (p.lamLive i (p.writable i hi))) k
+/-- The Agave trace step (valid even when dirty slots are reaped to `0` lamports). -/
+theorem trace : P.Trace pid prog c (commitTx c ms sg t) :=
+  .single (AgaveConstructiveStep.target_of_ok S.slots p.signed p.run)
 
-/-- **Bridge**: a lamport step is an `ExitTrace` step with the same dirty and touched keys. -/
-theorem exit : ExitTrace P pid prog (metaKeys ms dirty) (ms.map TxAccMeta.key) c (commitTx c ms sg t) :=
-  .commit p.signed p.run p.shape (view_of_dirtySlots S p.frame fun _ => p.cleanLive)
+/-- Every key outside the dirty slots keeps its defaulted view (including when dirty slots close). -/
+theorem view : CleanView S.slots dirty t :=
+  view_of_dirtySlots S p.frame fun _ => p.cleanKeyLive
 
-omit p in
+/-- Transport any next transaction's `LocalTxSetup` across a lamport/close step (reaped slots have size `0`). -/
+theorem setup {ms' sg' ix' nextPid} (S' : LocalTxSetup c ms' sg' ix' nextPid) :
+    LocalTxSetup (commitTx c ms sg t) ms' sg' ix' nextPid := by
+  refine ⟨fun m hm => ?_, S'.count, S'.packet, S'.keys⟩
+  by_cases clean : m.key ∉ dirty.map fun i => S.slots.key i
+  · rw [p.view m.key clean]
+    exact S'.sizes m hm
+  · rw [Classical.not_not] at clean
+    obtain ⟨i, hi, hki⟩ := List.mem_map.mp clean
+    by_cases hZero : t.readU64 (S.slots.slotPtr i.val + ABI.accLamportsOffset) = 0
+    · have hReap := commitTx_slot_reaped c ms sg t (p.writable i hi) i.isLt rfl
+        (S.slots.hNonDup i (S.nonDup i)) hZero
+      unfold Chain.acctOrEmpty
+      rw [← hki, hReap]
+      exact Nat.zero_le _
+    · have rb := readback_of_dirtySlots S p.frame (p.writable i hi) hZero
+      have hSz := S'.sizes m hm
+      rw [← hki, rb.data_size_eq]
+      rw [← hki] at hSz
+      exact hSz
+
+/-- Owner, executable bit and data length are unchanged when dirty slots keep nonzero lamports. -/
+theorem shape (dirtyLive : ∀ i ∈ dirty, t.readU64 (S.slots.slotPtr i.val + ABI.accLamportsOffset) ≠ 0)
+    (k : Pubkey) : AcctShape (c.acctOrEmpty k) ((commitTx c ms sg t).acctOrEmpty k) :=
+  shape_of_readbacks p.view
+    (fun i hi => readback_of_dirtySlots S p.frame (p.writable i hi) (dirtyLive i hi)) k
+
+/-- **Bridge**: a non-closing lamport step is an `ExitTrace` step with the same dirty and touched keys. -/
+theorem exit (dirtyLive : ∀ i ∈ dirty, t.readU64 (S.slots.slotPtr i.val + ABI.accLamportsOffset) ≠ 0) :
+    ExitTrace P pid prog (metaKeys ms dirty) (ms.map TxAccMeta.key) c (commitTx c ms sg t) :=
+  .commit p.signed p.run (p.shape dirtyLive) p.view
+
+end
+
 /-- The committed lamports of a writable slot, named by index and plain key, are its post-state lamport word. -/
-theorem lamports (i : Fin ms.length) (key : Pubkey) (hk : S.slots.key i = key := by rfl)
+theorem lamports {S : LocalTxSetup c ms sg ix pid} (_p : ExitStepLamports P pid prog S dirty t)
+    (i : Fin ms.length) (key : Pubkey) (hk : S.slots.key i = key := by rfl)
     (hw : (ms[i.val]'i.isLt).isWritable = true := by rfl) :
     ((commitTx c ms sg t).acctOrEmpty key).lamports = t.readU64 (S.slots.slotPtr i + ABI.accLamportsOffset) := by
   rw [← hk]
@@ -368,15 +362,24 @@ local macro "both!" : term => `([⟨0, slot!⟩, ⟨1, slot!⟩])
 local notation "lam" c:max k:max => ChainAcct.lamports (Chain.acctOrEmpty c k)
 local notation "word" S:max i:max => TxSlotBundle.slotPtr (LocalTxSetup.slots S) i + ABI.accLamportsOffset
 
-/-- **Self-test**: the refund commits as one Agave trace. The escrow is drained, the recipient is credited the
-    exact sum, and every other account keeps its view. -/
+/-- **Self-test**: the refund commits as one Agave trace via `ExitStepLamports`. The escrow is drained
+    (0-lamport reaped), the recipient is credited the exact sum, and every other account keeps its view. -/
 private theorem close_demo (S : LocalTxSetup c M [recipient] ix pid) (signed : P.Signed [recipient])
     (fits : (lam c recipient).toNat + (lam c escrow).toNat < 2 ^ 64) :
     ∃ c', P.Trace pid closeProg c c' ∧ lam c' escrow = 0 ∧ lam c' recipient = lam c recipient + lam c escrow ∧
       ∀ k ∉ [escrow, recipient], c'.acctOrEmpty k = c.acctOrEmpty k := by
-  obtain ⟨⟨⟩, t, cert, q0, q1⟩ : TxForward.TxExecution (dirtySlots S both!) (closeProg ACC_MEM_LO) S.slots.sPre
-      fun _ t => t.readU64 (word S 0) = 0 ∧
-        t.readU64 (word S 1) = S.slots.sPre.readU64 (word S 1) + S.slots.sPre.readU64 (word S 0) := by
+  obtain ⟨t, p, q0, q1⟩ : ∃ t, ExitStepLamports P pid closeProg S both! t ∧ t.readU64 (word S 0) = 0 ∧
+      t.readU64 (word S 1) = S.slots.sPre.readU64 (word S 1) + S.slots.sPre.readU64 (word S 0) := by
+    refine exists_lamport_step_of_txExecution S signed (W := dirtySlots S both!) ?_ (fun _ h => h)
+      (by svm_slots_writable) fun ⟨i, hi⟩ out => by
+        cases i with
+        | zero => exact absurd (by simp) out
+        | succ i =>
+          cases i with
+          | zero => exact absurd (by simp) out
+          | succ n =>
+            change n + 2 < 2 at hi
+            exact absurd hi (by omega)
     have hp := TxForward.fwd_parse2 S.slots slot!
     have room : StackRoom S.slots.sPre 41 := S.room (by decide)
     have w0 := lamportsField (S.facts 0 slot!)
@@ -396,20 +399,12 @@ private theorem close_demo (S : LocalTxSetup c M [recipient] ix pid) (signed : P
     svm_chain_fwd S using [hp]
     exact ⟨(readU64_writeU64_disjoint_span _ _ _ _ w1.2.1 w0.2.1 apart).trans
       (SvmState.readU64_writeU64_same _ _ _), SvmState.readU64_writeU64_same _ _ _⟩
-  refine ⟨commitTx c M [recipient] t, .single (AgaveConstructiveStep.target_of_ok S.slots signed cert.run),
-    (commitTx_acctOrEmpty_writable_lamports c M [recipient] t (S.metaWritable ⟨0, slot!⟩ rfl)
-      (by simp [closeMetas]) rfl (S.slots.hNonDup ⟨0, slot!⟩ (S.nonDup ⟨0, slot!⟩))).trans q0,
-    (commitTx_acctOrEmpty_writable_lamports c M [recipient] t (S.metaWritable ⟨1, slot!⟩ rfl)
-      (by simp [closeMetas]) rfl (S.slots.hNonDup ⟨1, slot!⟩ (S.nonDup ⟨1, slot!⟩))).trans
+  exact ⟨_, p.trace, (p.lamports ⟨0, slot!⟩ escrow).trans q0,
+    (p.lamports ⟨1, slot!⟩ recipient).trans
       (q1.trans (congr (congrArg _ (S.facts 1 slot!).lamports) (S.facts 0 slot!).lamports)),
-    fun k out => ?_⟩
-  have hRO : metaIsWritable M k = false := by
-    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at out
-    simp [closeMetas, metaIsWritable, Ne.symm out.1, Ne.symm out.2]
-  unfold Chain.acctOrEmpty
-  rw [commitTx_readOnly_eq c M [recipient] t hRO]
+    fun k out => p.view k (by simpa [dirtyKeys, TxSlotBundle.key, TxSlotBundle.accMeta, closeMetas] using out)⟩
 
-/-- `svm_transport_local` crosses a lamport step directly, through its `ExitStepLamports.exit` bridge. -/
+/-- `svm_transport_local` crosses a lamport step directly, through its `ExitStepLamports.setup` bridge. -/
 example {S : LocalTxSetup c ms sg ix pid} (_p : ExitStepLamports P pid prog S dirty t) :
     LocalTxSetup (commitTx c ms sg t) ms sg ix pid := by
   svm_transport_local

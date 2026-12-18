@@ -411,37 +411,19 @@ theorem commitTx_not_dirtyKey_pos_size_pre
         obtain ⟨j, hj, hkj, hnd, _⟩ := commitTx_writable_slot c metas signers sPost hWrt
         obtain ⟨hLamPost, _⟩ := commitTx_writable_at_slot_some c metas signers sPost hWrt hj hkj hnd hPost
         have hI := serializeTx_slot_info c metas signers ix progId hB hj hnd
-        have hOr : c.acctOrEmpty (metas[j]'hj).key = a := by
-          unfold Chain.acctOrEmpty
-          rw [hkj, hC]
-        have hP72 : (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset).toNat =
-            (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j).toNat + 72 :=
-          u64_add_toNat_noWrap (by
-            have : ABI.accLamportsOffset.toNat = 72 := rfl
-            rw [hOr] at hI
-            omega)
-        have hLamEq : sPost.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) =
-            a.lamports := by
-          have h1 := readU64_eq_of_memEqRange (s1 := sPost) (s2 := serializeTx c metas signers ix progId)
-            (by
-              rw [hP72, hOr] at *
-              omega) fun x hx => by
-            apply hMem x (by
-              unfold inSpan at hx
+        have hLamEq := commitTx_slot_lamports_of_mem_agree c metas signers ix progId sPost hB hj hnd
+          fun x hLo hHi => hMem x (by
               have := hI.1
-              omega)
-            intro i hi hndi hDirtyI
+              omega) fun i hi hndi hDirtyI => by
             have hInJ : inSlotFull (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
                 (c.acctOrEmpty (metas[j]'hj).key).data.size x := by
-              unfold inSpan at hx
               unfold inSlotFull inSpanNat
-              have : (8 : UInt64).toNat = 8 := rfl
               omega
             exact inSlotFull_disjoint_of_ne c metas signers ix progId hB hi hj
               (fun hEq => by
                 subst hEq
                 exact hNotDirty (hkj ▸ hDirtyI)) hndi hnd hInJ
-          rw [h1, hI.2.2.2.2.2.1, hOr]
+        rw [hkj, Chain.acctOrEmpty, hC] at hLamEq
         exact fun h0 => hLamPost (by
           change sPost.readU64 _ = 0
           rw [hLamEq, h0]))

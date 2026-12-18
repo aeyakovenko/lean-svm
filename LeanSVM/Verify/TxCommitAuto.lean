@@ -411,7 +411,7 @@ private def proveKeyLive (c metas key : Expr) : TacticM Expr := do
           try rw [← hSome]
           assumption))))
 
-private def proveSlotLive (metas slots j : Expr) : TacticM Expr := do
+private def proveSlotLive (c metas slots j : Expr) : TacticM Expr := do
   let key ← mkAppM ``TxSlotBundle.key #[slots, j]
   let acct ← mkAppM ``TxSlotBundle.acct #[slots, j]
   let z ← zeroU64
@@ -427,11 +427,13 @@ private def proveSlotLive (metas slots j : Expr) : TacticM Expr := do
     if decl.isImplementationDetail then continue
     let some (_, lhs, rhs) := (← instantiateMVars decl.type).eq? | continue
     if lhs.isAppOfArity ``Chain.accts 2 && rhs.isAppOf ``Option.some then
-      if ← withReducible (isDefEq lhs.appArg! key) then
+      if ← withReducible (isDefEq (lhs.getArg! 0) c <&&> isDefEq lhs.appArg! key) then
         let aLam ← mkAppM ``Ne #[mkApp (mkConst ``ChainAcct.lamports) rhs.appArg!, z]
         if let some hLam ← localFact? aLam then
           let hAcct ← mkAppM ``acctOrEmpty_eq #[decl.toExpr]
-          let hBody ← mkEqRec (← mkLambdaFVars #[] nz) hAcct hLam
+          let motive ← withLocalDeclD `x (mkConst ``ChainAcct) fun x => do
+            mkLambdaFVars #[x] (← mkAppM ``Ne #[mkApp (mkConst ``ChainAcct.lamports) x, z])
+          let hBody ← mkEqNDRec motive hLam (← mkEqSymm hAcct)
           return .lam `_ wTest hBody .default
   saved.restore
   proveSide type (← `(tactic| first
@@ -490,7 +492,7 @@ private def slotReadback (wire account : Expr) : TacticM Expr := do
         | left
           first | assumption | rfl))
       pure proof
-  let live ← proveSlotLive args[3]! slots j
+  let live ← proveSlotLive args[0]! args[3]! slots j
   let cert ← mkAppM ``commit_mem_to_acct #[wire, effect, nd, access, live]
   if let some lookup := lookup then
     mkAppM ``CommitReadback.of_lookup #[cert, lookup]
@@ -611,7 +613,7 @@ private def closeWire (goal : MVarId) (wire : Expr) : TacticM Unit := do
             savedEff.restore
             pure none
         if let some effect := effect? then
-          let live := mkApp (← proveSlotLive args[3]! slots j) writable
+          let live := mkApp (← proveSlotLive args[0]! args[3]! slots j) writable
           mkAppM ``commit_lookup_of_effect #[wire, effect, nd, writable, live]
         else
           let fn ← mkAppM ``commit_lookup #[wire, nd, writable]
@@ -744,6 +746,41 @@ private theorem wire_eight (bounds : AgaveTxBounds c benchMetas signers ix)
     refine ⟨wire.post, original, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     check_commit_budget 3000
       all_goals svm_commit_wire with wire
+
+/-- Confirm `proveSlotLive` derives liveness from `c.accts (b.key j) = some a` + `a.lamports ≠ 0`
+    while ignoring a distinct chain `cOther` in context. -/
+private theorem wire_live_from_accts_some (bounds : AgaveTxBounds c benchMetas signers ix)
+    (exec : executeChainTxn c progId handler benchMetas signers ix = c') (changed : c' ≠ c)
+    (fit : ∀ j : Fin 5, j.val ∈ [0, 1, 2] → 8 ≤ ((slots (progId := progId) bounds).acct j).data.size)
+    (cOther : Chain) (otherAcct a0 a1 a2 : ChainAcct)
+    (_hOther : cOther.accts ((slots (progId := progId) bounds).key 0) = some otherAcct)
+    (_hOtherLam : otherAcct.lamports ≠ 0)
+    (_h0 : c.accts ((slots (progId := progId) bounds).key 0) = some a0) (_hLam0 : a0.lamports ≠ 0)
+    (_h1 : c.accts ((slots (progId := progId) bounds).key 1) = some a1) (_hLam1 : a1.lamports ≠ 0)
+    (_h2 : c.accts ((slots (progId := progId) bounds).key 2) = some a2) (_hLam2 : a2.lamports ≠ 0) :
+    let b := slots (progId := progId) bounds
+    ∃ post : SvmState, handler ACC_MEM_LO b.sPre = .ok () post ∧
+      Counter.readBytes (c'.acctOrEmpty (b.key 0)).data = Counter.read post (b.dataPtr 0) ∧
+      c'.accts (b.key 0) = some (c'.acctOrEmpty (b.key 0)) ∧
+      (c'.acctOrEmpty (b.key 1)).data.size = (b.acct 1).data.size ∧
+      (c'.acctOrEmpty (b.key 2)).lamports = (b.acct 2).lamports := by
+  let b := slots (progId := progId) bounds
+  let wire := ChainWireEnv.of_execute b exec changed
+  have run := wire.run
+  have original := run
+  unfold handler at run
+  svm_peel_prefix run with b
+  have frame : StepFrame (b.inDirtyDataSlots [0, 1, 2]) 0 b.sPre wire.post :=
+    update_frame b (fun _ => rfl) fit run
+  have fit0 : 8 ≤ (b.acct 0).data.size := fit 0 (by decide)
+  have w0 : metaIsWritable benchMetas (b.key 0) = true := (b.slot_info (i := 0) rfl).2.2.2.2.2.2.2.2.1.mp h_wr_0
+  have w1 : metaIsWritable benchMetas (b.key 1) = true := (b.slot_info (i := 1) rfl).2.2.2.2.2.2.2.2.1.mp h_wr_1
+  have w2 : metaIsWritable benchMetas (b.key 2) = true := (b.slot_info (i := 2) rfl).2.2.2.2.2.2.2.2.1.mp h_wr_2
+  refine ⟨wire.post, original, ?_, ?_, ?_, ?_⟩
+  · svm_commit_wire with wire
+  · svm_commit_wire with wire
+  · svm_commit_wire with wire
+  · svm_commit_wire with wire
 
 end Benchmark
 

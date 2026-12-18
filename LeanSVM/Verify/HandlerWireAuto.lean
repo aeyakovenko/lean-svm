@@ -934,15 +934,16 @@ theorem spl_balance_readback_after_commit {dirty : List (Fin n)} (post : WireCom
 theorem spl_conservation {src dst : Fin n} {mint auth : AccountView} {amt : UInt64}
     (spl : SplTransferPostGen s t (w.b.slotPtr src.val) mint (w.b.slotPtr dst.val) auth amt)
     (srcLive : t.readU64 (w.b.slotPtr src.val + ABI.accLamportsOffset) ≠ 0)
-    (dstLive : t.readU64 (w.b.slotPtr dst.val + ABI.accLamportsOffset) ≠ 0)
-    (cleanLive : ∀ i : Fin n, i ≠ src → i ≠ dst → metaIsWritable tx.metas (w.b.key i) = true →
-      (w.b.acct i).lamports ≠ 0) :
+    (dstLive : t.readU64 (w.b.slotPtr dst.val + ABI.accLamportsOffset) ≠ 0) :
     ((tx.commit t).acctOrEmpty (w.b.key src)).splAmount.toNat +
       ((tx.commit t).acctOrEmpty (w.b.key dst)).splAmount.toNat
       = (w.b.acct src).splAmount.toNat + (w.b.acct dst).splAmount.toNat := by
-  have post := ofSplTransfer w spl srcLive dstLive cleanLive
   have transport (i : Fin n) (wr : SplTokenSpecs.accCallerWritable s (w.b.slotPtr i.val) = true)
-      (len : s.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset) = 165) :
+      (live : t.readU64 (w.b.slotPtr i.val + ABI.accLamportsOffset) ≠ 0)
+      (len : s.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset) = 165)
+      (owner : accOwner t (w.b.slotPtr i.val) = accOwner s (w.b.slotPtr i.val))
+      (kept : t.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset) =
+        s.readU64 (w.b.slotPtr i.val + ABI.accDataLenOffset)) :
       ((tx.commit t).acctOrEmpty (w.b.key i)).splAmount = splBalance t (w.b.slotPtr i.val) ∧
         splBalance s (w.b.slotPtr i.val) = (w.b.acct i).splAmount := by
     have size := (congrArg UInt64.toNat len).symm.trans (w.len_pre i)
@@ -953,9 +954,18 @@ theorem spl_conservation {src dst : Fin n} {mint auth : AccountView} {amt : UInt
       rfl
     have hW := (SplTokenSpecs.accCallerWritable_iff_metaIsWritable tx.chain tx.metas tx.signers tx.ix tx.pid
       w.b.hB hPriv (Nat.lt_of_lt_of_le i.isLt w.b.hLen) (w.b.hNonDup i (w.canonical i))).mp wr
-    exact ⟨WireCommitPost.readSplBalance w post i hW fit, w.splBalance_pre i fit⟩
-  obtain ⟨srcPost, srcPre⟩ := transport src spl.pre.1 spl.pre.2.2.2.2.1
-  obtain ⟨dstPost, dstPre⟩ := transport dst spl.pre.2.1 spl.pre.2.2.2.2.2.1
+    have rb := readback_of_fields ⟨w.canonical i, hW⟩ live (owner.trans (w.owner_pre i))
+      ((congrArg UInt64.toNat kept).trans (w.len_pre i))
+    refine ⟨?_, w.splBalance_pre i fit⟩
+    unfold ChainAcct.splAmount
+    rw [rb.data_eq]
+    exact byteArrayReadU64_readByteArray _ _ _ _ fit (by
+      have := rb.span_valid.2
+      omega)
+  obtain ⟨srcPost, srcPre⟩ := transport src spl.pre.1 srcLive spl.pre.2.2.2.2.1
+    (spl.srcOwner.trans spl.pre.2.2.1.symm) (spl.srcLen.trans spl.pre.2.2.2.2.1.symm)
+  obtain ⟨dstPost, dstPre⟩ := transport dst spl.pre.2.1 dstLive spl.pre.2.2.2.2.2.1
+    (spl.dstOwner.trans spl.pre.2.2.2.1.symm) (spl.dstLen.trans spl.pre.2.2.2.2.2.1.symm)
   rw [srcPost, dstPost, ← srcPre, ← dstPre]
   exact spl.effect.conserves
 
@@ -1027,7 +1037,7 @@ theorem spl_sum_lift (w : WireBundle tx T views s) {src dst : Fin n} {mint auth 
       (keys.map (fun k => tokenUnits k (tx.chain.accts k))).sum := by
   apply sum_invariant_lift (WireCommitPost.ofSplTransfer w spl srcLive dstLive cleanLive)
   rw [domain]
-  have balance := congrArg Int.ofNat (WireCommitPost.spl_conservation w spl srcLive dstLive cleanLive)
+  have balance := congrArg Int.ofNat (WireCommitPost.spl_conservation w spl srcLive dstLive)
   simp only [ChainAccountDelta, List.map_cons, List.map_nil, List.sum_cons, List.sum_nil,
     Int.add_zero, tokenUnits_lookup]
   exact Int.sub_eq_zero.mpr balance
@@ -1845,6 +1855,35 @@ theorem ofFrame
     PrefixCommitPost w dirty t :=
   ofCpiFrame w live acctEq (fun i _ => read i) (fun i _ => cleanSlotLive i)
 
+private theorem reaped_acctOrEmpty_of_hdr
+    (w : PrefixWireBundle tx T views s) {key : Pubkey}
+    (old : tx.chain.accts key = none)
+    (hdr : ∀ (j : Nat) (hj : j < tx.metas.length), (tx.metas[j]'hj).key = key →
+      ((txAccSpecs tx.chain tx.metas tx.signers)[j]'(txAccSpecs_length .. ▸ hj)).isDup = false →
+      AccMemUnchanged w.fullBundle.sPre t (w.fullBundle.slotPtr j) 88) :
+    (tx.commit t).acctOrEmpty key = tx.chain.acctOrEmpty key := by
+  cases wr : metaIsWritable tx.metas key with
+  | false =>
+    unfold Chain.acctOrEmpty
+    rw [commitTx_readOnly_eq tx.chain tx.metas tx.signers t wr]
+  | true =>
+    obtain ⟨m, hm, hit⟩ := List.any_eq_true.mp wr
+    simp only [Bool.and_eq_true, beq_iff_eq] at hit
+    obtain ⟨j, hj, rfl, nd⟩ := txAccSpecs_exists_nonDup_of_mem tx.chain tx.metas tx.signers ⟨m, hm, hit.1⟩
+    have hHdr := hdr j hj rfl nd
+    have h88 : (88 : UInt64).toNat = 88 := rfl
+    have hReap := commitTx_slot_reaped_of_mem_agree tx.chain tx.metas tx.signers tx.ix tx.pid t
+      w.b.hB old wr hj rfl nd fun x hLo hHi =>
+        (hHdr x ⟨by
+            dsimp only [TxSlotBundle.slotPtr, TxSlotBundle.specs] at *
+            omega,
+          by
+            dsimp only [TxSlotBundle.slotPtr, TxSlotBundle.specs] at *
+            rw [h88]
+            omega⟩).symm
+    unfold Chain.acctOrEmpty
+    rw [hReap, old]
+
 /-- The one lifter: an owned-slot bundle and a single frame give every commit fact. No hypothesis mentions
 the account count, the trailing accounts, or their duplicate markers. -/
 theorem ofMemStackOr (frame : MemStackOr s t (dirtyData w.b dirty.slots))
@@ -1869,56 +1908,21 @@ theorem ofMemStackOr (frame : MemStackOr s t (dirtyData w.b dirty.slots))
         (List.mem_map.mpr ⟨d, hd, congrArg w.b.key (Fin.ext eq)⟩) inside
   have view : ∀ key, key ∉ dirty.keys → (tx.commit t).acctOrEmpty key = tx.chain.acctOrEmpty key := by
     intro key clean
-    have cleanPrefix : key ∉ dirtyKeys w.b dirty.slots := PrefixDirty.cleanPrefix clean
     cases old : tx.chain.accts key with
     | some a =>
       unfold Chain.acctOrEmpty
       rw [present clean old, old]
     | none =>
-      cases wr : metaIsWritable tx.metas key with
-      | false =>
-        unfold Chain.acctOrEmpty
-        rw [commitTx_readOnly_eq tx.chain tx.metas tx.signers t wr]
-      | true =>
-        obtain ⟨m, hm, hit⟩ := List.any_eq_true.mp wr
-        simp only [Bool.and_eq_true, beq_iff_eq] at hit
-        obtain ⟨j, hj, rfl, nd⟩ := txAccSpecs_exists_nonDup_of_mem tx.chain tx.metas tx.signers
-          ⟨m, hm, hit.1⟩
-        let F := w.fullBundle
-        let jF : Fin tx.metas.length := ⟨j, hj⟩
-        have ndF : F.nonDup jF = true := (FrameAuto.CommitCoverage.full_nonDup w.b.hB jF).2 nd
-        have memF : MemStackOr F.sPre t (F.inDirtyDataSlots (dirty.slots.map Fin.val)) := by
-          refine mem.weaken fun x hx => ?_
-          obtain ⟨i, hi, ndi, inside⟩ := hx
-          exact ⟨⟨i.val, Nat.lt_of_lt_of_le i.isLt w.b.hLen⟩, hi,
-            (FrameAuto.CommitCoverage.full_nonDup w.b.hB _).2 (w.b.hNonDup i ndi), inside⟩
-        have hHdr := F.hdr_unchanged_of_inDirtyDataSlots memF ndF
-        have hReap := commitTx_slot_reaped tx.chain tx.metas tx.signers t wr hj rfl nd (by
-          have info := F.slot_info ndF
-          have hJF : jF.val = j := rfl
-          have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
-          have h8 : (8 : UInt64).toNat = 8 := rfl
-          have h88 : (88 : UInt64).toNat = 88 := rfl
-          have hBound := info.2.1
-          dsimp only [TxSlotBundle.slotPtr, TxSlotBundle.specs] at hBound hHdr ⊢
-          rw [hJF] at hBound hHdr
-          have hLam72 : (accPtr ACC_MEM_LO (txAccSpecs tx.chain tx.metas tx.signers) j +
-              ABI.accLamportsOffset).toNat =
-              (accPtr ACC_MEM_LO (txAccSpecs tx.chain tx.metas tx.signers) j).toNat + 72 :=
-            u64_add_toNat_noWrap (by
-              rw [h72]
-              omega)
-          rw [readU64_eq_of_memEqRange (s2 := F.sPre) (by omega) fun x ⟨lo, hi⟩ =>
-            (hHdr x ⟨by omega, by
-              rw [h88]
-              omega⟩).symm]
-          dsimp only [TxSlotBundle.slotPtr, TxSlotBundle.specs] at info
-          rw [hJF] at info
-          rw [info.2.2.2.2.2.1]
-          dsimp only [TxSlotBundle.acct, TxSlotBundle.key, TxSlotBundle.accMeta, Chain.acctOrEmpty]
-          rw [old])
-        unfold Chain.acctOrEmpty
-        rw [hReap, old]
+      refine reaped_acctOrEmpty_of_hdr w old fun j hj _ nd => ?_
+      let F := w.fullBundle
+      let jF : Fin tx.metas.length := ⟨j, hj⟩
+      have ndF : F.nonDup jF = true := (FrameAuto.CommitCoverage.full_nonDup w.b.hB jF).2 nd
+      have memF : MemStackOr F.sPre t (F.inDirtyDataSlots (dirty.slots.map Fin.val)) := by
+        refine mem.weaken fun x hx => ?_
+        obtain ⟨i, hi, ndi, inside⟩ := hx
+        exact ⟨⟨i.val, Nat.lt_of_lt_of_le i.isLt w.b.hLen⟩, hi,
+          (FrameAuto.CommitCoverage.full_nonDup w.b.hB _).2 (w.b.hNonDup i ndi), inside⟩
+      exact F.hdr_unchanged_of_inDirtyDataSlots memF ndF
   exact ofFrame w
     (fun key clean live => by
       cases old : tx.chain.accts key with
@@ -1993,68 +1997,33 @@ theorem ofCpiAccountWrites
       unfold Chain.acctOrEmpty
       rw [live key clean (by simp [old]), old]
     | none =>
-      cases wr : metaIsWritable tx.metas key with
-      | false =>
-        unfold Chain.acctOrEmpty
-        rw [commitTx_readOnly_eq tx.chain tx.metas tx.signers t wr]
-      | true =>
-        obtain ⟨m, hm, hit⟩ := List.any_eq_true.mp wr
-        simp only [Bool.and_eq_true, beq_iff_eq] at hit
-        obtain ⟨j, hj, rfl, nd⟩ := txAccSpecs_exists_nonDup_of_mem tx.chain tx.metas tx.signers
-          ⟨m, hm, hit.1⟩
-        let jF : Fin tx.metas.length := ⟨j, hj⟩
-        have hndF : w.fullBundle.nonDup jF = true := (FrameAuto.CommitCoverage.full_nonDup w.b.hB jF).2 nd
-        have cleanJ : jF.val ∉ dirty.slotNats := by
-          intro hjDirty
-          exact clean (PrefixDirty.footprint_key (w := w) (dirty := dirty) hjDirty)
-        have hHeader : AccMemUnchanged w.fullBundle.sPre t (w.fullBundle.slotPtr jF.val) 88 := by
-          intro x hx
-          have lo : ACC_MEM_LO.toNat ≤ x.toNat := by
-            have base := (w.fullBundle.slot_info hndF).1
-            unfold inSpan at hx
-            omega
-          have cleanX : ¬ dirty.footprint x := by
-            intro hDirty
-            obtain ⟨k, hk, hndk, hInK⟩ := hDirty
-            by_cases hEq : k = jF
-            · exact cleanJ (hEq ▸ hk)
-            · have hNe : k.val ≠ jF.val := fun hVal => hEq (Fin.ext hVal)
-              have hFullJ : inSlotFull (w.fullBundle.slotPtr jF.val) (w.fullBundle.acct jF).data.size x := by
-                have hx' := hx
-                have h88 : (88 : UInt64).toNat = 88 := rfl
-                unfold inSpan at hx'
-                rw [h88] at hx'
-                unfold inSlotFull inSpanNat
-                exact ⟨hx'.1, by omega⟩
-              exact inSlotFull_disjoint_of_ne tx.chain tx.metas tx.signers tx.ix tx.pid w.b.hB
-                k.isLt jF.isLt hNe ((FrameAuto.CommitCoverage.full_nonDup w.b.hB k).1 hndk) nd hFullJ hInK
-          exact ((frame x lo cleanX).trans (congrFun w.mem_pre x)).symm
-        have hReap := commitTx_slot_reaped tx.chain tx.metas tx.signers t wr hj rfl nd (by
-          have info := w.fullBundle.slot_info hndF
-          have hJF : jF.val = j := rfl
-          have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
-          have h8 : (8 : UInt64).toNat = 8 := rfl
-          have h88 : (88 : UInt64).toNat = 88 := rfl
-          have hBound := info.2.1
-          dsimp only [TxSlotBundle.slotPtr, TxSlotBundle.specs] at hBound hHeader ⊢
-          rw [hJF] at hBound hHeader
-          have hLam72 : (accPtr ACC_MEM_LO (txAccSpecs tx.chain tx.metas tx.signers) j +
-              ABI.accLamportsOffset).toNat =
-              (accPtr ACC_MEM_LO (txAccSpecs tx.chain tx.metas tx.signers) j).toNat + 72 :=
-            u64_add_toNat_noWrap (by
-              rw [h72]
-              omega)
-          rw [readU64_eq_of_memEqRange (s2 := w.fullBundle.sPre) (by omega) fun x ⟨lo, hi⟩ =>
-            (hHeader x ⟨by omega, by
-              rw [h88]
-              omega⟩).symm]
-          dsimp only [TxSlotBundle.slotPtr, TxSlotBundle.specs] at info
-          rw [hJF] at info
-          rw [info.2.2.2.2.2.1]
-          dsimp only [TxSlotBundle.acct, TxSlotBundle.key, TxSlotBundle.accMeta, Chain.acctOrEmpty]
-          rw [old])
-        unfold Chain.acctOrEmpty
-        rw [hReap, old]
+      refine reaped_acctOrEmpty_of_hdr w old fun j hj hkj nd x hx => ?_
+      let jF : Fin tx.metas.length := ⟨j, hj⟩
+      have hndF : w.fullBundle.nonDup jF = true := (FrameAuto.CommitCoverage.full_nonDup w.b.hB jF).2 nd
+      have lo : ACC_MEM_LO.toNat ≤ x.toNat := by
+        have base := (w.fullBundle.slot_info hndF).1
+        dsimp only [jF] at base
+        unfold inSpan at hx
+        omega
+      have cleanX : ¬ dirty.footprint x := by
+        intro hDirty
+        obtain ⟨k, hk, hndk, hInK⟩ := hDirty
+        by_cases hEq : k = jF
+        · have hkDirty : w.fullBundle.key jF ∈ dirty.keys :=
+            hEq ▸ PrefixDirty.footprint_key (w := w) (dirty := dirty) hk
+          exact clean (hkj ▸ hkDirty)
+        · have hNe : k.val ≠ jF.val := fun hVal => hEq (Fin.ext hVal)
+          have hFullJ : inSlotFull (w.fullBundle.slotPtr jF.val) (w.fullBundle.acct jF).data.size x := by
+            have hx' := hx
+            have h88 : (88 : UInt64).toNat = 88 := rfl
+            unfold inSpan at hx'
+            rw [h88] at hx'
+            dsimp only [jF] at hx' ⊢
+            unfold inSlotFull inSpanNat
+            exact ⟨hx'.1, by omega⟩
+          exact inSlotFull_disjoint_of_ne tx.chain tx.metas tx.signers tx.ix tx.pid w.b.hB
+            k.isLt jF.isLt hNe ((FrameAuto.CommitCoverage.full_nonDup w.b.hB k).1 hndk) nd hFullJ hInK
+      exact ((frame x lo cleanX).trans (congrFun w.mem_pre x)).symm
   exact ofCpiFrame w live view (fun i fixed hk wr =>
     let facts := headers i fixed wr hk
     let rb := readback_of_fields ⟨w.canonical i, wr⟩ (facts.2.1 ▸ slotLive i fixed wr) facts.1 facts.2.2

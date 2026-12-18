@@ -578,20 +578,6 @@ theorem bounded_of_shape {c c' : Chain} (hc : ChainDataBounded c)
   | none => exact Nat.zero_le _
   | some old => exact hc key old hOld
 
-/-- `commitTx` never removes a live writable or read-only account. -/
-theorem commit_present {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {t : SvmState}
-    {key : Pubkey} (h : c.accts key ≠ none)
-    (hLam : ∀ a, c.accts key = some a → metaIsWritable metas key = true →
-      ∀ (j : Nat) (hj : j < metas.length), (metas[j]'hj).key = key →
-        ((txAccSpecs c metas signers)[j]'(txAccSpecs_length c metas signers ▸ hj)).isDup = false →
-        t.readU64 (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + ABI.accLamportsOffset) ≠ 0) :
-    (commitTx c metas signers t).accts key ≠ none := by
-  obtain ⟨a, ha⟩ := Option.ne_none_iff_exists'.mp h
-  obtain ⟨a', ha'⟩ := DoStep.commitTx_some_of_some c metas signers t ha
-    (fun j hj hkj hnd hw => hLam a ha hw j hj hkj hnd)
-  rw [ha']
-  exact Option.some_ne_none a'
-
 /-! ### 5. Constructive step -/
 
 section Step
@@ -807,6 +793,19 @@ theorem readArray {i : Fin metas.length} (hw : metaIsWritable metas (S.slots.key
 
 end LocalStepPost
 
+private theorem lookup_of_acctOrEmpty_eq {c c' : Chain} {key : Pubkey} {a : ChainAcct}
+    (v : c'.acctOrEmpty key = c.acctOrEmpty key) (ha : c.accts key = some a) (hLam : a.lamports ≠ 0) :
+    c'.accts key = some a := by
+  unfold Chain.acctOrEmpty at v
+  rw [ha] at v
+  cases hc' : c'.accts key with
+  | none =>
+    rw [hc'] at v
+    exact absurd (congrArg ChainAcct.lamports v).symm hLam
+  | some a' =>
+    rw [hc'] at v
+    exact congrArg some v
+
 namespace StepPost
 
 variable {S : ChainTxSetup c metas signers ix progId} (p : StepPost P progId prog S dirty t)
@@ -828,17 +827,8 @@ theorem bounded : ChainDataBounded (commitTx c metas signers t) :=
 /-- An untouched live present account is committed bit-for-bit unchanged. -/
 theorem lookup {key : Pubkey} {a : ChainAcct} (hk : key ∉ dirtyKeys S.slots dirty)
     (ha : c.accts key = some a) (hLam : a.lamports ≠ 0) :
-    (commitTx c metas signers t).accts key = some a := by
-  have v := p.view key hk
-  unfold Chain.acctOrEmpty at v
-  rw [ha] at v
-  cases hc' : (commitTx c metas signers t).accts key with
-  | none =>
-    rw [hc'] at v
-    exact absurd (congrArg ChainAcct.lamports v).symm hLam
-  | some a' =>
-    rw [hc'] at v
-    exact congrArg some v
+    (commitTx c metas signers t).accts key = some a :=
+  lookup_of_acctOrEmpty_eq (p.view key hk) ha hLam
 
 /-- Every untouched account that is live-present or read-only keeps its exact database entry. -/
 theorem lookup_eq {key : Pubkey} (hk : key ∉ dirtyKeys S.slots dirty)
@@ -1003,17 +993,8 @@ theorem snocTick (h : ConstructiveChainTrace P progId prog touched c₀ c) {slot
 /-- An untouched live present account keeps its exact database entry. -/
 theorem lookup (h : ConstructiveChainTrace P progId prog touched c c') {key : Pubkey} {a : ChainAcct}
     (hk : key ∉ touched) (ha : c.accts key = some a) (hLam : a.lamports ≠ 0) :
-    c'.accts key = some a := by
-  have v := h.view key hk
-  unfold Chain.acctOrEmpty at v
-  rw [ha] at v
-  cases hc' : c'.accts key with
-  | none =>
-    rw [hc'] at v
-    exact absurd (congrArg ChainAcct.lamports v).symm hLam
-  | some a' =>
-    rw [hc'] at v
-    exact congrArg some v
+    c'.accts key = some a :=
+  lookup_of_acctOrEmpty_eq (h.view key hk) ha hLam
 
 /-- A live present account stays present with the same owner, executable bit and data length. -/
 theorem lookup_some (h : ConstructiveChainTrace P progId prog touched c c') {key : Pubkey} {a : ChainAcct}

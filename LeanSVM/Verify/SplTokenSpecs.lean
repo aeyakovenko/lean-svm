@@ -2277,12 +2277,10 @@ theorem commitTx_tokenTransferChecked_ok
     · exact (accCallerSigner_iff_mem_signers c metas signers ix progId hB S.hPriv S.hiAuth S.hNdAuth).mp hSigA
   exact ⟨hSigIn, commitTx_splTransfer_lift hB S hSrcLam hDstLam hDN0 hSW hDW hBalLe hNoOv hSB hDB hFr⟩
 
-/-- **Chain-Level `commitTx` Spec for PDA-Signed `CPI.tokenTransferCheckedSigned`**. -/
-theorem commitTx_tokenTransferCheckedSigned_ok
+private theorem tokenTransferCheckedSigned_pda_auth
     {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey}
     {hCpi : VerifyCpiHandler} (hB : AgaveTxBounds c metas signers ix) (hPol : CpiPolicyAgave progId hCpi)
     {sMid sPost : SvmState} (S : SplTransferSlots c metas signers ix progId sMid)
-    (hSrcLam : S.srcAcct.lamports ≠ 0) (hDstLam : S.dstAcct.lamports ≠ 0)
     (hHand : sMid.cpiHandler = hCpi) (hCaller : sMid.callerProgramId = pubkeyToBytes progId)
     (hSpLo : 449 ≤ sMid.stackSp.toNat) (hSpHi : sMid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     {amount : UInt64} {decimals : UInt8} {tagU32 : UInt32} {keySeedPtr : Ptr} {bump : UInt8}
@@ -2290,30 +2288,13 @@ theorem commitTx_tokenTransferCheckedSigned_ok
     (hOk : CPI.tokenTransferCheckedSigned (accPtr ACC_MEM_LO (txAccSpecs c metas signers) S.iTok)
         (accPtr ACC_MEM_LO (txAccSpecs c metas signers) S.iSrc) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) S.iMint)
         (accPtr ACC_MEM_LO (txAccSpecs c metas signers) S.iDst) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) S.iAuth)
-        amount decimals tagU32 keySeedPtr bump sMid = .ok () sPost) :
-    ((metas[S.iAuth]'S.hiAuth).key ∉ signers →
-      pdaDerive (pda3SeedsBytes tagU32 (readPubkey sMid keySeedPtr) bump) (pubkeyToBytes progId) = pubkeyToBytes (metas[S.iAuth]'S.hiAuth).key) ∧
-    (∃ src', (commitTx c metas signers sPost).accts (metas[S.iSrc]'S.hiSrc).key = some src' ∧
-      src'.isInitSplTokenV1 ∧ src'.owner = splTokenProgId ∧ src'.data.size = 165 ∧
-      src'.splMint = S.srcAcct.splMint ∧ src'.splOwner = S.srcAcct.splOwner ∧
-      src'.splState = 1 ∧ src'.splDelegateOpt = 0 ∧ src'.splIsNative = 0 ∧
-      amount.toNat ≤ S.srcAcct.splAmount.toNat ∧ src'.splAmount = S.srcAcct.splAmount - amount) ∧
-    (∃ dst', (commitTx c metas signers sPost).accts (metas[S.iDst]'S.hiDst).key = some dst' ∧
-      dst'.isInitSplTokenV1 ∧ dst'.owner = splTokenProgId ∧ dst'.data.size = 165 ∧
-      dst'.splMint = S.dstAcct.splMint ∧ dst'.splOwner = S.dstAcct.splOwner ∧
-      dst'.splState = 1 ∧ dst'.splDelegateOpt = S.dstAcct.splDelegateOpt ∧ dst'.splIsNative = 0 ∧
-      S.dstAcct.splAmount.toNat + amount.toNat < 2 ^ 64 ∧ dst'.splAmount = S.dstAcct.splAmount + amount) ∧
-    (∀ (k : Pubkey) (a : ChainAcct), k ≠ (metas[S.iSrc]'S.hiSrc).key → k ≠ (metas[S.iDst]'S.hiDst).key → c.accts k = some a →
-      (metaIsWritable metas k = true → a.lamports ≠ 0) →
-      (∀ (j : Nat) (hj : j < metas.length), (metas[j]'hj).key = k →
-        ((txAccSpecs c metas signers)[j]'(by rw [txAccSpecs_length]; exact hj)).isDup = false →
-        ∀ x, inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + 40) (48 + a.data.size) x →
-          sMid.mem x = (serializeTx c metas signers ix progId).mem x) →
-      (commitTx c metas signers sPost).accts k = some a) := by
+        amount decimals tagU32 keySeedPtr bump sMid = .ok () sPost)
+    (hNotMem : (metas[S.iAuth]'S.hiAuth).key ∉ signers) :
+    pdaDerive (pda3SeedsBytes tagU32 (readPubkey sMid keySeedPtr) bump) (pubkeyToBytes progId) =
+      pubkeyToBytes (metas[S.iAuth]'S.hiAuth).key := by
   rcases transfer5_slot_preconds hB S with ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15⟩
-  rcases tokenTransferCheckedSigned_ok hPol hHand hSpLo hSpHi h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 hSeedLo hSeedNW h12 h13 h14 h15 hOk with
-    ⟨_, _, _, hBalLe, hNoOv, hSB, hDB, _, _, _, _, _, _, _, _, _, _, _, _, hDN0, hSW, hDW, hPda, hFr⟩
-  refine ⟨fun hNotMem => ?_, commitTx_splTransfer_lift hB S hSrcLam hDstLam hDN0 hSW hDW hBalLe hNoOv hSB hDB hFr⟩
+  rcases tokenTransferCheckedSigned_ok hPol hHand hSpLo hSpHi h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 hSeedLo hSeedNW
+    h12 h13 h14 h15 hOk with ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, hPda, _⟩
   have hSig0 : ∀ a ∈ [accPtr ACC_MEM_LO (txAccSpecs c metas signers) S.iSrc,
       accPtr ACC_MEM_LO (txAccSpecs c metas signers) S.iMint,
       accPtr ACC_MEM_LO (txAccSpecs c metas signers) S.iDst,
@@ -2342,13 +2323,56 @@ theorem commitTx_tokenTransferCheckedSigned_ok
   rw [hCaller, slot_key_eq_of_agree hB S.hiAuth S.hNdAuth (by decide) S.hAgreeAuth] at hD
   exact hD
 
+/-- **Chain-Level `commitTx` Spec for PDA-Signed `CPI.tokenTransferCheckedSigned`**. -/
+theorem commitTx_tokenTransferCheckedSigned_ok
+    {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey}
+    {hCpi : VerifyCpiHandler} (hB : AgaveTxBounds c metas signers ix) (hPol : CpiPolicyAgave progId hCpi)
+    {sMid sPost : SvmState} (S : SplTransferSlots c metas signers ix progId sMid)
+    (hSrcLam : S.srcAcct.lamports ≠ 0) (hDstLam : S.dstAcct.lamports ≠ 0)
+    (hHand : sMid.cpiHandler = hCpi) (hCaller : sMid.callerProgramId = pubkeyToBytes progId)
+    (hSpLo : 449 ≤ sMid.stackSp.toNat) (hSpHi : sMid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    {amount : UInt64} {decimals : UInt8} {tagU32 : UInt32} {keySeedPtr : Ptr} {bump : UInt8}
+    (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
+    (hOk : CPI.tokenTransferCheckedSigned (accPtr ACC_MEM_LO (txAccSpecs c metas signers) S.iTok)
+        (accPtr ACC_MEM_LO (txAccSpecs c metas signers) S.iSrc) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) S.iMint)
+        (accPtr ACC_MEM_LO (txAccSpecs c metas signers) S.iDst) (accPtr ACC_MEM_LO (txAccSpecs c metas signers) S.iAuth)
+        amount decimals tagU32 keySeedPtr bump sMid = .ok () sPost) :
+    ((metas[S.iAuth]'S.hiAuth).key ∉ signers →
+      pdaDerive (pda3SeedsBytes tagU32 (readPubkey sMid keySeedPtr) bump) (pubkeyToBytes progId) =
+        pubkeyToBytes (metas[S.iAuth]'S.hiAuth).key) ∧
+    (∃ src', (commitTx c metas signers sPost).accts (metas[S.iSrc]'S.hiSrc).key = some src' ∧
+      src'.isInitSplTokenV1 ∧ src'.owner = splTokenProgId ∧ src'.data.size = 165 ∧
+      src'.splMint = S.srcAcct.splMint ∧ src'.splOwner = S.srcAcct.splOwner ∧
+      src'.splState = 1 ∧ src'.splDelegateOpt = 0 ∧ src'.splIsNative = 0 ∧
+      amount.toNat ≤ S.srcAcct.splAmount.toNat ∧ src'.splAmount = S.srcAcct.splAmount - amount) ∧
+    (∃ dst', (commitTx c metas signers sPost).accts (metas[S.iDst]'S.hiDst).key = some dst' ∧
+      dst'.isInitSplTokenV1 ∧ dst'.owner = splTokenProgId ∧ dst'.data.size = 165 ∧
+      dst'.splMint = S.dstAcct.splMint ∧ dst'.splOwner = S.dstAcct.splOwner ∧
+      dst'.splState = 1 ∧ dst'.splDelegateOpt = S.dstAcct.splDelegateOpt ∧ dst'.splIsNative = 0 ∧
+      S.dstAcct.splAmount.toNat + amount.toNat < 2 ^ 64 ∧ dst'.splAmount = S.dstAcct.splAmount + amount) ∧
+    (∀ (k : Pubkey) (a : ChainAcct), k ≠ (metas[S.iSrc]'S.hiSrc).key →
+      k ≠ (metas[S.iDst]'S.hiDst).key → c.accts k = some a →
+      (metaIsWritable metas k = true → a.lamports ≠ 0) →
+      (∀ (j : Nat) (hj : j < metas.length), (metas[j]'hj).key = k →
+        ((txAccSpecs c metas signers)[j]'(by
+          rw [txAccSpecs_length]
+          exact hj)).isDup = false →
+        ∀ x, inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j + 40) (48 + a.data.size) x →
+          sMid.mem x = (serializeTx c metas signers ix progId).mem x) →
+      (commitTx c metas signers sPost).accts k = some a) := by
+  rcases transfer5_slot_preconds hB S with ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15⟩
+  rcases tokenTransferCheckedSigned_ok hPol hHand hSpLo hSpHi h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11
+      hSeedLo hSeedNW h12 h13 h14 h15 hOk with
+    ⟨_, _, _, hBalLe, hNoOv, hSB, hDB, _, _, _, _, _, _, _, _, _, _, _, _, hDN0, hSW, hDW, _, hFr⟩
+  exact ⟨tokenTransferCheckedSigned_pda_auth hB hPol S hHand hCaller hSpLo hSpHi hSeedLo hSeedNW hOk,
+    commitTx_splTransfer_lift hB S hSrcLam hDstLam hDN0 hSW hDW hBalLe hNoOv hSB hDB hFr⟩
+
 /-- **Chain-Level Off-Curve Vault PDA Seed-Uniqueness Wrapper (`commitTx_tokenTransferCheckedSigned_pda_unique`)**. -/
 theorem commitTx_tokenTransferCheckedSigned_pda_unique
     {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray} {progId : Pubkey}
     {hCpi : VerifyCpiHandler} (hB : AgaveTxBounds c metas signers ix) (hPol : CpiPolicyAgave progId hCpi)
     (isOffCurve : IsOffCurvePda) (hOnCurve : UserSignersOnCurve isOffCurve signers)
     {sMid sPost : SvmState} (S : SplTransferSlots c metas signers ix progId sMid)
-    (hSrcLam : S.srcAcct.lamports ≠ 0) (hDstLam : S.dstAcct.lamports ≠ 0)
     (hHand : sMid.cpiHandler = hCpi) (hCaller : sMid.callerProgramId = pubkeyToBytes progId)
     (hSpLo : 449 ≤ sMid.stackSp.toNat) (hSpHi : sMid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     {amount : UInt64} {decimals : UInt8} {tagU32 tagExp : UInt32} {keySeedPtr : Ptr} {keyExp : Pubkey} {bump bumpExp : UInt8}
@@ -2361,7 +2385,7 @@ theorem commitTx_tokenTransferCheckedSigned_pda_unique
         amount decimals tagU32 keySeedPtr bump sMid = .ok () sPost) :
     tagU32 = tagExp ∧ readPubkey sMid keySeedPtr = keyExp ∧ bump = bumpExp :=
   pda3_target_seed_unique hUniq
-    ((commitTx_tokenTransferCheckedSigned_ok hB hPol S hSrcLam hDstLam hHand hCaller hSpLo hSpHi hSeedLo hSeedNW hOk).1
+    (tokenTransferCheckedSigned_pda_auth hB hPol S hHand hCaller hSpLo hSpHi hSeedLo hSeedNW hOk
       fun hIn => hOnCurve _ hIn hOff)
 
 /-! ### 5. SPL Vault Creation (`Allocate` + `Assign` + `InitializeAccount3`) -/
