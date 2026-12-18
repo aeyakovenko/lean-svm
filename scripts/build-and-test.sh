@@ -15,18 +15,7 @@ lake exe lean-svm build Examples.Lending      Examples.Lending.entrypoint      -
 lake exe lean-svm build Examples.DutchAuction Examples.DutchAuction.entrypoint -o build/dutch_auction.so
 lake exe lean-svm build Examples.BondingCurve Examples.BondingCurve.entrypoint -o build/bonding_curve.so
 lake exe lean-svm build Examples.CompilerRegression Examples.CompilerRegression.entrypoint -o build/compiler_regression.so
-lake exe lean-svm build Examples.CompilerRegression \
-  Examples.CompilerRegression.rentEntrypoint -o build/rent.so --certify
-lake exe lean-svm certify Examples.CompilerRegression Examples.CompilerRegression.rentEntrypoint \
-  --check-frame-layout build/rent.so
-lake exe lean-svm build Examples.Counter Examples.Counter.entrypoint -o build/counter.cert.so --certify
-lake exe lean-svm certify Examples.Counter Examples.Counter.entrypoint --check-cursor build/counter.cert.so
-if lake exe lean-svm certify Examples.CompilerRegression Examples.CompilerRegression.rentEntrypoint \
-    --check-cursor build/rent.so >build/rent.cursor.log 2>&1; then
-  echo "Unexpected cursor acceptance for a stack-allocating program" >&2
-  exit 1
-fi
-grep -Fq "rejected the allocation-free bundle" build/rent.cursor.log
+./scripts/check-replay.sh
 lake exe lean-svm build Examples.CompilerRegression Examples.CompilerRegression.keccak256Entry -o build/keccak256.so --certify
 lake exe lean-svm build Examples.PdaReturnData Examples.PdaReturnData.entrypoint -o build/pda_return_data.so --certify
 
