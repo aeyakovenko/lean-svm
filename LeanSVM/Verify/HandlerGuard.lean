@@ -1,3 +1,4 @@
+import LeanSVM.RecordAction
 import LeanSVM.Verify.HandlerStore
 import LeanSVM.Verify.CheckedDispatch
 import LeanSVM.Verify.ConstructiveChainAuto
@@ -52,18 +53,6 @@ theorem Guard.verify {c : Chain} {s : Scope} {a : Contract} {pda W view}
 open AccountView (keyPtr ownerPtr dataPtr)
 open Contract (stack8 stack32 stack64 stackKey)
 
-/-- Read an authority after checking the record length. The error codes and
-    continuation are arbitrary, including a second set of guards. -/
-def signedRecord (a signer : AccountView) (pid size off : Ptr) (magic : UInt32)
-    (e₀ e₁ e₂ e₃ e₄ e₅ : UInt64) (next : SolanaM Unit) : SolanaM Unit := do
-  SolanaM.require (← AccountView.isWritable a) e₀
-  SolanaM.require (← AccountView.isSigner signer) e₁
-  SolanaM.require (← pubkeyEq (ownerPtr a) pid) e₂
-  SolanaM.require ((← AccountView.dataLen a) == size) e₃
-  SolanaM.require ((← loadU32 (dataPtr a) 0) == magic) e₄
-  SolanaM.require (← pubkeyEq (dataPtr a + off) (keyPtr signer)) e₅
-  next
-
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
   {n : Nat} {b : TxSlotBundle c ms sg ix pid n}
 
@@ -83,12 +72,12 @@ private theorem signed_raw {t : SvmState} {a u prog size off : Ptr} {magic : UIn
   simp only [bne_iff_ne, beq_iff_eq, and_assoc]
 
 theorem Guard.signed {i j : Fin n} (sp : UInt64) (slot : SlotFacts b i.val i.isLt)
-    (signer : SlotFacts b j.val j.isLt) (wr : metaIsWritable ms (b.key i) = true)
+    (signer : SlotFacts b j.val j.isLt)
     {size off : UInt64} {magic : UInt32} (disc : 4 ≤ size.toNat) (fits : off.toNat + 32 ≤ size.toNat)
     {e₀ e₁ e₂ e₃ e₄ e₅ : UInt64} {next : SolanaM Unit} :
     Guard { b.sPre with stackSp := sp }
       (signedRecord (b.slotPtr i) (b.slotPtr j) b.progIdPtr size off magic e₀ e₁ e₂ e₃ e₄ e₅ next)
-      (b.key j ∈ sg ∧ (b.acct i).owner = pid ∧ (b.acct i).data.size = size.toNat ∧
+      (metaIsWritable ms (b.key i) = true ∧ b.key j ∈ sg ∧ (b.acct i).owner = pid ∧ (b.acct i).data.size = size.toNat ∧
         byteArrayReadU32 (b.acct i).data 0 = magic ∧ byteArrayReadPubkey (b.acct i).data off.toNat = b.key j) next := by
   refine Guard.iff signed_raw ?_
   have length : UInt64.ofNat (b.acct i).data.size = size ↔ (b.acct i).data.size = size.toNat := by
@@ -104,8 +93,8 @@ theorem Guard.signed {i j : Fin n} (sp : UInt64) (slot : SlotFacts b i.val i.isL
   unfold accOwner at own
   unfold accKey at key
   simp only [stack8, stack32, stack64, stackKey]
-  rw [iff_true_intro (slot.writable_ne wr), true_and, signer.signer, own, b.lift_progId, slot.dataLen, length, key]
-  refine and_congr_right fun _ => and_congr_right fun _ => and_congr_right fun len => ?_
+  rw [slot.writable, signer.signer, own, b.lift_progId, slot.dataLen, length, key]
+  refine and_congr_right fun _ => and_congr_right fun _ => and_congr_right fun _ => and_congr_right fun len => ?_
   rw [slot.readU32 0 (Nat.le_trans disc (Nat.le_of_eq len.symm)),
     slot.readPubkey off (Nat.le_trans fits (Nat.le_of_eq len.symm))]
   rfl
@@ -139,14 +128,12 @@ theorem parsePair (S : LocalTxSetup c ms sg ix pid) (sp err : UInt64) (count : 2
     (S.slots.hNonDup ⟨k, Nat.lt_of_lt_of_le hk count⟩ rfl) err
   simp only [Input.parseStrict2, Bind.bind, SolanaM.bind, hv.parse2_valid h2, nd 0 (by decide), nd 1 (by decide)]
   rfl
+
 open TxCommitFrame
 
 namespace Contract
 
-/-- Compile field effects in order. The continuation may emit a log or return. -/
-def stores (p : Ptr) : Words → SolanaM Unit → SolanaM Unit
-  | [], done => done
-  | (off, val) :: rest, done => storeU64 p off val >>= fun _ => stores p rest done
+abbrev stores := wordStores
 
 theorem run_stores {i : Fin n} {fields : Words} {t : SvmState}
     (nd : b.nonDup i = true) (fits : Fits (b.acct i).data.size fields)
@@ -202,6 +189,84 @@ theorem logged (a b c d e : UInt64) (u : SvmState) :
   ⟨_, fwd_log64 .., rfl⟩
 
 end Contract
+
+namespace Record
+open Contract
+
+/-- Layout bounds checked once when the record action is defined. -/
+structure Layout (a : RecordAction) : Prop where
+  magic : 4 ≤ a.size.toNat
+  authority : a.authority.toNat + 32 ≤ a.size.toNat
+  updates : ∀ slot, (a.fields slot).words ≠ []
+  fits : ∀ slot, Fits a.size.toNat (a.fields slot).words
+
+/-- The functional step. The store rules supply writability and program ownership. -/
+def model (a : RecordAction) (c : Chain) (record signer : Pubkey) : Contract :=
+  let data := (c.acctOrEmpty record).data
+  .seq (.signed signer) (.seq (.require (data.size == a.size.toNat &&
+    byteArrayReadU32 data 0 == a.magic && byteArrayReadPubkey data a.authority.toNat == signer))
+    (.words record (a.fields c.slot).words))
+
+variable {a : RecordAction} {key signer : Pubkey}
+
+theorem enabled (safe : Layout a) :
+    (model a c key signer).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ↔
+      metaIsWritable ms key = true ∧ signer ∈ sg ∧ (c.acctOrEmpty key).owner = pid ∧
+      (c.acctOrEmpty key).data.size = a.size.toNat ∧ byteArrayReadU32 (c.acctOrEmpty key).data 0 = a.magic ∧
+      byteArrayReadPubkey (c.acctOrEmpty key).data a.authority.toNat = signer := by
+  simp only [model, Enabled, Contract.apply, Bool.and_eq_true, beq_iff_eq]
+  constructor
+  · rintro ⟨signed, ⟨⟨size, magic⟩, mine⟩, effects⟩
+    cases h : (a.fields c.slot).words with
+    | nil => exact absurd h (safe.updates _)
+    | cons f fs =>
+      rw [h] at effects
+      exact ⟨effects.1.1, signed, effects.1.2.1, size, magic, mine⟩
+  rintro ⟨wr, signed, own, size, magic, mine⟩
+  exact ⟨signed, ⟨⟨size, magic⟩, mine⟩, words_enabled wr own (size.symm ▸ safe.fits _)⟩
+
+/-- Exact straight-line stores between two stack-only computations. -/
+def Written (a : RecordAction) (p : Ptr) (st t : SvmState) : Prop :=
+  ∃ u, MemStackOr st u (fun _ => False) ∧
+    MemStackOr (writeWords p u (a.fields st.slot).words) t (fun _ => False)
+
+/-- A single validation proof for every action, dispatch route and admissible entry stack.
+    Trailing accounts are allowed. A read-only record makes the transaction reject. -/
+theorem verify (safe : Layout a) (S : LocalTxSetup c ms sg ix pid) (count : 2 ≤ ms.length)
+    {op : UInt8} (tag : byteArrayRead ix 0 = op) (nz : op ≠ 0) {sp : UInt64}
+    {clock : SolanaM UInt64} {w : SvmState}
+    (read : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } c.slot w)
+    (route : OpcodeInput op ACC_MEM_LO { S.slots.sPre with stackSp := sp } →
+      prog { S.slots.sPre with stackSp := sp } =
+        a.runEntry clock ACC_MEM_LO { S.slots.sPre with stackSp := sp }) :
+    let i : Fin ms.length := ⟨0, by omega⟩
+    let j : Fin ms.length := ⟨1, count⟩
+    Verified (model a c (S.slots.key i) (S.slots.key j)) (fun _ _ => False) ⟨pid, ms, sg⟩ c
+      { S.slots.sPre with stackSp := sp } prog (dirtyData S.slots [i])
+        (Written a (S.slots.dataPtr 0) S.slots.sPre) := by
+  let i : Fin ms.length := ⟨0, by omega⟩
+  let j : Fin ms.length := ⟨1, count⟩
+  let fields := fun slot => (a.fields slot).words
+  let finish := fun slot => log64 a.event slot 0 0 0
+  let effect := update (S.slots.dataPtr 0) clock fields finish
+  have gate : Guard { S.slots.sPre with stackSp := sp } prog
+      ((model a c (S.slots.key i) (S.slots.key j)).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty)
+      effect := by
+    refine Guard.opcode S sp tag nz route ?_
+    unfold RecordAction.runEntry
+    refine Guard.of_read (parsePair S sp a.aliasErr count) ?_
+    simp only [Writes.valid]
+    exact (Guard.signed (i := i) (j := j) sp (S.facts i i.isLt) (S.facts j j.isLt)
+      (size := a.size) (off := a.authority) (magic := a.magic) safe.magic safe.authority
+      (e₀ := Err.invalidAccountData) (e₁ := Err.missingRequiredSignature) (e₂ := Err.illegalOwner)
+      (e₃ := Err.invalidAccountData) (e₄ := a.magicErr) (e₅ := a.authErr) (next := effect)).iff (enabled safe).symm
+  refine gate.verify fun ok => ?_
+  refine execute_update (s := ⟨pid, ms, sg⟩) (b := S.slots) (i := i) (sp := sp)
+    (fields := fields) (finish := finish) S.nonDup ?_ read (fun _ => logged ..) ?_
+  · exact ((enabled safe).mp ok).2.2.2.1.symm ▸ safe.fits _
+  exact fun u _ before after => ⟨u, before, after⟩
+
+end Record
 
 end LeanSVM.Verify.HandlerContract
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.HandlerContract."

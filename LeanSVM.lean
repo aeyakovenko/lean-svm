@@ -8,6 +8,7 @@ import LeanSVM.Runtime
 import LeanSVM.RuntimeChecks
 import LeanSVM.Rodata
 import LeanSVM.Input
+import LeanSVM.RecordAction
 import LeanSVM.Math
 import LeanSVM.CPI
 import LeanSVM.Token2022
