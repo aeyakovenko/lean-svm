@@ -176,7 +176,7 @@ theorem data_headers (valid : ValidSerializedInput s input specs width)
   rintro x hx ⟨_, _, r, hw⟩
   exact header_avoids valid hj nd r x hx hw
 
-private theorem baseline_index {sl : Ptr × Bool} (h : sl ∈ cpiBaselineSlotsOf specs) :
+theorem baseline_index {sl : Ptr × Bool} (h : sl ∈ cpiBaselineSlotsOf specs) :
     ∃ j, ∃ lt : j < specs.length, specs[j].isDup = false ∧
       sl = (accPtr ACC_MEM_LO specs j, specs[j].isWritable != 0) := by
   obtain ⟨⟨spec, i⟩, mem, eq⟩ := List.mem_filterMap.mp h

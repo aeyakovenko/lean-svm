@@ -442,8 +442,9 @@ private theorem marshalCpiCalleeMem_slot_byte (calleeProgId : Pubkey) (mem : UIn
     unconditionally satisfies `ValidSerializedInput cs ACC_MEM_LO (cpiCalleeAccSpecs mem inv) inv.dataLen`!
     Downstream callee proofs written over `ValidSerializedInput` apply directly with ZERO extra layout assumptions. -/
 theorem marshalCpiCalleeState_valid_input {calleeProgId : Pubkey} {mem : UInt64 → UInt8}
-    {inv : CpiInvocation} {innerCpi : VerifyCpiHandler} {cs : SvmState}
-    (h : marshalCpiCalleeStateWith calleeProgId mem inv innerCpi = some cs) :
+    {inv : CpiInvocation} {innerCpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    {ret : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)} {cs : SvmState}
+    (h : marshalCpiCalleeStateWith calleeProgId mem inv innerCpi linked ret = some cs) :
     ValidSerializedInput cs ACC_MEM_LO (cpiCalleeAccSpecs mem inv) inv.dataLen := by
   obtain ⟨hB, hMem, _, _, _, _⟩ := marshalCpiCalleeStateWith_elim h
   cases hRes : resolveCpiInfos mem inv with
@@ -605,8 +606,9 @@ theorem marshalCpiCalleeState_valid_input {calleeProgId : Pubkey} {mem : UInt64 
 /-- Every data byte `off < info.dataLen` of non-duplicate resolved account `k` is copied verbatim
     from caller `mem` into the marshaled callee state `cs`. -/
 theorem marshalCpiCalleeState_data_byte {calleeProgId : Pubkey} {mem : UInt64 → UInt8}
-    {inv : CpiInvocation} {innerCpi : VerifyCpiHandler} {cs : SvmState}
-    (h : marshalCpiCalleeStateWith calleeProgId mem inv innerCpi = some cs)
+    {inv : CpiInvocation} {innerCpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    {ret : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)} {cs : SvmState}
+    (h : marshalCpiCalleeStateWith calleeProgId mem inv innerCpi linked ret = some cs)
     {resolved : List CpiAccountInfo} (hRes : resolveCpiInfos mem inv = some resolved)
     {k : Nat} (hk : k < resolved.length)
     (hNonDup : ((cpiCalleeAccSpecs mem inv)[k]'(by rw [cpiCalleeAccSpecs_length hRes]; exact hk)).isDup = false)
@@ -655,8 +657,9 @@ theorem marshalCpiCalleeState_data_byte {calleeProgId : Pubkey} {mem : UInt64 �
 /-- Every instruction data byte `off < inv.dataLen` is copied verbatim from caller `mem`
     into the marshaled callee state `cs`. -/
 theorem marshalCpiCalleeState_ix_byte {calleeProgId : Pubkey} {mem : UInt64 → UInt8}
-    {inv : CpiInvocation} {innerCpi : VerifyCpiHandler} {cs : SvmState}
-    (h : marshalCpiCalleeStateWith calleeProgId mem inv innerCpi = some cs)
+    {inv : CpiInvocation} {innerCpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    {ret : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)} {cs : SvmState}
+    (h : marshalCpiCalleeStateWith calleeProgId mem inv innerCpi linked ret = some cs)
     {off : Nat} (hoff : off < inv.dataLen.toNat) :
     cs.mem (afterAccsPtr ACC_MEM_LO (cpiCalleeAccSpecs mem inv) + 8 + UInt64.ofNat off) =
       mem (inv.dataPtr + UInt64.ofNat off) := by
@@ -691,8 +694,9 @@ theorem marshalCpiCalleeState_ix_byte {calleeProgId : Pubkey} {mem : UInt64 → 
 
 /-- The trailing 32-byte program ID in the marshaled callee state `cs` equals `calleeProgId`. -/
 theorem marshalCpiCalleeState_progId {calleeProgId : Pubkey} {mem : UInt64 → UInt8}
-    {inv : CpiInvocation} {innerCpi : VerifyCpiHandler} {cs : SvmState}
-    (h : marshalCpiCalleeStateWith calleeProgId mem inv innerCpi = some cs) :
+    {inv : CpiInvocation} {innerCpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    {ret : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)} {cs : SvmState}
+    (h : marshalCpiCalleeStateWith calleeProgId mem inv innerCpi linked ret = some cs) :
     readPubkey cs (afterAccsPtr ACC_MEM_LO (cpiCalleeAccSpecs mem inv) + 8 + inv.dataLen) =
       calleeProgId := by
   obtain ⟨_, hMem, _, _, _, _⟩ := marshalCpiCalleeStateWith_elim h

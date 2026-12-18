@@ -107,6 +107,7 @@ import LeanSVM.Verify.CpiCallerFrame
 import LeanSVM.Verify.CpiCallerReread
 import LeanSVM.Verify.CpiCallerTransport
 import LeanSVM.Verify.CalleeSlots
+import LeanSVM.Verify.CalleeEntry
 import LeanSVM.Verify.CpiCallerTransportTest
 import LeanSVM.Verify.AutoCongRules
 import LeanSVM.Verify.AutoCong

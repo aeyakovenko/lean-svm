@@ -41,10 +41,10 @@ theorem of_marshal {pid mem inv inner linked ret} {resolved : List CpiAccountInf
     rfl
   contradiction
 
-/-- A slot whose consistency was checked at entry can be transported across data writes.
-Even the executable bit is determined by that check. -/
-theorem cert (h : CalleeSlots s specs width) {k : Nat} (lt : k < specs.length) {m : Bool}
-    (ok : CallerSlotConsistent s (accPtr ACC_MEM_LO specs k) m) : CallerSlotCert s specs width k m := by
+/-- For a canonical callee the executable bit is the only remaining consistency check. -/
+theorem cert_iff (h : CalleeSlots s specs width) {k : Nat} (lt : k < specs.length) {m : Bool} :
+    CallerSlotCert s specs width k m ↔
+      (!m || !(s.mem (accPtr ACC_MEM_LO specs k + ABI.accIsExecutableOffset) != 0)) = true := by
   have uniq : ∀ j (hj : j < k), (specs[j]'(by omega)).isDup = false →
       (specs[j]'(by omega)).key ≠ (specs[k]'lt).key := by
     intro j hj _
@@ -57,11 +57,18 @@ theorem cert (h : CalleeSlots s specs width) {k : Nat} (lt : k < specs.length) {
     intro j hj nd
     rw [h.lens, h.valid.origDataLensOfSpecs_accPtr hj nd]
     rfl
-  have exec := (CallerSlotConsistent.iff_exec h.valid h.length lt (h.full k lt) uniq orig).mp ok
   have slot := h.valid.slotsValid k lt
   simp only [ValidAccSlot, h.full k lt, Bool.false_eq_true, ↓reduceIte] at slot
-  refine ⟨h.valid, h.length, lt, h.full k lt, uniq, ?_, orig⟩
-  exact (congrArg (fun v => !m || !(v != 0)) slot.2.2.2.1.symm).trans exec
+  rw [show s.mem (accPtr ACC_MEM_LO specs k + ABI.accIsExecutableOffset) = _ from slot.2.2.2.1]
+  exact ⟨CallerSlotCert.exec, fun exec => ⟨h.valid, h.length, lt, h.full k lt, uniq, exec, orig⟩⟩
+
+/-- A slot whose consistency was checked at entry can be transported across data writes.
+Even the executable bit is determined by that check. -/
+theorem cert (h : CalleeSlots s specs width) {k : Nat} (lt : k < specs.length) {m : Bool}
+    (ok : CallerSlotConsistent s (accPtr ACC_MEM_LO specs k) m) : CallerSlotCert s specs width k m := by
+  apply (h.cert_iff lt).mpr
+  have shape : CallerSlotCert s specs width k false := (h.cert_iff lt).mpr rfl
+  exact (CallerSlotConsistent.iff_exec h.valid h.length lt shape.nonDup shape.uniq shape.orig).mp ok
 
 end CalleeSlots
 end LeanSVM.Verify.CpiCallerTransport
