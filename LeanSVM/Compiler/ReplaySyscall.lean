@@ -34,6 +34,14 @@ private theorem written {sym} {p a : Ptr} (nw : p.toNat + width sym ≤ 2^64) :
       Nat.mod_eq_of_lt (by omega)]
     omega
 
+/-- A checked clock output covers the entire non-wrapping span, including all fields. -/
+theorem clock {v p} (ok : check v "sol_get_clock_sysvar" p = true) :
+    p ≠ 0 ∧ p.toNat < ACC_MEM_LO.toNat ∧ p.toNat % 8 = 0 ∧ p.toNat + 40 ≤ 2^64 ∧
+      ∀ a, inSpan p 40 a → v a = true := by
+  simp [check] at ok
+  obtain ⟨⟨nz, lo, al, _, _, nw⟩, out⟩ := ok
+  exact ⟨nz, lo, al, nw, fun a ha => out a ((written nw).mpr ha)⟩
+
 theorem respects {v sym p} (ok : check v sym p = true) (region : Ptr → Prop) :
     LowerEffects.Respects region sym := by
   simp only [check, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at ok
