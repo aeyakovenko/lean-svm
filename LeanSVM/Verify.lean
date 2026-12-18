@@ -73,6 +73,7 @@ import LeanSVM.Verify.UInt64ArithAuto
 import LeanSVM.Verify.HandlerWireAuto
 import LeanSVM.Verify.CpiCommitted
 import LeanSVM.Verify.CpiStaging
+import LeanSVM.Verify.CpiTrail
 import LeanSVM.Verify.SplTransport
 import LeanSVM.Verify.ReadBytesInverse
 import LeanSVM.Verify.CpiCommitAuto
