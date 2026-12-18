@@ -57,10 +57,48 @@ private theorem reserved_mem {ctx x a} (h : abiScratchPrivate ctx x a) : a ∈ r
   simp only [hc, hm, hb, hd, ↓reduceIte, List.mem_flatMap, List.mem_map, List.mem_range]
   exact ⟨off, hoff, i, hi, rfl⟩
 
+/-- Fallback for repeated code. A hardware frame deeper than the whole source
+    continuation is unreachable. Inlining can make the reverse inequality strict. -/
+private def inFrame (ctx : LowerCtx) (x : Input) (rf : LowerRegFacts.RegFactsCert)
+    (eligible : Thunk Bool) : MonoState → Bool
+  | .running code _ k mc =>
+    eligible.get && ctx.cert.nodes.toList.all fun n =>
+      n.srcCode != code || (checkAllocABICert rf ctx n &&
+        match nodeSiteWithFacts? (LowerRegFacts.atLoc ctx.target rf n.irLoc) ctx n, n.callDepth? with
+        | some site, some d => decide (k.length < d) ||
+          mc.sp == x.initStackSp + UInt64.ofNat (4096 * d) + Proofs.signExt16 site.off +
+            UInt64.ofNat (align8 site.bytes)
+        | _, _ => false)
+  | _ => false
+
+private def eligible (ctx : LowerCtx) (rf : LowerRegFacts.RegFactsCert) : Thunk Bool :=
+  Thunk.mk fun _ => checkScratchFrames rf (LowerNarrowMask.computeNarrowFacts ctx.target) ctx
+
+private theorem inFrame_sound {ctx x s}
+    (ok : inFrame ctx x (LowerRegFacts.computeRegFacts ctx.target)
+      (eligible ctx (LowerRegFacts.computeRegFacts ctx.target)) s = true) : ReplayFrontier ctx x s := by
+  cases s with
+  | running code env k mc =>
+    obtain ⟨gate, all⟩ := Bool.and_eq_true _ _ |>.mp ok
+    refine Or.inr ⟨gate, ?_, ?_⟩
+    · intro code' env' k' mc' eq n hn hc
+      cases eq
+      have h := List.all_eq_true.mp all n hn
+      simp only [hc, bne_self_eq_false, Bool.false_or, Bool.and_eq_true] at h
+      exact h.1
+    · intro code' env' k' mc' eq n hn hc site alloc d hd _ depth
+      cases eq
+      have h := List.all_eq_true.mp all n hn
+      simp only [hc, bne_self_eq_false, Bool.false_or, Bool.and_eq_true, alloc, hd,
+        decide_eq_false (Nat.not_lt.mpr depth), beq_iff_eq] at h
+      exact h.2
+  | _ => cases ok
+
 private structure Sites where
   alloc : List (MonoCode × Ptr)
   clocks : List (MonoCode × Ptr)
   nodes : List LowerNode
+  frame : MonoState → Bool
 
 /-- Use the same allocation guard as the simulation. A displaced clock has its own
     checked transition and need not use the same source and destination pointer. -/
@@ -79,7 +117,7 @@ private def sites (ctx : LowerCtx) (x : Input) : Sites :=
     match displacedClockOff? ctx n, n.callDepth? with
     | some off, some d => some (n.srcCode, x.initStackSp + UInt64.ofNat (4096 * d) + Proofs.signExt16 off)
     | _, _ => none
-  ⟨alloc, clocks, nodes⟩
+  ⟨alloc, clocks, nodes, inFrame ctx x rf (eligible ctx rf)⟩
 
 /-- Predict the scratch bytes of reached clock sites. The subsequent checked pass
     verifies both coverage and visibility, so this prediction is untrusted. -/
@@ -98,23 +136,33 @@ private def clockSlots (ctx : LowerCtx) (clocks : List (MonoCode × Ptr)) :
 private def scratch (slots : Std.HashSet Ptr) (_ : Input) (a : Ptr) := a ∈ slots ∧ a < ACC_MEM_LO
 
 private def frontier (slots : Std.HashSet Ptr) (points : Sites) : MonoState → Bool
-  | .running code _ _ mc =>
+  | s@(.running code _ _ mc) =>
     let clock := ReplaySyscall.check (fun a => slots.contains a && a < ACC_MEM_LO) "sol_get_clock_sysvar"
-    (points.alloc.all fun pt => pt.1 != code || pt.2 == mc.sp) &&
+    ((points.alloc.all fun pt => pt.1 != code || pt.2 == mc.sp) || points.frame s) &&
     (points.clocks.all fun pt => pt.1 != code || (clock (mc.sp - 40) && clock pt.2))
   | _ => true
 
 private theorem frontier_sound {ctx x s slots} (h : frontier slots (sites ctx x) s = true) :
-    Cursor.AllocationReady ctx x s ∧ DisplacedClockReady (scratch slots) ctx x s := by
+    ReplayFrontier ctx x s ∧ DisplacedClockReady (scratch slots) ctx x s := by
   constructor
-  · rintro code env k mc rfl n hn hc site alloc d hd checked
-    unfold checkStackAllocNode at checked
-    unfold nodeSite? at alloc
-    have mem : (code, x.initStackSp + UInt64.ofNat (4096 * d) + Proofs.signExt16 site.off +
-        UInt64.ofNat (align8 site.bytes)) ∈ (sites ctx x).alloc :=
-      List.mem_filterMap.mpr ⟨n, hn, by simp [checked, alloc, hd, hc]⟩
-    symm
-    simpa using List.all_eq_true.mp (Bool.and_eq_true _ _ |>.mp h).1 _ mem
+  · cases s with
+    | halted | trapped =>
+      left
+      intro code env k mc eq
+      cases eq
+    | running code env k mc =>
+      rcases Bool.or_eq_true_iff.mp (Bool.and_eq_true _ _ |>.mp h).1 with global | localFrame
+      · left
+        intro code' env' k' mc' eq n hn hc site alloc d hd checked
+        cases eq
+        unfold checkStackAllocNode at checked
+        unfold nodeSite? at alloc
+        have mem : (code, x.initStackSp + UInt64.ofNat (4096 * d) + Proofs.signExt16 site.off +
+            UInt64.ofNat (align8 site.bytes)) ∈ (sites ctx x).alloc :=
+          List.mem_filterMap.mpr ⟨n, hn, by simp [checked, alloc, hd, hc]⟩
+        symm
+        simpa using List.all_eq_true.mp global _ mem
+      · exact inFrame_sound localFrame
   · rintro code env k mc rfl n hn hc off d clock hd
     have mem : (code, x.initStackSp + UInt64.ofNat (4096 * d) + Proofs.signExt16 off) ∈ (sites ctx x).clocks :=
       List.mem_filterMap.mpr ⟨n, hn, by simp [clock, hd, hc]⟩
@@ -253,7 +301,7 @@ theorem replay_sound {ctx layout size fuel x y opt cert}
   have bounds := sbpfInitStackSp_frame_bounds size depth
   rw [← sp] at bounds
   have visible := (frameSlotRegion_sub_observation (x := x) size bounds.1 bounds.2).2.2.1
-  have rawRun := validateLowerProgramABICursorScratch_sound_at _ _ _ _ (scratch _) x valid
+  have rawRun := validateLowerProgramABICursorScratch_sound_replay _ _ _ _ (scratch _) x valid
     (reachableScratchAt_of_cover calls (fun a hp =>
       ⟨Std.HashSet.mem_union_of_left (reserved_mem hp),
         Nat.lt_of_not_ge (fun ha => visible a ha (abiScratchPrivate_sub_frameSlotRegion frame calls a hp))⟩))
