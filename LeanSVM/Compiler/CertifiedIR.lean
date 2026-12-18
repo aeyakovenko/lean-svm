@@ -1,5 +1,5 @@
 import LeanSVM.Compiler.EntrypointSemantics
-import LeanSVM.Compiler.CertifiedElf
+import LeanSVM.Compiler.CertifiedImage
 import LeanSVM.Compiler.ProgramEndToEnd
 import LeanSVM.Compiler.LowerIRBridge
 import LeanSVM.Verify.Hygiene

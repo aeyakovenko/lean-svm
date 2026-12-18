@@ -1,44 +1,9 @@
-import Examples.StrictFallibleReplay.Base
+import Examples.StrictFallibleReplay.EvilReadback
+import Examples.StrictFallibleReplay.EvilSerialized
 
 namespace Examples.StrictFallibleReplay
 
 open LeanSVM LeanSVM.Compiler LowerSource LowerCertificate LowerABIEndToEnd
-
-def directEvilResult : Program × LowerEvidence := strict_fallible_fixture directEvilEntry
-
-theorem direct_evil_accepted :
-    validateLowerProgramABI directEvilResult.2.monoProg directEvilResult.2.rodata
-      directEvilResult.1 directEvilResult.2.lowerCert = true := by decide +kernel
-
-theorem evil_accepted :
-    validateLowerProgramABI evilResult.2.monoProg evilResult.2.rodata
-      evilResult.1 evilResult.2.lowerCert = true := by decide +kernel
-
-/-- The helper call has independent success and error resumes and both return tags. -/
-theorem evil_rules :
-    evilResult.2.lowerCert.nodes.toList.any (fun n => n.rule == .helperCall && n.succs.length == 3) = true ∧
-      evilResult.2.lowerCert.nodes.toList.any (fun n => n.rule == .fallibleRet &&
-        match n.srcCode with
-        | .ret v => match n.varMap.lookup? v with
-          | some (.ctorTag 0 _) => true
-          | _ => false
-        | _ => false) = true ∧
-      evilResult.2.lowerCert.nodes.toList.any (fun n => n.rule == .fallibleRet &&
-        match n.srcCode with
-        | .ret v => match n.varMap.lookup? v with
-          | some (.ctorTag 1 _) => true
-          | _ => false
-        | _ => false) = true := by decide +kernel
-
-/-- Production strict compilation, including the machine checker and exact ELF checker. -/
-def evilStrict : CertifiedCompileResult := strict_fixture evilEntry
-
-def evilBackend : StrictBackend := strict_backend_fixture evilEntry
-
-def evilAssembly : SBPF.AssembledText := strict_assembly_fixture evilEntry
-
-def evilStrictEvidence : LowerEvidence :=
-  evilStrict.lowerEvidence?.getD evilResult.2
 
 theorem evil_strict_lower :
     validateLowerProgramABI evilStrictEvidence.monoProg evilStrictEvidence.rodata
@@ -57,20 +22,10 @@ theorem evil_strict_assembly :
       evilStrict.optProg.rodata.size = .ok evilAssembly := by
   decide +kernel
 
-theorem evil_strict_readback :
-    verifyCertifiedElfBytes evilStrict.elfBytes evilAssembly.bytes
-      evilStrict.optProg.rodata = .ok () := by
-  decide +kernel
-
-theorem evil_strict_serialized :
-    SBPF.emitElf evilStrict.insns evilStrict.optProg.rodata =
-      .ok (evilStrict.elfBytes, evilAssembly) := by
-  decide +kernel
-
 theorem evil_strict_image :
-    CertifiedElf.checkElfImage evilStrict.elfBytes evilStrict.insns evilStrict.optProg.rodata = true := by
-  simp only [CertifiedElf.checkElfImage, evil_strict_assembly, evil_strict_readback,
-    evil_strict_serialized, beq_self_eq_true]
+    CertifiedElf.checkElfImage evilStrict.elfBytes evilStrict.insns evilStrict.optProg.rodata = true :=
+  CertifiedElf.CertifiedImage.check
+    ⟨⟨_, evil_strict_assembly, evil_strict_readback⟩, _, evil_strict_serialized⟩
 
 /-- Independent kernel acceptance of all three strict validation stages. -/
 theorem evil_strict_checks :

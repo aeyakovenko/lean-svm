@@ -1,36 +1,9 @@
-import Examples.StrictFallibleReplay.Base
+import Examples.StrictFallibleReplay.PackedFallibleReadback
+import Examples.StrictFallibleReplay.PackedFallibleSerialized
 
 namespace Examples.StrictFallibleReplay
 
 open LeanSVM LeanSVM.Compiler LowerSource LowerCertificate LowerABIEndToEnd
-
-def zeroArgFallibleResult : Program × LowerEvidence := strict_fallible_fixture zeroArgFallibleEntry
-
-theorem zero_arg_fallible_accepted :
-    validateLowerProgramABI zeroArgFallibleResult.2.monoProg zeroArgFallibleResult.2.rodata
-      zeroArgFallibleResult.1 zeroArgFallibleResult.2.lowerCert = true := by decide +kernel
-
-theorem zero_arg_fallible_shape :
-    zeroArgFallibleResult.2.lowerCert.nodes.toList.any (fun n =>
-      n.rule == .helperCall && n.succs.length == 3) = true := by decide +kernel
-
-theorem packed_fallible_accepted :
-    validateLowerProgramABI packedFallibleResult.2.monoProg packedFallibleResult.2.rodata
-      packedFallibleResult.1 packedFallibleResult.2.lowerCert = true := by decide +kernel
-
-theorem packed_fallible_rules :
-    packedFallibleResult.2.lowerCert.nodes.toList.any (fun n =>
-      n.rule == .argPack && n.succs.length == 3) = true ∧
-      packedFallibleResult.2.lowerCert.nodes.toList.any (fun n => n.rule == .fallibleRet) = true := by decide +kernel
-
-def packedFallibleStrict : CertifiedCompileResult := strict_fixture packedFallibleEntry
-
-def packedFallibleBackend : StrictBackend := strict_backend_fixture packedFallibleEntry
-
-def packedFallibleAssembly : SBPF.AssembledText := strict_assembly_fixture packedFallibleEntry
-
-def packedFallibleStrictEvidence : LowerEvidence :=
-  packedFallibleStrict.lowerEvidence?.getD packedFallibleResult.2
 
 theorem packedFallible_strict_lower :
     validateLowerProgramABI packedFallibleStrictEvidence.monoProg packedFallibleStrictEvidence.rodata
@@ -49,21 +22,11 @@ theorem packedFallible_strict_assembly :
       packedFallibleStrict.optProg.rodata.size = .ok packedFallibleAssembly := by
   decide +kernel
 
-theorem packedFallible_strict_readback :
-    verifyCertifiedElfBytes packedFallibleStrict.elfBytes packedFallibleAssembly.bytes
-      packedFallibleStrict.optProg.rodata = .ok () := by
-  decide +kernel
-
-theorem packedFallible_strict_serialized :
-    SBPF.emitElf packedFallibleStrict.insns packedFallibleStrict.optProg.rodata =
-      .ok (packedFallibleStrict.elfBytes, packedFallibleAssembly) := by
-  decide +kernel
-
 theorem packedFallible_strict_image :
     CertifiedElf.checkElfImage packedFallibleStrict.elfBytes packedFallibleStrict.insns
-      packedFallibleStrict.optProg.rodata = true := by
-  simp only [CertifiedElf.checkElfImage, packedFallible_strict_assembly, packedFallible_strict_readback,
-    packedFallible_strict_serialized, beq_self_eq_true]
+      packedFallibleStrict.optProg.rodata = true :=
+  CertifiedElf.CertifiedImage.check
+    ⟨⟨_, packedFallible_strict_assembly, packedFallible_strict_readback⟩, _, packedFallible_strict_serialized⟩
 
 /-- Independent kernel acceptance of all three strict validation stages. -/
 theorem packedFallible_strict_checks :

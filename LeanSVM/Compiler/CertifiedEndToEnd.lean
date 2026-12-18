@@ -1,6 +1,6 @@
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Compiler.LowerScratchObs
-import LeanSVM.Compiler.LowerTraceSelfTest
+import LeanSVM.Compiler.CheckedCounter
 
 namespace LeanSVM.Compiler.CertifiedEndToEnd
 

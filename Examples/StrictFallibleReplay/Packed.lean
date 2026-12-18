@@ -72,9 +72,9 @@ theorem packed_strict_serialized :
   decide +kernel
 
 theorem packed_strict_image :
-    CertifiedElf.checkElfImage packedStrict.elfBytes packedStrict.insns packedStrict.optProg.rodata = true := by
-  simp only [CertifiedElf.checkElfImage, packed_strict_assembly, packed_strict_readback,
-    packed_strict_serialized, beq_self_eq_true]
+    CertifiedElf.checkElfImage packedStrict.elfBytes packedStrict.insns packedStrict.optProg.rodata = true :=
+  CertifiedElf.CertifiedImage.check
+    ⟨⟨_, packed_strict_assembly, packed_strict_readback⟩, _, packed_strict_serialized⟩
 
 /-- Independent kernel acceptance of all three strict validation stages. -/
 theorem packed_strict_checks :
