@@ -1,3 +1,4 @@
+import LeanSVM.Verify.SlotFrameAuto
 import LeanSVM.Compiler.SourceSimulation
 import LeanSVM.Verify.ConstructiveExitAuto
 import LeanSVM.Verify.TxForward
@@ -201,6 +202,27 @@ theorem Funded.existing (live : Funded c ms) : ExistingFunded c ms := by
 theorem ExistingFunded.nil (chain : Chain) : ExistingFunded chain [] :=
   fun _ h => Bool.noConfusion h
 
+variable {n : Nat}
+
+/-- A native SPL token balance excludes the rent reserve. This leaves a positive lamport balance
+    even if the entire token balance is withdrawn. -/
+structure TransferFunds (chain : Chain) (metas : List TxAccMeta) : Prop where
+  existing : ExistingFunded chain metas
+  reserve : ∀ k, metaIsWritable metas k = true → ∀ a, chain.accts k = some a →
+    a.owner = splTokenProgId → a.data.size = 165 → a.splIsNative ≠ 0 → a.splAmount < a.lamports
+
+theorem ExistingFunded.slot (live : ExistingFunded c ms) {b : TxSlotBundle c ms sg ix pid n}
+    {i : Fin n} {a : ChainAcct} (wr : metaIsWritable ms (b.key i) = true) (h : c.accts (b.key i) = some a) :
+    (b.acct i).lamports ≠ 0 := by
+  have eq : b.acct i = a := AgaveAuto.acctOrEmpty_eq_of_lookup h
+  exact eq.symm ▸ live _ wr a h
+
+theorem slotLamports {b : TxSlotBundle c ms sg ix pid n} {i : Fin n} (nd : b.nonDup i = true)
+    {t : SvmState} {dirty : List Nat} (pre : MemStackOr b.sPre t (b.inDirtyDataSlots dirty)) :
+    t.readU64 (b.slotPtr i.val + ABI.accLamportsOffset) = (b.acct i).lamports := by
+  have valid := FrameAuto.slot_spanValid (SlotFrameAuto.slotPrefix nd (w := 88) (by decide)) nd
+  have hdr := b.hdr_unchanged_of_inDirtyDataSlots pre nd
+  exact (hdr.readU64 valid (by decide)).symm.trans (b.slot_info nd).2.2.2.2.2.1
 end Funded
 end LeanSVM.Verify.ExitViewAuto
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.ExitViewAuto."
