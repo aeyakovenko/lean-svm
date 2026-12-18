@@ -1,5 +1,5 @@
 import LeanSVM.Verify.HandlerContract
-import LeanSVM.Verify.TxCommitFrame
+import LeanSVM.Verify.TxForward
 
 /-! Byte-exact validation of a field store in a serialized transaction. -/
 namespace LeanSVM.Verify.HandlerContract
@@ -250,6 +250,19 @@ theorem encode_words {st : SvmState} {fields : Words}
   intro j hj
   rw [readByteArray_size] at hj
   rw [byteArrayRead_readByteArray _ _ _ _ hj, byteArrayRead_readByteArray _ _ _ _ hj, done]
+
+open TxForward
+
+/-- Verify a list of field writes during forward execution. The execution certificate
+    supplies the frame for every other slot. The handler may also establish a typed view. -/
+theorem execute_words {m : SolanaM Unit} {Q : SvmState → Prop} {fields : Words}
+    (slots : ∀ j, b.nonDup j = true) (fits : Fits (b.acct i).data.size fields)
+    (run : TxExecution (dirtyData b [i]) m b.sPre fun _ t => Q t ∧
+      ∃ w, MemStackOr b.sPre w (fun _ => False) ∧ t.mem = (writeWords (b.dataPtr i) w fields).mem) :
+    TxExecution (dirtyData b [i]) m b.sPre fun _ t =>
+      Q t ∧ Encodes c s ((words (b.key i) fields).apply c.acctOrEmpty) t := by
+  obtain ⟨u, t, cert, view, _, pre, writes⟩ := run
+  exact ⟨u, t, cert, view, encode_words slots fits pre cert.mem writes⟩
 
 end Contract
 end LeanSVM.Verify.HandlerContract
