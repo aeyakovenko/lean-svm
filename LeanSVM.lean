@@ -51,6 +51,7 @@ import LeanSVM.Compiler.RuntimeHostSafety
 import LeanSVM.Compiler.MachineReplay
 import LeanSVM.Compiler.SpillTransfer
 import LeanSVM.Compiler.SpillReachability
+import LeanSVM.Compiler.ReplayLayout
 import LeanSVM.Compiler.ElfReplay
 import LeanSVM.Compiler.CertificateReify
 import LeanSVM.Compiler.CertificateExport
