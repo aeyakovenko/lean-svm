@@ -400,5 +400,26 @@ theorem fullCursorReplay_chain_commit (cert : FullCursorReplayCertificate) (disp
     fullCursorReplay_chain_step cert c progId dispatch hSource hIn hc hSrc hOk hFit
   exact ⟨a, z, ⟨hBytes, hSzE, hSha, hBind, hHalts, hRc, hNoTrap, hDet⟩, hSzE.trans hSz, hSha.trans hHex, hCommit⟩
 
+/-- Specialize a cursor target once. The dispatcher must reduce to this exact row table.
+    A dense upper bound is optional because some programs have reserved interior opcodes. -/
+scoped syntax "checked_dispatch " ident " for " ident " with " ident " else " ident
+    " cursor_replay " ident " at " ident ident (" reject_from " num " as " ident)? : command
+macro_rules
+| `(checked_dispatch $eq for $program with $rows else $bad
+     cursor_replay $replay at $sz $digest $[reject_from $bound as $reject]?) => do
+  let route ← `(theorem $eq : Dispatches $program $rows $bad := @dispatchRows_eq $rows $bad)
+  let commit ← `(theorem $replay (cert : FullCursorReplayCertificate) :
+    CursorReplayChainCommit cert $program $sz $digest := fullCursorReplay_chain_commit cert _)
+  if let (some n, some name) := (bound, reject) then
+    let err ← `(theorem $name (art : CheckedArtifact $sz $digest) : RejectsFrom art $program $bad $n :=
+      Dispatches.rejectsFrom $eq (by decide) (by decide))
+    return Lean.mkNullNode #[route, commit, err]
+  return Lean.mkNullNode #[route, commit]
+
+/-- Chain two successful runs when the second instruction ignores the first result. -/
+theorem seq_ok {α β : Type} {m : SolanaM α} {f : SolanaM β} {v : α} {r : β} {s u t : SvmState}
+    (h : m s = .ok v u) (next : f u = .ok r t) : (m >>= fun _ => f) s = .ok r t :=
+  (bind_ok (f := fun _ => f) h).trans next
+
 end LeanSVM.Verify.CheckedDispatch
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CheckedDispatch."
