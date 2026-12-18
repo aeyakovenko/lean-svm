@@ -686,7 +686,8 @@ theorem systemTransfer_ok
     s'.readU64 (fromAcc + ABI.accLamportsOffset) = s.readU64 (fromAcc + ABI.accLamportsOffset) - lamports ∧
     s'.readU64 (toAcc + ABI.accLamportsOffset) = s.readU64 (toAcc + ABI.accLamportsOffset) + lamports ∧
     MemStackOr s s' (fun x =>
-      inSpan (fromAcc + ABI.accLamportsOffset) 8 x ∨ inSpan (toAcc + ABI.accLamportsOffset) 8 x) := by
+      inSpan (fromAcc + ABI.accLamportsOffset) 8 x ∨ inSpan (toAcc + ABI.accLamportsOffset) 8 x) ∧
+    s.readU64 (fromAcc + ABI.accDataLenOffset) = 0 := by
   unfold CPI.systemTransfer at hOk
   rcases (bind_ok_iff ..).mp hOk with ⟨b, sA, hAlloc, hOk⟩
   have ⟨hB, hBHi, hsA⟩ := stackAlloc_ok' (n := 200) (by decide) hSpLo hAlloc
@@ -925,7 +926,7 @@ theorem systemTransfer_ok
     rcases defaultCpiHandler_systemTransfer_frame_ok sPrep.mem proposedMem inv _ _ []
         hProgSys (by rw [hInvDL]; decide) (by rw [hInvDP]; exact hOp2) hInvRes
         hDisj hFLamNW hTLamNW hDefOk with
-      ⟨hCS0, hCW0, hCW1, _, hOwn0, hBalLe, hNoOv, hFromPost, hToPost, hFr⟩
+      ⟨hCS0, hCW0, hCW1, hDL, hOwn0, hBalLe, hNoOv, hFromPost, hToPost, hFr⟩
     rw [hInvDP, hAmt] at hBalLe hNoOv hFromPost hToPost
     have hFLamPre : memReadU64 sPrep.mem (fromAcc + ABI.accLamportsOffset) = s.readU64 (fromAcc + ABI.accLamportsOffset) := by
       rw [memReadU64_eq_readU64]
@@ -1053,7 +1054,7 @@ theorem systemTransfer_ok
       · rw [hFr x (fun hor => hx (Or.inr hor))]; exact hAbvSt x hSt
       · exact hAbvSt x hSt
     exact ⟨hSp'.trans (hPrepSp.trans hB), hH'.trans (hPrepHand.trans hHand.symm), hC'.trans hPrepCaller,
-      hSl'.trans hPrepSlot, hSig0, hWrt0, hWrt1, hBalLe, hNoOv, hFromPost', hToPost', hMemStack⟩
+      hSl'.trans hPrepSlot, hSig0, hWrt0, hWrt1, hBalLe, hNoOv, hFromPost', hToPost', hMemStack, hDL⟩
   · simp [hRc, SolanaM.fail] at hReq
 
 /-- **Pointer-Disjoint `CPI.systemTransfer` Struct Preservation (`systemTransfer_preserves_struct`)**. -/
@@ -1076,7 +1077,7 @@ theorem systemTransfer_preserves_struct
     s'.stackSp = s.stackSp - 200 ∧ s'.cpiHandler = s.cpiHandler ∧
     s'.callerProgramId = s.callerProgramId ∧ s'.slot = s.slot := by
   rcases systemTransfer_ok hPol hHand hSpLo hSpHi hSysLo hSysNW hSysId hFromLo hFromNW hToLo hToNW hDisj hDistinct hOk with
-    ⟨hSp, hH, hC, hSl, _, _, _, _, _, _, _, hMem⟩
+    ⟨hSp, hH, hC, hSl, _, _, _, _, _, _, _, hMem, _⟩
   refine ⟨hMem.accMemUnchanged hv ?_, hSp, hH, hC, hSl⟩
   rintro x hx (hf | ht)
   · exact not_inSpan_of_spansDisjoint (spansDisjoint_symm hDisjFrom) hx hf
