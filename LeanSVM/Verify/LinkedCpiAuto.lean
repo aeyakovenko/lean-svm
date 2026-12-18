@@ -381,28 +381,12 @@ theorem subU64At (ptr off delta : UInt64) (errCode : UInt64 := Err.arithmeticOve
   bind (checkedSub64 _ delta errCode) fun _ =>
   bind (storeU64 ptr off _) fun _ => pure _
 
-private theorem bool_rec_swapCpiFree {P : Prop} {b : Bool} (hRefl : b.Reflects P)
-    (fFalse : Bool.Reflects false P → SolanaM Unit)
-    (fTrue : Bool.Reflects true P → SolanaM Unit)
-    (hF : ∀ h, SwapCpiFree (fFalse h)) (hT : ∀ h, SwapCpiFree (fTrue h)) :
-    SwapCpiFree (Bool.rec (motive := fun x => x.Reflects P → SolanaM Unit) fFalse fTrue b hRefl) := by
-  cases b with
-  | false => exact hF hRefl
-  | true => exact hT hRefl
-
 theorem mulDiv64 (a b denom : UInt64) : SwapCpiFree (Math.mulDiv64 a b denom) := by
-  unfold Math.mulDiv64
-  refine bind (require _ _) fun _ =>
-    cond _ (fun _ => pure _) fun _ =>
-    ite _ (fun _ => pure _) fun _ =>
-    bind (stackAlloc 8) fun outBuf =>
-    bind ?_ fun _ => rawLoadU64 outBuf
-  conv =>
-    arg 1
-    whnf
-  exact bool_rec_swapCpiFree _ _ _
-    (fun _ => bind (require _ _) (fun _ => rawStoreU64 outBuf _))
-    (fun _ => rawStoreU64 outBuf _)
+  intro hCpi linked s
+  rw [Math.mulDiv64_eval, Math.mulDiv64_eval]
+  by_cases h : denom ≠ 0 ∧ a.toNat * b.toNat / denom.toNat < 2 ^ 64
+  · rw [ite_eq_left h, ite_eq_left h]
+  · rw [ite_eq_right h, ite_eq_right h]
 
 theorem mulDiv64Ceil (a b denom : UInt64) : SwapCpiFree (Math.mulDiv64Ceil a b denom) := by
   unfold Math.mulDiv64Ceil

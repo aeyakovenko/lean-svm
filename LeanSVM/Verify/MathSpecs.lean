@@ -254,15 +254,6 @@ theorem StackStep.of_mulDiv {s s' : SvmState} (hSp : StackRoom s 8)
     have hS := u64_sub_toNat_noWrap (a := s.stackSp) (b := 8) (by rw [h8]; exact hSp.1)
     unfold StackStep; rw [hSub, hS, h8]; exact ⟨Nat.le_refl _, Nat.sub_le _ _⟩
 
-private theorem bool_rec_split {P : Prop} {α : Type}
-    (f : Bool.Reflects false P → α) (t : Bool.Reflects true P → α)
-    (b : Bool) (hb : b.Reflects P) (Q : α → Prop)
-    (hf : ∀ h, Q (f h)) (ht : ∀ h, Q (t h)) :
-    Q (Bool.rec (motive := fun x => x.Reflects P → α) f t b hb) := by
-  cases b
-  · exact hf hb
-  · exact ht hb
-
 private theorem writeU64_meta_eq (s : SvmState) (addr v : UInt64) :
     (s.writeU64 addr v).stackSp = s.stackSp ∧
     (s.writeU64 addr v).slot = s.slot ∧
@@ -275,51 +266,17 @@ private theorem writeU64_meta_eq (s : SvmState) (addr v : UInt64) :
     (s.writeU64 addr v).cpiHandler = s.cpiHandler :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- **Exact Post-State Characterization of `Math.mulDiv64`**:
-    On success, `Math.mulDiv64` either leaves `SvmState` unchanged (fast path) or allocates
-    8 stack bytes and writes `q` into `s.stackSp - 8` (128-bit slow path), altering nothing else. -/
+/-- Compatibility with the original state bound. Both paths now leave the entire state unchanged. -/
 theorem mulDiv64_state_eq (a b denom q : UInt64) (s s' : SvmState)
     (h : Math.mulDiv64 a b denom s = .ok q s') :
     s' = s ∨ s' = { s with stackSp := s.stackSp - 8 }.writeU64 (s.stackSp - 8) q := by
-  unfold Math.mulDiv64 at h
-  by_cases hd : (denom != 0) = true
-  · simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require, hd, ↓reduceIte, SolanaM.pure] at h
-    by_cases hz : (a == 0 || b == 0) = true
-    · simp only [hz, ↓reduceIte] at h; cases h; exact Or.inl rfl
-    · simp only [hz, Bool.false_eq_true, ↓reduceIte] at h
-      by_cases hsm : (a ||| b) ≤ 0xFFFFFFFF
-      · simp only [hsm, ↓reduceIte] at h; cases h; exact Or.inl rfl
-      · simp only [hsm, ↓reduceIte] at h
-        have hAlign : ((8 + 7 : UInt64) &&& 0xFFFFFFFFFFFFFFF8) = 8 := by decide
-        unfold stackAlloc rawStackAlloc rawLoadU64 at h
-        dsimp only [SolanaM.bind] at h; rw [hAlign] at h
-        split at h
-        · rename_i u st heq
-          conv at heq => lhs; whnf
-          cases h; right; revert heq
-          refine bool_rec_split (α := SolanaM Unit)
-            (Q := fun m => m { s with stackSp := s.stackSp - 8 } = SvmStep.ok u s' →
-              s' = { s with stackSp := s.stackSp - 8 }.writeU64 (s.stackSp - 8) (s'.readU64 (s.stackSp - 8)))
-            _ _ _ _ ?_ ?_
-          · intro _ heq
-            simp only [Bind.bind, SolanaM.bind, SolanaM.require] at heq
-            split at heq
-            · rename_i u1 st1 hreq
-              split at hreq
-              · cases hreq; cases heq; rw [SvmState.readU64_writeU64_same]
-              · cases hreq
-            · cases heq
-          · intro _ heq; cases heq; rw [SvmState.readU64_writeU64_same]
-        · cases h
-  · simp only [Bind.bind, SolanaM.bind, SolanaM.require, hd, Bool.false_eq_true, ↓reduceIte, SolanaM.fail] at h
-    cases h
+  exact Or.inl ((Math.mulDiv64_ok_iff ..).mp h).2.2
 
 theorem mulDiv64_preservesMeta (a b denom : UInt64) :
     PreservesMeta (Math.mulDiv64 a b denom) := by
   intro s q s' h
-  rcases mulDiv64_state_eq a b denom q s s' h with rfl | rfl
-  · exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · exact (writeU64_meta_eq { s with stackSp := s.stackSp - 8 } (s.stackSp - 8) q).2
+  rw [((Math.mulDiv64_ok_iff ..).mp h).2.2]
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem mulDiv64Ceil_preservesMeta (a b denom : UInt64) :
     PreservesMeta (Math.mulDiv64Ceil a b denom) := by
@@ -346,46 +303,15 @@ theorem mulDiv64Ceil_preservesMeta (a b denom : UInt64) :
   · simp only [Bind.bind, SolanaM.bind, SolanaM.require, hd, Bool.false_eq_true, ↓reduceIte, SolanaM.fail] at h
     cases h
 
-private theorem writeU8_pointwise (s1 s2 : SvmState) (p x : UInt64) (v : UInt8)
-    (h : s1.mem x = s2.mem x) : (s1.writeU8 p v).mem x = (s2.writeU8 p v).mem x := by
-  unfold SvmState.writeU8; dsimp only; by_cases hxp : x == p <;> simp [hxp, h]
-
-private theorem writeU16_pointwise (s1 s2 : SvmState) (p x : UInt64) (v : UInt16)
-    (h : s1.mem x = s2.mem x) : (s1.writeU16 p v).mem x = (s2.writeU16 p v).mem x :=
-  writeU8_pointwise _ _ _ _ _ (writeU8_pointwise s1 s2 p x _ h)
-
-private theorem writeU32_pointwise (s1 s2 : SvmState) (p x : UInt64) (v : UInt32)
-    (h : s1.mem x = s2.mem x) : (s1.writeU32 p v).mem x = (s2.writeU32 p v).mem x :=
-  writeU16_pointwise _ _ _ _ _ (writeU16_pointwise s1 s2 p x _ h)
-
-private theorem writeU64_pointwise (s1 s2 : SvmState) (p x v : UInt64)
-    (h : s1.mem x = s2.mem x) : (s1.writeU64 p v).mem x = (s2.writeU64 p v).mem x :=
-  writeU32_pointwise _ _ _ _ _ (writeU32_pointwise s1 s2 p x _ h)
-
-private theorem storeLoadU64_readsWithin_empty (p v : UInt64) :
-    ReadsWithin (fun _ => False) (rawStoreU64 p v >>= fun _ => rawLoadU64 p) := by
-  intro s1 s2 hag
-  dsimp only [Bind.bind, SolanaM.bind, rawStoreU64, rawLoadU64]
-  rw [SvmState.readU64_writeU64_same, SvmState.readU64_writeU64_same]
-  exact ⟨rfl, hag.writeU64 p v, fun x hx => writeU64_pointwise s1 s2 p x v hx⟩
-
 /-- **Non-Interference**: `Math.mulDiv64` never depends on any pre-existing byte in `s.mem`. -/
 theorem mulDiv64_readsWithin_empty (a b denom : UInt64) :
     ReadsWithin (fun _ => False) (Math.mulDiv64 a b denom) := by
-  unfold Math.mulDiv64
-  refine ReadsWithin.bind (ReadsWithin.require _ _ _) fun _ =>
-    ReadsWithin.cond _ (fun _ => ReadsWithin.pure _ _) fun _ =>
-    ReadsWithin.ite _ (fun _ => ReadsWithin.pure _ _) fun _ =>
-    ReadsWithin.bind (ReadsWithin.stackAlloc 8) fun outBuf => ?_
-  conv => arg 2; arg 1; whnf
-  refine bool_rec_split (α := SolanaM Unit)
-    (Q := fun m => ReadsWithin (fun _ => False) (m >>= fun _ => rawLoadU64 outBuf))
-    _ _ _ _ ?_ ?_
-  · intro _
-    rw [LawfulMonad.bind_assoc]
-    exact ReadsWithin.bind (ReadsWithin.require _ _ _) fun _ => storeLoadU64_readsWithin_empty outBuf _
-  · intro _
-    exact storeLoadU64_readsWithin_empty outBuf _
+  intro s t hag
+  rw [Math.mulDiv64_eval, Math.mulDiv64_eval]
+  by_cases h : denom ≠ 0 ∧ a.toNat * b.toNat / denom.toNat < 2 ^ 64
+  · rw [ite_eq_left h, ite_eq_left h]
+    exact ⟨rfl, hag, fun _ hx => hx⟩
+  · rw [ite_eq_right h, ite_eq_right h]
 
 /-- **Non-Interference**: `Math.mulDiv64Ceil` never depends on any pre-existing byte in `s.mem`. -/
 theorem mulDiv64Ceil_readsWithin_empty (a b denom : UInt64) :
@@ -428,19 +354,9 @@ theorem mulDiv64_full_spec (a b denom q : UInt64) (s s' : SvmState)
 
 /-- Fast-path purity: when `a = 0`, `b = 0`, or `(a ||| b) ≤ 0xFFFFFFFF`, `s' = s`. -/
 theorem mulDiv64_fast_preserves_state (a b denom q : UInt64) (s s' : SvmState)
-    (hFast : a = 0 ∨ b = 0 ∨ (a ||| b) ≤ 0xFFFFFFFF)
+    (_hFast : a = 0 ∨ b = 0 ∨ (a ||| b) ≤ 0xFFFFFFFF)
     (hOk : Math.mulDiv64 a b denom s = .ok q s') : s' = s := by
-  unfold Math.mulDiv64 at hOk
-  by_cases hd : (denom != 0) = true
-  · simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require, hd, ↓reduceIte, SolanaM.pure] at hOk
-    rcases hFast with rfl | rfl | hSm
-    · simp only [beq_self_eq_true, Bool.true_or, ↓reduceIte] at hOk; cases hOk; rfl
-    · simp only [beq_self_eq_true, Bool.or_true, ↓reduceIte] at hOk; cases hOk; rfl
-    · by_cases hz : (a == 0 || b == 0) = true
-      · simp only [hz, ↓reduceIte] at hOk; cases hOk; rfl
-      · simp only [hz, Bool.false_eq_true, hSm, ↓reduceIte] at hOk; cases hOk; rfl
-  · simp only [Bind.bind, SolanaM.bind, SolanaM.require, hd, Bool.false_eq_true, ↓reduceIte, SolanaM.fail] at hOk
-    cases hOk
+  exact ((Math.mulDiv64_ok_iff ..).mp hOk).2.2
 
 /-- **Compiled `Math.mulDiv64Ceil` Master Spec**: exact ceiling value, rational sandwich,
     strict anti-dust positivity (`1 ≤ q` for positive inputs), `StackStep 8`, zero writes

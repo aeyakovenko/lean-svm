@@ -58,9 +58,7 @@ namespace LeanSVM.Math
   let (q0, _) := div128Digit r1 un0 vn vn1 vn0
   (q1 <<< 32) ||| q0
 
-/-- Outlined 128-bit slow path for `mulDiv64`: writes quotient to `outPtr` or fails with overflow.
-    Compiled ONCE per binary (shared across all `mulDiv64` call sites!). -/
-@[noinline] private def mulDiv128Slow (a b denom outPtr : UInt64) : SolanaM Unit := do
+@[inline] private def mul128Parts (a b : UInt64) : UInt64 × UInt64 :=
   let mask32 : UInt64 := 0xFFFFFFFF
   let aLo := a &&& mask32
   let aHi := a >>> 32
@@ -76,11 +74,17 @@ namespace LeanSVM.Math
   let lo := (p0 &&& mask32) ||| (mid <<< 32)
   let hi := p3 + (p1 >>> 32) + (p2 >>> 32) + (mid >>> 32)
 
+  (hi, lo)
+
+/-- Return the full-width quotient through the helper ABI. This keeps arithmetic pure with
+    respect to the source stack cursor, even on repeated calls from different frames. -/
+@[noinline] private def mulDiv128Slow (a b denom : UInt64) : SolanaM UInt64 := do
+  let (hi, lo) := mul128Parts a b
   if hi == 0 then
-    rawStoreU64 outPtr (lo / denom)
+    return lo / denom
   else
     SolanaM.require (hi < denom) Err.arithmeticOverflow
-    rawStoreU64 outPtr (div128 hi lo denom)
+    return div128 hi lo denom
 
 /-- Exact overflow-free `⌊(a * b) / denom⌋` using full 128-bit intermediate precision!
     - Fast path (`(a ||| b) <= 0xFFFFFFFF`): single `mul64` + `div64`!
@@ -93,9 +97,7 @@ def mulDiv64 (a b denom : UInt64) : SolanaM UInt64 := do
   if (a ||| b) <= 0xFFFFFFFF then
     return (a * b) / denom
   else
-    let outBuf ← stackAlloc 8
-    mulDiv128Slow a b denom outBuf
-    rawLoadU64 outBuf
+    mulDiv128Slow a b denom
 
 /-- Ceiling division version `⌈(a * b) / denom⌉` (useful for protocol-favorable rounding). -/
 def mulDiv64Ceil (a b denom : UInt64) : SolanaM UInt64 := do
@@ -272,20 +274,8 @@ private theorem u64_or_le_u32_right (a b : UInt64) (h : (a ||| b) ≤ 0xFFFFFFFF
   exact u64_or_le_u32_left b a (by rwa [hcomm])
 
 private theorem mul128_split_exact (a b : UInt64) :
-    let mask32 : UInt64 := 0xFFFFFFFF
-    let aLo := a &&& mask32
-    let aHi := a >>> 32
-    let bLo := b &&& mask32
-    let bHi := b >>> 32
-    let p0 := aLo * bLo
-    let p1 := aLo * bHi
-    let p2 := aHi * bLo
-    let p3 := aHi * bHi
-    let mid := (p0 >>> 32) + (p1 &&& mask32) + (p2 &&& mask32)
-    let lo := (p0 &&& mask32) ||| (mid <<< 32)
-    let hi := p3 + (p1 >>> 32) + (p2 >>> 32) + (mid >>> 32)
-    hi.toNat * 18446744073709551616 + lo.toNat = a.toNat * b.toNat := by
-  dsimp only
+    (mul128Parts a b).1.toNat * 2 ^ 64 + (mul128Parts a b).2.toNat = a.toNat * b.toNat := by
+  dsimp only [mul128Parts]
   let mask32 : UInt64 := 0xFFFFFFFF
   have haLo : (a &&& mask32).toNat = a.toNat % 2 ^ 32 := u64_and_mask32_toNat a
   have haHi : (a >>> 32).toNat = a.toNat / 2 ^ 32 := u64_rsh32_toNat a
@@ -903,6 +893,70 @@ theorem div128_boundary_witnesses :
     div128 0x8000000000000000 0 0x8000000000000001 = 0xFFFFFFFFFFFFFFFE := by
   decide
 
+/-- Exact quotient and full state for both arithmetic paths, including failures. -/
+theorem mulDiv64_eval (a b d : UInt64) (s : SvmState) :
+    mulDiv64 a b d s = if d ≠ 0 ∧ a.toNat * b.toNat / d.toNat < 2 ^ 64 then
+      .ok (UInt64.ofNat (a.toNat * b.toNat / d.toNat)) s else .err Err.arithmeticOverflow s := by
+  by_cases hd : d = 0
+  · simp [hd, mulDiv64, SolanaM.require, Bind.bind, SolanaM.bind, SolanaM.fail]
+  have hp : 0 < d.toNat := Nat.pos_of_ne_zero fun h => hd (UInt64.toNat_inj.mp h)
+  have ok (q : UInt64) (hq : q.toNat = a.toNat * b.toNat / d.toNat) :
+      SvmStep.ok q s = if a.toNat * b.toNat / d.toNat < 2 ^ 64 then
+        .ok (UInt64.ofNat (a.toNat * b.toNat / d.toNat)) s else .err Err.arithmeticOverflow s := by
+    rw [← hq, ite_eq_left q.toNat_lt, UInt64.ofNat_toNat]
+  simp only [mulDiv64, SolanaM.require, Bind.bind, SolanaM.bind, SolanaM.pure, Pure.pure,
+    bne_iff_ne.mpr hd, Ne, hd, not_false_eq_true, true_and, ↓reduceIte]
+  split
+  · apply ok
+    rename_i hz
+    simp only [Bool.or_eq_true, beq_iff_eq] at hz
+    rcases hz with rfl | rfl
+    all_goals simp
+  split
+  · rename_i hsm
+    have small (x : UInt64) (hx : x ≤ 0xFFFFFFFF) : x.toNat < 2 ^ 32 :=
+      Nat.lt_of_le_of_lt (UInt64.le_iff_toNat_le.mp hx) (by decide)
+    have ha := small a (u64_or_le_u32_left a b hsm)
+    have hb := small b (u64_or_le_u32_right a b hsm)
+    apply ok
+    rw [UInt64.toNat_div, UInt64.toNat_mul, Nat.mod_eq_of_lt (mul_lt_2p64_of_lt_2p32 ha hb)]
+  have hexact := mul128_split_exact a b
+  unfold mulDiv128Slow
+  obtain ⟨hi, lo, hprod⟩ : ∃ x y, mul128Parts a b = (x, y) := ⟨_, _, rfl⟩
+  rw [hprod] at hexact ⊢
+  dsimp only at hexact ⊢
+  split
+  · rename_i hzero
+    rw [beq_iff_eq.mp hzero] at hexact
+    simp only [UInt64.toNat_zero, Nat.zero_mul, Nat.zero_add] at hexact
+    apply ok
+    rw [UInt64.toNat_div, hexact]
+  by_cases hlt : hi < d
+  · simp only [SolanaM.require, Bind.bind, SolanaM.bind, SolanaM.pure, Pure.pure, hlt, decide_true, ↓reduceIte]
+    apply ok
+    rw [div128_exact hi lo d (UInt64.lt_iff_toNat_lt.mp hlt), hexact]
+  · have hge := Nat.mul_le_mul_right (2 ^ 64) (Nat.le_of_not_gt (mt UInt64.lt_iff_toNat_lt.mpr hlt))
+    have hover : 2 ^ 64 ≤ a.toNat * b.toNat / d.toNat := by
+      apply (Nat.le_div_iff_mul_le hp).mpr
+      rw [Nat.mul_comm, ← hexact]
+      exact Nat.le_trans hge (Nat.le_add_right _ _)
+    simp only [SolanaM.require, Bind.bind, SolanaM.bind, SolanaM.fail, hlt, decide_false, Bool.false_eq_true,
+      Nat.not_lt.mpr hover, ↓reduceIte]
+
+theorem mulDiv64_ok_iff (a b d q : UInt64) (s t : SvmState) :
+    mulDiv64 a b d s = .ok q t ↔ 0 < d.toNat ∧ q.toNat = a.toNat * b.toNat / d.toNat ∧ t = s := by
+  rw [mulDiv64_eval]
+  split
+  · rename_i h
+    have hp : 0 < d.toNat := Nat.pos_of_ne_zero fun he => h.1 (UInt64.toNat_inj.mp he)
+    simp [hp, ← UInt64.toNat_inj, Nat.mod_eq_of_lt h.2, eq_comm]
+  · rename_i h
+    constructor
+    · intro he
+      cases he
+    · rintro ⟨hp, hq, _⟩
+      exact False.elim (h ⟨fun hd => by simp [hd] at hp, hq ▸ q.toNat_lt⟩)
+
 /-- **THEOREM (`LeanSVM.Math.mulDiv64` Exact 128-Bit Floor Division & Memory Frame)**:
     Whenever `mulDiv64 a b denom s = .ok q s'` (on EITHER the 64-bit fast path OR the full
     128-bit `mulDiv128Slow` path):
@@ -916,109 +970,8 @@ theorem mulDiv64_ok_spec (a b denom q : UInt64) (s s' : SvmState)
     q.toNat = (a.toNat * b.toNat) / denom.toNat ∧
     (s'.stackSp = s.stackSp ∨ s'.stackSp = s.stackSp - 8) ∧
     (∀ x : UInt64, (x < s.stackSp - 8 ∨ s.stackSp ≤ x) → s'.mem x = s.mem x) := by
-  unfold mulDiv64 at h
-  simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require] at h
-  by_cases hd : (denom != 0) = true
-  · rw [ite_eq_left_of_eq_true _ _ (eq_true hd)] at h
-    dsimp only [SolanaM.pure] at h
-    have hdPos : 0 < denom.toNat := by
-      have hne : denom ≠ 0 := bne_iff_ne.mp hd
-      have hne0 : denom.toNat ≠ 0 := fun hz => hne (UInt64.toNat_inj.mp hz)
-      omega
-    by_cases hz : (a == 0 || b == 0) = true
-    · rw [ite_eq_left_of_eq_true _ _ (eq_true hz)] at h
-      cases h
-      simp only [Bool.or_eq_true, beq_iff_eq] at hz
-      refine ⟨hdPos, ?_, Or.inl rfl, fun _ _ => rfl⟩
-      rcases hz with rfl | rfl <;> simp
-    · rw [ite_eq_right_of_eq_false _ _ (eq_false hz)] at h
-      by_cases hsm : (a ||| b) ≤ 0xFFFFFFFF
-      · rw [ite_eq_left_of_eq_true _ _ (eq_true hsm)] at h
-        cases h
-        have haLe : a ≤ 0xFFFFFFFF := u64_or_le_u32_left a b hsm
-        have hbLe : b ≤ 0xFFFFFFFF := u64_or_le_u32_right a b hsm
-        have ha32 : a.toNat < 2 ^ 32 := by
-          have := UInt64.le_iff_toNat_le.mp haLe
-          have : (0xFFFFFFFF : UInt64).toNat = 2 ^ 32 - 1 := by decide
-          omega
-        have hb32 : b.toNat < 2 ^ 32 := by
-          have := UInt64.le_iff_toNat_le.mp hbLe
-          have : (0xFFFFFFFF : UInt64).toNat = 2 ^ 32 - 1 := by decide
-          omega
-        have hmul : (a * b).toNat = a.toNat * b.toNat := by
-          rw [UInt64.toNat_mul, Nat.mod_eq_of_lt (mul_lt_2p64_of_lt_2p32 ha32 hb32)]
-        refine ⟨hdPos, ?_, Or.inl rfl, fun _ _ => rfl⟩
-        rw [UInt64.toNat_div, hmul]
-      · rw [ite_eq_right_of_eq_false _ _ (eq_false hsm)] at h
-        unfold stackAlloc rawStackAlloc mulDiv128Slow rawStoreU64 rawLoadU64 at h
-        simp only [Bind.bind, SolanaM.require] at h
-        dsimp only [SolanaM.bind, SolanaM.pure] at h
-        have halign : ((8 + 7 : UInt64) &&& 0xFFFFFFFFFFFFFFF8) = 8 := by decide
-        rw [halign] at h
-        have hsplit := mul128_split_exact a b
-        dsimp only at hsplit
-        let mask32 : UInt64 := 0xFFFFFFFF
-        let hi : UInt64 := (a >>> 32) * (b >>> 32) +
-          (((a &&& mask32) * (b >>> 32)) >>> 32) +
-          (((a >>> 32) * (b &&& mask32)) >>> 32) +
-          ((((((a &&& mask32) * (b &&& mask32)) >>> 32) +
-            (((a &&& mask32) * (b >>> 32)) &&& mask32) +
-            (((a >>> 32) * (b &&& mask32)) &&& mask32))) >>> 32)
-        let lo : UInt64 := (((a &&& mask32) * (b &&& mask32)) &&& mask32) |||
-          (((((a &&& mask32) * (b &&& mask32)) >>> 32) +
-            (((a &&& mask32) * (b >>> 32)) &&& mask32) +
-            (((a >>> 32) * (b &&& mask32)) &&& mask32)) <<< 32)
-        have hsp_sub : (s.stackSp - 8).toNat = s.stackSp.toNat - 8 := by
-          rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (show (8 : UInt64).toNat ≤ s.stackSp.toNat from hsp))]; rfl
-        have hsp_le : s.stackSp - 8 ≤ 0xFFFFFFFFFFFFFFF7 := by
-          apply UInt64.le_iff_toNat_le.mpr
-          rw [hsp_sub]
-          have : s.stackSp.toNat < 2 ^ 64 := s.stackSp.toNat_lt
-          have : (0xFFFFFFFFFFFFFFF7 : UInt64).toNat = 2 ^ 64 - 9 := by decide
-          omega
-        have hsp_add : (s.stackSp - 8) + 8 = s.stackSp := by
-          apply UInt64.toBitVec_inj.mp; exact BitVec.sub_add_cancel s.stackSp.toBitVec (8 : UInt64).toBitVec
-        by_cases hhi0 : (hi == 0) = true
-        · have hhi0' := hhi0
-          dsimp only [hi, mask32] at hhi0'
-          rw [ite_eq_left_of_eq_true _ _ (eq_true hhi0')] at h
-          cases h
-          have hhiZero : hi.toNat = 0 := congrArg UInt64.toNat (beq_iff_eq.mp hhi0)
-          change hi.toNat * 18446744073709551616 + lo.toNat = a.toNat * b.toNat at hsplit
-          rw [hhiZero] at hsplit; simp only [Nat.zero_mul, Nat.zero_add] at hsplit
-          refine ⟨hdPos, ?_, Or.inr rfl, ?_⟩
-          · rw [SvmState.readU64_writeU64_same, UInt64.toNat_div]
-            exact congrArg (· / denom.toNat) hsplit
-          · intro x hx
-            have hx' : x < s.stackSp - 8 ∨ (s.stackSp - 8) + 8 ≤ x := by rwa [hsp_add]
-            exact SvmState.mem_writeU64_outside { s with stackSp := s.stackSp - 8 } (s.stackSp - 8) x _ hsp_le hx'
-        · have hhi0' := hhi0
-          dsimp only [hi, mask32] at hhi0'
-          rw [ite_eq_right_of_eq_false _ _ (eq_false hhi0')] at h
-          simp only [decide_eq_true_eq] at h
-          by_cases hlt : hi < denom
-          · have hlt' := hlt
-            dsimp only [hi, mask32] at hlt'
-            rw [ite_eq_left_of_eq_true _ _ (eq_true hlt')] at h
-            unfold SolanaM.bind at h
-            dsimp only [SolanaM.pure] at h
-            cases h
-            have hhiLt : hi.toNat < denom.toNat := UInt64.lt_iff_toNat_lt.mp hlt
-            have hdiv := div128_exact hi lo denom hhiLt
-            refine ⟨hdPos, ?_, Or.inr rfl, ?_⟩
-            · rw [SvmState.readU64_writeU64_same]
-              change (div128 hi lo denom).toNat = _
-              rw [hdiv]
-              exact congrArg (· / denom.toNat) hsplit
-            · intro x hx
-              have hx' : x < s.stackSp - 8 ∨ (s.stackSp - 8) + 8 ≤ x := by rwa [hsp_add]
-              exact SvmState.mem_writeU64_outside { s with stackSp := s.stackSp - 8 } (s.stackSp - 8) x _ hsp_le hx'
-          · have hlt' := hlt
-            dsimp only [hi, mask32] at hlt'
-            rw [ite_eq_right_of_eq_false _ _ (eq_false hlt')] at h
-            unfold SolanaM.bind at h
-            dsimp only [SolanaM.fail] at h; cases h
-  · rw [ite_eq_right_of_eq_false _ _ (eq_false hd)] at h; dsimp only [SolanaM.fail] at h; cases h
+  obtain ⟨hd, hq, rfl⟩ := (mulDiv64_ok_iff ..).mp h
+  exact ⟨hd, hq, Or.inl rfl, fun _ _ => rfl⟩
 
 /-- **THEOREM (`LeanSVM.Math.mulDiv64Ceil` Exact 128-Bit Ceiling Division & Memory Frame)**:
     Whenever `mulDiv64Ceil a b denom s = .ok q s'`:
@@ -1153,71 +1106,9 @@ theorem mulDiv64_succeeds (a b denom : UInt64) (s : SvmState)
       q.toNat = a.toNat * b.toNat / denom.toNat ∧
       (s'.stackSp = s.stackSp ∨ s'.stackSp = s.stackSp - 8) ∧
       (∀ x : UInt64, (x < s.stackSp - 8 ∨ s.stackSp ≤ x) → s'.mem x = s.mem x) := by
-  have hdPos : 0 < denom.toNat := by
-    have hne0 : denom.toNat ≠ 0 := fun hz => hd (UInt64.toNat_inj.mp hz)
-    omega
-  have hEx : ∃ q s', mulDiv64 a b denom s = .ok q s' := by
-    unfold mulDiv64
-    have hdT : (denom != 0) = true := bne_iff_ne.mpr hd
-    simp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require, hdT, ↓reduceIte, SolanaM.pure]
-    by_cases hz : (a == 0 || b == 0) = true
-    · simp only [hz, ↓reduceIte]; exact ⟨0, s, rfl⟩
-    · simp only [hz, Bool.false_eq_true, ↓reduceIte]
-      by_cases hsm : (a ||| b) ≤ 0xFFFFFFFF
-      · simp only [hsm, ↓reduceIte]; exact ⟨(a * b) / denom, s, rfl⟩
-      · simp only [hsm, ↓reduceIte]
-        unfold stackAlloc rawStackAlloc mulDiv128Slow rawStoreU64 rawLoadU64
-        dsimp only [Bind.bind, Pure.pure, SolanaM.bind, SolanaM.require, SolanaM.pure]
-        have hsplit := mul128_split_exact a b
-        dsimp only at hsplit
-        split
-        · exact ⟨_, _, rfl⟩
-        · have hhiLt :
-            ((a >>> 32) * (b >>> 32) +
-             (((a &&& (0xFFFFFFFF : UInt64)) * (b >>> 32)) >>> 32) +
-             (((a >>> 32) * (b &&& (0xFFFFFFFF : UInt64))) >>> 32) +
-             ((((((a &&& (0xFFFFFFFF : UInt64)) * (b &&& (0xFFFFFFFF : UInt64))) >>> 32) +
-               (((a &&& (0xFFFFFFFF : UInt64)) * (b >>> 32)) &&& (0xFFFFFFFF : UInt64)) +
-               (((a >>> 32) * (b &&& (0xFFFFFFFF : UInt64))) &&& (0xFFFFFFFF : UInt64)))) >>> 32)) < denom := by
-            apply UInt64.lt_iff_toNat_lt.mpr
-            by_cases hlt :
-              ((a >>> 32) * (b >>> 32) +
-               (((a &&& (0xFFFFFFFF : UInt64)) * (b >>> 32)) >>> 32) +
-               (((a >>> 32) * (b &&& (0xFFFFFFFF : UInt64))) >>> 32) +
-               ((((((a &&& (0xFFFFFFFF : UInt64)) * (b &&& (0xFFFFFFFF : UInt64))) >>> 32) +
-                 (((a &&& (0xFFFFFFFF : UInt64)) * (b >>> 32)) &&& (0xFFFFFFFF : UInt64)) +
-                 (((a >>> 32) * (b &&& (0xFFFFFFFF : UInt64))) &&& (0xFFFFFFFF : UInt64)))) >>> 32)).toNat < denom.toNat
-            · exact hlt
-            · exfalso
-              have hge' : denom.toNat ≤
-                ((a >>> 32) * (b >>> 32) +
-                 (((a &&& (0xFFFFFFFF : UInt64)) * (b >>> 32)) >>> 32) +
-                 (((a >>> 32) * (b &&& (0xFFFFFFFF : UInt64))) >>> 32) +
-                 ((((((a &&& (0xFFFFFFFF : UInt64)) * (b &&& (0xFFFFFFFF : UInt64))) >>> 32) +
-                   (((a &&& (0xFFFFFFFF : UInt64)) * (b >>> 32)) &&& (0xFFFFFFFF : UInt64)) +
-                   (((a >>> 32) * (b &&& (0xFFFFFFFF : UInt64))) &&& (0xFFFFFFFF : UInt64)))) >>> 32)).toNat := Nat.le_of_not_lt hlt
-              have hmul : denom.toNat * 2 ^ 64 ≤
-                ((a >>> 32) * (b >>> 32) +
-                 (((a &&& (0xFFFFFFFF : UInt64)) * (b >>> 32)) >>> 32) +
-                 (((a >>> 32) * (b &&& (0xFFFFFFFF : UInt64))) >>> 32) +
-                 ((((((a &&& (0xFFFFFFFF : UInt64)) * (b &&& (0xFFFFFFFF : UInt64))) >>> 32) +
-                   (((a &&& (0xFFFFFFFF : UInt64)) * (b >>> 32)) &&& (0xFFFFFFFF : UInt64)) +
-                   (((a >>> 32) * (b &&& (0xFFFFFFFF : UInt64))) &&& (0xFFFFFFFF : UInt64)))) >>> 32)).toNat * 2 ^ 64 :=
-                Nat.mul_le_mul_right (2 ^ 64) hge'
-              have hmul' : 2 ^ 64 * denom.toNat ≤ a.toNat * b.toNat := by
-                rw [Nat.mul_comm]; omega
-              have hdiv : 2 ^ 64 ≤ a.toNat * b.toNat / denom.toNat :=
-                (Nat.le_div_iff_mul_le hdPos).mpr hmul'
-              omega
-          exfalso
-          rename_i heq
-          split at heq
-          · cases heq
-          · simp only [hhiLt, decide_true, ↓reduceIte, SolanaM.bind, SolanaM.pure] at heq
-            cases heq
-  rcases hEx with ⟨q, s', hok⟩
-  have ⟨_, hq, hsp', hmem⟩ := mulDiv64_ok_spec a b denom q s s' hsp hok
-  exact ⟨q, s', hok, hq, hsp', hmem⟩
+  let q := UInt64.ofNat (a.toNat * b.toNat / denom.toNat)
+  have h : mulDiv64 a b denom s = .ok q s := by rw [mulDiv64_eval, ite_eq_left ⟨hd, hNoOv⟩]
+  exact ⟨q, s, h, (mulDiv64_ok_spec a b denom q s s hsp h).2⟩
 
 /-- **THEOREM (`LeanSVM.Math.mulDiv64Ceil_succeeds` — Liveness & Exact Ceiling Value)**:
     Whenever `denom ≠ 0`, `(a.toNat * b.toNat + denom.toNat - 1) / denom.toNat < 2 ^ 64`,
