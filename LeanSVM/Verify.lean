@@ -126,6 +126,8 @@ import LeanSVM.Verify.TxCpiWallAuto
 import LeanSVM.Verify.CheckedDispatch
 import LeanSVM.Verify.CpiReadback
 import LeanSVM.Verify.ExitViewAuto
+import LeanSVM.Verify.AccountFunding
+import LeanSVM.Verify.CpiFunding
 import LeanSVM.Verify.ExitInput
 import LeanSVM.Verify.CpiSlotEffect
 import LeanSVM.Verify.SplExitAuto
