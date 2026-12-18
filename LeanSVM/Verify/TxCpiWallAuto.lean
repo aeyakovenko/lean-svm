@@ -69,11 +69,9 @@ theorem cpi_wall_direct {ip ap al sp sl rc : UInt64} {s t : SvmState}
   · exact ⟨info, hmem, pin, wr, Or.inr ⟨own, Or.inr ⟨Or.inl own, cells⟩⟩⟩
   · cases (direct_of_unlinked unlinked (CpiCallArgs.inv ⟨ip, ap, al, sp, sl⟩ s)).symm.trans com
 
-/-- Any `sysInvokeSignedC` return preserves stack pointer and privilege/link tables. -/
-theorem cpi_keeps_meta {ip ap al sp sl rc : UInt64} {s t : SvmState}
-    (run : sysInvokeSignedC ip ap al sp sl s = .ok rc t) :
-    t.stackSp = s.stackSp ∧ t.callerSlotPrivileges = s.callerSlotPrivileges ∧
-      t.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧ t.linkedCalleeProgs = s.linkedCalleeProgs := by
+/-- A successful return may refresh an existing baseline. It preserves all caller configuration. -/
+theorem cpi_keeps_cfg {ip ap al sp sl rc : UInt64} {s t : SvmState}
+    (run : sysInvokeSignedC ip ap al sp sl s = .ok rc t) : t.stackSp = s.stackSp ∧ CfgEq s t := by
   unfold sysInvokeSignedC at run
   split at run
   · cases run
@@ -82,14 +80,18 @@ theorem cpi_keeps_meta {ip ap al sp sl rc : UInt64} {s t : SvmState}
       split at run
       · cases run
     cases run
-    exact ⟨rfl, rfl, rfl, rfl⟩
+    refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+    dsimp only
+    split
+    · exact Eq.symm (by assumption)
+    · rfl
 
-/-- Any `sysInvokeSignedC` return preserves `stackSp` and `CfgEq`. -/
-theorem cpi_keeps_cfg {ip ap al sp sl rc : UInt64} {s t : SvmState}
-    (run : sysInvokeSignedC ip ap al sp sl s = .ok rc t) : t.stackSp = s.stackSp ∧ CfgEq s t :=
-  let hm := cpi_keeps_meta run
-  let hc := sysInvokeSignedC_preserves_caller_meta ip ap al sp sl s t rc run
-  ⟨hm.1, ⟨hm.2.2.2, hm.2.1, hc.2.2.2.2.2.2.2.2, hm.2.2.1, hc.2.2.2.2.2.2.2.1⟩⟩
+theorem cpi_keeps_meta {ip ap al sp sl rc : UInt64} {s t : SvmState}
+    (run : sysInvokeSignedC ip ap al sp sl s = .ok rc t) :
+    t.stackSp = s.stackSp ∧ t.callerSlotPrivileges = s.callerSlotPrivileges ∧
+      t.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧ t.linkedCalleeProgs = s.linkedCalleeProgs :=
+  let ⟨sp, cfg⟩ := cpi_keeps_cfg run
+  ⟨sp, cfg.privileges, cfg.lengths, cfg.linked⟩
 
 /-- Proposed callee memory leaves every forwarded info's `owner` and `dataLen` cell unchanged. -/
 def CoreHeadersPreserved (mem prop : Ptr → UInt8) (inv : CpiInvocation) : Prop :=

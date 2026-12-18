@@ -1,3 +1,4 @@
+import LeanSVM.Verify.TxCpiFrameAuto
 import LeanSVM.Verify.AccountFunding
 import LeanSVM.Verify.CpiSlotEffect
 
@@ -5,6 +6,48 @@ import LeanSVM.Verify.CpiSlotEffect
 set_option autoImplicit false
 namespace LeanSVM.Verify.CpiFunding
 open LeanSVM LeanSVM.Verify CpiInvokeAuto WireAuto.CpiBufAuto LinkedCpiAuto
+
+section Staged
+open TxCpiFrameAuto CpiCallerTransport
+variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {packet : ByteArray}
+  {pid : Pubkey} {h : VerifyCpiHandler} {linked : List (List UInt8)} {n : Nat}
+  {s : SvmState} (b : TxSlotBundle c ms sg packet pid n) {i : Fin n} (inv : TxInv c ms sg packet pid h linked s)
+include inv
+
+/-- A non-duplicate header still denotes the original account after staging. -/
+theorem callerKey (nd : b.nonDup i = true) : accKey s (b.slotPtr i.val) = b.key i :=
+  (inv.slotHdrFacts (Nat.lt_of_lt_of_le i.isLt b.hLen) (b.hNonDup i nd)).key
+
+theorem callerAccount (nd : b.nonDup i = true) : CallerAccount s (b.slotPtr i.val) := by
+  obtain ⟨lo, hi, _⟩ := b.slot_info nd
+  refine ⟨lo, by omega, ?_⟩
+  have priv : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges := inv.cfg.privileges
+  rw [priv, b.bundle_callerSlotPrivileges_at nd]
+  simp
+
+theorem callerSlot (nd : b.nonDup i = true) {write : Bool}
+    (ok : (!write || !(b.acct i).executable) = true) :
+    AgaveAuto.CallerSlotConsistent s (b.slotPtr i.val) write :=
+  (callerSlotCert_of_serialized b nd ok).of_mem_eq inv.cfg.lengths inv.hdr
+
+theorem callerWritable (nd : b.nonDup i = true)
+    (wr : (b.sPre.readU8 (b.slotPtr i.val + ABI.accIsWritableOffset) != 0) = true) :
+    SplTokenSpecs.accCallerWritable s (b.slotPtr i.val) = true := by
+  apply (SplTokenSpecs.accCallerWritable_iff_metaIsWritable c ms sg packet pid b.hB inv.cfg.privileges
+    (Nat.lt_of_lt_of_le i.isLt b.hLen) (b.hNonDup i nd)).mpr
+  exact (b.slot_info nd).2.2.2.2.2.2.2.2.1.mp (bne_iff_ne.mp wr)
+
+/-- Reordering a set of distinct canonical slots cannot introduce duplicate account keys. -/
+theorem callerDistinct {indices : List (Fin n)} (unique : indices.Nodup)
+    (nd : ∀ j ∈ indices, b.nonDup j = true) :
+    (indices.map fun j => accKey s (b.slotPtr j.val)).Nodup := by
+  apply List.pairwise_map.mpr
+  refine List.Pairwise.imp_of_mem ?_ unique
+  intro a z ha hz ne eq
+  exact b.key_ne ne (nd a ha) (nd z hz) ((callerKey b inv (nd a ha)).symm.trans
+    (eq.trans (callerKey b inv (nd z hz))))
+
+end Staged
 
 /-- A funded account in the serialized caller, before marshalling a CPI. -/
 structure FundedView (s : SvmState) (a : AccountView) : Prop where

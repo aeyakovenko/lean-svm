@@ -37,15 +37,40 @@ theorem Rec.iff_sub {b : Ptr} {n : Nat} {x : Ptr} : Rec b n x ↔ (x - b).toNat 
 theorem off_rec {m c x : Ptr} {k n : Nat} (le : c.toNat + k ≤ n) (h : WSpan (m + c) k x) : Rec m n x :=
   h.of_shift.mono le
 
-/-- Runtime CPI and privilege configuration preserved by non-CPI execution. -/
+/-- Runtime configuration shared by a transaction and its staged CPI calls. A call can
+refresh the memory baseline but cannot switch baseline tracking on or off. -/
 def CfgEq (s t : SvmState) : Prop :=
   t.linkedCalleeProgs = s.linkedCalleeProgs ∧ t.callerSlotPrivileges = s.callerSlotPrivileges ∧
   t.cpiHandler = s.cpiHandler ∧ t.callerSlotOrigDataLens = s.callerSlotOrigDataLens ∧
-  t.callerProgramId = s.callerProgramId
+  t.callerProgramId = s.callerProgramId ∧ t.cpiBaselineMem.isSome = s.cpiBaselineMem.isSome
 
-theorem CfgEq.refl (s : SvmState) : CfgEq s s := ⟨rfl, rfl, rfl, rfl, rfl⟩
-theorem CfgEq.trans {s u t : SvmState} (a : CfgEq s u) (b : CfgEq u t) : CfgEq s t :=
-  ⟨b.1.trans a.1, b.2.1.trans a.2.1, b.2.2.1.trans a.2.2.1, b.2.2.2.1.trans a.2.2.2.1, b.2.2.2.2.trans a.2.2.2.2⟩
+namespace CfgEq
+variable {s u t : SvmState}
+
+theorem refl (s : SvmState) : CfgEq s s := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem linked (h : CfgEq s t) : t.linkedCalleeProgs = s.linkedCalleeProgs := h.1
+theorem privileges (h : CfgEq s t) : t.callerSlotPrivileges = s.callerSlotPrivileges := h.2.1
+theorem handler (h : CfgEq s t) : t.cpiHandler = s.cpiHandler := h.2.2.1
+theorem lengths (h : CfgEq s t) : t.callerSlotOrigDataLens = s.callerSlotOrigDataLens := h.2.2.2.1
+theorem caller (h : CfgEq s t) : t.callerProgramId = s.callerProgramId := h.2.2.2.2.1
+theorem baseline (h : CfgEq s t) : t.cpiBaselineMem.isSome = s.cpiBaselineMem.isSome := h.2.2.2.2.2
+theorem trans (a : CfgEq s u) (b : CfgEq u t) : CfgEq s t :=
+  ⟨b.linked.trans a.linked, b.privileges.trans a.privileges, b.handler.trans a.handler,
+    b.lengths.trans a.lengths, b.caller.trans a.caller, b.baseline.trans a.baseline⟩
+
+theorem writeBytes (s : SvmState) (p : Ptr) : ∀ bs, CfgEq s (s.writeBytes p bs)
+  | [] => refl s
+  | b :: bs => writeBytes (s.writeU8 p b) (p + 1) bs
+
+theorem untracked (h : CfgEq s t) (none : s.cpiBaselineMem = Option.none) :
+    t.cpiBaselineMem = Option.none := by
+  have off := h.baseline
+  simpa [none] using off
+
+theorem mulDiv64 {a b d r} (run : LeanSVM.Math.mulDiv64 a b d s = .ok r t) : CfgEq s t :=
+  (MathSpecs.mulDiv64_state_eq _ _ _ _ _ _ run).elim (· ▸ refl _) (· ▸ refl _)
+
+end CfgEq
 
 /-- Postcondition bundle extending `StepFrame` with `CfgEq`. -/
 structure ActPost (W : Ptr → Prop) (k : Nat) (s t : SvmState) : Prop extends StepFrame W k s t where
@@ -190,10 +215,16 @@ theorem clockWrap {k : Ptr → UInt64 → SolanaM α} (hk : ∀ b rc, PureM (k b
       have hsp := (WSpan.iff_inSpanNat (by omega)).mp sp
       unfold inSpanNat at hsp
       omega)
-  exact ⟨f1, (show CfgEq s { s with stackSp := s.stackSp - 40 } from ⟨rfl, rfl, rfl, rfl, rfl⟩).trans
+  exact ⟨f1, (show CfgEq s { s with stackSp := s.stackSp - 40 } from CfgEq.refl _).trans
     (sysGetClock_cfg cRun)⟩
 
 end ActFrame
+
+theorem CfgEq.pubkeyCopy {d q s t} (run : LeanSVM.pubkeyCopy d q s = .ok () t) : CfgEq s t :=
+  (ActFrame.pubkeyCopy (W := fun _ => True) d q (fun _ _ => trivial) _ _ _ (Nat.zero_le _) run).cfg
+
+theorem CfgEq.zeroWords {b o n s t} (run : CPI.zeroWords b o n s = .ok () t) : CfgEq s t :=
+  ActFrame.zeroWords_cfg b o n s t run
 
 /-! ### 2. `SerializedTxInv` (`TxInv`) + `SlotHdrFacts` on `serializeTxWithLinkedCpi` -/
 
