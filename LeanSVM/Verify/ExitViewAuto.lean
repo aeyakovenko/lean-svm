@@ -223,6 +223,30 @@ theorem slotLamports {b : TxSlotBundle c ms sg ix pid n} {i : Fin n} (nd : b.non
   have valid := FrameAuto.slot_spanValid (SlotFrameAuto.slotPrefix nd (w := 88) (by decide)) nd
   have hdr := b.hdr_unchanged_of_inDirtyDataSlots pre nd
   exact (hdr.readU64 valid (by decide)).symm.trans (b.slot_info nd).2.2.2.2.2.1
+open AgaveAuto
+variable {sPost : SvmState}
+
+/-- Only the dirty keys and explicitly preserved credit recipients can have lamport writes. -/
+theorem ExistingFunded.frameOfWrites {b : TxSlotBundle c ms sg ix pid n} {W : Ptr → Prop}
+    {D : Pubkey → Prop} {slots : List Nat} (funded : ExistingFunded c ms)
+    (frame : MemStackOr b.sPre sPost W) (avoid : SlotsAvoid c ms sg D W)
+    (cover : ∀ x, W x → b.inDirtySlots slots x)
+    (keys : ∀ i : Fin n, i.val ∈ slots → D (b.key i) ∨ (commitTx c ms sg sPost).accts (b.key i) ≠ none) :
+    AccountFrame c (commitTx c ms sg sPost) D := by
+  refine accountFrame_of_avoid b.hB rfl frame avoid ?_
+  intro k a clean ha wr j hj eq nd zero
+  have gone := commitTx_slot_reaped c ms sg sPost wr hj eq nd zero
+  have unchanged := b.commitTx_untouched_of_memStackOr rfl (frame.weaken cover)
+    (key := k) (fun i _ hi mem => (keys i mem).elim (hi ▸ clean) fun alive => alive (hi ▸ gone))
+    (fun missing => nomatch ha.symm.trans missing) (funded k)
+  exact nomatch gone.symm.trans (unchanged.trans ha)
+
+theorem ExistingFunded.dataFrame {b : TxSlotBundle c ms sg ix pid n} {slots : List Nat} {D : Pubkey → Prop}
+    (funded : ExistingFunded c ms) (frame : MemStackOr b.sPre sPost (b.inDirtyDataSlots slots))
+    (keys : ∀ i : Fin n, i.val ∈ slots → D (b.key i)) : AccountFrame c (commitTx c ms sg sPost) D :=
+  ExistingFunded.frameOfWrites (b := b) funded frame (SlotsAvoid.of_dirtyDataSlots keys)
+    (fun _ => b.inDirtyDataSlots_sub_inDirtySlots) (fun i h => Or.inl (keys i h))
+
 end Funded
 end LeanSVM.Verify.ExitViewAuto
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.ExitViewAuto."
