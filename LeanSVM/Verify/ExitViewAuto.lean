@@ -185,6 +185,22 @@ theorem Funded.after {P : AgavePolicy} {prog : SvmProgram} {S : LocalTxSetup c m
   rw [keep]
   exact live i hw
 
+/-- Existing writable accounts survive a data-only commit. Missing accounts may be initialized. -/
+def ExistingFunded (chain : Chain) (metas : List TxAccMeta) : Prop :=
+  ∀ k, metaIsWritable metas k = true → ∀ a, chain.accts k = some a → a.lamports ≠ 0
+
+theorem Funded.existing (live : Funded c ms) : ExistingFunded c ms := by
+  intro k hw a old
+  obtain ⟨m, mem, eq⟩ := List.any_eq_true.mp hw
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp mem
+  have key : ms[i].key = k := eq_of_beq (Bool.and_eq_true_iff.mp eq).1
+  subst k
+  have pos : (c.acctOrEmpty ms[i].key).lamports ≠ 0 := live ⟨i, hi⟩ hw
+  simpa only [Chain.acctOrEmpty, old] using pos
+
+theorem ExistingFunded.nil (chain : Chain) : ExistingFunded chain [] :=
+  fun _ h => Bool.noConfusion h
+
 end Funded
 end LeanSVM.Verify.ExitViewAuto
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.ExitViewAuto."
