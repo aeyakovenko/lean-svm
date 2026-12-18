@@ -1147,7 +1147,7 @@ private theorem evalIRProgBlocks_spill_sound_with {σ : Type} {acc fcert cert p}
       exact hSpB ▸ ih u d hf hfc tgt tgtEnv (LowerProofs.bindBlockParams tb.params args ir1) env1 rv mem' env' k?
         hd hu hFu hHas (hSpB.trans hSpD) hTgtEnv hTgtMod' hKSome hEval
 /-! ### 3. Universal `ReachD` Soundness & `RuntimeAdmissibility.access` Discharge -/
-private theorem inFrameSpill_bounds_gen {sp : UInt64} {base total : Nat} {a : Ptr}
+theorem inFrameSpill_bounds_gen {sp : UInt64} {base total : Nat} {a : Ptr}
     (hLo : total ≤ sp.toNat) (hHi : sp.toNat < 2 ^ 64) (hTot : total ≤ 4096)
     (hSpill : inFrameSpill sp base total a) :
     base < total ∧ (sp.toNat : Int) - (total : Int) ≤ (a.toNat : Int) ∧
