@@ -1433,7 +1433,7 @@ def SplSignedPrivileges (s : SvmState) (src mint dst authority : AccountView) (t
     for arbitrary (native, delegated, self or distinct) accounts: the `SplTransferEffect`, the general
     footprint (delegate allowance `data[64,129)` and native-wSOL lamport bytes included), the pre-state
     `SplSelfPre` facts, the post-state token-account fields, and (distinct accounts only) the
-    owner-or-delegate authorization and the `is_native` agreement of source and destination. -/
+    owner-or-delegate authorization, native flag agreement and exact lamport movement. -/
 structure SplTransferPostGen (s t : SvmState) (src mint dst authority : AccountView) (amt : UInt64) :
     Prop where
   effect : SplTransferEffect src dst amt s t
@@ -1460,6 +1460,26 @@ structure SplTransferPostGen (s t : SvmState) (src mint dst authority : AccountV
   distinct : accKey s src ≠ accKey s dst →
     (splOwner s src = accKey s authority ∨ s.readU32 (AccountView.dataPtr src + 72) = 1) ∧
     ((s.readU32 (AccountView.dataPtr src + 109) != 0) = (s.readU32 (AccountView.dataPtr dst + 109) != 0))
+  lamports : accKey s src ≠ accKey s dst → SplTokenSpecs.SplTransferLamports s t src dst amt
+
+/-- A positive native reserve survives even a full token withdrawal. The destination cannot
+    wrap to zero because the same successful transfer checked its lamport credit. -/
+theorem SplTransferPostGen.funded {s t : SvmState} {src mint dst authority : AccountView} {amt : UInt64}
+    (post : SplTransferPostGen s t src mint dst authority amt) (ne : accKey s src ≠ accKey s dst)
+    (hs : s.readU64 (src + ABI.accLamportsOffset) ≠ 0) (hd : s.readU64 (dst + ABI.accLamportsOffset) ≠ 0)
+    (reserve : s.readU32 (AccountView.dataPtr src + 109) ≠ 0 →
+      (splBalance s src).toNat < (s.readU64 (src + ABI.accLamportsOffset)).toNat) :
+    t.readU64 (src + ABI.accLamportsOffset) ≠ 0 ∧ t.readU64 (dst + ABI.accLamportsOffset) ≠ 0 := by
+  obtain ⟨_, debit, _⟩ := post.effect.2.resolve_left (fun same => ne same.1)
+  obtain ⟨sub, add⟩ := post.lamports ne
+  simp only [ne_eq, ← UInt64.toNat_inj, UInt64.toNat_zero] at hs hd ⊢
+  constructor
+  · split at sub
+    · omega
+    · rename_i native
+      have := reserve native
+      omega
+  · omega
 
 private theorem splBalance_eq_of_above {s t : SvmState} {a : AccountView} (hLo : ACC_MEM_LO.toNat ≤ a.toNat)
     (hNW : a.toNat + 88 + 72 ≤ 2 ^ 64) (hAbv : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → t.mem x = s.mem x) :
@@ -1575,7 +1595,8 @@ private theorem postGen_of_self {s t : SvmState} {src mint dst authority : Accou
     splBalance_eq_of_above hSrcLo (by omega) hMem, splBalance_eq_of_above hDstLo (by omega) hMem⟩⟩,
     fun x hx _ => hMem x hx, fun _ x hx _ => hMem x hx, hPre, hSO, hDO, hSL, hDL,
     (splMint_eq_readPubkey t src).trans (hSMt.trans hMk), (splMint_eq_readPubkey t dst).trans (hDMt.trans hMk),
-    hOwS, hOwD, hSS, hDS, hN109S, hN109D, hD72D, fun h => hD72S.trans h, fun ne => absurd hSelf ne⟩
+    hOwS, hOwD, hSS, hDS, hN109S, hN109D, hD72D, fun h => hD72S.trans h,
+    fun ne => absurd hSelf ne, fun ne => absurd hSelf ne⟩
 
 /-- **Full state-level unsigned SPL `TransferChecked` spec (`PostGen`).** One theorem for distinct accounts
     (exact debit/credit), self-transfers (exact no-op), delegated and native-wSOL sources: besides
@@ -1609,7 +1630,7 @@ theorem spl_transfer_checked_postgen_spec {s t : SvmState} {token src mint dst a
     have hDisj : src.toNat + 253 ≤ dst.toNat ∨ dst.toNat + 253 ≤ src.toNat := by
       unfold spansDisjoint at hSl; omega
     obtain ⟨sp, hh, hc, sl, hLe, hNo, hSrc, hDst, hSO, hDO, hSL, hDL, hSM, hDM, hAuthD, hSOw, hDOw, hSS, hDS,
-        hSN, hDN, hNEq, hDDel, hSDel, hSW, hDW, hSig, hFr, hFrT, hP1, hP2, hP3, hP4, hP5, hP6⟩ :=
+        hSN, hDN, hNEq, hDDel, hSDel, hSW, hDW, hSig, hFr, hFrT, hP1, hP2, hP3, hP4, hP5, hP6, hLam⟩ :=
       SplTokenSpecs.tokenTransferChecked_general_ok policy rfl room.1 room.2 geo.tokenLo geo.tokenEnd geo.tokenId
         geo.srcLo geo.srcEnd geo.dstLo geo.dstEnd geo.mintLo geo.mintEnd geo.authorityLo geo.authorityEnd hSelf
         hSl run
@@ -1622,7 +1643,8 @@ theorem spl_transfer_checked_postgen_spec {s t : SvmState} {token src mint dst a
     exact ⟨⟨⟨frame_of_above hAbv (transferWrites_low src dst), Or.inr ⟨hSelf, hLe, hNo, hSrc, hDst⟩⟩, hFr, hFrT,
       ⟨hSW, hDW, hP1, hP2, hP3, hP4, hP5, hP6, (splMint_eq_readPubkey s src).symm.trans (rMintS.symm.trans hSM),
         (splMint_eq_readPubkey s dst).symm.trans (rMintD.symm.trans hDM)⟩,
-      hSO, hDO, hSL, hDL, hSM, hDM, hSOw, hDOw, hSS, hDS, hSN, hDN, hDDel, hSDel, fun _ => ⟨hAuthD, hNEq⟩⟩,
+      hSO, hDO, hSL, hDL, hSM, hDM, hSOw, hDOw, hSS, hDS, hSN, hDN, hDDel, hSDel,
+      fun _ => ⟨hAuthD, hNEq⟩, fun _ => hLam⟩,
       symFrame_of_above hAbv (transferWrites_low src dst) (by omega) sp sl, ⟨hSW, hDW, hSig⟩, sp, sl, hh, hc⟩
 
 /-- **Full state-level PDA-signed SPL `TransferChecked` spec (`PostGen`)**: as
@@ -1655,7 +1677,7 @@ theorem spl_transfer_checked_signed_postgen_spec {s t : SvmState} {token src min
     have hDisj : src.toNat + 253 ≤ dst.toNat ∨ dst.toNat + 253 ≤ src.toNat := by
       unfold spansDisjoint at hSl; omega
     obtain ⟨sp, hh, hc, sl, hLe, hNo, hSrc, hDst, hSO, hDO, hSL, hDL, hSM, hDM, hAuthD, hSOw, hDOw, hSS, hDS,
-        hSN, hDN, hNEq, hDDel, hSDel, hSW, hDW, hSig, hFr, hFrT, hP1, hP2, hP3, hP4, hP5, hP6⟩ :=
+        hSN, hDN, hNEq, hDDel, hSDel, hSW, hDW, hSig, hFr, hFrT, hP1, hP2, hP3, hP4, hP5, hP6, hLam⟩ :=
       SplTokenSpecs.tokenTransferCheckedSigned_general_ok_spec policy rfl room.1 room.2 geo.tokenLo geo.tokenEnd
         geo.tokenId geo.srcLo geo.srcEnd geo.dstLo geo.dstEnd geo.mintLo geo.mintEnd geo.authorityLo
         geo.authorityEnd seedLo seedEnd hSelf hSl run
@@ -1668,7 +1690,8 @@ theorem spl_transfer_checked_signed_postgen_spec {s t : SvmState} {token src min
     exact ⟨⟨⟨frame_of_above hAbv (transferWrites_low src dst), Or.inr ⟨hSelf, hLe, hNo, hSrc, hDst⟩⟩, hFr, hFrT,
       ⟨hSW, hDW, hP1, hP2, hP3, hP4, hP5, hP6, (splMint_eq_readPubkey s src).symm.trans (rMintS.symm.trans hSM),
         (splMint_eq_readPubkey s dst).symm.trans (rMintD.symm.trans hDM)⟩,
-      hSO, hDO, hSL, hDL, hSM, hDM, hSOw, hDOw, hSS, hDS, hSN, hDN, hDDel, hSDel, fun _ => ⟨hAuthD, hNEq⟩⟩,
+      hSO, hDO, hSL, hDL, hSM, hDM, hSOw, hDOw, hSS, hDS, hSN, hDN, hDDel, hSDel,
+      fun _ => ⟨hAuthD, hNEq⟩, fun _ => hLam⟩,
       symFrame_of_above hAbv (transferWrites_low src dst) (by omega) sp sl, ⟨hSW, hDW, hSig⟩, sp, sl, hh, hc⟩
 
 /-- **Full-coverage unsigned SPL `TransferChecked` spec**: the `SplTransferEffect` and frame part of
