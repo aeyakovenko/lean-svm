@@ -47,6 +47,7 @@ import LeanSVM.Verify.Harness
 import LeanSVM.Verify.SvmPeel
 import LeanSVM.Verify.Token2022Specs
 import LeanSVM.Verify.Token2022Cpi
+import LeanSVM.Verify.Token2022Transfer
 import LeanSVM.Verify.HandlerAuto
 import LeanSVM.Verify.AgaveAuto
 import LeanSVM.Verify.StructUpdateAuto
