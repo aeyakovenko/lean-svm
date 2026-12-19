@@ -152,6 +152,21 @@ theorem run_stores {i : Fin n} {fields : Words} {t : SvmState}
     exact fun _ h => h.elim (WireAuto.in_dirtyData_padded List.mem_cons_self nd
       (Nat.le_trans fit (Nat.le_add_right _ _))) id
 
+theorem run_stores_then {i : Fin n} {W : Ptr → Prop} {fields : Words} {t : SvmState}
+    (nd : b.nonDup i = true) (fits : Fits (b.acct i).data.size fields)
+    (last : TxExecState W tail (writeWords (b.dataPtr i) st fields) () t) :
+    TxExecState (fun p => dirtyData b [i] p ∨ W p) (stores (b.dataPtr i) fields tail) st () t := by
+  induction fields generalizing st with
+  | nil => exact last.weaken fun _ h => Or.inr h
+  | cons f rest ih =>
+    have fit : f.1.toNat + 8 ≤ (b.acct i).data.size := fits _ List.mem_cons_self
+    have write := fwd_storeU64 (b.dataPtr i) f.1 f.2 st ((slotFacts b i.isLt nd).field (w := 8) fit).2.1
+    have after := ih (st := st.writeU64 (b.dataPtr i + f.1) f.2)
+      (fun _ h => fits _ (List.mem_cons_of_mem _ h)) last
+    exact (fwd_bind (f := fun _ => stores (b.dataPtr i) rest tail) write after).weaken fun _ h =>
+      h.elim (fun hw => Or.inl (WireAuto.in_dirtyData_padded List.mem_cons_self nd
+        (Nat.le_trans fit (Nat.le_add_right _ _)) hw)) id
+
 /-- The prefix computes the inputs using stack scratch. The field list determines both
     compiled stores and the functional effect. The final instruction preserves memory. -/
 theorem run_words {i : Fin n} {α : Type} {prep : SolanaM α} {x : α} {fields : α → Words}

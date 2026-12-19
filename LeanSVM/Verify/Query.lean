@@ -186,11 +186,38 @@ open AccountView (dataPtr)
   ⟨fun p => loadU64 p.ix.ptr o, fun x => .ok (byteArrayReadU64 x.ix o.toNat), fun _ => True, fun h _ => h.arg o fit⟩
 
 
+/-- Any read extending past the serialized account length fails the `Fits` check. -/
+theorem Fits.past_end {x : Inputs ι} {i : ι} {off : UInt64} {width : Nat}
+    (past : (x.acct i).data.size < off.toNat + width) : ¬ Fits x i off width := by
+  intro fit
+  unfold Fits AccountRegion.fits at fit
+  rw [UInt64.toNat_ofNat'] at fit
+  exact Nat.not_le.mpr past (Nat.le_trans fit (Nat.mod_le _ _))
+
+theorem byte_past_end {x : Inputs ι} {i : ι} {off : UInt64}
+    (past : (x.acct i).data.size < off.toNat + 1) : ¬ (byte (l := l) i off).bounded x :=
+  Fits.past_end past
+
+theorem tag_past_end {x : Inputs ι} {i : ι} {off : UInt64}
+    (past : (x.acct i).data.size < off.toNat + 4) : ¬ (tag (l := l) i off).bounded x :=
+  Fits.past_end past
+
+theorem word_past_end {x : Inputs ι} {i : ι} {off : UInt64}
+    (past : (x.acct i).data.size < off.toNat + 8) : ¬ (word (l := l) i off).bounded x :=
+  Fits.past_end past
+
+theorem field_past_end {x : Inputs ι} {i : ι} {off : UInt64} (other : Key ι)
+    (past : (x.acct i).data.size < off.toNat + 32) : ¬ (same (l := l) (.field i off) other).bounded x :=
+  fun h => Fits.past_end past h.1
+
+theorem field_past_end_right {x : Inputs ι} {i : ι} {off : UInt64} (other : Key ι)
+    (past : (x.acct i).data.size < off.toNat + 32) : ¬ (same (l := l) other (.field i off)).bounded x :=
+  fun h => Fits.past_end past h.2
+
 /-- Offset zero still faults when the account is absent. No part of the growth reserve is readable. -/
 theorem empty_word (x : Inputs ι) (i : ι) (empty : (x.acct i).data.size = 0) :
-    ¬ (word (l := l) i 0).bounded x := by
-  simp only [word, Fits, AccountRegion.fits, empty]
-  decide
+    ¬ (word (l := l) i 0).bounded x :=
+  word_past_end (by simp [empty])
 
 end Query
 end LeanSVM.Verify

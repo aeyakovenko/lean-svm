@@ -264,6 +264,179 @@ theorem encode_words {st : SvmState} {fields : Words}
   rw [readByteArray_size] at hj
   rw [byteArrayRead_readByteArray _ _ _ _ hj, byteArrayRead_readByteArray _ _ _ _ hj, done]
 
+theorem lamports_bound {b : TxSlotBundle c s.metas s.signers ix s.program s.metas.length}
+    {r : Fin s.metas.length} (hr : b.nonDup r = true) :
+    (b.slotPtr r + ABI.accLamportsOffset).toNat = (b.slotPtr r).toNat + 72 ∧
+    (b.slotPtr r + ABI.accLamportsOffset).toNat + 8 ≤ 2 ^ 64 := by
+  have info := (b.slot_info hr).2.1
+  have h72 : (b.slotPtr r + ABI.accLamportsOffset).toNat = (b.slotPtr r).toNat + 72 :=
+    u64_add_toNat_noWrap (by change _ + 72 < _
+                             omega)
+  exact ⟨h72, by omega⟩
+
+theorem words_lamports (k : Pubkey) (fs : Words) (db : AccountDb) (x : Pubkey) :
+    ((words k fs).apply db x).lamports = (db x).lamports := by
+  induction fs generalizing db with
+  | nil => rfl
+  | cons _ _ ih =>
+    refine (ih _).trans ?_
+    simp only [apply]
+    split
+    all_goals rfl
+
+private theorem not_in_lam {b : TxSlotBundle c s.metas s.signers ix s.program s.metas.length}
+    {q r : Fin s.metas.length} (hq : b.nonDup q = true) (hr : b.nonDup r = true) {x : Ptr}
+    (inQ : (b.slotPtr q).toNat ≤ x.toNat ∧
+      x.toNat < (b.slotPtr q).toNat + 88 + (b.acct q).data.size + ABI.maxPermittedDataIncrease.toNat)
+    (off : q = r → x.toNat < (b.slotPtr q).toNat + 72 ∨ (b.slotPtr q).toNat + 80 ≤ x.toNat) :
+    ¬ inSpan (b.slotPtr r + ABI.accLamportsOffset) 8 x := by
+  have h72 := (lamports_bound (s := s) hr).1
+  intro hx
+  unfold inSpan at hx
+  rw [h72] at hx
+  change _ ≤ x.toNat ∧ x.toNat < _ + 8 at hx
+  by_cases eq : q = r
+  · have h := off eq
+    subst eq
+    omega
+  · have disj := slotDisjoint eq hq hr
+    unfold SlotDisjoint at disj
+    omega
+
+/-- Lift a word-store + full-lamports-close update from raw memory to `Encodes`. -/
+theorem encode_close {b : TxSlotBundle c s.metas s.signers ix s.program s.metas.length}
+    {i j : Fin s.metas.length} {fields : Words} {t1 post : SvmState}
+    (hi : b.nonDup i = true) (hj : b.nonDup j = true) (neKey : b.key i ≠ b.key j)
+    (enc1 : Encodes c s ((words (b.key i) fields).apply c.acctOrEmpty) t1)
+    (mem1 : MemStackOr b.sPre t1 (dirtyData b [i]))
+    (done : post.mem = ((t1.writeU64 (b.slotPtr j + ABI.accLamportsOffset)
+      ((b.acct j).lamports + (b.acct i).lamports)).writeU64
+      (b.slotPtr i + ABI.accLamportsOffset) 0).mem) :
+    Encodes c s
+      ((seq (words (b.key i) fields) (transfer (b.key i) (b.key j) (b.acct i).lamports)).apply
+        c.acctOrEmpty) post := by
+  let all := canonical b.hB s.program
+  have neFin : i ≠ j := fun h => neKey (congrArg b.key h)
+  have allNdI : all.nonDup i = true := by simp [all, canonical, b.hNonDup i hi]
+  have allNdJ : all.nonDup j = true := by simp [all, canonical, b.hNonDup j hj]
+  have limI := (lamports_bound (s := s) hi).2
+  have limJ := (lamports_bound (s := s) hj).2
+  have agree (x) (ni : ¬ inSpan (b.slotPtr i + ABI.accLamportsOffset) 8 x)
+      (nj : ¬ inSpan (b.slotPtr j + ABI.accLamportsOffset) 8 x) : post.mem x = t1.mem x := by
+    rw [done, mem_writeU64_outside_span _ _ _ _ limI ni, mem_writeU64_outside_span _ _ _ _ limJ nj]
+  intro qIdx hq _ wr full
+  let q : Fin s.metas.length := ⟨qIdx, hq⟩
+  have nd : all.nonDup q = true := by simp [all, canonical, q, full]
+  have infoQ := (all.slot_info nd).2.1
+  have eq1 : readChainAcctFromSlot t1 (all.key q) (all.slotPtr q) (all.acct q).executable =
+      (words (b.key i) fields).apply c.acctOrEmpty (all.key q) := enc1 qIdx hq wr full
+  have hdr1 := all.hdr_unchanged_of_inDirtyDataSlots (mem1.weaken fun _ hit => by
+    obtain ⟨k, hk, hnd, span⟩ := hit
+    exact ⟨k, hk, by simp [all, canonical, b.hNonDup k hnd], span⟩) nd
+  have len1 : t1.readU64 (all.slotPtr q + ABI.accDataLenOffset) = UInt64.ofNat (all.acct q).data.size :=
+    (hdr1.readU64 ⟨Nat.le_trans (by decide) (all.slot_info nd).1, by change _ + 88 < _
+                                                                     omega⟩
+      (by decide : ABI.accDataLenOffset.toNat + 8 ≤ 88)).symm.trans (all.slot_info nd).2.2.2.2.2.2.1
+  have rangeEq (base w : UInt64) (disj : base.toNat + w.toNat ≤ 72 ∨ 80 ≤ base.toNat)
+      (fit : base.toNat + w.toNat ≤ 88 + (all.acct q).data.size + ABI.maxPermittedDataIncrease.toNat) :
+      memEqRange post.mem t1.mem (all.slotPtr q + base) w := by
+    intro x hx
+    unfold inSpan at hx
+    rw [u64_add_toNat_noWrap (by omega)] at hx
+    exact agree x (not_in_lam (s := s) nd allNdI ⟨by omega, by omega⟩ fun _ => by omega)
+      (not_in_lam (s := s) nd allNdJ ⟨by omega, by omega⟩ fun _ => by omega)
+  have addBound (base : UInt64) (w : Nat)
+      (fit : base.toNat + w ≤ 88 + (all.acct q).data.size + ABI.maxPermittedDataIncrease.toNat) :
+      (all.slotPtr q + base).toNat + w ≤ 2 ^ 64 := by
+    rw [u64_add_toNat_noWrap (by omega)]
+    omega
+  have ownerEq := readPubkey_eq_of_memEqRange
+    (addBound ABI.accOwnerOffset 32 (by change 40 + 32 ≤ _
+                                        omega))
+    (rangeEq ABI.accOwnerOffset 32 (.inl (by decide)) (by change 40 + 32 ≤ _
+                                                          omega))
+  have lenEq := readU64_eq_of_memEqRange
+    (addBound ABI.accDataLenOffset 8 (by change 80 + 8 ≤ _
+                                         omega))
+    (rangeEq ABI.accDataLenOffset 8 (.inr (by decide)) (by change 80 + 8 ≤ _
+                                                           omega))
+  have dataEq : readByteArray post (all.slotPtr q + ABI.accDataOffset)
+      (post.readU64 (all.slotPtr q + ABI.accDataLenOffset)).toNat =
+      readByteArray t1 (all.slotPtr q + ABI.accDataOffset)
+      (t1.readU64 (all.slotPtr q + ABI.accDataLenOffset)).toNat := by
+    rw [lenEq, len1, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+    apply byteArray_ext_of_read_eq (by rw [readByteArray_size, readByteArray_size])
+    intro k hk
+    rw [readByteArray_size] at hk
+    rw [byteArrayRead_readByteArray _ _ _ _ hk, byteArrayRead_readByteArray _ _ _ _ hk]
+    have hD : (all.slotPtr q + ABI.accDataOffset).toNat = (all.slotPtr q).toNat + 88 :=
+      u64_add_toNat_noWrap (by change _ + 88 < _
+                               omega)
+    have h88 : (all.slotPtr q + ABI.accDataOffset + UInt64.ofNat k).toNat = (all.slotPtr q).toNat + 88 + k := by
+      rw [u64_add_ofNat_toNat_noWrap (by omega), hD]
+    exact agree _ (not_in_lam (s := s) nd allNdI ⟨by omega, by omega⟩ fun _ => by omega)
+      (not_in_lam (s := s) nd allNdJ ⟨by omega, by omega⟩ fun _ => by omega)
+  have lamEq : post.readU64 (all.slotPtr q + ABI.accLamportsOffset) =
+      ((seq (words (b.key i) fields)
+        (transfer (b.key i) (b.key j) (b.acct i).lamports)).apply c.acctOrEmpty (all.key q)).lamports := by
+    by_cases hqi : q = i
+    · subst hqi
+      change post.readU64 (b.slotPtr q + ABI.accLamportsOffset) = _
+      rw [(readU64_eq_of_mem_eq (fun _ _ => congrFun done _)).trans (readU64_writeU64_same' _ _ _)]
+      simp [apply, words_lamports, TxSlotBundle.key, TxSlotBundle.acct, TxSlotBundle.accMeta]
+    · have neKi : all.key q ≠ b.key i := fun e => hqi (Fin.ext
+        (txAccSpecs_nonDup_unique c s.metas s.signers q.isLt i.isLt (all.hNonDup q nd) (b.hNonDup i hi) e))
+      by_cases hqj : q = j
+      · subst hqj
+        have disj := slotDisjoint neFin allNdI nd
+        have hI := (lamports_bound (s := s) allNdI).1
+        have hJ := (lamports_bound (s := s) nd).1
+        have disjIJ : spansDisjoint (all.slotPtr i + ABI.accLamportsOffset) 8
+            (all.slotPtr q + ABI.accLamportsOffset) 8 := by
+          unfold spansDisjoint
+          unfold SlotDisjoint at disj
+          rw [hI, hJ]
+          change _ + 8 ≤ _ ∨ _ + 8 ≤ _
+          omega
+        change post.readU64 (b.slotPtr q + ABI.accLamportsOffset) = _
+        rw [readU64_eq_of_mem_eq (fun _ _ => congrFun done _),
+          readU64_writeU64_disjoint_span _ _ _ _ limI limJ disjIJ,
+          readU64_writeU64_same' _ _ _]
+        have hNeKey : s.metas[q.val].key ≠ s.metas[i.val].key := neKi
+        simp [apply, hNeKey, words_lamports, TxSlotBundle.key, TxSlotBundle.acct, TxSlotBundle.accMeta]
+      · have neKj : all.key q ≠ b.key j := fun e => hqj (Fin.ext
+          (txAccSpecs_nonDup_unique c s.metas s.signers q.isLt j.isLt (all.hNonDup q nd) (b.hNonDup j hj) e))
+        have rQ : post.readU64 (all.slotPtr q + ABI.accLamportsOffset) =
+            t1.readU64 (all.slotPtr q + ABI.accLamportsOffset) :=
+          readU64_eq_of_memEqRange (addBound ABI.accLamportsOffset 8 (by change 72 + 8 ≤ _
+                                                                         omega))
+            fun x hx => by
+              unfold inSpan at hx
+              rw [(lamports_bound (s := s) nd).1] at hx
+              change _ ≤ x.toNat ∧ x.toNat < _ + 8 at hx
+              exact agree x (not_in_lam (s := s) nd allNdI ⟨by omega, by omega⟩ fun e => (hqi e).elim)
+                (not_in_lam (s := s) nd allNdJ ⟨by omega, by omega⟩ fun e => (hqj e).elim)
+        have l1 : t1.readU64 (all.slotPtr q + ABI.accLamportsOffset) =
+            ((words (b.key i) fields).apply c.acctOrEmpty (all.key q)).lamports :=
+          congrArg ChainAcct.lamports eq1
+        rw [rQ, l1]
+        simp [apply, neKi, neKj]
+  have sameFields : readChainAcctFromSlot post (all.key q) (all.slotPtr q) (all.acct q).executable =
+      { readChainAcctFromSlot t1 (all.key q) (all.slotPtr q) (all.acct q).executable with
+        lamports := post.readU64 (all.slotPtr q + ABI.accLamportsOffset) } := by
+    unfold readChainAcctFromSlot AccountView.ownerPtr AccountView.dataPtr
+    dsimp only
+    rw [ownerEq, dataEq]
+  change readChainAcctFromSlot post (all.key q) (all.slotPtr q) (all.acct q).executable =
+    ((seq (words (b.key i) fields) (transfer (b.key i) (b.key j) (b.acct i).lamports)).apply c.acctOrEmpty
+      (all.key q))
+  rw [sameFields, eq1, lamEq]
+  simp only [apply]
+  split
+  · rfl
+  · split
+    all_goals rfl
+
 open TxForward
 
 /-- The same offsets describe the input at every initial stack pointer. -/

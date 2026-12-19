@@ -41,6 +41,7 @@ import LeanSVM.Verify.TxCommitFrame
 import LeanSVM.Verify.HandlerStore
 import LeanSVM.Verify.HandlerGuard
 import LeanSVM.Verify.QueryUpdate
+import LeanSVM.Verify.QueryClose
 import LeanSVM.Verify.QueryByte
 import LeanSVM.Verify.TypedArrayExt
 import LeanSVM.Verify.TypedTrail
@@ -141,6 +142,7 @@ import LeanSVM.Verify.CpiReadback
 import LeanSVM.Verify.ExitViewAuto
 import LeanSVM.Verify.AccountFunding
 import LeanSVM.Verify.HandlerLedger
+import LeanSVM.Verify.HandlerCpiLedger
 import LeanSVM.Verify.CpiFunding
 import LeanSVM.Verify.CpiHeader
 import LeanSVM.Verify.ExitInput
