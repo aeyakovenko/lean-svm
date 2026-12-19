@@ -717,18 +717,18 @@ private def mkOptReplayOfFixture (fx : CompiledSpillFixture)
     hPruned := h1.2.2.2.1,
     hRodata := of_decide_eq_true h1.2.2.2.2 }
 
+private def checkFixtureElfSha (fx : CompiledSpillFixture) (expectedSize : Nat) (expectedHex : String) : Bool :=
+  checkElfEncFixture fx && checkElfEqFixture fx && checkElfReadbackFixture fx &&
+  checkSha3 fx && fx.elfBytes.size == expectedSize &&
+  CertificateSHA256.toHex (fixtureSha256 fx) == expectedHex
+
 private def mkFullCursorCertOfFixture (fx : CompiledSpillFixture) (helperLabels : List String)
     (expectedSize : Nat) (expectedSha256Hex : String)
     (cursorBundle : CursorReplayBundle) (hFrameEq : cursorBundle.frame = fx.layout)
     (hMach : checkMachineFixture fx = true)
     (hLower : checkLowerFixture fx helperLabels = true)
     (hOpt : checkOptFixture fx = true)
-    (hElfEnc : checkElfEncFixture fx = true)
-    (hElfEq : checkElfEqFixture fx = true)
-    (hElfRb : checkElfReadbackFixture fx = true)
-    (hSha3 : checkSha3 fx = true)
-    (hSize : fx.elfBytes.size = expectedSize)
-    (hHex : CertificateSHA256.toHex (fixtureSha256 fx) = expectedSha256Hex)
+    (hElfSha : checkFixtureElfSha fx expectedSize expectedSha256Hex = true)
     (hSynth : synthCheck fx = true)
     (hParams : fx.optProg.entry.params = #[0])
     (hBundle : checkCursorReplayBundle cursorBundle fx.lowerCtx = true)
@@ -749,7 +749,15 @@ private def mkFullCursorCertOfFixture (fx : CompiledSpillFixture) (helperLabels 
   let lowerR := mkLowerReplayOfFixture fx helperLabels hLower
   let optR := mkOptReplayOfFixture fx hOpt
   let machR := mkMachineReplayOfFixture fx hMach
-  let elfPair := mkElfReplayAndReadback fx hElfEnc hElfEq hElfRb
+  have hES : checkElfEncFixture fx = true ∧ checkElfEqFixture fx = true ∧
+      checkElfReadbackFixture fx = true ∧ checkSha3 fx = true ∧
+      fx.elfBytes.size = expectedSize ∧
+      CertificateSHA256.toHex (fixtureSha256 fx) = expectedSha256Hex := by
+    unfold checkFixtureElfSha at hElfSha
+    simp only [Bool.and_eq_true, beq_iff_eq] at hElfSha
+    exact ⟨hElfSha.1.1.1.1.1, hElfSha.1.1.1.1.2, hElfSha.1.1.1.2, hElfSha.1.1.2,
+      hElfSha.1.2, hElfSha.2⟩
+  let elfPair := mkElfReplayAndReadback fx hES.1 hES.2.1 hES.2.2.1
   let scert := synthSpillProgCert fx.optProg (sbpfInitStackSp.toNat : Int) fx.layout.maxDepth true
   have hMachHelpers : machR.helperReplays.map (·.fc) = fx.helperCerts :=
     mkMachineReplayOfFixture_helperCerts fx hMach
@@ -771,11 +779,11 @@ private def mkFullCursorCertOfFixture (fx : CompiledSpillFixture) (helperLabels 
     elfReplay := elfPair.1,
     hReadback := elfPair.2,
     elfSha256 := fixtureSha256 fx,
-    shaTrace := mkShaTrace3 fx hSha3,
+    shaTrace := mkShaTrace3 fx hES.2.2.2.1,
     expectedSize := expectedSize,
     expectedSha256Hex := expectedSha256Hex,
-    hSize := hSize,
-    hHex := hHex,
+    hSize := hES.2.2.2.2.1,
+    hHex := hES.2.2.2.2.2,
     cursorBundle := cursorBundle,
     hCursorBundle := hBundle,
     hFrameLayout := by
@@ -807,12 +815,7 @@ private def mkNoSyscallFullCursorCert (fx : CompiledSpillFixture) (helperLabels 
     (hMach : checkMachineFixture fx = true)
     (hLower : checkLowerFixture fx helperLabels = true)
     (hOpt : checkOptFixture fx = true)
-    (hElfEnc : checkElfEncFixture fx = true)
-    (hElfEq : checkElfEqFixture fx = true)
-    (hElfRb : checkElfReadbackFixture fx = true)
-    (hSha3 : checkSha3 fx = true)
-    (hSize : fx.elfBytes.size = expectedSize)
-    (hHex : CertificateSHA256.toHex (fixtureSha256 fx) = expectedSha256Hex)
+    (hElfSha : checkFixtureElfSha fx expectedSize expectedSha256Hex = true)
     (hSynth : synthCheck fx = true)
     (hNoSys : hasNoSyscalls fx.optProg = true)
     (hNoSysDirect : noSyscallsProg fx.optProg = true)
@@ -822,7 +825,7 @@ private def mkNoSyscallFullCursorCert (fx : CompiledSpillFixture) (helperLabels 
     FullCursorReplayCertificate :=
   mkFullCursorCertOfFixture fx helperLabels expectedSize expectedSha256Hex
     (ReplayLayout.inferCursor fx.lowerCtx fx.layout) rfl
-    hMach hLower hOpt hElfEnc hElfEq hElfRb hSha3 hSize hHex hSynth hParams hBundle
+    hMach hLower hOpt hElfSha hSynth hParams hBundle
     (fun _ _ _ _ _ => noSyscalls_preservesRodata hNoSys)
     (fun x _ _ _ _ _ => noSyscalls_hostContract_priv _ hNoSysDirect x)
 
@@ -842,13 +845,8 @@ def shapeADirectExpectedSha256 : String :=
   "14b37df03c6ad5dffae7e34d348ae4940e9333b62c6ec3364923d48eea5246e8"
 private theorem shapeADirect_lower_ok : checkLowerFixture shapeADirectFixture ["fn_0_"] = true := by decide +kernel
 private theorem shapeADirect_opt_ok : checkOptFixture shapeADirectFixture = true := by decide +kernel
-
-private theorem shapeADirect_elf_enc_ok : checkElfEncFixture shapeADirectFixture = true := by decide +kernel
-private theorem shapeADirect_elf_eq_ok : checkElfEqFixture shapeADirectFixture = true := by decide +kernel
-private theorem shapeADirect_elf_rb_ok : checkElfReadbackFixture shapeADirectFixture = true := by decide +kernel
-private theorem shapeADirect_sha3_ok : checkSha3 shapeADirectFixture = true := by decide +kernel
-private theorem shapeADirect_sha_ok :
-    CertificateSHA256.toHex (fixtureSha256 shapeADirectFixture) = shapeADirectExpectedSha256 := by decide +kernel
+private theorem shapeADirect_elf_sha_ok :
+    checkFixtureElfSha shapeADirectFixture 552 shapeADirectExpectedSha256 = true := by decide +kernel
 private theorem shapeADirect_bundle_ok :
     checkCursorReplayBundle
       (ReplayLayout.inferCursor shapeADirectFixture.lowerCtx shapeADirectFixture.layout)
@@ -858,10 +856,8 @@ private theorem shapeADirect_bundle_ok :
     `Examples.HelperWalkReplay.shapeADirectEntrypoint` (`entry -> fn_0_`, depth 1, 552B ELF). -/
 def shapeADirectFullCursorCert : FullCursorReplayCertificate :=
   mkNoSyscallFullCursorCert shapeADirectFixture ["fn_0_"] 552 shapeADirectExpectedSha256
-    shapeADirect_mach_ok shapeADirect_lower_ok shapeADirect_opt_ok
-    shapeADirect_elf_enc_ok shapeADirect_elf_eq_ok shapeADirect_elf_rb_ok shapeADirect_sha3_ok
-    (by decide +kernel) shapeADirect_sha_ok shapeADirect_synth_check
-    (by decide +kernel) (by decide +kernel) rfl shapeADirect_bundle_ok
+    shapeADirect_mach_ok shapeADirect_lower_ok shapeADirect_opt_ok shapeADirect_elf_sha_ok
+    shapeADirect_synth_check (by decide +kernel) (by decide +kernel) rfl shapeADirect_bundle_ok
 
 /-- Non-vacuous kernel-checked artifact binding, pinned SHA-256, & size (`552` B) for `shapeADirectEntrypoint`. -/
 theorem shapeADirect_fullCursor_size_and_binding :
@@ -890,13 +886,8 @@ def shapeBExpectedSha256 : String :=
   "6718752eb749e1a6574eb067fd7005912cb28e44167da2ac39e7cc1eaefe7070"
 private theorem shapeB_lower_ok : checkLowerFixture shapeBFixture ["fn_0_", "fn_1_"] = true := by decide +kernel
 private theorem shapeB_opt_ok : checkOptFixture shapeBFixture = true := by decide +kernel
-
-private theorem shapeB_elf_enc_ok : checkElfEncFixture shapeBFixture = true := by decide +kernel
-private theorem shapeB_elf_eq_ok : checkElfEqFixture shapeBFixture = true := by decide +kernel
-private theorem shapeB_elf_rb_ok : checkElfReadbackFixture shapeBFixture = true := by decide +kernel
-private theorem shapeB_sha3_ok : checkSha3 shapeBFixture = true := by decide +kernel
-private theorem shapeB_sha_ok :
-    CertificateSHA256.toHex (fixtureSha256 shapeBFixture) = shapeBExpectedSha256 := by decide +kernel
+private theorem shapeB_elf_sha_ok :
+    checkFixtureElfSha shapeBFixture 584 shapeBExpectedSha256 = true := by decide +kernel
 private theorem shapeB_bundle_ok :
     checkCursorReplayBundle
       (ReplayLayout.inferCursor shapeBFixture.lowerCtx shapeBFixture.layout)
@@ -906,10 +897,8 @@ private theorem shapeB_bundle_ok :
     `Examples.HelperWalkReplay.shapeBEntrypoint` (`entry -> fn_0_ -> fn_1_`, depth 2, 584B ELF). -/
 def shapeBFullCursorCert : FullCursorReplayCertificate :=
   mkNoSyscallFullCursorCert shapeBFixture ["fn_0_", "fn_1_"] 584 shapeBExpectedSha256
-    shapeB_mach_ok shapeB_lower_ok shapeB_opt_ok
-    shapeB_elf_enc_ok shapeB_elf_eq_ok shapeB_elf_rb_ok shapeB_sha3_ok
-    (by decide +kernel) shapeB_sha_ok shapeB_synth_check
-    (by decide +kernel) (by decide +kernel) rfl shapeB_bundle_ok
+    shapeB_mach_ok shapeB_lower_ok shapeB_opt_ok shapeB_elf_sha_ok
+    shapeB_synth_check (by decide +kernel) (by decide +kernel) rfl shapeB_bundle_ok
 
 /-- Non-vacuous kernel-checked artifact binding, pinned SHA-256, & size (`584` B) for `shapeBEntrypoint`. -/
 theorem shapeB_fullCursor_size_and_binding :
@@ -940,13 +929,8 @@ def shapeBClockExpectedSha256 : String :=
 private theorem shapeBClock_lower_ok :
     checkLowerFixture shapeBClockFixture ["fn_0_", "fn_1_"] = true := by decide +kernel
 private theorem shapeBClock_opt_ok : checkOptFixture shapeBClockFixture = true := by decide +kernel
-
-private theorem shapeBClock_elf_enc_ok : checkElfEncFixture shapeBClockFixture = true := by decide +kernel
-private theorem shapeBClock_elf_eq_ok : checkElfEqFixture shapeBClockFixture = true := by decide +kernel
-private theorem shapeBClock_elf_rb_ok : checkElfReadbackFixture shapeBClockFixture = true := by decide +kernel
-private theorem shapeBClock_sha3_ok : checkSha3 shapeBClockFixture = true := by decide +kernel
-private theorem shapeBClock_sha_ok :
-    CertificateSHA256.toHex (fixtureSha256 shapeBClockFixture) = shapeBClockExpectedSha256 := by decide +kernel
+private theorem shapeBClock_elf_sha_ok :
+    checkFixtureElfSha shapeBClockFixture 672 shapeBClockExpectedSha256 = true := by decide +kernel
 private theorem shapeBClock_bundle_ok :
     checkCursorReplayBundle shapeBClockFixture.cursorBundle shapeBClockFixture.lowerCtx = true := by decide +kernel
 
@@ -955,9 +939,8 @@ private theorem shapeBClock_bundle_ok :
 def shapeBClockFullCursorCert : FullCursorReplayCertificate :=
   mkFullCursorCertOfFixture shapeBClockFixture ["fn_0_", "fn_1_"] 672 shapeBClockExpectedSha256
     shapeBClockFixture.cursorBundle rfl
-    shapeBClock_mach_ok shapeBClock_lower_ok shapeBClock_opt_ok
-    shapeBClock_elf_enc_ok shapeBClock_elf_eq_ok shapeBClock_elf_rb_ok shapeBClock_sha3_ok
-    (by decide +kernel) shapeBClock_sha_ok shapeBClock_synth_check rfl shapeBClock_bundle_ok
+    shapeBClock_mach_ok shapeBClock_lower_ok shapeBClock_opt_ok shapeBClock_elf_sha_ok
+    shapeBClock_synth_check rfl shapeBClock_bundle_ok
     (fun _ _ _ _ _ => shapeBClock_syscallPreservesRodata)
     (fun _ _ _ _ _ _ => shapeBClock_hostSafe)
 

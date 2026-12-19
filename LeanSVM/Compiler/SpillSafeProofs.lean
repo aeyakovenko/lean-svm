@@ -17,7 +17,7 @@ def spillRegionDisjointFromSpills (_sp frameLo : Int) (addr : UInt64) (n : Nat) 
     Walk-domain constructors require a validated serialized input (`ModelsWalk`). -/
 def SpillVal.Models (sp frameLo : Int) (v : SpillVal) (w : UInt64) : Prop :=
   match spillAddr v with
-  | .bot | .accCount | .accWalk .. | .accWalkOff .. | .accIdx .. | .accDupByte
+  | .bot | .accCount | .accIxLen | .accWalk .. | .accWalkOff .. | .accIdx .. | .accDupByte
   | .accWalkDataLen | .accWalkStride .. => False
   | .const c => w = c
   | .inputPtr l h => 0x400000000 + l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ 0x400000000 + h
@@ -46,9 +46,14 @@ def WalkKind.Satisfies (ws : SpillWalkSpec) (k : Nat) : WalkKind → Prop
   | .nonDup   => ∃ hk : k < ws.accs.length, (ws.accs[k]'hk).isDup = false
   | .dup      => ∃ hk : k < ws.accs.length, (ws.accs[k]'hk).isDup = true
   | .atEnd    => k = ws.accs.length
+  | .atEndIx m => k = ws.accs.length ∧ m ≤ ws.ixLen.toNat
 
-def WalkKind.le (a b : WalkKind) : Bool :=
-  a == b || (b == .any && a != .atEnd) || (b == .inBounds && (a == .nonDup || a == .dup))
+def WalkKind.le : WalkKind → WalkKind → Bool
+  | .atEndIx m1, .atEndIx m2 => decide (m2 ≤ m1)
+  | .atEndIx _, .atEnd => true
+  | .atEnd, .atEnd => true
+  | .atEnd, _ | _, .atEnd | .atEndIx _, _ | _, .atEndIx _ => false
+  | a, b => a == b || b == .any || (b == .inBounds && (a == .nonDup || a == .dup))
 
 def SpillVal.isWalkStep : SpillVal → Bool
   | .accWalk .. | .accWalkOff .. | .accIdx .. | .accDupByte
@@ -56,24 +61,29 @@ def SpillVal.isWalkStep : SpillVal → Bool
   | _ => false
 
 def SpillVal.isWalk (v : SpillVal) : Bool :=
-  v.isWalkStep || v == .accCount
+  v.isWalkStep || v == .accCount || v == .accIxLen
 
 def SpillVal.isWalkIdxFree : SpillVal → Bool
-  | .accCount | .accWalk false .atEnd | .accWalkOff .atEnd _ => true
+  | .accCount | .accIxLen | .accWalk false .atEnd | .accWalk false (.atEndIx _)
+  | .accWalkOff .atEnd _ | .accWalkOff (.atEndIx _) _ => true
   | v => !v.isWalk
 
 def SpillVal.ModelsWalk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
     (v : SpillVal) (w : UInt64) : Prop :=
   match v with
   | .accCount => w = UInt64.ofNat ws.accs.length
+  | .accIxLen => w = ws.ixLen
   | .accWalk false .atEnd => w = accPtr ACC_MEM_LO ws.accs ws.accs.length
+  | .accWalk false (.atEndIx m) => m ≤ ws.ixLen.toNat ∧ w = accPtr ACC_MEM_LO ws.accs ws.accs.length
   | .accWalk false kind => kind.Satisfies ws k ∧ w = accPtr ACC_MEM_LO ws.accs k
   | .accWalk true kind => k + 1 ≤ ws.accs.length ∧ kind = .any ∧
       w = accPtr ACC_MEM_LO ws.accs (k + 1)
-  | .accWalkOff .atEnd off => 0 ≤ off ∧ off ≤ 0 ∧
+  | .accWalkOff .atEnd off => 0 ≤ off ∧ off < 40 ∧
+      w = accPtr ACC_MEM_LO ws.accs ws.accs.length + UInt64.ofNat off.toNat
+  | .accWalkOff (.atEndIx m) off => m ≤ ws.ixLen.toNat ∧ 0 ≤ off ∧ off < 40 + (m : Int) ∧
       w = accPtr ACC_MEM_LO ws.accs ws.accs.length + UInt64.ofNat off.toNat
   | .accWalkOff kind off => kind.Satisfies ws k ∧ 0 ≤ off ∧
-      off ≤ (if kind == .nonDup then 10328 else 0) ∧
+      off < kind.maxOff ∧
       w = accPtr ACC_MEM_LO ws.accs k + UInt64.ofNat off.toNat
   | .accIdx down next inBounds =>
       (if next then k + 1 ≤ ws.accs.length ∧ !inBounds
@@ -194,7 +204,7 @@ theorem walkKind_le_sound {ws : SpillWalkSpec} {k : Nat} {a b : WalkKind}
   cases a
   all_goals cases b
   all_goals simp_all [WalkKind.le, WalkKind.Satisfies]
-  all_goals first | exact Nat.le_of_lt hSat | exact Nat.le_of_lt hSat.1 | exact hSat.1
+  all_goals first | exact Nat.le_of_lt hSat | exact Nat.le_of_lt hSat.1 | exact hSat.1 | omega
 
 theorem modelsWalk_of_not_walkStep {ws : SpillWalkSpec} {k k' : Nat} {sp frameLo : Int}
     {v : SpillVal} {w : UInt64} (hNo : v.isWalkStep = false)
@@ -262,19 +272,19 @@ theorem modelsWalk_k_indep {ws : SpillWalkSpec} {k1 k2 : Nat} {sp frameLo : Int}
     cases next
     · cases kind
       all_goals simp [SpillVal.isWalkIdxFree, SpillVal.isWalk, SpillVal.isWalkStep] at hFree
-      exact hMod
+      all_goals exact hMod
     · simp [SpillVal.isWalkIdxFree, SpillVal.isWalk, SpillVal.isWalkStep] at hFree
   case accWalkOff kind off =>
     cases kind
     all_goals simp [SpillVal.isWalkIdxFree, SpillVal.isWalk, SpillVal.isWalkStep] at hFree
-    exact hMod
+    all_goals exact hMod
   all_goals try simp [SpillVal.isWalkIdxFree, SpillVal.isWalk, SpillVal.isWalkStep] at hFree
   all_goals exact hMod
 
 theorem accWalkOff_bounds {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
     {kind : WalkKind} {off : Int} {w : UInt64} {n : Nat}
     (hn : 0 < n) (hMod : (SpillVal.accWalkOff kind off).ModelsWalk ws k sp frameLo w)
-    (hRange : 0 ≤ off ∧ off + (n : Int) ≤ (if kind == .nonDup then 10336 else 8)) :
+    (hRange : 0 ≤ off ∧ off + (n : Int) ≤ kind.maxOff) :
     w.toNat + n < 2 ^ 64 ∧ 0x400000000 + 8 ≤ w.toNat := by
   have hAccLo : ACC_MEM_LO.toNat = 0x400000000 := rfl
   have hNW := ws.valid.noWrap
@@ -283,8 +293,17 @@ theorem accWalkOff_bounds {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
     rcases hMod with ⟨hOff0, hOffHi, rfl⟩
     have hpk := ws.valid.accPtr_toNat (Nat.le_refl ws.accs.length)
     have hOffTot := accOffsetNat_le_total (Nat.le_refl ws.accs.length)
-    have hMaxOff : off.toNat + n ≤ 8 := by
-      simp at hRange
+    have hMaxOff : off.toNat + n ≤ 40 := by
+      simp [WalkKind.maxOff] at hRange
+      omega
+    rw [u64_add_ofNat_toNat_noWrap (by omega)]
+    omega
+  | atEndIx m =>
+    rcases hMod with ⟨hm, hOff0, hOffHi, rfl⟩
+    have hpk := ws.valid.accPtr_toNat (Nat.le_refl ws.accs.length)
+    have hOffTot := accOffsetNat_le_total (Nat.le_refl ws.accs.length)
+    have hMaxOff : off.toNat + n ≤ 40 + m := by
+      simp [WalkKind.maxOff] at hRange
       omega
     rw [u64_add_ofNat_toNat_noWrap (by omega)]
     omega
@@ -302,7 +321,7 @@ theorem accWalkOff_bounds {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
     have hMaxPad : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
     rw [hStrideEq] at hAddTot
     have hMaxOff : off.toNat + n ≤ 10336 := by
-      simp at hRange
+      simp [WalkKind.maxOff] at hRange
       omega
     rw [u64_add_ofNat_toNat_noWrap (by omega)]
     omega
@@ -316,7 +335,7 @@ theorem accWalkOff_bounds {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
     have hpk := ws.valid.accPtr_toNat hkLe
     have hOffTot := accOffsetNat_le_total hkLe
     have hMaxOff : off.toNat + n ≤ 8 := by
-      simp at hRange
+      simp [WalkKind.maxOff] at hRange
       omega
     rw [u64_add_ofNat_toNat_noWrap (by omega)]
     omega

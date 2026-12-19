@@ -40,8 +40,14 @@ def checkCallGraph (prog : Program) : Option String := Id.run do
   return none
 private def spillRequire (o : Option α) (e : String) : Except String α := o.elim (.error e) .ok
 inductive WalkKind where
-  | any | inBounds | nonDup | dup | atEnd
+  | any | inBounds | nonDup | dup | atEnd | atEndIx (minIx : Nat)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
+
+def WalkKind.maxOff : WalkKind → Int
+  | .nonDup => 10336
+  | .atEnd => 40
+  | .atEndIx m => 40 + (m : Int)
+  | _ => 8
 
 inductive SpillVal where
   | bot | unknown | const (v : UInt64) | inputPtr (lo hi : Int) | rodataPtr
@@ -50,7 +56,7 @@ inductive SpillVal where
   | accCursor (k : Nat) | accLength (k : Nat) | numAccs (lo hi : Nat) | numAccsSub (k : Nat) (lo hi : Int)
   | stride (k : Nat) (pad : Int) (aligned : Bool) (lo hi : Int)
   | stackPtr (boxLo boxHi lo hi : Int)
-  | accCount | accWalk (next : Bool) (kind : WalkKind) | accWalkOff (kind : WalkKind) (off : Int)
+  | accCount | accIxLen | accWalk (next : Bool) (kind : WalkKind) | accWalkOff (kind : WalkKind) (off : Int)
   | accIdx (down next inBounds : Bool) | accDupByte | accWalkDataLen | accWalkStride (aligned : Bool)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 def spillAddr : SpillVal → SpillVal

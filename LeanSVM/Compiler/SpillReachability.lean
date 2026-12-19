@@ -112,7 +112,7 @@ def spillAccessOkFrameRel (spLo spHi : Int) (ancSpills allSpills : List (Int × 
     (written : List (Int × Int)) (isWrite : Bool) (p : SpillVal) (n : Nat) : Bool :=
   match spillAddr p with
   | .accWalkOff kind off =>
-      !isWrite && decide (0 < n ∧ 0 ≤ off ∧ off + (n : Int) ≤ (if kind == .nonDup then 10336 else 8))
+      !isWrite && decide (0 < n ∧ 0 ≤ off ∧ off + (n : Int) ≤ kind.maxOff)
   | _ => spillAccessOkNonWalk spLo spHi ancSpills allSpills written isWrite p n
 def checkSpillAccessFrame (spLo spHi frameLo : Int) (stackAllocBytes rodataSize : Nat)
     (ancSpills allSpills : List (Int × Int)) (env : SpillEnv) (written : List (Int × Int)) : Stmt → Bool
@@ -1187,7 +1187,7 @@ private theorem spillPtrBelowAccLo_shift_isWalk {spHi spLo : Int} {pv : SpillVal
   | accWalk next kind =>
     cases next
     · dsimp only [spillShiftAddrRange] at hBelow
-      by_cases hC : (0 ≤ o.toInt && o.toInt ≤ (if kind == .nonDup then 10328 else 0)) = true
+      by_cases hC : (0 ≤ o.toInt && o.toInt < kind.maxOff) = true
       · simp only [hC, ↓reduceIte, spillPtrBelowAccLo, spillAddr, decide_eq_true_eq] at hBelow
         omega
       · simp only [Bool.not_eq_true] at hC
@@ -1196,7 +1196,7 @@ private theorem spillPtrBelowAccLo_shift_isWalk {spHi spLo : Int} {pv : SpillVal
         omega
     · simp [spillShiftAddrRange, spillPtrBelowAccLo, spillAddr, decide_eq_true_eq] at hBelow
       omega
-  | accCount | accWalkOff _ _ | accIdx _ _ _ | accDupByte | accWalkDataLen | accWalkStride _ =>
+  | accCount | accIxLen | accWalkOff _ _ | accIdx _ _ _ | accDupByte | accWalkDataLen | accWalkStride _ =>
     simp [spillShiftAddrRange, spillPtrBelowAccLo, spillAddr, decide_eq_true_eq] at hBelow
     omega
   | _ =>
@@ -1220,10 +1220,9 @@ private theorem writtenAfterStmt_store_walk (D : UInt64 → Prop) (sp spLo spHi 
         cases next
         · dsimp only [spillShiftAddrRange]
           split
-          all_goals split
           all_goals simp [writtenInsertVal, spillAddr]
         · simp [spillShiftAddrRange, writtenInsertVal, spillAddr]
-      | accWalkOff _ _ | accIdx _ _ _ | accDupByte | accWalkDataLen | accWalkStride _ | accCount =>
+      | accWalkOff _ _ | accIdx _ _ _ | accDupByte | accWalkDataLen | accWalkStride _ | accCount | accIxLen =>
         simp [spillShiftAddrRange, writtenInsertVal, spillAddr]
       | _ => exact Bool.noConfusion hWalkB
     have hSub : ∀ a, ProgramRefinement.stmtNextDirty D ir s a → D a :=

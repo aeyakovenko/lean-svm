@@ -96,4 +96,19 @@ def shapeBClockEntrypoint (input : Ptr) : SolanaM Unit := do
   let slot ← getClockSlot
   log64 n ixLen slot 0 0
 
+/-- Real `parseIxOnly` + `ix.len >= 80` + post-walk `ix.ptr` loads (`EvilMatcher` modes 0-6 shape):
+    exercises `WalkKind.atEndIx` + `SpillVal.accIxLen` refinement for `[atEnd + 32..80]` reads. -/
+def parseIxReadEntrypoint (input : Ptr) : SolanaM Unit := do
+  let (n, ctx, ix, _) ← Input.parseIxOnly input
+  SolanaM.require (n >= 1 && ix.len >= 80) Err.invalidInstructionData
+  let d := AccountView.dataPtr ctx
+  let reqSeq ← loadU64 ix.ptr 24
+  let mode ← loadU8 ix.ptr 32
+  let maxQty ← loadU64 ix.ptr 48
+  let markP ← loadU64 ix.ptr 64
+  let qty := if mode == 0 then maxQty + 1 else maxQty
+  storeU64 d 0 reqSeq
+  storeU64 d 8 markP
+  storeU64 d 16 qty
+
 end Examples.HelperWalkReplay

@@ -274,6 +274,29 @@ private theorem monoStepStar_total {m ro} : ∀ {s₀ s₁ s₂ : MonoState},
     have hEq := monoStep_deterministic h1 h2
     subst hEq
     exact monoStepStar_total r1 r2
+private theorem alloc_arg_eq_40_of_check {a0 : MonoAtom} {rest : List MonoAtom}
+    (h : (match a0 :: rest with | .lit (.uint64 40) :: _ => true | _ => false) = true) :
+    a0 = .lit (.uint64 40) := by
+  cases a0 with
+  | lit v =>
+    cases v with
+    | uint64 w0 =>
+      by_cases hW40 : w0 = 40
+      · subst hW40
+        rfl
+      · exfalso
+        have hM : (match MonoAtom.lit (MonoLit.uint64 w0) :: rest with
+            | .lit (.uint64 40) :: _ => true | _ => false) = false := by
+          split
+          · next hEq =>
+            cases hEq
+            exact absurd rfl hW40
+          · rfl
+        rw [hM] at h
+        exact Bool.false_ne_true h
+    | uint8 _ | uint16 _ | uint32 _ | nat _ | bool _ | unit => cases h
+  | var _ | erased => cases h
+
 private theorem checkDisjoint_node {acert : AllocFrontierCert} {ccert : ClockLayoutCert}
     {ctx : LowerCtx} (hDisj : checkStackAllocScratchDisjoint acert ccert ctx = true)
     {i : Nat} {n : LowerNode} {nf : NodeFrontier}
@@ -308,26 +331,10 @@ private theorem checkDisjoint_node {acert : AllocFrontierCert} {ccert : ClockLay
         cases hIs : (displacedClockOff? ctx n).isSome with
         | true =>
           simp only [hIs, ↓reduceIte] at hi
-          cases a0 with
-          | lit v =>
-            cases v with
-            | uint64 w0 =>
-              by_cases hW40 : w0 = 40
-              · subst hW40
-                simp only [allocArgU64?, Option.some.injEq] at hArg
-                exact ⟨rfl, hArg.symm⟩
-              · exfalso
-                have hM : (match MonoAtom.lit (MonoLit.uint64 w0) :: rest with
-                    | .lit (.uint64 40) :: _ => true | _ => false) = false := by
-                  split
-                  · next h =>
-                    cases h
-                    exact absurd rfl hW40
-                  · rfl
-                rw [hM] at hi
-                exact Bool.false_ne_true hi.2
-            | uint8 _ | uint16 _ | uint32 _ | nat _ | bool _ | unit => cases hi.2
-          | var _ | erased => cases hi.2
+          have hA40 := alloc_arg_eq_40_of_check hi.2
+          subst hA40
+          simp only [allocArgU64?, Option.some.injEq] at hArg
+          exact ⟨rfl, hArg.symm⟩
         | false =>
           simp only [hIs, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
             List.all_eq_true] at hi
@@ -349,25 +356,9 @@ private theorem checkDisjoint_node {acert : AllocFrontierCert} {ccert : ClockLay
             simp only [hArg, hClk, ↓reduceIte, Bool.and_eq_true] at hi
             rcases args with _ | ⟨a0, rest⟩
             · cases hArg
-            · cases a0 with
-              | lit v =>
-                cases v with
-                | uint64 w0 =>
-                  by_cases hW40 : w0 = 40
-                  · subst hW40
-                    exact ⟨dst, rest, body, rfl⟩
-                  · exfalso
-                    have hM : (match MonoAtom.lit (MonoLit.uint64 w0) :: rest with
-                        | .lit (.uint64 40) :: _ => true | _ => false) = false := by
-                      split
-                      · next h =>
-                        cases h
-                        exact absurd rfl hW40
-                      · rfl
-                    rw [hM] at hi
-                    exact Bool.false_ne_true hi.2
-                | uint8 _ | uint16 _ | uint32 _ | nat _ | bool _ | unit => cases hi.2
-              | var _ | erased => cases hi.2
+            · have hA40 := alloc_arg_eq_40_of_check hi.2
+              subst hA40
+              exact ⟨dst, rest, body, rfl⟩
         · simp only [hC, hClk, Bool.not_true] at hi
           split at hi
           · next hEq => exact absurd hEq hFn

@@ -9,7 +9,9 @@ open LeanSVM.SBPF LeanSVM.Compiler SpillSafeProofs SpillTransfer SpillReachabili
 private def walkKindJoin (k1 k2 : WalkKind) : Option WalkKind :=
   if k1 == k2 then some k1
   else match k1, k2 with
-    | .atEnd, _ | _, .atEnd => none
+    | .atEndIx m1, .atEndIx m2 => some (.atEndIx (min m1 m2))
+    | .atEndIx _, .atEnd | .atEnd, .atEndIx _ => some .atEnd
+    | .atEnd, _ | _, .atEnd | .atEndIx _, _ | _, .atEndIx _ => none
     | .nonDup, .dup | .dup, .nonDup | .inBounds, .nonDup
     | .nonDup, .inBounds | .inBounds, .dup | .dup, .inBounds => some .inBounds
     | _, _ => some .any

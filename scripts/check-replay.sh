@@ -24,6 +24,10 @@ Path("build/truncated.input").write_bytes(image[:-1])
 Path("build/noaccounts.input").write_bytes(pack("<QQ", 0, 0) + owner)
 # A second occurrence of account 0 uses the eight-byte duplicate descriptor.
 Path("build/twoaccounts.input").write_bytes(pack("<Q", 2) + image[8:-41] + bytes(8) + image[-41:])
+# Account 0 with 24-byte data and an 80-byte instruction payload for parseIxOnly + ix.ptr loads.
+slot24 = pack("<BBBBI32s32sQQ", 255, 0, 1, 0, 0, bytes([3]) * 32, owner, 1_000_000, 24)
+ix80 = bytes(24) + pack("<QBB", 42, 0, 1) + bytes(14) + pack("<QQQ", 10, 500, 505) + bytes(8)
+Path("build/ix80.input").write_bytes(pack("<Q", 1) + slot24 + bytes(24 + 10240 + 8) + pack("<Q", 80) + ix80 + owner)
 elf = bytearray(Path("build/counter.cert.so").read_bytes())
 elf[-1] ^= 1
 Path("build/mismatch.so").write_bytes(elf)
@@ -115,3 +119,4 @@ check_walk shapeADirectEntrypoint cursor counter twoaccounts noaccounts
 check_walk shapeAEntrypoint cursor counter twoaccounts noaccounts
 check_walk shapeBEntrypoint cursor counter twoaccounts noaccounts
 check_walk shapeBClockEntrypoint nocursor counter twoaccounts noaccounts
+check_walk parseIxReadEntrypoint nocursor ix80

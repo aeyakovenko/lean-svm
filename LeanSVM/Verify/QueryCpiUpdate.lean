@@ -326,6 +326,23 @@ private theorem cpiScalarDemo_safe : cpiScalarDemo.Safe := by
     rw [hf]
     exact u64_le_ofNat_le hS1
 
+private def cpiDemoInputs (depSlot cd cap : UInt64) : Inputs Bool where
+  key b := if b then ⟨2, 0, 0, 0⟩ else ⟨1, 0, 0, 0⟩
+  acct b :=
+    ⟨if b then ⟨2, 0, 0, 0⟩ else ⟨1, 0, 0, 0⟩, ⟨9, 0, 0, 0⟩, 0,
+      ⟨(u64ToLeBytes (if b then cd else depSlot)).toArray⟩, false⟩
+  writable _ := true
+  signer _ := false
+  ix := ⟨(u64ToLeBytes cap).toArray⟩
+  pid := ⟨9, 0, 0, 0⟩
+
+private theorem cpiScalarDemo_eval_ok :
+    cpiScalarDemo.eval (cpiDemoInputs 100 50 7) 160 =
+      .ok ((100, 50, 7), 8, [(0, 8)], [(0, 8)]) := rfl
+
+private theorem cpiScalarDemo_eval_err_cooldown :
+    cpiScalarDemo.eval (cpiDemoInputs 0xFFFFFFFFFFFFFFF0 32 7) 160 = .error 7101 := rfl
+
 end CpiScalarRegression
 
 end LeanSVM.Verify.Query
