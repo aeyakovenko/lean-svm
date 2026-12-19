@@ -9,6 +9,7 @@ import Examples.BondingCurve
 import Examples.CompilerRegression
 import Examples.ClockReplay
 import Examples.HelperWalkReplay
+import Examples.HelperWalkSpillCert
 import Examples.CertifiedCounter
 import Examples.PdaReturnData
 import Examples.Blake3Secp256k1
