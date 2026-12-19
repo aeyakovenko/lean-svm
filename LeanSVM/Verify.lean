@@ -42,6 +42,7 @@ import LeanSVM.Verify.HandlerStore
 import LeanSVM.Verify.HandlerGuard
 import LeanSVM.Verify.QueryUpdate
 import LeanSVM.Verify.QueryMultiUpdate
+import LeanSVM.Verify.QueryCpiUpdate
 import LeanSVM.Verify.QueryClose
 import LeanSVM.Verify.QueryByte
 import LeanSVM.Verify.TypedArrayExt

@@ -1,0 +1,240 @@
+import LeanSVM.Verify.QueryMultiUpdate
+import LeanSVM.Verify.HandlerCpiValidate
+/-! Validated two-account update with a post-write continuation (`CpiUpdate2`):
+    query guards, clock and scalar compute, word stores to two distinct writable
+    program-owned accounts, followed by a local log (`payout = 0`) or a CPI (`payout > 0`). -/
+namespace LeanSVM.Verify.Query
+open ConstructiveChainAuto HandlerContract TxForward TxCommitFrame
+/-- Two-account update with an effectful post-local-write continuation `after`. -/
+structure CpiUpdate2 (ι : Type) (len : UInt64) (α β : Type) where
+  first : ι
+  second : ι
+  read : Query ι len.toNat α
+  compute : α → UInt64 → Scalar β
+  fields₁ : α → UInt64 → β → LeanSVM.Writes
+  fields₂ : α → UInt64 → β → LeanSVM.Writes
+  after : α → UInt64 → β → Cursor ι → SolanaM Unit
+namespace CpiUpdate2
+variable {ι α β : Type} {len : UInt64} (u : CpiUpdate2 ι len α β)
+@[inline] def run (clock : SolanaM UInt64) (p : Cursor ι) : SolanaM Unit := do
+  SolanaM.require (p.ix.len >= len) Err.invalidInstructionData
+  let a ← u.read.run p
+  let slot ← clock
+  let b ← (u.compute a slot).run
+  (u.fields₁ a slot b).emit (AccountView.dataPtr (p.slot u.first))
+    ((u.fields₂ a slot b).emit (AccountView.dataPtr (p.slot u.second)) (u.after a slot b p))
+def eval (x : Inputs ι) (slot : UInt64) : Except UInt64 (α × β × Contract.Words × Contract.Words) := do
+  if x.ix.size < len.toNat then throw Err.invalidInstructionData
+  let a ← u.read.eval x
+  let b ← (u.compute a slot).eval
+  return (a, b, (u.fields₁ a slot b).words, (u.fields₂ a slot b).words)
+/-- Enforces SIMD-0460 read bounds on every branch, including zero-payout and rejection. -/
+def Bounded : Prop := ∀ x : Inputs ι, len.toNat ≤ x.ix.size → u.read.bounded x
+/-- Distinctness, write permissions, program ownership, and write bounds for both targets. -/
+def Safe : Prop :=
+  ∀ x slot a b fs₁ fs₂, u.eval x slot = .ok (a, b, fs₁, fs₂) →
+    x.key u.first ≠ x.key u.second ∧
+    x.writable u.first = true ∧ (x.acct u.first).owner = x.pid ∧ Contract.Fits (x.acct u.first).data.size fs₁ ∧
+    x.writable u.second = true ∧ (x.acct u.second).owner = x.pid ∧ Contract.Fits (x.acct u.second).data.size fs₂
+def localContract (k₁ k₂ : Pubkey) : Except UInt64 (α × β × Contract.Words × Contract.Words) → Contract
+  | .error _ => .require false
+  | .ok (_, _, fs₁, fs₂) => .seq (.words k₁ fs₁) (.words k₂ fs₂)
+def localModel (x : Inputs ι) (slot : UInt64) : Contract :=
+  localContract (x.key u.first) (x.key u.second) (u.eval x slot)
+theorem eval_ok (x : Inputs ι) (slot : UInt64) (v : α) (b : β) (fs₁ fs₂ : Contract.Words) :
+    u.eval x slot = .ok (v, b, fs₁, fs₂) ↔ len.toNat ≤ x.ix.size ∧ u.read.eval x = .ok v ∧
+      (u.compute v slot).eval = .ok b ∧ (u.fields₁ v slot b).words = fs₁ ∧ (u.fields₂ v slot b).words = fs₂ := by
+  unfold eval
+  split
+  · rename_i short
+    simp only [Nat.not_le.mpr short, false_and]
+    exact iff_false_intro fun h => by cases h
+  rename_i fits
+  simp only [Nat.le_of_not_lt fits, true_and, succeeds_bind, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq]
+  exact ⟨fun ⟨_, ha, _, hr, rfl, rfl, h1, h2⟩ => ⟨ha, hr, h1, h2⟩,
+    fun ⟨ha, hr, h1, h2⟩ => ⟨v, ha, b, hr, rfl, rfl, h1, h2⟩⟩
+theorem localModel_foreign (x : Inputs ι) (slot : UInt64) {owner pid : Pubkey} (ne : pid ≠ owner) :
+    (u.localModel x slot).Foreign owner pid := by
+  unfold localModel
+  cases u.eval x slot with
+  | error => exact ne
+  | ok _ => exact ⟨Update2.words_foreign _ _ ne, Update2.words_foreign _ _ ne⟩
+private theorem wordStores_eq (p : Ptr) (fs : Contract.Words) (tail : SolanaM Unit) (w : SvmState) :
+    wordStores p fs tail w = tail (Contract.writeWords p w fs) := by
+  induction fs generalizing w with
+  | nil => rfl
+  | cons _ _ ih => exact ih _
+
+/-- Exact error-code preservation whenever `u.eval` rejects. -/
+theorem run_error (bound : u.Bounded) {x : Inputs ι} {p : Cursor ι} {s w : SvmState}
+    {clock : SolanaM UInt64} {slot e : UInt64} (packet : p.ix.len.toNat = x.ix.size)
+    (reads : len.toNat ≤ x.ix.size → Decodes len.toNat x p s)
+    (time : clock s = .ok slot w) (err : u.eval x slot = .error e) : ∃ t, u.run clock p s = .err e t := by
+  have enough : decide (p.ix.len ≥ len) = true ↔ len.toNat ≤ x.ix.size := by
+    rw [decide_eq_true_eq, ge_iff_le, UInt64.le_iff_toNat_le, packet]
+  unfold run
+  unfold eval at err
+  by_cases h : len.toNat ≤ x.ix.size
+  · simp only [Nat.not_lt.mpr h, ↓reduceIte, Bind.bind, Except.bind, Pure.pure, Except.pure] at err
+    simp only [SolanaM.require, enough.mpr h, ↓reduceIte, Bind.bind, SolanaM.bind, SolanaM.pure,
+      u.read.valid (reads h) (bound x h), result]
+    cases hq : u.read.eval x with
+    | error =>
+      simp only [hq, Except.error.injEq] at err
+      exact ⟨s, congrArg (SvmStep.err · s) err⟩
+    | ok a =>
+      simp only [hq] at err
+      simp only [result, time, Scalar.valid]
+      cases hc : (u.compute a slot).eval with
+      | error =>
+        simp only [hc, Except.error.injEq] at err
+        exact ⟨w, congrArg (SvmStep.err · w) err⟩
+      | ok => simp [hc] at err
+  · simp only [Nat.lt_of_not_ge h, ↓reduceIte, throw, throwThe, MonadExceptOf.throw, Bind.bind,
+      Except.bind, Except.error.injEq] at err
+    simp only [SolanaM.require, mt enough.mp h]
+    exact ⟨s, congrArg (SvmStep.err · s) err⟩
+
+variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+  {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+  {child : Scope} {body : Contract} {pda : Pubkey → Pubkey → Prop}
+/-- Intermediate machine state right after both local word batches are written. -/
+abbrev midState (bs : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
+    (w : SvmState) (fs₁ fs₂ : Contract.Words) : SvmState :=
+  Contract.writeWords (bs.dataPtr (index u.second)) (Contract.writeWords (bs.dataPtr (index u.first)) w fs₁) fs₂
+theorem localModel_enabled (safe : u.Safe) (index : ι → Fin ms.length) (slot : UInt64) :
+    let x := inputs c ms sg ix pid index
+    (u.localModel x slot).Enabled pda ⟨pid, ms, sg⟩ c.acctOrEmpty ↔ ∃ r, u.eval x slot = .ok r := by
+  let x := inputs c ms sg ix pid index
+  dsimp only [localModel]
+  cases eq : u.eval (inputs c ms sg ix pid index) slot with
+  | error => simp [localContract, Contract.Enabled]
+  | ok r =>
+    obtain ⟨v, res, fs₁, fs₂⟩ := r
+    obtain ⟨ne, wr₁, own₁, fit₁, wr₂, own₂, fit₂⟩ := safe x slot v res fs₁ fs₂ eq
+    have same₂ := Update2.words_other (x.key u.first) (x.key u.second) fs₁ c.acctOrEmpty ne.symm
+    exact ⟨fun _ => ⟨(v, res, fs₁, fs₂), rfl⟩, fun _ =>
+      ⟨Contract.words_enabled wr₁ own₁ fit₁, Contract.words_enabled wr₂ (same₂ ▸ own₂) (same₂ ▸ fit₂)⟩⟩
+private theorem localModel_disabled {index : ι → Fin ms.length} {slot e : UInt64}
+    (eq : u.eval (inputs c ms sg ix pid index) slot = .error e) :
+    ¬ (u.localModel (inputs c ms sg ix pid index) slot).Enabled pda ⟨pid, ms, sg⟩ c.acctOrEmpty := by
+  simp [localModel, eq, localContract, Contract.Enabled]
+/-- Per-slot CPI writeback condition matching `Contract.Encodes.of_cpi_writeback`. -/
+def CpiWriteback (c : Chain) (s child : Scope) (a body : Contract) (mid post : SvmState) : Prop :=
+  let specs := txAccSpecs c s.metas s.signers
+  ∀ q (hq : q < s.metas.length), let key := s.metas[q].key
+    metaIsWritable s.metas key = true → (specs[q]'(txAccSpecs_length c s.metas s.signers ▸ hq)).isDup = false →
+    (metaIsWritable child.metas key = false ∧
+      readChainAcctFromSlot post key (accPtr ACC_MEM_LO specs q) (c.acctOrEmpty key).executable =
+      readChainAcctFromSlot mid key (accPtr ACC_MEM_LO specs q) (c.acctOrEmpty key).executable) ∨
+    readChainAcctFromSlot post key (accPtr ACC_MEM_LO specs q) (c.acctOrEmpty key).executable =
+      body.apply (a.apply c.acctOrEmpty) key
+private theorem run_error_slots (bound : u.Bounded) {bs : TxSlotBundle c ms sg ix pid ms.length}
+    {index : ι → Fin ms.length} (full : ∀ q, bs.nonDup (index q) = true) {sp slot e : UInt64}
+    (time : TxExecState (fun _ => False) clock { bs.sPre with stackSp := sp } slot w)
+    (err : u.eval (inputs c ms sg ix pid index) slot = .error e) :
+    ∃ t, u.run clock (slotCursor bs index) { bs.sPre with stackSp := sp } = .err e t :=
+  u.run_error bound (x := inputs c ms sg ix pid index) (p := slotCursor bs index) bs.ixSlice_len_toNat
+    (decodeSlots (t := { bs.sPre with stackSp := sp }) bs index full (fun _ _ => rfl)) time.run err
+
+/-- On `.ok`, `u.run` writes both local batches into `mid`, hands off to `u.after`, and certifies
+    `Contract.Encodes` for `u.localModel` at `mid` via `Update2.encode_words2`. -/
+theorem run_to_mid (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ q, bs.nonDup (index q) = true) (sp slot : UInt64)
+    {v : α} {res : β} {fs₁ fs₂ : Contract.Words}
+    (time : TxExecState (fun _ => False) clock { bs.sPre with stackSp := sp } slot w)
+    (ok : u.eval (inputs c ms sg ix pid index) slot = .ok (v, res, fs₁, fs₂)) :
+    let mid := u.midState bs index w fs₁ fs₂
+    u.run clock (slotCursor bs index) { bs.sPre with stackSp := sp } = u.after v slot res (slotCursor bs index) mid ∧
+    Contract.Encodes c ⟨pid, ms, sg⟩ ((u.localModel (inputs c ms sg ix pid index) slot).apply c.acctOrEmpty) mid := by
+  obtain ⟨hLen, hRead, hComp, hFs₁, hFs₂⟩ := (u.eval_ok (inputs c ms sg ix pid index) slot v res fs₁ fs₂).mp ok
+  obtain ⟨neKey, _, _, fit₁, _, _, fit₂⟩ := safe (inputs c ms sg ix pid index) slot v res fs₁ fs₂ ok
+  have enough : decide ((slotCursor bs index).ix.len ≥ len) = true := by
+    rw [decide_eq_true_eq, ge_iff_le, UInt64.le_iff_toNat_le]
+    exact bs.ixSlice_len_toNat ▸ hLen
+  have hDec := decodeSlots (t := { bs.sPre with stackSp := sp }) bs index full (fun _ _ => rfl) hLen
+  refine ⟨?_, ?_⟩
+  · unfold run
+    simp only [SolanaM.require, enough, ↓reduceIte, Bind.bind, SolanaM.bind, SolanaM.pure,
+      u.read.valid hDec (bound _ hLen), hRead, result, time.run, Scalar.valid, hComp]
+    rw [congrFun ((u.fields₁ v slot res).valid _ _) w, (u.fields₂ v slot res).valid, hFs₁, hFs₂]
+    exact (wordStores_eq ..).trans (wordStores_eq ..)
+  · dsimp only [localModel]
+    rw [ok]
+    exact Update2.encode_words2 (s := ⟨pid, ms, sg⟩) (b := bs) (full u.first) (full u.second)
+      neKey fit₁ fit₂ time.mem rfl
+/-- Local no-CPI branch (`payout = 0`): validates `u.localModel` when `u.after` preserves memory. -/
+theorem verify_local (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ q, bs.nonDup (index q) = true) (sp slot : UInt64)
+    (time : TxExecState (fun _ => False) clock { bs.sPre with stackSp := sp } slot w)
+    (route : prog { bs.sPre with stackSp := sp } = u.run clock (slotCursor bs index) { bs.sPre with stackSp := sp })
+    (after_mem : ∀ v res fs₁ fs₂, u.eval (inputs c ms sg ix pid index) slot = .ok (v, res, fs₁, fs₂) →
+      ∃ t, u.after v slot res (slotCursor bs index) (u.midState bs index w fs₁ fs₂) = .ok () t ∧
+        t.mem = (u.midState bs index w fs₁ fs₂).mem) :
+    (u.localModel (inputs c ms sg ix pid index) slot).Validates (fun _ _ => False)
+      ⟨pid, ms, sg⟩ c (prog { bs.sPre with stackSp := sp }) := by
+  rw [route]
+  cases eq : u.eval (inputs c ms sg ix pid index) slot with
+  | error => exact (u.run_error_slots bound full time eq).choose_spec ▸ .err (u.localModel_disabled eq)
+  | ok r =>
+    obtain ⟨v, res, fs₁, fs₂⟩ := r
+    obtain ⟨hRun, _⟩ := u.run_to_mid safe bound bs index full sp slot time eq
+    obtain ⟨t, hAfter, hMem⟩ := after_mem v res fs₁ fs₂ eq
+    obtain ⟨neKey, _, _, fit₁, _, _, fit₂⟩ := safe _ slot v res fs₁ fs₂ eq
+    rw [hRun, hAfter]
+    refine .ok ((u.localModel_enabled safe index slot).mpr ⟨_, eq⟩) ?_
+    dsimp only [localModel]
+    rw [eq]
+    exact Update2.encode_words2 (s := ⟨pid, ms, sg⟩) (b := bs) (full u.first) (full u.second)
+      neKey fit₁ fit₂ time.mem hMem
+/-- CPI branch (`payout > 0`): composes the validated local update with a CPI realizing `body`. -/
+theorem verify_cpi (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ q, bs.nonDup (index q) = true) (sp slot : UInt64)
+    (time : TxExecState (fun _ => False) clock { bs.sPre with stackSp := sp } slot w)
+    (route : prog { bs.sPre with stackSp := sp } = u.run clock (slotCursor bs index) { bs.sPre with stackSp := sp })
+    (after_req : ∀ v res fs₁ fs₂ t, u.eval (inputs c ms sg ix pid index) slot = .ok (v, res, fs₁, fs₂) →
+      u.after v slot res (slotCursor bs index) (u.midState bs index w fs₁ fs₂) = .ok () t →
+      (⟨pid, ms, sg⟩ : Scope).grants child pda ∧
+        body.Enabled pda child ((u.localModel (inputs c ms sg ix pid index) slot).apply c.acctOrEmpty))
+    (after_ok : ∀ v res fs₁ fs₂, u.eval (inputs c ms sg ix pid index) slot = .ok (v, res, fs₁, fs₂) →
+      (⟨pid, ms, sg⟩ : Scope).grants child pda →
+      body.Enabled pda child ((u.localModel (inputs c ms sg ix pid index) slot).apply c.acctOrEmpty) →
+      ∃ t, u.after v slot res (slotCursor bs index) (u.midState bs index w fs₁ fs₂) = .ok () t ∧
+        CpiWriteback c ⟨pid, ms, sg⟩ child (u.localModel (inputs c ms sg ix pid index) slot) body
+          (u.midState bs index w fs₁ fs₂) t) :
+    (Contract.seq (u.localModel (inputs c ms sg ix pid index) slot) (.invoke child body)).Validates
+      pda ⟨pid, ms, sg⟩ c (prog { bs.sPre with stackSp := sp }) := by
+  rw [route]
+  cases eq : u.eval (inputs c ms sg ix pid index) slot with
+  | error => exact (u.run_error_slots bound full time eq).choose_spec ▸ .err fun en => u.localModel_disabled eq en.1
+  | ok r =>
+    obtain ⟨v, res, fs₁, fs₂⟩ := r
+    obtain ⟨hRun, midEnc⟩ := u.run_to_mid safe bound bs index full sp slot time eq
+    rw [hRun]
+    exact Contract.Validates.seq_invoke_of_runs (a := u.localModel _ slot) (child := child) (body := body)
+      (fun t hOk => ⟨(u.localModel_enabled safe index slot).mpr ⟨_, eq⟩, after_req v res fs₁ fs₂ t eq hOk⟩)
+      fun _ grants bodyEn =>
+        let ⟨t, hAfter, hSlots⟩ := after_ok v res fs₁ fs₂ eq grants bodyEn
+        ⟨t, hAfter, Contract.Encodes.of_cpi_writeback midEnc bodyEn hSlots⟩
+theorem ledger_local {prog : Ptr → SolanaM Unit} (index : ι → Fin ms.length) (slot : UInt64)
+    (v : (u.localModel (inputs c ms sg ix pid index) slot).Validates pda ⟨pid, ms, sg⟩ c
+      (prog ACC_MEM_LO (serializeTx c ms sg ix pid))) (token : pid ≠ splTokenProgId) (initial : LedgerFunds c) :
+    LedgerFunds (executeChainTxn c pid prog ms sg ix) :=
+  (Contract.refines v).ledger (u.localModel_foreign _ slot token) initial
+theorem ledger_cpi {prog : Ptr → SolanaM Unit} (index : ι → Fin ms.length) (slot : UInt64)
+    (v : (Contract.seq (u.localModel (inputs c ms sg ix pid index) slot) (.invoke child body)).Validates
+      pda ⟨pid, ms, sg⟩ c (prog ACC_MEM_LO (serializeTx c ms sg ix pid))) (token : pid ≠ splTokenProgId)
+    (safeBody : body.SplNativeSafe child ((u.localModel (inputs c ms sg ix pid index) slot).apply c.acctOrEmpty))
+    (initial : LedgerFunds c) : LedgerFunds (executeChainTxn c pid prog ms sg ix) :=
+  Contract.Validates.ledger_of_seq_invoke (s := ⟨pid, ms, sg⟩) (a := u.localModel _ slot) (child := child)
+    (body := body) v (.foreign (u.localModel_foreign _ slot token)) safeBody initial
+theorem protects_cpi {owner : Pubkey} {prog : Ptr → SolanaM Unit} (index : ι → Fin ms.length) (slot : UInt64)
+    (v : (Contract.seq (u.localModel (inputs c ms sg ix pid index) slot) (.invoke child body)).Validates
+      pda ⟨pid, ms, sg⟩ c (prog ACC_MEM_LO (serializeTx c ms sg ix pid)))
+    (foreignLocal : pid ≠ owner) (foreignBody : body.Foreign owner child.program) (initial : LedgerFunds c) :
+    Contract.Protects owner c (executeChainTxn c pid prog ms sg ix).accts :=
+  Contract.Validates.protects_of_seq_invoke (s := ⟨pid, ms, sg⟩) (a := u.localModel _ slot) (child := child)
+    (body := body) v (u.localModel_foreign _ slot foreignLocal) foreignBody initial
+end CpiUpdate2
+end LeanSVM.Verify.Query
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Query.CpiUpdate2."

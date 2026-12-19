@@ -63,7 +63,7 @@ theorem eval_ok (x : Inputs ι) (slot : UInt64) (fs₁ fs₂ : Contract.Words) :
   rename_i fits
   simp only [Nat.le_of_not_lt fits, true_and, succeeds_bind, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq]
 
-private theorem words_foreign (k : Pubkey) (fs : Contract.Words) {owner pid : Pubkey} (ne : pid ≠ owner) :
+theorem words_foreign (k : Pubkey) (fs : Contract.Words) {owner pid : Pubkey} (ne : pid ≠ owner) :
     (Contract.words k fs).Foreign owner pid := by
   induction fs with
   | nil => exact ne
@@ -76,7 +76,7 @@ theorem foreign (x : Inputs ι) (slot : UInt64) {owner pid : Pubkey} (ne : pid �
   | error => exact ne
   | ok fs => exact ⟨words_foreign _ _ ne, words_foreign _ _ ne⟩
 
-private theorem words_other (k x : Pubkey) (fs : Contract.Words) (db : AccountDb) (ne : x ≠ k) :
+theorem words_other (k x : Pubkey) (fs : Contract.Words) (db : AccountDb) (ne : x ≠ k) :
     (Contract.words k fs).apply db x = db x := by
   induction fs generalizing db with
   | nil => rfl
@@ -214,7 +214,7 @@ private theorem outside_dirty_single {s : Scope}
     omega
 
 open Contract in
-private theorem encode_words2 {s : Scope}
+theorem encode_words2 {s : Scope}
     {b : TxSlotBundle c s.metas s.signers ix s.program s.metas.length}
     {i j : Fin s.metas.length} {fs₁ fs₂ : Words} {w post : SvmState}
     (hi : b.nonDup i = true) (hj : b.nonDup j = true) (neKey : b.key i ≠ b.key j)
