@@ -364,4 +364,47 @@ def multiAccShapeEntrypoint (input : Ptr) : SolanaM Unit := do
   checkPairSomeAccHelper acc2 acc1 progId buf2 0x4C525647
   readNonDupMagicHelper acc2 0x4C525647
 
+/-- Non-inlined reader taking a `callerBox true` struct buffer (`[0, 16)` clean, trailing caller
+    stack bytes unwritten) and returning `SolanaM Unit` (sret `callerBox` write on `ret != 0`). -/
+@[noinline] def checkSretPairHelper (pairBuf : Ptr) (wantA wantB : UInt64) : SolanaM Unit := do
+  let a ← loadU64 pairBuf 0
+  SolanaM.require (a == wantA) 207
+  let b ← loadU64 pairBuf 8
+  SolanaM.require (b == wantB) 208
+
+/-- Sub-handler calling `checkRecCleanHelper` and `checkSretPairHelper` on caller-allocated
+    buffers (no helper `stackAlloc`, preserving `Mono` replay while exercising distinct caller
+    depths and `callerBox` `sret` write tracking on both `ret == 0` and `ret != 0`). -/
+@[noinline] def sretSubHandler (input out1 out2 pairA : Ptr) :
+    SolanaM Unit := do
+  let (n, acc0, ix, progId) ← Input.parseIxOnly input
+  SolanaM.require (n >= 2 && ix.len >= 32) Err.invalidInstructionData
+  let acc1 ← AccountView.nextCursor acc0
+  checkRecCleanHelper acc0 progId out1 0x4C525647
+  checkRecCleanHelper acc1 progId out2 0x4C525647
+  let m1 ← loadU32 out1 0
+  let m2 ← loadU32 out2 0
+  storeU64 pairA 0 m1.toUInt64
+  storeU64 pairA 8 m2.toUInt64
+  checkSretPairHelper pairA 0x4C525647 0x4C525647
+
+/-- Exercises kernel-proved `callerBox` `sret` write tracking (`calleeBoxWritesEq0`/`Ne0`)
+    and `cleanWrittenLen` prefix sizing across multi-callsite distinct-offset stack buffers. -/
+def callerBoxSretShapeEntrypoint (input : Ptr) : SolanaM Unit := do
+  let (n, acc0, ix, progId) ← Input.parseIxOnly input
+  SolanaM.require (n >= 2 && ix.len >= 32) Err.invalidInstructionData
+  let out0 ← stackAlloc 8
+  let out1 ← stackAlloc 8
+  let out2 ← stackAlloc 8
+  let pairA ← stackAlloc 16
+  let _uninitPadA ← stackAlloc 16
+  let pairB ← stackAlloc 16
+  let _uninitPadB ← stackAlloc 24
+  checkRecCleanHelper acc0 progId out0 0x4C525647
+  let m0 ← loadU32 out0 0
+  storeU64 pairB 0 m0.toUInt64
+  storeU64 pairB 8 0x4C525647
+  checkSretPairHelper pairB 0x4C525647 0x4C525647
+  sretSubHandler input out1 out2 pairA
+
 end Examples.HelperWalkReplay

@@ -5227,6 +5227,58 @@ def writtenAfterStmt (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (env : Sp
   | _ => w
 def writtenAfterCall (calleeWrites w : List (Int × Int)) : List (Int × Int) :=
   calleeWrites.foldl (fun acc iv => writtenInsert (iv.1 + 4096, iv.2 + 4096) acc) (writtenFilterCall w)
+/-- Parameter-relative clean byte span `(paramIdx, lo, hi)` written into a `callerBox` parameter. -/
+abbrev BoxWrite := Nat × Int × Int
+def SpillBoxWrittenModels (params : Array VReg) (D : UInt64 → Prop) (vregs : VReg → UInt64)
+    (bw : List BoxWrite) : Prop :=
+  ∀ e ∈ bw, ∃ p, params[e.1]? = some p ∧ ∀ a : UInt64,
+    ((vregs p).toNat : Int) + e.2.1 ≤ (a.toNat : Int) →
+    (a.toNat : Int) < ((vregs p).toNat : Int) + e.2.2 → ¬ D a
+def boxWrittenInsert (e : BoxWrite) : List BoxWrite → List BoxWrite
+  | [] => [e]
+  | h :: t =>
+    if h.1 == e.1 && h.2.1 ≤ e.2.2 && e.2.1 ≤ h.2.2 then
+      boxWrittenInsert (h.1, min h.2.1 e.2.1, max h.2.2 e.2.2) t
+    else h :: boxWrittenInsert e t
+def boxIvCoveredBy (x : BoxWrite) (ws : List BoxWrite) : Bool :=
+  decide (x.2.2 ≤ x.2.1) || ws.any (fun y => y.1 == x.1 && decide (y.2.1 ≤ x.2.1 ∧ x.2.2 ≤ y.2.2))
+def boxWrittenLe (a b : List BoxWrite) : Bool := b.all (fun x => boxIvCoveredBy x a)
+def findParamIdx (params : Array VReg) (r : VReg) : Option Nat :=
+  (List.range params.size).find? (fun i => params[i]? == some r)
+def boxWrittenAfterStmt (params : Array VReg) (entryEnv : SpillEnv) (pres : VReg → Bool)
+    (bw : List BoxWrite) : Stmt → List BoxWrite
+  | .store sz b o _ | .storeImm sz b o _ =>
+    if pres b then
+      match findParamIdx params b, entryEnv.get b with
+      | some idx, .callerBox _ n _ =>
+        let oI : Int := o.toInt
+        let szI : Int := rodataStride sz
+        if 0 ≤ oI && oI + szI ≤ (n : Int) then boxWrittenInsert (idx, oI, oI + szI) bw else bw
+      | _, _ => bw
+    else bw
+  | .call .. | .syscall .. => []
+  | _ => bw
+def boxWrittenAfterStmts (params : Array VReg) (entryEnv : SpillEnv) (pres : VReg → Bool) :
+    List BoxWrite → List Stmt → List BoxWrite
+  | bw, [] => bw
+  | bw, s :: rest => boxWrittenAfterStmts params entryEnv pres
+      (boxWrittenAfterStmt params entryEnv pres bw s) rest
+def instBoxWrites (spLo spHi : Int) (env : SpillEnv) (args : Array VReg) (dst? : Option VReg)
+    (bws : List BoxWrite) : List (Int × Int) :=
+  bws.filterMap fun (idx, lo, hi) =>
+    match args[idx]? with
+    | none => none
+    | some r =>
+      if dst?.any (· == r) then none
+      else match env.get r with
+      | .stackPtr _ _ l h =>
+        if l == h && 0 ≤ lo && lo < hi && l + hi ≤ 0 &&
+            0 < spLo + l + lo && spHi + l + hi ≤ 2 ^ 64 then
+          some (l + lo, l + hi)
+        else none
+      | _ => none
+def writtenInsertList (ivs w : List (Int × Int)) : List (Int × Int) :=
+  ivs.foldl (fun acc iv => writtenInsert iv acc) w
 def rebaseStackSlots (delta : Int) (slots : List (Int × SpillVal)) : List (Int × SpillVal) :=
   slots.filterMap fun sl =>
     if sl.1 + 8 ≤ 0 && sl.2.isWalkIdxFree && !sl.2.isCallerBox then
@@ -5476,6 +5528,188 @@ theorem writtenAfterStmt_sound (D : UInt64 → Prop) (sp spLo spHi frameLo : Int
       (spillFrameSlotRange_sound sp spLo spHi frameLo sa o ir hLo hHi hEnv.1) hW
   | syscall _ _ _ | call _ _ _ => simp [evalIRStmt] at hEval
   | _ => exact hW
+theorem spillBoxWrittenModels_mono {params : Array VReg} {D D' : UInt64 → Prop} {vregs : VReg → UInt64}
+    {bw : List BoxWrite} (hSub : ∀ a, D' a → D a) (hMod : SpillBoxWrittenModels params D vregs bw) :
+    SpillBoxWrittenModels params D' vregs bw := by
+  intro e he
+  obtain ⟨p, hp, hClean⟩ := hMod e he
+  exact ⟨p, hp, fun a hLo hHi hD => hClean a hLo hHi (hSub a hD)⟩
+theorem boxWrittenLe_sound {params : Array VReg} {D : UInt64 → Prop} {vregs : VReg → UInt64}
+    {a b : List BoxWrite} (hLe : boxWrittenLe a b = true)
+    (hParams : ∀ e ∈ b, ∃ p, params[e.1]? = some p)
+    (hMod : SpillBoxWrittenModels params D vregs a) : SpillBoxWrittenModels params D vregs b := by
+  intro x hx
+  have hCov := List.all_eq_true.mp hLe x hx
+  simp only [boxIvCoveredBy, Bool.or_eq_true, decide_eq_true_eq, List.any_eq_true,
+    Bool.and_eq_true, beq_iff_eq] at hCov
+  rcases hCov with hEmpty | ⟨y, hyMem, hyIdx, hyLo, hyHi⟩
+  · obtain ⟨p, hp⟩ := hParams x hx
+    exact ⟨p, hp, fun _ hLo hHi => by omega⟩
+  · obtain ⟨p, hp, hClean⟩ := hMod y hyMem
+    rw [hyIdx] at hp
+    exact ⟨p, hp, fun a hLo hHi => hClean a (by omega) (by omega)⟩
+theorem boxWrittenInsert_sound {params : Array VReg} {D : UInt64 → Prop} {vregs : VReg → UInt64}
+    {e : BoxWrite} {ws : List BoxWrite} {p : VReg}
+    (hp : params[e.1]? = some p)
+    (hIv : ∀ a : UInt64, ((vregs p).toNat : Int) + e.2.1 ≤ (a.toNat : Int) →
+      (a.toNat : Int) < ((vregs p).toNat : Int) + e.2.2 → ¬ D a)
+    (hWs : SpillBoxWrittenModels params D vregs ws) :
+    SpillBoxWrittenModels params D vregs (boxWrittenInsert e ws) := by
+  induction ws generalizing e with
+  | nil =>
+    intro x hx
+    rw [List.mem_singleton.mp hx]
+    exact ⟨p, hp, hIv⟩
+  | cons h t ih =>
+    simp only [boxWrittenInsert]
+    split
+    · rename_i hOv
+      simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hOv
+      obtain ⟨⟨hEqIdx, h1⟩, h2⟩ := hOv
+      obtain ⟨ph, hph, hCleanH⟩ := hWs h (List.mem_cons_self ..)
+      rw [hEqIdx] at hph
+      have hpeq : ph = p := Option.some.inj (hph.symm.trans hp)
+      subst hpeq
+      refine ih (e := (h.1, min h.2.1 e.2.1, max h.2.2 e.2.2)) (by rwa [hEqIdx]) ?_
+        (fun x hx => hWs x (List.mem_cons_of_mem h hx))
+      intro a hLo hHi hD
+      dsimp only at hLo hHi
+      by_cases hInH : ((vregs ph).toNat : Int) + h.2.1 ≤ (a.toNat : Int) ∧
+          (a.toNat : Int) < ((vregs ph).toNat : Int) + h.2.2
+      · exact hCleanH a hInH.1 hInH.2 hD
+      · exact hIv a (by omega) (by omega) hD
+    · intro x hx
+      cases hx with
+      | head => exact hWs h (List.mem_cons_self ..)
+      | tail _ hMem => exact ih hp hIv (fun y hy => hWs y (List.mem_cons_of_mem h hy)) x hMem
+theorem findParamIdx_sound {params : Array VReg} {r : VReg} {idx : Nat}
+    (hF : findParamIdx params r = some idx) : params[idx]? = some r := by
+  have hP := List.find?_some hF
+  simpa only [beq_iff_eq] using hP
+theorem boxWrittenAfterStmt_sound (params : Array VReg) (entryEnv : SpillEnv) (pres : VReg → Bool)
+    (D : UInt64 → Prop) (sp frameLo : Int) (bw : List BoxWrite) (s : Stmt) (ir ir' : IRState)
+    (hPres : ∀ r, pres r = true → s.defReg? ≠ some r ∧
+      ∀ cl n ba, entryEnv.get r = .callerBox cl n ba →
+        (SpillVal.callerBox cl n ba).Models sp frameLo (ir.vregs r))
+    (hBW : SpillBoxWrittenModels params D ir.vregs bw)
+    (hBWPres : ∀ e ∈ bw, ∃ p, params[e.1]? = some p ∧ pres p = true)
+    (hEval : evalIRStmt s ir = some ir') :
+    SpillBoxWrittenModels params (ProgramRefinement.stmtNextDirty D ir s) ir'.vregs
+      (boxWrittenAfterStmt params entryEnv pres bw s) := by
+  have hVreg : ∀ r, pres r = true → ir'.vregs r = ir.vregs r := fun r hr =>
+    evalIRStmt_vreg_of_defReg_ne s ir ir' r (hPres r hr).1 hEval
+  have hBW' : SpillBoxWrittenModels params D ir'.vregs bw := by
+    intro e he
+    obtain ⟨p, hp, hClean⟩ := hBW e he
+    obtain ⟨p', hp', hpr⟩ := hBWPres e he
+    have hpeq : p' = p := Option.some.inj (hp'.symm.trans hp)
+    subst hpeq
+    exact ⟨p', hp, by simpa only [hVreg p' hpr] using hClean⟩
+  cases s with
+  | store sz b o _ | storeImm sz b o _ =>
+    have hSz : ProgramRefinement.memSizeNat sz = rodataStride sz := by
+      cases sz
+      all_goals rfl
+    have hSzPos : 0 < rodataStride sz := by
+      cases sz
+      all_goals decide
+    dsimp only [boxWrittenAfterStmt]
+    split
+    · rename_i hPrB
+      split
+      · rename_i idx cl n ba hFind hGet
+        split
+        · rename_i hBd
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hBd
+          have hPIdx := findParamIdx_sound hFind
+          have hMod := (hPres b hPrB).2 cl n ba hGet
+          have hModB : 0x200000000 ≤ ((ir.vregs b).toNat : Int) ∧
+              ((ir.vregs b).toNat : Int) + (n : Int) ≤ 2 ^ 64 := by
+            unfold SpillVal.Models at hMod
+            exact ⟨hMod.1, hMod.2.1⟩
+          have hAddrNat : ((ir.vregs b + signExt16 o).toNat : Int) =
+              ((ir.vregs b).toNat : Int) + o.toInt :=
+            toNat_add_signExt16 (ir.vregs b) o (by omega) (by omega)
+          refine boxWrittenInsert_sound hPIdx (fun a hLo hHi hPair => ?_)
+            (spillBoxWrittenModels_mono (fun _ => And.left) hBW')
+          dsimp only at hLo hHi
+          rw [hVreg b hPrB] at hLo hHi
+          have hK : (a.toNat - (ir.vregs b + signExt16 o).toNat) <
+              ProgramRefinement.memSizeNat sz := by omega
+          apply hPair.2 ⟨_, hK, UInt64.toNat_inj.mp ?_⟩
+          rw [UInt64.toNat_add, UInt64.toNat_ofNat',
+            Nat.mod_eq_of_lt (show _ < 2 ^ 64 by omega),
+            Nat.mod_eq_of_lt (by omega)]
+          omega
+        · exact spillBoxWrittenModels_mono (fun _ => And.left) hBW'
+      · exact spillBoxWrittenModels_mono (fun _ => And.left) hBW'
+    · exact spillBoxWrittenModels_mono (fun _ => And.left) hBW'
+  | storeStack _ _ _ | storeStackImm _ _ _ =>
+    exact spillBoxWrittenModels_mono (fun _ => And.left) hBW'
+  | syscall _ _ _ | call _ _ _ => simp [evalIRStmt] at hEval
+  | _ => exact hBW'
+theorem writtenInsertList_sound {D : UInt64 → Prop} {sp : UInt64} {ivs w : List (Int × Int)}
+    (hW : SpillWrittenModels D sp w) :
+    SpillWrittenModels (fun a => D a ∧ ∀ z ∈ ivs, ¬ ((sp.toNat : Int) + z.1 ≤ (a.toNat : Int) ∧
+      (a.toNat : Int) < (sp.toNat : Int) + z.2)) sp (writtenInsertList ivs w) := by
+  induction ivs generalizing D w with
+  | nil => exact spillWrittenModels_mono (fun _ h => h.1) hW
+  | cons iv rest ih =>
+    simp only [writtenInsertList, List.foldl_cons]
+    refine spillWrittenModels_mono (fun a h => ?_) (ih (writtenInsert_sound
+      (D := fun a => D a ∧ ¬ ((sp.toNat : Int) + iv.1 ≤ (a.toNat : Int) ∧
+        (a.toNat : Int) < (sp.toNat : Int) + iv.2))
+      (fun a hLo hHi hBad => hBad.2 ⟨hLo, hHi⟩)
+      (spillWrittenModels_mono (fun _ h => h.1) hW)))
+    exact ⟨⟨h.1, h.2 iv (List.mem_cons_self ..)⟩, fun z hz => h.2 z (List.mem_cons_of_mem iv hz)⟩
+theorem instBoxWrites_mem_elim {spLo spHi : Int} {env : SpillEnv} {args : Array VReg}
+    {dst? : Option VReg} {bws : List BoxWrite} {z : Int × Int}
+    (hz : z ∈ instBoxWrites spLo spHi env args dst? bws) :
+    ∃ e ∈ bws, ∃ r bl bh l, args[e.1]? = some r ∧ dst?.any (· == r) = false ∧
+      env.get r = .stackPtr bl bh l l ∧ 0 ≤ e.2.1 ∧ e.2.1 < e.2.2 ∧ l + e.2.2 ≤ 0 ∧
+      0 < spLo + l + e.2.1 ∧ spHi + l + e.2.2 ≤ 2 ^ 64 ∧ z = (l + e.2.1, l + e.2.2) := by
+  simp only [instBoxWrites, List.mem_filterMap] at hz
+  obtain ⟨⟨idx, lo, hi⟩, he, hSome⟩ := hz
+  dsimp only at hSome
+  cases hArg : args[idx]? with
+  | none =>
+    rw [hArg] at hSome
+    cases hSome
+  | some r =>
+    rw [hArg] at hSome
+    cases hDst : dst?.any (· == r) with
+    | true => simp [hDst] at hSome
+    | false =>
+      simp only [hDst, Bool.false_eq_true, ↓reduceIte] at hSome
+      cases hEnv : env.get r with
+      | stackPtr bl bh l h =>
+        rw [hEnv] at hSome
+        dsimp only at hSome
+        split at hSome
+        · rename_i hCond
+          simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hCond
+          obtain ⟨⟨⟨⟨⟨rfl, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩ := hCond
+          cases hSome
+          exact ⟨(idx, lo, hi), he, r, bl, bh, l, hArg, hDst, hEnv, h1, h2, h3, h4, h5, rfl⟩
+        · cases hSome
+      | _ =>
+        rw [hEnv] at hSome
+        cases hSome
+theorem instBoxWrites_env_eq {spLo spHi : Int} {e1 e2 : SpillEnv} {args : Array VReg}
+    {dst? : Option VReg} {bws : List BoxWrite}
+    (hEq : ∀ r, dst?.any (· == r) = false → e1.get r = e2.get r) :
+    instBoxWrites spLo spHi e1 args dst? bws = instBoxWrites spLo spHi e2 args dst? bws := by
+  unfold instBoxWrites
+  congr 1
+  funext x
+  rcases x with ⟨idx, lo, hi⟩
+  dsimp only
+  cases args[idx]? with
+  | none => rfl
+  | some r =>
+    cases hDst : dst?.any (· == r) with
+    | true => simp [hDst]
+    | false => simp [hDst, hEq r hDst]
 private theorem evalCallArg_idx (ir : IRState) (env : SpillEnv) (sp frameLo : Int)
     (hEnv : SpillEnvModels sp frameLo env ir) (args : Array VReg) (i : Nat) :
     ((args[i]?.map env.get).getD .unknown).Models sp frameLo

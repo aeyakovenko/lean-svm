@@ -232,3 +232,5 @@ check_walk cleanPresShapeEntrypoint nocursor cleanpres_ok
 check_walk_neg cleanPresShapeEntrypoint cleanpres_dup:200 cleanpres_badowner:201 cleanpres_badmagic:203
 check_walk multiAccShapeEntrypoint nocursor multiacc_ok
 check_walk_neg multiAccShapeEntrypoint multiacc_dup2:200 multiacc_badpair:206
+check_walk callerBoxSretShapeEntrypoint nocursor cleanpres_ok
+check_walk_neg callerBoxSretShapeEntrypoint cleanpres_dup:200 cleanpres_badowner:201 cleanpres_badmagic:203
