@@ -40,20 +40,22 @@ def checkCallGraph (prog : Program) : Option String := Id.run do
   return none
 private def spillRequire (o : Option α) (e : String) : Except String α := o.elim (.error e) .ok
 inductive WalkKind where
-  | any | inBounds | nonDup | dup | atEnd | atEndIx (minIx : Nat) | fixed (idx minIx : Nat)
+  | any | inBounds | nonDup | dup | atEnd | atEndIx (minIx : Nat)
+  | fixed (idx minIx : Nat) (nonDup : Bool := false)
   | progId | ixSpan (rem : Nat) | accRead (rem : Nat)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 
 def WalkKind.maxOff : WalkKind → Int
   | .nonDup => 10336
   | .atEnd => 40
-  | .atEndIx m | .fixed _ m => 40 + (m : Int)
+  | .atEndIx m => 40 + (m : Int)
+  | .fixed _ m nd => if nd then max 10336 (40 + (m : Int)) else 40 + (m : Int)
   | .progId => 32
   | .ixSpan rem | .accRead rem => (rem : Int)
   | _ => 8
 
 inductive Acc0Val where
-  | dupByte | state (isNonDup : Bool) | dataLen | stride (aligned : Bool)
+  | dupByte | state (isNonDup : Bool) | dataLen | stride (aligned : Bool) | fixedDup (idx : Nat)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 
 inductive SpillVal where
@@ -77,7 +79,7 @@ def spillRange : SpillVal → Int × Int
   | .const v => (v.toNat, v.toNat)
   | .range l h | .bits l h .. | .header _ _ l h | .numAccsSub _ l h => (l, h)
   | .stride _ _ _ l h | .numAccs l h | .ixBound _ _ l h => (l, h)
-  | .accDupByte | .acc0 .dupByte => (0, 255)
+  | .accDupByte | .acc0 .dupByte | .acc0 (.fixedDup _) => (0, 255)
   | _ => (0, 18446744073709551615)
 private def spillScalar (v : SpillVal) : SpillVal := match v with
   | .header _ true l h | .stride _ _ _ l h => .range l h | _ => v

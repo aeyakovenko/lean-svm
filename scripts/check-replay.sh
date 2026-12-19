@@ -36,6 +36,12 @@ Path("build/ix80_two.input").write_bytes(
     pack("<Q", 2) + slot64 + d0 + bytes(10240 + 8) + slot_extra + bytes(8 + 10240 + 8) +
     pack("<Q", 80) + ix80 + owner
 )
+# Matching ix[0..32] == acc1.key (bytes([4])*32) for pubkeyEqShapeEntrypoint positive/negative test.
+ix80_match = bytes([4]) * 32 + ix80[32:]
+Path("build/ix80_two_match.input").write_bytes(
+    pack("<Q", 2) + slot64 + d0 + bytes(10240 + 8) + slot_extra + bytes(8 + 10240 + 8) +
+    pack("<Q", 80) + ix80_match + owner
+)
 elf = bytearray(Path("build/counter.cert.so").read_bytes())
 elf[-1] ^= 1
 Path("build/mismatch.so").write_bytes(elf)
@@ -130,4 +136,10 @@ check_walk shapeBClockEntrypoint nocursor counter twoaccounts noaccounts
 check_walk parseIxReadEntrypoint nocursor ix80
 check_walk parseIxNextAccWriteEntrypoint nocursor ix80_two
 check_walk matcherShapeEntrypoint nocursor ix80_two
-check_walk pubkeyEqShapeEntrypoint nocursor ix80_two
+check_walk pubkeyEqShapeEntrypoint nocursor ix80_two_match
+# Mismatching ix[0..32] != acc1.key must return non-zero (Err.invalidAccountData = 4 << 32).
+lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay \
+  Examples.HelperWalkReplay.pubkeyEqShapeEntrypoint \
+  --check-input build/pubkeyEqShapeEntrypoint.so build/ix80_two.input 1000 \
+  >build/pubkeyEqShapeEntrypoint.mismatch.log
+grep -Fq "Program return code = $((0x400000000))." build/pubkeyEqShapeEntrypoint.mismatch.log

@@ -2607,40 +2607,30 @@ private theorem spillAccessOkFrameRel_bounds {spLo spHi sp frameLo : Int}
             ∀ iv ∈ allSpills, h + (n : Int) ≤ iv.1 ∨ iv.2 ≤ l)) := by
   by_cases hWO : ∃ kind off, spillAddr p = .accWalkOff kind off
   · obtain ⟨kind, off, hv⟩ := hWO
-    cases walk? with
-    | none =>
-      have hP : p = .accWalkOff kind off := by
-        cases p
-        all_goals simp_all [spillAddr]
-      subst hP
-      simp only [spillAccessOkFrameRel, spillAddr, decide_eq_true_eq] at hOk
-      cases kind with
-      | accRead rem =>
-        simp only [ValModelsOpt, SpillVal.Models, spillAddr] at hMod
-        simp only [WalkKind.maxOff] at hOk
-        intro j hj
-        have hAdd : (w + UInt64.ofNat j).toNat = w.toNat + j := by
-          rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega)]
-          exact Nat.mod_eq_of_lt (by omega)
-        have _ : STACK_MEM_LO.toNat = 0x200000000 := rfl
-        have _ : STACK_MEM_HI.toNat = 0x300000000 := rfl
-        exact ⟨by omega, Or.inl (by omega)⟩
-      | _ => simp only [ValModelsOpt, SpillVal.Models, spillAddr] at hMod
-    | some ws =>
-      have hP : p = .accWalkOff kind off := by
-        cases p
-        all_goals simp_all [spillAddr]
-      subst hP
-      simp only [spillAccessOkFrameRel, spillAddr, decide_eq_true_eq] at hOk
-      dsimp only [ValModelsOpt] at hMod
-      have hBd := accWalkOff_bounds hn hMod hOk.2
-      intro j hj
-      have hAdd : (w + UInt64.ofNat j).toNat = w.toNat + j := by
-        rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega)]
-        exact Nat.mod_eq_of_lt (by omega)
-      have _ : STACK_MEM_LO.toNat = 0x200000000 := rfl
-      have _ : STACK_MEM_HI.toNat = 0x300000000 := rfl
-      exact ⟨by omega, Or.inl (by omega)⟩
+    have hP : p = .accWalkOff kind off := by
+      cases p
+      all_goals simp_all [spillAddr]
+    subst hP
+    simp only [spillAccessOkFrameRel, spillAddr, decide_eq_true_eq] at hOk
+    have hBd : w.toNat + n < 2 ^ 64 ∧ 0x400000000 ≤ w.toNat := by
+      cases walk? with
+      | none =>
+        cases kind with
+        | accRead rem =>
+          simp only [ValModelsOpt, SpillVal.Models, spillAddr] at hMod
+          simp only [WalkKind.maxOff] at hOk
+          omega
+        | _ => simp only [ValModelsOpt, SpillVal.Models, spillAddr] at hMod
+      | some ws =>
+        dsimp only [ValModelsOpt] at hMod
+        exact accWalkOff_bounds hn hMod hOk.2
+    intro j hj
+    have hAdd : (w + UInt64.ofNat j).toNat = w.toNat + j := by
+      rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega)]
+      exact Nat.mod_eq_of_lt (by omega)
+    have _ : STACK_MEM_LO.toNat = 0x200000000 := rfl
+    have _ : STACK_MEM_HI.toNat = 0x300000000 := rfl
+    exact ⟨by omega, Or.inl (by omega)⟩
   · have hNot : ∀ kind off, spillAddr p ≠ .accWalkOff kind off := fun kind off hEq => hWO ⟨kind, off, hEq⟩
     rw [spillAccessOkFrameRel_nonWalkOff hNot] at hOk
     dsimp only [spillAccessOkNonWalk] at hOk

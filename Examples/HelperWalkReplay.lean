@@ -208,8 +208,8 @@ def matcherShapeEntrypoint (input : Ptr) : SolanaM Unit := do
   storeU64 (AccountView.dataPtr acc1) 0 scaled
 
 /-- Heterogeneous input-region `Pubkey.eq` helper (`LimitMatcher`/`GovernanceModule` shape):
-    called with distinct input-region pointer classes (`ownerPtr` vs `progId`, `keyPtr` vs `dataPtr`),
-    joining call sites into `WalkKind.accRead`. -/
+    called with distinct input-region pointer classes (`ownerPtr` vs `progId`, `keyPtr` vs `ix.ptr`,
+    and non-dup `acc1` `dataPtr` vs `ix.ptr`), joining call sites into `WalkKind.accRead`. -/
 @[noinline] def pubkeyEqHelper (a b : Ptr) : SolanaM Bool := do
   let a0 ← loadU64 a 0
   let b0 ← loadU64 b 0
@@ -228,12 +228,17 @@ def pubkeyEqShapeEntrypoint (input : Ptr) : SolanaM Unit := do
   let (n, acc0, ix, progId) ← Input.parseIxOnly input
   SolanaM.require (n >= 2 && ix.len >= 64) Err.invalidInstructionData
   let acc1 ← AccountView.nextCursor acc0
+  let dup1 ← loadU8 acc1 0
+  SolanaM.require (dup1 == 0xFF) Err.invalidAccountData
+  let len1 ← loadU64 acc1 80
+  SolanaM.require (len1 >= 8) Err.invalidAccountData
+  let w1 ← loadU64 (AccountView.dataPtr acc1) 0
   let sameOwner ← pubkeyEqHelper (AccountView.ownerPtr acc0) progId
   SolanaM.require sameOwner Err.illegalOwner
+  let _ ← pubkeyEqHelper (AccountView.dataPtr acc1) (ix.ptr + 32)
+  let zeroCount : UInt64 := if w1 == 0 then 2 else 4
+  zeroWordsHelper (AccountView.dataPtr acc0 + 16) 0 zeroCount
   let sameIx ← pubkeyEqHelper (AccountView.keyPtr acc1) (ix.ptr + 0)
-  if sameIx then
-    storeU64 (AccountView.dataPtr acc0) 0 1
-  else
-    storeU64 (AccountView.dataPtr acc0) 0 2
+  SolanaM.require sameIx Err.invalidAccountData
 
 end Examples.HelperWalkReplay

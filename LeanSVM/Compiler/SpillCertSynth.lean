@@ -11,10 +11,11 @@ private def walkKindJoin (k1 k2 : WalkKind) : Option WalkKind :=
   else match k1, k2 with
     | .atEndIx m1, .atEndIx m2 => some (.atEndIx (min m1 m2))
     | .atEndIx _, .atEnd | .atEnd, .atEndIx _ => some .atEnd
-    | .fixed i1 m1, .fixed i2 m2 => if i1 == i2 then some (.fixed i1 (min m1 m2)) else none
+    | .fixed i1 m1 nd1, .fixed i2 m2 nd2 =>
+        if i1 == i2 then some (.fixed i1 (min m1 m2) (nd1 && nd2)) else none
     | .ixSpan r1, .ixSpan r2 => some (.ixSpan (min r1 r2))
     | .atEnd, _ | _, .atEnd | .atEndIx _, _ | _, .atEndIx _
-    | .fixed _ _, _ | _, .fixed _ _ | .ixSpan _, _ | _, .ixSpan _
+    | .fixed _ _ _, _ | _, .fixed _ _ _ | .ixSpan _, _ | _, .ixSpan _
     | .progId, _ | _, .progId | .accRead _, _ | _, .accRead _ => none
     | .nonDup, .dup | .dup, .nonDup | .inBounds, .nonDup
     | .nonDup, .inBounds | .inBounds, .dup | .dup, .inBounds => some .inBounds
@@ -64,21 +65,23 @@ private def synthValJoin (a b : SpillVal) (widen : Bool := false) : SpillVal :=
     | .ixBound _ _ l h, .const c | .const c, .ixBound _ _ l h =>
         spillValJoin (.range l h) (.const c) widen
     | .accDupByte, .range l h | .range l h, .accDupByte
-    | .acc0 .dupByte, .range l h | .range l h, .acc0 .dupByte => .range (min 0 l) (max 255 h)
+    | .acc0 .dupByte, .range l h | .range l h, .acc0 .dupByte
+    | .acc0 (.fixedDup _), .range l h | .range l h, .acc0 (.fixedDup _) => .range (min 0 l) (max 255 h)
     | .accDupByte, .const c | .const c, .accDupByte
-    | .acc0 .dupByte, .const c | .const c, .acc0 .dupByte =>
+    | .acc0 .dupByte, .const c | .const c, .acc0 .dupByte
+    | .acc0 (.fixedDup _), .const c | .const c, .acc0 (.fixedDup _) =>
         .range (min 0 (c.toNat : Int)) (max 255 (c.toNat : Int))
     | _, _ => spillValJoin a b widen
   if base == .unknown then accReadJoin a b widen else base
 
 private def isFixedInBounds (maxAcc : Nat) : SpillVal → Bool
   | .inputPtr 8 8 => 0 < maxAcc
-  | .accWalk false (.fixed idx _) => idx < maxAcc
+  | .accWalk false (.fixed idx _ _) => idx < maxAcc
   | .accWalk false .inBounds | .accWalk false .nonDup | .accWalk false .dup => true
   | _ => false
 
 private def isFixedWalkPtr : SpillVal → Bool
-  | .inputPtr 8 8 | .accWalk false (.fixed _ _) | .accWalk false .any
+  | .inputPtr 8 8 | .accWalk false (.fixed _ _ _) | .accWalk false .any
   | .accWalk false .inBounds | .accWalk false .nonDup | .accWalk false .dup => true
   | _ => false
 
@@ -95,6 +98,10 @@ private def callSiteValJoin (maxA maxB : Nat) (a b : SpillVal) : SpillVal :=
       if c.toNat ≤ maxA then .accIdx false false false else .unknown
   | .accIdx false false false, .const c =>
       if c.toNat ≤ maxB then .accIdx false false false else .unknown
+  | .accWalk false (.fixed i1 m1 nd1), .accWalk false (.fixed i2 m2 nd2) =>
+      if i1 == i2 then .accWalk false (.fixed i1 (min m1 m2) (nd1 && nd2))
+      else if i1 < maxA && i2 < maxB then .accWalk false .inBounds
+      else .accWalk false .any
   | _, _ =>
       if isFixedWalkPtr a && isFixedWalkPtr b then
         if isFixedInBounds maxA a && isFixedInBounds maxB b then .accWalk false .inBounds
@@ -289,6 +296,11 @@ private def inferLoopSums (params : Array VReg) (prevEnv cand : SpillEnv) : List
             if c1.toNat < c1'.toNat && c2'.toNat + 1 == c2.toNat then
               let sc := c1'.toNat - c1.toNat
               some (.sum p1 p2 sc (c1.toNat + c2.toNat * sc))
+            else none
+        | .const c1, .range l2 h2, .const c1', .range _ h2' =>
+            if 0 ≤ l2 && l2 ≤ h2 && c1.toNat < c1'.toNat && h2' + 1 == h2 then
+              let sc := c1'.toNat - c1.toNat
+              some (.sum p1 p2 sc (c1.toNat + h2.toNat * sc))
             else none
         | _, _, _, _ => none
 
