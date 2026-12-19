@@ -181,16 +181,42 @@ theorem CpiWriteback.of_splTokenTransferV1 {s : Scope} {a : Contract} {mid post 
   · exact Or.inr (hPost.trans (by rw [hEqS, hBytesS]))
   · exact Or.inr (hPost.trans (by rw [hEqD, hBytesD]))
   · exact Or.inr (hPost.trans ((midEnc q hq wr nd).trans (Contract.splTransfer_apply_other hNeS hNeD).symm))
-private theorem run_error_slots (bound : u.Bounded) {bs : TxSlotBundle c ms sg ix pid ms.length}
-    {index : ι → Fin ms.length} (full : ∀ q, bs.nonDup (index q) = true) {sp slot e : UInt64}
-    (time : TxExecState (fun _ => False) clock { bs.sPre with stackSp := sp } slot w)
+private theorem memStackOr_of_mem_eq {s1 s2 : SvmState} (hMem : s2.mem = s1.mem) :
+    MemStackOr s1 s2 (fun _ => False) := fun x _ => congrFun hMem x
+
+private theorem run_error_state (bound : u.Bounded) {bs : TxSlotBundle c ms sg ix pid ms.length}
+    {index : ι → Fin ms.length} (full : ∀ q, bs.nonDup (index q) = true) {st : SvmState}
+    (hMem : st.mem = bs.sPre.mem) {slot e : UInt64}
+    (time : TxExecState (fun _ => False) clock st slot w)
     (err : u.eval (inputs c ms sg ix pid index) slot = .error e) :
-    ∃ t, u.run clock (slotCursor bs index) { bs.sPre with stackSp := sp } = .err e t :=
+    ∃ t, u.run clock (slotCursor bs index) st = .err e t :=
   u.run_error bound (x := inputs c ms sg ix pid index) (p := slotCursor bs index) bs.ixSlice_len_toNat
-    (decodeSlots (t := { bs.sPre with stackSp := sp }) bs index full (fun _ _ => rfl)) time.run err
+    (decodeSlots (t := st) bs index full (memStackOr_of_mem_eq hMem)) time.run err
 
 /-- On `.ok`, `u.run` writes both local batches into `mid`, hands off to `u.after`, and certifies
-    `Contract.Encodes` for `u.localModel` at `mid` via `Update2.encode_words2`. -/
+    `Contract.Encodes` for `u.localModel` at `mid` via `Update2.encode_words2` from any initial
+    state `st` whose memory matches `bs.sPre.mem` (including linked-CPI states). -/
+theorem run_to_mid_state (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ q, bs.nonDup (index q) = true) {st : SvmState}
+    (hMem : st.mem = bs.sPre.mem) (slot : UInt64)
+    {v : α} {res : β} {fs₁ fs₂ : Contract.Words}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (ok : u.eval (inputs c ms sg ix pid index) slot = .ok (v, res, fs₁, fs₂)) :
+    let mid := u.midState bs index w fs₁ fs₂
+    u.run clock (slotCursor bs index) st = u.after v slot res (slotCursor bs index) mid ∧
+    Contract.Encodes c ⟨pid, ms, sg⟩ ((u.localModel (inputs c ms sg ix pid index) slot).apply c.acctOrEmpty) mid := by
+  obtain ⟨neKey, _, _, fit₁, _, _, fit₂⟩ := safe (inputs c ms sg ix pid index) slot v res fs₁ fs₂ ok
+  have hPerf := u.performs bound (x := inputs c ms sg ix pid index) (p := slotCursor bs index)
+    bs.ixSlice_len_toNat (decodeSlots (t := st) bs index full (memStackOr_of_mem_eq hMem)) time.run
+  rw [ok] at hPerf
+  have hWMem : MemStackOr bs.sPre w (fun _ => False) := fun x hx => (time.mem x hx).trans (congrFun hMem x)
+  refine ⟨hPerf.trans ((wordStores_eq ..).trans (wordStores_eq ..)), ?_⟩
+  dsimp only [localModel]
+  rw [ok]
+  exact Update2.encode_words2 (s := ⟨pid, ms, sg⟩) (b := bs) (full u.first) (full u.second)
+    neKey fit₁ fit₂ hWMem rfl
+
+/-- Specialization of `run_to_mid_state` for `{ bs.sPre with stackSp := sp }`. -/
 theorem run_to_mid (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle c ms sg ix pid ms.length)
     (index : ι → Fin ms.length) (full : ∀ q, bs.nonDup (index q) = true) (sp slot : UInt64)
     {v : α} {res : β} {fs₁ fs₂ : Contract.Words}
@@ -198,23 +224,30 @@ theorem run_to_mid (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle c ms s
     (ok : u.eval (inputs c ms sg ix pid index) slot = .ok (v, res, fs₁, fs₂)) :
     let mid := u.midState bs index w fs₁ fs₂
     u.run clock (slotCursor bs index) { bs.sPre with stackSp := sp } = u.after v slot res (slotCursor bs index) mid ∧
-    Contract.Encodes c ⟨pid, ms, sg⟩ ((u.localModel (inputs c ms sg ix pid index) slot).apply c.acctOrEmpty) mid := by
-  obtain ⟨hLen, hRead, hComp, hFs₁, hFs₂⟩ := (u.eval_ok (inputs c ms sg ix pid index) slot v res fs₁ fs₂).mp ok
-  obtain ⟨neKey, _, _, fit₁, _, _, fit₂⟩ := safe (inputs c ms sg ix pid index) slot v res fs₁ fs₂ ok
-  have enough : decide ((slotCursor bs index).ix.len ≥ len) = true := by
-    rw [decide_eq_true_eq, ge_iff_le, UInt64.le_iff_toNat_le]
-    exact bs.ixSlice_len_toNat ▸ hLen
-  have hDec := decodeSlots (t := { bs.sPre with stackSp := sp }) bs index full (fun _ _ => rfl) hLen
-  refine ⟨?_, ?_⟩
-  · unfold run
-    simp only [SolanaM.require, enough, ↓reduceIte, Bind.bind, SolanaM.bind, SolanaM.pure,
-      u.read.valid hDec (bound _ hLen), hRead, result, time.run, Scalar.valid, hComp]
-    rw [congrFun ((u.fields₁ v slot res).valid _ _) w, (u.fields₂ v slot res).valid, hFs₁, hFs₂]
-    exact (wordStores_eq ..).trans (wordStores_eq ..)
-  · dsimp only [localModel]
-    rw [ok]
-    exact Update2.encode_words2 (s := ⟨pid, ms, sg⟩) (b := bs) (full u.first) (full u.second)
-      neKey fit₁ fit₂ time.mem rfl
+    Contract.Encodes c ⟨pid, ms, sg⟩ ((u.localModel (inputs c ms sg ix pid index) slot).apply c.acctOrEmpty) mid :=
+  u.run_to_mid_state safe bound bs index full (st := { bs.sPre with stackSp := sp }) rfl slot time ok
+
+/-- Local no-CPI branch (`payout = 0`) from any state `st` matching `bs.sPre.mem`. -/
+theorem verify_local_state (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ q, bs.nonDup (index q) = true) {st : SvmState}
+    (hMem : st.mem = bs.sPre.mem) (slot : UInt64)
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (route : prog st = u.run clock (slotCursor bs index) st)
+    (after_mem : ∀ v res fs₁ fs₂, u.eval (inputs c ms sg ix pid index) slot = .ok (v, res, fs₁, fs₂) →
+      ∃ t, u.after v slot res (slotCursor bs index) (u.midState bs index w fs₁ fs₂) = .ok () t ∧
+        t.mem = (u.midState bs index w fs₁ fs₂).mem) :
+    (u.localModel (inputs c ms sg ix pid index) slot).Validates (fun _ _ => False)
+      ⟨pid, ms, sg⟩ c (prog st) := by
+  rw [route]
+  cases eq : u.eval (inputs c ms sg ix pid index) slot with
+  | error => exact (u.run_error_state bound full hMem time eq).choose_spec ▸ .err (u.localModel_disabled eq)
+  | ok r =>
+    obtain ⟨v, res, fs₁, fs₂⟩ := r
+    obtain ⟨hRun, midEnc⟩ := u.run_to_mid_state safe bound bs index full hMem slot time eq
+    obtain ⟨t, hAfter, hMemT⟩ := after_mem v res fs₁ fs₂ eq
+    rw [hRun, hAfter]
+    exact .ok ((u.localModel_enabled safe index slot).mpr ⟨_, eq⟩) (midEnc.of_mem_eq hMemT)
+
 /-- Local no-CPI branch (`payout = 0`): validates `u.localModel` when `u.after` preserves memory. -/
 theorem verify_local (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle c ms sg ix pid ms.length)
     (index : ι → Fin ms.length) (full : ∀ q, bs.nonDup (index q) = true) (sp slot : UInt64)
@@ -224,16 +257,41 @@ theorem verify_local (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle c ms
       ∃ t, u.after v slot res (slotCursor bs index) (u.midState bs index w fs₁ fs₂) = .ok () t ∧
         t.mem = (u.midState bs index w fs₁ fs₂).mem) :
     (u.localModel (inputs c ms sg ix pid index) slot).Validates (fun _ _ => False)
-      ⟨pid, ms, sg⟩ c (prog { bs.sPre with stackSp := sp }) := by
+      ⟨pid, ms, sg⟩ c (prog { bs.sPre with stackSp := sp }) :=
+  u.verify_local_state safe bound bs index full (st := { bs.sPre with stackSp := sp }) rfl slot time route after_mem
+
+/-- CPI branch (`payout > 0`) from any state `st` matching `bs.sPre.mem` (e.g. linked-CPI runtime). -/
+theorem verify_cpi_state (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ q, bs.nonDup (index q) = true) {st : SvmState}
+    (hMem : st.mem = bs.sPre.mem) (slot : UInt64)
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (route : prog st = u.run clock (slotCursor bs index) st)
+    (after_req : ∀ v res fs₁ fs₂ t, u.eval (inputs c ms sg ix pid index) slot = .ok (v, res, fs₁, fs₂) →
+      u.after v slot res (slotCursor bs index) (u.midState bs index w fs₁ fs₂) = .ok () t →
+      (⟨pid, ms, sg⟩ : Scope).grants child pda ∧
+        body.Enabled pda child ((u.localModel (inputs c ms sg ix pid index) slot).apply c.acctOrEmpty))
+    (after_ok : ∀ v res fs₁ fs₂, u.eval (inputs c ms sg ix pid index) slot = .ok (v, res, fs₁, fs₂) →
+      (⟨pid, ms, sg⟩ : Scope).grants child pda →
+      body.Enabled pda child ((u.localModel (inputs c ms sg ix pid index) slot).apply c.acctOrEmpty) →
+      ∃ t, u.after v slot res (slotCursor bs index) (u.midState bs index w fs₁ fs₂) = .ok () t ∧
+        CpiWriteback c ⟨pid, ms, sg⟩ child (u.localModel (inputs c ms sg ix pid index) slot) body
+          (u.midState bs index w fs₁ fs₂) t) :
+    (Contract.seq (u.localModel (inputs c ms sg ix pid index) slot) (.invoke child body)).Validates
+      pda ⟨pid, ms, sg⟩ c (prog st) := by
   rw [route]
   cases eq : u.eval (inputs c ms sg ix pid index) slot with
-  | error => exact (u.run_error_slots bound full time eq).choose_spec ▸ .err (u.localModel_disabled eq)
+  | error =>
+      exact (u.run_error_state bound full hMem time eq).choose_spec ▸ .err fun en => u.localModel_disabled eq en.1
   | ok r =>
     obtain ⟨v, res, fs₁, fs₂⟩ := r
-    obtain ⟨hRun, midEnc⟩ := u.run_to_mid safe bound bs index full sp slot time eq
-    obtain ⟨t, hAfter, hMem⟩ := after_mem v res fs₁ fs₂ eq
-    rw [hRun, hAfter]
-    exact .ok ((u.localModel_enabled safe index slot).mpr ⟨_, eq⟩) (midEnc.of_mem_eq hMem)
+    obtain ⟨hRun, midEnc⟩ := u.run_to_mid_state safe bound bs index full hMem slot time eq
+    rw [hRun]
+    exact Contract.Validates.seq_invoke_of_runs (a := u.localModel _ slot) (child := child) (body := body)
+      (fun t hOk => ⟨(u.localModel_enabled safe index slot).mpr ⟨_, eq⟩, after_req v res fs₁ fs₂ t eq hOk⟩)
+      fun _ grants bodyEn =>
+        let ⟨t, hAfter, hSlots⟩ := after_ok v res fs₁ fs₂ eq grants bodyEn
+        ⟨t, hAfter, Contract.Encodes.of_cpi_writeback midEnc bodyEn hSlots⟩
+
 /-- CPI branch (`payout > 0`): composes the validated local update with a CPI realizing `body`. -/
 theorem verify_cpi (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle c ms sg ix pid ms.length)
     (index : ι → Fin ms.length) (full : ∀ q, bs.nonDup (index q) = true) (sp slot : UInt64)
@@ -250,19 +308,9 @@ theorem verify_cpi (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle c ms s
         CpiWriteback c ⟨pid, ms, sg⟩ child (u.localModel (inputs c ms sg ix pid index) slot) body
           (u.midState bs index w fs₁ fs₂) t) :
     (Contract.seq (u.localModel (inputs c ms sg ix pid index) slot) (.invoke child body)).Validates
-      pda ⟨pid, ms, sg⟩ c (prog { bs.sPre with stackSp := sp }) := by
-  rw [route]
-  cases eq : u.eval (inputs c ms sg ix pid index) slot with
-  | error => exact (u.run_error_slots bound full time eq).choose_spec ▸ .err fun en => u.localModel_disabled eq en.1
-  | ok r =>
-    obtain ⟨v, res, fs₁, fs₂⟩ := r
-    obtain ⟨hRun, midEnc⟩ := u.run_to_mid safe bound bs index full sp slot time eq
-    rw [hRun]
-    exact Contract.Validates.seq_invoke_of_runs (a := u.localModel _ slot) (child := child) (body := body)
-      (fun t hOk => ⟨(u.localModel_enabled safe index slot).mpr ⟨_, eq⟩, after_req v res fs₁ fs₂ t eq hOk⟩)
-      fun _ grants bodyEn =>
-        let ⟨t, hAfter, hSlots⟩ := after_ok v res fs₁ fs₂ eq grants bodyEn
-        ⟨t, hAfter, Contract.Encodes.of_cpi_writeback midEnc bodyEn hSlots⟩
+      pda ⟨pid, ms, sg⟩ c (prog { bs.sPre with stackSp := sp }) :=
+  u.verify_cpi_state safe bound bs index full (st := { bs.sPre with stackSp := sp }) rfl slot time route
+    after_req after_ok
 theorem ledger_local {prog : Ptr → SolanaM Unit} (index : ι → Fin ms.length) (slot : UInt64)
     (v : (u.localModel (inputs c ms sg ix pid index) slot).Validates pda ⟨pid, ms, sg⟩ c
       (prog ACC_MEM_LO (serializeTx c ms sg ix pid))) (token : pid ≠ splTokenProgId) (initial : LedgerFunds c) :

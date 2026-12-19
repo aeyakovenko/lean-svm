@@ -353,7 +353,7 @@ private theorem prefix_key_v
     accKey v (S.slots.slotPtr i.val) = ((wm)[i.val]'(Nat.lt_of_lt_of_le i.isLt hn)).key :=
   (F.vHeaders i).key.trans (S.facts i.val (Nat.lt_of_lt_of_le i.isLt hn) i.isLt).key
 
-private theorem routeKey_ne
+theorem routeKey_ne
     (F : ForwardedCpi S hn route a mid v u t post cs tCal call prog cpiIx reserve ixLen)
     {x y : Fin m} (hne : x ≠ y) :
     routeKey hn route x ≠ routeKey hn route y :=

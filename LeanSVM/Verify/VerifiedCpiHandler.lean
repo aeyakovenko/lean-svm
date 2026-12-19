@@ -44,43 +44,28 @@ variable {ε α : Type} {a b : Contract} {P Q : Prop} {pda : Pubkey → Pubkey �
 
 theorem guardContract_enabled (cond : Bool) (body : Contract) :
     (guardContract cond body).Enabled pda s db ↔ cond = true ∧ body.Enabled pda s db := Iff.rfl
-
 theorem guardContract_foreign (cond : Bool) (body : Contract) (hNe : pid ≠ owner)
     (hBody : body.Foreign owner pid) : (guardContract cond body).Foreign owner pid := ⟨hNe, hBody⟩
-
 theorem ofExcept_enabled (res : Except ε α) (body : α → Contract) :
     (ofExcept res body).Enabled pda s db ↔ ∃ a, res = .ok a ∧ (body a).Enabled pda s db := by
-  cases res with
-  | error _ => simp [ofExcept, Contract.Enabled]
-  | ok _ => simp [ofExcept]
-
+  cases res with | error _ => simp [ofExcept, Contract.Enabled] | ok _ => simp [ofExcept]
 theorem ofExcept_foreign (res : Except ε α) (body : α → Contract) (hNe : pid ≠ owner)
-    (hBody : ∀ v, res = .ok v → (body v).Foreign owner pid) :
-    (ofExcept res body).Foreign owner pid := by
-  cases hR : res with
-  | error _ => exact hNe
-  | ok v => exact hBody v hR
-
+    (hBody : ∀ v, res = .ok v → (body v).Foreign owner pid) : (ofExcept res body).Foreign owner pid := by
+  cases hR : res with | error _ => exact hNe | ok v => exact hBody v hR
 theorem Exact.of_guard (cond : Bool) (body : Contract) (hBody : cond = true → body.Enabled pda s db) :
     Exact (guardContract cond body) (cond = true) pda s db := ⟨fun h => h.1, fun hc => ⟨hc, hBody hc⟩⟩
-
 theorem Exact.of_except (res : Except ε α) (body : α → Contract)
     (hBody : ∀ v, res = .ok v → (body v).Enabled pda s db) :
     Exact (ofExcept res body) (res.isOk = true) pda s db := by
   cases res with
   | error _ => simp [Exact, ofExcept, Contract.Enabled, Except.isOk, Except.toBool]
-  | ok v =>
-    simp only [Exact, ofExcept, Except.isOk, Except.toBool, iff_true]
-    exact hBody v rfl
-
+  | ok v => simpa [Exact, ofExcept, Except.isOk, Except.toBool] using hBody v rfl
 theorem Exact.of_seq (ha : Exact a P pda s db) (hb : P → Exact b Q pda s (a.apply db)) :
     Exact (.seq a b) (P ∧ Q) pda s db :=
   ⟨fun ⟨h1, h2⟩ => ⟨ha.mp h1, (hb (ha.mp h1)).mp h2⟩, fun ⟨hp, hq⟩ => ⟨ha.mpr hp, (hb hp).mpr hq⟩⟩
-
 theorem Exact.of_invoke (hb : Exact b Q pda child db) :
     Exact (.invoke child b) (s.grants child pda ∧ Q) pda s db :=
   ⟨fun ⟨hg, hq⟩ => ⟨hg, hb.mp hq⟩, fun ⟨hg, hq⟩ => ⟨hg, hb.mpr hq⟩⟩
-
 /-- Extract full bidirectional semantics from `Exact` + `Contract.Outcome`. -/
 theorem Exact.outcome_iff {c : Chain} {ok : Bool} {next : Pubkey → Option ChainAcct}
     (hEx : Exact a P pda s c.acctOrEmpty) (hOut : a.Outcome pda s c ok next) :
@@ -92,27 +77,30 @@ theorem Exact.outcome_iff {c : Chain} {ok : Bool} {next : Pubkey → Option Chai
     · exact ⟨fun h => Bool.noConfusion h, fun hnp => False.elim (hnp (hOk.mp rfl))⟩
   exact ⟨hOk, hErr, fun hnp => by simpa [hErr.mpr hnp] using hOut.2,
     fun hp => by simpa [hOk.mpr hp] using hOut.2⟩
-
 private theorem exact_of_enabled_iff {r : Except ε α}
-    (h : a.Enabled pda s db ↔ ∃ v, r = .ok v) : Exact a (r.isOk = true) pda s db := by
-  refine h.trans ?_
-  cases r with
-  | error _ => simp [Except.isOk, Except.toBool]
-  | ok _ => simp [Except.isOk, Except.toBool]
-
+    (h : a.Enabled pda s db ↔ ∃ v, r = .ok v) : Exact a (r.isOk = true) pda s db :=
+  h.trans (by cases r with | error _ => simp [Except.isOk, Except.toBool] | ok _ => simp [Except.isOk, Except.toBool])
 theorem Exact.of_verifiedHandler {ι β : Type} {len : UInt64} {c : Chain} {ms : List TxAccMeta}
     {sg : List Pubkey} {ix : ByteArray} (h : VerifiedHandler ι len α β) (safe : h.toUpdate.Safe)
     (index : ι → Fin ms.length) (slot : UInt64) :
     let x := Query.inputs c ms sg ix pid index
     Exact (h.model x slot) ((h.toUpdate.eval x slot).isOk = true) (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
   exact_of_enabled_iff (h.toUpdate.enabled safe index slot)
-
 theorem Exact.of_verifiedHandler2 {ι β : Type} {len : UInt64} {c : Chain} {ms : List TxAccMeta}
     {sg : List Pubkey} {ix : ByteArray} (h : VerifiedHandler2 ι len α β) (safe : h.toUpdate2.Safe)
     (index : ι → Fin ms.length) (slot : UInt64) :
     let x := Query.inputs c ms sg ix pid index
     Exact (h.model x slot) ((h.toUpdate2.eval x slot).isOk = true) (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
   exact_of_enabled_iff (h.toUpdate2.enabled safe index slot)
+/-- Execute a `SvmStep Unit` against chain `c`, committing writable accounts on `.ok` and rolling back on `.err`. -/
+def commitStep (c : Chain) (s : Scope) (r : SvmStep Unit) : Chain :=
+  match r with | .ok () t => commitTx c s.metas s.signers t | .err _ _ => c
+/-- Lift ANY `Contract.Validates` (including linked-CPI initial states) directly to `Contract.Outcome`. -/
+theorem outcome_of_validates {c : Chain} {r : SvmStep Unit} (v : a.Validates pda s c r) :
+    a.Outcome pda s c (Contract.succeeded r) (commitStep c s r).accts := by
+  cases v with
+  | ok en bytes => exact ⟨iff_of_true rfl en, Contract.commit_eq bytes⟩
+  | err h => exact ⟨iff_of_false Bool.false_ne_true h, rfl⟩
 
 end ContractCombinators
 
@@ -126,18 +114,14 @@ private theorem mem_writeU64_patch_byte {s : SvmState} {dp o v : UInt64} {ba : B
         byteArrayRead (patch ba o.toNat (u64ToLeBytes v)) off := by
   have hBase : (dp + o).toNat = dp.toNat + o.toNat := u64_add_toNat_noWrap (by omega)
   have hOut : ∀ j, j < ba.size → j < o.toNat ∨ o.toNat + 8 ≤ j →
-      (s.writeU64 (dp + o) v).mem (dp + UInt64.ofNat j) = byteArrayRead ba j := by
-    intro j hj hJ
+      (s.writeU64 (dp + o) v).mem (dp + UInt64.ofNat j) = byteArrayRead ba j := fun j hj hJ => by
     have hL : (dp + UInt64.ofNat j).toNat = dp.toNat + j := by
-      rw [u64_add_toNat_noWrap (by
-        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-        omega), UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-    have hNotIn : ¬ inSpan (dp + o) 8 (dp + UInt64.ofNat j) := by
-      intro hIn
+      have hJ' : (UInt64.ofNat j).toNat = j := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+      rw [u64_add_toNat_noWrap (by omega), hJ']
+    exact (mem_writeU64_outside_span s (dp + o) _ v (by omega) fun hIn => by
       have : (8 : UInt64).toNat = 8 := rfl
       unfold inSpan at hIn
-      omega
-    exact (mem_writeU64_outside_span s (dp + o) _ v (by omega) hNotIn).trans (hPre j hj)
+      omega).trans (hPre j hj)
   have hRB := readByteArray_patch_one hNW (SvmState.readU64_writeU64_same s (dp + o) v) hOut
   intro off hoff
   rw [patch_size] at hoff
@@ -146,7 +130,6 @@ private theorem mem_writeU64_patch_byte {s : SvmState} {dp o v : UInt64} {ba : B
   have hL : byteArrayRead (readByteArray (s.writeU64 (dp + o) v) dp ba.size) off =
       (s.writeU64 (dp + o) v).mem (dp + UInt64.ofNat off) := by
     rw [byteArrayRead, dite_eq_left hlt]
-    change (Array.ofFn _)[off]'_ = _
     exact Array.getElem_ofFn _
   exact hL.symm.trans (congrArg (fun b => byteArrayRead b off) hRB)
 
@@ -164,13 +147,9 @@ theorem mem_writeWords_eq_words {s : SvmState} {dp : Ptr} {k : Pubkey} {db : Acc
     let db' : AccountDb := (Contract.store k f.1.toNat (u64ToLeBytes f.2)).apply db
     have hData' : (db' k).data = patch (db k).data f.1.toNat (u64ToLeBytes f.2) := by simp [db', Contract.apply]
     have hSz' : (db' k).data.size = (db k).data.size := by rw [hData', patch_size]
-    have hPre' : ∀ off, off < (db' k).data.size →
-        (s.writeU64 (dp + f.1) f.2).mem (dp + UInt64.ofNat off) = byteArrayRead (db' k).data off := by
-      rw [hData']
-      exact mem_writeU64_patch_byte hNW (hFit f List.mem_cons_self) hPre
-    intro off hoff
-    exact ih (s := s.writeU64 (dp + f.1) f.2) (db := db') (hSz'.symm ▸ hNW)
-      (hSz'.symm ▸ fun g hg => hFit g (List.mem_cons_of_mem f hg)) hPre' off (hSz'.symm ▸ hoff)
+    exact fun off hoff => ih (s := s.writeU64 (dp + f.1) f.2) (db := db') (hSz'.symm ▸ hNW)
+      (hSz'.symm ▸ fun g hg => hFit g (List.mem_cons_of_mem f hg))
+      (hData'.symm ▸ mem_writeU64_patch_byte hNW (hFit f List.mem_cons_self) hPre) off (hSz'.symm ▸ hoff)
 
 /-- Reconstruct a committed CPI slot after an arbitrary `Contract.writeWords` batch on `calSlot`. -/
 theorem slot_committed_of_writeWords {cs post tCal : SvmState} {key : Pubkey}
@@ -184,10 +163,9 @@ theorem slot_committed_of_writeWords {cs post tCal : SvmState} {key : Pubkey}
     readChainAcctFromSlot post key slot (db key).executable = (Contract.words key fs).apply db key := by
   have hMeta := (Contract.words key fs).metadata db key
   have hLam := Contract.words_lamports key fs db key
-  have hData : readByteArray post (dataPtr slot) len.toNat = ((Contract.words key fs).apply db key).data := by
-    refine readByteArray_eq_of_bytes (hMeta.2.2.2.trans cSlot.size) fun off hoff => ?_
-    rw [cSlot.data off hoff, hTCal]
-    exact mem_writeWords_eq_words fs hCalNW hFit hCsMem off (cSlot.size.symm ▸ hoff)
+  have hData : readByteArray post (dataPtr slot) len.toNat = ((Contract.words key fs).apply db key).data :=
+    readByteArray_eq_of_bytes (hMeta.2.2.2.trans cSlot.size) fun off hoff =>
+      (cSlot.data off hoff).trans (hTCal ▸ mem_writeWords_eq_words fs hCalNW hFit hCsMem off (cSlot.size.symm ▸ hoff))
   simp only [readChainAcctFromSlot, AccountView.ownerPtr, cSlot.lamports, cSlot.dataLen, cSlot.owner, hData]
   have hKey := cSlot.keyEq
   cases hA : (Contract.words key fs).apply db key with
@@ -227,9 +205,6 @@ def CalleeHandlerSlots
       (aLoc.apply c.acctOrEmpty (routeKey hLen route j)).data.size = lenJ.toNat ∧
       lenJ ≤ MAX_ACCOUNT_DATA_LEN ∧
       AccountImage cs (accPtr ACC_MEM_LO cSpecs j.val) (aLoc.apply c.acctOrEmpty (routeKey hLen route j)) ∧
-      (∀ off, off < lenJ.toNat →
-        cs.mem (dataPtr (accPtr ACC_MEM_LO cSpecs j.val) + UInt64.ofNat off) =
-          byteArrayRead (aLoc.apply c.acctOrEmpty (routeKey hLen route j)).data off) ∧
       (j = target → (dataPtr (accPtr ACC_MEM_LO cSpecs j.val)).toNat + lenJ.toNat ≤ 2 ^ 64 ∧
         tCal.mem = (Contract.writeWords (dataPtr (accPtr ACC_MEM_LO cSpecs j.val)) cs cFs).mem) ∧
       (j ≠ target → ∀ off, off < lenJ.toNat →
@@ -253,6 +228,25 @@ def FwdWritableSlots
       (c.acctOrEmpty (routeKey hLen route j)).executable =
       body.apply (aLoc.apply c.acctOrEmpty) (routeKey hLen route j)
 
+/-- Existential witness bundle for a forwarded committed-mode CPI step on `afterStep`. -/
+def FwdStep (S : StrictInput.Prefix n c ms sg ix pid) (hLen : n ≤ ms.length)
+    (route : Fin m → Fin n × UInt8 × UInt8) (aLoc : Contract) (mid : SvmState)
+    (afterStep : SvmState → SvmStep Unit)
+    (P : ∀ {post vSt uSt tSt cs tCal : SvmState} {call : CpiCallArgs} {prog : AccountView}
+      {cpiIx : ByteSlice} {reserve : Nat} {ixLen : UInt64},
+      ForwardedCpi S hLen route aLoc mid vSt uSt tSt post cs tCal call prog cpiIx reserve ixLen → Prop) : Prop :=
+  ∃ (post vSt uSt tSt cs tCal : SvmState) (call : CpiCallArgs) (prog : AccountView)
+    (cpiIx : ByteSlice) (reserve : Nat) (ixLen : UInt64)
+    (F : ForwardedCpi S hLen route aLoc mid vSt uSt tSt post cs tCal call prog cpiIx reserve ixLen),
+    afterStep mid = .ok () post ∧ P F
+
+/-- Contract for the 2-account word-patch + SPL Token transfer callee pattern. -/
+abbrev words2SplBody (c : Chain) (hLen : n ≤ ms.length) (route : Fin m → Fin n × UInt8 × UInt8)
+    (aLoc : Contract) (j1 j2 jSrc jDst : Fin m) (o1a v1a o1b v1b o2 v2 amt : UInt64) : Contract :=
+  .seq (.words (routeKey hLen route j1) [(o1a, v1a), (o1b, v1b)])
+    (.seq (.words (routeKey hLen route j2) [(o2, v2)])
+      (.splTransfer (aLoc.apply c.acctOrEmpty) (routeKey hLen route jSrc) (routeKey hLen route jDst) amt))
+
 end FwdPredicates
 
 /-! ### 3. Layer-2 `VerifiedCpiHandler2` (Backed by `Query.CpiUpdate2`) -/
@@ -272,33 +266,22 @@ structure VerifiedCpiHandler2 (ι : Type) (len : UInt64) (α β : Type) where
 
 namespace VerifiedCpiHandler2
 variable {ι α β : Type} {len : UInt64} (h : VerifiedCpiHandler2 ι len α β)
-
-@[inline] def toCpiUpdate2 : Query.CpiUpdate2 ι len α β where
-  first := h.first
-  second := h.second
-  read := guardedRead h.specs h.errAlias h.distinct h.read
-  compute := h.compute
-  fields₁ := h.fields₁
-  fields₂ := h.fields₂
-  after := h.after
-
+@[inline] def toCpiUpdate2 : Query.CpiUpdate2 ι len α β :=
+  ⟨h.first, h.second, guardedRead h.specs h.errAlias h.distinct h.read, h.compute, h.fields₁, h.fields₂, h.after⟩
 @[inline] def run (clock : SolanaM UInt64) (p : Query.Cursor ι) : SolanaM Unit := h.toCpiUpdate2.run clock p
 def eval (x : Query.Inputs ι) (slot : UInt64) :
     Except UInt64 (α × β × Contract.Words × Contract.Words) := h.toCpiUpdate2.eval x slot
 def localModel (x : Query.Inputs ι) (slot : UInt64) : Contract := h.toCpiUpdate2.localModel x slot
 def cpiModel (x : Query.Inputs ι) (slot : UInt64) (child : Scope) (body : Contract) : Contract :=
   .seq (h.localModel x slot) (.invoke child body)
-
 @[inline] def entry {n : Nat} (h : VerifiedCpiHandler2 (Fin n) len α β)
     (clock : SolanaM UInt64) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit := do
   let cur ← parsePrefixStrict n input dupErr
   h.run clock cur
-
 theorem bounded (hWf : ∀ p ∈ h.specs, p.2.WellFormed)
     (hRead : ∀ x, len.toNat ≤ x.ix.size →
       (∀ p ∈ h.specs, p.2.Sat x p.1) → (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → h.read.bounded x) :
     h.toCpiUpdate2.Bounded := guardedRead_bounded h.specs h.errAlias h.distinct h.read hWf hRead
-
 theorem safe {spec₁ spec₂ : AccountSpec ι}
     (hDist : (h.first, h.second) ∈ h.distinct ∨ (h.second, h.first) ∈ h.distinct)
     (hMem₁ : (h.first, spec₁) ∈ h.specs) (hWr₁ : spec₁.writable = true) (hOwn₁ : spec₁.owner = .program)
@@ -308,8 +291,7 @@ theorem safe {spec₁ spec₂ : AccountSpec ι}
       Contract.Fits spec₁.minSize.toNat (h.fields₁ a slot b).words ∧
       Contract.Fits spec₂.minSize.toNat (h.fields₂ a slot b).words) : h.toCpiUpdate2.Safe := by
   intro x slot a b fs₁ fs₂ hOk
-  rw [Query.CpiUpdate2.eval_ok] at hOk
-  obtain ⟨hIx, hFull, hComp, rfl, rfl⟩ := hOk
+  obtain ⟨hIx, hFull, hComp, rfl, rfl⟩ := (Query.CpiUpdate2.eval_ok ..).mp hOk
   obtain ⟨hSatAll, hDistAll, hReadOk⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hFull
   have hSat₁ := hSatAll (h.first, spec₁) hMem₁
   have hSat₂ := hSatAll (h.second, spec₂) hMem₂
@@ -317,7 +299,6 @@ theorem safe {spec₁ spec₂ : AccountSpec ι}
   exact ⟨hDist.elim (fun hm => hDistAll _ hm) (fun hm => (hDistAll _ hm).symm),
     hSat₁.writable hWr₁, by simpa [hOwn₁, toCpiUpdate2] using hSat₁.owner, hSat₁.fitsWords hFit₁,
     hSat₂.writable hWr₂, by simpa [hOwn₂, toCpiUpdate2] using hSat₂.owner, hSat₂.fitsWords hFit₂⟩
-
 /-- Existential-free backward post-specification pinning specs, reads, compute, and `h.after`. -/
 def PostSpec (x : Query.Inputs ι) (slot : UInt64) (cur : Query.Cursor ι) (w post : SvmState) : Prop :=
   len.toNat ≤ x.ix.size ∧ (∀ q ∈ h.specs, q.2.Sat x q.1) ∧ (∀ q ∈ h.distinct, x.key q.1 ≠ x.key q.2) ∧
@@ -330,7 +311,6 @@ def PostSpec (x : Query.Inputs ι) (slot : UInt64) (cur : Query.Cursor ι) (w po
       h.after a slot b cur (Contract.writeWords (dataPtr (cur.slot h.second))
         (Contract.writeWords (dataPtr (cur.slot h.first)) w (h.fields₁ a slot b).words)
         (h.fields₂ a slot b).words) = .ok () post
-
 theorem backward_ok (bound : h.toCpiUpdate2.Bounded) {x : Query.Inputs ι} {cur : Query.Cursor ι}
     {s w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
     (packet : cur.ix.len.toNat = x.ix.size) (reads : len.toNat ≤ x.ix.size → Query.Decodes len.toNat x cur s)
@@ -356,19 +336,16 @@ theorem backward_ok (bound : h.toCpiUpdate2.Bounded) {x : Query.Inputs ι} {cur 
 section FrameAndExact
 variable {c : Chain} {s child : Scope} {body : Contract} {pda : Pubkey → Pubkey → Prop}
   {ok : Bool} {result : Pubkey → Option ChainAcct} {owner k : Pubkey}
-
 theorem protects_local (x : Query.Inputs ι) (slot : UInt64)
     (step : (h.localModel x slot).Outcome pda s c ok result) (other : s.program ≠ owner)
     (live : ∀ k, metaIsWritable s.metas k = true → ∀ r, c.accts k = some r → r.lamports ≠ 0) :
     Contract.Protects owner c result := step.protects (h.toCpiUpdate2.localModel_foreign x slot other) live
-
 theorem protects_cpi (x : Query.Inputs ι) (slot : UInt64)
     (step : (h.cpiModel x slot child body).Outcome pda s c ok result)
     (otherLocal : s.program ≠ owner) (otherBody : body.Foreign owner child.program)
     (live : ∀ k, metaIsWritable s.metas k = true → ∀ r, c.accts k = some r → r.lamports ≠ 0) :
     Contract.Protects owner c result :=
   step.protects ⟨h.toCpiUpdate2.localModel_foreign x slot otherLocal, otherBody⟩ live
-
 theorem nonTarget_local_unchanged (x : Query.Inputs ι) (slot : UInt64)
     (step : (h.localModel x slot).Outcome pda s c ok result)
     (ne₁ : k ≠ x.key h.first) (ne₂ : k ≠ x.key h.second)
@@ -381,13 +358,11 @@ theorem nonTarget_local_unchanged (x : Query.Inputs ι) (slot : UInt64)
     simp only [Query.CpiUpdate2.localContract, Contract.apply, toCpiUpdate2]
     rw [Query.Update2.words_other (x.key h.second) k r.2.2.2 _ ne₂,
       Query.Update2.words_other (x.key h.first) k r.2.2.1 _ ne₁]
-
 theorem exact_local {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     (safe : h.toCpiUpdate2.Safe) (index : ι → Fin ms.length) (slot : UInt64) :
     let x := Query.inputs c ms sg ix pid index
     Exact (h.localModel x slot) ((h.eval x slot).isOk = true) pda ⟨pid, ms, sg⟩ c.acctOrEmpty :=
   exact_of_enabled_iff (h.toCpiUpdate2.localModel_enabled safe index slot)
-
 theorem exact_cpi {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey} {Q : Prop}
     (safe : h.toCpiUpdate2.Safe) (index : ι → Fin ms.length) (slot : UInt64)
     (hBody : (h.eval (Query.inputs c ms sg ix pid index) slot).isOk = true →
@@ -397,176 +372,128 @@ theorem exact_cpi {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid
       ((h.eval x slot).isOk = true ∧ (⟨pid, ms, sg⟩ : Scope).grants child pda ∧ Q)
       pda ⟨pid, ms, sg⟩ c.acctOrEmpty :=
   Exact.of_seq (h.exact_local safe index slot) fun hOk => Exact.of_invoke (hBody hOk)
-
 end FrameAndExact
 
 section PrefixCompose
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey} {n m : Nat}
   (h : VerifiedCpiHandler2 (Fin n) len α β)
-
+local notation "pIn " hL:max => Query.inputs c ms sg ix pid (prefixIndex n hL)
+local notation "pCur " b:max hL:max => Query.slotCursor b (prefixIndex n hL)
 /-- Shared CPI-success precondition: whenever `h.after` returns `.ok`, `child` is granted and enabled. -/
 abbrev AfterReq (S : StrictInput.Prefix n c ms sg ix pid) (hLen : n ≤ ms.length) (slot : UInt64)
     (w : SvmState) (child : Scope) (body : Contract) (pda : Pubkey → Pubkey → Prop) : Prop :=
-  ∀ v res fs₁ fs₂ t, h.eval (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot = .ok (v, res, fs₁, fs₂) →
-    h.after v slot res (Query.slotCursor S.slots (prefixIndex n hLen))
-      (h.toCpiUpdate2.midState S.slots (prefixIndex n hLen) w fs₁ fs₂) = .ok () t →
+  ∀ v res fs₁ fs₂ t, h.eval (pIn hLen) slot = .ok (v, res, fs₁, fs₂) →
+    h.after v slot res (pCur S.slots hLen) (h.toCpiUpdate2.midState S.slots (prefixIndex n hLen) w fs₁ fs₂) = .ok () t →
     (⟨pid, ms, sg⟩ : Scope).grants child pda ∧
-      body.Enabled pda child
-        ((h.localModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot).apply c.acctOrEmpty)
-
+      body.Enabled pda child ((h.localModel (pIn hLen) slot).apply c.acctOrEmpty)
 theorem backward_ok_prefix (bound : h.toCpiUpdate2.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length)
-    (hCpi : VerifyCpiHandler) (sp dupErr : UInt64) (hLen : n ≤ ms.length)
+    {st : SvmState} (hMem : st.mem = b.sPre.mem) (dupErr : UInt64) (hLen : n ≤ ms.length)
     (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true)
     {clock : SolanaM UInt64} {slot : UInt64} {w post : SvmState}
-    (time : clock { b.sPreCpi hCpi with stackSp := sp } = .ok slot w)
-    (hOk : h.entry clock dupErr ACC_MEM_LO { b.sPreCpi hCpi with stackSp := sp } = .ok () post) :
-    let idx := prefixIndex n hLen
-    h.PostSpec (Query.inputs c ms sg ix pid idx) slot (Query.slotCursor b idx) w post := by
-  let st := { b.sPreCpi hCpi with stackSp := sp }
-  have hParse := parsePrefixStrict_valid (s := st)
-    n dupErr b (validSerializedInput_of_mem_eq (s1 := b.sPre) (s2 := st) rfl b.validInput) hLen hNd
+    (time : clock st = .ok slot w) (hOk : h.entry clock dupErr ACC_MEM_LO st = .ok () post) :
+    h.PostSpec (pIn hLen) slot (pCur b hLen) w post := by
   unfold entry at hOk
-  rw [bind_ok hParse] at hOk
+  rw [bind_ok (parsePrefixStrict_valid_mem n dupErr b hLen hNd hMem)] at hOk
   exact h.backward_ok bound b.ixSlice_len_toNat
-    (fun hIx => Query.decodeSlots b (prefixIndex n hLen) hNd (memStackOr_sPreCpi b hCpi sp) hIx) time hOk
-
+    (fun hIx => Query.decodeSlots b (prefixIndex n hLen) hNd (fun x _ => congrFun hMem x) hIx) time hOk
 private theorem entry_route_prefix (S : StrictInput.Prefix n c ms sg ix pid)
-    (dupErr sp : UInt64) (hLen : n ≤ ms.length) (clock : SolanaM UInt64) :
-    let st := { S.slots.sPre with stackSp := sp }
-    h.entry clock dupErr ACC_MEM_LO st =
-      h.toCpiUpdate2.run clock (Query.slotCursor S.slots (prefixIndex n hLen)) st := by
+    {st : SvmState} (hMem : st.mem = S.slots.sPre.mem) (dupErr : UInt64) (hLen : n ≤ ms.length)
+    (clock : SolanaM UInt64) :
+    h.entry clock dupErr ACC_MEM_LO st = h.toCpiUpdate2.run clock (pCur S.slots hLen) st := by
   dsimp only [entry, run]
-  rw [bind_ok (parsePrefixStrict_valid (s := { S.slots.sPre with stackSp := sp })
-    n dupErr S.slots (validSerializedInput_of_mem_eq (s1 := S.slots.sPre)
-      (s2 := { S.slots.sPre with stackSp := sp }) rfl S.slots.validInput)
-    hLen (fun j => S.full _ j.isLt))]
-
-/-- Local no-CPI branch (`payout = 0`) validation on `StrictInput.Prefix n`. -/
+  rw [bind_ok (parsePrefixStrict_valid_mem n dupErr S.slots hLen (fun j => S.full _ j.isLt) hMem)]
+/-- Local no-CPI branch (`payout = 0`) validation on `StrictInput.Prefix n` from any `st` matching `sPre.mem`. -/
 theorem verify_local_prefix (safe : h.toCpiUpdate2.Safe) (bound : h.toCpiUpdate2.Bounded)
-    (S : StrictInput.Prefix n c ms sg ix pid) (dupErr sp slot : UInt64) (hLen : n ≤ ms.length)
-    {clock : SolanaM UInt64} {w : SvmState}
-    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } slot w)
-    (after_mem : ∀ v res fs₁ fs₂,
-      h.eval (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot = .ok (v, res, fs₁, fs₂) →
+    (S : StrictInput.Prefix n c ms sg ix pid) {st : SvmState} (hMem : st.mem = S.slots.sPre.mem)
+    (dupErr slot : UInt64) (hLen : n ≤ ms.length) {clock : SolanaM UInt64} {w : SvmState}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (after_mem : ∀ v res fs₁ fs₂, h.eval (pIn hLen) slot = .ok (v, res, fs₁, fs₂) →
       let mid := h.toCpiUpdate2.midState S.slots (prefixIndex n hLen) w fs₁ fs₂
-      ∃ t, h.after v slot res (Query.slotCursor S.slots (prefixIndex n hLen)) mid = .ok () t ∧
-        t.mem = mid.mem) :
-    (h.localModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot).Validates (fun _ _ => False)
-      ⟨pid, ms, sg⟩ c (h.entry clock dupErr ACC_MEM_LO { S.slots.sPre with stackSp := sp }) :=
-  h.toCpiUpdate2.verify_local safe bound S.slots (prefixIndex n hLen)
-    (fun j => S.full _ j.isLt) sp slot time (h.entry_route_prefix S dupErr sp hLen clock) after_mem
-
-/-- Generic two-program CPI composition lifting `Query.CpiUpdate2.verify_cpi` onto `h.entry`. -/
+      ∃ t, h.after v slot res (pCur S.slots hLen) mid = .ok () t ∧ t.mem = mid.mem) :
+    (h.localModel (pIn hLen) slot).Validates (fun _ _ => False)
+      ⟨pid, ms, sg⟩ c (h.entry clock dupErr ACC_MEM_LO st) :=
+  h.toCpiUpdate2.verify_local_state safe bound S.slots (prefixIndex n hLen)
+    (fun j => S.full _ j.isLt) hMem slot time (h.entry_route_prefix S hMem dupErr hLen clock) after_mem
+/-- Generic two-program CPI composition lifting `Query.CpiUpdate2.verify_cpi_state` onto `h.entry`
+    for any initial state `st` matching `S.slots.sPre.mem` (including linked-CPI states). -/
 theorem cpi_compose_prefix (safe : h.toCpiUpdate2.Safe) (bound : h.toCpiUpdate2.Bounded)
-    (S : StrictInput.Prefix n c ms sg ix pid) (dupErr sp slot : UInt64) (hLen : n ≤ ms.length)
+    (S : StrictInput.Prefix n c ms sg ix pid) {st : SvmState} (hMem : st.mem = S.slots.sPre.mem)
+    (dupErr slot : UInt64) (hLen : n ≤ ms.length)
     {clock : SolanaM UInt64} {w : SvmState} {child : Scope} {body : Contract} {pda : Pubkey → Pubkey → Prop}
-    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } slot w)
-    (after_req : h.AfterReq S hLen slot w child body pda)
-    (after_ok : ∀ v res fs₁ fs₂,
-      h.eval (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot = .ok (v, res, fs₁, fs₂) →
+    (time : TxExecState (fun _ => False) clock st slot w) (after_req : h.AfterReq S hLen slot w child body pda)
+    (after_ok : ∀ v res fs₁ fs₂, h.eval (pIn hLen) slot = .ok (v, res, fs₁, fs₂) →
       (⟨pid, ms, sg⟩ : Scope).grants child pda →
-      body.Enabled pda child
-        ((h.localModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot).apply c.acctOrEmpty) →
+      body.Enabled pda child ((h.localModel (pIn hLen) slot).apply c.acctOrEmpty) →
       let mid := h.toCpiUpdate2.midState S.slots (prefixIndex n hLen) w fs₁ fs₂
-      ∃ t, h.after v slot res (Query.slotCursor S.slots (prefixIndex n hLen)) mid = .ok () t ∧
-        Query.CpiUpdate2.CpiWriteback c ⟨pid, ms, sg⟩ child
-          (h.localModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot) body mid t) :
-    (h.cpiModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot child body).Validates pda
-      ⟨pid, ms, sg⟩ c (h.entry clock dupErr ACC_MEM_LO { S.slots.sPre with stackSp := sp }) :=
-  h.toCpiUpdate2.verify_cpi safe bound S.slots (prefixIndex n hLen)
-    (fun j => S.full _ j.isLt) sp slot time (h.entry_route_prefix S dupErr sp hLen clock)
-    after_req after_ok
-
-/-- Forwarded-CPI composition wiring `verify_cpi` directly through `CpiWriteback.of_forwarded`. -/
+      ∃ t, h.after v slot res (pCur S.slots hLen) mid = .ok () t ∧
+        Query.CpiUpdate2.CpiWriteback c ⟨pid, ms, sg⟩ child (h.localModel (pIn hLen) slot) body mid t) :
+    (h.cpiModel (pIn hLen) slot child body).Validates pda ⟨pid, ms, sg⟩ c (h.entry clock dupErr ACC_MEM_LO st) :=
+  h.toCpiUpdate2.verify_cpi_state safe bound S.slots (prefixIndex n hLen)
+    (fun j => S.full _ j.isLt) hMem slot time (h.entry_route_prefix S hMem dupErr hLen clock) after_req after_ok
+/-- Forwarded-CPI composition wiring `verify_cpi_state` directly through `CpiWriteback.of_forwarded`. -/
 theorem cpi_compose_forwarded (safe : h.toCpiUpdate2.Safe) (bound : h.toCpiUpdate2.Bounded)
-    (S : StrictInput.Prefix n c ms sg ix pid) (dupErr sp slot : UInt64) (hLen : n ≤ ms.length)
-    (route : Fin m → Fin n × UInt8 × UInt8)
+    (S : StrictInput.Prefix n c ms sg ix pid) {st : SvmState} (hMem : st.mem = S.slots.sPre.mem)
+    (dupErr slot : UInt64) (hLen : n ≤ ms.length) (route : Fin m → Fin n × UInt8 × UInt8)
     {clock : SolanaM UInt64} {w : SvmState} {child : Scope} {body : Contract} {pda : Pubkey → Pubkey → Prop}
-    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } slot w)
+    (time : TxExecState (fun _ => False) clock st slot w)
     (hChildRo : ChildRoUnforwarded c ms sg child route) (after_req : h.AfterReq S hLen slot w child body pda)
-    (after_fwd : ∀ v res fs₁ fs₂,
-      h.eval (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot = .ok (v, res, fs₁, fs₂) →
-      let aLoc := h.localModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot
-      let mid := h.toCpiUpdate2.midState S.slots (prefixIndex n hLen) w fs₁ fs₂
+    (after_fwd : ∀ v res fs₁ fs₂, h.eval (pIn hLen) slot = .ok (v, res, fs₁, fs₂) →
+      let aLoc := h.localModel (pIn hLen) slot
       (⟨pid, ms, sg⟩ : Scope).grants child pda → body.Enabled pda child (aLoc.apply c.acctOrEmpty) →
-      ∃ (post vSt uSt tSt cs tCal : SvmState) (call : CpiCallArgs) (prog : AccountView)
-        (cpiIx : ByteSlice) (reserve : Nat) (ixLen : UInt64)
-        (F : ForwardedCpi S hLen route aLoc mid vSt uSt tSt post cs tCal call prog cpiIx reserve ixLen),
-        h.after v slot res (Query.slotCursor S.slots (prefixIndex n hLen)) mid = .ok () post ∧
-        FwdWritableSlots F body) :
-    (h.cpiModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot child body).Validates pda
-      ⟨pid, ms, sg⟩ c (h.entry clock dupErr ACC_MEM_LO { S.slots.sPre with stackSp := sp }) := by
-  refine h.cpi_compose_prefix safe bound S dupErr sp slot hLen time after_req fun v res fs₁ fs₂ hEv hGr hEn => ?_
+      FwdStep S hLen route aLoc (h.toCpiUpdate2.midState S.slots (prefixIndex n hLen) w fs₁ fs₂)
+        (h.after v slot res (pCur S.slots hLen)) (fun F => FwdWritableSlots F body)) :
+    (h.cpiModel (pIn hLen) slot child body).Validates pda ⟨pid, ms, sg⟩ c (h.entry clock dupErr ACC_MEM_LO st) := by
+  refine h.cpi_compose_prefix safe bound S hMem dupErr slot hLen time after_req fun v res fs₁ fs₂ hEv hGr hEn => ?_
   obtain ⟨post, _, _, _, _, _, _, _, _, _, _, F, hAfter, hWr⟩ := after_fwd v res fs₁ fs₂ hEv hGr hEn
   exact ⟨post, hAfter, CpiWriteback.of_forwarded F hChildRo hWr⟩
-
 /-- One-call composition for the 2-account word-patch + SPL Token transfer callee pattern. -/
 theorem cpi_compose_words2_spl (safe : h.toCpiUpdate2.Safe) (bound : h.toCpiUpdate2.Bounded)
-    (S : StrictInput.Prefix n c ms sg ix pid) (dupErr sp slot : UInt64) (hLen : n ≤ ms.length)
-    (route : Fin m → Fin n × UInt8 × UInt8)
+    (S : StrictInput.Prefix n c ms sg ix pid) {st : SvmState} (hMem : st.mem = S.slots.sPre.mem)
+    (dupErr slot : UInt64) (hLen : n ≤ ms.length) (route : Fin m → Fin n × UInt8 × UInt8)
     (j1 j2 jSrc jDst : Fin m) (len1 len2 lenSrc lenDst o1a v1a o1b v1b o2 v2 amt : UInt64)
     {clock : SolanaM UInt64} {w : SvmState} {child : Scope} {pda : Pubkey → Pubkey → Prop}
-    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } slot w)
-    (hChildRo : ChildRoUnforwarded c ms sg child route)
+    (time : TxExecState (fun _ => False) clock st slot w) (hChildRo : ChildRoUnforwarded c ms sg child route)
     (after_req : h.AfterReq S hLen slot w child
-      (.seq (.words (routeKey hLen route j1) [(o1a, v1a), (o1b, v1b)])
-        (.seq (.words (routeKey hLen route j2) [(o2, v2)])
-          (.splTransfer ((h.localModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot).apply c.acctOrEmpty)
-            (routeKey hLen route jSrc) (routeKey hLen route jDst) amt))) pda)
-    (after_w2s : ∀ v res fs₁ fs₂,
-      h.eval (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot = .ok (v, res, fs₁, fs₂) →
-      let aLoc := h.localModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot
-      let bodyC : Contract := .seq (.words (routeKey hLen route j1) [(o1a, v1a), (o1b, v1b)])
-        (.seq (.words (routeKey hLen route j2) [(o2, v2)])
-          (.splTransfer (aLoc.apply c.acctOrEmpty) (routeKey hLen route jSrc) (routeKey hLen route jDst) amt))
+      (words2SplBody c hLen route (h.localModel (pIn hLen) slot) j1 j2 jSrc jDst o1a v1a o1b v1b o2 v2 amt) pda)
+    (after_w2s : ∀ v res fs₁ fs₂, h.eval (pIn hLen) slot = .ok (v, res, fs₁, fs₂) →
+      let aLoc := h.localModel (pIn hLen) slot
+      let bodyC := words2SplBody c hLen route aLoc j1 j2 jSrc jDst o1a v1a o1b v1b o2 v2 amt
       (⟨pid, ms, sg⟩ : Scope).grants child pda → bodyC.Enabled pda child (aLoc.apply c.acctOrEmpty) →
-      let mid := h.toCpiUpdate2.midState S.slots (prefixIndex n hLen) w fs₁ fs₂
-      ∃ (post vSt uSt tSt cs stg tCal : SvmState) (call : CpiCallArgs) (prog : AccountView)
-        (cpiIx : ByteSlice) (reserve : Nat) (ixLen : UInt64)
-        (F : ForwardedCpi S hLen route aLoc mid vSt uSt tSt post cs tCal call prog cpiIx reserve ixLen),
-        h.after v slot res (Query.slotCursor S.slots (prefixIndex n hLen)) mid = .ok () post ∧
-        (∀ j : Fin m, FwdCalleeNonDup F j) ∧
-        Words2SplCallee c hLen route aLoc cs stg tCal (cpiCalleeAccSpecs uSt.mem (call.inv uSt))
-          j1 j2 jSrc jDst len1 len2 lenSrc lenDst o1a v1a o1b v1b o2 v2 amt) :
-    let aLoc := h.localModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot
-    let bodyC : Contract := .seq (.words (routeKey hLen route j1) [(o1a, v1a), (o1b, v1b)])
-      (.seq (.words (routeKey hLen route j2) [(o2, v2)])
-        (.splTransfer (aLoc.apply c.acctOrEmpty) (routeKey hLen route jSrc) (routeKey hLen route jDst) amt))
-    (h.cpiModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot child bodyC).Validates pda
-      ⟨pid, ms, sg⟩ c (h.entry clock dupErr ACC_MEM_LO { S.slots.sPre with stackSp := sp }) := by
-  refine h.cpi_compose_prefix safe bound S dupErr sp slot hLen time after_req fun v res fs₁ fs₂ hEv hGr hEn => ?_
-  obtain ⟨post, _, _, _, _, _, _, _, _, _, _, _, F, hAfter, hNdAll, hW⟩ := after_w2s v res fs₁ fs₂ hEv hGr hEn
+      FwdStep S hLen route aLoc (h.toCpiUpdate2.midState S.slots (prefixIndex n hLen) w fs₁ fs₂)
+        (h.after v slot res (pCur S.slots hLen)) (fun {_ _ uSt _ cs tCal call _ _ _ _} F =>
+          (∀ j : Fin m, FwdCalleeNonDup F j) ∧
+          ∃ stg : SvmState, Words2SplCallee c hLen route aLoc cs stg tCal
+            (cpiCalleeAccSpecs uSt.mem (call.inv uSt))
+            j1 j2 jSrc jDst len1 len2 lenSrc lenDst o1a v1a o1b v1b o2 v2 amt)) :
+    (h.cpiModel (pIn hLen) slot child
+      (words2SplBody c hLen route (h.localModel (pIn hLen) slot)
+        j1 j2 jSrc jDst o1a v1a o1b v1b o2 v2 amt)).Validates pda
+      ⟨pid, ms, sg⟩ c (h.entry clock dupErr ACC_MEM_LO st) := by
+  refine h.cpi_compose_prefix safe bound S hMem dupErr slot hLen time after_req fun v res fs₁ fs₂ hEv hGr hEn => ?_
+  obtain ⟨post, _, _, _, _, _, _, _, _, _, _, F, hAfter, hNdAll, _, hW⟩ := after_w2s v res fs₁ fs₂ hEv hGr hEn
   exact ⟨post, hAfter, CpiWriteback.of_forwarded_words2_spl F hChildRo hNdAll hW⟩
-
 /-- Direct caller-`VerifiedCpiHandler2` -> callee-`VerifiedHandler` composition for arbitrary
-    word lists via `ForwardedCpi` + `slot_committed_of_writeWords`. -/
+    word lists over any linked-CPI state `st` matching `S.slots.sPre.mem`. -/
 theorem cpi_compose_handler {cLen : UInt64} {cα cβ : Type}
     (callee : VerifiedHandler (Fin m) cLen cα cβ)
     (safe : h.toCpiUpdate2.Safe) (bound : h.toCpiUpdate2.Bounded) (calleeSafe : callee.toUpdate.Safe)
-    (S : StrictInput.Prefix n c ms sg ix pid) (dupErr sp slot cSlot : UInt64) (hLen : n ≤ ms.length)
-    (route : Fin m → Fin n × UInt8 × UInt8) {clock : SolanaM UInt64} {w : SvmState}
-    {child : Scope} {cx : Query.Inputs (Fin m)} {pda : Pubkey → Pubkey → Prop}
-    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } slot w)
+    (S : StrictInput.Prefix n c ms sg ix pid) {st : SvmState} (hMem : st.mem = S.slots.sPre.mem)
+    (dupErr slot cSlot : UInt64) (hLen : n ≤ ms.length) (route : Fin m → Fin n × UInt8 × UInt8)
+    {clock : SolanaM UInt64} {w : SvmState} {child : Scope} {cx : Query.Inputs (Fin m)}
+    {pda : Pubkey → Pubkey → Prop} (time : TxExecState (fun _ => False) clock st slot w)
     (hCxKey : ∀ j : Fin m, cx.key j = routeKey hLen route j)
-    (hCxAcct : ∀ j : Fin m,
-      cx.acct j = (h.localModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot).apply
-        c.acctOrEmpty (routeKey hLen route j))
+    (hCxAcct : ∀ j : Fin m, cx.acct j = (h.localModel (pIn hLen) slot).apply c.acctOrEmpty (routeKey hLen route j))
     (hChildRo : ChildRoUnforwarded c ms sg child route)
     (after_req : h.AfterReq S hLen slot w child (callee.model cx cSlot) pda)
-    (after_callee : ∀ v res fs₁ fs₂ cFs,
-      h.eval (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot = .ok (v, res, fs₁, fs₂) →
+    (after_callee : ∀ v res fs₁ fs₂ cFs, h.eval (pIn hLen) slot = .ok (v, res, fs₁, fs₂) →
       callee.toUpdate.eval cx cSlot = .ok cFs →
-      let aLoc := h.localModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot
-      let mid := h.toCpiUpdate2.midState S.slots (prefixIndex n hLen) w fs₁ fs₂
+      let aLoc := h.localModel (pIn hLen) slot
       (⟨pid, ms, sg⟩ : Scope).grants child pda → (callee.model cx cSlot).Enabled pda child (aLoc.apply c.acctOrEmpty) →
-      ∃ (post vSt uSt tSt cs tCal : SvmState) (call : CpiCallArgs) (prog : AccountView)
-        (cpiIx : ByteSlice) (reserve : Nat) (ixLen : UInt64)
-        (F : ForwardedCpi S hLen route aLoc mid vSt uSt tSt post cs tCal call prog cpiIx reserve ixLen),
-        h.after v slot res (Query.slotCursor S.slots (prefixIndex n hLen)) mid = .ok () post ∧
-        CalleeHandlerSlots F callee.target cFs) :
-    (h.cpiModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot child (callee.model cx cSlot)).Validates pda
-      ⟨pid, ms, sg⟩ c (h.entry clock dupErr ACC_MEM_LO { S.slots.sPre with stackSp := sp }) := by
-  refine h.cpi_compose_forwarded safe bound S dupErr sp slot hLen route time hChildRo after_req
+      FwdStep S hLen route aLoc (h.toCpiUpdate2.midState S.slots (prefixIndex n hLen) w fs₁ fs₂)
+        (h.after v slot res (pCur S.slots hLen)) (fun F => CalleeHandlerSlots F callee.target cFs)) :
+    (h.cpiModel (pIn hLen) slot child (callee.model cx cSlot)).Validates pda
+      ⟨pid, ms, sg⟩ c (h.entry clock dupErr ACC_MEM_LO st) := by
+  refine h.cpi_compose_forwarded safe bound S hMem dupErr slot hLen route time hChildRo after_req
     fun v res fs₁ fs₂ hEv hGr hEn => ?_
   cases hCEv : callee.toUpdate.eval cx cSlot with
   | error _ =>
@@ -578,49 +505,36 @@ theorem cpi_compose_handler {cLen : UInt64} {cα cβ : Type}
     obtain ⟨post, vSt, uSt, tSt, cs, tCal, call, prog, cpiIx, reserve, ixLen, F, hAfter, hSlots⟩ :=
       after_callee v res fs₁ fs₂ cFs hEv hCEv hGr hEn
     refine ⟨post, vSt, uSt, tSt, cs, tCal, call, prog, cpiIx, reserve, ixLen, F, hAfter, fun j hW _ mkCom => ?_⟩
-    obtain ⟨lenJ, hNdJ, hSzJ, hMaxJ, hImgJ, hCsMemJ, hTgt, hOther⟩ := hSlots j hW
+    obtain ⟨lenJ, hNdJ, hSzJ, hMaxJ, hImgJ, hTgt, hOther⟩ := hSlots j hW
     have hCom := mkCom lenJ hNdJ hSzJ hMaxJ hImgJ
-    let aLoc := h.localModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot
+    let aLoc := h.localModel (pIn hLen) slot
     rw [(aLoc.metadata c.acctOrEmpty (routeKey hLen route j)).2.2.1.symm]
     by_cases hEq : j = callee.target
     · subst hEq
       obtain ⟨hNW, hTCal⟩ := hTgt rfl
-      have hFit : Contract.Fits (aLoc.apply c.acctOrEmpty (routeKey hLen route callee.target)).data.size cFs := by
-        have hSafe : Contract.Fits (cx.acct callee.target).data.size cFs := (calleeSafe cx cSlot cFs hCEv).2.2
-        rwa [hCxAcct callee.target] at hSafe
+      have hFit : Contract.Fits (aLoc.apply c.acctOrEmpty (routeKey hLen route callee.target)).data.size cFs :=
+        hCxAcct callee.target ▸ (calleeSafe cx cSlot cFs hCEv).2.2
       refine (slot_committed_of_writeWords hCom (hSzJ.symm ▸ hNW) hFit
-        (fun off hoff => hCsMemJ off (hSzJ ▸ hoff)) hTCal).trans ?_
+        (fun off hoff => (hImgJ.data hSzJ off (hSzJ ▸ hoff)).symm) hTCal).trans ?_
       simp only [VerifiedHandler.model, Query.Update.model, VerifiedHandler.toUpdate] at hCEv ⊢
       rw [hCEv, hCxKey callee.target]
       rfl
-    · have hKeyNe : routeKey hLen route j ≠ cx.key callee.target := by
-        rw [hCxKey callee.target]
-        exact txAccSpecs_nonDup_key_ne c ms sg
-          (Nat.lt_of_lt_of_le (route j).1.isLt hLen) (Nat.lt_of_lt_of_le (route callee.target).1.isLt hLen)
-          (fun hEq' => hEq (F.routeInj (Fin.ext hEq')))
-          (of_decide_eq_true (S.full ⟨_, Nat.lt_of_lt_of_le (route j).1.isLt hLen⟩ (route j).1.isLt))
-          (of_decide_eq_true
-            (S.full ⟨_, Nat.lt_of_lt_of_le (route callee.target).1.isLt hLen⟩ (route callee.target).1.isLt))
-      exact (slot_committed_unchanged hCom fun off hoff => (hOther hEq off hoff).trans (hCsMemJ off hoff)).trans
+    · have hKeyNe : routeKey hLen route j ≠ cx.key callee.target := (hCxKey callee.target).symm ▸ F.routeKey_ne hEq
+      exact (slot_committed_unchanged hCom fun off hoff =>
+        (hOther hEq off hoff).trans (hImgJ.data hSzJ off hoff).symm).trans
         (callee.nonTarget_apply_eq cx cSlot (aLoc.apply c.acctOrEmpty) hKeyNe).symm
-
 /-- Lift any `cpiModel` `Validates` (from `cpi_compose_*`) straight to certified ELF `CheckedResult`. -/
 theorem cpi_checked_result {sz hex} (art : LeanSVM.Compiler.CheckedArtifact sz hex)
     {lowerPriv : LeanSVM.Compiler.LowerObservation.Input → Ptr → Prop}
     {xIn : LeanSVM.Compiler.LowerObservation.Input}
-    (S : StrictInput.Prefix n c ms sg ix pid) (dupErr sp slot : UInt64) (hLen : n ≤ ms.length)
+    (S : StrictInput.Prefix n c ms sg ix pid) {st : SvmState} (dupErr slot : UInt64) (hLen : n ≤ ms.length)
     {clock : SolanaM UInt64} {child : Scope} {body : Contract} {pda : Pubkey → Pubkey → Prop}
-    (hVal : (h.cpiModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot child body).Validates
-      pda ⟨pid, ms, sg⟩ c (h.entry clock dupErr ACC_MEM_LO { S.slots.sPre with stackSp := sp }))
+    (hVal : (h.cpiModel (pIn hLen) slot child body).Validates pda ⟨pid, ms, sg⟩ c (h.entry clock dupErr ACC_MEM_LO st))
     (ptr : xIn.ptr = ACC_MEM_LO)
-    (obs : CheckedCursorRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn
-        { S.slots.sPre with stackSp := sp } ∨
-      CheckedProgramAuto.DirectRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn
-        { S.slots.sPre with stackSp := sp }) :
-    Contract.CheckedResult art xIn
-      (h.cpiModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot child body) pda ⟨pid, ms, sg⟩ c :=
+    (obs : CheckedCursorRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn st ∨
+      CheckedProgramAuto.DirectRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn st) :
+    Contract.CheckedResult art xIn (h.cpiModel (pIn hLen) slot child body) pda ⟨pid, ms, sg⟩ c :=
   (ptr.symm ▸ hVal).checked_result art obs S.bounds
-
 end PrefixCompose
 end VerifiedCpiHandler2
 
@@ -640,32 +554,21 @@ structure VerifiedCloseHandler (ι : Type) (len : UInt64) (α β : Type) where
 
 namespace VerifiedCloseHandler
 variable {ι α β : Type} {len : UInt64} (h : VerifiedCloseHandler ι len α β)
-
-@[inline] def toClose : Query.Close ι len α β where
-  target := h.target
-  dest := h.dest
-  read := guardedRead h.specs h.errAlias h.distinct h.read
-  compute := h.compute
-  fields := h.fields
-  event := h.event
-
+@[inline] def toClose : Query.Close ι len α β :=
+  ⟨h.target, h.dest, guardedRead h.specs h.errAlias h.distinct h.read, h.compute, h.fields, h.event⟩
 @[inline] def run (clock : SolanaM UInt64) (p : Query.Cursor ι) : SolanaM Unit := h.toClose.run clock p
 def eval (x : Query.Inputs ι) (slot : UInt64) : Except UInt64 Contract.Words := h.toClose.eval x slot
 def model (x : Query.Inputs ι) (slot : UInt64) : Contract := h.toClose.model x slot
-
 @[inline] def entry {n : Nat} (h : VerifiedCloseHandler (Fin n) len α β)
     (clock : SolanaM UInt64) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit := do
   let cur ← parsePrefixStrict n input dupErr
   h.run clock cur
-
 @[inline] def entryNoClock {n : Nat} (h : VerifiedCloseHandler (Fin n) len α β)
     (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit := h.entry noClock dupErr input
-
 theorem bounded (hWf : ∀ p ∈ h.specs, p.2.WellFormed)
     (hRead : ∀ x, len.toNat ≤ x.ix.size →
       (∀ p ∈ h.specs, p.2.Sat x p.1) → (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → h.read.bounded x) :
     h.toClose.Bounded := guardedRead_bounded h.specs h.errAlias h.distinct h.read hWf hRead
-
 theorem safe {specT specD : AccountSpec ι}
     (hDist : (h.target, h.dest) ∈ h.distinct ∨ (h.dest, h.target) ∈ h.distinct)
     (hMemT : (h.target, specT) ∈ h.specs) (hWrT : specT.writable = true) (hOwnT : specT.owner = .program)
@@ -674,15 +577,13 @@ theorem safe {specT specD : AccountSpec ι}
       (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → h.read.eval x = .ok a → (h.compute a slot).eval = .ok b →
       Contract.Fits specT.minSize.toNat (h.fields a slot b).words) : h.toClose.Safe := by
   intro x slot fs hOk
-  rw [Query.Close.eval_ok] at hOk
-  obtain ⟨hIx, _, a, hFull, b, hComp, rfl⟩ := hOk
+  obtain ⟨hIx, _, a, hFull, b, hComp, rfl⟩ := (Query.Close.eval_ok ..).mp hOk
   obtain ⟨hSatAll, hDistAll, hReadOk⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hFull
   have hSatT := hSatAll (h.target, specT) hMemT
   have hSatD := hSatAll (h.dest, specD) hMemD
   exact ⟨hDist.elim (fun hm => hDistAll _ hm) (fun hm => (hDistAll _ hm).symm),
     hSatT.writable hWrT, hSatD.writable hWrD, by simpa [hOwnT, toClose] using hSatT.owner,
     hSatT.fitsWords (hFields x a slot b hIx hSatAll hDistAll hReadOk hComp)⟩
-
 /-- Existential-free backward post-specification for close handlers. -/
 def PostSpec (x : Query.Inputs ι) (slot : UInt64) (w post : SvmState) (target dest : AccountView) : Prop :=
   len.toNat ≤ x.ix.size ∧ (∀ q ∈ h.specs, q.2.Sat x q.1) ∧ (∀ q ∈ h.distinct, x.key q.1 ≠ x.key q.2) ∧
@@ -696,7 +597,6 @@ def PostSpec (x : Query.Inputs ι) (slot : UInt64) (w post : SvmState) (target d
       post.mem = (((Contract.writeWords (dataPtr target) w (h.fields a slot b).words).writeU64
         (dest + ABI.accLamportsOffset) ((x.acct h.dest).lamports + (x.acct h.target).lamports)).writeU64
         (target + ABI.accLamportsOffset) 0).mem
-
 theorem backward_ok (bound : h.toClose.Bounded) {x : Query.Inputs ι} {cur : Query.Cursor ι}
     {s w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
     (packet : cur.ix.len.toNat = x.ix.size) (reads : len.toNat ≤ x.ix.size → Query.Decodes len.toNat x cur s)
@@ -706,7 +606,7 @@ theorem backward_ok (bound : h.toClose.Bounded) {x : Query.Inputs ι} {cur : Que
     (hOk : h.run clock cur s = .ok () post) : h.PostSpec x slot w post (cur.slot h.target) (cur.slot h.dest) := by
   have hPerf := h.toClose.performs bound packet reads time lamT lamD
   cases hEv : h.toClose.eval x slot with
-  | error e =>
+  | error _ =>
     rw [hEv] at hPerf
     obtain ⟨_, hErr⟩ := hPerf
     rw [show h.toClose.run clock cur s = .ok () post from hOk] at hErr
@@ -727,18 +627,15 @@ theorem backward_ok (bound : h.toClose.Bounded) {x : Query.Inputs ι} {cur : Que
     dsimp only [toClose] at hComp hFs
     simp only [hRead, hComp]
     simpa [toClose, hFs] using hMemL
-
 theorem protects {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop} {ok : Bool}
     {result : Pubkey → Option ChainAcct} {owner : Pubkey} (x : Query.Inputs ι) (slot : UInt64)
     (step : (h.model x slot).Outcome pda s c ok result) (other : s.program ≠ owner)
     (live : ∀ k, metaIsWritable s.metas k = true → ∀ r, c.accts k = some r → r.lamports ≠ 0) :
     Contract.Protects owner c result := step.protects (h.toClose.foreign x slot other) live
-
 theorem nonTarget_unchanged {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop} {ok : Bool}
     {result : Pubkey → Option ChainAcct} {k : Pubkey} (x : Query.Inputs ι) (slot : UInt64)
     (step : (h.model x slot).Outcome pda s c ok result) (neT : k ≠ x.key h.target)
-    (neD : k ≠ x.key h.dest) (live : ∀ r, c.accts k = some r → r.lamports ≠ 0) :
-    result k = c.accts k := by
+    (neD : k ≠ x.key h.dest) (live : ∀ r, c.accts k = some r → r.lamports ≠ 0) : result k = c.accts k := by
   refine outcome_unchanged_of_apply_eq step ?_ live
   unfold model Query.Close.model
   cases h.toClose.eval x slot with
@@ -746,13 +643,11 @@ theorem nonTarget_unchanged {c : Chain} {s : Scope} {pda : Pubkey → Pubkey →
   | ok fs =>
     simp only [Query.Close.contract, Contract.apply, toClose, neT, neD, ↓reduceIte]
     exact Query.Update2.words_other (x.key h.target) k fs c.acctOrEmpty neT
-
 theorem exact {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     (safe : h.toClose.Safe) (index : ι → Fin ms.length) (slot : UInt64) :
     let x := Query.inputs c ms sg ix pid index
     Exact (h.model x slot) ((h.eval x slot).isOk = true) (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
   exact_of_enabled_iff (h.toClose.enabled safe index slot)
-
 /-- Rent-reclaim theorem: on an enabled close, `target` is reaped to `none`, `dest` receives
     `dest.lamports + target.lamports`, and `target`'s pre-reap data reflects clearing words `fs`. -/
 theorem outcome_reclaimed {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
@@ -775,28 +670,30 @@ theorem outcome_reclaimed {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {
   have hRes : result = (h.model x slot).commit ⟨pid, ms, sg⟩ c := by simpa [hOk] using step.2
   obtain ⟨hNe, _, hWrD, _, _⟩ := safe x slot fs hEv
   have hNe' : x.key h.dest ≠ x.key h.target := hNe.symm
-  have hWrD' : metaIsWritable ms (x.key h.dest) = true := hWrD
-  have hLive' : (x.acct h.dest).lamports + (x.acct h.target).lamports ≠ 0 := hDestLive
+  have hEval : h.toClose.eval x slot = .ok fs := hEv
   have hDestApply : (h.model x slot).apply c.acctOrEmpty (x.key h.dest) =
       { x.acct h.dest with lamports := (x.acct h.dest).lamports + (x.acct h.target).lamports } := by
     unfold model Query.Close.model
-    rw [show h.toClose.eval x slot = .ok fs from hEv]
+    rw [hEval]
     simp only [Query.Close.contract, Contract.apply, toClose, hNe', ↓reduceIte]
     rw [Query.Update2.words_other (x.key h.target) (x.key h.dest) fs c.acctOrEmpty hNe']
     rfl
-  have hDestCommit : result (x.key h.dest) = some
-      { x.acct h.dest with lamports := (x.acct h.dest).lamports + (x.acct h.target).lamports } := by
+  refine ⟨hOk, hRes ▸ h.toClose.reaped safe index slot ⟨fs, hEv⟩, ?_, ?_, ?_⟩
+  · change result (x.key h.dest) = _
     rw [hRes]
+    have hWrD' : metaIsWritable ms (x.key h.dest) = true := hWrD
     simp only [Contract.commit, hWrD', ↓reduceIte, hDestApply, beq_iff_eq]
-    rw [ite_eq_right hLive']
-  have hTgtApply : ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).lamports = 0 ∧
-      ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).data =
-        ((Contract.words (x.key h.target) fs).apply c.acctOrEmpty (x.key h.target)).data := by
+    rw [ite_eq_right (show (x.acct h.dest).lamports + (x.acct h.target).lamports ≠ 0 from hDestLive)]
+  · change ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).lamports = 0
     unfold model Query.Close.model
-    rw [show h.toClose.eval x slot = .ok fs from hEv]
+    rw [hEval]
     simp only [Query.Close.contract, Contract.apply, toClose, ↓reduceIte, Contract.words_lamports]
-    exact ⟨UInt64.sub_self _, trivial⟩
-  exact ⟨hOk, hRes ▸ h.toClose.reaped safe index slot ⟨fs, hEv⟩, hDestCommit, hTgtApply.1, hTgtApply.2⟩
+    exact UInt64.sub_self _
+  · change ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).data = _
+    unfold model Query.Close.model
+    rw [hEval]
+    simp only [Query.Close.contract, Contract.apply, toClose, ↓reduceIte]
+    rfl
 
 section ClosePrefix
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey} {n : Nat}
@@ -811,12 +708,9 @@ theorem backward_ok_prefix (bound : h.toClose.Bounded) (b : TxSlotBundle c ms sg
     let idx := prefixIndex n hLen
     h.PostSpec (Query.inputs c ms sg ix pid idx) slot w post
       (b.slotPtr (idx h.target)) (b.slotPtr (idx h.dest)) := by
-  let st := { b.sPreCpi hCpi with stackSp := sp }
   let idx := prefixIndex n hLen
-  have hParse := parsePrefixStrict_valid (s := st)
-    n dupErr b (validSerializedInput_of_mem_eq (s1 := b.sPre) (s2 := st) rfl b.validInput) hLen hNd
   unfold entry at hOk
-  rw [bind_ok hParse] at hOk
+  rw [bind_ok (parsePrefixStrict_valid_mem n dupErr b hLen hNd (s := { b.sPreCpi hCpi with stackSp := sp }) rfl)] at hOk
   have readLam (k : Fin n) : AccountView.lamports ((Query.slotCursor b idx).slot k) w =
       .ok ((Query.inputs c ms sg ix pid idx).acct k).lamports w := by
     have info := b.slot_info (hNd k)
@@ -827,8 +721,9 @@ theorem backward_ok_prefix (bound : h.toClose.Bounded) (b : TxSlotBundle c ms sg
     exact congrArg (fun v => SvmStep.ok v w)
       ((hWPre.readU64_outside hdr (off := ABI.accLamportsOffset) (by decide) (fun _ _ => id)).trans
         info.2.2.2.2.2.1)
-  exact h.backward_ok (x := Query.inputs c ms sg ix pid idx) (cur := Query.slotCursor b idx) (s := st)
-    bound b.ixSlice_len_toNat (fun hIx => Query.decodeSlots b idx hNd (memStackOr_sPreCpi b hCpi sp) hIx)
+  exact h.backward_ok (x := Query.inputs c ms sg ix pid idx) (cur := Query.slotCursor b idx)
+    (s := { b.sPreCpi hCpi with stackSp := sp }) bound b.ixSlice_len_toNat
+    (fun hIx => Query.decodeSlots b idx hNd (memStackOr_sPreCpi b hCpi sp) hIx)
     time.run (readLam h.target) (readLam h.dest) hOk
 
 theorem verify_prefix (safe : h.toClose.Safe) (bound : h.toClose.Bounded)
@@ -842,10 +737,8 @@ theorem verify_prefix (safe : h.toClose.Safe) (bound : h.toClose.Bounded)
       (h.toClose.Written x slot (S.slots.slotPtr (idx h.target)) (S.slots.slotPtr (idx h.dest)) S.slots.sPre) :=
   h.toClose.verifySlots safe bound S.slots (prefixIndex n hLen) (fun j => S.full _ j.isLt) sp slot time (by
     dsimp only [entry, run]
-    rw [bind_ok (parsePrefixStrict_valid (s := { S.slots.sPre with stackSp := sp })
-      n dupErr S.slots (validSerializedInput_of_mem_eq (s1 := S.slots.sPre)
-        (s2 := { S.slots.sPre with stackSp := sp }) rfl S.slots.validInput)
-      hLen (fun j => S.full _ j.isLt))])
+    rw [bind_ok (parsePrefixStrict_valid_mem n dupErr S.slots hLen (fun j => S.full _ j.isLt)
+      (s := { S.slots.sPre with stackSp := sp }) rfl)])
 
 theorem verify_prefix_noClock (safe : h.toClose.Safe) (bound : h.toClose.Bounded)
     (S : StrictInput.Prefix n c ms sg ix pid) (dupErr sp : UInt64) (hLen : n ≤ ms.length) :

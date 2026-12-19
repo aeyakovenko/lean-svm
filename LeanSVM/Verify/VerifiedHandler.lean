@@ -113,6 +113,36 @@ private theorem parseSlotsStrict_valid {s : SvmState} {input : Ptr}
         simp [Nat.add_assoc, Nat.add_comm 1 j'.val]
     · rw [Nat.add_assoc, Nat.add_comm 1 k]
 
+/-- Under any `ValidSerializedInput s ACC_MEM_LO specs ixLen` (including marshaled CPI callee states),
+    `parsePrefixStrict n` succeeds with the exact positional `Query.Cursor (Fin n)` and preserves `s`. -/
+theorem parsePrefixStrict_valid_specs {s : SvmState} {specs : List SerializedAccSpec} {ixLen : UInt64}
+    (n : Nat) (dupErr : UInt64) (hv : ValidSerializedInput s ACC_MEM_LO specs ixLen)
+    (hLen : n ≤ specs.length) (hNd : ∀ j : Fin n, (specs[j.val]'(Nat.lt_of_lt_of_le j.isLt hLen)).isDup = false) :
+    parsePrefixStrict n ACC_MEM_LO dupErr s =
+      .ok ⟨fun j : Fin n => accPtr ACC_MEM_LO specs j.val,
+        { ptr := afterAccsPtr ACC_MEM_LO specs + 8, len := ixLen },
+        afterAccsPtr ACC_MEM_LO specs + 8 + ixLen⟩ s := by
+  have hLt64 : specs.length < 2 ^ 64 := hv.lenLt64
+  obtain ⟨hNum, hReq, hFirst⟩ := parsePrefix_head n hv hLen
+  have hSub : UInt64.ofNat specs.length - UInt64.ofNat n = UInt64.ofNat (specs.length - n) := by
+    apply UInt64.toNat_inj.mp
+    rw [u64_sub_toNat_noWrap, UInt64.toNat_ofNat', UInt64.toNat_ofNat', UInt64.toNat_ofNat',
+      Nat.mod_eq_of_lt hLt64, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+    rw [UInt64.toNat_ofNat', UInt64.toNat_ofNat', Nat.mod_eq_of_lt hLt64, Nat.mod_eq_of_lt (by omega)]
+    exact hLen
+  have hSlots : parseSlotsStrict n (accPtr ACC_MEM_LO specs 0) dupErr s =
+      .ok (fun j : Fin n => accPtr ACC_MEM_LO specs j.val, accPtr ACC_MEM_LO specs n) s := by
+    simpa [Nat.zero_add] using parseSlotsStrict_valid dupErr hv n 0 (by omega)
+      (fun j => by simpa [Nat.zero_add] using hNd j)
+  have hIxLen : rawLoadU64 (afterAccsPtr ACC_MEM_LO specs) s = .ok ixLen s := by
+    change SvmStep.ok (s.readU64 (afterAccsPtr ACC_MEM_LO specs)) s = .ok ixLen s
+    rw [hv.ixLenEq]
+  unfold parsePrefixStrict
+  rw [bind_ok hNum, hReq, pure_bind, hFirst, bind_ok hSlots]
+  dsimp only
+  rw [hSub, bind_ok (hv.skipAccounts_valid n hLen), bind_ok hIxLen]
+  rfl
+
 /-- Under `ValidSerializedInput` and non-duplicate prefix slots, `parsePrefixStrict n` succeeds
     with the exact `Query.slotCursor` and preserves `s` completely (for ANY `cpiHandler` and `stackSp`). -/
 theorem parsePrefixStrict_valid {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
@@ -122,30 +152,11 @@ theorem parsePrefixStrict_valid {c : Chain} {ms : List TxAccMeta} {sg : List Pub
     (hLen : n ≤ ms.length)
     (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true) :
     parsePrefixStrict n ACC_MEM_LO dupErr s = .ok (Query.slotCursor b (prefixIndex n hLen)) s := by
-  have hSpecsLen : b.specs.length = ms.length := txAccSpecs_length c ms sg
-  have hNLeSpecs : n ≤ b.specs.length := by rwa [hSpecsLen]
-  have hLt64 : b.specs.length < 2 ^ 64 := hv.lenLt64
-  obtain ⟨hNum, hReq, hFirst⟩ := parsePrefix_head n hv hNLeSpecs
-  have hSub : UInt64.ofNat b.specs.length - UInt64.ofNat n = UInt64.ofNat (b.specs.length - n) := by
-    apply UInt64.toNat_inj.mp
-    rw [u64_sub_toNat_noWrap, UInt64.toNat_ofNat', UInt64.toNat_ofNat', UInt64.toNat_ofNat',
-      Nat.mod_eq_of_lt hLt64, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
-    rw [UInt64.toNat_ofNat', UInt64.toNat_ofNat',
-      Nat.mod_eq_of_lt hLt64, Nat.mod_eq_of_lt (by omega)]
-    exact hNLeSpecs
-  have hSlots : parseSlotsStrict n (accPtr ACC_MEM_LO b.specs 0) dupErr s =
-      .ok (fun j : Fin n => accPtr ACC_MEM_LO b.specs j.val, accPtr ACC_MEM_LO b.specs n) s := by
-    simpa [Nat.zero_add] using parseSlotsStrict_valid dupErr hv n 0 (by omega) (fun j => by
-      have h := b.hNonDup (prefixIndex n hLen j) (hNd j)
-      simpa [TxSlotBundle.specs, prefixIndex] using h)
-  have hIxLen : rawLoadU64 (afterAccsPtr ACC_MEM_LO b.specs) s = .ok (UInt64.ofNat ix.size) s := by
-    change SvmStep.ok (s.readU64 (afterAccsPtr ACC_MEM_LO b.specs)) s = .ok (UInt64.ofNat ix.size) s
-    rw [hv.ixLenEq]
-  unfold parsePrefixStrict
-  rw [bind_ok hNum, hReq, pure_bind, hFirst, bind_ok hSlots]
-  dsimp only
-  rw [hSub, bind_ok (hv.skipAccounts_valid n hNLeSpecs), bind_ok hIxLen]
-  rfl
+  have hNLe : n ≤ b.specs.length := by
+    rw [TxSlotBundle.specs, txAccSpecs_length]
+    exact hLen
+  exact parsePrefixStrict_valid_specs n dupErr hv hNLe
+    (fun j => by simpa [TxSlotBundle.specs, prefixIndex] using b.hNonDup (prefixIndex n hLen j) (hNd j))
 
 theorem parsePrefixStrict_valid_mem {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     {ix : ByteArray} {pid : Pubkey} {s : SvmState} (n : Nat) (dupErr : UInt64)
