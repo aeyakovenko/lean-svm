@@ -6030,8 +6030,9 @@ theorem witness_multiblock_sound (st0 st1 st2 st3 : IRState) (takeLeft : Bool)
     cases takeLeft
     · exact spillBlockEntry_sound _ _ _ _ #[4] #[0] st2 h2 (by decide)
     · exact spillBlockEntry_sound _ _ _ _ #[4] #[2] st2 h2 (by decide)
-  exact ⟨spillReturn_sound (boxCtx? := none) 0x200001000 0x200002000 0x300000000 0x300000000 wJ wP (some 5) #[4] wSum st3
-      retVal retMem [] (Int.le_refl _) (spillTransfer_sound _ _ 64 wJ wJ _ _ _ hJ hStore (by decide)) hRet (by decide),
+  exact ⟨spillReturn_sound (boxCtx? := none) 0x200001000 0x200002000 0x300000000 0x300000000 wJ wP (some 5)
+      #[4] wSum st3 retVal retMem [] (Int.le_refl _)
+      (spillTransfer_sound _ _ 64 wJ wJ _ _ _ hJ hStore (by decide)) hRet (by decide),
     spillStore_disjoint_spills _ _ 64 wJ wJ .b8 4 1 0 _ (by omega) hJ (by decide)⟩
 /-- Negative tests: unsound join narrowing, unsafe store, invalid transfer, syscall invalidation/writes,
     and unsound call return. -/
