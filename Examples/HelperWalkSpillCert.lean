@@ -18,11 +18,76 @@ open LowerObservation LowerProofs ProgramRefinement ProgramMachine ProgramEndToE
 open ExecutionContract RuntimeFrameSafety RuntimeHostSafety
 open SpillReachability SpillCertSynth StrictElfDischarge StrictElfDischargeCursor CertifiedAdmissibility
 open LowerProgramReplay LowerFactsReplay OptimizeReplay MachineReplay MachineReplayFast
-open ElfReplay CertificateSHA256 CertificateSHA256Chunks LowerReachEndToEnd
+open ElfReplay CertificateSHA256 CertificateSHA256Chunks LowerReachEndToEnd LowerReachAlloc
 open LowerCertificate LowerIRBridge LowerHelperABI LowerABIEndToEnd LowerNarrowMask
+open LowerStackAlloc LowerSemantics LowerSource
 
 deriving instance Lean.ToExpr for RuntimeFrameSafety.FrameLayoutCert
 deriving instance Lean.ToExpr for MachineReplayFast.FuncCertSpec
+deriving instance Lean.ToExpr for LowerReachAlloc.NodeFrontier
+deriving instance Lean.ToExpr for LowerReachAlloc.AllocFrontierCert
+deriving instance Lean.ToExpr for LowerReachClock.ClockLayoutCert
+deriving instance Lean.ToExpr for LowerReachEndToEnd.BoundaryLoadCert
+deriving instance Lean.ToExpr for LowerReachEndToEnd.CursorReplayBundle
+deriving instance Lean.ToExpr for Verify.Sha256State
+
+/-- Leaf cursor-bundle builder supporting entry-frame `rawStackAlloc` buffers (both literal and
+    ANF-bound `UInt64` sizes, e.g. 40B `Clock` sysvar) without altering `ReplayLayout.inferCursor`. -/
+def inferCursorWithAlloc (ctx : LowerCtx) (layout : FrameLayoutCert) :
+    CursorReplayBundle := Id.run do
+  let nNodes := ctx.cert.nodes.size
+  let mut constU64 : List (Nat × MonoVar × UInt64) := []
+  for i in [:nNodes] do
+    if let some n := ctx.cert.nodes[i]? then
+      if let .letBind dst (.atom (.lit (.uint64 w))) _ := n.srcCode then
+        for s in n.succs do
+          if let some ns := ctx.cert.nodes[s]? then
+            if let .letBind _ (.app fn (.var v :: _)) _ := ns.srcCode then
+              if fn == `LeanSVM.rawStackAlloc && v == dst && (findDecl ctx.source fn).isNone then
+                constU64 := constU64 ++ [(s, v, w)]
+  let argU64 (i : Nat) (args : List MonoAtom) : Option UInt64 :=
+    allocArgU64? ⟨#[], constU64⟩ i args
+  let mut deltas : Array UInt64 := Array.replicate nNodes 0
+  let mut visited : Array Bool := Array.replicate nNodes false
+  if ctx.cert.entry < nNodes then visited := visited.set! ctx.cert.entry true
+  for _ in [:nNodes] do
+    let mut changed := false
+    for i in [:nNodes] do
+      if visited[i]! then
+        if let some n := ctx.cert.nodes[i]? then
+          match n.srcCode with
+          | .ret _ | .unreach => pure ()
+          | _ =>
+            let d := deltas[i]!
+            let nextD := match n.srcCode with
+              | .letBind _ (.app fn args) _ =>
+                if fn == `LeanSVM.rawStackAlloc && (findDecl ctx.source fn).isNone then
+                  match argU64 i args with | some w => d - sourceAlign8 w | none => d
+                else d
+              | _ => d
+            for s in n.succs do
+              if s < nNodes && (!visited[s]! || deltas[s]! != nextD) then
+                deltas := deltas.set! s nextD
+                visited := visited.set! s true
+                changed := true
+    if !changed then break
+  let alloc := (Array.range nNodes).map fun i =>
+    NodeFrontier.mk deltas[i]! ((ctx.cert.nodes[i]?.bind (·.irLoc.helperLabel?)).map fun _ => deltas[i]!)
+  let mut maxBump := 0
+  let mut accLoads : List Nat := []
+  let mut stackLoads : List Nat := []
+  for i in [:nNodes] do
+    if let some n := ctx.cert.nodes[i]? then
+      if let .letBind _ (.app fn args) _ := n.srcCode then
+        let d := deltas[i]!
+        if fn == `LeanSVM.rawStackAlloc && (findDecl ctx.source fn).isNone then
+          if let some w := argU64 i args then
+            maxBump := max maxBump (nodeDeltaHiDist d + (sourceAlign8 w).toNat)
+        if (loadOps.lookup fn).isSome then
+          if nodeDeltaHiDist d > 0 then stackLoads := stackLoads ++ [n.id]
+          else accLoads := accLoads ++ [n.id]
+  return ⟨layout, ⟨alloc, constU64⟩, ⟨-56, -96, maxBump, layout.maxFrameBytes⟩,
+    { allowedLoadNodes := accLoads, allowedShaNodes := [], allowedStackLoadNodes := stackLoads }⟩
 
 structure CompiledSpillFixture where
   monoProg : LowerSource.MonoProgram
@@ -32,8 +97,14 @@ structure CompiledSpillFixture where
   optProg : Program
   optCert : OptimizeProofs.OptProgramCert
   layout : FrameLayoutCert
+  cursorBundle : CursorReplayBundle
   insns : Array Insn
+  textBytes : ByteArray
+  endPc : Nat
   elfBytes : ByteArray
+  shaMid1 : Verify.Sha256State
+  shaMid2 : Verify.Sha256State
+  shaFinal : Verify.Sha256State
   entrySpec : FuncCertSpec
   helperSpecs : List FuncCertSpec
 
@@ -59,9 +130,23 @@ elab "compiled_spill_fixture " decl:ident : term => do
       | none => throwError "missing lowerEvidence for {name}"
       | some ev =>
           let layout := ReplayLayout.inferFrame res.rawProg
+          let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩
+          let cursorBundle := inferCursorWithAlloc ctx layout
+          let lbls := (collectLabels res.insns.toList).1
+          let roBase : UInt64 := if res.optProg.rodata.size > 0 then 8 else 0
+          let (textBytes, endPc) ← match encodeSegment lbls roBase res.optProg.rodata.size 0
+              res.insns.toList with
+            | .ok p => pure p
+            | .error msg => throwError "encodeSegment failed for {name}: {msg}"
+          let padded := Verify.sha256Pad res.elfBytes.data.toList
+          let s1 := Verify.sha256CompressBlocks 4 (padded.take 256) Verify.sha256InitState
+          let s2 := Verify.sha256CompressBlocks 4 ((padded.drop 256).take 256) s1
+          let s3 := Verify.sha256CompressBlocks
+            ((res.elfBytes.data.toList.length + 72) / 64 - 8) ((padded.drop 256).drop 256) s2
           let fx : CompiledSpillFixture :=
             ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert, res.optProg, res.optCert, layout,
-              res.insns, res.elfBytes, FuncCertSpec.ofFuncCert res.entryCert,
+              cursorBundle, res.insns, textBytes, endPc, res.elfBytes, s1, s2, s3,
+              FuncCertSpec.ofFuncCert res.entryCert,
               res.helperCerts.map FuncCertSpec.ofFuncCert⟩
           return toExpr fx
 
@@ -196,6 +281,24 @@ private theorem shapeBClock_syscalls_only_clock_or_log
   have hOk := hAll f hfMem b hbMem (.syscall dst sym args) (hSub _ (List.mem_cons_self ..))
   simpa only [Bool.or_eq_true, beq_iff_eq] using hOk
 
+private theorem shapeBClock_syscallPreservesRodata {x : Input} :
+    SyscallPreservesRodata shapeBClockFixture.optProg x :=
+  fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ hk => absurd hk (Nat.not_lt_zero _)
+
+private theorem shapeBClock_hostSafe {x : Input} :
+    HostSafePriv shapeBClockFixture.optProg shapeBClockFixture.entryCert
+      shapeBClockFixture.helperCerts
+      (frameSpillPrivate shapeBClockFixture.optProg shapeBClockFixture.layout
+        shapeBClockFixture.entryCert shapeBClockFixture.helperCerts x.initStackSp) x := by
+  intro f fc d saved dst sym args ss D ir env hReach hAct hSub machMem _ _
+  rcases shapeBClock_syscalls_only_clock_or_log f fc d saved D dst sym args ss ir env hReach with
+    rfl | rfl
+  · intro _ hLt _
+    refine ⟨by
+      have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+      omega, fun addr _ hA => shapeBClock_priv_empty x.initStackSp addr (hSub addr (hAct addr hA))⟩
+  · trivial
+
 /-- Universal `RuntimeAdmissibility` for real compiled `shapeBClockEntrypoint`
     (`entry -> fn_0_ -> fn_1_` + `sol_get_clock_sysvar` + `sol_log_64_`, 40B stack frame). -/
 theorem shapeBClock_runtimeAdmissibility {x : Input} {s : SvmState}
@@ -212,19 +315,10 @@ theorem shapeBClock_runtimeAdmissibility {x : Input} {s : SvmState}
   have hSynth := shapeBClock_synth_check
   unfold synthCheck at hSynth
   simp only [Bool.and_eq_true] at hSynth
-  refine runtimeAdmissibility_of_frameSpill hSynth.1.1 hSynth.1.2 hSynth.2 rfl
+  exact runtimeAdmissibility_of_frameSpill hSynth.1.1 hSynth.1.2 hSynth.2 rfl
     (synthSpillProgCert_entry_calleeEntry shapeBClockFixture.optProg 0 rfl _ _ _)
-    hContract hSp hPriv (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv ?_ ?_
-  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ k hk
-    exact absurd hk (Nat.not_lt_zero _)
-  · intro f fc d saved dst sym args ss D ir env hReach hAct hSub machMem _ _
-    rcases shapeBClock_syscalls_only_clock_or_log f fc d saved D dst sym args ss ir env hReach with
-      rfl | rfl
-    · intro _ hLt _
-      refine ⟨by
-        have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
-        omega, fun addr _ hA => shapeBClock_priv_empty x.initStackSp addr (hSub addr (hAct addr hA))⟩
-    · trivial
+    hContract hSp hPriv (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv
+    shapeBClock_syscallPreservesRodata shapeBClock_hostSafe
 
 /-! ### Shared Fixture-Parameterized Builders for `MachineReplay` & `FullCursorReplayCertificate` -/
 
@@ -367,50 +461,85 @@ private theorem readback_of_isOk {elf text ro : ByteArray}
   | error _ =>
     exact Bool.noConfusion (hr ▸ h)
 
-private def checkElfFixture (fx : CompiledSpillFixture) : Bool :=
+private def checkElfEncFixture (fx : CompiledSpillFixture) : Bool :=
   match encodeSegment (collectLabels fx.insns.toList).1
       (if fx.optProg.rodata.size > 0 then 8 else 0)
       fx.optProg.rodata.size 0 fx.insns.toList with
-  | .ok (textBytes, _) =>
-      decide (fx.elfBytes =
-        elfHeaderPrefix fx.optProg.rodata textBytes.size ++ textBytes ++
-        elfSectionSuffix fx.optProg.rodata textBytes.size) &&
-      (verifyCertifiedElfBytes fx.elfBytes textBytes fx.optProg.rodata).isOk
+  | .ok (tb, ep) => tb == fx.textBytes && ep == fx.endPc
   | .error _ => false
 
-private def mkElfReplayAndReadback (fx : CompiledSpillFixture) (hElf : checkElfFixture fx = true) :
+private def checkElfEqFixture (fx : CompiledSpillFixture) : Bool :=
+  fx.elfBytes.data.toList ==
+    (elfHeaderPrefix fx.optProg.rodata fx.textBytes.size ++ fx.textBytes ++
+      elfSectionSuffix fx.optProg.rodata fx.textBytes.size).data.toList
+
+private def checkElfReadbackFixture (fx : CompiledSpillFixture) : Bool :=
+  (verifyCertifiedElfBytes fx.elfBytes fx.textBytes fx.optProg.rodata).isOk
+
+private def mkElfReplayAndReadback (fx : CompiledSpillFixture)
+    (hEncOk : checkElfEncFixture fx = true)
+    (hEqOk : checkElfEqFixture fx = true)
+    (hRbOk : checkElfReadbackFixture fx = true) :
     { r : ElfReplay fx.insns fx.optProg.rodata fx.elfBytes //
       verifyCertifiedElfBytes fx.elfBytes r.textChunk.bytes fx.optProg.rodata = .ok () } := by
-  unfold checkElfFixture at hElf
-  cases hEnc : encodeSegment (collectLabels fx.insns.toList).1
+  have hEnc : encodeSegment (collectLabels fx.insns.toList).1
       (if fx.optProg.rodata.size > 0 then 8 else 0)
-      fx.optProg.rodata.size 0 fx.insns.toList with
-  | error _ =>
-      rw [hEnc] at hElf
-      exact nomatch hElf
-  | ok p =>
-      rw [hEnc] at hElf
-      have h1 : decide (fx.elfBytes =
-          elfHeaderPrefix fx.optProg.rodata p.1.size ++ p.1 ++
-          elfSectionSuffix fx.optProg.rodata p.1.size) = true ∧
-          (verifyCertifiedElfBytes fx.elfBytes p.1 fx.optProg.rodata).isOk = true := by
-        simpa only [Bool.and_eq_true] using hElf
-      let lbls : LabelTableWitness :=
-        ⟨fx.insns.toList, [], 0, (collectLabels fx.insns.toList).1,
-          (collectLabels fx.insns.toList).2, rfl⟩
-      let txt : TextChunkWitness lbls.finalLabels (if fx.optProg.rodata.size > 0 then 8 else 0)
-          fx.optProg.rodata.size :=
-        ⟨fx.insns.toList, 0, p.2, p.1, hEnc⟩
-      exact ⟨⟨lbls, txt, rfl, rfl, rfl, rfl, rfl, of_decide_eq_true h1.1⟩, readback_of_isOk h1.2⟩
-
-private def mkShaChunk (elfBytes : ByteArray) : SHA256Chunk :=
-  ⟨Verify.sha256Pad elfBytes.data.toList, (elfBytes.data.toList.length + 72) / 64,
-    Verify.sha256InitState,
-    Verify.sha256CompressBlocks _ (Verify.sha256Pad elfBytes.data.toList) Verify.sha256InitState,
-    sha256Pad_length _, rfl⟩
+      fx.optProg.rodata.size 0 fx.insns.toList = .ok (fx.textBytes, fx.endPc) := by
+    unfold checkElfEncFixture at hEncOk
+    cases hE : encodeSegment (collectLabels fx.insns.toList).1
+        (if fx.optProg.rodata.size > 0 then 8 else 0)
+        fx.optProg.rodata.size 0 fx.insns.toList with
+    | error _ => simp [hE] at hEncOk
+    | ok p =>
+      rw [hE] at hEncOk
+      simp only [Bool.and_eq_true, beq_iff_eq] at hEncOk
+      cases p
+      simp only at hEncOk
+      rw [hEncOk.1, hEncOk.2]
+  have hElfEq : fx.elfBytes =
+      elfHeaderPrefix fx.optProg.rodata fx.textBytes.size ++ fx.textBytes ++
+      elfSectionSuffix fx.optProg.rodata fx.textBytes.size :=
+    ByteArray.ext (Array.toList_inj.mp (beq_iff_eq.mp hEqOk))
+  let lbls : LabelTableWitness :=
+    ⟨fx.insns.toList, [], 0, (collectLabels fx.insns.toList).1,
+      (collectLabels fx.insns.toList).2, rfl⟩
+  let txt : TextChunkWitness lbls.finalLabels (if fx.optProg.rodata.size > 0 then 8 else 0)
+      fx.optProg.rodata.size :=
+    ⟨fx.insns.toList, 0, fx.endPc, fx.textBytes, hEnc⟩
+  exact ⟨⟨lbls, txt, rfl, rfl, rfl, rfl, rfl, hElfEq⟩, readback_of_isOk hRbOk⟩
 
 private def fixtureSha256 (fx : CompiledSpillFixture) : ByteArray :=
-  ByteArray.mk (Verify.sha256StateToBytes (mkShaChunk fx.elfBytes).finalState).toArray
+  ByteArray.mk (Verify.sha256StateToBytes fx.shaFinal).toArray
+
+private def checkShaChunk (bytes : List UInt8) (n : Nat) (s0 s1 : Verify.Sha256State) : Bool :=
+  bytes.length == 64 * n && Verify.sha256CompressBlocks n bytes s0 == s1
+
+private def checkSha3 (fx : CompiledSpillFixture) : Bool :=
+  let pad := Verify.sha256Pad fx.elfBytes.data.toList
+  checkShaChunk (pad.take 256) 4 Verify.sha256InitState fx.shaMid1 &&
+  checkShaChunk ((pad.drop 256).take 256) 4 fx.shaMid1 fx.shaMid2 &&
+  checkShaChunk ((pad.drop 256).drop 256) ((fx.elfBytes.data.toList.length + 72) / 64 - 8)
+    fx.shaMid2 fx.shaFinal
+
+private def mkShaTrace3 (fx : CompiledSpillFixture) (hSha : checkSha3 fx = true) :
+    SHA256Trace fx.elfBytes (fixtureSha256 fx) :=
+  let pad := Verify.sha256Pad fx.elfBytes.data.toList
+  have hAll : ((pad.take 256).length = 64 * 4 ∧
+        Verify.sha256CompressBlocks 4 (pad.take 256) Verify.sha256InitState = fx.shaMid1) ∧
+      (((pad.drop 256).take 256).length = 64 * 4 ∧
+        Verify.sha256CompressBlocks 4 ((pad.drop 256).take 256) fx.shaMid1 = fx.shaMid2) ∧
+      (((pad.drop 256).drop 256).length = 64 * ((fx.elfBytes.data.toList.length + 72) / 64 - 8) ∧
+        Verify.sha256CompressBlocks ((fx.elfBytes.data.toList.length + 72) / 64 - 8)
+          ((pad.drop 256).drop 256) fx.shaMid2 = fx.shaFinal) := by
+    unfold checkSha3 checkShaChunk at hSha
+    simp only [Bool.and_eq_true, beq_iff_eq] at hSha
+    exact ⟨hSha.1.1, hSha.1.2, hSha.2⟩
+  let c1 : SHA256Chunk := ⟨pad.take 256, 4, Verify.sha256InitState, fx.shaMid1, hAll.1.1, hAll.1.2⟩
+  let c2 : SHA256Chunk := ⟨(pad.drop 256).take 256, 4, fx.shaMid1, fx.shaMid2, hAll.2.1.1, hAll.2.1.2⟩
+  let c3 : SHA256Chunk := ⟨(pad.drop 256).drop 256, _, fx.shaMid2, fx.shaFinal, hAll.2.2.1, hAll.2.2.2⟩
+  ⟨c1.compose (c2.compose c3 rfl) rfl, rfl, by
+    change pad.take 256 ++ ((pad.drop 256).take 256 ++ (pad.drop 256).drop 256) = pad
+    rw [List.take_append_drop, List.take_append_drop], rfl⟩
 
 private def cursorNodePred (fx : CompiledSpillFixture) : LowerNode → Bool :=
   replayNodePred .cursorScratch
@@ -594,7 +723,10 @@ private def mkFullCursorCertOfFixture (fx : CompiledSpillFixture) (helperLabels 
     (hMach : checkMachineFixture fx = true)
     (hLower : checkLowerFixture fx helperLabels = true)
     (hOpt : checkOptFixture fx = true)
-    (hElf : checkElfFixture fx = true)
+    (hElfEnc : checkElfEncFixture fx = true)
+    (hElfEq : checkElfEqFixture fx = true)
+    (hElfRb : checkElfReadbackFixture fx = true)
+    (hSha3 : checkSha3 fx = true)
     (hSize : fx.elfBytes.size = expectedSize)
     (hHex : CertificateSHA256.toHex (fixtureSha256 fx) = expectedSha256Hex)
     (hSynth : synthCheck fx = true)
@@ -617,8 +749,7 @@ private def mkFullCursorCertOfFixture (fx : CompiledSpillFixture) (helperLabels 
   let lowerR := mkLowerReplayOfFixture fx helperLabels hLower
   let optR := mkOptReplayOfFixture fx hOpt
   let machR := mkMachineReplayOfFixture fx hMach
-  let elfPair := mkElfReplayAndReadback fx hElf
-  let shaChunk := mkShaChunk fx.elfBytes
+  let elfPair := mkElfReplayAndReadback fx hElfEnc hElfEq hElfRb
   let scert := synthSpillProgCert fx.optProg (sbpfInitStackSp.toNat : Int) fx.layout.maxDepth true
   have hMachHelpers : machR.helperReplays.map (·.fc) = fx.helperCerts :=
     mkMachineReplayOfFixture_helperCerts fx hMach
@@ -640,7 +771,7 @@ private def mkFullCursorCertOfFixture (fx : CompiledSpillFixture) (helperLabels 
     elfReplay := elfPair.1,
     hReadback := elfPair.2,
     elfSha256 := fixtureSha256 fx,
-    shaTrace := ⟨shaChunk, rfl, rfl, rfl⟩,
+    shaTrace := mkShaTrace3 fx hSha3,
     expectedSize := expectedSize,
     expectedSha256Hex := expectedSha256Hex,
     hSize := hSize,
@@ -676,7 +807,10 @@ private def mkNoSyscallFullCursorCert (fx : CompiledSpillFixture) (helperLabels 
     (hMach : checkMachineFixture fx = true)
     (hLower : checkLowerFixture fx helperLabels = true)
     (hOpt : checkOptFixture fx = true)
-    (hElf : checkElfFixture fx = true)
+    (hElfEnc : checkElfEncFixture fx = true)
+    (hElfEq : checkElfEqFixture fx = true)
+    (hElfRb : checkElfReadbackFixture fx = true)
+    (hSha3 : checkSha3 fx = true)
     (hSize : fx.elfBytes.size = expectedSize)
     (hHex : CertificateSHA256.toHex (fixtureSha256 fx) = expectedSha256Hex)
     (hSynth : synthCheck fx = true)
@@ -688,54 +822,44 @@ private def mkNoSyscallFullCursorCert (fx : CompiledSpillFixture) (helperLabels 
     FullCursorReplayCertificate :=
   mkFullCursorCertOfFixture fx helperLabels expectedSize expectedSha256Hex
     (ReplayLayout.inferCursor fx.lowerCtx fx.layout) rfl
-    hMach hLower hOpt hElf hSize hHex hSynth hParams hBundle
+    hMach hLower hOpt hElfEnc hElfEq hElfRb hSha3 hSize hHex hSynth hParams hBundle
     (fun _ _ _ _ _ => noSyscalls_preservesRodata hNoSys)
     (fun x _ _ _ _ _ => noSyscalls_hostContract_priv _ hNoSysDirect x)
 
 /-! ### Full Kernel-Checked `FullCursorReplayCertificate` for `shapeADirectEntrypoint` (`entry -> fn_0_`, 552B) -/
 
-private theorem shapeADirect_mach_ok : checkMachineFixture shapeADirectFixture = true := by
-  decide +kernel
-
+private theorem shapeADirect_mach_ok : checkMachineFixture shapeADirectFixture = true := by decide +kernel
 /-- Complete kernel-checked `MachineReplay` for real compiled `shapeADirectEntrypoint` (`entry -> fn_0_`). -/
 def shapeADirectMachineReplay : MachineReplay :=
   mkMachineReplayOfFixture shapeADirectFixture shapeADirect_mach_ok
-
 /-- Kernel-checked `validateMachineProgram = true` for real compiled `shapeADirectEntrypoint`. -/
 theorem shapeADirect_validateMachineProgram :
     ProgramEndToEnd.validateMachineProgram shapeADirectFixture.optProg
       shapeADirectFixture.entryCert shapeADirectFixture.helperCerts = true :=
   validateMachineProgram_of_fixture shapeADirectFixture shapeADirect_mach_ok
-
 /-- Independent pinned SHA-256 hex digest of the compiled 552B `shapeADirectEntrypoint` ELF. -/
 def shapeADirectExpectedSha256 : String :=
   "14b37df03c6ad5dffae7e34d348ae4940e9333b62c6ec3364923d48eea5246e8"
+private theorem shapeADirect_lower_ok : checkLowerFixture shapeADirectFixture ["fn_0_"] = true := by decide +kernel
+private theorem shapeADirect_opt_ok : checkOptFixture shapeADirectFixture = true := by decide +kernel
 
-private theorem shapeADirect_lower_ok :
-    checkLowerFixture shapeADirectFixture ["fn_0_"] = true := by
-  decide +kernel
-
-private theorem shapeADirect_opt_ok : checkOptFixture shapeADirectFixture = true := by
-  decide +kernel
-
-private theorem shapeADirect_elf_ok : checkElfFixture shapeADirectFixture = true := by
-  decide +kernel
-
+private theorem shapeADirect_elf_enc_ok : checkElfEncFixture shapeADirectFixture = true := by decide +kernel
+private theorem shapeADirect_elf_eq_ok : checkElfEqFixture shapeADirectFixture = true := by decide +kernel
+private theorem shapeADirect_elf_rb_ok : checkElfReadbackFixture shapeADirectFixture = true := by decide +kernel
+private theorem shapeADirect_sha3_ok : checkSha3 shapeADirectFixture = true := by decide +kernel
 private theorem shapeADirect_sha_ok :
-    CertificateSHA256.toHex (fixtureSha256 shapeADirectFixture) = shapeADirectExpectedSha256 := by
-  decide +kernel
-
+    CertificateSHA256.toHex (fixtureSha256 shapeADirectFixture) = shapeADirectExpectedSha256 := by decide +kernel
 private theorem shapeADirect_bundle_ok :
     checkCursorReplayBundle
       (ReplayLayout.inferCursor shapeADirectFixture.lowerCtx shapeADirectFixture.layout)
-      shapeADirectFixture.lowerCtx = true := by
-  decide +kernel
+      shapeADirectFixture.lowerCtx = true := by decide +kernel
 
 /-- Complete kernel-checked `FullCursorReplayCertificate` for real compiled
     `Examples.HelperWalkReplay.shapeADirectEntrypoint` (`entry -> fn_0_`, depth 1, 552B ELF). -/
 def shapeADirectFullCursorCert : FullCursorReplayCertificate :=
   mkNoSyscallFullCursorCert shapeADirectFixture ["fn_0_"] 552 shapeADirectExpectedSha256
-    shapeADirect_mach_ok shapeADirect_lower_ok shapeADirect_opt_ok shapeADirect_elf_ok
+    shapeADirect_mach_ok shapeADirect_lower_ok shapeADirect_opt_ok
+    shapeADirect_elf_enc_ok shapeADirect_elf_eq_ok shapeADirect_elf_rb_ok shapeADirect_sha3_ok
     (by decide +kernel) shapeADirect_sha_ok shapeADirect_synth_check
     (by decide +kernel) (by decide +kernel) rfl shapeADirect_bundle_ok
 
@@ -752,48 +876,38 @@ theorem shapeADirect_fullCursor_size_and_binding :
 
 /-! ### Full Kernel-Checked `FullCursorReplayCertificate` for `shapeBEntrypoint` (`entry -> fn_0_ -> fn_1_`, 584B) -/
 
-private theorem shapeB_mach_ok : checkMachineFixture shapeBFixture = true := by
-  decide +kernel
-
+private theorem shapeB_mach_ok : checkMachineFixture shapeBFixture = true := by decide +kernel
 /-- Complete kernel-checked `MachineReplay` for real compiled `shapeBEntrypoint` (`entry -> fn_0_ -> fn_1_`). -/
 def shapeBMachineReplay : MachineReplay :=
   mkMachineReplayOfFixture shapeBFixture shapeB_mach_ok
-
 /-- Kernel-checked `validateMachineProgram = true` for real compiled `shapeBEntrypoint`. -/
 theorem shapeB_validateMachineProgram :
     ProgramEndToEnd.validateMachineProgram shapeBFixture.optProg
       shapeBFixture.entryCert shapeBFixture.helperCerts = true :=
   validateMachineProgram_of_fixture shapeBFixture shapeB_mach_ok
-
 /-- Independent pinned SHA-256 hex digest of the compiled 584B `shapeBEntrypoint` ELF. -/
 def shapeBExpectedSha256 : String :=
   "6718752eb749e1a6574eb067fd7005912cb28e44167da2ac39e7cc1eaefe7070"
+private theorem shapeB_lower_ok : checkLowerFixture shapeBFixture ["fn_0_", "fn_1_"] = true := by decide +kernel
+private theorem shapeB_opt_ok : checkOptFixture shapeBFixture = true := by decide +kernel
 
-private theorem shapeB_lower_ok :
-    checkLowerFixture shapeBFixture ["fn_0_", "fn_1_"] = true := by
-  decide +kernel
-
-private theorem shapeB_opt_ok : checkOptFixture shapeBFixture = true := by
-  decide +kernel
-
-private theorem shapeB_elf_ok : checkElfFixture shapeBFixture = true := by
-  decide +kernel
-
+private theorem shapeB_elf_enc_ok : checkElfEncFixture shapeBFixture = true := by decide +kernel
+private theorem shapeB_elf_eq_ok : checkElfEqFixture shapeBFixture = true := by decide +kernel
+private theorem shapeB_elf_rb_ok : checkElfReadbackFixture shapeBFixture = true := by decide +kernel
+private theorem shapeB_sha3_ok : checkSha3 shapeBFixture = true := by decide +kernel
 private theorem shapeB_sha_ok :
-    CertificateSHA256.toHex (fixtureSha256 shapeBFixture) = shapeBExpectedSha256 := by
-  decide +kernel
-
+    CertificateSHA256.toHex (fixtureSha256 shapeBFixture) = shapeBExpectedSha256 := by decide +kernel
 private theorem shapeB_bundle_ok :
     checkCursorReplayBundle
       (ReplayLayout.inferCursor shapeBFixture.lowerCtx shapeBFixture.layout)
-      shapeBFixture.lowerCtx = true := by
-  decide +kernel
+      shapeBFixture.lowerCtx = true := by decide +kernel
 
 /-- Complete kernel-checked `FullCursorReplayCertificate` for real compiled
     `Examples.HelperWalkReplay.shapeBEntrypoint` (`entry -> fn_0_ -> fn_1_`, depth 2, 584B ELF). -/
 def shapeBFullCursorCert : FullCursorReplayCertificate :=
   mkNoSyscallFullCursorCert shapeBFixture ["fn_0_", "fn_1_"] 584 shapeBExpectedSha256
-    shapeB_mach_ok shapeB_lower_ok shapeB_opt_ok shapeB_elf_ok
+    shapeB_mach_ok shapeB_lower_ok shapeB_opt_ok
+    shapeB_elf_enc_ok shapeB_elf_eq_ok shapeB_elf_rb_ok shapeB_sha3_ok
     (by decide +kernel) shapeB_sha_ok shapeB_synth_check
     (by decide +kernel) (by decide +kernel) rfl shapeB_bundle_ok
 
@@ -807,6 +921,56 @@ theorem shapeB_fullCursor_size_and_binding :
       shapeBFullCursorCert.machineReplay.whole
       shapeBFullCursorCert.optReplay.optProg.rodata :=
   ⟨rfl, rfl, shapeBFullCursorCert.toArtifactBinding⟩
+
+/-! ### Full Kernel-Checked `FullCursorReplayCertificate` for `shapeBClockEntrypoint` (672B) -/
+
+private theorem shapeBClock_mach_ok : checkMachineFixture shapeBClockFixture = true := by decide +kernel
+/-- Complete kernel-checked `MachineReplay` for real compiled `shapeBClockEntrypoint`
+    (`entry -> fn_0_ -> fn_1_` + `sol_get_clock_sysvar` + `sol_log_64_`). -/
+def shapeBClockMachineReplay : MachineReplay :=
+  mkMachineReplayOfFixture shapeBClockFixture shapeBClock_mach_ok
+/-- Kernel-checked `validateMachineProgram = true` for real compiled `shapeBClockEntrypoint`. -/
+theorem shapeBClock_validateMachineProgram :
+    ProgramEndToEnd.validateMachineProgram shapeBClockFixture.optProg
+      shapeBClockFixture.entryCert shapeBClockFixture.helperCerts = true :=
+  validateMachineProgram_of_fixture shapeBClockFixture shapeBClock_mach_ok
+/-- Independent pinned SHA-256 hex digest of the compiled 672B `shapeBClockEntrypoint` ELF. -/
+def shapeBClockExpectedSha256 : String :=
+  "cc850d20ed509b199ada8cdd0fcadcd824b5a14209818b7cf93b9283be68310b"
+private theorem shapeBClock_lower_ok :
+    checkLowerFixture shapeBClockFixture ["fn_0_", "fn_1_"] = true := by decide +kernel
+private theorem shapeBClock_opt_ok : checkOptFixture shapeBClockFixture = true := by decide +kernel
+
+private theorem shapeBClock_elf_enc_ok : checkElfEncFixture shapeBClockFixture = true := by decide +kernel
+private theorem shapeBClock_elf_eq_ok : checkElfEqFixture shapeBClockFixture = true := by decide +kernel
+private theorem shapeBClock_elf_rb_ok : checkElfReadbackFixture shapeBClockFixture = true := by decide +kernel
+private theorem shapeBClock_sha3_ok : checkSha3 shapeBClockFixture = true := by decide +kernel
+private theorem shapeBClock_sha_ok :
+    CertificateSHA256.toHex (fixtureSha256 shapeBClockFixture) = shapeBClockExpectedSha256 := by decide +kernel
+private theorem shapeBClock_bundle_ok :
+    checkCursorReplayBundle shapeBClockFixture.cursorBundle shapeBClockFixture.lowerCtx = true := by decide +kernel
+
+/-- Complete kernel-checked `FullCursorReplayCertificate` for real compiled
+    `Examples.HelperWalkReplay.shapeBClockEntrypoint` (`entry -> fn_0_ -> fn_1_` + Clock/Log, 672B ELF). -/
+def shapeBClockFullCursorCert : FullCursorReplayCertificate :=
+  mkFullCursorCertOfFixture shapeBClockFixture ["fn_0_", "fn_1_"] 672 shapeBClockExpectedSha256
+    shapeBClockFixture.cursorBundle rfl
+    shapeBClock_mach_ok shapeBClock_lower_ok shapeBClock_opt_ok
+    shapeBClock_elf_enc_ok shapeBClock_elf_eq_ok shapeBClock_elf_rb_ok shapeBClock_sha3_ok
+    (by decide +kernel) shapeBClock_sha_ok shapeBClock_synth_check rfl shapeBClock_bundle_ok
+    (fun _ _ _ _ _ => shapeBClock_syscallPreservesRodata)
+    (fun _ _ _ _ _ _ => shapeBClock_hostSafe)
+
+/-- Non-vacuous kernel-checked artifact binding, pinned SHA-256, & size (`672` B) for `shapeBClockEntrypoint`. -/
+theorem shapeBClock_fullCursor_size_and_binding :
+    shapeBClockFullCursorCert.expectedSize = 672 ∧
+    shapeBClockFullCursorCert.expectedSha256Hex = shapeBClockExpectedSha256 ∧
+    ArtifactBinding
+      ⟨shapeBClockFullCursorCert.elfBytes, shapeBClockExpectedSha256,
+        shapeBClockFullCursorCert.elfReplay.textChunk.bytes⟩
+      shapeBClockFullCursorCert.machineReplay.whole
+      shapeBClockFullCursorCert.optReplay.optProg.rodata :=
+  ⟨rfl, rfl, shapeBClockFullCursorCert.toArtifactBinding⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "Examples.HelperWalkSpillCert."
 

@@ -84,19 +84,20 @@ def checkStackAllocScratchDisjoint (acert : AllocFrontierCert) (ccert : ClockLay
       match n.srcCode with
       | .letBind _ (.app fn args) _ =>
         if fn == `LeanSVM.rawStackAlloc then
-          match args with
-          | .lit (.uint64 w) :: _ =>
+          match allocArgU64? acert i args with
+          | some w =>
             let hiD := nodeDeltaHiDist nf.delta
             let loD := hiD + (sourceAlign8 w).toNat
             decide (loD ≤ ccert.maxSrcBump) &&
-            if (displacedClockOff? ctx n).isSome then w == 40
+            if (displacedClockOff? ctx n).isSome then
+              match args with | .lit (.uint64 40) :: _ => true | _ => false
             else
               ctx.cert.nodes.toList.all (fun nC =>
                 !(displacedClockOff? ctx nC).isSome || (n.srcCode != nC.srcCode)) &&
               ctx.cert.nodes.toList.all fun nS =>
                 (abiNodeSpans ctx nS ++ clockNodeSpans ctx nS).all fun p =>
                   decide (loD ≤ p.2 ∨ p.1 ≤ hiD)
-          | _ => false
+          | none => false
         else !(displacedClockOff? ctx n).isSome
       | _ => !(displacedClockOff? ctx n).isSome
     | _, _ => false
@@ -105,10 +106,12 @@ def BytesInAccountMem (p : Ptr) (n : Nat) : Prop := ACC_MEM_LO.toNat ≤ p.toNat
 /-- Half-open byte span `[p, p + n)` enclosed without wrap inside a live user `rawStackAlloc` buffer
     allocated prior to `ms` at a non-displaced-clock node in `ctx`. -/
 def BytesInLiveStackAlloc (ctx : LowerCtx) (x : Input) (ms : MonoState) (p : Ptr) (n : Nat) : Prop :=
-  ∃ (nid : Nat) (nAlloc : LowerNode) (dst : MonoVar) (w : UInt64) (rest : List MonoAtom)
-      (body : MonoCode) (env0 : MonoEnv) (k0 : List MonoFrame) (mc0 : MonoMach) (s1 : MonoState),
+  ∃ (nid : Nat) (nAlloc : LowerNode) (dst : MonoVar) (sizeAtom : MonoAtom) (w : UInt64)
+      (rest : List MonoAtom) (body : MonoCode) (env0 : MonoEnv) (k0 : List MonoFrame)
+      (mc0 : MonoMach) (s1 : MonoState),
     ctx.cert.nodes[nid]? = some nAlloc ∧
-    nAlloc.srcCode = .letBind dst (.app `LeanSVM.rawStackAlloc (.lit (.uint64 w) :: rest)) body ∧
+    nAlloc.srcCode = .letBind dst (.app `LeanSVM.rawStackAlloc (sizeAtom :: rest)) body ∧
+    evalAtom env0 sizeAtom = some (.scalar w) ∧
     displacedClockOff? ctx nAlloc = none ∧
     MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x)
       (.running nAlloc.srcCode env0 k0 mc0) ∧
@@ -277,15 +280,15 @@ private theorem checkDisjoint_node {acert : AllocFrontierCert} {ccert : ClockLay
     (hn : ctx.cert.nodes[i]? = some n) (hnf : acert.nodes[i]? = some nf) :
     (findDecl ctx.source `LeanSVM.rawStackAlloc = none) ∧
     (∀ dst fn args body, n.srcCode = .letBind dst (.app fn args) body → fn = `LeanSVM.rawStackAlloc →
-      ∃ w rest, args = .lit (.uint64 w) :: rest ∧
+      ∃ a0 rest w, args = a0 :: rest ∧ allocArgU64? acert i args = some w ∧
         nodeDeltaHiDist nf.delta + (sourceAlign8 w).toNat ≤ ccert.maxSrcBump ∧
-        (if (displacedClockOff? ctx n).isSome then w = 40
+        (if (displacedClockOff? ctx n).isSome then a0 = .lit (.uint64 40) ∧ w = 40
          else (∀ nC ∈ ctx.cert.nodes.toList, (displacedClockOff? ctx nC).isSome → n.srcCode ≠ nC.srcCode) ∧
            ∀ nS ∈ ctx.cert.nodes.toList, ∀ sp ∈ abiNodeSpans ctx nS ++ clockNodeSpans ctx nS,
              nodeDeltaHiDist nf.delta + (sourceAlign8 w).toNat ≤ sp.2 ∨
                sp.1 ≤ nodeDeltaHiDist nf.delta)) ∧
     ((displacedClockOff? ctx n).isSome →
-      ∃ dst w rest body, n.srcCode = .letBind dst (.app `LeanSVM.rawStackAlloc (.lit (.uint64 w) :: rest)) body) := by
+      ∃ dst rest body, n.srcCode = .letBind dst (.app `LeanSVM.rawStackAlloc (.lit (.uint64 40) :: rest)) body) := by
   unfold checkStackAllocScratchDisjoint at hDisj
   simp only [Bool.and_eq_true, Option.isNone_iff_eq_none, beq_iff_eq, List.all_eq_true,
     List.mem_range] at hDisj
@@ -295,27 +298,44 @@ private theorem checkDisjoint_node {acert : AllocFrontierCert} {ccert : ClockLay
   refine ⟨hNoDecl, fun dst fn args body hCode hFn => ?_, fun hClk => ?_⟩
   · rw [hCode, hFn] at hi
     simp only [↓reduceIte] at hi
-    rcases args with _ | ⟨a0, rest⟩
-    · cases hi
-    · cases a0 with
-      | lit v => cases v with
-        | uint64 w =>
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at hi
-          refine ⟨w, rest, rfl, hi.1, ?_⟩
-          cases hIs : (displacedClockOff? ctx n).isSome with
-          | true =>
-            simp only [hIs, ↓reduceIte, beq_iff_eq] at hi
-            exact hi.2
-          | false =>
-            simp only [hIs, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
-              List.all_eq_true] at hi
-            refine ⟨fun nC hnC hClkC hEq => ?_, fun nS hnS sp hSp => ?_⟩
-            · have hC := hi.2.1 nC hnC
-              rw [hClkC, Bool.not_true, Bool.false_or, ← hFn, ← hCode, hEq, bne_self_eq_false] at hC
-              cases hC
-            · exact of_decide_eq_true (hi.2.2 nS hnS sp hSp)
-        | _ => cases hi
-      | _ => cases hi
+    cases hArg : allocArgU64? acert i args with
+    | none => simp [hArg] at hi
+    | some w =>
+      simp only [hArg, Bool.and_eq_true, decide_eq_true_eq] at hi
+      rcases args with _ | ⟨a0, rest⟩
+      · cases hArg
+      · refine ⟨a0, rest, w, rfl, rfl, hi.1, ?_⟩
+        cases hIs : (displacedClockOff? ctx n).isSome with
+        | true =>
+          simp only [hIs, ↓reduceIte] at hi
+          cases a0 with
+          | lit v =>
+            cases v with
+            | uint64 w0 =>
+              by_cases hW40 : w0 = 40
+              · subst hW40
+                simp only [allocArgU64?, Option.some.injEq] at hArg
+                exact ⟨rfl, hArg.symm⟩
+              · exfalso
+                have hM : (match MonoAtom.lit (MonoLit.uint64 w0) :: rest with
+                    | .lit (.uint64 40) :: _ => true | _ => false) = false := by
+                  split
+                  · next h =>
+                    cases h
+                    exact absurd rfl hW40
+                  · rfl
+                rw [hM] at hi
+                exact Bool.false_ne_true hi.2
+            | uint8 _ | uint16 _ | uint32 _ | nat _ | bool _ | unit => cases hi.2
+          | var _ | erased => cases hi.2
+        | false =>
+          simp only [hIs, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
+            List.all_eq_true] at hi
+          refine ⟨fun nC hnC hClkC hEq => ?_, fun nS hnS sp hSp => ?_⟩
+          · have hC := hi.2.1 nC hnC
+            rw [hClkC, Bool.not_true, Bool.false_or, ← hFn, ← hCode, hEq, bne_self_eq_false] at hC
+            cases hC
+          · exact of_decide_eq_true (hi.2.2 nS hnS sp hSp)
   · cases hC : n.srcCode with
     | letBind dst rhs body =>
       cases rhs with
@@ -323,13 +343,31 @@ private theorem checkDisjoint_node {acert : AllocFrontierCert} {ccert : ClockLay
         by_cases hFn : fn = `LeanSVM.rawStackAlloc
         · subst hFn
           simp only [hC, ↓reduceIte] at hi
-          rcases args with _ | ⟨a0, rest⟩
-          · cases hi
-          · cases a0 with
-            | lit v => cases v with
-              | uint64 w => exact ⟨dst, w, rest, body, rfl⟩
-              | _ => cases hi
-            | _ => cases hi
+          cases hArg : allocArgU64? acert i args with
+          | none => simp [hArg] at hi
+          | some w =>
+            simp only [hArg, hClk, ↓reduceIte, Bool.and_eq_true] at hi
+            rcases args with _ | ⟨a0, rest⟩
+            · cases hArg
+            · cases a0 with
+              | lit v =>
+                cases v with
+                | uint64 w0 =>
+                  by_cases hW40 : w0 = 40
+                  · subst hW40
+                    exact ⟨dst, rest, body, rfl⟩
+                  · exfalso
+                    have hM : (match MonoAtom.lit (MonoLit.uint64 w0) :: rest with
+                        | .lit (.uint64 40) :: _ => true | _ => false) = false := by
+                      split
+                      · next h =>
+                        cases h
+                        exact absurd rfl hW40
+                      · rfl
+                    rw [hM] at hi
+                    exact Bool.false_ne_true hi.2
+                | uint8 _ | uint16 _ | uint32 _ | nat _ | bool _ | unit => cases hi.2
+              | var _ | erased => cases hi.2
         · simp only [hC, hClk, Bool.not_true] at hi
           split at hi
           · next hEq => exact absurd hEq hFn
@@ -346,22 +384,23 @@ private theorem checkAllocFrontier_nodes_size {layout : FrameLayoutCert} {acert 
   unfold checkAllocFrontier at h
   simp only [Bool.and_eq_true, beq_iff_eq] at h
   exact h.1.1
-private theorem step_rawStackAlloc_sp {ctx : LowerCtx} {dst : MonoVar} {w : UInt64}
+private theorem step_rawStackAlloc_sp {ctx : LowerCtx} {dst : MonoVar} {sizeAtom : MonoAtom} {w : UInt64}
     {rest : List MonoAtom} {body : MonoCode} {env : MonoEnv} {k : List MonoFrame}
     {mc : MonoMach} {s1 : MonoState} {c1 : MonoCode} {e1 : MonoEnv} {k1 : List MonoFrame}
     {mc1 : MonoMach} (hNoDecl : findDecl ctx.source `LeanSVM.rawStackAlloc = none)
+    (hSize : evalAtom env sizeAtom = some (.scalar w))
     (hStep : MonoStep ctx.source ctx.rodata
-      (.running (.letBind dst (.app `LeanSVM.rawStackAlloc (.lit (.uint64 w) :: rest)) body) env k mc) s1)
+      (.running (.letBind dst (.app `LeanSVM.rawStackAlloc (sizeAtom :: rest)) body) env k mc) s1)
     (hs1 : s1 = .running c1 e1 k1 mc1) :
     mc1.sp = mc.sp - sourceAlign8 w := by
   subst hs1
   cases hStep with
   | letVal hRhs =>
-    simp only [evalRhs, hNoDecl, evalAtoms, evalAtom, Bind.bind, Option.bind] at hRhs
+    simp only [evalRhs, hNoDecl, evalAtoms, hSize, Bind.bind, Option.bind] at hRhs
     cases hEv : evalAtoms env rest with
     | none => simp [hEv] at hRhs
     | some xs =>
-      simp only [hEv, litVal, Pure.pure] at hRhs
+      simp only [hEv, Pure.pure] at hRhs
       exact evalPrim_rawStackAlloc_sp hRhs
   | letCall hRhs =>
     obtain ⟨d, hd, _⟩ := evalRhs_call_decl hRhs
@@ -406,10 +445,11 @@ private theorem monoStepStar_sp_le {fcert : FrameLayoutCert} {acert : AllocFront
         · obtain ⟨args, rfl⟩ := hAllocRhs
           obtain ⟨nid, rk, hNode⟩ := hTrack _ _ _ _ hs1
           obtain ⟨n, nf, hn, hCode, hnf, _⟩ := reachable_frontier_delta hAlloc hNode rfl
+          have hEnvC := reachable_frontier_constU64 hAlloc hNode rfl
           obtain ⟨hNoDecl, hChk, _⟩ := checkDisjoint_node hDisj hn hnf
-          obtain ⟨w, rest, rfl, hLoD, _⟩ := hChk dst `LeanSVM.rawStackAlloc args _ hCode rfl
+          obtain ⟨a0, rest, w, rfl, hArgW, hLoD, _⟩ := hChk dst `LeanSVM.rawStackAlloc args _ hCode rfl
           have hSpStep := step_rawStackAlloc_sp (dst := dst) (body := cm) (k := k1)
-            (c1 := cm) (k1 := k1) (mc1 := mcm) hNoDecl (.letVal hRhs) rfl
+            (c1 := cm) (k1 := k1) (mc1 := mcm) hNoDecl (allocArgU64_evalAtom hEnvC hArgW) (.letVal hRhs) rfl
           have hBmp := (hBump _ hs1 _ _ _ _ rfl).1
           obtain ⟨_, hMaxF, _, _, hClk40, _⟩ := checkClockLayout_parts hClock
           have hClkP : ccert.maxSrcBump ≤ fcert.maxFrameBytes := by omega
@@ -432,17 +472,20 @@ theorem liveStackAlloc_outside_lowerPrivate {fcert : FrameLayoutCert} {acert : A
     (hBump : ∀ s, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x) s → SrcBumpReady ccert x s)
     (hLive : BytesInLiveStackAlloc ctx x ms p sz) :
     p.toNat + sz ≤ 2 ^ 64 ∧ ∀ i < sz, ¬ lowerPrivate ctx x (p + UInt64.ofNat i) := by
-  obtain ⟨nid, nAlloc, dst, w, rest, body, env0, k0, mc0, s1, hnAlloc, hCodeAlloc,
+  obtain ⟨nid, nAlloc, dst, sizeAtom, w, rest, body, env0, k0, mc0, s1, hnAlloc, hCodeAlloc, hSizeAtom,
     hNoClkAlloc, hs0, hs01, hs1m, hAlignLe, hPLo, hPHi⟩ := hLive
   obtain ⟨nid', rk', hr0⟩ := hTrack _ _ _ _ hs0
   obtain ⟨n', nf', hn', hCode', hnf', hSp0⟩ := reachable_frontier_delta hAlloc hr0 rfl
+  have hEnv0 := reachable_frontier_constU64 hAlloc hr0 rfl
   obtain ⟨hNoDecl, hChk', _⟩ := checkDisjoint_node hDisj hn' hnf'
-  obtain ⟨w', rest', hArgs', hBumpD, hRest'⟩ := hChk' dst `LeanSVM.rawStackAlloc _ _
+  obtain ⟨a0', rest', w', hArgs', hArgW', hBumpD, hRest'⟩ := hChk' dst `LeanSVM.rawStackAlloc _ _
     (hCodeAlloc.symm.trans hCode'.symm).symm rfl
-  obtain ⟨hLitW, _⟩ := List.cons.inj hArgs'
-  have hW : w' = w := UInt64.toNat_inj.mp (by
-    cases hLitW
-    rfl)
+  obtain ⟨hA0Eq, _⟩ := List.cons.inj hArgs'
+  have hEvW' : evalAtom env0 a0' = some (.scalar w') := allocArgU64_evalAtom hEnv0 (hArgs' ▸ hArgW')
+  have hW : w' = w := by
+    rw [← hA0Eq, hSizeAtom] at hEvW'
+    cases hEvW'
+    rfl
   subst w'
   have hNotClk' : (displacedClockOff? ctx n').isSome = false := by
     by_cases hIs : (displacedClockOff? ctx n').isSome
@@ -451,7 +494,7 @@ theorem liveStackAlloc_outside_lowerPrivate {fcert : FrameLayoutCert} {acert : A
       have hLt := (Array.getElem?_eq_some_iff.mp hnAlloc).1
       have hAllocChk := (checkDisjoint_node hDisj hnAlloc
         (Array.getElem?_eq_getElem (hSz ▸ hLt))).2.1 dst _ _ _ hCodeAlloc rfl
-      obtain ⟨_, _, _, _, hClkNo⟩ := hAllocChk
+      obtain ⟨_, _, _, _, _, _, hClkNo⟩ := hAllocChk
       simp only [hNoClkAlloc, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] at hClkNo
       have hn'Mem := (Array.getElem?_eq_some_iff.mp hn').2 ▸
         Array.getElem_mem_toList (Array.getElem?_eq_some_iff.mp hn').1
@@ -542,13 +585,7 @@ theorem liveStackAlloc_outside_lowerPrivate {fcert : FrameLayoutCert} {acert : A
         some (acert.nodes[nid_c]'((checkAllocFrontier_nodes_size hAlloc) ▸ hNcLt)) :=
       Array.getElem?_eq_getElem _
     have hNodeC := checkDisjoint_node hDisj hn_c_get hnf_c_get
-    obtain ⟨dst_c, w_c, rest_c, body_c, hCodeC⟩ := hNodeC.2.2 (by simp [hoff_c])
-    obtain ⟨_, rest_c', hArgsC, _, hWC⟩ := hNodeC.2.1 dst_c `LeanSVM.rawStackAlloc _ _ hCodeC rfl
-    have hIsC : (displacedClockOff? ctx nc).isSome = true := by simp [hoff_c]
-    simp only [hIsC, ↓reduceIte] at hWC
-    subst hWC
-    obtain ⟨hWC, _⟩ := List.cons.inj hArgsC
-    cases hWC
+    obtain ⟨dst_c, rest_c, body_c, hCodeC⟩ := hNodeC.2.2 (by simp [hoff_c])
     have hClkShape : code_c =
         .letBind dst_c (.app `LeanSVM.rawStackAlloc (.lit (.uint64 40) :: rest_c)) body_c :=
       hCode_c.symm.trans hCodeC
@@ -557,7 +594,7 @@ theorem liveStackAlloc_outside_lowerPrivate {fcert : FrameLayoutCert} {acert : A
       | refl => exact absurd hCode_c hNeCode
       | step hSC hRest0 =>
         obtain ⟨cm, em, km, mc_c1, rfl⟩ := monoStepStar_running_pred hSC hRest0
-        have hSpC1 := step_rawStackAlloc_sp hNoDecl (c1 := cm) (e1 := em) (k1 := km) (mc1 := mc_c1)
+        have hSpC1 := step_rawStackAlloc_sp hNoDecl (w := 40) rfl (c1 := cm) (e1 := em) (k1 := km) (mc1 := mc_c1)
           (hClkShape ▸ hSC) rfl
         have hLe0 := monoStepStar_sp_le hClock hAlloc hDisj hSpLo hTrack hBump hRest0
           (monoStepStar_trans hs_c (.step hSC (.refl _))) rfl rfl
@@ -577,7 +614,7 @@ theorem liveStackAlloc_outside_lowerPrivate {fcert : FrameLayoutCert} {acert : A
       | refl => exact absurd hCode_c hNeCode
       | step hSA hRestC =>
         obtain ⟨cm, em, km, mc1, rfl⟩ := monoStepStar_running_pred hSA hRestC
-        have hSpA1 := step_rawStackAlloc_sp hNoDecl (c1 := cm) (e1 := em) (k1 := km) (mc1 := mc1)
+        have hSpA1 := step_rawStackAlloc_sp hNoDecl hSizeAtom (c1 := cm) (e1 := em) (k1 := km) (mc1 := mc1)
           (hCodeAlloc ▸ hSA) rfl
         have hLeC := monoStepStar_sp_le hClock hAlloc hDisj hSpLo hTrack hBump hRestC
           (monoStepStar_trans hs0 (.step hSA (.refl _))) rfl rfl
@@ -859,7 +896,7 @@ def e2eNodes : Array LowerNode := #[
 def e2eCtx : LowerCtx := ⟨e2eSource, [], e2eProg, ⟨e2eNodes, 0, #[]⟩⟩
 def e2eBundle : CursorReplayBundle :=
   ⟨⟨1, 128, 1, [("e2eHelper", 0)]⟩, ⟨#[⟨0, none⟩, ⟨0, none⟩, ⟨0, none⟩, ⟨0, none⟩, ⟨0, some 0⟩,
-    ⟨0, some 0⟩, ⟨0, none⟩, ⟨-16, none⟩, ⟨0, none⟩, ⟨-40, none⟩]⟩, ⟨-56, -96, 40, 112⟩,
+    ⟨0, some 0⟩, ⟨0, none⟩, ⟨-16, none⟩, ⟨0, none⟩, ⟨-40, none⟩], []⟩, ⟨-56, -96, 40, 112⟩,
     ⟨[2], [], [], [], []⟩⟩
 private inductive DetTrace (m : MonoProgram) (ro : MonoRodata) : MonoState → List MonoState → Prop where
   | nil (s : MonoState) : (∀ s', ¬ MonoStep m ro s s') → DetTrace m ro s []
@@ -1021,7 +1058,7 @@ def alNodes : Array LowerNode := #[
 def alCtx : LowerCtx := ⟨alSource, [], alProg, ⟨alNodes, 0, #[]⟩⟩
 def alBundle : CursorReplayBundle :=
   ⟨⟨1, 128, 1, [("alHelper", 0)]⟩,
-   ⟨#[⟨0, none⟩, ⟨-16, none⟩, ⟨-16, none⟩, ⟨-16, none⟩, ⟨-16, some (-16)⟩, ⟨-16, some (-16)⟩, ⟨-16, none⟩]⟩,
+   ⟨#[⟨0, none⟩, ⟨-16, none⟩, ⟨-16, none⟩, ⟨-16, none⟩, ⟨-16, some (-16)⟩, ⟨-16, some (-16)⟩, ⟨-16, none⟩], []⟩,
    ⟨-80, -120, 40, 128⟩,
    { allowedLoadNodes := [], allowedShaNodes := [], allowedStackLoadNodes := [2] }⟩
 
@@ -1092,13 +1129,13 @@ theorem witness_fix5_liveStackAlloc_load (mem : UInt64 → UInt8) (host : Host) 
                    exact hSp1)
     · exact absurd hms (by simp [sh])
   have hLive16 : BytesInLiveStackAlloc alCtx x s2 sp1 16 :=
-    ⟨0, alNodes[0], 1, 16, [.erased], alProjCode, eh0, [], mc0, s1, rfl, rfl, by decide,
+    ⟨0, alNodes[0], 1, .lit (.uint64 16), 16, [.erased], alProjCode, eh0, [], mc0, s1, rfl, rfl, rfl, by decide,
       .refl _, .letVal rfl, .step (.letVal rfl) (.refl _),
       show (sourceAlign8 16).toNat ≤ (STACK_MEM_LO + 4096).toNat from by decide,
       Nat.le_refl _,
       show ((STACK_MEM_LO + 4096) - sourceAlign8 16).toNat + 16 ≤ (STACK_MEM_LO + 4096).toNat from by decide⟩
   have hLive8 : BytesInLiveStackAlloc alCtx x s2 sp1 8 :=
-    ⟨0, alNodes[0], 1, 16, [.erased], alProjCode, eh0, [], mc0, s1, rfl, rfl, by decide,
+    ⟨0, alNodes[0], 1, .lit (.uint64 16), 16, [.erased], alProjCode, eh0, [], mc0, s1, rfl, rfl, rfl, by decide,
       .refl _, .letVal rfl, .step (.letVal rfl) (.refl _),
       show (sourceAlign8 16).toNat ≤ (STACK_MEM_LO + 4096).toNat from by decide,
       Nat.le_refl _,

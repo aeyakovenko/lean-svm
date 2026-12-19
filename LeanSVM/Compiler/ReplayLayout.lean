@@ -46,7 +46,7 @@ def inferCursor (ctx : LowerCtx) (layout : FrameLayoutCert) : CursorReplayBundle
   let loads := ctx.cert.nodes.toList.filterMap fun n => match n.srcCode with
     | .letBind _ (.app fn _) _ => (loadOps.lookup fn).map fun _ => n.id
     | _ => none
-  ⟨layout, ⟨alloc⟩, ⟨-56, -96, 0, layout.maxFrameBytes⟩, { allowedLoadNodes := loads, allowedShaNodes := [] }⟩
+  ⟨layout, ⟨alloc, []⟩, ⟨-56, -96, 0, layout.maxFrameBytes⟩, { allowedLoadNodes := loads, allowedShaNodes := [] }⟩
 
 /-- Reject stack allocation and displaced clock sites before the quadratic code-alias check. -/
 def checkCursor (ctx : LowerCtx) (layout : FrameLayoutCert) : Bool :=

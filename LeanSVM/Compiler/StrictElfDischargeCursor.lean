@@ -296,7 +296,7 @@ def cursorWitnessShaChunk : SHA256Chunk :=
     Verify.sha256CompressBlocks _ (Verify.sha256Pad cursorWitnessElf.data.toList) Verify.sha256InitState,
     sha256Pad_length _, rfl⟩
 def cursorWitnessBundle : CursorReplayBundle :=
-  ⟨⟨0, 128, 0, []⟩, ⟨#[⟨0, none⟩, ⟨-8, none⟩, ⟨-8, none⟩]⟩, ⟨-56, -96, 40, 112⟩, ⟨[], [], [], [], []⟩⟩
+  ⟨⟨0, 128, 0, []⟩, ⟨#[⟨0, none⟩, ⟨-8, none⟩, ⟨-8, none⟩], []⟩, ⟨-56, -96, 40, 112⟩, ⟨[], [], [], [], []⟩⟩
 /-- Complete kernel-checked `FullCursorReplayCertificate` for `allocOkEntry` (`stackAllocBytes = 16`). -/
 def witnessFullCursorCert : FullCursorReplayCertificate :=
   let dig := ByteArray.mk (Verify.sha256StateToBytes cursorWitnessShaChunk.finalState).toArray
