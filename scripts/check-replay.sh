@@ -42,6 +42,19 @@ Path("build/ix80_two_match.input").write_bytes(
     pack("<Q", 2) + slot64 + d0 + bytes(10240 + 8) + slot_extra + bytes(8 + 10240 + 8) +
     pack("<Q", 80) + ix80_match + owner
 )
+# Dynamic account-data offset payload (128B acc1) for dynamicAccOffsetShapeEntrypoint ok/bad tag replay.
+slot128 = pack("<BBBBI32s32sQQ", 255, 0, 1, 0, 0, bytes([4]) * 32, owner, 1_000_000, 128)
+for name, tag in [("dyn_acc_ok", 23), ("dyn_acc_bad", 22)]:
+    d1 = bytearray(128)
+    d1[0:4] = pack("<HH", 1, 8)
+    d1[8:10] = pack("<H", 1)
+    d1[43:75] = bytes([4]) * 32
+    d1[77] = tag
+    d1[126:128] = pack("<H", 0)
+    Path(f"build/{name}.input").write_bytes(
+        pack("<Q", 2) + slot64 + d0 + bytes(10240 + 8) + slot128 + bytes(d1) + bytes(10240 + 8) +
+        pack("<Q", 80) + ix80_match + owner
+    )
 elf = bytearray(Path("build/counter.cert.so").read_bytes())
 elf[-1] ^= 1
 Path("build/mismatch.so").write_bytes(elf)
@@ -143,3 +156,10 @@ lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay \
   --check-input build/pubkeyEqShapeEntrypoint.so build/ix80_two.input 1000 \
   >build/pubkeyEqShapeEntrypoint.mismatch.log
 grep -Fq "Program return code = $((0x400000000))." build/pubkeyEqShapeEntrypoint.mismatch.log
+check_walk dynamicAccOffsetShapeEntrypoint nocursor dyn_acc_ok
+# Wrong tag at dynamic offset must return non-zero (Err.invalidAccountData = 4 << 32).
+lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay \
+  Examples.HelperWalkReplay.dynamicAccOffsetShapeEntrypoint \
+  --check-input build/dynamicAccOffsetShapeEntrypoint.so build/dyn_acc_bad.input 1000 \
+  >build/dynamicAccOffsetShapeEntrypoint.bad.log
+grep -Fq "Program return code = $((0x400000000))." build/dynamicAccOffsetShapeEntrypoint.bad.log

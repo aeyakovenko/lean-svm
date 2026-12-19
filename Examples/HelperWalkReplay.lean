@@ -241,4 +241,35 @@ def pubkeyEqShapeEntrypoint (input : Ptr) : SolanaM Unit := do
   let sameIx ← pubkeyEqHelper (AccountView.keyPtr acc1) (ix.ptr + 0)
   SolanaM.require sameIx Err.invalidAccountData
 
+/-- Dynamic non-dup account-data offset shape (`LimitMatcher` `fn_10_` shape):
+    exercises `fixedDataLen`, `fixedDataLen - 2` / affine `≤ dataLen` -> `fixedDataBound` -> `accRead`,
+    and `accWalkOff + range` dynamic offset loads + `pubkeyEqHelper`. -/
+def dynamicAccOffsetShapeEntrypoint (input : Ptr) : SolanaM Unit := do
+  let (n, acc0, ix, _progId) ← Input.parseIxOnly input
+  SolanaM.require (n >= 2 && ix.len >= 32) Err.invalidInstructionData
+  let acc1 ← AccountView.nextCursor acc0
+  let dup1 ← loadU8 acc1 0
+  SolanaM.require (dup1 == 0xFF) Err.invalidAccountData
+  let dlen ← loadU64 acc1 80
+  SolanaM.require (dlen >= 6) Err.invalidAccountData
+  let base := AccountView.dataPtr acc1
+  let numItems ← loadU16 base 0
+  let curIdx ← loadU16 (base + (dlen - 2)) 0
+  SolanaM.require (curIdx < numItems) Err.invalidAccountData
+  let idxOff := (curIdx.toUInt64 <<< 1) + 2
+  SolanaM.require (idxOff + 2 <= dlen) Err.invalidAccountData
+  let itemOff16 ← loadU16 (base + idxOff) 0
+  let itemOff := itemOff16.toUInt64
+  SolanaM.require (itemOff + 2 <= dlen) Err.invalidAccountData
+  let itemPtr := base + itemOff
+  let count16 ← loadU16 itemPtr 0
+  let count := count16.toUInt64
+  SolanaM.require (count >= 1 && count <= 8) Err.invalidAccountData
+  let stride := count * 33
+  SolanaM.require (itemOff + 37 + stride <= dlen) Err.invalidAccountData
+  let ok ← pubkeyEqHelper (itemPtr + 2 + stride) (ix.ptr + 0)
+  SolanaM.require ok Err.invalidAccountData
+  let tag ← loadU8 (itemPtr + (stride + 36)) 0
+  SolanaM.require (tag == 23) Err.invalidAccountData
+
 end Examples.HelperWalkReplay

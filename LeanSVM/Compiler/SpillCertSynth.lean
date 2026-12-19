@@ -55,6 +55,8 @@ private def synthValJoin (a b : SpillVal) (widen : Bool := false) : SpillVal :=
         else .unknown
     | .accCountGe m1, .accCountGe m2 => .accCountGe (min m1 m2)
     | .accCountGe _, .accCount | .accCount, .accCountGe _ => .accCount
+    | .acc0 (.fixedDataLen i1 m1), .acc0 (.fixedDataLen i2 m2) =>
+        if i1 == i2 then .acc0 (.fixedDataLen i1 (min m1 m2)) else .unknown
     | .accIdx d1 false b1, .accIdx d2 false b2 => if d1 == d2 then .accIdx d1 false (b1 && b2) else .unknown
     | .ixBound b1 s1 l1 h1, .ixBound b2 s2 l2 h2 =>
         let lo := if widen && l2 < l1 then 0 else min l1 l2

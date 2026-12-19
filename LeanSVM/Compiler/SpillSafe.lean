@@ -56,6 +56,7 @@ def WalkKind.maxOff : WalkKind → Int
 
 inductive Acc0Val where
   | dupByte | state (isNonDup : Bool) | dataLen | stride (aligned : Bool) | fixedDup (idx : Nat)
+  | fixedDataLen (idx minLen : Nat) | fixedDataBound (idx : Nat)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 
 inductive SpillVal where

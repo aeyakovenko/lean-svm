@@ -103,6 +103,11 @@ def SpillVal.ModelsWalk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
       w = if aligned then (ws.accs[0]'hk).stride else (ws.accs[0]'hk).dataLen + ABI.accStrideRoundAdd
   | .acc0 (.fixedDup idx) => ∃ _hk : idx < ws.accs.length,
       w = UInt64.ofNat (ws.initMem (accPtr ACC_MEM_LO ws.accs idx)).toNat
+  | .acc0 (.fixedDataLen idx minLen) => ∃ hk : idx < ws.accs.length,
+      (ws.accs[idx]'hk).isDup = false ∧ minLen ≤ (ws.accs[idx]'hk).dataLen.toNat ∧
+      w = (ws.accs[idx]'hk).dataLen
+  | .acc0 (.fixedDataBound idx) => ∃ hk : idx < ws.accs.length,
+      (ws.accs[idx]'hk).isDup = false ∧ w.toNat ≤ (ws.accs[idx]'hk).dataLen.toNat
   | .ixBound base step lo hi =>
       0 ≤ lo ∧ lo ≤ hi ∧ lo ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ hi ∧
       base + w.toNat * step ≤ ws.ixLen.toNat
@@ -346,9 +351,9 @@ theorem modelsWalk_k_indep {ws : SpillWalkSpec} {k1 k2 : Nat} {sp frameLo : Int}
   all_goals try simp [SpillVal.isWalkIdxFree, SpillVal.isWalk, SpillVal.isWalkStep] at hFree
   all_goals exact hMod
 
-private theorem accOffsetNat_nonDup_room {ws : SpillWalkSpec} {k : Nat}
+theorem accOffsetNat_nonDup_dataLen_room {ws : SpillWalkSpec} {k : Nat}
     (hk : k < ws.accs.length) (hNd : (ws.accs[k]'hk).isDup = false) :
-    accOffsetNat ws.accs k + 10336 ≤ totalAccsBytes ws.accs := by
+    accOffsetNat ws.accs k + 88 + (ws.accs[k]'hk).dataLen.toNat + 10248 ≤ totalAccsBytes ws.accs := by
   have hSlot := ws.valid.slotsValid k hk
   unfold ValidAccSlot at hSlot
   simp only [hNd, Bool.false_eq_true, ↓reduceIte] at hSlot
@@ -359,6 +364,12 @@ private theorem accOffsetNat_nonDup_room {ws : SpillWalkSpec} {k : Nat}
   have hAddTot := accOffsetNat_add_stride_le_total hk
   have hMaxPad : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
   rw [hStrideEq] at hAddTot
+  omega
+
+private theorem accOffsetNat_nonDup_room {ws : SpillWalkSpec} {k : Nat}
+    (hk : k < ws.accs.length) (hNd : (ws.accs[k]'hk).isDup = false) :
+    accOffsetNat ws.accs k + 10336 ≤ totalAccsBytes ws.accs := by
+  have := accOffsetNat_nonDup_dataLen_room hk hNd
   omega
 
 theorem accWalkOff_bounds {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
@@ -546,7 +557,7 @@ theorem spillRange_modelsWalk {ws : SpillWalkSpec} {k : Nat} (sp frameLo : Int)
       have _ := hByte (ws.initMem (accPtr ACC_MEM_LO ws.accs idx))
       simp only [spillRange]
       omega
-    | state _ | dataLen | stride _ =>
+    | state _ | dataLen | stride _ | fixedDataLen _ _ | fixedDataBound _ =>
       simp only [spillRange]
       omega
   case ixBound base step lo hi =>

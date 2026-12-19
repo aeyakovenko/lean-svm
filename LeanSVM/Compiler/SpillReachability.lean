@@ -1281,34 +1281,6 @@ theorem inFrameSpill_bounds_gen {sp : UInt64} {base total : Nat} {a : Ptr}
     rw [UInt64.toNat_add, hMid, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show k < 2 ^ 64 by omega)]
     exact Nat.mod_eq_of_lt (by omega)
   omega
-private theorem spillPtrBelowAccLo_shift_isWalk {spHi spLo : Int} {pv : SpillVal} {o : Int16}
-    {n : Nat} (hn : 0 < n) (hW : pv.isWalk = true)
-    (hBelow : spillPtrBelowAccLo spHi (spillShiftAddrRange spLo spHi pv o) n = true) : False := by
-  cases pv with
-  | accWalk next kind =>
-    cases next
-    · dsimp only [spillShiftAddrRange] at hBelow
-      by_cases hC : (0 ≤ o.toInt && o.toInt < kind.maxOff) = true
-      · simp only [hC, ↓reduceIte, spillPtrBelowAccLo, spillAddr, decide_eq_true_eq] at hBelow
-        omega
-      · simp only [Bool.not_eq_true] at hC
-        simp only [hC, Bool.false_eq_true, ↓reduceIte, spillPtrBelowAccLo, spillAddr,
-          decide_eq_true_eq] at hBelow
-        omega
-    · simp [spillShiftAddrRange, spillPtrBelowAccLo, spillAddr, decide_eq_true_eq] at hBelow
-      omega
-  | accWalkOff k off =>
-    dsimp only [spillShiftAddrRange] at hBelow
-    split at hBelow
-    all_goals simp [spillPtrBelowAccLo, spillAddr, decide_eq_true_eq] at hBelow
-    all_goals omega
-  | accCount | accCountGe _ | accRem _ | ixBound _ _ _ _ | accIxLen | acc0 _ | accIdx _ _ _
-    | accDupByte | accWalkDataLen | accWalkStride _ =>
-    simp [spillShiftAddrRange, spillPtrBelowAccLo, spillAddr, decide_eq_true_eq] at hBelow
-    omega
-  | _ =>
-    change false = true at hW
-    exact Bool.noConfusion hW
 private theorem writtenAfterStmt_store_walk (D : UInt64 → Prop) (sp spLo spHi frameLo : Int) (sa : Nat)
     (env : SpillEnv) (w : List (Int × Int)) (s : Stmt) (ir ir' : IRState)
     (ws : SpillWalkSpec) (k : Nat) (sz : MemSize) (b : VReg) (o : Int16)
