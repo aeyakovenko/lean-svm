@@ -84,3 +84,28 @@ if lake env .lake/build/bin/lean-svm certify Examples.ClockReplay Examples.Clock
   exit 1
 fi
 grep -Fq "input replay rejected" build/buffer.reject.log
+# Compiled helper-walk shapes (#110 Stage 2G/2H):
+# Shape A (entry -> fn_0_ loop helper), Shape B (entry -> fn_0_ loop -> fn_1_ step helper),
+# and Shape B + post-walk clock/log syscalls.
+check_walk() {
+  local decl="Examples.HelperWalkReplay.$1"
+  local elf="build/$1.so"
+  local cursor="$2"
+  shift 2
+  lake env .lake/build/bin/lean-svm build Examples.HelperWalkReplay "$decl" -o "$elf" --certify
+  lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay "$decl" \
+    --check-frame-layout "$elf" >"$elf.frame.log"
+  if [ "$cursor" = "cursor" ]; then
+    lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay "$decl" \
+      --check-cursor "$elf" >"$elf.cursor.log"
+  fi
+  for image in "$@"; do
+    lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay "$decl" \
+      --check-input "$elf" "build/$image.input" 1000 >"$elf.$image.log"
+    grep -Fq "Program return code = 0." "$elf.$image.log"
+  done
+}
+check_walk shapeADirectEntrypoint cursor counter twoaccounts noaccounts
+check_walk shapeAEntrypoint cursor counter twoaccounts noaccounts
+check_walk shapeBEntrypoint cursor counter twoaccounts noaccounts
+check_walk shapeBClockEntrypoint nocursor counter twoaccounts noaccounts

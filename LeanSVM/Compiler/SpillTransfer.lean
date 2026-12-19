@@ -126,8 +126,17 @@ theorem spillVal_le_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
       · exact trivial
       · exact hMod
     · split at hLe
-      · simp only [SpillVal.ModelsWalk] at hMod ⊢
-        exact ⟨walkKind_le_sound hLe hMod.1, hMod.2⟩
+      · rename_i k1 k2 _
+        cases k1 with
+        | atEnd =>
+          cases k2 with
+          | atEnd => exact hMod
+          | any | inBounds | nonDup | dup => simp [WalkKind.le] at hLe
+        | any | inBounds | nonDup | dup =>
+          cases k2 with
+          | atEnd => simp [WalkKind.le] at hLe
+          | any | inBounds | nonDup | dup =>
+            exact ⟨walkKind_le_sound hLe hMod.1, hMod.2⟩
       · simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, Bool.not_eq_true'] at hLe
         rcases hLe with ⟨rfl, hb2⟩
         simp only [SpillVal.ModelsWalk] at hMod ⊢
@@ -145,8 +154,13 @@ theorem spillVal_le_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
         omega
       · split at hLe
         all_goals try exact Bool.noConfusion hLe
-        all_goals cases a
-        all_goals simp_all [SpillVal.isWalk, SpillVal.isWalkStep, spillAddr]
+        all_goals rename_i hAddrA _
+        all_goals exfalso
+        all_goals exact ha (by
+          cases a
+          all_goals simp only [spillAddr] at hAddrA
+          all_goals try contradiction
+          all_goals rfl)
 private theorem getList_none (r : VReg) :
     ∀ xs : List (VReg × SpillVal), (∀ v, (r, v) ∉ xs) → SpillEnv.getList xs r = .unknown
   | [], _ => rfl
@@ -435,7 +449,16 @@ private theorem accWalk_add_signExt16 {ws : SpillWalkSpec} {k : Nat} {kind : Wal
     all_goals omega
   have hBd := accWalkOff_bounds (ws := ws) (k := k) (sp := 0) (frameLo := 0) (kind := kind)
     (off := 0) (w := accPtr ACC_MEM_LO ws.accs k) (n := off.toInt.toNat + n) (by omega)
-    ⟨hSat, Int.le_refl _, h0Lim, by simp⟩ ⟨Int.le_refl _, by omega⟩
+    (by
+      cases kind
+      all_goals simp only [SpillVal.ModelsWalk]
+      · exact ⟨hSat, Int.le_refl _, h0Lim, by simp⟩
+      · exact ⟨hSat, Int.le_refl _, h0Lim, by simp⟩
+      · exact ⟨hSat, Int.le_refl _, h0Lim, by simp⟩
+      · exact ⟨hSat, Int.le_refl _, h0Lim, by simp⟩
+      · exact ⟨Int.le_refl _, Int.le_refl _, by
+          rw [hSat]
+          simp⟩) ⟨Int.le_refl _, by omega⟩
   have hOffNat : (off.toInt.toNat : Int) = off.toInt := Int.toNat_of_nonneg h0
   have hSE : ((accPtr ACC_MEM_LO ws.accs k + signExt16 off).toNat : Int) =
       ((accPtr ACC_MEM_LO ws.accs k).toNat : Int) + off.toInt :=
@@ -457,14 +480,23 @@ theorem spillShiftAddrRange_sound_walk (ws : SpillWalkSpec) (k : Nat)
     · by_cases hOk : (0 ≤ off.toInt && off.toInt ≤ (if kind == .nonDup then 10328 else 0)) = true
       · simp only [spillShiftAddrRange, hOk, ↓reduceIte]
         simp only [Bool.and_eq_true, decide_eq_true_eq] at hOk
-        rcases hMod with ⟨hSat, rfl⟩
         have hOff8 : off.toInt + ((8 : Nat) : Int) ≤ (if kind == .nonDup then 10336 else 8) := by
           by_cases hkNd : (kind == .nonDup) = true
           · simp only [hkNd, ↓reduceIte] at hOk ⊢
             omega
           · simp only [hkNd, Bool.false_eq_true, ↓reduceIte] at hOk ⊢
             omega
-        exact ⟨hSat, hOk.1, hOk.2, (accWalk_add_signExt16 (by decide) hSat hOk.1 hOff8).2.2⟩
+        cases kind with
+        | atEnd =>
+          have hOff0 : off.toInt = 0 := by
+            simp at hOk
+            omega
+          exact ⟨hOk.1, by omega,
+            hMod.symm ▸ (accWalk_add_signExt16 (k := ws.accs.length) (kind := .atEnd)
+              (by decide) rfl hOk.1 hOff8).2.2⟩
+        | any | inBounds | nonDup | dup =>
+          rcases hMod with ⟨hSat, rfl⟩
+          exact ⟨hSat, hOk.1, hOk.2, (accWalk_add_signExt16 (by decide) hSat hOk.1 hOff8).2.2⟩
       · simp only [spillShiftAddrRange, hOk, Bool.false_eq_true, ↓reduceIte]
         exact trivial
     · exact trivial
@@ -1827,7 +1859,7 @@ theorem spillRefineBranch_sound_walk (sp frameLo : Int) (env : SpillEnv) (t : Te
           cases next
           · cases kind
             all_goals dsimp only
-            · exact ⟨hkEq, hR.2⟩
+            · exact hkEq ▸ hR.2
             all_goals exact hR
           · exact hR⟩
     have mapDup : ∀ (e : SpillEnv) (_heNW : e.hasWalk = true → accClean = true)
@@ -2204,6 +2236,8 @@ structure SpillCallSummary where
   entryClean        : Bool := false
   preservesAccClean : Bool := false
   deriving Repr, BEq, Inhabited
+def SpillCallSummary.fixesWalkIdx (s : SpillCallSummary) : Bool :=
+  s.preservesAccClean && !s.calleeRetVal.isWalkIdxFree
 def rebaseSpillVal (delta : Int) : SpillVal → SpillVal
   | .stackPtr bl bh l h => .stackPtr (bl + delta) (bh + delta) (l + delta) (h + delta)
   | v => if v.isWalk then .unknown else v
@@ -2685,8 +2719,13 @@ private theorem modelsWalk_sp_indep {ws : SpillWalkSpec} {k : Nat} {sp1 sp2 f1 f
     {v : SpillVal} {w : UInt64} (hW : v.isWalk = true)
     (hMod : v.ModelsWalk ws k sp1 f1 w) : v.ModelsWalk ws k sp2 f2 w := by
   cases v
-  case accWalk next _ =>
+  case accWalk next kind =>
     cases next
+    · cases kind
+      all_goals exact hMod
+    · exact hMod
+  case accWalkOff kind _ =>
+    cases kind
     all_goals exact hMod
   all_goals simp_all [SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.ModelsWalk]
 theorem spillCall_sound_walk (callerSp calleeSpInt frameLo : Int) (callerEnv postEnv : SpillEnv)
@@ -2703,7 +2742,7 @@ theorem spillCall_sound_walk (callerSp calleeSpInt frameLo : Int) (callerEnv pos
     SpillEnvModels calleeSpInt frameLo summary.calleeEntry
       (enterCallState callerSt summary.calleeParams args calleeSp) walk?
       (if useWalk then summary.entryClean else true)
-      (if useWalk && summary.preservesAccClean then k? else none) := by
+      (if useWalk && summary.fixesWalkIdx then k? else none) := by
   cases walk? with
   | none =>
     have hUW : useWalk = false := hWalk.symm
@@ -2753,9 +2792,9 @@ theorem spillCall_sound_walk (callerSp calleeSpInt frameLo : Int) (callerEnv pos
           (callerSp - calleeSpInt) ▸ hHW) (by decide)
       · rfl
     exact spillEnv_le_sound_walk calleeSpInt frameLo _ summary.calleeEntry _ (some ws)
-      summary.entryClean (if summary.preservesAccClean then k? else none) hCheck.1.1.2
+      summary.entryClean (if summary.fixesWalkIdx then k? else none) hCheck.1.1.2
       ⟨hSpC, hMemC, hNWC, k, by
-        cases summary.preservesAccClean
+        cases summary.fixesWalkIdx
         · exact trivial
         · exact hKEq, hk,
         bindParallelVals_modelsWalk ws k calleeSpInt frameLo fnArg callerSt.vregs hArgMod
@@ -2775,7 +2814,7 @@ theorem spillReturn_sound_walk (callerSp calleeSpInt calleeFrameLo frameLo : Int
         (summary.preservesAccClean = true →
           ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → retMem a = ws.initMem a) ∧
         ∃ kr ≤ ws.accs.length,
-          (summary.preservesAccClean = true → k? = some kr) ∧
+          (summary.fixesWalkIdx = true → k? = some kr) ∧
           summary.calleeRetVal.ModelsWalk ws kr calleeSpInt calleeFrameLo retVal)
     (hCheck : checkSpillCallSummary callerSp calleeSpInt callerEnv postEnv dst? args summary
       callerWritten useWalk = true) :
@@ -2801,10 +2840,16 @@ theorem spillReturn_sound_walk (callerSp calleeSpInt calleeFrameLo frameLo : Int
       by_cases hPW : (summary.preservesAccClean && summary.calleeRetVal.isWalk) = true
       · simp only [hPW, ↓reduceIte]
         obtain ⟨hPres, hIsW⟩ := Bool.and_eq_true _ _ |>.mp hPW
-        have hKSome := hKrEq hPres
-        rw [hKSome] at hKEq
-        rw [hKEq]
-        exact modelsWalk_sp_indep hIsW hRetW
+        cases hFree : summary.calleeRetVal.isWalkIdxFree with
+        | true =>
+          exact modelsWalk_sp_indep hIsW (modelsWalk_k_indep hFree hRetW)
+        | false =>
+          have hFix : summary.fixesWalkIdx = true := by
+            simp [SpillCallSummary.fixesWalkIdx, hPres, hFree]
+          have hKSome := hKrEq hFix
+          rw [hKSome] at hKEq
+          rw [hKEq]
+          exact modelsWalk_sp_indep hIsW hRetW
       · simp only [hPW, Bool.false_eq_true, ↓reduceIte]
         have hSan : (rebaseReturnVal (calleeSpInt - callerSp) summary.calleeRetVal).Models
             callerSp frameLo retVal := by

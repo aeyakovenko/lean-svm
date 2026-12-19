@@ -1,0 +1,99 @@
+import LeanSVM
+
+open LeanSVM
+
+namespace Examples.HelperWalkReplay
+
+/-- Shape A helper (`entry -> fn_0_`): single `@[noinline]` helper that walks all accounts
+    in a `remaining - 1` loop (inlining the dup/non-dup stride) and returns `ix_data_len`. -/
+@[noinline] def walkLoopHelper (cursor : Ptr) (rem : UInt64) : SolanaM Ptr := do
+  if h : rem = 0 then
+    return cursor
+  else
+    let dup ← rawLoadU8 cursor
+    let next ←
+      if dup == ABI.nonDupMarker then
+        let dlen ← rawLoadU64 (cursor + ABI.accDataLenOffset)
+        pure (cursor + ((dlen + ABI.accStrideRoundAdd) &&& ABI.align8Mask))
+      else
+        pure (cursor + 8)
+    walkLoopHelper next (rem - 1)
+termination_by rem.toNat
+decreasing_by
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hpos : 0 < rem.toNat := by
+    have hne : rem.toNat ≠ 0 := fun hz => h (UInt64.toNat_inj.mp (by
+      rw [hz]
+      rfl))
+    omega
+  change (rem - 1).toNat < rem.toNat
+  rw [UInt64.toNat_sub_of_le, h1]
+  · omega
+  · exact UInt64.le_iff_toNat_le.mpr (by
+      rw [h1]
+      omega)
+
+/-- True 1-helper Shape A (`entry -> fn_0_`, depth 1): entry calls `walkLoopHelper` directly,
+    receiving the post-walk `atEnd` cursor and reading `ix_data_len`. -/
+def shapeADirectEntrypoint (input : Ptr) : SolanaM Unit := do
+  let n ← Input.numAccounts input
+  let after ← walkLoopHelper (Input.firstAccount input) n
+  let ixLen ← rawLoadU64 after
+  SolanaM.require (ixLen < 1024) Err.invalidInstructionData
+
+@[noinline] def shapeAWalkHelper (input : Ptr) : SolanaM UInt64 := do
+  let n ← Input.numAccounts input
+  let after ← walkLoopHelper (Input.firstAccount input) n
+  rawLoadU64 after
+
+def shapeAEntrypoint (input : Ptr) : SolanaM Unit := do
+  let ixLen ← shapeAWalkHelper input
+  SolanaM.require (ixLen < 1024) Err.invalidInstructionData
+
+/-- Shape B step helper (`fn_2_`): advances one serialized account slot (`+8` dup or
+    `+ ((dlen + 10343) & -8)` non-dup). -/
+@[noinline] def skipOneStep (cursor : Ptr) : SolanaM Ptr := do
+  let dup ← rawLoadU8 cursor
+  if dup == ABI.nonDupMarker then
+    let dlen ← rawLoadU64 (cursor + ABI.accDataLenOffset)
+    return cursor + ((dlen + ABI.accStrideRoundAdd) &&& ABI.align8Mask)
+  else
+    return cursor + 8
+
+/-- Shape B loop helper (`fn_1_`): loops over `rem` accounts calling `skipOneStep` per account. -/
+@[noinline] def skipAccountsStepLoop (cursor : Ptr) (rem : UInt64) : SolanaM Ptr := do
+  if h : rem = 0 then
+    return cursor
+  else
+    let next ← skipOneStep cursor
+    skipAccountsStepLoop next (rem - 1)
+termination_by rem.toNat
+decreasing_by
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hpos : 0 < rem.toNat := by
+    have hne : rem.toNat ≠ 0 := fun hz => h (UInt64.toNat_inj.mp (by
+      rw [hz]
+      rfl))
+    omega
+  change (rem - 1).toNat < rem.toNat
+  rw [UInt64.toNat_sub_of_le, h1]
+  · omega
+  · exact UInt64.le_iff_toNat_le.mpr (by
+      rw [h1]
+      omega)
+
+def shapeBEntrypoint (input : Ptr) : SolanaM Unit := do
+  let n ← Input.numAccounts input
+  let after ← skipAccountsStepLoop (Input.firstAccount input) n
+  let ixLen ← rawLoadU64 after
+  SolanaM.require (ixLen < 1024) Err.invalidInstructionData
+
+/-- Shape B + post-walk syscalls (`sol_get_clock_sysvar` + `sol_log_64_`). -/
+def shapeBClockEntrypoint (input : Ptr) : SolanaM Unit := do
+  let n ← Input.numAccounts input
+  let after ← skipAccountsStepLoop (Input.firstAccount input) n
+  let ixLen ← rawLoadU64 after
+  let slot ← getClockSlot
+  log64 n ixLen slot 0 0
+
+end Examples.HelperWalkReplay
