@@ -965,13 +965,6 @@ private theorem brImm0_eq0 {op : CmpOp} {taken : Bool} {w : UInt64}
   all_goals cases taken
   all_goals try exact absurd hOpB (by decide)
   all_goals simp_all [CmpOp.evalU64, beq_iff_eq]
-private theorem brImm0_ne0 {op : CmpOp} {taken : Bool} {w : UInt64}
-    (hOpB : ((op == .ne && taken) || (op == .eq && !taken)) = true)
-    (hCond : op.evalU64 w 0 = taken) : w ≠ 0 := by
-  cases op
-  all_goals cases taken
-  all_goals try exact absurd hOpB (by decide)
-  all_goals simp_all [CmpOp.evalU64, bne_iff_ne]
 private theorem applyCondWrites_sound {D : Ptr → Prop} {ir : IRState} {w : List (Int × Int)}
     {condW : CondWrites} {t : Term} {taken : Bool}
     (hW : SpillWrittenModels D ir.stackPtr w) (hCW : CondWrittenModels D ir w condW)

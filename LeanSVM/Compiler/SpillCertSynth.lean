@@ -140,17 +140,25 @@ private def termSuccs : Term → List BlockId
   | .br _ tB _ eB _ | .brCmp _ _ _ tB _ eB _ | .brCmpImm _ _ _ tB _ eB _ => [tB, eB]
   | _ => []
 
-private def reachFrom (blocks : Array Block) (starts : List BlockId) : List BlockId :=
-  (List.range (blocks.size + 1)).foldl (fun vis _ => vis.foldl (fun acc bid =>
-    let succs := (findBlock? blocks.toList bid).map (termSuccs ·.term) |>.getD []
-    succs.foldl (fun a s => if s ∈ a then a else s :: a) acc) vis) starts
+private def canReach (blocks : List Block) (target : BlockId) (starts : List BlockId) : Bool :=
+  let rec bfs (fuel : Nat) (work vis : List BlockId) : Bool :=
+    match fuel, work with
+    | 0, _ | _, [] => false
+    | fuel' + 1, b :: rest =>
+        if b == target then true
+        else if b ∈ vis then bfs fuel' rest vis
+        else
+          let vis' := b :: vis
+          let succs := (findBlock? blocks b).map (termSuccs ·.term) |>.getD []
+          let next := succs.foldl (fun acc s => if s ∈ vis' then acc else s :: acc) rest
+          bfs fuel' next vis'
+  bfs (blocks.length * 2 + starts.length + 1) starts []
 
 private def computeLoopHeaders (f : Func) : List BlockId :=
-  f.blocks.toList.filterMap fun b =>
-    if b.id ∈ reachFrom f.blocks (termSuccs b.term) &&
-        f.blocks.toList.any (fun p => b.id ∈ termSuccs p.term && p.id ≥ b.id) then
-      some b.id
-    else none
+  let blks := f.blocks.toList
+  let backTargets := dedupList <| blks.flatMap fun p => (termSuccs p.term).filter (p.id ≥ ·)
+  blks.filterMap fun b =>
+    if b.id ∈ backTargets && canReach blks b.id (termSuccs b.term) then some b.id else none
 
 private def stripWalkStep (e : SpillEnv) : SpillEnv :=
   normEnv ⟨e.entries.filter fun p => !(e.get p.1).isWalkStep, [], []⟩
@@ -259,26 +267,29 @@ private def inferLoopSums (params : Array VReg) (prevEnv cand : SpillEnv) : List
             else none
         | _, _, _, _ => none
 
-private def updateEdge (loopHeaders : List BlockId) (blocks : Array Block) (useWalk widen : Bool)
-    (stMap : List (BlockId × BlockAcc)) (srcEnv : SpillEnv) (srcW : List (Int × Int))
-    (srcClean : Bool) (tgt : BlockId) (args : Array VReg) : List (BlockId × BlockAcc) :=
-  match findBlock? blocks.toList tgt with
-  | none => stMap
+private def updateEdge (loopHeaders : List BlockId) (blocks : List Block) (useWalk widen : Bool)
+    (st : List (BlockId × BlockAcc) × Bool) (srcEnv : SpillEnv) (srcW : List (Int × Int))
+    (srcClean : Bool) (tgt : BlockId) (args : Array VReg) : List (BlockId × BlockAcc) × Bool :=
+  match findBlock? blocks tgt with
+  | none => st
   | some tb =>
-      let prev := lookupAssoc stMap tgt {}
+      let prev := lookupAssoc st.1 tgt {}
       let bound := bindSpillParams srcEnv tb.params args
       let nextClean := if useWalk then prev.clean && srcClean else true
-      let cand := if useWalk && nextClean && tgt ∈ loopHeaders then
+      let isHdr := tgt ∈ loopHeaders
+      let cand := if useWalk && nextClean && isHdr then
           (promoteWalkEdge tb.params prev.env? bound).getD (normEnv bound)
         else normEnv bound
-      let effWiden := widen && tgt ∈ loopHeaders
+      let effWiden := widen && isHdr
       let joined0 := joinOptEnv prev.env? cand effWiden
-      let extraSums := if useWalk && tgt ∈ loopHeaders then
+      let extraSums := if useWalk && isHdr then
           prev.env?.elim [] (inferLoopSums tb.params · cand)
         else []
       let finalEnv := if extraSums.isEmpty then joined0
         else normEnv { joined0 with affRels := joined0.affRels ++ extraSums }
-      setAssoc stMap tgt ⟨some finalEnv, some (joinOptWritten prev.written? srcW), nextClean⟩
+      let nextAcc : BlockAcc := ⟨some finalEnv, some (joinOptWritten prev.written? srcW), nextClean⟩
+      if nextAcc == prev then st
+      else (setAssoc st.1 tgt nextAcc, true)
 
 private def synthCondWrites (helpers : HelperTable) (ss : List Stmt) : CondWrites :=
   match ss.getLast? with
@@ -292,15 +303,17 @@ private def synthFunc (helpers : HelperTable) (frameLo spLo spHi : Int) (useWalk
     (entryEnv : SpillEnv) (entryInit : List (Int × Int)) (entryClean : Bool)
     (callsIn : List (String × CallSiteIn)) (f : Func) : SpillFuncCert × Bool × List (String × CallSiteIn) :=
   let loopHeaders := computeLoopHeaders f
+  let blks := f.blocks.toList
   let initMap : List (BlockId × BlockAcc) :=
     [(0, ⟨some (normEnv entryEnv), some entryInit, !useWalk || isEntry || entryClean⟩)]
+  let total := min (f.blocks.size * 6 + 8) 96
   let rec go (n : Nat) (stMap : List (BlockId × BlockAcc)) : List (BlockId × BlockAcc) :=
     match n with
     | 0 => stMap
     | n' + 1 =>
-        let widen := n' < f.blocks.size * 2 + 2
-        let nextMap := f.blocks.toList.foldl (fun acc b =>
-          let ba := lookupAssoc acc b.id {}
+        let widen := n' < total / 3
+        let (nextMap, changed) := blks.foldl (fun acc b =>
+          let ba := lookupAssoc acc.1 b.id {}
           match ba.env? with
           | none => acc
           | some e => match (stepSynthStmts helpers frameLo spLo spHi f.stackAllocBytes useWalk false
@@ -310,18 +323,18 @@ private def synthFunc (helpers : HelperTable) (frameLo spLo spHi : Int) (useWalk
                 let condW := synthCondWrites helpers b.stmts.toList
                 match b.term with
                 | .jmp tgt args =>
-                    updateEdge loopHeaders f.blocks useWalk widen acc exitSt.1 exitSt.2.1 exitSt.2.2 tgt args
+                    updateEdge loopHeaders blks useWalk widen acc exitSt.1 exitSt.2.1 exitSt.2.2 tgt args
                 | .br _ tB tA eB eA | .brCmp _ _ _ tB tA eB eA | .brCmpImm _ _ _ tB tA eB eA =>
                     let eT := spillRefineBranch exitSt.1 b.term true useWalk
                     let eF := spillRefineBranch exitSt.1 b.term false useWalk
                     let wT := applyCondWrites exitSt.2.1 condW b.term true
                     let wF := applyCondWrites exitSt.2.1 condW b.term false
-                    let acc1 := updateEdge loopHeaders f.blocks useWalk widen acc eT wT exitSt.2.2 tB tA
-                    updateEdge loopHeaders f.blocks useWalk widen acc1 eF wF exitSt.2.2 eB eA
-                | .ret _ | .unreach => acc) stMap
-        if nextMap == stMap then stMap else go n' nextMap
-  let finalMap := go (f.blocks.size * 6 + 8) initMap
-  let (retVal?, retW?, retW0?, retW1?, allRetsClean, callsOut) := f.blocks.toList.foldl
+                    let acc1 := updateEdge loopHeaders blks useWalk widen acc eT wT exitSt.2.2 tB tA
+                    updateEdge loopHeaders blks useWalk widen acc1 eF wF exitSt.2.2 eB eA
+                | .ret _ | .unreach => acc) (stMap, false)
+        if !changed then nextMap else go n' nextMap
+  let finalMap := go total initMap
+  let (retVal?, retW?, retW0?, retW1?, allRetsClean, callsOut) := blks.foldl
     (fun (acc : Option SpillVal × Option (List (Int × Int)) × Option (List (Int × Int)) ×
         Option (List (Int × Int)) × Bool × List (String × CallSiteIn)) b =>
       let ba := lookupAssoc finalMap b.id {}
@@ -342,8 +355,8 @@ private def synthFunc (helpers : HelperTable) (frameLo spLo spHi : Int) (useWalk
               (some rv, some (joinOptWritten acc.2.1 cw), w0', w1', acc.2.2.2.2.1 && exitSt.2.2, calls1)
           | _, _ => (acc.1, acc.2.1, acc.2.2.1, acc.2.2.2.1, acc.2.2.2.2.1, calls1))
     (none, none, none, none, true, callsIn)
-  let blockEnvs := f.blocks.toList.map fun b => (b.id, (lookupAssoc finalMap b.id {}).env?.getD { entries := [] })
-  let writtenBlocks := f.blocks.toList.filterMap fun b =>
+  let blockEnvs := blks.map fun b => (b.id, (lookupAssoc finalMap b.id {}).env?.getD { entries := [] })
+  let writtenBlocks := blks.filterMap fun b =>
     let w := (lookupAssoc finalMap b.id {}).written?.getD []
     if w.isEmpty || (b.id == 0 && w == entryInit) then none else some (b.id, w)
   let sum : SpillCallSummary :=
@@ -412,6 +425,7 @@ def synthSpillProgCert (p : Program) (initStackSp : Int := 0x200001000)
     | 0 => cert
     | n' + 1 => if nextTbl == tbl && callsAll == callsPrev then cert else outer n' nextTbl callsAll
   outer (p.helpers.size * 2 + 4) initTable []
+
 
 private theorem outer_entry_calleeEntry (p : Program) (frameLo eLo eHi : Int) (maxDepth : Nat)
     (useAccWalk : Bool) (entryEnv : SpillEnv) (helperOrder : List Nat) (initStackSp : Int)

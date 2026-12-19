@@ -193,12 +193,12 @@ decreasing_by
     conditional `Except` out-buffer writes. -/
 def matcherShapeEntrypoint (input : Ptr) : SolanaM Unit := do
   let (n, acc0, ix, progId) ← Input.parseIxOnly input
-  SolanaM.require (n >= 2 && ix.len >= 80) Err.invalidInstructionData
+  SolanaM.require (n >= 2 && ix.len >= 64) Err.invalidInstructionData
   let acc1 ← AccountView.nextCursor acc0
   let pid0 ← loadU64 progId 0
   let countByte ← loadU8 ix.ptr 33
   let count := countByte.toUInt64
-  SolanaM.require (count >= 1 && count <= 4) Err.invalidInstructionData
+  SolanaM.require (count <= 8) Err.invalidInstructionData
   let need : UInt64 := (count <<< 3) + 48
   SolanaM.require (ix.len >= need) Err.invalidInstructionData
   let d0 := AccountView.dataPtr acc0

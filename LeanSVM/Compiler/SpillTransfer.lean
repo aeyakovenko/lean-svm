@@ -3198,7 +3198,7 @@ private theorem refineSumNe0_sound {ws : SpillWalkSpec} {k : Nat} {sp frameLo : 
             exact hAcc
         · exact hAcc
   exact go env.affRels _ hExtra.1 hE1
-private theorem brImm_ne0 {op : CmpOp} {taken : Bool} {w : UInt64}
+theorem brImm0_ne0 {op : CmpOp} {taken : Bool} {w : UInt64}
     (hOpB : ((op == .ne && taken) || (op == .eq && !taken)) = true)
     (hCond : op.evalU64 w 0 = taken) : w ≠ 0 := by
   cases op
@@ -3681,7 +3681,7 @@ theorem spillRefineBranch_sound_walk (sp frameLo : Int) (env : SpillEnv) (t : Te
                 · rename_i hC
                   simp only [Bool.and_eq_true, beq_iff_eq] at hC
                   exact refineSumNe0_sound hK1Eq hSp hMem hExtra1 hk1 hRegs1
-                    (brImm_ne0 hC.2 (hC.1 ▸ hCond))
+                    (brImm0_ne0 hC.2 (hC.1 ▸ hCond))
                 · exact ⟨hSp, hMem, hExtra1, k1, hK1Eq, hk1, hRegs1⟩
 theorem spillRefineBranch_sound (sp frameLo : Int) (env : SpillEnv) (t : Term) (st : IRState)
     (taken : Bool) (hMod : SpillEnvModels sp frameLo env st)
@@ -4902,6 +4902,21 @@ private theorem callFixedIdx_idx_le {ws : SpillWalkSpec} {k : Nat} {callerSp cal
           (fun _ => trivial)
       exact callFixedIdxArg_idx_le hMax (hCeMod p.1) hP
     · cases hFix
+private theorem callEntryEnv_stackSlots (callerEnv : SpillEnv) (params args : Array VReg)
+    (delta : Int) :
+    (callEntryEnv callerEnv params args delta true).stackSlots =
+      rebaseStackSlots delta callerEnv.stackSlots := by
+  have go : ∀ (xs : List (VReg × SpillVal)) (acc : SpillEnv),
+      (xs.foldl (fun a kv => a.set kv.1 kv.2) acc).stackSlots = acc.stackSlots := by
+    intro xs
+    induction xs with
+    | nil =>
+      intro acc
+      rfl
+    | cons _ _ ih =>
+      intro acc
+      exact ih _
+  exact go _ _
 theorem spillCall_sound_walk (callerSp calleeSpInt frameLo : Int) (callerEnv postEnv : SpillEnv)
     (dst? : Option VReg) (args : Array VReg) (summary : SpillCallSummary) (callerSt : IRState)
     (calleeSp : UInt64) (callerWritten : List (Int × Int) := [])
@@ -4989,19 +5004,7 @@ theorem spillCall_sound_walk (callerSp calleeSpInt frameLo : Int) (callerEnv pos
               intro acc h
               exact ih _ (by simp [SpillEnv.set, h])
           exact go _ _ rfl
-        have hSlEq : (callEntryEnv callerEnv summary.calleeParams args (callerSp - calleeSpInt) true).stackSlots =
-            rebaseStackSlots (callerSp - calleeSpInt) callerEnv.stackSlots := by
-          have go : ∀ (xs : List (VReg × SpillVal)) (acc : SpillEnv),
-              (xs.foldl (fun a kv => a.set kv.1 kv.2) acc).stackSlots = acc.stackSlots := by
-            intro xs
-            induction xs with
-            | nil =>
-              intro acc
-              rfl
-            | cons _ _ ih =>
-              intro acc
-              exact ih _
-          exact go _ _
+        have hSlEq := callEntryEnv_stackSlots callerEnv summary.calleeParams args (callerSp - calleeSpInt)
         refine ⟨fun rel h => ?_, hSlEq ▸ hSlotsC⟩
         rw [hNoAff] at h
         cases h
@@ -5026,19 +5029,7 @@ theorem spillCall_sound_walk (callerSp calleeSpInt frameLo : Int) (callerEnv pos
         · rename_i idx' hFold
           rcases Option.some.inj hFixDef with rfl
           have hAll := (callFixedIdx_foldl_inv _ _ _ summary.calleeEntry.entries (some none) idx' hFold).2
-          have hSlEq : (callEntryEnv callerEnv summary.calleeParams args (callerSp - calleeSpInt) true).stackSlots =
-              rebaseStackSlots (callerSp - calleeSpInt) callerEnv.stackSlots := by
-            have go : ∀ (xs : List (VReg × SpillVal)) (acc : SpillEnv),
-                (xs.foldl (fun a kv => a.set kv.1 kv.2) acc).stackSlots = acc.stackSlots := by
-              intro xs
-              induction xs with
-              | nil =>
-                intro acc
-                rfl
-              | cons _ _ ih =>
-                intro acc
-                exact ih _
-            exact go _ _
+          have hSlEq := callEntryEnv_stackSlots callerEnv summary.calleeParams args (callerSp - calleeSpInt)
           have hExCal : SpillEnvExtra calleeSpInt frameLo summary.calleeEntry
               (enterCallState callerSt summary.calleeParams args calleeSp) ws := by
             refine ⟨fun rel h => ?_, fun sl hSl => ?_⟩
@@ -5108,9 +5099,6 @@ theorem spillReturn_sound_walk (callerSp calleeSpInt calleeFrameLo frameLo : Int
       simp only [↓reduceIte]
       have hNeg : -(calleeSpInt - callerSp) = callerSp - calleeSpInt := by omega
       rw [hNeg]
-      have hStd : (callRetVal true (calleeSpInt - callerSp) summary.calleeRetVal).ModelsWalk
-          ws k callerSp frameLo retVal → (callRetVal true (calleeSpInt - callerSp) summary.calleeRetVal).ModelsWalk
-          ws k callerSp frameLo retVal := id
       have hNonWalk : ∀ (v : SpillVal), v.ModelsWalk ws kr calleeSpInt calleeFrameLo retVal →
           (rebaseReturnVal (calleeSpInt - callerSp) v).ModelsWalk ws k callerSp frameLo retVal := by
         intro v hV
@@ -5135,8 +5123,6 @@ theorem spillReturn_sound_walk (callerSp calleeSpInt calleeFrameLo frameLo : Int
           cases hFree : summary.calleeRetVal.isWalkIdxFree with
           | true => exact modelsWalk_sp_indep hIsW (modelsWalk_k_indep hFree hRetW)
           | false =>
-            -- Wait: if fixesWalkIdx = false, can isWalkIdxFree = false?
-            -- Let's make fixesWalkIdx = !calleeRetVal.isWalkIdxFree so this is impossible!
             exact absurd (by
               simp [SpillCallSummary.fixesWalkIdx, hFree] at hFix) (fun x => x)
         · simp only [Bool.true_and, Bool.eq_false_iff.mpr hIsW, Bool.false_eq_true, ↓reduceIte]

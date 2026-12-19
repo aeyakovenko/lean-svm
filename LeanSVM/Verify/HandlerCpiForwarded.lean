@@ -353,6 +353,16 @@ private theorem prefix_key_v
     accKey v (S.slots.slotPtr i.val) = ((wm)[i.val]'(Nat.lt_of_lt_of_le i.isLt hn)).key :=
   (F.vHeaders i).key.trans (S.facts i.val (Nat.lt_of_lt_of_le i.isLt hn) i.isLt).key
 
+private theorem routeKey_ne
+    (F : ForwardedCpi S hn route a mid v u t post cs tCal call prog cpiIx reserve ixLen)
+    {x y : Fin m} (hne : x ≠ y) :
+    routeKey hn route x ≠ routeKey hn route y :=
+  txAccSpecs_nonDup_key_ne c wm sg
+    (Nat.lt_of_lt_of_le (route x).1.isLt hn) (Nat.lt_of_lt_of_le (route y).1.isLt hn)
+    (fun hEq => hne (F.routeInj (Fin.ext hEq)))
+    (of_decide_eq_true (S.full ⟨_, Nat.lt_of_lt_of_le (route x).1.isLt hn⟩ (route x).1.isLt))
+    (of_decide_eq_true (S.full ⟨_, Nat.lt_of_lt_of_le (route y).1.isLt hn⟩ (route y).1.isLt))
+
 private theorem views_distinct
     (F : ForwardedCpi S hn route a mid v u t post cs tCal call prog cpiIx reserve ixLen) :
     ((routeViews S route).map (accKey v)).Nodup := by
@@ -361,11 +371,7 @@ private theorem views_distinct
   simp only [List.length_map, routeViews, List.length_ofFn] at hi hj
   simp only [List.getElem_map, routeViews, List.getElem_ofFn]
   rw [F.prefix_key_v (route ⟨i, hi⟩).1, F.prefix_key_v (route ⟨j, hj⟩).1]
-  exact txAccSpecs_nonDup_key_ne c wm sg
-    (Nat.lt_of_lt_of_le (route ⟨i, hi⟩).1.isLt hn) (Nat.lt_of_lt_of_le (route ⟨j, hj⟩).1.isLt hn)
-    (fun hEq => Nat.ne_of_lt hlt (congrArg Fin.val (F.routeInj (Fin.ext hEq))))
-    (of_decide_eq_true (S.full ⟨_, Nat.lt_of_lt_of_le (route ⟨i, hi⟩).1.isLt hn⟩ (route ⟨i, hi⟩).1.isLt))
-    (of_decide_eq_true (S.full ⟨_, Nat.lt_of_lt_of_le (route ⟨j, hj⟩).1.isLt hn⟩ (route ⟨j, hj⟩).1.isLt))
+  exact F.routeKey_ne (fun h => Nat.ne_of_lt hlt (congrArg Fin.val h))
 
 /-- Resolve `cpiAccountInfos` positionally along `routeViews S route` with nodup keys. -/
 theorem ordered (F : ForwardedCpi S hn route a mid v u t post cs tCal call prog cpiIx reserve ixLen) :
@@ -453,11 +459,7 @@ theorem slot_unchanged_other
             simp only [routeEntries, List.mem_ofFn] at he
             obtain ⟨r, rfl⟩ := he
             rw [F.prefix_key_v (route r).1, F.prefix_key_v (route j).1]
-            exact txAccSpecs_nonDup_key_ne c wm sg
-              (Nat.lt_of_lt_of_le (route r).1.isLt hn) (Nat.lt_of_lt_of_le (route j).1.isLt hn)
-              (hEqQ ▸ (hNotWr r wnz).symm)
-              (of_decide_eq_true (S.full ⟨_, Nat.lt_of_lt_of_le (route r).1.isLt hn⟩ (route r).1.isLt))
-              (of_decide_eq_true (S.full ⟨_, Nat.lt_of_lt_of_le (route j).1.isLt hn⟩ (route j).1.isLt))) ip
+            exact F.routeKey_ne (fun h => (hNotWr r wnz) (hEqQ.trans (congrArg (fun k => (route k).1.val) h.symm)))) ip
       have hLenV : ((expectedCpiInfosList v call.infosPtr (routeViews S route))[j.val]'hjRes).dataLen.toNat =
           (c.acctOrEmpty key).data.size := by
         rw [hIp, hViewJ]
@@ -720,22 +722,16 @@ theorem CpiWriteback.of_forwarded_words2_spl {j1 j2 jSrc jDst : Fin m}
     dsimp only [cSpecs]
     rw [cpiCalleeAccSpecs_length res, expectedCpiInfosList_length]
     simp [routeViews]
-  have hKeyNe {x y : Fin m} (hne : x ≠ y) : routeKey hn route x ≠ routeKey hn route y :=
-    txAccSpecs_nonDup_key_ne c wm sg
-      (Nat.lt_of_lt_of_le (route x).1.isLt hn) (Nat.lt_of_lt_of_le (route y).1.isLt hn)
-      (fun hEq => hne (F.routeInj (Fin.ext hEq)))
-      (of_decide_eq_true (S.full ⟨_, Nat.lt_of_lt_of_le (route x).1.isLt hn⟩ (route x).1.isLt))
-      (of_decide_eq_true (S.full ⟨_, Nat.lt_of_lt_of_le (route y).1.isLt hn⟩ (route y).1.isLt))
   obtain ⟨h12, h1S, h1D, h2S, h2D, hSD⟩ := W.distinct
   obtain ⟨hSz1, hSz2, hSzSrc, hSzDst⟩ := W.sizes
   obtain ⟨hMax1, hMax2, hMaxSrc, hMaxDst, hSrcGe, hDstGe, hFit1a, hFit1b, hFit2⟩ := W.bounds
   obtain ⟨hImg1, hImg2, hImgSrc, hImgDst⟩ := W.images
-  have hK12 : k1 ≠ k2 := hKeyNe h12
-  have hK1S : k1 ≠ kSrc := hKeyNe h1S
-  have hK1D : k1 ≠ kDst := hKeyNe h1D
-  have hK2S : k2 ≠ kSrc := hKeyNe h2S
-  have hK2D : k2 ≠ kDst := hKeyNe h2D
-  have hKSD : kSrc ≠ kDst := hKeyNe hSD
+  have hK12 : k1 ≠ k2 := F.routeKey_ne h12
+  have hK1S : k1 ≠ kSrc := F.routeKey_ne h1S
+  have hK1D : k1 ≠ kDst := F.routeKey_ne h1D
+  have hK2S : k2 ≠ kSrc := F.routeKey_ne h2S
+  have hK2D : k2 ≠ kDst := F.routeKey_ne h2D
+  have hKSD : kSrc ≠ kDst := F.routeKey_ne hSD
   have hLen1Cs := hImg1.length hSz1
   have hLen2Cs := hImg2.length hSz2
   have hLenSrcCs := hImgSrc.length hSzSrc
