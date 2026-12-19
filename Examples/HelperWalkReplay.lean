@@ -111,4 +111,29 @@ def parseIxReadEntrypoint (input : Ptr) : SolanaM Unit := do
   storeU64 d 8 markP
   storeU64 d 16 qty
 
+/-- Full `EvilMatcher` mode-7 shape: `parseIxOnly` + `n >= 2` + `ix.len >= 80` + straight-line
+    `AccountView.nextCursor ctx` + spill-disjoint write to `extraAcc` (`.accWalkOff (.fixed 1 80) 88`),
+    scrubbing walk values (`accClean := false`) while preserving `inputPtr 0 0` for subsequent stores. -/
+def parseIxNextAccWriteEntrypoint (input : Ptr) : SolanaM Unit := do
+  let (n, ctx, ix, _) ← Input.parseIxOnly input
+  SolanaM.require (n >= 1 && ix.len >= 80) Err.invalidInstructionData
+  let d := AccountView.dataPtr ctx
+  let attackMode ← loadU8 d 48
+  let reqSeq ← loadU64 ix.ptr 24
+  let maxQty ← loadU64 ix.ptr 48
+  let markP ← loadU64 ix.ptr 64
+  if attackMode == 7 then
+    SolanaM.require (n >= 2) Err.notEnoughAccountKeys
+    let extraAcc ← AccountView.nextCursor ctx
+    storeU8 (AccountView.dataPtr extraAcc) 0 0xFF
+    storeU32 d 0 0x5445524D
+    storeU64 d 8 reqSeq
+    storeU64 d 16 markP
+    storeU64 d 24 maxQty
+  else
+    storeU32 d 0 0x5445524D
+    storeU64 d 8 reqSeq
+    storeU64 d 16 markP
+    storeU64 d 24 maxQty
+
 end Examples.HelperWalkReplay

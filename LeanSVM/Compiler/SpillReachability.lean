@@ -112,7 +112,7 @@ def spillAccessOkFrameRel (spLo spHi : Int) (ancSpills allSpills : List (Int × 
     (written : List (Int × Int)) (isWrite : Bool) (p : SpillVal) (n : Nat) : Bool :=
   match spillAddr p with
   | .accWalkOff kind off =>
-      !isWrite && decide (0 < n ∧ 0 ≤ off ∧ off + (n : Int) ≤ kind.maxOff)
+      decide (0 < n ∧ 0 ≤ off ∧ off + (n : Int) ≤ kind.maxOff)
   | _ => spillAccessOkNonWalk spLo spHi ancSpills allSpills written isWrite p n
 def checkSpillAccessFrame (spLo spHi frameLo : Int) (stackAllocBytes rodataSize : Nat)
     (ancSpills allSpills : List (Int × Int)) (env : SpillEnv) (written : List (Int × Int)) : Stmt → Bool
@@ -1196,7 +1196,8 @@ private theorem spillPtrBelowAccLo_shift_isWalk {spHi spLo : Int} {pv : SpillVal
         omega
     · simp [spillShiftAddrRange, spillPtrBelowAccLo, spillAddr, decide_eq_true_eq] at hBelow
       omega
-  | accCount | accIxLen | accWalkOff _ _ | accIdx _ _ _ | accDupByte | accWalkDataLen | accWalkStride _ =>
+  | accCount | accCountGe _ | accIxLen | acc0 _ | accWalkOff _ _ | accIdx _ _ _
+    | accDupByte | accWalkDataLen | accWalkStride _ =>
     simp [spillShiftAddrRange, spillPtrBelowAccLo, spillAddr, decide_eq_true_eq] at hBelow
     omega
   | _ =>
@@ -1222,7 +1223,8 @@ private theorem writtenAfterStmt_store_walk (D : UInt64 → Prop) (sp spLo spHi 
           split
           all_goals simp [writtenInsertVal, spillAddr]
         · simp [spillShiftAddrRange, writtenInsertVal, spillAddr]
-      | accWalkOff _ _ | accIdx _ _ _ | accDupByte | accWalkDataLen | accWalkStride _ | accCount | accIxLen =>
+      | accWalkOff _ _ | accIdx _ _ _ | accDupByte | accWalkDataLen | accWalkStride _
+        | accCount | accCountGe _ | accIxLen | acc0 _ =>
         simp [spillShiftAddrRange, writtenInsertVal, spillAddr]
       | _ => exact Bool.noConfusion hWalkB
     have hSub : ∀ a, ProgramRefinement.stmtNextDirty D ir s a → D a :=
@@ -2378,9 +2380,9 @@ private theorem spillAccessOkFrameRel_bounds {spLo spHi sp frameLo : Int}
         cases p
         all_goals simp_all [spillAddr]
       subst hP
-      simp only [spillAccessOkFrameRel, spillAddr, Bool.and_eq_true, decide_eq_true_eq] at hOk
+      simp only [spillAccessOkFrameRel, spillAddr, decide_eq_true_eq] at hOk
       dsimp only [ValModelsOpt] at hMod
-      have hBd := accWalkOff_bounds hn hMod hOk.2.2
+      have hBd := accWalkOff_bounds hn hMod hOk.2
       intro j hj
       have hAdd : (w + UInt64.ofNat j).toNat = w.toNat + j := by
         rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega)]

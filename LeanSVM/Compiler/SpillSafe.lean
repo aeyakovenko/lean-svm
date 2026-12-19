@@ -40,14 +40,18 @@ def checkCallGraph (prog : Program) : Option String := Id.run do
   return none
 private def spillRequire (o : Option α) (e : String) : Except String α := o.elim (.error e) .ok
 inductive WalkKind where
-  | any | inBounds | nonDup | dup | atEnd | atEndIx (minIx : Nat)
+  | any | inBounds | nonDup | dup | atEnd | atEndIx (minIx : Nat) | fixed (idx minIx : Nat)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 
 def WalkKind.maxOff : WalkKind → Int
   | .nonDup => 10336
   | .atEnd => 40
-  | .atEndIx m => 40 + (m : Int)
+  | .atEndIx m | .fixed _ m => 40 + (m : Int)
   | _ => 8
+
+inductive Acc0Val where
+  | dupByte | state (isNonDup : Bool) | dataLen | stride (aligned : Bool)
+  deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 
 inductive SpillVal where
   | bot | unknown | const (v : UInt64) | inputPtr (lo hi : Int) | rodataPtr
@@ -56,7 +60,8 @@ inductive SpillVal where
   | accCursor (k : Nat) | accLength (k : Nat) | numAccs (lo hi : Nat) | numAccsSub (k : Nat) (lo hi : Int)
   | stride (k : Nat) (pad : Int) (aligned : Bool) (lo hi : Int)
   | stackPtr (boxLo boxHi lo hi : Int)
-  | accCount | accIxLen | accWalk (next : Bool) (kind : WalkKind) | accWalkOff (kind : WalkKind) (off : Int)
+  | accCount | accCountGe (minAccs : Nat) | accIxLen | acc0 (v : Acc0Val)
+  | accWalk (next : Bool) (kind : WalkKind) | accWalkOff (kind : WalkKind) (off : Int)
   | accIdx (down next inBounds : Bool) | accDupByte | accWalkDataLen | accWalkStride (aligned : Bool)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 def spillAddr : SpillVal → SpillVal
@@ -67,7 +72,7 @@ def spillAddr : SpillVal → SpillVal
 def spillRange : SpillVal → Int × Int
   | .const v => (v.toNat, v.toNat)
   | .range l h | .bits l h .. | .header _ _ l h | .numAccsSub _ l h => (l, h)
-  | .stride _ _ _ l h | .numAccs l h => (l, h) | .accDupByte => (0, 255)
+  | .stride _ _ _ l h | .numAccs l h => (l, h) | .accDupByte | .acc0 .dupByte => (0, 255)
   | _ => (0, 18446744073709551615)
 private def spillScalar (v : SpillVal) : SpillVal := match v with
   | .header _ true l h | .stride _ _ _ l h => .range l h | _ => v

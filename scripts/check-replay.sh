@@ -28,6 +28,14 @@ Path("build/twoaccounts.input").write_bytes(pack("<Q", 2) + image[8:-41] + bytes
 slot24 = pack("<BBBBI32s32sQQ", 255, 0, 1, 0, 0, bytes([3]) * 32, owner, 1_000_000, 24)
 ix80 = bytes(24) + pack("<QBB", 42, 0, 1) + bytes(14) + pack("<QQQ", 10, 500, 505) + bytes(8)
 Path("build/ix80.input").write_bytes(pack("<Q", 1) + slot24 + bytes(24 + 10240 + 8) + pack("<Q", 80) + ix80 + owner)
+# Two non-dup accounts (account 0 has attackMode = 7 at data[48]) + 80-byte ix for nextCursor write replay.
+slot64 = pack("<BBBBI32s32sQQ", 255, 0, 1, 0, 0, bytes([3]) * 32, owner, 1_000_000, 64)
+d0 = bytes(48) + bytes([7]) + bytes(15)
+slot_extra = pack("<BBBBI32s32sQQ", 255, 0, 1, 0, 0, bytes([4]) * 32, owner, 1_000_000, 8)
+Path("build/ix80_two.input").write_bytes(
+    pack("<Q", 2) + slot64 + d0 + bytes(10240 + 8) + slot_extra + bytes(8 + 10240 + 8) +
+    pack("<Q", 80) + ix80 + owner
+)
 elf = bytearray(Path("build/counter.cert.so").read_bytes())
 elf[-1] ^= 1
 Path("build/mismatch.so").write_bytes(elf)
@@ -120,3 +128,4 @@ check_walk shapeAEntrypoint cursor counter twoaccounts noaccounts
 check_walk shapeBEntrypoint cursor counter twoaccounts noaccounts
 check_walk shapeBClockEntrypoint nocursor counter twoaccounts noaccounts
 check_walk parseIxReadEntrypoint nocursor ix80
+check_walk parseIxNextAccWriteEntrypoint nocursor ix80_two

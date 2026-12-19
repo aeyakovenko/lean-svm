@@ -11,7 +11,8 @@ private def walkKindJoin (k1 k2 : WalkKind) : Option WalkKind :=
   else match k1, k2 with
     | .atEndIx m1, .atEndIx m2 => some (.atEndIx (min m1 m2))
     | .atEndIx _, .atEnd | .atEnd, .atEndIx _ => some .atEnd
-    | .atEnd, _ | _, .atEnd | .atEndIx _, _ | _, .atEndIx _ => none
+    | .fixed i1 m1, .fixed i2 m2 => if i1 == i2 then some (.fixed i1 (min m1 m2)) else none
+    | .atEnd, _ | _, .atEnd | .atEndIx _, _ | _, .atEndIx _ | .fixed _ _, _ | _, .fixed _ _ => none
     | .nonDup, .dup | .dup, .nonDup | .inBounds, .nonDup
     | .nonDup, .inBounds | .inBounds, .dup | .dup, .inBounds => some .inBounds
     | _, _ => some .any
@@ -20,9 +21,14 @@ private def synthValJoin (a b : SpillVal) (widen : Bool := false) : SpillVal :=
   if a == .bot then b else if b == .bot || a == b then a else
   match a, b with
   | .accWalk false k1, .accWalk false k2 => (walkKindJoin k1 k2).map (.accWalk false) |>.getD .unknown
+  | .accCountGe m1, .accCountGe m2 => .accCountGe (min m1 m2)
+  | .accCountGe _, .accCount | .accCount, .accCountGe _ => .accCount
   | .accIdx d1 false b1, .accIdx d2 false b2 => if d1 == d2 then .accIdx d1 false (b1 && b2) else .unknown
-  | .accDupByte, .range l h | .range l h, .accDupByte => .range (min 0 l) (max 255 h)
-  | .accDupByte, .const c | .const c, .accDupByte => .range (min 0 (c.toNat : Int)) (max 255 (c.toNat : Int))
+  | .accDupByte, .range l h | .range l h, .accDupByte
+  | .acc0 .dupByte, .range l h | .range l h, .acc0 .dupByte => .range (min 0 l) (max 255 h)
+  | .accDupByte, .const c | .const c, .accDupByte
+  | .acc0 .dupByte, .const c | .const c, .acc0 .dupByte =>
+      .range (min 0 (c.toNat : Int)) (max 255 (c.toNat : Int))
   | _, _ => spillValJoin a b widen
 
 private def normEntries : List (VReg × SpillVal) → List VReg → List (VReg × SpillVal)
