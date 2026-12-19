@@ -188,7 +188,8 @@ theorem choose_bind {α β : Type} {p : Prop} [Decidable p] {m n : SolanaM α} {
 /-- Expose the primitive instructions to proofs about raw, possibly unserialized memory. -/
 scoped macro "svm_query_run " "[" ds:ident,* "]" " at " h:ident : tactic =>
   `(tactic| simp only [$[$ds:ident],*, Update.run, run_bind, run_pure, specialize, check, same, Key.ptr,
-    size, writable, signer, tag, word, byte, arg, branch, add, mulDiv, Scalar.query, Scalar.mulDiv, Scalar.add,
+    size, writable, signer, tag, word, byte, arg, ixLen, argAt, branch, add, sub, min, mulDiv,
+    Scalar.query, Scalar.mulDiv, Scalar.add, Scalar.sub, Scalar.min,
     Event.emit, Writes.put, Writes.nil, bind_assoc, pure_bind, choose_bind] at $h:ident)
 
 theorem succeeds_bind {α β : Type} {x : Except UInt64 α} {f : α → Except UInt64 β} {y : β} :
@@ -224,7 +225,8 @@ theorem exists_unit (p : Unit → Prop) : (∃ a, p a) ↔ p () :=
 /-- Expose the guard conditions without copying the handler's list of checks. -/
 scoped macro "svm_query_ok " "[" ds:ident,* "]" loc:(Lean.Parser.Tactic.location)? : tactic =>
   `(tactic| simp only [$[$ds:ident],*, query_bind, query_pure, specialize, check, same, Key.get, size,
-    writable, signer, tag, byte, word, arg, succeeds_test, Except.ok.injEq, exists_eq_left',
+    writable, signer, tag, byte, word, arg, ixLen, argAt, sub, min, Scalar.query, Scalar.sub, Scalar.min,
+    succeeds_test, Except.ok.injEq, exists_eq_left',
     and_true, decide_eq_true_eq, beq_iff_eq, exists_unit] $[$loc]?)
 
 theorem bounded_bind {ι α β : Type} {l : Nat} {q : Query ι l α} {f : α → Query ι l β} {x : Inputs ι} :
@@ -235,11 +237,17 @@ theorem bounds_if {p : Prop} [Decidable p] {a b : Prop} :
   split
   all_goals simp [*]
 
+theorem u64_le_ofNat_le {a : UInt64} {n : Nat} (h : a ≤ UInt64.ofNat n) : a.toNat ≤ n := by
+  have h1 := UInt64.le_iff_toNat_le.mp h
+  rw [UInt64.toNat_ofNat'] at h1
+  exact Nat.le_trans h1 (Nat.mod_le _ _)
+
 /-- Compute the bounds required by the actual path, stopping at each failed check. -/
 scoped macro "svm_query_bounds " "[" ds:ident,* "]" : tactic =>
   `(tactic| (
     simp only [$[$ds:ident],*, bounded_bind, Pure.pure, Query.pure, specialize, check, same, Key.fits, size,
-    writable, signer, tag, byte, word, arg, branch, Scalar.query, succeeds_test, Except.ok.injEq,
+    writable, signer, tag, byte, word, arg, ixLen, argAt, branch, sub, min, Scalar.query, Scalar.sub, Scalar.min,
+    succeeds_test, Except.ok.injEq,
     true_and, and_true, forall_const, implies_true, forall_eq', decide_eq_true_eq, beq_iff_eq,
     forall_and, Bool.and_eq_true, and_imp, Query.Fits, AccountRegion.fits]
     simp only [query_bind, Except.ok.injEq, exists_eq_left', exists_unit, succeeds_test, and_true,
@@ -251,6 +259,12 @@ scoped macro "svm_query_bounds " "[" ds:ident,* "]" : tactic =>
       | refine Nat.le_trans ?_ (UInt64.le_iff_toNat_le.mp (by assumption))
         decide
       | refine Nat.le_trans ?_ (UInt64.le_iff_toNat_le.mp (UInt64.le_of_eq (Eq.symm (by assumption))))
+        decide
+      | refine Nat.le_trans ?_ (u64_le_ofNat_le (by assumption))
+        decide
+      | refine Nat.le_trans ?_ (u64_le_ofNat_le (UInt64.le_of_eq (Eq.symm (by assumption))))
+        decide
+      | refine Nat.le_trans ?_ (by assumption)
         decide))
 
 end LeanSVM.Verify.Query

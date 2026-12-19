@@ -74,6 +74,8 @@ structure Decodes (len : Nat) (x : Inputs ι) (p : Cursor ι) (s : SvmState) : P
   tag : ∀ i o, Fits x i o 4 → loadU32 (dataPtr (p.slot i)) o s = .ok (byteArrayReadU32 (x.acct i).data o.toNat) s
   word : ∀ i o, Fits x i o 8 → loadU64 (dataPtr (p.slot i)) o s = .ok (byteArrayReadU64 (x.acct i).data o.toNat) s
   arg : ∀ o : UInt64, o.toNat + 8 ≤ len → loadU64 p.ix.ptr o s = .ok (byteArrayReadU64 x.ix o.toNat) s
+  ixLen : p.ix.len = UInt64.ofNat x.ix.size
+  argAt : ∀ o : UInt64, o.toNat + 8 ≤ x.ix.size → loadU64 p.ix.ptr o s = .ok (byteArrayReadU64 x.ix o.toNat) s
 
 def result (s : SvmState) {α : Type} : Except UInt64 α → SvmStep α
   | .ok a => .ok a s
@@ -141,6 +143,17 @@ structure Scalar (α : Type) where
     split
     all_goals rfl⟩
 
+@[inline] def Scalar.sub (a b : UInt64) : Scalar UInt64 :=
+  ⟨checkedSub64 a b,
+    if b ≤ a then .ok (a - b) else .error Err.arithmeticOverflow, by
+    intro _
+    simp only [checkedSub64, SolanaM.require, ge_iff_le, decide_eq_true_eq]
+    split
+    all_goals rfl⟩
+
+@[inline] def Scalar.min (a b : UInt64) : Scalar UInt64 :=
+  ⟨Pure.pure (if a ≤ b then a else b), .ok (if a ≤ b then a else b), fun _ => rfl⟩
+
 @[inline] def Scalar.mulDiv (a b d : UInt64) : Scalar UInt64 :=
   ⟨Math.mulDiv64 a b d,
     if d ≠ 0 ∧ a.toNat * b.toNat / d.toNat < 2 ^ 64 then .ok (UInt64.ofNat (a.toNat * b.toNat / d.toNat))
@@ -150,6 +163,10 @@ structure Scalar (α : Type) where
       all_goals rfl⟩
 
 @[inline] def add (a b : UInt64) : Query ι l UInt64 := (Scalar.add a b).query
+
+@[inline] def sub (a b : UInt64) : Query ι l UInt64 := (Scalar.sub a b).query
+
+@[inline] def min (a b : UInt64) : Query ι l UInt64 := (Scalar.min a b).query
 
 @[inline] def mulDiv (a b d : UInt64) : Query ι l UInt64 := (Scalar.mulDiv a b d).query
 
@@ -184,6 +201,14 @@ open AccountView (dataPtr)
 
 @[inline] def arg (o : UInt64) (fit : o.toNat + 8 ≤ l := by decide) : Query ι l UInt64 :=
   ⟨fun p => loadU64 p.ix.ptr o, fun x => .ok (byteArrayReadU64 x.ix o.toNat), fun _ => True, fun h _ => h.arg o fit⟩
+
+@[inline] def ixLen : Query ι l UInt64 :=
+  ⟨fun p => Pure.pure p.ix.len, fun x => .ok (UInt64.ofNat x.ix.size), fun _ => True,
+    fun h _ => congrArg (fun v => SvmStep.ok v _) h.ixLen⟩
+
+@[inline] def argAt (o : UInt64) : Query ι l UInt64 :=
+  ⟨fun p => loadU64 p.ix.ptr o, fun x => .ok (byteArrayReadU64 x.ix o.toNat),
+    fun x => o.toNat + 8 ≤ x.ix.size, fun h fit => h.argAt o fit⟩
 
 
 /-- Any read extending past the serialized account length fails the `Fits` check. -/

@@ -178,15 +178,10 @@ theorem verify_local (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle c ms
   | error => exact (u.run_error_slots bound full time eq).choose_spec ▸ .err (u.localModel_disabled eq)
   | ok r =>
     obtain ⟨v, res, fs₁, fs₂⟩ := r
-    obtain ⟨hRun, _⟩ := u.run_to_mid safe bound bs index full sp slot time eq
+    obtain ⟨hRun, midEnc⟩ := u.run_to_mid safe bound bs index full sp slot time eq
     obtain ⟨t, hAfter, hMem⟩ := after_mem v res fs₁ fs₂ eq
-    obtain ⟨neKey, _, _, fit₁, _, _, fit₂⟩ := safe _ slot v res fs₁ fs₂ eq
     rw [hRun, hAfter]
-    refine .ok ((u.localModel_enabled safe index slot).mpr ⟨_, eq⟩) ?_
-    dsimp only [localModel]
-    rw [eq]
-    exact Update2.encode_words2 (s := ⟨pid, ms, sg⟩) (b := bs) (full u.first) (full u.second)
-      neKey fit₁ fit₂ time.mem hMem
+    exact .ok ((u.localModel_enabled safe index slot).mpr ⟨_, eq⟩) (midEnc.of_mem_eq hMem)
 /-- CPI branch (`payout > 0`): composes the validated local update with a CPI realizing `body`. -/
 theorem verify_cpi (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle c ms sg ix pid ms.length)
     (index : ι → Fin ms.length) (full : ∀ q, bs.nonDup (index q) = true) (sp slot : UInt64)

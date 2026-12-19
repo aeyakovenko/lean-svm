@@ -235,6 +235,20 @@ theorem splNativeTransfer_splNativeSafe {src dst : Pubkey} {amount : UInt64} (ne
     · simp only [splNativeTransfer, splTransfer, apply, hs, hd, ↓reduceIte] at postNat ⊢
       exact ⟨postNat, Nat.le_refl _⟩
 
+/-- Two machine states with identical memory decode identical account databases. -/
+theorem Encodes.of_mem_eq {c : Chain} {s : Scope} {db : AccountDb} {t u : SvmState}
+    (enc : Encodes c s db t) (hMem : u.mem = t.mem) : Encodes c s db u := by
+  intro j hj
+  dsimp only
+  intro wr nd
+  have hEq : readChainAcctFromSlot u s.metas[j].key (accPtr ACC_MEM_LO (txAccSpecs c s.metas s.signers) j)
+      (c.acctOrEmpty s.metas[j].key).executable =
+      readChainAcctFromSlot t s.metas[j].key (accPtr ACC_MEM_LO (txAccSpecs c s.metas s.signers) j)
+      (c.acctOrEmpty s.metas[j].key).executable := by
+    simp only [readChainAcctFromSlot, readPubkey, SvmState.readU64, SvmState.readU32, readByteArray]
+    rw [hMem]
+  exact hEq.trans (enc j hj wr nd)
+
 /-- Two machine states that agree on `[ptr + 40, ptr + 88 + len)` read back the identical
     `ChainAcct` from slot `ptr`. -/
 theorem readChainAcctFromSlot_eq_of_mem_eq {mid post : SvmState} {key : Pubkey} {ptr : Ptr} {exe : Bool}
@@ -603,29 +617,27 @@ theorem concrete_enabled_witness :
       hRec, receiptAcct, beq_iff_eq, show (1000 : UInt64) ≠ 0 by decide, Option.map_some]
     exact congrArg some (byteArrayReadU64_patch_u64 (by rw [zeroBytes_size]
                                                         decide))
+  obtain ⟨hSrcAmtPost, hDstAmtPost⟩ := splTransfer_amounts
+    (db := (localPair poolKey receiptKey [(0, 77)] [(0, 88)]).apply sampleChain.acctOrEmpty)
+    (src := srcKey) (dst := dstKey) (amount := 150) (by decide)
+    (by simp [hMidSrc, srcAcct, zeroBytes_size]) (by simp [hMidDst, dstAcct, zeroBytes_size])
   have hPostSrc : (next.accts srcKey).map ChainAcct.splAmount = some 350 := by
     have wr : metaIsWritable wrapScope.metas srcKey = true := by decide
-    have hAmt := (splTransfer_amounts (db := (localPair poolKey receiptKey [(0, 77)] [(0, 88)]).apply
-      sampleChain.acctOrEmpty) (src := srcKey) (dst := dstKey) (amount := 150) (by decide)
-      (by simp [hMidSrc, srcAcct, zeroBytes_size]) (by simp [hMidDst, dstAcct, zeroBytes_size])).1
     simp only [next, commit, wr, ↓reduceIte, act, contract, apply, beq_iff_eq]
     have hLam : ((splTransfer ((localPair poolKey receiptKey [(0, 77)] [(0, 88)]).apply sampleChain.acctOrEmpty)
         srcKey dstKey 150).apply ((localPair poolKey receiptKey [(0, 77)] [(0, 88)]).apply sampleChain.acctOrEmpty)
         srcKey).lamports = 2000 := by
       simp [splTransfer, apply, show srcKey ≠ dstKey by decide, hMidSrc, srcAcct]
-    rw [hLam, ite_eq_right (by decide), Option.map_some, hAmt, hMidSrc, hSrcAmt]
+    rw [hLam, ite_eq_right (by decide), Option.map_some, hSrcAmtPost, hMidSrc, hSrcAmt]
     rfl
   have hPostDst : (next.accts dstKey).map ChainAcct.splAmount = some 250 := by
     have wr : metaIsWritable wrapScope.metas dstKey = true := by decide
-    have hAmt := (splTransfer_amounts (db := (localPair poolKey receiptKey [(0, 77)] [(0, 88)]).apply
-      sampleChain.acctOrEmpty) (src := srcKey) (dst := dstKey) (amount := 150) (by decide)
-      (by simp [hMidSrc, srcAcct, zeroBytes_size]) (by simp [hMidDst, dstAcct, zeroBytes_size])).2
     simp only [next, commit, wr, ↓reduceIte, act, contract, apply, beq_iff_eq]
     have hLam : ((splTransfer ((localPair poolKey receiptKey [(0, 77)] [(0, 88)]).apply sampleChain.acctOrEmpty)
         srcKey dstKey 150).apply ((localPair poolKey receiptKey [(0, 77)] [(0, 88)]).apply sampleChain.acctOrEmpty)
         dstKey).lamports = 2000 := by
       simp [splTransfer, apply, show dstKey ≠ srcKey by decide, hMidDst, dstAcct]
-    rw [hLam, ite_eq_right (by decide), Option.map_some, hAmt, hMidDst, hDstAmt]
+    rw [hLam, ite_eq_right (by decide), Option.map_some, hDstAmtPost, hMidDst, hDstAmt]
     rfl
   have hKeep : next.accts thirdKey = some thirdAcct := by
     have hThird : sampleChain.acctOrEmpty thirdKey = thirdAcct := by
