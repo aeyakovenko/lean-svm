@@ -120,6 +120,71 @@ Lean 4 Monomorphic LCNF (`Lean.Compiler.LCNF.monoExt`)
 
 ---
 
+## The Proof Chain (Lean Source → Shipped sBPF ELF)
+
+Every certified build (`lake exe lean-svm build ... --certify`) connects a Lean 4 handler's source semantics all the way to the exact bytes of the shipped `.so` ELF file. A user can rebuild the ELF deterministically from a pinned commit, compare it byte-for-byte with `solana program dump <PROGRAM_ID> mainnet.so`, and trace the exact Lean 4 kernel theorems covering those bytes.
+
+### 1. Link-by-Link Chain
+
+| Link | What It Establishes | Exact Theorem(s) & File(s) | Proved Once vs. Per Binary |
+|---|---|---|---|
+| **Source → Lowered IR** | Extracted `MonoProgram` + rodata refines the lowered `SbfIR` program (direct ABI or cursor-scratch ABI with stack allocations & displaced clock buffers), preserving return codes, observable host effects, and account memory; post-lowering CFG/SSA/stack/ABI well-formedness. | `validateLowerProgramABI_sound`, `validateLowerProgramABI_sound_at`, `validateLowerProgramABICursorScratch_sound_at`, `validateLowerProgramABICursorScratch_sound_replay` ([`LowerABIEndToEnd.lean`](LeanSVM/Compiler/LowerABIEndToEnd.lean)); `LowerProgramReplay.cursor_sound`, `LowerProgramReplay.cursor_sound_checked` ([`LowerProgramReplay.lean`](LeanSVM/Compiler/LowerProgramReplay.lean)); `certifyLoweredProg_sound` ([`OptimizeProofs.lean`](LeanSVM/Compiler/OptimizeProofs.lean)) | Soundness theorems proved **once** universally; validator/replay certificate (`validateLowerProgramABI*` / `LowerProgramReplay`) checked **per binary** (`SourceCorrespondence` proved per handler). |
+| **Lowered IR → Optimized IR** | Whole-program SSA optimization trace (all forward passes, constant/copy/range/CSE/store-to-load/jump-threading, `removeDeadHelpers`, plus exact `.rodata` and `stackAllocBytes`) preserves IR semantics. | `validateOptProgram_sound`, `validateOptProgram_solana_sound`, `validateFuncOptTrace_sound`, `checkForwardOptStep_sound` ([`OptimizeEndToEnd.lean`](LeanSVM/Compiler/OptimizeEndToEnd.lean)) | Soundness proved **once** universally; `validateOptProgram` trace checked **per binary**. |
+| **Optimized IR → Machine Instructions** | Register allocation, parallel edge moves, calling convention, and sBPF v3 codegen refine the optimized IR onto `ProgramMachine` (`certifiedInsns`), and all memory accesses stay disjoint from live/ancestor spill slots and within valid sBPF stack frames. | `validateMachineProgram_sound` ([`ProgramEndToEnd.lean`](LeanSVM/Compiler/ProgramEndToEnd.lean)); `evalIRStmt_refines_emitStmt_spill`, `emitParallelLocMoves_refines_bindBlockParams`, `emitParallelLocMoves_refines_callArgs` ([`ProgramRefinement.lean`](LeanSVM/Compiler/ProgramRefinement.lean)); `MachineReplay.sound`, `MachineReplay.emission_eq` ([`MachineReplay.lean`](LeanSVM/Compiler/MachineReplay.lean)); `reach_access_disjoint_frameSpills`, `reach_access_disjoint_frameSpills_walk`, `frameSafe_of_frameSpill` ([`SpillReachability.lean`](LeanSVM/Compiler/SpillReachability.lean)); `ReplaySpills.replay_sound` ([`ReplaySpills.lean`](LeanSVM/Compiler/ReplaySpills.lean)) | Refinement & spill-safety theorems proved **once** universally; `validateMachineProgram`, `MachineReplay`, and spill certificates checked **per binary**. |
+| **Instructions → ELF Bytes (Writer & Decode Link)** | (a) **Per-binary ELF readback & byte equality:** `SBPF.assemble` encodes `insns` to `asm.bytes`, `verifyCertifiedElfBytes` checks the strict sBPF v3 header (`e_flags = 3`, `e_entry = 0x100000000`), PHDRs, rodata at `elfRodataBase` (VA `8` when nonempty, zero-padded), and named `.text` = `asm.bytes`, and `SBPF.emitElf` matches `elfBytes` byte-for-byte.<br>(b) **Universal `.text` decode round-trip:** decoding every non-label slot of `asm.bytes` recovers the exact instruction, and executing raw decoded `.text` words is weakly bisimilar to `MachineHalts`. | (a) `checkElfImage_sound`, `checkCertifiedImage_sound`, `CertifiedImage` ([`CertifiedImage.lean`](LeanSVM/Compiler/CertifiedImage.lean)); `verifyCertifiedElfBytes` ([`CertifyBase.lean`](LeanSVM/Compiler/CertifyBase.lean)); `CheckedArtifact.insnsEq`, `CheckedArtifact.certifiedImage`, `CheckedArtifact.loadedArtifact` ([`CheckedArtifact.lean`](LeanSVM/Compiler/CheckedArtifact.lean)); `artifact_of_certifiedImage`, `ArtifactBinding` ([`CertifiedAdmissibility.lean`](LeanSVM/Compiler/CertifiedAdmissibility.lean)); `ElfReplay.certifiedImage`, `ElfReplay.artifactBinding` ([`ElfReplay.lean`](LeanSVM/Compiler/ElfReplay.lean)).<br>(b) `decode_at_assemble` ([`AssembleBridge.lean`](LeanSVM/SBPF/AssembleBridge.lean)); `assemble_sound` ([`AssembleSound.lean`](LeanSVM/SBPF/AssembleSound.lean)) | **(a)** `checkElfImage_sound` / `artifact_of_certifiedImage` proved **once**, while `checkCertifiedImage` / `ElfReplay` is checked **per binary**.<br>**(b)** `decode_at_assemble` and `assemble_sound` (`MachineHalts ↔ RawMachineHalts`) proved **once universally** for every valid assembled instruction stream. |
+| **Composed Per-Program Theorem** | Binds a handler's `SolanaM.runEntry` semantics directly to an environment-independent `CheckedArtifact` (exact ELF bytes, byte size, and pure FIPS 180-4 SHA-256 hex digest), proving fault-freedom, determinism, return-code/host/account-memory equality, and transport to any external loader satisfying `LoaderAgreement`. | `CheckedArtifact.checked_runtime_outcome`, `CheckedArtifact.checked_runtime_outcome_cursor` ([`CheckedArtifact.lean`](LeanSVM/Compiler/CheckedArtifact.lean)); `strict_runtime_outcome`, `strict_runtime_outcome_cursor`, `strict_runtime_outcome_of_checked`, `loadedElf_execution` ([`CertifiedAdmissibility.lean`](LeanSVM/Compiler/CertifiedAdmissibility.lean)); `fullCursorReplay_to_checkedArtifact`, `fullCursorReplay_to_checkedArtifact_on` ([`StrictElfDischargeCursor.lean`](LeanSVM/Compiler/StrictElfDischargeCursor.lean)); `validated_cursorScratch_refines_machine_obs` ([`CertifiedEndToEnd.lean`](LeanSVM/Compiler/CertifiedEndToEnd.lean)). Downstream example: Percolator's `certified_insuranceModule_withdraw_sound` (via `CheckedArtifact` + `StrictElfDischarge*`). | Composition theorems proved **once** universally; instantiated **per program** against the handler's concrete `CheckedArtifact` (e.g. `CheckedCounter`, `witness_cursor_strict_discharge`, or downstream protocol handlers). |
+
+*(Note: `CheckedArtifact` binds exact byte equality `a.elfBytes = art.result.elfBytes` alongside `sha256Hex` — hash equality is never used to deduce byte equality, so the chain needs no cryptographic collision-resistance assumption.)*
+
+### 2. Reproducible Build & Mainnet Byte-for-Byte Comparison
+
+Certified compilation is pure and timestamp-free (`compileEntrypoint_deterministic` in [`LeanSVM/Compiler/CertifyBase.lean`](LeanSVM/Compiler/CertifyBase.lean)). To rebuild byte-identical ELFs from a pinned commit and verify them against an on-chain Solana program:
+
+```bash
+# 1. Check out the pinned repository commit (toolchain pinned in lean-toolchain & lake-manifest.json)
+git checkout <PINNED_COMMIT>
+cat lean-toolchain          # leanprover/lean4:v4.36.0
+
+# 2. Build the compiler and check all Lean proofs & hygiene gates
+lake build
+lake build LeanSVM.Verify.HygieneCheck
+
+# 3. Rebuild the certified ELF deterministically (--certify skips unverified whole-pass peephole)
+lake exe lean-svm build <Module.Name> <Module.Name.entrypoint> -o build/program.cert.so --certify
+
+# Optional: verify the built ELF against a fresh certified compile & certificate checks
+lake exe lean-svm certify <Module.Name> <Module.Name.entrypoint> --check-frame-layout build/program.cert.so
+
+# 4. Dump the deployed program from Solana mainnet and compare byte-for-byte
+solana program dump <PROGRAM_ID> mainnet.so
+sha256sum build/program.cert.so mainnet.so
+cmp -s build/program.cert.so mainnet.so && echo "EXACT BYTE-FOR-BYTE MATCH"
+```
+
+When `cmp -s` succeeds, `mainnet.so` is byte-for-byte identical to `art.result.elfBytes` in the program's `CheckedArtifact` (and matches its pinned `size_eq` and `digest_eq` SHA-256 hex digest).
+
+### 3. The Trusted Base
+
+Everything outside the Lean proofs above reduces to three explicit items:
+
+1. **Lean 4 kernel & allowed axioms:** the Lean 4 trusted kernel (`lean-toolchain` = `leanprover/lean4:v4.36.0`) and strictly the three standard axioms `[propext, Classical.choice, Quot.sound]` — with `0 sorry`, `0 bv_decide`, `0 native_decide`, `0 Lean.ofReduceBool`, `0 Lean.trustCompiler`, and `0` custom axioms, audited automatically via `LeanSVM.Verify.Hygiene.auditNamespace` ([`LeanSVM/Verify/Hygiene.lean`](LeanSVM/Verify/Hygiene.lean)) and `LeanSVM.Verify.HygieneCheck`.
+2. **sBPF / runtime semantics model:** the formal machine and host models (`V3Machine` / `RawSbpfStep`, `ProgramMachine`, `SvmState`, `SolanaM`, and the hand-written SPL Token / Token-2022 / System Program CPI handlers in [`LeanSVM/Runtime.lean`](LeanSVM/Runtime.lean) and [`LeanSVM/Verify/Token2022Cpi.lean`](LeanSVM/Verify/Token2022Cpi.lean), `#109`).
+3. **Solana sBPF v3 loader rule (`LoaderAgreement`):** the assumption (parameterized explicitly as `LoaderAgreement` in [`LeanSVM/Compiler/CertifiedAdmissibility.lean`](LeanSVM/Compiler/CertifiedAdmissibility.lean), not an axiom) that loading a valid strict sBPF v3 ELF maps its `.text` section as the executable instruction stream starting at `e_entry = 0x100000000`, places any nonempty `.rodata` pool at `elfRodataBase` (virtual address `8`), and honors the verified ELF program/section header constraints.
+
+#### Differential Validation & Known Divergences
+
+The runtime semantics model and loader rule are validated by the repository's differential and negative/fault test suites:
+- **`./scripts/build-and-test.sh` & [`svm-runner/`](svm-runner/):** compiles example and regression programs, checks deterministic `.so` reproducibility (`cmp -s` / `sha256sum`), and executes both happy-path and rejection/fault transactions on real **LiteSVM `0.18.2` / Agave `4.x` (sBPF v3)**.
+- **`./scripts/check-replay.sh`:** exercises end-to-end replay certification on both positive runs (Counter, stack allocation, rent/clock sysvars, helper walks, dynamic account offsets) and negative/fault cases (overflow, truncated input, altered ELF bytes, insufficient step fuel, mismatched helper/walk checks).
+
+| Known Divergence | Model Behavior vs. Mainnet Agave / sBPF v3 | Direction & Mitigation |
+|---|---|---|
+| **Out-of-bounds raw account/slot reads (`percolator-lean#235`)** | `rawLoadU64` ([`LeanSVM/Runtime.lean`](LeanSVM/Runtime.lean)) and `slotByte` return `0` when reading past an account's `data_len` (uninitialized/total memory map), whereas mainnet Agave (SIMD-0460) faults on out-of-bounds / unmapped memory accesses. | **"Model allows more"** on unguarded raw loads. Mitigated in verified handlers by proving query/read bounds via `Query.*.Bounded` (`CpiUpdate2.Bounded` in [`QueryCpiUpdate.lean`](LeanSVM/Verify/QueryCpiUpdate.lean), `QueryClose.Bounded` in [`QueryClose.lean`](LeanSVM/Verify/QueryClose.lean), `QueryMultiUpdate.Bounded` in [`QueryMultiUpdate.lean`](LeanSVM/Verify/QueryMultiUpdate.lean); see negative contrast `unguarded_not_bounded` in [`QueryCpiUpdateWitness.lean`](LeanSVM/Verify/QueryCpiUpdateWitness.lean)). |
+| **Hand-written SPL Token / Token-2022 CPI models (`#109`)** | `defaultCpiHandler` ([`Runtime.lean`](LeanSVM/Runtime.lean)) and `token2022CpiHandler` ([`Token2022Cpi.lean`](LeanSVM/Verify/Token2022Cpi.lean)) are hand-written Lean specifications rather than proofs derived from the deployed mainnet SPL bytecode; Token-2022 extensions (`TransferFee`, `TransferHook`, confidential transfers) and SPL multisig are not modeled. | Covered by differential LiteSVM tests (`Examples/Amm`, `Lending`, `DutchAuction`, `BondingCurve`); handlers pin canonical program IDs (`checkTokenProg` / `checkTokenOr2022Prog`) and validate account owner/size/mint/state explicitly. |
+| **Ed25519 off-curve PDA check** | `cpiSignedBySeedsLoop` checks SHA-256 PDA derivation without performing full ed25519 curve decompression. | Matches standard PDA derivation for valid off-curve bumps; bump validity is checked on LiteSVM in differential tests. |
+
+---
+
 ## Formal Proofs, Axiom Footprint & Trust Boundaries
 
 ### Axiom Footprint (`Lean.collectAxioms` Exhaustive Audit)
