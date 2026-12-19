@@ -246,19 +246,23 @@ private def computeWalkCleanBlocks (acc : AccessFn) (cert : SpillProgCert) (u : 
     (fc : SpillFuncCert) (f : Func) : List BlockId :=
   if !cert.useAccWalk || !(u == 0 || fc.summary.entryClean) then []
   else
-    let allIds := f.blocks.toList.map (·.id)
-    (List.range f.blocks.size).foldl (fun clean _ =>
-      f.blocks.toList.foldl (fun cur b =>
-        let ok := if b.id ∈ cur then
-            match lookupKey fc.blocks b.id with
-            | some e =>
-              match runSpillStmtsWith acc cert u spLo spHi f.stackAllocBytes
-                  (e, blockWritten fc b.id, true) b.stmts.toList with
-              | some (_, _, true) => true
-              | _ => false
-            | none => false
-          else false
-        if ok then cur else cur.filter (fun id => !(id ∈ termTargets b.term))) clean) allIds
+    let selfClean : List BlockId :=
+      f.blocks.toList.filterMap fun b =>
+        match lookupKey fc.blocks b.id with
+        | some e =>
+          match runSpillStmtsWith acc cert u spLo spHi f.stackAllocBytes
+              (e, blockWritten fc b.id, true) b.stmts.toList with
+          | some (_, _, true) => some b.id
+          | _ => none
+        | none => none
+    let rec go : Nat → List BlockId → List BlockId
+      | 0, cur => cur
+      | fuel + 1, cur =>
+        let next := f.blocks.toList.foldl (fun s b =>
+          if b.id ∈ s && b.id ∈ selfClean then s
+          else s.filter (fun id => !(id ∈ termTargets b.term))) cur
+        if next.length == cur.length then next else go fuel next
+    go f.blocks.size (f.blocks.toList.map (·.id))
 private def checkSpillBlockWith (acc : AccessFn) (cert : SpillProgCert) (u : Nat) (spLo spHi : Int)
     (cleanSet : List BlockId) (fc : SpillFuncCert) (stackAllocBytes : Nat) (blocks : Array Block)
     (b : Block) : Bool :=
@@ -2605,7 +2609,23 @@ private theorem spillAccessOkFrameRel_bounds {spLo spHi sp frameLo : Int}
   · obtain ⟨kind, off, hv⟩ := hWO
     cases walk? with
     | none =>
-      simp only [ValModelsOpt, SpillVal.Models, hv] at hMod
+      have hP : p = .accWalkOff kind off := by
+        cases p
+        all_goals simp_all [spillAddr]
+      subst hP
+      simp only [spillAccessOkFrameRel, spillAddr, decide_eq_true_eq] at hOk
+      cases kind with
+      | accRead rem =>
+        simp only [ValModelsOpt, SpillVal.Models, spillAddr] at hMod
+        simp only [WalkKind.maxOff] at hOk
+        intro j hj
+        have hAdd : (w + UInt64.ofNat j).toNat = w.toNat + j := by
+          rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega)]
+          exact Nat.mod_eq_of_lt (by omega)
+        have _ : STACK_MEM_LO.toNat = 0x200000000 := rfl
+        have _ : STACK_MEM_HI.toNat = 0x300000000 := rfl
+        exact ⟨by omega, Or.inl (by omega)⟩
+      | _ => simp only [ValModelsOpt, SpillVal.Models, spillAddr] at hMod
     | some ws =>
       have hP : p = .accWalkOff kind off := by
         cases p

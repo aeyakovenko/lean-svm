@@ -15,36 +15,61 @@ private def walkKindJoin (k1 k2 : WalkKind) : Option WalkKind :=
     | .ixSpan r1, .ixSpan r2 => some (.ixSpan (min r1 r2))
     | .atEnd, _ | _, .atEnd | .atEndIx _, _ | _, .atEndIx _
     | .fixed _ _, _ | _, .fixed _ _ | .ixSpan _, _ | _, .ixSpan _
-    | .progId, _ | _, .progId => none
+    | .progId, _ | _, .progId | .accRead _, _ | _, .accRead _ => none
     | .nonDup, .dup | .dup, .nonDup | .inBounds, .nonDup
     | .nonDup, .inBounds | .inBounds, .dup | .dup, .inBounds => some .inBounds
     | _, _ => some .any
 
+private def accReadRem : SpillVal → Option Nat
+  | .accWalk false kind => some kind.maxOff.toNat
+  | .accWalkOff kind off =>
+      if 0 ≤ off && off < kind.maxOff then some (kind.maxOff - off).toNat else none
+  | v => match spillAddr v with
+      | .inputPtr l h =>
+          if 0 ≤ l && l ≤ h && 0x400000000 + h < 0xFFFFFFFF00000000 then
+            some (min 1048576 (0xFFFFFFFF00000000 - (0x400000000 + h)).toNat)
+          else none
+      | _ => none
+
+private def accReadJoin (a b : SpillVal) (widen : Bool := false) : SpillVal :=
+  match accReadRem a, accReadRem b with
+  | some r1, some r2 =>
+      let r := min r1 r2
+      if 0 < r && (!widen || r1 ≤ r2) then .accWalk false (.accRead r) else .unknown
+  | _, _ => .unknown
+
 private def synthValJoin (a b : SpillVal) (widen : Bool := false) : SpillVal :=
   if a == .bot then b else if b == .bot || a == b then a else
-  match a, b with
-  | .accWalk false k1, .accWalk false k2 => (walkKindJoin k1 k2).map (.accWalk false) |>.getD .unknown
-  | .accWalkOff k1 o1, .accWalkOff k2 o2 =>
-      if o1 == o2 then
-        (walkKindJoin k1 k2).bind (fun k => if o1 < k.maxOff then some (.accWalkOff k o1) else none) |>.getD .unknown
-      else .unknown
-  | .accCountGe m1, .accCountGe m2 => .accCountGe (min m1 m2)
-  | .accCountGe _, .accCount | .accCount, .accCountGe _ => .accCount
-  | .accIdx d1 false b1, .accIdx d2 false b2 => if d1 == d2 then .accIdx d1 false (b1 && b2) else .unknown
-  | .ixBound b1 s1 l1 h1, .ixBound b2 s2 l2 h2 =>
-      let lo := if widen && l2 < l1 then 0 else min l1 l2
-      let hi := if widen && h1 < h2 then 2 ^ 64 - 1 else max h1 h2
-      if 0 ≤ lo && lo ≤ hi then .ixBound (min b1 b2) (min s1 s2) lo hi else .unknown
-  | .ixBound _ _ l h, .range x y | .range x y, .ixBound _ _ l h =>
-      spillValJoin (.range l h) (.range x y) widen
-  | .ixBound _ _ l h, .const c | .const c, .ixBound _ _ l h =>
-      spillValJoin (.range l h) (.const c) widen
-  | .accDupByte, .range l h | .range l h, .accDupByte
-  | .acc0 .dupByte, .range l h | .range l h, .acc0 .dupByte => .range (min 0 l) (max 255 h)
-  | .accDupByte, .const c | .const c, .accDupByte
-  | .acc0 .dupByte, .const c | .const c, .acc0 .dupByte =>
-      .range (min 0 (c.toNat : Int)) (max 255 (c.toNat : Int))
-  | _, _ => spillValJoin a b widen
+  let base := match a, b with
+    | .accWalk false (.accRead r1), .accWalk false (.accRead r2) =>
+        if widen && r2 < r1 then .unknown else .accWalk false (.accRead (min r1 r2))
+    | .accWalk false k1, .accWalk false k2 => (walkKindJoin k1 k2).map (.accWalk false) |>.getD .unknown
+    | .accWalkOff (.accRead r1) o1, .accWalkOff (.accRead r2) o2 =>
+        if o1 == o2 && (!widen || r1 ≤ r2) && o1 < (min r1 r2 : Int) then
+          .accWalkOff (.accRead (min r1 r2)) o1
+        else .unknown
+    | .accWalkOff k1 o1, .accWalkOff k2 o2 =>
+        if o1 == o2 then
+          (walkKindJoin k1 k2).bind (fun k => if o1 < k.maxOff then some (.accWalkOff k o1) else none) |>.getD .unknown
+        else .unknown
+    | .accCountGe m1, .accCountGe m2 => .accCountGe (min m1 m2)
+    | .accCountGe _, .accCount | .accCount, .accCountGe _ => .accCount
+    | .accIdx d1 false b1, .accIdx d2 false b2 => if d1 == d2 then .accIdx d1 false (b1 && b2) else .unknown
+    | .ixBound b1 s1 l1 h1, .ixBound b2 s2 l2 h2 =>
+        let lo := if widen && l2 < l1 then 0 else min l1 l2
+        let hi := if widen && h1 < h2 then 2 ^ 64 - 1 else max h1 h2
+        if 0 ≤ lo && lo ≤ hi then .ixBound (min b1 b2) (min s1 s2) lo hi else .unknown
+    | .ixBound _ _ l h, .range x y | .range x y, .ixBound _ _ l h =>
+        spillValJoin (.range l h) (.range x y) widen
+    | .ixBound _ _ l h, .const c | .const c, .ixBound _ _ l h =>
+        spillValJoin (.range l h) (.const c) widen
+    | .accDupByte, .range l h | .range l h, .accDupByte
+    | .acc0 .dupByte, .range l h | .range l h, .acc0 .dupByte => .range (min 0 l) (max 255 h)
+    | .accDupByte, .const c | .const c, .accDupByte
+    | .acc0 .dupByte, .const c | .const c, .acc0 .dupByte =>
+        .range (min 0 (c.toNat : Int)) (max 255 (c.toNat : Int))
+    | _, _ => spillValJoin a b widen
+  if base == .unknown then accReadJoin a b widen else base
 
 private def isFixedInBounds (maxAcc : Nat) : SpillVal → Bool
   | .inputPtr 8 8 => 0 < maxAcc

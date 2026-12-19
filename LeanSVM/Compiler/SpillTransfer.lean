@@ -64,6 +64,10 @@ def SpillVal.le (a b : SpillVal) : Bool :=
   else match a, b with
   | .accWalk false k1, .accWalk false k2 => k1.le k2
   | .accWalkOff k1 o1, .accWalkOff k2 o2 => o1 == o2 && k1.le k2 && decide (o1 < k2.maxOff)
+  | .accWalkOff k1 o1, .accWalk false (.accRead r2) => decide (0 ≤ o1 ∧ o1 + (r2 : Int) ≤ k1.maxOff)
+  | a, .accWalk false (.accRead r2) => match spillAddr a with
+      | .inputPtr l h => decide (0 ≤ l ∧ l ≤ h ∧ 0x400000000 + h + (r2 : Int) < 2 ^ 64)
+      | _ => false
   | .accCountGe m1, .accCountGe m2 => decide (m2 ≤ m1)
   | .accCountGe _, .accCount => true
   | .accIdx d1 false b1, .accIdx d2 false b2 => d1 == d2 && (!b2 || b1)
@@ -101,24 +105,52 @@ theorem spillVal_le_sound (sp frameLo : Int) (a b : SpillVal) (w : UInt64)
     · exact trivial
     · exact hMod
   · split at hLe
-    · exfalso
-      exact hMod
-    · exfalso
-      exact hMod
-    · exfalso
-      exact hMod
-    · exfalso
-      exact hMod
-    · exfalso
-      exact hMod
-    · exfalso
-      exact hMod
-    · exfalso
-      exact hMod
-    · exfalso
-      exact hMod
-    · exfalso
-      exact hMod
+    · rename_i k1 k2 _
+      cases k1 with
+      | accRead r1 =>
+        cases k2 with
+        | accRead r2 =>
+          simp only [WalkKind.le, decide_eq_true_eq] at hLe
+          simp only [SpillVal.Models, spillAddr] at hMod ⊢
+          omega
+        | _ => simp [WalkKind.le] at hLe
+      | _ => exact False.elim hMod
+    · rename_i k1 o1 k2 o2 _
+      cases k1 with
+      | accRead r1 =>
+        cases k2 with
+        | accRead r2 =>
+          simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hLe
+          simp only [WalkKind.le, WalkKind.maxOff, decide_eq_true_eq] at hLe
+          simp only [SpillVal.Models, spillAddr] at hMod ⊢
+          rcases hMod with ⟨h0, hHi, hLo, hNW⟩
+          omega
+        | _ => simp [WalkKind.le] at hLe
+      | _ => exact False.elim hMod
+    · rename_i k1 o1 r2 _
+      cases k1 with
+      | accRead r1 =>
+        simp only [decide_eq_true_eq] at hLe
+        simp only [WalkKind.maxOff] at hLe
+        simp only [SpillVal.Models, spillAddr] at hMod ⊢
+        rcases hMod with ⟨h0, hHi, hLo, hNW⟩
+        omega
+      | _ => exact False.elim hMod
+    · unfold SpillVal.Models at hMod ⊢
+      split at hLe
+      · rename_i l h ha
+        rw [ha] at hMod
+        simp only [decide_eq_true_eq] at hLe
+        simp only [spillAddr]
+        omega
+      · exact Bool.noConfusion hLe
+    · exact False.elim hMod
+    · exact False.elim hMod
+    · exact False.elim hMod
+    · exact False.elim hMod
+    · exact False.elim hMod
+    · exact False.elim hMod
+    · exact False.elim hMod
     · unfold SpillVal.Models at hMod ⊢
       split at hLe
       all_goals try exact Bool.noConfusion hLe
@@ -144,23 +176,44 @@ private theorem isWalkIdxFree_of_isWalk_false {b : SpillVal} (h : b.isWalk = fal
     b.isWalkIdxFree = true := by
   cases b
   all_goals simp_all [SpillVal.isWalkIdxFree, SpillVal.isWalk, SpillVal.isWalkStep]
+private theorem walkKind_le_accRead {k1 : WalkKind} {r2 : Nat}
+    (h : k1.le (.accRead r2) = true) : (r2 : Int) ≤ k1.maxOff := by
+  cases k1
+  all_goals dsimp only [WalkKind.le] at h
+  all_goals simp only [decide_eq_true_eq] at h
+  all_goals simp only [WalkKind.maxOff] at h ⊢
+  all_goals omega
+private theorem accWalkOff_models_off_bounds {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
+    {kind : WalkKind} {off : Int} {w : UInt64}
+    (hMod : (SpillVal.accWalkOff kind off).ModelsWalk ws k sp frameLo w) :
+    0 ≤ off ∧ off < kind.maxOff := by
+  cases kind with
+  | atEnd => exact ⟨hMod.1, hMod.2.1⟩
+  | atEndIx m => exact ⟨hMod.2.1, hMod.2.2.1⟩
+  | fixed idx m => exact ⟨hMod.2.2.1, hMod.2.2.2.1⟩
+  | progId => exact ⟨hMod.1, hMod.2.1⟩
+  | ixSpan rem => exact ⟨hMod.1, hMod.2.1⟩
+  | accRead rem => exact ⟨hMod.1, hMod.2.1⟩
+  | any | inBounds | nonDup | dup => exact ⟨hMod.2.1, hMod.2.2.1⟩
 theorem spillVal_le_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
     (a b : SpillVal) (w : UInt64)
     (hLe : SpillVal.le a b = true) (hMod : a.ModelsWalk ws k sp frameLo w) :
     b.ModelsWalk ws k sp frameLo w := by
   by_cases ha : a.isWalk = false
-  · have hb : b.isWalk = false ∨ b = .unknown := by
+  · have hb : b.isWalk = false ∨ b = .unknown ∨ ∃ r2, b = .accWalk false (.accRead r2) := by
       unfold SpillVal.le at hLe
       split at hLe
       · rename_i hT
         simp only [Bool.or_eq_true, beq_iff_eq] at hT
         rcases hT with (rfl | rfl) | rfl
         · exact False.elim hMod
-        · exact Or.inr rfl
+        · exact Or.inr (Or.inl rfl)
         · exact Or.inl ha
       · split at hLe
         · simp [SpillVal.isWalk, SpillVal.isWalkStep] at ha
         · simp [SpillVal.isWalk, SpillVal.isWalkStep] at ha
+        · simp [SpillVal.isWalk, SpillVal.isWalkStep] at ha
+        · exact Or.inr (Or.inr ⟨_, rfl⟩)
         · simp [SpillVal.isWalk, SpillVal.isWalkStep] at ha
         · simp [SpillVal.isWalk, SpillVal.isWalkStep] at ha
         · simp [SpillVal.isWalk, SpillVal.isWalkStep] at ha
@@ -172,12 +225,13 @@ theorem spillVal_le_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
           all_goals try exact Bool.noConfusion hLe
           all_goals rename_i _ hbEq
           all_goals exact Or.inl (isWalk_false_of_spillAddr_eq hbEq rfl)
-    rcases hb with hb | rfl
-    · have haM : a.Models sp frameLo w := by
-        cases a
-        all_goals simp_all [SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.ModelsWalk]
-      exact modelsWalk_of_models hb (spillVal_le_sound sp frameLo a b w hLe haM)
+    have haM : a.Models sp frameLo w := by
+      cases a
+      all_goals simp_all [SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.ModelsWalk]
+    rcases hb with hb | rfl | ⟨r2, rfl⟩
+    · exact modelsWalk_of_models hb (spillVal_le_sound sp frameLo a b w hLe haM)
     · exact trivial
+    · exact spillVal_le_sound sp frameLo a (.accWalk false (.accRead r2)) w hLe haM
   · unfold SpillVal.le at hLe
     split at hLe
     · rename_i hT
@@ -188,84 +242,127 @@ theorem spillVal_le_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
       · exact hMod
     · split at hLe
       · rename_i k1 k2 _
-        cases k1 with
-        | atEnd =>
-          cases k2 with
-          | atEnd => exact hMod
-          | _ => simp [WalkKind.le] at hLe
-        | atEndIx m1 =>
-          cases k2 with
-          | atEnd => exact hMod.2
-          | atEndIx m2 =>
-            simp only [WalkKind.le, decide_eq_true_eq] at hLe
-            exact ⟨Nat.le_trans hLe hMod.1, hMod.2⟩
-          | _ => simp [WalkKind.le] at hLe
-        | fixed i1 m1 =>
-          cases k2 with
-          | fixed i2 m2 =>
-            simp only [WalkKind.le, decide_eq_true_eq] at hLe
-            exact ⟨hLe.1 ▸ hMod.1, Nat.le_trans hLe.2 hMod.2.1, hLe.1 ▸ hMod.2.2⟩
-          | _ => simp [WalkKind.le] at hLe
-        | progId =>
-          cases k2 with
-          | progId => exact hMod
-          | _ => simp [WalkKind.le] at hLe
-        | ixSpan r1 =>
-          cases k2 with
-          | ixSpan r2 =>
-            simp only [WalkKind.le, decide_eq_true_eq] at hLe
-            rcases hMod with ⟨bOff, hbOff, rfl⟩
-            exact ⟨bOff, by omega, rfl⟩
-          | _ => simp [WalkKind.le] at hLe
-        | any | inBounds | nonDup | dup =>
-          cases k2 with
-          | atEnd | atEndIx _ | fixed _ _ | progId | ixSpan _ => simp [WalkKind.le] at hLe
+        by_cases hAR : ∃ r2, k2 = .accRead r2
+        · rcases hAR with ⟨r2, rfl⟩
+          exact accWalk_accRead_of_kind hMod (walkKind_le_accRead hLe)
+        · cases k1 with
+          | atEnd =>
+            cases k2 with
+            | atEnd => exact hMod
+            | accRead r2 => exact absurd ⟨r2, rfl⟩ hAR
+            | _ => simp [WalkKind.le] at hLe
+          | atEndIx m1 =>
+            cases k2 with
+            | atEnd => exact hMod.2
+            | atEndIx m2 =>
+              simp only [WalkKind.le, decide_eq_true_eq] at hLe
+              exact ⟨Nat.le_trans hLe hMod.1, hMod.2⟩
+            | accRead r2 => exact absurd ⟨r2, rfl⟩ hAR
+            | _ => simp [WalkKind.le] at hLe
+          | fixed i1 m1 =>
+            cases k2 with
+            | fixed i2 m2 =>
+              simp only [WalkKind.le, decide_eq_true_eq] at hLe
+              exact ⟨hLe.1 ▸ hMod.1, Nat.le_trans hLe.2 hMod.2.1, hLe.1 ▸ hMod.2.2⟩
+            | accRead r2 => exact absurd ⟨r2, rfl⟩ hAR
+            | _ => simp [WalkKind.le] at hLe
+          | progId =>
+            cases k2 with
+            | progId => exact hMod
+            | accRead r2 => exact absurd ⟨r2, rfl⟩ hAR
+            | _ => simp [WalkKind.le] at hLe
+          | ixSpan r1 =>
+            cases k2 with
+            | ixSpan r2 =>
+              simp only [WalkKind.le, decide_eq_true_eq] at hLe
+              rcases hMod with ⟨bOff, hbOff, rfl⟩
+              exact ⟨bOff, by omega, rfl⟩
+            | accRead r2 => exact absurd ⟨r2, rfl⟩ hAR
+            | _ => simp [WalkKind.le] at hLe
+          | accRead _ =>
+            cases k2 with
+            | accRead r2 => exact absurd ⟨r2, rfl⟩ hAR
+            | _ => simp [WalkKind.le] at hLe
           | any | inBounds | nonDup | dup =>
-            exact ⟨walkKind_le_sound hLe hMod.1, hMod.2⟩
+            cases k2 with
+            | atEnd | atEndIx _ | fixed _ _ | progId | ixSpan _ => simp [WalkKind.le] at hLe
+            | accRead r2 => exact absurd ⟨r2, rfl⟩ hAR
+            | any | inBounds | nonDup | dup =>
+              exact ⟨walkKind_le_sound hLe hMod.1, hMod.2⟩
       · rename_i k1 o1 k2 o2 _
         simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hLe
         rcases hLe with ⟨⟨rfl, hK⟩, hLt⟩
-        cases k1 with
-        | atEnd =>
-          cases k2 with
-          | atEnd => exact hMod
-          | _ => simp [WalkKind.le] at hK
-        | atEndIx m1 =>
-          cases k2 with
+        by_cases hAR : ∃ r2, k2 = .accRead r2
+        · rcases hAR with ⟨r2, rfl⟩
+          have hMax := walkKind_le_accRead hK
+          have hOB := accWalkOff_models_off_bounds hMod
+          simp only [WalkKind.maxOff] at hLt
+          have hBd := accWalkOff_bounds (n := r2 - o1.toNat) (by omega) hMod ⟨hOB.1, by omega⟩
+          exact ⟨hOB.1, hLt, hBd.2, hBd.1⟩
+        · cases k1 with
           | atEnd =>
-            simp only [SpillVal.ModelsWalk] at hMod ⊢
-            simp only [WalkKind.maxOff] at hLt
-            exact ⟨hMod.2.1, hLt, hMod.2.2.2⟩
-          | atEndIx m2 =>
-            simp only [WalkKind.le, decide_eq_true_eq] at hK
-            simp only [WalkKind.maxOff] at hLt
-            exact ⟨Nat.le_trans hK hMod.1, hMod.2.1, hLt, hMod.2.2.2⟩
-          | _ => simp [WalkKind.le] at hK
-        | fixed i1 m1 =>
-          cases k2 with
-          | fixed i2 m2 =>
-            simp only [WalkKind.le, decide_eq_true_eq] at hK
-            simp only [WalkKind.maxOff] at hLt
-            rcases hK with ⟨rfl, hM⟩
-            exact ⟨hMod.1, Nat.le_trans hM hMod.2.1, hMod.2.2.1, hLt, hMod.2.2.2.2⟩
-          | _ => simp [WalkKind.le] at hK
-        | progId =>
-          cases k2 with
-          | progId => exact hMod
-          | _ => simp [WalkKind.le] at hK
-        | ixSpan r1 =>
-          cases k2 with
-          | ixSpan r2 =>
-            simp only [WalkKind.le, decide_eq_true_eq] at hK
-            simp only [WalkKind.maxOff] at hLt
-            rcases hMod with ⟨h0, hHi, tOff, hTot, rfl⟩
-            exact ⟨h0, hLt, tOff, by omega, rfl⟩
-          | _ => simp [WalkKind.le] at hK
-        | any | inBounds | nonDup | dup =>
-          cases k2 with
-          | atEnd | atEndIx _ | fixed _ _ | progId | ixSpan _ => simp [WalkKind.le] at hK
+            cases k2 with
+            | atEnd => exact hMod
+            | accRead r2 => exact absurd ⟨r2, rfl⟩ hAR
+            | _ => simp [WalkKind.le] at hK
+          | atEndIx m1 =>
+            cases k2 with
+            | atEnd =>
+              simp only [SpillVal.ModelsWalk] at hMod ⊢
+              simp only [WalkKind.maxOff] at hLt
+              exact ⟨hMod.2.1, hLt, hMod.2.2.2⟩
+            | atEndIx m2 =>
+              simp only [WalkKind.le, decide_eq_true_eq] at hK
+              simp only [WalkKind.maxOff] at hLt
+              exact ⟨Nat.le_trans hK hMod.1, hMod.2.1, hLt, hMod.2.2.2⟩
+            | accRead r2 => exact absurd ⟨r2, rfl⟩ hAR
+            | _ => simp [WalkKind.le] at hK
+          | fixed i1 m1 =>
+            cases k2 with
+            | fixed i2 m2 =>
+              simp only [WalkKind.le, decide_eq_true_eq] at hK
+              simp only [WalkKind.maxOff] at hLt
+              rcases hK with ⟨rfl, hM⟩
+              exact ⟨hMod.1, Nat.le_trans hM hMod.2.1, hMod.2.2.1, hLt, hMod.2.2.2.2⟩
+            | accRead r2 => exact absurd ⟨r2, rfl⟩ hAR
+            | _ => simp [WalkKind.le] at hK
+          | progId =>
+            cases k2 with
+            | progId => exact hMod
+            | accRead r2 => exact absurd ⟨r2, rfl⟩ hAR
+            | _ => simp [WalkKind.le] at hK
+          | ixSpan r1 =>
+            cases k2 with
+            | ixSpan r2 =>
+              simp only [WalkKind.le, decide_eq_true_eq] at hK
+              simp only [WalkKind.maxOff] at hLt
+              rcases hMod with ⟨h0, hHi, tOff, hTot, rfl⟩
+              exact ⟨h0, hLt, tOff, by omega, rfl⟩
+            | accRead r2 => exact absurd ⟨r2, rfl⟩ hAR
+            | _ => simp [WalkKind.le] at hK
+          | accRead _ =>
+            cases k2 with
+            | accRead r2 => exact absurd ⟨r2, rfl⟩ hAR
+            | _ => simp [WalkKind.le] at hK
           | any | inBounds | nonDup | dup =>
-            exact ⟨walkKind_le_sound hK hMod.1, hMod.2.1, hLt, hMod.2.2.2⟩
+            cases k2 with
+            | atEnd | atEndIx _ | fixed _ _ | progId | ixSpan _ => simp [WalkKind.le] at hK
+            | accRead r2 => exact absurd ⟨r2, rfl⟩ hAR
+            | any | inBounds | nonDup | dup =>
+              exact ⟨walkKind_le_sound hK hMod.1, hMod.2.1, hLt, hMod.2.2.2⟩
+      · rename_i k1 o1 r2 _
+        simp only [decide_eq_true_eq] at hLe
+        by_cases hr2 : 0 < r2
+        · have hBd := accWalkOff_bounds hr2 hMod hLe
+          exact ⟨hBd.2, hBd.1⟩
+        · have hOB := accWalkOff_models_off_bounds hMod
+          have hBd := accWalkOff_bounds (n := 1) (by omega) hMod ⟨hOB.1, by omega⟩
+          have hLt := w.toNat_lt
+          exact ⟨hBd.2, by omega⟩
+      · split at hLe
+        · rename_i _ _ hAddrA
+          exact absurd (isWalk_false_of_spillAddr_eq hAddrA rfl) ha
+        · exact Bool.noConfusion hLe
       · simp only [decide_eq_true_eq] at hLe
         exact ⟨Nat.le_trans hLe hMod.1, hMod.2⟩
       · exact hMod.2
@@ -381,6 +478,8 @@ private theorem spillVal_le_walkIdxFree {ws : SpillWalkSpec} {sp frameLo : Int} 
       cases k1
       all_goals cases k2
       all_goals simp_all [WalkKind.le, SpillVal.isWalkIdxFree, SpillVal.isWalk, SpillVal.isWalkStep]
+    · rfl
+    · rfl
     · rfl
     · rfl
     · simp [SpillVal.isWalkIdxFree, SpillVal.isWalk, SpillVal.isWalkStep] at hA
@@ -623,12 +722,42 @@ def spillShiftAddr (sp : Int) (p : SpillVal) (off : Int16) : SpillVal := spillSh
 theorem spillShiftAddrRange_sound (sp spLo spHi frameLo : Int) (p : SpillVal) (w : UInt64) (off : Int16)
     (hLo : spLo ≤ sp) (hHi : sp ≤ spHi) (hMod : p.Models sp frameLo w) :
     (spillShiftAddrRange spLo spHi p off).Models sp frameLo (w + signExt16 off) := by
-  dsimp only [spillShiftAddrRange]
-  unfold SpillVal.Models at hMod
-  split
-  · simp [spillAddr] at hMod
-  · simp [spillAddr] at hMod
-  · split
+  cases p with
+  | accWalk next kind =>
+    cases next with
+    | false =>
+      cases kind with
+      | accRead rem =>
+        simp only [SpillVal.Models, spillAddr] at hMod
+        dsimp only [spillShiftAddrRange]
+        split
+        · rename_i hOk
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hOk
+          simp only [WalkKind.maxOff] at hOk
+          have hSE := toNat_add_signExt16 w off (by omega) (by omega)
+          simp only [SpillVal.Models, spillAddr]
+          omega
+        · exact trivial
+      | _ => exact False.elim hMod
+    | true => exact False.elim hMod
+  | accWalkOff kind baseOff =>
+    cases kind with
+    | accRead rem =>
+      simp only [SpillVal.Models, spillAddr] at hMod
+      dsimp only [spillShiftAddrRange]
+      split
+      · rename_i hOk
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hOk
+        simp only [WalkKind.maxOff] at hOk
+        have hSE := toNat_add_signExt16 w off (by omega) (by omega)
+        simp only [SpillVal.Models, spillAddr]
+        omega
+      · exact trivial
+    | _ => exact False.elim hMod
+  | _ =>
+    dsimp only [spillShiftAddrRange]
+    unfold SpillVal.Models at hMod
+    split
     all_goals try exact trivial
     all_goals rename_i hp
     all_goals rw [hp] at hMod
@@ -651,13 +780,14 @@ private theorem spillShiftAddrRange_isWalk (spLo spHi : Int) (p : SpillVal) (off
 private theorem accWalk_add_signExt16 {ws : SpillWalkSpec} {k : Nat} {kind : WalkKind}
     {off : Int16} {n : Nat} (hn : 0 < n) (hSat : kind.Satisfies ws k)
     (h0 : 0 ≤ off.toInt) (hHi : off.toInt + (n : Int) ≤ kind.maxOff)
-    (hNotPI : kind ≠ .progId) (hNotIx : ∀ r, kind ≠ .ixSpan r) :
+    (hNotPI : kind ≠ .progId) (hNotIx : ∀ r, kind ≠ .ixSpan r) (hNotAR : ∀ r, kind ≠ .accRead r) :
     let base := accPtr ACC_MEM_LO ws.accs k
-    (base + signExt16 off).toNat + n < 2 ^ 64 ∧ 0x400000000 + 8 ≤ (base + signExt16 off).toNat ∧
+    (base + signExt16 off).toNat + n < 2 ^ 64 ∧ 0x400000000 ≤ (base + signExt16 off).toNat ∧
     base + signExt16 off = base + UInt64.ofNat off.toInt.toNat := by
   have h0Lim : (0 : Int) < kind.maxOff := by
     cases kind
     case ixSpan r => exact absurd rfl (hNotIx r)
+    case accRead r => exact absurd rfl (hNotAR r)
     all_goals simp only [WalkKind.maxOff]
     all_goals omega
   have hBd := accWalkOff_bounds (ws := ws) (k := k) (sp := 0) (frameLo := 0) (kind := kind)
@@ -679,7 +809,8 @@ private theorem accWalk_add_signExt16 {ws : SpillWalkSpec} {k : Nat} {kind : Wal
           rw [hSat.1]
           simp⟩
       · exact absurd rfl hNotPI
-      · exact absurd rfl (hNotIx _)) ⟨Int.le_refl _, by omega⟩
+      · exact absurd rfl (hNotIx _)
+      · exact absurd rfl (hNotAR _)) ⟨Int.le_refl _, by omega⟩
   have hOffNat : (off.toInt.toNat : Int) = off.toInt := Int.toNat_of_nonneg h0
   have hSE : ((accPtr ACC_MEM_LO ws.accs k + signExt16 off).toNat : Int) =
       ((accPtr ACC_MEM_LO ws.accs k).toNat : Int) + off.toInt :=
@@ -727,6 +858,12 @@ private theorem accWalkOff_add_ofNat_sound {ws : SpillWalkSpec} {k : Nat} {sp fr
     refine ⟨by omega, hHi, tOff + c, ?_, by rw [UInt64.add_assoc, UInt64.ofNat_add]⟩
     simp only [WalkKind.maxOff] at hHi
     omega
+  | accRead rem =>
+    rcases hMod with ⟨_, _, hLo, hHiW⟩
+    simp only [WalkKind.maxOff] at hHi
+    have hAdd : (w + UInt64.ofNat c).toNat = w.toNat + c := by
+      rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+    exact ⟨by omega, hHi, by omega, by omega⟩
   | any | inBounds | nonDup | dup =>
     rcases hMod with ⟨hSat, _, _, rfl⟩
     exact ⟨hSat, by omega, hHi, by rw [UInt64.add_assoc, hAddU]⟩
@@ -747,19 +884,19 @@ theorem spillShiftAddrRange_sound_walk (ws : SpillWalkSpec) (k : Nat)
           exact ⟨hOk.1, hOk.2,
             hMod.symm ▸ (accWalk_add_signExt16 (k := ws.accs.length) (kind := .atEnd)
               (by decide) rfl hOk.1 hOff1 (fun h => WalkKind.noConfusion h)
-              (fun _ h => WalkKind.noConfusion h)).2.2⟩
+              (fun _ h => WalkKind.noConfusion h) (fun _ h => WalkKind.noConfusion h)).2.2⟩
         | atEndIx m =>
           rcases hMod with ⟨hm, rfl⟩
           exact ⟨hm, hOk.1, hOk.2,
             (accWalk_add_signExt16 (k := ws.accs.length) (kind := .atEndIx m)
               (by decide) ⟨rfl, hm⟩ hOk.1 hOff1 (fun h => WalkKind.noConfusion h)
-              (fun _ h => WalkKind.noConfusion h)).2.2⟩
+              (fun _ h => WalkKind.noConfusion h) (fun _ h => WalkKind.noConfusion h)).2.2⟩
         | fixed idx m =>
           rcases hMod with ⟨hIdx, hm, rfl⟩
           exact ⟨hIdx, hm, hOk.1, hOk.2,
             (accWalk_add_signExt16 (k := idx) (kind := .fixed idx m)
               (by decide) ⟨rfl, hIdx, hm⟩ hOk.1 hOff1 (fun h => WalkKind.noConfusion h)
-              (fun _ h => WalkKind.noConfusion h)).2.2⟩
+              (fun _ h => WalkKind.noConfusion h) (fun _ h => WalkKind.noConfusion h)).2.2⟩
         | progId =>
           rcases hMod with rfl
           have hBd := accWalkOff_bounds (ws := ws) (k := k) (sp := sp) (frameLo := frameLo)
@@ -783,11 +920,18 @@ theorem spillShiftAddrRange_sound_walk (ws : SpillWalkSpec) (k : Nat)
           · simp only [WalkKind.maxOff] at hOk
             omega
           · rw [u64_add_signExt16_eq_ofNat hOk.1 (by omega), UInt64.add_assoc, UInt64.ofNat_add]
+        | accRead rem =>
+          rcases hMod with ⟨hLo, hHiW⟩
+          simp only [WalkKind.maxOff] at hOk
+          have hAdd : (w + signExt16 off).toNat = w.toNat + off.toInt.toNat := by
+            have hSE := toNat_add_signExt16 w off (by omega) (by omega)
+            omega
+          exact ⟨hOk.1, hOk.2, by omega, by omega⟩
         | any | inBounds | nonDup | dup =>
           rcases hMod with ⟨hSat, rfl⟩
           exact ⟨hSat, hOk.1, hOk.2,
             (accWalk_add_signExt16 (by decide) hSat hOk.1 hOff1 (fun h => WalkKind.noConfusion h)
-              (fun _ h => WalkKind.noConfusion h)).2.2⟩
+              (fun _ h => WalkKind.noConfusion h) (fun _ h => WalkKind.noConfusion h)).2.2⟩
       · simp only [spillShiftAddrRange, hOk, Bool.false_eq_true, ↓reduceIte]
         exact trivial
     · exact trivial
@@ -1009,7 +1153,39 @@ theorem spillBinTransfer_sound (sp frameLo : Int) (op : BinOp) (a b : SpillVal) 
       all_goals simp_all
   all_goals try exact False.elim hA
   all_goals try exact False.elim hB
-  exact spillBinTransferPure_sound sp frameLo op a b w z hA hB
+  · rename_i kind c _
+    cases kind with
+    | accRead rem =>
+      split
+      · rename_i hCond
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hCond
+        simp only [WalkKind.maxOff] at hCond
+        cases binOp_beq_eq hCond.1
+        rcases hB with rfl
+        simp only [SpillVal.Models, spillAddr] at hA ⊢
+        simp only [evalBinOp, BinOp.is32, BinOp.toAluOp, evalAlu64, Bool.false_eq_true, ↓reduceIte]
+        have hAdd : (w + z).toNat = w.toNat + z.toNat := by
+          rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+        omega
+      · exact trivial
+    | _ => exact False.elim hA
+  · rename_i kind baseOff c
+    cases kind with
+    | accRead rem =>
+      split
+      · rename_i hCond
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hCond
+        simp only [WalkKind.maxOff] at hCond
+        cases binOp_beq_eq hCond.1.1
+        rcases hB with rfl
+        simp only [SpillVal.Models, spillAddr] at hA ⊢
+        simp only [evalBinOp, BinOp.is32, BinOp.toAluOp, evalAlu64, Bool.false_eq_true, ↓reduceIte]
+        have hAdd : (w + z).toNat = w.toNat + z.toNat := by
+          rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+        omega
+      · exact trivial
+    | _ => exact False.elim hA
+  · exact spillBinTransferPure_sound sp frameLo op _ _ w z hA hB
 private theorem models_of_modelsWalk_not_walk {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
     {v : SpillVal} {w : UInt64} (hNW : v.isWalk = false) (hM : v.ModelsWalk ws k sp frameLo w) :
     v.Models sp frameLo w := by
@@ -1072,6 +1248,14 @@ private theorem accWalk_add_const_sound {ws : SpillWalkSpec} {k : Nat} {sp frame
     · simp only [WalkKind.maxOff] at hLt
       omega
     · rw [UInt64.add_assoc, UInt64.ofNat_add, UInt64.ofNat_toNat]
+  | accRead rem =>
+    rcases hA with ⟨hLo, hHiW⟩
+    simp only [WalkKind.maxOff] at hLt
+    have hAdd : (w + z).toNat = w.toNat + z.toNat := by
+      rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+    exact ⟨Int.natCast_nonneg _, hLt, by omega, by
+      rw [Int.toNat_natCast, hAdd]
+      omega⟩
   | any | inBounds | nonDup | dup =>
     rcases hA with ⟨hSat, rfl⟩
     exact ⟨hSat, Int.natCast_nonneg _, hLt, by rw [Int.toNat_natCast, UInt64.ofNat_toNat]⟩
@@ -2381,6 +2565,7 @@ theorem spillTransferRange_sound_walk (sp spLo spHi frameLo : Int) (stackAllocBy
             have hAcc := accWalk_add_signExt16 (ws := ws) (k := k) (kind := .nonDup)
               (off := 80) (n := 8) (by decide) ⟨hkLt, hNd⟩ (by decide) (by decide)
               (fun h => WalkKind.noConfusion h) (fun _ h => WalkKind.noConfusion h)
+              (fun _ h => WalkKind.noConfusion h)
             have hDL : UInt64.ofNat (80 : Int16).toInt.toNat = ABI.accDataLenOffset := rfl
             have hAddr : st.vregs base + signExt16 80 =
                 accPtr ACC_MEM_LO ws.accs k + ABI.accDataLenOffset := by
@@ -4540,6 +4725,7 @@ theorem spillCall_sound (callerSp calleeSpInt frameLo : Int) (callerEnv postEnv 
     cases v
     all_goals simp only [rebaseSpillVal, SpillVal.Models, spillAddr] at hM ⊢
     all_goals try exact hM
+    all_goals try exact trivial
     omega
   have hLe : (callEntryEnv callerEnv summary.calleeParams args (callerSp - calleeSpInt) false).le
       summary.calleeEntry = true := by
@@ -4570,6 +4756,7 @@ theorem spillReturn_sound (callerSp calleeSpInt calleeFrameLo frameLo : Int)
       · simp only [SpillVal.Models, spillAddr]
     all_goals simp only [rebaseReturnVal, SpillVal.Models, spillAddr]
     all_goals try exact hRet
+    all_goals try exact trivial
   cases dst? with
   | none => exact hCaller
   | some d => exact spillEnvModels_set callerSp frameLo callerEnv (callerSt.setMem retMem) d _ retVal hCaller hSan
@@ -4588,6 +4775,14 @@ private theorem modelsWalk_sp_indep {ws : SpillWalkSpec} {k : Nat} {sp1 sp2 fram
     {v : SpillVal} {w : UInt64} (hW : v.isWalk = true)
     (h : v.ModelsWalk ws k sp1 frameLo1 w) : v.ModelsWalk ws k sp2 frameLo2 w := by
   cases v
+  case accWalk next kind =>
+    cases next
+    · cases kind
+      all_goals exact h
+    · exact h
+  case accWalkOff kind off =>
+    cases kind
+    all_goals exact h
   all_goals try exact Bool.noConfusion hW
   all_goals exact h
 private theorem rebaseStackSlots_sound {ws : SpillWalkSpec} {callerSp calleeSpInt frameLo : Int}

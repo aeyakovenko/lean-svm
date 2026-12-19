@@ -41,7 +41,7 @@ def checkCallGraph (prog : Program) : Option String := Id.run do
 private def spillRequire (o : Option α) (e : String) : Except String α := o.elim (.error e) .ok
 inductive WalkKind where
   | any | inBounds | nonDup | dup | atEnd | atEndIx (minIx : Nat) | fixed (idx minIx : Nat)
-  | progId | ixSpan (rem : Nat)
+  | progId | ixSpan (rem : Nat) | accRead (rem : Nat)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 
 def WalkKind.maxOff : WalkKind → Int
@@ -49,7 +49,7 @@ def WalkKind.maxOff : WalkKind → Int
   | .atEnd => 40
   | .atEndIx m | .fixed _ m => 40 + (m : Int)
   | .progId => 32
-  | .ixSpan rem => (rem : Int)
+  | .ixSpan rem | .accRead rem => (rem : Int)
   | _ => 8
 
 inductive Acc0Val where
