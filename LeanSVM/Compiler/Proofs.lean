@@ -1972,7 +1972,10 @@ theorem emitStmt_cmp_sound (f : Func) (alloc : AllocResult) (op : CmpOp)
       execProg (emitStmt f alloc (.cmp op dst lhs rhs) cmpCounter #[]).1 20 0 st =
       execStraight post.toList (st2.setReg targetReg expected) := by
     have hEmitEq : (emitStmt f alloc (.cmp op dst lhs rhs) cmpCounter #[]).1 = (o1 ++ o20) ++ (body ++ post) := by
-      unfold emitStmt; dsimp only; rw [ho2_eq]; exact hFullEq
+      unfold emitStmt emitStmtWith
+      dsimp only
+      rw [ho2_eq]
+      exact hFullEq
     rw [hEmitEq, execProg_straight_prefix (o1 ++ o20) (body ++ post) 20 st hPreStraight hBodyLbls (by omega)]
     exact hExecBodyPost
   have hStore := storeVReg_sound alloc dst targetReg (st2.setReg targetReg expected) hDstNotImm hDstNotR10
@@ -2071,7 +2074,8 @@ theorem emitStmt_binOp_sound (f : Func) (alloc : AllocResult) (op : BinOp)
           rw [hfix]; cases execStraight acc.toList st0; simp [MachState.setReg]
           funext r'; by_cases hr : r' = d <;> simp [hr]
         exact hsr
-  unfold emitStmt; dsimp only
+  unfold emitStmt emitStmtWith
+  dsimp only
   let lhsScratch : Reg :=
     match getLoc alloc dst with
     | .reg dr => if getLoc alloc rhs != .reg dr then dr else Reg.r0
@@ -2634,7 +2638,7 @@ theorem emitStmt_binImm_sound (f : Func) (alloc : AllocResult) (op : BinOp)
   | imm val => exact absurd hdst (hDstNotImm val)
   | reg dr =>
     have hdr10 : dr ≠ Reg.r10 := fun h => hDstNotR10 (hdst.trans (congrArg Loc.reg h))
-    simp only [emitStmt, hdst]
+    simp only [emitStmt, emitStmtWith, hdst]
     have hL := loadVReg_sound alloc lhs dr st
     rcases hp : loadVReg alloc lhs dr #[] with ⟨lr, o1⟩
     rw [hp] at hL; dsimp only at hL
@@ -2677,7 +2681,7 @@ theorem emitStmt_binImm_sound (f : Func) (alloc : AllocResult) (op : BinOp)
       simp only [readLoc, setReg_mem, setReg_ne _ dr Reg.r10 _ hdr10.symm,
         ho2_regs Reg.r10 hdr10.symm, ho2_mem]
   | stack off =>
-    simp only [emitStmt, hdst]
+    simp only [emitStmt, emitStmtWith, hdst]
     have hL := loadVReg_sound alloc lhs Reg.r0 st
     rcases hp : loadVReg alloc lhs Reg.r0 #[] with ⟨lr, o1⟩
     rw [hp] at hL; dsimp only at hL
@@ -2747,7 +2751,8 @@ theorem emitStmt_constImm_sound (f : Func) (alloc : AllocResult) (dst : VReg) (v
     (∀ r', r' ≠ Reg.r0 → Loc.reg r' ≠ getLoc alloc dst → st'.regs r' = st.regs r') ∧
     (∀ o, (∀ off, getLoc alloc dst = .stack off → Int.natAbs (o.toInt - off.toInt) ≥ 8) →
       readLoc st' (.stack o) = readLoc st (.stack o)) := by
-  unfold emitStmt; dsimp only
+  unfold emitStmt emitStmtWith
+  dsimp only
   cases hdst : getLoc alloc dst with
   | imm v => exact absurd hdst (hDstNotImm v)
   | reg dr =>
@@ -2786,7 +2791,7 @@ theorem emitStmt_mov_sound (f : Func) (alloc : AllocResult) (dst src : VReg)
   | imm v => exact absurd hdst (hDstNotImm v)
   | reg dr =>
     have hdr10 : dr ≠ Reg.r10 := fun h => hDstNotR10 (hdst.trans (congrArg Loc.reg h))
-    simp only [emitStmt, hdst]
+    simp only [emitStmt, emitStmtWith, hdst]
     have hL := loadVReg_sound alloc src dr st
     rcases hp : loadVReg alloc src dr #[] with ⟨sr, o1⟩
     rw [hp] at hL; dsimp only at hL
@@ -2815,7 +2820,7 @@ theorem emitStmt_mov_sound (f : Func) (alloc : AllocResult) (dst src : VReg)
         simp only [readLoc, setReg_mem, setReg_ne _ dr Reg.r10 _ hdr10.symm,
           hL.2.1 Reg.r10 hdr10.symm, hL.2.2.1]
   | stack off =>
-    simp only [emitStmt, hdst]
+    simp only [emitStmt, emitStmtWith, hdst]
     have hL := loadVReg_sound alloc src Reg.r0 st
     rcases hp : loadVReg alloc src Reg.r0 #[] with ⟨sr, o1⟩
     rw [hp] at hL; dsimp only at hL
@@ -2850,7 +2855,7 @@ theorem emitStmt_neg64_sound (f : Func) (alloc : AllocResult) (dst src : VReg)
   | imm v => exact absurd hdst (hDstNotImm v)
   | reg dr =>
     have hdr10 : dr ≠ Reg.r10 := fun h => hDstNotR10 (hdst.trans (congrArg Loc.reg h))
-    simp only [emitStmt, hdst]
+    simp only [emitStmt, emitStmtWith, hdst]
     have hL := loadVReg_sound alloc src dr st
     rcases hp : loadVReg alloc src dr #[] with ⟨sr, o1⟩
     rw [hp] at hL; dsimp only at hL
@@ -2888,7 +2893,7 @@ theorem emitStmt_neg64_sound (f : Func) (alloc : AllocResult) (dst src : VReg)
       simp only [readLoc, setReg_mem, setReg_ne _ dr Reg.r10 _ hdr10.symm,
         ho2_regs Reg.r10 hdr10.symm, ho2_mem]
   | stack off =>
-    simp only [emitStmt, hdst]
+    simp only [emitStmt, emitStmtWith, hdst]
     have hL := loadVReg_sound alloc src Reg.r0 st
     rcases hp : loadVReg alloc src Reg.r0 #[] with ⟨sr, o1⟩
     rw [hp] at hL; dsimp only at hL
@@ -2948,7 +2953,7 @@ theorem emitStmt_load_sound (f : Func) (alloc : AllocResult) (sz : MemSize)
   | imm v => exact absurd hdst (hDstNotImm v)
   | reg dr =>
     have hdr10 : dr ≠ Reg.r10 := fun h => hDstNotR10 (hdst.trans (congrArg Loc.reg h))
-    simp only [emitStmt, hdst]
+    simp only [emitStmt, emitStmtWith, hdst]
     have hL := loadVReg_sound alloc base dr st
     rcases hp : loadVReg alloc base dr #[] with ⟨br, o1⟩
     rw [hp] at hL; dsimp only at hL
@@ -2968,7 +2973,7 @@ theorem emitStmt_load_sound (f : Func) (alloc : AllocResult) (sz : MemSize)
       rw [setReg_ne _ dr r' _ hne]; exact hL.2.1 r' hne
     · simp only [setReg_ne _ dr Reg.r10 _ hdr10.symm, hL.2.1 Reg.r10 hdr10.symm]
   | stack soff =>
-    simp only [emitStmt, hdst]
+    simp only [emitStmt, emitStmtWith, hdst]
     have hL := loadVReg_sound alloc base Reg.r0 st
     rcases hp : loadVReg alloc base Reg.r0 #[] with ⟨br, o1⟩
     rw [hp] at hL; dsimp only at hL
@@ -2998,7 +3003,8 @@ theorem emitStmt_store_sound (f : Func) (alloc : AllocResult) (sz : MemSize)
     (∀ r', r' ≠ Reg.r0 →
       (match getLoc alloc val with | .reg _ => True | _ => r' ≠ Reg.r5) →
       st'.regs r' = st.regs r') := by
-  unfold emitStmt; dsimp only
+  unfold emitStmt emitStmtWith
+  dsimp only
   have hRapp := loadVReg_append alloc val Reg.r5 (loadVReg alloc base Reg.r0 #[]).2
   let br := (loadVReg alloc base Reg.r0 #[]).1
   let o1 := (loadVReg alloc base Reg.r0 #[]).2
@@ -3065,7 +3071,8 @@ theorem emitStmt_storeImm_sound (f : Func) (alloc : AllocResult) (sz : MemSize)
     let st' := execStraight insns.toList st
     st'.mem = storeBytes st.mem (readLoc st (getLoc alloc base) + signExt16 off) sz (signExt32 imm) ∧
     (∀ r', r' ≠ Reg.r0 → st'.regs r' = st.regs r') := by
-  unfold emitStmt; dsimp only
+  unfold emitStmt emitStmtWith
+  dsimp only
   have hL := loadVReg_sound alloc base Reg.r0 st
   rcases hp : loadVReg alloc base Reg.r0 #[] with ⟨br, o1⟩
   rw [hp] at hL; dsimp only at hL
@@ -3084,7 +3091,8 @@ theorem emitStmt_loadStack_sound (f : Func) (alloc : AllocResult) (sz : MemSize)
     (∀ r', r' ≠ Reg.r0 → Loc.reg r' ≠ getLoc alloc dst → st'.regs r' = st.regs r') ∧
     (∀ o, (∀ soff, getLoc alloc dst = .stack soff → Int.natAbs (o.toInt - soff.toInt) ≥ 8) →
       readLoc st' (.stack o) = readLoc st (.stack o)) := by
-  unfold emitStmt; dsimp only
+  unfold emitStmt emitStmtWith
+  dsimp only
   cases hdst : getLoc alloc dst with
   | imm v => exact absurd hdst (hDstNotImm v)
   | reg dr =>
@@ -3107,7 +3115,8 @@ theorem emitStmt_storeStack_sound (f : Func) (alloc : AllocResult) (sz : MemSize
     let st' := execStraight insns.toList st
     st'.mem = storeBytes st.mem (st.regs Reg.r10 + signExt16 off) sz (readLoc st (getLoc alloc val)) ∧
     (∀ r', r' ≠ Reg.r0 → st'.regs r' = st.regs r') := by
-  unfold emitStmt; dsimp only
+  unfold emitStmt emitStmtWith
+  dsimp only
   have hL := loadVReg_sound alloc val Reg.r0 st
   rcases hp : loadVReg alloc val Reg.r0 #[] with ⟨vr, o1⟩
   rw [hp] at hL; dsimp only at hL
@@ -3122,7 +3131,7 @@ theorem emitStmt_storeStackImm_sound (f : Func) (alloc : AllocResult) (sz : MemS
     let st' := execStraight insns.toList st
     st'.mem = storeBytes st.mem (st.regs Reg.r10 + signExt16 off) sz (signExt32 imm) ∧
     (∀ r', st'.regs r' = st.regs r') := by
-  simp [emitStmt, execInsn]
+  simp [emitStmt, emitStmtWith, execInsn]
 
 /-- **THEOREM (`CodeGen.emitStmt .stackAddr` Soundness & Zero-Clobber)**. -/
 theorem emitStmt_stackAddr_sound (f : Func) (alloc : AllocResult)
@@ -3139,7 +3148,8 @@ theorem emitStmt_stackAddr_sound (f : Func) (alloc : AllocResult)
     have ⟨hlo, hhi⟩ := int16_toInt_bounds stackOff
     unfold signExt32 signExt16
     rw [int32_toInt_ofInt_in_range stackOff.toInt (by omega) (by omega)]
-  unfold emitStmt; dsimp only
+  unfold emitStmt emitStmtWith
+  dsimp only
   cases hdst : getLoc alloc dst with
   | imm v => exact absurd hdst (hDstNotImm v)
   | reg dr =>

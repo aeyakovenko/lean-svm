@@ -510,7 +510,7 @@ theorem emitStmt_syscall_eq (f : Func) (alloc : AllocResult) (d? : Option VReg) 
     (emitStmt f alloc (.syscall d? sym args) c #[]).1 =
       emitParallelLocMoves (callArgMoveArray alloc args.toList) Reg.r0 Reg.r5 #[]
         ++ #[.callSyscall sym] ++ (retStore alloc d?).toArray := by
-  unfold emitStmt
+  unfold emitStmt emitStmtWith
   dsimp only
   rw [movesLoop]
   generalize emitParallelLocMoves (callArgMoveArray alloc args.toList) Reg.r0 Reg.r5 #[] = X
@@ -528,7 +528,7 @@ theorem emitStmt_call_eq (f : Func) (alloc : AllocResult) (d? : Option VReg) (tg
     (emitStmt f alloc (.call d? tgt args) c #[]).1 =
       emitParallelLocMoves (callArgMoveArray alloc args.toList) Reg.r0 Reg.r5 #[]
         ++ #[.callLocal tgt] ++ (retStore alloc d?).toArray := by
-  unfold emitStmt
+  unfold emitStmt emitStmtWith
   dsimp only
   rw [movesLoop]
   generalize emitParallelLocMoves (callArgMoveArray alloc args.toList) Reg.r0 Reg.r5 #[] = X

@@ -172,25 +172,37 @@ theorem verify (safe : u.Safe) (bound : u.Bounded) (S : LocalTxSetup c ms sg ix 
       prog (dirtyData S.slots [i]) (u.Written x c.slot (S.slots.dataPtr i) S.slots.sPre) :=
   verifySlots u safe bound S.slots index (fun _ => S.nonDup _) sp time route
 
+/-- Any disabled contract rolls back a chain `Outcome`, leaving `c.accts` unchanged. -/
+theorem outcome_rollback_of_disabled {C : Contract} {pda : Pubkey → Pubkey → Prop} {s : Scope}
+    {c : Chain} {ok : Bool} {next : Pubkey → Option ChainAcct}
+    (dis : ¬ C.Enabled pda s c.acctOrEmpty) (run : C.Outcome pda s c ok next) :
+    ok = false ∧ next = c.accts := by
+  have hFalse : ok = false := Bool.eq_false_iff.mpr fun h => dis (run.1.mp h)
+  exact ⟨hFalse, by simpa [hFalse] using run.2⟩
+
+/-- When an `Except` evaluator rejects, any contract dispatching `.error` to a disabled contract is disabled. -/
+theorem disabled_of_except_err {ε α : Type} {e : Except ε α} {f : Except ε α → Contract}
+    {pda : Pubkey → Pubkey → Prop} {s : Scope} {db : AccountDb}
+    (rej : ∀ a, e ≠ .ok a) (herr : ∀ err, ¬ (f (.error err)).Enabled pda s db) :
+    ¬ (f e).Enabled pda s db := by
+  cases eq : e with
+  | error err => exact herr err
+  | ok a => exact False.elim (rej a eq)
+
 /-- When `eval` rejects, the update contract is disabled on any account database. -/
 theorem disabled_of_eval_err {pda : Pubkey → Pubkey → Prop} {s : Scope} {db : AccountDb}
     (x : Inputs ι) (slot : UInt64) (rej : ∀ fields, u.eval x slot ≠ .ok fields) :
-    ¬ (u.model x slot).Enabled pda s db := by
-  dsimp only [model]
-  cases eq : u.eval x slot with
-  | error => simp [contract, Contract.Enabled]
-  | ok fs => exact False.elim (rej fs eq)
+    ¬ (u.model x slot).Enabled pda s db :=
+  disabled_of_except_err (f := contract (x.key u.target)) rej fun _ => by simp [contract, Contract.Enabled]
 
 /-- Any query guard enforcing `x.key i ≠ x.key j` causes aliased keys to roll back with `c.accts` unchanged. -/
 theorem reject_alias {pda : Pubkey → Pubkey → Prop} {s : Scope} {ok : Bool} {next : Pubkey → Option ChainAcct}
     (x : Inputs ι) (slot : UInt64) {i j : ι}
     (disj : ∀ fields, u.eval x slot = .ok fields → x.key i ≠ x.key j) (alias : x.key i = x.key j)
     (run : (u.model x slot).Outcome pda s c ok next) :
-    ok = false ∧ next = c.accts := by
-  have dis := u.disabled_of_eval_err (pda := pda) (s := s) (db := c.acctOrEmpty) x slot
-    fun fs eq => disj fs eq alias
-  have hFalse : ok = false := Bool.eq_false_iff.mpr fun h => dis (run.1.mp h)
-  exact ⟨hFalse, by simpa [hFalse] using run.2⟩
+    ok = false ∧ next = c.accts :=
+  outcome_rollback_of_disabled
+    (u.disabled_of_eval_err (pda := pda) (s := s) (db := c.acctOrEmpty) x slot fun fs eq => disj fs eq alias) run
 
 /-- Aliased keys that fail an update guard roll back `executeChainTxn` leaving `c.accts` unchanged. -/
 theorem reject_alias_txn {pda : Pubkey → Pubkey → Prop} {prog : Ptr → SolanaM Unit}

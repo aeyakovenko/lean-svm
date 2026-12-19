@@ -331,7 +331,7 @@ theorem emitCmp_toList (f : Func) (alloc : AllocResult) (op : CmpOp) (d l r : VR
     (emitStmt f alloc (.cmp op d l r) c #[]).1.toList =
       o2.toList ++ cmpDiamond f c op lr rr (cmpTarget alloc d lr rr) ++
         (storeVReg alloc d (cmpTarget alloc d lr rr) #[]).toList := by
-  unfold emitStmt
+  unfold emitStmt emitStmtWith
   dsimp only
   rw [h1]
   dsimp only
@@ -501,7 +501,7 @@ theorem emitStmt_cnt (f : Func) (alloc : AllocResult) (s : Stmt) (c c' : Nat) (o
       (emitStmt f alloc s c out).2 = c := by
   cases s
   case cmp op d l r => simp [isCmpStmt] at h
-  all_goals unfold emitStmt
+  all_goals unfold emitStmt emitStmtWith
   all_goals dsimp only
   all_goals (repeat' split)
   all_goals exact ⟨rfl, rfl⟩
@@ -652,7 +652,7 @@ theorem binOp_straightOk (f : Func) (alloc : AllocResult) (op : BinOp)
     (hRhsNotR0 : getLoc alloc rhs ≠ .reg Reg.r0)
     (hDiv : DivOk op (readLoc st (getLoc alloc rhs))) :
     StraightOk (emitStmt f alloc (.binOp op dst lhs rhs) cnt #[]).1.toList st := by
-  unfold emitStmt
+  unfold emitStmt emitStmtWith
   dsimp only
   let lhsScratch : Reg :=
     match getLoc alloc dst with
@@ -1250,7 +1250,7 @@ theorem wFc_accepts_core (fc : FuncCert) (hOut : fc.outCert = [(0, [0, 1, 2])])
     checkBody, stmtOk, stmtGen, stmtKind, stmtCode, hv0, hv1, hv2, hv3, hg0, hg1, hg2, hg3,
     vregLocValid, lookupLive, Term.directUses, stmtDstValid, Stmt.usedRegs, Stmt.defReg?,
     stmtRegSafety, stmtUsesScratchR5, isNonRegLoc, locsConflict, liveBeforeStmt, isStraightIRStmt,
-    stmtImmWellFormed, emitStmt, loadVReg, emitConst64, insnTF, locWellFormed]
+    stmtImmWellFormed, emitStmt, emitStmtWith, loadVReg, emitConst64, insnTF, locWellFormed]
 
 
 theorem wFc_slot_core (fc : FuncCert) (hOut : fc.outCert = [(0, [0, 1, 2])])
@@ -1305,7 +1305,7 @@ theorem wCode_core (fc : FuncCert)
     (hg0 : getLoc fc.alloc 0 = .reg Reg.r6) (hg1 : getLoc fc.alloc 1 = .stack (-8))
     (hg2 : getLoc fc.alloc 2 = .reg Reg.r8) (hg3 : getLoc fc.alloc 3 = .reg Reg.r7) :
     blockCode fc wBlk 0 = wCodeL fc.func.labelPrefix := by
-  simp (config := {decide := true}) [blockCode, wBlk, stmtsCode, stmtCode, emitStmt, loadVReg,
+  simp (config := {decide := true}) [blockCode, wBlk, stmtsCode, stmtCode, emitStmt, emitStmtWith, loadVReg,
     storeVReg, emitConst64, hg0, hg1, hg2, hg3, wCodeL, BinOp.maskShiftImm, fitsInt32, BinOp.toAluOp]
 
 
@@ -1345,7 +1345,7 @@ theorem wLive_core (fc : FuncCert) (hOut : fc.outCert = [(0, [0, 1, 2])])
     checkBody, stmtOk, stmtGen, stmtKind, stmtCode, hv0, hv1, hv2, hv3, hg0, hg1, hg2, hg3,
     vregLocValid, lookupLive, Term.directUses, stmtDstValid, Stmt.usedRegs, Stmt.defReg?,
     stmtRegSafety, stmtUsesScratchR5, isNonRegLoc, locsConflict, liveBeforeStmt, isStraightIRStmt,
-    stmtImmWellFormed, emitStmt, loadVReg, emitConst64, insnTF, locWellFormed]
+    stmtImmWellFormed, emitStmt, emitStmtWith, loadVReg, emitConst64, insnTF, locWellFormed]
 
 def wIrF : IRState :=
   (((wIr0.setVReg 0 7).setVReg 1 10).setVReg 3 10).setVReg 2 1
@@ -1455,7 +1455,7 @@ theorem gAccept_core (op : BinOp) (hop : op = .div64 ∨ op = .div32) (fc : Func
       checkBody, stmtOk, stmtGen, stmtKind, stmtCode, hv1, hv2, hv3, hg1, hg2, hg3,
       vregLocValid, lookupLive, Term.directUses, stmtDstValid, Stmt.usedRegs, Stmt.defReg?,
       stmtRegSafety, stmtUsesScratchR5, isNonRegLoc, locsConflict, liveBeforeStmt,
-      isStraightIRStmt, stmtImmWellFormed, emitStmt, loadVReg, emitConst64, insnTF, locWellFormed,
+      isStraightIRStmt, stmtImmWellFormed, emitStmt, emitStmtWith, loadVReg, emitConst64, insnTF, locWellFormed,
       BinOp.mayTrap]
 
 /-- Machine code of `gBlk op` under the accepted allocation: `mov r7 7`, `mov r8 r7`, `div r8 r6`. -/
@@ -1468,7 +1468,7 @@ theorem gCode_core (op : BinOp) (hop : op = .div64 ∨ op = .div32) (fc : FuncCe
     (hg3 : getLoc fc.alloc 3 = .reg Reg.r8) : blockCode fc (gBlk op) 0 = gCodeL op := by
   rcases hop with rfl | rfl
   all_goals
-    simp (config := {decide := true}) [blockCode, gBlk, stmtsCode, stmtCode, emitStmt, loadVReg,
+    simp (config := {decide := true}) [blockCode, gBlk, stmtsCode, stmtCode, emitStmt, emitStmtWith, loadVReg,
       emitConst64, hg1, hg2, hg3, gCodeL, BinOp.toAluOp, fitsInt32]
 
 /-- Entry IR state: the divisor `v1 = 2`, everything else zero. -/

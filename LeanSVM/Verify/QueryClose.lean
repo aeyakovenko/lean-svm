@@ -262,11 +262,10 @@ theorem verifyNoClock (safe : u.Safe) (bound : u.Bounded) (S : LocalTxSetup c ms
 /-- When `eval` rejects, the close contract is disabled on any account database. -/
 theorem disabled_of_eval_err {pda : Pubkey → Pubkey → Prop} {s : Scope} {db : AccountDb}
     (x : Inputs ι) (slot : UInt64) (rej : ∀ fields, u.eval x slot ≠ .ok fields) :
-    ¬ (u.model x slot).Enabled pda s db := by
-  dsimp only [model]
-  cases eq : u.eval x slot with
-  | error => simp [contract, Contract.Enabled]
-  | ok fs => exact False.elim (rej fs eq)
+    ¬ (u.model x slot).Enabled pda s db :=
+  Update.disabled_of_except_err
+    (f := contract (x.key u.target) (x.key u.dest) (x.acct u.target).lamports)
+    rej fun _ => by simp [contract, Contract.Enabled]
 
 /-- Aliasing `target` and `dest` unconditionally disables the close contract. -/
 theorem disabled_of_alias {pda : Pubkey → Pubkey → Prop} {s : Scope} {db : AccountDb}
@@ -283,21 +282,18 @@ theorem disabled_of_alias {pda : Pubkey → Pubkey → Prop} {s : Scope} {db : A
 theorem reject_alias {pda : Pubkey → Pubkey → Prop} {s : Scope} {ok : Bool} {next : Pubkey → Option ChainAcct}
     (x : Inputs ι) (slot : UInt64) (alias : x.key u.target = x.key u.dest)
     (run : (u.model x slot).Outcome pda s c ok next) :
-    ok = false ∧ next = c.accts := by
-  have dis := u.disabled_of_alias (pda := pda) (s := s) (db := c.acctOrEmpty) x slot alias
-  have hFalse : ok = false := Bool.eq_false_iff.mpr fun h => dis (run.1.mp h)
-  exact ⟨hFalse, by simpa [hFalse] using run.2⟩
+    ok = false ∧ next = c.accts :=
+  Update.outcome_rollback_of_disabled
+    (u.disabled_of_alias (pda := pda) (s := s) (db := c.acctOrEmpty) x slot alias) run
 
 /-- Any close query guard enforcing `x.key i ≠ x.key j` causes aliased keys to roll back with `c.accts` unchanged. -/
 theorem reject_alias_keys {pda : Pubkey → Pubkey → Prop} {s : Scope} {ok : Bool}
     {next : Pubkey → Option ChainAcct} (x : Inputs ι) (slot : UInt64) {i j : ι}
     (disj : ∀ fields, u.eval x slot = .ok fields → x.key i ≠ x.key j) (alias : x.key i = x.key j)
     (run : (u.model x slot).Outcome pda s c ok next) :
-    ok = false ∧ next = c.accts := by
-  have dis := u.disabled_of_eval_err (pda := pda) (s := s) (db := c.acctOrEmpty) x slot
-    fun fs eq => disj fs eq alias
-  have hFalse : ok = false := Bool.eq_false_iff.mpr fun h => dis (run.1.mp h)
-  exact ⟨hFalse, by simpa [hFalse] using run.2⟩
+    ok = false ∧ next = c.accts :=
+  Update.outcome_rollback_of_disabled
+    (u.disabled_of_eval_err (pda := pda) (s := s) (db := c.acctOrEmpty) x slot fun fs eq => disj fs eq alias) run
 
 /-- Aliasing `target` and `dest` rolls back `executeChainTxn`, leaving `c.accts` unchanged. -/
 theorem reject_alias_txn {pda : Pubkey → Pubkey → Prop} {prog : Ptr → SolanaM Unit}

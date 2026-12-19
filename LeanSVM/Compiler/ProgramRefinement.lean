@@ -1580,7 +1580,8 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
     exact ⟨hBounds.2.1, hBounds.1⟩
   cases s with
   | constImm d val =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases hloc : getLoc alloc d with
     | imm _ => intro a _; rfl
     | reg dr =>
@@ -1596,7 +1597,8 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
           (by simp [emitConst64_sound]) (by simp [emitConst64_sound, setReg_ne st Reg.r0 Reg.r10 _ (by decide)])
           hLo hHi (Or.inl rfl)
   | constRodata d roOff =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases hloc : getLoc alloc d with
     | imm _ => intro a _; rfl
     | reg dr => intro a _; simp [execInsn]
@@ -1606,7 +1608,8 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
         (by simp [execInsn]) (by simp [execInsn, setReg_ne st Reg.r0 Reg.r10 _ (by decide)])
         hLo hHi (Or.inl rfl)
   | mov d src =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     have hdstP := stmtDstValid_sound base total alloc (.mov d src) d hDstV rfl
     cases hloc : getLoc alloc d with
     | imm _ =>
@@ -1628,7 +1631,8 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
       simp only [execInsn, setMem_mem, hL.2.2.1, hL.2.1 Reg.r10 (by decide)]
       exact storeBytes_spill_preserves_outside st.mem (st.regs Reg.r10) base total off _ hLo hHi
   | neg64 d src =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     have hdstP := stmtDstValid_sound base total alloc (.neg64 d src) d hDstV rfl
     cases hloc : getLoc alloc d with
     | imm _ => intro a _; rfl
@@ -1648,7 +1652,8 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
         · simp [Array.toList_push, execStraight_append, execInsn, setReg_ne _ Reg.r0 Reg.r10 _ (by decide), hR10]
         · simp [Array.toList_push, execStraight_append, execInsn, setReg_ne _ Reg.r0 Reg.r10 _ (by decide), hR10]
   | binImm op d l imm =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     have hdstP := stmtDstValid_sound base total alloc (.binImm op d l imm) d hDstV rfl
     have hEmitAlu : ∀ (dr : Reg) (eo : BinOp) (ei : Int32) (acc : Array Insn) (st0 : MachState),
         dr ≠ Reg.r10 → (execStraight acc.toList st0).mem = st0.mem →
@@ -1715,7 +1720,8 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
       have ⟨hAM, hAR⟩ := hEmitAlu Reg.r0 effPair.1 effPair.2 _ st (by decide) h2M h2R
       exact hPreThenSpill _ off st (.stx .b8 Reg.r10 Reg.r0 off) hAM hAR hLo hHi (Or.inl rfl)
   | binOp op d l r =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     have hdstP := stmtDstValid_sound base total alloc (.binOp op d l r) d hDstV rfl
     have hEmitAlu : ∀ (dr sr : Reg) (acc : Array Insn) (st0 : MachState),
         dr ≠ Reg.r10 → (execStraight acc.toList st0).mem = st0.mem →
@@ -1847,7 +1853,8 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
       have ⟨h4M, h4R⟩ := hEmitAlu Reg.r0 (loadVReg alloc r Reg.r5 (loadVReg alloc l Reg.r0 #[]).2).1 _ st (by decide) h3M h3R
       exact hPreThenSpill _ off st (.stx .b8 Reg.r10 Reg.r0 off) h4M h4R hLo hHi (Or.inl rfl)
   | load sz d b off =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     have hdstP := stmtDstValid_sound base total alloc (.load sz d b off) d hDstV rfl
     cases hloc : getLoc alloc d with
     | imm _ => intro a _; rfl
@@ -1862,7 +1869,8 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
       · simp [Array.toList_push, execStraight_append, execInsn, hM]
       · simp [Array.toList_push, execStraight_append, execInsn, setReg_ne _ Reg.r0 Reg.r10 _ (by decide), hR]
   | loadStack sz d off =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases hloc : getLoc alloc d with
     | imm _ => intro a _; rfl
     | reg _ => intro a _; simp [execInsn]
@@ -1872,7 +1880,8 @@ theorem emitStmt_nonMem_preserves_mem_outside_spill (f : Func) (alloc : AllocRes
         (by simp [execInsn]) (by simp [execInsn, setReg_ne st Reg.r0 Reg.r10 _ (by decide)])
         hLo hHi (Or.inl rfl)
   | stackAddr d off =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases hloc : getLoc alloc d with
     | imm _ => intro a _; rfl
     | reg _ => intro a _; simp [execInsn]
@@ -1948,7 +1957,7 @@ theorem emitStmt_rodataLoad_reg_sound (f : Func) (alloc : AllocResult) (sz : Mem
       loadBytes st.mem (rodataAddr st.rodataBase sz roOff (readLoc st (getLoc alloc idx))) sz ∧
     (∀ r', r' ≠ Reg.r0 → r' ≠ dr → st'.regs r' = st.regs r') ∧
     st'.mem = st.mem := by
-  simp only [emitStmt, hdst]
+  simp only [emitStmt, emitStmtWith, hdst]
   have hL := loadVReg_sound alloc idx dr st
   rcases hp : loadVReg alloc idx dr #[] with ⟨ir, o1⟩
   rw [hp] at hL
@@ -2001,7 +2010,7 @@ theorem emitStmt_rodataLoad_stack_sound (f : Func) (alloc : AllocResult) (sz : M
     (∀ r', r' ≠ Reg.r0 → r' ≠ Reg.r5 → st'.regs r' = st.regs r') ∧
     (∀ o, Int.natAbs (o.toInt - soff.toInt) ≥ 8 → readLoc st' (.stack o) = readLoc st (.stack o)) ∧
     (∃ v, st'.mem = storeBytes st.mem (st.regs Reg.r10 + signExt16 soff) .b8 v) := by
-  simp only [emitStmt, hdst]
+  simp only [emitStmt, emitStmtWith, hdst]
   have hL := loadVReg_sound alloc idx Reg.r0 st
   rcases hp : loadVReg alloc idx Reg.r0 #[] with ⟨ir, o1⟩
   rw [hp] at hL
@@ -2362,8 +2371,8 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
     · rcases hImm with ⟨v, hloc⟩
       have hv : v = val := hdstP.2.2.2.2 d val v rfl hloc; subst hv
       exact finishDef d v rfl hStep.symm rfl (by simp [hloc, readLoc])
-        (fun r' _ _ _ _ _ _ => by simp [emitStmt, hloc]) (by simp [emitStmt, hloc])
-        (fun o _ => by simp [emitStmt, hloc])
+        (fun r' _ _ _ _ _ _ => by simp [emitStmt, emitStmtWith, hloc]) (by simp [emitStmt, emitStmtWith, hloc])
+        (fun o _ => by simp [emitStmt, emitStmtWith, hloc])
     · have hNI : ∀ v, getLoc alloc d ≠ .imm v := fun v hv => hImm ⟨v, hv⟩
       have hE := emitStmt_constImm_sound f alloc d val cnt mst hNI hdstP.2.2.1
       exact finishDef d val rfl hStep.symm rfl hE.1
@@ -2378,7 +2387,8 @@ theorem evalIRStmt_refines_emitStmt_spill (f : Func) (alloc : AllocResult)
         readLoc (execStraight (emitStmt f alloc (.constRodata d off) cnt #[]).1.toList mst) (.stack o) =
           readLoc mst (.stack o) := by
       intro o hGap
-      unfold emitStmt; dsimp only
+      unfold emitStmt emitStmtWith
+      dsimp only
       cases hloc : getLoc alloc d with
       | imm v => exact absurd hloc (hNI v)
       | reg dr =>

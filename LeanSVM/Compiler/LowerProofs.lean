@@ -2905,7 +2905,8 @@ theorem emitStmt_constRodata_sound (f : Func) (alloc : AllocResult) (dst : VReg)
     st'.regs Reg.r10 = st.regs Reg.r10 ∧
     st'.rodataBase = st.rodataBase ∧
     (∀ dr, getLoc alloc dst = .reg dr → st'.mem = st.mem) := by
-  unfold emitStmt; dsimp only
+  unfold emitStmt emitStmtWith
+  dsimp only
   cases hloc : getLoc alloc dst with
   | imm v => exact absurd hloc (hDstNotImm v)
   | reg dr =>
@@ -3013,21 +3014,24 @@ private theorem emitStmt_noStore_of_nonMem (f : Func) (alloc : AllocResult) (s :
   cases s with
   | constImm d val =>
     have hns := hDstNoStack d rfl
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases hloc : getLoc alloc d with
     | reg dr => exact emitConst64_noStore dr val #[] hNil
     | stack _ => simp [isRegOrImmLoc, hloc] at hns
     | imm _ => exact hNil
   | constRodata d off =>
     have hns := hDstNoStack d rfl
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases hloc : getLoc alloc d with
     | reg dr => exact hPush #[] _ hNil rfl
     | stack _ => simp [isRegOrImmLoc, hloc] at hns
     | imm _ => exact hNil
   | mov d src =>
     have hns := hDstNoStack d rfl
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases hloc : getLoc alloc d with
     | reg dr =>
       dsimp only
@@ -3041,7 +3045,8 @@ private theorem emitStmt_noStore_of_nonMem (f : Func) (alloc : AllocResult) (s :
       exact loadVReg_noStore alloc src Reg.r0 #[] hNil
   | neg64 d src =>
     have hns := hDstNoStack d rfl
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases hloc : getLoc alloc d with
     | reg dr =>
       dsimp only
@@ -3053,7 +3058,8 @@ private theorem emitStmt_noStore_of_nonMem (f : Func) (alloc : AllocResult) (s :
     | imm _ => exact hNil
   | binImm op d l imm =>
     have hns := hDstNoStack d rfl
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases hloc : getLoc alloc d with
     | reg dr =>
       dsimp only
@@ -3085,7 +3091,8 @@ private theorem emitStmt_noStore_of_nonMem (f : Func) (alloc : AllocResult) (s :
     | imm _ => exact hNil
   | binOp op d l r =>
     have hns := hDstNoStack d rfl
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases hloc : getLoc alloc d with
     | reg dr =>
       dsimp only
@@ -3136,21 +3143,24 @@ private theorem emitStmt_noStore_of_nonMem (f : Func) (alloc : AllocResult) (s :
     | imm _ => exact hNil
   | load sz d b off =>
     have hns := hDstNoStack d rfl
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases hloc : getLoc alloc d with
     | reg dr => exact hPush _ _ (loadVReg_noStore alloc b dr #[] hNil) rfl
     | stack _ => simp [isRegOrImmLoc, hloc] at hns
     | imm _ => exact hNil
   | loadStack sz d off =>
     have hns := hDstNoStack d rfl
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases hloc : getLoc alloc d with
     | reg dr => exact hPush #[] _ hNil rfl
     | stack _ => simp [isRegOrImmLoc, hloc] at hns
     | imm _ => exact hNil
   | stackAddr d off =>
     have hns := hDstNoStack d rfl
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases hloc : getLoc alloc d with
     | reg dr => exact hPush _ _ (hPush #[] _ hNil rfl) rfl
     | stack _ => simp [isRegOrImmLoc, hloc] at hns
@@ -3208,7 +3218,8 @@ private theorem emitStmt_append_straight (f : Func) (alloc : AllocResult) (s : S
     | imm _ => exact Array.append_empty.symm
   cases s with
   | constImm d val =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases getLoc alloc d with
     | reg dr => exact ⟨hConstApp dr val acc, rfl⟩
     | stack _ =>
@@ -3217,13 +3228,15 @@ private theorem emitStmt_append_straight (f : Func) (alloc : AllocResult) (s : S
       | none => refine ⟨?_, rfl⟩; dsimp only; rw [hConstApp Reg.r0 val acc, array_push_append]
     | imm _ => exact ⟨Array.append_empty.symm, rfl⟩
   | constRodata d _ =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases getLoc alloc d with
     | reg _ => exact ⟨hPushSingle acc _, rfl⟩
     | stack _ => refine ⟨?_, rfl⟩; dsimp only; rw [hPushSingle acc _, array_push_append]; rfl
     | imm _ => exact ⟨Array.append_empty.symm, rfl⟩
   | mov d src =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases getLoc alloc d with
     | reg dr =>
       have ⟨h1, h2⟩ := hLoadApp src dr acc
@@ -3239,7 +3252,8 @@ private theorem emitStmt_append_straight (f : Func) (alloc : AllocResult) (s : S
       dsimp only
       rw [h1, h2, hStoreApp d _ (acc ++ _), hStoreApp d _ (loadVReg alloc src Reg.r0 #[]).2, Array.append_assoc]
   | neg64 d src =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases getLoc alloc d with
     | reg dr =>
       have ⟨h1, h2⟩ := hLoadApp src dr acc
@@ -3255,7 +3269,8 @@ private theorem emitStmt_append_straight (f : Func) (alloc : AllocResult) (s : S
       · rw [array_push_append, array_push_append, array_push_append]
     | imm _ => exact ⟨Array.append_empty.symm, rfl⟩
   | binImm op d l imm =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     have hAluImm : ∀ (eo : BinOp) (ei : Int32) (dr : Reg) (a b : Array Insn),
         (if op == .sub64 && imm.toInt == -2147483648 then
           ((a ++ b).push (.alu64Imm .add dr 1073741824)).push (.alu64Imm .add dr 1073741824)
@@ -3305,7 +3320,8 @@ private theorem emitStmt_append_straight (f : Func) (alloc : AllocResult) (s : S
       rw [hMov, hAluImm, array_push_append]
     | imm _ => exact ⟨Array.append_empty.symm, rfl⟩
   | binOp op d l r =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     have hAluReg : ∀ (d1 s1 : Reg) (a b : Array Insn),
         (if op.is32 then
           let acc1 := (a ++ b).push (.alu32Reg op.toAluOp d1 s1)
@@ -3390,7 +3406,8 @@ private theorem emitStmt_append_straight (f : Func) (alloc : AllocResult) (s : S
       rw [hMov, hAluReg, array_push_append]
     | imm _ => exact ⟨Array.append_empty.symm, rfl⟩
   | load _ d b _ =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases getLoc alloc d with
     | reg dr =>
       have ⟨h1, h2⟩ := hLoadApp b dr acc
@@ -3400,29 +3417,34 @@ private theorem emitStmt_append_straight (f : Func) (alloc : AllocResult) (s : S
       refine ⟨?_, rfl⟩; dsimp only; rw [h1, h2, array_push_append, array_push_append]
     | imm _ => exact ⟨Array.append_empty.symm, rfl⟩
   | store _ b _ v =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     have ⟨hb1, hb2⟩ := hLoadApp b Reg.r0 acc
     have ⟨hv1, hv2⟩ := hLoadApp v Reg.r5 (loadVReg alloc b Reg.r0 acc).2
     have ⟨hv1', hv2'⟩ := hLoadApp v Reg.r5 (loadVReg alloc b Reg.r0 #[]).2
     refine ⟨?_, rfl⟩
     rw [hb1, hv1.trans hv1'.symm, hv2, hv2', hb2, Array.append_assoc, array_push_append]
   | storeImm _ b _ _ =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     have ⟨h1, h2⟩ := hLoadApp b Reg.r0 acc
     refine ⟨?_, rfl⟩; rw [h1, h2, array_push_append]
   | loadStack _ d _ =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases getLoc alloc d with
     | reg _ => exact ⟨hPushSingle acc _, rfl⟩
     | stack _ => refine ⟨?_, rfl⟩; dsimp only; rw [hPushSingle acc _, array_push_append]; rfl
     | imm _ => exact ⟨Array.append_empty.symm, rfl⟩
   | storeStack _ _ v =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     have ⟨h1, h2⟩ := hLoadApp v Reg.r0 acc
     refine ⟨?_, rfl⟩; rw [h1, h2, array_push_append]
   | storeStackImm _ _ _ => exact ⟨hPushSingle acc _, rfl⟩
   | stackAddr d _ =>
-    unfold emitStmt; dsimp only
+    unfold emitStmt emitStmtWith
+    dsimp only
     cases getLoc alloc d with
     | reg _ => refine ⟨?_, rfl⟩; dsimp only; rw [hPushSingle acc _, array_push_append]; rfl
     | stack _ => refine ⟨?_, rfl⟩; dsimp only; rw [hPushSingle acc _, array_push_append, array_push_append]; rfl
@@ -3610,7 +3632,8 @@ theorem evalIRStmt_refines_emitStmt (f : Func) (alloc : AllocResult)
       subst hv
       refine finishDefNoR5 d v rfl hStep.symm rfl ?_ ?_
       · simp [hloc, readLoc]
-      · intro r' _ _; simp [emitStmt, hloc]
+      · intro r' _ _
+        simp [emitStmt, emitStmtWith, hloc]
     · have hNotImm : ∀ v, getLoc alloc d ≠ .imm v := fun v hv => hImm ⟨v, hv⟩
       have hE := emitStmt_constImm_sound f alloc d val cnt mst hNotImm hdstProps.2.2.1
       exact finishDefNoR5 d val rfl hStep.symm rfl hE.1 hE.2.1

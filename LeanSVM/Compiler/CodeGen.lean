@@ -152,21 +152,21 @@ def emitParallelLocMoves (moves : Array (Loc × Loc)) (cycleTmp : Reg) (memTmp :
   emitParallelLocMovesLoop (pending.size * 4 + 16) pending cycleTmp memTmp out
 
 /-- Check whether an edge's block-parameter moves are all 0-instruction no-ops. -/
-private def isNoopEdge (alloc : AllocResult) (blkMap : Std.HashMap BlockId Block)
+def isNoopEdgeWith (getL : VReg → Loc) (findBlk : BlockId → Option Block)
     (target : BlockId) (args : Array VReg) : Bool :=
-  match blkMap.get? target with
+  match findBlk target with
   | none => true
   | some tgtBlk => Id.run do
     let n := min tgtBlk.params.size args.size
     for i in [0:n] do
-      if getLoc alloc tgtBlk.params[i]! != getLoc alloc args[i]! then
+      if getL tgtBlk.params[i]! != getL args[i]! then
         return false
     return true
 
 /-- Emit block-parameter edge moves from `args` into `targetBlock.params`. -/
-private def emitEdgeMoves (alloc : AllocResult) (blkMap : Std.HashMap BlockId Block)
+def emitEdgeMovesWith (getL : VReg → Loc) (findBlk : BlockId → Option Block)
     (target : BlockId) (args : Array VReg) (out : Array Insn) : Array Insn :=
-  match blkMap.get? target with
+  match findBlk target with
   | none => out
   | some tgtBlk =>
     let n := min tgtBlk.params.size args.size
@@ -174,7 +174,7 @@ private def emitEdgeMoves (alloc : AllocResult) (blkMap : Std.HashMap BlockId Bl
     else Id.run do
       let mut moves : Array (Loc × Loc) := Array.emptyWithCapacity n
       for i in [0:n] do
-        moves := moves.push (getLoc alloc tgtBlk.params[i]!, getLoc alloc args[i]!)
+        moves := moves.push (getL tgtBlk.params[i]!, getL args[i]!)
       return emitParallelLocMoves moves Reg.r0 Reg.r5 out
 
 /-- Scale a `.rodataLoad` index held in `d` by the element width (`lsh64` by `log2 stride`). Byte
@@ -191,12 +191,17 @@ def callArgMoves (alloc : AllocResult) (args : Array VReg) : Array (Loc × Loc) 
     ms := ms.push (.reg (#[Reg.r1, Reg.r2, Reg.r3, Reg.r4, Reg.r5] : Array Reg)[i]!, getLoc alloc args[i]!)
   return ms
 
-/-- Emit sBPF instructions for a single IR statement. -/
-def emitStmt (f : Func) (alloc : AllocResult) (stmt : Stmt) (cmpCounter : Nat) (out : Array Insn) :
+/-- Parameterized sBPF instruction emitter for a single IR statement, shared by `emitStmt`
+    (HashMap-backed) and `MachineReplayFast` (association-list-backed). -/
+def emitStmtWith (f : Func) (getL : VReg → Loc)
+    (loadV : VReg → Reg → Array Insn → Reg × Array Insn)
+    (storeV : VReg → Reg → Array Insn → Array Insn)
+    (callArgs : Array VReg → Array (Loc × Loc))
+    (stmt : Stmt) (cmpCounter : Nat) (out : Array Insn) :
     Array Insn × Nat :=
   match stmt with
   | .constImm dst val =>
-    match getLoc alloc dst with
+    match getL dst with
     | .reg dr => (emitConst64 dr val out, cmpCounter)
     | .stack off =>
       match fitsInt32 val with
@@ -206,27 +211,27 @@ def emitStmt (f : Func) (alloc : AllocResult) (stmt : Stmt) (cmpCounter : Nat) (
         (o1.push (.stx .b8 Reg.r10 Reg.r0 off), cmpCounter)
     | .imm _ => (out, cmpCounter)
   | .constRodata dst roOff =>
-    match getLoc alloc dst with
+    match getL dst with
     | .reg dr => (out.push (.lddwRodata dr roOff), cmpCounter)
     | .stack off =>
       (out.push (.lddwRodata Reg.r0 roOff) |>.push (.stx .b8 Reg.r10 Reg.r0 off), cmpCounter)
     | .imm _ => (out, cmpCounter)
   | .mov dst src =>
-    match getLoc alloc dst with
+    match getL dst with
     | .reg dr =>
-      let (sr, o1) := loadVReg alloc src dr out
+      let (sr, o1) := loadV src dr out
       (if dr == sr then o1 else o1.push (.alu64Reg .mov dr sr), cmpCounter)
     | _ =>
-      let (sr, o1) := loadVReg alloc src Reg.r0 out
-      (storeVReg alloc dst sr o1, cmpCounter)
+      let (sr, o1) := loadV src Reg.r0 out
+      (storeV dst sr o1, cmpCounter)
   | .neg64 dst src =>
-    match getLoc alloc dst with
+    match getL dst with
     | .reg dr =>
-      let (sr, o1) := loadVReg alloc src dr out
+      let (sr, o1) := loadV src dr out
       let o2 := if dr == sr then o1 else o1.push (.alu64Reg .mov dr sr)
       (o2.push (.neg64 dr), cmpCounter)
     | .stack off =>
-      let (sr, o1) := loadVReg alloc src Reg.r0 out
+      let (sr, o1) := loadV src Reg.r0 out
       let o2 := if sr == Reg.r0 then o1 else o1.push (.alu64Reg .mov Reg.r0 sr)
       (o2.push (.neg64 Reg.r0) |>.push (.stx .b8 Reg.r10 Reg.r0 off), cmpCounter)
     | .imm _ => (out, cmpCounter)
@@ -249,29 +254,29 @@ def emitStmt (f : Func) (alloc : AllocResult) (stmt : Stmt) (cmpCounter : Nat) (
         let acc1 := acc.push (.alu32Imm effOp.toAluOp d effImm)
         if effOp.toAluOp.signExtendsInAlu32 then acc1.push (.alu32Reg .mov d d) else acc1
       else acc.push (.alu64Imm effOp.toAluOp d effImm)
-    match getLoc alloc dst with
+    match getL dst with
     | .reg dr =>
-      let (lr, o1) := loadVReg alloc lhs dr out
+      let (lr, o1) := loadV lhs dr out
       let o2 := if dr == lr then o1 else o1.push (.alu64Reg .mov dr lr)
       (emitAlu dr o2, cmpCounter)
     | .stack off =>
-      let (lr, o1) := loadVReg alloc lhs Reg.r0 out
+      let (lr, o1) := loadV lhs Reg.r0 out
       let o2 := if lr == Reg.r0 then o1 else o1.push (.alu64Reg .mov Reg.r0 lr)
       (emitAlu Reg.r0 o2 |>.push (.stx .b8 Reg.r10 Reg.r0 off), cmpCounter)
     | .imm _ => (out, cmpCounter)
   | .binOp op dst lhs rhs =>
     let lhsScratch : Reg :=
-      match getLoc alloc dst with
-      | .reg dr => if getLoc alloc rhs != .reg dr then dr else Reg.r0
+      match getL dst with
+      | .reg dr => if getL rhs != .reg dr then dr else Reg.r0
       | _ => Reg.r0
-    let (lr, o1) := loadVReg alloc lhs lhsScratch out
-    let (rr, o2) := loadVReg alloc rhs Reg.r5 o1
+    let (lr, o1) := loadV lhs lhsScratch out
+    let (rr, o2) := loadV rhs Reg.r5 o1
     let emitAlu (d s : Reg) (acc : Array Insn) : Array Insn :=
       if op.is32 then
         let acc1 := acc.push (.alu32Reg op.toAluOp d s)
         if op.toAluOp.signExtendsInAlu32 then acc1.push (.alu32Reg .mov d d) else acc1
       else acc.push (.alu64Reg op.toAluOp d s)
-    match getLoc alloc dst with
+    match getL dst with
     | .reg dr =>
       if dr == lr then
         (emitAlu dr rr o2, cmpCounter)
@@ -292,11 +297,11 @@ def emitStmt (f : Func) (alloc : AllocResult) (stmt : Stmt) (cmpCounter : Nat) (
       (o4.push (.stx .b8 Reg.r10 Reg.r0 off), cmpCounter)
     | .imm _ => (out, cmpCounter)
   | .cmp op dst lhs rhs =>
-    let (lr, o1) := loadVReg alloc lhs Reg.r0 out
-    let (rr, o2) := loadVReg alloc rhs Reg.r5 o1
+    let (lr, o1) := loadV lhs Reg.r0 out
+    let (rr, o2) := loadV rhs Reg.r5 o1
     let doneLbl := s!"{f.labelPrefix}_cmp_{cmpCounter}"
     let targetReg :=
-      match getLoc alloc dst with
+      match getL dst with
       | .reg dr => if dr != lr && dr != rr then dr else Reg.r0
       | .stack _ | .imm _ => Reg.r0
     let o3 :=
@@ -317,36 +322,36 @@ def emitStmt (f : Func) (alloc : AllocResult) (stmt : Stmt) (cmpCounter : Nat) (
           |>.push (.label trueLbl)
           |>.push (.alu64Imm .mov targetReg 1)
           |>.push (.label doneLbl)
-    (storeVReg alloc dst targetReg o3, cmpCounter + 1)
+    (storeV dst targetReg o3, cmpCounter + 1)
   | .load sz dst base off =>
-    match getLoc alloc dst with
+    match getL dst with
     | .reg dr =>
-      let (br, o1) := loadVReg alloc base dr out
+      let (br, o1) := loadV base dr out
       (o1.push (.ldx sz dr br off), cmpCounter)
     | .stack soff =>
-      let (br, o1) := loadVReg alloc base Reg.r0 out
+      let (br, o1) := loadV base Reg.r0 out
       (o1.push (.ldx sz Reg.r0 br off) |>.push (.stx .b8 Reg.r10 Reg.r0 soff), cmpCounter)
     | .imm _ => (out, cmpCounter)
   | .store sz base off val =>
-    let (br, o1) := loadVReg alloc base Reg.r0 out
-    let (vr, o2) := loadVReg alloc val Reg.r5 o1
+    let (br, o1) := loadV base Reg.r0 out
+    let (vr, o2) := loadV val Reg.r5 o1
     (o2.push (.stx sz br vr off), cmpCounter)
   | .storeImm sz base off imm =>
-    let (br, o1) := loadVReg alloc base Reg.r0 out
+    let (br, o1) := loadV base Reg.r0 out
     (o1.push (.stImm sz br off imm), cmpCounter)
   | .loadStack sz dst off =>
-    match getLoc alloc dst with
+    match getL dst with
     | .reg dr => (out.push (.ldx sz dr Reg.r10 off), cmpCounter)
     | .stack soff =>
       (out.push (.ldx sz Reg.r0 Reg.r10 off) |>.push (.stx .b8 Reg.r10 Reg.r0 soff), cmpCounter)
     | .imm _ => (out, cmpCounter)
   | .storeStack sz off val =>
-    let (vr, o1) := loadVReg alloc val Reg.r0 out
+    let (vr, o1) := loadV val Reg.r0 out
     (o1.push (.stx sz Reg.r10 vr off), cmpCounter)
   | .storeStackImm sz off imm =>
     (out.push (.stImm sz Reg.r10 off imm), cmpCounter)
   | .stackAddr dst stackOff =>
-    match getLoc alloc dst with
+    match getL dst with
     | .reg dr =>
       (out.push (.alu64Reg .mov dr Reg.r10) |>.push (.alu64Imm .add dr (Int32.ofInt stackOff.toInt)), cmpCounter)
     | .stack soff =>
@@ -355,44 +360,52 @@ def emitStmt (f : Func) (alloc : AllocResult) (stmt : Stmt) (cmpCounter : Nat) (
         |>.push (.stx .b8 Reg.r10 Reg.r0 soff), cmpCounter)
     | .imm _ => (out, cmpCounter)
   | .syscall dst? sym args =>
-    let o1 := emitParallelLocMoves (callArgMoves alloc args) Reg.r0 Reg.r5 out
+    let o1 := emitParallelLocMoves (callArgs args) Reg.r0 Reg.r5 out
     let o2 := o1.push (.callSyscall sym)
     let o3 :=
       match dst? with
-      | some d => storeVReg alloc d Reg.r0 o2
+      | some d => storeV d Reg.r0 o2
       | none => o2
     (o3, cmpCounter)
   | .call dst? fnLabel args =>
-    let o1 := emitParallelLocMoves (callArgMoves alloc args) Reg.r0 Reg.r5 out
+    let o1 := emitParallelLocMoves (callArgs args) Reg.r0 Reg.r5 out
     let o2 := o1.push (.callLocal fnLabel)
     let o3 :=
       match dst? with
-      | some d => storeVReg alloc d Reg.r0 o2
+      | some d => storeV d Reg.r0 o2
       | none => o2
     (o3, cmpCounter)
   | .rodataLoad sz dst idx roOff _ =>
     -- lean-svm#47: `addr = (idx <<< log2 stride) + (rodataBase + roOff)`, then one unguarded `ldx`.
     -- `Lower` dominates this statement by the `idx < nElems` branch.
-    match getLoc alloc dst with
+    match getL dst with
     | .reg dr =>
-      let (ir, o1) := loadVReg alloc idx dr out
+      let (ir, o1) := loadV idx dr out
       let o2 := if dr == ir then o1 else o1.push (.alu64Reg .mov dr ir)
       let o3 := (emitRodataScale sz dr o2).push (.lddwRodata Reg.r0 roOff)
       (o3.push (.alu64Reg .add dr Reg.r0) |>.push (.ldx sz dr dr 0), cmpCounter)
     | .stack soff =>
-      let (ir, o1) := loadVReg alloc idx Reg.r0 out
+      let (ir, o1) := loadV idx Reg.r0 out
       let o2 := if ir == Reg.r0 then o1 else o1.push (.alu64Reg .mov Reg.r0 ir)
       let o3 := (emitRodataScale sz Reg.r0 o2).push (.lddwRodata Reg.r5 roOff)
       (o3.push (.alu64Reg .add Reg.r0 Reg.r5) |>.push (.ldx sz Reg.r0 Reg.r0 0)
         |>.push (.stx .b8 Reg.r10 Reg.r0 soff), cmpCounter)
     | .imm _ => (out, cmpCounter)
 
-/-- Generate sBPF machine instructions for a single SSA `Func` given a pre-computed `AllocResult`. -/
-def generateFuncCodeWithAlloc (f : Func) (alloc : AllocResult) : Array Insn := Id.run do
-  let blocks := alloc.orderedBlocks
-  let mut blkMap : Std.HashMap BlockId Block := {}
-  for b in blocks do blkMap := blkMap.insert b.id b
+/-- Emit sBPF instructions for a single IR statement. -/
+def emitStmt (f : Func) (alloc : AllocResult) (stmt : Stmt) (cmpCounter : Nat) (out : Array Insn) :
+    Array Insn × Nat :=
+  emitStmtWith f (getLoc alloc) (loadVReg alloc) (storeVReg alloc) (callArgMoves alloc)
+    stmt cmpCounter out
 
+/-- Parameterized sBPF instruction generator for a single SSA `Func`, shared by
+    `generateFuncCodeWithAlloc` and `MachineReplayFast.generateFuncCodeL`. -/
+def generateFuncCodeWith (f : Func) (blocks : Array Block)
+    (getL : VReg → Loc)
+    (loadV : VReg → Reg → Array Insn → Reg × Array Insn)
+    (storeV : VReg → Reg → Array Insn → Array Insn)
+    (callArgs : Array VReg → Array (Loc × Loc))
+    (findBlk : BlockId → Option Block) : Array Insn := Id.run do
   let mut out : Array Insn := #[]
   let mut auxCounter : Nat := 0
 
@@ -409,29 +422,29 @@ def generateFuncCodeWithAlloc (f : Func) (alloc : AllocResult) : Array Insn := I
       let n := min f.params.size 5
       let mut pMoves : Array (Loc × Loc) := Array.emptyWithCapacity n
       for i in [0:n] do
-        pMoves := pMoves.push (getLoc alloc f.params[i]!, .reg argRegs[i]!)
+        pMoves := pMoves.push (getL f.params[i]!, .reg argRegs[i]!)
       out := emitParallelLocMoves pMoves Reg.r0 Reg.r5 out
 
     for stmt in blk.stmts do
-      let (o', c') := emitStmt f alloc stmt auxCounter out
+      let (o', c') := emitStmtWith f getL loadV storeV callArgs stmt auxCounter out
       out := o'
       auxCounter := c'
 
     match blk.term with
     | .ret v =>
-      let (vr, o1) := loadVReg alloc v Reg.r0 out
+      let (vr, o1) := loadV v Reg.r0 out
       let o2 := if vr == Reg.r0 then o1 else o1.push (.alu64Reg .mov Reg.r0 vr)
       out := o2.push .exit
     | .unreach =>
       out := out.push (.alu64Imm .mov Reg.r0 1) |>.push .exit
     | .jmp tgt args =>
-      out := emitEdgeMoves alloc blkMap tgt args out
+      out := emitEdgeMovesWith getL findBlk tgt args out
       if nextBlkId? != some tgt then
         out := out.push (.ja (blkLabel f tgt))
     | .br cond tBlk tArgs eBlk eArgs =>
-      let (cr, o1) := loadVReg alloc cond Reg.r0 out
-      let tNoop := isNoopEdge alloc blkMap tBlk tArgs
-      let eNoop := isNoopEdge alloc blkMap eBlk eArgs
+      let (cr, o1) := loadV cond Reg.r0 out
+      let tNoop := isNoopEdgeWith getL findBlk tBlk tArgs
+      let eNoop := isNoopEdgeWith getL findBlk eBlk eArgs
       if tNoop && eNoop then
         if nextBlkId? == some tBlk then
           out := o1.push (.jccImm .eq cr 0 (blkLabel f eBlk))
@@ -443,17 +456,17 @@ def generateFuncCodeWithAlloc (f : Func) (alloc : AllocResult) : Array Insn := I
         let elseEdge := s!"{f.labelPrefix}_e{auxCounter}"
         auxCounter := auxCounter + 1
         out := o1.push (.jccImm .eq cr 0 elseEdge)
-        out := emitEdgeMoves alloc blkMap tBlk tArgs out
+        out := emitEdgeMovesWith getL findBlk tBlk tArgs out
         out := out.push (.ja (blkLabel f tBlk))
         out := out.push (.label elseEdge)
-        out := emitEdgeMoves alloc blkMap eBlk eArgs out
+        out := emitEdgeMovesWith getL findBlk eBlk eArgs out
         if nextBlkId? != some eBlk then
           out := out.push (.ja (blkLabel f eBlk))
     | .brCmp op l r tBlk tArgs eBlk eArgs =>
-      let (lr, o1) := loadVReg alloc l Reg.r0 out
-      let (rr, o2) := loadVReg alloc r Reg.r5 o1
-      let tNoop := isNoopEdge alloc blkMap tBlk tArgs
-      let eNoop := isNoopEdge alloc blkMap eBlk eArgs
+      let (lr, o1) := loadV l Reg.r0 out
+      let (rr, o2) := loadV r Reg.r5 o1
+      let tNoop := isNoopEdgeWith getL findBlk tBlk tArgs
+      let eNoop := isNoopEdgeWith getL findBlk eBlk eArgs
       if tNoop && eNoop then
         if nextBlkId? == some tBlk then
           out := o2.push (.jccReg op.invert.toJmpCond lr rr (blkLabel f eBlk))
@@ -463,28 +476,28 @@ def generateFuncCodeWithAlloc (f : Func) (alloc : AllocResult) : Array Insn := I
           out := o2.push (.jccReg op.toJmpCond lr rr (blkLabel f tBlk)) |>.push (.ja (blkLabel f eBlk))
       else if tNoop && nextBlkId? != some tBlk then
         out := o2.push (.jccReg op.toJmpCond lr rr (blkLabel f tBlk))
-        out := emitEdgeMoves alloc blkMap eBlk eArgs out
+        out := emitEdgeMovesWith getL findBlk eBlk eArgs out
         if nextBlkId? != some eBlk then
           out := out.push (.ja (blkLabel f eBlk))
       else if eNoop && nextBlkId? != some eBlk then
         out := o2.push (.jccReg op.invert.toJmpCond lr rr (blkLabel f eBlk))
-        out := emitEdgeMoves alloc blkMap tBlk tArgs out
+        out := emitEdgeMovesWith getL findBlk tBlk tArgs out
         if nextBlkId? != some tBlk then
           out := out.push (.ja (blkLabel f tBlk))
       else
         let elseEdge := s!"{f.labelPrefix}_e{auxCounter}"
         auxCounter := auxCounter + 1
         out := o2.push (.jccReg op.invert.toJmpCond lr rr elseEdge)
-        out := emitEdgeMoves alloc blkMap tBlk tArgs out
+        out := emitEdgeMovesWith getL findBlk tBlk tArgs out
         out := out.push (.ja (blkLabel f tBlk))
         out := out.push (.label elseEdge)
-        out := emitEdgeMoves alloc blkMap eBlk eArgs out
+        out := emitEdgeMovesWith getL findBlk eBlk eArgs out
         if nextBlkId? != some eBlk then
           out := out.push (.ja (blkLabel f eBlk))
     | .brCmpImm op l imm tBlk tArgs eBlk eArgs =>
-      let (lr, o1) := loadVReg alloc l Reg.r0 out
-      let tNoop := isNoopEdge alloc blkMap tBlk tArgs
-      let eNoop := isNoopEdge alloc blkMap eBlk eArgs
+      let (lr, o1) := loadV l Reg.r0 out
+      let tNoop := isNoopEdgeWith getL findBlk tBlk tArgs
+      let eNoop := isNoopEdgeWith getL findBlk eBlk eArgs
       if tNoop && eNoop then
         if nextBlkId? == some tBlk then
           out := o1.push (.jccImm op.invert.toJmpCond lr imm (blkLabel f eBlk))
@@ -494,26 +507,34 @@ def generateFuncCodeWithAlloc (f : Func) (alloc : AllocResult) : Array Insn := I
           out := o1.push (.jccImm op.toJmpCond lr imm (blkLabel f tBlk)) |>.push (.ja (blkLabel f eBlk))
       else if tNoop && nextBlkId? != some tBlk then
         out := o1.push (.jccImm op.toJmpCond lr imm (blkLabel f tBlk))
-        out := emitEdgeMoves alloc blkMap eBlk eArgs out
+        out := emitEdgeMovesWith getL findBlk eBlk eArgs out
         if nextBlkId? != some eBlk then
           out := out.push (.ja (blkLabel f eBlk))
       else if eNoop && nextBlkId? != some eBlk then
         out := o1.push (.jccImm op.invert.toJmpCond lr imm (blkLabel f eBlk))
-        out := emitEdgeMoves alloc blkMap tBlk tArgs out
+        out := emitEdgeMovesWith getL findBlk tBlk tArgs out
         if nextBlkId? != some tBlk then
           out := out.push (.ja (blkLabel f tBlk))
       else
         let elseEdge := s!"{f.labelPrefix}_e{auxCounter}"
         auxCounter := auxCounter + 1
         out := o1.push (.jccImm op.invert.toJmpCond lr imm elseEdge)
-        out := emitEdgeMoves alloc blkMap tBlk tArgs out
+        out := emitEdgeMovesWith getL findBlk tBlk tArgs out
         out := out.push (.ja (blkLabel f tBlk))
         out := out.push (.label elseEdge)
-        out := emitEdgeMoves alloc blkMap eBlk eArgs out
+        out := emitEdgeMovesWith getL findBlk eBlk eArgs out
         if nextBlkId? != some eBlk then
           out := out.push (.ja (blkLabel f eBlk))
 
   return out
+
+/-- Generate sBPF machine instructions for a single SSA `Func` given a pre-computed `AllocResult`. -/
+def generateFuncCodeWithAlloc (f : Func) (alloc : AllocResult) : Array Insn := Id.run do
+  let blocks := alloc.orderedBlocks
+  let mut blkMap : Std.HashMap BlockId Block := {}
+  for b in blocks do blkMap := blkMap.insert b.id b
+  return generateFuncCodeWith f blocks (getLoc alloc) (loadVReg alloc) (storeVReg alloc)
+    (callArgMoves alloc) (fun bid => blkMap.get? bid)
 
 /-- Generate optimized sBPF machine instructions for a single SSA `Func`. -/
 def generateFuncCode (f : Func) : Array Insn × AllocResult :=
