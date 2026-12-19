@@ -44,16 +44,11 @@ def prefixIndex {ms : List TxAccMeta} (n : Nat) (hLen : n ≤ ms.length) : Fin n
   let ixPtr := after + 8
   return ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
 
-theorem memStackOr_of_mem_eq {s t : SvmState} (hMem : t.mem = s.mem) :
-    MemStackOr s t (fun _ => False) := by
-  intro x _
-  exact hMem ▸ rfl
-
 theorem memStackOr_sPreCpi {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     {ix : ByteArray} {pid : Pubkey} {k : Nat}
     (b : TxSlotBundle c ms sg ix pid k) (hCpi : VerifyCpiHandler) (sp : UInt64) :
     MemStackOr b.sPre { b.sPreCpi hCpi with stackSp := sp } (fun _ => False) :=
-  memStackOr_of_mem_eq rfl
+  Query.Update.memStackOr_of_mem_eq rfl
 
 private theorem parsePrefix_head {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
     (n : Nat) (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen) (hN : n ≤ accs.length) :
@@ -257,7 +252,7 @@ theorem prefix_query_bind_eq {α β : Type} {l : Nat} {s : SvmState}
     | .ok a => cont (Query.slotCursor b (prefixIndex n hLen)) a s :=
   cursor_query_bind_eq (parse := fun p => parsePrefixStrict n p dupErr)
     b (prefixIndex n hLen) q cont (parsePrefixStrict_valid_mem n dupErr b hLen hNd hMem)
-    hNd (memStackOr_of_mem_eq hMem) hIx hBound
+    hNd (Query.Update.memStackOr_of_mem_eq hMem) hIx hBound
 
 /-- Corollary of `prefix_query_bind_eq` for `StrictInput.Prefix n` with arbitrary `cpiHandler` and `stackSp`. -/
 theorem prefix_query_bind_eq_ofPrefix {α β : Type} {l : Nat}

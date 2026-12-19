@@ -395,7 +395,7 @@ theorem backward_ok_prefix (bound : h.toCpiUpdate2.Bounded) (b : TxSlotBundle c 
   unfold entry at hOk
   rw [bind_ok (parsePrefixStrict_valid_mem n dupErr b hLen hNd hMem)] at hOk
   exact h.backward_ok bound b.ixSlice_len_toNat
-    (fun hIx => Query.decodeSlots b (prefixIndex n hLen) hNd (fun x _ => congrFun hMem x) hIx) time hOk
+    (fun hIx => Query.decodeSlots b (prefixIndex n hLen) hNd (Query.Update.memStackOr_of_mem_eq hMem) hIx) time hOk
 private theorem entry_route_prefix (S : StrictInput.Prefix n c ms sg ix pid)
     {st : SvmState} (hMem : st.mem = S.slots.sPre.mem) (dupErr : UInt64) (hLen : n ≤ ms.length)
     (clock : SolanaM UInt64) :

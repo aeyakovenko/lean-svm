@@ -172,6 +172,10 @@ theorem verify (safe : u.Safe) (bound : u.Bounded) (S : LocalTxSetup c ms sg ix 
       prog (dirtyData S.slots [i]) (u.Written x slot (S.slots.dataPtr i) S.slots.sPre) :=
   verifySlots u safe bound S.slots index (fun _ => S.nonDup _) sp slot time route
 
+/-- Any two states with identical memory satisfy `MemStackOr` with empty write region. -/
+theorem memStackOr_of_mem_eq {s1 s2 : SvmState} (hMem : s2.mem = s1.mem) :
+    MemStackOr s1 s2 (fun _ => False) := fun x _ => congrFun hMem x
+
 /-- Any disabled contract rolls back a chain `Outcome`, leaving `c.accts` unchanged. -/
 theorem outcome_rollback_of_disabled {C : Contract} {pda : Pubkey → Pubkey → Prop} {s : Scope}
     {c : Chain} {ok : Bool} {next : Pubkey → Option ChainAcct}

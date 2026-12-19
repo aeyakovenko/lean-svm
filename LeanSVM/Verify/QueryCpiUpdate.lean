@@ -181,9 +181,6 @@ theorem CpiWriteback.of_splTokenTransferV1 {s : Scope} {a : Contract} {mid post 
   · exact Or.inr (hPost.trans (by rw [hEqS, hBytesS]))
   · exact Or.inr (hPost.trans (by rw [hEqD, hBytesD]))
   · exact Or.inr (hPost.trans ((midEnc q hq wr nd).trans (Contract.splTransfer_apply_other hNeS hNeD).symm))
-private theorem memStackOr_of_mem_eq {s1 s2 : SvmState} (hMem : s2.mem = s1.mem) :
-    MemStackOr s1 s2 (fun _ => False) := fun x _ => congrFun hMem x
-
 private theorem run_error_state (bound : u.Bounded) {bs : TxSlotBundle c ms sg ix pid ms.length}
     {index : ι → Fin ms.length} (full : ∀ q, bs.nonDup (index q) = true) {st : SvmState}
     (hMem : st.mem = bs.sPre.mem) {slot e : UInt64}
@@ -191,7 +188,7 @@ private theorem run_error_state (bound : u.Bounded) {bs : TxSlotBundle c ms sg i
     (err : u.eval (inputs c ms sg ix pid index) slot = .error e) :
     ∃ t, u.run clock (slotCursor bs index) st = .err e t :=
   u.run_error bound (x := inputs c ms sg ix pid index) (p := slotCursor bs index) bs.ixSlice_len_toNat
-    (decodeSlots (t := st) bs index full (memStackOr_of_mem_eq hMem)) time.run err
+    (decodeSlots (t := st) bs index full (Update.memStackOr_of_mem_eq hMem)) time.run err
 
 /-- On `.ok`, `u.run` writes both local batches into `mid`, hands off to `u.after`, and certifies
     `Contract.Encodes` for `u.localModel` at `mid` via `Update2.encode_words2` from any initial
@@ -207,7 +204,7 @@ theorem run_to_mid_state (safe : u.Safe) (bound : u.Bounded) (bs : TxSlotBundle 
     Contract.Encodes c ⟨pid, ms, sg⟩ ((u.localModel (inputs c ms sg ix pid index) slot).apply c.acctOrEmpty) mid := by
   obtain ⟨neKey, _, _, fit₁, _, _, fit₂⟩ := safe (inputs c ms sg ix pid index) slot v res fs₁ fs₂ ok
   have hPerf := u.performs bound (x := inputs c ms sg ix pid index) (p := slotCursor bs index)
-    bs.ixSlice_len_toNat (decodeSlots (t := st) bs index full (memStackOr_of_mem_eq hMem)) time.run
+    bs.ixSlice_len_toNat (decodeSlots (t := st) bs index full (Update.memStackOr_of_mem_eq hMem)) time.run
   rw [ok] at hPerf
   have hWMem : MemStackOr bs.sPre w (fun _ => False) := fun x hx => (time.mem x hx).trans (congrFun hMem x)
   refine ⟨hPerf.trans ((wordStores_eq ..).trans (wordStores_eq ..)), ?_⟩
