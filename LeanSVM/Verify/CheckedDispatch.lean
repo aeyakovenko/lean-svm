@@ -1,3 +1,4 @@
+import LeanSVM.Verify.CheckedDispatchPrelude
 import LeanSVM.Verify.CertifiedProgramAuto
 import LeanSVM.Verify.CheckedProgramAuto
 import LeanSVM.Compiler.StrictElfDischarge
@@ -37,13 +38,6 @@ export LeanSVM.Compiler.RuntimeFrameSafety (backendPrivate)
 export LeanSVM.Compiler.ProgramRefinement (RodataMirror)
 export LeanSVM.Compiler.LowerReachEndToEnd (checkedCursorRuntimeObligations_of_replay)
 
-/-- Parsed nonempty instruction buffer carrying opcode `op`. -/
-def OpcodeInput (op : UInt8) (input : Ptr) (s : SvmState) : Prop :=
-  ∃ (n : UInt64) (acc : AccountView) (ix : LeanSVM.ByteSlice) (pid : Ptr),
-    parseIxOnly input s = .ok (n, acc, ix, pid) s ∧ 1 ≤ ix.len.toNat ∧ s.readU8 ix.ptr = op
-theorem bind_ok {α β : Type} {m : SolanaM α} {f : α → SolanaM β}
-    {a : α} {s t : SvmState} (h : m s = .ok a t) : (m >>= f) s = f a t := by
-  simp only [Bind.bind, SolanaM.bind, h]
 theorem runEntry_ok_iff {dispatch : Ptr → SolanaM Unit} {input : Ptr} {s post : SvmState} :
     SolanaM.runEntry (dispatch input) s = (0, post) ↔ dispatch input s = .ok () post := by
   unfold SolanaM.runEntry

@@ -1,6 +1,6 @@
 import LeanSVM.RecordAction
 import LeanSVM.Verify.HandlerStore
-import LeanSVM.Verify.CheckedDispatch
+import LeanSVM.Verify.CheckedDispatchPrelude
 import LeanSVM.Verify.ConstructiveChainAuto
 
 /-! Exact validation by separating read-only checks from the effectful continuation. -/
