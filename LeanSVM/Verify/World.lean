@@ -119,6 +119,16 @@ def byteArrayReadU64 (ba : ByteArray) (off : Nat) : UInt64 :=
   (byteArrayReadU32 ba off).toUInt64 |||
   ((byteArrayReadU32 ba (off + 4)).toUInt64 <<< 32)
 
+/-- Reading a little-endian `UInt32` from `ba` at `off` equals the low half of `byteArrayReadU64`. -/
+theorem byteArrayReadU32_eq_u64_toUInt32 (ba : ByteArray) (off : Nat) :
+    byteArrayReadU32 ba off = (byteArrayReadU64 ba off).toUInt32 :=
+  (SvmState.u32_or_shl32_toUInt32 (byteArrayReadU32 ba off) (byteArrayReadU32 ba (off + 4))).symm
+
+/-- Reading a little-endian `UInt32` at `p` equals the low half of `readU64 p`. -/
+theorem readU32_eq_readU64_toUInt32 (s : SvmState) (p : Ptr) :
+    s.readU32 p = (s.readU64 p).toUInt32 :=
+  SvmState.readU32_eq_readU64_toUInt32 s p
+
 /-- 32-byte `Pubkey` read from a `ByteArray` at byte offset `off`. -/
 def byteArrayReadPubkey (ba : ByteArray) (off : Nat) : Pubkey :=
   ⟨byteArrayReadU64 ba off, byteArrayReadU64 ba (off + 8),

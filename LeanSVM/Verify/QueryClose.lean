@@ -12,7 +12,8 @@ structure Close (ι : Type) (len : UInt64) (α β : Type) where
   read : Query ι len.toNat α
   compute : α → UInt64 → Scalar β
   fields : α → UInt64 → β → LeanSVM.Writes
-  event : α → UInt64 → β → Event
+  /-- Event emitted on closure, receiving `(decoded, slot, computed, drainedTargetLamports)`. -/
+  event : α → UInt64 → β → UInt64 → Event
 
 namespace Close
 variable {ι α β : Type} {len : UInt64} (u : Close ι len α β)
@@ -31,7 +32,11 @@ variable {ι α β : Type} {len : UInt64} (u : Close ι len α β)
   let dstLam ← AccountView.lamports (p.slot u.dest)
   let total ← checkedAdd64 dstLam lam
   (u.fields a slot b).emit (AccountView.dataPtr (p.slot u.target))
-    (tail (p.slot u.target) (p.slot u.dest) total (u.event a slot b))
+    (tail (p.slot u.target) (p.slot u.dest) total (u.event a slot b lam))
+
+/-- Run a close handler that does not need a clock syscall (`slot := 0`). -/
+@[inline] def runNoClock (p : Cursor ι) : SolanaM Unit :=
+  u.run (Pure.pure (f := SolanaM) 0) p
 
 def eval (x : Inputs ι) (slot : UInt64) : Except UInt64 Contract.Words := do
   if x.ix.size < len.toNat then throw Err.invalidInstructionData
@@ -143,7 +148,7 @@ theorem performs (bound : u.Bounded) {x : Inputs ι} {p : Cursor ι} {s w : SvmS
         by_cases nw : (x.acct u.dest).lamports.toNat + (x.acct u.target).lamports.toNat < 2 ^ 64
         · simp only [lamT, lamD, checkedAdd64, SolanaM.require, decide_eq_true_eq,
             u64_add_ge_self_iff, nw, ↓reduceIte, Pure.pure, Except.pure]
-          exact ⟨u.event a slot b, congrFun ((u.fields a slot b).valid _ _) w⟩
+          exact ⟨u.event a slot b (x.acct u.target).lamports, congrFun ((u.fields a slot b).valid _ _) w⟩
         · simp only [lamT, lamD, checkedAdd64, SolanaM.require, decide_eq_true_eq,
             u64_add_ge_self_iff, nw, ↓reduceIte, throw, throwThe, MonadExceptOf.throw]
           exact ⟨w, rfl⟩
@@ -241,6 +246,66 @@ theorem verify (safe : u.Safe) (bound : u.Bounded) (S : LocalTxSetup c ms sg ix 
     Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { S.slots.sPre with stackSp := sp }
       prog (dirty S.slots i j) (u.Written x slot (S.slots.slotPtr i) (S.slots.slotPtr j) S.slots.sPre) :=
   verifySlots u safe bound S.slots index (fun _ => S.nonDup _) sp slot time route
+
+/-- Validate a clock-free account close (`runNoClock`, with `slot := 0`). -/
+theorem verifyNoClock (safe : u.Safe) (bound : u.Bounded) (S : LocalTxSetup c ms sg ix pid)
+    (index : ι → Fin ms.length) (sp : UInt64) {prog : SolanaM Unit}
+    (route : let st := { S.slots.sPre with stackSp := sp }
+      prog st = u.runNoClock (cursor S index) st) :
+    let i := index u.target
+    let j := index u.dest
+    let x := inputs c ms sg ix pid index
+    Verified (u.model x 0) (fun _ _ => False) ⟨pid, ms, sg⟩ c { S.slots.sPre with stackSp := sp }
+      prog (dirty S.slots i j) (u.Written x 0 (S.slots.slotPtr i) (S.slots.slotPtr j) S.slots.sPre) :=
+  verify u safe bound S index sp 0 (fwd_pure _ 0) route
+
+/-- When `eval` rejects, the close contract is disabled on any account database. -/
+theorem disabled_of_eval_err {pda : Pubkey → Pubkey → Prop} {s : Scope} {db : AccountDb}
+    (x : Inputs ι) (slot : UInt64) (rej : ∀ fields, u.eval x slot ≠ .ok fields) :
+    ¬ (u.model x slot).Enabled pda s db := by
+  dsimp only [model]
+  cases eq : u.eval x slot with
+  | error => simp [contract, Contract.Enabled]
+  | ok fs => exact False.elim (rej fs eq)
+
+/-- Aliasing `target` and `dest` unconditionally disables the close contract. -/
+theorem disabled_of_alias {pda : Pubkey → Pubkey → Prop} {s : Scope} {db : AccountDb}
+    (x : Inputs ι) (slot : UInt64) (alias : x.key u.target = x.key u.dest) :
+    ¬ (u.model x slot).Enabled pda s db := by
+  dsimp only [model]
+  cases u.eval x slot with
+  | error => simp [contract, Contract.Enabled]
+  | ok _ =>
+    intro h
+    exact h.2.1 alias
+
+/-- Aliasing `target` and `dest` rolls back any close `Outcome`, leaving `c.accts` unchanged. -/
+theorem reject_alias {pda : Pubkey → Pubkey → Prop} {s : Scope} {ok : Bool} {next : Pubkey → Option ChainAcct}
+    (x : Inputs ι) (slot : UInt64) (alias : x.key u.target = x.key u.dest)
+    (run : (u.model x slot).Outcome pda s c ok next) :
+    ok = false ∧ next = c.accts := by
+  have dis := u.disabled_of_alias (pda := pda) (s := s) (db := c.acctOrEmpty) x slot alias
+  have hFalse : ok = false := Bool.eq_false_iff.mpr fun h => dis (run.1.mp h)
+  exact ⟨hFalse, by simpa [hFalse] using run.2⟩
+
+/-- Any close query guard enforcing `x.key i ≠ x.key j` causes aliased keys to roll back with `c.accts` unchanged. -/
+theorem reject_alias_keys {pda : Pubkey → Pubkey → Prop} {s : Scope} {ok : Bool}
+    {next : Pubkey → Option ChainAcct} (x : Inputs ι) (slot : UInt64) {i j : ι}
+    (disj : ∀ fields, u.eval x slot = .ok fields → x.key i ≠ x.key j) (alias : x.key i = x.key j)
+    (run : (u.model x slot).Outcome pda s c ok next) :
+    ok = false ∧ next = c.accts := by
+  have dis := u.disabled_of_eval_err (pda := pda) (s := s) (db := c.acctOrEmpty) x slot
+    fun fs eq => disj fs eq alias
+  have hFalse : ok = false := Bool.eq_false_iff.mpr fun h => dis (run.1.mp h)
+  exact ⟨hFalse, by simpa [hFalse] using run.2⟩
+
+/-- Aliasing `target` and `dest` rolls back `executeChainTxn`, leaving `c.accts` unchanged. -/
+theorem reject_alias_txn {pda : Pubkey → Pubkey → Prop} {prog : Ptr → SolanaM Unit}
+    (x : Inputs ι) (slot : UInt64) (alias : x.key u.target = x.key u.dest)
+    (v : (u.model x slot).Validates pda ⟨pid, ms, sg⟩ c
+      (prog ACC_MEM_LO (serializeTx c ms sg ix pid))) :
+    (executeChainTxn c pid prog ms sg ix).accts = c.accts :=
+  (u.reject_alias x slot alias (Contract.refines v)).2
 
 /-- Closing an account owned by a non-SPL program preserves `LedgerFunds` across reaping. -/
 theorem ledger {pda : Pubkey → Pubkey → Prop} {s : Scope} {next : Chain} {ok : Bool}

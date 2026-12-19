@@ -172,6 +172,35 @@ theorem verify (safe : u.Safe) (bound : u.Bounded) (S : LocalTxSetup c ms sg ix 
       prog (dirtyData S.slots [i]) (u.Written x c.slot (S.slots.dataPtr i) S.slots.sPre) :=
   verifySlots u safe bound S.slots index (fun _ => S.nonDup _) sp time route
 
+/-- When `eval` rejects, the update contract is disabled on any account database. -/
+theorem disabled_of_eval_err {pda : Pubkey → Pubkey → Prop} {s : Scope} {db : AccountDb}
+    (x : Inputs ι) (slot : UInt64) (rej : ∀ fields, u.eval x slot ≠ .ok fields) :
+    ¬ (u.model x slot).Enabled pda s db := by
+  dsimp only [model]
+  cases eq : u.eval x slot with
+  | error => simp [contract, Contract.Enabled]
+  | ok fs => exact False.elim (rej fs eq)
+
+/-- Any query guard enforcing `x.key i ≠ x.key j` causes aliased keys to roll back with `c.accts` unchanged. -/
+theorem reject_alias {pda : Pubkey → Pubkey → Prop} {s : Scope} {ok : Bool} {next : Pubkey → Option ChainAcct}
+    (x : Inputs ι) (slot : UInt64) {i j : ι}
+    (disj : ∀ fields, u.eval x slot = .ok fields → x.key i ≠ x.key j) (alias : x.key i = x.key j)
+    (run : (u.model x slot).Outcome pda s c ok next) :
+    ok = false ∧ next = c.accts := by
+  have dis := u.disabled_of_eval_err (pda := pda) (s := s) (db := c.acctOrEmpty) x slot
+    fun fs eq => disj fs eq alias
+  have hFalse : ok = false := Bool.eq_false_iff.mpr fun h => dis (run.1.mp h)
+  exact ⟨hFalse, by simpa [hFalse] using run.2⟩
+
+/-- Aliased keys that fail an update guard roll back `executeChainTxn` leaving `c.accts` unchanged. -/
+theorem reject_alias_txn {pda : Pubkey → Pubkey → Prop} {prog : Ptr → SolanaM Unit}
+    (x : Inputs ι) (slot : UInt64) {i j : ι}
+    (disj : ∀ fields, u.eval x slot = .ok fields → x.key i ≠ x.key j) (alias : x.key i = x.key j)
+    (v : (u.model x slot).Validates pda ⟨pid, ms, sg⟩ c
+      (prog ACC_MEM_LO (serializeTx c ms sg ix pid))) :
+    (executeChainTxn c pid prog ms sg ix).accts = c.accts :=
+  (u.reject_alias x slot disj alias (Contract.refines v)).2
+
 end Update
 
 theorem run_bind {ι α β : Type} {l : Nat} {q : Query ι l α} {f : α → Query ι l β} {p : Query.Cursor ι} :

@@ -1552,6 +1552,19 @@ def readU64 (s : SvmState) (addr : UInt64) : UInt64 :=
   let hi := (s.readU32 (addr + 4)).toUInt64
   lo ||| (hi <<< 32)
 
+/-- The low 32 bits of a `UInt64` composed from `(lo, hi)` recover `lo`. -/
+theorem u32_or_shl32_toUInt32 (lo hi : UInt32) :
+    (lo.toUInt64 ||| (hi.toUInt64 <<< 32)).toUInt32 = lo := by
+  apply UInt32.toBitVec_inj.mp
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hiLt
+  simp [hiLt]
+
+/-- Reading a little-endian `UInt32` at `p` equals the low half of `readU64 p`. -/
+theorem readU32_eq_readU64_toUInt32 (s : SvmState) (p : UInt64) :
+    s.readU32 p = (s.readU64 p).toUInt32 :=
+  (u32_or_shl32_toUInt32 (s.readU32 p) (s.readU32 (p + 4))).symm
+
 def writeU8 (s : SvmState) (addr : UInt64) (v : UInt8) : SvmState :=
   { s with mem := fun a => if a == addr then v else s.mem a }
 
