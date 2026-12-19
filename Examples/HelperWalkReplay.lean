@@ -335,4 +335,33 @@ def cleanPresShapeEntrypoint (input : Ptr) : SolanaM Unit := do
   let okAfter ← pubkeyEqHelper (AccountView.keyPtr acc1) (ix.ptr + 0)
   SolanaM.require okAfter 205
 
+/-- Two-account helper taking one unvalidated account (`someAcc false`) and one pre-validated
+    account (`someAcc true`): delegates `accA` dup-validation to `checkRecCleanHelper` via
+    `callSomeAccBind?` + `nonDupParamsEq0`, then compares both accounts' tag words. -/
+@[noinline] def checkPairSomeAccHelper (accA accB : AccountView) (progId outBuf : Ptr)
+    (magic : UInt32) : SolanaM Unit := do
+  checkRecCleanHelper accA progId outBuf magic
+  let tagA ← loadU32 (AccountView.dataPtr accA) 4
+  let tagB ← loadU32 (AccountView.dataPtr accB) 4
+  SolanaM.require (tagA == tagB) 206
+
+/-- Exercises index-free multi-account `WalkKind.someAcc`: `checkPairSomeAccHelper` is called
+    with two distinct `.fixed` index pairs `(1, 0)` and `(2, 1)`, delegates `accA` validation
+    to `checkRecCleanHelper` (`.inBounds`) via `callSomeAccBind?`, refines `accA` from
+    `someAcc false` to `someAcc true` via `nonDupParamsEq0`, and exports `nonDupParamsEq0`
+    so the caller reads `acc2` directly without re-checking its dup byte. -/
+def multiAccShapeEntrypoint (input : Ptr) : SolanaM Unit := do
+  let (n, acc0, ix, progId) ← Input.parseIxOnly input
+  let _ ← skipAccountsStepLoop acc0 n
+  SolanaM.require (n >= 3 && ix.len >= 32) Err.invalidInstructionData
+  let acc1 ← skipOneStep acc0
+  let acc2 ← skipOneStep acc1
+  let buf0 ← stackAlloc 8
+  let buf1 ← stackAlloc 8
+  let buf2 ← stackAlloc 8
+  checkRecCleanHelper acc0 progId buf0 0x4C525647
+  checkPairSomeAccHelper acc1 acc0 progId buf1 0x4C525647
+  checkPairSomeAccHelper acc2 acc1 progId buf2 0x4C525647
+  readNonDupMagicHelper acc2 0x4C525647
+
 end Examples.HelperWalkReplay

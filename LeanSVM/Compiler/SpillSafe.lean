@@ -42,6 +42,7 @@ private def spillRequire (o : Option α) (e : String) : Except String α := o.el
 inductive WalkKind where
   | any | inBounds | nonDup | dup | atEnd | atEndIx (minIx : Nat)
   | fixed (idx minIx : Nat) (nonDup : Bool := false)
+  | someAcc (nonDup : Bool := false)
   | progId | ixSpan (rem : Nat) | accRead (rem : Nat)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 
@@ -50,6 +51,7 @@ def WalkKind.maxOff : WalkKind → Int
   | .atEnd => 40
   | .atEndIx m => 40 + (m : Int)
   | .fixed _ m nd => if nd then max 10336 (40 + (m : Int)) else 40 + (m : Int)
+  | .someAcc nd => if nd then 10336 else 8
   | .progId => 32
   | .ixSpan rem | .accRead rem => (rem : Int)
   | _ => 8

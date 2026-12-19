@@ -89,6 +89,21 @@ Path("build/cleanpres_badmagic.input").write_bytes(
     pack("<Q", 2) + slot64 + d0_magic + bytes(10240 + 8) + slot_extra + d1_badmagic + bytes(10240 + 8) +
     pack("<Q", 80) + ix80_match + owner
 )
+# Fixtures for multiAccShapeEntrypoint (3 accounts: 0 = ok, 200 = dup acc2, 206 = mismatched tag).
+slot_extra2 = pack("<BBBBI32s32sQQ", 255, 0, 1, 0, 0, bytes([5]) * 32, owner, 1_000_000, 8)
+d2_badtag = pack("<II", 0x4C525647, 99)
+Path("build/multiacc_ok.input").write_bytes(
+    pack("<Q", 3) + slot64 + d0_magic + bytes(10240 + 8) + slot_extra + d1_magic + bytes(10240 + 8) +
+    slot_extra2 + d1_magic + bytes(10240 + 8) + pack("<Q", 80) + ix80_match + owner
+)
+Path("build/multiacc_dup2.input").write_bytes(
+    pack("<Q", 3) + slot64 + d0_magic + bytes(10240 + 8) + slot_extra + d1_magic + bytes(10240 + 8) +
+    slot_dup0 + pack("<Q", 80) + ix80_match + owner
+)
+Path("build/multiacc_badpair.input").write_bytes(
+    pack("<Q", 3) + slot64 + d0_magic + bytes(10240 + 8) + slot_extra + d1_magic + bytes(10240 + 8) +
+    slot_extra2 + d2_badtag + bytes(10240 + 8) + pack("<Q", 80) + ix80_match + owner
+)
 elf = bytearray(Path("build/counter.cert.so").read_bytes())
 elf[-1] ^= 1
 Path("build/mismatch.so").write_bytes(elf)
@@ -215,3 +230,5 @@ check_walk callerBoxShapeEntrypoint nocursor ix80_two_match
 check_walk_neg callerBoxShapeEntrypoint ix80_two:101 callerbox_bad2:102 callerbox_bad3:103
 check_walk cleanPresShapeEntrypoint nocursor cleanpres_ok
 check_walk_neg cleanPresShapeEntrypoint cleanpres_dup:200 cleanpres_badowner:201 cleanpres_badmagic:203
+check_walk multiAccShapeEntrypoint nocursor multiacc_ok
+check_walk_neg multiAccShapeEntrypoint multiacc_dup2:200 multiacc_badpair:206
