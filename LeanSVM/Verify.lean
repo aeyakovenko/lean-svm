@@ -153,3 +153,4 @@ import LeanSVM.Verify.ExitInput
 import LeanSVM.Verify.CpiSlotEffect
 import LeanSVM.Verify.SplExitAuto
 import LeanSVM.Verify.SignedMint
+import LeanSVM.Verify.HandlerCpiWriteback

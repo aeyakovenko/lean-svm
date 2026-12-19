@@ -72,7 +72,8 @@ private structure AutoClosesCache where
   entries : Std.HashMap (Nat × Expr) Bool := {}
 
 private unsafe def sameEnvImpl (a b : Environment) : Bool :=
-  ptrAddrUnsafe a == ptrAddrUnsafe b
+  ptrAddrUnsafe (Meta.simpExtension.getState a) == ptrAddrUnsafe (Meta.simpExtension.getState b) &&
+  ptrAddrUnsafe (Meta.instanceExtension.getState a) == ptrAddrUnsafe (Meta.instanceExtension.getState b)
 
 @[implemented_by sameEnvImpl]
 private def sameEnv (_ _ : Environment) : Bool := false
@@ -984,9 +985,10 @@ private def expectAccepted (label : String) (stx : Syntax) : TermElabM Unit := d
     if ← autoCloses pExpr then
       throwError "expected opaque P not to autoClose before simp lemma"
     let thmName := base ++ `p_true
-    addDecl (.thmDecl {
-      name := thmName, levelParams := [], type := pExpr,
-      value := Lean.mkConst ``True.intro })
+    let env0 ← getEnv
+    addDecl (.thmDecl { name := thmName, levelParams := [], type := pExpr, value := Lean.mkConst ``True.intro })
+    unless sameEnv env0 (← getEnv) do
+      throwError "sameEnv unexpectedly invalidated by plain declaration"
     Meta.addSimpTheorem simpExtension thmName (post := true) (inv := false)
       AttributeKind.local (prio := eval_prio default)
     unless ← autoCloses pExpr do
