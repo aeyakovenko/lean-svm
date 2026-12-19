@@ -292,8 +292,36 @@ def callerBoxShapeEntrypoint (input : Ptr) : SolanaM Unit := do
   writeWordsHelper buf1 0x0404040404040404
   writeWordsHelper buf2 0x0303030303030303
   let ok1 ← pubkeyEqHelper buf1 (ix.ptr + 0)
+  SolanaM.require ok1 101
   let ok2 ← pubkeyEqHelper (AccountView.keyPtr acc1) (ix.ptr + 0)
+  SolanaM.require ok2 102
   let ok3 ← pubkeyEqHelper buf2 (AccountView.keyPtr acc0)
-  SolanaM.require (ok1 && ok2 && ok3) Err.invalidAccountData
+  SolanaM.require ok3 103
+
+/-- Non-inlined account validator writing errors to a stack `callerBox` (`belowAcc = true`)
+    while calling `pubkeyEqHelper` (`entryClean = false`, `preservesAccClean = true`). -/
+@[noinline] def checkRecCleanHelper (acc : AccountView) (progId : Ptr) (magic : UInt32) : SolanaM Unit := do
+  let dup ← loadU8 acc 0
+  SolanaM.require (dup == 0xFF) 200
+  let okOwner ← pubkeyEqHelper (AccountView.ownerPtr acc) progId
+  SolanaM.require okOwner 201
+  let dlen ← loadU64 acc 80
+  SolanaM.require (dlen >= 8) 202
+  let m ← loadU32 (AccountView.dataPtr acc) 0
+  SolanaM.require (m == magic) 203
+
+/-- Exercises decoupled `preservesAccClean` (calling `pubkeyEqHelper` both before and after a dirty
+    account write) and stack `callerBox` (`belowAcc = true`) preserving `accClean` across helpers. -/
+def cleanPresShapeEntrypoint (input : Ptr) : SolanaM Unit := do
+  let (n, acc0, ix, progId) ← Input.parseIxOnly input
+  SolanaM.require (n >= 2 && ix.len >= 32) Err.invalidInstructionData
+  let acc1 ← AccountView.nextCursor acc0
+  checkRecCleanHelper acc0 progId 0x4C525647
+  checkRecCleanHelper acc1 progId 0x4C525647
+  let dup1 ← loadU8 acc1 0
+  SolanaM.require (dup1 == 0xFF) 204
+  storeU32 (AccountView.dataPtr acc0) 4 0x12345678
+  let okAfter ← pubkeyEqHelper (AccountView.keyPtr acc1) (ix.ptr + 0)
+  SolanaM.require okAfter 205
 
 end Examples.HelperWalkReplay

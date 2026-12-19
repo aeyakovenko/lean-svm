@@ -56,6 +56,34 @@ for name, tag in [("dyn_acc_ok", 23), ("dyn_acc_bad", 22)]:
         pack("<Q", 2) + slot64 + d0 + bytes(10240 + 8) + slot400 + bytes(d1) + bytes(10240 + 8) +
         pack("<Q", 80) + ix80_match + owner
     )
+# Individual negative fixtures for callerBoxShapeEntrypoint (ok1=101, ok2=102, ok3=103).
+slot_bad1 = pack("<BBBBI32s32sQQ", 255, 0, 1, 0, 0, bytes([5]) * 32, owner, 1_000_000, 8)
+slot_bad0 = pack("<BBBBI32s32sQQ", 255, 0, 1, 0, 0, bytes([6]) * 32, owner, 1_000_000, 64)
+Path("build/callerbox_bad2.input").write_bytes(
+    pack("<Q", 2) + slot64 + d0 + bytes(10240 + 8) + slot_bad1 + bytes(8 + 10240 + 8) +
+    pack("<Q", 80) + ix80_match + owner
+)
+Path("build/callerbox_bad3.input").write_bytes(
+    pack("<Q", 2) + slot_bad0 + d0 + bytes(10240 + 8) + slot_extra + bytes(8 + 10240 + 8) +
+    pack("<Q", 80) + ix80_match + owner
+)
+# Fixtures for cleanPresShapeEntrypoint (0 = ok, 201 = bad owner, 203 = bad magic).
+d0_magic = pack("<II", 0x4C525647, 0) + bytes(56)
+d1_magic = pack("<II", 0x4C525647, 0)
+d1_badmagic = pack("<II", 0xDEADBEEF, 0)
+slot_badowner = pack("<BBBBI32s32sQQ", 255, 0, 1, 0, 0, bytes([4]) * 32, bytes([8]) * 32, 1_000_000, 8)
+Path("build/cleanpres_ok.input").write_bytes(
+    pack("<Q", 2) + slot64 + d0_magic + bytes(10240 + 8) + slot_extra + d1_magic + bytes(10240 + 8) +
+    pack("<Q", 80) + ix80_match + owner
+)
+Path("build/cleanpres_badowner.input").write_bytes(
+    pack("<Q", 2) + slot64 + d0_magic + bytes(10240 + 8) + slot_badowner + d1_magic + bytes(10240 + 8) +
+    pack("<Q", 80) + ix80_match + owner
+)
+Path("build/cleanpres_badmagic.input").write_bytes(
+    pack("<Q", 2) + slot64 + d0_magic + bytes(10240 + 8) + slot_extra + d1_badmagic + bytes(10240 + 8) +
+    pack("<Q", 80) + ix80_match + owner
+)
 elf = bytearray(Path("build/counter.cert.so").read_bytes())
 elf[-1] ^= 1
 Path("build/mismatch.so").write_bytes(elf)
@@ -165,9 +193,23 @@ lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay \
   >build/dynamicAccOffsetShapeEntrypoint.bad.log
 grep -Fq "Program return code = $((0x400000000))." build/dynamicAccOffsetShapeEntrypoint.bad.log
 check_walk callerBoxShapeEntrypoint nocursor ix80_two_match
-# Mismatching ix[0..32] != buf1 must return non-zero (Err.invalidAccountData = 4 << 32).
-lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay \
-  Examples.HelperWalkReplay.callerBoxShapeEntrypoint \
-  --check-input build/callerBoxShapeEntrypoint.so build/ix80_two.input 1000 \
-  >build/callerBoxShapeEntrypoint.mismatch.log
-grep -Fq "Program return code = $((0x400000000))." build/callerBoxShapeEntrypoint.mismatch.log
+# Test ok1 (101), ok2 (102), and ok3 (103) individually so removing any single check fails replay.
+for pair in "ix80_two:101" "callerbox_bad2:102" "callerbox_bad3:103"; do
+  img="${pair%%:*}"
+  code="${pair##*:}"
+  lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay \
+    Examples.HelperWalkReplay.callerBoxShapeEntrypoint \
+    --check-input build/callerBoxShapeEntrypoint.so "build/$img.input" 1000 \
+    >"build/callerBoxShapeEntrypoint.$img.log"
+  grep -Fq "Program return code = $code." "build/callerBoxShapeEntrypoint.$img.log"
+done
+check_walk cleanPresShapeEntrypoint nocursor cleanpres_ok
+for pair in "cleanpres_badowner:201" "cleanpres_badmagic:203"; do
+  img="${pair%%:*}"
+  code="${pair##*:}"
+  lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay \
+    Examples.HelperWalkReplay.cleanPresShapeEntrypoint \
+    --check-input build/cleanPresShapeEntrypoint.so "build/$img.input" 1000 \
+    >"build/cleanPresShapeEntrypoint.$img.log"
+  grep -Fq "Program return code = $code." "build/cleanPresShapeEntrypoint.$img.log"
+done

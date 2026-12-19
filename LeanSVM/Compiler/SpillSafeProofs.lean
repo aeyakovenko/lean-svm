@@ -28,8 +28,9 @@ def SpillVal.Models (sp frameLo : Int) (v : SpillVal) (w : UInt64) : Prop :=
   | .stackPtr bl bh l h => frameLo ≤ sp + bl ∧ bl ≤ l ∧ h ≤ bh ∧
       sp + l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ sp + h
   | .purePtrBox n => frameLo ≤ (w.toNat : Int) ∧ (w.toNat : Int) + n ≤ 2^64
-  | .callerBox _ n => 0x200000000 ≤ (w.toNat : Int) ∧ (w.toNat : Int) + (n : Int) ≤ 2 ^ 64 ∧
-      ((w.toNat : Int) + (n : Int) ≤ sp - 4096 ∨ 0x300000000 ≤ (w.toNat : Int))
+  | .callerBox _ n ba => 0x200000000 ≤ (w.toNat : Int) ∧ (w.toNat : Int) + (n : Int) ≤ 2 ^ 64 ∧
+      ((w.toNat : Int) + (n : Int) ≤ sp - 4096 ∨ 0x300000000 ≤ (w.toNat : Int)) ∧
+      (ba = true → (w.toNat : Int) + (n : Int) ≤ 0x400000000)
   | .range l h | .header _ _ l h | .numAccsSub _ l h | .stride _ _ _ l h =>
       l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ h
   | .bits l h mask value => l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ h ∧
