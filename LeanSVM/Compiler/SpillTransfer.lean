@@ -6437,6 +6437,271 @@ theorem spillReturn_sound_walk (callerSp calleeSpInt calleeFrameLo frameLo : Int
         all_goals simpa [returnToCallerState] using hRetMem hPres hAC a ha,
         ⟨hAfterAff, fun _ h => nomatch h⟩, k, hKEq, hk, hAfterRegs⟩
 /-! ## 6. Concrete Multi-Block IR Witness and Negative Tests -/
+/-- Concrete pointer equals a valid non-duplicate account header in `ws`. -/
+def IsNonDupAccPtr (ws : SpillWalkSpec) (w : UInt64) : Prop :=
+  ∃ j : Nat, ∃ hj : j < ws.accs.length,
+    (ws.accs[j]'hj).isDup = false ∧ w = accPtr ACC_MEM_LO ws.accs j
+
+def _root_.LeanSVM.Compiler.SpillVal.isNonDupAcc : SpillVal → Bool
+  | .accWalk false .nonDup | .accWalk false (.fixed _ _ true) => true
+  | _ => false
+
+theorem isNonDupAcc_modelsWalk {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
+    {v : SpillVal} {w : UInt64} (hNd : v.isNonDupAcc = true)
+    (hMod : v.ModelsWalk ws k sp frameLo w) : IsNonDupAccPtr ws w := by
+  cases v with
+  | accWalk step kind =>
+    cases step with
+    | true => cases hNd
+    | false =>
+      cases kind with
+      | nonDup => exact ⟨k, hMod.1.1, hMod.1.2, hMod.2⟩
+      | fixed idx m nd =>
+        cases nd with
+        | false => cases hNd
+        | true =>
+          obtain ⟨_, _, hF, hW⟩ := hMod
+          obtain ⟨hk, hIs⟩ := hF rfl
+          exact ⟨idx, hk, hIs, hW⟩
+      | _ => cases hNd
+  | _ => cases hNd
+
+theorem accPtr_inj_le_nonDup {ws : SpillWalkSpec} {i j : Nat}
+    (hi : i ≤ ws.accs.length) (hj : j < ws.accs.length)
+    (hNd : (ws.accs[j]'hj).isDup = false)
+    (heq : accPtr ACC_MEM_LO ws.accs i = accPtr ACC_MEM_LO ws.accs j) : i = j := by
+  by_cases hLt : i < ws.accs.length
+  · exact ws.valid.accPtr_inj hLt hj heq
+  · exfalso
+    have hEqLen : i = ws.accs.length := by omega
+    subst hEqLen
+    have hRoom := accOffsetNat_nonDup_dataLen_room hj hNd
+    have hpi := ws.valid.accPtr_toNat (Nat.le_refl ws.accs.length)
+    have hpj := ws.valid.accPtr_toNat (Nat.le_of_lt hj)
+    have hLenOff : LeanSVM.Verify.accOffsetNat ws.accs ws.accs.length = LeanSVM.Verify.totalAccsBytes ws.accs := by
+      simp [LeanSVM.Verify.totalAccsBytes]
+    have heqNat := congrArg UInt64.toNat heq
+    omega
+
+def _root_.LeanSVM.Compiler.SpillVal.upgradeFixedNonDup (idx : Nat) : SpillVal → SpillVal
+  | .accWalk false (.fixed i m false) =>
+      if i == idx then .accWalk false (.fixed i m true) else .accWalk false (.fixed i m false)
+  | .accWalkOff (.fixed i m false) off =>
+      if i == idx then .accWalkOff (.fixed i m true) off else .accWalkOff (.fixed i m false) off
+  | v => v
+
+def _root_.LeanSVM.Compiler.SpillVal.upgradeWalkNonDup : SpillVal → SpillVal
+  | .accWalk false .any | .accWalk false .inBounds => .accWalk false .nonDup
+  | .accWalkOff .any off | .accWalkOff .inBounds off => .accWalkOff .nonDup off
+  | v => v
+
+def SpillEnv.refineNonDupOne (env : SpillEnv) (r : VReg) : SpillEnv :=
+  match env.get r with
+  | .accWalk false (.fixed idx _ false) =>
+      ⟨env.entries.map fun p => (p.1, p.2.upgradeFixedNonDup idx),
+       env.affRels,
+       env.stackSlots.map fun sl => (sl.1, sl.2.upgradeFixedNonDup idx)⟩
+  | .inputPtr lo hi =>
+      if lo == 8 && hi == 8 then
+        let e1 : SpillEnv := ⟨env.entries.map fun p => (p.1, p.2.upgradeFixedNonDup 0),
+          env.affRels,
+          env.stackSlots.map fun sl => (sl.1, sl.2.upgradeFixedNonDup 0)⟩
+        e1.setValOnly r (.accWalk false (.fixed 0 0 true))
+      else env
+  | .accWalk false .any | .accWalk false .inBounds =>
+      ⟨env.entries.map fun p => (p.1, p.2.upgradeWalkNonDup), env.affRels, env.stackSlots⟩
+  | _ => env
+
+def SpillEnv.refineNonDup (env : SpillEnv) (rs : List VReg) : SpillEnv :=
+  rs.foldl SpillEnv.refineNonDupOne env
+
+private theorem getList_map_val (f : SpillVal → SpillVal) (hUnk : f .unknown = .unknown)
+    (xs : List (VReg × SpillVal)) (r : VReg) :
+    SpillEnv.getList (xs.map fun p => (p.1, f p.2)) r = f (SpillEnv.getList xs r) := by
+  induction xs with
+  | nil => exact hUnk.symm
+  | cons h t ih =>
+    simp only [List.map_cons, SpillEnv.getList]
+    split
+    · rfl
+    · exact ih
+
+private theorem upgradeFixedNonDup_modelsWalk {ws : SpillWalkSpec} {k idx : Nat} {sp frameLo : Int}
+    {v : SpillVal} {w : UInt64}
+    (hNd : ∃ hk : idx < ws.accs.length, (ws.accs[idx]'hk).isDup = false)
+    (hMod : v.ModelsWalk ws k sp frameLo w) :
+    (v.upgradeFixedNonDup idx).ModelsWalk ws k sp frameLo w := by
+  cases v with
+  | accWalk step kind =>
+    cases step with
+    | true => exact hMod
+    | false =>
+      cases kind with
+      | fixed i m nd =>
+        cases nd with
+        | true => exact hMod
+        | false =>
+          dsimp only [SpillVal.upgradeFixedNonDup]
+          split
+          · rename_i hEq
+            have hI : i = idx := beq_iff_eq.mp hEq
+            subst hI
+            exact ⟨hMod.1, hMod.2.1, fun _ => hNd, hMod.2.2.2⟩
+          · exact hMod
+      | _ => exact hMod
+  | accWalkOff kind off =>
+    cases kind with
+    | fixed i m nd =>
+      cases nd with
+      | true => exact hMod
+      | false =>
+        dsimp only [SpillVal.upgradeFixedNonDup]
+        split
+        · rename_i hEq
+          have hI : i = idx := beq_iff_eq.mp hEq
+          subst hI
+          obtain ⟨h1, h2, _, h4, h5, h6⟩ := hMod
+          refine ⟨h1, h2, fun _ => hNd, h4, ?_, h6⟩
+          simp only [WalkKind.maxOff, Bool.false_eq_true, ↓reduceIte] at h5 ⊢
+          omega
+        · exact hMod
+    | _ => exact hMod
+  | _ => exact hMod
+
+private theorem upgradeFixedNonDup_idxFree (idx : Nat) (v : SpillVal)
+    (hF : v.isWalkIdxFree = true) : (v.upgradeFixedNonDup idx).isWalkIdxFree = true := by
+  cases v with
+  | accWalk step kind =>
+    cases step with
+    | true => exact hF
+    | false =>
+      cases kind with
+      | fixed i m nd =>
+        cases nd with
+        | true => exact hF
+        | false =>
+          dsimp only [SpillVal.upgradeFixedNonDup]
+          split
+          all_goals rfl
+      | _ => exact hF
+  | accWalkOff kind off =>
+    cases kind with
+    | fixed i m nd =>
+      cases nd with
+      | true => exact hF
+      | false =>
+        dsimp only [SpillVal.upgradeFixedNonDup]
+        split
+        all_goals rfl
+    | _ => exact hF
+  | _ => exact hF
+
+private theorem upgradeWalkNonDup_modelsWalk {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
+    {v : SpillVal} {w : UInt64}
+    (hNd : ∃ hk : k < ws.accs.length, (ws.accs[k]'hk).isDup = false)
+    (hMod : v.ModelsWalk ws k sp frameLo w) :
+    v.upgradeWalkNonDup.ModelsWalk ws k sp frameLo w := by
+  cases v with
+  | accWalk step kind =>
+    cases step with
+    | true => exact hMod
+    | false =>
+      cases kind with
+      | any | inBounds => exact ⟨hNd, hMod.2⟩
+      | _ => exact hMod
+  | accWalkOff kind off =>
+    cases kind with
+    | any | inBounds =>
+      obtain ⟨_, h0, hMax, hW⟩ := hMod
+      refine ⟨hNd, h0, ?_, hW⟩
+      simp only [WalkKind.maxOff] at hMax ⊢
+      omega
+    | _ => exact hMod
+  | _ => exact hMod
+
+theorem spillEnv_refineNonDupOne_sound_walk {ws : SpillWalkSpec} {sp frameLo : Int}
+    {env : SpillEnv} {st : IRState} {accClean : Bool} {k? : Option Nat} {r : VReg}
+    (hMod : SpillEnvModels sp frameLo env st (some ws) accClean k?)
+    (hNd : IsNonDupAccPtr ws (st.vregs r)) :
+    SpillEnvModels sp frameLo (env.refineNonDupOne r) st (some ws) accClean k? := by
+  obtain ⟨hSp, hMem, ⟨hAff, hSlots⟩, k, hK, hk, hRegs⟩ := hMod
+  obtain ⟨j, hj, hjNd, hW⟩ := hNd
+  have hModR := hRegs r
+  dsimp only [SpillEnv.refineNonDupOne]
+  cases hG : env.get r with
+  | accWalk step kind =>
+    cases step with
+    | true => exact ⟨hSp, hMem, ⟨hAff, hSlots⟩, k, hK, hk, hRegs⟩
+    | false =>
+      cases kind with
+      | fixed idx m nd =>
+        cases nd with
+        | true => exact ⟨hSp, hMem, ⟨hAff, hSlots⟩, k, hK, hk, hRegs⟩
+        | false =>
+          rw [hG] at hModR
+          have hEq : idx = j := accPtr_inj_le_nonDup hModR.1 hj hjNd (hModR.2.2.2.symm.trans hW)
+          have hIdxNd : ∃ hk0 : idx < ws.accs.length, (ws.accs[idx]'hk0).isDup = false :=
+            hEq ▸ ⟨hj, hjNd⟩
+          refine ⟨hSp, hMem, ⟨hAff, fun sl hSl => ?_⟩, k, hK, hk, fun r' => ?_⟩
+          · obtain ⟨sl0, hSl0, rfl⟩ := List.mem_map.mp hSl
+            obtain ⟨hA, hB, hF, hS⟩ := hSlots sl0 hSl0
+            exact ⟨hA, hB, upgradeFixedNonDup_idxFree idx sl0.2 hF,
+              upgradeFixedNonDup_modelsWalk hIdxNd hS⟩
+          · change (SpillEnv.getList (env.entries.map fun p => (p.1, p.2.upgradeFixedNonDup idx)) r').ModelsWalk
+              ws k sp frameLo (st.vregs r')
+            rw [getList_map_val _ rfl]
+            exact upgradeFixedNonDup_modelsWalk hIdxNd (hRegs r')
+      | any | inBounds =>
+        rw [hG] at hModR
+        have hEq : k = j := accPtr_inj_le_nonDup hk hj hjNd (hModR.2.symm.trans hW)
+        have hKNd : ∃ hk0 : k < ws.accs.length, (ws.accs[k]'hk0).isDup = false := hEq ▸ ⟨hj, hjNd⟩
+        refine ⟨hSp, hMem, ⟨hAff, hSlots⟩, k, hK, hk, fun r' => ?_⟩
+        change (SpillEnv.getList (env.entries.map fun p => (p.1, p.2.upgradeWalkNonDup)) r').ModelsWalk
+          ws k sp frameLo (st.vregs r')
+        rw [getList_map_val _ rfl]
+        exact upgradeWalkNonDup_modelsWalk hKNd (hRegs r')
+      | _ => exact ⟨hSp, hMem, ⟨hAff, hSlots⟩, k, hK, hk, hRegs⟩
+  | inputPtr lo hi =>
+    dsimp only
+    split
+    · rename_i h8
+      simp only [Bool.and_eq_true, beq_iff_eq] at h8
+      rcases h8 with ⟨rfl, rfl⟩
+      rw [hG] at hModR
+      have hW8 : st.vregs r = accPtr ACC_MEM_LO ws.accs 0 := by
+        simp only [SpillVal.ModelsWalk, SpillVal.Models, spillAddr] at hModR
+        rw [accWalk_zero]
+        have hLo8 : (ACC_MEM_LO + 8).toNat = 0x400000008 := rfl
+        exact UInt64.toNat_inj.mp (by omega)
+      have hEq : 0 = j := accPtr_inj_le_nonDup (Nat.zero_le _) hj hjNd (hW8.symm.trans hW)
+      have h0Nd : ∃ hk0 : 0 < ws.accs.length, (ws.accs[0]'hk0).isDup = false := hEq ▸ ⟨hj, hjNd⟩
+      refine ⟨hSp, hMem, ⟨hAff, fun sl hSl => ?_⟩, k, hK, hk, fun r' => ?_⟩
+      · obtain ⟨sl0, hSl0, rfl⟩ := List.mem_map.mp hSl
+        obtain ⟨hA, hB, hF, hS⟩ := hSlots sl0 hSl0
+        exact ⟨hA, hB, upgradeFixedNonDup_idxFree 0 sl0.2 hF,
+          upgradeFixedNonDup_modelsWalk h0Nd hS⟩
+      · dsimp only [SpillEnv.setValOnly, SpillEnv.get, SpillEnv.getList]
+        split
+        · rename_i hRR
+          have hEqR : r = r' := beq_iff_eq.mp hRR
+          subst hEqR
+          exact ⟨Nat.zero_le _, Nat.zero_le _, fun _ => h0Nd, hW8⟩
+        · rw [getList_map_val _ rfl]
+          exact upgradeFixedNonDup_modelsWalk h0Nd (hRegs r')
+    · exact ⟨hSp, hMem, ⟨hAff, hSlots⟩, k, hK, hk, hRegs⟩
+  | _ => exact ⟨hSp, hMem, ⟨hAff, hSlots⟩, k, hK, hk, hRegs⟩
+
+theorem spillEnv_refineNonDup_sound_walk {ws : SpillWalkSpec} {sp frameLo : Int}
+    {env : SpillEnv} {st : IRState} {accClean : Bool} {k? : Option Nat} {rs : List VReg}
+    (hMod : SpillEnvModels sp frameLo env st (some ws) accClean k?)
+    (hNd : ∀ r ∈ rs, IsNonDupAccPtr ws (st.vregs r)) :
+    SpillEnvModels sp frameLo (env.refineNonDup rs) st (some ws) accClean k? := by
+  induction rs generalizing env with
+  | nil => exact hMod
+  | cons r rest ih =>
+    exact ih (spillEnv_refineNonDupOne_sound_walk hMod (hNd r (List.mem_cons_self ..)))
+      (fun r' hr' => hNd r' (List.mem_cons_of_mem _ hr'))
+
 private def wE0 : SpillEnv := { entries := [(0, .inputPtr 0 0)] }
 private def wJ : SpillEnv := { entries := [(4, .inputPtr 0 16), (1, .const 16)] }
 private def wP : SpillEnv := { entries := [(5, .range 0 100), (4, .inputPtr 0 16), (1, .const 16)] }

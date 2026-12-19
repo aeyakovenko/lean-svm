@@ -295,7 +295,7 @@ private structure CallSiteIn where
   deriving BEq, Inhabited
 
 private abbrev HelperTable :=
-  List (String × Array VReg × List VReg × Option (SpillCallSummary × List (Int × Int) × List (Int × Int)))
+  List (String × Array VReg × List VReg × Option (SpillCallSummary × List (Int × Int) × List (Int × Int) × List Nat))
 
 private def lookupAssoc {α β : Type} [BEq α] (xs : List (α × β)) (k : α) (d : β) : β :=
   (xs.find? (·.1 == k)).map Prod.snd |>.getD d
@@ -343,7 +343,7 @@ private def stepSynthStmts (helpers : HelperTable) (frameLo spLo spHi : Int)
               else calls
             match sum? with
             | none => (none, calls1)
-            | some (sum, _, _) =>
+            | some (sum, _, _, _) =>
                 let pres := useWalk && sum.preservesAccClean
                 let postE := normEnv (callPostEnv useWalk st.1 dst? sum args synthValLeCall)
                 let postW := writtenAfterCall sum.calleeWrites st.2.1
@@ -400,7 +400,22 @@ private def synthCondWrites (helpers : HelperTable) (ss : List Stmt) : CondWrite
   match ss.getLast? with
   | some (.call (some d) fnLabel _) =>
       match lookupKey helpers fnLabel with
-      | some (_, _, some (_, w0, w1)) => some (d, w0, w1)
+      | some (_, _, some (_, w0, w1, _)) => some (d, w0, w1)
+      | _ => none
+  | _ => none
+
+private def synthCondNonDup (helpers : HelperTable) (ss : List Stmt) : CondNonDup :=
+  match ss.getLast? with
+  | some (.call (some d) fnLabel args) =>
+      match lookupKey helpers fnLabel with
+      | some (_, _, some (_, _, _, nd0)) =>
+          if nd0.isEmpty then none
+          else
+            let rs := nd0.filterMap fun i =>
+              match args[i]? with
+              | some r => if r != d then some r else none
+              | none => none
+            if rs.isEmpty then none else some (d, rs)
       | _ => none
   | _ => none
 
@@ -426,12 +441,15 @@ private def synthFunc (helpers : HelperTable) (frameLo spLo spHi : Int) (useWalk
             | none => acc
             | some exitSt =>
                 let condW := synthCondWrites helpers b.stmts.toList
+                let condND := synthCondNonDup helpers b.stmts.toList
                 match b.term with
                 | .jmp tgt args =>
                     updateEdge loopHeaders blks useWalk widen acc exitSt.1 exitSt.2.1 exitSt.2.2 tgt args
                 | .br _ tB tA eB eA | .brCmp _ _ _ tB tA eB eA | .brCmpImm _ _ _ tB tA eB eA =>
-                    let eT := spillRefineBranch exitSt.1 b.term true useWalk
-                    let eF := spillRefineBranch exitSt.1 b.term false useWalk
+                    let eT := applyCondNonDup (spillRefineBranch exitSt.1 b.term true useWalk)
+                      condND b.term true useWalk
+                    let eF := applyCondNonDup (spillRefineBranch exitSt.1 b.term false useWalk)
+                      condND b.term false useWalk
                     let wT := applyCondWrites exitSt.2.1 condW b.term true
                     let wF := applyCondWrites exitSt.2.1 condW b.term false
                     let acc1 := updateEdge loopHeaders blks useWalk widen acc eT wT exitSt.2.2 tB tA
@@ -439,27 +457,34 @@ private def synthFunc (helpers : HelperTable) (frameLo spLo spHi : Int) (useWalk
                 | .ret _ | .unreach => acc) (stMap, false)
         if !changed then nextMap else go n' nextMap
   let finalMap := go total initMap
-  let (retVal?, retW?, retW0?, retW1?, allRetsClean, callsOut) := blks.foldl
+  let (retVal?, retW?, retW0?, retW1?, retNd0?, allRetsClean, callsOut) := blks.foldl
     (fun (acc : Option SpillVal × Option (List (Int × Int)) × Option (List (Int × Int)) ×
-        Option (List (Int × Int)) × Bool × List (String × CallSiteIn)) b =>
+        Option (List (Int × Int)) × Option (List Nat) × Bool × List (String × CallSiteIn)) b =>
       let ba := lookupAssoc finalMap b.id {}
       match ba.env? with
       | none => acc
       | some e =>
           let (exitSt?, calls1) := stepSynthStmts helpers frameLo spLo spHi f.stackAllocBytes useWalk true
-            (e, ba.written?.getD [], ba.clean) acc.2.2.2.2.2 b.stmts.toList
+            (e, ba.written?.getD [], ba.clean) acc.2.2.2.2.2.2 b.stmts.toList
           match exitSt?, b.term with
           | some exitSt, .ret v =>
               let vAbs := exitSt.1.get v
               let rv := acc.1.elim vAbs (synthValJoin · vAbs false)
               let cw := exitSt.2.1.filter fun iv => decide (iv.2 ≤ -4096)
-              let w0' := if (spillRange vAbs).1 ≤ 0 && 0 ≤ (spillRange vAbs).2 then
-                  some (joinOptWritten acc.2.2.1 cw) else acc.2.2.1
+              let mayBe0 := (spillRange vAbs).1 ≤ 0 && 0 ≤ (spillRange vAbs).2
+              let w0' := if mayBe0 then some (joinOptWritten acc.2.2.1 cw) else acc.2.2.1
               let w1' := if vAbs != .const 0 then
                   some (joinOptWritten acc.2.2.2.1 cw) else acc.2.2.2.1
-              (some rv, some (joinOptWritten acc.2.1 cw), w0', w1', acc.2.2.2.2.1 && exitSt.2.2, calls1)
-          | _, _ => (acc.1, acc.2.1, acc.2.2.1, acc.2.2.2.1, acc.2.2.2.2.1, calls1))
-    (none, none, none, none, true, callsIn)
+              let nd0' := if useWalk && mayBe0 then
+                  let curNd := (List.range f.params.size).filter fun i =>
+                    match f.params[i]? with
+                    | some p => (exitSt.1.get p).isNonDupAcc
+                    | none => false
+                  some (acc.2.2.2.2.1.elim curNd fun prev => prev.filter (· ∈ curNd))
+                else acc.2.2.2.2.1
+              (some rv, some (joinOptWritten acc.2.1 cw), w0', w1', nd0', acc.2.2.2.2.2.1 && exitSt.2.2, calls1)
+          | _, _ => (acc.1, acc.2.1, acc.2.2.1, acc.2.2.2.1, acc.2.2.2.2.1, acc.2.2.2.2.2.1, calls1))
+    (none, none, none, none, none, true, callsIn)
   let blockEnvs := blks.map fun b => (b.id, (lookupAssoc finalMap b.id {}).env?.getD { entries := [] })
   let writtenBlocks := blks.filterMap fun b =>
     let w := (lookupAssoc finalMap b.id {}).written?.getD []
@@ -467,27 +492,28 @@ private def synthFunc (helpers : HelperTable) (frameLo spLo spHi : Int) (useWalk
   let allBlocksPresClean := blks.all fun b =>
     let ba := lookupAssoc finalMap b.id {}
     let e0 := ba.env?.getD { entries := [] }
-    let w0 := ba.written?.getD []
-    let rec goC (e : SpillEnv) (w : List (Int × Int)) : List Stmt → Bool
+    let rec goC (e : SpillEnv) : List Stmt → Bool
       | [] => true
       | .syscall .. :: _ => false
       | .call dst? fnLabel args :: rest =>
           match lookupKey helpers fnLabel with
-          | some (_, _, some (sum, _, _)) =>
+          | some (_, _, some (sum, _, _, _)) =>
               sum.preservesAccClean &&
-              goC (normEnv (callPostEnv useWalk e dst? sum args synthValLeCall))
-                (writtenAfterCall sum.calleeWrites w) rest
+              goC (normEnv (callPostEnv useWalk e dst? sum args synthValLeCall)) rest
           | _ => false
       | s :: rest =>
           spillStmtClean spLo spHi e s true &&
-          goC (normEnv (spillStmtEnvRange spLo spHi frameLo f.stackAllocBytes e s useWalk false))
-            (writtenAfterStmt spLo spHi frameLo f.stackAllocBytes e w s) rest
-    goC e0 w0 b.stmts.toList
+          goC (normEnv (spillStmtEnvRange spLo spHi frameLo f.stackAllocBytes e s useWalk false)) rest
+    goC e0 b.stmts.toList
+  let ndEq0 := if useWalk && !isEntry && listNodup f.params.toList then
+      (retNd0?.getD []).filter fun i =>
+        match f.params[i]? with | some p => funcPreservesVReg f p | none => false
+    else []
   let sum : SpillCallSummary :=
     ⟨f.params, normEnv entryEnv, retVal?.getD .unknown, entryInit, retW?.getD [],
      !isEntry && useWalk && entryClean,
      !isEntry && useWalk && ((entryClean && allRetsClean) || allBlocksPresClean)⟩
-  (⟨blockEnvs, sum, writtenBlocks, retW0?.getD [], retW1?.getD []⟩, retVal?.isSome, callsOut)
+  (⟨blockEnvs, sum, writtenBlocks, retW0?.getD [], retW1?.getD [], ndEq0⟩, retVal?.isSome, callsOut)
 
 private def mergeCallSiteIn (cleanParams : List VReg) (a b : CallSiteIn) : CallSiteIn :=
   if !a.reached then b else if !b.reached then a
@@ -541,10 +567,11 @@ def synthSpillProgCert (p : Program) (initStackSp : Int := 0x200001000)
                     (ci.env?.getD { entries := [] }) (ci.init?.getD []) ci.clean acc.2.2 hf
                 else
                   (⟨hf.blocks.toList.map (·.id, { entries := [] }),
-                    ⟨hf.params, { entries := [] }, .unknown, [], [], false, false⟩, [], [], []⟩, false, acc.2.2)
+                    ⟨hf.params, { entries := [] }, .unknown, [], [], false, false⟩, [], [], [], []⟩, false, acc.2.2)
               let tbl' := if hasRet then
                 setAssoc acc.2.1 hf.labelPrefix
-                  (hf.params, cleanPs, some (hFc.summary, hFc.calleeWritesEq0, hFc.calleeWritesNe0))
+                  (hf.params, cleanPs,
+                    some (hFc.summary, hFc.calleeWritesEq0, hFc.calleeWritesNe0, hFc.nonDupParamsEq0))
                 else acc.2.1
               (acc.1 ++ [(hf.labelPrefix, hFc)], tbl', hCalls)) ([], tbl, eCalls)
     let cert : SpillProgCert := ⟨frameLo, eFc, helperCerts, useAccWalk⟩

@@ -67,13 +67,18 @@ Path("build/callerbox_bad3.input").write_bytes(
     pack("<Q", 2) + slot_bad0 + d0 + bytes(10240 + 8) + slot_extra + bytes(8 + 10240 + 8) +
     pack("<Q", 80) + ix80_match + owner
 )
-# Fixtures for cleanPresShapeEntrypoint (0 = ok, 201 = bad owner, 203 = bad magic).
+# Fixtures for cleanPresShapeEntrypoint (0 = ok, 200 = dup acc1, 201 = bad owner, 203 = bad magic).
 d0_magic = pack("<II", 0x4C525647, 0) + bytes(56)
 d1_magic = pack("<II", 0x4C525647, 0)
 d1_badmagic = pack("<II", 0xDEADBEEF, 0)
 slot_badowner = pack("<BBBBI32s32sQQ", 255, 0, 1, 0, 0, bytes([4]) * 32, bytes([8]) * 32, 1_000_000, 8)
+slot_dup0 = pack("<Q", 0)
 Path("build/cleanpres_ok.input").write_bytes(
     pack("<Q", 2) + slot64 + d0_magic + bytes(10240 + 8) + slot_extra + d1_magic + bytes(10240 + 8) +
+    pack("<Q", 80) + ix80_match + owner
+)
+Path("build/cleanpres_dup.input").write_bytes(
+    pack("<Q", 2) + slot64 + d0_magic + bytes(10240 + 8) + slot_dup0 +
     pack("<Q", 80) + ix80_match + owner
 )
 Path("build/cleanpres_badowner.input").write_bytes(
@@ -192,24 +197,21 @@ lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay \
   --check-input build/dynamicAccOffsetShapeEntrypoint.so build/dyn_acc_bad.input 1000 \
   >build/dynamicAccOffsetShapeEntrypoint.bad.log
 grep -Fq "Program return code = $((0x400000000))." build/dynamicAccOffsetShapeEntrypoint.bad.log
+check_walk_neg() {
+  local name="$1"
+  local decl="Examples.HelperWalkReplay.$name"
+  local elf="build/$name.so"
+  shift
+  for pair in "$@"; do
+    local img="${pair%%:*}"
+    local code="${pair##*:}"
+    lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay "$decl" \
+      --check-input "$elf" "build/$img.input" 1000 >"build/$name.$img.log"
+    grep -Fq "Program return code = $code." "build/$name.$img.log"
+  done
+}
 check_walk callerBoxShapeEntrypoint nocursor ix80_two_match
 # Test ok1 (101), ok2 (102), and ok3 (103) individually so removing any single check fails replay.
-for pair in "ix80_two:101" "callerbox_bad2:102" "callerbox_bad3:103"; do
-  img="${pair%%:*}"
-  code="${pair##*:}"
-  lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay \
-    Examples.HelperWalkReplay.callerBoxShapeEntrypoint \
-    --check-input build/callerBoxShapeEntrypoint.so "build/$img.input" 1000 \
-    >"build/callerBoxShapeEntrypoint.$img.log"
-  grep -Fq "Program return code = $code." "build/callerBoxShapeEntrypoint.$img.log"
-done
+check_walk_neg callerBoxShapeEntrypoint ix80_two:101 callerbox_bad2:102 callerbox_bad3:103
 check_walk cleanPresShapeEntrypoint nocursor cleanpres_ok
-for pair in "cleanpres_badowner:201" "cleanpres_badmagic:203"; do
-  img="${pair%%:*}"
-  code="${pair##*:}"
-  lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay \
-    Examples.HelperWalkReplay.cleanPresShapeEntrypoint \
-    --check-input build/cleanPresShapeEntrypoint.so "build/$img.input" 1000 \
-    >"build/cleanPresShapeEntrypoint.$img.log"
-  grep -Fq "Program return code = $code." "build/cleanPresShapeEntrypoint.$img.log"
-done
+check_walk_neg cleanPresShapeEntrypoint cleanpres_dup:200 cleanpres_badowner:201 cleanpres_badmagic:203
