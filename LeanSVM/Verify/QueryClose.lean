@@ -109,9 +109,9 @@ theorem reaped (safe : u.Safe) (index : ι → Fin ms.length) (slot : UInt64)
   simp only [contract, Contract.commit, Contract.apply, wrT, ↓reduceIte,
     Contract.words_lamports, UInt64.sub_self, BEq.rfl]
 
-/-- Footprint of a validated close: target/dest data plus the two 8-byte lamports headers. -/
+/-- Footprint of a validated close: target data plus the two 8-byte lamports headers. -/
 def dirty {n : Nat} (b : TxSlotBundle c ms sg ix pid n) (i j : Fin n) (x : Ptr) : Prop :=
-  dirtyData b [i, j] x ∨ inSpan (b.slotPtr i + ABI.accLamportsOffset) 8 x ∨
+  dirtyData b [i] x ∨ inSpan (b.slotPtr i + ABI.accLamportsOffset) 8 x ∨
   inSpan (b.slotPtr j + ABI.accLamportsOffset) 8 x
 
 def Performs (out : SvmStep Unit) (w : SvmState) (target dest : AccountView) (lam dstLam : UInt64) :
@@ -196,8 +196,7 @@ theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms s
   | ok fs =>
     rw [show u.eval x slot = _ from eq] at result
     obtain ⟨event, ok⟩ := result
-    obtain ⟨ne, wrT, wrD, own, fit⟩ := safe x slot fs eq
-    have nw := ((u.eval_ok x slot fs).mp eq).2.1
+    obtain ⟨ne, _, _, _, fit⟩ := safe x slot fs eq
     let t1 := writeWords (b.dataPtr i) w fs
     let t2 := t1.writeU64 (b.slotPtr j + ABI.accLamportsOffset) ((b.acct j).lamports + (b.acct i).lamports)
     obtain ⟨tPost, hLog, hMem⟩ := Contract.logged event.id event.a event.b event.c event.d
@@ -216,9 +215,7 @@ theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms s
       { runAll.weaken fun _ hx => by
           rcases hx with hF | hD | hJ | hI | hF2
           · exact False.elim hF
-          · exact Or.inl (WireAuto.dirtyData_subset_of_mem (fun _ hm => by
-              simp only [List.mem_cons, List.not_mem_nil, or_false] at hm ⊢
-              exact Or.inl hm) hD)
+          · exact Or.inl hD
           · exact Or.inr (Or.inr hJ)
           · exact Or.inr (Or.inl hI)
           · exact False.elim hF2 with
@@ -226,11 +223,10 @@ theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms s
     have bytes := encode_close (s := ⟨pid, ms, sg⟩) (b := b) (full u.target) (full u.dest) ne enc1
       (MemStackOr.stack_then time.mem run1.mem) hMem
     have en : (contract (b.key i) (b.key j) (b.acct i).lamports (.ok fs)).Enabled
-        (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
-      ⟨words_enabled wrT own fit, ne, wrT, wrD,
-        ((words (b.key i) fs).metadata c.acctOrEmpty (b.key i)).2.1.trans own,
-        by rw [words_lamports]
-           exact UInt64.le_refl _, by rwa [words_lamports]⟩
+        (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty := by
+      have h := (u.enabled safe index slot).mpr ⟨fs, eq⟩
+      dsimp only [model] at h
+      rwa [eq] at h
     exact ⟨by rw [show prog _ = _ from exec.run]
               exact .ok en bytes, fun _ => ⟨(), tPost, exec, fs, w, eq, time.mem, hMem⟩⟩
 

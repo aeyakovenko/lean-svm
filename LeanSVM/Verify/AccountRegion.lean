@@ -48,13 +48,6 @@ theorem initial_load_oob (a : ChainAcct) (program : Pubkey) (writable : Bool) (d
     (initial a program writable delta).load off width = false :=
   load_oob outside
 
-/-- Explicit SIMD-0460 reserve boundary: bytes in `[a.data.size, a.data.size + 10240)` are not readable. -/
-theorem initial_load_reserved_faults (a : ChainAcct) (program : Pubkey) (writable : Bool) (delta : Int)
-    {off width : Nat} (outside : a.data.size < off + width)
-    (_inReserve : off + width ≤ a.data.size + ABI.maxPermittedDataIncrease.toNat) :
-    (initial a program writable delta).load off width = false :=
-  initial_load_oob a program writable delta outside
-
 theorem store_in_bounds {r : AccountRegion} {off width : Nat}
     (write : r.writable = true) (ok : off + width ≤ r.mapped) : r.store off width = some r := by
   simp [store, write, fits, ok]
