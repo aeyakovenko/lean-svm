@@ -14,6 +14,8 @@
      witness structures to prove zero false positives and guaranteed detection.
 -/
 import LeanSVM.Verify
+import LeanSVM.Verify.VerifiedHandlerTest
+import LeanSVM.Verify.VerifiedCpiHandlerTest
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Compiler.SpillSafeProofs
 

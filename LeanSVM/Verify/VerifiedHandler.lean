@@ -603,7 +603,7 @@ theorem guardedRead_eval_ok_iff {ι α : Type} {l : Nat}
       (∀ p ∈ specs, p.2.Sat x p.1) ∧ (∀ p ∈ distinct, x.key p.1 ≠ x.key p.2) ∧ read.eval x = .ok a := by
   simp only [guardedRead, query_bind, exists_unit, checkSpecs_eval_ok_iff, checkDistinct_eval_ok_iff]
 
-private theorem wordStores_ok_tail {p : Ptr} {fs : Contract.Words} {tail : SolanaM Unit}
+theorem wordStores_ok_tail {p : Ptr} {fs : Contract.Words} {tail : SolanaM Unit}
     {s post : SvmState} (hRun : wordStores p fs tail s = .ok () post) :
     tail (Contract.writeWords p s fs) = .ok () post := by
   induction fs generalizing s with
@@ -612,7 +612,7 @@ private theorem wordStores_ok_tail {p : Ptr} {fs : Contract.Words} {tail : Solan
     simp only [wordStores, storeU64, rawStoreU64, Bind.bind, SolanaM.bind] at hRun
     exact ih hRun
 
-private theorem backward_phase {ι α β : Type} {len : UInt64}
+theorem backward_phase {ι α β : Type} {len : UInt64}
     {specs : List (ι × AccountSpec ι)} {errAlias : UInt64} {distinct : List (ι × ι)}
     {read : Query ι len.toNat α} {compute : α → UInt64 → Scalar β}
     {writeStep : α → UInt64 → β → SolanaM Unit}

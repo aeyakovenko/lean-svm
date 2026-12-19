@@ -40,3 +40,5 @@ import Examples.Issue85Regression
 import Examples.Issue86Regression
 import LeanSVM.Compiler.LowerTraceRegression
 import LeanSVM.Compiler.LowerABISelfTest
+import LeanSVM.Verify.VerifiedHandlerTest
+import LeanSVM.Verify.VerifiedCpiHandlerTest
