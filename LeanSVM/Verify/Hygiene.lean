@@ -67,9 +67,64 @@ private def omegaCloses (goalTy : Expr) : MetaM Bool :=
       Lean.Elab.Tactic.Omega.omega [decl.toExpr] g2
       return true
 
-/-- `goalTy` is closed by a tightly bounded `simp` or `omega` (a timeout/failure just means
-    "not provably trivial"). -/
-private def autoCloses (goalTy : Expr) : MetaM Bool := do
+private structure AutoClosesCache where
+  env : Option Environment := none
+  entries : Std.HashMap (Nat × Expr) Bool := {}
+
+private unsafe def sameEnvImpl (a b : Environment) : Bool :=
+  ptrAddrUnsafe a == ptrAddrUnsafe b
+
+@[implemented_by sameEnvImpl]
+private def sameEnv (_ _ : Environment) : Bool := false
+
+private unsafe def autoClosesCacheRef : IO.Ref AutoClosesCache :=
+  unsafeBaseIO (IO.mkRef {})
+
+private unsafe def getAutoClosesCacheImpl : BaseIO (IO.Ref AutoClosesCache) :=
+  pure autoClosesCacheRef
+
+@[implemented_by getAutoClosesCacheImpl]
+private def getAutoClosesCache : BaseIO (IO.Ref AutoClosesCache) :=
+  IO.mkRef {}
+
+/-- Strip binder names and metadata so alpha-equivalent goals share cache entries. -/
+private def stripNames : Expr → Expr
+  | .forallE _ d b bi => .forallE .anonymous (stripNames d) (stripNames b) bi
+  | .lam _ d b bi => .lam .anonymous (stripNames d) (stripNames b) bi
+  | .letE _ t v b nd => .letE .anonymous (stripNames t) (stripNames v) (stripNames b) nd
+  | .app f a => .app (stripNames f) (stripNames a)
+  | .mdata _ e => stripNames e
+  | .proj s i e => .proj s i (stripNames e)
+  | e => e
+
+/-- Canonical cache key `(numOuterFVars, closedGoal)` abstracting every `fvar` used in `goalTy`,
+    every local typeclass instance in scope, and their transitive dependencies in `LocalContext`.
+    Including `numOuterFVars` separates outer local binders from inner universal binders of `goalTy`. -/
+private def autoClosesKey? (goalTy : Expr) : MetaM (Option (Nat × Expr)) := do
+  let goalTy ← instantiateMVars goalTy
+  if goalTy.hasMVar then return none
+  let localInsts ← getLocalInstances
+  if !goalTy.hasFVar && localInsts.isEmpty then
+    return some (0, stripNames goalTy)
+  let mut st := Lean.collectFVars {} goalTy
+  for inst in localInsts do
+    st := Lean.collectFVars st inst.fvar
+  let lctx ← getLCtx
+  let (_, keptRev) := lctx.foldr (init := (st, (#[] : Array Expr))) fun d (st, keptRev) =>
+    if st.fvarSet.contains d.fvarId then
+      let st := Lean.collectFVars st d.type
+      let st := match d.value? with
+        | some v => Lean.collectFVars st v
+        | none => st
+      (st, keptRev.push d.toExpr)
+    else
+      (st, keptRev)
+  let kept := keptRev.reverse
+  let closed ← mkForallFVars kept goalTy (usedOnly := false) (usedLetOnly := false)
+  if closed.hasFVar || closed.hasMVar then return none
+  return some (kept.size, stripNames closed)
+
+private def autoClosesCore (goalTy : Expr) : MetaM Bool := do
   let hb ← IO.getNumHeartbeats
   withTheReader Core.Context
       (fun c => { c with initHeartbeats := hb, maxHeartbeats := 20000 * 1000 }) do
@@ -82,6 +137,30 @@ private def autoCloses (goalTy : Expr) : MetaM Bool := do
       (fun _ => return false)
     if viaSimp then return true
     tryCatchRuntimeEx (omegaCloses goalTy) (fun _ => return false)
+
+/-- `goalTy` is closed by a tightly bounded `simp` or `omega` (a timeout/failure just means
+    "not provably trivial"), memoized per `Environment` on canonical alpha-normalized keys. -/
+private def autoCloses (goalTy : Expr) : MetaM Bool := do
+  let some key ← autoClosesKey? goalTy | return ← autoClosesCore goalTy
+  let env ← getEnv
+  let cache ← getAutoClosesCache
+  let st ← cache.get
+  let same := match st.env with
+    | some prev => sameEnv prev env
+    | none => false
+  if same then
+    if let some hit := st.entries[key]? then
+      return hit
+  let res ← autoClosesCore goalTy
+  cache.modify fun cur =>
+    let curSame := match cur.env with
+      | some prev => sameEnv prev env
+      | none => false
+    if curSame then
+      { cur with entries := cur.entries.insert key res }
+    else
+      { env := some env, entries := ({} : Std.HashMap (Nat × Expr) Bool).insert key res }
+  return res
 
 /-- Head-normalize a proposition for the vacuity checks: `whnf` with ALL transparency, so plain
     AND `@[irreducible]` definitions are seen through (Grok R52 F2: `def FalNot := ¬ True`,
@@ -859,6 +938,59 @@ private def expectAccepted (label : String) (stx : Syntax) : TermElabM Unit := d
         !([`propext, `Classical.choice, `Quot.sound].contains ax)
       unless actual == expected do
         throwError "auditNamespaces axiom traversal differs on {name}: {actual} vs {expected}"
+
+#eval show CommandElabM Unit from liftTermElabM do
+  -- Alpha-equivalent goals with fresh fvars share the exact same key and cache entry.
+  let natTy := Lean.mkConst ``Nat
+  let (k1, r1) ← withLocalDeclD `a natTy fun a => do
+    let g ← mkEq a a
+    return (← autoClosesKey? g, ← autoCloses g)
+  let szAfter1 := ((← (← getAutoClosesCache).get).entries).size
+  let (k2, r2) ← withLocalDeclD `b natTy fun b => do
+    let g ← mkEq b b
+    return (← autoClosesKey? g, ← autoCloses g)
+  let szAfter2 := ((← (← getAutoClosesCache).get).entries).size
+  unless k1.isSome && k1 == k2 && r1 && r2 && szAfter1 == szAfter2 do
+    throwError "autoCloses cache failed to share alpha-equivalent key"
+  -- Outer local hypothesis vs inner forall binder must not collide.
+  let oneEqZero ← mkEq (mkNatLit 1) (mkNatLit 0)
+  let fnTy ← mkArrow oneEqZero natTy
+  let (kOuter, rOuter, kInner, rInner) ← withLocalDeclD `f fnTy fun f => do
+    let (ko, ro) ← withLocalDeclD `h oneEqZero fun h => do
+      let g ← mkEq (mkApp f h) (mkNatLit 5)
+      return (← autoClosesKey? g, ← autoCloses g)
+    let gInner ← withLocalDeclD `h oneEqZero fun h => do
+      mkForallFVars #[h] (← mkEq (mkApp f h) (mkNatLit 5))
+    return (ko, ro, ← autoClosesKey? gInner, ← autoCloses gInner)
+  unless kOuter != kInner && !rOuter && rInner do
+    throwError "autoCloses cache conflated outer local hypothesis with inner forall binder"
+  -- Local typeclass instances are part of the key.
+  let (kNoInst, kWithInst) ← withLocalDeclD `alpha (mkSort Level.one) fun alpha => do
+    let g ← mkForallFVars #[] (← mkEq (mkNatLit 0) (mkNatLit 1))
+    let k0 ← autoClosesKey? g
+    let k1 ← withLocalDecl `inst .instImplicit (mkApp (Lean.mkConst ``Inhabited [Level.one]) alpha) fun _ =>
+      autoClosesKey? g
+    return (k0, k1)
+  unless kNoInst != kWithInst do
+    throwError "autoCloses cache ignored local typeclass instance"
+  -- Environment updates (e.g. a new `@[simp]` lemma) invalidate the cached entries.
+  withoutModifyingEnv do
+    let base := `LeanSVM.Verify.Hygiene.AutoClosesEnvTest
+    let pName := base ++ `P
+    addDecl (.defnDecl {
+      name := pName, levelParams := [], type := mkSort Level.zero,
+      value := Lean.mkConst ``True, hints := .opaque, safety := .safe })
+    let pExpr := Lean.mkConst pName
+    if ← autoCloses pExpr then
+      throwError "expected opaque P not to autoClose before simp lemma"
+    let thmName := base ++ `p_true
+    addDecl (.thmDecl {
+      name := thmName, levelParams := [], type := pExpr,
+      value := Lean.mkConst ``True.intro })
+    Meta.addSimpTheorem simpExtension thmName (post := true) (inv := false)
+      AttributeKind.local (prio := eval_prio default)
+    unless ← autoCloses pExpr do
+      throwError "autoCloses cache returned stale false after adding @[simp] theorem"
 
 end Tests
 
