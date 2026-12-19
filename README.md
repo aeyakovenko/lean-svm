@@ -6,7 +6,7 @@
 
 `lean-svm` is a **native, zero-dependency Lean 4 to Solana SVM (sBPF) compiler toolchain** that compiles formally verified Lean 4 programs **directly from Lean's monomorphic LCNF IR into minimal Solana sBPF ELF64 (`.so`) bytecode** — with **zero heap allocations**, **no C runtime**, **no LLVM**, and **no external Lean dependencies**.
 
-Write Solana on-chain programs in Lean 4, prove mathematical and state-model invariants (lamport conservation, constant-product $k' \ge k$, LTV solvency, monotonic Dutch price decay, overflow rejection) with **zero `sorry`, zero `bv_decide`, and strictly `[propext, Classical.choice, Quot.sound]` across all 1,899 theorems in the repository** (see [Axiom Footprint & Trust Boundaries](#formal-proofs-axiom-footprint--trust-boundaries) below), and compile Lean 4 entrypoints directly to sBPF v3 binaries that **beat hand-rolled `#![no_std]` Rust (`rustc` + LLVM 22 `-O3`)** on `.so` object size and compete closely on Compute Units (CUs).
+Write Solana on-chain programs in Lean 4, prove mathematical and state-model invariants (lamport conservation, constant-product $k' \ge k$, LTV solvency, monotonic Dutch price decay, overflow rejection) with **zero `sorry`** and strictly `[propext, Classical.choice, Quot.sound]` across all theorems in the pure-kernel `HygieneCheck` namespaces (see [Axiom Footprint & Trust Boundaries](#formal-proofs-axiom-footprint--trust-boundaries) below; note that [`LeanSVM/Verify/CpiHeader.lean`](LeanSVM/Verify/CpiHeader.lean) uses `bv_decide` on a bitvector lemma and is imported by [`LeanSVM/Verify.lean`](LeanSVM/Verify.lean)), and compile Lean 4 entrypoints directly to sBPF v3 binaries that **beat hand-rolled `#![no_std]` Rust (`rustc` + LLVM 22 `-O3`)** on `.so` object size and compete closely on Compute Units (CUs).
 
 ---
 
@@ -93,7 +93,7 @@ Lean 4 Monomorphic LCNF (`Lean.Compiler.LCNF.monoExt`)
    ▼  LeanSVM.SBPF.ELF
       • Direct sBPF v3 ELF64 `.so` linker & serializer (`e_flags = 3`, static syscalls, 0 relocations)
       • Zero-copy contiguous RO sections (`Section::Borrowed`); dynamic tables omitted when unused
-      • Pure, timestamp-free, bit-for-bit reproducible ELF emission (`compileEntrypoint_deterministic` + CI `cmp -s`/`sha256sum` verification)
+      • Pure, timestamp-free, bit-for-bit reproducible ELF emission (`compileEntrypointCertified_deterministic` / `compileEntrypoint_deterministic` + CI `cmp -s`/`sha256sum` verification)
 ```
 
 ---
@@ -161,15 +161,15 @@ sha256sum build/program.cert.so mainnet.so   # must match CheckedArtifact.digest
 cmp -s build/program.cert.so mainnet.so && echo "EXACT BYTE-FOR-BYTE MATCH"
 ```
 
-When `cmp -s` succeeds and `sha256sum` matches the pinned `CheckedArtifact.digest_eq` (and byte size `CheckedArtifact.size_eq`), `mainnet.so` is byte-for-byte identical to `art.result.elfBytes` covered by the program's `CheckedArtifact` theorem.
+When `cmp -s` succeeds and the rebuilt ELF is bound to the concrete `CheckedArtifact`'s bytes (matching both `CheckedArtifact.digest_eq` and `CheckedArtifact.size_eq` against the pinned artifact, e.g. via `CheckedArtifact.elfBytes`), `mainnet.so` is byte-for-byte identical to `art.result.elfBytes` covered by the program's `CheckedArtifact` theorem.
 
 ### 3. The Trusted Base
 
 Everything outside the Lean proofs above reduces to three explicit items:
 
-1. **Lean 4 kernel & allowed axioms:** the Lean 4 trusted kernel (`lean-toolchain` = `leanprover/lean4:v4.36.0`) and the standard axioms `[propext, Classical.choice, Quot.sound]` across all namespaces audited by `LeanSVM.Verify.Hygiene.auditNamespace` ([`LeanSVM/Verify/Hygiene.lean`](LeanSVM/Verify/Hygiene.lean)) and `LeanSVM.Verify.HygieneCheck` (note: standalone helper module [`LeanSVM/Verify/CpiHeader.lean`](LeanSVM/Verify/CpiHeader.lean) uses `bv_decide` on a bitvector lemma and is outside the pure-kernel `HygieneCheck` namespaces).
+1. **Lean 4 kernel & allowed axioms:** the Lean 4 trusted kernel (`lean-toolchain` = `leanprover/lean4:v4.36.0`) and the standard axioms `[propext, Classical.choice, Quot.sound]` across all namespaces audited by `LeanSVM.Verify.Hygiene.auditNamespace` ([`LeanSVM/Verify/Hygiene.lean`](LeanSVM/Verify/Hygiene.lean)) and `LeanSVM.Verify.HygieneCheck` (note: [`LeanSVM/Verify/CpiHeader.lean`](LeanSVM/Verify/CpiHeader.lean) line 51 uses `bv_decide` on a bitvector lemma and is imported by [`LeanSVM/Verify.lean`](LeanSVM/Verify.lean) line 152, outside the pure-kernel `HygieneCheck` namespaces).
 2. **sBPF / runtime semantics model:** the formal machine and host models (`V3Machine` / `RawSbpfStep`, `ProgramMachine`, `SvmState`, `SolanaM`, and the hand-written SPL Token / Token-2022 / System Program CPI handlers in [`LeanSVM/Runtime.lean`](LeanSVM/Runtime.lean) and [`LeanSVM/Verify/Token2022Cpi.lean`](LeanSVM/Verify/Token2022Cpi.lean), `#109`).
-3. **Solana sBPF v3 loader & execution agreement (`LoaderAgreement`):** the explicit parameter `LoaderAgreement` ([`LeanSVM/Compiler/CertifiedAdmissibility.lean`](LeanSVM/Compiler/CertifiedAdmissibility.lean), not an axiom) stating that external ELF execution agrees with `MachineHalts insns ro x z` whenever `CertifiedImage elf insns ro`, `labelsUnique insns`, and `x.rodataBase = elfRodataBase ro` hold — i.e., that the Solana sBPF v3 loader maps `.text` as the executable instruction stream at `e_entry = 0x100000000`, places any nonempty `.rodata` pool at `elfRodataBase` (virtual address `8`), and honors the verified ELF layout.
+3. **Solana sBPF v3 loader & execution agreement (`LoaderAgreement`):** the explicit parameter `LoaderAgreement` ([`LeanSVM/Compiler/CertifiedAdmissibility.lean`](LeanSVM/Compiler/CertifiedAdmissibility.lean) lines 858–860, not an axiom) in the forward direction `MachineHalts insns ro x z → exec elf x z` whenever `CertifiedImage elf insns ro`, `labelsUnique insns`, and `x.rodataBase = elfRodataBase ro` hold — i.e., that the Solana sBPF v3 loader maps `.text` as the executable instruction stream at `e_entry = 0x100000000`, places any nonempty `.rodata` pool at `elfRodataBase` (virtual address `8`), and honors the verified ELF layout.
 
 #### Differential Validation & Known Divergences
 
@@ -188,13 +188,13 @@ The runtime semantics model and loader rule are validated by the repository's di
 
 ### Axiom Footprint (`Lean.collectAxioms` Exhaustive Audit)
 
-Every single theorem across **both** core `lean-svm` and `equiv-asymmetric-svm` has **0 `sorry`**, **0 `bv_decide`**, **0 `Lean.ofReduceBool`**, **0 `Lean.trustCompiler`**, and **0 custom axioms** — 100% pure Lean 4 kernel proofs depending strictly on `[propext, Classical.choice, Quot.sound]`:
+All theorems audited by `LeanSVM.Verify.HygieneCheck` and `equiv-asymmetric-svm` have **0 `sorry`**, **0 `Lean.ofReduceBool`**, **0 `Lean.trustCompiler`**, and **0 custom axioms** — pure Lean 4 kernel proofs depending strictly on `[propext, Classical.choice, Quot.sound]` (note: [`LeanSVM/Verify/CpiHeader.lean`](LeanSVM/Verify/CpiHeader.lean) line 51 uses `bv_decide` on a bitvector lemma and is imported by [`LeanSVM/Verify.lean`](LeanSVM/Verify.lean) line 152, outside the pure-kernel `HygieneCheck` namespaces):
 
 | Package / Layer | Theorems Audited | Axioms (`Lean.collectAxioms`) | `bv_decide` / `sorry` |
 |---|---:|---|---:|
-| Core `lean-svm` (`LeanSVM.*`, `Examples.*`) | **1,516** | **Pure kernel only**: `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
+| Core `lean-svm` (`HygieneCheck` namespaces, `Examples.*`) | **1,516** | **Pure kernel only**: `[propext, Classical.choice, Quot.sound]` | **0 / 0** *(see `CpiHeader.lean` note above)* |
 | `equiv-asymmetric-svm` (`EquivAsymmetricSvm.*`, 16 modules) | **383** | **Pure kernel only**: `[propext, Classical.choice, Quot.sound]` | **0 / 0** |
-| **Total Repository** | **1,899** | **Strictly `[propext, Classical.choice, Quot.sound]` (0 violations)** | **0 / 0** |
+| **Audited Pure-Kernel Total** | **1,899** | **Strictly `[propext, Classical.choice, Quot.sound]` (0 violations)** | **0 / 0** *(1 `bv_decide` in `CpiHeader.lean:51`)* |
 
 ### What Is Proved vs. What Remains in the TCB
 
@@ -214,13 +214,13 @@ Every single theorem across **both** core `lean-svm` and `equiv-asymmetric-svm` 
 
 ### Detailed Verification Notes
 
-1. **Certified Full-Pipeline Compilation (`Certify.lean`, `OptimizeProofs.lean`, `OptimizeEndToEnd.lean`, `ProgramRefinement.lean`):**
-   - `compileEntrypointCertified` (`lake exe lean-svm build ... --certify` and `lake exe lean-svm certify`, verified **10/10** across all `Examples.*`) runs and enforces:
+1. **Certified Full-Pipeline Compilation (`CertificateArtifact.lean`, `Certify.lean`, `OptimizeProofs.lean`, `OptimizeEndToEnd.lean`, `ProgramRefinement.lean`):**
+   - `compileEntrypointCertified` (strict CLI `lake exe lean-svm build ... --certify` and `lake exe lean-svm certify`, verified **10/10** across all `Examples.*`) runs and enforces:
      1. `certifyLoweredProg rawProg = true` (post-lowering CFG/SSA/stack/ABI discipline),
      2. `validateOptProgram rawProg optProg optCert = true` (kernel-sound per-pass translation validation across all 5 optimizer passes + `removeDeadHelpers`),
      3. `validateProgramRefinement optProg entryCert helperCerts = true` (register allocation & sBPF v3 codegen refinement), and
      4. Skips unverified whole-pass `SBPF.peepholeOptimize` so the shipped `.so` is bit-for-bit identical to the certified pre-peephole ELF.
-   - *(Reproducibility: `compileEntrypoint_deterministic` in [`LeanSVM/Compiler/Certify.lean`](LeanSVM/Compiler/Certify.lean) proves deterministic emission, cross-checked via `cmp -s` + `sha256sum` in [`scripts/build-and-test.sh`](scripts/build-and-test.sh).)*
+   - *(Reproducibility: `compileEntrypointCertified_deterministic` in [`LeanSVM/Compiler/CertificateArtifact.lean`](LeanSVM/Compiler/CertificateArtifact.lean) line 341 proves deterministic certified emission for the strict certified API, alongside the compatibility API lemma `compileEntrypoint_deterministic` in [`LeanSVM/Compiler/CertifyBase.lean`](LeanSVM/Compiler/CertifyBase.lean) line 426; cross-checked via `cmp -s` + `sha256sum` in [`scripts/build-and-test.sh`](scripts/build-and-test.sh).)*
 
 2. **Local IR, ISA, CodeGen, and Optimizer Proofs ([`LeanSVM/Compiler/Proofs.lean`](LeanSVM/Compiler/Proofs.lean), [`OptimizeProofs.lean`](LeanSVM/Compiler/OptimizeProofs.lean)):**
    - **sBPF v3 ISA & Trap Semantics**: `pushEhdr_sbpf_v3_header_exact` (`e_flags = 3`), `pushRawInsn_roundtrip`, `sbpf_opcodes_disjoint`, `neg64_v3_sound`, `subImm_to_addImm_sound` & `subImm_minInt32_sound`, `execInsnChecked_divMod_zero_traps` & `execInsnChecked_ok_eq_execInsn`, `evalAlu32SBPF_fixup`, `checkSbpfProgram_forbids_subImm`, `checkProgramCFG_sound`, `checkFuncSSA_sound`, `checkAllocCert_stack_frame_sound`, `emitParallelLocMoves_sound`, `emitStmt_*_sound`, `VRange.*_sound`, `planMemsetStores_sound`, `removeDeadHelpers_sound`, and local peephole lemmas.
@@ -228,7 +228,7 @@ Every single theorem across **both** core `lean-svm` and `equiv-asymmetric-svm` 
 3. **Runtime Model & SPL Token v1 CPIs ([`LeanSVM/Runtime.lean`](LeanSVM/Runtime.lean), [`LeanSVM/CPI.lean`](LeanSVM/CPI.lean), [`LeanSVM/Math.lean`](LeanSVM/Math.lean)):**
    - `sysMemcpy` traps on overlapping `[dst, dst+len)` / `[src, src+len)` (`sysMemcpy_overlap_traps`, matching Agave `sol_memcpy_` `CopyOverlapping`).
    - `defaultCpiHandler` enforces real SPL Token v1 validation (`owner == TOKEN_PROGRAM_ID`, `data.size == 165`, `src.mint == dst.mint`, `state == 1` initialized & not frozen `state == 2`, owner OR valid delegate with `delegateOption == 1`, `delegate == authority`, `delegatedAmount ≥ amount` and exact delegated-amount decrement) alongside System Program (`Transfer`, `Allocate`, `Assign`) and legacy compatibility wrappers (`cpiTransferSplTokenLegacy`).
-   - **Remaining CPI model abstractions**: Token-2022 extensions (`TransferFee`, `TransferHook`, etc.), SPL multisig authorities, and ed25519 off-curve PDA decompression (`cpiSignedBySeedsLoop` checks SHA-256 PDA derivation only).
+   - **Remaining CPI model abstractions**: Token-2022 extensions (`TransferFee`, `TransferHook`, etc.) and SPL multisig authorities (PDA derivation in [`LeanSVM/Runtime.lean`](LeanSVM/Runtime.lean) line 708 explicitly checks ed25519 off-curve validity via `Ed25519.isOffCurveBytes`).
 
 - [`Examples/`](Examples/) — 9 Solana example programs (`Noop`, `Counter`, `CertifiedCounter`, `Vault`, `HashCheck`, `Amm`, `Lending`, `DutchAuction`, `BondingCurve`) + `CompilerRegression`
 - [`svm-runner/`](svm-runner/) — Minimal-dependency LiteSVM (`0.18.2` / Agave `4.x`, sBPF v3) end-to-end test & Rust comparison benchmark runner
@@ -333,7 +333,7 @@ To keep core `lean-svm` strictly zero-dependency, the machine-checked equivalenc
 1. **Meta-Level Lean 4 LCNF Extraction (`Lower.lean`) for Arbitrary Unverified Programs**: `Lower.lean` extracts `Lean.Expr` / LCNF in Lean's `MetaM` monad. Post-lowering structural/ABI discipline is kernel-checked on every certified build (`certifyLoweredProg`), scalar/SROA primitives are proved in `LowerProofs.lean`, and individual production programs can close the `SolanaM` ↔ `rawProg` boundary directly (as demonstrated on `Examples.CertifiedCounter.entrypoint` in `ProductionEndToEnd.lean`).
 2. **Whole-Pass `SBPF.peepholeOptimize` in Default Builds**: Default optimizing `lean-svm build` runs `peepholeOptimize`; use `--certify` (`compileEntrypointCertified`) to bypass it completely and ship the exact certified pre-peephole ELF.
 3. **ELF64 Serializer (`SBPF.emitElf`) for Uninspected Binaries**: For arbitrary binaries not checked by `Svm.Elf.load` + `Svm.verify` + `checkProgramBytesLoaded`, `emitElf` remains in the TCB; for kernel-verified binaries (`ProductionCerts.lean`, `PercolatorEndToEnd.lean`), `emitElf` is removed from the TCB.
-4. **External Solana Runtime, Token-2022 Extensions & Consensus**: Real Agave/Firedancer runtime, Token-2022 extensions (`TransferFee`, `TransferHook`, confidential transfers), SPL multisig, ed25519 off-curve PDA decompression, and consensus rules outside `asymmetric-research/lean-svm` remain external to the Lean model.
+4. **External Solana Runtime, Token-2022 Extensions & Consensus**: Real Agave/Firedancer runtime, Token-2022 extensions (`TransferFee`, `TransferHook`, confidential transfers), SPL multisig, and consensus rules outside `asymmetric-research/lean-svm` remain external to the Lean model.
 5. **Hand-Written SPL Token v1 / Token-2022 CPI & `MessageLayer` Authority Models (`#109`)**: `defaultCpiHandler` ([`LeanSVM/Runtime.lean`](LeanSVM/Runtime.lean), modeling mainnet `spl_token` `TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA`) and `MessageLayer` SPL Token v1 authority rules (`SplTokenV1AcctRule` / `SplTokenV1AcctRuleFull` in [`LeanSVM/Verify/MessageLayer.lean`](LeanSVM/Verify/MessageLayer.lean)) model classic `spl_token`, while Token-2022 CPI and authority rules live in [`LeanSVM/Verify/Token2022Cpi.lean`](LeanSVM/Verify/Token2022Cpi.lean) (`token2022CpiHandler` / `Token2022Cpi.execToken2022`, modeling mainnet `spl_token_2022` `TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb`) — all as hand-written Lean models of those deployed mainnet programs, not yet proved from the deployed bytecode (`#109`).
 
 ```bash

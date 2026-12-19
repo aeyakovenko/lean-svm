@@ -22,7 +22,7 @@ predicted-versus-actual calibration in `ZTS.md`.
    - **Base case (`<= ~5 min` / `<= 0.08 ah`):** skip bisection — just do it,
      verify, commit, and push.
 
-2. **Bisect everything else into Half 1 and Half 2.**
+2. **Bisect everything else into Half 1 and Half 2 — and split into swarmable subtasks when possible.**
    - **Half 1:** a real, live, used simplifying lemma, combinator, refactor, or
      abstraction that makes Half 2 noticeably easier — **never** a stub,
      placeholder, or dead code.
@@ -30,6 +30,16 @@ predicted-versus-actual calibration in `ZTS.md`.
      piece**, executed as a spike that still lands as a real, verified lemma or
      working change.
    - **Half 2:** the rest of the task.
+   - **Swarmable subtasks:** whenever a half contains **2+ independent,
+     frozen-statement leaf subtasks** (e.g., independent helper lemmas,
+     `*_bounded`/`*_safe`/`*_requires_owner_signer` obligations, or case-split
+     proofs over already-built `.olean`s), freeze their signatures first and
+     fan them out in parallel to the local prover swarm (e.g.
+     `scripts/lean_prover.py` against local `http://127.0.0.1:8000/v1/chat/completions`
+     with `--agents 4 --lean-slots 4 --attempts 1 --max-turns 10 --precheck`).
+     Never swarm coupled multi-file refactors or trigger extra `lake build`s
+     for the swarm; splice the verified proofs back in, run one single final
+     build gate, and log swarm solve count in `ZTS.md`.
 
 3. **Half 1 lands first.**
    - Run all repo gates/checks on Half 1, commit, and push to `main` the moment
