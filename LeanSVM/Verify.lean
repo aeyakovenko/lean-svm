@@ -144,6 +144,7 @@ import LeanSVM.Verify.ExitViewAuto
 import LeanSVM.Verify.AccountFunding
 import LeanSVM.Verify.HandlerLedger
 import LeanSVM.Verify.HandlerCpiLedger
+import LeanSVM.Verify.HandlerCpiValidate
 import LeanSVM.Verify.CpiFunding
 import LeanSVM.Verify.CpiHeader
 import LeanSVM.Verify.ExitInput
