@@ -43,6 +43,21 @@ theorem of_bundle {c ms sg ix pid n} (b : TxSlotBundle c ms sg ix pid n) {i : Fi
   rw [e] at exec
   exact exec
 
+private theorem sameMem {s t : SvmState} {p : AccountView} {k : Pubkey} {account : ChainAcct}
+    (eq : t.mem = s.mem) (key : accKey s p = k) (image : AccountImage s p account) :
+    accKey t p = k ∧ AccountImage t p account := by
+  cases s
+  cases t
+  simp only at eq
+  subst eq
+  exact ⟨key, image.owner, image.size, image.exec, image.bytes⟩
+
+/-- A linked runtime can replace the CPI configuration without changing the entry accounts. -/
+theorem of_input {c ms sg ix pid n} (b : TxSlotBundle c ms sg ix pid n)
+    {st : SvmState} (eq : st.mem = b.sPre.mem) (j : Fin n) (nd : b.nonDup j = true) :
+    accKey st (b.slotPtr j.val) = b.key j ∧ AccountImage st (b.slotPtr j.val) (b.acct j) :=
+  sameMem eq (slotFacts b j.isLt nd).key (of_bundle b nd)
+
 end AccountImage
 end LeanSVM.Verify.CpiCallerTransport
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiCallerTransport.AccountImage."

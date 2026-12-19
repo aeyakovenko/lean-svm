@@ -3,6 +3,14 @@ import LeanSVM.Verify.CalleeForward
 namespace LeanSVM.Verify.CpiCallerTransport.Forwarded
 open CpiInvokeAuto AgaveAuto WireAuto.CpiBufAuto
 
+/-- A single definitional equality checks both the account order and the requested privileges. -/
+theorem route_entry {n : Nat} {α : Type} (view : α → AccountView)
+    (route : Fin n → α × UInt8 × UInt8) {entries : List MetaEntry}
+    (table : entries = List.ofFn fun i => (view (route i).1, (route i).2)) (j : Fin n) :
+    entries[j.val]? = some (view (route j).1, (route j).2) := by
+  subst entries
+  rw [List.getElem?_eq_getElem (by simp), List.getElem_ofFn]
+
 private theorem lookup {i : Nat} {p : AccountView} {w sg : UInt8} {entries : List MetaEntry}
     (v : SvmState) (base : Ptr) (get : entries[i]? = some (p, w, sg)) :
     (expectedCpiMetasList entries)[i]? = some (expectedCpiMeta p w sg) ∧
