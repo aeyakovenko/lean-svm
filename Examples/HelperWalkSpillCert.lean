@@ -6,6 +6,7 @@ import Examples.HelperWalkReplay
 import LeanSVM.Compiler.SpillCertSynth
 import LeanSVM.Compiler.ReplaySpills
 import LeanSVM.Compiler.StrictElfDischarge
+import LeanSVM.Compiler.MachineReplayFast
 import LeanSVM.Verify.Hygiene
 
 set_option autoImplicit false
@@ -16,14 +17,23 @@ open LeanSVM LeanSVM.SBPF LeanSVM.Verify LeanSVM.Compiler
 open LowerObservation LowerProofs ProgramRefinement ProgramMachine ProgramBlockRefinement
 open ExecutionContract RuntimeFrameSafety RuntimeHostSafety
 open SpillReachability SpillCertSynth StrictElfDischarge CertifiedAdmissibility
+open MachineReplay MachineReplayFast
 
 deriving instance Lean.ToExpr for RuntimeFrameSafety.FrameLayoutCert
+deriving instance Lean.ToExpr for MachineReplayFast.FuncCertSpec
 
 structure CompiledSpillFixture where
   optProg : Program
   layout : FrameLayoutCert
-  entryCert : FuncCert
-  helperCerts : List FuncCert
+  insns : Array Insn
+  entrySpec : FuncCertSpec
+  helperSpecs : List FuncCertSpec
+
+def CompiledSpillFixture.entryCert (fx : CompiledSpillFixture) : FuncCert :=
+  fx.entrySpec.toFuncCert
+
+def CompiledSpillFixture.helperCerts (fx : CompiledSpillFixture) : List FuncCert :=
+  fx.helperSpecs.map FuncCertSpec.toFuncCert
 
 deriving instance Lean.ToExpr for CompiledSpillFixture
 
@@ -35,7 +45,9 @@ elab "compiled_spill_fixture " decl:ident : term => do
   | .error msg => throwError "strict compile failed for {name}: {msg}"
   | .ok res =>
       let layout := ReplayLayout.inferFrame res.rawProg
-      let fx : CompiledSpillFixture := ⟨res.optProg, layout, res.entryCert, res.helperCerts⟩
+      let fx : CompiledSpillFixture :=
+        ⟨res.optProg, layout, res.insns, FuncCertSpec.ofFuncCert res.entryCert,
+          res.helperCerts.map FuncCertSpec.ofFuncCert⟩
       return toExpr fx
 
 def shapeADirectFixture : CompiledSpillFixture :=
@@ -141,7 +153,9 @@ private theorem shapeBClock_priv_empty (sp : UInt64) (a : Ptr) :
           split at hHc
           · exact (List.mem_filter.mp hHc).1
           · exact nomatch hHc
-        rcases List.mem_cons.mp hMem with rfl | hMem2
+        simp only [CompiledSpillFixture.helperCerts, List.mem_map] at hMem
+        obtain ⟨hs, hsMem, rfl⟩ := hMem
+        rcases List.mem_cons.mp hsMem with rfl | hMem2
         · decide
         · rcases List.mem_cons.mp hMem2 with rfl | hMem3
           · decide
@@ -196,6 +210,79 @@ theorem shapeBClock_runtimeAdmissibility {x : Input} {s : SvmState}
         have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
         omega, fun addr _ hA => shapeBClock_priv_empty x.initStackSp addr (hSub addr (hAct addr hA))⟩
     · trivial
+
+/-! ### Kernel-Checked `MachineReplay` via `MachineReplayFast` (`shapeADirectEntrypoint`) -/
+
+private theorem shapeADirect_cfg_fast :
+    checkProgramCFGFast shapeADirectFixture.optProg = true := by
+  decide +kernel
+
+private theorem shapeADirect_entry_fast :
+    shapeADirectFixture.entrySpec.checkFast
+      shapeADirectFixture.optProg shapeADirectFixture.insns
+      shapeADirectFixture.optProg.entry 0 = true := by
+  decide +kernel
+
+def shapeADirectEntryReplay : FunctionReplay :=
+  shapeADirectFixture.entrySpec.toFunctionReplay
+    shapeADirectFixture.optProg shapeADirectFixture.insns
+    shapeADirectFixture.optProg.entry 0 shapeADirect_entry_fast
+
+private theorem shapeADirect_helper0_fast :
+    (shapeADirectFixture.helperSpecs[0]!).checkFast
+      shapeADirectFixture.optProg shapeADirectFixture.insns
+      shapeADirectFixture.optProg.helpers[0]!
+      shapeADirectFixture.entrySpec.codeL.size = true := by
+  decide +kernel
+
+def shapeADirectHelper0Replay : FunctionReplay :=
+  (shapeADirectFixture.helperSpecs[0]!).toFunctionReplay
+    shapeADirectFixture.optProg shapeADirectFixture.insns
+    shapeADirectFixture.optProg.helpers[0]!
+    shapeADirectFixture.entrySpec.codeL.size shapeADirect_helper0_fast
+
+/-- Complete kernel-checked `MachineReplay` for real compiled `shapeADirectEntrypoint` (`entry -> fn_0_`). -/
+def shapeADirectMachineReplay : MachineReplay where
+  prog := shapeADirectFixture.optProg
+  whole := shapeADirectFixture.insns
+  entryReplay := shapeADirectEntryReplay
+  helperReplays := [shapeADirectHelper0Replay]
+  hProgramCFG := checkProgramCFG_of_fast _ shapeADirect_cfg_fast
+  hEntryIsEntry := by decide +kernel
+  hEntryProg := rfl
+  hEntryWhole := rfl
+  hEntryFunc := rfl
+  hEntryOffset := rfl
+  hHelpersFunc := rfl
+  hHelpersChain := by
+    change HelperReplayChain shapeADirectFixture.optProg shapeADirectFixture.insns
+      [shapeADirectHelper0Replay]
+      (generateFuncCodeWithAlloc shapeADirectFixture.entrySpec.toFuncCert.func
+        shapeADirectFixture.entrySpec.toFuncCert.alloc).size
+    rw [shapeADirectFixture.entrySpec.code_eq_codeL]
+    exact helperReplayChain_cons_of_L
+      (shapeADirectFixture.helperSpecs[0]!).locs.reverse
+      (shapeADirectFixture.helperSpecs[0]!).locs_get?
+      rfl rfl (by decide +kernel) rfl (by decide +kernel) trivial
+  hWhole := by
+    have hEq := certifiedInsns_eq_foldl_L shapeADirectFixture.optProg
+      shapeADirectEntryReplay shapeADirectFixture.entrySpec.locs.reverse
+      shapeADirectFixture.entrySpec.locs_get?
+      [(shapeADirectHelper0Replay, (shapeADirectFixture.helperSpecs[0]!).locs.reverse)]
+      (fun p hp => by
+        rcases List.mem_singleton.mp hp with rfl
+        exact (shapeADirectFixture.helperSpecs[0]!).locs_get?)
+      rfl rfl
+    simp only [List.map_cons, List.map_nil, List.foldl_cons, List.foldl_nil] at hEq ⊢
+    rw [hEq]
+    decide +kernel
+
+/-- Kernel-checked `validateMachineProgram = true` for real compiled `shapeADirectEntrypoint`. -/
+theorem shapeADirect_validateMachineProgram :
+    ProgramEndToEnd.validateMachineProgram shapeADirectFixture.optProg
+      shapeADirectFixture.entryCert shapeADirectFixture.helperCerts = true := by
+  have h := shapeADirectMachineReplay.validateMachineProgram
+  exact h
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "Examples.HelperWalkSpillCert."
 

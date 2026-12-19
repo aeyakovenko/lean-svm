@@ -53,6 +53,7 @@ import LeanSVM.Compiler.RuntimeFrameSafety
 import LeanSVM.Compiler.RuntimeHostSafety
 import LeanSVM.Compiler.HostCompatibility
 import LeanSVM.Compiler.MachineReplay
+import LeanSVM.Compiler.MachineReplayFast
 import LeanSVM.Compiler.SpillTransfer
 import LeanSVM.Compiler.SpillReachability
 import LeanSVM.Compiler.SpillCertSynth
