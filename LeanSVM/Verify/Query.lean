@@ -132,6 +132,41 @@ structure Scalar (α : Type) where
   eval : Except UInt64 α
   valid : ∀ s, run s = result s eval
 
+@[inline] def Scalar.pure (x : α) : Scalar α :=
+  ⟨Pure.pure x, .ok x, fun _ => rfl⟩
+
+@[inline] def Scalar.bind (v : Scalar α) (f : α → Scalar β) : Scalar β :=
+  ⟨v.run >>= fun a => (f a).run, v.eval >>= fun a => (f a).eval, fun s => by
+    simp only [Bind.bind, SolanaM.bind, v.valid s]
+    cases v.eval with
+    | error => rfl
+    | ok a => exact (f a).valid s⟩
+
+instance : Monad Scalar where
+  pure := Scalar.pure
+  bind := Scalar.bind
+
+/-- Retain a shared compiled helper when it implements the same scalar computation. -/
+@[inline] def Scalar.specialize (v : Scalar α) (impl : SolanaM α) (eq : v.run = impl) : Scalar α :=
+  ⟨impl, v.eval, fun s => eq ▸ v.valid s⟩
+
+/-- Checked scalar guard failing with custom error code `err` when `b = false`. -/
+@[inline] def Scalar.require (b : Bool) (err : UInt64) : Scalar Unit :=
+  ⟨SolanaM.require b err, if b then .ok () else .error err, fun _ => by
+    cases b
+    all_goals rfl⟩
+
+/-- Branching scalar computation selecting `yes` or `no` from a boolean condition. -/
+@[inline] def Scalar.ite (b : Bool) (yes no : Scalar α) : Scalar α :=
+  ⟨if b then yes.run else no.run, if b then yes.eval else no.eval, fun s => by
+    cases b
+    · exact no.valid s
+    exact yes.valid s⟩
+
+/-- Conditional scalar guard/block executed only when `b = true`. -/
+@[inline] def Scalar.when (b : Bool) (body : Scalar Unit) : Scalar Unit :=
+  Scalar.ite b body (Scalar.pure ())
+
 @[inline] def Scalar.query (v : Scalar α) : Query ι l α :=
   ⟨fun _ => v.run, fun _ => v.eval, fun _ => True, fun _ _ => v.valid _⟩
 
@@ -142,6 +177,14 @@ structure Scalar (α : Type) where
     simp only [checkedAdd64, SolanaM.require, decide_eq_true_eq, u64_add_ge_self_iff]
     split
     all_goals rfl⟩
+
+/-- Saturating `UInt64` addition clamping overflow at `0xFFFFFFFFFFFFFFFF` (`2^64 - 1`). -/
+@[inline] def Scalar.satAdd (a b : UInt64) : Scalar UInt64 :=
+  ⟨Pure.pure (let sum := a + b
+    if sum >= a then sum else 0xFFFFFFFFFFFFFFFF),
+    .ok (if a.toNat + b.toNat < 2 ^ 64 then a + b else 0xFFFFFFFFFFFFFFFF), fun _ => by
+      dsimp only [result, Pure.pure, SolanaM.pure]
+      simp only [ge_iff_le, u64_add_ge_self_iff]⟩
 
 @[inline] def Scalar.sub (a b : UInt64) : Scalar UInt64 :=
   ⟨checkedSub64 a b,
@@ -162,7 +205,97 @@ structure Scalar (α : Type) where
       split
       all_goals rfl⟩
 
+theorem Scalar.run_pure (x : α) : (Pure.pure x : Scalar α).run = Pure.pure x := rfl
+
+theorem Scalar.run_bind (v : Scalar α) (f : α → Scalar β) :
+    (v >>= f).run = (v.run >>= fun a => (f a).run) := rfl
+
+theorem Scalar.eval_pure (x : α) : (Pure.pure x : Scalar α).eval = .ok x := rfl
+
+theorem Scalar.eval_bind (v : Scalar α) (f : α → Scalar β) :
+    (v >>= f).eval = (v.eval >>= fun a => (f a).eval) := rfl
+
+theorem Scalar.eval_ok_pure {x y : α} : (Pure.pure x : Scalar α).eval = .ok y ↔ x = y := by
+  simp [Scalar.eval_pure]
+
+theorem Scalar.eval_ok_bind {v : Scalar α} {f : α → Scalar β} {y : β} :
+    (v >>= f).eval = .ok y ↔ ∃ a, v.eval = .ok a ∧ (f a).eval = .ok y := by
+  change (v.eval >>= fun a => (f a).eval) = .ok y ↔ _
+  cases v.eval
+  all_goals simp [Bind.bind, Except.bind]
+
+theorem Scalar.eval_require (b : Bool) (err : UInt64) :
+    (Scalar.require b err).eval = if b then .ok () else .error err := rfl
+
+theorem Scalar.eval_ok_require {b : Bool} {err : UInt64} {u : Unit} :
+    (Scalar.require b err).eval = .ok u ↔ b = true := by
+  cases b
+  all_goals simp [Scalar.require]
+
+theorem Scalar.eval_err_require {b : Bool} {err e : UInt64} :
+    (Scalar.require b err).eval = .error e ↔ b = false ∧ e = err := by
+  cases b
+  · simp [Scalar.require, eq_comm]
+  · simp [Scalar.require]
+
+theorem Scalar.eval_ite (b : Bool) (yes no : Scalar α) :
+    (Scalar.ite b yes no).eval = if b then yes.eval else no.eval := rfl
+
+theorem Scalar.eval_ok_ite {b : Bool} {yes no : Scalar α} {r : α} :
+    (Scalar.ite b yes no).eval = .ok r ↔
+      (b = true ∧ yes.eval = .ok r) ∨ (b = false ∧ no.eval = .ok r) := by
+  cases b
+  all_goals simp [Scalar.ite]
+
+theorem Scalar.eval_err_ite {b : Bool} {yes no : Scalar α} {e : UInt64} :
+    (Scalar.ite b yes no).eval = .error e ↔
+      (b = true ∧ yes.eval = .error e) ∨ (b = false ∧ no.eval = .error e) := by
+  cases b
+  all_goals simp [Scalar.ite]
+
+theorem Scalar.eval_when (b : Bool) (body : Scalar Unit) :
+    (Scalar.when b body).eval = if b then body.eval else .ok () := rfl
+
+theorem Scalar.eval_ok_when {b : Bool} {body : Scalar Unit} {u : Unit} :
+    (Scalar.when b body).eval = .ok u ↔ (b = true → body.eval = .ok ()) := by
+  cases b
+  all_goals simp [Scalar.when, Scalar.ite, Scalar.pure]
+
+theorem Scalar.eval_satAdd (a b : UInt64) :
+    (Scalar.satAdd a b).eval =
+      .ok (if a.toNat + b.toNat < 2 ^ 64 then a + b else 0xFFFFFFFFFFFFFFFF) := rfl
+
+theorem Scalar.eval_satAdd_toNat (a b : UInt64) {r : UInt64}
+    (h : (Scalar.satAdd a b).eval = .ok r) :
+    r.toNat = Min.min (a.toNat + b.toNat) (2 ^ 64 - 1) := by
+  rw [Scalar.eval_satAdd, Except.ok.injEq] at h
+  subst h
+  have hMax : (0xFFFFFFFFFFFFFFFF : UInt64).toNat = 2 ^ 64 - 1 := by decide
+  split
+  · rename_i hLt
+    rw [UInt64.toNat_add, Nat.mod_eq_of_lt hLt]
+    omega
+  · rename_i hGe
+    rw [hMax]
+    omega
+
+theorem Scalar.run_ok_iff (v : Scalar α) (s : SvmState) (r : α) :
+    v.run s = .ok r s ↔ v.eval = .ok r := by
+  rw [v.valid s]
+  cases v.eval with
+  | ok a => simp [result]
+  | error e => simp [result]
+
+theorem Scalar.run_err_iff (v : Scalar α) (s : SvmState) (e : UInt64) :
+    v.run s = .err e s ↔ v.eval = .error e := by
+  rw [v.valid s]
+  cases v.eval with
+  | ok a => simp [result]
+  | error e' => simp [result]
+
 @[inline] def add (a b : UInt64) : Query ι l UInt64 := (Scalar.add a b).query
+
+@[inline] def satAdd (a b : UInt64) : Query ι l UInt64 := (Scalar.satAdd a b).query
 
 @[inline] def sub (a b : UInt64) : Query ι l UInt64 := (Scalar.sub a b).query
 

@@ -229,8 +229,9 @@ theorem choose_bind {α β : Type} {p : Prop} [Decidable p] {m n : SolanaM α} {
 /-- Expose the primitive instructions to proofs about raw, possibly unserialized memory. -/
 scoped macro "svm_query_run " "[" ds:ident,* "]" " at " h:ident : tactic =>
   `(tactic| simp only [$[$ds:ident],*, Update.run, run_bind, run_pure, specialize, check, same, Key.ptr,
-    size, writable, signer, tag, word, byte, arg, ixLen, argAt, branch, add, sub, min, mulDiv,
-    Scalar.query, Scalar.mulDiv, Scalar.add, Scalar.sub, Scalar.min,
+    size, writable, signer, tag, word, byte, arg, ixLen, argAt, branch, add, satAdd, sub, min, mulDiv,
+    Scalar.query, Scalar.pure, Scalar.bind, Scalar.specialize, Scalar.require, Scalar.ite, Scalar.when,
+    Scalar.mulDiv, Scalar.add, Scalar.satAdd, Scalar.sub, Scalar.min, Scalar.run_bind, Scalar.run_pure,
     Event.emit, Writes.put, Writes.nil, bind_assoc, pure_bind, choose_bind] at $h:ident)
 
 theorem succeeds_bind {α β : Type} {x : Except UInt64 α} {f : α → Except UInt64 β} {y : β} :
@@ -266,7 +267,9 @@ theorem exists_unit (p : Unit → Prop) : (∃ a, p a) ↔ p () :=
 /-- Expose the guard conditions without copying the handler's list of checks. -/
 scoped macro "svm_query_ok " "[" ds:ident,* "]" loc:(Lean.Parser.Tactic.location)? : tactic =>
   `(tactic| simp only [$[$ds:ident],*, query_bind, query_pure, specialize, check, same, Key.get, size,
-    writable, signer, tag, byte, word, arg, ixLen, argAt, sub, min, Scalar.query, Scalar.sub, Scalar.min,
+    writable, signer, tag, byte, word, arg, ixLen, argAt, satAdd, sub, min, Scalar.query,
+    Scalar.eval_ok_bind, Scalar.eval_ok_pure, Scalar.eval_ok_require, Scalar.eval_ok_when,
+    Scalar.eval_ite, Scalar.eval_satAdd, Scalar.sub, Scalar.min,
     succeeds_test, Except.ok.injEq, exists_eq_left',
     and_true, decide_eq_true_eq, beq_iff_eq, exists_unit] $[$loc]?)
 
@@ -287,11 +290,12 @@ theorem u64_le_ofNat_le {a : UInt64} {n : Nat} (h : a ≤ UInt64.ofNat n) : a.to
 scoped macro "svm_query_bounds " "[" ds:ident,* "]" : tactic =>
   `(tactic| (
     simp only [$[$ds:ident],*, bounded_bind, Pure.pure, Query.pure, specialize, check, same, Key.fits, size,
-    writable, signer, tag, byte, word, arg, ixLen, argAt, branch, sub, min, Scalar.query, Scalar.sub, Scalar.min,
+    writable, signer, tag, byte, word, arg, ixLen, argAt, branch, satAdd, sub, min, Scalar.query,
+    Scalar.satAdd, Scalar.sub, Scalar.min,
     succeeds_test, Except.ok.injEq,
     true_and, and_true, forall_const, implies_true, forall_eq', decide_eq_true_eq, beq_iff_eq,
     forall_and, Bool.and_eq_true, and_imp, Query.Fits, AccountRegion.fits]
-    simp only [query_bind, Except.ok.injEq, exists_eq_left', exists_unit, succeeds_test, and_true,
+    try simp only [query_bind, Except.ok.injEq, exists_eq_left', exists_unit, succeeds_test, and_true,
       and_imp, decide_eq_true_eq, bounds_if, implies_true]
     repeat' first
       | apply And.intro
@@ -307,6 +311,79 @@ scoped macro "svm_query_bounds " "[" ds:ident,* "]" : tactic =>
         decide
       | refine Nat.le_trans ?_ (by assumption)
         decide))
+
+section ScalarCombinatorRegression
+
+private def scalarUpdateDemo : Update Unit 16 (UInt64 × UInt64) UInt64 where
+  target := ()
+  read := do
+    check (← writable ()) Err.invalidAccountData
+    check (← same (.owner ()) .program) Err.illegalOwner
+    check ((← size ()) >= 16) Err.invalidAccountData
+    let depSlot ← word () 0
+    let cd ← word () 8
+    return (depSlot, cd)
+  compute v slot := do
+    let (depSlot, cd) := v
+    let unlock ← Scalar.ite (cd > 0) (do
+      let u ← Scalar.satAdd depSlot cd
+      Scalar.require (slot >= u) 7001
+      return u) (return depSlot)
+    let bonus ← Scalar.satAdd unlock (← Scalar.ite (slot > unlock) (return 10) (return 0))
+    return bonus
+  fields _ _ res := Writes.put 0 res Writes.nil
+  event _ _ res := ⟨1, res, 0, 0, 0⟩
+
+private theorem scalarUpdateDemo_bounded : scalarUpdateDemo.Bounded := by
+  intro x _
+  svm_query_bounds [scalarUpdateDemo]
+
+private theorem scalarUpdateDemo_eval_ok_cooldown_guard (x : Inputs Unit) (slot : UInt64)
+    (fs : Contract.Words) (hOk : scalarUpdateDemo.eval x slot = .ok fs)
+    (hCd : 0 < (byteArrayReadU64 (x.acct ()).data 8).toNat) :
+    Min.min ((byteArrayReadU64 (x.acct ()).data 0).toNat + (byteArrayReadU64 (x.acct ()).data 8).toNat)
+      (2 ^ 64 - 1) ≤ slot.toNat := by
+  rw [Update.eval_ok] at hOk
+  obtain ⟨_, v, hv, res, hComp, _⟩ := hOk
+  svm_query_ok [scalarUpdateDemo] at hv
+  obtain ⟨_, _, _, rfl⟩ := hv
+  dsimp only [scalarUpdateDemo] at hComp
+  have hGt : decide (byteArrayReadU64 (x.acct ()).data (UInt64.toNat 8) > 0) = true :=
+    decide_eq_true (UInt64.lt_iff_toNat_lt.mpr hCd)
+  rw [Scalar.eval_ok_bind] at hComp
+  obtain ⟨unlock, hU, _⟩ := hComp
+  simp only [Scalar.eval_ite, hGt, ↓reduceIte, Scalar.eval_ok_bind, Scalar.eval_ok_require,
+    Scalar.eval_ok_pure] at hU
+  obtain ⟨u, hSat, _, hGuard, _⟩ := hU
+  rw [decide_eq_true_eq, ge_iff_le, UInt64.le_iff_toNat_le] at hGuard
+  exact (Scalar.eval_satAdd_toNat _ _ hSat).symm ▸ hGuard
+
+private theorem scalarUpdateDemo_satAdd_clamps_run_err (x : Inputs Unit) (p : Cursor Unit)
+    (s w : SvmState) (clock : SolanaM UInt64) (hPkt : p.ix.len.toNat = x.ix.size)
+    (hDec : 16 ≤ x.ix.size → Decodes 16 x p s)
+    (hClk : clock s = .ok 100 w)
+    (hLen : 16 ≤ x.ix.size) (hWr : x.writable () = true) (hOwn : (x.acct ()).owner = x.pid)
+    (hSz : (UInt64.ofNat (x.acct ()).data.size) ≥ 16)
+    (hDep : byteArrayReadU64 (x.acct ()).data 0 = 0xFFFFFFFFFFFFFFF0)
+    (hCd : byteArrayReadU64 (x.acct ()).data 8 = 32) :
+    ∃ t, scalarUpdateDemo.run clock p s = .err 7001 t := by
+  have hErr : scalarUpdateDemo.eval x 100 = .error 7001 := by
+    have hNotLt : ¬ x.ix.size < (16 : UInt64).toNat := Nat.not_lt.mpr hLen
+    have hSame : decide (Key.get x (.owner ()) = Key.get x .program) = true :=
+      decide_eq_true hOwn
+    have hSzB : decide (UInt64.ofNat (x.acct ()).data.size ≥ 16) = true := decide_eq_true hSz
+    unfold Update.eval scalarUpdateDemo
+    simp only [hNotLt, ↓reduceIte, Bind.bind, Except.bind, Pure.pure, Except.pure,
+      Query.bind, Query.check, Query.writable, Query.same, Query.size, Query.word, Query.pure,
+      hWr, hSame, hSzB, Scalar.bind, Scalar.ite, Scalar.satAdd, Scalar.require]
+    rw [show byteArrayReadU64 (x.acct ()).data (0 : UInt64).toNat = 0xFFFFFFFFFFFFFFF0 from hDep,
+      show byteArrayReadU64 (x.acct ()).data (8 : UInt64).toNat = 32 from hCd]
+    rfl
+  have hPerf := scalarUpdateDemo.performs scalarUpdateDemo_bounded hPkt hDec hClk
+  rw [hErr] at hPerf
+  exact hPerf
+
+end ScalarCombinatorRegression
 
 end LeanSVM.Verify.Query
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Query."

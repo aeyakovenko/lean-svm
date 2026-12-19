@@ -275,5 +275,58 @@ theorem protects_cpi {owner : Pubkey} {prog : Ptr → SolanaM Unit} (index : ι 
   Contract.Validates.protects_of_seq_invoke (s := ⟨pid, ms, sg⟩) (a := u.localModel _ slot) (child := child)
     (body := body) v (u.localModel_foreign _ slot foreignLocal) foreignBody initial
 end CpiUpdate2
+
+section CpiScalarRegression
+
+private def cpiScalarDemo : CpiUpdate2 Bool 8 (UInt64 × UInt64 × UInt64) UInt64 where
+  first := false
+  second := true
+  read := do
+    check (!(← same (.account false) (.account true))) 7100
+    check (← writable false) Err.invalidAccountData
+    check (← writable true) Err.invalidAccountData
+    check (← same (.owner false) .program) Err.illegalOwner
+    check (← same (.owner true) .program) Err.illegalOwner
+    check ((← size false) >= 8) Err.invalidAccountData
+    check ((← size true) >= 8) Err.invalidAccountData
+    let depSlot ← word false 0
+    let cd ← word true 0
+    let cap ← arg 0
+    return (depSlot, cd, cap)
+  compute v slot := do
+    let (depSlot, cd, cap) := v
+    Scalar.when (cd > 0) (do
+      let unlock ← Scalar.satAdd depSlot cd
+      Scalar.require (slot >= unlock) 7101)
+    Scalar.ite (cap > 0) (Scalar.satAdd cap 1) (return 0)
+  fields₁ _ _ res := Writes.put 0 res Writes.nil
+  fields₂ _ _ res := Writes.put 0 res Writes.nil
+  after _ _ _ _ := return ()
+
+private theorem cpiScalarDemo_bounded : cpiScalarDemo.Bounded := by
+  intro x _
+  svm_query_bounds [cpiScalarDemo]
+
+private theorem cpiScalarDemo_safe : cpiScalarDemo.Safe := by
+  intro x slot v res fs₁ fs₂ hEv
+  rw [CpiUpdate2.eval_ok] at hEv
+  obtain ⟨_, hRead, _, rfl, rfl⟩ := hEv
+  svm_query_ok [cpiScalarDemo] at hRead
+  obtain ⟨hNe, hW0, hW1, hO0, hO1, hS0, hS1, rfl⟩ := hRead
+  refine ⟨?_, hW0, of_decide_eq_true hO0, ?_, hW1, of_decide_eq_true hO1, ?_⟩
+  · intro hEq
+    dsimp only [cpiScalarDemo] at hEq
+    simp [hEq] at hNe
+  · intro f hf
+    simp only [cpiScalarDemo, Writes.put, Writes.nil, List.mem_cons, List.not_mem_nil, or_false] at hf
+    rw [hf]
+    exact u64_le_ofNat_le hS0
+  · intro f hf
+    simp only [cpiScalarDemo, Writes.put, Writes.nil, List.mem_cons, List.not_mem_nil, or_false] at hf
+    rw [hf]
+    exact u64_le_ofNat_le hS1
+
+end CpiScalarRegression
+
 end LeanSVM.Verify.Query
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Query.CpiUpdate2."
