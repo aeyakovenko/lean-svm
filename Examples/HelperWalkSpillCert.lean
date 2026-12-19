@@ -13,8 +13,9 @@ set_option autoImplicit false
 namespace Examples.HelperWalkSpillCert
 
 open LeanSVM LeanSVM.SBPF LeanSVM.Verify LeanSVM.Compiler
-open LowerObservation ProgramRefinement ExecutionContract RuntimeFrameSafety
-open RuntimeHostSafety SpillReachability SpillCertSynth StrictElfDischarge CertifiedAdmissibility
+open LowerObservation LowerProofs ProgramRefinement ProgramMachine ProgramBlockRefinement
+open ExecutionContract RuntimeFrameSafety RuntimeHostSafety
+open SpillReachability SpillCertSynth StrictElfDischarge CertifiedAdmissibility
 
 deriving instance Lean.ToExpr for RuntimeFrameSafety.FrameLayoutCert
 
@@ -123,6 +124,78 @@ theorem shapeB_runtimeAdmissibility {x : Input} {s : SvmState}
     RuntimeAdmissibility shapeBFixture.optProg shapeBFixture.entryCert shapeBFixture.helperCerts x :=
   runtimeAdmissibility_of_noSyscall_fixture shapeBFixture shapeB_synth_check
     (by decide) rfl 0 rfl hContract hSp hPriv hRo hCpiPriv
+
+private theorem shapeBClock_priv_empty (sp : UInt64) (a : Ptr) :
+    ¬ frameSpillPrivate shapeBClockFixture.optProg shapeBClockFixture.layout
+        shapeBClockFixture.entryCert shapeBClockFixture.helperCerts sp a := by
+  rintro ⟨d, hc, u, ⟨_, _, hHc⟩, hSpill⟩
+  have hBaseEq : fcBase hc = fcTotal hc := by
+    cases u with
+    | zero =>
+        simp only [nodeCerts, List.mem_singleton] at hHc
+        subst hHc
+        decide
+    | succ i =>
+        have hMem : hc ∈ shapeBClockFixture.helperCerts := by
+          dsimp only [nodeCerts] at hHc
+          split at hHc
+          · exact (List.mem_filter.mp hHc).1
+          · exact nomatch hHc
+        rcases List.mem_cons.mp hMem with rfl | hMem2
+        · decide
+        · rcases List.mem_cons.mp hMem2 with rfl | hMem3
+          · decide
+          · exact nomatch hMem3
+  obtain ⟨_, hLo, hHi⟩ := hSpill
+  omega
+
+private theorem shapeBClock_syscalls_only_clock_or_log
+    (f : Func) (fc : FuncCert) (d : Nat) (saved : List (UInt64 × Nat × Nat)) (D : Ptr → Prop)
+    (dst : Option VReg) (sym : String) (args : Array VReg) (ss : List Stmt) (ir : IRState)
+    (env : Host) {x : Input}
+    (hReach : ReachD shapeBClockFixture.optProg shapeBClockFixture.entryCert
+      shapeBClockFixture.helperCerts x f fc d saved D (.stmts (.syscall dst sym args :: ss)) ir env) :
+    sym = "sol_get_clock_sysvar" ∨ sym = "sol_log_64_" := by
+  have hAll : (shapeBClockFixture.optProg.entry :: shapeBClockFixture.optProg.helpers.toList).all
+      (fun fn => fn.blocks.toList.all fun b => b.stmts.toList.all fun s =>
+        match s with
+        | .syscall _ nm _ => nm == "sol_get_clock_sysvar" || nm == "sol_log_64_"
+        | _ => true) = true := by
+    decide +kernel
+  obtain ⟨hfMem, b, hbMem, hSub⟩ := (reach_to_irReach hReach.toReach).loc_in_prog
+  simp only [List.all_eq_true] at hAll
+  have hOk := hAll f hfMem b hbMem (.syscall dst sym args) (hSub _ (List.mem_cons_self ..))
+  simpa only [Bool.or_eq_true, beq_iff_eq] using hOk
+
+/-- Universal `RuntimeAdmissibility` for real compiled `shapeBClockEntrypoint`
+    (`entry -> fn_0_ -> fn_1_` + `sol_get_clock_sysvar` + `sol_log_64_`, 40B stack frame). -/
+theorem shapeBClock_runtimeAdmissibility {x : Input} {s : SvmState}
+    (hContract : RuntimeInputContract x s) (hSp : x.initStackSp = sbpfInitStackSp)
+    (hPriv : x.privateRegion = frameSpillPrivate shapeBClockFixture.optProg shapeBClockFixture.layout
+      shapeBClockFixture.entryCert shapeBClockFixture.helperCerts x.initStackSp)
+    (hRo : x.rodataBase.toNat + shapeBClockFixture.optProg.rodata.size ≤ STACK_MEM_LO.toNat)
+    (hCpiPriv : HostRespectsPrivate
+      (frameSpillPrivate shapeBClockFixture.optProg shapeBClockFixture.layout
+        shapeBClockFixture.entryCert shapeBClockFixture.helperCerts x.initStackSp)
+      x.hostState.cpiHandler x.hostState.cpiReturnDataHandler) :
+    RuntimeAdmissibility shapeBClockFixture.optProg shapeBClockFixture.entryCert
+      shapeBClockFixture.helperCerts x := by
+  have hSynth := shapeBClock_synth_check
+  unfold synthCheck at hSynth
+  simp only [Bool.and_eq_true] at hSynth
+  refine runtimeAdmissibility_of_frameSpill hSynth.1.1 hSynth.1.2 hSynth.2 rfl
+    (synthSpillProgCert_entry_calleeEntry shapeBClockFixture.optProg 0 rfl _ _ _)
+    hContract hSp hPriv (fun _ hk => absurd hk (Nat.not_lt_zero _)) hRo hCpiPriv ?_ ?_
+  · intro _ _ _ _ _ _ _ _ _ _ _ _ _ k hk
+    exact absurd hk (Nat.not_lt_zero _)
+  · intro f fc d saved dst sym args ss D ir env hReach hAct hSub machMem _ _
+    rcases shapeBClock_syscalls_only_clock_or_log f fc d saved D dst sym args ss ir env hReach with
+      rfl | rfl
+    · intro _ hLt _
+      refine ⟨by
+        have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+        omega, fun addr _ hA => shapeBClock_priv_empty x.initStackSp addr (hSub addr (hAct addr hA))⟩
+    · trivial
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "Examples.HelperWalkSpillCert."
 

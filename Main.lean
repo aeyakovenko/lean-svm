@@ -8,6 +8,7 @@ import Lean
 import LeanSVM.Compiler.CertifyBase
 import LeanSVM.Compiler.CertificateArtifact
 import LeanSVM.Compiler.ReplaySpills
+import LeanSVM.Compiler.SpillCertSynth
 import LeanSVM.Verify.DiffOracleVectors
 
 open Lean
@@ -18,7 +19,8 @@ private def usage : String :=
   "lean-svm: Native Lean 4 → Solana sBPF v3 Optimizing Compiler\n\n" ++
   "Usage:\n" ++
   "  lean-svm build <ModuleName> <EntrypointDecl> -o <output.so> [options]\n" ++
-  "  lean-svm certify <ModuleName> <EntrypointDecl> [--check-frame-layout <ELF> | --check-cursor <ELF>]\n" ++
+  "  lean-svm certify <ModuleName> <EntrypointDecl>\n" ++
+  "    [--check-frame-layout <ELF> | --check-cursor <ELF> | --check-spill <ELF>]\n" ++
   "  lean-svm certify <ModuleName> <EntrypointDecl> --check-input <ELF> <serialized-input> <max-steps>\n" ++
   "  lean-svm --oracle [--self-test]\n\n" ++
   "Options:\n" ++
@@ -62,7 +64,7 @@ def main (args : List String) : IO UInt32 := do
   | "certify" :: modStr :: declStr :: flags =>
     let checkElf? ← match flags with
       | [] | ["--certify-strict"] => pure none
-      | ["--check-frame-layout", path] | ["--check-cursor", path]
+      | ["--check-frame-layout", path] | ["--check-cursor", path] | ["--check-spill", path]
       | ["--check-input", path, _, _] => pure (some path)
       | _ =>
         IO.eprintln usage
@@ -117,6 +119,14 @@ def main (args : List String) : IO UInt32 := do
             return 1
           IO.println s!"Cursor ABI and static bundle passed ({ctx.cert.nodes.size} nodes)."
           IO.println "Dynamic loads remain unchecked."
+        else if flags.head? == some "--check-spill" then
+          let sp : Int := (ExecutionContract.sbpfInitStackSp.toNat : Int)
+          let cert := SpillCertSynth.synthSpillProgCert res.optProg sp layout.maxDepth true
+          unless SpillReachability.checkSpillProgFrame layout res.entryCert res.helperCerts sp cert res.optProg do
+            IO.eprintln s!"spill check failed: {declStr} rejected synthesized SpillProgCert"
+            return 1
+          let nh := res.optProg.helpers.size
+          IO.println s!"Whole-program spill frame check passed (depth {layout.maxDepth}, helpers {nh})."
         unless flags.head? == some "--check-input" do
           IO.println s!"Syscall-free IR = {SpillReachability.hasNoSyscalls res.optProg}. Full replay was not checked."
       IO.println res.formatCertStats

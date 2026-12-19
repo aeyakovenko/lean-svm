@@ -6,6 +6,9 @@ lake env .lake/build/bin/lean-svm build Examples.CompilerRegression \
   Examples.CompilerRegression.rentEntrypoint -o build/rent.so --certify
 lake env .lake/build/bin/lean-svm certify Examples.CompilerRegression Examples.CompilerRegression.rentEntrypoint \
   --check-frame-layout build/rent.so
+lake env .lake/build/bin/lean-svm certify Examples.CompilerRegression Examples.CompilerRegression.rentEntrypoint \
+  --check-spill build/rent.so >build/rent.spill.log
+grep -Fq "Whole-program spill frame check passed" build/rent.spill.log
 lake env .lake/build/bin/lean-svm build Examples.Counter Examples.Counter.entrypoint -o build/counter.cert.so --certify
 lake env .lake/build/bin/lean-svm certify Examples.Counter Examples.Counter.entrypoint --check-cursor build/counter.cert.so
 # A writable eight-byte counter and a one-byte increment instruction.
@@ -95,6 +98,9 @@ check_walk() {
   lake env .lake/build/bin/lean-svm build Examples.HelperWalkReplay "$decl" -o "$elf" --certify
   lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay "$decl" \
     --check-frame-layout "$elf" >"$elf.frame.log"
+  lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay "$decl" \
+    --check-spill "$elf" >"$elf.spill.log"
+  grep -Fq "Whole-program spill frame check passed" "$elf.spill.log"
   if [ "$cursor" = "cursor" ]; then
     lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay "$decl" \
       --check-cursor "$elf" >"$elf.cursor.log"
