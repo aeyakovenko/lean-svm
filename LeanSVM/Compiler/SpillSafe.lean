@@ -61,7 +61,8 @@ inductive Acc0Val where
 
 inductive SpillVal where
   | bot | unknown | const (v : UInt64) | inputPtr (lo hi : Int) | rodataPtr
-  | purePtrBox (bytes : Nat) | range (lo hi : Int) | bits (lo hi : Int) (mask value : UInt64)
+  | purePtrBox (bytes : Nat) | callerBox (clean : Bool) (bytes : Nat)
+  | range (lo hi : Int) | bits (lo hi : Int) (mask value : UInt64)
   | accOffset (ks : Array Nat) (lo hi : Int) | header (k : Nat) (length : Bool) (lo hi : Int)
   | accCursor (k : Nat) | accLength (k : Nat) | numAccs (lo hi : Nat) | numAccsSub (k : Nat) (lo hi : Int)
   | stride (k : Nat) (pad : Int) (aligned : Bool) (lo hi : Int)
@@ -85,7 +86,7 @@ def spillRange : SpillVal → Int × Int
 private def spillScalar (v : SpillVal) : SpillVal := match v with
   | .header _ true l h | .stride _ _ _ l h => .range l h | _ => v
 def spillCapacity : SpillVal → Nat
-  | .stackPtr _ bh _ h => (bh - h).toNat | .purePtrBox n => n | _ => 0
+  | .stackPtr _ bh _ h => (bh - h).toNat | .purePtrBox n | .callerBox _ n => n | _ => 0
 def SpillVal.join (a b : SpillVal) (widen : Bool := false) : SpillVal :=
   if a == .bot then b else if b == .bot || a == b then a else
   match a, b with
@@ -106,6 +107,7 @@ def SpillVal.join (a b : SpillVal) (widen : Bool := false) : SpillVal :=
       else .purePtrBox (min (spillCapacity a) (spillCapacity b))
     | .purePtrBox _, .stackPtr .. | .stackPtr .., .purePtrBox _ | .purePtrBox _, .purePtrBox _ =>
       .purePtrBox (min (spillCapacity a) (spillCapacity b))
+    | .callerBox c1 m, .callerBox c2 n => .callerBox (c1 && c2) (min m n)
     | .const _, .const _ | .range .., .const _ | .const _, .range .. | .range .., .range .. =>
       let ((x, y), (l, h)) := (spillRange a, spillRange b)
       .range (if widen && l < x then 0 else min x l)
@@ -128,6 +130,7 @@ private def SpillVal.shift (a : SpillVal) (d : Int) : SpillVal :=
     if spillInput (l + d) (h + d) then .inputPtr (l + d) (h + d) else .unknown
   | .stackPtr bl bh l h => if bl ≤ l + d && h + d < bh then .stackPtr bl bh (l + d) (h + d) else .unknown
   | .purePtrBox n => if 0 ≤ d && d < n then .purePtrBox (n - d.toNat) else .unknown
+  | .callerBox clean n => if 0 ≤ d && d < n then .callerBox clean (n - d.toNat) else .unknown
   | .rodataPtr => .rodataPtr | _ => .unknown
 def spillBin (op : BinOp) (a b : SpillVal) : SpillVal :=
   let ((l, h), (x, y)) := (spillRange b, spillRange a)

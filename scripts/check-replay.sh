@@ -42,17 +42,18 @@ Path("build/ix80_two_match.input").write_bytes(
     pack("<Q", 2) + slot64 + d0 + bytes(10240 + 8) + slot_extra + bytes(8 + 10240 + 8) +
     pack("<Q", 80) + ix80_match + owner
 )
-# Dynamic account-data offset payload (128B acc1) for dynamicAccOffsetShapeEntrypoint ok/bad tag replay.
-slot128 = pack("<BBBBI32s32sQQ", 255, 0, 1, 0, 0, bytes([4]) * 32, owner, 1_000_000, 128)
+# Dynamic account-data offset payload (400B acc1, curIdx=1, count=2, U16 itemOff=260 > 255)
+# for dynamicAccOffsetShapeEntrypoint ok/bad tag replay.
+slot400 = pack("<BBBBI32s32sQQ", 255, 0, 1, 0, 0, bytes([4]) * 32, owner, 1_000_000, 400)
 for name, tag in [("dyn_acc_ok", 23), ("dyn_acc_bad", 22)]:
-    d1 = bytearray(128)
-    d1[0:4] = pack("<HH", 1, 8)
-    d1[8:10] = pack("<H", 1)
-    d1[43:75] = bytes([4]) * 32
-    d1[77] = tag
-    d1[126:128] = pack("<H", 0)
+    d1 = bytearray(400)
+    d1[0:6] = pack("<HHH", 2, 8, 260)
+    d1[260:262] = pack("<H", 2)
+    d1[328:360] = bytes([4]) * 32
+    d1[362] = tag
+    d1[398:400] = pack("<H", 1)
     Path(f"build/{name}.input").write_bytes(
-        pack("<Q", 2) + slot64 + d0 + bytes(10240 + 8) + slot128 + bytes(d1) + bytes(10240 + 8) +
+        pack("<Q", 2) + slot64 + d0 + bytes(10240 + 8) + slot400 + bytes(d1) + bytes(10240 + 8) +
         pack("<Q", 80) + ix80_match + owner
     )
 elf = bytearray(Path("build/counter.cert.so").read_bytes())

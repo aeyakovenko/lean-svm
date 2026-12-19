@@ -898,9 +898,9 @@ private theorem stepSpillStmtWith_call_sound {acc fcert cert p} {x : Input}
       rw [hDelta]
       simp only [hFix, ↓reduceIte]
       exact hKrEq hNF
-    have hRes := spillReturn_sound_walk (ir.stackPtr.toNat : Int) ((ir.stackPtr.toNat : Int) + 4096)
-      cert.frameLo cert.frameLo preSt.1 _ dst? args hfc.summary ir rv mem' preSt.2.1 (some ws)
-      cert.useAccWalk preSt.2.2 (some k) hWalk hEntryClean (Int.le_refl _) hModK
+    have hRes := spillReturn_sound_walk (boxCtx? := none) (ir.stackPtr.toNat : Int)
+      ((ir.stackPtr.toNat : Int) + 4096) cert.frameLo cert.frameLo preSt.1 _ dst? args hfc.summary ir rv mem'
+      preSt.2.1 (some ws) cert.useAccWalk preSt.2.2 (some k) hWalk hEntryClean (Int.le_refl _) hModK
       ⟨hRetMem, kr, hkr, hKrFix, hCalSpEq ▸ hRW⟩ hShift
     obtain ⟨hSpR, hMemR, hExtraR, k', hK', hk', hRR⟩ := hRes
     rw [hK'] at hk' hRR
