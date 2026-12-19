@@ -349,5 +349,260 @@ theorem Validates.protects_of_seq_invoke {owner : Pubkey} {prog : Ptr → Solana
     Protects owner c (executeChainTxn c s.program prog s.metas s.signers ix).accts :=
   (refines v).protects_tree ⟨foreignA, foreignBody⟩ initial
 
+private theorem words_foreign_of_ne (k : Pubkey) (fs : Words) {owner pid : Pubkey} (ne : pid ≠ owner) :
+    (words k fs).Foreign owner pid := by
+  induction fs with
+  | nil => exact ne
+  | cons _ _ ih => exact ⟨ne, ih⟩
+
+/-! Regression witness composing a 2-account local update with a 2-level nested CPI
+    (`wrapper -> core -> SPL Token`) and deriving both `LedgerFunds` preservation and
+    third-party `Protects` with zero `CoreRely` premise. -/
+namespace TwoLevelCpiWitness
+
+def localPair (pool receipt : Pubkey) (fs₁ fs₂ : Words) : Contract :=
+  .seq (.words pool fs₁) (.words receipt fs₂)
+
+def contract (coreScope splScope : Scope) (c : Chain) (pool receipt src dst : Pubkey)
+    (fs₁ fs₂ : Words) (amount : UInt64) : Contract :=
+  let midDb := (localPair pool receipt fs₁ fs₂).apply c.acctOrEmpty
+  .seq (localPair pool receipt fs₁ fs₂) (.invoke coreScope (.invoke splScope (splTransfer midDb src dst amount)))
+
+theorem ledger_and_protects {s coreScope splScope : Scope} {c : Chain}
+    {pda : Pubkey → Pubkey → Prop} {prog : Ptr → SolanaM Unit} {ix : ByteArray}
+    {pool receipt src dst owner : Pubkey} {fs₁ fs₂ : Words} {amount : UInt64}
+    (v : (contract coreScope splScope c pool receipt src dst fs₁ fs₂ amount).Validates pda s c
+      (prog ACC_MEM_LO (serializeTx c s.metas s.signers ix s.program)))
+    (wrapNotSpl : s.program ≠ splTokenProgId)
+    (nonNatS : ¬ NativeAccount ((localPair pool receipt fs₁ fs₂).apply c.acctOrEmpty src))
+    (nonNatD : ¬ NativeAccount ((localPair pool receipt fs₁ fs₂).apply c.acctOrEmpty dst))
+    (wrapNotOwner : s.program ≠ owner) (splNotOwner : splScope.program ≠ owner)
+    (initial : LedgerFunds c) :
+    let next := executeChainTxn c s.program prog s.metas s.signers ix
+    LedgerFunds next ∧ Protects owner c next.accts := by
+  have safeLocal : (localPair pool receipt fs₁ fs₂).SplNativeSafe s c.acctOrEmpty :=
+    .foreign ⟨words_foreign_of_ne _ _ wrapNotSpl, words_foreign_of_ne _ _ wrapNotSpl⟩
+  have safeBody : (Contract.invoke splScope
+      (splTransfer ((localPair pool receipt fs₁ fs₂).apply c.acctOrEmpty) src dst amount)).SplNativeSafe
+      coreScope ((localPair pool receipt fs₁ fs₂).apply c.acctOrEmpty) :=
+    .invoke (splTransfer_splNativeSafe nonNatS nonNatD)
+  have foreignLocal : (localPair pool receipt fs₁ fs₂).Foreign owner s.program :=
+    ⟨words_foreign_of_ne _ _ wrapNotOwner, words_foreign_of_ne _ _ wrapNotOwner⟩
+  have foreignBody : (Contract.invoke splScope
+      (splTransfer ((localPair pool receipt fs₁ fs₂).apply c.acctOrEmpty) src dst amount)).Foreign
+      owner coreScope.program :=
+    splTransfer_foreign src dst amount splNotOwner
+  exact ⟨Validates.ledger_of_seq_invoke v safeLocal safeBody initial,
+    Validates.protects_of_seq_invoke v foreignLocal foreignBody initial⟩
+
+private def wrapperProg : Pubkey := ⟨1, 0, 0, 0⟩
+private def coreProg : Pubkey := ⟨2, 0, 0, 0⟩
+private def thirdProg : Pubkey := ⟨3, 0, 0, 0⟩
+private def poolKey : Pubkey := ⟨10, 0, 0, 0⟩
+private def receiptKey : Pubkey := ⟨11, 0, 0, 0⟩
+private def srcKey : Pubkey := ⟨12, 0, 0, 0⟩
+private def dstKey : Pubkey := ⟨13, 0, 0, 0⟩
+private def thirdKey : Pubkey := ⟨14, 0, 0, 0⟩
+
+private def zeroBytes (n : Nat) : ByteArray := ⟨Array.replicate n 0⟩
+private def poolAcct : ChainAcct := ⟨poolKey, wrapperProg, 1000, zeroBytes 16, false⟩
+private def receiptAcct : ChainAcct := ⟨receiptKey, wrapperProg, 1000, zeroBytes 16, false⟩
+private def srcAcct : ChainAcct := ⟨srcKey, splTokenProgId, 2000, patch (zeroBytes 165) 64 (u64ToLeBytes 500), false⟩
+private def dstAcct : ChainAcct := ⟨dstKey, splTokenProgId, 2000, patch (zeroBytes 165) 64 (u64ToLeBytes 100), false⟩
+private def thirdAcct : ChainAcct := ⟨thirdKey, thirdProg, 5000, ⟨Array.replicate 32 1⟩, false⟩
+
+private def sampleAccts (k : Pubkey) : Option ChainAcct :=
+  if k = poolKey then some poolAcct
+  else if k = receiptKey then some receiptAcct
+  else if k = srcKey then some srcAcct
+  else if k = dstKey then some dstAcct
+  else if k = thirdKey then some thirdAcct
+  else none
+
+private theorem zeroBytes_size (n : Nat) : (zeroBytes n).size = n := by
+  simp [zeroBytes, ByteArray.size]
+
+private def sampleChain : Chain where
+  accts := sampleAccts
+  slot := 42
+  keysConsistent := by
+    intro k a h
+    unfold sampleAccts at h
+    split at h
+    · cases h
+      exact (‹k = poolKey›).symm
+    · split at h
+      · cases h
+        exact (‹k = receiptKey›).symm
+      · split at h
+        · cases h
+          exact (‹k = srcKey›).symm
+        · split at h
+          · cases h
+            exact (‹k = dstKey›).symm
+          · split at h
+            · cases h
+              exact (‹k = thirdKey›).symm
+            · cases h
+
+private def allMetas : List TxAccMeta :=
+  [⟨poolKey, true⟩, ⟨receiptKey, true⟩, ⟨srcKey, true⟩, ⟨dstKey, true⟩, ⟨thirdKey, true⟩]
+
+private def wrapScope : Scope := ⟨wrapperProg, allMetas, []⟩
+private def coreScope : Scope := ⟨coreProg, [⟨srcKey, true⟩, ⟨dstKey, true⟩], []⟩
+private def splScope : Scope := ⟨splTokenProgId, [⟨srcKey, true⟩, ⟨dstKey, true⟩], []⟩
+
+private theorem nonNat_zero (a : ChainAcct) (hd : a.data = zeroBytes 165) : ¬ NativeAccount a := by
+  intro h
+  have z : a.splIsNative = 0 := by
+    have rb (j : Nat) (hj : j < 165) : byteArrayRead (zeroBytes 165) j = 0 := by
+      unfold byteArrayRead
+      rw [dite_eq_left (by rw [zeroBytes_size]
+                           exact hj)]
+      exact Array.getElem_replicate ..
+    unfold ChainAcct.splIsNative byteArrayReadU32
+    rw [hd, rb 109 (by decide), rb 110 (by decide), rb 111 (by decide), rb 112 (by decide)]
+    rfl
+  exact h.2.2 z
+
+private theorem sample_funds : LedgerFunds sampleChain := by
+  refine ⟨?_, ?_⟩
+  · intro k a h
+    unfold sampleChain sampleAccts at h
+    dsimp only at h
+    split at h
+    · cases h
+      decide
+    · split at h
+      · cases h
+        decide
+      · split at h
+        · cases h
+          decide
+        · split at h
+          · cases h
+            decide
+          · split at h
+            · cases h
+              decide
+            · cases h
+  · intro k a h nat
+    unfold sampleChain sampleAccts at h
+    dsimp only at h
+    split at h
+    · cases h
+      exact absurd nat.1 (by decide)
+    · split at h
+      · cases h
+        exact absurd nat.1 (by decide)
+      · split at h
+        · cases h
+          exact absurd ((native_iff_patch64 ⟨srcKey, splTokenProgId, 2000, zeroBytes 165, false⟩ 500).mp nat)
+            (nonNat_zero _ rfl)
+        · split at h
+          · cases h
+            exact absurd ((native_iff_patch64 ⟨dstKey, splTokenProgId, 2000, zeroBytes 165, false⟩ 100).mp nat)
+              (nonNat_zero _ rfl)
+          · split at h
+            · cases h
+              exact absurd nat.1 (by decide)
+            · cases h
+
+/-- Concrete non-vacuous instantiation: the 2-account + 2-level CPI contract is enabled on a funded
+    chain with non-native SPL accounts and a live third-party account, and its committed outcome
+    preserves `LedgerFunds` and `Protects thirdProg` with zero `CoreRely` premise. -/
+theorem concrete_enabled_witness :
+    let act := contract coreScope splScope sampleChain poolKey receiptKey srcKey dstKey
+      [(0, 77)] [(0, 88)] 150
+    act.Enabled (fun _ _ => False) wrapScope sampleChain.acctOrEmpty ∧
+    (∀ next : Chain, next.accts = act.commit wrapScope sampleChain →
+      LedgerFunds next ∧ Protects thirdProg sampleChain next.accts ∧
+      next.accts thirdKey = some thirdAcct) := by
+  let act := contract coreScope splScope sampleChain poolKey receiptKey srcKey dstKey [(0, 77)] [(0, 88)] 150
+  have hPool : sampleChain.acctOrEmpty poolKey = poolAcct := by
+    simp [Chain.acctOrEmpty, sampleChain, sampleAccts]
+  have hRec : sampleChain.acctOrEmpty receiptKey = receiptAcct := by
+    simp [Chain.acctOrEmpty, sampleChain, sampleAccts, show receiptKey ≠ poolKey by decide]
+  have hSrc : sampleChain.acctOrEmpty srcKey = srcAcct := by
+    simp [Chain.acctOrEmpty, sampleChain, sampleAccts, show srcKey ≠ poolKey by decide,
+      show srcKey ≠ receiptKey by decide]
+  have hDst : sampleChain.acctOrEmpty dstKey = dstAcct := by
+    simp [Chain.acctOrEmpty, sampleChain, sampleAccts, show dstKey ≠ poolKey by decide,
+      show dstKey ≠ receiptKey by decide, show dstKey ≠ srcKey by decide]
+  have hLocal (k : Pubkey) (h1 : k ≠ poolKey) (h2 : k ≠ receiptKey) :
+      (localPair poolKey receiptKey [(0, 77)] [(0, 88)]).apply sampleChain.acctOrEmpty k =
+        sampleChain.acctOrEmpty k := by
+    simp [localPair, words, apply, h1, h2]
+  have hMidRec : (words poolKey [(0, 77)]).apply sampleChain.acctOrEmpty receiptKey = receiptAcct := by
+    simp [words, apply, show receiptKey ≠ poolKey by decide, hRec]
+  have hMidSrc : (localPair poolKey receiptKey [(0, 77)] [(0, 88)]).apply sampleChain.acctOrEmpty srcKey = srcAcct :=
+    (hLocal srcKey (by decide) (by decide)).trans hSrc
+  have hMidDst : (localPair poolKey receiptKey [(0, 77)] [(0, 88)]).apply sampleChain.acctOrEmpty dstKey = dstAcct :=
+    (hLocal dstKey (by decide) (by decide)).trans hDst
+  have hSrcAmt : srcAcct.splAmount = 500 := by
+    simpa [srcAcct, ChainAcct.splAmount] using byteArrayReadU64_patch_u64 (ba := zeroBytes 165) (off := 64)
+      (v := 500) (by rw [zeroBytes_size]
+                     decide)
+  have hDstAmt : dstAcct.splAmount = 100 := by
+    simpa [dstAcct, ChainAcct.splAmount] using byteArrayReadU64_patch_u64 (ba := zeroBytes 165) (off := 64)
+      (v := 100) (by rw [zeroBytes_size]
+                     decide)
+  have fitPool : Fits (sampleChain.acctOrEmpty poolKey).data.size [(0, 77)] := by
+    intro f hf
+    rw [List.mem_singleton.mp hf, hPool]
+    simp [poolAcct, zeroBytes_size]
+  have fitRec : Fits ((words poolKey [(0, 77)]).apply sampleChain.acctOrEmpty receiptKey).data.size [(0, 88)] := by
+    intro f hf
+    rw [List.mem_singleton.mp hf, hMidRec]
+    simp [receiptAcct, zeroBytes_size]
+  have en : act.Enabled (fun _ _ => False) wrapScope sampleChain.acctOrEmpty := by
+    refine ⟨⟨words_enabled (by decide) (hPool ▸ rfl) fitPool,
+      words_enabled (by decide) (hMidRec ▸ rfl) fitRec⟩,
+      ⟨fun k hk => by
+        simp only [coreScope, wrapScope, allMetas, metaIsWritable, List.any_cons, List.any_nil,
+          Bool.or_false, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hk ⊢
+        rcases hk with ⟨rfl, _⟩ | ⟨rfl, _⟩
+        · exact Or.inr (Or.inr (Or.inl ⟨rfl, trivial⟩))
+        · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, trivial⟩))),
+       fun _ hk => by cases hk⟩,
+      ⟨fun k hk => hk, fun _ hk => by cases hk⟩,
+      (splTransfer_enabled srcKey dstKey 150).mpr ?_⟩
+    rw [hMidSrc, hMidDst, hSrcAmt, hDstAmt]
+    exact ⟨by decide, by decide, by decide, by decide, rfl, by simp [srcAcct, zeroBytes_size],
+      by decide, rfl, by simp [dstAcct, zeroBytes_size]⟩
+  refine ⟨en, fun next hNext => ?_⟩
+  have out : act.Outcome (fun _ _ => False) wrapScope sampleChain true next.accts :=
+    ⟨iff_of_true rfl en, hNext⟩
+  have safeLocal : (localPair poolKey receiptKey [(0, 77)] [(0, 88)]).SplNativeSafe wrapScope
+      sampleChain.acctOrEmpty :=
+    .foreign ⟨words_foreign_of_ne _ _ (by decide), words_foreign_of_ne _ _ (by decide)⟩
+  have nonNatS : ¬ NativeAccount ((localPair poolKey receiptKey [(0, 77)] [(0, 88)]).apply
+      sampleChain.acctOrEmpty srcKey) := by
+    rw [hMidSrc]
+    exact fun nat => nonNat_zero ⟨srcKey, splTokenProgId, 2000, zeroBytes 165, false⟩ rfl
+      ((native_iff_patch64 _ 500).mp nat)
+  have nonNatD : ¬ NativeAccount ((localPair poolKey receiptKey [(0, 77)] [(0, 88)]).apply
+      sampleChain.acctOrEmpty dstKey) := by
+    rw [hMidDst]
+    exact fun nat => nonNat_zero ⟨dstKey, splTokenProgId, 2000, zeroBytes 165, false⟩ rfl
+      ((native_iff_patch64 _ 100).mp nat)
+  have hFunds : LedgerFunds next :=
+    out.ledger_of_splSafe (.seq safeLocal (.invoke (.invoke (splTransfer_splNativeSafe nonNatS nonNatD))))
+      sample_funds
+  have hProt : Protects thirdProg sampleChain next.accts :=
+    out.protects_tree ⟨⟨words_foreign_of_ne _ _ (by decide), words_foreign_of_ne _ _ (by decide)⟩,
+      splTransfer_foreign srcKey dstKey 150 (by decide)⟩ sample_funds
+  have hKeep : next.accts thirdKey = some thirdAcct := by
+    rw [hNext]
+    have hThird : sampleChain.acctOrEmpty thirdKey = thirdAcct := by
+      simp [Chain.acctOrEmpty, sampleChain, sampleAccts, show thirdKey ≠ poolKey by decide,
+        show thirdKey ≠ receiptKey by decide, show thirdKey ≠ srcKey by decide, show thirdKey ≠ dstKey by decide]
+    simp [contract, commit, wrapScope, allMetas, metaIsWritable, apply, splTransfer,
+      hLocal thirdKey (by decide) (by decide), hThird,
+      show thirdKey ≠ srcKey by decide, show thirdKey ≠ dstKey by decide, thirdAcct]
+  exact ⟨hFunds, hProt, hKeep⟩
+
+end TwoLevelCpiWitness
+
 end LeanSVM.Verify.HandlerContract.Contract
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.HandlerContract.Contract."
