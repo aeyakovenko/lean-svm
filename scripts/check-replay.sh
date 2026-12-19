@@ -164,3 +164,10 @@ lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay \
   --check-input build/dynamicAccOffsetShapeEntrypoint.so build/dyn_acc_bad.input 1000 \
   >build/dynamicAccOffsetShapeEntrypoint.bad.log
 grep -Fq "Program return code = $((0x400000000))." build/dynamicAccOffsetShapeEntrypoint.bad.log
+check_walk callerBoxShapeEntrypoint nocursor ix80_two_match
+# Mismatching ix[0..32] != buf1 must return non-zero (Err.invalidAccountData = 4 << 32).
+lake env .lake/build/bin/lean-svm certify Examples.HelperWalkReplay \
+  Examples.HelperWalkReplay.callerBoxShapeEntrypoint \
+  --check-input build/callerBoxShapeEntrypoint.so build/ix80_two.input 1000 \
+  >build/callerBoxShapeEntrypoint.mismatch.log
+grep -Fq "Program return code = $((0x400000000))." build/callerBoxShapeEntrypoint.mismatch.log

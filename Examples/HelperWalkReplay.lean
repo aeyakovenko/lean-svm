@@ -272,4 +272,28 @@ def dynamicAccOffsetShapeEntrypoint (input : Ptr) : SolanaM Unit := do
   let tag ← loadU8 (itemPtr + (stride + 36)) 0
   SolanaM.require (tag == 23) Err.invalidAccountData
 
+/-- Multi-callsite distinct-offset `sret` (`callerBox false`) helper. -/
+@[noinline] def writeWordsHelper (dst : Ptr) (v : UInt64) : SolanaM Unit := do
+  storeU64 dst 0 v
+  storeU64 dst 8 v
+  storeU64 dst 16 v
+  storeU64 dst 24 v
+
+/-- Exercises multi-callsite distinct-offset stack out-buffers (`callerBox false`)
+    and mixed `stackPtr`/`accRead` reads (`callerBox true`). -/
+def callerBoxShapeEntrypoint (input : Ptr) : SolanaM Unit := do
+  let (n, acc0, ix, _progId) ← Input.parseIxOnly input
+  SolanaM.require (n >= 2 && ix.len >= 32) Err.invalidInstructionData
+  let acc1 ← AccountView.nextCursor acc0
+  let dup1 ← loadU8 acc1 0
+  SolanaM.require (dup1 == 0xFF) Err.invalidAccountData
+  let buf1 ← stackAlloc 32
+  let buf2 ← stackAlloc 32
+  writeWordsHelper buf1 0x0404040404040404
+  writeWordsHelper buf2 0x0303030303030303
+  let ok1 ← pubkeyEqHelper buf1 (ix.ptr + 0)
+  let ok2 ← pubkeyEqHelper (AccountView.keyPtr acc1) (ix.ptr + 0)
+  let ok3 ← pubkeyEqHelper buf2 (AccountView.keyPtr acc0)
+  SolanaM.require (ok1 && ok2 && ok3) Err.invalidAccountData
+
 end Examples.HelperWalkReplay

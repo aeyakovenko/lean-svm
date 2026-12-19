@@ -161,13 +161,13 @@ sha256sum build/program.cert.so mainnet.so   # must match CheckedArtifact.digest
 cmp -s build/program.cert.so mainnet.so && echo "EXACT BYTE-FOR-BYTE MATCH"
 ```
 
-When `cmp -s` succeeds and the rebuilt ELF is bound to the concrete `CheckedArtifact`'s bytes (matching both `CheckedArtifact.digest_eq` and `CheckedArtifact.size_eq` against the pinned artifact, e.g. via `CheckedArtifact.elfBytes`), `mainnet.so` is byte-for-byte identical to `art.result.elfBytes` covered by the program's `CheckedArtifact` theorem.
+When `cmp -s` succeeds and the rebuilt ELF matches `CheckedArtifact.digest_eq` and `CheckedArtifact.size_eq` (binding `mainnet.so` to `art.result.elfBytes` up to SHA-256 collision resistance, or directly via byte-for-byte comparison against `art.result.elfBytes`), `mainnet.so` is covered by the program's `CheckedArtifact` theorem.
 
 ### 3. The Trusted Base
 
 Everything outside the Lean proofs above reduces to three explicit items:
 
-1. **Lean 4 kernel & allowed axioms:** the Lean 4 trusted kernel (`lean-toolchain` = `leanprover/lean4:v4.36.0`) and the standard axioms `[propext, Classical.choice, Quot.sound]` across all namespaces audited by `LeanSVM.Verify.Hygiene.auditNamespace` ([`LeanSVM/Verify/Hygiene.lean`](LeanSVM/Verify/Hygiene.lean)) and `LeanSVM.Verify.HygieneCheck` (note: [`LeanSVM/Verify/CpiHeader.lean`](LeanSVM/Verify/CpiHeader.lean) line 51 uses `bv_decide` on a bitvector lemma and is imported by [`LeanSVM/Verify.lean`](LeanSVM/Verify.lean) line 152, outside the pure-kernel `HygieneCheck` namespaces).
+1. **Lean 4 kernel & allowed axioms:** the Lean 4 trusted kernel (`lean-toolchain` = `leanprover/lean4:v4.36.0`) and the standard axioms `[propext, Classical.choice, Quot.sound]` across all namespaces audited by `LeanSVM.Verify.Hygiene.auditNamespace` ([`LeanSVM/Verify/Hygiene.lean`](LeanSVM/Verify/Hygiene.lean)) and `LeanSVM.Verify.HygieneCheck` (note: [`LeanSVM/Verify/CpiHeader.lean`](LeanSVM/Verify/CpiHeader.lean) line 51 uses `bv_decide` on a bitvector lemma and is imported by [`LeanSVM/Verify.lean`](LeanSVM/Verify.lean) line 152).
 2. **sBPF / runtime semantics model:** the formal machine and host models (`V3Machine` / `RawSbpfStep`, `ProgramMachine`, `SvmState`, `SolanaM`, and the hand-written SPL Token / Token-2022 / System Program CPI handlers in [`LeanSVM/Runtime.lean`](LeanSVM/Runtime.lean) and [`LeanSVM/Verify/Token2022Cpi.lean`](LeanSVM/Verify/Token2022Cpi.lean), `#109`).
 3. **Solana sBPF v3 loader & execution agreement (`LoaderAgreement`):** the explicit parameter `LoaderAgreement` ([`LeanSVM/Compiler/CertifiedAdmissibility.lean`](LeanSVM/Compiler/CertifiedAdmissibility.lean) lines 858–860, not an axiom) in the forward direction `MachineHalts insns ro x z → exec elf x z` whenever `CertifiedImage elf insns ro`, `labelsUnique insns`, and `x.rodataBase = elfRodataBase ro` hold — i.e., that the Solana sBPF v3 loader maps `.text` as the executable instruction stream at `e_entry = 0x100000000`, places any nonempty `.rodata` pool at `elfRodataBase` (virtual address `8`), and honors the verified ELF layout.
 
@@ -188,7 +188,7 @@ The runtime semantics model and loader rule are validated by the repository's di
 
 ### Axiom Footprint (`Lean.collectAxioms` Exhaustive Audit)
 
-All theorems audited by `LeanSVM.Verify.HygieneCheck` and `equiv-asymmetric-svm` have **0 `sorry`**, **0 `Lean.ofReduceBool`**, **0 `Lean.trustCompiler`**, and **0 custom axioms** — pure Lean 4 kernel proofs depending strictly on `[propext, Classical.choice, Quot.sound]` (note: [`LeanSVM/Verify/CpiHeader.lean`](LeanSVM/Verify/CpiHeader.lean) line 51 uses `bv_decide` on a bitvector lemma and is imported by [`LeanSVM/Verify.lean`](LeanSVM/Verify.lean) line 152, outside the pure-kernel `HygieneCheck` namespaces):
+All theorems audited by `LeanSVM.Verify.HygieneCheck` and `equiv-asymmetric-svm` have **0 `sorry`**, **0 `Lean.ofReduceBool`**, **0 `Lean.trustCompiler`**, and **0 custom axioms** — pure Lean 4 kernel proofs depending strictly on `[propext, Classical.choice, Quot.sound]` (note: [`LeanSVM/Verify/CpiHeader.lean`](LeanSVM/Verify/CpiHeader.lean) line 51 uses `bv_decide` on a bitvector lemma and is imported by [`LeanSVM/Verify.lean`](LeanSVM/Verify.lean) line 152):
 
 | Package / Layer | Theorems Audited | Axioms (`Lean.collectAxioms`) | `bv_decide` / `sorry` |
 |---|---:|---|---:|
