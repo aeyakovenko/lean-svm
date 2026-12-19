@@ -156,3 +156,5 @@ import LeanSVM.Verify.SplExitAuto
 import LeanSVM.Verify.SignedMint
 import LeanSVM.Verify.HandlerCpiWriteback
 import LeanSVM.Verify.HandlerCpiForwarded
+import LeanSVM.Verify.VerifiedHandler
+import LeanSVM.Verify.VerifiedHandlerTest
