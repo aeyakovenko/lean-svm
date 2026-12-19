@@ -1,9 +1,9 @@
 import LeanSVM.Math
 import LeanSVM.RecordAction
-import LeanSVM.Verify.World
+import LeanSVM.Verify.AccountRegion
 
 /-! A read-only computation with a pure interpretation and an inlined implementation.
-The two return identical values or identical program errors. -/
+For bounded reads they return identical values or identical program errors. -/
 namespace LeanSVM.Verify
 namespace Query
 
@@ -21,38 +21,58 @@ structure Cursor (ι : Type) where
   ix : ByteSlice
   pid : Ptr
 
-/-- The serialized region includes zeroed growth space even when the account is empty. -/
-abbrev Fits (off : UInt64) (width : Nat) := off.toNat + width ≤ ABI.maxPermittedDataIncrease.toNat
+/-- Reads are limited by the serialized data length. Reserved growth capacity is not readable. -/
+def Fits {ι : Type} (x : Inputs ι) (i : ι) (off : UInt64) (width : Nat) : Prop :=
+  AccountRegion.fits (UInt64.ofNat (x.acct i).data.size).toNat off.toNat width
+
+def region {ι : Type} (x : Inputs ι) (i : ι) (delta : Int) : AccountRegion :=
+  AccountRegion.initial (x.acct i) x.pid (x.writable i) delta
+
+theorem Fits.load {ι : Type} {x : Inputs ι} {i : ι} {off : UInt64} {n : Nat} (ok : Fits x i off n)
+    (delta : Int) : (region x i delta).load off.toNat n = true := by
+  apply (AccountRegion.load_iff ..).mpr
+  unfold Fits AccountRegion.fits at ok
+  rw [UInt64.toNat_ofNat'] at ok
+  exact Nat.le_trans ok (Nat.mod_le _ _)
+
+theorem store {ι : Type} {x : Inputs ι} {i : ι} {off n : Nat} (wr : x.writable i = true)
+    (own : (x.acct i).owner = x.pid) (ok : off + n ≤ (x.acct i).data.size) (delta : Int) :
+    (region x i delta).store off n = some (region x i delta) :=
+  AccountRegion.store_in_bounds (by simp [region, AccountRegion.initial, wr, own]) ok
 
 inductive Key (ι : Type) where
   | program
   | account (i : ι)
   | owner (i : ι)
-  | field (i : ι) (off : UInt64) (fits : Fits off 32 := by decide)
+  | field (i : ι) (off : UInt64)
 
 variable {ι : Type}
 @[inline] def Key.ptr (p : Cursor ι) : Key ι → Ptr
   | .program => p.pid
   | .account i => AccountView.keyPtr (p.slot i)
   | .owner i => AccountView.ownerPtr (p.slot i)
-  | .field i off _ => AccountView.dataPtr (p.slot i) + off
+  | .field i off => AccountView.dataPtr (p.slot i) + off
 
 def Key.get (x : Inputs ι) : Key ι → Pubkey
   | .program => x.pid
   | .account i => x.key i
   | .owner i => (x.acct i).owner
-  | .field i off _ => byteArrayReadPubkey (x.acct i).data off.toNat
+  | .field i off => byteArrayReadPubkey (x.acct i).data off.toNat
+
+def Key.fits (x : Inputs ι) : Key ι → Prop
+  | .field i o => Fits x i o 32
+  | _ => True
 
 open AccountView (dataPtr)
 
 structure Decodes (len : Nat) (x : Inputs ι) (p : Cursor ι) (s : SvmState) : Prop where
-  key : ∀ k, readPubkey s (Key.ptr p k) = Key.get x k
+  key : ∀ k, Key.fits x k → readPubkey s (Key.ptr p k) = Key.get x k
   writable : ∀ i, AccountView.isWritable (p.slot i) s = .ok (x.writable i) s
   signer : ∀ i, AccountView.isSigner (p.slot i) s = .ok (x.signer i) s
   size : ∀ i, AccountView.dataLen (p.slot i) s = .ok (UInt64.ofNat (x.acct i).data.size) s
-  byte : ∀ i o, Fits o 1 → loadU8 (dataPtr (p.slot i)) o s = .ok (byteArrayRead (x.acct i).data o.toNat) s
-  tag : ∀ i o, Fits o 4 → loadU32 (dataPtr (p.slot i)) o s = .ok (byteArrayReadU32 (x.acct i).data o.toNat) s
-  word : ∀ i o, Fits o 8 → loadU64 (dataPtr (p.slot i)) o s = .ok (byteArrayReadU64 (x.acct i).data o.toNat) s
+  byte : ∀ i o, Fits x i o 1 → loadU8 (dataPtr (p.slot i)) o s = .ok (byteArrayRead (x.acct i).data o.toNat) s
+  tag : ∀ i o, Fits x i o 4 → loadU32 (dataPtr (p.slot i)) o s = .ok (byteArrayReadU32 (x.acct i).data o.toNat) s
+  word : ∀ i o, Fits x i o 8 → loadU64 (dataPtr (p.slot i)) o s = .ok (byteArrayReadU64 (x.acct i).data o.toNat) s
   arg : ∀ o : UInt64, o.toNat + 8 ≤ len → loadU64 p.ix.ptr o s = .ok (byteArrayReadU64 x.ix o.toNat) s
 
 def result (s : SvmState) {α : Type} : Except UInt64 α → SvmStep α
@@ -66,24 +86,27 @@ Its `eval` projection is pure. The compiler needs only the `run` projection. -/
 structure Query (ι : Type) (len : Nat) (α : Type) where
   run : Query.Cursor ι → SolanaM α
   eval : Query.Inputs ι → Except UInt64 α
-  valid : ∀ {x p s}, Query.Decodes len x p s → run p s = Query.result s (eval x)
+  /-- Every field reached before the first rejection fits the account. -/
+  bounded : Query.Inputs ι → Prop
+  valid : ∀ {x p s}, Query.Decodes len x p s → bounded x → run p s = Query.result s (eval x)
 
 namespace Query
 variable {ι : Type} {l : Nat} {α β : Type}
 
 /-- Retain a shared compiled helper when it implements the same computation. -/
 @[inline] def specialize (q : Query ι l α) (impl : Cursor ι → SolanaM α) (eq : q.run = impl) : Query ι l α :=
-  ⟨impl, q.eval, fun h => eq ▸ q.valid h⟩
+  ⟨impl, q.eval, q.bounded, fun h => eq ▸ q.valid h⟩
 
-@[inline] def pure (x : α) : Query ι l α := ⟨fun _ => Pure.pure x, fun _ => .ok x, fun _ => rfl⟩
+@[inline] def pure (x : α) : Query ι l α := ⟨fun _ => Pure.pure x, fun _ => .ok x, fun _ => True, fun _ _ => rfl⟩
 
 @[inline] def bind (q : Query ι l α) (f : α → Query ι l β) : Query ι l β :=
-  ⟨fun p => q.run p >>= fun a => (f a).run p, fun x => q.eval x >>= fun a => (f a).eval x, by
-    intro x p s h
-    simp only [Bind.bind, SolanaM.bind, q.valid h]
-    cases q.eval x with
+  ⟨fun p => q.run p >>= fun a => (f a).run p, fun x => q.eval x >>= fun a => (f a).eval x,
+    fun x => q.bounded x ∧ ∀ a, q.eval x = .ok a → (f a).bounded x, by
+    intro x p s h bound
+    simp only [Bind.bind, SolanaM.bind, q.valid h bound.1]
+    cases res : q.eval x with
     | error => rfl
-    | ok a => exact (f a).valid h⟩
+    | ok a => exact (f a).valid h (bound.2 a res)⟩
 
 instance : Monad (Query ι l) where
   pure := pure
@@ -91,13 +114,13 @@ instance : Monad (Query ι l) where
 
 @[inline] def branch (b : Bool) (yes no : Query ι l α) : Query ι l α :=
   ⟨fun p => if b then yes.run p else no.run p, fun x => if b then yes.eval x else no.eval x,
-    fun h => by
+    (fun x => if b then yes.bounded x else no.bounded x), fun h => by
       cases b
       · exact no.valid h
       exact yes.valid h⟩
 
 @[inline] def check (b : Bool) (err : UInt64) : Query ι l Unit :=
-  ⟨fun _ => SolanaM.require b err, fun _ => if b then .ok () else .error err, fun _ => by
+  ⟨fun _ => SolanaM.require b err, fun _ => if b then .ok () else .error err, fun _ => True, fun _ _ => by
     cases b
     all_goals rfl⟩
 
@@ -108,7 +131,7 @@ structure Scalar (α : Type) where
   valid : ∀ s, run s = result s eval
 
 @[inline] def Scalar.query (v : Scalar α) : Query ι l α :=
-  ⟨fun _ => v.run, fun _ => v.eval, fun _ => v.valid _⟩
+  ⟨fun _ => v.run, fun _ => v.eval, fun _ => True, fun _ _ => v.valid _⟩
 
 @[inline] def Scalar.add (a b : UInt64) : Scalar UInt64 :=
   ⟨checkedAdd64 a b,
@@ -131,34 +154,43 @@ structure Scalar (α : Type) where
 @[inline] def mulDiv (a b d : UInt64) : Query ι l UInt64 := (Scalar.mulDiv a b d).query
 
 @[inline] def same (a b : Key ι) : Query ι l Bool :=
-  ⟨fun p => pubkeyEq (a.ptr p) (b.ptr p), fun x => .ok (decide (a.get x = b.get x)), by
-    intro x p s h
-    exact (pubkeyEq_ok_iff ..).mpr ⟨by rw [h.key, h.key], rfl⟩⟩
+  ⟨fun p => pubkeyEq (a.ptr p) (b.ptr p), fun x => .ok (decide (a.get x = b.get x)),
+    fun x => a.fits x ∧ b.fits x, by
+    intro x p s h fit
+    exact (pubkeyEq_ok_iff ..).mpr ⟨by rw [h.key a fit.1, h.key b fit.2], rfl⟩⟩
 
 @[inline] def writable (i : ι) : Query ι l Bool :=
-  ⟨fun p => AccountView.isWritable (p.slot i), fun x => .ok (x.writable i), fun h => h.writable i⟩
+  ⟨fun p => AccountView.isWritable (p.slot i), fun x => .ok (x.writable i), fun _ => True, fun h _ => h.writable i⟩
 
 @[inline] def signer (i : ι) : Query ι l Bool :=
-  ⟨fun p => AccountView.isSigner (p.slot i), fun x => .ok (x.signer i), fun h => h.signer i⟩
+  ⟨fun p => AccountView.isSigner (p.slot i), fun x => .ok (x.signer i), fun _ => True, fun h _ => h.signer i⟩
 
 @[inline] def size (i : ι) : Query ι l UInt64 :=
-  ⟨fun p => AccountView.dataLen (p.slot i), fun x => .ok (UInt64.ofNat (x.acct i).data.size), fun h => h.size i⟩
+  ⟨fun p => AccountView.dataLen (p.slot i), fun x => .ok (UInt64.ofNat (x.acct i).data.size),
+    fun _ => True, fun h _ => h.size i⟩
 
 open AccountView (dataPtr)
-@[inline] def byte (i : ι) (o : UInt64) (fit : Fits o 1 := by decide) : Query ι l UInt8 :=
+@[inline] def byte (i : ι) (o : UInt64) : Query ι l UInt8 :=
   ⟨fun p => loadU8 (dataPtr (p.slot i)) o, fun x => .ok (byteArrayRead (x.acct i).data o.toNat),
-    fun h => h.byte i o fit⟩
+    fun x => Fits x i o 1, fun h => h.byte i o⟩
 
-@[inline] def tag (i : ι) (o : UInt64) (fit : Fits o 4 := by decide) : Query ι l UInt32 :=
+@[inline] def tag (i : ι) (o : UInt64) : Query ι l UInt32 :=
   ⟨fun p => loadU32 (dataPtr (p.slot i)) o, fun x => .ok (byteArrayReadU32 (x.acct i).data o.toNat),
-    fun h => h.tag i o fit⟩
+    fun x => Fits x i o 4, fun h => h.tag i o⟩
 
-@[inline] def word (i : ι) (o : UInt64) (fit : Fits o 8 := by decide) : Query ι l UInt64 :=
+@[inline] def word (i : ι) (o : UInt64) : Query ι l UInt64 :=
   ⟨fun p => loadU64 (dataPtr (p.slot i)) o, fun x => .ok (byteArrayReadU64 (x.acct i).data o.toNat),
-    fun h => h.word i o fit⟩
+    fun x => Fits x i o 8, fun h => h.word i o⟩
 
 @[inline] def arg (o : UInt64) (fit : o.toNat + 8 ≤ l := by decide) : Query ι l UInt64 :=
-  ⟨fun p => loadU64 p.ix.ptr o, fun x => .ok (byteArrayReadU64 x.ix o.toNat), fun h => h.arg o fit⟩
+  ⟨fun p => loadU64 p.ix.ptr o, fun x => .ok (byteArrayReadU64 x.ix o.toNat), fun _ => True, fun h _ => h.arg o fit⟩
+
+
+/-- Offset zero still faults when the account is absent. No part of the growth reserve is readable. -/
+theorem empty_word (x : Inputs ι) (i : ι) (empty : (x.acct i).data.size = 0) :
+    ¬ (word (l := l) i 0).bounded x := by
+  simp only [word, Fits, AccountRegion.fits, empty]
+  decide
 
 end Query
 end LeanSVM.Verify

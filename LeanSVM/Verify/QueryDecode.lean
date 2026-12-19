@@ -21,17 +21,11 @@ theorem decodeSlots (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → 
     (frame : MemStackOr b.sPre t (fun _ => False)) (len : l ≤ ix.size) :
     Decodes l (inputs c ms sg ix pid index) (slotCursor b index) t := by
   have fact (i : ι) := slotFacts b (index i).isLt (full i)
-  have mem (i : ι) (k : Nat) (hk : k < ABI.maxPermittedDataIncrease.toNat) :
-      byteArrayRead (b.acct (index i)).data k = b.sPre.mem (b.dataPtr (index i) + UInt64.ofNat k) :=
-    (serializeTx_data_byte_padded c ms sg ix pid b.hB.2.1 b.hB.2.2 (index i).isLt
-      (b.hNonDup (index i) (full i)) (Nat.lt_of_lt_of_le hk (Nat.le_add_left _ _))).symm
-  have span (i : ι) : SpanValid (b.dataPtr (index i)) ABI.maxPermittedDataIncrease := by
-    have fit := (fact i).fits
-    refine ⟨(fact i).dataSpan.1, ?_⟩
-    change (b.slotPtr (index i) + ABI.accDataOffset).toNat + _ < _
-    have off : ABI.accDataOffset.toNat = 88 := rfl
-    rw [u64_add_toNat_noWrap (by omega)]
-    omega
+  have mem (i : ι) (k : Nat) (hk : k < (UInt64.ofNat (b.acct (index i)).data.size).toNat) :
+      byteArrayRead (b.acct (index i)).data k = b.sPre.mem (b.dataPtr (index i) + UInt64.ofNat k) := by
+    rw [UInt64.toNat_ofNat'] at hk
+    exact ((fact i).data k (Nat.lt_of_lt_of_le hk (Nat.mod_le _ _))).symm
+  have span (i : ι) := (fact i).dataSpan
   have hdr (i : ι) : SpanValid (b.slotPtr (index i)) 88 := by
     have fit := (fact i).fits
     refine ⟨(fact i).above, ?_⟩
@@ -50,7 +44,7 @@ theorem decodeSlots (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → 
         (b := 8) (by omega), u64_add_toNat_noWrap (a := UInt64.ofNat ix.size) (b := 32) (by omega)]
       omega
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · intro k
+  · intro k fit
     cases k with
     | program => exact (frame.readPubkey_outside program.1 program.2 (fun _ _ => id)).trans b.lift_progId
     | account i =>
@@ -59,8 +53,10 @@ theorem decodeSlots (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → 
     | owner i =>
       exact (frame.readPubkey_outside (hdr i) (off := ABI.accOwnerOffset) (by decide)
         (fun _ _ => id)).trans (fact i).owner
-    | field i o h =>
-      exact (frame.readPubkey_outside (span i) h (fun _ _ => id)).trans (rb_pubkey_of_mem (mem i) (span i) h).symm
+    | field i o =>
+      change Fits (inputs c ms sg ix pid index) i o 32 at fit
+      unfold Fits AccountRegion.fits at fit
+      exact (frame.readPubkey_outside (span i) fit (fun _ _ => id)).trans (rb_pubkey_of_mem (mem i) (span i) fit).symm
   · intro i
     erw [(fwd_isWritable ..).run, frame.readU8_outside (hdr i) (off := ABI.accIsWritableOffset) (by decide) id]
     congr 1
@@ -74,12 +70,15 @@ theorem decodeSlots (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → 
       frame.readU64_outside (hdr i) (off := ABI.accDataLenOffset) (by decide) (fun _ _ => id)]
     exact congrArg (fun v => SvmStep.ok v _) (fact i).dataLen
   · intro i o h
+    unfold Fits AccountRegion.fits at h
     erw [(fwd_loadU8 ..).run, frame.readU8_outside (span i) h id]
     exact congrArg (fun v => SvmStep.ok v _) (rb_u8_of_mem (mem i) h).symm
   · intro i o h
+    unfold Fits AccountRegion.fits at h
     erw [(fwd_loadU32 ..).run, frame.readU32_outside (span i) h (fun _ _ => id)]
     exact congrArg (fun v => SvmStep.ok v _) (rb_u32_of_mem (mem i) (span i) h).symm
   · intro i o h
+    unfold Fits AccountRegion.fits at h
     erw [(fwd_loadU64 ..).run, frame.readU64_outside (span i) h (fun _ _ => id)]
     exact congrArg (fun v => SvmStep.ok v _) (rb_u64_of_mem (mem i) (span i) h).symm
   · intro o h
@@ -94,19 +93,19 @@ theorem decode_after (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.le
     Decodes l (inputs c ms sg ix pid index) (cursor S index) t :=
   decodeSlots S.slots index (fun _ => S.nonDup _) frame len
 
-/-- The concrete transaction serializer implements every query primitive, even on
-empty or undersized accounts, at every initial stack pointer. -/
+/-- The serializer supplies header, instruction and in-bounds record reads at every stack pointer. -/
 theorem decode (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length) (sp : UInt64) (len : l ≤ ix.size) :
     Decodes l (inputs c ms sg ix pid index) (cursor S index) { S.slots.sPre with stackSp := sp } := by
   exact decode_after S index (MemStackOr.refl S.slots.sPre _) len
 
-/-- Every query on any set of named slots computes its pure result and preserves
+/-- A bounded query on any set of named slots computes its pure result and preserves
 the complete input state, on rejection as well as success. -/
 theorem run_eq {α : Type} (q : Query ι l α) (S : LocalTxSetup c ms sg ix pid)
-    (index : ι → Fin ms.length) (sp : UInt64) (len : l ≤ ix.size) :
+    (index : ι → Fin ms.length) (sp : UInt64) (len : l ≤ ix.size)
+    (bound : q.bounded (inputs c ms sg ix pid index)) :
     let st := { S.slots.sPre with stackSp := sp }
     q.run (cursor S index) st = result st (q.eval (inputs c ms sg ix pid index)) :=
-  q.valid (decode S index sp len)
+  q.valid (decode S index sp len) bound
 
 end LeanSVM.Verify.Query
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Query."

@@ -37,11 +37,21 @@ def eval (x : Inputs ι) (slot : UInt64) : Except UInt64 Contract.Words := do
   let b ← (u.compute a slot).eval
   return (u.fields a slot b).words
 
-/-- The only layout obligation concerns the program's pure result. -/
+/-- Includes reads on the path to rejection. The instruction length check precedes the query. -/
+def Bounded : Prop := ∀ x : Inputs ι, len.toNat ≤ x.ix.size → u.read.bounded x
+
+/-- Write permissions and bounds for successful computations. -/
 def Safe : Prop :=
   ∀ x slot fields, u.eval x slot = .ok fields →
     x.writable u.target = true ∧ (x.acct u.target).owner = x.pid ∧
     Contract.Fits (x.acct u.target).data.size fields
+
+/-- Generated writes need no growth and consume none of the transaction resize budget. -/
+theorem Safe.stores {x : Inputs ι} {slot fields} (safe : u.Safe) (ok : u.eval x slot = .ok fields)
+    (delta : Int) (f : UInt64 × UInt64) (mem : f ∈ fields) :
+    (region x u.target delta).store f.1.toNat 8 = some (region x u.target delta) := by
+  obtain ⟨wr, own, fits⟩ := safe x slot fields ok
+  exact Query.store wr own (fits f mem) delta
 
 def contract (key : Pubkey) : Except UInt64 Contract.Words → Contract
   | .error _ => .require false
@@ -55,7 +65,8 @@ def Performs (out : SvmStep Unit) (w : SvmState) (p : Ptr) : Except UInt64 Contr
   | .error e => ∃ t, out = .err e t
   | .ok fields => ∃ event : Event, out = wordStores p fields event.emit w
 
-theorem performs {x : Inputs ι} {p : Cursor ι} {s w : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
+theorem performs (bound : u.Bounded) {x : Inputs ι} {p : Cursor ι} {s w : SvmState}
+    {clock : SolanaM UInt64} {slot : UInt64}
     (packet : p.ix.len.toNat = x.ix.size) (reads : len.toNat ≤ x.ix.size → Decodes len.toNat x p s)
     (time : clock s = .ok slot w) :
     Performs (u.run clock p s) w (AccountView.dataPtr (p.slot u.target)) (u.eval x slot) := by
@@ -64,7 +75,7 @@ theorem performs {x : Inputs ι} {p : Cursor ι} {s w : SvmState} {clock : Solan
   unfold run eval
   by_cases h : len.toNat ≤ x.ix.size
   · simp only [SolanaM.require, (enough.mpr h), Nat.not_lt.mpr h, ↓reduceIte, Bind.bind, SolanaM.bind,
-      Pure.pure, SolanaM.pure, u.read.valid (reads h), Except.bind, result]
+      Pure.pure, SolanaM.pure, u.read.valid (reads h) (bound x h), Except.bind, result]
     cases hq : u.read.eval x with
     | error e => exact ⟨s, rfl⟩
     | ok a =>
@@ -108,7 +119,7 @@ theorem enabled (safe : u.Safe) (index : ι → Fin ms.length) :
 open Contract in
 /-- Validate any checked update after routing. The action's pure layout proof covers
 authorization and bounds. No premise mentions the outcome of the transaction. -/
-theorem verifySlots (safe : u.Safe) (b : TxSlotBundle c ms sg ix pid ms.length)
+theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length)
     (index : ι → Fin ms.length) (full : ∀ j, b.nonDup (index j) = true)
     (sp : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
     (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } c.slot w)
@@ -123,7 +134,7 @@ theorem verifySlots (safe : u.Safe) (b : TxSlotBundle c ms sg ix pid ms.length)
   let st := { b.sPre with stackSp := sp }
   have result : Performs (prog st) w (b.dataPtr i) (u.eval x c.slot) := by
     rw [show prog st = _ from route]
-    exact u.performs (p := slotCursor b index) (x := x) b.ixSlice_len_toNat
+    exact u.performs bound (p := slotCursor b index) (x := x) b.ixSlice_len_toNat
       (decodeSlots b index full (MemStackOr.refl _ _)) time.run
   dsimp only [model]
   cases eq : u.eval (inputs c ms sg ix pid index) c.slot with
@@ -150,7 +161,7 @@ theorem verifySlots (safe : u.Safe) (b : TxSlotBundle c ms sg ix pid ms.length)
     rw [show prog _ = _ from exec.run]
     exact .ok (words_enabled wr own fit) bytes
 
-theorem verify (safe : u.Safe) (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length)
+theorem verify (safe : u.Safe) (bound : u.Bounded) (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length)
     (sp : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
     (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } c.slot w)
     (route : let st := { S.slots.sPre with stackSp := sp }
@@ -159,7 +170,7 @@ theorem verify (safe : u.Safe) (S : LocalTxSetup c ms sg ix pid) (index : ι →
     let x := inputs c ms sg ix pid index
     Verified (u.model x c.slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { S.slots.sPre with stackSp := sp }
       prog (dirtyData S.slots [i]) (u.Written x c.slot (S.slots.dataPtr i) S.slots.sPre) :=
-  verifySlots u safe S.slots index (fun _ => S.nonDup _) sp time route
+  verifySlots u safe bound S.slots index (fun _ => S.nonDup _) sp time route
 
 end Update
 
@@ -215,6 +226,32 @@ scoped macro "svm_query_ok " "[" ds:ident,* "]" loc:(Lean.Parser.Tactic.location
   `(tactic| simp only [$[$ds:ident],*, query_bind, query_pure, specialize, check, same, Key.get, size,
     writable, signer, tag, byte, word, arg, succeeds_test, Except.ok.injEq, exists_eq_left',
     and_true, decide_eq_true_eq, beq_iff_eq, exists_unit] $[$loc]?)
+
+theorem bounded_bind {ι α β : Type} {l : Nat} {q : Query ι l α} {f : α → Query ι l β} {x : Inputs ι} :
+    (q >>= f).bounded x ↔ q.bounded x ∧ ∀ a, q.eval x = .ok a → (f a).bounded x := Iff.rfl
+
+theorem bounds_if {p : Prop} [Decidable p] {a b : Prop} :
+    (if p then a else b) ↔ (p → a) ∧ (¬p → b) := by
+  split
+  all_goals simp [*]
+
+/-- Compute the bounds required by the actual path, stopping at each failed check. -/
+scoped macro "svm_query_bounds " "[" ds:ident,* "]" : tactic =>
+  `(tactic| (
+    simp only [$[$ds:ident],*, bounded_bind, Pure.pure, Query.pure, specialize, check, same, Key.fits, size,
+    writable, signer, tag, byte, word, arg, branch, Scalar.query, succeeds_test, Except.ok.injEq,
+    true_and, and_true, forall_const, implies_true, forall_eq', decide_eq_true_eq, beq_iff_eq,
+    forall_and, Bool.and_eq_true, and_imp, Query.Fits, AccountRegion.fits]
+    simp only [query_bind, Except.ok.injEq, exists_eq_left', exists_unit, succeeds_test, and_true,
+      and_imp, decide_eq_true_eq, bounds_if, implies_true]
+    repeat' first
+      | apply And.intro
+      | intro _
+      | exact True.intro
+      | refine Nat.le_trans ?_ (UInt64.le_iff_toNat_le.mp (by assumption))
+        decide
+      | refine Nat.le_trans ?_ (UInt64.le_iff_toNat_le.mp (UInt64.le_of_eq (Eq.symm (by assumption))))
+        decide))
 
 end LeanSVM.Verify.Query
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Query."
