@@ -89,7 +89,7 @@ theorem runtimeAdmissibility_of_frameSpill {p : Program} {ec : FuncCert} {hs : L
     (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
     (hProg : checkSpillProgFrame fcert ec hs (sbpfInitStackSp.toNat : Int) scert p = true)
     (hParams : p.entry.params = #[entryParam])
-    (hEnv : scert.entry.summary.calleeEntry = ⟨[(entryParam, .inputPtr 0 0)]⟩)
+    (hEnv : scert.entry.summary.calleeEntry = { entries := [(entryParam, .inputPtr 0 0)] })
     (hContract : RuntimeInputContract x s) (hSp : x.initStackSp = sbpfInitStackSp)
     (hPriv : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp)
     (hRodata : RodataMirror x.initMem x.rodataBase p.rodata)
@@ -173,7 +173,7 @@ structure FullReplayCertificate where
     spillCert optReplay.optProg = true
   entryParam : VReg
   hSpillEntryParams : optReplay.optProg.entry.params = #[entryParam]
-  hSpillEntryEnv : spillCert.entry.summary.calleeEntry = ⟨[(entryParam, .inputPtr 0 0)]⟩
+  hSpillEntryEnv : spillCert.entry.summary.calleeEntry = { entries := [(entryParam, .inputPtr 0 0)] }
   syscallPreservesRodata : ∀ (x : Input) (s : SvmState),
     RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
     x.rodataBase.toNat + optReplay.optProg.rodata.size ≤ STACK_MEM_LO.toNat →
@@ -440,7 +440,8 @@ def witnessFullCert : FullReplayCertificate :=
     frameCert := { maxDepth := 0, maxFrameBytes := 64, entryRank := 0, helperRanks := [] },
     hFrameLayout := by decide, hCertFrames := by decide,
     spillCert := ⟨0x200000000,
-      ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .const 0, [], [], false, false⟩, []⟩,
+      { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
+        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .const 0, [], [], false, false⟩ },
       [], false⟩,
     hSpillProgFrame := by decide,
     entryParam := 0, hSpillEntryParams := rfl, hSpillEntryEnv := rfl,
@@ -1279,7 +1280,8 @@ def evilMatcherFuncCert : FuncCert :=
                totalStackBytes := 24, spillCount := 1, usesScratch := false } }
 def evilMatcherSpillCert : SpillProgCert :=
   ⟨0x200000000,
-    ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], [], false, false⟩, []⟩,
+    { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
+      summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false⟩ },
     [], false⟩
 
 theorem evilMatcher_rejected_legacy :
@@ -1492,13 +1494,18 @@ def evilWalkFrameCert : FrameLayoutCert := { parseIxOnlyFrameCert with maxFrameB
 def evilWalkSpillCert : SpillProgCert :=
   { parseIxOnlySpillCert with
     entry :=
-      ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩),
-        (5, ⟨[(0, .inputPtr 0 0), (4, .accWalk false .any), (5, .accIdx true false false), (1, .accCount)]⟩),
-        (6, ⟨[(0, .inputPtr 0 0), (4, .accWalk false .inBounds), (5, .accIdx true false true), (1, .accCount)]⟩),
-        (8, ⟨[(0, .inputPtr 0 0), (4, .accWalk false .dup), (5, .accIdx true false true), (1, .accCount)]⟩),
-        (7, ⟨[(0, .inputPtr 0 0), (4, .accWalk false .nonDup), (5, .accIdx true false true), (1, .accCount)]⟩),
-        (10, ⟨[(0, .inputPtr 0 0), (4, .accWalk false .atEnd), (5, .accIdx true false false), (1, .accCount)]⟩)],
-       ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], [], false, false⟩, []⟩ }
+      { blocks := [(0, { entries := [(0, .inputPtr 0 0)] }),
+          (5, { entries := [(0, .inputPtr 0 0), (4, .accWalk false .any),
+            (5, .accIdx true false false), (1, .accCount)] }),
+          (6, { entries := [(0, .inputPtr 0 0), (4, .accWalk false .inBounds),
+            (5, .accIdx true false true), (1, .accCount)] }),
+          (8, { entries := [(0, .inputPtr 0 0), (4, .accWalk false .dup),
+            (5, .accIdx true false true), (1, .accCount)] }),
+          (7, { entries := [(0, .inputPtr 0 0), (4, .accWalk false .nonDup),
+            (5, .accIdx true false true), (1, .accCount)] }),
+          (10, { entries := [(0, .inputPtr 0 0), (4, .accWalk false .atEnd),
+            (5, .accIdx true false false), (1, .accCount)] })],
+        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false⟩ } }
 private def evilWalkBadEntry : Func :=
   { evilWalkEntry with
     blocks := evilWalkEntry.blocks.set! 4
@@ -1659,10 +1666,12 @@ def helperLoopFrameCert : FrameLayoutCert :=
   { maxDepth := 1, maxFrameBytes := 64, entryRank := 1, helperRanks := [("fn_0_", 0)] }
 def helperLoopSpillCert : SpillProgCert :=
   { frameLo := 0x200000000, useAccWalk := true,
-    entry := ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)],
-      ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], [], false, false⟩, []⟩,
-    helpers := [("fn_0_", ⟨evilWalkSpillCert.entry.blocks,
-      ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], [], true, false⟩, []⟩)] }
+    entry :=
+      { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
+        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false⟩ },
+    helpers := [("fn_0_",
+      { blocks := evilWalkSpillCert.entry.blocks,
+        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], true, false⟩ })] }
 theorem helperLoop_check :
     checkSpillProgFrame helperLoopFrameCert helperLoopEntryCert helperLoopHelperCerts
       (sbpfInitStackSp.toNat : Int) helperLoopSpillCert helperLoopProg = true := by
@@ -1708,19 +1717,22 @@ def stepHelperFrameCert : FrameLayoutCert :=
     helperRanks := [("fn_1_", 1), ("fn_2_", 0)] }
 def stepHelperSpillCert : SpillProgCert :=
   { frameLo := 0x200000000, useAccWalk := true,
-    entry := ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)],
-      ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], [], false, false⟩, []⟩,
+    entry :=
+      { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
+        summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false⟩ },
     helpers := [
-      ("fn_1_", ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩),
-          (5, ⟨[(4, .accWalk false .any), (5, .accIdx false false false), (1, .accCount)]⟩),
-          (6, ⟨[(4, .accWalk false .inBounds), (5, .accIdx false false true), (1, .accCount)]⟩),
-          (10, ⟨[(4, .accWalk false .atEnd), (5, .accIdx false false false), (1, .accCount)]⟩)],
-        ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .unknown, [], [], true, false⟩, []⟩),
-      ("fn_2_", ⟨[(0, ⟨[(20, .accWalk false .inBounds)]⟩),
-          (1, ⟨[(20, .accWalk false .nonDup)]⟩),
-          (2, ⟨[(20, .accWalk false .dup)]⟩)],
-        ⟨#[20], ⟨[(20, .accWalk false .inBounds)]⟩,
-          .accWalk true .any, [], [], true, true⟩, []⟩)] }
+      ("fn_1_",
+        { blocks := [(0, { entries := [(0, .inputPtr 0 0)] }),
+            (5, { entries := [(4, .accWalk false .any), (5, .accIdx false false false), (1, .accCount)] }),
+            (6, { entries := [(4, .accWalk false .inBounds), (5, .accIdx false false true), (1, .accCount)] }),
+            (10, { entries := [(4, .accWalk false .atEnd), (5, .accIdx false false false), (1, .accCount)] })],
+          summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], true, false⟩ }),
+      ("fn_2_",
+        { blocks := [(0, { entries := [(20, .accWalk false .inBounds)] }),
+            (1, { entries := [(20, .accWalk false .nonDup)] }),
+            (2, { entries := [(20, .accWalk false .dup)] })],
+          summary := ⟨#[20], { entries := [(20, .accWalk false .inBounds)] },
+            .accWalk true .any, [], [], true, true⟩ })] }
 theorem stepHelperLoop_check :
     checkSpillProgFrame stepHelperFrameCert stepHelperEntryCert stepHelperHelperCerts
       (sbpfInitStackSp.toNat : Int) stepHelperSpillCert stepHelperProg = true ∧

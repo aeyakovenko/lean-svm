@@ -41,12 +41,15 @@ def checkCallGraph (prog : Program) : Option String := Id.run do
 private def spillRequire (o : Option α) (e : String) : Except String α := o.elim (.error e) .ok
 inductive WalkKind where
   | any | inBounds | nonDup | dup | atEnd | atEndIx (minIx : Nat) | fixed (idx minIx : Nat)
+  | progId | ixSpan (rem : Nat)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 
 def WalkKind.maxOff : WalkKind → Int
   | .nonDup => 10336
   | .atEnd => 40
   | .atEndIx m | .fixed _ m => 40 + (m : Int)
+  | .progId => 32
+  | .ixSpan rem => (rem : Int)
   | _ => 8
 
 inductive Acc0Val where
@@ -60,7 +63,8 @@ inductive SpillVal where
   | accCursor (k : Nat) | accLength (k : Nat) | numAccs (lo hi : Nat) | numAccsSub (k : Nat) (lo hi : Int)
   | stride (k : Nat) (pad : Int) (aligned : Bool) (lo hi : Int)
   | stackPtr (boxLo boxHi lo hi : Int)
-  | accCount | accCountGe (minAccs : Nat) | accIxLen | acc0 (v : Acc0Val)
+  | accCount | accCountGe (minAccs : Nat) | accRem (idx : Nat) | accIxLen | acc0 (v : Acc0Val)
+  | ixBound (base stride : Nat) (lo hi : Int)
   | accWalk (next : Bool) (kind : WalkKind) | accWalkOff (kind : WalkKind) (off : Int)
   | accIdx (down next inBounds : Bool) | accDupByte | accWalkDataLen | accWalkStride (aligned : Bool)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
@@ -72,7 +76,8 @@ def spillAddr : SpillVal → SpillVal
 def spillRange : SpillVal → Int × Int
   | .const v => (v.toNat, v.toNat)
   | .range l h | .bits l h .. | .header _ _ l h | .numAccsSub _ l h => (l, h)
-  | .stride _ _ _ l h | .numAccs l h => (l, h) | .accDupByte | .acc0 .dupByte => (0, 255)
+  | .stride _ _ _ l h | .numAccs l h | .ixBound _ _ l h => (l, h)
+  | .accDupByte | .acc0 .dupByte => (0, 255)
   | _ => (0, 18446744073709551615)
 private def spillScalar (v : SpillVal) : SpillVal := match v with
   | .header _ true l h | .stride _ _ _ l h => .range l h | _ => v

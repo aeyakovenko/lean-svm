@@ -136,4 +136,75 @@ def parseIxNextAccWriteEntrypoint (input : Ptr) : SolanaM Unit := do
     storeU64 d 16 markP
     storeU64 d 24 maxQty
 
+/-- Countdown zero-fill helper (`Matcher` `fn_10_` shape): exercises `.sum` affine loop invariant. -/
+@[noinline] def zeroWordsHelper (base off rem : UInt64) : SolanaM Unit := do
+  if h : rem = 0 then
+    pure ()
+  else
+    storeU64 (base + off) 0 0
+    zeroWordsHelper base (off + 8) (rem - 1)
+termination_by rem.toNat
+decreasing_by
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hpos : 0 < rem.toNat := by
+    have hne : rem.toNat ≠ 0 := fun hz => h (UInt64.toNat_inj.mp (by
+      rw [hz]
+      rfl))
+    omega
+  change (rem - 1).toNat < rem.toNat
+  rw [UInt64.toNat_sub_of_le, h1]
+  · omega
+  · exact UInt64.le_iff_toNat_le.mpr (by
+      rw [h1]
+      omega)
+
+/-- Variable-length instruction-data copy loop (`Matcher` `fn_11_` shape): exercises `.ixBound` + `.ixSpan`. -/
+@[noinline] def copyIxWordsHelper (dst src idx count : UInt64) : SolanaM Unit := do
+  if h : idx >= count then
+    pure ()
+  else
+    let off := idx <<< 3
+    let v ← loadU64 (src + off) 0
+    SolanaM.require (v > 0) Err.invalidInstructionData
+    storeU64 (dst + off) 0 v
+    copyIxWordsHelper dst src (idx + 1) count
+termination_by (count - idx).toNat
+decreasing_by
+  have hLt : idx.toNat < count.toNat := by
+    have hNot : ¬ (count.toNat ≤ idx.toNat) := fun hle => h (UInt64.le_iff_toNat_le.mpr hle)
+    omega
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  have hInc : (idx + 1).toNat = idx.toNat + 1 := by
+    have hC := count.toNat_lt
+    rw [UInt64.toNat_add, h1, Nat.mod_eq_of_lt (by omega)]
+  change (count - (idx + 1)).toNat < (count - idx).toNat
+  rw [UInt64.toNat_sub_of_le, UInt64.toNat_sub_of_le]
+  · omega
+  · exact UInt64.le_iff_toNat_le.mpr (by omega)
+  · exact UInt64.le_iff_toNat_le.mpr (by omega)
+
+/-- `Except`-returning helper (`Matcher` `fn_5_`/`fn_6_` shape): writes ok-slot on `0` and err-slot on `1`. -/
+@[noinline] def checkedScaleHelper (x y : UInt64) : SolanaM UInt64 := do
+  SolanaM.require (y > 0) Err.invalidInstructionData
+  return x + y
+
+/-- Full `Percolator.Matcher` shape regression: combines `Input.parseIxOnly` + `progId` load +
+    `AccountView.nextCursor` + `ixBound` variable-length loop + `.sum` countdown zero-fill +
+    conditional `Except` out-buffer writes. -/
+def matcherShapeEntrypoint (input : Ptr) : SolanaM Unit := do
+  let (n, acc0, ix, progId) ← Input.parseIxOnly input
+  SolanaM.require (n >= 2 && ix.len >= 80) Err.invalidInstructionData
+  let acc1 ← AccountView.nextCursor acc0
+  let pid0 ← loadU64 progId 0
+  let countByte ← loadU8 ix.ptr 33
+  let count := countByte.toUInt64
+  SolanaM.require (count >= 1 && count <= 4) Err.invalidInstructionData
+  let need : UInt64 := (count <<< 3) + 48
+  SolanaM.require (ix.len >= need) Err.invalidInstructionData
+  let d0 := AccountView.dataPtr acc0
+  zeroWordsHelper (d0 + 32) 0 4
+  copyIxWordsHelper d0 (ix.ptr + 48) 0 count
+  let scaled ← checkedScaleHelper pid0 count
+  storeU64 (AccountView.dataPtr acc1) 0 scaled
+
 end Examples.HelperWalkReplay

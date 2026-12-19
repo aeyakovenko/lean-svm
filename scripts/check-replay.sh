@@ -129,3 +129,4 @@ check_walk shapeBEntrypoint cursor counter twoaccounts noaccounts
 check_walk shapeBClockEntrypoint nocursor counter twoaccounts noaccounts
 check_walk parseIxReadEntrypoint nocursor ix80
 check_walk parseIxNextAccWriteEntrypoint nocursor ix80_two
+check_walk matcherShapeEntrypoint nocursor ix80_two

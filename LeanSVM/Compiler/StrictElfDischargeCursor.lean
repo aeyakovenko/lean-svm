@@ -62,7 +62,7 @@ structure FullCursorReplayCertificate where
     (machineReplay.helperReplays.map (·.fc)) (sbpfInitStackSp.toNat : Int) spillCert optReplay.optProg = true
   entryParam : VReg
   hSpillEntryParams : optReplay.optProg.entry.params = #[entryParam]
-  hSpillEntryEnv : spillCert.entry.summary.calleeEntry = ⟨[(entryParam, .inputPtr 0 0)]⟩
+  hSpillEntryEnv : spillCert.entry.summary.calleeEntry = { entries := [(entryParam, .inputPtr 0 0)] }
   syscallPreservesRodata : ∀ (x : Input) (s : SvmState),
     RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
     x.rodataBase.toNat + optReplay.optProg.rodata.size ≤ STACK_MEM_LO.toNat →
@@ -305,7 +305,8 @@ def witnessFullCursorCert : FullCursorReplayCertificate :=
    cursorWitness_readback, dig, ⟨cursorWitnessShaChunk, rfl, rfl, rfl⟩, cursorWitnessElf.size,
    CertificateSHA256.toHex dig, rfl, rfl, cursorWitnessBundle, by decide +kernel, by decide, by decide,
    ⟨0x200000000,
-    ⟨[(0, ⟨[(0, .inputPtr 0 0)]⟩)], ⟨#[0], ⟨[(0, .inputPtr 0 0)]⟩, .const 0, [], [], false, false⟩, []⟩,
+    { blocks := [(0, { entries := [(0, .inputPtr 0 0)] })],
+      summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .const 0, [], [], false, false⟩ },
     [], false⟩,
    by decide, 0, rfl, rfl, fun x _ _ _ _ => noSyscalls_preservesRodata (by decide),
    fun x _ _ _ _ _ => noSyscalls_hostContract_priv _ (by decide) x⟩
