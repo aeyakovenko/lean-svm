@@ -169,6 +169,236 @@ theorem splTransfer_splNativeSafe {src dst : Pubkey} {amount : UInt64}
       exact fun h => nonNatS ((native_iff_patch64 _ _).mp h)
     · simpa [apply, eq] using nonNatD
 
+/-! ### Refinement between `Contract.splTransfer` and `CPI.splTokenTransferV1` -/
+
+/-- Convert a `Pubkey` structure to the 4-word tuple `CPI.PubkeyWords`. -/
+def toPubkeyWords (k : Pubkey) : CPI.PubkeyWords :=
+  (k.w0, k.w1, k.w2, k.w3)
+
+theorem toPubkeyWords_inj {a b : Pubkey} : toPubkeyWords a = toPubkeyWords b ↔ a = b := by
+  cases a
+  cases b
+  simp [toPubkeyWords]
+
+theorem toPubkeyWords_splTokenProgId :
+    toPubkeyWords splTokenProgId = CPI.TOKEN_PROGRAM_ID_WORDS := rfl
+
+/-- Project a `ChainAcct` onto the 165-byte SPL Token v1 `Account` view (`CPI.SplTokenAccountV1`). -/
+def toSplTokenAccountV1 (a : ChainAcct) : CPI.SplTokenAccountV1 :=
+  { key := toPubkeyWords a.key
+    accountOwner := toPubkeyWords a.owner
+    dataSize := a.data.size
+    mint := toPubkeyWords a.splMint
+    owner := toPubkeyWords a.splOwner
+    amount := a.splAmount
+    delegateOption := a.splDelegateOpt
+    delegate := toPubkeyWords a.splDelegate
+    state := a.splState
+    delegatedAmount := a.splDelegatedAmount }
+
+private theorem byteArrayRead_patch_u64_outside {ba : ByteArray} {off j : Nat} {v : UInt64}
+    (out : j < off ∨ off + 8 ≤ j) :
+    byteArrayRead (patch ba off (u64ToLeBytes v)) j = byteArrayRead ba j := by
+  have hlen : (u64ToLeBytes v).length = 8 := rfl
+  by_cases hj : j < ba.size
+  · rw [patch_byte hj]
+    rcases out with hlt | hge
+    · rw [ite_eq_right (by omega)]
+      simp [byteArrayRead, hj]
+    · rw [ite_eq_left (by omega), List.getElem?_eq_none (by omega)]
+      simp [byteArrayRead, hj]
+  · simp [byteArrayRead, patch_size, hj]
+
+private theorem byteArrayReadU32_patch64_outside {ba : ByteArray} {off : Nat} {v : UInt64}
+    (out : off + 4 ≤ 64 ∨ 72 ≤ off) :
+    byteArrayReadU32 (patch ba 64 (u64ToLeBytes v)) off = byteArrayReadU32 ba off := by
+  unfold byteArrayReadU32
+  rw [byteArrayRead_patch_u64_outside (by omega),
+    byteArrayRead_patch_u64_outside (by omega),
+    byteArrayRead_patch_u64_outside (by omega),
+    byteArrayRead_patch_u64_outside (by omega)]
+
+private theorem byteArrayReadU64_patch64_outside {ba : ByteArray} {off : Nat} {v : UInt64}
+    (out : off + 8 ≤ 64 ∨ 72 ≤ off) :
+    byteArrayReadU64 (patch ba 64 (u64ToLeBytes v)) off = byteArrayReadU64 ba off := by
+  unfold byteArrayReadU64
+  rw [byteArrayReadU32_patch64_outside (by omega),
+    byteArrayReadU32_patch64_outside (by omega)]
+
+private theorem byteArrayReadPubkey_patch64_outside {ba : ByteArray} {off : Nat} {v : UInt64}
+    (out : off + 32 ≤ 64 ∨ 72 ≤ off) :
+    byteArrayReadPubkey (patch ba 64 (u64ToLeBytes v)) off = byteArrayReadPubkey ba off := by
+  unfold byteArrayReadPubkey
+  rw [byteArrayReadU64_patch64_outside (by omega),
+    byteArrayReadU64_patch64_outside (by omega),
+    byteArrayReadU64_patch64_outside (by omega),
+    byteArrayReadU64_patch64_outside (by omega)]
+
+/-- Patching offset `[64, 72)` of a `ChainAcct` updates only `amount` in `toSplTokenAccountV1`. -/
+theorem toSplTokenAccountV1_patch64 (a : ChainAcct) (v : UInt64) (fit : 72 ≤ a.data.size) :
+    toSplTokenAccountV1 { a with data := patch a.data 64 (u64ToLeBytes v) } =
+      { toSplTokenAccountV1 a with amount := v } := by
+  simp only [toSplTokenAccountV1, patch_size, ChainAcct.splMint, ChainAcct.splOwner,
+    ChainAcct.splAmount, ChainAcct.splDelegateOpt, ChainAcct.splDelegate, ChainAcct.splState,
+    ChainAcct.splDelegatedAmount]
+  rw [byteArrayReadPubkey_patch64_outside (Or.inl (by decide)),
+    byteArrayReadPubkey_patch64_outside (Or.inl (by decide)),
+    byteArrayReadU64_patch_u64 fit,
+    byteArrayReadU32_patch64_outside (Or.inr (by decide)),
+    byteArrayReadPubkey_patch64_outside (Or.inr (by decide)),
+    byteArrayRead_patch_u64_outside (Or.inr (by decide)),
+    byteArrayReadU64_patch64_outside (Or.inr (by decide))]
+
+theorem splTransfer_apply_src {src dst : Pubkey} {amount : UInt64} (ne : src ≠ dst) :
+    (splTransfer db src dst amount).apply db src =
+      { db src with data := patch (db src).data 64 (u64ToLeBytes ((db src).splAmount - amount)) } := by
+  simp [splTransfer, apply, ne]
+
+theorem splTransfer_apply_dst {src dst : Pubkey} {amount : UInt64} (ne : src ≠ dst) :
+    (splTransfer db src dst amount).apply db dst =
+      { db dst with data := patch (db dst).data 64 (u64ToLeBytes ((db dst).splAmount + amount)) } := by
+  simp [splTransfer, apply, ne.symm]
+
+theorem splTransfer_apply_other {src dst k : Pubkey} {amount : UInt64}
+    (neS : k ≠ src) (neD : k ≠ dst) :
+    (splTransfer db src dst amount).apply db k = db k := by
+  simp [splTransfer, apply, neS, neD]
+
+private theorem splTokenTransferV1_owner_branch {src dst authority : Pubkey} {amount : UInt64}
+    (hKeyS : (db src).key = src) (hKeyD : (db dst).key = dst) (hNe : src ≠ dst)
+    (hInitS : (db src).isInitSplTokenV1) (hInitD : (db dst).isInitSplTokenV1)
+    (hMint : (db src).splMint = (db dst).splMint) (hAuth : authority = (db src).splOwner) :
+    CPI.splTokenTransferV1 (toSplTokenAccountV1 (db src)) (toSplTokenAccountV1 (db dst))
+        (toPubkeyWords authority) true amount =
+      if (db src).splAmount < amount then .error .insufficientFunds
+      else if (db dst).splAmount.toNat + amount.toNat ≥ 2 ^ 64 then .error .overflow
+      else .ok ({ toSplTokenAccountV1 (db src) with amount := (db src).splAmount - amount },
+                { toSplTokenAccountV1 (db dst) with amount := (db dst).splAmount + amount }) := by
+  obtain ⟨hOwnS, hSzS, hStS⟩ := hInitS
+  obtain ⟨hOwnD, hSzD, hStD⟩ := hInitD
+  have hNeW : toPubkeyWords (db src).key ≠ toPubkeyWords (db dst).key := by
+    rw [hKeyS, hKeyD]
+    exact mt toPubkeyWords_inj.mp hNe
+  unfold CPI.splTokenTransferV1
+  simp only [toSplTokenAccountV1, hOwnS, hOwnD, toPubkeyWords_splTokenProgId, hSzS, hSzD,
+    hStS, hStD, hMint, hAuth, hNeW, ne_eq, not_true_eq_false, or_self, ↓reduceIte,
+    show (1 : UInt8) ≠ 0 by decide, show (1 : UInt8) ≠ 2 by decide, Bool.not_true,
+    Bool.false_eq_true, decide_true, false_and, not_false_eq_true]
+
+/-- Exact refinement between `Contract.splTransfer` and `CPI.splTokenTransferV1`:
+    under explicit SPL Token v1 owner-authority preconditions (SPL-owned, 165-byte, initialized
+    and not frozen, same mint, signed owner authority, `src ≠ dst`, sufficient balance, and
+    overflow-free credit), `CPI.splTokenTransferV1` succeeds and its post-state agrees identically
+    with `(Contract.splTransfer db src dst amount).apply db` on `src`, `dst`, and every other
+    account. -/
+theorem splTransfer_refines_splTokenTransferV1 {src dst authority : Pubkey} {amount : UInt64}
+    (hKeyS : (db src).key = src) (hKeyD : (db dst).key = dst) (hNe : src ≠ dst)
+    (hInitS : (db src).isInitSplTokenV1) (hInitD : (db dst).isInitSplTokenV1)
+    (hMint : (db src).splMint = (db dst).splMint) (hAuth : authority = (db src).splOwner)
+    (hBal : amount ≤ (db src).splAmount)
+    (hNoWrap : (db dst).splAmount.toNat + amount.toNat < 2 ^ 64) :
+    CPI.splTokenTransferV1 (toSplTokenAccountV1 (db src)) (toSplTokenAccountV1 (db dst))
+        (toPubkeyWords authority) true amount =
+      .ok (toSplTokenAccountV1 ((splTransfer db src dst amount).apply db src),
+           toSplTokenAccountV1 ((splTransfer db src dst amount).apply db dst)) ∧
+    (splTransfer db src dst amount).apply db src =
+      { db src with data := patch (db src).data 64 (u64ToLeBytes ((db src).splAmount - amount)) } ∧
+    (splTransfer db src dst amount).apply db dst =
+      { db dst with data := patch (db dst).data 64 (u64ToLeBytes ((db dst).splAmount + amount)) } ∧
+    (∀ k, k ≠ src → k ≠ dst → (splTransfer db src dst amount).apply db k = db k) := by
+  have hNotLt : ¬ (db src).splAmount < amount := UInt64.not_lt.mpr hBal
+  have hNotGe : ¬ (db dst).splAmount.toNat + amount.toNat ≥ 2 ^ 64 := Nat.not_le.mpr hNoWrap
+  have hFitS : 72 ≤ (db src).data.size := by
+    have := hInitS.2.1
+    omega
+  have hFitD : 72 ≤ (db dst).data.size := by
+    have := hInitD.2.1
+    omega
+  refine ⟨?_, splTransfer_apply_src hNe, splTransfer_apply_dst hNe,
+    fun k hs hd => splTransfer_apply_other hs hd⟩
+  rw [splTokenTransferV1_owner_branch hKeyS hKeyD hNe hInitS hInitD hMint hAuth,
+    ite_eq_right hNotLt, ite_eq_right hNotGe, splTransfer_apply_src hNe, splTransfer_apply_dst hNe,
+    toSplTokenAccountV1_patch64 _ _ hFitS, toSplTokenAccountV1_patch64 _ _ hFitD]
+
+/-- Under the owner-authority SPL Token v1 preconditions, `CPI.splTokenTransferV1` succeeds
+    if and only if `amount ≤ (db src).splAmount` and `dst` does not overflow `UInt64`. -/
+theorem splTokenTransferV1_ok_iff_splTransfer {src dst authority : Pubkey} {amount : UInt64}
+    (hKeyS : (db src).key = src) (hKeyD : (db dst).key = dst) (hNe : src ≠ dst)
+    (hInitS : (db src).isInitSplTokenV1) (hInitD : (db dst).isInitSplTokenV1)
+    (hMint : (db src).splMint = (db dst).splMint) (hAuth : authority = (db src).splOwner) :
+    (∃ s' d', CPI.splTokenTransferV1 (toSplTokenAccountV1 (db src)) (toSplTokenAccountV1 (db dst))
+        (toPubkeyWords authority) true amount = .ok (s', d')) ↔
+      amount ≤ (db src).splAmount ∧ (db dst).splAmount.toNat + amount.toNat < 2 ^ 64 := by
+  rw [splTokenTransferV1_owner_branch hKeyS hKeyD hNe hInitS hInitD hMint hAuth]
+  by_cases hLt : (db src).splAmount < amount
+  · simp [hLt, UInt64.not_le.mpr hLt]
+  · have hBal : amount ≤ (db src).splAmount := UInt64.not_lt.mp hLt
+    by_cases hGe : (db dst).splAmount.toNat + amount.toNat ≥ 2 ^ 64
+    · simp [hLt, hGe, Nat.not_lt.mpr hGe]
+    · have hNoWrap : (db dst).splAmount.toNat + amount.toNat < 2 ^ 64 := Nat.lt_of_not_ge hGe
+      simp [hLt, hGe, hBal, hNoWrap]
+
+/-- Converse bytes-and-view agreement: whenever `CPI.splTokenTransferV1` returns `.ok (s', d')`
+    under the owner-authority preconditions, patching `[64, 72)` with `s'.amount` and `d'.amount`
+    produces accounts byte-for-byte identical to `(Contract.splTransfer db src dst amount).apply db`. -/
+theorem splTokenTransferV1_eq_splTransfer_of_ok {src dst authority : Pubkey} {amount : UInt64}
+    {s' d' : CPI.SplTokenAccountV1}
+    (hKeyS : (db src).key = src) (hKeyD : (db dst).key = dst) (hNe : src ≠ dst)
+    (hInitS : (db src).isInitSplTokenV1) (hInitD : (db dst).isInitSplTokenV1)
+    (hMint : (db src).splMint = (db dst).splMint) (hAuth : authority = (db src).splOwner)
+    (hOk : CPI.splTokenTransferV1 (toSplTokenAccountV1 (db src)) (toSplTokenAccountV1 (db dst))
+      (toPubkeyWords authority) true amount = .ok (s', d')) :
+    s' = toSplTokenAccountV1 ((splTransfer db src dst amount).apply db src) ∧
+    d' = toSplTokenAccountV1 ((splTransfer db src dst amount).apply db dst) ∧
+    { db src with data := patch (db src).data 64 (u64ToLeBytes s'.amount) } =
+      (splTransfer db src dst amount).apply db src ∧
+    { db dst with data := patch (db dst).data 64 (u64ToLeBytes d'.amount) } =
+      (splTransfer db src dst amount).apply db dst := by
+  obtain ⟨hBal, hNoWrap⟩ :=
+    (splTokenTransferV1_ok_iff_splTransfer hKeyS hKeyD hNe hInitS hInitD hMint hAuth).mp ⟨s', d', hOk⟩
+  obtain ⟨hRef, hApplyS, hApplyD, _⟩ :=
+    splTransfer_refines_splTokenTransferV1 hKeyS hKeyD hNe hInitS hInitD hMint hAuth hBal hNoWrap
+  have hPair : (s', d') = (toSplTokenAccountV1 ((splTransfer db src dst amount).apply db src),
+      toSplTokenAccountV1 ((splTransfer db src dst amount).apply db dst)) :=
+    Except.ok.inj (hOk.symm.trans hRef)
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj hPair
+  have hFitS : 72 ≤ (db src).data.size := by
+    have := hInitS.2.1
+    omega
+  have hFitD : 72 ≤ (db dst).data.size := by
+    have := hInitD.2.1
+    omega
+  have hAmtS : (toSplTokenAccountV1 ((splTransfer db src dst amount).apply db src)).amount =
+      (db src).splAmount - amount := by
+    rw [hApplyS, toSplTokenAccountV1_patch64 _ _ hFitS]
+  have hAmtD : (toSplTokenAccountV1 ((splTransfer db src dst amount).apply db dst)).amount =
+      (db dst).splAmount + amount := by
+    rw [hApplyD, toSplTokenAccountV1_patch64 _ _ hFitD]
+  exact ⟨rfl, rfl, by rw [hAmtS, hApplyS], by rw [hAmtD, hApplyD]⟩
+
+/-- Rejection parity: under the owner-authority preconditions, insufficient funds or `UInt64`
+    overflow rejects in `CPI.splTokenTransferV1` and disables `Contract.splTransfer`. -/
+theorem splTokenTransferV1_rejects_disables_splTransfer {src dst authority : Pubkey} {amount : UInt64}
+    (hKeyS : (db src).key = src) (hKeyD : (db dst).key = dst) (hNe : src ≠ dst)
+    (hInitS : (db src).isInitSplTokenV1) (hInitD : (db dst).isInitSplTokenV1)
+    (hMint : (db src).splMint = (db dst).splMint) (hAuth : authority = (db src).splOwner)
+    (hFail : (db src).splAmount < amount ∨ 2 ^ 64 ≤ (db dst).splAmount.toNat + amount.toNat) :
+    (∃ err, CPI.splTokenTransferV1 (toSplTokenAccountV1 (db src)) (toSplTokenAccountV1 (db dst))
+        (toPubkeyWords authority) true amount = .error err) ∧
+      ¬ (splTransfer db src dst amount).Enabled pda s db := by
+  rw [splTokenTransferV1_owner_branch hKeyS hKeyD hNe hInitS hInitD hMint hAuth]
+  constructor
+  · by_cases hLt : (db src).splAmount < amount
+    · exact ⟨.insufficientFunds, by simp [hLt]⟩
+    · rcases hFail with hBad | hGe
+      · exact absurd hBad hLt
+      · exact ⟨.overflow, by simp [hLt, hGe]⟩
+  · intro hEn
+    obtain ⟨_, hBal, hNoWrap, _⟩ := (splTransfer_enabled src dst amount).mp hEn
+    rcases hFail with hLt | hGe
+    · exact (UInt64.not_lt.mpr hBal) hLt
+    · omega
+
 theorem splNativeTransfer_enabled (src dst : Pubkey) (amount : UInt64) :
     (splNativeTransfer db src dst amount).Enabled pda s db ↔
       src ≠ dst ∧ amount ≤ (db src).splAmount ∧ (db dst).splAmount.toNat + amount.toNat < 2 ^ 64 ∧
@@ -324,6 +554,47 @@ theorem Encodes.of_cpi_writeback
   rcases slots j hj wr nd with ⟨ro, kept⟩ | written
   · exact kept.trans ((midEnc j hj wr nd).trans (body.readOnly bodyEn ro).symm)
   · exact written
+
+/-- Discharge `Encodes.of_cpi_writeback` for `Contract.splTransfer` directly from a successful
+    `CPI.splTokenTransferV1` transition whose `[64, 72)` amount updates are written back into
+    `post` on `src` and `dst`, leaving every other canonical writable slot equal to `mid`. -/
+theorem Encodes.of_splTokenTransferV1 {src dst authority : Pubkey} {amount : UInt64}
+    {s' d' : CPI.SplTokenAccountV1}
+    (midEnc : Encodes c s (a.apply c.acctOrEmpty) mid)
+    (bodyEn : (splTransfer (a.apply c.acctOrEmpty) src dst amount).Enabled pda child (a.apply c.acctOrEmpty))
+    (hKeyS : (a.apply c.acctOrEmpty src).key = src)
+    (hKeyD : (a.apply c.acctOrEmpty dst).key = dst)
+    (hNe : src ≠ dst)
+    (hInitS : (a.apply c.acctOrEmpty src).isInitSplTokenV1)
+    (hInitD : (a.apply c.acctOrEmpty dst).isInitSplTokenV1)
+    (hMint : (a.apply c.acctOrEmpty src).splMint = (a.apply c.acctOrEmpty dst).splMint)
+    (hAuth : authority = (a.apply c.acctOrEmpty src).splOwner)
+    (hOk : CPI.splTokenTransferV1 (toSplTokenAccountV1 (a.apply c.acctOrEmpty src))
+      (toSplTokenAccountV1 (a.apply c.acctOrEmpty dst)) (toPubkeyWords authority) true amount = .ok (s', d'))
+    (slots : let specs := txAccSpecs c s.metas s.signers
+      let midDb := a.apply c.acctOrEmpty
+      ∀ j (hj : j < s.metas.length),
+        let key := s.metas[j].key
+        let ptr := accPtr ACC_MEM_LO specs j
+        let exe := (c.acctOrEmpty key).executable
+        metaIsWritable s.metas key = true →
+        (specs[j]'(txAccSpecs_length c s.metas s.signers ▸ hj)).isDup = false →
+        (key = src ∧ readChainAcctFromSlot post key ptr exe =
+          { midDb src with data := patch (midDb src).data 64 (u64ToLeBytes s'.amount) }) ∨
+        (key = dst ∧ readChainAcctFromSlot post key ptr exe =
+          { midDb dst with data := patch (midDb dst).data 64 (u64ToLeBytes d'.amount) }) ∨
+        (key ≠ src ∧ key ≠ dst ∧
+          readChainAcctFromSlot post key ptr exe = readChainAcctFromSlot mid key ptr exe)) :
+    Encodes c s
+      ((Contract.seq a (.invoke child (splTransfer (a.apply c.acctOrEmpty) src dst amount))).apply c.acctOrEmpty)
+      post := by
+  obtain ⟨_, _, hBytesS, hBytesD⟩ :=
+    splTokenTransferV1_eq_splTransfer_of_ok hKeyS hKeyD hNe hInitS hInitD hMint hAuth hOk
+  refine Encodes.of_cpi_writeback midEnc bodyEn fun j hj wr nd => ?_
+  rcases slots j hj wr nd with ⟨hEqS, hPost⟩ | ⟨hEqD, hPost⟩ | ⟨hNeS, hNeD, hPost⟩
+  · exact Or.inr (hPost.trans (by rw [hEqS, hBytesS]))
+  · exact Or.inr (hPost.trans (by rw [hEqD, hBytesD]))
+  · exact Or.inr (hPost.trans ((midEnc j hj wr nd).trans (splTransfer_apply_other hNeS hNeD).symm))
 
 /-- Assemble `Validates` for a successful local-plus-CPI execution. -/
 theorem Validates.of_seq_invoke

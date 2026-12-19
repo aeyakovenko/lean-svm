@@ -117,14 +117,14 @@ private def recordCallSite (calls : List (String × CallSiteIn)) (fnLabel : Stri
     (callerClean useWalk : Bool) : List (String × CallSiteIn) :=
   let prev := lookupAssoc calls fnLabel {}
   let nextClean := if useWalk then prev.clean && callerClean else false
-  let ce := normEnv (callEntryEnv callerEnv calleeParams args (-4096) (useWalk && nextClean))
+  let ce := normEnv (callEntryEnv callerEnv calleeParams args (-4096) nextClean)
   let shifted := callerW.filterMap fun iv => if iv.2 ≤ 0 then some (iv.1 - 4096, iv.2 - 4096) else none
   let env1 := joinOptEnv prev.env? ce false
   let env2 := if useWalk && !nextClean then normEnv env1.scrubWalk else env1
   setAssoc calls fnLabel ⟨some env2, some (joinOptWritten prev.init? shifted), nextClean, true⟩
 
 private def stepSynthStmts (helpers : HelperTable) (frameLo spLo spHi : Int)
-    (stackAllocBytes : Nat) (useWalk : Bool) (st : SpillEnv × List (Int × Int) × Bool)
+    (stackAllocBytes : Nat) (useWalk collectCalls : Bool) (st : SpillEnv × List (Int × Int) × Bool)
     (calls : List (String × CallSiteIn)) :
     List Stmt → Option (SpillEnv × List (Int × Int) × Bool) × List (String × CallSiteIn)
   | [] => (some st, calls)
@@ -133,12 +133,14 @@ private def stepSynthStmts (helpers : HelperTable) (frameLo spLo spHi : Int)
         let base := dst?.elim st.1 (st.1.set · .unknown)
         let e' := normEnv (if useWalk then base.scrubWalk else base)
         let w' := writtenAfterStmt spLo spHi frameLo stackAllocBytes st.1 st.2.1 s
-        stepSynthStmts helpers frameLo spLo spHi stackAllocBytes useWalk
+        stepSynthStmts helpers frameLo spLo spHi stackAllocBytes useWalk collectCalls
           (e', w', if useWalk then false else st.2.2) calls rest
     | .call dst? fnLabel args => match lookupKey helpers fnLabel with
         | none => (none, calls)
         | some (cParams, sum?) =>
-            let calls1 := recordCallSite calls fnLabel cParams args st.1 st.2.1 st.2.2 useWalk
+            let calls1 := if collectCalls then
+                recordCallSite calls fnLabel cParams args st.1 st.2.1 st.2.2 useWalk
+              else calls
             match sum? with
             | none => (none, calls1)
             | some sum =>
@@ -146,12 +148,12 @@ private def stepSynthStmts (helpers : HelperTable) (frameLo spLo spHi : Int)
                 let post0 := callPostEnv st.1 dst? sum.calleeRetVal pres
                 let postE := normEnv (if useWalk && !pres then post0.scrubWalk else post0)
                 let postW := writtenAfterCall sum.calleeWrites st.2.1
-                stepSynthStmts helpers frameLo spLo spHi stackAllocBytes useWalk
+                stepSynthStmts helpers frameLo spLo spHi stackAllocBytes useWalk collectCalls
                   (postE, postW, if useWalk && !pres then false else st.2.2) calls1 rest
     | _ =>
         let postE := normEnv (spillStmtEnvRange spLo spHi frameLo stackAllocBytes st.1 s useWalk st.2.2)
         let postW := writtenAfterStmt spLo spHi frameLo stackAllocBytes st.1 st.2.1 s
-        stepSynthStmts helpers frameLo spLo spHi stackAllocBytes useWalk
+        stepSynthStmts helpers frameLo spLo spHi stackAllocBytes useWalk collectCalls
           (postE, postW, spillStmtClean spLo spHi st.1 s st.2.2) calls rest
 
 private def updateEdge (loopHeaders : List BlockId) (blocks : Array Block) (useWalk widen : Bool)
@@ -185,7 +187,7 @@ private def synthFunc (helpers : HelperTable) (frameLo spLo spHi : Int) (useWalk
           let ba := lookupAssoc acc b.id {}
           match ba.env? with
           | none => acc
-          | some e => match (stepSynthStmts helpers frameLo spLo spHi f.stackAllocBytes useWalk
+          | some e => match (stepSynthStmts helpers frameLo spLo spHi f.stackAllocBytes useWalk false
                 (e, ba.written?.getD [], ba.clean) [] b.stmts.toList).1 with
             | none => acc
             | some exitSt => match b.term with
@@ -205,7 +207,7 @@ private def synthFunc (helpers : HelperTable) (frameLo spLo spHi : Int) (useWalk
       match ba.env? with
       | none => acc
       | some e =>
-          let (exitSt?, calls1) := stepSynthStmts helpers frameLo spLo spHi f.stackAllocBytes useWalk
+          let (exitSt?, calls1) := stepSynthStmts helpers frameLo spLo spHi f.stackAllocBytes useWalk true
             (e, ba.written?.getD [], ba.clean) acc.2.2.2 b.stmts.toList
           match exitSt?, b.term with
           | some exitSt, .ret v =>
@@ -257,7 +259,7 @@ def synthSpillProgCert (p : Program) (initStackSp : Int := 0x200001000)
                 else
                   (⟨hf.blocks.toList.map (·.id, ⟨[]⟩),
                     ⟨hf.params, ⟨[]⟩, .unknown, [], [], false, false⟩, []⟩, false, acc.2.2)
-              let tbl' := if ci.reached && hasRet then
+              let tbl' := if hasRet then
                 setAssoc acc.2.1 hf.labelPrefix (hf.params, some hFc.summary) else acc.2.1
               (acc.1 ++ [(hf.labelPrefix, hFc)], tbl', hCalls)) ([], tbl, eCalls)
     let cert : SpillProgCert := ⟨frameLo, eFc, helperCerts, useAccWalk⟩

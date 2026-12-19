@@ -1,8 +1,9 @@
 import LeanSVM.Verify.QueryMultiUpdate
 import LeanSVM.Verify.HandlerCpiValidate
 /-! Validated two-account update with a post-write continuation (`CpiUpdate2`):
-    query guards, clock and scalar compute, word stores to two distinct writable
-    program-owned accounts, followed by a local log (`payout = 0`) or a CPI (`payout > 0`). -/
+    query guards (bounded by `CpiUpdate2.Bounded`), clock and scalar compute, word stores
+    to two distinct writable program-owned accounts, followed by an effectful `after`
+    continuation (such as a local log or a CPI, noting reads inside `after` lie outside `Bounded`). -/
 namespace LeanSVM.Verify.Query
 open ConstructiveChainAuto HandlerContract TxForward TxCommitFrame
 /-- Two-account update with an effectful post-local-write continuation `after`. -/
@@ -28,7 +29,10 @@ def eval (x : Inputs ι) (slot : UInt64) : Except UInt64 (α × β × Contract.W
   let a ← u.read.eval x
   let b ← (u.compute a slot).eval
   return (a, b, (u.fields₁ a slot b).words, (u.fields₂ a slot b).words)
-/-- Enforces SIMD-0460 read bounds on every branch, including zero-payout and rejection. -/
+/-- Enforces SIMD-0460 read bounds on `u.read` across every branch (including zero-payout and
+    rejection). Note: this constrains reads inside `u.read` only — any account reads performed
+    inside the `after` continuation lie outside `CpiUpdate2.Bounded`, so callers should place
+    all account reads inside `u.read`. -/
 def Bounded : Prop := ∀ x : Inputs ι, len.toNat ≤ x.ix.size → u.read.bounded x
 /-- Distinctness, write permissions, program ownership, and write bounds for both targets. -/
 def Safe : Prop :=
@@ -129,6 +133,46 @@ def CpiWriteback (c : Chain) (s child : Scope) (a body : Contract) (mid post : S
       readChainAcctFromSlot mid key (accPtr ACC_MEM_LO specs q) (c.acctOrEmpty key).executable) ∨
     readChainAcctFromSlot post key (accPtr ACC_MEM_LO specs q) (c.acctOrEmpty key).executable =
       body.apply (a.apply c.acctOrEmpty) key
+
+/-- Build `CpiWriteback` for `Contract.splTransfer` directly from a successful
+    `CPI.splTokenTransferV1` transition for use with `CpiUpdate2.verify_cpi`. -/
+theorem CpiWriteback.of_splTokenTransferV1 {s : Scope} {a : Contract} {mid post : SvmState}
+    {src dst authority : Pubkey} {amount : UInt64} {s' d' : CPI.SplTokenAccountV1}
+    (midEnc : Contract.Encodes c s (a.apply c.acctOrEmpty) mid)
+    (hKeyS : (a.apply c.acctOrEmpty src).key = src)
+    (hKeyD : (a.apply c.acctOrEmpty dst).key = dst)
+    (hNe : src ≠ dst)
+    (hInitS : (a.apply c.acctOrEmpty src).isInitSplTokenV1)
+    (hInitD : (a.apply c.acctOrEmpty dst).isInitSplTokenV1)
+    (hMint : (a.apply c.acctOrEmpty src).splMint = (a.apply c.acctOrEmpty dst).splMint)
+    (hAuth : authority = (a.apply c.acctOrEmpty src).splOwner)
+    (hOk : CPI.splTokenTransferV1 (Contract.toSplTokenAccountV1 (a.apply c.acctOrEmpty src))
+      (Contract.toSplTokenAccountV1 (a.apply c.acctOrEmpty dst))
+      (Contract.toPubkeyWords authority) true amount = .ok (s', d'))
+    (slots : let specs := txAccSpecs c s.metas s.signers
+      let midDb := a.apply c.acctOrEmpty
+      ∀ q (hq : q < s.metas.length),
+        let key := s.metas[q].key
+        let ptr := accPtr ACC_MEM_LO specs q
+        let exe := (c.acctOrEmpty key).executable
+        metaIsWritable s.metas key = true →
+        (specs[q]'(txAccSpecs_length c s.metas s.signers ▸ hq)).isDup = false →
+        (key = src ∧ readChainAcctFromSlot post key ptr exe =
+          { midDb src with data := patch (midDb src).data 64 (u64ToLeBytes s'.amount) }) ∨
+        (key = dst ∧ readChainAcctFromSlot post key ptr exe =
+          { midDb dst with data := patch (midDb dst).data 64 (u64ToLeBytes d'.amount) }) ∨
+        (key ≠ src ∧ key ≠ dst ∧
+          readChainAcctFromSlot post key ptr exe = readChainAcctFromSlot mid key ptr exe)) :
+    CpiWriteback c s child a (Contract.splTransfer (a.apply c.acctOrEmpty) src dst amount) mid post := by
+  obtain ⟨_, _, hBytesS, hBytesD⟩ :=
+    Contract.splTokenTransferV1_eq_splTransfer_of_ok hKeyS hKeyD hNe hInitS hInitD hMint hAuth hOk
+  intro q hq
+  dsimp only
+  intro wr nd
+  rcases slots q hq wr nd with ⟨hEqS, hPost⟩ | ⟨hEqD, hPost⟩ | ⟨hNeS, hNeD, hPost⟩
+  · exact Or.inr (hPost.trans (by rw [hEqS, hBytesS]))
+  · exact Or.inr (hPost.trans (by rw [hEqD, hBytesD]))
+  · exact Or.inr (hPost.trans ((midEnc q hq wr nd).trans (Contract.splTransfer_apply_other hNeS hNeD).symm))
 private theorem run_error_slots (bound : u.Bounded) {bs : TxSlotBundle c ms sg ix pid ms.length}
     {index : ι → Fin ms.length} (full : ∀ q, bs.nonDup (index q) = true) {sp slot e : UInt64}
     (time : TxExecState (fun _ => False) clock { bs.sPre with stackSp := sp } slot w)
