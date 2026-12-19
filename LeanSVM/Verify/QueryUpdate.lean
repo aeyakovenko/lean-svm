@@ -104,16 +104,16 @@ theorem foreign (x : Inputs ι) (slot : UInt64) {owner pid : Pubkey} (ne : pid �
     | nil => exact ne
     | cons _ _ ih => exact ⟨ne, ih⟩
 
-theorem enabled (safe : u.Safe) (index : ι → Fin ms.length) :
+theorem enabled (safe : u.Safe) (index : ι → Fin ms.length) (slot : UInt64) :
     let x := inputs c ms sg ix pid index
-    (u.model x c.slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ↔
-      ∃ fields, u.eval x c.slot = .ok fields := by
+    (u.model x slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ↔
+      ∃ fields, u.eval x slot = .ok fields := by
   let x := inputs c ms sg ix pid index
   dsimp only [model]
-  cases eq : u.eval (inputs c ms sg ix pid index) c.slot with
+  cases eq : u.eval (inputs c ms sg ix pid index) slot with
   | error => simp [contract, Contract.Enabled]
   | ok fields =>
-    obtain ⟨wr, own, fit⟩ := safe x c.slot fields eq
+    obtain ⟨wr, own, fit⟩ := safe x slot fields eq
     exact ⟨fun _ => ⟨fields, rfl⟩, fun _ => Contract.words_enabled wr own fit⟩
 
 open Contract in
@@ -121,25 +121,25 @@ open Contract in
 authorization and bounds. No premise mentions the outcome of the transaction. -/
 theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length)
     (index : ι → Fin ms.length) (full : ∀ j, b.nonDup (index j) = true)
-    (sp : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
-    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } c.slot w)
+    (sp slot : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w)
     (route : let st := { b.sPre with stackSp := sp }
       prog st = u.run clock (slotCursor b index) st) :
     let i := index u.target
     let x := inputs c ms sg ix pid index
-    Verified (u.model x c.slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
-      prog (dirtyData b [i]) (u.Written x c.slot (b.dataPtr i) b.sPre) := by
+    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
+      prog (dirtyData b [i]) (u.Written x slot (b.dataPtr i) b.sPre) := by
   let i := index u.target
   let x := inputs c ms sg ix pid index
   let st := { b.sPre with stackSp := sp }
-  have result : Performs (prog st) w (b.dataPtr i) (u.eval x c.slot) := by
+  have result : Performs (prog st) w (b.dataPtr i) (u.eval x slot) := by
     rw [show prog st = _ from route]
     exact u.performs bound (p := slotCursor b index) (x := x) b.ixSlice_len_toNat
       (decodeSlots b index full (MemStackOr.refl _ _)) time.run
   dsimp only [model]
-  cases eq : u.eval (inputs c ms sg ix pid index) c.slot with
+  cases eq : u.eval (inputs c ms sg ix pid index) slot with
   | error e =>
-    rw [show u.eval x c.slot = _ from eq] at result
+    rw [show u.eval x slot = _ from eq] at result
     obtain ⟨t, err⟩ := result
     have disabled : ¬ (contract (b.key i) (.error e)).Enabled (fun _ _ => False)
         ⟨pid, ms, sg⟩ c.acctOrEmpty := by simp [contract, Enabled]
@@ -147,9 +147,9 @@ theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms s
     rw [show prog _ = _ from err]
     exact .err disabled
   | ok fs =>
-    rw [show u.eval x c.slot = _ from eq] at result
+    rw [show u.eval x slot = _ from eq] at result
     obtain ⟨event, ok⟩ := result
-    obtain ⟨wr, own, fit⟩ := safe x c.slot fs eq
+    obtain ⟨wr, own, fit⟩ := safe x slot fs eq
     have run := run_words (b := b) (i := i) (fields := fun _ => fs) (finish := fun _ => event.emit)
       (full _) fit time (fwd_log64 ..)
     have done := (CheckedDispatch.bind_ok (f := fun _ => wordStores (b.dataPtr i) fs event.emit) time.run)
@@ -162,15 +162,15 @@ theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms s
     exact .ok (words_enabled wr own fit) bytes
 
 theorem verify (safe : u.Safe) (bound : u.Bounded) (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length)
-    (sp : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
-    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } c.slot w)
+    (sp slot : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } slot w)
     (route : let st := { S.slots.sPre with stackSp := sp }
       prog st = u.run clock (cursor S index) st) :
     let i := index u.target
     let x := inputs c ms sg ix pid index
-    Verified (u.model x c.slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { S.slots.sPre with stackSp := sp }
-      prog (dirtyData S.slots [i]) (u.Written x c.slot (S.slots.dataPtr i) S.slots.sPre) :=
-  verifySlots u safe bound S.slots index (fun _ => S.nonDup _) sp time route
+    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { S.slots.sPre with stackSp := sp }
+      prog (dirtyData S.slots [i]) (u.Written x slot (S.slots.dataPtr i) S.slots.sPre) :=
+  verifySlots u safe bound S.slots index (fun _ => S.nonDup _) sp slot time route
 
 /-- Any disabled contract rolls back a chain `Outcome`, leaving `c.accts` unchanged. -/
 theorem outcome_rollback_of_disabled {C : Contract} {pda : Pubkey → Pubkey → Prop} {s : Scope}

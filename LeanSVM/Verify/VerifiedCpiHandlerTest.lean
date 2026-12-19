@@ -142,7 +142,7 @@ theorem demoCaller_cpi_compose (cpiHook : UInt64 → Query.Cursor (Fin 3) → So
       child (demoCallee.model cx 0) pda)
     (after_callee : ∀ v res fs₁ fs₂ cFs,
       (demoCaller cpiHook).eval (Query.inputs c ms sg ix pid (prefixIndex 3 hLen)) 0 = .ok (v, res, fs₁, fs₂) →
-      demoCallee.eval cx 0 = .ok cFs →
+      demoCallee.toUpdate.eval cx 0 = .ok cFs →
       let aLoc := (demoCaller cpiHook).localModel (Query.inputs c ms sg ix pid (prefixIndex 3 hLen)) 0
       let mid := (demoCaller cpiHook).toCpiUpdate2.midState S.slots (prefixIndex 3 hLen)
         { S.slots.sPre with stackSp := sp } fs₁ fs₂
@@ -405,8 +405,8 @@ theorem demoCaller_cpi_exact_and_rejections (cpiHook : UInt64 → Query.Cursor (
       decide,
      fun _ hm => by cases hm⟩
   have hCalleeEval (extBal amt : UInt64) (hNW : extBal.toNat + amt.toNat < 2 ^ 64) :
-      demoCallee.eval (mkCalleeInputs (mkCallerChain 100 50 extBal) amt) 0 = .ok [(0, extBal + amt)] := by
-    rw [VerifiedHandler.eval, Query.Update.eval_ok]
+      demoCallee.toUpdate.eval (mkCalleeInputs (mkCallerChain 100 50 extBal) amt) 0 = .ok [(0, extBal + amt)] := by
+    rw [Query.Update.eval_ok]
     refine ⟨?_, (extBal, amt), ?_, extBal + amt, ?_, rfl⟩
     · rw [mkCalleeInputs, u64Data_size]
       decide
@@ -445,7 +445,7 @@ theorem demoCaller_cpi_exact_and_rejections (cpiHook : UInt64 → Query.Cursor (
       rw [words_apply_other userKey extKey _ _ hNe21, words_apply_other poolKey extKey _ _ hNe20]
     have hCalEn : (demoCallee.model (mkCalleeInputs c 25) 0).Enabled (fun _ _ => False) childScope
         (((demoCaller cpiHook).localModel x 0).apply c.acctOrEmpty) := by
-      simp only [VerifiedHandler.model, Query.Update.model, VerifiedHandler.eval] at hCEv ⊢
+      simp only [VerifiedHandler.model, Query.Update.model] at hCEv ⊢
       rw [hCEv]
       refine Contract.words_enabled (by decide) ?_ ?_
       · dsimp only [mkCalleeInputs]

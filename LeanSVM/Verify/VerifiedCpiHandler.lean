@@ -102,16 +102,16 @@ private theorem exact_of_enabled_iff {r : Except ε α}
 
 theorem Exact.of_verifiedHandler {ι β : Type} {len : UInt64} {c : Chain} {ms : List TxAccMeta}
     {sg : List Pubkey} {ix : ByteArray} (h : VerifiedHandler ι len α β) (safe : h.toUpdate.Safe)
-    (index : ι → Fin ms.length) :
+    (index : ι → Fin ms.length) (slot : UInt64) :
     let x := Query.inputs c ms sg ix pid index
-    Exact (h.model x c.slot) ((h.eval x c.slot).isOk = true) (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
-  exact_of_enabled_iff (h.toUpdate.enabled safe index)
+    Exact (h.model x slot) ((h.toUpdate.eval x slot).isOk = true) (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
+  exact_of_enabled_iff (h.toUpdate.enabled safe index slot)
 
 theorem Exact.of_verifiedHandler2 {ι β : Type} {len : UInt64} {c : Chain} {ms : List TxAccMeta}
     {sg : List Pubkey} {ix : ByteArray} (h : VerifiedHandler2 ι len α β) (safe : h.toUpdate2.Safe)
     (index : ι → Fin ms.length) (slot : UInt64) :
     let x := Query.inputs c ms sg ix pid index
-    Exact (h.model x slot) ((h.eval x slot).isOk = true) (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
+    Exact (h.model x slot) ((h.toUpdate2.eval x slot).isOk = true) (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
   exact_of_enabled_iff (h.toUpdate2.enabled safe index slot)
 
 end ContractCombinators
@@ -335,19 +335,23 @@ theorem backward_ok (bound : h.toCpiUpdate2.Bounded) {x : Query.Inputs ι} {cur 
     {s w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
     (packet : cur.ix.len.toNat = x.ix.size) (reads : len.toNat ≤ x.ix.size → Query.Decodes len.toNat x cur s)
     (time : clock s = .ok slot w) (hOk : h.run clock cur s = .ok () post) : h.PostSpec x slot cur w post := by
-  obtain ⟨hIx, hSat, hDist, hBody⟩ := backward_phase bound packet reads time hOk
-  dsimp only [toCpiUpdate2] at hBody
-  refine ⟨hIx, hSat, hDist, ?_⟩
-  cases hR : h.read.eval x with
-  | error => simp [hR] at hBody
-  | ok a =>
-    simp only [hR] at hBody ⊢
-    cases hC : (h.compute a slot).eval with
-    | error => simp [hC] at hBody
-    | ok b =>
-      simp only [hC] at hBody ⊢
-      rw [congrFun ((h.fields₁ a slot b).valid _ _) w, (h.fields₂ a slot b).valid] at hBody
-      exact wordStores_ok_tail (wordStores_ok_tail hBody)
+  have hPerf := h.toCpiUpdate2.performs bound packet reads time
+  cases hEv : h.toCpiUpdate2.eval x slot with
+  | error _ =>
+    rw [hEv] at hPerf
+    obtain ⟨_, hErr⟩ := hPerf
+    rw [show h.toCpiUpdate2.run clock cur s = .ok () post from hOk] at hErr
+    cases hErr
+  | ok r =>
+    obtain ⟨a, b, fs₁, fs₂⟩ := r
+    rw [hEv] at hPerf
+    obtain ⟨hIx, hFull, hComp, hFs₁, hFs₂⟩ := (h.toCpiUpdate2.eval_ok x slot a b fs₁ fs₂).mp hEv
+    obtain ⟨hSat, hDist, hRead⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hFull
+    rw [show h.toCpiUpdate2.run clock cur s = .ok () post from hOk] at hPerf
+    refine ⟨hIx, hSat, hDist, ?_⟩
+    dsimp only [toCpiUpdate2] at hComp hFs₁ hFs₂ hPerf
+    simp only [hRead, hComp]
+    simpa [hFs₁, hFs₂] using wordStores_ok_tail (wordStores_ok_tail hPerf.symm)
 
 section FrameAndExact
 variable {c : Chain} {s child : Scope} {body : Contract} {pda : Pubkey → Pubkey → Prop}
@@ -551,7 +555,7 @@ theorem cpi_compose_handler {cLen : UInt64} {cα cβ : Type}
     (after_req : h.AfterReq S hLen slot w child (callee.model cx cSlot) pda)
     (after_callee : ∀ v res fs₁ fs₂ cFs,
       h.eval (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot = .ok (v, res, fs₁, fs₂) →
-      callee.eval cx cSlot = .ok cFs →
+      callee.toUpdate.eval cx cSlot = .ok cFs →
       let aLoc := h.localModel (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot
       let mid := h.toCpiUpdate2.midState S.slots (prefixIndex n hLen) w fs₁ fs₂
       (⟨pid, ms, sg⟩ : Scope).grants child pda → (callee.model cx cSlot).Enabled pda child (aLoc.apply c.acctOrEmpty) →
@@ -564,10 +568,10 @@ theorem cpi_compose_handler {cLen : UInt64} {cα cβ : Type}
       ⟨pid, ms, sg⟩ c (h.entry clock dupErr ACC_MEM_LO { S.slots.sPre with stackSp := sp }) := by
   refine h.cpi_compose_forwarded safe bound S dupErr sp slot hLen route time hChildRo after_req
     fun v res fs₁ fs₂ hEv hGr hEn => ?_
-  cases hCEv : callee.eval cx cSlot with
+  cases hCEv : callee.toUpdate.eval cx cSlot with
   | error _ =>
     exfalso
-    simp only [VerifiedHandler.model, Query.Update.model, VerifiedHandler.eval] at hEn hCEv
+    simp only [VerifiedHandler.model, Query.Update.model] at hEn
     rw [hCEv] at hEn
     exact Bool.noConfusion hEn
   | ok cFs =>
@@ -586,7 +590,7 @@ theorem cpi_compose_handler {cLen : UInt64} {cα cβ : Type}
         rwa [hCxAcct callee.target] at hSafe
       refine (slot_committed_of_writeWords hCom (hSzJ.symm ▸ hNW) hFit
         (fun off hoff => hCsMemJ off (hSzJ ▸ hoff)) hTCal).trans ?_
-      simp only [VerifiedHandler.model, Query.Update.model, VerifiedHandler.eval, VerifiedHandler.toUpdate] at hCEv ⊢
+      simp only [VerifiedHandler.model, Query.Update.model, VerifiedHandler.toUpdate] at hCEv ⊢
       rw [hCEv, hCxKey callee.target]
       rfl
     · have hKeyNe : routeKey hLen route j ≠ cx.key callee.target := by

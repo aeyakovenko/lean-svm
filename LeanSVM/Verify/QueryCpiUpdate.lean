@@ -69,35 +69,43 @@ private theorem wordStores_eq (p : Ptr) (fs : Contract.Words) (tail : SolanaM Un
   | nil => rfl
   | cons _ _ ih => exact ih _
 
+/-- On failure preserve the exact error code. On success execute both word batches then `u.after`. -/
+def Performs (out : SvmStep Unit) (w : SvmState) (p : Cursor ι) (slot : UInt64) :
+    Except UInt64 (α × β × Contract.Words × Contract.Words) → Prop
+  | .error e => ∃ t, out = .err e t
+  | .ok (a, b, fs₁, fs₂) =>
+      out = wordStores (AccountView.dataPtr (p.slot u.first)) fs₁
+        (wordStores (AccountView.dataPtr (p.slot u.second)) fs₂ (u.after a slot b p)) w
+
+theorem performs (bound : u.Bounded) {x : Inputs ι} {p : Cursor ι} {s w : SvmState}
+    {clock : SolanaM UInt64} {slot : UInt64} (packet : p.ix.len.toNat = x.ix.size)
+    (reads : len.toNat ≤ x.ix.size → Decodes len.toNat x p s)
+    (time : clock s = .ok slot w) : u.Performs (u.run clock p s) w p slot (u.eval x slot) := by
+  have enough : decide (p.ix.len ≥ len) = true ↔ len.toNat ≤ x.ix.size := by
+    rw [decide_eq_true_eq, ge_iff_le, UInt64.le_iff_toNat_le, packet]
+  unfold run eval
+  by_cases h : len.toNat ≤ x.ix.size
+  · simp only [SolanaM.require, enough.mpr h, Nat.not_lt.mpr h, ↓reduceIte, Bind.bind, SolanaM.bind,
+      Pure.pure, SolanaM.pure, Except.pure, u.read.valid (reads h) (bound x h), Except.bind, result]
+    cases hq : u.read.eval x with
+    | error => exact ⟨s, rfl⟩
+    | ok a =>
+      simp only [result, time, Scalar.valid]
+      cases hc : (u.compute a slot).eval with
+      | error => exact ⟨w, rfl⟩
+      | ok b =>
+        dsimp only [Performs]
+        rw [congrFun ((u.fields₁ a slot b).valid _ _) w, (u.fields₂ a slot b).valid]
+  · simp only [SolanaM.require, mt enough.mp h, Nat.lt_of_not_ge h, ↓reduceIte]
+    exact ⟨s, rfl⟩
+
 /-- Exact error-code preservation whenever `u.eval` rejects. -/
 theorem run_error (bound : u.Bounded) {x : Inputs ι} {p : Cursor ι} {s w : SvmState}
     {clock : SolanaM UInt64} {slot e : UInt64} (packet : p.ix.len.toNat = x.ix.size)
     (reads : len.toNat ≤ x.ix.size → Decodes len.toNat x p s)
     (time : clock s = .ok slot w) (err : u.eval x slot = .error e) : ∃ t, u.run clock p s = .err e t := by
-  have enough : decide (p.ix.len ≥ len) = true ↔ len.toNat ≤ x.ix.size := by
-    rw [decide_eq_true_eq, ge_iff_le, UInt64.le_iff_toNat_le, packet]
-  unfold run
-  unfold eval at err
-  by_cases h : len.toNat ≤ x.ix.size
-  · simp only [Nat.not_lt.mpr h, ↓reduceIte, Bind.bind, Except.bind, Pure.pure, Except.pure] at err
-    simp only [SolanaM.require, enough.mpr h, ↓reduceIte, Bind.bind, SolanaM.bind, SolanaM.pure,
-      u.read.valid (reads h) (bound x h), result]
-    cases hq : u.read.eval x with
-    | error =>
-      simp only [hq, Except.error.injEq] at err
-      exact ⟨s, congrArg (SvmStep.err · s) err⟩
-    | ok a =>
-      simp only [hq] at err
-      simp only [result, time, Scalar.valid]
-      cases hc : (u.compute a slot).eval with
-      | error =>
-        simp only [hc, Except.error.injEq] at err
-        exact ⟨w, congrArg (SvmStep.err · w) err⟩
-      | ok => simp [hc] at err
-  · simp only [Nat.lt_of_not_ge h, ↓reduceIte, throw, throwThe, MonadExceptOf.throw, Bind.bind,
-      Except.bind, Except.error.injEq] at err
-    simp only [SolanaM.require, mt enough.mp h]
-    exact ⟨s, congrArg (SvmStep.err · s) err⟩
+  have h := u.performs bound packet reads time
+  rwa [err] at h
 
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
   {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
