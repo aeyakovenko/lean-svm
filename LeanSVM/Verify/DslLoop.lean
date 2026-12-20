@@ -658,6 +658,24 @@ theorem verifiedLoop_eq {α : Type} (compiled : α) {spec : α} (h : compiled = 
     verifiedLoop compiled h = spec := h
 
 open Lean Meta Elab Term in
+/-- Shared unfold list for `SlotTable` loops (`unroll_loop` and `DslGenericEntry.dsl_entry`). -/
+def unrollLoopDecls : Array Name := #[
+  ``SlotTable.mk', ``SlotTable.base, ``SlotTable.stride, ``SlotTable.count, ``SlotTable.slotOffNat,
+  ``SlotTable.slotOff, ``SlotTable.fieldOffNat, ``SlotTable.fieldOff, ``SlotTable.fieldOffAt,
+  ``SlotTable.acct, ``SlotTable.layout, ``SlotTable.byte, ``SlotTable.tag, ``SlotTable.word,
+  ``SlotTable.key, ``SlotTable.sameKey, ``SlotTable.foldSlots, ``SlotTable.allSlots,
+  ``SlotTable.allSlotsPred, ``SlotTable.findSlot, ``SlotTable.findSlotOrFail,
+  ``SlotTable.findSlotIdx, ``SlotTable.findSlotIdxOrFail, ``SlotTable.writeWord,
+  ``SlotTable.writeSlot, ``SlotTable.writeSlotAt, ``SlotTable.mapSlots, ``SlotTable.mapSlotsWhen,
+  ``SlotTable.mapSlotsWhenList, ``SlotTable.writeSlotBytes, ``SlotTable.writeSlotBytesAt,
+  ``foldList, ``findMapList, ``queryFail, ``writesAppend, ``writesWhen, ``LeanSVM.Writes.nil,
+  ``LeanSVM.Writes.put, ``ByteWrites.nil, ``ByteWrites.put, ``Query.pure, ``Query.bind,
+  ``Query.branch, ``Query.check, ``Query.same, ``Query.byte, ``Query.tag, ``Query.word,
+  ``Query.Key.ptr, ``ArrayLayout.hdrSize, ``ArrayLayout.stride, ``ArrayLayout.cap,
+  ``ArrayLayout.elemOff, ``List.finRange, ``List.ofFn, ``Fin.foldr, ``Fin.foldr.loop, ``Fin.succ,
+  ``List.map, ``List.flatMap, ``List.append]
+
+open Lean Meta Elab Term in
 /-- Pure kernel-definitional compile-time unroller for `SlotTable` loops, emitting straight-line
     zero-allocation `SolanaM` code anchored to the declarative expression by `Eq.refl`. -/
 elab "unroll_loop " "[" ids:ident,* "]" t:term : term => do
@@ -665,22 +683,7 @@ elab "unroll_loop " "[" ids:ident,* "]" t:term : term => do
   let ty ← inferType e
   let u ← getLevel ty
   let mut simpThms : SimpTheorems := {}
-  let coreNames : Array Name := #[
-    ``SlotTable.mk', ``SlotTable.base, ``SlotTable.stride, ``SlotTable.count, ``SlotTable.slotOffNat,
-    ``SlotTable.slotOff, ``SlotTable.fieldOffNat, ``SlotTable.fieldOff, ``SlotTable.fieldOffAt,
-    ``SlotTable.acct, ``SlotTable.layout, ``SlotTable.byte, ``SlotTable.tag, ``SlotTable.word,
-    ``SlotTable.key, ``SlotTable.sameKey, ``SlotTable.foldSlots, ``SlotTable.allSlots,
-    ``SlotTable.allSlotsPred, ``SlotTable.findSlot, ``SlotTable.findSlotOrFail,
-    ``SlotTable.findSlotIdx, ``SlotTable.findSlotIdxOrFail, ``SlotTable.writeWord,
-    ``SlotTable.writeSlot, ``SlotTable.writeSlotAt, ``SlotTable.mapSlots, ``SlotTable.mapSlotsWhen,
-    ``SlotTable.mapSlotsWhenList, ``SlotTable.writeSlotBytes, ``SlotTable.writeSlotBytesAt,
-    ``foldList, ``findMapList, ``queryFail, ``writesAppend, ``writesWhen, ``LeanSVM.Writes.nil,
-    ``LeanSVM.Writes.put, ``ByteWrites.nil, ``ByteWrites.put, ``Query.pure, ``Query.bind,
-    ``Query.branch, ``Query.check, ``Query.same, ``Query.byte, ``Query.tag, ``Query.word,
-    ``Query.Key.ptr, ``ArrayLayout.hdrSize, ``ArrayLayout.stride, ``ArrayLayout.cap,
-    ``ArrayLayout.elemOff, ``List.finRange, ``List.ofFn, ``Fin.foldr, ``Fin.foldr.loop, ``Fin.succ,
-    ``List.map, ``List.flatMap, ``List.append]
-  for n in coreNames do
+  for n in unrollLoopDecls do
     if (← getEnv).contains n then
       simpThms ← simpThms.addDeclToUnfold n
   for id in ids.getElems do

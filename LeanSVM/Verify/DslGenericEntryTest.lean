@@ -31,8 +31,8 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward
 open LeanSVM.Verify.TxCommitFrame LeanSVM.Verify.VerifiedHandler
 open LeanSVM.Verify.VerifiedCpiHandler
-open LeanSVM.Verify.DslArith LeanSVM.Verify.DslEvent
-open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBranch
+open LeanSVM.Verify.DslArith LeanSVM.Verify.DslEvent LeanSVM.Verify.DslLoop
+open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBranch LeanSVM.Verify.DslCpiEffect
 open LeanSVM.Verify.DslGenericEntry
 
 def VAULT_MAGIC : UInt64 := 0x47454E4552494331
@@ -609,6 +609,54 @@ theorem silentBranch2Entry_eq :
     silentBranch2Entry = silentBranch2.entry getClockSlot Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
+/-- P1 #1 / Item #15: `Fin 7` 8-leg `DslLoop.SlotTable.allSlotsPred` pre-read freshness guard
+    composed with a `VerifiedCpiEffectHandler` via `withPreRead` and compiled via `dsl_entry`
+    with ZERO manual loop unfold hints. -/
+def legTable8 : SlotTable (Fin 7) := SlotTable.mk' 1 32 16 8
+
+def legFreshGuard8 : Query (Fin 7) (8 : UInt64).toNat Unit :=
+  legTable8.allSlotsPred (fun i => do
+    let ts ← legTable8.word i 0
+    return (ts > 0)) ERR_LOW_BAL
+
+def cpiWithPreRead8Base :
+    VerifiedCpiEffectHandler (Fin 7) 8 (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
+  first := 0
+  second := 1
+  specs := [(0, mkVaultSpec 7), (1, mkPoolSpec 7), (6, mkAuthSpec 7)]
+  distinct := [(0, 1)]
+  read := do
+    let v ← Query.word 0 8
+    let p ← Query.word 1 8
+    let amt ← Query.arg 0
+    return (v, p, amt)
+  compute r _slot := do
+    let v' ← checkedAdd r.1 r.2.2
+    let p' ← checkedAdd r.2.1 r.2.2
+    return (v', p')
+  fields₁ _ slot res := Writes.put 8 res.1 (Writes.put 16 slot Writes.nil)
+  fields₂ _ slot res := Writes.put 8 res.2 (Writes.put 16 slot Writes.nil)
+  effect := .splTransfer {
+    src := 2
+    mint := 3
+    dst := 4
+    tokProg := 5
+    auth := .signer 6
+    amount := fun r _ => r.2.2
+    decimals := fun _ => 6
+  }
+
+def cpiWithPreRead8 :
+    VerifiedCpiEffectHandler (Fin 7) 8 (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) :=
+  cpiWithPreRead8Base.withPreRead legFreshGuard8
+
+def cpiWithPreRead8Entry (input : Ptr) : SolanaM Unit :=
+  dsl_entry cpiWithPreRead8 getClockSlot Err.invalidAccountData input
+
+theorem cpiWithPreRead8Entry_eq :
+    cpiWithPreRead8Entry = cpiWithPreRead8.entry getClockSlot Err.invalidAccountData :=
+  funext fun _ => verifiedBody_eq _ _
+
 /-! ### 8. Live `compileEntrypoint` + `compileEntrypointCertifiedStrict` 0-Heap Gate (All Shapes) -/
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
@@ -628,7 +676,8 @@ theorem silentBranch2Entry_eq :
     ``cpiWithdrawNestedEntry,
     ``pubkeyEqGenericEntry,
     ``silentMulti3Entry,
-    ``silentBranch2Entry
+    ``silentBranch2Entry,
+    ``cpiWithPreRead8Entry
   ]
   for nm in targets do
     match LeanSVM.Compiler.compileEntrypoint env nm with

@@ -2,8 +2,10 @@ import Lean
 import LeanSVM.Verify.VerifiedHandler
 import LeanSVM.Verify.VerifiedCpiHandler
 import LeanSVM.Verify.DslEvent
+import LeanSVM.Verify.DslLoop
 import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.DslBranch
+import LeanSVM.Verify.DslCpiEffect
 
 /-!
 Compilable generic entry point (`parsePrefixFlat`, `withPrefixFlat`, `dsl_entry`, `unroll_entry`,
@@ -24,8 +26,8 @@ namespace LeanSVM.Verify.DslGenericEntry
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
-open LeanSVM.Verify.DslArith LeanSVM.Verify.DslEvent
-open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBranch
+open LeanSVM.Verify.DslArith LeanSVM.Verify.DslEvent LeanSVM.Verify.DslLoop
+open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBranch LeanSVM.Verify.DslCpiEffect
 
 /-! ### 1. `SolanaM` Monad Normalization Lemmas -/
 
@@ -130,13 +132,14 @@ open Lean Meta Elab Term
 private def dslCarrierTypes : NameSet :=
   [ ``VerifiedHandler, ``VerifiedHandler2, ``VerifiedHandlerEv,
     ``VerifiedHandlerN, ``VerifiedHandlerNEv, ``BranchHandlerN, ``BranchHandlerNEv,
-    ``VerifiedCpiHandler2, ``VerifiedCloseHandler,
+    ``VerifiedCpiHandler2, ``VerifiedCpiEffectHandler, ``VerifiedCloseHandler,
     ``Query.Update, ``Query.Update2, ``UpdateEv, ``UpdateN, ``UpdateNEv,
     ``BranchUpdateN, ``BranchUpdateNEv,
     ``Query.CpiUpdate2, ``Query.Close,
     ``AccountSpec, ``Query, ``Query.Scalar, ``Query.Event,
     ``DslEvent.DeclEvent, ``LeanSVM.Writes,
-    ``SplTransferCall, ``SplAuthKind,
+    ``DslLoop.SlotTable, ``DslLoop.ByteWrites,
+    ``SplTransferCall, ``SplAuthKind, ``CpiEffect, ``CalleePostSpec,
     ``List
   ].foldl (fun s n => s.insert n) {}
 
@@ -155,6 +158,9 @@ private def entryExtraDecls : Array Name := #[
   ``BranchHandlerNEv.entry, ``BranchHandlerNEv.run, ``BranchHandlerNEv.toUpdateEv,
   ``BranchHandlerNEv.mk2,
   ``VerifiedCpiHandler2.entry, ``VerifiedCpiHandler2.run, ``VerifiedCpiHandler2.toCpiUpdate2,
+  ``VerifiedCpiEffectHandler.entry, ``VerifiedCpiEffectHandler.run,
+  ``VerifiedCpiEffectHandler.toCpiHandler, ``VerifiedCpiEffectHandler.toCpiUpdate2,
+  ``VerifiedCpiEffectHandler.withPreRead, ``CpiEffect.toAfter, ``CpiEffect.runSplTransfer2022,
   ``VerifiedCloseHandler.entry, ``VerifiedCloseHandler.entryNoClock,
   ``VerifiedCloseHandler.run, ``VerifiedCloseHandler.toClose,
   ``parsePrefixStrict, ``parseSlotsStrict,
@@ -174,7 +180,7 @@ private def entryExtraDecls : Array Name := #[
 ]
 
 private def entryBaseDecls : Array Name :=
-  DslEvent.unrollBaseDecls ++ entryExtraDecls
+  DslEvent.unrollBaseDecls ++ DslLoop.unrollLoopDecls ++ entryExtraDecls
 
 private def entryRflLemmas : Array Name :=
   DslEvent.unrollCoreRflLemmas ++ #[
