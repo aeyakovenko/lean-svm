@@ -437,20 +437,17 @@ theorem accWalkOff_bounds {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
     rcases hMod with ⟨hOff0, hOffHi, idx, hk, hNd, rfl⟩
     have hpk := ws.valid.accPtr_toNat (Nat.le_of_lt hk)
     have hOffTot := accOffsetNat_le_total (Nat.le_of_lt hk)
-    cases nd with
-    | false =>
-      have hMaxOff : off.toNat + n ≤ 8 := by
+    have hRoom : off.toNat + n ≤ totalAccsBytes ws.accs - accOffsetNat ws.accs idx + 40 := by
+      cases nd with
+      | false =>
         simp [WalkKind.maxOff] at hRange
         omega
-      rw [u64_add_ofNat_toNat_noWrap (by omega)]
-      omega
-    | true =>
-      have hRoom := accOffsetNat_nonDup_room hk (hNd rfl)
-      have hMaxOff : off.toNat + n ≤ 10336 := by
+      | true =>
+        have := accOffsetNat_nonDup_room hk (hNd rfl)
         simp [WalkKind.maxOff] at hRange
         omega
-      rw [u64_add_ofNat_toNat_noWrap (by omega)]
-      omega
+    rw [u64_add_ofNat_toNat_noWrap (by omega)]
+    omega
   | progId =>
     rcases hMod with ⟨hOff0, hOffHi, rfl⟩
     have hpk := ws.valid.accPtr_toNat (Nat.le_refl ws.accs.length)
@@ -609,6 +606,104 @@ theorem spillRange_modelsWalk {ws : SpillWalkSpec} {k : Nat} (sp frameLo : Int)
                  exact spillRange_models sp frameLo _ w model)
   all_goals simp only [spillRange]
   all_goals omega
+
+/-- Account-walk header metadata bytes: `accCount`, each account's `dupByte`,
+    each non-dup account's `dataLen`, and `ixLen`. -/
+def IsWalkHeaderByte (ws : SpillWalkSpec) (a : UInt64) : Prop :=
+  (ACC_MEM_LO.toNat ≤ a.toNat ∧ a.toNat < ACC_MEM_LO.toNat + 8) ∨
+  (∃ i, ∃ hi : i < ws.accs.length,
+    a.toNat = (accPtr ACC_MEM_LO ws.accs i).toNat ∨
+    ((ws.accs[i]'hi).isDup = false ∧
+      (accPtr ACC_MEM_LO ws.accs i).toNat + 80 ≤ a.toNat ∧
+      a.toNat < (accPtr ACC_MEM_LO ws.accs i).toNat + 88)) ∨
+  ((accPtr ACC_MEM_LO ws.accs ws.accs.length).toNat ≤ a.toNat ∧
+    a.toNat < (accPtr ACC_MEM_LO ws.accs ws.accs.length).toNat + 8)
+
+theorem IsWalkHeaderByte.ge_accLo {ws : SpillWalkSpec} {a : UInt64}
+    (h : IsWalkHeaderByte ws a) : ACC_MEM_LO.toNat ≤ a.toNat := by
+  rcases h with ⟨hLo, _⟩ | ⟨i, hi, hEq | ⟨_, hLo, _⟩⟩ | ⟨hLo, _⟩
+  · exact hLo
+  · have := ws.valid.accPtr_toNat (Nat.le_of_lt hi)
+    omega
+  · have := ws.valid.accPtr_toNat (Nat.le_of_lt hi)
+    omega
+  · have := ws.valid.accPtr_toNat (Nat.le_refl ws.accs.length)
+    omega
+
+private theorem accOffsetNat_mono_le {accs : List SerializedAccSpec} {i j : Nat}
+    (hij : i ≤ j) (hj : j ≤ accs.length) : accOffsetNat accs i ≤ accOffsetNat accs j := by
+  induction j with
+  | zero =>
+    have hi : i = 0 := Nat.le_zero.mp hij
+    subst hi
+    exact Nat.le_refl _
+  | succ j ih =>
+    by_cases hEq : i = j + 1
+    · subst hEq
+      exact Nat.le_refl _
+    · have hlt : j < accs.length := Nat.lt_of_succ_le hj
+      rw [accOffsetNat_succ hlt]
+      exact Nat.le_trans (ih (by omega) (Nat.le_of_lt hlt)) (Nat.le_add_right _ _)
+
+private theorem accOffsetNat_lt_step {accs : List SerializedAccSpec} {i j : Nat}
+    (hij : i < j) (hj : j ≤ accs.length) :
+    accOffsetNat accs i + (accs[i]'(Nat.lt_of_lt_of_le hij hj)).stride.toNat ≤ accOffsetNat accs j := by
+  rw [← accOffsetNat_succ (Nat.lt_of_lt_of_le hij hj)]
+  exact accOffsetNat_mono_le hij hj
+
+private theorem nonDup_stride_ge_10336 {ws : SpillWalkSpec} {k : Nat}
+    (hk : k < ws.accs.length) (hNd : (ws.accs[k]'hk).isDup = false) :
+    10336 ≤ (ws.accs[k]'hk).stride.toNat := by
+  have hSlot := ws.valid.slotsValid k hk
+  unfold ValidAccSlot at hSlot
+  simp only [hNd, Bool.false_eq_true, ↓reduceIte] at hSlot
+  have hStr := (accStride_bounds (ws.accs[k]'hk).dataLen hSlot.2.2.2.2.2.2.2.2).1
+  have hStrideEq : (ws.accs[k]'hk).stride =
+      ((ws.accs[k]'hk).dataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask := by
+    simp [SerializedAccSpec.stride, hNd]
+  have hMaxPad : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+  rw [hStrideEq]
+  omega
+
+/-- Bytes inside a non-dup account's non-header fields (`+1..+79` or `+88..+10335`) are
+    disjoint from every account-walk metadata header byte. -/
+theorem nonDupBody_not_walkHeader {ws : SpillWalkSpec} {j : Nat}
+    (hj : j < ws.accs.length) (hNd : (ws.accs[j]'hj).isDup = false) {a : UInt64}
+    (hBody :
+      ((accPtr ACC_MEM_LO ws.accs j).toNat + 1 ≤ a.toNat ∧
+        a.toNat < (accPtr ACC_MEM_LO ws.accs j).toNat + 80) ∨
+      ((accPtr ACC_MEM_LO ws.accs j).toNat + 88 ≤ a.toNat ∧
+        a.toNat < (accPtr ACC_MEM_LO ws.accs j).toNat + 10336)) :
+    ¬ IsWalkHeaderByte ws a := by
+  have hpj := ws.valid.accPtr_toNat (Nat.le_of_lt hj)
+  have hStrJ := nonDup_stride_ge_10336 hj hNd
+  intro hHdr
+  rcases hHdr with ⟨_, hHi⟩ | ⟨i, hi, hEq | ⟨hNdI, hLoI, hHiI⟩⟩ | ⟨hLoE, _⟩
+  · omega
+  · have hpi := ws.valid.accPtr_toNat (Nat.le_of_lt hi)
+    by_cases hlt : i < j
+    · have hStep := accOffsetNat_lt_step hlt (Nat.le_of_lt hj)
+      omega
+    · by_cases hgt : j < i
+      · have hStep := accOffsetNat_lt_step hgt (Nat.le_of_lt hi)
+        omega
+      · have hEqIJ : i = j := by omega
+        subst hEqIJ
+        omega
+  · have hpi := ws.valid.accPtr_toNat (Nat.le_of_lt hi)
+    by_cases hlt : i < j
+    · have hStep := accOffsetNat_lt_step hlt (Nat.le_of_lt hj)
+      have hStrI := nonDup_stride_ge_10336 hi hNdI
+      omega
+    · by_cases hgt : j < i
+      · have hStep := accOffsetNat_lt_step hgt (Nat.le_of_lt hi)
+        omega
+      · have hEqIJ : i = j := by omega
+        subst hEqIJ
+        omega
+  · have hpE := ws.valid.accPtr_toNat (Nat.le_refl ws.accs.length)
+    have hStep := accOffsetNat_lt_step hj (Nat.le_refl ws.accs.length)
+    omega
 
 open Lean Elab Command in
 #eval show CommandElabM Unit from

@@ -391,7 +391,7 @@ private def stepSynthStmts (helpers : HelperTable) (frameLo spLo spHi : Int)
         let e' := normEnv (if useWalk then ⟨base.entries, base.affRels, []⟩ else base)
         let w' := writtenAfterStmt spLo spHi frameLo stackAllocBytes st.1 st.2.1 s
         stepSynthStmts helpers frameLo spLo spHi stackAllocBytes useWalk collectCalls
-          (e', w', if useWalk then false else st.2.2) calls rest
+          (e', w', if useWalk then spillStmtClean spLo spHi st.1 s st.2.2 else st.2.2) calls rest
     | .call dst? fnLabel args => match lookupKey helpers fnLabel with
         | none => (none, calls)
         | some (cParams, cleanParams, dupParam?, sum?) =>
@@ -599,7 +599,10 @@ private def synthFunc (helpers : HelperTable) (frameLo spLo spHi : Int) (useWalk
     let e0 := ba.env?.getD { entries := [] }
     let rec goC (e : SpillEnv) : List Stmt → Bool
       | [] => true
-      | .syscall .. :: _ => false
+      | s@(.syscall dst? _ _) :: rest =>
+          spillStmtClean spLo spHi e s true &&
+          let base := dst?.elim e (e.set · .unknown)
+          goC (normEnv (if useWalk then ⟨base.entries, base.affRels, []⟩ else base)) rest
       | .call dst? fnLabel args :: rest =>
           match lookupKey helpers fnLabel with
           | some (_, _, _, some hs) =>

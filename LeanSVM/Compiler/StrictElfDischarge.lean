@@ -1509,7 +1509,7 @@ def evilWalkSpillCert : SpillProgCert :=
 private def evilWalkBadEntry : Func :=
   { evilWalkEntry with
     blocks := evilWalkEntry.blocks.set! 4
-      { evilWalkBb7 with stmts := #[.syscall none "sol_log_64_" #[4, 5, 1, 0, 4]] ++ evilWalkBb7.stmts } }
+      { evilWalkBb7 with stmts := #[.syscall none "sol_invoke_signed_c" #[4, 5, 1, 0, 4]] ++ evilWalkBb7.stmts } }
 private def evilWalkBadCert : FuncCert :=
   { evilWalkCert with
     func := evilWalkBadEntry,

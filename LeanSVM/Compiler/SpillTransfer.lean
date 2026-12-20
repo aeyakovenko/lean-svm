@@ -46,7 +46,7 @@ def SpillEnvExtra (sp frameLo : Int) (env : SpillEnv) (st : IRState) (ws : Spill
   (∀ sl ∈ env.stackSlots, StackSlotModels sp frameLo ws st sl.1 sl.2)
 /-- Concrete `IRState` models abstract `SpillEnv` at stack frame `(sp, frameLo)`,
     optionally backed by a validated serialized-input walk invariant (`walk?`).
-    When `accClean = true`, memory above `ACC_MEM_LO` still equals `ws.initMem`. -/
+    When `accClean = true`, account-walk header metadata bytes still equal `ws.initMem`. -/
 def SpillEnvModels (sp frameLo : Int) (env : SpillEnv) (st : IRState)
     (walk? : Option SpillWalkSpec := none) (accClean : Bool := true)
     (k? : Option Nat := none) : Prop :=
@@ -54,7 +54,7 @@ def SpillEnvModels (sp frameLo : Int) (env : SpillEnv) (st : IRState)
   match walk? with
   | none => ∀ r : VReg, (env.get r).Models sp frameLo (st.vregs r)
   | some ws =>
-    (accClean = true → ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → st.mem a = ws.initMem a) ∧
+    (accClean = true → ∀ a : UInt64, IsWalkHeaderByte ws a → st.mem a = ws.initMem a) ∧
     SpillEnvExtra sp frameLo env st ws ∧
     ∃ k : Nat, (match k? with | none => True | some k0 => k = k0) ∧ k ≤ ws.accs.length ∧
       ∀ r : VReg, (env.get r).ModelsWalk ws k sp frameLo (st.vregs r)
@@ -2072,6 +2072,10 @@ def SpillEnv.hasAcc0 (env : SpillEnv) : Bool :=
     | _ => false
 def SpillEnv.hasAcc0State (env : SpillEnv) (isNonDup : Bool) : Bool :=
   env.entries.any fun p => env.get p.1 == .acc0 (.state isNonDup)
+def SpillEnv.hasAcc0NonDup (env : SpillEnv) : Bool :=
+  env.entries.any fun p => match env.get p.1 with
+    | .acc0 (.state true) | .accWalk false (.fixed 0 _ true) | .accWalkOff (.fixed 0 _ true) _ => true
+    | _ => false
 def SpillEnv.minIx (env : SpillEnv) : Nat :=
   env.entries.foldl (fun acc p => match env.get p.1 with
     | .accWalk false (.atEndIx m) => max acc m
@@ -2096,6 +2100,43 @@ private theorem SpillEnv.hasAcc0State_sound {ws : SpillWalkSpec} {k : Nat} {sp f
   have hM := hRegs p.1
   rw [beq_iff_eq.mp hp] at hM
   exact hM
+private theorem SpillEnv.hasAcc0NonDup_sound {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
+    {env : SpillEnv} {st : IRState}
+    (hRegs : ∀ r : VReg, (env.get r).ModelsWalk ws k sp frameLo (st.vregs r))
+    (h : env.hasAcc0NonDup = true) :
+    ∃ hk : 0 < ws.accs.length, (ws.accs[0]'hk).isDup = false := by
+  obtain ⟨p, _, hp⟩ := List.any_eq_true.mp h
+  have hM := hRegs p.1
+  cases hv : env.get p.1
+  all_goals rw [hv] at hp hM
+  all_goals try exact Bool.noConfusion hp
+  · rename_i v0
+    cases v0
+    all_goals try exact Bool.noConfusion hp
+    rename_i nd
+    cases nd
+    all_goals try exact Bool.noConfusion hp
+    exact hM
+  · rename_i nxt kind
+    cases nxt
+    all_goals try exact Bool.noConfusion hp
+    cases kind
+    all_goals try exact Bool.noConfusion hp
+    rename_i idx m nd
+    cases idx
+    all_goals try exact Bool.noConfusion hp
+    cases nd
+    all_goals try exact Bool.noConfusion hp
+    exact hM.2.2.1 rfl
+  · rename_i kind off
+    cases kind
+    all_goals try exact Bool.noConfusion hp
+    rename_i idx m nd
+    cases idx
+    all_goals try exact Bool.noConfusion hp
+    cases nd
+    all_goals try exact Bool.noConfusion hp
+    exact hM.2.2.1 rfl
 private theorem SpillEnv.minIx_sound {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
     {env : SpillEnv} {st : IRState}
     (hRegs : ∀ r : VReg, (env.get r).ModelsWalk ws k sp frameLo (st.vregs r)) :
@@ -2332,11 +2373,36 @@ def stmtWalkMemSafe (spLo spHi frameLo : Int) (stackAllocBytes : Nat) (_env : Sp
       spillPtrBelowAccLo spHi (spillFrameSlotRange spLo spHi frameLo stackAllocBytes o) (rodataStride sz)
   | .syscall .. => false
   | _ => true
+def spillStoreBodyPreservesHeader (env : SpillEnv) (dst : SpillVal) (n : Nat) : Bool :=
+  match dst with
+  | .accWalkOff kind off =>
+      (match kind with | .nonDup | .fixed _ _ true | .someAcc true => true | _ => false) &&
+      decide ((1 ≤ off ∧ off + (n : Int) ≤ 80) ∨ (88 ≤ off ∧ off + (n : Int) ≤ 10336))
+  | .inputPtr l h =>
+      env.hasAcc0NonDup &&
+      decide (l ≤ h ∧ ((9 ≤ l ∧ h + (n : Int) ≤ 88) ∨ (96 ≤ l ∧ h + (n : Int) ≤ 10344)))
+  | _ => false
+def spillStorePreservesHeader (spHi : Int) (env : SpillEnv) (dst : SpillVal) (n : Nat) : Bool :=
+  spillPtrBelowAccLo spHi dst n || spillStoreBodyPreservesHeader env dst n
+def syscallPreservesAccClean (spHi : Int) (env : SpillEnv) (sym : String) (args : Array VReg) : Bool :=
+  let a (i : Nat) := (args[i]?.map env.get).getD .unknown
+  match sym with
+  | "sol_log_" | "sol_log_64_" | "sol_log_compute_units_" | "sol_set_return_data" => true
+  | "sol_memcmp_" => spillPtrBelowAccLo spHi (a 3) 4
+  | "sol_sha256" | "sol_keccak256" | "sol_blake3" => spillPtrBelowAccLo spHi (a 2) 32
+  | "sol_get_clock_sysvar" => spillPtrBelowAccLo spHi (a 0) 40
+  | "sol_get_rent_sysvar" => spillPtrBelowAccLo spHi (a 0) 24
+  | "sol_try_find_program_address" =>
+      spillPtrBelowAccLo spHi (a 3) 32 && spillPtrBelowAccLo spHi (a 4) 1
+  | "sol_create_program_address" => spillPtrBelowAccLo spHi (a 3) 32
+  | _ => false
 def spillStmtClean (spLo spHi : Int) (env : SpillEnv) (s : Stmt) (accClean : Bool := true) : Bool :=
   match s with
   | .store sz b o _ | .storeImm sz b o _ =>
-      accClean && spillPtrBelowAccLo spHi (spillShiftAddrRange spLo spHi (env.get b) o) (rodataStride sz)
-  | .syscall .. | .call .. => false
+      accClean && spillStorePreservesHeader spHi env (spillShiftAddrRange spLo spHi (env.get b) o) (rodataStride sz)
+  | .syscall _ sym args =>
+      accClean && syscallPreservesAccClean spHi env sym args
+  | .call .. => false
   | _ => accClean
 def checkSpillStmtRange (spLo spHi frameLo : Int) (stackAllocBytes : Nat)
     (preEnv postEnv : SpillEnv) (s : Stmt) (useWalk : Bool := false) (accClean : Bool := true) : Bool :=
@@ -2372,7 +2438,7 @@ private theorem spillEnvModels_setVReg_walk (ws : SpillWalkSpec) (k : Nat) (sp f
     (env : SpillEnv) (st' : IRState) (d : VReg) (av : SpillVal) (accClean : Bool)
     {k? : Option Nat} (hKEq : match k? with | none => True | some k0 => k = k0)
     (hSp : (st'.stackPtr.toNat : Int) = sp)
-    (hMem : accClean = true → ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → st'.mem a = ws.initMem a)
+    (hMem : accClean = true → ∀ a : UInt64, IsWalkHeaderByte ws a → st'.mem a = ws.initMem a)
     (hExtra : SpillEnvExtra sp frameLo (env.set d av) st' ws)
     (hk : k ≤ ws.accs.length)
     (hVal : av.ModelsWalk ws k sp frameLo (st'.vregs d))
@@ -2408,7 +2474,7 @@ private theorem spillEnvModels_set_walk (ws : SpillWalkSpec) (k : Nat) (sp frame
     (env : SpillEnv) (st : IRState) (d : VReg) (av : SpillVal) (cv : UInt64) (accClean : Bool)
     {k? : Option Nat} (hKEq : match k? with | none => True | some k0 => k = k0)
     (hSp : (st.stackPtr.toNat : Int) = sp)
-    (hMem : accClean = true → ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → st.mem a = ws.initMem a)
+    (hMem : accClean = true → ∀ a : UInt64, IsWalkHeaderByte ws a → st.mem a = ws.initMem a)
     (hExtra : SpillEnvExtra sp frameLo env st ws)
     (hk : k ≤ ws.accs.length)
     (hRegs : ∀ r : VReg, (env.get r).ModelsWalk ws k sp frameLo (st.vregs r))
@@ -2418,55 +2484,50 @@ private theorem spillEnvModels_set_walk (ws : SpillWalkSpec) (k : Nat) (sp frame
     hSp hMem (spillEnvExtra_setVReg hExtra) hk (by simpa [IRState.setVReg] using hVal) (fun r hrd => by
       rw [IRState.setVReg_ne st d r cv hrd]
       exact hRegs r)
-private theorem spillPtrBelowAccLo_mem {ws : SpillWalkSpec} {sp spHi frameLo : Int}
-    {p : SpillVal} {addr val : UInt64} {sz : MemSize} {mem : UInt64 → UInt8}
-    (hHi : sp ≤ spHi) (hMod : p.Models sp frameLo addr)
-    (hSafe : spillPtrBelowAccLo spHi p (rodataStride sz) = true)
-    (hMem : ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → mem a = ws.initMem a) :
-    ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → storeBytes mem addr sz val a = ws.initMem a := by
-  intro a ha
+private theorem spillPtrBelowAccLo_bounds {sp spHi frameLo : Int} {p : SpillVal} {addr : UInt64} {n : Nat}
+    (hn : 0 < n) (hHi : sp ≤ spHi) (hMod : p.Models sp frameLo addr)
+    (hSafe : spillPtrBelowAccLo spHi p n = true) :
+    addr.toNat + n ≤ ACC_MEM_LO.toNat := by
   unfold spillPtrBelowAccLo at hSafe
-  have hSz : rodataStride sz = ProgramRefinement.memSizeNat sz := by
-    cases sz
-    all_goals rfl
-  have hStr : 0 < rodataStride sz := by
-    cases sz
-    all_goals decide
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have hM : p.Models sp frameLo addr := hMod
+  unfold SpillVal.Models at hM
   cases hv : spillAddr p
-  all_goals rw [hv] at hSafe
-  all_goals try (simp only [decide_eq_true_eq] at hSafe
-                 omega)
-  · rename_i cl bytes ba
+  case stackPtr bl bh l h =>
+    rw [hv] at hSafe hM
+    simp only [decide_eq_true_eq] at hSafe
+    omega
+  case callerBox cl bytes ba =>
+    rw [hv] at hSafe hM
     cases ba with
     | false =>
       simp only [decide_eq_true_eq] at hSafe
       omega
     | true =>
       simp only [decide_eq_true_eq] at hSafe
-      have hM : p.Models sp frameLo addr := hMod
-      unfold SpillVal.Models at hM
-      rw [hv] at hM
       have hBel := hM.2.2.2 rfl
-      have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
-      have hOut : ∀ j < ProgramRefinement.memSizeNat sz, a ≠ addr + UInt64.ofNat j := by
-        intro j hj hEq
-        have hj' : j < rodataStride sz := hSz ▸ hj
-        have hAdd : (addr + UInt64.ofNat j).toNat = addr.toNat + j := by
-          rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega)]
-          exact Nat.mod_eq_of_lt (by omega)
-        rw [← hEq] at hAdd
-        omega
-      rw [ProgramRefinement.storeBytes_eq_outside mem addr sz val a hOut]
-      exact hMem a ha
-  rename_i bl bh l h
-  simp only [decide_eq_true_eq] at hSafe
-  have hM : p.Models sp frameLo addr := hMod
-  unfold SpillVal.Models at hM
-  rw [hv] at hM
+      omega
+  all_goals rw [hv] at hSafe
+  all_goals simp only [decide_eq_true_eq] at hSafe
+  all_goals omega
+private theorem spillPtrBelowAccLo_mem {ws : SpillWalkSpec} {sp spHi frameLo : Int}
+    {p : SpillVal} {addr val : UInt64} {sz : MemSize} {mem : UInt64 → UInt8}
+    (hHi : sp ≤ spHi) (hMod : p.Models sp frameLo addr)
+    (hSafe : spillPtrBelowAccLo spHi p (rodataStride sz) = true)
+    (hMem : ∀ a : UInt64, IsWalkHeaderByte ws a → mem a = ws.initMem a) :
+    ∀ a : UInt64, IsWalkHeaderByte ws a → storeBytes mem addr sz val a = ws.initMem a := by
+  intro a ha
+  have hStr : 0 < rodataStride sz := by
+    cases sz
+    all_goals decide
+  have hBd := spillPtrBelowAccLo_bounds hStr hHi hMod hSafe
+  have haLo := ha.ge_accLo
+  have hSz : rodataStride sz = ProgramRefinement.memSizeNat sz := by
+    cases sz
+    all_goals rfl
   have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
   have hOut : ∀ j < ProgramRefinement.memSizeNat sz, a ≠ addr + UInt64.ofNat j := by
     intro j hj hEq
-    have hj' : j < rodataStride sz := hSz ▸ hj
     have hAdd : (addr + UInt64.ofNat j).toNat = addr.toNat + j := by
       rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega)]
       exact Nat.mod_eq_of_lt (by omega)
@@ -2474,14 +2535,12 @@ private theorem spillPtrBelowAccLo_mem {ws : SpillWalkSpec} {sp spHi frameLo : I
     omega
   rw [ProgramRefinement.storeBytes_eq_outside mem addr sz val a hOut]
   exact hMem a ha
-private theorem loadBytes_congr_above_acc {ws : SpillWalkSpec} {mem : UInt64 → UInt8}
+private theorem loadBytes_congr_walkHeader {ws : SpillWalkSpec} {mem : UInt64 → UInt8}
     {addr : UInt64} {sz : MemSize}
-    (hMem : ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → mem a = ws.initMem a)
-    (hLo : ACC_MEM_LO.toNat ≤ addr.toNat) (hNW : addr.toNat + ProgramRefinement.memSizeNat sz ≤ 2 ^ 64) :
-    loadBytes mem addr sz = loadBytes ws.s0.mem addr sz := by
-  refine ProgramRefinement.loadBytes_eq_of_mem_agree mem ws.s0.mem addr sz (fun j hj => hMem _ ?_)
-  rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
-  omega
+    (hMem : ∀ a : UInt64, IsWalkHeaderByte ws a → mem a = ws.initMem a)
+    (hHdr : ∀ j < ProgramRefinement.memSizeNat sz, IsWalkHeaderByte ws (addr + UInt64.ofNat j)) :
+    loadBytes mem addr sz = loadBytes ws.s0.mem addr sz :=
+  ProgramRefinement.loadBytes_eq_of_mem_agree mem ws.s0.mem addr sz (fun j hj => hMem _ (hHdr j hj))
 theorem spillFrameSlotRange_sound (sp spLo spHi frameLo : Int) (stackAllocBytes : Nat) (off : Int16)
     (ir : IRState) (hLo : spLo ≤ sp) (hHi : sp ≤ spHi) (hSp : (ir.stackPtr.toNat : Int) = sp) :
     (spillFrameSlotRange spLo spHi frameLo stackAllocBytes off).Models sp frameLo
@@ -2635,25 +2694,21 @@ private theorem stackSlotsAfterStoreStack_sound {ws : SpillWalkSpec} {k : Nat}
 
 private theorem accDupByte_load_sound {ws : SpillWalkSpec} {st : IRState} {base : VReg} {idx : Nat}
     (hkLt : idx < ws.accs.length) (hW : st.vregs base = accPtr ACC_MEM_LO ws.accs idx)
-    (hMem : ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → st.mem a = ws.initMem a) :
+    (hMem : ∀ a : UInt64, IsWalkHeaderByte ws a → st.mem a = ws.initMem a) :
     ∃ _ : idx < ws.accs.length, loadBytes st.mem (st.vregs base + signExt16 0) .b1 =
       UInt64.ofNat (ws.initMem (accPtr ACC_MEM_LO ws.accs idx)).toNat := by
-  have hpk := ws.valid.accPtr_toNat (Nat.le_of_lt hkLt)
-  have hAcc : ACC_MEM_LO.toNat ≤ (accPtr ACC_MEM_LO ws.accs idx).toNat := by omega
-  have hNW1 : (accPtr ACC_MEM_LO ws.accs idx).toNat + ProgramRefinement.memSizeNat .b1 ≤ 2 ^ 64 := by
-    have hTot := accOffsetNat_le_total (Nat.le_of_lt hkLt)
-    have hW0 := ws.valid.noWrap
-    change (accPtr ACC_MEM_LO ws.accs idx).toNat + 1 ≤ 2 ^ 64
-    omega
   have hS0 : signExt16 0 = 0 := by decide
   have hAddr : st.vregs base + signExt16 0 = accPtr ACC_MEM_LO ws.accs idx := by
     rw [hW, hS0, UInt64.add_zero]
-  rw [hAddr, loadBytes_congr_above_acc hMem hAcc hNW1]
+  rw [hAddr, loadBytes_congr_walkHeader hMem (fun j hj => by
+    have hj0 : j = 0 := Nat.lt_one_iff.mp hj
+    subst hj0
+    exact Or.inr (Or.inl ⟨idx, hkLt, Or.inl (by simp)⟩))]
   exact ⟨hkLt, by simp [loadBytes]⟩
 private theorem accDataLen_load_sound {ws : SpillWalkSpec} {st : IRState} {base : VReg} {idx : Nat}
     (hkLt : idx < ws.accs.length) (hNd : (ws.accs[idx]'hkLt).isDup = false)
     (hW : st.vregs base = accPtr ACC_MEM_LO ws.accs idx)
-    (hMem : ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → st.mem a = ws.initMem a) :
+    (hMem : ∀ a : UInt64, IsWalkHeaderByte ws a → st.mem a = ws.initMem a) :
     loadBytes st.mem (st.vregs base + signExt16 80) .b8 = (ws.accs[idx]'hkLt).dataLen := by
   have hSlot := ws.valid.slotsValid idx hkLt
   unfold ValidAccSlot at hSlot
@@ -2667,45 +2722,126 @@ private theorem accDataLen_load_sound {ws : SpillWalkSpec} {st : IRState} {base 
   have hAdd80 : (accPtr ACC_MEM_LO ws.accs idx + ABI.accDataLenOffset).toNat =
       (accPtr ACC_MEM_LO ws.accs idx).toNat + 80 := by
     rw [UInt64.toNat_add, hDL80, Nat.mod_eq_of_lt (by omega)]
-  have hAbove : ACC_MEM_LO.toNat ≤ (accPtr ACC_MEM_LO ws.accs idx + ABI.accDataLenOffset).toNat := by omega
-  have hNW8 : (accPtr ACC_MEM_LO ws.accs idx + ABI.accDataLenOffset).toNat +
-      ProgramRefinement.memSizeNat .b8 ≤ 2 ^ 64 := by
-    change (accPtr ACC_MEM_LO ws.accs idx + ABI.accDataLenOffset).toNat + 8 ≤ 2 ^ 64
-    omega
-  rw [hW, hS80, loadBytes_congr_above_acc hMem hAbove hNW8, ← CompileProofs.svmState_readU64_eq_loadBytes]
+  rw [hW, hS80, loadBytes_congr_walkHeader hMem (fun j hj => by
+    change j < 8 at hj
+    have hAddJ : ((accPtr ACC_MEM_LO ws.accs idx + ABI.accDataLenOffset) + UInt64.ofNat j).toNat =
+        (accPtr ACC_MEM_LO ws.accs idx).toNat + 80 + j := by
+      rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega),
+        hAdd80, Nat.mod_eq_of_lt (by omega)]
+    exact Or.inr (Or.inl ⟨idx, hkLt, Or.inr ⟨hNd, by omega, by omega⟩⟩)),
+    ← CompileProofs.svmState_readU64_eq_loadBytes]
   exact hSlot.2.2.2.2.2.2.2.1
+private theorem spillStorePreservesHeader_body_sound {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
+    {preEnv : SpillEnv} {st : IRState} {dst : SpillVal} {w : UInt64} {n : Nat}
+    (hRegs : ∀ r : VReg, (preEnv.get r).ModelsWalk ws k sp frameLo (st.vregs r))
+    (hSh : dst.ModelsWalk ws k sp frameLo w)
+    (hBody : spillStoreBodyPreservesHeader preEnv dst n = true) :
+    ∀ a : UInt64, IsWalkHeaderByte ws a → ∀ j < n, a ≠ w + UInt64.ofNat j := by
+  intro a ha j hj hEq
+  have hNW := ws.valid.noWrap
+  have hAccLo : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  unfold spillStoreBodyPreservesHeader at hBody
+  cases dst with
+  | accWalkOff kind doff =>
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hBody
+    obtain ⟨hKind, hRange⟩ := hBody
+    have hPtr : ∃ idx, ∃ hIdx : idx < ws.accs.length, (ws.accs[idx]'hIdx).isDup = false ∧
+        0 ≤ doff ∧ w = accPtr ACC_MEM_LO ws.accs idx + UInt64.ofNat doff.toNat := by
+      cases kind with
+      | nonDup => exact ⟨k, hSh.1.1, hSh.1.2, hSh.2.1, hSh.2.2.2⟩
+      | fixed idx m nd =>
+        cases nd with
+        | false => exact Bool.noConfusion hKind
+        | true =>
+          obtain ⟨hIdx, hNd⟩ := hSh.2.2.1 rfl
+          exact ⟨idx, hIdx, hNd, hSh.2.2.2.1, hSh.2.2.2.2.2⟩
+      | someAcc nd =>
+        cases nd with
+        | false => exact Bool.noConfusion hKind
+        | true =>
+          obtain ⟨hD0, _, idx, hIdx, hNd, hEqW⟩ := hSh
+          exact ⟨idx, hIdx, hNd rfl, hD0, hEqW⟩
+      | _ => exact Bool.noConfusion hKind
+    obtain ⟨idx, hIdx, hNd, hD0, hEqW⟩ := hPtr
+    have hpk := ws.valid.accPtr_toNat (Nat.le_of_lt hIdx)
+    have hRoom := accOffsetNat_nonDup_dataLen_room hIdx hNd
+    have hW : w.toNat = (accPtr ACC_MEM_LO ws.accs idx).toNat + doff.toNat := by
+      rw [hEqW, UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+    have hA : a.toNat = (accPtr ACC_MEM_LO ws.accs idx).toNat + doff.toNat + j := by
+      rw [hEq, UInt64.toNat_add, UInt64.toNat_ofNat', hW,
+        Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega), Nat.mod_eq_of_lt (by omega)]
+    have hBodyP :
+        ((accPtr ACC_MEM_LO ws.accs idx).toNat + 1 ≤ a.toNat ∧
+          a.toNat < (accPtr ACC_MEM_LO ws.accs idx).toNat + 80) ∨
+        ((accPtr ACC_MEM_LO ws.accs idx).toNat + 88 ≤ a.toNat ∧
+          a.toNat < (accPtr ACC_MEM_LO ws.accs idx).toNat + 10336) := by
+      rcases hRange with ⟨_, _⟩ | ⟨_, _⟩
+      · exact Or.inl (by omega)
+      · exact Or.inr (by omega)
+    exact nonDupBody_not_walkHeader hIdx hNd hBodyP ha
+  | inputPtr l h =>
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hBody
+    obtain ⟨hHas0, hLH, hRange⟩ := hBody
+    obtain ⟨hk0, hNd0⟩ := preEnv.hasAcc0NonDup_sound hRegs hHas0
+    simp only [SpillVal.ModelsWalk, SpillVal.Models, spillAddr] at hSh
+    have hp0 : (accPtr ACC_MEM_LO ws.accs 0).toNat = 0x400000000 + 8 := by
+      rw [accWalk_zero]
+      decide
+    have hA : a.toNat = w.toNat + j := by
+      rw [hEq, UInt64.toNat_add, UInt64.toNat_ofNat',
+        Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega), Nat.mod_eq_of_lt (by omega)]
+    have hBodyP :
+        ((accPtr ACC_MEM_LO ws.accs 0).toNat + 1 ≤ a.toNat ∧
+          a.toNat < (accPtr ACC_MEM_LO ws.accs 0).toNat + 80) ∨
+        ((accPtr ACC_MEM_LO ws.accs 0).toNat + 88 ≤ a.toNat ∧
+          a.toNat < (accPtr ACC_MEM_LO ws.accs 0).toNat + 10336) := by
+      rcases hRange with ⟨_, _⟩ | ⟨_, _⟩
+      · exact Or.inl (by omega)
+      · exact Or.inr (by omega)
+    exact nonDupBody_not_walkHeader hk0 hNd0 hBodyP ha
+  | _ => exact Bool.noConfusion hBody
 private theorem spillTransfer_store_walk_sound {ws : SpillWalkSpec} {k : Nat} {sp spLo spHi frameLo : Int}
     {preEnv : SpillEnv} {st : IRState} {sz : MemSize} {base : VReg} {off : Int16} {val : UInt64}
     {accClean : Bool} {k? : Option Nat}
     (hKEq : match k? with | none => True | some k0 => k = k0)
     (hLo : spLo ≤ sp) (hHi : sp ≤ spHi) (hSp : (st.stackPtr.toNat : Int) = sp)
-    (hMem : accClean = true → ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → st.mem a = ws.initMem a)
+    (hMem : accClean = true → ∀ a : UInt64, IsWalkHeaderByte ws a → st.mem a = ws.initMem a)
     (hExtra : SpillEnvExtra sp frameLo preEnv st ws) (hk : k ≤ ws.accs.length)
     (hRegs : ∀ r : VReg, (preEnv.get r).ModelsWalk ws k sp frameLo (st.vregs r)) :
     let dst := spillShiftAddrRange spLo spHi (preEnv.get base) off
-    let bel := spillPtrBelowAccLo spHi dst (rodataStride sz)
+    let pres := spillStorePreservesHeader spHi preEnv dst (rodataStride sz)
     SpillEnvModels sp frameLo ⟨preEnv.entries, preEnv.affRels, stackSlotsAfterStore preEnv.stackSlots dst sz⟩
       (st.setMem (storeBytes st.mem (st.vregs base + signExt16 off) sz val)) (some ws)
-      (accClean && bel) k? := by
+      (accClean && pres) k? := by
   have hSh := spillShiftAddrRange_sound_walk ws k sp spLo spHi frameLo (preEnv.get base)
     (st.vregs base) off hLo hHi (hRegs base)
   refine ⟨hSp, ?_, ⟨hExtra.1, stackSlotsAfterStore_sound hSh hExtra.2⟩, k, hKEq, hk, hRegs⟩
   intro hC
-  obtain ⟨hc, hBel⟩ := Bool.and_eq_true _ _ |>.mp hC
-  by_cases hShW : (spillShiftAddrRange spLo spHi (preEnv.get base) off).isWalk = false
-  · have hShM : (spillShiftAddrRange spLo spHi (preEnv.get base) off).Models sp frameLo
-        (st.vregs base + signExt16 off) := by
+  obtain ⟨hc, hPres⟩ := Bool.and_eq_true _ _ |>.mp hC
+  have hSz : rodataStride sz = ProgramRefinement.memSizeNat sz := by
+    cases sz
+    all_goals rfl
+  rcases Bool.or_eq_true _ _ |>.mp hPres with hBel | hBody
+  · by_cases hShW : (spillShiftAddrRange spLo spHi (preEnv.get base) off).isWalk = false
+    · have hShM : (spillShiftAddrRange spLo spHi (preEnv.get base) off).Models sp frameLo
+          (st.vregs base + signExt16 off) := by
+        cases hX : spillShiftAddrRange spLo spHi (preEnv.get base) off
+        all_goals rw [hX] at hSh hShW
+        all_goals simp_all [SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.ModelsWalk]
+      exact spillPtrBelowAccLo_mem hHi hShM hBel (hMem hc)
+    · have hStr : 0 < rodataStride sz := by
+        cases sz
+        all_goals decide
       cases hX : spillShiftAddrRange spLo spHi (preEnv.get base) off
-      all_goals rw [hX] at hSh hShW
-      all_goals simp_all [SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.ModelsWalk]
-    exact spillPtrBelowAccLo_mem hHi hShM hBel (hMem hc)
-  · have hStr : 0 < rodataStride sz := by
-      cases sz
-      all_goals decide
-    cases hX : spillShiftAddrRange spLo spHi (preEnv.get base) off
-    all_goals rw [hX] at hShW hBel
-    all_goals simp_all [spillPtrBelowAccLo, SpillVal.isWalk, SpillVal.isWalkStep, spillAddr]
-    all_goals omega
+      all_goals rw [hX] at hShW hBel
+      all_goals simp_all [spillPtrBelowAccLo, SpillVal.isWalk, SpillVal.isWalkStep, spillAddr]
+      all_goals omega
+  · intro a ha
+    have hOut : ∀ j < ProgramRefinement.memSizeNat sz, a ≠ (st.vregs base + signExt16 off) + UInt64.ofNat j :=
+      fun j hj => spillStorePreservesHeader_body_sound hRegs hSh hBody a ha j (hSz ▸ hj)
+    simp only [IRState.setMem]
+    rw [ProgramRefinement.storeBytes_eq_outside st.mem _ sz val a hOut]
+    exact hMem hc a ha
 
 private theorem affRelsAfterBinImm_sound {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
     {env : SpillEnv} {st : IRState} {op : BinOp} {d l : VReg} {imm64 : UInt64}
@@ -3058,7 +3194,13 @@ theorem spillTransferRange_sound_walk (sp spLo spHi frameLo : Int) (stackAllocBy
         have hAddr : st.vregs base + signExt16 0 = ACC_MEM_LO := by
           rw [hW, hS0, UInt64.add_zero]
         have hNW0 : ACC_MEM_LO.toNat + ProgramRefinement.memSizeNat .b8 ≤ 2 ^ 64 := by decide
-        rw [hAddr, loadBytes_congr_above_acc (hMem hCl) (Nat.le_refl _) hNW0,
+        rw [hAddr, loadBytes_congr_walkHeader (hMem hCl) (fun j hj => by
+          change j < 8 at hj
+          have hAccLo : ACC_MEM_LO.toNat = 0x400000000 := rfl
+          have hAddJ : (ACC_MEM_LO + UInt64.ofNat j).toNat = ACC_MEM_LO.toNat + j := by
+            rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega),
+              Nat.mod_eq_of_lt (by omega)]
+          exact Or.inl ⟨by omega, by omega⟩),
           ← CompileProofs.svmState_readU64_eq_loadBytes]
         exact ws.valid.numAccsEq
       · by_cases hC2 : (true && accClean && sz == .b1 && off == 0 &&
@@ -3136,7 +3278,14 @@ theorem spillTransferRange_sound_walk (sp spLo spHi frameLo : Int) (stackAllocBy
                   ProgramRefinement.memSizeNat .b8 ≤ 2 ^ 64 := by
                 change (accPtr ACC_MEM_LO ws.accs ws.accs.length).toNat + 8 ≤ 2 ^ 64
                 omega
-              rw [hAddr, loadBytes_congr_above_acc (hMem hCl) hAbove hNW8,
+              rw [hAddr, loadBytes_congr_walkHeader (hMem hCl) (fun j hj => by
+                change j < 8 at hj
+                change IsWalkHeaderByte ws (accPtr ACC_MEM_LO ws.accs ws.accs.length + UInt64.ofNat j)
+                have hAddJ : (accPtr ACC_MEM_LO ws.accs ws.accs.length + UInt64.ofNat j).toNat =
+                    (accPtr ACC_MEM_LO ws.accs ws.accs.length).toNat + j := by
+                  rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega),
+                    Nat.mod_eq_of_lt (by omega)]
+                exact Or.inr (Or.inr ⟨by omega, by omega⟩)),
                 ← CompileProofs.svmState_readU64_eq_loadBytes]
               exact ws.valid.ixLenEq
             · by_cases hC5 : (true && accClean && sz == .b1 && preEnv.hasAcc0 &&
@@ -3173,7 +3322,10 @@ theorem spillTransferRange_sound_walk (sp spLo spHi frameLo : Int) (stackAllocBy
                 have hNW1 : (accPtr ACC_MEM_LO ws.accs 0).toNat + ProgramRefinement.memSizeNat .b1 ≤ 2 ^ 64 := by
                   rw [accWalk_zero]
                   decide
-                rw [hAddr, loadBytes_congr_above_acc (hMem hCl) hAbove hNW1]
+                rw [hAddr, loadBytes_congr_walkHeader (hMem hCl) (fun j hj => by
+                  have hj0 : j = 0 := Nat.lt_one_iff.mp hj
+                  subst hj0
+                  exact Or.inr (Or.inl ⟨0, hk0, Or.inl (by simp)⟩))]
                 exact ⟨hk0, by simp [loadBytes]⟩
               · by_cases hC6 : (true && accClean && sz == .b8 && preEnv.hasAcc0State true &&
                     ((off == 88 && preEnv.get base == .inputPtr 0 0) ||
@@ -3215,7 +3367,20 @@ theorem spillTransferRange_sound_walk (sp spLo spHi frameLo : Int) (stackAllocBy
                       ProgramRefinement.memSizeNat .b8 ≤ 2 ^ 64 := by
                     rw [accWalk_zero]
                     decide
-                  rw [hAddr, loadBytes_congr_above_acc (hMem hCl) hAbove hNW8,
+                  rw [hAddr, loadBytes_congr_walkHeader (hMem hCl) (fun j hj => by
+                    change j < 8 at hj
+                    have hAdd0 : (accPtr ACC_MEM_LO ws.accs 0 + ABI.accDataLenOffset).toNat =
+                        (accPtr ACC_MEM_LO ws.accs 0).toNat + 80 := by
+                      rw [accWalk_zero]
+                      decide
+                    have hP0 : (accPtr ACC_MEM_LO ws.accs 0).toNat = 0x400000008 := by
+                      rw [accWalk_zero]
+                      decide
+                    have hAddJ : ((accPtr ACC_MEM_LO ws.accs 0 + ABI.accDataLenOffset) + UInt64.ofNat j).toNat =
+                        (accPtr ACC_MEM_LO ws.accs 0).toNat + 80 + j := by
+                      rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show j < 2 ^ 64 by omega),
+                        hAdd0, Nat.mod_eq_of_lt (by omega)]
+                    exact Or.inr (Or.inl ⟨0, hk0, Or.inr ⟨hNd, by omega, by omega⟩⟩)),
                     ← CompileProofs.svmState_readU64_eq_loadBytes]
                   exact ⟨hk0, hNd, hSlot.2.2.2.2.2.2.2.1⟩
                 · simp only [hC1, hC2, hC3, hC4, hC5, hC6, Bool.false_eq_true, ↓reduceIte]
@@ -3884,7 +4049,7 @@ private theorem spillEnvModels_update_walk (ws : SpillWalkSpec) (k : Nat) (sp fr
     (env : SpillEnv) (st : IRState) (d : VReg) (av : SpillVal) (accClean : Bool)
     {k? : Option Nat} (hKEq : match k? with | none => True | some k0 => k = k0)
     (hSp : (st.stackPtr.toNat : Int) = sp)
-    (hMem : accClean = true → ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → st.mem a = ws.initMem a)
+    (hMem : accClean = true → ∀ a : UInt64, IsWalkHeaderByte ws a → st.mem a = ws.initMem a)
     (hExtra : SpillEnvExtra sp frameLo env st ws)
     (hk : k ≤ ws.accs.length)
     (hRegs : ∀ r : VReg, (env.get r).ModelsWalk ws k sp frameLo (st.vregs r))
@@ -4103,7 +4268,7 @@ private theorem refineSumNe0_sound {ws : SpillWalkSpec} {k : Nat} {sp frameLo : 
     {env : SpillEnv} {st : IRState} {l : VReg} {accClean : Bool} {k? : Option Nat}
     (hKEq : match k? with | none => True | some k0 => k = k0)
     (hSp : (st.stackPtr.toNat : Int) = sp)
-    (hMem : accClean = true → ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → st.mem a = ws.initMem a)
+    (hMem : accClean = true → ∀ a : UInt64, IsWalkHeaderByte ws a → st.mem a = ws.initMem a)
     (hExtra : SpillEnvExtra sp frameLo env st ws)
     (hk : k ≤ ws.accs.length)
     (hRegs : ∀ r : VReg, (env.get r).ModelsWalk ws k sp frameLo (st.vregs r))
@@ -4190,7 +4355,7 @@ private theorem refineFixedDataBound_sound {ws : SpillWalkSpec} {k : Nat} {sp fr
     {env : SpillEnv} {st : IRState} {x : VReg} {idx : Nat} {accClean : Bool} {k? : Option Nat}
     (hKEq : match k? with | none => True | some k0 => k = k0)
     (hSp : (st.stackPtr.toNat : Int) = sp)
-    (hMem : accClean = true → ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → st.mem a = ws.initMem a)
+    (hMem : accClean = true → ∀ a : UInt64, IsWalkHeaderByte ws a → st.mem a = ws.initMem a)
     (hExtra : SpillEnvExtra sp frameLo env st ws) (hk : k ≤ ws.accs.length)
     (hRegs : ∀ r : VReg, (env.get r).ModelsWalk ws k sp frameLo (st.vregs r))
     (hkI : idx < ws.accs.length) (hNd : (ws.accs[idx]'hkI).isDup = false)
@@ -5020,7 +5185,7 @@ theorem spillBlockEntry_sound_walk (sp frameLo : Int) (srcEnv dstEnv : SpillEnv)
     obtain ⟨hSp, hMem, hExtra, k, hKEq, hk, hRegs⟩ := hSrc
     have hBRegs := bindParallelVals_modelsWalk ws k sp frameLo srcEnv.get st.vregs hRegs
       params.toList args.toList srcEnv st hRegs
-    have hMemB : tgtClean = true → ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat →
+    have hMemB : tgtClean = true → ∀ a : UInt64, IsWalkHeaderByte ws a →
         (bindBlockParams params args st).mem a = ws.initMem a := by
       intro hTC a ha
       rw [LowerProofs.bindBlockParams, bindParallelVals_mem]
@@ -5938,6 +6103,287 @@ theorem writtenAfterSyscall_sound_walk (D : UInt64 → Prop) (sp spLo spHi frame
     rw [hWriteEq]
     exact writtenAfterSyscall_sound D sp spLo spHi frameLo sa env.scrubWalk w dst? sym args ir rv mem' md env'
       hLo hHi hScrub hW hSys
+private theorem writeU8_mem_above_acc (s : SvmState) (ptr a : UInt64) (b : UInt8)
+    (hPtr : ptr.toNat + 1 ≤ ACC_MEM_LO.toNat) (ha : ACC_MEM_LO.toNat ≤ a.toNat) :
+    (s.writeU8 ptr b).mem a = s.mem a := by
+  have hNe : a ≠ ptr := by
+    intro hEq
+    subst hEq
+    omega
+  simp [SvmState.writeU8, hNe]
+private theorem writeU64_mem_above_acc (s : SvmState) (ptr a v : UInt64)
+    (hPtr : ptr.toNat + 8 ≤ ACC_MEM_LO.toNat) (ha : ACC_MEM_LO.toNat ≤ a.toNat) :
+    (s.writeU64 ptr v).mem a = s.mem a := by
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have hP8 : ptr ≤ (0xFFFFFFFFFFFFFFF7 : UInt64) := UInt64.le_iff_toNat_le.mpr (by
+    have : (0xFFFFFFFFFFFFFFF7 : UInt64).toNat = 2 ^ 64 - 9 := rfl
+    omega)
+  have hGe : ptr + 8 ≤ a := UInt64.le_iff_toNat_le.mpr (by
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    rw [UInt64.toNat_add, h8, Nat.mod_eq_of_lt (by omega)]
+    omega)
+  exact SvmState.mem_writeU64_outside s ptr a v hP8 (Or.inr hGe)
+private theorem writeBytes_mem_above_acc (s : SvmState) (ptr a : UInt64) (bs : List UInt8)
+    (hPtr : ptr.toNat + bs.length ≤ ACC_MEM_LO.toNat) (ha : ACC_MEM_LO.toNat ≤ a.toNat) :
+    (s.writeBytes ptr bs).mem a = s.mem a := by
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  exact SvmState.writeBytes_mem_outside s ptr bs a (by omega) (Or.inr (by omega))
+private theorem spillPtrBelowAccLo_walk_bounds {ws : SpillWalkSpec} {k : Nat} {sp spHi frameLo : Int}
+    {p : SpillVal} {addr : UInt64} {n : Nat}
+    (hn : 0 < n) (hHi : sp ≤ spHi) (hMod : p.ModelsWalk ws k sp frameLo addr)
+    (hSafe : spillPtrBelowAccLo spHi p n = true) :
+    addr.toNat + n ≤ ACC_MEM_LO.toNat := by
+  have hM : p.Models sp frameLo addr := by
+    cases p
+    all_goals try exact hMod
+    all_goals simp only [spillPtrBelowAccLo, spillAddr, decide_eq_true_eq] at hSafe
+    all_goals omega
+  exact spillPtrBelowAccLo_bounds hn hHi hM hSafe
+private theorem evalCallArg_below_acc {ws : SpillWalkSpec} {k : Nat} {sp spHi frameLo : Int}
+    {env : SpillEnv} {args : Array VReg} {ir : IRState} (i : Fin 5) {n : Nat}
+    (hn : 0 < n) (hHi : sp ≤ spHi)
+    (hRegs : ∀ r, (env.get r).ModelsWalk ws k sp frameLo (ir.vregs r))
+    (hSafe : spillPtrBelowAccLo spHi ((args[i.val]?.map env.get).getD .unknown) n = true) :
+    ((match i.val with
+      | 0 => (ProgramRefinement.evalCallArgs ir args).1
+      | 1 => (ProgramRefinement.evalCallArgs ir args).2.1
+      | 2 => (ProgramRefinement.evalCallArgs ir args).2.2.1
+      | 3 => (ProgramRefinement.evalCallArgs ir args).2.2.2.1
+      | _ => (ProgramRefinement.evalCallArgs ir args).2.2.2.2).toNat) + n ≤ ACC_MEM_LO.toNat := by
+  have hAt : ∀ j : Nat, ((args[j]?.map env.get).getD .unknown).ModelsWalk ws k sp frameLo
+      (if h : j < args.size then ir.vregs args[j] else 0) := fun j => by
+    by_cases h : j < args.size
+    · simp only [Array.getElem?_eq_getElem h, Option.map_some, Option.getD_some, h, ↓reduceDIte]
+      exact hRegs _
+    · simp only [Array.getElem?_eq_none (Nat.le_of_not_lt h), Option.map_none, Option.getD_none, h, ↓reduceDIte]
+      trivial
+  rcases i with ⟨iv, hiv⟩
+  match iv with
+  | 0 | 1 | 2 | 3 | 4 =>
+    exact spillPtrBelowAccLo_walk_bounds hn hHi (hAt _) hSafe
+private theorem svmStep_unit_some {st : SvmStep Unit} {rv : UInt64} {mem' : UInt64 → UInt8}
+    {env' : CompileProofs.SvmMeta}
+    (h : (match st with | .ok () s' => some (0, s'.mem, s'.toMeta) | .err _ _ => none) =
+      some (rv, mem', env')) : ∃ s', st = .ok () s' ∧ mem' = s'.mem := by
+  cases st with
+  | ok u s' =>
+    cases u
+    cases h
+    exact ⟨s', rfl, rfl⟩
+  | err _ _ => cases h
+private theorem svmStep_u64_some {st : SvmStep UInt64} {rv : UInt64} {mem' : UInt64 → UInt8}
+    {env' : CompileProofs.SvmMeta}
+    (h : (match st with | .ok rc s' => some (rc, s'.mem, s'.toMeta) | .err _ _ => none) =
+      some (rv, mem', env')) : ∃ rc s', st = .ok rc s' ∧ mem' = s'.mem := by
+  cases st with
+  | ok rc s' =>
+    cases h
+    exact ⟨rv, s', rfl, rfl⟩
+  | err _ _ => cases h
+/-- Any syscall accepted by `syscallPreservesAccClean` preserves all memory at or above `ACC_MEM_LO`. -/
+theorem solanaSyscallSem_preserves_accMem {ws : SpillWalkSpec} {k : Nat} {sp spHi frameLo : Int}
+    {env : SpillEnv} {sym : String} {args : Array VReg} {ir : IRState}
+    {rv : UInt64} {mem' : UInt64 → UInt8} {md env' : CompileProofs.SvmMeta}
+    (hHi : sp ≤ spHi)
+    (hRegs : ∀ r, (env.get r).ModelsWalk ws k sp frameLo (ir.vregs r))
+    (hClean : syscallPreservesAccClean spHi env sym args = true)
+    (hSys : CompileProofs.solanaSyscallSem.call sym (ProgramRefinement.evalCallArgs ir args) ir.mem md =
+      some (rv, mem', env')) :
+    ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → mem' a = ir.mem a := by
+  intro a ha
+  unfold syscallPreservesAccClean at hClean
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  split at hClean
+  · simp only [CompileProofs.solanaSyscallSem, sysLog] at hSys
+    cases hSys
+    rfl
+  · simp only [CompileProofs.solanaSyscallSem, sysLog64] at hSys
+    cases hSys
+    rfl
+  · simp only [CompileProofs.solanaSyscallSem, sysLogComputeUnits] at hSys
+    cases hSys
+    rfl
+  · simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨s', hR, rfl⟩ := svmStep_unit_some hSys
+    unfold sysSetReturnData at hR
+    split at hR
+    · cases hR
+    · cases hR
+      rfl
+  · have hBd : (ProgramRefinement.evalCallArgs ir args).2.2.2.1.toNat + 4 ≤ ACC_MEM_LO.toNat :=
+      evalCallArg_below_acc 3 (by decide) hHi hRegs hClean
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨s', hR, rfl⟩ := svmStep_unit_some hSys
+    unfold sysMemcmp at hR
+    split at hR
+    · cases hR
+    · cases hR
+      unfold SvmState.writeU32 SvmState.writeU16
+      have hAdd : ∀ d : Nat, d < 4 → ((ProgramRefinement.evalCallArgs ir args).2.2.2.1 + UInt64.ofNat d).toNat + 1 ≤
+          ACC_MEM_LO.toNat := fun d hd => by
+        rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show d < 2 ^ 64 by omega),
+          Nat.mod_eq_of_lt (by omega)]
+        omega
+      have h1 : (ProgramRefinement.evalCallArgs ir args).2.2.2.1 + 1 =
+          (ProgramRefinement.evalCallArgs ir args).2.2.2.1 + UInt64.ofNat 1 := rfl
+      have h2 : (ProgramRefinement.evalCallArgs ir args).2.2.2.1 + 2 =
+          (ProgramRefinement.evalCallArgs ir args).2.2.2.1 + UInt64.ofNat 2 := rfl
+      have h3 : (ProgramRefinement.evalCallArgs ir args).2.2.2.1 + 2 + 1 =
+          (ProgramRefinement.evalCallArgs ir args).2.2.2.1 + UInt64.ofNat 3 := by
+        apply UInt64.toNat_inj.mp
+        rw [UInt64.toNat_add, UInt64.toNat_add, UInt64.toNat_add]
+        have : (2 : UInt64).toNat = 2 := rfl
+        have : (1 : UInt64).toNat = 1 := rfl
+        have : (UInt64.ofNat 3).toNat = 3 := rfl
+        rw [Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+        omega
+      rw [h3, writeU8_mem_above_acc _ _ _ _ (hAdd 3 (by decide)) ha,
+        h2, writeU8_mem_above_acc _ _ _ _ (hAdd 2 (by decide)) ha,
+        h1, writeU8_mem_above_acc _ _ _ _ (hAdd 1 (by decide)) ha,
+        writeU8_mem_above_acc _ _ _ _ (by omega) ha]
+      rfl
+  · have hBd := evalCallArg_below_acc 2 (by decide) hHi hRegs hClean
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨_, s', hR, rfl⟩ := svmStep_u64_some hSys
+    unfold sysSha256 at hR
+    split at hR
+    · cases hR
+    · cases hR
+      refine writeBytes_mem_above_acc _ _ _ _ ?_ ha
+      rw [Sha256.hash_length]
+      exact hBd
+  · have hBd := evalCallArg_below_acc 2 (by decide) hHi hRegs hClean
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨_, s', hR, rfl⟩ := svmStep_u64_some hSys
+    unfold sysKeccak256 at hR
+    split at hR
+    · cases hR
+    · cases hR
+      refine writeBytes_mem_above_acc _ _ _ _ ?_ ha
+      rw [Keccak256.hash_length]
+      exact hBd
+  · have hBd := evalCallArg_below_acc 2 (by decide) hHi hRegs hClean
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨_, s', hR, rfl⟩ := svmStep_u64_some hSys
+    unfold sysBlake3 at hR
+    split at hR
+    · cases hR
+    · cases hR
+      refine writeBytes_mem_above_acc _ _ _ _ ?_ ha
+      rw [Blake3.hash_length]
+      exact hBd
+  · have hBd : (ProgramRefinement.evalCallArgs ir args).1.toNat + 40 ≤ ACC_MEM_LO.toNat :=
+      evalCallArg_below_acc 0 (by decide) hHi hRegs hClean
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨_, s', hR, rfl⟩ := svmStep_u64_some hSys
+    unfold sysGetClock at hR
+    split at hR
+    · cases hR
+      rfl
+    · split at hR
+      · cases hR
+      · cases hR
+        have hAdd : ∀ d : Nat, d + 8 ≤ 40 →
+            ((ProgramRefinement.evalCallArgs ir args).1 + UInt64.ofNat d).toNat + 8 ≤ ACC_MEM_LO.toNat := by
+          intro d hd
+          rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show d < 2 ^ 64 by omega),
+            Nat.mod_eq_of_lt (by omega)]
+          omega
+        have h32 : ((ProgramRefinement.evalCallArgs ir args).1 + 32).toNat + 8 ≤ ACC_MEM_LO.toNat := hAdd 32 (by decide)
+        have h24 : ((ProgramRefinement.evalCallArgs ir args).1 + 24).toNat + 8 ≤ ACC_MEM_LO.toNat := hAdd 24 (by decide)
+        have h16 : ((ProgramRefinement.evalCallArgs ir args).1 + 16).toNat + 8 ≤ ACC_MEM_LO.toNat := hAdd 16 (by decide)
+        have h8 : ((ProgramRefinement.evalCallArgs ir args).1 + 8).toNat + 8 ≤ ACC_MEM_LO.toNat := hAdd 8 (by decide)
+        rw [writeU64_mem_above_acc _ _ _ _ h32 ha,
+          writeU64_mem_above_acc _ _ _ _ h24 ha,
+          writeU64_mem_above_acc _ _ _ _ h16 ha,
+          writeU64_mem_above_acc _ _ _ _ h8 ha,
+          writeU64_mem_above_acc _ _ _ _ (by omega) ha]
+        rfl
+  · have hBd := evalCallArg_below_acc 0 (by decide) hHi hRegs hClean
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨_, s', hR, rfl⟩ := svmStep_u64_some hSys
+    unfold sysGetRent at hR
+    split at hR
+    · cases hR
+      rfl
+    · split at hR
+      · cases hR
+      · cases hR
+        refine writeBytes_mem_above_acc _ _ _ _ ?_ ha
+        rw [RentSysvar.toBytes_length]
+        exact hBd
+  · simp only [Bool.and_eq_true] at hClean
+    have hBd3 : (ProgramRefinement.evalCallArgs ir args).2.2.2.1.toNat + 32 ≤ ACC_MEM_LO.toNat :=
+      evalCallArg_below_acc 3 (by decide) hHi hRegs hClean.1
+    have hBd4 : (ProgramRefinement.evalCallArgs ir args).2.2.2.2.toNat + 1 ≤ ACC_MEM_LO.toNat :=
+      evalCallArg_below_acc 4 (by decide) hHi hRegs hClean.2
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨_, s', hR, rfl⟩ := svmStep_u64_some hSys
+    unfold sysTryFindProgramAddress at hR
+    split at hR
+    · cases hR
+    · cases hDec : decodeSignerSeedGroup (SvmState.ofMemMeta ir.mem md).mem
+          (ProgramRefinement.evalCallArgs ir args).1
+          (ProgramRefinement.evalCallArgs ir args).2.1.toNat with
+      | none =>
+        rw [hDec] at hR
+        cases hR
+      | some seedBytes =>
+        rw [hDec] at hR
+        dsimp only at hR
+        split at hR
+        · cases hR
+          rfl
+        · unfold tryFindPdaDecoded at hR
+          dsimp only at hR
+          cases hPda : tryFindPda seedBytes
+              ((SvmState.ofMemMeta ir.mem md).readBytes (ProgramRefinement.evalCallArgs ir args).2.2.1 32) with
+          | none =>
+            rw [hPda] at hR
+            simp only [applyPdaResult] at hR
+            cases hR
+            rfl
+          | some db =>
+            rcases db with ⟨digest, bump⟩
+            rw [hPda] at hR
+            simp only [applyPdaResult] at hR
+            split at hR
+            · cases hR
+            · cases hR
+              have hLen : digest.length = 32 :=
+                (tryFindPdaLoop_some_spec _ _ 255 (Nat.le_refl _) hPda).2.2.2.1
+              rw [writeBytes_mem_above_acc _ _ _ _ (by
+                rw [hLen]
+                exact hBd3) ha,
+                writeU8_mem_above_acc _ _ _ _ hBd4 ha]
+              rfl
+  · have hBd3 := evalCallArg_below_acc 3 (by decide) hHi hRegs hClean
+    simp only [CompileProofs.solanaSyscallSem] at hSys
+    obtain ⟨_, s', hR, rfl⟩ := svmStep_u64_some hSys
+    unfold sysCreateProgramAddress at hR
+    split at hR
+    · cases hR
+    · split at hR
+      · cases hR
+      · cases hDec : decodeSignerSeedGroup (SvmState.ofMemMeta ir.mem md).mem
+            (ProgramRefinement.evalCallArgs ir args).1
+            (ProgramRefinement.evalCallArgs ir args).2.1.toNat with
+        | none =>
+          rw [hDec] at hR
+          cases hR
+        | some seedBytes =>
+          rw [hDec] at hR
+          dsimp only at hR
+          split at hR
+          · split at hR
+            · cases hR
+            · cases hR
+              refine writeBytes_mem_above_acc _ _ _ _ ?_ ha
+              rw [Sha256.hash_length]
+              exact hBd3
+          · cases hR
+            rfl
+  · exact Bool.noConfusion hClean
 private theorem stackPtrFitsCallerBox_models {sp frameLo spLo spHi : Int}
     {ancSpills allSpills written : List (Int × Int)} {a b : SpillVal} {w : UInt64}
     (hLo : spLo + 4096 ≤ sp) (hHi : sp ≤ spHi + 4096)
@@ -6530,7 +6976,7 @@ theorem spillCall_sound_walk (callerSp calleeSpInt frameLo : Int) (callerEnv pos
     have hSpC : ((enterCallState callerSt summary.calleeParams args calleeSp).stackPtr.toNat : Int) =
         calleeSpInt := by
       simpa [enterCallState, bindParallelVals_stackPtr] using hCalleeSp
-    have hMemC : summary.entryClean = true → ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat →
+    have hMemC : summary.entryClean = true → ∀ a : UInt64, IsWalkHeaderByte ws a →
         (enterCallState callerSt summary.calleeParams args calleeSp).mem a = ws.initMem a := by
       intro hEC a ha
       rw [enterCallState, bindParallelVals_mem]
@@ -6802,7 +7248,7 @@ theorem spillReturn_sound_walk (callerSp calleeSpInt calleeFrameLo frameLo : Int
           (callFixedIdx? callerEnv summary args (callerSp - calleeSpInt) valLe).orElse (fun _ => k?)
           else none
         (summary.preservesAccClean = true → accClean = true →
-          ∀ a : UInt64, ACC_MEM_LO.toNat ≤ a.toNat → retMem a = ws.initMem a) ∧
+          ∀ a : UInt64, IsWalkHeaderByte ws a → retMem a = ws.initMem a) ∧
         ∃ kr ≤ ws.accs.length,
           (summary.fixesWalkIdx = true → calleeK? = some kr) ∧
           summary.calleeRetVal.ModelsWalk ws kr calleeSpInt calleeFrameLo retVal)

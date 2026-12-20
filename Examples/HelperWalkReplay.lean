@@ -407,4 +407,33 @@ def callerBoxSretShapeEntrypoint (input : Ptr) : SolanaM Unit := do
   checkSretPairHelper pairB 0x4C525647 0x4C525647
   sretSubHandler input out1 out2 pairA
 
+/-- Non-inlined helper called AFTER `sol_get_clock_sysvar` and non-header account data writes,
+    verifying `accClean` (`IsWalkHeaderByte`) survives both so `acc` is refined to `nonDup`
+    and its owner/lamports/magic loads pass `--check-spill`. -/
+@[noinline] def postClockNonDupHelper (acc progId : Ptr) (wantMagic : UInt32) : SolanaM Unit := do
+  let dup ← loadU8 acc 0
+  SolanaM.require (dup == 255) 200
+  let ownerOk ← pubkeyEqHelper (acc + 40) progId
+  SolanaM.require ownerOk 201
+  let lam ← loadU64 acc 72
+  SolanaM.require (lam >= 1) 202
+  let magic ← loadU32 acc 88
+  SolanaM.require (magic == wantMagic) 203
+
+/-- Exercises kernel-proved `IsWalkHeaderByte` preservation across non-header account-data
+    stores (both `inputPtr` and `accWalkOff`) and stack-writing `sol_get_clock_sysvar`. -/
+def cleanHeaderSyscallShapeEntrypoint (input : Ptr) : SolanaM Unit := do
+  let (n, acc0, ix, progId) ← Input.parseIxOnly input
+  SolanaM.require (n >= 2 && ix.len >= 32) Err.invalidInstructionData
+  let acc1 ← AccountView.nextCursor acc0
+  let dup0 ← loadU8 acc0 0
+  SolanaM.require (dup0 == 255) 200
+  storeU8 input 100 1
+  storeU8 acc0 93 2
+  let clockBuf ← stackAlloc 40
+  let rc ← getClock clockBuf
+  SolanaM.require (rc == 0) 204
+  postClockNonDupHelper acc0 progId 0x4C525647
+  postClockNonDupHelper acc1 progId 0x4C525647
+
 end Examples.HelperWalkReplay
