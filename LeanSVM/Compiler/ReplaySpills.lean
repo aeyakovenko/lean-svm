@@ -513,17 +513,16 @@ theorem replay_sound {elf ctx p oc layout ec hs size fuel x y}
     (h : replay elf ctx p oc layout ec hs size fuel x = some y) :
     CertifiedImage elf (certifiedInsns p ec hs) p.rodata ∧
     MonoHalts ctx.source ctx.rodata x y ∧ ∃ z, MachineHalts (certifiedInsns p ec hs) p.rodata x z ∧
-      (∀ exec, LoaderAgreement exec → exec elf x z) ∧
       y.retCode = z.retCode ∧ observeHost y.finalHost = observeHost z.finalHost ∧
       ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → y.finalMem a = z.finalMem a := by
   simp only [replay, Option.filter_eq_some_iff, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
-  obtain ⟨src, ⟨⟨⟨⟨⟨hi, labels⟩, base⟩, ho⟩, hm⟩, checked⟩⟩ := h
+  obtain ⟨src, ⟨⟨⟨⟨⟨hi, _⟩, _⟩, ho⟩, hm⟩, checked⟩⟩ := h
   have image := checkElfImage_sound _ _ _ hi
   let x' := {x with privateRegion := hidden p x ec hs}
   have adm := check_sound (p := p) (layout := layout) (ec := ec) (hs := hs) (x := x') (fuel := fuel) checked rfl
   obtain ⟨mono, z, hir, rc, host, mem⟩ := ReplayInput.replay_sound src ho
   obtain ⟨w, halt, eq⟩ := validateMachineProgram_sound p ec hs x' z hm (machineAdmissible_of_runtime adm) hir
-  exact ⟨image, mono, w, halt, fun _ load => load _ _ _ _ _ image labels base halt,
+  exact ⟨image, mono, w, halt,
     rc.trans eq.1, host.trans (congrArg observeHost eq.2.1),
     fun a ha => (mem a ha).trans (eq.2.2 a (adm.account_visible a ha))⟩
 

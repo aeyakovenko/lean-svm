@@ -1,11 +1,11 @@
 /-
   LeanSVM.Verify.ProgramTrace
   Generic Parameterized Multi-Transaction Agave Trace, Invariant Fold,
-  Telescoping Ledger, W1 `SanitizedTx` Lift, and W4 Frozen `LoaderLinkedTrace` Lift:
+  Telescoping Ledger, and W1 `SanitizedTx` Lift:
     1. `SvmProgram`, `ProgramAgaveStep`, & `ProgramAgaveTrace` (W2 `CpiPolicyAgave` +
-       W3 `AgaveExternalIxStep`), with `trace_nil`, `trace_single`, `trace_trans`,
-       `toExtendedChainStep`, `toExtendedChainTrace`, `externalTx_preserves_progOwned`,
-       `slot_mono`, and `KeyNeverSigns` / `signer_not_mem`.
+       W3 `AgaveExternalIxStep`), with `executeChainTxnWithCpi_slot`, `trace_nil`,
+       `trace_single`, `trace_trans`, `toExtendedChainStep`, `toExtendedChainTrace`,
+       `externalTx_preserves_progOwned`, `slot_mono`, and `KeyNeverSigns` / `signer_not_mem`.
     2. Generic Invariant Preservation Folds (`trace_preserves_inv`,
        `trace_preserves_inv_of_step`, `trace_preserves_inv_of_summary`).
     3. Generic Telescoping Ledger (`TraceLedger`, `trace_telescoping_sum`,
@@ -15,15 +15,11 @@
     4. Generic W1 `SanitizedTx` / `execMultiIxTx` Lift (`execCompiledIxs_to_programTrace`,
        `multiIxTx_to_programTrace`, `singleIxTx_to_programTrace`,
        `multiIxTx_preserves_of_programTrace_inv`).
-    5. Generic W4 Frozen `LoaderLinkedTrace` Lift (`ProgramLoaderLinkedStep`,
-       `ProgramLoaderLinkedTrace`, `loaderLinkedTrace_to_programTrace`,
-       `loaderLinkedTrace_preserves_of_programTrace_inv`).
 
   Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only):
   ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import LeanSVM.Verify.MessageLayer
-import LeanSVM.Verify.ProgramDataExec
 import LeanSVM.Verify.CommitLift
 
 namespace LeanSVM.Verify
@@ -36,6 +32,24 @@ open LeanSVM
 
 /-- Type alias for a compiled Lean 4 Solana program entrypoint (`Ptr → SolanaM Unit`). -/
 abbrev SvmProgram := Ptr → SolanaM Unit
+
+/-- Write a 32-byte `Pubkey` into raw memory at `dst`. -/
+def memWritePubkey (mem : UInt64 → UInt8) (dst : UInt64) (pk : Pubkey) : UInt64 → UInt8 :=
+  memWriteU64 (memWriteU64 (memWriteU64 (memWriteU64 mem dst pk.w0) (dst + 8) pk.w1)
+    (dst + 16) pk.w2) (dst + 24) pk.w3
+
+/-- `executeChainTxnWithCpi` never changes `c.slot`. -/
+theorem executeChainTxnWithCpi_slot (c : Chain) (progId : Pubkey)
+    (entrypoint : Ptr → SolanaM Unit) (metas : List TxAccMeta) (signers : List Pubkey)
+    (ix : ByteArray) (hCpi : VerifyCpiHandler) :
+    (executeChainTxnWithCpi c progId entrypoint metas signers ix hCpi).slot = c.slot := by
+  unfold executeChainTxnWithCpi
+  dsimp only
+  cases entrypoint ACC_MEM_LO (serializeTxWithCpi c metas signers ix progId hCpi) with
+  | err _ _ => rfl
+  | ok u sPost =>
+    cases u
+    rfl
 
 /-- Helper: key `u` can never appear as a verified transaction or inbound-CPI signer when
     `¬ allowedSigners u` and `u` is either on-curve or excluded from `allowedInboundPdas`. -/
@@ -732,254 +746,7 @@ theorem multiIxTx_preserves_of_programTrace_inv
     (multiIxTx_to_programTrace hSan hCrypto hPol hCpiMode hExtSound hDataBoundStep)
 
 /-! ===========================================================================
-    SECTION 5: GENERIC W4 FROZEN `LoaderLinkedTrace` LIFT
-    =========================================================================== -/
-
-/-- **Generic W4 `ProgramData`-Linked Chain Step (`ProgramLoaderLinkedStep`)**:
-    Dynamically executes `execOfBytes (liveElfBytes c progDataKey)` on every `targetTx`,
-    `inboundCpi`, and `matcherTx` (with `progDataKey` read-only and `AgaveTxBounds`),
-    interleaved with `tick`, `loaderOp` (`BpfLoaderStep`), `loaderClose`
-    (`BPFUpgradeableLoader::Close`), and W3 `externalTx` (`AgaveExternalIxStep`). -/
-inductive ProgramLoaderLinkedStep (progId progDataKey : Pubkey)
-    (execOfBytes : ByteArray → SvmProgram)
-    (isOffCurve : IsOffCurvePda)
-    (isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop)
-    (matcherIxGuard : ByteArray → Prop := fun _ => True) :
-    Chain → Chain → Prop where
-  | tick {c c' : Chain}
-      (hSlot : c.slot.toNat ≤ c'.slot.toNat) (hAccts : c'.accts = c.accts) :
-      ProgramLoaderLinkedStep progId progDataKey execOfBytes isOffCurve isProgPda
-        allowedSigners allowedInboundPdas matcherIxGuard c c'
-  | loaderOp {c c' : Chain}
-      (hLoader : BpfLoaderStep progDataKey c c')
-      (hNe : BPF_UPGRADEABLE_LOADER_ID ≠ progId)
-      (hExt : AgaveExternalIxStep BPF_UPGRADEABLE_LOADER_ID isOffCurve isProgPda allowedSigners c c') :
-      ProgramLoaderLinkedStep progId progDataKey execOfBytes isOffCurve isProgPda
-        allowedSigners allowedInboundPdas matcherIxGuard c c'
-  | loaderClose {c c' : Chain} {a : ChainAcct} {auth : Pubkey} (signers : List Pubkey)
-      (hGet : c.accts progDataKey = some a) (hPd : a.isProgramData)
-      (hAuth : a.upgradeAuthority = some auth) (hSig : auth ∈ signers)
-      (hClosed : c'.accts progDataKey = none)
-      (hNe : BPF_UPGRADEABLE_LOADER_ID ≠ progId)
-      (hExt : AgaveExternalIxStep BPF_UPGRADEABLE_LOADER_ID isOffCurve isProgPda allowedSigners c c') :
-      ProgramLoaderLinkedStep progId progDataKey execOfBytes isOffCurve isProgPda
-        allowedSigners allowedInboundPdas matcherIxGuard c c'
-  | externalTx {c c' : Chain} (extProgId : Pubkey)
-      (hNe : extProgId ≠ progId)
-      (hExt : AgaveExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c')
-      (hPdOwned : ∀ a, c.accts progDataKey = some a → a.owner = BPF_UPGRADEABLE_LOADER_ID →
-        ∃ lam', a.lamports.toNat ≤ lam'.toNat ∧ c'.accts progDataKey = some { a with lamports := lam' }) :
-      ProgramLoaderLinkedStep progId progDataKey execOfBytes isOffCurve isProgPda
-        allowedSigners allowedInboundPdas matcherIxGuard c c'
-  | targetTx (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
-      (hB : AgaveTxBounds c metas signers ix)
-      (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k)
-      (hPdRO : metaIsWritable metas progDataKey = false) :
-      ProgramLoaderLinkedStep progId progDataKey execOfBytes isOffCurve isProgPda
-        allowedSigners allowedInboundPdas matcherIxGuard c
-        (executeChainTxnWithCpi c progId (execOfBytes (liveElfBytes c progDataKey))
-          metas signers ix defaultCpiHandler)
-  | inboundCpi (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
-      (hB : AgaveTxBounds c metas signers ix)
-      (hSign : ExtendedSignerOk isOffCurve allowedSigners allowedInboundPdas signers)
-      (hPdRO : metaIsWritable metas progDataKey = false) :
-      ProgramLoaderLinkedStep progId progDataKey execOfBytes isOffCurve isProgPda
-        allowedSigners allowedInboundPdas matcherIxGuard c
-        (executeChainTxnWithCpi c progId (execOfBytes (liveElfBytes c progDataKey))
-          metas signers ix defaultCpiHandler)
-  | matcherTx (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
-      (hCpi : VerifyCpiHandler) (hPol : CpiPolicyAgave progId hCpi)
-      (hGuard : matcherIxGuard ix)
-      (hB : AgaveTxBounds c metas signers ix)
-      (hSign : ExtendedSignerOk isOffCurve allowedSigners allowedInboundPdas signers)
-      (hPdRO : metaIsWritable metas progDataKey = false) :
-      ProgramLoaderLinkedStep progId progDataKey execOfBytes isOffCurve isProgPda
-        allowedSigners allowedInboundPdas matcherIxGuard c
-        (executeChainTxnWithCpi c progId (execOfBytes (liveElfBytes c progDataKey))
-          metas signers ix hCpi)
-
-/-- Multi-step W4 `ProgramData`-linked trace. -/
-inductive ProgramLoaderLinkedTrace (progId progDataKey : Pubkey)
-    (execOfBytes : ByteArray → SvmProgram)
-    (isOffCurve : IsOffCurvePda)
-    (isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop)
-    (matcherIxGuard : ByteArray → Prop := fun _ => True) :
-    Chain → Chain → Prop where
-  | refl (c : Chain) :
-      ProgramLoaderLinkedTrace progId progDataKey execOfBytes isOffCurve isProgPda
-        allowedSigners allowedInboundPdas matcherIxGuard c c
-  | step {c0 c1 c2 : Chain}
-      (hTr : ProgramLoaderLinkedTrace progId progDataKey execOfBytes isOffCurve isProgPda
-        allowedSigners allowedInboundPdas matcherIxGuard c0 c1)
-      (hS : ProgramLoaderLinkedStep progId progDataKey execOfBytes isOffCurve isProgPda
-        allowedSigners allowedInboundPdas matcherIxGuard c1 c2) :
-      ProgramLoaderLinkedTrace progId progDataKey execOfBytes isOffCurve isProgPda
-        allowedSigners allowedInboundPdas matcherIxGuard c0 c2
-
-/-- Every `ProgramLoaderLinkedStep` embeds directly into `ProgramDataExec.LoaderLinkedStep`. -/
-theorem ProgramLoaderLinkedStep.toLoaderLinkedStep
-    {progId progDataKey : Pubkey} {execOfBytes : ByteArray → SvmProgram}
-    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop}
-    {matcherIxGuard : ByteArray → Prop} {c1 c2 : Chain}
-    (hS : ProgramLoaderLinkedStep progId progDataKey execOfBytes isOffCurve isProgPda
-            allowedSigners allowedInboundPdas matcherIxGuard c1 c2) :
-    LoaderLinkedStep progId progDataKey execOfBytes isOffCurve isProgPda
-      allowedSigners allowedInboundPdas c1 c2 := by
-  cases hS with
-  | tick hSlot hAccts => exact LoaderLinkedStep.tick hSlot hAccts
-  | loaderOp hL hNe hExt =>
-    exact LoaderLinkedStep.loaderOp hL (agaveExternalIxStep_to_agaveExternalEffects hNe hExt)
-  | loaderClose signers hGet hPd hAuth hSig hCl hNe hExt =>
-    exact LoaderLinkedStep.loaderClose signers hGet hPd hAuth hSig hCl
-      (agaveExternalIxStep_to_agaveExternalEffects hNe hExt)
-  | externalTx _ hNe hExt hPdOwned =>
-    exact LoaderLinkedStep.externalTx (agaveExternalIxStep_to_agaveExternalEffects hNe hExt) hPdOwned
-  | targetTx metas signers ix _ hSign hPdRO =>
-    exact LoaderLinkedStep.targetTx c1 metas signers ix defaultCpiHandler
-      (defaultCpiHandler_satisfies_cpiPolicyAgave progId) hSign hPdRO
-  | inboundCpi metas signers ix _ hSign hPdRO =>
-    exact LoaderLinkedStep.inboundCpi c1 metas signers ix defaultCpiHandler
-      (defaultCpiHandler_satisfies_cpiPolicyAgave progId) hSign hPdRO
-  | matcherTx metas signers ix hCpi hPol _ _ hSign hPdRO =>
-    exact LoaderLinkedStep.inboundCpi c1 metas signers ix hCpi hPol hSign hPdRO
-
-/-- Every `ProgramLoaderLinkedTrace` embeds directly into `ProgramDataExec.LoaderLinkedTrace`. -/
-theorem ProgramLoaderLinkedTrace.toLoaderLinkedTrace
-    {progId progDataKey : Pubkey} {execOfBytes : ByteArray → SvmProgram}
-    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop}
-    {matcherIxGuard : ByteArray → Prop} {c0 cN : Chain}
-    (hTr : ProgramLoaderLinkedTrace progId progDataKey execOfBytes isOffCurve isProgPda
-             allowedSigners allowedInboundPdas matcherIxGuard c0 cN) :
-    LoaderLinkedTrace progId progDataKey execOfBytes isOffCurve isProgPda
-      allowedSigners allowedInboundPdas c0 cN := by
-  induction hTr with
-  | refl => exact LoaderLinkedTrace.refl _
-  | step _ hS ih => exact LoaderLinkedTrace.step ih hS.toLoaderLinkedStep
-
-/-- **GENERIC W4 FROZEN `LoaderLinkedTrace` LIFT (`loaderLinkedTrace_to_programTrace`)**:
-    Once `progDataKey` is frozen (`isFrozenProgramData`, upgrade authority = `None`) and holds
-    the certified ELF bytes `binding.elfBytes` (`execOfBytes binding.elfBytes = prog`,
-    `binding.entrypoint = prog`), across **ANY** `ProgramLoaderLinkedTrace c0 cN`:
-    1. `progDataKey` remains permanently frozen with identical `liveElfBytes cN progDataKey = binding.elfBytes`,
-    2. `ExtendedChainTrace progId prog ... c0 cN` holds, AND
-    3. `ProgramAgaveTrace progId prog ... c0 cN` holds! -/
-theorem loaderLinkedTrace_to_programTrace
-    {progId progDataKey : Pubkey} {prog : SvmProgram}
-    {execOfBytes : ByteArray → SvmProgram}
-    {binding : CertifiedElfBinding progId}
-    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop}
-    {matcherIxGuard : ByteArray → Prop}
-    {c0 cN : Chain} {a0 : ChainAcct}
-    (hTr : ProgramLoaderLinkedTrace progId progDataKey execOfBytes isOffCurve isProgPda
-             allowedSigners allowedInboundPdas matcherIxGuard c0 cN)
-    (hPd0 : c0.accts progDataKey = some a0) (hFrozen0 : a0.isFrozenProgramData)
-    (hHolds0 : programDataHoldsElf binding.elfBytes a0)
-    (hExactSize : a0.data.size = PROGRAM_DATA_HEADER_SIZE + binding.elfBytes.size)
-    (hBindEp : binding.entrypoint = prog)
-    (hExecElf : execOfBytes binding.elfBytes = prog) :
-    (∃ aN, cN.accts progDataKey = some aN ∧ aN.isFrozenProgramData ∧
-      programDataHoldsElf binding.elfBytes aN ∧
-      liveElfBytes cN progDataKey = binding.elfBytes) ∧
-    ExtendedChainTrace progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas c0 cN ∧
-    ProgramAgaveTrace progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas matcherIxGuard c0 cN := by
-  have hLive0 : liveElfBytes c0 progDataKey = binding.elfBytes :=
-    liveElfBytes_eq_of_programDataHoldsElf hPd0 hHolds0 hExactSize
-  have hAgave : (∃ lamN, a0.lamports.toNat ≤ lamN.toNat ∧
-      cN.accts progDataKey = some { a0 with lamports := lamN } ∧
-      ({ a0 with lamports := lamN } : ChainAcct).isFrozenProgramData ∧
-      liveElfBytes cN progDataKey = binding.elfBytes) ∧
-      ProgramAgaveTrace progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas matcherIxGuard c0 cN := by
-    induction hTr with
-    | refl =>
-      exact ⟨⟨a0.lamports, Nat.le_refl _, hPd0, hFrozen0, hLive0⟩, ProgramAgaveTrace.refl c0⟩
-    | @step c1 c2 _ hS ih =>
-      rcases ih with ⟨⟨lam1, hLamLe1, hPd1, hFrz1, hElf1⟩, hTr1⟩
-      cases hS with
-      | tick hSlot hAccts =>
-        exact ⟨⟨lam1, hLamLe1, by rw [hAccts]; exact hPd1, hFrz1,
-          (liveElfBytes_eq_of_acct_eq (by rw [hAccts])).trans hElf1⟩,
-          ProgramAgaveTrace.step hTr1 (ProgramAgaveStep.tick hSlot hAccts)⟩
-      | loaderOp hLoader hNe hExt =>
-        cases hLoader with
-        | upgrade _ hGet _ hAuth =>
-          rw [hPd1] at hGet; cases hGet
-          rw [ChainAcct.isFrozenProgramData_auth_none hFrz1] at hAuth; cases hAuth
-        | setAuthority _ hGet _ hAuth =>
-          rw [hPd1] at hGet; cases hGet
-          rw [ChainAcct.isFrozenProgramData_auth_none hFrz1] at hAuth; cases hAuth
-        | noop hSame =>
-          exact ⟨⟨lam1, hLamLe1, hSame.trans hPd1, hFrz1,
-            (liveElfBytes_eq_of_acct_eq hSame).trans hElf1⟩,
-            ProgramAgaveTrace.step hTr1
-              (ProgramAgaveStep.externalTx BPF_UPGRADEABLE_LOADER_ID hNe hExt)⟩
-      | loaderClose _ hGet _ hAuth =>
-        rw [hPd1] at hGet; cases hGet
-        rw [ChainAcct.isFrozenProgramData_auth_none hFrz1] at hAuth; cases hAuth
-      | externalTx extProgId hNe hExt hPdOwned =>
-        obtain ⟨lam2, hLam12, hPd2⟩ := hPdOwned { a0 with lamports := lam1 } hPd1 hFrz1.1.1
-        exact ⟨⟨lam2, Nat.le_trans hLamLe1 hLam12, hPd2,
-          ChainAcct.isFrozenProgramData_with_lamports lam2 hFrozen0,
-          (liveElfBytes_eq_of_lamports_update hPd0 hPd2).trans hLive0⟩,
-          ProgramAgaveTrace.step hTr1 (ProgramAgaveStep.externalTx extProgId hNe hExt)⟩
-      | targetTx metas signers ix hB hSign hPdRO =>
-        have hEp : execOfBytes (liveElfBytes c1 progDataKey) = prog := by rw [hElf1, hExecElf]
-        have hROEq := executeChainTxnWithCpi_readOnly_eq c1 progId
-          (execOfBytes (liveElfBytes c1 progDataKey)) metas signers ix defaultCpiHandler hPdRO
-        refine ⟨⟨lam1, hLamLe1, hROEq.trans hPd1, hFrz1,
-          (liveElfBytes_eq_of_acct_eq hROEq).trans hElf1⟩,
-          ProgramAgaveTrace.step (signers := signers) hTr1 ?_⟩
-        rw [hEp]; exact ProgramAgaveStep.targetTx c1 metas signers ix hB hSign
-      | inboundCpi metas signers ix hB hSign hPdRO =>
-        have hEp : execOfBytes (liveElfBytes c1 progDataKey) = prog := by rw [hElf1, hExecElf]
-        have hROEq := executeChainTxnWithCpi_readOnly_eq c1 progId
-          (execOfBytes (liveElfBytes c1 progDataKey)) metas signers ix defaultCpiHandler hPdRO
-        refine ⟨⟨lam1, hLamLe1, hROEq.trans hPd1, hFrz1,
-          (liveElfBytes_eq_of_acct_eq hROEq).trans hElf1⟩,
-          ProgramAgaveTrace.step (signers := signers) hTr1 ?_⟩
-        rw [hEp]; exact ProgramAgaveStep.inboundCpi c1 metas signers ix hB hSign
-      | matcherTx metas signers ix hCpi hPol hG hB hSign hPdRO =>
-        have hEp : execOfBytes (liveElfBytes c1 progDataKey) = prog := by rw [hElf1, hExecElf]
-        have hROEq := executeChainTxnWithCpi_readOnly_eq c1 progId
-          (execOfBytes (liveElfBytes c1 progDataKey)) metas signers ix hCpi hPdRO
-        refine ⟨⟨lam1, hLamLe1, hROEq.trans hPd1, hFrz1,
-          (liveElfBytes_eq_of_acct_eq hROEq).trans hElf1⟩,
-          ProgramAgaveTrace.step (signers := signers) hTr1 ?_⟩
-        rw [hEp]; exact ProgramAgaveStep.matcherTx c1 metas signers ix hCpi hPol hG hB hSign
-  have hBase := frozen_loaderLinkedTrace_certified_elf_refines hTr.toLoaderLinkedTrace
-    hPd0 hFrozen0 hHolds0 hExactSize (by rw [hBindEp]; exact hExecElf)
-  refine ⟨hBase.1, ?_, hAgave.2⟩
-  rw [← hBindEp]; exact hBase.2
-
-/-- One-line invariant transfer from `ProgramAgaveTrace` to any frozen `ProgramLoaderLinkedTrace`. -/
-theorem loaderLinkedTrace_preserves_of_programTrace_inv
-    {progId progDataKey : Pubkey} {prog : SvmProgram}
-    {execOfBytes : ByteArray → SvmProgram}
-    {binding : CertifiedElfBinding progId}
-    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop}
-    {matcherIxGuard : ByteArray → Prop}
-    {Inv : Chain → Prop} {c0 cN : Chain} {a0 : ChainAcct}
-    (hInvTrace : ∀ c0' cN', Inv c0' →
-      ProgramAgaveTrace progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas matcherIxGuard c0' cN' →
-      Inv cN')
-    (hTr : ProgramLoaderLinkedTrace progId progDataKey execOfBytes isOffCurve isProgPda
-             allowedSigners allowedInboundPdas matcherIxGuard c0 cN)
-    (hPd0 : c0.accts progDataKey = some a0) (hFrozen0 : a0.isFrozenProgramData)
-    (hHolds0 : programDataHoldsElf binding.elfBytes a0)
-    (hExactSize : a0.data.size = PROGRAM_DATA_HEADER_SIZE + binding.elfBytes.size)
-    (hBindEp : binding.entrypoint = prog)
-    (hExecElf : execOfBytes binding.elfBytes = prog)
-    (hInit : Inv c0) :
-    (∃ aN, cN.accts progDataKey = some aN ∧ aN.isFrozenProgramData ∧
-      programDataHoldsElf binding.elfBytes aN ∧
-      liveElfBytes cN progDataKey = binding.elfBytes) ∧
-    Inv cN ∧
-    ProgramAgaveTrace progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas matcherIxGuard c0 cN := by
-  obtain ⟨hFrzN, _, hAgave⟩ :=
-    loaderLinkedTrace_to_programTrace hTr hPd0 hFrozen0 hHolds0 hExactSize hBindEp hExecElf
-  exact ⟨hFrzN, hInvTrace c0 cN hInit hAgave, hAgave⟩
-
-/-! ===========================================================================
-    SECTION 6: GENERIC TRACE COMPOSITION COMBINATORS (PROOFS A, B, D)
+    SECTION 5: GENERIC TRACE COMPOSITION COMBINATORS (PROOFS A, B, D)
     =========================================================================== -/
 
 /-- Labeled multi-step reflexive-transitive trace (`RelTrace`). -/

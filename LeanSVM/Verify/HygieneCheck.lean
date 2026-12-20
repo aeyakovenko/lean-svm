@@ -4,8 +4,8 @@
 
   1. Audits EVERY theorem under `LeanSVM.Verify.` (including `HandlerFootprint`,
      `ProgramTrace`, `CryptoPda`, `CommitLift`, `InputCpiSpecs`, `MessageLayer`,
-     `ProgramDataExec`, `ChainExt`, `World`, `Cpi`, `Layout`, `Footprint`, `Specs`,
-     `Memory`, `Pure`, `ProRata`, `UpgradeAuth`, `DoStep`, `MathSpecs`, `SharePool`,
+     `ChainExt`, `World`, `Cpi`, `Layout`, `Footprint`, `Specs`,
+     `Memory`, `Pure`, `ProRata`, `DoStep`, `MathSpecs`, `SharePool`,
      `SplTokenSpecs`, `ChainLiveness`), failing the build if ANY theorem has an
      unused/unconstrained existential binder or uses any axiom outside
      `[propext, Classical.choice, Quot.sound]`.

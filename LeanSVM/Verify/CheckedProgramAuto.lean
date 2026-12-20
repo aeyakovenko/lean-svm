@@ -191,22 +191,6 @@ theorem checked_cursor_refines_dispatch_err {sz hex} (art : CheckedArtifact sz h
   · simp [hz, Err.customBase]
   · simp [hz]
 
-/-- Loader-agreement bridge: transports any `CheckedOutcomeCore` to an external ELF executor. -/
-theorem checked_outcome_loader_exec {sz hex}
-    {exec : ByteArray → Input → Output → Prop} (htcb : LoaderAgreement exec)
-    {art : CheckedArtifact sz hex} {hostRel : Host → Host → Prop}
-    {x : Input} {rc : UInt64} {post : SvmState}
-    (hLabels : labelsUnique art.result.insns)
-    (hBase : x.rodataBase = elfRodataBase art.result.optProg.rodata)
-    (hOut : CheckedOutcomeCore art hostRel x rc post) :
-    ∃ z : Output, exec art.result.elfBytes x z ∧
-      art.result.elfBytes.size = sz ∧ sha256Hex art.result.elfBytes = hex ∧
-      z.retCode = rc ∧ hostRel z.finalHost post.toMeta ∧
-      AccMemEq (machineSvmState z) post := by
-  obtain ⟨a, z, hBytes, _, _, hBind, hHalts, hRc, hHost, hMem, _, _⟩ := hOut
-  obtain ⟨hExec, _, _⟩ := loadedElf_execution htcb hBytes hBind hLabels hBase hHalts
-  exact ⟨z, hExec, art.size_eq, art.sha256Hex_eq, hRc, hHost, hMem⟩
-
 /-! ### 3. `Chain`-Transaction Lifts over `CheckedArtifact` -/
 
 /-- Direct-ABI `Chain`-transaction lift from `executeChainTxnWithCpiSp` to `CheckedArtifact`. -/

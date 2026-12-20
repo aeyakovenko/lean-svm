@@ -852,29 +852,6 @@ def labelsOf (insns : Array SBPF.Insn) : List String :=
 /-- Unique definitions make first-label and last-label resolution agree. -/
 def labelsUnique (insns : Array SBPF.Insn) : Prop := (labelsOf insns).Nodup
 
-/-- The explicit external execution trust boundary. This is a parameter, not an axiom
-or a claim that the Agave implementation has been verified in Lean.
--/
-def LoaderAgreement (exec : ByteArray → Input → Output → Prop) : Prop :=
-  ∀ elf insns ro x z, CertifiedImage elf insns ro → labelsUnique insns →
-    x.rodataBase = elfRodataBase ro → MachineHalts insns ro x z → exec elf x z
-
-/-- Transport a checked instruction execution to an exact-byte loaded artifact, under
-the documented external loader/execution agreement. Hash equality is never used to
-deduce byte equality, so this theorem needs no collision-resistance assumption.
--/
-theorem loadedElf_execution {exec : ByteArray → Input → Output → Prop}
-    (htcb : LoaderAgreement exec) {a : LoadedArtifact} {elf insns ro x z}
-    (hbytes : a.elfBytes = elf) (hb : ArtifactBinding a insns ro)
-    (hlabels : labelsUnique insns)
-    (hbase : x.rodataBase = elfRodataBase ro) (hm : MachineHalts insns ro x z) :
-    exec elf x z ∧ a.sha256Hex = sha256Hex elf ∧
-      ∀ n, (machineRun insns ro n (initState x)).status ≠ .trapped := by
-  refine ⟨?_, ?_, machineHalts_fault_free hm⟩
-  · rw [← hbytes]
-    exact htcb _ _ _ _ _ hb.2.1 hlabels hbase hm
-  · exact hb.1.trans (congrArg sha256Hex hbytes)
-
 /-- Two explicit byte opcodes: zero succeeds and one fails with seven.
 The default branch fails with nine, distinguishing unknown opcodes.
 -/
@@ -1243,25 +1220,6 @@ theorem error_loaded_artifact :
     ∃ a : LoadedArtifact, a.elfBytes = errorElf ∧
       ArtifactBinding a (certifiedInsns errorProgram errorCert []) errorProgram.rodata :=
   artifact_of_certifiedImage (checkElfImage_sound _ _ _ error_image_checked)
-
-/-- Concrete composition all the way to the loaded image, with the external TCB
-named in the hypothesis. Code seven and all nonzero account bytes are preserved.
--/
-theorem error_loaded_outcome {exec : ByteArray → Input → Output → Prop}
-    (htcb : LoaderAgreement exec) :
-    ∃ a z, a.elfBytes = errorElf ∧
-      ArtifactBinding a (certifiedInsns errorProgram errorCert []) errorProgram.rodata ∧
-      exec errorElf errorInput z ∧ a.sha256Hex = sha256Hex errorElf ∧ z.retCode = 7 ∧
-      z.finalHost = errorState.toMeta ∧
-      (∀ addr, ACC_MEM_LO.toNat ≤ addr.toNat → z.finalMem addr = 42) := by
-  obtain ⟨a, hab, hb⟩ := error_loaded_artifact
-  obtain ⟨z, hz, hc, hh, hm, _⟩ := error_outcome
-  have hlabels : labelsUnique (certifiedInsns errorProgram errorCert []) := by
-    rw [error_emission]
-    unfold labelsUnique
-    decide
-  obtain ⟨he, hd, _⟩ := loadedElf_execution htcb hab hb hlabels error_rodata_base.2 hz
-  exact ⟨a, z, hab, hb, he, hd, hc, hh, hm⟩
 
 /-- Strict acceptance certifies source-bound lowering ABI validation, optimizer validation,
 machine refinement, and complete ELF bytes bound to their SHA-256 identifier.

@@ -18,7 +18,7 @@
        `cfgCleanupPass`, `switchDispatchPass`, `removeDeadHelpers`) via
        `OptimizeProofs.validateOptProgram = true` + `validateOptProgram_solana_sound`.
     3. Register allocation & sBPF v3 code generation (`RegAlloc`, `CodeGen`) via
-       `validateProgramRefinement = true` + `validateSbpfProgram` + `EquivAsymmetricSvm.checkProgramBytesLoaded`.
+       `validateProgramRefinement = true` + `validateSbpfProgram` + `checkElfImage`.
   - Strict mode additionally certifies source-bound lowering ABI validation, optimizer validation,
     machine refinement, and exact ELF bytes bound to their SHA-256 by `strict_certification_evidence`.
     Full runtime refinement via `CertifiedAdmissibility.strict_runtime_outcome` additionally requires
@@ -27,8 +27,8 @@
     Compatibility leaves translation explicitly unverified.
   - **Remaining TCB**: Lean `MetaM` LCNF Mono extraction and its connection to source execution.
     Compatibility also trusts production lowering. ELF64 serialization is checked by reading
-    back the loadable segments and text section. The external `Svm.Elf.load` and `Svm.verify`
-    proofs remain in `equiv-asymmetric-svm`.
+    back the loadable segments and text section. The external Solana loader and mainnet runtime
+    are trusted and validated by differential testing (`#124`).
 -/
 import Lean
 import LeanSVM.Compiler.Driver

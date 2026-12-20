@@ -9,10 +9,8 @@ import Examples.BondingCurve
 import Examples.CompilerRegression
 import Examples.ClockReplay
 import Examples.HelperWalkReplay
-import Examples.CertifiedCounter
 import Examples.PdaReturnData
 import Examples.Blake3Secp256k1
-import Examples.Issue47Regression
 import Examples.Issue60Regression
 import LeanSVM.Verify.VerifiedHandlerTest
 import LeanSVM.Verify.VerifiedCpiHandlerTest

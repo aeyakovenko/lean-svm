@@ -162,22 +162,6 @@ theorem certified_elf_refines_dispatch_err {env entry opts sz hex}
   · simp [hz, Err.customBase]
   · simp [hz]
 
-/-- Loader-agreement bridge: transports any certified machine outcome to an external ELF executor. -/
-theorem certified_outcome_loader_exec {env entry opts sz hex}
-    {exec : ByteArray → Input → Output → Prop} (htcb : LoaderAgreement exec)
-    {art : StrictElfArtifact env entry opts sz hex} {hostRel : Host → Host → Prop}
-    {x : Input} {rc : UInt64} {post : SvmState}
-    (hLabels : labelsUnique art.result.insns)
-    (hBase : x.rodataBase = elfRodataBase art.result.optProg.rodata)
-    (hOut : CertifiedOutcomeCore art hostRel x rc post) :
-    ∃ z : Output, exec art.result.elfBytes x z ∧
-      art.result.elfBytes.size = sz ∧ sha256Hex art.result.elfBytes = hex ∧
-      z.retCode = rc ∧ hostRel z.finalHost post.toMeta ∧
-      AccMemEq (machineSvmState z) post := by
-  obtain ⟨a, z, hBytes, _, _, hBind, hHalts, hRc, hHost, hMem, _, _⟩ := hOut
-  obtain ⟨hExec, _, _⟩ := loadedElf_execution htcb hBytes hBind hLabels hBase hHalts
-  exact ⟨z, hExec, art.size_eq, art.sha256Hex_eq, hRc, hHost, hMem⟩
-
 /-! ### 4. Account-Memory Readback & `commitTx` Congruence -/
 
 private theorem add_ge_accMemLo {p : Ptr} {k : Nat}
