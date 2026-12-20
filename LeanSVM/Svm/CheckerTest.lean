@@ -6,11 +6,18 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Svm.CheckerTest
 
-Self-contained positive and negative tests for `LeanSVM.Svm.Checker` (`lean-svm#124` / `#247`):
-1. Positive `#audit_check` on a non-vacuous `GoodProg` (`Impl`, `Audit`, `Proofs.audit_complete`).
-2. Negative test proving `walkReach` catches a proof from `<Prog>.Proofs.*` embedded inside an
-   `<Prog>.Audit.*` definition body (`#247` §4.2) as well as a `<Prog>.Verify.*` leak.
-3. Hygiene and axiom audit of `LeanSVM.Svm.Spec` via `LeanSVM.Verify.Hygiene.auditNamespace`.
+Self-contained positive and negative end-to-end tests for `LeanSVM.Svm.{Spec,Chain,Checker}`
+(`lean-svm#124` / `#247`):
+1. Positive `collectAuditReport` on non-vacuous `GoodProg` (structural pairing) and `GoodRegProg`
+   (explicit `Audit.promiseWitnesses` registry), plus strict `allowInMemory = false` provenance check.
+2. End-to-end negative `collectAuditErrors` tests covering:
+   - proof-inside-def leak (`Audit.leakyDef -> Proofs.secretProof`) and `Verify` leaks
+   - missing / cross-namespace witness, shared witness in registry, unrecognized `AllPromises` head
+   - wrong `audit_complete` type
+   - forbidden `AllPromises` provenance (living outside `Audit`)
+   - exact SDK import allowlist (rejecting `LeanSVM.Svm.Decl.*` / `LeanSVM.Svm.Chain.*` wildcards)
+3. `sub64` wrapping arithmetic and `codeMask` mixed code/comment line tests.
+4. Hygiene and axiom audit of `LeanSVM.Svm.` via `LeanSVM.Verify.Hygiene.auditNamespace`.
 -/
 
 set_option autoImplicit false
@@ -19,8 +26,9 @@ namespace LeanSVM.Svm.CheckerTest
 
 open Lean Lean.Elab.Command
 open LeanSVM.Svm
+open LeanSVM.Svm.Checker
 
-/-! ### 1. Positive Test (`GoodProg`) -/
+/-! ### 1. Positive Test (`GoodProg` and `GoodRegProg`) -/
 
 namespace GoodProg
 
@@ -89,11 +97,21 @@ theorem Proofs.audit_complete : Audit.AllPromises :=
 
 end GoodProg
 
-#audit_check LeanSVM.Svm.CheckerTest.GoodProg
+namespace GoodRegProg
 
-/-! ### 2. Negative Test: Proof Embedded Inside an `Audit` Definition Body (`#247` §4.2) -/
+def Audit.SafeProp : Prop := ∀ n : Nat, n = n
+def Audit.SafeExample : Prop := ∃ n : Nat, n = 0
+def Audit.AllPromises : Prop := Audit.SafeProp ∧ Audit.SafeExample
+def Audit.promiseWitnesses : List (Name × Name) :=
+  [(`LeanSVM.Svm.CheckerTest.GoodRegProg.Audit.SafeProp,
+    `LeanSVM.Svm.CheckerTest.GoodRegProg.Audit.SafeExample)]
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨fun _ => rfl, ⟨0, rfl⟩⟩
 
-namespace BadProg
+end GoodRegProg
+
+/-! ### 2. Negative Test Fixtures -/
+
+namespace BadLeakProg
 
 theorem Proofs.secretProof : 1 + 1 = 2 := rfl
 
@@ -115,36 +133,153 @@ def Audit.specAllowed (a : Acct) : Nat :=
 theorem Audit.cleanThm : 1 + 1 = 2 :=
   Proofs.secretProof
 
-end BadProg
+def Audit.OkProp : Prop := ∀ n : Nat, n + 0 = n
+def Audit.OkPropNV : Prop := ∃ n : Nat, n + 1 = 2
+def Audit.AllPromises : Prop := Audit.OkProp ∧ Audit.OkPropNV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, ⟨1, rfl⟩⟩
+
+end BadLeakProg
+
+namespace BadMissingWitProg
+
+def Audit.SubA.P : Prop := ∀ n : Nat, n + 0 = n
+def Audit.SubB.P : Prop := ∀ n : Nat, 0 + n = n
+def Audit.SubA.PNV : Prop := ∃ n : Nat, n + 1 = 2
+def Audit.AllPromises : Prop := Audit.SubA.P ∧ Audit.SubB.P ∧ Audit.SubA.PNV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, Nat.zero_add, ⟨1, rfl⟩⟩
+
+end BadMissingWitProg
+
+namespace BadSharedWitProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P2 : Prop := ∀ n : Nat, 0 + n = n
+def Audit.SharedNV : Prop := ∃ n : Nat, n + 1 = 2
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P2 ∧ Audit.SharedNV
+def Audit.promiseWitnesses : List (Name × Name) :=
+  [(`LeanSVM.Svm.CheckerTest.BadSharedWitProg.Audit.P1,
+    `LeanSVM.Svm.CheckerTest.BadSharedWitProg.Audit.SharedNV),
+   (`LeanSVM.Svm.CheckerTest.BadSharedWitProg.Audit.P2,
+    `LeanSVM.Svm.CheckerTest.BadSharedWitProg.Audit.SharedNV)]
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, Nat.zero_add, ⟨1, rfl⟩⟩
+
+end BadSharedWitProg
+
+namespace BadHeadProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := ∃ n : Nat, n + 1 = 2
+def Audit.AllPromises : Prop := ((fun x : Prop => x) Audit.P1) ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, ⟨1, rfl⟩⟩
+
+end BadHeadProg
+
+namespace BadTypeProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := ∃ n : Nat, n + 1 = 2
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : 1 + 1 = 2 := rfl
+
+end BadTypeProg
+
+/-! ### 3. End-to-End `collectAuditErrors` & Unit Assertions -/
+
+private def hasSubstr (haystack needle : String) : Bool :=
+  (haystack.splitOn needle).length > 1
+
+private def hasErr (errs : List String) (needle : String) : Bool :=
+  errs.any fun e => hasSubstr e needle
 
 #eval show CommandElabM Unit from do
   let env ← getEnv
-  let pfx := `LeanSVM.Svm.CheckerTest.BadProg
-  let leakyDef := `LeanSVM.Svm.CheckerTest.BadProg.Audit.leakyDef
-  let secretProof := `LeanSVM.Svm.CheckerTest.BadProg.Proofs.secretProof
-  let verifyLeaky := `LeanSVM.Svm.CheckerTest.BadProg.Audit.verifyLeakyDef
-  let leakedHelper := `LeanSVM.Svm.CheckerTest.BadProg.Verify.leakedHelper
-  let sdkLeak := `LeanSVM.Svm.CheckerTest.BadProg.Audit.sdkVerifyLeak
-  let sdkVerify := `LeanSVM.Verify.Hygiene.auditNamespace
-  let specOk := `LeanSVM.Svm.CheckerTest.BadProg.Audit.specAllowed
-  let cleanThm := `LeanSVM.Svm.CheckerTest.BadProg.Audit.cleanThm
-  let (_, bad1) := LeanSVM.Svm.Checker.walkReach env pfx [leakyDef] false
-  unless bad1.any (fun (a, b) => a == leakyDef && b == secretProof) do
-    throwError s!"Negative test FAILED: walkReach did not catch {leakyDef} -> {secretProof}"
-  let (_, bad2) := LeanSVM.Svm.Checker.walkReach env pfx [verifyLeaky] false
-  unless bad2.any (fun (a, b) => a == verifyLeaky && b == leakedHelper) do
-    throwError s!"Negative test FAILED: walkReach did not catch {verifyLeaky} -> {leakedHelper}"
-  let (_, bad3) := LeanSVM.Svm.Checker.walkReach env pfx [sdkLeak] false
-  unless bad3.any (fun (a, b) => a == sdkLeak && b == sdkVerify) do
-    throwError s!"Negative test FAILED: walkReach did not catch imported {sdkLeak} -> {sdkVerify}"
-  let (reachSpec, bad4) := LeanSVM.Svm.Checker.walkReach env pfx [specOk] false
-  unless bad4.isEmpty && reachSpec.contains `LeanSVM.Svm.u64At do
-    throwError s!"Negative test FAILED: allowed Svm.Spec constant rejected or missed: {bad4}"
-  let (_, bad5) := LeanSVM.Svm.Checker.walkReach env pfx [cleanThm] false
-  unless bad5.isEmpty do
-    throwError s!"Negative test FAILED: clean theorem proof body falsely flagged: {bad5}"
+  -- (a) Positive `GoodProg` (in-memory single-file mode): 0 errors, real SvmAud count
+  let goodPfx := `LeanSVM.Svm.CheckerTest.GoodProg
+  let repGood ← collectAuditReport goodPfx true
+  unless repGood.errors.isEmpty do
+    throwError s!"Positive GoodProg FAILED with errors: {repGood.errors}"
+  unless repGood.svmAudLoc > 0 && repGood.numPromises == 1 && repGood.numWitnesses == 1 do
+    throwError s!"Positive GoodProg surface mismatch: {repGood.summary}"
+  -- (b) Strict provenance check (`allowInMemory = false`): rejects `AllPromises` outside `Audit`
+  let strictErrs ← collectAuditErrors goodPfx false
+  unless hasErr strictErrs "PROVENANCE RULE" && strictErrs.length == 1 do
+    throwError s!"Strict provenance test FAILED: expected 1 PROVENANCE RULE, got {strictErrs}"
+  if isAuditOrigin env goodPfx `LeanSVM.Svm.u64At true then
+    throwError "Strict provenance test FAILED: imported Svm.Spec constant accepted as Audit origin"
+  -- (c) Positive `GoodRegProg` (explicit `promiseWitnesses` registry)
+  let repReg ← collectAuditReport `LeanSVM.Svm.CheckerTest.GoodRegProg true
+  unless repReg.errors.isEmpty && repReg.numPromises == 1 && repReg.numWitnesses == 1 do
+    throwError s!"Positive GoodRegProg FAILED: {repReg.errors} / {repReg.summary}"
+  -- (d) Negative: proof-inside-def leak + local `Verify` leak + SDK `LeanSVM.Verify.*` leak
+  let leakPfx := `LeanSVM.Svm.CheckerTest.BadLeakProg
+  let leakErrs ← collectAuditErrors leakPfx true
+  unless hasErr leakErrs "Audit.leakyDef reaches forbidden constant" do
+    throwError s!"Negative proof-in-def test FAILED: {leakErrs}"
+  unless hasErr leakErrs "Audit.verifyLeakyDef reaches forbidden constant" do
+    throwError s!"Negative local Verify test FAILED: {leakErrs}"
+  unless hasErr leakErrs "Audit.sdkVerifyLeak reaches forbidden constant" do
+    throwError s!"Negative SDK Verify test FAILED: {leakErrs}"
+  if hasErr leakErrs "Audit.specAllowed" || hasErr leakErrs "Audit.cleanThm" then
+    throwError s!"Negative leak test falsely flagged clean decl: {leakErrs}"
+  -- (e) Negative: missing / cross-namespace witness (`SubB.P` cannot match `SubA.PNV`)
+  let missErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadMissingWitProg true
+  unless hasErr missErrs "SubB.P" && hasErr missErrs "WITNESS RULE" do
+    throwError s!"Negative cross-namespace witness test FAILED: {missErrs}"
+  -- (f) Negative: shared witness in explicit `promiseWitnesses` registry
+  let sharedErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadSharedWitProg true
+  unless hasErr sharedErrs "shared by multiple promises" do
+    throwError s!"Negative shared witness test FAILED: {sharedErrs}"
+  -- (g) Negative: unrecognized expression head in `AllPromises`
+  let headErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadHeadProg true
+  unless hasErr headErrs "unrecognized conjunct head" do
+    throwError s!"Negative unrecognized head test FAILED: {headErrs}"
+  -- (h) Negative: wrong `audit_complete` type
+  let typeErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadTypeProg true
+  unless hasErr typeErrs "does not have type" do
+    throwError s!"Negative wrong audit_complete type test FAILED: {typeErrs}"
+  -- (i) Exact SDK import allowlist (rejects wildcard descendants)
+  let p := `DemoProg
+  unless isAllowedImport p "Impl" `LeanSVM.Svm.Spec &&
+         isAllowedImport p "Impl" `LeanSVM.Svm.Decl &&
+         !isAllowedImport p "Impl" `LeanSVM.Svm.Chain &&
+         !isAllowedImport p "Impl" `LeanSVM.Svm.Decl.Evil &&
+         !isAllowedImport p "Impl" `LeanSVM.Svm.Spec.Evil &&
+         !isAllowedImport p "Impl" `LeanSVM.Svm.Checker &&
+         isAllowedImport p "Audit" `LeanSVM.Svm.Spec &&
+         isAllowedImport p "Audit" `LeanSVM.Svm.Decl &&
+         isAllowedImport p "Audit" `LeanSVM.Svm.Chain &&
+         !isAllowedImport p "Audit" `LeanSVM.Svm.Chain.Evil &&
+         !isAllowedImport p "Audit" `LeanSVM.Svm.Decl.Evil &&
+         !isAllowedImport p "Audit" `LeanSVM.Svm.Checker &&
+         !isAllowedImport p "Audit" `LeanSVM.Verify.Hygiene do
+    throwError "Exact SDK allowlist test FAILED"
+  -- (j) `sub64` wrap-around check
+  unless sub64 0 (W64 + 1) == W64 - 1 &&
+         sub64 (W64 + 5) (W64 + 2) == 3 &&
+         sub64 2 5 == W64 - 3 do
+    throwError "sub64 wrap-around test FAILED"
+  -- (k) `codeMask` mixed code/comment line test
+  let sample := String.intercalate "\n" [
+    "",
+    "  -- line comment",
+    "def a := 1 -- trailing comment",
+    "/- single-line block comment -/",
+    "/- inline comment -/ def b := 2",
+    "def c := 3 /- opens block",
+    "  still inside block comment",
+    "  closes block -/",
+    "  /- open",
+    "  closes block -/ def e := 4",
+    "  /- nested /- inner -/ outer -/",
+    "  /- lead -/ def d := \"/- string literal\" -- end"
+  ]
+  let expected : Array Bool :=
+    #[false, false, true, false, true, true, false, false, false, true, false, true]
+  let got := codeMask sample
+  unless got == expected do
+    throwError s!"codeMask test FAILED: got {got}, expected {expected}"
 
-/-! ### 3. Axiom and Statement-Hygiene Audit of `LeanSVM.Svm.Spec` -/
+/-! ### 4. Axiom and Statement-Hygiene Audit of `LeanSVM.Svm.` -/
 
 #eval show CommandElabM Unit from
   liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.")

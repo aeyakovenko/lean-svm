@@ -40,6 +40,10 @@ def Ix.signs (ix : Ix) (k : Key) : Prop :=
 
 abbrev W64 : Nat := 2 ^ 64
 
+/-- Wrapping 64-bit unsigned subtraction on arbitrary natural numbers. -/
+def sub64 (a b : Nat) : Nat :=
+  (a % W64 + W64 - b % W64) % W64
+
 /-- Byte at index `i` (0 when out of range). -/
 def bt (d : ByteArray) (i : Nat) : Nat :=
   (d.data.getD i 0).toNat
@@ -129,7 +133,7 @@ def eval (ix : Ix) (db : Db) : V → Nat
   | .prog => ix.prog.toNat
   | .slot => ix.slot
   | .add a b => (eval ix db a + eval ix db b) % W64
-  | .sub a b => (eval ix db a + (W64 - eval ix db b)) % W64
+  | .sub a b => sub64 (eval ix db a) (eval ix db b)
   | .mulDiv a b c => mulDiv (eval ix db a) (eval ix db b) (eval ix db c) % W64
   | .mulDivC a b c => mulDivC (eval ix db a) (eval ix db b) (eval ix db c) % W64
   | .half a => eval ix db a / 2
@@ -224,13 +228,10 @@ inductive Step (Wd : World) (p : Key) (prg : Ix → Db → Except Nat Db) : Db �
   | other {db post} (q : Key) (ix : Ix) :
       q ≠ p → (Wd q).1 ix db = .ok post → Step Wd p prg db post
 
-/-- Multi-step world trace interleaving `prg` with arbitrary foreign programs in `Wd`. -/
+/-- Multi-step world trace: reflexive-transitive closure of `Step`. -/
 inductive Reach (Wd : World) (p : Key) (prg : Ix → Db → Except Nat Db) : Db → Db → Prop
   | refl (db) : Reach Wd p prg db db
-  | own {db mid post} (ix : Ix) :
-      Reach Wd p prg db mid → ix.prog = p → prg ix mid = .ok post → Reach Wd p prg db post
-  | other {db mid post} (q : Key) (ix : Ix) :
-      Reach Wd p prg db mid → q ≠ p → (Wd q).1 ix mid = .ok post → Reach Wd p prg db post
+  | step {db mid post} : Reach Wd p prg db mid → Step Wd p prg mid post → Reach Wd p prg db post
 
 /-! ### Core Readback, Frame, and Trace Lemmas -/
 
@@ -328,18 +329,14 @@ theorem rd_lt (d : ByteArray) (o w : Nat) : rd d o w < 256 ^ w := by
     simp only [rd, Nat.pow_succ']
     omega
 
-theorem Reach.step {Wd : World} {p : Key} {prg : Ix → Db → Except Nat Db} {db mid post : Db}
-    (hr : Reach Wd p prg db mid) (hs : Step Wd p prg mid post) : Reach Wd p prg db post := by
-  cases hs with
-  | own ix hp hok => exact hr.own ix hp hok
-  | other q ix hne hok => exact hr.other q ix hne hok
+theorem sub64_wrap_test : sub64 0 (W64 + 1) = W64 - 1 := by
+  decide
 
 theorem Reach.trans {Wd : World} {p : Key} {prg : Ix → Db → Except Nat Db} {a b c : Db}
     (hab : Reach Wd p prg a b) (hbc : Reach Wd p prg b c) : Reach Wd p prg a c := by
   induction hbc with
   | refl => exact hab
-  | own ix _ hp hok ih => exact ih.own ix hp hok
-  | other q ix _ hne hok ih => exact ih.other q ix hne hok
+  | step _ hs ih => exact ih.step hs
 
 theorem Reach.ind {Wd : World} {p : Key} {prg : Ix → Db → Except Nat Db}
     {P : Db → Prop} {db0 db : Db}
@@ -349,7 +346,9 @@ theorem Reach.ind {Wd : World} {p : Key} {prg : Ix → Db → Except Nat Db}
     (hr : Reach Wd p prg db0 db) : P db := by
   induction hr with
   | refl => exact h0
-  | own ix _ hp hok ih => exact hOwn ix _ _ ih hp hok
-  | other q ix _ hne hok ih => exact hOther q ix _ _ ih hne hok
+  | step _ hs ih =>
+    cases hs with
+    | own ix hp hok => exact hOwn ix _ _ ih hp hok
+    | other q ix hne hok => exact hOther q ix _ _ ih hne hok
 
 end LeanSVM.Svm

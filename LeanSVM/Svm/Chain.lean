@@ -43,32 +43,32 @@ def RawOutcome (textBytes rodataBytes : ByteArray) (x : Input)
     (∀ n, (rawMachineRun textBytes rodataBytes n (initState x)).status ≠ .trapped) ∧
     (∀ z', RawMachineHalts textBytes rodataBytes x z' → z' = z)
 
+/-- Admissible serialized-transaction execution context shared by ok/err refinement statements. -/
+def ChainExecSpec (rodataBytes : ByteArray) (rodataBase : UInt64)
+    (cpiTcb : VerifyCpiHandler → Prop) (s : SvmState) (x : Input) : Prop :=
+  ∃ (c : Chain) (progId : Pubkey) (metas : List TxAccMeta) (signers : List Pubkey)
+    (ix : ByteArray) (cpi : VerifyCpiHandler),
+    s = ExecutionContract.serializeTxWithCpiSp c metas signers ix progId cpi sbpfInitStackSp ∧
+    RuntimeInputContract x s ∧
+    x.initStackSp = sbpfInitStackSp ∧
+    x.rodataBase = rodataBase ∧
+    RodataMirror x.initMem rodataBase rodataBytes ∧
+    cpiTcb cpi
+
 /-- Compiler-validator-free compilation-chain refinement statement for a deployed sBPF v3 ELF.
     Connects literal `(elfBytes, textBytes, rodataBytes)` to `dispatch` over serialized transactions
-    under `RuntimeInputContract`, `RodataMirror`, and an explicit machine-level `cpiTcb` boundary. -/
+    under `ChainExecSpec` (`RuntimeInputContract`, `RodataMirror`, and explicit `cpiTcb`). -/
 structure ChainRefines (elfBytes textBytes rodataBytes : ByteArray) (rodataBase : UInt64)
     (cpiTcb : VerifyCpiHandler → Prop) (dispatch : Ptr → SolanaM Unit) : Prop where
   elfValid : verifyCertifiedElfBytes elfBytes textBytes rodataBytes = .ok ()
   okRefines :
-    ∀ (c : Chain) (progId : Pubkey) (metas : List TxAccMeta) (signers : List Pubkey)
-      (ix : ByteArray) (cpi : VerifyCpiHandler) (x : Input) (post : SvmState),
-      let s := ExecutionContract.serializeTxWithCpiSp c metas signers ix progId cpi sbpfInitStackSp
-      RuntimeInputContract x s →
-      x.initStackSp = sbpfInitStackSp →
-      x.rodataBase = rodataBase →
-      RodataMirror x.initMem rodataBase rodataBytes →
-      cpiTcb cpi →
+    ∀ (s : SvmState) (x : Input) (post : SvmState),
+      ChainExecSpec rodataBytes rodataBase cpiTcb s x →
       dispatch ACC_MEM_LO s = .ok () post →
       RawOutcome textBytes rodataBytes x 0 post
   errRefines :
-    ∀ (c : Chain) (progId : Pubkey) (metas : List TxAccMeta) (signers : List Pubkey)
-      (ix : ByteArray) (cpi : VerifyCpiHandler) (x : Input) (errCode : UInt64) (post : SvmState),
-      let s := ExecutionContract.serializeTxWithCpiSp c metas signers ix progId cpi sbpfInitStackSp
-      RuntimeInputContract x s →
-      x.initStackSp = sbpfInitStackSp →
-      x.rodataBase = rodataBase →
-      RodataMirror x.initMem rodataBase rodataBytes →
-      cpiTcb cpi →
+    ∀ (s : SvmState) (x : Input) (errCode : UInt64) (post : SvmState),
+      ChainExecSpec rodataBytes rodataBase cpiTcb s x →
       dispatch ACC_MEM_LO s = .err errCode post →
       RawOutcome textBytes rodataBytes x errCode post
 
@@ -134,36 +134,116 @@ theorem ChainRefines.of_assembledMachine {elfBytes rodataBytes : ByteArray}
     (hCall32 : callOffsetsFitInt32 (collectLabelsFrom insns.toList [] 0).1 insns.toList 0 = true)
     (hSys : noSyscallCollision insns = true)
     (hOk :
-      ∀ (c : Chain) (progId : Pubkey) (metas : List TxAccMeta) (signers : List Pubkey)
-        (ix : ByteArray) (cpi : VerifyCpiHandler) (x : Input) (post : SvmState),
-        let s := ExecutionContract.serializeTxWithCpiSp c metas signers ix progId cpi sbpfInitStackSp
-        RuntimeInputContract x s →
-        x.initStackSp = sbpfInitStackSp →
-        x.rodataBase = roBase →
-        RodataMirror x.initMem roBase rodataBytes →
-        cpiTcb cpi →
+      ∀ (s : SvmState) (x : Input) (post : SvmState),
+        ChainExecSpec rodataBytes roBase cpiTcb s x →
         dispatch ACC_MEM_LO s = .ok () post →
         ∃ z : Output, MachineHalts insns rodataBytes x z ∧ z.retCode = 0 ∧
           AccMemEq (machineSvmState z) post)
     (hErr :
-      ∀ (c : Chain) (progId : Pubkey) (metas : List TxAccMeta) (signers : List Pubkey)
-        (ix : ByteArray) (cpi : VerifyCpiHandler) (x : Input) (errCode : UInt64) (post : SvmState),
-        let s := ExecutionContract.serializeTxWithCpiSp c metas signers ix progId cpi sbpfInitStackSp
-        RuntimeInputContract x s →
-        x.initStackSp = sbpfInitStackSp →
-        x.rodataBase = roBase →
-        RodataMirror x.initMem roBase rodataBytes →
-        cpiTcb cpi →
+      ∀ (s : SvmState) (x : Input) (errCode : UInt64) (post : SvmState),
+        ChainExecSpec rodataBytes roBase cpiTcb s x →
         dispatch ACC_MEM_LO s = .err errCode post →
         ∃ z : Output, MachineHalts insns rodataBytes x z ∧ z.retCode = errCode ∧
           AccMemEq (machineSvmState z) post) :
     ChainRefines elfBytes asm.bytes rodataBytes roBase cpiTcb dispatch where
   elfValid := hElf
-  okRefines := fun c progId metas signers ix cpi x post hC hSp hRo hMir hTcb hDisp => by
-    obtain ⟨z, hMach, hRet, hAcc⟩ := hOk c progId metas signers ix cpi x post hC hSp hRo hMir hTcb hDisp
+  okRefines := fun s x post hExec hDisp => by
+    have ⟨_, _, _, _, _, _, _, _, _, hRo, _, _⟩ := hExec
+    obtain ⟨z, hMach, hRet, hAcc⟩ := hOk s x post hExec hDisp
     exact RawOutcome.of_machineHalts hAsm hUniq hRegs hCall32 hSys hRo hMach hRet hAcc
-  errRefines := fun c progId metas signers ix cpi x errCode post hC hSp hRo hMir hTcb hDisp => by
-    obtain ⟨z, hMach, hRet, hAcc⟩ := hErr c progId metas signers ix cpi x errCode post hC hSp hRo hMir hTcb hDisp
+  errRefines := fun s x errCode post hExec hDisp => by
+    have ⟨_, _, _, _, _, _, _, _, _, hRo, _, _⟩ := hExec
+    obtain ⟨z, hMach, hRet, hAcc⟩ := hErr s x errCode post hExec hDisp
     exact RawOutcome.of_machineHalts hAsm hUniq hRegs hCall32 hSys hRo hMach hRet hAcc
+
+/-! ### Non-Vacuity Witness (`ChainRefines` is Inhabited with Concrete `RawMachineHalts`) -/
+
+private def trivialInsns : Array Insn :=
+  #[.alu64Imm .mov .r0 0, .exit]
+
+private def trivialEmit : ByteArray × AssembledText :=
+  match emitElf trivialInsns ByteArray.empty with
+  | .ok pair => pair
+  | .error _ => (ByteArray.empty, ⟨ByteArray.empty, 0⟩)
+
+private def trivialElf : ByteArray := trivialEmit.1
+private def trivialAsm : AssembledText := trivialEmit.2
+
+private theorem trivial_elfValid :
+    verifyCertifiedElfBytes trivialElf trivialAsm.bytes ByteArray.empty = .ok () := by
+  have h : (verifyCertifiedElfBytes trivialElf trivialAsm.bytes ByteArray.empty).isOk = true := by
+    decide +kernel
+  cases hr : verifyCertifiedElfBytes trivialElf trivialAsm.bytes ByteArray.empty with
+  | ok u =>
+    cases u
+    rfl
+  | error _ =>
+    rw [hr] at h
+    cases h
+
+private theorem trivial_assemble :
+    assemble trivialInsns 0 0 = .ok trivialAsm := by
+  rfl
+
+private theorem trivial_machineHalts (x : Input) :
+    let z : Output := { retCode := 0, finalMem := x.initMem, finalHost := x.hostState }
+    MachineHalts trivialInsns ByteArray.empty x z := by
+  intro z
+  have hMir : RodataMirror x.initMem x.rodataBase ByteArray.empty := by
+    intro i hi
+    simp at hi
+  refine ⟨initState x,
+    { (initState x) with
+      pc := 1
+      regs := fun r => if r == Reg.r0 then 0 else (initState x).regs r
+      status := .halted },
+    ⟨rfl, hMir⟩, ⟨2, ?_⟩, rfl, rfl, rfl, rfl⟩
+  rfl
+
+/-- Concrete non-vacuity witness: `ChainRefines` is genuinely inhabited for the trivial program
+    `fun _ => pure ()` compiled to `mov64 r0, 0` followed by `exit` with a satisfiable `cpiTcb`
+    and a concrete serialized transaction executing via `RawMachineHalts`. -/
+theorem chainRefines_nonvacuous_witness (progId : Pubkey) :
+    let emptyChain : Chain := { accts := fun _ => none }
+    let s := ExecutionContract.serializeTxWithCpiSp emptyChain [] [] ByteArray.empty progId
+      defaultCpiHandler sbpfInitStackSp
+    let priv : UInt64 → Prop := fun addr => addr = sbpfInitStackSp
+    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 0 priv
+    ChainRefines trivialElf trivialAsm.bytes ByteArray.empty 0 (fun _ => True)
+      (fun _ => pure ()) ∧
+    ChainExecSpec ByteArray.empty 0 (fun _ => True) s x ∧
+    RawOutcome trivialAsm.bytes ByteArray.empty x 0 s := by
+  intro emptyChain s priv x
+  have hRef :
+      ChainRefines trivialElf trivialAsm.bytes ByteArray.empty 0 (fun _ => True)
+        (fun _ => pure ()) :=
+    ChainRefines.of_assembledMachine trivial_elfValid trivial_assemble
+      (by decide) (by decide) (by decide) (by decide)
+      (fun s0 x0 post hExec hDisp => by
+        obtain ⟨_, _, _, _, _, _, _, hC, _, _, _, _⟩ := hExec
+        have hPost : post = s0 := by
+          simp only [pure, SolanaM.pure] at hDisp
+          injection hDisp with _ hEq
+          exact hEq.symm
+        subst hPost
+        refine ⟨{ retCode := 0, finalMem := x0.initMem, finalHost := x0.hostState },
+          trivial_machineHalts x0, rfl, fun addr _ => congrFun hC.inputRep.1 addr⟩)
+      (fun _ _ _ _ _ hDisp => by
+        simp only [pure, SolanaM.pure] at hDisp
+        cases hDisp)
+  have hRic : RuntimeInputContract x s :=
+    RuntimeInputContract.of_serializeTxWithCpiSp emptyChain [] [] ByteArray.empty progId
+      defaultCpiHandler sbpfInitStackSp 0 priv
+      (by decide) (by decide) (fun _ hm => by cases hm) (by decide)
+      (fun addr hP => by
+        rw [hP]
+        decide)
+  have hMir : RodataMirror x.initMem 0 ByteArray.empty := by
+    intro i hi
+    simp at hi
+  have hExec : ChainExecSpec ByteArray.empty 0 (fun _ => True) s x :=
+    ⟨emptyChain, progId, [], [], ByteArray.empty, defaultCpiHandler,
+      rfl, hRic, rfl, rfl, hMir, trivial⟩
+  exact ⟨hRef, hExec, hRef.okRefines s x s hExec rfl⟩
 
 end LeanSVM.Svm
