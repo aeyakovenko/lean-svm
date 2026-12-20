@@ -5,15 +5,18 @@ import LeanSVM.Verify.Hygiene
 
 /-!
 Regression, strict-certification, and hygiene test suite for `LeanSVM.Verify.DslGenericEntry`:
-- Zero hand-written `unpackN`, zero `slotN`, zero manual unfold lists.
-- Half 1 covers:
+- Zero hand-written `unpackN`, zero `slotN`, zero manual unfold lists across ALL DSL shapes:
   1. `VerifiedHandler` (1-target, both `noClock` and real `getClockSlot`),
   2. `VerifiedHandler2` (2-target, real `getClockSlot`),
   3. `VerifiedHandlerEv` (silent 0-CU AND logged, real `getClockSlot`),
-  4. `withPrefixFlat` / `parsePrefixFlat` pure kernel-`rfl` unrolling (`unroll_entry_flat`) +
+  4. `VerifiedHandler3` & `VerifiedHandler4` (`DslMultiWrite`, real `getClockSlot`),
+  5. `BranchHandler2` (`DslBranch`, real `getClockSlot`),
+  6. `VerifiedCpiHandler2` (SPL `TransferChecked` via `splAfter`, real `getClockSlot`) +
+     `VerifiedCloseHandler` (account close + lamport drain, real `getClockSlot`),
+  7. `withPrefixFlat` / `parsePrefixFlat` pure kernel-`rfl` unrolling (`unroll_entry_flat`) +
      `parsePrefixFlat_eq_parsePrefixStrict`.
 - Asserts for EVERY compiled entrypoint:
-  - Exact equality to `h.entry ...` (1-line `verifiedBody_eq`, and `rfl` on `withPrefixFlat`),
+  - Exact equality to `h.entry ...` (`verifiedBody_eq`, and `rfl` on `withPrefixFlat`),
   - `LeanSVM.Compiler.compileEntrypoint` succeeds with `heapBytes == 0`,
   - `LeanSVM.Compiler.compileEntrypointCertifiedStrict` succeeds with `lowerValid == true` and
     `heapBytes == 0` (`certifyLoweredProg = true`, `validateLowerProgramABICursorScratch = true`,
@@ -175,6 +178,166 @@ theorem loggedEvEntry_eq :
     loggedEvEntry = loggedEv.entry getClockSlot Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
+/-! ### 4. `VerifiedHandler3` & `VerifiedHandler4` (`DslMultiWrite`, Real `getClockSlot`) -/
+
+def mkDexSpec (n : Nat) : AccountSpec (Fin n) where
+  writable := true
+  owner := .program
+  minSize := 24
+  magic := some (0, VAULT_MAGIC + 2)
+
+def settle3 : VerifiedHandler3 (Fin 4) 8 (UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64 × UInt64) :=
+  VerifiedHandlerN.mk3 0 1 2
+    [(0, mkVaultSpec 4), (1, mkPoolSpec 4), (2, mkDexSpec 4), (3, mkAuthSpec 4)]
+    [(0, 1), (0, 2), (1, 2)]
+    (do
+      let a0 ← Query.word 0 8
+      let a1 ← Query.word 1 8
+      let a2 ← Query.word 2 8
+      let amt ← Query.arg 0
+      return (a0, a1, a2, amt))
+    (fun r _slot => do
+      let (a0, a1, a2, amt) := r
+      requirePos amt ERR_ZERO
+      let n0 ← checkedSub a0 amt ERR_LOW_BAL
+      let n1 ← checkedAdd a1 amt
+      let n2 ← checkedAdd a2 1
+      return (n0, n1, n2))
+    (fun _ slot o => Writes.put 8 o.1 (Writes.put 16 slot Writes.nil))
+    (fun _ slot o => Writes.put 8 o.2.1 (Writes.put 16 slot Writes.nil))
+    (fun _ slot o => Writes.put 8 o.2.2 (Writes.put 16 slot Writes.nil))
+    (fun _ slot o => ⟨4, o.1, o.2.1, o.2.2, slot⟩)
+
+def settle4 : VerifiedHandler4 (Fin 5) 16
+    (UInt64 × UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
+    (UInt64 × UInt64 × UInt64 × UInt64) :=
+  VerifiedHandlerN.mk4 0 1 2 3
+    [(0, mkVaultSpec 5), (1, mkVaultSpec 5), (2, mkPoolSpec 5), (3, mkDexSpec 5), (4, mkAuthSpec 5)]
+    [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
+    (do
+      let cA ← Query.word 0 8
+      let cB ← Query.word 1 8
+      let oi ← Query.word 2 8
+      let fees ← Query.word 3 8
+      let notional ← Query.arg 0
+      let fee ← Query.arg 8
+      return (cA, cB, oi, fees, notional, fee))
+    (fun r _slot => do
+      let (cA, cB, oi, fees, notional, fee) := r
+      let afterN ← checkedSub cA notional ERR_LOW_BAL
+      let cA' ← checkedSub afterN fee ERR_LOW_BAL
+      let cB' ← checkedAdd cB notional
+      let oi' ← checkedAdd oi notional
+      let fees' ← checkedAdd fees fee
+      return (cA', cB', oi', fees'))
+    (fun _ slot o => Writes.put 8 o.1 (Writes.put 16 slot Writes.nil))
+    (fun _ slot o => Writes.put 8 o.2.1 (Writes.put 16 slot Writes.nil))
+    (fun _ slot o => Writes.put 8 o.2.2.1 (Writes.put 16 slot Writes.nil))
+    (fun _ slot o => Writes.put 8 o.2.2.2 (Writes.put 16 slot Writes.nil))
+    (fun _ slot o => ⟨5, o.1, o.2.1, o.2.2.1, slot⟩)
+
+def settle3Entry (input : Ptr) : SolanaM Unit :=
+  dsl_entry settle3 getClockSlot Err.invalidAccountData input
+
+def settle4Entry (input : Ptr) : SolanaM Unit :=
+  dsl_entry settle4 getClockSlot Err.invalidAccountData input
+
+theorem settle3Entry_eq :
+    settle3Entry = settle3.entry getClockSlot Err.invalidAccountData :=
+  funext fun _ => verifiedBody_eq _ _
+
+theorem settle4Entry_eq :
+    settle4Entry = settle4.entry getClockSlot Err.invalidAccountData :=
+  funext fun _ => verifiedBody_eq _ _
+
+/-! ### 5. `BranchHandler2` (`DslBranch`, Real `getClockSlot`) -/
+
+def branch2 : BranchHandler2 (Fin 3) 8 (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) UInt64 :=
+  BranchHandlerN.mk2 0 1
+    [(0, mkVaultSpec 3), (1, mkPoolSpec 3), (2, mkAuthSpec 3)]
+    [(0, 1)]
+    (do
+      let cash ← Query.word 0 8
+      let ins ← Query.word 1 8
+      let loss ← Query.arg 0
+      return (cash, ins, loss))
+    (fun r _slot => r.1 < r.2.2)
+    (fun r _slot => do
+      let shortfall ← checkedSub r.2.2 r.1 ERR_LOW_BAL
+      let ins' ← checkedSub r.2.1 shortfall ERR_LOW_BAL
+      return (shortfall, ins'))
+    (fun r _slot => checkedSub r.1 r.2.2 ERR_LOW_BAL)
+    (fun _ slot _ => Writes.put 8 0 (Writes.put 16 slot Writes.nil))
+    (fun _ slot o => Writes.put 8 o.2 (Writes.put 16 slot Writes.nil))
+    (fun _ slot cash' => Writes.put 8 cash' (Writes.put 16 slot Writes.nil))
+    (fun _ _ _ => Writes.nil)
+    (fun _ slot o => ⟨6, 1, o.1, o.2, slot⟩)
+    (fun _ slot cash' => ⟨6, 0, cash', 0, slot⟩)
+
+def branch2Entry (input : Ptr) : SolanaM Unit :=
+  dsl_entry branch2 getClockSlot Err.invalidAccountData input
+
+theorem branch2Entry_eq :
+    branch2Entry = branch2.entry getClockSlot Err.invalidAccountData :=
+  funext fun _ => verifiedBody_eq _ _
+
+/-! ### 6. `VerifiedCpiHandler2` (SPL `TransferChecked`) & `VerifiedCloseHandler` -/
+
+def mkWrSpec (n : Nat) : AccountSpec (Fin n) where
+  writable := true
+
+def splDepositCall : SplTransferCall (Fin 7) (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
+  tokProg := 2
+  src := 3
+  mint := 4
+  dst := 5
+  auth := .signer 6
+  amount := fun r _ => r.2.2
+  decimals := fun _ => 6
+
+def cpiDeposit2 : VerifiedCpiHandler2 (Fin 7) 8 (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
+  first := 0
+  second := 1
+  specs := [(0, mkVaultSpec 7), (1, mkPoolSpec 7), (3, mkWrSpec 7), (5, mkWrSpec 7), (6, mkAuthSpec 7)]
+  distinct := [(0, 1), (3, 5)]
+  read := do
+    let vBal ← Query.word 0 8
+    let pBal ← Query.word 1 8
+    let amt ← Query.arg 0
+    return (vBal, pBal, amt)
+  compute := fun r _slot => do
+    requirePos r.2.2 ERR_ZERO
+    let vNew ← checkedAdd r.1 r.2.2
+    let pNew ← checkedAdd r.2.1 r.2.2
+    return (vNew, pNew)
+  fields₁ := fun _ slot o => Writes.put 8 o.1 (Writes.put 16 slot Writes.nil)
+  fields₂ := fun _ slot o => Writes.put 8 o.2 (Writes.put 16 slot Writes.nil)
+  after := splAfter splDepositCall
+
+def cpiDeposit2Entry (input : Ptr) : SolanaM Unit :=
+  dsl_entry cpiDeposit2 getClockSlot Err.invalidAccountData input
+
+theorem cpiDeposit2Entry_eq :
+    cpiDeposit2Entry = cpiDeposit2.entry getClockSlot Err.invalidAccountData :=
+  funext fun _ => verifiedBody_eq _ _
+
+def closeVault : VerifiedCloseHandler (Fin 3) 0 UInt64 Unit where
+  target := 0
+  dest := 1
+  specs := [(0, mkVaultSpec 3), (1, mkWrSpec 3), (2, mkAuthSpec 3)]
+  distinct := [(0, 1)]
+  read := Query.word 0 8
+  compute := fun bal _slot => requireEq bal 0 ERR_LOW_BAL
+  fields := fun _ slot _ => Writes.put 0 0 (Writes.put 16 slot Writes.nil)
+  event := fun _ slot _ lam => ⟨7, lam, slot, 0, 0⟩
+
+def closeVaultEntry (input : Ptr) : SolanaM Unit :=
+  dsl_entry closeVault getClockSlot Err.invalidAccountData input
+
+theorem closeVaultEntry_eq :
+    closeVaultEntry = closeVault.entry getClockSlot Err.invalidAccountData :=
+  funext fun _ => verifiedBody_eq _ _
+
 /-! ### 4. Direct Generic `verify_prefix` & `backward_ok_prefix` on Compiled Entrypoints -/
 
 theorem deposit1_bounded : deposit1.toUpdate.Bounded :=
@@ -237,7 +400,90 @@ theorem silentEvEntry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg :
   rw [silentEvEntry_eq] at hOk
   exact silentEv.backward_ok_prefix silentEv_bounded b hCpi sp Err.invalidAccountData hLen hNd time hOk
 
-/-! ### 5. Live `compileEntrypoint` + `compileEntrypointCertifiedStrict` 0-Heap Gate -/
+theorem branch2_bounded : branch2.toUpdate.Bounded :=
+  branch2.bounded
+    (fun p hp => by
+      simp only [branch2, BranchHandlerN.mk2, List.mem_cons, List.not_mem_nil, or_false] at hp
+      rcases hp with rfl | rfl | rfl
+      all_goals decide)
+    (fun x _ hSat _ => by
+      have h0 : (mkVaultSpec 3).Sat x 0 := hSat (0, mkVaultSpec 3) (by simp [branch2, BranchHandlerN.mk2])
+      have h1 : (mkPoolSpec 3).Sat x 1 := hSat (1, mkPoolSpec 3) (by simp [branch2, BranchHandlerN.mk2])
+      exact ⟨h0.fits (by decide) (by decide), fun _ _ =>
+        ⟨h1.fits (by decide) (by decide), fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩⟩)
+
+/-- Generic `BranchHandlerN.backward_ok_prefix` applies directly to compiled `branch2Entry`. -/
+theorem branch2Entry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} (b : TxSlotBundle c ms sg ix pid ms.length)
+    (hCpi : VerifyCpiHandler) (sp : UInt64) (hLen : 3 ≤ ms.length)
+    (hNd : ∀ j : Fin 3, b.nonDup (prefixIndex 3 hLen j) = true)
+    {slot : UInt64} {w post : SvmState}
+    (time : getClockSlot { b.sPreCpi hCpi with stackSp := sp } = .ok slot w)
+    (hOk : branch2Entry ACC_MEM_LO { b.sPreCpi hCpi with stackSp := sp } = .ok () post) :
+    let idx := prefixIndex 3 hLen
+    branch2.PostSpec (Query.inputs c ms sg ix pid idx) slot w post
+      (fun i => b.dataPtr (idx (branch2.targets i)).val) := by
+  rw [branch2Entry_eq] at hOk
+  exact branch2.backward_ok_prefix branch2_bounded b hCpi sp Err.invalidAccountData hLen hNd time hOk
+
+theorem cpiDeposit2_bounded : cpiDeposit2.toCpiUpdate2.Bounded :=
+  cpiDeposit2.bounded
+    (fun p hp => by
+      simp only [cpiDeposit2, List.mem_cons, List.not_mem_nil, or_false] at hp
+      rcases hp with rfl | rfl | rfl | rfl | rfl
+      all_goals decide)
+    (fun x _ hSat _ => by
+      have h0 : (mkVaultSpec 7).Sat x 0 := hSat (0, mkVaultSpec 7) (by simp [cpiDeposit2])
+      have h1 : (mkPoolSpec 7).Sat x 1 := hSat (1, mkPoolSpec 7) (by simp [cpiDeposit2])
+      exact ⟨h0.fits (by decide) (by decide), fun _ _ =>
+        ⟨h1.fits (by decide) (by decide), fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩⟩)
+
+/-- Generic `VerifiedCpiHandler2.backward_ok_prefix` applies directly to compiled `cpiDeposit2Entry`. -/
+theorem cpiDeposit2Entry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} (b : TxSlotBundle c ms sg ix pid ms.length)
+    (hCpi : VerifyCpiHandler) (sp : UInt64) (hLen : 7 ≤ ms.length)
+    (hNd : ∀ j : Fin 7, b.nonDup (prefixIndex 7 hLen j) = true)
+    {slot : UInt64} {w post : SvmState}
+    (time : getClockSlot { b.sPreCpi hCpi with stackSp := sp } = .ok slot w)
+    (hOk : cpiDeposit2Entry ACC_MEM_LO { b.sPreCpi hCpi with stackSp := sp } = .ok () post) :
+    let idx := prefixIndex 7 hLen
+    cpiDeposit2.PostSpec (Query.inputs c ms sg ix pid idx) slot (Query.slotCursor b idx) w post := by
+  rw [cpiDeposit2Entry_eq] at hOk
+  exact cpiDeposit2.backward_ok_prefix cpiDeposit2_bounded b
+    (st := { b.sPreCpi hCpi with stackSp := sp }) rfl Err.invalidAccountData hLen hNd time hOk
+
+theorem settle4_bounded : settle4.toUpdateN.Bounded :=
+  settle4.bounded
+    (fun p hp => by
+      simp only [settle4, VerifiedHandlerN.mk4, List.mem_cons, List.not_mem_nil, or_false] at hp
+      rcases hp with rfl | rfl | rfl | rfl | rfl
+      all_goals decide)
+    (fun x _ hSat _ => by
+      have h0 : (mkVaultSpec 5).Sat x 0 := hSat (0, mkVaultSpec 5) (by simp [settle4, VerifiedHandlerN.mk4])
+      have h1 : (mkVaultSpec 5).Sat x 1 := hSat (1, mkVaultSpec 5) (by simp [settle4, VerifiedHandlerN.mk4])
+      have h2 : (mkPoolSpec 5).Sat x 2 := hSat (2, mkPoolSpec 5) (by simp [settle4, VerifiedHandlerN.mk4])
+      have h3 : (mkDexSpec 5).Sat x 3 := hSat (3, mkDexSpec 5) (by simp [settle4, VerifiedHandlerN.mk4])
+      exact ⟨h0.fits (by decide) (by decide), fun _ _ =>
+        ⟨h1.fits (by decide) (by decide), fun _ _ =>
+          ⟨h2.fits (by decide) (by decide), fun _ _ =>
+            ⟨h3.fits (by decide) (by decide), fun _ _ =>
+              ⟨trivial, fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩⟩⟩⟩⟩)
+
+/-- Generic `VerifiedHandlerN.backward_ok_prefix` applies directly to compiled `settle4Entry`. -/
+theorem settle4Entry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} (b : TxSlotBundle c ms sg ix pid ms.length)
+    (hCpi : VerifyCpiHandler) (sp : UInt64) (hLen : 5 ≤ ms.length)
+    (hNd : ∀ j : Fin 5, b.nonDup (prefixIndex 5 hLen j) = true)
+    {slot : UInt64} {w post : SvmState}
+    (time : getClockSlot { b.sPreCpi hCpi with stackSp := sp } = .ok slot w)
+    (hOk : settle4Entry ACC_MEM_LO { b.sPreCpi hCpi with stackSp := sp } = .ok () post) :
+    let idx := prefixIndex 5 hLen
+    settle4.PostSpec (Query.inputs c ms sg ix pid idx) slot w post
+      (fun i => b.dataPtr (idx (settle4.targets i)).val) := by
+  rw [settle4Entry_eq] at hOk
+  exact settle4.backward_ok_prefix settle4_bounded b hCpi sp Err.invalidAccountData hLen hNd time hOk
+
+/-! ### 8. Live `compileEntrypoint` + `compileEntrypointCertifiedStrict` 0-Heap Gate (All Shapes) -/
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
@@ -247,7 +493,12 @@ theorem silentEvEntry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg :
     ``deposit1FlatEntry,
     ``transfer2Entry,
     ``silentEvEntry,
-    ``loggedEvEntry
+    ``loggedEvEntry,
+    ``settle3Entry,
+    ``settle4Entry,
+    ``branch2Entry,
+    ``cpiDeposit2Entry,
+    ``closeVaultEntry
   ]
   for nm in targets do
     match LeanSVM.Compiler.compileEntrypoint env nm with
@@ -266,7 +517,7 @@ theorem silentEvEntry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg :
     | .error err =>
       throwError "compileEntrypointCertifiedStrict failed for {nm}: {err}"
 
-/-! ### 6. Hygiene & Axiom Audit -/
+/-! ### 9. Hygiene & Axiom Audit -/
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslGenericEntry."
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslGenericEntryTest."

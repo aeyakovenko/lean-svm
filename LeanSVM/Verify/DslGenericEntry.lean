@@ -200,10 +200,6 @@ private def entryRflLemmas : Array Name := #[
   ``DslBranch.vec1_0, ``DslBranch.vec2_0, ``DslBranch.vec2_1
 ]
 
-private def entryAssocLemmas : Array Name := #[
-  ``solanaM_bind_assoc, ``solanaM_bind_pure
-]
-
 /-- Return `true` when `ty` (stripped of leading `∀` binders and unfolded via abbrevs) has head
     in `dslCarrierTypes`. -/
 private def isDslCarrierType (ty : Expr) : MetaM Bool :=
@@ -287,35 +283,51 @@ private partial def betaReduceFinCases (e : Expr) : MetaM Expr :=
           return .done reduced
     return .done sub)
 
-/-- Core elaborator: flattens `h.entry clock dupErr input` (or `withPrefixFlat ...`) into
-    straight-line zero-allocation `SolanaM Unit` anchored to the original spec via `verifiedBody`. -/
-private def unrollEntryCore (useAssoc : Bool) (extra : Array Name) (e : Expr) : TermElabM Expr := do
+/-- Peel up to 3 outer entry wrappers (`VerifiedHandler*.entry`, `entryNoClock`, etc.) and, if the
+    head is `parsePrefixStrict n input dupErr >>= kont`, replace it with `withPrefixFlat n input
+    dupErr kont` using a single O(1) `withPrefixFlat_eq_parsePrefixStrict` proof node. -/
+private def peelEntryToFlat (e : Expr) : MetaM (Expr × Option Expr) := do
+  let mut cur := e
+  for _ in [:4] do
+    let cur' := cur.headBeta
+    if cur'.isAppOfArity ``Bind.bind 6 then
+      let bArgs := cur'.getAppArgs
+      let lhs := bArgs[4]!
+      let kont := bArgs[5]!
+      if lhs.isAppOfArity ``parsePrefixStrict 3 then
+        let pArgs := lhs.getAppArgs
+        let flat ← mkAppOptM ``withPrefixFlat #[bArgs[3]!, pArgs[0]!, pArgs[1]!, pArgs[2]!, kont]
+        let prf ← mkAppOptM ``withPrefixFlat_eq_parsePrefixStrict
+          #[bArgs[3]!, pArgs[0]!, pArgs[1]!, pArgs[2]!, kont]
+        return (flat, some prf)
+      break
+    match ← unfoldDefinition? cur' with
+    | some u => cur := u
+    | none => break
+  return (e, none)
+
+/-- Core elaborator: replaces `parsePrefixStrict >>= kont` with `withPrefixFlat` in one O(1)
+    proof step, then runs pure kernel-`rfl` `dsimp` + `betaReduceFinCases` to produce straight-line
+    zero-allocation `SolanaM Unit` anchored to the original spec via `verifiedBody`. -/
+private def unrollEntryCore (allowPeel : Bool) (extra : Array Name) (e : Expr) : TermElabM Expr := do
   let autoDecls ← collectDslDecls e
+  let (workExpr, stepPrf?) ← if allowPeel then peelEntryToFlat e else pure (e, none)
   let mut thms : SimpTheorems := {}
   for n in entryBaseDecls ++ autoDecls ++ extra do
     thms ← thms.addDeclToUnfold n
   for n in entryRflLemmas do
     thms ← thms.addConst n
-  if useAssoc then
-    for n in entryAssocLemmas do
-      thms ← thms.addConst n
   let simprocs ← Simp.getSimprocs
   let ctx ← Simp.mkContext
     (config := { zeta := true, beta := true, iota := true, proj := true, decide := true })
     (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
   let ty ← inferType e
-  if useAssoc then
-    let (res, _) ← simp e ctx (simprocs := #[simprocs])
-    let e' ← betaReduceFinCases res.expr
-    let proof ← match res.proof? with
-      | some p => mkEqSymm p
-      | none => mkAppOptM ``Eq.refl #[ty, e]
-    mkAppOptM ``verifiedBody #[ty, e', e, proof]
-  else
-    let (e', _) ← dsimp e ctx (simprocs := #[simprocs])
-    let e' ← betaReduceFinCases e'
-    let proof ← mkAppOptM ``Eq.refl #[ty, e]
-    mkAppOptM ``verifiedBody #[ty, e', e, proof]
+  let (e', _) ← dsimp workExpr ctx (simprocs := #[simprocs])
+  let e' ← betaReduceFinCases e'
+  let proof ← match stepPrf? with
+    | some p => pure p
+    | none => mkAppOptM ``Eq.refl #[ty, e]
+  mkAppOptM ``verifiedBody #[ty, e', e, proof]
 
 /-- Pure kernel-`rfl` (`Eq.refl`) entry unroller for `withPrefixFlat`-based entrypoints. -/
 elab "unroll_entry_flat " "[" ds:ident,* "]" t:term : term => do
