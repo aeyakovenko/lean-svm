@@ -28,9 +28,9 @@ def SpillVal.Models (sp frameLo : Int) (v : SpillVal) (w : UInt64) : Prop :=
   | .stackPtr bl bh l h => frameLo ≤ sp + bl ∧ bl ≤ l ∧ h ≤ bh ∧
       sp + l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ sp + h
   | .purePtrBox n => frameLo ≤ (w.toNat : Int) ∧ (w.toNat : Int) + n ≤ 2^64
-  | .callerBox _ n ba => 0x200000000 ≤ (w.toNat : Int) ∧ (w.toNat : Int) + (n : Int) ≤ 2 ^ 64 ∧
+  | .callerBox _ n z => 0x200000000 ≤ (w.toNat : Int) ∧ (w.toNat : Int) + (n : Int) ≤ 2 ^ 64 ∧
       ((w.toNat : Int) + (n : Int) ≤ sp - 4096 ∨ 0x300000000 ≤ (w.toNat : Int)) ∧
-      (ba = true → (w.toNat : Int) + (n : Int) ≤ 0x400000000)
+      (z = .belowAcc → (w.toNat : Int) + (n : Int) ≤ 0x400000000)
   | .range l h | .header _ _ l h | .numAccsSub _ l h | .stride _ _ _ l h =>
       l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ h
   | .bits l h mask value => l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ h ∧
@@ -46,6 +46,39 @@ structure SpillWalkSpec where
   valid : ValidSerializedInput s0 ACC_MEM_LO accs ixLen
 
 abbrev SpillWalkSpec.initMem (ws : SpillWalkSpec) : UInt64 → UInt8 := ws.s0.mem
+
+/-- Account-walk header metadata bytes: `accCount`, each account's `dupByte`,
+    each non-dup account's `dataLen`, and `ixLen`. -/
+def IsWalkHeaderByte (ws : SpillWalkSpec) (a : UInt64) : Prop :=
+  (ACC_MEM_LO.toNat ≤ a.toNat ∧ a.toNat < ACC_MEM_LO.toNat + 8) ∨
+  (∃ i, ∃ hi : i < ws.accs.length,
+    a.toNat = (accPtr ACC_MEM_LO ws.accs i).toNat ∨
+    ((ws.accs[i]'hi).isDup = false ∧
+      (accPtr ACC_MEM_LO ws.accs i).toNat + 80 ≤ a.toNat ∧
+      a.toNat < (accPtr ACC_MEM_LO ws.accs i).toNat + 88)) ∨
+  ((accPtr ACC_MEM_LO ws.accs ws.accs.length).toNat ≤ a.toNat ∧
+    a.toNat < (accPtr ACC_MEM_LO ws.accs ws.accs.length).toNat + 8)
+
+theorem IsWalkHeaderByte.ge_accLo {ws : SpillWalkSpec} {a : UInt64}
+    (h : IsWalkHeaderByte ws a) : ACC_MEM_LO.toNat ≤ a.toNat := by
+  rcases h with ⟨hLo, _⟩ | ⟨i, hi, hEq | ⟨_, hLo, _⟩⟩ | ⟨hLo, _⟩
+  · exact hLo
+  · have := ws.valid.accPtr_toNat (Nat.le_of_lt hi)
+    omega
+  · have := ws.valid.accPtr_toNat (Nat.le_of_lt hi)
+    omega
+  · have := ws.valid.accPtr_toNat (Nat.le_refl ws.accs.length)
+    omega
+
+theorem belowAcc_not_walkHeader {ws : SpillWalkSpec} {w : UInt64} {n : Nat}
+    (hHi : (w.toNat : Int) + (n : Int) ≤ 0x400000000) :
+    ∀ j < n, ¬ IsWalkHeaderByte ws (w + UInt64.ofNat j) := by
+  intro j hj ha
+  have hGe := ha.ge_accLo
+  have hAccLo : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have hAdd : (w + UInt64.ofNat j).toNat = w.toNat + j := by
+    rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+  omega
 
 def WalkKind.Satisfies (ws : SpillWalkSpec) (k : Nat) : WalkKind → Prop
   | .any      => k ≤ ws.accs.length
@@ -83,11 +116,13 @@ def SpillVal.isWalkStep : SpillVal → Bool
 
 def SpillVal.isWalk (v : SpillVal) : Bool :=
   v.isWalkStep || match v with
-    | .accCount | .accCountGe _ | .accRem _ | .accIxLen | .acc0 _ | .ixBound .. => true
+    | .accCount | .accCountGe _ | .accRem _ | .accIxLen | .acc0 _ | .ixBound ..
+    | .callerBox _ _ .hdrSafe => true
     | _ => false
 
 def SpillVal.isWalkIdxFree : SpillVal → Bool
   | .accCount | .accCountGe _ | .accRem _ | .accIxLen | .acc0 _ | .ixBound ..
+  | .callerBox ..
   | .accWalk false .atEnd | .accWalk false (.atEndIx _) | .accWalk false (.fixed _ _ _)
   | .accWalk false (.someAcc _) | .accWalk false .progId | .accWalk false (.ixSpan _) | .accWalk false (.accRead _)
   | .accWalkOff .atEnd _ | .accWalkOff (.atEndIx _) _ | .accWalkOff (.fixed _ _ _) _
@@ -168,6 +203,9 @@ def SpillVal.ModelsWalk (ws : SpillWalkSpec) (k : Nat) (sp frameLo : Int)
   | .accWalkStride aligned => ∃ hk : k < ws.accs.length,
       (ws.accs[k]'hk).isDup = false ∧
       w = if aligned then (ws.accs[k]'hk).stride else (ws.accs[k]'hk).dataLen + ABI.accStrideRoundAdd
+  | .callerBox cl n .hdrSafe =>
+      (SpillVal.callerBox cl n .hdrSafe).Models sp frameLo w ∧
+      ∀ j < n, ¬ IsWalkHeaderByte ws (w + UInt64.ofNat j)
   | _ => v.Models sp frameLo w
 
 namespace SpillSafeProofs
@@ -293,13 +331,19 @@ theorem modelsWalk_of_not_walkStep {ws : SpillWalkSpec} {k k' : Nat} {sp frameLo
   case acc0 v0 =>
     cases v0
     all_goals exact hMod
+  case callerBox _ _ z =>
+    cases z
+    all_goals exact hMod
   all_goals simp_all [SpillVal.isWalkStep, SpillVal.ModelsWalk]
 
 theorem modelsWalk_of_models {ws : SpillWalkSpec} {k : Nat} {sp frameLo : Int}
     {v : SpillVal} {w : UInt64} (hNo : v.isWalk = false)
     (hMod : v.Models sp frameLo w) : v.ModelsWalk ws k sp frameLo w := by
-  cases v
-  all_goals simp_all [SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.ModelsWalk]
+  cases v with
+  | callerBox cl n z =>
+    cases z
+    all_goals simp_all [SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.ModelsWalk]
+  | _ => simp_all [SpillVal.isWalk, SpillVal.isWalkStep, SpillVal.ModelsWalk]
 
 theorem accWalk_zero (accs : List SerializedAccSpec) :
     accPtr ACC_MEM_LO accs 0 = ACC_MEM_LO + 8 := by
@@ -363,6 +407,9 @@ theorem modelsWalk_k_indep {ws : SpillWalkSpec} {k1 k2 : Nat} {sp frameLo : Int}
     all_goals exact hMod
   case acc0 v0 =>
     cases v0
+    all_goals exact hMod
+  case callerBox _ _ z =>
+    cases z
     all_goals exact hMod
   all_goals try simp [SpillVal.isWalkIdxFree, SpillVal.isWalk, SpillVal.isWalkStep] at hFree
   all_goals exact hMod
@@ -606,29 +653,6 @@ theorem spillRange_modelsWalk {ws : SpillWalkSpec} {k : Nat} (sp frameLo : Int)
                  exact spillRange_models sp frameLo _ w model)
   all_goals simp only [spillRange]
   all_goals omega
-
-/-- Account-walk header metadata bytes: `accCount`, each account's `dupByte`,
-    each non-dup account's `dataLen`, and `ixLen`. -/
-def IsWalkHeaderByte (ws : SpillWalkSpec) (a : UInt64) : Prop :=
-  (ACC_MEM_LO.toNat ≤ a.toNat ∧ a.toNat < ACC_MEM_LO.toNat + 8) ∨
-  (∃ i, ∃ hi : i < ws.accs.length,
-    a.toNat = (accPtr ACC_MEM_LO ws.accs i).toNat ∨
-    ((ws.accs[i]'hi).isDup = false ∧
-      (accPtr ACC_MEM_LO ws.accs i).toNat + 80 ≤ a.toNat ∧
-      a.toNat < (accPtr ACC_MEM_LO ws.accs i).toNat + 88)) ∨
-  ((accPtr ACC_MEM_LO ws.accs ws.accs.length).toNat ≤ a.toNat ∧
-    a.toNat < (accPtr ACC_MEM_LO ws.accs ws.accs.length).toNat + 8)
-
-theorem IsWalkHeaderByte.ge_accLo {ws : SpillWalkSpec} {a : UInt64}
-    (h : IsWalkHeaderByte ws a) : ACC_MEM_LO.toNat ≤ a.toNat := by
-  rcases h with ⟨hLo, _⟩ | ⟨i, hi, hEq | ⟨_, hLo, _⟩⟩ | ⟨hLo, _⟩
-  · exact hLo
-  · have := ws.valid.accPtr_toNat (Nat.le_of_lt hi)
-    omega
-  · have := ws.valid.accPtr_toNat (Nat.le_of_lt hi)
-    omega
-  · have := ws.valid.accPtr_toNat (Nat.le_refl ws.accs.length)
-    omega
 
 private theorem accOffsetNat_lt_step {accs : List SerializedAccSpec} {i j : Nat}
     (hij : i < j) (hj : j ≤ accs.length) :

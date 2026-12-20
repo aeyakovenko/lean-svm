@@ -257,3 +257,6 @@ check_walk_neg cleanHeaderSyscallShapeEntrypoint cleanpres_dup:200 cleanpres_bad
 check_walk callerBoxSlotsShapeEntrypoint nocursor multiacc_ok
 check_walk_neg callerBoxSlotsShapeEntrypoint multiacc_dup2:200 \
   multiacc_badowner0:201 multiacc_badmagic0:203 multiacc_badowner2:201 multiacc_badmagic2:203
+check_walk dataWriteHelperWalkShapeEntrypoint nocursor multiacc_ok
+check_walk_neg dataWriteHelperWalkShapeEntrypoint multiacc_dup2:200 \
+  multiacc_badowner2:201 multiacc_badmagic2:203

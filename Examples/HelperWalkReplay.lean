@@ -483,4 +483,37 @@ def callerBoxSlotsShapeEntrypoint (input : Ptr) : SolanaM Unit := do
   storeU64 box2 8 acc2
   validateBoxedPairHelper box2 progId 0x4C525647
 
+/-- Non-inlined 32-byte data-write helper (`LeanSVM.pubkeyCopy` shape), invoked across
+    caller stack buffers, `acc0` non-header `inputPtr` offsets, and `accWalkOff` body offsets. -/
+@[noinline] def copyPubkeyHelper (dst src : Ptr) : SolanaM Unit := do
+  let w0 ← loadU64 src 0
+  storeU64 dst 0 w0
+  let w1 ← loadU64 src 8
+  storeU64 dst 8 w1
+  let w2 ← loadU64 src 16
+  storeU64 dst 16 w2
+  let w3 ← loadU64 src 24
+  storeU64 dst 24 w3
+
+/-- Exercises `SpillCertSynth.outer` 2-phase un-latching and kernel-proved `BoxZone.hdrSafe`
+    on `callerBox` across `stackPtr`, `inputPtr`, and `accWalkOff` BEFORE a late `skipOneStep`. -/
+def dataWriteHelperWalkShapeEntrypoint (input : Ptr) : SolanaM Unit := do
+  let (n, acc0, ix, progId) ← Input.parseIxOnly input
+  let _ ← skipAccountsStepLoop acc0 n
+  SolanaM.require (n >= 3 && ix.len >= 32) Err.invalidInstructionData
+  let acc1 ← skipOneStep acc0
+  let dup0 ← loadU8 acc0 0
+  SolanaM.require (dup0 == 255) 200
+  let dup1 ← loadU8 acc1 0
+  SolanaM.require (dup1 == 255) 200
+  let tmp ← stackAlloc 32
+  copyPubkeyHelper tmp progId
+  copyPubkeyHelper (input + 104) tmp
+  copyPubkeyHelper (acc1 + 96) (input + 104)
+  let copiedOk ← pubkeyEqHelper (acc1 + 96) progId
+  SolanaM.require copiedOk 205
+  let acc2 ← skipOneStep acc1
+  postClockNonDupHelper acc1 progId 0x4C525647
+  postClockNonDupHelper acc2 progId 0x4C525647
+
 end Examples.HelperWalkReplay

@@ -61,9 +61,28 @@ inductive Acc0Val where
   | fixedDataLen (idx minLen : Nat) | fixedDataBound (idx : Nat)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 
+inductive BoxZone where
+  | any | hdrSafe | belowAcc
+  deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
+
+def BoxZone.le : BoxZone → BoxZone → Bool
+  | .belowAcc, _ => true
+  | .hdrSafe, .hdrSafe | .hdrSafe, .any => true
+  | .any, .any => true
+  | _, _ => false
+
+def BoxZone.join : BoxZone → BoxZone → BoxZone
+  | .belowAcc, .belowAcc => .belowAcc
+  | .any, _ | _, .any => .any
+  | _, _ => .hdrSafe
+
+def BoxZone.preservesHdr : BoxZone → Bool
+  | .any => false
+  | .hdrSafe | .belowAcc => true
+
 inductive SpillVal where
   | bot | unknown | const (v : UInt64) | inputPtr (lo hi : Int) | rodataPtr
-  | purePtrBox (bytes : Nat) | callerBox (clean : Bool) (bytes : Nat) (belowAcc : Bool := false)
+  | purePtrBox (bytes : Nat) | callerBox (clean : Bool) (bytes : Nat) (zone : BoxZone := .any)
   | range (lo hi : Int) | bits (lo hi : Int) (mask value : UInt64)
   | accOffset (ks : Array Nat) (lo hi : Int) | header (k : Nat) (length : Bool) (lo hi : Int)
   | accCursor (k : Nat) | accLength (k : Nat) | numAccs (lo hi : Nat) | numAccsSub (k : Nat) (lo hi : Int)
@@ -109,7 +128,7 @@ def SpillVal.join (a b : SpillVal) (widen : Bool := false) : SpillVal :=
       else .purePtrBox (min (spillCapacity a) (spillCapacity b))
     | .purePtrBox _, .stackPtr .. | .stackPtr .., .purePtrBox _ | .purePtrBox _, .purePtrBox _ =>
       .purePtrBox (min (spillCapacity a) (spillCapacity b))
-    | .callerBox c1 m b1, .callerBox c2 n b2 => .callerBox (c1 && c2) (min m n) (b1 && b2)
+    | .callerBox c1 m b1, .callerBox c2 n b2 => .callerBox (c1 && c2) (min m n) (b1.join b2)
     | .const _, .const _ | .range .., .const _ | .const _, .range .. | .range .., .range .. =>
       let ((x, y), (l, h)) := (spillRange a, spillRange b)
       .range (if widen && l < x then 0 else min x l)
