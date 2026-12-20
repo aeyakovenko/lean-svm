@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslTrailAndMatcher
+import LeanSVM.Verify.Hygiene
 import LeanSVM.Compiler.Driver
 
 /-!

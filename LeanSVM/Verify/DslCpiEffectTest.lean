@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslCpiEffect
+import LeanSVM.Verify.DslLoop
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -740,6 +741,46 @@ theorem depTok22_commit_reuses_slots {c : Chain} {ms : List TxAccMeta} {sg : Lis
     (dep_safe depTok22Handler rfl rfl rfl rfl rfl rfl) (dep_bounded depTok22Handler rfl rfl)
     b idx hMem hNd hNeSD hTok hCleanSrc₁ hCleanSrc₂ hCleanDst₁ hCleanDst₂ time hHand hCaller hPriv
     hSpLo hSpHi hAbsent hLive₁ hLive₂ hLive hSrcLam hDstLam hOk
+
+/-! ### 6. Item #15: Read-Stage 8-Leg Loop Guard Inside `VerifiedCpiEffectHandler` (`withPreRead`) -/
+
+private def legTable : DslLoop.SlotTable DepositSlot :=
+  DslLoop.SlotTable.mk' .vault 16 16 8
+
+/-- 8-leg freshness walk composed directly inside `read : Query DepositSlot 8 ...` before `compute`
+    via `DslLoop.SlotTable.allSlotsPred` + `VerifiedCpiEffectHandler.withPreRead` (zero clock smuggling!). -/
+private def legFreshPred (i : Fin legTable.count) : Query DepositSlot (8 : UInt64).toNat Bool := do
+  let flag ← legTable.word i 0
+  return flag != 0
+
+private def legFreshGuard : Query DepositSlot (8 : UInt64).toNat Unit :=
+  legTable.allSlotsPred legFreshPred Err.invalidAccountData
+
+private def depSpecsWithLegs : List (DepositSlot × AccountSpec DepositSlot) :=
+  [(.vault, { writable := true, owner := .program, minSize := 144 }),
+   (.user,  { writable := true, owner := .program, minSize := 16 })]
+
+private def depTok22WithLegs :
+    VerifiedCpiEffectHandler DepositSlot 8 (UInt64 × UInt64 × UInt64) UInt64 :=
+  { depTok22Handler with specs := depSpecsWithLegs }
+
+private def depFreshHandler :
+    VerifiedCpiEffectHandler DepositSlot 8 (UInt64 × UInt64 × UInt64) UInt64 :=
+  depTok22WithLegs.withPreRead legFreshGuard
+
+theorem depFreshHandler_eval_requires_all_8_legs (x : Query.Inputs DepositSlot) (slot : UInt64)
+    (a : UInt64 × UInt64 × UInt64) (bVal : UInt64) (fs₁ fs₂ : Contract.Words)
+    (hOk : (depTok22WithLegs.withPreRead legFreshGuard).eval x slot = .ok (a, bVal, fs₁, fs₂)) :
+    legFreshGuard.eval x = .ok () ∧
+    ∀ i : Fin 8, byteArrayReadU64 (x.acct .vault).data (legTable.fieldOff i.val 0).toNat ≠ 0 := by
+  have hGuard : legFreshGuard.eval x = .ok () :=
+    ((VerifiedCpiEffectHandler.withPreRead_eval_ok_iff legFreshGuard depTok22WithLegs x slot a bVal fs₁ fs₂).mp hOk).1
+  refine ⟨hGuard, fun i => ?_⟩
+  have hAll := (DslLoop.SlotTable.allSlotsPred_eval_ok_iff (t := legTable)
+    (pred := legFreshPred) (err := Err.invalidAccountData)
+    (p := fun j => byteArrayReadU64 (x.acct .vault).data (legTable.fieldOff j.val 0).toNat != 0)
+    x (fun _ => rfl)).mp hGuard i
+  exact bne_iff_ne.mp hAll
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslCpiEffect."
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslCpiEffectTest."

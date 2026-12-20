@@ -1,7 +1,6 @@
 import LeanSVM.Verify.TypedTrail
 import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.CpiInvokeAuto
-import LeanSVM.Verify.Hygiene
 /-! Declarative DSL primitives (`lean-svm#128` #10/#11/#12): `dup_of` roles w/ alias-resilient frames,
 variable trailing account lists, and untrusted-matcher CPI-then-read w/ named `CounterpartySpec`. -/
 namespace LeanSVM.Verify.DslTrailAndMatcher

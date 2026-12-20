@@ -3,6 +3,16 @@ import LeanSVM.Svm.WitnessKit
 import LeanSVM.Verify.Query
 import LeanSVM.Verify.VerifiedHandler
 import LeanSVM.Verify.VerifiedCpiHandler
+import LeanSVM.Verify.DslArith
+import LeanSVM.Verify.DslEvent
+import LeanSVM.Verify.DslLoop
+import LeanSVM.Verify.DslMultiWrite
+import LeanSVM.Verify.DslBranch
+import LeanSVM.Verify.DslCpiEffect
+import LeanSVM.Verify.DslLifecycle
+import LeanSVM.Verify.DslGenericEntry
+import LeanSVM.Verify.DslLedger
+import LeanSVM.Verify.DslTrailAndMatcher
 
 /-!
 # LeanSVM.Svm.Decl
@@ -43,6 +53,48 @@ export LeanSVM.Verify.VerifiedHandler (AccountSpec VerifiedHandler VerifiedHandl
 export LeanSVM.Verify.VerifiedCpiHandler
   (VerifiedCpiHandler2 VerifiedCloseHandler guardContract ofExcept Exact
    SplAuthKind SplTransferCall splAfter)
+
+/-! ### Declarative DSL Kits (`DslArith`, `DslEvent`, `DslLoop`, `DslMultiWrite`, `DslBranch`,
+        `DslCpiEffect`, `DslLifecycle`, `DslGenericEntry`, `DslLedger`, `DslTrailAndMatcher`) -/
+
+export LeanSVM.Verify.DslArith
+  (BPS_DENOM checkedAdd checkedSub checkedMul checkedDiv mulDivFloor mulDivCeil
+   bpsFloor bpsCeil satSub requireLe requireLt requireEq requireNe requirePos
+   pubkeyEq4 pubkeyEq4_eq_beq pubkeyEq4_eq_true_iff requirePubkeyEq4)
+
+export LeanSVM.Verify.DslEvent
+  (DeclEvent UpdateEv VerifiedHandlerEv verifiedBody verifiedBody_eq
+   slot2 slot3 slot4 slot5)
+
+export LeanSVM.Verify.DslLoop (SlotTable verifiedLoop verifiedLoop_eq)
+
+export LeanSVM.Verify.DslMultiWrite
+  (UpdateN VerifiedHandlerN UpdateNEv VerifiedHandlerNEv
+   Update3 Update4 VerifiedHandler3 VerifiedHandler4 vec3 vec4)
+
+export LeanSVM.Verify.DslBranch
+  (BranchUpdateN BranchHandlerN BranchUpdateNEv BranchHandlerNEv
+   BranchHandler1 BranchHandler2 BranchHandler3 BranchHandler4
+   condWrites whenWrites appendWrites condEvent condDeclEvent condScalar vec1 vec2)
+
+export LeanSVM.Verify.DslCpiEffect
+  (TOKEN2022_ATA_SIZE requirePubkeyEq requireTokenAccount2022 requireSafeCollateralMint
+   CalleePostSpec CpiEffect VerifiedCpiEffectHandler)
+
+export LeanSVM.Verify.DslLifecycle
+  (MAX_REALLOC_INCREASE VerifiedCreateHandler VerifiedReallocHandler)
+
+export LeanSVM.Verify.DslGenericEntry (parsePrefixFlat withPrefixFlat)
+
+export LeanSVM.Verify.DslLedger (KeyedLedger LedgerSpec SvmLedgerSpec vaultSplBalance)
+
+export LeanSVM.Verify.DslLedger.MultiOpLedger
+  (SvmOpVc VaultPdaGuarded AllProgOwned ChainLedgerInv SvmContribProtected)
+
+export LeanSVM.Verify.DslTrailAndMatcher
+  (DupRole withPrefixWithDup parsePrefixWithDup
+   TrailCursor TrailCheck TrailPred trailAllFreshWord trailFindByKeyPtr
+   CounterpartySpec MatcherAssumption MatcherQuote MatcherCpiRead)
 
 /-- Declarative `Query.Inputs` over the canonical `n`-account transaction prefix. -/
 def prefixInputs {n : Nat} (c : LeanSVM.Verify.Chain) (metas : List LeanSVM.Verify.TxAccMeta)

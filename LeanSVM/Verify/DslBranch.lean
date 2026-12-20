@@ -589,15 +589,357 @@ theorem contractN3_rfl (k₁ k₂ k₃ : Pubkey) (f₁ f₂ f₃ : Contract.Word
     contractN 3 (vec3 k₁ k₂ k₃) (vec3 f₁ f₂ f₃) =
       .seq (.seq (.seq (.require true) (.words k₁ f₁)) (.words k₂ f₂)) (.words k₃ f₃) := rfl
 
-/-- Flatten a `BranchHandlerN` / `BranchUpdateN` / `condWrites` application into straight-line
-    zero-allocation `SolanaM`, anchored to the spec by kernel `Eq.refl` via `DslEvent.verifiedBody`. -/
+/-! ### 5. Optional `DeclEvent` Branching Updates (`BranchUpdateNEv`, `BranchHandlerNEv`) -/
+
+/-- Branch-selected optional `DeclEvent` (default silent = 0 CU, 0 `log64` syscalls). -/
+@[inline] def condDeclEvent (c : Bool) (t f : DslEvent.DeclEvent) : DslEvent.DeclEvent :=
+  if c then t else f
+
+/-- Branching `k`-target update with optional per-branch `DeclEvent` (default silent = 0 CU). -/
+structure BranchUpdateNEv (k : Nat) (ι : Type) (len : UInt64) (α β₁ β₂ : Type) where
+  targets      : Fin k → ι
+  read         : Query ι len.toNat α
+  cond         : α → UInt64 → Bool
+  computeTrue  : α → UInt64 → Scalar β₁
+  computeFalse : α → UInt64 → Scalar β₂
+  fieldsTrue   : Fin k → α → UInt64 → β₁ → LeanSVM.Writes
+  fieldsFalse  : Fin k → α → UInt64 → β₂ → LeanSVM.Writes
+  eventTrue    : α → UInt64 → β₁ → DslEvent.DeclEvent := fun _ _ _ => DslEvent.DeclEvent.silent
+  eventFalse   : α → UInt64 → β₂ → DslEvent.DeclEvent := fun _ _ _ => DslEvent.DeclEvent.silent
+
+namespace BranchUpdateNEv
+open LeanSVM.Verify.DslEvent
+variable {k : Nat} {ι α β₁ β₂ : Type} {len : UInt64} (u : BranchUpdateNEv k ι len α β₁ β₂)
+
+@[inline] def run (clock : SolanaM UInt64) (p : Cursor ι) : SolanaM Unit := do
+  SolanaM.require (p.ix.len >= len) Err.invalidInstructionData
+  let a ← u.read.run p
+  let slot ← clock
+  if u.cond a slot then
+    let b₁ ← (u.computeTrue a slot).run
+    emitTargets k u.targets (fun i => u.fieldsTrue i a slot b₁) p (u.eventTrue a slot b₁).emit
+  else
+    let b₂ ← (u.computeFalse a slot).run
+    emitTargets k u.targets (fun i => u.fieldsFalse i a slot b₂) p (u.eventFalse a slot b₂).emit
+
+def eval (x : Inputs ι) (slot : UInt64) : Except UInt64 ((Fin k → Contract.Words) × DeclEvent) := do
+  if x.ix.size < len.toNat then throw Err.invalidInstructionData
+  let a ← u.read.eval x
+  if u.cond a slot then
+    let b₁ ← (u.computeTrue a slot).eval
+    return (fun i => (u.fieldsTrue i a slot b₁).words, u.eventTrue a slot b₁)
+  else
+    let b₂ ← (u.computeFalse a slot).eval
+    return (fun i => (u.fieldsFalse i a slot b₂).words, u.eventFalse a slot b₂)
+
+def evalWords (x : Inputs ι) (slot : UInt64) : Except UInt64 (Fin k → Contract.Words) :=
+  match u.eval x slot with
+  | .error e => .error e
+  | .ok (fs, _) => .ok fs
+
+def Bounded : Prop := ∀ x : Inputs ι, len.toNat ≤ x.ix.size → u.read.bounded x
+
+def Safe : Prop :=
+  ∀ x slot fs ev, u.eval x slot = .ok (fs, ev) →
+    (∀ i j : Fin k, i ≠ j → x.key (u.targets i) ≠ x.key (u.targets j)) ∧
+    ∀ i : Fin k, x.writable (u.targets i) = true ∧ (x.acct (u.targets i)).owner = x.pid ∧
+      Contract.Fits (x.acct (u.targets i)).data.size (fs i)
+
+def model (x : Inputs ι) (slot : UInt64) : Contract :=
+  UpdateN.contract (fun i => x.key (u.targets i)) (u.evalWords x slot)
+
+def Performs (out : SvmStep Unit) (w : SvmState) (ps : Fin k → Ptr) :
+    Except UInt64 ((Fin k → Contract.Words) × DeclEvent) → Prop
+  | .error e => ∃ t, out = .err e t
+  | .ok (fs, ev) => out = wordStoresN k ps fs ev.emit w
+
+theorem eval_ok_iff (x : Inputs ι) (slot : UInt64) (fs : Fin k → Contract.Words) (ev : DeclEvent) :
+    u.eval x slot = .ok (fs, ev) ↔
+      len.toNat ≤ x.ix.size ∧
+      ∃ a, u.read.eval x = .ok a ∧
+        ((u.cond a slot = true ∧ ∃ b₁, (u.computeTrue a slot).eval = .ok b₁ ∧
+            (fun i => (u.fieldsTrue i a slot b₁).words) = fs ∧ u.eventTrue a slot b₁ = ev) ∨
+         (u.cond a slot = false ∧ ∃ b₂, (u.computeFalse a slot).eval = .ok b₂ ∧
+            (fun i => (u.fieldsFalse i a slot b₂).words) = fs ∧ u.eventFalse a slot b₂ = ev)) := by
+  unfold eval
+  by_cases h : x.ix.size < len.toNat
+  · simp [h, Nat.not_le.mpr h, throw, throwThe, MonadExceptOf.throw, Bind.bind, Except.bind]
+  · have hGe : len.toNat ≤ x.ix.size := Nat.le_of_not_lt h
+    simp only [h, ↓reduceIte, hGe, true_and, succeeds_bind]
+    constructor
+    · rintro ⟨a, ha, hRest⟩
+      refine ⟨a, ha, ?_⟩
+      cases hc : u.cond a slot with
+      | true =>
+        rw [hc] at hRest
+        simp only [↓reduceIte, succeeds_bind, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hRest
+        exact Or.inl ⟨rfl, hRest⟩
+      | false =>
+        rw [hc] at hRest
+        simp only [Bool.false_eq_true, ↓reduceIte, succeeds_bind, Pure.pure, Except.pure,
+          Except.ok.injEq, Prod.mk.injEq] at hRest
+        exact Or.inr ⟨rfl, hRest⟩
+    · rintro ⟨a, ha, hBr⟩
+      refine ⟨a, ha, ?_⟩
+      rcases hBr with ⟨hc, hT⟩ | ⟨hc, hF⟩
+      · rw [hc]
+        simp only [↓reduceIte, succeeds_bind, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq]
+        exact hT
+      · rw [hc]
+        simp only [Bool.false_eq_true, ↓reduceIte, succeeds_bind, Pure.pure, Except.pure,
+          Except.ok.injEq, Prod.mk.injEq]
+        exact hF
+
+theorem performs (bound : u.Bounded) {x : Inputs ι} {p : Cursor ι} {s w : SvmState}
+    {clock : SolanaM UInt64} {slot : UInt64} (packet : p.ix.len.toNat = x.ix.size)
+    (reads : len.toNat ≤ x.ix.size → Decodes len.toNat x p s) (time : clock s = .ok slot w) :
+    Performs (u.run clock p s) w (fun i => AccountView.dataPtr (p.slot (u.targets i))) (u.eval x slot) := by
+  have enough : decide (p.ix.len ≥ len) = true ↔ len.toNat ≤ x.ix.size := by
+    rw [decide_eq_true_eq, ge_iff_le, UInt64.le_iff_toNat_le, packet]
+  unfold run eval
+  by_cases h : len.toNat ≤ x.ix.size
+  · simp only [SolanaM.require, enough.mpr h, Nat.not_lt.mpr h, ↓reduceIte, Bind.bind, SolanaM.bind,
+      Pure.pure, SolanaM.pure, u.read.valid (reads h) (bound x h), Except.bind, result]
+    cases hq : u.read.eval x with
+    | error => exact ⟨s, rfl⟩
+    | ok a =>
+      simp only [time]
+      cases hc : u.cond a slot with
+      | true =>
+        simp only [↓reduceIte, SolanaM.bind, Scalar.valid, Except.pure, result]
+        cases hb : (u.computeTrue a slot).eval with
+        | error => exact ⟨w, rfl⟩
+        | ok b₁ => exact congrFun (emitTargets_valid k u.targets (fun i => u.fieldsTrue i a slot b₁) p
+            (u.eventTrue a slot b₁).emit) w
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, SolanaM.bind, Scalar.valid, Except.pure, result]
+        cases hb : (u.computeFalse a slot).eval with
+        | error => exact ⟨w, rfl⟩
+        | ok b₂ => exact congrFun (emitTargets_valid k u.targets (fun i => u.fieldsFalse i a slot b₂) p
+            (u.eventFalse a slot b₂).emit) w
+  · simp only [SolanaM.require, mt enough.mp h, Nat.lt_of_not_ge h, ↓reduceIte]
+    exact ⟨s, rfl⟩
+
+def WrittenEv (x : Inputs ι) (slot : UInt64) (ps : Fin k → Ptr) (w t : SvmState) : Prop :=
+  match u.eval x slot with
+  | .error _ => False
+  | .ok (fs, ev) => t.mem = (writeWordsN k ps fs w).mem ∧ t.logs = ev.applyLogs w.logs
+
+open Contract in
+theorem verifySlots {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+    (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ j, b.nonDup (index j) = true) (sp slot : UInt64)
+    {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w)
+    (route : prog { b.sPre with stackSp := sp } =
+      u.run clock (slotCursor b index) { b.sPre with stackSp := sp }) :
+    let idx := fun i => index (u.targets i)
+    let x := inputs c ms sg ix pid index
+    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
+      prog (dirtyData b (slotsListN k idx)) (u.WrittenEv x slot (fun i => b.dataPtr (idx i)) w) := by
+  let idx := fun i => index (u.targets i)
+  let x := inputs c ms sg ix pid index
+  let st := { b.sPre with stackSp := sp }
+  have hRes : Performs (prog st) w (fun i => b.dataPtr (idx i)) (u.eval x slot) :=
+    route ▸ u.performs bound (p := slotCursor b index) (x := x) b.ixSlice_len_toNat
+      (decodeSlots b index full (MemStackOr.refl _ _)) time.run
+  dsimp only [model, evalWords]
+  cases eq : u.eval (inputs c ms sg ix pid index) slot with
+  | error e =>
+    rw [show u.eval x slot = _ from eq] at hRes
+    obtain ⟨t, err⟩ := hRes
+    have dis : ¬ (UpdateN.contract (fun i => b.key (idx i)) (.error e)).Enabled
+        (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty := by simp [UpdateN.contract, Enabled]
+    exact ⟨err ▸ .err dis, fun h => False.elim (dis h)⟩
+  | ok pair =>
+    rcases pair with ⟨fs, ev⟩
+    rw [show u.eval x slot = _ from eq] at hRes
+    obtain ⟨hDist, hOk⟩ := safe x slot fs ev eq
+    let cont := wordStoresN k (fun i => b.dataPtr (idx i)) fs ev.emit
+    have runAll := fwd_bind (f := fun _ => cont) time
+      (run_storesN k idx fs (fun i => full (u.targets i)) (fun i => (hOk i).2.2) (ev.fwd_emit _))
+    have exec : TxExecState (dirtyData b (slotsListN k idx)) prog st () _ :=
+      { runAll.weaken fun _ hx => hx.elim False.elim id with
+        run := hRes.trans ((CheckedDispatch.bind_ok (f := fun _ => cont) time.run).symm.trans runAll.run) }
+    have bytes := encode_wordsN (s := ⟨pid, ms, sg⟩) (b := b)
+      (fun i => full (u.targets i)) hDist (fun i => (hOk i).2.2) time.mem rfl
+    have en : (UpdateN.contract (fun i => b.key (idx i)) (.ok fs)).Enabled
+        (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
+      contractNGo_enabled k _ fs (.require true) rfl (fun _ => rfl) hDist hOk
+    have hLogs : (ev.nextState (writeWordsN k (fun i => b.dataPtr (idx i)) fs w)).logs = ev.applyLogs w.logs := by
+      simp [DeclEvent.nextState, writeWordsN_logs_eq]
+    have hWrit : u.WrittenEv x slot (fun i => b.dataPtr (idx i)) w
+        (ev.nextState (writeWordsN k (fun i => b.dataPtr (idx i)) fs w)) := by
+      unfold WrittenEv
+      rw [show u.eval x slot = .ok (fs, ev) from eq]
+      exact ⟨rfl, hLogs⟩
+    exact ⟨exec.run ▸ .ok en bytes, fun _ => ⟨(), _, exec, hWrit⟩⟩
+
+end BranchUpdateNEv
+
+/-- Declarative branching `k`-target handler with optional per-branch `DeclEvent` (default silent = 0 CU). -/
+structure BranchHandlerNEv (k : Nat) (ι : Type) (len : UInt64) (α β₁ β₂ : Type) where
+  targets      : Fin k → ι
+  specs        : List (ι × AccountSpec ι)
+  distinct     : List (ι × ι) := []
+  errAlias     : UInt64 := Err.invalidAccountData
+  read         : Query ι len.toNat α
+  cond         : α → UInt64 → Bool
+  computeTrue  : α → UInt64 → Scalar β₁
+  computeFalse : α → UInt64 → Scalar β₂
+  fieldsTrue   : Fin k → α → UInt64 → β₁ → LeanSVM.Writes
+  fieldsFalse  : Fin k → α → UInt64 → β₂ → LeanSVM.Writes
+  eventTrue    : α → UInt64 → β₁ → DslEvent.DeclEvent := fun _ _ _ => DslEvent.DeclEvent.silent
+  eventFalse   : α → UInt64 → β₂ → DslEvent.DeclEvent := fun _ _ _ => DslEvent.DeclEvent.silent
+
+namespace BranchHandlerNEv
+open LeanSVM.Verify.DslEvent
+variable {k : Nat} {ι α β₁ β₂ : Type} {len : UInt64} (h : BranchHandlerNEv k ι len α β₁ β₂)
+
+@[inline] def toUpdateEv : BranchUpdateNEv k ι len α β₁ β₂ :=
+  ⟨h.targets, guardedRead h.specs h.errAlias h.distinct h.read, h.cond,
+    h.computeTrue, h.computeFalse, h.fieldsTrue, h.fieldsFalse, h.eventTrue, h.eventFalse⟩
+@[inline] def run (clock : SolanaM UInt64) (p : Cursor ι) : SolanaM Unit := h.toUpdateEv.run clock p
+def model (x : Inputs ι) (slot : UInt64) : Contract := h.toUpdateEv.model x slot
+@[inline] def entry {n : Nat} (h : BranchHandlerNEv k (Fin n) len α β₁ β₂)
+    (clock : SolanaM UInt64) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit := do
+  let cur ← parsePrefixStrict n input dupErr
+  h.run clock cur
+
+theorem bounded (hWf : ∀ p ∈ h.specs, p.2.WellFormed)
+    (hRead : ∀ x, len.toNat ≤ x.ix.size → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → h.read.bounded x) : h.toUpdateEv.Bounded :=
+  guardedRead_bounded h.specs h.errAlias h.distinct h.read hWf hRead
+
+theorem safe {tSpecs : Fin k → AccountSpec ι}
+    (hDist : ∀ i j : Fin k, i ≠ j →
+      (h.targets i, h.targets j) ∈ h.distinct ∨ (h.targets j, h.targets i) ∈ h.distinct)
+    (hMem : ∀ i : Fin k, (h.targets i, tSpecs i) ∈ h.specs)
+    (hWr : ∀ i : Fin k, (tSpecs i).writable = true) (hOwn : ∀ i : Fin k, (tSpecs i).owner = .program)
+    (hFieldsT : ∀ x a slot b₁, len.toNat ≤ x.ix.size → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → h.read.eval x = .ok a → h.cond a slot = true →
+      (h.computeTrue a slot).eval = .ok b₁ →
+      ∀ i : Fin k, Contract.Fits (tSpecs i).minSize.toNat (h.fieldsTrue i a slot b₁).words)
+    (hFieldsF : ∀ x a slot b₂, len.toNat ≤ x.ix.size → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → h.read.eval x = .ok a → h.cond a slot = false →
+      (h.computeFalse a slot).eval = .ok b₂ →
+      ∀ i : Fin k, Contract.Fits (tSpecs i).minSize.toNat (h.fieldsFalse i a slot b₂).words) :
+    h.toUpdateEv.Safe := by
+  intro x slot fs ev hOk
+  obtain ⟨hIx, a, hFull, hBr⟩ := (h.toUpdateEv.eval_ok_iff x slot fs ev).mp hOk
+  obtain ⟨hSatAll, hDistAll, hReadOk⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hFull
+  refine ⟨fun i j hij => (hDist i j hij).elim (hDistAll _) fun hm => (hDistAll _ hm).symm, fun i => ?_⟩
+  have hSat := hSatAll (h.targets i, tSpecs i) (hMem i)
+  have hOwnEq : (x.acct (h.targets i)).owner = x.pid := by simpa [hOwn i] using hSat.owner
+  rcases hBr with ⟨hc, b₁, hComp, rfl, rfl⟩ | ⟨hc, b₂, hComp, rfl, rfl⟩
+  · exact ⟨hSat.writable (hWr i), hOwnEq, hSat.fitsWords (hFieldsT x a slot b₁ hIx hSatAll hDistAll hReadOk hc hComp i)⟩
+  · exact ⟨hSat.writable (hWr i), hOwnEq, hSat.fitsWords (hFieldsF x a slot b₂ hIx hSatAll hDistAll hReadOk hc hComp i)⟩
+
+def PostSpec (x : Inputs ι) (slot : UInt64) (w post : SvmState) (ps : Fin k → Ptr) : Prop :=
+  len.toNat ≤ x.ix.size ∧ (∀ q ∈ h.specs, q.2.Sat x q.1) ∧ (∀ q ∈ h.distinct, x.key q.1 ≠ x.key q.2) ∧
+  match h.read.eval x with
+  | .error _ => False
+  | .ok a =>
+    if h.cond a slot then
+      match (h.computeTrue a slot).eval with
+      | .error _ => False
+      | .ok b₁ =>
+        post.mem = (writeWordsN k ps (fun i => (h.fieldsTrue i a slot b₁).words) w).mem ∧
+        post.logs = (h.eventTrue a slot b₁).applyLogs w.logs
+    else
+      match (h.computeFalse a slot).eval with
+      | .error _ => False
+      | .ok b₂ =>
+        post.mem = (writeWordsN k ps (fun i => (h.fieldsFalse i a slot b₂).words) w).mem ∧
+        post.logs = (h.eventFalse a slot b₂).applyLogs w.logs
+
+theorem backward_ok (bound : h.toUpdateEv.Bounded) {x : Inputs ι} {cur : Cursor ι} {s w post : SvmState}
+    {clock : SolanaM UInt64} {slot : UInt64} (packet : cur.ix.len.toNat = x.ix.size)
+    (reads : len.toNat ≤ x.ix.size → Decodes len.toNat x cur s) (time : clock s = .ok slot w)
+    (hOk : h.run clock cur s = .ok () post) :
+    h.PostSpec x slot w post (fun i => AccountView.dataPtr (cur.slot (h.targets i))) := by
+  have hPerf := h.toUpdateEv.performs bound packet reads time
+  cases hEv : h.toUpdateEv.eval x slot with
+  | error _ =>
+    rw [hEv] at hPerf
+    obtain ⟨_, hErr⟩ := hPerf
+    rw [show h.toUpdateEv.run clock cur s = .ok () post from hOk] at hErr
+    cases hErr
+  | ok pair =>
+    rcases pair with ⟨fs, ev⟩
+    rw [hEv] at hPerf
+    obtain ⟨hIx, a, hFull, hBr⟩ := (h.toUpdateEv.eval_ok_iff x slot fs ev).mp hEv
+    obtain ⟨hSat, hDist, hRead⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hFull
+    rw [show h.toUpdateEv.run clock cur s = .ok () post from hOk] at hPerf
+    have ⟨hMem, hLogs⟩ := DeclEvent.emit_ok_mem_logs (wordStoresN_ok_tail hPerf.symm)
+    rw [writeWordsN_logs_eq] at hLogs
+    refine ⟨hIx, hSat, hDist, ?_⟩
+    simp only [hRead]
+    rcases hBr with ⟨hc, b₁, hComp, hFs, hEvent⟩ | ⟨hc, b₂, hComp, hFs, hEvent⟩
+    · dsimp only [toUpdateEv] at hc hComp hFs hEvent
+      simp only [hc, ↓reduceIte, hComp]
+      exact ⟨hFs ▸ hMem, hEvent ▸ hLogs⟩
+    · dsimp only [toUpdateEv] at hc hComp hFs hEvent
+      simp only [hc, Bool.false_eq_true, ↓reduceIte, hComp]
+      exact ⟨hFs ▸ hMem, hEvent ▸ hLogs⟩
+
+theorem backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {pid : Pubkey} {n : Nat} (h : BranchHandlerNEv k (Fin n) len α β₁ β₂) (bound : h.toUpdateEv.Bounded)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (hCpi : VerifyCpiHandler) (sp dupErr : UInt64)
+    (hLen : n ≤ ms.length) (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true)
+    {clock : SolanaM UInt64} {slot : UInt64} {w post : SvmState}
+    (time : clock { b.sPreCpi hCpi with stackSp := sp } = .ok slot w)
+    (hOk : h.entry clock dupErr ACC_MEM_LO { b.sPreCpi hCpi with stackSp := sp } = .ok () post) :
+    h.PostSpec (inputs c ms sg ix pid (prefixIndex n hLen)) slot w post
+      (fun i => b.dataPtr (prefixIndex n hLen (h.targets i)).val) := by
+  unfold entry at hOk
+  rw [bind_ok (parsePrefixStrict_valid_mem (s := { b.sPreCpi hCpi with stackSp := sp })
+    n dupErr b hLen hNd rfl)] at hOk
+  change h.PostSpec (inputs c ms sg ix pid (prefixIndex n hLen)) slot w post
+    (fun i => AccountView.dataPtr ((slotCursor b (prefixIndex n hLen)).slot (h.targets i)))
+  exact h.backward_ok bound b.ixSlice_len_toNat
+    (fun hIx => decodeSlots b (prefixIndex n hLen) hNd (memStackOr_sPreCpi b hCpi sp) hIx) time hOk
+
+theorem verify_prefix {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {pid : Pubkey} {n : Nat} (h : BranchHandlerNEv k (Fin n) len α β₁ β₂) (safe : h.toUpdateEv.Safe)
+    (bound : h.toUpdateEv.Bounded) (S : StrictInput.Prefix n c ms sg ix pid) (dupErr sp slot : UInt64)
+    (hLen : n ≤ ms.length) {clock : SolanaM UInt64} {w : SvmState}
+    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } slot w) :
+    let idx := prefixIndex n hLen
+    let tIdx := fun i => idx (h.targets i)
+    Verified (h.model (inputs c ms sg ix pid idx) slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c
+      { S.slots.sPre with stackSp := sp } (h.entry clock dupErr ACC_MEM_LO)
+      (dirtyData S.slots (slotsListN k tIdx))
+      (h.toUpdateEv.WrittenEv (inputs c ms sg ix pid idx) slot (fun i => S.slots.dataPtr (tIdx i)) w) :=
+  h.toUpdateEv.verifySlots safe bound S.slots (prefixIndex n hLen) (fun j => S.full _ j.isLt) sp slot time (by
+    dsimp only [entry, run]
+    rw [bind_ok (parsePrefixStrict_valid_mem (s := { S.slots.sPre with stackSp := sp })
+      n dupErr S.slots hLen (fun j => S.full _ j.isLt) rfl)])
+
+@[inline] def mk2 {ι α β₁ β₂ : Type} {len : UInt64} (t₁ t₂ : ι)
+    (specs : List (ι × AccountSpec ι)) (distinct : List (ι × ι)) (read : Query ι len.toNat α)
+    (cond : α → UInt64 → Bool) (cT : α → UInt64 → Scalar β₁) (cF : α → UInt64 → Scalar β₂)
+    (fT₁ fT₂ : α → UInt64 → β₁ → LeanSVM.Writes) (fF₁ fF₂ : α → UInt64 → β₂ → LeanSVM.Writes)
+    (eT : α → UInt64 → β₁ → DeclEvent := fun _ _ _ => DeclEvent.silent)
+    (eF : α → UInt64 → β₂ → DeclEvent := fun _ _ _ => DeclEvent.silent)
+    (errAlias : UInt64 := Err.invalidAccountData) : BranchHandlerNEv 2 ι len α β₁ β₂ :=
+  ⟨vec2 t₁ t₂, specs, distinct, errAlias, read, cond, cT, cF, vec2 fT₁ fT₂, vec2 fF₁ fF₂, eT, eF⟩
+
+end BranchHandlerNEv
+
+/-- Flatten a `BranchHandlerN` / `BranchHandlerNEv` / `BranchUpdateN` / `condWrites` application into
+    straight-line zero-allocation `SolanaM`, anchored to the spec by kernel `Eq.refl`. -/
 macro "unroll_branch " "[" ds:ident,* "]" t:term : term =>
   `(unroll_handler [LeanSVM.Verify.DslBranch.BranchHandlerN.run,
     LeanSVM.Verify.DslBranch.BranchHandlerN.toUpdate,
     LeanSVM.Verify.DslBranch.BranchUpdateN.run,
+    LeanSVM.Verify.DslBranch.BranchHandlerNEv.run,
+    LeanSVM.Verify.DslBranch.BranchHandlerNEv.toUpdateEv,
+    LeanSVM.Verify.DslBranch.BranchUpdateNEv.run,
+    LeanSVM.Verify.DslBranch.BranchHandlerNEv.mk2,
     LeanSVM.Verify.DslBranch.condWrites, LeanSVM.Verify.DslBranch.whenWrites,
     LeanSVM.Verify.DslBranch.appendWrites, LeanSVM.Verify.DslBranch.condEvent,
-    LeanSVM.Verify.DslBranch.condScalar,
+    LeanSVM.Verify.DslBranch.condDeclEvent, LeanSVM.Verify.DslBranch.condScalar,
     LeanSVM.Verify.DslBranch.vec1, LeanSVM.Verify.DslBranch.vec2,
     LeanSVM.Verify.DslBranch.BranchHandlerN.mk1, LeanSVM.Verify.DslBranch.BranchHandlerN.mk2,
     LeanSVM.Verify.DslBranch.BranchHandlerN.mk3, LeanSVM.Verify.DslBranch.BranchHandlerN.mk4,

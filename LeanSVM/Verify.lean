@@ -148,3 +148,13 @@ import LeanSVM.Verify.HandlerCpiWriteback
 import LeanSVM.Verify.HandlerCpiForwarded
 import LeanSVM.Verify.VerifiedHandler
 import LeanSVM.Verify.VerifiedCpiHandler
+import LeanSVM.Verify.DslArith
+import LeanSVM.Verify.DslEvent
+import LeanSVM.Verify.DslLoop
+import LeanSVM.Verify.DslMultiWrite
+import LeanSVM.Verify.DslBranch
+import LeanSVM.Verify.DslCpiEffect
+import LeanSVM.Verify.DslLifecycle
+import LeanSVM.Verify.DslGenericEntry
+import LeanSVM.Verify.DslLedger
+import LeanSVM.Verify.DslTrailAndMatcher

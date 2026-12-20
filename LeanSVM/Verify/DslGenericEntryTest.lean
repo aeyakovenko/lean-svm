@@ -483,6 +483,132 @@ theorem settle4Entry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg : 
   rw [settle4Entry_eq] at hOk
   exact settle4.backward_ok_prefix settle4_bounded b hCpi sp Err.invalidAccountData hLen hNd time hOk
 
+/-! ### 7b. Item #16 (Nested-`Scalar.bind` `VerifiedCpiHandler2`), Item #14 (`Pubkey` `==`),
+        & Item 5 (Silent `k ≥ 2` `VerifiedHandlerNEv` / `BranchHandlerNEv`) via `dsl_entry` -/
+
+/-- Item #16: Op-7-style `VerifiedCpiHandler2` with nested `Scalar.bind` + `checkedSub`/`checkedAdd`/
+    `requireLe` (IM/capital/vault bounds), compiled ONCE via `dsl_entry` (0 triple-copy). -/
+def cpiWithdrawNested :
+    VerifiedCpiHandler2 (Fin 7) 8
+      (UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64 × UInt64) where
+  first := 0
+  second := 1
+  specs := [(0, mkVaultSpec 7), (1, mkPoolSpec 7), (6, mkAuthSpec 7)]
+  distinct := [(0, 1)]
+  read := do
+    let cap ← Query.word 0 8
+    let imReq ← Query.word 0 16
+    let vault ← Query.word 1 8
+    let amt ← Query.arg 0
+    return (cap, imReq, vault, amt)
+  compute := fun r _slot => do
+    requirePos r.2.2.2 ERR_ZERO
+    let capNew ← checkedSub r.1 r.2.2.2 ERR_LOW_BAL
+    requireLe r.2.1 capNew ERR_LOW_BAL
+    let vaultNew ← checkedSub r.2.2.1 r.2.2.2 ERR_LOW_BAL
+    let totCheck ← checkedAdd capNew r.2.2.2
+    requireEq totCheck r.1 ERR_LOW_BAL
+    return (capNew, vaultNew, r.2.2.2)
+  fields₁ := fun _ slot res => Writes.put 8 res.1 (Writes.put 16 slot Writes.nil)
+  fields₂ := fun _ slot res => Writes.put 8 res.2.1 (Writes.put 16 slot Writes.nil)
+  after := splAfter {
+    tokProg := 2
+    src := 3
+    mint := 4
+    dst := 5
+    auth := .signer 6
+    amount := fun _ res => res.2.2
+    decimals := fun _ => 6
+  }
+
+def cpiWithdrawNestedEntry (input : Ptr) : SolanaM Unit :=
+  dsl_entry cpiWithdrawNested getClockSlot Err.invalidAccountData input
+
+theorem cpiWithdrawNestedEntry_eq :
+    cpiWithdrawNestedEntry = cpiWithdrawNested.entry getClockSlot Err.invalidAccountData :=
+  funext fun _ => verifiedBody_eq _ _
+
+/-- Item #14 via `dsl_entry`: `Pubkey` `==` comparison lowered to 4 inline `UInt64` compares. -/
+def EXPECTED_KEY : Pubkey := ⟨0xA0, 0xB1, 0xC2, 0xD3⟩
+
+def pubkeyEqGeneric : VerifiedHandlerEv (Fin 2) 8 (Pubkey × UInt64) UInt64 where
+  target := 0
+  specs := [(0, { writable := true, owner := .program, minSize := 48, magic := some (0, VAULT_MAGIC) }),
+            (1, mkAuthSpec 2)]
+  distinct := [(0, 1)]
+  read := do
+    let w0 ← Query.word 0 8
+    let w1 ← Query.word 0 16
+    let w2 ← Query.word 0 24
+    let w3 ← Query.word 0 32
+    let amt ← Query.arg 0
+    return (⟨w0, w1, w2, w3⟩, amt)
+  compute := fun r _slot => do
+    Scalar.require (r.1 == EXPECTED_KEY) ERR_LOW_BAL
+    requirePos r.2 ERR_ZERO
+    pure r.2
+  fields := fun _ _ amt => Writes.put 40 amt Writes.nil
+
+def pubkeyEqGenericEntry (input : Ptr) : SolanaM Unit :=
+  unroll_entry [EXPECTED_KEY] (pubkeyEqGeneric.entry noClock Err.invalidAccountData input)
+
+theorem pubkeyEqGenericEntry_eq :
+    pubkeyEqGenericEntry = pubkeyEqGeneric.entry noClock Err.invalidAccountData :=
+  funext fun _ => verifiedBody_eq _ _
+
+/-- Item 5: Silent `k = 3` `VerifiedHandlerNEv` (`DeclEvent.silent`, 0 CU) via `dsl_entry`. -/
+def silentMulti3 : VerifiedHandlerNEv 3 (Fin 4) 8 (UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64 × UInt64) :=
+  VerifiedHandlerNEv.mk3 0 1 2
+    [(0, mkVaultSpec 4), (1, mkVaultSpec 4), (2, mkPoolSpec 4), (3, mkAuthSpec 4)]
+    [(0, 1), (0, 2), (1, 2)]
+    (do
+      let b0 ← Query.word 0 8
+      let b1 ← Query.word 1 8
+      let b2 ← Query.word 2 8
+      let amt ← Query.arg 0
+      return (b0, b1, b2, amt))
+    (fun r _slot => do
+      requirePos r.2.2.2 ERR_ZERO
+      let n0 ← checkedSub r.1 r.2.2.2 ERR_LOW_BAL
+      let n1 ← checkedAdd r.2.1 r.2.2.2
+      let n2 ← checkedAdd r.2.2.1 r.2.2.2
+      return (n0, n1, n2))
+    (fun _ slot res => Writes.put 8 res.1 (Writes.put 16 slot Writes.nil))
+    (fun _ slot res => Writes.put 8 res.2.1 (Writes.put 16 slot Writes.nil))
+    (fun _ slot res => Writes.put 8 res.2.2 (Writes.put 16 slot Writes.nil))
+
+def silentMulti3Entry (input : Ptr) : SolanaM Unit :=
+  dsl_entry silentMulti3 getClockSlot Err.invalidAccountData input
+
+theorem silentMulti3Entry_eq :
+    silentMulti3Entry = silentMulti3.entry getClockSlot Err.invalidAccountData :=
+  funext fun _ => verifiedBody_eq _ _
+
+/-- Item 5: Silent `k = 2` `BranchHandlerNEv` (`DeclEvent.silent`, 0 CU) via `dsl_entry`. -/
+def silentBranch2 : BranchHandlerNEv 2 (Fin 3) 8 (UInt64 × UInt64 × UInt64) UInt64 UInt64 :=
+  BranchHandlerNEv.mk2 0 1
+    [(0, mkVaultSpec 3), (1, mkPoolSpec 3), (2, mkAuthSpec 3)]
+    [(0, 1)]
+    (do
+      let v ← Query.word 0 8
+      let p ← Query.word 1 8
+      let amt ← Query.arg 0
+      return (v, p, amt))
+    (fun r _slot => r.2.2 ≤ r.1)
+    (fun r _slot => checkedSub r.1 r.2.2 ERR_LOW_BAL)
+    (fun r _slot => checkedAdd r.1 r.2.2)
+    (fun _ slot n => Writes.put 8 n (Writes.put 16 slot Writes.nil))
+    (fun r slot _ => Writes.put 8 (r.2.1 + r.2.2) (Writes.put 16 slot Writes.nil))
+    (fun _ slot n => Writes.put 8 n (Writes.put 16 slot Writes.nil))
+    (fun r slot _ => Writes.put 8 r.2.1 (Writes.put 16 slot Writes.nil))
+
+def silentBranch2Entry (input : Ptr) : SolanaM Unit :=
+  dsl_entry silentBranch2 getClockSlot Err.invalidAccountData input
+
+theorem silentBranch2Entry_eq :
+    silentBranch2Entry = silentBranch2.entry getClockSlot Err.invalidAccountData :=
+  funext fun _ => verifiedBody_eq _ _
+
 /-! ### 8. Live `compileEntrypoint` + `compileEntrypointCertifiedStrict` 0-Heap Gate (All Shapes) -/
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
@@ -498,7 +624,11 @@ theorem settle4Entry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg : 
     ``settle4Entry,
     ``branch2Entry,
     ``cpiDeposit2Entry,
-    ``closeVaultEntry
+    ``closeVaultEntry,
+    ``cpiWithdrawNestedEntry,
+    ``pubkeyEqGenericEntry,
+    ``silentMulti3Entry,
+    ``silentBranch2Entry
   ]
   for nm in targets do
     match LeanSVM.Compiler.compileEntrypoint env nm with

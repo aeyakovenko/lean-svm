@@ -129,9 +129,10 @@ open Lean Meta Elab Term
 
 private def dslCarrierTypes : NameSet :=
   [ ``VerifiedHandler, ``VerifiedHandler2, ``VerifiedHandlerEv,
-    ``VerifiedHandlerN, ``BranchHandlerN,
+    ``VerifiedHandlerN, ``VerifiedHandlerNEv, ``BranchHandlerN, ``BranchHandlerNEv,
     ``VerifiedCpiHandler2, ``VerifiedCloseHandler,
-    ``Query.Update, ``Query.Update2, ``UpdateEv, ``UpdateN, ``BranchUpdateN,
+    ``Query.Update, ``Query.Update2, ``UpdateEv, ``UpdateN, ``UpdateNEv,
+    ``BranchUpdateN, ``BranchUpdateNEv,
     ``Query.CpiUpdate2, ``Query.Close,
     ``AccountSpec, ``Query, ``Query.Scalar, ``Query.Event,
     ``DslEvent.DeclEvent, ``LeanSVM.Writes,
@@ -139,66 +140,50 @@ private def dslCarrierTypes : NameSet :=
     ``List
   ].foldl (fun s n => s.insert n) {}
 
-private def entryBaseDecls : Array Name := #[
+/-- Entry/multi-write/branch/CPI/close declarations extending shared `DslEvent.unrollBaseDecls`. -/
+private def entryExtraDecls : Array Name := #[
   -- Entry wrappers & prefix parsers
-  ``VerifiedHandler.entry, ``VerifiedHandler.run, ``VerifiedHandler.toUpdate,
+  ``VerifiedHandler.entry,
   ``VerifiedHandler2.entry, ``VerifiedHandler2.run, ``VerifiedHandler2.toUpdate2,
-  ``VerifiedHandlerEv.entry, ``VerifiedHandlerEv.run, ``VerifiedHandlerEv.toUpdateEv,
+  ``VerifiedHandlerEv.entry,
   ``VerifiedHandlerN.entry, ``VerifiedHandlerN.run, ``VerifiedHandlerN.toUpdateN,
   ``VerifiedHandlerN.mk3, ``VerifiedHandlerN.mk4,
+  ``VerifiedHandlerNEv.entry, ``VerifiedHandlerNEv.run, ``VerifiedHandlerNEv.toUpdateNEv,
+  ``VerifiedHandlerNEv.mk2, ``VerifiedHandlerNEv.mk3, ``VerifiedHandlerNEv.mk4,
   ``BranchHandlerN.entry, ``BranchHandlerN.run, ``BranchHandlerN.toUpdate,
   ``BranchHandlerN.mk1, ``BranchHandlerN.mk2, ``BranchHandlerN.mk3, ``BranchHandlerN.mk4,
+  ``BranchHandlerNEv.entry, ``BranchHandlerNEv.run, ``BranchHandlerNEv.toUpdateEv,
+  ``BranchHandlerNEv.mk2,
   ``VerifiedCpiHandler2.entry, ``VerifiedCpiHandler2.run, ``VerifiedCpiHandler2.toCpiUpdate2,
   ``VerifiedCloseHandler.entry, ``VerifiedCloseHandler.entryNoClock,
   ``VerifiedCloseHandler.run, ``VerifiedCloseHandler.toClose,
   ``parsePrefixStrict, ``parseSlotsStrict,
   ``withPrefixFlat, ``parseSlotsFlat, ``parsePrefixFlat,
-  -- Update engines
-  ``Query.Update.run, ``Query.Update2.run, ``UpdateEv.run,
-  ``UpdateN.run, ``BranchUpdateN.run,
+  -- Multi-target, branch, CPI, and close update engines
+  ``Query.Update2.run, ``UpdateN.run, ``UpdateNEv.run,
+  ``BranchUpdateN.run, ``BranchUpdateNEv.run,
   ``Query.CpiUpdate2.run, ``Query.Close.run, ``Query.Close.tail, ``Query.Close.runNoClock,
   ``DslMultiWrite.emitTargets, ``DslMultiWrite.vec3, ``DslMultiWrite.vec4,
   ``DslBranch.vec1, ``DslBranch.vec2,
   ``DslBranch.condWrites, ``DslBranch.whenWrites, ``DslBranch.appendWrites,
-  ``DslBranch.condEvent, ``DslBranch.condScalar,
-  -- Guards, clock, CPI
-  ``VerifiedHandler.guardedRead, ``VerifiedHandler.checkSpecs,
-  ``VerifiedHandler.checkDistinct, ``VerifiedHandler.AccountSpec.check,
-  ``VerifiedHandler.noClock,
+  ``DslBranch.condEvent, ``DslBranch.condDeclEvent, ``DslBranch.condScalar,
+  -- CPI helpers & Fin elimination
   ``VerifiedCpiHandler.splAfter, ``SplTransferCall.after, ``SplTransferCall.run,
   ``SplTransferCall.authAcct, ``SplAuthKind.acct,
-  -- Query, Scalar, Arith, Events, Writes
-  ``Query.pure, ``Query.bind, ``Query.check, ``Query.branch, ``Query.same, ``Query.Key.ptr,
-  ``Query.size, ``Query.writable, ``Query.signer, ``Query.tag, ``Query.word, ``Query.byte,
-  ``Query.arg, ``Query.ixLen, ``Query.argAt, ``Query.add, ``Query.satAdd, ``Query.sub,
-  ``Query.min, ``Query.mulDiv,
-  ``Query.Scalar.query, ``Query.Scalar.pure, ``Query.Scalar.bind, ``Query.Scalar.require,
-  ``Query.Scalar.ite, ``Query.Scalar.when, ``Query.Scalar.add, ``Query.Scalar.satAdd,
-  ``Query.Scalar.sub, ``Query.Scalar.min, ``Query.Scalar.mulDiv,
-  ``DslArith.checkedAdd, ``DslArith.checkedSub, ``DslArith.checkedMul, ``DslArith.checkedDiv,
-  ``DslArith.mulDivFloor, ``DslArith.mulDivCeil, ``DslArith.bpsFloor, ``DslArith.bpsCeil,
-  ``DslArith.satSub, ``DslArith.requireLe, ``DslArith.requireLt, ``DslArith.requireEq,
-  ``DslArith.requireNe, ``DslArith.requirePos,
-  ``DeclEvent.emit, ``DeclEvent.silent, ``DeclEvent.of, ``Query.Event.emit,
-  ``LeanSVM.Writes.emit, ``LeanSVM.Writes.put, ``LeanSVM.Writes.nil,
   ``Fin.succ, ``Fin.elim0
 ]
 
-private theorem dsl_ite_true {α : Type} (a b : α) : (if True then a else b) = a := rfl
-private theorem dsl_ite_false {α : Type} (a b : α) : (if False then a else b) = b := rfl
-private theorem dsl_bool_ite_true {α : Type} (a b : α) : (if (true = true) then a else b) = a := rfl
-private theorem dsl_bool_ite_false {α : Type} (a b : α) : (if (false = true) then a else b) = b := rfl
+private def entryBaseDecls : Array Name :=
+  DslEvent.unrollBaseDecls ++ entryExtraDecls
 
-private def entryRflLemmas : Array Name := #[
-  ``Query.run_bind, ``Query.run_pure, ``DslEvent.query_run_seqRight,
-  ``Query.Scalar.run_bind, ``Query.Scalar.run_pure, ``DslEvent.scalar_run_seqRight,
-  ``solanaM_pure_bind, ``solanaM_seqRight_eq,
-  ``fin_cases_zero, ``fin_cases_succ, ``fin_cases_mk_zero, ``fin_cases_mk_succ,
-  ``dsl_ite_true, ``dsl_ite_false, ``dsl_bool_ite_true, ``dsl_bool_ite_false,
-  ``DslMultiWrite.vec3_0, ``DslMultiWrite.vec3_1, ``DslMultiWrite.vec3_2,
-  ``DslMultiWrite.vec4_0, ``DslMultiWrite.vec4_1, ``DslMultiWrite.vec4_2, ``DslMultiWrite.vec4_3,
-  ``DslBranch.vec1_0, ``DslBranch.vec2_0, ``DslBranch.vec2_1
-]
+private def entryRflLemmas : Array Name :=
+  DslEvent.unrollCoreRflLemmas ++ #[
+    ``solanaM_pure_bind, ``solanaM_seqRight_eq,
+    ``fin_cases_zero, ``fin_cases_succ, ``fin_cases_mk_zero, ``fin_cases_mk_succ,
+    ``DslMultiWrite.vec3_0, ``DslMultiWrite.vec3_1, ``DslMultiWrite.vec3_2,
+    ``DslMultiWrite.vec4_0, ``DslMultiWrite.vec4_1, ``DslMultiWrite.vec4_2, ``DslMultiWrite.vec4_3,
+    ``DslBranch.vec1_0, ``DslBranch.vec2_0, ``DslBranch.vec2_1
+  ]
 
 /-- Return `true` when `ty` (stripped of leading `∀` binders and unfolded via abbrevs) has head
     in `dslCarrierTypes`. -/
@@ -324,10 +309,13 @@ private def unrollEntryCore (allowPeel : Bool) (extra : Array Name) (e : Expr) :
   let ty ← inferType e
   let (e', _) ← dsimp workExpr ctx (simprocs := #[simprocs])
   let e' ← betaReduceFinCases e'
-  let proof ← match stepPrf? with
-    | some p => pure p
-    | none => mkAppOptM ``Eq.refl #[ty, e]
-  mkAppOptM ``verifiedBody #[ty, e', e, proof]
+  let (e'', hPk?) ← DslEvent.lowerPubkeyEq4 e'
+  let proof ← match stepPrf?, hPk? with
+    | some p, none => pure p
+    | some p, some hPk => mkEqTrans (← mkEqSymm hPk) p
+    | none, none => mkAppOptM ``Eq.refl #[ty, e]
+    | none, some hPk => mkEqSymm hPk
+  mkAppOptM ``verifiedBody #[ty, e'', e, proof]
 
 /-- Pure kernel-`rfl` (`Eq.refl`) entry unroller for `withPrefixFlat`-based entrypoints. -/
 elab "unroll_entry_flat " "[" ds:ident,* "]" t:term : term => do

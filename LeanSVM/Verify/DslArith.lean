@@ -451,12 +451,12 @@ theorem pubkeyEq4_eq_beq (a b : Pubkey) :
       simp [pubkeyEq4, BEq.beq, instBEqPubkey.beq, Bool.and_assoc]
 
 /-- Lowering lemma rewriting `Pubkey` `BEq` (`==`) to inline 4-word `pubkeyEq4`. -/
-@[simp] theorem pubkey_beq_eq_pubkeyEq4 (a b : Pubkey) :
+theorem pubkey_beq_eq_pubkeyEq4 (a b : Pubkey) :
     (a == b) = pubkeyEq4 a b :=
   (pubkeyEq4_eq_beq a b).symm
 
 /-- Lowering lemma rewriting `Pubkey` `bne` (`!=`) to `!pubkeyEq4`. -/
-@[simp] theorem pubkey_bne_eq_not_pubkeyEq4 (a b : Pubkey) :
+theorem pubkey_bne_eq_not_pubkeyEq4 (a b : Pubkey) :
     (a != b) = !pubkeyEq4 a b := by
   rw [bne, pubkey_beq_eq_pubkeyEq4]
 

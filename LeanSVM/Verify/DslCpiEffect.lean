@@ -2222,6 +2222,61 @@ theorem backward_spl2022_ok_token2022CpiHandler {ι α β : Type} {len : UInt64}
     hCleanSrc₁ hCleanSrc₂ hCleanDst₁ hCleanDst₂ time hHand hCaller hPriv hSpLo hSpHi
     hAbsent hLive₁ hLive₂ hLive hSrcLam hDstLam hOk
 
+/-! ### 7. Declared Pre-Compute / Read-Stage Loop Guard Hook (`withPreRead`, Item #15) -/
+
+/-- Compose a declared read-stage `Query` guard (such as `DslLoop.SlotTable.allSlotsPred` for an
+    8-leg freshness walk) directly inside `h.read` before `compute`, keeping the full walk inside
+    `eval`, `Bounded`, `Safe`, `localModel`, and `EffectPostSpec` (never smuggled through `clock`). -/
+@[inline] def withPreRead {ι α β : Type} {len : UInt64}
+    (guard : Query ι len.toNat Unit) (h : VerifiedCpiEffectHandler ι len α β) :
+    VerifiedCpiEffectHandler ι len α β :=
+  { h with read := guard *> h.read }
+
+theorem withPreRead_eval_ok_iff {ι α β : Type} {len : UInt64}
+    (guard : Query ι len.toNat Unit) (h : VerifiedCpiEffectHandler ι len α β)
+    (x : Query.Inputs ι) (slot : UInt64) (a : α) (bVal : β) (fs₁ fs₂ : Contract.Words) :
+    (h.withPreRead guard).eval x slot = .ok (a, bVal, fs₁, fs₂) ↔
+      guard.eval x = .ok () ∧ h.eval x slot = .ok (a, bVal, fs₁, fs₂) := by
+  unfold withPreRead eval VerifiedCpiHandler2.eval Query.CpiUpdate2.eval toCpiHandler
+    VerifiedCpiHandler2.toCpiUpdate2
+  dsimp only
+  by_cases hIx : x.ix.size < len.toNat
+  · simp [hIx, throw, throwThe, MonadExceptOf.throw, Bind.bind, Except.bind]
+  · simp only [hIx, ↓reduceIte, succeeds_bind, guardedRead_eval_ok_iff,
+      Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq]
+    have hSeq : ∀ a', (guard *> h.read).eval x = .ok a' ↔ guard.eval x = .ok () ∧ h.read.eval x = .ok a' := by
+      intro a'
+      change (guard.eval x >>= fun _ => h.read.eval x) = .ok a' ↔ _
+      cases hG : guard.eval x with
+      | error e => simp [Bind.bind, Except.bind]
+      | ok u =>
+        cases u
+        simp [Bind.bind, Except.bind]
+    constructor
+    · rintro ⟨a', ⟨hSat, hDist, hGR⟩, b', hC, rfl, rfl, rfl, rfl⟩
+      obtain ⟨hG, hR⟩ := (hSeq a').mp hGR
+      exact ⟨hG, a', ⟨hSat, hDist, hR⟩, b', hC, rfl, rfl, rfl, rfl⟩
+    · rintro ⟨hG, a', ⟨hSat, hDist, hR⟩, b', hC, rfl, rfl, rfl, rfl⟩
+      exact ⟨a', ⟨hSat, hDist, (hSeq a').mpr ⟨hG, hR⟩⟩, b', hC, rfl, rfl, rfl, rfl⟩
+
+theorem withPreRead_bounded {ι α β : Type} {len : UInt64}
+    (guard : Query ι len.toNat Unit) (h : VerifiedCpiEffectHandler ι len α β)
+    (hWf : ∀ p ∈ h.specs, p.2.WellFormed)
+    (hGuardB : ∀ x, len.toNat ≤ x.ix.size → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → guard.bounded x)
+    (hReadB : ∀ x, len.toNat ≤ x.ix.size → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → guard.eval x = .ok () → h.read.bounded x) :
+    (h.withPreRead guard).toCpiUpdate2.Bounded :=
+  (h.withPreRead guard).bounded hWf fun x hIx hSat hDist =>
+    ⟨hGuardB x hIx hSat hDist, fun _ hG => hReadB x hIx hSat hDist hG⟩
+
+theorem withPreRead_safe {ι α β : Type} {len : UInt64}
+    (guard : Query ι len.toNat Unit) (h : VerifiedCpiEffectHandler ι len α β)
+    (hSafe : h.toCpiUpdate2.Safe) : (h.withPreRead guard).toCpiUpdate2.Safe := by
+  intro x slot a bVal fs₁ fs₂ hOk
+  have hBase := ((h.withPreRead_eval_ok_iff guard x slot a bVal fs₁ fs₂).mp hOk).2
+  exact hSafe x slot a bVal fs₁ fs₂ hBase
+
 end GenericSlotTransfers
 end VerifiedCpiEffectHandler
 end LeanSVM.Verify.DslCpiEffect

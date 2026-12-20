@@ -1,7 +1,6 @@
 import LeanSVM.Verify.Query
 import LeanSVM.Verify.TypedArrayAuto
 import LeanSVM.Verify.HandlerStore
-import LeanSVM.Verify.Hygiene
 
 /-!
 # LeanSVM.Verify.DslLoop
@@ -695,4 +694,3 @@ elab "unroll_loop " "[" ids:ident,* "]" t:term : term => do
   return mkApp4 (mkConst ``verifiedLoop) ty e' e (mkApp2 (mkConst ``Eq.refl [u]) ty e)
 
 end LeanSVM.Verify.DslLoop
-#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslLoop."
