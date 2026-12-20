@@ -201,7 +201,8 @@ private def token2022Handler : VerifiedCpiEffectHandler Slot6 8 (UInt64 × UInt6
   fields₂ := baseFields₂
   effect := .splTransfer2022 pdaCall false
 
-private def matcherSpec (invokeFn : (UInt64 × UInt64 × UInt64) → UInt64 → UInt64 → Query.Cursor Slot6 → SolanaM Unit)
+private def matcherSpec
+    (invokeFn : AccountView → (UInt64 × UInt64 × UInt64) → UInt64 → UInt64 → Query.Cursor Slot6 → SolanaM Unit)
     (postRel : Query.Inputs Slot6 → (UInt64 × UInt64 × UInt64) → UInt64 → UInt64 → SvmState → SvmState → Prop) :
     CalleePostSpec Slot6 (UInt64 × UInt64 × UInt64) UInt64 where
   programId := matcherProgId
@@ -211,7 +212,7 @@ private def matcherSpec (invokeFn : (UInt64 × UInt64 × UInt64) → UInt64 → 
   Post := postRel
 
 private def matcherHandler
-    (invokeFn : (UInt64 × UInt64 × UInt64) → UInt64 → UInt64 → Query.Cursor Slot6 → SolanaM Unit)
+    (invokeFn : AccountView → (UInt64 × UInt64 × UInt64) → UInt64 → UInt64 → Query.Cursor Slot6 → SolanaM Unit)
     (postRel : Query.Inputs Slot6 → (UInt64 × UInt64 × UInt64) → UInt64 → UInt64 → SvmState → SvmState → Prop) :
     VerifiedCpiEffectHandler Slot6 8 (UInt64 × UInt64 × UInt64) UInt64 where
   first := sVault
@@ -283,7 +284,7 @@ theorem token2022_protects_foreign {c : Chain} {s : Scope} {pda : Pubkey → Pub
   token2022Handler.protects_effect x slot step otherLocal otherTok live
 
 theorem matcher_nonFootprint_unchanged
-    (invokeFn : (UInt64 × UInt64 × UInt64) → UInt64 → UInt64 → Query.Cursor Slot6 → SolanaM Unit)
+    (invokeFn : AccountView → (UInt64 × UInt64 × UInt64) → UInt64 → UInt64 → Query.Cursor Slot6 → SolanaM Unit)
     (postRel : Query.Inputs Slot6 → (UInt64 × UInt64 × UInt64) → UInt64 → UInt64 → SvmState → SvmState → Prop)
     {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop} {ok : Bool}
     {result : Pubkey → Option ChainAcct} {k : Pubkey} (x : Query.Inputs Slot6) (slot : UInt64)
@@ -303,12 +304,12 @@ theorem matcher_nonFootprint_unchanged
 
 /-- `.calleeCall` pins `accKey mid (cur.slot sProg) = matcherProgId` AND discharges `postRel`. -/
 theorem matcher_discharges_named_premise
-    (invokeFn : (UInt64 × UInt64 × UInt64) → UInt64 → UInt64 → Query.Cursor Slot6 → SolanaM Unit)
+    (invokeFn : AccountView → (UInt64 × UInt64 × UInt64) → UInt64 → UInt64 → Query.Cursor Slot6 → SolanaM Unit)
     (postRel : Query.Inputs Slot6 → (UInt64 × UInt64 × UInt64) → UInt64 → UInt64 → SvmState → SvmState → Prop)
     {x : Query.Inputs Slot6} {cur : Query.Cursor Slot6} {s w post : SvmState}
     {clock : SolanaM UInt64} {slot : UInt64} (packet : cur.ix.len.toNat = x.ix.size)
     (reads : 8 ≤ x.ix.size → Query.Decodes 8 x cur s) (time : clock s = .ok slot w)
-    (hPremise : ∀ a b mid, invokeFn a slot b cur mid = .ok () post → postRel x a slot b mid post)
+    (hPremise : ∀ a b mid, invokeFn (cur.slot sProg) a slot b cur mid = .ok () post → postRel x a slot b mid post)
     (hOk : (matcherHandler invokeFn postRel).run clock cur s = .ok () post) :
     8 ≤ x.ix.size ∧ (∀ q ∈ baseSpecs, q.2.Sat x q.1) ∧ (∀ q ∈ [(sVault, sUser)], x.key q.1 ≠ x.key q.2) ∧
     match baseRead.eval x with
@@ -321,42 +322,115 @@ theorem matcher_discharges_named_premise
   exact (matcherHandler invokeFn postRel).backward_callee_ok rfl
     (base_bounded (matcherHandler invokeFn postRel) rfl rfl) packet reads time hPremise hOk
 
-/-- Concrete succeeding `.calleeCall` `toAfter` witness: verifies `requireKeyEq` pins `sProg`
-    and the callee writes `amt = 77` to `sDst` while leaving `sMint` untouched. -/
+/-- Concrete succeeding `.calleeCall` witness via real `CpiInvokeAuto.invokeSigned` targeting the pinned
+    `progAcc` (`cur.slot sProg`): verifies `matcherCpiHandler` checks `inv.progKeyPtr = matcherProgId`,
+    writes `amt = 77` to `sDst`, records 1 CPI trace entry, and leaves `sMint` untouched. -/
 private def demoCur : Query.Cursor Slot6 where
   slot := fun i => ACC_MEM_LO + UInt64.ofNat (i.val + 1) * 0x1000
   ix   := ⟨ACC_MEM_LO + 0x9000, 8⟩
   pid  := ACC_MEM_LO + 0xA000
 
-private def concreteMatcherInvoke (_a : UInt64 × UInt64 × UInt64) (_slot : UInt64) (amt : UInt64)
-    (cur : Query.Cursor Slot6) : SolanaM Unit :=
-  AccountView.writeDataU64 (cur.slot sDst) 0 amt
+private def concreteMatcherInvoke (progAcc : AccountView) (_a : UInt64 × UInt64 × UInt64)
+    (_slot : UInt64) (_amt : UInt64) (cur : Query.Cursor Slot6) : SolanaM Unit :=
+  CpiInvokeAuto.invokeSigned 184 progAcc cur.ix [(cur.slot sDst, 1, 0)] [cur.slot sDst] 0 0
+
+private def matcherCpiHandler : VerifyCpiHandler := fun mem inv =>
+  let progOk := memReadU64 mem inv.progKeyPtr == matcherProgId.w0 &&
+    memReadU64 mem (inv.progKeyPtr + 8) == matcherProgId.w1 &&
+    memReadU64 mem (inv.progKeyPtr + 16) == matcherProgId.w2 &&
+    memReadU64 mem (inv.progKeyPtr + 24) == matcherProgId.w3
+  if !progOk || inv.dataLen < 8 then (1, mem)
+  else match inv.infos with
+    | acc :: _ => (0, memWriteU64 mem acc.dataPtr (memReadU64 mem inv.dataPtr))
+    | [] => (1, mem)
+
+private def mkSlotBytes (isSig isWr : UInt8) (key owner : Pubkey) (lam : UInt64) (data : ByteArray) : ByteArray :=
+  let kB := (pubkeyToBytes key).toArray
+  let oB := (pubkeyToBytes owner).toArray
+  let lB := (u64ToLeBytes lam).toArray
+  let sB := (u64ToLeBytes (UInt64.ofNat data.size)).toArray
+  ⟨Array.ofFn fun i : Fin (88 + data.size) =>
+    if i.val == 0 then 0xFF
+    else if i.val == 1 then isSig
+    else if i.val == 2 then isWr
+    else if i.val < 8 then 0
+    else if i.val < 40 then kB.getD (i.val - 8) 0
+    else if i.val < 72 then oB.getD (i.val - 40) 0
+    else if i.val < 80 then lB.getD (i.val - 72) 0
+    else if i.val < 88 then sB.getD (i.val - 80) 0
+    else byteArrayRead data (i.val - 88)⟩
+
+private def flatSlotMem6 (slots : Slot6 → ByteArray) (ixBytes pidBytes : ByteArray) (addr : UInt64) : UInt8 :=
+  if addr < ACC_MEM_LO then 0
+  else
+    let rel := (addr - ACC_MEM_LO).toNat
+    let page := rel / 0x1000
+    let off := rel % 0x1000
+    if h : 1 ≤ page ∧ page ≤ 6 then byteArrayRead (slots ⟨page - 1, by omega⟩) off
+    else if page == 9 then byteArrayRead ixBytes off
+    else if page == 10 then byteArrayRead pidBytes off
+    else 0
+
+private def demoCalleeState : SvmState :=
+  let kDst : Pubkey := ⟨5, 5, 5, 5⟩
+  let slots : Slot6 → ByteArray := fun i =>
+    if i == sDst then mkSlotBytes 0 1 kDst matcherProgId 2000 ⟨Array.replicate 16 0⟩
+    else if i == sProg then mkSlotBytes 0 0 matcherProgId systemProgId 1 ByteArray.empty
+    else ByteArray.empty
+  let priv : Ptr → Option (Bool × Bool) := fun p =>
+    if p == demoCur.slot sDst + ABI.accLamportsOffset then some (false, true) else none
+  { mem := flatSlotMem6 slots ⟨(u64ToLeBytes 77).toArray⟩ ByteArray.empty
+    stackSp := STACK_MEM_HI
+    cpiHandler := matcherCpiHandler
+    callerSlotPrivileges := pinCpiCallerSlots priv }
 
 theorem concrete_calleeCall_succeeds :
     let eff : CpiEffect Slot6 (UInt64 × UInt64 × UInt64) UInt64 :=
       .calleeCall sProg [sDst] (matcherSpec concreteMatcherInvoke (fun _ _ _ _ _ _ => True))
-    let mid0 := writePubkey { mem := fun _ => 0 } (AccountView.keyPtr (demoCur.slot sProg)) matcherProgId
-    let post := mid0.writeU64 (AccountView.dataPtr (demoCur.slot sDst) + 0) 77
-    eff.toAfter (10, 20, 77) 5 77 demoCur mid0 = .ok () post ∧
-    post.readU64 (AccountView.dataPtr (demoCur.slot sDst)) = 77 ∧
-    post.readU64 (AccountView.dataPtr (demoCur.slot sMint)) = 0 := by
+    match eff.toAfter (10, 20, 77) 5 77 demoCur demoCalleeState with
+    | .ok () post =>
+      post.readU64 (AccountView.dataPtr (demoCur.slot sDst)) = 77 ∧
+      post.readU64 (AccountView.dataPtr (demoCur.slot sMint)) = 0 ∧
+      post.cpiTrace.length = 1
+    | .err _ _ => False := by
   dsimp only
-  have hPin : requirePubkeyEq (demoCur.slot sProg) matcherProgId Err.incorrectProgramId
-      (writePubkey { mem := fun _ => 0 } (AccountView.keyPtr (demoCur.slot sProg)) matcherProgId) =
-      .ok () (writePubkey { mem := fun _ => 0 } (AccountView.keyPtr (demoCur.slot sProg)) matcherProgId) :=
-    requirePubkeyEq_ok_iff.mpr ⟨rfl, by decide +kernel⟩
-  refine ⟨?_, by decide +kernel, by decide +kernel⟩
-  simp only [CpiEffect.toAfter, matcherSpec, Bind.bind, SolanaM.bind, hPin,
-    concreteMatcherInvoke, AccountView.writeDataU64, rawStoreU64, AccountView.dataPtr,
-    u64_add_0]
+  have hCheck : (match (CpiEffect.calleeCall sProg [sDst]
+      (matcherSpec concreteMatcherInvoke (fun _ _ _ _ _ _ => True))).toAfter (10, 20, 77) 5 77 demoCur
+      demoCalleeState with
+    | .ok () p =>
+      (p.readU64 (AccountView.dataPtr (demoCur.slot sDst)) == 77) &&
+      (p.readU64 (AccountView.dataPtr (demoCur.slot sMint)) == 0) &&
+      (p.cpiTrace.length == 1)
+    | .err _ _ => false) = true := by decide +kernel
+  cases hRun : (CpiEffect.calleeCall sProg [sDst]
+      (matcherSpec concreteMatcherInvoke (fun _ _ _ _ _ _ => True))).toAfter (10, 20, 77) 5 77 demoCur
+      demoCalleeState with
+  | err _ _ =>
+    rw [hRun] at hCheck
+    exact Bool.noConfusion hCheck
+  | ok u post =>
+    cases u
+    rw [hRun] at hCheck
+    simp only [Bool.and_eq_true, beq_iff_eq] at hCheck
+    exact ⟨hCheck.1.1, hCheck.1.2, hCheck.2⟩
 
-/-- Concrete succeeding PDA-signed `.splTransfer` witness: verifies `pdaSplHandler.eval` succeeds,
-    `pdaSplHandler.model` commits BOTH local writes (`vault: 100 → 140`, `user: 200 → 240`) AND the
-    SPL token debit/credit (`src: 500 → 460`, `dst: 50 → 90`), while `mint` stays untouched. -/
-private def mkSplAcct (key : Pubkey) (bal : UInt64) : ChainAcct :=
-  let d0 := Array.replicate 165 (0 : UInt8)
-  let d1 := (patch ⟨d0⟩ 64 (u64ToLeBytes bal)).data
-  ⟨key, splTokenProgId, 2000, ⟨d1⟩, false⟩
+/-- Valid initialized SPL Token v1 account layout: `mint` at `0..31`, `owner` at `32..63`,
+    `amount` at `64..71`, and `state = 1` (Initialized) at `108`. -/
+private def mkSplAcct (key mintKey ownerKey : Pubkey) (bal : UInt64) : ChainAcct :=
+  let mB := (pubkeyToBytes mintKey).toArray
+  let oB := (pubkeyToBytes ownerKey).toArray
+  let aB := (u64ToLeBytes bal).toArray
+  let arr := Array.ofFn fun i : Fin 165 =>
+    if i.val < 32 then mB.getD i.val 0
+    else if i.val < 64 then oB.getD (i.val - 32) 0
+    else if i.val < 72 then aB.getD (i.val - 64) 0
+    else if i.val == 108 then 1 else 0
+  ⟨key, splTokenProgId, 2000, ⟨arr⟩, false⟩
+
+private def mkMintAcct (key : Pubkey) (decimals : UInt8) : ChainAcct :=
+  let arr := Array.ofFn fun i : Fin 82 =>
+    if i.val == 44 then decimals else if i.val == 45 then 1 else 0
+  ⟨key, splTokenProgId, 2000, ⟨arr⟩, false⟩
 
 private def mkProgAcct (key pid : Pubkey) (v : UInt64) : ChainAcct :=
   ⟨key, pid, 2000, patch ⟨Array.replicate 16 0⟩ 0 (u64ToLeBytes v), false⟩
@@ -368,33 +442,156 @@ private def mkTestChain (entries : List ChainAcct) (slot : UInt64) : Chain where
     intro k a ha
     exact beq_iff_eq.mp (List.find?_some (p := fun x : ChainAcct => x.key == k) ha)
 
+private def userSplHandler : VerifiedCpiEffectHandler Slot6 8 (UInt64 × UInt64 × UInt64) UInt64 where
+  first := sVault
+  second := sUser
+  specs := baseSpecs
+  distinct := [(sVault, sUser)]
+  read := baseRead
+  compute := baseCompute
+  fields₁ := baseFields₁
+  fields₂ := baseFields₂
+  effect := .splTransfer { pdaCall with auth := .signer sVault }
+
+private def mkInfo (slot : AccountView) (dataLen : UInt64) (isSig isWr : Bool) : CpiAccountInfo where
+  infoPtr     := slot
+  keyPtr      := AccountView.keyPtr slot
+  lamportsPtr := slot + ABI.accLamportsOffset
+  dataLen     := dataLen
+  dataPtr     := AccountView.dataPtr slot
+  ownerPtr    := AccountView.ownerPtr slot
+  isSigner    := isSig
+  isWritable  := isWr
+
+private def mkMetaBytes (entries : List (Ptr × UInt8 × UInt8)) : ByteArray :=
+  entries.foldl (fun acc e =>
+    ⟨acc.data ++ (u64ToLeBytes e.1 ++ [e.2.1, e.2.2, 0, 0, 0, 0, 0, 0]).toArray⟩) ByteArray.empty
+
+/-- Direct O(1)-memory `defaultCpiHandler` SPL Token v1 `TransferChecked` (op 12) fixture:
+    validates initialized 165B SPL token accounts (`mint = kM`, `owner = kV`, `state = 1`) +
+    initialized 82B mint (`decimals = 6`, `isInit = 1`) through the real Agave-faithful `defaultCpiHandler`! -/
+private def mkSplCpiFixture (pid kV kU kS kD kM : Pubkey) : (UInt64 → UInt8) × CpiInvocation :=
+  let priv : Ptr → Option (Bool × Bool) := fun p =>
+    if p == demoCur.slot sVault + ABI.accLamportsOffset then some (true, true)
+    else if p == demoCur.slot sSrc + ABI.accLamportsOffset then some (false, true)
+    else if p == demoCur.slot sDst + ABI.accLamportsOffset then some (false, true)
+    else if p == demoCur.slot sMint + ABI.accLamportsOffset then some (false, false)
+    else none
+  let slots : Slot6 → ByteArray := fun i =>
+    match i.val with
+    | 0 => mkSlotBytes 1 1 kV pid 2000 (mkProgAcct kV pid 100).data
+    | 1 => mkSlotBytes 0 1 kU pid 2000 (mkProgAcct kU pid 200).data
+    | 2 => mkSlotBytes 0 1 kS splTokenProgId 2000 (mkSplAcct kS kM kV 500).data
+    | 3 => mkSlotBytes 0 1 kD splTokenProgId 2000 (mkSplAcct kD kM kU 50).data
+    | 4 => mkSlotBytes 0 0 kM splTokenProgId 2000 (mkMintAcct kM 6).data
+    | _ => mkSlotBytes 0 0 splTokenProgId systemProgId 1 ByteArray.empty
+  let metasBytes := mkMetaBytes
+    [ (AccountView.keyPtr (demoCur.slot sSrc), 1, 0)
+    , (AccountView.keyPtr (demoCur.slot sMint), 0, 0)
+    , (AccountView.keyPtr (demoCur.slot sDst), 1, 0)
+    , (AccountView.keyPtr (demoCur.slot sVault), 0, 1) ]
+  let ixBytes : ByteArray := ⟨([12] ++ u64ToLeBytes 40 ++ [6]).toArray⟩
+  let mem : UInt64 → UInt8 := fun addr =>
+    if addr < ACC_MEM_LO then 0
+    else
+      let rel := (addr - ACC_MEM_LO).toNat
+      let page := rel / 0x1000
+      let off := rel % 0x1000
+      if h : 1 ≤ page ∧ page ≤ 6 then byteArrayRead (slots ⟨page - 1, by omega⟩) off
+      else if page == 7 then byteArrayRead metasBytes off
+      else if page == 9 then byteArrayRead ixBytes off
+      else 0
+  let inv : CpiInvocation :=
+    { progKeyPtr := AccountView.keyPtr (demoCur.slot sProg)
+      metasPtr := ACC_MEM_LO + 0x7000
+      metasLen := 4
+      dataPtr := demoCur.ix.ptr
+      dataLen := 10
+      infos :=
+        [ mkInfo (demoCur.slot sSrc) 165 false true
+        , mkInfo (demoCur.slot sMint) 82 false false
+        , mkInfo (demoCur.slot sDst) 165 false true
+        , mkInfo (demoCur.slot sVault) 16 true true ]
+      seedsPtr := 0
+      seedsLen := 0
+      callerProgramId := pubkeyToBytes pid
+      callerSlotPrivileges := pinCpiCallerSlots priv }
+  (mem, inv)
+
+private def splDemoPid : Pubkey := ⟨1, 1, 1, 1⟩
+private def splDemoKV  : Pubkey := ⟨2, 2, 2, 2⟩
+private def splDemoKU  : Pubkey := ⟨3, 3, 3, 3⟩
+private def splDemoKS  : Pubkey := ⟨4, 4, 4, 4⟩
+private def splDemoKD  : Pubkey := ⟨5, 5, 5, 5⟩
+private def splDemoKM  : Pubkey := ⟨6, 6, 6, 6⟩
+
+private def splDemoChain : Chain :=
+  mkTestChain
+    [ mkProgAcct splDemoKV splDemoPid 100, mkProgAcct splDemoKU splDemoPid 200
+    , mkSplAcct splDemoKS splDemoKM splDemoKV 500, mkSplAcct splDemoKD splDemoKM splDemoKU 50
+    , mkMintAcct splDemoKM 6, ⟨splTokenProgId, systemProgId, 1, ByteArray.empty, true⟩ ] 10
+
+private def splDemoMetas : List TxAccMeta :=
+  [ ⟨splDemoKV, true⟩, ⟨splDemoKU, true⟩, ⟨splDemoKS, true⟩
+  , ⟨splDemoKD, true⟩, ⟨splDemoKM, false⟩, ⟨splTokenProgId, false⟩ ]
+
+private def splDemoInputs : Query.Inputs Slot6 where
+  key := fun i => match i.val with
+    | 0 => splDemoKV | 1 => splDemoKU | 2 => splDemoKS
+    | 3 => splDemoKD | 4 => splDemoKM | _ => splTokenProgId
+  acct := fun i => splDemoChain.acctOrEmpty (match i.val with
+    | 0 => splDemoKV | 1 => splDemoKU | 2 => splDemoKS
+    | 3 => splDemoKD | 4 => splDemoKM | _ => splTokenProgId)
+  writable := fun i => i == sVault || i == sUser || i == sSrc || i == sDst
+  signer := fun i => i == sVault
+  ix := ⟨(u64ToLeBytes 40).toArray⟩
+  pid := splDemoPid
+
+private def splDemoCpiRes : UInt64 × (UInt64 → UInt8) :=
+  let f := mkSplCpiFixture splDemoPid splDemoKV splDemoKU splDemoKS splDemoKD splDemoKM
+  defaultCpiHandler f.1 f.2
+
+/-- Concrete succeeding SPL transfer witnesses (model + REAL `defaultCpiHandler` execution):
+    uses valid initialized SPL accounts with matching `mint = splDemoKM`, `owner = splDemoKV`, `state = 1`,
+    and initialized 6-decimal mint, proving BOTH `pdaSplHandler` model commit AND real `defaultCpiHandler`
+    `TransferChecked` (op 12) execution debiting `src: 500 → 460`, crediting `dst: 50 → 90`, and leaving
+    `mint` untouched! -/
 theorem concrete_pda_splTransfer_succeeds :
-    let pid : Pubkey := ⟨1, 1, 1, 1⟩
-    let kV : Pubkey := ⟨2, 2, 2, 2⟩
-    let kU : Pubkey := ⟨3, 3, 3, 3⟩
-    let kS : Pubkey := ⟨4, 4, 4, 4⟩
-    let kD : Pubkey := ⟨5, 5, 5, 5⟩
-    let kM : Pubkey := ⟨6, 6, 6, 6⟩
-    let c := mkTestChain
-      [ mkProgAcct kV pid 100, mkProgAcct kU pid 200, mkSplAcct kS 500, mkSplAcct kD 50
-      , ⟨kM, splTokenProgId, 2000, ⟨Array.replicate 82 0⟩, false⟩ ] 10
-    let x : Query.Inputs Slot6 := {
-      key := fun i => match i.val with | 0 => kV | 1 => kU | 2 => kS | 3 => kD | 4 => kM | _ => splTokenProgId
-      acct := fun i => c.acctOrEmpty (match i.val with
-        | 0 => kV | 1 => kU | 2 => kS | 3 => kD | 4 => kM | _ => splTokenProgId)
-      writable := fun i => i == sVault || i == sUser || i == sSrc || i == sDst
-      signer := fun _ => false
-      ix := ⟨(u64ToLeBytes 40).toArray⟩
-      pid := pid }
-    let sc : Scope := ⟨pid, [⟨kV, true⟩, ⟨kU, true⟩, ⟨kS, true⟩, ⟨kD, true⟩, ⟨kM, false⟩, ⟨splTokenProgId, false⟩], []⟩
-    let post := (pdaSplHandler.model x 10 c.acctOrEmpty).commit sc c
-    pdaSplHandler.eval x 10 = .ok ((100, 200, 40), 40, [(0, 140)], [(0, 240)]) ∧
-    (post kV).map (fun a => byteArrayRead a.data 0) = some 140 ∧
-    (post kU).map (fun a => byteArrayRead a.data 0) = some 240 ∧
-    (post kS).map (fun a => a.splAmount) = some 460 ∧
-    (post kD).map (fun a => a.splAmount) = some 90 ∧
-    post kM = c.accts kM := by
-  exact ⟨rfl, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, rfl⟩
+    let sc : Scope := ⟨splDemoPid, splDemoMetas, [splDemoKV]⟩
+    let post := (pdaSplHandler.model splDemoInputs 10 splDemoChain.acctOrEmpty).commit sc splDemoChain
+    pdaSplHandler.eval splDemoInputs 10 = .ok ((100, 200, 40), 40, [(0, 140)], [(0, 240)]) ∧
+    (post splDemoKV).map (fun a => byteArrayRead a.data 0) = some 140 ∧
+    (post splDemoKU).map (fun a => byteArrayRead a.data 0) = some 240 ∧
+    (post splDemoKS).map (fun a => a.splAmount) = some 460 ∧
+    (post splDemoKD).map (fun a => a.splAmount) = some 90 ∧
+    post splDemoKM = splDemoChain.accts splDemoKM ∧
+    splDemoCpiRes.1 = 0 ∧
+    memReadU64 splDemoCpiRes.2 (AccountView.dataPtr (demoCur.slot sSrc) + 64) = 460 ∧
+    memReadU64 splDemoCpiRes.2 (AccountView.dataPtr (demoCur.slot sDst) + 64) = 90 ∧
+    splDemoCpiRes.2 (AccountView.dataPtr (demoCur.slot sMint) + 45) = 1 := by
+  dsimp only
+  have hSpl :
+      ((splDemoCpiRes.1 == 0) &&
+       (memReadU64 splDemoCpiRes.2 (AccountView.dataPtr (demoCur.slot sSrc) + 64) == 460) &&
+       (memReadU64 splDemoCpiRes.2 (AccountView.dataPtr (demoCur.slot sDst) + 64) == 90) &&
+       (splDemoCpiRes.2 (AccountView.dataPtr (demoCur.slot sMint) + 45) == 1)) = true := by decide +kernel
+  simp only [Bool.and_eq_true, beq_iff_eq] at hSpl
+  have hRo : metaIsWritable splDemoMetas splDemoKM = false := by decide +kernel
+  have hMintKeep : (pdaSplHandler.model splDemoInputs 10 splDemoChain.acctOrEmpty).commit
+      ⟨splDemoPid, splDemoMetas, [splDemoKV]⟩ splDemoChain splDemoKM = splDemoChain.accts splDemoKM := by
+    simp only [Contract.commit, hRo, Bool.false_eq_true, ↓reduceIte]
+  refine ⟨?_, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    hMintKeep, hSpl.1.1.1, hSpl.1.1.2, hSpl.1.2, hSpl.2⟩
+  have hEv : (match pdaSplHandler.eval splDemoInputs 10 with
+      | .ok r => r == ((100, 200, 40), 40, [(0, 140)], [(0, 240)])
+      | .error _ => false) = true := by decide +kernel
+  cases hE : pdaSplHandler.eval splDemoInputs 10 with
+  | error _ =>
+    rw [hE] at hEv
+    exact Bool.noConfusion hEv
+  | ok r =>
+    rw [hE] at hEv
+    exact congrArg Except.ok (beq_iff_eq.mp hEv)
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslCpiEffect."
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslCpiEffectTest."

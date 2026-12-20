@@ -211,19 +211,14 @@ instance (mint tokProg : AccountView) (decimals : UInt8) (allowKyc : Bool)
   ⟨fun _ _ _ h => (collateralMintSafe_of_requireSafeCollateralMint (by simpa using h)).1⟩
 
 /-! ### 2. Pure Chain-Level Token-2022 Policy Check (Connecting `allowKyc` to `Contract` Model) -/
-private def readByteU16 (data : ByteArray) (off : Nat) : UInt16 :=
-  (byteArrayRead data off).toUInt16 ||| ((byteArrayRead data (off + 1)).toUInt16 <<< 8)
-private def readByteU32 (data : ByteArray) (off : Nat) : UInt32 :=
-  (byteArrayRead data off).toUInt32 ||| ((byteArrayRead data (off + 1)).toUInt32 <<< 8) |||
-  ((byteArrayRead data (off + 2)).toUInt32 <<< 16) ||| ((byteArrayRead data (off + 3)).toUInt32 <<< 24)
 def checkMintTlvBytes (data : ByteArray) (allowKyc : Bool) (cursor rem : Nat) : Bool :=
   if rem == 0 then true else if rem == 1 then byteArrayRead data cursor == 0
   else
-    let ty := readByteU16 data cursor
+    let ty := byteArrayReadU16 data cursor
     if ty == Uninitialized then true else if _h4 : rem < 4 then false
     else if !(ty <= PermissionedBurn) then false
     else
-      let sz := (readByteU16 data (cursor + 2)).toNat
+      let sz := (byteArrayReadU16 data (cursor + 2)).toNat
       if _hSz : sz > rem - 4 then false
       else if ty == PermanentDelegate ||
           (if allowKyc then isRejectedKycMintExtension ty else isRejectedMintExtension ty) then false
@@ -236,7 +231,7 @@ def tokAcct2022BytesOk (acct : ChainAcct) (tokProgKey : Pubkey) : Bool :=
       acct.data.size != 355 && byteArrayRead acct.data ACCOUNT_TYPE_OFF.toNat == ACCT_TYPE_ACCOUNT))
 def mint2022BytesOk (acct : ChainAcct) (tokProgKey : Pubkey) (decimals : UInt8) (allowKyc : Bool) : Bool :=
   acct.owner == tokProgKey && byteArrayRead acct.data 45 == 1 && byteArrayRead acct.data 44 == decimals &&
-  (allowKyc || readByteU32 acct.data 46 == 0) && (acct.data.size == BASE_MINT_SIZE.toNat ||
+  (allowKyc || byteArrayReadU32 acct.data 46 == 0) && (acct.data.size == BASE_MINT_SIZE.toNat ||
     (tokProgKey == splToken2022ProgId && TLV_START_OFF.toNat ≤ acct.data.size && acct.data.size != 355 &&
       byteArrayRead acct.data ACCOUNT_TYPE_OFF.toNat == ACCT_TYPE_MINT &&
       checkMintTlvBytes acct.data allowKyc TLV_START_OFF.toNat (acct.data.size - TLV_START_OFF.toNat)))
@@ -244,7 +239,7 @@ def mint2022BytesOk (acct : ChainAcct) (tokProgKey : Pubkey) (decimals : UInt8) 
 /-! ### 3. Named Callee Contract Premise (`CalleePostSpec`) & Declarative `CpiEffect` -/
 structure CalleePostSpec (ι α β : Type) where
   programId  : Pubkey
-  invoke     : α → UInt64 → β → Query.Cursor ι → SolanaM Unit
+  invoke     : AccountView → α → UInt64 → β → Query.Cursor ι → SolanaM Unit
   childScope : Query.Inputs ι → Scope
   body       : AccountDb → Query.Inputs ι → α → UInt64 → β → Contract
   Post       : Query.Inputs ι → α → UInt64 → β → SvmState → SvmState → Prop
@@ -270,8 +265,9 @@ def footprint (first second : ι) (eff : CpiEffect ι α β) : List ι := first 
   | .splTransfer call => call.after
   | .splTransfer2022 call allowKyc => fun a _ b cur => runSplTransfer2022 call allowKyc a b cur
   | .calleeCall prog _ spec => fun a slot b cur => do
-      requirePubkeyEq (cur.slot prog) spec.programId Err.incorrectProgramId
-      spec.invoke a slot b cur
+      let progAcc := cur.slot prog
+      requirePubkeyEq progAcc spec.programId Err.incorrectProgramId
+      spec.invoke progAcc a slot b cur
 theorem runSplTransfer2022_ok {call : SplTransferCall ι α β} {allowKyc : Bool}
     {a : α} {b : β} {cur : Query.Cursor ι} {mid post : SvmState}
     (hOk : runSplTransfer2022 call allowKyc a b cur mid = .ok () post) :
@@ -322,7 +318,7 @@ def AfterPost (eff : CpiEffect ι α β) (a : α) (slot : UInt64) (b : β)
     CollateralMintSafe mid (cur.slot call.mint) (cur.slot call.tokProg) (call.decimals a) allowKyc ∧
     call.run a b cur mid = .ok () post
   | .calleeCall prog _ spec =>
-    accKey mid (cur.slot prog) = spec.programId ∧ spec.invoke a slot b cur mid = .ok () post
+    accKey mid (cur.slot prog) = spec.programId ∧ spec.invoke (cur.slot prog) a slot b cur mid = .ok () post
 theorem afterPost_of_toAfter (eff : CpiEffect ι α β)
     {a : α} {slot : UInt64} {b : β} {cur : Query.Cursor ι} {mid post : SvmState}
     (hOk : eff.toAfter a slot b cur mid = .ok () post) : eff.AfterPost a slot b cur mid post := by
@@ -430,7 +426,7 @@ theorem backward_callee_ok {prog : ι} {ws : List ι} {spec : CalleePostSpec ι 
     {x : Query.Inputs ι} {cur : Query.Cursor ι} {s w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
     (packet : cur.ix.len.toNat = x.ix.size) (reads : len.toNat ≤ x.ix.size → Query.Decodes len.toNat x cur s)
     (time : clock s = .ok slot w)
-    (hPremise : ∀ a b mid, spec.invoke a slot b cur mid = .ok () post → spec.Post x a slot b mid post)
+    (hPremise : ∀ a b mid, spec.invoke (cur.slot prog) a slot b cur mid = .ok () post → spec.Post x a slot b mid post)
     (hOk : h.run clock cur s = .ok () post) :
     len.toNat ≤ x.ix.size ∧ (∀ q ∈ h.specs, q.2.Sat x q.1) ∧ (∀ q ∈ h.distinct, x.key q.1 ≠ x.key q.2) ∧
     match h.read.eval x with
@@ -587,7 +583,7 @@ theorem verify_effect_callee (h : VerifiedCpiEffectHandler ι len α β)
       let mid := h.toCpiUpdate2.midState bs index w fs₁ fs₂
       let midDb := (h.localModel x slot).apply c.acctOrEmpty
       h.eval x slot = .ok (v, res, fs₁, fs₂) → accKey mid (bs.slotPtr (index prog).val) = spec.programId →
-      spec.invoke v slot res (Query.slotCursor bs index) mid = .ok () t →
+      spec.invoke (bs.slotPtr (index prog).val) v slot res (Query.slotCursor bs index) mid = .ok () t →
       x.key prog = spec.programId ∧ (⟨pid, ms, sg⟩ : Scope).grants cs pda ∧
         (spec.body midDb x v slot res).Enabled pda cs midDb)
     (after_ok : ∀ v res fs₁ fs₂, let x := Query.inputs c ms sg ix pid index
@@ -597,7 +593,7 @@ theorem verify_effect_callee (h : VerifiedCpiEffectHandler ι len α β)
       h.eval x slot = .ok (v, res, fs₁, fs₂) → x.key prog = spec.programId →
       (⟨pid, ms, sg⟩ : Scope).grants cs pda → (spec.body midDb x v slot res).Enabled pda cs midDb →
       ∃ t, requirePubkeyEq (bs.slotPtr (index prog).val) spec.programId Err.incorrectProgramId mid = .ok () mid ∧
-        spec.invoke v slot res (Query.slotCursor bs index) mid = .ok () t ∧
+        spec.invoke (bs.slotPtr (index prog).val) v slot res (Query.slotCursor bs index) mid = .ok () t ∧
         Query.CpiUpdate2.CpiWriteback c ⟨pid, ms, sg⟩ cs (h.localModel x slot) (spec.body midDb x v slot res) mid t) :
     (h.model (Query.inputs c ms sg ix pid index) slot c.acctOrEmpty).Validates pda ⟨pid, ms, sg⟩ c
       (entryProg ACC_MEM_LO st) := by
@@ -614,7 +610,7 @@ theorem verify_effect_callee (h : VerifiedCpiEffectHandler ι len α β)
         simpa [toCpiUpdate2, toCpiHandler, VerifiedCpiHandler2.toCpiUpdate2, hEff,
           CpiEffect.toAfter, Query.slotCursor] using hAfter :
         (requirePubkeyEq (bs.slotPtr (index prog).val) spec.programId Err.incorrectProgramId >>=
-          fun _ => spec.invoke v slot res (Query.slotCursor bs index))
+          fun _ => spec.invoke (bs.slotPtr (index prog).val) v slot res (Query.slotCursor bs index))
           (h.toCpiUpdate2.midState bs index w fs₁ fs₂) = .ok () t)
       obtain ⟨hKeyEq, hGr, hEn⟩ := after_req v res fs₁ fs₂ t hEv (requirePubkeyEq_ok_iff.mp hPin).2 hInv
       refine ⟨hGr, ?_⟩
@@ -632,7 +628,7 @@ theorem verify_effect_callee (h : VerifiedCpiEffectHandler ι len α β)
       obtain ⟨t, hPinRun, hInv, hWb⟩ := after_ok v res fs₁ fs₂ hEv hEnPair.1 hGr hEnPair.2
       refine ⟨t, ?_, ?_⟩
       · have hRun : ((requirePubkeyEq (bs.slotPtr (index prog).val) spec.programId Err.incorrectProgramId >>=
-            fun _ => spec.invoke v slot res (Query.slotCursor bs index))
+            fun _ => spec.invoke (bs.slotPtr (index prog).val) v slot res (Query.slotCursor bs index))
             (h.toCpiUpdate2.midState bs index w fs₁ fs₂)) = .ok () t := by
           simp only [Bind.bind, SolanaM.bind, hPinRun]
           exact hInv

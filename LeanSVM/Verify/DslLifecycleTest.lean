@@ -108,21 +108,128 @@ private theorem initPool_bounded (owner group : Ptr) : (initPoolHandler owner gr
     intro _ _
     trivial
 
-/-- P0 #2 & P1 #6: CONCRETE SUCCEEDING fresh-account creation witness with NONEMPTY `initWrites`
-    (`space = 64`, `lamports = 5000`, `MAGIC_POOL` + `slot = 42` stamped into the freshly allocated
-    account owned by `demoPid`, `payer` debited `10000 → 5000`, `other` untouched)! -/
+private def demoCur4 : Query.Cursor Slot4 where
+  slot := fun i => ACC_MEM_LO + UInt64.ofNat (i.val + 1) * 0x1000
+  ix   := ⟨ACC_MEM_LO + 0x9000, 16⟩
+  pid  := ACC_MEM_LO + 0xA000
+
+private def mkSlot4Bytes (isSig isWr : UInt8) (key owner : Pubkey) (lam dataLen : UInt64) : ByteArray :=
+  let b0 : ByteArray := ⟨Array.replicate (88 + dataLen.toNat) 0⟩
+  let b1 := patch b0 0 [0xFF, isSig, isWr]
+  let b2 := patch b1 8 (pubkeyToBytes key)
+  let b3 := patch b2 40 (pubkeyToBytes owner)
+  let b4 := patch b3 72 (u64ToLeBytes lam)
+  patch b4 80 (u64ToLeBytes dataLen)
+
+private def flatSlotMem4 (slots : Slot4 → ByteArray) (ixBytes pidBytes : ByteArray) (addr : UInt64) : UInt8 :=
+  if addr < ACC_MEM_LO then 0
+  else
+    let rel := (addr - ACC_MEM_LO).toNat
+    let page := rel / 0x1000
+    let off := rel % 0x1000
+    if h : 1 ≤ page ∧ page ≤ 4 then byteArrayRead (slots ⟨page - 1, by omega⟩) off
+    else if page == 9 then byteArrayRead ixBytes off
+    else if page == 10 then byteArrayRead pidBytes off
+    else 0
+
+private def mkDemo4State (payerLam targetLam targetLen : UInt64) (targetOwner : Pubkey) (otherLam : UInt64)
+    (ix0 ix1 : UInt64) (hCpi : VerifyCpiHandler) : SvmState :=
+  let priv : Ptr → Option (Bool × Bool) := fun p =>
+    if p == demoCur4.slot sPayer + ABI.accLamportsOffset then some (true, true)
+    else if p == demoCur4.slot sTarget + ABI.accLamportsOffset then some (true, true)
+    else if p == demoCur4.slot sSys + ABI.accLamportsOffset then some (false, false)
+    else if p == demoCur4.slot sOther + ABI.accLamportsOffset then some (false, false)
+    else none
+  let slots : Slot4 → ByteArray := fun i =>
+    match i.val with
+    | 0 => mkSlot4Bytes 0 0 systemProgId systemProgId 1 0
+    | 1 => mkSlot4Bytes 1 1 payerKey systemProgId payerLam 0
+    | 2 => mkSlot4Bytes 1 1 targetKey targetOwner targetLam targetLen
+    | _ => mkSlot4Bytes 0 0 otherKey systemProgId otherLam 0
+  { mem := flatSlotMem4 slots (mkIx16 ix0 ix1) ⟨(pubkeyToBytes demoPid).toArray⟩
+    stackSp := STACK_MEM_HI
+    cpiHandler := hCpi
+    callerProgramId := pubkeyToBytes demoPid
+    callerSlotPrivileges := pinCpiCallerSlots priv }
+
+/-- Concrete System `CreateAccount (op=0)` CPI handler validating system program key,
+    `op == 0`, payer balance, and fresh target, then debiting payer, crediting target,
+    setting `target.dataLen := space` (in both `SolAccountInfo` and account header),
+    copying `owner` pubkey, and zeroing `space` bytes. -/
+private def createAccountCpiHandler : VerifyCpiHandler := fun mem inv =>
+  let isSys := (memReadU64 mem inv.progKeyPtr ||| memReadU64 mem (inv.progKeyPtr + 8) |||
+    memReadU64 mem (inv.progKeyPtr + 16) ||| memReadU64 mem (inv.progKeyPtr + 24)) == 0
+  if !isSys || inv.dataLen < 52 || memReadU32 mem inv.dataPtr != 0 then (1, mem)
+  else match inv.infos with
+    | payer :: target :: _ =>
+      let lam := memReadU64 mem (inv.dataPtr + 4)
+      let sp := memReadU64 mem (inv.dataPtr + 12)
+      let pLam := memReadU64 mem payer.lamportsPtr
+      let tLam := memReadU64 mem target.lamportsPtr
+      if pLam < lam || tLam != 0 || target.dataLen != 0 then (1, mem)
+      else
+        let m1 := memWriteU64 mem payer.lamportsPtr (pLam - lam)
+        let m2 := memWriteU64 m1 target.lamportsPtr lam
+        let m3 := memWriteU64 m2 (target.infoPtr + 16) sp
+        let m4 := memWriteU64 m3 (target.lamportsPtr + 8) sp
+        let m5 := memCopyBytes m4 target.ownerPtr (inv.dataPtr + 20) 32
+        (0, memZeroBytes m5 target.dataPtr sp.toNat)
+    | _ => (1, mem)
+
+/-- P0: CONCRETE REAL `run` EXECUTION + `stepAccts` link for fresh-account creation with NONEMPTY `initWrites`:
+    uses the real non-zero `demoCur4.pid` (NOT `0`!), executes `(initPoolHandler demoCur4.pid groupPtr).run`
+    through `SystemProgram.createAccount` + `createAccountCpiHandler`, and proves BOTH the live SVM post-state
+    (lamports `10000/0 → 5000/5000`, `dataLen = 64`, `owner = demoPid`, `MAGIC_POOL` & `slot = 42` stamped,
+    `other` untouched, 1 CPI trace) AND exact agreement with `stepAccts c x 42`! -/
 theorem initPool_concrete_fresh_create_succeeds :
     let c := mkChain4 10000 none 777 (fun _ h => by cases h)
     let x := mkInputs4 c (mkIx16 5000 64)
-    let h := initPoolHandler 0 0
-    let post := h.stepAccts c x 42
+    let groupPtr : Ptr := STACK_MEM_LO + 0x100
+    let h := initPoolHandler demoCur4.pid groupPtr
+    let s0 := mkDemo4State 10000 0 0 systemProgId 777 5000 64 createAccountCpiHandler
+    let postM := h.stepAccts c x 42
+    demoCur4.pid ≠ 0 ∧
+    (match h.run (pure 42) demoCur4 s0 with
+      | .ok () post =>
+        post.readU64 (demoCur4.slot sPayer + ABI.accLamportsOffset) = 5000 ∧
+        post.readU64 (demoCur4.slot sTarget + ABI.accLamportsOffset) = 5000 ∧
+        post.readU64 (demoCur4.slot sTarget + ABI.accDataLenOffset) = 64 ∧
+        accOwner post (demoCur4.slot sTarget) = demoPid ∧
+        post.readU64 (AccountView.dataPtr (demoCur4.slot sTarget)) = MAGIC_POOL ∧
+        post.readU64 (AccountView.dataPtr (demoCur4.slot sTarget) + 8) = 42 ∧
+        post.readU64 (demoCur4.slot sOther + ABI.accLamportsOffset) = 777 ∧
+        post.cpiTrace.length = 1
+      | .err _ _ => False) ∧
     h.eval x 42 = .ok ((5000, 64), 5000, 5000, 64, [(0, MAGIC_POOL), (8, 42)]) ∧
-    post targetKey = some (mkCreatedAcct targetKey demoPid 5000 64 [(0, MAGIC_POOL), (8, 42)]) ∧
-    (mkCreatedAcct targetKey demoPid 5000 64 [(0, MAGIC_POOL), (8, 42)]).data.size = 64 ∧
-    acctLamports post payerKey = 5000 ∧
-    acctLamports post targetKey = 5000 ∧
-    acctLamports post otherKey = 777 := by
-  exact ⟨rfl, rfl, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+    postM targetKey = some (mkCreatedAcct targetKey demoPid 5000 64 [(0, MAGIC_POOL), (8, 42)]) ∧
+    acctLamports postM payerKey = 5000 ∧
+    acctLamports postM targetKey = 5000 ∧
+    acctLamports postM otherKey = 777 := by
+  dsimp only
+  refine ⟨by decide +kernel, ?_, rfl, rfl, by decide +kernel, by decide +kernel, by decide +kernel⟩
+  let h := initPoolHandler demoCur4.pid (STACK_MEM_LO + 0x100)
+  let s0 := mkDemo4State 10000 0 0 systemProgId 777 5000 64 createAccountCpiHandler
+  have hChk : (match h.run (pure 42) demoCur4 s0 with
+    | .ok () p =>
+      (p.readU64 (demoCur4.slot sPayer + ABI.accLamportsOffset) == 5000) &&
+      (p.readU64 (demoCur4.slot sTarget + ABI.accLamportsOffset) == 5000) &&
+      (p.readU64 (demoCur4.slot sTarget + ABI.accDataLenOffset) == 64) &&
+      (accOwner p (demoCur4.slot sTarget) == demoPid) &&
+      (p.readU64 (AccountView.dataPtr (demoCur4.slot sTarget)) == MAGIC_POOL) &&
+      (p.readU64 (AccountView.dataPtr (demoCur4.slot sTarget) + 8) == 42) &&
+      (p.readU64 (demoCur4.slot sOther + ABI.accLamportsOffset) == 777) &&
+      (p.cpiTrace.length == 1)
+    | .err _ _ => false) = true := by decide +kernel
+  cases hE : h.run (pure 42) demoCur4 s0 with
+  | err _ _ =>
+    rw [hE] at hChk
+    exact Bool.noConfusion hChk
+  | ok u post =>
+    cases u
+    rw [hE] at hChk
+    simp only [Bool.and_eq_true, beq_iff_eq] at hChk
+    exact ⟨hChk.1.1.1.1.1.1.1, hChk.1.1.1.1.1.1.2, hChk.1.1.1.1.1.2, hChk.1.1.1.1.2,
+      hChk.1.1.1.2, hChk.1.1.2, hChk.1.2, hChk.2⟩
 
 theorem initPool_rejects_already_live (owner group : Ptr) {x : Query.Inputs Slot4}
     {cur : Query.Cursor Slot4} {s w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
@@ -168,6 +275,13 @@ theorem initPool_nonTarget_unchanged (owner group : Ptr) (c : Chain) (x : Query.
     {k : Pubkey} (neP : k ≠ x.key sPayer) (neT : k ≠ x.key sTarget) :
     (initPoolHandler owner group).stepAccts c x slot k = c.accts k :=
   (initPoolHandler owner group).nonTarget_unchanged c x slot neP neT
+
+theorem initPool_protects (owner group : Ptr) {foreign : Pubkey} (c : Chain) (x : Query.Inputs Slot4)
+    (slot : UInt64) (other : x.pid ≠ foreign) (hPayerOwn : (c.acctOrEmpty (x.key sPayer)).owner ≠ foreign)
+    (hAcctT : x.acct sTarget = c.acctOrEmpty (x.key sTarget))
+    (live : ∀ r, c.accts (x.key sTarget) = some r → r.lamports ≠ 0) :
+    Contract.Protects foreign c ((initPoolHandler owner group).stepAccts c x slot) :=
+  (initPoolHandler owner group).protects c x slot other hPayerOwn hAcctT live
 
 /-! ### 2. `VerifiedReallocHandler` (Concrete Grow+Fund AND Shrink+Refund Witnesses) -/
 
@@ -218,24 +332,87 @@ private theorem growPool_bounded : growPoolHandler.Bounded := by
     intro _ _
     trivial
 
-/-- P1 #3 & P1 #6: CONCRETE SUCCEEDING realloc witnesses for BOTH `.fundFromPayer` (grow 16B → 64B,
-    lamports `10000/2000 → 8500/3500`) AND `.refundToPayer` (shrink 64B → 16B, lamports `8500/3500 → 9500/2500`). -/
+/-- P1: CONCRETE REAL `run` EXECUTION (via `defaultCpiHandler`) + `stepAccts` witnesses
+    for BOTH `.fundFromPayer` (grow 16B → 64B, lamports `10000/2000 → 8500/3500`, real System Transfer CPI!)
+    AND `.refundToPayer` (shrink 64B → 16B, lamports `8500/3500 → 9500/2500`). -/
 theorem realloc_concrete_fund_and_refund :
     let t16 : ChainAcct := ⟨targetKey, demoPid, 2000, ⟨Array.replicate 16 0⟩, false⟩
     let cGrow := mkChain4 10000 (some t16) 555 (fun _ h => Option.some.inj h ▸ rfl)
     let xGrow := mkInputs4 cGrow (mkIx16 64 1500)
     let postGrow := growPoolHandler.stepAccts cGrow xGrow 50
+    let sGrow := mkDemo4State 10000 2000 16 demoPid 555 64 1500 defaultCpiHandler
     let t64 : ChainAcct := ⟨targetKey, demoPid, 3500, ⟨Array.replicate 64 0⟩, false⟩
     let cShrink := mkChain4 8500 (some t64) 555 (fun _ h => Option.some.inj h ▸ rfl)
     let xShrink := mkInputs4 cShrink (mkIx16 16 1000)
     let postShrink := shrinkPoolHandler.stepAccts cShrink xShrink 51
+    let sShrink := mkDemo4State 8500 3500 64 demoPid 555 16 1000 defaultCpiHandler
+    (match growPoolHandler.run (pure 50) demoCur4 sGrow with
+      | .ok () p =>
+        p.readU64 (demoCur4.slot sPayer + ABI.accLamportsOffset) = 8500 ∧
+        p.readU64 (demoCur4.slot sTarget + ABI.accLamportsOffset) = 3500 ∧
+        p.readU64 (demoCur4.slot sTarget + ABI.accDataLenOffset) = 64 ∧
+        p.readU64 (AccountView.dataPtr (demoCur4.slot sTarget)) = 64 ∧
+        p.readU64 (AccountView.dataPtr (demoCur4.slot sTarget) + 8) = 50 ∧
+        p.readU64 (demoCur4.slot sOther + ABI.accLamportsOffset) = 555 ∧
+        p.cpiTrace.length = 1
+      | .err _ _ => False) ∧
+    (match shrinkPoolHandler.run (pure 51) demoCur4 sShrink with
+      | .ok () p =>
+        p.readU64 (demoCur4.slot sPayer + ABI.accLamportsOffset) = 9500 ∧
+        p.readU64 (demoCur4.slot sTarget + ABI.accLamportsOffset) = 2500 ∧
+        p.readU64 (demoCur4.slot sTarget + ABI.accDataLenOffset) = 16 ∧
+        p.readU64 (AccountView.dataPtr (demoCur4.slot sTarget)) = 16 ∧
+        p.readU64 (AccountView.dataPtr (demoCur4.slot sTarget) + 8) = 51 ∧
+        p.readU64 (demoCur4.slot sOther + ABI.accLamportsOffset) = 555
+      | .err _ _ => False) ∧
     (postGrow targetKey).map (fun a => (a.data.size, a.lamports)) = some (64, 3500) ∧
     acctLamports postGrow payerKey = 8500 ∧
     acctLamports postGrow otherKey = 555 ∧
     (postShrink targetKey).map (fun a => (a.data.size, a.lamports)) = some (16, 2500) ∧
     acctLamports postShrink payerKey = 9500 ∧
     acctLamports postShrink otherKey = 555 := by
-  decide +kernel
+  dsimp only
+  refine ⟨?_, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel⟩
+  · let sGrow := mkDemo4State 10000 2000 16 demoPid 555 64 1500 defaultCpiHandler
+    have hChk : (match growPoolHandler.run (pure 50) demoCur4 sGrow with
+      | .ok () p =>
+        (p.readU64 (demoCur4.slot sPayer + ABI.accLamportsOffset) == 8500) &&
+        (p.readU64 (demoCur4.slot sTarget + ABI.accLamportsOffset) == 3500) &&
+        (p.readU64 (demoCur4.slot sTarget + ABI.accDataLenOffset) == 64) &&
+        (p.readU64 (AccountView.dataPtr (demoCur4.slot sTarget)) == 64) &&
+        (p.readU64 (AccountView.dataPtr (demoCur4.slot sTarget) + 8) == 50) &&
+        (p.readU64 (demoCur4.slot sOther + ABI.accLamportsOffset) == 555) &&
+        (p.cpiTrace.length == 1)
+      | .err _ _ => false) = true := by decide +kernel
+    cases hE : growPoolHandler.run (pure 50) demoCur4 sGrow with
+    | err _ _ =>
+      rw [hE] at hChk
+      exact Bool.noConfusion hChk
+    | ok u p =>
+      cases u
+      rw [hE] at hChk
+      simp only [Bool.and_eq_true, beq_iff_eq] at hChk
+      exact ⟨hChk.1.1.1.1.1.1, hChk.1.1.1.1.1.2, hChk.1.1.1.1.2, hChk.1.1.1.2, hChk.1.1.2, hChk.1.2, hChk.2⟩
+  · let sShrink := mkDemo4State 8500 3500 64 demoPid 555 16 1000 defaultCpiHandler
+    have hChk : (match shrinkPoolHandler.run (pure 51) demoCur4 sShrink with
+      | .ok () p =>
+        (p.readU64 (demoCur4.slot sPayer + ABI.accLamportsOffset) == 9500) &&
+        (p.readU64 (demoCur4.slot sTarget + ABI.accLamportsOffset) == 2500) &&
+        (p.readU64 (demoCur4.slot sTarget + ABI.accDataLenOffset) == 16) &&
+        (p.readU64 (AccountView.dataPtr (demoCur4.slot sTarget)) == 16) &&
+        (p.readU64 (AccountView.dataPtr (demoCur4.slot sTarget) + 8) == 51) &&
+        (p.readU64 (demoCur4.slot sOther + ABI.accLamportsOffset) == 555)
+      | .err _ _ => false) = true := by decide +kernel
+    cases hE : shrinkPoolHandler.run (pure 51) demoCur4 sShrink with
+    | err _ _ =>
+      rw [hE] at hChk
+      exact Bool.noConfusion hChk
+    | ok u p =>
+      cases u
+      rw [hE] at hChk
+      simp only [Bool.and_eq_true, beq_iff_eq] at hChk
+      exact ⟨hChk.1.1.1.1.1, hChk.1.1.1.1.2, hChk.1.1.1.2, hChk.1.1.2, hChk.1.2, hChk.2⟩
 
 theorem growPool_backward_ok {x : Query.Inputs Slot4} {cur : Query.Cursor Slot4}
     {s w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
@@ -251,6 +428,12 @@ theorem growPool_lamports_conserved (c : Chain) (x : Query.Inputs Slot4) (slot :
       acctLamports (growPoolHandler.stepAccts c x slot) (x.key sTarget) =
     acctLamports c.accts (x.key sPayer) + acctLamports c.accts (x.key sTarget) :=
   growPoolHandler.lamports_conserved c x slot hAcctP hAcctT hNe
+
+theorem growPool_protects {foreign : Pubkey} (c : Chain) (x : Query.Inputs Slot4) (slot : UInt64)
+    (hTargetOwn : (c.acctOrEmpty (x.key sTarget)).owner ≠ foreign)
+    (hPayerOwn : (c.acctOrEmpty (x.key sPayer)).owner ≠ foreign) :
+    Contract.Protects foreign c (growPoolHandler.stepAccts c x slot) :=
+  growPoolHandler.protects c x slot hTargetOwn hPayerOwn
 
 /-! ### 3. `CloseWithTombstone` (Final-Write Tombstone Permanence + Exact Drain Delta) -/
 
@@ -275,9 +458,12 @@ theorem closePool_tombstone_final_data {c : Chain} {x : Query.Inputs Slot4} {slo
     {fs : Contract.Words} {j : Nat} (hEv : closePoolHandler.eval x slot = .ok fs) (hj : j < 8)
     (hFit : 8 ≤ (c.acctOrEmpty (x.key sTarget)).data.size) :
     byteArrayRead (((closePoolHandler.model x slot).apply c.acctOrEmpty (x.key sTarget)).data) j =
-      (u64ToLeBytes TOMBSTONE_CLOSED)[j]'(u64ToLeBytes_len TOMBSTONE_CLOSED ▸ hj) ∧ TOMBSTONE_CLOSED ≠ 0 := by
-  simpa [closePoolHandler] using
-    closePoolHandler.tombstone_final_data hEv hj (by simpa [closePoolHandler] using hFit)
+      (u64ToLeBytes TOMBSTONE_CLOSED)[j]'hj ∧ TOMBSTONE_CLOSED ≠ 0 := by
+  have h := closePoolHandler.tombstone_final_data hEv hj hFit
+  have h1 : byteArrayRead (((closePoolHandler.model x slot).apply c.acctOrEmpty (x.key sTarget)).data) (0 + j) =
+      (u64ToLeBytes TOMBSTONE_CLOSED)[j]'hj := h.1
+  rw [Nat.zero_add] at h1
+  exact ⟨h1, h.2⟩
 
 /-- P1 #4 & P1 #6: CONCRETE close witness proving `target` is reaped (`none`), `dest` receives
     exact drained lamports (`1000 + 2500 = 3500`), `other` is untouched, AND pre-reap tombstone
