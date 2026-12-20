@@ -294,6 +294,17 @@ def blockAt (ctx : LowerCtx) (n : LowerNode) (tgt : BlockId) : Option Block :=
   | none => none
   | some f => findBlock? f.blocks.toList tgt
 
+/-- Runtime form of `blockAt`: scans `f.blocks` directly without allocating `f.blocks.toList`. -/
+def blockAtFast (ctx : LowerCtx) (n : LowerNode) (tgt : BlockId) : Option Block :=
+  match n.irLoc.func? ctx.target with
+  | none => none
+  | some f => LowerEdgeFast.findBlockArr f.blocks tgt
+
+@[csimp] theorem blockAt_eq_fast : @blockAt = @blockAtFast := by
+  funext ctx n tgt
+  unfold blockAt blockAtFast
+  simp only [LowerEdgeFast.findBlockArr_eq]
+
 /-- Terminator of the block of `n`, provided `n` sits at the end of its statements. -/
 def termAt (ctx : LowerCtx) (n : LowerNode) : Option Term :=
   match n.irLoc.func? ctx.target with
@@ -302,6 +313,20 @@ def termAt (ctx : LowerCtx) (n : LowerNode) : Option Term :=
     match findBlock? f.blocks.toList n.irLoc.blockId with
     | none => none
     | some blk => if blk.stmts.size ≤ n.irLoc.stmtIdx then some blk.term else none
+
+/-- Runtime form of `termAt`: scans `f.blocks` directly without allocating `f.blocks.toList`. -/
+def termAtFast (ctx : LowerCtx) (n : LowerNode) : Option Term :=
+  match n.irLoc.func? ctx.target with
+  | none => none
+  | some f =>
+    match LowerEdgeFast.findBlockArr f.blocks n.irLoc.blockId with
+    | none => none
+    | some blk => if blk.stmts.size ≤ n.irLoc.stmtIdx then some blk.term else none
+
+@[csimp] theorem termAt_eq_fast : @termAt = @termAtFast := by
+  funext ctx n
+  unfold termAt termAtFast
+  simp only [LowerEdgeFast.findBlockArr_eq]
 
 /-- Structural check of one IR jump `n ⟶ s` to block `tgt` with arguments `args`: the successor
     sits at statement `0` of the target block of the same function, the argument count matches,
@@ -1343,8 +1368,8 @@ def checkJp (ctx : LowerCtx) (n : LowerNode) (j : MonoVar) (ps : List MonoVar)
       s.jpMap.all (fun q => if q.1 = j then jpEntryOK ctx n ps jb q.2 else decide (q ∈ n.jpMap))
   | _ => false
 
-/-- Runtime form of `checkJp`: linear-time `varMap` subset with identity fast path and hoisted
-    `n.jpMap` membership test. -/
+/-- Runtime form of `checkJp`: linear-time `varMap` subset with identity fast path and prebuilt
+    `n.jpMap` membership set. -/
 def checkJpFast (ctx : LowerCtx) (n : LowerNode) (j : MonoVar) (ps : List MonoVar)
     (jb body : MonoCode) : Bool :=
   match n.succs with
@@ -1352,12 +1377,13 @@ def checkJpFast (ctx : LowerCtx) (n : LowerNode) (j : MonoVar) (ps : List MonoVa
     match ctx.cert.nodes[i]? with
     | none => false
     | some s =>
-      let inNjp := LowerEdgeFast.jpMapMem n.jpMap
+      let jpSet? := LowerEdgeFast.mkJpMapSet? n.jpMap
       decide (s.srcCode = body) && decide (s.irLoc = n.irLoc) &&
       decide (Flow n s) &&
       LowerEdgeFast.varMapSubsetFast s.varMap n.varMap &&
       s.jpMap.any (fun q => q.1 == j) &&
-      s.jpMap.all (fun q => if q.1 = j then jpEntryOK ctx n ps jb q.2 else inNjp q)
+      s.jpMap.all (fun q =>
+        if q.1 = j then jpEntryOK ctx n ps jb q.2 else LowerEdgeFast.jpMapContains n.jpMap jpSet? q)
   | _ => false
 
 @[csimp] theorem checkJp_eq_fast : @checkJp = @checkJpFast := by
@@ -1367,8 +1393,9 @@ def checkJpFast (ctx : LowerCtx) (n : LowerNode) (j : MonoVar) (ps : List MonoVa
     fun l => by
       rw [Bool.eq_iff_iff]
       simp only [List.any_eq_true, beq_iff_eq, decide_eq_true_eq]
-  have hmem : ∀ q, LowerEdgeFast.jpMapMem n.jpMap q = decide (q ∈ n.jpMap) := fun q => by
-    rw [Bool.eq_iff_iff, LowerEdgeFast.jpMapMem_iff, decide_eq_true_eq]
+  have hmem : ∀ q, LowerEdgeFast.jpMapContains n.jpMap (LowerEdgeFast.mkJpMapSet? n.jpMap) q =
+      decide (q ∈ n.jpMap) := fun q => by
+    rw [Bool.eq_iff_iff, LowerEdgeFast.jpMapContains_iff, decide_eq_true_eq]
   simp only [LowerEdgeFast.varMapSubsetFast_eq, hany, hmem]
 
 theorem findJpIn_head (j : MonoVar) (jp : MonoJp) (jps : List (MonoVar × MonoJp)) :
