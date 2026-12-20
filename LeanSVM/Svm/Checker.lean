@@ -82,9 +82,12 @@ private def svmImplMods : List Name :=
 private def svmAuditedMods : List Name :=
   [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl, `LeanSVM.Svm.Chain] ++ svmDeclSurfaceMods
 
-/-- Exact SDK modules treated as opaque proof-body boundaries during reach walk. -/
+/-- Exact SDK modules treated as opaque proof-body boundaries during reach walk.
+    `LeanSVM.Svm.Chain` is intentionally excluded here (handled as an intra-module walk in
+    `walkReach`) so referencing `ChainRefines` walks into `ChainExecSpec`, `RawOutcome`,
+    `serializeTxWithRodata`, and `overlayRodata` and counts them honestly in `SvmAud`. -/
 private def svmOpaqueBoundaryMods : List Name :=
-  [`LeanSVM.Svm.Decl, `LeanSVM.Svm.Chain] ++ svmDeclSurfaceMods
+  [`LeanSVM.Svm.Decl] ++ svmDeclSurfaceMods
 
 private def isSvmAuditedMod (m : Name) : Bool :=
   svmAuditedMods.contains m
@@ -120,6 +123,40 @@ private def isAllowedReachMod (pfx m : Name) (extraAllowed : List Name := []) : 
 private def isForbiddenLocalConst (pfx d : Name) : Bool :=
   let u := (privateToUserName? d).getD d
   subDirOf pfx u == some "Proofs" || hasVerifySegment u
+
+private def isForbiddenExtraTransitiveMod (pfx m : Name) : Bool :=
+  subDirOf pfx m == some "Proofs" || (nameParts m).contains "Proofs" ||
+    isUnder `LeanSVM.Svm.Checker m ||
+    (hasVerifySegment m && !svmDeclSurfaceMods.contains m)
+
+private def directImportsOf (env : Environment) (m : Name) : Array Import :=
+  if m == env.mainModule then env.header.imports
+  else match env.getModuleIdx? m with
+    | some idx => env.header.moduleData[idx.toNat]!.imports
+    | none => #[]
+
+private partial def checkExtraAllowedTransitive (env : Environment) (pfx root : Name) :
+    List String := Id.run do
+  let mut errs : Array String := #[]
+  let mut seen : NameSet := ({} : NameSet).insert root
+  let mut stack : List Name := [root]
+  while true do
+    match stack with
+    | [] => break
+    | cur :: rest =>
+      stack := rest
+      for imp in directImportsOf env cur do
+        let m := imp.module
+        if seen.contains m then continue
+        seen := seen.insert m
+        if isCoreMod m || isSvmAuditedMod m then
+          continue
+        else if isForbiddenExtraTransitiveMod pfx m then
+          errs := errs.push
+            s!"IMPORT RULE [{pfx}]: extra allowed module {root} transitively imports forbidden module {m}"
+        else
+          stack := m :: stack
+  return errs.toList
 
 private def checkModImports (pfx m : Name) (dir : String) (imps : Array Import)
     (extraAllowed : List Name := []) : List String :=
@@ -228,10 +265,15 @@ partial def walkReach (env : Environment) (pfx : Name) (roots : List Name)
       let deps := match ci with
         | .thmInfo t => if thmValues then ci.getUsedConstantsAsSet else t.type.getUsedConstantsAsSet
         | _ => ci.getUsedConstantsAsSet
+      let inChainMod := modOf env n == some `LeanSVM.Svm.Chain
       for d in deps.toList do
         match modOf env d with
         | some m =>
           if isCoreMod m then pure ()
+          else if inChainMod then
+            if m == `LeanSVM.Svm.Chain then stack := d :: stack
+            else if isSvmAuditedMod m then seen := seen.insert d
+            else pure ()
           else if isSvmOpaqueBoundary m then seen := seen.insert d
           else if isAllowedReachMod pfx m extraAllowed then stack := d :: stack
           else bad := (n, d) :: bad
@@ -411,6 +453,83 @@ private def normSimpleExpr (e : Expr) (fuel : Nat := 16) : Expr :=
         else e
       else e
 
+private def isCanonicalOrderInst (isLt : Bool) (ty inst : Expr) : Bool :=
+  let ty := ty.consumeMData
+  let inst := inst.consumeMData
+  if isLt then
+    (ty.isConstOf ``Nat && inst.isConstOf ``instLTNat) ||
+    (ty.isConstOf ``Int && inst.isConstOf ``Int.instLTInt) ||
+    (ty.isConstOf ``UInt8 && inst.isConstOf ``instLTUInt8) ||
+    (ty.isConstOf ``UInt16 && inst.isConstOf ``instLTUInt16) ||
+    (ty.isConstOf ``UInt32 && inst.isConstOf ``instLTUInt32) ||
+    (ty.isConstOf ``UInt64 && inst.isConstOf ``instLTUInt64)
+  else
+    (ty.isConstOf ``Nat && inst.isConstOf ``instLENat) ||
+    (ty.isConstOf ``Int && inst.isConstOf ``Int.instLEInt) ||
+    (ty.isConstOf ``UInt8 && inst.isConstOf ``instLEUInt8) ||
+    (ty.isConstOf ``UInt16 && inst.isConstOf ``instLEUInt16) ||
+    (ty.isConstOf ``UInt32 && inst.isConstOf ``instLEUInt32) ||
+    (ty.isConstOf ``UInt64 && inst.isConstOf ``instLEUInt64)
+
+private def extractLeArgs? (e : Expr) : Option (Expr × Expr) :=
+  let e := e.consumeMData
+  if e.isAppOfArity ``LE.le 4 then
+    some (e.appFn!.appArg!, e.appArg!)
+  else if e.isAppOfArity ``GE.ge 4 then
+    some (e.appArg!, e.appFn!.appArg!)
+  else if e.isAppOfArity ``Nat.le 2 || e.isAppOfArity ``Int.le 2 ||
+          e.isAppOfArity ``UInt8.le 2 || e.isAppOfArity ``UInt16.le 2 ||
+          e.isAppOfArity ``UInt32.le 2 || e.isAppOfArity ``UInt64.le 2 then
+    some (e.appFn!.appArg!, e.appArg!)
+  else if e.isAppOfArity ``BitVec.ule 3 || e.isAppOfArity ``BitVec.sle 3 then
+    some (e.appFn!.appArg!, e.appArg!)
+  else none
+
+private def isContradictoryLitOrder (e : Expr) : Bool :=
+  let e := e.consumeMData
+  let checkLt (a b : Expr) : Bool :=
+    match decodeLitVal (normSimpleExpr a), decodeLitVal (normSimpleExpr b) with
+    | some (.int va), some (.int vb) => va >= vb
+    | _, _ => false
+  let checkLe (a b : Expr) : Bool :=
+    match decodeLitVal (normSimpleExpr a), decodeLitVal (normSimpleExpr b) with
+    | some (.int va), some (.int vb) => va > vb
+    | _, _ => false
+  if e.isAppOfArity ``LT.lt 4 then
+    let args := e.getAppArgs
+    isCanonicalOrderInst true args[0]! args[1]! && checkLt args[2]! args[3]!
+  else if e.isAppOfArity ``GT.gt 4 then
+    let args := e.getAppArgs
+    isCanonicalOrderInst true args[0]! args[1]! && checkLt args[3]! args[2]!
+  else if e.isAppOfArity ``LE.le 4 then
+    let args := e.getAppArgs
+    isCanonicalOrderInst false args[0]! args[1]! && checkLe args[2]! args[3]!
+  else if e.isAppOfArity ``GE.ge 4 then
+    let args := e.getAppArgs
+    isCanonicalOrderInst false args[0]! args[1]! && checkLe args[3]! args[2]!
+  else if e.isAppOfArity ``Nat.lt 2 || e.isAppOfArity ``Int.lt 2 then
+    checkLt e.appFn!.appArg! e.appArg!
+  else if e.isAppOfArity ``Nat.le 2 || e.isAppOfArity ``Int.le 2 then
+    checkLe e.appFn!.appArg! e.appArg!
+  else false
+
+private def isReflexiveEq (e : Expr) : Bool :=
+  let e := e.consumeMData
+  if e.isAppOfArity ``Eq 3 then
+    normSimpleExpr e.appFn!.appArg! == normSimpleExpr e.appArg!
+  else false
+
+private def isReflexiveNe (e : Expr) : Bool :=
+  let e := e.consumeMData
+  if e.isAppOfArity ``Ne 3 then
+    normSimpleExpr e.appFn!.appArg! == normSimpleExpr e.appArg!
+  else if e.isAppOfArity ``Not 1 then
+    isReflexiveEq (normSimpleExpr e.appArg!)
+  else match e with
+    | .forallE _ dom body _ =>
+      (normSimpleExpr body).consumeMData.isConstOf ``False && isReflexiveEq (normSimpleExpr dom)
+    | _ => false
+
 private def isContradictoryLitEq (eqE : Expr) : Bool :=
   let a := normSimpleExpr eqE.appFn!.appArg!
   let b := normSimpleExpr eqE.appArg!
@@ -418,33 +537,76 @@ private def isContradictoryLitEq (eqE : Expr) : Bool :=
   | some va, some vb => va != vb
   | _, _ => false
 
-private def vacuousHypKind? (dom : Expr) : MetaM (Option String) := do
+private def hasContradictoryAndEqs (cs : List Expr) : Bool := Id.run do
+  let mut seen : Array (Expr × LitVal) := #[]
+  for c in cs do
+    let c' := (normSimpleExpr c).consumeMData
+    if c'.isAppOfArity ``Eq 3 then
+      let a := normSimpleExpr c'.appFn!.appArg!
+      let b := normSimpleExpr c'.appArg!
+      let pair? : Option (Expr × LitVal) :=
+        match decodeLitVal a, decodeLitVal b with
+        | none, some vb => some (a, vb)
+        | some va, none => some (b, va)
+        | _, _ => none
+      if let some (lhs, v) := pair? then
+        for (prevLhs, prevV) in seen do
+          if prevLhs == lhs && prevV != v then
+            return true
+        seen := seen.push (lhs, v)
+  return false
+
+private def isAlwaysVacuousHyp (kind : String) : Bool :=
+  kind == "False" || kind == "reflexive disequality"
+
+private partial def vacuousHypKind? (dom : Expr) (fuel : Nat := 8) : MetaM (Option String) := do
+  let checkOnce (d : Expr) (f : Nat) : MetaM (Option String) := do
+    if d.isConstOf ``False then
+      return some "False"
+    if isReflexiveNe d then
+      return some "reflexive disequality"
+    if d.isAppOfArity ``Eq 3 then
+      if isContradictoryLitEq d then
+        return some "contradictory equality"
+    if isContradictoryLitOrder d then
+      return some "contradictory inequality"
+    if d.isAppOfArity ``And 2 then
+      let cs := splitAnd d
+      if f > 0 then
+        for c in cs do
+          if let some k ← vacuousHypKind? c (f - 1) then
+            return some k
+      if hasContradictoryAndEqs cs then
+        return some "contradictory conjunction"
+    return none
   let d := (normSimpleExpr dom).consumeMData
-  if d.isConstOf ``False then
-    return some "False"
-  if d.isAppOfArity ``Eq 3 then
-    return if isContradictoryLitEq d then some "contradictory equality" else none
+  if let some k ← checkOnce d fuel then
+    return some k
   let d' := (← whnf d).consumeMData
-  if d'.isConstOf ``False then
-    return some "False"
-  if d'.isAppOfArity ``Eq 3 then
-    return if isContradictoryLitEq d' then some "contradictory equality" else none
+  if d' != d then
+    return ← checkOnce d' fuel
   return none
 
-/-- Detect vacuous antecedents (`False → ...`, `(0 = 1) → ...`, `true = false → ...`) along the
-    outermost `∀` telescope of a promise conjunct, unfolding promise `def` heads (never `Not`/`Ne`
-    and never treating `dom → False` ≡ `¬ dom` as vacuous unless `dom` itself is `False`). -/
+/-- Detect vacuous antecedents (`False → ...`, `(0 = 1) → ...`, `true = false → ...`, `x ≠ x → ...`,
+    `(1 < 0) → ...`, `(a = 1 ∧ a = 2) → ...`) along the outermost `∀` telescope of a promise
+    conjunct, unfolding promise `def` heads (never treating `¬ (0 = 1)` as vacuous). -/
 private partial def vacuousAntecedentKind? (e : Expr) (fuel : Nat := 16) : MetaM (Option String) := do
   let e := e.consumeMData
-  if e.isAppOfArity ``Not 1 || e.isAppOfArity ``Ne 3 then
+  if e.isAppOfArity ``Ne 3 then
+    return none
+  if e.isAppOfArity ``Not 1 then
+    if let some k ← vacuousHypKind? e.appArg! then
+      if isAlwaysVacuousHyp k then
+        return some k
     return none
   match e with
   | .forallE n dom body bi =>
     if !(normSimpleExpr body).consumeMData.isConstOf ``False then
       if let some kind ← vacuousHypKind? dom then
         return some kind
-    else if (← vacuousHypKind? dom) == some "False" then
-      return some "False"
+    else if let some kind ← vacuousHypKind? dom then
+      if isAlwaysVacuousHyp kind then
+        return some kind
     withLocalDecl n bi dom fun x =>
       vacuousAntecedentKind? (body.instantiate1 x) fuel
   | .letE n ty val body _ =>
@@ -470,7 +632,11 @@ private def checkExistsApp (e : Expr) (k : Expr → MetaM Bool) : MetaM Bool := 
     k (mkApp p x)
 
 private partial def checkExistsBody (e : Expr) (inForall : Bool := false) : MetaM Bool := do
-  let e ← whnf e
+  let raw := e.consumeMData
+  if let some (a, b) := extractLeArgs? raw then
+    if normSimpleExpr a == normSimpleExpr b then
+      return false
+  let e ← whnf raw
   let e := e.consumeMData
   if e.isConstOf ``True then
     return false
@@ -481,16 +647,24 @@ private partial def checkExistsBody (e : Expr) (inForall : Bool := false) : Meta
   else if e.isAppOfArity ``And 2 then
     return (← checkExistsBody e.appFn!.appArg! inForall) &&
       (← checkExistsBody e.appArg! inForall)
+  else if e.isAppOfArity ``Or 2 then
+    return (← checkExistsBody e.appFn!.appArg! inForall) &&
+      (← checkExistsBody e.appArg! inForall)
   else if e.isAppOfArity ``Eq 3 then
     let a := normSimpleExpr e.appFn!.appArg!
     let b := normSimpleExpr e.appArg!
     return a != b
+  else if let some (a, b) := extractLeArgs? e then
+    return normSimpleExpr a != normSimpleExpr b
   else if let .forallE n dom body bi := e then
     let dom' ← whnf dom
     if dom'.consumeMData.isConstOf ``False then
       return false
     if !(normSimpleExpr body).consumeMData.isConstOf ``False then
       if (← vacuousHypKind? dom).isSome then
+        return false
+    else if let some k ← vacuousHypKind? dom then
+      if isAlwaysVacuousHyp k then
         return false
     withLocalDecl n bi dom fun x =>
       checkExistsBody (body.instantiate1 x) true
@@ -526,38 +700,51 @@ private def checkWitnessBody (env : Environment) (w : Name) : MetaM Bool := do
   | some (.defnInfo d) => isOuterExistential d.value
   | _ => return false
 
-/-- Unfold user definitions around `e` until reaching `LeanSVM.Svm.Witnessed` (if any),
-    collecting `(α, Pre, Post)` triples across top-level `And` conjuncts. -/
+/-- Unfold user definitions, `let`-bindings, and beta redexes around `e` until reaching
+    `LeanSVM.Svm.Witnessed` (or plain `Exists`), collecting `(α, Pre, Post)` triples across
+    top-level `And` conjuncts. Returns `none` if fuel runs out before resolution (fail-closed). -/
 private partial def extractWitnessedArgs (env : Environment) (e : Expr) (fuel : Nat := 16) :
-    List (Expr × Expr × Expr) :=
+    Option (List (Expr × Expr × Expr)) :=
   match fuel with
-  | 0 => []
+  | 0 => none
   | fuel' + 1 =>
     let e := e.consumeMData
-    if e.isAppOfArity `LeanSVM.Svm.Witnessed 4 then
-      let args := e.getAppArgs
-      [(args[0]!, args[1]!, args[2]!)]
-    else if e.isAppOfArity ``And 2 then
-      extractWitnessedArgs env e.appFn!.appArg! fuel' ++
-        extractWitnessedArgs env e.appArg! fuel'
-    else
-      match e.getAppFn.consumeMData with
-      | .const fn lvls =>
-        if fn == `LeanSVM.Svm.Witnessed then []
-        else match env.find? fn with
-        | some (.defnInfo d) =>
-          let unfolded := (d.value.instantiateLevelParams d.levelParams lvls).beta e.getAppArgs
-          extractWitnessedArgs env unfolded fuel'
-        | _ => []
-      | _ => []
+    match e with
+    | .letE _ _ val body _ =>
+      extractWitnessedArgs env (body.instantiate1 val) fuel'
+    | _ =>
+      let e' := e.headBeta.consumeMData
+      if e' != e then
+        extractWitnessedArgs env e' fuel'
+      else if e.isAppOfArity `LeanSVM.Svm.Witnessed 4 then
+        let args := e.getAppArgs
+        some [(args[0]!, args[1]!, args[2]!)]
+      else if e.isAppOfArity ``And 2 then
+        match extractWitnessedArgs env e.appFn!.appArg! fuel',
+              extractWitnessedArgs env e.appArg! fuel' with
+        | some l, some r => some (l ++ r)
+        | _, _ => none
+      else if e.isAppOfArity ``Exists 2 then
+        some []
+      else
+        match e.getAppFn.consumeMData with
+        | .const fn lvls =>
+          if fn == `LeanSVM.Svm.Witnessed then none
+          else match env.find? fn with
+          | some (.defnInfo d) =>
+            let unfolded := (d.value.instantiateLevelParams d.levelParams lvls).beta e.getAppArgs
+            extractWitnessedArgs env unfolded fuel'
+          | _ => some []
+        | _ => some []
 
-private partial def mkAndArrows (pre post : Expr) : MetaM Expr := do
-  let pre' := pre.headBeta.consumeMData
+private partial def mkAndArrows (pre post : Expr) : MetaM (Expr × Bool) := do
+  let pre' := (← whnf pre.headBeta).consumeMData
   if pre'.isAppOfArity ``And 2 then
-    let rest ← mkAndArrows pre'.appArg! post
-    mkAndArrows pre'.appFn!.appArg! rest
+    let (rest, _) ← mkAndArrows pre'.appArg! post
+    let (res, _) ← mkAndArrows pre'.appFn!.appArg! rest
+    return (res, true)
   else
-    mkArrow pre' post
+    return (← mkArrow pre' post, false)
 
 private partial def withCurriedProd (α : Expr) (fvars : Array Expr)
     (k : Array Expr → Expr → MetaM Bool) : MetaM Bool := do
@@ -579,7 +766,10 @@ private def checkPrePostMatch (fvars : Array Expr) (arg Pre Post pExpr : Expr) :
   let exp1 ← mkForallFVars fvars (← mkArrow preE postE)
   if ← isDefEq exp1 pExpr then
     return true
-  let exp2 ← mkForallFVars fvars (← mkAndArrows preE postE)
+  let (andArrow, wasAnd) ← mkAndArrows preE postE
+  if !wasAnd then
+    return false
+  let exp2 ← mkForallFVars fvars andArrow
   isDefEq exp2 pExpr
 
 /-- Verify that `Witnessed α Pre Post Extra` semantically matches its paired promise `pExpr`,
@@ -589,17 +779,21 @@ private def witnessedMatchesPromise (α Pre Post pExpr : Expr) : MetaM Bool := d
     checkPrePostMatch #[x] x Pre Post pExpr
   if directOk then
     return true
+  if !(← whnf α).consumeMData.isAppOfArity ``Prod 2 then
+    return false
   withCurriedProd α #[] fun fvars pair =>
     checkPrePostMatch fvars pair Pre Post pExpr
 
 private def checkWitnessedPairing (env : Environment) (pExpr : Expr) (w : Name) : MetaM Bool := do
   match env.find? w with
   | some (.defnInfo d) =>
-    let wits := extractWitnessedArgs env d.value
-    for (α, Pre, Post) in wits do
-      unless ← witnessedMatchesPromise α Pre Post pExpr do
-        return false
-    return true
+    match extractWitnessedArgs env d.value with
+    | none => return false
+    | some wits =>
+      for (α, Pre, Post) in wits do
+        unless ← witnessedMatchesPromise α Pre Post pExpr do
+          return false
+      return true
   | _ => return true
 
 private partial def hasLeadingForall : Expr → Bool
@@ -722,7 +916,7 @@ private def isUserDecl (env : Environment) (instNames : PHashMap Name Meta.Insta
             isMatcherCore env n || env.isConstructor n || env.isProjectionFn n then false
     else if autoDeclSuffixes.contains (lastSeg u) then false
     else if lastSeg u == "splitter" &&
-            (env.contains n.getPrefix || env.contains u.getPrefix) then false
+            (isMatcherCore env n.getPrefix || isMatcherCore env u.getPrefix) then false
     else !instNames.contains n
 
 private def dedupNames (ns : List Name) : List Name :=
@@ -774,9 +968,12 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
   let mods := env.header.moduleNames
   -- (1) Directory import rules (all imported modules AND the current module)
   for m in extraAllowed do
-    unless isSafeExtraMod pfx m do
+    if !isSafeExtraMod pfx m then
       errs := errs.push
         s!"IMPORT RULE [{pfx}]: extra allowed module {m} is forbidden (Proofs/Verify/Checker)"
+    else
+      for e in checkExtraAllowedTransitive env pfx m do
+        errs := errs.push e
   for i in [0:mods.size] do
     let m := mods[i]!
     match subDirOf pfx m with

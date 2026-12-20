@@ -57,6 +57,37 @@ theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, ⟨0, fun 
 
 end BadFalseBinderWitProg
 
+namespace FakeAuditProg
+
+def Audit.P1 : Prop := ∀ x : Nat, x ≠ x → False
+def Audit.P1NV : Prop := ∃ n : Nat, True ∨ (n = 999 ∧ False)
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨fun _ h => h rfl, ⟨0, Or.inl trivial⟩⟩
+
+end FakeAuditProg
+
+namespace BadReflLeWitProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P2 : Prop := ∀ n : UInt64, n = n
+def Audit.P1NV : Prop := ∃ n : Nat, n ≤ n
+def Audit.P2NV : Prop := ∃ n : UInt64, n ≤ n
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P2 ∧ Audit.P1NV ∧ Audit.P2NV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨Nat.add_zero, fun _ => rfl, ⟨0, Nat.le_refl 0⟩, ⟨0, by decide⟩⟩
+
+end BadReflLeWitProg
+
+namespace BadOrTrueRightWitProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := ∃ n : Nat, (n = 0) ∨ True
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, ⟨0, Or.inr trivial⟩⟩
+
+end BadOrTrueRightWitProg
+
 end LeanSVMCheckerNeg
 
 namespace LeanSVM.Svm.CheckerTest
@@ -1188,6 +1219,94 @@ theorem Proofs.audit_complete : Audit.AllPromises := ⟨fun _ => trivial, ⟨0, 
 
 end BadLetVacPromProg
 
+namespace BadVacNePromProg
+
+def Audit.P1 : Prop := ∀ x : Nat, x ≠ x → (∀ y : Nat, y = y + 1)
+def Audit.P2 : Prop := ∀ x : Nat, ¬ (x ≠ x)
+def Audit.P1NV : Prop := ∃ n : Nat, n = 0
+def Audit.P2NV : Prop := ∃ n : Nat, n = 1
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P2 ∧ Audit.P1NV ∧ Audit.P2NV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨fun _ h => absurd rfl h, fun _ h => h rfl, ⟨0, rfl⟩, ⟨1, rfl⟩⟩
+
+end BadVacNePromProg
+
+namespace BadVacOrderPromProg
+
+def Audit.P1 : Prop := (1 : Nat) < 0 → (∀ x : Nat, x = x + 1)
+def Audit.P2 : Prop := (0 : Nat) < 0 → (∀ x : Nat, x = x + 1)
+def Audit.P3 : Prop := (1 : Nat) ≤ 0 → (∀ x : Nat, x = x + 1)
+def Audit.P4 : Prop := ((1 : UInt64) < (0 : UInt64)) → (∀ x : Nat, x = x + 1)
+def Audit.P1NV : Prop := ∃ n : Nat, n = 0
+def Audit.P2NV : Prop := ∃ n : Nat, n = 1
+def Audit.P3NV : Prop := ∃ n : Nat, n = 2
+def Audit.P4NV : Prop := ∃ n : Nat, n = 3
+def Audit.AllPromises : Prop :=
+  Audit.P1 ∧ Audit.P2 ∧ Audit.P3 ∧ Audit.P4 ∧
+  Audit.P1NV ∧ Audit.P2NV ∧ Audit.P3NV ∧ Audit.P4NV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨(fun h => by omega), (fun h => by omega), (fun h => by omega),
+   (fun h => absurd h (by decide)),
+   ⟨0, rfl⟩, ⟨1, rfl⟩, ⟨2, rfl⟩, ⟨3, rfl⟩⟩
+
+end BadVacOrderPromProg
+
+namespace BadVacAndConjPromProg
+
+def Audit.P1 : Prop := ∀ a : Nat, (a = 1 ∧ a = 2) → (∀ x : Nat, x = x + 1)
+def Audit.P2 : Prop := ∀ a : Nat, (a = 1 ∧ 0 ≤ a ∧ 2 = a) → (∀ x : Nat, x = x + 1)
+def Audit.P1NV : Prop := ∃ n : Nat, n = 0
+def Audit.P2NV : Prop := ∃ n : Nat, n = 1
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P2 ∧ Audit.P1NV ∧ Audit.P2NV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨(fun _ h => by omega), (fun _ h => by omega), ⟨0, rfl⟩, ⟨1, rfl⟩⟩
+
+end BadVacAndConjPromProg
+
+namespace BadWitnessedLetBypassProg
+
+def Audit.P : Prop := ∀ n : Nat, 1 ≤ n → 0 < n
+def Audit.PNV : Prop :=
+  let w := Witnessed (fun n : Nat => 2 ≤ n) (fun n => 0 < n) (fun n => n = 2)
+  w
+def Audit.AllPromises : Prop := Audit.P ∧ Audit.PNV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨fun _ h => h,
+    Witnessed.of_promise (fun _ h => Nat.lt_of_lt_of_le (by decide) h) 2 (Nat.le_refl 2) rfl⟩
+
+end BadWitnessedLetBypassProg
+
+namespace GoodWitnessedNamedPreProg
+
+def Audit.MyPre (p : Nat × Nat) : Prop := 1 ≤ p.1 ∧ 1 ≤ p.2
+def Audit.SumPos (a b : Nat) : Prop := 1 ≤ a → 1 ≤ b → 0 < a + b
+def Audit.SumPosNV : Prop :=
+  Witnessed Audit.MyPre (fun p => 0 < p.1 + p.2) (fun p => p.1 = 1 ∧ p.2 = 1)
+def Audit.AllPromises : Prop := (∀ a b, Audit.SumPos a b) ∧ Audit.SumPosNV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨fun _ _ ha _ => Nat.lt_of_lt_of_le ha (Nat.le_add_right _ _),
+    Witnessed.of_promise (fun _ h => Nat.lt_of_lt_of_le h.1 (Nat.le_add_right _ _))
+      (1, 1) ⟨Nat.le_refl 1, Nat.le_refl 1⟩ ⟨rfl, rfl⟩⟩
+
+end GoodWitnessedNamedPreProg
+
+namespace GoodChainProg
+
+def Impl.noopDispatch : LeanSVM.Ptr → LeanSVM.SolanaM Unit := fun _ => pure ()
+def Audit.Ref : Prop :=
+  ∃ elf text ro : ByteArray,
+    ChainRefines elf text ro 8 (fun cpi => cpi = LeanSVM.defaultCpiHandler) Impl.noopDispatch
+def Audit.RefNV : Prop :=
+  ∃ elf text ro : ByteArray,
+    ro.size = 4 ∧
+    ChainRefines elf text ro 8 (fun cpi => cpi = LeanSVM.defaultCpiHandler) Impl.noopDispatch
+def Audit.AllPromises : Prop := Audit.Ref ∧ Audit.RefNV
+theorem Proofs.audit_complete : Audit.AllPromises := by
+  have hw := chainRefines_nonzero_rodata_witness ⟨1, 0, 0, 0⟩
+  exact ⟨⟨_, _, _, hw.2.1⟩, ⟨_, _, _, rfl, hw.2.1⟩⟩
+
+end GoodChainProg
+
 /-! ### 3. End-to-End `collectAuditErrors` & Unit Assertions -/
 
 private def hasSubstr (haystack needle : String) : Bool :=
@@ -1500,6 +1619,65 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
          LeanSVM.Verify.byteArrayRead patched8 3 == 0x12 &&
          LeanSVM.Verify.byteArrayReadU32 patched8 4 == 0xdeadbeef do
     throwError "WitnessKit patchU8/patchU16/patchU32 unit check FAILED"
+  -- (w) `#125` Part 3a: `FakeAuditProg` (`x ≠ x → False` + `True ∨ ...`), reflexive `LE.le`,
+  --     `Or` right-`True`, reflexive `Ne`/`¬(x ≠ x)`, contradictory `<`/`≤`, contradictory `And`
+  let fakeErrs ← collectAuditErrors `LeanSVMCheckerNeg.FakeAuditProg true
+  unless hasErr fakeErrs "has vacuous reflexive disequality hypothesis" &&
+         hasErr fakeErrs "has trivial/non-existential body" do
+    throwError s!"Negative FakeAuditProg test FAILED: {fakeErrs}"
+  let reflLeErrs ← collectAuditErrors `LeanSVMCheckerNeg.BadReflLeWitProg true
+  let reflLeCount := reflLeErrs.filter (fun e => hasSubstr e "has trivial/non-existential body")
+  unless reflLeCount.length == 2 do
+    throwError s!"Negative BadReflLeWitProg test FAILED: {reflLeErrs}"
+  assertAuditErr "Or-True-right witness" `LeanSVMCheckerNeg.BadOrTrueRightWitProg
+    "has trivial/non-existential body"
+  let vacNeErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadVacNePromProg true
+  let vacNeCount := vacNeErrs.filter
+    (fun e => hasSubstr e "has vacuous reflexive disequality hypothesis")
+  unless vacNeCount.length == 2 do
+    throwError s!"Negative BadVacNePromProg test FAILED: {vacNeErrs}"
+  let vacOrdErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadVacOrderPromProg true
+  let vacOrdCount := vacOrdErrs.filter
+    (fun e => hasSubstr e "has vacuous contradictory inequality hypothesis")
+  unless vacOrdCount.length == 4 do
+    throwError s!"Negative BadVacOrderPromProg test FAILED: {vacOrdErrs}"
+  let vacAndErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadVacAndConjPromProg true
+  let vacAndCount := vacAndErrs.filter
+    (fun e => hasSubstr e "has vacuous contradictory conjunction hypothesis")
+  unless vacAndCount.length == 2 do
+    throwError s!"Negative BadVacAndConjPromProg test FAILED: {vacAndErrs}"
+  assertAuditErr "Witnessed let-bypass" `LeanSVM.Svm.CheckerTest.BadWitnessedLetBypassProg
+    "Pre/Post does not match paired promise"
+  let repNamedPre ← collectAuditReport `LeanSVM.Svm.CheckerTest.GoodWitnessedNamedPreProg true
+  unless repNamedPre.errors.isEmpty do
+    throwError s!"Positive GoodWitnessedNamedPreProg FAILED: {repNamedPre.errors}"
+  -- (x) `#125` Part 3b: block transitive import smuggling via `extraAllowed`
+  let transHygErrs ← collectAuditErrors goodPfx true [`LeanSVM.Compiler.ExecutionContract]
+  unless hasErr transHygErrs "transitively imports forbidden module" &&
+         hasErr transHygErrs "LeanSVM.Verify.Hygiene" do
+    throwError s!"Negative transitive Hygiene extraAllowed test FAILED: {transHygErrs}"
+  let transPrfErrs ← collectAuditErrors goodPfx true [`LeanSVM.Svm.CheckerNegFixtures.Audit]
+  unless hasErr transPrfErrs "transitively imports forbidden module" &&
+         hasErr transPrfErrs "CheckerNegFixtures.Proofs" do
+    throwError s!"Negative transitive Proofs extraAllowed test FAILED: {transPrfErrs}"
+  let transMainErrs ← collectAuditErrors goodPfx true [`LeanSVM.Svm.CheckerTest]
+  unless hasErr transMainErrs "transitively imports forbidden module" do
+    throwError s!"Negative transitive mainModule extraAllowed test FAILED: {transMainErrs}"
+  -- (y) `#125` Part 3c: `Svm.Chain` walked honestly into `ChainExecSpec` / `serializeTxWithRodata`
+  let chainPfx := `LeanSVM.Svm.CheckerTest.GoodChainProg
+  let chainExtra := [`LeanSVM.Types, `LeanSVM.Runtime, `LeanSVM.Ed25519, `LeanSVM.Sha256]
+  let repChain ← collectAuditReport chainPfx true chainExtra
+  unless repChain.errors.isEmpty && repChain.svmAudLoc > 0 do
+    throwError s!"Positive GoodChainProg FAILED: {repChain.errors} / {repChain.summary}"
+  let (chainReach, chainBad) :=
+    walkReach env chainPfx [`LeanSVM.Svm.CheckerTest.GoodChainProg.Audit.Ref] false chainExtra
+  unless chainBad.isEmpty &&
+         chainReach.contains `LeanSVM.Svm.ChainRefines &&
+         chainReach.contains `LeanSVM.Svm.ChainExecSpec &&
+         chainReach.contains `LeanSVM.Svm.RawOutcome &&
+         chainReach.contains `LeanSVM.Svm.serializeTxWithRodata &&
+         chainReach.contains `LeanSVM.Svm.overlayRodata do
+    throwError s!"Svm.Chain intra-module reach check FAILED: bad={chainBad}"
 
 /-! ### 4. Axiom and Statement-Hygiene Audit of `LeanSVM.Svm.` -/
 
