@@ -113,6 +113,12 @@ private def cleanWrittenLen (w : List (Int × Int)) (start : Int) (cap : Nat) : 
         | none => cur
   min cap (go w.length start - start).toNat
 
+private def acc0BodyCap? (l h : Int) (minBytes : Nat) : Option Nat :=
+  if isAcc0BodySpan l h minBytes then
+    let lim : Int := if h < 88 then 88 else 10344
+    some (lim - h).toNat
+  else none
+
 private def callerBoxCap (needClean acc0Nd : Bool) (maxW : Nat) (w : List (Int × Int)) :
     SpillVal → Option (Bool × Nat × BoxZone)
   | .callerBox cl n z => some (cl, n, z)
@@ -134,30 +140,39 @@ private def callerBoxCap (needClean acc0Nd : Bool) (maxW : Nat) (w : List (Int �
       else none
   | v => match spillAddr v with
       | .inputPtr l h =>
-          if acc0Nd && isAcc0BodySpan l h 1 then
-            let lim : Int := if h < 88 then 88 else 10344
-            some (true, (lim - h).toNat, .hdrSafe)
-          else if 0 ≤ l && l ≤ h && 0x400000000 + h < 0xFFFFFFFF00000000 then
-            some (true, min 1048576 (0xFFFFFFFF00000000 - (0x400000000 + h)).toNat, .any)
-          else none
+          match if acc0Nd then acc0BodyCap? l h 1 else none with
+          | some cap => some (true, cap, .hdrSafe)
+          | none =>
+              if 0 ≤ l && l ≤ h && 0x400000000 + h < 0xFFFFFFFF00000000 then
+                some (true, min 1048576 (0xFFFFFFFF00000000 - (0x400000000 + h)).toNat, .any)
+              else none
       | _ => none
+
+private def addEdgeTaint (blocks : List Block) (ts : List VReg) (tgt : BlockId) (args : Array VReg) : List VReg :=
+  match findBlock? blocks tgt with
+  | none => ts
+  | some tb => (tb.params.toList.zip args.toList).foldl
+      (fun acc (tp, a) => if a ∈ acc && !(tp ∈ acc) then tp :: acc else acc) ts
+
+private def propagateTermTaint (blocks : List Block) (ts : List VReg) : Term → List VReg
+  | .jmp tgt args => addEdgeTaint blocks ts tgt args
+  | .br _ tB tA eB eA | .brCmp _ _ _ tB tA eB eA | .brCmpImm _ _ _ tB tA eB eA =>
+      addEdgeTaint blocks (addEdgeTaint blocks ts tB tA) eB eA
+  | _ => ts
+
+private def stepAddrTaint (ts : List VReg) : Stmt → List VReg
+  | .mov dst src => if src ∈ ts && !(dst ∈ ts) then dst :: ts else ts
+  | .binOp .add64 dst l r => if (l ∈ ts || r ∈ ts) && !(dst ∈ ts) then dst :: ts else ts
+  | .binImm .add64 dst l _ => if l ∈ ts && !(dst ∈ ts) then dst :: ts else ts
+  | _ => ts
 
 private def paramTaint (f : Func) (p : VReg) (onExhaust : Bool)
     (stepStmt : List VReg → Bool → Stmt → List VReg × Bool) : Bool :=
+  let blks := f.blocks.toList
   let step (ts : List VReg) : List VReg × Bool :=
-    f.blocks.toList.foldl (fun (ts, hit) b =>
+    blks.foldl (fun (ts, hit) b =>
       let (ts1, h1) := b.stmts.toList.foldl (fun (ts, hit) s => stepStmt ts hit s) (ts, hit)
-      let addEdge (ts : List VReg) (tgt : BlockId) (args : Array VReg) : List VReg :=
-        match findBlock? f.blocks.toList tgt with
-        | none => ts
-        | some tb => (tb.params.toList.zip args.toList).foldl
-            (fun acc (tp, a) => if a ∈ acc && !(tp ∈ acc) then tp :: acc else acc) ts
-      let ts2 := match b.term with
-        | .jmp tgt args => addEdge ts1 tgt args
-        | .br _ tB tA eB eA | .brCmp _ _ _ tB tA eB eA | .brCmpImm _ _ _ tB tA eB eA =>
-            addEdge (addEdge ts1 tB tA) eB eA
-        | _ => ts1
-      (ts2, h1)) (ts, false)
+      (propagateTermTaint blks ts1 b.term, h1)) (ts, false)
   let rec go : Nat → List VReg → Bool
     | 0, _ => onExhaust
     | n + 1, ts =>
@@ -168,14 +183,9 @@ private def paramTaint (f : Func) (p : VReg) (onExhaust : Bool)
 private def paramNeedsClean (f : Func) (p : VReg) : Bool :=
   paramTaint f p true fun ts dirty s =>
     match s with
-    | .mov dst src => if src ∈ ts && !(dst ∈ ts) then (dst :: ts, dirty) else (ts, dirty)
-    | .binOp .add64 dst l r =>
-        if (l ∈ ts || r ∈ ts) && !(dst ∈ ts) then (dst :: ts, dirty) else (ts, dirty)
-    | .binImm .add64 dst l _ =>
-        if l ∈ ts && !(dst ∈ ts) then (dst :: ts, dirty) else (ts, dirty)
     | .load _ _ base _ => (ts, dirty || base ∈ ts)
     | .syscall _ _ args | .call _ _ args => (ts, dirty || args.any (· ∈ ts))
-    | _ => (ts, dirty)
+    | _ => (stepAddrTaint ts s, dirty)
 
 private def paramReadsDupByte (f : Func) (p : VReg) : Bool :=
   paramTaint f p false fun ts hit s =>
@@ -191,12 +201,28 @@ private def paramLoadsPast8 (f : Func) (p : VReg) : Bool :=
     | .load sz _ base off => (ts, hit || (base ∈ ts && 8 < off.toInt + (rodataStride sz : Int)))
     | _ => (ts, hit)
 
+private def paramDerivedRegs (f : Func) (p : VReg) : List VReg :=
+  let blks := f.blocks.toList
+  let step (ts : List VReg) : List VReg :=
+    blks.foldl (fun ts b =>
+      propagateTermTaint blks (b.stmts.toList.foldl stepAddrTaint ts) b.term) ts
+  let rec go : Nat → List VReg → List VReg
+    | 0, ts => ts
+    | n + 1, ts =>
+        let ts' := step ts
+        if ts'.length == ts.length then ts' else go n ts'
+  go (f.blocks.size + 2) [p]
+
 private def paramMaxWriteOff (f : Func) (p : VReg) : Nat :=
+  let ts := paramDerivedRegs f p
   f.blocks.toList.foldl (fun acc b =>
     b.stmts.toList.foldl (fun m s =>
       match s with
       | .store sz base off _ | .storeImm sz base off _ =>
-          if base == p && 0 ≤ off.toInt then max m (off.toInt.toNat + rodataStride sz) else m
+          if base == p && 0 ≤ off.toInt then max m (off.toInt.toNat + rodataStride sz)
+          else if base ∈ ts then
+            max m (if 0 ≤ off.toInt then off.toInt.toNat + rodataStride sz else rodataStride sz)
+          else m
       | _ => m) acc) 0
 
 private def callSiteValJoin (maxA maxB : Nat) (acc0A acc0B : Bool) (wA wB : List (Int × Int))
@@ -225,7 +251,10 @@ private def callSiteValJoin (maxA maxB : Nat) (acc0A acc0B : Bool) (wA wB : List
           else .accWalk false .any
         else if isRemOrCount a && isRemOrCount b then .accIdx true false false
         else synthValJoin a b false
-  if base != .unknown then base
+  let isAccRead : SpillVal → Bool
+    | .accWalk false (.accRead _) | .accWalkOff (.accRead _) _ => true
+    | _ => false
+  if base != .unknown && !(0 < maxW && isAccRead base) then base
   else match callerBoxCap needClean acc0A maxW wA a, callerBoxCap needClean acc0B maxW wB b with
     | some (c1, n1, z1), some (c2, n2, z2) =>
         let n := min n1 n2
@@ -393,6 +422,7 @@ private structure HelperSummary where
   writesEq0 : List (Int × Int)
   writesNe0 : List (Int × Int)
   nonDupEq0 : List Nat
+  acc0NonDupEq0 : Bool
   boxWrites : List BoxWrite
   boxWritesEq0 : List BoxWrite
   boxWritesNe0 : List BoxWrite
@@ -430,10 +460,9 @@ private def promoteAcc0BodyEntry (acc0Nd : Bool) (writeOffs : List (VReg × Nat)
     if 0 < maxW then
       match spillAddr v with
       | .inputPtr l h =>
-          if isAcc0BodySpan l h maxW then
-            let lim : Int := if h < 88 then 88 else 10344
-            (r, .callerBox true (lim - h).toNat .hdrSafe)
-          else (r, v)
+          match acc0BodyCap? l h maxW with
+          | some cap => (r, .callerBox true cap .hdrSafe)
+          | none => (r, v)
       | _ => (r, v)
     else (r, v) }
 
@@ -554,14 +583,11 @@ private def synthCondNonDup (helpers : HelperTable) (ss : List Stmt) : CondNonDu
       match lookupKey helpers fnLabel with
       | some hm => match hm.summary? with
           | some hs =>
-              let nd0 := hs.nonDupEq0
-              if nd0.isEmpty then none
-              else
-                let rs := nd0.filterMap fun i =>
-                  match args[i]? with
-                  | some r => if r != d then some r else none
-                  | none => none
-                if rs.isEmpty then none else some (d, rs)
+              let rs := hs.nonDupEq0.filterMap fun i =>
+                match args[i]? with
+                | some r => if r != d then some r else none
+                | none => none
+              if rs.isEmpty && !hs.acc0NonDupEq0 then none else some (d, rs, hs.acc0NonDupEq0)
           | none => none
       | none => none
   | _ => none
@@ -634,45 +660,50 @@ private def synthFunc (helpers : HelperTable) (frameLo spLo spHi : Int) (useWalk
   let normEntry := normEnv entryEnv
   let canBoxW := !isEntry && listNodup f.params.toList
   let boxWrittenBlocks := if canBoxW then synthBoxWrittenBlocks f normEntry finalMap else []
-  let (retVal?, retW?, retW0?, retW1?, retNd0?, retBW?, retBW0?, retBW1?, allRetsClean, callsOut) := blks.foldl
-    (fun (acc : Option SpillVal × Option (List (Int × Int)) × Option (List (Int × Int)) ×
-        Option (List (Int × Int)) × Option (List Nat) × Option (List BoxWrite) ×
-        Option (List BoxWrite) × Option (List BoxWrite) × Bool × List (String × CallSiteIn)) b =>
-      let ba := lookupAssoc finalMap b.id {}
-      match ba.env? with
-      | none => acc
-      | some e =>
-          let (exitSt?, calls1) := stepSynthStmts helpers frameLo spLo spHi f.stackAllocBytes useWalk true optimistic
-            (e, ba.written?.getD [], ba.clean) acc.2.2.2.2.2.2.2.2.2 b.stmts.toList
-          match exitSt?, b.term with
-          | some exitSt, .ret v =>
-              let vAbs := exitSt.1.get v
-              let rv := acc.1.elim vAbs (synthValJoin · vAbs false)
-              let cw := exitSt.2.1.filter fun iv => decide (iv.2 ≤ -4096)
-              let mayBe0 := (spillRange vAbs).1 ≤ 0 && 0 ≤ (spillRange vAbs).2
-              let w0' := if mayBe0 then some (joinOptWritten acc.2.2.1 cw) else acc.2.2.1
-              let w1' := if vAbs != .const 0 then
-                  some (joinOptWritten acc.2.2.2.1 cw) else acc.2.2.2.1
-              let nd0' := if useWalk && mayBe0 then
-                  let curNd := (List.range f.params.size).filter fun i =>
-                    match f.params[i]? with
-                    | some p => (exitSt.1.get p).isNonDupAcc
-                    | none => false
-                  some (acc.2.2.2.2.1.elim curNd fun prev => prev.filter (· ∈ curNd))
-                else acc.2.2.2.2.1
-              let exitBW := if canBoxW then
-                  boxWrittenAfterStmts f.params normEntry (funcPreservesVReg f)
-                    ((lookupKey boxWrittenBlocks b.id).getD []) b.stmts.toList
-                else []
-              let bw' := some (joinOptBoxWritten acc.2.2.2.2.2.1 exitBW)
-              let bw0' := if mayBe0 then some (joinOptBoxWritten acc.2.2.2.2.2.2.1 exitBW) else acc.2.2.2.2.2.2.1
-              let bw1' := if vAbs != .const 0 then
-                  some (joinOptBoxWritten acc.2.2.2.2.2.2.2.1 exitBW) else acc.2.2.2.2.2.2.2.1
-              (some rv, some (joinOptWritten acc.2.1 cw), w0', w1', nd0', bw', bw0', bw1',
-                acc.2.2.2.2.2.2.2.2.1 && exitSt.2.2, calls1)
-          | _, _ => (acc.1, acc.2.1, acc.2.2.1, acc.2.2.2.1, acc.2.2.2.2.1, acc.2.2.2.2.2.1,
-              acc.2.2.2.2.2.2.1, acc.2.2.2.2.2.2.2.1, acc.2.2.2.2.2.2.2.2.1, calls1))
-    (none, none, none, none, none, none, none, none, true, callsIn)
+  let (retVal?, retW?, retW0?, retW1?, retNd0?, retAcc0Nd0?, retBW?, retBW0?, retBW1?, allRetsClean, callsOut) :=
+    blks.foldl
+      (fun (acc : Option SpillVal × Option (List (Int × Int)) × Option (List (Int × Int)) ×
+          Option (List (Int × Int)) × Option (List Nat) × Option Bool × Option (List BoxWrite) ×
+          Option (List BoxWrite) × Option (List BoxWrite) × Bool × List (String × CallSiteIn)) b =>
+        let ba := lookupAssoc finalMap b.id {}
+        match ba.env? with
+        | none => acc
+        | some e =>
+            let (exitSt?, calls1) := stepSynthStmts helpers frameLo spLo spHi f.stackAllocBytes useWalk true optimistic
+              (e, ba.written?.getD [], ba.clean) acc.2.2.2.2.2.2.2.2.2.2 b.stmts.toList
+            match exitSt?, b.term with
+            | some exitSt, .ret v =>
+                let vAbs := exitSt.1.get v
+                let rv := acc.1.elim vAbs (synthValJoin · vAbs false)
+                let cw := exitSt.2.1.filter fun iv => decide (iv.2 ≤ -4096)
+                let mayBe0 := (spillRange vAbs).1 ≤ 0 && 0 ≤ (spillRange vAbs).2
+                let w0' := if mayBe0 then some (joinOptWritten acc.2.2.1 cw) else acc.2.2.1
+                let w1' := if vAbs != .const 0 then
+                    some (joinOptWritten acc.2.2.2.1 cw) else acc.2.2.2.1
+                let nd0' := if useWalk && mayBe0 then
+                    let curNd := (List.range f.params.size).filter fun i =>
+                      match f.params[i]? with
+                      | some p => (exitSt.1.get p).isNonDupAcc
+                      | none => false
+                    some (acc.2.2.2.2.1.elim curNd fun prev => prev.filter (· ∈ curNd))
+                  else acc.2.2.2.2.1
+                let acc0Nd0' := if useWalk && mayBe0 then
+                    let curA0 := exitSt.1.hasAcc0NonDup
+                    some (acc.2.2.2.2.2.1.elim curA0 (· && curA0))
+                  else acc.2.2.2.2.2.1
+                let exitBW := if canBoxW then
+                    boxWrittenAfterStmts f.params normEntry (funcPreservesVReg f)
+                      ((lookupKey boxWrittenBlocks b.id).getD []) b.stmts.toList
+                  else []
+                let bw' := some (joinOptBoxWritten acc.2.2.2.2.2.2.1 exitBW)
+                let bw0' := if mayBe0 then some (joinOptBoxWritten acc.2.2.2.2.2.2.2.1 exitBW) else acc.2.2.2.2.2.2.2.1
+                let bw1' := if vAbs != .const 0 then
+                    some (joinOptBoxWritten acc.2.2.2.2.2.2.2.2.1 exitBW) else acc.2.2.2.2.2.2.2.2.1
+                (some rv, some (joinOptWritten acc.2.1 cw), w0', w1', nd0', acc0Nd0', bw', bw0', bw1',
+                  acc.2.2.2.2.2.2.2.2.2.1 && exitSt.2.2, calls1)
+            | _, _ => (acc.1, acc.2.1, acc.2.2.1, acc.2.2.2.1, acc.2.2.2.2.1, acc.2.2.2.2.2.1,
+                acc.2.2.2.2.2.2.1, acc.2.2.2.2.2.2.2.1, acc.2.2.2.2.2.2.2.2.1, acc.2.2.2.2.2.2.2.2.2.1, calls1))
+      (none, none, none, none, none, none, none, none, none, true, callsIn)
   let blockEnvs := blks.map fun b => (b.id, (lookupAssoc finalMap b.id {}).env?.getD { entries := [] })
   let writtenBlocks := blks.filterMap fun b =>
     let w := (lookupAssoc finalMap b.id {}).written?.getD []
@@ -703,11 +734,12 @@ private def synthFunc (helpers : HelperTable) (frameLo spLo spHi : Int) (useWalk
       (retNd0?.getD []).filter fun i =>
         match f.params[i]? with | some p => funcPreservesVReg f p | none => false
     else []
+  let acc0NdEq0 := useWalk && !isEntry && retAcc0Nd0?.getD false
   let sum : SpillCallSummary :=
     ⟨f.params, normEntry, retVal?.getD .unknown, entryInit, retW?.getD [],
      !isEntry && useWalk && entryClean,
      !isEntry && useWalk && ((entryClean && allRetsClean) || allBlocksPresClean)⟩
-  (⟨blockEnvs, sum, writtenBlocks, retW0?.getD [], retW1?.getD [], ndEq0,
+  (⟨blockEnvs, sum, writtenBlocks, retW0?.getD [], retW1?.getD [], ndEq0, acc0NdEq0,
     boxWrittenBlocks, retBW?.getD [], retBW0?.getD [], retBW1?.getD []⟩, retVal?.isSome, callsOut)
 
 private def mergeCallSiteIn (cleanParams readParams : List VReg) (writeOffs : List (VReg × Nat))
@@ -763,10 +795,11 @@ private def outerPass (p : Program) (initStackSp : Int) (maxDepth : Nat) (useAcc
               else
                 (⟨hf.blocks.toList.map (·.id, { entries := [] }),
                   ⟨hf.params, { entries := [] }, .unknown, [], [], false, false⟩,
-                  [], [], [], [], [], [], [], []⟩, false, acc.2.2)
+                  [], [], [], [], false, [], [], [], []⟩, false, acc.2.2)
             let tbl' := if hasRet then
               let hs' : HelperSummary := ⟨hFc.summary, hFc.calleeWritesEq0, hFc.calleeWritesNe0,
-                hFc.nonDupParamsEq0, hFc.calleeBoxWrites, hFc.calleeBoxWritesEq0, hFc.calleeBoxWritesNe0⟩
+                hFc.nonDupParamsEq0, hFc.acc0NonDupEq0, hFc.calleeBoxWrites, hFc.calleeBoxWritesEq0,
+                hFc.calleeBoxWritesNe0⟩
               setAssoc acc.2.1 hf.labelPrefix { hm with summary? := some hs' }
               else acc.2.1
             (acc.1 ++ [(hf.labelPrefix, hFc)], tbl', hCalls)) ([], tbl, eCalls)
