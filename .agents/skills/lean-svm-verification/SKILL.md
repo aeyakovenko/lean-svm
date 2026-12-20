@@ -233,7 +233,9 @@ When proving protocol math, multi-tx traces, or bridging existing non-DSL handle
 ## 6. Parallel Execution, 6-Step Worktree Loop & Pre-Merge Audit Gate
 
 ### 6.1 Worktree & Concurrency Hygiene
-- **Isolated `.lake` per worktree:** Create worktrees with `git worktree add --detach` + `cp -a --reflink=auto .lake` (NEVER `cp -al` hardlinks, NEVER symlink `.lake/packages` across worktrees that may hold different dependency pins).
+- **Isolated `.lake` per worktree (`st_nlink == 1` ALWAYS!):** Create worktrees with `git worktree add --detach` + `cp -a --reflink=auto .lake` (**NEVER `cp -al` hardlinks** and NEVER symlink `.lake/packages` across worktrees that may hold different dependency pins).
+  - *Why:* Lean 4.36 `lake` truncates and rewrites `.trace` files **in place (`O_TRUNC`)**. Hardlinked `.lake/build` files (`links > 1`) cause concurrent sibling worktrees to silently clobber each other's `.trace` inodes and trigger infinite 500-job rebuild cascades!
+  - *Mandatory check after creating any worktree:* verify `stat -c '%h' <wt>/.lake/build/lib/lean/<Root>.trace` outputs **`1`**. If any build exhibits surprise full-repo cascades, immediately check `stat -c '%i links=%h'` across sibling worktrees and atomically break hardlinks (`copy2` + `os.replace`).
 - **Disjoint file ownership:** Parallel workers touch ONLY their assigned opcode/program files (`Impl/<Op>Dsl.lean`, `Audit/<Op>.lean`, `Proofs/<Op>.lean`, `Proofs/<Op>NV.lean`, `Abi/<Op>.lean`). Wire root umbrella files (`Dispatch.lean`, `Audit/Core.lean`, `Check.lean`, `MyProg.lean`) ONCE during merge.
 - **No mid-spike rebasing:** Commit each bounded ZTS half locally into the worker's worktree branch so workers never thrash rebasing mid-spike.
 - **Bounded scope & fresh handoffs:** Cap each worker to 1–3 files (or 1 complex opcode). If a worker bloats past ~1,000 turns or stalls >10m on one tail lemma, kill it and spawn a fresh 0-context finisher over the edits on disk (or bisect and land green opcodes first). Never run `pkill`/`killall` on `lake`/`lean`.
