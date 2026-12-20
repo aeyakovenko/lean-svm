@@ -810,17 +810,6 @@ def pdaPred (auth : SplAuthKind ι α) (x : Query.Inputs ι) (a : α) : Pubkey �
   | .pda _ tag seedAcct bump => fun pid k =>
     pdaDerive (pda3SeedsBytes tag (x.key seedAcct) (bump a)) (pubkeyToBytes pid) = pubkeyToBytes k
 
-theorem authOk_grants {auth : SplAuthKind ι α} {x : Query.Inputs ι} {sg : List Pubkey} {a : α}
-    {pda : Pubkey → Pubkey → Prop} (hOk : auth.AuthOk x sg a)
-    (hPda : ∀ k, auth.pdaPred x a x.pid k → pda x.pid k) :
-    x.key auth.acct ∈ sg ∨ pda x.pid (x.key auth.acct) := by
-  cases auth with
-  | signer k => exact Or.inl hOk
-  | pda k tag seedAcct bump =>
-    by_cases hMem : x.key k ∈ sg
-    · exact Or.inl hMem
-    · exact Or.inr (hPda (x.key k) (hOk hMem))
-
 end SplAuthKind
 
 /-- Declarative specification of an SPL Token / Token-2022 `TransferChecked` CPI call
@@ -954,9 +943,13 @@ theorem protects_spl {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
 
 end SplCombinators
 
-private theorem memStackOr_trans_same {s₁ s₂ s₃ : SvmState} {R : Ptr → Prop}
-    (h₁ : MemStackOr s₁ s₂ R) (h₂ : MemStackOr s₂ s₃ R) : MemStackOr s₁ s₃ R :=
-  (h₁.trans h₂).weaken fun _ h => h.elim id id
+private theorem prefixIndex_not_mem_pair {n : Nat} {ms : List TxAccMeta} {hLen : n ≤ ms.length} {a b k : Fin n}
+    (h1 : k ≠ a) (h2 : k ≠ b) :
+    prefixIndex n hLen k ∉ [prefixIndex n hLen a, prefixIndex n hLen b] := by
+  simp only [List.mem_cons, List.not_mem_nil, or_false]
+  rintro (hEq | hEq)
+  · exact h1 (SplTransferCall.prefixIndex_inj hEq)
+  · exact h2 (SplTransferCall.prefixIndex_inj hEq)
 
 private theorem memStackOr_writeWords_dirty {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     {ix : ByteArray} {pid : Pubkey} {n : Nat} {b : TxSlotBundle c ms sg ix pid n}
@@ -977,7 +970,7 @@ private theorem memStackOr_writeWords_dirty {c : Chain} {ms : List TxAccMeta} {s
         omega) fun hIn => hx (Or.inr (TxCommitFrame.in_dirtyData hi hnd (off := f.1) (size := 8) (by
           change f.1.toNat + 8 ≤ (b.acct i).data.size
           exact hF) hIn))
-    exact memStackOr_trans_same hStep (ih (fun g hg => hFit g (List.mem_cons_of_mem f hg)))
+    exact hStep.trans_same (ih (fun g hg => hFit g (List.mem_cons_of_mem f hg)))
 
 private theorem writeWords_meta (p : Ptr) (s : SvmState) (fs : Contract.Words) :
     (Contract.writeWords p s fs).cpiHandler = s.cpiHandler ∧
@@ -1028,7 +1021,7 @@ private theorem midState_memStackOr {b : TxSlotBundle c ms sg ix pid ms.length} 
     memStackOr_writeWords_dirty (i := idx h.second) (List.mem_cons_of_mem _ List.mem_cons_self) (hNd h.second) hFit₂
   obtain ⟨hH1, hC1, hP1, hS1⟩ := writeWords_meta (b.dataPtr (idx h.first).val) w fs₁
   obtain ⟨hH2, hC2, hP2, hS2⟩ := writeWords_meta (b.dataPtr (idx h.second).val) mid1 fs₂
-  exact ⟨memStackOr_trans_same hPre1 (memStackOr_trans_same hPre2 hPre3),
+  exact ⟨hPre1.trans_same (hPre2.trans_same hPre3),
     hH2.trans hH1, hC2.trans hC1, hP2.trans hP1, hS2.trans hS1⟩
 
 /-- Existential-free post-CPI specification for a `VerifiedCpiHandler2` with `h.after = splAfter spl`:
@@ -1169,16 +1162,12 @@ theorem backward_spl_ok_prefix (spl : SplTransferCall (Fin n) α β) (hAfter : h
         rcases hj with rfl | rfl
         · exact hLive₁
         · exact hLive₂
-      have hNotIn : ∀ {k : Fin n}, k ≠ h.first → k ≠ h.second → idx k ∉ dirty := fun {k} h1 h2 hm => by
-        simp only [dirty, List.mem_cons, List.not_mem_nil, or_false] at hm
-        rcases hm with hEq | hEq
-        · exact h1 (SplTransferCall.prefixIndex_inj hEq)
-        · exact h2 (SplTransferCall.prefixIndex_inj hEq)
       rw [hAfter] at hRest
       exact spl_after_post spl b hPol hMem hLen hNd hNeSD hTokKey hPrefix
         (hH.trans hHand) (hC.trans hCaller) (hP.trans hPriv) (hS.symm ▸ hSpLo) (hS.symm ▸ hSpHi)
         hwDirty hAbsent hDirtyLive hLive hSrcLam hDstLam
-        (hNotIn hCleanSrc₁ hCleanSrc₂) (hNotIn hCleanDst₁ hCleanDst₂) hRest
+        (prefixIndex_not_mem_pair hCleanSrc₁ hCleanSrc₂)
+        (prefixIndex_not_mem_pair hCleanDst₁ hCleanDst₂) hRest
 
 /-- Automatic `AfterReq` proof for a `VerifiedCpiHandler2` whose `after` is `splAfter spl`:
     proves both `Scope.grants` and `(spl.contract ...).Enabled` directly from `CpiPolicyAgave`. -/
@@ -1218,50 +1207,21 @@ theorem spl_after_req (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = 
     rfl
   have hMidSrc := hMidAcctEq hCleanSrc₁ hCleanSrc₂
   have hMidDst := hMidAcctEq hCleanDst₁ hCleanDst₂
-  have hSlotInfo := fun j => S.slots.slot_info (hNd j)
+  let slots := spl.transferSlots S.slots hLen hNd hNeSD hTokKey
+  obtain ⟨hTokLo, hTokNW, hTokKeyMid, hSrcLo, hSrcNW, hDstLo, hDstNW, hMintLo, hMintNW,
+    hAuthLo, hAuthNW, hKeySD, hDisjSD⟩ := TxCommitFrame.transfer_geometry slots hPreB
+  dsimp only [slots, SplTransferCall.transferSlots] at hTokLo hTokNW hTokKeyMid hSrcLo hSrcNW hDstLo hDstNW
+  dsimp only [slots, SplTransferCall.transferSlots] at hMintLo hMintNW hAuthLo hAuthNW hKeySD hDisjSD
   have hHdrInfo := fun j => S.slots.slot_hdr_info_of_unchanged (hNd j)
     (S.slots.hdr_unchanged_of_inDirtyDataSlots hPreB (hNd j))
-  have hPad : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
-  have hTokI := hSlotInfo spl.tokProg
-  have hMintI := hSlotInfo spl.mint
-  have hAuthI := hSlotInfo spl.authAcct
-  have hSrcI := hSlotInfo spl.src
-  have hDstI := hSlotInfo spl.dst
-  obtain ⟨hSrcKey, hSrcOwn, hSrcLen, hSrcLo, _⟩ := hHdrInfo spl.src
-  obtain ⟨hDstKey, hDstOwn, hDstLen, hDstLo, _⟩ := hHdrInfo spl.dst
-  have hSrcNW : (S.slots.slotPtr (idx spl.src).val).toNat + 88 +
-      (mid.readU64 (S.slots.slotPtr (idx spl.src).val + ABI.accDataLenOffset)).toNat + 10240 < 2 ^ 64 := by
-    have hSz := hSrcI.2.1
-    rw [hSrcLen, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-    omega
-  have hDstNW : (S.slots.slotPtr (idx spl.dst).val).toNat + 88 +
-      (mid.readU64 (S.slots.slotPtr (idx spl.dst).val + ABI.accDataLenOffset)).toNat + 10240 < 2 ^ 64 := by
-    have hSz := hDstI.2.1
-    rw [hDstLen, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-    omega
-  have hDisjSD : spansDisjoint (S.slots.slotPtr (idx spl.src).val) 253 (S.slots.slotPtr (idx spl.dst).val) 253 := by
-    have h253 : (253 : UInt64).toNat = 253 := rfl
-    unfold spansDisjoint
-    rw [h253]
-    rcases slotDisjoint (fun hEq => hNeSD (SplTransferCall.prefixIndex_inj hEq)) (hNd spl.src) (hNd spl.dst) with
-      hD | hD
-    · left
-      dsimp only [idx]
-      omega
-    · right
-      dsimp only [idx]
-      omega
-  have hNotIn : ∀ {k : Fin n}, k ≠ h.first → k ≠ h.second → idx k ∉ dirty := fun {k} h1 h2 hm => by
-    simp only [dirty, List.mem_cons, List.not_mem_nil, or_false] at hm
-    rcases hm with hEq | hEq
-    · exact h1 (SplTransferCall.prefixIndex_inj hEq)
-    · exact h2 (SplTransferCall.prefixIndex_inj hEq)
+  obtain ⟨_, hSrcOwn, hSrcLen, _, _⟩ := hHdrInfo spl.src
+  obtain ⟨_, hDstOwn, hDstLen, _, _⟩ := hHdrInfo spl.dst
   have hBalEq : ∀ {k : Fin n}, k ≠ h.first → k ≠ h.second →
       (x.acct k).data.size = 165 →
       splBalance mid (S.slots.slotPtr (idx k).val) = (x.acct k).splAmount := fun {k} h1 h2 hSz => by
     have hCleanData := (S.slots.slot_unchanged_of_memStackOr
       (hPreB.weaken fun _ => S.slots.inDirtyDataSlots_sub_inDirtySlots) (hNd k) (fun hMem =>
-        hNotIn h1 h2 (by
+        prefixIndex_not_mem_pair h1 h2 (by
           obtain ⟨j, hj, he⟩ := List.mem_map.mp hMem
           exact (Fin.ext he : j = idx k) ▸ hj))).2
     have hFits : SPL_TOKEN_AMOUNT_OFF.toNat + 8 ≤ (UInt64.ofNat (S.slots.acct (idx k)).data.size).toNat := by
@@ -1277,25 +1237,6 @@ theorem spl_after_req (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = 
         change 72 ≤ (x.acct k).data.size
         omega)
   have hPrivMid : mid.callerSlotPrivileges = S.slots.sPre.callerSlotPrivileges := hP.trans hPriv
-  have hKeyEqAuth : ∀ a ∈ [S.slots.slotPtr (idx spl.src).val, S.slots.slotPtr (idx spl.mint).val,
-      S.slots.slotPtr (idx spl.dst).val, S.slots.slotPtr (idx spl.authAcct).val],
-      accKey mid a = accKey mid (S.slots.slotPtr (idx spl.authAcct).val) →
-      a = S.slots.slotPtr (idx spl.authAcct).val := by
-    intro a hMem hEq
-    have hAK : accKey mid (S.slots.slotPtr (idx spl.authAcct).val) = S.slots.key (idx spl.authAcct) :=
-      (hHdrInfo spl.authAcct).1
-    simp only [List.mem_cons, List.not_mem_nil, or_false] at hMem
-    rcases hMem with rfl | rfl | rfl | rfl
-    · have hIdx : spl.src = spl.authAcct := Classical.byContradiction fun hNe =>
-        hKeyNe hNe ((hSrcKey.symm.trans hEq).trans hAK)
-      rw [hIdx]
-    · have hIdx : spl.mint = spl.authAcct := Classical.byContradiction fun hNe =>
-        hKeyNe hNe (((hHdrInfo spl.mint).1.symm.trans hEq).trans hAK)
-      rw [hIdx]
-    · have hIdx : spl.dst = spl.authAcct := Classical.byContradiction fun hNe =>
-        hKeyNe hNe ((hDstKey.symm.trans hEq).trans hAK)
-      rw [hIdx]
-    · rfl
   have hMkGoal : ∀ (hBalLe : (spl.amount v res).toNat ≤ (splBalance mid (S.slots.slotPtr (idx spl.src).val)).toNat)
       (hNoOv : (splBalance mid (S.slots.slotPtr (idx spl.dst).val)).toNat + (spl.amount v res).toNat < 2 ^ 64)
       (hSW : SplTokenSpecs.accCallerWritable mid (S.slots.slotPtr (idx spl.src).val) = true)
@@ -1316,11 +1257,11 @@ theorem spl_after_req (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = 
       (SplTokenSpecs.accCallerWritable_iff_metaIsWritable c ms sg ix pid S.slots.hB hPrivMid
         (idx spl.dst).isLt (S.slots.hNonDup _ (hNd spl.dst))).mp hDW
     have hSzS : (x.acct spl.src).data.size = 165 := by
-      have hBnd := hSrcI.2.1
+      have hBnd := (S.slots.slot_info (hNd spl.src)).2.1
       have hEq := congrArg UInt64.toNat (hSrcLen.symm.trans hLenS)
       rwa [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at hEq
     have hSzD : (x.acct spl.dst).data.size = 165 := by
-      have hBnd := hDstI.2.1
+      have hBnd := (S.slots.slot_info (hNd spl.dst)).2.1
       have hEq := congrArg UInt64.toNat (hDstLen.symm.trans hLenD)
       rwa [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at hEq
     have hBS := hBalEq hCleanSrc₁ hCleanSrc₂ hSzS
@@ -1339,18 +1280,6 @@ theorem spl_after_req (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = 
     · exact (hDstOwn.symm.trans hOwnD).trans hTokKey.symm
   rw [hAfter] at hRun
   change spl.run v res (pCur S.slots hLen) mid = .ok () t at hRun
-  have hTokNW : (S.slots.slotPtr (idx spl.tokProg).val).toNat + 88 < 2 ^ 64 := by
-    have := hTokI.2.1
-    omega
-  have hMintNW : (S.slots.slotPtr (idx spl.mint).val).toNat + 170 < 2 ^ 64 := by
-    have := hMintI.2.1
-    omega
-  have hAuthNW : (S.slots.slotPtr (idx spl.authAcct).val).toNat + 88 < 2 ^ 64 := by
-    have := hAuthI.2.1
-    omega
-  have hKeySD : accKey mid (S.slots.slotPtr (idx spl.src).val) ≠ accKey mid (S.slots.slotPtr (idx spl.dst).val) := by
-    rw [hSrcKey, hDstKey]
-    exact hKeyNe hNeSD
   cases hAuth : spl.auth with
   | signer auth =>
     rw [hAuth] at hSpLo
@@ -1358,12 +1287,14 @@ theorem spl_after_req (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = 
       hSW, hDW, hSig, _, _, hOwnS, hOwnD, hLenS, hLenD, _, _⟩ :=
       SplTokenSpecs.tokenTransferChecked_general_ok hPol (hH.trans hHand)
         (hS.symm ▸ hSpLo) (hS.symm ▸ hSpHi)
-        hTokI.1 hTokNW ((hHdrInfo spl.tokProg).1.trans hTokKey)
-        hSrcLo hSrcNW hDstLo hDstNW hMintI.1 hMintNW hAuthI.1 hAuthNW hKeySD hDisjSD
+        hTokLo hTokNW hTokKeyMid
+        hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hKeySD hDisjSD
         (by simpa [SplTransferCall.run, hAuth, SplTransferCall.authAcct, SplAuthKind.acct, Query.slotCursor] using hRun)
     rcases hSig with ⟨a, hMem, hKeyEq, hSigA⟩
-    rw [hKeyEqAuth a (by simpa [SplTransferCall.authAcct, SplAuthKind.acct, hAuth] using hMem)
-      (by simpa [SplTransferCall.authAcct, SplAuthKind.acct, hAuth] using hKeyEq)] at hSigA
+    rw [TxCommitFrame.transfer_slot_key_eq_authority slots hPreB (a := a)
+      (by simpa [slots, SplTransferCall.transferSlots, SplTransferCall.authAcct, SplAuthKind.acct, hAuth] using hMem)
+      (by simpa [slots, SplTransferCall.transferSlots, SplTransferCall.authAcct, SplAuthKind.acct, hAuth] using hKeyEq)]
+      at hSigA
     have hInSg : x.key spl.authAcct ∈ sg :=
       (SplTokenSpecs.accCallerSigner_iff_mem_signers c ms sg ix pid S.slots.hB hPrivMid
         (idx spl.authAcct).isLt (S.slots.hNonDup _ (hNd spl.authAcct))).mp hSigA
@@ -1375,16 +1306,19 @@ theorem spl_after_req (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = 
       hSW, hDW, hDerPda, _, _, hOwnS, hOwnD, hLenS, hLenD, _, _⟩ :=
       SplTokenSpecs.tokenTransferCheckedSigned_general_ok hPol (hH.trans hHand)
         (hS.symm ▸ hSpLo) (hS.symm ▸ hSpHi)
-        hTokI.1 hTokNW ((hHdrInfo spl.tokProg).1.trans hTokKey)
-        hSrcLo hSrcNW hDstLo hDstNW hMintI.1 hMintNW hAuthI.1 hAuthNW hSeedLo hSeedNW hKeySD hDisjSD
+        hTokLo hTokNW hTokKeyMid
+        hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hSeedLo hSeedNW hKeySD hDisjSD
         (by simpa [SplTransferCall.run, hAuth, SplTransferCall.authAcct, SplAuthKind.acct, Query.slotCursor] using hRun)
     have hAuthOr : x.key spl.authAcct ∈ sg ∨ pda pid (x.key spl.authAcct) := by
       by_cases hMem : x.key spl.authAcct ∈ sg
       · exact Or.inl hMem
       · refine Or.inr (hPda v (x.key spl.authAcct) ?_)
         have hD := hDerPda fun a ha hEq => by
-          rw [hKeyEqAuth a (by simpa [SplTransferCall.authAcct, SplAuthKind.acct, hAuth] using ha)
-            (by simpa [SplTransferCall.authAcct, SplAuthKind.acct, hAuth] using hEq)]
+          rw [TxCommitFrame.transfer_slot_key_eq_authority slots hPreB (a := a)
+            (by simpa [slots, SplTransferCall.transferSlots, SplTransferCall.authAcct,
+              SplAuthKind.acct, hAuth] using ha)
+            (by simpa [slots, SplTransferCall.transferSlots, SplTransferCall.authAcct,
+              SplAuthKind.acct, hAuth] using hEq)]
           exact Bool.eq_false_iff.mpr fun hT => hMem
             ((SplTokenSpecs.accCallerSigner_iff_mem_signers c ms sg ix pid S.slots.hB hPrivMid
               (idx spl.authAcct).isLt (S.slots.hNonDup _ (hNd spl.authAcct))).mp hT)

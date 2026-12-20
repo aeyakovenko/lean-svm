@@ -4,6 +4,8 @@ import LeanSVM.Svm.Chain
 import LeanSVM.Svm.Checker
 import LeanSVM.Svm.CheckerNegFixtures
 import LeanSVM.Verify.Hygiene
+import LeanSVM.Verify.ConstructiveChainAuto
+import LeanSVM.Verify.CryptoPda
 
 /-!
 # LeanSVM.Svm.CheckerTest
@@ -184,21 +186,364 @@ theorem Proofs.audit_complete : Audit.AllPromises :=
 
 end GoodWitnessedProg
 
+private def splWitProg : LeanSVM.Verify.Pubkey :=
+  ⟨0xb55f5e3b772a42c8, 0x5d82d5f182e146ac, 0x25340da87efba508, 0x8841710d49c28c81⟩
+private def splWitDex : LeanSVM.Verify.Pubkey :=
+  ⟨0x0823a4f28e304056, 0x1bf61654845aaecf, 0x429f5d344de7e108, 0xc1cccc89e4875975⟩
+private def splWitUser : LeanSVM.Verify.Pubkey := ⟨11, 0, 0, 0⟩
+private def splWitSrc : LeanSVM.Verify.Pubkey := ⟨12, 0, 0, 0⟩
+private def splWitMint : LeanSVM.Verify.Pubkey := ⟨13, 0, 0, 0⟩
+private def splWitDst : LeanSVM.Verify.Pubkey := ⟨14, 0, 0, 0⟩
+private def splWitVaultPda : LeanSVM.Verify.Pubkey :=
+  ⟨0x183fed3ae2bf6450, 0x641fb5f7dbfe1023, 0x09593df0d4f04807, 0x5b4ab1d17608477e⟩
+private def splWitADex : LeanSVM.Verify.ChainAcct :=
+  ⟨splWitDex, splWitProg, 1000000, LeanSVM.Svm.Decl.mkZeroBytes 16, false⟩
+private def splWitAUser : LeanSVM.Verify.ChainAcct :=
+  ⟨splWitUser, splWitProg, 1000000, LeanSVM.Svm.Decl.mkZeroBytes 16, false⟩
+private def splWitATok : LeanSVM.Verify.ChainAcct :=
+  ⟨LeanSVM.Verify.splTokenProgId, LeanSVM.Verify.systemProgId, 1, ByteArray.empty, true⟩
+private def splWitASrc : LeanSVM.Verify.ChainAcct :=
+  ⟨splWitSrc, LeanSVM.Verify.splTokenProgId, 2039280,
+    LeanSVM.Svm.Decl.patchFieldList 165
+      [(0, LeanSVM.Svm.Decl.pubkeyToBytes splWitMint),
+       (32, LeanSVM.Svm.Decl.pubkeyToBytes splWitVaultPda),
+       (64, LeanSVM.Svm.Decl.u64ToLeBytes 1000),
+       (108, [1])], false⟩
+private def splWitAMint : LeanSVM.Verify.ChainAcct :=
+  ⟨splWitMint, LeanSVM.Verify.splTokenProgId, 1461600,
+    LeanSVM.Svm.Decl.patchFieldList 82 [(44, [6, 1])], false⟩
+private def splWitADst : LeanSVM.Verify.ChainAcct :=
+  ⟨splWitDst, LeanSVM.Verify.splTokenProgId, 2039280,
+    LeanSVM.Svm.Decl.patchFieldList 165
+      [(0, LeanSVM.Svm.Decl.pubkeyToBytes splWitMint),
+       (32, LeanSVM.Svm.Decl.pubkeyToBytes splWitUser),
+       (64, LeanSVM.Svm.Decl.u64ToLeBytes 100),
+       (108, [1])], false⟩
+private def splWitAAuth : LeanSVM.Verify.ChainAcct :=
+  ⟨splWitVaultPda, LeanSVM.Verify.systemProgId, 1000000, ByteArray.empty, false⟩
+private def splWitChain : LeanSVM.Verify.Chain :=
+  LeanSVM.Svm.Decl.mkChain
+    [(splWitDex, splWitADex), (splWitUser, splWitAUser), (LeanSVM.Verify.splTokenProgId, splWitATok),
+     (splWitSrc, splWitASrc), (splWitMint, splWitAMint), (splWitDst, splWitADst), (splWitVaultPda, splWitAAuth)] 0
+private def splWitMetas : List LeanSVM.Verify.TxAccMeta :=
+  [⟨splWitDex, true⟩, ⟨splWitUser, true⟩, ⟨LeanSVM.Verify.splTokenProgId, false⟩,
+   ⟨splWitSrc, true⟩, ⟨splWitMint, false⟩, ⟨splWitDst, true⟩, ⟨splWitVaultPda, false⟩]
+private def splWitIx : ByteArray := ⟨(LeanSVM.Svm.Decl.u64ToLeBytes 250).toArray⟩
+
+private theorem sPre_eq_serializeTx {c : LeanSVM.Verify.Chain}
+    {ms : List LeanSVM.Verify.TxAccMeta} {sg : List LeanSVM.Verify.Pubkey}
+    {ix : ByteArray} {pid : LeanSVM.Verify.Pubkey} {n : Nat}
+    (b : LeanSVM.Verify.TxSlotBundle c ms sg ix pid n) :
+    b.sPre = LeanSVM.Verify.serializeTx c ms sg ix pid := rfl
+
+private theorem serializeTx_cpiHandler_eq (c : LeanSVM.Verify.Chain)
+    (metas : List LeanSVM.Verify.TxAccMeta) (signers : List LeanSVM.Verify.Pubkey)
+    (ix : ByteArray) (pid : LeanSVM.Verify.Pubkey) :
+    (LeanSVM.Verify.serializeTx c metas signers ix pid).cpiHandler =
+      LeanSVM.defaultCpiHandler := rfl
+
+private theorem serializeTx_callerProgramId_eq (c : LeanSVM.Verify.Chain)
+    (metas : List LeanSVM.Verify.TxAccMeta) (signers : List LeanSVM.Verify.Pubkey)
+    (ix : ByteArray) (pid : LeanSVM.Verify.Pubkey) :
+    (LeanSVM.Verify.serializeTx c metas signers ix pid).callerProgramId =
+      LeanSVM.Verify.pubkeyToBytes pid := rfl
+
+private theorem serializeTx_stackSp_eq (c : LeanSVM.Verify.Chain)
+    (metas : List LeanSVM.Verify.TxAccMeta) (signers : List LeanSVM.Verify.Pubkey)
+    (ix : ByteArray) (pid : LeanSVM.Verify.Pubkey) :
+    (LeanSVM.Verify.serializeTx c metas signers ix pid).stackSp =
+      LeanSVM.Verify.STACK_MEM_HI := rfl
+
+private theorem splWit_pda_valid :
+    LeanSVM.Verify.pdaDerive (LeanSVM.Verify.pda3SeedsBytes 0x746C7664 splWitDex 255)
+        (LeanSVM.Verify.pubkeyToBytes splWitProg) =
+      LeanSVM.Verify.pubkeyToBytes splWitVaultPda ∧
+    LeanSVM.Verify.ConcreteIsOffCurvePda splWitVaultPda :=
+  LeanSVM.Verify.createProgramAddress_isValidPda _ _ _ (by decide) (by decide)
+
+private theorem splWit_srcAmt : splWitASrc.splAmount = 1000 := by
+  simp only [splWitASrc, LeanSVM.Verify.ChainAcct.splAmount, LeanSVM.Verify.byteArrayReadU64,
+    LeanSVM.Verify.byteArrayReadU32, LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+  decide
+
+private theorem splWit_dstAmt : splWitADst.splAmount = 100 := by
+  simp only [splWitADst, LeanSVM.Verify.ChainAcct.splAmount, LeanSVM.Verify.byteArrayReadU64,
+    LeanSVM.Verify.byteArrayReadU32, LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+  decide
+
+private theorem splWit_facts : LeanSVM.Verify.ConstructiveChainAuto.SplTransferFacts
+    splWitASrc splWitAMint splWitADst splWitMint splWitVaultPda 250 6 := by
+  refine ⟨rfl, rfl, rfl, LeanSVM.Svm.WitnessKit.size_patchFieldList 165 _,
+    LeanSVM.Svm.WitnessKit.size_patchFieldList 82 _, LeanSVM.Svm.WitnessKit.size_patchFieldList 165 _,
+    ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, Or.inl ?_, ?_, ?_, rfl, rfl⟩
+  · simp only [splWitAMint, LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+  · simp only [splWitAMint, LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+  · simp only [splWitASrc, LeanSVM.Verify.ChainAcct.splState, LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+  · simp only [splWitADst, LeanSVM.Verify.ChainAcct.splState, LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+  · simp only [splWitASrc, LeanSVM.Verify.ChainAcct.splMint, LeanSVM.Verify.byteArrayReadPubkey,
+      LeanSVM.Verify.byteArrayReadU64, LeanSVM.Verify.byteArrayReadU32,
+      LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+  · simp only [splWitADst, LeanSVM.Verify.ChainAcct.splMint, LeanSVM.Verify.byteArrayReadPubkey,
+      LeanSVM.Verify.byteArrayReadU64, LeanSVM.Verify.byteArrayReadU32,
+      LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+  · simp only [splWitASrc, LeanSVM.Verify.ChainAcct.splIsNative, LeanSVM.Verify.byteArrayReadU32,
+      LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+  · simp only [splWitADst, LeanSVM.Verify.ChainAcct.splIsNative, LeanSVM.Verify.byteArrayReadU32,
+      LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+  · simp only [splWitASrc, LeanSVM.Verify.ChainAcct.splOwner, LeanSVM.Verify.byteArrayReadPubkey,
+      LeanSVM.Verify.byteArrayReadU64, LeanSVM.Verify.byteArrayReadU32,
+      LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+  · simp only [splWitASrc, LeanSVM.Verify.ChainAcct.splDelegateOpt, LeanSVM.Verify.byteArrayReadU32,
+      LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+  · rw [splWit_srcAmt]
+    change 250 ≤ 1000
+    omega
+  · rw [splWit_dstAmt]
+    change 100 + 250 < 2 ^ 64
+    omega
+
+private theorem splWit_lookup0 : splWitChain.acctOrEmpty splWitDex = splWitADex := by
+  simp only [LeanSVM.Verify.Chain.acctOrEmpty, splWitChain]
+  rw [LeanSVM.Svm.WitnessKit.mkChain_lookup_hit (k := splWitDex) (a := splWitADex) rfl]
+
+private theorem splWit_lookup1 : splWitChain.acctOrEmpty splWitUser = splWitAUser := by
+  simp only [LeanSVM.Verify.Chain.acctOrEmpty, splWitChain]
+  rw [LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitDex ≠ splWitUser),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_hit (k := splWitUser) (a := splWitAUser) rfl]
+
+private theorem splWit_lookup2 : splWitChain.acctOrEmpty LeanSVM.Verify.splTokenProgId = splWitATok := by
+  simp only [LeanSVM.Verify.Chain.acctOrEmpty, splWitChain]
+  rw [LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitDex ≠ LeanSVM.Verify.splTokenProgId),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitUser ≠ LeanSVM.Verify.splTokenProgId),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_hit (k := LeanSVM.Verify.splTokenProgId) (a := splWitATok) rfl]
+
+private theorem splWit_lookup3 : splWitChain.acctOrEmpty splWitSrc = splWitASrc := by
+  simp only [LeanSVM.Verify.Chain.acctOrEmpty, splWitChain]
+  rw [LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitDex ≠ splWitSrc),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitUser ≠ splWitSrc),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : LeanSVM.Verify.splTokenProgId ≠ splWitSrc),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_hit (k := splWitSrc) (a := splWitASrc) rfl]
+
+private theorem splWit_lookup4 : splWitChain.acctOrEmpty splWitMint = splWitAMint := by
+  simp only [LeanSVM.Verify.Chain.acctOrEmpty, splWitChain]
+  rw [LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitDex ≠ splWitMint),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitUser ≠ splWitMint),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : LeanSVM.Verify.splTokenProgId ≠ splWitMint),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitSrc ≠ splWitMint),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_hit (k := splWitMint) (a := splWitAMint) rfl]
+
+private theorem splWit_lookup5 : splWitChain.acctOrEmpty splWitDst = splWitADst := by
+  simp only [LeanSVM.Verify.Chain.acctOrEmpty, splWitChain]
+  rw [LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitDex ≠ splWitDst),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitUser ≠ splWitDst),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : LeanSVM.Verify.splTokenProgId ≠ splWitDst),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitSrc ≠ splWitDst),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitMint ≠ splWitDst),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_hit (k := splWitDst) (a := splWitADst) rfl]
+
+private theorem splWit_lookup6 : splWitChain.acctOrEmpty splWitVaultPda = splWitAAuth := by
+  simp only [LeanSVM.Verify.Chain.acctOrEmpty, splWitChain]
+  rw [LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitDex ≠ splWitVaultPda),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitUser ≠ splWitVaultPda),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : LeanSVM.Verify.splTokenProgId ≠ splWitVaultPda),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitSrc ≠ splWitVaultPda),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitMint ≠ splWitVaultPda),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitDst ≠ splWitVaultPda),
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_hit (k := splWitVaultPda) (a := splWitAAuth) rfl]
+
+private theorem splWit_setup :
+    LeanSVM.Verify.ConstructiveChainAuto.LocalTxSetup splWitChain splWitMetas [] splWitIx splWitProg := by
+  have hMaxData : LeanSVM.Verify.MAX_PERMITTED_DATA_LENGTH = 10485760 := rfl
+  refine ⟨fun m hm => ?_, by decide, by
+    show (⟨(LeanSVM.Svm.Decl.u64ToLeBytes 250).toArray⟩ : ByteArray).size ≤ 1232
+    decide, by decide⟩
+  simp only [splWitMetas, List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · rw [splWit_lookup0]
+    change (LeanSVM.Svm.Decl.mkZeroBytes 16).size ≤ _
+    rw [LeanSVM.Svm.WitnessKit.size_mkZeroBytes 16, hMaxData]
+    omega
+  · rw [splWit_lookup1]
+    change (LeanSVM.Svm.Decl.mkZeroBytes 16).size ≤ _
+    rw [LeanSVM.Svm.WitnessKit.size_mkZeroBytes 16, hMaxData]
+    omega
+  · rw [splWit_lookup2]
+    exact Nat.zero_le _
+  · rw [splWit_lookup3]
+    change (LeanSVM.Svm.Decl.patchFieldList 165 _).size ≤ _
+    rw [LeanSVM.Svm.WitnessKit.size_patchFieldList 165 _, hMaxData]
+    omega
+  · rw [splWit_lookup4]
+    change (LeanSVM.Svm.Decl.patchFieldList 82 _).size ≤ _
+    rw [LeanSVM.Svm.WitnessKit.size_patchFieldList 82 _, hMaxData]
+    omega
+  · rw [splWit_lookup5]
+    change (LeanSVM.Svm.Decl.patchFieldList 165 _).size ≤ _
+    rw [LeanSVM.Svm.WitnessKit.size_patchFieldList 165 _, hMaxData]
+    omega
+  · rw [splWit_lookup6]
+    exact Nat.zero_le _
+
+private theorem splWit_exec :
+    let b := splWit_setup.slots
+    ∃ post : LeanSVM.SvmState,
+      LeanSVM.Verify.TxForward.TxExecState
+        (LeanSVM.Verify.ConstructiveAuto.transferBalanceWrites (b.slotPtr 3) (b.slotPtr 5))
+        (LeanSVM.CPI.tokenTransferCheckedSigned (b.slotPtr 2) (b.slotPtr 3) (b.slotPtr 4)
+          (b.slotPtr 5) (b.slotPtr 6) 250 6 0x746C7664 (LeanSVM.AccountView.keyPtr (b.slotPtr 0)) 255)
+        b.sPre () post := by
+  have hTi := splWit_setup.transferInputs (tok := ⟨2, by decide⟩) (src := ⟨3, by decide⟩)
+    (mint := ⟨4, by decide⟩) (dst := ⟨5, by decide⟩) (auth := ⟨6, by decide⟩)
+    (srcA := splWitASrc) (mintA := splWitAMint) (dstA := splWitADst)
+    (mintKey := splWitMint) (authKey := splWitVaultPda)
+    (by decide) rfl rfl splWit_lookup3 splWit_lookup4 splWit_lookup5 splWit_facts
+  have hSeedSpan : LeanSVM.Verify.WireAuto.CpiBufAuto.inAccMem
+      (LeanSVM.AccountView.keyPtr (splWit_setup.slots.slotPtr 0)) 32 := by
+    have f0 := splWit_setup.facts 0 (by decide)
+    have h8 : LeanSVM.ABI.accKeyOffset.toNat = 8 := rfl
+    have hFits := f0.fits
+    have hAbove := f0.above
+    have hK : (LeanSVM.AccountView.keyPtr (splWit_setup.slots.slotPtr 0)).toNat =
+        (splWit_setup.slots.slotPtr 0).toNat + 8 :=
+      LeanSVM.Verify.u64_add_toNat_noWrap (by omega)
+    exact ⟨by omega, by omega⟩
+  have hSeedRead : LeanSVM.Verify.readPubkey splWit_setup.slots.sPre
+      (LeanSVM.AccountView.keyPtr (splWit_setup.slots.slotPtr 0)) = splWitDex :=
+    (splWit_setup.facts 0 (by decide)).key
+  have hAuthKey : LeanSVM.Verify.accKey splWit_setup.slots.sPre (splWit_setup.slots.slotPtr 6) = splWitVaultPda :=
+    (splWit_setup.facts 6 (by decide)).key
+  have hRoom449 : 449 ≤ LeanSVM.Verify.STACK_MEM_HI.toNat := by
+    change 449 ≤ 0x300000000
+    omega
+  obtain ⟨⟨⟩, post, hExec, _⟩ := LeanSVM.Verify.ConstructiveAuto.tokenTransferCheckedSigned_succeeds
+    hTi (splWit_setup.room hRoom449) hSeedSpan
+    (by
+      change (LeanSVM.Verify.serializeTx splWitChain splWitMetas [] splWitIx splWitProg).callerProgramId.length = 32
+      rw [serializeTx_callerProgramId_eq]
+      exact LeanSVM.Svm.WitnessKit.length_pubkeyToBytes splWitProg)
+    (by
+      change LeanSVM.Verify.pdaDerive _
+        (LeanSVM.Verify.serializeTx splWitChain splWitMetas [] splWitIx splWitProg).callerProgramId = _
+      rw [serializeTx_callerProgramId_eq, hSeedRead, hAuthKey]
+      exact splWit_pda_valid.1)
+    (by
+      rw [hAuthKey]
+      exact splWit_pda_valid.2)
+  exact ⟨post, hExec⟩
+
+private theorem splWit_lamPres {post : LeanSVM.SvmState}
+    (hMem : LeanSVM.Verify.MemStackOr splWit_setup.slots.sPre post
+      (LeanSVM.Verify.ConstructiveAuto.transferBalanceWrites
+        (splWit_setup.slots.slotPtr 3) (splWit_setup.slots.slotPtr 5)))
+    (i : Fin 7) (hne : (splWit_setup.slots.acct i).lamports ≠ 0) :
+    post.readU64 (splWit_setup.slots.slotPtr i.val + LeanSVM.ABI.accLamportsOffset) ≠ 0 := by
+  have hSrcSz : splWitASrc.data.size = 165 := LeanSVM.Svm.WitnessKit.size_patchFieldList 165 _
+  have hDstSz : splWitADst.data.size = 165 := LeanSVM.Svm.WitnessKit.size_patchFieldList 165 _
+  have hLamNotBal : ∀ (j : Fin 7) {p : LeanSVM.Ptr},
+      (splWit_setup.slots.acct j).data.size = 165 →
+      (splWit_setup.slots.slotPtr i.val).toNat + 72 ≤ p.toNat →
+      p.toNat < (splWit_setup.slots.slotPtr i.val).toNat + 80 →
+      ¬ LeanSVM.Verify.inSpan (LeanSVM.AccountView.dataPtr (splWit_setup.slots.slotPtr j.val) + 64) 8 p := by
+    intro j p hSzJ hLo hHi hW
+    have fj := splWit_setup.facts j.val j.isLt
+    have hPad : LeanSVM.ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+    have h88 : (88 : UInt64).toNat = 88 := rfl
+    have h64 : (64 : UInt64).toNat = 64 := rfl
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    have hFits := fj.fits
+    have hD88 : (splWit_setup.slots.slotPtr j.val + 88).toNat = (splWit_setup.slots.slotPtr j.val).toNat + 88 :=
+      LeanSVM.Verify.u64_add_toNat_noWrap (by omega)
+    have hDj : (LeanSVM.AccountView.dataPtr (splWit_setup.slots.slotPtr j.val) + 64).toNat =
+        (splWit_setup.slots.slotPtr j.val).toNat + 152 := by
+      change (splWit_setup.slots.slotPtr j.val + 88 + 64).toNat = _
+      rw [LeanSVM.Verify.u64_add_toNat_noWrap (by omega), hD88]
+      omega
+    unfold LeanSVM.Verify.inSpan at hW
+    have hWLo := hW.1
+    have hWHi := hW.2
+    rw [hDj] at hWLo hWHi
+    rw [h8] at hWHi
+    by_cases hEq : i = j
+    · subst hEq
+      omega
+    · have hDisj := LeanSVM.Verify.TxCommitFrame.slotDisjoint (i := i) (j := j) hEq
+        (splWit_setup.nonDup i) (splWit_setup.nonDup j)
+      change (splWit_setup.slots.slotPtr i.val).toNat + 88 + (splWit_setup.slots.acct i).data.size +
+          LeanSVM.ABI.maxPermittedDataIncrease.toNat ≤ (splWit_setup.slots.slotPtr j.val).toNat ∨
+        (splWit_setup.slots.slotPtr j.val).toNat + 88 + (splWit_setup.slots.acct j).data.size +
+          LeanSVM.ABI.maxPermittedDataIncrease.toNat ≤ (splWit_setup.slots.slotPtr i.val).toNat at hDisj
+      rcases hDisj with hD | hD
+      · omega
+      · omega
+  have fi := splWit_setup.facts i.val i.isLt
+  have hFits := fi.fits
+  have hAbove := fi.above
+  have h72 : LeanSVM.ABI.accLamportsOffset.toNat = 72 := rfl
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  have hL : (splWit_setup.slots.slotPtr i.val + LeanSVM.ABI.accLamportsOffset).toNat =
+      (splWit_setup.slots.slotPtr i.val).toNat + 72 :=
+    LeanSVM.Verify.u64_add_toNat_noWrap (by omega)
+  have hSp : LeanSVM.Verify.SpanValid (splWit_setup.slots.slotPtr i.val + LeanSVM.ABI.accLamportsOffset) 8 :=
+    ⟨by omega, by omega⟩
+  have hUnch : LeanSVM.Verify.AccMemUnchanged splWit_setup.slots.sPre post
+      (splWit_setup.slots.slotPtr i.val + LeanSVM.ABI.accLamportsOffset) 8 := by
+    refine hMem.accMemUnchanged hSp fun p hp hW => ?_
+    unfold LeanSVM.Verify.inSpan at hp
+    rw [hL, h8] at hp
+    rcases hW with hW | hW
+    · exact hLamNotBal ⟨3, by decide⟩ (by
+        change (splWitChain.acctOrEmpty splWitSrc).data.size = 165
+        rw [splWit_lookup3]
+        exact hSrcSz) hp.1 hp.2 hW
+    · exact hLamNotBal ⟨5, by decide⟩ (by
+        change (splWitChain.acctOrEmpty splWitDst).data.size = 165
+        rw [splWit_lookup5]
+        exact hDstSz) hp.1 hp.2 hW
+  have hEqLam : post.readU64 (splWit_setup.slots.slotPtr i.val + LeanSVM.ABI.accLamportsOffset) =
+      splWit_setup.slots.sPre.readU64 (splWit_setup.slots.slotPtr i.val + LeanSVM.ABI.accLamportsOffset) := by
+    have h0 := hUnch.readU64 (off := 0) hSp (by decide)
+    rw [LeanSVM.Verify.u64_add_0] at h0
+    exact h0.symm
+  rw [hEqLam, fi.lamports]
+  exact hne
+
 namespace GoodSplCpiProg
 
-def Impl.splCall : LeanSVM.Svm.Decl.SplTransferCall (Fin 6) UInt64 UInt64 where
+def Impl.splCall : LeanSVM.Svm.Decl.SplTransferCall (Fin 7) UInt64 UInt64 where
   tokProg  := 2
   src      := 3
   mint     := 4
   dst      := 5
-  auth     := .pda 5 0x5641554C 0 (fun _ => 255)
+  auth     := .pda 6 0x746C7664 0 (fun _ => 255)
   amount   := fun _ amt => amt
   decimals := fun _ => 6
 
-def Impl.withdrawHandler : LeanSVM.Svm.Decl.VerifiedCpiHandler2 (Fin 6) 8 UInt64 UInt64 where
+def Impl.progAcctSpec : LeanSVM.Svm.Decl.AccountSpec (Fin 7) where
+  writable    := true
+  owner       := .program
+  minSize     := 16
+  errWritable := 1
+  errSigner   := 2
+  errOwner    := 3
+  errSize     := 4
+  errMagic    := 5
+  errTag      := 6
+
+def Impl.withdrawHandler : LeanSVM.Svm.Decl.VerifiedCpiHandler2 (Fin 7) 8 UInt64 UInt64 where
   first    := 0
   second   := 1
-  specs    := []
+  specs    := [(0, Impl.progAcctSpec), (1, Impl.progAcctSpec)]
+  distinct := [(0, 1)]
   errAlias := 4
   read     := LeanSVM.Verify.Query.arg 0
   compute  := fun amt _ => pure amt
@@ -206,42 +551,242 @@ def Impl.withdrawHandler : LeanSVM.Svm.Decl.VerifiedCpiHandler2 (Fin 6) 8 UInt64
   fields₂  := fun _ _ _ => LeanSVM.Writes.nil
   after    := LeanSVM.Svm.Decl.splAfter Impl.splCall
 
-def Audit.SplForeignProtected (x : LeanSVM.Svm.Decl.QueryInputs (Fin 6)) (slot : UInt64)
+def Audit.SplForeignProtected (x : LeanSVM.Svm.Decl.QueryInputs (Fin 7)) (slot : UInt64)
     (db : LeanSVM.Verify.HandlerContract.AccountDb) (owner : LeanSVM.Verify.Pubkey) : Prop :=
   x.key 2 ≠ owner →
     (Impl.withdrawHandler.splBody Impl.splCall x slot db).Foreign owner
       (Impl.splCall.childScope x).program
 
 def Audit.SplForeignProtectedNV : Prop :=
-  ∃ (x : LeanSVM.Svm.Decl.QueryInputs (Fin 6)) (slot : UInt64)
-    (db : LeanSVM.Verify.HandlerContract.AccountDb) (owner : LeanSVM.Verify.Pubkey),
-    (db (x.key 0)).owner = owner ∧
-    x.key 2 ≠ owner ∧
-    (Impl.withdrawHandler.eval x slot).isOk = true ∧
-    (Impl.withdrawHandler.splBody Impl.splCall x slot db).Foreign owner
+  ∃ (c cPost : LeanSVM.Verify.Chain) (metas : List LeanSVM.Verify.TxAccMeta)
+    (ix : ByteArray) (pid : LeanSVM.Verify.Pubkey) (hLen : 7 ≤ metas.length),
+    let x := LeanSVM.Svm.Decl.prefixInputs c metas [] ix pid hLen
+    LeanSVM.Svm.Decl.VerifiedCpiHandler2.isSafe Impl.withdrawHandler ∧
+    (c.acctOrEmpty (x.key 0)).owner = pid ∧
+    (c.acctOrEmpty (x.key 1)).owner = pid ∧
+    x.key 2 = LeanSVM.Verify.splTokenProgId ∧
+    x.key 2 ≠ pid ∧
+    (c.acctOrEmpty (x.key 3)).splAmount = 1000 ∧
+    (c.acctOrEmpty (x.key 5)).splAmount = 100 ∧
+    LeanSVM.Svm.Decl.VerifiedCpiHandler2.execPrefixOk Impl.withdrawHandler 0 4 c cPost metas [] ix pid ∧
+    (cPost.acctOrEmpty (x.key 3)).splAmount = 750 ∧
+    (cPost.acctOrEmpty (x.key 5)).splAmount = 350 ∧
+    (Impl.withdrawHandler.splBody Impl.splCall x 0 c.acctOrEmpty).Foreign pid
       (Impl.splCall.childScope x).program
 
 def Audit.AllPromises : Prop :=
   (∀ x slot db owner, Audit.SplForeignProtected x slot db owner) ∧ Audit.SplForeignProtectedNV
 
-theorem Proofs.spl_foreign_protected (x : LeanSVM.Svm.Decl.QueryInputs (Fin 6)) (slot : UInt64)
+theorem Proofs.spl_foreign_protected (x : LeanSVM.Svm.Decl.QueryInputs (Fin 7)) (slot : UInt64)
     (db : LeanSVM.Verify.HandlerContract.AccountDb) (owner : LeanSVM.Verify.Pubkey) :
     Audit.SplForeignProtected x slot db owner :=
   fun hNe => Impl.withdrawHandler.splBody_foreign Impl.splCall x slot db hNe
 
+private theorem Proofs.withdraw_safe : Impl.withdrawHandler.toCpiUpdate2.Safe :=
+  Impl.withdrawHandler.safe (spec₁ := Impl.progAcctSpec) (spec₂ := Impl.progAcctSpec)
+    (Or.inl (by simp [Impl.withdrawHandler]))
+    (by simp [Impl.withdrawHandler]) rfl rfl
+    (by simp [Impl.withdrawHandler]) rfl rfl
+    fun _ _ _ _ _ _ _ _ _ => ⟨(fun _ h => nomatch h), (fun _ h => nomatch h)⟩
+
+private theorem Proofs.withdraw_bounded : Impl.withdrawHandler.toCpiUpdate2.Bounded :=
+  Impl.withdrawHandler.bounded
+    (fun p hp => by
+      simp only [Impl.withdrawHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
+      rcases hp with rfl | rfl
+      · decide
+      · decide)
+    fun _ _ _ _ => trivial
+
+private theorem Proofs.withdraw_entry_of_exec {c : LeanSVM.Verify.Chain}
+    {ms : List LeanSVM.Verify.TxAccMeta} {sg : List LeanSVM.Verify.Pubkey}
+    {ix : ByteArray} {pid : LeanSVM.Verify.Pubkey}
+    (b : LeanSVM.Verify.TxSlotBundle c ms sg ix pid ms.length)
+    (hLen : 7 ≤ ms.length)
+    (hNd : ∀ j : Fin 7, b.nonDup (LeanSVM.Verify.VerifiedHandler.prefixIndex 7 hLen j) = true)
+    (hEval : Impl.withdrawHandler.toCpiUpdate2.eval
+      (LeanSVM.Verify.Query.inputs c ms sg ix pid (LeanSVM.Verify.VerifiedHandler.prefixIndex 7 hLen)) 0 =
+      .ok (250, 250, [], []))
+    {post : LeanSVM.SvmState}
+    (hRun : LeanSVM.CPI.tokenTransferCheckedSigned (b.slotPtr 2) (b.slotPtr 3) (b.slotPtr 4)
+      (b.slotPtr 5) (b.slotPtr 6) 250 6 0x746C7664
+      (LeanSVM.AccountView.keyPtr (b.slotPtr 0)) 255 b.sPre = .ok () post) :
+    Impl.withdrawHandler.entry (pure 0) 4 LeanSVM.Verify.ACC_MEM_LO b.sPre = .ok () post := by
+  unfold LeanSVM.Verify.VerifiedCpiHandler.VerifiedCpiHandler2.entry
+  have hParse := LeanSVM.Verify.VerifiedHandler.parsePrefixStrict_valid_mem 7 4 b hLen hNd rfl
+  simp only [Bind.bind, LeanSVM.SolanaM.bind, hParse]
+  have hPerf := Impl.withdrawHandler.toCpiUpdate2.performs Proofs.withdraw_bounded
+    (x := LeanSVM.Verify.Query.inputs c ms sg ix pid (LeanSVM.Verify.VerifiedHandler.prefixIndex 7 hLen))
+    (p := LeanSVM.Verify.Query.slotCursor b (LeanSVM.Verify.VerifiedHandler.prefixIndex 7 hLen))
+    b.ixSlice_len_toNat
+    (fun hIx => LeanSVM.Verify.Query.decodeSlots b
+      (LeanSVM.Verify.VerifiedHandler.prefixIndex 7 hLen) hNd
+      (LeanSVM.Verify.Query.Update.memStackOr_of_mem_eq rfl) hIx)
+    (rfl : (pure 0 : LeanSVM.SolanaM UInt64) b.sPre = .ok 0 b.sPre)
+  rw [hEval] at hPerf
+  unfold LeanSVM.Verify.VerifiedCpiHandler.VerifiedCpiHandler2.run
+  rw [hPerf]
+  exact hRun
+
 theorem Proofs.spl_foreign_protected_nv : Audit.SplForeignProtectedNV := by
-  let owner : LeanSVM.Verify.Pubkey := ⟨99, 0, 0, 0⟩
-  let x : LeanSVM.Svm.Decl.QueryInputs (Fin 6) :=
-    { key := fun i => ⟨i.val.toUInt64 + 1, 0, 0, 0⟩
-      acct := fun i => ⟨⟨i.val.toUInt64 + 1, 0, 0, 0⟩, ⟨9, 0, 0, 0⟩, 1, ByteArray.empty, false⟩
-      writable := fun _ => true
-      signer := fun _ => false
-      ix := ⟨Array.replicate 8 1⟩
-      pid := ⟨9, 0, 0, 0⟩ }
-  let db : LeanSVM.Verify.HandlerContract.AccountDb := fun k => ⟨k, owner, 1, ByteArray.empty, false⟩
-  have hNe : x.key 2 ≠ owner := by decide
-  have hEv : (Impl.withdrawHandler.eval x 0).isOk = true := rfl
-  exact ⟨x, 0, db, owner, rfl, hNe, hEv, Proofs.spl_foreign_protected x 0 db owner hNe⟩
+  have hLen : 7 ≤ splWitMetas.length := Nat.le_refl 7
+  have hDexSz : splWitADex.data.size = 16 := LeanSVM.Svm.WitnessKit.size_mkZeroBytes 16
+  have hUserSz : splWitAUser.data.size = 16 := LeanSVM.Svm.WitnessKit.size_mkZeroBytes 16
+  have hSrcAmt : splWitASrc.splAmount = 1000 := splWit_srcAmt
+  have hDstAmt : splWitADst.splAmount = 100 := splWit_dstAmt
+  have hRoom449 : 449 ≤ LeanSVM.Verify.STACK_MEM_HI.toNat := by
+    change 449 ≤ 0x300000000
+    omega
+  obtain ⟨post, hExec⟩ := splWit_exec
+  let x := LeanSVM.Svm.Decl.prefixInputs splWitChain splWitMetas [] splWitIx splWitProg hLen
+  have hRead250 : Impl.withdrawHandler.read.eval x = .ok 250 :=
+    congrArg Except.ok (by
+      show LeanSVM.Verify.byteArrayReadU64 splWitIx 0 = 250
+      decide)
+  have hEval : Impl.withdrawHandler.toCpiUpdate2.eval x 0 = .ok (250, 250, [], []) := by
+    refine (Impl.withdrawHandler.toCpiUpdate2.eval_ok x 0 250 250 [] []).mpr
+      ⟨by
+        show 8 ≤ splWitIx.size
+        decide, ?_, rfl, rfl, rfl⟩
+    refine (LeanSVM.Verify.VerifiedHandler.guardedRead_eval_ok_iff _ _ _ _ x 250).mpr ⟨?_, ?_, hRead250⟩
+    · intro q hq
+      simp only [Impl.withdrawHandler, List.mem_cons, List.not_mem_nil, or_false] at hq
+      rcases hq with rfl | rfl
+      · refine ⟨fun _ => rfl, fun h => Bool.noConfusion h,
+          by
+            rw [show x.acct 0 = splWitADex from splWit_lookup0]
+            rfl,
+          fun _ => ?_, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h)⟩
+        rw [show x.acct 0 = splWitADex from splWit_lookup0, hDexSz]
+        decide
+      · refine ⟨fun _ => rfl, fun h => Bool.noConfusion h,
+          by
+            rw [show x.acct 1 = splWitAUser from splWit_lookup1]
+            rfl,
+          fun _ => ?_, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h)⟩
+        rw [show x.acct 1 = splWitAUser from splWit_lookup1, hUserSz]
+        decide
+    · intro q hq
+      simp only [Impl.withdrawHandler, List.mem_cons, List.not_mem_nil, or_false] at hq
+      rcases hq with rfl
+      change splWitDex ≠ splWitUser
+      decide
+  have hEntry := Proofs.withdraw_entry_of_exec splWit_setup.slots hLen
+    (fun j => splWit_setup.nonDup _) hEval hExec.run
+  have hPost := Impl.withdrawHandler.backward_spl_ok_prefix Impl.splCall rfl
+    Proofs.withdraw_safe Proofs.withdraw_bounded splWit_setup.slots
+    (LeanSVM.Verify.defaultCpiHandler_satisfies_cpiPolicyAgave splWitProg) rfl 4 hLen splWit_setup.nonDup
+    (by decide) rfl (by decide) (by decide) (by decide) (by decide)
+    ⟨rfl, LeanSVM.Verify.MemStackOr.refl _ _, Nat.le_refl _, rfl, rfl, rfl⟩
+    (by
+      rw [sPre_eq_serializeTx]
+      exact serializeTx_cpiHandler_eq splWitChain splWitMetas [] splWitIx splWitProg)
+    (by
+      rw [sPre_eq_serializeTx]
+      exact serializeTx_callerProgramId_eq splWitChain splWitMetas [] splWitIx splWitProg)
+    rfl
+    (by
+      rw [sPre_eq_serializeTx, serializeTx_stackSp_eq]
+      exact hRoom449)
+    (by
+      rw [sPre_eq_serializeTx, serializeTx_stackSp_eq]
+      exact Nat.le_refl _)
+    (fun key hNot _ => by
+      simp only [LeanSVM.Verify.TxCommitFrame.dirtyKeys, List.map_cons, List.map_nil,
+        List.mem_cons, List.not_mem_nil, or_false, not_or] at hNot
+      simp only [LeanSVM.Verify.metaIsWritable, splWitMetas, List.any_cons, List.any_nil,
+        Bool.and_false, Bool.or_false, Bool.and_true, Bool.or_eq_false_iff, beq_eq_false_iff_ne]
+      exact ⟨Ne.symm hNot.2.2.1, Ne.symm hNot.2.2.2, trivial, Ne.symm hNot.1, trivial, Ne.symm hNot.2.1⟩)
+    (by
+      change (splWitChain.acctOrEmpty splWitDex).lamports ≠ 0
+      rw [splWit_lookup0]
+      decide)
+    (by
+      change (splWitChain.acctOrEmpty splWitUser).lamports ≠ 0
+      rw [splWit_lookup1]
+      decide)
+    (fun key _ a ha => by
+      simp only [splWitChain, LeanSVM.Svm.WitnessKit.mkChain] at ha
+      cases hF : ([(splWitDex, splWitADex), (splWitUser, splWitAUser),
+          (LeanSVM.Verify.splTokenProgId, splWitATok), (splWitSrc, splWitASrc),
+          (splWitMint, splWitAMint), (splWitDst, splWitADst), (splWitVaultPda, splWitAAuth)].find?
+            fun e => e.1 == key) with
+      | none => simp [hF] at ha
+      | some e =>
+        simp only [hF, Option.map_some, Option.some.injEq] at ha
+        subst ha
+        have hMem := List.mem_of_find?_eq_some hF
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at hMem
+        rcases hMem with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+        · decide
+        · decide
+        · decide
+        · decide
+        · decide
+        · decide
+        · decide)
+    (splWit_lamPres hExec.mem ⟨3, by decide⟩ (by
+      change (splWitChain.acctOrEmpty splWitSrc).lamports ≠ 0
+      rw [splWit_lookup3]
+      decide))
+    (splWit_lamPres hExec.mem ⟨5, by decide⟩ (by
+      change (splWitChain.acctOrEmpty splWitDst).lamports ≠ 0
+      rw [splWit_lookup5]
+      decide))
+    hEntry
+  have hTf := hPost.2
+  rw [show Impl.withdrawHandler.read.eval
+      (LeanSVM.Verify.Query.inputs splWitChain splWitMetas [] splWitIx splWitProg
+        (LeanSVM.Verify.VerifiedHandler.prefixIndex 7 hLen)) = .ok 250 from hRead250] at hTf
+  dsimp only [Impl.withdrawHandler, Pure.pure, LeanSVM.Verify.Query.Scalar.eval] at hTf
+  have hK3 : splWit_setup.slots.key
+      (LeanSVM.Verify.VerifiedHandler.prefixIndex 7 hLen Impl.splCall.src) = x.key 3 := rfl
+  have hK5 : splWit_setup.slots.key
+      (LeanSVM.Verify.VerifiedHandler.prefixIndex 7 hLen Impl.splCall.dst) = x.key 5 := rfl
+  have hA3 : splWit_setup.slots.acct
+      (LeanSVM.Verify.VerifiedHandler.prefixIndex 7 hLen Impl.splCall.src) = splWitASrc := splWit_lookup3
+  have hA5 : splWit_setup.slots.acct
+      (LeanSVM.Verify.VerifiedHandler.prefixIndex 7 hLen Impl.splCall.dst) = splWitADst := splWit_lookup5
+  have hSrcPost :
+      ((LeanSVM.Verify.commitTx splWitChain splWitMetas [] post).acctOrEmpty (x.key 3)).splAmount = 750 := by
+    have hS := hTf.1.source_amount
+    dsimp only [LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.transferSlots] at hS
+    rw [hK3, hA3, hSrcAmt] at hS
+    exact hS
+  have hDstPost :
+      ((LeanSVM.Verify.commitTx splWitChain splWitMetas [] post).acctOrEmpty (x.key 5)).splAmount = 350 := by
+    have hD := hTf.1.destination_amount
+    dsimp only [LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.transferSlots] at hD
+    rw [hK5, hA5, hDstAmt] at hD
+    exact hD
+  have hNe : x.key 2 ≠ splWitProg := by
+    change LeanSVM.Verify.splTokenProgId ≠ splWitProg
+    decide
+  have hEntrySer : Impl.withdrawHandler.entry (pure 0) 4 LeanSVM.Verify.ACC_MEM_LO
+      (LeanSVM.Verify.serializeTx splWitChain splWitMetas [] splWitIx splWitProg) = .ok () post := by
+    rw [← sPre_eq_serializeTx splWit_setup.slots]
+    exact hEntry
+  exact ⟨splWitChain, LeanSVM.Verify.commitTx splWitChain splWitMetas [] post, splWitMetas,
+    splWitIx, splWitProg, hLen, Proofs.withdraw_safe,
+    by
+      change (splWitChain.acctOrEmpty splWitDex).owner = splWitProg
+      rw [splWit_lookup0]
+      rfl,
+    by
+      change (splWitChain.acctOrEmpty splWitUser).owner = splWitProg
+      rw [splWit_lookup1]
+      rfl,
+    rfl, hNe,
+    by
+      change (splWitChain.acctOrEmpty splWitSrc).splAmount = 1000
+      rw [splWit_lookup3]
+      exact hSrcAmt,
+    by
+      change (splWitChain.acctOrEmpty splWitDst).splAmount = 100
+      rw [splWit_lookup5]
+      exact hDstAmt,
+    ⟨post, hEntrySer, rfl⟩, hSrcPost, hDstPost,
+    Proofs.spl_foreign_protected x 0 splWitChain.acctOrEmpty splWitProg hNe⟩
 
 theorem Proofs.audit_complete : Audit.AllPromises :=
   ⟨Proofs.spl_foreign_protected, Proofs.spl_foreign_protected_nv⟩

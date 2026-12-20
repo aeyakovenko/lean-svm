@@ -44,6 +44,31 @@ export LeanSVM.Verify.VerifiedCpiHandler
   (VerifiedCpiHandler2 VerifiedCloseHandler guardContract ofExcept Exact
    SplAuthKind SplTransferCall splAfter)
 
+/-- Declarative `Query.Inputs` over the canonical `n`-account transaction prefix. -/
+def prefixInputs {n : Nat} (c : LeanSVM.Verify.Chain) (metas : List LeanSVM.Verify.TxAccMeta)
+    (signers : List LeanSVM.Verify.Pubkey) (ix : ByteArray) (pid : LeanSVM.Verify.Pubkey)
+    (hLen : n ≤ metas.length) : QueryInputs (Fin n) :=
+  LeanSVM.Verify.Query.inputs c metas signers ix pid
+    (LeanSVM.Verify.VerifiedHandler.prefixIndex n hLen)
+
+/-- Declarative safety predicate (`distinct` targets, writable, program-owned, in-bounds writes)
+    for a `VerifiedCpiHandler2`. -/
+def VerifiedCpiHandler2.isSafe {ι α β : Type} {len : UInt64}
+    (h : VerifiedCpiHandler2 ι len α β) : Prop :=
+  h.toCpiUpdate2.Safe
+
+/-- Declarative serialized-transaction execution predicate for a `VerifiedCpiHandler2` on a
+    canonical `n`-account prefix: runs `h.entry` from `serializeTx c metas signers ix pid` with
+    constant clock `slot` and returns the committed `Chain` via `commitTx`. -/
+def VerifiedCpiHandler2.execPrefixOk {n : Nat} {len : UInt64} {α β : Type}
+    (h : VerifiedCpiHandler2 (Fin n) len α β) (slot dupErr : UInt64)
+    (c cPost : LeanSVM.Verify.Chain) (metas : List LeanSVM.Verify.TxAccMeta)
+    (signers : List LeanSVM.Verify.Pubkey) (ix : ByteArray) (pid : LeanSVM.Verify.Pubkey) : Prop :=
+  ∃ post : LeanSVM.SvmState,
+    h.entry (pure slot) dupErr LeanSVM.Verify.ACC_MEM_LO
+      (LeanSVM.Verify.serializeTx c metas signers ix pid) = .ok () post ∧
+    cPost = LeanSVM.Verify.commitTx c metas signers post
+
 /-! ### Semantic Witness & Trace-Invariant Combinators -/
 
 export LeanSVM.Svm (Witnessed Witnessed.of_promise Reach.preserves_inv)

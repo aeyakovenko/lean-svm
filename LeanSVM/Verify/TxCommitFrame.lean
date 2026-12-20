@@ -427,7 +427,7 @@ theorem transfer_slotFrame {source destination : Fin n}
   · exact hSrc (Or.inr h)
   · exact hDst (Or.inr h)
 
-private theorem transfer_geometry (slots : TransferSlots b) {sMid : SvmState}
+theorem transfer_geometry (slots : TransferSlots b) {sMid : SvmState}
     (hPre : MemStackOr b.sPre sMid (dirtyData b dirty)) :
     let tok := b.slotPtr slots.token.val
     let src := b.slotPtr slots.source.val
@@ -617,7 +617,7 @@ private theorem transfer_commit (slots : TransferSlots b) {sMid sAfter : SvmStat
     · apply congrArg ChainAcct.lamports (frame.acct_unchanged _)
       simpa only [dirtyKeys, List.map_cons, List.mem_cons, not_or] using ⟨hSrc, hDst, hMem⟩
 
-private theorem transfer_slot_key_eq_authority (slots : TransferSlots b)
+theorem transfer_slot_key_eq_authority (slots : TransferSlots b)
     {sMid : SvmState} (hPrefix : MemStackOr b.sPre sMid (dirtyData b dirty))
     {a : AccountView}
     (hMem : a ∈ [b.slotPtr slots.source.val, b.slotPtr slots.mint.val,
