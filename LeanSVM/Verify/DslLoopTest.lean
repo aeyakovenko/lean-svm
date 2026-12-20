@@ -1,5 +1,6 @@
 import LeanSVM.Verify.DslLoop
 import LeanSVM.Svm.WitnessKit
+import LeanSVM.Compiler.Driver
 
 /-!
 # LeanSVM.Verify.DslLoopTest
@@ -354,14 +355,9 @@ theorem settleActiveLegs_preserves_outside_table {p a : Ptr} {st : SvmState}
     (hNoWrap : p.toNat + PORTFOLIO_SIZE ≤ 2 ^ 64) (isActive : Fin legsTable.count → Bool)
     (syncSlot : UInt64) (newPnl : Fin legsTable.count → UInt64)
     (hOut : a.toNat < p.toNat + PORTFOLIO_HDR_SIZE ∨ p.toNat + PORTFOLIO_SIZE ≤ a.toNat) :
-    (Contract.writeWords p st (settleActiveLegs isActive syncSlot newPnl).words).mem a = st.mem a := by
-  apply legsTable.mapSlots_frame_outside_table hNoWrap _ hOut
-  intro i f hf
-  cases h : isActive i with
-  | false => simp [h] at hf
-  | true =>
-    simp only [h, ↓reduceIte] at hf
-    exact settleFields_fit syncSlot (newPnl i) f hf
+    (Contract.writeWords p st (settleActiveLegs isActive syncSlot newPnl).words).mem a = st.mem a :=
+  legsTable.mapSlotsWhen_frame_outside_table hNoWrap
+    (fun i _ => settleFields_fit syncSlot (newPnl i)) hOut
 
 /-! ### 4. Concrete Non-Vacuous 8-Leg Portfolio Witnesses -/
 
@@ -472,44 +468,166 @@ theorem witness_portfolioTotals :
     byteArrayRead_patchFieldList]
   decide +kernel
 
-/-- Concrete memory execution witness for `writeSlot` (alloc slot 2) and `mapSlotsWhen` (settle
-    active legs `{0, 1, 3}`): updated slots hold new values while untouched slots & header hold
-    original values. -/
+/-- Concrete memory execution witnesses with real stored active flags (`allocLegFlag` /
+    `freeLegFlag`) and settlement driven directly from stored flags read out of memory. -/
 def testBase : Ptr := 0x400000000
 
+def freeLegWords (idx : Fin legsTable.count) : LeanSVM.Writes :=
+  allocLegWords idx 0 0 0
+
+def freeLegFlag (idx : Fin legsTable.count) : ByteWrites :=
+  allocLegFlag idx 0
+
+/-- Initial state with header magic, active legs `{0, 1, 3}` flagged `1` in memory, and
+    inactive leg `5` flagged `0` holding leftover `pnl = 777`. -/
 def initTestState : SvmState :=
-  let s0 : SvmState := SvmState.empty
-  let s1 := s0.writeU64 testBase PORTFOLIO_MAGIC
+  let s0 := SvmState.empty.writeU64 testBase PORTFOLIO_MAGIC
+  let s1 := writeBytes testBase s0
+    ((allocLegFlag ⟨0, by decide⟩ 1).bytes ++ (allocLegFlag ⟨1, by decide⟩ 1).bytes ++
+      (allocLegFlag ⟨3, by decide⟩ 1).bytes)
   let s2 := s1.writeU64 (testBase + legsTable.fieldOff 0 LEG_MARGIN_OFF) 100
   let s3 := s2.writeU64 (testBase + legsTable.fieldOff 1 LEG_MARGIN_OFF) 250
   s3.writeU64 (testBase + legsTable.fieldOff 5 LEG_PNL_OFF) 777
 
-theorem witness_alloc_slot2_exec :
-    let st := Contract.writeWords testBase initTestState
-      (allocLegWords ⟨2, by decide⟩ 500 1000 42).words
-    st.readU64 (testBase + legsTable.fieldOff 2 LEG_MARGIN_OFF) = 500 ∧
-    st.readU64 (testBase + legsTable.fieldOff 2 LEG_SYNC_SLOT_OFF) = 1000 ∧
-    st.readU64 (testBase + legsTable.fieldOff 2 LEG_PNL_OFF) = 42 ∧
-    st.readU64 (testBase + legsTable.fieldOff 0 LEG_MARGIN_OFF) = 100 ∧
-    st.readU64 testBase = PORTFOLIO_MAGIC := by
-  decide +kernel
+/-- Read each slot's stored active flag directly from account memory `st`. -/
+def readActiveFlag (st : SvmState) (base : Ptr) (i : Fin legsTable.count) : Bool :=
+  st.mem (base + legsTable.fieldOff i.val LEG_ACTIVE_OFF) == 1
 
-def activeMask3 (i : Fin legsTable.count) : Bool :=
-  i.val == 0 || i.val == 1 || i.val == 3
+/-- Witness 4: allocating slot 2 sets stored active byte `0 -> 1` and writes margin/slot/pnl
+    while preserving slot 0's flag & margin, slot 5's flag & pnl, and header magic, then
+    freeing slot 2 clears stored active byte `1 -> 0` and zeroes fields while preserving slot 0. -/
+theorem witness_alloc_and_free_slot2_exec :
+    let idx2 : Fin legsTable.count := ⟨2, by decide⟩
+    let stAllocW := Contract.writeWords testBase initTestState (allocLegWords idx2 500 1000 42).words
+    let stAlloc := writeBytes testBase stAllocW (allocLegFlag idx2 1).bytes
+    let stFreeW := Contract.writeWords testBase stAlloc (freeLegWords idx2).words
+    let stFree := writeBytes testBase stFreeW (freeLegFlag idx2).bytes
+    readActiveFlag initTestState testBase idx2 = false ∧
+    readActiveFlag stAlloc testBase idx2 = true ∧
+    stAlloc.readU64 (testBase + legsTable.fieldOff 2 LEG_MARGIN_OFF) = 500 ∧
+    stAlloc.readU64 (testBase + legsTable.fieldOff 2 LEG_SYNC_SLOT_OFF) = 1000 ∧
+    stAlloc.readU64 (testBase + legsTable.fieldOff 2 LEG_PNL_OFF) = 42 ∧
+    readActiveFlag stAlloc testBase ⟨0, by decide⟩ = true ∧
+    stAlloc.readU64 (testBase + legsTable.fieldOff 0 LEG_MARGIN_OFF) = 100 ∧
+    readActiveFlag stAlloc testBase ⟨5, by decide⟩ = false ∧
+    stAlloc.readU64 testBase = PORTFOLIO_MAGIC ∧
+    readActiveFlag stFree testBase idx2 = false ∧
+    stFree.readU64 (testBase + legsTable.fieldOff 2 LEG_MARGIN_OFF) = 0 ∧
+    readActiveFlag stFree testBase ⟨0, by decide⟩ = true ∧
+    stFree.readU64 (testBase + legsTable.fieldOff 0 LEG_MARGIN_OFF) = 100 ∧
+    stFree.readU64 testBase = PORTFOLIO_MAGIC := by
+  decide +kernel
 
 def newPnl3 (i : Fin legsTable.count) : UInt64 :=
   UInt64.ofNat ((i.val + 1) * 111)
 
-theorem witness_settle_mapSlotsWhen_exec :
+/-- Witness 5: per-leg settlement driven directly from `readActiveFlag initTestState testBase`
+    (stored active bytes in account memory) settles active legs `{0, 1, 3}` while preserving
+    inactive leg `5` (`pnl = 777`) and header magic. -/
+theorem witness_settle_from_stored_flags_exec :
     let st := Contract.writeWords testBase initTestState
-      (settleActiveLegs activeMask3 1050 newPnl3).words
+      (settleActiveLegs (readActiveFlag initTestState testBase) 1050 newPnl3).words
     st.readU64 (testBase + legsTable.fieldOff 0 LEG_SYNC_SLOT_OFF) = 1050 ∧
     st.readU64 (testBase + legsTable.fieldOff 0 LEG_PNL_OFF) = 111 ∧
+    st.readU64 (testBase + legsTable.fieldOff 1 LEG_SYNC_SLOT_OFF) = 1050 ∧
+    st.readU64 (testBase + legsTable.fieldOff 1 LEG_PNL_OFF) = 222 ∧
     st.readU64 (testBase + legsTable.fieldOff 3 LEG_SYNC_SLOT_OFF) = 1050 ∧
     st.readU64 (testBase + legsTable.fieldOff 3 LEG_PNL_OFF) = 444 ∧
     st.readU64 (testBase + legsTable.fieldOff 5 LEG_PNL_OFF) = 777 ∧
     st.readU64 testBase = PORTFOLIO_MAGIC := by
   decide +kernel
+
+/-! ### 5. Real Zero-Allocation `compileEntrypoint` Regression (All 5 Portfolio Ops) -/
+
+@[inline] def roleSlot2 (a0 a1 : AccountView) (i : Role) : AccountView :=
+  match i.val with
+  | 0 => a0
+  | _ => a1
+
+def totalMarginStep (i : Fin legsTable.count) (acc : UInt64) : Query Role 8 UInt64 :=
+  Query.bind (legsTable.byte i LEG_ACTIVE_OFF) (fun act =>
+    Query.branch (act == 1)
+      (Query.bind (legsTable.word i LEG_MARGIN_OFF) (fun m => Query.pure (acc + m)))
+      (Query.pure acc))
+
+def totalActiveMargin : Query Role 8 UInt64 :=
+  legsTable.foldSlots 0 totalMarginStep
+
+def findMarketLegIdx : Query Role 8 UInt64 :=
+  legsTable.findSlotIdx isMarketLegQuery
+
+def findFreeLegIdx : Query Role 8 UInt64 :=
+  legsTable.findSlotIdxOrFail isFreeSlotQuery ERR_PORTFOLIO_FULL
+
+/-- Declarative 8-leg portfolio body covering all 5 loop ops (`allSlotsPred`, `findSlotIdx`,
+    `findSlotIdxOrFail` + `writeSlotAt`/`writeSlotBytesAt`, `foldSlots`, `mapSlotsWhen`). -/
+def portfolioOpsSpec (portfolio market : AccountView) (ix : ByteSlice) (pid : Ptr) : SolanaM Unit := do
+  let cur : Query.Cursor Role := ⟨roleSlot2 portfolio market, ix, pid⟩
+  let dp := AccountView.dataPtr portfolio
+  let op ← loadU8 ix.ptr 0
+  let arg ← loadU64 ix.ptr 8
+  if op == 0 then
+    (checkAllFresh arg 10).run cur
+  else if op == 1 then
+    let idx ← findMarketLegIdx.run cur
+    storeU64 dp 8 idx
+  else if op == 2 then
+    let idx ← findFreeLegIdx.run cur
+    (legsTable.writeSlotBytesAt idx [(LEG_ACTIVE_OFF, 1)]).emit dp
+      ((legsTable.writeSlotAt idx (allocLegFields arg 1000 0)).emit dp (Pure.pure ()))
+  else if op == 3 then
+    let tot ← totalActiveMargin.run cur
+    storeU64 dp 16 tot
+  else
+    let f0 ← (legsTable.byte (l := 8) ⟨0, by decide⟩ LEG_ACTIVE_OFF).run cur
+    let f1 ← (legsTable.byte (l := 8) ⟨1, by decide⟩ LEG_ACTIVE_OFF).run cur
+    let f2 ← (legsTable.byte (l := 8) ⟨2, by decide⟩ LEG_ACTIVE_OFF).run cur
+    let f3 ← (legsTable.byte (l := 8) ⟨3, by decide⟩ LEG_ACTIVE_OFF).run cur
+    let f4 ← (legsTable.byte (l := 8) ⟨4, by decide⟩ LEG_ACTIVE_OFF).run cur
+    let f5 ← (legsTable.byte (l := 8) ⟨5, by decide⟩ LEG_ACTIVE_OFF).run cur
+    let f6 ← (legsTable.byte (l := 8) ⟨6, by decide⟩ LEG_ACTIVE_OFF).run cur
+    let f7 ← (legsTable.byte (l := 8) ⟨7, by decide⟩ LEG_ACTIVE_OFF).run cur
+    let mask : Fin legsTable.count → Bool := fun i =>
+      match i.val with
+      | 0 => f0 == 1
+      | 1 => f1 == 1
+      | 2 => f2 == 1
+      | 3 => f3 == 1
+      | 4 => f4 == 1
+      | 5 => f5 == 1
+      | 6 => f6 == 1
+      | _ => f7 == 1
+    (settleActiveLegs mask arg (fun i => UInt64.ofNat (i.val + 1))).emit dp (Pure.pure ())
+
+/-- Real sBPF entrypoint behind `Input.parseStrict2`, unrolled at compile time via `unroll_loop`
+    and anchored to `portfolioOpsSpec` by kernel `rfl`. -/
+def portfolioDemoEntry (input : Ptr) : SolanaM Unit := do
+  let (portfolio, market, ix, pid) ← Input.parseStrict2 input 0x7000
+  unroll_loop [portfolioOpsSpec, roleSlot2, legsTable, checkAllFresh, legFreshQuery,
+    findMarketLegIdx, isMarketLegQuery, findFreeLegIdx, isFreeSlotQuery,
+    totalActiveMargin, totalMarginStep, allocLegFields, settleActiveLegs,
+    ROLE_PORTFOLIO, ROLE_MARKET, PORTFOLIO_HDR_SIZE, LEG_STRIDE, LEG_COUNT,
+    LEG_ACTIVE_OFF, LEG_MARGIN_OFF, LEG_SYNC_SLOT_OFF, LEG_PNL_OFF, LEG_MARKET_KEY_OFF,
+    ERR_STALE_LEG, ERR_PORTFOLIO_FULL]
+    (portfolioOpsSpec portfolio market ix pid)
+
+theorem portfolioDemoEntry_eq_spec (input : Ptr) :
+    portfolioDemoEntry input =
+      (Input.parseStrict2 input 0x7000 >>= fun r =>
+        portfolioOpsSpec r.1 r.2.1 r.2.2.1 r.2.2.2) := rfl
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from do
+  let env ← getEnv
+  match LeanSVM.Compiler.compileEntrypoint env ``portfolioDemoEntry with
+  | .error msg => throwError "compileEntrypoint failed on portfolioDemoEntry: {msg}"
+  | .ok res =>
+    if res.heapBytes != 0 then
+      throwError "expected 0 heapBytes, got {res.heapBytes}"
+    if res.elfSize == 0 then
+      throwError "expected non-empty ELF"
+    logInfo m!"[compileEntrypoint PASSED] portfolioDemoEntry: {res.insnCount} insns, \
+      {res.elfSize}B ELF, heapBytes={res.heapBytes}, stackBytes={res.stackBytes}"
 
 end LeanSVM.Verify.DslLoopTest
 
