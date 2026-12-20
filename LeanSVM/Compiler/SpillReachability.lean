@@ -237,16 +237,18 @@ def lastCallCondWrites (cert : SpillProgCert) (spLo spHi : Int) (exitEnv : Spill
           callCallerWrites spLo spHi exitEnv args (some d) hfc.calleeWritesNe0 hfc.calleeBoxWritesNe0)
       | none => none
   | _ => none
+def mkCondNonDup (d : VReg) (args : Array VReg) (nonDupParams : List Nat)
+    (acc0Nd : Bool) : CondNonDup :=
+  let rs := nonDupParams.filterMap fun i =>
+    match args[i]? with
+    | some r => if r != d then some r else none
+    | none => none
+  if rs.isEmpty && !acc0Nd then none else some (d, rs, acc0Nd)
 def lastCallCondNonDup (cert : SpillProgCert) (ss : List Stmt) : CondNonDup :=
   match ss.getLast? with
   | some (.call (some d) fnLabel args) =>
       match lookupKey cert.helpers fnLabel with
-      | some hfc =>
-          let rs := hfc.nonDupParamsEq0.filterMap fun i =>
-            match args[i]? with
-            | some r => if r != d then some r else none
-            | none => none
-          if rs.isEmpty && !hfc.acc0NonDupEq0 then none else some (d, rs, hfc.acc0NonDupEq0)
+      | some hfc => mkCondNonDup d args hfc.nonDupParamsEq0 hfc.acc0NonDupEq0
       | none => none
   | _ => none
 def applyCondWrites (w : List (Int × Int)) (condW : CondWrites) (t : Term) (taken : Bool) : List (Int × Int) :=
@@ -258,19 +260,20 @@ def applyCondWrites (w : List (Int × Int)) (condW : CondWrites) (t : Term) (tak
         else w
       else w
   | _, _ => w
+private def refineCondNonDup (env : SpillEnv) (d : VReg) (rs : List VReg)
+    (acc0Nd : Bool) : SpillEnv :=
+  let e1 := env.refineNonDup rs
+  if acc0Nd then e1.refineAcc0NonDup d else e1
 def applyCondNonDup (env : SpillEnv) (condND : CondNonDup) (t : Term) (taken : Bool)
     (useWalk : Bool) : SpillEnv :=
   if !useWalk then env
   else match condND, t with
   | some (d, rs, acc0Nd), .brCmpImm op l imm _ _ _ _ =>
       if l == d && signExt32 imm == 0 && ((op == .eq && taken) || (op == .ne && !taken)) then
-        let e1 := env.refineNonDup rs
-        if acc0Nd then e1.refineAcc0NonDup d else e1
+        refineCondNonDup env d rs acc0Nd
       else env
   | some (d, rs, acc0Nd), .br cond _ _ _ _ =>
-      if cond == d && !taken then
-        let e1 := env.refineNonDup rs
-        if acc0Nd then e1.refineAcc0NonDup d else e1
+      if cond == d && !taken then refineCondNonDup env d rs acc0Nd
       else env
   | _, _ => env
 private def checkBranchTerm (cleanSet : List BlockId) (fc : SpillFuncCert) (blocks : Array Block)
@@ -1357,7 +1360,7 @@ private theorem applyCondNonDup_sound {sp frameLo : Int} {env : SpillEnv} {ir : 
     simpa [applyCondNonDup, hUW] using hMod
   | some ws =>
     have hUW : useWalk = true := hWalk.symm
-    dsimp only [applyCondNonDup]
+    dsimp only [applyCondNonDup, refineCondNonDup]
     simp only [hUW, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     cases condND with
     | none => exact hMod
@@ -1481,7 +1484,7 @@ private theorem call_condNonDup_of_ret {cert : SpillProgCert} {walk? : Option Sp
     cases dst? with
     | none => trivial
     | some d0 =>
-      simp only [lastCallCondNonDup, List.getLast?_singleton, hLookFn]
+      simp only [lastCallCondNonDup, mkCondNonDup, List.getLast?_singleton, hLookFn]
       split
       · trivial
       · intro hRv0
@@ -4069,7 +4072,7 @@ private theorem applyCondNonDup_callerBox {saved D env ir condND t taken useWalk
     induction rs with
     | nil => exact fun _ h => h
     | cons r rest ih => exact fun e h => ih _ (refineNonDupOne_callerBox h)
-  dsimp only [applyCondNonDup]
+  dsimp only [applyCondNonDup, refineCondNonDup]
   split
   · exact hSafe
   · cases condND with

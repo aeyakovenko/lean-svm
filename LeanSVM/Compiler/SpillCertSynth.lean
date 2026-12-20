@@ -201,26 +201,28 @@ private def paramLoadsPast8 (f : Func) (p : VReg) : Bool :=
     | .load sz _ base off => (ts, hit || (base ∈ ts && 8 < off.toInt + (rodataStride sz : Int)))
     | _ => (ts, hit)
 
-private def paramDerivedRegs (f : Func) (p : VReg) : List VReg :=
+private def paramDerivedRegs (f : Func) (p : VReg) : Option (List VReg) :=
   let blks := f.blocks.toList
   let step (ts : List VReg) : List VReg :=
     blks.foldl (fun ts b =>
       propagateTermTaint blks (b.stmts.toList.foldl stepAddrTaint ts) b.term) ts
-  let rec go : Nat → List VReg → List VReg
-    | 0, ts => ts
+  let rec go : Nat → List VReg → Option (List VReg)
+    | 0, _ => none
     | n + 1, ts =>
         let ts' := step ts
-        if ts'.length == ts.length then ts' else go n ts'
+        if ts'.length == ts.length then some ts' else go n ts'
   go (f.blocks.size + 2) [p]
 
 private def paramMaxWriteOff (f : Func) (p : VReg) : Nat :=
-  let ts := paramDerivedRegs f p
+  let ts? := paramDerivedRegs f p
   f.blocks.toList.foldl (fun acc b =>
     b.stmts.toList.foldl (fun m s =>
       match s with
       | .store sz base off _ | .storeImm sz base off _ =>
-          if base == p && 0 ≤ off.toInt then max m (off.toInt.toNat + rodataStride sz)
-          else if base ∈ ts then
+          let hits := match ts? with
+            | none => true
+            | some ts => base ∈ ts
+          if hits then
             max m (if 0 ≤ off.toInt then off.toInt.toNat + rodataStride sz else rodataStride sz)
           else m
       | _ => m) acc) 0
@@ -582,12 +584,7 @@ private def synthCondNonDup (helpers : HelperTable) (ss : List Stmt) : CondNonDu
   | some (.call (some d) fnLabel args) =>
       match lookupKey helpers fnLabel with
       | some hm => match hm.summary? with
-          | some hs =>
-              let rs := hs.nonDupEq0.filterMap fun i =>
-                match args[i]? with
-                | some r => if r != d then some r else none
-                | none => none
-              if rs.isEmpty && !hs.acc0NonDupEq0 then none else some (d, rs, hs.acc0NonDupEq0)
+          | some hs => mkCondNonDup d args hs.nonDupEq0 hs.acc0NonDupEq0
           | none => none
       | none => none
   | _ => none

@@ -39,6 +39,24 @@ theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, ⟨0, rfl�
 
 end BadTautEqWitProg
 
+namespace BadIdTautWitProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := ∃ n : Nat, n = id n
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, ⟨0, rfl⟩⟩
+
+end BadIdTautWitProg
+
+namespace BadFalseBinderWitProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := ∃ n : Nat, (n = 1) → (∃ _ : False, 1 = 2)
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, ⟨0, fun h => by cases h⟩⟩
+
+end BadFalseBinderWitProg
+
 end LeanSVMCheckerNeg
 
 namespace LeanSVM.Svm.CheckerTest
@@ -809,6 +827,11 @@ def Impl.splBuf (amt : UInt64) : ByteArray :=
 def Impl.portfolioZero : ByteArray :=
   LeanSVM.Svm.Decl.mkZeroBytes 976
 
+def Impl.portfolioPatched : ByteArray :=
+  LeanSVM.Svm.Decl.patchFieldList 976
+    [(0, LeanSVM.Svm.Decl.u64ToLeBytes 0x1122334455667788),
+     (968, LeanSVM.Svm.Decl.u64ToLeBytes 999)]
+
 def Impl.vaultAcct (amt : UInt64) : LeanSVM.Verify.ChainAcct :=
   ⟨Impl.kVault, LeanSVM.Verify.splTokenProgId, 2039280, Impl.splBuf amt, false⟩
 
@@ -818,6 +841,12 @@ def Impl.sampleChain (amt : UInt64) : LeanSVM.Verify.Chain :=
 def Audit.VaultBufWellFormed (amt : UInt64) : Prop :=
   (Impl.splBuf amt).size = 165 ∧
   Impl.portfolioZero.size = 976 ∧
+  Impl.portfolioPatched.size = 976 ∧
+  LeanSVM.Verify.byteArrayRead Impl.portfolioPatched 0 = 0x88 ∧
+  LeanSVM.Verify.byteArrayRead Impl.portfolioPatched 968 = 0xe7 ∧
+  LeanSVM.Verify.byteArrayRead Impl.portfolioPatched 969 = 0x03 ∧
+  LeanSVM.Verify.byteArrayRead Impl.portfolioPatched 500 = 0 ∧
+  LeanSVM.Verify.byteArrayReadU64 Impl.portfolioPatched 968 = 999 ∧
   (Impl.sampleChain amt).accts Impl.kVault = some (Impl.vaultAcct amt) ∧
   (Impl.sampleChain amt).slot = 42
 
@@ -832,11 +861,23 @@ def Audit.VaultBufWellFormedNV : Prop :=
 def Audit.AllPromises : Prop :=
   (∀ amt, Audit.VaultBufWellFormed amt) ∧ Audit.VaultBufWellFormedNV
 
-theorem Proofs.vault_buf_well_formed (amt : UInt64) : Audit.VaultBufWellFormed amt :=
-  ⟨LeanSVM.Svm.WitnessKit.size_patchFieldList 165 _,
-   LeanSVM.Svm.WitnessKit.size_mkZeroBytes 976,
-   LeanSVM.Svm.WitnessKit.mkChain_lookup_hit rfl,
-   rfl⟩
+theorem Proofs.vault_buf_well_formed (amt : UInt64) : Audit.VaultBufWellFormed amt := by
+  refine ⟨LeanSVM.Svm.WitnessKit.size_patchFieldList 165 _,
+    LeanSVM.Svm.WitnessKit.size_mkZeroBytes 976,
+    LeanSVM.Svm.WitnessKit.size_patchFieldList 976 _,
+    ?_, ?_, ?_, ?_, ?_,
+    LeanSVM.Svm.WitnessKit.mkChain_lookup_hit rfl, rfl⟩
+  · simp only [Impl.portfolioPatched, LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+  · simp only [Impl.portfolioPatched, LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+  · simp only [Impl.portfolioPatched, LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+  · simp only [Impl.portfolioPatched, LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+  · simp only [Impl.portfolioPatched, LeanSVM.Verify.byteArrayReadU64,
+      LeanSVM.Verify.byteArrayReadU32, LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
 
 theorem Proofs.vault_buf_well_formed_nv : Audit.VaultBufWellFormedNV := by
   refine ⟨500, rfl, ?_, ?_, ?_, rfl⟩
@@ -1138,15 +1179,6 @@ theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, fun _ => �
 
 end BadForallWrapWitProg
 
-namespace BadFalseBinderWitProg
-
-def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
-def Audit.P1NV : Prop := ∃ _ : False, 1 = 2
-def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
-theorem Proofs.audit_complete : 1 + 1 = 2 := rfl
-
-end BadFalseBinderWitProg
-
 namespace BadMissingCompleteProg
 
 def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
@@ -1158,12 +1190,32 @@ end BadMissingCompleteProg
 namespace GoodNePromProg
 
 def Audit.P1 : Prop := (0 : Nat) ≠ (1 : Nat)
+def Audit.P2 : Prop := (0 = 1) → False
+def Audit.P3 : Prop := (@OfNat.ofNat Nat 0 ⟨1⟩ = 1) → (∀ x : Nat, x = x)
 def Audit.P1NV : Prop := ∃ n : Nat, n = 0 ∧ n ≠ 1
-def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+def Audit.P2NV : Prop := ∃ n : Nat, n = 1 ∧ ((0 = 1) → False)
+def Audit.P3NV : Prop := ∃ n : Nat, n = 2
+def Audit.AllPromises : Prop :=
+  Audit.P1 ∧ Audit.P2 ∧ Audit.P3 ∧ Audit.P1NV ∧ Audit.P2NV ∧ Audit.P3NV
 theorem Proofs.audit_complete : Audit.AllPromises :=
-  ⟨show (0 : Nat) ≠ (1 : Nat) from by decide, ⟨0, rfl, by decide⟩⟩
+  ⟨show (0 : Nat) ≠ (1 : Nat) from by decide,
+   (fun h => by cases h),
+   (fun _ _ => rfl),
+   ⟨0, rfl, by decide⟩,
+   ⟨1, rfl, (fun h => by cases h)⟩,
+   ⟨2, rfl⟩⟩
 
 end GoodNePromProg
+
+namespace BadLetVacPromProg
+
+def Audit.P1 : Prop := let k : Nat := 0
+  k = 1 → True
+def Audit.P1NV : Prop := ∃ n : Nat, n = 0
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨fun _ => trivial, ⟨0, rfl⟩⟩
+
+end BadLetVacPromProg
 
 /-! ### 3. End-to-End `collectAuditErrors` & Unit Assertions -/
 
@@ -1313,10 +1365,16 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
     ("Witnessed False Pre", `LeanSVM.Svm.CheckerTest.BadWitnessedFalsePreProg),
     ("Tautological Eq witness", `LeanSVMCheckerNeg.BadTautEqWitProg),
     ("Witnessed tautological Eq", `LeanSVM.Svm.CheckerTest.BadWitnessedTautEqProg),
-    ("False-binder Exists witness", `LeanSVM.Svm.CheckerTest.BadFalseBinderWitProg)
+    ("id-tautological Eq witness", `LeanSVMCheckerNeg.BadIdTautWitProg)
   ] do
     assertAuditErr lbl pfx "has trivial/non-existential body"
+  let falseBinderErrs ← collectAuditErrors `LeanSVMCheckerNeg.BadFalseBinderWitProg true
+  unless falseBinderErrs.length == 1 &&
+         hasErr falseBinderErrs "has trivial/non-existential body" do
+    throwError s!"Isolated False-binder witness test FAILED: {falseBinderErrs}"
   assertAuditErr "vacuous 0=1 promise" `LeanSVM.Svm.CheckerTest.BadVacEqPromProg
+    "has vacuous contradictory equality hypothesis"
+  assertAuditErr "let-bound vacuous 0=1 promise" `LeanSVM.Svm.CheckerTest.BadLetVacPromProg
     "has vacuous contradictory equality hypothesis"
   let vacEqErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadVacEqTruePromProg true
   let vacCount := vacEqErrs.filter (fun e => hasSubstr e "has vacuous contradictory equality hypothesis")
@@ -1394,9 +1452,24 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
          isAllowedImport p "Audit" `LeanSVM.Verify.World &&
          isAllowedImport p "Audit" `LeanSVM.Verify.TypedStruct &&
          isAllowedImport p "Audit" `LeanSVM.Verify.ConstructiveChainAuto &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.Layout &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.Specs &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.HandlerScaffolding &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.TypedAccounts &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.TypedArray &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.TypedArrayExt &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.TypedTrail &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.AccountRegion &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.ChainExt &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.CommitLift &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.DoStep &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.MessageLayer &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.QueryUpdate &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.QueryCpiUpdate &&
          isAllowedImport p "Audit" `LeanSVM.Svm.WitnessKit &&
          !isAllowedImport p "Audit" `LeanSVM.Verify.QueryByte &&
          !isAllowedImport p "Audit" `LeanSVM.Verify.SymExec &&
+         !isAllowedImport p "Audit" `LeanSVM.CPI &&
          !isAllowedImport p "Audit" `DemoProg.Proofs.Evil [`DemoProg.Proofs.Evil] &&
          !isAllowedImport p "Audit" `OtherProg.Proofs.Evil [`OtherProg.Proofs.Evil] &&
          !isAllowedImport p "Audit" `LeanSVM.Svm.Checker [`LeanSVM.Svm.Checker] &&

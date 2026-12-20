@@ -205,8 +205,9 @@ private theorem getElem_foldl_patchList {xs : List UInt8} {fields : List (Nat ×
       exact hi
     rw [ih hi', getElem_patchList hi]
 
-/-- O(|fields|) byte readback from `patchFieldList size fields` that never unfolds
-    `List.replicate size 0` in the Lean kernel (works identically for 165B SPL and 976B Portfolio). -/
+/-- Byte readback from `patchFieldList size fields` that never unfolds `List.replicate size 0`
+    in the Lean kernel (works identically for 165B SPL and 976B Portfolio). Each lookup is
+    `O(|fields|)` for fixed-width fields (1..32B), using linked-list indexing inside each field. -/
 @[simp] theorem byteArrayRead_patchFieldList (size : Nat) (fields : List (Nat × List UInt8)) (i : Nat) :
     byteArrayRead (patchFieldList size fields) i =
       if i < size then

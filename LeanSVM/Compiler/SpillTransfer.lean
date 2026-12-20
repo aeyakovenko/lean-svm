@@ -8231,7 +8231,7 @@ theorem spillEnv_refineNonDupOne_sound_walk {ws : SpillWalkSpec} {sp frameLo : I
         | true => exact ⟨hSp, hMem, ⟨hAff, hSlots, hBoxes⟩, k, hK, hk, hRegs⟩
         | false =>
           refine ⟨hSp, hMem, ⟨hAff, hSlots, hBoxes⟩, k, hK, hk, fun r' => ?_⟩
-          dsimp only [SpillEnv.refineAcc0NonDup, SpillEnv.setValOnly, SpillEnv.get, SpillEnv.getList]
+          dsimp only [SpillEnv.setValOnly, SpillEnv.get, SpillEnv.getList]
           split
           · rename_i hRR
             have hEqR : r = r' := beq_iff_eq.mp hRR
@@ -8257,7 +8257,7 @@ theorem spillEnv_refineNonDupOne_sound_walk {ws : SpillWalkSpec} {sp frameLo : I
         spillEnv_upgradeFixedNonDupEnv_sound_walk
           ⟨hSp, hMem, ⟨hAff, hSlots, hBoxes⟩, k, hK, hk, hRegs⟩ h0Nd
       refine ⟨hSp1, hMem1, hExtra1, k1, hK1, hk1, fun r' => ?_⟩
-      dsimp only [SpillEnv.refineAcc0NonDup, SpillEnv.setValOnly, SpillEnv.get, SpillEnv.getList]
+      dsimp only [SpillEnv.setValOnly, SpillEnv.get, SpillEnv.getList]
       split
       · rename_i hRR
         have hEqR : r = r' := beq_iff_eq.mp hRR

@@ -49,9 +49,23 @@ private def svmDeclSurfaceMods : List Name :=
   [ `LeanSVM.Svm.WitnessKit,
     `LeanSVM.RecordAction,
     `LeanSVM.Verify.Memory,
+    `LeanSVM.Verify.Layout,
+    `LeanSVM.Verify.Specs,
+    `LeanSVM.Verify.HandlerScaffolding,
+    `LeanSVM.Verify.TypedAccounts,
+    `LeanSVM.Verify.TypedArray,
+    `LeanSVM.Verify.TypedArrayExt,
+    `LeanSVM.Verify.TypedTrail,
+    `LeanSVM.Verify.AccountRegion,
+    `LeanSVM.Verify.ChainExt,
+    `LeanSVM.Verify.CommitLift,
+    `LeanSVM.Verify.DoStep,
+    `LeanSVM.Verify.MessageLayer,
     `LeanSVM.Verify.VerifiedHandler,
     `LeanSVM.Verify.VerifiedCpiHandler,
     `LeanSVM.Verify.Query,
+    `LeanSVM.Verify.QueryUpdate,
+    `LeanSVM.Verify.QueryCpiUpdate,
     `LeanSVM.Verify.HandlerContract,
     `LeanSVM.Verify.HandlerStore,
     `LeanSVM.Verify.World,
@@ -280,6 +294,16 @@ private inductive LitVal where
   | int (i : Int)
   deriving BEq
 
+private def isCanonicalOfNatInst (ty inst : Expr) : Bool :=
+  let inst := inst.consumeMData
+  if ty.isConstOf ``Nat then inst.isAppOfArity ``instOfNatNat 1
+  else if ty.isConstOf ``Int then inst.isAppOfArity ``instOfNat 1
+  else if ty.isConstOf ``UInt8 then inst.isAppOfArity ``UInt8.instOfNat 1
+  else if ty.isConstOf ``UInt16 then inst.isAppOfArity ``UInt16.instOfNat 1
+  else if ty.isConstOf ``UInt32 then inst.isAppOfArity ``UInt32.instOfNat 1
+  else if ty.isConstOf ``UInt64 then inst.isAppOfArity ``UInt64.instOfNat 1
+  else false
+
 private partial def decodeNatLit (e : Expr) : Option Nat :=
   let e := e.consumeMData
   match e with
@@ -290,7 +314,10 @@ private partial def decodeNatLit (e : Expr) : Option Nat :=
       (decodeNatLit e.appArg!).map (· + 1)
     else if e.isAppOfArity ``OfNat.ofNat 3 then
       let ty := e.appFn!.appFn!.appArg!.consumeMData
-      if ty.isConstOf ``Nat then decodeNatLit e.appFn!.appArg! else none
+      let inst := e.appArg!
+      if ty.isConstOf ``Nat && isCanonicalOfNatInst ty inst then
+        decodeNatLit e.appFn!.appArg!
+      else none
     else none
 
 private def uintMod? (ty : Expr) : Option Nat :=
@@ -321,7 +348,10 @@ private partial def decodeLitVal (e : Expr) : Option LitVal :=
     else if e.isAppOfArity ``OfNat.ofNat 3 then
       let ty := e.appFn!.appFn!.appArg!.consumeMData
       let raw := e.appFn!.appArg!
-      if ty.isConstOf ``Nat || ty.isConstOf ``Int then
+      let inst := e.appArg!
+      if !isCanonicalOfNatInst ty inst then
+        none
+      else if ty.isConstOf ``Nat || ty.isConstOf ``Int then
         (decodeNatLit raw).map fun n => .int (Int.ofNat n)
       else if let some m := uintMod? ty then
         (decodeNatLit raw).map fun n => .int (Int.ofNat (n % m))
@@ -332,7 +362,8 @@ private partial def decodeLitVal (e : Expr) : Option LitVal :=
       (decodeNatLit e.appArg!).map fun n => .int (Int.negSucc n)
     else if e.isAppOfArity ``Neg.neg 3 then
       let ty := e.appFn!.appFn!.appArg!.consumeMData
-      if ty.isConstOf ``Int then
+      let inst := e.appFn!.appArg!.consumeMData
+      if ty.isConstOf ``Int && inst.isConstOf ``Int.instNegInt then
         match decodeLitVal e.appArg! with
         | some (.int k) => some (.int (-k))
         | _ => none
@@ -344,13 +375,51 @@ private partial def decodeLitVal (e : Expr) : Option LitVal :=
       | none => none
     else none
 
+private def normSimpleExpr (e : Expr) (fuel : Nat := 16) : Expr :=
+  match fuel with
+  | 0 => e
+  | fuel + 1 =>
+    let e := e.consumeMData
+    match e with
+    | .letE _ _ val body _ =>
+      normSimpleExpr (body.instantiate1 val) fuel
+    | _ =>
+      let e' := e.headBeta.consumeMData
+      if e' != e then
+        normSimpleExpr e' fuel
+      else if e.isAppOfArity ``id 2 then
+        normSimpleExpr e.appArg! fuel
+      else if e.isAppOfArity ``Nat.add 2 then
+        let a := normSimpleExpr e.appFn!.appArg! fuel
+        let b := normSimpleExpr e.appArg! fuel
+        if decodeNatLit a == some 0 then b
+        else if decodeNatLit b == some 0 then a
+        else mkApp2 e.appFn!.appFn! a b
+      else if e.isAppOfArity ``HAdd.hAdd 6 then
+        let args := e.getAppArgs
+        let ty1 := args[0]!.consumeMData
+        let ty2 := args[1]!.consumeMData
+        let ty3 := args[2]!.consumeMData
+        let inst := args[3]!.consumeMData
+        if ty1.isConstOf ``Nat && ty2.isConstOf ``Nat && ty3.isConstOf ``Nat &&
+           inst.isAppOfArity ``instHAdd 2 && inst.appArg!.consumeMData.isConstOf ``instAddNat then
+          let a := normSimpleExpr args[4]! fuel
+          let b := normSimpleExpr args[5]! fuel
+          if decodeNatLit a == some 0 then b
+          else if decodeNatLit b == some 0 then a
+          else e
+        else e
+      else e
+
 private def isContradictoryLitEq (eqE : Expr) : Bool :=
-  match decodeLitVal eqE.appFn!.appArg!, decodeLitVal eqE.appArg! with
+  let a := normSimpleExpr eqE.appFn!.appArg!
+  let b := normSimpleExpr eqE.appArg!
+  match decodeLitVal a, decodeLitVal b with
   | some va, some vb => va != vb
   | _, _ => false
 
 private def vacuousHypKind? (dom : Expr) : MetaM (Option String) := do
-  let d := dom.consumeMData
+  let d := (normSimpleExpr dom).consumeMData
   if d.isConstOf ``False then
     return some "False"
   if d.isAppOfArity ``Eq 3 then
@@ -362,30 +431,34 @@ private def vacuousHypKind? (dom : Expr) : MetaM (Option String) := do
     return if isContradictoryLitEq d' then some "contradictory equality" else none
   return none
 
+/-- Detect vacuous antecedents (`False → ...`, `(0 = 1) → ...`, `true = false → ...`) along the
+    outermost `∀` telescope of a promise conjunct, unfolding promise `def` heads (never `Not`/`Ne`
+    and never treating `dom → False` ≡ `¬ dom` as vacuous unless `dom` itself is `False`). -/
 private partial def vacuousAntecedentKind? (e : Expr) (fuel : Nat := 16) : MetaM (Option String) := do
   let e := e.consumeMData
   if e.isAppOfArity ``Not 1 || e.isAppOfArity ``Ne 3 then
     return none
   match e with
   | .forallE n dom body bi =>
-    if let some kind ← vacuousHypKind? dom then
-      return some kind
+    if !body.consumeMData.isConstOf ``False then
+      if let some kind ← vacuousHypKind? dom then
+        return some kind
+    else if (← vacuousHypKind? dom) == some "False" then
+      return some "False"
     withLocalDecl n bi dom fun x =>
       vacuousAntecedentKind? (body.instantiate1 x) fuel
   | .letE n ty val body _ =>
-    withLetDecl n ty val fun x =>
-      vacuousAntecedentKind? (body.instantiate1 x) fuel
+    if fuel > 0 then
+      vacuousAntecedentKind? (body.instantiate1 (normSimpleExpr val fuel)) (fuel - 1)
+    else
+      withLetDecl n ty val fun x =>
+        vacuousAntecedentKind? (body.instantiate1 x) fuel
   | _ =>
     if fuel == 0 then
       return none
     match ← unfoldDefinition? e with
     | some e' => vacuousAntecedentKind? e'.headBeta (fuel - 1)
     | none => return none
-
-/-- Detect vacuous antecedents (`False → ...`, `(0 = 1) → ...`, `true = false → ...`) along the
-    outermost `∀` telescope of a promise conjunct, unfolding promise `def` heads (but never `Not`/`Ne`). -/
-def hasVacuousAntecedent (e : Expr) : MetaM Bool := do
-  return (← vacuousAntecedentKind? e).isSome
 
 private def checkExistsApp (e : Expr) (k : Expr → MetaM Bool) : MetaM Bool := do
   let α := e.appFn!.appArg!
@@ -409,8 +482,8 @@ private partial def checkExistsBody (e : Expr) (inForall : Bool := false) : Meta
     return (← checkExistsBody e.appFn!.appArg! inForall) &&
       (← checkExistsBody e.appArg! inForall)
   else if e.isAppOfArity ``Eq 3 then
-    let a := e.appFn!.appArg!.consumeMData.headBeta
-    let b := e.appArg!.consumeMData.headBeta
+    let a := normSimpleExpr e.appFn!.appArg!
+    let b := normSimpleExpr e.appArg!
     return a != b
   else if let .forallE n dom body bi := e then
     let dom' ← whnf dom
@@ -560,7 +633,7 @@ def sumAuditedRanges (pfx : Name) (masks : Std.HashMap Name (Array Bool))
 private def autoDeclSuffixes : List String :=
   ["inj", "injEq", "sizeOf_spec", "ctorIdx", "ctorElim", "ctorElimType", "toCtorIdx",
    "eq_def", "below", "ibelow", "brecOn", "binductionOn", "casesOn", "recOn",
-   "ndrec", "ndrecOn", "noConfusion", "noConfusionType", "mk", "default"]
+   "ndrec", "ndrecOn", "noConfusion", "noConfusionType", "mk", "default", "splitter"]
 
 private def isUserDecl (env : Environment) (instNames : PHashMap Name Meta.InstanceEntry) (n : Name)
     (ci : ConstantInfo) : Bool :=
@@ -727,6 +800,7 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
           s!"WITNESS RULE [{pfx}]: duplicate conjunct `{h}` in {allName}"
       headSet := headSet.insert h
     let mut pairedWits : List Name := []
+    let mut witSet : Std.HashSet Name := {}
     match env.find? regName with
     | some (.defnInfo rd) =>
       unless isAuditOrigin env pfx regName allowInMemory do
@@ -741,7 +815,6 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
         if pairs.isEmpty then
           errs := errs.push s!"WITNESS RULE [{pfx}]: {regName} is empty"
         let mut seenProms : Std.HashSet Name := {}
-        let mut seenWits : Std.HashSet Name := {}
         for (p, w) in pairs do
           unless subDirOf pfx p == some "Audit" do
             errs := errs.push
@@ -761,21 +834,21 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
           if seenProms.contains p then
             errs := errs.push
               s!"WITNESS RULE [{pfx}]: duplicate promise `{p}` in {regName}"
-          if seenWits.contains w then
+          if witSet.contains w then
             errs := errs.push
               s!"WITNESS RULE [{pfx}]: witness `{w}` is shared by multiple promises in {regName}"
-          if seenProms.contains w || seenWits.contains p then
+          if seenProms.contains w || witSet.contains p then
             errs := errs.push
               s!"WITNESS RULE [{pfx}]: promise/witness overlap on `{p}` / `{w}` in {regName}"
           seenProms := seenProms.insert p
-          seenWits := seenWits.insert w
+          witSet := witSet.insert w
           pairedWits := w :: pairedWits
         for h in dedupNames allHeads do
-          unless seenWits.contains h || seenProms.contains h do
+          unless witSet.contains h || seenProms.contains h do
             errs := errs.push
               s!"WITNESS RULE [{pfx}]: conjunct `{h}` in {allName} is not covered by {regName}"
         numPromises := seenProms.size
-        numWitnesses := seenWits.size
+        numWitnesses := witSet.size
     | some _ =>
       errs := errs.push s!"WITNESS RULE [{pfx}]: {regName} must be a definition"
     | none =>
@@ -785,7 +858,6 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
         errs := errs.push s!"WITNESS RULE [{pfx}]: {allName} contains 0 promise conjuncts"
       let witPool : Std.HashSet Name := wits.foldl (fun s w => s.insert w) {}
       let mut seenProms : Std.HashSet Name := {}
-      let mut usedWits : Std.HashSet Name := {}
       for p in proms do
         if seenProms.contains p then continue
         seenProms := seenProms.insert p
@@ -795,31 +867,30 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
         let candNV := appendNameAfter p "NV"
         let candWit := appendNameAfter p "Witness"
         let matchedWit? : Option Name :=
-          if witPool.contains candNV && !usedWits.contains candNV then some candNV
-          else if witPool.contains candWit && !usedWits.contains candWit then some candWit
+          if witPool.contains candNV && !witSet.contains candNV then some candNV
+          else if witPool.contains candWit && !witSet.contains candWit then some candWit
           else none
         match matchedWit? with
         | some w =>
           unless subDirOf pfx w == some "Audit" do
             errs := errs.push
               s!"WITNESS RULE [{pfx}]: witness `{w}` in {allName} must live under {pfx}.Audit.*"
-          usedWits := usedWits.insert w
+          witSet := witSet.insert w
           pairedWits := w :: pairedWits
         | none =>
           errs := errs.push
             s!"WITNESS RULE [{pfx}]: promise `{p}` in {allName} lacks distinct `{candNV}` or `{candWit}`"
       for w in dedupNames wits do
-        unless usedWits.contains w do
+        unless witSet.contains w do
           errs := errs.push
             s!"WITNESS RULE [{pfx}]: unmatched or surplus witness `{w}` in {allName}"
       numPromises := seenProms.size
-      numWitnesses := usedWits.size
+      numWitnesses := witSet.size
     for w in dedupNames pairedWits do
       let ok ← liftTermElabM (checkWitnessBody env w)
       unless ok do
         errs := errs.push
           s!"WITNESS RULE [{pfx}]: witness {w} has trivial/non-existential body"
-    let witSet : Std.HashSet Name := pairedWits.foldl (fun s w => s.insert w) {}
     for c in allConjuncts do
       match (stripForalls c).getAppFn.consumeMData with
       | .const h _ =>
@@ -905,9 +976,9 @@ def runAudit (pfx : Name) (strict : Bool) (extraAllowed : List Name := []) : Com
   for err in rep.errors do
     report err
   unless rep.deadImpl.isEmpty do
-    logWarning s!"DEAD IMPL [{pfx}]: {rep.deadImpl}"
+    logInfo s!"DEAD IMPL [{pfx}]: {rep.deadImpl}"
   unless rep.deadProofs.isEmpty do
-    logWarning s!"DEAD PROOFS [{pfx}]: {rep.deadProofs}"
+    logInfo s!"DEAD PROOFS [{pfx}]: {rep.deadProofs}"
   logInfo rep.summary
 
 elab "#audit_check " pfx:ident : command =>
