@@ -1,4 +1,5 @@
 import LeanSVM.Svm.Spec
+import LeanSVM.Svm.WitnessKit
 import LeanSVM.Verify.Query
 import LeanSVM.Verify.VerifiedHandler
 import LeanSVM.Verify.VerifiedCpiHandler
@@ -46,5 +47,13 @@ export LeanSVM.Verify.VerifiedCpiHandler
 /-! ### Semantic Witness & Trace-Invariant Combinators -/
 
 export LeanSVM.Svm (Witnessed Witnessed.of_promise Reach.preserves_inv)
+
+/-! ### Fast Concrete Witness Builders -/
+
+export LeanSVM.Svm.WitnessKit
+  (mkZeroBytes u16ToLeBytes u32ToLeBytes u64ToLeBytes pubkeyToBytes
+   patchBytes patchU8 patchU16 patchU32 patchU64 patchPubkey patchFieldList
+   size_mkZeroBytes size_patchBytes size_patchFieldList byteArrayRead_patchFieldList
+   succeeded_of_run failed_of_run mkChain mkChain_lookup)
 
 end LeanSVM.Svm.Decl

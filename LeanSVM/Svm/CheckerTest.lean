@@ -26,6 +26,19 @@ Self-contained positive and negative end-to-end tests for `LeanSVM.Svm.{Spec,Cha
 
 set_option autoImplicit false
 
+namespace LeanSVMCheckerNeg
+
+namespace BadTautEqWitProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := ∃ n : Nat, n = n
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, ⟨0, rfl⟩⟩
+
+end BadTautEqWitProg
+
+end LeanSVMCheckerNeg
+
 namespace LeanSVM.Svm.CheckerTest
 
 open Lean Lean.Elab.Command
@@ -234,6 +247,72 @@ theorem Proofs.audit_complete : Audit.AllPromises :=
   ⟨Proofs.spl_foreign_protected, Proofs.spl_foreign_protected_nv⟩
 
 end GoodSplCpiProg
+
+namespace GoodWitnessKitProg
+
+def Impl.kMint : LeanSVM.Verify.Pubkey := ⟨1, 0, 0, 0⟩
+def Impl.kOwner : LeanSVM.Verify.Pubkey := ⟨2, 0, 0, 0⟩
+def Impl.kVault : LeanSVM.Verify.Pubkey := ⟨3, 0, 0, 0⟩
+
+def Impl.splBuf (amt : UInt64) : ByteArray :=
+  LeanSVM.Svm.Decl.patchFieldList 165
+    [(0, LeanSVM.Svm.Decl.pubkeyToBytes Impl.kMint),
+     (32, LeanSVM.Svm.Decl.pubkeyToBytes Impl.kOwner),
+     (64, LeanSVM.Svm.Decl.u64ToLeBytes amt),
+     (108, [1])]
+
+def Impl.portfolioZero : ByteArray :=
+  LeanSVM.Svm.Decl.mkZeroBytes 976
+
+def Impl.vaultAcct (amt : UInt64) : LeanSVM.Verify.ChainAcct :=
+  ⟨Impl.kVault, LeanSVM.Verify.splTokenProgId, 2039280, Impl.splBuf amt, false⟩
+
+def Impl.sampleChain (amt : UInt64) : LeanSVM.Verify.Chain :=
+  LeanSVM.Svm.Decl.mkChain [(Impl.kVault, Impl.vaultAcct amt)] 42
+
+def Audit.VaultBufWellFormed (amt : UInt64) : Prop :=
+  (Impl.splBuf amt).size = 165 ∧
+  Impl.portfolioZero.size = 976 ∧
+  (Impl.sampleChain amt).accts Impl.kVault = some (Impl.vaultAcct amt) ∧
+  (Impl.sampleChain amt).slot = 42
+
+def Audit.VaultBufWellFormedNV : Prop :=
+  ∃ amt : UInt64,
+    amt = 500 ∧
+    (Impl.splBuf amt).size = 165 ∧
+    (Impl.vaultAcct amt).splAmount = 500 ∧
+    (Impl.vaultAcct amt).splState = 1 ∧
+    (Impl.sampleChain amt).accts Impl.kVault = some (Impl.vaultAcct amt)
+
+def Audit.AllPromises : Prop :=
+  (∀ amt, Audit.VaultBufWellFormed amt) ∧ Audit.VaultBufWellFormedNV
+
+theorem Proofs.vault_buf_well_formed (amt : UInt64) : Audit.VaultBufWellFormed amt :=
+  ⟨LeanSVM.Svm.WitnessKit.size_patchFieldList 165 _,
+   LeanSVM.Svm.WitnessKit.size_mkZeroBytes 976,
+   LeanSVM.Svm.WitnessKit.mkChain_lookup_hit rfl,
+   rfl⟩
+
+theorem Proofs.vault_buf_well_formed_nv : Audit.VaultBufWellFormedNV := by
+  refine ⟨500, rfl, ?_, ?_, ?_, rfl⟩
+  · exact LeanSVM.Svm.WitnessKit.size_patchFieldList 165 _
+  · simp only [Impl.vaultAcct, Impl.splBuf, LeanSVM.Verify.ChainAcct.splAmount,
+      LeanSVM.Verify.byteArrayReadU64, LeanSVM.Verify.byteArrayReadU32,
+      LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+  · simp only [Impl.vaultAcct, Impl.splBuf, LeanSVM.Verify.ChainAcct.splState,
+      LeanSVM.Svm.WitnessKit.byteArrayRead_patchFieldList]
+    decide
+
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨Proofs.vault_buf_well_formed, Proofs.vault_buf_well_formed_nv⟩
+
+end GoodWitnessKitProg
+
+private theorem witnessKit_step_helpers_ok :
+    LeanSVM.Verify.HandlerContract.Contract.succeeded (.ok () LeanSVM.SvmState.empty) = true ∧
+    LeanSVM.Verify.HandlerContract.Contract.succeeded (.err 1 LeanSVM.SvmState.empty) = false :=
+  ⟨LeanSVM.Svm.Decl.succeeded_of_run rfl, LeanSVM.Svm.Decl.failed_of_run rfl⟩
 
 namespace GoodProgImplProg
 
@@ -471,6 +550,76 @@ theorem Proofs.audit_complete : 1 + 1 = 2 := rfl
 
 end BadWitnessedFalsePreProg
 
+namespace BadWitnessedTautEqProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := Witnessed (fun x : Nat => x = x) (fun x => x = 1) (fun x => x = 1)
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, ⟨1, rfl, rfl, rfl⟩⟩
+
+end BadWitnessedTautEqProg
+
+namespace BadVacEqPromProg
+
+def Audit.P1 : Prop := (0 = 1) → (∀ x : Nat, x = x + 1)
+def Audit.P1NV : Prop := ∃ n : Nat, n = 0
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨(fun h => by cases h), ⟨0, rfl⟩⟩
+
+end BadVacEqPromProg
+
+namespace BadVacEqTruePromProg
+
+def Audit.P1 : Prop := (0 = 1) → True
+def Audit.P2 : Prop := (true = false) → (∀ x : Nat, x = x + 1)
+def Audit.P3 : Prop := ((0 : UInt64) = (1 : UInt64)) → (∀ x : Nat, x = x + 1)
+def Audit.P1NV : Prop := ∃ n : Nat, n = 0
+def Audit.P2NV : Prop := ∃ n : Nat, n = 1
+def Audit.P3NV : Prop := ∃ n : Nat, n = 2
+def Audit.AllPromises : Prop :=
+  Audit.P1 ∧ Audit.P2 ∧ Audit.P3 ∧ Audit.P1NV ∧ Audit.P2NV ∧ Audit.P3NV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨fun _ => trivial, (fun h => by cases h), (fun h => by cases h),
+   ⟨0, rfl⟩, ⟨1, rfl⟩, ⟨2, rfl⟩⟩
+
+end BadVacEqTruePromProg
+
+namespace BadForallWrapWitProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := ∃ n : Nat, n + 1 = 2
+def Audit.AllPromises : Prop := Audit.P1 ∧ (∀ _ : Nat, Audit.P1NV)
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, fun _ => ⟨1, rfl⟩⟩
+
+end BadForallWrapWitProg
+
+namespace BadFalseBinderWitProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := ∃ _ : False, 1 = 2
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : 1 + 1 = 2 := rfl
+
+end BadFalseBinderWitProg
+
+namespace BadMissingCompleteProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := ∃ n : Nat, n + 1 = 2
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+
+end BadMissingCompleteProg
+
+namespace GoodNePromProg
+
+def Audit.P1 : Prop := (0 : Nat) ≠ (1 : Nat)
+def Audit.P1NV : Prop := ∃ n : Nat, n = 0 ∧ n ≠ 1
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨show (0 : Nat) ≠ (1 : Nat) from by decide, ⟨0, rfl, by decide⟩⟩
+
+end GoodNePromProg
+
 /-! ### 3. End-to-End `collectAuditErrors` & Unit Assertions -/
 
 private def hasSubstr (haystack needle : String) : Bool :=
@@ -616,9 +765,58 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
     ("Exists-True witness", `LeanSVM.Svm.CheckerTest.BadExTrueWitProg),
     ("Witnessed True Pre", `LeanSVM.Svm.CheckerTest.BadWitnessedTruePreProg),
     ("Witnessed True Extra", `LeanSVM.Svm.CheckerTest.BadWitnessedTrueExtraProg),
-    ("Witnessed False Pre", `LeanSVM.Svm.CheckerTest.BadWitnessedFalsePreProg)
+    ("Witnessed False Pre", `LeanSVM.Svm.CheckerTest.BadWitnessedFalsePreProg),
+    ("Tautological Eq witness", `LeanSVMCheckerNeg.BadTautEqWitProg),
+    ("Witnessed tautological Eq", `LeanSVM.Svm.CheckerTest.BadWitnessedTautEqProg),
+    ("False-binder Exists witness", `LeanSVM.Svm.CheckerTest.BadFalseBinderWitProg)
   ] do
     assertAuditErr lbl pfx "has trivial/non-existential body"
+  assertAuditErr "vacuous 0=1 promise" `LeanSVM.Svm.CheckerTest.BadVacEqPromProg
+    "has vacuous contradictory equality hypothesis"
+  let vacEqErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadVacEqTruePromProg true
+  let vacCount := vacEqErrs.filter (fun e => hasSubstr e "has vacuous contradictory equality hypothesis")
+  unless vacCount.length == 3 do
+    throwError s!"Negative vacuous 0=1/true=false/UInt64 promises FAILED: {vacEqErrs}"
+  assertAuditErr "forall-wrapped witness" `LeanSVM.Svm.CheckerTest.BadForallWrapWitProg
+    "cannot be wrapped in ∀/→"
+  let missCompErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadMissingCompleteProg true
+  unless hasErr missCompErrs "AXIOM RULE" && hasErr missCompErrs "missing" do
+    throwError s!"Negative missing audit_complete test FAILED: {missCompErrs}"
+  -- Rule 3 negative test: custom non-standard axiom in isolated temporary environment
+  withoutModifyingEnv do
+    let axPfx := `TempAxiomProg
+    let p1N := axPfx ++ `Audit ++ `P1
+    let p1NvN := axPfx ++ `Audit ++ `P1NV
+    let allN := axPfx ++ `Audit ++ `AllPromises
+    let badAxN := axPfx ++ `Proofs ++ `myEvilAxiom
+    let compN := axPfx ++ `Proofs ++ `audit_complete
+    let propSort := mkSort Level.zero
+    let natTy := mkConst ``Nat
+    let p1Val := mkForall `n .default natTy
+      (mkApp3 (mkConst ``Eq [Level.succ Level.zero]) natTy (mkBVar 0) (mkBVar 0))
+    let p1NvVal := mkApp2 (mkConst ``Exists [Level.succ Level.zero]) natTy
+      (mkLambda `n .default natTy
+        (mkApp3 (mkConst ``Eq [Level.succ Level.zero]) natTy (mkBVar 0) (mkNatLit 0)))
+    let allVal := mkApp2 (mkConst ``And) (mkConst p1N) (mkConst p1NvN)
+    liftCoreM (addDecl (.defnDecl (DefinitionVal.mk { name := p1N, levelParams := [], type := propSort }
+      p1Val .abbrev .safe [p1N])))
+    liftCoreM (addDecl (.defnDecl (DefinitionVal.mk { name := p1NvN, levelParams := [], type := propSort }
+      p1NvVal .abbrev .safe [p1NvN])))
+    liftCoreM (addDecl (.defnDecl (DefinitionVal.mk { name := allN, levelParams := [], type := propSort }
+      allVal .abbrev .safe [allN])))
+    liftCoreM (addDecl (.axiomDecl
+      (AxiomVal.mk { name := badAxN, levelParams := [], type := mkConst allN } false)))
+    liftCoreM (addDecl (.thmDecl (TheoremVal.mk { name := compN, levelParams := [], type := mkConst allN }
+      (mkConst badAxN) [compN])))
+    let axErrs ← collectAuditErrors axPfx true
+    unless hasErr axErrs "AXIOM RULE" &&
+           hasErr axErrs "uses forbidden axioms" &&
+           hasErr axErrs "myEvilAxiom" do
+      throwError s!"Negative custom-axiom Rule 3 test FAILED: {axErrs}"
+  -- Positive non-vacuous disequality promise (`0 ≠ 1` must NOT be falsely rejected)
+  let repNe ← collectAuditReport `LeanSVM.Svm.CheckerTest.GoodNePromProg true
+  unless repNe.errors.isEmpty do
+    throwError s!"Positive GoodNePromProg FAILED: {repNe.errors}"
   assertAuditErr "structural duplicate conjunct" `LeanSVM.Svm.CheckerTest.BadDupStructProg
     "duplicate conjunct"
   let wrapFalseErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadWrapFalseProg true
@@ -651,6 +849,8 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
          isAllowedImport p "Audit" `LeanSVM.Verify.World &&
          isAllowedImport p "Audit" `LeanSVM.Verify.TypedStruct &&
          isAllowedImport p "Audit" `LeanSVM.Verify.ConstructiveChainAuto &&
+         isAllowedImport p "Audit" `LeanSVM.Svm.WitnessKit &&
+         !isAllowedImport p "Audit" `LeanSVM.Verify.QueryByte &&
          !isAllowedImport p "Audit" `LeanSVM.Verify.SymExec &&
          !isAllowedImport p "Audit" `DemoProg.Proofs.Evil [`DemoProg.Proofs.Evil] &&
          !isAllowedImport p "Audit" `OtherProg.Proofs.Evil [`OtherProg.Proofs.Evil] &&
@@ -684,6 +884,20 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
   unless repSpl.errors.isEmpty && repSpl.deadImpl.isEmpty && repSpl.deadProofs.isEmpty &&
          repSpl.svmAudLoc > 0 && repSpl.numPromises == 1 && repSpl.numWitnesses == 1 do
     throwError s!"Positive GoodSplCpiProg FAILED: {repSpl.errors} / {repSpl.summary}"
+  -- (v) Positive `WitnessKit` (`mkZeroBytes`, `patchFieldList`, `mkChain`, `succeeded_of_run`)
+  let repWk ← collectAuditReport `LeanSVM.Svm.CheckerTest.GoodWitnessKitProg true
+  unless repWk.errors.isEmpty && repWk.deadImpl.isEmpty && repWk.deadProofs.isEmpty &&
+         repWk.svmAudLoc > 0 && repWk.numPromises == 1 && repWk.numWitnesses == 1 do
+    throwError s!"Positive GoodWitnessKitProg FAILED: {repWk.errors} / {repWk.summary}"
+  let patched16 := LeanSVM.Svm.Decl.patchU16 (LeanSVM.Svm.Decl.mkZeroBytes 16) 2 0x1234
+  let patched32 := LeanSVM.Svm.Decl.patchU32 patched16 4 0xdeadbeef
+  let patched8 := LeanSVM.Svm.Decl.patchU8 patched32 0 0x7f
+  unless patched8.size == 16 &&
+         LeanSVM.Verify.byteArrayRead patched8 0 == 0x7f &&
+         LeanSVM.Verify.byteArrayRead patched8 2 == 0x34 &&
+         LeanSVM.Verify.byteArrayRead patched8 3 == 0x12 &&
+         LeanSVM.Verify.byteArrayReadU32 patched8 4 == 0xdeadbeef do
+    throwError "WitnessKit patchU8/patchU16/patchU32 unit check FAILED"
 
 /-! ### 4. Axiom and Statement-Hygiene Audit of `LeanSVM.Svm.` -/
 

@@ -76,6 +76,7 @@ import LeanSVM.SBPF.RequisiteVerifier
 import LeanSVM.SBPF.SyscallCost
 import LeanSVM.SBPF.V3Machine
 import LeanSVM.Svm.Spec
+import LeanSVM.Svm.WitnessKit
 import LeanSVM.Svm.Decl
 import LeanSVM.Svm.Chain
 import LeanSVM.Svm.Checker
