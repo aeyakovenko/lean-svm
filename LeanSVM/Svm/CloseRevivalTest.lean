@@ -1,6 +1,6 @@
 /-
   LeanSVM.Svm.CloseRevivalTest — Agave same-tx 0-lamport account revival witnesses (#131):
-  (1) `close_midTx_keeps_zero_lamport_account`, (2) `close_then_transfer_revives_account`,
+  (1) `close_midTx_keeps_zero_lamport_account`, (2) `close_then_transfer_revives_account` (rent-valid!),
   (3) `close_single_ix_reaped_at_tx_end`, (4) `tombstone_blocks_sameTx_reaccept`.
   Pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
 -/
@@ -73,95 +73,137 @@ private theorem upd2_swap {a b a' b' : ChainAcct} (h1 : a'.key = a.key) (h2 : b'
     simp [hNe]
   · by_cases ha : k = a.key
     all_goals simp [hb, ha, hNe.symm]
-def initReceiptAcct : ChainAcct := ⟨receiptKey, closePid, 2000, initReceiptData, false⟩
-def initAliceAcct : ChainAcct := ⟨aliceKey, systemProgId, 5000, ByteArray.empty, false⟩
+-- Rent-exempt lamports: 16B min = 1,002,240, 0B min = 890,880.
+def initReceiptAcct : ChainAcct := ⟨receiptKey, closePid, 1500000, initReceiptData, false⟩
+def initAliceAcct : ChainAcct := ⟨aliceKey, systemProgId, 5000000, ByteArray.empty, false⟩
 def initChain : Chain := mkTwoChain initReceiptAcct initAliceAcct
 def midReceiptAcct : ChainAcct := ⟨receiptKey, closePid, 0, closedReceiptData, false⟩
-def midAliceAcct : ChainAcct := ⟨aliceKey, systemProgId, 7000, ByteArray.empty, false⟩
+def midAliceAcct : ChainAcct := ⟨aliceKey, systemProgId, 6500000, ByteArray.empty, false⟩
 def midChain : Chain := mkTwoChain midReceiptAcct midAliceAcct
-def revivedReceiptAcct : ChainAcct := ⟨receiptKey, closePid, 1000, closedReceiptData, false⟩
-def revivedAliceAcct : ChainAcct := ⟨aliceKey, systemProgId, 6000, ByteArray.empty, false⟩
+def revivedReceiptAcct : ChainAcct := ⟨receiptKey, closePid, 1100000, closedReceiptData, false⟩
+def revivedAliceAcct : ChainAcct := ⟨aliceKey, systemProgId, 5400000, ByteArray.empty, false⟩
 def revivedChain : Chain := mkTwoChain revivedReceiptAcct revivedAliceAcct
 def closeMetas : List TxAccMeta := [{ key := receiptKey, isWritable := true }, { key := aliceKey, isWritable := true }]
-def sysTransferExtExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain :=
-  fun pid c _ _ _ =>
-    if pid == Pubkey.zero then
-      match c.accts aliceKey, c.accts receiptKey with
-      | some aSrc, some aDst =>
-        if aSrc.owner == Pubkey.zero && decide (1000 ≤ aSrc.lamports.toNat) &&
-           decide (aDst.lamports.toNat + 1000 < 2 ^ 64) then
-          let aSrc' : ChainAcct := { aSrc with key := aliceKey, lamports := aSrc.lamports - 1000 }
-          let aDst' : ChainAcct := { aDst with key := receiptKey, lamports := aDst.lamports + 1000 }
-          some { c with
-            accts := fun k => if k == aSrc'.key then some aSrc' else if k == aDst'.key then some aDst' else c.accts k
-            keysConsistent := keysConsistent_upd2 aSrc' aDst' c.keysConsistent }
+/-- Standard 12-byte LE System Program `Transfer` wire payload (`[2, 0, 0, 0] ++ u64ToLeBytes amt`). -/
+def systemTransferIxData (amt : UInt64) : ByteArray :=
+  ByteArray.mk #[2, 0, 0, 0,
+    (amt &&& 0xFF).toUInt8, ((amt >>> 8) &&& 0xFF).toUInt8,
+    ((amt >>> 16) &&& 0xFF).toUInt8, ((amt >>> 24) &&& 0xFF).toUInt8,
+    ((amt >>> 32) &&& 0xFF).toUInt8, ((amt >>> 40) &&& 0xFF).toUInt8,
+    ((amt >>> 48) &&& 0xFF).toUInt8, ((amt >>> 56) &&& 0xFF).toUInt8]
+/-- Generic System Program `Transfer` semantics matching `LeanSVM/Runtime.lean:1233-1255`: checks
+    `pid = systemProgId`, 12-byte LE payload with opcode `2`, `metas = mSrc :: mDst :: _`,
+    `mSrc` signer + writable + system-owned + 0-byte data, `mDst` writable, balance/overflow bounds. -/
+def systemTransferExtExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain :=
+  fun pid c metas signers ixData =>
+    if pid == systemProgId && decide (12 ≤ ixData.size) && (byteArrayReadU32 ixData 0 == 2) then
+      match metas with
+      | mSrc :: mDst :: _ =>
+        let aSrc := c.acctOrEmpty mSrc.key
+        let aDst := c.acctOrEmpty mDst.key
+        let amt := byteArrayReadU64 ixData 4
+        if signers.contains mSrc.key && metaIsWritable metas mSrc.key && metaIsWritable metas mDst.key &&
+           (aSrc.data.size == 0) && (aSrc.owner == systemProgId) &&
+           !(aSrc.lamports < amt) && !(aDst.lamports + amt < aDst.lamports) then
+          if mSrc.key == mDst.key then some c
+          else
+            let aSrc' : ChainAcct := { aSrc with key := mSrc.key, lamports := aSrc.lamports - amt }
+            let aDst' : ChainAcct := { aDst with key := mDst.key, lamports := aDst.lamports + amt }
+            some { c with
+              accts := fun k => if k == aSrc'.key then some aSrc' else if k == aDst'.key then some aDst' else c.accts k
+              keysConsistent := keysConsistent_upd2 aSrc' aDst' c.keysConsistent }
         else none
-      | _, _ => none
+      | _ => none
     else none
 private theorem not_fresh_same {targetProg : Pubkey} {old : Option ChainAcct} {a : ChainAcct}
     (hOld : old = some a) (hOwn : a.owner = targetProg)
     (hWas : old = none ∨ ∃ x, old = some x ∧ x.owner ≠ targetProg) : False :=
   hWas.elim (fun hN => by cases hOld.symm.trans hN)
     (fun ⟨_, hS, hNe⟩ => (Option.some.inj (hOld.symm.trans hS) ▸ hNe) hOwn)
-theorem sysTransferExtExec_sound {extPid : Pubkey} {c1 c2 : Chain} {metas : List TxAccMeta}
+private theorem u64_no_wrap {a b : UInt64} (h : !(decide (a + b < a)) = true) : a.toNat + b.toNat < 2 ^ 64 := by
+  have hGe : a.toNat ≤ (a + b).toNat := Nat.le_of_not_lt fun hLt => by
+    have hT : decide (a + b < a) = true := decide_eq_true (UInt64.lt_iff_toNat_lt.mpr hLt)
+    simp [hT] at h
+  rw [UInt64.toNat_add] at hGe
+  have ha : a.toNat < 2 ^ 64 := a.toBitVec.isLt
+  have hb : b.toNat < 2 ^ 64 := b.toBitVec.isLt
+  omega
+theorem systemTransferExtExec_sound {extPid : Pubkey} {c1 c2 : Chain} {metas : List TxAccMeta}
     {signers : List Pubkey} {ixData : ByteArray}
-    (hRun : sysTransferExtExec extPid c1 metas signers ixData = some c2) :
+    (hRun : systemTransferExtExec extPid c1 metas signers ixData = some c2) :
     AgaveExternalIxStep extPid testOffCurve testOffCurve (fun k => k = aliceKey) c1 c2 := by
-  unfold sysTransferExtExec at hRun
-  by_cases hZero : extPid = Pubkey.zero
-  · subst hZero
-    simp only [beq_self_eq_true, ↓reduceIte] at hRun
-    cases hSrc : c1.accts aliceKey with
-    | none => simp [hSrc] at hRun
-    | some aSrc =>
-      cases hDst : c1.accts receiptKey with
-      | none => simp [hSrc, hDst] at hRun
-      | some aDst =>
-        rw [hSrc, hDst] at hRun
-        by_cases hCond : (aSrc.owner == Pubkey.zero && decide (1000 ≤ aSrc.lamports.toNat) &&
-            decide (aDst.lamports.toNat + 1000 < 2 ^ 64)) = true
-        · simp only [hCond, ↓reduceIte, Option.some.injEq] at hRun
-          subst hRun
-          simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hCond
-          obtain ⟨⟨hSrcOwn, _⟩, hDstOv⟩ := hCond
-          refine ⟨Nat.le_refl _, fun k a hGet hOwnNe => ?_, fun targetProg k a' hTgtNe hWas hPost hOwn' => ?_,
-            fun hEq => absurd hEq (by decide : Pubkey.zero ≠ splTokenProgId)⟩
-          · by_cases hka : k = aliceKey
-            · exact absurd hSrcOwn ((Option.some.inj ((hka ▸ hSrc).symm.trans hGet)) ▸ hOwnNe)
-            · by_cases hkr : k = receiptKey
-              · subst hkr
-                cases hDst.symm.trans hGet
-                have hOv' : aDst.lamports.toNat + (1000 : UInt64).toNat < 2 ^ 64 := hDstOv
-                refine ⟨aDst.lamports + 1000, by rw [u64_add_toNat_noWrap hOv']
-                                                 omega, ?_⟩
-                simp only [beq_false_of_ne hka, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, Option.some.injEq]
-                exact chainAcct_ext (c1.keysConsistent receiptKey aDst hDst).symm rfl rfl rfl rfl
-              · exact ⟨a.lamports, Nat.le_refl _, by simp [hka, hkr, hGet]⟩
-          · by_cases hka : k = aliceKey
-            · subst hka
-              simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hPost
-              exact absurd ((hPost ▸ hOwn').symm.trans hSrcOwn) hTgtNe
-            · by_cases hkr : k = receiptKey
-              · subst hkr
-                simp only [beq_false_of_ne hka, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true,
-                  Option.some.injEq] at hPost
+  unfold systemTransferExtExec at hRun
+  split at hRun
+  · rename_i hHdr
+    have hPid : extPid = Pubkey.zero := beq_iff_eq.mp (Bool.and_eq_true .. |>.mp (Bool.and_eq_true .. |>.mp hHdr).1).1
+    subst hPid
+    cases metas with
+    | nil => cases hRun
+    | cons mSrc rest =>
+      cases rest with
+      | nil => cases hRun
+      | cons mDst tail =>
+        dsimp only at hRun
+        split at hRun
+        · rename_i hCond
+          have hSrcOwn : (c1.acctOrEmpty mSrc.key).owner = Pubkey.zero := beq_iff_eq.mp
+            (Bool.and_eq_true .. |>.mp (Bool.and_eq_true .. |>.mp (Bool.and_eq_true .. |>.mp hCond).1).1).2
+          have hDstOv : (c1.acctOrEmpty mDst.key).lamports.toNat + (byteArrayReadU64 ixData 4).toNat < 2 ^ 64 :=
+            u64_no_wrap (Bool.and_eq_true .. |>.mp hCond).2
+          split at hRun
+          · cases hRun
+            exact ⟨Nat.le_refl _, fun _ a hG _ => ⟨a.lamports, Nat.le_refl _, hG⟩,
+              fun _ _ _ _ hW hP hO => False.elim (not_fresh_same hP hO hW),
+              fun hE => absurd hE (by decide : Pubkey.zero ≠ splTokenProgId)⟩
+          · cases hRun
+            refine ⟨Nat.le_refl _, fun k a hGet hOwnNe => ?_, fun targetProg k a' hTgtNe hWas hPost hOwn' => ?_,
+              fun hEq => absurd hEq (by decide : Pubkey.zero ≠ splTokenProgId)⟩
+            · by_cases hks : k = mSrc.key
+              · subst hks
+                have hA : c1.acctOrEmpty mSrc.key = a := by simp [Chain.acctOrEmpty, hGet]
+                exact absurd (hA ▸ hSrcOwn) hOwnNe
+              · by_cases hkd : k = mDst.key
+                · subst hkd
+                  have hA : c1.acctOrEmpty mDst.key = a := by simp [Chain.acctOrEmpty, hGet]
+                  have hGe : a.lamports.toNat ≤ (a.lamports + byteArrayReadU64 ixData 4).toNat := by
+                    rw [u64_add_toNat_noWrap (hA ▸ hDstOv)]
+                    omega
+                  refine ⟨a.lamports + byteArrayReadU64 ixData 4, hGe, ?_⟩
+                  simp only [beq_false_of_ne hks, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, Option.some.injEq]
+                  rw [hA, ← c1.keysConsistent _ a hGet]
+                · exact ⟨a.lamports, Nat.le_refl _, by simp [hks, hkd, hGet]⟩
+            · by_cases hks : k = mSrc.key
+              · subst hks
+                simp only [beq_self_eq_true, ↓reduceIte, Option.some.injEq] at hPost
                 subst hPost
-                exact False.elim (not_fresh_same hDst hOwn' hWas)
-              · simp only [beq_false_of_ne hka, beq_false_of_ne hkr, Bool.false_eq_true, ↓reduceIte] at hPost
-                exact False.elim (not_fresh_same hPost hOwn' hWas)
-        · simp [hCond] at hRun
-  · simp [hZero] at hRun
+                exact absurd (hOwn'.symm.trans hSrcOwn) hTgtNe
+              · by_cases hkd : k = mDst.key
+                · subst hkd
+                  simp only [beq_false_of_ne hks, Bool.false_eq_true, ↓reduceIte, beq_self_eq_true,
+                    Option.some.injEq] at hPost
+                  subst hPost
+                  cases hOld : c1.accts mDst.key with
+                  | none =>
+                    have hZ : (c1.acctOrEmpty mDst.key).owner = Pubkey.zero := by simp [Chain.acctOrEmpty, hOld]
+                    exact absurd (hOwn'.symm.trans hZ) hTgtNe
+                  | some a0 =>
+                    have hEq : c1.acctOrEmpty mDst.key = a0 := by simp [Chain.acctOrEmpty, hOld]
+                    exact False.elim (not_fresh_same hOld (hEq ▸ hOwn') hWas)
+                · simp only [beq_false_of_ne hks, beq_false_of_ne hkd, Bool.false_eq_true, ↓reduceIte] at hPost
+                  exact False.elim (not_fresh_same hPost hOwn' hWas)
+        · cases hRun
+  · cases hRun
 def verifySigTest : Ed25519Verifier := fun pk _ sig => pk = aliceKey ∧ sig = ByteArray.mk #[1]
 def testSigs : List ByteArray := [ByteArray.mk #[1]]
 def testMsgBytes : ByteArray := ByteArray.mk #[42]
 def ixClose : CompiledIx := { programIdIdx := 3, acctIdxs := [1, 0], data := ByteArray.empty }
-def ixTransfer : CompiledIx := { programIdIdx := 2, acctIdxs := [0, 1], data := ByteArray.empty }
+def ixTransfer : CompiledIx := { programIdIdx := 2, acctIdxs := [0, 1], data := systemTransferIxData 1100000 }
 def mkTestMsg (ixs : List CompiledIx) : SolanaMessage :=
   { numRequiredSignatures := 1, numReadonlySigned := 0, numReadonlyUnsigned := 2
     accountKeys := [aliceKey, receiptKey, Pubkey.zero, closePid], instructions := ixs }
-local notation "runIx" => execCompiledIx closePid receiptCloseEntry defaultCpiHandler sysTransferExtExec
-local notation "runIxs" => execCompiledIxs closePid receiptCloseEntry defaultCpiHandler sysTransferExtExec
-local notation "runTx" => execMultiIxTx closePid receiptCloseEntry defaultCpiHandler sysTransferExtExec
+local notation "runIx" => execCompiledIx closePid receiptCloseEntry defaultCpiHandler systemTransferExtExec
+local notation "runIxs" => execCompiledIxs closePid receiptCloseEntry defaultCpiHandler systemTransferExtExec
+local notation "runTx" => execMultiIxTx closePid receiptCloseEntry defaultCpiHandler systemTransferExtExec
 private theorem runIxs_some {msg c c1 ix rest} (h : runIx msg c ix = some c1) :
     runIxs msg c (ix :: rest) = runIxs msg c1 rest := by rw [execCompiledIxs, h]
 private theorem runIxs_none {msg c ix rest} (h : runIx msg c ix = none) :
@@ -239,13 +281,24 @@ private theorem commitIx_two_eq {c : Chain} {post : SvmState} {db : AccountDb}
   rw [hS0, hS1]
 private theorem receiptClose_exec_step (ixs : List CompiledIx) :
     runIx (mkTestMsg ixs) initChain ixClose = some midChain := by
-  have hSetup := closeSetup_of_chain initChain initReceiptData 2000 5000
+  have hSetup := closeSetup_of_chain initChain initReceiptData 1500000 5000000
     (two_fst _ _) (two_snd alice_ne_receipt) (by decide)
   let x := Query.inputs initChain closeMetas [aliceKey] ByteArray.empty closePid (prefixIndex 2 (by decide))
   have hEval : receiptClose.toCloseHandler.eval x 0 = .ok [(0, TOMBSTONE_CLOSED)] := by
     rw [VerifiedCloseHandler.eval, Query.Close.eval_ok]
-    refine ⟨by decide, by decide, (), (guardedRead_eval_ok_iff ..).mpr ⟨fun _ hp => ?_, fun _ hp => ?_, rfl⟩,
+    refine ⟨by decide, ?_, (), (guardedRead_eval_ok_iff ..).mpr ⟨fun _ hp => ?_, fun _ hp => ?_, rfl⟩,
       (), rfl, rfl⟩
+    · have hD : (x.acct receiptClose.toCloseHandler.toClose.dest).lamports = 5000000 := by
+        simp [x, Query.inputs, prefixIndex, closeMetas, initChain, mkTwoChain, initReceiptAcct, initAliceAcct,
+          Chain.acctOrEmpty, receiptClose, CloseWithTombstone.toCloseHandler, VerifiedCloseHandler.toClose,
+          alice_ne_receipt]
+      have hT : (x.acct receiptClose.toCloseHandler.toClose.target).lamports = 1500000 := by
+        simp [x, Query.inputs, prefixIndex, closeMetas, initChain, mkTwoChain, initReceiptAcct, initAliceAcct,
+          Chain.acctOrEmpty, receiptClose, CloseWithTombstone.toCloseHandler, VerifiedCloseHandler.toClose]
+      rw [hD, hT]
+      have h1 : (5000000 : UInt64).toNat = 5000000 := rfl
+      have h2 : (1500000 : UInt64).toNat = 1500000 := rfl
+      omega
     · simp only [receiptClose, CloseWithTombstone.toCloseHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
       rcases hp with rfl | rfl
       · exact ⟨(fun _ => by decide), (fun h => by cases h), (by simp [x, Query.inputs, prefixIndex, closeMetas,
@@ -272,9 +325,11 @@ private theorem receiptClose_exec_step (ixs : List CompiledIx) :
     have hApplyR : (receiptClose.toCloseHandler.model x 0).apply initChain.acctOrEmpty receiptKey = midReceiptAcct :=
       chainAcct_ext hMeta.1 hMid.1 hMid.2.1 (hMid.2.2.2.trans (by decide)) hMeta.2.2.1
     have hApplyA : (receiptClose.toCloseHandler.model x 0).apply initChain.acctOrEmpty aliceKey = midAliceAcct := by
-      unfold VerifiedCloseHandler.model Query.Close.model
+      unfold VerifiedCloseHandler.model Query.Close.model Query.Close.contract
       rw [show receiptClose.toCloseHandler.toClose.eval x 0 = .ok [(0, TOMBSTONE_CLOSED)] from hEval]
-      rfl
+      simp [Contract.apply, Contract.words, x, Query.inputs, prefixIndex, closeMetas, initChain, mkTwoChain,
+        initReceiptAcct, initAliceAcct, midAliceAcct, Chain.acctOrEmpty, receiptClose,
+        CloseWithTombstone.toCloseHandler, VerifiedCloseHandler.toClose, alice_ne_receipt]
     have hk := commitIx_two_eq hEnc k
     dsimp only [commitIx] at hk
     rw [hk, hApplyR, hApplyA]
@@ -282,20 +337,74 @@ private theorem receiptClose_exec_step (ixs : List CompiledIx) :
       rfl rfl alice_ne_receipt k)
 private theorem transfer_exec_step (ixs : List CompiledIx) :
     runIx (mkTestMsg ixs) midChain ixTransfer = some revivedChain := by
-  unfold execCompiledIx sysTransferExtExec
-  dsimp only [mkTestMsg, ixProgramId, ixTransfer, List.getD, List.getElem?_cons_zero,
-    List.getElem?_cons_succ, Option.getD]
-  rw [show (Pubkey.zero == closePid) = false by decide, ite_eq_right Bool.false_ne_true,
-    show midChain.accts aliceKey = some midAliceAcct from two_snd alice_ne_receipt,
-    show midChain.accts receiptKey = some midReceiptAcct from two_fst _ _]
-  simp only [beq_self_eq_true, show (midAliceAcct.owner == Pubkey.zero && decide (1000 ≤ midAliceAcct.lamports.toNat) &&
-      decide (midReceiptAcct.lamports.toNat + 1000 < 2 ^ 64)) = true by decide, ↓reduceIte, Option.some.injEq]
+  have hPid : ixProgramId (mkTestMsg ixs) ixTransfer = Pubkey.zero := rfl
+  have hMetas : toTxAccMetas (mkTestMsg ixs) ixTransfer =
+      [{ key := aliceKey, isWritable := true }, { key := receiptKey, isWritable := true }] := rfl
+  have hSig : msgSigners (mkTestMsg ixs) = [aliceKey] := rfl
+  have hData : ixTransfer.data = systemTransferIxData 1100000 := rfl
+  unfold execCompiledIx
+  rw [hPid, hMetas, hSig, hData]
+  dsimp only
+  rw [show (Pubkey.zero == closePid) = false by decide, ite_eq_right Bool.false_ne_true]
+  unfold systemTransferExtExec
+  have hHdr : (Pubkey.zero == systemProgId && decide (12 ≤ (systemTransferIxData 1100000).size) &&
+      (byteArrayReadU32 (systemTransferIxData 1100000) 0 == 2)) = true := by decide
+  have hAmt : byteArrayReadU64 (systemTransferIxData 1100000) 4 = 1100000 := by decide
+  have hA : midChain.acctOrEmpty aliceKey = midAliceAcct := by
+    simp [Chain.acctOrEmpty, show midChain.accts aliceKey = some midAliceAcct from two_snd alice_ne_receipt]
+  have hR : midChain.acctOrEmpty receiptKey = midReceiptAcct := by
+    simp [Chain.acctOrEmpty, show midChain.accts receiptKey = some midReceiptAcct from two_fst _ _]
+  simp only [eq_true hHdr, ↓reduceIte, hAmt, hA, hR]
+  have hBal : (!decide (midAliceAcct.lamports < 1100000)) = true := by
+    simp only [Bool.not_eq_true', decide_eq_false_iff_not, UInt64.lt_iff_toNat_lt]
+    have h1 : midAliceAcct.lamports.toNat = 6500000 := rfl
+    have h2 : (1100000 : UInt64).toNat = 1100000 := rfl
+    omega
+  have hOv : (!decide (midReceiptAcct.lamports + 1100000 < midReceiptAcct.lamports)) = true := by
+    simp only [Bool.not_eq_true', decide_eq_false_iff_not, UInt64.lt_iff_toNat_lt]
+    have h1 : (midReceiptAcct.lamports + 1100000).toNat = 1100000 := rfl
+    have h2 : midReceiptAcct.lamports.toNat = 0 := rfl
+    omega
+  have hCond : ([aliceKey].contains aliceKey &&
+      metaIsWritable [{ key := aliceKey, isWritable := true }, { key := receiptKey, isWritable := true }] aliceKey &&
+      metaIsWritable [{ key := aliceKey, isWritable := true }, { key := receiptKey, isWritable := true }] receiptKey &&
+      (midAliceAcct.data.size == 0) && (midAliceAcct.owner == systemProgId) &&
+      !decide (midAliceAcct.lamports < 1100000) &&
+      !decide (midReceiptAcct.lamports + 1100000 < midReceiptAcct.lamports)) = true := by
+    simp only [hBal, hOv, Bool.and_true]
+    decide
+  simp only [eq_true hCond, eq_false (by decide : ¬ (aliceKey == receiptKey) = true), ↓reduceIte]
   dsimp only [revivedChain, mkTwoChain]
+  refine congrArg some ?_
   congr 1
   funext k
   exact upd2_swap (a := midReceiptAcct) (b := midAliceAcct) (a' := revivedReceiptAcct) (b' := revivedAliceAcct)
     rfl rfl alice_ne_receipt k
-
+private theorem rentValid_default {pre post : ChainAcct}
+    (hB : (128 + post.data.size) * 3480 < 9007199254740992)
+    (hE : (128 + post.data.size) * 3480 * 2 ≤ post.lamports.toNat) :
+    RentStateTransitionValid initChain.rent pre post := by
+  have hMin : rentExemptMinBalance initChain.rent post.data.size ≤ post.lamports.toNat := by
+    unfold rentExemptMinBalance
+    have h3480 : (3480 : UInt64).toNat = 3480 := rfl
+    simp only [initChain, mkTwoChain, h3480]
+    have hT : ((4611686018427387904 : UInt64) == 4611686018427387904 &&
+        decide ((128 + post.data.size) * 3480 < 9007199254740992)) = true := by
+      simp only [beq_self_eq_true, Bool.true_and, decide_eq_true_eq]
+      exact hB
+    simp only [eq_true hT, ↓reduceIte]
+    exact Nat.le_trans (Nat.min_le_left _ _) hE
+  simp [RentStateTransitionValid, rentStateTransitionValid, hMin]
+private theorem revivedReceipt_rentValid :
+    RentStateTransitionValid initChain.rent initReceiptAcct revivedReceiptAcct := by
+  have hSz : revivedReceiptAcct.data.size = 16 := by decide
+  have hL : revivedReceiptAcct.lamports.toNat = 1100000 := rfl
+  exact rentValid_default (by omega) (by omega)
+private theorem revivedAlice_rentValid :
+    RentStateTransitionValid initChain.rent initAliceAcct revivedAliceAcct := by
+  have hSz : revivedAliceAcct.data.size = 0 := rfl
+  have hL : revivedAliceAcct.lamports.toNat = 5400000 := rfl
+  exact rentValid_default (by omega) (by omega)
 /-- **Witness 1 (Mid-Tx 0-Lamport Preservation)** -/
 theorem close_midTx_keeps_zero_lamport_account :
     ∃ cMid aMid, runIx (mkTestMsg [ixClose, ixTransfer]) initChain ixClose = some cMid ∧
@@ -304,14 +413,16 @@ theorem close_midTx_keeps_zero_lamport_account :
       byteArrayReadU64 aMid.data 8 = PAYLOAD_WORD ∧ cMid.accts aliceKey = some midAliceAcct :=
   ⟨midChain, midReceiptAcct, receiptClose_exec_step [ixClose, ixTransfer],
     two_fst _ _, rfl, rfl, by decide, by decide, by decide, two_snd alice_ne_receipt⟩
-/-- **Witness 2 (Same-Tx Revival `[close, transfer]`)** -/
+/-- **Witness 2 (Rent-Valid Same-Tx Revival `[close, SystemProgram::Transfer]`)** -/
 theorem close_then_transfer_revives_account :
     let msg := mkTestMsg [ixClose, ixTransfer]
     let cFinal := runTx msg initChain
     SanitizedTx verifySigTest testMsgBytes initChain msg testSigs ∧
+    RentStateTransitionValid initChain.rent initReceiptAcct revivedReceiptAcct ∧
+    RentStateTransitionValid initChain.rent initAliceAcct revivedAliceAcct ∧
     (∃ cPre, InTxTrace closePid receiptCloseEntry testOffCurve testOffCurve (fun k => k = aliceKey) initChain cPre ∧
       cFinal = reapZeroLamportAccounts cPre) ∧
-    (∃ aFinal, cFinal.accts receiptKey = some aFinal ∧ aFinal.owner = closePid ∧ aFinal.lamports = 1000 ∧
+    (∃ aFinal, cFinal.accts receiptKey = some aFinal ∧ aFinal.owner = closePid ∧ aFinal.lamports = 1100000 ∧
       aFinal.data.size = 16 ∧ byteArrayReadU64 aFinal.data 0 = TOMBSTONE_CLOSED ∧
       byteArrayReadU64 aFinal.data 8 = PAYLOAD_WORD) ∧ cFinal.accts aliceKey = some revivedAliceAcct := by
   intro msg cFinal
@@ -325,10 +436,11 @@ theorem close_then_transfer_revives_account :
     change (match runIxs msg initChain [ixClose, ixTransfer] with
       | some cf => reapZeroLamportAccounts cf | none => initChain) = _
     rw [hIxs]
-  exact ⟨hSan, ⟨revivedChain, execCompiledIxs_refines_inTxTrace (defaultCpiHandler_satisfies_cpiPolicyAgave closePid)
-    (sanitizedTx_signers_authorized_and_onCurve hSan testCrypto)
-    (fun _ _ _ _ _ _ _ _ hRun => sysTransferExtExec_sound hRun) [ixClose, ixTransfer] initChain revivedChain hIxs,
-    hFinalEq⟩,
+  exact ⟨hSan, revivedReceipt_rentValid, revivedAlice_rentValid,
+    ⟨revivedChain, execCompiledIxs_refines_inTxTrace (defaultCpiHandler_satisfies_cpiPolicyAgave closePid)
+      (sanitizedTx_signers_authorized_and_onCurve hSan testCrypto)
+      (fun _ _ _ _ _ _ _ _ hRun => systemTransferExtExec_sound hRun) [ixClose, ixTransfer] initChain revivedChain hIxs,
+      hFinalEq⟩,
     ⟨revivedReceiptAcct, hFinalEq ▸ reapZeroLamportAccounts_accts_some.mpr ⟨two_fst _ _, by decide⟩,
       rfl, rfl, by decide, by decide, by decide⟩,
     hFinalEq ▸ reapZeroLamportAccounts_accts_some.mpr ⟨two_snd alice_ne_receipt, by decide⟩⟩
@@ -376,8 +488,8 @@ theorem tombstone_blocks_sameTx_reaccept :
       ByteArray.empty closePid defaultCpiHandler) ≠ .ok () post) ∧
     runTx (mkTestMsg [ixClose, ixClose]) initChain = initChain ∧
     runTx (mkTestMsg [ixClose, ixTransfer, ixClose]) initChain = initChain := by
-  have hRejMid := tombstone_rejects_second_close midChain 0 7000 (two_fst _ _) (two_snd alice_ne_receipt)
-  have hRejRev := tombstone_rejects_second_close revivedChain 1000 6000 (two_fst _ _) (two_snd alice_ne_receipt)
+  have hRejMid := tombstone_rejects_second_close midChain 0 6500000 (two_fst _ _) (two_snd alice_ne_receipt)
+  have hRejRev := tombstone_rejects_second_close revivedChain 1100000 5400000 (two_fst _ _) (two_snd alice_ne_receipt)
   have hExecNone : ∀ ixs c, (∀ post, receiptCloseEntry ACC_MEM_LO (serializeTxWithCpi c closeMetas [aliceKey]
       ByteArray.empty closePid defaultCpiHandler) ≠ .ok () post) → runIx (mkTestMsg ixs) c ixClose = none := by
     intro ixs c hRej

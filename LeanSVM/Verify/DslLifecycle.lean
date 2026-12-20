@@ -605,13 +605,14 @@ theorem tombstone_final_data {c : Chain} {x : Query.Inputs ι} {slot : UInt64} {
     contract_words_apply_data]
   exact applyWordsBytes_snoc_byte hj hFit
 
-/-- Combined mid-transaction tombstone preservation AND end-of-transaction reclamation theorem:
-    1. **Mid-transaction (pre-reap / same-tx revival defense):** `target` keeps its program `owner`,
-       `data.size`, `lamports = 0`, AND permanently stamps `h.tombstone ≠ 0` at `h.tombstoneOff`
-       so any subsequent instruction in the same transaction (even after lamport refund/revival)
-       sees the tombstone discriminator.
-    2. **End-of-transaction (when no subsequent same-tx instruction refunds `target`):** `target`
-       is reaped to `none` and `dest` receives `dest.lamports + target.lamports`. -/
+/-- Combined single-step `model`/`Outcome` theorem for `CloseWithTombstone`:
+    1. **Single-step pre-reap state (`h.model.apply`):** `target` keeps its program `owner`,
+       `data.size`, `lamports = 0`, AND has `h.tombstone ≠ 0` written at `h.tombstoneOff`
+       (the pre-reap state exposed to subsequent instructions inside a multi-instruction tx,
+       see `CloseRevivalTest.tombstone_blocks_sameTx_reaccept` for full multi-ix trace rejection).
+    2. **End-of-transaction single-instruction `Outcome` (`Contract.commit`):** when no subsequent
+       same-tx instruction refunds `target`, `target` is reaped to `none` and `dest` receives
+       `dest.lamports + target.lamports`. -/
 theorem midTx_tombstone_and_endOfTx_reclaimed {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     {ix : ByteArray} {pid : Pubkey} {ok : Bool} {result : Pubkey → Option ChainAcct} {fs : Contract.Words}
     (safe : h.toCloseHandler.toClose.Safe) (index : ι → Fin ms.length) (slot : UInt64)

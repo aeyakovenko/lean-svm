@@ -488,13 +488,15 @@ def execMultiIxTx (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
   | none        => c
 
 /-- **In-Transaction Per-Instruction Step (`InTxStep`)**:
-    Exact Agave per-instruction transition inside a multi-instruction transaction (WITHOUT
-    mid-tx 0-lamport reaping):
+    One-way sound abstraction of per-instruction transitions inside a multi-instruction
+    transaction (WITHOUT mid-tx 0-lamport reaping):
     - `targetIx`: target program instruction written back via `executeChainIxWithCpi` (`commitIx`,
       so 0-lamport accounts keep their `owner`, `data`, and `executable` flag in-transaction),
-    - `externalIx`: external program `extProgId ≠ progId` satisfying `AgaveExternalIxStep`
+    - `externalIx`: external program `extProgId ≠ progId` obeying `AgaveExternalIxStep`
       (which permits crediting lamports to an existing 0-lamport account via `ownerRule`,
-      faithfully modeling Agave same-tx revival!). -/
+      modeling Agave same-tx revival).
+    Refinement from `execCompiledIxs` / `execMultiIxTx` into `InTxTrace` is one-way and
+    conditional on `hExtSound` (that `extExec` satisfies `AgaveExternalIxStep`). -/
 inductive InTxStep (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (isOffCurve : IsOffCurvePda) (isProgPda allowedSigners : Pubkey → Prop) :
     Chain → Chain → Prop where
@@ -537,8 +539,9 @@ theorem InTxTrace.trans {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
   | refl => exact h1
   | step _ hs ih => exact InTxTrace.step ih hs
 
-/-- Unconditional in-transaction refinement: EVERY succeeding `execCompiledIxs` sequence
-    (including sequences with 0-lamport mid-tx accounts and same-tx revivals!) refines `InTxTrace`. -/
+/-- One-way in-transaction refinement (conditional on `hExtSound`): every succeeding
+    `execCompiledIxs` sequence (including sequences with mid-tx 0-lamport accounts and same-tx
+    revivals) refines `InTxTrace`. -/
 theorem execCompiledIxs_refines_inTxTrace
     {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
     {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners : Pubkey → Prop}
@@ -597,8 +600,9 @@ theorem execCompiledIxs_refines_inTxTrace
             (hExtSound (ixProgramId msg ix) c (toTxAccMetas msg ix) (msgSigners msg) ix.data c1 hNe hSign hOne)
       exact InTxTrace.trans (InTxTrace.single hStep) hRest
 
-/-- Unconditional multi-instruction transaction characterization: `execMultiIxTx` either rolls back
-    atomically (`= c`) OR commits `reapZeroLamportAccounts cFinal` for some `InTxTrace c cFinal`. -/
+/-- One-way multi-instruction transaction characterization (conditional on `hExtSound`):
+    `execMultiIxTx` either rolls back atomically (`= c`) OR commits `reapZeroLamportAccounts cFinal`
+    for some `InTxTrace c cFinal`. -/
 theorem multiIxTx_refines_inTxTrace
     {verifySig : Ed25519Verifier} {msgBytes : ByteArray}
     {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
