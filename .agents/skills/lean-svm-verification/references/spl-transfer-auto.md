@@ -156,8 +156,7 @@ example {s t : SvmState} {token src mint dst authority : AccountView} {amt : UIn
   exact ⟨post.srcMint, priv.2.2, fun ne => (post.distinct ne).1⟩
 ```
 
-See `Examples/Vault.lean` (`sweepSpl_conserves`, `sweepSpl_self_noop`) and
-`Examples/TypedTransferHook.lean` (`executeGuards_sound`, which concludes the full `u32` `is_native = 0`).
+See `Examples/Vault.lean` (`sweepSpl_conserves`, `sweepSpl_self_noop`).
 
 ### Limits
 

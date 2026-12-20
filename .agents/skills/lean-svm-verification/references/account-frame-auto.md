@@ -226,8 +226,3 @@ example {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteA
   registered `StepFrame` rule. The measured proof is `unfold`, then `svm_symexec`, then
   `svm_step_compose` into a three-account wall, then `unchanged_at` for the fourth account.
 - Six-step `StepFrame` composition with a four-region `unchanged_at`: 110 of a 3,000 limit.
-
-`Examples.TypedPerpPool.processOpenSlot_account_frame` splits `processOpenSlot` into a header
-phase and a slot phase (`svm_symexec … with`) and composes them over the header and slot
-regions. It refines the pool account of a three-account `DisjointSpans` list and proves that
-the user and vault token balances are unchanged.

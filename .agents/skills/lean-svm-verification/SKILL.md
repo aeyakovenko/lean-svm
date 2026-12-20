@@ -506,7 +506,7 @@ See [`references/api-cheatsheet.md`](references/api-cheatsheet.md) for the compl
 
 - `LeanSVM.Token2022.findExtensionOffset` walks the initialized TLV region and rejects a truncated entry even after a match. `requireSafeMintTlv` checks the canonical Token-2022 owner, extended mint type, and custody policy. Base-only mints need a separate path.
 - Import `LeanSVM.Verify.Token2022Specs` to `svm_peel` the three read-only guards. Use `requireSafeMintTlv_rejects` with an `ExtensionAt` witness and `requireTransferringFlag_spec` for the one-byte extension 15 flag. The module runs its own hygiene audit.
-- In a hook `Execute`, check `requireTransferringFlag` on the source before applying policy. Bind the mint and the program-owned configuration to the transfer. `Examples.TypedTransferHook` stores its configuration in the mint's validation PDA after the empty Execute meta list.
+- In a hook `Execute`, check `requireTransferringFlag` on the source before applying policy. Bind the mint and the program-owned configuration (e.g., stored in the mint's validation PDA after the empty Execute meta list) to the transfer.
 - `splTransferCheckedWithExtra` forwards caller-resolved metas and CPI privileges in order. Use `writeTransferExtraAccount` for each slot. Apply `TypedCpi`’s `cpi_preserves_other_slots` to the invocation with a dirty set covering all writable forwarded metas. Use the real Token-2022 program in LiteSVM for nested hook execution.
 
 ---

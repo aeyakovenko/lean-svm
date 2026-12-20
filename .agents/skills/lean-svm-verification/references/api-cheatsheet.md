@@ -252,8 +252,6 @@ Standalone import (not in `import LeanSVM.Verify`); imports `TxCommitFrame` + `H
 | `systemAllocateWithSeeds`, `systemAssignWithSeeds` | Sign a System CPI with one PDA and 1–16 C `(pointer, length)` seed descriptors. |
 | `writeTransferExtraAccount`, `splTransferCheckedWithExtra` | Forward up to 32 resolved trailing metas with explicit CPI privileges. The authority can use a transaction signature or one PDA signer group. |
 
-`Examples.TypedTransferHook.SetConfigAccounts` takes the signer, the mint, the writable validation PDA, and the System Program. For initialization, fund the PDA to rent exemption and sign with the mint authority. The instruction data is `SET_CONFIG_DISCRIMINATOR`, maximum transfer as a little-endian `u64`, then a pause byte. The stored authority signs subsequent updates.
-
 ## 18. `ExecAuto` (`import LeanSVM.Verify.ExecAuto`)
 
 Standalone import (forward dual of `SvmPeel`); namespace `LeanSVM.Verify.ExecAuto`.

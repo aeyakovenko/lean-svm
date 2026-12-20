@@ -105,7 +105,6 @@ import LeanSVM.Verify.CpiDecodeTactic
 import LeanSVM.Verify.SeparationFrameTactic
 import LeanSVM.Verify.CheckedProgramAuto
 import LeanSVM.Verify.MonoTransportTactic
-import LeanSVM.Verify.CpiResolveRuntimeTest
 import LeanSVM.Verify.CpiAgaveParity
 import LeanSVM.Verify.CpiCallerFrame
 import LeanSVM.Verify.CpiCallerReread
@@ -116,16 +115,10 @@ import LeanSVM.Verify.CalleePacket
 import LeanSVM.Verify.CalleeForward
 import LeanSVM.Verify.CalleeOrdered
 import LeanSVM.Verify.CalleeTransfer
-import LeanSVM.Verify.CpiCallerTransportTest
 import LeanSVM.Verify.AutoCongRules
 import LeanSVM.Verify.AutoCong
 import LeanSVM.Verify.SepHeap
 import LeanSVM.Verify.DepthRgCpi
-import LeanSVM.Verify.DepthRgCpiLayout
-import LeanSVM.Verify.DepthRgCpiWitness
-import LeanSVM.Verify.CostedLiveness
-import LeanSVM.Verify.CostedSyscallRegression
-import LeanSVM.Verify.Token2022Tlv
 import LeanSVM.Verify.CryptoReduction
 import LeanSVM.Verify.StepWpRules
 import LeanSVM.Verify.StepWp
@@ -133,7 +126,6 @@ import LeanSVM.Verify.DiffOracle
 import LeanSVM.Verify.DiffOracleVectors
 import LeanSVM.Verify.LVarWorklist
 import LeanSVM.Verify.LVarDataflow
-import LeanSVM.Verify.AgaveRefinementPilot
 import LeanSVM.Verify.ConstructivePdaTransferAuto
 import LeanSVM.Verify.OpContractAuto
 import LeanSVM.Verify.TxCpiFrameAuto

@@ -1,4 +1,4 @@
-import LeanSVM.Compiler.CertifiedEmission
+import LeanSVM.Compiler.CertifyBase
 import LeanSVM.Verify.Hygiene
 
 /-!

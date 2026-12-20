@@ -106,6 +106,5 @@ example (wire : ChainWireEnv c pid entry m sg ix n c')
 #check @commit_unchanged_readOnly
 ```
 
-`Examples.TypedVault.entrypoint_deposit_commit_wire` shows the account database bridge on the
-real vault entrypoint. The engine includes a heartbeat-checked eight-meta example with three
+The engine includes a heartbeat-checked eight-meta example with three
 written program records, two token accounts and three suffix metas.

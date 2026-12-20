@@ -5,7 +5,6 @@ import LeanSVM.Blake3
 import LeanSVM.Shake256
 import LeanSVM.Ed25519
 import LeanSVM.Runtime
-import LeanSVM.RuntimeChecks
 import LeanSVM.Rodata
 import LeanSVM.Input
 import LeanSVM.RecordAction
@@ -37,7 +36,6 @@ import LeanSVM.Compiler.LowerHelperABI
 import LeanSVM.Compiler.Driver
 import LeanSVM.Compiler.Certify
 import LeanSVM.Compiler.CertifiedEndToEnd
-import LeanSVM.Compiler.CertifiedElf
 import LeanSVM.Compiler.LowerTraceSelfTest
 import LeanSVM.Compiler.RodataProofs
 import LeanSVM.Compiler.CertificateArtifact
@@ -47,11 +45,8 @@ import LeanSVM.Compiler.OptimizeReplay
 import LeanSVM.Compiler.LowerFactsReplay
 import LeanSVM.Compiler.LowerProgramReplay
 import LeanSVM.Compiler.LowerFactsChunks
-import LeanSVM.Compiler.LowerFactsChunksExample
-import LeanSVM.Compiler.ExecutionContractRegression
 import LeanSVM.Compiler.RuntimeFrameSafety
 import LeanSVM.Compiler.RuntimeHostSafety
-import LeanSVM.Compiler.HostCompatibility
 import LeanSVM.Compiler.MachineReplay
 import LeanSVM.Compiler.MachineReplayFastMirrors
 import LeanSVM.Compiler.MachineReplayFast
@@ -76,15 +71,7 @@ import LeanSVM.SBPF.RawBytes
 import LeanSVM.SBPF.RawDecoder
 import LeanSVM.SBPF.AssembleBridge
 import LeanSVM.SBPF.AssembleSound
-import LeanSVM.SBPF.PeepholeBisim
-import LeanSVM.SBPF.PeepholeShrink
-import LeanSVM.SBPF.PeepholeControl
-import LeanSVM.SBPF.PeepholeBranchInv
-import LeanSVM.SBPF.PeepholePair
-import LeanSVM.SBPF.PeepholePairPass
-import LeanSVM.SBPF.PeepholeSound
 import LeanSVM.SBPF.V3Decode
 import LeanSVM.SBPF.RequisiteVerifier
 import LeanSVM.SBPF.SyscallCost
 import LeanSVM.SBPF.V3Machine
-import LeanSVM.SBPF.V3MachineCu

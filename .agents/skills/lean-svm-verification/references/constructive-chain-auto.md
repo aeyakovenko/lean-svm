@@ -448,14 +448,6 @@ The original benchmarks keep their original limits.
   - guarded update: about 17,600,
   - SPL transfer: about 44,700.
 
-`Examples/TypedPerpPool.lean` (`ChainShowcase.init_two_pools_trace`) builds a two-transaction
-`ProgramAgaveTrace` over the real `entrypoint`:
-
-- `Init` runs on pool A, then `Init` runs on pool B.
-- Pool B's preconditions come from the first commit's `view`. The second transaction reads only the
-  first one's frame, not its committed data.
-- The first pool's header survives the second transaction, and a foreign account is preserved.
-
-A handler-only lemma like `init_handler` needs no dirty-slot footprint. Making the slot pointers
+A handler-only lemma needs no dirty-slot footprint. Making the slot pointers
 opaque there as well (`generalize S.slots.slotPtr k = aₖ at *`) cut its cost from about 130,000
 to about 35,000 heartbeats.

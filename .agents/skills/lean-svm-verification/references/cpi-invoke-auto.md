@@ -6,7 +6,6 @@ The witnesses are the syscall input state and the proposal returned by the insta
 
 ```lean
 import LeanSVM.Verify
-import Examples.TypedTransferHook
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.CpiInvokeAuto
 open LeanSVM.Verify.AccountFrameAuto LeanSVM.Verify.MathSpecs
 ```
@@ -175,7 +174,6 @@ the outer group itself. `SignerGroup` records the pointer range, count and table
 #check CreateAccountPdaSpec
 #check CreateAccountPdaSpec.wire
 #check allocateWithSeeds_pda_spec
-#check Examples.TypedTransferHook.validation_allocate_cpi
 ```
 
 `CreateAccountInputs` collects the 240-byte stack budget, three account-header bounds, live owner range,
@@ -206,9 +204,7 @@ PDA, and writeback boundary for any successful handler. Its executable fixture s
 and checks the payer debit, target credit, owner, length, and trace. A separate signed call exercises
 a reordered info array with a writable padding account and checks that account's balance after writeback.
 
-`allocateWithSeeds_pda_spec` handles the existing `Token2022.systemAllocateWithSeeds` path used by the hook.
-The showcase `Examples.TypedTransferHook.validation_allocate_cpi` derives the validation key from the
-`extra-account-metas` bytes, mint pubkey, and bump, and reads the requested configuration size from the traced call.
+`allocateWithSeeds_pda_spec` handles the existing `Token2022.systemAllocateWithSeeds` path for PDA-signed allocation (deriving the validation key from seed bytes and checking the requested configuration size from the traced call).
 
 The engine measures complete, synchronous theorem elaboration for a signed program call and a CreateAccount
 PDA-init call. Each benchmark enforces a strict ceiling of 2,500 heartbeats. The namespace audit runs during build.

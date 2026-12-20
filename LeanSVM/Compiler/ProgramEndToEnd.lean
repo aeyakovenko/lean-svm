@@ -1,4 +1,4 @@
-import LeanSVM.Compiler.CertifiedEmission
+import LeanSVM.Compiler.CertifyBase
 import LeanSVM.Compiler.ProgramBlockRefinement
 import LeanSVM.Compiler.ProgramEdgeRefinement
 import LeanSVM.Compiler.ProgramCallRefinement
