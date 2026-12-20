@@ -586,8 +586,40 @@ theorem cpiPolicyAgaveToken2022_agree {progId : Pubkey} {h : VerifyCpiHandler}
 def ChainAcct.isInitToken2022Base165 (a : ChainAcct) : Prop :=
   a.owner = splToken2022ProgId ∧ a.data.size = 165 ∧ (a.splState = 1 ∨ a.splState = 2)
 
+/-- Standard mainnet 170-byte Token-2022 ATA carrying the `ImmutableOwner` (`ty = 7`, len 0) TLV. -/
+def ChainAcct.isInitToken2022Ata170 (a : ChainAcct) : Prop :=
+  a.owner = splToken2022ProgId ∧ a.data.size = 170 ∧
+  byteArrayRead a.data 165 = LeanSVM.Token2022.ACCT_TYPE_ACCOUNT ∧
+  byteArrayReadU16 a.data 166 = LeanSVM.Token2022.ExtensionType.ImmutableOwner ∧
+  byteArrayReadU16 a.data 168 = 0 ∧ (a.splState = 1 ∨ a.splState = 2)
+
+/-- Initialized Token-2022 token account: either 165-byte base layout or `≥ 166`-byte (`≠ 355`)
+    extended TLV layout with `AccountType::Account = 2` at byte `+165` (including 170-byte
+    mainnet `ImmutableOwner` ATAs). -/
+def ChainAcct.isInitToken2022Account (a : ChainAcct) : Prop :=
+  a.owner = splToken2022ProgId ∧
+  (a.data.size = 165 ∨
+    (166 ≤ a.data.size ∧ a.data.size ≠ 355 ∧
+      byteArrayRead a.data 165 = LeanSVM.Token2022.ACCT_TYPE_ACCOUNT)) ∧
+  (a.splState = 1 ∨ a.splState = 2)
+
+theorem ChainAcct.isInitToken2022Account.of_base165 {a : ChainAcct}
+    (h : a.isInitToken2022Base165) : a.isInitToken2022Account :=
+  ⟨h.1, Or.inl h.2.1, h.2.2⟩
+
+theorem ChainAcct.isInitToken2022Account.of_ata170 {a : ChainAcct}
+    (h : a.isInitToken2022Ata170) : a.isInitToken2022Account :=
+  have hSz := h.2.1
+  ⟨h.1, Or.inr ⟨by omega, by omega, h.2.2.1⟩, h.2.2.2.2.2⟩
+
+theorem ChainAcct.isInitToken2022Account.size_ge_165 {a : ChainAcct}
+    (h : a.isInitToken2022Account) : 165 ≤ a.data.size := by
+  rcases h.2.1 with h165 | ⟨h166, _, _⟩
+  · omega
+  · omega
+
 def ChainAcct.isInitCollateralToken (a : ChainAcct) : Prop :=
-  a.isInitSplTokenV1 ∨ a.isInitToken2022Base165
+  a.isInitSplTokenV1 ∨ a.isInitToken2022Account
 
 def ChainAcct.isTransferableCollateralToken (a : ChainAcct) : Prop :=
   a.isInitCollateralToken ∧ a.splState = 1
@@ -605,7 +637,7 @@ theorem isCollateralTokenFor_v1_iff (a : ChainAcct) :
     exact ⟨Or.inl hv, hv.1⟩
 
 theorem isCollateralTokenFor_2022_iff (a : ChainAcct) :
-    a.isCollateralTokenFor splToken2022ProgId ↔ a.isInitToken2022Base165 := by
+    a.isCollateralTokenFor splToken2022ProgId ↔ a.isInitToken2022Account := by
   constructor
   · rintro ⟨hv | h22, ho⟩
     · exact False.elim ((by decide : splTokenProgId ≠ splToken2022ProgId) (hv.1.symm.trans ho))
@@ -842,6 +874,109 @@ theorem transfer_prefix {mem : UInt64 → UInt8} {inv : CpiInvocation}
           exact dstDisj off 8 (by omega) hLeLen
         · cases hWith
 
+/-- Exact write-footprint classification of `transferPatches` on distinct accounts (`src ≠ dst`):
+    only `src[64..128]` (excluding state byte `108`), `dst[64..71]`, and (when `fee ≠ 0`)
+    `dst[off..off+7]` with `170 ≤ off` can ever be written. All other bytes in `0..164` and
+    `165..len-1` (including 170-byte `ImmutableOwner` ATA TLV suffixes) remain untouched. -/
+theorem transferPatches_write_bounds {mem : UInt64 → UInt8} {inv : CpiInvocation}
+    {src mint dst auth : CpiAccountInfo} {x : UInt64} {p : Patch}
+    (g : transferGeometry mem src dst) (hNSelf : selfTransfer mem src dst = false)
+    (hp : p ∈ transferPatches mem inv src mint dst auth) (hin : inSpanNat p.base p.size x) :
+    (src.dataPtr.toNat + 64 ≤ x.toNat ∧ x.toNat < src.dataPtr.toNat + 129 ∧
+      x.toNat ≠ src.dataPtr.toNat + 108) ∨
+    (dst.dataPtr.toNat + 64 ≤ x.toNat ∧ x.toNat < dst.dataPtr.toNat + 72) ∨
+    (transferFee mem inv mint (memReadU64 mem (inv.dataPtr + 1)) ≠ 0 ∧
+      dst.dataPtr.toNat + 170 ≤ x.toNat ∧ x.toNat < dst.dataPtr.toNat + dst.dataLen.toNat) := by
+  obtain ⟨hSL, hDL, hSNW, hDNW, _⟩ := g
+  have hS64 : (src.dataPtr + 64).toNat = src.dataPtr.toNat + 64 :=
+    u64_add_toNat_noWrap (by change src.dataPtr.toNat + 64 < 2 ^ 64
+                             omega)
+  have hS72 : (src.dataPtr + 72).toNat = src.dataPtr.toNat + 72 :=
+    u64_add_toNat_noWrap (by change src.dataPtr.toNat + 72 < 2 ^ 64
+                             omega)
+  have hS121 : (src.dataPtr + 121).toNat = src.dataPtr.toNat + 121 :=
+    u64_add_toNat_noWrap (by change src.dataPtr.toNat + 121 < 2 ^ 64
+                             omega)
+  have hD64 : (dst.dataPtr + 64).toNat = dst.dataPtr.toNat + 64 :=
+    u64_add_toNat_noWrap (by change dst.dataPtr.toNat + 64 < 2 ^ 64
+                             omega)
+  unfold transferPatches at hp
+  dsimp only at hp
+  rw [hNSelf] at hp
+  simp only [Bool.false_eq_true, ↓reduceIte, List.mem_append] at hp
+  rcases hp with (hBal | hExt) | hWith
+  · simp only [List.mem_cons, List.not_mem_nil, or_false] at hBal
+    rcases hBal with rfl | rfl
+    · exact Or.inl (by simp only [wordPatch, inSpanNat, hS64] at hin
+                       omega)
+    · exact Or.inr (Or.inl (by simp only [wordPatch, inSpanNat, hD64] at hin
+                               omega))
+  · split at hExt
+    · simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hExt
+      rcases hExt with rfl | hClr
+      · exact Or.inl (by simp only [wordPatch, inSpanNat, hS121] at hin
+                         omega)
+      · split at hClr
+        · simp only [List.mem_singleton] at hClr
+          subst p
+          exact Or.inl (by simp only [inSpanNat, hS72] at hin
+                           omega)
+        · cases hClr
+    · cases hExt
+  · split at hWith
+    · cases hWith
+    · next hFeeNe =>
+      have hFeeNz : transferFee mem inv mint (memReadU64 mem (inv.dataPtr + 1)) ≠ 0 := by
+        intro hZ
+        exact hFeeNe (beq_iff_eq.mpr hZ)
+      split at hWith
+      · next off hOff =>
+        simp only [List.mem_singleton] at hWith
+        subst p
+        have ⟨hGe170, hLeLen⟩ := transferFeeAmountOffOpt_bounds hOff
+        have hDOff : (dst.dataPtr + off).toNat = dst.dataPtr.toNat + off.toNat :=
+          u64_add_toNat_noWrap (by omega)
+        exact Or.inr (Or.inr ⟨hFeeNz, by simp only [wordPatch, inSpanNat, hDOff] at hin
+                                         omega⟩)
+      · cases hWith
+
+/-- Byte-preservation over `src` and `dst` (including 170-byte `ImmutableOwner` ATA TLV suffixes):
+    - On `src`: bytes `0..63`, state byte `108`, and all bytes `129..src.dataLen-1` (including TLV
+      bytes `165..src.dataLen-1`) are always preserved.
+    - On `dst`: bytes `0..63` and `72..min(170, dst.dataLen)-1` (including `165..169`) are always
+      preserved, and when `transferFee = 0`, all bytes `72..dst.dataLen-1` are preserved. -/
+theorem transfer_bytes_preserved {mem : UInt64 → UInt8} {inv : CpiInvocation}
+    {src mint dst auth : CpiAccountInfo}
+    (g : transferGeometry mem src dst) (hNSelf : selfTransfer mem src dst = false) :
+    let mem' := applyPatches mem (transferPatches mem inv src mint dst auth)
+    (∀ k : Nat, (k < 64 ∨ k = 108 ∨ (129 ≤ k ∧ k < src.dataLen.toNat)) →
+      mem' (src.dataPtr + UInt64.ofNat k) = mem (src.dataPtr + UInt64.ofNat k)) ∧
+    (∀ k : Nat, (k < 64 ∨ (72 ≤ k ∧ k < dst.dataLen.toNat ∧
+        (k < 170 ∨ transferFee mem inv mint (memReadU64 mem (inv.dataPtr + 1)) = 0))) →
+      mem' (dst.dataPtr + UInt64.ofNat k) = mem (dst.dataPtr + UInt64.ofNat k)) := by
+  obtain ⟨hSL, hDL, hSNW, hDNW, hAp⟩ := g
+  have hAp' : apart src.dataPtr src.dataLen.toNat dst.dataPtr dst.dataLen.toNat := by
+    simpa only [hNSelf, Bool.false_eq_true, ↓reduceIte] using hAp
+  unfold apart at hAp'
+  have gFull : transferGeometry mem src dst := ⟨hSL, hDL, hSNW, hDNW, hAp⟩
+  refine ⟨fun k hk => applyPatches_frame _ _ _ fun p hp hin => ?_,
+    fun k hk => applyPatches_frame _ _ _ fun p hp hin => ?_⟩
+  · have hAdd : (src.dataPtr + UInt64.ofNat k).toNat = src.dataPtr.toNat + k :=
+      u64_add_ofNat_toNat_noWrap (by omega)
+    rcases transferPatches_write_bounds gFull hNSelf hp hin with hS | hD | ⟨_, hF⟩
+    · omega
+    · omega
+    · omega
+  · have hAdd : (dst.dataPtr + UInt64.ofNat k).toNat = dst.dataPtr.toNat + k :=
+      u64_add_ofNat_toNat_noWrap (by omega)
+    rcases transferPatches_write_bounds gFull hNSelf hp hin with hS | hD | ⟨hNz, hF⟩
+    · omega
+    · omega
+    · rcases hk with hk64 | ⟨_, _, hk170 | hZero⟩
+      · omega
+      · omega
+      · exact hNz hZero
+
 end Token2022Cpi
 
 /-- Input validation facts only. The checks inspect the pre-state, never the result. -/
@@ -1009,6 +1144,76 @@ theorem token2022_transferChecked_effect {mem mem' : UInt64 → UInt8} {inv : Cp
       · cases hok
     next => cases hok
   next => cases hok
+
+/-- Fee-aware exact-delta theorem for `token2022CpiHandler` on distinct accounts (`src ≠ dst`)
+    of ANY valid Token-2022 size (`165B` base or `≥ 166B` TLV, including 170-byte mainnet
+    `ImmutableOwner` ATAs). Explicitly preserves `src` bytes `0..63`, `108`, `129..src.dataLen-1`
+    and `dst` bytes `0..63`, `72..min(170, dst.dataLen)-1` (including `165..169`). -/
+theorem token2022_transferChecked_fee_delta {mem mem' : UInt64 → UInt8} {inv : CpiInvocation}
+    {src mint dst auth : CpiAccountInfo}
+    (h22 : isToken2022Inv mem inv) (hOp : mem inv.dataPtr = 12)
+    (hInfos : inv.infos = [src, mint, dst, auth])
+    (hDistinct : memEq32 mem src.keyPtr dst.keyPtr = false)
+    (hOk : token2022CpiHandler mem inv = (0, mem')) :
+    let amt := memReadU64 mem (inv.dataPtr + 1)
+    let fee := Token2022Cpi.transferFee mem inv mint amt
+    165 ≤ src.dataLen.toNat ∧ 165 ≤ dst.dataLen.toNat ∧
+    amt.toNat ≤ (memReadU64 mem (src.dataPtr + 64)).toNat ∧
+    (memReadU64 mem (dst.dataPtr + 64)).toNat + (amt - fee).toNat < 2 ^ 64 ∧
+    (memReadU64 mem' (src.dataPtr + 64)).toNat = (memReadU64 mem (src.dataPtr + 64)).toNat - amt.toNat ∧
+    (memReadU64 mem' (dst.dataPtr + 64)).toNat =
+      (memReadU64 mem (dst.dataPtr + 64)).toNat + (amt - fee).toNat ∧
+    (∀ k : Nat, (k < 64 ∨ k = 108 ∨ (129 ≤ k ∧ k < src.dataLen.toNat)) →
+      mem' (src.dataPtr + UInt64.ofNat k) = mem (src.dataPtr + UInt64.ofNat k)) ∧
+    (∀ k : Nat, (k < 64 ∨ (72 ≤ k ∧ k < dst.dataLen.toNat ∧
+        (k < 170 ∨ fee = 0))) →
+      mem' (dst.dataPtr + UInt64.ofNat k) = mem (dst.dataPtr + UInt64.ofNat k)) ∧
+    Token2022Cpi.MetadataPreserved mem mem' inv := by
+  obtain ⟨sI, mI, dI, aI, hInf', hChk, hMemEq, hLe, hBal, _, hMeta, _⟩ :=
+    token2022_transferChecked_effect h22 hOp hOk
+  have hEq := hInfos.symm.trans hInf'
+  simp only [List.cons.injEq, and_true] at hEq
+  obtain ⟨rfl, rfl, rfl, rfl⟩ := hEq
+  have hSelfF : Token2022Cpi.selfTransfer mem src dst = false := hDistinct
+  simp only [hSelfF, Bool.false_eq_true, ↓reduceIte] at hBal
+  have hGeom : Token2022Cpi.transferGeometry mem src dst := by
+    unfold Token2022Cpi.transferChecks at hChk
+    dsimp only at hChk
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hChk
+    exact hChk.1.2
+  have hBytes := Token2022Cpi.transfer_bytes_preserved (inv := inv) (mint := mint) (auth := auth)
+    hGeom hSelfF
+  rw [← hMemEq] at hBytes
+  exact ⟨hGeom.1, hGeom.2.1, hLe, hBal.1, hBal.2.1, hBal.2.2, hBytes.1, hBytes.2, hMeta⟩
+
+/-- Exact-delta theorem for zero-fee `token2022CpiHandler` `TransferChecked` on BOTH 165-byte base
+    Token-2022 accounts AND `≥ 166`-byte extended accounts (including standard mainnet 170-byte
+    `ImmutableOwner` (`ty = 7`) ATAs), proving exact `src -= amt`, `dst += amt`, and verbatim
+    preservation of base metadata (`0..63`, `108`, `129..164` / `72..164`) AND all TLV bytes
+    `165..len-1` on both `src` and `dst`. -/
+theorem token2022_transferChecked_exact_delta {mem mem' : UInt64 → UInt8} {inv : CpiInvocation}
+    {src mint dst auth : CpiAccountInfo}
+    (h22 : isToken2022Inv mem inv) (hOp : mem inv.dataPtr = 12)
+    (hInfos : inv.infos = [src, mint, dst, auth])
+    (hDistinct : memEq32 mem src.keyPtr dst.keyPtr = false)
+    (hZeroFee : Token2022Cpi.transferFee mem inv mint (memReadU64 mem (inv.dataPtr + 1)) = 0)
+    (hOk : token2022CpiHandler mem inv = (0, mem')) :
+    let amt := memReadU64 mem (inv.dataPtr + 1)
+    165 ≤ src.dataLen.toNat ∧ 165 ≤ dst.dataLen.toNat ∧
+    amt.toNat ≤ (memReadU64 mem (src.dataPtr + 64)).toNat ∧
+    (memReadU64 mem (dst.dataPtr + 64)).toNat + amt.toNat < 2 ^ 64 ∧
+    (memReadU64 mem' (src.dataPtr + 64)).toNat = (memReadU64 mem (src.dataPtr + 64)).toNat - amt.toNat ∧
+    (memReadU64 mem' (dst.dataPtr + 64)).toNat = (memReadU64 mem (dst.dataPtr + 64)).toNat + amt.toNat ∧
+    (∀ k : Nat, (k < 64 ∨ k = 108 ∨ (129 ≤ k ∧ k < src.dataLen.toNat)) →
+      mem' (src.dataPtr + UInt64.ofNat k) = mem (src.dataPtr + UInt64.ofNat k)) ∧
+    (∀ k : Nat, (k < 64 ∨ (72 ≤ k ∧ k < dst.dataLen.toNat)) →
+      mem' (dst.dataPtr + UInt64.ofNat k) = mem (dst.dataPtr + UInt64.ofNat k)) ∧
+    Token2022Cpi.MetadataPreserved mem mem' inv := by
+  obtain ⟨hSL, hDL, hLe, hNoOv, hSB, hDB, hSrcB, hDstB, hMeta⟩ :=
+    token2022_transferChecked_fee_delta h22 hOp hInfos hDistinct hOk
+  simp only [hZeroFee, UInt64.sub_zero] at hNoOv hDB
+  exact ⟨hSL, hDL, hLe, hNoOv, hSB, hDB, hSrcB,
+    fun k hk => hDstB k (hk.imp id fun ⟨h72, hLt⟩ => ⟨h72, hLt, Or.inr hZeroFee⟩), hMeta⟩
 
 namespace Token2022Cpi
 

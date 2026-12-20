@@ -69,13 +69,16 @@ theorem Tok22AccountLayout.of_isInitSplTokenV1 {a : ChainAcct} (h : a.isInitSplT
 theorem Tok22AccountLayout.of_isInitToken2022Base165 {a : ChainAcct} (h : a.isInitToken2022Base165) :
     Tok22AccountLayout a splToken2022ProgId a.splMint a.splOwner :=
   ⟨Or.inr rfl, h.1, Nat.le_of_eq h.2.1.symm, fun e => absurd e.symm tokenProgram_v1_ne_2022, rfl, rfl, h.2.2⟩
+theorem Tok22AccountLayout.of_isInitToken2022Account {a : ChainAcct} (h : a.isInitToken2022Account) :
+    Tok22AccountLayout a splToken2022ProgId a.splMint a.splOwner :=
+  ⟨Or.inr rfl, h.1, h.size_ge_165, fun e => absurd e.symm tokenProgram_v1_ne_2022, rfl, rfl, h.2.2⟩
 theorem Tok22AccountLayout.of_isInitCollateralToken {a : ChainAcct} (h : a.isInitCollateralToken) :
     Tok22AccountLayout a a.owner a.splMint a.splOwner := by
   rcases h with hV1 | h22
   · rw [hV1.1]
     exact of_isInitSplTokenV1 hV1
   · rw [h22.1]
-    exact of_isInitToken2022Base165 h22
+    exact of_isInitToken2022Account h22
 theorem Tok22AccountLayout.to_isInitSplTokenV1 {a : ChainAcct} {mint owner : Pubkey}
     (h : Tok22AccountLayout a splTokenProgId mint owner) (hA : a.splState = 1) : a.isInitSplTokenV1 :=
   ⟨h.ownerEq, h.v1Exact rfl, hA⟩
@@ -85,7 +88,13 @@ theorem Tok22AccountLayout.to_isTransferableCollateralToken {a : ChainAcct} {tok
   refine ⟨?_, hA⟩
   rcases h.progValid with rfl | rfl
   · exact Or.inl ⟨h.ownerEq, hSz, hA⟩
-  · exact Or.inr ⟨h.ownerEq, hSz, h.stateOk⟩
+  · exact Or.inr ⟨h.ownerEq, Or.inl hSz, h.stateOk⟩
+theorem Tok22AccountLayout.to_isTransferableCollateralToken_ext {a : ChainAcct} {mint owner : Pubkey}
+    (h : Tok22AccountLayout a splToken2022ProgId mint owner)
+    (hExt : 166 ≤ a.data.size ∧ a.data.size ≠ 355 ∧
+      byteArrayRead a.data 165 = LeanSVM.Token2022.ACCT_TYPE_ACCOUNT)
+    (hA : a.splState = 1) : a.isTransferableCollateralToken :=
+  ⟨Or.inr ⟨h.ownerEq, Or.inr hExt, h.stateOk⟩, hA⟩
 
 theorem no_wrap_add_sub {src dst amt : UInt64} (hLe : amt.toNat ≤ src.toNat) (hNo : dst.toNat + amt.toNat < 2 ^ 64) :
     (src - amt).toNat = src.toNat - amt.toNat ∧ (dst + amt).toNat = dst.toNat + amt.toNat ∧
