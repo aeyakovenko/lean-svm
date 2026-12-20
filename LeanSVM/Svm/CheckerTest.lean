@@ -1,6 +1,7 @@
 import LeanSVM.Svm.Spec
 import LeanSVM.Svm.Chain
 import LeanSVM.Svm.Checker
+import LeanSVM.Svm.CheckerNegFixtures
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -11,12 +12,14 @@ Self-contained positive and negative end-to-end tests for `LeanSVM.Svm.{Spec,Cha
 1. Positive `collectAuditReport` on non-vacuous `GoodProg` (structural pairing) and `GoodRegProg`
    (explicit `Audit.promiseWitnesses` registry), plus strict `allowInMemory = false` provenance check.
 2. End-to-end negative `collectAuditErrors` tests covering:
+   - real imported-module `Audit` def leaking an imported `Proofs` theorem (`CheckerNegFixtures`)
    - proof-inside-def leak (`Audit.leakyDef -> Proofs.secretProof`) and `Verify` leaks
-   - missing / cross-namespace witness, shared witness in registry, unrecognized `AllPromises` head
+   - missing / cross-namespace / surplus witnesses, shared witness & duplicate conjuncts in registry,
+     unrecognized `AllPromises` head, trivial `True` / vacuous `False →` / non-existential witnesses
    - wrong `audit_complete` type
    - forbidden `AllPromises` provenance (living outside `Audit`)
-   - exact SDK import allowlist (rejecting `LeanSVM.Svm.Decl.*` / `LeanSVM.Svm.Chain.*` wildcards)
-3. `sub64` wrapping arithmetic and `codeMask` mixed code/comment line tests.
+   - exact SDK import allowlist & optional extra allowed modules (rejecting Proofs/Verify/wildcards)
+3. `sub64` wrapping arithmetic, multiline string `codeMask`, and out-of-range `sumAuditedRanges`.
 4. Hygiene and axiom audit of `LeanSVM.Svm.` via `LeanSVM.Verify.Hygiene.auditNamespace`.
 -/
 
@@ -183,6 +186,103 @@ theorem Proofs.audit_complete : 1 + 1 = 2 := rfl
 
 end BadTypeProg
 
+namespace BadDupRegProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := ∃ n : Nat, n + 1 = 2
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1 ∧ Audit.P1NV
+def Audit.promiseWitnesses : List (Name × Name) :=
+  [(`LeanSVM.Svm.CheckerTest.BadDupRegProg.Audit.P1,
+    `LeanSVM.Svm.CheckerTest.BadDupRegProg.Audit.P1NV)]
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, Nat.add_zero, ⟨1, rfl⟩⟩
+
+end BadDupRegProg
+
+namespace BadSurplusWitProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := ∃ n : Nat, n + 1 = 2
+def Audit.P1Witness : Prop := ∃ n : Nat, n + 2 = 3
+def Audit.OrphanNV : Prop := ∃ n : Nat, n + 3 = 4
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV ∧ Audit.P1Witness ∧ Audit.OrphanNV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨Nat.add_zero, ⟨1, rfl⟩, ⟨1, rfl⟩, ⟨1, rfl⟩⟩
+
+end BadSurplusWitProg
+
+namespace BadTrueWitProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := True
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, trivial⟩
+
+end BadTrueWitProg
+
+namespace BadFalseWitProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := False → ∃ n : Nat, n + 1 = 2
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, fun h => False.elim h⟩
+
+end BadFalseWitProg
+
+namespace BadOrWitProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := True ∨ ∃ n : Nat, n = 0
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, Or.inl trivial⟩
+
+end BadOrWitProg
+
+namespace BadImpTrueWitProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := (∃ n : Nat, n = 0) → True
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, fun _ => trivial⟩
+
+end BadImpTrueWitProg
+
+namespace BadVacImpWitProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := (1 = 2) → ∃ n : Nat, n = 0
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, fun h => by cases h⟩
+
+end BadVacImpWitProg
+
+namespace BadNonExWitProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := 1 + 1 = 2
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, rfl⟩
+
+end BadNonExWitProg
+
+namespace BadExTrueWitProg
+
+def Audit.AlwaysTrue (_ : Nat) : Prop := True
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := ∃ x : Nat, x = 0 ∧ Audit.AlwaysTrue x
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, ⟨0, rfl, trivial⟩⟩
+
+end BadExTrueWitProg
+
+namespace BadWrapFalseProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := ∃ n : Nat, n + 1 = 2
+def Audit.AllPromises : Prop := Audit.P1 ∧ (False → Audit.P1NV)
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, fun h => False.elim h⟩
+
+end BadWrapFalseProg
+
 /-! ### 3. End-to-End `collectAuditErrors` & Unit Assertions -/
 
 private def hasSubstr (haystack needle : String) : Bool :=
@@ -258,7 +358,7 @@ private def hasErr (errs : List String) (needle : String) : Bool :=
          sub64 (W64 + 5) (W64 + 2) == 3 &&
          sub64 2 5 == W64 - 3 do
     throwError "sub64 wrap-around test FAILED"
-  -- (k) `codeMask` mixed code/comment line test
+  -- (k) `codeMask` mixed code/comment and multiline string line test
   let sample := String.intercalate "\n" [
     "",
     "  -- line comment",
@@ -271,13 +371,99 @@ private def hasErr (errs : List String) (needle : String) : Bool :=
     "  /- open",
     "  closes block -/ def e := 4",
     "  /- nested /- inner -/ outer -/",
-    "  /- lead -/ def d := \"/- string literal\" -- end"
+    "  /- lead -/ def d := \"/- string literal\" -- end",
+    "def s := \"multiline start",
+    "  -- still inside string /- not a comment",
+    "  escaped \\\" quote \\\\\" -- trailing comment after close",
+    "  -- real comment after multiline string"
   ]
   let expected : Array Bool :=
-    #[false, false, true, false, true, true, false, false, false, true, false, true]
+    #[false, false, true, false, true, true, false, false, false, true, false, true,
+      true, true, true, false]
   let got := codeMask sample
   unless got == expected do
     throwError s!"codeMask test FAILED: got {got}, expected {expected}"
+  -- (l) Real imported-module negative test (`IMPORT RULE` + `REACH RULE` with `allowInMemory = false`)
+  let impRep ← collectAuditReport `LeanSVM.Svm.CheckerNegFixtures false
+  unless hasErr impRep.errors "IMPORT RULE" &&
+         hasErr impRep.errors "CheckerNegFixtures.Audit imports forbidden module" do
+    throwError s!"Imported-module IMPORT RULE test FAILED: {impRep.errors}"
+  unless hasErr impRep.errors "Audit.leakyDef reaches forbidden constant" &&
+         hasErr impRep.errors "Proofs.secretProof" do
+    throwError s!"Imported-module REACH RULE test FAILED: {impRep.errors}"
+  if hasErr impRep.errors "Audit.cleanThm" ||
+     hasErr impRep.errors "PROVENANCE RULE" ||
+     hasErr impRep.errors "SURFACE RULE" then
+    throwError s!"Imported-module test had unexpected errors: {impRep.errors}"
+  unless impRep.auditLoc > 0 && impRep.proofsLoc > 0 &&
+         impRep.numPromises == 1 && impRep.numWitnesses == 1 do
+    throwError s!"Imported-module surface mismatch: {impRep.summary}"
+  -- (m) Negative: duplicate conjunct in `AllPromises` under registry mode
+  let dupRegErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadDupRegProg true
+  unless hasErr dupRegErrs "WITNESS RULE" && hasErr dupRegErrs "duplicate conjunct" do
+    throwError s!"Negative registry duplicate conjunct test FAILED: {dupRegErrs}"
+  -- (n) Negative: surplus/unmatched witnesses (`P1Witness` and `OrphanNV`) in structural mode
+  let surpErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadSurplusWitProg true
+  unless hasErr surpErrs "unmatched or surplus witness" &&
+         hasErr surpErrs "P1Witness" && hasErr surpErrs "OrphanNV" do
+    throwError s!"Negative surplus witness test FAILED: {surpErrs}"
+  -- (o) Negative: trivial `True`, vacuous `False →`, `True ∨ ∃`, `(∃) → True`, `(1 = 2) → ∃`,
+  --     non-existential, `∃ ∧ True`, and wrapped-witness bypasses
+  let trueWitErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadTrueWitProg true
+  unless hasErr trueWitErrs "has trivial/non-existential body" do
+    throwError s!"Negative True witness test FAILED: {trueWitErrs}"
+  let falseWitErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadFalseWitProg true
+  unless hasErr falseWitErrs "has trivial/non-existential body" do
+    throwError s!"Negative False-> witness test FAILED: {falseWitErrs}"
+  let orWitErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadOrWitProg true
+  unless hasErr orWitErrs "has trivial/non-existential body" do
+    throwError s!"Negative True-or-Exists witness test FAILED: {orWitErrs}"
+  let impTrueErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadImpTrueWitProg true
+  unless hasErr impTrueErrs "has trivial/non-existential body" do
+    throwError s!"Negative Exists-imp-True witness test FAILED: {impTrueErrs}"
+  let vacImpErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadVacImpWitProg true
+  unless hasErr vacImpErrs "has trivial/non-existential body" do
+    throwError s!"Negative vacuous-imp witness test FAILED: {vacImpErrs}"
+  let nonExErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadNonExWitProg true
+  unless hasErr nonExErrs "has trivial/non-existential body" do
+    throwError s!"Negative non-existential witness test FAILED: {nonExErrs}"
+  let exTrueErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadExTrueWitProg true
+  unless hasErr exTrueErrs "has trivial/non-existential body" do
+    throwError s!"Negative Exists-True witness test FAILED: {exTrueErrs}"
+  let wrapFalseErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadWrapFalseProg true
+  unless hasErr wrapFalseErrs "has vacuous False hypothesis" &&
+         hasErr wrapFalseErrs "cannot be wrapped in ∀/→" do
+    throwError s!"Negative wrapped False-> conjunct test FAILED: {wrapFalseErrs}"
+  -- (p) Strict out-of-range declaration span accounting (`SURFACE RULE`)
+  let testMasks : Std.HashMap Name (Array Bool) :=
+    ({} : Std.HashMap Name (Array Bool)).insert `LeanSVM.Svm.Spec #[true, false, true]
+  let (okCnt, okRangeErrs) :=
+    sumAuditedRanges `DemoProg testMasks [(`dOk, `LeanSVM.Svm.Spec, 1, 3)]
+  unless okCnt == 2 && okRangeErrs.isEmpty do
+    throwError s!"Valid sumAuditedRanges test FAILED: cnt={okCnt} errs={okRangeErrs}"
+  let (_, badRangeErrs) := sumAuditedRanges `DemoProg testMasks [
+    (`dZero, `LeanSVM.Svm.Spec, 0, 1),
+    (`dInv, `LeanSVM.Svm.Spec, 3, 2),
+    (`dPast, `LeanSVM.Svm.Spec, 1, 99),
+    (`dMiss, `LeanSVM.Svm.Chain, 1, 1)
+  ]
+  unless badRangeErrs.length == 4 &&
+         hasErr badRangeErrs "out-of-range span (0, 1)" &&
+         hasErr badRangeErrs "out-of-range span (3, 2)" &&
+         hasErr badRangeErrs "out-of-range span (1, 99)" &&
+         hasErr badRangeErrs "missing code mask" do
+    throwError s!"Out-of-range sumAuditedRanges test FAILED: {badRangeErrs}"
+  -- (q) Optional extra allowed modules (accepts safe layout module, rejects Proofs/Verify)
+  unless isAllowedImport p "Impl" `Percolator.Layout [`Percolator.Layout] &&
+         isAllowedImport p "Audit" `Percolator.Layout [`Percolator.Layout] &&
+         !isAllowedImport p "Audit" `DemoProg.Proofs.Evil [`DemoProg.Proofs.Evil] &&
+         !isAllowedImport p "Audit" `OtherProg.Proofs.Evil [`OtherProg.Proofs.Evil] &&
+         !isAllowedImport p "Audit" `LeanSVM.Svm.Checker [`LeanSVM.Svm.Checker] &&
+         !isAllowedImport p "Audit" `LeanSVM.Verify.Hygiene [`LeanSVM.Verify.Hygiene] do
+    throwError "Extra allowed modules unit test FAILED"
+  let badExtraErrs ← collectAuditErrors goodPfx true [`LeanSVM.Verify.Hygiene]
+  unless hasErr badExtraErrs "IMPORT RULE" && hasErr badExtraErrs "extra allowed module" do
+    throwError s!"Forbidden extraAllowed test FAILED: {badExtraErrs}"
 
 /-! ### 4. Axiom and Statement-Hygiene Audit of `LeanSVM.Svm.` -/
 
