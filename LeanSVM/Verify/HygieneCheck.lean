@@ -18,6 +18,7 @@ import LeanSVM.Verify.VerifiedHandlerTest
 import LeanSVM.Verify.VerifiedCpiHandlerTest
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Compiler.SpillSafeProofs
+import LeanSVM.Svm.CheckerTest
 
 namespace LeanSVM.Verify.HygieneCheck
 
