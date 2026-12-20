@@ -390,12 +390,16 @@ noncomputable def UnifiedTokenCpiPrep.of_token2022_transferChecked_cpi
     (inv : CpiInvocation) (srcInfo mintInfo dstInfo authInfo : CpiAccountInfo)
     (hSrcData : srcInfo.dataPtr = AccountView.dataPtr src.ptr)
     (hDstData : dstInfo.dataPtr = AccountView.dataPtr dst.ptr)
+    (hSrcKey : readPubkey (serializeTx c metas signers ix progId) srcInfo.keyPtr = src.key)
+    (hDstKey : readPubkey (serializeTx c metas signers ix progId) dstInfo.keyPtr = dst.key)
     (hAuthKey : readPubkey (serializeTx c metas signers ix progId) authInfo.keyPtr = auth.key)
     (h22 : isToken2022Inv (serializeTx c metas signers ix progId).mem inv)
     (hOp : (serializeTx c metas signers ix progId).mem inv.dataPtr = 12)
     (hInfos : inv.infos = [srcInfo, mintInfo, dstInfo, authInfo])
     (hNoPermDel : Token2022Cpi.permanentDelegate (serializeTx c metas signers ix progId).mem
       mintInfo authInfo = false)
+    (hZeroFee : Token2022Cpi.transferFee (serializeTx c metas signers ix progId).mem inv mintInfo
+      (memReadU64 (serializeTx c metas signers ix progId).mem (inv.dataPtr + 1)) = 0)
     (hCpiOk : token2022CpiHandler (serializeTx c metas signers ix progId).mem inv = (0, sPost.mem))
     (hSrcLamPost : sPost.readU64 (src.ptr + ABI.accLamportsOffset) ≠ 0)
     (hDstLamPost : sPost.readU64 (dst.ptr + ABI.accLamportsOffset) ≠ 0)
@@ -405,6 +409,9 @@ noncomputable def UnifiedTokenCpiPrep.of_token2022_transferChecked_cpi
   let sPre := serializeTx c metas signers ix progId
   let amt := memReadU64 sPre.mem (inv.dataPtr + 1)
   have hNeIdx : src.idx ≠ dst.idx := fun h => hDistinct (by simp only [CpiWritableSlot.key, h])
+  have hDistinctKey : memEq32 sPre.mem srcInfo.keyPtr dstInfo.keyPtr = false := by
+    rw [Bool.eq_false_iff, Ne, memEq32_iff_readPubkey sPre, hSrcKey, hDstKey]
+    exact hDistinct
   obtain ⟨hSNW, hSPD⟩ := slot_bounds (progId := progId) hBounds src
   obtain ⟨hDNW, hDPD⟩ := slot_bounds (progId := progId) hBounds dst
   have hSrcSz := hSrcLayout.sizeGe
@@ -412,7 +419,8 @@ noncomputable def UnifiedTokenCpiPrep.of_token2022_transferChecked_cpi
   have hSD := slot_nonDup_disj (progId := progId) hBounds src dst.hLt dst.hNd hNeIdx
   rw [slot_acctOrEmpty dst] at hSD
   obtain ⟨hAuthRaw, hLe, hNoOv, hSB, hDB, hFrRaw⟩ :=
-    tok22_transferChecked_handler_effect h22 hOp hInfos (hSrcData ▸ by omega) (hDstData ▸ by omega) hNoPermDel hCpiOk
+    tok22_transferChecked_handler_effect h22 hOp hInfos (hSrcData ▸ by omega) (hDstData ▸ by omega)
+      hDistinctKey hNoPermDel hZeroFee hCpiOk
   rw [hSrcData, slot_read_splAmount (progId := progId) hBounds src hSrcSz] at hLe hSB
   rw [hDstData, slot_read_splAmount (progId := progId) hBounds dst hDstSz] at hNoOv hDB
   rw [hSrcData] at hAuthRaw hFrRaw

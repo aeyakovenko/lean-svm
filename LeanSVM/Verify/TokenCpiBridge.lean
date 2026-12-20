@@ -405,6 +405,8 @@ theorem splV1_transferChecked_handler_effect {mem mem' : UInt64 → UInt8} {inv 
 private theorem tok22_patch_in_bounds {mem : UInt64 → UInt8} {inv : CpiInvocation}
     {src mint dst auth : CpiAccountInfo} {x : UInt64}
     (hSNW : src.dataPtr.toNat + 165 < 2 ^ 64) (hDNW : dst.dataPtr.toNat + 165 < 2 ^ 64)
+    (hDistinct : memEq32 mem src.keyPtr dst.keyPtr = false)
+    (hZeroFee : Token2022Cpi.transferFee mem inv mint (memReadU64 mem (inv.dataPtr + 1)) = 0)
     {p : Token2022Cpi.Patch}
     (hp : p ∈ Token2022Cpi.transferPatches mem inv src mint dst auth)
     (hin : inSpanNat p.base p.size x) :
@@ -416,6 +418,9 @@ private theorem tok22_patch_in_bounds {mem : UInt64 → UInt8} {inv : CpiInvocat
   have hD64 : (dst.dataPtr + 64).toNat = dst.dataPtr.toNat + 64 := u64_add_val (k := 64) rfl (by omega)
   unfold Token2022Cpi.transferPatches at hp
   dsimp only at hp
+  have hSelfF : Token2022Cpi.selfTransfer mem src dst = false := hDistinct
+  rw [hZeroFee, hSelfF] at hp
+  simp only [Bool.false_eq_true, ↓reduceIte, beq_self_eq_true, List.append_nil] at hp
   split at hp
   · split at hp
     · simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hp
@@ -448,7 +453,9 @@ theorem tok22_transferChecked_handler_effect {mem mem' : UInt64 → UInt8} {inv 
     (h22 : isToken2022Inv mem inv) (hOp : mem inv.dataPtr = 12)
     (hInfos : inv.infos = [src, mint, dst, auth])
     (hSNW : src.dataPtr.toNat + 165 < 2 ^ 64) (hDNW : dst.dataPtr.toNat + 165 < 2 ^ 64)
+    (hDistinct : memEq32 mem src.keyPtr dst.keyPtr = false)
     (hNoPermDel : Token2022Cpi.permanentDelegate mem mint auth = false)
+    (hZeroFee : Token2022Cpi.transferFee mem inv mint (memReadU64 mem (inv.dataPtr + 1)) = 0)
     (hOk : token2022CpiHandler mem inv = (0, mem')) :
     let amt := memReadU64 mem (inv.dataPtr + 1)
     (memEq32 mem (src.dataPtr + 32) auth.keyPtr = true ∨
@@ -461,17 +468,18 @@ theorem tok22_transferChecked_handler_effect {mem mem' : UInt64 → UInt8} {inv 
     (∀ x, ¬ (src.dataPtr.toNat + 64 ≤ x.toNat ∧ x.toNat < src.dataPtr.toNat + 129 ∧
         x.toNat ≠ src.dataPtr.toNat + 108) →
       ¬ (dst.dataPtr.toNat + 64 ≤ x.toNat ∧ x.toNat < dst.dataPtr.toNat + 72) → mem' x = mem x) := by
-  obtain ⟨sI, mI, dI, aI, hInf', hChk, _, hLe, hNoOv, hSBNat, hDBNat, hPFrame, _, _⟩ :=
+  obtain ⟨sI, mI, dI, aI, hInf', hChk, _, hLe, hBal, hPFrame, _, _⟩ :=
     token2022_transferChecked_effect h22 hOp hOk
   have hEq := hInfos.symm.trans hInf'
   simp only [List.cons.injEq, and_true] at hEq
   obtain ⟨rfl, rfl, rfl, rfl⟩ := hEq
+  have hSelfF : Token2022Cpi.selfTransfer mem src dst = false := hDistinct
+  simp only [hSelfF, Bool.false_eq_true, ↓reduceIte, hZeroFee, UInt64.sub_zero] at hBal
+  obtain ⟨hNoOv, hSBNat, hDBNat⟩ := hBal
   have hAuth : memEq32 mem (src.dataPtr + 32) auth.keyPtr = true ∨
       (memReadU32 mem (src.dataPtr + 72) = 1 ∧ memEq32 mem (src.dataPtr + 76) auth.keyPtr = true ∧
        (memReadU64 mem (inv.dataPtr + 1)).toNat ≤ (memReadU64 mem (src.dataPtr + 121)).toNat) := by
-    have hC := hChk
-    simp only [Token2022Cpi.transferChecks, Bool.and_eq_true] at hC
-    have hA := hC.1.1.2
+    have hA := Token2022Cpi.transferChecks_authority hChk
     rw [hNoPermDel, Bool.false_or] at hA
     by_cases hD : Token2022Cpi.delegated mem src mint auth = true
     · rw [ite_eq_left hD] at hA
@@ -484,7 +492,7 @@ theorem tok22_transferChecked_handler_effect {mem mem' : UInt64 → UInt8} {inv 
     UInt64.toNat_inj.mp (hSBNat.trans (u64_sub_toNat_noWrap hLe).symm),
     UInt64.toNat_inj.mp (hDBNat.trans (u64_add_toNat_noWrap hNoOv).symm),
     fun x hNS hND => hPFrame x (fun p hp hin => ?_)⟩
-  rcases tok22_patch_in_bounds hSNW hDNW hp hin with h1 | h2
+  rcases tok22_patch_in_bounds hSNW hDNW hDistinct hZeroFee hp hin with h1 | h2
   · exact hNS h1
   · exact hND h2
 
