@@ -40,7 +40,8 @@ export LeanSVM.Verify.VerifiedHandler (AccountSpec VerifiedHandler VerifiedHandl
 /-! ### Verified CPI & Account-Close Handler Surface -/
 
 export LeanSVM.Verify.VerifiedCpiHandler
-  (VerifiedCpiHandler2 VerifiedCloseHandler guardContract ofExcept Exact)
+  (VerifiedCpiHandler2 VerifiedCloseHandler guardContract ofExcept Exact
+   SplAuthKind SplTransferCall splAfter)
 
 /-! ### Semantic Witness & Trace-Invariant Combinators -/
 

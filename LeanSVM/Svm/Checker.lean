@@ -46,11 +46,14 @@ private def isCoreMod (m : Name) : Bool :=
     (counted honestly in `SvmAud` with `thmValues = false`, never `Hygiene` or proof-only
     automation modules). -/
 private def svmDeclSurfaceMods : List Name :=
-  [ `LeanSVM.Verify.VerifiedHandler,
+  [ `LeanSVM.RecordAction,
+    `LeanSVM.Verify.Memory,
+    `LeanSVM.Verify.VerifiedHandler,
     `LeanSVM.Verify.VerifiedCpiHandler,
     `LeanSVM.Verify.Query,
     `LeanSVM.Verify.QueryByte,
     `LeanSVM.Verify.HandlerContract,
+    `LeanSVM.Verify.HandlerStore,
     `LeanSVM.Verify.World,
     `LeanSVM.Verify.TypedStruct,
     `LeanSVM.Verify.TypedProgram,

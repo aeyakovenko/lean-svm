@@ -171,6 +171,70 @@ theorem Proofs.audit_complete : Audit.AllPromises :=
 
 end GoodWitnessedProg
 
+namespace GoodSplCpiProg
+
+def Impl.splCall : LeanSVM.Svm.Decl.SplTransferCall (Fin 6) UInt64 UInt64 where
+  tokProg  := 2
+  src      := 3
+  mint     := 4
+  dst      := 5
+  auth     := .pda 5 0x5641554C 0 (fun _ => 255)
+  amount   := fun _ amt => amt
+  decimals := fun _ => 6
+
+def Impl.withdrawHandler : LeanSVM.Svm.Decl.VerifiedCpiHandler2 (Fin 6) 8 UInt64 UInt64 where
+  first    := 0
+  second   := 1
+  specs    := []
+  errAlias := 4
+  read     := LeanSVM.Verify.Query.arg 0
+  compute  := fun amt _ => pure amt
+  fields₁  := fun _ _ _ => LeanSVM.Writes.nil
+  fields₂  := fun _ _ _ => LeanSVM.Writes.nil
+  after    := LeanSVM.Svm.Decl.splAfter Impl.splCall
+
+def Audit.SplForeignProtected (x : LeanSVM.Svm.Decl.QueryInputs (Fin 6)) (slot : UInt64)
+    (db : LeanSVM.Verify.HandlerContract.AccountDb) (owner : LeanSVM.Verify.Pubkey) : Prop :=
+  x.key 2 ≠ owner →
+    (Impl.withdrawHandler.splBody Impl.splCall x slot db).Foreign owner
+      (Impl.splCall.childScope x).program
+
+def Audit.SplForeignProtectedNV : Prop :=
+  ∃ (x : LeanSVM.Svm.Decl.QueryInputs (Fin 6)) (slot : UInt64)
+    (db : LeanSVM.Verify.HandlerContract.AccountDb) (owner : LeanSVM.Verify.Pubkey),
+    (db (x.key 0)).owner = owner ∧
+    x.key 2 ≠ owner ∧
+    (Impl.withdrawHandler.eval x slot).isOk = true ∧
+    (Impl.withdrawHandler.splBody Impl.splCall x slot db).Foreign owner
+      (Impl.splCall.childScope x).program
+
+def Audit.AllPromises : Prop :=
+  (∀ x slot db owner, Audit.SplForeignProtected x slot db owner) ∧ Audit.SplForeignProtectedNV
+
+theorem Proofs.spl_foreign_protected (x : LeanSVM.Svm.Decl.QueryInputs (Fin 6)) (slot : UInt64)
+    (db : LeanSVM.Verify.HandlerContract.AccountDb) (owner : LeanSVM.Verify.Pubkey) :
+    Audit.SplForeignProtected x slot db owner :=
+  fun hNe => Impl.withdrawHandler.splBody_foreign Impl.splCall x slot db hNe
+
+theorem Proofs.spl_foreign_protected_nv : Audit.SplForeignProtectedNV := by
+  let owner : LeanSVM.Verify.Pubkey := ⟨99, 0, 0, 0⟩
+  let x : LeanSVM.Svm.Decl.QueryInputs (Fin 6) :=
+    { key := fun i => ⟨i.val.toUInt64 + 1, 0, 0, 0⟩
+      acct := fun i => ⟨⟨i.val.toUInt64 + 1, 0, 0, 0⟩, ⟨9, 0, 0, 0⟩, 1, ByteArray.empty, false⟩
+      writable := fun _ => true
+      signer := fun _ => false
+      ix := ⟨Array.replicate 8 1⟩
+      pid := ⟨9, 0, 0, 0⟩ }
+  let db : LeanSVM.Verify.HandlerContract.AccountDb := fun k => ⟨k, owner, 1, ByteArray.empty, false⟩
+  have hNe : x.key 2 ≠ owner := by decide
+  have hEv : (Impl.withdrawHandler.eval x 0).isOk = true := rfl
+  exact ⟨x, 0, db, owner, rfl, hNe, hEv, Proofs.spl_foreign_protected x 0 db owner hNe⟩
+
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨Proofs.spl_foreign_protected, Proofs.spl_foreign_protected_nv⟩
+
+end GoodSplCpiProg
+
 namespace GoodProgImplProg
 
 def Audit.ErrCodePos : Prop := LeanSVM.Err.invalidArgument > 0
@@ -615,6 +679,11 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
   unless repDead.deadImpl == #[`LeanSVM.Svm.CheckerTest.DeadDeclsProg.Impl.instructionTag] &&
          repDead.deadProofs == #[`LeanSVM.Svm.CheckerTest.DeadDeclsProg.Proofs.unusedLemma] do
     throwError s!"DeadDeclsProg mismatch: impl={repDead.deadImpl} proofs={repDead.deadProofs}"
+  -- (u) Positive declarative `SplTransferCall` + `splAfter` inside `VerifiedCpiHandler2`
+  let repSpl ← collectAuditReport `LeanSVM.Svm.CheckerTest.GoodSplCpiProg true
+  unless repSpl.errors.isEmpty && repSpl.deadImpl.isEmpty && repSpl.deadProofs.isEmpty &&
+         repSpl.svmAudLoc > 0 && repSpl.numPromises == 1 && repSpl.numWitnesses == 1 do
+    throwError s!"Positive GoodSplCpiProg FAILED: {repSpl.errors} / {repSpl.summary}"
 
 /-! ### 4. Axiom and Statement-Hygiene Audit of `LeanSVM.Svm.` -/
 

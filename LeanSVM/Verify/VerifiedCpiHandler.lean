@@ -14,6 +14,10 @@ Anchor-like `VerifiedHandler` Proving DSL (Layer 2):
 4. `VerifiedCloseHandler` (wrapping `Query.Close`) with `bounded`, `safe`, existential-free
    `backward_ok`/`backward_ok_prefix`, `protects`, `nonTarget_unchanged`, `exact`,
    `outcome_reclaimed`, `verify_prefix`/`verify_prefix_noClock`, and `checked_result`.
+5. Declarative SPL `TransferChecked` CPI combinator (`SplAuthKind`, `SplTransferCall`,
+   `splAfter`, `childScope`, `contract`, `contract_foreign`) with generic `VerifiedCpiHandler2`
+   post-CPI extractors (`spl_after_post`, `backward_spl_ok_prefix`, `spl_after_req`,
+   `cpi_compose_spl`, `protects_spl`).
 -/
 set_option autoImplicit false
 
@@ -767,6 +771,671 @@ theorem checked_result {sz hex} (art : LeanSVM.Compiler.CheckedArtifact sz hex)
 
 end ClosePrefix
 end VerifiedCloseHandler
+
+/-! ### 5. Declarative SPL `TransferChecked` CPI Combinator (`SplTransferCall`, `splAfter`) -/
+
+/-- Authorization mode for a declarative SPL `TransferChecked` CPI call:
+    either a transaction signer or a 3-seed PDA `[tag(4B), key(seedAcct)(32B), bump(1B)]`. -/
+inductive SplAuthKind (ι α : Type) where
+  | signer (auth : ι)
+  | pda (auth : ι) (tag : UInt32) (seedAcct : ι) (bump : α → UInt8)
+
+namespace SplAuthKind
+variable {ι α : Type}
+
+/-- Authority account index for both signer- and PDA-authorized SPL transfers. -/
+@[inline] def acct : SplAuthKind ι α → ι
+  | .signer auth => auth
+  | .pda auth _ _ _ => auth
+
+/-- Minimum caller stack headroom required by `CPI.tokenTransferChecked` / `tokenTransferCheckedSigned`. -/
+def minStack : SplAuthKind ι α → Nat
+  | .signer _ => 376
+  | .pda _ _ _ _ => 449
+
+/-- Post-CPI authorization fact extracted from a successful `TransferChecked`:
+    either the authority signed the outer transaction or it derives from the declared 3-seed PDA. -/
+def AuthOk (auth : SplAuthKind ι α) (x : Query.Inputs ι) (sg : List Pubkey) (a : α) : Prop :=
+  match auth with
+  | .signer k => x.key k ∈ sg
+  | .pda k tag seedAcct bump =>
+    x.key k ∉ sg →
+      pdaDerive (pda3SeedsBytes tag (x.key seedAcct) (bump a)) (pubkeyToBytes x.pid) =
+        pubkeyToBytes (x.key k)
+
+/-- PDA authorization predicate matching a `SplAuthKind` for `HandlerContract.Scope.grants`. -/
+def pdaPred (auth : SplAuthKind ι α) (x : Query.Inputs ι) (a : α) : Pubkey → Pubkey → Prop :=
+  match auth with
+  | .signer _ => fun _ _ => False
+  | .pda _ tag seedAcct bump => fun pid k =>
+    pdaDerive (pda3SeedsBytes tag (x.key seedAcct) (bump a)) (pubkeyToBytes pid) = pubkeyToBytes k
+
+theorem authOk_grants {auth : SplAuthKind ι α} {x : Query.Inputs ι} {sg : List Pubkey} {a : α}
+    {pda : Pubkey → Pubkey → Prop} (hOk : auth.AuthOk x sg a)
+    (hPda : ∀ k, auth.pdaPred x a x.pid k → pda x.pid k) :
+    x.key auth.acct ∈ sg ∨ pda x.pid (x.key auth.acct) := by
+  cases auth with
+  | signer k => exact Or.inl hOk
+  | pda k tag seedAcct bump =>
+    by_cases hMem : x.key k ∈ sg
+    · exact Or.inl hMem
+    · exact Or.inr (hPda (x.key k) (hOk hMem))
+
+end SplAuthKind
+
+/-- Declarative specification of an SPL Token / Token-2022 `TransferChecked` CPI call
+    for use as `VerifiedCpiHandler2.after` via `splAfter` (no raw `SolanaM` boilerplate). -/
+structure SplTransferCall (ι α β : Type) where
+  tokProg  : ι
+  src      : ι
+  mint     : ι
+  dst      : ι
+  auth     : SplAuthKind ι α
+  amount   : α → β → UInt64
+  decimals : α → UInt8
+
+namespace SplTransferCall
+variable {ι α β : Type} (spl : SplTransferCall ι α β)
+
+/-- Authority account index of the transfer. -/
+@[inline] def authAcct : ι := spl.auth.acct
+
+/-- Execute the declarative `TransferChecked` CPI (user-signed or 3-seed PDA-signed). -/
+@[inline] def run (a : α) (b : β) (p : Query.Cursor ι) : SolanaM Unit :=
+  match spl.auth with
+  | .signer auth =>
+    CPI.tokenTransferChecked (p.slot spl.tokProg) (p.slot spl.src) (p.slot spl.mint) (p.slot spl.dst)
+      (p.slot auth) (spl.amount a b) (spl.decimals a)
+  | .pda auth tag seedAcct bump =>
+    CPI.tokenTransferCheckedSigned (p.slot spl.tokProg) (p.slot spl.src) (p.slot spl.mint) (p.slot spl.dst)
+      (p.slot auth) (spl.amount a b) (spl.decimals a) tag (AccountView.keyPtr (p.slot seedAcct)) (bump a)
+
+/-- Drop-in `VerifiedCpiHandler2.after` continuation executing `spl.run`. -/
+@[inline] def after : α → UInt64 → β → Query.Cursor ι → SolanaM Unit :=
+  fun a _ b p => spl.run a b p
+
+/-- Functional `HandlerContract` model for the SPL transfer against intermediate database `db`. -/
+def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β) : Contract :=
+  Contract.splTransfer db (x.key spl.src) (x.key spl.dst) (spl.amount a b)
+
+/-- Canonical 4-account SPL `TransferChecked` child `Scope`: `[src(W), mint(R), dst(W), auth(S)]`
+    invoked on `x.key spl.tokProg`. -/
+def childScope (x : Query.Inputs ι) : Scope where
+  program := x.key spl.tokProg
+  metas   := [⟨x.key spl.src, true⟩, ⟨x.key spl.mint, false⟩, ⟨x.key spl.dst, true⟩, ⟨x.key spl.authAcct, false⟩]
+  signers := [x.key spl.authAcct]
+
+/-- Every account not owned by `x.key spl.tokProg` (e.g. non-SPL/Token-2022 program accounts) is
+    foreign-protected across the declarative SPL transfer contract. -/
+theorem contract_foreign (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β)
+    {owner : Pubkey} (hNe : x.key spl.tokProg ≠ owner) :
+    (spl.contract db x a b).Foreign owner (spl.childScope x).program :=
+  Contract.splTransfer_foreign (x.key spl.src) (x.key spl.dst) (spl.amount a b) hNe
+
+theorem childScope_grants_iff (x : Query.Inputs ι) (parent : Scope) (pda : Pubkey → Pubkey → Prop) :
+    parent.grants (spl.childScope x) pda ↔
+      metaIsWritable parent.metas (x.key spl.src) = true ∧
+      metaIsWritable parent.metas (x.key spl.dst) = true ∧
+      (x.key spl.authAcct ∈ parent.signers ∨ pda parent.program (x.key spl.authAcct)) := by
+  constructor
+  · rintro ⟨hWr, hSg⟩
+    refine ⟨hWr (x.key spl.src) ?_, hWr (x.key spl.dst) ?_, hSg (x.key spl.authAcct) (by simp [childScope])⟩
+    · simp [childScope, metaIsWritable]
+    · simp [childScope, metaIsWritable]
+  · rintro ⟨hSrc, hDst, hAuth⟩
+    refine ⟨fun k hk => ?_, fun k hk => ?_⟩
+    · simp only [childScope, metaIsWritable, List.any_cons, List.any_nil, Bool.and_false,
+        Bool.and_true, Bool.or_false, Bool.false_or, Bool.or_eq_true, beq_iff_eq] at hk
+      rcases hk with rfl | rfl
+      · exact hSrc
+      · exact hDst
+    · simp only [childScope, List.mem_cons, List.not_mem_nil, or_false] at hk
+      exact hk ▸ hAuth
+
+private theorem prefixIndex_inj {ms : List TxAccMeta} {n : Nat} {h : n ≤ ms.length} {a b : Fin n}
+    (hEq : prefixIndex n h a = prefixIndex n h b) : a = b :=
+  Fin.ext (congrArg (fun x : Fin ms.length => x.val) hEq)
+
+/-- Build `TxCommitFrame.TransferSlots` for a prefix-indexed `SplTransferCall`. -/
+def transferSlots {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {pid : Pubkey} {n : Nat} (spl : SplTransferCall (Fin n) α β)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (hLen : n ≤ ms.length)
+    (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true)
+    (hNeSD : spl.src ≠ spl.dst)
+    (hTokKey : b.key (prefixIndex n hLen spl.tokProg) = splTokenProgId) :
+    TransferSlots b where
+  token := prefixIndex n hLen spl.tokProg
+  source := prefixIndex n hLen spl.src
+  mint := prefixIndex n hLen spl.mint
+  destination := prefixIndex n hLen spl.dst
+  authority := prefixIndex n hLen spl.authAcct
+  token_nonDup := hNd spl.tokProg
+  source_nonDup := hNd spl.src
+  mint_nonDup := hNd spl.mint
+  destination_nonDup := hNd spl.dst
+  authority_nonDup := hNd spl.authAcct
+  source_ne_destination := fun hEq => hNeSD (prefixIndex_inj hEq)
+  token_key := hTokKey
+
+end SplTransferCall
+
+/-- Drop-in `VerifiedCpiHandler2.after` combinator for a declarative `SplTransferCall`. -/
+@[inline] def splAfter {ι α β : Type} (spl : SplTransferCall ι α β) :
+    α → UInt64 → β → Query.Cursor ι → SolanaM Unit :=
+  spl.after
+
+namespace VerifiedCpiHandler2
+
+section SplCombinators
+variable {ι α β : Type} {len : UInt64} (h : VerifiedCpiHandler2 ι len α β)
+
+/-- Child SPL transfer contract evaluated on `h.eval x slot` (disabled when `h.eval` fails). -/
+def splBody (spl : SplTransferCall ι α β) (x : Query.Inputs ι) (slot : UInt64) (db : AccountDb) : Contract :=
+  ofExcept (h.eval x slot) fun r => spl.contract db x r.1 r.2.1
+
+/-- Full caller+child `Contract` model for a `VerifiedCpiHandler2` whose `after` is `splAfter spl`. -/
+def splModel (spl : SplTransferCall ι α β) (x : Query.Inputs ι) (slot : UInt64) (db : AccountDb) : Contract :=
+  h.cpiModel x slot (spl.childScope x) (h.splBody spl x slot ((h.localModel x slot).apply db))
+
+theorem splBody_foreign (spl : SplTransferCall ι α β) (x : Query.Inputs ι) (slot : UInt64) (db : AccountDb)
+    {owner : Pubkey} (hNe : x.key spl.tokProg ≠ owner) :
+    (h.splBody spl x slot db).Foreign owner (spl.childScope x).program :=
+  ofExcept_foreign (h.eval x slot) (fun r => spl.contract db x r.1 r.2.1) hNe fun r _ =>
+    spl.contract_foreign db x r.1 r.2.1 hNe
+
+theorem protects_spl {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
+    {ok : Bool} {result : Pubkey → Option ChainAcct} {owner : Pubkey}
+    (spl : SplTransferCall ι α β) (x : Query.Inputs ι) (slot : UInt64)
+    (step : (h.splModel spl x slot c.acctOrEmpty).Outcome pda s c ok result)
+    (otherLocal : s.program ≠ owner) (otherTok : x.key spl.tokProg ≠ owner)
+    (live : ∀ k, metaIsWritable s.metas k = true → ∀ r, c.accts k = some r → r.lamports ≠ 0) :
+    Contract.Protects owner c result :=
+  h.protects_cpi x slot step otherLocal (h.splBody_foreign spl x slot _ otherTok) live
+
+end SplCombinators
+
+private theorem memStackOr_trans_same {s₁ s₂ s₃ : SvmState} {R : Ptr → Prop}
+    (h₁ : MemStackOr s₁ s₂ R) (h₂ : MemStackOr s₂ s₃ R) : MemStackOr s₁ s₃ R :=
+  (h₁.trans h₂).weaken fun _ h => h.elim id id
+
+private theorem memStackOr_writeWords_dirty {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} {n : Nat} {b : TxSlotBundle c ms sg ix pid n}
+    {dirty : List (Fin n)} {i : Fin n} (hi : i ∈ dirty) (hnd : b.nonDup i = true)
+    {s : SvmState} {fs : Contract.Words} (hFit : Contract.Fits (b.acct i).data.size fs) :
+    MemStackOr s (Contract.writeWords (b.dataPtr i.val) s fs) (dirtyData b dirty) := by
+  induction fs generalizing s with
+  | nil => exact MemStackOr.refl s (dirtyData b dirty)
+  | cons f rest ih =>
+    have hF := hFit f List.mem_cons_self
+    have hInfo := (b.slot_info hnd).2.1
+    have hData : (b.dataPtr i.val).toNat = (b.slotPtr i.val).toNat + 88 :=
+      dataPtr_toNat_of_lt (by omega)
+    have hStep : MemStackOr s (s.writeU64 (b.dataPtr i.val + f.1) f.2) (dirtyData b dirty) := by
+      intro x hx
+      refine mem_writeU64_outside_span s (b.dataPtr i.val + f.1) x f.2 (by
+        rw [u64_add_toNat_noWrap (by omega)]
+        omega) fun hIn => hx (Or.inr (TxCommitFrame.in_dirtyData hi hnd (off := f.1) (size := 8) (by
+          change f.1.toNat + 8 ≤ (b.acct i).data.size
+          exact hF) hIn))
+    exact memStackOr_trans_same hStep (ih (fun g hg => hFit g (List.mem_cons_of_mem f hg)))
+
+private theorem writeWords_meta (p : Ptr) (s : SvmState) (fs : Contract.Words) :
+    (Contract.writeWords p s fs).cpiHandler = s.cpiHandler ∧
+    (Contract.writeWords p s fs).callerProgramId = s.callerProgramId ∧
+    (Contract.writeWords p s fs).callerSlotPrivileges = s.callerSlotPrivileges ∧
+    (Contract.writeWords p s fs).stackSp = s.stackSp := by
+  induction fs generalizing s with
+  | nil => exact ⟨rfl, rfl, rfl, rfl⟩
+  | cons f rest ih => exact ih (s.writeU64 (p + f.1) f.2)
+
+private theorem seedKeyPtr_props {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} {n : Nat} {b : TxSlotBundle c ms sg ix pid n}
+    {dirty : List (Fin n)} {i : Fin n} (hnd : b.nonDup i = true) {sMid : SvmState}
+    (hPre : MemStackOr b.sPre sMid (dirtyData b dirty)) :
+    ACC_MEM_LO.toNat ≤ (AccountView.keyPtr (b.slotPtr i.val)).toNat ∧
+    (AccountView.keyPtr (b.slotPtr i.val)).toNat + 32 < 2 ^ 64 ∧
+    readPubkey sMid (AccountView.keyPtr (b.slotPtr i.val)) = b.key i := by
+  have hInfo := b.slot_info hnd
+  have hKeyPtr : (AccountView.keyPtr (b.slotPtr i.val)).toNat = (b.slotPtr i.val).toNat + 8 :=
+    keyPtr_toNat_of_lt (by omega)
+  have hHdr := b.hdr_unchanged_of_inDirtyDataSlots hPre hnd
+  have hHdrInfo := b.slot_hdr_info_of_unchanged hnd hHdr
+  exact ⟨by omega, by omega, hHdrInfo.1⟩
+
+section SplPrefix
+variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey} {n : Nat}
+  {len : UInt64} {α β : Type} (h : VerifiedCpiHandler2 (Fin n) len α β)
+local notation "pIn " hL:max => Query.inputs c ms sg ix pid (prefixIndex n hL)
+local notation "pCur " b:max hL:max => Query.slotCursor b (prefixIndex n hL)
+
+private theorem midState_memStackOr {b : TxSlotBundle c ms sg ix pid ms.length} {hLen : n ≤ ms.length}
+    (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true) {st w : SvmState}
+    (hW : MemStackOr st w (fun _ => False)) {fs₁ fs₂ : Contract.Words}
+    (hFit₁ : Contract.Fits (b.acct (prefixIndex n hLen h.first)).data.size fs₁)
+    (hFit₂ : Contract.Fits (b.acct (prefixIndex n hLen h.second)).data.size fs₂) :
+    let idx := prefixIndex n hLen
+    let mid := h.toCpiUpdate2.midState b idx w fs₁ fs₂
+    MemStackOr st mid (dirtyData b [idx h.first, idx h.second]) ∧
+    mid.cpiHandler = w.cpiHandler ∧ mid.callerProgramId = w.callerProgramId ∧
+    mid.callerSlotPrivileges = w.callerSlotPrivileges ∧ mid.stackSp = w.stackSp := by
+  let idx := prefixIndex n hLen
+  let dirty : List (Fin ms.length) := [idx h.first, idx h.second]
+  let mid1 := Contract.writeWords (b.dataPtr (idx h.first).val) w fs₁
+  have hPre1 : MemStackOr st w (dirtyData b dirty) := hW.weaken fun _ hF => False.elim hF
+  have hPre2 : MemStackOr w mid1 (dirtyData b dirty) :=
+    memStackOr_writeWords_dirty (i := idx h.first) (List.mem_cons_self) (hNd h.first) hFit₁
+  have hPre3 : MemStackOr mid1 (Contract.writeWords (b.dataPtr (idx h.second).val) mid1 fs₂) (dirtyData b dirty) :=
+    memStackOr_writeWords_dirty (i := idx h.second) (List.mem_cons_of_mem _ List.mem_cons_self) (hNd h.second) hFit₂
+  obtain ⟨hH1, hC1, hP1, hS1⟩ := writeWords_meta (b.dataPtr (idx h.first).val) w fs₁
+  obtain ⟨hH2, hC2, hP2, hS2⟩ := writeWords_meta (b.dataPtr (idx h.second).val) mid1 fs₂
+  exact ⟨memStackOr_trans_same hPre1 (memStackOr_trans_same hPre2 hPre3),
+    hH2.trans hH1, hC2.trans hC1, hP2.trans hP1, hS2.trans hS1⟩
+
+/-- Existential-free post-CPI specification for a `VerifiedCpiHandler2` with `h.after = splAfter spl`:
+    pins `h.PostSpec`, the `TxCommitFrame.TransferFrame` (debit/credit/lamports/untouched accounts),
+    and `spl.auth.AuthOk` (signer membership or 3-seed PDA derivation). -/
+def SplPostSpec (spl : SplTransferCall (Fin n) α β) (b : TxSlotBundle c ms sg ix pid ms.length)
+    (hLen : n ≤ ms.length) (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true)
+    (hNeSD : spl.src ≠ spl.dst) (hTokKey : b.key (prefixIndex n hLen spl.tokProg) = splTokenProgId)
+    (slot : UInt64) (w post : SvmState) : Prop :=
+  let idx := prefixIndex n hLen
+  let x := pIn hLen
+  let slots := spl.transferSlots b hLen hNd hNeSD hTokKey
+  h.PostSpec x slot (pCur b hLen) w post ∧
+  match h.read.eval x with
+  | .error _ => False
+  | .ok a =>
+    match (h.compute a slot).eval with
+    | .error _ => False
+    | .ok bVal =>
+      TransferFrame b [idx h.first, idx h.second] post slots (spl.amount a bVal) ∧
+      spl.auth.AuthOk x sg a
+
+/-- Standalone post-CPI extractor for a single `spl.run` execution after arbitrary `dirty` data writes
+    (usable both unconditionally via `backward_spl_ok_prefix` and inside conditional `after` branches). -/
+theorem spl_after_post (spl : SplTransferCall (Fin n) α β)
+    (b : TxSlotBundle c ms sg ix pid ms.length) {dirty : List (Fin ms.length)}
+    {st mid post : SvmState} {hCpi : VerifyCpiHandler} {a : α} {bVal : β}
+    (hPol : CpiPolicyAgave pid hCpi) (hMem : st.mem = b.sPre.mem)
+    (hLen : n ≤ ms.length) (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true)
+    (hNeSD : spl.src ≠ spl.dst) (hTokKey : b.key (prefixIndex n hLen spl.tokProg) = splTokenProgId)
+    (hPrefix : MemStackOr st mid (dirtyData b dirty))
+    (hHand : mid.cpiHandler = hCpi) (hCaller : mid.callerProgramId = pubkeyToBytes pid)
+    (hPriv : mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
+    (hSpLo : spl.auth.minStack ≤ mid.stackSp.toNat) (hSpHi : mid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hwDirty : ∀ j ∈ dirty, WritableSlot b j)
+    (hAbsent : CoversAbsentWritable b (prefixIndex n hLen spl.src :: prefixIndex n hLen spl.dst :: dirty))
+    (hDirtyLive : ∀ j ∈ dirty, (b.acct j).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable ms key = true → ∀ acct, c.accts key = some acct → acct.lamports ≠ 0)
+    (hSrcLam : post.readU64 (b.slotPtr (prefixIndex n hLen spl.src).val + ABI.accLamportsOffset) ≠ 0)
+    (hDstLam : post.readU64 (b.slotPtr (prefixIndex n hLen spl.dst).val + ABI.accLamportsOffset) ≠ 0)
+    (hCleanSrc : prefixIndex n hLen spl.src ∉ dirty)
+    (hCleanDst : prefixIndex n hLen spl.dst ∉ dirty)
+    (hRun : spl.run a bVal (pCur b hLen) mid = .ok () post) :
+    TransferFrame b dirty post (spl.transferSlots b hLen hNd hNeSD hTokKey) (spl.amount a bVal) ∧
+    spl.auth.AuthOk (pIn hLen) sg a := by
+  let idx := prefixIndex n hLen
+  let x := pIn hLen
+  let slots := spl.transferSlots b hLen hNd hNeSD hTokKey
+  have hPreB : MemStackOr b.sPre mid (dirtyData b dirty) := fun z hz => (hPrefix z hz).trans (congrFun hMem z)
+  cases hAuth : spl.auth with
+  | signer auth =>
+    rw [hAuth] at hSpLo
+    have hRes := TxCommitFrame.splTransfer_of_memStackOr slots hPol hHand hPriv hMem hPrefix
+      (MemStackOr.refl post _) hwDirty hAbsent hDirtyLive hLive hSrcLam hDstLam hCleanSrc hCleanDst
+      hSpLo hSpHi
+      (by simpa [SplTransferCall.run, hAuth, slots, SplTransferCall.transferSlots, SplTransferCall.authAcct,
+        SplAuthKind.acct, Query.slotCursor] using hRun)
+    exact ⟨hRes.1, by simpa [SplAuthKind.AuthOk, hAuth, x, Query.inputs, slots,
+      SplTransferCall.transferSlots, SplTransferCall.authAcct, SplAuthKind.acct,
+      TxSlotBundle.key, TxSlotBundle.accMeta] using hRes.2⟩
+  | pda auth tag seedAcct bump =>
+    rw [hAuth] at hSpLo
+    obtain ⟨hSeedLo, hSeedNW, hSeedKey⟩ := seedKeyPtr_props (i := idx seedAcct) (hNd seedAcct) hPreB
+    have hRes := TxCommitFrame.splTransferSigned_of_memStackOr slots hPol hHand hPriv hMem hPrefix
+      (MemStackOr.refl post _) hwDirty hAbsent hDirtyLive hLive hSrcLam hDstLam hCleanSrc hCleanDst
+      hSpLo hSpHi hSeedLo hSeedNW
+      (by simpa [SplTransferCall.run, hAuth, slots, SplTransferCall.transferSlots, SplTransferCall.authAcct,
+        SplAuthKind.acct, Query.slotCursor] using hRun)
+    refine ⟨hRes.1, fun hNotMem => ?_⟩
+    have hDer := hRes.2 (by
+      simpa [slots, SplTransferCall.transferSlots, SplTransferCall.authAcct, SplAuthKind.acct,
+        hAuth, TxSlotBundle.key, TxSlotBundle.accMeta, x, Query.inputs] using hNotMem)
+    rw [hSeedKey, hCaller] at hDer
+    simpa [slots, SplTransferCall.transferSlots, SplTransferCall.authAcct, SplAuthKind.acct,
+      hAuth, TxSlotBundle.key, TxSlotBundle.accMeta, x, Query.inputs] using hDer
+
+/-- Generic post-CPI extractor for any `VerifiedCpiHandler2` using `h.after = splAfter spl`:
+    from `h.entry ... = .ok () post`, extracts BOTH local writes (`h.PostSpec`) AND the committed
+    SPL debit/credit/non-overflow/untouched-account `TransferFrame` and signer/PDA authorization. -/
+theorem backward_spl_ok_prefix (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = splAfter spl)
+    (safe : h.toCpiUpdate2.Safe) (bound : h.toCpiUpdate2.Bounded)
+    (b : TxSlotBundle c ms sg ix pid ms.length) {st : SvmState} {hCpi : VerifyCpiHandler}
+    (hPol : CpiPolicyAgave pid hCpi) (hMem : st.mem = b.sPre.mem) (dupErr : UInt64)
+    (hLen : n ≤ ms.length) (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true)
+    (hNeSD : spl.src ≠ spl.dst) (hTokKey : b.key (prefixIndex n hLen spl.tokProg) = splTokenProgId)
+    (hCleanSrc₁ : spl.src ≠ h.first) (hCleanSrc₂ : spl.src ≠ h.second)
+    (hCleanDst₁ : spl.dst ≠ h.first) (hCleanDst₂ : spl.dst ≠ h.second)
+    {clock : SolanaM UInt64} {slot : UInt64} {w post : SvmState}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (hHand : w.cpiHandler = hCpi) (hCaller : w.callerProgramId = pubkeyToBytes pid)
+    (hPriv : w.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
+    (hSpLo : spl.auth.minStack ≤ w.stackSp.toNat) (hSpHi : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hAbsent : CoversAbsentWritable b
+      [prefixIndex n hLen spl.src, prefixIndex n hLen spl.dst,
+       prefixIndex n hLen h.first, prefixIndex n hLen h.second])
+    (hLive₁ : (b.acct (prefixIndex n hLen h.first)).lamports ≠ 0)
+    (hLive₂ : (b.acct (prefixIndex n hLen h.second)).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable ms key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
+    (hSrcLam : post.readU64 (b.slotPtr (prefixIndex n hLen spl.src).val + ABI.accLamportsOffset) ≠ 0)
+    (hDstLam : post.readU64 (b.slotPtr (prefixIndex n hLen spl.dst).val + ABI.accLamportsOffset) ≠ 0)
+    (hOk : h.entry clock dupErr ACC_MEM_LO st = .ok () post) :
+    h.SplPostSpec spl b hLen hNd hNeSD hTokKey slot w post := by
+  let idx := prefixIndex n hLen
+  let x := pIn hLen
+  have hPost := h.backward_ok_prefix bound b hMem dupErr hLen hNd time.run hOk
+  refine ⟨hPost, ?_⟩
+  obtain ⟨hIx, hSat, hDist, hRest⟩ := hPost
+  cases hR : h.read.eval (pIn hLen) with
+  | error _ =>
+    rw [hR] at hRest
+    exact False.elim hRest
+  | ok a =>
+    rw [hR] at hRest
+    dsimp only at hRest ⊢
+    cases hC : (h.compute a slot).eval with
+    | error _ =>
+      rw [hC] at hRest
+      exact False.elim hRest
+    | ok bVal =>
+      rw [hC] at hRest
+      dsimp only at hRest ⊢
+      have hEv : h.toCpiUpdate2.eval x slot =
+          .ok (a, bVal, (h.fields₁ a slot bVal).words, (h.fields₂ a slot bVal).words) :=
+        (h.toCpiUpdate2.eval_ok x slot a bVal _ _).mpr
+          ⟨hIx, (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mpr ⟨hSat, hDist, hR⟩,
+            hC, rfl, rfl⟩
+      obtain ⟨_, hWr₁, _, hFit₁, hWr₂, _, hFit₂⟩ := safe x slot a bVal _ _ hEv
+      let dirty : List (Fin ms.length) := [idx h.first, idx h.second]
+      let mid := h.toCpiUpdate2.midState b idx w (h.fields₁ a slot bVal).words (h.fields₂ a slot bVal).words
+      obtain ⟨hPrefix, hH, hC, hP, hS⟩ := h.midState_memStackOr hNd time.mem hFit₁ hFit₂
+      have hwDirty : ∀ j ∈ dirty, WritableSlot b j := fun j hj => by
+        simp only [dirty, List.mem_cons, List.not_mem_nil, or_false] at hj
+        rcases hj with rfl | rfl
+        · exact ⟨hNd h.first, hWr₁⟩
+        · exact ⟨hNd h.second, hWr₂⟩
+      have hDirtyLive : ∀ j ∈ dirty, (b.acct j).lamports ≠ 0 := fun j hj => by
+        simp only [dirty, List.mem_cons, List.not_mem_nil, or_false] at hj
+        rcases hj with rfl | rfl
+        · exact hLive₁
+        · exact hLive₂
+      have hNotIn : ∀ {k : Fin n}, k ≠ h.first → k ≠ h.second → idx k ∉ dirty := fun {k} h1 h2 hm => by
+        simp only [dirty, List.mem_cons, List.not_mem_nil, or_false] at hm
+        rcases hm with hEq | hEq
+        · exact h1 (SplTransferCall.prefixIndex_inj hEq)
+        · exact h2 (SplTransferCall.prefixIndex_inj hEq)
+      rw [hAfter] at hRest
+      exact spl_after_post spl b hPol hMem hLen hNd hNeSD hTokKey hPrefix
+        (hH.trans hHand) (hC.trans hCaller) (hP.trans hPriv) (hS.symm ▸ hSpLo) (hS.symm ▸ hSpHi)
+        hwDirty hAbsent hDirtyLive hLive hSrcLam hDstLam
+        (hNotIn hCleanSrc₁ hCleanSrc₂) (hNotIn hCleanDst₁ hCleanDst₂) hRest
+
+/-- Automatic `AfterReq` proof for a `VerifiedCpiHandler2` whose `after` is `splAfter spl`:
+    proves both `Scope.grants` and `(spl.contract ...).Enabled` directly from `CpiPolicyAgave`. -/
+theorem spl_after_req (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = splAfter spl)
+    (safe : h.toCpiUpdate2.Safe)
+    (S : StrictInput.Prefix n c ms sg ix pid) (hLen : n ≤ ms.length)
+    {slot : UInt64} {w : SvmState} {hCpi : VerifyCpiHandler} {pda : Pubkey → Pubkey → Prop}
+    (hPol : CpiPolicyAgave pid hCpi)
+    (hWMem : MemStackOr S.slots.sPre w (fun _ => False))
+    (hHand : w.cpiHandler = hCpi) (hCaller : w.callerProgramId = pubkeyToBytes pid)
+    (hPriv : w.callerSlotPrivileges = S.slots.sPre.callerSlotPrivileges)
+    (hSpLo : spl.auth.minStack ≤ w.stackSp.toNat) (hSpHi : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hNeSD : spl.src ≠ spl.dst) (hTokKey : S.slots.key (prefixIndex n hLen spl.tokProg) = splTokenProgId)
+    (hCleanSrc₁ : spl.src ≠ h.first) (hCleanSrc₂ : spl.src ≠ h.second)
+    (hCleanDst₁ : spl.dst ≠ h.first) (hCleanDst₂ : spl.dst ≠ h.second)
+    (hPda : ∀ a k, spl.auth.pdaPred (pIn hLen) a pid k → pda pid k) :
+    h.AfterReq S hLen slot w (spl.childScope (pIn hLen))
+      (h.splBody spl (pIn hLen) slot ((h.localModel (pIn hLen) slot).apply c.acctOrEmpty)) pda := by
+  let idx := prefixIndex n hLen
+  let x := pIn hLen
+  have hNd : ∀ j : Fin n, S.slots.nonDup (idx j) = true := fun j => S.full _ j.isLt
+  intro v res fs₁ fs₂ t hEv hRun
+  have hEv' : h.toCpiUpdate2.eval x slot = .ok (v, res, fs₁, fs₂) := hEv
+  obtain ⟨_, _, _, hFit₁, _, _, hFit₂⟩ := safe x slot v res fs₁ fs₂ hEv'
+  let dirty : List (Fin ms.length) := [idx h.first, idx h.second]
+  let mid := h.toCpiUpdate2.midState S.slots idx w fs₁ fs₂
+  obtain ⟨hPreB, hH, hC, hP, hS⟩ := h.midState_memStackOr hNd hWMem hFit₁ hFit₂
+  have hKeyNe : ∀ {k₁ k₂ : Fin n}, k₁ ≠ k₂ → x.key k₁ ≠ x.key k₂ := fun {k₁ k₂} hNe =>
+    S.slots.key_ne (fun hEq => hNe (SplTransferCall.prefixIndex_inj hEq)) (hNd k₁) (hNd k₂)
+  have hMidAcctEq : ∀ {k : Fin n}, k ≠ h.first → k ≠ h.second →
+      (h.localModel x slot).apply c.acctOrEmpty (x.key k) = x.acct k := fun {k} h1 h2 => by
+    unfold localModel Query.CpiUpdate2.localModel
+    rw [hEv']
+    simp only [Query.CpiUpdate2.localContract, Contract.apply, toCpiUpdate2]
+    rw [Query.Update2.words_other (x.key h.second) (x.key k) fs₂ _ (hKeyNe h2),
+      Query.Update2.words_other (x.key h.first) (x.key k) fs₁ _ (hKeyNe h1)]
+    rfl
+  have hMidSrc := hMidAcctEq hCleanSrc₁ hCleanSrc₂
+  have hMidDst := hMidAcctEq hCleanDst₁ hCleanDst₂
+  have hSlotInfo := fun j => S.slots.slot_info (hNd j)
+  have hHdrInfo := fun j => S.slots.slot_hdr_info_of_unchanged (hNd j)
+    (S.slots.hdr_unchanged_of_inDirtyDataSlots hPreB (hNd j))
+  have hPad : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+  have hTokI := hSlotInfo spl.tokProg
+  have hMintI := hSlotInfo spl.mint
+  have hAuthI := hSlotInfo spl.authAcct
+  have hSrcI := hSlotInfo spl.src
+  have hDstI := hSlotInfo spl.dst
+  obtain ⟨hSrcKey, hSrcOwn, hSrcLen, hSrcLo, _⟩ := hHdrInfo spl.src
+  obtain ⟨hDstKey, hDstOwn, hDstLen, hDstLo, _⟩ := hHdrInfo spl.dst
+  have hSrcNW : (S.slots.slotPtr (idx spl.src).val).toNat + 88 +
+      (mid.readU64 (S.slots.slotPtr (idx spl.src).val + ABI.accDataLenOffset)).toNat + 10240 < 2 ^ 64 := by
+    have hSz := hSrcI.2.1
+    rw [hSrcLen, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+    omega
+  have hDstNW : (S.slots.slotPtr (idx spl.dst).val).toNat + 88 +
+      (mid.readU64 (S.slots.slotPtr (idx spl.dst).val + ABI.accDataLenOffset)).toNat + 10240 < 2 ^ 64 := by
+    have hSz := hDstI.2.1
+    rw [hDstLen, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+    omega
+  have hDisjSD : spansDisjoint (S.slots.slotPtr (idx spl.src).val) 253 (S.slots.slotPtr (idx spl.dst).val) 253 := by
+    have h253 : (253 : UInt64).toNat = 253 := rfl
+    unfold spansDisjoint
+    rw [h253]
+    rcases slotDisjoint (fun hEq => hNeSD (SplTransferCall.prefixIndex_inj hEq)) (hNd spl.src) (hNd spl.dst) with
+      hD | hD
+    · left
+      dsimp only [idx]
+      omega
+    · right
+      dsimp only [idx]
+      omega
+  have hNotIn : ∀ {k : Fin n}, k ≠ h.first → k ≠ h.second → idx k ∉ dirty := fun {k} h1 h2 hm => by
+    simp only [dirty, List.mem_cons, List.not_mem_nil, or_false] at hm
+    rcases hm with hEq | hEq
+    · exact h1 (SplTransferCall.prefixIndex_inj hEq)
+    · exact h2 (SplTransferCall.prefixIndex_inj hEq)
+  have hBalEq : ∀ {k : Fin n}, k ≠ h.first → k ≠ h.second →
+      (x.acct k).data.size = 165 →
+      splBalance mid (S.slots.slotPtr (idx k).val) = (x.acct k).splAmount := fun {k} h1 h2 hSz => by
+    have hCleanData := (S.slots.slot_unchanged_of_memStackOr
+      (hPreB.weaken fun _ => S.slots.inDirtyDataSlots_sub_inDirtySlots) (hNd k) (fun hMem =>
+        hNotIn h1 h2 (by
+          obtain ⟨j, hj, he⟩ := List.mem_map.mp hMem
+          exact (Fin.ext he : j = idx k) ▸ hj))).2
+    have hFits : SPL_TOKEN_AMOUNT_OFF.toNat + 8 ≤ (UInt64.ofNat (S.slots.acct (idx k)).data.size).toNat := by
+      change SPL_TOKEN_AMOUNT_OFF.toNat + 8 ≤ (UInt64.ofNat (x.acct k).data.size).toNat
+      rw [hSz]
+      decide
+    have hMemPre := hCleanData.readU64 (S.slots.slot_spanValid (hNd k)).1 hFits
+    unfold splBalance ChainAcct.splAmount
+    change mid.readU64 (S.slots.dataPtr (idx k).val + 64) = _
+    rw [← hMemPre]
+    exact serializeTx_slot_readU64 c ms sg ix pid S.slots.hB (idx k).isLt
+      (S.slots.hNonDup _ (hNd k)) 64 (by
+        change 72 ≤ (x.acct k).data.size
+        omega)
+  have hPrivMid : mid.callerSlotPrivileges = S.slots.sPre.callerSlotPrivileges := hP.trans hPriv
+  have hKeyEqAuth : ∀ a ∈ [S.slots.slotPtr (idx spl.src).val, S.slots.slotPtr (idx spl.mint).val,
+      S.slots.slotPtr (idx spl.dst).val, S.slots.slotPtr (idx spl.authAcct).val],
+      accKey mid a = accKey mid (S.slots.slotPtr (idx spl.authAcct).val) →
+      a = S.slots.slotPtr (idx spl.authAcct).val := by
+    intro a hMem hEq
+    have hAK : accKey mid (S.slots.slotPtr (idx spl.authAcct).val) = S.slots.key (idx spl.authAcct) :=
+      (hHdrInfo spl.authAcct).1
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hMem
+    rcases hMem with rfl | rfl | rfl | rfl
+    · have hIdx : spl.src = spl.authAcct := Classical.byContradiction fun hNe =>
+        hKeyNe hNe ((hSrcKey.symm.trans hEq).trans hAK)
+      rw [hIdx]
+    · have hIdx : spl.mint = spl.authAcct := Classical.byContradiction fun hNe =>
+        hKeyNe hNe (((hHdrInfo spl.mint).1.symm.trans hEq).trans hAK)
+      rw [hIdx]
+    · have hIdx : spl.dst = spl.authAcct := Classical.byContradiction fun hNe =>
+        hKeyNe hNe ((hDstKey.symm.trans hEq).trans hAK)
+      rw [hIdx]
+    · rfl
+  have hMkGoal : ∀ (hBalLe : (spl.amount v res).toNat ≤ (splBalance mid (S.slots.slotPtr (idx spl.src).val)).toNat)
+      (hNoOv : (splBalance mid (S.slots.slotPtr (idx spl.dst).val)).toNat + (spl.amount v res).toNat < 2 ^ 64)
+      (hSW : SplTokenSpecs.accCallerWritable mid (S.slots.slotPtr (idx spl.src).val) = true)
+      (hDW : SplTokenSpecs.accCallerWritable mid (S.slots.slotPtr (idx spl.dst).val) = true)
+      (hOwnS : accOwner mid (S.slots.slotPtr (idx spl.src).val) = splTokenProgId)
+      (hOwnD : accOwner mid (S.slots.slotPtr (idx spl.dst).val) = splTokenProgId)
+      (hLenS : mid.readU64 (S.slots.slotPtr (idx spl.src).val + ABI.accDataLenOffset) = 165)
+      (hLenD : mid.readU64 (S.slots.slotPtr (idx spl.dst).val + ABI.accDataLenOffset) = 165)
+      (hAuth : x.key spl.authAcct ∈ sg ∨ pda pid (x.key spl.authAcct)),
+      (⟨pid, ms, sg⟩ : Scope).grants (spl.childScope x) pda ∧
+        (h.splBody spl x slot ((h.localModel x slot).apply c.acctOrEmpty)).Enabled pda
+          (spl.childScope x) ((h.localModel x slot).apply c.acctOrEmpty) := by
+    intro hBalLe hNoOv hSW hDW hOwnS hOwnD hLenS hLenD hAuth
+    have hWrSrc : metaIsWritable ms (x.key spl.src) = true :=
+      (SplTokenSpecs.accCallerWritable_iff_metaIsWritable c ms sg ix pid S.slots.hB hPrivMid
+        (idx spl.src).isLt (S.slots.hNonDup _ (hNd spl.src))).mp hSW
+    have hWrDst : metaIsWritable ms (x.key spl.dst) = true :=
+      (SplTokenSpecs.accCallerWritable_iff_metaIsWritable c ms sg ix pid S.slots.hB hPrivMid
+        (idx spl.dst).isLt (S.slots.hNonDup _ (hNd spl.dst))).mp hDW
+    have hSzS : (x.acct spl.src).data.size = 165 := by
+      have hBnd := hSrcI.2.1
+      have hEq := congrArg UInt64.toNat (hSrcLen.symm.trans hLenS)
+      rwa [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at hEq
+    have hSzD : (x.acct spl.dst).data.size = 165 := by
+      have hBnd := hDstI.2.1
+      have hEq := congrArg UInt64.toNat (hDstLen.symm.trans hLenD)
+      rwa [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at hEq
+    have hBS := hBalEq hCleanSrc₁ hCleanSrc₂ hSzS
+    have hBD := hBalEq hCleanDst₁ hCleanDst₂ hSzD
+    rw [hBS] at hBalLe
+    rw [hBD] at hNoOv
+    refine ⟨(spl.childScope_grants_iff x ⟨pid, ms, sg⟩ pda).mpr ⟨hWrSrc, hWrDst, hAuth⟩, ?_⟩
+    unfold splBody ofExcept
+    rw [hEv]
+    dsimp only [SplTransferCall.contract]
+    rw [Contract.splTransfer_enabled, hMidSrc, hMidDst]
+    refine ⟨hKeyNe hNeSD, UInt64.le_iff_toNat_le.mpr hBalLe, hNoOv, ?_, ?_, by omega, ?_, ?_, by omega⟩
+    · simp [SplTransferCall.childScope, metaIsWritable]
+    · exact (hSrcOwn.symm.trans hOwnS).trans hTokKey.symm
+    · simp [SplTransferCall.childScope, metaIsWritable]
+    · exact (hDstOwn.symm.trans hOwnD).trans hTokKey.symm
+  rw [hAfter] at hRun
+  change spl.run v res (pCur S.slots hLen) mid = .ok () t at hRun
+  have hTokNW : (S.slots.slotPtr (idx spl.tokProg).val).toNat + 88 < 2 ^ 64 := by
+    have := hTokI.2.1
+    omega
+  have hMintNW : (S.slots.slotPtr (idx spl.mint).val).toNat + 170 < 2 ^ 64 := by
+    have := hMintI.2.1
+    omega
+  have hAuthNW : (S.slots.slotPtr (idx spl.authAcct).val).toNat + 88 < 2 ^ 64 := by
+    have := hAuthI.2.1
+    omega
+  have hKeySD : accKey mid (S.slots.slotPtr (idx spl.src).val) ≠ accKey mid (S.slots.slotPtr (idx spl.dst).val) := by
+    rw [hSrcKey, hDstKey]
+    exact hKeyNe hNeSD
+  cases hAuth : spl.auth with
+  | signer auth =>
+    rw [hAuth] at hSpLo
+    obtain ⟨_, _, _, _, hBalLe, hNoOv, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+      hSW, hDW, hSig, _, _, hOwnS, hOwnD, hLenS, hLenD, _, _⟩ :=
+      SplTokenSpecs.tokenTransferChecked_general_ok hPol (hH.trans hHand)
+        (hS.symm ▸ hSpLo) (hS.symm ▸ hSpHi)
+        hTokI.1 hTokNW ((hHdrInfo spl.tokProg).1.trans hTokKey)
+        hSrcLo hSrcNW hDstLo hDstNW hMintI.1 hMintNW hAuthI.1 hAuthNW hKeySD hDisjSD
+        (by simpa [SplTransferCall.run, hAuth, SplTransferCall.authAcct, SplAuthKind.acct, Query.slotCursor] using hRun)
+    rcases hSig with ⟨a, hMem, hKeyEq, hSigA⟩
+    rw [hKeyEqAuth a (by simpa [SplTransferCall.authAcct, SplAuthKind.acct, hAuth] using hMem)
+      (by simpa [SplTransferCall.authAcct, SplAuthKind.acct, hAuth] using hKeyEq)] at hSigA
+    have hInSg : x.key spl.authAcct ∈ sg :=
+      (SplTokenSpecs.accCallerSigner_iff_mem_signers c ms sg ix pid S.slots.hB hPrivMid
+        (idx spl.authAcct).isLt (S.slots.hNonDup _ (hNd spl.authAcct))).mp hSigA
+    exact hMkGoal hBalLe hNoOv hSW hDW hOwnS hOwnD hLenS hLenD (Or.inl hInSg)
+  | pda auth tag seedAcct bump =>
+    rw [hAuth] at hSpLo
+    obtain ⟨hSeedLo, hSeedNW, hSeedKey⟩ := seedKeyPtr_props (i := idx seedAcct) (hNd seedAcct) hPreB
+    obtain ⟨_, _, _, _, hBalLe, hNoOv, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _,
+      hSW, hDW, hDerPda, _, _, hOwnS, hOwnD, hLenS, hLenD, _, _⟩ :=
+      SplTokenSpecs.tokenTransferCheckedSigned_general_ok hPol (hH.trans hHand)
+        (hS.symm ▸ hSpLo) (hS.symm ▸ hSpHi)
+        hTokI.1 hTokNW ((hHdrInfo spl.tokProg).1.trans hTokKey)
+        hSrcLo hSrcNW hDstLo hDstNW hMintI.1 hMintNW hAuthI.1 hAuthNW hSeedLo hSeedNW hKeySD hDisjSD
+        (by simpa [SplTransferCall.run, hAuth, SplTransferCall.authAcct, SplAuthKind.acct, Query.slotCursor] using hRun)
+    have hAuthOr : x.key spl.authAcct ∈ sg ∨ pda pid (x.key spl.authAcct) := by
+      by_cases hMem : x.key spl.authAcct ∈ sg
+      · exact Or.inl hMem
+      · refine Or.inr (hPda v (x.key spl.authAcct) ?_)
+        have hD := hDerPda fun a ha hEq => by
+          rw [hKeyEqAuth a (by simpa [SplTransferCall.authAcct, SplAuthKind.acct, hAuth] using ha)
+            (by simpa [SplTransferCall.authAcct, SplAuthKind.acct, hAuth] using hEq)]
+          exact Bool.eq_false_iff.mpr fun hT => hMem
+            ((SplTokenSpecs.accCallerSigner_iff_mem_signers c ms sg ix pid S.slots.hB hPrivMid
+              (idx spl.authAcct).isLt (S.slots.hNonDup _ (hNd spl.authAcct))).mp hT)
+        rw [hSeedKey, hC, hCaller, (hHdrInfo spl.authAcct).1] at hD
+        simpa [SplAuthKind.pdaPred, hAuth, SplTransferCall.authAcct, SplAuthKind.acct,
+          x, Query.inputs, TxSlotBundle.key, TxSlotBundle.accMeta] using hD
+    exact hMkGoal hBalLe hNoOv hSW hDW hOwnS hOwnD hLenS hLenD hAuthOr
+
+/-- One-call `Contract.Validates` composition for any `VerifiedCpiHandler2` using `h.after = splAfter spl`:
+    discharges `AfterReq` automatically via `spl_after_req` and composes with the caller's forward
+    SPL writeback witness (e.g. via `Query.CpiUpdate2.CpiWriteback.of_splTokenTransferV1`). -/
+theorem cpi_compose_spl (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = splAfter spl)
+    (safe : h.toCpiUpdate2.Safe) (bound : h.toCpiUpdate2.Bounded)
+    (S : StrictInput.Prefix n c ms sg ix pid) {st : SvmState} {hCpi : VerifyCpiHandler}
+    (hPol : CpiPolicyAgave pid hCpi) (hMem : st.mem = S.slots.sPre.mem)
+    (dupErr slot : UInt64) (hLen : n ≤ ms.length)
+    {clock : SolanaM UInt64} {w : SvmState} {pda : Pubkey → Pubkey → Prop}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (hHand : w.cpiHandler = hCpi) (hCaller : w.callerProgramId = pubkeyToBytes pid)
+    (hPriv : w.callerSlotPrivileges = S.slots.sPre.callerSlotPrivileges)
+    (hSpLo : spl.auth.minStack ≤ w.stackSp.toNat) (hSpHi : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hNeSD : spl.src ≠ spl.dst) (hTokKey : S.slots.key (prefixIndex n hLen spl.tokProg) = splTokenProgId)
+    (hCleanSrc₁ : spl.src ≠ h.first) (hCleanSrc₂ : spl.src ≠ h.second)
+    (hCleanDst₁ : spl.dst ≠ h.first) (hCleanDst₂ : spl.dst ≠ h.second)
+    (hPda : ∀ a k, spl.auth.pdaPred (pIn hLen) a pid k → pda pid k)
+    (after_ok : ∀ v res fs₁ fs₂, h.eval (pIn hLen) slot = .ok (v, res, fs₁, fs₂) →
+      (⟨pid, ms, sg⟩ : Scope).grants (spl.childScope (pIn hLen)) pda →
+      (spl.contract ((h.localModel (pIn hLen) slot).apply c.acctOrEmpty) (pIn hLen) v res).Enabled
+        pda (spl.childScope (pIn hLen)) ((h.localModel (pIn hLen) slot).apply c.acctOrEmpty) →
+      let mid := h.toCpiUpdate2.midState S.slots (prefixIndex n hLen) w fs₁ fs₂
+      ∃ t, spl.run v res (pCur S.slots hLen) mid = .ok () t ∧
+        Query.CpiUpdate2.CpiWriteback c ⟨pid, ms, sg⟩ (spl.childScope (pIn hLen))
+          (h.localModel (pIn hLen) slot)
+          (spl.contract ((h.localModel (pIn hLen) slot).apply c.acctOrEmpty) (pIn hLen) v res) mid t) :
+    (h.splModel spl (pIn hLen) slot c.acctOrEmpty).Validates pda ⟨pid, ms, sg⟩ c
+      (h.entry clock dupErr ACC_MEM_LO st) := by
+  have hWMem : MemStackOr S.slots.sPre w (fun _ => False) := fun z hz => (time.mem z hz).trans (congrFun hMem z)
+  refine h.cpi_compose_prefix safe bound S hMem dupErr slot hLen time
+    (h.spl_after_req spl hAfter safe S hLen hPol hWMem hHand hCaller hPriv hSpLo hSpHi
+      hNeSD hTokKey hCleanSrc₁ hCleanSrc₂ hCleanDst₁ hCleanDst₂ hPda)
+    fun v res fs₁ fs₂ hEv hGr hEn => ?_
+  have hEn' : (spl.contract ((h.localModel (pIn hLen) slot).apply c.acctOrEmpty) (pIn hLen) v res).Enabled
+      pda (spl.childScope (pIn hLen)) ((h.localModel (pIn hLen) slot).apply c.acctOrEmpty) := by
+    simpa [splBody, ofExcept, hEv] using hEn
+  obtain ⟨t, hRun, hWb⟩ := after_ok v res fs₁ fs₂ hEv hGr hEn'
+  refine ⟨t, ?_, ?_⟩
+  · simpa [hAfter, splAfter, SplTransferCall.after] using hRun
+  · simpa [splBody, ofExcept, hEv] using hWb
+
+end SplPrefix
+end VerifiedCpiHandler2
 
 end LeanSVM.Verify.VerifiedCpiHandler
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.VerifiedCpiHandler."
