@@ -117,13 +117,6 @@ theorem words_apply_append (k : Pubkey) (ws₁ ws₂ : Contract.Words) (db : Acc
 
 /-! ### 2. Branching Multi-Target Update (`BranchUpdateN`) -/
 
-private theorem event_emit_ok_mem {ev : Event} {s post : SvmState}
-    (h : ev.emit s = .ok () post) : post.mem = s.mem := by
-  unfold Event.emit at h
-  rw [(fwd_log64 ..).run] at h
-  cases h
-  rfl
-
 /-- Query entry snapshot, read clock, branch on stored state (`cond a slot`), run the
     branch-specific scalar computation (`β₁` vs `β₂`), and commit word batches to `k` distinct
     writable program-owned accounts with zero heap allocation. -/
@@ -584,6 +577,9 @@ abbrev BranchHandler4 := BranchHandlerN 4
     (errAlias : UInt64 := Err.invalidAccountData) : BranchHandler4 ι len α β₁ β₂ :=
   ⟨vec4 t₁ t₂ t₃ t₄, specs, distinct, errAlias, read, cond, cT, cF,
     vec4 fT₁ fT₂ fT₃ fT₄, vec4 fF₁ fF₂ fF₃ fF₄, eT, eF⟩
+theorem vec1_0 {α : Type} (a₀ : α) : vec1 a₀ 0 = a₀ := rfl
+theorem vec2_0 {α : Type} (a₀ a₁ : α) : vec2 a₀ a₁ 0 = a₀ := rfl
+theorem vec2_1 {α : Type} (a₀ a₁ : α) : vec2 a₀ a₁ 1 = a₁ := rfl
 theorem contractN1_rfl (k₁ : Pubkey) (f₁ : Contract.Words) :
     contractN 1 (vec1 k₁) (vec1 f₁) = .seq (.require true) (.words k₁ f₁) := rfl
 theorem contractN2_rfl (k₁ k₂ : Pubkey) (f₁ f₂ : Contract.Words) :
@@ -592,5 +588,21 @@ theorem contractN2_rfl (k₁ k₂ : Pubkey) (f₁ f₂ : Contract.Words) :
 theorem contractN3_rfl (k₁ k₂ k₃ : Pubkey) (f₁ f₂ f₃ : Contract.Words) :
     contractN 3 (vec3 k₁ k₂ k₃) (vec3 f₁ f₂ f₃) =
       .seq (.seq (.seq (.require true) (.words k₁ f₁)) (.words k₂ f₂)) (.words k₃ f₃) := rfl
+
+/-- Flatten a `BranchHandlerN` / `BranchUpdateN` / `condWrites` application into straight-line
+    zero-allocation `SolanaM`, anchored to the spec by kernel `Eq.refl` via `DslEvent.verifiedBody`. -/
+macro "unroll_branch " "[" ds:ident,* "]" t:term : term =>
+  `(unroll_handler [LeanSVM.Verify.DslBranch.BranchHandlerN.run,
+    LeanSVM.Verify.DslBranch.BranchHandlerN.toUpdate,
+    LeanSVM.Verify.DslBranch.BranchUpdateN.run,
+    LeanSVM.Verify.DslBranch.condWrites, LeanSVM.Verify.DslBranch.whenWrites,
+    LeanSVM.Verify.DslBranch.appendWrites, LeanSVM.Verify.DslBranch.condEvent,
+    LeanSVM.Verify.DslBranch.condScalar,
+    LeanSVM.Verify.DslBranch.vec1, LeanSVM.Verify.DslBranch.vec2,
+    LeanSVM.Verify.DslBranch.BranchHandlerN.mk1, LeanSVM.Verify.DslBranch.BranchHandlerN.mk2,
+    LeanSVM.Verify.DslBranch.BranchHandlerN.mk3, LeanSVM.Verify.DslBranch.BranchHandlerN.mk4,
+    LeanSVM.Verify.DslMultiWrite.emitTargets,
+    LeanSVM.Verify.DslMultiWrite.vec3, LeanSVM.Verify.DslMultiWrite.vec4,
+    Fin.succ, $ds,*] $t)
 
 end LeanSVM.Verify.DslBranch

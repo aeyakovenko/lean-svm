@@ -1,5 +1,6 @@
 import LeanSVM.Verify.VerifiedHandler
 import LeanSVM.Verify.HandlerCpiWriteback
+import LeanSVM.Verify.DslEvent
 
 /-!
 Generic multi-account validated updates (`UpdateN`, `VerifiedHandlerN`) for arbitrary `k : Nat`
@@ -74,7 +75,7 @@ theorem words_at (k : Pubkey) (fs : Contract.Words) {db₁ db₂ : AccountDb} (e
   induction fs generalizing db₁ db₂ with
   | nil => exact eq
   | cons _ _ ih => exact ih (by simp [Contract.apply, eq])
-private theorem event_emit_ok_mem {ev : Event} {s post : SvmState}
+theorem event_emit_ok_mem {ev : Event} {s post : SvmState}
     (h : ev.emit s = .ok () post) : post.mem = s.mem := by
   unfold Event.emit at h
   rw [(fwd_log64 ..).run] at h
@@ -581,6 +582,20 @@ abbrev VerifiedHandler4 := VerifiedHandlerN 4
     (event : α → UInt64 → β → Event) (errAlias : UInt64 := Err.invalidAccountData) :
     VerifiedHandler4 ι len α β :=
   ⟨vec4 t₁ t₂ t₃ t₄, specs, distinct, errAlias, read, compute, vec4 f₁ f₂ f₃ f₄, event⟩
+theorem emitTargets_zero {ι : Type} (ts : Fin 0 → ι) (fs : Fin 0 → LeanSVM.Writes)
+    (p : Cursor ι) (ev : SolanaM Unit) : emitTargets 0 ts fs p ev = ev := rfl
+theorem emitTargets_succ {ι : Type} {k : Nat} (ts : Fin (k + 1) → ι) (fs : Fin (k + 1) → LeanSVM.Writes)
+    (p : Cursor ι) (ev : SolanaM Unit) :
+    emitTargets (k + 1) ts fs p ev =
+      (fs 0).emit (AccountView.dataPtr (p.slot (ts 0)))
+        (emitTargets k (fun i => ts i.succ) (fun i => fs i.succ) p ev) := rfl
+theorem vec3_0 {α : Type} (a₀ a₁ a₂ : α) : vec3 a₀ a₁ a₂ 0 = a₀ := rfl
+theorem vec3_1 {α : Type} (a₀ a₁ a₂ : α) : vec3 a₀ a₁ a₂ 1 = a₁ := rfl
+theorem vec3_2 {α : Type} (a₀ a₁ a₂ : α) : vec3 a₀ a₁ a₂ 2 = a₂ := rfl
+theorem vec4_0 {α : Type} (a₀ a₁ a₂ a₃ : α) : vec4 a₀ a₁ a₂ a₃ 0 = a₀ := rfl
+theorem vec4_1 {α : Type} (a₀ a₁ a₂ a₃ : α) : vec4 a₀ a₁ a₂ a₃ 1 = a₁ := rfl
+theorem vec4_2 {α : Type} (a₀ a₁ a₂ a₃ : α) : vec4 a₀ a₁ a₂ a₃ 2 = a₂ := rfl
+theorem vec4_3 {α : Type} (a₀ a₁ a₂ a₃ : α) : vec4 a₀ a₁ a₂ a₃ 3 = a₃ := rfl
 theorem emitTargets3_rfl {ι : Type} (t₁ t₂ t₃ : ι) (f₁ f₂ f₃ : LeanSVM.Writes) (p : Cursor ι)
     (ev : SolanaM Unit) :
     emitTargets 3 (vec3 t₁ t₂ t₃) (vec3 f₁ f₂ f₃) p ev = f₁.emit (AccountView.dataPtr (p.slot t₁))
@@ -593,4 +608,16 @@ theorem emitTargets4_rfl {ι : Type} (t₁ t₂ t₃ t₄ : ι) (f₁ f₂ f₃ 
 theorem contractN4_rfl (k₁ k₂ k₃ k₄ : Pubkey) (f₁ f₂ f₃ f₄ : Contract.Words) :
     contractN 4 (vec4 k₁ k₂ k₃ k₄) (vec4 f₁ f₂ f₃ f₄) =
       .seq (.seq (.seq (.seq (.require true) (.words k₁ f₁)) (.words k₂ f₂)) (.words k₃ f₃)) (.words k₄ f₄) := rfl
+
+/-- Flatten a `VerifiedHandlerN` / `UpdateN` application into straight-line zero-allocation
+    `SolanaM`, anchored to the declarative spec by kernel `Eq.refl` via `DslEvent.verifiedBody`. -/
+macro "unroll_multi " "[" ds:ident,* "]" t:term : term =>
+  `(unroll_handler [LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN.run,
+    LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN.toUpdateN,
+    LeanSVM.Verify.DslMultiWrite.UpdateN.run,
+    LeanSVM.Verify.DslMultiWrite.emitTargets,
+    LeanSVM.Verify.DslMultiWrite.vec3, LeanSVM.Verify.DslMultiWrite.vec4,
+    LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN.mk3,
+    LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN.mk4,
+    Fin.succ, $ds,*] $t)
 end LeanSVM.Verify.DslMultiWrite
