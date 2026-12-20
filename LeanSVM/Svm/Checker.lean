@@ -728,6 +728,8 @@ private partial def extractWitnessedArgs (env : Environment) (e : Expr) (fuel : 
         some []
       else
         match e.getAppFn.consumeMData with
+        | .letE _ _ val body _ =>
+          extractWitnessedArgs env (mkAppN (body.instantiate1 val) e.getAppArgs) fuel'
         | .const fn lvls =>
           if fn == `LeanSVM.Svm.Witnessed then none
           else match env.find? fn with
@@ -735,7 +737,7 @@ private partial def extractWitnessedArgs (env : Environment) (e : Expr) (fuel : 
             let unfolded := (d.value.instantiateLevelParams d.levelParams lvls).beta e.getAppArgs
             extractWitnessedArgs env unfolded fuel'
           | _ => some []
-        | _ => some []
+        | _ => none
 
 private partial def mkAndArrows (pre post : Expr) : MetaM (Expr × Bool) := do
   let pre' := (← whnf pre.headBeta).consumeMData

@@ -88,56 +88,9 @@ theorem overlayRodata_above_accLo (rodataBase : UInt64) (rodataBytes : ByteArray
       addr.toNat < rodataBase.toNat + rodataBytes.size) := by omega
   simp only [hNot, ↓reduceIte]
 
-private theorem readU8_eq_of_accMemEq {s1 s2 : SvmState}
-    (hAcc : ∀ addr : UInt64, ACC_MEM_LO.toNat ≤ addr.toNat → s2.mem addr = s1.mem addr)
-    {a : UInt64} (ha : ACC_MEM_LO.toNat ≤ a.toNat) :
-    s2.readU8 a = s1.readU8 a :=
-  hAcc a ha
-
-private theorem readU32_eq_of_accMemEq {s1 s2 : SvmState}
-    (hAcc : ∀ addr : UInt64, ACC_MEM_LO.toNat ≤ addr.toNat → s2.mem addr = s1.mem addr)
-    {a : UInt64} (ha : ACC_MEM_LO.toNat ≤ a.toNat) (hWrap : a.toNat + 4 ≤ 2 ^ 64) :
-    s2.readU32 a = s1.readU32 a := by
-  have hStep : ∀ k : UInt64, k.toNat < 4 → ACC_MEM_LO.toNat ≤ (a + k).toNat := by
-    intro k hk
-    rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
-    omega
-  have h0 : s2.mem a = s1.mem a := hAcc a ha
-  have h1 : s2.mem (a + 1) = s1.mem (a + 1) := hAcc (a + 1) (hStep 1 (by decide))
-  have h2 : s2.mem (a + 2) = s1.mem (a + 2) := hAcc (a + 2) (hStep 2 (by decide))
-  have h3 : s2.mem (a + 3) = s1.mem (a + 3) := hAcc (a + 3) (hStep 3 (by decide))
-  simp only [SvmState.readU32, h0, h1, h2, h3]
-
-private theorem readU64_eq_of_accMemEq {s1 s2 : SvmState}
-    (hAcc : ∀ addr : UInt64, ACC_MEM_LO.toNat ≤ addr.toNat → s2.mem addr = s1.mem addr)
-    {a : UInt64} (ha : ACC_MEM_LO.toNat ≤ a.toNat) (hWrap : a.toNat + 8 ≤ 2 ^ 64) :
-    s2.readU64 a = s1.readU64 a := by
-  have ha4 : (a + 4).toNat = a.toNat + 4 := by
-    have h4 : (4 : UInt64).toNat = 4 := rfl
-    rw [UInt64.toNat_add, h4, Nat.mod_eq_of_lt (by omega)]
-  have hLo := readU32_eq_of_accMemEq hAcc ha (by omega)
-  have hHi := readU32_eq_of_accMemEq hAcc (a := a + 4) (by omega) (by omega)
-  simp only [SvmState.readU64, hLo, hHi]
-
-private theorem readPubkey_eq_of_accMemEq {s1 s2 : SvmState}
-    (hAcc : ∀ addr : UInt64, ACC_MEM_LO.toNat ≤ addr.toNat → s2.mem addr = s1.mem addr)
-    {a : UInt64} (ha : ACC_MEM_LO.toNat ≤ a.toNat) (hWrap : a.toNat + 32 ≤ 2 ^ 64) :
-    readPubkey s2 a = readPubkey s1 a := by
-  have hOff : ∀ k : UInt64, k.toNat + 8 ≤ 32 → (a + k).toNat = a.toNat + k.toNat := by
-    intro k hk
-    rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
-  have h0 := readU64_eq_of_accMemEq hAcc ha (by omega)
-  have h8 : (a + 8).toNat = a.toNat + 8 := hOff 8 (by decide)
-  have h16 : (a + 16).toNat = a.toNat + 16 := hOff 16 (by decide)
-  have h24 : (a + 24).toNat = a.toNat + 24 := hOff 24 (by decide)
-  have hw1 := readU64_eq_of_accMemEq hAcc (a := a + 8) (by omega) (by omega)
-  have hw2 := readU64_eq_of_accMemEq hAcc (a := a + 16) (by omega) (by omega)
-  have hw3 := readU64_eq_of_accMemEq hAcc (a := a + 24) (by omega) (by omega)
-  simp only [readPubkey, h0, hw1, hw2, hw3]
-
 private theorem validSerializedInput_of_accMemEq {s1 s2 : SvmState} {input : Ptr}
     {accs : List SerializedAccSpec} {ixLen : UInt64}
-    (hAcc : ∀ addr : UInt64, ACC_MEM_LO.toNat ≤ addr.toNat → s2.mem addr = s1.mem addr)
+    (hAcc : AccMemEq s2 s1)
     (hv : ValidSerializedInput s1 input accs ixLen) :
     ValidSerializedInput s2 input accs ixLen := by
   have hInLo : ACC_MEM_LO.toNat ≤ input.toNat := hv.aboveAccLo
@@ -149,11 +102,11 @@ private theorem validSerializedInput_of_accMemEq {s1 s2 : SvmState} {input : Ptr
       noWrap := hv.noWrap
       lenLt64 := hv.lenLt64
       numAccsEq := by
-        rw [readU64_eq_of_accMemEq hAcc hInLo (by omega)]
+        rw [hAcc.readU64 hInLo (by omega)]
         exact hv.numAccsEq
       slotsValid := fun k hk => ?_
       ixLenEq := by
-        rw [readU64_eq_of_accMemEq hAcc (by omega) (by omega)]
+        rw [hAcc.readU64 (by omega) (by omega)]
         exact hv.ixLenEq }
   have hs := hv.slotsValid k hk
   have hp : (accPtr input accs k).toNat = input.toNat + 8 + accOffsetNat accs k :=
@@ -165,7 +118,7 @@ private theorem validSerializedInput_of_accMemEq {s1 s2 : SvmState} {input : Ptr
   cases hDup : (accs[k]'hk).isDup with
   | true =>
     simp only [hDup, ↓reduceIte] at hs ⊢
-    rw [readU8_eq_of_accMemEq hAcc hpLo]
+    rw [hAcc.readU8 hpLo]
     exact hs
   | false =>
     simp only [hDup, Bool.false_eq_true, ↓reduceIte] at hs ⊢
@@ -192,14 +145,14 @@ private theorem validSerializedInput_of_accMemEq {s1 s2 : SvmState} {input : Ptr
         (accPtr input accs k).toNat + 72 := hOff ABI.accLamportsOffset (by decide)
     have hDlen : (accPtr input accs k + ABI.accDataLenOffset).toNat =
         (accPtr input accs k).toNat + 80 := hOff ABI.accDataLenOffset (by decide)
-    rw [readU8_eq_of_accMemEq hAcc hpLo,
-      readU8_eq_of_accMemEq hAcc (by omega),
-      readU8_eq_of_accMemEq hAcc (by omega),
-      readU8_eq_of_accMemEq hAcc (by omega),
-      readPubkey_eq_of_accMemEq hAcc (by omega) (by omega),
-      readPubkey_eq_of_accMemEq hAcc (by omega) (by omega),
-      readU64_eq_of_accMemEq hAcc (by omega) (by omega),
-      readU64_eq_of_accMemEq hAcc (by omega) (by omega)]
+    rw [hAcc.readU8 hpLo,
+      hAcc.readU8 (by omega),
+      hAcc.readU8 (by omega),
+      hAcc.readU8 (by omega),
+      hAcc.readPubkey (by omega) (by omega),
+      hAcc.readPubkey (by omega) (by omega),
+      hAcc.readU64 (by omega) (by omega),
+      hAcc.readU64 (by omega) (by omega)]
     exact hs
 
 /-- Any serialized transaction from `serializeTxWithRodata` whose `.rodata` span lies strictly
@@ -359,34 +312,23 @@ theorem ChainRefines.of_assembledMachine {elfBytes rodataBytes : ByteArray}
     obtain ⟨z, hMach, hRet, hAcc⟩ := hErr s x errCode post hExec hDisp
     exact RawOutcome.of_machineHalts hAsm hUniq hRegs hCall32 hSys hRo hMach hRet hAcc
 
-/-! ### Non-Vacuity Witness (`ChainRefines` is Inhabited with Concrete `RawMachineHalts`) -/
+/-! ### Non-Vacuity Witnesses (`ChainRefines` with Empty and Non-Zero `.rodata`) -/
 
 private def trivialInsns : Array Insn :=
   #[.alu64Imm .mov .r0 0, .exit]
 
-private def trivialEmit : ByteArray × AssembledText :=
-  match emitElf trivialInsns ByteArray.empty with
+private def emitTrivial (rodataBytes : ByteArray) : ByteArray × AssembledText :=
+  match emitElf trivialInsns rodataBytes with
   | .ok pair => pair
   | .error _ => (ByteArray.empty, ⟨ByteArray.empty, 0⟩)
 
-private def trivialElf : ByteArray := trivialEmit.1
-private def trivialAsm : AssembledText := trivialEmit.2
-
-private theorem trivial_elfValid :
-    verifyCertifiedElfBytes trivialElf trivialAsm.bytes ByteArray.empty = .ok () := by
-  have h : (verifyCertifiedElfBytes trivialElf trivialAsm.bytes ByteArray.empty).isOk = true := by
-    decide +kernel
-  cases hr : verifyCertifiedElfBytes trivialElf trivialAsm.bytes ByteArray.empty with
+private theorem eq_ok_unit_of_isOk {ε : Type} {r : Except ε Unit} (h : r.isOk = true) :
+    r = .ok () := by
+  cases r with
   | ok u =>
     cases u
     rfl
-  | error _ =>
-    rw [hr] at h
-    cases h
-
-private theorem trivial_assemble :
-    assemble trivialInsns 0 0 = .ok trivialAsm := by
-  rfl
+  | error _ => cases h
 
 private theorem trivial_machineHalts {rodataBytes : ByteArray} (x : Input)
     (hMir : RodataMirror x.initMem x.rodataBase rodataBytes) :
@@ -401,6 +343,62 @@ private theorem trivial_machineHalts {rodataBytes : ByteArray} (x : Input)
     ⟨rfl, hMir⟩, ⟨2, ?_⟩, rfl, rfl, rfl, rfl⟩
   rfl
 
+private theorem trivial_chain_witness
+    {rodataBase : UInt64} {rodataBytes elfBytes : ByteArray} {asm : AssembledText}
+    {cpiTcb : VerifyCpiHandler → Prop} (progId : Pubkey)
+    (hElf : verifyCertifiedElfBytes elfBytes asm.bytes rodataBytes = .ok ())
+    (hAsm : assemble trivialInsns rodataBase rodataBytes.size = .ok asm)
+    (hRoDisj : rodataBase.toNat + rodataBytes.size ≤ ACC_MEM_LO.toNat)
+    (hCpi : cpiTcb defaultCpiHandler) :
+    let emptyChain : Chain := { accts := fun _ => none }
+    let s := serializeTxWithRodata rodataBase rodataBytes emptyChain [] [] ByteArray.empty progId
+      defaultCpiHandler sbpfInitStackSp
+    let priv : UInt64 → Prop := fun addr => addr = sbpfInitStackSp
+    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp rodataBase priv
+    ChainRefines elfBytes asm.bytes rodataBytes rodataBase cpiTcb (fun _ => pure ()) ∧
+    ChainExecSpec rodataBytes rodataBase cpiTcb s x ∧
+    RawOutcome asm.bytes rodataBytes x 0 s ∧
+    RodataMirror x.initMem rodataBase rodataBytes := by
+  intro emptyChain s priv x
+  have hRef :
+      ChainRefines elfBytes asm.bytes rodataBytes rodataBase cpiTcb (fun _ => pure ()) :=
+    ChainRefines.of_assembledMachine hElf hAsm
+      (by decide) (by decide) (by decide) (by decide)
+      (fun s0 x0 post hExec hDisp => by
+        obtain ⟨_, _, _, _, _, _, _, hC, _, hRo, hMir, _⟩ := hExec
+        have hPost : post = s0 := by
+          simp only [pure, SolanaM.pure] at hDisp
+          injection hDisp with _ hEq
+          exact hEq.symm
+        subst hPost
+        have hMirX : RodataMirror x0.initMem x0.rodataBase rodataBytes := by
+          rw [hRo]
+          exact hMir
+        refine ⟨{ retCode := 0, finalMem := x0.initMem, finalHost := x0.hostState },
+          trivial_machineHalts x0 hMirX, rfl, fun addr _ => congrFun hC.inputRep.1 addr⟩)
+      (fun _ _ _ _ _ hDisp => by
+        simp only [pure, SolanaM.pure] at hDisp
+        cases hDisp)
+  have ⟨hRic, hMir⟩ :=
+    RuntimeInputContract.of_serializeTxWithRodata rodataBase rodataBytes emptyChain [] []
+      ByteArray.empty progId defaultCpiHandler sbpfInitStackSp priv hRoDisj
+      (by decide) (by decide) (fun _ hm => by cases hm) (by decide)
+      (fun addr hP => by
+        rw [hP]
+        decide)
+  have hExec : ChainExecSpec rodataBytes rodataBase cpiTcb s x :=
+    ⟨emptyChain, progId, [], [], ByteArray.empty, defaultCpiHandler,
+      rfl, hRic, rfl, rfl, hMir, hCpi⟩
+  exact ⟨hRef, hExec, hRef.okRefines s x s hExec rfl, hMir⟩
+
+private def trivialEmit : ByteArray × AssembledText := emitTrivial ByteArray.empty
+private def trivialElf : ByteArray := trivialEmit.1
+private def trivialAsm : AssembledText := trivialEmit.2
+
+private theorem trivial_elfValid :
+    verifyCertifiedElfBytes trivialElf trivialAsm.bytes ByteArray.empty = .ok () :=
+  eq_ok_unit_of_isOk (by decide +kernel)
+
 /-- Concrete non-vacuity witness: `ChainRefines` is genuinely inhabited for the trivial program
     `fun _ => pure ()` compiled to `mov64 r0, 0` followed by `exit` with a satisfiable `cpiTcb`
     and a concrete serialized transaction executing via `RawMachineHalts`. -/
@@ -414,68 +412,19 @@ theorem chainRefines_nonvacuous_witness (progId : Pubkey) :
       (fun _ => pure ()) ∧
     ChainExecSpec ByteArray.empty 0 (fun _ => True) s x ∧
     RawOutcome trivialAsm.bytes ByteArray.empty x 0 s := by
-  intro emptyChain s priv x
-  have hRef :
-      ChainRefines trivialElf trivialAsm.bytes ByteArray.empty 0 (fun _ => True)
-        (fun _ => pure ()) :=
-    ChainRefines.of_assembledMachine trivial_elfValid trivial_assemble
-      (by decide) (by decide) (by decide) (by decide)
-      (fun s0 x0 post hExec hDisp => by
-        obtain ⟨_, _, _, _, _, _, _, hC, _, hRo, hMir, _⟩ := hExec
-        have hPost : post = s0 := by
-          simp only [pure, SolanaM.pure] at hDisp
-          injection hDisp with _ hEq
-          exact hEq.symm
-        subst hPost
-        have hMirX : RodataMirror x0.initMem x0.rodataBase ByteArray.empty := by
-          rw [hRo]
-          exact hMir
-        refine ⟨{ retCode := 0, finalMem := x0.initMem, finalHost := x0.hostState },
-          trivial_machineHalts x0 hMirX, rfl, fun addr _ => congrFun hC.inputRep.1 addr⟩)
-      (fun _ _ _ _ _ hDisp => by
-        simp only [pure, SolanaM.pure] at hDisp
-        cases hDisp)
-  have ⟨hRic, hMir⟩ :=
-    RuntimeInputContract.of_serializeTxWithRodata 0 ByteArray.empty emptyChain [] [] ByteArray.empty
-      progId defaultCpiHandler sbpfInitStackSp priv
-      (by decide) (by decide) (by decide) (fun _ hm => by cases hm) (by decide)
-      (fun addr hP => by
-        rw [hP]
-        decide)
-  have hExec : ChainExecSpec ByteArray.empty 0 (fun _ => True) s x :=
-    ⟨emptyChain, progId, [], [], ByteArray.empty, defaultCpiHandler,
-      rfl, hRic, rfl, rfl, hMir, trivial⟩
-  exact ⟨hRef, hExec, hRef.okRefines s x s hExec rfl⟩
-
-/-! ### Non-Zero `.rodata` Non-Vacuity Witness (`lean-svm#125` Part 1) -/
+  have ⟨hRef, hExec, hOut, _⟩ :=
+    trivial_chain_witness (rodataBase := 0) (cpiTcb := fun _ => True)
+      progId trivial_elfValid rfl (by decide) trivial
+  exact ⟨hRef, hExec, hOut⟩
 
 private def sampleRodataBytes : ByteArray := ⟨#[0x42, 0x01, 0xFF, 0x7A]⟩
-
-private def sampleRodataEmit : ByteArray × AssembledText :=
-  match emitElf trivialInsns sampleRodataBytes with
-  | .ok pair => pair
-  | .error _ => (ByteArray.empty, ⟨ByteArray.empty, 0⟩)
-
+private def sampleRodataEmit : ByteArray × AssembledText := emitTrivial sampleRodataBytes
 private def sampleRodataElf : ByteArray := sampleRodataEmit.1
 private def sampleRodataAsm : AssembledText := sampleRodataEmit.2
 
 private theorem sampleRodata_elfValid :
-    verifyCertifiedElfBytes sampleRodataElf sampleRodataAsm.bytes sampleRodataBytes = .ok () := by
-  have h :
-      (verifyCertifiedElfBytes sampleRodataElf sampleRodataAsm.bytes sampleRodataBytes).isOk =
-        true := by
-    decide +kernel
-  cases hr : verifyCertifiedElfBytes sampleRodataElf sampleRodataAsm.bytes sampleRodataBytes with
-  | ok u =>
-    cases u
-    rfl
-  | error _ =>
-    rw [hr] at h
-    cases h
-
-private theorem sampleRodata_assemble :
-    assemble trivialInsns 8 sampleRodataBytes.size = .ok sampleRodataAsm := by
-  rfl
+    verifyCertifiedElfBytes sampleRodataElf sampleRodataAsm.bytes sampleRodataBytes = .ok () :=
+  eq_ok_unit_of_isOk (by decide +kernel)
 
 /-- Concrete non-zero `.rodata` non-vacuity witness (`lean-svm#125` Part 1):
     `ChainExecSpec` and `ChainRefines` are simultaneously inhabited for a program with non-empty,
@@ -495,41 +444,9 @@ theorem chainRefines_nonzero_rodata_witness (progId : Pubkey) :
     ChainExecSpec sampleRodataBytes 8 cpiTcb s x ∧
     RawOutcome sampleRodataAsm.bytes sampleRodataBytes x 0 s ∧
     x.initMem 8 = 0x42 := by
-  intro emptyChain s priv x cpiTcb
-  have hRef :
-      ChainRefines sampleRodataElf sampleRodataAsm.bytes sampleRodataBytes 8 cpiTcb
-        (fun _ => pure ()) :=
-    ChainRefines.of_assembledMachine sampleRodata_elfValid sampleRodata_assemble
-      (by decide) (by decide) (by decide) (by decide)
-      (fun s0 x0 post hExec hDisp => by
-        obtain ⟨_, _, _, _, _, _, _, hC, _, hRo, hMir, _⟩ := hExec
-        have hPost : post = s0 := by
-          simp only [pure, SolanaM.pure] at hDisp
-          injection hDisp with _ hEq
-          exact hEq.symm
-        subst hPost
-        have hMirX : RodataMirror x0.initMem x0.rodataBase sampleRodataBytes := by
-          rw [hRo]
-          exact hMir
-        refine ⟨{ retCode := 0, finalMem := x0.initMem, finalHost := x0.hostState },
-          trivial_machineHalts x0 hMirX, rfl, fun addr _ => congrFun hC.inputRep.1 addr⟩)
-      (fun _ _ _ _ _ hDisp => by
-        simp only [pure, SolanaM.pure] at hDisp
-        cases hDisp)
-  have ⟨hRic, hMir⟩ :=
-    RuntimeInputContract.of_serializeTxWithRodata 8 sampleRodataBytes emptyChain [] [] ByteArray.empty
-      progId defaultCpiHandler sbpfInitStackSp priv
-      (by decide) (by decide) (by decide) (fun _ hm => by cases hm) (by decide)
-      (fun addr hP => by
-        rw [hP]
-        decide)
-  have hExec : ChainExecSpec sampleRodataBytes 8 cpiTcb s x :=
-    ⟨emptyChain, progId, [], [], ByteArray.empty, defaultCpiHandler,
-      rfl, hRic, rfl, rfl, hMir, rfl⟩
-  have hByte0 : x.initMem 8 = 0x42 := by
-    have h0 : x.initMem (8 + UInt64.ofNat 0) = LowerProofs.rodataByte sampleRodataBytes 0 :=
-      hMir 0 (by decide)
-    exact h0.trans (by decide)
-  exact ⟨sampleRodata_elfValid, hRef, hExec, hRef.okRefines s x s hExec rfl, hByte0⟩
+  have ⟨hRef, hExec, hOut, hMir⟩ :=
+    trivial_chain_witness (rodataBase := 8) (cpiTcb := fun cpi => cpi = defaultCpiHandler)
+      progId sampleRodata_elfValid rfl (by decide) rfl
+  exact ⟨sampleRodata_elfValid, hRef, hExec, hOut, (hMir 0 (by decide)).trans (by decide)⟩
 
 end LeanSVM.Svm

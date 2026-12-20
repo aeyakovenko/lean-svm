@@ -1276,6 +1276,19 @@ theorem Proofs.audit_complete : Audit.AllPromises :=
 
 end BadWitnessedLetBypassProg
 
+namespace LetFnProg
+
+def Audit.P : Prop := ∀ n : Nat, 1 ≤ n → 0 < n
+def Audit.PNV : Prop :=
+  (let w := @Witnessed Nat
+   w) (fun n => 2 ≤ n) (fun n => 0 < n) (fun n => n = 2)
+def Audit.AllPromises : Prop := Audit.P ∧ Audit.PNV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨fun _ h => h,
+    Witnessed.of_promise (fun _ h => Nat.lt_of_lt_of_le (by decide) h) 2 (Nat.le_refl 2) rfl⟩
+
+end LetFnProg
+
 namespace GoodWitnessedNamedPreProg
 
 def Audit.MyPre (p : Nat × Nat) : Prop := 1 ≤ p.1 ∧ 1 ≤ p.2
@@ -1647,6 +1660,8 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
   unless vacAndCount.length == 2 do
     throwError s!"Negative BadVacAndConjPromProg test FAILED: {vacAndErrs}"
   assertAuditErr "Witnessed let-bypass" `LeanSVM.Svm.CheckerTest.BadWitnessedLetBypassProg
+    "Pre/Post does not match paired promise"
+  assertAuditErr "Witnessed let-fn-head bypass" `LeanSVM.Svm.CheckerTest.LetFnProg
     "Pre/Post does not match paired promise"
   let repNamedPre ← collectAuditReport `LeanSVM.Svm.CheckerTest.GoodWitnessedNamedPreProg true
   unless repNamedPre.errors.isEmpty do
