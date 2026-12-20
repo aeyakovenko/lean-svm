@@ -306,9 +306,11 @@ theorem FullCursorReplayCertificate.toChainRefines (c : FullCursorReplayCertific
         cpi (fun _ _ => none))
     (hSource : SourceCorrespondenceOn RuntimeInputContract dispatch c.lowerReplay.monoProg
       c.lowerReplay.rodata)
-    (hSrcObs : ∀ x, x.initStackSp = sbpfInitStackSp →
+    (hSrcObs : ∀ (x : Input) (s : SvmState),
+      RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
       CursorSourceObligations c.cursorBundle c.lowerReplay.ctx x)
-    (hErrNz : ∀ s errCode post, dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0) :
+    (hErrNz : ∀ (x : Input) (s : SvmState) (errCode : UInt64) (post : SvmState),
+      RuntimeInputContract x s → dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0) :
     LeanSVM.Svm.ChainRefines c.elfBytes c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata
       (if c.optReplay.optProg.rodata.size > 0 then 8 else 0) cpiTcb dispatch := by
   let priv := cursorSpillPriv c.optReplay.optProg c.cursorBundle.frame c.machineReplay sbpfInitStackSp
@@ -346,7 +348,8 @@ theorem FullCursorReplayCertificate.toChainRefines (c : FullCursorReplayCertific
           exact hCpiPriv cpi hCpi }
     obtain ⟨z, hHalts, hRc, _, hMem, _, _⟩ :=
       c.machineHalts_of_runEntry (fun _ _ h => h) (fun _ _ h => runtimeInputContract_abiObservation h)
-        dispatch hSource hRic' hIn' (hSrcObs (abiObservationInput x') hSp) hRun
+        dispatch hSource hRic' hIn'
+        (hSrcObs (abiObservationInput x') s (runtimeInputContract_abiObservation hRic') hSp) hRun
     exact ⟨z, machineHalts_with_privateRegion hHalts, hRc, fun addr hLo => hMem addr hLo⟩
   exact LeanSVM.Svm.ChainRefines.of_assembledMachine
     (asm := { bytes := c.elfReplay.textChunk.bytes, insnCount := c.elfReplay.textChunk.endPc })
@@ -359,7 +362,7 @@ theorem FullCursorReplayCertificate.toChainRefines (c : FullCursorReplayCertific
       exact mkRun s x 0 post hExec hRun)
     (fun s x errCode post hExec hDisp => by
       have ⟨_, _, _, _, _, _, _, hRic, _, _, _, _⟩ := hExec
-      have hNz : errCode ≠ 0 := hErrNz s errCode post hDisp
+      have hNz : errCode ≠ 0 := hErrNz x s errCode post hRic hDisp
       have hBeq : (errCode == 0) = false := beq_false_of_ne hNz
       have hRun : SolanaM.runEntry (dispatch x.ptr) s = (errCode, post) := by
         unfold SolanaM.runEntry
@@ -584,8 +587,8 @@ theorem witness_allocOk_chainRefines :
     (by decide) (by decide) (by decide) (by decide) (by decide)
     (fun cpi hEq => hEq ▸ defaultCpiHandler_respects_private _)
     (fun x s hi _ rc post hr => cursorWitness_sourceCorr x s hi rc post hr)
-    (fun x hSp => witness_cursor_srcObs x hSp)
-    (fun s _ _ hErr => by
+    (fun x _ _ hSp => witness_cursor_srcObs x hSp)
+    (fun _ s _ _ _ hErr => by
       dsimp only [allocOkEntry, rawStackAlloc, Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure] at hErr
       cases hErr)
 end LeanSVM.Compiler.StrictElfDischargeCursor
