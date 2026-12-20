@@ -82,6 +82,20 @@ private def svmImplMods : List Name :=
 private def svmAuditedMods : List Name :=
   [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl, `LeanSVM.Svm.Chain] ++ svmDeclSurfaceMods
 
+/-- Exact SDK runtime modules reachable ONLY from deployed program (`extraAllowed`) modules
+    (never directly importable by `<Prog>.Audit.*` or `<Prog>.Impl.*`). Every reached
+    declaration in these modules is counted honestly in `SvmAud`. -/
+private def svmProgramRuntimeMods : List Name :=
+  [ `LeanSVM.Verify.QueryByte,
+    `LeanSVM.CPI,
+    `LeanSVM.Ed25519,
+    `LeanSVM.Input,
+    `LeanSVM.Math,
+    `LeanSVM.Runtime,
+    `LeanSVM.Sha256,
+    `LeanSVM.Token2022,
+    `LeanSVM.Types ]
+
 /-- Exact SDK modules treated as opaque proof-body boundaries during reach walk.
     `LeanSVM.Svm.Chain` is intentionally excluded here (handled as an intra-module walk in
     `walkReach`) so referencing `ChainRefines` walks into `ChainExecSpec`, `RawOutcome`,
@@ -91,6 +105,9 @@ private def svmOpaqueBoundaryMods : List Name :=
 
 private def isSvmAuditedMod (m : Name) : Bool :=
   svmAuditedMods.contains m
+
+private def isSvmProgramRuntimeMod (m : Name) : Bool :=
+  svmProgramRuntimeMods.contains m
 
 private def isSvmOpaqueBoundary (m : Name) : Bool :=
   svmOpaqueBoundaryMods.contains m
@@ -127,7 +144,7 @@ private def isForbiddenLocalConst (pfx d : Name) : Bool :=
 private def isForbiddenExtraTransitiveMod (pfx m : Name) : Bool :=
   subDirOf pfx m == some "Proofs" || (nameParts m).contains "Proofs" ||
     isUnder `LeanSVM.Svm.Checker m ||
-    (hasVerifySegment m && !svmDeclSurfaceMods.contains m)
+    (hasVerifySegment m && !svmDeclSurfaceMods.contains m && !isSvmProgramRuntimeMod m)
 
 private def directImportsOf (env : Environment) (m : Name) : Array Import :=
   if m == env.mainModule then env.header.imports
@@ -266,6 +283,9 @@ partial def walkReach (env : Environment) (pfx : Name) (roots : List Name)
         | .thmInfo t => if thmValues then ci.getUsedConstantsAsSet else t.type.getUsedConstantsAsSet
         | _ => ci.getUsedConstantsAsSet
       let inChainMod := modOf env n == some `LeanSVM.Svm.Chain
+      let inExtraOrRuntime := match modOf env n with
+        | some nm => (extraAllowed.contains nm && isSafeExtraMod pfx nm) || isSvmProgramRuntimeMod nm
+        | none => false
       for d in deps.toList do
         match modOf env d with
         | some m =>
@@ -276,6 +296,7 @@ partial def walkReach (env : Environment) (pfx : Name) (roots : List Name)
             else pure ()
           else if isSvmOpaqueBoundary m then seen := seen.insert d
           else if isAllowedReachMod pfx m extraAllowed then stack := d :: stack
+          else if inExtraOrRuntime && isSvmProgramRuntimeMod m then stack := d :: stack
           else bad := (n, d) :: bad
         | none =>
           if isForbiddenLocalConst pfx d then bad := (n, d) :: bad
@@ -1199,8 +1220,10 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
       else s) {}
   let mut perDir : Std.HashMap String Nat := {}
   let mut masks : Std.HashMap Name (Array Bool) := {}
+  let isSvmCountedMod (m : Name) : Bool :=
+    isSvmAuditedMod m || (isSvmProgramRuntimeMod m && !safeExtra.contains m)
   let isTrackedMod (m : Name) : Bool :=
-    isSvmAuditedMod m || safeExtra.contains m ||
+    isSvmCountedMod m || safeExtra.contains m ||
       match subDirOf pfx m with
       | some d => ["Impl", "Audit", "Proofs", "Abi"].contains d
       | none => false
@@ -1219,7 +1242,7 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
     else
       unless allowInMemory && m == env.mainModule do
         errs := errs.push s!"SURFACE RULE [{pfx}]: source file not found for module {m}"
-  let (svmRanges, svmRangeErrs) ← collectModRanges env pfx reach isSvmAuditedMod
+  let (svmRanges, svmRangeErrs) ← collectModRanges env pfx reach isSvmCountedMod
   for e in svmRangeErrs do errs := errs.push e
   let (svmAud, svmSumErrs) := sumAuditedRanges pfx masks svmRanges
   for e in svmSumErrs do errs := errs.push e

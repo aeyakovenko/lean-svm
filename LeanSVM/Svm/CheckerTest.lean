@@ -3,6 +3,7 @@ import LeanSVM.Svm.Decl
 import LeanSVM.Svm.Chain
 import LeanSVM.Svm.Checker
 import LeanSVM.Svm.CheckerNegFixtures
+import LeanSVM.Svm.CheckerPosFixtures.DeployedProg
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Verify.ConstructiveChainAuto
 import LeanSVM.Verify.CryptoPda
@@ -87,6 +88,41 @@ def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
 theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, ⟨0, Or.inr trivial⟩⟩
 
 end BadOrTrueRightWitProg
+
+namespace BadDirectCpiAuditProg
+
+def Audit.P1 : Prop := LeanSVM.CPI.TOKEN_2022_W0 = LeanSVM.CPI.TOKEN_2022_W0
+def Audit.P1NV : Prop := ∃ n : UInt64, n = LeanSVM.CPI.TOKEN_2022_W0
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨rfl, ⟨LeanSVM.CPI.TOKEN_2022_W0, rfl⟩⟩
+
+end BadDirectCpiAuditProg
+
+namespace BadDirectQueryByteAuditProg
+
+def Audit.P1 : Prop :=
+  ∀ u : LeanSVM.Verify.Query.ByteUpdate Unit Unit, u.offset = u.offset
+def Audit.P1NV : Prop :=
+  ∃ u : LeanSVM.Verify.Query.ByteUpdate Unit Unit, u.offset = 0
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨fun _ => rfl, ⟨LeanSVM.Svm.CheckerPosFixtures.DeployedProg.dummyUpdate, rfl⟩⟩
+
+end BadDirectQueryByteAuditProg
+
+namespace GoodDeployedProg
+
+def Audit.UsesDeployed : Prop :=
+  ∀ key : UInt64,
+    LeanSVM.Svm.CheckerPosFixtures.DeployedProg.runCheck key =
+      LeanSVM.Svm.CheckerPosFixtures.DeployedProg.runCheck key
+def Audit.UsesDeployedNV : Prop :=
+  ∃ tag : UInt64, tag = LeanSVM.Svm.CheckerPosFixtures.DeployedProg.deployedTag
+def Audit.AllPromises : Prop := Audit.UsesDeployed ∧ Audit.UsesDeployedNV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨fun _ => rfl, ⟨LeanSVM.Svm.CheckerPosFixtures.DeployedProg.deployedTag, rfl⟩⟩
+
+end GoodDeployedProg
 
 end LeanSVMCheckerNeg
 
@@ -1580,8 +1616,11 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
          isAllowedImport p "Audit" `LeanSVM.Verify.QueryCpiUpdate &&
          isAllowedImport p "Audit" `LeanSVM.Svm.WitnessKit &&
          !isAllowedImport p "Audit" `LeanSVM.Verify.QueryByte &&
+         !isAllowedImport p "Impl" `LeanSVM.Verify.QueryByte &&
+         !isAllowedImport p "Audit" `LeanSVM.Verify.QueryByte [`LeanSVM.Verify.QueryByte] &&
          !isAllowedImport p "Audit" `LeanSVM.Verify.SymExec &&
          !isAllowedImport p "Audit" `LeanSVM.CPI &&
+         !isAllowedImport p "Impl" `LeanSVM.CPI &&
          !isAllowedImport p "Audit" `DemoProg.Proofs.Evil [`DemoProg.Proofs.Evil] &&
          !isAllowedImport p "Audit" `OtherProg.Proofs.Evil [`OtherProg.Proofs.Evil] &&
          !isAllowedImport p "Audit" `LeanSVM.Svm.Checker [`LeanSVM.Svm.Checker] &&
@@ -1591,6 +1630,8 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
     throwError "Extra allowed modules unit test FAILED"
   assertAuditErr "forbidden Verify extraAllowed" goodPfx "extra allowed module"
     [`LeanSVM.Verify.Hygiene]
+  assertAuditErr "forbidden QueryByte extraAllowed" goodPfx "extra allowed module"
+    [`LeanSVM.Verify.QueryByte]
   assertAuditErr "forbidden Checker.Sub extraAllowed" goodPfx "extra allowed module"
     [`LeanSVM.Svm.Checker.Sub]
   assertAuditErr "forbidden CPI extraAllowed" goodPfx "extra allowed module"
@@ -1693,6 +1734,25 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
          chainReach.contains `LeanSVM.Svm.serializeTxWithRodata &&
          chainReach.contains `LeanSVM.Svm.overlayRodata do
     throwError s!"Svm.Chain intra-module reach check FAILED: bad={chainBad}"
+  -- (z) Deployed program (`extraAllowed`) may reach the 9 SDK runtime modules (counted in `SvmAud`),
+  --     while `Audit` directly reaching `LeanSVM.CPI` or `LeanSVM.Verify.QueryByte` is still rejected
+  assertAuditErr "direct CPI reach from Audit" `LeanSVMCheckerNeg.BadDirectCpiAuditProg
+    "reaches forbidden constant"
+  assertAuditErr "direct QueryByte reach from Audit" `LeanSVMCheckerNeg.BadDirectQueryByteAuditProg
+    "reaches forbidden constant"
+  let depMod := `LeanSVM.Svm.CheckerPosFixtures.DeployedProg
+  let depPfx := `LeanSVMCheckerNeg.GoodDeployedProg
+  let repDep ← collectAuditReport depPfx true [depMod]
+  unless repDep.errors.isEmpty && repDep.progImplLoc > 0 && repDep.svmAudLoc > 0 do
+    throwError s!"Positive GoodDeployedProg FAILED: {repDep.errors} / {repDep.summary}"
+  let (depReach, depBad) :=
+    walkReach env depPfx [`LeanSVMCheckerNeg.GoodDeployedProg.Audit.AllPromises] false [depMod]
+  unless depBad.isEmpty &&
+         depReach.contains `LeanSVM.CPI.TOKEN_2022_W0 &&
+         depReach.contains `LeanSVM.Token2022.keyIsToken2022 &&
+         depReach.contains `LeanSVM.Verify.Query.ByteUpdate.offset &&
+         depReach.contains `LeanSVM.loadU64 do
+    throwError s!"DeployedProg runtime reach check FAILED: bad={depBad}"
 
 /-! ### 4. Axiom and Statement-Hygiene Audit of `LeanSVM.Svm.` -/
 

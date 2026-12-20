@@ -204,15 +204,13 @@ def layout (mem : UInt64 → UInt8) (inv : CpiInvocation) : Bool :=
       apart i.dataPtr i.dataLen.toNat inv.dataPtr inv.dataLen.toNat ∧
       apart i.dataPtr i.dataLen.toNat inv.metasPtr (16 * inv.metasLen.toNat)))
 
-def memReadU16 (mem : UInt64 → UInt8) (addr : UInt64) : UInt16 :=
-  (mem addr).toUInt16 ||| ((mem (addr + 1)).toUInt16 <<< 8)
-
 /-- Valid Token-2022 token account layout: either 165-byte base or 166+ byte (`≠ 355`)
-    with `AccountType::Account = 2` and a well-formed TLV extension suffix. -/
-def accountTlvValid (mem : UInt64 → UInt8) (acc : CpiAccountInfo) : Bool :=
+    with `expectedType` at byte `+165` and a well-formed TLV extension suffix. -/
+def accountTlvValid (mem : UInt64 → UInt8) (acc : CpiAccountInfo)
+    (expectedType : UInt8 := LeanSVM.Token2022.ACCT_TYPE_ACCOUNT) : Bool :=
   acc.dataLen == LeanSVM.Token2022.BASE_ACCOUNT_SIZE ||
   (LeanSVM.Token2022.TLV_START_OFF ≤ acc.dataLen && acc.dataLen != 355 &&
-    mem (acc.dataPtr + LeanSVM.Token2022.ACCOUNT_TYPE_OFF) == LeanSVM.Token2022.ACCT_TYPE_ACCOUNT &&
+    mem (acc.dataPtr + LeanSVM.Token2022.ACCOUNT_TYPE_OFF) == expectedType &&
     match LeanSVM.Token2022.scanAccountExtensions acc.dataPtr acc.dataLen 0 { mem := mem } with
     | .ok _ _ => true
     | .err _ _ => false)
@@ -234,25 +232,22 @@ def mintOK (mem : UInt64 → UInt8) (inv : CpiInvocation) (mint : CpiAccountInfo
   (memReadU32 mem mint.dataPtr == 0 || memReadU32 mem mint.dataPtr == 1) &&
   (memReadU32 mem (mint.dataPtr + 46) == 0 || memReadU32 mem (mint.dataPtr + 46) == 1)
 
-/-- True when `CpiGuard` (`ty = 11`, len 1) is enabled (`lock_cpi ≠ 0`) or malformed. -/
-def cpiGuardLocked (mem : UInt64 → UInt8) (acc : CpiAccountInfo) : Bool :=
-  match LeanSVM.Token2022.findExtensionOffset acc.dataPtr acc.dataLen
-      LeanSVM.Token2022.ExtensionType.CpiGuard { mem := mem } with
+/-- True when a 1-byte boolean extension (`ty`) is enabled (`≠ 0`) or malformed. -/
+def boolExtEnabled (mem : UInt64 → UInt8) (acc : CpiAccountInfo) (ty : UInt16) : Bool :=
+  match LeanSVM.Token2022.findExtensionOffset acc.dataPtr acc.dataLen ty { mem := mem } with
   | .err _ _ => true
   | .ok off _ =>
     off != 0 &&
       (mem (acc.dataPtr + off - 2) != 1 || mem (acc.dataPtr + off - 1) != 0 ||
         mem (acc.dataPtr + off) != 0)
 
+/-- True when `CpiGuard` (`ty = 11`, len 1) is enabled (`lock_cpi ≠ 0`) or malformed. -/
+abbrev cpiGuardLocked (mem : UInt64 → UInt8) (acc : CpiAccountInfo) : Bool :=
+  boolExtEnabled mem acc LeanSVM.Token2022.ExtensionType.CpiGuard
+
 /-- True when `MemoTransfer` (`ty = 8`, len 1) requires incoming memos (`≠ 0`) or is malformed. -/
-def memoTransferRequired (mem : UInt64 → UInt8) (acc : CpiAccountInfo) : Bool :=
-  match LeanSVM.Token2022.findExtensionOffset acc.dataPtr acc.dataLen
-      LeanSVM.Token2022.ExtensionType.MemoTransfer { mem := mem } with
-  | .err _ _ => true
-  | .ok off _ =>
-    off != 0 &&
-      (mem (acc.dataPtr + off - 2) != 1 || mem (acc.dataPtr + off - 1) != 0 ||
-        mem (acc.dataPtr + off) != 0)
+abbrev memoTransferRequired (mem : UInt64 → UInt8) (acc : CpiAccountInfo) : Bool :=
+  boolExtEnabled mem acc LeanSVM.Token2022.ExtensionType.MemoTransfer
 
 /-- True when `Pausable` (`ty = 26`, len 33) is active (`paused ≠ 0` at byte `+32`) or malformed. -/
 def mintPaused (mem : UInt64 → UInt8) (mint : CpiAccountInfo) : Bool :=
@@ -284,7 +279,7 @@ def transferFeeOpt (mem : UInt64 → UInt8) (inv : CpiInvocation) (mint : CpiAcc
       let newerEpoch := memReadU64 mem (mint.dataPtr + off + 90)
       let feeOff := if newerEpoch ≤ inv.epoch then off + 90 else off + 72
       let maxFee := memReadU64 mem (mint.dataPtr + feeOff + 8)
-      let bps := memReadU16 mem (mint.dataPtr + feeOff + 16)
+      let bps := SvmState.readU16 { mem := mem } (mint.dataPtr + feeOff + 16)
       if bps ≤ 10000 then some (calcTransferFee amt maxFee bps) else none
     else none
 
@@ -292,14 +287,14 @@ def transferFee (mem : UInt64 → UInt8) (inv : CpiInvocation) (mint : CpiAccoun
     (amt : UInt64) : UInt64 :=
   (transferFeeOpt mem inv mint amt).getD 0
 
-/-- Locate `TransferFeeAmount` (`ty = 2`, payload len 8) inside `dst`, returning `some 0` when absent. -/
+/-- Locate `TransferFeeAmount` (`ty = 2`, payload len 8) inside `dst`, returning `none` when
+    absent or malformed. -/
 def transferFeeAmountOffOpt (mem : UInt64 → UInt8) (dst : CpiAccountInfo) : Option UInt64 :=
   match LeanSVM.Token2022.findExtensionOffset dst.dataPtr dst.dataLen
       LeanSVM.Token2022.ExtensionType.TransferFeeAmount { mem := mem } with
   | .err _ _ => none
   | .ok off _ =>
-    if off == 0 then some 0
-    else if mem (dst.dataPtr + off - 2) == 8 && mem (dst.dataPtr + off - 1) == 0 &&
+    if off != 0 && mem (dst.dataPtr + off - 2) == 8 && mem (dst.dataPtr + off - 1) == 0 &&
         170 ≤ off && off.toNat + 8 ≤ dst.dataLen.toNat then
       some off
     else none
@@ -327,16 +322,22 @@ def initByte (mem : UInt64 → UInt8) (inv : CpiInvocation) (mint : CpiAccountIn
   else if k < 64 then mem (inv.dataPtr + 1 + UInt64.ofNat (k - 32))
   else if k = 108 then state else 0
 
+def initWriteSize (acc : CpiAccountInfo) : Nat :=
+  if LeanSVM.Token2022.TLV_START_OFF ≤ acc.dataLen then 166 else 165
+
 def initPatches (mem : UInt64 → UInt8) (inv : CpiInvocation)
     (acc mint : CpiAccountInfo) (state : UInt8) : List Patch :=
-  [{ base := acc.dataPtr, size := 165,
-     bytes := fun x => initByte mem inv mint state (x.toNat - acc.dataPtr.toNat) }]
+  [{ base := acc.dataPtr, size := initWriteSize acc,
+     bytes := fun x =>
+       let k := x.toNat - acc.dataPtr.toNat
+       if k = 165 then LeanSVM.Token2022.ACCT_TYPE_ACCOUNT
+       else initByte mem inv mint state k }]
 
 def initChecks (mem : UInt64 → UInt8) (inv : CpiInvocation)
     (acc mint : CpiAccountInfo) : Bool :=
   layout mem inv && inv.dataLen == 33 && inv.metasLen == 2 &&
   cpiCalleeIsWritable mem inv 0 acc && memEq32 mem acc.ownerPtr inv.progKeyPtr &&
-  accountTlvValid mem acc && mem (acc.dataPtr + 108) == 0 &&
+  accountTlvValid mem acc LeanSVM.Token2022.ACCT_TYPE_UNINIT && mem (acc.dataPtr + 108) == 0 &&
   mintOK mem inv mint (mem (mint.dataPtr + 44))
 
 /-- Mint-level permanent authority precedes ordinary delegation, without spending its allowance. -/
@@ -386,7 +387,7 @@ def transferChecks (mem : UInt64 → UInt8) (inv : CpiInvocation)
   memEq32 mem src.dataPtr mint.keyPtr && memEq32 mem dst.dataPtr mint.keyPtr &&
   mintOK mem inv mint (mem (inv.dataPtr + 9)) &&
   !mintPaused mem mint &&
-  (!cpiGuardLocked mem src || delegated mem src mint auth || permanentDelegate mem mint auth) &&
+  (!cpiGuardLocked mem src || !memEq32 mem (src.dataPtr + 32) auth.keyPtr) &&
   !memoTransferRequired mem dst &&
   (permanentDelegate mem mint auth ||
     (if delegated mem src mint auth then memReadU64 mem (src.dataPtr + 121) ≥ amt
@@ -396,10 +397,10 @@ def transferChecks (mem : UInt64 → UInt8) (inv : CpiInvocation)
   | none => false
   | some fee =>
     let feeDstOk :=
-      if fee == 0 then true
+      if selfTransfer mem src dst || fee == 0 then true
       else match transferFeeAmountOffOpt mem dst with
         | none => false
-        | some off => off == 0 ||
+        | some off =>
             decide ((memReadU64 mem (dst.dataPtr + off)).toNat + fee.toNat < 2 ^ 64)
     feeDstOk &&
     decide (amt.toNat ≤ (memReadU64 mem (src.dataPtr + 64)).toNat ∧
@@ -411,28 +412,25 @@ def wordPatch (mem : UInt64 → UInt8) (ptr value : UInt64) : Patch :=
 
 def transferPatches (mem : UInt64 → UInt8) (inv : CpiInvocation)
     (src mint dst auth : CpiAccountInfo) : List Patch :=
-  let amt := memReadU64 mem (inv.dataPtr + 1)
-  let fee := transferFee mem inv mint amt
-  let balances :=
-    if selfTransfer mem src dst then
-      if fee == 0 then []
-      else [wordPatch mem (src.dataPtr + 64) (memReadU64 mem (src.dataPtr + 64) - fee)]
-    else
+  if selfTransfer mem src dst then []
+  else
+    let amt := memReadU64 mem (inv.dataPtr + 1)
+    let fee := transferFee mem inv mint amt
+    let balances :=
       [wordPatch mem (src.dataPtr + 64) (memReadU64 mem (src.dataPtr + 64) - amt),
        wordPatch mem (dst.dataPtr + 64) (memReadU64 mem (dst.dataPtr + 64) + (amt - fee))]
-  let extras := if delegated mem src mint auth then
-    let allowance := memReadU64 mem (src.dataPtr + 121) - amt
-    [wordPatch mem (src.dataPtr + 121) allowance] ++
-      (if allowance == 0 then [⟨src.dataPtr + 72, 36, fun _ => 0⟩] else [])
-    else []
-  let withheld :=
-    if fee == 0 then []
-    else match transferFeeAmountOffOpt mem dst with
-      | some off =>
-        if off == 0 then []
-        else [wordPatch mem (dst.dataPtr + off) (memReadU64 mem (dst.dataPtr + off) + fee)]
-      | none => []
-  balances ++ extras ++ withheld
+    let extras := if delegated mem src mint auth then
+      let allowance := memReadU64 mem (src.dataPtr + 121) - amt
+      [wordPatch mem (src.dataPtr + 121) allowance] ++
+        (if allowance == 0 then [⟨src.dataPtr + 72, 36, fun _ => 0⟩] else [])
+      else []
+    let withheld :=
+      if fee == 0 then []
+      else match transferFeeAmountOffOpt mem dst with
+        | some off =>
+            [wordPatch mem (dst.dataPtr + off) (memReadU64 mem (dst.dataPtr + off) + fee)]
+        | none => []
+    balances ++ extras ++ withheld
 
 def execToken2022 (mem : UInt64 → UInt8) (inv : CpiInvocation) :
     UInt64 × (UInt64 → UInt8) :=
@@ -604,30 +602,18 @@ theorem transferFeeOpt_le {mem : UInt64 → UInt8} {inv : CpiInvocation} {mint :
           next => cases h
       · cases h
 
-theorem transferFee_eq_zero_of_no_ext {mem : UInt64 → UInt8} {inv : CpiInvocation}
-    {mint : CpiAccountInfo} {amt : UInt64} {s' : SvmState}
-    (h : LeanSVM.Token2022.findExtensionOffset mint.dataPtr mint.dataLen
-      LeanSVM.Token2022.ExtensionType.TransferFeeConfig { mem := mem } = .ok 0 s') :
-    transferFee mem inv mint amt = 0 := by
-  unfold transferFee transferFeeOpt
-  rw [h]
-  rfl
-
 theorem transferFeeAmountOffOpt_bounds {mem : UInt64 → UInt8} {dst : CpiAccountInfo} {off : UInt64}
-    (h : transferFeeAmountOffOpt mem dst = some off) (hne : off ≠ 0) :
+    (h : transferFeeAmountOffOpt mem dst = some off) :
     170 ≤ off.toNat ∧ off.toNat + 8 ≤ dst.dataLen.toNat := by
   unfold transferFeeAmountOffOpt at h
   split at h
   · cases h
   · split at h
-    · cases Option.some.inj h
-      exact absurd rfl hne
-    · split at h
-      · next hc =>
-        cases Option.some.inj h
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
-        exact ⟨UInt64.le_iff_toNat_le.mp hc.1.2, hc.2⟩
-      · cases h
+    · next hc =>
+      cases Option.some.inj h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+      exact ⟨UInt64.le_iff_toNat_le.mp hc.1.2, hc.2⟩
+    · cases h
 
 theorem transferChecks_authority {mem : UInt64 → UInt8} {inv : CpiInvocation}
     {src mint dst auth : CpiAccountInfo}
@@ -699,18 +685,49 @@ theorem init_layout {mem : UInt64 → UInt8} {inv : CpiInvocation}
     (k : Nat) (hk : k < 165) :
     applyPatches mem (initPatches mem inv acc mint state) (acc.dataPtr + UInt64.ofNat k) =
       initByte mem inv mint state k := by
-  have hs : safePatch mem inv ⟨acc.dataPtr, 165,
-      fun x => initByte mem inv mint state (x.toNat - acc.dataPtr.toNat)⟩ = true := by
+  have hs : safePatch mem inv ⟨acc.dataPtr, initWriteSize acc,
+      fun x => let j := x.toNat - acc.dataPtr.toNat
+        if j = 165 then LeanSVM.Token2022.ACCT_TYPE_ACCOUNT
+        else initByte mem inv mint state j⟩ = true := by
     simpa only [initPatches, List.all_cons, List.all_nil, Bool.and_true] using safe
   simp only [safePatch, Bool.and_eq_true, decide_eq_true_eq] at hs
+  have hSz : 165 ≤ initWriteSize acc := by
+    unfold initWriteSize
+    split
+    · omega
+    · omega
   have kn : (acc.dataPtr + UInt64.ofNat k).toNat = acc.dataPtr.toNat + k := by
     apply u64_add_ofNat_toNat_noWrap
     have := hs.1.1.2
     omega
   simp only [initPatches, applyPatches, kn]
   rw [ite_eq_left (by omega)]
-  congr 1
-  omega
+  have hSub : acc.dataPtr.toNat + k - acc.dataPtr.toNat = k := by omega
+  simp only [hSub, show k ≠ 165 by omega, ↓reduceIte]
+
+theorem init_acctType {mem : UInt64 → UInt8} {inv : CpiInvocation}
+    {acc mint : CpiAccountInfo} {state : UInt8}
+    (safe : (initPatches mem inv acc mint state).all (safePatch mem inv) = true)
+    (hExt : LeanSVM.Token2022.TLV_START_OFF ≤ acc.dataLen) :
+    applyPatches mem (initPatches mem inv acc mint state) (acc.dataPtr + 165) =
+      LeanSVM.Token2022.ACCT_TYPE_ACCOUNT := by
+  have hs : safePatch mem inv ⟨acc.dataPtr, initWriteSize acc,
+      fun x => let j := x.toNat - acc.dataPtr.toNat
+        if j = 165 then LeanSVM.Token2022.ACCT_TYPE_ACCOUNT
+        else initByte mem inv mint state j⟩ = true := by
+    simpa only [initPatches, List.all_cons, List.all_nil, Bool.and_true] using safe
+  simp only [safePatch, Bool.and_eq_true, decide_eq_true_eq] at hs
+  have hSz : initWriteSize acc = 166 := by
+    simp only [initWriteSize, hExt, ↓reduceIte]
+  have h165 : (165 : UInt64).toNat = 165 := rfl
+  have kn : (acc.dataPtr + 165).toNat = acc.dataPtr.toNat + 165 := by
+    apply u64_add_toNat_noWrap
+    have := hs.1.1.2
+    omega
+  simp only [initPatches, applyPatches, hSz, kn]
+  rw [ite_eq_left (by omega)]
+  have hSub : acc.dataPtr.toNat + 165 - acc.dataPtr.toNat = 165 := by omega
+  simp only [hSub, ↓reduceIte]
 
 /-- The mint and token-owner fields (the first 64 bytes) never change in a transfer. -/
 theorem transfer_prefix {mem : UInt64 → UInt8} {inv : CpiInvocation}
@@ -718,93 +735,64 @@ theorem transfer_prefix {mem : UInt64 → UInt8} {inv : CpiInvocation}
     ∀ x, (inSpan src.dataPtr 64 x ∨ inSpan dst.dataPtr 64 x) →
       applyPatches mem (transferPatches mem inv src mint dst auth) x = mem x := by
   intro x hx
-  obtain ⟨hSL, hDL, hSNW, hDNW, hRel⟩ := g
-  have offset (i : CpiAccountInfo) (hi : i.dataPtr.toNat + 165 < 2 ^ 64)
-      (k : UInt64) (hk : k.toNat < 165) : (i.dataPtr + k).toNat = i.dataPtr.toNat + k.toNat :=
-    u64_add_toNat_noWrap (by omega)
-  have s64 : (src.dataPtr + 64).toNat = src.dataPtr.toNat + 64 := offset src (by omega) 64 (by decide)
-  have d64 : (dst.dataPtr + 64).toNat = dst.dataPtr.toNat + 64 := offset dst (by omega) 64 (by decide)
-  have s72 : (src.dataPtr + 72).toNat = src.dataPtr.toNat + 72 := offset src (by omega) 72 (by decide)
-  have s121 : (src.dataPtr + 121).toNat = src.dataPtr.toNat + 121 := offset src (by omega) 121 (by decide)
-  change (src.dataPtr.toNat ≤ x.toNat ∧ x.toNat < src.dataPtr.toNat + 64) ∨
-    (dst.dataPtr.toNat ≤ x.toNat ∧ x.toNat < dst.dataPtr.toNat + 64) at hx
-  have hSepOrEq : (src.dataPtr = dst.dataPtr ∧ src.dataLen = dst.dataLen) ∨
-      apart src.dataPtr src.dataLen.toNat dst.dataPtr dst.dataLen.toNat := by
-    by_cases hs : selfTransfer mem src dst = true
-    · rw [hs] at hRel
-      exact Or.inl hRel
-    · rw [Bool.eq_false_iff.mpr hs] at hRel
-      exact Or.inr hRel
-  apply applyPatches_frame
-  intro p hp
-  unfold transferPatches at hp
-  dsimp only at hp
-  simp only [List.mem_append] at hp
-  rcases hp with (hBal | hExt) | hWith
-  · split at hBal
-    · split at hBal
-      · cases hBal
-      · simp only [List.mem_singleton] at hBal
-        subst p
-        simp only [wordPatch, inSpanNat, s64]
-        rcases hSepOrEq with ⟨hEq, _⟩ | hAp
-        · rw [hEq] at hx ⊢
-          omega
-        · unfold apart at hAp
-          omega
+  by_cases hSelf : selfTransfer mem src dst = true
+  · simp only [transferPatches, hSelf, ↓reduceIte, applyPatches]
+  · have hNSelf : selfTransfer mem src dst = false := Bool.eq_false_iff.mpr hSelf
+    obtain ⟨hSL, hDL, hSNW, hDNW, hAp⟩ := g
+    simp only [hNSelf, Bool.false_eq_true, ↓reduceIte] at hAp
+    unfold apart at hAp
+    change (src.dataPtr.toNat ≤ x.toNat ∧ x.toNat < src.dataPtr.toNat + 64) ∨
+      (dst.dataPtr.toNat ≤ x.toNat ∧ x.toNat < dst.dataPtr.toNat + 64) at hx
+    have srcDisj (off : UInt64) (sz : Nat) (hGe : 64 ≤ off.toNat)
+        (hLe : off.toNat + sz ≤ src.dataLen.toNat) : ¬ inSpanNat (src.dataPtr + off) sz x := by
+      have hAdd : (src.dataPtr + off).toNat = src.dataPtr.toNat + off.toNat :=
+        u64_add_toNat_noWrap (by omega)
+      simp only [inSpanNat, hAdd]
+      omega
+    have dstDisj (off : UInt64) (sz : Nat) (hGe : 64 ≤ off.toNat)
+        (hLe : off.toNat + sz ≤ dst.dataLen.toNat) : ¬ inSpanNat (dst.dataPtr + off) sz x := by
+      have hAdd : (dst.dataPtr + off).toNat = dst.dataPtr.toNat + off.toNat :=
+        u64_add_toNat_noWrap (by omega)
+      simp only [inSpanNat, hAdd]
+      omega
+    apply applyPatches_frame
+    intro p hp
+    unfold transferPatches at hp
+    dsimp only at hp
+    rw [hNSelf] at hp
+    simp only [Bool.false_eq_true, ↓reduceIte, List.mem_append] at hp
+    rcases hp with (hBal | hExt) | hWith
     · simp only [List.mem_cons, List.not_mem_nil, or_false] at hBal
       rcases hBal with rfl | rfl
-      · simp only [wordPatch, inSpanNat, s64]
-        rcases hSepOrEq with ⟨hEq, _⟩ | hAp
-        · rw [hEq] at hx ⊢
-          omega
-        · unfold apart at hAp
-          omega
-      · simp only [wordPatch, inSpanNat, d64]
-        rcases hSepOrEq with ⟨hEq, _⟩ | hAp
-        · rw [hEq] at hx
-          omega
-        · unfold apart at hAp
-          omega
-  · split at hExt
-    · simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hExt
-      rcases hExt with rfl | hClr
-      · simp only [wordPatch, inSpanNat, s121]
-        rcases hSepOrEq with ⟨hEq, _⟩ | hAp
-        · rw [hEq] at hx ⊢
-          omega
-        · unfold apart at hAp
-          omega
-      · split at hClr
-        · simp only [List.mem_singleton] at hClr
-          subst p
-          simp only [inSpanNat, s72]
-          rcases hSepOrEq with ⟨hEq, _⟩ | hAp
-          · rw [hEq] at hx ⊢
-            omega
-          · unfold apart at hAp
-            omega
-        · cases hClr
-    · cases hExt
-  · split at hWith
-    · cases hWith
+      · exact srcDisj 64 8 (by decide) (by
+          change 64 + 8 ≤ _
+          omega)
+      · exact dstDisj 64 8 (by decide) (by
+          change 64 + 8 ≤ _
+          omega)
+    · split at hExt
+      · simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hExt
+        rcases hExt with rfl | hClr
+        · exact srcDisj 121 8 (by decide) (by
+            change 121 + 8 ≤ _
+            omega)
+        · split at hClr
+          · simp only [List.mem_singleton] at hClr
+            subst p
+            exact srcDisj 72 36 (by decide) (by
+              change 72 + 36 ≤ _
+              omega)
+          · cases hClr
+      · cases hExt
     · split at hWith
-      · next off hOff =>
-        split at hWith
-        · cases hWith
-        · next hOffNe =>
+      · cases hWith
+      · split at hWith
+        · next off hOff =>
           simp only [List.mem_singleton] at hWith
           subst p
-          have ⟨hGe170, hLeLen⟩ := transferFeeAmountOffOpt_bounds hOff (fun h => hOffNe (beq_iff_eq.mpr h))
-          have hDOff : (dst.dataPtr + off).toNat = dst.dataPtr.toNat + off.toNat :=
-            u64_add_toNat_noWrap (by omega)
-          simp only [wordPatch, inSpanNat, hDOff]
-          rcases hSepOrEq with ⟨hEq, _⟩ | hAp
-          · rw [hEq] at hx
-            omega
-          · unfold apart at hAp
-            omega
-      · cases hWith
+          have ⟨hGe170, hLeLen⟩ := transferFeeAmountOffOpt_bounds hOff
+          exact dstDisj off 8 (by omega) hLeLen
+        · cases hWith
 
 end Token2022Cpi
 
@@ -820,7 +808,8 @@ structure Init22Pre (mem : UInt64 → UInt8) (inv : CpiInvocation) where
   defaultState : Token2022Cpi.initialState mem mint = some state
   safe : (Token2022Cpi.initPatches mem inv acc mint state).all (Token2022Cpi.safePatch mem inv) = true
 
-/-- Complete canonical 165-byte image and exact write footprint, including frozen defaults. -/
+/-- Complete canonical base image (plus `AccountType::Account = 2` for extended accounts)
+    and exact write footprint, including frozen defaults. -/
 def Init22Post (mem : UInt64 → UInt8) (inv : CpiInvocation) (mem' : UInt64 → UInt8) : Prop :=
   ∃ acc mint state, inv.infos = [acc, mint] ∧
     Token2022Cpi.initChecks mem inv acc mint = true ∧ (state = 1 ∨ state = 2) ∧
@@ -828,7 +817,9 @@ def Init22Post (mem : UInt64 → UInt8) (inv : CpiInvocation) (mem' : UInt64 →
     mem' = Token2022Cpi.applyPatches mem (Token2022Cpi.initPatches mem inv acc mint state) ∧
     (∀ k : Nat, k < 165 → mem' (acc.dataPtr + UInt64.ofNat k) =
       Token2022Cpi.initByte mem inv mint state k) ∧
-    (∀ x, ¬ inSpanNat acc.dataPtr 165 x → mem' x = mem x) ∧
+    (LeanSVM.Token2022.TLV_START_OFF ≤ acc.dataLen →
+      mem' (acc.dataPtr + 165) = LeanSVM.Token2022.ACCT_TYPE_ACCOUNT) ∧
+    (∀ x, ¬ inSpanNat acc.dataPtr (Token2022Cpi.initWriteSize acc) x → mem' x = mem x) ∧
     Token2022Cpi.MetadataPreserved mem mem' inv
 
 structure Transfer22Pre (mem : UInt64 → UInt8) (inv : CpiInvocation) where
@@ -842,18 +833,16 @@ structure Transfer22Pre (mem : UInt64 → UInt8) (inv : CpiInvocation) where
   checks : Token2022Cpi.transferChecks mem inv src mint dst auth = true
   safe : (Token2022Cpi.transferPatches mem inv src mint dst auth).all (Token2022Cpi.safePatch mem inv) = true
 
-/-- Exact natural-number debit/credit (accounting for `TransferFeeConfig` and `src == dst` self-transfers)
-    and the complete snapshot update. Every other byte is framed, including account owner, length,
-    mint and token owner. -/
+/-- Exact natural-number debit/credit (accounting for `TransferFeeConfig` and complete-noop
+    `src == dst` self-transfers) and the complete snapshot update. Every other byte is framed,
+    including account owner, length, mint and token owner. -/
 def Transfer22Post (mem : UInt64 → UInt8) (inv : CpiInvocation) (mem' : UInt64 → UInt8) : Prop :=
   ∃ src mint dst auth, inv.infos = [src, mint, dst, auth] ∧
     Token2022Cpi.transferChecks mem inv src mint dst auth = true ∧
     mem' = Token2022Cpi.applyPatches mem (Token2022Cpi.transferPatches mem inv src mint dst auth) ∧
     (memReadU64 mem (inv.dataPtr + 1)).toNat ≤ (memReadU64 mem (src.dataPtr + 64)).toNat ∧
     (if Token2022Cpi.selfTransfer mem src dst then
-      let fee := Token2022Cpi.transferFee mem inv mint (memReadU64 mem (inv.dataPtr + 1))
-      (memReadU64 mem' (src.dataPtr + 64)).toNat =
-        (memReadU64 mem (src.dataPtr + 64)).toNat - fee.toNat
+      mem' = mem
     else
       let amt := memReadU64 mem (inv.dataPtr + 1)
       let fee := Token2022Cpi.transferFee mem inv mint amt
@@ -872,13 +861,14 @@ theorem token2022_initializeAccount3_succeeds {mem : UInt64 → UInt8} {inv : Cp
     ∃ mem', token2022CpiHandler mem inv = (0, mem') ∧ Init22Post mem inv mem' := by
   let ps := Token2022Cpi.initPatches mem inv pre.acc pre.mint pre.state
   refine ⟨Token2022Cpi.applyPatches mem ps, ?_, pre.acc, pre.mint, pre.state, pre.infos, pre.checks,
-    Token2022Cpi.initialState_valid pre.defaultState, pre.defaultState, rfl, ?_, ?_,
+    Token2022Cpi.initialState_valid pre.defaultState, pre.defaultState, rfl, ?_, ?_, ?_,
     Token2022Cpi.patches_metadata pre.safe⟩
   · have hb := (isToken2022InvB_iff ..).mpr pre.token2022
     simp only [token2022CpiHandler, hb, ↓reduceIte, Token2022Cpi.execToken2022,
       pre.opcode, beq_self_eq_true, pre.infos, pre.checks, pre.defaultState,
       Token2022Cpi.finish, pre.safe, ps]
   · exact Token2022Cpi.init_layout pre.safe
+  · exact Token2022Cpi.init_acctType pre.safe
   · intro x hx
     apply Token2022Cpi.applyPatches_frame
     intro p hp
@@ -917,52 +907,7 @@ theorem transfer_post {mem : UInt64 → UInt8} {inv : CpiInvocation}
       fun x hx => applyPatches_frame _ _ x hx, patches_metadata safe, transfer_prefix g⟩
     by_cases hSelf : selfTransfer mem src dst = true
     · rw [ite_eq_left hSelf]
-      dsimp only
-      rw [hFeeEq]
-      obtain ⟨hSL, _, hSNW, _, hEqG⟩ := g
-      have hConsts : (64 : UInt64).toNat = 64 ∧ (72 : UInt64).toNat = 72 ∧
-          (121 : UInt64).toNat = 121 := ⟨rfl, rfl, rfl⟩
-      have hS64 : (src.dataPtr + 64).toNat = src.dataPtr.toNat + 64 := u64_add_toNat_noWrap (by omega)
-      have hS72 : (src.dataPtr + 72).toNat = src.dataPtr.toNat + 72 := u64_add_toNat_noWrap (by omega)
-      have hS121 : (src.dataPtr + 121).toNat = src.dataPtr.toNat + 121 := u64_add_toNat_noWrap (by omega)
-      by_cases hFee0 : fee = 0
-      · have hFeeZero : transferFee mem inv mint (memReadU64 mem (inv.dataPtr + 1)) = 0 :=
-          hFeeEq.trans hFee0
-        have hKeep : memReadU64 (applyPatches mem (transferPatches mem inv src mint dst auth))
-            (src.dataPtr + 64) = memReadU64 mem (src.dataPtr + 64) := by
-          apply read_congr
-          intro k hk
-          have hkn : (src.dataPtr + 64 + k).toNat = src.dataPtr.toNat + 64 + k.toNat :=
-            (u64_add_toNat_noWrap (by omega)).trans (by omega)
-          apply applyPatches_frame
-          intro p hp
-          unfold transferPatches at hp
-          dsimp only at hp
-          rw [hFeeZero, hSelf] at hp
-          simp only [↓reduceIte, beq_self_eq_true, List.nil_append, List.append_nil] at hp
-          split at hp
-          · simp only [List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hp
-            rcases hp with rfl | hClr
-            · simp only [wordPatch, inSpanNat, hS121, hkn]
-              omega
-            · split at hClr
-              · simp only [List.mem_singleton] at hClr
-                subst p
-                simp only [inSpanNat, hS72, hkn]
-                omega
-              · cases hClr
-          · cases hp
-        rw [hKeep, hFee0, UInt64.toNat_zero, Nat.sub_zero]
-      · have hFeeNe : (fee == 0) = false := beq_false_of_ne hFee0
-        have hHead : transferPatches mem inv src mint dst auth =
-            wordPatch mem (src.dataPtr + 64) (memReadU64 mem (src.dataPtr + 64) - fee) ::
-            (transferPatches mem inv src mint dst auth).tail := by
-          unfold transferPatches
-          dsimp only
-          rw [hFeeEq, hSelf, hFeeNe]
-          rfl
-        rw [hHead, word_read_head mem (src.dataPtr + 64) _ _ (by omega), UInt64.toNat_sub_of_le]
-        exact UInt64.le_iff_toNat_le.mpr (Nat.le_trans hFeeLeAmt hAmtLe)
+      simp only [transferPatches, hSelf, ↓reduceIte, applyPatches]
     · have hNSelf : selfTransfer mem src dst = false := Bool.eq_false_iff.mpr hSelf
       rw [ite_eq_right hSelf]
       dsimp only
@@ -1300,11 +1245,11 @@ theorem pda_signed_source_as_authority_committed :
     (pdaCommitted.acctOrEmpty ⟨33, 0, 0, 0⟩).splAmount = 30 := by
   decide +kernel
 
-/-- 170-byte mainnet ATA fixture: 165B base + `AccountType::Account = 2` + `ImmutableOwner (7, 0)`. -/
-def ata170Mem (mem : UInt64 → UInt8) (n : Nat) : UInt64 → UInt8 :=
+/-- 170-byte mainnet ATA fixture: 165B base + `acctType` + `ImmutableOwner (7, 0)`. -/
+def ata170Mem (mem : UInt64 → UInt8) (n : Nat) (acctType : UInt8 := 2) : UInt64 → UInt8 :=
   let info := fixtureInfo n
   let m := memWriteU64 mem (info.lamportsPtr + 8) 170
-  let m := memWriteU8 m (info.dataPtr + 165) 2
+  let m := memWriteU8 m (info.dataPtr + 165) acctType
   let m := memWriteU8 (memWriteU8 m (info.dataPtr + 166) 7) (info.dataPtr + 167) 0
   memWriteU8 (memWriteU8 m (info.dataPtr + 168) 0) (info.dataPtr + 169) 0
 
@@ -1365,27 +1310,35 @@ def pausableMintMem (paused : UInt8) : UInt64 → UInt8 :=
   let m := memWriteU8 (memWriteU8 m (info.dataPtr + 168) 33) (info.dataPtr + 169) 0
   memWriteU8 m (info.dataPtr + 202) paused
 
-/-- 174-byte mint carrying a single 4-byte-payload extension (for `MintCloseAuthority = 3`,
-    `InterestBearingConfig = 10`, `ScaledUiAmount = 25`). -/
-def singleExtMintMem (extTy : UInt8) : UInt64 → UInt8 :=
+/-- Mint carrying a single extension with exact upstream payload size (`MintCloseAuthority = 3`
+    len 32, `InterestBearingConfig = 10` len 52, `ScaledUiAmount = 25` len 56). -/
+def singleExtMintMem (extTy payloadLen : UInt8) : UInt64 → UInt8 :=
   let info := fixtureInfo 1
-  let m := memWriteU64 (fixtureMem false) (info.lamportsPtr + 8) 174
+  let totalLen : UInt64 := 170 + payloadLen.toUInt64
+  let m := memWriteU64 (fixtureMem false) (info.lamportsPtr + 8) totalLen
   let m := memWriteU8 m (info.dataPtr + 165) 1
   let m := memWriteU8 (memWriteU8 m (info.dataPtr + 166) extTy) (info.dataPtr + 167) 0
-  memWriteU8 (memWriteU8 m (info.dataPtr + 168) 4) (info.dataPtr + 169) 0
+  memWriteU8 (memWriteU8 m (info.dataPtr + 168) payloadLen) (info.dataPtr + 169) 0
 
-/-- 170-byte mainnet `ImmutableOwner` ATA initializes cleanly via `InitializeAccount3`. -/
+/-- 170-byte mainnet `ImmutableOwner` ATA starting with `AccountType::Uninitialized = 0`
+    initializes cleanly via `InitializeAccount3` and writes `AccountType::Account = 2` at `+165`,
+    while rejecting an already-typed `AccountType::Account = 2` account (`rc = 1`). -/
 theorem init_170b_immutableOwner_ata :
-    let m := ata170Mem (fixtureMem true) 0
+    let m := ata170Mem (fixtureMem true) 0 0
     let res := token2022CpiHandler m (ata170Inv true)
     res.1 = 0 ∧ res.2 ((fixtureInfo 0).dataPtr + 108) = 2 ∧
-    res.2 ((fixtureInfo 0).dataPtr + 165) = 2 ∧ res.2 ((fixtureInfo 0).dataPtr + 166) = 7 := by
+    res.2 ((fixtureInfo 0).dataPtr + 165) = 2 ∧ res.2 ((fixtureInfo 0).dataPtr + 166) = 7 ∧
+    (token2022CpiHandler (ata170Mem (fixtureMem true) 0 2) (ata170Inv true)).1 = 1 := by
   decide +kernel
 
-/-- Delegate-signed CPI succeeds even when `CpiGuard` `lock_cpi = 1` is enabled on `src`. -/
+/-- Delegate-signed CPI succeeds even when `CpiGuard` `lock_cpi = 1` is enabled on `src`, while
+    an owner-signed CPI is still blocked even if the owner also matches `PermanentDelegate`. -/
 theorem cpiguard_allows_delegate_cpi :
     let m := ext171Mem delegatedFixture 0 11 1
-    (token2022CpiHandler m (ext171Inv 0)).1 = 0 := by
+    let mOwnerPerm := memWriteU64 (ext171Mem (fixtureMem false) 0 11 1)
+      ((fixtureInfo 1).dataPtr + 175) 44
+    (token2022CpiHandler m (ext171Inv 0)).1 = 0 ∧
+    (token2022CpiHandler mOwnerPerm (ext171Inv 0)).1 = 1 := by
   decide +kernel
 
 /-- Unpaused `Pausable` (`ty = 26`) mint succeeds, while `paused = 1` rejects `TransferChecked`. -/
@@ -1394,12 +1347,12 @@ theorem pausable_unpaused_accepts_paused_rejects :
     (token2022CpiHandler (pausableMintMem 1) (fixtureInv false 203)).1 = 1 := by
   decide +kernel
 
-/-- `MintCloseAuthority` (`3`), `InterestBearingConfig` (`10`), and `ScaledUiAmount` (`25`)
-    mints are accepted by mainnet `spl_token_2022.so` `TransferChecked`. -/
+/-- `MintCloseAuthority` (`3`, 32B), `InterestBearingConfig` (`10`, 52B), and `ScaledUiAmount`
+    (`25`, 56B) mints are accepted by mainnet `spl_token_2022.so` `TransferChecked`. -/
 theorem mint_extensions_accepted :
-    (token2022CpiHandler (singleExtMintMem 3) (fixtureInv false 174)).1 = 0 ∧
-    (token2022CpiHandler (singleExtMintMem 10) (fixtureInv false 174)).1 = 0 ∧
-    (token2022CpiHandler (singleExtMintMem 25) (fixtureInv false 174)).1 = 0 := by
+    (token2022CpiHandler (singleExtMintMem 3 32) (fixtureInv false 202)).1 = 0 ∧
+    (token2022CpiHandler (singleExtMintMem 10 52) (fixtureInv false 222)).1 = 0 ∧
+    (token2022CpiHandler (singleExtMintMem 25 56) (fixtureInv false 226)).1 = 0 := by
   decide +kernel
 
 /-- `TransferFeeConfig` mint withholds fee in `dst`'s `TransferFeeAmount` (`ty = 2`) extension. -/
@@ -1409,6 +1362,33 @@ theorem transfer_fee_withholds_on_dst :
     memReadU64 res.2 ((fixtureInfo 0).dataPtr + 64) = 90 ∧
     memReadU64 res.2 ((fixtureInfo 2).dataPtr + 64) = 29 ∧
     memReadU64 res.2 ((fixtureInfo 2).dataPtr + 170) = 1 := by
+  decide +kernel
+
+/-- Self-transfer (`src == dst`) with positive `TransferFeeConfig` (5%, `TransferFeeAmount` on
+    `src=dst`) and an ordinary delegate (`allowance = 10`) is a complete no-op (`rc = 0`, zero
+    change to balance, withheld fee, and delegated allowance/tag). -/
+theorem self_transfer_with_fee_and_delegate_noop :
+    let info := fixtureInfo 0 278
+    let m := memWriteU64 (fixtureMem false 1 true) (info.lamportsPtr + 8) 178
+    let m := memWriteU8 m (info.dataPtr + 165) 2
+    let m := memWriteU8 (memWriteU8 m (info.dataPtr + 166) 2) (info.dataPtr + 167) 0
+    let m := memWriteU8 (memWriteU8 m (info.dataPtr + 168) 8) (info.dataPtr + 169) 0
+    let m := memWriteU64 m (info.dataPtr + 170) 0
+    let m := memWriteU64 m (512 + 32) info.keyPtr
+    let m := memWriteU64 m (fixtureInfo 3 278).keyPtr 55
+    let m := memWriteU64 (memWriteU64 (memWriteU32 m (info.dataPtr + 72) 1)
+      (info.dataPtr + 76) 55) (info.dataPtr + 121) 10
+    let s0 := { info with dataLen := 178 }
+    let inv : CpiInvocation :=
+      { fixtureInv false 278 with
+        infos := [s0, fixtureInfo 1 278,
+          { s0 with infoPtr := (fixtureInfo 2 278).infoPtr }, fixtureInfo 3 278] }
+    let res := token2022CpiHandler m inv
+    res.1 = 0 ∧
+    memReadU64 res.2 (info.dataPtr + 64) = 100 ∧
+    memReadU64 res.2 (info.dataPtr + 170) = 0 ∧
+    memReadU64 res.2 (info.dataPtr + 121) = 10 ∧
+    memReadU32 res.2 (info.dataPtr + 72) = 1 := by
   decide +kernel
 
 end Token2022Cpi
@@ -1423,20 +1403,24 @@ theorem token2022CpiHandler_accepts_170b_immutableOwner_ata :
     memReadU64 res.2 ((Token2022Cpi.fixtureInfo 2).dataPtr + 64) = 30 := by
   decide +kernel
 
-/-- Self-transfer (`src == dst`) succeeds (`rc = 0`) leaving balance unchanged when `fee = 0`. -/
+/-- Self-transfer (`src == dst`) succeeds (`rc = 0`) leaving balance unchanged. -/
 theorem token2022CpiHandler_accepts_self_transfer :
     let res := token2022CpiHandler Token2022Cpi.selfTransferMem Token2022Cpi.selfTransferInv
     res.1 = 0 ∧
     memReadU64 res.2 ((Token2022Cpi.fixtureInfo 0).dataPtr + 64) = 100 := by
   decide +kernel
 
-/-- `TransferFeeConfig` (`ty = 1`, `bps = 500`, `maxFee = 1000`) succeeds (`rc = 0`), debiting
-    `src` by `amt = 10` (`100 -> 90`) and crediting `dst` by `amt - fee = 9` (`20 -> 29`). -/
+/-- `TransferFeeConfig` (`ty = 1`, `bps = 500`, `maxFee = 1000`) succeeds (`rc = 0`) when `dst`
+    carries `TransferFeeAmount` (`src`: `100 -> 90`, `dst`: `20 -> 29`, withheld: `0 -> 1`), and
+    rejects (`rc = 1`) when `fee > 0` and `dst` lacks `TransferFeeAmount`. -/
 theorem token2022CpiHandler_transfer_fee_deducts_fee :
-    let res := token2022CpiHandler (Token2022Cpi.fixtureMem false 1 true) (Token2022Cpi.fixtureInv false 278)
+    let res := token2022CpiHandler Token2022Cpi.feeDst178Mem Token2022Cpi.feeDst178Inv
     res.1 = 0 ∧
     memReadU64 res.2 ((Token2022Cpi.fixtureInfo 0).dataPtr + 64) = 90 ∧
-    memReadU64 res.2 ((Token2022Cpi.fixtureInfo 2).dataPtr + 64) = 29 := by
+    memReadU64 res.2 ((Token2022Cpi.fixtureInfo 2).dataPtr + 64) = 29 ∧
+    memReadU64 res.2 ((Token2022Cpi.fixtureInfo 2).dataPtr + 170) = 1 ∧
+    (token2022CpiHandler (Token2022Cpi.fixtureMem false 1 true)
+      (Token2022Cpi.fixtureInv false 278)).1 = 1 := by
   decide +kernel
 
 /-- `CpiGuard` (`ty = 11`, `lock_cpi = 1`) on `src` rejects owner-signed CPI debits (`rc = 1`). -/
