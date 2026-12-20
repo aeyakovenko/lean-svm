@@ -43,6 +43,7 @@ inductive WalkKind where
   | any | inBounds | nonDup | dup | atEnd | atEndIx (minIx : Nat)
   | fixed (idx minIx : Nat) (nonDup : Bool := false)
   | someAcc (nonDup : Bool := false)
+  | nonDupOr (idx : Nat)
   | progId | ixSpan (rem : Nat) | accRead (rem : Nat)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 
@@ -58,7 +59,7 @@ def WalkKind.maxOff : WalkKind → Int
 
 inductive Acc0Val where
   | dupByte | state (isNonDup : Bool) | dataLen | stride (aligned : Bool) | fixedDup (idx : Nat)
-  | fixedDataLen (idx minLen : Nat) | fixedDataBound (idx : Nat)
+  | fixedDataLen (idx minLen : Nat) | fixedDataBound (idx : Nat) (slack : Nat := 0)
   deriving Repr, BEq, ReflBEq, LawfulBEq, Hashable, Inhabited
 
 inductive BoxZone where
@@ -83,7 +84,7 @@ def BoxZone.preservesHdr : BoxZone → Bool
 inductive SpillVal where
   | bot | unknown | const (v : UInt64) | inputPtr (lo hi : Int) | rodataPtr
   | purePtrBox (bytes : Nat) | callerBox (clean : Bool) (bytes : Nat) (zone : BoxZone := .any)
-  | range (lo hi : Int) | bits (lo hi : Int) (mask value : UInt64)
+  | range (lo hi : Int) | modRange (neg hi : Nat) | bits (lo hi : Int) (mask value : UInt64)
   | accOffset (ks : Array Nat) (lo hi : Int) | header (k : Nat) (length : Bool) (lo hi : Int)
   | accCursor (k : Nat) | accLength (k : Nat) | numAccs (lo hi : Nat) | numAccsSub (k : Nat) (lo hi : Int)
   | stride (k : Nat) (pad : Int) (aligned : Bool) (lo hi : Int)
@@ -103,6 +104,7 @@ def spillRange : SpillVal → Int × Int
   | .range l h | .bits l h .. | .header _ _ l h | .numAccsSub _ l h => (l, h)
   | .stride _ _ _ l h | .numAccs l h | .ixBound _ _ l h => (l, h)
   | .accDupByte | .acc0 .dupByte | .acc0 (.fixedDup _) => (0, 255)
+  | .acc0 (.fixedDataLen _ m) => (m, 18446744073709551615)
   | _ => (0, 18446744073709551615)
 private def spillScalar (v : SpillVal) : SpillVal := match v with
   | .header _ true l h | .stride _ _ _ l h => .range l h | _ => v

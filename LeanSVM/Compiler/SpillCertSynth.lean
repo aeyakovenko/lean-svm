@@ -13,7 +13,16 @@ private def walkKindJoin (k1 k2 : WalkKind) : Option WalkKind :=
     | .atEndIx _, .atEnd | .atEnd, .atEndIx _ => some .atEnd
     | .fixed i1 m1 nd1, .fixed i2 m2 nd2 =>
         if i1 == i2 then some (.fixed i1 (min m1 m2) (nd1 && nd2))
-        else if nd1 && nd2 then some (.someAcc true) else none
+        else if nd1 && nd2 then some (.someAcc true)
+        else if nd1 then some (.nonDupOr i2)
+        else if nd2 then some (.nonDupOr i1)
+        else none
+    | .nonDupOr i1, .nonDupOr i2 => if i1 == i2 then some (.nonDupOr i1) else none
+    | .fixed i1 _ false, .nonDupOr i2 | .nonDupOr i2, .fixed i1 _ false =>
+        if i1 == i2 then some (.nonDupOr i2) else none
+    | .fixed _ _ true, .nonDupOr i | .nonDupOr i, .fixed _ _ true
+    | .nonDup, .nonDupOr i | .nonDupOr i, .nonDup
+    | .someAcc true, .nonDupOr i | .nonDupOr i, .someAcc true => some (.nonDupOr i)
     | .someAcc nd1, .someAcc nd2 => some (.someAcc (nd1 && nd2))
     | .fixed _ _ true, .someAcc nd | .someAcc nd, .fixed _ _ true
     | .nonDup, .someAcc nd | .someAcc nd, .nonDup => some (.someAcc nd)
@@ -21,7 +30,8 @@ private def walkKindJoin (k1 k2 : WalkKind) : Option WalkKind :=
     | .dup, .someAcc _ | .someAcc _, .dup => some (.someAcc false)
     | .ixSpan r1, .ixSpan r2 => some (.ixSpan (min r1 r2))
     | .atEnd, _ | _, .atEnd | .atEndIx _, _ | _, .atEndIx _
-    | .fixed _ _ _, _ | _, .fixed _ _ _ | .someAcc _, _ | _, .someAcc _ | .ixSpan _, _ | _, .ixSpan _
+    | .fixed _ _ _, _ | _, .fixed _ _ _ | .someAcc _, _ | _, .someAcc _ | .nonDupOr _, _ | _, .nonDupOr _
+    | .ixSpan _, _ | _, .ixSpan _
     | .progId, _ | _, .progId | .accRead _, _ | _, .accRead _ => none
     | .nonDup, .dup | .dup, .nonDup | .inBounds, .nonDup
     | .nonDup, .inBounds | .inBounds, .dup | .dup, .inBounds => some .inBounds
@@ -63,6 +73,14 @@ private def synthValJoin (a b : SpillVal) (widen : Bool := false) : SpillVal :=
     | .accCountGe _, .accCount | .accCount, .accCountGe _ => .accCount
     | .acc0 (.fixedDataLen i1 m1), .acc0 (.fixedDataLen i2 m2) =>
         if i1 == i2 then .acc0 (.fixedDataLen i1 (min m1 m2)) else .unknown
+    | .acc0 (.fixedDataBound i1 s1), .acc0 (.fixedDataBound i2 s2) =>
+        if i1 == i2 then .acc0 (.fixedDataBound i1 (min s1 s2)) else .unknown
+    | .modRange n1 h1, .modRange n2 h2 =>
+        if !widen && max n1 n2 + max h1 h2 < 2 ^ 64 then .modRange (max n1 n2) (max h1 h2) else .unknown
+    | .modRange n1 h1, .range l h | .range l h, .modRange n1 h1 =>
+        if !widen && 0 ≤ l && l ≤ h && n1 + max h1 h.toNat < 2 ^ 64 then .modRange n1 (max h1 h.toNat) else .unknown
+    | .modRange n1 h1, .const c | .const c, .modRange n1 h1 =>
+        if !widen && n1 + max h1 c.toNat < 2 ^ 64 then .modRange n1 (max h1 c.toNat) else .unknown
     | .accIdx d1 false b1, .accIdx d2 false b2 => if d1 == d2 then .accIdx d1 false (b1 && b2) else .unknown
     | .ixBound b1 s1 l1 h1, .ixBound b2 s2 l2 h2 =>
         let lo := if widen && l2 < l1 then 0 else min l1 l2
@@ -337,7 +355,7 @@ private def joinCallEnv (maxA maxB : Nat) (acc0A acc0B : Bool) (wA wB : List (In
     let v := callSiteValJoin maxA maxB acc0A acc0B wA wB maxW (p.1 ∈ cleanParams) (dupParam? != some p.1)
       (p.1 ∈ readParams) (a.get p.1) (b.get p.1)
     if v == .unknown then none else some (p.1, v),
-    [], joinSlots a b false, joinBoxSlots a b false⟩
+    joinAffRels a b, joinSlots a b false, joinBoxSlots a b false⟩
 
 private def writtenInter (a b : List (Int × Int)) : List (Int × Int) :=
   a.foldl (fun acc x => b.foldl (fun acc2 y =>
