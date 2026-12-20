@@ -55,21 +55,8 @@ open LeanSVM
 theorem validSerializedInput_of_mem_eq {s1 s2 : SvmState} {input : Ptr}
     {specs : List SerializedAccSpec} {ixLen : UInt64}
     (hMem : s2.mem = s1.mem) (hv : ValidSerializedInput s1 input specs ixLen) :
-    ValidSerializedInput s2 input specs ixLen := by
-  have hR8 : ∀ p, s2.readU8 p = s1.readU8 p := fun p => congrFun hMem p
-  have hR64 : ∀ p, s2.readU64 p = s1.readU64 p := fun p => by
-    unfold SvmState.readU64 SvmState.readU32; simp only [hMem]
-  have hPk : ∀ p, readPubkey s2 p = readPubkey s1 p := fun p => by
-    unfold readPubkey; simp only [hR64]
-  refine ⟨hv.aboveAccLo, hv.noWrap, hv.lenLt64, (hR64 _).trans hv.numAccsEq, fun k hk => ?_,
-    (hR64 _).trans hv.ixLenEq⟩
-  have hs := hv.slotsValid k hk
-  unfold ValidAccSlot at hs ⊢
-  cases hDup : (specs[k]'hk).isDup <;> simp only [hDup, ↓reduceIte, Bool.false_eq_true] at hs ⊢
-  · exact ⟨(hR8 _).trans hs.1, (hR8 _).trans hs.2.1, (hR8 _).trans hs.2.2.1, (hR8 _).trans hs.2.2.2.1,
-      (hPk _).trans hs.2.2.2.2.1, (hPk _).trans hs.2.2.2.2.2.1, (hR64 _).trans hs.2.2.2.2.2.2.1,
-      (hR64 _).trans hs.2.2.2.2.2.2.2.1, hs.2.2.2.2.2.2.2.2⟩
-  · exact ⟨(hR8 _).trans hs.1, hs.2⟩
+    ValidSerializedInput s2 input specs ixLen :=
+  ValidSerializedInput.of_mem_eq hMem hv
 
 /-- **Generic Dup-Stub Rejection Lemma (`nonDup_of_marker_on_validInput`)**:
     Under ANY `ValidSerializedInput s input specs ixLen`, if slot `k`'s leading marker byte is

@@ -156,11 +156,6 @@ theorem cpiCalleeMarshalBoundsBool_eq_true_iff (mem : UInt64 → UInt8) (inv : C
   | some resolved =>
     simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, and_assoc]
 
-/-- Non-duplicate callee account slots `(slotPtr, isWritable)` for `cpiDirectDiffValid`. -/
-def cpiBaselineSlotsOf (specs : List SerializedAccSpec) : List (UInt64 × Bool) :=
-  specs.zipIdx.filterMap fun (spec, i) =>
-    if spec.isDup then none else some (accPtr ACC_MEM_LO specs i, spec.isWritable != 0)
-
 /-- Concrete Agave CPI callee state marshaler with configurable nested `innerCpi` handler,
     propagated `linkedProgs`, and nested `innerRet` return-data handler. -/
 def marshalCpiCalleeStateWith (calleeProgId : Pubkey) (mem : UInt64 → UInt8)
@@ -1673,35 +1668,6 @@ private theorem marshalCpiCalleeState_cs0_eq {calleeProgId : Pubkey} {mem : UInt
   cases cs
   dsimp at hMem hSlots
   rw [← hMem, ← hSlots]
-
-theorem memEqRangeBool_eq_true_iff (m1 m2 : UInt64 → UInt8) :
-    ∀ (base : UInt64) (n : Nat),
-      memEqRangeBool m1 m2 base n = true ↔
-        ∀ k : Nat, k < n → m1 (base + UInt64.ofNat k) = m2 (base + UInt64.ofNat k)
-  | _, 0 => by
-    simp [memEqRangeBool]
-  | base, k + 1 => by
-    unfold memEqRangeBool
-    rw [Bool.and_eq_true, beq_iff_eq, memEqRangeBool_eq_true_iff m1 m2 (base + 1) k]
-    constructor
-    · rintro ⟨h0, hRest⟩ j hj
-      cases j with
-      | zero => simpa [u64_add_0] using h0
-      | succ j' =>
-        have hAdd : base + UInt64.ofNat (j' + 1) = base + 1 + UInt64.ofNat j' := by
-          apply UInt64.toNat_inj.mp
-          simp [UInt64.toNat_add, UInt64.toNat_ofNat']
-          omega
-        rw [hAdd]
-        exact hRest j' (Nat.lt_of_succ_lt_succ hj)
-    · intro hAll
-      refine ⟨by simpa [u64_add_0] using hAll 0 (Nat.zero_lt_succ k), fun j hj => ?_⟩
-      have hAdd : base + 1 + UInt64.ofNat j = base + UInt64.ofNat (j + 1) := by
-        apply UInt64.toNat_inj.mp
-        simp [UInt64.toNat_add, UInt64.toNat_ofNat']
-        omega
-      rw [hAdd]
-      exact hAll (j + 1) (Nat.succ_lt_succ hj)
 
 private def runCalleeLinkedCpi (calleeProgId : Pubkey) (calleeEntry : SolanaM UInt64)
     (prepare : SvmState → SvmState) (fallback : VerifyCpiFullHandler) : VerifyCpiFullHandler :=

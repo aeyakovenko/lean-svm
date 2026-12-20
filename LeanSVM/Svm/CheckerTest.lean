@@ -1753,6 +1753,20 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
          depReach.contains `LeanSVM.Verify.Query.ByteUpdate.offset &&
          depReach.contains `LeanSVM.loadU64 do
     throwError s!"DeployedProg runtime reach check FAILED: bad={depBad}"
+  -- Overlap negative test: passing a `<pfx>.Audit.*` module in `extraAllowed` must NOT grant
+  -- it `svmProgramRuntimeMods` reach to `LeanSVM.CPI` (neither in `walkReach` nor `collectAuditErrors`)
+  let negPfx := `LeanSVM.Svm.CheckerNegFixtures
+  let negAuditMod := `LeanSVM.Svm.CheckerNegFixtures.Audit
+  let (_, overlapBad) :=
+    walkReach env negPfx [`LeanSVM.Svm.CheckerNegFixtures.Audit.cpiLeak] false [negAuditMod]
+  unless overlapBad.any (fun p => p.2 == `LeanSVM.CPI.TOKEN_2022_W0) do
+    throwError s!"Overlap Audit-in-extraAllowed walkReach test FAILED: bad={overlapBad}"
+  let overlapErrs ← collectAuditErrors negPfx false [negAuditMod]
+  unless hasErr overlapErrs "Audit.cpiLeak reaches forbidden constant" &&
+         hasErr overlapErrs "LeanSVM.CPI.TOKEN_2022_W0" do
+    throwError s!"Overlap Audit-in-extraAllowed collectAuditErrors FAILED: {overlapErrs}"
+  if isAllowedImport negPfx "Impl" negAuditMod [negAuditMod] then
+    throwError "Overlap Audit-in-extraAllowed isAllowedImport for Impl FAILED"
 
 /-! ### 4. Axiom and Statement-Hygiene Audit of `LeanSVM.Svm.` -/
 

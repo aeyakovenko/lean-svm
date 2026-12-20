@@ -119,11 +119,17 @@ private def isSafeExtraMod (pfx m : Name) : Bool :=
   subDirOf pfx m != some "Proofs" && !(nameParts m).contains "Proofs" &&
     !hasVerifySegment m && !isUnder `LeanSVM.Svm.Checker m && !isUnder `LeanSVM.CPI m
 
+/-- True when `m` is an explicitly listed deployed-program `extraAllowed` module outside
+    `<pfx>.Audit.*`, `<pfx>.Impl.*`, and forbidden proof/verify/checker/CPI namespaces. -/
+private def isDeployedExtraMod (pfx : Name) (extraAllowed : List Name) (m : Name) : Bool :=
+  extraAllowed.contains m && isSafeExtraMod pfx m &&
+    subDirOf pfx m != some "Audit" && subDirOf pfx m != some "Impl"
+
 def isAllowedImport (pfx : Name) (dir : String) (imp : Name)
     (extraAllowed : List Name := []) : Bool :=
   if isCoreMod imp then true
   else
-    let extraOk := extraAllowed.contains imp && isSafeExtraMod pfx imp
+    let extraOk := isDeployedExtraMod pfx extraAllowed imp
     match dir with
     | "Impl" =>
       extraOk || svmImplMods.contains imp || subDirOf pfx imp == some "Impl"
@@ -134,7 +140,7 @@ def isAllowedImport (pfx : Name) (dir : String) (imp : Name)
 
 private def isAllowedReachMod (pfx m : Name) (extraAllowed : List Name := []) : Bool :=
   isCoreMod m || isSvmAuditedMod m ||
-    (extraAllowed.contains m && isSafeExtraMod pfx m) ||
+    isDeployedExtraMod pfx extraAllowed m ||
     subDirOf pfx m == some "Impl" || subDirOf pfx m == some "Audit"
 
 private def isForbiddenLocalConst (pfx d : Name) : Bool :=
@@ -284,7 +290,7 @@ partial def walkReach (env : Environment) (pfx : Name) (roots : List Name)
         | _ => ci.getUsedConstantsAsSet
       let inChainMod := modOf env n == some `LeanSVM.Svm.Chain
       let inExtraOrRuntime := match modOf env n with
-        | some nm => (extraAllowed.contains nm && isSafeExtraMod pfx nm) || isSvmProgramRuntimeMod nm
+        | some nm => isDeployedExtraMod pfx extraAllowed nm || isSvmProgramRuntimeMod nm
         | none => false
       for d in deps.toList do
         match modOf env d with
@@ -1214,8 +1220,7 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
   -- (5) Surface report table (strict source file and declaration range accounting)
   let safeExtra : Std.HashSet Name :=
     extraAllowed.foldl (fun s m =>
-      if isSafeExtraMod pfx m && !isSvmAuditedMod m &&
-         subDirOf pfx m != some "Impl" && subDirOf pfx m != some "Audit" then
+      if isDeployedExtraMod pfx extraAllowed m && !isSvmAuditedMod m then
         s.insert m
       else s) {}
   let mut perDir : Std.HashMap String Nat := {}

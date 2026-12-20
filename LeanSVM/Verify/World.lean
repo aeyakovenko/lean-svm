@@ -1195,21 +1195,15 @@ theorem executeChainTxn_preserves {progId : Pubkey} {entrypoint : Ptr → Solana
 
 /-! #### Agave Top-Level Post-Instruction Enforcement (`executeAgaveTxn`, `#125`) -/
 
-/-- Non-duplicate serialized slots `(slotPtr, isWritable)` for Agave top-level enforcement. -/
-def agaveSlotSpecsGo (allMetas : List TxAccMeta) (allSpecs : List SerializedAccSpec)
-    (idx : Nat) : List TxAccMeta → List SerializedAccSpec → List (UInt64 × Bool)
-  | m :: ms', spec :: ss' =>
-    let rest := agaveSlotSpecsGo allMetas allSpecs (idx + 1) ms' ss'
-    if !spec.isDup then
-      (accPtr ACC_MEM_LO allSpecs idx, metaIsWritable allMetas m.key) :: rest
-    else rest
-  | _, _ => []
+/-- Non-duplicate account slots `(slotPtr, isWritable)` for `cpiDirectDiffValid` and Agave enforcement. -/
+def cpiBaselineSlotsOf (specs : List SerializedAccSpec) : List (UInt64 × Bool) :=
+  specs.zipIdx.filterMap fun (spec, i) =>
+    if spec.isDup then none else some (accPtr ACC_MEM_LO specs i, spec.isWritable != 0)
 
 /-- All non-duplicate `(slotPtr, isWritable)` pairs for a serialized transaction. -/
 def agaveSlotSpecs (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) :
     List (UInt64 × Bool) :=
-  let specs := txAccSpecs c metas signers
-  agaveSlotSpecsGo metas specs 0 metas specs
+  cpiBaselineSlotsOf (txAccSpecs c metas signers)
 
 /-- Exact mathematical (`Nat`) lamport sum across non-duplicate transaction slots. -/
 def sumSlotLamports (mem : UInt64 → UInt8) (slots : List (UInt64 × Bool)) : Nat :=
@@ -1258,29 +1252,39 @@ def executeAgaveTxn (c : Chain) (progId : Pubkey) (entrypoint : Ptr → SolanaM 
     (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) : Chain :=
   (executeAgaveTxnWithStatus c progId entrypoint metas signers ix).1
 
+/-- Bytewise characterization of `memEqRangeBool`. -/
+theorem memEqRangeBool_eq_true_iff (m1 m2 : UInt64 → UInt8) :
+    ∀ (base : UInt64) (n : Nat),
+      memEqRangeBool m1 m2 base n = true ↔
+        ∀ k : Nat, k < n → m1 (base + UInt64.ofNat k) = m2 (base + UInt64.ofNat k)
+  | _, 0 => by simp [memEqRangeBool]
+  | base, k + 1 => by
+    unfold memEqRangeBool
+    rw [Bool.and_eq_true, beq_iff_eq, memEqRangeBool_eq_true_iff m1 m2 (base + 1) k]
+    have hStep (j : Nat) : base + UInt64.ofNat (j + 1) = base + 1 + UInt64.ofNat j := by
+      apply UInt64.toNat_inj.mp
+      simp [UInt64.toNat_add, UInt64.toNat_ofNat']
+      omega
+    constructor
+    · rintro ⟨h0, hRest⟩ j hj
+      cases j with
+      | zero => simpa [u64_add_0] using h0
+      | succ j' =>
+        rw [hStep]
+        exact hRest j' (Nat.lt_of_succ_lt_succ hj)
+    · intro hAll
+      exact ⟨by simpa [u64_add_0] using hAll 0 (Nat.zero_lt_succ k),
+        fun j hj => by
+          rw [← hStep]
+          exact hAll (j + 1) (Nat.succ_lt_succ hj)⟩
+
 /-- Any differing byte at offset `k < n` refutes `memEqRangeBool m1 m2 base n`. -/
 theorem memEqRangeBool_false_of_ne {m1 m2 : UInt64 → UInt8} {base : UInt64} {n k : Nat}
     (hk : k < n) (hNe : m1 (base + UInt64.ofNat k) ≠ m2 (base + UInt64.ofNat k)) :
     memEqRangeBool m1 m2 base n = false := by
-  induction n generalizing base k with
-  | zero => omega
-  | succ n' ih =>
-    unfold memEqRangeBool
-    cases k with
-    | zero =>
-      have h0 : base + UInt64.ofNat 0 = base := by
-        change base + 0 = base
-        exact UInt64.add_zero base
-      rw [h0] at hNe
-      simp [beq_false_of_ne hNe]
-    | succ k' =>
-      have hStep : base + UInt64.ofNat (k' + 1) = (base + 1) + UInt64.ofNat k' := by
-        apply UInt64.toNat_inj.mp
-        simp only [UInt64.toNat_add, UInt64.toNat_ofNat', UInt64.toNat_one]
-        rw [Nat.mod_add_mod, Nat.add_mod (base.toNat + 1), Nat.mod_mod, ← Nat.add_mod,
-          Nat.add_assoc, Nat.add_comm 1 k', Nat.add_mod_mod]
-      rw [hStep] at hNe
-      rw [ih (Nat.lt_of_succ_lt_succ hk) hNe, Bool.and_false]
+  cases h : memEqRangeBool m1 m2 base n with
+  | false => rfl
+  | true => exact absurd ((memEqRangeBool_eq_true_iff m1 m2 base n).mp h k hk) hNe
 
 /-- `commitTx` depends only on `sPost.mem`. -/
 theorem commitTx_eq_of_mem_eq (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
@@ -2354,6 +2358,95 @@ private def illegalLamportMintEntry (input : Ptr) : SolanaM Unit := do
   let (ownAcct, _, _, _) ← Input.parse2 input
   storeU64 ownAcct ABI.accLamportsOffset 9999999
 
+private theorem validAccSlot_hdr {s : SvmState} {input : Ptr} {specs : List SerializedAccSpec}
+    {ixLen : UInt64} (hv : ValidSerializedInput s input specs ixLen)
+    {k : Nat} (hk : k < specs.length) (hnd : (specs[k]'hk).isDup = false) :
+    let p := accPtr input specs k
+    let sp := specs[k]'hk
+    memReadBytes s.mem (p + 40) 32 = pubkeyToBytes sp.owner ∧
+    memReadU64 s.mem (p + 72) = sp.lamports ∧
+    memReadU64 s.mem (p + 80) = sp.dataLen := by
+  have hs := hv.slotsValid k hk
+  unfold ValidAccSlot at hs
+  rw [hnd] at hs
+  simp only [Bool.false_eq_true, ↓reduceIte] at hs
+  refine ⟨?_, ?_, ?_⟩
+  · rw [memReadBytes_32_eq_pubkeyToBytes_mem]
+    exact congrArg pubkeyToBytes hs.2.2.2.2.2.1
+  · rw [memReadU64_eq_readU64]
+    exact hs.2.2.2.2.2.2.1
+  · rw [memReadU64_eq_readU64]
+    exact hs.2.2.2.2.2.2.2.1
+
+private theorem mem_writeU64_lo (s : SvmState) (a v : UInt64) :
+    (s.writeU64 a v).mem a = v.toUInt32.toUInt16.toUInt8 := by
+  have hne (k : UInt64) (hk : k.toNat ≠ 0) : (a == a + k) = false :=
+    beq_false_of_ne fun h => hk (by
+      have h1 : (a + k).toNat = a.toNat := congrArg UInt64.toNat h.symm
+      rw [UInt64.toNat_add] at h1
+      have ha := a.toBitVec.isLt
+      have hk2 := k.toBitVec.isLt
+      change a.toNat < 2 ^ 64 at ha
+      change k.toNat < 2 ^ 64 at hk2
+      omega)
+  have hAdd (x y : UInt64) : a + x + y = a + (x + y) := UInt64.add_assoc a x y
+  unfold SvmState.writeU64 SvmState.writeU32 SvmState.writeU16 SvmState.writeU8
+  simp only [hAdd, hne (4 + 2 + 1) (by decide), hne (4 + 2) (by decide), hne (4 + 1) (by decide),
+    hne 4 (by decide), hne (2 + 1) (by decide), hne 2 (by decide), hne 1 (by decide),
+    beq_self_eq_true, Bool.false_eq_true, ↓reduceIte]
+
+private theorem theftTwoAccSetup {ms : List TxAccMeta} {sp0 sp1 : SerializedAccSpec} {p1 : UInt64}
+    (hSpecs : txAccSpecs theftChain ms [] = [sp0, sp1]) (hnd0 : sp0.isDup = false) (hnd1 : sp1.isDup = false)
+    (hP1Eq : accPtr ACC_MEM_LO [sp0, sp1] 1 = p1)
+    (hData : ∀ m ∈ ms, (theftChain.acctOrEmpty m.key).data.size + ABI.accStrideRoundAdd.toNat < 2 ^ 64)
+    (hTot : ACC_MEM_LO.toNat + 8 + totalAccsBytes [sp0, sp1] + 8 + 0 + 32 < 2 ^ 64)
+    (hLen : ms.length ≤ 255) :
+    let sPre := serializeAgaveTx theftChain ms [] ByteArray.empty theftProgId
+    let specs := txAccSpecs theftChain ms []
+    let p0 := ACC_MEM_LO + 8
+    Input.parse2 ACC_MEM_LO sPre = .ok (p0, p1,
+      { ptr := afterAccsPtr ACC_MEM_LO specs + 8, len := UInt64.ofNat ByteArray.empty.size },
+      afterAccsPtr ACC_MEM_LO specs + 8 + UInt64.ofNat ByteArray.empty.size) sPre ∧
+    (memReadBytes sPre.mem (p0 + 40) 32 = pubkeyToBytes sp0.owner ∧
+     memReadU64 sPre.mem (p0 + 72) = sp0.lamports ∧
+     memReadU64 sPre.mem (p0 + 80) = sp0.dataLen) ∧
+    (memReadBytes sPre.mem (p1 + 40) 32 = pubkeyToBytes sp1.owner ∧
+     memReadU64 sPre.mem (p1 + 72) = sp1.lamports ∧
+     memReadU64 sPre.mem (p1 + 80) = sp1.dataLen) := by
+  have hv := serializeAgaveTx_valid_input theftChain ms [] ByteArray.empty theftProgId hLen hData
+    (by simpa [hSpecs] using hTot)
+  have hP0 : accPtr ACC_MEM_LO (txAccSpecs theftChain ms []) 0 = ACC_MEM_LO + 8 := by
+    rw [hSpecs]
+    rfl
+  have hP1 : accPtr ACC_MEM_LO (txAccSpecs theftChain ms []) 1 = p1 := by
+    rw [hSpecs]
+    exact hP1Eq
+  have h0 := validAccSlot_hdr hv (k := 0) (by rw [hSpecs]
+                                              exact Nat.zero_lt_succ 1)
+    (by simp only [hSpecs, List.getElem_cons_zero]
+        exact hnd0)
+  have h1 := validAccSlot_hdr hv (k := 1) (by rw [hSpecs]
+                                              exact Nat.lt_succ_self 1)
+    (by simp only [hSpecs, List.getElem_cons_succ, List.getElem_cons_zero]
+        exact hnd1)
+  have hp := hv.parse2_valid (by rw [hSpecs]
+                                 exact Nat.le_refl 2)
+  refine ⟨by simpa only [hP0, hP1] using hp, ?_, ?_⟩
+  · rw [hP0] at h0
+    simpa only [hSpecs, List.getElem_cons_zero] using h0
+  · rw [hP1] at h1
+    simpa only [hSpecs, List.getElem_cons_succ, List.getElem_cons_zero] using h1
+
+private theorem agavePostCheck_false_of_lam2 {sPre sPost : SvmState} {pid : Pubkey} {p0 p1 : UInt64}
+    {w0 w1 : Bool} {a0 a1 b0 b1 : UInt64}
+    (h0 : memReadU64 sPost.mem (p0 + 72) = a0) (h1 : memReadU64 sPost.mem (p1 + 72) = a1)
+    (h2 : memReadU64 sPre.mem (p0 + 72) = b0) (h3 : memReadU64 sPre.mem (p1 + 72) = b1)
+    (hne : a0.toNat + a1.toNat ≠ b0.toNat + b1.toNat) :
+    agavePostCheck sPre sPost pid [(p0, w0), (p1, w1)] = false := by
+  unfold agavePostCheck sumSlotLamports
+  simp only [List.foldl_cons, List.foldl_nil, Nat.zero_add, h0, h1, h2, h3, beq_false_of_ne hne,
+    Bool.and_false]
+
 /-- **Concrete `#125` Agave Enforcement Rejection Theorem (`executeAgaveTxn_rejects_illegal_theft`)**:
     `executeAgaveTxnWithStatus` rejects and atomically rolls back:
     1. `#125`'s exact `illegalTheftEntry` (direct `storeU64` into foreign `splTokenProgId`-owned
@@ -2376,344 +2469,185 @@ theorem executeAgaveTxn_rejects_illegal_theft :
     resForeign.2 = false ∧ resForeign.1 = theftChain ∧
     resRo.2 = false ∧ resRo.1 = theftChain ∧
     resLam.2 = false ∧ resLam.1 = theftChain := by
-  let sPre := serializeAgaveTx theftChain theftMetas [] ByteArray.empty theftProgId
-  let slots := agaveSlotSpecs theftChain theftMetas []
-  have hAccVictim : theftChain.acctOrEmpty victimTokKey = victimTokAcct := by
-    simp [Chain.acctOrEmpty, theftChain]
-  have hAccRo : theftChain.acctOrEmpty roGuardKey = roGuardAcct := by
+  have hV : theftChain.acctOrEmpty victimTokKey = victimTokAcct := by simp [Chain.acctOrEmpty, theftChain]
+  have hR : theftChain.acctOrEmpty roGuardKey = roGuardAcct := by
     simp [Chain.acctOrEmpty, theftChain, show roGuardKey ≠ victimTokKey by decide]
-  have hAccOwn : theftChain.acctOrEmpty progOwnedKey = progOwnedAcct := by
+  have hO : theftChain.acctOrEmpty progOwnedKey = progOwnedAcct := by
     simp [Chain.acctOrEmpty, theftChain, show progOwnedKey ≠ victimTokKey by decide,
       show progOwnedKey ≠ roGuardKey by decide]
-  have hSzVictim : victimTokAcct.data.size = 165 := by simp [victimTokAcct, ByteArray.size]
-  have hSzRo : roGuardAcct.data.size = 8 := by simp [roGuardAcct, ByteArray.size]
-  have hSzOwn : progOwnedAcct.data.size = 8 := by simp [progOwnedAcct, ByteArray.size]
-  let spVictim : SerializedAccSpec :=
-    { isDup := false, dupIdx := ABI.nonDupMarker, isSigner := 0, isWritable := 1,
-      isExecutable := 0, key := victimTokKey, owner := splTokenProgId,
-      lamports := 2039280, dataLen := 165 }
-  let spRo : SerializedAccSpec :=
-    { isDup := false, dupIdx := ABI.nonDupMarker, isSigner := 0, isWritable := 0,
-      isExecutable := 0, key := roGuardKey, owner := theftProgId,
-      lamports := 1000000, dataLen := 8 }
-  let spOwn : SerializedAccSpec :=
-    { isDup := false, dupIdx := ABI.nonDupMarker, isSigner := 0, isWritable := 1,
-      isExecutable := 0, key := progOwnedKey, owner := theftProgId,
-      lamports := 1000000, dataLen := 8 }
-  have hSpecs : txAccSpecs theftChain theftMetas [] = [spVictim, spRo] := by
-    simp only [txAccSpecs, txAccSpecsAux, theftMetas, metaIsWritable,
-      List.any_cons, List.any_nil, Bool.or_false,
+  let spV : SerializedAccSpec :=
+    { isDup := false, dupIdx := ABI.nonDupMarker, isSigner := 0, isWritable := 1, isExecutable := 0,
+      key := victimTokKey, owner := splTokenProgId, lamports := 2039280, dataLen := 165 }
+  let spR : SerializedAccSpec :=
+    { isDup := false, dupIdx := ABI.nonDupMarker, isSigner := 0, isWritable := 0, isExecutable := 0,
+      key := roGuardKey, owner := theftProgId, lamports := 1000000, dataLen := 8 }
+  let spO : SerializedAccSpec :=
+    { isDup := false, dupIdx := ABI.nonDupMarker, isSigner := 0, isWritable := 1, isExecutable := 0,
+      key := progOwnedKey, owner := theftProgId, lamports := 1000000, dataLen := 8 }
+  have hSpecsT : txAccSpecs theftChain theftMetas [] = [spV, spR] := by
+    simp only [txAccSpecs, txAccSpecsAux, theftMetas, metaIsWritable, findKeyIdx, List.reverse_nil,
+      List.reverse_cons, List.nil_append, List.any_cons, List.any_nil, List.contains_nil,
+      Bool.or_false, Bool.and_true, Bool.and_false, beq_self_eq_true, ↓reduceIte,
       show (roGuardKey == victimTokKey) = false by decide,
       show (victimTokKey == roGuardKey) = false by decide,
-      beq_self_eq_true, Bool.and_true, Bool.and_false,
-      ↓reduceIte, hAccVictim, hAccRo, victimTokAcct, roGuardAcct]
+      hV, hR, victimTokAcct, roGuardAcct, ByteArray.size, Array.size_replicate, spV, spR]
     rfl
-  have hTot : totalAccsBytes (txAccSpecs theftChain theftMetas []) = 20848 := by
-    rw [hSpecs]
-    decide
-  have hP0 : accPtr ACC_MEM_LO (txAccSpecs theftChain theftMetas []) 0 = ACC_MEM_LO + 8 := by
-    rw [hSpecs]
-    decide
-  have hP1 : accPtr ACC_MEM_LO (txAccSpecs theftChain theftMetas []) 1 = ACC_MEM_LO + 10512 := by
-    rw [hSpecs]
-    decide
-  have hSlots : slots = [(ACC_MEM_LO + 8, true), (ACC_MEM_LO + 10512, false)] := by
-    unfold slots agaveSlotSpecs
-    rw [hSpecs]
-    decide
-  have hValid : ValidSerializedInput sPre ACC_MEM_LO (txAccSpecs theftChain theftMetas [])
-      (UInt64.ofNat ByteArray.empty.size) :=
-    serializeAgaveTx_valid_input theftChain theftMetas [] ByteArray.empty theftProgId
-      (by decide)
-      (fun m hm => by
-        simp only [theftMetas, List.mem_cons, List.not_mem_nil, or_false] at hm
-        rcases hm with rfl | rfl
-        · rw [hAccVictim, hSzVictim]
-          decide
-        · rw [hAccRo, hSzRo]
-          decide)
-      (by rw [hTot]
-          decide)
-  have hParse : Input.parse2 ACC_MEM_LO sPre =
-      .ok (ACC_MEM_LO + 8, ACC_MEM_LO + 10512,
-        { ptr := afterAccsPtr ACC_MEM_LO (txAccSpecs theftChain theftMetas []) + 8,
-          len := UInt64.ofNat ByteArray.empty.size },
-        afterAccsPtr ACC_MEM_LO (txAccSpecs theftChain theftMetas []) + 8 +
-          UInt64.ofNat ByteArray.empty.size) sPre := by
-    have hp := hValid.parse2_valid (by rw [hSpecs]
-                                       decide)
-    simpa only [hP0, hP1] using hp
-  let sTheft := (sPre.writeU64 (AccountView.dataPtr (ACC_MEM_LO + 8) + 64) 999999).writeU8
-    (AccountView.dataPtr (ACC_MEM_LO + 10512) + 0) 0xFF
-  let sForeign := sPre.writeU64 (AccountView.dataPtr (ACC_MEM_LO + 8) + 64) 999999
-  let sRo := sPre.writeU8 (AccountView.dataPtr (ACC_MEM_LO + 10512) + 0) 0xFF
-  have hRunTheft : illegalTheftEntry ACC_MEM_LO sPre = .ok () sTheft := by
-    unfold illegalTheftEntry
-    simp only [Bind.bind, SolanaM.bind, hParse, storeU64, rawStoreU64, storeU8, rawStoreU8]
-    rfl
-  have hRunForeign : illegalForeignOnlyEntry ACC_MEM_LO sPre = .ok () sForeign := by
-    unfold illegalForeignOnlyEntry
-    simp only [Bind.bind, SolanaM.bind, hParse, storeU64, rawStoreU64]
-    rfl
-  have hRunRo : illegalRoOnlyEntry ACC_MEM_LO sPre = .ok () sRo := by
-    unfold illegalRoOnlyEntry
-    simp only [Bind.bind, SolanaM.bind, hParse, storeU8, rawStoreU8]
-    rfl
-  have hSlot0Valid := hValid.slotsValid 0 (by rw [hSpecs]
-                                              decide)
-  have hSlot1Valid := hValid.slotsValid 1 (by rw [hSpecs]
-                                              decide)
-  have hMemPre : sPre.mem = serializeMem theftChain theftMetas [] ByteArray.empty theftProgId := rfl
-  have hDlen0 : memReadU64 sPre.mem (ACC_MEM_LO + 8 + 80) = 165 := by
-    have hEq : sPre.readU64 (accPtr ACC_MEM_LO (txAccSpecs theftChain theftMetas []) 0 +
-        ABI.accDataLenOffset) = ((txAccSpecs theftChain theftMetas [])[0]'(by rw [hSpecs]
-                                                                              decide)).dataLen := by
-      unfold ValidAccSlot at hSlot0Valid
-      simp only [hSpecs, List.getElem_cons_zero, spVictim, Bool.false_eq_true, ↓reduceIte] at hSlot0Valid
-      simpa [hSpecs, spVictim] using hSlot0Valid.2.2.2.2.2.2.2.1
-    rw [memReadU64_eq_readU64, ← hP0]
-    simpa [hSpecs, spVictim, ABI.accDataLenOffset] using hEq
-  have hDlen1 : memReadU64 sPre.mem (ACC_MEM_LO + 10512 + 80) = 8 := by
-    have hEq : sPre.readU64 (accPtr ACC_MEM_LO (txAccSpecs theftChain theftMetas []) 1 +
-        ABI.accDataLenOffset) = ((txAccSpecs theftChain theftMetas [])[1]'(by rw [hSpecs]
-                                                                              decide)).dataLen := by
-      unfold ValidAccSlot at hSlot1Valid
-      simp only [hSpecs, List.getElem_cons_succ, List.getElem_cons_zero, spRo,
-        Bool.false_eq_true, ↓reduceIte] at hSlot1Valid
-      simpa [hSpecs, spRo] using hSlot1Valid.2.2.2.2.2.2.2.1
-    rw [memReadU64_eq_readU64, ← hP1]
-    simpa [hSpecs, spRo, ABI.accDataLenOffset] using hEq
-  have hOwnFalse :
-      (memReadBytes sPre.mem (ACC_MEM_LO + 8 + 40) 32 == pubkeyToBytes theftProgId) = false := by
-    have hByte0 : sPre.mem (ACC_MEM_LO + 8 + 40) = pubkeyByte splTokenProgId 0 := by
-      rw [hMemPre]
-      unfold serializeMem
-      rw [hSpecs, show totalAccsBytes [spVictim, spRo] = 20848 by decide]
-      simp only [theftMetas, List.zip_cons_cons, List.zip_nil_right,
-        show ¬ (ACC_MEM_LO + 8 + 40).toNat < ACC_MEM_LO.toNat by decide, ↓reduceIte,
-        show (ACC_MEM_LO + 8 + 40).toNat - ACC_MEM_LO.toNat = 48 by decide,
-        show ¬ (48 : Nat) < 8 by decide, show (48 : Nat) < 8 + 20848 by decide,
-        readAccsMem, show (48 - 8 : Nat) < spVictim.stride.toNat by decide, slotByte, spVictim]
-      rfl
-    have hNe : memReadBytes sPre.mem (ACC_MEM_LO + 8 + 40) 32 ≠ pubkeyToBytes theftProgId := by
-      intro hEq
-      have hHead := congrArg List.head? hEq
-      unfold memReadBytes at hHead
-      rw [hByte0] at hHead
-      have hNeHead : some (pubkeyByte splTokenProgId 0) ≠ (pubkeyToBytes theftProgId).head? := by
-        unfold pubkeyByte splTokenProgId pubkeyToBytes theftProgId u64Byte u64ToLeBytes
-        decide
-      exact hNeHead hHead
-    exact beq_false_of_ne hNe
-  have hPreByte64 : sPre.mem (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64) = 0 := by
-    rw [hMemPre]
-    unfold serializeMem
-    rw [hSpecs, show totalAccsBytes [spVictim, spRo] = 20848 by decide]
-    simp only [theftMetas, List.zip_cons_cons, List.zip_nil_right,
-      show ¬ (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64).toNat < ACC_MEM_LO.toNat by decide, ↓reduceIte,
-      show (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64).toNat - ACC_MEM_LO.toNat = 160 by decide,
-      show ¬ (160 : Nat) < 8 by decide, show (160 : Nat) < 8 + 20848 by decide,
-      readAccsMem, show (160 - 8 : Nat) < spVictim.stride.toNat by decide,
-      show (160 - 8 : Nat) = 152 by decide, hAccVictim, slotByte, spVictim, hSzVictim,
-      show (152 : Nat) < 88 + 165 by decide, show (152 - 88 : Nat) = 64 by decide,
-      Bool.false_eq_true, show (152 == 0) = false by decide, show (152 == 1) = false by decide,
-      show (152 == 2) = false by decide, show (152 == 3) = false by decide,
-      show ¬ (152 : Nat) < 8 by decide, show ¬ (152 : Nat) < 40 by decide,
-      show ¬ (152 : Nat) < 72 by decide, show ¬ (152 : Nat) < 80 by decide,
-      show ¬ (152 : Nat) < 88 by decide]
-    unfold byteArrayRead
-    have h64 : 64 < victimTokAcct.data.size := by
-      rw [hSzVictim]
-      decide
-    simp only [h64, ↓reduceDIte]
-    exact Array.getElem_replicate (n := 165) (v := (0 : UInt8)) (i := 64)
-      (by rw [Array.size_replicate]
-          decide)
-  have hPreRo0 : sPre.mem (ACC_MEM_LO + 10512 + 88 + UInt64.ofNat 0) = 0 := by
-    rw [hMemPre]
-    unfold serializeMem
-    rw [hSpecs, show totalAccsBytes [spVictim, spRo] = 20848 by decide]
-    simp only [theftMetas, List.zip_cons_cons, List.zip_nil_right,
-      show ¬ (ACC_MEM_LO + 10512 + 88 + UInt64.ofNat 0).toNat < ACC_MEM_LO.toNat by decide, ↓reduceIte,
-      show (ACC_MEM_LO + 10512 + 88 + UInt64.ofNat 0).toNat - ACC_MEM_LO.toNat = 10600 by decide,
-      show ¬ (10600 : Nat) < 8 by decide, show (10600 : Nat) < 8 + 20848 by decide,
-      readAccsMem, show ¬ (10600 - 8 : Nat) < spVictim.stride.toNat by decide,
-      show (10600 - 8 - spVictim.stride.toNat : Nat) = 88 by decide,
-      show (88 : Nat) < spRo.stride.toNat by decide, slotByte, spRo,
-      hAccRo, roGuardAcct, byteArrayRead, ByteArray.size, Array.size_replicate,
-      show (88 : Nat) < 88 + 8 by decide, show (88 - 88 : Nat) < 8 by decide, ↓reduceDIte]
-    change (Array.replicate 8 (0 : UInt8))[0] = 0
-    simp
-  have hCheckForeignData :
-      ∀ sPost : SvmState,
-        sPost.cpiBaselineMem.getD sPre.mem = sPre.mem →
-        sPre.mem (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64) ≠
-          sPost.mem (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64) →
-        agavePostCheck sPre sPost theftProgId slots = false := by
-    intro sPost hBase hByteNe
-    unfold agavePostCheck
-    rw [hSlots, hBase]
-    have hDataFalse :
-        memEqRangeBool sPre.mem sPost.mem (ACC_MEM_LO + 8 + 88)
-          (memReadU64 sPre.mem (ACC_MEM_LO + 8 + 80)).toNat = false := by
-      rw [hDlen0]
-      exact memEqRangeBool_false_of_ne (k := 64) (by decide) hByteNe
-    unfold cpiDirectDiffValid
-    simp only [List.all_cons, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hOwnFalse,
-      Bool.not_false, hDataFalse, Bool.and_false, Bool.false_and]
-  have hPostForeignByte : sForeign.mem (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64) = (999999 : UInt64).toUInt8 := by
-    unfold sForeign SvmState.writeU64 SvmState.writeU32 SvmState.writeU16 SvmState.writeU8
-      AccountView.dataPtr ABI.accDataOffset
-    simp only [
-      show (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64 == ACC_MEM_LO + 8 + 88 + 64 + 4 + 2 + 1) = false by decide,
-      show (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64 == ACC_MEM_LO + 8 + 88 + 64 + 4 + 2) = false by decide,
-      show (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64 == ACC_MEM_LO + 8 + 88 + 64 + 4 + 1) = false by decide,
-      show (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64 == ACC_MEM_LO + 8 + 88 + 64 + 4) = false by decide,
-      show (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64 == ACC_MEM_LO + 8 + 88 + 64 + 2 + 1) = false by decide,
-      show (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64 == ACC_MEM_LO + 8 + 88 + 64 + 2) = false by decide,
-      show (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64 == ACC_MEM_LO + 8 + 88 + 64 + 1) = false by decide,
-      show (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64 == ACC_MEM_LO + 8 + 88 + 64) = true by decide,
-      Bool.false_eq_true, ↓reduceIte]
-    decide
-  have hPostTheftByte : sTheft.mem (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64) = (999999 : UInt64).toUInt8 := by
-    have hNeAddr : (ACC_MEM_LO + 8 + 88 + UInt64.ofNat 64 ==
-        AccountView.dataPtr (ACC_MEM_LO + 10512) + 0) = false := by
-      decide
-    change (sForeign.writeU8 (AccountView.dataPtr (ACC_MEM_LO + 10512) + 0) 0xFF).mem _ = _
-    simp only [SvmState.writeU8, hNeAddr, Bool.false_eq_true, ↓reduceIte]
-    exact hPostForeignByte
-  have hCheckTheft : agavePostCheck sPre sTheft theftProgId slots = false :=
-    hCheckForeignData sTheft rfl (by rw [hPreByte64, hPostTheftByte]
-                                     decide)
-  have hCheckForeign : agavePostCheck sPre sForeign theftProgId slots = false :=
-    hCheckForeignData sForeign rfl (by rw [hPreByte64, hPostForeignByte]
-                                       decide)
-  have hCheckRo : agavePostCheck sPre sRo theftProgId slots = false := by
-    unfold agavePostCheck
-    rw [hSlots]
-    have hBase : sRo.cpiBaselineMem.getD sPre.mem = sPre.mem := rfl
-    rw [hBase]
-    have hPostRo : sRo.mem (ACC_MEM_LO + 10512 + 88 + UInt64.ofNat 0) = 0xFF := by
-      simp [sRo, SvmState.writeU8, AccountView.dataPtr, ABI.accDataOffset]
-    have hRoFalse :
-        memEqRangeBool sPre.mem sRo.mem (ACC_MEM_LO + 10512 + 88)
-          (memReadU64 sPre.mem (ACC_MEM_LO + 10512 + 80)).toNat = false := by
-      rw [hDlen1]
-      exact memEqRangeBool_false_of_ne (k := 0) (by decide) (by rw [hPreRo0, hPostRo]
-                                                                decide)
-    unfold cpiDirectDiffValid
-    simp only [List.all_cons, List.all_nil, Bool.not_false, ↓reduceIte, hRoFalse,
-      Bool.and_false, Bool.false_and]
-  let sPreLam := serializeAgaveTx theftChain lamMintMetas [] ByteArray.empty theftProgId
-  let slotsLam := agaveSlotSpecs theftChain lamMintMetas []
-  have hSpecsLam : txAccSpecs theftChain lamMintMetas [] = [spOwn, spRo] := by
-    simp only [txAccSpecs, txAccSpecsAux, lamMintMetas, metaIsWritable,
-      List.any_cons, List.any_nil, Bool.or_false,
+  have hSpecsL : txAccSpecs theftChain lamMintMetas [] = [spO, spR] := by
+    simp only [txAccSpecs, txAccSpecsAux, lamMintMetas, metaIsWritable, findKeyIdx, List.reverse_nil,
+      List.reverse_cons, List.nil_append, List.any_cons, List.any_nil, List.contains_nil,
+      Bool.or_false, Bool.and_true, Bool.and_false, beq_self_eq_true, ↓reduceIte,
       show (roGuardKey == progOwnedKey) = false by decide,
       show (progOwnedKey == roGuardKey) = false by decide,
-      beq_self_eq_true, Bool.and_true, Bool.and_false,
-      ↓reduceIte, hAccOwn, hAccRo, progOwnedAcct, roGuardAcct]
+      hO, hR, progOwnedAcct, roGuardAcct, ByteArray.size, Array.size_replicate, spO, spR]
     rfl
-  have hTotLam : totalAccsBytes (txAccSpecs theftChain lamMintMetas []) = 20688 := by
-    rw [hSpecsLam]
+  have hDataT : ∀ m ∈ theftMetas, (theftChain.acctOrEmpty m.key).data.size + ABI.accStrideRoundAdd.toNat < 2 ^ 64 := by
+    intro m hm
+    rcases (by simpa [theftMetas] using hm) with rfl | rfl
+    · simp [hV, victimTokAcct, ByteArray.size, ABI.accStrideRoundAdd]
+    · simp [hR, roGuardAcct, ByteArray.size, ABI.accStrideRoundAdd]
+  have hDataL : ∀ m ∈ lamMintMetas,
+      (theftChain.acctOrEmpty m.key).data.size + ABI.accStrideRoundAdd.toNat < 2 ^ 64 := by
+    intro m hm
+    rcases (by simpa [lamMintMetas] using hm) with rfl | rfl
+    · simp [hO, progOwnedAcct, ByteArray.size, ABI.accStrideRoundAdd]
+    · simp [hR, roGuardAcct, ByteArray.size, ABI.accStrideRoundAdd]
+  let p0 := ACC_MEM_LO + 8
+  let p1T := ACC_MEM_LO + 10512
+  let p1L := ACC_MEM_LO + 10352
+  have hP1T : accPtr ACC_MEM_LO [spV, spR] 1 = p1T := by decide
+  have hP1L : accPtr ACC_MEM_LO [spO, spR] 1 = p1L := by decide
+  obtain ⟨hParseT, hHdrV, hHdrR⟩ := theftTwoAccSetup hSpecsT rfl rfl hP1T hDataT (by decide) (by decide)
+  obtain ⟨hParseL, hHdrO, hHdrRL⟩ := theftTwoAccSetup hSpecsL rfl rfl hP1L hDataL (by decide) (by decide)
+  let sPre := serializeAgaveTx theftChain theftMetas [] ByteArray.empty theftProgId
+  let sPreL := serializeAgaveTx theftChain lamMintMetas [] ByteArray.empty theftProgId
+  have hSlotsT : agaveSlotSpecs theftChain theftMetas [] = [(p0, true), (p1T, false)] := by
+    unfold agaveSlotSpecs
+    rw [hSpecsT]
     decide
-  have hP0Lam : accPtr ACC_MEM_LO (txAccSpecs theftChain lamMintMetas []) 0 = ACC_MEM_LO + 8 := by
-    rw [hSpecsLam]
+  have hSlotsL : agaveSlotSpecs theftChain lamMintMetas [] = [(p0, true), (p1L, false)] := by
+    unfold agaveSlotSpecs
+    rw [hSpecsL]
     decide
-  have hP1Lam : accPtr ACC_MEM_LO (txAccSpecs theftChain lamMintMetas []) 1 = ACC_MEM_LO + 10352 := by
-    rw [hSpecsLam]
+  have hOwnNe : (memReadBytes sPre.mem (p0 + 40) 32 == pubkeyToBytes theftProgId) = false := by
+    rw [hHdrV.1]
+    exact beq_false_of_ne fun h => absurd (pubkeyToBytes_injective h) (by decide)
+  have hNoWrapT : ACC_MEM_LO.toNat + 8 + totalAccsBytes (txAccSpecs theftChain theftMetas []) +
+      8 + ByteArray.empty.size + 32 < 2 ^ 64 := by
+    rw [hSpecsT]
     decide
-  have hSlotsLam : slotsLam = [(ACC_MEM_LO + 8, true), (ACC_MEM_LO + 10352, false)] := by
-    unfold slotsLam agaveSlotSpecs
-    rw [hSpecsLam]
-    decide
-  have hValidLam : ValidSerializedInput sPreLam ACC_MEM_LO (txAccSpecs theftChain lamMintMetas [])
-      (UInt64.ofNat ByteArray.empty.size) :=
-    serializeAgaveTx_valid_input theftChain lamMintMetas [] ByteArray.empty theftProgId
-      (by decide)
-      (fun m hm => by
-        simp only [lamMintMetas, List.mem_cons, List.not_mem_nil, or_false] at hm
-        rcases hm with rfl | rfl
-        · rw [hAccOwn, hSzOwn]
-          decide
-        · rw [hAccRo, hSzRo]
-          decide)
-      (by rw [hTotLam]
-          decide)
-  have hParseLam : Input.parse2 ACC_MEM_LO sPreLam =
-      .ok (ACC_MEM_LO + 8, ACC_MEM_LO + 10352,
-        { ptr := afterAccsPtr ACC_MEM_LO (txAccSpecs theftChain lamMintMetas []) + 8,
-          len := UInt64.ofNat ByteArray.empty.size },
-        afterAccsPtr ACC_MEM_LO (txAccSpecs theftChain lamMintMetas []) + 8 +
-          UInt64.ofNat ByteArray.empty.size) sPreLam := by
-    have hp := hValidLam.parse2_valid (by rw [hSpecsLam]
-                                          decide)
-    simpa only [hP0Lam, hP1Lam] using hp
-  let sLam := sPreLam.writeU64 (ACC_MEM_LO + 8 + ABI.accLamportsOffset) 9999999
-  have hRunLam : illegalLamportMintEntry ACC_MEM_LO sPreLam = .ok () sLam := by
-    unfold illegalLamportMintEntry
-    simp only [Bind.bind, SolanaM.bind, hParseLam, storeU64, rawStoreU64]
-    rfl
-  have hLamSlot0Pre : memReadU64 sPreLam.mem (ACC_MEM_LO + 8 + 72) = 1000000 := by
-    have hV := hValidLam.slotsValid 0 (by rw [hSpecsLam]
-                                          decide)
-    unfold ValidAccSlot at hV
-    simp only [hSpecsLam, List.getElem_cons_zero, spOwn, Bool.false_eq_true, ↓reduceIte] at hV
-    rw [memReadU64_eq_readU64, ← hP0Lam]
-    simpa [hSpecsLam, spOwn, ABI.accLamportsOffset] using hV.2.2.2.2.2.2.1
-  have hLamSlot1Pre : memReadU64 sPreLam.mem (ACC_MEM_LO + 10352 + 72) = 1000000 := by
-    have hV := hValidLam.slotsValid 1 (by rw [hSpecsLam]
-                                          decide)
-    unfold ValidAccSlot at hV
-    simp only [hSpecsLam, List.getElem_cons_succ, List.getElem_cons_zero, spRo,
-      Bool.false_eq_true, ↓reduceIte] at hV
-    rw [memReadU64_eq_readU64, ← hP1Lam]
-    simpa [hSpecsLam, spRo, ABI.accLamportsOffset] using hV.2.2.2.2.2.2.1
-  have hLamSlot0Post : memReadU64 sLam.mem (ACC_MEM_LO + 8 + 72) = 9999999 := by
-    rw [memReadU64_eq_readU64]
-    exact SvmState.readU64_writeU64_same sPreLam (ACC_MEM_LO + 8 + ABI.accLamportsOffset) 9999999
-  have hLamSlot1Post : memReadU64 sLam.mem (ACC_MEM_LO + 10352 + 72) = 1000000 := by
-    rw [memReadU64_eq_readU64]
-    have hDisj : spansDisjoint (ACC_MEM_LO + 8 + ABI.accLamportsOffset) 8 (ACC_MEM_LO + 10352 + 72) 8 := by
-      unfold spansDisjoint
-      decide
-    have hEq := readU64_writeU64_disjoint_span sPreLam
-      (ACC_MEM_LO + 8 + ABI.accLamportsOffset) (ACC_MEM_LO + 10352 + 72) 9999999
-      (by decide) (by decide) hDisj
-    exact hEq.trans hLamSlot1Pre
-  have hCheckLam : agavePostCheck sPreLam sLam theftProgId slotsLam = false := by
-    unfold agavePostCheck
-    rw [hSlotsLam]
-    have hSumFalse :
-        (sumSlotLamports sLam.mem [(ACC_MEM_LO + 8, true), (ACC_MEM_LO + 10352, false)] ==
-         sumSlotLamports sPreLam.mem [(ACC_MEM_LO + 8, true), (ACC_MEM_LO + 10352, false)]) =
-        false := by
-      unfold sumSlotLamports
-      simp only [List.foldl_cons, List.foldl_nil, hLamSlot0Post, hLamSlot1Post,
-        hLamSlot0Pre, hLamSlot1Pre]
-      decide
-    rw [hSumFalse, Bool.and_false]
-  have hTheftRes := executeAgaveTxnWithStatus_reject_of_check_false hRunTheft hCheckTheft
-  have hForeignRes := executeAgaveTxnWithStatus_reject_of_check_false hRunForeign hCheckForeign
-  have hRoRes := executeAgaveTxnWithStatus_reject_of_check_false hRunRo hCheckRo
-  have hLamRes := executeAgaveTxnWithStatus_reject_of_check_false hRunLam hCheckLam
+  have hPreByte {k i n : Nat} (hk : k < theftMetas.length)
+      (hnd : ((txAccSpecs theftChain theftMetas [])[k]'(by simpa only [txAccSpecs_length] using hk)).isDup = false)
+      (hDataEq : (theftChain.acctOrEmpty (theftMetas[k]'hk).key).data = ByteArray.mk (Array.replicate n 0))
+      (hi : i < n) :
+      sPre.mem (AccountView.dataPtr (accPtr ACC_MEM_LO [spV, spR] k) + UInt64.ofNat i) = 0 := by
+    have hSz : (theftChain.acctOrEmpty (theftMetas[k]'hk).key).data.size = n := by
+      rw [hDataEq]
+      simp [ByteArray.size]
+    have hb := serializeTx_data_byte theftChain theftMetas [] ByteArray.empty theftProgId hDataT hNoWrapT
+      hk hnd (hSz ▸ hi)
+    rw [hSpecsT] at hb
+    change (serializeTx theftChain theftMetas [] ByteArray.empty theftProgId).mem _ = 0
+    rw [hb, hDataEq]
+    unfold byteArrayRead
+    have hLt : i < (ByteArray.mk (Array.replicate n 0)).size := by
+      simp [ByteArray.size, hi]
+    simp only [hLt, ↓reduceDIte]
+    exact Array.getElem_replicate (by rw [Array.size_replicate]
+                                      exact hi)
+  have hPre64 : sPre.mem (p0 + 88 + UInt64.ofNat 64) = 0 :=
+    hPreByte (k := 0) (i := 64) (n := 165) (by decide)
+      (by simp only [hSpecsT, List.getElem_cons_zero]
+          rfl) (by simp only [theftMetas, List.getElem_cons_zero, hV]
+                   rfl) (by decide)
+  have hPreRo : sPre.mem (p1T + 88 + UInt64.ofNat 0) = 0 := by
+    rw [← hP1T]
+    exact hPreByte (k := 1) (i := 0) (n := 8) (by decide)
+      (by simp only [hSpecsT, List.getElem_cons_succ, List.getElem_cons_zero]
+          rfl) (by simp only [theftMetas, List.getElem_cons_succ, List.getElem_cons_zero, hR]
+                   rfl) (by decide)
+  let sFor := sPre.writeU64 (AccountView.dataPtr p0 + 64) 999999
+  let sTh := sFor.writeU8 (AccountView.dataPtr p1T + 0) 0xFF
+  let sRo := sPre.writeU8 (AccountView.dataPtr p1T + 0) 0xFF
+  let sLam := sPreL.writeU64 (p0 + ABI.accLamportsOffset) 9999999
+  have hChkFor (sPost : SvmState) (hB : sPost.cpiBaselineMem.getD sPre.mem = sPre.mem)
+      (hNe : sPre.mem (p0 + 88 + UInt64.ofNat 64) ≠ sPost.mem (p0 + 88 + UInt64.ofNat 64)) :
+      agavePostCheck sPre sPost theftProgId (agaveSlotSpecs theftChain theftMetas []) = false := by
+    unfold agavePostCheck cpiDirectDiffValid
+    rw [hSlotsT, hB]
+    have hF := memEqRangeBool_false_of_ne (m1 := sPre.mem) (m2 := sPost.mem) (base := p0 + 88)
+      (n := (memReadU64 sPre.mem (p0 + 80)).toNat) (k := 64) (by rw [hHdrV.2.2]
+                                                                 decide) hNe
+    simp only [List.all_cons, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hOwnNe,
+      Bool.not_false, hF, Bool.and_false, Bool.false_and]
+  have hForByte : sFor.mem (p0 + 88 + UInt64.ofNat 64) = (999999 : UInt64).toUInt32.toUInt16.toUInt8 :=
+    mem_writeU64_lo sPre (AccountView.dataPtr p0 + 64) 999999
+  have hThByte : sTh.mem (p0 + 88 + UInt64.ofNat 64) = (999999 : UInt64).toUInt32.toUInt16.toUInt8 := by
+    simp only [sTh, SvmState.writeU8,
+      show (p0 + 88 + UInt64.ofNat 64 == AccountView.dataPtr p1T + 0) = false by decide,
+      Bool.false_eq_true, ↓reduceIte]
+    exact hForByte
+  have hResTh := executeAgaveTxnWithStatus_reject_of_check_false
+    (by unfold illegalTheftEntry
+        dsimp only [Bind.bind, SolanaM.bind]
+        rw [hParseT]
+        rfl : illegalTheftEntry ACC_MEM_LO sPre = .ok () sTh)
+    (hChkFor sTh rfl (by rw [hPre64, hThByte]
+                         decide))
+  have hResFor := executeAgaveTxnWithStatus_reject_of_check_false
+    (by unfold illegalForeignOnlyEntry
+        dsimp only [Bind.bind, SolanaM.bind]
+        rw [hParseT]
+        rfl : illegalForeignOnlyEntry ACC_MEM_LO sPre = .ok () sFor)
+    (hChkFor sFor rfl (by rw [hPre64, hForByte]
+                          decide))
+  have hResRo := executeAgaveTxnWithStatus_reject_of_check_false
+    (by unfold illegalRoOnlyEntry
+        dsimp only [Bind.bind, SolanaM.bind]
+        rw [hParseT]
+        rfl : illegalRoOnlyEntry ACC_MEM_LO sPre = .ok () sRo)
+    (by unfold agavePostCheck cpiDirectDiffValid
+        rw [hSlotsT]
+        have hF := memEqRangeBool_false_of_ne (m1 := sPre.mem) (m2 := sRo.mem) (base := p1T + 88)
+          (n := (memReadU64 sPre.mem (p1T + 80)).toNat) (k := 0) (by rw [hHdrR.2.2]
+                                                                     decide)
+          (by rw [hPreRo]
+              simp only [sRo, SvmState.writeU8, AccountView.dataPtr, ABI.accDataOffset,
+                show (p1T + 88 + UInt64.ofNat 0 == p1T + 88 + 0) = true by decide, ↓reduceIte]
+              decide)
+        have hB : sRo.cpiBaselineMem.getD sPre.mem = sPre.mem := rfl
+        rw [hB]
+        simp only [List.all_cons, List.all_nil, Bool.not_false, ↓reduceIte, hF,
+          Bool.and_false, Bool.false_and])
+  have hResLam := executeAgaveTxnWithStatus_reject_of_check_false
+    (by unfold illegalLamportMintEntry
+        dsimp only [Bind.bind, SolanaM.bind]
+        rw [hParseL]
+        rfl : illegalLamportMintEntry ACC_MEM_LO sPreL = .ok () sLam)
+    (by rw [hSlotsL]
+        have hL0 : memReadU64 sLam.mem (p0 + 72) = 9999999 := by
+          rw [memReadU64_eq_readU64]
+          exact SvmState.readU64_writeU64_same sPreL (p0 + ABI.accLamportsOffset) 9999999
+        have hL1 : memReadU64 sLam.mem (p1L + 72) = 1000000 := by
+          have hEq := readU64_writeU64_disjoint_span sPreL (p0 + ABI.accLamportsOffset) (p1L + 72) 9999999
+            (by decide) (by decide) (by unfold spansDisjoint
+                                        decide)
+          rw [memReadU64_eq_readU64, hEq, ← memReadU64_eq_readU64]
+          exact hHdrRL.2.1
+        exact agavePostCheck_false_of_lam2 hL0 hL1 hHdrO.2.1 hHdrRL.2.1 (by decide))
   have hVictimAmt : (theftChain.acctOrEmpty victimTokKey).splAmount = 0 := by
-    have hAcc : theftChain.acctOrEmpty victimTokKey = victimTokAcct := by
-      simp [Chain.acctOrEmpty, theftChain]
-    rw [hAcc]
-    unfold ChainAcct.splAmount victimTokAcct byteArrayReadU64 byteArrayReadU32 byteArrayRead
-    simp only [ByteArray.size, Array.size_replicate]
-    decide
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · rw [hTheftRes]
-  · rw [hTheftRes]
-  · rw [hTheftRes]
-    exact hVictimAmt
-  · rw [hForeignRes]
-  · rw [hForeignRes]
-  · rw [hRoRes]
-  · rw [hRoRes]
-  · rw [hLamRes]
-  · rw [hLamRes]
+    have hRb (i : Nat) (hi : i < 165) : byteArrayRead victimTokAcct.data i = 0 := by
+      unfold victimTokAcct byteArrayRead
+      have hLt : i < (ByteArray.mk (Array.replicate 165 0)).size := by
+        simp only [ByteArray.size, Array.size_replicate]
+        exact hi
+      simp only [hLt, ↓reduceDIte]
+      exact Array.getElem_replicate (by rw [Array.size_replicate]
+                                        exact hi)
+    rw [hV]
+    unfold ChainAcct.splAmount byteArrayReadU64 byteArrayReadU32
+    simp only [hRb 64 (by decide), hRb 65 (by decide), hRb 66 (by decide), hRb 67 (by decide),
+      hRb 68 (by decide), hRb 69 (by decide), hRb 70 (by decide), hRb 71 (by decide)]
+    rfl
+  simp only [hResTh, hResFor, hResRo, hResLam, hVictimAmt, and_self]
 
 end LeanSVM.Verify
