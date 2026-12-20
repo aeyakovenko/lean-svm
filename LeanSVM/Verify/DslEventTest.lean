@@ -1,11 +1,14 @@
 import LeanSVM.Verify.DslEvent
 import LeanSVM.Verify.Hygiene
+import LeanSVM.Compiler.Lower
 
 /-!
 Tests & hygiene audit for `LeanSVM.Verify.DslEvent` (Feature #9 + `unroll_handler`):
 - Silent `VerifiedHandlerEv` (`DeclEvent.silent`, 0-CU `Pure.pure ()` tail, `post.logs = w.logs`).
 - Logged `VerifiedHandlerEv` (`DeclEvent.of ...`, exact `post.logs = w.logs ++ [logEntry e]`).
-- Kernel-`rfl` `unroll_handler` + `verifiedBody` + `slot2`..`slot5` refinement proofs.
+- Kernel-`rfl` `unroll_handler` + `verifiedBody` + `slot2`..`slot5` refinement proofs AND live
+  `LeanSVM.Compiler.lowerEntrypoint` regression test on both unrolled wrappers behind `parseStrict2`.
+- `WrittenEv` log-pinning theorem proving spurious logs are rejected on silent handlers.
 - `Hygiene.auditNamespace` over both `LeanSVM.Verify.DslEvent.` and `LeanSVM.Verify.DslEventTest.`.
 -/
 namespace LeanSVM.Verify.DslEventTest
@@ -77,6 +80,35 @@ theorem silentDeposit_unrolled_eq (a0 a1 : AccountView) (ix : ByteSlice) (pid : 
 
 theorem loggedWithdraw_unrolled_eq (a0 a1 : AccountView) (ix : ByteSlice) (pid : Ptr) :
     loggedWithdrawUnrolled a0 a1 ix pid = loggedWithdraw.run noClock ⟨slot2 a0 a1, ix, pid⟩ := rfl
+
+@[inline] def parseStrict2Entry (body : AccountView → AccountView → ByteSlice → Ptr → SolanaM Unit)
+    (input : Ptr) : SolanaM Unit := do
+  let num ← Input.numAccounts input
+  SolanaM.require (num >= 2) Err.notEnoughAccountKeys
+  let a0 := Input.firstAccount input
+  AccountView.requireNonDup a0 Err.invalidAccountData
+  let a1 ← AccountView.nextCursor a0
+  AccountView.requireNonDup a1 Err.invalidAccountData
+  let cur ← AccountView.nextCursor a1
+  let after ← Input.skipAccounts cur (num - 2)
+  let ixLen ← rawLoadU64 after
+  let ixPtr := after + 8
+  body a0 a1 { ptr := ixPtr, len := ixLen } (ixPtr + ixLen)
+
+def silentDepositEntry (input : Ptr) : SolanaM Unit :=
+  parseStrict2Entry silentDepositUnrolled input
+
+def loggedWithdrawEntry (input : Ptr) : SolanaM Unit :=
+  parseStrict2Entry loggedWithdrawUnrolled input
+
+-- Live compiler regression gate: both unrolled wrappers MUST lower cleanly through
+-- `LeanSVM.Compiler.lowerEntrypoint` behind `parseStrict2Entry`.
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  let env ← Lean.getEnv
+  for nm in [``silentDepositEntry, ``loggedWithdrawEntry] do
+    match LeanSVM.Compiler.lowerEntrypoint env nm with
+    | .ok _ => pure ()
+    | .error err => throwError "lowerEntrypoint failed for {nm}: {err}"
 
 theorem slots_proj_smoke (a0 a1 a2 a3 a4 : AccountView) :
     slot2 a0 a1 1 = a1 ∧ slot3 a0 a1 a2 2 = a2 ∧
@@ -187,6 +219,30 @@ theorem silent_emit_preserves_logs (s : SvmState) :
 theorem logged_emit_appends_log (s : SvmState) :
     (DeclEvent.of 7 100 1 899 42).emit s =
       .ok () { s with logs := s.logs ++ ["7 100 1 899 42"] } := rfl
+
+/-- `WrittenEv` strictly pins `t.logs = w.logs` for silent handlers (spurious logs rejected). -/
+theorem silentDeposit_writtenEv_logs {x : Query.Inputs (Fin 2)} {slot : UInt64}
+    {p : Ptr} {w t : SvmState} (hW : silentDeposit.toUpdateEv.WrittenEv x slot p w t) :
+    t.logs = w.logs := by
+  unfold UpdateEv.WrittenEv at hW
+  cases hev : silentDeposit.toUpdateEv.eval x slot with
+  | error _ =>
+    rw [hev] at hW
+    exact False.elim hW
+  | ok pair =>
+    rcases pair with ⟨fs, ev⟩
+    rw [hev] at hW
+    obtain ⟨_, _, _, _, _, _, hEv⟩ := (silentDeposit.toUpdateEv.eval_ok_iff x slot fs ev).mp hev
+    subst hEv
+    exact hW.2
+
+theorem silentDeposit_writtenEv_rejects_extra_log {x : Query.Inputs (Fin 2)} {slot : UInt64}
+    {p : Ptr} {w t : SvmState} (extra : String) :
+    ¬ silentDeposit.toUpdateEv.WrittenEv x slot p w { t with logs := w.logs ++ [extra] } := by
+  intro hW
+  have hEq := silentDeposit_writtenEv_logs hW
+  have hLen := congrArg List.length hEq
+  simp at hLen
 
 #guard DeclEvent.applyLogs DeclEvent.silent ["prev"] == ["prev"]
 #guard DeclEvent.applyLogs (DeclEvent.of 7 100 1 899 42) ["prev"] == ["prev", "7 100 1 899 42"]

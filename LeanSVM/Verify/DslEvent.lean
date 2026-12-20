@@ -170,9 +170,12 @@ theorem performs (bound : u.Bounded) {x : Inputs ι} {p : Cursor ι} {s w : SvmS
   · simp only [SolanaM.require, mt enough.mp h, Nat.lt_of_not_ge h, ↓reduceIte]
     exact ⟨s, rfl⟩
 
-/-- Readback invariant pinning BOTH committed memory writes AND emitted `DeclEvent` logs. -/
-def WrittenEv (x : Inputs ι) (slot : UInt64) (p : Ptr) (st t : SvmState) : Prop :=
-  ∃ fields ev w, u.eval x slot = .ok (fields, ev) ∧ MemStackOr st w (fun _ => False) ∧
+/-- Readback invariant pinning BOTH committed memory writes AND exact emitted `DeclEvent` logs
+    relative to the exact clock post-state `w` (zero unconstrained existentials). -/
+def WrittenEv (x : Inputs ι) (slot : UInt64) (p : Ptr) (w t : SvmState) : Prop :=
+  match u.eval x slot with
+  | .error _ => False
+  | .ok (fields, ev) =>
     t.mem = (Contract.writeWords p w fields).mem ∧ t.logs = ev.applyLogs w.logs
 
 theorem foreign (x : Inputs ι) (slot : UInt64) {owner pid : Pubkey} (ne : pid ≠ owner) :
@@ -203,7 +206,7 @@ theorem verifySlots {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : B
     let i := index u.target
     let x := inputs c ms sg ix pid index
     Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
-      prog (dirtyData b [i]) (u.WrittenEv x slot (b.dataPtr i) b.sPre) := by
+      prog (dirtyData b [i]) (u.WrittenEv x slot (b.dataPtr i) w) := by
   let i := index u.target
   let x := inputs c ms sg ix pid index
   let st := { b.sPre with stackSp := sp }
@@ -234,7 +237,12 @@ theorem verifySlots {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : B
       (full _) fit time.mem exec.mem rfl
     have hLogs : (ev.nextState (Contract.writeWords (b.dataPtr i) w fs)).logs = ev.applyLogs w.logs := by
       simp [DeclEvent.nextState, writeWords_logs_eq]
-    refine ⟨?_, fun _ => ⟨(), _, exec, fs, ev, w, eq, time.mem, rfl, hLogs⟩⟩
+    have hWrit : u.WrittenEv x slot (b.dataPtr i) w
+        (ev.nextState (Contract.writeWords (b.dataPtr i) w fs)) := by
+      unfold WrittenEv
+      rw [show u.eval x slot = .ok (fs, ev) from eq]
+      exact ⟨rfl, hLogs⟩
+    refine ⟨?_, fun _ => ⟨(), _, exec, hWrit⟩⟩
     rw [show prog _ = _ from exec.run]
     exact .ok (words_enabled wr own fit) bytes
 
@@ -356,7 +364,7 @@ theorem verify_prefix {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix :
     let x := Query.inputs c ms sg ix pid idx
     Verified (h.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { S.slots.sPre with stackSp := sp }
       (h.entry clock dupErr ACC_MEM_LO) (dirtyData S.slots [i])
-      (h.toUpdateEv.WrittenEv x slot (S.slots.dataPtr i) S.slots.sPre) :=
+      (h.toUpdateEv.WrittenEv x slot (S.slots.dataPtr i) w) :=
   h.toUpdateEv.verifySlots safe bound S.slots (prefixIndex n hLen) (fun j => S.full _ j.isLt) sp slot time (by
     dsimp only [entry]
     rw [bind_ok (parsePrefixStrict_valid_mem (s := { S.slots.sPre with stackSp := sp })
@@ -415,6 +423,16 @@ theorem slot5_2 (a0 a1 a2 a3 a4 : AccountView) : slot5 a0 a1 a2 a3 a4 2 = a2 := 
 theorem slot5_3 (a0 a1 a2 a3 a4 : AccountView) : slot5 a0 a1 a2 a3 a4 3 = a3 := rfl
 theorem slot5_4 (a0 a1 a2 a3 a4 : AccountView) : slot5 a0 a1 a2 a3 a4 4 = a4 := rfl
 
+theorem query_run_seqRight {ι α β : Type} {l : Nat} (q : Query ι l α) (r : Query ι l β)
+    (p : Query.Cursor ι) :
+    (q *> r).run p = (q.run p >>= fun _ => r.run p) := rfl
+
+theorem scalar_run_seqRight {α β : Type} (v : Scalar α) (w : Scalar β) :
+    (v *> w).run = (v.run >>= fun _ => w.run) := rfl
+
+private theorem dsl_bool_ite_true {α : Type} (a b : α) : (if (true = true) then a else b) = a := rfl
+private theorem dsl_bool_ite_false {α : Type} (a b : α) : (if (false = true) then a else b) = b := rfl
+
 section UnrollElab
 open Lean Meta Elab Term
 
@@ -435,17 +453,29 @@ private def unrollBaseDecls : Array Name := #[
   ``DslArith.checkedAdd, ``DslArith.checkedSub, ``DslArith.checkedMul, ``DslArith.checkedDiv,
   ``DslArith.mulDivFloor, ``DslArith.mulDivCeil, ``DslArith.bpsFloor, ``DslArith.bpsCeil,
   ``DslArith.satSub, ``DslArith.requireLe, ``DslArith.requireLt, ``DslArith.requireEq,
-  ``DslArith.requireNe, ``DslArith.requirePos, ``DslArith.BPS_DENOM,
+  ``DslArith.requireNe, ``DslArith.requirePos,
   ``DeclEvent.emit, ``DeclEvent.silent, ``DeclEvent.of, ``Query.Event.emit,
-  ``LeanSVM.Writes.emit, ``LeanSVM.Writes.put, ``LeanSVM.Writes.nil,
-  ``slot2, ``slot3, ``slot4, ``slot5
+  ``LeanSVM.Writes.emit, ``LeanSVM.Writes.put, ``LeanSVM.Writes.nil
+]
+
+private def unrollRflLemmas : Array Name := #[
+  ``Query.run_bind, ``Query.run_pure, ``query_run_seqRight,
+  ``Query.Scalar.run_bind, ``Query.Scalar.run_pure, ``scalar_run_seqRight,
+  ``slot2_0, ``slot2_1,
+  ``slot3_0, ``slot3_1, ``slot3_2,
+  ``slot4_0, ``slot4_1, ``slot4_2, ``slot4_3,
+  ``slot5_0, ``slot5_1, ``slot5_2, ``slot5_3, ``slot5_4,
+  ``dsl_bool_ite_true, ``dsl_bool_ite_false
 ]
 
 private def unrollHandlerCore (extra : Array Name) (e : Expr) : TermElabM Expr := do
   let mut thms : SimpTheorems := {}
   for n in unrollBaseDecls ++ extra do
     thms ← thms.addDeclToUnfold n
-  let ctx ← Simp.mkContext (config := { zeta := true, beta := true, iota := true, proj := true })
+  for n in unrollRflLemmas do
+    thms ← thms.addConst n
+  let ctx ← Simp.mkContext
+    (config := { zeta := true, beta := true, iota := true, proj := true, decide := true })
     (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
   let (e', _) ← dsimp e ctx
   let ty ← inferType e

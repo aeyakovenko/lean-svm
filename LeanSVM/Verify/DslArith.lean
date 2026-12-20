@@ -1,11 +1,12 @@
 import LeanSVM.Verify.Query
 import LeanSVM.Verify.MathAuto
+import LeanSVM.Verify.TypedMath
 
 /-!
 Declarative `Query.Scalar` checked-arithmetic & comparison combinators (Feature #5):
-- Compiles directly to zero-allocation `SolanaM` checked ops (`checkedAdd64`, `checkedSub64`,
-  `checkedMul64`, `checkedDiv`, `Math.mulDiv64`, `Math.mulDiv64Ceil`, saturating subtraction,
-  and scalar comparison guards).
+- Compiles directly to zero-allocation `SolanaM` checked ops reusing `TypedMath` (`checkedAdd64Err`,
+  `satSub64`, `BPS_SCALE`), `LeanSVM.Input` (`checkedSub64`, `checkedMul64`), `Query.Scalar.mulDiv`,
+  and `Math.mulDiv64Ceil`.
 - Exposes exact `eval_ok_iff`, `eval_err_iff`, and `*_exact` equations in `Nat` and `UInt64`
   (no-wrap bounds, exact values, and floor/ceil rational sandwiches) so downstream VCs hit
   `omega` directly without unwrapping `Scalar.eval`.
@@ -14,8 +15,8 @@ namespace LeanSVM.Verify.DslArith
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.MathSpecs
 
-/-- Standard basis-points denominator (`10_000` bps = 100%). -/
-def BPS_DENOM : UInt64 := 10000
+/-- Standard basis-points denominator (`10_000` bps = 100%), aliasing `TypedMath.BPS_SCALE`. -/
+abbrev BPS_DENOM : UInt64 := BPS_SCALE
 
 private theorem u64_ne_zero_iff_pos (x : UInt64) : x ≠ 0 ↔ 0 < x.toNat := by
   constructor
@@ -124,14 +125,12 @@ theorem mulDiv64Ceil_eval (a b d : UInt64) (s : SvmState) :
 
 /-! ### 1. Checked Arithmetic `Query.Scalar` Combinators -/
 
-/-- Checked `UInt64` addition with customizable error code (defeq to `checkedAdd64` for default `err`). -/
+/-- Checked `UInt64` addition backed directly by `TypedMath.checkedAdd64Err`. -/
 @[inline] def checkedAdd (a b : UInt64) (err : UInt64 := Err.arithmeticOverflow) : Scalar UInt64 :=
-  ⟨do
-      let sum := a + b
-      SolanaM.require (sum >= a) err
-      pure sum,
+  ⟨checkedAdd64Err a b err,
     if a.toNat + b.toNat < 2 ^ 64 then .ok (a + b) else .error err, fun _ => by
-      dsimp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, SolanaM.require, SolanaM.fail]
+      dsimp only [checkedAdd64Err, Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure,
+        SolanaM.require, SolanaM.fail]
       simp only [ge_iff_le, decide_eq_true_eq, u64_add_ge_self_iff]
       by_cases h : a.toNat + b.toNat < 2 ^ 64
       · simp [h, SolanaM.pure, result]
@@ -184,7 +183,8 @@ theorem mulDiv64Ceil_eval (a b d : UInt64) (s : SvmState) :
         · have hm : ¬ ((a * b) / a == b) = true := mt hiff.mp hlt
           simp [hm, hlt, SolanaM.fail, result]⟩
 
-/-- Checked `UInt64` floor division rejecting `b = 0` with `err`. -/
+/-- Checked `UInt64` floor division rejecting `b = 0` with `err`
+    (defeq to `HandlerStepAuto.checkedDiv64` without pulling heavy `HandlerStepAuto` imports). -/
 @[inline] def checkedDiv (a b : UInt64) (err : UInt64 := Err.arithmeticOverflow) : Scalar UInt64 :=
   ⟨do
       SolanaM.require (b != 0) err
@@ -196,16 +196,8 @@ theorem mulDiv64Ceil_eval (a b d : UInt64) (s : SvmState) :
       · simp [h, SolanaM.pure, result]
       · simp [h, SolanaM.fail, result]⟩
 
-/-- Exact 128-bit floor multiply-divide `⌊a * b / d⌋`, backed directly by `Math.mulDiv64`. -/
-@[inline] def mulDivFloor (a b d : UInt64) : Scalar UInt64 :=
-  ⟨Math.mulDiv64 a b d,
-    if d ≠ 0 ∧ a.toNat * b.toNat / d.toNat < 2 ^ 64 then
-      .ok (UInt64.ofNat (a.toNat * b.toNat / d.toNat))
-    else
-      .error Err.arithmeticOverflow, fun _ => by
-      rw [Math.mulDiv64_eval]
-      split
-      all_goals rfl⟩
+/-- Exact 128-bit floor multiply-divide `⌊a * b / d⌋`, reusing `Query.Scalar.mulDiv`. -/
+@[inline] def mulDivFloor (a b d : UInt64) : Scalar UInt64 := Scalar.mulDiv a b d
 
 /-- Exact 128-bit ceiling multiply-divide `⌈a * b / d⌉`, backed directly by `Math.mulDiv64Ceil`. -/
 @[inline] def mulDivCeil (a b d : UInt64) : Scalar UInt64 :=
@@ -218,16 +210,14 @@ theorem mulDiv64Ceil_eval (a b d : UInt64) (s : SvmState) :
       split
       all_goals rfl⟩
 
-/-- Basis-points floor scaling `⌊a * bps / 10_000⌋`. -/
-@[inline] def bpsFloor (a bps : UInt64) : Scalar UInt64 := mulDivFloor a bps BPS_DENOM
-/-- Basis-points ceiling scaling `⌈a * bps / 10_000⌉`. -/
-@[inline] def bpsCeil (a bps : UInt64) : Scalar UInt64 := mulDivCeil a bps BPS_DENOM
+/-- Basis-points floor scaling `⌊a * bps / 10_000⌋` (using `BPS_SCALE`). -/
+@[inline] def bpsFloor (a bps : UInt64) : Scalar UInt64 := mulDivFloor a bps BPS_SCALE
+/-- Basis-points ceiling scaling `⌈a * bps / 10_000⌉` (using `BPS_SCALE`). -/
+@[inline] def bpsCeil (a bps : UInt64) : Scalar UInt64 := mulDivCeil a bps BPS_SCALE
 
-/-- Saturating `UInt64` subtraction clamping underflow at `0`. -/
+/-- Saturating `UInt64` subtraction backed directly by `TypedMath.satSub64`. -/
 @[inline] def satSub (a b : UInt64) : Scalar UInt64 :=
-  ⟨Pure.pure (if a >= b then a - b else 0),
-    .ok (if b.toNat ≤ a.toNat then a - b else 0), fun _ => by
-      simp only [Pure.pure, SolanaM.pure, result, ge_iff_le, UInt64.le_iff_toNat_le]⟩
+  ⟨Pure.pure (satSub64 a b), .ok (satSub64 a b), fun _ => rfl⟩
 
 /-! ### 2. Comparison Guard Combinators -/
 
@@ -318,13 +308,13 @@ theorem mulDivFloor_eval_ok_iff (a b d q : UInt64) :
     (mulDivFloor a b d).eval = .ok q ↔
       0 < d.toNat ∧ a.toNat * b.toNat / d.toNat < 2 ^ 64 ∧
       q = UInt64.ofNat (a.toNat * b.toNat / d.toNat) ∧ q.toNat = a.toNat * b.toNat / d.toNat := by
-  rw [mulDivFloor, ite_except_ok_iff, u64_ne_zero_iff_pos]
+  rw [mulDivFloor, Scalar.mulDiv, ite_except_ok_iff, u64_ne_zero_iff_pos]
   exact ⟨fun ⟨⟨hd, hlt⟩, hq⟩ => ⟨hd, hlt, hq, by rw [hq, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hlt]⟩,
     fun ⟨hd, hlt, hq, _⟩ => ⟨⟨hd, hlt⟩, hq⟩⟩
 theorem mulDivFloor_eval_err_iff (a b d e : UInt64) :
     (mulDivFloor a b d).eval = .error e ↔
       (d = 0 ∨ 2 ^ 64 ≤ a.toNat * b.toNat / d.toNat) ∧ e = Err.arithmeticOverflow := by
-  rw [mulDivFloor, ite_except_err_iff, mulDiv_err_iff (fun _ hnp h => hnp h.2), Nat.not_lt]
+  rw [mulDivFloor, Scalar.mulDiv, ite_except_err_iff, mulDiv_err_iff (fun _ hnp h => hnp h.2), Nat.not_lt]
 theorem mulDivFloor_exact {a b d q : UInt64} (h : (mulDivFloor a b d).eval = .ok q) :
     0 < d.toNat ∧ a.toNat * b.toNat / d.toNat < 2 ^ 64 ∧ q.toNat = a.toNat * b.toNat / d.toNat ∧
     q.toNat * d.toNat ≤ a.toNat * b.toNat ∧ a.toNat * b.toNat < (q.toNat + 1) * d.toNat := by
@@ -396,16 +386,10 @@ theorem bpsCeil_exact {a bps q : UInt64} (h : (bpsCeil a bps).eval = .ok q) :
 
 theorem satSub_eval_ok_iff (a b r : UInt64) :
     (satSub a b).eval = .ok r ↔
-      r = (if b.toNat ≤ a.toNat then a - b else 0) ∧ r.toNat = a.toNat - b.toNat := by
+      r = satSub64 a b ∧ r.toNat = a.toNat - b.toNat := by
   dsimp only [satSub]
   simp only [Except.ok.injEq]
-  refine ⟨fun hr => ⟨hr.symm, ?_⟩, fun h => h.1.symm⟩
-  rw [← hr]
-  by_cases hle : b.toNat ≤ a.toNat
-  · simp only [hle, ↓reduceIte]
-    exact MathAuto.toNat_sub_eq hle
-  · simp only [hle, ↓reduceIte, UInt64.toNat_zero]
-    omega
+  exact ⟨fun hr => ⟨hr.symm, hr ▸ satSub64_toNat a b⟩, fun h => h.1.symm⟩
 
 theorem satSub_exact {a b r : UInt64} (h : (satSub a b).eval = .ok r) :
     r.toNat = a.toNat - b.toNat := ((satSub_eval_ok_iff a b r).mp h).2
