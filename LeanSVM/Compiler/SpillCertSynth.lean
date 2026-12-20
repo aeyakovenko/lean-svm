@@ -119,6 +119,12 @@ private def acc0BodyCap? (l h : Int) (minBytes : Nat) : Option Nat :=
     some (lim - h).toNat
   else none
 
+private def nonDupBodyCap? (kind : WalkKind) (off : Int) (minBytes : Nat) : Option Nat :=
+  if isNonDupBodySpan kind off minBytes then
+    let lim : Int := if off < 80 then 80 else 10336
+    some (lim - off).toNat
+  else none
+
 private def callerBoxCap (needClean acc0Nd : Bool) (maxW : Nat) (w : List (Int × Int)) :
     SpillVal → Option (Bool × Nat × BoxZone)
   | .callerBox cl n z => some (cl, n, z)
@@ -133,11 +139,11 @@ private def callerBoxCap (needClean acc0Nd : Bool) (maxW : Nat) (w : List (Int �
       else none
   | .accWalk false kind => some (true, kind.maxOff.toNat, .any)
   | .accWalkOff kind off =>
-      if isNonDupBodySpan kind off 1 then
-        let lim : Int := if off < 80 then 80 else 10336
-        some (true, (lim - off).toNat, .hdrSafe)
-      else if 0 ≤ off && off < kind.maxOff then some (true, (kind.maxOff - off).toNat, .any)
-      else none
+      match nonDupBodyCap? kind off 1 with
+      | some cap => some (true, cap, .hdrSafe)
+      | none =>
+          if 0 ≤ off && off < kind.maxOff then some (true, (kind.maxOff - off).toNat, .any)
+          else none
   | v => match spillAddr v with
       | .inputPtr l h =>
           match if acc0Nd then acc0BodyCap? l h 1 else none with
@@ -455,17 +461,25 @@ private def synthValLeCall (maxAcc : Nat) (acc0Nd : Bool) (a b : SpillVal) : Boo
   | .stackPtr bl bh l h, .callerBox _ n _ => decide (0 < n ∧ bl ≤ l ∧ l ≤ h ∧ h + (n : Int) ≤ bh ∧ bh ≤ -4096)
   | _, _ => false
 
-private def promoteAcc0BodyEntry (acc0Nd : Bool) (writeOffs : List (VReg × Nat)) (e : SpillEnv) : SpillEnv :=
-  if !acc0Nd then e
-  else { e with entries := e.entries.map fun (r, v) =>
+private def promoteHdrSafeBodyEntry (acc0Nd : Bool) (writeOffs : List (VReg × Nat)) (e : SpillEnv) : SpillEnv :=
+  { e with entries := e.entries.map fun (r, v) =>
     let maxW := (writeOffs.find? (·.1 == r)).map Prod.snd |>.getD 0
     if 0 < maxW then
-      match spillAddr v with
-      | .inputPtr l h =>
-          match acc0BodyCap? l h maxW with
-          | some cap => (r, .callerBox true cap .hdrSafe)
-          | none => (r, v)
-      | _ => (r, v)
+      match v with
+      | .accWalkOff kind off =>
+          if 88 ≤ off then
+            match nonDupBodyCap? kind off maxW with
+            | some cap => (r, .callerBox true cap .hdrSafe)
+            | none => (r, v)
+          else (r, v)
+      | _ =>
+          if !acc0Nd then (r, v)
+          else match spillAddr v with
+            | .inputPtr l h =>
+                match acc0BodyCap? l h maxW with
+                | some cap => (r, .callerBox true cap .hdrSafe)
+                | none => (r, v)
+            | _ => (r, v)
     else (r, v) }
 
 private def recordCallSite (calls : List (String × CallSiteIn)) (fnLabel : String)
@@ -476,7 +490,7 @@ private def recordCallSite (calls : List (String × CallSiteIn)) (fnLabel : Stri
   else
   let curAcc0 := useWalk && callerEnv.hasAcc0NonDup
   let ce0 := normEnv (callEntryEnv callerEnv hm.params args (-4096) useWalk)
-  let ce := promoteAcc0BodyEntry curAcc0 hm.writeOffs ce0
+  let ce := promoteHdrSafeBodyEntry curAcc0 hm.writeOffs ce0
   let curMax := callerEnv.maxAccCountGe
   let shifted := callerW.filterMap fun iv => if iv.2 ≤ 0 then some (iv.1 - 4096, iv.2 - 4096) else none
   if optimistic && useWalk && prev.reached && !prev.clean && callerClean then

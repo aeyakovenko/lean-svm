@@ -516,4 +516,39 @@ def dataWriteHelperWalkShapeEntrypoint (input : Ptr) : SolanaM Unit := do
   postClockNonDupHelper acc1 progId 0x4C525647
   postClockNonDupHelper acc2 progId 0x4C525647
 
+/-- Non-inlined `zeroWords` loop (`RewardModule.fn_13_` shape) writing `[dst + i * 8] = 0`
+    solely on an `.accWalkOff` non-dup account body pointer before a late `skipOneStep`. -/
+@[noinline] def zeroWordsLoopHelper (dst : Ptr) (i count : UInt64) : SolanaM Unit :=
+  if h : i < count then do
+    storeU64 (dst + i * 8) 0 0
+    zeroWordsLoopHelper dst (i + 1) count
+  else
+    pure ()
+termination_by count.toNat - i.toNat
+decreasing_by
+  have hlt : i.toNat < count.toNat := UInt64.lt_iff_toNat_lt.mp h
+  have hstep : (i + 1).toNat = i.toNat + 1 := by
+    rw [UInt64.toNat_add, UInt64.toNat_one, Nat.mod_eq_of_lt]
+    have hc : count.toNat < 2 ^ 64 := count.toBitVec.isLt
+    omega
+  omega
+
+/-- Exercises `promoteHdrSafeBodyEntry` on `.accWalkOff` non-dup body pointers (`RewardModule`
+    `fn_13_` `zeroWords` -> late `skipOneStep` shape) with non-zero pre-existing data zeroed. -/
+def zeroWordsWalkShapeEntrypoint (input : Ptr) : SolanaM Unit := do
+  let (n, acc0, ix, progId) ← Input.parseIxOnly input
+  let _ ← skipAccountsStepLoop acc0 n
+  SolanaM.require (n >= 3 && ix.len >= 32) Err.invalidInstructionData
+  let acc1 ← skipOneStep acc0
+  let dup1 ← loadU8 acc1 0
+  SolanaM.require (dup1 == 255) 200
+  storeU64 (acc1 + 96) 0 0xDEADBEEF
+  zeroWordsLoopHelper (acc1 + 96) 0 4
+  let z0 ← loadU64 (acc1 + 96) 0
+  let z3 ← loadU64 (acc1 + 120) 0
+  SolanaM.require (z0 == 0 && z3 == 0) 207
+  let acc2 ← skipOneStep acc1
+  postClockNonDupHelper acc1 progId 0x4C525647
+  postClockNonDupHelper acc2 progId 0x4C525647
+
 end Examples.HelperWalkReplay

@@ -260,3 +260,6 @@ check_walk_neg callerBoxSlotsShapeEntrypoint multiacc_dup2:200 \
 check_walk dataWriteHelperWalkShapeEntrypoint nocursor multiacc_ok
 check_walk_neg dataWriteHelperWalkShapeEntrypoint multiacc_dup2:200 \
   multiacc_badowner2:201 multiacc_badmagic2:203
+check_walk zeroWordsWalkShapeEntrypoint nocursor multiacc_ok
+check_walk_neg zeroWordsWalkShapeEntrypoint multiacc_dup2:200 \
+  multiacc_badowner2:201 multiacc_badmagic2:203
