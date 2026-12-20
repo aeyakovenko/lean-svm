@@ -437,6 +437,18 @@ def armCheck (ctx : LowerCtx) (n s : LowerNode) (tgt : BlockId) (args : Array VR
       (tb.params.toList.zip args.toList).any (fun q =>
         decide (p.2 = .reg q.1) && decide ((p.1, VarRep.reg q.2) ∈ n.varMap)))
 
+/-- Runtime form of `armCheck`: linear-time `jpMap`/`varMap` membership and parameter avoidance. -/
+def armCheckFast (ctx : LowerCtx) (n s : LowerNode) (tgt : BlockId) (args : Array VReg) : Bool :=
+  edgeCheck ctx n s tgt args && LowerEdgeFast.jpMapSubsetFast s.jpMap n.jpMap &&
+  match blockAt ctx n tgt with
+  | none => false
+  | some tb => LowerEdgeFast.armVarsFast tb.params.toList args.toList s.varMap n.varMap
+
+@[csimp] theorem armCheck_eq_fast : @armCheck = @armCheckFast := by
+  funext ctx n s tgt args
+  unfold armCheck armCheckFast
+  simp only [LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.armVarsFast_eq]
+
 /-- Some successor whose source code is `body` is reached through the jump `(tgt, args)`. -/
 def armTo (ctx : LowerCtx) (n : LowerNode) (body : MonoCode) (tgt : BlockId)
     (args : Array VReg) : Bool :=
@@ -979,6 +991,35 @@ def checkFold (ctx : LowerCtx) (n : LowerNode) (d : MonoVar)
         | none => false
   | _, _ => false
 
+/-- Runtime form of `checkFold`: linear-time `jpMap` and `varMap` preservation checks. -/
+def checkFoldFast (ctx : LowerCtx) (n : LowerNode) (d : MonoVar)
+    (alts : List (Nat × List MonoVar × MonoCode)) (dflt : Option MonoCode) : Bool :=
+  match n.varMap.lookup? d, n.succs with
+  | some (.ctorTag tag fields), [i] =>
+    match ctx.cert.nodes[i]? with
+    | none => false
+    | some s =>
+      decide (s.irLoc = n.irLoc) && decide (Flow n s) &&
+      LowerEdgeFast.jpMapSubsetFast s.jpMap n.jpMap &&
+      match alts.find? (fun a => a.1 == tag) with
+      | some (_, ps, b) =>
+        decide (s.srcCode = b) && listNoDup ps && ps.length == fields.length &&
+          LowerEdgeFast.varMapBindOrMemFast ps fields s.varMap n.varMap
+      | none =>
+        match dflt with
+        | some b => decide (s.srcCode = b) && LowerEdgeFast.varMapSubsetFast s.varMap n.varMap
+        | none => false
+  | _, _ => false
+
+@[csimp] theorem checkFold_eq_fast : @checkFold = @checkFoldFast := by
+  funext ctx n d alts dflt
+  unfold checkFold checkFoldFast
+  have hsub : ∀ xs ys : VarMap, LowerEdgeFast.varMapSubsetFast xs ys =
+      xs.all (fun p => decide (p ∈ ys)) := fun xs ys => by
+    rw [LowerEdgeFast.varMapSubsetFast_eq, Bool.eq_iff_iff]
+    simp only [decide_eq_true_eq, List.all_eq_true]
+  simp only [LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq, hsub]
+
 theorem checkFold_sound {ctx : LowerCtx} {n : LowerNode} {d : MonoVar}
     {alts : List (Nat × List MonoVar × MonoCode)} {dflt : Option MonoCode}
     (hc : n.srcCode = .cases d alts dflt) (h : checkFold ctx n d alts dflt = true) :
@@ -1262,6 +1303,32 @@ def jpEntryOK (ctx : LowerCtx) (n : LowerNode) (ps : List MonoVar) (jb : MonoCod
     | some jbk => decide (joinFields ((e.varMap.take ps.length).map Prod.snd)
       jbk.params.toList jbk.params.toList = some ((e.varMap.take ps.length).map Prod.snd))
 
+/-- Runtime form of `jpEntryOK`: linear-time `jpMap`/`varMap` membership and single `take`. -/
+def jpEntryOKFast (ctx : LowerCtx) (n : LowerNode) (ps : List MonoVar) (jb : MonoCode)
+    (i : Nat) : Bool :=
+  match ctx.cert.nodes[i]? with
+  | none => false
+  | some e =>
+    let taken := e.varMap.take ps.length
+    decide (e.srcCode = jb) && LowerEdgeFast.jpMapSubsetFast e.jpMap n.jpMap && listNoDup ps &&
+    decide (taken.map Prod.fst = ps) &&
+    LowerEdgeFast.varMapMemOrPsFast ps e.varMap n.varMap &&
+    decide (e.irLoc = ⟨n.irLoc.helperLabel?, e.irLoc.blockId, 0⟩) &&
+    match blockAt ctx n e.irLoc.blockId with
+    | none => false
+    | some jbk =>
+      let reps := taken.map Prod.snd
+      decide (joinFields reps jbk.params.toList jbk.params.toList = some reps)
+
+@[csimp] theorem jpEntryOK_eq_fast : @jpEntryOK = @jpEntryOKFast := by
+  funext ctx n ps jb i
+  unfold jpEntryOK jpEntryOKFast
+  cases ctx.cert.nodes[i]? with
+  | none => rfl
+  | some e =>
+    dsimp only
+    rw [LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapMemOrPsFast_eq]
+
 /-- `jp j ps jb body`: zero IR steps, the continuation node binds `j` to a valid entry node. -/
 def checkJp (ctx : LowerCtx) (n : LowerNode) (j : MonoVar) (ps : List MonoVar)
     (jb body : MonoCode) : Bool :=
@@ -1275,6 +1342,34 @@ def checkJp (ctx : LowerCtx) (n : LowerNode) (j : MonoVar) (ps : List MonoVar)
       decide (∀ p ∈ s.varMap, p ∈ n.varMap) && decide (∃ q ∈ s.jpMap, q.1 = j) &&
       s.jpMap.all (fun q => if q.1 = j then jpEntryOK ctx n ps jb q.2 else decide (q ∈ n.jpMap))
   | _ => false
+
+/-- Runtime form of `checkJp`: linear-time `varMap` subset with identity fast path and hoisted
+    `n.jpMap` membership test. -/
+def checkJpFast (ctx : LowerCtx) (n : LowerNode) (j : MonoVar) (ps : List MonoVar)
+    (jb body : MonoCode) : Bool :=
+  match n.succs with
+  | [i] =>
+    match ctx.cert.nodes[i]? with
+    | none => false
+    | some s =>
+      let inNjp := LowerEdgeFast.jpMapMem n.jpMap
+      decide (s.srcCode = body) && decide (s.irLoc = n.irLoc) &&
+      decide (Flow n s) &&
+      LowerEdgeFast.varMapSubsetFast s.varMap n.varMap &&
+      s.jpMap.any (fun q => q.1 == j) &&
+      s.jpMap.all (fun q => if q.1 = j then jpEntryOK ctx n ps jb q.2 else inNjp q)
+  | _ => false
+
+@[csimp] theorem checkJp_eq_fast : @checkJp = @checkJpFast := by
+  funext ctx n j ps jb body
+  unfold checkJp checkJpFast
+  have hany : ∀ l : List (MonoVar × Nat), l.any (fun q => q.1 == j) = decide (∃ q ∈ l, q.1 = j) :=
+    fun l => by
+      rw [Bool.eq_iff_iff]
+      simp only [List.any_eq_true, beq_iff_eq, decide_eq_true_eq]
+  have hmem : ∀ q, LowerEdgeFast.jpMapMem n.jpMap q = decide (q ∈ n.jpMap) := fun q => by
+    rw [Bool.eq_iff_iff, LowerEdgeFast.jpMapMem_iff, decide_eq_true_eq]
+  simp only [LowerEdgeFast.varMapSubsetFast_eq, hany, hmem]
 
 theorem findJpIn_head (j : MonoVar) (jp : MonoJp) (jps : List (MonoVar × MonoJp)) :
     findJpIn ((j, jp) :: jps) j = some jp := by
@@ -1399,6 +1494,31 @@ def checkJmp (ctx : LowerCtx) (n : LowerNode) (j : MonoVar) (args : List MonoAto
     | _, _ => false
   | _, _ => false
 
+/-- Runtime form of `checkJmp`: hoists `takeNames` and `tb.params` into set predicates once
+    outside the scan over `s.varMap.drop args.length`. -/
+def checkJmpFast (ctx : LowerCtx) (n : LowerNode) (j : MonoVar) (args : List MonoAtom) : Bool :=
+  match termAt ctx n, n.jpMap.find? (fun q => q.1 == j) with
+  | some (.jmp tgt irArgs), some q =>
+    n.succs.contains q.2 &&
+    match ctx.cert.nodes[q.2]?, blockAt ctx n tgt with
+    | some s, some tb =>
+      let take := s.varMap.take args.length
+      match joinFields (take.map Prod.snd) tb.params.toList irArgs.toList with
+      | none => false
+      | some fields =>
+        let takeNames := take.map Prod.fst
+        edgeCheck ctx n s tgt irArgs && checkFields n.varMap args fields &&
+        decide (fields.length = args.length) &&
+        listNoDup takeNames &&
+        LowerEdgeFast.dropAvoidsFast takeNames tb.params.toList (s.varMap.drop args.length)
+    | _, _ => false
+  | _, _ => false
+
+@[csimp] theorem checkJmp_eq_fast : @checkJmp = @checkJmpFast := by
+  funext ctx n j args
+  unfold checkJmp checkJmpFast
+  simp only [LowerEdgeFast.dropAvoidsFast_eq]
+
 theorem checkJmp_sound {ctx : LowerCtx} {n : LowerNode} {j : MonoVar} {args : List MonoAtom}
     (hc : n.srcCode = .jmp j args) (h : checkJmp ctx n j args = true) :
     NodeSimulation ctx n := by
@@ -1504,6 +1624,27 @@ def checkJmpZero (ctx : LowerCtx) (n : LowerNode) (j : MonoVar) (args : List Mon
     | none => false
   | none => false
 
+/-- Runtime form of `checkJmpZero`: hoists `takeNames` outside the scan over `s.varMap.drop`. -/
+def checkJmpZeroFast (ctx : LowerCtx) (n : LowerNode) (j : MonoVar)
+    (args : List MonoAtom) : Bool :=
+  match n.jpMap.find? (fun q => q.1 == j) with
+  | some q =>
+    match ctx.cert.nodes[q.2]? with
+    | some s =>
+      let take := s.varMap.take args.length
+      let takeNames := take.map Prod.fst
+      n.succs.contains q.2 && decide (s.irLoc = n.irLoc) && decide (Flow n s) &&
+      checkFields n.varMap args (take.map Prod.snd) &&
+      listNoDup takeNames &&
+      LowerEdgeFast.dropNotInFast takeNames (s.varMap.drop args.length)
+    | none => false
+  | none => false
+
+@[csimp] theorem checkJmpZero_eq_fast : @checkJmpZero = @checkJmpZeroFast := by
+  funext ctx n j args
+  unfold checkJmpZero checkJmpZeroFast
+  simp only [LowerEdgeFast.dropNotInFast_eq]
+
 theorem checkJmpZero_sound {ctx : LowerCtx} {n : LowerNode} {j : MonoVar} {args : List MonoAtom}
     (hc : n.srcCode = .jmp j args) (h : checkJmpZero ctx n j args = true) :
     NodeSimulation ctx n := by
@@ -1584,6 +1725,22 @@ def joinedArmWith (boolMode : Bool) (ctx : LowerCtx) (n : LowerNode) (payload : 
         else decide (p ∈ n.varMap))
     | _, _ => false
 
+/-- Runtime form of `joinedArmWith`: linear-time `jpMap`/`varMap` checks. -/
+def joinedArmWithFast (boolMode : Bool) (ctx : LowerCtx) (n : LowerNode) (payload : VReg)
+    (ps : List MonoVar) (body : MonoCode) (tgt : BlockId) : Bool :=
+  listNoDup ps && decide (ps.length = 2) && n.succs.any fun i =>
+    match ctx.cert.nodes[i]?, blockAt ctx n tgt with
+    | some s, some tb =>
+      decide (s.srcCode = body ∧ tb.params = #[]) && edgeCheck ctx n s tgt #[] &&
+      LowerEdgeFast.jpMapSubsetFast s.jpMap n.jpMap &&
+      LowerEdgeFast.varMapBindOrMemFast ps [okResultRep boolMode payload, .erased] s.varMap n.varMap
+    | _, _ => false
+
+@[csimp] theorem joinedArmWith_eq_fast : @joinedArmWith = @joinedArmWithFast := by
+  funext boolMode ctx n payload ps body tgt
+  unfold joinedArmWith joinedArmWithFast
+  simp only [LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq]
+
 theorem joinedArmWith_sound {boolMode : Bool} {ctx : LowerCtx} {n : LowerNode}
     {payload : VReg} {ps : List MonoVar} {body : MonoCode} {tgt : BlockId}
     {ks : List CallFrameRel} {x : Input} {env env' : MonoEnv} {k : MonoKont}
@@ -1639,6 +1796,22 @@ def joinedArm (ctx : LowerCtx) (n : LowerNode) (payload : VReg)
         if p.1 ∈ ps then decide (p ∈ ps.zip [.reg payload, .erased]) else decide (p ∈ n.varMap))
     | _, _ => false
 
+/-- Runtime form of `joinedArm`: linear-time `jpMap`/`varMap` checks. -/
+def joinedArmFast (ctx : LowerCtx) (n : LowerNode) (payload : VReg)
+    (ps : List MonoVar) (body : MonoCode) (tgt : BlockId) : Bool :=
+  listNoDup ps && decide (ps.length = 2) && n.succs.any fun i =>
+    match ctx.cert.nodes[i]?, blockAt ctx n tgt with
+    | some s, some tb =>
+      decide (s.srcCode = body ∧ tb.params = #[]) && edgeCheck ctx n s tgt #[] &&
+      LowerEdgeFast.jpMapSubsetFast s.jpMap n.jpMap &&
+      LowerEdgeFast.varMapBindOrMemFast ps [.reg payload, .erased] s.varMap n.varMap
+    | _, _ => false
+
+@[csimp] theorem joinedArm_eq_fast : @joinedArm = @joinedArmFast := by
+  funext ctx n payload ps body tgt
+  unfold joinedArm joinedArmFast
+  simp only [LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq]
+
 /-- One joined-result error arm binds `[.reg payload, .erased]` and may also narrow the
     scrutinee `d` to `.ctorTag 1 [.reg payload, .erased]` when not shadowed by `ps`. -/
 def joinedErrArm (ctx : LowerCtx) (n : LowerNode) (d : MonoVar) (payload : VReg)
@@ -1651,6 +1824,23 @@ def joinedErrArm (ctx : LowerCtx) (n : LowerNode) (d : MonoVar) (payload : VReg)
         if p.1 ∈ ps then decide (p ∈ ps.zip [.reg payload, .erased])
         else decide (p ∈ n.varMap ∨ p = (d, .ctorTag 1 [.reg payload, .erased])))
     | _, _ => false
+
+/-- Runtime form of `joinedErrArm`: linear-time `jpMap`/`varMap` checks. -/
+def joinedErrArmFast (ctx : LowerCtx) (n : LowerNode) (d : MonoVar) (payload : VReg)
+    (ps : List MonoVar) (body : MonoCode) (tgt : BlockId) : Bool :=
+  listNoDup ps && decide (ps.length = 2) && n.succs.any fun i =>
+    match ctx.cert.nodes[i]?, blockAt ctx n tgt with
+    | some s, some tb =>
+      decide (s.srcCode = body ∧ tb.params = #[]) && edgeCheck ctx n s tgt #[] &&
+      LowerEdgeFast.jpMapSubsetFast s.jpMap n.jpMap &&
+      LowerEdgeFast.varMapBindOrMemExtraFast ps [.reg payload, .erased]
+        (d, .ctorTag 1 [.reg payload, .erased]) s.varMap n.varMap
+    | _, _ => false
+
+@[csimp] theorem joinedErrArm_eq_fast : @joinedErrArm = @joinedErrArmFast := by
+  funext ctx n d payload ps body tgt
+  unfold joinedErrArm joinedErrArmFast
+  simp only [LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemExtraFast_eq]
 
 /-- Dispatch a dynamic SvmStep using the actual zero-tag branch. -/
 def checkJoinedStepCases (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -1799,6 +1989,23 @@ def joinedPairOkArm (ctx : LowerCtx) (n : LowerNode) (v1 v2 : VReg) (ps : List M
         else decide (p ∈ n.varMap))
     | _, _ => false
 
+/-- Runtime form of `joinedPairOkArm`: linear-time `jpMap`/`varMap` checks. -/
+def joinedPairOkArmFast (ctx : LowerCtx) (n : LowerNode) (v1 v2 : VReg) (ps : List MonoVar)
+    (body : MonoCode) (tgt : BlockId) : Bool :=
+  listNoDup ps && decide (ps.length = 2) && n.succs.any fun i =>
+    match ctx.cert.nodes[i]?, blockAt ctx n tgt with
+    | some s, some tb =>
+      decide (s.srcCode = body ∧ tb.params = #[]) && edgeCheck ctx n s tgt #[] &&
+      LowerEdgeFast.jpMapSubsetFast s.jpMap n.jpMap &&
+      LowerEdgeFast.varMapBindOrMemFast ps
+        [.ctorTag LowerSource.pairTag [.reg v1, .reg v2], .erased] s.varMap n.varMap
+    | _, _ => false
+
+@[csimp] theorem joinedPairOkArm_eq_fast : @joinedPairOkArm = @joinedPairOkArmFast := by
+  funext ctx n v1 v2 ps body tgt
+  unfold joinedPairOkArm joinedPairOkArmFast
+  simp only [LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq]
+
 /-- Dispatch a dynamic pair-valued SvmStep using the actual zero-tag branch. -/
 def checkJoinedPairCases (ctx : LowerCtx) (n : LowerNode) : Bool :=
   match n.srcCode with
@@ -1899,6 +2106,22 @@ def joinedStructOkArm (ctx : LowerCtx) (n : LowerNode) (okRep : VarRep) (ps : Li
           decide (p ∈ ps.zip [okRep, .erased])
         else decide (p ∈ n.varMap))
     | _, _ => false
+
+/-- Runtime form of `joinedStructOkArm`: linear-time `jpMap`/`varMap` checks. -/
+def joinedStructOkArmFast (ctx : LowerCtx) (n : LowerNode) (okRep : VarRep) (ps : List MonoVar)
+    (body : MonoCode) (tgt : BlockId) : Bool :=
+  listNoDup ps && decide (ps.length = 2) && n.succs.any fun i =>
+    match ctx.cert.nodes[i]?, blockAt ctx n tgt with
+    | some s, some tb =>
+      decide (s.srcCode = body ∧ tb.params = #[]) && edgeCheck ctx n s tgt #[] &&
+      LowerEdgeFast.jpMapSubsetFast s.jpMap n.jpMap &&
+      LowerEdgeFast.varMapBindOrMemFast ps [okRep, .erased] s.varMap n.varMap
+    | _, _ => false
+
+@[csimp] theorem joinedStructOkArm_eq_fast : @joinedStructOkArm = @joinedStructOkArmFast := by
+  funext ctx n okRep ps body tgt
+  unfold joinedStructOkArm joinedStructOkArmFast
+  simp only [LowerEdgeFast.jpMapSubsetFast_eq, LowerEdgeFast.varMapBindOrMemFast_eq]
 
 /-- Dispatch a dynamic structured-payload SvmStep using the actual zero-tag branch. -/
 def checkJoinedStructCases (ctx : LowerCtx) (n : LowerNode) : Bool :=
@@ -2484,6 +2707,32 @@ def checkJmpFacts (fs : List RegFact) (ctx : LowerCtx) (n : LowerNode)
   | _, _ => false
 
 open LowerRegFacts in
+/-- Runtime form of `checkJmpFacts`: hoists `takeNames` and `tb.params` outside `drop.all`. -/
+def checkJmpFactsFast (fs : List RegFact) (ctx : LowerCtx) (n : LowerNode)
+    (j : MonoVar) (args : List MonoAtom) : Bool :=
+  match termAt ctx n, n.jpMap.find? (fun q => q.1 == j) with
+  | some (.jmp tgt irArgs), some q =>
+    n.succs.contains q.2 &&
+    match ctx.cert.nodes[q.2]?, blockAt ctx n tgt with
+    | some s, some tb =>
+      let take := s.varMap.take args.length
+      match joinFields (take.map Prod.snd) tb.params.toList irArgs.toList with
+      | none => false
+      | some fields =>
+        let takeNames := take.map Prod.fst
+        edgeCheck ctx n s tgt irArgs && checkFieldsFacts fs n.varMap args fields &&
+        decide (fields.length = args.length) &&
+        listNoDup takeNames &&
+        LowerEdgeFast.dropAvoidsFast takeNames tb.params.toList (s.varMap.drop args.length)
+    | _, _ => false
+  | _, _ => false
+
+@[csimp] theorem checkJmpFacts_eq_fast : @checkJmpFacts = @checkJmpFactsFast := by
+  funext fs ctx n j args
+  unfold checkJmpFacts checkJmpFactsFast
+  simp only [LowerEdgeFast.dropAvoidsFast_eq]
+
+open LowerRegFacts in
 def checkJmpZeroFacts (fs : List RegFact) (ctx : LowerCtx) (n : LowerNode)
     (j : MonoVar) (args : List MonoAtom) : Bool :=
   match n.jpMap.find? (fun q => q.1 == j) with
@@ -2497,6 +2746,28 @@ def checkJmpZeroFacts (fs : List RegFact) (ctx : LowerCtx) (n : LowerNode)
         decide (p.1 ∉ (s.varMap.take args.length).map Prod.fst))
     | none => false
   | none => false
+
+open LowerRegFacts in
+/-- Runtime form of `checkJmpZeroFacts`: hoists `takeNames` outside `drop.all`. -/
+def checkJmpZeroFactsFast (fs : List RegFact) (ctx : LowerCtx) (n : LowerNode)
+    (j : MonoVar) (args : List MonoAtom) : Bool :=
+  match n.jpMap.find? (fun q => q.1 == j) with
+  | some q =>
+    match ctx.cert.nodes[q.2]? with
+    | some s =>
+      let take := s.varMap.take args.length
+      let takeNames := take.map Prod.fst
+      n.succs.contains q.2 && decide (s.irLoc = n.irLoc) && decide (Flow n s) &&
+      checkFieldsFacts fs n.varMap args (take.map Prod.snd) &&
+      listNoDup takeNames &&
+      LowerEdgeFast.dropNotInFast takeNames (s.varMap.drop args.length)
+    | none => false
+  | none => false
+
+@[csimp] theorem checkJmpZeroFacts_eq_fast : @checkJmpZeroFacts = @checkJmpZeroFactsFast := by
+  funext fs ctx n j args
+  unfold checkJmpZeroFacts checkJmpZeroFactsFast
+  simp only [LowerEdgeFast.dropNotInFast_eq]
 
 open LowerRegFacts in
 def checkControlFacts (fs : List RegFact) (ctx : LowerCtx) (n : LowerNode) : Bool :=
