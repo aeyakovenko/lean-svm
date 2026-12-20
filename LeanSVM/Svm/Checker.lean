@@ -29,6 +29,9 @@ private def isPrefixParts : List String → List String → Bool
   | x :: xs, y :: ys => x == y && isPrefixParts xs ys
   | _ :: _, [] => false
 
+private def isUnder (pfx m : Name) : Bool :=
+  isPrefixParts (nameParts pfx) (nameParts m)
+
 private def subDirOf (pfx m : Name) : Option String :=
   let pp := nameParts pfx
   let mp := nameParts m
@@ -39,17 +42,32 @@ private def isCoreMod (m : Name) : Bool :=
   | s :: _ => ["Init", "Lean", "Std"].contains s
   | [] => false
 
+/-- Exact minimal statement/DSL/world modules re-exported by `LeanSVM.Svm.Decl`
+    (counted honestly in `SvmAud` with `thmValues = false`, never `Hygiene` or proof-only
+    automation modules). -/
+private def svmDeclSurfaceMods : List Name :=
+  [ `LeanSVM.Verify.VerifiedHandler,
+    `LeanSVM.Verify.VerifiedCpiHandler,
+    `LeanSVM.Verify.Query,
+    `LeanSVM.Verify.QueryByte,
+    `LeanSVM.Verify.HandlerContract,
+    `LeanSVM.Verify.World,
+    `LeanSVM.Verify.TypedStruct,
+    `LeanSVM.Verify.TypedProgram,
+    `LeanSVM.Verify.Cpi,
+    `LeanSVM.Verify.ConstructiveChainAuto ]
+
 /-- Exact SDK modules allowed in `<Prog>.Impl.*`. -/
 private def svmImplMods : List Name :=
-  [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl]
+  [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl] ++ svmDeclSurfaceMods
 
 /-- Exact SDK modules allowed in `<Prog>.Audit.*`. -/
 private def svmAuditedMods : List Name :=
-  [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl, `LeanSVM.Svm.Chain]
+  [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl, `LeanSVM.Svm.Chain] ++ svmDeclSurfaceMods
 
 /-- Exact SDK modules treated as opaque proof-body boundaries during reach walk. -/
 private def svmOpaqueBoundaryMods : List Name :=
-  [`LeanSVM.Svm.Decl, `LeanSVM.Svm.Chain]
+  [`LeanSVM.Svm.Decl, `LeanSVM.Svm.Chain] ++ svmDeclSurfaceMods
 
 private def isSvmAuditedMod (m : Name) : Bool :=
   svmAuditedMods.contains m
@@ -62,7 +80,7 @@ private def hasVerifySegment (n : Name) : Bool :=
 
 private def isSafeExtraMod (pfx m : Name) : Bool :=
   subDirOf pfx m != some "Proofs" && !(nameParts m).contains "Proofs" &&
-    !hasVerifySegment m && m != `LeanSVM.Svm.Checker
+    !hasVerifySegment m && !isUnder `LeanSVM.Svm.Checker m
 
 def isAllowedImport (pfx : Name) (dir : String) (imp : Name)
     (extraAllowed : List Name := []) : Bool :=
@@ -162,6 +180,18 @@ def isAuditOrigin (env : Environment) (pfx n : Name) (allowInMemory : Bool := fa
     if subDirOf pfx env.mainModule == some "Audit" then true
     else allowInMemory && subDirOf pfx ((privateToUserName? n).getD n) == some "Audit"
 
+private def declSubDir (env : Environment) (pfx n : Name) : Option String :=
+  match modOf env n with
+  | some m => subDirOf pfx m
+  | none =>
+    let u := (privateToUserName? n).getD n
+    subDirOf pfx u
+
+private def isUnderEnv (env : Environment) (pfx n : Name) : Bool :=
+  match modOf env n with
+  | some m => isUnder pfx m
+  | none => isUnder pfx ((privateToUserName? n).getD n)
+
 /-- Walk all constants reachable from `roots`. For non-theorems (`defnInfo`, `opaqueInfo`,
     `inductInfo`, etc.) this walks BOTH type and value (catching proofs hidden inside
     definitions). For theorems it walks `t.type` unless `thmValues = true`. -/
@@ -193,6 +223,25 @@ partial def walkReach (env : Environment) (pfx : Name) (roots : List Name)
           else stack := d :: stack
   return (seen, bad)
 
+/-- Walk proof-body reachability (`thmValues = true`) restricted to constants under `pfx`
+    (used for `DEAD PROOFS` diagnostics from `<pfx>.Proofs.audit_complete`). -/
+private partial def walkProofReach (env : Environment) (pfx : Name)
+    (roots : List Name) : NameSet := Id.run do
+  let mut seen : NameSet := {}
+  let mut stack := roots
+  while true do
+    match stack with
+    | [] => break
+    | n :: rest =>
+      stack := rest
+      if seen.contains n then continue
+      seen := seen.insert n
+      let some ci := env.find? n | continue
+      for d in ci.getUsedConstantsAsSet.toList do
+        if !seen.contains d && isUnderEnv env pfx d then
+          stack := d :: stack
+  return seen
+
 private partial def rangeOf (n : Name) : CommandElabM (Option (Nat × Nat)) := do
   match ← findDeclarationRanges? n with
   | some r => return some (r.range.pos.line, r.range.endPos.line)
@@ -210,23 +259,18 @@ private partial def stripForalls : Expr → Expr
   | .mdata _ e => stripForalls e
   | e => e
 
-private partial def collectAndExprs (e : Expr) : List Expr :=
+private partial def splitAnd (e : Expr) : List Expr :=
   let e' := e.consumeMData
   if e'.isAppOfArity ``And 2 then
-    collectAndExprs e'.appFn!.appArg! ++ collectAndExprs e'.appArg!
+    splitAnd e'.appFn!.appArg! ++ splitAnd e'.appArg!
   else
     [e']
 
-private partial def collectAndHeads (e : Expr) : List Name × List String :=
-  let e' := e.consumeMData
-  if e'.isAppOfArity ``And 2 then
-    let (h1, b1) := collectAndHeads e'.appFn!.appArg!
-    let (h2, b2) := collectAndHeads e'.appArg!
-    (h1 ++ h2, b1 ++ b2)
-  else
-    match (stripForalls e').getAppFn.consumeMData with
-    | .const n _ => ([n], [])
-    | other => ([], [s!"unrecognized conjunct head `{other}`"])
+private def splitAndHeads (conjuncts : List Expr) : List Name × List String :=
+  conjuncts.foldr (fun c (hs, bads) =>
+    match (stripForalls c).getAppFn.consumeMData with
+    | .const n _ => (n :: hs, bads)
+    | other => (hs, s!"unrecognized conjunct head `{other}`" :: bads)) ([], [])
 
 private partial def hasFalseBinder (e : Expr) : MetaM Bool := do
   match e.consumeMData with
@@ -238,45 +282,57 @@ private partial def hasFalseBinder (e : Expr) : MetaM Bool := do
     withLetDecl n ty val fun x => hasFalseBinder (body.instantiate1 x)
   | _ => return false
 
-private partial def checkExistsBody (e : Expr) : MetaM Bool := do
+private def checkExistsApp (e : Expr) (k : Expr → MetaM Bool) : MetaM Bool := do
+  let α := e.appFn!.appArg!
+  let α' ← whnf α
+  if α'.consumeMData.isConstOf ``False then
+    return false
+  let p := e.appArg!
+  withLocalDeclD `x α fun x =>
+    k (mkApp p x)
+
+private partial def checkExistsBody (e : Expr) (inForall : Bool := false) : MetaM Bool := do
   let e ← whnf e
   let e := e.consumeMData
   if e.isConstOf ``True then
     return false
+  if !inForall && e.isConstOf ``False then
+    return false
   if e.isAppOfArity ``Exists 2 then
-    let α := e.appFn!.appArg!
-    let α' ← whnf α
-    if α'.consumeMData.isConstOf ``False then
-      return false
-    let p := e.appArg!
-    withLocalDeclD `x α fun x =>
-      checkExistsBody (mkApp p x)
+    checkExistsApp e (checkExistsBody · false)
   else if e.isAppOfArity ``And 2 then
-    return (← checkExistsBody e.appFn!.appArg!) && (← checkExistsBody e.appArg!)
+    return (← checkExistsBody e.appFn!.appArg! inForall) &&
+      (← checkExistsBody e.appArg! inForall)
   else if let .forallE n dom body bi := e then
     let dom' ← whnf dom
     if dom'.consumeMData.isConstOf ``False then
       return false
     withLocalDecl n bi dom fun x =>
-      checkExistsBody (body.instantiate1 x)
+      checkExistsBody (body.instantiate1 x) true
   else
     return true
 
-/-- Verify that a witness proposition has outermost `Exists` (or `And` of outermost `Exists`),
-    after `whnf` unfolding, with no trivial `True` stubs or vacuous `→`/`False` wrappers. -/
+/-- Verify that a witness proposition has outermost `Exists` or `LeanSVM.Svm.Witnessed`
+    (or `And` of such witnesses) with no trivial `True`, bare `False`, or vacuous `→` wrappers. -/
 private partial def isOuterExistential (e : Expr) : MetaM Bool := do
-  let e ← whnf e
+  let raw := e.consumeMData
+  if raw.isAppOfArity `LeanSVM.Svm.Witnessed 4 then
+    let args := raw.getAppArgs
+    let α := args[0]!
+    let α' ← whnf α
+    if α'.consumeMData.isConstOf ``False then
+      return false
+    return ← withLocalDeclD `x α fun x => do
+      let preOk ← checkExistsBody (mkApp args[1]! x) false
+      let postOk ← checkExistsBody (mkApp args[2]! x) false
+      let extraOk ← checkExistsBody (mkApp args[3]! x) false
+      return preOk && postOk && extraOk
+  let e ← whnf raw
   let e := e.consumeMData
   if e.isAppOfArity ``And 2 then
     return (← isOuterExistential e.appFn!.appArg!) && (← isOuterExistential e.appArg!)
   else if e.isAppOfArity ``Exists 2 then
-    let α := e.appFn!.appArg!
-    let α' ← whnf α
-    if α'.consumeMData.isConstOf ``False then
-      return false
-    let p := e.appArg!
-    withLocalDeclD `x α fun x =>
-      checkExistsBody (mkApp p x)
+    checkExistsApp e (checkExistsBody · false)
   else
     return false
 
@@ -389,10 +445,54 @@ def sumAuditedRanges (pfx : Name) (masks : Std.HashMap Name (Array Bool))
           svmAud := svmAud + 1
   return (svmAud, errs.toList)
 
+private def autoDeclSuffixes : List String :=
+  ["inj", "injEq", "sizeOf_spec", "ctorIdx", "ctorElim", "ctorElimType", "toCtorIdx",
+   "eq_def", "below", "ibelow", "brecOn", "binductionOn", "casesOn", "recOn",
+   "ndrec", "ndrecOn", "noConfusion", "noConfusionType", "mk", "default"]
+
+private def isUserDecl (env : Environment) (instNames : PHashMap Name Meta.InstanceEntry) (n : Name)
+    (ci : ConstantInfo) : Bool :=
+  match ci with
+  | .ctorInfo _ | .recInfo _ | .quotInfo _ => false
+  | _ =>
+    let u := (privateToUserName? n).getD n
+    if u.isInternalDetail then false
+    else if isAuxRecursor env n || isNoConfusion env n || isRecCore env n ||
+            isMatcherCore env n || env.isConstructor n || env.isProjectionFn n then false
+    else if autoDeclSuffixes.contains (lastSeg u) then false
+    else !instNames.contains n
+
+private def collectDeadDecls (env : Environment) (pfx : Name) (dir : String)
+    (reached : NameSet) (exclude : NameSet := {}) : Array Name := Id.run do
+  let instNames := (Meta.instanceExtension.getState env).instanceNames
+  let mut dead : Array Name := #[]
+  for (n, ci) in env.constants.toList do
+    if declSubDir env pfx n == some dir && isUserDecl env instNames n ci &&
+       !exclude.contains n && !reached.contains n then
+      dead := dead.push ((privateToUserName? n).getD n)
+  return dead.qsort fun a b => a.toString < b.toString
+
+private def collectModRanges (env : Environment) (pfx : Name) (reach : NameSet)
+    (pred : Name → Bool) : CommandElabM (List (Name × Name × Nat × Nat) × List String) := do
+  let mut ranges : Array (Name × Name × Nat × Nat) := #[]
+  let mut errs : Array String := #[]
+  for n in reach.toList do
+    if let some m := modOf env n then
+      if pred m then
+        match ← rangeOf n with
+        | some (a, b) => ranges := ranges.push (n, m, a, b)
+        | none =>
+          errs := errs.push
+            s!"SURFACE RULE [{pfx}]: missing declaration range for reachable {n} in {m}"
+  return (ranges.toList, errs.toList)
+
 /-- Structured output of `collectAuditReport` for CI reporting and programmatic testing. -/
 structure AuditReport where
   errors : List String
+  deadImpl : Array Name
+  deadProofs : Array Name
   implLoc : Nat
+  progImplLoc : Nat
   auditLoc : Nat
   svmAudLoc : Nat
   proofsLoc : Nat
@@ -411,7 +511,7 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
   for m in extraAllowed do
     unless isSafeExtraMod pfx m do
       errs := errs.push
-        s!"IMPORT RULE [{pfx}]: extra allowed module {m} is forbidden (Proofs/Verify)"
+        s!"IMPORT RULE [{pfx}]: extra allowed module {m} is forbidden (Proofs/Verify/Checker)"
   for i in [0:mods.size] do
     let m := mods[i]!
     match subDirOf pfx m with
@@ -431,20 +531,24 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
       errs := errs.push e
   | _ => pure ()
   -- (2) Reach walk from `<pfx>.Audit.*`, explicitly rooted at `<pfx>.Audit.AllPromises`
+  --     (`thmValues = false` for surface counting + strict def-body/Verify/Proofs leak check)
   let completeName := pfx ++ `Proofs ++ `audit_complete
   let allName := pfx ++ `Audit ++ `AllPromises
   let regName := pfx ++ `Audit ++ `promiseWitnesses
   let auditConsts := env.constants.toList.filterMap fun (n, _) =>
-    match modOf env n with
-    | some m => if subDirOf pfx m == some "Audit" then some n else none
-    | none =>
-      let u := (privateToUserName? n).getD n
-      if subDirOf pfx u == some "Audit" then some n else none
+    if declSubDir env pfx n == some "Audit" then some n else none
+  let allDefOpt : Option DefinitionVal :=
+    match env.find? allName with
+    | some (.defnInfo d) => some d
+    | _ => none
+  let allConjuncts : List Expr :=
+    match allDefOpt with
+    | some d => splitAnd d.value
+    | none => []
+  let (allHeads, allBadHeads) := splitAndHeads allConjuncts
   let allPromiseRoots : List Name :=
     match env.find? allName with
-    | some (.defnInfo d) =>
-      let (heads, _) := collectAndHeads d.value
-      allName :: heads
+    | some (.defnInfo _) => allName :: allHeads
     | some _ => [allName]
     | none => []
   let reachRoots := (auditConsts ++ allPromiseRoots).eraseDups
@@ -453,6 +557,13 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
   let (reach, badReach) := walkReach env pfx reachRoots false extraAllowed
   for (a, b) in badReach do
     errs := errs.push s!"REACH RULE [{pfx}]: {a} reaches forbidden constant {b}"
+  -- Dead-decl diagnostics (`DEAD IMPL` from Audit reach, `DEAD PROOFS` from `audit_complete`)
+  let deadImpl := collectDeadDecls env pfx "Impl" reach
+  let deadProofs :=
+    if env.contains completeName then
+      let proofReach := walkProofReach env pfx [completeName]
+      collectDeadDecls env pfx "Proofs" proofReach (({} : NameSet).insert completeName)
+    else #[]
   -- (3) `AllPromises` provenance, `audit_complete` existence/type, and standard axiom whitelist
   match env.find? allName with
   | none => errs := errs.push s!"AXIOM RULE [{pfx}]: missing {allName}"
@@ -478,21 +589,20 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
   -- (4) Strict 1-to-1 witness-per-promise bijection and non-trivial existential witness check
   let mut numPromises := 0
   let mut numWitnesses := 0
-  match env.find? allName with
-  | some (.defnInfo d) =>
-    let (heads, badHeads) := collectAndHeads d.value
-    for bh in badHeads do
+  match allDefOpt with
+  | some _ =>
+    for bh in allBadHeads do
       errs := errs.push s!"WITNESS RULE [{pfx}]: {allName} has {bh}"
-    for c in collectAndExprs d.value do
+    for c in allConjuncts do
       if ← liftTermElabM (hasFalseBinder c) then
         errs := errs.push
           s!"WITNESS RULE [{pfx}]: conjunct in {allName} has vacuous False hypothesis"
-    let mut seenHeads : NameSet := {}
-    for h in heads do
-      if seenHeads.contains h then
+    let mut headSet : Std.HashSet Name := {}
+    for h in allHeads do
+      if headSet.contains h then
         errs := errs.push
           s!"WITNESS RULE [{pfx}]: duplicate conjunct `{h}` in {allName}"
-      seenHeads := seenHeads.insert h
+      headSet := headSet.insert h
     let mut pairedWits : List Name := []
     match env.find? regName with
     | some (.defnInfo rd) =>
@@ -507,8 +617,8 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
       | some pairs =>
         if pairs.isEmpty then
           errs := errs.push s!"WITNESS RULE [{pfx}]: {regName} is empty"
-        let mut seenProms : NameSet := {}
-        let mut seenWits : NameSet := {}
+        let mut seenProms : Std.HashSet Name := {}
+        let mut seenWits : Std.HashSet Name := {}
         for (p, w) in pairs do
           unless subDirOf pfx p == some "Audit" do
             errs := errs.push
@@ -516,10 +626,10 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
           unless subDirOf pfx w == some "Audit" do
             errs := errs.push
               s!"WITNESS RULE [{pfx}]: registered witness `{w}` must live under {pfx}.Audit.*"
-          unless heads.contains p do
+          unless headSet.contains p do
             errs := errs.push
               s!"WITNESS RULE [{pfx}]: registered promise `{p}` is not in {allName}"
-          unless heads.contains w do
+          unless headSet.contains w do
             errs := errs.push
               s!"WITNESS RULE [{pfx}]: registered witness `{w}` is not in {allName}"
           if w == p then
@@ -537,7 +647,7 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
           seenProms := seenProms.insert p
           seenWits := seenWits.insert w
           pairedWits := w :: pairedWits
-        for h in heads.eraseDups do
+        for h in allHeads.eraseDups do
           unless seenWits.contains h || seenProms.contains h do
             errs := errs.push
               s!"WITNESS RULE [{pfx}]: conjunct `{h}` in {allName} is not covered by {regName}"
@@ -546,12 +656,13 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
     | some _ =>
       errs := errs.push s!"WITNESS RULE [{pfx}]: {regName} must be a definition"
     | none =>
-      let wits := heads.filter fun n => isWitnessName (lastSeg n)
-      let proms := heads.filter fun n => !isWitnessName (lastSeg n)
+      let wits := allHeads.filter fun n => isWitnessName (lastSeg n)
+      let proms := allHeads.filter fun n => !isWitnessName (lastSeg n)
       if proms.isEmpty then
         errs := errs.push s!"WITNESS RULE [{pfx}]: {allName} contains 0 promise conjuncts"
-      let mut seenProms : NameSet := {}
-      let mut usedWits : NameSet := {}
+      let witPool : Std.HashSet Name := wits.foldl (fun s w => s.insert w) {}
+      let mut seenProms : Std.HashSet Name := {}
+      let mut usedWits : Std.HashSet Name := {}
       for p in proms do
         if seenProms.contains p then continue
         seenProms := seenProms.insert p
@@ -560,8 +671,11 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
             s!"WITNESS RULE [{pfx}]: promise `{p}` in {allName} must live under {pfx}.Audit.*"
         let candNV := appendNameAfter p "NV"
         let candWit := appendNameAfter p "Witness"
-        let matching := (wits.filter fun w => w == candNV || w == candWit).eraseDups
-        match matching.find? fun w => !usedWits.contains w with
+        let matchedWit? : Option Name :=
+          if witPool.contains candNV && !usedWits.contains candNV then some candNV
+          else if witPool.contains candWit && !usedWits.contains candWit then some candWit
+          else none
+        match matchedWit? with
         | some w =>
           unless subDirOf pfx w == some "Audit" do
             errs := errs.push
@@ -582,22 +696,28 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
       unless ok do
         errs := errs.push
           s!"WITNESS RULE [{pfx}]: witness {w} has trivial/non-existential body"
-    let witSet : NameSet := pairedWits.foldl (fun s w => s.insert w) {}
-    for c in collectAndExprs d.value do
+    let witSet : Std.HashSet Name := pairedWits.foldl (fun s w => s.insert w) {}
+    for c in allConjuncts do
       match (stripForalls c).getAppFn.consumeMData with
       | .const h _ =>
         if witSet.contains h && hasLeadingForall c then
           errs := errs.push
             s!"WITNESS RULE [{pfx}]: witness `{h}` in {allName} cannot be wrapped in ∀/→"
       | _ => pure ()
-  | _ =>
+  | none =>
     errs := errs.push
       s!"WITNESS RULE [{pfx}]: {allName} must be a definition bundling promises and witnesses"
   -- (5) Surface report table (strict source file and declaration range accounting)
+  let safeExtra : Std.HashSet Name :=
+    extraAllowed.foldl (fun s m =>
+      if isSafeExtraMod pfx m && !isSvmAuditedMod m &&
+         subDirOf pfx m != some "Impl" && subDirOf pfx m != some "Audit" then
+        s.insert m
+      else s) {}
   let mut perDir : Std.HashMap String Nat := {}
   let mut masks : Std.HashMap Name (Array Bool) := {}
   let isTrackedMod (m : Name) : Bool :=
-    isSvmAuditedMod m ||
+    isSvmAuditedMod m || safeExtra.contains m ||
       match subDirOf pfx m with
       | some d => ["Impl", "Audit", "Proofs", "Abi"].contains d
       | none => false
@@ -616,32 +736,31 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
     else
       unless allowInMemory && m == env.mainModule do
         errs := errs.push s!"SURFACE RULE [{pfx}]: source file not found for module {m}"
-  let mut svmRanges : Array (Name × Name × Nat × Nat) := #[]
-  for n in reach.toList do
-    if let some m := modOf env n then
-      if isSvmAuditedMod m then
-        match ← rangeOf n with
-        | some (a, b) =>
-          svmRanges := svmRanges.push (n, m, a, b)
-        | none =>
-          errs := errs.push
-            s!"SURFACE RULE [{pfx}]: missing declaration range for reachable {n} in {m}"
-  let (svmAud, rangeErrs) := sumAuditedRanges pfx masks svmRanges.toList
-  for re in rangeErrs do
-    errs := errs.push re
+  let (svmRanges, svmRangeErrs) ← collectModRanges env pfx reach isSvmAuditedMod
+  for e in svmRangeErrs do errs := errs.push e
+  let (svmAud, svmSumErrs) := sumAuditedRanges pfx masks svmRanges
+  for e in svmSumErrs do errs := errs.push e
+  let (progImplRanges, progRangeErrs) ← collectModRanges env pfx reach (safeExtra.contains ·)
+  for e in progRangeErrs do errs := errs.push e
+  let (progImplLoc, progSumErrs) := sumAuditedRanges pfx masks progImplRanges
+  for e in progSumErrs do errs := errs.push e
   let implLoc := perDir.getD "Impl" 0
   let audLoc := perDir.getD "Audit" 0
   let proofsLoc := perDir.getD "Proofs" 0
   let abiLoc := perDir.getD "Abi" 0
-  let r1 := fmtRatio audLoc implLoc
-  let r2 := fmtRatio (implLoc + audLoc) implLoc
+  let effImpl := implLoc + progImplLoc
+  let r1 := fmtRatio audLoc effImpl
+  let r2 := fmtRatio (effImpl + audLoc) effImpl
   let summary :=
-    s!"AUDIT_SURFACE[{pfx}]: Impl={implLoc} Audit={audLoc} SvmAud={svmAud} " ++
-    s!"Proofs={proofsLoc} Abi={abiLoc} Audit/Impl={r1} (Impl+Audit)/Impl={r2} " ++
-    s!"promises={numPromises}/{numWitnesses}"
+    s!"AUDIT_SURFACE[{pfx}]: Impl={implLoc} ProgImpl={progImplLoc} Audit={audLoc} " ++
+    s!"SvmAud={svmAud} Proofs={proofsLoc} Abi={abiLoc} " ++
+    s!"Audit/Impl={r1} (Impl+Audit)/Impl={r2} promises={numPromises}/{numWitnesses}"
   return {
     errors := errs.toList
+    deadImpl := deadImpl
+    deadProofs := deadProofs
     implLoc := implLoc
+    progImplLoc := progImplLoc
     auditLoc := audLoc
     svmAudLoc := svmAud
     proofsLoc := proofsLoc
@@ -662,6 +781,10 @@ def runAudit (pfx : Name) (strict : Bool) (extraAllowed : List Name := []) : Com
   let report := fun (msg : String) => if strict then logError msg else logWarning msg
   for err in rep.errors do
     report err
+  unless rep.deadImpl.isEmpty do
+    logWarning s!"DEAD IMPL [{pfx}]: {rep.deadImpl}"
+  unless rep.deadProofs.isEmpty do
+    logWarning s!"DEAD PROOFS [{pfx}]: {rep.deadProofs}"
   logInfo rep.summary
 
 elab "#audit_check " pfx:ident : command =>

@@ -351,4 +351,23 @@ theorem Reach.ind {Wd : World} {p : Key} {prg : Ix → Db → Except Nat Db}
     | own ix hp hok => exact hOwn ix _ _ ih hp hok
     | other q ix hne hok => exact hOther q ix _ _ ih hne hok
 
+/-- Non-vacuity witness semantically pairing a promise's premises, extra non-triviality,
+    and its postcondition (`∃ x, Pre x ∧ Extra x ∧ Post x`). -/
+def Witnessed.{u} {α : Type u} (Pre Post Extra : α → Prop) : Prop :=
+  ∃ x, Pre x ∧ Extra x ∧ Post x
+
+theorem Witnessed.of_promise.{u} {α : Type u} {Pre Post Extra : α → Prop}
+    (hProm : ∀ x, Pre x → Post x) (x : α) (hPre : Pre x) (hExtra : Extra x) :
+    Witnessed Pre Post Extra :=
+  ⟨x, hPre, hExtra, hProm x hPre⟩
+
+theorem Reach.preserves_inv {W : World} {p : Key} {step : Ix → Db → Except Nat Db}
+    {Inv : Db → Prop}
+    (hOwn : ∀ ix db post, ix.prog = p → step ix db = .ok post → Inv db → Inv post)
+    (hOther : ∀ q ix db post, q ≠ p → (W q).1 ix db = .ok post → Inv db → Inv post)
+    {db post : Db} (hR : Reach W p step db post) (hInv : Inv db) : Inv post :=
+  hR.ind hInv
+    (fun ix mid post hInvMid hp hok => hOwn ix mid post hp hok hInvMid)
+    (fun q ix mid post hInvMid hne hok => hOther q ix mid post hne hok hInvMid)
+
 end LeanSVM.Svm

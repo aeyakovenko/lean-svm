@@ -1,4 +1,5 @@
 import LeanSVM.Svm.Spec
+import LeanSVM.Svm.Decl
 import LeanSVM.Svm.Chain
 import LeanSVM.Svm.Checker
 import LeanSVM.Svm.CheckerNegFixtures
@@ -111,6 +112,91 @@ def Audit.promiseWitnesses : List (Name × Name) :=
 theorem Proofs.audit_complete : Audit.AllPromises := ⟨fun _ => rfl, ⟨0, rfl⟩⟩
 
 end GoodRegProg
+
+namespace GoodWitnessedProg
+
+def Impl.noopStep (_ : Ix) (db : Db) : Except Nat Db := .ok db
+
+def Audit.NoopPreserves (W : World) (p : Key) (db post : Db) : Prop :=
+  Reach W p Impl.noopStep db post → (db p).owner = p → (post p).owner = p
+
+def Audit.NoopPreservesNV : Prop :=
+  LeanSVM.Svm.Decl.Witnessed
+    (fun x : World × Key × Db × Db => Reach x.1 x.2.1 Impl.noopStep x.2.2.1 x.2.2.2)
+    (fun x => (x.2.2.1 x.2.1).owner = x.2.1 → (x.2.2.2 x.2.1).owner = x.2.1)
+    (fun x => x.2.1 ≠ 0)
+
+def Audit.DeclSurfaceOk : Prop :=
+  ∀ s : LeanSVM.Svm.Decl.AccountSpec Unit, s.minSize = s.minSize
+
+def Audit.DeclSurfaceOkNV : Prop :=
+  ∃ s : LeanSVM.Svm.Decl.AccountSpec Unit, s.minSize = 0
+
+def Audit.AllPromises : Prop :=
+  (∀ W p db post, Audit.NoopPreserves W p db post) ∧ Audit.NoopPreservesNV ∧
+  Audit.DeclSurfaceOk ∧ Audit.DeclSurfaceOkNV
+
+theorem Proofs.noop_preserves (W : World) (p : Key) (db post : Db) :
+    Audit.NoopPreserves W p db post := by
+  intro hR hOwn0
+  exact LeanSVM.Svm.Decl.Reach.preserves_inv
+    (Inv := fun d => (d p).owner = p)
+    (fun _ d d' _ hOk hInv => by
+      simp only [Impl.noopStep] at hOk
+      injection hOk with hEq
+      subst hEq
+      exact hInv)
+    (fun q ix d d' hNe hOk hInv => by
+      have hRule := (W q).2 ix d d' hOk p
+      have hNeQ : (d p).owner ≠ q := by
+        rw [hInv]
+        exact hNe.symm
+      rw [(hRule.1 hNeQ).1, hInv])
+    hR hOwn0
+
+theorem Proofs.noop_preserves_nv : Audit.NoopPreservesNV := by
+  let W : World := fun _ => ⟨fun _ db => .ok db, fun _ _ _ h => by
+    injection h with hEq
+    subst hEq
+    intro k
+    exact ⟨fun _ => ⟨rfl, rfl⟩, fun hNe => absurd rfl hNe⟩⟩
+  let p : Key := keyOf 1
+  let db : Db := fun _ => ⟨p, 0, ByteArray.empty⟩
+  exact LeanSVM.Svm.Decl.Witnessed.of_promise
+    (fun x hR => Proofs.noop_preserves x.1 x.2.1 x.2.2.1 x.2.2.2 hR)
+    (W, p, db, db) (Reach.refl db) (by decide)
+
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨Proofs.noop_preserves, Proofs.noop_preserves_nv, fun _ => rfl, ⟨{}, rfl⟩⟩
+
+end GoodWitnessedProg
+
+namespace GoodProgImplProg
+
+def Audit.ErrCodePos : Prop := LeanSVM.Err.invalidArgument > 0
+def Audit.ErrCodePosNV : Prop := ∃ c : UInt64, c = LeanSVM.Err.invalidArgument ∧ c ≠ 0
+def Audit.AllPromises : Prop := Audit.ErrCodePos ∧ Audit.ErrCodePosNV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨show LeanSVM.Err.invalidArgument > 0 from by decide,
+   ⟨LeanSVM.Err.invalidArgument, rfl, by decide⟩⟩
+
+end GoodProgImplProg
+
+namespace DeadDeclsProg
+
+def Impl.usedVal : Nat := 7
+def Impl.instructionTag : Nat := 99
+
+def Audit.UsedIsSeven : Prop := Impl.usedVal = 7
+def Audit.UsedIsSevenNV : Prop := ∃ n : Nat, n = Impl.usedVal ∧ n ≠ 0
+def Audit.AllPromises : Prop := Audit.UsedIsSeven ∧ Audit.UsedIsSevenNV
+
+theorem Proofs.used_helper : Impl.usedVal = 7 := rfl
+theorem Proofs.unusedLemma : 2 + 2 = 4 := rfl
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨Proofs.used_helper, ⟨7, rfl, by decide⟩⟩
+
+end DeadDeclsProg
 
 /-! ### 2. Negative Test Fixtures -/
 
@@ -283,6 +369,44 @@ theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, fun h => F
 
 end BadWrapFalseProg
 
+namespace BadDupStructProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := ∃ n : Nat, n + 1 = 2
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, Nat.add_zero, ⟨1, rfl⟩⟩
+
+end BadDupStructProg
+
+namespace BadWitnessedTruePreProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := Witnessed (fun _ : Nat => True) (fun x => x = 1) (fun x => x = 1)
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨Nat.add_zero, ⟨1, trivial, rfl, rfl⟩⟩
+
+end BadWitnessedTruePreProg
+
+namespace BadWitnessedTrueExtraProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := Witnessed (fun x : Nat => x = 1) (fun x => x = 1) (fun _ => True)
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨Nat.add_zero, Witnessed.of_promise (fun _ h => h) 1 rfl trivial⟩
+
+end BadWitnessedTrueExtraProg
+
+namespace BadWitnessedFalsePreProg
+
+def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
+def Audit.P1NV : Prop := Witnessed (fun _ : Nat => False) (fun x => x + 0 = x) (fun x => x > 0)
+def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
+theorem Proofs.audit_complete : 1 + 1 = 2 := rfl
+
+end BadWitnessedFalsePreProg
+
 /-! ### 3. End-to-End `collectAuditErrors` & Unit Assertions -/
 
 private def hasSubstr (haystack needle : String) : Bool :=
@@ -291,14 +415,23 @@ private def hasSubstr (haystack needle : String) : Bool :=
 private def hasErr (errs : List String) (needle : String) : Bool :=
   errs.any fun e => hasSubstr e needle
 
+private def assertAuditErr (label : String) (pfx : Name) (needle : String)
+    (extraAllowed : List Name := []) : CommandElabM Unit := do
+  let errs ← collectAuditErrors pfx true extraAllowed
+  unless hasErr errs needle do
+    throwError s!"Negative {label} test FAILED (expected `{needle}`): {errs}"
+
 #eval show CommandElabM Unit from do
   let env ← getEnv
-  -- (a) Positive `GoodProg` (in-memory single-file mode): 0 errors, real SvmAud count
+  -- (a) Positive `GoodProg` (in-memory single-file mode): 0 errors, 0 dead decls, real SvmAud
   let goodPfx := `LeanSVM.Svm.CheckerTest.GoodProg
   let repGood ← collectAuditReport goodPfx true
   unless repGood.errors.isEmpty do
     throwError s!"Positive GoodProg FAILED with errors: {repGood.errors}"
-  unless repGood.svmAudLoc > 0 && repGood.numPromises == 1 && repGood.numWitnesses == 1 do
+  unless repGood.deadImpl.isEmpty && repGood.deadProofs.isEmpty do
+    throwError s!"Positive GoodProg unexpected dead decls: impl={repGood.deadImpl} proofs={repGood.deadProofs}"
+  unless repGood.svmAudLoc > 0 && repGood.progImplLoc == 0 &&
+         repGood.numPromises == 1 && repGood.numWitnesses == 1 do
     throwError s!"Positive GoodProg surface mismatch: {repGood.summary}"
   -- (b) Strict provenance check (`allowInMemory = false`): rejects `AllPromises` outside `Audit`
   let strictErrs ← collectAuditErrors goodPfx false
@@ -408,28 +541,22 @@ private def hasErr (errs : List String) (needle : String) : Bool :=
          hasErr surpErrs "P1Witness" && hasErr surpErrs "OrphanNV" do
     throwError s!"Negative surplus witness test FAILED: {surpErrs}"
   -- (o) Negative: trivial `True`, vacuous `False →`, `True ∨ ∃`, `(∃) → True`, `(1 = 2) → ∃`,
-  --     non-existential, `∃ ∧ True`, and wrapped-witness bypasses
-  let trueWitErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadTrueWitProg true
-  unless hasErr trueWitErrs "has trivial/non-existential body" do
-    throwError s!"Negative True witness test FAILED: {trueWitErrs}"
-  let falseWitErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadFalseWitProg true
-  unless hasErr falseWitErrs "has trivial/non-existential body" do
-    throwError s!"Negative False-> witness test FAILED: {falseWitErrs}"
-  let orWitErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadOrWitProg true
-  unless hasErr orWitErrs "has trivial/non-existential body" do
-    throwError s!"Negative True-or-Exists witness test FAILED: {orWitErrs}"
-  let impTrueErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadImpTrueWitProg true
-  unless hasErr impTrueErrs "has trivial/non-existential body" do
-    throwError s!"Negative Exists-imp-True witness test FAILED: {impTrueErrs}"
-  let vacImpErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadVacImpWitProg true
-  unless hasErr vacImpErrs "has trivial/non-existential body" do
-    throwError s!"Negative vacuous-imp witness test FAILED: {vacImpErrs}"
-  let nonExErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadNonExWitProg true
-  unless hasErr nonExErrs "has trivial/non-existential body" do
-    throwError s!"Negative non-existential witness test FAILED: {nonExErrs}"
-  let exTrueErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadExTrueWitProg true
-  unless hasErr exTrueErrs "has trivial/non-existential body" do
-    throwError s!"Negative Exists-True witness test FAILED: {exTrueErrs}"
+  --     non-existential, `∃ ∧ True`, `Witnessed` trivial/false, structural duplicate, wrapped-witness
+  for (lbl, pfx) in [
+    ("True witness", `LeanSVM.Svm.CheckerTest.BadTrueWitProg),
+    ("False-> witness", `LeanSVM.Svm.CheckerTest.BadFalseWitProg),
+    ("True-or-Exists witness", `LeanSVM.Svm.CheckerTest.BadOrWitProg),
+    ("Exists-imp-True witness", `LeanSVM.Svm.CheckerTest.BadImpTrueWitProg),
+    ("vacuous-imp witness", `LeanSVM.Svm.CheckerTest.BadVacImpWitProg),
+    ("non-existential witness", `LeanSVM.Svm.CheckerTest.BadNonExWitProg),
+    ("Exists-True witness", `LeanSVM.Svm.CheckerTest.BadExTrueWitProg),
+    ("Witnessed True Pre", `LeanSVM.Svm.CheckerTest.BadWitnessedTruePreProg),
+    ("Witnessed True Extra", `LeanSVM.Svm.CheckerTest.BadWitnessedTrueExtraProg),
+    ("Witnessed False Pre", `LeanSVM.Svm.CheckerTest.BadWitnessedFalsePreProg)
+  ] do
+    assertAuditErr lbl pfx "has trivial/non-existential body"
+  assertAuditErr "structural duplicate conjunct" `LeanSVM.Svm.CheckerTest.BadDupStructProg
+    "duplicate conjunct"
   let wrapFalseErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.BadWrapFalseProg true
   unless hasErr wrapFalseErrs "has vacuous False hypothesis" &&
          hasErr wrapFalseErrs "cannot be wrapped in ∀/→" do
@@ -453,17 +580,41 @@ private def hasErr (errs : List String) (needle : String) : Bool :=
          hasErr badRangeErrs "out-of-range span (1, 99)" &&
          hasErr badRangeErrs "missing code mask" do
     throwError s!"Out-of-range sumAuditedRanges test FAILED: {badRangeErrs}"
-  -- (q) Optional extra allowed modules (accepts safe layout module, rejects Proofs/Verify)
+  -- (q) Optional extra allowed modules (accepts safe layout module, rejects Proofs/Verify/Checker.*)
   unless isAllowedImport p "Impl" `Percolator.Layout [`Percolator.Layout] &&
          isAllowedImport p "Audit" `Percolator.Layout [`Percolator.Layout] &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.VerifiedHandler &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.World &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.TypedStruct &&
+         isAllowedImport p "Audit" `LeanSVM.Verify.ConstructiveChainAuto &&
+         !isAllowedImport p "Audit" `LeanSVM.Verify.SymExec &&
          !isAllowedImport p "Audit" `DemoProg.Proofs.Evil [`DemoProg.Proofs.Evil] &&
          !isAllowedImport p "Audit" `OtherProg.Proofs.Evil [`OtherProg.Proofs.Evil] &&
          !isAllowedImport p "Audit" `LeanSVM.Svm.Checker [`LeanSVM.Svm.Checker] &&
+         !isAllowedImport p "Audit" `LeanSVM.Svm.Checker.Sub [`LeanSVM.Svm.Checker.Sub] &&
          !isAllowedImport p "Audit" `LeanSVM.Verify.Hygiene [`LeanSVM.Verify.Hygiene] do
     throwError "Extra allowed modules unit test FAILED"
-  let badExtraErrs ← collectAuditErrors goodPfx true [`LeanSVM.Verify.Hygiene]
-  unless hasErr badExtraErrs "IMPORT RULE" && hasErr badExtraErrs "extra allowed module" do
-    throwError s!"Forbidden extraAllowed test FAILED: {badExtraErrs}"
+  assertAuditErr "forbidden Verify extraAllowed" goodPfx "extra allowed module"
+    [`LeanSVM.Verify.Hygiene]
+  assertAuditErr "forbidden Checker.Sub extraAllowed" goodPfx "extra allowed module"
+    [`LeanSVM.Svm.Checker.Sub]
+  -- (r) Positive `Witnessed` + `Witnessed.of_promise` + `Reach.preserves_inv` + `Svm.Decl` surface
+  let repWit ← collectAuditReport `LeanSVM.Svm.CheckerTest.GoodWitnessedProg true
+  unless repWit.errors.isEmpty && repWit.deadImpl.isEmpty && repWit.deadProofs.isEmpty &&
+         repWit.svmAudLoc > 0 && repWit.numPromises == 2 && repWit.numWitnesses == 2 do
+    throwError s!"Positive GoodWitnessedProg FAILED: {repWit.errors} / {repWit.summary}"
+  -- (s) Positive `ProgImpl` counting reached `extraAllowed` module (`LeanSVM.Types`)
+  let repProg ← collectAuditReport `LeanSVM.Svm.CheckerTest.GoodProgImplProg true [`LeanSVM.Types]
+  unless repProg.errors.isEmpty && repProg.progImplLoc > 0 &&
+         hasSubstr repProg.summary s!"ProgImpl={repProg.progImplLoc}" do
+    throwError s!"Positive GoodProgImplProg FAILED: {repProg.errors} / {repProg.summary}"
+  -- (t) Dead-decl diagnostics (`deadImpl` catches `Impl.instructionTag`, `deadProofs` catches unused)
+  let repDead ← collectAuditReport `LeanSVM.Svm.CheckerTest.DeadDeclsProg true
+  unless repDead.errors.isEmpty do
+    throwError s!"DeadDeclsProg unexpectedly had errors: {repDead.errors}"
+  unless repDead.deadImpl == #[`LeanSVM.Svm.CheckerTest.DeadDeclsProg.Impl.instructionTag] &&
+         repDead.deadProofs == #[`LeanSVM.Svm.CheckerTest.DeadDeclsProg.Proofs.unusedLemma] do
+    throwError s!"DeadDeclsProg mismatch: impl={repDead.deadImpl} proofs={repDead.deadProofs}"
 
 /-! ### 4. Axiom and Statement-Hygiene Audit of `LeanSVM.Svm.` -/
 

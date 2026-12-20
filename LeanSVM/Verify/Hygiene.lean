@@ -264,6 +264,7 @@ private def isNegBool (e : Expr) : Bool :=
 /-- A positive relation must constrain the witness on every disjunctive path. -/
 private partial def hasBindingConstraint (fv : FVarId) (e : Expr)
     (fuel : Nat) (seen : Std.HashSet Name) : MetaM Bool := do
+  let e := e.headBeta
   match e with
   | .app (.app (.const ``And _) p) q =>
     if ← hasBindingConstraint fv p fuel seen then return true
@@ -328,6 +329,7 @@ private partial def hasBindingConstraint (fv : FVarId) (e : Expr)
 /-- Walk a proposition under binders and collect warnings for suspicious existentials. -/
 private partial def scanExpr (thmName : Name) (e : Expr) (fuel : Nat := 8)
     (seen : Std.HashSet Name := {}) : MetaM (Array String) := do
+  let e := e.headBeta
   match e with
   | .mdata _ body => scanExpr thmName body fuel seen
   | .letE _ _ val body _ => scanExpr thmName (body.instantiate1 val) fuel seen

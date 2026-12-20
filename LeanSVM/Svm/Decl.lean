@@ -1,3 +1,4 @@
+import LeanSVM.Svm.Spec
 import LeanSVM.Verify.Query
 import LeanSVM.Verify.VerifiedHandler
 import LeanSVM.Verify.VerifiedCpiHandler
@@ -40,5 +41,9 @@ export LeanSVM.Verify.VerifiedHandler (AccountSpec VerifiedHandler VerifiedHandl
 
 export LeanSVM.Verify.VerifiedCpiHandler
   (VerifiedCpiHandler2 VerifiedCloseHandler guardContract ofExcept Exact)
+
+/-! ### Semantic Witness & Trace-Invariant Combinators -/
+
+export LeanSVM.Svm (Witnessed Witnessed.of_promise Reach.preserves_inv)
 
 end LeanSVM.Svm.Decl
