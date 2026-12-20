@@ -2,9 +2,8 @@ import LeanSVM.Verify.TypedTrail
 import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.CpiInvokeAuto
 import LeanSVM.Verify.Hygiene
-/-! Declarative DSL primitives for Core Ops 10/11/12/23 (`lean-svm#128` #10/#11/#12):
-`dup_of` roles w/ alias-resilient frames, variable trailing account lists, and untrusted-matcher
-CPI-then-read w/ named `CounterpartySpec` / `MatcherAssumption`. -/
+/-! Declarative DSL primitives (`lean-svm#128` #10/#11/#12): `dup_of` roles w/ alias-resilient frames,
+variable trailing account lists, and untrusted-matcher CPI-then-read w/ named `CounterpartySpec`. -/
 namespace LeanSVM.Verify.DslTrailAndMatcher
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerContract LeanSVM.Verify.MathSpecs
 open LeanSVM.Verify.DslEvent LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.CpiInvokeAuto
@@ -12,8 +11,7 @@ private theorem bind_ok_of_eq {α β : Type} {m : SolanaM α} {k : α → Solana
     (hm : m s = .ok a s) (h : (m >>= k) s = .ok r s') : k a s = .ok r s' := by
   simpa only [Bind.bind, SolanaM.bind, hm] using h
 private theorem bind_eq_step {α β : Type} {m : SolanaM α} {k : α → SolanaM β} {s : SvmState} {a : α} {r : SvmStep β}
-    (hm : m s = .ok a s) (hk : k a s = r) : (m >>= k) s = r := by
-  simp only [Bind.bind, SolanaM.bind, hm, hk]
+    (hm : m s = .ok a s) (hk : k a s = r) : (m >>= k) s = r := by simp only [Bind.bind, SolanaM.bind, hm, hk]
 private theorem require_bind_ok {β : Type} {c : Bool} {err : UInt64} {k : Unit → SolanaM β} {s s' : SvmState} {r : β}
     (h : (SolanaM.require c err >>= k) s = .ok r s') : c = true ∧ k () s = .ok r s' := by
   rcases (bind_ok_iff ..).mp h with ⟨_, _, hR, hK⟩
@@ -95,15 +93,6 @@ theorem resolveRole_ok {k : Nat} (hk : k ≤ specs.length) {roles : Fin k → Du
     simp only [hpk, ↓reduceDIte, hRawP] at h
     obtain ⟨rfl, hC⟩ := hv.resolveDup_ok (Nat.lt_of_lt_of_le i.isLt hk) h
     exact ⟨rfl, hC.elim Or.inl fun ⟨h1, h2, h3⟩ => Or.inr ⟨Nat.lt_of_lt_of_le hpk hk, h1, hNdP, h2, h3⟩⟩
-theorem resolveRole_reject_wrong_dup {k prev : Nat} (hk : k ≤ specs.length) {roles : Fin k → DupRole} {i : Fin k}
-    (hRole : roles i = .dupOf prev) (hpk : prev < k)
-    (hDup : (specs[i.val]'(Nat.lt_of_lt_of_le i.isLt hk)).isDup = true)
-    (hWrong : (specs[i.val]'(Nat.lt_of_lt_of_le i.isLt hk)).dupIdx ≠ UInt8.ofNat prev)
-    (hv : ValidSerializedInput s input specs ixLen) :
-    resolveRole roles (fun j => accPtr input specs j.val) err i s = .err err s := by
-  obtain ⟨hR, hBeq1⟩ := dupSlot_hdr (Nat.lt_of_lt_of_le i.isLt hk) hDup hv
-  simp only [resolveRole, hRole, hpk, ↓reduceDIte, AccountView.resolveDup, rawLoadU8, Bind.bind,
-    SolanaM.bind, SolanaM.require, SolanaM.fail, hR, hBeq1, beq_false_of_ne hWrong, Bool.false_eq_true, ↓reduceIte]
 private theorem walkDupPrefix_valid_ok {α : Type} (hv : ValidSerializedInput s input specs ixLen)
     {k : Nat} (hk : k ≤ specs.length) {roles : Fin k → DupRole} (hwf : DupRole.WellFormed roles) (rem : Nat) :
     ∀ (start : Nat) (hEq : start + rem = k) (acc : Fin k → AccountView)
@@ -311,8 +300,8 @@ structure TrailPred where
   valid : ∀ {s : SvmState} {input : Ptr} {specs : List SerializedAccSpec} {ixLen : UInt64} {j : Nat}
       (hj : j < specs.length), ValidSerializedInput s input specs ixLen →
       run (nthCursorAt input specs j) s = .ok (eval (specs[j]'hj) s.mem (nthCursorAt input specs j)) s
-@[inline] def trailFind (pred : TrailPred) (tc : TrailCursor) : SolanaM (Option AccountView) :=
-  findInTrail tc.start tc.count pred.run
+@[inline] def trailFind (p : TrailPred) (tc : TrailCursor) : SolanaM (Option AccountView) :=
+  findInTrail tc.start tc.count p.run
 section TrailProofs
 variable {s s' : SvmState} {input : Ptr} {specs : List SerializedAccSpec} {ixLen : UInt64}
 private theorem trailAll_valid_aux (hv : ValidSerializedInput s input specs ixLen) (chk : TrailCheck) :
@@ -418,6 +407,67 @@ end TrailProofs
       simp only [isNonDupAcc, rawLoadU8, hS.1, beq_self_eq_true, Bind.bind, SolanaM.bind,
         Pure.pure, SolanaM.pure, ↓reduceIte, Bool.not_false, Bool.true_and, pubkeyEq_eval, hS.2.2.2.2.1]
       rfl
+/-- Scalar-parameterized zero-heap freshness walk for dynamic `curSlot` (e.g. `getClockSlot`). -/
+def trailAllFreshWord (cur rem off curSlot maxAge err : UInt64) : SolanaM Unit :=
+  if h : rem = 0 then pure ()
+  else (AccountView.requireNonDup cur err >>= fun _ => AccountView.dataLen cur >>= fun len =>
+    SolanaM.require (len >= off + 8) err >>= fun _ => loadU64 (AccountView.dataPtr cur) off >>= fun ts =>
+      SolanaM.require (curSlot >= ts) err >>= fun _ => SolanaM.require (curSlot - ts <= maxAge) err) >>= fun _ =>
+    AccountView.nextCursor cur >>= fun nxt => trailAllFreshWord nxt (rem - 1) off curSlot maxAge err
+termination_by rem.toNat
+decreasing_by exact u64_sub_one_lt h
+private theorem trailAllFreshWord_eq_aux (off curSlot maxAge err : UInt64) :
+    ∀ (fuel : Nat) (c : AccountView) (r : UInt64), r.toNat = fuel →
+      trailAllFreshWord c r off curSlot maxAge err =
+        forEachTrail c r (TrailCheck.requireFreshWord off curSlot maxAge err).run
+  | 0, _, r, hr => by
+    obtain rfl : r = 0 := UInt64.toNat_inj.mp hr
+    rw [trailAllFreshWord.eq_def, forEachTrail.eq_def]
+    rfl
+  | k + 1, c, r, hr => by
+    obtain ⟨hNe, _, hSub⟩ := u64_rem_sub_one hr
+    rw [trailAllFreshWord.eq_def, forEachTrail.eq_def]
+    simp only [hNe, ↓reduceDIte]
+    exact congrArg (fun f => (TrailCheck.requireFreshWord off curSlot maxAge err).run c >>= fun _ =>
+      AccountView.nextCursor c >>= f) (funext fun nxt => trailAllFreshWord_eq_aux _ _ _ _ k nxt (r - 1) hSub)
+theorem trailAllFreshWord_eq (cur rem off curSlot maxAge err : UInt64) :
+    trailAllFreshWord cur rem off curSlot maxAge err =
+      trailAll (TrailCheck.requireFreshWord off curSlot maxAge err) ⟨cur, rem⟩ :=
+  trailAllFreshWord_eq_aux off curSlot maxAge err rem.toNat cur rem rfl
+/-- Scalar-parameterized zero-heap key lookup (`0` if not found) for dynamic parsed `targetKeyPtr`. -/
+def trailFindByKeyPtr (cur : AccountView) (rem : UInt64) (targetKeyPtr : Ptr) : SolanaM Ptr :=
+  if h : rem = 0 then pure 0
+  else (isNonDupAcc cur >>= fun nd =>
+    if nd then pubkeyEq (AccountView.keyPtr cur) targetKeyPtr else pure false) >>= fun hit =>
+    if hit then pure cur else AccountView.nextCursor cur >>= fun nxt => trailFindByKeyPtr nxt (rem - 1) targetKeyPtr
+termination_by rem.toNat
+decreasing_by exact u64_sub_one_lt h
+private theorem trailFindByKeyPtr_eq_aux (targetKeyPtr : Ptr) : ∀ (fuel : Nat) (c : AccountView) (r : UInt64),
+    r.toNat = fuel → trailFindByKeyPtr c r targetKeyPtr =
+      (findInTrail c r (TrailPred.keyEq targetKeyPtr).run >>= fun o => pure (o.getD 0))
+  | 0, _, r, hr => by
+    obtain rfl : r = 0 := UInt64.toNat_inj.mp hr
+    rw [trailFindByKeyPtr.eq_def, findInTrail.eq_def]
+    rfl
+  | k + 1, c, r, hr => by
+    obtain ⟨hNe, _, hSub⟩ := u64_rem_sub_one hr
+    rw [trailFindByKeyPtr.eq_def, findInTrail.eq_def]
+    simp only [hNe, ↓reduceDIte, TrailPred.keyEq]
+    funext s
+    generalize (isNonDupAcc c >>= fun nd => if nd then pubkeyEq (AccountView.keyPtr c) targetKeyPtr else pure false) = p
+    simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure]
+    cases p s with
+    | err _ _ => rfl
+    | ok hit s1 => cases hit with
+      | true => rfl
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte, SolanaM.bind]
+        cases AccountView.nextCursor c s1 with
+        | err _ _ => rfl | ok nxt s2 => exact congrFun (trailFindByKeyPtr_eq_aux targetKeyPtr k nxt (r - 1) hSub) s2
+theorem trailFindByKeyPtr_eq (cur : AccountView) (rem : UInt64) (targetKeyPtr : Ptr) :
+    trailFindByKeyPtr cur rem targetKeyPtr =
+      (trailFind (TrailPred.keyEq targetKeyPtr) ⟨cur, rem⟩ >>= fun o => pure (o.getD 0)) :=
+  trailFindByKeyPtr_eq_aux targetKeyPtr rem.toNat cur rem rfl
 /-! ### 3. Untrusted-Matcher CPI-Then-Read w/ Named Counterparty Assumption (#12) -/
 structure CounterpartySpec (Quote : Type) where
   label : String
@@ -453,10 +503,9 @@ theorem checkMatcher_reject_nonExec (matcherProg matcherCtx : AccountView) (pid 
     checkMatcher matcherProg matcherCtx pid err s = .err err s := by
   simp [checkMatcher, AccountView.isExecutable, Bind.bind, SolanaM.bind, rawLoadU8, Pure.pure, SolanaM.pure,
     SolanaM.require, SolanaM.fail, hNonExec]
-@[inline] def matcherMetas (matcherCtx : AccountView) (roAccs : List AccountView) : List MetaEntry :=
-  (matcherCtx, 1, 0) :: roAccs.map (fun a => (a, 0, 0))
-@[inline] def matcherInfos (matcherCtx : AccountView) (roAccs : List AccountView) : List AccountView :=
-  matcherCtx :: roAccs
+@[inline] def matcherMetas (ctx : AccountView) (ro : List AccountView) : List MetaEntry :=
+  (ctx, 1, 0) :: ro.map (fun a => (a, 0, 0))
+@[inline] def matcherInfos (ctx : AccountView) (ro : List AccountView) : List AccountView := ctx :: ro
 @[inline] def invokeMatcher (reserve : UInt64) (matcherProg matcherCtx : AccountView) (roAccs : List AccountView)
     (ix : ByteSlice) : SolanaM Unit :=
   CpiInvokeAuto.invokeSigned reserve matcherProg ix

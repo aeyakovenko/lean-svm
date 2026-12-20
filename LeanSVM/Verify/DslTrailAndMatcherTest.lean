@@ -67,39 +67,55 @@ def demoMatcher : MatcherCpiRead (Fin 6) 2
   event       := fun _ q out => DeclEvent.of 23 q.price q.size out.1 out.2
   err         := Err.invalidAccountData
 
-/-- Declarative Op-23 entrypoint combining `withPrefixWithDup` + `trailAll` + `MatcherCpiRead`. -/
-@[inline] def demoTradeWithMatcherSpec (curSlot : UInt64) (input : Ptr) : SolanaM Unit :=
+/-- Declarative Op-23 entrypoint combining `withPrefixWithDup` + dynamic `getClockSlot`
+    `trailAllFreshWord` + `MatcherCpiRead`. -/
+@[inline] def demoTradeWithMatcherSpec (input : Ptr) : SolanaM Unit :=
   withPrefixWithDup 6 trade6Roles input Err.invalidAccountData
     fun accs trailStart trailCnt ix pid => do
       SolanaM.require (ix.len >= 16) Err.invalidInstructionData
       let maxSize ← loadU64 ix.ptr 0
       let limitPrice ← loadU64 ix.ptr 8
-      trailAll (TrailCheck.requireFreshWord 8 curSlot 5 Err.invalidAccountData)
-        ⟨trailStart, trailCnt⟩
+      let curSlot ← getClockSlot
+      trailAllFreshWord trailStart trailCnt 8 curSlot 5 Err.invalidAccountData
       let cashTaker ← loadU64 (AccountView.dataPtr (accs 2)) 8
       let cashLp ← loadU64 (AccountView.dataPtr (accs 3)) 8
       demoMatcher.run1 ⟨accs, ix, pid⟩ (cashTaker, cashLp, maxSize, limitPrice)
 
 /-- Zero-allocation unrolled entrypoint anchored to `demoTradeWithMatcherSpec` by kernel `rfl`. -/
 def demoTradeWithMatcherEntry (input : Ptr) : SolanaM Unit :=
-  unroll_trail_matcher [demoTradeWithMatcherSpec, trade6Roles, demoMatcher, vec2,
-    TrailCheck.requireFreshWord, trailAll]
-    (demoTradeWithMatcherSpec 100 input)
+  unroll_trail_matcher [demoTradeWithMatcherSpec, trade6Roles, demoMatcher, vec2]
+    (demoTradeWithMatcherSpec input)
 
 theorem demoTradeWithMatcherEntry_eq (input : Ptr) :
-    demoTradeWithMatcherEntry input = demoTradeWithMatcherSpec 100 input := rfl
+    demoTradeWithMatcherEntry input = demoTradeWithMatcherSpec input := rfl
 
--- Live compiler regression gate: combined `dup_of` + trailing walk + untrusted matcher CPI
--- entrypoint MUST compile via `LeanSVM.Compiler.compileEntrypoint` with 0 heap bytes.
+/-- Dynamic parsed-key lookup entrypoint combining `withPrefixWithDup` + `trailFindByKeyPtr`
+    against a key pointer extracted from parsed prefix slot `0`. -/
+@[inline] def demoDynamicTrailFindSpec (input : Ptr) : SolanaM Unit :=
+  withPrefixWithDup 6 trade6Roles input Err.invalidAccountData
+    fun accs trailStart trailCnt _ _ => do
+      let found ← trailFindByKeyPtr trailStart trailCnt (AccountView.keyPtr (accs 0))
+      SolanaM.require (found != 0) Err.invalidAccountData
+
+def demoDynamicTrailFindEntry (input : Ptr) : SolanaM Unit :=
+  unroll_trail_matcher [demoDynamicTrailFindSpec, trade6Roles]
+    (demoDynamicTrailFindSpec input)
+
+theorem demoDynamicTrailFindEntry_eq (input : Ptr) :
+    demoDynamicTrailFindEntry input = demoDynamicTrailFindSpec input := rfl
+
+-- Live compiler regression gates: BOTH dynamic `getClockSlot` freshness walk + `dup_of` +
+-- untrusted matcher CPI AND dynamic parsed-key `trailFindByKeyPtr` MUST compile with 0 heap bytes.
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
-  match LeanSVM.Compiler.compileEntrypoint env ``demoTradeWithMatcherEntry with
-  | .ok res =>
-    if res.heapBytes != 0 then
-      throwError "compileEntrypoint allocated {res.heapBytes} heap bytes"
-    Lean.logInfo m!"[compileEntrypoint PASSED] demoTradeWithMatcherEntry: {res.insnCount} insns, \
-      {res.heapBytes} heap bytes"
-  | .error err => throwError "compileEntrypoint failed on demoTradeWithMatcherEntry: {err}"
+  for nm in [``demoTradeWithMatcherEntry, ``demoDynamicTrailFindEntry] do
+    match LeanSVM.Compiler.compileEntrypoint env nm with
+    | .ok res =>
+      if res.heapBytes != 0 then
+        throwError "compileEntrypoint allocated {res.heapBytes} heap bytes on {nm}"
+      Lean.logInfo m!"[compileEntrypoint PASSED] {nm}: {res.insnCount} insns, \
+        {res.heapBytes} heap bytes"
+    | .error err => throwError "compileEntrypoint failed on {nm}: {err}"
 
 /-! ### 2. Concrete Fixtures & Positive / Negative Non-Vacuity Witnesses -/
 
@@ -131,7 +147,7 @@ private def mkDemoChain (ts2 : UInt64) (matcherExec : Bool) : Chain where
     else if k = kTakerPfl then some (mkAcct kTakerPfl kPid (mkRec24 0x504F525430303031 1000 0))
     else if k = kLpPfl then some (mkAcct kLpPfl kPid (mkRec24 0x504F525430303031 500 0))
     else if k = kMatcher then some (mkAcct kMatcher systemProgId ByteArray.empty matcherExec)
-    else if k = kMatchCtx then some (mkAcct kMatchCtx kMatcher (mkRec16 10 5))
+    else if k = kMatchCtx then some (mkAcct kMatchCtx kMatcher (mkRec16 0 0))
     else if k = kOracle1 then some (mkAcct kOracle1 kPid (mkRec16 0x4F52414330303031 98))
     else if k = kOracle2 then some (mkAcct kOracle2 kPid (mkRec16 0x4F52414330303031 ts2))
     else none
@@ -386,11 +402,13 @@ theorem witness_non_executable_matcher_rejected :
   apply checkMatcher_reject_nonExec
   decide +kernel
 
-/-- Witness 5 (Positive #12 — Untrusted Matcher Isolation + Named `CounterpartySpec`):
-    An adversarial `cpiHandler` tries to corrupt caller-owned `takerPfl` while writing quote
-    `(price=10, size=5)` into `matcherCtx`. `matcherCpi_backward_ok` proves the caller's `takerPfl`
-    is untouched across CPI (`mid` still has `1000`), quote `(10, 5)` passes validation &
-    `demoCounterpartySpec`, and Phase-2 writes `cashTaker' = 950`, `cashLp' = 550`! -/
+/-- Witness 5 (Positive #12 — Distinct Pre-CPI vs Post-CPI Quote Through Full Entrypoint +
+    Untrusted Matcher Isolation + Named `CounterpartySpec`):
+    Pre-CPI `matcherCtx` starts at `(0, 0)` (which would fail `requirePos q.size`). An adversarial
+    `cpiHandler` writes quote `(price=7, size=4)` into `matcherCtx` while attempting to corrupt
+    caller-owned `takerPfl` with `999999`. Running the FULL `demoTradeWithMatcherEntry` proves:
+    pre-CPI quote is `(0, 0)`, CPI preserves `takerPfl = 1000`, post-CPI quote `(7, 4)` satisfies
+    `demoCounterpartySpec`, and Phase-2 settles `cashTaker' = 972`, `cashLp' = 528`! -/
 theorem witness_matcher_cpi_isolation_and_settle :
     let s0 := serializeTx chainFresh sameOwnerMetas [kOwner] demoIx kPid
     let specs := txAccSpecs chainFresh sameOwnerMetas [kOwner]
@@ -400,19 +418,21 @@ theorem witness_matcher_cpi_isolation_and_settle :
        afterAccsPtr ACC_MEM_LO specs + 8 + 16⟩
     let evilHandler : (Ptr → UInt8) → CpiInvocation → UInt64 × (Ptr → UInt8) :=
       fun mem _ =>
-        let m1 := memWriteU64 mem (AccountView.dataPtr (p.slot 5) + 0) 10
-        let m2 := memWriteU64 m1  (AccountView.dataPtr (p.slot 5) + 8) 5
+        let m1 := memWriteU64 mem (AccountView.dataPtr (p.slot 5) + 0) 7
+        let m2 := memWriteU64 m1  (AccountView.dataPtr (p.slot 5) + 8) 4
         let m3 := memWriteU64 m2  (AccountView.dataPtr (p.slot 2) + 8) 999999
         (0, m3)
     let sEvil : SvmState := { s0 with cpiHandler := evilHandler }
+    readQuoteMem sEvil.mem (p.slot 5) 0 8 = ⟨0, 0⟩ ∧
     ∃ post mid,
-      demoMatcher.run p (1000, 500, 10, 20) sEvil = .ok () post ∧
+      demoTradeWithMatcherEntry ACC_MEM_LO sEvil = .ok () post ∧
       invokeMatcher 112 (p.slot 4) (p.slot 5) [] p.ix sEvil = .ok () mid ∧
       mid.readU64 (AccountView.dataPtr (p.slot 2) + 8) = 1000 ∧
+      readQuoteMem mid.mem (p.slot 5) 0 8 = ⟨7, 4⟩ ∧
       MatcherAssumption demoCounterpartySpec
         (fun mem => readQuoteMem mem (p.slot 5) 0 8) sEvil.mem mid.mem ∧
-      post.readU64 (AccountView.dataPtr (p.slot 2) + 8) = 950 ∧
-      post.readU64 (AccountView.dataPtr (p.slot 3) + 8) = 550 := by
+      post.readU64 (AccountView.dataPtr (p.slot 2) + 8) = 972 ∧
+      post.readU64 (AccountView.dataPtr (p.slot 3) + 8) = 528 := by
   let s0 := serializeTx chainFresh sameOwnerMetas [kOwner] demoIx kPid
   let specs := txAccSpecs chainFresh sameOwnerMetas [kOwner]
   let p : Query.Cursor (Fin 6) :=
@@ -421,24 +441,25 @@ theorem witness_matcher_cpi_isolation_and_settle :
      afterAccsPtr ACC_MEM_LO specs + 8 + 16⟩
   let evilHandler : (Ptr → UInt8) → CpiInvocation → UInt64 × (Ptr → UInt8) :=
     fun mem _ =>
-      let m1 := memWriteU64 mem (AccountView.dataPtr (p.slot 5) + 0) 10
-      let m2 := memWriteU64 m1  (AccountView.dataPtr (p.slot 5) + 8) 5
+      let m1 := memWriteU64 mem (AccountView.dataPtr (p.slot 5) + 0) 7
+      let m2 := memWriteU64 m1  (AccountView.dataPtr (p.slot 5) + 8) 4
       let m3 := memWriteU64 m2  (AccountView.dataPtr (p.slot 2) + 8) 999999
       (0, m3)
   let sEvil : SvmState := { s0 with cpiHandler := evilHandler }
+  have hPreQuote : readQuoteMem sEvil.mem (p.slot 5) 0 8 = ⟨0, 0⟩ := by decide +kernel
   have hCheck :
-      (match demoMatcher.run p (1000, 500, 10, 20) sEvil with
+      (match demoTradeWithMatcherEntry ACC_MEM_LO sEvil with
       | .ok () post =>
-        decide (post.readU64 (AccountView.dataPtr (p.slot 2) + 8) = 950 ∧
-          post.readU64 (AccountView.dataPtr (p.slot 3) + 8) = 550)
+        decide (post.readU64 (AccountView.dataPtr (p.slot 2) + 8) = 972 ∧
+          post.readU64 (AccountView.dataPtr (p.slot 3) + 8) = 528)
       | .err _ _ => false) = true := by decide +kernel
-  cases hRun : demoMatcher.run p (1000, 500, 10, 20) sEvil with
+  cases hEntry : demoTradeWithMatcherEntry ACC_MEM_LO sEvil with
   | err _ _ =>
-    rw [hRun] at hCheck
+    rw [hEntry] at hCheck
     cases hCheck
   | ok u post =>
     cases u
-    rw [hRun] at hCheck
+    rw [hEntry] at hCheck
     have ⟨hPost2, hPost3⟩ := of_decide_eq_true hCheck
     have hHdrs : ∀ a ∈ matcherInfos (p.slot 5) ((demoMatcher.roSlots).map p.slot),
         ACC_MEM_LO.toNat ≤ a.toNat ∧ a.toNat + 88 ≤ 2 ^ 64 := by
@@ -449,21 +470,70 @@ theorem witness_matcher_cpi_isolation_and_settle :
     have hRoom : StackRoom sEvil demoMatcher.reserve.toNat := by
       unfold StackRoom
       exact ⟨by decide +kernel, by decide +kernel⟩
-    obtain ⟨_, _, _, mid, _, hInv, hFrame, _, _⟩ :=
-      matcherCpi_backward_ok demoMatcher p (1000, 500, 10, 20)
-        ⟨by decide, by decide, hRoom, hHdrs, by simp [demoMatcher]⟩ hRun
     have hMidCheck :
         (match invokeMatcher 112 (p.slot 4) (p.slot 5) [] p.ix sEvil with
         | .ok () m =>
           decide (m.readU64 (AccountView.dataPtr (p.slot 2) + 8) = 1000 ∧
+            readQuoteMem m.mem (p.slot 5) 0 8 = ⟨7, 4⟩ ∧
             0 < (readQuoteMem m.mem (p.slot 5) 0 8).size ∧
             0 < (readQuoteMem m.mem (p.slot 5) 0 8).price)
         | .err _ _ => false) = true := by decide +kernel
-    have hInv' : invokeMatcher 112 (p.slot 4) (p.slot 5) [] p.ix sEvil = .ok () mid := hInv
-    rw [hInv'] at hMidCheck
-    obtain ⟨hMid2, hPosSz, hPosPr⟩ := of_decide_eq_true hMidCheck
-    have _ := hFrame
-    exact ⟨post, mid, hRun, hInv', hMid2, ⟨hPosSz, hPosPr⟩, hPost2, hPost3⟩
+    cases hInv : invokeMatcher 112 (p.slot 4) (p.slot 5) [] p.ix sEvil with
+    | err _ _ =>
+      rw [hInv] at hMidCheck
+      cases hMidCheck
+    | ok u' mid =>
+      cases u'
+      rw [hInv] at hMidCheck
+      obtain ⟨hMid2, hMidQ, hPosSz, hPosPr⟩ := of_decide_eq_true hMidCheck
+      have _ := matcherCpi_frame ⟨by decide, by decide, hRoom, hHdrs, by simp [demoMatcher]⟩ hInv
+      exact ⟨hPreQuote, post, mid, hEntry, hInv, hMid2, hMidQ, ⟨hPosSz, hPosPr⟩, hPost2, hPost3⟩
+
+/-- Witness 6 (Negative #12 — Out-of-Limit Matcher Quote Rejected Through Full Entrypoint):
+    An adversarial matcher writes quote `(price=21, size=4)` exceeding `limitPrice = 20` (and
+    tries to corrupt `takerPfl`). The full `demoTradeWithMatcherEntry` rejects with
+    `Err.invalidInstructionData` and leaves BOTH `takerPfl` (`1000`) and `lpPfl` (`500`) untouched. -/
+theorem witness_invalid_quote_rejected_no_writes :
+    let s0 := serializeTx chainFresh sameOwnerMetas [kOwner] demoIx kPid
+    let specs := txAccSpecs chainFresh sameOwnerMetas [kOwner]
+    let p2 := AccountView.dataPtr (accPtr ACC_MEM_LO specs 2) + 8
+    let p3 := AccountView.dataPtr (accPtr ACC_MEM_LO specs 3) + 8
+    let p5 := AccountView.dataPtr (accPtr ACC_MEM_LO specs 5)
+    let badHandler : (Ptr → UInt8) → CpiInvocation → UInt64 × (Ptr → UInt8) :=
+      fun mem _ =>
+        let m1 := memWriteU64 mem (p5 + 0) 21
+        let m2 := memWriteU64 m1  (p5 + 8) 4
+        let m3 := memWriteU64 m2  p2 999999
+        (0, m3)
+    let sBad : SvmState := { s0 with cpiHandler := badHandler }
+    ∃ sErr,
+      demoTradeWithMatcherEntry ACC_MEM_LO sBad = .err Err.invalidInstructionData sErr ∧
+      sErr.readU64 p2 = 1000 ∧ sErr.readU64 p3 = 500 := by
+  let s0 := serializeTx chainFresh sameOwnerMetas [kOwner] demoIx kPid
+  let specs := txAccSpecs chainFresh sameOwnerMetas [kOwner]
+  let p2 := AccountView.dataPtr (accPtr ACC_MEM_LO specs 2) + 8
+  let p3 := AccountView.dataPtr (accPtr ACC_MEM_LO specs 3) + 8
+  let p5 := AccountView.dataPtr (accPtr ACC_MEM_LO specs 5)
+  let badHandler : (Ptr → UInt8) → CpiInvocation → UInt64 × (Ptr → UInt8) :=
+    fun mem _ =>
+      let m1 := memWriteU64 mem (p5 + 0) 21
+      let m2 := memWriteU64 m1  (p5 + 8) 4
+      let m3 := memWriteU64 m2  p2 999999
+      (0, m3)
+  let sBad : SvmState := { s0 with cpiHandler := badHandler }
+  have hCheck :
+      (match demoTradeWithMatcherEntry ACC_MEM_LO sBad with
+      | .err code sErr =>
+        decide (code = Err.invalidInstructionData ∧ sErr.readU64 p2 = 1000 ∧ sErr.readU64 p3 = 500)
+      | .ok _ _ => false) = true := by decide +kernel
+  cases hEntry : demoTradeWithMatcherEntry ACC_MEM_LO sBad with
+  | ok _ _ =>
+    rw [hEntry] at hCheck
+    cases hCheck
+  | err code sErr =>
+    rw [hEntry] at hCheck
+    obtain ⟨rfl, hP2, hP3⟩ := of_decide_eq_true hCheck
+    exact ⟨sErr, hEntry, hP2, hP3⟩
 
 /-! ### 3. Hygiene & Axiom Audit (Both Modules) -/
 
