@@ -1,0 +1,353 @@
+import Lean
+import LeanSVM.Verify.VerifiedHandler
+import LeanSVM.Verify.VerifiedCpiHandler
+import LeanSVM.Verify.DslEvent
+import LeanSVM.Verify.DslMultiWrite
+import LeanSVM.Verify.DslBranch
+
+/-!
+Compilable generic entry point (`parsePrefixFlat`, `withPrefixFlat`, `dsl_entry`, `unroll_entry`,
+`unroll_entry_flat`) eliminating per-port `unpackN`, `slotN`, and manual unfold lists:
+- `withPrefixFlat n input dupErr kont` / `parsePrefixFlat n input dupErr` provide a generic
+  zero-allocation flat CPS prefix parser for arbitrary `n : Nat` with 1-line equivalence
+  `parsePrefixFlat_eq_parsePrefixStrict` and `withPrefixFlat_eq_parsePrefixStrict`.
+- `dsl_entry h clock dupErr input` / `unroll_entry (h.entry clock dupErr input)` automatically
+  discovers `h` and all transitive declarative DSL helpers (`AccountSpec`, `Query`, `Scalar`,
+  `Writes`, `SplTransferCall`, `List` spec/distinct tables), unfolds `parsePrefixStrict` +
+  `h.run` (including real `getClockSlot`), eliminates all `Fin.cases` slot closures via
+  kernel-definitional beta reduction, and anchors the resulting zero-allocation `SolanaM Unit`
+  directly to `h.entry clock dupErr input` via `DslEvent.verifiedBody`.
+- `unroll_entry_flat` performs pure kernel-`rfl` (`Eq.refl`) unrolling over `withPrefixFlat`,
+  so `compiled = withPrefixFlat n input dupErr (h.run clock)` holds by `rfl`.
+-/
+namespace LeanSVM.Verify.DslGenericEntry
+
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
+open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
+open LeanSVM.Verify.DslArith LeanSVM.Verify.DslEvent
+open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBranch
+
+/-! ### 1. `SolanaM` Monad Normalization Lemmas -/
+
+theorem solanaM_pure_bind {α β : Type} (a : α) (f : α → SolanaM β) :
+    (Pure.pure a >>= f) = f a := rfl
+
+theorem solanaM_bind_pure {α : Type} (m : SolanaM α) :
+    (m >>= Pure.pure) = m := by
+  funext s
+  change (match m s with | .ok a s' => .ok a s' | .err c s' => .err c s') = m s
+  cases m s with
+  | ok a s' => rfl
+  | err c s' => rfl
+
+theorem solanaM_bind_assoc {α β γ : Type} (m : SolanaM α) (f : α → SolanaM β) (g : β → SolanaM γ) :
+    ((m >>= f) >>= g) = (m >>= fun a => f a >>= g) := by
+  funext s
+  change (match (match m s with | .ok a s' => f a s' | .err c s' => .err c s') with
+    | .ok b s'' => g b s'' | .err c s'' => .err c s'') =
+    match m s with
+    | .ok a s' => match f a s' with | .ok b s'' => g b s'' | .err c s'' => .err c s''
+    | .err c s' => .err c s'
+  cases m s with
+  | ok a s' => rfl
+  | err c s' => rfl
+
+theorem solanaM_seqRight_eq {α β : Type} (m : SolanaM α) (k : SolanaM β) :
+    (m *> k) = (m >>= fun _ => k) := rfl
+
+/-! ### 2. Generic Zero-Allocation Flat Prefix Parser (`withPrefixFlat` / `parsePrefixFlat`) -/
+
+theorem fin_cases_zero {motive : Fin (n + 1) → Sort u}
+    (zero : motive 0) (succ : (i : Fin n) → motive i.succ) :
+    Fin.cases (motive := motive) zero succ 0 = zero := rfl
+
+theorem fin_cases_succ {motive : Fin (n + 1) → Sort u}
+    (zero : motive 0) (succ : (i : Fin n) → motive i.succ) (i : Fin n) :
+    Fin.cases (motive := motive) zero succ i.succ = succ i := rfl
+
+theorem fin_cases_mk_zero {n : Nat} {motive : Fin (n + 1) → Sort u}
+    (zero : motive 0) (succ : (i : Fin n) → motive i.succ) (h : 0 < n + 1) :
+    Fin.cases (motive := motive) zero succ ⟨0, h⟩ = zero := rfl
+
+theorem fin_cases_mk_succ {n k : Nat} {motive : Fin (n + 1) → Sort u}
+    (zero : motive 0) (succ : (i : Fin n) → motive i.succ) (h : k + 1 < n + 1) :
+    Fin.cases (motive := motive) zero succ ⟨k + 1, h⟩ =
+      succ ⟨k, Nat.lt_of_succ_lt_succ h⟩ := rfl
+
+/-- Generic straight-line CPS slot parser for arbitrary `k : Nat`, eliminating intermediate
+    `(Fin k → AccountView) × Ptr` bind allocations. -/
+@[inline] def parseSlotsFlat : (k : Nat) → Ptr → UInt64 →
+    ((Fin k → AccountView) → Ptr → SolanaM α) → SolanaM α
+  | 0, cur, _, kont => kont Fin.elim0 cur
+  | k + 1, cur, dupErr, kont => do
+    AccountView.requireNonDup cur dupErr
+    let next ← AccountView.nextCursor cur
+    parseSlotsFlat k next dupErr fun rest after =>
+      kont (Fin.cases cur rest) after
+
+/-- Flat CPS prefix parser: parses `n` non-duplicate accounts, skips trailing accounts, reads the
+    instruction slice and program-id pointer, and invokes `kont cur` directly. -/
+@[inline] def withPrefixFlat (n : Nat) (input : Ptr) (dupErr : UInt64 := Err.invalidAccountData)
+    (kont : Query.Cursor (Fin n) → SolanaM α) : SolanaM α := do
+  let num ← Input.numAccounts input
+  SolanaM.require (num >= UInt64.ofNat n) Err.notEnoughAccountKeys
+  parseSlotsFlat n (Input.firstAccount input) dupErr fun slots cur => do
+    let after ← Input.skipAccounts cur (num - UInt64.ofNat n)
+    let ixLen ← rawLoadU64 after
+    let ixPtr := after + 8
+    kont ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+
+/-- Direct cursor-returning flat prefix parser (`withPrefixFlat n input dupErr pure`). -/
+@[inline] def parsePrefixFlat (n : Nat) (input : Ptr)
+    (dupErr : UInt64 := Err.invalidAccountData) : SolanaM (Query.Cursor (Fin n)) :=
+  withPrefixFlat n input dupErr Pure.pure
+
+theorem parseSlotsFlat_eq_parseSlotsStrict {α : Type} :
+    ∀ (k : Nat) (cur : Ptr) (dupErr : UInt64) (kont : (Fin k → AccountView) → Ptr → SolanaM α),
+      parseSlotsFlat k cur dupErr kont =
+        (parseSlotsStrict k cur dupErr >>= fun p => kont p.1 p.2)
+  | 0, _, _, _ => rfl
+  | k + 1, cur, dupErr, kont => by
+    simp only [parseSlotsFlat, parseSlotsStrict, solanaM_bind_assoc, solanaM_pure_bind,
+      parseSlotsFlat_eq_parseSlotsStrict k]
+
+theorem withPrefixFlat_eq_parsePrefixStrict {α : Type} (n : Nat) (input : Ptr) (dupErr : UInt64)
+    (kont : Query.Cursor (Fin n) → SolanaM α) :
+    withPrefixFlat n input dupErr kont = (parsePrefixStrict n input dupErr >>= kont) := by
+  simp only [withPrefixFlat, parsePrefixStrict, solanaM_bind_assoc, solanaM_pure_bind,
+    parseSlotsFlat_eq_parseSlotsStrict]
+
+theorem parsePrefixFlat_eq_parsePrefixStrict (n : Nat) (input : Ptr)
+    (dupErr : UInt64 := Err.invalidAccountData) :
+    parsePrefixFlat n input dupErr = parsePrefixStrict n input dupErr := by
+  rw [parsePrefixFlat, withPrefixFlat_eq_parsePrefixStrict, solanaM_bind_pure]
+
+/-! ### 3. Automatic Zero-Boilerplate `dsl_entry` / `unroll_entry` Elaborator -/
+
+section GenericEntryElab
+open Lean Meta Elab Term
+
+private def dslCarrierTypes : NameSet :=
+  [ ``VerifiedHandler, ``VerifiedHandler2, ``VerifiedHandlerEv,
+    ``VerifiedHandlerN, ``BranchHandlerN,
+    ``VerifiedCpiHandler2, ``VerifiedCloseHandler,
+    ``Query.Update, ``Query.Update2, ``UpdateEv, ``UpdateN, ``BranchUpdateN,
+    ``Query.CpiUpdate2, ``Query.Close,
+    ``AccountSpec, ``Query, ``Query.Scalar, ``Query.Event,
+    ``DslEvent.DeclEvent, ``LeanSVM.Writes,
+    ``SplTransferCall, ``SplAuthKind,
+    ``List
+  ].foldl (fun s n => s.insert n) {}
+
+private def entryBaseDecls : Array Name := #[
+  -- Entry wrappers & prefix parsers
+  ``VerifiedHandler.entry, ``VerifiedHandler.run, ``VerifiedHandler.toUpdate,
+  ``VerifiedHandler2.entry, ``VerifiedHandler2.run, ``VerifiedHandler2.toUpdate2,
+  ``VerifiedHandlerEv.entry, ``VerifiedHandlerEv.run, ``VerifiedHandlerEv.toUpdateEv,
+  ``VerifiedHandlerN.entry, ``VerifiedHandlerN.run, ``VerifiedHandlerN.toUpdateN,
+  ``VerifiedHandlerN.mk3, ``VerifiedHandlerN.mk4,
+  ``BranchHandlerN.entry, ``BranchHandlerN.run, ``BranchHandlerN.toUpdate,
+  ``BranchHandlerN.mk1, ``BranchHandlerN.mk2, ``BranchHandlerN.mk3, ``BranchHandlerN.mk4,
+  ``VerifiedCpiHandler2.entry, ``VerifiedCpiHandler2.run, ``VerifiedCpiHandler2.toCpiUpdate2,
+  ``VerifiedCloseHandler.entry, ``VerifiedCloseHandler.entryNoClock,
+  ``VerifiedCloseHandler.run, ``VerifiedCloseHandler.toClose,
+  ``parsePrefixStrict, ``parseSlotsStrict,
+  ``withPrefixFlat, ``parseSlotsFlat, ``parsePrefixFlat,
+  -- Update engines
+  ``Query.Update.run, ``Query.Update2.run, ``UpdateEv.run,
+  ``UpdateN.run, ``BranchUpdateN.run,
+  ``Query.CpiUpdate2.run, ``Query.Close.run, ``Query.Close.tail, ``Query.Close.runNoClock,
+  ``DslMultiWrite.emitTargets, ``DslMultiWrite.vec3, ``DslMultiWrite.vec4,
+  ``DslBranch.vec1, ``DslBranch.vec2,
+  ``DslBranch.condWrites, ``DslBranch.whenWrites, ``DslBranch.appendWrites,
+  ``DslBranch.condEvent, ``DslBranch.condScalar,
+  -- Guards, clock, CPI
+  ``VerifiedHandler.guardedRead, ``VerifiedHandler.checkSpecs,
+  ``VerifiedHandler.checkDistinct, ``VerifiedHandler.AccountSpec.check,
+  ``VerifiedHandler.noClock,
+  ``VerifiedCpiHandler.splAfter, ``SplTransferCall.after, ``SplTransferCall.run,
+  ``SplTransferCall.authAcct, ``SplAuthKind.acct,
+  -- Query, Scalar, Arith, Events, Writes
+  ``Query.pure, ``Query.bind, ``Query.check, ``Query.branch, ``Query.same, ``Query.Key.ptr,
+  ``Query.size, ``Query.writable, ``Query.signer, ``Query.tag, ``Query.word, ``Query.byte,
+  ``Query.arg, ``Query.ixLen, ``Query.argAt, ``Query.add, ``Query.satAdd, ``Query.sub,
+  ``Query.min, ``Query.mulDiv,
+  ``Query.Scalar.query, ``Query.Scalar.pure, ``Query.Scalar.bind, ``Query.Scalar.require,
+  ``Query.Scalar.ite, ``Query.Scalar.when, ``Query.Scalar.add, ``Query.Scalar.satAdd,
+  ``Query.Scalar.sub, ``Query.Scalar.min, ``Query.Scalar.mulDiv,
+  ``DslArith.checkedAdd, ``DslArith.checkedSub, ``DslArith.checkedMul, ``DslArith.checkedDiv,
+  ``DslArith.mulDivFloor, ``DslArith.mulDivCeil, ``DslArith.bpsFloor, ``DslArith.bpsCeil,
+  ``DslArith.satSub, ``DslArith.requireLe, ``DslArith.requireLt, ``DslArith.requireEq,
+  ``DslArith.requireNe, ``DslArith.requirePos,
+  ``DeclEvent.emit, ``DeclEvent.silent, ``DeclEvent.of, ``Query.Event.emit,
+  ``LeanSVM.Writes.emit, ``LeanSVM.Writes.put, ``LeanSVM.Writes.nil,
+  ``Fin.succ, ``Fin.elim0
+]
+
+private theorem dsl_ite_true {α : Type} (a b : α) : (if True then a else b) = a := rfl
+private theorem dsl_ite_false {α : Type} (a b : α) : (if False then a else b) = b := rfl
+private theorem dsl_bool_ite_true {α : Type} (a b : α) : (if (true = true) then a else b) = a := rfl
+private theorem dsl_bool_ite_false {α : Type} (a b : α) : (if (false = true) then a else b) = b := rfl
+
+private def entryRflLemmas : Array Name := #[
+  ``Query.run_bind, ``Query.run_pure, ``DslEvent.query_run_seqRight,
+  ``Query.Scalar.run_bind, ``Query.Scalar.run_pure, ``DslEvent.scalar_run_seqRight,
+  ``solanaM_pure_bind, ``solanaM_seqRight_eq,
+  ``fin_cases_zero, ``fin_cases_succ, ``fin_cases_mk_zero, ``fin_cases_mk_succ,
+  ``dsl_ite_true, ``dsl_ite_false, ``dsl_bool_ite_true, ``dsl_bool_ite_false,
+  ``DslMultiWrite.vec3_0, ``DslMultiWrite.vec3_1, ``DslMultiWrite.vec3_2,
+  ``DslMultiWrite.vec4_0, ``DslMultiWrite.vec4_1, ``DslMultiWrite.vec4_2, ``DslMultiWrite.vec4_3,
+  ``DslBranch.vec1_0, ``DslBranch.vec2_0, ``DslBranch.vec2_1
+]
+
+private def entryAssocLemmas : Array Name := #[
+  ``solanaM_bind_assoc, ``solanaM_bind_pure
+]
+
+/-- Return `true` when `ty` (stripped of leading `∀` binders and unfolded via abbrevs) has head
+    in `dslCarrierTypes`. -/
+private def isDslCarrierType (ty : Expr) : MetaM Bool :=
+  forallTelescopeReducing ty fun _ body => do
+    let head := body.getAppFn
+    match head with
+    | .const n _ =>
+      if dslCarrierTypes.contains n then return true
+      let body' ← whnfR body
+      match body'.getAppFn with
+      | .const n' _ => return dslCarrierTypes.contains n'
+      | _ => return false
+    | _ => return false
+
+/-- Automatically collect all non-recursive user DSL helper definitions (`VerifiedHandler*`,
+    `AccountSpec`, `Query`, `Scalar`, `Writes`, `SplTransferCall`, `List` spec tables, etc.)
+    transitively referenced from `root`. -/
+private partial def collectDslDecls (root : Expr) : MetaM (Array Name) := do
+  let env ← getEnv
+  let baseSet : NameSet := entryBaseDecls.foldl (fun s n => s.insert n) {}
+  let rec go (fuel : Nat) (e : Expr) (seen : NameSet) (acc : Array Name) :
+      MetaM (NameSet × Array Name) := do
+    if fuel == 0 then return (seen, acc)
+    let consts := e.getUsedConstants
+    let mut seen := seen
+    let mut acc := acc
+    for nm in consts do
+      if seen.contains nm || baseSet.contains nm then
+        continue
+      seen := seen.insert nm
+      if let some (.defnInfo info) := env.find? nm then
+        if info.all.length == 1 && !info.value.getUsedConstants.contains nm then
+          if ← isDslCarrierType info.type then
+            acc := acc.push nm
+            let (seen', acc') ← go (fuel - 1) info.value seen acc
+            seen := seen'
+            acc := acc'
+    return (seen, acc)
+  let (_, acc) ← go 16 root {} #[]
+  return acc
+
+private partial def exprNat? (e : Expr) : MetaM (Option Nat) := do
+  if let some n := e.rawNatLit? then return some n
+  if let some n := e.nat? then return some n
+  let e ← whnf e
+  if let some n := e.rawNatLit? then return some n
+  if let some n := e.nat? then return some n
+  match e with
+  | .const ``Nat.zero _ => return some 0
+  | .app (.const ``Nat.succ _) p => return (← exprNat? p).map (· + 1)
+  | _ => return none
+
+private def finIdxNat? (nPred : Expr) (idx : Expr) : MetaM (Option Nat) := do
+  let some np ← exprNat? nPred | return none
+  let bound := np + 1
+  if idx.isAppOfArity ``OfNat.ofNat 3 then
+    if let some raw ← exprNat? (idx.getArg! 1) then
+      return some (raw % bound)
+  if idx.isAppOfArity ``Fin.mk 3 then
+    if let some raw ← exprNat? (idx.getArg! 1) then
+      return some raw
+  let idx' ← whnf idx
+  if idx'.isAppOfArity ``Fin.mk 3 then
+    if let some raw ← exprNat? (idx'.getArg! 1) then
+      return some raw
+  return none
+
+/-- Kernel-definitional (`rfl`) reduction of `Fin.cases zero succ k` on any concrete `Fin` index
+    for arbitrary `n : Nat`, eliminating all slot-table closures before LCNF lowering. -/
+private partial def betaReduceFinCases (e : Expr) : MetaM Expr :=
+  Meta.transform e (post := fun sub => do
+    if sub.isAppOfArity ``Fin.cases 5 then
+      let args := sub.getAppArgs
+      if let some k ← finIdxNat? args[0]! args[4]! then
+        if k == 0 then
+          return .done args[2]!
+        else
+          let prf ← mkDecideProof (← mkLt (mkNatLit (k - 1)) (args[0]!))
+          let pred ← mkAppOptM ``Fin.mk #[args[0]!, mkNatLit (k - 1), prf]
+          let reduced ← betaReduceFinCases (args[3]!.beta #[pred])
+          return .done reduced
+    return .done sub)
+
+/-- Core elaborator: flattens `h.entry clock dupErr input` (or `withPrefixFlat ...`) into
+    straight-line zero-allocation `SolanaM Unit` anchored to the original spec via `verifiedBody`. -/
+private def unrollEntryCore (useAssoc : Bool) (extra : Array Name) (e : Expr) : TermElabM Expr := do
+  let autoDecls ← collectDslDecls e
+  let mut thms : SimpTheorems := {}
+  for n in entryBaseDecls ++ autoDecls ++ extra do
+    thms ← thms.addDeclToUnfold n
+  for n in entryRflLemmas do
+    thms ← thms.addConst n
+  if useAssoc then
+    for n in entryAssocLemmas do
+      thms ← thms.addConst n
+  let simprocs ← Simp.getSimprocs
+  let ctx ← Simp.mkContext
+    (config := { zeta := true, beta := true, iota := true, proj := true, decide := true })
+    (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+  let ty ← inferType e
+  if useAssoc then
+    let (res, _) ← simp e ctx (simprocs := #[simprocs])
+    let e' ← betaReduceFinCases res.expr
+    let proof ← match res.proof? with
+      | some p => mkEqSymm p
+      | none => mkAppOptM ``Eq.refl #[ty, e]
+    mkAppOptM ``verifiedBody #[ty, e', e, proof]
+  else
+    let (e', _) ← dsimp e ctx (simprocs := #[simprocs])
+    let e' ← betaReduceFinCases e'
+    let proof ← mkAppOptM ``Eq.refl #[ty, e]
+    mkAppOptM ``verifiedBody #[ty, e', e, proof]
+
+/-- Pure kernel-`rfl` (`Eq.refl`) entry unroller for `withPrefixFlat`-based entrypoints. -/
+elab "unroll_entry_flat " "[" ds:ident,* "]" t:term : term => do
+  let mut extra : Array Name := #[]
+  for id in ds.getElems do
+    extra := extra.push (← realizeGlobalConstNoOverloadWithInfo id)
+  let e ← elabTerm t none
+  unrollEntryCore false extra e
+
+elab "unroll_entry_flat " t:term : term => do
+  let e ← elabTerm t none
+  unrollEntryCore false #[] e
+
+/-- Zero-boilerplate generic entry unroller: flattens `h.entry clock dupErr input` directly
+    into straight-line zero-allocation `SolanaM Unit` anchored to `h.entry clock dupErr input`
+    via `verifiedBody`. Supports optional `[extra1, ...]` for non-DSL helper constants. -/
+elab "unroll_entry " "[" ds:ident,* "]" t:term : term => do
+  let mut extra : Array Name := #[]
+  for id in ds.getElems do
+    extra := extra.push (← realizeGlobalConstNoOverloadWithInfo id)
+  let e ← elabTerm t none
+  unrollEntryCore true extra e
+
+elab "unroll_entry " t:term : term => do
+  let e ← elabTerm t none
+  unrollEntryCore true #[] e
+
+/-- Shorthand `dsl_entry h clock dupErr input` expanding directly to
+    `unroll_entry (h.entry clock dupErr input)`. -/
+macro "dsl_entry " h:term:max clock:term:max dupErr:term:max input:term:max : term =>
+  `(unroll_entry (($h).entry $clock $dupErr $input))
+
+end GenericEntryElab
+
+end LeanSVM.Verify.DslGenericEntry
