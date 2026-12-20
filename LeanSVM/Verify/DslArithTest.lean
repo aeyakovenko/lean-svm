@@ -136,7 +136,29 @@ theorem bps_floor_le_ceil {a bps qf qc : UInt64}
     qf ≤ qc :=
   (mulDivFloor_le_mulDivCeil hf hc).1
 
-/-! ### 3. Automated Hygiene & Axiom Audit -/
+/-! ### 3. Inline 4-Word `Pubkey` Equality (`pubkeyEq4`) Tests -/
+
+def pkA : Pubkey := ⟨0x1111, 0x2222, 0x3333, 0x4444⟩
+def pkB : Pubkey := ⟨0x1111, 0x2222, 0x3333, 0x5555⟩
+
+#guard pubkeyEq4 pkA pkA == true
+#guard pubkeyEq4 pkA pkB == false
+#guard isOk (requirePubkeyEq4 pkA pkA ERR_CAP).eval ()
+#guard isErr (requirePubkeyEq4 pkA pkB ERR_CAP).eval ERR_CAP
+
+theorem pubkeyEq4_matches_beq_and_eq (a b : Pubkey) :
+    pubkeyEq4 a b = (a == b) ∧ (pubkeyEq4 a b = true ↔ a = b) :=
+  ⟨pubkeyEq4_eq_beq a b, pubkeyEq4_eq_true_iff a b⟩
+
+theorem requirePubkeyEq4_runtime_witness (s : SvmState) :
+    (requirePubkeyEq4 pkA pkA ERR_CAP).run s = .ok () s ∧
+    (requirePubkeyEq4 pkA pkB ERR_CAP).run s = .err ERR_CAP s := by
+  constructor
+  · rw [Scalar.run_ok_iff, requirePubkeyEq4_eval_ok_iff]
+  · rw [Scalar.run_err_iff, requirePubkeyEq4_eval_err_iff]
+    exact ⟨by decide, rfl⟩
+
+/-! ### 4. Automated Hygiene & Axiom Audit -/
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslArith."
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslArithTest."

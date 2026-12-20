@@ -436,4 +436,48 @@ theorem requirePos_eval_err_iff (a err e : UInt64) :
     (requirePos a err).eval = .error e ↔ a = 0 ∧ e = err := by
   rw [requirePos, Scalar.eval_err_require, bne_eq_false_iff_eq]
 
+/-! ### 5. Inline 4-Word `Pubkey` Equality (`pubkeyEq4`) -/
+
+/-- Fast 4-word `UInt64` equality for `Pubkey` (lowers to 4 inline 64-bit compares with zero helper calls). -/
+@[inline] def pubkeyEq4 (a b : Pubkey) : Bool :=
+  a.w0 == b.w0 && a.w1 == b.w1 && a.w2 == b.w2 && a.w3 == b.w3
+
+theorem pubkeyEq4_eq_beq (a b : Pubkey) :
+    pubkeyEq4 a b = (a == b) := by
+  cases a with
+  | mk a0 a1 a2 a3 =>
+    cases b with
+    | mk b0 b1 b2 b3 =>
+      simp [pubkeyEq4, BEq.beq, instBEqPubkey.beq, Bool.and_assoc]
+
+/-- Lowering lemma rewriting `Pubkey` `BEq` (`==`) to inline 4-word `pubkeyEq4`. -/
+@[simp] theorem pubkey_beq_eq_pubkeyEq4 (a b : Pubkey) :
+    (a == b) = pubkeyEq4 a b :=
+  (pubkeyEq4_eq_beq a b).symm
+
+/-- Lowering lemma rewriting `Pubkey` `bne` (`!=`) to `!pubkeyEq4`. -/
+@[simp] theorem pubkey_bne_eq_not_pubkeyEq4 (a b : Pubkey) :
+    (a != b) = !pubkeyEq4 a b := by
+  rw [bne, pubkey_beq_eq_pubkeyEq4]
+
+theorem pubkeyEq4_eq_true_iff (a b : Pubkey) :
+    pubkeyEq4 a b = true ↔ a = b := by
+  cases a with
+  | mk a0 a1 a2 a3 =>
+    cases b with
+    | mk b0 b1 b2 b3 =>
+      simp [pubkeyEq4, and_assoc]
+
+/-- Declarative `Scalar` guard requiring two `Pubkey` values to match via inline 4-word comparison. -/
+@[inline] def requirePubkeyEq4 (a b : Pubkey) (err : UInt64 := Err.invalidAccountData) : Scalar Unit :=
+  Scalar.require (pubkeyEq4 a b) err
+
+theorem requirePubkeyEq4_eval_ok_iff (a b : Pubkey) (err : UInt64) (u : Unit) :
+    (requirePubkeyEq4 a b err).eval = .ok u ↔ a = b := by
+  rw [requirePubkeyEq4, Scalar.eval_ok_require, pubkeyEq4_eq_true_iff]
+
+theorem requirePubkeyEq4_eval_err_iff (a b : Pubkey) (err e : UInt64) :
+    (requirePubkeyEq4 a b err).eval = .error e ↔ a ≠ b ∧ e = err := by
+  rw [requirePubkeyEq4, Scalar.eval_err_require, Bool.eq_false_iff, Ne, pubkeyEq4_eq_true_iff]
+
 end LeanSVM.Verify.DslArith

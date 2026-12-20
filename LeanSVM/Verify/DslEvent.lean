@@ -430,13 +430,16 @@ theorem query_run_seqRight {ι α β : Type} {l : Nat} (q : Query ι l α) (r : 
 theorem scalar_run_seqRight {α β : Type} (v : Scalar α) (w : Scalar β) :
     (v *> w).run = (v.run >>= fun _ => w.run) := rfl
 
-private theorem dsl_bool_ite_true {α : Type} (a b : α) : (if (true = true) then a else b) = a := rfl
-private theorem dsl_bool_ite_false {α : Type} (a b : α) : (if (false = true) then a else b) = b := rfl
+theorem dsl_ite_true {α : Type} (a b : α) : (if True then a else b) = a := rfl
+theorem dsl_ite_false {α : Type} (a b : α) : (if False then a else b) = b := rfl
+theorem dsl_bool_ite_true {α : Type} (a b : α) : (if (true = true) then a else b) = a := rfl
+theorem dsl_bool_ite_false {α : Type} (a b : α) : (if (false = true) then a else b) = b := rfl
 
 section UnrollElab
 open Lean Meta Elab Term
 
-private def unrollBaseDecls : Array Name := #[
+/-- Shared base unfold table for declarative handler unrolling (`unroll_handler`, `dsl_entry`, etc.). -/
+def unrollBaseDecls : Array Name := #[
   ``VerifiedHandler.run, ``VerifiedHandler.toUpdate,
   ``VerifiedHandlerEv.run, ``VerifiedHandlerEv.toUpdateEv,
   ``Query.Update.run, ``UpdateEv.run,
@@ -454,19 +457,44 @@ private def unrollBaseDecls : Array Name := #[
   ``DslArith.mulDivFloor, ``DslArith.mulDivCeil, ``DslArith.bpsFloor, ``DslArith.bpsCeil,
   ``DslArith.satSub, ``DslArith.requireLe, ``DslArith.requireLt, ``DslArith.requireEq,
   ``DslArith.requireNe, ``DslArith.requirePos,
+  ``DslArith.pubkeyEq4, ``DslArith.requirePubkeyEq4,
   ``DeclEvent.emit, ``DeclEvent.silent, ``DeclEvent.of, ``Query.Event.emit,
   ``LeanSVM.Writes.emit, ``LeanSVM.Writes.put, ``LeanSVM.Writes.nil
 ]
 
-private def unrollRflLemmas : Array Name := #[
+/-- Shared kernel-`rfl` rewrite table (bind/pure/seqRight + `if` reductions) for handler unrolling. -/
+def unrollCoreRflLemmas : Array Name := #[
   ``Query.run_bind, ``Query.run_pure, ``query_run_seqRight,
   ``Query.Scalar.run_bind, ``Query.Scalar.run_pure, ``scalar_run_seqRight,
+  ``dsl_ite_true, ``dsl_ite_false, ``dsl_bool_ite_true, ``dsl_bool_ite_false
+]
+
+/-- Shared `slot2`..`slot5` projection `rfl` lemmas used by `unroll_handler`. -/
+def unrollSlotRflLemmas : Array Name := #[
   ``slot2_0, ``slot2_1,
   ``slot3_0, ``slot3_1, ``slot3_2,
   ``slot4_0, ``slot4_1, ``slot4_2, ``slot4_3,
-  ``slot5_0, ``slot5_1, ``slot5_2, ``slot5_3, ``slot5_4,
-  ``dsl_bool_ite_true, ``dsl_bool_ite_false
+  ``slot5_0, ``slot5_1, ``slot5_2, ``slot5_3, ``slot5_4
 ]
+
+/-- Full `rfl` rewrite table for `unroll_handler`. -/
+def unrollRflLemmas : Array Name :=
+  unrollCoreRflLemmas ++ unrollSlotRflLemmas
+
+/-- Lower any `Pubkey` `BEq`/`bne` (`instBEqPubkey`) comparisons to inline 4-word `UInt64` compares.
+    Returns `(e, none)` without running `simp` when `instBEqPubkey` does not occur, preserving `rfl`. -/
+def lowerPubkeyEq4 (e : Expr) : MetaM (Expr × Option Expr) := do
+  if !e.getUsedConstants.contains ``LeanSVM.Verify.instBEqPubkey then
+    return (e, none)
+  let mut thms : SimpTheorems := {}
+  thms ← thms.addConst ``DslArith.pubkey_beq_eq_pubkeyEq4
+  thms ← thms.addConst ``DslArith.pubkey_bne_eq_not_pubkeyEq4
+  thms ← thms.addDeclToUnfold ``DslArith.pubkeyEq4
+  let ctx ← Simp.mkContext
+    (config := { zeta := true, beta := true, iota := true, proj := true })
+    (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+  let (res, _) ← Simp.main e ctx
+  return (res.expr, res.proof?)
 
 private def unrollHandlerCore (extra : Array Name) (e : Expr) : TermElabM Expr := do
   let mut thms : SimpTheorems := {}
@@ -478,9 +506,12 @@ private def unrollHandlerCore (extra : Array Name) (e : Expr) : TermElabM Expr :
     (config := { zeta := true, beta := true, iota := true, proj := true, decide := true })
     (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
   let (e', _) ← dsimp e ctx
+  let (e'', hPk?) ← lowerPubkeyEq4 e'
   let ty ← inferType e
-  let proof ← mkAppOptM ``Eq.refl #[ty, e]
-  mkAppOptM ``verifiedBody #[ty, e', e, proof]
+  let proof ← match hPk? with
+    | none => mkAppOptM ``Eq.refl #[ty, e]
+    | some hEq => mkEqSymm hEq
+  mkAppOptM ``verifiedBody #[ty, e'', e, proof]
 
 /-- Flatten a declarative handler application into straight-line, zero-allocation `SolanaM`,
     anchored to the original spec by kernel `Eq.refl` via `verifiedBody`. -/

@@ -1,6 +1,7 @@
 import LeanSVM.Verify.DslEvent
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Compiler.Lower
+import LeanSVM.Compiler.CertifyDriver
 
 /-!
 Tests & hygiene audit for `LeanSVM.Verify.DslEvent` (Feature #9 + `unroll_handler`):
@@ -101,14 +102,52 @@ def silentDepositEntry (input : Ptr) : SolanaM Unit :=
 def loggedWithdrawEntry (input : Ptr) : SolanaM Unit :=
   parseStrict2Entry loggedWithdrawUnrolled input
 
--- Live compiler regression gate: both unrolled wrappers MUST lower cleanly through
--- `LeanSVM.Compiler.lowerEntrypoint` behind `parseStrict2Entry`.
+def EXPECTED_ADMIN : Pubkey := ⟨0x1111, 0x2222, 0x3333, 0x4444⟩
+
+/-- Handler comparing a `Pubkey` via `==` (`instBEqPubkey`): `unroll_handler` lowers `(pk == EXPECTED_ADMIN)`
+    directly to 4 inline `UInt64` compares (`pubkeyEq4`), compiling with 0 helper calls and 0 heap bytes. -/
+def pubkeyBeqHandler : VerifiedHandlerEv (Fin 2) 8 (Pubkey × UInt64) UInt64 where
+  target := 0
+  specs := [(0, { writable := true, owner := .program, minSize := 48, magic := some (0, DEMO_MAGIC) }),
+            (1, authSpec)]
+  distinct := [(0, 1)]
+  read := do
+    let w0 ← Query.word 0 8
+    let w1 ← Query.word 0 16
+    let w2 ← Query.word 0 24
+    let w3 ← Query.word 0 32
+    let amt ← Query.arg 0
+    return (⟨w0, w1, w2, w3⟩, amt)
+  compute := fun v _slot => do
+    Scalar.require (v.1 == EXPECTED_ADMIN) ERR_LOW_BAL
+    requirePos v.2 ERR_ZERO_AMT
+    pure v.2
+  fields := fun _ _ amt => Writes.put 40 amt Writes.nil
+
+def pubkeyBeqUnrolled (a0 a1 : AccountView) (ix : ByteSlice) (pid : Ptr) : SolanaM Unit :=
+  unroll_handler [pubkeyBeqHandler, authSpec, EXPECTED_ADMIN]
+    (pubkeyBeqHandler.run noClock ⟨slot2 a0 a1, ix, pid⟩)
+
+theorem pubkeyBeqUnrolled_eq (a0 a1 : AccountView) (ix : ByteSlice) (pid : Ptr) :
+    pubkeyBeqUnrolled a0 a1 ix pid = pubkeyBeqHandler.run noClock ⟨slot2 a0 a1, ix, pid⟩ :=
+  verifiedBody_eq _ _
+
+def pubkeyBeqEntry (input : Ptr) : SolanaM Unit :=
+  parseStrict2Entry pubkeyBeqUnrolled input
+
+-- Live compiler + strict certification gate: all unrolled wrappers lower cleanly and `pubkeyBeqEntry`
+-- (using `Pubkey` `==` lowered to 4 × `UInt64` compares) passes `compileEntrypointCertifiedStrict`!
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
-  for nm in [``silentDepositEntry, ``loggedWithdrawEntry] do
+  for nm in [``silentDepositEntry, ``loggedWithdrawEntry, ``pubkeyBeqEntry] do
     match LeanSVM.Compiler.lowerEntrypoint env nm with
     | .ok _ => pure ()
     | .error err => throwError "lowerEntrypoint failed for {nm}: {err}"
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict env ``pubkeyBeqEntry with
+  | .ok cert =>
+    if !cert.lowerValid || cert.heapBytes != 0 then
+      throwError "strict cert failed for pubkeyBeqEntry: lowerValid={cert.lowerValid} heap={cert.heapBytes}"
+  | .error err => throwError "compileEntrypointCertifiedStrict failed for pubkeyBeqEntry: {err}"
 
 theorem slots_proj_smoke (a0 a1 a2 a3 a4 : AccountView) :
     slot2 a0 a1 1 = a1 ∧ slot3 a0 a1 a2 2 = a2 ∧

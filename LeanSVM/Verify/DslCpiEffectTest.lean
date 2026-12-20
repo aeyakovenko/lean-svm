@@ -593,6 +593,154 @@ theorem concrete_pda_splTransfer_succeeds :
     rw [hE] at hEv
     exact congrArg Except.ok (beq_iff_eq.mp hEv)
 
+/-! ### 5. Generic Non-`Fin` Slot Index `ι` (`DepositSlot`) Tests for Classic SPL & Token-2022 -/
+
+private inductive DepositSlot where
+  | vault | user | src | dst | mint | tokProg
+  deriving DecidableEq
+
+private def depSpecs : List (DepositSlot × AccountSpec DepositSlot) :=
+  [(.vault, { writable := true, owner := .program, minSize := 16 }),
+   (.user,  { writable := true, owner := .program, minSize := 16 })]
+
+private def depRead : Query DepositSlot 8 (UInt64 × UInt64 × UInt64) := do
+  let v ← Query.word .vault 0
+  let u ← Query.word .user 0
+  let amt ← Query.arg 0
+  return (v, u, amt)
+
+private def depCall : SplTransferCall DepositSlot (UInt64 × UInt64 × UInt64) UInt64 where
+  tokProg := .tokProg
+  src := .src
+  mint := .mint
+  dst := .dst
+  auth := .signer .user
+  amount := fun _ amt => amt
+  decimals := fun _ => 6
+
+private def depClassicHandler :
+    VerifiedCpiEffectHandler DepositSlot 8 (UInt64 × UInt64 × UInt64) UInt64 where
+  first := .vault
+  second := .user
+  specs := depSpecs
+  distinct := [(.vault, .user)]
+  read := depRead
+  compute := baseCompute
+  fields₁ := baseFields₁
+  fields₂ := baseFields₂
+  effect := .splTransfer depCall
+
+private def depTok22Handler :
+    VerifiedCpiEffectHandler DepositSlot 8 (UInt64 × UInt64 × UInt64) UInt64 where
+  first := .vault
+  second := .user
+  specs := depSpecs
+  distinct := [(.vault, .user)]
+  read := depRead
+  compute := baseCompute
+  fields₁ := baseFields₁
+  fields₂ := baseFields₂
+  effect := .splTransfer2022 depCall false
+
+private theorem dep_bounded (h : VerifiedCpiEffectHandler DepositSlot 8 (UInt64 × UInt64 × UInt64) UInt64)
+    (hSpecs : h.specs = depSpecs) (hRead : h.read = depRead) : h.toCpiUpdate2.Bounded := by
+  apply h.bounded
+  · rw [hSpecs]
+    intro p hp
+    simp only [depSpecs, List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl
+    · decide
+    · decide
+  · intro x _ hSat _
+    rw [hSpecs] at hSat
+    have hV := UInt64.le_iff_toNat_le.mp
+      ((hSat (.vault, { writable := true, owner := .program, minSize := 16 }) List.mem_cons_self).minSize (by decide))
+    have hU := UInt64.le_iff_toNat_le.mp
+      ((hSat (.user, { writable := true, owner := .program, minSize := 16 })
+        (List.mem_cons_of_mem _ List.mem_cons_self)).minSize (by decide))
+    rw [hRead]
+    refine ⟨Nat.le_trans (by decide) hV, fun _ _ =>
+      ⟨Nat.le_trans (by decide) hU, fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩⟩
+
+private theorem dep_safe (h : VerifiedCpiEffectHandler DepositSlot 8 (UInt64 × UInt64 × UInt64) UInt64)
+    (hFirst : h.first = .vault) (hSecond : h.second = .user)
+    (hSpecs : h.specs = depSpecs) (hDist : h.distinct = [(.vault, .user)])
+    (hF1 : h.fields₁ = baseFields₁) (hF2 : h.fields₂ = baseFields₂) : h.toCpiUpdate2.Safe := by
+  apply h.safe (spec₁ := { writable := true, owner := .program, minSize := 16 })
+    (spec₂ := { writable := true, owner := .program, minSize := 16 })
+  · rw [hFirst, hSecond, hDist]
+    exact Or.inl List.mem_cons_self
+  · rw [hFirst, hSpecs]
+    exact List.mem_cons_self
+  · rfl
+  · rfl
+  · rw [hSecond, hSpecs]
+    exact List.mem_cons_of_mem _ List.mem_cons_self
+  · rfl
+  · rfl
+  · intro _ _ _ _ _ _ _ _ _
+    rw [hF1, hF2]
+    refine ⟨?_, ?_⟩
+    · intro p hp
+      simp only [baseFields₁, Writes.put, Writes.nil, List.mem_cons, List.not_mem_nil, or_false] at hp
+      rcases hp with rfl
+      dsimp only
+      decide
+    · intro p hp
+      simp only [baseFields₂, Writes.put, Writes.nil, List.mem_cons, List.not_mem_nil, or_false] at hp
+      rcases hp with rfl
+      dsimp only
+      decide
+
+/-- Generic non-`Fin` (`DepositSlot`) classic SPL (`defaultCpiHandler`) commit theorem reuse. -/
+theorem depClassic_commit_reuses_slots {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} (b : TxSlotBundle c ms sg ix pid ms.length)
+    (idx : DepositSlot → Fin ms.length) {st w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
+    (hMem : st.mem = b.sPre.mem) (hNd : ∀ j, b.nonDup (idx j) = true)
+    (hNeSD : idx .src ≠ idx .dst) (hTokKey : b.key (idx .tokProg) = splTokenProgId)
+    (hCleanSrc₁ : idx .src ≠ idx .vault) (hCleanSrc₂ : idx .src ≠ idx .user)
+    (hCleanDst₁ : idx .dst ≠ idx .vault) (hCleanDst₂ : idx .dst ≠ idx .user)
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (hHand : w.cpiHandler = defaultCpiHandler) (hCaller : w.callerProgramId = pubkeyToBytes pid)
+    (hPriv : w.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
+    (hSpLo : 376 ≤ w.stackSp.toNat) (hSpHi : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hAbsent : CoversAbsentWritable b [idx .src, idx .dst, idx .vault, idx .user])
+    (hLive₁ : (b.acct (idx .vault)).lamports ≠ 0) (hLive₂ : (b.acct (idx .user)).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable ms key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
+    (hSrcLam : post.readU64 (b.slotPtr (idx .src).val + ABI.accLamportsOffset) ≠ 0)
+    (hDstLam : post.readU64 (b.slotPtr (idx .dst).val + ABI.accLamportsOffset) ≠ 0)
+    (hOk : depClassicHandler.run clock (Query.slotCursor b idx) st = .ok () post) :
+    depClassicHandler.SplPostSpecSlots depCall b idx slot w post :=
+  depClassicHandler.backward_spl_ok_defaultCpiHandler depCall rfl
+    (dep_safe depClassicHandler rfl rfl rfl rfl rfl rfl) (dep_bounded depClassicHandler rfl rfl)
+    b idx hMem hNd hNeSD hTokKey hCleanSrc₁ hCleanSrc₂ hCleanDst₁ hCleanDst₂ time hHand hCaller hPriv
+    hSpLo hSpHi hAbsent hLive₁ hLive₂ hLive hSrcLam hDstLam hOk
+
+/-- Generic non-`Fin` (`DepositSlot`) dual classic SPL / Token-2022 (`token2022CpiHandler`) commit reuse. -/
+theorem depTok22_commit_reuses_slots {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} (b : TxSlotBundle c ms sg ix pid ms.length)
+    (idx : DepositSlot → Fin ms.length) {st w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
+    (hMem : st.mem = b.sPre.mem) (hNd : ∀ j, b.nonDup (idx j) = true)
+    (hNeSD : idx .src ≠ idx .dst)
+    (hTok : b.key (idx .tokProg) = splTokenProgId ∨ b.key (idx .tokProg) = splToken2022ProgId)
+    (hCleanSrc₁ : idx .src ≠ idx .vault) (hCleanSrc₂ : idx .src ≠ idx .user)
+    (hCleanDst₁ : idx .dst ≠ idx .vault) (hCleanDst₂ : idx .dst ≠ idx .user)
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (hHand : w.cpiHandler = token2022CpiHandler) (hCaller : w.callerProgramId = pubkeyToBytes pid)
+    (hPriv : w.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
+    (hSpLo : 376 ≤ w.stackSp.toNat) (hSpHi : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hAbsent : CoversAbsentWritable b [idx .src, idx .dst, idx .vault, idx .user])
+    (hLive₁ : (b.acct (idx .vault)).lamports ≠ 0) (hLive₂ : (b.acct (idx .user)).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable ms key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
+    (hSrcLam : post.readU64 (b.slotPtr (idx .src).val + ABI.accLamportsOffset) ≠ 0)
+    (hDstLam : post.readU64 (b.slotPtr (idx .dst).val + ABI.accLamportsOffset) ≠ 0)
+    (hOk : depTok22Handler.run clock (Query.slotCursor b idx) st = .ok () post) :
+    depTok22Handler.SplPostSpecSlots depCall b idx slot w post :=
+  depTok22Handler.backward_spl2022_ok_token2022CpiHandler depCall false rfl
+    (dep_safe depTok22Handler rfl rfl rfl rfl rfl rfl) (dep_bounded depTok22Handler rfl rfl)
+    b idx hMem hNd hNeSD hTok hCleanSrc₁ hCleanSrc₂ hCleanDst₁ hCleanDst₂ time hHand hCaller hPriv
+    hSpLo hSpHi hAbsent hLive₁ hLive₂ hLive hSrcLam hDstLam hOk
+
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslCpiEffect."
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslCpiEffectTest."
 
