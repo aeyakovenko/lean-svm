@@ -158,3 +158,5 @@ import LeanSVM.Verify.DslLifecycle
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslLedger
 import LeanSVM.Verify.DslTrailAndMatcher
+import LeanSVM.Verify.DslCpiTraceErr
+import LeanSVM.Verify.DslLiveness

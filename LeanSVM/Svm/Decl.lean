@@ -13,6 +13,8 @@ import LeanSVM.Verify.DslLifecycle
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslLedger
 import LeanSVM.Verify.DslTrailAndMatcher
+import LeanSVM.Verify.DslCpiTraceErr
+import LeanSVM.Verify.DslLiveness
 
 /-!
 # LeanSVM.Svm.Decl
@@ -95,6 +97,16 @@ export LeanSVM.Verify.DslTrailAndMatcher
   (DupRole withPrefixWithDup parsePrefixWithDup
    TrailCursor TrailCheck TrailPred trailAllFreshWord trailFindByKeyPtr
    CounterpartySpec MatcherAssumption MatcherQuote MatcherCpiRead)
+
+export LeanSVM.Verify.DslCpiTraceErr
+  (PreservesCpiTraceErr PreservesCpiTraceBoth PureErr PureBoth
+   CpiTraceBothSafe CpiTraceErrSafe CpiEffectErrTraceSafe)
+
+export LeanSVM.Verify.DslLiveness
+  (ReachChain LivenessStage TxStepSpec LivenessEvent DslChainStep DslChainReach SvmStep
+   composeLiveness composeLiveness2 composeLiveness3 composeLiveness4 composeLivenessN
+   slotAdvanceStep dslStep dslCpiStep dslContractStep
+   delayedExitLiveness delayedExitLiveness_after_external)
 
 /-- Declarative `Query.Inputs` over the canonical `n`-account transaction prefix. -/
 def prefixInputs {n : Nat} (c : LeanSVM.Verify.Chain) (metas : List LeanSVM.Verify.TxAccMeta)
