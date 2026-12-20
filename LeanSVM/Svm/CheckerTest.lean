@@ -165,9 +165,24 @@ def Audit.DeclSurfaceOk : Prop :=
 def Audit.DeclSurfaceOkNV : Prop :=
   ∃ s : LeanSVM.Svm.Decl.AccountSpec Unit, s.minSize = 0
 
+def Audit.PosStep : Prop := ∀ n : Nat, 1 ≤ n → 0 < n
+
+def Audit.PosStepNV : Prop :=
+  LeanSVM.Svm.Decl.Witnessed (fun n : Nat => 1 ≤ n) (fun n => 0 < n) (fun n => n = 1)
+
+def Audit.SumPos (a b : Nat) : Prop := 1 ≤ a → 1 ≤ b → 0 < a + b
+
+def Audit.SumPosNV : Prop :=
+  LeanSVM.Svm.Decl.Witnessed
+    (fun p : Nat × Nat => 1 ≤ p.1 ∧ 1 ≤ p.2)
+    (fun p => 0 < p.1 + p.2)
+    (fun p => p.1 = 1 ∧ p.2 = 1)
+
 def Audit.AllPromises : Prop :=
   (∀ W p db post, Audit.NoopPreserves W p db post) ∧ Audit.NoopPreservesNV ∧
-  Audit.DeclSurfaceOk ∧ Audit.DeclSurfaceOkNV
+  Audit.DeclSurfaceOk ∧ Audit.DeclSurfaceOkNV ∧
+  Audit.PosStep ∧ Audit.PosStepNV ∧
+  (∀ a b, Audit.SumPos a b) ∧ Audit.SumPosNV
 
 theorem Proofs.noop_preserves (W : World) (p : Key) (db post : Db) :
     Audit.NoopPreserves W p db post := by
@@ -200,7 +215,13 @@ theorem Proofs.noop_preserves_nv : Audit.NoopPreservesNV := by
     (W, p, db, db) (Reach.refl db) (by decide)
 
 theorem Proofs.audit_complete : Audit.AllPromises :=
-  ⟨Proofs.noop_preserves, Proofs.noop_preserves_nv, fun _ => rfl, ⟨{}, rfl⟩⟩
+  ⟨Proofs.noop_preserves, Proofs.noop_preserves_nv, fun _ => rfl, ⟨{}, rfl⟩,
+    fun _ h => h,
+    LeanSVM.Svm.Decl.Witnessed.of_promise (fun _ h => h) 1 (Nat.le_refl 1) rfl,
+    fun _ _ ha _ => Nat.lt_of_lt_of_le ha (Nat.le_add_right _ _),
+    LeanSVM.Svm.Decl.Witnessed.of_promise
+      (fun _ h => Nat.lt_of_lt_of_le h.1 (Nat.le_add_right _ _))
+      (1, 1) ⟨Nat.le_refl 1, Nat.le_refl 1⟩ ⟨rfl, rfl⟩⟩
 
 end GoodWitnessedProg
 
@@ -330,54 +351,13 @@ private theorem splWit_facts : LeanSVM.Verify.ConstructiveChainAuto.SplTransferF
     change 100 + 250 < 2 ^ 64
     omega
 
-private theorem splWit_lookup0 : splWitChain.acctOrEmpty splWitDex = splWitADex := by
-  simp only [LeanSVM.Verify.Chain.acctOrEmpty, splWitChain]
-  rw [LeanSVM.Svm.WitnessKit.mkChain_lookup_hit (k := splWitDex) (a := splWitADex) rfl]
-
-private theorem splWit_lookup1 : splWitChain.acctOrEmpty splWitUser = splWitAUser := by
-  simp only [LeanSVM.Verify.Chain.acctOrEmpty, splWitChain]
-  rw [LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitDex ≠ splWitUser),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_hit (k := splWitUser) (a := splWitAUser) rfl]
-
-private theorem splWit_lookup2 : splWitChain.acctOrEmpty LeanSVM.Verify.splTokenProgId = splWitATok := by
-  simp only [LeanSVM.Verify.Chain.acctOrEmpty, splWitChain]
-  rw [LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitDex ≠ LeanSVM.Verify.splTokenProgId),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitUser ≠ LeanSVM.Verify.splTokenProgId),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_hit (k := LeanSVM.Verify.splTokenProgId) (a := splWitATok) rfl]
-
-private theorem splWit_lookup3 : splWitChain.acctOrEmpty splWitSrc = splWitASrc := by
-  simp only [LeanSVM.Verify.Chain.acctOrEmpty, splWitChain]
-  rw [LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitDex ≠ splWitSrc),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitUser ≠ splWitSrc),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : LeanSVM.Verify.splTokenProgId ≠ splWitSrc),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_hit (k := splWitSrc) (a := splWitASrc) rfl]
-
-private theorem splWit_lookup4 : splWitChain.acctOrEmpty splWitMint = splWitAMint := by
-  simp only [LeanSVM.Verify.Chain.acctOrEmpty, splWitChain]
-  rw [LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitDex ≠ splWitMint),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitUser ≠ splWitMint),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : LeanSVM.Verify.splTokenProgId ≠ splWitMint),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitSrc ≠ splWitMint),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_hit (k := splWitMint) (a := splWitAMint) rfl]
-
-private theorem splWit_lookup5 : splWitChain.acctOrEmpty splWitDst = splWitADst := by
-  simp only [LeanSVM.Verify.Chain.acctOrEmpty, splWitChain]
-  rw [LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitDex ≠ splWitDst),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitUser ≠ splWitDst),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : LeanSVM.Verify.splTokenProgId ≠ splWitDst),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitSrc ≠ splWitDst),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitMint ≠ splWitDst),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_hit (k := splWitDst) (a := splWitADst) rfl]
-
-private theorem splWit_lookup6 : splWitChain.acctOrEmpty splWitVaultPda = splWitAAuth := by
-  simp only [LeanSVM.Verify.Chain.acctOrEmpty, splWitChain]
-  rw [LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitDex ≠ splWitVaultPda),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitUser ≠ splWitVaultPda),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : LeanSVM.Verify.splTokenProgId ≠ splWitVaultPda),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitSrc ≠ splWitVaultPda),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitMint ≠ splWitVaultPda),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_miss (by decide : splWitDst ≠ splWitVaultPda),
-    LeanSVM.Svm.WitnessKit.mkChain_lookup_hit (k := splWitVaultPda) (a := splWitAAuth) rfl]
+private theorem splWit_lookup0 : splWitChain.acctOrEmpty splWitDex = splWitADex := rfl
+private theorem splWit_lookup1 : splWitChain.acctOrEmpty splWitUser = splWitAUser := rfl
+private theorem splWit_lookup2 : splWitChain.acctOrEmpty LeanSVM.Verify.splTokenProgId = splWitATok := rfl
+private theorem splWit_lookup3 : splWitChain.acctOrEmpty splWitSrc = splWitASrc := rfl
+private theorem splWit_lookup4 : splWitChain.acctOrEmpty splWitMint = splWitAMint := rfl
+private theorem splWit_lookup5 : splWitChain.acctOrEmpty splWitDst = splWitADst := rfl
+private theorem splWit_lookup6 : splWitChain.acctOrEmpty splWitVaultPda = splWitAAuth := rfl
 
 private theorem splWit_setup :
     LeanSVM.Verify.ConstructiveChainAuto.LocalTxSetup splWitChain splWitMetas [] splWitIx splWitProg := by
@@ -465,74 +445,27 @@ private theorem splWit_lamPres {post : LeanSVM.SvmState}
         (splWit_setup.slots.slotPtr 3) (splWit_setup.slots.slotPtr 5)))
     (i : Fin 7) (hne : (splWit_setup.slots.acct i).lamports ≠ 0) :
     post.readU64 (splWit_setup.slots.slotPtr i.val + LeanSVM.ABI.accLamportsOffset) ≠ 0 := by
-  have hSrcSz : splWitASrc.data.size = 165 := LeanSVM.Svm.WitnessKit.size_patchFieldList 165 _
-  have hDstSz : splWitADst.data.size = 165 := LeanSVM.Svm.WitnessKit.size_patchFieldList 165 _
-  have hLamNotBal : ∀ (j : Fin 7) {p : LeanSVM.Ptr},
-      (splWit_setup.slots.acct j).data.size = 165 →
-      (splWit_setup.slots.slotPtr i.val).toNat + 72 ≤ p.toNat →
-      p.toNat < (splWit_setup.slots.slotPtr i.val).toNat + 80 →
-      ¬ LeanSVM.Verify.inSpan (LeanSVM.AccountView.dataPtr (splWit_setup.slots.slotPtr j.val) + 64) 8 p := by
-    intro j p hSzJ hLo hHi hW
-    have fj := splWit_setup.facts j.val j.isLt
-    have hPad : LeanSVM.ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
-    have h88 : (88 : UInt64).toNat = 88 := rfl
-    have h64 : (64 : UInt64).toNat = 64 := rfl
-    have h8 : (8 : UInt64).toNat = 8 := rfl
-    have hFits := fj.fits
-    have hD88 : (splWit_setup.slots.slotPtr j.val + 88).toNat = (splWit_setup.slots.slotPtr j.val).toNat + 88 :=
-      LeanSVM.Verify.u64_add_toNat_noWrap (by omega)
-    have hDj : (LeanSVM.AccountView.dataPtr (splWit_setup.slots.slotPtr j.val) + 64).toNat =
-        (splWit_setup.slots.slotPtr j.val).toNat + 152 := by
-      change (splWit_setup.slots.slotPtr j.val + 88 + 64).toNat = _
-      rw [LeanSVM.Verify.u64_add_toNat_noWrap (by omega), hD88]
-      omega
-    unfold LeanSVM.Verify.inSpan at hW
-    have hWLo := hW.1
-    have hWHi := hW.2
-    rw [hDj] at hWLo hWHi
-    rw [h8] at hWHi
-    by_cases hEq : i = j
-    · subst hEq
-      omega
-    · have hDisj := LeanSVM.Verify.TxCommitFrame.slotDisjoint (i := i) (j := j) hEq
-        (splWit_setup.nonDup i) (splWit_setup.nonDup j)
-      change (splWit_setup.slots.slotPtr i.val).toNat + 88 + (splWit_setup.slots.acct i).data.size +
-          LeanSVM.ABI.maxPermittedDataIncrease.toNat ≤ (splWit_setup.slots.slotPtr j.val).toNat ∨
-        (splWit_setup.slots.slotPtr j.val).toNat + 88 + (splWit_setup.slots.acct j).data.size +
-          LeanSVM.ABI.maxPermittedDataIncrease.toNat ≤ (splWit_setup.slots.slotPtr i.val).toNat at hDisj
-      rcases hDisj with hD | hD
-      · omega
-      · omega
+  have hDirty := hMem.weaken (splWit_setup.transferWrites_dirty
+    (src := ⟨3, by decide⟩) (dst := ⟨5, by decide⟩)
+    (dirty := [⟨3, by decide⟩, ⟨5, by decide⟩]) (by decide) (by decide)
+    (by
+      change 72 ≤ (splWitChain.acctOrEmpty splWitSrc).data.size
+      rw [splWit_lookup3, show splWitASrc.data.size = 165 from
+        LeanSVM.Svm.WitnessKit.size_patchFieldList 165 _]
+      decide)
+    (by
+      change 72 ≤ (splWitChain.acctOrEmpty splWitDst).data.size
+      rw [splWit_lookup5, show splWitADst.data.size = 165 from
+        LeanSVM.Svm.WitnessKit.size_patchFieldList 165 _]
+      decide))
+  have hdr := splWit_setup.slots.hdr_unchanged_of_inDirtyDataSlots hDirty (splWit_setup.nonDup i)
   have fi := splWit_setup.facts i.val i.isLt
   have hFits := fi.fits
-  have hAbove := fi.above
-  have h72 : LeanSVM.ABI.accLamportsOffset.toNat = 72 := rfl
-  have h8 : (8 : UInt64).toNat = 8 := rfl
-  have hL : (splWit_setup.slots.slotPtr i.val + LeanSVM.ABI.accLamportsOffset).toNat =
-      (splWit_setup.slots.slotPtr i.val).toNat + 72 :=
-    LeanSVM.Verify.u64_add_toNat_noWrap (by omega)
-  have hSp : LeanSVM.Verify.SpanValid (splWit_setup.slots.slotPtr i.val + LeanSVM.ABI.accLamportsOffset) 8 :=
-    ⟨by omega, by omega⟩
-  have hUnch : LeanSVM.Verify.AccMemUnchanged splWit_setup.slots.sPre post
-      (splWit_setup.slots.slotPtr i.val + LeanSVM.ABI.accLamportsOffset) 8 := by
-    refine hMem.accMemUnchanged hSp fun p hp hW => ?_
-    unfold LeanSVM.Verify.inSpan at hp
-    rw [hL, h8] at hp
-    rcases hW with hW | hW
-    · exact hLamNotBal ⟨3, by decide⟩ (by
-        change (splWitChain.acctOrEmpty splWitSrc).data.size = 165
-        rw [splWit_lookup3]
-        exact hSrcSz) hp.1 hp.2 hW
-    · exact hLamNotBal ⟨5, by decide⟩ (by
-        change (splWitChain.acctOrEmpty splWitDst).data.size = 165
-        rw [splWit_lookup5]
-        exact hDstSz) hp.1 hp.2 hW
-  have hEqLam : post.readU64 (splWit_setup.slots.slotPtr i.val + LeanSVM.ABI.accLamportsOffset) =
-      splWit_setup.slots.sPre.readU64 (splWit_setup.slots.slotPtr i.val + LeanSVM.ABI.accLamportsOffset) := by
-    have h0 := hUnch.readU64 (off := 0) hSp (by decide)
-    rw [LeanSVM.Verify.u64_add_0] at h0
-    exact h0.symm
-  rw [hEqLam, fi.lamports]
+  have h88 : (88 : UInt64).toNat = 88 := rfl
+  have hSp : LeanSVM.Verify.SpanValid (splWit_setup.slots.slotPtr i.val) 88 :=
+    ⟨fi.above, by omega⟩
+  have hEq := hdr.readU64 (off := LeanSVM.ABI.accLamportsOffset) hSp (by decide)
+  rw [← hEq, fi.lamports]
   exact hne
 
 namespace GoodSplCpiProg
@@ -915,6 +848,7 @@ namespace DeadDeclsProg
 
 def Impl.usedVal : Nat := 7
 def Impl.instructionTag : Nat := 99
+def Impl.splitter : Nat := 11
 
 def Audit.UsedIsSeven : Prop := Impl.usedVal = 7
 def Audit.UsedIsSevenNV : Prop := ∃ n : Nat, n = Impl.usedVal ∧ n ≠ 0
@@ -1139,11 +1073,48 @@ end BadWitnessedFalsePreProg
 namespace BadWitnessedTautEqProg
 
 def Audit.P1 : Prop := ∀ n : Nat, n + 0 = n
-def Audit.P1NV : Prop := Witnessed (fun x : Nat => x = x) (fun x => x = 1) (fun x => x = 1)
+def Audit.P1NV : Prop := Witnessed (fun x : Nat => (x + 0) + 1 = x + 1) (fun x => x = 1) (fun x => x = 1)
 def Audit.AllPromises : Prop := Audit.P1 ∧ Audit.P1NV
 theorem Proofs.audit_complete : Audit.AllPromises := ⟨Nat.add_zero, ⟨1, rfl, rfl, rfl⟩⟩
 
 end BadWitnessedTautEqProg
+
+namespace BadWitnessedWrongPreProg
+
+def Audit.P : Prop := ∀ n : Nat, 1 ≤ n → 0 < n
+def Audit.PNV : Prop :=
+  Witnessed (fun n : Nat => 2 ≤ n) (fun n => 0 < n) (fun n => n = 2)
+def Audit.AllPromises : Prop := Audit.P ∧ Audit.PNV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨fun _ h => h,
+    Witnessed.of_promise (fun _ h => Nat.lt_of_lt_of_le (by decide) h) 2 (Nat.le_refl 2) rfl⟩
+
+end BadWitnessedWrongPreProg
+
+namespace BadWitnessedWrongPostProg
+
+def Audit.P : Prop := ∀ n : Nat, 1 ≤ n → 0 < n
+def Audit.PNV : Prop :=
+  Witnessed (fun n : Nat => 1 ≤ n) (fun n => n ≤ n + 1) (fun n => n = 1)
+def Audit.AllPromises : Prop := Audit.P ∧ Audit.PNV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨fun _ h => h,
+    Witnessed.of_promise (fun _ _ => Nat.le_succ _) 1 (Nat.le_refl 1) rfl⟩
+
+end BadWitnessedWrongPostProg
+
+namespace BadWitnessedAliasWrongPreProg
+
+def Audit.P : Prop := ∀ n : Nat, 1 ≤ n → 0 < n
+def Audit.BadHelper : Prop :=
+  Witnessed (fun n : Nat => 2 ≤ n) (fun n => 0 < n) (fun n => n = 2)
+def Audit.PNV : Prop := Audit.BadHelper
+def Audit.AllPromises : Prop := Audit.P ∧ Audit.PNV
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨fun _ h => h,
+    Witnessed.of_promise (fun _ h => Nat.lt_of_lt_of_le (by decide) h) 2 (Nat.le_refl 2) rfl⟩
+
+end BadWitnessedAliasWrongPreProg
 
 namespace BadVacEqPromProg
 
@@ -1190,10 +1161,10 @@ end BadMissingCompleteProg
 namespace GoodNePromProg
 
 def Audit.P1 : Prop := (0 : Nat) ≠ (1 : Nat)
-def Audit.P2 : Prop := (0 = 1) → False
+def Audit.P2 : Prop := (0 = 1) → id False
 def Audit.P3 : Prop := (@OfNat.ofNat Nat 0 ⟨1⟩ = 1) → (∀ x : Nat, x = x)
 def Audit.P1NV : Prop := ∃ n : Nat, n = 0 ∧ n ≠ 1
-def Audit.P2NV : Prop := ∃ n : Nat, n = 1 ∧ ((0 = 1) → False)
+def Audit.P2NV : Prop := ∃ n : Nat, n = 1 ∧ ((0 = 1) → id False)
 def Audit.P3NV : Prop := ∃ n : Nat, n = 2
 def Audit.AllPromises : Prop :=
   Audit.P1 ∧ Audit.P2 ∧ Audit.P3 ∧ Audit.P1NV ∧ Audit.P2NV ∧ Audit.P3NV
@@ -1372,6 +1343,15 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
   unless falseBinderErrs.length == 1 &&
          hasErr falseBinderErrs "has trivial/non-existential body" do
     throwError s!"Isolated False-binder witness test FAILED: {falseBinderErrs}"
+  for (lbl, pfx) in [
+    ("Witnessed wrong Pre", `LeanSVM.Svm.CheckerTest.BadWitnessedWrongPreProg),
+    ("Witnessed wrong Post", `LeanSVM.Svm.CheckerTest.BadWitnessedWrongPostProg),
+    ("Witnessed aliased wrong Pre", `LeanSVM.Svm.CheckerTest.BadWitnessedAliasWrongPreProg)
+  ] do
+    let errs ← collectAuditErrors pfx true
+    unless errs.length == 1 &&
+           hasErr errs "Pre/Post does not match paired promise" do
+      throwError s!"Negative {lbl} test FAILED: {errs}"
   assertAuditErr "vacuous 0=1 promise" `LeanSVM.Svm.CheckerTest.BadVacEqPromProg
     "has vacuous contradictory equality hypothesis"
   assertAuditErr "let-bound vacuous 0=1 promise" `LeanSVM.Svm.CheckerTest.BadLetVacPromProg
@@ -1474,16 +1454,19 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
          !isAllowedImport p "Audit" `OtherProg.Proofs.Evil [`OtherProg.Proofs.Evil] &&
          !isAllowedImport p "Audit" `LeanSVM.Svm.Checker [`LeanSVM.Svm.Checker] &&
          !isAllowedImport p "Audit" `LeanSVM.Svm.Checker.Sub [`LeanSVM.Svm.Checker.Sub] &&
+         !isAllowedImport p "Audit" `LeanSVM.CPI [`LeanSVM.CPI] &&
          !isAllowedImport p "Audit" `LeanSVM.Verify.Hygiene [`LeanSVM.Verify.Hygiene] do
     throwError "Extra allowed modules unit test FAILED"
   assertAuditErr "forbidden Verify extraAllowed" goodPfx "extra allowed module"
     [`LeanSVM.Verify.Hygiene]
   assertAuditErr "forbidden Checker.Sub extraAllowed" goodPfx "extra allowed module"
     [`LeanSVM.Svm.Checker.Sub]
+  assertAuditErr "forbidden CPI extraAllowed" goodPfx "extra allowed module"
+    [`LeanSVM.CPI]
   -- (r) Positive `Witnessed` + `Witnessed.of_promise` + `Reach.preserves_inv` + `Svm.Decl` surface
   let repWit ← collectAuditReport `LeanSVM.Svm.CheckerTest.GoodWitnessedProg true
   unless repWit.errors.isEmpty && repWit.deadImpl.isEmpty && repWit.deadProofs.isEmpty &&
-         repWit.svmAudLoc > 0 && repWit.numPromises == 2 && repWit.numWitnesses == 2 do
+         repWit.svmAudLoc > 0 && repWit.numPromises == 4 && repWit.numWitnesses == 4 do
     throwError s!"Positive GoodWitnessedProg FAILED: {repWit.errors} / {repWit.summary}"
   -- (s) Positive `ProgImpl` counting reached `extraAllowed` module (`LeanSVM.Types`)
   let repProg ← collectAuditReport `LeanSVM.Svm.CheckerTest.GoodProgImplProg true [`LeanSVM.Types]
@@ -1494,7 +1477,8 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
   let repDead ← collectAuditReport `LeanSVM.Svm.CheckerTest.DeadDeclsProg true
   unless repDead.errors.isEmpty do
     throwError s!"DeadDeclsProg unexpectedly had errors: {repDead.errors}"
-  unless repDead.deadImpl == #[`LeanSVM.Svm.CheckerTest.DeadDeclsProg.Impl.instructionTag] &&
+  unless repDead.deadImpl == #[`LeanSVM.Svm.CheckerTest.DeadDeclsProg.Impl.instructionTag,
+           `LeanSVM.Svm.CheckerTest.DeadDeclsProg.Impl.splitter] &&
          repDead.deadProofs == #[`LeanSVM.Svm.CheckerTest.DeadDeclsProg.Proofs.unusedLemma] do
     throwError s!"DeadDeclsProg mismatch: impl={repDead.deadImpl} proofs={repDead.deadProofs}"
   -- (u) Positive declarative `SplTransferCall` + `splAfter` inside `VerifiedCpiHandler2`

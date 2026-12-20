@@ -97,7 +97,7 @@ private def hasVerifySegment (n : Name) : Bool :=
 
 private def isSafeExtraMod (pfx m : Name) : Bool :=
   subDirOf pfx m != some "Proofs" && !(nameParts m).contains "Proofs" &&
-    !hasVerifySegment m && !isUnder `LeanSVM.Svm.Checker m
+    !hasVerifySegment m && !isUnder `LeanSVM.Svm.Checker m && !isUnder `LeanSVM.CPI m
 
 def isAllowedImport (pfx : Name) (dir : String) (imp : Name)
     (extraAllowed : List Name := []) : Bool :=
@@ -407,7 +407,7 @@ private def normSimpleExpr (e : Expr) (fuel : Nat := 16) : Expr :=
           let b := normSimpleExpr args[5]! fuel
           if decodeNatLit a == some 0 then b
           else if decodeNatLit b == some 0 then a
-          else e
+          else mkApp2 e.appFn!.appFn! a b
         else e
       else e
 
@@ -440,7 +440,7 @@ private partial def vacuousAntecedentKind? (e : Expr) (fuel : Nat := 16) : MetaM
     return none
   match e with
   | .forallE n dom body bi =>
-    if !body.consumeMData.isConstOf ``False then
+    if !(normSimpleExpr body).consumeMData.isConstOf ``False then
       if let some kind ← vacuousHypKind? dom then
         return some kind
     else if (← vacuousHypKind? dom) == some "False" then
@@ -489,7 +489,7 @@ private partial def checkExistsBody (e : Expr) (inForall : Bool := false) : Meta
     let dom' ← whnf dom
     if dom'.consumeMData.isConstOf ``False then
       return false
-    if !body.consumeMData.isConstOf ``False then
+    if !(normSimpleExpr body).consumeMData.isConstOf ``False then
       if (← vacuousHypKind? dom).isSome then
         return false
     withLocalDecl n bi dom fun x =>
@@ -525,6 +525,82 @@ private def checkWitnessBody (env : Environment) (w : Name) : MetaM Bool := do
   match env.find? w with
   | some (.defnInfo d) => isOuterExistential d.value
   | _ => return false
+
+/-- Unfold user definitions around `e` until reaching `LeanSVM.Svm.Witnessed` (if any),
+    collecting `(α, Pre, Post)` triples across top-level `And` conjuncts. -/
+private partial def extractWitnessedArgs (env : Environment) (e : Expr) (fuel : Nat := 16) :
+    List (Expr × Expr × Expr) :=
+  match fuel with
+  | 0 => []
+  | fuel' + 1 =>
+    let e := e.consumeMData
+    if e.isAppOfArity `LeanSVM.Svm.Witnessed 4 then
+      let args := e.getAppArgs
+      [(args[0]!, args[1]!, args[2]!)]
+    else if e.isAppOfArity ``And 2 then
+      extractWitnessedArgs env e.appFn!.appArg! fuel' ++
+        extractWitnessedArgs env e.appArg! fuel'
+    else
+      match e.getAppFn.consumeMData with
+      | .const fn lvls =>
+        if fn == `LeanSVM.Svm.Witnessed then []
+        else match env.find? fn with
+        | some (.defnInfo d) =>
+          let unfolded := (d.value.instantiateLevelParams d.levelParams lvls).beta e.getAppArgs
+          extractWitnessedArgs env unfolded fuel'
+        | _ => []
+      | _ => []
+
+private partial def mkAndArrows (pre post : Expr) : MetaM Expr := do
+  let pre' := pre.headBeta.consumeMData
+  if pre'.isAppOfArity ``And 2 then
+    let rest ← mkAndArrows pre'.appArg! post
+    mkAndArrows pre'.appFn!.appArg! rest
+  else
+    mkArrow pre' post
+
+private partial def withCurriedProd (α : Expr) (fvars : Array Expr)
+    (k : Array Expr → Expr → MetaM Bool) : MetaM Bool := do
+  let α' ← whnf α
+  let α' := α'.consumeMData
+  if α'.isAppOfArity ``Prod 2 then
+    let aTy := α'.appFn!.appArg!
+    let bTy := α'.appArg!
+    withCurriedProd aTy fvars fun fvars1 aVal =>
+      withCurriedProd bTy fvars1 fun fvars2 bVal => do
+        let pair ← mkAppM ``Prod.mk #[aVal, bVal]
+        k fvars2 pair
+  else
+    withLocalDeclD `x α fun x => k (fvars.push x) x
+
+private def checkPrePostMatch (fvars : Array Expr) (arg Pre Post pExpr : Expr) : MetaM Bool := do
+  let preE := Pre.beta #[arg]
+  let postE := Post.beta #[arg]
+  let exp1 ← mkForallFVars fvars (← mkArrow preE postE)
+  if ← isDefEq exp1 pExpr then
+    return true
+  let exp2 ← mkForallFVars fvars (← mkAndArrows preE postE)
+  isDefEq exp2 pExpr
+
+/-- Verify that `Witnessed α Pre Post Extra` semantically matches its paired promise `pExpr`,
+    either directly (`∀ x : α, Pre x → Post x`) or curried over `Prod` / `And`. -/
+private def witnessedMatchesPromise (α Pre Post pExpr : Expr) : MetaM Bool := do
+  let directOk ← withLocalDeclD `x α fun x =>
+    checkPrePostMatch #[x] x Pre Post pExpr
+  if directOk then
+    return true
+  withCurriedProd α #[] fun fvars pair =>
+    checkPrePostMatch fvars pair Pre Post pExpr
+
+private def checkWitnessedPairing (env : Environment) (pExpr : Expr) (w : Name) : MetaM Bool := do
+  match env.find? w with
+  | some (.defnInfo d) =>
+    let wits := extractWitnessedArgs env d.value
+    for (α, Pre, Post) in wits do
+      unless ← witnessedMatchesPromise α Pre Post pExpr do
+        return false
+    return true
+  | _ => return true
 
 private partial def hasLeadingForall : Expr → Bool
   | .forallE _ _ _ _ => true
@@ -633,7 +709,7 @@ def sumAuditedRanges (pfx : Name) (masks : Std.HashMap Name (Array Bool))
 private def autoDeclSuffixes : List String :=
   ["inj", "injEq", "sizeOf_spec", "ctorIdx", "ctorElim", "ctorElimType", "toCtorIdx",
    "eq_def", "below", "ibelow", "brecOn", "binductionOn", "casesOn", "recOn",
-   "ndrec", "ndrecOn", "noConfusion", "noConfusionType", "mk", "default", "splitter"]
+   "ndrec", "ndrecOn", "noConfusion", "noConfusionType", "mk", "default"]
 
 private def isUserDecl (env : Environment) (instNames : PHashMap Name Meta.InstanceEntry) (n : Name)
     (ci : ConstantInfo) : Bool :=
@@ -645,6 +721,8 @@ private def isUserDecl (env : Environment) (instNames : PHashMap Name Meta.Insta
     else if isAuxRecursor env n || isNoConfusion env n || isRecCore env n ||
             isMatcherCore env n || env.isConstructor n || env.isProjectionFn n then false
     else if autoDeclSuffixes.contains (lastSeg u) then false
+    else if lastSeg u == "splitter" &&
+            (env.contains n.getPrefix || env.contains u.getPrefix) then false
     else !instNames.contains n
 
 private def dedupNames (ns : List Name) : List Name :=
@@ -799,7 +877,12 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
         errs := errs.push
           s!"WITNESS RULE [{pfx}]: duplicate conjunct `{h}` in {allName}"
       headSet := headSet.insert h
-    let mut pairedWits : List Name := []
+    let conjMap : Std.HashMap Name Expr :=
+      allConjuncts.foldl (init := {}) fun m c =>
+        match (stripForalls c).getAppFn.consumeMData with
+        | .const h _ => m.insert h c
+        | _ => m
+    let mut paired : List (Name × Name) := []
     let mut witSet : Std.HashSet Name := {}
     match env.find? regName with
     | some (.defnInfo rd) =>
@@ -842,7 +925,7 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
               s!"WITNESS RULE [{pfx}]: promise/witness overlap on `{p}` / `{w}` in {regName}"
           seenProms := seenProms.insert p
           witSet := witSet.insert w
-          pairedWits := w :: pairedWits
+          paired := (p, w) :: paired
         for h in dedupNames allHeads do
           unless witSet.contains h || seenProms.contains h do
             errs := errs.push
@@ -876,7 +959,7 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
             errs := errs.push
               s!"WITNESS RULE [{pfx}]: witness `{w}` in {allName} must live under {pfx}.Audit.*"
           witSet := witSet.insert w
-          pairedWits := w :: pairedWits
+          paired := (p, w) :: paired
         | none =>
           errs := errs.push
             s!"WITNESS RULE [{pfx}]: promise `{p}` in {allName} lacks distinct `{candNV}` or `{candWit}`"
@@ -886,11 +969,18 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
             s!"WITNESS RULE [{pfx}]: unmatched or surplus witness `{w}` in {allName}"
       numPromises := seenProms.size
       numWitnesses := witSet.size
-    for w in dedupNames pairedWits do
+    for w in dedupNames (paired.map Prod.snd) do
       let ok ← liftTermElabM (checkWitnessBody env w)
       unless ok do
         errs := errs.push
           s!"WITNESS RULE [{pfx}]: witness {w} has trivial/non-existential body"
+    for (p, w) in paired.reverse do
+      if let some pExpr := conjMap.get? p then
+        let matchOk ← liftTermElabM (checkWitnessedPairing env pExpr w)
+        unless matchOk do
+          errs := errs.push
+            (s!"WITNESS RULE [{pfx}]: Witnessed witness `{w}` Pre/Post does not match " ++
+              s!"paired promise `{p}` (expected `∀ x, Pre x → Post x`)")
     for c in allConjuncts do
       match (stripForalls c).getAppFn.consumeMData with
       | .const h _ =>
