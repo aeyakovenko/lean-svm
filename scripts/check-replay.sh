@@ -112,6 +112,16 @@ Path("build/multiacc_badmagic2.input").write_bytes(
     pack("<Q", 3) + slot64 + d0_magic + bytes(10240 + 8) + slot_extra + d1_magic + bytes(10240 + 8) +
     slot_extra2 + d1_badmagic + bytes(10240 + 8) + pack("<Q", 80) + ix80_match + owner
 )
+slot64_badowner = pack("<BBBBI32s32sQQ", 255, 0, 1, 0, 0, bytes([3]) * 32, bytes([8]) * 32, 1_000_000, 64)
+d0_badmagic = pack("<II", 0xDEADBEEF, 0) + bytes(56)
+Path("build/multiacc_badowner0.input").write_bytes(
+    pack("<Q", 3) + slot64_badowner + d0_magic + bytes(10240 + 8) + slot_extra + d1_magic + bytes(10240 + 8) +
+    slot_extra2 + d1_magic + bytes(10240 + 8) + pack("<Q", 80) + ix80_match + owner
+)
+Path("build/multiacc_badmagic0.input").write_bytes(
+    pack("<Q", 3) + slot64 + d0_badmagic + bytes(10240 + 8) + slot_extra + d1_magic + bytes(10240 + 8) +
+    slot_extra2 + d1_magic + bytes(10240 + 8) + pack("<Q", 80) + ix80_match + owner
+)
 elf = bytearray(Path("build/counter.cert.so").read_bytes())
 elf[-1] ^= 1
 Path("build/mismatch.so").write_bytes(elf)
@@ -245,4 +255,5 @@ check_walk_neg callerBoxSretShapeEntrypoint cleanpres_dup:200 cleanpres_badowner
 check_walk cleanHeaderSyscallShapeEntrypoint nocursor cleanpres_ok
 check_walk_neg cleanHeaderSyscallShapeEntrypoint cleanpres_dup:200 cleanpres_badowner:201 cleanpres_badmagic:203
 check_walk callerBoxSlotsShapeEntrypoint nocursor multiacc_ok
-check_walk_neg callerBoxSlotsShapeEntrypoint multiacc_dup2:200 multiacc_badowner2:201 multiacc_badmagic2:203
+check_walk_neg callerBoxSlotsShapeEntrypoint multiacc_dup2:200 \
+  multiacc_badowner0:201 multiacc_badmagic0:203 multiacc_badowner2:201 multiacc_badmagic2:203

@@ -3803,7 +3803,8 @@ private theorem envCallerBoxSafe_le {saved : List (UInt64 × Nat × Nat)} {D : P
     (hMod : SpillEnvModels sp frameLo a ir walk? accClean)
     (hSafe : EnvCallerBoxSafe saved D a ir) (hLe : a.le b = true) :
     EnvCallerBoxSafe saved D b ir := by
-  simp only [SpillEnv.le, SpillEnv.leWith, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at hLe
+  simp only [SpillEnv.le, SpillEnv.leWith, stackSlotsLe, boxSlotsLe,
+    Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at hLe
   refine ⟨fun r => ?_, fun sl hSl => (hLe.1.2 sl hSl).1, fun bs hBs => (hLe.2 bs hBs).1⟩
   by_cases hMem : ∃ v, (r, v) ∈ b.entries
   · rcases hMem with ⟨v, hv⟩
@@ -3849,7 +3850,8 @@ private theorem checkSpillEdge_callerBox {saved : List (UInt64 × Nat × Nat)} {
         hRegs params.toList args.toList srcEnv ir hRegs r⟩
   simp only [checkSpillEdge, Bool.and_eq_true, Bool.or_eq_true] at hEdge
   rcases hEdge.2 with hLe | ⟨_, hW⟩
-  · simp only [SpillEnv.le, SpillEnv.leWith, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at hLe
+  · simp only [SpillEnv.le, SpillEnv.leWith, stackSlotsLe, boxSlotsLe,
+      Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at hLe
     refine ⟨fun r => ?_, fun sl hSl => (hLe.1.2 sl hSl).1, fun bs hBs => (hLe.2 bs hBs).1⟩
     by_cases hMem : ∃ v, (r, v) ∈ dstEnv.entries
     · rcases hMem with ⟨v, hv⟩
