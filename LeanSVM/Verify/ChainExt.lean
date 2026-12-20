@@ -145,6 +145,77 @@ theorem commitTx_accts_cases (c : Chain) (metas : List TxAccMeta) (signers : Lis
     refine ⟨j, hj1, hKey, hW, hND, ?_⟩
     simpa [Nat.zero_add] using hVal
 
+/-- Helper: `commitIxAcctsGo` either leaves `acc k` untouched OR commits `some aPost`
+    (WITHOUT reaping 0-lamport accounts) from some writable non-duplicate slot `j` matching `k`. -/
+theorem commitIxAcctsGo_lookup (allMetas : List TxAccMeta) (allSpecs : List SerializedAccSpec)
+    (sPost : SvmState) (idx : Nat) (ms : List TxAccMeta) (ss : List SerializedAccSpec)
+    (acc : Pubkey → Option ChainAcct) (k : Pubkey) :
+    (commitIxAcctsGo allMetas allSpecs sPost idx ms ss acc k = acc k) ∨
+    (∃ (j : Nat) (hj1 : j < ms.length) (hj2 : j < ss.length),
+      (ms[j]'hj1).key = k ∧
+      metaIsWritable allMetas k = true ∧
+      (ss[j]'hj2).isDup = false ∧
+      let aPost := readChainAcctFromSlot sPost k (accPtr ACC_MEM_LO allSpecs (idx + j))
+        ((ss[j]'hj2).isExecutable != 0)
+      commitIxAcctsGo allMetas allSpecs sPost idx ms ss acc k = some aPost) := by
+  induction ms generalizing idx ss acc with
+  | nil => exact Or.inl rfl
+  | cons m ms' ih =>
+    cases ss with
+    | nil => exact Or.inl rfl
+    | cons sp ss' =>
+      unfold commitIxAcctsGo
+      by_cases hcond : (metaIsWritable allMetas m.key && !sp.isDup) = true
+      · simp only [hcond, ↓reduceIte]
+        let acc1 : Pubkey → Option ChainAcct := fun x =>
+          if x == m.key then
+            some (readChainAcctFromSlot sPost m.key (accPtr ACC_MEM_LO allSpecs idx) (sp.isExecutable != 0))
+          else acc x
+        have hrec := ih (idx + 1) ss' acc1
+        rcases hrec with hEq | ⟨j', hj1, hj2, hKey, hW, hND, hVal⟩
+        · by_cases hkm : k = m.key
+          · subst hkm
+            right
+            simp only [Bool.and_eq_true, Bool.not_eq_true'] at hcond
+            refine ⟨0, Nat.zero_lt_succ _, Nat.zero_lt_succ _, rfl, hcond.1, hcond.2, ?_⟩
+            simpa only [acc1, beq_self_eq_true, ↓reduceIte, Nat.add_zero, List.getElem_cons_zero] using hEq
+          · left
+            simpa only [acc1, beq_iff_eq, hkm, ↓reduceIte] using hEq
+        · right
+          refine ⟨j' + 1, Nat.succ_lt_succ hj1, Nat.succ_lt_succ hj2, hKey, hW, hND, ?_⟩
+          rw [show idx + (j' + 1) = idx + 1 + j' by omega]
+          exact hVal
+      · simp only [hcond, Bool.false_eq_true, ↓reduceIte]
+        rcases ih (idx + 1) ss' acc with hEq | ⟨j', hj1, hj2, hKey, hW, hND, hVal⟩
+        · exact Or.inl hEq
+        · right
+          refine ⟨j' + 1, Nat.succ_lt_succ hj1, Nat.succ_lt_succ hj2, hKey, hW, hND, ?_⟩
+          rw [show idx + (j' + 1) = idx + 1 + j' by omega]
+          exact hVal
+
+/-- **Master `commitIx` Slot Characterization (`commitIx_accts_cases`)**:
+    For ANY account `k`, `(commitIx c metas signers sPost).accts k` is EITHER unchanged (`c.accts k`),
+    OR commits `some aPost` (keeping 0-lamport accounts alive in-transaction) at a writable
+    non-duplicate slot `j < metas.length` with `(metas[j]).key = k`! -/
+theorem commitIx_accts_cases (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
+    (sPost : SvmState) (k : Pubkey) :
+    (commitIx c metas signers sPost).accts k = c.accts k ∨
+    (∃ (j : Nat) (hj : j < metas.length),
+      (metas[j]'hj).key = k ∧
+      metaIsWritable metas k = true ∧
+      ((txAccSpecs c metas signers)[j]'(txAccSpecs_length c metas signers ▸ hj)).isDup = false ∧
+      let aPost := readChainAcctFromSlot sPost k (accPtr ACC_MEM_LO (txAccSpecs c metas signers) j)
+        (((txAccSpecs c metas signers)[j]'(txAccSpecs_length c metas signers ▸ hj)).isExecutable != 0)
+      (commitIx c metas signers sPost).accts k = some aPost) := by
+  unfold commitIx
+  dsimp only
+  rcases commitIxAcctsGo_lookup metas (txAccSpecs c metas signers) sPost 0 metas
+      (txAccSpecs c metas signers) c.accts k with hEq | ⟨j, hj1, hj2, hKey, hW, hND, hVal⟩
+  · exact Or.inl hEq
+  · right
+    refine ⟨j, hj1, hKey, hW, hND, ?_⟩
+    simpa [Nat.zero_add] using hVal
+
 /-- Read a single byte from `readChainAcctFromSlot`: for `i < dataLen`, reads `s.mem (dataPtr + i)`. -/
 theorem readChainAcctFromSlot_byte (s : SvmState) (k : Pubkey) (slotPtr : Ptr) (exec : Bool)
     (i : Nat) (hi : i < (s.readU64 (slotPtr + ABI.accDataLenOffset)).toNat) :
@@ -868,13 +939,39 @@ theorem serializeTxWithCpi_cpiTrace_empty (c : Chain) (metas : List TxAccMeta) (
     (serializeTxWithCpi c metas signers ix progId hCpi).cpiTrace = [] := rfl
 
 /-- Execute one transaction against `entrypoint` with CPI handler `hCpi`, committing writable
-    accounts on `.ok () sPost` and reverting atomically on `.err`. -/
+    accounts via `commitTx` (end-of-transaction write-back + 0-lamport reaping) on `.ok () sPost`
+    and reverting atomically on `.err`. -/
 def executeChainTxnWithCpi (c : Chain) (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (hCpi : VerifyCpiHandler) : Chain :=
   let sPre := serializeTxWithCpi c metas signers ix progId hCpi
   match entrypoint ACC_MEM_LO sPre with
   | .ok () sPost => commitTx c metas signers sPost
   | .err _ _     => c
+
+/-- Execute one instruction against `entrypoint` with CPI handler `hCpi`, committing writable
+    accounts via `commitIx` WITHOUT reaping 0-lamport accounts (matching Agave's in-transaction
+    `TransactionContext` between instructions of a multi-instruction transaction). -/
+def executeChainIxWithCpi (c : Chain) (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
+    (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) (hCpi : VerifyCpiHandler) : Chain :=
+  let sPre := serializeTxWithCpi c metas signers ix progId hCpi
+  match entrypoint ACC_MEM_LO sPre with
+  | .ok () sPost => commitIx c metas signers sPost
+  | .err _ _     => c
+
+/-- Reaping `executeChainIxWithCpi` agrees identically with `executeChainTxnWithCpi` on any
+    live pre-state (`LiveChain c`). -/
+theorem reapZeroLamportAccounts_executeChainIxWithCpi_eq (c : Chain) (progId : Pubkey)
+    (entrypoint : Ptr → SolanaM Unit) (metas : List TxAccMeta) (signers : List Pubkey)
+    (ix : ByteArray) (hCpi : VerifyCpiHandler) (hLive : LiveChain c) :
+    reapZeroLamportAccounts (executeChainIxWithCpi c progId entrypoint metas signers ix hCpi) =
+      executeChainTxnWithCpi c progId entrypoint metas signers ix hCpi := by
+  unfold executeChainIxWithCpi executeChainTxnWithCpi
+  dsimp only
+  cases entrypoint ACC_MEM_LO (serializeTxWithCpi c metas signers ix progId hCpi) with
+  | err _ _ => exact reapZeroLamportAccounts_eq_self_of_live hLive
+  | ok u sPost =>
+    cases u
+    exact reapZeroLamportAccounts_commitIx_eq_commitTx c metas signers sPost hLive
 
 theorem executeChainTxnWithCpi_default (c : Chain) (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) :

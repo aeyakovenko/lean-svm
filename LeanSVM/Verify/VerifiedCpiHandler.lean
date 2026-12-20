@@ -544,7 +544,13 @@ end VerifiedCpiHandler2
 
 /-! ### 4. Layer-2 `VerifiedCloseHandler` (Backed by `Query.Close`) -/
 
-/-- Anchor-like declarative account-close handler (clears `target`, drains lamports to `dest`, reaps). -/
+/-- Declarative account-close handler: writes clearing/tombstone `fields` to `target`, drains
+    `target`'s lamports to `dest` (`target.lamports := 0`), and leaves `owner` and `data.size`
+    unchanged. Matches Agave semantics: `target` is reaped to `none` ONLY at end-of-transaction
+    (`commitTx` / `reapZeroLamportAccounts`) if no subsequent instruction in the same transaction
+    refunds lamports to `target`. Mid-transaction (`commitIx`), `target` stays alive at 0 lamports
+    with its program owner, written `fields`, and any uncleared data bytes intact (so callers
+    MUST clear/tombstone discriminator bytes in `fields` to defend against same-tx revival!). -/
 structure VerifiedCloseHandler (ι : Type) (len : UInt64) (α β : Type) where
   target   : ι
   dest     : ι
@@ -652,8 +658,10 @@ theorem exact {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArr
     let x := Query.inputs c ms sg ix pid index
     Exact (h.model x slot) ((h.eval x slot).isOk = true) (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
   exact_of_enabled_iff (h.toClose.enabled safe index slot)
-/-- Rent-reclaim theorem: on an enabled close, `target` is reaped to `none`, `dest` receives
-    `dest.lamports + target.lamports`, and `target`'s pre-reap data reflects clearing words `fs`. -/
+/-- End-of-transaction rent-reclaim theorem: on an enabled close (when no subsequent instruction in
+    the same transaction refunds `target`), end-of-tx commit (`Contract.commit` / `commitTx`) reaps
+    `target` to `none`, credits `dest` with `dest.lamports + target.lamports`, and `h.model.apply`
+    gives `target`'s mid-transaction pre-reap state (`lamports = 0`, `data` patched by `fs`). -/
 theorem outcome_reclaimed {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
     {pid : Pubkey} {ok : Bool} {result : Pubkey → Option ChainAcct} {fs : Contract.Words}
     (safe : h.toClose.Safe) (index : ι → Fin ms.length) (slot : UInt64)
@@ -693,6 +701,45 @@ theorem outcome_reclaimed {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {
     rw [hEval]
     simp only [Query.Close.contract, Contract.apply, toClose, ↓reduceIte, Contract.words_lamports]
     exact UInt64.sub_self _
+  · change ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).data = _
+    unfold model Query.Close.model
+    rw [hEval]
+    simp only [Query.Close.contract, Contract.apply, toClose, ↓reduceIte]
+    rfl
+
+/-- Mid-transaction (pre-reap) state of a close handler: before end-of-transaction reaping, `target`
+    retains its original `owner` and `data.size` at `lamports = 0`, with `data` patched ONLY by the
+    written `fields` (any uncleared bytes survive if a subsequent instruction in the same tx
+    credits lamports back to `target`!). -/
+theorem midTx_preserved {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {pid : Pubkey} {fs : Contract.Words}
+    (index : ι → Fin ms.length) (slot : UInt64)
+    (hEv : h.eval (Query.inputs c ms sg ix pid index) slot = .ok fs) :
+    let x := Query.inputs c ms sg ix pid index
+    let preReap := (h.model x slot).apply c.acctOrEmpty (x.key h.target)
+    preReap.owner = (x.acct h.target).owner ∧
+    preReap.lamports = 0 ∧
+    preReap.data.size = (x.acct h.target).data.size ∧
+    preReap.data = ((Contract.words (x.key h.target) fs).apply c.acctOrEmpty (x.key h.target)).data := by
+  let x := Query.inputs c ms sg ix pid index
+  have hEval : h.toClose.eval x slot = .ok fs := hEv
+  have hMeta := (Contract.words (x.key h.target) fs).metadata c.acctOrEmpty (x.key h.target)
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · change ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).owner = _
+    unfold model Query.Close.model
+    rw [hEval]
+    simp only [Query.Close.contract, Contract.apply, toClose, ↓reduceIte]
+    exact hMeta.2.1
+  · change ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).lamports = 0
+    unfold model Query.Close.model
+    rw [hEval]
+    simp only [Query.Close.contract, Contract.apply, toClose, ↓reduceIte, Contract.words_lamports]
+    exact UInt64.sub_self _
+  · change ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).data.size = _
+    unfold model Query.Close.model
+    rw [hEval]
+    simp only [Query.Close.contract, Contract.apply, toClose, ↓reduceIte]
+    exact hMeta.2.2.2
   · change ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).data = _
     unfold model Query.Close.model
     rw [hEval]

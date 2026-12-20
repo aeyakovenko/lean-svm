@@ -443,7 +443,10 @@ theorem ExtendedChainTrace.trans {progId : Pubkey} {entrypoint : Ptr → SolanaM
   | refl => exact h1
   | step _ hs ih => exact ExtendedChainTrace.step ih hs
 
-/-- Execute one compiled instruction `ix` of `msg` on `c` (returning `none` on failure). -/
+/-- Execute one compiled instruction `ix` of `msg` on `c` inside a transaction (returning `none`
+    on failure). Matches Agave's in-transaction `TransactionContext`: writes back writable
+    accounts via `commitIx` WITHOUT reaping 0-lamport accounts mid-transaction (0-lamport
+    reaping occurs once at end-of-transaction in `execMultiIxTx` via `reapZeroLamportAccounts`). -/
 def execCompiledIx (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (hCpi : VerifyCpiHandler)
     (extExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain)
@@ -453,12 +456,13 @@ def execCompiledIx (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
   let signers := msgSigners msg
   if pid == progId then
     match entrypoint ACC_MEM_LO (serializeTxWithCpi c metas signers ix.data progId hCpi) with
-    | .ok () sPost => some (commitTx c metas signers sPost)
+    | .ok () sPost => some (commitIx c metas signers sPost)
     | .err _ _     => none
   else
     extExec pid c metas signers ix.data
 
-/-- Sequential execution of compiled instructions, short-circuiting with `none` on any failure. -/
+/-- Sequential execution of compiled instructions inside a transaction, short-circuiting with `none`
+    on any failure. Intermediate states retain 0-lamport accounts (no mid-tx reaping). -/
 def execCompiledIxs (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (hCpi : VerifyCpiHandler)
     (extExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain)
@@ -470,19 +474,74 @@ def execCompiledIxs (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     | some c1 => execCompiledIxs progId entrypoint hCpi extExec msg c1 rest
 
 /-- **Atomic Multi-Instruction Solana Transaction Execution (`execMultiIxTx`, W1)**:
-    Runs `[ix₁, ..., ixₘ]` sequentially on `c`, returning `cₘ` if all succeed or rolling back
-    atomically to `c` unchanged if ANY instruction fails! -/
+    Runs `[ix₁, ..., ixₘ]` sequentially on `c` using in-transaction write-back (`commitIx`,
+    preserving 0-lamport accounts across instructions of the same transaction), then reaps
+    remaining 0-lamport accounts ONCE at end-of-transaction via `reapZeroLamportAccounts`
+    if all instructions succeed — or rolls back atomically to `c` unchanged if ANY instruction
+    fails! Matches Agave's `TransactionContext` + end-of-transaction accounts-db commit. -/
 def execMultiIxTx (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (hCpi : VerifyCpiHandler)
     (extExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain)
     (msg : SolanaMessage) (c : Chain) : Chain :=
   match execCompiledIxs progId entrypoint hCpi extExec msg c msg.instructions with
-  | some cFinal => cFinal
+  | some cFinal => reapZeroLamportAccounts cFinal
   | none        => c
 
-theorem execCompiledIxs_refines_extendedChainTrace
+/-- **In-Transaction Per-Instruction Step (`InTxStep`)**:
+    Exact Agave per-instruction transition inside a multi-instruction transaction (WITHOUT
+    mid-tx 0-lamport reaping):
+    - `targetIx`: target program instruction written back via `executeChainIxWithCpi` (`commitIx`,
+      so 0-lamport accounts keep their `owner`, `data`, and `executable` flag in-transaction),
+    - `externalIx`: external program `extProgId ≠ progId` satisfying `AgaveExternalIxStep`
+      (which permits crediting lamports to an existing 0-lamport account via `ownerRule`,
+      faithfully modeling Agave same-tx revival!). -/
+inductive InTxStep (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
+    (isOffCurve : IsOffCurvePda) (isProgPda allowedSigners : Pubkey → Prop) :
+    Chain → Chain → Prop where
+  | targetIx (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
+      (hCpi : VerifyCpiHandler)
+      (hPol : CpiPolicyAgave progId hCpi)
+      (hSign : ∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) :
+      InTxStep progId entrypoint isOffCurve isProgPda allowedSigners
+        c (executeChainIxWithCpi c progId entrypoint metas signers ix hCpi)
+  | externalIx {c c' : Chain} (extProgId : Pubkey)
+      (hNe : extProgId ≠ progId)
+      (hExt : AgaveExternalIxStep extProgId isOffCurve isProgPda allowedSigners c c') :
+      InTxStep progId entrypoint isOffCurve isProgPda allowedSigners c c'
+
+/-- Reflexive-transitive closure of `InTxStep` (in-transaction instruction trace before
+    end-of-transaction `reapZeroLamportAccounts`). -/
+inductive InTxTrace (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
+    (isOffCurve : IsOffCurvePda) (isProgPda allowedSigners : Pubkey → Prop) :
+    Chain → Chain → Prop where
+  | refl (c : Chain) : InTxTrace progId entrypoint isOffCurve isProgPda allowedSigners c c
+  | step {c0 c1 c2 : Chain}
+      (hPrev : InTxTrace progId entrypoint isOffCurve isProgPda allowedSigners c0 c1)
+      (hStep : InTxStep progId entrypoint isOffCurve isProgPda allowedSigners c1 c2) :
+      InTxTrace progId entrypoint isOffCurve isProgPda allowedSigners c0 c2
+
+theorem InTxTrace.single {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
+    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners : Pubkey → Prop}
+    {c0 c1 : Chain}
+    (h : InTxStep progId entrypoint isOffCurve isProgPda allowedSigners c0 c1) :
+    InTxTrace progId entrypoint isOffCurve isProgPda allowedSigners c0 c1 :=
+  InTxTrace.step (InTxTrace.refl c0) h
+
+theorem InTxTrace.trans {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
+    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners : Pubkey → Prop}
+    {c0 c1 c2 : Chain}
+    (h1 : InTxTrace progId entrypoint isOffCurve isProgPda allowedSigners c0 c1)
+    (h2 : InTxTrace progId entrypoint isOffCurve isProgPda allowedSigners c1 c2) :
+    InTxTrace progId entrypoint isOffCurve isProgPda allowedSigners c0 c2 := by
+  induction h2 with
+  | refl => exact h1
+  | step _ hs ih => exact InTxTrace.step ih hs
+
+/-- Unconditional in-transaction refinement: EVERY succeeding `execCompiledIxs` sequence
+    (including sequences with 0-lamport mid-tx accounts and same-tx revivals!) refines `InTxTrace`. -/
+theorem execCompiledIxs_refines_inTxTrace
     {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
-    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop}
+    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners : Pubkey → Prop}
     {hCpi : VerifyCpiHandler}
     {extExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain}
     {msg : SolanaMessage} (hPol : CpiPolicyAgave progId hCpi)
@@ -493,38 +552,148 @@ theorem execCompiledIxs_refines_extendedChainTrace
       AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2) :
     ∀ (ixs : List CompiledIx) (c cFinal : Chain),
       execCompiledIxs progId entrypoint hCpi extExec msg c ixs = some cFinal →
-      ExtendedChainTrace progId entrypoint isOffCurve isProgPda allowedSigners allowedInboundPdas c cFinal := by
+      InTxTrace progId entrypoint isOffCurve isProgPda allowedSigners c cFinal := by
   intro ixs
   induction ixs with
-  | nil => intro c cFinal hEq; cases hEq; exact ExtendedChainTrace.refl c
+  | nil =>
+    intro c cFinal hEq
+    cases hEq
+    exact InTxTrace.refl c
   | cons ix rest ih =>
     intro c cFinal hEq
     unfold execCompiledIxs at hEq
     cases hOne : execCompiledIx progId entrypoint hCpi extExec msg c ix with
-    | none => rw [hOne] at hEq; cases hEq
+    | none =>
+      rw [hOne] at hEq
+      cases hEq
     | some c1 =>
       rw [hOne] at hEq
       have hRest := ih c1 cFinal hEq
-      have hStep : ExtendedChainStep progId entrypoint isOffCurve isProgPda allowedSigners allowedInboundPdas c c1 := by
-        unfold execCompiledIx at hOne; dsimp only at hOne
+      have hStep : InTxStep progId entrypoint isOffCurve isProgPda allowedSigners c c1 := by
+        unfold execCompiledIx at hOne
+        dsimp only at hOne
         by_cases hPid : (ixProgramId msg ix == progId) = true
         · simp only [hPid, ↓reduceIte] at hOne
           cases hRun : entrypoint ACC_MEM_LO
               (serializeTxWithCpi c (toTxAccMetas msg ix) (msgSigners msg) ix.data progId hCpi) with
-          | err _ _ => rw [hRun] at hOne; cases hOne
+          | err _ _ =>
+            rw [hRun] at hOne
+            cases hOne
           | ok u sPost =>
-            cases u; rw [hRun] at hOne; cases hOne
+            cases u
+            rw [hRun] at hOne
+            cases hOne
+            have hExec : executeChainIxWithCpi c progId entrypoint
+                (toTxAccMetas msg ix) (msgSigners msg) ix.data hCpi =
+                commitIx c (toTxAccMetas msg ix) (msgSigners msg) sPost := by
+              unfold executeChainIxWithCpi
+              dsimp only
+              rw [hRun]
+            rw [← hExec]
+            exact InTxStep.targetIx c (toTxAccMetas msg ix) (msgSigners msg) ix.data hCpi hPol hSign
+        · simp only [hPid, Bool.false_eq_true, ↓reduceIte] at hOne
+          have hNe : ixProgramId msg ix ≠ progId := fun heq => hPid (beq_iff_eq.mpr heq)
+          exact InTxStep.externalIx (ixProgramId msg ix) hNe
+            (hExtSound (ixProgramId msg ix) c (toTxAccMetas msg ix) (msgSigners msg) ix.data c1 hNe hSign hOne)
+      exact InTxTrace.trans (InTxTrace.single hStep) hRest
+
+/-- Unconditional multi-instruction transaction characterization: `execMultiIxTx` either rolls back
+    atomically (`= c`) OR commits `reapZeroLamportAccounts cFinal` for some `InTxTrace c cFinal`. -/
+theorem multiIxTx_refines_inTxTrace
+    {verifySig : Ed25519Verifier} {msgBytes : ByteArray}
+    {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
+    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners : Pubkey → Prop}
+    {hCpi : VerifyCpiHandler}
+    {extExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain}
+    {c : Chain} {msg : SolanaMessage} {sigs : List ByteArray}
+    (hSan : SanitizedTx verifySig msgBytes c msg sigs)
+    (hCrypto : Ed25519CryptoAssumptions verifySig isOffCurve allowedSigners)
+    (hPol : CpiPolicyAgave progId hCpi)
+    (hExtSound : ∀ extPid c1 metas signers ixData c2,
+      extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
+      extExec extPid c1 metas signers ixData = some c2 →
+      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2) :
+    execMultiIxTx progId entrypoint hCpi extExec msg c = c ∨
+    ∃ cFinal, InTxTrace progId entrypoint isOffCurve isProgPda allowedSigners c cFinal ∧
+      execMultiIxTx progId entrypoint hCpi extExec msg c = reapZeroLamportAccounts cFinal := by
+  have hSign := sanitizedTx_signers_authorized_and_onCurve hSan hCrypto
+  unfold execMultiIxTx
+  cases hRun : execCompiledIxs progId entrypoint hCpi extExec msg c msg.instructions with
+  | none => exact Or.inl rfl
+  | some cFinal =>
+    exact Or.inr ⟨cFinal, execCompiledIxs_refines_inTxTrace hPol hSign hExtSound msg.instructions c cFinal hRun, rfl⟩
+
+/-- Transaction-level trace refinement for `execCompiledIxs`: holds when every intermediate
+    instruction preserves `LiveChain` (no mid-transaction 0-lamport accounts that could be
+    revived before end-of-transaction reaping). For transactions that DO drain an account to 0
+    lamports mid-transaction (e.g. `[close, transfer]`), use `execCompiledIxs_refines_inTxTrace`! -/
+theorem execCompiledIxs_refines_extendedChainTrace
+    {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
+    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop}
+    {hCpi : VerifyCpiHandler}
+    {extExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain}
+    {msg : SolanaMessage} (hPol : CpiPolicyAgave progId hCpi)
+    (hSign : ∀ k ∈ msgSigners msg, allowedSigners k ∧ ¬ isOffCurve k)
+    (hExtSound : ∀ extPid c1 metas signers ixData c2,
+      extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
+      extExec extPid c1 metas signers ixData = some c2 →
+      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
+    (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
+      execCompiledIx progId entrypoint hCpi extExec msg c1 ix = some c2 → LiveChain c2) :
+    ∀ (ixs : List CompiledIx) (c cFinal : Chain),
+      (∀ ix ∈ ixs, ix ∈ msg.instructions) →
+      LiveChain c →
+      execCompiledIxs progId entrypoint hCpi extExec msg c ixs = some cFinal →
+      ExtendedChainTrace progId entrypoint isOffCurve isProgPda allowedSigners allowedInboundPdas c cFinal ∧
+        LiveChain cFinal := by
+  intro ixs
+  induction ixs with
+  | nil =>
+    intro c cFinal _ hLive hEq
+    cases hEq
+    exact ⟨ExtendedChainTrace.refl c, hLive⟩
+  | cons ix rest ih =>
+    intro c cFinal hSub hLive hEq
+    unfold execCompiledIxs at hEq
+    cases hOne : execCompiledIx progId entrypoint hCpi extExec msg c ix with
+    | none =>
+      rw [hOne] at hEq
+      cases hEq
+    | some c1 =>
+      rw [hOne] at hEq
+      have hIxIn : ix ∈ msg.instructions := hSub ix List.mem_cons_self
+      have hLive1 : LiveChain c1 := hLiveStep ix hIxIn c c1 hLive hOne
+      obtain ⟨hRest, hLiveFinal⟩ := ih c1 cFinal (fun x hx => hSub x (List.mem_cons_of_mem ix hx)) hLive1 hEq
+      have hStep : ExtendedChainStep progId entrypoint isOffCurve isProgPda allowedSigners allowedInboundPdas c c1 := by
+        unfold execCompiledIx at hOne
+        dsimp only at hOne
+        by_cases hPid : (ixProgramId msg ix == progId) = true
+        · simp only [hPid, ↓reduceIte] at hOne
+          cases hRun : entrypoint ACC_MEM_LO
+              (serializeTxWithCpi c (toTxAccMetas msg ix) (msgSigners msg) ix.data progId hCpi) with
+          | err _ _ =>
+            rw [hRun] at hOne
+            cases hOne
+          | ok u sPost =>
+            cases u
+            rw [hRun] at hOne
+            cases hOne
+            have hCommitEq : commitIx c (toTxAccMetas msg ix) (msgSigners msg) sPost =
+                commitTx c (toTxAccMetas msg ix) (msgSigners msg) sPost :=
+              commitIx_eq_commitTx_of_live c (toTxAccMetas msg ix) (msgSigners msg) sPost hLive hLive1
             have hExec : executeChainTxnWithCpi c progId entrypoint
                 (toTxAccMetas msg ix) (msgSigners msg) ix.data hCpi =
-                commitTx c (toTxAccMetas msg ix) (msgSigners msg) sPost := by
-              unfold executeChainTxnWithCpi; dsimp only; rw [hRun]
+                commitIx c (toTxAccMetas msg ix) (msgSigners msg) sPost := by
+              unfold executeChainTxnWithCpi
+              dsimp only
+              rw [hRun, hCommitEq]
             rw [← hExec]
             exact ExtendedChainStep.targetTx c (toTxAccMetas msg ix) (msgSigners msg) ix.data hCpi hPol hSign
         · simp only [hPid, Bool.false_eq_true, ↓reduceIte] at hOne
           have hNe : ixProgramId msg ix ≠ progId := fun heq => hPid (beq_iff_eq.mpr heq)
           exact agaveExternalIxStep_implies_extendedChainStep hNe
             (hExtSound (ixProgramId msg ix) c (toTxAccMetas msg ix) (msgSigners msg) ix.data c1 hNe hSign hOne)
-      exact ExtendedChainTrace.trans (ExtendedChainTrace.single hStep) hRest
+      exact ⟨ExtendedChainTrace.trans (ExtendedChainTrace.single hStep) hRest, hLiveFinal⟩
 
 /-- Backwards-compatible `execCompiledIxs_refines_extendedChainTrace` accepting strict `CpiPolicy`. -/
 theorem execCompiledIxs_refines_extendedChainTrace_of_cpiPolicy
@@ -537,16 +706,63 @@ theorem execCompiledIxs_refines_extendedChainTrace_of_cpiPolicy
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2) :
+      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
+    (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
+      execCompiledIx progId entrypoint hCpi extExec msg c1 ix = some c2 → LiveChain c2) :
     ∀ (ixs : List CompiledIx) (c cFinal : Chain),
+      (∀ ix ∈ ixs, ix ∈ msg.instructions) →
+      LiveChain c →
       execCompiledIxs progId entrypoint hCpi extExec msg c ixs = some cFinal →
-      ExtendedChainTrace progId entrypoint isOffCurve isProgPda allowedSigners allowedInboundPdas c cFinal :=
-  execCompiledIxs_refines_extendedChainTrace (cpiPolicy_implies_cpiPolicyAgave hPol) hSign hExtSound
+      ExtendedChainTrace progId entrypoint isOffCurve isProgPda allowedSigners allowedInboundPdas c cFinal ∧
+        LiveChain cFinal :=
+  execCompiledIxs_refines_extendedChainTrace (cpiPolicy_implies_cpiPolicyAgave hPol) hSign hExtSound hLiveStep
+
+/-- **Single-Instruction Target Refinement (`singleIxTx_target_refines_extendedChainTrace`)**:
+    For a single-instruction target transaction (`msg.instructions = [cix]`, `ixProgramId = progId`),
+    end-of-tx reaping `reapZeroLamportAccounts (commitIx ...)` equals `commitTx ...` EVEN WHEN the
+    instruction drains accounts to 0 lamports (e.g. account close) — no `hLiveStep` needed! -/
+theorem singleIxTx_target_refines_extendedChainTrace
+    {verifySig : Ed25519Verifier} {msgBytes : ByteArray}
+    {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
+    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop}
+    {hCpi : VerifyCpiHandler}
+    {extExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain}
+    {c : Chain} {msg : SolanaMessage} {sigs : List ByteArray} {cix : CompiledIx}
+    (hSingle : msg.instructions = [cix])
+    (hPid : ixProgramId msg cix = progId)
+    (hLive : LiveChain c)
+    (hSan : SanitizedTx verifySig msgBytes c msg sigs)
+    (hCrypto : Ed25519CryptoAssumptions verifySig isOffCurve allowedSigners)
+    (hPol : CpiPolicyAgave progId hCpi) :
+    ExtendedChainTrace progId entrypoint isOffCurve isProgPda allowedSigners allowedInboundPdas
+      c (execMultiIxTx progId entrypoint hCpi extExec msg c) := by
+  have hSign := sanitizedTx_signers_authorized_and_onCurve hSan hCrypto
+  unfold execMultiIxTx
+  rw [hSingle]
+  unfold execCompiledIxs execCompiledIx
+  simp only [hPid, beq_self_eq_true, ↓reduceIte]
+  cases hRun : entrypoint ACC_MEM_LO
+      (serializeTxWithCpi c (toTxAccMetas msg cix) (msgSigners msg) cix.data progId hCpi) with
+  | err _ _ => exact ExtendedChainTrace.refl c
+  | ok u sPost =>
+    cases u
+    dsimp only [execCompiledIxs]
+    rw [reapZeroLamportAccounts_commitIx_eq_commitTx c (toTxAccMetas msg cix) (msgSigners msg) sPost hLive]
+    have hExec : executeChainTxnWithCpi c progId entrypoint
+        (toTxAccMetas msg cix) (msgSigners msg) cix.data hCpi =
+        commitTx c (toTxAccMetas msg cix) (msgSigners msg) sPost := by
+      unfold executeChainTxnWithCpi
+      dsimp only
+      rw [hRun]
+    rw [← hExec]
+    exact ExtendedChainTrace.single
+      (ExtendedChainStep.targetTx c (toTxAccMetas msg cix) (msgSigners msg) cix.data hCpi hPol hSign)
 
 /-- **MASTER W1+W2+W3 REFINEMENT THEOREM (`multiIxTx_refines_extendedChainTrace`)**:
-    For ANY `SanitizedTx` under `Ed25519CryptoAssumptions` and ANY Agave-exact `CpiPolicyAgave`
-    handler, BOTH rollback (`c' = c`) AND full success (`c₀ → c₁ → ... → cₘ`) of `execMultiIxTx`
-    refine `ExtendedChainTrace`! -/
+    For ANY `SanitizedTx` under `Ed25519CryptoAssumptions`, `CpiPolicyAgave`, and `LiveChain`
+    preservation across intermediate instructions (no mid-tx 0-lamport accounts), BOTH rollback
+    (`c' = c`) AND full success (`c₀ → c₁ → ... → cₘ`) of `execMultiIxTx` refine `ExtendedChainTrace`!
+    For transactions with mid-tx 0-lamport accounts / same-tx revival, use `multiIxTx_refines_inTxTrace`. -/
 theorem multiIxTx_refines_extendedChainTrace
     {verifySig : Ed25519Verifier} {msgBytes : ByteArray}
     {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
@@ -560,7 +776,10 @@ theorem multiIxTx_refines_extendedChainTrace
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2) :
+      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
+    (hLive : LiveChain c)
+    (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
+      execCompiledIx progId entrypoint hCpi extExec msg c1 ix = some c2 → LiveChain c2) :
     ExtendedChainTrace progId entrypoint isOffCurve isProgPda allowedSigners allowedInboundPdas
       c (execMultiIxTx progId entrypoint hCpi extExec msg c) := by
   have hSign := sanitizedTx_signers_authorized_and_onCurve hSan hCrypto
@@ -568,7 +787,12 @@ theorem multiIxTx_refines_extendedChainTrace
   cases hRun : execCompiledIxs progId entrypoint hCpi extExec msg c msg.instructions with
   | none => exact ExtendedChainTrace.refl c
   | some cFinal =>
-    exact execCompiledIxs_refines_extendedChainTrace hPol hSign hExtSound msg.instructions c cFinal hRun
+    dsimp only
+    obtain ⟨hTr, hLiveFinal⟩ :=
+      execCompiledIxs_refines_extendedChainTrace hPol hSign hExtSound hLiveStep msg.instructions c cFinal
+        (fun _ h => h) hLive hRun
+    rw [reapZeroLamportAccounts_eq_self_of_live hLiveFinal]
+    exact hTr
 
 /-- Backwards-compatible `multiIxTx_refines_extendedChainTrace` accepting strict `CpiPolicy`. -/
 theorem multiIxTx_refines_extendedChainTrace_of_cpiPolicy
@@ -584,13 +808,17 @@ theorem multiIxTx_refines_extendedChainTrace_of_cpiPolicy
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2) :
+      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
+    (hLive : LiveChain c)
+    (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
+      execCompiledIx progId entrypoint hCpi extExec msg c1 ix = some c2 → LiveChain c2) :
     ExtendedChainTrace progId entrypoint isOffCurve isProgPda allowedSigners allowedInboundPdas
       c (execMultiIxTx progId entrypoint hCpi extExec msg c) :=
-  multiIxTx_refines_extendedChainTrace hSan hCrypto (cpiPolicy_implies_cpiPolicyAgave hPol) hExtSound
+  multiIxTx_refines_extendedChainTrace hSan hCrypto (cpiPolicy_implies_cpiPolicyAgave hPol) hExtSound hLive hLiveStep
 
 /-- **Zero-External-Hypothesis Corollary (`multiIxTx_targetOnly_refines_extendedChainTrace`)**:
-    Multi-instruction transactions targeting only `progId` refine `ExtendedChainTrace` directly. -/
+    Multi-instruction transactions targeting only `progId` (and preserving `LiveChain` mid-tx)
+    refine `ExtendedChainTrace` directly. -/
 theorem multiIxTx_targetOnly_refines_extendedChainTrace
     {verifySig : Ed25519Verifier} {msgBytes : ByteArray}
     {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
@@ -598,10 +826,13 @@ theorem multiIxTx_targetOnly_refines_extendedChainTrace
     {hCpi : VerifyCpiHandler} {c : Chain} {msg : SolanaMessage} {sigs : List ByteArray}
     (hSan : SanitizedTx verifySig msgBytes c msg sigs)
     (hCrypto : Ed25519CryptoAssumptions verifySig isOffCurve allowedSigners)
-    (hPol : CpiPolicyAgave progId hCpi) :
+    (hPol : CpiPolicyAgave progId hCpi)
+    (hLive : LiveChain c)
+    (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
+      execCompiledIx progId entrypoint hCpi (fun _ _ _ _ _ => none) msg c1 ix = some c2 → LiveChain c2) :
     ExtendedChainTrace progId entrypoint isOffCurve isProgPda allowedSigners allowedInboundPdas
       c (execMultiIxTx progId entrypoint hCpi (fun _ _ _ _ _ => none) msg c) :=
-  multiIxTx_refines_extendedChainTrace hSan hCrypto hPol (fun _ _ _ _ _ _ _ _ h => by cases h)
+  multiIxTx_refines_extendedChainTrace hSan hCrypto hPol (fun _ _ _ _ _ _ _ _ h => by cases h) hLive hLiveStep
 
 /-- Backwards-compatible `multiIxTx_targetOnly_refines_extendedChainTrace` accepting strict `CpiPolicy`. -/
 theorem multiIxTx_targetOnly_refines_extendedChainTrace_of_cpiPolicy
@@ -611,12 +842,16 @@ theorem multiIxTx_targetOnly_refines_extendedChainTrace_of_cpiPolicy
     {hCpi : VerifyCpiHandler} {c : Chain} {msg : SolanaMessage} {sigs : List ByteArray}
     (hSan : SanitizedTx verifySig msgBytes c msg sigs)
     (hCrypto : Ed25519CryptoAssumptions verifySig isOffCurve allowedSigners)
-    (hPol : CpiPolicy progId hCpi) :
+    (hPol : CpiPolicy progId hCpi)
+    (hLive : LiveChain c)
+    (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
+      execCompiledIx progId entrypoint hCpi (fun _ _ _ _ _ => none) msg c1 ix = some c2 → LiveChain c2) :
     ExtendedChainTrace progId entrypoint isOffCurve isProgPda allowedSigners allowedInboundPdas
       c (execMultiIxTx progId entrypoint hCpi (fun _ _ _ _ _ => none) msg c) :=
-  multiIxTx_targetOnly_refines_extendedChainTrace hSan hCrypto (cpiPolicy_implies_cpiPolicyAgave hPol)
+  multiIxTx_targetOnly_refines_extendedChainTrace hSan hCrypto (cpiPolicy_implies_cpiPolicyAgave hPol) hLive hLiveStep
 
-/-- Any `ExtendedChainTrace` invariant transfers immediately to atomic `execMultiIxTx`. -/
+/-- Any `ExtendedChainTrace` invariant transfers immediately to atomic `execMultiIxTx`
+    when intermediate instructions preserve `LiveChain`. -/
 theorem multiIxTx_preserves_of_trace_inv
     {verifySig : Ed25519Verifier} {msgBytes : ByteArray}
     {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
@@ -635,9 +870,12 @@ theorem multiIxTx_preserves_of_trace_inv
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
       AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
+    (hLive : LiveChain c)
+    (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
+      execCompiledIx progId entrypoint hCpi extExec msg c1 ix = some c2 → LiveChain c2)
     (hInit : Inv c) :
     Inv (execMultiIxTx progId entrypoint hCpi extExec msg c) :=
-  hInvTrace c _ (multiIxTx_refines_extendedChainTrace hSan hCrypto hPol hExtSound) hInit
+  hInvTrace c _ (multiIxTx_refines_extendedChainTrace hSan hCrypto hPol hExtSound hLive hLiveStep) hInit
 
 /-- Backwards-compatible `multiIxTx_preserves_of_trace_inv` accepting strict `CpiPolicy`. -/
 theorem multiIxTx_preserves_of_trace_inv_of_cpiPolicy
@@ -658,9 +896,13 @@ theorem multiIxTx_preserves_of_trace_inv_of_cpiPolicy
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
       AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2)
+    (hLive : LiveChain c)
+    (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
+      execCompiledIx progId entrypoint hCpi extExec msg c1 ix = some c2 → LiveChain c2)
     (hInit : Inv c) :
     Inv (execMultiIxTx progId entrypoint hCpi extExec msg c) :=
-  multiIxTx_preserves_of_trace_inv hInvTrace hSan hCrypto (cpiPolicy_implies_cpiPolicyAgave hPol) hExtSound hInit
+  multiIxTx_preserves_of_trace_inv hInvTrace hSan hCrypto (cpiPolicy_implies_cpiPolicyAgave hPol) hExtSound
+    hLive hLiveStep hInit
 
 /-! ### 5. Concrete 0-Hypothesis Non-Vacuity Witnesses (W1 & W3) -/
 
@@ -962,25 +1204,120 @@ theorem sanitizedTx_multiIx_witness :
     have hOv0 : acctPre.lamports.toNat + (250 : UInt64).toNat < 2 ^ 64 := by decide
     rw [hPid0, hNe]; simp only [Bool.false_eq_true, ↓reduceIte, beq_self_eq_true]
     rw [hGet0]; simp only [hOv0, ↓reduceIte]
+  have hLive0 : LiveChain c0 := by
+    intro k a hGet
+    dsimp only [c0, mkOneAcctChain, acctPre] at hGet
+    split at hGet
+    · cases hGet
+      decide
+    · cases hGet
+  have hLiveStepIx0 : ∀ c1 c2, LiveChain c1 →
+      extExec Pubkey.zero c1 (toTxAccMetas msg ix0) (msgSigners msg) ix0.data = some c2 →
+      LiveChain c2 := by
+    intro c1 c2 hL1 hRun
+    unfold extExec creditLamportsExtExec at hRun
+    simp only [beq_self_eq_true, ↓reduceIte] at hRun
+    cases hG : c1.accts demoSenderKey with
+    | none =>
+      rw [hG] at hRun
+      cases hRun
+    | some a0 =>
+      rw [hG] at hRun
+      by_cases hOv : a0.lamports.toNat + (250 : UInt64).toNat < 2 ^ 64
+      · simp only [hOv, ↓reduceIte, Option.some.injEq] at hRun
+        subst hRun
+        intro k a hGet
+        dsimp only at hGet
+        by_cases hk : (k == demoSenderKey) = true
+        · simp only [hk, ↓reduceIte, Option.some.injEq] at hGet
+          subst hGet
+          intro hZ
+          have hNat := congrArg UInt64.toNat hZ
+          rw [u64_add_toNat_noWrap hOv] at hNat
+          have hPos : (250 : UInt64).toNat = 250 := rfl
+          have hZ0 : (0 : UInt64).toNat = 0 := rfl
+          omega
+        · simp only [hk, Bool.false_eq_true, ↓reduceIte] at hGet
+          exact hL1 k a hGet
+      · simp only [hOv, ↓reduceIte] at hRun
+        cases hRun
+  have hLiveStepCommit : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
+      execCompiledIx demoProgId (fun _ => return ()) defaultCpiHandler extExec msg c1 ix = some c2 →
+      LiveChain c2 := by
+    intro ix hIn c1 c2 hL1 hRun
+    simp only [msg, List.mem_cons, List.not_mem_nil, or_false] at hIn
+    rcases hIn with rfl | rfl
+    · unfold execCompiledIx at hRun
+      dsimp only at hRun
+      have hPid0 : ixProgramId msg ix0 = Pubkey.zero := rfl
+      have hNe : (Pubkey.zero == demoProgId) = false := by decide
+      rw [hPid0, hNe] at hRun
+      simp only [Bool.false_eq_true, ↓reduceIte] at hRun
+      exact hLiveStepIx0 c1 c2 hL1 hRun
+    · unfold execCompiledIx at hRun
+      dsimp only at hRun
+      have hPid1 : ixProgramId msg ix1 = demoProgId := rfl
+      rw [hPid1] at hRun
+      simp only [beq_self_eq_true, ↓reduceIte] at hRun
+      change some (commitIx c1 [] (msgSigners msg) _) = some c2 at hRun
+      cases hRun
+      intro k a hGet
+      rw [commitIx_readOnly_eq c1 [] (msgSigners msg) _ rfl] at hGet
+      exact hL1 k a hGet
+  have hLiveStepRollback : ∀ ix ∈ msg.instructions, ∀ c1 c2, LiveChain c1 →
+      execCompiledIx demoProgId (fun _ => SolanaM.fail 1) defaultCpiHandler extExec msg c1 ix = some c2 →
+      LiveChain c2 := by
+    intro ix hIn c1 c2 hL1 hRun
+    simp only [msg, List.mem_cons, List.not_mem_nil, or_false] at hIn
+    rcases hIn with rfl | rfl
+    · unfold execCompiledIx at hRun
+      dsimp only at hRun
+      have hPid0 : ixProgramId msg ix0 = Pubkey.zero := rfl
+      have hNe : (Pubkey.zero == demoProgId) = false := by decide
+      rw [hPid0, hNe] at hRun
+      simp only [Bool.false_eq_true, ↓reduceIte] at hRun
+      exact hLiveStepIx0 c1 c2 hL1 hRun
+    · unfold execCompiledIx at hRun
+      dsimp only at hRun
+      have hPid1 : ixProgramId msg ix1 = demoProgId := rfl
+      rw [hPid1] at hRun
+      simp only [beq_self_eq_true, ↓reduceIte, SolanaM.fail] at hRun
+      cases hRun
   refine ⟨hSan,
-    multiIxTx_refines_extendedChainTrace hSan hCrypto (defaultCpiHandler_satisfies_cpiPolicyAgave demoProgId) hExtSound,
+    multiIxTx_refines_extendedChainTrace hSan hCrypto (defaultCpiHandler_satisfies_cpiPolicyAgave demoProgId)
+      hExtSound hLive0 hLiveStepCommit,
     ?_,
-    multiIxTx_refines_extendedChainTrace_of_cpiPolicy hSan hCrypto (defaultCpiHandler_satisfies_cpiPolicy demoProgId) hExtSound,
+    multiIxTx_refines_extendedChainTrace_of_cpiPolicy hSan hCrypto (defaultCpiHandler_satisfies_cpiPolicy demoProgId)
+      hExtSound hLive0 hLiveStepRollback,
     ?_⟩
-  · dsimp only [cCommit]; unfold execMultiIxTx
+  · dsimp only [cCommit]
+    unfold execMultiIxTx
     change ∃ a, (match execCompiledIxs demoProgId (fun _ => return ()) defaultCpiHandler extExec msg c0 [ix0, ix1] with
-      | some cFinal => cFinal | none => c0).accts demoSenderKey = some a ∧ a.lamports = 1250
-    unfold execCompiledIxs; rw [hStep0]; unfold execCompiledIxs execCompiledIx; dsimp only
+      | some cFinal => reapZeroLamportAccounts cFinal | none => c0).accts demoSenderKey = some a ∧ a.lamports = 1250
+    unfold execCompiledIxs
+    rw [hStep0]
+    unfold execCompiledIxs execCompiledIx
+    dsimp only
     have hPid1 : ixProgramId msg ix1 = demoProgId := rfl
-    rw [hPid1]; simp only [beq_self_eq_true, ↓reduceIte]
-    change ∃ a, (commitTx _ [] [demoSenderKey] _).accts demoSenderKey = some a ∧ a.lamports = 1250
-    rw [commitTx_readOnly_eq _ [] [demoSenderKey] _ rfl]
-    exact ⟨{ acctPre with key := demoSenderKey, lamports := acctPre.lamports + 250 }, by simp, by decide⟩
-  · dsimp only [cRollback]; unfold execMultiIxTx
+    rw [hPid1]
+    simp only [beq_self_eq_true, ↓reduceIte]
+    change ∃ a, (reapZeroLamportAccounts (commitIx _ [] [demoSenderKey] _)).accts demoSenderKey = some a ∧
+      a.lamports = 1250
+    refine ⟨{ acctPre with key := demoSenderKey, lamports := acctPre.lamports + 250 }, ?_, by decide⟩
+    rw [reapZeroLamportAccounts_accts_some]
+    refine ⟨?_, by decide⟩
+    rw [commitIx_readOnly_eq _ [] [demoSenderKey] _ rfl]
+    simp
+  · dsimp only [cRollback]
+    unfold execMultiIxTx
     change (match execCompiledIxs demoProgId (fun _ => SolanaM.fail 1) defaultCpiHandler extExec msg c0 [ix0, ix1] with
-      | some cFinal => cFinal | none => c0) = c0
-    unfold execCompiledIxs; rw [hStep0]; unfold execCompiledIxs execCompiledIx; dsimp only
+      | some cFinal => reapZeroLamportAccounts cFinal | none => c0) = c0
+    unfold execCompiledIxs
+    rw [hStep0]
+    unfold execCompiledIxs execCompiledIx
+    dsimp only
     have hPid1 : ixProgramId msg ix1 = demoProgId := rfl
-    rw [hPid1]; simp only [beq_self_eq_true, ↓reduceIte, SolanaM.fail]
+    rw [hPid1]
+    simp only [beq_self_eq_true, ↓reduceIte, SolanaM.fail]
 
 end LeanSVM.Verify

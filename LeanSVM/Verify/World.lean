@@ -1023,7 +1023,9 @@ private theorem commitAcctsGo_keysConsistent (allMetas : List TxAccMeta)
       ∀ k a, commitAcctsGo allMetas allSpecs sPost idx ms ss acc k = some a → a.key = k := by
   intro idx ms
   induction ms generalizing idx with
-  | nil => intro ss acc hkc k a ha; exact hkc k a ha
+  | nil =>
+    intro ss acc hkc k a ha
+    exact hkc k a ha
   | cons m ms' ih =>
     intro ss acc hkc k a ha
     cases ss with
@@ -1043,12 +1045,15 @@ private theorem commitAcctsGo_keysConsistent (allMetas : List TxAccMeta)
         · exact hkc k' a' ha'
       · exact hkc k' a' ha'
 
-/-- Commit a succeeding transaction's writable account updates back to persistent `Chain` state.
+/-- Commit a succeeding single-instruction transaction's writable account updates back to persistent
+    `Chain` state (end-of-transaction write-back + 0-lamport reaping).
     Writes back ALL writable non-duplicate accounts in `metas` from `sPost` — reaping any
-    writable account with post-transaction `lamports == 0` to `none` (exact Agave 0-lamport
-    account deletion semantics, allowing closed accounts to be re-created cleanly at the same
-    pubkey), and otherwise writing `some aPost` (propagating both `progId`-owned state and
+    writable account with post-transaction `lamports == 0` to `none` (exact Agave end-of-transaction
+    0-lamport account deletion semantics, allowing closed accounts to be re-created cleanly in a
+    later transaction), and otherwise writing `some aPost` (propagating both `progId`-owned state and
     CPI-mutated writable accounts such as SPL Token v1, System Program, and external matchers).
+    For per-instruction write-back INSIDE a multi-instruction transaction (where Agave keeps
+    0-lamport accounts alive until end-of-transaction), see `commitIx` + `reapZeroLamportAccounts`.
     `sysInvokeSignedC` enforces Agave's ownership/lamport rules on callees and programs establish
     `WritesWithin` their own accounts + CPI targets.
 
@@ -1062,6 +1067,252 @@ def commitTx (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (sPost
   { c with
     accts := commitAcctsGo metas specs sPost 0 metas specs c.accts
     keysConsistent := commitAcctsGo_keysConsistent metas specs sPost 0 metas specs c.accts c.keysConsistent }
+
+/-- Write back ALL writable non-duplicate accounts in `metas` from `sPost` into `accts`
+    WITHOUT reaping 0-lamport accounts. Matches Agave's in-transaction `TransactionContext`
+    after an individual instruction: a 0-lamport account remains present with its `owner`,
+    `data`, and `executable` flag intact for subsequent instructions in the same transaction
+    (so a later lamport credit in the same transaction revives it), and is reaped ONLY at
+    end-of-transaction via `reapZeroLamportAccounts`. -/
+def commitIxAcctsGo (allMetas : List TxAccMeta) (allSpecs : List SerializedAccSpec) (sPost : SvmState)
+    (idx : Nat) : List TxAccMeta → List SerializedAccSpec → (Pubkey → Option ChainAcct) →
+    (Pubkey → Option ChainAcct)
+  | m :: ms', spec :: ss', acc =>
+    let acc' :=
+      if metaIsWritable allMetas m.key && !spec.isDup then
+        let p := accPtr ACC_MEM_LO allSpecs idx
+        let aPost := readChainAcctFromSlot sPost m.key p (spec.isExecutable != 0)
+        fun k => if k == m.key then some aPost else acc k
+      else acc
+    commitIxAcctsGo allMetas allSpecs sPost (idx + 1) ms' ss' acc'
+  | _, _, acc => acc
+
+private theorem commitIxAcctsGo_keysConsistent (allMetas : List TxAccMeta)
+    (allSpecs : List SerializedAccSpec) (sPost : SvmState) :
+    ∀ (idx : Nat) (ms : List TxAccMeta) (ss : List SerializedAccSpec)
+      (acc : Pubkey → Option ChainAcct),
+      (∀ k a, acc k = some a → a.key = k) →
+      ∀ k a, commitIxAcctsGo allMetas allSpecs sPost idx ms ss acc k = some a → a.key = k := by
+  intro idx ms
+  induction ms generalizing idx with
+  | nil =>
+    intro ss acc hkc k a ha
+    exact hkc k a ha
+  | cons m ms' ih =>
+    intro ss acc hkc k a ha
+    cases ss with
+    | nil => exact hkc k a ha
+    | cons sp ss' =>
+      apply ih (idx + 1) ss' _ ?_ k a ha
+      intro k' a' ha'
+      dsimp only at ha'
+      split at ha'
+      · dsimp only at ha'
+        split at ha'
+        · rename_i heq
+          cases ha'
+          exact (beq_iff_eq.mp heq).symm
+        · exact hkc k' a' ha'
+      · exact hkc k' a' ha'
+
+/-- In-transaction per-instruction write-back to `Chain` WITHOUT reaping 0-lamport accounts.
+    Models Agave `TransactionContext` between instructions of a transaction: writable accounts
+    drained to 0 lamports remain `some aPost` (keeping `owner`, `data`, and `executable`) until
+    end-of-transaction finalization (`reapZeroLamportAccounts`). -/
+def commitIx (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (sPost : SvmState) : Chain :=
+  let specs := txAccSpecs c metas signers
+  { c with
+    accts := commitIxAcctsGo metas specs sPost 0 metas specs c.accts
+    keysConsistent := commitIxAcctsGo_keysConsistent metas specs sPost 0 metas specs c.accts c.keysConsistent }
+
+/-- End-of-transaction Agave account reaping: delete every account whose final post-transaction
+    lamports equal `0` (`none`), preserving every account with nonzero lamports unchanged. -/
+def reapZeroLamportAccounts (c : Chain) : Chain :=
+  { c with
+    accts := fun k =>
+      match c.accts k with
+      | some a => if a.lamports == 0 then none else some a
+      | none => none
+    keysConsistent := by
+      intro k a ha
+      cases h : c.accts k with
+      | none => simp [h] at ha
+      | some b =>
+        simp only [h] at ha
+        split at ha
+        · cases ha
+        · cases ha
+          exact c.keysConsistent k a h }
+
+/-- Persistent accounts-db liveness invariant: every stored account has nonzero lamports. -/
+def LiveChain (c : Chain) : Prop :=
+  ∀ k a, c.accts k = some a → a.lamports ≠ 0
+
+theorem reapZeroLamportAccounts_accts_some {c : Chain} {k : Pubkey} {a : ChainAcct} :
+    (reapZeroLamportAccounts c).accts k = some a ↔ c.accts k = some a ∧ a.lamports ≠ 0 := by
+  unfold reapZeroLamportAccounts
+  dsimp only
+  cases h : c.accts k with
+  | none => simp
+  | some b =>
+    by_cases hz : b.lamports = 0
+    · simp only [hz, beq_self_eq_true, ↓reduceIte, reduceCtorEq, Option.some.injEq, false_iff, not_and]
+      intro hEq
+      subst hEq
+      exact fun hNe => hNe hz
+    · have hbf : (b.lamports == 0) = false := beq_false_of_ne hz
+      simp only [hbf, Bool.false_eq_true, ↓reduceIte, Option.some.injEq]
+      constructor
+      · intro hEq
+        subst hEq
+        exact ⟨rfl, hz⟩
+      · intro hAnd
+        exact hAnd.1
+
+theorem reapZeroLamportAccounts_accts_none_of_zero {c : Chain} {k : Pubkey} {a : ChainAcct}
+    (ha : c.accts k = some a) (hz : a.lamports = 0) :
+    (reapZeroLamportAccounts c).accts k = none := by
+  unfold reapZeroLamportAccounts
+  dsimp only
+  simp [ha, hz]
+
+theorem reapZeroLamportAccounts_live (c : Chain) : LiveChain (reapZeroLamportAccounts c) :=
+  fun _ _ ha => (reapZeroLamportAccounts_accts_some.mp ha).2
+
+theorem reapZeroLamportAccounts_eq_self_of_live {c : Chain} (hLive : LiveChain c) :
+    reapZeroLamportAccounts c = c := by
+  cases c with
+  | mk accts slot epSt ep ldr unix rent kc =>
+    unfold reapZeroLamportAccounts
+    dsimp only
+    congr 1
+    funext k
+    cases h : accts k with
+    | none => rfl
+    | some a =>
+      have hbf : (a.lamports == 0) = false := beq_false_of_ne (hLive k a h)
+      simp [hbf]
+
+theorem reapZeroLamportAccounts_idempotent (c : Chain) :
+    reapZeroLamportAccounts (reapZeroLamportAccounts c) = reapZeroLamportAccounts c :=
+  reapZeroLamportAccounts_eq_self_of_live (reapZeroLamportAccounts_live c)
+
+/-- Read-only accounts (and accounts absent from `metas`) are NEVER modified by `commitIx`. -/
+theorem commitIx_readOnly_eq (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
+    (sPost : SvmState) {k : Pubkey} (hRO : metaIsWritable metas k = false) :
+    (commitIx c metas signers sPost).accts k = c.accts k := by
+  unfold commitIx
+  dsimp only
+  suffices ∀ (idx : Nat) (ms : List TxAccMeta) (ss : List SerializedAccSpec)
+      (acc : Pubkey → Option ChainAcct),
+      commitIxAcctsGo metas (txAccSpecs c metas signers) sPost idx ms ss acc k = acc k from
+    this 0 metas (txAccSpecs c metas signers) c.accts
+  intro idx ms
+  induction ms generalizing idx with
+  | nil =>
+    intro ss acc
+    rfl
+  | cons m ms' ih =>
+    intro ss acc
+    cases ss with
+    | nil => rfl
+    | cons sp ss' =>
+      unfold commitIxAcctsGo
+      rw [ih (idx + 1) ss']
+      split
+      · rename_i hw
+        simp only [Bool.and_eq_true] at hw
+        by_cases hkm : k = m.key
+        · subst hkm
+          rw [hRO] at hw
+          cases hw.1
+        · simp only [beq_iff_eq, hkm, ↓reduceIte]
+      · rfl
+
+/-- Single-account writable per-instruction commit preserves the account in-tx even at 0 lamports. -/
+theorem commitIx_single_writable (c : Chain) (m : TxAccMeta) (signers : List Pubkey) (sPost : SvmState)
+    (hw : m.isWritable = true) :
+    let aPost := readChainAcctFromSlot sPost m.key
+      (accPtr ACC_MEM_LO (txAccSpecs c [m] signers) 0)
+      (c.acctOrEmpty m.key).executable
+    (commitIx c [m] signers sPost).accts m.key = some aPost := by
+  unfold commitIx
+  dsimp only
+  have hSpec : txAccSpecs c [m] signers =
+      [{ isDup := false, dupIdx := ABI.nonDupMarker,
+         isSigner := if signers.contains m.key then 1 else 0,
+         isWritable := if metaIsWritable [m] m.key then 1 else 0,
+         isExecutable := if (c.acctOrEmpty m.key).executable then 1 else 0,
+         key := m.key, owner := (c.acctOrEmpty m.key).owner,
+         lamports := (c.acctOrEmpty m.key).lamports,
+         dataLen := UInt64.ofNat (c.acctOrEmpty m.key).data.size }] := rfl
+  have hW : metaIsWritable [m] m.key = true := by
+    unfold metaIsWritable
+    simp [hw]
+  rw [hSpec]
+  unfold commitIxAcctsGo commitIxAcctsGo
+  simp only [hW, Bool.not_false, Bool.and_true, ↓reduceIte, beq_self_eq_true]
+  cases hEx : (c.acctOrEmpty m.key).executable
+  · rfl
+  · rfl
+
+private theorem reap_commitIxAcctsGo_eq (allMetas : List TxAccMeta) (allSpecs : List SerializedAccSpec)
+    (sPost : SvmState) :
+    ∀ (idx : Nat) (ms : List TxAccMeta) (ss : List SerializedAccSpec)
+      (accIx accTx : Pubkey → Option ChainAcct),
+      (∀ k, (match accIx k with | some a => if a.lamports == 0 then none else some a | none => none) = accTx k) →
+      ∀ k, (match commitIxAcctsGo allMetas allSpecs sPost idx ms ss accIx k with
+        | some a => if a.lamports == 0 then none else some a
+        | none => none) =
+        commitAcctsGo allMetas allSpecs sPost idx ms ss accTx k := by
+  intro idx ms
+  induction ms generalizing idx with
+  | nil =>
+    intro ss accIx accTx hRel k
+    exact hRel k
+  | cons m ms' ih =>
+    intro ss accIx accTx hRel k
+    cases ss with
+    | nil => exact hRel k
+    | cons sp ss' =>
+      unfold commitIxAcctsGo commitAcctsGo
+      apply ih (idx + 1) ss' _ _ ?_ k
+      intro x
+      by_cases hcond : (metaIsWritable allMetas m.key && !sp.isDup) = true
+      · simp only [hcond, ↓reduceIte]
+        by_cases hxm : (x == m.key) = true
+        · simp only [hxm, ↓reduceIte]
+        · simp only [hxm, Bool.false_eq_true, ↓reduceIte]
+          exact hRel x
+      · simp only [hcond, Bool.false_eq_true, ↓reduceIte]
+        exact hRel x
+
+/-- Reaping a single-instruction `commitIx` equals `commitTx` whenever the pre-state `c` has
+    only nonzero-lamport accounts (`LiveChain c`). -/
+theorem reapZeroLamportAccounts_commitIx_eq_commitTx (c : Chain) (metas : List TxAccMeta)
+    (signers : List Pubkey) (sPost : SvmState) (hLive : LiveChain c) :
+    reapZeroLamportAccounts (commitIx c metas signers sPost) = commitTx c metas signers sPost := by
+  cases c with
+  | mk accts slot epSt ep ldr unix rent kc =>
+    unfold reapZeroLamportAccounts commitIx commitTx
+    dsimp only
+    congr 1
+    funext k
+    apply reap_commitIxAcctsGo_eq
+    intro x
+    cases h : accts x with
+    | none => rfl
+    | some a =>
+      have hbf : (a.lamports == 0) = false := beq_false_of_ne (hLive x a h)
+      simp [hbf]
+
+/-- If both pre-state `c` and post-instruction `commitIx c metas signers sPost` have only nonzero-lamport
+    accounts, then per-instruction write-back `commitIx` agrees identically with `commitTx`. -/
+theorem commitIx_eq_commitTx_of_live (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
+    (sPost : SvmState) (hPre : LiveChain c) (hPost : LiveChain (commitIx c metas signers sPost)) :
+    commitIx c metas signers sPost = commitTx c metas signers sPost := by
+  rw [← reapZeroLamportAccounts_eq_self_of_live hPost]
+  exact reapZeroLamportAccounts_commitIx_eq_commitTx c metas signers sPost hPre
 
 -- `LeanSVM.rentExemptMinBalance` is defined in `LeanSVM.Runtime`.
 

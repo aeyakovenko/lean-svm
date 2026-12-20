@@ -555,7 +555,8 @@ theorem trace_telescoping_antitone
     SECTION 4: GENERIC W1 `SanitizedTx` / `execMultiIxTx` LIFT
     =========================================================================== -/
 
-/-- Lift sequential `execCompiledIxs` execution of a `SanitizedTx` into `ProgramAgaveTrace`. -/
+/-- Lift sequential `execCompiledIxs` execution of a `SanitizedTx` into `ProgramAgaveTrace`
+    when intermediate instructions preserve `LiveChain` (no mid-transaction 0-lamport accounts). -/
 theorem execCompiledIxs_to_programTrace
     {progId : Pubkey} {prog : SvmProgram} {isOffCurve : IsOffCurvePda}
     {isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop}
@@ -575,44 +576,66 @@ theorem execCompiledIxs_to_programTrace
     (hDataBoundStep : ∀ ix ∈ msg.instructions, ∀ c1 c2,
       ChainDataBounded c1 →
       execCompiledIx progId prog hCpi extExec msg c1 ix = some c2 →
-      ChainDataBounded c2) :
+      ChainDataBounded c2)
+    (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2,
+      LiveChain c1 →
+      execCompiledIx progId prog hCpi extExec msg c1 ix = some c2 →
+      LiveChain c2) :
     ∀ (ixs : List CompiledIx) (c cFinal : Chain),
       (∀ ix ∈ ixs, ix ∈ msg.instructions) →
       SanitizedTx verifySig msgBytes c msg sigs →
+      LiveChain c →
       execCompiledIxs progId prog hCpi extExec msg c ixs = some cFinal →
-      ProgramAgaveTrace progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas matcherIxGuard c cFinal := by
+      ProgramAgaveTrace progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas matcherIxGuard c cFinal ∧
+        LiveChain cFinal := by
   intro ixs
   induction ixs with
-  | nil => intro c cFinal _ _ hEq; cases hEq; exact ProgramAgaveTrace.refl c
+  | nil =>
+    intro c cFinal _ _ hLive hEq
+    cases hEq
+    exact ⟨ProgramAgaveTrace.refl c, hLive⟩
   | cons ix rest ih =>
-    intro c cFinal hSub hSan hEq
+    intro c cFinal hSub hSan hLive hEq
     unfold execCompiledIxs at hEq
     cases hOne : execCompiledIx progId prog hCpi extExec msg c ix with
-    | none => rw [hOne] at hEq; cases hEq
+    | none =>
+      rw [hOne] at hEq
+      cases hEq
     | some c1 =>
       rw [hOne] at hEq
       have hIxIn : ix ∈ msg.instructions := hSub ix List.mem_cons_self
+      have hLive1 : LiveChain c1 := hLiveStep ix hIxIn c c1 hLive hOne
       have hSan1 : SanitizedTx verifySig msgBytes c1 msg sigs :=
         { hSan with chainDataBound := hDataBoundStep ix hIxIn c c1 hSan.chainDataBound hOne }
-      have hRest := ih c1 cFinal (fun x hx => hSub x (List.mem_cons_of_mem ix hx)) hSan1 hEq
+      obtain ⟨hRest, hLiveFinal⟩ := ih c1 cFinal (fun x hx => hSub x (List.mem_cons_of_mem ix hx)) hSan1 hLive1 hEq
       have hSign := sanitizedTx_signers_authorized_and_onCurve hSan hCrypto
       have hB : AgaveTxBounds c (toTxAccMetas msg ix) (msgSigners msg) ix.data :=
         sanitizedTx_implies_serializeBounds hSan hIxIn
       have hStep : ∃ signers,
           ProgramAgaveStep progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas matcherIxGuard c c1 signers := by
-        unfold execCompiledIx at hOne; dsimp only at hOne
+        unfold execCompiledIx at hOne
+        dsimp only at hOne
         by_cases hPid : (ixProgramId msg ix == progId) = true
         · simp only [hPid, ↓reduceIte] at hOne
           have hPidEq : ixProgramId msg ix = progId := beq_iff_eq.mp hPid
           cases hRun : prog ACC_MEM_LO
               (serializeTxWithCpi c (toTxAccMetas msg ix) (msgSigners msg) ix.data progId hCpi) with
-          | err _ _ => rw [hRun] at hOne; cases hOne
+          | err _ _ =>
+            rw [hRun] at hOne
+            cases hOne
           | ok u sPost =>
-            cases u; rw [hRun] at hOne; cases hOne
+            cases u
+            rw [hRun] at hOne
+            cases hOne
+            have hCommitEq : commitIx c (toTxAccMetas msg ix) (msgSigners msg) sPost =
+                commitTx c (toTxAccMetas msg ix) (msgSigners msg) sPost :=
+              commitIx_eq_commitTx_of_live c (toTxAccMetas msg ix) (msgSigners msg) sPost hLive hLive1
             have hExec : executeChainTxnWithCpi c progId prog
                 (toTxAccMetas msg ix) (msgSigners msg) ix.data hCpi =
-                commitTx c (toTxAccMetas msg ix) (msgSigners msg) sPost := by
-              unfold executeChainTxnWithCpi; dsimp only; rw [hRun]
+                commitIx c (toTxAccMetas msg ix) (msgSigners msg) sPost := by
+              unfold executeChainTxnWithCpi
+              dsimp only
+              rw [hRun, hCommitEq]
             rw [← hExec]
             rcases hCpiMode with rfl | hGuardAll
             · exact ⟨msgSigners msg,
@@ -625,12 +648,12 @@ theorem execCompiledIxs_to_programTrace
           exact ⟨[], ProgramAgaveStep.externalTx (ixProgramId msg ix) hNe
             (hExtSound (ixProgramId msg ix) c (toTxAccMetas msg ix) (msgSigners msg) ix.data c1 hNe hSign hOne)⟩
       rcases hStep with ⟨_, hS⟩
-      exact trace_trans (trace_single hS) hRest
+      exact ⟨trace_trans (trace_single hS) hRest, hLiveFinal⟩
 
 /-- **GENERIC W1 `SanitizedTx` / `execMultiIxTx` LIFT (`multiIxTx_to_programTrace`)**:
-    ANY multi-instruction `SanitizedTx` under `Ed25519CryptoAssumptions` and `CpiPolicyAgave`
-    — whether every instruction commits sequentially OR any instruction fails and rolls back
-    atomically — lifts cleanly into `ProgramAgaveTrace`! -/
+    ANY multi-instruction `SanitizedTx` under `Ed25519CryptoAssumptions`, `CpiPolicyAgave`, and
+    `LiveChain` preservation across intermediate instructions — whether every instruction commits
+    sequentially OR any instruction fails and rolls back atomically — lifts into `ProgramAgaveTrace`! -/
 theorem multiIxTx_to_programTrace
     {progId : Pubkey} {prog : SvmProgram} {isOffCurve : IsOffCurvePda}
     {isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop}
@@ -651,19 +674,29 @@ theorem multiIxTx_to_programTrace
     (hDataBoundStep : ∀ ix ∈ msg.instructions, ∀ c1 c2,
       ChainDataBounded c1 →
       execCompiledIx progId prog hCpi extExec msg c1 ix = some c2 →
-      ChainDataBounded c2) :
+      ChainDataBounded c2)
+    (hLive : LiveChain c)
+    (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2,
+      LiveChain c1 →
+      execCompiledIx progId prog hCpi extExec msg c1 ix = some c2 →
+      LiveChain c2) :
     ProgramAgaveTrace progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas matcherIxGuard
       c (execMultiIxTx progId prog hCpi extExec msg c) := by
   unfold execMultiIxTx
   cases hRun : execCompiledIxs progId prog hCpi extExec msg c msg.instructions with
   | none => exact ProgramAgaveTrace.refl c
   | some cFinal =>
-    exact execCompiledIxs_to_programTrace hPol hCrypto hCpiMode hExtSound hDataBoundStep
-      msg.instructions c cFinal (fun _ h => h) hSan hRun
+    dsimp only
+    obtain ⟨hTr, hLiveFinal⟩ :=
+      execCompiledIxs_to_programTrace hPol hCrypto hCpiMode hExtSound hDataBoundStep hLiveStep
+        msg.instructions c cFinal (fun _ h => h) hSan hLive hRun
+    rw [reapZeroLamportAccounts_eq_self_of_live hLiveFinal]
+    exact hTr
 
 /-- **Zero-Extra-DataBound Single-Instruction W1 Lift (`singleIxTx_to_programTrace`)**:
-    For a single-instruction `SanitizedTx` (`msg.instructions = [cix]`), `hSan.chainDataBound`
-    alone suffices (no `hDataBoundStep` obligation required!). -/
+    For a single-instruction `SanitizedTx` (`msg.instructions = [cix]`) on a live chain
+    (`LiveChain c`), `hSan.chainDataBound` alone suffices (no `hDataBoundStep` or `hLiveStep`
+    required — single-instruction closes are reaped immediately at end-of-transaction!). -/
 theorem singleIxTx_to_programTrace
     {progId : Pubkey} {prog : SvmProgram} {isOffCurve : IsOffCurvePda}
     {isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop}
@@ -673,6 +706,7 @@ theorem singleIxTx_to_programTrace
     {verifySig : Ed25519Verifier} {msgBytes : ByteArray}
     {c : Chain} {msg : SolanaMessage} {sigs : List ByteArray} {cix : CompiledIx}
     (hSingle : msg.instructions = [cix])
+    (hLive : LiveChain c)
     (hSan : SanitizedTx verifySig msgBytes c msg sigs)
     (hCrypto : Ed25519CryptoAssumptions verifySig isOffCurve allowedSigners)
     (hPol : CpiPolicyAgave progId hCpi)
@@ -680,31 +714,43 @@ theorem singleIxTx_to_programTrace
     (hExtSound : ∀ extPid c1 metas signers ixData c2,
       extPid ≠ progId → (∀ k ∈ signers, allowedSigners k ∧ ¬ isOffCurve k) →
       extExec extPid c1 metas signers ixData = some c2 →
-      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 c2) :
+      AgaveExternalIxStep extPid isOffCurve isProgPda allowedSigners c1 (reapZeroLamportAccounts c2)) :
     ProgramAgaveTrace progId prog isOffCurve isProgPda allowedSigners allowedInboundPdas matcherIxGuard
       c (execMultiIxTx progId prog hCpi extExec msg c) := by
-  unfold execMultiIxTx; rw [hSingle]; unfold execCompiledIxs
+  unfold execMultiIxTx
+  rw [hSingle]
+  unfold execCompiledIxs
   cases hOne : execCompiledIx progId prog hCpi extExec msg c cix with
   | none => exact ProgramAgaveTrace.refl c
   | some c1 =>
-    unfold execCompiledIxs
-    have hIxIn : cix ∈ msg.instructions := by rw [hSingle]; exact List.mem_cons_self
+    dsimp only [execCompiledIxs]
+    have hIxIn : cix ∈ msg.instructions := by
+      rw [hSingle]
+      exact List.mem_cons_self
     have hSign := sanitizedTx_signers_authorized_and_onCurve hSan hCrypto
     have hB : AgaveTxBounds c (toTxAccMetas msg cix) (msgSigners msg) cix.data :=
       sanitizedTx_implies_serializeBounds hSan hIxIn
-    unfold execCompiledIx at hOne; dsimp only at hOne
+    unfold execCompiledIx at hOne
+    dsimp only at hOne
     by_cases hPid : (ixProgramId msg cix == progId) = true
     · simp only [hPid, ↓reduceIte] at hOne
       have hPidEq : ixProgramId msg cix = progId := beq_iff_eq.mp hPid
       cases hRun : prog ACC_MEM_LO
           (serializeTxWithCpi c (toTxAccMetas msg cix) (msgSigners msg) cix.data progId hCpi) with
-      | err _ _ => rw [hRun] at hOne; cases hOne
+      | err _ _ =>
+        rw [hRun] at hOne
+        cases hOne
       | ok u sPost =>
-        cases u; rw [hRun] at hOne; cases hOne
+        cases u
+        rw [hRun] at hOne
+        cases hOne
+        rw [reapZeroLamportAccounts_commitIx_eq_commitTx c (toTxAccMetas msg cix) (msgSigners msg) sPost hLive]
         have hExec : executeChainTxnWithCpi c progId prog
             (toTxAccMetas msg cix) (msgSigners msg) cix.data hCpi =
             commitTx c (toTxAccMetas msg cix) (msgSigners msg) sPost := by
-          unfold executeChainTxnWithCpi; dsimp only; rw [hRun]
+          unfold executeChainTxnWithCpi
+          dsimp only
+          rw [hRun]
         rw [← hExec]
         rcases hCpiMode with rfl | hGuard
         · exact trace_single (ProgramAgaveStep.targetTx c (toTxAccMetas msg cix) (msgSigners msg) cix.data hB hSign)
@@ -715,7 +761,8 @@ theorem singleIxTx_to_programTrace
       exact trace_single (ProgramAgaveStep.externalTx (ixProgramId msg cix) hNe
         (hExtSound (ixProgramId msg cix) c (toTxAccMetas msg cix) (msgSigners msg) cix.data c1 hNe hSign hOne))
 
-/-- One-line invariant transfer from `ProgramAgaveTrace` to atomic multi-instruction `execMultiIxTx`. -/
+/-- One-line invariant transfer from `ProgramAgaveTrace` to atomic multi-instruction `execMultiIxTx`
+    when intermediate instructions preserve `LiveChain`. -/
 theorem multiIxTx_preserves_of_programTrace_inv
     {progId : Pubkey} {prog : SvmProgram} {isOffCurve : IsOffCurvePda}
     {isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop}
@@ -740,10 +787,15 @@ theorem multiIxTx_preserves_of_programTrace_inv
       ChainDataBounded c1 →
       execCompiledIx progId prog hCpi extExec msg c1 ix = some c2 →
       ChainDataBounded c2)
+    (hLive : LiveChain c)
+    (hLiveStep : ∀ ix ∈ msg.instructions, ∀ c1 c2,
+      LiveChain c1 →
+      execCompiledIx progId prog hCpi extExec msg c1 ix = some c2 →
+      LiveChain c2)
     (hInit : Inv c) :
     Inv (execMultiIxTx progId prog hCpi extExec msg c) :=
   hInvTrace c _ hInit
-    (multiIxTx_to_programTrace hSan hCrypto hPol hCpiMode hExtSound hDataBoundStep)
+    (multiIxTx_to_programTrace hSan hCrypto hPol hCpiMode hExtSound hDataBoundStep hLive hLiveStep)
 
 /-! ===========================================================================
     SECTION 5: GENERIC TRACE COMPOSITION COMBINATORS (PROOFS A, B, D)

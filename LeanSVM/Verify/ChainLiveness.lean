@@ -378,11 +378,14 @@ theorem executeChainTxnWithCpi_of_ok (c : Chain) (progId : Pubkey) (entrypoint :
 theorem execMultiIxTx_single_of_ok (c : Chain) (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (hCpi : VerifyCpiHandler) (extExec : Pubkey → Chain → List TxAccMeta → List Pubkey → ByteArray → Option Chain)
     (msg : SolanaMessage) (cix : CompiledIx) {sPost : SvmState} (hIxs : msg.instructions = [cix])
-    (hPid : ixProgramId msg cix = progId)
+    (hPid : ixProgramId msg cix = progId) (hLive : LiveChain c)
     (hOk : entrypoint ACC_MEM_LO (serializeTxWithCpi c (toTxAccMetas msg cix) (msgSigners msg) cix.data progId hCpi) = .ok () sPost) :
     execMultiIxTx progId entrypoint hCpi extExec msg c = commitTx c (toTxAccMetas msg cix) (msgSigners msg) sPost := by
-  unfold execMultiIxTx; rw [hIxs]; unfold execCompiledIxs execCompiledIx
+  unfold execMultiIxTx
+  rw [hIxs]
+  unfold execCompiledIxs execCompiledIx
   simp only [hPid, beq_self_eq_true, ↓reduceIte, hOk, execCompiledIxs]
+  exact reapZeroLamportAccounts_commitIx_eq_commitTx c (toTxAccMetas msg cix) (msgSigners msg) sPost hLive
 
 /-- **MASTER SINGLE-TX `SanitizedTx` LIVENESS COMBINATOR (`sanitized_singleIx_liveness`)**. -/
 theorem sanitized_singleIx_liveness {verifySig : Ed25519Verifier} {msgBytes sig : ByteArray}

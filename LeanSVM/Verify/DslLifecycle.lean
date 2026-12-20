@@ -604,6 +604,40 @@ theorem tombstone_final_data {c : Chain} {x : Query.Inputs ι} {slot : UInt64} {
   simp only [Query.Close.contract, Contract.apply, toCloseHandler, VerifiedCloseHandler.toClose, ↓reduceIte,
     contract_words_apply_data]
   exact applyWordsBytes_snoc_byte hj hFit
+
+/-- Combined mid-transaction tombstone preservation AND end-of-transaction reclamation theorem:
+    1. **Mid-transaction (pre-reap / same-tx revival defense):** `target` keeps its program `owner`,
+       `data.size`, `lamports = 0`, AND permanently stamps `h.tombstone ≠ 0` at `h.tombstoneOff`
+       so any subsequent instruction in the same transaction (even after lamport refund/revival)
+       sees the tombstone discriminator.
+    2. **End-of-transaction (when no subsequent same-tx instruction refunds `target`):** `target`
+       is reaped to `none` and `dest` receives `dest.lamports + target.lamports`. -/
+theorem midTx_tombstone_and_endOfTx_reclaimed {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} {ok : Bool} {result : Pubkey → Option ChainAcct} {fs : Contract.Words}
+    (safe : h.toCloseHandler.toClose.Safe) (index : ι → Fin ms.length) (slot : UInt64)
+    (hEv : h.eval (Query.inputs c ms sg ix pid index) slot = .ok fs)
+    (hDestLive : (c.acctOrEmpty ((Query.inputs c ms sg ix pid index).key h.dest)).lamports +
+      (c.acctOrEmpty ((Query.inputs c ms sg ix pid index).key h.target)).lamports ≠ 0)
+    (hFit : h.tombstoneOff.toNat + 8 ≤ (c.acctOrEmpty ((Query.inputs c ms sg ix pid index).key h.target)).data.size)
+    (step : (h.model (Query.inputs c ms sg ix pid index) slot).Outcome (fun _ _ => False)
+      ⟨pid, ms, sg⟩ c ok result) :
+    let x := Query.inputs c ms sg ix pid index
+    let preReap := (h.model x slot).apply c.acctOrEmpty (x.key h.target)
+    preReap.owner = (x.acct h.target).owner ∧
+    preReap.lamports = 0 ∧
+    preReap.data.size = (x.acct h.target).data.size ∧
+    (∀ (j : Nat) (hj : j < 8),
+      byteArrayRead preReap.data (h.tombstoneOff.toNat + j) = (u64ToLeBytes h.tombstone)[j]'hj) ∧
+    h.tombstone ≠ 0 ∧
+    ok = true ∧
+    result (x.key h.target) = none ∧
+    result (x.key h.dest) = some
+      { x.acct h.dest with lamports := (x.acct h.dest).lamports + (x.acct h.target).lamports } := by
+  have hMid := h.toCloseHandler.midTx_preserved index slot hEv
+  have hEnd := h.toCloseHandler.outcome_reclaimed safe index slot hEv hDestLive step
+  exact ⟨hMid.1, hMid.2.1, hMid.2.2.1,
+    fun j hj => (h.tombstone_final_data hEv hj hFit).1, h.tombstone_ne,
+    hEnd.1, hEnd.2.1, hEnd.2.2.1⟩
 theorem backward_ok (bound : h.toCloseHandler.toClose.Bounded) {x : Query.Inputs ι} {cur : Query.Cursor ι}
     {s w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
     (packet : cur.ix.len.toNat = x.ix.size) (reads : len.toNat ≤ x.ix.size → Query.Decodes len.toNat x cur s)
