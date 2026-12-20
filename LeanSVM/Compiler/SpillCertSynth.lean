@@ -467,7 +467,7 @@ private def promoteHdrSafeBodyEntry (acc0Nd : Bool) (writeOffs : List (VReg × N
     if 0 < maxW then
       match v with
       | .accWalkOff kind off =>
-          if 88 ≤ off then
+          if 88 ≤ off && kind.maxOff ≤ 10336 then
             match nonDupBodyCap? kind off maxW with
             | some cap => (r, .callerBox true cap .hdrSafe)
             | none => (r, v)

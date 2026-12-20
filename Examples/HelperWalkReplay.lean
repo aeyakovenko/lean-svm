@@ -543,10 +543,15 @@ def zeroWordsWalkShapeEntrypoint (input : Ptr) : SolanaM Unit := do
   let dup1 ← loadU8 acc1 0
   SolanaM.require (dup1 == 255) 200
   storeU64 (acc1 + 96) 0 0xDEADBEEF
+  storeU64 (acc1 + 104) 0 0xCAFEBABE
+  storeU64 (acc1 + 112) 0 0x12345678
+  storeU64 (acc1 + 120) 0 0x87654321
   zeroWordsLoopHelper (acc1 + 96) 0 4
   let z0 ← loadU64 (acc1 + 96) 0
+  let z1 ← loadU64 (acc1 + 104) 0
+  let z2 ← loadU64 (acc1 + 112) 0
   let z3 ← loadU64 (acc1 + 120) 0
-  SolanaM.require (z0 == 0 && z3 == 0) 207
+  SolanaM.require (z0 == 0 && z1 == 0 && z2 == 0 && z3 == 0) 207
   let acc2 ← skipOneStep acc1
   postClockNonDupHelper acc1 progId 0x4C525647
   postClockNonDupHelper acc2 progId 0x4C525647

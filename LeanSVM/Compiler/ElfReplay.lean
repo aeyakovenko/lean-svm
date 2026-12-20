@@ -376,6 +376,22 @@ theorem emitElf_of_replay {insns : Array Insn} {rodata elfBytes : ByteArray} (r 
   have hD := emitElf_decompose insns rodata _ (assemble_of_replay r)
   rw [← r.hElf] at hD
   exact hD
+theorem elfHeaderPrefix_eq (rodata : ByteArray) (textSize : Nat) :
+    elfHeaderPrefix rodata textSize = LeanSVM.Compiler.elfHeaderPrefix rodata textSize := rfl
+theorem elfSectionSuffix_eq (rodata : ByteArray) (textSize : Nat) :
+    elfSectionSuffix rodata textSize = LeanSVM.Compiler.elfSectionSuffix rodata textSize := rfl
+/-- Universal O(1) ELF readback discharge for any `ElfReplay` with non-empty 8-byte-aligned `.text`
+    within 64-bit ELF bounds — avoids per-program kernel evaluation of `verifyCertifiedElfBytes`
+    (`lean-svm#124`). -/
+theorem ElfReplay.readback_universal {insns : Array Insn} {ro elf : ByteArray}
+    (r : ElfReplay insns ro elf)
+    (hTextPos : 0 < r.textChunk.bytes.size)
+    (hTextAlign : r.textChunk.bytes.size % 8 = 0)
+    (hBound : ro.size + r.textChunk.bytes.size + 512 < 2 ^ 64) :
+    verifyCertifiedElfBytes elf r.textChunk.bytes ro = .ok () := by
+  have h := verifyCertifiedElfBytes_assembled ro r.textChunk.bytes #[] rfl hTextPos hTextAlign hBound
+  rw [← elfHeaderPrefix_eq, ← elfSectionSuffix_eq, ← r.hElf] at h
+  exact h
 /-- Construct `CertifiedImage` directly from an `ElfReplay` and ELF readback witness. -/
 theorem ElfReplay.certifiedImage {insns : Array Insn} {ro elf : ByteArray} (r : ElfReplay insns ro elf)
     (hReadback : verifyCertifiedElfBytes elf r.textChunk.bytes ro = .ok ()) :
@@ -399,8 +415,6 @@ theorem checkElfImage_eq_false_of_ne {insns : Array Insn} {rodata elfBytes badEl
     obtain ⟨_, hBad⟩ := (checkElfImage_sound badElf insns rodata hc).serialized
     exact False.elim (hne (by cases (emitElf_of_replay r).symm.trans hBad
                               rfl))
-private theorem except_unit_ok_of_isOk : {x : Except String Unit} → x.isOk = true → x = .ok ()
-  | .ok (), _ => rfl
 /-! ### Concrete Kernel-Checked Multi-Chunk ELF Witness and Mutation Tests -/
 def demoChunk1 : List Insn :=
   [.label "entry", .lddwRodata .r1 0, .lddw .r2 0x000000010000002a, .jccImm .eq .r2 0 "done", .callLocal "helper"]
@@ -420,7 +434,7 @@ def demoElf : ByteArray :=
   elfHeaderPrefix demoRodata demoText.bytes.size ++ demoText.bytes ++ elfSectionSuffix demoRodata demoText.bytes.size
 def demoReplay : ElfReplay demoInsns demoRodata demoElf := ⟨demoLabels, demoText, rfl, rfl, rfl, rfl, rfl, rfl⟩
 private theorem demo_readback : verifyCertifiedElfBytes demoElf demoText.bytes demoRodata = .ok () :=
-  except_unit_ok_of_isOk (by decide +kernel)
+  demoReplay.readback_universal (by decide) (by decide) (by decide)
 theorem demo_certifiedImage : CertifiedImage demoElf demoInsns demoRodata := demoReplay.certifiedImage demo_readback
 def demoShaChunk : SHA256Chunk :=
   ⟨Verify.sha256Pad demoElf.data.toList, (demoElf.data.toList.length + 72) / 64, Verify.sha256InitState,

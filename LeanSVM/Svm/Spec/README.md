@@ -44,7 +44,7 @@ declaration-level keep list; proof bodies inside these files are kernel-checked 
 
 | File | Total / Code LOC | Audited Definitions |
 |---|---:|---|
-| [`LeanSVM/SBPF/ElfReadback.lean`](../../SBPF/ElfReadback.lean) | 85 / 63 | `checkRodataTable`, `elfReadLE`, `verifyCertifiedElfBytes` (verifies ELF64 header, `e_machine = 247`, `e_flags = 3`, `e_entry = 0x100000000`, `PT_LOAD` `.text`/`.rodata` segments, and `.text` section header; imports only `LeanSVM.Compiler.IR` for `RodataTable`) |
+| [`LeanSVM/SBPF/ElfReadback.lean`](../../SBPF/ElfReadback.lean) | 1,303 / 63 audited defs (+ universal readback theorem) | `checkRodataTable`, `elfReadLE`, `verifyCertifiedElfBytes` (verifies ELF64 header, `e_machine = 247`, `e_flags = 3`, `e_entry = 0x100000000`, `PT_LOAD` `.text`/`.rodata` segments, and `.text` section header; imports only `LeanSVM.Compiler.IR` for `RodataTable`). Proves `verifyCertifiedElfBytes_assembled` once universally for `elfHeaderPrefix rodata text.size ++ text ++ elfSectionSuffix rodata text.size` (0 audited LOC added). |
 
 ### 2.3 Serialization ABI, Account Model & Runtime Contract
 
@@ -62,8 +62,8 @@ declaration-level keep list; proof bodies inside these files are kernel-checked 
 
 | File | Total / Code LOC | Audited Definitions |
 |---|---:|---|
-| [`LeanSVM/Runtime.lean`](../../Runtime.lean) | 4,055 / 3,239 | `SvmState`, `SvmMeta`, `SolanaM`, `SolanaM.runEntry`, `sys*` syscall handlers, `defaultCpiHandler` |
-| [`LeanSVM/CPI.lean`](../../CPI.lean) | 946 / 786 | `CpiInvocation`, `decodeCpiInvocation`, `cpiWriteWindowOf`, `sysInvokeSignedC` |
+| [`LeanSVM/Runtime.lean`](../../Runtime.lean) | 4,055 / 3,239 | `SvmState`, `SolanaM`, `SolanaM.runEntry`, `sys*` syscall handlers, `defaultCpiHandler`, `CpiInvocation`, `decodeCpiInvocation`, `cpiWriteWindowOf`, `sysInvokeSignedC` |
+| [`LeanSVM/CPI.lean`](../../CPI.lean) | 946 / 786 | Zero-heap stack-allocated SPL Token, Token-2022, and System Program CPI marshaling & caller helpers (`writeMeta`, `writeInfo`, `tokenTransferChecked*`, `systemTransfer*`) |
 | [`LeanSVM/Verify/ChainExt.lean`](../../Verify/ChainExt.lean) | 1,221 / 965 | `VerifyCpiHandler` (line 46) and serialized-chain CPI helpers |
 | [`LeanSVM/Compiler/CompileProofs.lean`](../../Compiler/CompileProofs.lean) | 589 / 529 | `solanaSyscallSem` (`IRSyscallSem` is defined in `ProgramRefinement.lean`) |
 | [`LeanSVM/Sha256.lean`](../../Sha256.lean) | 170 / 119 | Pure FIPS 180-4 SHA-256 specification (`sol_sha256`, PDA derivation) |

@@ -122,6 +122,25 @@ Path("build/multiacc_badmagic0.input").write_bytes(
     pack("<Q", 3) + slot64 + d0_badmagic + bytes(10240 + 8) + slot_extra + d1_magic + bytes(10240 + 8) +
     slot_extra2 + d1_magic + bytes(10240 + 8) + pack("<Q", 80) + ix80_match + owner
 )
+# Fixtures for zeroWordsWalkShapeEntrypoint (acc1 has 40B account data so acc1+96..127 is in-bounds data).
+slot_extra40 = pack("<BBBBI32s32sQQ", 255, 0, 1, 0, 0, bytes([4]) * 32, owner, 1_000_000, 40)
+d1_magic40 = d1_magic + bytes(32)
+Path("build/zerowords_ok.input").write_bytes(
+    pack("<Q", 3) + slot64 + d0_magic + bytes(10240 + 8) + slot_extra40 + d1_magic40 + bytes(10240 + 8) +
+    slot_extra2 + d1_magic + bytes(10240 + 8) + pack("<Q", 80) + ix80_match + owner
+)
+Path("build/zerowords_dup2.input").write_bytes(
+    pack("<Q", 3) + slot64 + d0_magic + bytes(10240 + 8) + slot_extra40 + d1_magic40 + bytes(10240 + 8) +
+    slot_dup0 + pack("<Q", 80) + ix80_match + owner
+)
+Path("build/zerowords_badowner2.input").write_bytes(
+    pack("<Q", 3) + slot64 + d0_magic + bytes(10240 + 8) + slot_extra40 + d1_magic40 + bytes(10240 + 8) +
+    slot_badowner + d1_magic + bytes(10240 + 8) + pack("<Q", 80) + ix80_match + owner
+)
+Path("build/zerowords_badmagic2.input").write_bytes(
+    pack("<Q", 3) + slot64 + d0_magic + bytes(10240 + 8) + slot_extra40 + d1_magic40 + bytes(10240 + 8) +
+    slot_extra2 + d1_badmagic + bytes(10240 + 8) + pack("<Q", 80) + ix80_match + owner
+)
 elf = bytearray(Path("build/counter.cert.so").read_bytes())
 elf[-1] ^= 1
 Path("build/mismatch.so").write_bytes(elf)
@@ -260,6 +279,6 @@ check_walk_neg callerBoxSlotsShapeEntrypoint multiacc_dup2:200 \
 check_walk dataWriteHelperWalkShapeEntrypoint nocursor multiacc_ok
 check_walk_neg dataWriteHelperWalkShapeEntrypoint multiacc_dup2:200 \
   multiacc_badowner2:201 multiacc_badmagic2:203
-check_walk zeroWordsWalkShapeEntrypoint nocursor multiacc_ok
-check_walk_neg zeroWordsWalkShapeEntrypoint multiacc_dup2:200 \
-  multiacc_badowner2:201 multiacc_badmagic2:203
+check_walk zeroWordsWalkShapeEntrypoint nocursor zerowords_ok
+check_walk_neg zeroWordsWalkShapeEntrypoint zerowords_dup2:200 \
+  zerowords_badowner2:201 zerowords_badmagic2:203

@@ -108,7 +108,6 @@ def knownSyscalls : List String := [
   "sol_create_program_address", "sol_try_find_program_address",
   "sol_invoke_signed_c", "sol_invoke_signed_rust", "sol_panic_", "abort"
 ]
-def syscallOfHash (h : UInt32) : Option String := knownSyscalls.find? (fun s => hashSyscallName s == h)
 /-- Closed `(hashSyscallName s, s)` table over `knownSyscalls`, in `knownSyscalls` order. -/
 def knownSyscallHashes : List (UInt32 × String) := [
   (0x207559bd, "sol_log_"), (0x5c2a3178, "sol_log_64_"), (0x52ba5096, "sol_log_compute_units_"),
@@ -126,14 +125,18 @@ def knownSyscallHashes : List (UInt32 × String) := [
   (0xa22b9c85, "sol_invoke_signed_c"), (0xd7449092, "sol_invoke_signed_rust"), (0x686093bb, "sol_panic_"),
   (0xb6fc1a11, "abort")
 ]
+/-- Look up a syscall name directly from the closed hash table without reaching `murmur3_32`. -/
+def syscallOfHash (h : UInt32) : Option String := (knownSyscallHashes.find? (·.1 == h)).map (·.2)
+/-- Backward-compatible alias for `syscallOfHash`. -/
+def syscallOfHashFast (h : UInt32) : Option String := syscallOfHash h
+theorem syscallOfHash_eq_fast : @syscallOfHash = @syscallOfHashFast := rfl
 theorem knownSyscallHashes_eq : knownSyscallHashes = knownSyscalls.map (fun s => (hashSyscallName s, s)) := by
   decide +kernel
-/-- `syscallOfHash` against the precomputed table: no Murmur3 hashing per lookup. -/
-def syscallOfHashFast (h : UInt32) : Option String := (knownSyscallHashes.find? (·.1 == h)).map (·.2)
-@[csimp] theorem syscallOfHash_eq_fast : @syscallOfHash = @syscallOfHashFast := by
-  funext h
-  rw [syscallOfHashFast, knownSyscallHashes_eq, List.find?_map, Option.map_map]
-  exact Option.map_id'.symm
+theorem syscallOfHash_eq_find (h : UInt32) :
+    syscallOfHash h = knownSyscalls.find? (fun s => hashSyscallName s == h) := by
+  unfold syscallOfHash
+  rw [knownSyscallHashes_eq, List.find?_map, Option.map_map]
+  exact Option.map_id'
 def decodeSyscallTarget (h : UInt32) : String := (syscallOfHash h).getD s!"hash:{h}"
 theorem knownSyscalls_hash_injective :
     knownSyscalls.all (fun s => syscallOfHash (hashSyscallName s) == some s) = true := by decide +kernel
