@@ -57,10 +57,11 @@ open ExtensionType
   ty == MintCloseAuthority || ty == ConfidentialMintBurn || ty == ScaledUiAmount
 
 /-- Extensions forbidden by the KYC-compatible custody policy.
-    Permits `DefaultAccountState` and `PermanentDelegate` (alongside metadata/group
-    extensions), while always rejecting accounting- and ABI-breaking extensions. -/
+    Permits `DefaultAccountState` (alongside metadata/group extensions), while always rejecting
+    `PermanentDelegate` (which allows unilateral vault drain without PDA signature) and all
+    accounting- and ABI-breaking extensions. -/
 @[inline] def isRejectedKycMintExtension (ty : UInt16) : Bool :=
-  ty == TransferFeeConfig || ty == TransferHook ||
+  ty == TransferFeeConfig || ty == PermanentDelegate || ty == TransferHook ||
   ty == NonTransferable || ty == InterestBearingConfig || ty == Pausable ||
   ty == PermissionedBurn || ty == ConfidentialTransferMint ||
   ty == ConfidentialTransferFeeConfig ||
@@ -160,8 +161,8 @@ decreasing_by
   let _ ← scanAccountExtensions (AccountView.dataPtr mintPtr) len KYC_MINT_POLICY
 
 /-- Validate a collateral mint across legacy SPL Token (82B) and Token-2022 (82B or extended TLV).
-    Rejects accounting/ABI-breaking extensions under both modes, and when `allowKyc = false`, also
-    rejects `freeze_authority` and KYC-only extensions (`DefaultAccountState`, `PermanentDelegate`). -/
+    Unconditionally rejects `PermanentDelegate` and accounting/ABI-breaking extensions under both
+    modes, and when `allowKyc = false`, also rejects `freeze_authority` and `DefaultAccountState`. -/
 @[inline] def requireCollateralMint (mint tokProg : AccountView) (decimals : UInt8)
     (allowKyc : Bool) (ownerErr lenErr uninitErr paramErr : UInt64) : SolanaM Unit := do
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr mint) (AccountView.keyPtr tokProg)) ownerErr

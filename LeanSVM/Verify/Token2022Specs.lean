@@ -38,13 +38,20 @@ inductive ExtensionAt (s : SvmState) (ptr : Ptr) (target : UInt16) : UInt64 → 
 private theorem hasHeader {remaining : UInt64} (h : 4 ≤ remaining) :
     remaining ≠ 0 ∧ remaining ≠ 1 ∧ 2 ≤ remaining := by
   rw [UInt64.le_iff_toNat_le] at h
-  refine ⟨fun he => ?_, fun he => ?_, UInt64.le_iff_toNat_le.mpr ?_⟩ <;> first
-    | subst remaining; exact (by decide : ¬ (4 : UInt64).toNat ≤ (0 : UInt64).toNat) h
-    | subst remaining; exact (by decide : ¬ (4 : UInt64).toNat ≤ (1 : UInt64).toNat) h
-    | exact Nat.le_trans (by decide) h
+  refine ⟨fun he => ?_, fun he => ?_, UInt64.le_iff_toNat_le.mpr (Nat.le_trans (by decide) h)⟩
+  · subst remaining
+    exact (by decide : ¬ (4 : UInt64).toNat ≤ (0 : UInt64).toNat) h
+  · subst remaining
+    exact (by decide : ¬ (4 : UInt64).toNat ≤ (1 : UInt64).toNat) h
 
 private theorem hasTag {remaining : UInt64} (h : 2 ≤ remaining) : remaining ≠ 0 ∧ remaining ≠ 1 := by
-  constructor <;> intro hz <;> subst remaining <;> contradiction
+  constructor
+  · intro hz
+    subst remaining
+    contradiction
+  · intro hz
+    subst remaining
+    contradiction
 
 private theorem hasTag_of_ne {remaining : UInt64} (h0 : remaining ≠ 0) (h1 : remaining ≠ 1) :
     2 ≤ remaining := by
@@ -70,7 +77,9 @@ private theorem scanExtensions_sound (ptr remaining cursor found : UInt64) (sele
     obtain ⟨zero, h⟩ := bind_require_ok h
     cases (pure_ok_iff ..).mp h with
     | intro he hs =>
-      subst result; subst s'; subst remaining
+      subst result
+      subst s'
+      subst remaining
       exact ⟨rfl, .padding (beq_iff_eq.mp zero)⟩
   simp only [beq_iff_eq, h0, h1, ↓reduceIte] at h
   have h := bind_loadU16_ok h
@@ -114,7 +123,9 @@ private theorem scanExtensions_complete {s : SvmState} {ptr : Ptr} {selector : U
     (h : TlvScan s ptr selector remaining cursor found result) :
     scanExtensions ptr remaining cursor found selector s = .ok result s := by
   induction h with
-  | empty => rw [scanExtensions]; rfl
+  | empty =>
+      rw [scanExtensions]
+      rfl
   | padding zero =>
       rw [scanExtensions]
       simp [bind, SolanaM.bind, loadU8, rawLoadU8, pure, SolanaM.pure, SolanaM.require, zero]
@@ -173,7 +184,10 @@ theorem findExtensionOffset_ok_iff {ptr len result : UInt64} {target : UInt16} {
   unfold findExtensionOffset
   simp only [Bool.or_eq_true, beq_iff_eq]
   by_cases base : len = BASE_MINT_SIZE ∨ len = BASE_ACCOUNT_SIZE
-  · have short : ¬ TLV_START_OFF ≤ len := by rcases base with rfl | rfl <;> decide
+  · have short : ¬ TLV_START_OFF ≤ len := by
+      rcases base with rfl | rfl
+      · decide
+      · decide
     simp [base, short, and_comm]
   · simp [base, scanAccountExtensions_ok_iff]
 
@@ -196,7 +210,10 @@ private theorem keyIsToken2022_read (key : Ptr) (s : SvmState) :
        s.readU64 (key + 16) == CPI.TOKEN_2022_W2 && s.readU64 (key + 24) == CPI.TOKEN_2022_W3) s := rfl
 
 private instance (key : Ptr) : PureOp (keyIsToken2022 key) :=
-  ⟨fun s _ _ h => by rw [keyIsToken2022_read] at h; cases h; rfl⟩
+  ⟨fun s _ _ h => by
+    rw [keyIsToken2022_read] at h
+    cases h
+    rfl⟩
 
 private theorem requireAccountType_sound {acc : AccountView} {expected : UInt8} {len : UInt64}
     {s s' : SvmState} (h : requireAccountType acc expected s = .ok len s') :
@@ -487,15 +504,20 @@ theorem isRejectedMintExtension_forbidden (ty : UInt16)
   · decide
   · decide
 
-/-- Every accounting- and ABI-breaking extension forbidden under `KYC_MINT_POLICY` evaluates
-    `isRejectedKycMintExtension` to `true`. -/
+/-- `PermanentDelegate` (`ty = 12`) is unconditionally rejected under `KYC_MINT_POLICY`. -/
+theorem isRejectedKycMintExtension_permanentDelegate :
+    isRejectedKycMintExtension PermanentDelegate = true := rfl
+
+/-- Every custody-, accounting-, and ABI-breaking extension forbidden under `KYC_MINT_POLICY`
+    evaluates `isRejectedKycMintExtension` to `true`. -/
 theorem isRejectedKycMintExtension_forbidden (ty : UInt16)
-    (h : ty ∈ [TransferFeeConfig, MintCloseAuthority, ConfidentialTransferMint,
+    (h : ty ∈ [TransferFeeConfig, PermanentDelegate, MintCloseAuthority, ConfidentialTransferMint,
       NonTransferable, InterestBearingConfig, TransferHook, ConfidentialTransferFeeConfig,
       ConfidentialMintBurn, ScaledUiAmount, Pausable, PermissionedBurn]) :
     isRejectedKycMintExtension ty = true := by
   simp only [List.mem_cons, List.not_mem_nil, or_false] at h
-  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · decide
   · decide
   · decide
   · decide
@@ -508,14 +530,14 @@ theorem isRejectedKycMintExtension_forbidden (ty : UInt16)
   · decide
   · decide
 
-/-- `KYC_MINT_POLICY` permits `DefaultAccountState`, `PermanentDelegate`, and metadata/group pointers. -/
+/-- `KYC_MINT_POLICY` permits `DefaultAccountState` and metadata/group pointers
+    (never `PermanentDelegate`). -/
 theorem isRejectedKycMintExtension_allows_kyc_and_metadata (ty : UInt16)
-    (h : ty ∈ [DefaultAccountState, PermanentDelegate, MetadataPointer, TokenMetadata,
+    (h : ty ∈ [DefaultAccountState, MetadataPointer, TokenMetadata,
       GroupPointer, TokenGroup, GroupMemberPointer, TokenGroupMember]) :
     isRejectedKycMintExtension ty = false := by
   simp only [List.mem_cons, List.not_mem_nil, or_false] at h
-  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-  · decide
+  rcases h with rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · decide
   · decide
   · decide
@@ -530,18 +552,19 @@ theorem isRejectedMintExtension_of_kyc {ty : UInt16}
   unfold isRejectedKycMintExtension at h
   unfold isRejectedMintExtension
   simp only [Bool.or_eq_true, beq_iff_eq] at h ⊢
-  rcases h with (((((((((h1 | h2) | h3) | h4) | h5) | h6) | h7) | h8) | h9) | h10) | h11
+  rcases h with ((((((((((h1 | h2) | h3) | h4) | h5) | h6) | h7) | h8) | h9) | h10) | h11) | h12
   · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl h1)))))))))))
-  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h2))))))))))
-  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h3)))))))))
-  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h4))))))))
-  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h5)))))))
-  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h6))))))
-  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h7)))))
-  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h8))))
-  · exact Or.inl (Or.inl (Or.inr h9))
-  · exact Or.inl (Or.inr h10)
-  · exact Or.inr h11
+  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h2)))))))))))
+  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h3))))))))))
+  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h4)))))))))
+  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h5))))))))
+  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h6)))))))
+  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h7))))))
+  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h8)))))
+  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inr h9))))
+  · exact Or.inl (Or.inl (Or.inr h10))
+  · exact Or.inl (Or.inr h11)
+  · exact Or.inr h12
 
 private theorem collateralMint_header_ok_iff (ptr : Ptr) (decimals : UInt8) (allowKyc : Bool)
     (uninitErr paramErr : UInt64) (s s' : SvmState) :
@@ -720,24 +743,52 @@ theorem requireCollateralMint_rejects_accounting_extensions
   rcases hBody with hBase | ⟨_, _, _, _, _, hAllowed, _⟩
   · exact hLong hBase
   · have hKycRej : isRejectedKycMintExtension ty = true := by
-      apply isRejectedKycMintExtension_forbidden ty
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at hTy ⊢
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hTy
       rcases hTy with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
-      · exact Or.inl rfl
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
-      · exact Or.inr (Or.inr (Or.inl rfl))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl rfl)))))))
-      · exact Or.inr (Or.inl rfl)
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr rfl)))))))))
+      · decide
+      · decide
+      · decide
+      · decide
+      · decide
+      · decide
+      · decide
+      · decide
+      · decide
+      · decide
+      · decide
     have hRes := hAllowed ty payload hExt
     cases allowKyc
     · exact Bool.noConfusion ((isRejectedMintExtension_of_kyc hKycRej).symm.trans hRes)
     · exact Bool.noConfusion (hKycRej.symm.trans hRes)
+
+/-- Any extended mint (`dataLen ≠ 82`) containing `PermanentDelegate` (`ty = 12`) is rejected by
+    `requireCollateralMint` unconditionally (for BOTH `allowKyc = false` and `allowKyc = true`). -/
+theorem requireCollateralMint_rejects_permanentDelegate
+    {mint tokProg : AccountView} {decimals : UInt8} {allowKyc : Bool}
+    {ownerErr lenErr uninitErr paramErr : UInt64} {s s' : SvmState}
+    {payload : UInt64}
+    (hLong : s.readU64 (mint + ABI.accDataLenOffset) ≠ BASE_MINT_SIZE)
+    (hExt : ExtensionAt s (AccountView.dataPtr mint) PermanentDelegate
+      (s.readU64 (mint + ABI.accDataLenOffset) - TLV_START_OFF) TLV_START_OFF payload) :
+    requireCollateralMint mint tokProg decimals allowKyc
+      ownerErr lenErr uninitErr paramErr s ≠ .ok () s' := by
+  intro h
+  obtain ⟨_, _, _, _, _, hBody⟩ := requireCollateralMint_sound h
+  rcases hBody with hBase | ⟨_, _, _, _, _, hAllowed, _⟩
+  · exact hLong hBase
+  · have hRes := hAllowed PermanentDelegate payload hExt
+    have hKycRej : isRejectedKycMintExtension PermanentDelegate = true := rfl
+    cases allowKyc
+    · exact Bool.noConfusion ((isRejectedMintExtension_of_kyc hKycRej).symm.trans hRes)
+    · exact Bool.noConfusion (hKycRej.symm.trans hRes)
+
+/-- `PermanentDelegate` (`ty = 12`) unconditionally prevents `requireKycMintTlv` from succeeding. -/
+theorem requireKycMintTlv_rejects_permanentDelegate
+    {acc : AccountView} {s s' : SvmState} {payload : UInt64}
+    (hExt : ExtensionAt s (AccountView.dataPtr acc) PermanentDelegate
+      (s.readU64 (acc + ABI.accDataLenOffset) - TLV_START_OFF) TLV_START_OFF payload) :
+    requireKycMintTlv acc s ≠ .ok () s' :=
+  requireKycMintTlv_rejects isRejectedKycMintExtension_permanentDelegate hExt
 
 /-- All 13 forbidden extensions prevent `requireSafeMintTlv` from succeeding. -/
 theorem requireSafeMintTlv_rejects_all_forbidden
@@ -759,8 +810,22 @@ theorem requireKycMintTlv_rejects_accounting_extensions
       ConfidentialMintBurn, ScaledUiAmount, Pausable, PermissionedBurn])
     (hExt : ExtensionAt s (AccountView.dataPtr acc) ty
       (s.readU64 (acc + ABI.accDataLenOffset) - TLV_START_OFF) TLV_START_OFF payload) :
-    requireKycMintTlv acc s ≠ .ok () s' :=
-  requireKycMintTlv_rejects (isRejectedKycMintExtension_forbidden ty hTy) hExt
+    requireKycMintTlv acc s ≠ .ok () s' := by
+  have hRej : isRejectedKycMintExtension ty = true := by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hTy
+    rcases hTy with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    · decide
+    · decide
+    · decide
+    · decide
+    · decide
+    · decide
+    · decide
+    · decide
+    · decide
+    · decide
+    · decide
+  exact requireKycMintTlv_rejects hRej hExt
 
 /-- Any valid 82-byte base mint (legacy SPL Token or base Token-2022) passes `requireCollateralMint`. -/
 theorem requireCollateralMint_accepts_base82
@@ -776,32 +841,29 @@ theorem requireCollateralMint_accepts_base82
   requireCollateralMint_ok_iff.mpr ⟨rfl, hOwner, hInit, hDec, hFreeze, Or.inl hLen⟩
 
 private theorem tlvScan_single_kyc_entry {s : SvmState} {ptr : Ptr} {ty size : UInt16}
-    (hTy : ty ∈ [DefaultAccountState, PermanentDelegate, MetadataPointer, TokenMetadata])
+    (hTy : ty ∈ [DefaultAccountState, MetadataPointer, TokenMetadata])
     (hTag : s.readU16 (ptr + TLV_START_OFF) = ty)
     (hLen : s.readU16 (ptr + (TLV_START_OFF + 2)) = size) :
     TlvScan s ptr KYC_MINT_POLICY (4 + size.toUInt64) TLV_START_OFF 0 0 := by
   have hNe : ty ≠ Uninitialized := by
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hTy
-    rcases hTy with rfl | rfl | rfl | rfl
-    · decide
+    rcases hTy with rfl | rfl | rfl
     · decide
     · decide
     · decide
   have hKnown : ty ≤ PermissionedBurn := by
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hTy
-    rcases hTy with rfl | rfl | rfl | rfl
-    · decide
+    rcases hTy with rfl | rfl | rfl
     · decide
     · decide
     · decide
   have hKyc : isRejectedKycMintExtension ty = false := by
     apply isRejectedKycMintExtension_allows_kyc_and_metadata ty
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hTy ⊢
-    rcases hTy with rfl | rfl | rfl | rfl
+    rcases hTy with rfl | rfl | rfl
     · exact Or.inl rfl
     · exact Or.inr (Or.inl rfl)
     · exact Or.inr (Or.inr (Or.inl rfl))
-    · exact Or.inr (Or.inr (Or.inr (Or.inl rfl)))
   have hHeader : (4 : UInt64) ≤ 4 + size.toUInt64 := by
     rw [UInt64.le_iff_toNat_le, UInt64.toNat_add]
     have hSize := size.toNat_lt
@@ -828,8 +890,7 @@ private theorem tlvScan_single_kyc_entry {s : SvmState} {ptr : Ptr} {ty size : U
   have hFound0 : (if (0 : UInt64) = 0 ∧ KYC_MINT_POLICY = ty.toUInt32 then TLV_START_OFF + 4 else 0) = 0 := by
     have hNeSel : KYC_MINT_POLICY ≠ ty.toUInt32 := by
       simp only [List.mem_cons, List.not_mem_nil, or_false] at hTy
-      rcases hTy with rfl | rfl | rfl | rfl
-      · decide
+      rcases hTy with rfl | rfl | rfl
       · decide
       · decide
       · decide
@@ -865,8 +926,8 @@ private theorem tlv_len_ge (size : UInt16) : TLV_START_OFF ≤ TLV_START_OFF + 4
   omega
 
 /-- Single-entry completeness for KYC/metadata Token-2022 mints: an extended Token-2022 mint
-    carrying one TLV entry of `DefaultAccountState`, `PermanentDelegate`, `MetadataPointer`, or
-    `TokenMetadata` passes `requireKycMintTlv` cleanly (multi-extension completeness follows from
+    carrying one TLV entry of `DefaultAccountState`, `MetadataPointer`, or `TokenMetadata` passes
+    `requireKycMintTlv` cleanly (multi-extension completeness follows from
     `requireKycMintTlv_ok_iff` via `TlvScan`). -/
 theorem requireKycMintTlv_accepts_kyc_extension
     {acc : AccountView} {s : SvmState} {ty size : UInt16}
@@ -876,7 +937,7 @@ theorem requireKycMintTlv_accepts_kyc_extension
     (hNe355 : size ≠ 185)
     (hPtr : AccountView.dataPtr acc ≤ AccountView.dataPtr acc + s.readU64 (acc + ABI.accDataLenOffset))
     (hAcctTy : s.readU8 (AccountView.dataPtr acc + ACCOUNT_TYPE_OFF) = ACCT_TYPE_MINT)
-    (hTy : ty ∈ [DefaultAccountState, PermanentDelegate, MetadataPointer, TokenMetadata])
+    (hTy : ty ∈ [DefaultAccountState, MetadataPointer, TokenMetadata])
     (hTag : s.readU16 (AccountView.dataPtr acc + TLV_START_OFF) = ty)
     (hTlvLen : s.readU16 (AccountView.dataPtr acc + (TLV_START_OFF + 2)) = size) :
     requireKycMintTlv acc s = .ok () s := by
@@ -914,9 +975,10 @@ theorem requireKycMintTlv_accepts_kyc_extension
       hPtr, 0, hScan⟩
 
 /-- Single-entry completeness for KYC/metadata collateral mints: an extended Token-2022 mint
-    carrying one TLV entry of `DefaultAccountState`, `PermanentDelegate`, `MetadataPointer`, or
-    `TokenMetadata` passes `requireCollateralMint` when `allowKyc = true` (even with nonzero
-    `freeze_authority`; multi-extension completeness follows from `requireCollateralMint_ok_iff`). -/
+    carrying one TLV entry of `DefaultAccountState`, `MetadataPointer`, or `TokenMetadata` passes
+    `requireCollateralMint` when `allowKyc = true` (even with nonzero `freeze_authority`, while
+    `PermanentDelegate` is always rejected). Multi-extension completeness follows from
+    `requireCollateralMint_ok_iff`. -/
 theorem requireCollateralMint_accepts_kyc_extension
     {mint tokProg : AccountView} {decimals : UInt8}
     {ownerErr lenErr uninitErr paramErr : UInt64} {s : SvmState} {ty size : UInt16}
@@ -928,7 +990,7 @@ theorem requireCollateralMint_accepts_kyc_extension
     (hAcctTy : s.readU8 (AccountView.dataPtr mint + ACCOUNT_TYPE_OFF) = ACCT_TYPE_MINT)
     (hInit : s.readU8 (AccountView.dataPtr mint + 45) = 1)
     (hDec : s.readU8 (AccountView.dataPtr mint + 44) = decimals)
-    (hTy : ty ∈ [DefaultAccountState, PermanentDelegate, MetadataPointer, TokenMetadata])
+    (hTy : ty ∈ [DefaultAccountState, MetadataPointer, TokenMetadata])
     (hTag : s.readU16 (AccountView.dataPtr mint + TLV_START_OFF) = ty)
     (hTlvLen : s.readU16 (AccountView.dataPtr mint + (TLV_START_OFF + 2)) = size) :
     requireCollateralMint mint tokProg decimals true
