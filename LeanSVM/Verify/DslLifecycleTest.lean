@@ -2,10 +2,11 @@ import LeanSVM.Verify.DslLifecycle
 import LeanSVM.Verify.Hygiene
 
 /-!
-Unit, lifecycle, conservation, framing, init-once, and hygiene tests for `DslLifecycle`:
-1. `VerifiedCreateHandler` (PDA `CreateAccount` System CPI + fresh-account init-once + lamport conservation)
-2. `VerifiedReallocHandler` (10 KiB bounded resize + `.fundFromPayer`/`.refundToPayer` + lamport conservation)
-3. `CloseWithTombstone` (permanent nonzero tombstone + drain/reap + lamport conservation)
+Unit, lifecycle, non-vacuity concrete execution, conservation, framing, init-once, and hygiene tests
+for `DslLifecycle`:
+1. `VerifiedCreateHandler` (PDA `CreateAccount` + concrete succeeding fresh creation with nonempty `initWrites`!)
+2. `VerifiedReallocHandler` (bounded resize + concrete succeeding `.fundFromPayer` & `.refundToPayer`!)
+3. `CloseWithTombstone` (final-write tombstone permanence even when `clearFields` zeroes offset 0 + drain delta!)
 -/
 set_option autoImplicit false
 
@@ -23,8 +24,52 @@ private abbrev sOther  : Slot4 := ⟨3, by decide⟩
 
 private abbrev MAGIC_POOL : UInt64 := 0x504F4F4C00000001
 private abbrev TOMBSTONE_CLOSED : UInt64 := 0xDEAD0000C105ED01
+private def demoPid   : Pubkey := ⟨10, 11, 12, 13⟩
+private def payerKey  : Pubkey := ⟨20, 21, 22, 23⟩
+private def targetKey : Pubkey := ⟨30, 31, 32, 33⟩
+private def otherKey  : Pubkey := ⟨40, 41, 42, 43⟩
 
-/-! ### 1. `VerifiedCreateHandler` (InitPool / PDA `CreateAccount` Fixture) -/
+private def mkIx16 (a b : UInt64) : ByteArray :=
+  ⟨(u64ToLeBytes a ++ u64ToLeBytes b).toArray⟩
+
+private def mkChain4 (payerLam : UInt64) (targetOpt : Option ChainAcct) (otherLam : UInt64)
+    (hTKey : ∀ a, targetOpt = some a → a.key = targetKey) : Chain where
+  accts := fun k =>
+    if k = payerKey then some ⟨payerKey, systemProgId, payerLam, ByteArray.empty, false⟩
+    else if k = targetKey then targetOpt
+    else if k = otherKey then some ⟨otherKey, systemProgId, otherLam, ByteArray.empty, false⟩
+    else none
+  slot := 42
+  keysConsistent := by
+    intro k a ha
+    by_cases h1 : k = payerKey
+    · subst h1
+      simp only [↓reduceIte, Option.some.injEq] at ha
+      subst ha
+      rfl
+    · simp only [h1, ↓reduceIte] at ha
+      by_cases h2 : k = targetKey
+      · subst h2
+        simp only [↓reduceIte] at ha
+        exact hTKey a ha
+      · simp only [h2, ↓reduceIte] at ha
+        by_cases h3 : k = otherKey
+        · subst h3
+          simp only [↓reduceIte, Option.some.injEq] at ha
+          subst ha
+          rfl
+        · simp [h3] at ha
+
+private def mkInputs4 (c : Chain) (ix : ByteArray) : Query.Inputs Slot4 where
+  key      := fun i => match i.val with | 0 => systemProgId | 1 => payerKey | 2 => targetKey | _ => otherKey
+  acct     := fun i => c.acctOrEmpty
+    (match i.val with | 0 => systemProgId | 1 => payerKey | 2 => targetKey | _ => otherKey)
+  writable := fun i => i == sPayer || i == sTarget
+  signer   := fun i => i == sPayer
+  ix       := ix
+  pid      := demoPid
+
+/-! ### 1. `VerifiedCreateHandler` (InitPool / Non-Vacuous Fresh Creation + PDA Bridge) -/
 
 private def createSpecs : List (Slot4 × AccountSpec Slot4) :=
   [ (sPayer,  { writable := true, signer := true })
@@ -63,8 +108,22 @@ private theorem initPool_bounded (owner group : Ptr) : (initPoolHandler owner gr
     intro _ _
     trivial
 
-/-- Fresh-account init-once guarantee: an existing account (`dataLen > 0` or `lamports > 0`)
-    cannot be re-initialized via `initPoolHandler`. -/
+/-- P0 #2 & P1 #6: CONCRETE SUCCEEDING fresh-account creation witness with NONEMPTY `initWrites`
+    (`space = 64`, `lamports = 5000`, `MAGIC_POOL` + `slot = 42` stamped into the freshly allocated
+    account owned by `demoPid`, `payer` debited `10000 → 5000`, `other` untouched)! -/
+theorem initPool_concrete_fresh_create_succeeds :
+    let c := mkChain4 10000 none 777 (fun _ h => by cases h)
+    let x := mkInputs4 c (mkIx16 5000 64)
+    let h := initPoolHandler 0 0
+    let post := h.stepAccts c x 42
+    h.eval x 42 = .ok ((5000, 64), 5000, 5000, 64, [(0, MAGIC_POOL), (8, 42)]) ∧
+    post targetKey = some (mkCreatedAcct targetKey demoPid 5000 64 [(0, MAGIC_POOL), (8, 42)]) ∧
+    (mkCreatedAcct targetKey demoPid 5000 64 [(0, MAGIC_POOL), (8, 42)]).data.size = 64 ∧
+    acctLamports post payerKey = 5000 ∧
+    acctLamports post targetKey = 5000 ∧
+    acctLamports post otherKey = 777 := by
+  exact ⟨rfl, rfl, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
 theorem initPool_rejects_already_live (owner group : Ptr) {x : Query.Inputs Slot4}
     {cur : Query.Cursor Slot4} {s w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
     (packet : cur.ix.len.toNat = x.ix.size) (reads : 16 ≤ x.ix.size → Query.Decodes 16 x cur s)
@@ -74,18 +133,15 @@ theorem initPool_rejects_already_live (owner group : Ptr) {x : Query.Inputs Slot
     (initPoolHandler owner group).run clock cur s ≠ .ok () post :=
   (initPoolHandler owner group).init_once_rejects_live (initPool_bounded owner group) packet reads time hLive
 
-/-- PDA `CreateAccount` bridge: certifies `CreateAccountPdaSpec` + stamped `MAGIC_POOL` words. -/
 theorem initPool_pda_certified {owner group : Ptr} {parts : List ByteSlice}
-    {x : Query.Inputs Slot4} {cur : Query.Cursor Slot4}
-    {s w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
-    (packet : cur.ix.len.toNat = x.ix.size) (reads : 16 ≤ x.ix.size → Query.Decodes 16 x cur s)
-    (time : clock s = .ok slot w)
+    {x : Query.Inputs Slot4} {cur : Query.Cursor Slot4} {s w post : SvmState}
+    {clock : SolanaM UInt64} {slot : UInt64} (packet : cur.ix.len.toNat = x.ix.size)
+    (reads : 16 ≤ x.ix.size → Query.Decodes 16 x cur s) (time : clock s = .ok slot w)
     (env : CreateAccountInputs w (cur.slot sSys) (cur.slot sPayer) (cur.slot sTarget) owner group parts)
     (hOk : (initPoolHandler owner group).run clock cur s = .ok () post) :
     match createRead.eval x with
     | .error _ => False
-    | .ok a =>
-      ∃ created u,
+    | .ok a => ∃ created u,
         w.cpiHandler u.mem ((createCall w (cur.slot sPayer) (cur.slot sTarget) group).inv u) =
           (0, proposal (createCall w (cur.slot sPayer) (cur.slot sTarget) group) u) ∧
         CreateAccountPdaSpec w u created (createCall w (cur.slot sPayer) (cur.slot sTarget) group)
@@ -100,31 +156,20 @@ theorem initPool_pda_certified {owner group : Ptr} {parts : List ByteSlice}
     simpa [initPoolHandler, hR, Pure.pure, Scalar.pure, Scalar.eval,
       Writes.put, Writes.nil, Writes.words] using hRes
 
-/-- Unconditional lamport conservation across `initPoolHandler.model`. -/
-theorem initPool_lamports_conserved (owner group : Ptr) {c : Chain} {s : Scope}
-    {pda : Pubkey → Pubkey → Prop} {ok : Bool} {result : Pubkey → Option ChainAcct}
-    (x : Query.Inputs Slot4) (slot : UInt64)
+theorem initPool_lamports_conserved (owner group : Ptr) (c : Chain) (x : Query.Inputs Slot4) (slot : UInt64)
     (hAcctP : x.acct sPayer = c.acctOrEmpty (x.key sPayer))
-    (hAcctT : x.acct sTarget = c.acctOrEmpty (x.key sTarget))
-    (hNe : x.key sPayer ≠ x.key sTarget)
-    (hWrP : metaIsWritable s.metas (x.key sPayer) = true)
-    (hWrT : metaIsWritable s.metas (x.key sTarget) = true)
-    (step : ((initPoolHandler owner group).model x slot).Outcome pda s c ok result) :
-    acctLamports result (x.key sPayer) + acctLamports result (x.key sTarget) =
-      acctLamports c.accts (x.key sPayer) + acctLamports c.accts (x.key sTarget) :=
-  (initPoolHandler owner group).lamports_conserved x slot hAcctP hAcctT hNe hWrP hWrT step
+    (hAcctT : x.acct sTarget = c.acctOrEmpty (x.key sTarget)) (hNe : x.key sPayer ≠ x.key sTarget) :
+    acctLamports ((initPoolHandler owner group).stepAccts c x slot) (x.key sPayer) +
+      acctLamports ((initPoolHandler owner group).stepAccts c x slot) (x.key sTarget) =
+    acctLamports c.accts (x.key sPayer) + acctLamports c.accts (x.key sTarget) :=
+  (initPoolHandler owner group).lamports_conserved c x slot hAcctP hAcctT hNe
 
-/-- Non-target accounts (`sOther`) are untouched by `initPoolHandler.model`. -/
-theorem initPool_nonTarget_unchanged (owner group : Ptr) {c : Chain} {s : Scope}
-    {pda : Pubkey → Pubkey → Prop} {ok : Bool} {result : Pubkey → Option ChainAcct} {k : Pubkey}
-    (x : Query.Inputs Slot4) (slot : UInt64)
-    (step : ((initPoolHandler owner group).model x slot).Outcome pda s c ok result)
-    (neP : k ≠ x.key sPayer) (neT : k ≠ x.key sTarget)
-    (live : ∀ r, c.accts k = some r → r.lamports ≠ 0) :
-    result k = c.accts k :=
-  (initPoolHandler owner group).nonTarget_unchanged x slot step neP neT live
+theorem initPool_nonTarget_unchanged (owner group : Ptr) (c : Chain) (x : Query.Inputs Slot4) (slot : UInt64)
+    {k : Pubkey} (neP : k ≠ x.key sPayer) (neT : k ≠ x.key sTarget) :
+    (initPoolHandler owner group).stepAccts c x slot k = c.accts k :=
+  (initPoolHandler owner group).nonTarget_unchanged c x slot neP neT
 
-/-! ### 2. `VerifiedReallocHandler` (Bounded Resize + Top-Up / Refund Fixture) -/
+/-! ### 2. `VerifiedReallocHandler` (Concrete Grow+Fund AND Shrink+Refund Witnesses) -/
 
 private def reallocSpecs : List (Slot4 × AccountSpec Slot4) :=
   [ (sPayer,  { writable := true, signer := true })
@@ -136,16 +181,28 @@ private def reallocRead : Query Slot4 16 (UInt64 × UInt64) := do
   return (newSz, delta)
 
 private def growPoolHandler : VerifiedReallocHandler Slot4 16 (UInt64 × UInt64) UInt64 where
-  system   := sSys
-  payer    := sPayer
-  target   := sTarget
-  specs    := reallocSpecs
+  system := sSys
+  payer := sPayer
+  target := sTarget
+  specs := reallocSpecs
   distinct := [(sPayer, sTarget)]
-  read     := reallocRead
-  compute  := fun a _ => return a.1
-  newLen   := fun _ _ sz => sz
-  move     := fun a _ _ => if a.2 == 0 then .none else .fundFromPayer a.2
-  fields   := fun _ slot sz => Writes.put 0 sz (Writes.put 8 slot Writes.nil)
+  read := reallocRead
+  compute := fun a _ => return a.1
+  newLen := fun _ _ sz => sz
+  move := fun a _ _ => if a.2 == 0 then .none else .fundFromPayer a.2
+  fields := fun _ slot sz => Writes.put 0 sz (Writes.put 8 slot Writes.nil)
+
+private def shrinkPoolHandler : VerifiedReallocHandler Slot4 16 (UInt64 × UInt64) UInt64 where
+  system := sSys
+  payer := sPayer
+  target := sTarget
+  specs := reallocSpecs
+  distinct := [(sPayer, sTarget)]
+  read := reallocRead
+  compute := fun a _ => return a.1
+  newLen := fun _ _ sz => sz
+  move := fun a _ _ => if a.2 == 0 then .none else .refundToPayer a.2
+  fields := fun _ slot sz => Writes.put 0 sz (Writes.put 8 slot Writes.nil)
 
 private theorem growPool_bounded : growPoolHandler.Bounded := by
   apply VerifiedReallocHandler.bounded
@@ -161,7 +218,25 @@ private theorem growPool_bounded : growPoolHandler.Bounded := by
     intro _ _
     trivial
 
-/-- Realloc backward soundness certifies `newLen ≤ oldLen + 10240`, `runMove`, and updated `dataLen`. -/
+/-- P1 #3 & P1 #6: CONCRETE SUCCEEDING realloc witnesses for BOTH `.fundFromPayer` (grow 16B → 64B,
+    lamports `10000/2000 → 8500/3500`) AND `.refundToPayer` (shrink 64B → 16B, lamports `8500/3500 → 9500/2500`). -/
+theorem realloc_concrete_fund_and_refund :
+    let t16 : ChainAcct := ⟨targetKey, demoPid, 2000, ⟨Array.replicate 16 0⟩, false⟩
+    let cGrow := mkChain4 10000 (some t16) 555 (fun _ h => Option.some.inj h ▸ rfl)
+    let xGrow := mkInputs4 cGrow (mkIx16 64 1500)
+    let postGrow := growPoolHandler.stepAccts cGrow xGrow 50
+    let t64 : ChainAcct := ⟨targetKey, demoPid, 3500, ⟨Array.replicate 64 0⟩, false⟩
+    let cShrink := mkChain4 8500 (some t64) 555 (fun _ h => Option.some.inj h ▸ rfl)
+    let xShrink := mkInputs4 cShrink (mkIx16 16 1000)
+    let postShrink := shrinkPoolHandler.stepAccts cShrink xShrink 51
+    (postGrow targetKey).map (fun a => (a.data.size, a.lamports)) = some (64, 3500) ∧
+    acctLamports postGrow payerKey = 8500 ∧
+    acctLamports postGrow otherKey = 555 ∧
+    (postShrink targetKey).map (fun a => (a.data.size, a.lamports)) = some (16, 2500) ∧
+    acctLamports postShrink payerKey = 9500 ∧
+    acctLamports postShrink otherKey = 555 := by
+  decide +kernel
+
 theorem growPool_backward_ok {x : Query.Inputs Slot4} {cur : Query.Cursor Slot4}
     {s w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
     (packet : cur.ix.len.toNat = x.ix.size) (reads : 16 ≤ x.ix.size → Query.Decodes 16 x cur s)
@@ -169,36 +244,18 @@ theorem growPool_backward_ok {x : Query.Inputs Slot4} {cur : Query.Cursor Slot4}
     growPoolHandler.PostSpec x slot cur w post :=
   growPoolHandler.backward_ok growPool_bounded packet reads time hOk
 
-/-- Unconditional lamport conservation across `growPoolHandler.model`. -/
-theorem growPool_lamports_conserved {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
-    {ok : Bool} {result : Pubkey → Option ChainAcct} (x : Query.Inputs Slot4) (slot : UInt64)
-    (hNe : x.key sPayer ≠ x.key sTarget)
-    (hWrP : metaIsWritable s.metas (x.key sPayer) = true)
-    (hWrT : metaIsWritable s.metas (x.key sTarget) = true)
-    (hFunded : ∀ a b tgtLen mv fs, growPoolHandler.eval x slot = .ok (a, b, tgtLen, mv, fs) →
-      match mv with
-      | .none => True
-      | .fundFromPayer lam =>
-        lam ≤ (c.acctOrEmpty (x.key sPayer)).lamports ∧
-        (c.acctOrEmpty (x.key sTarget)).lamports.toNat + lam.toNat < 2 ^ 64
-      | .refundToPayer lam =>
-        lam ≤ (c.acctOrEmpty (x.key sTarget)).lamports ∧
-        (c.acctOrEmpty (x.key sPayer)).lamports.toNat + lam.toNat < 2 ^ 64)
-    (step : (growPoolHandler.model x slot).Outcome pda s c ok result) :
-    acctLamports result (x.key sPayer) + acctLamports result (x.key sTarget) =
-      acctLamports c.accts (x.key sPayer) + acctLamports c.accts (x.key sTarget) :=
-  growPoolHandler.lamports_conserved x slot hNe hWrP hWrT hFunded step
+theorem growPool_lamports_conserved (c : Chain) (x : Query.Inputs Slot4) (slot : UInt64)
+    (hAcctP : x.acct sPayer = c.acctOrEmpty (x.key sPayer))
+    (hAcctT : x.acct sTarget = c.acctOrEmpty (x.key sTarget)) (hNe : x.key sPayer ≠ x.key sTarget) :
+    acctLamports (growPoolHandler.stepAccts c x slot) (x.key sPayer) +
+      acctLamports (growPoolHandler.stepAccts c x slot) (x.key sTarget) =
+    acctLamports c.accts (x.key sPayer) + acctLamports c.accts (x.key sTarget) :=
+  growPoolHandler.lamports_conserved c x slot hAcctP hAcctT hNe
 
-/-- Non-target accounts are unchanged across `growPoolHandler.model`. -/
-theorem growPool_nonTarget_unchanged {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
-    {ok : Bool} {result : Pubkey → Option ChainAcct} {k : Pubkey} (x : Query.Inputs Slot4) (slot : UInt64)
-    (step : (growPoolHandler.model x slot).Outcome pda s c ok result)
-    (neP : k ≠ x.key sPayer) (neT : k ≠ x.key sTarget)
-    (live : ∀ r, c.accts k = some r → r.lamports ≠ 0) : result k = c.accts k :=
-  growPoolHandler.nonTarget_unchanged x slot step neP neT live
+/-! ### 3. `CloseWithTombstone` (Final-Write Tombstone Permanence + Exact Drain Delta) -/
 
-/-! ### 3. `CloseWithTombstone` (Nonzero Tombstone + Lamport Conservation Fixture) -/
-
+/-- Even when `clearFields` zeroes offset `0` AND offset `8`, `CloseWithTombstone` stamps
+    `TOMBSTONE_CLOSED` LAST so the final pre-reap bytes at offset 0 are permanently nonzero! -/
 private def closePoolHandler : CloseWithTombstone Slot4 0 UInt64 Unit where
   target       := sTarget
   dest         := sPayer
@@ -209,35 +266,46 @@ private def closePoolHandler : CloseWithTombstone Slot4 0 UInt64 Unit where
   tombstone_ne := by decide
   read         := Query.word sTarget 0
   compute      := fun _ _ => return ()
-  clearFields  := fun _ _ _ => Writes.put 8 0 Writes.nil
+  clearFields  := fun _ _ _ => Writes.put 0 0 (Writes.put 8 0 Writes.nil)
   event        := fun _ slot _ lam => Event.mk 0xC105E slot lam 0 0
 
-/-- Every closed account stamps the permanent nonzero tombstone word first. -/
-theorem closePool_tombstone_head {x : Query.Inputs Slot4} {slot : UInt64} {fs : Contract.Words}
-    (hEv : closePoolHandler.eval x slot = .ok fs) :
-    ∃ rest, fs = (0, TOMBSTONE_CLOSED) :: rest ∧ TOMBSTONE_CLOSED ≠ 0 :=
-  closePoolHandler.tombstone_head hEv
+/-- P1 #4: Final pre-reap tombstone bytes at offset 0 equal `TOMBSTONE_CLOSED ≠ 0` even though
+    `clearFields` attempted to write `0` to offset `0`! -/
+theorem closePool_tombstone_final_data {c : Chain} {x : Query.Inputs Slot4} {slot : UInt64}
+    {fs : Contract.Words} {j : Nat} (hEv : closePoolHandler.eval x slot = .ok fs) (hj : j < 8)
+    (hFit : 8 ≤ (c.acctOrEmpty (x.key sTarget)).data.size) :
+    byteArrayRead (((closePoolHandler.model x slot).apply c.acctOrEmpty (x.key sTarget)).data) j =
+      (u64ToLeBytes TOMBSTONE_CLOSED)[j]'(u64ToLeBytes_len TOMBSTONE_CLOSED ▸ hj) ∧ TOMBSTONE_CLOSED ≠ 0 := by
+  simpa [closePoolHandler] using
+    closePoolHandler.tombstone_final_data hEv hj (by simpa [closePoolHandler] using hFit)
 
-/-- Closing drains `sTarget` to `0` (reaped) and credits `sPayer` with exact lamport conservation. -/
+/-- P1 #4 & P1 #6: CONCRETE close witness proving `target` is reaped (`none`), `dest` receives
+    exact drained lamports (`1000 + 2500 = 3500`), `other` is untouched, AND pre-reap tombstone
+    bytes at offsets 0..7 equal `u64ToLeBytes TOMBSTONE_CLOSED` despite `clearFields` zeroing offset 0! -/
+theorem closePool_concrete_tombstone_and_drain :
+    let tAcct : ChainAcct := ⟨targetKey, demoPid, 2500, ⟨Array.replicate 16 0xAA⟩, false⟩
+    let c := mkChain4 1000 (some tAcct) 999 (fun _ h => Option.some.inj h ▸ rfl)
+    let x := mkInputs4 c ByteArray.empty
+    let sc : Scope := ⟨demoPid,
+      [⟨systemProgId, false⟩, ⟨payerKey, true⟩, ⟨targetKey, true⟩, ⟨otherKey, false⟩], [payerKey]⟩
+    let preReap := (closePoolHandler.model x 70).apply c.acctOrEmpty targetKey
+    let post := (closePoolHandler.model x 70).commit sc c
+    post targetKey = none ∧
+    acctLamports post payerKey = 3500 ∧
+    acctLamports post otherKey = 999 ∧
+    byteArrayRead preReap.data 0 = 0x01 ∧
+    byteArrayRead preReap.data 7 = 0xDE := by
+  decide +kernel
+
 theorem closePool_lamports_conserved {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
     {ok : Bool} {result : Pubkey → Option ChainAcct} (x : Query.Inputs Slot4) (slot : UInt64)
     (hAcctT : x.acct sTarget = c.acctOrEmpty (x.key sTarget))
-    (hAcctP : x.acct sPayer = c.acctOrEmpty (x.key sPayer))
-    (hNe : x.key sTarget ≠ x.key sPayer)
-    (hWrT : metaIsWritable s.metas (x.key sTarget) = true)
-    (hWrP : metaIsWritable s.metas (x.key sPayer) = true)
+    (hAcctP : x.acct sPayer = c.acctOrEmpty (x.key sPayer)) (hNe : x.key sTarget ≠ x.key sPayer)
+    (hWrT : metaIsWritable s.metas (x.key sTarget) = true) (hWrP : metaIsWritable s.metas (x.key sPayer) = true)
     (step : (closePoolHandler.model x slot).Outcome pda s c ok result) :
     acctLamports result (x.key sTarget) + acctLamports result (x.key sPayer) =
       acctLamports c.accts (x.key sTarget) + acctLamports c.accts (x.key sPayer) :=
   closePoolHandler.lamports_conserved x slot hAcctT hAcctP hNe hWrT hWrP step
-
-/-- Non-target accounts (`sOther`) are untouched by `closePoolHandler.model`. -/
-theorem closePool_nonTarget_unchanged {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
-    {ok : Bool} {result : Pubkey → Option ChainAcct} {k : Pubkey} (x : Query.Inputs Slot4) (slot : UInt64)
-    (step : (closePoolHandler.model x slot).Outcome pda s c ok result)
-    (neT : k ≠ x.key sTarget) (neP : k ≠ x.key sPayer)
-    (live : ∀ r, c.accts k = some r → r.lamports ≠ 0) : result k = c.accts k :=
-  closePoolHandler.nonTarget_unchanged x slot step neT neP live
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslLifecycle."
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslLifecycleTest."
