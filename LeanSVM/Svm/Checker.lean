@@ -8,9 +8,17 @@ Reusable CI audit-surface checker (`#audit_check <ProgPrefix> [extraAllowedMod, 
 (`lean-svm#124` / `percolator-lean#247`):
 1. Directory import rules (`<Prog>.Impl.*` and `<Prog>.Audit.*`, including current module).
 2. Reach walk from `<Prog>.Audit.*` and `<Prog>.Audit.AllPromises` (including proofs inside defs).
-3. `<Prog>.Proofs.audit_complete : <Prog>.Audit.AllPromises`, Audit provenance, and standard axioms.
+3. `<Prog>.Proofs.audit_complete : <Prog>.Audit.AllPromises`, Audit provenance, standard axioms,
+   and in-closure kernel re-check of `<Prog>.Proofs.*` declarations reached by `audit_complete`.
 4. Strict 1-to-1 distinct non-trivial existential witness bijection over `AllPromises` conjuncts.
 5. Exact code-line surface report (`AUDIT_SURFACE[<ProgPrefix>]`) with strict source/range checks.
+
+**Mandatory CI kernel-replay gate (`lean-svm#130`):** Because Lean does not re-check imported
+`.olean` proof terms on load and kernel-check bypass options can forge an arbitrary proof term
+in an upstream module without introducing custom axioms, CI MUST run
+`lake env leanchecker --fresh <CheckModule>` (in addition to `#audit_check` and
+`scripts/verify_gate.py`) to replay the entire transitive dependency closure through a fresh
+Lean 4 kernel.
 -/
 
 set_option autoImplicit false
@@ -73,9 +81,13 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslGenericEntry,
     `LeanSVM.Verify.DslLedger,
     `LeanSVM.Verify.DslTrailAndMatcher,
+    `LeanSVM.Verify.DslCpiTraceErr,
+    `LeanSVM.Verify.DslLiveness,
     `LeanSVM.Verify.Query,
     `LeanSVM.Verify.QueryUpdate,
+    `LeanSVM.Verify.QueryMultiUpdate,
     `LeanSVM.Verify.QueryCpiUpdate,
+    `LeanSVM.Verify.QueryClose,
     `LeanSVM.Verify.HandlerContract,
     `LeanSVM.Verify.HandlerStore,
     `LeanSVM.Verify.World,
@@ -84,13 +96,15 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.Cpi,
     `LeanSVM.Verify.ConstructiveChainAuto ]
 
-/-- Exact SDK modules allowed in `<Prog>.Impl.*`. -/
+/-- Exact SDK modules allowed in `<Prog>.Impl.*`. `LeanSVM.Types` (zero external imports:
+    `Ptr`, `AccountView`, `Err.*`) is audited directly so `Svm.Decl` handlers using `AccountSpec`
+    defaults and `Err.*` pass Rule 2 while counting honestly in `SvmAud`. -/
 private def svmImplMods : List Name :=
-  [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl] ++ svmDeclSurfaceMods
+  [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl, `LeanSVM.Types] ++ svmDeclSurfaceMods
 
 /-- Exact SDK modules allowed in `<Prog>.Audit.*`. -/
 private def svmAuditedMods : List Name :=
-  [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl, `LeanSVM.Svm.Chain] ++ svmDeclSurfaceMods
+  [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl, `LeanSVM.Svm.Chain, `LeanSVM.Types] ++ svmDeclSurfaceMods
 
 /-- Exact SDK runtime modules reachable ONLY from deployed program (`extraAllowed`) modules
     (never directly importable by `<Prog>.Audit.*` or `<Prog>.Impl.*`). Every reached
@@ -103,8 +117,7 @@ private def svmProgramRuntimeMods : List Name :=
     `LeanSVM.Math,
     `LeanSVM.Runtime,
     `LeanSVM.Sha256,
-    `LeanSVM.Token2022,
-    `LeanSVM.Types ]
+    `LeanSVM.Token2022 ]
 
 /-- Exact SDK modules treated as opaque proof-body boundaries during reach walk.
     `LeanSVM.Svm.Chain` is intentionally excluded here (handled as an intra-module walk in
@@ -970,6 +983,37 @@ private def filterDeadDecls (decls : Array Name) (reached : NameSet)
     else acc
   dead.qsort fun a b => a.toString < b.toString
 
+/-- Re-verify every theorem/definition/opaque under `pfx` reachable from `audit_complete` through
+    the Lean 4 kernel (`Kernel.check` + `Kernel.isDefEq`), catching in-program forged declarations
+    added with kernel typechecking disabled (`lean-svm#130`). CI must still pair this with
+    `lake env leanchecker --fresh <CheckModule>` to replay the full transitive `.olean` closure. -/
+private def checkProofClosureKernel (env : Environment) (pfx : Name)
+    (proofReach : NameSet) : List String := Id.run do
+  let mut errs : Array String := #[]
+  for n in proofReach.toList do
+    let some ci := env.find? n | continue
+    let some val := ci.value? (allowOpaque := true) | continue
+    let lvls := ci.levelParams.map fun _ => Level.zero
+    let ty := ci.type.instantiateLevelParams ci.levelParams lvls
+    let val' := val.instantiateLevelParams ci.levelParams lvls
+    match Kernel.check env {} ty with
+    | .error _ =>
+      errs := errs.push s!"KERNEL RULE [{pfx}]: {n} type failed kernel typecheck"
+    | .ok _ =>
+      match Kernel.check env {} val' with
+      | .error _ =>
+        errs := errs.push s!"KERNEL RULE [{pfx}]: {n} value failed kernel typecheck"
+      | .ok inf =>
+        match Kernel.isDefEq env {} inf ty with
+        | .ok true => pure ()
+        | .ok false =>
+          errs := errs.push
+            s!"KERNEL RULE [{pfx}]: {n} value type does not match declared type"
+        | .error _ =>
+          errs := errs.push
+            s!"KERNEL RULE [{pfx}]: {n} kernel definitional equality check failed"
+  return errs.toList
+
 private def collectModRanges (env : Environment) (pfx : Name) (reach : NameSet)
     (pred : Name → Bool) : CommandElabM (List (Name × Name × Nat × Nat) × List String) := do
   let mut ranges : Array (Name × Name × Nat × Nat) := #[]
@@ -1069,12 +1113,13 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
     errs := errs.push s!"REACH RULE [{pfx}]: {a} reaches forbidden constant {b}"
   -- Dead-decl diagnostics (`DEAD IMPL` from Audit reach, `DEAD PROOFS` from `audit_complete`)
   let deadImpl := filterDeadDecls implUserDecls reach
+  let proofReach : NameSet :=
+    if env.contains completeName then walkProofReach env pfx [completeName] else {}
   let deadProofs :=
     if env.contains completeName then
-      let proofReach := walkProofReach env pfx [completeName]
       filterDeadDecls proofUserDecls proofReach (({} : NameSet).insert completeName)
     else #[]
-  -- (3) `AllPromises` provenance, `audit_complete` existence/type, and standard axiom whitelist
+  -- (3) `AllPromises` provenance, `audit_complete` existence/type, kernel check, and axioms
   match env.find? allName with
   | none => errs := errs.push s!"AXIOM RULE [{pfx}]: missing {allName}"
   | some _ =>
@@ -1096,6 +1141,8 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
     let badAx := axs.toList.filter fun a => !okAx.contains a
     unless badAx.isEmpty do
       errs := errs.push s!"AXIOM RULE [{pfx}]: {completeName} uses forbidden axioms {badAx}"
+    for kErr in checkProofClosureKernel env pfx proofReach do
+      errs := errs.push kErr
   -- (4) Strict 1-to-1 witness-per-promise bijection and non-trivial existential witness check
   let mut numPromises := 0
   let mut numWitnesses := 0

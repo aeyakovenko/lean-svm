@@ -1,12 +1,15 @@
 name = "lean-svm"
 version = "0.1.0"
-defaultTargets = ["LeanSVM", "Examples", "lean-svm"]
+defaultTargets = ["LeanSVM", "Examples", "lean-svm", "Tests"]
 
 [[lean_lib]]
 name = "LeanSVM"
 
 [[lean_lib]]
 name = "Examples"
+
+[[lean_lib]]
+name = "Tests"
 
 [[lean_exe]]
 name = "lean-svm"

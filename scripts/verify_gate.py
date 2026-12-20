@@ -4,7 +4,8 @@
 Checks:
 1. Zero-tolerance proof hygiene & style gate on specified or git-changed `.lean` files:
    - No `sorry`, `admit`, `native_decide`, `bv_decide`, `maxHeartbeats`, `maxRecDepth`,
-     `dbg_trace`, `mkPrivateNameCore`, `privateToUserName`, `ofReduceBool`, `trustCompiler`
+     `dbg_trace`, `mkPrivateNameCore`, `privateToUserName`, `ofReduceBool`, `trustCompiler`,
+     `debug.skipKernelTC`, `skipKernelTC`, `unsafe`, `implemented_by`, `extern`
    - No `;` / `<;>` tactic combinators (optional `--allow-semicolon` to skip)
    - Line length <= 120 chars and no trailing whitespace
 2. Leaf-module size advisory (`--max-lines`, default 1000) to prevent monolithic rebuild slowdowns.
@@ -21,7 +22,8 @@ from pathlib import Path
 
 FORBIDDEN = re.compile(
     r"\b(?:sorry|admit|native_decide|bv_decide|maxHeartbeats|maxRecDepth|"
-    r"dbg_trace|mkPrivateNameCore|ofReduceBool|trustCompiler)\b"
+    r"dbg_trace|mkPrivateNameCore|ofReduceBool|trustCompiler|"
+    r"skipKernelTC|unsafe|implemented_by|extern)\b"
 )
 
 

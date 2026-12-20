@@ -1641,10 +1641,11 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
   unless repWit.errors.isEmpty && repWit.deadImpl.isEmpty && repWit.deadProofs.isEmpty &&
          repWit.svmAudLoc > 0 && repWit.numPromises == 4 && repWit.numWitnesses == 4 do
     throwError s!"Positive GoodWitnessedProg FAILED: {repWit.errors} / {repWit.summary}"
-  -- (s) Positive `ProgImpl` counting reached `extraAllowed` module (`LeanSVM.Types`)
-  let repProg ← collectAuditReport `LeanSVM.Svm.CheckerTest.GoodProgImplProg true [`LeanSVM.Types]
-  unless repProg.errors.isEmpty && repProg.progImplLoc > 0 &&
-         hasSubstr repProg.summary s!"ProgImpl={repProg.progImplLoc}" do
+  -- (s) Positive `LeanSVM.Types` (`Err.*`) audited directly in `SvmAud` (`lean-svm#133`, while
+  --     `ProgImpl` counting for deployed `extraAllowed` modules is tested by `GoodDeployedProg`)
+  let repProg ← collectAuditReport `LeanSVM.Svm.CheckerTest.GoodProgImplProg true
+  unless repProg.errors.isEmpty && repProg.svmAudLoc > 0 &&
+         hasSubstr repProg.summary s!"SvmAud={repProg.svmAudLoc}" do
     throwError s!"Positive GoodProgImplProg FAILED: {repProg.errors} / {repProg.summary}"
   -- (t) Dead-decl diagnostics (`deadImpl` catches `Impl.instructionTag`, `deadProofs` catches unused)
   let repDead ← collectAuditReport `LeanSVM.Svm.CheckerTest.DeadDeclsProg true

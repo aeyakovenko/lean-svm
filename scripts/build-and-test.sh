@@ -1,8 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "=== 1. Build Lean 4 SDK, compiler, and kernel-check all formal proofs ==="
+echo "=== 1. Build Lean 4 SDK, compiler, and formal proofs ==="
 lake build
+
+echo "=== 1a. Static proof-hygiene gate (verify_gate.py, lean-svm#130) ==="
+python3 -B scripts/verify_gate.py \
+  LeanSVM/Svm/Checker.lean \
+  LeanSVM/Svm/CheckerDeclTest.lean \
+  LeanSVM/Svm/CheckerTest.lean \
+  LeanSVM/Verify/DslCheckedResultTest.lean \
+  LeanSVM/Verify/DslCheckedResultCpiTest.lean
+
+echo "=== 1b. Independent Lean 4 kernel replay (leanchecker --fresh, lean-svm#130) ==="
+./scripts/check-kernel.sh \
+  LeanSVM.Svm.CheckerDeclTest \
+  LeanSVM.Svm.CheckerTest \
+  LeanSVM.Verify.DslCheckedResultTest \
+  LeanSVM.Verify.DslCheckedResultCpiTest
 
 echo "=== 2. Compile all 8 Lean 4 programs directly to Solana sBPF ELF64 (.so) ==="
 mkdir -p build
@@ -18,6 +33,9 @@ lake exe lean-svm build Examples.CompilerRegression Examples.CompilerRegression.
 ./scripts/check-replay.sh
 lake exe lean-svm build Examples.CompilerRegression Examples.CompilerRegression.keccak256Entry -o build/keccak256.so --certify
 lake exe lean-svm build Examples.PdaReturnData Examples.PdaReturnData.entrypoint -o build/pda_return_data.so --certify
+lake exe lean-svm build LeanSVM.Verify.DslCheckedResultTest LeanSVM.Verify.DslCheckedResultTest.depositEntry -o build/dsl_deposit.so --certify
+lake exe lean-svm build LeanSVM.Verify.DslCheckedResultTest LeanSVM.Verify.DslCheckedResultTest.cpiDepositEntry -o build/dsl_cpi_deposit.so --certify
+lake exe lean-svm build LeanSVM.Verify.DslCheckedResultTest LeanSVM.Verify.DslCheckedResultTest.closeEntry -o build/dsl_close.so --certify
 
 echo "=== 2a. Generate deterministic LeanSVM.Keccak256 parity vectors (0..=1029) ==="
 lake env lean --run scripts/gen_keccak_vectors.lean > build/keccak_vectors.txt

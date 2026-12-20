@@ -190,6 +190,7 @@ The runtime semantics model and loader rule are validated by the repository's di
 All theorems audited by `LeanSVM.Verify.HygieneCheck` have **0 `sorry`**, **0 `Lean.ofReduceBool`**, **0 `Lean.trustCompiler`**, and **0 custom axioms** — pure Lean 4 kernel proofs depending strictly on `[propext, Classical.choice, Quot.sound]` (note: [`LeanSVM/Verify/CpiHeader.lean`](LeanSVM/Verify/CpiHeader.lean) line 51 uses `bv_decide` on a bitvector lemma and is imported by [`LeanSVM/Verify.lean`](LeanSVM/Verify.lean)):
 
 - Run `lake build LeanSVM.Verify.HygieneCheck` to exhaustively audit `LeanSVM.Verify.*`, `LeanSVM.Verify.ConstructiveCpiFwd.*`, `LeanSVM.Compiler.SpillSafeProofs.*`, and `LeanSVM.Svm.*` via `Lean.collectAxioms`.
+- Run `./scripts/check-kernel.sh <CheckModule ...>` (`lake env leanchecker --fresh`) after `lake build` to independently replay the entire transitive `.olean` dependency closure through a fresh Lean 4 kernel (`lean-svm#130`, closing `debug.skipKernelTC` forgery gaps in imported `.olean`s).
 
 ### What Is Proved vs. What Remains in the TCB
 
