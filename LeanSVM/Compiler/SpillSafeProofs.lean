@@ -630,26 +630,11 @@ theorem IsWalkHeaderByte.ge_accLo {ws : SpillWalkSpec} {a : UInt64}
   · have := ws.valid.accPtr_toNat (Nat.le_refl ws.accs.length)
     omega
 
-private theorem accOffsetNat_mono_le {accs : List SerializedAccSpec} {i j : Nat}
-    (hij : i ≤ j) (hj : j ≤ accs.length) : accOffsetNat accs i ≤ accOffsetNat accs j := by
-  induction j with
-  | zero =>
-    have hi : i = 0 := Nat.le_zero.mp hij
-    subst hi
-    exact Nat.le_refl _
-  | succ j ih =>
-    by_cases hEq : i = j + 1
-    · subst hEq
-      exact Nat.le_refl _
-    · have hlt : j < accs.length := Nat.lt_of_succ_le hj
-      rw [accOffsetNat_succ hlt]
-      exact Nat.le_trans (ih (by omega) (Nat.le_of_lt hlt)) (Nat.le_add_right _ _)
-
 private theorem accOffsetNat_lt_step {accs : List SerializedAccSpec} {i j : Nat}
     (hij : i < j) (hj : j ≤ accs.length) :
     accOffsetNat accs i + (accs[i]'(Nat.lt_of_lt_of_le hij hj)).stride.toNat ≤ accOffsetNat accs j := by
   rw [← accOffsetNat_succ (Nat.lt_of_lt_of_le hij hj)]
-  exact accOffsetNat_mono_le hij hj
+  exact accOffsetNat_mono hij hj
 
 private theorem nonDup_stride_ge_10336 {ws : SpillWalkSpec} {k : Nat}
     (hk : k < ws.accs.length) (hNd : (ws.accs[k]'hk).isDup = false) :

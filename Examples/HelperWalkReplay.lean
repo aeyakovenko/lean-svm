@@ -421,19 +421,66 @@ def callerBoxSretShapeEntrypoint (input : Ptr) : SolanaM Unit := do
   SolanaM.require (magic == wantMagic) 203
 
 /-- Exercises kernel-proved `IsWalkHeaderByte` preservation across non-header account-data
-    stores (both `inputPtr` and `accWalkOff`) and stack-writing `sol_get_clock_sysvar`. -/
+    stores (both `inputPtr` and an independent `acc1` `.accWalkOff`) and stack-writing
+    `sol_get_clock_sysvar`. -/
 def cleanHeaderSyscallShapeEntrypoint (input : Ptr) : SolanaM Unit := do
   let (n, acc0, ix, progId) ← Input.parseIxOnly input
   SolanaM.require (n >= 2 && ix.len >= 32) Err.invalidInstructionData
   let acc1 ← AccountView.nextCursor acc0
   let dup0 ← loadU8 acc0 0
   SolanaM.require (dup0 == 255) 200
+  let dup1 ← loadU8 acc1 0
+  SolanaM.require (dup1 == 255) 200
   storeU8 input 100 1
-  storeU8 acc0 93 2
+  storeU8 acc1 93 2
   let clockBuf ← stackAlloc 40
   let rc ← getClock clockBuf
   SolanaM.require (rc == 0) 204
   postClockNonDupHelper acc0 progId 0x4C525647
   postClockNonDupHelper acc1 progId 0x4C525647
+
+/-- Non-inlined leaf helper reading header fields and magic out of an account pointer
+    forwarded from a `callerBox` tuple struct (`GovernanceModule` `fn_14_` shape). -/
+@[noinline] def checkBoxedAccHelper (acc : AccountView) (progId : Ptr)
+    (wantMagic : UInt32) : SolanaM Unit := do
+  let ownerOk ← pubkeyEqHelper (acc + 40) progId
+  SolanaM.require ownerOk 201
+  let dlen ← loadU64 acc 80
+  SolanaM.require (dlen >= 8) 202
+  let magic ← loadU32 acc 88
+  SolanaM.require (magic == wantMagic) 203
+
+/-- Non-inlined helper receiving a `callerBox` buffer of account pointers across distinct caller
+    stack offsets, loading both account pointers out of `boxSlots` and passing them to
+    `checkBoxedAccHelper` (`GovernanceModule` `fn_23_` -> `fn_14_` shape). -/
+@[noinline] def validateBoxedPairHelper (boxPtr : Ptr) (progId : Ptr)
+    (wantMagic : UInt32) : SolanaM Unit := do
+  let a ← loadU64 boxPtr 0
+  let b ← loadU64 boxPtr 8
+  checkBoxedAccHelper a progId wantMagic
+  checkBoxedAccHelper b progId wantMagic
+
+/-- Exercises `callerBox` pointer-slot tracking across distinct caller stack offsets
+    (`GovernanceModule` `fn_20_`/`fn_24_` -> `fn_23_` -> `fn_14_` shape). -/
+def callerBoxSlotsShapeEntrypoint (input : Ptr) : SolanaM Unit := do
+  let (n, acc0, ix, progId) ← Input.parseIxOnly input
+  let _ ← skipAccountsStepLoop acc0 n
+  SolanaM.require (n >= 3 && ix.len >= 32) Err.invalidInstructionData
+  let acc1 ← skipOneStep acc0
+  let acc2 ← skipOneStep acc1
+  let dup0 ← loadU8 acc0 0
+  SolanaM.require (dup0 == 255) 200
+  let dup1 ← loadU8 acc1 0
+  SolanaM.require (dup1 == 255) 200
+  let dup2 ← loadU8 acc2 0
+  SolanaM.require (dup2 == 255) 200
+  let box1 ← stackAlloc 16
+  storeU64 box1 0 acc0
+  storeU64 box1 8 acc1
+  validateBoxedPairHelper box1 progId 0x4C525647
+  let box2 ← stackAlloc 24
+  storeU64 box2 0 acc1
+  storeU64 box2 8 acc2
+  validateBoxedPairHelper box2 progId 0x4C525647
 
 end Examples.HelperWalkReplay

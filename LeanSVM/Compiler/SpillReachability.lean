@@ -42,7 +42,7 @@ def callPostEnv (useWalk : Bool) (env : SpillEnv) (dst? : Option VReg) (summary 
     (args : Array VReg) (valLe : SpillVal → SpillVal → Bool := SpillVal.le) : SpillEnv :=
   let rv := callSiteRetVal useWalk env summary args 4096 valLe
   let afterRet0 := match dst? with | some d => env.set d rv | none => env
-  if useWalk then ⟨afterRet0.entries, afterRet0.affRels, []⟩ else afterRet0
+  if useWalk then ⟨afterRet0.entries, afterRet0.affRels, [], []⟩ else afterRet0
 def funcOfNode (p : Program) : Nat → Option Func
   | 0 => some p.entry
   | i + 1 => p.helpers[i]?
@@ -152,7 +152,7 @@ def checkSpillAccessFrame (spLo spHi frameLo : Int) (stackAllocBytes rodataSize 
   | _ => true
 private def syscallPostEnv (useWalk : Bool) (env : SpillEnv) (dst? : Option VReg) : SpillEnv :=
   let base := match dst? with | some d => env.set d .unknown | none => env
-  if useWalk then ⟨base.entries, base.affRels, []⟩ else base
+  if useWalk then ⟨base.entries, base.affRels, [], []⟩ else base
 private abbrev AccessFn := Nat → Int → Int → Nat → SpillEnv → List (Int × Int) → Stmt → Bool
 private structure SpillCheckOps where
   acc       : AccessFn
@@ -352,11 +352,6 @@ private def computeWalkCleanBlocks (acc : SpillCheckOps) (cert : SpillProgCert) 
 private def stmtsPreserveClean (acc : SpillCheckOps) (cert : SpillProgCert) (u : Nat)
     (spLo spHi : Int) (sa : Nat) : SpillEnv × List (Int × Int) → List Stmt → Bool
   | _, [] => true
-  | (e, w), s@(.syscall ..) :: rest =>
-      spillStmtClean spLo spHi e s true &&
-      match stepSpillStmtWith acc cert u spLo spHi sa (e, w, false) s with
-      | some (e', w', _) => stmtsPreserveClean acc cert u spLo spHi sa (e', w') rest
-      | none => false
   | (e, w), s@(.call _ fnLabel _) :: rest =>
       match lookupKey cert.helpers fnLabel, stepSpillStmtWith acc cert u spLo spHi sa (e, w, false) s with
       | some hfc, some (e', w', _) =>
@@ -413,6 +408,7 @@ private def checkSpillProgWith (acc : SpillCheckOps) (maxDepth : Nat) (initStack
   cert.entry.summary.calleeInit.isEmpty &&
   cert.entry.summary.calleeEntry.entries.all (fun kv => !kv.2.isCallerBox) &&
   cert.entry.summary.calleeEntry.stackSlots.all (fun sl => !sl.2.isCallerBox) &&
+  cert.entry.summary.calleeEntry.boxSlots.all (fun bs => !bs.2.2.isCallerBox) &&
   checkSpillFuncWith acc cert 0 eLo eHi cert.entry p.entry &&
   (List.range p.helpers.size).all fun i =>
     match p.helpers[i]? with
@@ -691,7 +687,8 @@ private theorem checkSpillProgWith_parts {acc maxDepth initStackSp cert p}
     (h : checkSpillProgWith acc maxDepth initStackSp cert p = true) :
     cert.frameLo ≤ 0x300000000 ∧ cert.entry.summary.calleeInit = [] ∧
     (∀ kv ∈ cert.entry.summary.calleeEntry.entries, kv.2.isCallerBox = false) ∧
-    (∀ sl ∈ cert.entry.summary.calleeEntry.stackSlots, sl.2.isCallerBox = false) ∧
+    ((∀ sl ∈ cert.entry.summary.calleeEntry.stackSlots, sl.2.isCallerBox = false) ∧
+     (∀ bs ∈ cert.entry.summary.calleeEntry.boxSlots, bs.2.2.isCallerBox = false)) ∧
     checkSpillFuncWith acc cert 0
       (nodeSpBounds initStackSp (depthsOfNode p maxDepth 0)).1
       (nodeSpBounds initStackSp (depthsOfNode p maxDepth 0)).2 cert.entry p.entry = true ∧
@@ -702,7 +699,8 @@ private theorem checkSpillProgWith_parts {acc maxDepth initStackSp cert p}
           (nodeSpBounds initStackSp (depthsOfNode p maxDepth (i + 1))).2 hfc hf = true := by
   simp only [checkSpillProgWith, Bool.and_eq_true, decide_eq_true_eq,
     List.all_eq_true, List.mem_range, Bool.not_eq_true'] at h
-  refine ⟨h.1.1.1.1.1, List.isEmpty_iff.mp h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, h.1.2, fun i hf hGet hNe => ?_⟩
+  refine ⟨h.1.1.1.1.1.1, List.isEmpty_iff.mp h.1.1.1.1.1.2, h.1.1.1.1.2, ⟨h.1.1.1.2, h.1.1.2⟩, h.1.2,
+    fun i hf hGet hNe => ?_⟩
   have hLt := array_lt_of_getElem? hGet
   have hI := h.2 i hLt
   rw [hGet] at hI
@@ -3163,7 +3161,8 @@ private def ValCallerBoxSafe (saved : List (UInt64 × Nat × Nat)) (D : Ptr → 
 private def EnvCallerBoxSafe (saved : List (UInt64 × Nat × Nat)) (D : Ptr → Prop)
     (env : SpillEnv) (ir : IRState) : Prop :=
   (∀ r : VReg, ValCallerBoxSafe saved D (env.get r) (ir.vregs r)) ∧
-  (∀ sl ∈ env.stackSlots, sl.2.isCallerBox = false)
+  (∀ sl ∈ env.stackSlots, sl.2.isCallerBox = false) ∧
+  (∀ bs ∈ env.boxSlots, bs.2.2.isCallerBox = false)
 private def BoxOpsValid (acc : SpillCheckOps) (fcert : FrameLayoutCert) (ec : FuncCert)
     (hs : List FuncCert) (p : Program) (x : Input) : Prop :=
   (∀ a, x.privateRegion a → backendPrivate a) ∧
@@ -3388,12 +3387,21 @@ private theorem envCallerBoxSafe_plain {saved : List (UInt64 × Nat × Nat)} {D 
     · simp only [SpillEnv.set, SpillEnv.get, SpillEnv.getList, beq_false_of_ne (Ne.symm hrd),
         Bool.false_eq_true, ↓reduceIte, hNe r hrd]
       exact hKeep r
+  have hSetSlots : ∀ d av, (∀ sl ∈ (env.set d av).stackSlots, sl.2.isCallerBox = false) ∧
+      (∀ bs ∈ (env.set d av).boxSlots, bs.2.2.isCallerBox = false) := fun d _ =>
+    ⟨hSafe.2.1, fun bs hBs => hSafe.2.2 bs (List.mem_filter.mp hBs).1⟩
   have hSlotStore : ∀ dst sz, ∀ sl ∈ stackSlotsAfterStore env.stackSlots dst sz, sl.2.isCallerBox = false := by
     intro dst sz sl hSl
     unfold stackSlotsAfterStore at hSl
     split at hSl
-    · exact hSafe.2 sl hSl
+    · exact hSafe.2.1 sl hSl
     · cases hSl
+  have hBoxStore : ∀ dst sz, ∀ bs ∈ boxSlotsAfterStore env.boxSlots dst sz, bs.2.2.isCallerBox = false := by
+    intro dst sz bs hBs
+    unfold boxSlotsAfterStore at hBs
+    split at hBs
+    · exact hSafe.2.2 bs hBs
+    · cases hBs
   have hSlotStoreStack : ∀ o sz v, ∀ sl ∈ stackSlotsAfterStoreStack spLo spHi env.stackSlots o sz v,
       sl.2.isCallerBox = false := by
     intro o sz v sl hSl
@@ -3405,22 +3413,30 @@ private theorem envCallerBoxSafe_plain {saved : List (UInt64 × Nat × Nat)} {D 
         simp only [Bool.and_eq_true, Bool.not_eq_true'] at hC
         rcases List.mem_cons.mp hSl with rfl | hIn
         · exact hC.2
-        · exact hSafe.2 sl (List.mem_filter.mp hIn).1
-      · exact hSafe.2 sl (List.mem_filter.mp hSl).1
+        · exact hSafe.2.1 sl (List.mem_filter.mp hIn).1
+      · exact hSafe.2.1 sl (List.mem_filter.mp hSl).1
     · cases hSl
+  have hBoxStoreStack : ∀ o sz, ∀ bs ∈ boxSlotsAfterStoreStack spLo spHi env.boxSlots o sz,
+      bs.2.2.isCallerBox = false := by
+    intro o sz bs hBs
+    unfold boxSlotsAfterStoreStack at hBs
+    dsimp only at hBs
+    split at hBs
+    · exact hSafe.2.2 bs hBs
+    · cases hBs
   cases s with
   | constImm d imm =>
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
-    refine ⟨hSet d _ _ trivial (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSafe.2⟩
+    exact ⟨hSet d _ _ trivial (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSetSlots d _⟩
   | constRodata d off =>
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
-    refine ⟨hSet d _ _ trivial (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSafe.2⟩
+    exact ⟨hSet d _ _ trivial (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSetSlots d _⟩
   | mov d src =>
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
-    refine ⟨fun r => ?_, hSafe.2⟩
+    refine ⟨fun r => ?_, hSetSlots d _⟩
     by_cases hrd : r = d
     · subst hrd
       have hG : ((spillStmtEnvRange spLo spHi frameLo sa env (.mov r src) useWalk accClean).get r) = env.get src := by
@@ -3447,10 +3463,10 @@ private theorem envCallerBoxSafe_plain {saved : List (UInt64 × Nat × Nat)} {D 
           | some ws =>
             obtain ⟨_, _, _, k, _, _, hRegs⟩ := hMod
             exact valCallerBoxSafe_binTransfer (walk? := some ws) (kw := k) (hRegs l) (hRegs r) (hKeep l) (hKeep r)
-        refine ⟨hSet d _ _ (by
+        exact ⟨hSet d _ _ (by
           split
           · exact trivial
-          · exact hVal) (fun r' hr' => IRState.setVReg_ne _ d r' _ hr') (IRState.setVReg_same ..), hSafe.2⟩
+          · exact hVal) (fun r' hr' => IRState.setVReg_ne _ d r' _ hr') (IRState.setVReg_same ..), hSetSlots d _⟩
   | binImm op d l imm =>
     simp only [evalIRStmt] at he
     split at he
@@ -3477,7 +3493,8 @@ private theorem envCallerBoxSafe_plain {saved : List (UInt64 × Nat × Nat)} {D 
         refine ⟨fun r' => ?_, by
           dsimp only [spillStmtEnvRange]
           split
-          all_goals exact hSafe.2⟩
+          · exact ⟨hSafe.2.1, fun bs hBs => hSafe.2.2 bs (List.mem_filter.mp hBs).1⟩
+          · exact hSetSlots d _⟩
         by_cases hrd : r' = d
         · subst hrd
           have hG : ((spillStmtEnvRange spLo spHi frameLo sa env (.binImm op r' l imm) useWalk accClean).get r') =
@@ -3503,40 +3520,53 @@ private theorem envCallerBoxSafe_plain {saved : List (UInt64 × Nat × Nat)} {D 
   | neg64 d src =>
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
-    refine ⟨hSet d _ _ trivial (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSafe.2⟩
+    exact ⟨hSet d _ _ trivial (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSetSlots d _⟩
   | cmp op d l r =>
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
-    refine ⟨hSet d _ _ (by
+    exact ⟨hSet d _ _ (by
       cases spillCmp op (env.get l) (env.get r)
-      all_goals exact trivial) (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSafe.2⟩
+      all_goals exact trivial) (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSetSlots d _⟩
   | stackAddr d off =>
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
-    refine ⟨hSet d _ _ (by
+    exact ⟨hSet d _ _ (by
       apply valCallerBoxSafe_of_not_box
       dsimp only [spillFrameSlotRange]
       split
-      all_goals rfl) (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSafe.2⟩
+      all_goals rfl) (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSetSlots d _⟩
   | load sz d base off =>
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
-    have hSlotNB : ∀ dst, ((lookupStackSlot env.stackSlots dst).getD .unknown).isCallerBox = false := by
+    have hSlotNB : ∀ dst,
+        (((lookupStackSlot env.stackSlots dst).orElse (fun _ => lookupBoxSlot env.boxSlots base off)).getD
+          .unknown).isCallerBox = false := by
       intro dst
-      unfold lookupStackSlot
-      split
-      · split
-        · cases hF : List.find? (fun sl => sl.1 == _) env.stackSlots with
+      cases hS : lookupStackSlot env.stackSlots dst with
+      | some v =>
+        unfold lookupStackSlot at hS
+        split at hS
+        · split at hS
+          · obtain ⟨sl, hF, hEq⟩ := Option.map_eq_some_iff.mp hS
+            rw [← hEq]
+            exact hSafe.2.1 sl (List.mem_of_find?_eq_some hF)
+          · cases hS
+        · cases hS
+      | none =>
+        simp only [Option.orElse_none]
+        unfold lookupBoxSlot
+        dsimp only
+        split
+        · cases hF : List.find? (fun bs => bs.1 == base && bs.2.1 == off.toInt) env.boxSlots with
           | none => rfl
-          | some sl => exact hSafe.2 sl (List.mem_of_find?_eq_some hF)
+          | some bs => exact hSafe.2.2 bs (List.mem_of_find?_eq_some hF)
         · rfl
-      · rfl
     have hIte : ∀ (c : Bool) (a b : SpillVal), a.isCallerBox = false → b.isCallerBox = false →
         (if c then a else b).isCallerBox = false := fun c _ _ ha hb => by
       cases c
       · exact hb
       · exact ha
-    refine ⟨hSet d _ _ (valCallerBoxSafe_of_not_box (by
+    exact ⟨hSet d _ _ (valCallerBoxSafe_of_not_box (by
       apply hIte _ _ _ rfl
       apply hIte _ _ _ rfl
       apply hIte _ _ _ rfl
@@ -3552,11 +3582,11 @@ private theorem envCallerBoxSafe_plain {saved : List (UInt64 × Nat × Nat)} {D 
       apply hIte _ _ _ (hSlotNB _)
       apply hIte _ _ _ rfl
       exact hIte _ _ _ rfl rfl))
-      (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSafe.2⟩
+      (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSetSlots d _⟩
   | loadStack sz d off =>
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
-    refine ⟨hSet d _ _ trivial (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSafe.2⟩
+    exact ⟨hSet d _ _ trivial (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSetSlots d _⟩
   | store sz b o _ | storeImm sz b o _ =>
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
@@ -3566,7 +3596,7 @@ private theorem envCallerBoxSafe_plain {saved : List (UInt64 × Nat × Nat)} {D 
       all_goals exact hKeep r, by
       dsimp only [spillStmtEnvRange]
       split
-      · exact hSlotStore _ _
+      · exact ⟨hSlotStore _ _, hBoxStore _ _⟩
       · exact hSafe.2⟩
   | storeStack sz o _ | storeStackImm sz o _ =>
     simp only [evalIRStmt, Option.some.injEq] at he
@@ -3577,12 +3607,12 @@ private theorem envCallerBoxSafe_plain {saved : List (UInt64 × Nat × Nat)} {D 
       all_goals exact hKeep r, by
       dsimp only [spillStmtEnvRange]
       split
-      · exact hSlotStoreStack _ _ _
+      · exact ⟨hSlotStoreStack _ _ _, hBoxStoreStack _ _⟩
       · exact hSafe.2⟩
   | rodataLoad sz d idx roOff n =>
     simp only [evalIRStmt, Option.some.injEq] at he
     subst he
-    refine ⟨hSet d _ _ trivial (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSafe.2⟩
+    exact ⟨hSet d _ _ trivial (fun r hr => IRState.setVReg_ne _ d r _ hr) (IRState.setVReg_same ..), hSetSlots d _⟩
   | syscall _ _ _ | call _ _ _ => cases he
 private theorem envCallerBoxSafe_syscall {saved : List (UInt64 × Nat × Nat)} {D : Ptr → Prop}
     {useWalk : Bool} {env : SpillEnv} {dst : Option VReg} {sym : String} {args : Array VReg}
@@ -3616,13 +3646,19 @@ private theorem envCallerBoxSafe_syscall {saved : List (UInt64 × Nat × Nat)} {
           all_goals simp [SpillEnv.set, SpillEnv.get, SpillEnv.getList, beq_false_of_ne (Ne.symm hrd)]
         rw [hG]
         simpa [retState, IRState.setVReg_ne _ d r _ hrd] using valCallerBoxSafe_mono hSub (hSafe.1 r)
-  · intro sl hSl
-    dsimp only [syscallPostEnv] at hSl
-    split at hSl
-    · cases hSl
-    · cases dst with
-      | none => exact hSafe.2 sl hSl
-      | some d => exact hSafe.2 sl hSl
+  · refine ⟨fun sl hSl => ?_, fun bs hBs => ?_⟩
+    · dsimp only [syscallPostEnv] at hSl
+      split at hSl
+      · cases hSl
+      · cases dst with
+        | none => exact hSafe.2.1 sl hSl
+        | some d => exact hSafe.2.1 sl hSl
+    · dsimp only [syscallPostEnv] at hBs
+      split at hBs
+      · cases hBs
+      · cases dst with
+        | none => exact hSafe.2.2 bs hBs
+        | some d => exact hSafe.2.2 bs (List.mem_filter.mp hBs).1
 private theorem callSiteRetVal_not_box (useWalk : Bool) (env : SpillEnv) (summary : SpillCallSummary)
     (args : Array VReg) (retDelta : Int) (valLe : SpillVal → SpillVal → Bool) :
     (callSiteRetVal useWalk env summary args retDelta valLe).isCallerBox = false := by
@@ -3725,13 +3761,19 @@ private theorem envCallerBoxSafe_resume {fcert ec hs p} {x : Input} {fc : FuncCe
           all_goals simp [SpillEnv.set, SpillEnv.get, SpillEnv.getList, beq_false_of_ne (Ne.symm hrd)]
         rw [hG]
         simpa [retState, IRState.setVReg_ne _ d r _ hrd] using hKeepReg r
-  · intro sl hSl
-    dsimp only [callPostEnv] at hSl
-    split at hSl
-    · cases hSl
-    · cases dst with
-      | none => exact hSafe.2 sl hSl
-      | some d => exact hSafe.2 sl hSl
+  · refine ⟨fun sl hSl => ?_, fun bs hBs => ?_⟩
+    · dsimp only [callPostEnv] at hSl
+      split at hSl
+      · cases hSl
+      · cases dst with
+        | none => exact hSafe.2.1 sl hSl
+        | some d => exact hSafe.2.1 sl hSl
+    · dsimp only [callPostEnv] at hBs
+      split at hBs
+      · cases hBs
+      · cases dst with
+        | none => exact hSafe.2.2 bs hBs
+        | some d => exact hSafe.2.2 bs (List.mem_filter.mp hBs).1
 private theorem bindParallelVals_regInv {P : SpillVal → UInt64 → Prop}
     {valOf : VReg → SpillVal} {wOf : VReg → UInt64}
     (hSrc : ∀ a, P (valOf a) (wOf a)) :
@@ -3762,10 +3804,10 @@ private theorem envCallerBoxSafe_le {saved : List (UInt64 × Nat × Nat)} {D : P
     (hSafe : EnvCallerBoxSafe saved D a ir) (hLe : a.le b = true) :
     EnvCallerBoxSafe saved D b ir := by
   simp only [SpillEnv.le, SpillEnv.leWith, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at hLe
-  refine ⟨fun r => ?_, fun sl hSl => (hLe.2 sl hSl).1⟩
+  refine ⟨fun r => ?_, fun sl hSl => (hLe.1.2 sl hSl).1, fun bs hBs => (hLe.2 bs hBs).1⟩
   by_cases hMem : ∃ v, (r, v) ∈ b.entries
   · rcases hMem with ⟨v, hv⟩
-    have hVLe := hLe.1.1 (r, v) hv
+    have hVLe := hLe.1.1.1 (r, v) hv
     cases walk? with
     | none => exact valCallerBoxSafe_le hSavBP hDBP (walk? := none) (kw := 0) (hMod.2 r) (hSafe.1 r) hVLe
     | some ws =>
@@ -3776,8 +3818,8 @@ private theorem spillRefineBranch_callerBox {saved : List (UInt64 × Nat × Nat)
     {env : SpillEnv} {t : Term} {taken useWalk : Bool} {ir : IRState}
     (hSafe : EnvCallerBoxSafe saved D env ir) :
     EnvCallerBoxSafe saved D (spillRefineBranch env t taken useWalk) ir := by
-  have ⟨hGet, hSlots⟩ := spillRefineBranch_callerBox_pres env t taken useWalk
-  refine ⟨fun r => ?_, fun sl hSl => hSafe.2 sl (hSlots ▸ hSl)⟩
+  have ⟨hGet, hSlots, hBoxes⟩ := spillRefineBranch_callerBox_pres env t taken useWalk
+  refine ⟨fun r => ?_, fun sl hSl => hSafe.2.1 sl (hSlots ▸ hSl), fun bs hBs => hSafe.2.2 bs (hBoxes ▸ hBs)⟩
   rcases hGet r with hEq | hNB
   · exact hEq ▸ hSafe.1 r
   · exact valCallerBoxSafe_of_not_box hNB
@@ -3792,7 +3834,8 @@ private theorem checkSpillEdge_callerBox {saved : List (UInt64 × Nat × Nat)} {
     EnvCallerBoxSafe saved D dstEnv (LowerProofs.bindBlockParams params args ir) := by
   have hBoundSafe : EnvCallerBoxSafe saved D (bindSpillParams srcEnv params args)
       (LowerProofs.bindBlockParams params args ir) :=
-    ⟨bindParallelVals_regInv hSafe.1 params.toList args.toList srcEnv ir hSafe.1, hSafe.2⟩
+    ⟨bindParallelVals_regInv hSafe.1 params.toList args.toList srcEnv ir hSafe.1,
+      hSafe.2.1, fun bs hBs => hSafe.2.2 bs (List.mem_filter.mp hBs).1⟩
   have hBoundMod : ∀ r, ∃ kw,
       ValModelsOpt walk? kw sp frameLo ((bindSpillParams srcEnv params args).get r)
         ((LowerProofs.bindBlockParams params args ir).vregs r) := by
@@ -3807,18 +3850,18 @@ private theorem checkSpillEdge_callerBox {saved : List (UInt64 × Nat × Nat)} {
   simp only [checkSpillEdge, Bool.and_eq_true, Bool.or_eq_true] at hEdge
   rcases hEdge.2 with hLe | ⟨_, hW⟩
   · simp only [SpillEnv.le, SpillEnv.leWith, Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at hLe
-    refine ⟨fun r => ?_, fun sl hSl => (hLe.2 sl hSl).1⟩
+    refine ⟨fun r => ?_, fun sl hSl => (hLe.1.2 sl hSl).1, fun bs hBs => (hLe.2 bs hBs).1⟩
     by_cases hMem : ∃ v, (r, v) ∈ dstEnv.entries
     · rcases hMem with ⟨v, hv⟩
       obtain ⟨kw, hBM⟩ := hBoundMod r
-      exact valCallerBoxSafe_le hSavBP hDBP hBM (hBoundSafe.1 r) (hLe.1.1 (r, v) hv)
+      exact valCallerBoxSafe_le hSavBP hDBP hBM (hBoundSafe.1 r) (hLe.1.1.1 (r, v) hv)
     · simp [SpillEnv.get, getList_none r dstEnv.entries (fun v hv => hMem ⟨v, hv⟩), ValCallerBoxSafe]
-  · have hCheckWalk : ∀ (hE : dstEnv.stackSlots = [])
+  · have hCheckWalk : ∀ (hE : dstEnv.stackSlots = []) (hEB : dstEnv.boxSlots = [])
         (hAll : ∀ p ∈ dstEnv.entries, ∀ clean n ba, dstEnv.get p.1 = .callerBox clean n ba →
           SpillVal.le ((bindSpillParams srcEnv params args).get p.1) (.callerBox clean n ba) = true),
         EnvCallerBoxSafe saved D dstEnv (LowerProofs.bindBlockParams params args ir) := by
-      intro hE hAll
-      refine ⟨fun r => ?_, fun sl hSl => ?_⟩
+      intro hE hEB hAll
+      refine ⟨fun r => ?_, fun sl hSl => ?_, fun bs hBs => ?_⟩
       · cases hG : dstEnv.get r with
         | callerBox clean n ba =>
           by_cases hMem : ∃ v, (r, v) ∈ dstEnv.entries
@@ -3831,15 +3874,17 @@ private theorem checkSpillEdge_callerBox {saved : List (UInt64 × Nat × Nat)} {
         | _ => exact trivial
       · rw [hE] at hSl
         cases hSl
+      · rw [hEB] at hBs
+        cases hBs
     rcases hW with hW0 | hWS
     · simp only [checkWalkEdge0, Bool.and_eq_true, List.isEmpty_iff, List.all_eq_true] at hW0
-      apply hCheckWalk hW0.1.1.2
+      apply hCheckWalk hW0.1.1.1.2 hW0.1.1.2
       intro p hp clean n ba hG
       have hP := hW0.2 p hp
       rw [hG] at hP
       exact (Bool.and_eq_true _ _ |>.mp hP).2
     · simp only [checkWalkEdgeSucc, Bool.and_eq_true, List.isEmpty_iff, List.all_eq_true] at hWS
-      apply hCheckWalk hWS.1.1.2
+      apply hCheckWalk hWS.1.1.1.2 hWS.1.1.2
       intro p hp clean n ba hG
       have hP := hWS.2 p hp
       rw [hG] at hP
@@ -3927,14 +3972,17 @@ private theorem refineNonDupOne_callerBox {saved D env ir r}
         cases nd with
         | true => exact hSafe
         | false =>
-          refine ⟨fun r' => ?_, fun sl hSl => ?_⟩
+          refine ⟨fun r' => ?_, fun sl hSl => ?_, fun bs hBs => ?_⟩
           · change ValCallerBoxSafe saved D
               (SpillEnv.getList (env.entries.map fun p => (p.1, p.2.upgradeFixedNonDup idx)) r') (ir.vregs r')
             rw [getList_mapVals _ rfl]
             exact upgradeFixedNonDup_callerBox (hSafe.1 r')
           · obtain ⟨sl0, hSl0, rfl⟩ := List.mem_map.mp hSl
             rw [upgradeFixedNonDup_isCallerBox]
-            exact hSafe.2 sl0 hSl0
+            exact hSafe.2.1 sl0 hSl0
+          · obtain ⟨bs0, hBs0, rfl⟩ := List.mem_map.mp hBs
+            rw [upgradeFixedNonDup_isCallerBox]
+            exact hSafe.2.2 bs0 hBs0
       | any | inBounds =>
         refine ⟨fun r' => ?_, hSafe.2⟩
         change ValCallerBoxSafe saved D
@@ -3954,7 +4002,7 @@ private theorem refineNonDupOne_callerBox {saved D env ir r}
   | inputPtr lo hi =>
     dsimp only
     split
-    · refine ⟨fun r' => ?_, fun sl hSl => ?_⟩
+    · refine ⟨fun r' => ?_, fun sl hSl => ?_, fun bs hBs => ?_⟩
       · dsimp only [SpillEnv.setValOnly, SpillEnv.get, SpillEnv.getList]
         split
         · exact trivial
@@ -3962,7 +4010,10 @@ private theorem refineNonDupOne_callerBox {saved D env ir r}
           exact upgradeFixedNonDup_callerBox (hSafe.1 r')
       · obtain ⟨sl0, hSl0, rfl⟩ := List.mem_map.mp hSl
         rw [upgradeFixedNonDup_isCallerBox]
-        exact hSafe.2 sl0 hSl0
+        exact hSafe.2.1 sl0 hSl0
+      · obtain ⟨bs0, hBs0, rfl⟩ := List.mem_map.mp hBs
+        rw [upgradeFixedNonDup_isCallerBox]
+        exact hSafe.2.2 bs0 hBs0
     · exact hSafe
   | _ => exact hSafe
 private theorem applyCondNonDup_callerBox {saved D env ir condND t taken useWalk}
@@ -4165,9 +4216,9 @@ private theorem envCallerBoxSafe_callee {fcert ec hs p} {x : Input} {acc : Spill
           dsimp only [rebaseSpillVal]
           try split
           all_goals rfl
-    simpa [ce, callEntryEnv, calIr, initFuncIRState, hParamsEq] using
+    simpa [ce, callEntryEnv, SpillEnv.get, calIr, initFuncIRState, hParamsEq] using
       bindParallelVals_regInv hArgSafe hf.params.toList args.toList
-        { entries := [], stackSlots := if useWalk then rebaseStackSlots (-4096) preEnv.stackSlots else [] }
+        ({ entries := [] } : SpillEnv)
         { vregs := fun _ => 0, mem := ir.mem, stackPtr := ir.stackPtr + 4096,
           rodataBase := ir.rodataBase, rodataBytes := ir.rodataBytes } (fun _ => trivial)
   have hFitNotBox : ∀ {a b : SpillVal},
@@ -4266,11 +4317,11 @@ private theorem envCallerBoxSafe_callee {fcert ec hs p} {x : Input} {acc : Spill
     simpa only [calIr, initFuncIRState, enterCallState, hParamsEq, hCalSpInt] using
       spillEnvModels_dropK h1
   have hSumSafe : EnvCallerBoxSafe calSaved calD summary.calleeEntry calIr := by
-    have ⟨hSlotsNB, hRegBox⟩ := spillCall_entry_callerBox_le (ir.stackPtr.toNat : Int)
+    have ⟨hSlotsNB, hBoxesNB, hRegBox⟩ := spillCall_entry_callerBox_le (ir.stackPtr.toNat : Int)
       ((ir.stackPtr.toNat : Int) + 4096) frameLo preEnv
       (callPostEnv useWalk preEnv dst? summary args valLe) dst? args summary ir (ir.stackPtr + 4096)
       w walk? useWalk accClean hWalk hPre (by omega) hShift
-    refine ⟨fun r => ?_, hSlotsNB⟩
+    refine ⟨fun r => ?_, hSlotsNB, hBoxesNB⟩
     cases hG : summary.calleeEntry.get r with
     | callerBox clean n ba =>
       obtain ⟨hVL, hCM⟩ := hRegBox r clean n ba hG
@@ -5667,7 +5718,7 @@ theorem initEntry_models_walk {p : Program} {x : Input} {sp frameLo : Int} {r0 :
   | some ws =>
     refine ⟨by simp [initFuncIRState, bindParallelVals_stackPtr, hSp],
       fun _ a ha => (initFuncIRState_rodata ..).2.2 ▸ hMem ws rfl a ha.ge_accLo,
-      And.intro (fun _ h => nomatch h) (fun _ h => nomatch h),
+      And.intro (fun _ h => nomatch h) (And.intro (fun _ h => nomatch h) (fun _ h => nomatch h)),
       0, trivial, Nat.zero_le _, fun r => ?_⟩
     by_cases hr : r = r0
     · subst hr
@@ -5690,11 +5741,11 @@ def spillWitnessProg : Program :=
 def spillWitnessFrameCert : FrameLayoutCert :=
   { maxDepth := 1, maxFrameBytes := 64, entryRank := 1, helperRanks := [("helper", 0)] }
 def spillWitnessCert : SpillProgCert :=
-  ⟨0x300000000, ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], []⟩), (1, ⟨[(4, .inputPtr 0 16), (1, .const 16)], [], []⟩)],
-    ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], []⟩, .range 0 1, [], [], false, false⟩, [], [], [], [], [], [], [], []⟩,
-   [("helper", ⟨[(0, ⟨[(10, .inputPtr 0 16)], [], []⟩), (1, ⟨[(12, .inputPtr 0 16)], [], []⟩),
-      (2, ⟨[(14, .inputPtr 0 16)], [], []⟩)],
-      ⟨#[10], ⟨[(10, .inputPtr 0 16)], [], []⟩, .range 0 1, [], [], false, false⟩,
+  ⟨0x300000000, ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], [], []⟩), (1, ⟨[(4, .inputPtr 0 16), (1, .const 16)], [], [], []⟩)],
+    ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], [], []⟩, .range 0 1, [], [], false, false⟩, [], [], [], [], [], [], [], []⟩,
+   [("helper", ⟨[(0, ⟨[(10, .inputPtr 0 16)], [], [], []⟩), (1, ⟨[(12, .inputPtr 0 16)], [], [], []⟩),
+      (2, ⟨[(14, .inputPtr 0 16)], [], [], []⟩)],
+      ⟨#[10], ⟨[(10, .inputPtr 0 16)], [], [], []⟩, .range 0 1, [], [], false, false⟩,
       [], [], [], [], [], [], [], []⟩)], false⟩
 /-- 1-line static discharge of `RuntimeAdmissibility.access` for `spillWitnessProg` via `decide`. -/
 theorem spillWitness_access (ec : FuncCert) (hs : List FuncCert) (mem : UInt64 → UInt8) (host : Host)
@@ -5749,10 +5800,10 @@ def stackRodataFrameCert : FrameLayoutCert :=
   { maxDepth := 1, maxFrameBytes := 64, entryRank := 1, helperRanks := [("stackHelper", 0)] }
 def stackRodataSpillCert : SpillProgCert :=
   ⟨0x200000000,
-   ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], []⟩)],
-     ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], []⟩, .unknown, [], [], false, false⟩, [], [], [], [], [], [], [], []⟩,
-   [("stackHelper", ⟨[(0, ⟨[(10, .stackPtr (-4128) (-4096) (-4112) (-4112))], [], []⟩)],
-     ⟨#[10], ⟨[(10, .stackPtr (-4128) (-4096) (-4112) (-4112))], [], []⟩,
+   ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], [], []⟩)],
+     ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], [], []⟩, .unknown, [], [], false, false⟩, [], [], [], [], [], [], [], []⟩,
+   [("stackHelper", ⟨[(0, ⟨[(10, .stackPtr (-4128) (-4096) (-4112) (-4112))], [], [], []⟩)],
+     ⟨#[10], ⟨[(10, .stackPtr (-4128) (-4096) (-4112) (-4112))], [], [], []⟩,
        .unknown, [], [], false, false⟩, [], [], [], [], [], [], [], []⟩)], false⟩
 private def witnessInput (p : Program) (fcert : FrameLayoutCert) (ec : FuncCert) (hs : List FuncCert)
     (mem : UInt64 → UInt8) (host : Host) (roBase : UInt64 := 0) : Input :=
@@ -5767,7 +5818,7 @@ private theorem witness_frame_discharge {p : Program} {ec : FuncCert} {hs : List
     (hHi : (STACK_MEM_LO + 4096).toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
     (hProg : checkSpillProgFrame fcert ec hs ((STACK_MEM_LO + 4096).toNat : Int) scert p = true)
     (hParams : p.entry.params = #[0])
-    (hCal : scert.entry.summary.calleeEntry = ⟨[(0, .inputPtr 0 0)], [], []⟩)
+    (hCal : scert.entry.summary.calleeEntry = ⟨[(0, .inputPtr 0 0)], [], [], []⟩)
     (hNoWalk : scert.useAccWalk = false)
     (hMir : RodataMirror mem roBase p.rodata)
     (hRo : roBase.toNat + p.rodata.size ≤ STACK_MEM_LO.toNat)
@@ -5834,15 +5885,15 @@ def multiDepthFrameCert : FrameLayoutCert :=
     helperRanks := [("multiA", 1), ("multiB", 0), ("multiH", 0)] }
 def multiDepthSpillCert : SpillProgCert :=
   ⟨0x200000000,
-   ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], []⟩)],
-     ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], []⟩, .unknown, [], [], false, false⟩, [], [], [], [], [], [], [], []⟩,
-   [("multiH", ⟨[(0, ⟨[(20, .stackPtr (-4112) (-4096) (-4104) (-4104))], [], []⟩)],
-      ⟨#[20], ⟨[(20, .stackPtr (-4112) (-4096) (-4104) (-4104))], [], []⟩,
+   ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], [], []⟩)],
+     ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], [], []⟩, .unknown, [], [], false, false⟩, [], [], [], [], [], [], [], []⟩,
+   [("multiH", ⟨[(0, ⟨[(20, .stackPtr (-4112) (-4096) (-4104) (-4104))], [], [], []⟩)],
+      ⟨#[20], ⟨[(20, .stackPtr (-4112) (-4096) (-4104) (-4104))], [], [], []⟩,
        .stackPtr (-4112) (-4096) (-4104) (-4104), [(-4104, -4096)], [], false, false⟩,
       [], [], [], [], [], [], [], []⟩),
-    ("multiB", ⟨[(0, ⟨[], [], []⟩)], ⟨#[], ⟨[], [], []⟩, .const 0, [], [], false, false⟩,
+    ("multiB", ⟨[(0, ⟨[], [], [], []⟩)], ⟨#[], ⟨[], [], [], []⟩, .const 0, [], [], false, false⟩,
       [], [], [], [], [], [], [], []⟩),
-    ("multiA", ⟨[(0, ⟨[], [], []⟩)], ⟨#[], ⟨[], [], []⟩, .unknown, [], [], false, false⟩,
+    ("multiA", ⟨[(0, ⟨[], [], [], []⟩)], ⟨#[], ⟨[], [], [], []⟩, .unknown, [], [], false, false⟩,
       [], [], [], [], [], [], [], []⟩)], false⟩
 def multiDepthInput (mem : UInt64 → UInt8) (host : Host) : Input :=
   witnessInput multiDepthProg multiDepthFrameCert multiDepthEntryCert multiDepthHelperCerts mem host
@@ -5943,8 +5994,8 @@ theorem multiDepth_reachD_trace (mem : UInt64 → UInt8) (host : Host) :
     spill, out-of-bounds `.rodataLoad`, and stack access inside allocation overlapping own spill slot
     (rejected specifically by ancestor/own-spill exclusion while `checkSpillProg` accepts it). -/
 theorem negative_uncertified_rejected :
-    checkSpillProg ⟨0x300000000, ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], []⟩)],
-      ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], []⟩, .unknown, [], [], false, false⟩,
+    checkSpillProg ⟨0x300000000, ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], [], []⟩)],
+      ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], [], []⟩, .unknown, [], [], false, false⟩,
       [], [], [], [], [], [], [], []⟩, [], false⟩
       { entry := { name := "entry", params := #[0],
                    blocks := #[{ id := 0, stmts := #[.load .b8 1 0 0, .store .b8 1 0 0], term := .ret 1 }] },
@@ -5982,8 +6033,8 @@ def rodataClockFrameCert : FrameLayoutCert :=
   { maxDepth := 0, maxFrameBytes := 64, entryRank := 0, helperRanks := [] }
 def rodataClockSpillCert : SpillProgCert :=
   ⟨0x200000000,
-   ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], []⟩)],
-    ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], []⟩, .unknown, [], [], false, false⟩,
+   ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], [], []⟩)],
+    ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], [], []⟩, .unknown, [], [], false, false⟩,
     [], [], [], [], [], [], [], []⟩, [], false⟩
 private def RcLoc (x : Input) (ir : IRState) : Location → Prop
   | .block bid => bid = 0 ∧ ir.stackPtr = x.initStackSp
@@ -6085,10 +6136,10 @@ def accountWalkFrameCert : FrameLayoutCert :=
   { maxDepth := 0, maxFrameBytes := 64, entryRank := 0, helperRanks := [] }
 def accountWalkSpillCert : SpillProgCert :=
   ⟨0x200000000,
-   ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], []⟩),
-     (1, ⟨[(2, .range 10485761 18446744073709551615), (1, .inputPtr 8 8), (0, .inputPtr 0 0)], [], []⟩),
-     (2, ⟨[(2, .range 0 10485760), (1, .inputPtr 8 8), (0, .inputPtr 0 0)], [], []⟩)],
-    ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], []⟩, .unknown, [], [], false, false⟩,
+   ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], [], []⟩),
+     (1, ⟨[(2, .range 10485761 18446744073709551615), (1, .inputPtr 8 8), (0, .inputPtr 0 0)], [], [], []⟩),
+     (2, ⟨[(2, .range 0 10485760), (1, .inputPtr 8 8), (0, .inputPtr 0 0)], [], [], []⟩)],
+    ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], [], []⟩, .unknown, [], [], false, false⟩,
     [], [], [], [], [], [], [], []⟩,
    [], false⟩
 theorem accountWalk_checkSpillProgFrame :
@@ -6176,12 +6227,12 @@ def syscallInitFrameCert : FrameLayoutCert :=
   { maxDepth := 1, maxFrameBytes := 64, entryRank := 1, helperRanks := [("siblingB", 0), ("sysA", 0)] }
 def syscallInitSpillCert : SpillProgCert :=
   ⟨0x200000000,
-   ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], []⟩)],
-     ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], []⟩, .unknown, [], [], false, false⟩,
+   ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], [], []⟩)],
+     ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], [], []⟩, .unknown, [], [], false, false⟩,
      [], [], [], [], [], [], [], []⟩,
-   [("siblingB", ⟨[(0, ⟨[], [], []⟩)], ⟨#[], ⟨[], [], []⟩, .const 99, [], [], false, false⟩,
+   [("siblingB", ⟨[(0, ⟨[], [], [], []⟩)], ⟨#[], ⟨[], [], [], []⟩, .const 99, [], [], false, false⟩,
       [], [], [], [], [], [], [], []⟩),
-    ("sysA", ⟨[(0, ⟨[], [], []⟩)], ⟨#[], ⟨[], [], []⟩, .unknown, [], [], false, false⟩,
+    ("sysA", ⟨[(0, ⟨[], [], [], []⟩)], ⟨#[], ⟨[], [], [], []⟩, .unknown, [], [], false, false⟩,
       [], [], [], [], [], [], [], []⟩)], false⟩
 private theorem syscallInit_check :
     checkSpillProgFrame syscallInitFrameCert syscallInitEntryCert syscallInitHelperCerts
@@ -6378,15 +6429,15 @@ def calleeInitFrameCert : FrameLayoutCert :=
     helperRanks := [("calA", 1), ("siblingB", 0), ("writePtr", 0)] }
 def calleeInitSpillCert : SpillProgCert :=
   ⟨0x200000000,
-   ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], []⟩)],
-     ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], []⟩, .unknown, [], [], false, false⟩,
+   ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], [], []⟩)],
+     ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], [], []⟩, .unknown, [], [], false, false⟩,
      [], [], [], [], [], [], [], []⟩,
-   [("siblingB", ⟨[(0, ⟨[], [], []⟩)], ⟨#[], ⟨[], [], []⟩, .const 99, [], [], false, false⟩,
+   [("siblingB", ⟨[(0, ⟨[], [], [], []⟩)], ⟨#[], ⟨[], [], [], []⟩, .const 99, [], [], false, false⟩,
       [], [], [], [], [], [], [], []⟩),
-    ("writePtr", ⟨[(0, ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))], [], []⟩)],
-      ⟨#[20], ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))], [], []⟩,
+    ("writePtr", ⟨[(0, ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))], [], [], []⟩)],
+      ⟨#[20], ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))], [], [], []⟩,
         .const 7, [], [(-4104, -4096)], false, false⟩, [], [], [], [], [], [], [], []⟩),
-    ("calA", ⟨[(0, ⟨[], [], []⟩)], ⟨#[], ⟨[], [], []⟩, .unknown, [], [], false, false⟩,
+    ("calA", ⟨[(0, ⟨[], [], [], []⟩)], ⟨#[], ⟨[], [], [], []⟩, .unknown, [], [], false, false⟩,
       [], [], [], [], [], [], [], []⟩)], false⟩
 private theorem calleeInit_check :
     checkSpillProgFrame calleeInitFrameCert calleeInitEntryCert calleeInitHelperCerts
@@ -6394,12 +6445,12 @@ private theorem calleeInit_check :
     checkSpillProgFrame calleeInitFrameCert calleeInitEntryCert calleeInitHelperCerts
       ((STACK_MEM_LO + 4096).toNat : Int)
       { calleeInitSpillCert with
-        helpers := [("siblingB", ⟨[(0, ⟨[], [], []⟩)],
-          ⟨#[], ⟨[], [], []⟩, .const 99, [], [], false, false⟩, [], [], [], [], [], [], [], []⟩),
-          ("writePtr", ⟨[(0, ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))], [], []⟩)],
-            ⟨#[20], ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))], [], []⟩,
+        helpers := [("siblingB", ⟨[(0, ⟨[], [], [], []⟩)],
+          ⟨#[], ⟨[], [], [], []⟩, .const 99, [], [], false, false⟩, [], [], [], [], [], [], [], []⟩),
+          ("writePtr", ⟨[(0, ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))], [], [], []⟩)],
+            ⟨#[20], ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))], [], [], []⟩,
               .const 7, [], [], false, false⟩, [], [], [], [], [], [], [], []⟩),
-          ("calA", ⟨[(0, ⟨[], [], []⟩)], ⟨#[], ⟨[], [], []⟩, .unknown, [], [], false, false⟩,
+          ("calA", ⟨[(0, ⟨[], [], [], []⟩)], ⟨#[], ⟨[], [], [], []⟩, .unknown, [], [], false, false⟩,
             [], [], [], [], [], [], [], []⟩)] }
       calleeInitProg = false := by
   decide +kernel
@@ -6529,12 +6580,12 @@ theorem calleeInit_readback_accepted (mem : UInt64 → UInt8) (host : Host) :
     checkSpillProgFrame calleeInitFrameCert calleeInitEntryCert calleeInitHelperCerts
       ((STACK_MEM_LO + 4096).toNat : Int)
       { calleeInitSpillCert with
-        helpers := [("siblingB", ⟨[(0, ⟨[], [], []⟩)],
-          ⟨#[], ⟨[], [], []⟩, .const 99, [], [], false, false⟩, [], [], [], [], [], [], [], []⟩),
-          ("writePtr", ⟨[(0, ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))], [], []⟩)],
-            ⟨#[20], ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))], [], []⟩,
+        helpers := [("siblingB", ⟨[(0, ⟨[], [], [], []⟩)],
+          ⟨#[], ⟨[], [], [], []⟩, .const 99, [], [], false, false⟩, [], [], [], [], [], [], [], []⟩),
+          ("writePtr", ⟨[(0, ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))], [], [], []⟩)],
+            ⟨#[20], ⟨[(20, .stackPtr (-4104) (-4096) (-4104) (-4104))], [], [], []⟩,
               .const 7, [], [], false, false⟩, [], [], [], [], [], [], [], []⟩),
-          ("calA", ⟨[(0, ⟨[], [], []⟩)], ⟨#[], ⟨[], [], []⟩, .unknown, [], [], false, false⟩,
+          ("calA", ⟨[(0, ⟨[], [], [], []⟩)], ⟨#[], ⟨[], [], [], []⟩, .unknown, [], [], false, false⟩,
             [], [], [], [], [], [], [], []⟩)] }
       calleeInitProg = false ∧
     AccessSafe calleeInitProg calleeInitEntryCert calleeInitHelperCerts
@@ -6581,13 +6632,13 @@ def parseIxOnlySpillCert : SpillProgCert :=
   { frameLo := 0x200000000,
     useAccWalk := true,
     entry :=
-      ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], []⟩),
-        (5, ⟨[(4, .accWalk false .any), (5, .accIdx false false false), (1, .accCount)], [], []⟩),
-        (6, ⟨[(4, .accWalk false .inBounds), (5, .accIdx false false true), (1, .accCount)], [], []⟩),
-        (8, ⟨[(4, .accWalk false .dup), (5, .accIdx false false true), (1, .accCount)], [], []⟩),
-        (7, ⟨[(4, .accWalk false .nonDup), (5, .accIdx false false true), (1, .accCount)], [], []⟩),
-        (10, ⟨[(4, .accWalk false .atEnd), (5, .accIdx false false false), (1, .accCount)], [], []⟩)],
-       ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], []⟩, .unknown, [], [], false, false⟩,
+      ⟨[(0, ⟨[(0, .inputPtr 0 0)], [], [], []⟩),
+        (5, ⟨[(4, .accWalk false .any), (5, .accIdx false false false), (1, .accCount)], [], [], []⟩),
+        (6, ⟨[(4, .accWalk false .inBounds), (5, .accIdx false false true), (1, .accCount)], [], [], []⟩),
+        (8, ⟨[(4, .accWalk false .dup), (5, .accIdx false false true), (1, .accCount)], [], [], []⟩),
+        (7, ⟨[(4, .accWalk false .nonDup), (5, .accIdx false false true), (1, .accCount)], [], [], []⟩),
+        (10, ⟨[(4, .accWalk false .atEnd), (5, .accIdx false false false), (1, .accCount)], [], [], []⟩)],
+       ⟨#[0], ⟨[(0, .inputPtr 0 0)], [], [], []⟩, .unknown, [], [], false, false⟩,
        [], [], [], [], [], [], [], []⟩,
     helpers := [] }
 theorem parseIxOnly_checkSpillProgFrame :
