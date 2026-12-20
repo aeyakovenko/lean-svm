@@ -1,0 +1,470 @@
+import Lean
+import LeanSVM.Verify.VerifiedHandler
+import LeanSVM.Verify.DslArith
+
+/-!
+Declarative optional events (`DeclEvent`, `UpdateEv`, `VerifiedHandlerEv`) and reusable
+kernel-`rfl` handler unrolling helpers (`verifiedBody`, `slot2`..`slot5`, `unroll_handler`):
+- `DeclEvent` (`Option Query.Event`): `none` compiles to `Pure.pure ()` (0 CU overhead for
+  silent handlers), and `some e` compiles to `log64`.
+- `UpdateEv` / `VerifiedHandlerEv` pin BOTH account memory writes AND exact `post.logs` output
+  in `Performs`, `WrittenEv`, `PostSpec`, `backward_ok`, and `verify_prefix`.
+- `verifiedBody`, `slot2`..`slot5`, and `unroll_handler` flatten declarative handlers to
+  zero-allocation straight-line `SolanaM` anchored to the spec by kernel `Eq.refl`.
+-/
+namespace LeanSVM.Verify.DslEvent
+
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
+open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward
+open LeanSVM.Verify.TxCommitFrame LeanSVM.Verify.CheckedDispatch
+open LeanSVM.Verify.VerifiedHandler
+
+/-! ### 1. Optional Declarative Events (`DeclEvent`) -/
+
+/-- Optional declared event output: `none` emits nothing (`Pure.pure ()`, 0 CU), and `some e` emits `log64`. -/
+abbrev DeclEvent := Option Query.Event
+
+namespace DeclEvent
+
+/-- Silent event output (no `log64` syscall). -/
+@[inline] def silent : DeclEvent := none
+
+/-- Construct a 5-word `log64` event output. -/
+@[inline] def of (id a b c d : UInt64) : DeclEvent := some ⟨id, a, b, c, d⟩
+
+/-- Formatted log entry produced by `Event.emit`. -/
+def logEntry (e : Query.Event) : String :=
+  s!"{e.id} {e.a} {e.b} {e.c} {e.d}"
+
+/-- Pure log-list transition for a declared optional event. -/
+def applyLogs (ev : DeclEvent) (logs : List String) : List String :=
+  match ev with
+  | none => logs
+  | some e => logs ++ [logEntry e]
+
+/-- Post-state produced by emitting `ev` from `s`. -/
+def nextState (ev : DeclEvent) (s : SvmState) : SvmState :=
+  { s with logs := ev.applyLogs s.logs }
+
+/-- Zero-overhead emission: `none` compiles to `Pure.pure ()`, `some e` compiles to `e.emit`. -/
+@[inline] def emit : DeclEvent → SolanaM Unit
+  | none => Pure.pure ()
+  | some e => e.emit
+
+theorem emit_eq (ev : DeclEvent) (s : SvmState) :
+    ev.emit s = .ok () (ev.nextState s) := by
+  cases ev with
+  | none => rfl
+  | some e => rfl
+
+theorem emit_ok_iff (ev : DeclEvent) (s post : SvmState) :
+    ev.emit s = .ok () post ↔ post = ev.nextState s := by
+  rw [emit_eq]
+  constructor
+  · intro h
+    cases h
+    rfl
+  · rintro rfl
+    rfl
+
+theorem emit_ok_mem_logs {ev : DeclEvent} {s post : SvmState}
+    (h : ev.emit s = .ok () post) :
+    post.mem = s.mem ∧ post.logs = ev.applyLogs s.logs := by
+  have hEq := (emit_ok_iff ev s post).mp h
+  subst hEq
+  exact ⟨rfl, rfl⟩
+
+theorem fwd_emit (ev : DeclEvent) (s : SvmState) :
+    TxExecState (fun _ => False) ev.emit s () (ev.nextState s) :=
+  ⟨emit_eq ev s, MemStackOr.refl s _, Nat.le_refl _, rfl, rfl, rfl⟩
+
+theorem silent_applyLogs (logs : List String) :
+    DeclEvent.applyLogs none logs = logs := rfl
+
+theorem some_applyLogs (e : Query.Event) (logs : List String) :
+    DeclEvent.applyLogs (some e) logs = logs ++ [logEntry e] := rfl
+
+end DeclEvent
+
+/-! ### 2. Single-Target Event-Declaring Update (`UpdateEv`) -/
+
+/-- Query entry state, read clock, compute outputs, write target fields, and emit optional `DeclEvent`. -/
+structure UpdateEv (ι : Type) (len : UInt64) (α β : Type) where
+  target  : ι
+  read    : Query ι len.toNat α
+  compute : α → UInt64 → Scalar β
+  fields  : α → UInt64 → β → LeanSVM.Writes
+  event   : α → UInt64 → β → DeclEvent := fun _ _ _ => none
+
+namespace UpdateEv
+variable {ι α β : Type} {len : UInt64} (u : UpdateEv ι len α β)
+
+@[inline] def run (clock : SolanaM UInt64) (p : Cursor ι) : SolanaM Unit := do
+  SolanaM.require (p.ix.len >= len) Err.invalidInstructionData
+  let a ← u.read.run p
+  let slot ← clock
+  let b ← (u.compute a slot).run
+  (u.fields a slot b).emit (AccountView.dataPtr (p.slot u.target)) (u.event a slot b).emit
+
+/-- Pure evaluator returning BOTH declared word writes AND the declared `DeclEvent`. -/
+def eval (x : Inputs ι) (slot : UInt64) : Except UInt64 (Contract.Words × DeclEvent) := do
+  if x.ix.size < len.toNat then throw Err.invalidInstructionData
+  let a ← u.read.eval x
+  let b ← (u.compute a slot).eval
+  return ((u.fields a slot b).words, u.event a slot b)
+
+/-- Projection of `eval` onto the account writes component for `Contract` modeling. -/
+def evalWords (x : Inputs ι) (slot : UInt64) : Except UInt64 Contract.Words :=
+  match u.eval x slot with
+  | .error e => .error e
+  | .ok (fs, _) => .ok fs
+
+def Bounded : Prop := ∀ x : Inputs ι, len.toNat ≤ x.ix.size → u.read.bounded x
+
+def Safe : Prop :=
+  ∀ x slot fields ev, u.eval x slot = .ok (fields, ev) →
+    x.writable u.target = true ∧ (x.acct u.target).owner = x.pid ∧
+    Contract.Fits (x.acct u.target).data.size fields
+
+def model (x : Inputs ι) (slot : UInt64) : Contract :=
+  Query.Update.contract (x.key u.target) (u.evalWords x slot)
+
+/-- Exact runtime effect: preserves failure error code, and on success executes the exact
+    declared `wordStores` followed by the exact declared `DeclEvent.emit` (no existential event!). -/
+def Performs (out : SvmStep Unit) (w : SvmState) (p : Ptr) :
+    Except UInt64 (Contract.Words × DeclEvent) → Prop
+  | .error e => ∃ t, out = .err e t
+  | .ok (fields, ev) => out = wordStores p fields ev.emit w
+
+theorem eval_ok_iff (x : Inputs ι) (slot : UInt64) (fs : Contract.Words) (ev : DeclEvent) :
+    u.eval x slot = .ok (fs, ev) ↔
+      len.toNat ≤ x.ix.size ∧
+      ∃ a, u.read.eval x = .ok a ∧
+      ∃ b, (u.compute a slot).eval = .ok b ∧
+      (u.fields a slot b).words = fs ∧ u.event a slot b = ev := by
+  unfold eval
+  by_cases h : x.ix.size < len.toNat
+  · simp [h, Nat.not_le.mpr h, throw, throwThe, MonadExceptOf.throw, Bind.bind, Except.bind]
+  · have hGe : len.toNat ≤ x.ix.size := Nat.le_of_not_lt h
+    simp only [h, ↓reduceIte, hGe, true_and, succeeds_bind, Pure.pure, Except.pure,
+      Except.ok.injEq, Prod.mk.injEq]
+
+theorem performs (bound : u.Bounded) {x : Inputs ι} {p : Cursor ι} {s w : SvmState}
+    {clock : SolanaM UInt64} {slot : UInt64}
+    (packet : p.ix.len.toNat = x.ix.size) (reads : len.toNat ≤ x.ix.size → Decodes len.toNat x p s)
+    (time : clock s = .ok slot w) :
+    Performs (u.run clock p s) w (AccountView.dataPtr (p.slot u.target)) (u.eval x slot) := by
+  have enough : decide (p.ix.len ≥ len) = true ↔ len.toNat ≤ x.ix.size := by
+    rw [decide_eq_true_eq, ge_iff_le, UInt64.le_iff_toNat_le, packet]
+  unfold run eval
+  by_cases h : len.toNat ≤ x.ix.size
+  · simp only [SolanaM.require, enough.mpr h, Nat.not_lt.mpr h, ↓reduceIte, Bind.bind, SolanaM.bind,
+      Pure.pure, SolanaM.pure, u.read.valid (reads h) (bound x h), Except.bind, result]
+    cases hq : u.read.eval x with
+    | error e => exact ⟨s, rfl⟩
+    | ok a =>
+      simp only [result, time, Scalar.valid]
+      cases hc : (u.compute a slot).eval with
+      | error e => exact ⟨w, rfl⟩
+      | ok b => exact congrFun ((u.fields a slot b).valid _ _) w
+  · simp only [SolanaM.require, mt enough.mp h, Nat.lt_of_not_ge h, ↓reduceIte]
+    exact ⟨s, rfl⟩
+
+/-- Readback invariant pinning BOTH committed memory writes AND emitted `DeclEvent` logs. -/
+def WrittenEv (x : Inputs ι) (slot : UInt64) (p : Ptr) (st t : SvmState) : Prop :=
+  ∃ fields ev w, u.eval x slot = .ok (fields, ev) ∧ MemStackOr st w (fun _ => False) ∧
+    t.mem = (Contract.writeWords p w fields).mem ∧ t.logs = ev.applyLogs w.logs
+
+theorem foreign (x : Inputs ι) (slot : UInt64) {owner pid : Pubkey} (ne : pid ≠ owner) :
+    (u.model x slot).Foreign owner pid := by
+  unfold model evalWords
+  cases u.eval x slot with
+  | error => exact ne
+  | ok res =>
+    rcases res with ⟨fs, _⟩
+    induction fs with
+    | nil => exact ne
+    | cons _ _ ih => exact ⟨ne, ih⟩
+
+theorem writeWords_logs_eq (p : Ptr) (fs : Contract.Words) (w : SvmState) :
+    (Contract.writeWords p w fs).logs = w.logs := by
+  induction fs generalizing w with
+  | nil => rfl
+  | cons f rest ih => exact ih _
+
+open Contract in
+theorem verifySlots {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+    (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ j, b.nonDup (index j) = true)
+    (sp slot : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w)
+    (route : let st := { b.sPre with stackSp := sp }
+      prog st = u.run clock (slotCursor b index) st) :
+    let i := index u.target
+    let x := inputs c ms sg ix pid index
+    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
+      prog (dirtyData b [i]) (u.WrittenEv x slot (b.dataPtr i) b.sPre) := by
+  let i := index u.target
+  let x := inputs c ms sg ix pid index
+  let st := { b.sPre with stackSp := sp }
+  have hRes : Performs (prog st) w (b.dataPtr i) (u.eval x slot) := by
+    rw [show prog st = _ from route]
+    exact u.performs bound (p := slotCursor b index) (x := x) b.ixSlice_len_toNat
+      (decodeSlots b index full (MemStackOr.refl _ _)) time.run
+  dsimp only [model, evalWords]
+  cases eq : u.eval (inputs c ms sg ix pid index) slot with
+  | error e =>
+    rw [show u.eval x slot = _ from eq] at hRes
+    obtain ⟨t, err⟩ := hRes
+    have disabled : ¬ (Query.Update.contract (b.key i) (.error e)).Enabled (fun _ _ => False)
+        ⟨pid, ms, sg⟩ c.acctOrEmpty := by simp [Query.Update.contract, Enabled]
+    refine ⟨?_, fun h => False.elim (disabled h)⟩
+    rw [show prog _ = _ from err]
+    exact .err disabled
+  | ok pair =>
+    rcases pair with ⟨fs, ev⟩
+    rw [show u.eval x slot = _ from eq] at hRes
+    obtain ⟨wr, own, fit⟩ := safe x slot fs ev eq
+    have run := run_words (b := b) (i := i) (fields := fun _ => fs) (finish := fun _ => ev.emit)
+      (full _) fit time (ev.fwd_emit _)
+    have done := CheckedDispatch.bind_ok (f := fun _ => wordStores (b.dataPtr i) fs ev.emit) time.run
+    have exec : TxExecState (dirtyData b [i]) prog st () _ :=
+      { run with run := hRes.trans (done.symm.trans run.run) }
+    have bytes := encode_words (s := ⟨pid, ms, sg⟩) (b := b) (i := i) (fields := fs)
+      (full _) fit time.mem exec.mem rfl
+    have hLogs : (ev.nextState (Contract.writeWords (b.dataPtr i) w fs)).logs = ev.applyLogs w.logs := by
+      simp [DeclEvent.nextState, writeWords_logs_eq]
+    refine ⟨?_, fun _ => ⟨(), _, exec, fs, ev, w, eq, time.mem, rfl, hLogs⟩⟩
+    rw [show prog _ = _ from exec.run]
+    exact .ok (words_enabled wr own fit) bytes
+
+end UpdateEv
+
+/-! ### 3. Event-Declaring `VerifiedHandlerEv` Wrapper -/
+
+/-- Declarative 1-target verified handler with optional `DeclEvent` output (default silent). -/
+structure VerifiedHandlerEv (ι : Type) (len : UInt64) (α β : Type) where
+  target   : ι
+  specs    : List (ι × AccountSpec ι)
+  distinct : List (ι × ι) := []
+  errAlias : UInt64 := Err.invalidAccountData
+  read     : Query ι len.toNat α
+  compute  : α → UInt64 → Scalar β
+  fields   : α → UInt64 → β → LeanSVM.Writes
+  event    : α → UInt64 → β → DeclEvent := fun _ _ _ => none
+
+namespace VerifiedHandlerEv
+variable {ι α β : Type} {len : UInt64} (h : VerifiedHandlerEv ι len α β)
+
+@[inline] def toUpdateEv : UpdateEv ι len α β where
+  target  := h.target
+  read    := guardedRead h.specs h.errAlias h.distinct h.read
+  compute := h.compute
+  fields  := h.fields
+  event   := h.event
+
+@[inline] def run (clock : SolanaM UInt64) (p : Query.Cursor ι) : SolanaM Unit :=
+  h.toUpdateEv.run clock p
+
+def model (x : Query.Inputs ι) (slot : UInt64) : Contract :=
+  h.toUpdateEv.model x slot
+
+@[inline] def entry {n : Nat} (h : VerifiedHandlerEv (Fin n) len α β)
+    (clock : SolanaM UInt64) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit := do
+  let cur ← parsePrefixStrict n input dupErr
+  h.run clock cur
+
+theorem bounded (hWf : ∀ p ∈ h.specs, p.2.WellFormed)
+    (hRead : ∀ x, len.toNat ≤ x.ix.size → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → h.read.bounded x) : h.toUpdateEv.Bounded :=
+  guardedRead_bounded h.specs h.errAlias h.distinct h.read hWf hRead
+
+theorem safe {specT : AccountSpec ι} (hMem : (h.target, specT) ∈ h.specs)
+    (hWr : specT.writable = true) (hOwn : specT.owner = .program)
+    (hFields : ∀ x a slot b, len.toNat ≤ x.ix.size → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → h.read.eval x = .ok a → (h.compute a slot).eval = .ok b →
+      Contract.Fits specT.minSize.toNat (h.fields a slot b).words) : h.toUpdateEv.Safe := by
+  intro x slot fs ev hOk
+  obtain ⟨hIx, a, hFull, b, hComp, rfl, rfl⟩ := (h.toUpdateEv.eval_ok_iff x slot fs ev).mp hOk
+  obtain ⟨hSatAll, hDistAll, hReadOk⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hFull
+  have hSatT := hSatAll (h.target, specT) hMem
+  have hOwnEq : (x.acct h.target).owner = x.pid := by simpa [hOwn] using hSatT.owner
+  exact ⟨hSatT.writable hWr, hOwnEq, hSatT.fitsWords (hFields x a slot b hIx hSatAll hDistAll hReadOk hComp)⟩
+
+/-- Existential-free backward post-specification pinning EVERY guard, exact `a` & `b`,
+    exact post-state account memory writes, AND exact emitted `DeclEvent` log transition. -/
+def PostSpec (x : Query.Inputs ι) (slot : UInt64) (w post : SvmState) (p : Ptr) : Prop :=
+  len.toNat ≤ x.ix.size ∧ (∀ q ∈ h.specs, q.2.Sat x q.1) ∧ (∀ q ∈ h.distinct, x.key q.1 ≠ x.key q.2) ∧
+  match h.read.eval x with
+  | .error _ => False
+  | .ok a =>
+    match (h.compute a slot).eval with
+    | .error _ => False
+    | .ok b =>
+      post.mem = (Contract.writeWords p w (h.fields a slot b).words).mem ∧
+      post.logs = (h.event a slot b).applyLogs w.logs
+
+theorem backward_ok (bound : h.toUpdateEv.Bounded) {x : Query.Inputs ι} {cur : Query.Cursor ι}
+    {s w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
+    (packet : cur.ix.len.toNat = x.ix.size) (reads : len.toNat ≤ x.ix.size → Query.Decodes len.toNat x cur s)
+    (time : clock s = .ok slot w) (hOk : h.run clock cur s = .ok () post) :
+    h.PostSpec x slot w post (AccountView.dataPtr (cur.slot h.target)) := by
+  have hPerf := h.toUpdateEv.performs bound packet reads time
+  cases hEv : h.toUpdateEv.eval x slot with
+  | error _ =>
+    rw [hEv] at hPerf
+    obtain ⟨_, hErr⟩ := hPerf
+    rw [show h.toUpdateEv.run clock cur s = .ok () post from hOk] at hErr
+    cases hErr
+  | ok pair =>
+    rcases pair with ⟨fs, ev⟩
+    rw [hEv] at hPerf
+    obtain ⟨hIx, a, hFull, b, hComp, hFs, hEvent⟩ := (h.toUpdateEv.eval_ok_iff x slot fs ev).mp hEv
+    obtain ⟨hSat, hDist, hRead⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hFull
+    rw [show h.toUpdateEv.run clock cur s = .ok () post from hOk] at hPerf
+    refine ⟨hIx, hSat, hDist, ?_⟩
+    dsimp only [toUpdateEv] at hComp hFs hEvent
+    simp only [hRead, hComp]
+    have ⟨hMem, hLogs⟩ := DeclEvent.emit_ok_mem_logs (wordStores_ok_tail hPerf.symm)
+    rw [UpdateEv.writeWords_logs_eq] at hLogs
+    exact ⟨hFs ▸ hMem, hEvent ▸ hLogs⟩
+
+theorem backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {pid : Pubkey} {n : Nat} (h : VerifiedHandlerEv (Fin n) len α β) (bound : h.toUpdateEv.Bounded)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (hCpi : VerifyCpiHandler) (sp dupErr : UInt64)
+    (hLen : n ≤ ms.length) (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true)
+    {clock : SolanaM UInt64} {slot : UInt64} {w post : SvmState}
+    (time : clock { b.sPreCpi hCpi with stackSp := sp } = .ok slot w)
+    (hOk : h.entry clock dupErr ACC_MEM_LO { b.sPreCpi hCpi with stackSp := sp } = .ok () post) :
+    let idx := prefixIndex n hLen
+    h.PostSpec (Query.inputs c ms sg ix pid idx) slot w post (b.dataPtr (idx h.target).val) := by
+  let st := { b.sPreCpi hCpi with stackSp := sp }
+  let idx := prefixIndex n hLen
+  unfold entry at hOk
+  rw [bind_ok (parsePrefixStrict_valid_mem (s := st) n dupErr b hLen hNd rfl)] at hOk
+  exact h.backward_ok bound b.ixSlice_len_toNat
+    (fun hIx => Query.decodeSlots b idx hNd (memStackOr_sPreCpi b hCpi sp) hIx) time hOk
+
+theorem verify_prefix {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {pid : Pubkey} {n : Nat} (h : VerifiedHandlerEv (Fin n) len α β)
+    (safe : h.toUpdateEv.Safe) (bound : h.toUpdateEv.Bounded)
+    (S : StrictInput.Prefix n c ms sg ix pid) (dupErr sp slot : UInt64)
+    (hLen : n ≤ ms.length) {clock : SolanaM UInt64} {w : SvmState}
+    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } slot w) :
+    let idx := prefixIndex n hLen
+    let i := idx h.target
+    let x := Query.inputs c ms sg ix pid idx
+    Verified (h.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { S.slots.sPre with stackSp := sp }
+      (h.entry clock dupErr ACC_MEM_LO) (dirtyData S.slots [i])
+      (h.toUpdateEv.WrittenEv x slot (S.slots.dataPtr i) S.slots.sPre) :=
+  h.toUpdateEv.verifySlots safe bound S.slots (prefixIndex n hLen) (fun j => S.full _ j.isLt) sp slot time (by
+    dsimp only [entry]
+    rw [bind_ok (parsePrefixStrict_valid_mem (s := { S.slots.sPre with stackSp := sp })
+      n dupErr S.slots hLen (fun j => S.full _ j.isLt) rfl)]
+    rfl)
+
+end VerifiedHandlerEv
+
+/-! ### 4. Zero-Alloc `verifiedBody`, `slot2`..`slot5`, and Kernel-`rfl` `unroll_handler` -/
+
+/-- Kernel-checked identity anchoring an unrolled handler body to its declarative spec by `rfl`. -/
+@[inline] def verifiedBody {α : Type} (compiled : α) {spec : α} (_ : compiled = spec) : α :=
+  compiled
+
+theorem verifiedBody_eq {α : Type} (compiled : α) {spec : α} (h : compiled = spec) :
+    verifiedBody compiled h = spec := h
+
+@[inline] def slot2 (a0 a1 : AccountView) (i : Fin 2) : AccountView :=
+  match i.val with
+  | 0 => a0
+  | _ => a1
+
+@[inline] def slot3 (a0 a1 a2 : AccountView) (i : Fin 3) : AccountView :=
+  match i.val with
+  | 0 => a0
+  | 1 => a1
+  | _ => a2
+
+@[inline] def slot4 (a0 a1 a2 a3 : AccountView) (i : Fin 4) : AccountView :=
+  match i.val with
+  | 0 => a0
+  | 1 => a1
+  | 2 => a2
+  | _ => a3
+
+@[inline] def slot5 (a0 a1 a2 a3 a4 : AccountView) (i : Fin 5) : AccountView :=
+  match i.val with
+  | 0 => a0
+  | 1 => a1
+  | 2 => a2
+  | 3 => a3
+  | _ => a4
+
+theorem slot2_0 (a0 a1 : AccountView) : slot2 a0 a1 0 = a0 := rfl
+theorem slot2_1 (a0 a1 : AccountView) : slot2 a0 a1 1 = a1 := rfl
+theorem slot3_0 (a0 a1 a2 : AccountView) : slot3 a0 a1 a2 0 = a0 := rfl
+theorem slot3_1 (a0 a1 a2 : AccountView) : slot3 a0 a1 a2 1 = a1 := rfl
+theorem slot3_2 (a0 a1 a2 : AccountView) : slot3 a0 a1 a2 2 = a2 := rfl
+theorem slot4_0 (a0 a1 a2 a3 : AccountView) : slot4 a0 a1 a2 a3 0 = a0 := rfl
+theorem slot4_1 (a0 a1 a2 a3 : AccountView) : slot4 a0 a1 a2 a3 1 = a1 := rfl
+theorem slot4_2 (a0 a1 a2 a3 : AccountView) : slot4 a0 a1 a2 a3 2 = a2 := rfl
+theorem slot4_3 (a0 a1 a2 a3 : AccountView) : slot4 a0 a1 a2 a3 3 = a3 := rfl
+theorem slot5_0 (a0 a1 a2 a3 a4 : AccountView) : slot5 a0 a1 a2 a3 a4 0 = a0 := rfl
+theorem slot5_1 (a0 a1 a2 a3 a4 : AccountView) : slot5 a0 a1 a2 a3 a4 1 = a1 := rfl
+theorem slot5_2 (a0 a1 a2 a3 a4 : AccountView) : slot5 a0 a1 a2 a3 a4 2 = a2 := rfl
+theorem slot5_3 (a0 a1 a2 a3 a4 : AccountView) : slot5 a0 a1 a2 a3 a4 3 = a3 := rfl
+theorem slot5_4 (a0 a1 a2 a3 a4 : AccountView) : slot5 a0 a1 a2 a3 a4 4 = a4 := rfl
+
+section UnrollElab
+open Lean Meta Elab Term
+
+private def unrollBaseDecls : Array Name := #[
+  ``VerifiedHandler.run, ``VerifiedHandler.toUpdate,
+  ``VerifiedHandlerEv.run, ``VerifiedHandlerEv.toUpdateEv,
+  ``Query.Update.run, ``UpdateEv.run,
+  ``VerifiedHandler.guardedRead, ``VerifiedHandler.checkSpecs,
+  ``VerifiedHandler.checkDistinct, ``VerifiedHandler.AccountSpec.check,
+  ``VerifiedHandler.noClock,
+  ``Query.pure, ``Query.bind, ``Query.check, ``Query.branch, ``Query.same, ``Query.Key.ptr,
+  ``Query.size, ``Query.writable, ``Query.signer, ``Query.tag, ``Query.word, ``Query.byte,
+  ``Query.arg, ``Query.ixLen, ``Query.argAt, ``Query.add, ``Query.satAdd, ``Query.sub,
+  ``Query.min, ``Query.mulDiv,
+  ``Query.Scalar.query, ``Query.Scalar.pure, ``Query.Scalar.bind, ``Query.Scalar.require,
+  ``Query.Scalar.ite, ``Query.Scalar.when, ``Query.Scalar.add, ``Query.Scalar.satAdd,
+  ``Query.Scalar.sub, ``Query.Scalar.min, ``Query.Scalar.mulDiv,
+  ``DslArith.checkedAdd, ``DslArith.checkedSub, ``DslArith.checkedMul, ``DslArith.checkedDiv,
+  ``DslArith.mulDivFloor, ``DslArith.mulDivCeil, ``DslArith.bpsFloor, ``DslArith.bpsCeil,
+  ``DslArith.satSub, ``DslArith.requireLe, ``DslArith.requireLt, ``DslArith.requireEq,
+  ``DslArith.requireNe, ``DslArith.requirePos, ``DslArith.BPS_DENOM,
+  ``DeclEvent.emit, ``DeclEvent.silent, ``DeclEvent.of, ``Query.Event.emit,
+  ``LeanSVM.Writes.emit, ``LeanSVM.Writes.put, ``LeanSVM.Writes.nil,
+  ``slot2, ``slot3, ``slot4, ``slot5
+]
+
+private def unrollHandlerCore (extra : Array Name) (e : Expr) : TermElabM Expr := do
+  let mut thms : SimpTheorems := {}
+  for n in unrollBaseDecls ++ extra do
+    thms ← thms.addDeclToUnfold n
+  let ctx ← Simp.mkContext (config := { zeta := true, beta := true, iota := true, proj := true })
+    (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+  let (e', _) ← dsimp e ctx
+  let ty ← inferType e
+  let proof ← mkAppOptM ``Eq.refl #[ty, e]
+  mkAppOptM ``verifiedBody #[ty, e', e, proof]
+
+/-- Flatten a declarative handler application into straight-line, zero-allocation `SolanaM`,
+    anchored to the original spec by kernel `Eq.refl` via `verifiedBody`. -/
+elab "unroll_handler " "[" ds:ident,* "]" t:term : term => do
+  let mut extra : Array Name := #[]
+  for id in ds.getElems do
+    extra := extra.push (← realizeGlobalConstNoOverloadWithInfo id)
+  let e ← elabTerm t none
+  unrollHandlerCore extra e
+
+elab "unroll_handler " t:term : term => do
+  let e ← elabTerm t none
+  unrollHandlerCore #[] e
+
+end UnrollElab
+
+end LeanSVM.Verify.DslEvent
