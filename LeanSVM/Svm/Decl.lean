@@ -106,7 +106,8 @@ export LeanSVM.Verify.DslLiveness
   (ReachChain LivenessStage TxStepSpec LivenessEvent DslChainStep DslChainReach SvmStep
    composeLiveness composeLiveness2 composeLiveness3 composeLiveness4 composeLivenessN
    slotAdvanceStep dslStep dslCpiStep dslContractStep
-   delayedExitLiveness delayedExitLiveness_after_external)
+   delayedExitLiveness delayedExitLiveness_exact delayedExitLiveness_after_external
+   chainStep_of_dslChainStep chainTrace_of_dslChainReach)
 
 /-- Declarative `Query.Inputs` over the canonical `n`-account transaction prefix. -/
 def prefixInputs {n : Nat} (c : LeanSVM.Verify.Chain) (metas : List LeanSVM.Verify.TxAccMeta)

@@ -306,7 +306,8 @@ theorem externalBenign_preserves_progData {c c' : Chain}
     obtain ⟨lam', hLam, hEq⟩ := hProg k a hGet hOwn
     exact ⟨{ a with lamports := lam' }, hEq, hOwn, rfl, hLam⟩
 
-/-- Single external benign step preserves `DslLedger.MultiOpLedger.ChainLedgerInv` automatically! -/
+/-- Single external benign step preserves `DslLedger.MultiOpLedger.ChainLedgerInv` by delegating
+    directly to `MultiOpLedger.chainTrace_preserves_solvency` on a 1-step `ChainStep.externalTx`. -/
 theorem externalBenign_preserves_chainLedgerInv {L : LedgerSpec} {vaultKey vaultMint vaultPdaAuth : Pubkey}
     (hLamIndep : ∀ k ∈ L.keys, ∀ a : ChainAcct, ∀ lam : UInt64,
       L.contrib k (some { a with lamports := lam }) = L.contrib k (some a))
@@ -315,47 +316,12 @@ theorem externalBenign_preserves_chainLedgerInv {L : LedgerSpec} {vaultKey vault
     (hInv : MultiOpLedger.ChainLedgerInv progId L vaultKey vaultMint vaultPdaAuth isOffCurve isProgPda c) :
     MultiOpLedger.ChainLedgerInv progId L vaultKey vaultMint vaultPdaAuth isOffCurve isProgPda c' := by
   cases hExt with
-  | externalBenign hProg _ hSpl _ =>
-    have hKeyStep : ∀ k ∈ L.keys, L.contrib k (c'.accts k) = L.contrib k (c.accts k) ∧
-        match c'.accts k with | none => False | some a => a.owner = progId := fun k hk => by
-      have hOw := hInv.2.1 k hk
-      cases hc : c.accts k with
-      | none => simp [hc] at hOw
-      | some a =>
-        have ha : a.owner = progId := by simpa [hc] using hOw
-        obtain ⟨lam', _, hEq'⟩ := hProg k a hc ha
-        rw [hEq']
-        exact ⟨hLamIndep k hk a lam', ha⟩
-    have hV := hInv.2.2
-    unfold MultiOpLedger.VaultPdaGuarded at hV
-    cases hcv : c.accts vaultKey with
-    | none => simp [hcv] at hV
-    | some v =>
-      rw [hcv] at hV
-      obtain ⟨hInitV, hMintV, hOwnV, hOffV, hPdaV, hDelV, hClsV⟩ := hV
-      obtain ⟨v', hcv', hInit', hMint', hOwn', hDel', hCls', hBal⟩ :=
-        externalTx_pda_vault_non_debit hSpl hcv hInitV (hOwnV.symm ▸ hOffV)
-          (hOwnV.symm ▸ hPdaV) hDelV hClsV
-      refine ⟨?_, fun k hk => (hKeyStep k hk).2, by
-        simpa [MultiOpLedger.VaultPdaGuarded, hcv'] using
-          ⟨hInit', hMint'.trans hMintV, hOwn'.trans hOwnV, hOffV, hPdaV, hDel', hCls'⟩⟩
-      have hSolv : L.total c.accts ≤ v.splAmount.toNat := by
-        simpa [LedgerSpec.Solvent, vaultSplBalance, hcv] using hInv.1
-      have hSum : L.total c'.accts = L.total c.accts := by
-        unfold KeyedLedger.total
-        suffices ∀ ks, (∀ k ∈ ks, L.contrib k (c'.accts k) = L.contrib k (c.accts k)) →
-            sumKeys L.contrib ks c'.accts = sumKeys L.contrib ks c.accts from
-          this L.keys (fun k hk => (hKeyStep k hk).1)
-        intro ks
-        induction ks with
-        | nil =>
-          intro _
-          rfl
-        | cons x xs ih =>
-          intro hEq
-          simp only [sumKeys]
-          rw [hEq x List.mem_cons_self, ih (fun y hy => hEq y (List.mem_cons_of_mem x hy))]
-      simpa [LedgerSpec.Solvent, vaultSplBalance, hcv', hSum] using Nat.le_trans hSolv hBal
+  | externalBenign hProg hNoFake hSpl hSlot =>
+    let noOp : Ptr → SolanaM Unit := fun _ s => .err 1 s
+    have hTr : ChainTrace progId noOp isOffCurve isProgPda allowedSigners c c' :=
+      ChainTrace.single (.externalTx hProg hNoFake hSpl hSlot)
+    exact MultiOpLedger.chainTrace_preserves_solvency (fun _ => ()) (fun _ _ => []) hLamIndep
+      (fun _ _ _ _ _ _ _ _ _ hOk => by cases hOk) hTr hInv
 
 /-- Slot advance preserves `DslLedger.MultiOpLedger.ChainLedgerInv` unconditionally. -/
 theorem slotAdvance_preserves_chainLedgerInv {L : LedgerSpec} {vaultKey vaultMint vaultPdaAuth : Pubkey}
@@ -382,8 +348,8 @@ theorem dslStep {Pre Post : Chain → Prop} {Rel : Chain → Chain → Prop}
     exact ⟨commitTx c (metas c) (signers c) sPost, [.tx (metas c) (signers c) (ix c)],
       .single (.dslTx c (metas c) (signers c) (ix c) sPost hSign hOk), hPost, hRel⟩⟩
 
-/-- CPI-specialized DSL stage that ALSO records an explicit `cpiTrace` postcondition (e.g.
-    `sPost.cpiTrace.length = 1`) alongside committed-chain `Post` and `Rel`! -/
+/-- CPI-specialized DSL stage that exposes BOTH the committed-chain relation `Rel` AND the
+    succeeding CPI execution trace property `TraceProp sPost` (e.g. `sPost.cpiTrace.length = 1`). -/
 theorem dslCpiStep {Pre Post : Chain → Prop} {Rel : Chain → Chain → Prop}
     (metas : Chain → List TxAccMeta) (signers : Chain → List Pubkey) (ix : Chain → ByteArray)
     (TraceProp : SvmState → Prop)
@@ -396,10 +362,15 @@ theorem dslCpiStep {Pre Post : Chain → Prop} {Rel : Chain → Chain → Prop}
         TraceProp sPost ∧
         Post (commitTx c (metas c) (signers c) sPost) ∧
         Rel c (commitTx c (metas c) (signers c) sPost)) :
-    LivenessStage (DslChainStep progId entrypoint cpi isOffCurve isProgPda allowedSigners) Pre Post Rel :=
+    LivenessStage (DslChainStep progId entrypoint cpi isOffCurve isProgPda allowedSigners) Pre Post
+      (fun c c' => Rel c c' ∧ ∃ sPost,
+        entrypoint ACC_MEM_LO
+          { serializeTxWithCpi c (metas c) (signers c) (ix c) progId cpi with stackSp := STACK_MEM_HI } =
+            .ok () sPost ∧
+        c' = commitTx c (metas c) (signers c) sPost ∧ TraceProp sPost) :=
   dslStep metas signers ix fun c hPre => by
-    obtain ⟨hSign, sPost, hOk, _, hPost, hRel⟩ := hRun c hPre
-    exact ⟨hSign, sPost, hOk, hPost, hRel⟩
+    obtain ⟨hSign, sPost, hOk, hTr, hPost, hRel⟩ := hRun c hPre
+    exact ⟨hSign, sPost, hOk, hPost, hRel, sPost, hOk, rfl, hTr⟩
 
 /-- Lift a `Contract.Validates` proof for a routed `VerifiedHandler`/`VerifiedHandler2`/
     `VerifiedCpiEffectHandler` directly into a `DslChainStep` liveness stage!
@@ -467,15 +438,86 @@ theorem delayedExitLiveness
     (slotAdvanceStep targetSlot hWaitGe hWaitMatured (fun _ _ => ⟨rfl, rfl⟩))
     hCrank hWithdraw hPayout).run
 
-/-- Interleave an arbitrary finite sequence of external non-interfering steps between Stage 1
-    (`Queued`) and maturity: as long as `Queued` survives `externalBenign` (e.g. via
-    `externalBenign_preserves_progData` + `externalBenign_preserves_chainLedgerInv`), ANY external
-    interference before the wait/crank/withdraw STILL preserves end-to-end exit liveness! -/
-theorem delayedExitLiveness_after_external
+/-- **Exact-Trace 4-Stage Delayed-Exit Combinator (`delayedExitLiveness_exact`)**:
+    Composes 4 concrete 1-step stages (`request` tx, `slotAdvance`, `keeperCrank` tx, `withdraw`
+    CPI tx) and explicitly pins ALL 4 labeled events in the resulting `DslChainReach` trace,
+    exposing `TraceProp` on the CPI execution state `sWd`, `Claimed cFinal`, and `PayoutSpec`. -/
+theorem delayedExitLiveness_exact
     {Pre Queued Matured Ready Claimed : Chain → Prop}
     {ReqRel CrankRel WithdrawRel PayoutSpec : Chain → Chain → Prop}
-    (hExtPres : ∀ c c', Queued c →
-      DslChainStep progId entrypoint cpi isOffCurve isProgPda allowedSigners c .externalBenign c' →
+    {TraceProp : SvmState → Prop}
+    (reqMetas : Chain → List TxAccMeta) (reqSigners : Chain → List Pubkey) (reqIx : Chain → ByteArray)
+    (hReq : ∀ c, Pre c →
+      (∀ k ∈ reqSigners c, allowedSigners k ∧ ¬ isOffCurve k) ∧
+      ∃ s1, entrypoint ACC_MEM_LO
+        { serializeTxWithCpi c (reqMetas c) (reqSigners c) (reqIx c) progId cpi with stackSp := STACK_MEM_HI } =
+          .ok () s1 ∧
+        Queued (commitTx c (reqMetas c) (reqSigners c) s1) ∧
+        ReqRel c (commitTx c (reqMetas c) (reqSigners c) s1))
+    (targetSlot : Chain → UInt64)
+    (hWaitGe : ∀ c, Queued c → c.slot.toNat ≤ (targetSlot c).toNat)
+    (hWaitMatured : ∀ c, Queued c → Matured { c with slot := targetSlot c })
+    (crankMetas : Chain → List TxAccMeta) (crankSigners : Chain → List Pubkey) (crankIx : Chain → ByteArray)
+    (hCrank : ∀ c, Matured c →
+      (∀ k ∈ crankSigners c, allowedSigners k ∧ ¬ isOffCurve k) ∧
+      ∃ s3, entrypoint ACC_MEM_LO
+        { serializeTxWithCpi c (crankMetas c) (crankSigners c) (crankIx c) progId cpi with stackSp := STACK_MEM_HI } =
+          .ok () s3 ∧
+        Ready (commitTx c (crankMetas c) (crankSigners c) s3) ∧
+        CrankRel c (commitTx c (crankMetas c) (crankSigners c) s3))
+    (wdMetas : Chain → List TxAccMeta) (wdSigners : Chain → List Pubkey) (wdIx : Chain → ByteArray)
+    (hWithdraw : ∀ c, Ready c →
+      (∀ k ∈ wdSigners c, allowedSigners k ∧ ¬ isOffCurve k) ∧
+      ∃ s4, entrypoint ACC_MEM_LO
+        { serializeTxWithCpi c (wdMetas c) (wdSigners c) (wdIx c) progId cpi with stackSp := STACK_MEM_HI } =
+          .ok () s4 ∧
+        TraceProp s4 ∧
+        Claimed (commitTx c (wdMetas c) (wdSigners c) s4) ∧
+        WithdrawRel c (commitTx c (wdMetas c) (wdSigners c) s4))
+    (hPayout : ∀ c0 c1 c2 c3 c4, Pre c0 → Queued c1 → Matured c2 → Ready c3 → Claimed c4 →
+      ReqRel c0 c1 → (c2.accts = c1.accts ∧ c2.slot = targetSlot c1) →
+      CrankRel c2 c3 → WithdrawRel c3 c4 → PayoutSpec c0 c4) :
+    ∀ c0, Pre c0 →
+      ∃ c1 c2 c3 cFinal sWd,
+        DslChainReach progId entrypoint cpi isOffCurve isProgPda allowedSigners c0 cFinal
+          [.tx (reqMetas c0) (reqSigners c0) (reqIx c0),
+           .slotAdvance (targetSlot c1),
+           .tx (crankMetas c2) (crankSigners c2) (crankIx c2),
+           .tx (wdMetas c3) (wdSigners c3) (wdIx c3)] ∧
+        entrypoint ACC_MEM_LO
+          { serializeTxWithCpi c3 (wdMetas c3) (wdSigners c3) (wdIx c3) progId cpi with stackSp := STACK_MEM_HI } =
+            .ok () sWd ∧
+        cFinal = commitTx c3 (wdMetas c3) (wdSigners c3) sWd ∧
+        TraceProp sWd ∧ Claimed cFinal ∧ PayoutSpec c0 cFinal := by
+  intro c0 hPre
+  obtain ⟨hS1, s1, hOk1, hQ1, hRel1⟩ := hReq c0 hPre
+  let c1 := commitTx c0 (reqMetas c0) (reqSigners c0) s1
+  let c2 := { c1 with slot := targetSlot c1 }
+  have hM2 : Matured c2 := hWaitMatured c1 hQ1
+  obtain ⟨hS3, s3, hOk3, hR3, hRel3⟩ := hCrank c2 hM2
+  let c3 := commitTx c2 (crankMetas c2) (crankSigners c2) s3
+  obtain ⟨hS4, s4, hOk4, hTr4, hCl4, hRel4⟩ := hWithdraw c3 hR3
+  let c4 := commitTx c3 (wdMetas c3) (wdSigners c3) s4
+  exact ⟨c1, c2, c3, c4, s4,
+    .cons (.dslTx c0 (reqMetas c0) (reqSigners c0) (reqIx c0) s1 hS1 hOk1)
+      (.cons (.slotAdvance c1 (targetSlot c1) (hWaitGe c1 hQ1))
+        (.cons (.dslTx c2 (crankMetas c2) (crankSigners c2) (crankIx c2) s3 hS3 hOk3)
+          (.single (.dslTx c3 (wdMetas c3) (wdSigners c3) (wdIx c3) s4 hS4 hOk4)))),
+    hOk4, rfl, hTr4, hCl4, hPayout c0 c1 c2 c3 c4 hPre hQ1 hM2 hR3 hCl4 hRel1 ⟨rfl, rfl⟩ hRel3 hRel4⟩
+
+/-- Interleave an arbitrary finite sequence of external non-interfering steps between Stage 1
+    (`Queued`) and maturity: explicitly exposes BOTH the continuation trace `trTail` starting at
+    the post-interference state `c1'` AND the full trace from `c0` extending `trReq ++ extTrace`!
+    `ExtStep` may be `DslChainStep ... · .externalBenign ·` directly, or refined with any side
+    condition (e.g. bounded external slot growth) via `hIsExt`. -/
+theorem delayedExitLiveness_after_external
+    {Pre Queued Matured Ready Claimed : Chain → Prop}
+    {ReqRel CrankRel WithdrawRel : Chain → Chain → Prop}
+    {PayoutSpec : Chain → Chain → Chain → Prop}
+    {ExtStep : Chain → Chain → Prop}
+    (hIsExt : ∀ c c', ExtStep c c' →
+      DslChainStep progId entrypoint cpi isOffCurve isProgPda allowedSigners c .externalBenign c')
+    (hExtPres : ∀ c c', Queued c → ExtStep c c' →
       Queued c' ∧ (∀ c0, ReqRel c0 c → ReqRel c0 c'))
     (targetSlot : Chain → UInt64)
     (hWaitGe : ∀ c, Queued c → c.slot.toNat ≤ (targetSlot c).toNat)
@@ -486,17 +528,17 @@ theorem delayedExitLiveness_after_external
       Ready Claimed WithdrawRel)
     (hPayout : ∀ c0 c1 c2 c3 c4, Pre c0 → Queued c1 → Matured c2 → Ready c3 → Claimed c4 →
       ReqRel c0 c1 → (c2.accts = c1.accts ∧ c2.slot = targetSlot c1) →
-      CrankRel c2 c3 → WithdrawRel c3 c4 → PayoutSpec c0 c4)
+      CrankRel c2 c3 → WithdrawRel c3 c4 → PayoutSpec c0 c1 c4)
     {c0 c1 c1' : Chain} {trReq trExt : List LivenessEvent}
     (hPre : Pre c0)
     (hR1 : DslChainReach progId entrypoint cpi isOffCurve isProgPda allowedSigners c0 c1 trReq)
     (hQ1 : Queued c1) (hRel1 : ReqRel c0 c1)
-    (hExt : ReachChain
-      (fun a _ b => DslChainStep progId entrypoint cpi isOffCurve isProgPda allowedSigners a .externalBenign b)
-      c1 c1' trExt) :
-    ∃ cFinal tr,
-      DslChainReach progId entrypoint cpi isOffCurve isProgPda allowedSigners c0 cFinal tr ∧
-      Claimed cFinal ∧ PayoutSpec c0 cFinal := by
+    (hExt : ReachChain (fun a _ b => ExtStep a b) c1 c1' trExt) :
+    ∃ cFinal trTail,
+      DslChainReach progId entrypoint cpi isOffCurve isProgPda allowedSigners c1' cFinal trTail ∧
+      DslChainReach progId entrypoint cpi isOffCurve isProgPda allowedSigners c0 cFinal
+        ((trReq ++ trExt.map fun _ => LivenessEvent.externalBenign) ++ trTail) ∧
+      Claimed cFinal ∧ PayoutSpec c0 c1' cFinal := by
   have hQ1' : Queued c1' ∧ ReqRel c0 c1' :=
     hExt.preserves (Inv := fun c => Queued c ∧ ReqRel c0 c) (fun _ _ _ h hs => by
       obtain ⟨hq, hr⟩ := h
@@ -504,7 +546,7 @@ theorem delayedExitLiveness_after_external
       exact ⟨hq', hImp c0 hr⟩) ⟨hQ1, hRel1⟩
   have hExtDsl : DslChainReach progId entrypoint cpi isOffCurve isProgPda allowedSigners
       c1 c1' (trExt.map fun _ => LivenessEvent.externalBenign) :=
-    hExt.map (fun _ => LivenessEvent.externalBenign) (fun _ _ _ hs => hs)
+    hExt.map (fun _ => LivenessEvent.externalBenign) (fun _ _ _ hs => hIsExt _ _ hs)
   have hWait : LivenessStage (DslChainStep progId entrypoint cpi isOffCurve isProgPda allowedSigners)
       (fun c => Queued c ∧ ReqRel c0 c) Matured (fun s1 s2 => s2.accts = s1.accts ∧ s2.slot = targetSlot s1) :=
     slotAdvanceStep targetSlot (fun c h => hWaitGe c h.1) (fun c h => hWaitMatured c h.1) (fun _ _ => ⟨rfl, rfl⟩)
@@ -512,12 +554,51 @@ theorem delayedExitLiveness_after_external
     (composeLiveness3 hWait hCrank hWithdraw
       (fun s1 s2 s3 s4 hq hm hr hc rWait rCr rW =>
         hPayout c0 s1 s2 s3 s4 hPre hq.1 hm hr hc hq.2 rWait rCr rW)).run c1' hQ1'
-  exact ⟨cFinal, (trReq ++ trExt.map fun _ => LivenessEvent.externalBenign) ++ trTail,
-    (hR1.trans hExtDsl).trans hRTail, hClaimed, hPay⟩
+  exact ⟨cFinal, trTail, hRTail, (hR1.trans hExtDsl).trans hRTail, hClaimed, hPay⟩
 
 end StageBuilders
 
-/-! ### 5. Bridges to `LeanSVM.Svm.Reach` & `ChainTrace` -/
+/-! ### 5. Bridges to `ChainTrace` and `LeanSVM.Svm.Reach` -/
+
+/-- Under the real Agave CPI environment `defaultCpiHandler`, every `DslChainStep` lifts directly
+    to a canonical `ChainStep` (`targetTx`, `tick`, or `externalTx`). -/
+theorem chainStep_of_dslChainStep {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
+    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners : Pubkey → Prop}
+    {c c' : Chain} {ev : LivenessEvent}
+    (h : DslChainStep progId entrypoint defaultCpiHandler isOffCurve isProgPda allowedSigners c ev c') :
+    ChainStep progId entrypoint isOffCurve isProgPda allowedSigners c c' := by
+  cases h with
+  | dslTx metas signers ix sPost hSign hOk =>
+    have hSer : { serializeTxWithCpi c metas signers ix progId defaultCpiHandler with
+        stackSp := STACK_MEM_HI } = serializeTx c metas signers ix progId := by
+      rw [serializeTxWithCpi_default]
+      rfl
+    rw [hSer] at hOk
+    have hExec : executeChainTxn c progId entrypoint metas signers ix =
+        commitTx c metas signers sPost := by
+      unfold executeChainTxn
+      dsimp only
+      rw [hOk]
+    rw [← hExec]
+    exact .targetTx c metas signers ix hSign
+  | slotAdvance newSlot hGe => exact .tick hGe rfl
+  | externalBenign hProg hNoFake hSpl hSlot => exact .externalTx hProg hNoFake hSpl hSlot
+
+/-- Any `DslChainReach` under `defaultCpiHandler` lifts directly to `ChainTrace`! -/
+theorem chainTrace_of_dslChainReach {progId : Pubkey} {entrypoint : Ptr → SolanaM Unit}
+    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners : Pubkey → Prop}
+    {c0 cN : Chain} {tr : List LivenessEvent}
+    (h : DslChainReach progId entrypoint defaultCpiHandler isOffCurve isProgPda allowedSigners c0 cN tr) :
+    ChainTrace progId entrypoint isOffCurve isProgPda allowedSigners c0 cN := by
+  suffices ∀ a b tr0,
+      DslChainReach progId entrypoint defaultCpiHandler isOffCurve isProgPda allowedSigners a b tr0 →
+      ∀ s0, ChainTrace progId entrypoint isOffCurve isProgPda allowedSigners s0 a →
+        ChainTrace progId entrypoint isOffCurve isProgPda allowedSigners s0 b from
+    this c0 cN tr h c0 (.refl c0)
+  intro a b tr0 hR
+  induction hR with
+  | nil => exact fun _ hS => hS
+  | cons hs _ ih => exact fun s0 hS => ih s0 (.step hS (chainStep_of_dslChainStep hs))
 
 /-- One-step `Svm.Reach` wrapper for `ReachChain` over `LeanSVM.Svm.Db`. -/
 inductive SvmStep (Wd : LeanSVM.Svm.World) (pid : LeanSVM.Svm.Key)

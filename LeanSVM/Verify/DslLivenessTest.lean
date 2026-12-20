@@ -5,19 +5,13 @@ import LeanSVM.Verify.Hygiene
 
 /-!
 # LeanSVM.Verify.DslLivenessTest
-End-to-end tests for Item `#17` (`LeanSVM.Verify.DslLiveness`) combined with Item `#18`
-(`LeanSVM.Verify.DslCpiTraceErr`):
+End-to-end tests for Item `#17` (`LeanSVM.Verify.DslLiveness`) + Item `#18` (`DslCpiTraceErr`):
 1. Strict-certified 0-heap compiled 3-op delayed-exit protocol (`requestExit`, `keeperCrank`,
-   `withdrawClaim` with SPL CPI, plus unified dispatcher `delayedExitDispatch`).
-2. Universal `∀` 4-stage liveness composition (`universal_delayed_exit_liveness`) via
-   `DslLiveness.delayedExitLiveness` (`request -> slotAdvance -> keeperCrank -> withdraw`) and
-   `DslLiveness.composeLiveness3` (`request -> wait -> withdraw` / external-interference survival).
-3. Concrete end-to-end 4-stage `DslChainReach` witness firing all 4 stages through the real
-   compiled `delayedExitDispatch` + `serializeTxWithCpi` + `commitTx`, verifying exact state & SPL
-   payout (`vaultAta: 500 -> 350`, `userAta: 50 -> 200`, `cpiTrace.length = 1`).
-4. Concrete pre-CPI early-withdraw reject witness using Item `#18` (`DslCpiTraceErr`) proving
-   rejection with `ErrNotReady` and `post.cpiTrace = []`.
-5. `compileEntrypointCertifiedStrict` 0-heap gate on all 4 entrypoints + `Hygiene.auditNamespace`.
+   `withdrawClaim`, `delayedExitDispatch`) running on real `defaultCpiHandler` + 82B SPL mint.
+2. Protocol-specific universal 4-stage liveness (`delayedExitDispatch_universal_liveness`) +
+   `ChainTrace` bridge + symbolic `eval` soundness (`delayedExit_model_universal_enabled`).
+3. Concrete 4-stage witness, nonempty external-donation witness (`delayedExitLiveness_after_external`),
+   pre-CPI early-withdraw reject witness, Item `#18` theorem, strict compile & Hygiene gates.
 -/
 set_option autoImplicit false
 namespace LeanSVM.Verify.DslLivenessTest
@@ -41,9 +35,6 @@ abbrev StatusIdle   : UInt64 := 0
 abbrev StatusQueued : UInt64 := 1
 abbrev StatusReady  : UInt64 := 2
 
-/-- Op 0 (`requestExit`): `[0: vault(W, prog), 1: ticket(W, prog), 2: user(S)]`, ix = `[op(8B), amt(8B)]`.
-    Vault: `[0: totalQueued, 8: lastCrankSlot, 16: delaySlots]`.
-    Ticket: `[0: status, 8: amount, 16: unlockSlot]`. -/
 def requestExit :
     VerifiedHandler2 (Fin 3) 16 (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64 × UInt64) where
   first := 0
@@ -74,8 +65,6 @@ def requestExit :
     Writes.put 0 StatusQueued (Writes.put 8 res.2.1 (Writes.put 16 res.2.2 Writes.nil))
   event _ slot res := ⟨0, res.1, res.2.1, res.2.2, slot⟩
 
-/-- Op 1 (`keeperCrank`): `[0: vault(W, prog), 1: ticket(W, prog), 2: keeper(S)]`, ix = `[op(8B)]`.
-    Advances matured queued ticket (`slot >= unlockSlot`) to `StatusReady` and stamps `lastCrankSlot`. -/
 def keeperCrank :
     VerifiedHandler2 (Fin 3) 8 (UInt64 × UInt64 × UInt64) UInt64 where
   first := 0
@@ -101,8 +90,6 @@ def keeperCrank :
   fields₂ _ _ _ := Writes.put 0 StatusReady Writes.nil
   event _ slot _ := ⟨1, slot, 0, 0, 0⟩
 
-/-- Op 2 (`withdrawClaim`): 7-account SPL `TransferChecked` CPI handler consuming a `StatusReady`
-    ticket at `slot >= unlockSlot`, clearing the ticket, and transferring `amt` to `userAta`. -/
 def withdrawClaim :
     VerifiedCpiEffectHandler (Fin 7) 8 (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
   first := 0
@@ -144,10 +131,8 @@ def withdrawClaim :
 
 def requestExitEntry (input : Ptr) : SolanaM Unit :=
   dsl_entry requestExit getClockSlot Err.invalidAccountData input
-
 def keeperCrankEntry (input : Ptr) : SolanaM Unit :=
   dsl_entry keeperCrank getClockSlot Err.invalidAccountData input
-
 def withdrawClaimEntry (input : Ptr) : SolanaM Unit :=
   dsl_entry withdrawClaim getClockSlot Err.invalidAccountData input
 
@@ -155,7 +140,6 @@ theorem withdrawClaimEntry_eq :
     withdrawClaimEntry = withdrawClaim.entry getClockSlot Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
-/-- Single unified compiled 3-op Solana entrypoint dispatching on the leading `UInt64` opcode. -/
 def delayedExitDispatch (input : Ptr) : SolanaM Unit := do
   let (_, _, ix, _) ← Input.parseIxOnly input
   SolanaM.require (ix.len >= 8) Err.invalidInstructionData
@@ -187,49 +171,7 @@ theorem withdrawClaim_bounded : withdrawClaim.toCpiUpdate2.Bounded := by
       ⟨Nat.le_trans (by decide) h1, fun _ _ =>
       ⟨trivial, fun _ _ => trivial⟩⟩⟩⟩⟩
 
-/-! ### 2. Universal `∀` Multi-Tx Liveness Composition (`request -> wait -> crank -> withdraw`) -/
-
-/-- Exact balance-transfer payout specification pinning source debit and destination credit. -/
-def ExactSplPayout (vaultAta userAta : Pubkey) (amt : UInt64) (c0 cFinal : Chain) : Prop :=
-  match c0.accts vaultAta, cFinal.accts vaultAta, c0.accts userAta, cFinal.accts userAta with
-  | some v0, some vF, some u0, some uF =>
-    vF.splAmount.toNat + amt.toNat = v0.splAmount.toNat ∧
-    uF.splAmount.toNat = u0.splAmount.toNat + amt.toNat
-  | _, _, _, _ => False
-
-/-- Universal 4-stage delayed-exit liveness theorem composed via `DslLiveness.delayedExitLiveness`:
-    given ANY protocol realization of the 3 DSL stages (`requestExit`, `keeperCrank`, `withdrawClaim`)
-    preserving accounts across request/crank and transferring `amt` on withdraw, EVERY valid initial
-    chain `c0` reaches a claimed state `cFinal` along an explicit `DslChainReach` trace delivering
-    `ExactSplPayout vaultAta userAta amt c0 cFinal`. -/
-theorem universal_delayed_exit_liveness
-    {progId vaultAta userAta : Pubkey} {entrypoint : Ptr → SolanaM Unit}
-    {cpi : VerifyCpiHandler} {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners : Pubkey → Prop}
-    {amt delay : UInt64}
-    {Pre Queued Matured Ready Claimed : Chain → Prop}
-    (hNoWrap : ∀ c, Queued c → c.slot.toNat + delay.toNat < 2 ^ 64)
-    (hReq : LivenessStage (DslChainStep progId entrypoint cpi isOffCurve isProgPda allowedSigners)
-      Pre Queued (fun c0 c1 => c1.accts vaultAta = c0.accts vaultAta ∧ c1.accts userAta = c0.accts userAta))
-    (hWaitMatured : ∀ c, Queued c → Matured { c with slot := c.slot + delay })
-    (hCrank : LivenessStage (DslChainStep progId entrypoint cpi isOffCurve isProgPda allowedSigners)
-      Matured Ready (fun c2 c3 => c3.accts vaultAta = c2.accts vaultAta ∧ c3.accts userAta = c2.accts userAta))
-    (hWithdraw : LivenessStage (DslChainStep progId entrypoint cpi isOffCurve isProgPda allowedSigners)
-      Ready Claimed (ExactSplPayout vaultAta userAta amt)) :
-    ∀ c0, Pre c0 →
-      ∃ cFinal tr,
-        DslChainReach progId entrypoint cpi isOffCurve isProgPda allowedSigners c0 cFinal tr ∧
-        Claimed cFinal ∧ ExactSplPayout vaultAta userAta amt c0 cFinal := by
-  refine delayedExitLiveness hReq (fun c => c.slot + delay) ?_ hWaitMatured hCrank hWithdraw ?_
-  · intro c hQ
-    have hNw := hNoWrap c hQ
-    rw [UInt64.toNat_add, Nat.mod_eq_of_lt hNw]
-    omega
-  · intro c0 c1 c2 c3 c4 _ _ _ _ _ ⟨hV1, hU1⟩ ⟨hAc2, _⟩ ⟨hV3, hU3⟩ hPay34
-    unfold ExactSplPayout at hPay34 ⊢
-    rw [hV3, hAc2, hV1, hU3, hAc2, hU1] at hPay34
-    exact hPay34
-
-/-! ### 3. Concrete Non-Vacuous End-to-End 4-Stage Witness & Pre-CPI Reject Witness -/
+/-! ### 2. Protocol Keys, Layouts, Universal 4-Stage Liveness & `ChainTrace` Bridge -/
 
 private def kPid      : Pubkey := ⟨20, 21, 22, 23⟩
 private def kVault    : Pubkey := ⟨1, 0, 0, 2⟩
@@ -243,11 +185,15 @@ private def kAuth     : Pubkey := ⟨8, 0, 0, 2⟩
 
 private def mkWords3 (w0 w1 w2 : UInt64) : ByteArray :=
   ⟨(u64ToLeBytes w0).toArray ++ (u64ToLeBytes w1).toArray ++ (u64ToLeBytes w2).toArray⟩
-
 private def mkWords2 (w0 w1 : UInt64) : ByteArray :=
   ⟨(u64ToLeBytes w0).toArray ++ (u64ToLeBytes w1).toArray⟩
-
 private def mkWord1 (w0 : UInt64) : ByteArray := ⟨(u64ToLeBytes w0).toArray⟩
+
+/-- Valid initialized 82-byte SPL Token mint layout (`decimals` at 44, `is_initialized = 1` at 45). -/
+private def mkMintData (decimals : UInt8 := 6) : ByteArray :=
+  ⟨Array.ofFn fun i : Fin 82 =>
+    if i.val == 44 then decimals
+    else if i.val == 45 then 1 else 0⟩
 
 private def mkSplData (mint owner : Pubkey) (amt : UInt64) : ByteArray :=
   let mB := (pubkeyToBytes mint).toArray
@@ -259,96 +205,180 @@ private def mkSplData (mint owner : Pubkey) (amt : UInt64) : ByteArray :=
     else if i.val < 72 then aB.getD (i.val - 64) 0
     else if i.val == 108 then 1 else 0⟩
 
-/-- Real SPL Token `TransferChecked` mock callee used by `withdrawClaim`. -/
-private def splTransferCpiHandler : VerifyCpiHandler := fun mem inv =>
-  if inv.dataLen < 10 || mem inv.dataPtr != 12 then (1, mem)
-  else
-    let amt := memReadU64 mem (inv.dataPtr + 1)
-    match inv.infos with
-    | src :: _ :: dst :: _ =>
-      let sBal := memReadU64 mem (src.dataPtr + 64)
-      let dBal := memReadU64 mem (dst.dataPtr + 64)
-      if sBal < amt then (Err.insufficientFunds, mem)
-      else (0, memWriteU64 (memWriteU64 mem (src.dataPtr + 64) (sBal - amt)) (dst.dataPtr + 64) (dBal + amt))
-    | _ => (1, mem)
-
-private def mkExitChain (curSlot totalQ lastCrank delay status tAmt unlock vBal uBal : UInt64) : Chain where
-  slot := curSlot
-  accts := fun k =>
-    if k == kVault then some ⟨kVault, kPid, 1000, mkWords3 totalQ lastCrank delay, false⟩
-    else if k == kTicket then some ⟨kTicket, kPid, 1000, mkWords3 status tAmt unlock, false⟩
-    else if k == kVaultAta then some ⟨kVaultAta, splTokenProgId, 1000, mkSplData kMint kAuth vBal, false⟩
-    else if k == kMint then some ⟨kMint, splTokenProgId, 1000, ⟨Array.replicate 82 0⟩, false⟩
-    else if k == kUserAta then some ⟨kUserAta, splTokenProgId, 1000, mkSplData kMint kAuth uBal, false⟩
-    else if k == splTokenProgId then some ⟨splTokenProgId, systemProgId, 1, ByteArray.empty, true⟩
-    else if k == kUser then some ⟨kUser, systemProgId, 1000, ByteArray.empty, false⟩
-    else if k == kKeeper then some ⟨kKeeper, systemProgId, 1000, ByteArray.empty, false⟩
-    else if k == kAuth then some ⟨kAuth, systemProgId, 1000, ByteArray.empty, false⟩
-    else none
-  keysConsistent := by
-    intro k a h
-    split at h
-    · next hEq => cases h
-                  exact (beq_iff_eq.mp hEq).symm
-    · split at h
-      · next hEq => cases h
-                    exact (beq_iff_eq.mp hEq).symm
-      · split at h
-        · next hEq => cases h
-                      exact (beq_iff_eq.mp hEq).symm
-        · split at h
-          · next hEq => cases h
-                        exact (beq_iff_eq.mp hEq).symm
-          · split at h
-            · next hEq => cases h
-                          exact (beq_iff_eq.mp hEq).symm
-            · split at h
-              · next hEq => cases h
-                            exact (beq_iff_eq.mp hEq).symm
-              · split at h
-                · next hEq => cases h
-                              exact (beq_iff_eq.mp hEq).symm
-                · split at h
-                  · next hEq => cases h
-                                exact (beq_iff_eq.mp hEq).symm
-                  · split at h
-                    · next hEq => cases h
-                                  exact (beq_iff_eq.mp hEq).symm
-                    · cases h
-
-private def reqMetas : List TxAccMeta := [⟨kVault, true⟩, ⟨kTicket, true⟩, ⟨kUser, false⟩]
-private def crankMetas : List TxAccMeta := [⟨kVault, true⟩, ⟨kTicket, true⟩, ⟨kKeeper, false⟩]
-private def withdrawMetas : List TxAccMeta := [
+def reqMetas : List TxAccMeta := [⟨kVault, true⟩, ⟨kTicket, true⟩, ⟨kUser, false⟩]
+def crankMetas : List TxAccMeta := [⟨kVault, true⟩, ⟨kTicket, true⟩, ⟨kKeeper, false⟩]
+def withdrawMetas : List TxAccMeta := [
   ⟨kVault, true⟩, ⟨kTicket, true⟩, ⟨kVaultAta, true⟩, ⟨kMint, false⟩,
   ⟨kUserAta, true⟩, ⟨splTokenProgId, false⟩, ⟨kAuth, false⟩
 ]
 
-private def reqIx : ByteArray := mkWords2 0 150
-private def crankIx : ByteArray := mkWord1 1
-private def withdrawIx : ByteArray := mkWord1 2
+def crankIx : ByteArray := mkWord1 1
+def withdrawIx : ByteArray := mkWord1 2
 
+def readU64Acct (c : Chain) (k : Pubkey) (off : Nat) : UInt64 :=
+  match c.accts k with | some a => byteArrayReadU64 a.data off | none => 0
+def readSplAcct (c : Chain) (k : Pubkey) : UInt64 :=
+  match c.accts k with | some a => a.splAmount | none => 0
+
+/-- Exact balance-transfer payout specification pinning source debit and destination credit. -/
+def ExactSplPayout (vaultAta userAta : Pubkey) (amt : UInt64) (c0 cFinal : Chain) : Prop :=
+  match c0.accts vaultAta, cFinal.accts vaultAta, c0.accts userAta, cFinal.accts userAta with
+  | some v0, some vF, some u0, some uF =>
+    vF.splAmount.toNat + amt.toNat = v0.splAmount.toNat ∧
+    uF.splAmount.toNat = u0.splAmount.toNat + amt.toNat
+  | _, _, _, _ => False
+
+/-- Symbolic universal `compute` soundness across all 3 stages for ANY `totalQ delay amt slot`:
+    `requestExit` queues `(totalQ + amt, amt, slot + delay)`, `keeperCrank` marks `StatusReady`
+    at any `crankSlot ≥ slot + delay`, and `withdrawClaim` settles `(totalQ, amt)` back to `StatusIdle`. -/
+theorem delayedExit_model_universal_enabled (totalQ delay amt reqSlot crankSlot wdSlot : UInt64)
+    (hPos : amt > 0) (hAddQ : totalQ.toNat + amt.toNat < 2 ^ 64)
+    (hAddS : reqSlot.toNat + delay.toNat < 2 ^ 64)
+    (hCrankGe : crankSlot ≥ reqSlot + delay) (hWdGe : wdSlot ≥ reqSlot + delay) :
+    (requestExit.compute (totalQ, delay, StatusIdle, 0, amt) reqSlot).eval =
+      .ok (totalQ + amt, amt, reqSlot + delay) ∧
+    (keeperCrank.compute (StatusQueued, reqSlot + delay, 1) crankSlot).eval = .ok crankSlot ∧
+    (withdrawClaim.compute (totalQ + amt, StatusReady, amt, reqSlot + delay, 2) wdSlot).eval =
+      .ok (totalQ, amt) := by
+  have hQSubNat : amt.toNat ≤ (totalQ + amt).toNat := by
+    rw [UInt64.toNat_add, Nat.mod_eq_of_lt hAddQ]
+    omega
+  have hSubEq : totalQ + amt - amt = totalQ := by
+    have hToNat : (totalQ + amt - amt).toNat = totalQ.toNat := by
+      rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr hQSubNat), UInt64.toNat_add, Nat.mod_eq_of_lt hAddQ]
+      omega
+    exact UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq hToNat)
+  refine ⟨?_, ?_, ?_⟩
+  · simp [requestExit, checkedAdd, Query.Scalar.require, Bind.bind, Pure.pure,
+      Query.Scalar.bind, Query.Scalar.pure, Except.bind, hPos, hAddQ, hAddS]
+  · simp [keeperCrank, Query.Scalar.require, Bind.bind, Pure.pure,
+      Query.Scalar.bind, Query.Scalar.pure, Except.bind, ge_iff_le.mp hCrankGe]
+  · simp [withdrawClaim, checkedSub, Query.Scalar.require, Bind.bind, Pure.pure,
+      Query.Scalar.bind, Query.Scalar.pure, Except.bind, hPos, ge_iff_le.mp hWdGe, hSubEq,
+      Nat.mod_eq_of_lt hAddQ, Nat.le_add_left]
+
+/-- Protocol-specific universal 4-stage liveness theorem for `delayedExitDispatch` over real
+    `defaultCpiHandler` and symbolic `(amt, delay)`: pins all 4 trace events, `ChainTrace`,
+    `sWd.cpiTrace.length = 1`, `StatusIdle`, and `ExactSplPayout amt`. -/
+theorem delayedExitDispatch_universal_liveness
+    {isOffCurve : IsOffCurvePda} {isProgPda allowedSigners : Pubkey → Prop}
+    {amt delay : UInt64} {Pre Queued Matured Ready : Chain → Prop}
+    (hNoWrap : ∀ c, Queued c → c.slot.toNat + delay.toNat < 2 ^ 64)
+    (hReq : ∀ c, Pre c →
+      (∀ k ∈ [kUser], allowedSigners k ∧ ¬ isOffCurve k) ∧
+      ∃ s1, delayedExitDispatch ACC_MEM_LO
+        { serializeTxWithCpi c reqMetas [kUser] (mkWords2 0 amt) kPid defaultCpiHandler with
+          stackSp := STACK_MEM_HI } = .ok () s1 ∧
+        let c1 := commitTx c reqMetas [kUser] s1
+        Queued c1 ∧ c1.accts kVaultAta = c.accts kVaultAta ∧ c1.accts kUserAta = c.accts kUserAta)
+    (hWaitMatured : ∀ c, Queued c → Matured { c with slot := c.slot + delay })
+    (hCrank : ∀ c, Matured c →
+      (∀ k ∈ [kKeeper], allowedSigners k ∧ ¬ isOffCurve k) ∧
+      ∃ s3, delayedExitDispatch ACC_MEM_LO
+        { serializeTxWithCpi c crankMetas [kKeeper] crankIx kPid defaultCpiHandler with
+          stackSp := STACK_MEM_HI } = .ok () s3 ∧
+        let c3 := commitTx c crankMetas [kKeeper] s3
+        Ready c3 ∧ c3.accts kVaultAta = c.accts kVaultAta ∧ c3.accts kUserAta = c.accts kUserAta)
+    (hWithdraw : ∀ c, Ready c →
+      (∀ k ∈ [kAuth], allowedSigners k ∧ ¬ isOffCurve k) ∧
+      ∃ s4, delayedExitDispatch ACC_MEM_LO
+        { serializeTxWithCpi c withdrawMetas [kAuth] withdrawIx kPid defaultCpiHandler with
+          stackSp := STACK_MEM_HI } = .ok () s4 ∧
+        s4.cpiTrace.length = 1 ∧
+        let c4 := commitTx c withdrawMetas [kAuth] s4
+        readU64Acct c4 kTicket 0 = StatusIdle ∧ ExactSplPayout kVaultAta kUserAta amt c c4) :
+    ∀ c0, Pre c0 →
+      ∃ (c1 c3 cFinal : Chain) (sWd : SvmState),
+        DslChainReach kPid delayedExitDispatch defaultCpiHandler isOffCurve isProgPda allowedSigners c0 cFinal
+          [.tx reqMetas [kUser] (mkWords2 0 amt),
+           .slotAdvance (c1.slot + delay),
+           .tx crankMetas [kKeeper] crankIx,
+           .tx withdrawMetas [kAuth] withdrawIx] ∧
+        ChainTrace kPid delayedExitDispatch isOffCurve isProgPda allowedSigners c0 cFinal ∧
+        delayedExitDispatch ACC_MEM_LO
+          { serializeTxWithCpi c3 withdrawMetas [kAuth] withdrawIx kPid defaultCpiHandler with
+            stackSp := STACK_MEM_HI } = .ok () sWd ∧
+        cFinal = commitTx c3 withdrawMetas [kAuth] sWd ∧
+        sWd.cpiTrace.length = 1 ∧
+        readU64Acct cFinal kTicket 0 = StatusIdle ∧
+        ExactSplPayout kVaultAta kUserAta amt c0 cFinal := by
+  intro c0 hPre
+  obtain ⟨c1, _, c3, cFinal, sWd, hReach, hWdOk, hFinalEq, hCpiLen, hIdle, hPay⟩ :=
+    delayedExitLiveness_exact
+      (ReqRel := fun c c1 => c1.accts kVaultAta = c.accts kVaultAta ∧ c1.accts kUserAta = c.accts kUserAta)
+      (CrankRel := fun c c3 => c3.accts kVaultAta = c.accts kVaultAta ∧ c3.accts kUserAta = c.accts kUserAta)
+      (Claimed := fun c => readU64Acct c kTicket 0 = StatusIdle)
+      (WithdrawRel := ExactSplPayout kVaultAta kUserAta amt)
+      (PayoutSpec := ExactSplPayout kVaultAta kUserAta amt)
+      (TraceProp := fun s => s.cpiTrace.length = 1)
+      (fun _ => reqMetas) (fun _ => [kUser]) (fun _ => mkWords2 0 amt) hReq
+      (fun c => c.slot + delay)
+      (fun c hQ => by
+        have hNw := hNoWrap c hQ
+        rw [UInt64.toNat_add, Nat.mod_eq_of_lt hNw]
+        omega)
+      hWaitMatured
+      (fun _ => crankMetas) (fun _ => [kKeeper]) (fun _ => crankIx) hCrank
+      (fun _ => withdrawMetas) (fun _ => [kAuth]) (fun _ => withdrawIx) hWithdraw
+      (fun c0 c1 c2 c3 c4 _ _ _ _ _ ⟨hV1, hU1⟩ ⟨hAc2, _⟩ ⟨hV3, hU3⟩ hPay34 => by
+        unfold ExactSplPayout at hPay34 ⊢
+        rw [hV3, hAc2, hV1, hU3, hAc2, hU1] at hPay34
+        exact hPay34)
+      c0 hPre
+  exact ⟨c1, c3, cFinal, sWd, hReach, chainTrace_of_dslChainReach hReach,
+    hWdOk, hFinalEq, hCpiLen, hIdle, hPay⟩
+
+/-! ### 3. Concrete Real-`defaultCpiHandler` Witnesses (4-Stage Live, External Donation, Pre-CPI Reject) -/
+
+private def mkExitAccts (totalQ lastCrank delay status tAmt unlock vBal uBal vLam : UInt64) : List ChainAcct := [
+  ⟨kVault, kPid, vLam, mkWords3 totalQ lastCrank delay, false⟩,
+  ⟨kTicket, kPid, 1000, mkWords3 status tAmt unlock, false⟩,
+  ⟨kVaultAta, splTokenProgId, 1000, mkSplData kMint kAuth vBal, false⟩,
+  ⟨kMint, splTokenProgId, 1000, mkMintData 6, false⟩,
+  ⟨kUserAta, splTokenProgId, 1000, mkSplData kMint kAuth uBal, false⟩,
+  ⟨splTokenProgId, systemProgId, 1, ByteArray.empty, true⟩,
+  ⟨kUser, systemProgId, 1000, ByteArray.empty, false⟩,
+  ⟨kKeeper, systemProgId, 1000, ByteArray.empty, false⟩,
+  ⟨kAuth, systemProgId, 1000, ByteArray.empty, false⟩
+]
+
+private def mkExitChain (curSlot totalQ lastCrank delay status tAmt unlock vBal uBal : UInt64)
+    (vLam : UInt64 := 1000) : Chain where
+  slot := curSlot
+  accts := fun k => (mkExitAccts totalQ lastCrank delay status tAmt unlock vBal uBal vLam).find? (·.key == k)
+  keysConsistent := fun k _ h => beq_iff_eq.mp (List.find?_some (p := fun x : ChainAcct => x.key == k) h)
+
+private theorem mkExitChain_nonVT_eq {s1 s2 q1 q2 lc1 lc2 d1 d2 st1 st2 ta1 ta2 u1 u2 vb ub l1 l2 : UInt64}
+    {k : Pubkey} (hV : k ≠ kVault) (hT : k ≠ kTicket) :
+    (mkExitChain s1 q1 lc1 d1 st1 ta1 u1 vb ub l1).accts k =
+      (mkExitChain s2 q2 lc2 d2 st2 ta2 u2 vb ub l2).accts k := by
+  simp only [mkExitChain, mkExitAccts, List.find?_cons, beq_false_of_ne (Ne.symm hV), beq_false_of_ne (Ne.symm hT)]
+
+private def reqIx : ByteArray := mkWords2 0 150
+
+/-- Execute `delayedExitDispatch` against the repository's real `defaultCpiHandler`. -/
 private def runStepState (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) :
     SvmStep Unit :=
   delayedExitDispatch ACC_MEM_LO
-    { serializeTxWithCpi c metas signers ix kPid splTransferCpiHandler with stackSp := STACK_MEM_HI }
+    { serializeTxWithCpi c metas signers ix kPid defaultCpiHandler with stackSp := STACK_MEM_HI }
 
 private def initChain  : Chain := mkExitChain 50 0   0  10 StatusIdle   0   0  500 50
 private def c1Expected : Chain := mkExitChain 50 150 0  10 StatusQueued 150 60 500 50
 private def c2Expected : Chain := mkExitChain 60 150 0  10 StatusQueued 150 60 500 50
 private def c3Expected : Chain := mkExitChain 60 150 60 10 StatusReady  150 60 500 50
 
+/-- Post-external-interference chain: an external benign tx credits `+25` SPL tokens to `kVaultAta`
+    (`500 -> 525`), credits `+500` lamports to `kVault` (`1000 -> 1500`), and ticks slot `50 -> 52`. -/
+private def c1Donated  : Chain := mkExitChain 52 150 0  10 StatusQueued 150 60 525 50 1500
+private def c2Donated  : Chain := mkExitChain 60 150 0  10 StatusQueued 150 60 525 50 1500
+private def c3Donated  : Chain := mkExitChain 60 150 60 10 StatusReady  150 60 525 50 1500
+
 private def isOff : IsOffCurvePda := fun _ => False
 private def isPda : Pubkey → Prop := fun _ => False
 private def allowSign : Pubkey → Prop := fun _ => True
 
-private abbrev ExitStep := DslChainStep kPid delayedExitDispatch splTransferCpiHandler isOff isPda allowSign
-private abbrev ExitReach := DslChainReach kPid delayedExitDispatch splTransferCpiHandler isOff isPda allowSign
-
-private def readU64Acct (c : Chain) (k : Pubkey) (off : Nat) : UInt64 :=
-  match c.accts k with | some a => byteArrayReadU64 a.data off | none => 0
-
-private def readSplAcct (c : Chain) (k : Pubkey) : UInt64 :=
-  match c.accts k with | some a => a.splAmount | none => 0
+private abbrev ExitStep := DslChainStep kPid delayedExitDispatch defaultCpiHandler isOff isPda allowSign
+private abbrev ExitReach := DslChainReach kPid delayedExitDispatch defaultCpiHandler isOff isPda allowSign
 
 private theorem commitTx_eq_of_accts {c c' : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
     {sPost : SvmState} (hSlot : c.slot = c'.slot)
@@ -370,125 +400,89 @@ private def optAcctEq : Option ChainAcct → Option ChainAcct → Bool
     (a.data.data == b.data.data) && (a.executable == b.executable)
   | _, _ => false
 
-private theorem optAcctEq_sound {a b : Option ChainAcct} (h : optAcctEq a b = true) : a = b := by
-  cases a with
-  | none =>
-    cases b with
-    | none => rfl
-    | some _ => exact Bool.noConfusion h
-  | some a =>
-    cases b with
-    | none => exact Bool.noConfusion h
-    | some b =>
-      cases a with
-      | mk k1 o1 l1 d1 e1 =>
-        cases b with
-        | mk k2 o2 l2 d2 e2 =>
-          cases d1
-          cases d2
-          simp only [optAcctEq, Bool.and_eq_true, beq_iff_eq] at h
-          obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, rfl⟩ := h
-          rfl
+private theorem optAcctEq_sound : ∀ {a b : Option ChainAcct}, optAcctEq a b = true → a = b
+  | none, none, _ => rfl
+  | some ⟨_, _, _, ⟨_⟩, _⟩, some ⟨_, _, _, ⟨_⟩, _⟩, h => by
+    simp only [optAcctEq, Bool.and_eq_true, beq_iff_eq] at h
+    obtain ⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩, rfl⟩ := h
+    rfl
+
+private theorem step_vt_ok {c cExp : Chain} {metas : List TxAccMeta} {signers : List Pubkey} {ix : ByteArray}
+    (hSlot : c.slot = cExp.slot) (hEpSt : c.epochStartTimestamp = cExp.epochStartTimestamp)
+    (hEp : c.epoch = cExp.epoch) (hLdr : c.leaderScheduleEpoch = cExp.leaderScheduleEpoch)
+    (hUnix : c.unixTimestamp = cExp.unixTimestamp) (hRent : c.rent = cExp.rent)
+    (hRoEq : ∀ k, k ≠ kVault → k ≠ kTicket → metaIsWritable metas k = false ∧ c.accts k = cExp.accts k)
+    (hCheck : (match runStepState c metas signers ix with
+      | .ok () s =>
+        let cPost := commitTx c metas signers s
+        s.cpiTrace.isEmpty && optAcctEq (cPost.accts kVault) (cExp.accts kVault) &&
+        optAcctEq (cPost.accts kTicket) (cExp.accts kTicket)
+      | .err _ _ => false) = true) :
+    ∃ s, runStepState c metas signers ix = .ok () s ∧
+      commitTx c metas signers s = cExp ∧ s.cpiTrace = [] := by
+  cases hR : runStepState c metas signers ix with
+  | err _ _ => rw [hR] at hCheck
+               exact Bool.noConfusion hCheck
+  | ok u s =>
+    cases u
+    rw [hR] at hCheck
+    simp only [Bool.and_eq_true, List.isEmpty_iff] at hCheck
+    refine ⟨s, rfl, commitTx_eq_of_accts hSlot hEpSt hEp hLdr hUnix hRent fun k => ?_, hCheck.1.1⟩
+    by_cases hV : k = kVault
+    · subst hV
+      exact optAcctEq_sound hCheck.1.2
+    · by_cases hT : k = kTicket
+      · subst hT
+        exact optAcctEq_sound hCheck.2
+      · obtain ⟨hRo, hEq⟩ := hRoEq k hV hT
+        rw [commitTx_readOnly_eq c metas signers s hRo, hEq]
+
+private theorem ro_vt_metas {kOther : Pubkey} {k : Pubkey} (hV : k ≠ kVault) (hT : k ≠ kTicket) :
+    metaIsWritable [⟨kVault, true⟩, ⟨kTicket, true⟩, ⟨kOther, false⟩] k = false := by
+  simp only [metaIsWritable, List.any_cons, List.any_nil, Bool.and_false, Bool.and_true, Bool.or_false,
+    beq_false_of_ne (Ne.symm hV), beq_false_of_ne (Ne.symm hT)]
 
 private theorem step1_req_ok :
     ∃ s1, runStepState initChain reqMetas [kUser] reqIx = .ok () s1 ∧
-      commitTx initChain reqMetas [kUser] s1 = c1Expected ∧
-      s1.cpiTrace = [] := by
-  have hCheck : (match runStepState initChain reqMetas [kUser] reqIx with
-    | .ok () s =>
-      let c1 := commitTx initChain reqMetas [kUser] s
-      s.cpiTrace.isEmpty &&
-      optAcctEq (c1.accts kVault) (c1Expected.accts kVault) &&
-      optAcctEq (c1.accts kTicket) (c1Expected.accts kTicket)
-    | .err _ _ => false) = true := by decide +kernel
-  cases hR : runStepState initChain reqMetas [kUser] reqIx with
-  | err _ _ =>
-    rw [hR] at hCheck
-    exact Bool.noConfusion hCheck
-  | ok u s1 =>
-    cases u
-    rw [hR] at hCheck
-    simp only [Bool.and_eq_true, List.isEmpty_iff] at hCheck
-    refine ⟨s1, rfl, commitTx_eq_of_accts rfl rfl rfl rfl rfl rfl fun k => ?_, hCheck.1.1⟩
-    by_cases hV : k = kVault
-    · subst hV
-      exact optAcctEq_sound hCheck.1.2
-    · by_cases hT : k = kTicket
-      · subst hT
-        exact optAcctEq_sound hCheck.2
-      · have hRo : metaIsWritable reqMetas k = false := by
-          simp only [reqMetas, metaIsWritable, List.any_cons, List.any_nil, Bool.and_false,
-            Bool.and_true, Bool.or_false, beq_false_of_ne (Ne.symm hV), beq_false_of_ne (Ne.symm hT)]
-        rw [commitTx_readOnly_eq initChain reqMetas [kUser] s1 hRo]
-        simp only [initChain, c1Expected, mkExitChain, beq_false_of_ne hV, beq_false_of_ne hT,
-          Bool.false_eq_true, ↓reduceIte]
+      commitTx initChain reqMetas [kUser] s1 = c1Expected ∧ s1.cpiTrace = [] :=
+  step_vt_ok rfl rfl rfl rfl rfl rfl
+    (fun _ hV hT => ⟨ro_vt_metas hV hT, mkExitChain_nonVT_eq hV hT⟩) (by decide +kernel)
 
 private theorem step3_crank_ok :
     ∃ s3, runStepState c2Expected crankMetas [kKeeper] crankIx = .ok () s3 ∧
-      commitTx c2Expected crankMetas [kKeeper] s3 = c3Expected ∧
-      s3.cpiTrace = [] := by
-  have hCheck : (match runStepState c2Expected crankMetas [kKeeper] crankIx with
-    | .ok () s =>
-      let c3 := commitTx c2Expected crankMetas [kKeeper] s
-      s.cpiTrace.isEmpty &&
-      optAcctEq (c3.accts kVault) (c3Expected.accts kVault) &&
-      optAcctEq (c3.accts kTicket) (c3Expected.accts kTicket)
-    | .err _ _ => false) = true := by decide +kernel
-  cases hR : runStepState c2Expected crankMetas [kKeeper] crankIx with
-  | err _ _ =>
-    rw [hR] at hCheck
-    exact Bool.noConfusion hCheck
-  | ok u s3 =>
-    cases u
-    rw [hR] at hCheck
-    simp only [Bool.and_eq_true, List.isEmpty_iff] at hCheck
-    refine ⟨s3, rfl, commitTx_eq_of_accts rfl rfl rfl rfl rfl rfl fun k => ?_, hCheck.1.1⟩
-    by_cases hV : k = kVault
-    · subst hV
-      exact optAcctEq_sound hCheck.1.2
-    · by_cases hT : k = kTicket
-      · subst hT
-        exact optAcctEq_sound hCheck.2
-      · have hRo : metaIsWritable crankMetas k = false := by
-          simp only [crankMetas, metaIsWritable, List.any_cons, List.any_nil, Bool.and_false,
-            Bool.and_true, Bool.or_false, beq_false_of_ne (Ne.symm hV), beq_false_of_ne (Ne.symm hT)]
-        rw [commitTx_readOnly_eq c2Expected crankMetas [kKeeper] s3 hRo]
-        simp only [c2Expected, c3Expected, mkExitChain, beq_false_of_ne hV, beq_false_of_ne hT,
-          Bool.false_eq_true, ↓reduceIte]
+      commitTx c2Expected crankMetas [kKeeper] s3 = c3Expected ∧ s3.cpiTrace = [] :=
+  step_vt_ok rfl rfl rfl rfl rfl rfl
+    (fun _ hV hT => ⟨ro_vt_metas hV hT, mkExitChain_nonVT_eq hV hT⟩) (by decide +kernel)
 
-private theorem step4_withdraw_ok :
-    ∃ s4, runStepState c3Expected withdrawMetas [kAuth] withdrawIx = .ok () s4 ∧
-      let c4 := commitTx c3Expected withdrawMetas [kAuth] s4
-      s4.cpiTrace.length = 1 ∧
-      readU64Acct c4 kVault 0 = 0 ∧
-      readU64Acct c4 kVault 8 = 60 ∧
-      readU64Acct c4 kTicket 0 = StatusIdle ∧
-      readU64Acct c4 kTicket 8 = 0 ∧
-      readSplAcct c4 kVaultAta = 350 ∧
-      readSplAcct c4 kUserAta = 200 ∧
-      ExactSplPayout kVaultAta kUserAta 150 c3Expected c4 := by
-  have hCheck : (match runStepState c3Expected withdrawMetas [kAuth] withdrawIx with
-    | .ok () s =>
-      let c4 := commitTx c3Expected withdrawMetas [kAuth] s
-      let payOk := match c3Expected.accts kVaultAta, c4.accts kVaultAta,
-          c3Expected.accts kUserAta, c4.accts kUserAta with
-        | some v0, some vF, some u0, some uF =>
-          (vF.splAmount.toNat + (150 : UInt64).toNat == v0.splAmount.toNat) &&
-          (uF.splAmount.toNat == u0.splAmount.toNat + (150 : UInt64).toNat)
-        | _, _, _, _ => false
-      (s.cpiTrace.length == 1) &&
-      (readU64Acct c4 kVault 0 == 0) &&
-      (readU64Acct c4 kVault 8 == 60) &&
-      (readU64Acct c4 kTicket 0 == StatusIdle) &&
-      (readU64Acct c4 kTicket 8 == 0) &&
-      (readSplAcct c4 kVaultAta == 350) &&
-      (readSplAcct c4 kUserAta == 200) &&
-      payOk
-    | .err _ _ => false) = true := by decide +kernel
-  cases hR : runStepState c3Expected withdrawMetas [kAuth] withdrawIx with
-  | err _ _ =>
-    rw [hR] at hCheck
-    exact Bool.noConfusion hCheck
+private theorem step3_donated_crank_ok :
+    ∃ s3, runStepState c2Donated crankMetas [kKeeper] crankIx = .ok () s3 ∧
+      commitTx c2Donated crankMetas [kKeeper] s3 = c3Donated ∧ s3.cpiTrace = [] :=
+  step_vt_ok rfl rfl rfl rfl rfl rfl
+    (fun _ hV hT => ⟨ro_vt_metas hV hT, mkExitChain_nonVT_eq hV hT⟩) (by decide +kernel)
+
+private theorem step_withdraw_ok_at (c3 : Chain) (vPost : UInt64)
+    (hCheck : (match runStepState c3 withdrawMetas [kAuth] withdrawIx with
+      | .ok () s =>
+        let c4 := commitTx c3 withdrawMetas [kAuth] s
+        let payOk := match c3.accts kVaultAta, c4.accts kVaultAta, c3.accts kUserAta, c4.accts kUserAta with
+          | some v0, some vF, some u0, some uF =>
+            (vF.splAmount.toNat + (150 : UInt64).toNat == v0.splAmount.toNat) &&
+            (uF.splAmount.toNat == u0.splAmount.toNat + (150 : UInt64).toNat)
+          | _, _, _, _ => false
+        (s.cpiTrace.length == 1) && (readU64Acct c4 kVault 0 == 0) &&
+        (readU64Acct c4 kVault 8 == 60) && (readU64Acct c4 kTicket 0 == StatusIdle) &&
+        (readU64Acct c4 kTicket 8 == 0) && (readSplAcct c4 kVaultAta == vPost) &&
+        (readSplAcct c4 kUserAta == 200) && payOk
+      | .err _ _ => false) = true) :
+    ∃ s4, runStepState c3 withdrawMetas [kAuth] withdrawIx = .ok () s4 ∧
+      let c4 := commitTx c3 withdrawMetas [kAuth] s4
+      s4.cpiTrace.length = 1 ∧ readU64Acct c4 kVault 0 = 0 ∧ readU64Acct c4 kVault 8 = 60 ∧
+      readU64Acct c4 kTicket 0 = StatusIdle ∧ readU64Acct c4 kTicket 8 = 0 ∧
+      readSplAcct c4 kVaultAta = vPost ∧ readSplAcct c4 kUserAta = 200 ∧
+      ExactSplPayout kVaultAta kUserAta 150 c3 c4 := by
+  cases hR : runStepState c3 withdrawMetas [kAuth] withdrawIx with
+  | err _ _ => rw [hR] at hCheck
+               exact Bool.noConfusion hCheck
   | ok u s4 =>
     cases u
     rw [hR] at hCheck
@@ -502,94 +496,204 @@ private theorem step4_withdraw_ok :
       exact hPay
     · exact Bool.noConfusion hPay
 
-/-- End-to-end concrete 4-stage `DslChainReach` witness through the real compiled
-    `delayedExitDispatch` entrypoint: `requestExit(slot=50, amt=150)` -> `slotAdvance(60)` ->
-    `keeperCrank(slot=60)` -> `withdrawClaim(slot=60, SPL CPI)` delivers exact payout
-    (`vaultAta: 500 -> 350`, `userAta: 50 -> 200`), resets ticket to `IDLE`, and zeros `totalQueued`. -/
-theorem concrete_4stage_delayed_exit_live :
-    ∃ cFinal,
-      ExitReach initChain cFinal
-        [.tx reqMetas [kUser] reqIx, .slotAdvance 60,
-         .tx crankMetas [kKeeper] crankIx, .tx withdrawMetas [kAuth] withdrawIx] ∧
-      readU64Acct cFinal kVault 0 = 0 ∧
-      readU64Acct cFinal kVault 8 = 60 ∧
-      readU64Acct cFinal kTicket 0 = StatusIdle ∧
-      readU64Acct cFinal kTicket 8 = 0 ∧
-      readSplAcct cFinal kVaultAta = 350 ∧
-      readSplAcct cFinal kUserAta = 200 := by
-  obtain ⟨s1, hR1, hC1, _⟩ := step1_req_ok
-  obtain ⟨s3, hR3, hC3, _⟩ := step3_crank_ok
-  obtain ⟨s4, hR4, _, hV0, hV8, hT0, hT8, hVA, hUA, _⟩ := step4_withdraw_ok
-  have hStep1 : ExitStep initChain (.tx reqMetas [kUser] reqIx) c1Expected := by
-    rw [← hC1]
-    exact .dslTx initChain reqMetas [kUser] reqIx s1 (fun _ _ => ⟨trivial, fun h => h⟩) hR1
-  have hStep2 : ExitStep c1Expected (.slotAdvance 60) c2Expected :=
-    .slotAdvance c1Expected 60 (by decide)
-  have hStep3 : ExitStep c2Expected (.tx crankMetas [kKeeper] crankIx) c3Expected := by
-    rw [← hC3]
-    exact .dslTx c2Expected crankMetas [kKeeper] crankIx s3 (fun _ _ => ⟨trivial, fun h => h⟩) hR3
-  have hStep4 : ExitStep c3Expected (.tx withdrawMetas [kAuth] withdrawIx)
-      (commitTx c3Expected withdrawMetas [kAuth] s4) :=
-    .dslTx c3Expected withdrawMetas [kAuth] withdrawIx s4 (fun _ _ => ⟨trivial, fun h => h⟩) hR4
-  exact ⟨commitTx c3Expected withdrawMetas [kAuth] s4,
-    .cons hStep1 (.cons hStep2 (.cons hStep3 (.single hStep4))),
-    hV0, hV8, hT0, hT8, hVA, hUA⟩
+private theorem step4_withdraw_ok :
+    ∃ s4, runStepState c3Expected withdrawMetas [kAuth] withdrawIx = .ok () s4 ∧
+      let c4 := commitTx c3Expected withdrawMetas [kAuth] s4
+      s4.cpiTrace.length = 1 ∧ readU64Acct c4 kVault 0 = 0 ∧ readU64Acct c4 kVault 8 = 60 ∧
+      readU64Acct c4 kTicket 0 = StatusIdle ∧ readU64Acct c4 kTicket 8 = 0 ∧
+      readSplAcct c4 kVaultAta = 350 ∧ readSplAcct c4 kUserAta = 200 ∧
+      ExactSplPayout kVaultAta kUserAta 150 c3Expected c4 :=
+  step_withdraw_ok_at c3Expected 350 (by decide +kernel)
 
-/-- Non-vacuity instantiation of `universal_delayed_exit_liveness` (and `DslLiveness.delayedExitLiveness`
-    + `dslStep` + `dslCpiStep`) on the real compiled `delayedExitDispatch` protocol! -/
-theorem concrete_via_universal_delayed_exit_liveness :
-    ∃ cFinal tr,
-      ExitReach initChain cFinal tr ∧
+private theorem step4_donated_withdraw_ok :
+    ∃ s4, runStepState c3Donated withdrawMetas [kAuth] withdrawIx = .ok () s4 ∧
+      let c4 := commitTx c3Donated withdrawMetas [kAuth] s4
+      s4.cpiTrace.length = 1 ∧ readU64Acct c4 kVault 0 = 0 ∧ readU64Acct c4 kVault 8 = 60 ∧
+      readU64Acct c4 kTicket 0 = StatusIdle ∧ readU64Acct c4 kTicket 8 = 0 ∧
+      readSplAcct c4 kVaultAta = 375 ∧ readSplAcct c4 kUserAta = 200 ∧
+      ExactSplPayout kVaultAta kUserAta 150 c3Donated c4 :=
+  step_withdraw_ok_at c3Donated 375 (by decide +kernel)
+
+/-- Concrete end-to-end instantiation of `delayedExitDispatch_universal_liveness` against
+    `delayedExitDispatch` + `defaultCpiHandler` + initialized SPL mint (`500 -> 350`, `50 -> 200`). -/
+theorem concrete_4stage_delayed_exit_live :
+    ∃ (c1 c3 cFinal : Chain) (sWd : SvmState),
+      ExitReach initChain cFinal
+        [.tx reqMetas [kUser] reqIx, .slotAdvance (c1.slot + 10),
+         .tx crankMetas [kKeeper] crankIx, .tx withdrawMetas [kAuth] withdrawIx] ∧
+      ChainTrace kPid delayedExitDispatch isOff isPda allowSign initChain cFinal ∧
+      runStepState c3 withdrawMetas [kAuth] withdrawIx = .ok () sWd ∧
+      cFinal = commitTx c3 withdrawMetas [kAuth] sWd ∧
+      sWd.cpiTrace.length = 1 ∧
       readU64Acct cFinal kTicket 0 = StatusIdle ∧
-      ExactSplPayout kVaultAta kUserAta 150 initChain cFinal := by
-  have hReqStage : LivenessStage ExitStep (· = initChain) (· = c1Expected)
-      (fun c0 c1 => c1.accts kVaultAta = c0.accts kVaultAta ∧ c1.accts kUserAta = c0.accts kUserAta) :=
-    dslStep (fun _ => reqMetas) (fun _ => [kUser]) (fun _ => reqIx) fun c hEq => by
-      subst hEq
-      obtain ⟨s1, hR1, hC1, _⟩ := step1_req_ok
-      refine ⟨fun _ _ => ⟨trivial, fun h => h⟩, s1, hR1, hC1, ?_, ?_⟩
-      · rw [hC1]
-        simp only [c1Expected, initChain, mkExitChain,
-          show (kVaultAta == kVault) = false by decide,
-          show (kVaultAta == kTicket) = false by decide, Bool.false_eq_true, ↓reduceIte]
-      · rw [hC1]
-        simp only [c1Expected, initChain, mkExitChain,
-          show (kUserAta == kVault) = false by decide,
-          show (kUserAta == kTicket) = false by decide, Bool.false_eq_true, ↓reduceIte]
-  have hCrankStage : LivenessStage ExitStep (· = c2Expected) (· = c3Expected)
-      (fun c2 c3 => c3.accts kVaultAta = c2.accts kVaultAta ∧ c3.accts kUserAta = c2.accts kUserAta) :=
-    dslStep (fun _ => crankMetas) (fun _ => [kKeeper]) (fun _ => crankIx) fun c hEq => by
-      subst hEq
-      obtain ⟨s3, hR3, hC3, _⟩ := step3_crank_ok
-      refine ⟨fun _ _ => ⟨trivial, fun h => h⟩, s3, hR3, hC3, ?_, ?_⟩
-      · rw [hC3]
-        simp only [c3Expected, c2Expected, mkExitChain,
-          show (kVaultAta == kVault) = false by decide,
-          show (kVaultAta == kTicket) = false by decide, Bool.false_eq_true, ↓reduceIte]
-      · rw [hC3]
-        simp only [c3Expected, c2Expected, mkExitChain,
-          show (kUserAta == kVault) = false by decide,
-          show (kUserAta == kTicket) = false by decide, Bool.false_eq_true, ↓reduceIte]
-  have hWithdrawStage : LivenessStage ExitStep (· = c3Expected)
-      (fun c => readU64Acct c kTicket 0 = StatusIdle) (ExactSplPayout kVaultAta kUserAta 150) :=
-    dslCpiStep (fun _ => withdrawMetas) (fun _ => [kAuth]) (fun _ => withdrawIx)
-      (fun s => s.cpiTrace.length = 1) fun c hEq => by
-      subst hEq
-      obtain ⟨s4, hR4, hTr4, _, _, hT0, _, _, _, hPay⟩ := step4_withdraw_ok
-      exact ⟨fun _ _ => ⟨trivial, fun h => h⟩, s4, hR4, hTr4, hT0, hPay⟩
-  exact universal_delayed_exit_liveness (delay := 10)
+      ExactSplPayout kVaultAta kUserAta 150 initChain cFinal :=
+  delayedExitDispatch_universal_liveness (amt := 150) (delay := 10)
+    (Pre := (· = initChain)) (Queued := (· = c1Expected))
+    (Matured := (· = c2Expected)) (Ready := (· = c3Expected))
     (fun c hEq => by
       subst hEq
       decide)
-    hReqStage
+    (fun c hEq => by
+      subst hEq
+      obtain ⟨s1, hR1, hC1, _⟩ := step1_req_ok
+      exact ⟨fun _ _ => ⟨trivial, fun h => h⟩, s1, hR1, hC1,
+        hC1 ▸ mkExitChain_nonVT_eq (by decide) (by decide),
+        hC1 ▸ mkExitChain_nonVT_eq (by decide) (by decide)⟩)
     (fun c hEq => by
       subst hEq
       rfl)
-    hCrankStage hWithdrawStage initChain rfl
+    (fun c hEq => by
+      subst hEq
+      obtain ⟨s3, hR3, hC3, _⟩ := step3_crank_ok
+      exact ⟨fun _ _ => ⟨trivial, fun h => h⟩, s3, hR3, hC3,
+        hC3 ▸ mkExitChain_nonVT_eq (by decide) (by decide),
+        hC3 ▸ mkExitChain_nonVT_eq (by decide) (by decide)⟩)
+    (fun c hEq => by
+      subst hEq
+      obtain ⟨s4, hR4, hTr4, _, _, hT0, _, _, _, hPay⟩ := step4_withdraw_ok
+      exact ⟨fun _ _ => ⟨trivial, fun h => h⟩, s4, hR4, hTr4, hT0, hPay⟩)
+    initChain rfl
 
-/-- Pre-CPI early-withdraw rejection witness (Item `#18` + `#17` integration):
-    attempting `withdrawClaim` on `c1Expected` at `slot = 55 < unlockSlot = 60` (before maturity &
-    keeper crank) rejects with `ErrNotReady` AND emits ZERO CPIs (`post.cpiTrace = []`). -/
+/-- Genuine Agave `externalBenign` transition from `c1Expected` to `c1Donated`:
+    unsolicited `+25` SPL donation to `kVaultAta` (`500 -> 525`), `+500` lamport credit to `kVault`
+    (`1000 -> 1500`), and slot advance `50 -> 52` satisfy all Agave ownership & SPL authority rules. -/
+private theorem external_donation_step : ExitStep c1Expected .externalBenign c1Donated := by
+  refine .externalBenign ?_ ?_ ?_ (by decide)
+  · intro k a hGet hOwn
+    dsimp only [c1Expected, mkExitChain] at hGet
+    have hK : a.key = k := beq_iff_eq.mp (List.find?_some (p := fun x : ChainAcct => x.key == k) hGet)
+    have hMem := List.mem_of_find?_eq_some hGet
+    simp only [mkExitAccts, List.mem_cons, List.not_mem_nil, or_false] at hMem
+    rcases hMem with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    · exact ⟨1500, by decide, hK ▸ rfl⟩
+    · exact ⟨1000, by decide, hK ▸ rfl⟩
+    · exact absurd hOwn (by decide)
+    · exact absurd hOwn (by decide)
+    · exact absurd hOwn (by decide)
+    · exact absurd hOwn (by decide)
+    · exact absurd hOwn (by decide)
+    · exact absurd hOwn (by decide)
+    · exact absurd hOwn (by decide)
+  · intro k a' hNone hSome _
+    dsimp only [c1Expected, c1Donated, mkExitChain] at hNone hSome
+    have hK : a'.key = k := beq_iff_eq.mp (List.find?_some (p := fun x : ChainAcct => x.key == k) hSome)
+    have hAll := List.find?_eq_none.mp hNone
+    have hMem := List.mem_of_find?_eq_some hSome
+    have hIn : k ∈ (mkExitAccts 150 0 10 StatusQueued 150 60 500 50 1000).map (·.key) := by
+      have hKeys : (mkExitAccts 150 0 10 StatusQueued 150 60 525 50 1500).map (·.key) =
+          (mkExitAccts 150 0 10 StatusQueued 150 60 500 50 1000).map (·.key) := by
+        simp only [mkExitAccts, List.map_cons, List.map_nil]
+      rw [← hKeys]
+      exact List.mem_map.mpr ⟨a', hMem, hK⟩
+    obtain ⟨x, hxMem, hxKey⟩ := List.mem_map.mp hIn
+    exact False.elim (hAll x hxMem (beq_iff_eq.mpr hxKey))
+  · intro _ _ _ _ hCannot _ _
+    rcases hCannot with ⟨hOff, _⟩ | ⟨_, hNotSign⟩
+    · exact False.elim hOff
+    · exact False.elim (hNotSign trivial)
+
+/-- Nonempty external-interference witness (Item `#17` P1-3) exercising `delayedExitLiveness_after_external`
+    with a real `+25` SPL donation & `+500` lamport credit (`c1Expected -> c1Donated`), exposing the
+    `c1Donated` continuation, extended full trace, `ChainTrace`, `StatusIdle`, and `375 / 200` payout. -/
+theorem concrete_external_donation_preserves_exit_liveness :
+    ∃ cFinal trTail,
+      ExitReach c1Donated cFinal trTail ∧
+      ExitReach initChain cFinal (([.tx reqMetas [kUser] reqIx] ++ [.externalBenign]) ++ trTail) ∧
+      ChainTrace kPid delayedExitDispatch isOff isPda allowSign initChain cFinal ∧
+      readU64Acct cFinal kTicket 0 = StatusIdle ∧
+      ExactSplPayout kVaultAta kUserAta 150 c1Donated cFinal ∧
+      readSplAcct cFinal kVaultAta = 375 ∧
+      readSplAcct cFinal kUserAta = 200 := by
+  obtain ⟨s1, hR1, hC1, _⟩ := step1_req_ok
+  have hStep1 : ExitReach initChain c1Expected [.tx reqMetas [kUser] reqIx] :=
+    .single (by
+      rw [← hC1]
+      exact .dslTx initChain reqMetas [kUser] reqIx s1 (fun _ _ => ⟨trivial, fun h => h⟩) hR1)
+  have hExt : ReachChain (fun a _ b => ExitStep a .externalBenign b ∧ b = c1Donated)
+      c1Expected c1Donated [LivenessEvent.externalBenign] :=
+    .single ⟨external_donation_step, rfl⟩
+  have hCrankStage : LivenessStage ExitStep
+      (fun c => c = c2Expected ∨ c = c2Donated) (fun c => c = c3Expected ∨ c = c3Donated)
+      (fun c2 c3 => c3.accts kVaultAta = c2.accts kVaultAta ∧ c3.accts kUserAta = c2.accts kUserAta) :=
+    dslStep (fun _ => crankMetas) (fun _ => [kKeeper]) (fun _ => crankIx) fun c hM => by
+      rcases hM with rfl | rfl
+      · obtain ⟨s3, hR3, hC3, _⟩ := step3_crank_ok
+        exact ⟨fun _ _ => ⟨trivial, fun h => h⟩, s3, hR3, Or.inl hC3,
+          hC3 ▸ mkExitChain_nonVT_eq (by decide) (by decide),
+          hC3 ▸ mkExitChain_nonVT_eq (by decide) (by decide)⟩
+      · obtain ⟨s3, hR3, hC3, _⟩ := step3_donated_crank_ok
+        exact ⟨fun _ _ => ⟨trivial, fun h => h⟩, s3, hR3, Or.inr hC3,
+          hC3 ▸ mkExitChain_nonVT_eq (by decide) (by decide),
+          hC3 ▸ mkExitChain_nonVT_eq (by decide) (by decide)⟩
+  have hWdStage : LivenessStage ExitStep
+      (fun c => c = c3Expected ∨ c = c3Donated)
+      (fun c => readU64Acct c kTicket 0 = StatusIdle)
+      (ExactSplPayout kVaultAta kUserAta 150) :=
+    (dslCpiStep (fun _ => withdrawMetas) (fun _ => [kAuth]) (fun _ => withdrawIx)
+      (fun s => s.cpiTrace.length = 1) fun c hR => by
+      rcases hR with rfl | rfl
+      · obtain ⟨s4, hR4, hTr4, _, _, hT0, _, _, _, hPay⟩ := step4_withdraw_ok
+        exact ⟨fun _ _ => ⟨trivial, fun h => h⟩, s4, hR4, hTr4, hT0, hPay⟩
+      · obtain ⟨s4, hR4, hTr4, _, _, hT0, _, _, _, hPay⟩ := step4_donated_withdraw_ok
+        exact ⟨fun _ _ => ⟨trivial, fun h => h⟩, s4, hR4, hTr4, hT0, hPay⟩).conseq
+      (fun _ h => h) (fun _ _ _ hQ _ => hQ) (fun _ _ _ _ h => h.1)
+  obtain ⟨cFinal, trTail, hCont, hFull, hIdle, hPay⟩ :=
+    delayedExitLiveness_after_external
+      (Pre := (· = initChain)) (Queued := fun c => c = c1Expected ∨ c = c1Donated)
+      (Matured := fun c => c = c2Expected ∨ c = c2Donated)
+      (Ready := fun c => c = c3Expected ∨ c = c3Donated)
+      (ReqRel := fun _ _ => True)
+      (CrankRel := fun c2 c3 => c3.accts kVaultAta = c2.accts kVaultAta ∧ c3.accts kUserAta = c2.accts kUserAta)
+      (WithdrawRel := ExactSplPayout kVaultAta kUserAta 150)
+      (PayoutSpec := fun _ c1' cF => ExactSplPayout kVaultAta kUserAta 150 c1' cF)
+      (ExtStep := fun a b => ExitStep a .externalBenign b ∧ b = c1Donated)
+      (fun _ _ h => h.1)
+      (fun _ _ _ h => ⟨Or.inr h.2, fun _ _ => trivial⟩)
+      (fun _ => 60)
+      (fun c hQ => by
+        rcases hQ with rfl | rfl
+        · decide
+        · decide)
+      (fun c hQ => by
+        rcases hQ with rfl | rfl
+        · exact Or.inl rfl
+        · exact Or.inr rfl)
+      hCrankStage hWdStage
+      (fun _ _ _ _ _ _ _ _ _ _ _ ⟨hAc2, _⟩ ⟨hV3, hU3⟩ hPay34 => by
+        unfold ExactSplPayout at hPay34 ⊢
+        rw [hV3, hAc2, hU3, hAc2] at hPay34
+        exact hPay34)
+      rfl hStep1 (Or.inl rfl) trivial hExt
+  have hBals : readSplAcct cFinal kVaultAta = 375 ∧ readSplAcct cFinal kUserAta = 200 := by
+    have hV0 : c1Donated.accts kVaultAta =
+        some ⟨kVaultAta, splTokenProgId, 1000, mkSplData kMint kAuth 525, false⟩ := rfl
+    have hU0 : c1Donated.accts kUserAta =
+        some ⟨kUserAta, splTokenProgId, 1000, mkSplData kMint kAuth 50, false⟩ := rfl
+    have hVA : (⟨kVaultAta, splTokenProgId, 1000, mkSplData kMint kAuth 525, false⟩ : ChainAcct).splAmount = 525 := by
+      decide +kernel
+    have hUA : (⟨kUserAta, splTokenProgId, 1000, mkSplData kMint kAuth 50, false⟩ : ChainAcct).splAmount = 50 := by
+      decide +kernel
+    have hPay' := hPay
+    unfold ExactSplPayout at hPay'
+    rw [hV0, hU0] at hPay'
+    cases hVF : cFinal.accts kVaultAta with
+    | none => simp [hVF] at hPay'
+    | some vF =>
+      cases hUF : cFinal.accts kUserAta with
+      | none => simp [hVF, hUF] at hPay'
+      | some uF =>
+        rw [hVF, hUF] at hPay'
+        dsimp only at hPay'
+        rw [hVA, hUA] at hPay'
+        simp only [readSplAcct, hVF, hUF]
+        exact ⟨UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq (Nat.add_right_cancel hPay'.1)),
+          UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq hPay'.2)⟩
+  exact ⟨cFinal, trTail, hCont, by simpa using hFull, chainTrace_of_dslChainReach hFull,
+    hIdle, hPay, hBals.1, hBals.2⟩
+
+/-- Pre-CPI early-withdraw rejection witness (Item `#18` + `#17` integration) with `defaultCpiHandler`:
+    attempting `withdrawClaim` on `c1Expected` at `slot = 55 < unlockSlot = 60` rejects with
+    `ErrNotReady` AND emits ZERO CPIs (`post.cpiTrace = []`). -/
 theorem concrete_early_withdraw_rejects_no_cpi :
     let cEarly := { c1Expected with slot := 55 }
     match runStepState cEarly withdrawMetas [kAuth] withdrawIx with
@@ -600,9 +704,8 @@ theorem concrete_early_withdraw_rejects_no_cpi :
     | .err code post => (code == ErrNotReady) && post.cpiTrace.isEmpty
     | .ok _ _ => false) = true := by decide +kernel
   cases hR : runStepState { c1Expected with slot := 55 } withdrawMetas [kAuth] withdrawIx with
-  | ok _ _ =>
-    rw [hR] at hCheck
-    exact Bool.noConfusion hCheck
+  | ok _ _ => rw [hR] at hCheck
+              exact Bool.noConfusion hCheck
   | err code post =>
     rw [hR] at hCheck
     simp only [Bool.and_eq_true, beq_iff_eq, List.isEmpty_iff] at hCheck
@@ -625,10 +728,7 @@ theorem withdrawClaimEntry_err_preserves_cpiTrace
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
   let targets : List Lean.Name := [
-    ``requestExitEntry,
-    ``keeperCrankEntry,
-    ``withdrawClaimEntry,
-    ``delayedExitDispatch
+    ``requestExitEntry, ``keeperCrankEntry, ``withdrawClaimEntry, ``delayedExitDispatch
   ]
   for nm in targets do
     match LeanSVM.Compiler.compileEntrypointCertifiedStrict env nm with

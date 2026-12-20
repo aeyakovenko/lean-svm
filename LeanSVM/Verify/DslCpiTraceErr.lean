@@ -288,13 +288,20 @@ theorem bind_err_right {α β : Type} {m : SolanaM α} {f : α → SolanaM β}
   ⟨by change SolanaM.bind m f s = .err e s'
       simp only [SolanaM.bind, hOk, hErr], (hf s1 e s' hErr).trans (hm s a s1 hOk)⟩
 theorem require_err_cpiTrace {β : Type} {cond : Bool} {code : UInt64} {cpiTail : Unit → SolanaM β}
-    {s : SvmState} (hFalse : cond = false) :
-    (SolanaM.require cond code >>= cpiTail) s = .err code s ∧ s.cpiTrace = s.cpiTrace :=
-  bind_err_left (require cond code) (by simp [SolanaM.require, SolanaM.fail, hFalse])
+    {s s' : SvmState} {e : UInt64} (hFalse : cond = false)
+    (hErr : (SolanaM.require cond code >>= cpiTail) s = .err e s') :
+    e = code ∧ s' = s ∧ s'.cpiTrace = s.cpiTrace := by
+  have h1 : SolanaM.require cond code s = .err code s := by simp [SolanaM.require, SolanaM.fail, hFalse]
+  rw [(bind_err_left (require cond code) h1 (cpiTail := cpiTail)).1] at hErr
+  exact ⟨(SvmStep.err.inj hErr).1.symm, (SvmStep.err.inj hErr).2.symm,
+    congrArg SvmState.cpiTrace (SvmStep.err.inj hErr).2.symm⟩
 theorem when_err_cpiTrace {α : Type} {cond : Bool} {code : UInt64} {cpiTail : SolanaM α}
-    {s : SvmState} (hFalse : cond = false) :
-    (if cond then cpiTail else SolanaM.fail code) s = .err code s ∧ s.cpiTrace = s.cpiTrace := by
-  simp [hFalse, SolanaM.fail]
+    {s s' : SvmState} {e : UInt64} (hFalse : cond = false)
+    (hErr : (if cond then cpiTail else SolanaM.fail code) s = .err e s') :
+    e = code ∧ s' = s ∧ s'.cpiTrace = s.cpiTrace := by
+  simp only [hFalse, Bool.false_eq_true, ↓reduceIte, SolanaM.fail] at hErr
+  exact ⟨(SvmStep.err.inj hErr).1.symm, (SvmStep.err.inj hErr).2.symm,
+    congrArg SvmState.cpiTrace (SvmStep.err.inj hErr).2.symm⟩
 theorem eq_nil {α : Type} {m : SolanaM α} (hm : PreservesCpiTraceErr m)
     {s s' : SvmState} {e : UInt64} (hEmpty : s.cpiTrace = []) (hErr : m s = .err e s') :
     s'.cpiTrace = [] := (hm s e s' hErr).trans hEmpty
@@ -733,9 +740,7 @@ theorem entry_err_cpiTrace_of_prefix_err {n : Nat}
     {prog : Query.Cursor (Fin n) → SolanaM Unit} {dupErr e : UInt64} {st post : SvmState}
     (hPrefixErr : parsePrefixStrict n ACC_MEM_LO dupErr st = .err e post) :
     (parsePrefixStrict n ACC_MEM_LO dupErr >>= prog) st = .err e post ∧ post.cpiTrace = st.cpiTrace :=
-  PreservesCpiTraceErr.bind_err_left
-    (PureBoth.parsePrefixStrict n ACC_MEM_LO dupErr).2.preservesCpiTraceErr hPrefixErr
-
+  PreservesCpiTraceErr.bind_err_left (PureBoth.parsePrefixStrict n ACC_MEM_LO dupErr).2.preservesCpiTraceErr hPrefixErr
 /-- Empty-trace wrapper for `serializeTxWithCpi` states (with any stack pointer `sp`). -/
 theorem serializeTxWithCpi_stack_cpiTrace_empty (c : Chain) (metas : List TxAccMeta)
     (signers : List Pubkey) (ix : ByteArray) (progId : Pubkey) (hCpi : VerifyCpiHandler) (sp : UInt64) :

@@ -130,7 +130,8 @@ end Universal
 theorem raw_guard_rejects_before_cpi {cond : Bool} {code : UInt64} {cpiTail : Unit → SolanaM Unit}
     {s : SvmState} (hFalse : cond = false) (hEmpty : s.cpiTrace = []) :
     ∃ p, (SolanaM.require cond code >>= cpiTail) s = .err code p ∧ p.cpiTrace = [] :=
-  ⟨s, (PreservesCpiTraceErr.require_err_cpiTrace hFalse).1, hEmpty⟩
+  ⟨s, (PreservesCpiTraceErr.rejects_before_cpi (PreservesCpiTraceErr.require cond code)
+    (by simp [SolanaM.require, SolanaM.fail, hFalse])).1, hEmpty⟩
 
 /-! ### 3. Concrete Non-Vacuous Contrasting Witnesses (Pre-CPI Reject vs Post-CPI Success) -/
 
@@ -158,12 +159,18 @@ private def mkSplData (mint owner : Pubkey) (amt : UInt64) : ByteArray :=
     else if i.val < 72 then aB.getD (i.val - 64) 0
     else if i.val == 108 then 1 else 0⟩
 
+/-- Valid initialized 82-byte SPL Token mint layout (`decimals` at 44, `is_initialized = 1` at 45). -/
+private def mkMintData (decimals : UInt8 := 6) : ByteArray :=
+  ⟨Array.ofFn fun i : Fin 82 =>
+    if i.val == 44 then decimals
+    else if i.val == 45 then 1 else 0⟩
+
 private def demoChain : Chain where
   accts := fun k =>
     if k == kVault then some ⟨kVault, kPid, 1000, mkProgData 1 500 0, false⟩
     else if k == kTicket then some ⟨kTicket, kPid, 1000, mkProgData 2 200 100, false⟩
     else if k == kVaultAta then some ⟨kVaultAta, splTokenProgId, 1000, mkSplData kMint kAuth 500, false⟩
-    else if k == kMint then some ⟨kMint, splTokenProgId, 1000, ⟨Array.replicate 82 0⟩, false⟩
+    else if k == kMint then some ⟨kMint, splTokenProgId, 1000, mkMintData 6, false⟩
     else if k == kUserAta then some ⟨kUserAta, splTokenProgId, 1000, mkSplData kMint kAuth 50, false⟩
     else if k == splTokenProgId then some ⟨splTokenProgId, systemProgId, 1, ByteArray.empty, true⟩
     else if k == kAuth then some ⟨kAuth, systemProgId, 1000, ByteArray.empty, false⟩
@@ -201,22 +208,9 @@ private def demoMetas : List TxAccMeta := [
 private def demoSigners : List Pubkey := [kAuth]
 private def demoIx : ByteArray := ⟨(u64ToLeBytes 120).toArray⟩
 
-/-- Real SPL Token `TransferChecked` mock callee: debits `infos[0]` (`src`) by `amt` and credits
-    `infos[2]` (`dst`) by `amt` at offset 64 when `data[0] == 12`. -/
-private def splTransferCpiHandler : VerifyCpiHandler := fun mem inv =>
-  if inv.dataLen < 10 || mem inv.dataPtr != 12 then (1, mem)
-  else
-    let amt := memReadU64 mem (inv.dataPtr + 1)
-    match inv.infos with
-    | src :: _ :: dst :: _ =>
-      let sBal := memReadU64 mem (src.dataPtr + 64)
-      let dBal := memReadU64 mem (dst.dataPtr + 64)
-      if sBal < amt then (Err.insufficientFunds, mem)
-      else (0, memWriteU64 (memWriteU64 mem (src.dataPtr + 64) (sBal - amt)) (dst.dataPtr + 64) (dBal + amt))
-    | _ => (1, mem)
-
+/-- Real Agave-modeled initial state using `serializeTxWithCpi` + the repo's real `defaultCpiHandler`. -/
 private def demoState (curSlot : UInt64) : SvmState :=
-  { serializeTxWithCpi demoChain demoMetas demoSigners demoIx kPid splTransferCpiHandler with
+  { serializeTxWithCpi demoChain demoMetas demoSigners demoIx kPid defaultCpiHandler with
     stackSp := STACK_MEM_HI
     slot := curSlot }
 
