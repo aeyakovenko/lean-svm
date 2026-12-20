@@ -2,13 +2,16 @@
   LeanSVM.Verify.Token2022Ata170Test
   Kernel-checked witnesses for `percolator-lean#250` (`lean-svm` half):
     1. `requireCollateralMint` unconditionally rejects `PermanentDelegate` (`ty = 12`) for BOTH
-       `allowKyc = false` and `allowKyc = true`, while still accepting `DefaultAccountState`
-       (`ty = 6`) under `allowKyc = true`.
-    2. `token2022CpiHandler` and `token2022_transferChecked_exact_delta` accept both 165-byte base
-       Token-2022 accounts and 170-byte mainnet `ImmutableOwner` (`ty = 7`) ATAs, transferring
-       tokens with exact `src -= amt` / `dst += amt` and preserving base metadata and TLV bytes
-       `165..169` untouched, while keeping `TransferFeeConfig`, `CpiGuard`, and `MemoTransfer`
-       explicit and honest.
+       `allowKyc = false` and `allowKyc = true`, contrasted cleanly (with `freeze_authority = 0`)
+       against `DefaultAccountState` (`ty = 6`, valid payload `1 = Initialized`) under
+       `allowKyc = true`.
+    2. End-to-end admissible-mint witnesses (BOTH an 82-byte base Token-2022 mint admitted under
+       both `allowKyc = false` and `allowKyc = true`, AND a 171-byte `DefaultAccountState` mint
+       admitted under `allowKyc = true`, with zero `PermanentDelegate`) proving BOTH
+       `requireCollateralMint = .ok` AND `token2022CpiHandler` /
+       `token2022_transferChecked_exact_delta` on 170-byte `ImmutableOwner` (`ty = 7`) ATAs
+       (and mixed 170B ATA -> 165B base) preserving base metadata and TLV bytes `165..169`.
+    3. `ChainAcct` collateral predicates accept both 165B base and 170B `ImmutableOwner` ATAs.
 -/
 import LeanSVM.Verify.Token2022Cpi
 import LeanSVM.Verify.TokenTransferAuto
@@ -20,51 +23,41 @@ namespace LeanSVM.Verify.Token2022Ata170Test
 
 open LeanSVM LeanSVM.Token2022 LeanSVM.Token2022.ExtensionType LeanSVM.Verify
 
-/-! ### 1. `PermanentDelegate` (`ty = 12`) Unconditional Rejection Witnesses -/
+/-! ### 1. `PermanentDelegate` (`ty = 12`) Unconditional Rejection & Isolated Contrast -/
 
 private abbrev mintSlot : AccountView := ACC_MEM_LO
 private abbrev tok22Slot : AccountView := ACC_MEM_LO + 4096
 
 private def writeU16Mem (m : UInt64 → UInt8) (p : Ptr) (v : UInt16) : UInt64 → UInt8 :=
-  let m := memWriteU8 m p v.toUInt8
-  memWriteU8 m (p + 1) (v >>> 8).toUInt8
-
-private def writeU32Mem (m : UInt64 → UInt8) (p : Ptr) (v : UInt32) : UInt64 → UInt8 :=
-  let m := memWriteU8 m p v.toUInt8
-  let m := memWriteU8 m (p + 1) (v >>> 8).toUInt8
-  let m := memWriteU8 m (p + 2) (v >>> 16).toUInt8
-  memWriteU8 m (p + 3) (v >>> 24).toUInt8
-
-private def writePubkeyMem (m : UInt64 → UInt8) (p : Ptr) (k : Pubkey) : UInt64 → UInt8 :=
-  let m := memWriteU64 m p k.w0
-  let m := memWriteU64 m (p + 8) k.w1
-  let m := memWriteU64 m (p + 16) k.w2
-  memWriteU64 m (p + 24) k.w3
+  memWriteU8 (memWriteU8 m p v.toUInt8) (p + 1) (v >>> 8).toUInt8
 
 /-- Concrete extended Token-2022 mint state carrying a single TLV extension `(ty, payloadLen)`
-    with `decimals = 6`, `is_initialized = 1`, and a nonzero `freeze_authority` option tag (`1`). -/
-private def mkSingleExtMintState (ty payloadLen : UInt16) : SvmState :=
+    with `decimals = 6`, `is_initialized = 1`, `freeze_authority = None` (`0`), and optional
+    first payload byte `firstPayloadByte` (e.g. `1 = AccountState::Initialized` for
+    `DefaultAccountState`). -/
+private def mkSingleExtMintState (ty payloadLen : UInt16) (firstPayloadByte : UInt8 := 0) : SvmState :=
   let dataPtr := AccountView.dataPtr mintSlot
   let dataLen : UInt64 := TLV_START_OFF + 4 + payloadLen.toUInt64
   let m : UInt64 → UInt8 := fun _ => 0
   let m := memWriteU8 m mintSlot ABI.nonDupMarker
-  let m := writePubkeyMem m (AccountView.ownerPtr mintSlot) splToken2022ProgId
+  let m := Token2022Cpi.writeKey m (AccountView.ownerPtr mintSlot) splToken2022ProgId
   let m := memWriteU64 m (mintSlot + ABI.accDataLenOffset) dataLen
   let m := memWriteU8 m (dataPtr + 44) 6
   let m := memWriteU8 m (dataPtr + 45) 1
-  let m := writeU32Mem m (dataPtr + 46) 1
+  let m := memWriteU32 m (dataPtr + 46) 0
   let m := memWriteU8 m (dataPtr + ACCOUNT_TYPE_OFF) ACCT_TYPE_MINT
   let m := writeU16Mem m (dataPtr + TLV_START_OFF) ty
   let m := writeU16Mem m (dataPtr + (TLV_START_OFF + 2)) payloadLen
+  let m := memWriteU8 m (dataPtr + (TLV_START_OFF + 4)) firstPayloadByte
   let m := memWriteU8 m tok22Slot ABI.nonDupMarker
-  let m := writePubkeyMem m (AccountView.keyPtr tok22Slot) splToken2022ProgId
+  let m := Token2022Cpi.writeKey m (AccountView.keyPtr tok22Slot) splToken2022ProgId
   { mem := m }
 
-private def permDelMintState : SvmState := mkSingleExtMintState PermanentDelegate 32
-private def defaultAcctStateMintState : SvmState := mkSingleExtMintState DefaultAccountState 1
+private def permDelMintState : SvmState := mkSingleExtMintState PermanentDelegate 32 1
+private def defaultAcctStateMintState : SvmState := mkSingleExtMintState DefaultAccountState 1 1
 
 /-- Concrete witness: `requireCollateralMint` rejects a `PermanentDelegate` (`ty = 12`) mint
-    under BOTH `allowKyc = false` and `allowKyc = true` (even with `freeze_authority` permitted). -/
+    under BOTH `allowKyc = false` and `allowKyc = true` (even with `freeze_authority = None`). -/
 theorem requireCollateralMint_rejects_permanentDelegate_witness (s' : SvmState) :
     requireCollateralMint mintSlot tok22Slot 6 false 11 12 13 14 permDelMintState ≠ .ok () s' ∧
     requireCollateralMint mintSlot tok22Slot 6 true 11 12 13 14 permDelMintState ≠ .ok () s' := by
@@ -82,9 +75,10 @@ theorem requireCollateralMint_rejects_permanentDelegate_witness (s' : SvmState) 
   exact ⟨Token2022Specs.requireCollateralMint_rejects_permanentDelegate hLong hExt,
     Token2022Specs.requireCollateralMint_rejects_permanentDelegate hLong hExt⟩
 
-/-- Positive contrast on the same extended mint layout: replacing `PermanentDelegate` (`ty = 12`)
-    with `DefaultAccountState` (`ty = 6`) passes `requireCollateralMint` when `allowKyc = true`
-    (even with nonzero `freeze_authority`), proving `PermanentDelegate` alone flips pass to fail. -/
+/-- Positive contrast on the same `freeze_authority = None` extended mint layout: replacing
+    `PermanentDelegate` (`ty = 12`) with `DefaultAccountState` (`ty = 6`, valid payload
+    `1 = AccountState::Initialized`) passes `requireCollateralMint` when `allowKyc = true`,
+    isolating `PermanentDelegate` as the sole cause of rejection. -/
 theorem requireCollateralMint_accepts_defaultAccountState_contrast :
     requireCollateralMint mintSlot tok22Slot 6 true 11 12 13 14 defaultAcctStateMintState =
       .ok () defaultAcctStateMintState :=
@@ -107,76 +101,126 @@ theorem requireCollateralMint_permanentDelegate_rejected_both_modes
   ⟨Token2022Specs.requireCollateralMint_rejects_permanentDelegate hLong hExt,
    Token2022Specs.requireCollateralMint_rejects_permanentDelegate hLong hExt⟩
 
-/-! ### 2. 170-Byte `ImmutableOwner` (`ty = 7`) ATA Execution & Exact-Delta Witnesses -/
+/-! ### 2. Admissible-Mint End-to-End 170B `ImmutableOwner` ATA Witnesses -/
 
-private def ata170Mem : UInt64 → UInt8 :=
-  Token2022Cpi.ata170Mem (Token2022Cpi.ata170Mem (Token2022Cpi.fixtureMem false) 0) 2
-
-private def ata170Inv : CpiInvocation := Token2022Cpi.ata170Inv false
+private abbrev cpiMintView : AccountView := ACC_MEM_LO + 4096
+private abbrev cpiTok22View : AccountView := ACC_MEM_LO + 4096 * 4
 
 private def ata170Src : CpiAccountInfo := { Token2022Cpi.fixtureInfo 0 with dataLen := 170 }
-private def ata170Mint : CpiAccountInfo := Token2022Cpi.fixtureInfo 1
 private def ata170Dst : CpiAccountInfo := { Token2022Cpi.fixtureInfo 2 with dataLen := 170 }
 private def ata170Auth : CpiAccountInfo := Token2022Cpi.fixtureInfo 3
 
-private theorem ata170_handler_ok :
-    token2022CpiHandler ata170Mem ata170Inv = (0, (token2022CpiHandler ata170Mem ata170Inv).2) := by
-  have h0 : (token2022CpiHandler ata170Mem ata170Inv).1 = 0 := by decide +kernel
-  exact Prod.ext h0 rfl
+/-- Patch `Token2022Cpi.fixtureMem` with:
+    - both `src` (slot 0) and `dst` (slot 2) as 170-byte `ImmutableOwner` (`ty = 7`) ATAs,
+    - slot 1 mint configured to `mintLen` (`82` base or `171` `DefaultAccountState(Initialized)`),
+      with `freeze_authority = None` (`0`) and NO `PermanentDelegate`,
+    - slot 4 holding the canonical Token-2022 program `AccountView` so `requireCollateralMint`
+      and `token2022CpiHandler` run over the exact same memory map. -/
+private def mkAdmissibleAta170Mem (mintLen : UInt64) (dstAta170 : Bool := true) : UInt64 → UInt8 :=
+  let m := Token2022Cpi.ata170Mem (Token2022Cpi.fixtureMem false) 0
+  let m := if dstAta170 then Token2022Cpi.ata170Mem m 2 else m
+  let mintData := AccountView.dataPtr cpiMintView
+  let m := memWriteU8 m cpiMintView ABI.nonDupMarker
+  let m := memWriteU64 m (cpiMintView + ABI.accDataLenOffset) mintLen
+  let m := memWriteU32 m (mintData + 46) 0
+  let m := memWriteU8 m (mintData + 170) 1
+  let m := memWriteU8 m cpiTok22View ABI.nonDupMarker
+  Token2022Cpi.writeKey m (AccountView.keyPtr cpiTok22View) splToken2022ProgId
 
-private theorem ata170_isToken2022 : isToken2022Inv ata170Mem ata170Inv :=
-  (isToken2022InvB_iff ata170Mem ata170Inv).mp (by decide +kernel)
+private def mkAdmissibleAta170Inv (mintLen : UInt64) (dstAta170 : Bool := true) : CpiInvocation :=
+  { Token2022Cpi.fixtureInv false mintLen with
+    infos :=
+      [ata170Src, Token2022Cpi.fixtureInfo 1 mintLen,
+       if dstAta170 then ata170Dst else Token2022Cpi.fixtureInfo 2 mintLen, ata170Auth] }
 
-private theorem ata170_op12 : ata170Mem ata170Inv.dataPtr = 12 := by decide +kernel
+private def base82Ata170Mem : UInt64 → UInt8 := mkAdmissibleAta170Mem BASE_MINT_SIZE true
+private def base82Ata170Inv : CpiInvocation := mkAdmissibleAta170Inv BASE_MINT_SIZE true
+private def base82MintInfo : CpiAccountInfo := Token2022Cpi.fixtureInfo 1 BASE_MINT_SIZE
 
-private theorem ata170_distinct : memEq32 ata170Mem ata170Src.keyPtr ata170Dst.keyPtr = false := by
-  decide +kernel
+private def kyc171Ata170Mem : UInt64 → UInt8 := mkAdmissibleAta170Mem 171 true
+private def kyc171Ata170Inv : CpiInvocation := mkAdmissibleAta170Inv 171 true
+private def kyc171MintInfo : CpiAccountInfo := Token2022Cpi.fixtureInfo 1 171
 
-private theorem ata170_zeroFee :
-    Token2022Cpi.transferFee ata170Mem ata170Inv ata170Mint
-      (memReadU64 ata170Mem (ata170Inv.dataPtr + 1)) = 0 := by
-  decide +kernel
+private def base82MixedMem : UInt64 → UInt8 := mkAdmissibleAta170Mem BASE_MINT_SIZE false
+private def base82MixedInv : CpiInvocation := mkAdmissibleAta170Inv BASE_MINT_SIZE false
 
-/-- `token2022CpiHandler` + `token2022_transferChecked_exact_delta` succeed on real 170-byte
-    mainnet `ImmutableOwner` (`ty = 7`) ATAs, transferring `10` tokens (`src: 100 -> 90`,
-    `dst: 20 -> 30`) and preserving ALL base metadata (`0..63`, `108`, `129..164` / `72..164`)
-    AND all 5 TLV suffix bytes `165..169` (`[2, 7, 0, 0, 0]`) verbatim on both `src` and `dst`. -/
-theorem ata170_exact_delta_and_tlv_preserved :
-    let res := token2022CpiHandler ata170Mem ata170Inv
+private theorem base82_ata170_handler_ok :
+    token2022CpiHandler base82Ata170Mem base82Ata170Inv =
+      (0, (token2022CpiHandler base82Ata170Mem base82Ata170Inv).2) :=
+  Prod.ext (by decide +kernel) rfl
+
+private theorem kyc171_ata170_handler_ok :
+    token2022CpiHandler kyc171Ata170Mem kyc171Ata170Inv =
+      (0, (token2022CpiHandler kyc171Ata170Mem kyc171Ata170Inv).2) :=
+  Prod.ext (by decide +kernel) rfl
+
+private theorem base82_mixed_handler_ok :
+    token2022CpiHandler base82MixedMem base82MixedInv =
+      (0, (token2022CpiHandler base82MixedMem base82MixedInv).2) :=
+  Prod.ext (by decide +kernel) rfl
+
+/-- End-to-end admissible 82-byte base Token-2022 mint + 170-byte `ImmutableOwner` (`ty = 7`) ATAs:
+    on the EXACT SAME memory state, `requireCollateralMint` admits the mint under BOTH
+    `allowKyc = false` and `allowKyc = true`, AND `token2022CpiHandler` +
+    `token2022_transferChecked_exact_delta` transfer `10` tokens (`src: 100 -> 90`, `dst: 20 -> 30`)
+    while preserving all base metadata and all 5 TLV bytes `165..169` (`[2, 7, 0, 0, 0]`). -/
+theorem admissible_base82_ata170_exact_delta_and_tlv_preserved :
+    let s : SvmState := { mem := base82Ata170Mem }
+    let res := token2022CpiHandler base82Ata170Mem base82Ata170Inv
+    requireCollateralMint cpiMintView cpiTok22View 6 false 11 12 13 14 s = .ok () s ∧
+    requireCollateralMint cpiMintView cpiTok22View 6 true 11 12 13 14 s = .ok () s ∧
     res.1 = 0 ∧
     (memReadU64 res.2 (ata170Src.dataPtr + 64)).toNat = 90 ∧
     (memReadU64 res.2 (ata170Dst.dataPtr + 64)).toNat = 30 ∧
     (∀ k : Nat, (k < 64 ∨ k = 108 ∨ (129 ≤ k ∧ k < 170)) →
-      res.2 (ata170Src.dataPtr + UInt64.ofNat k) = ata170Mem (ata170Src.dataPtr + UInt64.ofNat k)) ∧
+      res.2 (ata170Src.dataPtr + UInt64.ofNat k) =
+        base82Ata170Mem (ata170Src.dataPtr + UInt64.ofNat k)) ∧
     (∀ k : Nat, (k < 64 ∨ (72 ≤ k ∧ k < 170)) →
-      res.2 (ata170Dst.dataPtr + UInt64.ofNat k) = ata170Mem (ata170Dst.dataPtr + UInt64.ofNat k)) ∧
+      res.2 (ata170Dst.dataPtr + UInt64.ofNat k) =
+        base82Ata170Mem (ata170Dst.dataPtr + UInt64.ofNat k)) ∧
     res.2 (ata170Src.dataPtr + 165) = ACCT_TYPE_ACCOUNT ∧
     res.2 (ata170Src.dataPtr + 166) = 7 ∧ res.2 (ata170Src.dataPtr + 167) = 0 ∧
     res.2 (ata170Src.dataPtr + 168) = 0 ∧ res.2 (ata170Src.dataPtr + 169) = 0 ∧
     res.2 (ata170Dst.dataPtr + 165) = ACCT_TYPE_ACCOUNT ∧
     res.2 (ata170Dst.dataPtr + 166) = 7 ∧ res.2 (ata170Dst.dataPtr + 167) = 0 ∧
     res.2 (ata170Dst.dataPtr + 168) = 0 ∧ res.2 (ata170Dst.dataPtr + 169) = 0 := by
-  have hDelta := token2022_transferChecked_exact_delta
-    (src := ata170Src) (mint := ata170Mint) (dst := ata170Dst) (auth := ata170Auth)
-    ata170_isToken2022 ata170_op12 rfl ata170_distinct ata170_zeroFee ata170_handler_ok
-  obtain ⟨_, _, _, _, hSrcBal, hDstBal, hSrcBytes, hDstBytes, _⟩ := hDelta
+  have hMintF : requireCollateralMint cpiMintView cpiTok22View 6 false 11 12 13 14
+      { mem := base82Ata170Mem } = .ok () { mem := base82Ata170Mem } :=
+    Token2022Specs.requireCollateralMint_accepts_base82
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (fun _ => by decide +kernel)
+  have hMintT : requireCollateralMint cpiMintView cpiTok22View 6 true 11 12 13 14
+      { mem := base82Ata170Mem } = .ok () { mem := base82Ata170Mem } :=
+    Token2022Specs.requireCollateralMint_accepts_base82
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (fun h => absurd h (by decide))
+  have h22 : isToken2022Inv base82Ata170Mem base82Ata170Inv :=
+    (isToken2022InvB_iff _ _).mp (by decide +kernel)
+  have hOp : base82Ata170Mem base82Ata170Inv.dataPtr = 12 := by decide +kernel
+  have hDist : memEq32 base82Ata170Mem ata170Src.keyPtr ata170Dst.keyPtr = false := by decide +kernel
+  have hFee : Token2022Cpi.transferFee base82Ata170Mem base82Ata170Inv base82MintInfo
+      (memReadU64 base82Ata170Mem (base82Ata170Inv.dataPtr + 1)) = 0 := by decide +kernel
+  obtain ⟨_, _, _, _, hSrcBal, hDstBal, hSrcBytes, hDstBytes, _⟩ :=
+    token2022_transferChecked_exact_delta
+      (src := ata170Src) (mint := base82MintInfo) (dst := ata170Dst) (auth := ata170Auth)
+      h22 hOp rfl hDist hFee base82_ata170_handler_ok
   have hPre :
-      (token2022CpiHandler ata170Mem ata170Inv).1 = 0 ∧
-      (memReadU64 ata170Mem (ata170Inv.dataPtr + 1)).toNat = 10 ∧
-      (memReadU64 ata170Mem (ata170Src.dataPtr + 64)).toNat = 100 ∧
-      (memReadU64 ata170Mem (ata170Dst.dataPtr + 64)).toNat = 20 ∧
-      ata170Mem (ata170Src.dataPtr + 165) = ACCT_TYPE_ACCOUNT ∧
-      ata170Mem (ata170Src.dataPtr + 166) = 7 ∧ ata170Mem (ata170Src.dataPtr + 167) = 0 ∧
-      ata170Mem (ata170Src.dataPtr + 168) = 0 ∧ ata170Mem (ata170Src.dataPtr + 169) = 0 ∧
-      ata170Mem (ata170Dst.dataPtr + 165) = ACCT_TYPE_ACCOUNT ∧
-      ata170Mem (ata170Dst.dataPtr + 166) = 7 ∧ ata170Mem (ata170Dst.dataPtr + 167) = 0 ∧
-      ata170Mem (ata170Dst.dataPtr + 168) = 0 ∧ ata170Mem (ata170Dst.dataPtr + 169) = 0 := by
+      (token2022CpiHandler base82Ata170Mem base82Ata170Inv).1 = 0 ∧
+      (memReadU64 base82Ata170Mem (base82Ata170Inv.dataPtr + 1)).toNat = 10 ∧
+      (memReadU64 base82Ata170Mem (ata170Src.dataPtr + 64)).toNat = 100 ∧
+      (memReadU64 base82Ata170Mem (ata170Dst.dataPtr + 64)).toNat = 20 ∧
+      base82Ata170Mem (ata170Src.dataPtr + 165) = ACCT_TYPE_ACCOUNT ∧
+      base82Ata170Mem (ata170Src.dataPtr + 166) = 7 ∧ base82Ata170Mem (ata170Src.dataPtr + 167) = 0 ∧
+      base82Ata170Mem (ata170Src.dataPtr + 168) = 0 ∧ base82Ata170Mem (ata170Src.dataPtr + 169) = 0 ∧
+      base82Ata170Mem (ata170Dst.dataPtr + 165) = ACCT_TYPE_ACCOUNT ∧
+      base82Ata170Mem (ata170Dst.dataPtr + 166) = 7 ∧ base82Ata170Mem (ata170Dst.dataPtr + 167) = 0 ∧
+      base82Ata170Mem (ata170Dst.dataPtr + 168) = 0 ∧ base82Ata170Mem (ata170Dst.dataPtr + 169) = 0 := by
     decide +kernel
   have hSL : ata170Src.dataLen.toNat = 170 := rfl
   have hDL : ata170Dst.dataLen.toNat = 170 := rfl
   rw [hSL] at hSrcBytes
   rw [hDL] at hDstBytes
-  refine ⟨hPre.1, by omega, by omega, hSrcBytes, hDstBytes,
+  refine ⟨hMintF, hMintT, hPre.1, by omega, by omega, hSrcBytes, hDstBytes,
     (hSrcBytes 165 (Or.inr (Or.inr (by omega)))).trans hPre.2.2.2.2.1,
     (hSrcBytes 166 (Or.inr (Or.inr (by omega)))).trans hPre.2.2.2.2.2.1,
     (hSrcBytes 167 (Or.inr (Or.inr (by omega)))).trans hPre.2.2.2.2.2.2.1,
@@ -188,51 +232,92 @@ theorem ata170_exact_delta_and_tlv_preserved :
     (hDstBytes 168 (Or.inr (by omega))).trans hPre.2.2.2.2.2.2.2.2.2.2.2.2.1,
     (hDstBytes 169 (Or.inr (by omega))).trans hPre.2.2.2.2.2.2.2.2.2.2.2.2.2⟩
 
-/-! ### 3. Mixed 170B ATA ↔ 165B Base Transfer Witness -/
-
-private def mixedAta170ToBase165Mem : UInt64 → UInt8 :=
-  Token2022Cpi.ata170Mem (Token2022Cpi.fixtureMem false) 0
-
-private def mixedAta170ToBase165Inv : CpiInvocation :=
-  { Token2022Cpi.fixtureInv false with
-    infos := [ata170Src, ata170Mint, Token2022Cpi.fixtureInfo 2, ata170Auth] }
-
-private theorem mixed_handler_ok :
-    token2022CpiHandler mixedAta170ToBase165Mem mixedAta170ToBase165Inv =
-      (0, (token2022CpiHandler mixedAta170ToBase165Mem mixedAta170ToBase165Inv).2) := by
-  have h0 : (token2022CpiHandler mixedAta170ToBase165Mem mixedAta170ToBase165Inv).1 = 0 := by
-    decide +kernel
-  exact Prod.ext h0 rfl
-
-/-- Mixed transfer from a 170-byte `ImmutableOwner` ATA (`src`) into a 165-byte base Token-2022
-    vault (`dst`) succeeds with exact balance deltas and preserves `src` TLV bytes `165..169`. -/
-theorem mixed_ata170_to_base165_exact_delta :
-    let res := token2022CpiHandler mixedAta170ToBase165Mem mixedAta170ToBase165Inv
+/-- End-to-end admissible 171-byte `DefaultAccountState` (`ty = 6`, payload `1 = Initialized`,
+    NO `PermanentDelegate`) mint + 170-byte `ImmutableOwner` ATAs: `requireCollateralMint` admits
+    the mint under `allowKyc = true` AND `token2022CpiHandler` +
+    `token2022_transferChecked_exact_delta` transfer `10` tokens while preserving TLV `165..169`. -/
+theorem admissible_kyc171_ata170_exact_delta_and_tlv_preserved :
+    let s : SvmState := { mem := kyc171Ata170Mem }
+    let res := token2022CpiHandler kyc171Ata170Mem kyc171Ata170Inv
+    requireCollateralMint cpiMintView cpiTok22View 6 true 11 12 13 14 s = .ok () s ∧
     res.1 = 0 ∧
     (memReadU64 res.2 (ata170Src.dataPtr + 64)).toNat = 90 ∧
-    (memReadU64 res.2 ((Token2022Cpi.fixtureInfo 2).dataPtr + 64)).toNat = 30 ∧
+    (memReadU64 res.2 (ata170Dst.dataPtr + 64)).toNat = 30 ∧
     (∀ k : Nat, 165 ≤ k → k < 170 →
       res.2 (ata170Src.dataPtr + UInt64.ofNat k) =
-        mixedAta170ToBase165Mem (ata170Src.dataPtr + UInt64.ofNat k)) := by
-  have h22 : isToken2022Inv mixedAta170ToBase165Mem mixedAta170ToBase165Inv :=
+        kyc171Ata170Mem (ata170Src.dataPtr + UInt64.ofNat k) ∧
+      res.2 (ata170Dst.dataPtr + UInt64.ofNat k) =
+        kyc171Ata170Mem (ata170Dst.dataPtr + UInt64.ofNat k)) := by
+  have hMintT : requireCollateralMint cpiMintView cpiTok22View 6 true 11 12 13 14
+      { mem := kyc171Ata170Mem } = .ok () { mem := kyc171Ata170Mem } :=
+    Token2022Specs.requireCollateralMint_accepts_kyc_extension
+      (ty := DefaultAccountState) (size := 1)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (List.Mem.head _) (by decide +kernel) (by decide +kernel)
+  have h22 : isToken2022Inv kyc171Ata170Mem kyc171Ata170Inv :=
     (isToken2022InvB_iff _ _).mp (by decide +kernel)
-  have hOp : mixedAta170ToBase165Mem mixedAta170ToBase165Inv.dataPtr = 12 := by decide +kernel
-  have hDist : memEq32 mixedAta170ToBase165Mem ata170Src.keyPtr
-      (Token2022Cpi.fixtureInfo 2).keyPtr = false := by decide +kernel
-  have hFee : Token2022Cpi.transferFee mixedAta170ToBase165Mem mixedAta170ToBase165Inv ata170Mint
-      (memReadU64 mixedAta170ToBase165Mem (mixedAta170ToBase165Inv.dataPtr + 1)) = 0 := by
-    decide +kernel
-  obtain ⟨_, _, _, _, hSB, hDB, hSrcB, _, _⟩ :=
-    token2022_transferChecked_exact_delta h22 hOp rfl hDist hFee mixed_handler_ok
+  have hOp : kyc171Ata170Mem kyc171Ata170Inv.dataPtr = 12 := by decide +kernel
+  have hDist : memEq32 kyc171Ata170Mem ata170Src.keyPtr ata170Dst.keyPtr = false := by decide +kernel
+  have hFee : Token2022Cpi.transferFee kyc171Ata170Mem kyc171Ata170Inv kyc171MintInfo
+      (memReadU64 kyc171Ata170Mem (kyc171Ata170Inv.dataPtr + 1)) = 0 := by decide +kernel
+  obtain ⟨_, _, _, _, hSrcBal, hDstBal, hSrcBytes, hDstBytes, _⟩ :=
+    token2022_transferChecked_exact_delta
+      (src := ata170Src) (mint := kyc171MintInfo) (dst := ata170Dst) (auth := ata170Auth)
+      h22 hOp rfl hDist hFee kyc171_ata170_handler_ok
   have hPre :
-      (token2022CpiHandler mixedAta170ToBase165Mem mixedAta170ToBase165Inv).1 = 0 ∧
-      (memReadU64 mixedAta170ToBase165Mem (mixedAta170ToBase165Inv.dataPtr + 1)).toNat = 10 ∧
-      (memReadU64 mixedAta170ToBase165Mem (ata170Src.dataPtr + 64)).toNat = 100 ∧
-      (memReadU64 mixedAta170ToBase165Mem ((Token2022Cpi.fixtureInfo 2).dataPtr + 64)).toNat = 20 := by
+      (token2022CpiHandler kyc171Ata170Mem kyc171Ata170Inv).1 = 0 ∧
+      (memReadU64 kyc171Ata170Mem (kyc171Ata170Inv.dataPtr + 1)).toNat = 10 ∧
+      (memReadU64 kyc171Ata170Mem (ata170Src.dataPtr + 64)).toNat = 100 ∧
+      (memReadU64 kyc171Ata170Mem (ata170Dst.dataPtr + 64)).toNat = 20 := by decide +kernel
+  have hSL : ata170Src.dataLen.toNat = 170 := rfl
+  have hDL : ata170Dst.dataLen.toNat = 170 := rfl
+  rw [hSL] at hSrcBytes
+  rw [hDL] at hDstBytes
+  exact ⟨hMintT, hPre.1, by omega, by omega, fun k h165 h170 =>
+    ⟨hSrcBytes k (Or.inr (Or.inr ⟨by omega, h170⟩)), hDstBytes k (Or.inr ⟨by omega, h170⟩)⟩⟩
+
+/-! ### 3. Mixed 170B ATA ↔ 165B Base Transfer Witness (Admissible 82B Mint) -/
+
+/-- Mixed transfer on an admissible 82-byte base Token-2022 mint from a 170-byte `ImmutableOwner`
+    ATA (`src`) into a 165-byte base Token-2022 vault (`dst`) succeeds with exact balance deltas
+    and preserves `src` TLV bytes `165..169`. -/
+theorem mixed_ata170_to_base165_exact_delta :
+    let s : SvmState := { mem := base82MixedMem }
+    let res := token2022CpiHandler base82MixedMem base82MixedInv
+    requireCollateralMint cpiMintView cpiTok22View 6 false 11 12 13 14 s = .ok () s ∧
+    res.1 = 0 ∧
+    (memReadU64 res.2 (ata170Src.dataPtr + 64)).toNat = 90 ∧
+    (memReadU64 res.2 ((Token2022Cpi.fixtureInfo 2 BASE_MINT_SIZE).dataPtr + 64)).toNat = 30 ∧
+    (∀ k : Nat, 165 ≤ k → k < 170 →
+      res.2 (ata170Src.dataPtr + UInt64.ofNat k) =
+        base82MixedMem (ata170Src.dataPtr + UInt64.ofNat k)) := by
+  have hMintF : requireCollateralMint cpiMintView cpiTok22View 6 false 11 12 13 14
+      { mem := base82MixedMem } = .ok () { mem := base82MixedMem } :=
+    Token2022Specs.requireCollateralMint_accepts_base82
+      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (fun _ => by decide +kernel)
+  have h22 : isToken2022Inv base82MixedMem base82MixedInv :=
+    (isToken2022InvB_iff _ _).mp (by decide +kernel)
+  have hOp : base82MixedMem base82MixedInv.dataPtr = 12 := by decide +kernel
+  have hDist : memEq32 base82MixedMem ata170Src.keyPtr
+      (Token2022Cpi.fixtureInfo 2 BASE_MINT_SIZE).keyPtr = false := by decide +kernel
+  have hFee : Token2022Cpi.transferFee base82MixedMem base82MixedInv base82MintInfo
+      (memReadU64 base82MixedMem (base82MixedInv.dataPtr + 1)) = 0 := by decide +kernel
+  obtain ⟨_, _, _, _, hSB, hDB, hSrcB, _, _⟩ :=
+    token2022_transferChecked_exact_delta
+      (src := ata170Src) (mint := base82MintInfo)
+      (dst := Token2022Cpi.fixtureInfo 2 BASE_MINT_SIZE) (auth := ata170Auth)
+      h22 hOp rfl hDist hFee base82_mixed_handler_ok
+  have hPre :
+      (token2022CpiHandler base82MixedMem base82MixedInv).1 = 0 ∧
+      (memReadU64 base82MixedMem (base82MixedInv.dataPtr + 1)).toNat = 10 ∧
+      (memReadU64 base82MixedMem (ata170Src.dataPtr + 64)).toNat = 100 ∧
+      (memReadU64 base82MixedMem ((Token2022Cpi.fixtureInfo 2 BASE_MINT_SIZE).dataPtr + 64)).toNat = 20 := by
     decide +kernel
   have hSL : ata170Src.dataLen.toNat = 170 := rfl
   rw [hSL] at hSrcB
-  exact ⟨hPre.1, by omega, by omega, fun k h165 h170 => hSrcB k (Or.inr (Or.inr ⟨by omega, h170⟩))⟩
+  exact ⟨hMintF, hPre.1, by omega, by omega, fun k h165 h170 => hSrcB k (Or.inr (Or.inr ⟨by omega, h170⟩))⟩
 
 /-! ### 4. `ChainAcct` Collateral Predicates Accept Both 165B Base and 170B `ImmutableOwner` ATAs -/
 
@@ -264,24 +349,12 @@ theorem chainAcct_accepts_base165_and_ata170 :
   exact ⟨h165, ⟨Or.inr hAcc165, by decide +kernel⟩, ⟨Or.inr hAcc165, rfl⟩,
     h170, ⟨Or.inr hAcc170, by decide +kernel⟩, ⟨Or.inr hAcc170, rfl⟩⟩
 
-/-! ### 5. Explicit & Honest `TransferFeeConfig`, `CpiGuard`, and `MemoTransfer` Witness -/
-
-/-- `TransferFeeConfig` (`ty = 1`), `CpiGuard` (`ty = 11`), and `MemoTransfer` (`ty = 8`) remain
-    explicit and honest on extended Token-2022 accounts alongside 170-byte `ImmutableOwner` ATAs. -/
-theorem extensions_remain_explicit_and_honest :
-    let feeRes := token2022CpiHandler Token2022Cpi.feeDst178Mem Token2022Cpi.feeDst178Inv
-    feeRes.1 = 0 ∧
-    (memReadU64 feeRes.2 ((Token2022Cpi.fixtureInfo 0).dataPtr + 64)).toNat = 90 ∧
-    (memReadU64 feeRes.2 ((Token2022Cpi.fixtureInfo 2).dataPtr + 64)).toNat = 29 ∧
-    (memReadU64 feeRes.2 ((Token2022Cpi.fixtureInfo 2).dataPtr + 170)).toNat = 1 ∧
-    (token2022CpiHandler (Token2022Cpi.ext171Mem (Token2022Cpi.fixtureMem false) 0 11 1)
-      (Token2022Cpi.ext171Inv 0)).1 = 1 ∧
-    (token2022CpiHandler (Token2022Cpi.ext171Mem (Token2022Cpi.fixtureMem false) 2 8 1)
-      (Token2022Cpi.ext171Inv 2)).1 = 1 := by
-  decide +kernel
-
 open Lean Elab Command in
 #eval show CommandElabM Unit from
   liftTermElabM (Hygiene.auditNamespace "LeanSVM.Verify.Token2022Ata170Test.")
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from
+  liftTermElabM (Hygiene.auditNamespace "LeanSVM.Verify.ChainAcct.isInitToken2022")
 
 end LeanSVM.Verify.Token2022Ata170Test

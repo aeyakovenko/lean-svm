@@ -14,6 +14,7 @@
      witness structures to prove zero false positives and guaranteed detection.
 -/
 import LeanSVM.Verify
+import LeanSVM.Verify.Token2022Ata170Test
 import LeanSVM.Verify.VerifiedHandlerTest
 import LeanSVM.Verify.VerifiedCpiHandlerTest
 import LeanSVM.Verify.Hygiene
