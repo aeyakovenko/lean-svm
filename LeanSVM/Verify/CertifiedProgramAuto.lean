@@ -10,6 +10,7 @@
   Clean default-budget kernel proofs with zero warnings.
 -/
 import LeanSVM.Compiler.CertifiedAdmissibility
+import LeanSVM.Compiler.ExecutionContract
 import LeanSVM.Verify.CommitLift
 import LeanSVM.Verify.Hygiene
 
@@ -86,16 +87,13 @@ structure CursorScratchRuntimeObligations {env entry opts sz hex}
 
 /-! ### 3. Account-Memory Agreement & Machine Outcomes -/
 
-/-- Account-memory equality at all addresses at or above `ACC_MEM_LO`. -/
-def AccMemEq (s₁ s₂ : SvmState) : Prop :=
-  ∀ addr, ACC_MEM_LO.toNat ≤ addr.toNat → s₁.mem addr = s₂.mem addr
-theorem AccMemEq.refl (s : SvmState) : AccMemEq s s := fun _ _ => rfl
-theorem AccMemEq.symm {s₁ s₂ : SvmState} (h : AccMemEq s₁ s₂) : AccMemEq s₂ s₁ :=
-  fun addr hLo => (h addr hLo).symm
-theorem AccMemEq.trans {s₁ s₂ s₃ : SvmState} (h₁ : AccMemEq s₁ s₂) (h₂ : AccMemEq s₂ s₃) :
-    AccMemEq s₁ s₃ := fun addr hLo => (h₁ addr hLo).trans (h₂ addr hLo)
-/-- Lift a halting sBPF machine output into an `SvmState` snapshot for account-memory readback. -/
-def machineSvmState (z : Output) : SvmState := SvmState.ofMemMeta z.finalMem z.finalHost
+export LeanSVM.Compiler.ExecutionContract (AccMemEq machineSvmState CommitSlotsInAccMem)
+
+namespace AccMemEq
+export LeanSVM.Compiler.ExecutionContract.AccMemEq
+  (refl symm trans readU8 readU16 readU32 readU64 readPubkey readByteArray
+   readChainAcctFromSlot commitTx_eq)
+end AccMemEq
 
 /-- Shared machine-level outcome for a strict-certified ELF bound to its size and SHA-256. -/
 def CertifiedOutcomeCore {env entry opts sz hex}
@@ -162,126 +160,7 @@ theorem certified_elf_refines_dispatch_err {env entry opts sz hex}
   · simp [hz, Err.customBase]
   · simp [hz]
 
-/-! ### 4. Account-Memory Readback & `commitTx` Congruence -/
-
-private theorem add_ge_accMemLo {p : Ptr} {k : Nat}
-    (hLo : ACC_MEM_LO.toNat ≤ p.toNat) (hNW : p.toNat + k < 2 ^ 64) :
-    ACC_MEM_LO.toNat ≤ (p + UInt64.ofNat k).toNat := by
-  rw [u64_add_ofNat_toNat_noWrap hNW]
-  omega
-
-theorem AccMemEq.readU8 {s₁ s₂ : SvmState} (h : AccMemEq s₁ s₂) {p : Ptr}
-    (hLo : ACC_MEM_LO.toNat ≤ p.toNat) : s₁.readU8 p = s₂.readU8 p := h p hLo
-theorem AccMemEq.readU16 {s₁ s₂ : SvmState} (h : AccMemEq s₁ s₂) {p : Ptr}
-    (hLo : ACC_MEM_LO.toNat ≤ p.toNat) (hNW : p.toNat + 2 ≤ 2 ^ 64) :
-    s₁.readU16 p = s₂.readU16 p := by
-  unfold SvmState.readU16
-  rw [h p hLo, h (p + 1) (add_ge_accMemLo (k := 1) hLo (by omega))]
-theorem AccMemEq.readU32 {s₁ s₂ : SvmState} (h : AccMemEq s₁ s₂) {p : Ptr}
-    (hLo : ACC_MEM_LO.toNat ≤ p.toNat) (hNW : p.toNat + 4 ≤ 2 ^ 64) :
-    s₁.readU32 p = s₂.readU32 p := by
-  unfold SvmState.readU32
-  rw [h p hLo, h (p + 1) (add_ge_accMemLo (k := 1) hLo (by omega)),
-      h (p + 2) (add_ge_accMemLo (k := 2) hLo (by omega)),
-      h (p + 3) (add_ge_accMemLo (k := 3) hLo (by omega))]
-theorem AccMemEq.readU64 {s₁ s₂ : SvmState} (h : AccMemEq s₁ s₂) {p : Ptr}
-    (hLo : ACC_MEM_LO.toNat ≤ p.toNat) (hNW : p.toNat + 8 ≤ 2 ^ 64) :
-    s₁.readU64 p = s₂.readU64 p := by
-  unfold SvmState.readU64
-  have h4 : (p + 4).toNat = p.toNat + 4 := u64_add_ofNat_toNat_noWrap (k := 4) (by omega)
-  rw [h.readU32 hLo (by omega), h.readU32 (by omega) (by omega)]
-theorem AccMemEq.readPubkey {s₁ s₂ : SvmState} (h : AccMemEq s₁ s₂) {p : Ptr}
-    (hLo : ACC_MEM_LO.toNat ≤ p.toNat) (hNW : p.toNat + 32 ≤ 2 ^ 64) :
-    LeanSVM.Verify.readPubkey s₁ p = LeanSVM.Verify.readPubkey s₂ p := by
-  unfold LeanSVM.Verify.readPubkey
-  have h8 : (p + 8).toNat = p.toNat + 8 := u64_add_ofNat_toNat_noWrap (k := 8) (by omega)
-  have h16 : (p + 16).toNat = p.toNat + 16 := u64_add_ofNat_toNat_noWrap (k := 16) (by omega)
-  have h24 : (p + 24).toNat = p.toNat + 24 := u64_add_ofNat_toNat_noWrap (k := 24) (by omega)
-  rw [h.readU64 hLo (by omega), h.readU64 (by omega) (by omega),
-      h.readU64 (by omega) (by omega), h.readU64 (by omega) (by omega)]
-theorem AccMemEq.readByteArray {s₁ s₂ : SvmState} (h : AccMemEq s₁ s₂) {p : Ptr} {len : Nat}
-    (hLo : ACC_MEM_LO.toNat ≤ p.toNat) (hNW : p.toNat + len ≤ 2 ^ 64) :
-    LeanSVM.Verify.readByteArray s₁ p len = LeanSVM.Verify.readByteArray s₂ p len := by
-  unfold LeanSVM.Verify.readByteArray
-  congr 1
-  refine Array.ext (by simp) fun i hi₁ _ => ?_
-  simpa only [Array.getElem_ofFn] using h (p + UInt64.ofNat i) (add_ge_accMemLo hLo (by
-    have : i < len := by simpa using hi₁
-    omega))
-
-theorem AccMemEq.readChainAcctFromSlot {s₁ s₂ : SvmState} (h : AccMemEq s₁ s₂)
-    (key : Pubkey) {p : Ptr} (exec : Bool) (hLo : ACC_MEM_LO.toNat ≤ p.toNat)
-    (hNW : p.toNat + 88 + (s₂.readU64 (p + ABI.accDataLenOffset)).toNat < 2 ^ 64) :
-    LeanSVM.Verify.readChainAcctFromSlot s₁ key p exec =
-      LeanSVM.Verify.readChainAcctFromSlot s₂ key p exec := by
-  unfold LeanSVM.Verify.readChainAcctFromSlot AccountView.ownerPtr AccountView.dataPtr
-  dsimp only
-  have hOwn : (p + ABI.accOwnerOffset).toNat = p.toNat + 40 :=
-    u64_add_ofNat_toNat_noWrap (k := 40) (by omega)
-  have hLam : (p + ABI.accLamportsOffset).toNat = p.toNat + 72 :=
-    u64_add_ofNat_toNat_noWrap (k := 72) (by omega)
-  have hLen : (p + ABI.accDataLenOffset).toNat = p.toNat + 80 :=
-    u64_add_ofNat_toNat_noWrap (k := 80) (by omega)
-  have hDat : (p + ABI.accDataOffset).toNat = p.toNat + 88 :=
-    u64_add_ofNat_toNat_noWrap (k := 88) (by omega)
-  have hLenEq := h.readU64 (p := p + ABI.accDataLenOffset) (by omega) (by omega)
-  rw [h.readPubkey (by omega) (by omega), h.readU64 (by omega) (by omega), hLenEq,
-      h.readByteArray (by omega) (by omega)]
-
-/-- Writable non-duplicate account slots fit without 64-bit wrap in account memory. -/
-def CommitSlotsInAccMem (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
-    (s : SvmState) : Prop :=
-  let specs := txAccSpecs c metas signers
-  ∀ idx m spec, metas[idx]? = some m → specs[idx]? = some spec →
-    metaIsWritable metas m.key = true → spec.isDup = false →
-    let p := accPtr ACC_MEM_LO specs idx
-    ACC_MEM_LO.toNat ≤ p.toNat ∧ p.toNat + 88 + (s.readU64 (p + ABI.accDataLenOffset)).toNat < 2 ^ 64
-
-private theorem commitAcctsGo_eq_of_accMemEq {allMetas : List TxAccMeta}
-    {allSpecs : List SerializedAccSpec} {s₁ s₂ : SvmState} (h : AccMemEq s₁ s₂) :
-    ∀ (idx : Nat) (ms : List TxAccMeta) (ss : List SerializedAccSpec)
-      (acc : Pubkey → Option ChainAcct),
-      (∀ k m spec, ms[k]? = some m → ss[k]? = some spec →
-        metaIsWritable allMetas m.key = true → spec.isDup = false →
-        let p := accPtr ACC_MEM_LO allSpecs (idx + k)
-        ACC_MEM_LO.toNat ≤ p.toNat ∧
-          p.toNat + 88 + (s₂.readU64 (p + ABI.accDataLenOffset)).toNat < 2 ^ 64) →
-      commitAcctsGo allMetas allSpecs s₁ idx ms ss acc =
-        commitAcctsGo allMetas allSpecs s₂ idx ms ss acc := by
-  intro idx ms
-  induction ms generalizing idx with
-  | nil => exact fun _ _ _ => rfl
-  | cons m ms' ih =>
-    intro ss acc hFit
-    cases ss with
-    | nil => rfl
-    | cons spec ss' =>
-      unfold commitAcctsGo
-      by_cases hCond : (metaIsWritable allMetas m.key && !spec.isDup) = true
-      · simp only [hCond, ↓reduceIte]
-        have hParts := Bool.and_eq_true_iff.mp hCond
-        have hSlot := hFit 0 m spec rfl rfl hParts.1
-          (Bool.eq_false_iff.mpr (by simpa using hParts.2))
-        simp only [Nat.add_zero] at hSlot
-        rw [h.readChainAcctFromSlot m.key (spec.isExecutable != 0) hSlot.1 hSlot.2]
-        exact ih (idx + 1) ss' _ fun k m' sp' hm hsp hw hd => by
-          simpa [Nat.add_assoc, Nat.add_comm 1 k] using hFit (k + 1) m' sp' hm hsp hw hd
-      · simp only [hCond, Bool.false_eq_true, ↓reduceIte]
-        exact ih (idx + 1) ss' _ fun k m' sp' hm hsp hw hd => by
-          simpa [Nat.add_assoc, Nat.add_comm 1 k] using hFit (k + 1) m' sp' hm hsp hw hd
-
-/-- Any two `SvmState`s agreeing on account memory (`≥ ACC_MEM_LO`) commit the exact same `Chain`. -/
-theorem AccMemEq.commitTx_eq {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
-    {s₁ s₂ : SvmState} (h : AccMemEq s₁ s₂) (hFit : CommitSlotsInAccMem c metas signers s₂) :
-    commitTx c metas signers s₁ = commitTx c metas signers s₂ := by
-  unfold commitTx
-  dsimp only
-  have hAccts := commitAcctsGo_eq_of_accMemEq h 0 metas (txAccSpecs c metas signers) c.accts
-    (fun k m sp hm hsp hw hd => by simpa [Nat.zero_add] using hFit k m sp hm hsp hw hd)
-  cases c
-  simp only [hAccts]
-
-/-! ### 5. Admissible-Stack Transaction Serialization & Chain Lift -/
+/-! ### 4. Admissible-Stack Transaction Serialization & Chain Lift -/
 
 /-- Serialize transaction with CPI handler `cpi` and explicit initial stack pointer `initSp`. -/
 def serializeTxWithCpiSp (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)

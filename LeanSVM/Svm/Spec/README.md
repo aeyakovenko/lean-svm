@@ -1,0 +1,102 @@
+# `LeanSVM.Svm.Spec` — One-Time Audited Specification Surface
+
+This directory documents the **one-time human-audited specification layer** of `lean-svm` (`lean-svm#124`).
+For the full 5-section human audit guide (TCB boundary, what is *not* audited, exact verification commands,
+reproducible ELF checks, and current gap list), see top-level [`AUDIT.md`](../../../AUDIT.md).
+
+## Role in a Program Audit
+
+Every Solana program verified with `lean-svm` splits its own repository into `Impl/`, `Audit/`, and `Proofs/`
+(enforced by [`LeanSVM/Svm/Checker.lean`](../Checker.lean)). An auditor reads `Impl/` and `Audit/` per program,
+and reads **`lean-svm`'s specification surface once** across all programs.
+
+All compiler passes, translation validators, `FullCursorReplayCertificate`, `CheckedArtifact`, and proof bodies
+are kernel-checked by Lean 4 and are **not** part of the audited specification.
+
+## 1. Audited `LeanSVM/Svm/` Entry Files
+
+| File | Total / Code LOC | Role | Audited? |
+|---|---:|---|---|
+| [`LeanSVM/Svm/Spec.lean`](../Spec.lean) | 373 / 287 | Zero-import clean-room SVM account-database DSL: little-endian byte ops (`bt`, `rd`, `wr`, `sub64`, `u64At`, `keyAt`), `Acct`/`Db`/`Ix`, declarative handler IR (`V`/`C`/`E`/`H`/`run`), foreign-program ownership rule (`OwnRule`/`Prog`/`World`), world traces (`Step`/`Reach`), and `Witnessed` non-vacuity combinators | Yes (once) |
+| [`LeanSVM/Svm/Chain.lean`](../Chain.lean) | 450 / 383 | Compiler-validator-free compilation-chain statement: `ChainRefines`, `ChainExecSpec`, `RawOutcome`, `serializeTxWithRodata`, `overlayRodata` (zero `CheckedArtifact`, zero `CertifyBase`, zero `CertifiedProgramAuto`) | Statement only (once) |
+| [`LeanSVM/Svm/Decl.lean`](../Decl.lean) | 84 / 40 | Thin re-export boundary for declarative `Query`, `VerifiedHandler`, `VerifiedHandler2`, `VerifiedCpiHandler2`, `VerifiedCloseHandler`, `Witnessed`, and `WitnessKit` | Statements only (once) |
+| [`LeanSVM/Svm/WitnessKit.lean`](../WitnessKit.lean) | 285 / 205 | Fast concrete byte-buffer and `Chain` constructors (`mkZeroBytes`, `patchFieldList`, `mkChain`) used in non-vacuity witnesses | Definitions only (once) |
+| [`LeanSVM/Svm/Checker.lean`](../Checker.lean) | 1,313 / 1,158 | CI audit-surface checker (`#audit_check`, `#audit_report`) enforcing import rules, reach walk, axiom check, 1-to-1 non-trivial witness bijection, and code-line surface reporting | Yes (once, or cross-check manually via `#print axioms`) |
+
+## 2. Full Bytes-Chain Specification Vocabulary (Read Once for `ChainRefines`)
+
+When a program states the top-level bytes-chain theorem (`LeanSVM.Svm.ChainRefines`), its statement reaches
+four semantic subsystems (see `percolator-cli` `proof-ledger/lean-svm-surface/SURFACE.md` §5 for the
+declaration-level keep list; proof bodies inside these files are kernel-checked and excluded from audit LOC):
+
+### 2.1 sBPF v3 ISA & Raw Bytecode Machine
+
+| File | Total / Code LOC | Audited Definitions (statements/semantics only) |
+|---|---:|---|
+| [`LeanSVM/SBPF/ISA.lean`](../../SBPF/ISA.lean) | 612 / 488 | `Reg`, `Insn`, `AluOp`, `JmpCond`, `MemSize`, opcode tables |
+| [`LeanSVM/SBPF/RawDecoder.lean`](../../SBPF/RawDecoder.lean) | 459 / 423 | Raw 64-bit word decode half (`decodeWordAt`, `decodeOneWord`, `decodeInsnAt`, `syscallOfHash`) |
+| [`LeanSVM/SBPF/AssembleSound.lean`](../../SBPF/AssembleSound.lean) | 455 / 431 | Raw bytecode step & halting predicate (`rawStepAt`, `rawMachineRun`, `RawMachineHalts`) |
+| [`LeanSVM/Compiler/ProgramMachine.lean`](../../Compiler/ProgramMachine.lean) | 437 / 335 | `MachineState`, `CallFrame`, `Status`, `initState`, `MachineInputRel`, `MachineOutputRel` |
+| [`LeanSVM/Compiler/ProgramRefinement.lean`](../../Compiler/ProgramRefinement.lean) | 3,444 / 3,170 | `RodataMirror` (line 2093) and `IRSyscallSem` (line 1214); remaining lines are compiler refinement definitions/proofs not in the statement vocabulary |
+| [`LeanSVM/Compiler/Proofs.lean`](../../Compiler/Proofs.lean) | 6,876 / 6,189 | ISA execution block only (~149 def LOC: `MachState`, `MachTrap`, `loadBytes`/`storeBytes`, `signExt32`/`zeroExt32`, `evalAlu*Checked`, `evalJmpCond`, `execInsnChecked`); remaining ~6K lines are kernel-checked proof bodies |
+
+### 2.2 ELF64 sBPF v3 Readback
+
+| File | Total / Code LOC | Audited Definitions |
+|---|---:|---|
+| [`LeanSVM/SBPF/ElfReadback.lean`](../../SBPF/ElfReadback.lean) | 85 / 63 | `checkRodataTable`, `elfReadLE`, `verifyCertifiedElfBytes` (verifies ELF64 header, `e_machine = 247`, `e_flags = 3`, `e_entry = 0x100000000`, `PT_LOAD` `.text`/`.rodata` segments, and `.text` section header; imports only `LeanSVM.Compiler.IR` for `RodataTable`) |
+
+### 2.3 Serialization ABI, Account Model & Runtime Contract
+
+| File | Total / Code LOC | Audited Definitions |
+|---|---:|---|
+| [`LeanSVM/Types.lean`](../../Types.lean) | 91 / 64 | `Ptr`, `Pubkey`, `SvmError`, `Err` |
+| [`LeanSVM/Input.lean`](../../Input.lean) | 851 / 680 | Agave input buffer layout (`ABI.*`, `AccountView`, `ACC_MEM_LO`, `STACK_MEM_LO`, `STACK_MEM_HI`) |
+| [`LeanSVM/Verify/Layout.lean`](../../Verify/Layout.lean) | 919 / 776 | `ValidSerializedInput` (line 143), little-endian byte/field read-write primitives, and `FieldSpan` disjointness |
+| [`LeanSVM/Compiler/LowerObservation.lean`](../../Compiler/LowerObservation.lean) | 311 / 217 | `Input`, `Output`, `observeHost` |
+| [`LeanSVM/Compiler/EntrypointSemantics.lean`](../../Compiler/EntrypointSemantics.lean) | 168 / 105 | `Entrypoint`, `InputRep`, `OutputRep` |
+| [`LeanSVM/Compiler/ExecutionContract.lean`](../../Compiler/ExecutionContract.lean) | 869 / 704 | `RuntimeInputContract`, `supportedHostSyscalls`, `sbpfInitStackSp`, `serializeTxWithCpiSp`, `AccMemEq`, `machineSvmState`, `CommitSlotsInAccMem` |
+| [`LeanSVM/Verify/World.lean`](../../Verify/World.lean) | 2,653 / 2,247 | `Chain`, `ChainAcct`, `TxAccMeta`, `serializeTx`, `commitTx`, `executeChainTxn` |
+
+### 2.4 Syscalls, Cryptography & CPI Specifications
+
+| File | Total / Code LOC | Audited Definitions |
+|---|---:|---|
+| [`LeanSVM/Runtime.lean`](../../Runtime.lean) | 4,055 / 3,239 | `SvmState`, `SvmMeta`, `SolanaM`, `SolanaM.runEntry`, `sys*` syscall handlers, `defaultCpiHandler` |
+| [`LeanSVM/CPI.lean`](../../CPI.lean) | 946 / 786 | `CpiInvocation`, `decodeCpiInvocation`, `cpiWriteWindowOf`, `sysInvokeSignedC` |
+| [`LeanSVM/Verify/ChainExt.lean`](../../Verify/ChainExt.lean) | 1,221 / 965 | `VerifyCpiHandler` (line 46) and serialized-chain CPI helpers |
+| [`LeanSVM/Compiler/CompileProofs.lean`](../../Compiler/CompileProofs.lean) | 589 / 529 | `solanaSyscallSem` (`IRSyscallSem` is defined in `ProgramRefinement.lean`) |
+| [`LeanSVM/Sha256.lean`](../../Sha256.lean) | 170 / 119 | Pure FIPS 180-4 SHA-256 specification (`sol_sha256`, PDA derivation) |
+| [`LeanSVM/Keccak256.lean`](../../Keccak256.lean) | 454 / 343 | Pure Keccak-256 specification (reached via `solanaSyscallSem`'s `sol_keccak256` arm) |
+| [`LeanSVM/Blake3.lean`](../../Blake3.lean) | 378 / 288 | Pure BLAKE3 specification (reached via `solanaSyscallSem`'s `sol_blake3` arm) |
+| [`LeanSVM/Ed25519.lean`](../../Ed25519.lean) | 103 / 56 | Pure Ed25519 off-curve check (`isOffCurveBytes`, reached via PDA derivation) |
+
+### 2.5 Declarative Program Model (Only When Promises Are Stated on Handlers)
+
+| File | Total / Code LOC | Audited Definitions |
+|---|---:|---|
+| [`LeanSVM/Verify/Query.lean`](../../Verify/Query.lean) | 381 / 286 | `Query` declarative read/check/write DSL |
+| [`LeanSVM/Verify/VerifiedHandler.lean`](../../Verify/VerifiedHandler.lean) | 986 / 810 | `AccountSpec`, `VerifiedHandler`, `VerifiedHandler2` declarations |
+| [`LeanSVM/Verify/VerifiedCpiHandler.lean`](../../Verify/VerifiedCpiHandler.lean) | 1,375 / 1,215 | `VerifiedCpiHandler2`, `VerifiedCloseHandler`, `SplTransferCall`, `splAfter` declarations |
+
+## 3. Top Theorem Shape
+
+Every deployed program's bytes-chain promise reduces to [`LeanSVM.Svm.ChainRefines`](../Chain.lean):
+
+```lean
+structure ChainRefines (elfBytes textBytes rodataBytes : ByteArray) (rodataBase : UInt64)
+    (cpiTcb : VerifyCpiHandler → Prop) (dispatch : Ptr → SolanaM Unit) : Prop where
+  elfValid : verifyCertifiedElfBytes elfBytes textBytes rodataBytes = .ok ()
+  okRefines :
+    ∀ (s : SvmState) (x : Input) (post : SvmState),
+      ChainExecSpec rodataBytes rodataBase cpiTcb s x →
+      dispatch ACC_MEM_LO s = .ok () post →
+      RawOutcome textBytes rodataBytes x 0 post
+  errRefines :
+    ∀ (s : SvmState) (x : Input) (errCode : UInt64) (post : SvmState),
+      ChainExecSpec rodataBytes rodataBase cpiTcb s x →
+      dispatch ACC_MEM_LO s = .err errCode post →
+      RawOutcome textBytes rodataBytes x errCode post
+```
+
+See [`AUDIT.md`](../../../AUDIT.md) §1 and §5 for the full reading guide, TCB boundary, and remaining gaps.

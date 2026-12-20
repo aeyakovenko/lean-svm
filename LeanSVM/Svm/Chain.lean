@@ -1,8 +1,7 @@
 import LeanSVM.SBPF.AssembleSound
-import LeanSVM.Compiler.CertifyBase
+import LeanSVM.SBPF.ElfReadback
 import LeanSVM.Compiler.ExecutionContract
 import LeanSVM.Verify.ChainExt
-import LeanSVM.Verify.CertifiedProgramAuto
 
 /-!
 # LeanSVM.Svm.Chain
@@ -30,7 +29,6 @@ open LeanSVM.Compiler.ProgramMachine
 open LeanSVM.Compiler.ProgramRefinement
 open LeanSVM.Compiler.ExecutionContract
 open LeanSVM.Verify
-open LeanSVM.Verify.CertifiedProgramAuto
 
 /-- Raw sBPF bytecode execution outcome: halts on `(textBytes, rodataBytes)` with return code `rc`,
     agrees with `post` on all account memory (`≥ ACC_MEM_LO`), never traps, and is deterministic. -/

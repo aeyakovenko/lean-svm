@@ -16,6 +16,7 @@ import LeanSVM.SBPF.ISA
 import LeanSVM.SBPF.Peephole
 import LeanSVM.SBPF.LongBranch
 import LeanSVM.SBPF.ELF
+import LeanSVM.SBPF.ElfReadback
 import LeanSVM.Compiler.IR
 import LeanSVM.Compiler.Lower
 import LeanSVM.Compiler.Optimize

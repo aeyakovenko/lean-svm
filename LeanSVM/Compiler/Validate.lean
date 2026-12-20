@@ -25,6 +25,7 @@
        (`Int.natAbs (o1 - o2) < 8`), backed by verified backward dataflow fixed-point inequations!
 -/
 import LeanSVM.Compiler.IR
+import LeanSVM.SBPF.ElfReadback
 import LeanSVM.Compiler.RegAlloc
 import LeanSVM.Compiler.CodeGen
 import Std.Data.HashMap
@@ -608,14 +609,16 @@ def validateFuncAlloc (f : Func) (alloc : AllocResult) : Except String Unit :=
   if checkAllocCert f alloc inCert outCert then
     .ok ()
   else
-    .error s!"[lean-svm] translation validation failed for function '{f.name}' (CFG / liveness / register-allocation soundness violation)"
+    .error (s!"[lean-svm] translation validation failed for function '{f.name}' " ++
+      "(CFG / liveness / register-allocation soundness violation)")
 
 /-- Validate interprocedural `Program` CFG & call-graph invariants. -/
 def validateProgramCFG (prog : Program) : Except String Unit :=
   if checkProgramCFG prog then
     .ok ()
   else
-    .error s!"[lean-svm] translation validation failed for program '{prog.entry.name}' (CFG / call-graph / immediate invariant violation)"
+    .error (s!"[lean-svm] translation validation failed for program '{prog.entry.name}' " ++
+      "(CFG / call-graph / immediate invariant violation)")
 
 /-! ### 3. Formally Verified Post-Peephole Final sBPF Instruction-Stream Validator -/
 
@@ -635,7 +638,7 @@ def stackAccessLegal (base : Reg) (sz : MemSize) (off : Int16) : Bool :=
 
 /-- Check ALU immediate legality for strict sBPF v3: shift immediates in bounds, non-zero `div`/`mod`
     immediates, and `SUB64_IMM`/`SUB32_IMM` forbidden (defense-in-depth for V2/V3 invariance since
-    Agave swaps `SUB_IMM` operands in V2 while V3 uses `dst - imm`; `CodeGen` always emits `ADD_IMM`). -/
+    Agave swaps `SUB_IMM` operands in V2 while V3 uses `dst - imm` — `CodeGen` always emits `ADD_IMM`). -/
 def sbpfAluImmLegal (is64 : Bool) (op : AluOp) (imm : Int32) : Bool :=
   match op with
   | .lsh | .rsh | .arsh =>
@@ -664,7 +667,8 @@ def checkSbpfInsn (labels : Std.HashSet String) (rodataSize : Nat := 0) : Insn �
   | .stImm sz base off _ =>
     isValidSbpfReg base && stackAccessLegal base sz off
   | .ja tgt => labels.contains tgt
-  -- Agave `solana-sbpf` & `Svm.verifyInstr`: `r10` is ONLY allowed as `dst` on stores (and SIMD-0166 `add64 r10, imm`), NEVER on `jcc`!
+  -- Agave `solana-sbpf` & `Svm.verifyInstr`: `r10` is ONLY allowed as `dst` on stores
+  -- (and SIMD-0166 `add64 r10, imm`), NEVER on `jcc`!
   | .jccReg _ d s tgt => isWritableSbpfReg d && isValidSbpfReg s && labels.contains tgt
   | .jccImm _ d _ tgt => isWritableSbpfReg d && labels.contains tgt
   | .callLocal tgt => labels.contains tgt
@@ -740,7 +744,9 @@ theorem checkSbpfProgram_sound (insns : List Insn) (rodataSize : Nat := 0)
   refine ⟨fun insn hmem => List.all_eq_true.mp h.2 insn hmem, ?_, h.1.1.1.2, h.1.1.2⟩
   have hend := h.1.2
   cases hl : lastNonLabel? insns with
-  | none => rw [hl] at hend; cases hend
+  | none =>
+    rw [hl] at hend
+    cases hend
   | some i =>
     rw [hl] at hend
     cases i with
@@ -757,16 +763,6 @@ def validateSbpfProgram (entryName : String) (insns : Array Insn) (rodataSize : 
     .error s!"[lean-svm] post-peephole sBPF translation validation failed for '{entryName}'"
 
 /-! ### 4. Read-only `.rodata` table side certificate (lean-svm#47) -/
-
-/-- One certificate entry `(roOff, byteLen, align)` is well formed for a pool of `rodataSize`
-    bytes: element-width alignment (`1/2/4/8`), an `align`-aligned offset, a whole number of
-    elements, a non-empty span, and the whole span inside the pool. -/
-def checkRodataTable (rodataSize : Nat) (t : RodataTable) : Bool :=
-  (t.align == 1 || t.align == 2 || t.align == 4 || t.align == 8) &&
-  t.roOff.toNat % t.align == 0 &&
-  t.byteLen % t.align == 0 &&
-  decide (0 < t.byteLen) &&
-  decide (t.roOff.toNat + t.byteLen ≤ rodataSize)
 
 /-- A `.rodataLoad` is certified iff its `(roOff, nElems * stride, stride)` is a recorded table
     entry and its element count keeps the bounds-check immediate exact. Other statements pass. -/
