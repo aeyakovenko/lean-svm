@@ -352,6 +352,27 @@ theorem Fits.past_end {x : Inputs ι} {i : ι} {off : UInt64} {width : Nat}
   rw [UInt64.toNat_ofNat'] at fit
   exact Nat.not_le.mpr past (Nat.le_trans fit (Nat.mod_le _ _))
 
+/-- When the account size fits in 64 bits, `Fits` is exact `off + width ≤ data.size`
+    (strictly `data_len`, never `data_len + MAX_PERMITTED_DATA_INCREASE`). -/
+theorem Fits.iff_le_size {x : Inputs ι} {i : ι} {off : UInt64} {width : Nat}
+    (hSmall : (x.acct i).data.size < 2 ^ 64) :
+    Fits x i off width ↔ off.toNat + width ≤ (x.acct i).data.size := by
+  unfold Fits AccountRegion.fits
+  rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hSmall]
+
+/-- Any non-empty read starting at or past `data_len` (including inside the 10 KiB growth
+    reserve `[data_len, data_len + 10240)`) fails `Fits`. -/
+theorem Fits.not_in_growth_reserve {x : Inputs ι} {i : ι} {off : UInt64} {width : Nat}
+    (hGe : (x.acct i).data.size ≤ off.toNat) (hw : 0 < width) : ¬ Fits x i off width :=
+  Fits.past_end (Nat.lt_of_le_of_lt hGe (Nat.lt_add_of_pos_right hw))
+
+/-- Under SIMD-0460 direct mapping, any load extending past `data_len` faults on the initial
+    `AccountRegion` even if it falls within `[data_len, data_len + 10240)`. -/
+theorem Fits.load_false_of_past_end {x : Inputs ι} {i : ι} {off : UInt64} {width : Nat}
+    (delta : Int) (past : (x.acct i).data.size < off.toNat + width) :
+    (region x i delta).load off.toNat width = false :=
+  AccountRegion.initial_load_oob (x.acct i) x.pid (x.writable i) delta past
+
 theorem byte_past_end {x : Inputs ι} {i : ι} {off : UInt64}
     (past : (x.acct i).data.size < off.toNat + 1) : ¬ (byte (l := l) i off).bounded x :=
   Fits.past_end past

@@ -330,7 +330,10 @@ def pubkeyByte (pk : Pubkey) (i : Nat) : UInt8 :=
   else if i < 24 then u64Byte pk.w2 (i - 16)
   else u64Byte pk.w3 (i - 24)
 
-/-- Byte value at relative offset `off` inside one serialized Solana sBPF v1 account slot. -/
+/-- Byte value at relative offset `off` inside one serialized Solana sBPF v1 account slot.
+    Note (Agave SIMD-0460): the `[data.size, data.size + 10240)` realloc reserve is zero-initialized
+    only as write-only grow-on-store capacity for writable program-owned accounts. Reads past
+    `data.size` are unmapped and fault under direct mapping (see `AccountRegion` and `Simd0460`). -/
 def slotByte (spec : SerializedAccSpec) (data : ByteArray) (off : Nat) : UInt8 :=
   if spec.isDup then
     if off == 0 then spec.dupIdx else 0
@@ -845,7 +848,9 @@ theorem serializeTx_cpiTrace_empty (c : Chain) (metas : List TxAccMeta) (signers
 
 /-- **THEOREM (`serializeTx_data_byte`)**:
     Every byte `i < a.data.size` of a non-duplicate account `k` is copied verbatim from `c`
-    into `AccountView.dataPtr (accPtr ACC_MEM_LO specs k) + i`! -/
+    into `AccountView.dataPtr (accPtr ACC_MEM_LO specs k) + i`.
+    Under SIMD-0460, `[a.data.size, a.data.size + 10240)` is unmapped for reads (write-only
+    grow-on-store for writable owned accounts), so no growth-space read-as-zero theorem exists. -/
 theorem serializeTx_data_byte (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
     (ix : ByteArray) (progId : Pubkey)
     (hDataSmall : ∀ m ∈ metas, (c.acctOrEmpty m.key).data.size + ABI.accStrideRoundAdd.toNat < 2 ^ 64)
