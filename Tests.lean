@@ -13,6 +13,8 @@ import LeanSVM.Verify.DslLedgerExtTest
 import LeanSVM.Verify.DslTrailAndMatcherTest
 import LeanSVM.Verify.DslTrailAndMatcherExtTest
 import LeanSVM.Verify.DslPdaAndDeltaTest
+import LeanSVM.Verify.DslPdaQueryTest
+import LeanSVM.Verify.DslMatcherCpiTest
 import LeanSVM.Verify.DslCpiTraceErrTest
 import LeanSVM.Verify.DslLivenessTest
 import LeanSVM.Verify.DslSplForwardTest
