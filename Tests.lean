@@ -16,6 +16,7 @@ import LeanSVM.Verify.DslPdaAndDeltaTest
 import LeanSVM.Verify.DslCpiTraceErrTest
 import LeanSVM.Verify.DslLivenessTest
 import LeanSVM.Verify.DslSplForwardTest
+import LeanSVM.Verify.DslSplForwardExecTest
 import LeanSVM.Verify.DslSubWordAndSizeTest
 import LeanSVM.Verify.DslPubkeyQueryTest
 import LeanSVM.Verify.DslCheckedResultTest

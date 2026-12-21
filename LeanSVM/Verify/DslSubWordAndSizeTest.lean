@@ -205,6 +205,52 @@ theorem flagHandler_nonTarget_unchanged {c : Chain} {s : Scope} {pda : Pubkey �
     result k = c.accts k :=
   flagHandler.nonTarget_unchanged x slot step ne live
 
+/-! ### Concrete Combined `flagHandler.toUpdateEv.eval` Witness (`u8` + `u16` + `u32` + Event) -/
+
+private def flagInitData : ByteArray :=
+  patch (patch (patch (ByteArray.mk (Array.replicate 24 0)) 0 (u64ToLeBytes 0x0000000043464731))
+    8 (u64ToLeBytes 0x00000000DEADBEEF)) 16 (u64ToLeBytes 0x1122334455667788)
+
+private def flagPackedArg : UInt64 :=
+  (0x05 : UInt64) ||| ((0x1234 : UInt64) <<< 8) ||| ((0x00ABCDEF : UInt64) <<< 24)
+
+private def flagInputs : Query.Inputs (Fin 2) where
+  pid := testPid
+  ix := ByteArray.mk (u64ToLeBytes flagPackedArg).toArray
+  key
+    | ⟨0, _⟩ => testCfgKey
+    | ⟨1, _⟩ => testAuthKey
+  acct
+    | ⟨0, _⟩ => { key := testCfgKey, owner := testPid, lamports := 1000, data := flagInitData,
+                  executable := false }
+    | ⟨1, _⟩ => { key := testAuthKey, owner := Pubkey.zero, lamports := 500, data := ByteArray.empty,
+                  executable := false }
+  writable
+    | ⟨0, _⟩ => true
+    | ⟨1, _⟩ => false
+  signer
+    | ⟨0, _⟩ => false
+    | ⟨1, _⟩ => true
+
+/-- Concrete end-to-end `flagHandler.toUpdateEv.eval` witness verifying combined `u8` (`0x05` at byte 4),
+    `u16` (`0x1234` at bytes `6..7`), and `u32` (`0x00ABCDEF` at bytes `12..15`) word patches, preserved
+    intra-word magic/sibling fields, untouched tail `u64`, AND emitted `DeclEvent`. -/
+theorem flagHandler_eval_concrete :
+    let expectedWords : Contract.Words :=
+      [(0, 0x1234000543464731), (8, 0x00ABCDEFDEADBEEF)]
+    let expectedEv : DeclEvent :=
+      DeclEvent.of 2 0x05 0x1234 0x00ABCDEF 19
+    flagHandler.toUpdateEv.eval flagInputs 19 = .ok (expectedWords, expectedEv) ∧
+    let out := (((Contract.words testCfgKey expectedWords).apply
+      (fun k => if k = testCfgKey then flagInputs.acct 0 else flagInputs.acct 1)) testCfgKey).data
+    byteArrayReadU32 out 0 = 0x43464731 ∧
+    byteArrayRead out 4 = 0x05 ∧
+    byteArrayReadU16 out 6 = 0x1234 ∧
+    byteArrayReadU32 out 8 = 0xDEADBEEF ∧
+    byteArrayReadU32 out 12 = 0x00ABCDEF ∧
+    byteArrayReadU64 out 16 = 0x1122334455667788 := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
 /-! ### Generic 1-Line Sub-Word Readback & Frame Proofs (Zero Manual Bit-Masking!) -/
 
 theorem flag_putU8_self_and_frame (a : ByteArray) (hSz : 24 ≤ a.size) (flag : UInt8) :
