@@ -168,6 +168,12 @@ rather than formal proof:
      `TransferFeeAmount` fee withholding and `InitializeAccount3` extension initialization (lines 1468+); other
      Token-2022 extensions (e.g., `TransferHook`, confidential transfers) and SPL multisig authorities remain
      unmodeled.
+   - Compiled-IR read-bounds VC (`lean-svm#136`): `checkDataLenBounds` runs in `certify` / `--certify`
+     (status line; `--require-read-bounds` makes rejection fatal) and is emitted by `--dump-cert`.
+     [`LeanSVM/Svm/ChainExt.lean`](LeanSVM/Svm/ChainExt.lean) pairs it with `ChainRefines`. It is an IR-level
+     account-data fact for transactions without duplicate accounts. It does **not** bound instruction-data
+     reads: a handler that reaches `ix` through the account walk, or indexes data at a loop-variable
+     offset, is reported `NOT CERTIFIED`.
    - SIMD-0460 `data_len` read-bounds model (`percolator-lean#235`): base `Runtime.rawLoadU64` and
      `World.slotByte` remain total in the raw memory map for backward compatibility, while
      [`LeanSVM/Verify/Simd0460.lean`](LeanSVM/Verify/Simd0460.lean) and

@@ -674,6 +674,29 @@ theorem helperCall_reaches_helper_load {x : Input}
     (by rfl) hReachH).2 (.load .b8 1 0 64) [] rfl
   exact ⟨_, rfl, rfl, hReachH, hSafe⟩
 
+/-! ### Account 0 through folded input-pointer offsets (`[input + 8 + d]`) -/
+
+/-- `data_len >= 8` guard at `[input + 88]`, then a read of `data[off - 96..]` at `[input + off]`. -/
+def foldedProg (off : Int16) : Program where
+  entry := {
+    name := "folded_handler"
+    params := #[0]
+    blocks := #[
+      { id := 0, stmts := #[.load .b8 1 0 88], term := .brCmpImm .ult 1 8 1 #[] 2 #[] },
+      { id := 1, stmts := #[.constImm 2 1], term := .ret 2 },
+      { id := 2, stmts := #[.load .b8 3 0 off], term := .ret 3 }
+    ]
+  }
+  rodata := ByteArray.empty
+
+/-- The guarded read of `data[0..8)` is certified. -/
+theorem folded_guarded_certified : (synthDataLenBoundsCert (foldedProg 96)).isSome = true := by
+  decide
+
+/-- One byte past the guard (`data[1..9)`) is not. -/
+theorem folded_past_guard_rejected : (synthDataLenBoundsCert (foldedProg 97)).isSome = false := by
+  decide
+
 end LeanSVM.Compiler.DataLenBounds.Tests
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.DataLenBounds.Tests"
