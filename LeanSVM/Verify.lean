@@ -175,3 +175,5 @@ import LeanSVM.Verify.DslIxSysvar
 import LeanSVM.Verify.DslIxOpt
 import LeanSVM.Verify.DslSpecN
 import LeanSVM.Verify.DslPlanRefine
+import LeanSVM.Verify.DslPostStage
+import LeanSVM.Verify.DslStageRunKit
