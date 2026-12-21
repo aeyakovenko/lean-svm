@@ -97,30 +97,46 @@ theorem signerGate_calleeChainRefines (cpiTcb : VerifyCpiHandler → Prop) :
 
 private def witCalleeId : Pubkey := ⟨7, 0, 0, 0⟩
 
-/-- Caller memory: a `SolAccountMeta` at `ACC_MEM_LO + 256` whose `is_signer` byte is `pass`,
-    and the callee's program id at `ACC_MEM_LO + 512`. -/
+/-- Caller memory: a nonzero account key byte at `ACC_MEM_LO + 16`, a
+    `SolAccountMeta` at `ACC_MEM_LO + 256` naming that key with `is_signer = pass`, and the
+    callee's program id at `ACC_MEM_LO + 512`. -/
 private def witMem (pass : Bool) : UInt64 → UInt8 := fun a =>
-  if a = ACC_MEM_LO + 256 + 9 then (if pass then 1 else 0)
+  if a = ACC_MEM_LO + 16 then 9
+  else if a = ACC_MEM_LO + 256 then 16
+  else if a = ACC_MEM_LO + 256 + 4 then 4
+  else if a = ACC_MEM_LO + 256 + 9 then (if pass then 1 else 0)
   else if a = ACC_MEM_LO + 512 then 7 else 0
 
-/-- CPI passing `n` accounts from a caller that holds the account's signer privilege. -/
+/-- CPI passing `n` accounts from a caller that holds the account's signer privilege. The account
+    info's pointers follow the geometry of a serialized slot at `ACC_MEM_LO + 8`: key `+8`,
+    owner `+40`, lamports `+72`, data `+88`. -/
 private def witInv (n : UInt64) : CpiInvocation :=
   { progKeyPtr := ACC_MEM_LO + 512, metasPtr := ACC_MEM_LO + 256, metasLen := n,
     dataPtr := 0, dataLen := 0,
-    infos := [{ infoPtr := 0, keyPtr := 0, lamportsPtr := 512, dataLen := 0, dataPtr := 1024,
-                ownerPtr := 64, isSigner := false, isWritable := false }],
-    seedsPtr := 0, seedsLen := 0, callerSlotPrivileges := fun _ => some (true, false) }
+    infos := [{ infoPtr := ACC_MEM_LO + 72, keyPtr := ACC_MEM_LO + 16,
+                lamportsPtr := ACC_MEM_LO + 80, dataLen := 0, dataPtr := ACC_MEM_LO + 96,
+                ownerPtr := ACC_MEM_LO + 48, isSigner := false, isWritable := false }],
+    seedsPtr := 0, seedsLen := 0,
+    callerSlotPrivileges := pinCpiCallerSlots fun p =>
+      if p == ACC_MEM_LO + 80 then some (true, false) else none }
 
-/-- The runtime would start this CPI: it names the callee and escalates no privilege. -/
+/-- The runtime would start this CPI: it names the callee, escalates no privilege and passes
+    pinned account pointers. -/
 private def WitLegal (pass : Bool) (n : UInt64) : Prop :=
   isProgInvBool witCalleeId (witMem pass) (witInv n) = true ∧
-  cpiPrivilegesValid (witMem pass) (witInv n) = true
+  cpiPrivilegesValid (witMem pass) (witInv n) = true ∧
+  cpiAccountInfosValid (witMem pass) (witInv n) = true
+
+/-- The meta selects the account info, so the pointer check in `WitLegal` is not vacuous. -/
+example : ∀ p : Bool, (cpiActiveInfos (witMem p) (witInv 1)).length = 1 ∧
+    memReadU64 (witMem p) (ACC_MEM_LO + 256) = ACC_MEM_LO + 16 := by decide +kernel
 
 private theorem wit_run (pass : Bool) (n : UInt64)
     (hB : cpiCalleeMarshalBoundsBool (witMem pass) (witInv n) = true) :
     ∃ (cs s : SvmState) (x : Input),
       marshalCpiCalleeStateWith witCalleeId (witMem pass) (witInv n) defaultCpiHandler [] =
         some cs ∧
+      s = serializeCalleeWithRodata 0 ByteArray.empty cs ∧
       CalleeChainExecSpec ByteArray.empty 0 (fun h => h = defaultCpiHandler) s x ∧
       (∀ a, ACC_MEM_LO.toNat ≤ a.toNat →
         s.mem a = marshalCpiCalleeMem witCalleeId (witMem pass) (witInv n) a) := by
@@ -137,7 +153,7 @@ private theorem wit_run (pass : Bool) (n : UInt64)
     CalleeChainExecSpec.of_marshal (cpiTcb := fun h => h = defaultCpiHandler) hMar
       (show (0 : UInt64).toNat + ByteArray.empty.size ≤ ACC_MEM_LO.toNat by decide)
       rfl (fun _ => False) (fun _ h => h.elim)
-  refine ⟨cs, s, _, hMar, hExec, fun a ha => ?_⟩
+  refine ⟨cs, s, _, hMar, rfl, hExec, fun a ha => ?_⟩
   change overlayRodata 0 ByteArray.empty cs.mem a = _
   rw [overlayRodata_above_accLo 0 ByteArray.empty cs.mem (by decide) ha, hMem]
 
@@ -150,12 +166,13 @@ theorem signerGate_cpi_accept :
       WitLegal true 1 ∧
       marshalCpiCalleeStateWith witCalleeId (witMem true) (witInv 1) defaultCpiHandler [] =
         some cs ∧
+      s = serializeCalleeWithRodata 0 ByteArray.empty cs ∧
       CalleeChainExecSpec ByteArray.empty 0 (fun h => h = defaultCpiHandler) s x ∧
       signerGate ACC_MEM_LO s = .ok () s ∧
       RawMachineHalts signerGateAsm.bytes ByteArray.empty x z ∧ z.retCode = 0 ∧
       commitCpiCalleeWritable (witMem true) (witInv 1) (machineSvmState z) =
         commitCpiCalleeWritable (witMem true) (witInv 1) s := by
-  obtain ⟨cs, s, x, hMar, hExec, hMem⟩ := wit_run true 1 (by decide +kernel)
+  obtain ⟨cs, s, x, hMar, hSer, hExec, hMem⟩ := wit_run true 1 (by decide +kernel)
   have hByte : s.readU8 (ACC_MEM_LO + 9) = 1 := by
     change s.mem (ACC_MEM_LO + 9) = 1
     rw [hMem _ (by decide)]
@@ -166,7 +183,7 @@ theorem signerGate_cpi_accept :
     rfl
   obtain ⟨z, hHalt, hRc, hCommit⟩ :=
     ((signerGate_calleeChainRefines _).okRefines s x s hExec hRun).commit_eq hMar
-  exact ⟨cs, s, x, z, ⟨by decide +kernel, by decide +kernel⟩, hMar, hExec, hRun, hHalt, hRc,
+  exact ⟨cs, s, x, z, ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩, hMar, hSer, hExec, hRun, hHalt, hRc,
     hCommit⟩
 
 /-- **Reject witness**: the caller holds the signer privilege but the meta does not pass it on,
@@ -176,10 +193,11 @@ theorem signerGate_cpi_reject :
       WitLegal false 1 ∧
       marshalCpiCalleeStateWith witCalleeId (witMem false) (witInv 1) defaultCpiHandler [] =
         some cs ∧
+      s = serializeCalleeWithRodata 0 ByteArray.empty cs ∧
       CalleeChainExecSpec ByteArray.empty 0 (fun h => h = defaultCpiHandler) s x ∧
       signerGate ACC_MEM_LO s = .err 1 s ∧
       RawOutcome signerGateAsm.bytes ByteArray.empty x 1 s := by
-  obtain ⟨cs, s, x, hMar, hExec, hMem⟩ := wit_run false 1 (by decide +kernel)
+  obtain ⟨cs, s, x, hMar, hSer, hExec, hMem⟩ := wit_run false 1 (by decide +kernel)
   have hByte : s.readU8 (ACC_MEM_LO + 9) = 0 := by
     change s.mem (ACC_MEM_LO + 9) = 0
     rw [hMem _ (by decide)]
@@ -188,7 +206,7 @@ theorem signerGate_cpi_reject :
     unfold signerGate
     rw [hByte]
     rfl
-  exact ⟨cs, s, x, ⟨by decide +kernel, by decide +kernel⟩, hMar, hExec, hRun,
+  exact ⟨cs, s, x, ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩, hMar, hSer, hExec, hRun,
     (signerGate_calleeChainRefines _).errRefines s x 1 s hExec hRun⟩
 
 /-! ## 4. Certificate-discharged: both entries of the input-reading ELF -/
@@ -235,13 +253,19 @@ theorem witness_readInput_chainRefinesWithCallee :
 
 /-- **Accept (no accounts) and reject (one account)** CPIs into the certified ELF. -/
 theorem readInput_cpi_accept_and_reject :
-    (∃ (s post : SvmState) (x : Input),
+    (∃ (cs s post : SvmState) (x : Input),
       WitLegal true 0 ∧
+      marshalCpiCalleeStateWith witCalleeId (witMem true) (witInv 0) defaultCpiHandler [] =
+        some cs ∧
+      s = serializeCalleeWithRodata 0 ByteArray.empty cs ∧
       CalleeChainExecSpec ByteArray.empty 0 (fun h => h = defaultCpiHandler) s x ∧
       readInputEntry ACC_MEM_LO s = .ok () post ∧
       RawOutcome readInputText.bytes ByteArray.empty x 0 post) ∧
-    (∃ (s post : SvmState) (x : Input),
+    (∃ (cs s post : SvmState) (x : Input),
       WitLegal true 1 ∧
+      marshalCpiCalleeStateWith witCalleeId (witMem true) (witInv 1) defaultCpiHandler [] =
+        some cs ∧
+      s = serializeCalleeWithRodata 0 ByteArray.empty cs ∧
       CalleeChainExecSpec ByteArray.empty 0 (fun h => h = defaultCpiHandler) s x ∧
       readInputEntry ACC_MEM_LO s = .err 1 post ∧
       RawOutcome readInputText.bytes ByteArray.empty x 1 post) := by
@@ -270,15 +294,15 @@ theorem readInput_cpi_accept_and_reject :
     rcases hv with rfl | rfl
     all_goals decide
   constructor
-  · obtain ⟨_, s, x, _, hExec, hMem⟩ := wit_run true 0 (by decide +kernel)
+  · obtain ⟨cs, s, x, hMar, hSer, hExec, hMem⟩ := wit_run true 0 (by decide +kernel)
     have hDisp := readInputEntry_ok_of_numZero
       (hNum 0 s hMem 0 (by decide +kernel) (Or.inl rfl))
-    exact ⟨s, _, x, ⟨by decide +kernel, by decide +kernel⟩, hExec, hDisp,
+    exact ⟨cs, s, _, x, ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩, hMar, hSer, hExec, hDisp,
       witness_readInput_chainRefinesWithCallee.callee.okRefines s x _ hExec hDisp⟩
-  · obtain ⟨_, s, x, _, hExec, hMem⟩ := wit_run true 1 (by decide +kernel)
+  · obtain ⟨cs, s, x, hMar, hSer, hExec, hMem⟩ := wit_run true 1 (by decide +kernel)
     have hDisp := readInputEntry_err_of_numOne
       (hNum 1 s hMem 1 (by decide +kernel) (Or.inr rfl))
-    exact ⟨s, _, x, ⟨by decide +kernel, by decide +kernel⟩, hExec, hDisp,
+    exact ⟨cs, s, _, x, ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩, hMar, hSer, hExec, hDisp,
       witness_readInput_chainRefinesWithCallee.callee.errRefines s x 1 _ hExec hDisp⟩
 
 end LeanSVM.Svm.ChainTest

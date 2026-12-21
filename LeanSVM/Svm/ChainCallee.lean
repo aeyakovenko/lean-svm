@@ -10,7 +10,7 @@ CPI-callee entry for the compilation-chain statement (`lean-svm#172`), companion
 The callee's input is the account list serialized by `marshalCpiCalleeStateWith` from the caller's
 memory and `CpiInvocation`: signer and writable privileges are inherited from the caller, and
 `cpiBaselineMem` is the marshaled memory. The result is the callee's return code and account
-memory (`RawOutcome`), which `CalleeChainRefines.commit_eq` carries into the caller's writeback
+memory (`RawOutcome`), which `RawOutcome.commit_eq` carries into the caller's writeback
 `commitCpiCalleeWritable`.
 
 Not provided here: the context's state is `serializeCalleeWithRodata _ _ cs` (entry stack pointer

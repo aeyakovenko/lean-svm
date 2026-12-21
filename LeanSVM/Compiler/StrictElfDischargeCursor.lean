@@ -944,7 +944,7 @@ private theorem step_star_eq {m ro s₀ s₁ st} (hd : MonoStep m ro s₀ s₁) 
   cases h with
   | refl => exact Or.inl rfl
   | step h1 hr => exact Or.inr (monoStep_deterministic h1 hd ▸ hr)
-theorem witness_cursor_srcObs (x : Input) (hSp : x.initStackSp = sbpfInitStackSp) :
+private theorem witness_cursor_srcObs (x : Input) (hSp : x.initStackSp = sbpfInitStackSp) :
     CursorSourceObligations cursorWitnessBundle cursorWitnessLowerReplay.ctx x := by
   let sp1 : UInt64 := sbpfInitStackSp - sourceAlign8 8
   let e1 := (MonoEnv.empty.bind 0 (.scalar x.ptr)).bind 1 (okVal (.scalar sp1))
