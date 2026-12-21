@@ -6,7 +6,6 @@
 -/
 import LeanSVM.SBPF.RawDecoder
 import LeanSVM.Compiler.ProgramMachine
-import LeanSVM.Verify.Hygiene
 
 set_option autoImplicit false
 
@@ -467,7 +466,3 @@ theorem machineRun_add (insns : Array Insn) (rodata : ByteArray) (n k : Nat) (s 
   induction k with | zero => rfl | succ k ih => rw [Nat.add_succ, machineRun, machineRun, ih]
 
 end LeanSVM.SBPF.AssembleBridge
-
-open Lean Elab Command in
-#eval show CommandElabM Unit from liftTermElabM
-  (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.SBPF.AssembleBridge.")

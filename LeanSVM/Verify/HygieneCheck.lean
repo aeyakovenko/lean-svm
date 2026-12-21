@@ -19,6 +19,7 @@ import LeanSVM.Verify.VerifiedHandlerTest
 import LeanSVM.Verify.VerifiedCpiHandlerTest
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Compiler.SpillSafeProofs
+import LeanSVM.SBPF.AssembleSound
 import LeanSVM.Svm.CheckerTest
 
 namespace LeanSVM.Verify.HygieneCheck
@@ -34,6 +35,26 @@ open Lean Elab Command in
 open Lean Elab Command in
 #eval show CommandElabM Unit from
   liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SpillSafeProofs.")
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from
+  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.SBPF.RawBytes.")
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from
+  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.SBPF.RawDecoder.")
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from
+  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.SBPF.AssembleBridge.")
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from
+  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.SBPF.AssembleSound.")
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from
+  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.ProgramMachine.")
 
 end LeanSVM.Verify.HygieneCheck
 

@@ -171,8 +171,7 @@ theorem bindParallelVals_vregs_mem_nodup (st : IRState) (ps : List VReg) (vs : L
 @[simp] theorem bindBlockParams_singleton (p a : VReg) (st : IRState) :
     bindBlockParams #[p] #[a] st = st.setVReg p (st.vregs a) := rfl
 
-/-- Byte `i` of the immutable `.rodata` pool image (`0` past its end). -/
-def rodataByte (ro : ByteArray) (i : Nat) : UInt8 := ro.data.getD i 0
+-- `rodataByte` is defined in `LeanSVM.SBPF.IsaSemantics` (same namespace).
 
 /-- Value of `.rodataLoad sz _ idx roOff n` over the immutable pool image `ro` (lean-svm#47):
     the little-endian zero-extended `sz`-wide element at pool offset `roOff + idx * stride` when

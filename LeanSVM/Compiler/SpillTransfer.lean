@@ -4,6 +4,7 @@ import LeanSVM.Compiler.SpillSafeProofs
 import LeanSVM.Compiler.LowerProofs
 import LeanSVM.Compiler.ProgramRefinement
 import LeanSVM.Compiler.ProgramBlockRefinement
+import LeanSVM.Compiler.CompileProofs
 import LeanSVM.Verify.Hygiene
 namespace LeanSVM.Compiler.SpillTransfer
 open LeanSVM.SBPF LeanSVM.Compiler LeanSVM.Compiler.Proofs

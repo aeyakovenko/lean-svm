@@ -3,7 +3,6 @@
   ByteArray append/push lemmas and little-endian integer reconstruction theorems for sBPF v3 decoding.
 -/
 import LeanSVM.SBPF.ISA
-import LeanSVM.Verify.Hygiene
 
 set_option autoImplicit false
 
@@ -158,7 +157,3 @@ theorem regs_lo_hi (d s : UInt8) (hd : d < 16) (hs : s < 16) :
   simpa [UInt8.ofNat_toNat] using hDec ⟨d.toNat, hd⟩ ⟨s.toNat, hs⟩
 
 end LeanSVM.SBPF.RawBytes
-
-open Lean Elab Command in
-#eval show CommandElabM Unit from liftTermElabM
-  (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.SBPF.RawBytes.")

@@ -456,7 +456,3 @@ theorem witness_roundtrip_lddw_alu_branch_syscall :
     | .error _ => false) = true := by decide +kernel
 
 end LeanSVM.SBPF.RawDecoder
-
-open Lean Elab Command in
-#eval show CommandElabM Unit from liftTermElabM
-  (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.SBPF.RawDecoder.")

@@ -6,7 +6,6 @@
 -/
 import LeanSVM.SBPF.AssembleBridge
 import LeanSVM.SBPF.ELF
-import LeanSVM.Verify.Hygiene
 
 set_option autoImplicit false
 
@@ -449,7 +448,3 @@ theorem witness_elf_text_exec_agrees :
         r.regs .r1 == 0x100000008 && s.host.logs == r.host.logs
     | .error _ => false) = true := by decide +kernel
 end LeanSVM.SBPF.AssembleSound
-
-open Lean Elab Command in
-#eval show CommandElabM Unit from liftTermElabM
-  (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.SBPF.AssembleSound.")

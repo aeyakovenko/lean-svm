@@ -78,23 +78,7 @@ def inFrameSpill (sp : UInt64) (base total : Nat) (a : UInt64) : Prop :=
     -(total : Int) ≤ off.toInt ∧ off.toInt ≤ -(base : Int) - 8 ∧
     k < 8 ∧ a = sp + signExt16 off + UInt64.ofNat k
 
-/-- Two byte memories agree everywhere outside a forbidden address predicate `S`. -/
-def MemAgreeOutside (S : UInt64 → Prop) (m1 m2 : UInt64 → UInt8) : Prop :=
-  ∀ a : UInt64, ¬ S a → m1 a = m2 a
-
-theorem MemAgreeOutside.symm {S : UInt64 → Prop} {m1 m2 : UInt64 → UInt8}
-    (h : MemAgreeOutside S m1 m2) : MemAgreeOutside S m2 m1 :=
-  fun a hna => (h a hna).symm
-
-theorem MemAgreeOutside.trans {S : UInt64 → Prop} {m1 m2 m3 : UInt64 → UInt8}
-    (h12 : MemAgreeOutside S m1 m2) (h23 : MemAgreeOutside S m2 m3) :
-    MemAgreeOutside S m1 m3 :=
-  fun a hna => (h12 a hna).trans (h23 a hna)
-
-theorem MemAgreeOutside.mono {S1 S2 : UInt64 → Prop} {m1 m2 : UInt64 → UInt8}
-    (h : MemAgreeOutside S1 m1 m2) (hSub : ∀ a, S1 a → S2 a) :
-    MemAgreeOutside S2 m1 m2 :=
-  fun a hna => h a (fun hs1 => hna (hSub a hs1))
+-- `MemAgreeOutside` (+ `.symm`/`.trans`/`.mono`) live in `LeanSVM.SBPF.IsaSemantics`.
 
 /-- Byte width of `MemSize` as a `Nat`. -/
 def memSizeNat : MemSize → Nat
@@ -1209,13 +1193,7 @@ theorem emitParallelLocMoves_sound (moves : Array (Loc × Loc)) (allowMemTmp : B
 
 /-! ## 3. Full Interprocedural & Syscall/CPI SbfIR Operational Semantics -/
 
-/-- Host syscall semantics at the `SbfIR` level, parameterized by an arbitrary host environment `σ`
-    (e.g. `Svm.InvokeCtx` in `asymmetric-research/lean-svm` or `SvmState` metadata in `LeanSVM`). -/
-structure IRSyscallSem (σ : Type) where
-  /-- Execute syscall `sym` on register arguments `(r1, r2, r3, r4, r5)`, byte memory `mem`, and
-      host environment `env`, returning `some (retVal, mem', env')` on success or `none` on trap. -/
-  call : String → (UInt64 × UInt64 × UInt64 × UInt64 × UInt64) → (UInt64 → UInt8) → σ →
-    Option (UInt64 × (UInt64 → UInt8) × σ)
+-- `IRSyscallSem` is defined in `LeanSVM.SBPF.IsaSemantics` (same namespace).
 
 /-- Lookup a helper function by its assembly label prefix. -/
 def findHelper? (helpers : List Func) (lbl : String) : Option Func :=
@@ -2088,10 +2066,7 @@ theorem loadBytes_congr_bytes (m1 m2 : UInt64 → UInt8) (a1 a2 : UInt64) (sz : 
     have h7 : m1 (a1 + 7) = m2 (a2 + 7) := h 7 (by decide)
     simp [loadBytes, h0, h1, h2, h3, h4, h5, h6, h7]
 
-/-- Flat memory `mem` mirrors the immutable pool image `ro` at virtual address `base`: the
-    loader-side fact (ELF `PF_R` segment, never writable) the `.rodataLoad` refinement relies on. -/
-def RodataMirror (mem : UInt64 → UInt8) (base : UInt64) (ro : ByteArray) : Prop :=
-  ∀ k < ro.size, mem (base + UInt64.ofNat k) = rodataByte ro k
+-- `RodataMirror` is defined in `LeanSVM.SBPF.IsaSemantics` (same namespace).
 
 private theorem rodataScaled_eq_mul (sz : MemSize) (idx : UInt64) :
     rodataScaled sz idx = idx * UInt64.ofNat (rodataStride sz) := by

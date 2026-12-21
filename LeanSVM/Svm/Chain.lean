@@ -1,6 +1,6 @@
 import LeanSVM.SBPF.AssembleSound
 import LeanSVM.SBPF.ElfReadback
-import LeanSVM.Compiler.ExecutionContract
+import LeanSVM.Compiler.RuntimeContractCore
 import LeanSVM.Verify.ChainExt
 
 /-!

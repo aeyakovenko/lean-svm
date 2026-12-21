@@ -7,6 +7,7 @@ import LeanSVM.Svm.CheckerPosFixtures.DeployedProg
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Verify.ConstructiveChainAuto
 import LeanSVM.Verify.CryptoPda
+import LeanSVM.Compiler.ExecutionContract
 
 /-!
 # LeanSVM.Svm.CheckerTest

@@ -6,6 +6,7 @@
   kernel-checked roundtrip witnesses across all V3 instruction categories.
 -/
 import LeanSVM.SBPF.RawDecoder
+import LeanSVM.Verify.Hygiene
 
 set_option autoImplicit false
 

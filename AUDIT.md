@@ -37,10 +37,10 @@ are kernel-checked and contribute **0 audit LOC** (exact declaration-level keep/
 
 | Subsystem | Files | Total / Code LOC | Audited Semantics (definitions only) |
 |---|---|---:|---|
-| **sBPF v3 ISA & raw bytecode machine** | [`SBPF/ISA.lean`](LeanSVM/SBPF/ISA.lean), [`SBPF/RawDecoder.lean`](LeanSVM/SBPF/RawDecoder.lean), [`SBPF/AssembleSound.lean`](LeanSVM/SBPF/AssembleSound.lean), [`Compiler/ProgramMachine.lean`](LeanSVM/Compiler/ProgramMachine.lean), `RodataMirror` in [`Compiler/ProgramRefinement.lean`](LeanSVM/Compiler/ProgramRefinement.lean), ISA block of [`Compiler/Proofs.lean`](LeanSVM/Compiler/Proofs.lean) | 1,966 / 1,679 (+ `RodataMirror` in `ProgramRefinement.lean` & ~149 ISA def LOC in `Proofs.lean`) | `Reg`/`Insn`/`AluOp`/`JmpCond`/`MemSize`, `decodeWordAt`/`decodeInsnAt`/`syscallOfHash` (looks up `knownSyscallHashes` directly without reaching `murmur3_32`), `execInsnChecked`, `MachineState`/`CallFrame`/`initState`, `RodataMirror` (`ProgramRefinement.lean:2093`), `rawStepAt`/`rawMachineRun`/`RawMachineHalts` |
+| **sBPF v3 ISA & raw bytecode machine** | [`SBPF/ISA.lean`](LeanSVM/SBPF/ISA.lean), [`SBPF/IsaSemantics.lean`](LeanSVM/SBPF/IsaSemantics.lean), [`SBPF/RawDecoder.lean`](LeanSVM/SBPF/RawDecoder.lean), [`SBPF/AssembleSound.lean`](LeanSVM/SBPF/AssembleSound.lean), [`Compiler/ProgramMachine.lean`](LeanSVM/Compiler/ProgramMachine.lean) | 2,300 / 1,920 | `Reg`/`Insn`/`AluOp`/`JmpCond`/`MemSize`, `MachState`/`MachTrap`/`loadBytes`/`storeBytes`/`signExt32`/`zeroExt32`/`evalAlu*Checked`/`evalJmpCond`/`execInsnChecked`/`RodataMirror`/`IRSyscallSem`/`rodataByte`, `decodeWordAt`/`decodeInsnAt`/`syscallOfHash`, `MachineState`/`CallFrame`/`initState`, `rawStepAt`/`rawMachineRun`/`RawMachineHalts` |
 | **ELF64 sBPF v3 readback** | [`SBPF/ElfReadback.lean`](LeanSVM/SBPF/ElfReadback.lean) | 1,303 / 63 audited defs (+ universal readback theorem) | `checkRodataTable`, `elfReadLE`, `verifyCertifiedElfBytes` (header magic, `e_machine = 247`, `e_flags = 3`, `e_entry = 0x100000000`, `PT_LOAD` `.text`/`.rodata` segments, `.text` section header; imports only `LeanSVM.Compiler.IR` for `RodataTable`). Also proves `verifyCertifiedElfBytes_assembled` once universally for `elfHeaderPrefix rodata text.size ++ text ++ elfSectionSuffix rodata text.size` (0 audited LOC added; eliminates the 29.7 GB per-program kernel OOM). |
-| **Serialization ABI, account model & runtime contract** | [`Types.lean`](LeanSVM/Types.lean), [`Input.lean`](LeanSVM/Input.lean), [`Verify/Layout.lean`](LeanSVM/Verify/Layout.lean), [`Compiler/LowerObservation.lean`](LeanSVM/Compiler/LowerObservation.lean), [`Compiler/EntrypointSemantics.lean`](LeanSVM/Compiler/EntrypointSemantics.lean), [`Compiler/ExecutionContract.lean`](LeanSVM/Compiler/ExecutionContract.lean), [`Verify/World.lean`](LeanSVM/Verify/World.lean) | 6,113 / 5,007 | `Ptr`/`Pubkey`/`Err`, `ABI.*`/`ACC_MEM_LO`/`STACK_MEM_LO`/`STACK_MEM_HI`, `ValidSerializedInput` (`Layout.lean:143`), `Input`/`Output`/`observeHost`, `InputRep`/`RuntimeInputContract`/`sbpfInitStackSp`/`serializeTxWithCpiSp`/`AccMemEq`/`machineSvmState`/`CommitSlotsInAccMem`, `Chain`/`TxAccMeta`/`serializeTx`/`commitTx` |
-| **Syscalls, cryptography & CPI specifications** | [`Runtime.lean`](LeanSVM/Runtime.lean), [`CPI.lean`](LeanSVM/CPI.lean), [`Verify/ChainExt.lean`](LeanSVM/Verify/ChainExt.lean), [`Compiler/CompileProofs.lean`](LeanSVM/Compiler/CompileProofs.lean), `IRSyscallSem` in [`Compiler/ProgramRefinement.lean`](LeanSVM/Compiler/ProgramRefinement.lean), [`Sha256.lean`](LeanSVM/Sha256.lean), [`Keccak256.lean`](LeanSVM/Keccak256.lean), [`Blake3.lean`](LeanSVM/Blake3.lean), [`Ed25519.lean`](LeanSVM/Ed25519.lean) | 8,013 / 6,406 (+ `IRSyscallSem` at `ProgramRefinement.lean:1214`) | `SvmState`/`SolanaM`/`SolanaM.runEntry`, `sys*` handlers, `defaultCpiHandler`, `CpiInvocation`/`decodeCpiInvocation`/`cpiWriteWindowOf`/`sysInvokeSignedC` (all in `Runtime.lean`), stack-allocated SPL/Token-2022/System CPI callers (`CPI.lean`), `VerifyCpiHandler` (`ChainExt.lean:46`), `SvmMeta`/`IRSyscallSem`/`solanaSyscallSem`, pure `Sha256`/`Keccak256`/`Blake3`/`Ed25519` |
+| **Serialization ABI, account model & runtime contract** | [`Types.lean`](LeanSVM/Types.lean), [`Input.lean`](LeanSVM/Input.lean), [`Verify/Layout.lean`](LeanSVM/Verify/Layout.lean), [`Compiler/ObservationCore.lean`](LeanSVM/Compiler/ObservationCore.lean), [`Compiler/RuntimeContractCore.lean`](LeanSVM/Compiler/RuntimeContractCore.lean), [`Verify/World.lean`](LeanSVM/Verify/World.lean) | 5,190 / 4,290 | `Ptr`/`Pubkey`/`Err`, `ABI.*`/`ACC_MEM_LO`/`STACK_MEM_LO`/`STACK_MEM_HI`, `ValidSerializedInput` (`Layout.lean:143`), `Input`/`Output`/`ObsEq`/`Entrypoint`/`InputRep`/`OutputRep`, `RuntimeInputContract`/`sbpfInitStackSp`/`serializeTxWithCpiSp`/`AccMemEq`/`machineSvmState`/`CommitSlotsInAccMem`, `Chain`/`TxAccMeta`/`serializeTx`/`commitTx` |
+| **Syscalls, cryptography & CPI specifications** | [`Runtime.lean`](LeanSVM/Runtime.lean), [`CPI.lean`](LeanSVM/CPI.lean), [`Verify/ChainExt.lean`](LeanSVM/Verify/ChainExt.lean), [`Compiler/SyscallSemantics.lean`](LeanSVM/Compiler/SyscallSemantics.lean), [`Sha256.lean`](LeanSVM/Sha256.lean), [`Keccak256.lean`](LeanSVM/Keccak256.lean), [`Blake3.lean`](LeanSVM/Blake3.lean), [`Ed25519.lean`](LeanSVM/Ed25519.lean) | 7,610 / 6,050 | `SvmState`/`SolanaM`/`SolanaM.runEntry`, `sys*` handlers, `defaultCpiHandler`, `CpiInvocation`/`decodeCpiInvocation`/`cpiWriteWindowOf`/`sysInvokeSignedC` (all in `Runtime.lean`), stack-allocated SPL/Token-2022/System CPI callers (`CPI.lean`), `VerifyCpiHandler` (`ChainExt.lean:46`), `SvmMeta`/`solanaSyscallSem`, pure `Sha256`/`Keccak256`/`Blake3`/`Ed25519` |
 | **Declarative handler DSL** *(only when promises are stated on handlers)* | [`Verify/Query.lean`](LeanSVM/Verify/Query.lean), [`Verify/VerifiedHandler.lean`](LeanSVM/Verify/VerifiedHandler.lean), [`Verify/VerifiedCpiHandler.lean`](LeanSVM/Verify/VerifiedCpiHandler.lean) | 2,789 / 2,345 | `Query`, `AccountSpec`, `VerifiedHandler`/`VerifiedHandler2`, `VerifiedCpiHandler2`/`VerifiedCloseHandler` |
 
 **Measured declaration-level audit surface (`REVIEW-a759fa0.md`, refreshed from `be6aa01`):**
@@ -52,15 +52,31 @@ are kernel-checked and contribute **0 audit LOC** (exact declaration-level keep/
   + 12 entrypoints), or **2,393 / 2,388 LOC** (MIN-A, promises over machine outcomes), with remaining compiler-module
   helper dependencies (`IRSyscallSem`, `Proofs.writeByte`/`zeroExt32`, `RawDecoder` jump-label helpers, and
   `RodataTable` from `Compiler.IR` in `ElfReadback.lean`).
-- Extracting `LeanSVM/SBPF/ElfReadback.lean` (importing only `LeanSVM.Compiler.IR`, zero `Compiler.Validate`) and
-  moving `AccMemEq`/`machineSvmState`/`CommitSlotsInAccMem` to `ExecutionContract.lean` cut `LeanSVM/Svm/Chain.lean`'s
-  transitive import closure from **118 modules (129,523 LOC) to 45 modules (55,016 LOC)** — removing **73
-  compiler/certifier modules (-74,507 LOC, -57.5%)**, including `CertifyBase`, `Driver`, `SpillSafe`, `SpillTransfer`,
-  `SpillReachability`, `SpillCertSynth`, `OptimizeEndToEnd`, `CheckedArtifact`, and `CertifiedProgramAuto`.
+- Extracting `LeanSVM/SBPF/ElfReadback.lean` (importing only `LeanSVM.Compiler.IR`, zero `Compiler.Validate`),
+  splitting compiler-free core specification leaves (`SBPF/IsaSemantics.lean`, `Compiler/SyscallSemantics.lean`,
+  `Compiler/ObservationCore.lean`, `Compiler/RuntimeContractCore.lean`), and decoupling `CheckedArtifact` /
+  `HandlerCertified` / `SourceSimulation` from `Svm/Decl` (`Verify/StrictInputCore.lean`,
+  `Verify/VerifiedHandlerCert.lean`, `SvmStep.state` in `Runtime.lean`) slashed the transitive import closures
+  measured by `python3 -B scripts/audit_surface_report.py`:
+
+| Layer | Before (`882e2da`) Mods / Non-Thm / Code / Total LOC | After (`#124` Trim) Mods / Non-Thm / Code / Total LOC | Delta |
+|---|---:|---:|---:|
+| `Svm/Spec` | 1 / 173 / 287 / 373 | 1 / 173 / 287 / 373 | 0 (zero imports) |
+| `Svm/Decl` | 279 / 60,795 / 239,501 / 271,843 | **154 / 24,303 / 115,051 / 133,643** | **-125 mods / -36,492 non-thm (-60.0%) / -138,200 total (-50.8%), 0 `Compiler.*`** |
+| `Svm/Chain` | 45 / 18,250 / 48,362 / 56,591 | **31 / 5,658 / 21,865 / 26,140** | **-14 mods / -12,592 non-thm (-69.0%) / -30,451 total (-53.8%), 0 `Lower`/`Proofs`/`Optimize`/`Validate`/`Hygiene`** |
+| `Svm/Checker` | 1 / 1,213 / 1,213 / 1,383 | 1 / 1,213 / 1,213 / 1,383 | 0 (`import Lean` only) |
+| `Svm/{Spec,Decl,Chain}` | 279 / 60,795 / 239,501 / 271,843 | **168 / 26,214 / 120,215 / 139,717** | **-111 mods / -34,581 non-thm (-56.9%) / -132,126 total (-48.6%)** |
+
+  Reproduce this table anytime (and check for unreachable `.lean` files under `LeanSVM/`):
+  ```bash
+  python3 -B scripts/audit_surface_report.py
+  # With external consumer root & target program Audit/ directory:
+  python3 -B scripts/audit_surface_report.py --consumer <consumer-dir> --audit-dir <Prog/Audit> --check-dead
+  ```
 - Dead-code purge (`#124` Part B): removed **-57,702 net lines** in `7ca3081` + `3f43b6c` (76 dead files, `iris`
   dep, `equiv-asymmetric-svm/`, loader models, dead `SolanaProg` front end) and **-9,706 net lines** across 18
-  unused `Verify/` tactic/experiment modules + `Shake256` + `RodataProofs` (**-67,408 total lines purged**, bringing
-  the Lean workspace to **375 `.lean` files / 320,312 LOC**).
+  unused `Verify/` tactic/experiment modules + `Shake256` + `RodataProofs` (**-67,408 total lines purged**;
+  `scripts/audit_surface_report.py --check-dead` confirms **0** unreachable `.lean` files remain under `LeanSVM/`).
 
 ### 1.3 The One Top Theorem (`LeanSVM.Svm.ChainRefines`)
 

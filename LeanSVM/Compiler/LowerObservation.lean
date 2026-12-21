@@ -13,6 +13,7 @@
   Complete kernel proofs, strictly standard axioms `[propext, Classical.choice, Quot.sound]`.
 -/
 import LeanSVM.Compiler.IR
+import LeanSVM.Compiler.ObservationCore
 import LeanSVM.Compiler.CompileProofs
 import LeanSVM.Verify.Hygiene
 
@@ -26,49 +27,8 @@ open LeanSVM.Compiler.LowerProofs
 open LeanSVM.Compiler.ProgramRefinement
 open LeanSVM.Compiler.CompileProofs
 
-/-! ## 1. Observation Input, Output, and Operational Halting -/
-
-/-- Initial execution observation for `evalIRProg` under `CompileProofs.solanaSyscallSem`.
-    `privateRegion` isolates compiler-private stack/spill scratch addresses from observable
-    account and input memory. -/
-structure Input where
-  ptr           : Ptr
-  initMem       : UInt64 → UInt8
-  initStackSp   : UInt64
-  rodataBase    : UInt64 := 0
-  hostState     : SvmMeta
-  privateRegion : UInt64 → Prop := fun _ => False
-
-/-- Construct an observation `Input` from a `SvmState` snapshot. -/
-def Input.ofSvmState (ptr : Ptr) (s : SvmState)
-    (initStackSp : UInt64 := s.stackSp) (rodataBase : UInt64 := 0)
-    (privateRegion : UInt64 → Prop := fun _ => False) : Input where
-  ptr           := ptr
-  initMem       := s.mem
-  initStackSp   := initStackSp
-  rodataBase    := rodataBase
-  hostState     := s.toMeta
-  privateRegion := privateRegion
-
-/-- Whole-program observable execution output: return code, final byte memory, and final host
-    metadata (`logs`, `cpiTrace`, `returnData`, etc.). -/
-structure Output where
-  retCode   : UInt64
-  finalMem  : UInt64 → UInt8
-  finalHost : SvmMeta
-
-/-- Reconstruct a full `SvmState` from an observation `Output`. -/
-def Output.toSvmState (y : Output) : SvmState :=
-  SvmState.ofMemMeta y.finalMem y.finalHost
-
-theorem Output.ext {a b : Output}
-    (hRet : a.retCode = b.retCode)
-    (hMem : a.finalMem = b.finalMem)
-    (hHost : a.finalHost = b.finalHost) : a = b := by
-  cases a
-  cases b
-  simp only [Output.mk.injEq]
-  exact ⟨hRet, hMem, hHost⟩
+/-! ## 1. Observation Input, Output, and Operational Halting
+       (`Input`, `Output`, `ObsEq` live in `LeanSVM.Compiler.ObservationCore`) -/
 
 /-- Fuel-indexed halting predicate for `evalIRProg` under `CompileProofs.solanaSyscallSem`. -/
 def IRHaltsWithFuel (p : Program) (fuel : Nat) (x : Input) (y : Output) : Prop :=
@@ -110,13 +70,6 @@ theorem IRHalts_deterministic {p : Program} {x : Input} {y1 y2 : Output}
 
 /-! ## 2. Observational Equivalence (`ObsEq`) & Algebraic Laws -/
 
-/-- Observational equivalence up to `x.privateRegion`: return codes and host states match
-    exactly, and final byte memories agree outside `x.privateRegion` (`MemAgreeOutside`). -/
-def ObsEq (x : Input) (a b : Output) : Prop :=
-  a.retCode = b.retCode ∧
-  a.finalHost = b.finalHost ∧
-  MemAgreeOutside x.privateRegion a.finalMem b.finalMem
-
 /-- Bridge between `ObsEq` and explicit pointwise memory agreement outside `x.privateRegion`. -/
 theorem obsEq_iff (x : Input) (a b : Output) :
     ObsEq x a b ↔
@@ -124,16 +77,6 @@ theorem obsEq_iff (x : Input) (a b : Output) :
       a.finalHost = b.finalHost ∧
       (∀ addr : UInt64, ¬ x.privateRegion addr → a.finalMem addr = b.finalMem addr) :=
   Iff.rfl
-
-theorem ObsEq.refl (x : Input) (a : Output) : ObsEq x a a :=
-  ⟨rfl, rfl, fun _ _ => rfl⟩
-
-theorem ObsEq.symm {x : Input} {a b : Output} (h : ObsEq x a b) : ObsEq x b a :=
-  ⟨h.1.symm, h.2.1.symm, MemAgreeOutside.symm h.2.2⟩
-
-theorem ObsEq.trans {x : Input} {a b c : Output}
-    (hab : ObsEq x a b) (hbc : ObsEq x b c) : ObsEq x a c :=
-  ⟨hab.1.trans hbc.1, hab.2.1.trans hbc.2.1, MemAgreeOutside.trans hab.2.2 hbc.2.2⟩
 
 /-- Monotonicity in `privateRegion`: widening the private region preserves `ObsEq`. -/
 theorem ObsEq.weaken_private {x : Input} {P2 : UInt64 → Prop} {a b : Output}

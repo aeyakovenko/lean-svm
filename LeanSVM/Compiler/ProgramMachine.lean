@@ -7,8 +7,7 @@
   by 4096, and lands at `pc + 1 + imm`. Syscalls use `solanaSyscallSem` on `r1..r5` (`r0`
   result). `exit` restores the caller, or halts with `r0` on an empty frame stack.
 -/
-import LeanSVM.Compiler.LowerObservation
-import LeanSVM.Verify.Hygiene
+import LeanSVM.Compiler.ObservationCore
 
 namespace LeanSVM.Compiler.ProgramMachine
 
@@ -430,8 +429,5 @@ theorem witness_div_zero_traps :
           decide
   rw [← hRun] at hHalted
   exact hNever fuel hHalted
-
-#eval LeanSVM.Verify.Hygiene.auditNamespace
-  ((``machineStep_deterministic).getPrefix.toString ++ ".")
 
 end LeanSVM.Compiler.ProgramMachine
