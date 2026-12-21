@@ -1840,6 +1840,11 @@ inductive SvmStep (α : Type) where
   | ok (val : α) (st : SvmState)
   | err (code : UInt64) (st : SvmState)
 
+/-- Extract the resulting `SvmState` from a `SvmStep`, whether `.ok` or `.err`. -/
+def SvmStep.state {α : Type} : SvmStep α → SvmState
+  | .ok _ s => s
+  | .err _ s => s
+
 /-- Zero-cost Solana program monad with full executable Lean 4 verification semantics. -/
 abbrev SolanaM (α : Type) := SvmState → SvmStep α
 

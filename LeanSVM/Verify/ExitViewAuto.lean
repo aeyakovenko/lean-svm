@@ -1,5 +1,4 @@
 import LeanSVM.Verify.SlotFrameAuto
-import LeanSVM.Compiler.SourceSimulation
 import LeanSVM.Verify.ConstructiveExitAuto
 import LeanSVM.Verify.TxForward
 import LeanSVM.Verify.MathSpecs
@@ -14,7 +13,8 @@ namespace LeanSVM.Verify.ExitViewAuto
 
 open LeanSVM LeanSVM.Verify MathSpecs TxForward SymExec
 open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.ConstructiveExitAuto
-open LeanSVM.Compiler.SourceSimulation (stepState)
+
+private abbrev stepState {α : Type} : SvmStep α → SvmState := SvmStep.state
 
 /-- A module's own clock read `g` (it runs wherever the SDK's `getClockSlot` does, see `fwd_clock_of`) as an exact
     certificate on its `stepState`, with the stack pointer it leaves. -/

@@ -2,15 +2,15 @@ import LeanSVM.Verify.TxCpiFrameAuto
 import LeanSVM.Verify.LinkedCpiAuto
 import LeanSVM.Verify.CpiInvokeAuto
 import LeanSVM.Verify.Hygiene
-import LeanSVM.Compiler.SourceSimulation
 import LeanSVM.Verify.Specs
 
 /-! Reorder a variable read-only tail of CPI account pairs into canonical meta and info batches.
     Only the account headers are read. All stores are confined to two disjoint stack slices. -/
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.WireAuto.CpiBufAuto
-open LeanSVM.Compiler.SourceSimulation (stepState)
 namespace LeanSVM.Verify.CpiTrail
+
+private abbrev stepState {α : Type} : SvmStep α → SvmState := SvmStep.state
 
 private def putMeta (p v : Ptr) (st : SvmState) := stepState (CPI.writeMeta p v 0 0 st)
 private def putInfo (q a : Ptr) (st : SvmState) := stepState (CPI.writeAccountInfo q a st)

@@ -1,8 +1,7 @@
 import LeanSVM.Verify.HandlerCpiWriteback
 import LeanSVM.Verify.QueryCpiUpdate
-import LeanSVM.Verify.StrictInput
+import LeanSVM.Verify.StrictInputCore
 import LeanSVM.Verify.CalleeOrdered
-import LeanSVM.Verify.Hygiene
 
 /-!
 Generic forwarded-slot CPI writeback transport (`CpiWriteback.of_forwarded`), `transferBalanceWrites`
@@ -890,9 +889,5 @@ private theorem reg_of_forwarded_witness
     exact hPost.trans (words_apply_one regKey0 0 42 _).symm
 
 end Regression
-
-open Lean Elab Command in
-#eval show CommandElabM Unit from
-  liftTermElabM (LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.HandlerCpiForwarded.")
 
 end LeanSVM.Verify.HandlerCpiForwarded

@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslGenericEntry
+import LeanSVM.Verify.VerifiedHandlerCert
 import LeanSVM.Verify.SplExitAuto
 import LeanSVM.Svm.WitnessKit
 import LeanSVM.Compiler.CertifyDriver

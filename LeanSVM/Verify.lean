@@ -146,6 +146,7 @@ import LeanSVM.Verify.HandlerCpiWriteback
 import LeanSVM.Verify.HandlerCpiForwarded
 import LeanSVM.Verify.VerifiedHandler
 import LeanSVM.Verify.VerifiedCpiHandler
+import LeanSVM.Verify.VerifiedHandlerCert
 import LeanSVM.Verify.DslArith
 import LeanSVM.Verify.DslEvent
 import LeanSVM.Verify.DslLoop

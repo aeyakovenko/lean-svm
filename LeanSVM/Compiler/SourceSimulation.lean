@@ -39,9 +39,7 @@ theorem MachRel.ofMemMeta_eq {mc : MonoMach} {s : SvmState} (h : MachRel mc s) :
 def errVal (code : UInt64) : MonoVal := .ctor 1 [.scalar code, .erased]
 
 /-- Extract the post-state of a `SvmStep α`. -/
-def stepState {α : Type} : SvmStep α → SvmState
-  | .ok _ s => s
-  | .err _ s => s
+abbrev stepState {α : Type} : SvmStep α → SvmState := SvmStep.state
 
 /-- Representation of a `SvmStep α` outcome as a `MonoVal`, parameterized by a value relation `R`. -/
 def StepValRep {α : Type} (R : α → MonoVal → Prop) : SvmStep α → MonoVal → Prop

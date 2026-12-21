@@ -1,6 +1,5 @@
 import LeanSVM.Verify.ConstructiveCpiFwd
 import LeanSVM.Verify.CpiSlotEffect
-import LeanSVM.Compiler.SourceSimulation
 import LeanSVM.Verify.CpiStaging
 import LeanSVM.Verify.SymExec
 import LeanSVM.Verify.ConstructiveTokenOpsAuto
@@ -9,7 +8,8 @@ import LeanSVM.Verify.ConstructiveTokenOpsAuto
 namespace LeanSVM.Verify.SignedMint
 open LeanSVM LeanSVM.CPI LeanSVM.Verify MathSpecs CpiInvokeAuto
 open LeanSVM.Verify.WireAuto.CpiBufAuto (inAccMem)
-open LeanSVM.Compiler.SourceSimulation (stepState)
+
+private abbrev stepState {α : Type} : SvmStep α → SvmState := SvmStep.state
 
 structure Request where
   token : AccountView

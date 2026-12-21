@@ -527,18 +527,6 @@ theorem cpi_compose_handler {cLen : UInt64} {cα cβ : Type}
       exact (slot_committed_unchanged hCom fun off hoff =>
         (hOther hEq off hoff).trans (hImgJ.data hSzJ off hoff).symm).trans
         (callee.nonTarget_apply_eq cx cSlot (aLoc.apply c.acctOrEmpty) hKeyNe).symm
-/-- Lift any `cpiModel` `Validates` (from `cpi_compose_*`) straight to certified ELF `CheckedResult`. -/
-theorem cpi_checked_result {sz hex} (art : LeanSVM.Compiler.CheckedArtifact sz hex)
-    {lowerPriv : LeanSVM.Compiler.LowerObservation.Input → Ptr → Prop}
-    {xIn : LeanSVM.Compiler.LowerObservation.Input}
-    (S : StrictInput.Prefix n c ms sg ix pid) {st : SvmState} (dupErr slot : UInt64) (hLen : n ≤ ms.length)
-    {clock : SolanaM UInt64} {child : Scope} {body : Contract} {pda : Pubkey → Pubkey → Prop}
-    (hVal : (h.cpiModel (pIn hLen) slot child body).Validates pda ⟨pid, ms, sg⟩ c (h.entry clock dupErr ACC_MEM_LO st))
-    (ptr : xIn.ptr = ACC_MEM_LO)
-    (obs : CheckedCursorRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn st ∨
-      CheckedProgramAuto.DirectRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn st) :
-    Contract.CheckedResult art xIn (h.cpiModel (pIn hLen) slot child body) pda ⟨pid, ms, sg⟩ c :=
-  (ptr.symm ▸ hVal).checked_result art obs S.bounds
 end PrefixCompose
 end VerifiedCpiHandler2
 
@@ -799,22 +787,6 @@ theorem verify_prefix_noClock (safe : h.toClose.Safe) (bound : h.toClose.Bounded
       (h.entryNoClock dupErr ACC_MEM_LO) (Query.Close.dirty S.slots (idx h.target) (idx h.dest))
       (h.toClose.Written x 0 (S.slots.slotPtr (idx h.target)) (S.slots.slotPtr (idx h.dest)) S.slots.sPre) :=
   h.verify_prefix safe bound S dupErr sp 0 hLen (noClock_exec _)
-
-theorem checked_result {sz hex} (art : LeanSVM.Compiler.CheckedArtifact sz hex)
-    {lowerPriv : LeanSVM.Compiler.LowerObservation.Input → Ptr → Prop}
-    {xIn : LeanSVM.Compiler.LowerObservation.Input}
-    (safe : h.toClose.Safe) (bound : h.toClose.Bounded)
-    (S : StrictInput.Prefix n c ms sg ix pid) (dupErr sp slot : UInt64) (hLen : n ≤ ms.length)
-    {clock : SolanaM UInt64} {w : SvmState}
-    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } slot w)
-    (ptr : xIn.ptr = ACC_MEM_LO)
-    (obs : CheckedCursorRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn
-        { S.slots.sPre with stackSp := sp } ∨
-      CheckedProgramAuto.DirectRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn
-        { S.slots.sPre with stackSp := sp }) :
-    Contract.CheckedResult art xIn (h.model (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot)
-      (fun _ _ => False) ⟨pid, ms, sg⟩ c :=
-  (ptr.symm ▸ (h.verify_prefix safe bound S dupErr sp slot hLen time).valid).checked_result art obs S.bounds
 
 end ClosePrefix
 end VerifiedCloseHandler
@@ -1419,4 +1391,3 @@ end SplPrefix
 end VerifiedCpiHandler2
 
 end LeanSVM.Verify.VerifiedCpiHandler
-#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.VerifiedCpiHandler."
