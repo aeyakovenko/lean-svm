@@ -2,7 +2,6 @@ import LeanSVM.Types
 import LeanSVM.Sha256
 import LeanSVM.Keccak256
 import LeanSVM.Blake3
-import LeanSVM.Shake256
 import LeanSVM.Ed25519
 import LeanSVM.Runtime
 import LeanSVM.Rodata
@@ -38,7 +37,6 @@ import LeanSVM.Compiler.Driver
 import LeanSVM.Compiler.Certify
 import LeanSVM.Compiler.CertifiedEndToEnd
 import LeanSVM.Compiler.LowerTraceSelfTest
-import LeanSVM.Compiler.RodataProofs
 import LeanSVM.Compiler.CertificateArtifact
 import LeanSVM.Compiler.CheckedArtifact
 import LeanSVM.Compiler.CertificateSHA256Replay
