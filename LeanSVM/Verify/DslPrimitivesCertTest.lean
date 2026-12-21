@@ -28,6 +28,7 @@ private def checkStrict (nm : Lean.Name) : Lean.Elab.Command.CommandElabM Unit :
     throwError "compileEntrypointCertifiedStrict failed for {nm}: {err}"
 
 #eval checkStrict ``dslPrimitivesEntry
+#eval checkStrict ``scaleU128SatEntry
 #eval checkStrict ``idCopyFromIxEntry
 
 end LeanSVM.Verify.DslPrimitivesCertTest

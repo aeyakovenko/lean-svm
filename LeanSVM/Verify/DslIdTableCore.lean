@@ -19,16 +19,37 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.DslLoop
 
 /-! ### 1. `IdTable` Layout & Pure `List UInt64` Semantics -/
 
-/-- Fixed-capacity `u64` ID-table `[count : u64 @ countOff, ids : u64 × cap @ baseOff]`
-    inside account role `acct`. -/
+/-- Width of the length prefix stored at `IdTable.countOff`.
+    Defaults to `.u8` (Percolator `Matcher`, `OracleAmmMatcher`, `PercolatorVault` layouts),
+    while `.u64` supports 8-byte aligned count headers. -/
+inductive IdCountWidth where
+  | u8
+  | u64
+  deriving DecidableEq, BEq, Repr
+
+/-- Fixed-capacity `u64` ID-table `[count @ countOff, ids : u64 × cap @ baseOff]`
+    inside account role `acct`, parameterized by `countWidth` (default `.u8`). -/
 structure IdTable (ι : Type) where
-  acct     : ι
-  countOff : UInt64
-  baseOff  : UInt64
-  cap      : Nat
+  acct       : ι
+  countOff   : UInt64
+  baseOff    : UInt64
+  cap        : Nat
+  countWidth : IdCountWidth := .u8
 
 namespace IdTable
 variable {ι : Type} (t : IdTable ι)
+
+/-- Byte width of the stored count field (`1` for `.u8`, `8` for `.u64`). -/
+@[inline] def countSize : Nat :=
+  match t.countWidth with
+  | .u8 => 1
+  | .u64 => 8
+
+/-- Effective representable maximum count (`min cap 255` for `.u8`, `cap` for `.u64`). -/
+@[inline] def countCap : Nat :=
+  match t.countWidth with
+  | .u8 => Min.min t.cap 255
+  | .u64 => t.cap
 
 /-- Exact byte offset (in `Nat`) of entry `i`. -/
 @[inline] def elemOffNat (i : Nat) : Nat := t.baseOff.toNat + 8 * i
@@ -36,15 +57,17 @@ variable {ι : Type} (t : IdTable ι)
 /-- `UInt64` byte offset of entry `i`. -/
 @[inline] def elemOff (i : Nat) : UInt64 := t.baseOff + UInt64.ofNat (8 * i)
 
-/-- Account-bounds predicate guaranteeing `countOff` and all `cap` entries fit in `data`. -/
+/-- Account-bounds predicate guaranteeing `countOff` (`countSize` bytes) and all `cap` entries fit. -/
 def Fits (x : Query.Inputs ι) : Prop :=
-  t.countOff.toNat + 8 ≤ (x.acct t.acct).data.size ∧
+  t.countOff.toNat + t.countSize ≤ (x.acct t.acct).data.size ∧
   t.baseOff.toNat + 8 * t.cap ≤ (x.acct t.acct).data.size ∧
   (x.acct t.acct).data.size < 2 ^ 64
 
-/-- Raw stored `count` word at `countOff`. -/
+/-- Raw stored `count` value at `countOff` widened to `UInt64`. -/
 def countVal (x : Query.Inputs ι) : UInt64 :=
-  byteArrayReadU64 (x.acct t.acct).data t.countOff.toNat
+  match t.countWidth with
+  | .u8 => (byteArrayRead (x.acct t.acct).data t.countOff.toNat).toUInt64
+  | .u64 => byteArrayReadU64 (x.acct t.acct).data t.countOff.toNat
 
 /-- Active entry count, clamped at `t.cap`. -/
 def activeLen (x : Query.Inputs ι) : Nat :=
@@ -105,22 +128,46 @@ theorem mem_ids_iff (x : Query.Inputs ι) (v : UInt64) :
 theorem elemOff_toNat {x : Query.Inputs ι} (ht : t.Fits x) {i : Nat} (hi : i < t.cap) :
     (t.elemOff i).toNat = t.elemOffNat i := by
   unfold elemOff elemOffNat
-  have h1 : 8 * i < 2 ^ 64 := by
-    have := ht.2.1
-    have := ht.2.2
-    omega
+  have ⟨_, hCap, hSz⟩ := ht
   have hOf : (UInt64.ofNat (8 * i)).toNat = 8 * i := by
-    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt h1]
-  have hSum : t.baseOff.toNat + (UInt64.ofNat (8 * i)).toNat < 2 ^ 64 := by
-    have := ht.2.1
-    have := ht.2.2
-    omega
-  rw [u64_add_toNat_noWrap hSum, hOf]
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+  rw [u64_add_toNat_noWrap (by omega), hOf]
+
+theorem idx_lt_pow64 {x : Query.Inputs ι} (ht : t.Fits x) {i : Nat} (hi : i < t.cap) :
+    i < 2 ^ 64 := by
+  have ⟨_, hCap, hSz⟩ := ht
+  omega
+
+/-- Declarative `Query` reading `count` according to `t.countWidth` (`Query.byte` for `.u8`,
+    `Query.word` for `.u64`). -/
+@[inline] def readCountQ {l : Nat} : Query ι l UInt64 :=
+  match t.countWidth with
+  | .u8 => Query.bind (Query.byte t.acct t.countOff) (fun b => Query.pure b.toUInt64)
+  | .u64 => Query.word t.acct t.countOff
 
 theorem fits_count {x : Query.Inputs ι} (ht : t.Fits x) :
-    Query.Fits x t.acct t.countOff 8 := by
+    Query.Fits x t.acct t.countOff t.countSize := by
   rw [Query.Fits.iff_le_size ht.2.2]
   exact ht.1
+
+theorem readCountQ_bounded {l : Nat} {x : Query.Inputs ι} (ht : t.Fits x) :
+    (t.readCountQ (l := l)).bounded x := by
+  have hfc := t.fits_count ht
+  unfold readCountQ countSize at *
+  cases h : t.countWidth with
+  | u8 =>
+    rw [h] at hfc
+    exact ⟨hfc, fun _ _ => trivial⟩
+  | u64 =>
+    rw [h] at hfc
+    exact hfc
+
+theorem readCountQ_eval {l : Nat} (x : Query.Inputs ι) :
+    (t.readCountQ (l := l)).eval x = .ok (t.countVal x) := by
+  unfold readCountQ countVal
+  cases t.countWidth with
+  | u8 => rfl
+  | u64 => rfl
 
 theorem fits_elem {x : Query.Inputs ι} (ht : t.Fits x) {i : Nat} (hi : i < t.cap) :
     Query.Fits x t.acct (t.elemOff i) 8 := by
@@ -158,7 +205,7 @@ variable {ι : Type} {l : Nat}
 
 /-- Declarative membership query checking `target ∈ t.ids x` (0 heap, statically unrolled). -/
 @[inline] def idContains (t : IdTable ι) (target : UInt64) : Query ι l Bool :=
-  Query.bind (Query.word t.acct t.countOff) (fun count =>
+  Query.bind t.readCountQ (fun count =>
     idContainsFrom t count target 0 t.cap)
 
 theorem idContainsFrom_bounded (t : IdTable ι) (count target : UInt64) (x : Query.Inputs ι)
@@ -179,7 +226,7 @@ theorem idContainsFrom_bounded (t : IdTable ι) (count target : UInt64) (x : Que
 
 theorem idContains_bounded (t : IdTable ι) (target : UInt64) {x : Query.Inputs ι} (ht : t.Fits x) :
     (idContains (l := l) t target).bounded x :=
-  ⟨t.fits_count ht, fun count _ => idContainsFrom_bounded t count target x ht 0 t.cap (by omega)⟩
+  ⟨t.readCountQ_bounded ht, fun count _ => idContainsFrom_bounded t count target x ht 0 t.cap (by omega)⟩
 
 theorem idContainsFrom_eval (t : IdTable ι) (count target : UInt64) (x : Query.Inputs ι)
     (ht : t.Fits x) : ∀ i rem, i + rem ≤ t.cap →
@@ -188,11 +235,7 @@ theorem idContainsFrom_eval (t : IdTable ι) (count target : UInt64) (x : Query.
   | i, 0, _ => by
     simp [idContainsFrom, Query.pure, IdTable.idsSlice_zero]
   | i, rem + 1, hle => by
-    have hiLt64 : i < 2 ^ 64 := by
-      have := ht.2.1
-      have := ht.2.2
-      omega
-    have hltIff := u64_ofNat_lt_iff (i := i) (c := count) hiLt64
+    have hltIff := u64_ofNat_lt_iff (i := i) (c := count) (t.idx_lt_pow64 ht (by omega))
     unfold idContainsFrom
     dsimp only [Query.branch, Query.bind, Query.pure]
     by_cases hlt : i < count.toNat
@@ -224,8 +267,7 @@ theorem idContains_eval (t : IdTable ι) (target : UInt64) {x : Query.Inputs ι}
     (idContains (l := l) t target).eval x = .ok (decide (target ∈ t.ids x)) := by
   unfold idContains
   dsimp only [Query.bind]
-  change (Except.ok (t.countVal x) >>= fun count =>
-    (idContainsFrom (l := l) t count target 0 t.cap).eval x) = _
+  rw [t.readCountQ_eval x]
   simp only [Bind.bind, Except.bind]
   rw [idContainsFrom_eval (l := l) t (t.countVal x) target x ht 0 t.cap (by omega)]
   apply congrArg Except.ok
@@ -255,7 +297,7 @@ theorem idContains_eval_false_iff (t : IdTable ι) (target : UInt64) {x : Query.
 /-- Declarative first-index query: returns first `idx < (t.ids x).length` matching `target`,
     or `UInt64.ofNat t.cap` if absent (0 heap). -/
 @[inline] def idIndex (t : IdTable ι) (target : UInt64) : Query ι l UInt64 :=
-  Query.bind (Query.word t.acct t.countOff) (fun count =>
+  Query.bind t.readCountQ (fun count =>
     idIndexFrom t count target 0 t.cap)
 
 /-- Failing variant of `idIndex`: returns matching index or fails with `err`. -/
@@ -281,7 +323,7 @@ theorem idIndexFrom_bounded (t : IdTable ι) (count target : UInt64) (x : Query.
 
 theorem idIndex_bounded (t : IdTable ι) (target : UInt64) {x : Query.Inputs ι} (ht : t.Fits x) :
     (idIndex (l := l) t target).bounded x :=
-  ⟨t.fits_count ht, fun count _ => idIndexFrom_bounded t count target x ht 0 t.cap (by omega)⟩
+  ⟨t.readCountQ_bounded ht, fun count _ => idIndexFrom_bounded t count target x ht 0 t.cap (by omega)⟩
 
 theorem idIndexOrFail_bounded (t : IdTable ι) (target err : UInt64) {x : Query.Inputs ι}
     (ht : t.Fits x) :
@@ -319,11 +361,7 @@ theorem idIndexFrom_eval (t : IdTable ι) (count target : UInt64) (x : Query.Inp
   | i, 0, _ => by
     simp [idIndexFrom, Query.pure, IdTable.idsSlice_zero, listFindIdx]
   | i, rem + 1, hle => by
-    have hiLt64 : i < 2 ^ 64 := by
-      have := ht.2.1
-      have := ht.2.2
-      omega
-    have hltIff := u64_ofNat_lt_iff (i := i) (c := count) hiLt64
+    have hltIff := u64_ofNat_lt_iff (i := i) (c := count) (t.idx_lt_pow64 ht (by omega))
     unfold idIndexFrom
     dsimp only [Query.branch, Query.bind, Query.pure]
     by_cases hlt : i < count.toNat
@@ -346,8 +384,7 @@ theorem idIndex_eval (t : IdTable ι) (target : UInt64) {x : Query.Inputs ι} (h
     (idIndex (l := l) t target).eval x = .ok (UInt64.ofNat (listFindIdx (t.ids x) target 0 t.cap)) := by
   unfold idIndex
   dsimp only [Query.bind]
-  change (Except.ok (t.countVal x) >>= fun count =>
-    (idIndexFrom (l := l) t count target 0 t.cap).eval x) = _
+  rw [t.readCountQ_eval x]
   simp only [Bind.bind, Except.bind]
   simpa [IdTable.ids, IdTable.activeLen] using
     idIndexFrom_eval (l := l) t (t.countVal x) target x ht 0 t.cap (Nat.zero_add _ ▸ Nat.le_refl _)
@@ -470,8 +507,8 @@ theorem idIndex_eval_found_iff (t : IdTable ι) (target idx : UInt64) {x : Query
 
 /-- Declarative subset query checking `∀ id ∈ t₁.ids x, id ∈ t₂.ids x` (0 heap). -/
 @[inline] def idSubset (t₁ t₂ : IdTable ι) : Query ι l Bool :=
-  Query.bind (Query.word t₁.acct t₁.countOff) (fun c₁ =>
-    Query.bind (Query.word t₂.acct t₂.countOff) (fun c₂ =>
+  Query.bind t₁.readCountQ (fun c₁ =>
+    Query.bind t₂.readCountQ (fun c₂ =>
       idSubsetFrom t₁ t₂ c₁ c₂ 0 t₁.cap))
 
 theorem idSubsetFrom_bounded (t₁ t₂ : IdTable ι) (c₁ c₂ : UInt64) (x : Query.Inputs ι)
@@ -494,8 +531,9 @@ theorem idSubsetFrom_bounded (t₁ t₂ : IdTable ι) (c₁ c₂ : UInt64) (x : 
 theorem idSubset_bounded (t₁ t₂ : IdTable ι) {x : Query.Inputs ι}
     (ht₁ : t₁.Fits x) (ht₂ : t₂.Fits x) :
     (idSubset (l := l) t₁ t₂).bounded x :=
-  ⟨t₁.fits_count ht₁, fun c₁ _ =>
-    ⟨t₂.fits_count ht₂, fun c₂ _ => idSubsetFrom_bounded t₁ t₂ c₁ c₂ x ht₁ ht₂ 0 t₁.cap (by omega)⟩⟩
+  ⟨t₁.readCountQ_bounded ht₁, fun c₁ _ =>
+    ⟨t₂.readCountQ_bounded ht₂, fun c₂ _ =>
+      idSubsetFrom_bounded t₁ t₂ c₁ c₂ x ht₁ ht₂ 0 t₁.cap (by omega)⟩⟩
 
 theorem idSubsetFrom_eval (t₁ t₂ : IdTable ι) (c₁ c₂ : UInt64) (x : Query.Inputs ι)
     (ht₁ : t₁.Fits x) (ht₂ : t₂.Fits x) : ∀ i rem, i + rem ≤ t₁.cap →
@@ -505,11 +543,7 @@ theorem idSubsetFrom_eval (t₁ t₂ : IdTable ι) (c₁ c₂ : UInt64) (x : Que
   | i, 0, _ => by
     simp [idSubsetFrom, Query.pure, IdTable.idsSlice_zero]
   | i, rem + 1, hle => by
-    have hiLt64 : i < 2 ^ 64 := by
-      have := ht₁.2.1
-      have := ht₁.2.2
-      omega
-    have hltIff := u64_ofNat_lt_iff (i := i) (c := c₁) hiLt64
+    have hltIff := u64_ofNat_lt_iff (i := i) (c := c₁) (t₁.idx_lt_pow64 ht₁ (by omega))
     unfold idSubsetFrom
     dsimp only [Query.branch, Query.bind, Query.pure]
     by_cases hlt : i < c₁.toNat
@@ -551,10 +585,10 @@ theorem idSubset_eval (t₁ t₂ : IdTable ι) {x : Query.Inputs ι}
     (idSubset (l := l) t₁ t₂).eval x = .ok (decide (∀ id ∈ t₁.ids x, id ∈ t₂.ids x)) := by
   unfold idSubset
   dsimp only [Query.bind]
-  change (Except.ok (t₁.countVal x) >>= fun c₁ =>
-    Except.ok (t₂.countVal x) >>= fun c₂ =>
-      (idSubsetFrom (l := l) t₁ t₂ c₁ c₂ 0 t₁.cap).eval x) = _
+  rw [t₁.readCountQ_eval x]
   simp only [Bind.bind, Except.bind]
+  rw [t₂.readCountQ_eval x]
+  dsimp only
   rw [idSubsetFrom_eval (l := l) t₁ t₂ (t₁.countVal x) (t₂.countVal x) x ht₁ ht₂ 0 t₁.cap (by omega)]
   apply congrArg Except.ok
   apply Bool.eq_iff_iff.mpr
@@ -579,7 +613,7 @@ theorem idSubset_eval_iff (t₁ t₂ : IdTable ι) {x : Query.Inputs ι}
 
 /-- Declarative uniqueness query checking `(t.ids x).Nodup` (0 heap, reuses `idContainsFrom`). -/
 @[inline] def idNoDup (t : IdTable ι) : Query ι l Bool :=
-  Query.bind (Query.word t.acct t.countOff) (fun count =>
+  Query.bind t.readCountQ (fun count =>
     idNoDupFrom t count 0 t.cap)
 
 theorem idNoDupFrom_bounded (t : IdTable ι) (count : UInt64) (x : Query.Inputs ι)
@@ -601,7 +635,7 @@ theorem idNoDupFrom_bounded (t : IdTable ι) (count : UInt64) (x : Query.Inputs 
 
 theorem idNoDup_bounded (t : IdTable ι) {x : Query.Inputs ι} (ht : t.Fits x) :
     (idNoDup (l := l) t).bounded x :=
-  ⟨t.fits_count ht, fun count _ => idNoDupFrom_bounded t count x ht 0 t.cap (by omega)⟩
+  ⟨t.readCountQ_bounded ht, fun count _ => idNoDupFrom_bounded t count x ht 0 t.cap (by omega)⟩
 
 theorem idNoDupFrom_eval (t : IdTable ι) (count : UInt64) (x : Query.Inputs ι)
     (ht : t.Fits x) : ∀ i rem, i + rem ≤ t.cap →
@@ -610,11 +644,7 @@ theorem idNoDupFrom_eval (t : IdTable ι) (count : UInt64) (x : Query.Inputs ι)
   | i, 0, _ => by
     simp [idNoDupFrom, Query.pure, IdTable.idsSlice_zero]
   | i, rem + 1, hle => by
-    have hiLt64 : i < 2 ^ 64 := by
-      have := ht.2.1
-      have := ht.2.2
-      omega
-    have hltIff := u64_ofNat_lt_iff (i := i) (c := count) hiLt64
+    have hltIff := u64_ofNat_lt_iff (i := i) (c := count) (t.idx_lt_pow64 ht (by omega))
     unfold idNoDupFrom
     dsimp only [Query.branch, Query.bind, Query.pure]
     by_cases hlt : i < count.toNat
@@ -652,8 +682,7 @@ theorem idNoDup_eval (t : IdTable ι) {x : Query.Inputs ι} (ht : t.Fits x) :
     (idNoDup (l := l) t).eval x = .ok (decide (t.ids x).Nodup) := by
   unfold idNoDup
   dsimp only [Query.bind]
-  change (Except.ok (t.countVal x) >>= fun count =>
-    (idNoDupFrom (l := l) t count 0 t.cap).eval x) = _
+  rw [t.readCountQ_eval x]
   simp only [Bind.bind, Except.bind]
   rw [idNoDupFrom_eval (l := l) t (t.countVal x) x ht 0 t.cap (by omega)]
   apply congrArg Except.ok

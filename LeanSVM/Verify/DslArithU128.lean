@@ -18,13 +18,14 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.DslArith
 
 /-! ### 1. Loop-Free `pow10U64` (`0 ≤ k ≤ 19`) -/
 
-/-- Loop-free exact `10^k` for `0 ≤ k ≤ 19` (`10^19 < 2^64`), 5 straight-line steps (0 heap). -/
+/-- Branchless, loop-free exact `10^k` for `0 ≤ k ≤ 19` (`10^19 < 2^64`), 5 straight-line
+    ALU steps with 0 branches and 0 heap (`b_i ∈ {0, 1}` multiplies by `1` or `10^(2^i)`). -/
 @[inline] def pow10U64 (k : UInt64) : UInt64 :=
-  let r : UInt64 := if (k &&& 1) != 0 then 10 else 1
-  let r := if (k &&& 2) != 0 then r * 100 else r
-  let r := if (k &&& 4) != 0 then r * 10000 else r
-  let r := if (k &&& 8) != 0 then r * 100000000 else r
-  if (k &&& 16) != 0 then r * 10000000000000000 else r
+  let r0 : UInt64 := (1 : UInt64) + (k &&& 1) * 9
+  let r1 : UInt64 := r0 * ((1 : UInt64) + ((k >>> 1) &&& 1) * 99)
+  let r2 : UInt64 := r1 * ((1 : UInt64) + ((k >>> 2) &&& 1) * 9999)
+  let r3 : UInt64 := r2 * ((1 : UInt64) + ((k >>> 3) &&& 1) * 99999999)
+  r3 * ((1 : UInt64) + ((k >>> 4) &&& 1) * 9999999999999999)
 
 private theorem pow10U64_fin20 :
     ∀ k : Fin 20, (pow10U64 (UInt64.ofNat k.val)).toNat = 10 ^ k.val := by
@@ -51,12 +52,27 @@ def scaleE6SpecNat (n : Nat) (expo : UInt32) (ceil : Bool) : Nat :=
     let d : Nat := 10 ^ (-e).toNat
     if ceil then (n + d - 1) / d else n / d
 
-/-- Pure `Except` mirror of `E6` scaling. -/
+/-- Pure `Except` mirror of `E6` scaling, guarding extreme exponents so `.eval` never computes
+    huge `10 ^ |expo|` powers while remaining provably equal to the unbounded `scaleE6SpecNat`. -/
 def scaleE6Pure (n : Nat) (expo : UInt32) (ceil : Bool) : Except UInt64 UInt64 :=
-  if scaleE6SpecNat n expo ceil < 2 ^ 64 then
-    .ok (UInt64.ofNat (scaleE6SpecNat n expo ceil))
+  if n == 0 then
+    .ok 0
   else
-    .error Err.arithmeticOverflow
+    let e : Int := i32Val expo + 6
+    if 0 ≤ e then
+      if 19 < e.toNat then
+        .error Err.arithmeticOverflow
+      else
+        let r := n * 10 ^ e.toNat
+        if r < 2 ^ 64 then .ok (UInt64.ofNat r) else .error Err.arithmeticOverflow
+    else
+      let k : Nat := (-e).toNat
+      if 38 < k ∧ n < 2 ^ 128 then
+        .ok (if ceil then 1 else 0)
+      else
+        let d : Nat := 10 ^ k
+        let r := if ceil then (n + d - 1) / d else n / d
+        if r < 2 ^ 64 then .ok (UInt64.ofNat r) else .error Err.arithmeticOverflow
 
 /-- Zero-heap executable `UInt64 → E6` scaling for any two's-complement `expo : UInt32`. -/
 @[inline] def scaleE6Exec (v : UInt64) (expo : UInt32) (ceil : Bool := false) : SolanaM UInt64 := do
@@ -110,9 +126,55 @@ private theorem scaleE6SpecNat_zero (expo : UInt32) (ceil : Bool) :
       simp only [↓reduceIte, Nat.zero_add]
       exact Nat.div_eq_of_lt (by omega)
 
+theorem scaleE6Pure_eq_spec (n : Nat) (expo : UInt32) (ceil : Bool) :
+    scaleE6Pure n expo ceil =
+      if scaleE6SpecNat n expo ceil < 2 ^ 64 then
+        .ok (UInt64.ofNat (scaleE6SpecNat n expo ceil))
+      else
+        .error Err.arithmeticOverflow := by
+  unfold scaleE6Pure
+  by_cases hn0 : n = 0
+  · subst hn0
+    simp [scaleE6SpecNat_zero]
+  · have hnPos : 0 < n := Nat.pos_of_ne_zero hn0
+    have hnBeq : (n == 0) = false := beq_false_of_ne hn0
+    simp only [hnBeq, Bool.false_eq_true, ↓reduceIte]
+    unfold scaleE6SpecNat
+    by_cases hE : 0 ≤ i32Val expo + 6
+    · rw [ite_eq_left hE, ite_eq_left hE]
+      by_cases hGt : 19 < (i32Val expo + 6).toNat
+      · rw [ite_eq_left hGt]
+        have hPow : 10 ^ 20 ≤ 10 ^ (i32Val expo + 6).toNat :=
+          Nat.pow_le_pow_right (by decide) (by omega)
+        have h1020 : 2 ^ 64 ≤ 10 ^ 20 := by decide
+        have hMul : 10 ^ (i32Val expo + 6).toNat ≤ n * 10 ^ (i32Val expo + 6).toNat :=
+          Nat.le_mul_of_pos_left _ hnPos
+        rw [ite_eq_right (by omega)]
+      · rw [ite_eq_right hGt]
+    · rw [ite_eq_right hE, ite_eq_right hE]
+      by_cases hUnder : 38 < (-(i32Val expo + 6)).toNat ∧ n < 2 ^ 128
+      · rw [ite_eq_left hUnder]
+        have hPow : 10 ^ 39 ≤ 10 ^ (-(i32Val expo + 6)).toNat :=
+          Nat.pow_le_pow_right (by decide) (by omega)
+        have h1039 : 2 ^ 128 < 10 ^ 39 := by decide
+        have hdGt : n < 10 ^ (-(i32Val expo + 6)).toNat := by omega
+        cases ceil with
+        | false =>
+          have hq : n / 10 ^ (-(i32Val expo + 6)).toNat = 0 := Nat.div_eq_of_lt hdGt
+          simp [hq]
+        | true =>
+          have hq : (n + 10 ^ (-(i32Val expo + 6)).toNat - 1) /
+              10 ^ (-(i32Val expo + 6)).toNat = 1 := by
+            have hSub : n + 10 ^ (-(i32Val expo + 6)).toNat - 1 =
+                (n - 1) + 1 * 10 ^ (-(i32Val expo + 6)).toNat := by omega
+            rw [hSub, Nat.add_mul_div_right _ _ (by omega), Nat.div_eq_of_lt (by omega)]
+          simp [hq]
+      · rw [ite_eq_right hUnder]
+
 theorem scaleE6Exec_eval (v : UInt64) (expo : UInt32) (ceil : Bool) (s : SvmState) :
     scaleE6Exec v expo ceil s = Query.result s (scaleE6Pure v.toNat expo ceil) := by
-  unfold scaleE6Exec scaleE6Pure
+  rw [scaleE6Pure_eq_spec]
+  unfold scaleE6Exec
   by_cases hv0 : v = 0
   · subst hv0
     have h0 : (0 : UInt64).toNat = 0 := rfl
@@ -284,11 +346,10 @@ theorem scaleE6Exec_eval (v : UInt64) (expo : UInt32) (ceil : Bool) (s : SvmStat
 @[inline] def scaleE6 (v : UInt64) (expo : UInt32) (ceil : Bool := false) : Scalar UInt64 :=
   ⟨scaleE6Exec v expo ceil, scaleE6Pure v.toNat expo ceil, scaleE6Exec_eval v expo ceil⟩
 
-theorem scaleE6_eval_ok_iff (v : UInt64) (expo : UInt32) (ceil : Bool) (r : UInt64) :
-    (scaleE6 v expo ceil).eval = .ok r ↔
-      scaleE6SpecNat v.toNat expo ceil < 2 ^ 64 ∧ r.toNat = scaleE6SpecNat v.toNat expo ceil := by
-  change scaleE6Pure v.toNat expo ceil = .ok r ↔ _
-  unfold scaleE6Pure
+private theorem scaleE6Pure_ok_iff (n : Nat) (expo : UInt32) (ceil : Bool) (r : UInt64) :
+    scaleE6Pure n expo ceil = .ok r ↔
+      scaleE6SpecNat n expo ceil < 2 ^ 64 ∧ r.toNat = scaleE6SpecNat n expo ceil := by
+  rw [scaleE6Pure_eq_spec]
   split
   · rename_i h
     rw [Except.ok.injEq]
@@ -303,6 +364,11 @@ theorem scaleE6_eval_ok_iff (v : UInt64) (expo : UInt32) (ceil : Bool) (r : UInt
     simp only [reduceCtorEq, false_iff]
     rintro ⟨hlt, _⟩
     exact h hlt
+
+theorem scaleE6_eval_ok_iff (v : UInt64) (expo : UInt32) (ceil : Bool) (r : UInt64) :
+    (scaleE6 v expo ceil).eval = .ok r ↔
+      scaleE6SpecNat v.toNat expo ceil < 2 ^ 64 ∧ r.toNat = scaleE6SpecNat v.toNat expo ceil :=
+  scaleE6Pure_ok_iff v.toNat expo ceil r
 
 /-- Two-stage 128-bit division by `10^19 * d2` (`10 ≤ d2 ≤ 10^19`), zero loops, zero heap. -/
 @[inline] private def divU128By10p19And (hi lo d2 : UInt64) (ceil : Bool) : UInt64 :=
@@ -474,7 +540,8 @@ theorem scaleU128ToE6Exec_eval (hi lo : UInt64) (expo : UInt32) (ceil : Bool) (s
     have hExpLt32 : expo.toNat < 2 ^ 32 := expo.toNat_lt
     have hExp64 : expo.toUInt64.toNat = expo.toNat := UInt32.toNat_toUInt64 expo
     simp only [hhiBeq, Bool.false_eq_true, ↓reduceIte]
-    unfold scaleE6Pure scaleE6SpecNat i32Val
+    rw [scaleE6Pure_eq_spec]
+    unfold scaleE6SpecNat i32Val
     by_cases hPos : expo < 0x80000000
     · have hPosNat : expo.toNat < 2 ^ 31 := by
         simpa [UInt32.lt_iff_toNat_lt, hSign] using hPos
@@ -596,23 +663,8 @@ theorem scaleU128ToE6Exec_eval (hi lo : UInt64) (expo : UInt32) (ceil : Bool) (s
 theorem scaleU128ToE6_eval_ok_iff (hi lo : UInt64) (expo : UInt32) (ceil : Bool) (r : UInt64) :
     (scaleU128ToE6 hi lo expo ceil).eval = .ok r ↔
       scaleE6SpecNat (hi.toNat * 2 ^ 64 + lo.toNat) expo ceil < 2 ^ 64 ∧
-      r.toNat = scaleE6SpecNat (hi.toNat * 2 ^ 64 + lo.toNat) expo ceil := by
-  change scaleE6Pure (hi.toNat * 2 ^ 64 + lo.toNat) expo ceil = .ok r ↔ _
-  unfold scaleE6Pure
-  split
-  · rename_i h
-    rw [Except.ok.injEq]
-    constructor
-    · intro hr
-      subst hr
-      exact ⟨h, by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt h]⟩
-    · rintro ⟨_, hr⟩
-      apply UInt64.toNat_inj.mp
-      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt h, hr]
-  · rename_i h
-    simp only [reduceCtorEq, false_iff]
-    rintro ⟨hlt, _⟩
-    exact h hlt
+      r.toNat = scaleE6SpecNat (hi.toNat * 2 ^ 64 + lo.toNat) expo ceil :=
+  scaleE6Pure_ok_iff (hi.toNat * 2 ^ 64 + lo.toNat) expo ceil r
 
 end LeanSVM.Verify.DslArithU128
 

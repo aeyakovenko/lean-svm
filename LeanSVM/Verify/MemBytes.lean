@@ -384,4 +384,103 @@ theorem readU64_writeU64_stride_field_ne (s : SvmState) (base : Ptr)
     rw [hW, hR]
     omega)
 
+/-- 1-liner: writing a `u8` field at offset `wOff` preserves a disjoint `u64` field at `rOff`
+    within the same slot of a fixed-stride slot array. -/
+theorem readU64_writeU8_stride_field_ne (s : SvmState) (base : Ptr)
+    {stride cap idx wOff rOff : Nat} (v : UInt8)
+    (hNW : base.toNat + cap * stride ≤ 2 ^ 64)
+    (hIdx : idx < cap) (hfw : wOff + 1 ≤ stride) (hfr : rOff + 8 ≤ stride)
+    (hFieldDisj : rOff + 8 ≤ wOff ∨ wOff + 1 ≤ rOff) :
+    (s.writeU8 (base + UInt64.ofNat (idx * stride) + UInt64.ofNat wOff) v).readU64
+        (base + UInt64.ofNat (idx * stride) + UInt64.ofNat rOff) =
+      s.readU64 (base + UInt64.ofNat (idx * stride) + UInt64.ofNat rOff) := by
+  have ⟨hW, _⟩ := stride_field_toNat hNW hIdx hfw (by decide)
+  have ⟨hR, hRNW⟩ := stride_field_toNat hNW hIdx hfr (by decide)
+  exact readU64_writeU8_disj s _ _ v hRNW (by
+    rw [hW, hR]
+    omega)
+
+/-- Combined slot-or-field disjointness in a fixed-stride table: either the slots differ (`i ≠ j`)
+    or the two in-slot field ranges `(off1, w1)` and `(off2, w2)` are disjoint. -/
+theorem stride_slots_or_fields_disj {base : Ptr} {stride cap i j off1 w1 off2 w2 : Nat}
+    (hNW : base.toNat + cap * stride ≤ 2 ^ 64)
+    (hi : i < cap) (hj : j < cap)
+    (hf1 : off1 + w1 ≤ stride) (hf2 : off2 + w2 ≤ stride) (hw1 : 0 < w1) (hw2 : 0 < w2)
+    (hDisj : i ≠ j ∨ off1 + w1 ≤ off2 ∨ off2 + w2 ≤ off1) :
+    (base + UInt64.ofNat (i * stride) + UInt64.ofNat off1).toNat + w1 ≤
+      (base + UInt64.ofNat (j * stride) + UInt64.ofNat off2).toNat ∨
+    (base + UInt64.ofNat (j * stride) + UInt64.ofNat off2).toNat + w2 ≤
+      (base + UInt64.ofNat (i * stride) + UInt64.ofNat off1).toNat := by
+  rcases hDisj with hne | hfield
+  · exact stride_slots_fields_disj hNW hi hj hne hf1 hf2 hw1 hw2
+  · by_cases hEq : i = j
+    · subst hEq
+      have ⟨h1, _⟩ := stride_field_toNat hNW hi hf1 hw1
+      have ⟨h2, _⟩ := stride_field_toNat hNW hi hf2 hw2
+      rw [h1, h2]
+      omega
+    · exact stride_slots_fields_disj hNW hi hj hEq hf1 hf2 hw1 hw2
+
+/-- Unified fixed-stride preservation: a `u64` write at `(wIdx, wOff)` preserves a `u64` read at
+    `(rIdx, rOff)` whenever either slots differ (`rIdx ≠ wIdx`) or fields are disjoint. -/
+theorem readU64_writeU64_stride_disj (s : SvmState) (base : Ptr)
+    {stride cap wIdx rIdx wOff rOff : Nat} (v : UInt64)
+    (hNW : base.toNat + cap * stride ≤ 2 ^ 64)
+    (hw : wIdx < cap) (hr : rIdx < cap)
+    (hfw : wOff + 8 ≤ stride) (hfr : rOff + 8 ≤ stride)
+    (hDisj : rIdx ≠ wIdx ∨ rOff + 8 ≤ wOff ∨ wOff + 8 ≤ rOff) :
+    (s.writeU64 (base + UInt64.ofNat (wIdx * stride) + UInt64.ofNat wOff) v).readU64
+        (base + UInt64.ofNat (rIdx * stride) + UInt64.ofNat rOff) =
+      s.readU64 (base + UInt64.ofNat (rIdx * stride) + UInt64.ofNat rOff) :=
+  readU64_writeU64_disj s _ _ v
+    (stride_field_toNat hNW hw hfw (by decide)).2
+    (stride_field_toNat hNW hr hfr (by decide)).2
+    (stride_slots_or_fields_disj hNW hr hw hfr hfw (by decide) (by decide) hDisj)
+
+/-- Unified fixed-stride preservation: a `u8` write at `(wIdx, wOff)` preserves a `u64` read at
+    `(rIdx, rOff)` whenever either slots differ (`rIdx ≠ wIdx`) or fields are disjoint. -/
+theorem readU64_writeU8_stride_disj (s : SvmState) (base : Ptr)
+    {stride cap wIdx rIdx wOff rOff : Nat} (v : UInt8)
+    (hNW : base.toNat + cap * stride ≤ 2 ^ 64)
+    (hw : wIdx < cap) (hr : rIdx < cap)
+    (hfw : wOff + 1 ≤ stride) (hfr : rOff + 8 ≤ stride)
+    (hDisj : rIdx ≠ wIdx ∨ rOff + 8 ≤ wOff ∨ wOff + 1 ≤ rOff) :
+    (s.writeU8 (base + UInt64.ofNat (wIdx * stride) + UInt64.ofNat wOff) v).readU64
+        (base + UInt64.ofNat (rIdx * stride) + UInt64.ofNat rOff) =
+      s.readU64 (base + UInt64.ofNat (rIdx * stride) + UInt64.ofNat rOff) :=
+  readU64_writeU8_disj s _ _ v
+    (stride_field_toNat hNW hr hfr (by decide)).2
+    (stride_slots_or_fields_disj hNW hr hw hfr hfw (by decide) (by decide) hDisj)
+
+/-- Unified fixed-stride preservation: a `u64` write at `(wIdx, wOff)` preserves a `u8` read at
+    `(rIdx, rOff)` whenever either slots differ (`rIdx ≠ wIdx`) or fields are disjoint. -/
+theorem readU8_writeU64_stride_disj (s : SvmState) (base : Ptr)
+    {stride cap wIdx rIdx wOff rOff : Nat} (v : UInt64)
+    (hNW : base.toNat + cap * stride ≤ 2 ^ 64)
+    (hw : wIdx < cap) (hr : rIdx < cap)
+    (hfw : wOff + 8 ≤ stride) (hfr : rOff + 1 ≤ stride)
+    (hDisj : rIdx ≠ wIdx ∨ rOff + 1 ≤ wOff ∨ wOff + 8 ≤ rOff) :
+    (s.writeU64 (base + UInt64.ofNat (wIdx * stride) + UInt64.ofNat wOff) v).readU8
+        (base + UInt64.ofNat (rIdx * stride) + UInt64.ofNat rOff) =
+      s.readU8 (base + UInt64.ofNat (rIdx * stride) + UInt64.ofNat rOff) :=
+  readU8_writeU64_disj s _ _ v
+    (stride_field_toNat hNW hw hfw (by decide)).2
+    (stride_slots_or_fields_disj hNW hr hw hfr hfw (by decide) (by decide) hDisj)
+
+/-- Unified fixed-stride preservation: a `u64` write at `(wIdx, wOff)` preserves a `u32` read at
+    `(rIdx, rOff)` whenever either slots differ (`rIdx ≠ wIdx`) or fields are disjoint. -/
+theorem readU32_writeU64_stride_disj (s : SvmState) (base : Ptr)
+    {stride cap wIdx rIdx wOff rOff : Nat} (v : UInt64)
+    (hNW : base.toNat + cap * stride ≤ 2 ^ 64)
+    (hw : wIdx < cap) (hr : rIdx < cap)
+    (hfw : wOff + 8 ≤ stride) (hfr : rOff + 4 ≤ stride)
+    (hDisj : rIdx ≠ wIdx ∨ rOff + 4 ≤ wOff ∨ wOff + 8 ≤ rOff) :
+    (s.writeU64 (base + UInt64.ofNat (wIdx * stride) + UInt64.ofNat wOff) v).readU32
+        (base + UInt64.ofNat (rIdx * stride) + UInt64.ofNat rOff) =
+      s.readU32 (base + UInt64.ofNat (rIdx * stride) + UInt64.ofNat rOff) :=
+  readU32_writeU64_disj s _ _ v
+    (stride_field_toNat hNW hw hfw (by decide)).2
+    (stride_field_toNat hNW hr hfr (by decide)).2
+    (stride_slots_or_fields_disj hNW hr hw hfr hfw (by decide) (by decide) hDisj)
+
 end LeanSVM.Verify.MemBytes

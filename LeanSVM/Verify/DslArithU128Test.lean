@@ -73,6 +73,21 @@ private def isErr {α : Type} (x : Except UInt64 α) (e : UInt64) : Bool :=
 -- 128-bit scaling with expo = -50 (0xFFFFFFCE, negShift = 44 > 38)
 #guard isOk (Scalar.scaleU128ToE6 1 0 0xFFFFFFCE false).eval 0
 #guard isOk (Scalar.scaleU128ToE6 1 0 0xFFFFFFCE true).eval 1
+-- Scaling overflow rejection (positive shift > 19 and shift <= 19 product overflow)
+#guard isErr (Scalar.scaleE6 1 14 false).eval Err.arithmeticOverflow
+#guard isErr (Scalar.scaleE6 20 13 false).eval Err.arithmeticOverflow
+#guard isErr (Scalar.scaleU128ToE6 1 0 0xFFFFFFFA false).eval Err.arithmeticOverflow
+-- Extreme signed i32 endpoints: i32::MAX (0x7FFFFFFF) and i32::MIN (0x80000000)
+#guard isErr (Scalar.scaleE6 1 0x7FFFFFFF false).eval Err.arithmeticOverflow
+#guard isOk (Scalar.scaleE6 0 0x7FFFFFFF false).eval 0
+#guard isOk (Scalar.scaleE6 1 0x80000000 false).eval 0
+#guard isOk (Scalar.scaleE6 1 0x80000000 true).eval 1
+#guard isErr (Scalar.scaleU128ToE6 1 0 0x7FFFFFFF false).eval Err.arithmeticOverflow
+#guard isOk (Scalar.scaleU128ToE6 0xFFFFFFFFFFFFFFFF 0xFFFFFFFFFFFFFFFF 0x80000000 false).eval 0
+#guard isOk (Scalar.scaleU128ToE6 0xFFFFFFFFFFFFFFFF 0xFFFFFFFFFFFFFFFF 0x80000000 true).eval 1
+-- Saturating mulDiv64CeilSat overflow clamp to u64::MAX
+#guard isOk (mulDiv64CeilSat 0xFFFFFFFFFFFFFFFF 0xFFFFFFFFFFFFFFFF 1).eval 0xFFFFFFFFFFFFFFFF
+#guard isErr (mulDiv64CeilSat 10 3 0).eval Err.arithmeticOverflow
 
 /-! ### 4. Formal End-to-End Runtime Witness -/
 

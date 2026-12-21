@@ -1,4 +1,5 @@
 import LeanSVM.Svm.Decl
+import LeanSVM.Svm.DeclExt
 import LeanSVM.Svm.Checker
 
 /-!
@@ -201,6 +202,74 @@ end Proofs
 
 end B25DeclProg
 
+/-! ### 2c. Positive `DeclExtPrimProg` exercising `DeclExt` `#145` (`IdTable`) & `#146` (`DslArithU128`) -/
+
+namespace DeclExtPrimProg
+
+namespace Impl
+
+def primTbl0 : LeanSVM.Svm.DeclExt.IdTable (Fin 2) :=
+  { acct := 0, countOff := 5, baseOff := 8, cap := 4 }
+
+def primTbl1 : LeanSVM.Svm.DeclExt.IdTable (Fin 2) :=
+  { acct := 1, countOff := 5, baseOff := 8, cap := 4 }
+
+def primHandler : VerifiedHandler (Fin 2) 32 (UInt64 × UInt64 × UInt64 × UInt32) UInt64 where
+  target := 0
+  specs := [(0, { writable := true, minSize := 48 }), (1, { minSize := 48 })]
+  read := do
+    let target ← Query.arg 0
+    let price ← Query.arg 8
+    let mult ← Query.arg 16
+    let expo ← Query.arg 24
+    let okMem ← Query.idContains (l := 32) primTbl0 target
+    Query.check okMem (Err.custom 201)
+    let okSub ← Query.idSubset (l := 32) primTbl0 primTbl1
+    Query.check okSub (Err.custom 202)
+    let okNd ← Query.idNoDup (l := 32) primTbl0
+    Query.check okNd (Err.custom 203)
+    let idx ← Query.idIndexOrFail (l := 32) primTbl0 target (Err.custom 204)
+    return (idx, price, mult, expo.toUInt32)
+  compute r _slot := do
+    let hi ← Query.Scalar.mulHi r.2.1 r.2.2.1
+    let lo := r.2.1 * r.2.2.1
+    let q ← Query.Scalar.divU128 hi lo 100 true
+    let s1 ← Query.Scalar.scaleE6 q r.2.2.2 false
+    let s2 ← Query.Scalar.scaleU128ToE6 hi lo r.2.2.2 true
+    let sat ← LeanSVM.Svm.DeclExt.mulDiv64Sat s1 r.2.2.1 1000
+    pure (sat + s2 + r.1)
+  fields _ _ res := Writes.put 40 res Writes.nil
+  event _ _ res := ⟨1, res, 0, 0, 0⟩
+
+end Impl
+
+namespace Audit
+
+def PrimSurface : Prop :=
+  ∀ h : VerifiedHandler (Fin 2) 32 (UInt64 × UInt64 × UInt64 × UInt32) UInt64,
+    h = Impl.primHandler →
+    Impl.primTbl0.countWidth = .u8 ∧ Impl.primTbl0.cap = 4
+
+def PrimSurfaceNV : Prop :=
+  Witnessed
+    (fun h : VerifiedHandler (Fin 2) 32 (UInt64 × UInt64 × UInt64 × UInt32) UInt64 =>
+      h = Impl.primHandler)
+    (fun _ => Impl.primTbl0.countWidth = .u8 ∧ Impl.primTbl0.cap = 4)
+    (fun h => h.target = 0)
+
+def AllPromises : Prop := PrimSurface ∧ PrimSurfaceNV
+
+end Audit
+
+namespace Proofs
+
+theorem audit_complete : Audit.AllPromises :=
+  ⟨fun _ _ => ⟨rfl, rfl⟩, ⟨Impl.primHandler, rfl, rfl, ⟨rfl, rfl⟩⟩⟩
+
+end Proofs
+
+end DeclExtPrimProg
+
 /-! ### 3. End-to-end `Svm.Checker` assertions -/
 
 open Lean Elab Command in
@@ -218,6 +287,12 @@ open Lean Elab Command in
   unless repB25.errors.isEmpty && repB25.deadImpl.isEmpty && repB25.deadProofs.isEmpty &&
          repB25.svmAudLoc > 0 && repB25.numPromises == 1 && repB25.numWitnesses == 1 do
     throwError s!"B25DeclProg FAILED: errs={repB25.errors} deadImpl={repB25.deadImpl} summary={repB25.summary}"
+  -- (a1b) Positive `DeclExtPrimProg` exercising `DeclExt` `#145` (`IdTable`) & `#146` (`DslArithU128`)
+  let repPrim ← LeanSVM.Svm.Checker.collectAuditReport
+    `LeanSVM.Svm.CheckerDeclTest.DeclExtPrimProg true [] true
+  unless repPrim.errors.isEmpty && repPrim.deadImpl.isEmpty && repPrim.deadProofs.isEmpty &&
+         repPrim.svmAudLoc > 0 && repPrim.numPromises == 1 && repPrim.numWitnesses == 1 do
+    throwError s!"DeclExtPrimProg FAILED: errs={repPrim.errors} deadImpl={repPrim.deadImpl} summary={repPrim.summary}"
   -- (a2) Exact `LeanSVM.Types` contribution counted honestly in `SvmAud` (7 code lines)
   let env ← getEnv
   let (declReach, declBad) := LeanSVM.Svm.Checker.walkReach env
@@ -247,16 +322,20 @@ open Lean Elab Command in
   --     `DslLiveness` + all 6 Blockers #25..#30 DSL modules, while rejecting `LeanSVM.CPI`,
   --     `LeanSVM.Runtime`, `LeanSVM.Verify.Hygiene`
   let pfx := `LeanSVM.Svm.CheckerDeclTest.DeclProg
-  for okMod in [`LeanSVM.Svm.Decl, `LeanSVM.Types,
+  for okMod in [`LeanSVM.Svm.Decl, `LeanSVM.Svm.DeclExt, `LeanSVM.Types,
                 `LeanSVM.Verify.DslCpiTraceErr, `LeanSVM.Verify.DslLiveness,
                 `LeanSVM.Verify.DslFeeds, `LeanSVM.Verify.DslFeedsChainlink,
                 `LeanSVM.Verify.DslCpiBind,
                 `LeanSVM.Verify.DslIxSysvar, `LeanSVM.Verify.DslIxOpt,
-                `LeanSVM.Verify.DslSpecN, `LeanSVM.Verify.DslPlanRefine] do
+                `LeanSVM.Verify.DslSpecN, `LeanSVM.Verify.DslPlanRefine,
+                `LeanSVM.Verify.DslArithU128Core, `LeanSVM.Verify.DslArithU128,
+                `LeanSVM.Verify.DslIdTableCore, `LeanSVM.Verify.DslIdTableExec,
+                `LeanSVM.Verify.DslIdTable] do
     unless LeanSVM.Svm.Checker.isAllowedImport pfx "Impl" okMod &&
            LeanSVM.Svm.Checker.isAllowedImport pfx "Audit" okMod do
       throwError s!"Expected {okMod} to be allowed in Impl and Audit"
   for badMod in [`LeanSVM.CPI, `LeanSVM.Runtime, `LeanSVM.Verify.Hygiene,
+                 `LeanSVM.Verify.MemBytesCore, `LeanSVM.Verify.MemBytes,
                  `LeanSVM.Verify.QueryByte, `LeanSVM.Svm.Checker] do
     if LeanSVM.Svm.Checker.isAllowedImport pfx "Impl" badMod ||
        LeanSVM.Svm.Checker.isAllowedImport pfx "Audit" badMod then

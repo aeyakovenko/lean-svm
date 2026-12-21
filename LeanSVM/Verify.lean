@@ -192,4 +192,5 @@ import LeanSVM.Verify.MemBytes
 import LeanSVM.Verify.DslArithU128Core
 import LeanSVM.Verify.DslArithU128
 import LeanSVM.Verify.DslIdTableCore
+import LeanSVM.Verify.DslIdTableExec
 import LeanSVM.Verify.DslIdTable

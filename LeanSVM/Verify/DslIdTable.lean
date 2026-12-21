@@ -1,11 +1,11 @@
-import LeanSVM.Verify.DslIdTableCore
+import LeanSVM.Verify.DslIdTableExec
 
 /-!
 # LeanSVM.Verify.DslIdTable
 
-Instruction-data copy (`idCopyFromIx`, `Writes.idCopyFromIx`, `idCopyFromIxExec`) and
-canonical `Query.idContains` / `Query.idIndex` / `Query.idSubset` / `Query.idNoDup` /
-`Writes.idCopyFromIx` aliases for `lean-svm#145`.
+`idIndexOrFail` specifications, declarative `Query` copy builders (`idCopyFromIx`,
+`idCopyFromIxByte`), and canonical `Query.id*` / `Writes.idCopyFromIx` /
+`ByteWrites.idCopyFromIx` aliases (`lean-svm#145`).
 
 Pure Lean 4 kernel proofs, strictly `[propext, Classical.choice, Quot.sound]`.
 -/
@@ -16,27 +16,129 @@ namespace LeanSVM.Verify.DslIdTable
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.DslLoop
 
-section CopyFromIx
+section IndexOrFailSpecs
 variable {ι : Type} {l : Nat}
 
-/-- Pure `List UInt64` slice decoded from instruction data `ix` starting at `ixOff`. -/
-def ixIdList (ix : ByteArray) (ixOff : UInt64) (n : Nat) : List UInt64 :=
-  (List.range n).map (fun i => byteArrayReadU64 ix (ixOff.toNat + 8 * i))
+private theorem listFindIdx_le_cap (t : IdTable ι) (target : UInt64) (x : Query.Inputs ι) :
+    listFindIdx (t.ids x) target 0 t.cap ≤ t.cap := by
+  have hLen : (t.ids x).length ≤ t.cap := by
+    rw [t.ids_length]
+    exact Nat.min_le_right _ _
+  have hAux : ∀ (xs : List UInt64) (base miss : Nat), base + xs.length ≤ miss →
+      listFindIdx xs target base miss ≤ miss := by
+    intro xs
+    induction xs with
+    | nil =>
+      intro _ _ _
+      exact Nat.le_refl _
+    | cons v rest ih =>
+      intro base miss hle
+      unfold listFindIdx
+      simp only [List.length_cons] at hle
+      cases (v == target) with
+      | true =>
+        simp only [↓reduceIte]
+        omega
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        exact ih (base + 1) miss (by omega)
+  exact hAux (t.ids x) 0 t.cap (by omega)
 
-/-- Pure `Writes` encoding `elemOff (start + k) := ids[k]`. -/
-def idWriteListLoop (t : IdTable ι) : Nat → List UInt64 → LeanSVM.Writes
-  | _, [] => .nil
-  | i, v :: rest => .put (t.elemOff i) v (idWriteListLoop t (i + 1) rest)
+theorem idIndexOrFail_eval_ok_iff (t : IdTable ι) (target err idx : UInt64)
+    {x : Query.Inputs ι} (ht : t.Fits x) :
+    (idIndexOrFail (l := l) t target err).eval x = .ok idx ↔
+      ∃ (hk : idx.toNat < (t.ids x).length),
+        (t.ids x)[idx.toNat]'hk = target ∧
+        ∀ (j : Nat) (hj : j < idx.toNat),
+          (t.ids x)[j]'(Nat.lt_trans hj hk) ≠ target := by
+  have hCap : t.cap < 2 ^ 64 := by
+    have ⟨_, hB, hSz⟩ := ht
+    omega
+  have hCapNat : (UInt64.ofNat t.cap).toNat = t.cap := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hCap]
+  have hFindLe := listFindIdx_le_cap t target x
+  have hFindNat : (UInt64.ofNat (listFindIdx (t.ids x) target 0 t.cap)).toNat =
+      listFindIdx (t.ids x) target 0 t.cap := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+  unfold idIndexOrFail
+  dsimp only [Query.bind, Query.check, Query.pure]
+  rw [idIndex_eval t target ht]
+  simp only [Bind.bind, Except.bind]
+  by_cases hLt : UInt64.ofNat (listFindIdx (t.ids x) target 0 t.cap) < UInt64.ofNat t.cap
+  · have hLtNat : listFindIdx (t.ids x) target 0 t.cap < t.cap := by
+      rwa [UInt64.lt_iff_toNat_lt, hFindNat, hCapNat] at hLt
+    have hDec : decide (UInt64.ofNat (listFindIdx (t.ids x) target 0 t.cap) <
+        UInt64.ofNat t.cap) = true := decide_eq_true hLt
+    simp only [hDec, ↓reduceIte, Except.ok.injEq]
+    constructor
+    · intro hEq
+      have hIdxLt : idx.toNat < t.cap := by
+        rw [← hEq, hFindNat]
+        exact hLtNat
+      exact (idIndex_eval_found_iff (l := l) t target idx ht hIdxLt).mp (by
+        rw [idIndex_eval (l := l) t target ht, hEq])
+    · rintro ⟨hk, hGet, hPrev⟩
+      have hIdxLt : idx.toNat < t.cap := by
+        have := t.ids_length x
+        have : t.activeLen x ≤ t.cap := Nat.min_le_right _ _
+        omega
+      have hFound := (idIndex_eval_found_iff (l := l) t target idx ht hIdxLt).mpr ⟨hk, hGet, hPrev⟩
+      rw [idIndex_eval (l := l) t target ht, Except.ok.injEq] at hFound
+      exact hFound
+  · have hEqMiss : listFindIdx (t.ids x) target 0 t.cap = t.cap := by
+      have : ¬ (listFindIdx (t.ids x) target 0 t.cap < t.cap) := by
+        rwa [UInt64.lt_iff_toNat_lt, hFindNat, hCapNat] at hLt
+      omega
+    have hDec : decide (UInt64.ofNat (listFindIdx (t.ids x) target 0 t.cap) <
+        UInt64.ofNat t.cap) = false := decide_eq_false hLt
+    simp only [hDec, Bool.false_eq_true, ↓reduceIte, reduceCtorEq, false_iff]
+    rintro ⟨hk, hGet, _⟩
+    have hNotIn : target ∉ t.ids x := (idIndex_eval_miss_iff (l := l) t target ht).mp (by
+      rw [idIndex_eval (l := l) t target ht, hEqMiss])
+    exact hNotIn (List.mem_iff_getElem.mpr ⟨idx.toNat, hk, hGet⟩)
 
-/-- Pure `Writes` writing `countOff := ids.length` and every entry of `ids` into `IdTable` `t`. -/
-def idWriteList (t : IdTable ι) (ids : List UInt64) : LeanSVM.Writes :=
-  .put t.countOff (UInt64.ofNat ids.length) (idWriteListLoop t 0 ids)
+theorem idIndexOrFail_eval_err_iff (t : IdTable ι) (target err : UInt64)
+    {x : Query.Inputs ι} (ht : t.Fits x) :
+    (idIndexOrFail (l := l) t target err).eval x = .error err ↔ target ∉ t.ids x := by
+  have hCap : t.cap < 2 ^ 64 := by
+    have ⟨_, hB, hSz⟩ := ht
+    omega
+  have hCapNat : (UInt64.ofNat t.cap).toNat = t.cap := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hCap]
+  have hFindLe := listFindIdx_le_cap t target x
+  have hFindNat : (UInt64.ofNat (listFindIdx (t.ids x) target 0 t.cap)).toNat =
+      listFindIdx (t.ids x) target 0 t.cap := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+  have hMiss := idIndex_eval_miss_iff (l := l) t target ht
+  rw [idIndex_eval t target ht, Except.ok.injEq] at hMiss
+  unfold idIndexOrFail
+  dsimp only [Query.bind, Query.check, Query.pure]
+  rw [idIndex_eval t target ht]
+  simp only [Bind.bind, Except.bind]
+  by_cases hLt : UInt64.ofNat (listFindIdx (t.ids x) target 0 t.cap) < UInt64.ofNat t.cap
+  · have hDec : decide (UInt64.ofNat (listFindIdx (t.ids x) target 0 t.cap) <
+        UInt64.ofNat t.cap) = true := decide_eq_true hLt
+    have hNe : UInt64.ofNat (listFindIdx (t.ids x) target 0 t.cap) ≠ UInt64.ofNat t.cap :=
+      fun heq => by
+        rw [UInt64.lt_iff_toNat_lt, heq] at hLt
+        exact Nat.lt_irrefl _ hLt
+    simp only [hDec, ↓reduceIte, reduceCtorEq, false_iff]
+    exact fun hNot => hNe (hMiss.mpr hNot)
+  · have hDec : decide (UInt64.ofNat (listFindIdx (t.ids x) target 0 t.cap) <
+        UInt64.ofNat t.cap) = false := decide_eq_false hLt
+    have hEqMiss : listFindIdx (t.ids x) target 0 t.cap = t.cap := by
+      have : ¬ (listFindIdx (t.ids x) target 0 t.cap < t.cap) := by
+        rwa [UInt64.lt_iff_toNat_lt, hFindNat, hCapNat] at hLt
+      omega
+    simp only [hDec, Bool.false_eq_true, ↓reduceIte, true_iff]
+    exact hMiss.mp (congrArg UInt64.ofNat hEqMiss)
 
-/-- Pure `Writes` copying `n` little-endian `u64` IDs from instruction buffer `ix` at `ixOff`
-    into `IdTable` `t`. -/
-def idCopyFromIxWrites (t : IdTable ι) (ix : ByteArray) (ixOff : UInt64) (n : Nat) :
-    LeanSVM.Writes :=
-  idWriteList t (ixIdList ix ixOff n)
+end IndexOrFailSpecs
+
+/-! ### 6. Declarative `Query` Copy Builders (`idCopyFromIx`, `idCopyFromIxByte`) -/
+
+section CopyQueries
+variable {ι : Type} {l : Nat}
 
 theorem idWriteListLoop_words (t : IdTable ι) (start : Nat) (ids : List UInt64) :
     (idWriteListLoop t start ids).words =
@@ -68,8 +170,8 @@ theorem idWriteListLoop_words (t : IdTable ι) (start : Nat) (ids : List UInt64)
           rw [iha bs]
     exact (hmap (List.range rest.length) rest).symm
 
-/-- Declarative `Query` reading `n ≤ t.cap` IDs from instruction data at `ixOff` and returning
-    the corresponding `LeanSVM.Writes`. -/
+/-- Declarative `Query` reading `n ≤ t.countCap` IDs from instruction data at `ixOff` and returning
+    the corresponding `LeanSVM.Writes` (word payload). -/
 @[inline] def idCopyFromIxLoop (t : IdTable ι) (ixOff n : UInt64) :
     Nat → Nat → Query ι l LeanSVM.Writes
   | _, 0 => Query.pure .nil
@@ -81,18 +183,36 @@ theorem idWriteListLoop_words (t : IdTable ι) (start : Nat) (ids : List UInt64)
       (Query.pure .nil)
 
 @[inline] def idCopyFromIx (t : IdTable ι) (ixOff n errCap : UInt64) : Query ι l LeanSVM.Writes :=
-  Query.bind (Query.check (n <= UInt64.ofNat t.cap) errCap) (fun _ =>
+  Query.bind (Query.check (n <= UInt64.ofNat t.countCap) errCap) (fun _ =>
     Query.bind (idCopyFromIxLoop t ixOff n 0 t.cap) (fun body =>
       Query.pure (.put t.countOff n body)))
+
+/-- Count-width-aware declarative `Query` returning `DslLoop.ByteWrites` (byte-preserving for `.u8`,
+    full 8-byte count for `.u64`). -/
+@[inline] def idCopyFromIxByteLoop (t : IdTable ι) (ixOff n : UInt64) :
+    Nat → Nat → Query ι l DslLoop.ByteWrites
+  | _, 0 => Query.pure .nil
+  | i, rem + 1 =>
+    Query.branch (UInt64.ofNat i < n)
+      (Query.bind (Query.argAt (ixOff + UInt64.ofNat (8 * i))) (fun v =>
+        Query.bind (idCopyFromIxByteLoop t ixOff n (i + 1) rem) (fun rest =>
+          Query.pure (putU64ByteWrites (t.elemOff i) v rest))))
+      (Query.pure .nil)
+
+@[inline] def idCopyFromIxByte (t : IdTable ι) (ixOff n errCap : UInt64) :
+    Query ι l DslLoop.ByteWrites :=
+  Query.bind (Query.check (n <= UInt64.ofNat t.countCap) errCap) (fun _ =>
+    Query.bind (idCopyFromIxByteLoop t ixOff n 0 t.cap) (fun body =>
+      Query.pure (putCountByteWrites t n body)))
 
 theorem idCopyFromIxLoop_bounded (t : IdTable ι) (ixOff n : UInt64) (x : Query.Inputs ι)
     (hIxFit : ixOff.toNat + 8 * n.toNat ≤ x.ix.size) (hIxLt : x.ix.size < 2 ^ 64)
     (hnLe : n.toNat ≤ t.cap) (hCapLt : t.cap < 2 ^ 64) :
-    ∀ i rem, i + rem ≤ t.cap → (idCopyFromIxLoop (l := l) t ixOff n i rem).bounded x
+    ∀ i rem, i + rem ≤ t.cap →
+      (idCopyFromIxLoop (l := l) t ixOff n i rem).bounded x
   | _, 0, _ => trivial
   | i, rem + 1, hle => by
-    have hiLt64 : i < 2 ^ 64 := by omega
-    have hltIff := u64_ofNat_lt_iff (i := i) (c := n) hiLt64
+    have hltIff := u64_ofNat_lt_iff (i := i) (c := n) (by omega)
     unfold idCopyFromIxLoop
     dsimp only [Query.branch]
     by_cases hlt : i < n.toNat
@@ -100,30 +220,17 @@ theorem idCopyFromIxLoop_bounded (t : IdTable ι) (ixOff n : UInt64) (x : Query.
       simp only [hDec, ↓reduceIte]
       have h8i : (UInt64.ofNat (8 * i)).toNat = 8 * i := by
         rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-      have hAdd : (ixOff + UInt64.ofNat (8 * i)).toNat = ixOff.toNat + 8 * i := by
+      have hOff : (ixOff + UInt64.ofNat (8 * i)).toNat = ixOff.toNat + 8 * i := by
         rw [u64_add_toNat_noWrap (by omega), h8i]
-      have hArgFit : (ixOff + UInt64.ofNat (8 * i)).toNat + 8 ≤ x.ix.size := by omega
-      exact ⟨hArgFit, fun _ _ =>
+      refine ⟨?_, fun _ _ =>
         ⟨idCopyFromIxLoop_bounded t ixOff n x hIxFit hIxLt hnLe hCapLt (i + 1) rem (by omega),
-          fun _ _ => trivial⟩⟩
+         fun _ _ => trivial⟩⟩
+      change (ixOff + UInt64.ofNat (8 * i)).toNat + 8 ≤ x.ix.size
+      rw [hOff]
+      omega
     · have hDec : decide (UInt64.ofNat i < n) = false := decide_eq_false (mt hltIff.mp hlt)
-      simp [hDec, Query.pure]
-
-theorem idCopyFromIx_bounded (t : IdTable ι) (ixOff n errCap : UInt64) {x : Query.Inputs ι}
-    (hIxFit : ixOff.toNat + 8 * n.toNat ≤ x.ix.size) (hIxLt : x.ix.size < 2 ^ 64)
-    (hCapLt : t.cap < 2 ^ 64) :
-    (idCopyFromIx (l := l) t ixOff n errCap).bounded x := by
-  refine ⟨trivial, fun _ hChk => ?_⟩
-  have hLe : n.toNat ≤ t.cap := by
-    change (if decide (n ≤ UInt64.ofNat t.cap) = true then Except.ok () else Except.error errCap) =
-      Except.ok () at hChk
-    by_cases hc : n ≤ UInt64.ofNat t.cap
-    · have h1 := UInt64.le_iff_toNat_le.mp hc
-      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hCapLt] at h1
-      exact h1
-    · simp [hc] at hChk
-  exact ⟨idCopyFromIxLoop_bounded t ixOff n x hIxFit hIxLt hLe hCapLt 0 t.cap (by omega),
-    fun _ _ => trivial⟩
+      simp only [hDec, Bool.false_eq_true, ↓reduceIte]
+      trivial
 
 theorem idCopyFromIxLoop_eval (t : IdTable ι) (ixOff n : UInt64) (x : Query.Inputs ι)
     (hIxFit : ixOff.toNat + 8 * n.toNat ≤ x.ix.size) (hIxLt : x.ix.size < 2 ^ 64)
@@ -135,28 +242,28 @@ theorem idCopyFromIxLoop_eval (t : IdTable ι) (ixOff n : UInt64) (x : Query.Inp
   | i, 0, _, _ => by
     simp [idCopyFromIxLoop, Query.pure, idWriteListLoop]
   | i, rem + 1, hle, hnLe => by
-    have hiLt64 : i < 2 ^ 64 := by omega
-    have hltIff := u64_ofNat_lt_iff (i := i) (c := n) hiLt64
+    have hltIff := u64_ofNat_lt_iff (i := i) (c := n) (by omega)
     unfold idCopyFromIxLoop
     dsimp only [Query.branch, Query.bind, Query.pure]
     by_cases hlt : i < n.toNat
     · have hDec : decide (UInt64.ofNat i < n) = true := decide_eq_true (hltIff.mpr hlt)
-      have hMin : Min.min (n.toNat - i) (rem + 1) = Min.min (n.toNat - (i + 1)) rem + 1 := by omega
+      have hMin : Min.min (n.toNat - i) (rem + 1) = Min.min (n.toNat - (i + 1)) rem + 1 := by
+        omega
       have h8i : (UInt64.ofNat (8 * i)).toNat = 8 * i := by
         rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-      have hAdd : (ixOff + UInt64.ofNat (8 * i)).toNat = ixOff.toNat + 8 * i := by
+      have hOff : (ixOff + UInt64.ofNat (8 * i)).toNat = ixOff.toNat + 8 * i := by
         rw [u64_add_toNat_noWrap (by omega), h8i]
-      have hArg : (Query.argAt (l := l) (ixOff + UInt64.ofNat (8 * i))).eval x =
+      have hArg : (Query.argAt (ι := ι) (l := l) (ixOff + UInt64.ofNat (8 * i))).eval x =
           .ok (byteArrayReadU64 x.ix (ixOff.toNat + 8 * i)) := by
         change Except.ok (byteArrayReadU64 x.ix (ixOff + UInt64.ofNat (8 * i)).toNat) = _
-        rw [hAdd]
+        rw [hOff]
       simp only [hDec, ↓reduceIte, hArg, Bind.bind, Except.bind]
       rw [idCopyFromIxLoop_eval t ixOff n x hIxFit hIxLt hCapLt (i + 1) rem (by omega) hnLe]
-      simp only [hMin, List.range_succ_eq_map, List.map_cons, List.map_map, idWriteListLoop,
-        Nat.add_zero]
-      congr 1
-      congr 1
-      congr 1
+      simp only [hMin, List.range_succ_eq_map, List.map_cons,
+        List.map_map, Nat.add_zero, idWriteListLoop]
+      apply congrArg Except.ok
+      apply congrArg (LeanSVM.Writes.put (t.elemOff i) _)
+      apply congrArg (idWriteListLoop t (i + 1))
       apply List.map_congr_left
       intro k _
       exact congrArg (byteArrayReadU64 x.ix) (by omega)
@@ -165,176 +272,79 @@ theorem idCopyFromIxLoop_eval (t : IdTable ι) (ixOff n : UInt64) (x : Query.Inp
       simp [hDec, hMin0, idWriteListLoop]
 
 theorem idCopyFromIx_eval_ok (t : IdTable ι) (ixOff n errCap : UInt64) {x : Query.Inputs ι}
-    (hnLe : n.toNat ≤ t.cap) (hCapLt : t.cap < 2 ^ 64)
+    (hnLe : n.toNat ≤ t.countCap) (hCapLt : t.cap < 2 ^ 64)
     (hIxFit : ixOff.toNat + 8 * n.toNat ≤ x.ix.size) (hIxLt : x.ix.size < 2 ^ 64) :
-    (idCopyFromIx (l := l) t ixOff n errCap).eval x = .ok (idCopyFromIxWrites t x.ix ixOff n.toNat) := by
-  have hLeU64 : decide (n ≤ UInt64.ofNat t.cap) = true := by
-    rw [decide_eq_true_eq, UInt64.le_iff_toNat_le, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hCapLt]
+    (idCopyFromIx (l := l) t ixOff n errCap).eval x =
+      .ok (idCopyFromIxWrites t x.ix ixOff n.toNat) := by
+  have hCountCapLe := t.countCap_le_cap
+  have hLeU64 : decide (n ≤ UInt64.ofNat t.countCap) = true := by
+    rw [decide_eq_true_eq, UInt64.le_iff_toNat_le, UInt64.toNat_ofNat',
+      Nat.mod_eq_of_lt (by omega)]
     exact hnLe
   unfold idCopyFromIx idCopyFromIxWrites idWriteList ixIdList
   dsimp only [Query.bind, Query.check, Query.pure]
   simp only [hLeU64, ↓reduceIte, Bind.bind, Except.bind]
-  rw [idCopyFromIxLoop_eval t ixOff n x hIxFit hIxLt hCapLt 0 t.cap (by omega) hnLe]
-  simp only [Nat.sub_zero, Nat.min_eq_left hnLe, Nat.zero_add, List.length_map, List.length_range,
-    UInt64.ofNat_toNat]
+  rw [idCopyFromIxLoop_eval t ixOff n x hIxFit hIxLt hCapLt 0 t.cap (by omega) (by omega)]
+  simp only [Nat.sub_zero, Nat.min_eq_left (Nat.le_trans hnLe hCountCapLe), Nat.zero_add,
+    List.length_map, List.length_range, UInt64.ofNat_toNat]
 
-/-- Pure state transformer mirroring `idCopyFromIxExecLoop`. -/
-def idCopyFromIxState (dp ixPtr baseOff ixOff n : UInt64) :
-    Nat → Nat → SvmState → SvmState
-  | _, 0, s => s
-  | i, rem + 1, s =>
-    if UInt64.ofNat i < n then
-      let v := s.readU64 (ixPtr + (ixOff + UInt64.ofNat (8 * i)))
-      idCopyFromIxState dp ixPtr baseOff ixOff n (i + 1) rem
-        (s.writeU64 (dp + (baseOff + UInt64.ofNat (8 * i))) v)
-    else
-      s
-
-/-- Zero-heap, statically unrolled executable copy of `n ≤ cap` IDs directly from `ixPtr`
-    into account data pointer `dp` (strict 0-heap sBPF certifiable). -/
-@[inline] def idCopyFromIxExecLoop (dp ixPtr baseOff ixOff n : UInt64) :
-    Nat → Nat → SolanaM Unit
-  | _, 0 => pure ()
-  | i, rem + 1 =>
-    if UInt64.ofNat i < n then do
-      let v ← loadU64 ixPtr (ixOff + UInt64.ofNat (8 * i))
-      storeU64 dp (baseOff + UInt64.ofNat (8 * i)) v
-      idCopyFromIxExecLoop dp ixPtr baseOff ixOff n (i + 1) rem
-    else
-      pure ()
-
-/-- Zero-heap executable copy of `n ≤ t.cap` IDs from `ix` at `ixOff` into `IdTable` `t`:
-    writes `countOff := n` and `baseOff + 8*i := ix[ixOff + 8*i]` for `0 ≤ i < n`. -/
-@[inline] def idCopyFromIxExec (t : IdTable ι) (ixOff n errCap : UInt64)
-    (c : Query.Cursor ι) : SolanaM Unit := do
-  SolanaM.require (n <= UInt64.ofNat t.cap) errCap
-  let dp := AccountView.dataPtr (c.slot t.acct)
-  storeU64 dp t.countOff n
-  idCopyFromIxExecLoop dp c.ix.ptr t.baseOff ixOff n 0 t.cap
-
-theorem idCopyFromIxExecLoop_eq_state (dp ixPtr baseOff ixOff n : UInt64) :
-    ∀ start rem s,
-      idCopyFromIxExecLoop dp ixPtr baseOff ixOff n start rem s =
-        .ok () (idCopyFromIxState dp ixPtr baseOff ixOff n start rem s)
-  | _, 0, _ => rfl
-  | start, rem + 1, s => by
-    unfold idCopyFromIxExecLoop idCopyFromIxState
-    by_cases hlt : UInt64.ofNat start < n
-    · rw [ite_eq_left hlt, ite_eq_left hlt]
-      simp only [Bind.bind, SolanaM.bind, loadU64, storeU64]
-      exact idCopyFromIxExecLoop_eq_state dp ixPtr baseOff ixOff n (start + 1) rem _
-    · rw [ite_eq_right hlt, ite_eq_right hlt]
-      rfl
-
-/-- Exact readback and outside-span memory preservation for `idCopyFromIxState`. -/
-theorem idCopyFromIxState_spec (dp ixPtr baseOff ixOff n : UInt64) (s : SvmState)
-    (hDisj : ∀ i k, i < n.toNat → k < 8 →
-      ¬ inSpan (dp + baseOff) (UInt64.ofNat (8 * n.toNat))
-          (ixPtr + (ixOff + UInt64.ofNat (8 * i)) + UInt64.ofNat k))
-    (hNW : dp.toNat + baseOff.toNat + 8 * n.toNat < 2 ^ 64)
-    (hBaseNW : baseOff.toNat + 8 * n.toNat < 2 ^ 64) :
-    ∀ start rem, start + rem ≤ n.toNat →
-      let s' := idCopyFromIxState dp ixPtr baseOff ixOff n start rem s
-      (∀ i, start ≤ i → i < start + rem →
-        s'.readU64 (dp + (baseOff + UInt64.ofNat (8 * i))) =
-          s.readU64 (ixPtr + (ixOff + UInt64.ofNat (8 * i)))) ∧
-      (∀ x : UInt64,
-        ¬ inSpan (dp + baseOff + UInt64.ofNat (8 * start)) (UInt64.ofNat (8 * rem)) x →
-        s'.mem x = s.mem x) := by
-  intro start rem hle
-  induction rem generalizing start s with
-  | zero =>
-    exact ⟨fun i h1 h2 => absurd (Nat.lt_of_le_of_lt h1 h2) (Nat.lt_irrefl _), fun _ _ => rfl⟩
-  | succ rem ih =>
-    have hStartLt : start < n.toNat := by omega
-    have hStartLt64 : start < 2 ^ 64 := by
-      have := n.toNat_lt
-      omega
-    have hLtU : UInt64.ofNat start < n := (u64_ofNat_lt_iff hStartLt64).mpr hStartLt
-    dsimp only
-    unfold idCopyFromIxState
-    rw [ite_eq_left hLtU]
-    let v := s.readU64 (ixPtr + (ixOff + UInt64.ofNat (8 * start)))
-    let s1 := s.writeU64 (dp + (baseOff + UInt64.ofNat (8 * start))) v
-    have hPtrNat : (dp + (baseOff + UInt64.ofNat (8 * start))).toNat =
-        dp.toNat + baseOff.toNat + 8 * start := by
-      have h8s : (UInt64.ofNat (8 * start)).toNat = 8 * start := by
-        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-      have hB : (baseOff + UInt64.ofNat (8 * start)).toNat = baseOff.toNat + 8 * start := by
-        rw [u64_add_toNat_noWrap (by omega), h8s]
-      rw [u64_add_toNat_noWrap (by omega), hB]
-      omega
-    have hDisj1 : ∀ i k, i < n.toNat → k < 8 →
-        s1.mem (ixPtr + (ixOff + UInt64.ofNat (8 * i)) + UInt64.ofNat k) =
-          s.mem (ixPtr + (ixOff + UInt64.ofNat (8 * i)) + UInt64.ofNat k) := by
-      intro i k hi hk
-      apply MemBytes.writeU64_mem_outside s _ _ v (by omega)
-      have hNot := hDisj i k hi hk
-      unfold inSpan at hNot
-      have hLenN : (UInt64.ofNat (8 * n.toNat)).toNat = 8 * n.toNat := by
-        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-      have hDpB : (dp + baseOff).toNat = dp.toNat + baseOff.toNat :=
-        u64_add_toNat_noWrap (by omega)
-      rw [hDpB, hLenN] at hNot
-      omega
-    obtain ⟨hRead, hOut⟩ := ih s1 (start + 1) (by omega)
-    refine ⟨?_, ?_⟩
-    · intro i h1 h2
-      by_cases hiEq : i = start
-      · subst hiEq
-        have hEqMem : (idCopyFromIxState dp ixPtr baseOff ixOff n (i + 1) rem s1).readU64
-            (dp + (baseOff + UInt64.ofNat (8 * i))) =
-            s1.readU64 (dp + (baseOff + UInt64.ofNat (8 * i))) :=
-          MemBytes.readU64_of_mem_eq (by omega) (fun x hx1 hx2 => by
-            apply hOut x
-            intro hIn
-            unfold inSpan at hIn
-            have hA : (dp + baseOff + UInt64.ofNat (8 * (i + 1))).toNat =
-                dp.toNat + baseOff.toNat + 8 * (i + 1) := by
-              have hDpB : (dp + baseOff).toNat = dp.toNat + baseOff.toNat :=
-                u64_add_toNat_noWrap (by omega)
-              have h8 : (UInt64.ofNat (8 * (i + 1))).toNat = 8 * (i + 1) := by
-                rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-              rw [u64_add_toNat_noWrap (by omega), hDpB, h8]
-            rw [hA] at hIn
-            omega)
-        rw [hEqMem]
-        exact MemBytes.readU64_writeU64_self s _ v
-      · rw [hRead i (by omega) (by omega)]
-        exact MemBytes.readU64_congr (fun k hk => hDisj1 i k (by omega) hk)
-    · intro x hxOut
-      have hDpB : (dp + baseOff).toNat = dp.toNat + baseOff.toNat :=
-        u64_add_toNat_noWrap (by omega)
-      have h8s : (UInt64.ofNat (8 * start)).toNat = 8 * start := by
-        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-      have h8s1 : (UInt64.ofNat (8 * (start + 1))).toNat = 8 * (start + 1) := by
-        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-      have h8r : (UInt64.ofNat (8 * rem)).toNat = 8 * rem := by
-        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-      have h8r1 : (UInt64.ofNat (8 * (rem + 1))).toNat = 8 * (rem + 1) := by
-        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-      have hA0 : (dp + baseOff + UInt64.ofNat (8 * start)).toNat =
-          dp.toNat + baseOff.toNat + 8 * start := by
-        rw [u64_add_toNat_noWrap (by omega), hDpB, h8s]
-      have hA1 : (dp + baseOff + UInt64.ofNat (8 * (start + 1))).toNat =
-          dp.toNat + baseOff.toNat + 8 * (start + 1) := by
-        rw [u64_add_toNat_noWrap (by omega), hDpB, h8s1]
-      have hOutNext : ¬ inSpan (dp + baseOff + UInt64.ofNat (8 * (start + 1)))
-          (UInt64.ofNat (8 * rem)) x := by
-        intro hIn
-        apply hxOut
-        unfold inSpan at hIn ⊢
-        rw [hA1, h8r] at hIn
-        rw [hA0, h8r1]
+theorem idCopyFromIxByteLoop_eval (t : IdTable ι) (ixOff n : UInt64) (x : Query.Inputs ι)
+    (hIxFit : ixOff.toNat + 8 * n.toNat ≤ x.ix.size) (hIxLt : x.ix.size < 2 ^ 64)
+    (hCapLt : t.cap < 2 ^ 64) :
+    ∀ i rem, i + rem ≤ t.cap → n.toNat ≤ t.cap →
+      (idCopyFromIxByteLoop (l := l) t ixOff n i rem).eval x =
+        .ok (idWriteByteListLoop t i ((List.range (Min.min (n.toNat - i) rem)).map
+          (fun k => byteArrayReadU64 x.ix (ixOff.toNat + 8 * (i + k)))))
+  | i, 0, _, _ => by
+    simp [idCopyFromIxByteLoop, Query.pure, idWriteByteListLoop]
+  | i, rem + 1, hle, hnLe => by
+    have hltIff := u64_ofNat_lt_iff (i := i) (c := n) (by omega)
+    unfold idCopyFromIxByteLoop
+    dsimp only [Query.branch, Query.bind, Query.pure]
+    by_cases hlt : i < n.toNat
+    · have hDec : decide (UInt64.ofNat i < n) = true := decide_eq_true (hltIff.mpr hlt)
+      have hMin : Min.min (n.toNat - i) (rem + 1) = Min.min (n.toNat - (i + 1)) rem + 1 := by
         omega
-      rw [hOut x hOutNext]
-      have hPtrNW : (dp + (baseOff + UInt64.ofNat (8 * start))).toNat + 8 ≤ 2 ^ 64 := by omega
-      apply MemBytes.writeU64_mem_outside s _ x v hPtrNW
-      unfold inSpan at hxOut
-      rw [hA0, h8r1] at hxOut
-      omega
+      have h8i : (UInt64.ofNat (8 * i)).toNat = 8 * i := by
+        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+      have hOff : (ixOff + UInt64.ofNat (8 * i)).toNat = ixOff.toNat + 8 * i := by
+        rw [u64_add_toNat_noWrap (by omega), h8i]
+      have hArg : (Query.argAt (ι := ι) (l := l) (ixOff + UInt64.ofNat (8 * i))).eval x =
+          .ok (byteArrayReadU64 x.ix (ixOff.toNat + 8 * i)) := by
+        change Except.ok (byteArrayReadU64 x.ix (ixOff + UInt64.ofNat (8 * i)).toNat) = _
+        rw [hOff]
+      simp only [hDec, ↓reduceIte, hArg, Bind.bind, Except.bind]
+      rw [idCopyFromIxByteLoop_eval t ixOff n x hIxFit hIxLt hCapLt (i + 1) rem (by omega) hnLe]
+      simp only [hMin, List.range_succ_eq_map, List.map_cons,
+        List.map_map, Nat.add_zero, idWriteByteListLoop]
+      apply congrArg Except.ok
+      apply congrArg (putU64ByteWrites (t.elemOff i) _)
+      apply congrArg (idWriteByteListLoop t (i + 1))
+      apply List.map_congr_left
+      intro k _
+      exact congrArg (byteArrayReadU64 x.ix) (by omega)
+    · have hDec : decide (UInt64.ofNat i < n) = false := decide_eq_false (mt hltIff.mp hlt)
+      have hMin0 : Min.min (n.toNat - i) (rem + 1) = 0 := by omega
+      simp [hDec, hMin0, idWriteByteListLoop]
 
-end CopyFromIx
+theorem idCopyFromIxByte_eval_ok (t : IdTable ι) (ixOff n errCap : UInt64) {x : Query.Inputs ι}
+    (hnLe : n.toNat ≤ t.countCap) (hCapLt : t.cap < 2 ^ 64)
+    (hIxFit : ixOff.toNat + 8 * n.toNat ≤ x.ix.size) (hIxLt : x.ix.size < 2 ^ 64) :
+    (idCopyFromIxByte (l := l) t ixOff n errCap).eval x =
+      .ok (idCopyFromIxBytes t x.ix ixOff n.toNat) := by
+  have hCountCapLe := t.countCap_le_cap
+  have hLeU64 : decide (n ≤ UInt64.ofNat t.countCap) = true := by
+    rw [decide_eq_true_eq, UInt64.le_iff_toNat_le, UInt64.toNat_ofNat',
+      Nat.mod_eq_of_lt (by omega)]
+    exact hnLe
+  unfold idCopyFromIxByte idCopyFromIxBytes idWriteByteList ixIdList
+  dsimp only [Query.bind, Query.check, Query.pure]
+  simp only [hLeU64, ↓reduceIte, Bind.bind, Except.bind]
+  rw [idCopyFromIxByteLoop_eval t ixOff n x hIxFit hIxLt hCapLt 0 t.cap (by omega) (by omega)]
+  simp only [Nat.sub_zero, Nat.min_eq_left (Nat.le_trans hnLe hCountCapLe), Nat.zero_add,
+    List.length_map, List.length_range, UInt64.ofNat_toNat]
+
+end CopyQueries
 
 end LeanSVM.Verify.DslIdTable
 
@@ -375,3 +385,13 @@ abbrev idCopyFromIx {ι : Type} (t : LeanSVM.Verify.DslIdTable.IdTable ι)
   LeanSVM.Verify.DslIdTable.idCopyFromIxWrites t ix ixOff n
 
 end LeanSVM.Writes
+
+namespace LeanSVM.Verify.DslLoop.ByteWrites
+
+/-- Alias `ByteWrites.idCopyFromIx` (`lean-svm#145`): count-width-aware byte writes copying `n`
+    IDs from `ix` (`1B` count for `.u8`, `8B` count for `.u64`). -/
+abbrev idCopyFromIx {ι : Type} (t : LeanSVM.Verify.DslIdTable.IdTable ι)
+    (ix : ByteArray) (ixOff : UInt64) (n : Nat) : LeanSVM.Verify.DslLoop.ByteWrites :=
+  LeanSVM.Verify.DslIdTable.idCopyFromIxBytes t ix ixOff n
+
+end LeanSVM.Verify.DslLoop.ByteWrites

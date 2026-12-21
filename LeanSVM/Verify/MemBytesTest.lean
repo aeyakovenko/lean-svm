@@ -106,6 +106,18 @@ theorem stride_slot_pres_example (s : SvmState) (base : Ptr) (v : UInt64)
   ⟨readU64_writeU64_stride_ne s base v hNW (by decide) (by decide) (by decide) (by decide) (by decide),
    readU64_writeU64_stride_field_ne s base v hNW (by decide) (by decide) (by decide) (by decide)⟩
 
+/-- Unified distinct-slot-OR-disjoint-field preservation, including `u8` write preserving `u64`. -/
+theorem stride_slot_disj_u8_u64 (s : SvmState) (base : Ptr) (wIdx rIdx : Nat) (b : UInt8) (v : UInt64)
+    (hNW : base.toNat + 16 * 64 ≤ 2 ^ 64) (hw : wIdx < 16) (hr : rIdx < 16) :
+    (s.writeU8 (base + UInt64.ofNat (wIdx * 64) + UInt64.ofNat 0) b).readU64
+        (base + UInt64.ofNat (rIdx * 64) + UInt64.ofNat 8) =
+      s.readU64 (base + UInt64.ofNat (rIdx * 64) + UInt64.ofNat 8) ∧
+    (s.writeU64 (base + UInt64.ofNat (wIdx * 64) + UInt64.ofNat 16) v).readU64
+        (base + UInt64.ofNat (rIdx * 64) + UInt64.ofNat 24) =
+      s.readU64 (base + UInt64.ofNat (rIdx * 64) + UInt64.ofNat 24) :=
+  ⟨readU64_writeU8_stride_disj s base b hNW hw hr (by decide) (by decide) (Or.inr (Or.inr (by decide))),
+   readU64_writeU64_stride_disj s base v hNW hw hr (by decide) (by decide) (Or.inr (Or.inr (by decide)))⟩
+
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.MemBytes."
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.MemBytesTest."
 

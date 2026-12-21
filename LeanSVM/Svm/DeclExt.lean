@@ -135,16 +135,20 @@ export LeanSVM.Verify.DslForLegs
    runForLegsMutList_append runForLegsMutList_err_of_step_err
    runForLegsMutList_inv_frame runForLegsMut_inv_frame
    runForLegsMutList_slot_preserves_other)
-/-! ### `#145` `IdTable` Over `[count, u64 × N]` Fields -/
+
+/-! ### `#145` `IdTable` Over `[count, u64 × N]` Fields (`.u8` / `.u64` Count Widths) -/
 
 export LeanSVM.Verify.DslIdTable
-  (IdTable idContains idContains_bounded idContains_eval_iff
+  (IdCountWidth IdTable idContains idContains_bounded idContains_eval_iff
    idIndex idIndex_bounded idIndex_eval idIndex_eval_found_iff idIndex_eval_miss_iff
-   idIndexOrFail idIndexOrFail_bounded
+   idIndexOrFail idIndexOrFail_bounded idIndexOrFail_eval_ok_iff idIndexOrFail_eval_err_iff
    idSubset idSubset_bounded idSubset_eval_iff
    idNoDup idNoDup_bounded idNoDup_eval_iff
    ixIdList idWriteList idCopyFromIxWrites idCopyFromIx idCopyFromIx_eval_ok
-   idCopyFromIxExec idCopyFromIxState idCopyFromIxExecLoop_eq_state idCopyFromIxState_spec)
+   idCopyFromIxBytes idCopyFromIxByte idCopyFromIxByte_eval_ok
+   idCopyFromIxExec idCopyFromIxState idCopyFromIxExecLoop_eq_state idCopyFromIxState_spec
+   idCopyFromIxExec_err_cap idCopyFromIxExec_ok_spec
+   idCopyFromIxExec_ok_eq_writeWords idCopyFromIxExec_ok_eq_writeBytes)
 
 /-! ### `#146` `DslArithU128` (`mulHi`, `divU128`, `scaleE6`, `scaleU128ToE6`) -/
 
@@ -153,8 +157,8 @@ export LeanSVM.Verify.DslArithU128
    divU128Quot divU128Quot_toNat divU128Pure divU128Exec divU128 divU128Floor divU128Ceil
    divU128_eval_ok_iff
    mulDiv64Sat mulDiv64Sat_eval_ok_iff mulDiv64CeilSat mulDiv64CeilSat_eval_ok_iff
-   pow10U64 pow10U64_toNat i32Val scaleE6 scaleE6_eval_ok_iff
-   scaleU128ToE6 scaleU128ToE6_eval_ok_iff)
+   pow10U64 pow10U64_toNat i32Val scaleE6Pure_eq_spec
+   scaleE6 scaleE6_eval_ok_iff scaleU128ToE6 scaleU128ToE6_eval_ok_iff)
 
 /-! ### `#151` `MemBytes` Byte-Congruence & Read-After-Write Memory Kit -/
 
@@ -178,8 +182,11 @@ export LeanSVM.Verify.MemBytes
    readU16_zero_of_mem_zero readU32_zero_of_mem_zero
    readU64_zero_of_mem_zero readPubkey_zero_of_mem_zero
    readU64_writeU64_disj readU64_writeU8_disj readU8_writeU64_disj readU32_writeU64_disj
-   stride_field_toNat stride_slots_fields_disj
+   stride_field_toNat stride_slots_fields_disj stride_slots_or_fields_disj
    readU64_writeU64_stride_ne readU64_writeU8_stride_ne
-   readU8_writeU64_stride_ne readU32_writeU64_stride_ne readU64_writeU64_stride_field_ne)
+   readU8_writeU64_stride_ne readU32_writeU64_stride_ne
+   readU64_writeU64_stride_field_ne readU64_writeU8_stride_field_ne
+   readU64_writeU64_stride_disj readU64_writeU8_stride_disj
+   readU8_writeU64_stride_disj readU32_writeU64_stride_disj)
 
 end LeanSVM.Svm.DeclExt
