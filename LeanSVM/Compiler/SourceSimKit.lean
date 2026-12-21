@@ -247,12 +247,12 @@ theorem namedFrontendTcb_of_allocFree_noExtern (c : FullCursorReplayCertificate)
     (hErrNz : ∀ (x : Input) (s : SvmState) (errCode : UInt64) (post : SvmState),
       RuntimeInputContract x s → dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0) :
     NamedFrontendTcb c dispatch :=
-  { sourceCorrespondence := fun x s hi hRic rc post hEntry => by
+  { sourceCorrespondence := fun x s hi hP rc post hEntry => by
       have hEq := hRun s
-      rw [hRic.ptrEq] at hEntry
+      rw [hP.1.ptrEq] at hEntry
       rw [hEq] at hEntry
       obtain ⟨rfl, rfl⟩ := Prod.mk.inj hEntry
-      refine ⟨expected x.initMem x.hostState, (hPath x hRic.ptrEq).toStar, ?_⟩
+      refine ⟨expected x.initMem x.hostState, (hPath x hP.1.ptrEq).toStar, ?_⟩
       have hOutEq : expected x.initMem x.hostState = expected s.mem s.toMeta := by
         rw [hi.1, hi.2.2]
       rw [hOutEq]
@@ -267,7 +267,7 @@ theorem namedFrontendTcb_of_allocFree_noExtern (c : FullCursorReplayCertificate)
         fun n hn dst args body _ _ _ _ _ _ _ hC _ =>
           (no_sha_node_of_check hNoExt n hn dst args body hC).elim⟩
     extraSyscalls := fun h => absurd hNoExtra h
-    errNonZero := hErrNz }
+    errNonZero := fun x s errCode post hRic _ hErr => hErrNz x s errCode post hRic hErr }
 
 end LeanSVM.Compiler.SourceSimKit
 

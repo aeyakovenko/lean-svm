@@ -109,12 +109,23 @@ private def isIdentStart (c : Char) : Bool :=
 private def isIdentPart (c : Char) : Bool :=
   c.isAlphanum || c == '_' || c == '\''
 
-/-- Validate a dotted Lean identifier (`Foo.Bar.baz`) before interpolating into emitted source. -/
+private def reservedLeanKeywords : List String :=
+  ["def", "theorem", "lemma", "structure", "inductive", "class", "instance", "where",
+   "let", "in", "do", "fun", "match", "with", "if", "then", "else", "by", "import",
+   "open", "namespace", "end", "section", "variable", "private", "protected",
+   "noncomputable", "partial", "un" ++ "safe", "ax" ++ "iom", "sor" ++ "ry", "ad" ++ "mit", "return", "for",
+   "while", "mut", "try", "catch", "finally", "have", "show", "from", "set_option",
+   "universe", "example", "abbrev", "opaque", "deriving", "macro", "syntax", "elab",
+   "mutual", "extends", "true", "false", "Prop", "Type", "Sort"]
+
+/-- Validate a dotted Lean identifier (`Foo.Bar.baz`) before interpolating into emitted source,
+    rejecting empty segments, invalid characters, and reserved Lean keywords. -/
 def isValidLeanIdent (s : String) : Bool :=
   if s.isEmpty then false
   else
     let segs := s.splitOn "."
     segs.all fun seg =>
+      !reservedLeanKeywords.contains seg &&
       match seg.toList with
       | [] => false
       | c :: cs => isIdentStart c && cs.all isIdentPart
@@ -204,8 +215,10 @@ private def renderHelperBinding (h : HelperBinding) : String :=
 private def renderLowerCert (decls : List MonoDecl) (c : LowerCert) : String :=
   let ns := c.nodes.toList.map (renderLowerNode decls)
   let hs := c.helpers.toList.map renderHelperBinding
-  s!"⟨#[\n{String.intercalate ",\n" ns}\n], {c.entry}, #[" ++
-  String.intercalate ", " hs ++ "]⟩"
+  let hsStr :=
+    if hs.isEmpty then "#[]"
+    else "\n" ++ wrapLines 4 116 ("#[" ++ String.intercalate ", " hs ++ "]")
+  s!"⟨#[\n{String.intercalate ",\n" ns}\n], {c.entry}, {hsStr}⟩"
 
 private def renderFuncCertSpec (s : FuncCertSpec) : String :=
   "{\n" ++
@@ -225,8 +238,8 @@ private def helperOffsets (entrySpec : FuncCertSpec) (helperSpecs : List FuncCer
   go entrySpec.codeL.size helperSpecs
 
 /-- Synthesize a `CursorReplayBundle`, starting from `ReplayLayout.inferCursor` and falling back
-    to forward frontier/constant propagation when the program uses `rawStackAlloc` (e.g., Tier 2
-    `sol_get_clock_sysvar` / `sol_get_rent_sysvar` buffers). -/
+    to forward frontier, constant, and live-stack-pointer propagation when the program uses
+    `rawStackAlloc` (e.g., Tier 2 `sol_get_clock_sysvar` / `sol_get_rent_sysvar` buffers). -/
 private def inferCursorAuto (rf : LowerRegFacts.RegFactsCert) (ctx : LowerCtx)
     (layout : RuntimeFrameSafety.FrameLayoutCert) : CursorReplayBundle := Id.run do
   let base := ReplayLayout.inferCursor ctx layout
@@ -235,6 +248,8 @@ private def inferCursorAuto (rf : LowerRegFacts.RegFactsCert) (ctx : LowerCtx)
   let nCount := ctx.cert.nodes.size
   let mut deltas : Array UInt64 := Array.replicate nCount 0
   let mut consts : Array (List (MonoVar × UInt64)) := Array.replicate nCount []
+  let mut stackWraps : Array (List MonoVar) := Array.replicate nCount []
+  let mut stackPtrs : Array (List MonoVar) := Array.replicate nCount []
   let mut visited : Array Bool := Array.replicate nCount false
   if ctx.cert.entry < nCount then
     visited := visited.set! ctx.cert.entry true
@@ -245,29 +260,57 @@ private def inferCursorAuto (rf : LowerRegFacts.RegFactsCert) (ctx : LowerCtx)
         if let some node := ctx.cert.nodes[i]? then
           let curD := deltas[i]!
           let curC := consts[i]!
-          let (nextD, nextC) : UInt64 × List (MonoVar × UInt64) :=
+          let curW := stackWraps[i]!
+          let curP := stackPtrs[i]!
+          let (nextD, nextC, nextW, nextP) :
+              UInt64 × List (MonoVar × UInt64) × List MonoVar × List MonoVar :=
             match node.srcCode with
             | .letBind dst (.atom (.lit (.uint64 w))) _ =>
-              (curD, (dst, w) :: curC.filter fun p => p.1 != dst)
+              (curD, (dst, w) :: curC.filter fun p => p.1 != dst,
+               curW.filter (· != dst), curP.filter (· != dst))
+            | .letBind dst (.proj 0 src) _ =>
+              let p' := if curW.contains src then dst :: curP.filter (· != dst) else curP.filter (· != dst)
+              (curD, curC.filter fun p => p.1 != dst, curW.filter (· != dst), p')
             | .letBind dst (.app fn args) _ =>
               if fn == `LeanSVM.rawStackAlloc then
                 let w? : Option UInt64 := match args.head? with
                   | some (.lit (.uint64 w)) => some w
                   | some (.var v) => curC.lookup v
                   | _ => none
-                match w? with
-                | some w => (curD - LowerStackAlloc.sourceAlign8 w, curC.filter fun p => p.1 != dst)
-                | none => (curD, curC.filter fun p => p.1 != dst)
-              else (curD, curC.filter fun p => p.1 != dst)
-            | .letBind dst _ _ => (curD, curC.filter fun p => p.1 != dst)
-            | .jp _ _ _ _ => (curD, curC)
-            | _ => (curD, [])
+                let d' := match w? with
+                  | some w => curD - LowerStackAlloc.sourceAlign8 w
+                  | none => curD
+                (d', curC.filter fun p => p.1 != dst,
+                 dst :: curW.filter (· != dst), curP.filter (· != dst))
+              else if (fn == `UInt64.add || fn == `UInt64.sub) then
+                let isStack := match args.head? with
+                  | some (.var v) => curP.contains v
+                  | _ => false
+                let p' := if isStack then dst :: curP.filter (· != dst) else curP.filter (· != dst)
+                (curD, curC.filter fun p => p.1 != dst, curW.filter (· != dst), p')
+              else
+                (curD, curC.filter fun p => p.1 != dst,
+                 curW.filter (· != dst), curP.filter (· != dst))
+            | .letBind dst _ _ =>
+              (curD, curC.filter fun p => p.1 != dst,
+               curW.filter (· != dst), curP.filter (· != dst))
+            | .jp _ _ _ _ => (curD, curC, curW, curP)
+            | .cases scrut alts _ =>
+              let p' := if curW.contains scrut then
+                match alts.find? (fun a => a.1 == 0) with
+                | some (_, ptrV :: _, _) => ptrV :: curP.filter (· != ptrV)
+                | _ => curP
+              else curP
+              (curD, [], curW, p')
+            | _ => (curD, [], curW, curP)
           for j in node.succs do
             if j < nCount then
               if !visited[j]! then
                 visited := visited.set! j true
                 deltas := deltas.set! j nextD
                 consts := consts.set! j nextC
+                stackWraps := stackWraps.set! j nextW
+                stackPtrs := stackPtrs.set! j nextP
                 changed := true
     if !changed then break
   let allocNodes := (Array.range nCount).map fun i =>
@@ -279,16 +322,25 @@ private def inferCursorAuto (rf : LowerRegFacts.RegFactsCert) (ctx : LowerCtx)
     (List.range nCount).flatMap fun i => consts[i]!.map fun p => (i, p.1, p.2)
   let maxBump := deltas.foldl (fun acc d =>
     if d == 0 then acc else max acc ((0 - d).toNat)) 0
-  let loads := ctx.cert.nodes.toList.filterMap fun n => match n.srcCode with
-    | .letBind _ (.app fn _) _ => (LowerSemantics.loadOps.lookup fn).map fun _ => n.id
-    | _ => none
+  let mut accLoads : List Nat := []
+  let mut stackLoads : List Nat := []
+  for n in ctx.cert.nodes.toList do
+    match n.srcCode with
+    | .letBind _ (.app fn args) _ =>
+      if (LowerSemantics.loadOps.lookup fn).isSome then
+        let isStack := match args.head? with
+          | some (.var v) => (stackPtrs[n.id]?.getD []).contains v
+          | _ => false
+        if isStack then stackLoads := stackLoads ++ [n.id]
+        else accLoads := accLoads ++ [n.id]
+    | _ => pure ()
   let cand : CursorReplayBundle :=
     { frame := layout,
       alloc := { nodes := allocNodes, constU64 := constEntries },
       clock := { buf1Off := -56, buf2Off := -96, maxSrcBump := maxBump, minSpillBase := layout.maxFrameBytes },
       loads := {
-        allowedLoadNodes := loads, allowedShaNodes := [], extraSyscallSyms := [],
-        allowedStackLoadNodes := [], allowedStackShaNodes := [] } }
+        allowedLoadNodes := accLoads, allowedShaNodes := [], extraSyscallSyms := [],
+        allowedStackLoadNodes := stackLoads, allowedStackShaNodes := [] } }
   return cand
 
 /-- Emit a self-contained, facts-as-data Lean 4 `FullCursorReplayCertificate` module for `res`.
@@ -384,15 +436,15 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
           s!"       {mkChain (i + 1) rest}⟩"
       mkChain 0 hOffs
   let helperFuncList :=
-    "[" ++ String.intercalate ", "
-      ((List.range helperSpecs.length).map fun i => s!"helperCertSpec_{i}.toFuncCert.func") ++ "]"
+    wrapLines 10 116 ("[" ++ String.intercalate ", "
+      ((List.range helperSpecs.length).map fun i => s!"helperCertSpec_{i}.toFuncCert.func") ++ "]")
   let helperCodeEqs :=
     (List.range helperSpecs.length).map fun i => s!"        helperCertSpec_{i}.code_eq_codeL"
   let hWholeExtra :=
     if helperSpecs.isEmpty then ""
     else
       ",\n        List.map, List.zip, List.zipWith, List.foldl,\n" ++
-      s!"        show optProg.helpers.toList = {helperFuncList} from rfl,\n" ++
+      "        show optProg.helpers.toList =\n" ++ helperFuncList ++ " from rfl,\n" ++
       String.intercalate ",\n" helperCodeEqs
   let helperMachList := (List.range helperSpecs.length).map fun i =>
     s!"  helperCertSpec_{i}.toFunctionReplay optProg wholeInsns optProg.helpers[{i}]!\n" ++

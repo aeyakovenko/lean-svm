@@ -64,14 +64,12 @@ def main (args : List String) : IO UInt32 := do
   | ["--oracle"] | ["oracle"] =>
     runOracleStdinLoop (← IO.getStdin)
   | "certify" :: modStr :: declStr :: flags =>
-    let dumpCert? ← match flags with
-      | ["--dump-cert", outPath] => pure (some (outPath, "GeneratedCert"))
-      | ["--dump-cert", outPath, certMod] => pure (some (outPath, certMod))
-      | _ => pure none
-    let checkElf? ← match flags with
-      | [] | ["--certify-strict"] | ["--dump-cert", _] | ["--dump-cert", _, _] => pure none
+    let (dumpCert?, checkElf?) ← match flags with
+      | [] | ["--certify-strict"] => pure (none, none)
+      | ["--dump-cert", outPath] => pure (some (outPath, "GeneratedCert"), none)
+      | ["--dump-cert", outPath, certMod] => pure (some (outPath, certMod), none)
       | ["--check-frame-layout", path] | ["--check-cursor", path] | ["--check-spill", path]
-      | ["--check-input", path, _, _] => pure (some path)
+      | ["--check-input", path, _, _] => pure (none, some path)
       | _ =>
         IO.eprintln usage
         return 1
@@ -101,9 +99,8 @@ def main (args : List String) : IO UInt32 := do
           return 1
         | .ok () =>
           IO.println s!"Wrote facts-as-data FullCursorReplayCertificate to {outPath} (module {certMod})."
-          if checkElf?.isNone then
-            IO.println res.formatCertStats
-            return 0
+          IO.println res.formatCertStats
+          return 0
       if let some path := checkElf? then
         let elf ← IO.FS.readBinFile path
         unless elf.data == res.elfBytes.data do

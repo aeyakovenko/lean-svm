@@ -417,7 +417,7 @@ def cursorBundle : CursorReplayBundle :=
         (11, 12, 8), (12, 12, 8), (14, 14, 40), (15, 14, 40), (22, 24, 96), (23, 24, 96), (24, 24, 96), (29, 14, 2),
         (30, 14, 2), (32, 7, 1), (33, 7, 1)] }, clock := {
       buf1Off := -56, buf2Off := -96, maxSrcBump := 40, minSpillBase := 4096 }, loads := {
-      allowedLoadNodes := [1, 8, 19], allowedShaNodes := [], extraSyscallSyms := [], allowedStackLoadNodes := [],
+      allowedLoadNodes := [1, 8], allowedShaNodes := [], extraSyscallSyms := [], allowedStackLoadNodes := [19],
       allowedStackShaNodes := [] } }
 
 def spillCert : SpillProgCert :=

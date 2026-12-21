@@ -444,7 +444,8 @@ end FullCursorReplayCertificate
     boundary checks remain explicitly named here for auditors. -/
 structure NamedFrontendTcb (c : FullCursorReplayCertificate) (dispatch : Entrypoint) : Prop where
   sourceCorrespondence :
-    SourceCorrespondenceOn RuntimeInputContract dispatch c.lowerReplay.monoProg c.lowerReplay.rodata
+    SourceCorrespondenceOn (fun x s => RuntimeInputContract x s ∧ x.initStackSp = sbpfInitStackSp)
+      dispatch c.lowerReplay.monoProg c.lowerReplay.rodata
   monoTrackable :
     (checkNoAllocOrClockWith c.lowerReplay.regFacts.cert c.lowerReplay.ctx &&
       c.cursorBundle.loads.allowedStackLoadNodes.isEmpty &&
@@ -466,7 +467,8 @@ structure NamedFrontendTcb (c : FullCursorReplayCertificate) (dispatch : Entrypo
       (MonoState.init c.lowerReplay.monoProg x) st →
       ExtraSyscallSafe c.cursorBundle.loads (lowerPrivate c.lowerReplay.ctx x) st
   errNonZero : ∀ (x : Input) (s : SvmState) (errCode : UInt64) (post : SvmState),
-    RuntimeInputContract x s → dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0
+    RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
+    dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0
 
 /-- Discharge `CursorObligationsCert` directly from `NamedFrontendTcb`, automatically closing
     `MonoTrackable` (when `checkNoAllocOrClockWith = true` and no stack loads), `SrcBumpReady`
@@ -766,8 +768,9 @@ theorem FullCursorReplayCertificate.toChainRefines_of_tcb (c : FullCursorReplayC
           rw [hSp]
           exact hCpiPriv cpi hCpi }
     obtain ⟨z, hHalts, hRc, _, hMem, _, _⟩ :=
-      c.machineHalts_of_runEntry_cert (fun _ _ h => h) (fun _ _ h => runtimeInputContract_abiObservation h)
-        dispatch hTcb.sourceCorrespondence hRic' hIn'
+      c.machineHalts_of_runEntry_cert (fun _ _ h => h.1)
+        (fun _ _ h => ⟨runtimeInputContract_abiObservation h.1, h.2⟩)
+        dispatch hTcb.sourceCorrespondence ⟨hRic', hSp⟩ hIn'
         (hTcb.toCursorObligationsCert (runtimeInputContract_abiObservation hRic') hSp) hRun
     exact ⟨z, machineHalts_with_privateRegion hHalts, hRc, fun addr hLo => hMem addr hLo⟩
   exact LeanSVM.Svm.ChainRefines.of_assembledMachine
@@ -780,8 +783,8 @@ theorem FullCursorReplayCertificate.toChainRefines_of_tcb (c : FullCursorReplayC
         rw [hRic.ptrEq, hDisp]
       exact mkRun s x 0 post hExec hRun)
     (fun s x errCode post hExec hDisp => by
-      have ⟨_, _, _, _, _, _, _, hRic, _, _, _, _⟩ := hExec
-      have hNz : errCode ≠ 0 := hTcb.errNonZero x s errCode post hRic hDisp
+      have ⟨_, _, _, _, _, _, _, hRic, hSp, _, _, _⟩ := hExec
+      have hNz : errCode ≠ 0 := hTcb.errNonZero x s errCode post hRic hSp hDisp
       have hBeq : (errCode == 0) = false := beq_false_of_ne hNz
       have hRun : SolanaM.runEntry (dispatch x.ptr) s = (errCode, post) := by
         unfold SolanaM.runEntry
