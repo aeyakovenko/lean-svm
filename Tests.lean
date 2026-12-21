@@ -39,6 +39,7 @@ import LeanSVM.Verify.DslBoundCpiExtTest
 import LeanSVM.Verify.DslCalleeCompTest
 import LeanSVM.Verify.DslCalleeCompAuditTest
 import LeanSVM.Verify.DslCalleeCompRouterSpec
+import LeanSVM.Verify.DslCalleeCompSelfAuth
 import LeanSVM.Verify.DslPrimitivesCertTest
 import LeanSVM.Svm.ChainWitnessTest
 import LeanSVM.Svm.ChainTest
