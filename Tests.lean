@@ -5,11 +5,13 @@ import LeanSVM.Verify.DslMultiWriteTest
 import LeanSVM.Verify.DslBranchTest
 import LeanSVM.Verify.DslCpiEffectTest
 import LeanSVM.Verify.DslCpiClockT22Test
+import LeanSVM.Verify.DslCpiClockT22CertTest
 import LeanSVM.Verify.DslLifecycleTest
 import LeanSVM.Verify.DslGenericEntryTest
 import LeanSVM.Verify.DslLedgerTest
 import LeanSVM.Verify.DslLedgerExtTest
 import LeanSVM.Verify.DslTrailAndMatcherTest
+import LeanSVM.Verify.DslTrailAndMatcherExtTest
 import LeanSVM.Verify.DslPdaAndDeltaTest
 import LeanSVM.Verify.DslCpiTraceErrTest
 import LeanSVM.Verify.DslLivenessTest

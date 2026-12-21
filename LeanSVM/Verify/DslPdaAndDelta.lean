@@ -372,8 +372,7 @@ private theorem requirePdaEq_exec (spec : PdaSpec) (pdaAcc : AccountView) (err :
         expectedPdaBytes spec.tag (readPubkey s spec.seed) (readPubkey s spec.progId) spec.bump ∧
       sSha.slot = s.slot ∧ sSha.cpiTrace = s.cpiTrace ∧ sSha.stackSp = s.stackSp - 160 ∧
       ∀ x : Ptr, s.stackSp.toNat ≤ x.toNat → sSha.mem x = s.mem x := by
-  have hSpLo : 160 ≤ s.stackSp.toNat :=
-    Nat.le_trans (Nat.le_add_left 160 STACK_MEM_LO.toNat) hRoom.1
+  have hSpLo : 160 ≤ s.stackSp.toNat := Nat.le_trans (Nat.le_add_left 160 STACK_MEM_LO.toNat) hRoom.1
   have hSpLt : s.stackSp.toNat < 2 ^ 64 := s.stackSp.toNat_lt
   have hAlloc := stackAlloc_160_exact s
   obtain ⟨buf, hBufEq⟩ : ∃ b : UInt64, b = s.stackSp - 160 := ⟨_, rfl⟩
@@ -403,13 +402,11 @@ private theorem requirePdaEq_exec (spec : PdaSpec) (pdaAcc : AccountView) (err :
   obtain ⟨s11, hs11⟩ : ∃ t : SvmState, t = s10.writeU8 (buf + 116) spec.bump := ⟨_, rfl⟩
   obtain ⟨sPre, hMark, hMarkBytes, hPreSp, hPreSlot, hPreTrace, hMarkFrame⟩ :=
     readBytes_writePdaMarker s11 (buf + 120) hMarkNW
-  have h9Meta : s9.stackSp = buf ∧ s9.slot = s.slot ∧ s9.cpiTrace = s.cpiTrace := by
-    have hm := writeU64Table_meta buf 0 descs sA
-    rw [hs9, hm.1, hm.2.1, hm.2.2, hsA]
-    exact ⟨rfl, rfl, rfl⟩
   have h11Meta : s11.stackSp = buf ∧ s11.slot = s.slot ∧ s11.cpiTrace = s.cpiTrace := by
-    rw [hs11, hs10]
-    exact h9Meta
+    have hm := writeU64Table_meta buf 0 descs sA
+    simp only [hs11, hs10, hs9, SvmState.writeU8, SvmState.writeU32, SvmState.writeU16]
+    rw [hm.1, hm.2.1, hm.2.2, hsA]
+    exact ⟨rfl, rfl, rfl⟩
   have hPreMem : ∀ x : Ptr, s.stackSp.toNat ≤ x.toNat → sPre.mem x = s.mem x := fun x hx => by
     have hNe116 : x ≠ buf + 116 := ne_of_above hBufNat hSpLo hx h116 (by decide)
     have hm11 : s11.mem x = s10.mem x := by simp [hs11, SvmState.writeU8, hNe116]
@@ -534,8 +531,7 @@ private theorem requirePdaEq_exec (spec : PdaSpec) (pdaAcc : AccountView) (err :
 
 /-- **Generic Soundness & Completeness Theorem for `requirePdaEq` (Item #19)**:
     Eliminates 396L per-program hand proofs like `verifyRewAuthPda_spec`! -/
-theorem requirePdaEq_ok_iff (spec : PdaSpec) (pdaAcc : AccountView) (err : UInt64)
-    {s : SvmState}
+theorem requirePdaEq_ok_iff (spec : PdaSpec) (pdaAcc : AccountView) (err : UInt64) {s : SvmState}
     (hRoom : STACK_MEM_LO.toNat + 160 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hAlign : s.stackSp.toNat % 8 = 0)
     (hSeedHi : s.stackSp.toNat ≤ spec.seed.toNat ∧ spec.seed.toNat + 32 ≤ 2 ^ 64)
@@ -548,20 +544,14 @@ theorem requirePdaEq_ok_iff (spec : PdaSpec) (pdaAcc : AccountView) (err : UInt6
   obtain ⟨sSha, hRun, hDig, _, _, _, _⟩ :=
     requirePdaEq_exec spec pdaAcc err hRoom hAlign hSeedHi hProgHi hPdaHi
   rw [hRun]
-  constructor
-  · rintro ⟨s', hOk⟩
-    obtain ⟨hDec, _⟩ := (require_ok_iff ..).mp hOk
-    rw [← of_decide_eq_true hDec, hDig]
-  · intro hMatch
-    have hEq : readPubkey sSha (s.stackSp - 160 + 80) = accKey s pdaAcc :=
-      pubkeyToBytes_injective (hDig.trans hMatch.symm)
-    exact ⟨sSha, (require_ok_iff ..).mpr ⟨decide_eq_true hEq, rfl⟩⟩
+  exact ⟨fun ⟨_, hOk⟩ => by rw [← of_decide_eq_true ((require_ok_iff ..).mp hOk).1, hDig],
+    fun hM => ⟨sSha, (require_ok_iff ..).mpr
+      ⟨decide_eq_true (pubkeyToBytes_injective (hDig.trans hM.symm)), rfl⟩⟩⟩
 
 /-- **Generic Soundness + Frame Theorem for `requirePdaEq` (Item #19)**:
     Extracts exact SHA-256 PDA digest equality PLUS preservation of all memory `≥ s.stackSp`
     (all account memory), `slot`, `cpiTrace`, and `stackSp = s.stackSp - 160`. -/
-theorem requirePdaEq_ok_frame (spec : PdaSpec) (pdaAcc : AccountView) (err : UInt64)
-    {s s' : SvmState}
+theorem requirePdaEq_ok_frame (spec : PdaSpec) (pdaAcc : AccountView) (err : UInt64) {s s' : SvmState}
     (hRoom : STACK_MEM_LO.toNat + 160 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hAlign : s.stackSp.toNat % 8 = 0)
     (hSeedHi : s.stackSp.toNat ≤ spec.seed.toNat ∧ spec.seed.toNat + 32 ≤ 2 ^ 64)
@@ -585,18 +575,23 @@ end PdaSoundness
 
 /-- Resolve an optional trailing account gated by a stored boolean `flag`:
     - When `flag = false`, returns `none` without inspecting the trail cursor.
-    - When `flag = true`, requires `tc.count > 0` and returns `some tc.start`. -/
+    - When `flag = true`, requires `tc.count > 0` AND a non-duplicate account view marker
+      (`ABI.nonDupMarker = 0xFF`) at `tc.start`, returning `some tc.start`. -/
 @[inline] def optAccountWhen (flag : Bool) (tc : TrailCursor)
-    (errMissing : UInt64 := Err.notEnoughAccountKeys) : SolanaM (Option AccountView) :=
+    (errMissing : UInt64 := Err.notEnoughAccountKeys)
+    (errDup : UInt64 := Err.invalidAccountData) : SolanaM (Option AccountView) :=
   if !flag then pure none
   else do
     SolanaM.require (tc.count > 0) errMissing
+    let dup ← rawLoadU8 tc.start
+    SolanaM.require (dup == ABI.nonDupMarker) errDup
     pure (some tc.start)
 
-theorem optAccountWhen_ok_iff (flag : Bool) (tc : TrailCursor) (errMissing : UInt64)
+theorem optAccountWhen_ok_iff (flag : Bool) (tc : TrailCursor) (errMissing errDup : UInt64)
     (res : Option AccountView) (s s' : SvmState) :
-    optAccountWhen flag tc errMissing s = .ok res s' ↔
-      s' = s ∧ ((flag = false ∧ res = none) ∨ (flag = true ∧ tc.count > 0 ∧ res = some tc.start)) := by
+    optAccountWhen flag tc errMissing errDup s = .ok res s' ↔
+      s' = s ∧ ((flag = false ∧ res = none) ∨
+        (flag = true ∧ tc.count > 0 ∧ s.readU8 tc.start = ABI.nonDupMarker ∧ res = some tc.start)) := by
   cases flag with
   | false =>
     simp only [optAccountWhen, Bool.not_false, ↓reduceIte, Pure.pure, SolanaM.pure,
@@ -605,10 +600,15 @@ theorem optAccountWhen_ok_iff (flag : Bool) (tc : TrailCursor) (errMissing : UIn
   | true =>
     unfold optAccountWhen
     by_cases hPos : tc.count > 0
-    · simp only [Bool.not_true, Bool.false_eq_true, Bool.true_eq_false, ↓reduceIte,
-        Bind.bind, SolanaM.bind, SolanaM.require, hPos, decide_true, Pure.pure, SolanaM.pure,
-        SvmStep.ok.injEq, true_and, false_and, false_or]
-      exact ⟨fun ⟨h1, h2⟩ => ⟨h2.symm, h1.symm⟩, fun ⟨h1, h2⟩ => ⟨h2.symm, h1.symm⟩⟩
+    · by_cases hDup : s.readU8 tc.start = ABI.nonDupMarker
+      · simp only [Bool.not_true, Bool.false_eq_true, Bool.true_eq_false, ↓reduceIte,
+          Bind.bind, SolanaM.bind, SolanaM.require, hPos, decide_true, rawLoadU8, hDup,
+          beq_self_eq_true, Pure.pure, SolanaM.pure, SvmStep.ok.injEq, true_and, false_and, false_or]
+        exact ⟨fun ⟨h1, h2⟩ => ⟨h2.symm, h1.symm⟩, fun ⟨h1, h2⟩ => ⟨h2.symm, h1.symm⟩⟩
+      · simp only [Bool.not_true, Bool.false_eq_true, Bool.true_eq_false, ↓reduceIte,
+          Bind.bind, SolanaM.bind, SolanaM.require, SolanaM.pure, hPos, decide_true, rawLoadU8,
+          beq_false_of_ne hDup, SolanaM.fail, hDup, false_and, false_or, and_false, iff_false]
+        rintro ⟨⟩
     · simp only [Bool.not_true, Bool.false_eq_true, Bool.true_eq_false, ↓reduceIte,
         Bind.bind, SolanaM.bind, SolanaM.require, hPos, decide_false, SolanaM.fail,
         false_and, false_or, and_false, iff_false]
@@ -616,36 +616,38 @@ theorem optAccountWhen_ok_iff (flag : Bool) (tc : TrailCursor) (errMissing : UIn
 
 /-- Resolve AND validate an optional flag-gated trailing account with check `chk`. -/
 @[inline] def optAccountWhenCheck (flag : Bool) (tc : TrailCursor)
-    (chk : AccountView → SolanaM Unit) (errMissing : UInt64 := Err.notEnoughAccountKeys) :
-    SolanaM (Option AccountView) := do
-  match (← optAccountWhen flag tc errMissing) with
+    (chk : AccountView → SolanaM Unit) (errMissing : UInt64 := Err.notEnoughAccountKeys)
+    (errDup : UInt64 := Err.invalidAccountData) : SolanaM (Option AccountView) := do
+  match (← optAccountWhen flag tc errMissing errDup) with
   | none => pure none
   | some acc =>
     chk acc
     pure (some acc)
 
 theorem optAccountWhenCheck_ok_iff (flag : Bool) (tc : TrailCursor)
-    (chk : AccountView → SolanaM Unit) (errMissing : UInt64)
+    (chk : AccountView → SolanaM Unit) (errMissing errDup : UInt64)
     (res : Option AccountView) (s s' : SvmState) :
-    optAccountWhenCheck flag tc chk errMissing s = .ok res s' ↔
+    optAccountWhenCheck flag tc chk errMissing errDup s = .ok res s' ↔
       (flag = false ∧ res = none ∧ s' = s) ∨
-      (flag = true ∧ tc.count > 0 ∧ res = some tc.start ∧ chk tc.start s = .ok () s') := by
+      (flag = true ∧ tc.count > 0 ∧ s.readU8 tc.start = ABI.nonDupMarker ∧
+        res = some tc.start ∧ chk tc.start s = .ok () s') := by
   unfold optAccountWhenCheck
   constructor
   · intro h
     rcases (bind_ok_iff ..).mp h with ⟨opt, s1, hOpt, hTail⟩
-    obtain ⟨rfl, hCase⟩ := (optAccountWhen_ok_iff flag tc errMissing opt s s1).mp hOpt
-    rcases hCase with ⟨rfl, rfl⟩ | ⟨rfl, hPos, rfl⟩
+    obtain ⟨rfl, hCase⟩ := (optAccountWhen_ok_iff flag tc errMissing errDup opt s s1).mp hOpt
+    rcases hCase with ⟨rfl, rfl⟩ | ⟨rfl, hPos, hDup, rfl⟩
     · obtain ⟨hR, rfl⟩ := (pure_ok_iff ..).mp hTail
       exact Or.inl ⟨rfl, hR, rfl⟩
     · rcases (bind_ok_iff ..).mp hTail with ⟨_, s2, hChk, hRet⟩
       obtain ⟨hR, rfl⟩ := (pure_ok_iff ..).mp hRet
-      exact Or.inr ⟨rfl, hPos, hR, hChk⟩
-  · rintro (⟨rfl, rfl, rfl⟩ | ⟨rfl, hPos, rfl, hChk⟩)
-    · have hOpt := (optAccountWhen_ok_iff false tc errMissing none s' s').mpr ⟨rfl, Or.inl ⟨rfl, rfl⟩⟩
+      exact Or.inr ⟨rfl, hPos, hDup, hR, hChk⟩
+  · rintro (⟨rfl, rfl, rfl⟩ | ⟨rfl, hPos, hDup, rfl, hChk⟩)
+    · have hOpt := (optAccountWhen_ok_iff false tc errMissing errDup none s' s').mpr
+        ⟨rfl, Or.inl ⟨rfl, rfl⟩⟩
       simp [Bind.bind, SolanaM.bind, hOpt, Pure.pure, SolanaM.pure]
-    · have hOpt := (optAccountWhen_ok_iff true tc errMissing (some tc.start) s s).mpr
-        ⟨rfl, Or.inr ⟨rfl, hPos, rfl⟩⟩
+    · have hOpt := (optAccountWhen_ok_iff true tc errMissing errDup (some tc.start) s s).mpr
+        ⟨rfl, Or.inr ⟨rfl, hPos, hDup, rfl⟩⟩
       simp [Bind.bind, SolanaM.bind, hOpt, hChk, Pure.pure, SolanaM.pure]
 
 /-! ### 3. Item #12 Refinement: Named Before/After Balance-Delta Read Across CPI -/
@@ -690,14 +692,12 @@ theorem cpiReadBeforeAfter_ok_iff (acct : AccountView) (off : UInt64)
           post.readU64 (AccountView.dataPtr acct + off) := of_decide_eq_true hGe
       rcases Prod.mk.inj hEq with ⟨rfl, h2⟩
       rcases Prod.mk.inj h2 with ⟨rfl, rfl⟩
-      refine ⟨rfl, rfl, rfl, hLe, rfl, ?_⟩
-      rw [UInt64.toNat_sub_of_le _ _ hLe]
-      exact Nat.sub_add_cancel (UInt64.le_iff_toNat_le.mp hLe)
+      exact ⟨rfl, rfl, rfl, hLe, rfl, by
+        rw [UInt64.toNat_sub_of_le _ _ hLe]
+        exact Nat.sub_add_cancel (UInt64.le_iff_toNat_le.mp hLe)⟩
   · rintro ⟨hCpi, rfl, rfl, hLe, rfl, _⟩
-    have hGe : decide (post.readU64 (AccountView.dataPtr acct + off) ≥
-        s.readU64 (AccountView.dataPtr acct + off)) = true := decide_eq_true hLe
-    simp [Bind.bind, SolanaM.bind, loadU64, rawLoadU64, hCpi, SolanaM.require, hGe,
-      Pure.pure, SolanaM.pure]
+    simp [Bind.bind, SolanaM.bind, loadU64, rawLoadU64, hCpi, SolanaM.require,
+      decide_eq_true hLe, Pure.pure, SolanaM.pure]
 
 theorem balanceDeltaAcrossCpi_ok_iff (vaultTokAcc : AccountView) (cpi : SolanaM Unit)
     (errUnderflow delta : UInt64) (s post : SvmState) :

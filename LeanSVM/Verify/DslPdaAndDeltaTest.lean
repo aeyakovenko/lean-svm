@@ -123,34 +123,51 @@ private def emptyCursor : TrailCursor := { start := 0x400004000, count := 0 }
 private def oneCursor : TrailCursor := { start := 0x400004000, count := 1 }
 
 private def signerCursorState : SvmState :=
-  SvmState.empty.writeU8 (oneCursor.start + 1) 1
+  (SvmState.empty.writeU8 oneCursor.start ABI.nonDupMarker).writeU8 (oneCursor.start + 1) 1
+
+private def dupCursorState : SvmState :=
+  (SvmState.empty.writeU8 oneCursor.start 0).writeU8 (oneCursor.start + 1) 1
 
 /-- When `flag = false`, `optAccountWhenCheck` skips the trail cursor even when `count = 0`. -/
 theorem optAccountWhen_false_skips_empty_cursor :
-    optAccountWhenCheck false emptyCursor requireSigner Err.notEnoughAccountKeys SvmState.empty =
-      .ok none SvmState.empty :=
+    optAccountWhenCheck false emptyCursor requireSigner Err.notEnoughAccountKeys
+      Err.invalidAccountData SvmState.empty = .ok none SvmState.empty :=
   (optAccountWhenCheck_ok_iff false emptyCursor requireSigner Err.notEnoughAccountKeys
-    none SvmState.empty SvmState.empty).mpr (Or.inl ⟨rfl, rfl, rfl⟩)
+    Err.invalidAccountData none SvmState.empty SvmState.empty).mpr (Or.inl ⟨rfl, rfl, rfl⟩)
 
-/-- When `flag = true` and `count = 1`, `optAccountWhenCheck` validates `requireSigner` and
-    returns `some oneCursor.start`. -/
+/-- When `flag = true`, `count = 1`, and `tc.start` carries `ABI.nonDupMarker` (`0xFF`),
+    `optAccountWhenCheck` validates `requireSigner` and returns `some oneCursor.start`. -/
 theorem optAccountWhenCheck_true_validates_signer :
-    optAccountWhenCheck true oneCursor requireSigner Err.notEnoughAccountKeys signerCursorState =
-      .ok (some oneCursor.start) signerCursorState := by
+    optAccountWhenCheck true oneCursor requireSigner Err.notEnoughAccountKeys
+      Err.invalidAccountData signerCursorState = .ok (some oneCursor.start) signerCursorState := by
   refine (optAccountWhenCheck_ok_iff true oneCursor requireSigner Err.notEnoughAccountKeys
-    (some oneCursor.start) signerCursorState signerCursorState).mpr (Or.inr ⟨rfl, by decide, rfl, ?_⟩)
+    Err.invalidAccountData (some oneCursor.start) signerCursorState signerCursorState).mpr
+    (Or.inr ⟨rfl, by decide, by decide, rfl, ?_⟩)
   exact (requireSigner_ok_iff oneCursor.start Err.missingRequiredSignature
     signerCursorState signerCursorState).mpr ⟨by decide, rfl⟩
 
 /-- Negative `#11` witness: when `flag = true` and `count = 0`, `optAccountWhen` rejects! -/
 theorem optAccountWhen_true_empty_rejects :
-    ∀ res s', optAccountWhen true emptyCursor Err.notEnoughAccountKeys SvmState.empty ≠ .ok res s' := by
+    ∀ res s', optAccountWhen true emptyCursor Err.notEnoughAccountKeys
+      Err.invalidAccountData SvmState.empty ≠ .ok res s' := by
   intro res s' hOk
-  obtain ⟨_, hCases⟩ :=
-    (optAccountWhen_ok_iff true emptyCursor Err.notEnoughAccountKeys res SvmState.empty s').mp hOk
-  rcases hCases with ⟨hF, _⟩ | ⟨_, hPos, _⟩
+  obtain ⟨_, hCases⟩ := (optAccountWhen_ok_iff true emptyCursor Err.notEnoughAccountKeys
+    Err.invalidAccountData res SvmState.empty s').mp hOk
+  rcases hCases with ⟨hF, _⟩ | ⟨_, hPos, _, _⟩
   · exact Bool.noConfusion hF
   · exact absurd hPos (by decide)
+
+/-- Negative `#11` dup witness: when `flag = true` and `tc.start` is a duplicate account
+    (`dupByte = 0 != 0xFF`), `optAccountWhen` rejects! -/
+theorem optAccountWhen_true_dup_rejects :
+    ∀ res s', optAccountWhen true oneCursor Err.notEnoughAccountKeys
+      Err.invalidAccountData dupCursorState ≠ .ok res s' := by
+  intro res s' hOk
+  obtain ⟨_, hCases⟩ := (optAccountWhen_ok_iff true oneCursor Err.notEnoughAccountKeys
+    Err.invalidAccountData res dupCursorState s').mp hOk
+  rcases hCases with ⟨hF, _⟩ | ⟨_, _, hDup, _⟩
+  · exact Bool.noConfusion hF
+  · exact absurd hDup (by decide)
 
 /-! ### 3. Item #12 Refinement Witnesses: `balanceDeltaAcrossCpi` Over Real 170B Token-2022 ATA -/
 
