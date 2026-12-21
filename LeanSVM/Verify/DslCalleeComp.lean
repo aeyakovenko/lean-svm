@@ -203,11 +203,11 @@ structure CalleeAuditSpec where
   Post      : Chain → Chain → Prop
   direct_preserves :
     ∀ c metas signers ix hCpi,
-      Inv c →
+      AgaveTxBounds c metas signers ix → Inv c →
       Inv (executeChainTxnWithCpi c programId dispatch metas signers ix hCpi)
   direct_post :
     ∀ c metas signers ix hCpi,
-      Inv c → Pre c metas signers ix →
+      AgaveTxBounds c metas signers ix → Inv c → Pre c metas signers ix →
       let c' := executeChainTxnWithCpi c programId dispatch metas signers ix hCpi
       c' = c ∨ Post c c'
   tick_preserves :
@@ -306,6 +306,7 @@ def eraseCalleeCpiFrame (s : SvmState) : SvmState :=
 def CalleeChainBridge (B : NamedCalleeContract) (cs cs' : SvmState)
     (cMid cAfter : Chain) : Prop :=
   ∃ metas signers ix hCpiB csDirect',
+    AgaveTxBounds cMid metas signers ix ∧
     eraseCalleeCpiFrame cs = serializeTxWithCpi cMid metas signers ix B.programId hCpiB ∧
     B.dispatch ACC_MEM_LO (eraseCalleeCpiFrame cs) = .ok () csDirect' ∧
     csDirect'.mem = cs'.mem ∧
@@ -323,7 +324,7 @@ theorem NamedCalleeContract.lift_direct_post_of_dispatch
     (hBridge : CalleeChainBridge B cs cs' cMid cAfter)
     (hInvB : B.Inv cMid) :
     B.Inv cAfter ∧ (cAfter = cMid ∨ B.Post cMid cAfter) := by
-  obtain ⟨metas, signers, ix, hCpiB, csDirect', hPre, hDirDisp, _, hPost, hPreCond⟩ := hBridge
+  obtain ⟨metas, signers, ix, hCpiB, csDirect', hB, hPre, hDirDisp, _, hPost, hPreCond⟩ := hBridge
   have hExec : executeChainTxnWithCpi cMid B.programId B.dispatch metas signers ix hCpiB = cAfter := by
     unfold executeChainTxnWithCpi
     dsimp only
@@ -331,9 +332,9 @@ theorem NamedCalleeContract.lift_direct_post_of_dispatch
     exact hPost
   have hInvAfter : B.Inv cAfter := by
     rw [← hExec]
-    exact B.direct_preserves cMid metas signers ix hCpiB hInvB
+    exact B.direct_preserves cMid metas signers ix hCpiB hB hInvB
   have hPostAfter : cAfter = cMid ∨ B.Post cMid cAfter := by
-    have hp := B.direct_post cMid metas signers ix hCpiB hInvB hPreCond
+    have hp := B.direct_post cMid metas signers ix hCpiB hB hInvB hPreCond
     dsimp only at hp
     rw [hExec] at hp
     exact hp
@@ -555,11 +556,13 @@ theorem compose_caller_callee_chain_step
     - `tick`: arbitrary non-decreasing slot advance preserving all accounts. -/
 inductive TwoProgStep (A : CallerAuditSpec) (B : NamedCalleeContract)
     (hCpiB : VerifyCpiHandler := defaultCpiHandler) : Chain → Chain → Prop where
-  | callerCpi (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) :
+  | callerCpi (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
+      (hB : AgaveTxBounds c metas signers ix) :
       TwoProgStep A B hCpiB c
         (executeChainTxnWithLinkedCpi c A.programId A.dispatch metas signers ix
           B.cpiHandler B.linkedProgs)
-  | calleeDirect (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray) :
+  | calleeDirect (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
+      (hB : AgaveTxBounds c metas signers ix) :
       TwoProgStep A B hCpiB c
         (executeChainTxnWithCpi c B.programId B.dispatch metas signers ix hCpiB)
   | tick {c c' : Chain}
@@ -594,24 +597,26 @@ theorem TwoProgReachable.trans {A : CallerAuditSpec} {B : NamedCalleeContract}
 theorem twoProg_step_preserves_inv
     {A : CallerAuditSpec} {B : NamedCalleeContract} {hCpiB : VerifyCpiHandler}
     (hCallerOk : ∀ c metas signers ix sPost,
+      AgaveTxBounds c metas signers ix →
       A.Inv c → B.Inv c →
       A.dispatch ACC_MEM_LO
         (serializeTxWithLinkedCpi c metas signers ix A.programId B.cpiHandler B.linkedProgs) =
         .ok () sPost →
       A.Inv (commitTx c metas signers sPost) ∧ B.Inv (commitTx c metas signers sPost))
     (hCalleePresA : ∀ c metas signers ix,
+      AgaveTxBounds c metas signers ix →
       A.Inv c → B.Inv c →
       A.Inv (executeChainTxnWithCpi c B.programId B.dispatch metas signers ix hCpiB))
     {c c' : Chain} (hS : TwoProgStep A B hCpiB c c')
     (hInv : A.Inv c ∧ B.Inv c) :
     A.Inv c' ∧ B.Inv c' := by
   cases hS with
-  | callerCpi metas signers ix =>
+  | callerCpi metas signers ix hB =>
     exact executeChainTxnWithLinkedCpi_preserves (Inv := fun ch => A.Inv ch ∧ B.Inv ch) hInv
-      (fun sPost hOk => hCallerOk c metas signers ix sPost hInv.1 hInv.2 hOk)
-  | calleeDirect metas signers ix =>
-    exact ⟨hCalleePresA c metas signers ix hInv.1 hInv.2,
-      B.direct_preserves c metas signers ix hCpiB hInv.2⟩
+      (fun sPost hOk => hCallerOk c metas signers ix sPost hB hInv.1 hInv.2 hOk)
+  | calleeDirect metas signers ix hB =>
+    exact ⟨hCalleePresA c metas signers ix hB hInv.1 hInv.2,
+      B.direct_preserves c metas signers ix hCpiB hB hInv.2⟩
   | tick hSlot hAccts =>
     exact ⟨A.tick_preserves _ _ hInv.1 hSlot hAccts,
       B.tick_preserves _ _ hInv.2 hSlot hAccts⟩
@@ -619,12 +624,14 @@ theorem twoProg_step_preserves_inv
 theorem twoProg_trace_preserves_inv
     {A : CallerAuditSpec} {B : NamedCalleeContract} {hCpiB : VerifyCpiHandler}
     (hCallerOk : ∀ c metas signers ix sPost,
+      AgaveTxBounds c metas signers ix →
       A.Inv c → B.Inv c →
       A.dispatch ACC_MEM_LO
         (serializeTxWithLinkedCpi c metas signers ix A.programId B.cpiHandler B.linkedProgs) =
         .ok () sPost →
       A.Inv (commitTx c metas signers sPost) ∧ B.Inv (commitTx c metas signers sPost))
     (hCalleePresA : ∀ c metas signers ix,
+      AgaveTxBounds c metas signers ix →
       A.Inv c → B.Inv c →
       A.Inv (executeChainTxnWithCpi c B.programId B.dispatch metas signers ix hCpiB))
     {c0 cN : Chain} (hTr : TwoProgReachable A B hCpiB c0 cN)
@@ -638,12 +645,14 @@ theorem twoProg_trace_preserves_joint
     {A : CallerAuditSpec} {B : NamedCalleeContract} {hCpiB : VerifyCpiHandler}
     {JointInv : Chain → Prop}
     (hCallerOk : ∀ c metas signers ix sPost,
+      AgaveTxBounds c metas signers ix →
       JointInv c →
       A.dispatch ACC_MEM_LO
         (serializeTxWithLinkedCpi c metas signers ix A.programId B.cpiHandler B.linkedProgs) =
         .ok () sPost →
       JointInv (commitTx c metas signers sPost))
     (hCalleeOk : ∀ c metas signers ix sPost,
+      AgaveTxBounds c metas signers ix →
       JointInv c →
       B.dispatch ACC_MEM_LO (serializeTxWithCpi c metas signers ix B.programId hCpiB) =
         .ok () sPost →
@@ -656,12 +665,12 @@ theorem twoProg_trace_preserves_joint
   | refl => exact hInit
   | step _ hS ih =>
     cases hS with
-    | callerCpi metas signers ix =>
+    | callerCpi metas signers ix hB =>
       exact executeChainTxnWithLinkedCpi_preserves ih
-        (fun sPost hOk => hCallerOk _ metas signers ix sPost ih hOk)
-    | calleeDirect metas signers ix =>
+        (fun sPost hOk => hCallerOk _ metas signers ix sPost hB ih hOk)
+    | calleeDirect metas signers ix hB =>
       exact executeChainTxnWithCpi_preserves ih
-        (fun sPost hOk => hCalleeOk _ metas signers ix sPost ih hOk)
+        (fun sPost hOk => hCalleeOk _ metas signers ix sPost hB ih hOk)
     | tick hSlot hAccts =>
       exact hTick _ _ ih hSlot hAccts
 
@@ -679,11 +688,11 @@ structure NamedMatcherContract where
   MatcherPost  : Chain → Chain → Prop
   direct_pres  :
     ∀ c metas signers ix hCpi,
-      MatcherInv c →
+      AgaveTxBounds c metas signers ix → MatcherInv c →
       MatcherInv (executeChainTxnWithCpi c programId dispatch metas signers ix hCpi)
   direct_post  :
     ∀ c metas signers ix hCpi,
-      MatcherInv c → MatcherPre c metas signers ix →
+      AgaveTxBounds c metas signers ix → MatcherInv c → MatcherPre c metas signers ix →
       let c' := executeChainTxnWithCpi c programId dispatch metas signers ix hCpi
       c' = c ∨ MatcherPost c c'
   tick_pres    :

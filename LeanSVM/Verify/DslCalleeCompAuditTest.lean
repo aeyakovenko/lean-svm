@@ -1,5 +1,6 @@
 import LeanSVM.Verify.DslCalleeCompIff
 import LeanSVM.Verify.DslCalleeCompTest
+import LeanSVM.Verify.DslCalleeCompJointTest
 
 /-!
 # LeanSVM.Verify.DslCalleeCompAuditTest
@@ -7,12 +8,12 @@ import LeanSVM.Verify.DslCalleeCompTest
 Audit-level concrete instantiation tests for `lean-svm#128` Item `#3` + `lean-svm#170`:
 1. **Concrete Nontrivial `CalleeAuditSpec` / `NamedMatcherContract` / `NamedCalleeContract` /
    `CallerAuditSpec`** for `matcherEntry` × `routerEntry` (P1-4):
-   - Genuine proofs of `matcherEntry_direct_preserves` and `matcherEntry_direct_post` over ALL
-     `c`, `metas`, `signers`, `ix`, `hCpi`,
+   - `matcherEntry_direct_preserves` / `matcherEntry_direct_post` (from
+     `DslCalleeCompJointTest`) over all `AgaveTxBounds` transactions,
    - Concrete `matcherNamedContract : NamedMatcherContract`, `matcherCallee : NamedCalleeContract`,
      and `routerCallerSpec : CallerAuditSpec`,
-   - Concrete instantiation of `compose_caller_callee_chain_step` (consuming `direct_preserves` &
-     `direct_post`!) and `twoProg_trace_preserves_joint` on `JointRouterMatcherInv`!
+   - `twoProg_trace_preserves_joint` on `JointRouterMatcherInv`, with router-step preservation
+     and intermediate-chain bounds still taken as hypotheses.
 2. **`lean-svm#170` Bidirectional `composedStep_iff` + Repeated CPI Accounts + Liveness + Trace**:
    - Concrete `CalleeIffContract` built from a callee's own bidirectional `iff` theorem,
    - **Repeated-account self-authority CPI list `[vault, mint, dst, vault]`** (`#34` pattern,
@@ -30,59 +31,9 @@ namespace LeanSVM.Verify.DslCalleeCompAuditTest
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query
 open LeanSVM.Verify.DslFootprintFrame LeanSVM.Verify.DslCalleeComp LeanSVM.Verify.DslCalleeCompIff
 open LeanSVM.Verify.DslCalleeCompTest LeanSVM.Verify.DslLiveness
+open LeanSVM.Verify.DslCalleeCompInvTest LeanSVM.Verify.DslCalleeCompJointTest
 
-/-! ### 1. Ledger Invariants & Concrete `matcherEntry` Audit Proofs (P1-4) -/
-
-/-- Ledger invariant for Program B (Matcher): `matcherAcct` is live, owned by `matcherProgId`,
-    ≥ 16B, and `fills ≤ volume`. -/
-def MatcherLedgerInv (c : Chain) : Prop :=
-  ∃ a, c.accts matcherAcctKey = some a ∧
-    a.owner = matcherProgId ∧ a.lamports ≠ 0 ∧ 16 ≤ a.data.size ∧
-    (matcherFills c).toNat ≤ (matcherVolume c).toNat
-
-/-- Ledger invariant for Program A (Router): `routerState` is live, owned by `routerProgId`,
-    ≥ 64B, and `count ≤ total`. -/
-def RouterLedgerInv (c : Chain) : Prop :=
-  ∃ a, c.accts routerStateKey = some a ∧
-    a.owner = routerProgId ∧ a.lamports ≠ 0 ∧ 64 ≤ a.data.size ∧
-    (routerCount c).toNat ≤ (routerTotal c).toNat
-
-/-- Cross-program joint invariant: both ledgers valid AND `routerTotal ≤ matcherVolume`. -/
-def JointRouterMatcherInv (c : Chain) : Prop :=
-  RouterLedgerInv c ∧ MatcherLedgerInv c ∧ (routerTotal c).toNat ≤ (matcherVolume c).toNat
-
-/-- Audit postcondition for Matcher: monotonic fills and volume. -/
-def MatcherPostRel (c c' : Chain) : Prop :=
-  (matcherFills c).toNat ≤ (matcherFills c').toNat ∧
-  (matcherVolume c).toNat ≤ (matcherVolume c').toNat
-
-theorem MatcherLedgerInv.of_accts_eq {c c' : Chain} (hEq : c'.accts = c.accts)
-    (h : MatcherLedgerInv c) : MatcherLedgerInv c' := by
-  obtain ⟨a, hA, hOwn, hLam, hSz, hLe⟩ := h
-  refine ⟨a, ?_, hOwn, hLam, hSz, ?_⟩
-  · rw [hEq]
-    exact hA
-  · unfold matcherFills matcherVolume readAcctU64 Chain.acctOrEmpty at hLe ⊢
-    rw [hEq]
-    exact hLe
-
-theorem RouterLedgerInv.of_accts_eq {c c' : Chain} (hEq : c'.accts = c.accts)
-    (h : RouterLedgerInv c) : RouterLedgerInv c' := by
-  obtain ⟨a, hA, hOwn, hLam, hSz, hLe⟩ := h
-  refine ⟨a, ?_, hOwn, hLam, hSz, ?_⟩
-  · rw [hEq]
-    exact hA
-  · unfold routerCount routerTotal readAcctU64 Chain.acctOrEmpty at hLe ⊢
-    rw [hEq]
-    exact hLe
-
-theorem JointRouterMatcherInv.of_accts_eq {c c' : Chain} (hEq : c'.accts = c.accts)
-    (h : JointRouterMatcherInv c) : JointRouterMatcherInv c' := by
-  refine ⟨h.1.of_accts_eq hEq, h.2.1.of_accts_eq hEq, ?_⟩
-  have hLe := h.2.2
-  unfold routerTotal matcherVolume readAcctU64 Chain.acctOrEmpty at hLe ⊢
-  rw [hEq]
-  exact hLe
+/-! ### 1. Concrete Genesis, `matcherNamedContract`, and the Four-Step Trace -/
 
 /-- Clean zero-initialized genesis chain (literal zero arrays for instant kernel evaluation). -/
 def zeroBytes16 : ByteArray :=
@@ -158,44 +109,44 @@ def routerCallerSpec : CallerAuditSpec where
   Inv := RouterLedgerInv
   tick_preserves := fun _ _ h _ hAccts => h.of_accts_eq hAccts
 
-/-- Concrete `NamedMatcherContract` for `matcherEntry` (parameterized by its verified direct
-    ledger-preservation & postcondition theorems). -/
-def mkMatcherNamedContract
-    (hDirectPres : ∀ c metas signers ix hCpi,
-      MatcherLedgerInv c →
-      MatcherLedgerInv (executeChainTxnWithCpi c matcherProgId matcherEntry metas signers ix hCpi))
-    (hDirectPost : ∀ c metas signers ix hCpi,
-      MatcherLedgerInv c →
-      let c' := executeChainTxnWithCpi c matcherProgId matcherEntry metas signers ix hCpi
-      c' = c ∨ MatcherPostRel c c') : NamedMatcherContract where
+/-- Concrete `NamedMatcherContract` for `matcherEntry`: direct ledger preservation and the
+    postcondition are the proved `matcherEntry_direct_preserves` / `matcherEntry_direct_post`. -/
+def matcherNamedContract : NamedMatcherContract where
   programId := matcherProgId
   dispatch := matcherEntry
   MatcherInv := MatcherLedgerInv
   MatcherPre := fun _ _ _ _ => True
   MatcherPost := MatcherPostRel
-  direct_pres := hDirectPres
-  direct_post := fun c ms sg ix hCpi hInv _ => hDirectPost c ms sg ix hCpi hInv
+  direct_pres := matcherEntry_direct_preserves
+  direct_post := fun c ms sg ix hCpi hB hInv _ => matcherEntry_direct_post c ms sg ix hCpi hB hInv
   tick_pres := fun _ _ h _ hAccts => h.of_accts_eq hAccts
   fallback := defaultCpiHandler
   linkedProgs := matcherLinkedProgs
 
+theorem genesis_agaveTxBounds_router :
+    AgaveTxBounds (mkGenesisZero matcherProgId) routerMetas [] (mkIxU64 250) := by
+  unfold AgaveTxBounds
+  decide
+
 private theorem concrete_four_step_joint_inv_of
-    (M : NamedMatcherContract)
-    (hMId : M.programId = matcherProgId) (hMDisp : M.dispatch = matcherEntry)
-    (hMFall : M.fallback = defaultCpiHandler) (hMLink : M.linkedProgs = matcherLinkedProgs)
     (hCallerOk : ∀ c metas signers ix sPost,
+      AgaveTxBounds c metas signers ix →
       JointRouterMatcherInv c →
       routerEntry ACC_MEM_LO
-        (serializeTxWithLinkedCpi c metas signers ix routerProgId M.toNamedCallee.cpiHandler
-          M.toNamedCallee.linkedProgs) = .ok () sPost →
+        (serializeTxWithLinkedCpi c metas signers ix routerProgId linkedMatcher
+          matcherLinkedProgs) = .ok () sPost →
       JointRouterMatcherInv (commitTx c metas signers sPost))
-    (hCalleeOk : ∀ c metas signers ix sPost,
-      JointRouterMatcherInv c →
-      matcherEntry ACC_MEM_LO (serializeTxWithCpi c metas signers ix matcherProgId defaultCpiHandler) =
-        .ok () sPost →
-      JointRouterMatcherInv (commitTx c metas signers sPost))
-    (g0 : Chain) (hSlotG0 : g0.slot = 10) (hJoint0 : JointRouterMatcherInv g0) :
-    let B := M.toNamedCallee
+    (g0 : Chain) (hSlotG0 : g0.slot = 10) (hJoint0 : JointRouterMatcherInv g0)
+    (hB1 : AgaveTxBounds g0 routerMetas [] (mkIxU64 250))
+    (hB2 : AgaveTxBounds (executeChainTxnWithLinkedCpi g0 routerProgId routerEntry routerMetas []
+      (mkIxU64 250) linkedMatcher matcherLinkedProgs) matcherDirectMetas [] (mkMatcherDirectIx 1 100))
+    (hB4 : ∀ c3 : Chain, c3.accts = (executeChainTxnWithCpi
+        (executeChainTxnWithLinkedCpi g0 routerProgId routerEntry routerMetas []
+          (mkIxU64 250) linkedMatcher matcherLinkedProgs)
+        matcherProgId matcherEntry matcherDirectMetas [] (mkMatcherDirectIx 1 100)
+        defaultCpiHandler).accts →
+      AgaveTxBounds c3 routerMetas [] (mkIxU64 50)) :
+    let B := matcherNamedContract.toNamedCallee
     let c1 := executeChainTxnWithLinkedCpi g0 routerProgId routerEntry routerMetas []
       (mkIxU64 250) linkedMatcher matcherLinkedProgs
     let c2 := executeChainTxnWithCpi c1 matcherProgId matcherEntry matcherDirectMetas []
@@ -209,22 +160,16 @@ private theorem concrete_four_step_joint_inv_of
   intro B c1 c2 c3 c4
   have hLink : B.cpiHandler = linkedMatcher := by
     rw [B.linkedEq]
-    change calleeLinkedProgramCpiHandler M.programId M.dispatch M.fallback = linkedMatcher
-    rw [hMId, hMDisp, hMFall]
     rfl
-  have hLP : B.linkedProgs = matcherLinkedProgs := hMLink
+  have hLP : B.linkedProgs = matcherLinkedProgs := rfl
   have s1 : DslCalleeComp.TwoProgStep routerCallerSpec B defaultCpiHandler g0 c1 := by
     have h := DslCalleeComp.TwoProgStep.callerCpi (A := routerCallerSpec) (B := B)
-      (hCpiB := defaultCpiHandler) g0 routerMetas [] (mkIxU64 250)
+      (hCpiB := defaultCpiHandler) g0 routerMetas [] (mkIxU64 250) hB1
     rw [hLink, hLP] at h
     exact h
   have s2 : DslCalleeComp.TwoProgStep routerCallerSpec B defaultCpiHandler c1 c2 := by
     have h := DslCalleeComp.TwoProgStep.calleeDirect (A := routerCallerSpec) (B := B)
-      (hCpiB := defaultCpiHandler) c1 matcherDirectMetas [] (mkMatcherDirectIx 1 100)
-    change DslCalleeComp.TwoProgStep routerCallerSpec B defaultCpiHandler c1
-      (executeChainTxnWithCpi c1 M.programId M.dispatch matcherDirectMetas []
-        (mkMatcherDirectIx 1 100) defaultCpiHandler) at h
-    rw [hMId, hMDisp] at h
+      (hCpiB := defaultCpiHandler) c1 matcherDirectMetas [] (mkMatcherDirectIx 1 100) hB2
     exact h
   have hSlotC1 : c1.slot = g0.slot :=
     executeChainTxnWithLinkedCpi_slot g0 routerProgId routerEntry routerMetas []
@@ -239,19 +184,17 @@ private theorem concrete_four_step_joint_inv_of
       decide) rfl
   have s4 : DslCalleeComp.TwoProgStep routerCallerSpec B defaultCpiHandler c3 c4 := by
     have h := DslCalleeComp.TwoProgStep.callerCpi (A := routerCallerSpec) (B := B)
-      (hCpiB := defaultCpiHandler) c3 routerMetas [] (mkIxU64 50)
+      (hCpiB := defaultCpiHandler) c3 routerMetas [] (mkIxU64 50) (hB4 c3 rfl)
     rw [hLink, hLP] at h
     exact h
   have hTr : TwoProgReachable routerCallerSpec B defaultCpiHandler g0 c4 :=
     .step (.step (.step (.single s1) s2) s3) s4
   have hJoint4 : JointRouterMatcherInv c4 :=
     twoProg_trace_preserves_joint
-      (fun c ms sg ix sPost hJ hOk => hCallerOk c ms sg ix sPost hJ hOk)
-      (fun c ms sg ix sPost hJ hOk => by
-        change M.dispatch ACC_MEM_LO (serializeTxWithCpi c ms sg ix M.programId defaultCpiHandler) =
-          .ok () sPost at hOk
-        rw [hMId, hMDisp] at hOk
-        exact hCalleeOk c ms sg ix sPost hJ hOk)
+      (fun c ms sg ix sPost hB hJ hOk => by
+        rw [hLink, hLP] at hOk
+        exact hCallerOk c ms sg ix sPost hB hJ hOk)
+      (fun c ms sg ix sPost hB hJ hOk => matcherEntry_preserves_joint hB hJ hOk)
       (fun _ _ hJ _ hAccts => hJ.of_accts_eq hAccts)
       hTr hJoint0
   have hObs1 := executeChainTxnWithLinkedCpi_unchanged_of_not_writable g0 routerProgId routerEntry
@@ -262,25 +205,28 @@ private theorem concrete_four_step_joint_inv_of
     routerMetas [] (mkIxU64 50) linkedMatcher matcherLinkedProgs (k := observerKey) (by decide)
   exact ⟨hTr, hJoint4, hObs4.trans (hObs2.trans hObs1)⟩
 
-/-- Concrete 4-step `TwoProgReachable` trace witness on `routerCallerSpec × matcherCallee`
-    preserving `JointRouterMatcherInv` (`RouterLedgerInv ∧ MatcherLedgerInv ∧
-    routerTotal ≤ matcherVolume`) via `twoProg_trace_preserves_joint`! -/
+/-- Concrete 4-step `TwoProgReachable` trace on `routerCallerSpec × matcherNamedContract`
+    preserving `JointRouterMatcherInv`. The matcher side is fully discharged. Still ASSUMED:
+    `hCallerOk` (router step preservation) and `hB2` / `hB4` (`AgaveTxBounds` on the two
+    intermediate chains). -/
 theorem witness_concrete_four_step_joint_inv
-    (M : NamedMatcherContract)
-    (hMId : M.programId = matcherProgId) (hMDisp : M.dispatch = matcherEntry)
-    (hMFall : M.fallback = defaultCpiHandler) (hMLink : M.linkedProgs = matcherLinkedProgs)
     (hCallerOk : ∀ c metas signers ix sPost,
+      AgaveTxBounds c metas signers ix →
       JointRouterMatcherInv c →
       routerEntry ACC_MEM_LO
-        (serializeTxWithLinkedCpi c metas signers ix routerProgId M.toNamedCallee.cpiHandler
-          M.toNamedCallee.linkedProgs) = .ok () sPost →
+        (serializeTxWithLinkedCpi c metas signers ix routerProgId linkedMatcher
+          matcherLinkedProgs) = .ok () sPost →
       JointRouterMatcherInv (commitTx c metas signers sPost))
-    (hCalleeOk : ∀ c metas signers ix sPost,
-      JointRouterMatcherInv c →
-      matcherEntry ACC_MEM_LO (serializeTxWithCpi c metas signers ix matcherProgId defaultCpiHandler) =
-        .ok () sPost →
-      JointRouterMatcherInv (commitTx c metas signers sPost)) :
-    let B := M.toNamedCallee
+    (hB2 : AgaveTxBounds (executeChainTxnWithLinkedCpi (mkGenesisZero matcherProgId) routerProgId
+      routerEntry routerMetas []
+      (mkIxU64 250) linkedMatcher matcherLinkedProgs) matcherDirectMetas [] (mkMatcherDirectIx 1 100))
+    (hB4 : ∀ c3 : Chain, c3.accts = (executeChainTxnWithCpi
+        (executeChainTxnWithLinkedCpi (mkGenesisZero matcherProgId) routerProgId routerEntry routerMetas []
+          (mkIxU64 250) linkedMatcher matcherLinkedProgs)
+        matcherProgId matcherEntry matcherDirectMetas [] (mkMatcherDirectIx 1 100)
+        defaultCpiHandler).accts →
+      AgaveTxBounds c3 routerMetas [] (mkIxU64 50)) :
+    let B := matcherNamedContract.toNamedCallee
     let g0 := mkGenesisZero matcherProgId
     let c1 := executeChainTxnWithLinkedCpi g0 routerProgId routerEntry routerMetas []
       (mkIxU64 250) linkedMatcher matcherLinkedProgs
@@ -292,8 +238,8 @@ theorem witness_concrete_four_step_joint_inv
     TwoProgReachable routerCallerSpec B defaultCpiHandler g0 c4 ∧
     JointRouterMatcherInv c4 ∧
     c4.accts observerKey = g0.accts observerKey :=
-  concrete_four_step_joint_inv_of M hMId hMDisp hMFall hMLink hCallerOk hCalleeOk
-    (mkGenesisZero matcherProgId) rfl genesis_satisfies_joint
+  concrete_four_step_joint_inv_of hCallerOk (mkGenesisZero matcherProgId) rfl
+    genesis_satisfies_joint genesis_agaveTxBounds_router hB2 hB4
 
 /-! ### 2. `lean-svm#170` Tests: Repeated Self-Authority Accounts, `composedStep_iff`,
          `twoProg_composeLiveness3`, & `twoProg_trace` -/
