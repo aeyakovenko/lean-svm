@@ -124,9 +124,9 @@ You do **not** need to read proof tactics (`by ...`) to audit a `lean-svm` speci
 | Lean 4 syntax | Rust / Solana mental model | What an auditor checks |
 |---|---|---|
 | `structure S where f : T` | `struct S { f: T }` | Field types, units (`UInt64` lamports/atoms vs unbounded `Nat`), and omitted fields |
-| `inductive E \| a (x : T) \| b` | `enum E { A(T), B }` | Exhaustive variants (e.g., `SBPF.Insn`, `SvmError`) |
+| `inductive E \| a (x : T) \| b` | `enum E { A(T), B }` | Exhaustive variants (e.g., `SBPF.Insn`, `SvmStep`) |
 | `def f (x : T) : U := body` | Pure `fn f(x: T) -> U` | Executable specification — check exact offsets, little-endian width, overflow/wrapping |
-| `SolanaM α` (`SvmState → Except UInt64 (α × SvmState)`) | `Result<T, u64>` mutating `&mut SvmState` | `.ok a s'` = success with new state `s'`, `.err code s'` = abort with `rc = code` |
+| `SolanaM α` (`SvmState → SvmStep α`) | `Result<T, u64>` carrying post-state `SvmState` | `.ok a s'` = success with `s'`; `.err code s'` = abort with `s'` (`runEntry` maps `0 → Err.customBase`) |
 | `Prop` / `∀ x, P x → Q x` | Boolean assertion quantified over all inputs | Check **preconditions** (`P x`): overly strong `P` makes `∀` vacuous! |
 | `∃ w, P w` | Witness existence | Must be paired with a concrete witness (e.g., `Witnessed` / `#audit_check`) proving `P` is satisfiable |
 | `theorem t : Statement := by ...` | Kernel-checked proof of `Statement` | **Read `Statement` only** — skip everything after `:=` (Lean's kernel verifies it under standard axioms) |
@@ -319,5 +319,5 @@ Read this list honestly before relying on any end-to-end claim:
      `Query` stack (the planned 8-file `Svm/Spec` split is tracked in `#127` / `PLAN.md` §4).
    - Spec-surface refactors (`SURFACE.md` §4 / `PLAN.md`) remain open to shrink MIN-A from `2,388` toward `1,394`
      LOC: narrowing `solanaSyscallSem` to the 5 shipped syscalls (`-536`), decoupling `defaultCpiHandler` from
-     `SvmMeta`/`serializeTx` defaults (`-412`), aliasing `CryptoPda.sha256 := Sha256.hash` (`-118`), keying
-     syscalls by hash (`-41`), and replacing string-label jumps in `RawDecoder` with raw offsets (`-18`).
+     `SvmMeta`/`serializeTx` defaults (`-412`), aliasing `CryptoPda.sha256 := Sha256.hash` (`-118`), and replacing
+     string-label jumps in `RawDecoder` with raw offsets (`-18`).
