@@ -182,6 +182,7 @@ import LeanSVM.Verify.DslPostStage
 import LeanSVM.Verify.DslStageRunKit
 import LeanSVM.Verify.DslStageCheckKit
 import LeanSVM.Verify.DslFootprintFrame
+import LeanSVM.Verify.DslCpiPolicyFrame
 import LeanSVM.Verify.DslForLegs
 import LeanSVM.Verify.DslPdaQueryCore
 import LeanSVM.Verify.DslPdaQuery

@@ -4,6 +4,7 @@ import LeanSVM.Verify.DslCpiPostCheck
 import LeanSVM.Verify.DslCloseSilent
 import LeanSVM.Verify.DslStageCheckKit
 import LeanSVM.Verify.DslFootprintFrame
+import LeanSVM.Verify.DslCpiPolicyFrame
 import LeanSVM.Verify.DslForLegs
 
 /-!
@@ -100,6 +101,12 @@ export LeanSVM
   (decodeCpiInfoAt decodeCpiInfos_mem_iff
    cpiWritebackDataLen_le_max cpiWritebackDataLen_le_realloc
    cpiAccountWritable_false_of_disjoint_info)
+
+export LeanSVM.Verify.DslCpiPolicyFrame
+  (ForeignLamLe ForeignLamDisjoint
+   cpiPolicyAgave_foreignLamLe cpiPolicyAgave_foreignLamLe_after_prep
+   token2022CpiIsolated cpiPolicyAgave_token2022CpiIsolated
+   cpiPolicyAgaveToken2022_isolated token2022CpiHandler_isolated)
 
 /-! ### `#139` `Query.forLegs` with Per-Leg Trailing Accounts & Read-After-Write -/
 

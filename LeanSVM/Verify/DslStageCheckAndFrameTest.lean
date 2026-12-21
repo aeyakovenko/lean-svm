@@ -1,5 +1,6 @@
 import LeanSVM.Verify.DslStageCheckKit
 import LeanSVM.Verify.DslFootprintFrame
+import LeanSVM.Verify.DslCpiPolicyFrame
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -187,6 +188,11 @@ theorem witness_localTxSetup_slot_isDup_false :
       ((txAccSpecs sampleChain metas [])[1]'(by simp [txAccSpecs_length, metas])).isDup = false := by
   intro metas S
   exact ConstructiveChainAuto.LocalTxSetup.slot_isDup_false S (i := 1) (by decide)
+
+/-- Non-vacuous witness: `token2022CpiHandler` satisfies `token2022CpiIsolated`. -/
+theorem witness_token2022CpiIsolated :
+    DslCpiPolicyFrame.token2022CpiIsolated token2022CpiHandler :=
+  DslCpiPolicyFrame.token2022CpiHandler_isolated
 
 end LeanSVM.Verify.DslStageCheckAndFrameTest
 
