@@ -390,7 +390,7 @@ theorem witness_unsigned_bound_trace :
       t.cpiTrace = [call.inv uPost] := by
   obtain ⟨t, hRun⟩ := witness_unsigned_ok
   have hRead := witness_storedKey_eq pkProg pkProg
-  obtain ⟨groups, count, sPre, uPost, hTrace, hData, _, hNone, _, hTr, _⟩ :=
+  obtain ⟨groups, count, sPre, uPost, hTrace, hData, _, hNone, _, hTr, _, _, _⟩ :=
     invokeBoundExt_spec (by decide) (by decide) (by decide) (by decide)
       ⟨by decide, by decide⟩
       (fun e he => by

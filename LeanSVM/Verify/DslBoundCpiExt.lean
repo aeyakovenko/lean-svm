@@ -171,6 +171,56 @@ private theorem readPubkey_eq_above_ext {s u : SvmState} {p : Ptr}
   rw [h0, h8, h16, h24]
 
 /-- **Main Soundness Theorem (`invokeBoundExt_spec`)**. -/
+private theorem writeMetasList_linkedCalleeProgs (ptr : Ptr) (es : List MetaEntry)
+    {s t : SvmState} (h : writeMetasList ptr es s = .ok () t) :
+    t.linkedCalleeProgs = s.linkedCalleeProgs := by
+  induction es generalizing ptr s with
+  | nil =>
+    cases h
+    rfl
+  | cons e rest ih =>
+    unfold writeMetasList at h
+    obtain ⟨_, m, h1, h2⟩ := (bind_ok_iff ..).mp h
+    have hM : m.linkedCalleeProgs = s.linkedCalleeProgs := by
+      unfold CPI.writeMeta storeU64 storeU8 rawStoreU64 rawStoreU8 at h1
+      simp only [Bind.bind, SolanaM.bind] at h1
+      cases h1
+      rfl
+    exact (ih (ptr + 16) h2).trans hM
+
+private theorem writeInfosList_linkedCalleeProgs (ptr : Ptr) (vs : List AccountView)
+    {s t : SvmState} (h : writeInfosList ptr vs s = .ok () t) :
+    t.linkedCalleeProgs = s.linkedCalleeProgs := by
+  induction vs generalizing ptr s with
+  | nil =>
+    cases h
+    rfl
+  | cons v rest ih =>
+    unfold writeInfosList at h
+    obtain ⟨_, m, h1, h2⟩ := (bind_ok_iff ..).mp h
+    have hM : m.linkedCalleeProgs = s.linkedCalleeProgs := by
+      unfold CPI.writeAccountInfo storeU64 storeU8 rawStoreU64 rawStoreU8 AccountView.dataLen
+        rawLoadU64 at h1
+      simp only [Bind.bind, SolanaM.bind] at h1
+      cases h1
+      rfl
+    exact (ih (ptr + 56) h2).trans hM
+
+private theorem marshal_linkedCalleeProgs {call : CpiCallArgs} {program : AccountView}
+    {ix : ByteSlice} {entries : List MetaEntry} {views : List AccountView} {s u : SvmState}
+    (h : marshal call program ix entries views s = .ok () u) :
+    u.linkedCalleeProgs = s.linkedCalleeProgs := by
+  unfold marshal at h
+  obtain ⟨_, v1, h1, h2⟩ := (bind_ok_iff ..).mp h
+  obtain ⟨_, v2, h3, h4⟩ := (bind_ok_iff ..).mp h2
+  have hIx : u.linkedCalleeProgs = v2.linkedCalleeProgs := by
+    unfold CPI.writeInstruction storeU64 rawStoreU64 at h4
+    simp only [Bind.bind, SolanaM.bind] at h4
+    cases h4
+    rfl
+  exact hIx.trans ((writeMetasList_linkedCalleeProgs _ _ h3).trans
+    (writeInfosList_linkedCalleeProgs _ _ h1))
+
 theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReserve : UInt64}
     {s t : SvmState} {program : AccountView} {ix : IxBytes}
     {entries : BoundEntries ι} {signer : Option (PdaSpecN ι)}
@@ -198,7 +248,9 @@ theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReser
       (signer = none → groups = 0 ∧ count = 0) ∧
       (signer.isSome = true → count = 1) ∧
       t.cpiTrace = s.cpiTrace ++ [call.inv uPost] ∧
-      uPost.cpiHandler = s.cpiHandler := by
+      uPost.cpiHandler = s.cpiHandler ∧
+      uPost.linkedCalleeProgs = s.linkedCalleeProgs ∧
+      (∀ x, s.stackSp.toNat ≤ x.toNat → uPost.mem x = s.mem x) := by
   have hHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have hIxSp : (s.stackSp - ixReserve).toNat = s.stackSp.toNat - ixReserve.toNat :=
     UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
@@ -220,7 +272,7 @@ theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReser
             (s.stackSp - ixReserve) ix.len >>= fun _ =>
           sysInvokeSignedC buf infos entries.num groups count >>= fun rc =>
           SolanaM.require (rc == 0) rc))
-  obtain ⟨s1, hIxW, hIxBytes, hIxFrame, hSp1, hH1, _, hT1, _, _, _, _, _⟩ :=
+  obtain ⟨s1, hIxW, hIxBytes, hIxFrame, hSp1, hH1, _, hT1, _, _, hL1, _, _⟩ :=
     IxBytes.write_spec (s.stackSp - ixReserve) 0 ix cont { s with stackSp := s.stackSp - ixReserve }
       (by omega) (by
         change 0 + ix.byteLen < 2 ^ 64
@@ -243,25 +295,27 @@ theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReser
       (signer = none → groups = 0 ∧ count = 0) ∧
       (signer.isSome = true → count = 1) ∧
       sPre.cpiTrace = s.cpiTrace ∧
-      sPre.cpiHandler = s.cpiHandler := by
+      sPre.cpiHandler = s.cpiHandler ∧
+      sPre.linkedCalleeProgs = s.linkedCalleeProgs := by
     cases signer with
     | none =>
       refine ⟨0, 0, s1, hCont, ?_, fun _ _ => rfl, fun _ => ⟨rfl, rfl⟩,
-        fun h => by simp at h, hT1, hH1⟩
+        fun h => by simp at h, hT1, hH1, hL1⟩
       simpa [PdaSpecN.optReserve] using hSp1
     | some pda =>
-      obtain ⟨grp, sPre, hW, hSp2, hAb2, hH2, _, hT2, _⟩ :=
+      obtain ⟨grp, sPre, hW, hSp2, hAb2, hH2, _, hT2, _, hL2⟩ :=
         pdaWrite_spec pda p s1 (by
           simp only [PdaSpecN.optReserve] at hRoom
           rw [hSp1, hIxSp]
           exact ⟨by omega, by omega⟩)
       refine ⟨grp, 1, sPre, ?_, ?_, fun x hx => hAb2 x (by simpa [hSp1] using hx),
-        (fun h => by cases h), (fun _ => rfl), hT2.trans hT1, hH2.trans hH1⟩
+        (fun h => by cases h), (fun _ => rfl), hT2.trans hT1, hH2.trans hH1, hL2.trans hL1⟩
       · dsimp only [cont, PdaSpecN.withOpt] at hCont
         simp only [Bind.bind, SolanaM.bind, hW] at hCont
         exact hCont
       · simpa [PdaSpecN.optReserve, hSp1] using hSp2
-  obtain ⟨groups, count, sPre, hBodyOk, hSpPre, hAbovePre, hNone, hSome, hTracePre, hHandPre⟩ := hOpt
+  obtain ⟨groups, count, sPre, hBodyOk, hSpPre, hAbovePre, hNone, hSome,
+    hTracePre, hHandPre, hLinkPre⟩ := hOpt
   have hBodyEq := congrFun (invokeBody_eq_invokeSigned reserve program (s.stackSp - ixReserve)
     ix.len entries groups count p) sPre
   have hInv : invokeSigned reserve program ⟨s.stackSp - ixReserve, UInt64.ofNat ix.byteLen⟩
@@ -285,7 +339,7 @@ theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReser
     intro a ha
     rcases List.mem_map.mp ha with ⟨e, he, rfl⟩
     exact hHeaders e he
-  obtain ⟨uPost, _, wire, signed, _⟩ :=
+  obtain ⟨uPost, hMar, wire, signed, _⟩ :=
     invokeSigned_spec hResAl hFitInv hRoomPre hHdrsInv hInv
   have hSpPreLe : sPre.stackSp.toNat ≤ (s.stackSp - ixReserve).toNat := by
     rw [hSpPre, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))]
@@ -320,8 +374,11 @@ theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReser
         (toAccountViews p entries.list) groups count).inv uPost] := by
     rw [signed.trace, wire.trace, hTracePre]
   have hUHand : uPost.cpiHandler = s.cpiHandler := wire.handler.trans hHandPre
+  have hULink : uPost.linkedCalleeProgs = s.linkedCalleeProgs :=
+    (marshal_linkedCalleeProgs hMar).trans hLinkPre
   rw [hSpPre] at wire signed hTarget hDataBytes hTrace
-  refine ⟨groups, count, sPre, uPost, ?_, hDataBytes, wire.dataLen, hNone, hSome, hTrace, hUHand⟩
+  refine ⟨groups, count, sPre, uPost, ?_, hDataBytes, wire.dataLen, hNone, hSome,
+    hTrace, hUHand, hULink, hMemAboveS⟩
   exact {
     wire      := wire
     signed    := signed
@@ -426,7 +483,7 @@ theorem BoundCpiSpecExt.toAfter_with_callee {ι α β : Type}
         (call.inv uPost) ∧
       (spec.signer a slot b = none → groups = 0 ∧ count = 0) ∧
       ((spec.signer a slot b).isSome = true → count = 1) := by
-  obtain ⟨groups, count, sPre, uPost, hTrace, hData, hDataLen, hNone, hSome, _, _⟩ :=
+  obtain ⟨groups, count, sPre, uPost, hTrace, hData, hDataLen, hNone, hSome, _, _, _, _⟩ :=
     invokeBoundExt_spec hIxAl hIxFit hResAl hResFit hRoom hHeaders hProgAbove hProgNW hRun
   have hProm := hCallee _ uPost hTrace.targetEq hData hDataLen hTrace.signed
   exact ⟨groups, count, sPre, uPost, hTrace, hProm, hNone, hSome⟩
@@ -484,7 +541,10 @@ theorem CpiUpdate2.only_invokes_bound_ext {ι α β : Type} {len : UInt64}
         (spec.data a slot b).toBytes ∧
       (spec.signer a slot b = none → groups = 0 ∧ count = 0) ∧
       ((spec.signer a slot b).isSome = true → count = 1) ∧
-      uPost.cpiHandler = w.cpiHandler := by
+      t.cpiTrace = w.cpiTrace ++ [call.inv uPost] ∧
+      uPost.cpiHandler = w.cpiHandler ∧
+      uPost.linkedCalleeProgs = w.linkedCalleeProgs ∧
+      (∀ x, w.stackSp.toNat ≤ x.toNat → uPost.mem x = mid.mem x) := by
   have perf := u.performs bound packet reads time
   cases hEv : u.eval x slot with
   | error e =>
@@ -511,11 +571,31 @@ theorem CpiUpdate2.only_invokes_bound_ext {ι α β : Type} {len : UInt64}
         | nil => rfl
         | cons f rest ih => exact ih _
       rw [hW, hW]
-    obtain ⟨groups, count, sPre, uPost, hTrace, hData, _, hNone, hSome, _, hUHand⟩ :=
+    have hLinkMid : (Contract.writeWords (AccountView.dataPtr (p.slot u.second))
+        (Contract.writeWords (AccountView.dataPtr (p.slot u.first)) w fs₁) fs₂).linkedCalleeProgs =
+        w.linkedCalleeProgs := by
+      have hW : ∀ (base : Ptr) (st : SvmState) (fs : List (UInt64 × UInt64)),
+          (Contract.writeWords base st fs).linkedCalleeProgs = st.linkedCalleeProgs := by
+        intro base st fs
+        induction fs generalizing st with
+        | nil => rfl
+        | cons f rest ih => exact ih _
+      rw [hW, hW]
+    have hTrMid : (Contract.writeWords (AccountView.dataPtr (p.slot u.second))
+        (Contract.writeWords (AccountView.dataPtr (p.slot u.first)) w fs₁) fs₂).cpiTrace =
+        w.cpiTrace := by
+      have hW : ∀ (base : Ptr) (st : SvmState) (fs : List (UInt64 × UInt64)),
+          (Contract.writeWords base st fs).cpiTrace = st.cpiTrace := by
+        intro base st fs
+        induction fs generalizing st with
+        | nil => rfl
+        | cons f rest ih => exact ih _
+      rw [hW, hW]
+    obtain ⟨groups, count, sPre, uPost, hTrace, hData, _, hNone, hSome, hTr, hUHand, hULink, hAbove⟩ :=
       invokeBoundExt_spec hIxAl (hIxFit a b) hResAl (hResFit a b)
         (hSpMid.symm ▸ hRoom a b) (hHeaders a b) (hSpMid ▸ hProgAbove) hProgNW perf.symm
     exact ⟨a, b, fs₁, fs₂, groups, count, sPre, uPost, rfl, hTrace, hData, hNone, hSome,
-      hUHand.trans hHandMid⟩
+      hTrMid ▸ hTr, hUHand.trans hHandMid, hULink.trans hLinkMid, fun x hx => hAbove x (hSpMid ▸ hx)⟩
 
 /-- Direct wrapper of `CpiUpdate2.only_invokes_bound_ext` for `VerifiedCpiHandler2`. -/
 theorem VerifiedCpiHandler2.only_invokes_bound_ext {ι α β : Type} {len : UInt64}
@@ -557,7 +637,10 @@ theorem VerifiedCpiHandler2.only_invokes_bound_ext {ι α β : Type} {len : UInt
         (spec.data a slot b).toBytes ∧
       (spec.signer a slot b = none → groups = 0 ∧ count = 0) ∧
       ((spec.signer a slot b).isSome = true → count = 1) ∧
-      uPost.cpiHandler = w.cpiHandler :=
+      t.cpiTrace = w.cpiTrace ++ [call.inv uPost] ∧
+      uPost.cpiHandler = w.cpiHandler ∧
+      uPost.linkedCalleeProgs = w.linkedCalleeProgs ∧
+      (∀ x, w.stackSp.toNat ≤ x.toNat → uPost.mem x = mid.mem x) :=
   CpiUpdate2.only_invokes_bound_ext h.toCpiUpdate2 spec hAfter bound packet reads time
     hIxAl hIxFit hResAl hResFit hRoom hHeaders hProgAbove hProgNW hRun
 

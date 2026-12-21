@@ -603,7 +603,8 @@ theorem pdaWrite_spec {ι : Type} (spec : PdaSpecN ι) (p : Query.Cursor ι) (s 
       t.stackSp = s.stackSp - spec.reserve ∧
       (∀ x, s.stackSp.toNat ≤ x.toNat → t.mem x = s.mem x) ∧
       t.cpiHandler = s.cpiHandler ∧ t.callerProgramId = s.callerProgramId ∧
-      t.cpiTrace = s.cpiTrace ∧ t.callerSlotPrivileges = s.callerSlotPrivileges := by
+      t.cpiTrace = s.cpiTrace ∧ t.callerSlotPrivileges = s.callerSlotPrivileges ∧
+      t.linkedCalleeProgs = s.linkedCalleeProgs := by
   have h56 : (56 : UInt64).toNat = 56 := rfl
   have h72 : (72 : UInt64).toNat = 72 := rfl
   have h88 : (88 : UInt64).toNat = 88 := rfl
@@ -636,14 +637,15 @@ theorem pdaWrite_spec {ι : Type} (spec : PdaSpecN ι) (p : Query.Cursor ι) (s 
       t.stackSp = s.stackSp - 72 ∧
       (∀ x, s.stackSp.toNat ≤ x.toNat → t.mem x = s.mem x) ∧
       t.cpiHandler = s.cpiHandler ∧ t.callerProgramId = s.callerProgramId ∧
-      t.cpiTrace = s.cpiTrace ∧ t.callerSlotPrivileges = s.callerSlotPrivileges := by
+      t.cpiTrace = s.cpiTrace ∧ t.callerSlotPrivileges = s.callerSlotPrivileges ∧
+      t.linkedCalleeProgs = s.linkedCalleeProgs := by
     intro k1 hRm72
     have hA := stackAlloc_ok_ext s 72 rfl
     have hSp : (s.stackSp - 72).toNat = s.stackSp.toNat - 72 :=
       UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
     simp only [Bind.bind, SolanaM.bind, hA, CPI.writePdaSigner3,
       storeU32, storeU8, storeU64, rawStoreU32, rawStoreU8, rawStoreU64, Pure.pure, SolanaM.pure]
-    refine ⟨s.stackSp - 72 + 56, _, rfl, rfl, fun x hx => ?_, rfl, rfl, rfl, rfl⟩
+    refine ⟨s.stackSp - 72 + 56, _, rfl, rfl, fun x hx => ?_, rfl, rfl, rfl, rfl, rfl⟩
     simp only [u64_add_assoc_ext]
     rw [hW64 _ _ _ _ x 72 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 72 hSp (by omega) hx (by decide),
       hW64 _ _ _ _ x 72 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 72 hSp (by omega) hx (by decide),
@@ -660,7 +662,7 @@ theorem pdaWrite_spec {ι : Type} (spec : PdaSpecN ι) (p : Query.Cursor ι) (s 
         UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
       simp only [Bind.bind, SolanaM.bind, hA, CPI.writePdaSigner2,
         storeU32, storeU8, storeU64, rawStoreU32, rawStoreU8, rawStoreU64, Pure.pure, SolanaM.pure]
-      refine ⟨s.stackSp - 56 + 40, _, rfl, rfl, fun x hx => ?_, rfl, rfl, rfl, rfl⟩
+      refine ⟨s.stackSp - 56 + 40, _, rfl, rfl, fun x hx => ?_, rfl, rfl, rfl, rfl, rfl⟩
       simp only [u64_add_assoc_ext]
       rw [hW64 _ _ _ _ x 56 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 56 hSp (by omega) hx (by decide),
       hW64 _ _ _ _ x 56 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 56 hSp (by omega) hx (by decide),
@@ -681,7 +683,7 @@ theorem pdaWrite_spec {ι : Type} (spec : PdaSpecN ι) (p : Query.Cursor ι) (s 
         UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
       simp only [Bind.bind, SolanaM.bind, hA, CPI.writePdaSigner4,
         storeU32, storeU8, storeU64, rawStoreU32, rawStoreU8, rawStoreU64, Pure.pure, SolanaM.pure]
-      refine ⟨s.stackSp - 88 + 72, _, rfl, rfl, fun x hx => ?_, rfl, rfl, rfl, rfl⟩
+      refine ⟨s.stackSp - 88 + 72, _, rfl, rfl, fun x hx => ?_, rfl, rfl, rfl, rfl, rfl⟩
       simp only [u64_add_assoc_ext]
       rw [hW64 _ _ _ _ x 88 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 88 hSp (by omega) hx (by decide),
       hW64 _ _ _ _ x 88 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 88 hSp (by omega) hx (by decide),
