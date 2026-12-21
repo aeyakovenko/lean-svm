@@ -2,6 +2,8 @@ import LeanSVM.Svm.Decl
 import LeanSVM.Verify.DslSplSelfAuth
 import LeanSVM.Verify.DslCpiPostCheck
 import LeanSVM.Verify.DslCloseSilent
+import LeanSVM.Verify.DslSplSpecs
+import LeanSVM.Verify.DslMultiPda
 
 /-!
 # LeanSVM.Svm.DeclExt
@@ -16,6 +18,8 @@ downstream allowlists and transitive imports minimal). Programs that opt into:
 - `#35`: zero-log silent close (`VerifiedCloseHandlerSilent`),
 - `#36`: generic `zeroFillWrites`, `condQuery`, `whenQuery`, and `putPubkey` (`DslCloseSilent` /
   `DslPubkeyQuery`),
+- `#144`: declarative SPL Token / Token-2022 account & mint specs (`DslSplSpecs`),
+- `#137`: multi-seed `PdaSpecN` with `requirePda`, `findPda`, and `signerGroup` (`DslMultiPda`),
 
 import `LeanSVM.Svm.DeclExt` explicitly.
 -/
@@ -57,5 +61,23 @@ export LeanSVM.Verify.DslCloseSilent
 export LeanSVM.Verify.DslPubkeyQuery
   (putPubkey putPubkey_fits apply_putPubkey_read_self apply_putPubkey_read_other_byte
    apply_putPubkey_preserves_other_u64 apply_putPubkey_preserves_other_pubkey)
+
+/-! ### `#144` Declarative SPL Token & Mint Account Specs -/
+
+export LeanSVM.Verify.DslSplSpecs
+  (TokOpts ExtPolicy MintOpts wsolMintPubkey
+   SplTokenSat splToken splToken_bounded splToken_eval_ok_iff
+   SplMintSat splMint_bounded splMint_eval_ok_iff
+   isNativeMint isNativeMint_eval
+   mkSplChainPreV1_of_specs mkSplChainPre2022_of_specs)
+
+abbrev splMintSpec := @LeanSVM.Verify.DslSplSpecs.splMint
+
+/-! ### `#137` Multi-Seed `PdaSpecN` (`requirePda` / `findPda` / `signerGroup`) -/
+
+export LeanSVM.Verify.DslMultiPda
+  (SeedSrc PdaSpecN byteArraySlice constBytesTotal
+   requirePda_exec requirePda_ok_iff requirePda_ok_frame
+   findPda_exec findPda_ok_iff signerGroup_exec)
 
 end LeanSVM.Svm.DeclExt
