@@ -8,9 +8,11 @@ import LeanSVM.Verify.DslCalleeCompAuditTest
 * `routerCalleeValid` and `routerForward` hold for EVERY chain and amount satisfying
   `RouterValid`: an accepted `routerEntry` implies the caller and callee preconditions and commits
   exactly the caller's local commit followed by the direct matcher instruction.
-* The backward direction (success from the preconditions) is established only for the genesis
-  transaction with amount `250`, by kernel evaluation. `routerPinnedSpec` is therefore a
-  single-transaction instantiation of `callerPhaseSpec_of_verifiedCpi`.
+* The backward direction (success from the preconditions) is established only on the genesis
+  chain: by kernel evaluation for amount `250`, and vacuously for amount `0`, which
+  `RouterEnabled` excludes. `routerPinnedSpec` is therefore an instantiation of
+  `callerPhaseSpec_of_verifiedCpi` on two concrete transactions. A universal backward proof
+  would need forward execution of the linked CPI syscall and is not provided.
 -/
 set_option autoImplicit false
 
@@ -240,7 +242,7 @@ def routerGenesis : Chain := mkGenesisZero matcherProgId
 
 def PinnedValid (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
     (x : Query.Inputs (Fin 3)) : Prop :=
-  RouterValid c metas signers ix x ∧ c = routerGenesis ∧ ix = mkIxU64 250
+  RouterValid c metas signers ix x ∧ c = routerGenesis ∧ (ix = mkIxU64 250 ∨ ix = mkIxU64 0)
 
 /-- The genesis router transaction succeeds through the real linked CPI (kernel evaluation). -/
 theorem routerGenesis_runs :
@@ -270,16 +272,24 @@ def routerPinnedSpec : CallerPhaseSpec (Fin 3) (Fin 1) matcherCalleeIff :=
       routerForward c metas signers ix x sPost h.1 (by
         rw [routerEntry_eq]
         exact hRun))
-    (fun c metas signers ix x h _ _ => by
-      obtain ⟨⟨_, rfl, rfl, _⟩, rfl, rfl⟩ := h
-      rw [← routerEntry_eq]
-      exact routerGenesis_ok)
+    (fun c metas signers ix x h hEn _ => by
+      obtain ⟨⟨_, rfl, rfl, _, _, hx⟩, rfl, hIx⟩ := h
+      rcases hIx with rfl | rfl
+      · rw [← routerEntry_eq]
+        exact routerGenesis_ok
+      · have hZero : routerAmt x = 0 := by
+          rw [hx]
+          change byteArrayReadU64 (mkIxU64 0) 0 = 0
+          decide +kernel
+        have hPos := hEn.1
+        rw [hZero] at hPos
+        exact absurd hPos (by decide))
 
 theorem routerGenesis_valid :
     PinnedValid routerGenesis routerMetas [] (mkIxU64 250)
       (Query.inputs routerGenesis routerMetas [] (mkIxU64 250) routerProgId
         (prefixIndex 3 (by decide))) := by
-  refine ⟨⟨genesis_agaveTxBounds_router, rfl, rfl, ?_, ?_, rfl⟩, rfl, rfl⟩
+  refine ⟨⟨genesis_agaveTxBounds_router, rfl, rfl, ?_, ?_, rfl⟩, rfl, Or.inl rfl⟩
   · refine ⟨⟨routerStateKey, routerProgId, 1000, routerGenesisBytes matcherProgId, false⟩,
       rfl, rfl, by decide, by decide, by decide +kernel⟩
   · refine ⟨⟨matcherAcctKey, matcherProgId, 1000, zeroBytes16, false⟩, ?_, rfl, by decide,
@@ -302,6 +312,37 @@ theorem routerGenesis_composed :
   have hOk := routerGenesis_ok
   have hEn := h.1.mp hOk
   exact ⟨hEn.1, hEn.2, h.2.1 hOk⟩
+
+theorem routerGenesis_valid_zero :
+    PinnedValid routerGenesis routerMetas [] (mkIxU64 0)
+      (Query.inputs routerGenesis routerMetas [] (mkIxU64 0) routerProgId
+        (prefixIndex 3 (by decide))) := by
+  have hB : AgaveTxBounds routerGenesis routerMetas [] (mkIxU64 0) := by
+    unfold AgaveTxBounds
+    decide
+  obtain ⟨⟨_, _, _, hR, hM, _⟩, _, _⟩ := routerGenesis_valid
+  exact ⟨⟨hB, rfl, rfl, hR, hM, rfl⟩, rfl, Or.inr rfl⟩
+
+/-- A zero amount is rejected and the chain's accounts are unchanged. -/
+theorem routerGenesis_rejects_zero :
+    let post := executeChainTxnWithLinkedCpi routerGenesis routerProgId routerEntry routerMetas
+      [] (mkIxU64 0) linkedMatcher matcherLinkedProgs
+    (¬ ∃ sPost, routerEntry ACC_MEM_LO (serializeTxWithLinkedCpi routerGenesis routerMetas []
+      (mkIxU64 0) routerProgId linkedMatcher matcherLinkedProgs) = .ok () sPost) ∧
+    post.accts = routerGenesis.accts := by
+  intro post
+  have h := composedStep_iff routerPinnedSpec routerGenesis routerMetas [] (mkIxU64 0) _
+    routerGenesis_valid_zero
+  have hNo : ¬ ∃ sPost, routerEntry ACC_MEM_LO (serializeTxWithLinkedCpi routerGenesis
+      routerMetas [] (mkIxU64 0) routerProgId linkedMatcher matcherLinkedProgs) =
+      .ok () sPost := by
+    intro hOk
+    have hPos := (h.1.mp hOk).1.1
+    have hZero : byteArrayReadU64 (mkIxU64 0) 0 = 0 := by decide +kernel
+    change 0 < byteArrayReadU64 (mkIxU64 0) 0 at hPos
+    rw [hZero] at hPos
+    exact absurd hPos (by decide)
+  exact ⟨hNo, h.2.2 hNo⟩
 
 end LeanSVM.Verify.DslCalleeCompRouterSpec
 
