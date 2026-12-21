@@ -1,6 +1,6 @@
 import LeanSVM.Verify.AccountHeaderTactic
 import LeanSVM.Verify.CalleeEntry
-import LeanSVM.Verify.ConstructiveChainAuto
+import LeanSVM.Verify.ConstructiveChainAutoCore
 
 namespace LeanSVM.Verify.CpiCallerTransport
 open CpiSlotEffect WireAuto.CpiBufAuto ConstructiveAuto ConstructiveChainAuto

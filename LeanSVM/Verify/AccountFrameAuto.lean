@@ -17,6 +17,8 @@
   Strictly `[propext, Classical.choice, Quot.sound]`; no `sorry`, no heartbeat overrides.
 -/
 import LeanSVM.Verify.TxEnv
+import LeanSVM.Verify.SymExec
+import LeanSVM.Verify.HandlerAuto
 import LeanSVM.Verify.Hygiene
 
 namespace LeanSVM.Verify.AccountFrameAuto

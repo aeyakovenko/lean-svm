@@ -16,10 +16,9 @@
   ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
 import LeanSVM.Verify.TypedArray
-import LeanSVM.Verify.LoopAuto
+import LeanSVM.Verify.LoopAutoCore
 import LeanSVM.Verify.AccountFrameAuto
-import LeanSVM.Verify.StructUpdateAuto
-import LeanSVM.Verify.TxCommitAuto
+import LeanSVM.Verify.TxCommitAutoCore
 import LeanSVM.Verify.Hygiene
 
 namespace LeanSVM.Verify.TypedArrayAuto

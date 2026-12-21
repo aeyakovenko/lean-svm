@@ -1,5 +1,15 @@
 import LeanSVM.Verify.MathAuto
-import LeanSVM.Verify.HandlerStepAuto
+import LeanSVM.Verify.TypedMath
+import LeanSVM.Verify.Hygiene
+
+namespace LeanSVM.Verify.HandlerStepAuto
+
+/-- Successful division requires a nonzero divisor. -/
+@[inline] def checkedDiv64 (a b : UInt64) (err : UInt64 := Err.invalidArgument) : SolanaM UInt64 := do
+  SolanaM.require (b != 0) err
+  pure (a / b)
+
+end LeanSVM.Verify.HandlerStepAuto
 
 /-! Exact arithmetic for machine words, biased indices and successful checked operations. -/
 

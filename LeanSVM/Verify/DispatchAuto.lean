@@ -1,4 +1,7 @@
 import LeanSVM.Verify.TxEnv
+import LeanSVM.Verify.SymExec
+import LeanSVM.Verify.AgaveAuto
+import LeanSVM.Verify.ConstructiveAuto
 import LeanSVM.Verify.CpiLoopSpecs
 
 /-!

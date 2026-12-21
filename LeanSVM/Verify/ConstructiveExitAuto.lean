@@ -14,7 +14,7 @@
     5. `crank_chain`: an invariant-carrying fold over a `List CrankTx` threading every `LocalTxSetup`.
     6. Self-test on a mock clock-gated exit program, with the soundness and tactic regressions.
 -/
-import LeanSVM.Verify.ConstructiveChainAuto
+import LeanSVM.Verify.ConstructiveChainAutoCore
 
 namespace LeanSVM.Verify.ConstructiveExitAuto
 

@@ -1,5 +1,6 @@
 import LeanSVM.Verify.TxForward
 import LeanSVM.Verify.SymExec
+import LeanSVM.Verify.TxCommitFrame
 import LeanSVM.Verify.Harness
 import LeanSVM.Verify.CalleeLinkResolve
 

@@ -1,4 +1,5 @@
 import LeanSVM.Verify.CalleeImage
+import LeanSVM.Verify.ConstructiveChainAuto
 
 namespace LeanSVM.Verify.CpiCallerTransport.CalleeEntry
 open CpiSlotEffect WireAuto.CpiBufAuto ConstructiveAuto ConstructiveChainAuto

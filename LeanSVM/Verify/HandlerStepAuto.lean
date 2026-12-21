@@ -3,6 +3,7 @@ import LeanSVM.Verify.HandlerWireAuto
 import LeanSVM.Verify.ConstructiveAuto
 import LeanSVM.Verify.StructFrameAuto
 import LeanSVM.Verify.TypedMath
+import LeanSVM.Verify.UInt64ArithAuto
 
 /-! Successful handler execution. A rule eliminates a bind and returns the
 continuation in the rightmost conjunct. Writes also supply a footprint and a stack cost.
@@ -33,11 +34,6 @@ theorem step_get {m : SolanaM α} {read : SvmState → α} {k : α → SolanaM �
 theorem step_loadI64 {p off : Ptr} {k : Int64 → SolanaM β}
     (run : (ConstructiveAuto.loadI64 p off >>= k) s = .ok r t) :
     k (s.readI64 (p + off)) s = .ok r t := run
-
-/-- Successful division requires a nonzero divisor. -/
-@[inline] def checkedDiv64 (a b : UInt64) (err : UInt64 := Err.invalidArgument) : SolanaM UInt64 := do
-  SolanaM.require (b != 0) err
-  pure (a / b)
 
 theorem step_checkedDiv64 {a b err : UInt64} {k : UInt64 → SolanaM β}
     (run : (checkedDiv64 a b err >>= k) s = .ok r t) :

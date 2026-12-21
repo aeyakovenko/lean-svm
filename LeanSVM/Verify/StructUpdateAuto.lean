@@ -1,5 +1,5 @@
 import LeanSVM.Verify.SymExec
-import LeanSVM.Verify.HandlerFootprint
+import LeanSVM.Verify.HandlerFootprintCore
 
 namespace LeanSVM.Verify.StructUpdateAuto
 

@@ -1,6 +1,6 @@
 import LeanSVM.Verify.CpiInvokeAuto
 import LeanSVM.Verify.TxCommitAuto
-import LeanSVM.Verify.ConstructiveChainAuto
+import LeanSVM.Verify.ConstructiveChainAutoCore
 
 /-! Compose a signed invocation with its enclosing transaction, using the original transaction's slot layout. -/
 
