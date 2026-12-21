@@ -88,6 +88,7 @@ import LeanSVM.Verify.DispatchWaveAuto
 import LeanSVM.Verify.CpiInvokeAuto
 import LeanSVM.Verify.ConstructiveCpiFwd
 import LeanSVM.Verify.CpiChainStepAuto
+import LeanSVM.Verify.UInt64ArithAutoCore
 import LeanSVM.Verify.UInt64ArithAuto
 import LeanSVM.Verify.HandlerWireAuto
 import LeanSVM.Verify.CpiCommitted

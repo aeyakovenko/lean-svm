@@ -3,7 +3,7 @@ import LeanSVM.Verify.HandlerWireAuto
 import LeanSVM.Verify.ConstructiveAuto
 import LeanSVM.Verify.StructFrameAuto
 import LeanSVM.Verify.TypedMath
-import LeanSVM.Verify.UInt64ArithAuto
+import LeanSVM.Verify.UInt64ArithAutoCore
 
 /-! Successful handler execution. A rule eliminates a bind and returns the
 continuation in the rightmost conjunct. Writes also supply a footprint and a stack cost.

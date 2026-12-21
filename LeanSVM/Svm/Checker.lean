@@ -92,8 +92,11 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.HandlerStore,
     `LeanSVM.Verify.World,
     `LeanSVM.Verify.TypedStruct,
+    `LeanSVM.Verify.TypedCodec,
+    `LeanSVM.Verify.TypedProgramCore,
     `LeanSVM.Verify.TypedProgram,
     `LeanSVM.Verify.Cpi,
+    `LeanSVM.Verify.ConstructiveChainAutoCore,
     `LeanSVM.Verify.ConstructiveChainAuto ]
 
 /-- Exact SDK modules allowed in `<Prog>.Impl.*`. `LeanSVM.Types` (zero external imports:

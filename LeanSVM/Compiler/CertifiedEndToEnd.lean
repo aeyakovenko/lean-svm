@@ -7,51 +7,8 @@ open LeanSVM
 open LowerObservation ProgramRefinement ProgramMachine EntrypointSemantics
 open ProgramEndToEnd CertifiedElf CertifiedEmission
 
-/-! Data reification runs the production compiler. Only checker acceptance enters proofs. -/
-private instance : Lean.ToExpr ByteArray where
-  toTypeExpr := .const ``ByteArray []
-  toExpr bytes := Lean.mkApp (.const ``ByteArray.mk []) (Lean.toExpr bytes.data)
-
-deriving instance Lean.ToExpr for SBPF.Reg
-deriving instance Lean.ToExpr for SBPF.AluOp
-deriving instance Lean.ToExpr for SBPF.JmpCond
-deriving instance Lean.ToExpr for SBPF.Insn
-deriving instance Lean.ToExpr for Loc
-deriving instance Lean.ToExpr for VRange
-deriving instance Lean.ToExpr for OptimizeProofs.SymFact
-deriving instance Lean.ToExpr for OptPassKind
-deriving instance Lean.ToExpr for OptStep
-deriving instance Lean.ToExpr for OptimizeProofs.OptStepCert
-deriving instance Lean.ToExpr for OptimizeProofs.OptProgramCert
-
-private instance : Lean.ToExpr AllocResult where
-  toTypeExpr := .const ``AllocResult []
-  toExpr a := Lean.mkAppN (.const ``AllocResult.mk []) #[
-    Lean.mkApp (.const ``reifyLocs []) (Lean.toExpr a.locs.toList),
-    Lean.toExpr a.orderedBlocks, Lean.toExpr a.totalStackBytes,
-    Lean.toExpr a.spillCount, Lean.toExpr a.usesScratch]
-
-deriving instance Lean.ToExpr for FuncCert
-deriving instance Lean.ToExpr for CompileResult
-deriving instance Lean.ToExpr for CertifiedCompileResult
-
-/-- A unary scalar entrypoint whose return code is success. -/
-def constantSuccess (_ : UInt64) : UInt64 := 0
-
-open Lean Elab Term in
-elab "strict_fixture" n:ident : term => do
-  let env ← getEnv
-  let name ← realizeGlobalConstNoOverloadWithInfo n
-  let r ← match compileEntrypointCertifiedStrict env name {} with
-    | .error msg => throwError "strict fixture: {msg}"
-    | .ok r => pure r
-  return toExpr r
-
 /-- The real 408-byte checked counter, including the overflow branch. -/
 def checkedResult : CertifiedCompileResult := strict_fixture LowerTrace.checkedCounter
-
-/-- Actual output of the unary constant-success entrypoint. -/
-def constantResult : CertifiedCompileResult := strict_fixture constantSuccess
 
 open ProgramEdgeRefinement
 
