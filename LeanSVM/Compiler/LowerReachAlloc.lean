@@ -66,14 +66,16 @@ def checkNodeFrontier (layout : FrameLayoutCert) (fcert : AllocFrontierCert)
     | .ret _ => nf.retDelta? == none || nf.retDelta? == some nf.delta
     | .unreach => true
   siteOk && stepOk
-def checkAllocFrontier (layout : FrameLayoutCert) (fcert : AllocFrontierCert) (ctx : LowerCtx) : Bool :=
-  let rf := LowerRegFacts.computeRegFacts ctx.target
+def checkAllocFrontierWith (rf : LowerRegFacts.RegFactsCert) (layout : FrameLayoutCert)
+    (fcert : AllocFrontierCert) (ctx : LowerCtx) : Bool :=
   (fcert.nodes.size == ctx.cert.nodes.size) &&
   (match fcert.nodes[ctx.cert.entry]? with
     | some fe => fe.delta == 0 && fe.retDelta? == none && (nodeConsts fcert ctx.cert.entry).isEmpty
     | none => false) &&
   (List.range ctx.cert.nodes.size).all fun i => match ctx.cert.nodes[i]?, fcert.nodes[i]? with
     | some n, some nf => checkNodeFrontier layout fcert rf ctx i n nf | _, _ => false
+def checkAllocFrontier (layout : FrameLayoutCert) (fcert : AllocFrontierCert) (ctx : LowerCtx) : Bool :=
+  checkAllocFrontierWith (LowerRegFacts.computeRegFacts ctx.target) layout fcert ctx
 
 /-! ### 2. Small-Step `MonoStep` Stack-Pointer Lemmas -/
 theorem evalPrim_rawStackAlloc_sp {ro : MonoRodata} {w : UInt64} {rest : List MonoVal}
@@ -168,6 +170,15 @@ theorem ReachableAllocNode.toMonoStepStar {ctx : LowerCtx} {x : Input} {nid : Na
   | init hInit _ _ => exact hInit ▸ .refl _ | stepLocal _ hStep _ _ _ _ ih => exact hT ih hStep
   | stepCall _ hCall _ _ _ _ _ _ _ ih => exact hT ih (.letCall hCall)
   | stepRet _ hRet _ _ ih => exact hT ih (.retFrame hRet)
+/-- Node-indexed allocation readiness parameterized by an external `RegFactsCert`. -/
+def NodeAllocationReadyCert (rf : LowerRegFacts.RegFactsCert) (ctx : LowerCtx) (x : Input)
+    (nid : Nat) (ms : MonoState) : Prop :=
+  ∀ code env k mc, ms = .running code env k mc → ∀ n, ctx.cert.nodes[nid]? = some n → n.srcCode = code →
+    ∀ site, nodeSiteWithFacts? (LowerRegFacts.atLoc ctx.target rf n.irLoc) ctx n = some site →
+    ∀ d, n.callDepth? = some d → checkStackAllocNodeCert rf ctx n = true →
+      mc.sp = (x.initStackSp + UInt64.ofNat (4096 * d) + signExt16 site.off) + UInt64.ofNat (align8 site.bytes)
+def NodeReachableFrontierCert (rf : LowerRegFacts.RegFactsCert) (ctx : LowerCtx) (x : Input) : Prop :=
+  ∀ nid rk ms, ReachableAllocNode ctx x nid rk ms → NodeAllocationReadyCert rf ctx x nid ms
 /-- Node-indexed allocation readiness (curative for `lean-svm#74`). -/
 def NodeAllocationReady (ctx : LowerCtx) (x : Input) (nid : Nat) (ms : MonoState) : Prop :=
   ∀ code env k mc, ms = .running code env k mc → ∀ n, ctx.cert.nodes[nid]? = some n → n.srcCode = code →
@@ -229,14 +240,15 @@ private theorem constOkAfterBind_sound {dst : MonoVar} {val? : Option UInt64} {v
   · simp only [Bool.and_eq_true, bne_iff_ne, List.contains_eq_mem, decide_eq_true_eq] at hNe
     simp only [hNe.1, ↓reduceIte]
     exact hPrev p hNe.2
-private theorem checkAllocFrontier_parts {layout : FrameLayoutCert} {fcert : AllocFrontierCert} {ctx : LowerCtx}
-    (h : checkAllocFrontier layout fcert ctx = true) :
+private theorem checkAllocFrontierWith_parts {rf : LowerRegFacts.RegFactsCert}
+    {layout : FrameLayoutCert} {fcert : AllocFrontierCert} {ctx : LowerCtx}
+    (h : checkAllocFrontierWith rf layout fcert ctx = true) :
     fcert.nodes.size = ctx.cert.nodes.size ∧
     (∃ fe, fcert.nodes[ctx.cert.entry]? = some fe ∧ fe.delta = 0 ∧ fe.retDelta? = none ∧
       (nodeConsts fcert ctx.cert.entry).isEmpty = true) ∧
     (∀ (i : Nat) n nf, ctx.cert.nodes[i]? = some n → fcert.nodes[i]? = some nf →
-      checkNodeFrontier layout fcert (LowerRegFacts.computeRegFacts ctx.target) ctx i n nf = true) := by
-  unfold checkAllocFrontier at h
+      checkNodeFrontier layout fcert rf ctx i n nf = true) := by
+  unfold checkAllocFrontierWith at h
   simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range] at h
   refine ⟨h.1.1, ?_, fun i n nf hn hnf => by simpa [hn, hnf] using h.2 i (Array.getElem?_eq_some_iff.mp hn).1⟩
   cases hE : fcert.nodes[ctx.cert.entry]? with
@@ -245,14 +257,23 @@ private theorem checkAllocFrontier_parts {layout : FrameLayoutCert} {fcert : All
     have hFe := h.1.2
     simp only [hE, Bool.and_eq_true, beq_iff_eq] at hFe
     exact ⟨fe, rfl, hFe.1.1, hFe.1.2, hFe.2⟩
-private theorem reachable_frontier_inv {layout : FrameLayoutCert} {fcert : AllocFrontierCert}
+private theorem checkAllocFrontier_parts {layout : FrameLayoutCert} {fcert : AllocFrontierCert} {ctx : LowerCtx}
+    (h : checkAllocFrontier layout fcert ctx = true) :
+    fcert.nodes.size = ctx.cert.nodes.size ∧
+    (∃ fe, fcert.nodes[ctx.cert.entry]? = some fe ∧ fe.delta = 0 ∧ fe.retDelta? = none ∧
+      (nodeConsts fcert ctx.cert.entry).isEmpty = true) ∧
+    (∀ (i : Nat) n nf, ctx.cert.nodes[i]? = some n → fcert.nodes[i]? = some nf →
+      checkNodeFrontier layout fcert (LowerRegFacts.computeRegFacts ctx.target) ctx i n nf = true) :=
+  checkAllocFrontierWith_parts h
+private theorem reachable_frontier_inv_with {rf : LowerRegFacts.RegFactsCert}
+    {layout : FrameLayoutCert} {fcert : AllocFrontierCert}
     {ctx : LowerCtx} {x : Input} {nid : Nat} {rk : List Nat} {ms : MonoState}
-    (hCert : checkAllocFrontier layout fcert ctx = true) (hr : ReachableAllocNode ctx x nid rk ms) :
+    (hCert : checkAllocFrontierWith rf layout fcert ctx = true) (hr : ReachableAllocNode ctx x nid rk ms) :
     ∀ code env k mc, ms = .running code env k mc →
       ∃ n nf, ctx.cert.nodes[nid]? = some n ∧ n.srcCode = code ∧ fcert.nodes[nid]? = some nf ∧
         mc.sp = x.initStackSp + nf.delta ∧ StackRetInv fcert nf.retDelta? rk ∧
         ConstEnvInv fcert nid env := by
-  obtain ⟨hSz, ⟨fe, hFe, hFeD, hFeR, hFeC⟩, hNodes⟩ := checkAllocFrontier_parts hCert
+  obtain ⟨hSz, ⟨fe, hFe, hFeD, hFeR, hFeC⟩, hNodes⟩ := checkAllocFrontierWith_parts hCert
   have hAt : ∀ {s p j nf'}, checkSuccIdx fcert s p = true → j ∈ s → fcert.nodes[j]? = some nf' → p j nf' = true :=
     fun h hj hnf => by simpa [hnf] using List.all_eq_true.mp h _ hj
   have hLk : ∀ {i n}, ctx.cert.nodes[i]? = some n → ∃ nf, fcert.nodes[i]? = some nf := fun {i _} hn =>
@@ -377,6 +398,26 @@ private theorem reachable_frontier_inv {layout : FrameLayoutCert} {fcert : Alloc
       exact ⟨_, fr, hNr, hCr, hFr, by rw [hSp, ← Option.some.inj (hStepOk.resolve_left (by simp)), ← hFrD],
         hStack', fun p hp => by simp [List.isEmpty_iff.mp hFrC] at hp⟩
 
+private theorem reachable_frontier_inv {layout : FrameLayoutCert} {fcert : AllocFrontierCert}
+    {ctx : LowerCtx} {x : Input} {nid : Nat} {rk : List Nat} {ms : MonoState}
+    (hCert : checkAllocFrontier layout fcert ctx = true) (hr : ReachableAllocNode ctx x nid rk ms) :
+    ∀ code env k mc, ms = .running code env k mc →
+      ∃ n nf, ctx.cert.nodes[nid]? = some n ∧ n.srcCode = code ∧ fcert.nodes[nid]? = some nf ∧
+        mc.sp = x.initStackSp + nf.delta ∧ StackRetInv fcert nf.retDelta? rk ∧
+        ConstEnvInv fcert nid env :=
+  reachable_frontier_inv_with hCert hr
+
+/-- Exact static frontier delta (`mc.sp = x.initStackSp + nf.delta`) at any `ReachableAllocNode`,
+    parameterized by an external `RegFactsCert`. -/
+theorem reachable_frontier_delta_with {rf : LowerRegFacts.RegFactsCert} {layout : FrameLayoutCert}
+    {fcert : AllocFrontierCert} {ctx : LowerCtx} {x : Input} {nid : Nat} {rk : List Nat} {ms : MonoState}
+    (hCert : checkAllocFrontierWith rf layout fcert ctx = true) (hr : ReachableAllocNode ctx x nid rk ms)
+    {code env k mc} (hms : ms = .running code env k mc) :
+    ∃ n nf, ctx.cert.nodes[nid]? = some n ∧ n.srcCode = code ∧ fcert.nodes[nid]? = some nf ∧
+      mc.sp = x.initStackSp + nf.delta :=
+  let ⟨n, nf, h1, h2, h3, h4, _, _⟩ := reachable_frontier_inv_with hCert hr _ _ _ _ hms
+  ⟨n, nf, h1, h2, h3, h4⟩
+
 /-- Exact static frontier delta (`mc.sp = x.initStackSp + nf.delta`) at any `ReachableAllocNode`. -/
 theorem reachable_frontier_delta {layout : FrameLayoutCert} {fcert : AllocFrontierCert}
     {ctx : LowerCtx} {x : Input} {nid : Nat} {rk : List Nat} {ms : MonoState}
@@ -384,8 +425,17 @@ theorem reachable_frontier_delta {layout : FrameLayoutCert} {fcert : AllocFronti
     {code env k mc} (hms : ms = .running code env k mc) :
     ∃ n nf, ctx.cert.nodes[nid]? = some n ∧ n.srcCode = code ∧ fcert.nodes[nid]? = some nf ∧
       mc.sp = x.initStackSp + nf.delta :=
-  let ⟨n, nf, h1, h2, h3, h4, _, _⟩ := reachable_frontier_inv hCert hr _ _ _ _ hms
-  ⟨n, nf, h1, h2, h3, h4⟩
+  reachable_frontier_delta_with hCert hr hms
+
+/-- Exact static constant `UInt64` bindings at any `ReachableAllocNode`,
+    parameterized by an external `RegFactsCert`. -/
+theorem reachable_frontier_constU64_with {rf : LowerRegFacts.RegFactsCert} {layout : FrameLayoutCert}
+    {fcert : AllocFrontierCert} {ctx : LowerCtx} {x : Input} {nid : Nat} {rk : List Nat} {ms : MonoState}
+    (hCert : checkAllocFrontierWith rf layout fcert ctx = true) (hr : ReachableAllocNode ctx x nid rk ms)
+    {code env k mc} (hms : ms = .running code env k mc) :
+    ∀ p ∈ nodeConsts fcert nid, env.vars p.1 = some (.scalar p.2) :=
+  let ⟨_, _, _, _, _, _, _, hC⟩ := reachable_frontier_inv_with hCert hr _ _ _ _ hms
+  hC
 
 /-- Exact static constant `UInt64` bindings at any `ReachableAllocNode`. -/
 theorem reachable_frontier_constU64 {layout : FrameLayoutCert} {fcert : AllocFrontierCert}
@@ -393,21 +443,25 @@ theorem reachable_frontier_constU64 {layout : FrameLayoutCert} {fcert : AllocFro
     (hCert : checkAllocFrontier layout fcert ctx = true) (hr : ReachableAllocNode ctx x nid rk ms)
     {code env k mc} (hms : ms = .running code env k mc) :
     ∀ p ∈ nodeConsts fcert nid, env.vars p.1 = some (.scalar p.2) :=
-  let ⟨_, _, _, _, _, _, _, hC⟩ := reachable_frontier_inv hCert hr _ _ _ _ hms
-  hC
+  reachable_frontier_constU64_with hCert hr hms
 /-! ### 4. Core M13b Theorems: `reachable_frontier`, `reachable_allocationReady`, & Legacy Bridge -/
+/-- External-facts `reachable_frontier_with`: discharges `NodeReachableFrontierCert rf` without
+    invoking `computeRegFacts`. -/
+theorem reachable_frontier_with {rf : LowerRegFacts.RegFactsCert} {layout : FrameLayoutCert}
+    {fcert : AllocFrontierCert} {ctx : LowerCtx}
+    (hCert : checkAllocFrontierWith rf layout fcert ctx = true) (x : Input) :
+    NodeReachableFrontierCert rf ctx x := by
+  intro nid rk ms hr code env k mc hms n hn _ site hsite d hd hchk
+  obtain ⟨_, nf, hN0, _, hNf, hSp, _, _⟩ := reachable_frontier_inv_with hCert hr code env k mc hms
+  cases hn.symm.trans hN0
+  have hSiteOk := ((Bool.and_eq_true _ _).mp ((checkAllocFrontierWith_parts hCert).2.2 nid n nf hn hNf)).1
+  simp only [hsite, hd, hchk, Bool.not_true, Bool.false_or, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hSiteOk
+  simp only [hSp, hSiteOk.2, UInt64.add_assoc]
 /-- M13b core theorem 1 (`reachable_frontier`): universal discharge of the node-indexed frontier
     obligation across helper calls, loops, sequential `stackAlloc`s, and duplicate fragments. -/
 theorem reachable_frontier {layout : FrameLayoutCert} {fcert : AllocFrontierCert} {ctx : LowerCtx}
-    (hCert : checkAllocFrontier layout fcert ctx = true) (x : Input) : NodeReachableFrontier ctx x := by
-  intro nid rk ms hr code env k mc hms n hn _ site hsite d hd hchk
-  obtain ⟨_, nf, hN0, _, hNf, hSp, _, _⟩ := reachable_frontier_inv hCert hr code env k mc hms
-  cases hn.symm.trans hN0
-  have hSiteOk := ((Bool.and_eq_true _ _).mp ((checkAllocFrontier_parts hCert).2.2 nid n nf hn hNf)).1
-  unfold nodeSite? at hsite
-  unfold checkStackAllocNode at hchk
-  simp only [hsite, hd, hchk, Bool.not_true, Bool.false_or, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hSiteOk
-  simp only [hSp, hSiteOk.2, UInt64.add_assoc]
+    (hCert : checkAllocFrontier layout fcert ctx = true) (x : Input) : NodeReachableFrontier ctx x :=
+  reachable_frontier_with hCert x
 private theorem allocBuf_inFrameSlot {sp : Ptr} {maxBytes : Nat} {site : Site} {k : Nat}
     (hMax : maxBytes ≤ 4096) (hLo : -(maxBytes : Int) ≤ site.off.toInt)
     (hHi : site.off.toInt + (align8 site.bytes : Int) ≤ 0) (hk : k < align8 site.bytes) :
@@ -481,8 +535,7 @@ theorem reachable_allocationReady {layout : FrameLayoutCert} {fcert : AllocFront
     hLaySites.2.2.2.1 hi
   exact ⟨hInSlot, ⟨d, hSiteOk.1, hInSlot⟩, hObs.1 _ ⟨d, hSiteOk.1, hInSlot⟩, hObs.2.1 _ ⟨d, hSiteOk.1, hInSlot⟩,
     fun d' hd' alloc' base' total' hA' hT' => hObs.2.2.2.2 hd' hSiteOk.1 (Nat.le_refl _) hA' hT' _ hInSlot⟩
-def checkNoCodeAlias (ctx : LowerCtx) : Bool :=
-  let rf := LowerRegFacts.computeRegFacts ctx.target
+def checkNoCodeAliasWith (rf : LowerRegFacts.RegFactsCert) (ctx : LowerCtx) : Bool :=
   ctx.cert.nodes.toList.all fun n1 => ctx.cert.nodes.toList.all fun n2 =>
     n1.srcCode != n2.srcCode || match nodeSiteWithFacts? (LowerRegFacts.atLoc ctx.target rf n1.irLoc) ctx n1,
       n1.callDepth?, nodeSiteWithFacts? (LowerRegFacts.atLoc ctx.target rf n2.irLoc) ctx n2, n2.callDepth? with
@@ -491,9 +544,33 @@ def checkNoCodeAlias (ctx : LowerCtx) : Bool :=
           ((UInt64.ofNat (4096 * d1) + signExt16 s1.off + UInt64.ofNat (align8 s1.bytes)) ==
             (UInt64.ofNat (4096 * d2) + signExt16 s2.off + UInt64.ofNat (align8 s2.bytes)))
       | _, _, _, _ => true
+def checkNoCodeAlias (ctx : LowerCtx) : Bool :=
+  checkNoCodeAliasWith (LowerRegFacts.computeRegFacts ctx.target) ctx
 def MonoTrackable (ctx : LowerCtx) (x : Input) : Prop :=
   ∀ code env k mc, MonoStepStar ctx.source ctx.rodata (MonoState.init ctx.source x)
     (.running code env k mc) → ∃ nid rk, ReachableAllocNode ctx x nid rk (.running code env k mc)
+/-- Bridge to `ReachableFrontierCertAt rf` for externally supplied `RegFactsCert` (zero `computeRegFacts`). -/
+theorem reachableFrontierCertAt_of_nodeFrontier {rf : LowerRegFacts.RegFactsCert}
+    {layout : FrameLayoutCert} {fcert : AllocFrontierCert}
+    {ctx : LowerCtx} {x : Input} (hCert : checkAllocFrontierWith rf layout fcert ctx = true)
+    (hNoAlias : checkNoCodeAliasWith rf ctx = true) (hTrack : MonoTrackable ctx x)
+    (hSiteNode : ∀ (nid : Nat) n, ctx.cert.nodes[nid]? = some n → ∀ n2 ∈ ctx.cert.nodes.toList, n2.srcCode = n.srcCode →
+        (∃ s2 d2, nodeSiteWithFacts? (LowerRegFacts.atLoc ctx.target rf n2.irLoc) ctx n2 = some s2 ∧
+          n2.callDepth? = some d2 ∧ checkStackAllocNodeCert rf ctx n2 = true) →
+        ∃ s1 d1, nodeSiteWithFacts? (LowerRegFacts.atLoc ctx.target rf n.irLoc) ctx n = some s1 ∧
+          n.callDepth? = some d1 ∧ checkStackAllocNodeCert rf ctx n = true) :
+    ReachableFrontierCertAt rf ctx x := by
+  rintro _ hs code env k mc rfl
+  obtain ⟨nid, rk, hr⟩ := hTrack code env k mc hs
+  obtain ⟨n1, _, hN1, hC1, _, _, _⟩ := reachable_frontier_inv_with hCert hr code env k mc rfl
+  intro n2 hMem2 hC2 s2 hS2 d2 hD2 hChk2
+  obtain ⟨s1, d1, hS1, hD1, hChk1⟩ := hSiteNode nid n1 hN1 n2 hMem2 (hC2.trans hC1.symm) ⟨s2, d2, hS2, hD2, hChk2⟩
+  have hMem1 := (Array.getElem?_eq_some_iff.mp hN1).2 ▸ Array.getElem_mem_toList (Array.getElem?_eq_some_iff.mp hN1).1
+  have hNA := List.all_eq_true.mp (List.all_eq_true.mp hNoAlias n1 hMem1) n2 hMem2
+  have hF1 := reachable_frontier_with hCert x nid rk _ hr code env k mc rfl n1 hN1 hC1 s1 hS1 d1 hD1 hChk1
+  simp only [hC1.trans hC2.symm, bne_self_eq_false, Bool.false_or, hS1, hD1, hS2, hD2, hChk1, hChk2,
+    Bool.and_self, Bool.not_true, beq_iff_eq] at hNA
+  simp only [hF1, UInt64.add_assoc, hNA]
 /-- Bridge to legacy `LowerABIEndToEnd.Cursor.ReachableFrontierAt` when `checkNoCodeAlias` holds. -/
 theorem reachableFrontierAt_of_nodeFrontier {layout : FrameLayoutCert} {fcert : AllocFrontierCert}
     {ctx : LowerCtx} {x : Input} (hCert : checkAllocFrontier layout fcert ctx = true)
@@ -501,20 +578,8 @@ theorem reachableFrontierAt_of_nodeFrontier {layout : FrameLayoutCert} {fcert : 
     (hSiteNode : ∀ (nid : Nat) n, ctx.cert.nodes[nid]? = some n → ∀ n2 ∈ ctx.cert.nodes.toList, n2.srcCode = n.srcCode →
         (∃ s2 d2, nodeSite? ctx n2 = some s2 ∧ n2.callDepth? = some d2 ∧ checkStackAllocNode ctx n2 = true) →
         ∃ s1 d1, nodeSite? ctx n = some s1 ∧ n.callDepth? = some d1 ∧ checkStackAllocNode ctx n = true) :
-    ReachableFrontierAt ctx x := by
-  rintro _ hs code env k mc rfl
-  obtain ⟨nid, rk, hr⟩ := hTrack code env k mc hs
-  obtain ⟨n1, _, hN1, hC1, _, _, _⟩ := reachable_frontier_inv hCert hr code env k mc rfl
-  intro n2 hMem2 hC2 s2 hS2 d2 hD2 hChk2
-  obtain ⟨s1, d1, hS1, hD1, hChk1⟩ := hSiteNode nid n1 hN1 n2 hMem2 (hC2.trans hC1.symm) ⟨s2, d2, hS2, hD2, hChk2⟩
-  have hMem1 := (Array.getElem?_eq_some_iff.mp hN1).2 ▸ Array.getElem_mem_toList (Array.getElem?_eq_some_iff.mp hN1).1
-  have hNA := List.all_eq_true.mp (List.all_eq_true.mp hNoAlias n1 hMem1) n2 hMem2
-  have hF1 := reachable_frontier hCert x nid rk _ hr code env k mc rfl n1 hN1 hC1 s1 hS1 d1 hD1 hChk1
-  unfold nodeSite? at hS1 hS2
-  unfold checkStackAllocNode at hChk1 hChk2
-  simp only [hC1.trans hC2.symm, bne_self_eq_false, Bool.false_or, hS1, hD1, hS2, hD2, hChk1, hChk2,
-    Bool.and_self, Bool.not_true, beq_iff_eq] at hNA
-  simp only [hF1, UInt64.add_assoc, hNA]
+    ReachableFrontierAt ctx x :=
+  reachableFrontierCertAt_of_nodeFrontier hCert hNoAlias hTrack hSiteNode
 /-! ### 5. Concrete Non-Vacuous Witness: Repeated `stackAlloc` + Helper Call + `#74` Separation -/
 def wAllocCode : MonoCode := .letBind 2 (.app `LeanSVM.rawStackAlloc [.lit (.uint64 16), .erased]) (.jmp 9 [.var 2])
 def wHelperBody : MonoCode := .letBind 1 (.atom (.lit (.uint64 0))) (.ret 1)

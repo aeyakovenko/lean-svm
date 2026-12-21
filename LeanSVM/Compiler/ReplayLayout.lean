@@ -65,7 +65,7 @@ theorem checkCursor_sound {ctx layout} {x : Input} (h : checkCursor ctx layout =
   obtain ⟨sites, bundle⟩ := Bool.and_eq_true _ _ |>.mp h
   have empty : ∀ n ∈ ctx.cert.nodes.toList, nodeSite? ctx n = none ∧ displacedClockOff? ctx n = none := by
     simpa only [List.all_eq_true, Bool.and_eq_true, Option.isNone_iff_eq_none, nodeSite?] using sites
-  simp only [checkCursorReplayBundle, Bool.and_eq_true] at bundle
+  simp only [checkCursorReplayBundle, checkCursorReplayBundleWith, Bool.and_eq_true] at bundle
   obtain ⟨⟨⟨⟨⟨⟨⟨frame, calls⟩, _⟩, _⟩, _⟩, _⟩, loads⟩, _⟩ := bundle
   obtain ⟨depth, size, _⟩ := checkFrameLayout_parts frame
   have bounds := sbpfInitStackSp_frame_bounds size depth

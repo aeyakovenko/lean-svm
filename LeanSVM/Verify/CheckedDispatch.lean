@@ -260,8 +260,10 @@ theorem checkedArtifact_halts_of_spec (c : FullReplayCertificate)
   exact ⟨a, z, hBytes, hSz, hSha, hBind, hHalts, hRc, hHost, hMem, hNoTrap, hDet⟩
 
 /-- Bridge from `FullCursorReplayCertificate` (`fullCursorReplay_to_checkedArtifact`) to
-    `CheckedCursorMachineOutcome c.toCheckedArtifact`. -/
+    `CheckedCursorMachineOutcome`. -/
 theorem checkedCursor_halts_of_spec (c : FullCursorReplayCertificate)
+    (hRegFacts : c.lowerReplay.regFacts.cert = LowerRegFacts.computeRegFacts c.lowerReplay.target)
+    (hNarrowFacts : c.lowerReplay.narrowFacts.cert = LowerNarrowMask.computeNarrowFacts c.lowerReplay.target)
     (progId : Pubkey) (dispatch : Entrypoint)
     (hSource : SourceCorrespondenceOn RuntimeInputContract dispatch
       c.lowerReplay.monoProg c.lowerReplay.rodata)
@@ -269,9 +271,9 @@ theorem checkedCursor_halts_of_spec (c : FullCursorReplayCertificate)
     (hContract : RuntimeInputContract x s) (hIn : CursorRuntimeInput c x)
     (hSrc : CursorSourceObligations c.cursorBundle c.lowerReplay.ctx (abiObservationInput x))
     (hRun : SolanaM.runEntry (dispatch x.ptr) s = (rc, post)) :
-    CheckedCursorMachineOutcome c.toCheckedArtifact x rc post := by
+    CheckedCursorMachineOutcome (c.toCheckedArtifact hRegFacts hNarrowFacts) x rc post := by
   obtain ⟨art, a, hArtEq, hBytes, hSz, hSha, hBind, _, _, hRef⟩ :=
-    fullCursorReplay_to_checkedArtifact c progId dispatch hSource
+    fullCursorReplay_to_checkedArtifact c hRegFacts hNarrowFacts progId dispatch hSource
   obtain ⟨_, _, _, z, hHalts, hRc, hHost, hMem, hNoTrap, hDet⟩ := hRef x s post rc hContract hIn hSrc hRun
   exact ⟨a, z, hBytes, hSz, hSha, hBind, hHalts, hRc, hHost, hMem, hNoTrap, hDet⟩
 
@@ -308,7 +310,8 @@ theorem fullReplay_chain_step (c : FullReplayCertificate) (ch : Chain) (progId :
   rw [hMem.commitTx_eq hFit]
   simp only [executeChainTxnWithCpiSp, hOk]
 
-/-- Cursor-scratch `Chain`-step lift directly from `FullCursorReplayCertificate`. -/
+/-- Cursor-scratch `Chain`-step lift directly from `FullCursorReplayCertificate`
+    (facts-as-data, ZERO `computeRegFacts` or `computeNarrowFacts` required!). -/
 theorem fullCursorReplay_chain_step (c : FullCursorReplayCertificate) (ch : Chain)
     (progId : Pubkey) (dispatch : Entrypoint)
     (hSource : SourceCorrespondenceOn RuntimeInputContract dispatch
@@ -321,16 +324,25 @@ theorem fullCursorReplay_chain_step (c : FullCursorReplayCertificate) (ch : Chai
     (hOk : dispatch ACC_MEM_LO
       (serializeTxWithCpiSp ch metas signers ix progId cpi sbpfInitStackSp) = .ok () post)
     (hFit : CommitSlotsInAccMem ch metas signers post) :
-    CheckedChainCommitOutcome c.toCheckedArtifact ch progId dispatch metas signers ix cpi
-      sbpfInitStackSp x := by
+    ∃ (a : LoadedArtifact) (z : Output),
+      a.elfBytes = c.elfBytes ∧ a.elfBytes.size = c.expectedSize ∧ a.sha256Hex = c.expectedSha256Hex ∧
+      ArtifactBinding a c.machineReplay.whole c.optReplay.optProg.rodata ∧
+      MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x z ∧ z.retCode = 0 ∧
+      commitTx ch metas signers (machineSvmState z) =
+        executeChainTxnWithCpiSp ch progId dispatch metas signers ix cpi sbpfInitStackSp ∧
+      (∀ n, (machineRun c.machineReplay.whole c.optReplay.optProg.rodata n (initState x)).status ≠ .trapped) ∧
+      (∀ other, MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x other → other = z) := by
   have hRun : SolanaM.runEntry (dispatch x.ptr)
       (serializeTxWithCpiSp ch metas signers ix progId cpi sbpfInitStackSp) = (0, post) := by
     rw [hContract.ptrEq]
     exact runEntry_ok_iff.mpr hOk
-  obtain ⟨a, z, hBytes, hSz, hSha, hBind, hHalts, hRc, _, hMem, hNoTrap, hDet⟩ :=
-    checkedCursor_halts_of_spec c progId dispatch hSource hContract hIn hSrc hRun
-  refine ⟨a, z, hBytes, hSz, hSha, hBind, hHalts, hRc, ?_, hNoTrap, hDet⟩
-  rw [hMem.commitTx_eq hFit]
+  obtain ⟨z, hHalts, hRc, _, hMem, hNoTrap, hDet⟩ :=
+    c.machineHalts_of_runEntry (fun _ _ h => h) (fun _ _ h => runtimeInputContract_abiObservation h)
+      dispatch hSource hContract hIn hSrc hRun
+  refine ⟨⟨c.elfBytes, c.expectedSha256Hex, c.elfReplay.textChunk.bytes⟩, z, rfl, c.hSize, rfl,
+    c.toArtifactBinding, hHalts, hRc, ?_, hNoTrap, hDet⟩
+  have hMemEq : ∀ addr, ACC_MEM_LO.toNat ≤ addr.toNat → (machineSvmState z).mem addr = post.mem addr := hMem
+  rw [AccMemEq.commitTx_eq hMemEq hFit]
   simp only [executeChainTxnWithCpiSp, hOk]
 
 /-- Backward soundness shape of a cursor-scratch leaf: a succeeding `dispatch` is a succeeding entrypoint, the
@@ -382,9 +394,13 @@ abbrev CursorReplayChainCommit (cert : FullCursorReplayCertificate) (dispatch : 
     dispatch ACC_MEM_LO (serializeTxWithCpiSp c metas signers ix progId cpi sbpfInitStackSp) = .ok () post →
     CommitSlotsInAccMem c metas signers post →
     ∃ (a : LoadedArtifact) (z : Output),
-      CheckedElfExec cert.toCheckedArtifact x a z ∧ a.elfBytes.size = sz ∧ a.sha256Hex = hex ∧
+      a.elfBytes = cert.elfBytes ∧ a.elfBytes.size = sz ∧ a.sha256Hex = hex ∧
+      ArtifactBinding a cert.machineReplay.whole cert.optReplay.optProg.rodata ∧
+      MachineHalts cert.machineReplay.whole cert.optReplay.optProg.rodata x z ∧ z.retCode = 0 ∧
       commitTx c metas signers (machineSvmState z) =
-        executeChainTxnWithCpiSp c progId dispatch metas signers ix cpi sbpfInitStackSp
+        executeChainTxnWithCpiSp c progId dispatch metas signers ix cpi sbpfInitStackSp ∧
+      (∀ n, (machineRun cert.machineReplay.whole cert.optReplay.optProg.rodata n (initState x)).status ≠ .trapped) ∧
+      (∀ other, MachineHalts cert.machineReplay.whole cert.optReplay.optProg.rodata x other → other = z)
 
 /-- Every cursor-scratch replay certificate of the pinned size and digest satisfies `CursorReplayChainCommit`. -/
 theorem fullCursorReplay_chain_commit (cert : FullCursorReplayCertificate) (dispatch : Entrypoint)
@@ -392,7 +408,7 @@ theorem fullCursorReplay_chain_commit (cert : FullCursorReplayCertificate) (disp
   intro hSz hHex hSource c progId metas signers ix cpi x post hIn hc hSrc hOk hFit
   obtain ⟨a, z, hBytes, hSzE, hSha, hBind, hHalts, hRc, hCommit, hNoTrap, hDet⟩ :=
     fullCursorReplay_chain_step cert c progId dispatch hSource hIn hc hSrc hOk hFit
-  exact ⟨a, z, ⟨hBytes, hSzE, hSha, hBind, hHalts, hRc, hNoTrap, hDet⟩, hSzE.trans hSz, hSha.trans hHex, hCommit⟩
+  exact ⟨a, z, hBytes, hSzE.trans hSz, hSha.trans hHex, hBind, hHalts, hRc, hCommit, hNoTrap, hDet⟩
 
 /-- Specialize a cursor target once. The dispatcher must reduce to this exact row table.
     A dense upper bound is optional because some programs have reserved interior opcodes. -/

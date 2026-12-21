@@ -9,6 +9,7 @@ import LeanSVM.Compiler.CertifyBase
 import LeanSVM.Compiler.CertificateArtifact
 import LeanSVM.Compiler.ReplaySpills
 import LeanSVM.Compiler.SpillCertSynth
+import LeanSVM.Compiler.CertDump
 import LeanSVM.Verify.DiffOracleVectors
 
 open Lean
@@ -20,7 +21,8 @@ private def usage : String :=
   "Usage:\n" ++
   "  lean-svm build <ModuleName> <EntrypointDecl> -o <output.so> [options]\n" ++
   "  lean-svm certify <ModuleName> <EntrypointDecl>\n" ++
-  "    [--check-frame-layout <ELF> | --check-cursor <ELF> | --check-spill <ELF>]\n" ++
+  "    [--check-frame-layout <ELF> | --check-cursor <ELF> | --check-spill <ELF> |\n" ++
+  "     --dump-cert <out.lean> [CertModuleName]]\n" ++
   "  lean-svm certify <ModuleName> <EntrypointDecl> --check-input <ELF> <serialized-input> <max-steps>\n" ++
   "  lean-svm --oracle [--self-test]\n\n" ++
   "Options:\n" ++
@@ -62,8 +64,12 @@ def main (args : List String) : IO UInt32 := do
   | ["--oracle"] | ["oracle"] =>
     runOracleStdinLoop (← IO.getStdin)
   | "certify" :: modStr :: declStr :: flags =>
+    let dumpCert? ← match flags with
+      | ["--dump-cert", outPath] => pure (some (outPath, "GeneratedCert"))
+      | ["--dump-cert", outPath, certMod] => pure (some (outPath, certMod))
+      | _ => pure none
     let checkElf? ← match flags with
-      | [] | ["--certify-strict"] => pure none
+      | [] | ["--certify-strict"] | ["--dump-cert", _] | ["--dump-cert", _, _] => pure none
       | ["--check-frame-layout", path] | ["--check-cursor", path] | ["--check-spill", path]
       | ["--check-input", path, _, _] => pure (some path)
       | _ =>
@@ -81,13 +87,22 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"error: failed to import Lean module '{modStr}': {e}"
       IO.eprintln "hint: run `lake build` first so the module .olean is up to date"
       return 1
-    let result := if checkElf?.isSome then compileEntrypointCertifiedStrict env declName
+    let result := if checkElf?.isSome || dumpCert?.isSome then compileEntrypointCertifiedStrict env declName
                   else (diagnoseStrict env declName {}).mapError reprStr
     match result with
     | .error err =>
       IO.eprintln s!"certify error ({declStr}): {err}"
       return 1
     | .ok res =>
+      if let some (outPath, certMod) := dumpCert? then
+        match ← CertDump.writeCursorCertModule ⟨outPath⟩ certMod modStr declStr res with
+        | .error e =>
+          IO.eprintln s!"dump-cert error ({declStr}): {e}"
+          return 1
+        | .ok () =>
+          IO.println s!"Wrote facts-as-data FullCursorReplayCertificate to {outPath} (module {certMod})."
+          IO.println res.formatCertStats
+          return 0
       if let some path := checkElf? then
         let elf ← IO.FS.readBinFile path
         unless elf.data == res.elfBytes.data do

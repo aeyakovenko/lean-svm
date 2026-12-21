@@ -308,7 +308,7 @@ def curBundle : CursorReplayBundle :=
     real 5-arg syscall (`sol_log_64_`), and non-empty `.rodata` (`size = 8`). -/
 def cursorSpillLogCert : FullCursorReplayCertificate :=
   let dig := ByteArray.mk (Verify.sha256StateToBytes curShaChunk.finalState).toArray
-  ⟨curLowerReplay, rfl, rfl, curOptReplay, rfl, curMachReplay, rfl,
+  ⟨curLowerReplay, curOptReplay, rfl, curMachReplay, rfl,
    curElf, curElfReplay,
    curElfReplay.readback_universal (by decide) (by decide) (by decide),
    dig, ⟨curShaChunk, rfl, rfl, rfl⟩, curElf.size, CertificateSHA256.toHex dig, rfl, rfl,
@@ -318,8 +318,8 @@ def cursorSpillLogCert : FullCursorReplayCertificate :=
       summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .const 0, [], [], false, false⟩ },
     [], false⟩,
    by decide, 0, rfl, rfl,
-   fun _ _ _ _ _ => syscallPreservesRodata_of_pureSyscalls (by decide),
-   fun _ _ _ _ _ _ => hostSafePriv_of_pureLogSyscalls (by decide)⟩
+   fun _ _ _ _ _ => HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide),
+   fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide)⟩
 
 theorem cursor_spill_rodata_nonvacuous :
     cursorSpillLogCert.machineReplay.entryReplay.fc.alloc.spillCount = 1 ∧

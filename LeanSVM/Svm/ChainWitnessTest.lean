@@ -279,7 +279,7 @@ def readInputBundle : CursorReplayBundle :=
     (`rawStackAlloc 8` + `Input.numAccounts input` + branch on `n == 0`). -/
 def readInputFullCursorCert : FullCursorReplayCertificate :=
   let dig := ByteArray.mk (Verify.sha256StateToBytes readInputShaChunk.finalState).toArray
-  ⟨readInputLowerReplay, rfl, rfl, readInputOptReplay, rfl, readInputMachReplay, rfl,
+  ⟨readInputLowerReplay, readInputOptReplay, rfl, readInputMachReplay, rfl,
    readInputElf, ⟨readInputLabels, readInputText, rfl, rfl, rfl, rfl, rfl, rfl⟩,
    readInput_readback, dig, ⟨readInputShaChunk, rfl, rfl, rfl⟩, readInputElf.size,
    CertificateSHA256.toHex dig, rfl, rfl, readInputBundle, by decide +kernel, by decide, by decide,
@@ -291,8 +291,8 @@ def readInputFullCursorCert : FullCursorReplayCertificate :=
       summary := ⟨#[0], { entries := [(0, .inputPtr 0 0)] }, .unknown, [], [], false, false⟩ },
     [], false⟩,
    by decide, 0, rfl, rfl,
-   fun x _ _ _ _ => noSyscalls_preservesRodata (by decide),
-   fun x _ _ _ _ _ => noSyscalls_hostContract_priv _ (by decide) x⟩
+   fun _ _ _ _ _ => HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide),
+   fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide)⟩
 
 /-! ## 3. Proof That Old Unconstrained `hSrcObs` Was Provably Unsatisfiable -/
 
