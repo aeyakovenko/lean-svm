@@ -22,6 +22,8 @@ import LeanSVM.Verify.DslSplForwardExecTest
 import LeanSVM.Verify.DslSplSelfAuthTest
 import LeanSVM.Verify.DslCpiPostCheckTest
 import LeanSVM.Verify.DslCloseSilentTest
+import LeanSVM.Verify.DslBoundCpiExtTest
+import LeanSVM.Verify.DslCpiWithDeltaTest
 import LeanSVM.Verify.DslSubWordAndSizeTest
 import LeanSVM.Verify.DslPubkeyQueryTest
 import LeanSVM.Verify.DslPostStageTest

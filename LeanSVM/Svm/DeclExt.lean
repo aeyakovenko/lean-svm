@@ -2,6 +2,8 @@ import LeanSVM.Svm.Decl
 import LeanSVM.Verify.DslSplSelfAuth
 import LeanSVM.Verify.DslCpiPostCheck
 import LeanSVM.Verify.DslCloseSilent
+import LeanSVM.Verify.DslBoundCpiExt
+import LeanSVM.Verify.DslCpiWithDelta
 
 /-!
 # LeanSVM.Svm.DeclExt
@@ -57,5 +59,19 @@ export LeanSVM.Verify.DslCloseSilent
 export LeanSVM.Verify.DslPubkeyQuery
   (putPubkey putPubkey_fits apply_putPubkey_read_self apply_putPubkey_read_other_byte
    apply_putPubkey_preserves_other_u64 apply_putPubkey_preserves_other_pubkey)
+
+/-! ### `#138` Extended Runtime-Target / Unsigned / Declarative-Ix `BoundCpiSpecExt` -/
+
+export LeanSVM.Verify.DslBoundCpiExt
+  (TargetKey keyPtrExt requireProgTarget requireProgTarget_ok_iff requireProgTarget_reject
+   IxAtom IxBytes writeIxAtoms ixAtomsByteLen ixAtomsToBytes
+   PdaSpecN pdaWrite_spec BoundEntries invokeBoundExt invokeBoundExt_spec
+   invokeBoundExt_rejects_wrong_target BoundCpiSpecExt)
+
+/-! ### `#147` `CpiUpdate2.withDelta` / `VerifiedCpiHandler2.withDelta` Measured-Credit CPI -/
+
+export LeanSVM.Verify.DslCpiWithDelta
+  (deltaAfter deltaAfter_ok_iff deltaAfter_rejects_bad_owner deltaAfter_rejects_truncated
+   deltaAfter_rejects_underflow measured_delta_net_of_fee)
 
 end LeanSVM.Svm.DeclExt
