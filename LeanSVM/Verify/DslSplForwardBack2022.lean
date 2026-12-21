@@ -232,10 +232,10 @@ private theorem mirrorExec_tok22_back_req {c : Chain} {ms : List TxAccMeta} {sg 
   rw [hFee0, show amt - 0 = amt from UInt64.sub_zero amt] at hBal
   exact ⟨hWrSrc, hWrDst, hAuthInSg, UInt64.le_iff_toNat_le.mpr hAmtLe, hBal.1⟩
 
-/-- Backward precondition extraction for `CpiEffect.runSplTransfer2022` under `token2022CpiHandler`:
-    automatically proves writable flags, signer/PDA authorization, balance sufficiency, and no-overflow
-    directly from `runSplTransfer2022 = .ok () t` (eliminating any manual `hBackReq` obligation!). -/
-theorem splCall_run2022_back_req {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+/-- Geometry-only backward precondition extraction for `CpiEffect.runSplTransfer2022` under
+    `token2022CpiHandler`: shared by both `SplChainPre2022` and self-authority `SplChainPre2022SelfAuth`
+    (does NOT require `src ≠ auth` or `srcNoDel`). -/
+theorem splCall_run2022_back_req_geom {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     {ix : ByteArray} {pid : Pubkey} (spl : SplTransferCall ι α β) (allowKyc : Bool)
     (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
     {dirty : List (Fin ms.length)} {mid t : SvmState} {v : α} {res : β} {pda : Pubkey → Pubkey → Prop}
@@ -245,7 +245,16 @@ theorem splCall_run2022_back_req {ι α β : Type} {c : Chain} {ms : List TxAccM
     (hSpLo : spl.auth.minStack + 1 ≤ mid.stackSp.toNat) (hSpHi : mid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hNd : ∀ j : ι, b.nonDup (idx j) = true) (hNeSD : idx spl.src ≠ idx spl.dst)
     (hCleanSrc : idx spl.src ∉ dirty) (hCleanDst : idx spl.dst ∉ dirty)
-    (hChain : SplChainPre2022 spl allowKyc (Query.inputs c ms sg ix pid idx) v pid)
+    (hTok22 : b.key (idx spl.tokProg) = splToken2022ProgId)
+    (hSrcGe : 165 ≤ (b.acct (idx spl.src)).data.size)
+    (hDstGe : 165 ≤ (b.acct (idx spl.dst)).data.size)
+    (hMintSz : (b.acct (idx spl.mint)).data.size = 82)
+    (hPdaOk : match spl.auth with
+      | .signer _ => True
+      | .pda auth tag seedAcct bump =>
+        pdaDerive (pda3SeedsBytes tag ((Query.inputs c ms sg ix pid idx).key seedAcct) (bump v))
+          (pubkeyToBytes pid) = pubkeyToBytes ((Query.inputs c ms sg ix pid idx).key auth) ∧
+        ConcreteIsOffCurvePda ((Query.inputs c ms sg ix pid idx).key auth))
     (hPda : ∀ a k, spl.auth.pdaPred (Query.inputs c ms sg ix pid idx) a pid k → pda pid k)
     (hRun22 : CpiEffect.runSplTransfer2022 spl allowKyc v res (Query.slotCursor b idx) mid = .ok () t) :
     metaIsWritable ms (b.key (idx spl.src)) = true ∧
@@ -256,10 +265,6 @@ theorem splCall_run2022_back_req {ι α β : Type} {c : Chain} {ms : List TxAccM
   have hStackLtAcc : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
   have hStackLt64 : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   obtain ⟨_, _, _, hRun⟩ := CpiEffect.runSplTransfer2022_ok hRun22
-  have hSrcGe : 165 ≤ (b.acct (idx spl.src)).data.size := hChain.srcLayout.size_ge_165
-  have hDstGe : 165 ≤ (b.acct (idx spl.dst)).data.size := hChain.dstLayout.size_ge_165
-  have hMintSz : (b.acct (idx spl.mint)).data.size = 82 := hChain.mintSz
-  have hTok22 : b.key (idx spl.tokProg) = splToken2022ProgId := hChain.tokKey
   cases hAuth : spl.auth with
   | signer auth =>
     rw [hAuth] at hSpLo
@@ -311,11 +316,9 @@ theorem splCall_run2022_back_req {ι α β : Type} {c : Chain} {ms : List TxAccM
       (hsAEq ▸ hS4.1) (hsAEq ▸ hS4.2.1) (hsAEq ▸ hS4.2.2.1) (hsAEq ▸ hS4.2.2.2.1) hExec
     exact ⟨hWS, hWD, Or.inl (hInSg rfl), hBL, hNO⟩
   | pda auth tag seedAcct bump =>
-    rw [hAuth] at hSpLo
+    rw [hAuth] at hSpLo hPdaOk
     have hAuthEq : spl.authAcct = auth := by simp [SplTransferCall.authAcct, hAuth, SplAuthKind.acct]
     subst hAuthEq
-    have hPdaOk := hChain.pdaOk
-    rw [hAuth] at hPdaOk
     have hPdaTrue : pda pid (b.key (idx spl.authAcct)) :=
       hPda v ((Query.inputs c ms sg ix pid idx).key spl.authAcct) (by
         rw [hAuth]
@@ -426,5 +429,30 @@ theorem splCall_run2022_back_req {ι α β : Type} {c : Chain} {ms : List TxAccM
       ((hReadA 16 16 rfl (by omega)).trans (hsA0Eq ▸ hS4.2.2.1))
       ((hReadA 24 24 rfl (by omega)).trans (hsA0Eq ▸ hS4.2.2.2.1)) hExec
     exact ⟨hWS, hWD, Or.inr hPdaTrue, hBL, hNO⟩
+
+/-- Backward precondition extraction for `CpiEffect.runSplTransfer2022` under `token2022CpiHandler`:
+    automatically proves writable flags, signer/PDA authorization, balance sufficiency, and no-overflow
+    directly from `runSplTransfer2022 = .ok () t` (eliminating any manual `hBackReq` obligation!). -/
+theorem splCall_run2022_back_req {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} (spl : SplTransferCall ι α β) (allowKyc : Bool)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
+    {dirty : List (Fin ms.length)} {mid t : SvmState} {v : α} {res : β} {pda : Pubkey → Pubkey → Prop}
+    (hHand : mid.cpiHandler = token2022CpiHandler)
+    (hPre : MemStackOr b.sPre mid (b.inDirtyDataSlots (dirty.map Fin.val)))
+    (hPriv : mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
+    (hSpLo : spl.auth.minStack + 1 ≤ mid.stackSp.toNat) (hSpHi : mid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hNd : ∀ j : ι, b.nonDup (idx j) = true) (hNeSD : idx spl.src ≠ idx spl.dst)
+    (hCleanSrc : idx spl.src ∉ dirty) (hCleanDst : idx spl.dst ∉ dirty)
+    (hChain : SplChainPre2022 spl allowKyc (Query.inputs c ms sg ix pid idx) v pid)
+    (hPda : ∀ a k, spl.auth.pdaPred (Query.inputs c ms sg ix pid idx) a pid k → pda pid k)
+    (hRun22 : CpiEffect.runSplTransfer2022 spl allowKyc v res (Query.slotCursor b idx) mid = .ok () t) :
+    metaIsWritable ms (b.key (idx spl.src)) = true ∧
+    metaIsWritable ms (b.key (idx spl.dst)) = true ∧
+    (b.key (idx spl.authAcct) ∈ sg ∨ pda pid (b.key (idx spl.authAcct))) ∧
+    spl.amount v res ≤ (b.acct (idx spl.src)).splAmount ∧
+    (b.acct (idx spl.dst)).splAmount.toNat + (spl.amount v res).toNat < 2 ^ 64 :=
+  splCall_run2022_back_req_geom spl allowKyc b idx hHand hPre hPriv hSpLo hSpHi hNd hNeSD
+    hCleanSrc hCleanDst hChain.tokKey hChain.srcLayout.size_ge_165 hChain.dstLayout.size_ge_165
+    hChain.mintSz hChain.pdaOk hPda hRun22
 
 end LeanSVM.Verify.DslSplForward

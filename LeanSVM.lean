@@ -80,5 +80,6 @@ import LeanSVM.SBPF.V3Machine
 import LeanSVM.Svm.Spec
 import LeanSVM.Svm.WitnessKit
 import LeanSVM.Svm.Decl
+import LeanSVM.Svm.DeclExt
 import LeanSVM.Svm.Chain
 import LeanSVM.Svm.Checker

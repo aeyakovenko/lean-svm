@@ -91,6 +91,14 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslSplForwardBridge,
     `LeanSVM.Verify.DslSplForwardCall,
     `LeanSVM.Verify.DslSplForward,
+    `LeanSVM.Verify.DslSplSelfAuthCore,
+    `LeanSVM.Verify.DslSplSelfAuthV1,
+    `LeanSVM.Verify.DslSplSelfAuth2022,
+    `LeanSVM.Verify.DslSplSelfAuthCall,
+    `LeanSVM.Verify.DslSplSelfAuthV1Iff,
+    `LeanSVM.Verify.DslSplSelfAuth,
+    `LeanSVM.Verify.DslCpiPostCheck,
+    `LeanSVM.Verify.DslCloseSilent,
     `LeanSVM.Verify.DslSubWordAndSize,
     `LeanSVM.Verify.DslPubkeyQuery,
     `LeanSVM.Verify.DslFeeds,
@@ -125,11 +133,12 @@ private def svmDeclSurfaceMods : List Name :=
     `Ptr`, `AccountView`, `Err.*`) is audited directly so `Svm.Decl` handlers using `AccountSpec`
     defaults and `Err.*` pass Rule 2 while counting honestly in `SvmAud`. -/
 private def svmImplMods : List Name :=
-  [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl, `LeanSVM.Types] ++ svmDeclSurfaceMods
+  [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl, `LeanSVM.Svm.DeclExt, `LeanSVM.Types] ++ svmDeclSurfaceMods
 
 /-- Exact SDK modules allowed in `<Prog>.Audit.*`. -/
 private def svmAuditedMods : List Name :=
-  [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl, `LeanSVM.Svm.Chain, `LeanSVM.Types] ++ svmDeclSurfaceMods
+  [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl, `LeanSVM.Svm.DeclExt, `LeanSVM.Svm.Chain, `LeanSVM.Types] ++
+    svmDeclSurfaceMods
 
 /-- Exact SDK runtime modules reachable ONLY from deployed program (`extraAllowed`) modules
     (never directly importable by `<Prog>.Audit.*` or `<Prog>.Impl.*`). Every reached
@@ -149,7 +158,7 @@ private def svmProgramRuntimeMods : List Name :=
     `walkReach`) so referencing `ChainRefines` walks into `ChainExecSpec`, `RawOutcome`,
     `serializeTxWithRodata`, and `overlayRodata` and counts them honestly in `SvmAud`. -/
 private def svmOpaqueBoundaryMods : List Name :=
-  [`LeanSVM.Svm.Decl] ++ svmDeclSurfaceMods
+  [`LeanSVM.Svm.Decl, `LeanSVM.Svm.DeclExt] ++ svmDeclSurfaceMods
 
 private def isSvmAuditedMod (m : Name) : Bool :=
   svmAuditedMods.contains m
@@ -1053,14 +1062,134 @@ private def collectModRanges (env : Environment) (pfx : Name) (reach : NameSet)
             s!"SURFACE RULE [{pfx}]: missing declaration range for reachable {n} in {m}"
   return (ranges.toList, errs.toList)
 
+/-- Optional strict gate (`lean-svm#128` `#32`): when enabled, flags any non-handler `<pfx>.Impl.*`
+    definition transitively referenced by `<pfx>.Audit.*` (`AUDIT_VOCAB RULE`). Off by default
+    for backward compatibility (`ImplInAudit=<N>` is always reported in `AUDIT_SURFACE[...]`). -/
+register_option leanSvm.checker.strictAuditImports : Bool := {
+  defValue := false
+  descr := "Flag non-handler Impl definitions transitively referenced by Audit (lean-svm#128 #32)."
+}
+
+/-- Handler / step return-type heads recognized as executable program handlers in `<pfx>.Impl.*`
+    (excluded from non-handler `ImplInAudit` vocabulary accounting). -/
+private def handlerReturnHeads : List Name :=
+  [ `LeanSVM.Verify.VerifiedHandler.VerifiedHandler,
+    `LeanSVM.Verify.VerifiedHandler.VerifiedHandler2,
+    `LeanSVM.Verify.DslEvent.VerifiedHandlerEv,
+    `LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN,
+    `LeanSVM.Verify.DslMultiWrite.VerifiedHandlerNEv,
+    `LeanSVM.Verify.DslMultiWrite.VerifiedHandler3,
+    `LeanSVM.Verify.DslMultiWrite.VerifiedHandler4,
+    `LeanSVM.Verify.DslBranch.BranchHandlerN,
+    `LeanSVM.Verify.DslBranch.BranchHandlerNEv,
+    `LeanSVM.Verify.DslBranch.BranchHandler1,
+    `LeanSVM.Verify.DslBranch.BranchHandler2,
+    `LeanSVM.Verify.DslBranch.BranchHandler3,
+    `LeanSVM.Verify.DslBranch.BranchHandler4,
+    `LeanSVM.Verify.VerifiedCpiHandler.VerifiedCpiHandler2,
+    `LeanSVM.Verify.VerifiedCpiHandler.VerifiedCloseHandler,
+    `LeanSVM.Verify.DslCpiEffect.VerifiedCpiEffectHandler,
+    `LeanSVM.Verify.DslCpiEffectExt.VerifiedCpiClockHandler,
+    `LeanSVM.Verify.DslLifecycle.CloseWithTombstone,
+    `LeanSVM.Verify.DslLifecycle.VerifiedCreateHandler,
+    `LeanSVM.Verify.DslLifecycle.VerifiedReallocHandler,
+    `LeanSVM.Verify.DslCloseSilent.VerifiedCloseHandlerSilent,
+    `LeanSVM.Verify.DslPlanRefine.VerifiedTailHandler,
+    `LeanSVM.Verify.Query.Update,
+    `LeanSVM.Verify.Query.Update2,
+    `LeanSVM.Verify.DslMultiWrite.UpdateN,
+    `LeanSVM.Verify.DslMultiWrite.Update3,
+    `LeanSVM.Verify.DslMultiWrite.Update4,
+    `LeanSVM.Verify.Query.CpiUpdate2,
+    `LeanSVM.Verify.Query.Close,
+    `LeanSVM.SolanaM,
+    `LeanSVM.SvmStep,
+    `LeanSVM.Svm.Step ]
+
+private def stripBinders : Expr → Expr
+  | .forallE _ _ b _ => stripBinders b
+  | .letE _ _ _ b _ => stripBinders b
+  | .lam _ _ b _ => stripBinders b
+  | .mdata _ e => stripBinders e
+  | e => e
+
+private def isStepResultExpr (e : Expr) : Bool :=
+  let cs := e.getUsedConstantsAsSet
+  cs.contains `LeanSVM.Svm.Db || cs.contains `LeanSVM.Verify.Chain || cs.contains `LeanSVM.SvmStep
+
+private def isHandlerReturnExpr (env : Environment) (e : Expr) : Nat → Bool
+  | 0 => false
+  | fuel + 1 =>
+    let ret := stripBinders e
+    match ret.getAppFn.constName? with
+    | some head =>
+      if handlerReturnHeads.contains head then true
+      else if head == ``Except then
+        let args := ret.getAppArgs
+        args.size >= 2 && isStepResultExpr args[1]!
+      else
+        match env.find? head with
+        | some (.defnInfo d) =>
+          match d.hints with
+          | .abbrev => isHandlerReturnExpr env d.value fuel
+          | _ => false
+        | _ => false
+    | none => false
+
+/-- True when `n` is a declared executable handler / step definition (whose body is implementation
+    logic rather than shared promise vocabulary). Unfolds `abbrev` return heads up to depth 8. -/
+private def isHandlerDecl (env : Environment) (n : Name) : Bool :=
+  match env.find? n with
+  | some (.defnInfo d) => isHandlerReturnExpr env d.type 8
+  | _ => false
+
+/-- Collect non-handler user definitions under `<pfx>.Impl.*` transitively referenced by
+    `<pfx>.Audit.*` (`roots`), including transitively through `extraAllowed` deployed-program
+    modules. Stops at declared executable handlers so handler bodies are not miscounted as leaked
+    Audit vocabulary. -/
+partial def walkImplInAudit (env : Environment) (pfx : Name)
+    (instNames : PHashMap Name InstanceEntry) (roots : List Name)
+    (extraAllowed : List Name := []) : NameSet := Id.run do
+  let mut seen : NameSet := {}
+  let mut vocab : NameSet := {}
+  let mut stack := roots
+  while true do
+    match stack with
+    | [] => break
+    | n :: rest =>
+      stack := rest
+      if seen.contains n then continue
+      seen := seen.insert n
+      let some ci := env.find? n | continue
+      let deps := match ci with
+        | .thmInfo t => t.type.getUsedConstantsAsSet
+        | _ => ci.getUsedConstantsAsSet
+      for d in deps.toList do
+        match declSubDir env pfx d with
+        | some "Audit" =>
+          if !seen.contains d then stack := d :: stack
+        | some "Impl" =>
+          if !isHandlerDecl env d then
+            if let some dci := env.find? d then
+              if isUserDecl env instNames d dci then
+                vocab := vocab.insert d
+            if !seen.contains d then stack := d :: stack
+        | _ =>
+          let m := (modOf env d).getD env.mainModule
+          if isDeployedExtraMod pfx extraAllowed m && !isHandlerDecl env d then
+            if !seen.contains d then stack := d :: stack
+  return vocab
+
 /-- Structured output of `collectAuditReport` for CI reporting and programmatic testing. -/
 structure AuditReport where
   errors : List String
   deadImpl : Array Name
   deadProofs : Array Name
+  implInAuditDecls : Array Name
   implLoc : Nat
   progImplLoc : Nat
   auditLoc : Nat
+  implInAuditLoc : Nat
   svmAudLoc : Nat
   proofsLoc : Nat
   abiLoc : Nat
@@ -1076,7 +1205,8 @@ register_option leanSvm.checker.strictDeadImpl : Bool := {
 
 /-- Collect all audit-surface rule violations and exact surface counts for `pfx`. -/
 def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
-    (extraAllowed : List Name := []) (failOnDeadImpl : Bool := false) :
+    (extraAllowed : List Name := []) (failOnDeadImpl : Bool := false)
+    (forbidAuditImportImpl : Bool := false) :
     CommandElabM AuditReport := do
   let env ← getEnv
   let mut errs : Array String := #[]
@@ -1143,6 +1273,15 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
   let (reach, badReach) := walkReach env pfx reachRoots false extraAllowed
   for (a, b) in badReach do
     errs := errs.push s!"REACH RULE [{pfx}]: {a} reaches forbidden constant {b}"
+  -- Non-handler `Impl/` vocabulary transitively referenced by `Audit/` (`lean-svm#128` `#32`)
+  let implInAuditSet := walkImplInAudit env pfx instNames reachRoots extraAllowed
+  let implInAuditDecls :=
+    implInAuditSet.toList.toArray.qsort (fun a b => a.toString < b.toString)
+  let strictVocab := forbidAuditImportImpl || leanSvm.checker.strictAuditImports.get (← getOptions)
+  if strictVocab then
+    for n in implInAuditDecls do
+      errs := errs.push
+        s!"AUDIT_VOCAB RULE [{pfx}]: Audit references non-handler Impl definition {n}"
   -- Dead-decl diagnostics (`DEAD IMPL` from Audit reach, `DEAD PROOFS` from `audit_complete`)
   let deadImpl := filterDeadDecls implUserDecls reach
   let failDead := failOnDeadImpl || (← getOptions).getBool `leanSvm.checker.strictDeadImpl false
@@ -1347,24 +1486,48 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
   for e in progRangeErrs do errs := errs.push e
   let (progImplLoc, progSumErrs) := sumAuditedRanges pfx masks progImplRanges
   for e in progSumErrs do errs := errs.push e
+  -- Exact code-line count of non-handler `Impl/` vocabulary referenced by `Audit/` (`ImplInAudit`)
+  if allowInMemory && !implInAuditDecls.isEmpty && !masks.contains env.mainModule then
+    if let some fp ← findSrcPath env.mainModule then
+      let src ← IO.FS.readFile fp
+      masks := masks.insert env.mainModule (codeMask src)
+  let mut implAudRanges : Array (Name × Name × Nat × Nat) := #[]
+  for n in implInAuditDecls do
+    match modOf env n with
+    | some m =>
+      if subDirOf pfx m == some "Impl" then
+        match ← rangeOf n with
+        | some (a, b) => implAudRanges := implAudRanges.push (n, m, a, b)
+        | none =>
+          errs := errs.push
+            s!"SURFACE RULE [{pfx}]: missing declaration range for reachable {n} in {m}"
+    | none =>
+      if allowInMemory && masks.contains env.mainModule then
+        if let some (a, b) ← rangeOf n then
+          implAudRanges := implAudRanges.push (n, env.mainModule, a, b)
+  let (implInAuditLoc, implAudSumErrs) := sumAuditedRanges pfx masks implAudRanges.toList
+  for e in implAudSumErrs do errs := errs.push e
   let implLoc := perDir.getD "Impl" 0
   let audLoc := perDir.getD "Audit" 0
   let proofsLoc := perDir.getD "Proofs" 0
   let abiLoc := perDir.getD "Abi" 0
   let effImpl := implLoc + progImplLoc
-  let r1 := fmtRatio audLoc effImpl
-  let r2 := fmtRatio (effImpl + audLoc) effImpl
+  let effAud := audLoc + implInAuditLoc
+  let r1 := fmtRatio effAud effImpl
+  let r2 := fmtRatio (effImpl + effAud) effImpl
   let summary :=
     s!"AUDIT_SURFACE[{pfx}]: Impl={implLoc} ProgImpl={progImplLoc} Audit={audLoc} " ++
-    s!"SvmAud={svmAud} Proofs={proofsLoc} Abi={abiLoc} " ++
+    s!"ImplInAudit={implInAuditLoc} SvmAud={svmAud} Proofs={proofsLoc} Abi={abiLoc} " ++
     s!"Audit/Impl={r1} (Impl+Audit)/Impl={r2} promises={numPromises}/{numWitnesses}"
   return {
     errors := errs.toList
     deadImpl := deadImpl
     deadProofs := deadProofs
+    implInAuditDecls := implInAuditDecls
     implLoc := implLoc
     progImplLoc := progImplLoc
     auditLoc := audLoc
+    implInAuditLoc := implInAuditLoc
     svmAudLoc := svmAud
     proofsLoc := proofsLoc
     abiLoc := abiLoc
@@ -1375,9 +1538,10 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
 
 /-- Collect audit-surface rule error messages for `pfx` (used by `runAudit` and tests). -/
 def collectAuditErrors (pfx : Name) (allowInMemory : Bool := false)
-    (extraAllowed : List Name := []) (failOnDeadImpl : Bool := false) :
+    (extraAllowed : List Name := []) (failOnDeadImpl : Bool := false)
+    (forbidAuditImportImpl : Bool := false) :
     CommandElabM (List String) := do
-  return (← collectAuditReport pfx allowInMemory extraAllowed failOnDeadImpl).errors
+  return (← collectAuditReport pfx allowInMemory extraAllowed failOnDeadImpl forbidAuditImportImpl).errors
 
 /-- Run all 5 audit-surface checks for program namespace prefix `pfx`. -/
 def runAudit (pfx : Name) (strict : Bool) (extraAllowed : List Name := [])

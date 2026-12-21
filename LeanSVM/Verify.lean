@@ -164,6 +164,9 @@ import LeanSVM.Verify.DslCpiTraceErr
 import LeanSVM.Verify.DslLiveness
 import LeanSVM.Verify.DslPdaAndDelta
 import LeanSVM.Verify.DslSplForward
+import LeanSVM.Verify.DslSplSelfAuth
+import LeanSVM.Verify.DslCpiPostCheck
+import LeanSVM.Verify.DslCloseSilent
 import LeanSVM.Verify.DslSubWordAndSize
 import LeanSVM.Verify.DslPubkeyQuery
 import LeanSVM.Verify.Simd0460

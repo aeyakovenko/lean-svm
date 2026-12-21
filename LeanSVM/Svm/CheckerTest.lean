@@ -1788,6 +1788,192 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
   if isAllowedImport negPfx "Impl" negAuditMod [negAuditMod] then
     throwError "Overlap Audit-in-extraAllowed isAllowedImport for Impl FAILED"
 
+/-! ### 3b. `#128` Blocker `#32` (`ImplInAudit` Accounting + `strictAuditImports`) Tests -/
+
+namespace ImplVocabLeakProg
+
+def Impl.noopStep (_ : Ix) (db : Db) : Except Nat Db := .ok db
+
+/-- Regression (`#32` P1-1): actual DSL `VerifiedHandlerEv` handler must be excluded. -/
+def Impl.dslEvHandler : LeanSVM.Svm.Decl.VerifiedHandlerEv (Fin 1) 8 UInt64 UInt64 :=
+  { target := 0
+    specs := []
+    read := pure 0
+    compute := fun x _ => pure x
+    fields := fun _ _ _ => LeanSVM.Writes.nil }
+
+/-- Regression (`#32` P1-1): `abbrev` handler `VerifiedHandler3` must be excluded. -/
+def Impl.dslH3Handler : LeanSVM.Svm.Decl.VerifiedHandler3 (Fin 3) 8 UInt64 UInt64 :=
+  { targets := LeanSVM.Svm.Decl.vec3 0 1 2
+    specs := []
+    read := pure 0
+    compute := fun x _ => pure x
+    fields := LeanSVM.Svm.Decl.vec3 (fun _ _ _ => LeanSVM.Writes.nil)
+      (fun _ _ _ => LeanSVM.Writes.nil) (fun _ _ _ => LeanSVM.Writes.nil)
+    event := fun _ _ _ => ⟨0, 0, 0, 0, 0⟩ }
+
+/-- Regression (`#32` P1-1): user `abbrev` wrapping a DSL handler must be excluded. -/
+abbrev Impl.CustomHandlerAlias (ι : Type) := LeanSVM.Svm.Decl.VerifiedHandlerEv ι 8 UInt64 UInt64
+
+def Impl.dslAliasHandler : Impl.CustomHandlerAlias (Fin 1) := Impl.dslEvHandler
+
+/-- Regression (`#32` P1-2): `Except` mentioning `Db` ONLY in the error arg is NOT a step handler
+    and must be flagged as leaked `Impl` vocabulary! -/
+def Impl.badExceptErr (_ : Nat) : Except Db Nat := .ok 0
+
+def Impl.leakedHelper (x : Nat) : Nat :=
+  x + 1
+
+def Impl.leakedTrans (x : Nat) : Nat :=
+  Impl.leakedHelper x + 2
+
+def Impl.extraLeaked (x : Nat) : Nat :=
+  x + 7
+
+def Impl.hiddenBehindExtraHandler (x : Nat) : Nat :=
+  x + 9
+
+def Audit.NoopOk (W : World) (p : Key) (db post : Db) : Prop :=
+  Reach W p Impl.noopStep db post → (db p).owner = p → (post p).owner = p
+
+def Audit.NoopOkNV : Prop :=
+  LeanSVM.Svm.Decl.Witnessed
+    (fun x : World × Key × Db × Db => Reach x.1 x.2.1 Impl.noopStep x.2.2.1 x.2.2.2)
+    (fun x => (x.2.2.1 x.2.1).owner = x.2.1 → (x.2.2.2 x.2.1).owner = x.2.1)
+    (fun x => x.2.2.1 = x.2.2.2)
+
+def Audit.DslHandlersRef (x : Nat) : Prop :=
+  1 ≤ x → Impl.dslEvHandler.target = 0 ∧ Impl.dslH3Handler.targets 0 = 0 ∧ Impl.dslAliasHandler.target = 0
+
+def Audit.DslHandlersRefNV : Prop :=
+  LeanSVM.Svm.Decl.Witnessed (fun x : Nat => 1 ≤ x)
+    (fun _ => Impl.dslEvHandler.target = 0 ∧ Impl.dslH3Handler.targets 0 = 0 ∧ Impl.dslAliasHandler.target = 0)
+    (fun x => x = 1)
+
+def Audit.BadExceptRef (x : Nat) : Prop :=
+  1 ≤ x → Impl.badExceptErr x = .ok 0
+
+def Audit.BadExceptRefNV : Prop :=
+  LeanSVM.Svm.Decl.Witnessed (fun x : Nat => 1 ≤ x)
+    (fun x => Impl.badExceptErr x = .ok 0) (fun x => x = 1)
+
+def Audit.LeakedPos (x : Nat) : Prop := 1 ≤ x → 0 < Impl.leakedTrans x
+
+def Audit.LeakedPosNV : Prop :=
+  LeanSVM.Svm.Decl.Witnessed (fun x : Nat => 1 ≤ x) (fun x => 0 < Impl.leakedTrans x) (fun x => x = 1)
+
+def Audit.AllPromises : Prop :=
+  (∀ W p db post, Audit.NoopOk W p db post) ∧ Audit.NoopOkNV ∧
+  (∀ x, Audit.DslHandlersRef x) ∧ Audit.DslHandlersRefNV ∧
+  (∀ x, Audit.BadExceptRef x) ∧ Audit.BadExceptRefNV ∧
+  (∀ x, Audit.LeakedPos x) ∧ Audit.LeakedPosNV
+
+theorem Proofs.noop_ok (W : World) (p : Key) (db post : Db) : Audit.NoopOk W p db post := by
+  intro hR hOwn0
+  exact LeanSVM.Svm.Decl.Reach.preserves_inv (Inv := fun d => (d p).owner = p)
+    (fun _ d d' _ hOk hInv => by
+      simp only [Impl.noopStep] at hOk
+      injection hOk with hEq
+      subst hEq
+      exact hInv)
+    (fun q ix d d' hNe hOk hInv => by
+      have hRule := (W q).2 ix d d' hOk p
+      have hNeQ : (d p).owner ≠ q := by
+        rw [hInv]
+        exact hNe.symm
+      rw [(hRule.1 hNeQ).1, hInv])
+    hR hOwn0
+
+theorem Proofs.noop_ok_nv : Audit.NoopOkNV := by
+  let W : World := fun _ => ⟨fun _ db => .ok db, fun _ _ _ h => by
+    injection h with hEq
+    subst hEq
+    intro k
+    exact ⟨fun _ => ⟨rfl, rfl⟩, fun hNe => absurd rfl hNe⟩⟩
+  let p : Key := keyOf 1
+  let db : Db := fun _ => ⟨p, 0, ByteArray.empty⟩
+  exact LeanSVM.Svm.Decl.Witnessed.of_promise
+    (fun x hR => Proofs.noop_ok x.1 x.2.1 x.2.2.1 x.2.2.2 hR)
+    (W, p, db, db) (Reach.refl db) rfl
+
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨Proofs.noop_ok, Proofs.noop_ok_nv,
+    fun _ _ => ⟨rfl, rfl, rfl⟩,
+    LeanSVM.Svm.Decl.Witnessed.of_promise (fun _ _ => ⟨rfl, rfl, rfl⟩) 1 (Nat.le_refl 1) rfl,
+    fun _ _ => rfl,
+    LeanSVM.Svm.Decl.Witnessed.of_promise (fun _ _ => rfl) 1 (Nat.le_refl 1) rfl,
+    fun _ _ => Nat.zero_lt_succ _,
+    LeanSVM.Svm.Decl.Witnessed.of_promise (fun _ _ => Nat.zero_lt_succ _) 1 (Nat.le_refl 1) rfl⟩
+
+end ImplVocabLeakProg
+
+/-- Deployed-program helper outside `ImplVocabLeakProg` that relays an `Impl` helper (`#32` P1-2). -/
+def extraAllowedRelay (x : Nat) : Nat :=
+  ImplVocabLeakProg.Impl.extraLeaked x
+
+/-- Deployed-program handler outside `ImplVocabLeakProg`: traversal must stop at handler boundary. -/
+def extraAllowedHandler (_ : Ix) (db : Db) : Except Nat Db :=
+  let _ := ImplVocabLeakProg.Impl.hiddenBehindExtraHandler 0
+  .ok db
+
+def ImplVocabLeakProg.Audit.ExtraBridgeRoot (x : Nat) (db : Db) : Prop :=
+  extraAllowedRelay x > 0 ∧ extraAllowedHandler ⟨0, #[], #[], #[], ByteArray.empty, 0⟩ db = .ok db
+
+#eval show CommandElabM Unit from do
+  let leakPfx := `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg
+  let goodPfx := `LeanSVM.Svm.CheckerTest.GoodWitnessedProg
+  -- (a) Backward-compatible default: 0 errors, non-handler Impl vocab counted in `ImplInAudit`,
+  --     declared handlers (`noopStep`, `dslEvHandler`, `dslH3Handler`, `dslAliasHandler`) excluded,
+  --     while `badExceptErr` (`Except Db Nat`, `Db` in error arg) IS counted!
+  let repLeak ← collectAuditReport leakPfx true
+  unless repLeak.errors.isEmpty do
+    throwError s!"#32 default ImplVocabLeakProg should be backward-compatible, got: {repLeak.errors}"
+  unless repLeak.implInAuditDecls.contains `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Impl.leakedTrans &&
+         repLeak.implInAuditDecls.contains `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Impl.leakedHelper &&
+         repLeak.implInAuditDecls.contains `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Impl.badExceptErr &&
+         !repLeak.implInAuditDecls.contains `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Impl.noopStep &&
+         !repLeak.implInAuditDecls.contains `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Impl.dslEvHandler &&
+         !repLeak.implInAuditDecls.contains `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Impl.dslH3Handler &&
+         !repLeak.implInAuditDecls.contains `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Impl.dslAliasHandler do
+    throwError s!"#32 implInAuditDecls mismatch: {repLeak.implInAuditDecls}"
+  unless repLeak.implInAuditLoc > 0 && hasSubstr repLeak.summary s!"ImplInAudit={repLeak.implInAuditLoc}" do
+    throwError s!"#32 implInAuditLoc / summary mismatch: loc={repLeak.implInAuditLoc} summary={repLeak.summary}"
+  -- (b) Strict param (`forbidAuditImportImpl := true`): flags leaked helpers & badExceptErr,
+  --     NOT noopStep / dslEvHandler / dslH3Handler / dslAliasHandler
+  let strictErrs ← collectAuditErrors leakPfx true [] (forbidAuditImportImpl := true)
+  unless hasErr strictErrs "AUDIT_VOCAB RULE" &&
+         hasErr strictErrs "Impl.leakedTrans" &&
+         hasErr strictErrs "Impl.leakedHelper" &&
+         hasErr strictErrs "Impl.badExceptErr" &&
+         !hasErr strictErrs "Impl.noopStep" &&
+         !hasErr strictErrs "Impl.dslEvHandler" &&
+         !hasErr strictErrs "Impl.dslH3Handler" &&
+         !hasErr strictErrs "Impl.dslAliasHandler" do
+    throwError s!"#32 strict forbidAuditImportImpl test FAILED: {strictErrs}"
+  -- (c) `walkImplInAudit` traverses through `extraAllowed` deployed-program modules while still
+  --     stopping at handler boundaries (`#32` P1-2)
+  let env ← getEnv
+  let instNames := (Meta.instanceExtension.getState env).instanceNames
+  let extraVocab := walkImplInAudit env leakPfx instNames
+    [`LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Audit.ExtraBridgeRoot] [env.mainModule]
+  unless extraVocab.contains `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Impl.extraLeaked &&
+         !extraVocab.contains `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Impl.hiddenBehindExtraHandler do
+    throwError s!"#32 extraAllowed walkImplInAudit test FAILED: {extraVocab.toList}"
+  -- (d) Clean program (only handler ref in Audit) passes strict mode with ImplInAudit=0
+  let repGoodStrict ← collectAuditReport goodPfx true [] (forbidAuditImportImpl := true)
+  unless repGoodStrict.errors.isEmpty && repGoodStrict.implInAuditDecls.isEmpty &&
+         repGoodStrict.implInAuditLoc == 0 do
+    throwError
+      s!"#32 clean GoodWitnessedProg strict FAILED: errs={repGoodStrict.errors} decls={repGoodStrict.implInAuditDecls}"
+
+section StrictAuditImportsOptionTest
+set_option leanSvm.checker.strictAuditImports true in
+#eval show CommandElabM Unit from do
+  let optErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg true
+  unless hasErr optErrs "AUDIT_VOCAB RULE" && hasErr optErrs "Impl.leakedTrans" do
+    throwError s!"#32 leanSvm.checker.strictAuditImports option test FAILED: {optErrs}"
+end StrictAuditImportsOptionTest
+
 /-! ### 4. Axiom and Statement-Hygiene Audit of `LeanSVM.Svm.` -/
 
 #eval show CommandElabM Unit from
