@@ -1112,6 +1112,12 @@ private def handlerReturnHeads : List Name :=
     `LeanSVM.SvmStep,
     `LeanSVM.Svm.Step ]
 
+/-- Explicit attribute marking an executable handler / entry-root boundary for `ImplInAudit`
+    accounting (`lean-svm#171`). -/
+initialize svmHandlerAttr : TagAttribute ←
+  registerTagAttribute `svm_handler
+    "Mark an executable handler or entry-root boundary for #audit_check."
+
 private def stripBinders : Expr → Expr
   | .forallE _ _ b _ => stripBinders b
   | .letE _ _ _ b _ => stripBinders b
@@ -1130,9 +1136,6 @@ private def isHandlerReturnExpr (env : Environment) (e : Expr) : Nat → Bool
     match ret.getAppFn.constName? with
     | some head =>
       if handlerReturnHeads.contains head then true
-      else if head == ``Except then
-        let args := ret.getAppArgs
-        args.size >= 2 && isStepResultExpr args[1]!
       else
         match env.find? head with
         | some (.defnInfo d) =>
@@ -1142,12 +1145,125 @@ private def isHandlerReturnExpr (env : Environment) (e : Expr) : Nat → Bool
         | _ => false
     | none => false
 
-/-- True when `n` is a declared executable handler / step definition (whose body is implementation
-    logic rather than shared promise vocabulary). Unfolds `abbrev` return heads up to depth 8. -/
-private def isHandlerDecl (env : Environment) (n : Name) : Bool :=
-  match env.find? n with
-  | some (.defnInfo d) => isHandlerReturnExpr env d.type 8
-  | _ => false
+private def isStepOrHandlerReturn (env : Environment) (e : Expr) : Nat → Bool
+  | 0 => false
+  | fuel + 1 =>
+    let ret := stripBinders e
+    match ret.getAppFn.constName? with
+    | some head =>
+      if handlerReturnHeads.contains head then true
+      else if head == ``Except then
+        let args := ret.getAppArgs
+        args.size >= 2 && isStepResultExpr args[1]!
+      else
+        match env.find? head with
+        | some (.defnInfo d) =>
+          match d.hints with
+          | .abbrev => isStepOrHandlerReturn env d.value fuel
+          | _ => false
+        | _ => false
+    | none => false
+
+private def isEntryRootName (n : Name) : Bool :=
+  let seg := lastSeg ((privateToUserName? n).getD n)
+  seg == "dispatch" || seg == "entrypoint"
+
+private def stripAppMData (e : Expr) : Expr × Array Expr :=
+  let rec go (cur : Expr) (acc : List Expr) : Expr × Array Expr :=
+    match cur with
+    | .mdata _ inner => go inner acc
+    | .app f a => go f (a :: acc)
+    | head => (head, acc.toArray)
+  go e []
+
+private def isReachStepHead (n : Name) : Bool :=
+  n == `LeanSVM.Svm.Reach || n == `LeanSVM.Svm.Step ||
+    n == `LeanSVM.Verify.DslLiveness.SvmStep
+
+private partial def scanReachPrgExpr (e : Expr) (inPrg outsidePrg : NameSet) :
+    NameSet × NameSet :=
+  let (fn, args) := stripAppMData e
+  let fn := fn.consumeMData
+  if args.isEmpty then
+    match fn with
+    | .const n _ => (inPrg, outsidePrg.insert n)
+    | .lam _ d b _ | .forallE _ d b _ =>
+      let (ip1, op1) := scanReachPrgExpr d inPrg outsidePrg
+      scanReachPrgExpr b ip1 op1
+    | .letE _ t v b _ =>
+      let (ip1, op1) := scanReachPrgExpr t inPrg outsidePrg
+      let (ip2, op2) := scanReachPrgExpr v ip1 op1
+      scanReachPrgExpr b ip2 op2
+    | .proj _ _ s => scanReachPrgExpr s inPrg outsidePrg
+    | _ => (inPrg, outsidePrg)
+  else
+    match fn with
+    | .const head _ =>
+      if args.size >= 3 && isReachStepHead head then
+        let (prgFn, prgArgs) := stripAppMData args[2]!
+        let prgFn := prgFn.consumeMData
+        let (ip1, op1) := match prgFn with
+          | .const prgName _ => (inPrg.insert prgName, outsidePrg)
+          | _ => scanReachPrgExpr prgFn inPrg outsidePrg
+        let (ip2, op2) := prgArgs.foldl (init := (ip1, op1))
+          fun (ip, op) a => scanReachPrgExpr a ip op
+        Id.run do
+          let mut ip := ip2
+          let mut op := op2
+          for i in [0:args.size] do
+            if i != 2 then
+              (ip, op) := scanReachPrgExpr args[i]! ip op
+          return (ip, op)
+      else
+        let (ip0, op0) := (inPrg, outsidePrg.insert head)
+        args.foldl (init := (ip0, op0)) fun (ip, op) a => scanReachPrgExpr a ip op
+    | _ =>
+      let (ip0, op0) := scanReachPrgExpr fn inPrg outsidePrg
+      args.foldl (init := (ip0, op0)) fun (ip, op) a => scanReachPrgExpr a ip op
+
+private partial def collectSoleReachPrgs (env : Environment) (pfx : Name)
+    (roots : List Name) : NameSet := Id.run do
+  let mut seen : NameSet := {}
+  let mut inPrg : NameSet := {}
+  let mut outsidePrg : NameSet := {}
+  let mut stack := roots
+  while true do
+    match stack with
+    | [] => break
+    | n :: rest =>
+      stack := rest
+      if seen.contains n then continue
+      seen := seen.insert n
+      let some ci := env.find? n | continue
+      (inPrg, outsidePrg) := scanReachPrgExpr ci.type inPrg outsidePrg
+      let deps := match ci with
+        | .thmInfo t => t.type.getUsedConstantsAsSet
+        | _ => ci.getUsedConstantsAsSet
+      match ci with
+      | .thmInfo _ => pure ()
+      | _ =>
+        if let some val := ci.value? (allowOpaque := true) then
+          (inPrg, outsidePrg) := scanReachPrgExpr val inPrg outsidePrg
+      for d in deps.toList do
+        if !seen.contains d && declSubDir env pfx d == some "Audit" then
+          stack := d :: stack
+  let mut sole : NameSet := {}
+  for n in inPrg.toList do
+    if !outsidePrg.contains n then
+      sole := sole.insert n
+  return sole
+
+/-- True when `n` is a declared executable handler / step entry-root boundary (DSL handler struct,
+    `@[svm_handler]`-tagged decl, `dispatch`/`entrypoint` step root, or sole `Reach`/`Step`
+    program argument in `Audit`). Arbitrary `Except _ Db` helpers are NOT handlers (`#171`). -/
+private def isHandlerDecl (env : Environment) (soleReachPrgs : NameSet) (n : Name) : Bool :=
+  if svmHandlerAttr.hasTag env n then true
+  else
+    match env.find? n with
+    | some (.defnInfo d) =>
+      isHandlerReturnExpr env d.type 8 ||
+        ((isEntryRootName n || soleReachPrgs.contains n) && isStepOrHandlerReturn env d.type 8)
+    | _ => false
 
 /-- Collect non-handler user definitions under `<pfx>.Impl.*` transitively referenced by
     `<pfx>.Audit.*` (`roots`), including transitively through `extraAllowed` deployed-program
@@ -1156,6 +1272,7 @@ private def isHandlerDecl (env : Environment) (n : Name) : Bool :=
 partial def walkImplInAudit (env : Environment) (pfx : Name)
     (instNames : PHashMap Name InstanceEntry) (roots : List Name)
     (extraAllowed : List Name := []) : NameSet := Id.run do
+  let soleReachPrgs := collectSoleReachPrgs env pfx roots
   let mut seen : NameSet := {}
   let mut vocab : NameSet := {}
   let mut stack := roots
@@ -1175,14 +1292,14 @@ partial def walkImplInAudit (env : Environment) (pfx : Name)
         | some "Audit" =>
           if !seen.contains d then stack := d :: stack
         | some "Impl" =>
-          if !isHandlerDecl env d then
+          if !isHandlerDecl env soleReachPrgs d then
             if let some dci := env.find? d then
               if isUserDecl env instNames d dci then
                 vocab := vocab.insert d
             if !seen.contains d then stack := d :: stack
         | _ =>
           let m := (modOf env d).getD env.mainModule
-          if isDeployedExtraMod pfx extraAllowed m && !isHandlerDecl env d then
+          if isDeployedExtraMod pfx extraAllowed m && !isHandlerDecl env soleReachPrgs d then
             if !seen.contains d then stack := d :: stack
   return vocab
 

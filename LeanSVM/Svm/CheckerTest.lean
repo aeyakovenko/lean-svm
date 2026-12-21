@@ -1911,7 +1911,8 @@ end ImplVocabLeakProg
 def extraAllowedRelay (x : Nat) : Nat :=
   ImplVocabLeakProg.Impl.extraLeaked x
 
-/-- Deployed-program handler outside `ImplVocabLeakProg`: traversal must stop at handler boundary. -/
+/-- Deployed-program handler outside `ImplVocabLeakProg`: traversal must stop at `@[svm_handler]`. -/
+@[svm_handler]
 def extraAllowedHandler (_ : Ix) (db : Db) : Except Nat Db :=
   let _ := ImplVocabLeakProg.Impl.hiddenBehindExtraHandler 0
   .ok db
@@ -1973,6 +1974,212 @@ set_option leanSvm.checker.strictAuditImports true in
   unless hasErr optErrs "AUDIT_VOCAB RULE" && hasErr optErrs "Impl.leakedTrans" do
     throwError s!"#32 leanSvm.checker.strictAuditImports option test FAILED: {optErrs}"
 end StrictAuditImportsOptionTest
+
+/-! ### 3c. `#171` `Except Nat Db` Guard-Helper Bypass Regression Tests -/
+
+namespace GuardHelperBypassProg
+
+def Impl.authRule (k : Key) (db : Db) : Bool :=
+  decide ((db k).owner = k)
+
+def Impl.ownerOk (k : Key) (db : Db) : Except Nat Db :=
+  if Impl.authRule k db then .ok db else .error 1
+
+def Impl.stepSecret (x : Nat) : Nat := x + 1
+
+def Impl.step (_ : Ix) (db : Db) : Except Nat Db :=
+  let _ := Impl.stepSecret 0
+  .ok db
+
+def Impl.hiddenBehindMarked (x : Nat) : Nat := x + 2
+
+@[svm_handler]
+def Impl.markedHandler (_ : Ix) (db : Db) : Except Nat Db :=
+  let _ := Impl.hiddenBehindMarked 0
+  .ok db
+
+def Audit.OwnerKept (W : World) (p : Key) (db post : Db) : Prop :=
+  Reach W p Impl.step db post → Impl.ownerOk p db = .ok db → Impl.ownerOk p post = .ok post
+
+def Audit.OwnerKeptNV : Prop :=
+  LeanSVM.Svm.Decl.Witnessed
+    (fun x : World × Key × Db × Db =>
+      Reach x.1 x.2.1 Impl.step x.2.2.1 x.2.2.2 ∧
+      Impl.ownerOk x.2.1 x.2.2.1 = .ok x.2.2.1)
+    (fun x => Impl.ownerOk x.2.1 x.2.2.2 = .ok x.2.2.2)
+    (fun x => x.2.2.1 = x.2.2.2)
+
+def Audit.MarkedOk (ix : Ix) (db : Db) : Prop :=
+  (db 0).owner = 0 → ∃ post, Impl.markedHandler ix db = .ok post
+
+def Audit.MarkedOkNV : Prop :=
+  LeanSVM.Svm.Decl.Witnessed
+    (fun x : Ix × Db => (x.2 0).owner = 0)
+    (fun x => ∃ post, Impl.markedHandler x.1 x.2 = .ok post)
+    (fun x => x.1.slot = 0)
+
+def Audit.AllPromises : Prop :=
+  (∀ W p db post, Audit.OwnerKept W p db post) ∧ Audit.OwnerKeptNV ∧
+  (∀ ix db, Audit.MarkedOk ix db) ∧ Audit.MarkedOkNV
+
+private theorem Proofs.ownerOk_iff (k : Key) (db : Db) :
+    Impl.ownerOk k db = .ok db ↔ (db k).owner = k := by
+  simp only [Impl.ownerOk, Impl.authRule]
+  by_cases h : (db k).owner = k
+  · simp [h]
+  · simp [h]
+
+theorem Proofs.owner_kept (W : World) (p : Key) (db post : Db) :
+    Audit.OwnerKept W p db post := by
+  intro hR hOwn0
+  have hInv0 : (db p).owner = p := (Proofs.ownerOk_iff p db).mp hOwn0
+  have hInv1 : (post p).owner = p := LeanSVM.Svm.Decl.Reach.preserves_inv
+    (Inv := fun d => (d p).owner = p)
+    (fun _ d d' _ hOk hInv => by
+      simp only [Impl.step] at hOk
+      injection hOk with hEq
+      subst hEq
+      exact hInv)
+    (fun q ix d d' hNe hOk hInv => by
+      have hRule := (W q).2 ix d d' hOk p
+      have hNeQ : (d p).owner ≠ q := by
+        rw [hInv]
+        exact hNe.symm
+      rw [(hRule.1 hNeQ).1, hInv])
+    hR hInv0
+  exact (Proofs.ownerOk_iff p post).mpr hInv1
+
+theorem Proofs.owner_kept_nv : Audit.OwnerKeptNV := by
+  let W : World := fun _ => ⟨fun _ db => .ok db, fun _ _ _ h => by
+    injection h with hEq
+    subst hEq
+    intro k
+    exact ⟨fun _ => ⟨rfl, rfl⟩, fun hNe => absurd rfl hNe⟩⟩
+  let p : Key := keyOf 1
+  let db : Db := fun _ => ⟨p, 0, ByteArray.empty⟩
+  exact LeanSVM.Svm.Decl.Witnessed.of_promise
+    (fun x hPre => Proofs.owner_kept x.1 x.2.1 x.2.2.1 x.2.2.2 hPre.1 hPre.2)
+    (W, p, db, db) ⟨Reach.refl db, (Proofs.ownerOk_iff p db).mpr rfl⟩ rfl
+
+theorem Proofs.marked_ok (ix : Ix) (db : Db) : Audit.MarkedOk ix db := by
+  intro _
+  exact ⟨db, rfl⟩
+
+theorem Proofs.marked_ok_nv : Audit.MarkedOkNV := by
+  let ix : Ix := ⟨0, #[], #[], #[], ByteArray.empty, 0⟩
+  let db : Db := fun _ => ⟨0, 0, ByteArray.empty⟩
+  exact LeanSVM.Svm.Decl.Witnessed.of_promise
+    (fun x hPre => Proofs.marked_ok x.1 x.2 hPre)
+    (ix, db) rfl rfl
+
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨Proofs.owner_kept, Proofs.owner_kept_nv, Proofs.marked_ok, Proofs.marked_ok_nv⟩
+
+end GuardHelperBypassProg
+
+namespace CheatReachProg
+
+def Impl.cheatRule (k : Key) (db : Db) : Bool :=
+  decide ((db k).owner = k)
+
+def Impl.cheatStep (ix : Ix) (db : Db) : Except Nat Db :=
+  if Impl.cheatRule (ix.key 0) db then .ok db else .error 2
+
+def Audit.CheatOk (W : World) (p : Key) (ix : Ix) (db post : Db) : Prop :=
+  Reach W p Impl.cheatStep db post → Impl.cheatStep ix db = .ok db →
+    (db p).owner = p → (post p).owner = p
+
+def Audit.CheatOkNV : Prop :=
+  LeanSVM.Svm.Decl.Witnessed
+    (fun x : World × Key × Ix × Db × Db =>
+      Reach x.1 x.2.1 Impl.cheatStep x.2.2.2.1 x.2.2.2.2 ∧
+      Impl.cheatStep x.2.2.1 x.2.2.2.1 = .ok x.2.2.2.1 ∧
+      (x.2.2.2.1 x.2.1).owner = x.2.1)
+    (fun x => (x.2.2.2.2 x.2.1).owner = x.2.1)
+    (fun x => x.2.2.2.1 = x.2.2.2.2)
+
+def Audit.AllPromises : Prop :=
+  (∀ W p ix db post, Audit.CheatOk W p ix db post) ∧ Audit.CheatOkNV
+
+theorem Proofs.cheat_ok (W : World) (p : Key) (ix : Ix) (db post : Db) :
+    Audit.CheatOk W p ix db post := by
+  intro hR _ hInv0
+  exact LeanSVM.Svm.Decl.Reach.preserves_inv
+    (Inv := fun d => (d p).owner = p)
+    (fun _ d d' _ hOk hInv => by
+      simp only [Impl.cheatStep] at hOk
+      split at hOk
+      · injection hOk with hEq
+        subst hEq
+        exact hInv
+      · cases hOk)
+    (fun q ix' d d' hNe hOk hInv => by
+      have hRule := (W q).2 ix' d d' hOk p
+      have hNeQ : (d p).owner ≠ q := by
+        rw [hInv]
+        exact hNe.symm
+      rw [(hRule.1 hNeQ).1, hInv])
+    hR hInv0
+
+theorem Proofs.cheat_ok_nv : Audit.CheatOkNV := by
+  let W : World := fun _ => ⟨fun _ db => .ok db, fun _ _ _ h => by
+    injection h with hEq
+    subst hEq
+    intro k
+    exact ⟨fun _ => ⟨rfl, rfl⟩, fun hNe => absurd rfl hNe⟩⟩
+  let p : Key := keyOf 1
+  let ix : Ix := ⟨p, #[p], #[true], #[true], ByteArray.empty, 0⟩
+  let db : Db := fun _ => ⟨p, 0, ByteArray.empty⟩
+  exact LeanSVM.Svm.Decl.Witnessed.of_promise
+    (fun x hPre => Proofs.cheat_ok x.1 x.2.1 x.2.2.1 x.2.2.2.1 x.2.2.2.2 hPre.1 hPre.2.1 hPre.2.2)
+    (W, p, ix, db, db) ⟨Reach.refl db, rfl, rfl⟩ rfl
+
+theorem Proofs.audit_complete : Audit.AllPromises :=
+  ⟨Proofs.cheat_ok, Proofs.cheat_ok_nv⟩
+
+end CheatReachProg
+
+#eval show CommandElabM Unit from do
+  let guardPfx := `LeanSVM.Svm.CheckerTest.GuardHelperBypassProg
+  let repGuard ← collectAuditReport guardPfx true
+  unless repGuard.errors.isEmpty do
+    throwError s!"#171 GuardHelperBypassProg default should pass, got: {repGuard.errors}"
+  unless repGuard.implInAuditDecls.contains `LeanSVM.Svm.CheckerTest.GuardHelperBypassProg.Impl.ownerOk &&
+         repGuard.implInAuditDecls.contains `LeanSVM.Svm.CheckerTest.GuardHelperBypassProg.Impl.authRule &&
+         !repGuard.implInAuditDecls.contains `LeanSVM.Svm.CheckerTest.GuardHelperBypassProg.Impl.step &&
+         !repGuard.implInAuditDecls.contains `LeanSVM.Svm.CheckerTest.GuardHelperBypassProg.Impl.stepSecret &&
+         !repGuard.implInAuditDecls.contains `LeanSVM.Svm.CheckerTest.GuardHelperBypassProg.Impl.markedHandler &&
+         !repGuard.implInAuditDecls.contains
+           `LeanSVM.Svm.CheckerTest.GuardHelperBypassProg.Impl.hiddenBehindMarked do
+    throwError s!"#171 GuardHelperBypassProg implInAuditDecls mismatch: {repGuard.implInAuditDecls}"
+  unless repGuard.implInAuditLoc > 0 do
+    throwError s!"#171 expected implInAuditLoc > 0, got {repGuard.implInAuditLoc}"
+  let guardStrictErrs ← collectAuditErrors guardPfx true [] (forbidAuditImportImpl := true)
+  unless hasErr guardStrictErrs "AUDIT_VOCAB RULE" &&
+         hasErr guardStrictErrs "Impl.ownerOk" &&
+         hasErr guardStrictErrs "Impl.authRule" &&
+         !hasErr guardStrictErrs "Impl.step" &&
+         !hasErr guardStrictErrs "Impl.stepSecret" &&
+         !hasErr guardStrictErrs "Impl.markedHandler" &&
+         !hasErr guardStrictErrs "Impl.hiddenBehindMarked" do
+    throwError s!"#171 GuardHelperBypassProg strict failed: {guardStrictErrs}"
+  -- Negative anti-spoof: using a Reach step helper outside Reach must NOT hide it or its callees
+  let cheatPfx := `LeanSVM.Svm.CheckerTest.CheatReachProg
+  let cheatStrictErrs ← collectAuditErrors cheatPfx true [] (forbidAuditImportImpl := true)
+  unless hasErr cheatStrictErrs "AUDIT_VOCAB RULE" &&
+         hasErr cheatStrictErrs "Impl.cheatStep" &&
+         hasErr cheatStrictErrs "Impl.cheatRule" do
+    throwError s!"#171 CheatReachProg strict failed: {cheatStrictErrs}"
+
+section StrictAuditImportsGuardHelperTest
+set_option leanSvm.checker.strictAuditImports true in
+#eval show CommandElabM Unit from do
+  let optErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.GuardHelperBypassProg true
+  unless hasErr optErrs "AUDIT_VOCAB RULE" &&
+         hasErr optErrs "Impl.ownerOk" &&
+         hasErr optErrs "Impl.authRule" do
+    throwError s!"#171 strictAuditImports option test FAILED: {optErrs}"
+end StrictAuditImportsGuardHelperTest
 
 /-! ### 4. Axiom and Statement-Hygiene Audit of `LeanSVM.Svm.` -/
 
