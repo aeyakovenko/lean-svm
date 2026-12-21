@@ -12,7 +12,7 @@ Audit-level concrete instantiation tests for `lean-svm#128` Item `#3` + `lean-sv
      `DslCalleeCompJointTest`) over all `AgaveTxBounds` transactions,
    - Concrete `matcherNamedContract : NamedMatcherContract`, `matcherCallee : NamedCalleeContract`,
      and `routerCallerSpec : CallerAuditSpec`,
-   - `twoProg_trace_preserves_joint` on `JointRouterMatcherInv`, with router-step preservation
+   - `twoProg_trace_preserves_joint` on `StrictJointInv`, with router-step preservation
      and intermediate-chain bounds still taken as hypotheses.
 2. **`lean-svm#170` Bidirectional `composedStep_iff` + Repeated CPI Accounts + Liveness + Trace**:
    - Concrete `CalleeIffContract` built from a callee's own bidirectional `iff` theorem,
@@ -102,6 +102,23 @@ theorem genesis_satisfies_joint : JointRouterMatcherInv (mkGenesisZero matcherPr
       rw [hRT, hMV]
       exact Nat.le_refl _⟩
 
+theorem genesis_satisfies_strictJoint : StrictJointInv (mkGenesisZero matcherProgId) := by
+  refine ⟨genesis_satisfies_joint, fun k a hk hOwn => ?_⟩
+  unfold mkGenesisZero at hk
+  dsimp only at hk
+  split at hk
+  · cases hk
+    exact absurd hOwn (by decide)
+  · split at hk
+    · next he => exact beq_iff_eq.mp he
+    · split at hk
+      · cases hk
+        exact absurd hOwn (by decide)
+      · split at hk
+        · cases hk
+          exact absurd hOwn (by decide)
+        · cases hk
+
 /-- Concrete nontrivial `CallerAuditSpec` for `routerEntry`. -/
 def routerCallerSpec : CallerAuditSpec where
   programId := routerProgId
@@ -131,12 +148,12 @@ theorem genesis_agaveTxBounds_router :
 private theorem concrete_four_step_joint_inv_of
     (hCallerOk : ∀ c metas signers ix sPost,
       AgaveTxBounds c metas signers ix →
-      JointRouterMatcherInv c →
+      StrictJointInv c →
       routerEntry ACC_MEM_LO
         (serializeTxWithLinkedCpi c metas signers ix routerProgId linkedMatcher
           matcherLinkedProgs) = .ok () sPost →
-      JointRouterMatcherInv (commitTx c metas signers sPost))
-    (g0 : Chain) (hSlotG0 : g0.slot = 10) (hJoint0 : JointRouterMatcherInv g0)
+      StrictJointInv (commitTx c metas signers sPost))
+    (g0 : Chain) (hSlotG0 : g0.slot = 10) (hJoint0 : StrictJointInv g0)
     (hB1 : AgaveTxBounds g0 routerMetas [] (mkIxU64 250))
     (hB2 : AgaveTxBounds (executeChainTxnWithLinkedCpi g0 routerProgId routerEntry routerMetas []
       (mkIxU64 250) linkedMatcher matcherLinkedProgs) matcherDirectMetas [] (mkMatcherDirectIx 1 100))
@@ -155,7 +172,7 @@ private theorem concrete_four_step_joint_inv_of
     let c4 := executeChainTxnWithLinkedCpi c3 routerProgId routerEntry routerMetas []
       (mkIxU64 50) linkedMatcher matcherLinkedProgs
     TwoProgReachable routerCallerSpec B defaultCpiHandler g0 c4 ∧
-    JointRouterMatcherInv c4 ∧
+    StrictJointInv c4 ∧
     c4.accts observerKey = g0.accts observerKey := by
   intro B c1 c2 c3 c4
   have hLink : B.cpiHandler = linkedMatcher := by
@@ -189,12 +206,12 @@ private theorem concrete_four_step_joint_inv_of
     exact h
   have hTr : TwoProgReachable routerCallerSpec B defaultCpiHandler g0 c4 :=
     .step (.step (.step (.single s1) s2) s3) s4
-  have hJoint4 : JointRouterMatcherInv c4 :=
+  have hJoint4 : StrictJointInv c4 :=
     twoProg_trace_preserves_joint
       (fun c ms sg ix sPost hB hJ hOk => by
         rw [hLink, hLP] at hOk
         exact hCallerOk c ms sg ix sPost hB hJ hOk)
-      (fun c ms sg ix sPost hB hJ hOk => matcherEntry_preserves_joint hB hJ hOk)
+      (fun c ms sg ix sPost hB hJ hOk => matcherEntry_preserves_strictJoint hB hJ hOk)
       (fun _ _ hJ _ hAccts => hJ.of_accts_eq hAccts)
       hTr hJoint0
   have hObs1 := executeChainTxnWithLinkedCpi_unchanged_of_not_writable g0 routerProgId routerEntry
@@ -206,17 +223,18 @@ private theorem concrete_four_step_joint_inv_of
   exact ⟨hTr, hJoint4, hObs4.trans (hObs2.trans hObs1)⟩
 
 /-- Concrete 4-step `TwoProgReachable` trace on `routerCallerSpec × matcherNamedContract`
-    preserving `JointRouterMatcherInv`. The matcher side is fully discharged. Still ASSUMED:
+    preserving `StrictJointInv`. The matcher side is fully discharged. Still ASSUMED:
     `hCallerOk` (router step preservation) and `hB2` / `hB4` (`AgaveTxBounds` on the two
-    intermediate chains). -/
+    intermediate chains). `hCallerOk` has not been shown satisfiable: `StrictJointInv` does not
+    pin the router's stored CPI target to `matcherProgId`. -/
 theorem witness_concrete_four_step_joint_inv
     (hCallerOk : ∀ c metas signers ix sPost,
       AgaveTxBounds c metas signers ix →
-      JointRouterMatcherInv c →
+      StrictJointInv c →
       routerEntry ACC_MEM_LO
         (serializeTxWithLinkedCpi c metas signers ix routerProgId linkedMatcher
           matcherLinkedProgs) = .ok () sPost →
-      JointRouterMatcherInv (commitTx c metas signers sPost))
+      StrictJointInv (commitTx c metas signers sPost))
     (hB2 : AgaveTxBounds (executeChainTxnWithLinkedCpi (mkGenesisZero matcherProgId) routerProgId
       routerEntry routerMetas []
       (mkIxU64 250) linkedMatcher matcherLinkedProgs) matcherDirectMetas [] (mkMatcherDirectIx 1 100))
@@ -236,10 +254,10 @@ theorem witness_concrete_four_step_joint_inv
     let c4 := executeChainTxnWithLinkedCpi c3 routerProgId routerEntry routerMetas []
       (mkIxU64 50) linkedMatcher matcherLinkedProgs
     TwoProgReachable routerCallerSpec B defaultCpiHandler g0 c4 ∧
-    JointRouterMatcherInv c4 ∧
+    StrictJointInv c4 ∧
     c4.accts observerKey = g0.accts observerKey :=
   concrete_four_step_joint_inv_of hCallerOk (mkGenesisZero matcherProgId) rfl
-    genesis_satisfies_joint genesis_agaveTxBounds_router hB2 hB4
+    genesis_satisfies_strictJoint genesis_agaveTxBounds_router hB2 hB4
 
 /-! ### 2. `lean-svm#170` Tests: Repeated Self-Authority Accounts, `composedStep_iff`,
          `twoProg_composeLiveness3`, & `twoProg_trace` -/

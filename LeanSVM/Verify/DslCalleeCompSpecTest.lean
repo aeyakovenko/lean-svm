@@ -8,11 +8,10 @@ import LeanSVM.Verify.DslCalleeCompInvTest
 /-!
 # LeanSVM.Verify.DslCalleeCompSpecTest
 
-Concrete handler-level audit & `CalleeIffContract` proofs supporting
-`LeanSVM.Verify.DslCalleeCompAuditTest`:
-- `matcherEntry_ok_elim` / `matcherEntry_succeeds` (shared forward & backward execution specs),
-- `matcherEntry_direct_preserves`, `matcherEntry_direct_post`, `matcherEntry_preserves_joint`,
-- `matcherCalleeIff : CalleeIffContract (Fin 1)`.
+Execution specs for `matcherEntry`, supporting `DslCalleeCompJointTest`:
+- `matcherEntry_ok_elim` (success elimination),
+- `matcherEntry_succeeds` (success introduction),
+- `matcherEntry_ok_preserves_and_post` (ledger preservation and postcondition).
 -/
 set_option autoImplicit false
 
