@@ -4,6 +4,8 @@ import LeanSVM.Verify.DslCpiPostCheck
 import LeanSVM.Verify.DslCloseSilent
 import LeanSVM.Verify.DslSplSpecs
 import LeanSVM.Verify.DslMultiPda
+import LeanSVM.Verify.DslCloseStep
+import LeanSVM.Verify.DslSplMintBurn
 
 /-!
 # LeanSVM.Svm.DeclExt
@@ -20,6 +22,9 @@ downstream allowlists and transitive imports minimal). Programs that opt into:
   `DslPubkeyQuery`),
 - `#144`: declarative SPL Token / Token-2022 account & mint specs (`DslSplSpecs`),
 - `#137`: multi-seed `PdaSpecN` with `requirePda`, `findPda`, and `signerGroup` (`DslMultiPda`),
+- `#141`: dup-aliased close destination (`DestRole`, `VerifiedCloseDupHandler`) and composable
+  `closeTo` / `Writes.closeTo` / `closeToAfter` step (`DslCloseStep`),
+- `#143`: `SplMintBurnCall` (PDA-signed & user-signed `MintTo` / `Burn` CPI effects, `DslSplMintBurn`),
 
 import `LeanSVM.Svm.DeclExt` explicitly.
 -/
@@ -79,5 +84,21 @@ export LeanSVM.Verify.DslMultiPda
   (SeedSrc PdaSpecN byteArraySlice constBytesTotal
    requirePda_exec requirePda_ok_iff requirePda_ok_frame
    findPda_exec findPda_ok_iff signerGroup_exec)
+
+/-! ### `#141` Dup-Aliased Close & Close-As-A-Step (`Writes.closeTo`) -/
+
+export LeanSVM.Verify.DslCloseStep
+  (DestRole closeTo closeToAfter closeToState closeToEnabled CloseToGeom
+   closeTo_exec closeTo_ok_iff closeTo_effect closeToAfter_ok_iff
+   VerifiedCloseDupHandler
+   commitAcctsGo_eq_of_no_nonDup_match commitAcctsGo_unique_nonDup
+   commitTx_reaped_of_zero_slot commitTx_live_of_nonzero_slot)
+
+/-! ### `#143` `SplMintBurnCall`: PDA-Signed & User-Signed `MintTo` / `Burn` CPI Effects -/
+
+export LeanSVM.Verify.DslSplMintBurn
+  (SplMintBurnCall firstAcct secondAcct mintBurnEntries mintBurnViews mintBurnLayout
+   invokeMintBurnCpi invokeMintBurnCpi_stage
+   burnUpdate BurnReady)
 
 end LeanSVM.Svm.DeclExt
