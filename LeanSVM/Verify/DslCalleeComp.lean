@@ -293,31 +293,41 @@ theorem NamedCalleeContract.boundTrace_runs_callee
   rw [calleeEntryOfProgram_ok0_iff] at hEntry
   exact ⟨hProg, cs, cs', hMarshal, hEntry, hCommit⟩
 
+/-- Erase the four CPI-callee-frame fields (`txDataAllocated`, `cpiBaselineMem`,
+    `cpiBaselineSlots`, `cpiReturnDataHandler`) to recover the direct-transaction `SvmState` view
+    matching `serializeTxWithCpi` (definitionally identical to `LinkedCpiAuto.eraseCpiFrame`). -/
+def eraseCalleeCpiFrame (s : SvmState) : SvmState :=
+  { s with txDataAllocated := 0, cpiBaselineMem := none, cpiBaselineSlots := [],
+           cpiReturnDataHandler := fun _ _ => none }
+
 /-- Chain-level bridge witnessing that a marshaled CPI callee execution `(cs → cs')` of
-    `B.dispatch` corresponds to a chain transition `(cMid → cAfter)` satisfying `B.Pre`. -/
+    `B.dispatch` corresponds to a direct-transaction view `(eraseCalleeCpiFrame cs → csDirect')`
+    (without requiring `cs.cpiBaselineMem = none`!) committing `(cMid → cAfter)` under `B.Pre`. -/
 def CalleeChainBridge (B : NamedCalleeContract) (cs cs' : SvmState)
     (cMid cAfter : Chain) : Prop :=
-  ∃ metas signers ix hCpiB,
-    cs = serializeTxWithCpi cMid metas signers ix B.programId hCpiB ∧
-    commitTx cMid metas signers cs' = cAfter ∧
+  ∃ metas signers ix hCpiB csDirect',
+    eraseCalleeCpiFrame cs = serializeTxWithCpi cMid metas signers ix B.programId hCpiB ∧
+    B.dispatch ACC_MEM_LO (eraseCalleeCpiFrame cs) = .ok () csDirect' ∧
+    csDirect'.mem = cs'.mem ∧
+    commitTx cMid metas signers csDirect' = cAfter ∧
     B.Pre cMid metas signers ix
 
 /-- **Direct-Post Lift (`NamedCalleeContract.lift_direct_post_of_dispatch`)**:
     Genuinely consumes BOTH `B.direct_preserves` AND `B.direct_post`!
-    Given a marshaled CPI dispatch `B.dispatch ACC_MEM_LO cs = .ok () cs'` bridged to
-    `(cMid, cAfter)` and `B.Inv cMid`, AUTOMATICALLY derives `B.Inv cAfter` AND
-    `cAfter = cMid ∨ B.Post cMid cAfter` from Program B's Audit promise! -/
+    Given a marshaled CPI dispatch `B.dispatch ACC_MEM_LO cs = .ok () cs'` bridged via
+    `eraseCalleeCpiFrame` to `(cMid, cAfter)` and `B.Inv cMid`, AUTOMATICALLY derives
+    `B.Inv cAfter` AND `cAfter = cMid ∨ B.Post cMid cAfter` from Program B's Audit promise! -/
 theorem NamedCalleeContract.lift_direct_post_of_dispatch
     (B : NamedCalleeContract) {cs cs' : SvmState} {cMid cAfter : Chain}
-    (hDisp : B.dispatch ACC_MEM_LO cs = .ok () cs')
+    (_hDisp : B.dispatch ACC_MEM_LO cs = .ok () cs')
     (hBridge : CalleeChainBridge B cs cs' cMid cAfter)
     (hInvB : B.Inv cMid) :
     B.Inv cAfter ∧ (cAfter = cMid ∨ B.Post cMid cAfter) := by
-  obtain ⟨metas, signers, ix, hCpiB, hPre, hPost, hPreCond⟩ := hBridge
+  obtain ⟨metas, signers, ix, hCpiB, csDirect', hPre, hDirDisp, _, hPost, hPreCond⟩ := hBridge
   have hExec : executeChainTxnWithCpi cMid B.programId B.dispatch metas signers ix hCpiB = cAfter := by
     unfold executeChainTxnWithCpi
     dsimp only
-    rw [← hPre, hDisp]
+    rw [← hPre, hDirDisp]
     exact hPost
   have hInvAfter : B.Inv cAfter := by
     rw [← hExec]
@@ -467,13 +477,31 @@ theorem compose_verifiedCpi_callee_audit_step
     (hProgNW : (p.slot spec.progSlot).keyPtr.toNat + 32 ≤ 2 ^ 64)
     (hRun : h.run clock p s = .ok () t)
     (hInvBMid : B.Inv cMid)
-    (hBridge : ∀ cs cs', B.dispatch ACC_MEM_LO cs = .ok () cs' →
+    (hBridge : ∀ a b fs₁ fs₂ groups count sPre uPost cs cs',
+      let mid := Contract.writeWords (AccountView.dataPtr (p.slot h.second))
+        (Contract.writeWords (AccountView.dataPtr (p.slot h.first)) w fs₁) fs₂
+      let ixBuf := mid.stackSp - spec.ixReserve
+      let spAfter := ixBuf - PdaSpecN.optReserve (spec.signer a slot b)
+      let call := callArgs (spAfter - spec.reserve)
+        (toMetaEntries p (spec.entries a slot b).list)
+        (toAccountViews p (spec.entries a slot b).list) groups count
+      h.eval x slot = .ok (a, b, fs₁, fs₂) →
+      BoundCpiTrace B.programId (p.slot spec.progSlot)
+        ⟨ixBuf, UInt64.ofNat (spec.data a slot b).byteLen⟩
+        (toMetaEntries p (spec.entries a slot b).list)
+        (toAccountViews p (spec.entries a slot b).list)
+        groups count sPre uPost t call →
+      marshalCpiCalleeState B.programId uPost.mem (call.inv uPost) = some cs →
+      B.dispatch ACC_MEM_LO cs = .ok () cs' →
+      proposal call uPost = commitCpiCalleeWritable uPost.mem (call.inv uPost) cs' →
       CalleeChainBridge B cs cs' cMid cAfter) :
     B.Inv cAfter ∧ (cAfter = cMid ∨ B.Post cMid cAfter) := by
-  obtain ⟨_, _, _, _, _, _, _, _, cs, cs', _, _, _, _, _, _, hDisp, _, _⟩ :=
+  obtain ⟨a, b, fs₁, fs₂, groups, count, sPre, uPost, cs, cs',
+      hEv, hTrace, _, _, _, hMarshal, hDisp, hProp, _⟩ :=
     compose_verifiedCpi_callee_step h spec B hAfter bound packet reads time hClockCpi hTarget
       hIxAl hIxFit hResAl hResFit hRoom hHeaders hProgAbove hProgNW hRun
-  exact B.lift_direct_post_of_dispatch hDisp (hBridge cs cs' hDisp) hInvBMid
+  exact B.lift_direct_post_of_dispatch hDisp
+    (hBridge a b fs₁ fs₂ groups count sPre uPost cs cs' hEv hTrace hMarshal hDisp hProp) hInvBMid
 
 /-- **Composed Caller × Callee `Chain` Step (`compose_caller_callee_chain_step`)**:
     Consumes `B.direct_preserves` and `B.direct_post` via `CalleeChainBridge` whenever

@@ -137,6 +137,101 @@ theorem composedStep_forward {ιA ιB : Type} {K : CalleeIffContract ιB}
   have hOk := hIff.mpr ⟨hEnA, hEnB⟩
   exact ⟨hOk, hPost hOk⟩
 
+/-- **Verified CPI Handler Bridge (`callerPhaseSpec_of_verifiedCpi`)**:
+    Connects a real `VerifiedCpiHandler2` + `BoundCpiSpecExt` caller (`dispatch = h.entry clock
+    dupErr` with `h.after = spec.toAfter`) directly to `CallerPhaseSpec`, discharging
+    `stepRefines` (including the atomic revert frame via `executeChainTxnWithLinkedCpi_err_eq`)
+    from the real handler execution semantics! -/
+def callerPhaseSpec_of_verifiedCpi
+    {n : Nat} {len : UInt64} {α β ιB : Type}
+    (h : LeanSVM.Verify.VerifiedCpiHandler.VerifiedCpiHandler2 (Fin n) len α β)
+    (spec : LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt (Fin n) α β)
+    (_hAfter : h.after = spec.toAfter)
+    (programId : Pubkey) (dispatch : Ptr → SolanaM Unit)
+    (clock : SolanaM UInt64) (dupErr : UInt64)
+    (hEntryEq : dispatch = h.entry clock dupErr)
+    (K : CalleeIffContract ιB)
+    (ValidA : Chain → List TxAccMeta → List Pubkey → ByteArray → Query.Inputs (Fin n) → Prop)
+    (EnabledA : Query.Inputs (Fin n) → Prop)
+    (commitA : Query.Inputs (Fin n) → Chain → Chain)
+    (calleeInputs : Query.Inputs (Fin n) → Query.Inputs ιB)
+    (calleeMetas : List TxAccMeta → List TxAccMeta)
+    (calleeSigners : List Pubkey → List Pubkey)
+    (calleeIx : ByteArray → ByteArray)
+    (calleeCpi : VerifyCpiHandler := defaultCpiHandler)
+    (linkedProgs : List (List UInt8) := [pubkeyToBytes K.programId])
+    (fallback : VerifyCpiHandler := defaultCpiHandler)
+    (calleeValid : ∀ c metas signers ix xA,
+      ValidA c metas signers ix xA →
+      K.Valid (commitA xA c) (calleeMetas metas) (calleeSigners signers) (calleeIx ix)
+        (calleeInputs xA))
+    (hForward : ∀ c metas signers ix xA sPost,
+      ValidA c metas signers ix xA →
+      let hCpi := calleeLinkedProgramCpiHandler K.programId K.dispatch fallback
+      let sPre := serializeTxWithLinkedCpi c metas signers ix programId hCpi linkedProgs
+      h.entry clock dupErr ACC_MEM_LO sPre = .ok () sPost →
+      let cMid := commitA xA c
+      let sPreB := serializeTxWithCpi cMid (calleeMetas metas) (calleeSigners signers)
+        (calleeIx ix) K.programId calleeCpi
+      EnabledA xA ∧
+      (∃ sPostB, K.dispatch ACC_MEM_LO sPreB = .ok () sPostB) ∧
+      commitTx c metas signers sPost =
+        executeChainTxnWithCpi cMid K.programId K.dispatch (calleeMetas metas)
+          (calleeSigners signers) (calleeIx ix) calleeCpi)
+    (hBackward : ∀ c metas signers ix xA,
+      ValidA c metas signers ix xA →
+      let hCpi := calleeLinkedProgramCpiHandler K.programId K.dispatch fallback
+      let sPre := serializeTxWithLinkedCpi c metas signers ix programId hCpi linkedProgs
+      let cMid := commitA xA c
+      let sPreB := serializeTxWithCpi cMid (calleeMetas metas) (calleeSigners signers)
+        (calleeIx ix) K.programId calleeCpi
+      EnabledA xA →
+      (∃ sPostB, K.dispatch ACC_MEM_LO sPreB = .ok () sPostB) →
+      ∃ sPost, h.entry clock dupErr ACC_MEM_LO sPre = .ok () sPost) :
+    CallerPhaseSpec (Fin n) ιB K where
+  programId := programId
+  dispatch := dispatch
+  ValidA := ValidA
+  EnabledA := EnabledA
+  commitA := commitA
+  calleeInputs := calleeInputs
+  calleeMetas := calleeMetas
+  calleeSigners := calleeSigners
+  calleeIx := calleeIx
+  calleeCpi := calleeCpi
+  linkedProgs := linkedProgs
+  fallback := fallback
+  calleeValid := calleeValid
+  stepRefines := by
+    intro c metas signers ix xA hVal
+    let hCpi := calleeLinkedProgramCpiHandler K.programId K.dispatch fallback
+    let sPre := serializeTxWithLinkedCpi c metas signers ix programId hCpi linkedProgs
+    refine ⟨?_, ?_, ?_⟩
+    · constructor
+      · rintro ⟨sPost, hOk⟩
+        rw [hEntryEq] at hOk
+        obtain ⟨hEnA, hOkB, _⟩ := hForward c metas signers ix xA sPost hVal hOk
+        exact ⟨hEnA, hOkB⟩
+      · rintro ⟨hEnA, hOkB⟩
+        obtain ⟨sPost, hOk⟩ := hBackward c metas signers ix xA hVal hEnA hOkB
+        exact ⟨sPost, hEntryEq.symm ▸ hOk⟩
+    · rintro ⟨sPost, hOk⟩
+      have hOkE : h.entry clock dupErr ACC_MEM_LO sPre = .ok () sPost := by
+        rw [← hEntryEq]
+        exact hOk
+      obtain ⟨_, _, hCommit⟩ := hForward c metas signers ix xA sPost hVal hOkE
+      unfold executeChainTxnWithLinkedCpi
+      dsimp only
+      rw [hOk]
+      exact hCommit
+    · intro hNotOk
+      cases hRun : dispatch ACC_MEM_LO sPre with
+      | ok u sPost =>
+        cases u
+        exact absurd ⟨sPost, hRun⟩ hNotOk
+      | err code sErr =>
+        rw [executeChainTxnWithLinkedCpi_err_eq hRun]
+
 /-! ### 2. Two-Program Liveness (`twoProg_composeLiveness`) -/
 
 /-- Event tag for labeled two-program traces (`caller ∪ callee ∪ ext`). -/
