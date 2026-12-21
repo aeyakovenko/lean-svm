@@ -1643,6 +1643,8 @@ def spillBinTransfer (op : BinOp) (a b : SpillVal) : SpillVal :=
       if op == .add64 && c.toNat < n then .callerBox clean (n - c.toNat) .hdrSafe else .unknown
   | .callerBox clean n .hdrSafe, .range l h | .range l h, .callerBox clean n .hdrSafe =>
       if op == .add64 && 0 ≤ l && l ≤ h && h < (n : Int) then .callerBox clean (n - h.toNat) .hdrSafe else .unknown
+  | .callerBox clean n .hdrSafe, .ixBound _ _ l h | .ixBound _ _ l h, .callerBox clean n .hdrSafe =>
+      if op == .add64 && 0 ≤ l && l ≤ h && h < (n : Int) then .callerBox clean (n - h.toNat) .hdrSafe else .unknown
   | .accWalk false .dup, .const 8 => if op == .add64 then .accWalk true .any else .unknown
   | .accWalk false .nonDup, .accWalkStride true
   | .accWalkStride true, .accWalk false .nonDup =>
@@ -2005,6 +2007,14 @@ theorem spillBinTransfer_callerBox {op : BinOp} {a b : SpillVal} {clean : Bool} 
     cases h
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hCond
     exact ⟨binOp_beq_eq hCond.1.1.1, Or.inr ⟨m, rfl, hCond.1.1.2, hCond.1.2, hCond.2, rfl⟩⟩
+  · rename_i c0 m _ _ l hh hCond
+    cases h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hCond
+    exact ⟨binOp_beq_eq hCond.1.1.1, Or.inl ⟨m, rfl, hCond.1.1.2, hCond.1.2, hCond.2, rfl⟩⟩
+  · rename_i _ _ l hh c0 m hCond
+    cases h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hCond
+    exact ⟨binOp_beq_eq hCond.1.1.1, Or.inr ⟨m, rfl, hCond.1.1.2, hCond.1.2, hCond.2, rfl⟩⟩
   · obtain ⟨rfl, hOr⟩ := hPure _ _ h
     refine ⟨rfl, hOr.imp (fun ⟨_, hm, _⟩ => SpillVal.noConfusion hm)
       (fun ⟨m, hm, h1, h2, h3, h4⟩ => ⟨m, hm, h1, h2, h3, h4⟩)⟩
@@ -2344,6 +2354,23 @@ theorem spillBinTransfer_sound_walk (ws : SpillWalkSpec) (k : Nat) (sp frameLo :
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hCond
       cases binOp_beq_eq hCond.1.1.1
       simp only [SpillVal.ModelsWalk, SpillVal.Models, spillAddr] at hA
+      have hComm : evalBinOp .add64 w z = z + w := UInt64.add_comm w z
+      rw [hComm]
+      exact callerBox_hdrSafe_add_walk hB (by omega) (by omega)
+    · exact trivial
+  · split
+    · rename_i hCond
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hCond
+      cases binOp_beq_eq hCond.1.1.1
+      simp only [SpillVal.ModelsWalk] at hB
+      simpa [evalBinOp, BinOp.is32, BinOp.toAluOp, evalAlu64] using
+        callerBox_hdrSafe_add_walk hA (by omega) (by omega)
+    · exact trivial
+  · split
+    · rename_i hCond
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hCond
+      cases binOp_beq_eq hCond.1.1.1
+      simp only [SpillVal.ModelsWalk] at hA
       have hComm : evalBinOp .add64 w z = z + w := UInt64.add_comm w z
       rw [hComm]
       exact callerBox_hdrSafe_add_walk hB (by omega) (by omega)
