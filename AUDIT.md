@@ -152,20 +152,24 @@ rather than formal proof:
      `TransferFeeAmount` fee withholding and `InitializeAccount3` extension initialization (lines 1468+); other
      Token-2022 extensions (e.g., `TransferHook`, confidential transfers) and SPL multisig authorities remain
      unmodeled.
-   - SIMD-0460 `data_len` read-bounds model (`percolator-lean#235`): raw `SolanaM` loads (`rawLoadU64`) and
-     `slotByte` remain total in the base memory map for backward compatibility, while
+   - SIMD-0460 `data_len` read-bounds model (`percolator-lean#235`): base `Runtime.rawLoadU64` and
+     `World.slotByte` remain total in the raw memory map for backward compatibility, while
      [`LeanSVM/Verify/Simd0460.lean`](LeanSVM/Verify/Simd0460.lean) and
      [`LeanSVM/Verify/Simd0460Bridge.lean`](LeanSVM/Verify/Simd0460Bridge.lean) provide the explicit Agave
-     SIMD-0460 direct-mapping model (`StrictState`, `StrictM`, `StrictError.accessViolation`, `StrictDataReadSafe`,
-     `StrictQuery`, `GrowthReserveIndependent`) where reads in `[data_len, data_len + 10240)` fault with
-     `.accessViolation` unless grown via a writable program-owned store (`AccountRegion.store`).
+     SIMD-0460 direct-mapping model (`StrictState` with shared tx-wide `txDelta`, `StrictM`,
+     `StrictError.accessViolation`, `StrictDataReadSafe`, `StrictQuery`, `GrowthReserveIndependent`) where reads in
+     `[data_len, data_len + 10240)` fault with `.accessViolation` unless grown via a writable program-owned store
+     (`AccountRegion.store` within the shared 20 MiB transaction resize budget). Every `VerifiedHandler` /
+     `VerifiedHandlerEv` whose `AccountSpec`s are `WellFormed` and whose `read` is bounded satisfies `Bounded` and
+     `GrowthReserveIndependent` (`simd0460_read_safe`); any `VerifiedHandler` / `VerifiedHandlerEv` whose read is
+     built via `StrictQuery` additionally satisfies `StrictDataReadSafe` (`strictDataReadSafe_of_strictQuery`).
      [`LeanSVM/Verify/Simd0460Test.lean`](LeanSVM/Verify/Simd0460Test.lean) proves the concrete distinguishing
      witness (an unguarded offset-8 read on an 8-byte account faults with `.accessViolation`, whereas a
-     `dataLen >= 16` guarded handler cleanly returns `Err.accountDataTooSmall` and never faults) and bridges
-     `VerifiedHandler` / `VerifiedHandlerEv` automatically to `StrictDataReadSafe` and `GrowthReserveIndependent`.
-     Note that `Query.CpiUpdate2.Bounded` ([`LeanSVM/Verify/QueryCpiUpdate.lean`](LeanSVM/Verify/QueryCpiUpdate.lean)
-     lines 32–36) covers only `u.read` and explicitly excludes continuation reads inside `u.after` (see the negative
-     contrast `unguarded_not_bounded` in [`LeanSVM/Verify/QueryCpiUpdateWitness.lean`](LeanSVM/Verify/QueryCpiUpdateWitness.lean)).
+     `dataLen >= 16` guarded handler cleanly returns `Err.accountDataTooSmall` and never faults) and a 2-account
+     shared-budget exhaustion witness. Note that `Query.CpiUpdate2.Bounded`
+     ([`LeanSVM/Verify/QueryCpiUpdate.lean`](LeanSVM/Verify/QueryCpiUpdate.lean) lines 32–36) covers only `u.read`
+     and explicitly excludes continuation reads inside `u.after` (see the negative contrast `unguarded_not_bounded`
+     in [`LeanSVM/Verify/QueryCpiUpdateWitness.lean`](LeanSVM/Verify/QueryCpiUpdateWitness.lean)).
 3. **Lean 4 kernel & standard axioms:**
    - The Lean 4 type-checking kernel pinned in [`lean-toolchain`](lean-toolchain) (`leanprover/lean4:v4.36.0`) and
      the three standard axioms `[propext, Classical.choice, Quot.sound]` (`0` `sorry`, `0` `native_decide`,

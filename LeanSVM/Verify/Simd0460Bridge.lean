@@ -114,38 +114,71 @@ private theorem slot_end_le_ixPtr {c : Chain} {ms : List TxAccMeta}
     (b.dataPtr k).toNat + (b.acct k).data.size + ABI.maxPermittedDataIncrease.toNat ≤ b.ixSlice.ptr.toNat :=
   slot_end_le_ixPtr_of_isDup b k.isLt (b.hNonDup k hkNd)
 
-private theorem mem_regionsOfTx_iff {c : Chain} {ms : List TxAccMeta}
+/-- Every non-duplicate serialized slot `k` (`k < ms.length ∧ isDup = false`) is tracked in
+    `StrictState.regionsOfTx` with its exact `dataPtr` and initial `AccountRegion`. -/
+theorem mem_regionsOfTx_of_nonDup {c : Chain} {ms : List TxAccMeta}
+    {sg : List Pubkey} {pid : Pubkey} (delta : Int) {k : Nat} (hk : k < ms.length)
+    (hND : ((txAccSpecs c ms sg)[k]'(txAccSpecs_length c ms sg ▸ hk)).isDup = false) :
+    (AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c ms sg) k),
+      AccountRegion.initial (c.acctOrEmpty (ms[k]'hk).key) pid
+        (metaIsWritable ms (ms[k]'hk).key) delta) ∈
+      StrictState.regionsOfTx c ms sg pid delta := by
+  unfold StrictState.regionsOfTx
+  rw [List.mem_filterMap]
+  have hkSpec : k < (txAccSpecs c ms sg).length := txAccSpecs_length c ms sg ▸ hk
+  have hLenZip : k < (ms.zip (txAccSpecs c ms sg)).length := by
+    rw [List.length_zip, txAccSpecs_length, Nat.min_self]
+    exact hk
+  have hPair : (ms.zip (txAccSpecs c ms sg))[k]? =
+      some (ms[k]'hk, (txAccSpecs c ms sg)[k]'hkSpec) := by
+    rw [List.getElem?_eq_getElem hLenZip]
+    simp [List.getElem_zip]
+  refine ⟨k, ?_, ?_⟩
+  · rw [List.mem_range]
+    exact hLenZip
+  · rw [hPair]
+    simp only [hND, Bool.false_eq_true, ↓reduceIte]
+
+/-- Exact characterization of `StrictState.regionsOfTx`: an entry belongs to `regionsOfTx`
+    if and only if it is the `(dataPtr, AccountRegion.initial ...)` of a non-duplicate slot `k`. -/
+theorem mem_regionsOfTx_iff {c : Chain} {ms : List TxAccMeta}
     {sg : List Pubkey} {pid : Pubkey}
     (delta : Int) (entry : Ptr × AccountRegion) :
-    entry ∈ StrictState.regionsOfTx c ms sg pid delta →
+    entry ∈ StrictState.regionsOfTx c ms sg pid delta ↔
       ∃ (k : Nat) (hk : k < ms.length),
         ((txAccSpecs c ms sg)[k]'(txAccSpecs_length c ms sg ▸ hk)).isDup = false ∧
         entry.1 = AccountView.dataPtr (accPtr ACC_MEM_LO (txAccSpecs c ms sg) k) ∧
         entry.2 = AccountRegion.initial (c.acctOrEmpty (ms[k]'hk).key) pid
           (metaIsWritable ms (ms[k]'hk).key) delta := by
-  intro hMem
-  unfold StrictState.regionsOfTx at hMem
-  rw [List.mem_filterMap] at hMem
-  rcases hMem with ⟨idx, hRange, hSome⟩
-  rw [List.mem_range, List.length_zip, txAccSpecs_length, Nat.min_self] at hRange
-  have hkSpec : idx < (txAccSpecs c ms sg).length := by
-    rw [txAccSpecs_length]
-    exact hRange
-  have hLenZip : idx < (ms.zip (txAccSpecs c ms sg)).length := by
-    rw [List.length_zip, txAccSpecs_length, Nat.min_self]
-    exact hRange
-  have hPair : (ms.zip (txAccSpecs c ms sg))[idx]? =
-      some (ms[idx]'hRange, (txAccSpecs c ms sg)[idx]'hkSpec) := by
-    rw [List.getElem?_eq_getElem hLenZip]
-    simp [List.getElem_zip]
-  rw [hPair] at hSome
-  cases hDup : ((txAccSpecs c ms sg)[idx]'hkSpec).isDup with
-  | true =>
-    simp only [hDup, ↓reduceIte] at hSome
-    cases hSome
-  | false =>
-    simp only [hDup, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hSome
-    exact ⟨idx, hRange, hDup, (congrArg Prod.fst hSome).symm, (congrArg Prod.snd hSome).symm⟩
+  constructor
+  · intro hMem
+    unfold StrictState.regionsOfTx at hMem
+    rw [List.mem_filterMap] at hMem
+    rcases hMem with ⟨idx, hRange, hSome⟩
+    rw [List.mem_range, List.length_zip, txAccSpecs_length, Nat.min_self] at hRange
+    have hkSpec : idx < (txAccSpecs c ms sg).length := by
+      rw [txAccSpecs_length]
+      exact hRange
+    have hLenZip : idx < (ms.zip (txAccSpecs c ms sg)).length := by
+      rw [List.length_zip, txAccSpecs_length, Nat.min_self]
+      exact hRange
+    have hPair : (ms.zip (txAccSpecs c ms sg))[idx]? =
+        some (ms[idx]'hRange, (txAccSpecs c ms sg)[idx]'hkSpec) := by
+      rw [List.getElem?_eq_getElem hLenZip]
+      simp [List.getElem_zip]
+    rw [hPair] at hSome
+    cases hDup : ((txAccSpecs c ms sg)[idx]'hkSpec).isDup with
+    | true =>
+      simp only [hDup, ↓reduceIte] at hSome
+      cases hSome
+    | false =>
+      simp only [hDup, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at hSome
+      exact ⟨idx, hRange, hDup, (congrArg Prod.fst hSome).symm, (congrArg Prod.snd hSome).symm⟩
+  · rintro ⟨k, hk, hND, h1, h2⟩
+    rcases entry with ⟨e1, e2⟩
+    dsimp only at h1 h2
+    rw [h1, h2]
+    exact mem_regionsOfTx_of_nonDup delta hk hND
 
 /-! ### 2. `StrictDecodes` for `serializeTx` / `TxSlotBundle` -/
 
@@ -172,7 +205,7 @@ theorem StrictDecodes.ofTxSlotBundle {c : Chain} {ms : List TxAccMeta}
     unfold StrictState.canRead
     rw [StrictState.checkReadRegions_true_iff]
     intro entry hMem hInt
-    obtain ⟨k, hk, hND, hE1, hE2⟩ := mem_regionsOfTx_iff delta entry hMem
+    obtain ⟨k, hk, hND, hE1, hE2⟩ := (mem_regionsOfTx_iff delta entry).mp hMem
     rw [hE1, hE2] at hInt ⊢
     have hRes := hOk k hk hND hInt
     exact ⟨hRes.1, (AccountRegion.load_iff ..).mpr hRes.2⟩
@@ -550,6 +583,48 @@ theorem VerifiedHandlerEv.simd0460_read_safe {ι α β : Type} {len : UInt64}
   have hBound : h.toUpdateEv.Bounded := h.bounded hWf hRead
   exact ⟨hBound, fun _ _ _ _ _ delta hSat hw hFit => Query.Fits.load (hSat.fits hw hFit) delta,
     fun _ _ _ hLen => Query.growthReserveIndependent_of_bounded h.toUpdateEv.read (hBound _ hLen)⟩
+
+/-- **Generic `VerifiedHandler` `StrictDataReadSafe` Bridge**:
+    For ANY `VerifiedHandler` whose `read` query is backed by a `StrictQuery` (`sq.toQuery = h.read`),
+    with `WellFormed` specs and bounded `read`, its SIMD-0460 strict execution (`StrictQuery.runGuarded`)
+    unconditionally satisfies `StrictDataReadSafe` on EVERY serialized transaction (`serializeTx`),
+    regardless of account sizes (including 0-byte or short accounts). -/
+theorem VerifiedHandler.strictDataReadSafe_of_strictQuery {ι α β : Type} {len : UInt64}
+    {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+    (h : VerifiedHandler ι len α β)
+    (sq : StrictQuery ι len.toNat α) (hReadEq : sq.toQuery = h.read)
+    (hWf : ∀ q ∈ h.specs, q.2.WellFormed)
+    (hRead : ∀ x, len.toNat ≤ x.ix.size → (∀ q ∈ h.specs, q.2.Sat x q.1) →
+      (∀ q ∈ h.distinct, x.key q.1 ≠ x.key q.2) → h.read.bounded x)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
+    (full : ∀ j, b.nonDup (index j) = true) (delta : Int := 0) :
+    StrictDataReadSafe
+      (StrictQuery.runGuarded (len := len) h.specs h.errAlias h.distinct sq (Query.slotCursor b index))
+      (StrictState.ofSerializeTx c ms sg ix pid delta) :=
+  StrictQuery.runGuarded_strictDataReadSafe (len := len) (x := Query.inputs c ms sg ix pid index)
+    h.specs h.errAlias h.distinct sq hWf
+    (fun x hLen hSat hDist => hReadEq ▸ hRead x hLen hSat hDist)
+    b.ixSlice_len_toNat (fun hLen => StrictDecodes.ofTxSlotBundle b index full hLen delta)
+
+/-- **Generic `VerifiedHandlerEv` `StrictDataReadSafe` Bridge**:
+    Same unconditional `StrictDataReadSafe` guarantee for event-declaring `VerifiedHandlerEv`
+    whose `read` query is backed by a `StrictQuery`. -/
+theorem VerifiedHandlerEv.strictDataReadSafe_of_strictQuery {ι α β : Type} {len : UInt64}
+    {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+    (h : VerifiedHandlerEv ι len α β)
+    (sq : StrictQuery ι len.toNat α) (hReadEq : sq.toQuery = h.read)
+    (hWf : ∀ q ∈ h.specs, q.2.WellFormed)
+    (hRead : ∀ x, len.toNat ≤ x.ix.size → (∀ q ∈ h.specs, q.2.Sat x q.1) →
+      (∀ q ∈ h.distinct, x.key q.1 ≠ x.key q.2) → h.read.bounded x)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
+    (full : ∀ j, b.nonDup (index j) = true) (delta : Int := 0) :
+    StrictDataReadSafe
+      (StrictQuery.runGuarded (len := len) h.specs h.errAlias h.distinct sq (Query.slotCursor b index))
+      (StrictState.ofSerializeTx c ms sg ix pid delta) :=
+  StrictQuery.runGuarded_strictDataReadSafe (len := len) (x := Query.inputs c ms sg ix pid index)
+    h.specs h.errAlias h.distinct sq hWf
+    (fun x hLen hSat hDist => hReadEq ▸ hRead x hLen hSat hDist)
+    b.ixSlice_len_toNat (fun hLen => StrictDecodes.ofTxSlotBundle b index full hLen delta)
 
 end LeanSVM.Verify.Simd0460
 

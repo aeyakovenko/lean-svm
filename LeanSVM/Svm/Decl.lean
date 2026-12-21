@@ -165,9 +165,24 @@ export LeanSVM.Verify.DslPubkeyQuery
 export LeanSVM.Verify.Simd0460
   (StrictError StrictState StrictStep StrictM
    runStrictDataReads StrictDataReadSafe
+   strictDataReadSafe_of_ok strictDataReadSafe_of_programError
+   not_strictDataReadSafe_of_accessViolation
+   loadWith_accessViolation_of_past_end loadU64_accessViolation_of_past_end
+   loadU8_accessViolation_of_past_end
+   storeU64_grows_single_region storeU64_shared_txDelta_two_regions
+   storeU64_accessViolation_of_not_writable
    StrictDecodes StrictQuery
+   mem_regionsOfTx_of_nonDup mem_regionsOfTx_iff
    poisonSlotGrowthReserve GrowthReserveIndependent
    decodeSlots_poisonSlotGrowthReserve)
+
+abbrev strictDecodesOfTxSlotBundle := @LeanSVM.Verify.Simd0460.StrictDecodes.ofTxSlotBundle
+abbrev verifiedHandlerSimd0460ReadSafe := @LeanSVM.Verify.Simd0460.VerifiedHandler.simd0460_read_safe
+abbrev verifiedHandlerEvSimd0460ReadSafe := @LeanSVM.Verify.Simd0460.VerifiedHandlerEv.simd0460_read_safe
+abbrev verifiedHandlerStrictDataReadSafe :=
+  @LeanSVM.Verify.Simd0460.VerifiedHandler.strictDataReadSafe_of_strictQuery
+abbrev verifiedHandlerEvStrictDataReadSafe :=
+  @LeanSVM.Verify.Simd0460.VerifiedHandlerEv.strictDataReadSafe_of_strictQuery
 
 /-- Declarative `Query.Inputs` over the canonical `n`-account transaction prefix. -/
 def prefixInputs {n : Nat} (c : LeanSVM.Verify.Chain) (metas : List LeanSVM.Verify.TxAccMeta)

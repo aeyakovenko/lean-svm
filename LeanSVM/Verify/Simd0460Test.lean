@@ -314,8 +314,8 @@ theorem grow_on_store_writable_owned_ok :
     ∃ reg' : AccountRegion,
       let base : Ptr := ACC_MEM_LO + 96
       let s := serializeTx shortChain writableMetas [] ByteArray.empty testProgId
-      let st : StrictState := ⟨s, [(base, reg)]⟩
-      let st' : StrictState := ⟨s.writeU64 (base + 8) 0xCAFEBABE, [(base, reg')]⟩
+      let st : StrictState := ⟨s, [(base, reg)], 0⟩
+      let st' : StrictState := ⟨s.writeU64 (base + 8) 0xCAFEBABE, [(base, reg')], reg'.delta⟩
       reg.store 8 8 = some reg' ∧
       StrictM.storeU64 base 8 0xCAFEBABE st = .ok () st' ∧
       StrictM.loadU64 base 8 st' = .ok 0xCAFEBABE st' := by
@@ -344,7 +344,7 @@ theorem grow_on_store_writable_owned_ok :
 theorem grow_on_store_readOnly_faults :
     let reg := AccountRegion.initial (mkAcct testProgId shortData8) testProgId false 0
     let base : Ptr := ACC_MEM_LO + 96
-    let st : StrictState := ⟨serializeTx shortChain readOnlyMetas [] ByteArray.empty testProgId, [(base, reg)]⟩
+    let st : StrictState := ⟨serializeTx shortChain readOnlyMetas [] ByteArray.empty testProgId, [(base, reg)], 0⟩
     StrictM.storeU64 base 8 0xCAFEBABE st = .err .accessViolation st := by
   apply storeU64_accessViolation_of_not_writable (by decide)
   · change 8 < shortData8.size + ABI.maxPermittedDataIncrease.toNat
@@ -356,13 +356,103 @@ theorem grow_on_store_readOnly_faults :
 theorem grow_on_store_foreign_faults :
     let reg := AccountRegion.initial (mkAcct foreignProgId shortData8) testProgId true 0
     let base : Ptr := ACC_MEM_LO + 96
-    let st : StrictState := ⟨serializeTx foreignChain writableMetas [] ByteArray.empty testProgId, [(base, reg)]⟩
+    let st : StrictState := ⟨serializeTx foreignChain writableMetas [] ByteArray.empty testProgId, [(base, reg)], 0⟩
     StrictM.storeU64 base 8 0xCAFEBABE st = .err .accessViolation st := by
   apply storeU64_accessViolation_of_not_writable (by decide)
   · change 8 < shortData8.size + ABI.maxPermittedDataIncrease.toNat
     rw [shortData8_size]
     decide
   · decide
+
+/-- **Shared Transaction-Wide Resize Budget (2-Account Witness)**:
+    Starting with exactly `10240` bytes remaining in the 20 MiB transaction resize budget
+    (`d0 := MAX_TX_DATA_ALLOC - 10240`), two disjoint 8-byte writable owned accounts A and B
+    share `StrictState.txDelta`:
+    1. Storing `0xCAFEBABE` at offset `8` of account A grows A by `10240` bytes and exhausts the
+       shared tx budget (`st'.txDelta = MAX_TX_DATA_ALLOC`),
+    2. Immediately storing `0xDEADBEEF` at offset `8` of account B on `st'` faults with
+       `StrictError.accessViolation` (even though B alone would have succeeded before A grew)! -/
+theorem shared_txDelta_exhaustion_faults_second_account :
+    let d0 : Int := Int.ofNat MAX_TX_DATA_ALLOC.toNat - 10240
+    let regA := AccountRegion.initial (mkAcct testProgId shortData8) testProgId true d0
+    let regB := AccountRegion.initial (mkAcct testProgId shortData8) testProgId true d0
+    let baseA : Ptr := ACC_MEM_LO + 96
+    let baseB : Ptr := ACC_MEM_LO + 20000
+    let s := serializeTx shortChain writableMetas [] ByteArray.empty testProgId
+    let regA' : AccountRegion := { regA with mapped := regA.limit, delta := Int.ofNat MAX_TX_DATA_ALLOC.toNat }
+    let st : StrictState := ⟨s, [(baseA, regA), (baseB, regB)], d0⟩
+    let st' : StrictState :=
+      ⟨s.writeU64 (baseA + 8) 0xCAFEBABE,
+        [(baseA, regA'), (baseB, { regB with delta := regA'.delta })], regA'.delta⟩
+    (regB.store 8 8).isSome = true ∧
+    StrictM.storeU64 baseA 8 0xCAFEBABE st = .ok () st' ∧
+    StrictM.storeU64 baseB 8 0xDEADBEEF st' = .err .accessViolation st' := by
+  let d0 : Int := Int.ofNat MAX_TX_DATA_ALLOC.toNat - 10240
+  let regA := AccountRegion.initial (mkAcct testProgId shortData8) testProgId true d0
+  let regB := AccountRegion.initial (mkAcct testProgId shortData8) testProgId true d0
+  have hLimA : regA.limit = 10248 := by
+    unfold regA AccountRegion.limit AccountRegion.initial
+    change min (shortData8.size + ABI.maxPermittedDataIncrease.toNat)
+      (min MAX_ACCOUNT_DATA_LEN.toNat
+        (shortData8.size + (Int.ofNat MAX_TX_DATA_ALLOC.toNat - d0).toNat)) = 10248
+    rw [shortData8_size]
+    decide
+  have hDeltaEq : d0 + Int.ofNat (regA.limit - regA.mapped) = Int.ofNat MAX_TX_DATA_ALLOC.toNat := by
+    rw [hLimA]
+    change d0 + Int.ofNat (10248 - shortData8.size) = Int.ofNat MAX_TX_DATA_ALLOC.toNat
+    rw [shortData8_size]
+    decide
+  have hStoreA : regA.store 8 8 =
+      some { regA with mapped := regA.limit, delta := Int.ofNat MAX_TX_DATA_ALLOC.toNat } := by
+    unfold AccountRegion.store
+    have hW : regA.writable = true := by decide
+    have hNotFit : ¬ AccountRegion.fits regA.mapped 8 8 := by
+      change ¬ (8 + 8 ≤ shortData8.size)
+      rw [shortData8_size]
+      decide
+    have hFitLim : AccountRegion.fits regA.limit 8 8 := by
+      unfold AccountRegion.fits
+      rw [hLimA]
+      decide
+    simp [hW, hNotFit, hFitLim]
+    exact hDeltaEq
+  have hBAlone : (regB.store 8 8).isSome = true := by
+    have hEq : regB = regA := rfl
+    rw [hEq, hStoreA]
+    rfl
+  have hFailB : ({ regB with delta := Int.ofNat MAX_TX_DATA_ALLOC.toNat } : AccountRegion).store 8 8 = none := by
+    let regBExh : AccountRegion := { regB with delta := Int.ofNat MAX_TX_DATA_ALLOC.toNat }
+    change regBExh.store 8 8 = none
+    unfold AccountRegion.store
+    have hW : regBExh.writable = true := by decide
+    have hNotFit : ¬ AccountRegion.fits regBExh.mapped 8 8 := by
+      change ¬ (8 + 8 ≤ shortData8.size)
+      rw [shortData8_size]
+      decide
+    have hNotLim : ¬ AccountRegion.fits regBExh.limit 8 8 := by
+      unfold AccountRegion.fits AccountRegion.limit
+      change ¬ (8 + 8 ≤ min (shortData8.size + ABI.maxPermittedDataIncrease.toNat)
+        (min MAX_ACCOUNT_DATA_LEN.toNat
+          (shortData8.size + (Int.ofNat MAX_TX_DATA_ALLOC.toNat - Int.ofNat MAX_TX_DATA_ALLOC.toNat).toNat)))
+      rw [shortData8_size]
+      decide
+    simp [hW, hNotFit, hNotLim]
+  have hIn : (8 : UInt64).toNat < regA.reserved := by
+    change 8 < shortData8.size + ABI.maxPermittedDataIncrease.toNat
+    rw [shortData8_size]
+    decide
+  have hDisjA : (ACC_MEM_LO + 96).toNat + (8 : UInt64).toNat + 8 ≤ (ACC_MEM_LO + 20000).toNat ∨
+      (ACC_MEM_LO + 20000).toNat + regB.reserved ≤ (ACC_MEM_LO + 96).toNat + (8 : UInt64).toNat :=
+    Or.inl (by decide)
+  have hDisjB : (ACC_MEM_LO + 20000).toNat + (8 : UInt64).toNat + 8 ≤ (ACC_MEM_LO + 96).toNat ∨
+      (ACC_MEM_LO + 96).toNat + regA.reserved ≤ (ACC_MEM_LO + 20000).toNat + (8 : UInt64).toNat := by
+    refine Or.inr ?_
+    change (ACC_MEM_LO + 96).toNat + (shortData8.size + ABI.maxPermittedDataIncrease.toNat) ≤
+      (ACC_MEM_LO + 20000).toNat + (8 : UInt64).toNat
+    rw [shortData8_size]
+    decide
+  exact ⟨hBAlone, storeU64_shared_txDelta_two_regions (by decide) (by decide) hIn hIn
+    hDisjA hDisjB hStoreA hFailB⟩
 
 /-! ### 5. `VerifiedHandler` & `VerifiedHandlerEv` SIMD-0460 Bridge Witnesses -/
 
@@ -417,13 +507,11 @@ theorem sampleHandler_simd0460_safe {c : Chain} {ms : List TxAccMeta}
         sampleStrictRead (Query.slotCursor b idx))
       (StrictState.ofSerializeTx c ms sg ix pid delta) ∧
     GrowthReserveIndependent 0 (Query.inputs c ms sg ix pid idx) (Query.slotCursor b idx)
-      sampleHandler.toUpdate.read.run b.sPre := by
-  refine ⟨StrictQuery.runGuarded_strictDataReadSafe (len := 0)
-      (x := Query.inputs c ms sg ix pid idx) sampleHandler.specs sampleHandler.errAlias
-      sampleHandler.distinct sampleStrictRead sampleSpecs_wf sampleRead_bounded
-      b.ixSlice_len_toNat (fun _ => StrictDecodes.ofTxSlotBundle b idx hFull (Nat.zero_le _) delta), ?_⟩
-  exact (Simd0460.VerifiedHandler.simd0460_read_safe sampleHandler sampleSpecs_wf sampleRead_bounded).2.2
-    _ _ _ (Nat.zero_le _)
+      sampleHandler.toUpdate.read.run b.sPre :=
+  ⟨Simd0460.VerifiedHandler.strictDataReadSafe_of_strictQuery sampleHandler sampleStrictRead rfl
+      sampleSpecs_wf sampleRead_bounded b idx hFull delta,
+    (Simd0460.VerifiedHandler.simd0460_read_safe sampleHandler sampleSpecs_wf sampleRead_bounded).2.2
+      _ _ _ (Nat.zero_le _)⟩
 
 /-- Same automatic SIMD-0460 bridge for `VerifiedHandlerEv` (`sampleEvHandler`). -/
 theorem sampleEvHandler_simd0460_safe {c : Chain} {ms : List TxAccMeta}
@@ -435,23 +523,21 @@ theorem sampleEvHandler_simd0460_safe {c : Chain} {ms : List TxAccMeta}
         sampleStrictRead (Query.slotCursor b idx))
       (StrictState.ofSerializeTx c ms sg ix pid delta) ∧
     GrowthReserveIndependent 0 (Query.inputs c ms sg ix pid idx) (Query.slotCursor b idx)
-      sampleEvHandler.toUpdateEv.read.run b.sPre := by
-  refine ⟨StrictQuery.runGuarded_strictDataReadSafe (len := 0)
-      (x := Query.inputs c ms sg ix pid idx) sampleEvHandler.specs sampleEvHandler.errAlias
-      sampleEvHandler.distinct sampleStrictRead sampleSpecs_wf sampleRead_bounded
-      b.ixSlice_len_toNat (fun _ => StrictDecodes.ofTxSlotBundle b idx hFull (Nat.zero_le _) delta), ?_⟩
-  exact (Simd0460.VerifiedHandlerEv.simd0460_read_safe sampleEvHandler sampleSpecs_wf sampleRead_bounded).2.2
-    _ _ _ (Nat.zero_le _)
+      sampleEvHandler.toUpdateEv.read.run b.sPre :=
+  ⟨Simd0460.VerifiedHandlerEv.strictDataReadSafe_of_strictQuery sampleEvHandler sampleStrictRead rfl
+      sampleSpecs_wf sampleRead_bounded b idx hFull delta,
+    (Simd0460.VerifiedHandlerEv.simd0460_read_safe sampleEvHandler sampleSpecs_wf sampleRead_bounded).2.2
+      _ _ _ (Nat.zero_le _)⟩
 
 /-- Concrete growth-reserve poisoning contrast on the 8-byte account:
-    - `sampleHandler.toUpdate.read.run` produces the EXACT SAME clean error (`Err.accountDataTooSmall`)
-      on both `shortBundle.sPre` and the `0xAA`-poisoned state (`poisonSlotGrowthReserve`),
+    - `sampleHandler.toUpdate.read.run` returns the EXACT error `.err Err.accountDataTooSmall`
+      on BOTH `shortBundle.sPre` and the `0xAA`-poisoned state (`poisonSlotGrowthReserve`),
     - whereas raw `unguardedRawReader` changes its return value from `0` to `0xAAAAAAAAAAAAAAAA`! -/
 theorem poison_growth_reserve_distinguishes_guarded_vs_raw :
     let sClean := shortBundle.sPre
     let sPoison := poisonSlotGrowthReserve sClean (shortBundle.dataPtr 0) 8 (fun _ => 0xAA)
-    (∃ r, sampleHandler.toUpdate.read.run shortCursor sClean = Query.result sClean r ∧
-      sampleHandler.toUpdate.read.run shortCursor sPoison = Query.result sPoison r) ∧
+    sampleHandler.toUpdate.read.run shortCursor sClean = .err Err.accountDataTooSmall sClean ∧
+    sampleHandler.toUpdate.read.run shortCursor sPoison = .err Err.accountDataTooSmall sPoison ∧
     unguardedRawReader shortCursor sClean = .ok 0 sClean ∧
     unguardedRawReader shortCursor sPoison = .ok 0xAAAAAAAAAAAAAAAA sPoison := by
   let sClean := shortBundle.sPre
@@ -471,7 +557,31 @@ theorem poison_growth_reserve_distinguishes_guarded_vs_raw :
       change poisonSlotGrowthReserve sClean (shortBundle.dataPtr 0) (shortBundle.acct k0).data.size _ = _
       rw [hSz]
     exact hEqSt ▸ hRaw
-  have hInd := (sampleHandler_simd0460_safe shortBundle id1 (fun _ => rfl)).2 sPoison hDecClean hDecPoison
+  have hBound : sampleHandler.toUpdate.read.bounded
+      (Query.inputs shortChain writableMetas [] ByteArray.empty testProgId id1) :=
+    (Simd0460.VerifiedHandler.simd0460_read_safe sampleHandler sampleSpecs_wf sampleRead_bounded).1
+      _ (Nat.zero_le _)
+  have hEvErr : sampleHandler.toUpdate.read.eval
+      (Query.inputs shortChain writableMetas [] ByteArray.empty testProgId id1) =
+      .error Err.accountDataTooSmall := by
+    have hAcct : shortChain.acctOrEmpty testAccKey = mkAcct testProgId shortData8 :=
+      singleChain_acctOrEmpty testProgId shortData8
+    simp only [VerifiedHandler.toUpdate, VerifiedHandler.guardedRead, VerifiedHandler.checkSpecs,
+      VerifiedHandler.checkDistinct, AccountSpec.check, sampleHandler, acctSpec16,
+      Bind.bind, Query.bind, Query.writable, Query.same, Query.size, Query.check, Query.pure,
+      Query.Key.get, Query.inputs, id1, id_eq, Fin.val_zero, writableMetas, List.getElem_cons_zero,
+      Except.bind, Pure.pure]
+    have hW : metaIsWritable [{ key := testAccKey, isWritable := true }] testAccKey = true := by decide
+    have hGt : (16 : UInt64) > 0 := by decide
+    simp [hW, hGt, hAcct, mkAcct, shortData8_size]
+  have hCleanErr : sampleHandler.toUpdate.read.run shortCursor sClean = .err Err.accountDataTooSmall sClean := by
+    have hV := sampleHandler.toUpdate.read.valid hDecClean hBound
+    rw [hEvErr] at hV
+    exact hV
+  have hPoisonErr : sampleHandler.toUpdate.read.run shortCursor sPoison = .err Err.accountDataTooSmall sPoison := by
+    have hV := sampleHandler.toUpdate.read.valid hDecPoison hBound
+    rw [hEvErr] at hV
+    exact hV
   have hCleanVal : unguardedRawReader shortCursor sClean = .ok 0 sClean := by
     unfold unguardedRawReader loadU64 rawLoadU64
     congr 1
@@ -515,7 +625,7 @@ theorem poison_growth_reserve_distinguishes_guarded_vs_raw :
     unfold SvmState.readU64 SvmState.readU32
     rw [h0, h1, h2, h3, h4, h5, h6, h7]
     decide
-  exact ⟨hInd, hCleanVal, hPoisonVal⟩
+  exact ⟨hCleanErr, hPoisonErr, hCleanVal, hPoisonVal⟩
 
 end LeanSVM.Verify.Simd0460Test
 

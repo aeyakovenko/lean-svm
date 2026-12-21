@@ -37,10 +37,12 @@ inductive StrictError where
   | programError (code : UInt64)
   deriving DecidableEq, Repr
 
-/-- Live SIMD-0460 state pairing `SvmState` with per-slot `(dataPtr, AccountRegion)` descriptors. -/
+/-- Live SIMD-0460 state pairing `SvmState`, per-slot `(dataPtr, AccountRegion)` descriptors,
+    and the shared transaction-wide account data resize delta (`MAX_TX_DATA_ALLOC = 20 MiB`). -/
 structure StrictState where
   svm     : SvmState
   regions : List (Ptr × AccountRegion)
+  txDelta : Int := 0
 
 /-- Single step result under SIMD-0460 strict read/write bounds. -/
 inductive StrictStep (α : Type) where
@@ -79,25 +81,28 @@ def checkReadRegions : List (Ptr × AccountRegion) → Ptr → Nat → Bool
 def canRead (st : StrictState) (ptr : Ptr) (width : Nat) : Bool :=
   checkReadRegions st.regions ptr width
 
-/-- Check and apply a store of `width` bytes at `ptr` across all tracked `AccountRegion`s.
-    Writable program-owned accounts grow on store via `AccountRegion.store` up to `reg.limit`.
+/-- Check and apply a store of `width` bytes at `ptr` across all tracked `AccountRegion`s,
+    maintaining the shared transaction-wide resize delta `delta` across every region.
+    Writable program-owned accounts grow on store via `AccountRegion.store` up to `reg.limit`
+    using the shared `delta`, and any resulting delta increase propagates to all sibling regions.
     Read-only, foreign-owned, or over-limit stores return `none` (`.accessViolation`). -/
-def applyStoreRegions : List (Ptr × AccountRegion) → Ptr → Nat → Option (List (Ptr × AccountRegion))
-  | [], _, _ => some []
-  | (base, reg) :: rest, ptr, width =>
+def applyStoreRegions : List (Ptr × AccountRegion) → Int → Ptr → Nat →
+    Option (List (Ptr × AccountRegion) × Int)
+  | [], delta, _, _ => some ([], delta)
+  | (base, reg) :: rest, delta, ptr, width =>
     if intersectsReserved base reg.reserved ptr width then
       if base.toNat ≤ ptr.toNat then
-        match reg.store (ptr.toNat - base.toNat) width with
+        match ({ reg with delta := delta } : AccountRegion).store (ptr.toNat - base.toNat) width with
         | some reg' =>
-          match applyStoreRegions rest ptr width with
-          | some rest' => some ((base, reg') :: rest')
+          match applyStoreRegions rest reg'.delta ptr width with
+          | some (rest', delta') => some ((base, { reg' with delta := delta' }) :: rest', delta')
           | none => none
         | none => none
       else
         none
     else
-      match applyStoreRegions rest ptr width with
-      | some rest' => some ((base, reg) :: rest')
+      match applyStoreRegions rest delta ptr width with
+      | some (rest', delta') => some ((base, { reg with delta := delta' }) :: rest', delta')
       | none => none
 
 /-- Build the initial SIMD-0460 account-region table for a serialized transaction. -/
@@ -119,14 +124,16 @@ def regionsOfTx (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (pr
 def ofSerializeTx (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
     (ix : ByteArray) (progId : Pubkey) (delta : Int := 0) : StrictState :=
   { svm := serializeTx c metas signers ix progId
-    regions := regionsOfTx c metas signers progId delta }
+    regions := regionsOfTx c metas signers progId delta
+    txDelta := delta }
 
 /-- Construct a `StrictState` for an indexed `Fin n` cursor and inputs. -/
 def ofIndexed {n : Nat} (x : Query.Inputs (Fin n)) (p : Query.Cursor (Fin n))
     (s : SvmState) (delta : Int := 0) : StrictState :=
   { svm := s
     regions := (List.finRange n).map fun i =>
-      (AccountView.dataPtr (p.slot i), Query.region x i delta) }
+      (AccountView.dataPtr (p.slot i), Query.region x i delta)
+    txDelta := delta }
 
 theorem checkReadRegions_true_iff (rs : List (Ptr × AccountRegion)) (ptr : Ptr) (width : Nat) :
     checkReadRegions rs ptr width = true ↔
@@ -199,8 +206,8 @@ def loadPubkey (ptr : Ptr) (off : UInt64 := 0) : StrictM Pubkey := loadWith 32 (
 def storeWith (width : Nat) (writer : SvmState → Ptr → SvmState) (ptr off : Ptr) : StrictM Unit :=
   fun st =>
     let addr := ptr + off
-    match StrictState.applyStoreRegions st.regions addr width with
-    | some rs' => .ok () { svm := writer st.svm addr, regions := rs' }
+    match StrictState.applyStoreRegions st.regions st.txDelta addr width with
+    | some (rs', delta') => .ok () { svm := writer st.svm addr, regions := rs', txDelta := delta' }
     | none => .err .accessViolation st
 
 def storeU8 (ptr off : Ptr) (v : UInt8) : StrictM Unit := storeWith 1 (fun s a => s.writeU8 a v) ptr off
@@ -288,13 +295,14 @@ theorem loadU8_accessViolation_of_past_end {st : StrictState} {base off : Ptr} {
   loadWith_accessViolation_of_past_end hMem hNoWrap (by decide) hInRes hPast
 
 /-- Grow-on-store preservation: storing a `UInt64` at `off` into a writable program-owned account
-    within `reg.limit` succeeds, grows `reg.mapped`, and makes the stored `UInt64` readable. -/
+    within `reg.limit` succeeds, grows `reg.mapped`, updates `txDelta`, and makes the stored
+    `UInt64` readable. -/
 theorem storeU64_grows_single_region {s : SvmState} {base off val : Ptr} {reg reg' : AccountRegion}
     (hNoWrap : base.toNat + off.toNat + 8 < 2 ^ 64)
     (hInRes : off.toNat < reg.reserved)
     (hStore : reg.store off.toNat 8 = some reg') :
-    let st : StrictState := ⟨s, [(base, reg)]⟩
-    let st' : StrictState := ⟨s.writeU64 (base + off) val, [(base, reg')]⟩
+    let st : StrictState := ⟨s, [(base, reg)], reg.delta⟩
+    let st' : StrictState := ⟨s.writeU64 (base + off) val, [(base, reg')], reg'.delta⟩
     StrictM.storeU64 base off val st = .ok () st' ∧
     StrictM.loadU64 base off st' = .ok val st' := by
   have hAdd : (base + off).toNat = base.toNat + off.toNat := u64_add_toNat_noWrap (by omega)
@@ -308,19 +316,67 @@ theorem storeU64_grows_single_region {s : SvmState} {base off val : Ptr} {reg re
   have hInt' : StrictState.intersectsReserved base reg'.reserved (base + off) 8 = true := hResEq ▸ hInt
   refine ⟨by simp only [StrictM.storeU64, StrictM.storeWith, StrictState.applyStoreRegions, hInt,
       ↓reduceIte, hLe, hSub, hStore], ?_⟩
-  have hCanRead : ({ svm := s.writeU64 (base + off) val, regions := [(base, reg')] } : StrictState).canRead
+  have hCanRead : (StrictState.mk (s.writeU64 (base + off) val) [(base, reg')] reg'.delta).canRead
       (base + off) 8 = true := by
     simp only [StrictState.canRead, StrictState.checkReadRegions, hInt', ↓reduceIte, hLe, hSub,
       hLoad', decide_true, Bool.and_self]
   have hRb := SvmState.readU64_writeU64_same s (base + off) val
   simp only [StrictM.loadU64, StrictM.loadWith, hCanRead, ↓reduceIte, hRb]
 
+/-- Shared transaction-wide resize delta across two disjoint accounts:
+    growing `regA` via a store at `baseA + offA` updates `txDelta` AND propagates the new delta
+    into sibling `regB`. If `regB` then lacks sufficient remaining tx budget for a store at
+    `baseB + offB`, the second store faults with `StrictError.accessViolation`. -/
+theorem storeU64_shared_txDelta_two_regions {s : SvmState}
+    {baseA baseB offA offB valA valB : Ptr} {regA regA' regB : AccountRegion}
+    (hNWA : baseA.toNat + offA.toNat + 8 < 2 ^ 64)
+    (hNWB : baseB.toNat + offB.toNat + 8 < 2 ^ 64)
+    (hInA : offA.toNat < regA.reserved)
+    (hInB : offB.toNat < regB.reserved)
+    (hDisjA : baseA.toNat + offA.toNat + 8 ≤ baseB.toNat ∨ baseB.toNat + regB.reserved ≤ baseA.toNat + offA.toNat)
+    (hDisjB : baseB.toNat + offB.toNat + 8 ≤ baseA.toNat ∨ baseA.toNat + regA.reserved ≤ baseB.toNat + offB.toNat)
+    (hStoreA : regA.store offA.toNat 8 = some regA')
+    (hFailB : ({ regB with delta := regA'.delta } : AccountRegion).store offB.toNat 8 = none) :
+    let st : StrictState := ⟨s, [(baseA, regA), (baseB, regB)], regA.delta⟩
+    let st' : StrictState :=
+      ⟨s.writeU64 (baseA + offA) valA, [(baseA, regA'), (baseB, { regB with delta := regA'.delta })], regA'.delta⟩
+    StrictM.storeU64 baseA offA valA st = .ok () st' ∧
+    StrictM.storeU64 baseB offB valB st' = .err .accessViolation st' := by
+  have hAddA : (baseA + offA).toNat = baseA.toNat + offA.toNat := u64_add_toNat_noWrap (by omega)
+  have hAddB : (baseB + offB).toNat = baseB.toNat + offB.toNat := u64_add_toNat_noWrap (by omega)
+  have hSubA : (baseA + offA).toNat - baseA.toNat = offA.toNat := by omega
+  have hSubB : (baseB + offB).toNat - baseB.toNat = offB.toNat := by omega
+  have hLeA : baseA.toNat ≤ (baseA + offA).toNat := by omega
+  have hLeB : baseB.toNat ≤ (baseB + offB).toNat := by omega
+  have hIntA : StrictState.intersectsReserved baseA regA.reserved (baseA + offA) 8 = true := by
+    unfold StrictState.intersectsReserved
+    rw [decide_eq_true_eq, hAddA]
+    omega
+  have hNoIntB : StrictState.intersectsReserved baseB regB.reserved (baseA + offA) 8 = false := by
+    unfold StrictState.intersectsReserved
+    rw [decide_eq_false_iff_not, hAddA]
+    omega
+  obtain ⟨_, _, hResEqA⟩ := AccountRegion.readable_after_store hStoreA
+  have hNoIntA' : StrictState.intersectsReserved baseA regA'.reserved (baseB + offB) 8 = false := by
+    unfold StrictState.intersectsReserved
+    rw [decide_eq_false_iff_not, hResEqA, hAddB]
+    omega
+  have hIntB : StrictState.intersectsReserved baseB regB.reserved (baseB + offB) 8 = true := by
+    unfold StrictState.intersectsReserved
+    rw [decide_eq_true_eq, hAddB]
+    omega
+  refine ⟨?_, ?_⟩
+  · simp only [StrictM.storeU64, StrictM.storeWith, StrictState.applyStoreRegions, hIntA, hNoIntB,
+      Bool.false_eq_true, ↓reduceIte, hLeA, hSubA, hStoreA]
+  · simp only [StrictM.storeU64, StrictM.storeWith, StrictState.applyStoreRegions, hNoIntA', hIntB,
+      Bool.false_eq_true, ↓reduceIte, hLeB, hSubB, hFailB]
+
 /-- Read-only or foreign-owned accounts fault with `.accessViolation` on any store inside their
     reserved data span (including `[dataLen, dataLen + 10240)`). -/
 theorem storeU64_accessViolation_of_not_writable {s : SvmState} {base off val : Ptr}
     {reg : AccountRegion} (hNoWrap : base.toNat + off.toNat < 2 ^ 64)
     (hInRes : off.toNat < reg.reserved) (hRo : reg.writable = false) :
-    let st : StrictState := ⟨s, [(base, reg)]⟩
+    let st : StrictState := ⟨s, [(base, reg)], reg.delta⟩
     StrictM.storeU64 base off val st = .err .accessViolation st := by
   have hAdd : (base + off).toNat = base.toNat + off.toNat := u64_add_toNat_noWrap hNoWrap
   have hSub : (base + off).toNat - base.toNat = off.toNat := by omega
@@ -329,8 +385,9 @@ theorem storeU64_accessViolation_of_not_writable {s : SvmState} {base off val : 
     unfold StrictState.intersectsReserved
     rw [decide_eq_true_eq, hAdd]
     omega
+  have hRo' : ({ reg with delta := reg.delta } : AccountRegion).writable = false := hRo
   simp only [StrictM.storeU64, StrictM.storeWith, StrictState.applyStoreRegions, hInt, ↓reduceIte,
-    hLe, hSub, AccountRegion.store_readOnly hRo]
+    hLe, hSub, AccountRegion.store_readOnly hRo']
 
 /-! ### 3. `StrictDecodes` & `StrictQuery`: Bridging Declarative `Query` to `StrictM` -/
 
