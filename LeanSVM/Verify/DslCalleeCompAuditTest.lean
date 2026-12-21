@@ -1,6 +1,6 @@
 import LeanSVM.Verify.DslCalleeCompIff
 import LeanSVM.Verify.DslCalleeCompTest
-import LeanSVM.Verify.DslCalleeCompJointTest
+import LeanSVM.Verify.DslCalleeCompStrictTest
 
 /-!
 # LeanSVM.Verify.DslCalleeCompAuditTest
@@ -32,6 +32,7 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query
 open LeanSVM.Verify.DslFootprintFrame LeanSVM.Verify.DslCalleeComp LeanSVM.Verify.DslCalleeCompIff
 open LeanSVM.Verify.DslCalleeCompTest LeanSVM.Verify.DslLiveness
 open LeanSVM.Verify.DslCalleeCompInvTest LeanSVM.Verify.DslCalleeCompJointTest
+open LeanSVM.Verify.DslCalleeCompStrictTest
 
 /-! ### 1. Concrete Genesis, `matcherNamedContract`, and the Four-Step Trace -/
 
@@ -103,13 +104,26 @@ theorem genesis_satisfies_joint : JointRouterMatcherInv (mkGenesisZero matcherPr
       exact Nat.le_refl _⟩
 
 theorem genesis_satisfies_strictJoint : StrictJointInv (mkGenesisZero matcherProgId) := by
-  refine ⟨genesis_satisfies_joint, fun k a hk hOwn => ?_⟩
-  unfold mkGenesisZero at hk
-  dsimp only at hk
-  split at hk
-  · cases hk
-    exact absurd hOwn (by decide)
-  · split at hk
+  refine ⟨genesis_satisfies_joint, ?_, ?_, by decide⟩
+  · intro k a hk hOwn
+    unfold mkGenesisZero at hk
+    dsimp only at hk
+    split at hk
+    · cases hk
+      exact absurd hOwn (by decide)
+    · split at hk
+      · next he => exact beq_iff_eq.mp he
+      · split at hk
+        · cases hk
+          exact absurd hOwn (by decide)
+        · split at hk
+          · cases hk
+            exact absurd hOwn (by decide)
+          · cases hk
+  · intro k a hk hOwn
+    unfold mkGenesisZero at hk
+    dsimp only at hk
+    split at hk
     · next he => exact beq_iff_eq.mp he
     · split at hk
       · cases hk
@@ -117,7 +131,10 @@ theorem genesis_satisfies_strictJoint : StrictJointInv (mkGenesisZero matcherPro
       · split at hk
         · cases hk
           exact absurd hOwn (by decide)
-        · cases hk
+        · split at hk
+          · cases hk
+            exact absurd hOwn (by decide)
+          · cases hk
 
 /-- Concrete nontrivial `CallerAuditSpec` for `routerEntry`. -/
 def routerCallerSpec : CallerAuditSpec where
@@ -225,8 +242,9 @@ private theorem concrete_four_step_joint_inv_of
 /-- Concrete 4-step `TwoProgReachable` trace on `routerCallerSpec × matcherNamedContract`
     preserving `StrictJointInv`. The matcher side is fully discharged. Still ASSUMED:
     `hCallerOk` (router step preservation) and `hB2` / `hB4` (`AgaveTxBounds` on the two
-    intermediate chains). `hCallerOk` has not been shown satisfiable: `StrictJointInv` does not
-    pin the router's stored CPI target to `matcherProgId`. -/
+    intermediate chains). `StrictJointInv` pins the
+    router's stored CPI target and the unique router-owned account, but `hCallerOk` is NOT yet
+    proved: it needs a success elimination for `routerEntry` through the linked CPI. -/
 theorem witness_concrete_four_step_joint_inv
     (hCallerOk : ∀ c metas signers ix sPost,
       AgaveTxBounds c metas signers ix →

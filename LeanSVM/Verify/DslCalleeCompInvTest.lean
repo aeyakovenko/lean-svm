@@ -44,8 +44,28 @@ def JointRouterMatcherInv (c : Chain) : Prop :=
 def UniqueMatcherAcct (c : Chain) : Prop :=
   ∀ k a, c.accts k = some a → a.owner = matcherProgId → k = matcherAcctKey
 
+/-- Uniqueness of the Router-owned account: `routerEntry` accepts any router-owned state
+    account, so only `routerStateKey` may be one. -/
+def UniqueRouterAcct (c : Chain) : Prop :=
+  ∀ k a, c.accts k = some a → a.owner = routerProgId → k = routerStateKey
+
+/-- The CPI target pubkey stored at offset 32 of `routerState`. -/
+def routerStoredTarget (c : Chain) : Pubkey :=
+  ⟨readAcctU64 c routerStateKey 32, readAcctU64 c routerStateKey 40,
+   readAcctU64 c routerStateKey 48, readAcctU64 c routerStateKey 56⟩
+
+theorem routerStoredTarget_congr {c c' : Chain}
+    (h : c'.accts routerStateKey = c.accts routerStateKey) :
+    routerStoredTarget c' = routerStoredTarget c := by
+  have hAcct : c'.acctOrEmpty routerStateKey = c.acctOrEmpty routerStateKey := by
+    unfold Chain.acctOrEmpty
+    rw [h]
+  unfold routerStoredTarget readAcctU64
+  rw [hAcct]
+
 def StrictJointInv (c : Chain) : Prop :=
-  JointRouterMatcherInv c ∧ UniqueMatcherAcct c
+  JointRouterMatcherInv c ∧ UniqueMatcherAcct c ∧ UniqueRouterAcct c ∧
+    routerStoredTarget c = matcherProgId
 
 /-- Audit postcondition for Matcher: monotonic fills and volume. -/
 def MatcherPostRel (c c' : Chain) : Prop :=
@@ -81,10 +101,10 @@ theorem JointRouterMatcherInv.of_accts_eq {c c' : Chain} (hEq : c'.accts = c.acc
   exact hLe
 
 theorem StrictJointInv.of_accts_eq {c c' : Chain} (hEq : c'.accts = c.accts)
-    (h : StrictJointInv c) : StrictJointInv c' :=
-  ⟨h.1.of_accts_eq hEq, fun k a hk => h.2 k a (hEq ▸ hk)⟩
-
-/-! ### 2. Shared `txAccSpecs` & `commitTx` Helpers -/
+    (h : StrictJointInv c) : StrictJointInv c' := by
+  refine ⟨h.1.of_accts_eq hEq, fun k a hk ho => h.2.1 k a (hEq ▸ hk) ho,
+    fun k a hk ho => h.2.2.1 k a (hEq ▸ hk) ho, ?_⟩
+  exact (routerStoredTarget_congr (congrFun hEq routerStateKey)).trans h.2.2.2
 
 theorem txAccSpecs_zero_isDup (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
     (hLen : 0 < metas.length) :
