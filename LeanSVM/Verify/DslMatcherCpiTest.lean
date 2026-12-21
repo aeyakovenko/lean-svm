@@ -322,8 +322,10 @@ theorem demo_verify_matcher_contract {s post : SvmState}
         .ok ((1000, 10, 100), ⟨0, 16⟩, cash', [(0, 1)], [(0, 0), (8, cash')]) ∧
       demoQuoteSpec.quoteRel sPreW.mem mid.mem q ∧
       (demoMatcherHandler.matcherContract testInputs q).Enabled (fun _ _ => False)
-        ⟨testProgId, testMetas, []⟩ testChain.acctOrEmpty := by
-  obtain ⟨a, mp, mid, out, hPre, hInv, hEvQ, hRel, hEn, _, _, _⟩ :=
+        ⟨testProgId, testMetas, []⟩ testChain.acctOrEmpty ∧
+      (∀ y : Ptr, VerifiedMatcherCpiHandler.OutsideMatcherAndTarget sPreW (testCursor.slot 2)
+        (testCursor.slot 0) [(0, 1)] [(0, 0), (8, cash')] y → post.mem y = s.mem y) := by
+  obtain ⟨a, mp, mid, out, hPre, hInv, hEvQ, hRel, hEn, _, _, hFrameOut⟩ :=
     demoMatcherHandler.verify_matcher_contract
       (c := testChain) (ms := testMetas) (sg := []) (ix := testIx) (pid := testProgId)
       demoMatcherHandler_safe demoMatcherHandler_bounded testIndex
@@ -342,7 +344,165 @@ theorem demo_verify_matcher_contract {s post : SvmState}
       hRun
   have hEq := demo_preEval_concrete.symm.trans hPre
   cases hEq
-  exact ⟨mid, out, hInv, hEvQ, hRel, hEn⟩
+  exact ⟨mid, out, hInv, hEvQ, hRel, hEn, hFrameOut⟩
+
+/-! ### Concrete Zero-Hypothesis End-to-End Execution Witness (`price = 50`, `size = 4`, `1000 → 800`) -/
+
+/-- Concrete matcher CPI handler writing quote `(price = 50, size = 4)` into `matcherCtx` (`slot 2`). -/
+private def demoMatcherCpiHandler : VerifyCpiHandler :=
+  fun mem _ =>
+    let dp := AccountView.dataPtr (testCursor.slot 2)
+    (0, memWriteU64 (memWriteU64 mem dp 50) (dp + 8) 4)
+
+private def testCpiState : SvmState :=
+  { testBundle.sPre with cpiHandler := demoMatcherCpiHandler }
+
+private theorem testCpiState_setup :
+    MatcherCpiSetup (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)])
+      112 (testCursor.slot 2) [] := by
+  refine ⟨by decide, by decide, ⟨by decide +kernel, by decide +kernel⟩, ?_, by simp⟩
+  intro a ha
+  simp only [matcherInfos, List.mem_cons, List.not_mem_nil, or_false] at ha
+  subst ha
+  exact ⟨by decide +kernel, by decide +kernel⟩
+
+private theorem testCpiState_target_out_ctx :
+    ∀ off, off < (testChain.acctOrEmpty testTargetKey).data.size →
+      OutsideMatcherCtx (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)])
+        (testCursor.slot 2) (AccountView.dataPtr (testCursor.slot 0) + UInt64.ofNat off) := by
+  have hSz : (testChain.acctOrEmpty testTargetKey).data.size = 16 := by decide
+  intro off hoff
+  rw [hSz] at hoff
+  have hAll : ∀ i : Fin 16,
+      let sPreW := Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)]
+      let x := AccountView.dataPtr (testCursor.slot 0) + UInt64.ofNat i.val
+      let dLen := sPreW.readU64 (testCursor.slot 2 + ABI.accDataLenOffset)
+      sPreW.stackSp.toNat ≤ x.toNat ∧ dLen ≤ dLen + MAX_PERMITTED_DATA_INCREASE ∧
+      ¬ (x - (testCursor.slot 2 + ABI.accLamportsOffset) < 8) ∧
+      ¬ (x - AccountView.ownerPtr (testCursor.slot 2) < 32) ∧
+      ¬ (x - (testCursor.slot 2 + ABI.accLamportsOffset + 8) < 8) ∧
+      ¬ (x - AccountView.dataPtr (testCursor.slot 2) < dLen + MAX_PERMITTED_DATA_INCREASE) := by
+    decide +kernel
+  exact hAll ⟨off, hoff⟩
+
+private theorem demo_eval50 :
+    demoMatcherHandler.evalWithQuote testInputs ⟨50, 4⟩ =
+      .ok ((1000, 10, 100), ⟨0, 16⟩, 800, [(0, 1)], [(0, 0), (8, 800)]) := by
+  obtain ⟨cash', hVal, hEq⟩ :=
+    demo_validate_of_spec (fun _ => 0) (fun _ => 0) ⟨50, 4⟩ ⟨by decide, by decide, by decide, by decide⟩
+  have h800 : cash' = 800 := hEq.trans (by decide)
+  subst h800
+  simp only [VerifiedMatcherCpiHandler.evalWithQuote, demo_preEval_concrete, Bind.bind,
+    Except.bind, Pure.pure, Except.pure, hVal]
+  rfl
+
+/-- **Concrete Zero-Hypothesis End-to-End Execution & Contract Witness (`demo_concrete_exec`)**:
+    Instantiates `demoMatcherHandler.run` directly on `testCpiState` (backed by `serializeTx` +
+    `demoMatcherCpiHandler` writing `(price = 50, size = 4)`), proving with ZERO `hInv`/`hRun`
+    hypotheses that:
+    1. `demoMatcherHandler.run testCursor testCpiState = .ok () post` succeeds,
+    2. target pending flag clears (`0 -> 1 -> 0`) and cash settles `1000 -> 800`,
+    3. `verify_matcher_contract` holds on the real execution (`matcherContract.Enabled`, exact
+       `MatcherAssumption` quote `(50, 4)`), and
+    4. untouched accounts outside `{matcherCtx, target}` are preserved (`post.mem y = testCpiState.mem y`)
+       and the declared `DeclEvent.of 12 50 4 800 0` is emitted! -/
+theorem demo_concrete_exec :
+    let sPreW := Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)]
+    ∃ (mid post : SvmState),
+      demoMatcherHandler.run testCursor testCpiState = .ok () post ∧
+      invokeMatcher 112 (testCursor.slot 1) (testCursor.slot 2) []
+        (MatcherPayload.toSlice testCursor ⟨0, 16⟩) sPreW = .ok () mid ∧
+      readQuoteMem mid.mem (testCursor.slot 2) 0 8 = ⟨50, 4⟩ ∧
+      post.readU64 (AccountView.dataPtr (testCursor.slot 0) + 0) = 0 ∧
+      post.readU64 (AccountView.dataPtr (testCursor.slot 0) + 8) = 800 ∧
+      post = (DeclEvent.of 12 50 4 800 0).nextState
+        (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) mid [(0, 0), (8, 800)]) ∧
+      (demoMatcherHandler.matcherContract testInputs ⟨50, 4⟩).Enabled (fun _ _ => False)
+        ⟨testProgId, testMetas, []⟩ testChain.acctOrEmpty ∧
+      (∀ y : Ptr, VerifiedMatcherCpiHandler.OutsideMatcherAndTarget sPreW (testCursor.slot 2)
+        (testCursor.slot 0) [(0, 1)] [(0, 0), (8, 800)] y → post.mem y = testCpiState.mem y) := by
+  dsimp only
+  have hInvCheck :
+      (match invokeMatcher 112 (testCursor.slot 1) (testCursor.slot 2) []
+          (MatcherPayload.toSlice testCursor ⟨0, 16⟩)
+          (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)]) with
+      | .ok () mid =>
+        decide (readQuoteMem mid.mem (testCursor.slot 2) 0 8 = ⟨50, 4⟩ ∧
+          memReadU64 mid.mem (testCursor.slot 2 + ABI.accDataLenOffset) ≥ 0 + 8 ∧
+          memReadU64 mid.mem (testCursor.slot 2 + ABI.accDataLenOffset) ≥ 8 + 8)
+      | .err _ _ => false) = true := by decide +kernel
+  cases hInv0 : invokeMatcher 112 (testCursor.slot 1) (testCursor.slot 2) []
+      (MatcherPayload.toSlice testCursor ⟨0, 16⟩)
+      (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)]) with
+  | err _ _ =>
+    rw [hInv0] at hInvCheck
+    cases hInvCheck
+  | ok u mid0 =>
+    cases u
+    rw [hInv0] at hInvCheck
+    obtain ⟨hQ50, hQOk1, hQOk2⟩ := of_decide_eq_true hInvCheck
+    have hFrame0 : MemStackOr testBundle.sPre testCpiState (fun _ => False) := fun _ _ => rfl
+    have hExec : (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)]).readU8
+        (testCursor.slot 1 + ABI.accIsExecutableOffset) ≠ 0 := by decide +kernel
+    have hNePid : readPubkey (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)])
+        (AccountView.keyPtr (testCursor.slot 1)) ≠
+        readPubkey (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)])
+          testCursor.pid := by decide +kernel
+    have hOwn : readPubkey (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)])
+        (AccountView.ownerPtr (testCursor.slot 2)) =
+        readPubkey (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)])
+          (AccountView.keyPtr (testCursor.slot 1)) := by decide +kernel
+    have hAssume : ∀ mid,
+        invokeMatcher 112 (testCursor.slot 1) (testCursor.slot 2) []
+          (MatcherPayload.toSlice testCursor ⟨0, 16⟩)
+          (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)]) = .ok () mid →
+        MatcherAssumption demoQuoteSpec (demoMatcherHandler.quoteReader.eval (testCursor.slot 2))
+          (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)]).mem mid.mem := by
+      intro mid hI
+      obtain ⟨_, rfl⟩ := SvmStep.ok.inj (hInv0.symm.trans hI)
+      change 0 < (readQuoteMem mid0.mem (testCursor.slot 2) 0 8).price ∧
+        (readQuoteMem mid0.mem (testCursor.slot 2) 0 8).price ≤ 100 ∧
+        0 < (readQuoteMem mid0.mem (testCursor.slot 2) 0 8).size ∧
+        (readQuoteMem mid0.mem (testCursor.slot 2) 0 8).size ≤ 10
+      rw [hQ50]
+      decide
+    obtain ⟨cash', post, hRun, hCash, hPost⟩ :=
+      demo_performs_forward hFrame0 hExec hNePid hOwn hInv0 ⟨hQOk1, hQOk2⟩ (hAssume mid0 hInv0)
+    have hQEq : demoMatcherHandler.quoteReader.eval (testCursor.slot 2) mid0.mem = ⟨50, 4⟩ := hQ50
+    rw [hQEq] at hCash hPost
+    have hCash800Val : cash' = 800 := hCash.trans (by decide)
+    subst hCash800Val
+    have hRunCheck :
+        (match demoMatcherHandler.run testCursor testCpiState with
+        | .ok () p =>
+          decide (p.readU64 (AccountView.dataPtr (testCursor.slot 0) + 0) = 0 ∧
+            p.readU64 (AccountView.dataPtr (testCursor.slot 0) + 8) = 800)
+        | .err _ _ => false) = true := by decide +kernel
+    rw [hRun] at hRunCheck
+    obtain ⟨hFlag0, hCash800⟩ := of_decide_eq_true hRunCheck
+    have hTargetNW : (AccountView.dataPtr (testCursor.slot 0)).toNat +
+        (testChain.acctOrEmpty testTargetKey).data.size ≤ 2 ^ 64 := by decide +kernel
+    have hTargetPre : ∀ off, off < (testChain.acctOrEmpty testTargetKey).data.size →
+        testCpiState.mem (AccountView.dataPtr (testCursor.slot 0) + UInt64.ofNat off) =
+          byteArrayRead (testChain.acctOrEmpty testTargetKey).data off := by
+      have hSz : (testChain.acctOrEmpty testTargetKey).data.size = 16 := by decide
+      intro off hoff
+      rw [hSz] at hoff
+      have hAll : ∀ i : Fin 16,
+          testCpiState.mem (AccountView.dataPtr (testCursor.slot 0) + UInt64.ofNat i.val) =
+            byteArrayRead (testChain.acctOrEmpty testTargetKey).data i.val := by decide +kernel
+      exact hAll ⟨off, hoff⟩
+    obtain ⟨mid1, cash1, hInv1, hEvQ1, _, hEn1, hFrame1⟩ :=
+      demo_verify_matcher_contract hFrame0 hTargetNW hTargetPre
+        testCpiState_setup testCpiState_target_out_ctx hAssume hRun
+    obtain ⟨_, rfl⟩ := SvmStep.ok.inj (hInv0.symm.trans hInv1)
+    rw [hQEq] at hEvQ1 hEn1
+    have hCash1 : cash1 = 800 := by
+      have hEq := demo_eval50.symm.trans hEvQ1
+      cases hEq
+      rfl
+    subst hCash1
+    exact ⟨mid0, post, hRun, rfl, hQ50, hFlag0, hCash800, hPost, hEn1, hFrame1⟩
 
 end LeanSVM.Verify.DslMatcherCpiTest
 
