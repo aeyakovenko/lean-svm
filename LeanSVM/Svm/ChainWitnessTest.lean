@@ -80,8 +80,8 @@ private theorem casesTarget_nonzero (e : MonoEnv) (v : UInt64) (hv : v ≠ 0)
   simp only [casesTarget, selectAlt, hVar, List.find?, hNz, Option.map]
 
 /-- `SourceCorrespondenceOn RuntimeInputContract` for `readInputEntry`. -/
-theorem readInput_sourceCorr :
-    SourceCorrespondenceOn RuntimeInputContract readInputEntry readInputMono [] := by
+theorem readInput_sourceCorr_on (P : Input → SvmState → Prop) :
+    SourceCorrespondenceOn P readInputEntry readInputMono [] := by
   intro x s hi _ rc post hr
   have hLoad : s.readU64 x.ptr = loadBytes x.initMem x.ptr .b8 :=
     readU64_eq_loadBytes x.initMem s x.ptr hi.1
@@ -137,6 +137,10 @@ theorem readInput_sourceCorr :
       .step hStep01 (.step hStep12 (.step hStep23
         (.step hCases (.step (.letVal rfl) (.step (.retTop rfl) (.refl _)))))),
       OutputRep.of_exact rfl hMeta hi.1⟩
+
+theorem readInput_sourceCorr :
+    SourceCorrespondenceOn RuntimeInputContract readInputEntry readInputMono [] :=
+  readInput_sourceCorr_on _
 
 /-! ## 2. IR, Replay Certificates & `FullCursorReplayCertificate` -/
 
@@ -331,11 +335,12 @@ private theorem step_star_eq {m ro s₀ s₁ st} (hd : MonoStep m ro s₀ s₁)
   | refl => exact Or.inl rfl
   | step h1 hr => exact Or.inr (monoStep_deterministic h1 hd ▸ hr)
 
-/-- Under `RuntimeInputContract x s` (which pins `x.ptr = ACC_MEM_LO`), `readInputEntry`
+/-- Under `x.ptr = ACC_MEM_LO` (pinned by both the top-level and CPI-callee input contracts),
+    `readInputEntry`
     discharges ALL `CursorSourceObligations`, including `BoundaryAddrsInAccountMem` at node 1
     (`rawLoadU64 input`). -/
-theorem readInput_cursor_srcObs (x : Input) (s : SvmState)
-    (hRic : RuntimeInputContract x s) (hSp : x.initStackSp = sbpfInitStackSp) :
+theorem readInput_cursor_srcObs_of_ptr (x : Input)
+    (hPtr : x.ptr = ACC_MEM_LO) (hSp : x.initStackSp = sbpfInitStackSp) :
     CursorSourceObligations readInputBundle readInputLowerReplay.ctx x := by
   let sp1 : UInt64 := sbpfInitStackSp - sourceAlign8 8
   let mc1 : MonoMach := ⟨x.initMem, { x.hostState with stackSp := sp1 }, sp1⟩
@@ -482,7 +487,7 @@ theorem readInput_cursor_srcObs (x : Input) (s : SvmState)
         have hEv : ([MonoAtom.var 0, .erased].head?.bind (evalAtom e1)) = some (.scalar x.ptr) :=
           rfl
         cases hEv.symm.trans hArg
-        rw [hRic.ptrEq]
+        rw [hPtr]
         exact Or.inl ⟨by decide, by decide⟩
       · cases (MonoState.running.inj hm).1.trans hC
       · cases (MonoState.running.inj hm).1.trans hC
@@ -504,6 +509,11 @@ theorem readInput_cursor_srcObs (x : Input) (s : SvmState)
       · cases (MonoState.running.inj hm).1.trans hC
       · cases (MonoState.running.inj hm).1.trans hC
       · exact absurd hm (by simp [stH1])
+
+theorem readInput_cursor_srcObs (x : Input) (s : SvmState)
+    (hRic : RuntimeInputContract x s) (hSp : x.initStackSp = sbpfInitStackSp) :
+    CursorSourceObligations readInputBundle readInputLowerReplay.ctx x :=
+  readInput_cursor_srcObs_of_ptr x hRic.ptrEq hSp
 
 /-- **ZERO-PREMISE NON-VACUITY WITNESS (`#129`)**: instantiates
     `FullCursorReplayCertificate.toChainRefines` for the input-reading program `readInputEntry`
@@ -528,7 +538,7 @@ theorem witness_readInput_chainRefines :
 
 /-! ## 5. Concrete Serialized-Transaction Witness Exercising Both `okRefines` and `errRefines` -/
 
-private theorem readInputEntry_ok_of_numZero {s : SvmState} (h : s.readU64 ACC_MEM_LO = 0) :
+theorem readInputEntry_ok_of_numZero {s : SvmState} (h : s.readU64 ACC_MEM_LO = 0) :
     readInputEntry ACC_MEM_LO s = .ok () { s with stackSp := s.stackSp - sourceAlign8 8 } := by
   dsimp only [readInputEntry, Input.numAccounts, rawStackAlloc, rawLoadU64,
     Bind.bind, Pure.pure, SolanaM.bind, sourceAlign8]
@@ -537,7 +547,7 @@ private theorem readInputEntry_ok_of_numZero {s : SvmState} (h : s.readU64 ACC_M
   rw [hR]
   rfl
 
-private theorem readInputEntry_err_of_numOne {s : SvmState} (h : s.readU64 ACC_MEM_LO = 1) :
+theorem readInputEntry_err_of_numOne {s : SvmState} (h : s.readU64 ACC_MEM_LO = 1) :
     readInputEntry ACC_MEM_LO s = .err 1 { s with stackSp := s.stackSp - sourceAlign8 8 } := by
   dsimp only [readInputEntry, Input.numAccounts, rawStackAlloc, rawLoadU64,
     Bind.bind, Pure.pure, SolanaM.bind, sourceAlign8]

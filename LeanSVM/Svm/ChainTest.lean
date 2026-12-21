@@ -1,16 +1,19 @@
 import LeanSVM.Compiler.StrictElfDischargeCallee
+import LeanSVM.Svm.ChainWitnessTest
 import LeanSVM.Verify.Hygiene
 
 /-!
 # LeanSVM.Svm.ChainTest (`lean-svm#172`)
 
-CPI-callee entry witnesses.
+CPI-callee entry witnesses. Every witness is a CPI that names the callee and passes the
+runtime's privilege check.
 
-* `signerGate` is a three-instruction ELF that returns `0` exactly when its first account is a
-  signer. Its `CalleeChainRefines` theorem is closed (no front-end or host premise), and one CPI
-  is accepted and one rejected purely through the signer privilege inherited from the caller.
-* `witness_allocOk_chainRefinesWithCallee` obtains both entries from one
-  `FullCursorReplayCertificate`.
+* `signerGate` is a three-instruction hand-assembled ELF that returns `0` exactly when its first
+  account is a signer. It isolates privilege inheritance: the same caller, holding the signer
+  privilege, is accepted when its `AccountMeta` passes it on and rejected when it does not.
+* `witness_readInput_chainRefinesWithCallee` obtains both entries of the input-reading ELF of
+  `ChainWitnessTest` from one `FullCursorReplayCertificate`, with an accepted CPI (no accounts)
+  and a rejected CPI (one account).
 -/
 
 set_option autoImplicit false
@@ -22,7 +25,8 @@ open LeanSVM.Compiler LeanSVM.Compiler.ProgramMachine LeanSVM.Compiler.ProgramRe
 open LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.EntrypointSemantics
 open LeanSVM.Compiler.ExecutionContract LeanSVM.Compiler.StrictElfDischargeCursor
 open LeanSVM.Compiler.StrictElfDischargeCallee LeanSVM.Compiler.RuntimeHostSafety
-open LeanSVM.Compiler.HostSafeCert LeanSVM.Verify LeanSVM.Svm
+open LeanSVM.Compiler.HostSafeCert LeanSVM.Verify LeanSVM.Svm LeanSVM.Svm.ChainWitnessTest
+open LeanSVM.SBPF.AssembleSound LeanSVM.Compiler.LowerSemantics
 
 /-! ## 1. Signer-gate test ELF -/
 
@@ -89,121 +93,196 @@ theorem signerGate_calleeChainRefines (cpiTcb : VerifyCpiHandler → Prop) :
   · cases hDisp
     exact ⟨z, hz, hRc, hAcc⟩
 
-/-! ## 2. Accept and reject witnesses: the caller's signer privilege -/
+/-! ## 2. Concrete CPIs -/
 
 private def witCalleeId : Pubkey := ⟨7, 0, 0, 0⟩
 
-/-- Caller memory: one `SolAccountMeta` at `ACC_MEM_LO + 256` claiming `is_signer`. -/
-private def witMem : UInt64 → UInt8 :=
-  fun a => if a = ACC_MEM_LO + 256 + 9 then 1 else 0
+/-- Caller memory: a `SolAccountMeta` at `ACC_MEM_LO + 256` whose `is_signer` byte is `pass`,
+    and the callee's program id at `ACC_MEM_LO + 512`. -/
+private def witMem (pass : Bool) : UInt64 → UInt8 := fun a =>
+  if a = ACC_MEM_LO + 256 + 9 then (if pass then 1 else 0)
+  else if a = ACC_MEM_LO + 512 then 7 else 0
 
-/-- CPI passing one account. `signed` is whether the CALLER holds its signer privilege. -/
-private def witInv (signed : Bool) : CpiInvocation :=
-  { progKeyPtr := 0, metasPtr := ACC_MEM_LO + 256, metasLen := 1, dataPtr := 0, dataLen := 0,
+/-- CPI passing `n` accounts from a caller that holds the account's signer privilege. -/
+private def witInv (n : UInt64) : CpiInvocation :=
+  { progKeyPtr := ACC_MEM_LO + 512, metasPtr := ACC_MEM_LO + 256, metasLen := n,
+    dataPtr := 0, dataLen := 0,
     infos := [{ infoPtr := 0, keyPtr := 0, lamportsPtr := 512, dataLen := 0, dataPtr := 1024,
                 ownerPtr := 64, isSigner := false, isWritable := false }],
-    seedsPtr := 0, seedsLen := 0, callerSlotPrivileges := fun _ => some (signed, false) }
+    seedsPtr := 0, seedsLen := 0, callerSlotPrivileges := fun _ => some (true, false) }
 
-private theorem wit_marshals (signed : Bool) :
-    ∃ cs, marshalCpiCalleeStateWith witCalleeId witMem (witInv signed) defaultCpiHandler [] =
-      some cs ∧ cs.mem = marshalCpiCalleeMem witCalleeId witMem (witInv signed) := by
-  have hB : cpiCalleeMarshalBoundsBool witMem (witInv signed) = true := by
-    cases signed
-    all_goals decide +kernel
-  unfold marshalCpiCalleeStateWith
-  simp only [hB, ↓reduceIte]
-  exact ⟨_, rfl, rfl⟩
+/-- The runtime would start this CPI: it names the callee and escalates no privilege. -/
+private def WitLegal (pass : Bool) (n : UInt64) : Prop :=
+  isProgInvBool witCalleeId (witMem pass) (witInv n) = true ∧
+  cpiPrivilegesValid (witMem pass) (witInv n) = true
 
-private theorem wit_run (signed : Bool) :
+private theorem wit_run (pass : Bool) (n : UInt64)
+    (hB : cpiCalleeMarshalBoundsBool (witMem pass) (witInv n) = true) :
     ∃ (cs s : SvmState) (x : Input),
-      marshalCpiCalleeStateWith witCalleeId witMem (witInv signed) defaultCpiHandler [] =
+      marshalCpiCalleeStateWith witCalleeId (witMem pass) (witInv n) defaultCpiHandler [] =
         some cs ∧
       CalleeChainExecSpec ByteArray.empty 0 (fun h => h = defaultCpiHandler) s x ∧
-      s.readU8 (ACC_MEM_LO + 9) = (if signed then 1 else 0) := by
-  obtain ⟨cs, hMar, hMem⟩ := wit_marshals signed
+      (∀ a, ACC_MEM_LO.toNat ≤ a.toNat →
+        s.mem a = marshalCpiCalleeMem witCalleeId (witMem pass) (witInv n) a) := by
+  obtain ⟨cs, hMar, hMem⟩ : ∃ cs,
+      marshalCpiCalleeStateWith witCalleeId (witMem pass) (witInv n) defaultCpiHandler [] =
+        some cs ∧
+      cs.mem = marshalCpiCalleeMem witCalleeId (witMem pass) (witInv n) := by
+    unfold marshalCpiCalleeStateWith
+    simp only [hB, ↓reduceIte]
+    exact ⟨_, rfl, rfl⟩
   let s := serializeCalleeWithRodata 0 ByteArray.empty cs
   have hExec : CalleeChainExecSpec ByteArray.empty 0 (fun h => h = defaultCpiHandler) s
       (Input.ofSvmState ACC_MEM_LO s s.stackSp 0 (fun _ => False)) :=
     CalleeChainExecSpec.of_marshal (cpiTcb := fun h => h = defaultCpiHandler) hMar
       (show (0 : UInt64).toNat + ByteArray.empty.size ≤ ACC_MEM_LO.toNat by decide)
       rfl (fun _ => False) (fun _ h => h.elim)
-  refine ⟨cs, s, _, hMar, hExec, ?_⟩
-  change overlayRodata 0 ByteArray.empty cs.mem (ACC_MEM_LO + 9) = _
-  rw [overlayRodata_above_accLo 0 ByteArray.empty cs.mem (by decide) (by decide), hMem]
-  cases signed
-  all_goals decide +kernel
+  refine ⟨cs, s, _, hMar, hExec, fun a ha => ?_⟩
+  change overlayRodata 0 ByteArray.empty cs.mem a = _
+  rw [overlayRodata_above_accLo 0 ByteArray.empty cs.mem (by decide) ha, hMem]
 
-/-- **Accept witness**: a caller-signed account reaches the callee as a signer, `r0 = 0`. -/
+/-! ## 3. Signer gate: accept and reject by the privilege the caller passes on -/
+
+/-- **Accept witness**: the meta passes the caller's signer privilege on, so `r0 = 0`, and the
+    machine's final state drives the caller's writeback exactly as the source state does. -/
 theorem signerGate_cpi_accept :
-    ∃ (cs s : SvmState) (x : Input),
-      marshalCpiCalleeStateWith witCalleeId witMem (witInv true) defaultCpiHandler [] = some cs ∧
+    ∃ (cs s : SvmState) (x : Input) (z : Output),
+      WitLegal true 1 ∧
+      marshalCpiCalleeStateWith witCalleeId (witMem true) (witInv 1) defaultCpiHandler [] =
+        some cs ∧
       CalleeChainExecSpec ByteArray.empty 0 (fun h => h = defaultCpiHandler) s x ∧
       signerGate ACC_MEM_LO s = .ok () s ∧
-      RawOutcome signerGateAsm.bytes ByteArray.empty x 0 s := by
-  obtain ⟨cs, s, x, hMar, hExec, hByte⟩ := wit_run true
+      RawMachineHalts signerGateAsm.bytes ByteArray.empty x z ∧ z.retCode = 0 ∧
+      commitCpiCalleeWritable (witMem true) (witInv 1) (machineSvmState z) =
+        commitCpiCalleeWritable (witMem true) (witInv 1) s := by
+  obtain ⟨cs, s, x, hMar, hExec, hMem⟩ := wit_run true 1 (by decide +kernel)
+  have hByte : s.readU8 (ACC_MEM_LO + 9) = 1 := by
+    change s.mem (ACC_MEM_LO + 9) = 1
+    rw [hMem _ (by decide)]
+    decide +kernel
   have hRun : signerGate ACC_MEM_LO s = .ok () s := by
     unfold signerGate
     rw [hByte]
     rfl
-  exact ⟨cs, s, x, hMar, hExec, hRun,
-    (signerGate_calleeChainRefines _).okRefines s x s hExec hRun⟩
+  obtain ⟨z, hHalt, hRc, hCommit⟩ :=
+    ((signerGate_calleeChainRefines _).okRefines s x s hExec hRun).commit_eq hMar
+  exact ⟨cs, s, x, z, ⟨by decide +kernel, by decide +kernel⟩, hMar, hExec, hRun, hHalt, hRc,
+    hCommit⟩
 
-/-- **Reject witness**: the meta claims `is_signer` but the caller does not hold it, so the
-    callee sees a non-signer and returns error `1`. -/
+/-- **Reject witness**: the caller holds the signer privilege but the meta does not pass it on,
+    so the callee sees a non-signer and returns error `1`. -/
 theorem signerGate_cpi_reject :
     ∃ (cs s : SvmState) (x : Input),
-      marshalCpiCalleeStateWith witCalleeId witMem (witInv false) defaultCpiHandler [] = some cs ∧
+      WitLegal false 1 ∧
+      marshalCpiCalleeStateWith witCalleeId (witMem false) (witInv 1) defaultCpiHandler [] =
+        some cs ∧
       CalleeChainExecSpec ByteArray.empty 0 (fun h => h = defaultCpiHandler) s x ∧
       signerGate ACC_MEM_LO s = .err 1 s ∧
       RawOutcome signerGateAsm.bytes ByteArray.empty x 1 s := by
-  obtain ⟨cs, s, x, hMar, hExec, hByte⟩ := wit_run false
+  obtain ⟨cs, s, x, hMar, hExec, hMem⟩ := wit_run false 1 (by decide +kernel)
+  have hByte : s.readU8 (ACC_MEM_LO + 9) = 0 := by
+    change s.mem (ACC_MEM_LO + 9) = 0
+    rw [hMem _ (by decide)]
+    decide +kernel
   have hRun : signerGate ACC_MEM_LO s = .err 1 s := by
     unfold signerGate
     rw [hByte]
     rfl
-  exact ⟨cs, s, x, hMar, hExec, hRun,
+  exact ⟨cs, s, x, ⟨by decide +kernel, by decide +kernel⟩, hMar, hExec, hRun,
     (signerGate_calleeChainRefines _).errRefines s x 1 s hExec hRun⟩
 
-/-! ## 3. Both entries from one `FullCursorReplayCertificate` -/
+/-! ## 4. Certificate-discharged: both entries of the input-reading ELF -/
 
-private theorem allocOk_topTcb : NamedFrontendTcb witnessFullCursorCert allocOkEntry where
-  sourceCorrespondence := fun x s hi _ rc post hr => cursorWitness_sourceCorr x s hi rc post hr
-  monoTrackable := fun _ x _ _ hSp => (witness_cursor_srcObs x hSp).track
-  srcBumpReady := fun _ x _ _ hSp => (witness_cursor_srcObs x hSp).bump
-  boundaryAddrs := fun x _ _ hSp => (witness_cursor_srcObs x hSp).acc
-  extraSyscalls := fun _ x _ _ hSp => (witness_cursor_srcObs x hSp).extra
-  errNonZero := fun _ _ _ _ _ _ hErr => by
-    dsimp only [allocOkEntry, rawStackAlloc, Bind.bind, Pure.pure, SolanaM.bind,
-      SolanaM.pure] at hErr
-    cases hErr
+private theorem readInput_errNz {s post : SvmState} {input : Ptr} {code : UInt64}
+    (h : readInputEntry input s = .err code post) : code ≠ 0 := by
+  dsimp only [readInputEntry, Input.numAccounts, rawStackAlloc, rawLoadU64, SolanaM.fail,
+    Bind.bind, Pure.pure, SolanaM.bind, SolanaM.pure] at h
+  split at h
+  · cases h
+  · injection h with hCode _
+    rw [← hCode]
+    decide
 
-private theorem allocOk_calleeTcb :
-    CalleeFrontendTcb witnessFullCursorCert allocOkEntry where
-  sourceCorrespondence := fun x s hi _ rc post hr => cursorWitness_sourceCorr x s hi rc post hr
-  monoTrackable := fun _ x _ h => (witness_cursor_srcObs x h.2).track
-  srcBumpReady := fun _ x _ h => (witness_cursor_srcObs x h.2).bump
-  boundaryAddrs := fun x _ h => (witness_cursor_srcObs x h.2).acc
-  extraSyscalls := fun _ x _ h => (witness_cursor_srcObs x h.2).extra
-  errNonZero := fun _ _ _ _ _ hErr => by
-    dsimp only [allocOkEntry, rawStackAlloc, Bind.bind, Pure.pure, SolanaM.bind,
-      SolanaM.pure] at hErr
-    cases hErr
+private theorem readInput_topTcb : NamedFrontendTcb readInputFullCursorCert readInputEntry where
+  sourceCorrespondence := readInput_sourceCorr_on _
+  monoTrackable := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).track
+  srcBumpReady := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).bump
+  boundaryAddrs := fun x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).acc
+  extraSyscalls := fun _ x _ h hSp => (readInput_cursor_srcObs_of_ptr x h.ptrEq hSp).extra
+  errNonZero := fun _ _ _ _ _ _ h => readInput_errNz h
+
+private theorem readInput_calleeTcb :
+    CalleeFrontendTcb readInputFullCursorCert readInputEntry where
+  sourceCorrespondence := readInput_sourceCorr_on _
+  monoTrackable := fun _ x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.2).track
+  srcBumpReady := fun _ x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.2).bump
+  boundaryAddrs := fun x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.2).acc
+  extraSyscalls := fun _ x _ h => (readInput_cursor_srcObs_of_ptr x h.1.ptrEq h.2).extra
+  errNonZero := fun _ _ _ _ _ h => readInput_errNz h
   syscallPreservesRodata := fun _ _ _ _ => syscallPreservesRodata_of_checkHostSafePure (by decide)
   hostSafe := fun _ _ _ _ _ => hostSafe_of_checkHostSafePure (by decide)
 
-/-- Zero-premise discharge of BOTH entry paths of `allocOkEntry` from the single certificate
-    `witnessFullCursorCert`. -/
-theorem witness_allocOk_chainRefinesWithCallee :
-    ChainRefinesWithCallee witnessFullCursorCert.elfBytes
-      witnessFullCursorCert.elfReplay.textChunk.bytes
-      witnessFullCursorCert.optReplay.optProg.rodata
-      (if witnessFullCursorCert.optReplay.optProg.rodata.size > 0 then 8 else 0)
-      (fun cpi => cpi = defaultCpiHandler) allocOkEntry :=
-  toChainRefinesWithCallee_of_tcb witnessFullCursorCert allocOkEntry _ (by decide +kernel)
-    (fun _ hEq => hEq ▸ defaultCpiHandler_respects_private _) allocOk_topTcb allocOk_calleeTcb
+/-- Zero-premise discharge of BOTH entry paths of the input-reading ELF from the single
+    certificate `readInputFullCursorCert`. -/
+theorem witness_readInput_chainRefinesWithCallee :
+    ChainRefinesWithCallee readInputFullCursorCert.elfBytes
+      readInputFullCursorCert.elfReplay.textChunk.bytes
+      readInputFullCursorCert.optReplay.optProg.rodata
+      (if readInputFullCursorCert.optReplay.optProg.rodata.size > 0 then 8 else 0)
+      (fun cpi => cpi = defaultCpiHandler) readInputEntry :=
+  toChainRefinesWithCallee_of_tcb readInputFullCursorCert readInputEntry _ (by decide +kernel)
+    (fun _ hEq => hEq ▸ defaultCpiHandler_respects_private _) readInput_topTcb readInput_calleeTcb
+
+/-- **Accept (no accounts) and reject (one account)** CPIs into the certified ELF. -/
+theorem readInput_cpi_accept_and_reject :
+    (∃ (s post : SvmState) (x : Input),
+      WitLegal true 0 ∧
+      CalleeChainExecSpec ByteArray.empty 0 (fun h => h = defaultCpiHandler) s x ∧
+      readInputEntry ACC_MEM_LO s = .ok () post ∧
+      RawOutcome readInputText.bytes ByteArray.empty x 0 post) ∧
+    (∃ (s post : SvmState) (x : Input),
+      WitLegal true 1 ∧
+      CalleeChainExecSpec ByteArray.empty 0 (fun h => h = defaultCpiHandler) s x ∧
+      readInputEntry ACC_MEM_LO s = .err 1 post ∧
+      RawOutcome readInputText.bytes ByteArray.empty x 1 post) := by
+  have hNum : ∀ (n : UInt64) (s : SvmState),
+      (∀ a, ACC_MEM_LO.toNat ≤ a.toNat →
+        s.mem a = marshalCpiCalleeMem witCalleeId (witMem true) (witInv n) a) →
+      ∀ v : UInt64, (∀ i : Fin 8, marshalCpiCalleeMem witCalleeId (witMem true) (witInv n)
+          (ACC_MEM_LO + UInt64.ofNat i.val) = (v >>> UInt64.ofNat (8 * i.val)).toUInt8) →
+      v = 0 ∨ v = 1 → s.readU64 ACC_MEM_LO = v := by
+    intro n s hMem v hBytes hv
+    have h : ∀ i : Fin 8, s.mem (ACC_MEM_LO + UInt64.ofNat i.val) =
+        (v >>> UInt64.ofNat (8 * i.val)).toUInt8 := fun i => by
+      have hAbove : ∀ j : Fin 8, ACC_MEM_LO.toNat ≤ (ACC_MEM_LO + UInt64.ofNat j.val).toNat := by
+        decide
+      rw [hMem _ (hAbove i), hBytes i]
+    rw [CompileProofs.svmState_readU64_eq_loadBytes]
+    have h0 : s.mem ACC_MEM_LO = (v >>> 0).toUInt8 := h 0
+    have h1 : s.mem (ACC_MEM_LO + 1) = (v >>> 8).toUInt8 := h 1
+    have h2 : s.mem (ACC_MEM_LO + 2) = (v >>> 16).toUInt8 := h 2
+    have h3 : s.mem (ACC_MEM_LO + 3) = (v >>> 24).toUInt8 := h 3
+    have h4 : s.mem (ACC_MEM_LO + 4) = (v >>> 32).toUInt8 := h 4
+    have h5 : s.mem (ACC_MEM_LO + 5) = (v >>> 40).toUInt8 := h 5
+    have h6 : s.mem (ACC_MEM_LO + 6) = (v >>> 48).toUInt8 := h 6
+    have h7 : s.mem (ACC_MEM_LO + 7) = (v >>> 56).toUInt8 := h 7
+    simp only [LeanSVM.Compiler.Proofs.loadBytes, h0, h1, h2, h3, h4, h5, h6, h7]
+    rcases hv with rfl | rfl
+    all_goals decide
+  constructor
+  · obtain ⟨_, s, x, _, hExec, hMem⟩ := wit_run true 0 (by decide +kernel)
+    have hDisp := readInputEntry_ok_of_numZero
+      (hNum 0 s hMem 0 (by decide +kernel) (Or.inl rfl))
+    exact ⟨s, _, x, ⟨by decide +kernel, by decide +kernel⟩, hExec, hDisp,
+      witness_readInput_chainRefinesWithCallee.callee.okRefines s x _ hExec hDisp⟩
+  · obtain ⟨_, s, x, _, hExec, hMem⟩ := wit_run true 1 (by decide +kernel)
+    have hDisp := readInputEntry_err_of_numOne
+      (hNum 1 s hMem 1 (by decide +kernel) (Or.inr rfl))
+    exact ⟨s, _, x, ⟨by decide +kernel, by decide +kernel⟩, hExec, hDisp,
+      witness_readInput_chainRefinesWithCallee.callee.errRefines s x 1 _ hExec hDisp⟩
 
 end LeanSVM.Svm.ChainTest
 
 open Lean Elab Command in
 #eval show CommandElabM Unit from liftTermElabM do
-  LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm.ChainTest."
+  LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Svm."

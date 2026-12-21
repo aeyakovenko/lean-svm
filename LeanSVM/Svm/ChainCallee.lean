@@ -12,6 +12,12 @@ memory and `CpiInvocation`: signer and writable privileges are inherited from th
 `cpiBaselineMem` is the marshaled memory. The result is the callee's return code and account
 memory (`RawOutcome`), which `CalleeChainRefines.commit_eq` carries into the caller's writeback
 `commitCpiCalleeWritable`.
+
+Not provided here: the context's state is `serializeCalleeWithRodata _ _ cs` (entry stack pointer
+`sbpfInitStackSp`, `.rodata` overlaid), while `calleeLinkedCpiHandler` runs its `calleeEntry` on
+`cs` itself. A composition over that handler (`lean-svm#170`) must still relate the two source runs.
+
+`LeanSVM.Svm.Checker` does not list this module among those an `Audit` module may import.
 -/
 
 set_option autoImplicit false
