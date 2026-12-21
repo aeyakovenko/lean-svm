@@ -17,15 +17,19 @@ with Per-Leg Trailing Accounts and Read-After-Write Semantics:
    - `forLegs`, `forLegsAll`, `forLegsSum` (Core Op 7 freshness pre-stage & Vault NAV fold).
    - `forLegs_bounded`, `forLegs_eval_foldlM`, `forLegs_eval` (`List.foldl` over
      `List.range t.count`), `forLegsAll_eval_ok_iff`, `forLegs_run_iff`.
-3. **`Writes.forLegs` & Sequential Read-After-Write Leg Loop (`runForLegsWrite`)**:
-   - `writesForLegs`, `writesForLegs_fits`, `writesForLegs_readAfterWrite` (for any active slot
-     `k`, reading back a field written to slot `k` returns the written value even after all
-     subsequent slots `j > k` execute).
-   - `runForLegsWrite`, `runForLegsWrite_eq_writeWords`, `runForLegsWrite_memStackOr`,
-     `runForLegsWrite_readAfterWrite`, and `runForLegsWrite_preserves_other_slot`.
+3. **`Writes.forLegs`, Sequential Read-After-Write (`runForLegsWrite`) & State-Dependent
+   Mutating Loops (`runForLegsMut`)**:
+   - `writesForLegs`, `writesForLegs_fits`, `writesForLegs_readAfterWrite`,
+     `writesForLegs_memStackOr` (for any active slot `k`, reading back a field written to slot
+     `k` returns the written value even after all subsequent slots `j > k` execute).
+   - `runForLegsWrite`, `runForLegsWrite_eq_writeWords`, `forLegsWrite_step_preserves_other_slot`.
+   - `runForLegsMutList`, `runForLegsMut`, `runForLegsMut_inv_frame`,
+     `runForLegsMutList_err_of_step_err`, `runForLegsMutList_slot_preserves_other` (state-dependent
+     sequential leg mutation where step `j` reads intermediate state and shared accumulators to
+     decide writes or early rejection, preserving both loop invariants and `MemStackOr` frames).
 4. **Zero-Heap sBPF Unrolling (`unroll_forLegs`)**:
-   - Flattens `forLegs` / `TrailRole.check` / `writesForLegs` / `runForLegsWrite` into
-     straight-line 0-heap `SolanaM` anchored to the declarative spec.
+   - Flattens `forLegs` / `TrailRole.check` / `writesForLegs` / `runForLegsWrite` /
+     `runForLegsMut` into straight-line 0-heap `SolanaM` anchored to the declarative spec.
 -/
 set_option autoImplicit false
 
@@ -191,14 +195,12 @@ private theorem foldl_finRange_eq_range {n : Nat} {α : Type}
   have hMap : (List.finRange n).map Fin.val = List.range n := by
     apply List.ext_getElem
     · simp
-    · intro i h1 h2
+    · intro i _ _
       simp
   rw [← hMap, List.foldl_map]
   induction (List.finRange n) generalizing init with
   | nil => rfl
-  | cons j rest ih =>
-    simp only [List.foldl_cons, hEq init j]
-    exact ih (g init j.val)
+  | cons j rest ih => exact (by simp only [List.foldl_cons, hEq init j] : _ = _).trans (ih _)
 
 /-- **`forLegs_eval` as a `List.foldl` over `List.range t.count`**:
     When `active j` evaluates to `act j` and every active leg satisfies `role.Sat` and evaluates
@@ -263,10 +265,8 @@ theorem forLegsAll_eval_ok_iff (t : SlotTable ι) (active : Fin t.count → Quer
         obtain ⟨rfl, hSat⟩ := (role.check_eval_ok_iff t j x m).mp hR
         dsimp only
         cases hB : (checkBody j (role.roleOf j)).eval x with
-        | error e => simp [hSat]
-        | ok u =>
-          cases u
-          simp [Query.pure, hSat]
+        | error _ => simp [hSat]
+        | ok _ => simp [Query.pure, hSat]
   have hFold : ∀ xs : List (Fin t.count),
       xs.foldlM (fun (_ : Unit) j => (forLegStep t active role checkBody (fun _ _ => ()) j ()).eval x) () =
         .ok () ↔ ∀ j ∈ xs, (forLegStep t active role checkBody (fun _ _ => ()) j ()).eval x = .ok () := by
@@ -277,14 +277,10 @@ theorem forLegsAll_eval_ok_iff (t : SlotTable ι) (active : Fin t.count → Quer
       simp only [List.foldlM_cons, List.mem_cons, forall_eq_or_imp]
       cases (forLegStep t active role checkBody (fun _ _ => ()) j ()).eval x with
       | error _ => simp [Bind.bind, Except.bind]
-      | ok u =>
-        cases u
-        simp only [Bind.bind, Except.bind, true_and]
-        exact ih
+      | ok _ => exact by simp only [Bind.bind, Except.bind, true_and, ih]
   unfold forLegsAll
   rw [forLegs_eval_foldlM, hFold]
-  exact ⟨fun h j => (hStep j).mp (h j (List.mem_finRange j)),
-    fun h j _ => (hStep j).mpr (h j)⟩
+  exact ⟨fun h j => (hStep j).mp (h j (List.mem_finRange j)), fun h j _ => (hStep j).mpr (h j)⟩
 
 /-- Run-level `iff` for `forLegs` at any decoded state (works at `serializeTx` and mid-pipeline
     states via `decodeSlots_dirty`). -/
@@ -342,8 +338,8 @@ theorem writesForLegs_fits (t : SlotTable ι) {dataSize : Nat} (hSz : t.totalSiz
     (step : Fin t.count → Query.Cursor ι → SolanaM Unit) (cur : Query.Cursor ι) : SolanaM Unit :=
   runForLegsWriteList step cur (List.finRange t.count)
 
-/-- Helper: executing `runForLegsWriteList` where each step `j` writes only `t.writeSlot j`
-    when `active j = true` produces the exact `Contract.writeWords` of `mapSlotsWhenList`. -/
+/-- Executing `runForLegsWriteList` where each step `j` writes `t.writeSlot j` when `active j`
+    produces the exact `Contract.writeWords` of `mapSlotsWhenList`. -/
 theorem runForLegsWriteList_eq_writeWords (t : SlotTable ι)
     (active : Fin t.count → Bool) (perLeg : Fin t.count → List (Nat × UInt64))
     (step : Fin t.count → Query.Cursor ι → SolanaM Unit) (cur : Query.Cursor ι)
@@ -360,13 +356,9 @@ theorem runForLegsWriteList_eq_writeWords (t : SlotTable ι)
   | cons j rest ih =>
     simp only [runForLegsWriteList, Bind.bind, SolanaM.bind, hStep j s,
       SlotTable.mapSlotsWhenList, writesAppend, writesWhen, DslStageCheckKit.writeWords_append]
-    cases hAj : active j with
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte, Contract.writeWords]
-      exact ih s
-    | true =>
-      simp only [↓reduceIte]
-      exact ih _
+    cases active j with
+    | false => simpa only [Bool.false_eq_true, ↓reduceIte, Contract.writeWords] using ih s
+    | true => simpa only [↓reduceIte] using ih _
 
 /-- Whole-loop operational equivalence: `runForLegsWrite` equals `Contract.writeWords` of
     `writesForLegs t active perLeg`. -/
@@ -500,45 +492,202 @@ theorem writesForLegs_memStackOr {c : Chain} {ms : List TxAccMeta} {sg : List Pu
 
 end ForLegsWrite
 
+/-! ### 3b. State-Dependent Sequential Leg Mutation (`runForLegsMut`) -/
+
+section ForLegsMut
+
+variable {ι : Type}
+
+/-- Sequential state-dependent leg-mutation loop over `js`. Each leg step `j` observes the LIVE
+    `SvmState` after legs `< j` and shared accumulator `acc`, either rejecting early or mutating
+    memory and returning `acc'`. -/
+def runForLegsMutList {n : Nat} {δ : Type}
+    (step : Fin n → δ → Query.Cursor ι → SolanaM δ) (cur : Query.Cursor ι) :
+    List (Fin n) → δ → SolanaM δ
+  | [], acc => pure acc
+  | j :: js, acc => fun s =>
+      match step j acc cur s with
+      | .err rc s' => .err rc s'
+      | .ok acc' s' => runForLegsMutList step cur js acc' s'
+
+/-- State-dependent sequential leg-mutation loop across all `t.count` legs of `t`. -/
+def runForLegsMut (t : SlotTable ι) {δ : Type}
+    (step : Fin t.count → δ → Query.Cursor ι → SolanaM δ) (cur : Query.Cursor ι) (init : δ) :
+    SolanaM δ :=
+  runForLegsMutList step cur (List.finRange t.count) init
+
+/-- Splitting `runForLegsMutList` across an appended leg list `pre ++ suf`. -/
+theorem runForLegsMutList_append {n : Nat} {δ : Type}
+    (step : Fin n → δ → Query.Cursor ι → SolanaM δ) (cur : Query.Cursor ι)
+    (pre suf : List (Fin n)) (acc : δ) (s : SvmState) :
+    runForLegsMutList step cur (pre ++ suf) acc s =
+      match runForLegsMutList step cur pre acc s with
+      | .err rc s' => .err rc s'
+      | .ok acc' s' => runForLegsMutList step cur suf acc' s' := by
+  induction pre generalizing acc s with
+  | nil => rfl
+  | cons j js ih =>
+    simp only [List.cons_append, runForLegsMutList]
+    cases step j acc cur s with
+    | err rc s' => rfl
+    | ok acc' s' => exact ih acc' s'
+
+/-- Early-exit rejection: if prefix `pre` succeeds at `(accMid, sMid)` and leg `j` fails with
+    `.err rc sErr`, then `runForLegsMutList` rejects with `.err rc sErr` without running `suf`. -/
+theorem runForLegsMutList_err_of_step_err {n : Nat} {δ : Type}
+    {step : Fin n → δ → Query.Cursor ι → SolanaM δ} {cur : Query.Cursor ι}
+    {pre suf : List (Fin n)} {j : Fin n} {acc accMid : δ} {s sMid sErr : SvmState} {rc : UInt64}
+    (hPre : runForLegsMutList step cur pre acc s = .ok accMid sMid)
+    (hErr : step j accMid cur sMid = .err rc sErr) :
+    runForLegsMutList step cur (pre ++ j :: suf) acc s = .err rc sErr := by
+  rw [runForLegsMutList_append, hPre]
+  simp only [runForLegsMutList, hErr]
+
+private theorem memStackOr_trans_same {s1 s2 s3 : SvmState} {W : Ptr → Prop}
+    (h1 : MemStackOr s1 s2 W) (h2 : MemStackOr s2 s3 W) : MemStackOr s1 s3 W :=
+  fun a ha => (h2 a ha).trans (h1 a ha)
+
+/-- General invariant + `MemStackOr` frame theorem over an arbitrary leg list `js`. -/
+theorem runForLegsMutList_inv_frame {n : Nat} {δ : Type}
+    {step : Fin n → δ → Query.Cursor ι → SolanaM δ} {cur : Query.Cursor ι}
+    {W : Ptr → Prop} {Inv : List (Fin n) → δ → SvmState → Prop}
+    (hStep : ∀ j js acc s acc' s',
+      Inv (j :: js) acc s → step j acc cur s = .ok acc' s' → Inv js acc' s' ∧ MemStackOr s s' W)
+    {js : List (Fin n)} {acc accEnd : δ} {s sEnd : SvmState} (hInv0 : Inv js acc s)
+    (hRun : runForLegsMutList step cur js acc s = .ok accEnd sEnd) :
+    Inv [] accEnd sEnd ∧ MemStackOr s sEnd W := by
+  induction js generalizing acc s with
+  | nil =>
+    cases hRun
+    exact ⟨hInv0, MemStackOr.refl sEnd W⟩
+  | cons j rest ih =>
+    simp only [runForLegsMutList] at hRun
+    cases hOne : step j acc cur s with
+    | err rc s' =>
+      rw [hOne] at hRun
+      cases hRun
+    | ok acc' s' =>
+      rw [hOne] at hRun
+      obtain ⟨hInv', hFr'⟩ := hStep j rest acc s acc' s' hInv0 hOne
+      obtain ⟨hInvEnd, hFrEnd⟩ := ih hInv' hRun
+      exact ⟨hInvEnd, memStackOr_trans_same hFr' hFrEnd⟩
+
+private theorem drop_finRange_cons {n k : Nat} (hk : k < n) :
+    (List.finRange n).drop k = ⟨k, hk⟩ :: (List.finRange n).drop (k + 1) := by
+  rw [List.drop_eq_getElem_cons (by simpa [List.length_finRange] using hk)]
+  simp [List.getElem_finRange]
+
+/-- **Indexed State-Dependent Loop Invariant + `MemStackOr` Frame (`#139` / `#15`)**:
+    Tracks an index-dependent invariant `Inv k acc s` across legs `0 .. t.count - 1` alongside a
+    `MemStackOr` write footprint `W` (e.g., `dirtyData b [index t.acct]`). -/
+theorem runForLegsMut_inv_frame {t : SlotTable ι} {δ : Type}
+    {step : Fin t.count → δ → Query.Cursor ι → SolanaM δ} {cur : Query.Cursor ι}
+    {W : Ptr → Prop} {Inv : Nat → δ → SvmState → Prop}
+    (hStep : ∀ (j : Fin t.count) acc s acc' s',
+      Inv j.val acc s → step j acc cur s = .ok acc' s' → Inv (j.val + 1) acc' s' ∧ MemStackOr s s' W)
+    {init accEnd : δ} {s sEnd : SvmState} (hInv0 : Inv 0 init s)
+    (hRun : runForLegsMut t step cur init s = .ok accEnd sEnd) :
+    Inv t.count accEnd sEnd ∧ MemStackOr s sEnd W := by
+  let InvL : List (Fin t.count) → δ → SvmState → Prop :=
+    fun rem acc st => ∃ k, k ≤ t.count ∧ rem = (List.finRange t.count).drop k ∧ Inv k acc st
+  have hStepL : ∀ j js acc st acc' st', InvL (j :: js) acc st →
+      step j acc cur st = .ok acc' st' → InvL js acc' st' ∧ MemStackOr st st' W := by
+    rintro j js acc st acc' st' ⟨k, hkLe, hDrop, hIk⟩ hOne
+    have hkLt : k < t.count := by
+      have hL := congrArg List.length hDrop
+      simp [List.length_drop, List.length_finRange] at hL
+      omega
+    rw [drop_finRange_cons hkLt] at hDrop
+    injection hDrop with hjEq hJsEq
+    subst hjEq
+    obtain ⟨hI', hFr⟩ := hStep ⟨k, hkLt⟩ acc st acc' st' hIk hOne
+    exact ⟨⟨k + 1, by omega, hJsEq, hI'⟩, hFr⟩
+  obtain ⟨⟨k, hkLe, hNil, hIk⟩, hFr⟩ :=
+    runForLegsMutList_inv_frame (Inv := InvL) hStepL ⟨0, Nat.zero_le _, rfl, hInv0⟩ hRun
+  have hLen := congrArg List.length hNil
+  simp [List.length_drop, List.length_finRange] at hLen
+  exact ⟨(show k = t.count by omega) ▸ hIk, hFr⟩
+
+/-- **Per-Slot Cross-Leg Preservation for State-Dependent Loops**:
+    If each step `j` mutates only bytes inside slot `j` plus the sBPF stack, any slot `k ∉ js`
+    has every byte of its slot preserved verbatim. -/
+theorem runForLegsMutList_slot_preserves_other {t : SlotTable ι} {δ : Type}
+    {step : Fin t.count → δ → Query.Cursor ι → SolanaM δ} {cur : Query.Cursor ι}
+    {p : Ptr} (hNoWrap : p.toNat + t.totalSize ≤ 2 ^ 64)
+    (hAboveStack : STACK_MEM_HI.toNat ≤ p.toNat)
+    (hStep : ∀ j acc s acc' s', step j acc cur s = .ok acc' s' →
+      MemStackOr s s' (inSpanNat (p + t.slotOff j.val) t.stride))
+    {js : List (Fin t.count)} {k : Fin t.count} (hkNot : k ∉ js)
+    {acc accEnd : δ} {s sEnd : SvmState}
+    (hRun : runForLegsMutList step cur js acc s = .ok accEnd sEnd) :
+    ∀ a, inSpanNat (p + t.slotOff k.val) t.stride a → sEnd.mem a = s.mem a := by
+  induction js generalizing acc s with
+  | nil =>
+    cases hRun
+    exact fun _ _ => rfl
+  | cons j rest ih =>
+    have hNe : k ≠ j := fun hEq => hkNot (by simp [hEq])
+    have hkRest : k ∉ rest := fun hMem => hkNot (List.mem_cons_of_mem _ hMem)
+    simp only [runForLegsMutList] at hRun
+    cases hOne : step j acc cur s with
+    | err rc s' =>
+      rw [hOne] at hRun
+      cases hRun
+    | ok acc' s' =>
+      rw [hOne] at hRun
+      intro a ha
+      rw [ih hkRest hRun a ha]
+      have hPos : 0 < t.stride := by
+        simp only [inSpanNat] at ha
+        omega
+      have hSlotNat : ∀ m : Fin t.count,
+          (p + t.slotOff m.val).toNat = p.toNat + t.slotOffNat m.val := fun m => by
+        simpa [SlotTable.fieldOff, SlotTable.fieldOffNat, SlotTable.slotOff] using
+          t.ptr_fieldOff_toNat hNoWrap m 0 t.stride hPos (by omega)
+      have hkN := hSlotNat k
+      have hjN := hSlotNat j
+      apply hStep j acc s acc' s' hOne a
+      rintro (hSt | haj)
+      · have := ha.1
+        omega
+      · have hNeVal : k.val ≠ j.val := fun h => hNe (Fin.ext h)
+        simp only [SlotTable.slotOffNat, TypedArrayAuto.ArrayLayout.elemOff] at hkN hjN
+        simp only [inSpanNat, SlotTable.stride] at ha haj
+        rcases (show k.val + 1 ≤ j.val ∨ j.val + 1 ≤ k.val by omega) with hLt | hGt
+        · have hM := Nat.mul_le_mul_right t.layout.stride hLt
+          rw [Nat.add_mul, Nat.one_mul] at hM
+          omega
+        · have hM := Nat.mul_le_mul_right t.layout.stride hGt
+          rw [Nat.add_mul, Nat.one_mul] at hM
+          omega
+
+end ForLegsMut
+
 /-! ### 4. Zero-Heap sBPF Unrolling (`unroll_forLegs`) -/
 
-/-- Flatten a `forLegs` / `TrailRole.check` / `writesForLegs` / `runForLegsWrite` expression
-    into straight-line zero-allocation `SolanaM`, anchored to the spec by `verifiedBody`. -/
+/-- Flatten a `forLegs` / `TrailRole.check` / `writesForLegs` / `runForLegsWrite` /
+    `runForLegsMut` expression into straight-line zero-allocation `SolanaM`, anchored to the
+    spec by `verifiedBody`. -/
 macro "unroll_forLegs " "[" ds:ident,* "]" t:term : term =>
-  `(unroll_branch [LeanSVM.Verify.DslForLegs.TrailRole.check,
-    LeanSVM.Verify.DslForLegs.TrailRole.roleOf,
-    LeanSVM.Verify.DslForLegs.forLegStep,
-    LeanSVM.Verify.DslForLegs.forLegs,
-    LeanSVM.Verify.DslForLegs.forLegsAll,
-    LeanSVM.Verify.DslForLegs.forLegsSum,
-    LeanSVM.Verify.DslForLegs.writesForLegs,
-    LeanSVM.Verify.DslForLegs.runForLegsWrite,
-    LeanSVM.Verify.DslForLegs.runForLegsWriteList,
-    LeanSVM.Verify.DslLoop.SlotTable.mk',
-    LeanSVM.Verify.DslLoop.SlotTable.base,
-    LeanSVM.Verify.DslLoop.SlotTable.stride,
-    LeanSVM.Verify.DslLoop.SlotTable.count,
-    LeanSVM.Verify.DslLoop.SlotTable.slotOffNat,
-    LeanSVM.Verify.DslLoop.SlotTable.slotOff,
-    LeanSVM.Verify.DslLoop.SlotTable.fieldOffNat,
-    LeanSVM.Verify.DslLoop.SlotTable.fieldOff,
-    LeanSVM.Verify.DslLoop.SlotTable.acct,
-    LeanSVM.Verify.DslLoop.SlotTable.layout,
-    LeanSVM.Verify.DslLoop.SlotTable.byte,
-    LeanSVM.Verify.DslLoop.SlotTable.tag,
-    LeanSVM.Verify.DslLoop.SlotTable.word,
-    LeanSVM.Verify.DslLoop.SlotTable.key,
-    LeanSVM.Verify.DslLoop.SlotTable.sameKey,
-    LeanSVM.Verify.DslLoop.SlotTable.foldSlots,
-    LeanSVM.Verify.DslLoop.SlotTable.writeSlot,
-    LeanSVM.Verify.DslLoop.SlotTable.mapSlotsWhen,
-    LeanSVM.Verify.DslLoop.SlotTable.mapSlotsWhenList,
-    LeanSVM.Verify.DslLoop.foldList,
-    LeanSVM.Verify.DslLoop.writesAppend,
-    LeanSVM.Verify.DslLoop.writesWhen,
-    LeanSVM.Verify.TypedArrayAuto.ArrayLayout.hdrSize,
-    LeanSVM.Verify.TypedArrayAuto.ArrayLayout.stride,
-    LeanSVM.Verify.TypedArrayAuto.ArrayLayout.cap,
+  `(unroll_branch [
+    LeanSVM.Verify.DslForLegs.TrailRole.check, LeanSVM.Verify.DslForLegs.TrailRole.roleOf,
+    LeanSVM.Verify.DslForLegs.forLegStep, LeanSVM.Verify.DslForLegs.forLegs,
+    LeanSVM.Verify.DslForLegs.forLegsAll, LeanSVM.Verify.DslForLegs.forLegsSum,
+    LeanSVM.Verify.DslForLegs.writesForLegs, LeanSVM.Verify.DslForLegs.runForLegsWrite,
+    LeanSVM.Verify.DslForLegs.runForLegsWriteList, LeanSVM.Verify.DslForLegs.runForLegsMut,
+    LeanSVM.Verify.DslForLegs.runForLegsMutList, LeanSVM.Verify.DslLoop.SlotTable.mk',
+    LeanSVM.Verify.DslLoop.SlotTable.base, LeanSVM.Verify.DslLoop.SlotTable.stride,
+    LeanSVM.Verify.DslLoop.SlotTable.count, LeanSVM.Verify.DslLoop.SlotTable.slotOffNat,
+    LeanSVM.Verify.DslLoop.SlotTable.slotOff, LeanSVM.Verify.DslLoop.SlotTable.fieldOffNat,
+    LeanSVM.Verify.DslLoop.SlotTable.fieldOff, LeanSVM.Verify.DslLoop.SlotTable.acct,
+    LeanSVM.Verify.DslLoop.SlotTable.layout, LeanSVM.Verify.DslLoop.SlotTable.byte,
+    LeanSVM.Verify.DslLoop.SlotTable.tag, LeanSVM.Verify.DslLoop.SlotTable.word,
+    LeanSVM.Verify.DslLoop.SlotTable.key, LeanSVM.Verify.DslLoop.SlotTable.sameKey,
+    LeanSVM.Verify.DslLoop.SlotTable.foldSlots, LeanSVM.Verify.DslLoop.SlotTable.writeSlot,
+    LeanSVM.Verify.DslLoop.SlotTable.mapSlotsWhen, LeanSVM.Verify.DslLoop.SlotTable.mapSlotsWhenList,
+    LeanSVM.Verify.DslLoop.foldList, LeanSVM.Verify.DslLoop.writesAppend,
+    LeanSVM.Verify.DslLoop.writesWhen, LeanSVM.Verify.TypedArrayAuto.ArrayLayout.hdrSize,
+    LeanSVM.Verify.TypedArrayAuto.ArrayLayout.stride, LeanSVM.Verify.TypedArrayAuto.ArrayLayout.cap,
     LeanSVM.Verify.TypedArrayAuto.ArrayLayout.elemOff,
     List.finRange, List.ofFn, Fin.foldr, Fin.foldr.loop, $ds,*] $t)
 

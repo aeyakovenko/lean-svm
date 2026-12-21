@@ -9,9 +9,9 @@ import LeanSVM.Verify.Hygiene
 # LeanSVM.Verify.DslScalarQueryCertTest
 
 Strict 0-heap certification gate (`compileEntrypointCertifiedStrict`) for `lean-svm#148`
-(`lean-svm#128` item `#16`): compiles ALL 4 Percolator `Scalar` / `Query` shapes directly AS IS
-— with NO hand `SolanaM` twin, NO `Scalar.specialize`, and NO `Query.specialize` — via BOTH
-`unroll_branch` AND zero-boilerplate `dsl_entry`:
+(`lean-svm#128` item `#16`): compiles ALL 5 Percolator `Scalar` / `Query` shapes directly AS IS
+— with NO hand `SolanaM` twin, NO `Scalar.specialize`, and NO `Query.specialize` — via
+zero-boilerplate `dsl_entry`:
 1. Shape 1 (Core Withdraw-like): nested `Scalar` do-block with mid-chain `Scalar.require`,
    checked arithmetic, and conditional branch returning a 2-tuple.
 2. Shape 2 (Vault-like): multi-stage `Scalar` do-block with `Scalar.mulDiv`, mid-chain
@@ -20,6 +20,9 @@ Strict 0-heap certification gate (`compileEntrypointCertifiedStrict`) for `lean-
    in both arms followed by shared post-join arithmetic returning a 3-tuple.
 4. Shape 4 (Insurance Op 4-like): `Query.branch` over `Query.word` reads with per-arm
    `Query.check` returning a tuple (no `Query.specialize`).
+5. Shape 5 (Record-valued plan + `Scalar.when` + `Scalar.ite` + nested `Query.branch`):
+   custom structure output (`PlanOut`) returned from `Scalar.ite`/`Scalar.when` over a doubly
+   nested `Query.branch` read stage.
 -/
 set_option autoImplicit false
 
@@ -201,19 +204,134 @@ theorem shape4Entry_eq (input : Ptr) :
   unfold shape4Entry
   exact verifiedBody_eq ..
 
-/-- Non-vacuous pure evaluation witnesses across both branches of the 3 `Scalar` computes. -/
+/-- Shape 5: custom record-valued plan (`PlanOut`) using `Scalar.when`, `Scalar.ite`, and a
+    nested `Query.branch` read stage (no `SolanaM` twin, no `Query.specialize`). -/
+structure PlanOut where
+  nextBal : UInt64
+  fee : UInt64
+  flag : UInt64
+  deriving DecidableEq
+
+def recordPlanCompute (bal amt tier : UInt64) : Scalar PlanOut := do
+  Scalar.require (amt > 0) 5001
+  Scalar.when (tier == 1) (do
+    Scalar.require (amt <= 500) 5002)
+  let fee ← Scalar.ite (tier == 0) (Scalar.pure 5) (Scalar.pure 15)
+  let total ← Scalar.add amt fee
+  Scalar.require (bal >= total) 5003
+  let nextBal ← Scalar.sub bal total
+  let flag : UInt64 := if tier == 0 then 1 else 2
+  return { nextBal := nextBal, fee := fee, flag := flag }
+
+def shape5Handler : VerifiedHandler (Fin 2) 8 (UInt64 × UInt64 × UInt64) PlanOut :=
+  { target := 0
+    specs := [(0, spec0), (1, spec1)]
+    distinct := [(0, 1)]
+    read := do
+      let tier ← Query.word 0 8
+      let amt ← Query.arg 0
+      let bal ← Query.branch (tier == 0)
+        (do
+          let b0 ← Query.word 0 16
+          Query.check (b0 > 0) 5010
+          return b0)
+        (Query.branch (tier == 1)
+          (do
+            let b1 ← Query.word 1 16
+            Query.check (b1 >= amt) 5011
+            return b1)
+          (do
+            let b2 ← Query.word 1 24
+            Query.check (b2 >= 20) 5012
+            return b2))
+      return (bal, amt, tier)
+    compute := fun r _ => recordPlanCompute r.1 r.2.1 r.2.2
+    fields := fun _ _ out =>
+      Writes.put 16 out.nextBal (Writes.put 24 out.fee (Writes.put 32 out.flag Writes.nil))
+    event := fun _ _ out => ⟨5, out.nextBal, out.fee, out.flag, 0⟩ }
+
+def shape5Entry (input : Ptr) : SolanaM Unit :=
+  dsl_entry shape5Handler noClock Err.invalidAccountData input
+
+theorem shape5Entry_eq (input : Ptr) :
+    shape5Entry input = shape5Handler.entry noClock Err.invalidAccountData input := by
+  unfold shape5Entry
+  exact verifiedBody_eq ..
+
+/-- Non-vacuous pure evaluation witnesses: BOTH succeeding and exact-error rejecting paths
+    for all 4 `Scalar` computes (`withdraw`, `vault`, `insurance`, `recordPlan`). -/
 theorem scalar_computes_non_vacuous :
     (withdrawScalarCompute 100 20 50 40).eval = .ok (40, 10) ∧
     (withdrawScalarCompute 100 20 10 40).eval = .ok (90, 0) ∧
+    (withdrawScalarCompute 100 20 0 40).eval = .error 1001 ∧
+    (withdrawScalarCompute 100 20 90 40).eval = .error 1002 ∧
+    (withdrawScalarCompute 15 0 10 40).eval = .error 1003 ∧
     (vaultScalarCompute 0 0 1000 100).eval = .ok (990, 990, 990) ∧
     (vaultScalarCompute 1000 1000 1000 100).eval = .ok (1990, 1990, 990) ∧
+    (vaultScalarCompute 0 0 0 100).eval = .error 2001 ∧
+    (vaultScalarCompute 10 0 1000 100).eval = .error 2005 ∧
     (insuranceScalarCompute 500 100 60 100).eval = .ok (440, 40, 60) ∧
-    (insuranceScalarCompute 500 100 150 100).eval = .ok (400, 150, 100) := by
-  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+    (insuranceScalarCompute 500 100 150 100).eval = .ok (400, 150, 100) ∧
+    (insuranceScalarCompute 500 100 0 100).eval = .error 3001 ∧
+    (insuranceScalarCompute 50 100 60 100).eval = .error 3002 ∧
+    (insuranceScalarCompute 500 30 60 100).eval = .error 3003 ∧
+    (recordPlanCompute 200 50 0).eval = .ok ⟨145, 5, 1⟩ ∧
+    (recordPlanCompute 200 50 1).eval = .ok ⟨135, 15, 2⟩ ∧
+    (recordPlanCompute 200 600 1).eval = .error 5002 ∧
+    (recordPlanCompute 50 50 0).eval = .error 5003 := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
+    rfl, rfl, rfl, rfl⟩
+
+private def mkWordsBuf (w1 w2 w3 : UInt64) : ByteArray :=
+  ByteArray.mk
+    (u64ToLeBytes 0 ++ u64ToLeBytes w1 ++ u64ToLeBytes w2 ++ u64ToLeBytes w3).toArray
+
+private def mkArgBuf (a0 : UInt64) : ByteArray :=
+  ByteArray.mk (u64ToLeBytes a0).toArray
+
+private def mkQueryInputs (d0 d1 ix : ByteArray) : Query.Inputs (Fin 2) :=
+  let pk0 : Pubkey := ⟨1, 0, 0, 0⟩
+  let pk1 : Pubkey := ⟨2, 0, 0, 0⟩
+  let prog : Pubkey := ⟨9, 0, 0, 0⟩
+  { key := fun i => if i = 0 then pk0 else pk1
+    acct := fun i => if i = 0 then ⟨pk0, prog, 1000, d0, false⟩ else ⟨pk1, prog, 1000, d1, false⟩
+    writable := fun _ => true
+    signer := fun _ => false
+    ix := ix
+    pid := prog }
+
+/-- Concrete non-vacuous witnesses for Shape 4 (`Query.branch`): BOTH arms succeed AND BOTH
+    arms reject with their exact error codes (`4001`, `4002`). -/
+theorem shape4_query_branch_non_vacuous :
+    let xArm0Ok := mkQueryInputs (mkWordsBuf 0 100 0) (mkWordsBuf 0 0 0) (mkArgBuf 40)
+    let xArm0Err := mkQueryInputs (mkWordsBuf 0 30 0) (mkWordsBuf 0 0 0) (mkArgBuf 40)
+    let xArm1Ok := mkQueryInputs (mkWordsBuf 1 0 0) (mkWordsBuf 0 70 50) (mkArgBuf 100)
+    let xArm1Err := mkQueryInputs (mkWordsBuf 1 0 0) (mkWordsBuf 0 20 30) (mkArgBuf 100)
+    shape4Handler.read.eval xArm0Ok = .ok (100, 40) ∧
+    shape4Handler.read.eval xArm0Err = .error 4001 ∧
+    shape4Handler.read.eval xArm1Ok = .ok (120, 100) ∧
+    shape4Handler.read.eval xArm1Err = .error 4002 :=
+  ⟨rfl, rfl, rfl, rfl⟩
+
+/-- Concrete non-vacuous witnesses for Shape 5 (nested `Query.branch` across 3 arms + rejections). -/
+theorem shape5_nested_query_branch_non_vacuous :
+    let xT0Ok := mkQueryInputs (mkWordsBuf 0 200 0) (mkWordsBuf 0 0 0) (mkArgBuf 50)
+    let xT0Err := mkQueryInputs (mkWordsBuf 0 0 0) (mkWordsBuf 0 0 0) (mkArgBuf 50)
+    let xT1Ok := mkQueryInputs (mkWordsBuf 1 0 0) (mkWordsBuf 0 180 0) (mkArgBuf 50)
+    let xT1Err := mkQueryInputs (mkWordsBuf 1 0 0) (mkWordsBuf 0 20 0) (mkArgBuf 50)
+    let xT2Ok := mkQueryInputs (mkWordsBuf 2 0 0) (mkWordsBuf 0 0 90) (mkArgBuf 10)
+    let xT2Err := mkQueryInputs (mkWordsBuf 2 0 0) (mkWordsBuf 0 0 15) (mkArgBuf 10)
+    shape5Handler.read.eval xT0Ok = .ok (200, 50, 0) ∧
+    shape5Handler.read.eval xT0Err = .error 5010 ∧
+    shape5Handler.read.eval xT1Ok = .ok (180, 50, 1) ∧
+    shape5Handler.read.eval xT1Err = .error 5011 ∧
+    shape5Handler.read.eval xT2Ok = .ok (90, 10, 2) ∧
+    shape5Handler.read.eval xT2Err = .error 5012 :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
-  for nm in [``shape1Entry, ``shape2Entry, ``shape3Entry, ``shape4Entry] do
+  for nm in [``shape1Entry, ``shape2Entry, ``shape3Entry, ``shape4Entry, ``shape5Entry] do
     match LeanSVM.Compiler.compileEntrypointCertifiedStrict env nm with
     | .ok res =>
       if !res.lowerValid then

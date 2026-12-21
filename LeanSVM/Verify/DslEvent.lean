@@ -648,7 +648,8 @@ private def destructureSolanaMProdBind : Simp.Simproc := fun e => do
 def lowerDslControl (unfoldDecls rflLemmas : Array Name) (e : Expr) :
     MetaM (Expr × Option Expr) := do
   let used := e.getUsedConstants
-  if !used.contains ``Query.Scalar.run && !used.contains ``Query.run then
+  if !used.contains ``Query.Scalar.run && !used.contains ``Query.run &&
+      !used.contains ``LeanSVM.Writes.emit then
     return (e, none)
   let mut thms : SimpTheorems := {}
   for n in unfoldDecls do
@@ -656,7 +657,8 @@ def lowerDslControl (unfoldDecls rflLemmas : Array Name) (e : Expr) :
   for n in rflLemmas do
     thms ← thms.addConst n
   for n in #[``scalar_run_ite, ``scalar_run_dite, ``scalar_run_cond, ``scalar_run_option,
-             ``query_run_ite, ``query_run_dite, ``query_run_cond, ``query_run_option] do
+             ``query_run_ite, ``query_run_dite, ``query_run_cond, ``query_run_option,
+             ``writes_emit_ite, ``writes_emit_dite] do
     thms ← thms.addConst n
   let simprocs ← Simp.getSimprocs
   let ctx ← Simp.mkContext
@@ -665,6 +667,13 @@ def lowerDslControl (unfoldDecls rflLemmas : Array Name) (e : Expr) :
   let (res1, _) ← Simp.main e ctx (methods := Simp.mkDefaultMethodsCore #[simprocs])
   if res1.proof?.isNone then
     return (e, none)
+  let mut thmsEta : SimpTheorems := {}
+  for n in #[``solanaM_ite_eta, ``solanaM_dite_eta] do
+    thmsEta ← thmsEta.addConst n
+  let ctxEta ← Simp.mkContext
+    (config := { zeta := true, beta := true, iota := true, proj := true, decide := true })
+    (simpTheorems := #[thmsEta]) (congrTheorems := ← getSimpCongrTheorems)
+  let (resEta, _) ← Simp.main res1.expr ctxEta
   let mut prodProcs : Simp.Simprocs := {}
   prodProcs := prodProcs.addCore
     #[.const ``Bind.bind 6, .star, .star, .star, .star, .star, .star]
@@ -672,12 +681,17 @@ def lowerDslControl (unfoldDecls rflLemmas : Array Name) (e : Expr) :
   let ctx2 ← Simp.mkContext
     (config := { zeta := false, beta := false, iota := false, proj := false, decide := false })
     (simpTheorems := #[]) (congrTheorems := ← getSimpCongrTheorems)
-  let (res2, _) ← Simp.main res1.expr ctx2 (methods := Simp.mkDefaultMethodsCore #[prodProcs])
-  let prf? ← match res1.proof?, res2.proof? with
+  let (res2, _) ← Simp.main resEta.expr ctx2 (methods := Simp.mkDefaultMethodsCore #[prodProcs])
+  let prf12? ← match res1.proof?, resEta.proof? with
     | none, none => pure none
     | some p1, none => pure (some p1)
+    | none, some pe => pure (some pe)
+    | some p1, some pe => pure (some (← mkEqTrans p1 pe))
+  let prf? ← match prf12?, res2.proof? with
+    | none, none => pure none
+    | some p12, none => pure (some p12)
     | none, some p2 => pure (some p2)
-    | some p1, some p2 => pure (some (← mkEqTrans p1 p2))
+    | some p12, some p2 => pure (some (← mkEqTrans p12 p2))
   return (res2.expr, prf?)
 
 /-- Lower any `Pubkey` `BEq`/`bne` (`instBEqPubkey`) comparisons to inline 4-word `UInt64` compares.

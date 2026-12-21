@@ -111,6 +111,7 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Svm.DeclStage,
     `LeanSVM.Verify.DslPostStage,
     `LeanSVM.Verify.DslStageRunKit,
+    `LeanSVM.Verify.DslForLegs,
     `LeanSVM.Verify.Simd0460,
     `LeanSVM.Verify.Simd0460Bridge,
     `LeanSVM.Verify.Query,

@@ -105,8 +105,11 @@ export LeanSVM
 export LeanSVM.Verify.DslCpiPolicyFrame
   (ForeignLamLe ForeignLamDisjoint
    cpiPolicyAgave_foreignLamLe cpiPolicyAgave_foreignLamLe_after_prep
-   token2022CpiIsolated cpiPolicyAgave_token2022CpiIsolated
-   cpiPolicyAgaveToken2022_isolated token2022CpiHandler_isolated)
+   cpiWriteback_credit_word cpiWriteback_preserve_word
+   cpiPolicyAgave_writeback_foreignLamLe sysInvokeSignedC_foreignLamLe
+   token2022CpiIsolated finish_token2022CpiIsolated
+   cpiPolicyAgaveToken2022_isolated token2022CpiHandler_isolated
+   token2022CpiIsolated_writeback)
 
 /-! ### `#139` `Query.forLegs` with Per-Leg Trailing Accounts & Read-After-Write -/
 
@@ -118,6 +121,10 @@ export LeanSVM.Verify.DslForLegs
    runForLegsWriteList runForLegsWrite
    runForLegsWriteList_eq_writeWords runForLegsWrite_eq_writeWords
    forLegsWrite_step_preserves_other_slot
-   writesForLegs_readAfterWrite writesForLegs_memStackOr)
+   writesForLegs_readAfterWrite writesForLegs_memStackOr
+   runForLegsMutList runForLegsMut
+   runForLegsMutList_append runForLegsMutList_err_of_step_err
+   runForLegsMutList_inv_frame runForLegsMut_inv_frame
+   runForLegsMutList_slot_preserves_other)
 
 end LeanSVM.Svm.DeclExt

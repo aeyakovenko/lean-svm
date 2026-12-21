@@ -21,7 +21,7 @@ algebra:
    - `signerWritable`, `mem_signerWritable_iff`
    - `cpi_data_owner_unchanged_of_owner`
    - `cpi_unchanged_of_owner` (for `Contract.invoke` outcomes and `Contract.Foreign` callees)
-   - `externalTx_unchanged_of_owner_and_not_writable`
+   - `externalTx_preserves_of_owner_ne`
 3. **`Footprint` Algebra (`writes ⊆ targets`)**:
    - `Footprint a` structure + `apply_eq`, `apply_lamports`, `apply_data`, `apply_owner`,
      `nonTarget_unchanged`, `weaken`, `noop`, `fail`, `store`, `words`, `transfer`, `seq`, `invoke`
