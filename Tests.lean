@@ -8,6 +8,7 @@ import LeanSVM.Verify.DslCpiClockT22Test
 import LeanSVM.Verify.DslLifecycleTest
 import LeanSVM.Verify.DslGenericEntryTest
 import LeanSVM.Verify.DslLedgerTest
+import LeanSVM.Verify.DslLedgerExtTest
 import LeanSVM.Verify.DslTrailAndMatcherTest
 import LeanSVM.Verify.DslCpiTraceErrTest
 import LeanSVM.Verify.DslLivenessTest

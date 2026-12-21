@@ -13,7 +13,9 @@ import LeanSVM.Verify.DslCpiEffectExt
 import LeanSVM.Verify.DslLifecycle
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslLedger
+import LeanSVM.Verify.DslLedgerExt
 import LeanSVM.Verify.DslTrailAndMatcher
+import LeanSVM.Verify.DslTrailAndMatcherExt
 import LeanSVM.Verify.DslCpiTraceErr
 import LeanSVM.Verify.DslLiveness
 
@@ -97,10 +99,21 @@ export LeanSVM.Verify.DslLedger (KeyedLedger LedgerSpec SvmLedgerSpec vaultSplBa
 export LeanSVM.Verify.DslLedger.MultiOpLedger
   (SvmOpVc VaultPdaGuarded AllProgOwned ChainLedgerInv SvmContribProtected)
 
+export LeanSVM.Verify.DslLedgerExt
+  (handlerNFootprint handlerNEvFootprint branchNFootprint DslLedgerStep DslLedgerReach
+   verifiedHandlerN_preserves_solvency verifiedHandlerNEv_preserves_solvency
+   branchHandlerN_preserves_solvency verifiedCpiEffect_spl2022_preserves_solvency
+   verifiedCpiClock_spl2022_preserves_solvency token2022_cpi_vault_solvency_step
+   dslLedgerReach_preserves_solvency)
+
 export LeanSVM.Verify.DslTrailAndMatcher
   (DupRole withPrefixWithDup parsePrefixWithDup
    TrailCursor TrailCheck TrailPred trailAllFreshWord trailFindByKeyPtr
    CounterpartySpec MatcherAssumption MatcherQuote MatcherCpiRead)
+
+export LeanSVM.Verify.DslTrailAndMatcherExt
+  (matcherReadQuote matcherCpi_backward_with_assumption matcherCpi_forward_with_assumption
+   verifiedHandlerN_entryWithDup_backward_ok)
 
 export LeanSVM.Verify.DslCpiTraceErr
   (PreservesCpiTraceErr PreservesCpiTraceBoth PureErr PureBoth
