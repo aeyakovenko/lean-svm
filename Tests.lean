@@ -15,6 +15,9 @@ import LeanSVM.Verify.DslTrailAndMatcherExtTest
 import LeanSVM.Verify.DslPdaAndDeltaTest
 import LeanSVM.Verify.DslCpiTraceErrTest
 import LeanSVM.Verify.DslLivenessTest
+import LeanSVM.Verify.DslSplForwardTest
+import LeanSVM.Verify.DslSubWordAndSizeTest
+import LeanSVM.Verify.DslPubkeyQueryTest
 import LeanSVM.Verify.DslCheckedResultTest
 import LeanSVM.Verify.DslCheckedResultCpiTest
 import LeanSVM.Verify.Token2022Ata170Test

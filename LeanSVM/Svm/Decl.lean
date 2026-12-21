@@ -19,6 +19,9 @@ import LeanSVM.Verify.DslTrailAndMatcherExt
 import LeanSVM.Verify.DslCpiTraceErr
 import LeanSVM.Verify.DslLiveness
 import LeanSVM.Verify.DslPdaAndDelta
+import LeanSVM.Verify.DslSplForward
+import LeanSVM.Verify.DslSubWordAndSize
+import LeanSVM.Verify.DslPubkeyQuery
 
 /-!
 # LeanSVM.Svm.Decl
@@ -134,6 +137,29 @@ export LeanSVM.Verify.DslPdaAndDelta
    cpiReadBeforeAfter cpiReadBeforeAfter_ok_iff
    balanceDeltaAcrossCpi balanceDeltaAcrossCpi_ok_iff
    balanceDeltaAcrossCpi_eq_token2022_transferChecked)
+
+export LeanSVM.Verify.DslSplForward
+  (SafeDistinct verify_cpi_state_distinct
+   SplChainPreV1 ChainAcct2022Layout SplChainPre2022 SplModelPred
+   verifiedCpiHandler2_spl_iff verifiedCpiEffect_spl_iff verifiedCpiEffect_spl2022_iff)
+
+export LeanSVM.Verify.DslSubWordAndSize
+  (requireExactSize requireMaxSize ExactAccountSpec requireExactSizes
+   withExactSizes withExactSizesEv withExactSizesCpi2
+   patchWordU8 patchWordU16 patchWordU32 putU8 putU16 putU32
+   patchU8_byte putU8_read_self putU8_read_other_byte
+   patchU16_byte putU16_read_self putU16_read_other_byte
+   patchU32_byte putU32_read_self putU32_read_other_byte
+   apply_putU8_byte apply_putU16_read_self apply_putU32_read_self)
+
+export LeanSVM.Verify.DslPubkeyQuery
+  (pubkeyField argPubkey argPubkeyAt
+   pubkeyFieldEqConst pubkeyFieldIsZero pubkeyFieldNonZero
+   keyEqConst keyIsZero keyNonZero
+   requirePubkeyFieldEqConst requirePubkeyFieldIsZero requirePubkeyFieldNonZero
+   requireKeyEqConst requireKeyIsZero requireKeyNonZero
+   putPubkey putPubkey_fits apply_putPubkey_read_self apply_putPubkey_read_other_byte
+   apply_putPubkey_preserves_other_u64 apply_putPubkey_preserves_other_pubkey)
 
 /-- Declarative `Query.Inputs` over the canonical `n`-account transaction prefix. -/
 def prefixInputs {n : Nat} (c : LeanSVM.Verify.Chain) (metas : List LeanSVM.Verify.TxAccMeta)

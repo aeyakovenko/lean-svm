@@ -162,3 +162,6 @@ import LeanSVM.Verify.DslTrailAndMatcherExt
 import LeanSVM.Verify.DslCpiTraceErr
 import LeanSVM.Verify.DslLiveness
 import LeanSVM.Verify.DslPdaAndDelta
+import LeanSVM.Verify.DslSplForward
+import LeanSVM.Verify.DslSubWordAndSize
+import LeanSVM.Verify.DslPubkeyQuery
