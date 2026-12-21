@@ -121,7 +121,7 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
       cases hlt : decide (0 < cert.minSlots) with
       | false =>
         simp only [transferBinImm, hlt, Bool.and_false, getReg_setReg_same,
-          checkMemAccess, Bool.not_false] at hSt0
+          checkMemAccess, checkSlotBaseAccess, Bool.not_false] at hSt0
         cases hSt0
       | true =>
         have hT1 : transferBinImm cert.minSlots env0.preCpi .add64 .inputPtr 8 = .slotBase 0 := by
@@ -129,7 +129,7 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
         rw [hT1, getReg_setReg_same] at hSt0
         have hMa80 : checkMemAccess (env0.setReg 1 (.slotBase 0)) false (.slotBase 0)
             (80 : Int16).toInt (rodataStride .b8) = true := by
-          simp [checkMemAccess, rodataStride, show (80 : Int16).toInt = 80 by decide]
+          simp [checkMemAccess, checkSlotBaseAccess, rodataStride, show (80 : Int16).toInt = 80 by decide]
         have hB8 : (MemSize.b8 == MemSize.b8) = true := rfl
         have hDisp80 : ((80 : Int16).toInt == 80) = true := by decide
         simp only [hMa80, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hB8, hDisp80] at hSt0

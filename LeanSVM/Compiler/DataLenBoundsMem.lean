@@ -158,6 +158,27 @@ private theorem slot_access_of_eff {layout : DataLenLayout} {mem : UInt64 → UI
   · exact access_in_bounds_of_header hSlot (by omega) (by omega)
   · exact access_in_bounds_of_slot hLive hSlot (by omega) (by omega)
 
+/-- Soundness of `checkSlotBaseAccess` at any address equal to `s.basePtr + disp`. -/
+private theorem slotBase_access_sound {layout : DataLenLayout} {env : DataLenEnv}
+    {mem : UInt64 → UInt8} {isWrite : Bool} {slot w : Nat} {disp : Int} {s : SlotLayout}
+    {addr : Ptr} (hLive : layout.LiveBoundsIntact mem)
+    (hs : layout.slots[slot]? = some s) (hMin : env.getMinLen slot ≤ s.curDataLen mem)
+    (hAddr : (addr.toNat : Int) = (s.basePtr.toNat : Int) + disp)
+    (hChk : checkSlotBaseAccess env isWrite slot disp w = true) :
+    AccountDataAccessInBounds (layout.liveRegions mem) addr w := by
+  have hShift : (if isWrite then
+      decide (-88 ≤ disp - 88 ∧ disp - 88 + (w : Int) ≤ -8) ||
+        decide (0 ≤ disp - 88 ∧ (disp - 88).toNat + w ≤ env.getMinLen slot)
+    else
+      decide (-88 ≤ disp - 88 ∧ disp - 88 + (w : Int) ≤ 0) ||
+        decide (0 ≤ disp - 88 ∧ (disp - 88).toNat + w ≤ env.getMinLen slot)) = true := by
+    unfold checkSlotBaseAccess at hChk
+    cases isWrite
+    all_goals simp only [Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hChk ⊢
+    all_goals rcases hChk with ⟨h1, h2⟩ | ⟨h1, h2⟩
+    all_goals first | exact Or.inl ⟨by omega, by omega⟩ | exact Or.inr ⟨by omega, by omega⟩
+  exact slot_access_of_eff hLive hs hMin (by omega) hShift
+
 /-- General bounds soundness for ANY access width `w ≤ 1024` (covering both direct IR loads/stores
     with `w ∈ {1, 2, 4, 8}` and memory-reading syscalls `sol_log_` / `sol_set_return_data`). -/
 theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
@@ -174,38 +195,49 @@ theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {
   cases hk : env.getReg base with
   | inputPtr =>
     rw [hk] at hBase hChk
-    simp only [checkMemAccess, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hChk
-    rcases hChk with ⟨_, h0, hw8⟩
+    simp only [checkMemAccess, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true',
+      decide_eq_true_eq] at hChk
     have hVNat : (st.vregs base).toNat = layout.inputBase.toNat := congrArg UInt64.toNat hBase
     have hInNW := layout.hInputNW
-    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
-    refine access_in_bounds_of_disjoint fun s hsMem => Or.inl ?_
-    have hDp := s.dataPtr_toNat
-    have hD := layout.hInputDisj s hsMem
-    omega
+    rcases hChk with ⟨_, h0, hw8⟩ | hSlot
+    · have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+      refine access_in_bounds_of_disjoint fun s hsMem => Or.inl ?_
+      have hDp := s.dataPtr_toNat
+      have hD := layout.hInputDisj s hsMem
+      omega
+    · cases hs : layout.slots[0]? with
+      | none =>
+        have hNil : layout.slots = [] := by simpa using hs
+        intro entry hMem
+        simp [DataLenLayout.liveRegions, hNil] at hMem
+      | some s =>
+        have hb : s.basePtr.toNat = layout.inputBase.toNat + 8 := by
+          rw [layout.hSlot0 s hs, UInt64.toNat_add, show (8 : UInt64).toNat = 8 from rfl,
+            Nat.mod_eq_of_lt (by omega)]
+        have hNW := s.hNoWrap
+        have hDisp : 8 ≤ off.toInt := by
+          unfold checkSlotBaseAccess at hSlot
+          cases isWrite
+          all_goals simp only [Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true,
+            decide_eq_true_eq] at hSlot
+          all_goals rcases hSlot with ⟨_, _⟩ | ⟨_, _⟩
+          all_goals omega
+        have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+        exact slotBase_access_sound hEnv.hLive hs (hEnv.hMinLen 0 s hs) (by omega) hSlot
   | slotBase slot =>
     rw [hk] at hBase hChk
     rcases hBase with ⟨s, hs, hEq⟩
     have hVNat : (st.vregs base).toNat = s.basePtr.toNat := congrArg UInt64.toNat hEq
     have hNW := s.hNoWrap
-    have hShift : (if isWrite then
-        decide (-88 ≤ off.toInt - 88 ∧ off.toInt - 88 + (w : Int) ≤ -8) ||
-          decide (0 ≤ off.toInt - 88 ∧ (off.toInt - 88).toNat + w ≤ env.getMinLen slot)
-      else
-        decide (-88 ≤ off.toInt - 88 ∧ off.toInt - 88 + (w : Int) ≤ 0) ||
-          decide (0 ≤ off.toInt - 88 ∧ (off.toInt - 88).toNat + w ≤ env.getMinLen slot)) = true := by
-      simp only [checkMemAccess] at hChk
-      cases isWrite
-      all_goals simp only [Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hChk ⊢
-      all_goals rcases hChk with ⟨h1, h2⟩ | ⟨h1, h2⟩
-      all_goals first | exact Or.inl ⟨by omega, by omega⟩ | exact Or.inr ⟨by omega, by omega⟩
+    simp only [checkMemAccess] at hChk
     have hOffGe : 0 ≤ off.toInt := by
+      unfold checkSlotBaseAccess at hChk
       cases isWrite
-      all_goals simp only [Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hShift
-      all_goals rcases hShift with ⟨_, _⟩ | ⟨_, _⟩
+      all_goals simp only [Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hChk
+      all_goals rcases hChk with ⟨_, _⟩ | ⟨_, _⟩
       all_goals omega
     have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
-    exact slot_access_of_eff hEnv.hLive hs (hEnv.hMinLen slot s hs) (by omega) hShift
+    exact slotBase_access_sound hEnv.hLive hs (hEnv.hMinLen slot s hs) (by omega) hChk
   | slotData slot off0 =>
     rw [hk] at hBase hChk
     rcases hBase with ⟨s, hs, hOffLo, hOffHi, hVNat⟩
@@ -345,6 +377,19 @@ private theorem slot_write_headers_agree {layout : DataLenLayout} {mem : UInt64 
       rcases hRange with ⟨_, _⟩ | ⟨_, _⟩
       all_goals omega
 
+private theorem slotBase_write_headers {layout : DataLenLayout} {env : DataLenEnv}
+    {mem : UInt64 → UInt8} {slot : Nat} {disp : Int} {s : SlotLayout} {addr : Ptr}
+    {sz : MemSize} {val : UInt64} (hLive : layout.LiveBoundsIntact mem)
+    (hs : layout.slots[slot]? = some s) (hMin : env.getMinLen slot ≤ s.curDataLen mem)
+    (hAddr : (addr.toNat : Int) = (s.basePtr.toNat : Int) + disp)
+    (hChk : checkSlotBaseAccess env true slot disp (rodataStride sz) = true) :
+    layout.HeadersAgree mem (storeBytes mem addr sz val) := by
+  simp only [checkSlotBaseAccess, ↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hChk
+  exact slot_write_headers_agree hLive hs
+    (by rcases hChk with ⟨h1, h2⟩ | ⟨h1, h2⟩
+        · exact Or.inl ⟨by omega, by omega⟩
+        · exact Or.inr ⟨by omega, by omega⟩)
+
 theorem checkWrite_preserves_headers {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
     {base : VReg} {off : Int16} {sz : MemSize} {val : UInt64}
     (hEnv : DataLenEnvHolds layout env st)
@@ -356,22 +401,39 @@ theorem checkWrite_preserves_headers {layout : DataLenLayout} {env : DataLenEnv}
   have hoLe : off.toInt < 32768 := Int16.toInt_lt off
   have hM : maxTrackedDataOff.toNat = 10485760 := rfl
   cases hk : env.getReg base with
+  | inputPtr =>
+    rw [hk] at hBase hChk
+    simp only [checkMemAccess, Bool.not_true, Bool.false_and, Bool.false_or] at hChk
+    cases hs : layout.slots[0]? with
+    | none =>
+      have hNil : layout.slots = [] := by simpa using hs
+      intro s' hs'
+      simp [hNil] at hs'
+    | some s =>
+      have hVNat : (st.vregs base).toNat = layout.inputBase.toNat := congrArg UInt64.toNat hBase
+      have hInNW := layout.hInputNW
+      have hb : s.basePtr.toNat = layout.inputBase.toNat + 8 := by
+        rw [layout.hSlot0 s hs, UInt64.toNat_add, show (8 : UInt64).toNat = 8 from rfl,
+          Nat.mod_eq_of_lt (by omega)]
+      have hNW := s.hNoWrap
+      have hDisp : 8 ≤ off.toInt := by
+        simp only [checkSlotBaseAccess, ↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hChk
+        rcases hChk with ⟨_, _⟩ | ⟨_, _⟩
+        all_goals omega
+      have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+      exact slotBase_write_headers hEnv.hLive hs (hEnv.hMinLen 0 s hs) (by omega) hChk
   | slotBase slot =>
     rw [hk] at hBase hChk
     rcases hBase with ⟨s, hs, hEq⟩
     have hVNat : (st.vregs base).toNat = s.basePtr.toNat := congrArg UInt64.toNat hEq
-    have hMin := hEnv.hMinLen slot s hs
     have hNW := s.hNoWrap
-    have hLeRes := hEnv.hLive s (List.mem_of_getElem? hs)
-    simp only [checkMemAccess, ↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hChk
-    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off)
-      (by rcases hChk with ⟨_, _⟩ | ⟨_, _⟩
-          all_goals omega)
-      (by omega)
-    exact slot_write_headers_agree hEnv.hLive hs
-      (by rcases hChk with ⟨h1, h2⟩ | ⟨h1, h2⟩
-          · exact Or.inl ⟨by omega, by omega⟩
-          · exact Or.inr ⟨by omega, by omega⟩)
+    simp only [checkMemAccess] at hChk
+    have hOffGe : 0 ≤ off.toInt := by
+      simp only [checkSlotBaseAccess, ↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hChk
+      rcases hChk with ⟨_, _⟩ | ⟨_, _⟩
+      all_goals omega
+    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    exact slotBase_write_headers hEnv.hLive hs (hEnv.hMinLen slot s hs) (by omega) hChk
   | slotData slot off0 =>
     rw [hk] at hBase hChk
     rcases hBase with ⟨s, hs, hOffLo, hOffHi, hVNat⟩
@@ -397,7 +459,7 @@ theorem checkWrite_preserves_headers {layout : DataLenLayout} {env : DataLenEnv}
     left
     have hGe := s'.hGeLo
     omega
-  | inputPtr | ixData _ | rodataPtr | slotDataLen _ | slotStrideUnaligned _ | slotStride _
+  | ixData _ | rodataPtr | slotDataLen _ | slotStrideUnaligned _ | slotStride _
   | constVal _ | cmpLen _ _ _ | unknown =>
     rw [hk] at hChk
     simp [checkMemAccess] at hChk

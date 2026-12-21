@@ -537,6 +537,34 @@ theorem step_preserves_env {layout : DataLenLayout} {numSlots curRank : Nat}
               omega
             exact ⟨s, hs, by rw [hAddr]⟩
           · trivial
+        | inputPtr =>
+          rw [hkb] at hb
+          dsimp only
+          split
+          · rename_i hm
+            simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hm
+            rcases hm with ⟨hm88, hPos⟩
+            have hLt : 0 < layout.slots.length := Nat.lt_of_lt_of_le hPos hNum
+            have hs : layout.slots[0]? = some layout.slots[0] := List.getElem?_eq_getElem hLt
+            have hb0 := layout.hSlot0 _ hs
+            have hNW := (layout.slots[0]).hNoWrap
+            have hInNW := layout.hInputNW
+            have hVNat : (st.vregs base).toNat = layout.inputBase.toNat := congrArg UInt64.toNat hb
+            have hbN : (layout.slots[0]).basePtr.toNat = layout.inputBase.toNat + 8 := by
+              rw [hb0, UInt64.toNat_add, show (8 : UInt64).toNat = 8 from rfl,
+                Nat.mod_eq_of_lt (by omega)]
+            have hAddr : st.vregs base + signExt16 off =
+                (layout.slots[0]).basePtr + ABI.accDataLenOffset := by
+              apply UInt64.toNat_inj.mp
+              have h1 := signExt16_add_toNat (a := st.vregs base) (off := off)
+                (by omega) (by omega)
+              have h2 : ((layout.slots[0]).basePtr + ABI.accDataLenOffset).toNat =
+                  (layout.slots[0]).basePtr.toNat + 80 := by
+                rw [UInt64.toNat_add, show ABI.accDataLenOffset.toNat = 80 from rfl,
+                  Nat.mod_eq_of_lt (by omega)]
+              omega
+            exact ⟨_, hs, by rw [hAddr]⟩
+          · trivial
         | slotData slot off0 =>
           rw [hkb] at hb
           rcases hb with ⟨s, hs, hOffLo, hOffHi, hVNat⟩

@@ -15,7 +15,7 @@
   - CFG edge subsumption (`envSrc ⊑ envDst`) and helper call contracts are checked in a single
     pass over all functions and basic blocks (`checkDataLenBounds`).
 
-  Also provides an executable worklist synthesizer `synthDataLenBoundsCert`.
+  The worklist synthesizer `synthDataLenBoundsCert` lives in `DataLenBoundsSynth`.
 -/
 import LeanSVM.Compiler.IR
 import LeanSVM.SBPF.IsaSemantics
@@ -210,6 +210,18 @@ def isStackOutSyscall (sym : String) : Bool :=
 def isCpiSyscall (sym : String) : Bool :=
   sym == "sol_invoke_signed_c"
 
+/-- Access at byte displacement `disp` from a non-duplicate account entry base: header reads in
+    `[0, 88)`, header writes in `[0, 80)` (never `data_len`), data accesses within `minLen`. -/
+def checkSlotBaseAccess (env : DataLenEnv) (isWrite : Bool) (slot : Nat)
+    (disp : Int) (w : Nat) : Bool :=
+  let wi : Int := (w : Int)
+  if isWrite then
+    decide (0 ≤ disp ∧ disp + wi ≤ 80) ||
+    decide (88 ≤ disp ∧ (disp - 88).toNat + w ≤ env.getMinLen slot)
+  else
+    decide (0 ≤ disp ∧ disp + wi ≤ 88) ||
+    decide (88 ≤ disp ∧ (disp - 88).toNat + w ≤ env.getMinLen slot)
+
 /-- Check whether a memory load (`isWrite = false`) or store (`isWrite = true`) of byte width `w`
     at `[baseKind + disp, baseKind + disp + w)` is strictly within bounds and never touches the
     SIMD-0460 10 KiB growth reserve or overwrites the serialized `data_len` header. -/
@@ -217,15 +229,9 @@ def checkMemAccess (env : DataLenEnv) (isWrite : Bool) (baseKind : PtrKind)
     (disp : Int) (w : Nat) : Bool :=
   match baseKind with
   | .inputPtr =>
-    !isWrite && decide (disp = 0 ∧ w = 8)
-  | .slotBase slot =>
-    let wi : Int := (w : Int)
-    if isWrite then
-      decide (0 ≤ disp ∧ disp + wi ≤ 80) ||
-      decide (88 ≤ disp ∧ (disp - 88).toNat + w ≤ env.getMinLen slot)
-    else
-      decide (0 ≤ disp ∧ disp + wi ≤ 88) ||
-      decide (88 ≤ disp ∧ (disp - 88).toNat + w ≤ env.getMinLen slot)
+    -- Compiled code folds account 0's offsets into the input pointer (`base 0 = input + 8`).
+    (!isWrite && decide (disp = 0 ∧ w = 8)) || checkSlotBaseAccess env isWrite 0 (disp - 8) w
+  | .slotBase slot => checkSlotBaseAccess env isWrite slot disp w
   | .slotData slot off0 =>
     let eff := off0 + disp
     let wi : Int := (w : Int)
@@ -372,6 +378,7 @@ def checkAndStepStmt (numSlots curRank : Nat) (helpers : List Func)
       let resKind :=
         if sz == .b8 then
           match bk with
+          | .inputPtr => if disp == 88 && decide (0 < numSlots) then .slotDataLen 0 else .unknown
           | .slotBase slot => if disp == 80 then .slotDataLen slot else .unknown
           | .slotData slot off0 => if off0 + disp == -8 then .slotDataLen slot else .unknown
           | _ => .unknown
@@ -553,114 +560,5 @@ def checkDataLenBounds (cert : DataLenBoundsCert) (prog : Program) : Bool :=
     | some hc =>
       funcHasNoCpi hf &&
       checkFuncDataLenBounds cert.minSlots helpers cert.helpers hf hc
-
-/-! ### 7. Executable Worklist Certificate Synthesizer -/
-
-/-- Join a candidate environment into block `bid`'s map entry, returning `(updatedMap, changed)`. -/
-private def joinBlockEnv (envMap : List (BlockId × DataLenEnv)) (bid : BlockId)
-    (cand : DataLenEnv) : List (BlockId × DataLenEnv) × Bool :=
-  match assocGet envMap bid with
-  | none => (assocSet envMap bid cand, true)
-  | some old =>
-    if cand.le old then (envMap, false)
-    else (assocSet envMap bid (old.join cand), true)
-
-/-- Push outgoing edges of `blk` under `env1` into the worklist state. -/
-private def propagateTerm (blocks : List Block) (blk : Block) (env1 : DataLenEnv)
-    (envMap : List (BlockId × DataLenEnv)) (wl : List BlockId) :
-    Option (List (BlockId × DataLenEnv) × List BlockId) :=
-  let pushEdge (st : List (BlockId × DataLenEnv) × List BlockId)
-      (tgt : BlockId) (args : Array VReg) (e : DataLenEnv) :
-      Option (List (BlockId × DataLenEnv) × List BlockId) :=
-    match findBlockById? blocks tgt with
-    | none => none
-    | some tb =>
-      if args.size == tb.params.size && listNoDupNat tb.params.toList then
-        let (m', chg) := joinBlockEnv st.1 tgt (e.bindParams tb.params args)
-        some (m', if chg then tgt :: st.2 else st.2)
-      else none
-  match blk.term with
-  | .jmp tgt args => pushEdge (envMap, wl) tgt args env1
-  | .br _ tBlk tArgs eBlk eArgs
-  | .brCmp _ _ _ tBlk tArgs eBlk eArgs
-  | .brCmpImm _ _ _ tBlk tArgs eBlk eArgs =>
-    let (tEnv, eEnv) := refineTerm blk.term env1
-    match pushEdge (envMap, wl) tBlk tArgs tEnv with
-    | none => none
-    | some st1 => pushEdge st1 eBlk eArgs eEnv
-  | .ret _ | .unreach => some (envMap, wl)
-
-/-- Bounded worklist abstract interpreter synthesizing a `FuncDataLenCert` for one function. -/
-private def synthFuncWorklist (numSlots curRank : Nat) (helpers : List Func)
-    (helperCerts : List (String × FuncDataLenCert))
-    (blocks : List Block) :
-    Nat → List (BlockId × DataLenEnv) → List BlockId → Option (List (BlockId × DataLenEnv))
-  | 0, _, _ => none
-  | _ + 1, envMap, [] => some envMap
-  | fuel + 1, envMap, bid :: rest =>
-    match findBlockById? blocks bid, assocGet envMap bid with
-    | some blk, some env0 =>
-      match checkAndStepStmts numSlots curRank helpers helperCerts blk.stmts.toList env0 with
-      | none => none
-      | some env1 =>
-        match propagateTerm blocks blk env1 envMap rest with
-        | none => none
-        | some (envMap', wl') =>
-          synthFuncWorklist numSlots curRank helpers helperCerts blocks fuel envMap' wl'
-    | _, _ => none
-
-/-- Compute the smallest `minSlots` covering all slot indices referenced in a block table. -/
-private def neededSlotsOfBlocks (bs : List (BlockId × DataLenEnv)) : Nat :=
-  bs.foldl (fun acc (_, env) =>
-    let rMax := env.regs.foldl (fun a p => match p.2.slot? with | some s => max a (s + 1) | none => a) acc
-    env.minLen.foldl (fun a p => max a (p.1 + 1)) rMax) 0
-
-/-- Synthesize a `FuncDataLenCert` for `f` given its parameter contract. -/
-def synthFuncDataLenCert (numSlots curRank : Nat) (helpers : List Func)
-    (helperCerts : List (String × FuncDataLenCert))
-    (f : Func) (paramKinds : Array PtrKind) (paramMinLens : List (Nat × Nat) := [])
-    (retKind : PtrKind := .unknown) : Option FuncDataLenCert :=
-  let initEnv := DataLenEnv.ofParams f.params paramKinds paramMinLens
-  let fuel := (f.blocks.size + 1) * 32
-  match synthFuncWorklist numSlots curRank helpers helperCerts f.blocks.toList fuel [(0, initEnv)] [0] with
-  | none => none
-  | some envMap =>
-    let fcert : FuncDataLenCert :=
-      { paramKinds := paramKinds
-        paramMinLens := paramMinLens
-        retKind := retKind
-        rank := curRank
-        blocks := envMap }
-    if checkFuncDataLenBounds numSlots helpers helperCerts f fcert then some fcert else none
-
-/-- Synthesize a verified `DataLenBoundsCert` for `prog` (entry + helpers with unknown params by
-    default, or with supplied helper contracts) and validate it with `checkDataLenBounds`. -/
-def synthDataLenBoundsCert (prog : Program) (maxSlots : Nat := 16)
-    (helperSpecs : List (String × Array PtrKind × List (Nat × Nat) × PtrKind) := []) :
-    Option DataLenBoundsCert :=
-  let helpers := prog.helpers.toList
-  let helperCerts? : Option (Nat × List (String × FuncDataLenCert)) :=
-    helpers.foldlM (fun (r, acc) hf =>
-      match assocGet helperSpecs hf.labelPrefix with
-      | none => some (r, acc)
-      | some (pk, pml, rk) =>
-        match synthFuncDataLenCert maxSlots r helpers acc hf pk pml rk with
-        | none => none
-        | some hc => some (r + 1, (hf.labelPrefix, hc) :: acc)) (0, [])
-  match helperCerts? with
-  | none => none
-  | some (entryRank, hcerts) =>
-    let entryParams : Array PtrKind :=
-      if prog.entry.params.size == 0 then #[]
-      else #[.inputPtr] ++ Array.replicate (prog.entry.params.size - 1) .unknown
-    match synthFuncDataLenCert maxSlots entryRank helpers hcerts prog.entry entryParams [] .unknown with
-    | none => none
-    | some ecert =>
-      let used := max (neededSlotsOfBlocks ecert.blocks)
-        (hcerts.foldl (fun a p => max a (neededSlotsOfBlocks p.2.blocks)) 0)
-      let cands := (List.range (maxSlots + 1)).filter (fun n => used ≤ n)
-      match cands.find? (fun n => checkDataLenBounds { minSlots := n, entry := ecert, helpers := hcerts } prog) with
-      | some n => some { minSlots := n, entry := ecert, helpers := hcerts }
-      | none => none
 
 end LeanSVM.Compiler.DataLenBounds
