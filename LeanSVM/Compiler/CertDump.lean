@@ -116,7 +116,7 @@ private def reservedLeanKeywords : List String :=
    "noncomputable", "partial", "un" ++ "safe", "ax" ++ "iom", "sor" ++ "ry", "ad" ++ "mit", "return", "for",
    "while", "mut", "try", "catch", "finally", "have", "show", "from", "set_option",
    "universe", "example", "abbrev", "opaque", "deriving", "macro", "syntax", "elab",
-   "mutual", "extends", "true", "false", "Prop", "Type", "Sort"]
+   "mutual", "extends", "export", "initialize", "true", "false", "Prop", "Type", "Sort"]
 
 /-- Validate a dotted Lean identifier (`Foo.Bar.baz`) before interpolating into emitted source,
     rejecting empty segments, invalid characters, and reserved Lean keywords. -/
@@ -444,7 +444,7 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     if helperSpecs.isEmpty then ""
     else
       ",\n        List.map, List.zip, List.zipWith, List.foldl,\n" ++
-      "        show optProg.helpers.toList =\n" ++ helperFuncList ++ " from rfl,\n" ++
+      "        show optProg.helpers.toList =\n" ++ helperFuncList ++ "\n        from rfl,\n" ++
       String.intercalate ",\n" helperCodeEqs
   let helperMachList := (List.range helperSpecs.length).map fun i =>
     s!"  helperCertSpec_{i}.toFunctionReplay optProg wholeInsns optProg.helpers[{i}]!\n" ++
