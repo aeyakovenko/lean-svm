@@ -230,9 +230,11 @@ theorem routerOk_slot_frame {c : Chain} {metas : List TxAccMeta} {signers : List
     rw [hd]
     by_cases hij : i = j
     · subst hij
-      rcases hData hi01 with h | h <;> omega
+      rcases hData hi01 with h | h
+      all_goals omega
     · rcases serializeTx_nonDup_disj_slots c metas signers ix routerProgId hB hi hj hij hndi hnd
-        with h | h <;> omega
+        with h | h
+      all_goals omega
   exact R.frame y (by
       have := hI.1
       omega)

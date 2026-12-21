@@ -424,7 +424,8 @@ theorem routerEntry_ok_elim {c : Chain} {metas : List TxAccMeta} {signers : List
       ¬ inSpanNat d0 16 y := by
     intro y h1 h2
     unfold inSpanNat
-    rcases hDisj01 with h | h <;> omega
+    rcases hDisj01 with h | h
+    all_goals omega
   have hUQ1 : ∀ y : Ptr, q1.toNat ≤ y.toNat →
       y.toNat < q1.toNat + 88 + (c.acctOrEmpty (metas[1]'(by omega)).key).data.size + 10240 →
       uPost.mem y = (serializeTx c metas signers ix routerProgId).mem y :=
@@ -658,7 +659,8 @@ theorem routerEntry_ok_elim {c : Chain} {metas : List TxAccMeta} {signers : List
       omega
     have hN1 : ¬ inSpanNat d1 16 (d0 + UInt64.ofNat off + UInt64.ofNat k) := by
       unfold inSpanNat
-      rcases hDisj01 with h | h <;> omega
+      rcases hDisj01 with h | h
+      all_goals omega
     rw [hd116 _ hLo hN1, hUAcc _ hLo]
   refine
     { nonDup0 := hNd 0, nonDup1 := hNd 1, nonDup2 := hNd 2, wrt0 := hwrt0, wrt1 := hwrt1
