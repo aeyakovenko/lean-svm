@@ -10,6 +10,7 @@ import LeanSVM.Compiler.CertificateArtifact
 import LeanSVM.Compiler.ReplaySpills
 import LeanSVM.Compiler.SpillCertSynth
 import LeanSVM.Compiler.CertDump
+import LeanSVM.Compiler.DataLenBoundsCertify
 import LeanSVM.Verify.DiffOracleVectors
 
 open Lean
@@ -29,6 +30,7 @@ private def usage : String :=
   "  -o <path>         Output Solana sBPF v3 ELF64 .so file path (required for build)\n" ++
   "  --certify         Emit certified pre-peephole ELF (spill-safety, source-bound lowering, .text)\n" ++
   "  --certify-strict  Alias for --certify (full strict certification)\n" ++
+  "  --require-read-bounds  Fail unless the read-bounds VC passes (implies --certify)\n" ++
   "  --certify-artifact <path>  Write canonical SHA-256 certificate (implies --certify)\n" ++
   "  --oracle          Run deterministic JSONL differential oracle over stdin/stdout\n" ++
   "  --self-test       With --oracle, execute all built-in differential oracle vectors\n" ++
@@ -63,7 +65,9 @@ def main (args : List String) : IO UInt32 := do
     return if allOk then 0 else 1
   | ["--oracle"] | ["oracle"] =>
     runOracleStdinLoop (← IO.getStdin)
-  | "certify" :: modStr :: declStr :: flags =>
+  | "certify" :: modStr :: declStr :: rawFlags =>
+    let requireBounds := rawFlags.contains "--require-read-bounds"
+    let flags := rawFlags.filter (· != "--require-read-bounds")
     let (dumpCert?, checkElf?) ← match flags with
       | [] | ["--certify-strict"] => pure (none, none)
       | ["--dump-cert", outPath] => pure (some (outPath, "GeneratedCert"), none)
@@ -92,6 +96,10 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"certify error ({declStr}): {err}"
       return 1
     | .ok res =>
+      if requireBounds && (DataLenBounds.certifyReadBounds res.optProg).isNone then
+        IO.eprintln s!"certify error ({declStr}): read-bounds VC not certified"
+        return 1
+      IO.println (DataLenBounds.readBoundsStatus res.optProg)
       if let some (outPath, certMod) := dumpCert? then
         match ← CertDump.writeCursorCertModule ⟨outPath⟩ certMod modStr declStr res with
         | .error e =>
@@ -150,6 +158,7 @@ def main (args : List String) : IO UInt32 := do
     let mut dumpIR := false
     let mut dumpAsm := false
     let mut certify := false
+    let mut requireBounds := false
     let mut certificationMode := CertificationMode.strict
     let mut cur := rest
     while !cur.isEmpty do
@@ -173,6 +182,10 @@ def main (args : List String) : IO UInt32 := do
       | "--certify-strict" :: tail =>
         certify := true
         certificationMode := .strict
+        cur := tail
+      | "--require-read-bounds" :: tail =>
+        certify := true
+        requireBounds := true
         cur := tail
       | "--dump-ir" :: tail =>
         dumpIR := true
@@ -213,6 +226,9 @@ def main (args : List String) : IO UInt32 := do
         IO.eprintln s!"compile error ({declStr}): {err}"
         return 1
       | .ok res =>
+        if requireBounds && (DataLenBounds.certifyReadBounds res.optProg).isNone then
+          IO.eprintln s!"compile error ({declStr}): read-bounds VC not certified"
+          return 1
         if let some parent := outPath.parent then
           IO.FS.createDirAll parent
         if let some path := artifactPath? then
@@ -231,6 +247,7 @@ def main (args : List String) : IO UInt32 := do
           IO.println res.asmDump
           IO.println ""
         IO.println res.formatCertStats
+        IO.println (DataLenBounds.readBoundsStatus res.optProg)
         IO.println s!"  output       : {outPath}"
         return 0
     else

@@ -16,6 +16,7 @@
   `MachineReplayFast.FuncCertSpec`, ELF readback via `ElfReplay.readback_universal`, and
   `ChainRefines` via `toChainRefines_defaultCpi`.
 -/
+import LeanSVM.Compiler.DataLenBoundsCertify
 import LeanSVM.Compiler.CertifyBase
 import LeanSVM.Compiler.ReplayLayout
 import LeanSVM.Compiler.SpillCertSynth
@@ -472,7 +473,8 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     s!"   ELF size: {res.elfBytes.size} B, SHA-256: {shaHex} -/\n" ++
     s!"import {targetMod}\n" ++
     "import LeanSVM.Compiler.StrictElfDischargeCursor\n" ++
-    "import LeanSVM.Compiler.MachineReplayFast\n\n" ++
+    "import LeanSVM.Compiler.MachineReplayFast\n" ++
+    "import LeanSVM.Compiler.DataLenBoundsCertify\n\n" ++
     "set_option autoImplicit false\n\n" ++
     s!"namespace {modName}\n\n" ++
     "open LeanSVM SBPF Verify Compiler LowerSource LowerSemantics LowerCertificate LowerProgramReplay\n" ++
@@ -590,6 +592,7 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     s!"      (fun cpi => cpi = defaultCpiHandler)\n" ++
     s!"      {entryDecl} :=\n" ++
     s!"  fullCert.toChainRefines_defaultCpi {entryDecl} (by decide +kernel) hTcb\n\n" ++
+    DataLenBounds.renderReadBoundsSection res.optProg ++
     s!"end {modName}\n"
   return header ++ dataDefs ++ replayDefs
 
