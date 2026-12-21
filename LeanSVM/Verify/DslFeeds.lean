@@ -426,6 +426,8 @@ structure SwitchboardV2Reading where
 def SwitchboardV2Reading.mantissaInt (r : SwitchboardV2Reading) : Int :=
   u128ToI128 r.mantissaLo r.mantissaHi
 
+abbrev SwitchboardV2AggregatorReading := SwitchboardV2Reading
+
 def decodeSwitchboardV2Aggregator (ba : ByteArray)
     (L : SwitchboardV2AggregatorLayout := switchboardV2AggregatorLayout) : SwitchboardV2Reading where
   roundOpenSlot := byteArrayReadU64 ba L.roundOpenSlotOff.toNat

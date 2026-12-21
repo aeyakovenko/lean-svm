@@ -18,12 +18,13 @@ Concrete, non-vacuous unit & execution tests covering `lean-svm#128` Blockers `#
    future-skew checks), Chainlink Solana OCR2 ring-buffer (`200 + idx * 48` with wrap-around
    cursor), Switchboard V2 `AggregatorAccountData` (`350/366/374/382`), and Switchboard On-Demand
    `PullFeedAccountData` (`2264/2272/2368`).
-2. **#26 (`DslCpiBind`)**: Concrete positive `invokeBoundSigned` execution discharging
-   `BoundCpiTrace`, `BoundCpiTrace.meta_keys_bound`, and `BoundCpiTrace.decoded_signer_seeds_eq`
-   from real stack-written signer seed descriptors, plus spoofed-target rejection.
+2. **#26 (`DslCpiBind`)**: Concrete positive `invokeBoundSigned` execution through
+   `sysInvokeSignedC` discharging `BoundCpiTrace`, `BoundCpiTrace.decoded_signer_seeds_eq`
+   (`[[0x00]]` off-curve Ed25519 PDA seed directly from memory), and `singleton_trace`, plus
+   spoofed-target rejection.
 3. **#27 (`DslIxSysvar`)**: Concrete serialized Solana Instructions sysvar buffer (2 instructions,
    `currentIndex = 1`) decoded cleanly via `decodeIxSysvarEntry` & `requireIxSysvar`.
-4. **#28 (`DslIxOpt`)**: Concrete 1B `[0x42]`, 9B, 10B, 17B, and 41B instruction payloads
+4. **#28 (`DslIxOpt`)**: Concrete 1B `[0x42]`, 9B, 10B, 17B, 40B, and 41B instruction payloads
    testing `ixOptU8`, `ixOptU64`, `ixOptPubkey`, and `IxReader.optU8`/`optU16`/`optU64`/`optPubkey`.
 5. **#29 (`DslSpecN`)**: Concrete 6-account flat handler (`unpack6`, `specs6`, `runFlat6`,
    `VerifiedHandlerN.safeDistinct`).
@@ -97,7 +98,9 @@ theorem pythV2_rejects_stale_slot_stale_time_and_future_skew :
   exact ⟨rfl, rfl, rfl⟩
 
 /-- Real Chainlink Solana OCR2 `Transmissions` account with `liveLength = 4`, `liveCursor = 0`
-    so ring-buffer wrap-around selects index `(0 + 4 - 1) % 4 = 3`, byte offset `200 + 3 * 48 = 344`! -/
+    so ring-buffer wrap-around selects index `(0 + 4 - 1) % 4 = 3`, byte offset `200 + 3 * 48 = 344`.
+    Bytes `356..359` (`+12..+15`) carry nonzero padding (`0xDEADBEEF`) to verify the `UInt32`
+    timestamp decoder at `+8` ignores the 4B padding. -/
 private def sampleChainlinkOcr2Buf : ByteArray :=
   patchFieldList 392 [
     (8, [CHAINLINK_VERSION_OCR2]),
@@ -106,7 +109,8 @@ private def sampleChainlinkOcr2Buf : ByteArray :=
     (148, u32ToLeBytes 4),
     (152, u32ToLeBytes 0),
     (344, u64ToLeBytes 505),
-    (352, u64ToLeBytes 1700000100),
+    (352, u32ToLeBytes 1700000100),
+    (356, [0xDE, 0xAD, 0xBE, 0xEF]),
     (360, u64ToLeBytes 25000000000),
     (368, u64ToLeBytes 0)
   ]
@@ -152,6 +156,47 @@ theorem chainlinkOcr2_ring_decode_and_valid :
   dsimp only
   rw [decodeChainlinkOcr2_sample]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+private def sampleChainlinkZeroRoundBuf : ByteArray :=
+  patchFieldList 392 [
+    (8, [CHAINLINK_VERSION_OCR2]),
+    (138, [8]),
+    (143, u32ToLeBytes 0),
+    (148, u32ToLeBytes 4),
+    (152, u32ToLeBytes 0)
+  ]
+
+/-- `latestRoundId = 0` (uninitialized Chainlink ring) is rejected by BOTH `queryChainlinkOcr2`
+    and `requireValidChainlink`. -/
+theorem chainlinkOcr2_rejects_zero_latestRoundId :
+    let x : Query.Inputs Unit :=
+      { acct := fun _ =>
+          { key := Pubkey.zero, owner := Pubkey.zero, lamports := 0, data := sampleChainlinkZeroRoundBuf }
+        key := fun _ => Pubkey.zero
+        writable := fun _ => false
+        signer := fun _ => false
+        ix := ByteArray.empty
+        pid := Pubkey.zero }
+    (queryChainlinkOcr2 (l := 0) () 902).eval x = .error 902 ∧
+    (requireValidChainlink ⟨2, 8, 0, 4, 0, 505, 1700000100, 25000000000, 0⟩
+      510 20 1700000130 60 902).eval = .error 902 := by
+  dsimp only
+  refine ⟨?_, rfl⟩
+  have hSz : sampleChainlinkZeroRoundBuf.size = 392 := by
+    unfold sampleChainlinkZeroRoundBuf
+    rw [size_patchFieldList]
+  have hVer : byteArrayRead sampleChainlinkZeroRoundBuf 8 = 2 := by
+    simp only [sampleChainlinkZeroRoundBuf, byteArrayRead_patchFieldList]
+    decide
+  have hRid : byteArrayReadU32 sampleChainlinkZeroRoundBuf 143 = 0 := by
+    simp only [byteArrayReadU32, sampleChainlinkZeroRoundBuf, byteArrayRead_patchFieldList]
+    decide
+  have hVOff : CHAINLINK_VERSION_OFF.toNat = 8 := rfl
+  have hROff : CHAINLINK_LATEST_ROUND_OFF.toNat = 143 := rfl
+  unfold queryChainlinkOcr2
+  dsimp only [Bind.bind, Query.bind, Query.size, Query.check, Query.byte, Query.tag]
+  rw [hSz, hVOff, hVer, hROff, hRid]
+  rfl
 
 /-- Real packed Switchboard V2 `AggregatorAccountData` (`roundOpenSlot @ 350`,
     `mantissaLo @ 366`, `mantissaHi @ 374`, `scale @ 382`). -/

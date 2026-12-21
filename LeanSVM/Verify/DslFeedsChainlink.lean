@@ -7,10 +7,11 @@ import LeanSVM.Verify.Hygiene
 Chainlink Solana OCR2 `Transmissions` ring-buffer decoder (part of `lean-svm#128` Item `#25`),
 matching both Solana Chainlink Store and `Percolator/OracleAdapter.lean` exact wire offsets:
 - `headerTotal = 200` (8B Anchor discriminator + 192B header), `entrySize = 48` (`sizeof(Transmission)`)
-- `version == 2` (`@ 8`), `decimals` (`@ 138`), `latestRoundId` u32 (`@ 143`),
-  `liveLength` u32 (`@ 148`), `liveCursor` u32 (`@ 152`)
+- `version == 2` (`@ 8`), `decimals` (`@ 138`), `latestRoundId` u32 (`@ 143`, must be `≠ 0`),
+  `liveLength` u32 (`@ 148`, must be `> 0`), `liveCursor` u32 (`@ 152`)
 - Latest ring-buffer entry index `(liveCursor + liveLength - 1) % liveLength`, byte offset
-  `200 + idx * 48`, reading `slot` (`+0`), `timestamp` (`+8`), `answer` i128 (`+16/+24`).
+  `200 + idx * 48`, reading `slot` u64 (`+0`), `timestamp` u32 (`+8`, widened to `UInt64`,
+  ignoring the 4B padding at `+12..+15`), `answer` i128 (`+16/+24`).
 -/
 set_option autoImplicit false
 
@@ -127,16 +128,17 @@ def decodeChainlinkOcr2 (ba : ByteArray) : ChainlinkReading :=
   let off := (chainlinkEntryOff cur len).toNat
   { version := ver, decimals := dec, latestRoundId := rId, liveLength := len, liveCursor := cur,
     slot := byteArrayReadU64 ba (off + CHAINLINK_ENTRY_SLOT_OFF.toNat),
-    timestamp := byteArrayReadU64 ba (off + CHAINLINK_ENTRY_TIMESTAMP_OFF.toNat),
+    timestamp := (byteArrayReadU32 ba (off + CHAINLINK_ENTRY_TIMESTAMP_OFF.toNat)).toUInt64,
     priceLo := byteArrayReadU64 ba (off + CHAINLINK_ENTRY_ANSWER_LO_OFF.toNat),
     priceHi := byteArrayReadU64 ba (off + CHAINLINK_ENTRY_ANSWER_HI_OFF.toNat) }
 
 def ChainlinkOcr2Fits (ba : ByteArray) : Prop :=
   let sz := (UInt64.ofNat ba.size).toNat
   let ver := byteArrayRead ba CHAINLINK_VERSION_OFF.toNat
+  let rId := byteArrayReadU32 ba CHAINLINK_LATEST_ROUND_OFF.toNat
   let len := byteArrayReadU32 ba CHAINLINK_LIVE_LENGTH_OFF.toNat
   let cur := byteArrayReadU32 ba CHAINLINK_LIVE_CURSOR_OFF.toNat
-  200 ≤ sz ∧ ver = CHAINLINK_VERSION_OCR2 ∧ 0 < len.toNat ∧
+  200 ≤ sz ∧ ver = CHAINLINK_VERSION_OCR2 ∧ rId ≠ 0 ∧ 0 < len.toNat ∧
   (chainlinkEntryOff cur len).toNat + 48 ≤ sz
 
 @[inline] def readChainlinkOcr2View (acc : AccountView) : SolanaM ChainlinkReading := do
@@ -148,15 +150,15 @@ def ChainlinkOcr2Fits (ba : ByteArray) : Prop :=
   let cur ← loadU32 base CHAINLINK_LIVE_CURSOR_OFF
   let off := chainlinkEntryOff cur len
   let slot ← loadU64 base (off + CHAINLINK_ENTRY_SLOT_OFF)
-  let ts ← loadU64 base (off + CHAINLINK_ENTRY_TIMESTAMP_OFF)
+  let ts ← loadU32 base (off + CHAINLINK_ENTRY_TIMESTAMP_OFF)
   let pLo ← loadU64 base (off + CHAINLINK_ENTRY_ANSWER_LO_OFF)
   let pHi ← loadU64 base (off + CHAINLINK_ENTRY_ANSWER_HI_OFF)
-  Pure.pure ⟨ver, dec, rId, len, cur, slot, ts, pLo, pHi⟩
+  Pure.pure ⟨ver, dec, rId, len, cur, slot, ts.toUInt64, pLo, pHi⟩
 
 theorem readChainlinkOcr2View_eq_decode {s : SvmState} {acc : AccountView} {ba : ByteArray}
     (hm : ViewDataMatches s acc ba) (hFits : ChainlinkOcr2Fits ba) :
     readChainlinkOcr2View acc s = .ok (decodeChainlinkOcr2 ba) s := by
-  rcases hFits with ⟨h200, _, hLenPos, hEntryFits⟩
+  rcases hFits with ⟨h200, _, _, hLenPos, hEntryFits⟩
   obtain ⟨_, hA0, hA8, hA16, hA24⟩ := chainlinkEntryOff_adds
     (cur := byteArrayReadU32 ba CHAINLINK_LIVE_CURSOR_OFF.toNat) hLenPos
   have hv := cl_loadU8 hm (off := CHAINLINK_VERSION_OFF) (by
@@ -180,7 +182,7 @@ theorem readChainlinkOcr2View_eq_decode {s : SvmState} {acc : AccountView} {ba :
     have : CHAINLINK_ENTRY_SLOT_OFF.toNat = 0 := rfl
     rw [hA0]
     omega)
-  have hT := cl_loadU64 hm (off := chainlinkEntryOff
+  have hT := cl_loadU32 hm (off := chainlinkEntryOff
       (byteArrayReadU32 ba CHAINLINK_LIVE_CURSOR_OFF.toNat)
       (byteArrayReadU32 ba CHAINLINK_LIVE_LENGTH_OFF.toNat) + CHAINLINK_ENTRY_TIMESTAMP_OFF) (by
     have : CHAINLINK_ENTRY_TIMESTAMP_OFF.toNat = 8 := rfl
@@ -213,16 +215,17 @@ theorem readChainlinkOcr2View_eq_decode {s : SvmState} {acc : AccountView} {ba :
   Query.check (ver == CHAINLINK_VERSION_OCR2) err
   let dec ← Query.byte i CHAINLINK_DECIMALS_OFF
   let rId ← Query.tag i CHAINLINK_LATEST_ROUND_OFF
+  Query.check (rId != 0) err
   let len ← Query.tag i CHAINLINK_LIVE_LENGTH_OFF
   Query.check (0 < len) err
   let cur ← Query.tag i CHAINLINK_LIVE_CURSOR_OFF
   let off := chainlinkEntryOff cur len
   Query.check (off + CHAINLINK_ENTRY_SIZE <= sz) err
   let slot ← Query.word i (off + CHAINLINK_ENTRY_SLOT_OFF)
-  let ts ← Query.word i (off + CHAINLINK_ENTRY_TIMESTAMP_OFF)
+  let ts ← Query.tag i (off + CHAINLINK_ENTRY_TIMESTAMP_OFF)
   let pLo ← Query.word i (off + CHAINLINK_ENTRY_ANSWER_LO_OFF)
   let pHi ← Query.word i (off + CHAINLINK_ENTRY_ANSWER_HI_OFF)
-  Pure.pure ⟨ver, dec, rId, len, cur, slot, ts, pLo, pHi⟩
+  Pure.pure ⟨ver, dec, rId, len, cur, slot, ts.toUInt64, pLo, pHi⟩
 
 theorem queryChainlinkOcr2_bounded {ι : Type} {l : Nat} (i : ι) (err : UInt64) (x : Query.Inputs ι) :
     (queryChainlinkOcr2 (l := l) i err).bounded x := by
@@ -241,7 +244,7 @@ theorem queryChainlinkOcr2_bounded {ι : Type} {l : Nat} (i : ι) (err : UInt64)
       UInt64.le_iff_toNat_le.mp (decide_eq_true_eq.mp h200)
     refine ⟨cl_fits_sub hSz200 (by omega), fun _ _ => ⟨trivial, fun _ _ =>
       ⟨cl_fits_sub hSz200 (by omega), fun _ _ => ⟨cl_fits_sub hSz200 (by omega), fun _ _ =>
-      ⟨cl_fits_sub hSz200 (by omega), fun len _ => ⟨trivial, fun _ hCk2 => ?_⟩⟩⟩⟩⟩⟩
+      ⟨trivial, fun _ _ => ⟨cl_fits_sub hSz200 (by omega), fun len _ => ⟨trivial, fun _ hCk2 => ?_⟩⟩⟩⟩⟩⟩⟩
     simp only [Query.check] at hCk2
     split at hCk2
     · rename_i hLenPos
@@ -280,12 +283,14 @@ theorem queryChainlinkOcr2_eval_ok_iff {ι : Type} {l : Nat} (i : ι) (err : UIn
   simp only [Query.query_bind, Query.size, Query.check, Query.byte, Query.tag, Query.word,
     Pure.pure, Query.pure, Except.ok.injEq]
   constructor
-  · rintro ⟨_, rfl, _, h1, _, rfl, _, h2, _, rfl, _, rfl, _, rfl, _, h3, _, rfl, _, h4,
+  · rintro ⟨_, rfl, _, h1, _, rfl, _, h2, _, rfl, _, rfl, _, hRid, _, rfl, _, h3, _, rfl, _, h4,
       _, rfl, _, rfl, _, rfl, _, rfl, hR⟩
-    rw [hCkEq] at h1 h2 h3 h4
+    rw [hCkEq] at h1 h2 hRid h3 h4
     have hSz200 : 200 ≤ (UInt64.ofNat (x.acct i).data.size).toNat :=
       UInt64.le_iff_toNat_le.mp (decide_eq_true_eq.mp h1)
     have hVer := beq_iff_eq.mp h2
+    have hRidNe : byteArrayReadU32 (x.acct i).data CHAINLINK_LATEST_ROUND_OFF.toNat ≠ 0 := by
+      simpa [bne_iff_ne] using hRid
     have hPos : 0 < (byteArrayReadU32 (x.acct i).data CHAINLINK_LIVE_LENGTH_OFF.toNat).toNat := by
       simpa [UInt32.lt_iff_toNat_lt] using h3
     obtain ⟨hOff48, hA0, hA8, hA16, hA24⟩ := chainlinkEntryOff_adds
@@ -296,13 +301,14 @@ theorem queryChainlinkOcr2_eval_ok_iff {ι : Type} {l : Nat} (i : ι) (err : UIn
       have h' := UInt64.le_iff_toNat_le.mp (decide_eq_true_eq.mp h4)
       rwa [hOff48] at h'
     rw [hA0, hA8, hA16, hA24] at hR
-    exact ⟨⟨hSz200, hVer, hPos, hSzE⟩, hR.symm⟩
-  · rintro ⟨⟨hSz200, hVer, hPos, hSzE⟩, rfl⟩
+    exact ⟨⟨hSz200, hVer, hRidNe, hPos, hSzE⟩, hR.symm⟩
+  · rintro ⟨⟨hSz200, hVer, hRidNe, hPos, hSzE⟩, rfl⟩
     obtain ⟨hOff48, hA0, hA8, hA16, hA24⟩ := chainlinkEntryOff_adds
       (cur := byteArrayReadU32 (x.acct i).data CHAINLINK_LIVE_CURSOR_OFF.toNat) hPos
     refine ⟨_, rfl, (), (hCkEq _ ()).mpr (decide_eq_true (UInt64.le_iff_toNat_le.mpr hSz200)),
       _, rfl, (), (hCkEq _ ()).mpr (beq_iff_eq.mpr hVer),
-      _, rfl, _, rfl, _, rfl, (), (hCkEq _ ()).mpr (by simpa [UInt32.lt_iff_toNat_lt] using hPos),
+      _, rfl, _, rfl, (), (hCkEq _ ()).mpr (by simpa [bne_iff_ne] using hRidNe),
+      _, rfl, (), (hCkEq _ ()).mpr (by simpa [UInt32.lt_iff_toNat_lt] using hPos),
       _, rfl, (), (hCkEq _ ()).mpr (by
         rw [decide_eq_true_eq, UInt64.le_iff_toNat_le, hOff48]
         exact hSzE),
@@ -310,11 +316,12 @@ theorem queryChainlinkOcr2_eval_ok_iff {ι : Type} {l : Nat} (i : ι) (err : UIn
     rw [hA0, hA8, hA16, hA24]
 
 def ChainlinkValid (r : ChainlinkReading) (currentSlot maxAgeSlots currentTime maxAgeSec : UInt64) : Prop :=
-  0 < r.priceInt ∧ FeedFreshSlot currentSlot r.slot maxAgeSlots ∧
+  r.latestRoundId ≠ 0 ∧ 0 < r.priceInt ∧ FeedFreshSlot currentSlot r.slot maxAgeSlots ∧
   FeedFreshTime currentTime r.timestamp maxAgeSec
 
 @[inline] def requireValidChainlink (r : ChainlinkReading)
     (currentSlot maxAgeSlots currentTime maxAgeSec err : UInt64) : Query.Scalar Unit := do
+  Query.Scalar.require (r.latestRoundId != 0) err
   Query.Scalar.require (isPosI128 r.priceLo r.priceHi) err
   requireFreshSlot currentSlot r.slot maxAgeSlots err
   requireFreshTime currentTime r.timestamp maxAgeSec err
@@ -324,9 +331,10 @@ theorem requireValidChainlink_eval_ok_iff (r : ChainlinkReading)
     (requireValidChainlink r currentSlot maxAgeSlots currentTime maxAgeSec err).eval = .ok () ↔
       ChainlinkValid r currentSlot maxAgeSlots currentTime maxAgeSec := by
   unfold requireValidChainlink ChainlinkValid ChainlinkReading.priceInt
-  simp only [Query.Scalar.eval_ok_bind, Query.Scalar.eval_ok_require, isPosI128_iff,
+  simp only [Query.Scalar.eval_ok_bind, Query.Scalar.eval_ok_require, bne_iff_ne, isPosI128_iff,
     requireFreshSlot_eval_ok_iff, requireFreshTime_eval_ok_iff]
-  exact ⟨fun ⟨_, hP, _, hS, hT⟩ => ⟨hP, hS, hT⟩, fun ⟨hP, hS, hT⟩ => ⟨(), hP, (), hS, hT⟩⟩
+  exact ⟨fun ⟨_, hR, _, hP, _, hS, hT⟩ => ⟨hR, hP, hS, hT⟩,
+    fun ⟨hR, hP, hS, hT⟩ => ⟨(), hR, (), hP, (), hS, hT⟩⟩
 
 end LeanSVM.Verify.DslFeeds
 

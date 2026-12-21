@@ -203,7 +203,8 @@ export LeanSVM.Verify.DslFeeds
    CHAINLINK_ENTRY_ANSWER_LO_OFF CHAINLINK_ENTRY_ANSWER_HI_OFF
    chainlinkRingIndex chainlinkEntryOff ChainlinkReading ChainlinkOcr2Fits
    decodeChainlinkOcr2 readChainlinkOcr2View queryChainlinkOcr2 ChainlinkValid requireValidChainlink
-   SwitchboardV2AggregatorLayout switchboardV2AggregatorLayout SwitchboardV2Reading
+   SwitchboardV2AggregatorLayout switchboardV2AggregatorLayout
+   SwitchboardV2Reading SwitchboardV2AggregatorReading
    decodeSwitchboardV2Aggregator readSwitchboardV2AggregatorView querySwitchboardV2Aggregator
    SwitchboardV2Valid requireValidSwitchboardV2
    SwitchboardOnDemandLayout switchboardOnDemandLayout SwitchboardOnDemandReading
