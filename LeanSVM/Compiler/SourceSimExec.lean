@@ -253,7 +253,7 @@ theorem exec_store (w : Width) {v : MonoVar} {args : List MonoAtom} {body : Mono
 
 /-! ## 4. Mask Normal Forms
 
-Lowered narrow-width operations work on zero-extended words and mask the result; shifts mask
+Lowered narrow-width operations work on zero-extended words and mask the result, and shifts mask
 their count. These rewrite such words back to the source operations. -/
 
 theorem u8_mask (x : UInt8) : x.toUInt64 &&& 0xFF = x.toUInt64 := by
