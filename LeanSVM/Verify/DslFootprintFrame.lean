@@ -467,4 +467,130 @@ end HandlerFootprints
 
 end LeanSVM.Verify.DslFootprintFrame
 
+/-! ### 5. Runtime CPI Writeback & `LocalTxSetup` Frame Lemmas (`lean-svm#150` SDK Extensions) -/
+
+namespace LeanSVM
+
+/-- Single `SolAccountInfo` decoded from `mem` at address `p`. -/
+def decodeCpiInfoAt (mem : UInt64 → UInt8) (p : UInt64) : CpiAccountInfo :=
+  { infoPtr     := p
+    keyPtr      := memReadU64 mem p
+    lamportsPtr := memReadU64 mem (p + 8)
+    dataLen     := memReadU64 mem (p + 16)
+    dataPtr     := memReadU64 mem (p + 24)
+    ownerPtr    := memReadU64 mem (p + 32)
+    isSigner    := mem (p + 48) != 0
+    isWritable  := mem (p + 49) != 0 }
+
+/-- Generic membership characterization for `decodeCpiInfos mem base n`:
+    `info ∈ decodeCpiInfos mem base n ↔ ∃ k < n, info = decodeCpiInfoAt mem (base + 56 * k)`. -/
+theorem decodeCpiInfos_mem_iff (mem : UInt64 → UInt8) (base : UInt64) (n : Nat)
+    (info : CpiAccountInfo) :
+    info ∈ decodeCpiInfos mem base n ↔
+      ∃ k : Nat, k < n ∧ info = decodeCpiInfoAt mem (base + UInt64.ofNat (56 * k)) := by
+  induction n generalizing base with
+  | zero =>
+    simp [decodeCpiInfos]
+  | succ m ih =>
+    simp only [decodeCpiInfos, List.mem_cons]
+    rw [ih (base + 56)]
+    constructor
+    · rintro (rfl | ⟨k, hk, hEq⟩)
+      · exact ⟨0, Nat.zero_lt_succ m, by simp [decodeCpiInfoAt]⟩
+      · refine ⟨k + 1, Nat.succ_lt_succ hk, ?_⟩
+        rw [hEq, UInt64.add_assoc]
+        congr 2
+        rw [show (56 : UInt64) = UInt64.ofNat 56 from rfl, ← UInt64.ofNat_add, Nat.mul_succ,
+          Nat.add_comm]
+    · rintro ⟨k, hk, hEq⟩
+      cases k with
+      | zero =>
+        left
+        simpa [decodeCpiInfoAt] using hEq
+      | succ j =>
+        right
+        refine ⟨j, Nat.lt_of_succ_lt_succ hk, ?_⟩
+        rw [hEq, UInt64.add_assoc]
+        congr 2
+        rw [show (56 : UInt64) = UInt64.ofNat 56 from rfl, ← UInt64.ofNat_add, Nat.mul_succ,
+          Nat.add_comm]
+
+/-- Clamped CPI writeback length never exceeds `MAX_ACCOUNT_DATA_LEN` (10 MiB). -/
+theorem cpiWritebackDataLen_le_max (origLen newLen : UInt64) :
+    cpiWritebackDataLen origLen newLen ≤ MAX_ACCOUNT_DATA_LEN := by
+  unfold cpiWritebackDataLen
+  split
+  · assumption
+  · exact UInt64.le_refl _
+
+/-- Clamped CPI writeback length in `Nat` never exceeds `origLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat`. -/
+theorem cpiWritebackDataLen_le_realloc {origLen newLen : UInt64}
+    (hNoWrap : origLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64) :
+    (cpiWritebackDataLen origLen newLen).toNat ≤
+      origLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat := by
+  have hSum : (origLen + MAX_PERMITTED_DATA_INCREASE).toNat =
+      origLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat :=
+    LeanSVM.Verify.u64_add_toNat_noWrap hNoWrap
+  have hLe : origLen ≤ origLen + MAX_PERMITTED_DATA_INCREASE :=
+    UInt64.le_iff_toNat_le.mpr (by omega)
+  have hWb := UInt64.le_iff_toNat_le.mp (cpiWritebackDataLen_le (newLen := newLen) hLe)
+  omega
+
+/-- Raw `CpiAccountInfo` disjointness form (non-conflicting companion to
+    `CpiInvokeAuto.cpiAccountWritable_false_of_disjoint`): excludes address `a` from `info`'s
+    CPI write window by read-only meta or field disjointness. -/
+theorem cpiAccountWritable_false_of_disjoint_info {origMem propMem : UInt64 → UInt8}
+    {inv : CpiInvocation} {info : CpiAccountInfo} {a : UInt64} {mode : CpiWritebackMode}
+    (hDisj : cpiMetaAllowsWrite origMem inv info = false ∨
+      (¬ (a - info.lamportsPtr < 8) ∧
+        ((mode = .direct ∧ memEq32 origMem info.ownerPtr inv.progKeyPtr = false) ∨
+          (¬ (a - info.ownerPtr < 32) ∧
+           ¬ (a - (info.infoPtr + 16) < 8) ∧
+           ¬ (a - (info.lamportsPtr + 8) < 8) ∧
+           ¬ (a - info.dataPtr <
+              cpiWritebackDataLen info.dataLen (memReadU64 propMem (info.infoPtr + 16))))))) :
+    cpiAccountWritable origMem propMem inv info a mode = false := by
+  unfold cpiAccountWritable cpiWriteWindowOf
+  rcases hDisj with hRO | ⟨hLam, hRest⟩
+  · simp [hRO]
+  · cases hAlw : cpiMetaAllowsWrite origMem inv info with
+    | false => simp
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains]
+      have hLamB : decide (a - info.lamportsPtr < 8) = false := decide_eq_false hLam
+      rcases hRest with ⟨rfl, hNotOwn⟩ | ⟨hOwn, hInfo, hLen, hData⟩
+      · have hDir : (CpiWritebackMode.direct == CpiWritebackMode.committed) = false := rfl
+        simp [hLamB, hNotOwn, hDir]
+      · have hOwnB : decide (a - info.ownerPtr < 32) = false := decide_eq_false hOwn
+        have hInfoB : decide (a - (info.infoPtr + 16) < 8) = false := decide_eq_false hInfo
+        have hLenB : decide (a - (info.lamportsPtr + 8) < 8) = false := decide_eq_false hLen
+        have hDataB : decide (a - info.dataPtr <
+            cpiWritebackDataLen info.dataLen (memReadU64 propMem (info.infoPtr + 16))) = false :=
+          decide_eq_false hData
+        cases hMode : (mode == .committed || memEq32 origMem info.ownerPtr inv.progKeyPtr)
+        · have hSwap : (memEq32 origMem info.ownerPtr inv.progKeyPtr || mode == .committed) = false := by
+            rw [Bool.or_comm]
+            exact hMode
+          simp [hLamB, hSwap]
+        · simp [hLamB, hOwnB, hInfoB, hLenB, hDataB]
+
+end LeanSVM
+
+namespace LeanSVM.Verify.ConstructiveChainAuto.LocalTxSetup
+
+open LeanSVM LeanSVM.Verify
+
+/-- Every account slot in a `LocalTxSetup` (which enforces `Nodup` keys) has `isDup = false`. -/
+theorem slot_isDup_false {c : Chain} {metas : List TxAccMeta} {signers : List Pubkey}
+    {ix : ByteArray} {progId : Pubkey} (S : LocalTxSetup c metas signers ix progId)
+    {i : Nat} (hi : i < metas.length) :
+    ((txAccSpecs c metas signers)[i]'(by simpa only [txAccSpecs_length] using hi)).isDup = false :=
+  S.slots.hNonDup ⟨i, hi⟩ rfl
+
+end LeanSVM.Verify.ConstructiveChainAuto.LocalTxSetup
+
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslFootprintFrame."
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.decodeCpiInfos_mem_iff"
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.cpiWritebackDataLen_le_"
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.cpiAccountWritable_false_of_disjoint_info"
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.ConstructiveChainAuto.LocalTxSetup.slot_isDup_false"

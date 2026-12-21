@@ -435,6 +435,80 @@ theorem dsl_ite_false {α : Type} (a b : α) : (if False then a else b) = b := r
 theorem dsl_bool_ite_true {α : Type} (a b : α) : (if (true = true) then a else b) = a := rfl
 theorem dsl_bool_ite_false {α : Type} (a b : α) : (if (false = true) then a else b) = b := rfl
 
+theorem scalar_run_ite {α : Type} (c : Prop) [Decidable c] (a b : Scalar α) :
+    (if c then a else b).run = fun s => if c then a.run s else b.run s := by
+  split
+  all_goals rfl
+
+theorem scalar_run_dite {α : Type} (c : Prop) [Decidable c]
+    (a : c → Scalar α) (b : ¬ c → Scalar α) :
+    (if h : c then a h else b h).run =
+      fun s => if h : c then (a h).run s else (b h).run s := by
+  split
+  all_goals rfl
+
+theorem scalar_run_cond {α : Type} (c : Bool) (a b : Scalar α) :
+    (cond c a b).run = fun s => if c then a.run s else b.run s := by
+  cases c
+  all_goals rfl
+
+theorem scalar_run_option {α β : Type} (o : Option β) (n : Scalar α) (f : β → Scalar α) :
+    (match o with | none => n | some v => f v).run =
+      fun s => match o with | none => n.run s | some v => (f v).run s := by
+  cases o
+  all_goals rfl
+
+theorem query_run_ite {ι α : Type} {l : Nat} (c : Prop) [Decidable c]
+    (a b : Query ι l α) (p : Query.Cursor ι) :
+    (if c then a else b).run p = fun s => if c then a.run p s else b.run p s := by
+  split
+  all_goals rfl
+
+theorem query_run_dite {ι α : Type} {l : Nat} (c : Prop) [Decidable c]
+    (a : c → Query ι l α) (b : ¬ c → Query ι l α) (p : Query.Cursor ι) :
+    (if h : c then a h else b h).run p =
+      fun s => if h : c then (a h).run p s else (b h).run p s := by
+  split
+  all_goals rfl
+
+theorem query_run_cond {ι α : Type} {l : Nat} (c : Bool)
+    (a b : Query ι l α) (p : Query.Cursor ι) :
+    (cond c a b).run p = fun s => if c then a.run p s else b.run p s := by
+  cases c
+  all_goals rfl
+
+theorem query_run_option {ι α β : Type} {l : Nat} (o : Option β)
+    (n : Query ι l α) (f : β → Query ι l α) (p : Query.Cursor ι) :
+    (match o with | none => n | some v => f v).run p =
+      fun s => match o with | none => n.run p s | some v => (f v).run p s := by
+  cases o
+  all_goals rfl
+
+theorem writes_emit_ite (c : Prop) [Decidable c] (a b : LeanSVM.Writes)
+    (p : Ptr) (done : SolanaM Unit) :
+    (if c then a else b).emit p done =
+      fun s => if c then a.emit p done s else b.emit p done s := by
+  split
+  all_goals rfl
+
+theorem writes_emit_dite (c : Prop) [Decidable c]
+    (a : c → LeanSVM.Writes) (b : ¬ c → LeanSVM.Writes) (p : Ptr) (done : SolanaM Unit) :
+    (if h : c then a h else b h).emit p done =
+      fun s => if h : c then (a h).emit p done s else (b h).emit p done s := by
+  split
+  all_goals rfl
+
+theorem solanaM_ite_eta {α : Type} (c : Prop) [Decidable c] (a b : SolanaM α) :
+    (if c then a else b) = fun s => if c then a s else b s := by
+  split
+  all_goals rfl
+
+theorem solanaM_dite_eta {α : Type} (c : Prop) [Decidable c]
+    (a : c → SolanaM α) (b : ¬ c → SolanaM α) :
+    (if h : c then a h else b h) = fun s => if h : c then a h s else b h s := by
+  split
+  all_goals rfl
+
 section UnrollElab
 open Lean Meta Elab Term
 
@@ -481,6 +555,131 @@ def unrollSlotRflLemmas : Array Name := #[
 def unrollRflLemmas : Array Name :=
   unrollCoreRflLemmas ++ unrollSlotRflLemmas
 
+/-- Reduce `(Prod.mk a b).1` and `(Prod.mk a b).2` definitionally (`rfl`). -/
+private partial def reduceProdProj (e : Expr) : MetaM Expr :=
+  Meta.transform e (post := fun sub => do
+    if sub.isAppOfArity ``Prod.fst 3 then
+      let arg := sub.getArg! 2
+      if arg.isAppOfArity ``Prod.mk 4 then
+        return .done (arg.getArg! 2)
+    else if sub.isAppOfArity ``Prod.snd 3 then
+      let arg := sub.getArg! 2
+      if arg.isAppOfArity ``Prod.mk 4 then
+        return .done (arg.getArg! 3)
+    else if sub.isProj then
+      match sub with
+      | .proj ``Prod idx s =>
+        if s.isAppOfArity ``Prod.mk 4 then
+          return .done (if idx == 0 then s.getArg! 2 else s.getArg! 3)
+      | _ => pure ()
+    return .done sub)
+
+/-- Given `k : ty → retTy` where `ty` is a (possibly nested) `Prod`, construct `(k', h : k = k')`
+    where `k'` destructures every `Prod` layer via `Prod.casesOn` so LCNF mono unboxes all tuple
+    elements at join points (no `lcAny` join-point parameters). -/
+private partial def destructureProdFun (k : Expr) : MetaM (Option (Expr × Expr)) := do
+  let kTy ← whnfR (← inferType k)
+  let .forallE _ dom retTy _ := kTy | return none
+  if retTy.hasLooseBVars then return none
+  let domWhnf ← whnfR dom
+  if !domWhnf.isAppOfArity ``Prod 2 then return none
+  -- Skip if `k` already immediately pattern-matches its `Prod` parameter.
+  if let .lam _ _ body _ := k then
+    if body.isAppOf ``Prod.casesOn then return none
+  let uRet ← getLevel retTy
+  let rec go (vars : List (Expr × Expr)) (mkVal : List Expr → Expr) : MetaM (Expr × Expr) := do
+    match vars with
+    | [] =>
+      let arg := mkVal []
+      let orig := k.beta #[arg]
+      let reduced ← reduceProdProj orig
+      let reflPrf := mkApp2 (mkConst ``Eq.refl [uRet]) retTy reduced
+      return (reduced, reflPrf)
+    | (v, vTy) :: rest =>
+      let vTyW ← whnfR vTy
+      if vTyW.isAppOfArity ``Prod 2 then
+        let uA := vTyW.getAppFn.constLevels![0]!
+        let uB := vTyW.getAppFn.constLevels![1]!
+        let tyA := vTyW.getArg! 0
+        let tyB := vTyW.getArg! 1
+        withLocalDeclD `x tyA fun x =>
+        withLocalDeclD `y tyB fun y => do
+          let pair := mkApp4 (mkConst ``Prod.mk [uA, uB]) tyA tyB x y
+          let (innerBody, innerPrf) ← go ((x, tyA) :: (y, tyB) :: rest)
+            (fun vals => match vals with
+              | x' :: y' :: tail =>
+                let p' := mkApp4 (mkConst ``Prod.mk [uA, uB]) tyA tyB x' y'
+                mkVal (p' :: tail)
+              | _ => mkVal (pair :: vals))
+          let motiveBody ← mkLambdaFVars #[v] retTy
+          let altBody ← mkLambdaFVars #[x, y] innerBody
+          let body := mkApp5 (mkConst ``Prod.casesOn [uRet, uA, uB]) tyA tyB motiveBody v altBody
+          let origAtV := k.beta #[mkVal (v :: (rest.map Prod.fst))]
+          let motiveEq ← mkLambdaFVars #[v] (mkApp3 (mkConst ``Eq [uRet]) retTy origAtV body)
+          let altPrf ← mkLambdaFVars #[x, y] innerPrf
+          let prf := mkApp5 (mkConst ``Prod.casesOn [Level.zero, uA, uB]) tyA tyB motiveEq v altPrf
+          return (body, prf)
+      else
+        go rest (fun tail => mkVal (v :: tail))
+  withLocalDeclD `p domWhnf fun p => do
+    let (body, prfAtP) ← go [(p, domWhnf)] (fun vs => vs.headD p)
+    let k' ← mkLambdaFVars #[p] body
+    let eqPrf ← mkAppOptM ``funext #[domWhnf, none, k, k', ← mkLambdaFVars #[p] prfAtP]
+    return some (k', eqPrf)
+
+/-- Simproc rewriting `m >>= k` (for `SolanaM (α × β)`) to destructure `k`'s `Prod` argument so
+    join points pass unboxed scalar registers instead of `lcAny` boxed `Prod` projections. -/
+private def destructureSolanaMProdBind : Simp.Simproc := fun e => do
+  if !e.isAppOfArity ``Bind.bind 6 then return .continue
+  let args := e.getAppArgs
+  let mTy := args[0]!
+  if !mTy.isConstOf ``LeanSVM.SolanaM then return .continue
+  let k := args[5]!
+  let some (k', hK) ← destructureProdFun k | return .continue
+  let e' := mkAppN e.getAppFn (args.set! 5 k')
+  let prf ← mkCongrArg (mkAppN e.getAppFn (args.extract 0 5)) hK
+  return .continue (some { expr := e', proof? := some prf })
+
+/-- Push stuck `.run` / `.emit` projections inside `if`/`dite`/`cond`/`Option` branches and
+    destructure `Prod`-typed `SolanaM.bind` continuations so nested `Scalar.bind` / `Query.branch`
+    / `Writes` do-blocks lower directly to scalar sBPF join points (zero closure join points,
+    zero `lcAny` join params, zero heap). Returns `(e, none)` when no stuck projection occurs,
+    preserving kernel `rfl` on straight-line handlers. -/
+def lowerDslControl (unfoldDecls rflLemmas : Array Name) (e : Expr) :
+    MetaM (Expr × Option Expr) := do
+  let used := e.getUsedConstants
+  if !used.contains ``Query.Scalar.run && !used.contains ``Query.run then
+    return (e, none)
+  let mut thms : SimpTheorems := {}
+  for n in unfoldDecls do
+    thms ← thms.addDeclToUnfold n
+  for n in rflLemmas do
+    thms ← thms.addConst n
+  for n in #[``scalar_run_ite, ``scalar_run_dite, ``scalar_run_cond, ``scalar_run_option,
+             ``query_run_ite, ``query_run_dite, ``query_run_cond, ``query_run_option] do
+    thms ← thms.addConst n
+  let simprocs ← Simp.getSimprocs
+  let ctx ← Simp.mkContext
+    (config := { zeta := true, beta := true, iota := true, proj := true, decide := true })
+    (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+  let (res1, _) ← Simp.main e ctx (methods := Simp.mkDefaultMethodsCore #[simprocs])
+  if res1.proof?.isNone then
+    return (e, none)
+  let mut prodProcs : Simp.Simprocs := {}
+  prodProcs := prodProcs.addCore
+    #[.const ``Bind.bind 6, .star, .star, .star, .star, .star, .star]
+    ``destructureSolanaMProdBind false (.inl destructureSolanaMProdBind)
+  let ctx2 ← Simp.mkContext
+    (config := { zeta := false, beta := false, iota := false, proj := false, decide := false })
+    (simpTheorems := #[]) (congrTheorems := ← getSimpCongrTheorems)
+  let (res2, _) ← Simp.main res1.expr ctx2 (methods := Simp.mkDefaultMethodsCore #[prodProcs])
+  let prf? ← match res1.proof?, res2.proof? with
+    | none, none => pure none
+    | some p1, none => pure (some p1)
+    | none, some p2 => pure (some p2)
+    | some p1, some p2 => pure (some (← mkEqTrans p1 p2))
+  return (res2.expr, prf?)
+
 /-- Lower any `Pubkey` `BEq`/`bne` (`instBEqPubkey`) comparisons to inline 4-word `UInt64` compares.
     Returns `(e, none)` without running `simp` when `instBEqPubkey` does not occur, preserving `rfl`. -/
 def lowerPubkeyEq4 (e : Expr) : MetaM (Expr × Option Expr) := do
@@ -505,13 +704,16 @@ private def unrollHandlerCore (extra : Array Name) (e : Expr) : TermElabM Expr :
   let ctx ← Simp.mkContext
     (config := { zeta := true, beta := true, iota := true, proj := true, decide := true })
     (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
-  let (e', _) ← dsimp e ctx
-  let (e'', hPk?) ← lowerPubkeyEq4 e'
+  let (e1, _) ← dsimp e ctx
+  let (e2, hCtrl?) ← lowerDslControl (unrollBaseDecls ++ extra) unrollRflLemmas e1
+  let (e3, hPk?) ← lowerPubkeyEq4 e2
   let ty ← inferType e
-  let proof ← match hPk? with
-    | none => mkAppOptM ``Eq.refl #[ty, e]
-    | some hEq => mkEqSymm hEq
-  mkAppOptM ``verifiedBody #[ty, e'', e, proof]
+  let proof ← match hCtrl?, hPk? with
+    | none, none => mkAppOptM ``Eq.refl #[ty, e]
+    | some hC, none => mkEqSymm hC
+    | none, some hP => mkEqSymm hP
+    | some hC, some hP => mkEqSymm (← mkEqTrans hC hP)
+  mkAppOptM ``verifiedBody #[ty, e3, e, proof]
 
 /-- Flatten a declarative handler application into straight-line, zero-allocation `SolanaM`,
     anchored to the original spec by kernel `Eq.refl` via `verifiedBody`. -/

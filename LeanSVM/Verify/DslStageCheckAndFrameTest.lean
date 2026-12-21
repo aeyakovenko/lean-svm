@@ -167,6 +167,27 @@ theorem witness_footprint_compose :
   intro child c fp
   exact ⟨rfl, Footprint.apply_eq fp sampleChain.acctOrEmpty (by decide)⟩
 
+/-- Non-vacuous witnesses for `#150` SDK extensions: `decodeCpiInfos_mem_iff`,
+    `cpiWritebackDataLen_le_max`, `cpiWritebackDataLen_le_realloc`, and
+    `LocalTxSetup.slot_isDup_false`. -/
+theorem witness_cpi_writeback_and_decode_sdk :
+    let mem : UInt64 → UInt8 := fun _ => 0
+    let base : UInt64 := 0x1000
+    (decodeCpiInfoAt mem (base + UInt64.ofNat (56 * 1)) ∈ decodeCpiInfos mem base 3) ∧
+    cpiWritebackDataLen 256 99999999 ≤ MAX_ACCOUNT_DATA_LEN ∧
+    (cpiWritebackDataLen 256 99999999).toNat ≤ 256 + MAX_PERMITTED_DATA_INCREASE.toNat := by
+  intro mem base
+  refine ⟨(decodeCpiInfos_mem_iff mem base 3 _).mpr ⟨1, by decide, rfl⟩,
+    cpiWritebackDataLen_le_max 256 99999999,
+    cpiWritebackDataLen_le_realloc (origLen := 256) (newLen := 99999999) (by decide)⟩
+
+theorem witness_localTxSetup_slot_isDup_false :
+    let metas : List TxAccMeta := [⟨pkA, true⟩, ⟨pkC, false⟩]
+    ConstructiveChainAuto.LocalTxSetup sampleChain metas [] ByteArray.empty pkProg →
+      ((txAccSpecs sampleChain metas [])[1]'(by simp [txAccSpecs_length, metas])).isDup = false := by
+  intro metas S
+  exact ConstructiveChainAuto.LocalTxSetup.slot_isDup_false S (i := 1) (by decide)
+
 end LeanSVM.Verify.DslStageCheckAndFrameTest
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslStageCheckAndFrameTest."

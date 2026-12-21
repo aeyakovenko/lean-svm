@@ -26,6 +26,8 @@ import LeanSVM.Verify.DslSubWordAndSizeTest
 import LeanSVM.Verify.DslPubkeyQueryTest
 import LeanSVM.Verify.DslPostStageTest
 import LeanSVM.Verify.DslStageCheckAndFrameTest
+import LeanSVM.Verify.DslForLegsTest
+import LeanSVM.Verify.DslScalarQueryCertTest
 import LeanSVM.Verify.Simd0460Test
 import LeanSVM.Verify.DslCheckedResultTest
 import LeanSVM.Verify.DslCheckedResultCpiTest

@@ -4,6 +4,7 @@ import LeanSVM.Verify.DslCpiPostCheck
 import LeanSVM.Verify.DslCloseSilent
 import LeanSVM.Verify.DslStageCheckKit
 import LeanSVM.Verify.DslFootprintFrame
+import LeanSVM.Verify.DslForLegs
 
 /-!
 # LeanSVM.Svm.DeclExt
@@ -94,5 +95,22 @@ export LeanSVM.Verify.DslFootprintFrame
    localContract_footprint localContract_apply_other localContract_apply_lamports
    vhCpi2LocalFootprint vhCpi2Footprint vhCpi2_nonTarget_unchanged
    vhCloseFootprint vhClose_nonTarget_unchanged)
+
+export LeanSVM
+  (decodeCpiInfoAt decodeCpiInfos_mem_iff
+   cpiWritebackDataLen_le_max cpiWritebackDataLen_le_realloc
+   cpiAccountWritable_false_of_disjoint_info)
+
+/-! ### `#139` `Query.forLegs` with Per-Leg Trailing Accounts & Read-After-Write -/
+
+export LeanSVM.Verify.DslForLegs
+  (TrailRole forLegStep forLegs forLegsAll forLegsSum
+   forLegs_bounded forLegs_eval_foldlM forLegs_eval
+   forLegsAll_eval_ok_iff forLegs_run_iff forLegsSum_eval
+   writesForLegs writesForLegs_fits
+   runForLegsWriteList runForLegsWrite
+   runForLegsWriteList_eq_writeWords runForLegsWrite_eq_writeWords
+   forLegsWrite_step_preserves_other_slot
+   writesForLegs_readAfterWrite writesForLegs_memStackOr)
 
 end LeanSVM.Svm.DeclExt

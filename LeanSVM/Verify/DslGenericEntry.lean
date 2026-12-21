@@ -319,15 +319,23 @@ private def unrollEntryCore (allowPeel : Bool) (extra : Array Name) (e : Expr) :
     (config := { zeta := true, beta := true, iota := true, proj := true, decide := true })
     (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
   let ty ← inferType e
-  let (e', _) ← dsimp workExpr ctx (simprocs := #[simprocs])
-  let e' ← betaReduceFinCases e'
-  let (e'', hPk?) ← DslEvent.lowerPubkeyEq4 e'
-  let proof ← match stepPrf?, hPk? with
+  let (e1, _) ← dsimp workExpr ctx (simprocs := #[simprocs])
+  let e1 ← betaReduceFinCases e1
+  let (e2, hCtrl?) ← DslEvent.lowerDslControl (entryBaseDecls ++ autoDecls ++ extra)
+    entryRflLemmas e1
+  let e2 ← betaReduceFinCases e2
+  let (e3, hPk?) ← DslEvent.lowerPubkeyEq4 e2
+  let hMid? ← match hCtrl?, hPk? with
+    | none, none => pure none
+    | some hC, none => pure (some hC)
+    | none, some hP => pure (some hP)
+    | some hC, some hP => pure (some (← mkEqTrans hC hP))
+  let proof ← match stepPrf?, hMid? with
     | some p, none => pure p
-    | some p, some hPk => mkEqTrans (← mkEqSymm hPk) p
+    | some p, some hM => mkEqTrans (← mkEqSymm hM) p
     | none, none => mkAppOptM ``Eq.refl #[ty, e]
-    | none, some hPk => mkEqSymm hPk
-  mkAppOptM ``verifiedBody #[ty, e'', e, proof]
+    | none, some hM => mkEqSymm hM
+  mkAppOptM ``verifiedBody #[ty, e3, e, proof]
 
 /-- Pure kernel-`rfl` (`Eq.refl`) entry unroller for `withPrefixFlat`-based entrypoints. -/
 elab "unroll_entry_flat " "[" ds:ident,* "]" t:term : term => do
