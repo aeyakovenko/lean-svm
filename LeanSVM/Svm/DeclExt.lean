@@ -9,6 +9,8 @@ import LeanSVM.Verify.DslForLegs
 import LeanSVM.Verify.MemBytes
 import LeanSVM.Verify.DslArithU128
 import LeanSVM.Verify.DslIdTable
+import LeanSVM.Verify.DslBoundCpiExt
+import LeanSVM.Verify.DslCalleeComp
 
 /-!
 # LeanSVM.Svm.DeclExt
@@ -188,5 +190,24 @@ export LeanSVM.Verify.MemBytes
    readU64_writeU64_stride_field_ne readU64_writeU8_stride_field_ne
    readU64_writeU64_stride_disj readU64_writeU8_stride_disj
    readU8_writeU64_stride_disj readU32_writeU64_stride_disj)
+
+/-! ### `#138` Extended Runtime-Target / Unsigned / Declarative-Ix `BoundCpiSpecExt` -/
+
+export LeanSVM.Verify.DslBoundCpiExt
+  (TargetKey CpiTarget CpiTarget.storedKey keyPtrExt
+   requireProgTarget requireProgTarget_ok_iff requireProgTarget_reject
+   IxAtom IxBytes IxDataSpec writeIxAtoms ixAtomsByteLen ixAtomsToBytes
+   PdaSpecN pdaWrite_spec BoundEntries invokeBoundExt invokeBoundExt_spec
+   invokeBoundExt_rejects_wrong_target BoundCpiSpecExt only_invokes_bound_target)
+
+/-! ### `#128 #3` Named Callee Contracts & Two-Program Interleaved Composition -/
+
+export LeanSVM.Verify.DslCalleeComp
+  (executeChainTxnWithCpi_slot
+   CalleeAuditSpec NamedCalleeContract CallerAuditSpec ComposedChainStep
+   compose_caller_callee_chain_step compose_verifiedCpi_callee_step
+   TwoProgStep TwoProgReachable
+   twoProg_step_preserves_inv twoProg_trace_preserves_inv twoProg_trace_preserves_joint
+   NamedMatcherContract)
 
 end LeanSVM.Svm.DeclExt

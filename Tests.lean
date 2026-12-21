@@ -35,6 +35,8 @@ import LeanSVM.Verify.Token2022Ata170Test
 import LeanSVM.Verify.MemBytesTest
 import LeanSVM.Verify.DslArithU128Test
 import LeanSVM.Verify.DslIdTableTest
+import LeanSVM.Verify.DslBoundCpiExtTest
+import LeanSVM.Verify.DslCalleeCompTest
 import LeanSVM.Verify.DslPrimitivesCertTest
 import LeanSVM.Svm.ChainWitnessTest
 import LeanSVM.Svm.ChainTest

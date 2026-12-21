@@ -104,6 +104,8 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslFeeds,
     `LeanSVM.Verify.DslFeedsChainlink,
     `LeanSVM.Verify.DslCpiBind,
+    `LeanSVM.Verify.DslBoundCpiCore,
+    `LeanSVM.Verify.DslBoundCpiExt,
     `LeanSVM.Verify.DslIxSysvar,
     `LeanSVM.Verify.DslIxOpt,
     `LeanSVM.Verify.DslSpecN,
