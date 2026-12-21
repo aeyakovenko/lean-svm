@@ -165,3 +165,5 @@ import LeanSVM.Verify.DslPdaAndDelta
 import LeanSVM.Verify.DslSplForward
 import LeanSVM.Verify.DslSubWordAndSize
 import LeanSVM.Verify.DslPubkeyQuery
+import LeanSVM.Verify.Simd0460
+import LeanSVM.Verify.Simd0460Bridge

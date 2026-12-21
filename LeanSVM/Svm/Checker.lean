@@ -93,6 +93,8 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslSplForward,
     `LeanSVM.Verify.DslSubWordAndSize,
     `LeanSVM.Verify.DslPubkeyQuery,
+    `LeanSVM.Verify.Simd0460,
+    `LeanSVM.Verify.Simd0460Bridge,
     `LeanSVM.Verify.Query,
     `LeanSVM.Verify.QueryUpdate,
     `LeanSVM.Verify.QueryMultiUpdate,

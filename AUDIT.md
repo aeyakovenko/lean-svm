@@ -152,11 +152,19 @@ rather than formal proof:
      `TransferFeeAmount` fee withholding and `InitializeAccount3` extension initialization (lines 1468+); other
      Token-2022 extensions (e.g., `TransferHook`, confidential transfers) and SPL multisig authorities remain
      unmodeled.
-   - Known model divergence (`percolator-lean#235`): unguarded raw loads (`rawLoadU64`) read total zero-padded
-     memory in the model whereas Agave faults on unmapped/out-of-bounds accesses. Verified handlers mitigate this
-     via `Query.Close.Bounded`, `Query.Update2.Bounded`, and `Query.CpiUpdate2.Bounded`; note that
-     `Query.CpiUpdate2.Bounded` ([`LeanSVM/Verify/QueryCpiUpdate.lean`](LeanSVM/Verify/QueryCpiUpdate.lean) lines
-     32–36) covers only `u.read` and explicitly excludes continuation reads inside `u.after` (see the negative
+   - SIMD-0460 `data_len` read-bounds model (`percolator-lean#235`): raw `SolanaM` loads (`rawLoadU64`) and
+     `slotByte` remain total in the base memory map for backward compatibility, while
+     [`LeanSVM/Verify/Simd0460.lean`](LeanSVM/Verify/Simd0460.lean) and
+     [`LeanSVM/Verify/Simd0460Bridge.lean`](LeanSVM/Verify/Simd0460Bridge.lean) provide the explicit Agave
+     SIMD-0460 direct-mapping model (`StrictState`, `StrictM`, `StrictError.accessViolation`, `StrictDataReadSafe`,
+     `StrictQuery`, `GrowthReserveIndependent`) where reads in `[data_len, data_len + 10240)` fault with
+     `.accessViolation` unless grown via a writable program-owned store (`AccountRegion.store`).
+     [`LeanSVM/Verify/Simd0460Test.lean`](LeanSVM/Verify/Simd0460Test.lean) proves the concrete distinguishing
+     witness (an unguarded offset-8 read on an 8-byte account faults with `.accessViolation`, whereas a
+     `dataLen >= 16` guarded handler cleanly returns `Err.accountDataTooSmall` and never faults) and bridges
+     `VerifiedHandler` / `VerifiedHandlerEv` automatically to `StrictDataReadSafe` and `GrowthReserveIndependent`.
+     Note that `Query.CpiUpdate2.Bounded` ([`LeanSVM/Verify/QueryCpiUpdate.lean`](LeanSVM/Verify/QueryCpiUpdate.lean)
+     lines 32–36) covers only `u.read` and explicitly excludes continuation reads inside `u.after` (see the negative
      contrast `unguarded_not_bounded` in [`LeanSVM/Verify/QueryCpiUpdateWitness.lean`](LeanSVM/Verify/QueryCpiUpdateWitness.lean)).
 3. **Lean 4 kernel & standard axioms:**
    - The Lean 4 type-checking kernel pinned in [`lean-toolchain`](lean-toolchain) (`leanprover/lean4:v4.36.0`) and

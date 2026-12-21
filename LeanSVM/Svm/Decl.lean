@@ -22,6 +22,7 @@ import LeanSVM.Verify.DslPdaAndDelta
 import LeanSVM.Verify.DslSplForward
 import LeanSVM.Verify.DslSubWordAndSize
 import LeanSVM.Verify.DslPubkeyQuery
+import LeanSVM.Verify.Simd0460Bridge
 
 /-!
 # LeanSVM.Svm.Decl
@@ -160,6 +161,13 @@ export LeanSVM.Verify.DslPubkeyQuery
    requireKeyEqConst requireKeyIsZero requireKeyNonZero
    putPubkey putPubkey_fits apply_putPubkey_read_self apply_putPubkey_read_other_byte
    apply_putPubkey_preserves_other_u64 apply_putPubkey_preserves_other_pubkey)
+
+export LeanSVM.Verify.Simd0460
+  (StrictError StrictState StrictStep StrictM
+   runStrictDataReads StrictDataReadSafe
+   StrictDecodes StrictQuery
+   poisonSlotGrowthReserve GrowthReserveIndependent
+   decodeSlots_poisonSlotGrowthReserve)
 
 /-- Declarative `Query.Inputs` over the canonical `n`-account transaction prefix. -/
 def prefixInputs {n : Nat} (c : LeanSVM.Verify.Chain) (metas : List LeanSVM.Verify.TxAccMeta)

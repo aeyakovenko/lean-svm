@@ -19,6 +19,7 @@ import LeanSVM.Verify.DslSplForwardTest
 import LeanSVM.Verify.DslSplForwardExecTest
 import LeanSVM.Verify.DslSubWordAndSizeTest
 import LeanSVM.Verify.DslPubkeyQueryTest
+import LeanSVM.Verify.Simd0460Test
 import LeanSVM.Verify.DslCheckedResultTest
 import LeanSVM.Verify.DslCheckedResultCpiTest
 import LeanSVM.Verify.Token2022Ata170Test
