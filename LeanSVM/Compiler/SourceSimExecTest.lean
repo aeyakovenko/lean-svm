@@ -86,6 +86,47 @@ theorem handler_boundaryAddrs (bcert : BoundaryLoadCert) (ctx : LowerCtx)
   handler_safe.boundaryAddrs (P := Dom) mono_entry (fun _ _ h => h.1.ptrEq)
     (fun _ _ _ _ => trivial) bcert ctx hNoExt x s hR.inputRep ⟨hR, hSp⟩
 
+/-! ## Arithmetic, narrow-width and standard-wrapper coverage -/
+
+@[noinline] def quote (d : Ptr) (a b : UInt64) : SolanaM UInt64 := do
+  SolanaM.require (b != 0) 9
+  let x := (a * b) >>> 3
+  let y := (x <<< 2) ||| (a &&& 0xFF)
+  let z := (y - b) / b + y % b
+  storeU64 d 8 (z ^^^ ((a >>> b) <<< b))
+  return z
+
+def opsHandler (input : Ptr) : SolanaM Unit := do
+  let n ← loadU64 input 0
+  SolanaM.require (n == 1) 1
+  SolanaM.require (← AccountView.isWritable (input + 8)) 2
+  let len ← AccountView.dataLen (input + 8)
+  SolanaM.require (len >= 64) 3
+  let d := AccountView.dataPtr (input + 8)
+  let magic ← loadU32 d 0
+  SolanaM.require (magic == 0x5445524D) 4
+  let k8 ← loadU8 d 4
+  SolanaM.require (k8 &&& 1 == 0) 5
+  let k := k8.toUInt64
+  let a ← loadU64 d 16
+  let b ← loadU64 d 24
+  let z ← quote d a b
+  storeU32 d 0 magic
+  storeU8 d 5 k8
+  storeU64 d 32 (z + k)
+
+open Lean Elab Term in
+elab "extracted_ops" : term => do
+  match LowerExtract.extractForLower (← getEnv) ``opsHandler with
+  | .error msg => throwError "extraction: {msg}"
+  | .ok (m, _) => return toExpr m
+
+def opsMono : MonoProgram := extracted_ops
+
+theorem ops_safe :
+    SafeEntry opsMono [] 0 (opsMono.decls.head (by decide)).body (fun _ => True) opsHandler := by
+  svm_safe_exec [opsHandler, quote]
+
 end LeanSVM.Compiler.SourceSimExecTest
 
 open Lean Elab Command in

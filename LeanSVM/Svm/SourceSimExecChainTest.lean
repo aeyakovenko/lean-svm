@@ -76,6 +76,18 @@ theorem miniMatcher_frontend : Frontend RealBytesChainTest.fullCert miniMatcherE
   SafeEntry.frontendObligations (c := RealBytesChainTest.fullCert) miniMatcher_safe rfl
     (by decide +kernel) (fun _ _ _ _ => trivial)
 
+/-- The generated obligations are accepted by the consumer: they replace the two hand-written
+fields of `NamedFrontendTcb` and reach `ChainRefines` for the literal ELF bytes. -/
+theorem miniMatcher_chainRefines :
+    LeanSVM.Svm.ChainRefines RealBytesChainTest.fullCert.elfBytes
+      RealBytesChainTest.fullCert.elfReplay.textChunk.bytes
+      RealBytesChainTest.fullCert.optReplay.optProg.rodata 0 (fun cpi => cpi = defaultCpiHandler)
+      miniMatcherEntry :=
+  RealBytesChainTest.chainRefines_of_tcb
+    { RealBytesChainTest.miniMatcher_frontendTcb with
+      sourceCorrespondence := miniMatcher_frontend.1
+      boundaryAddrs := miniMatcher_frontend.2 }
+
 /-! ## 3. `helperCertFixtureEntry` (Certified Helper Call) -/
 
 theorem helperFixture_safe :

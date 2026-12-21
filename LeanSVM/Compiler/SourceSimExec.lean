@@ -33,6 +33,11 @@ def outOf {α : Type} : SvmStep α → Output
   | .ok _ s => ⟨0, s.mem, s.toMeta⟩
   | .err e s => ⟨if e == 0 then Err.customBase else e, s.mem, s.toMeta⟩
 
+theorem require_apply (cond : Bool) (code : UInt64) (s : SvmState) :
+    SolanaM.require cond code s = if cond = true then .ok () s else .err code s := by
+  cases cond
+  all_goals rfl
+
 /-! ## 2. One-Step Execution Rules -/
 
 variable {m : MonoProgram} {ro : MonoRodata} {e : MonoEnv} {k : MonoKont} {mc : MonoMach}
@@ -246,34 +251,55 @@ theorem exec_store (w : Width) {v : MonoVar} {args : List MonoAtom} {body : Mono
   cases w
   all_goals rfl
 
-/-! ## 4. Mask and Narrow-Comparison Normal Forms -/
+/-! ## 4. Mask Normal Forms
 
-theorem u8_mask_beq (a b : UInt8) :
-    (a.toUInt64 &&& 0xFF == b.toUInt64 &&& 0xFF) = (a == b) := by
-  have h : ∀ x : UInt8, x.toUInt64 &&& 0xFF = x.toUInt64 := fun x => by
-    apply UInt64.toNat_inj.mp
-    rw [UInt64.toNat_and, UInt8.toNat_toUInt64]
-    exact (Nat.and_two_pow_sub_one_eq_mod x.toNat 8).trans (Nat.mod_eq_of_lt x.toNat_lt)
-  rw [h a, h b, Bool.eq_iff_iff]
+Lowered narrow-width operations work on zero-extended words and mask the result; shifts mask
+their count. These rewrite such words back to the source operations. -/
+
+theorem u8_mask (x : UInt8) : x.toUInt64 &&& 0xFF = x.toUInt64 := by
+  apply UInt64.toNat_inj.mp
+  rw [UInt64.toNat_and, UInt8.toNat_toUInt64]
+  exact (Nat.and_two_pow_sub_one_eq_mod x.toNat 8).trans (Nat.mod_eq_of_lt x.toNat_lt)
+
+theorem u16_mask (x : UInt16) : x.toUInt64 &&& 0xFFFF = x.toUInt64 := by
+  apply UInt64.toNat_inj.mp
+  rw [UInt64.toNat_and, UInt16.toNat_toUInt64]
+  exact (Nat.and_two_pow_sub_one_eq_mod x.toNat 16).trans (Nat.mod_eq_of_lt x.toNat_lt)
+
+theorem u32_mask (x : UInt32) : x.toUInt64 &&& 0xFFFFFFFF = x.toUInt64 := by
+  apply UInt64.toNat_inj.mp
+  rw [UInt64.toNat_and, UInt32.toNat_toUInt64]
+  exact (Nat.and_two_pow_sub_one_eq_mod x.toNat 32).trans (Nat.mod_eq_of_lt x.toNat_lt)
+
+theorem u8_beq (a b : UInt8) : (a.toUInt64 == b.toUInt64) = (a == b) := by
+  rw [Bool.eq_iff_iff]
   simp [UInt8.toUInt64_inj]
 
-theorem u16_mask_beq (a b : UInt16) :
-    (a.toUInt64 &&& 0xFFFF == b.toUInt64 &&& 0xFFFF) = (a == b) := by
-  have h : ∀ x : UInt16, x.toUInt64 &&& 0xFFFF = x.toUInt64 := fun x => by
-    apply UInt64.toNat_inj.mp
-    rw [UInt64.toNat_and, UInt16.toNat_toUInt64]
-    exact (Nat.and_two_pow_sub_one_eq_mod x.toNat 16).trans (Nat.mod_eq_of_lt x.toNat_lt)
-  rw [h a, h b, Bool.eq_iff_iff]
+theorem u16_beq (a b : UInt16) : (a.toUInt64 == b.toUInt64) = (a == b) := by
+  rw [Bool.eq_iff_iff]
   simp [UInt16.toUInt64_inj]
 
-theorem u32_mask_beq (a b : UInt32) :
-    (a.toUInt64 &&& 0xFFFFFFFF == b.toUInt64 &&& 0xFFFFFFFF) = (a == b) := by
-  have h : ∀ x : UInt32, x.toUInt64 &&& 0xFFFFFFFF = x.toUInt64 := fun x => by
-    apply UInt64.toNat_inj.mp
-    rw [UInt64.toNat_and, UInt32.toNat_toUInt64]
-    exact (Nat.and_two_pow_sub_one_eq_mod x.toNat 32).trans (Nat.mod_eq_of_lt x.toNat_lt)
-  rw [h a, h b, Bool.eq_iff_iff]
+theorem u32_beq (a b : UInt32) : (a.toUInt64 == b.toUInt64) = (a == b) := by
+  rw [Bool.eq_iff_iff]
   simp [UInt32.toUInt64_inj]
+
+private theorem shift_count (n : Nat) : (n &&& 63) % 64 = n % 64 := by
+  rw [show n &&& 63 = n % 64 from Nat.and_two_pow_sub_one_eq_mod n 6, Nat.mod_mod]
+
+theorem u64_shl_mask (a b : UInt64) : a <<< (b &&& 63) = a <<< b := by
+  apply UInt64.toNat_inj.mp
+  rw [UInt64.toNat_shiftLeft, UInt64.toNat_shiftLeft, UInt64.toNat_and,
+    show (63 : UInt64).toNat = 63 from rfl, shift_count]
+
+theorem u64_shr_mask (a b : UInt64) : a >>> (b &&& 63) = a >>> b := by
+  apply UInt64.toNat_inj.mp
+  rw [UInt64.toNat_shiftRight, UInt64.toNat_shiftRight, UInt64.toNat_and,
+    show (63 : UInt64).toNat = 63 from rfl, shift_count]
+
+theorem ite_app (c : Prop) [Decidable c] {α : Type} (f g : SolanaM α) (s : SvmState) :
+    (if c then f else g) s = if c then f s else g s := by
+  split
+  all_goals rfl
 
 /-! ## 5. Both Frontend Obligations from One Execution -/
 

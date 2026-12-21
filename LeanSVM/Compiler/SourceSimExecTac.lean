@@ -16,6 +16,8 @@
 -/
 import Lean
 import LeanSVM.Compiler.SourceSimExec
+import LeanSVM.Input
+import LeanSVM.Verify.Hygiene
 
 set_option autoImplicit false
 
@@ -31,9 +33,11 @@ private structure Cfg where
 
 /-- Normalize a lowered value: beta-reduce the primitive's closure and drop width masks. -/
 private def normValue (x : Expr) : MetaM Simp.Result := do
-  let names := [``u64_and_mask, ``u8_mask_beq, ``u16_mask_beq, ``u32_mask_beq,
-    ``Width.read, ``Width.write]
+  let names := [``u64_and_mask, ``u8_mask, ``u16_mask, ``u32_mask, ``u8_beq, ``u16_beq,
+    ``u32_beq, ``u64_shl_mask, ``u64_shr_mask, ``Width.read, ``Width.write, ``UInt64.add_zero]
   let mut thms : SimpTheorems := {}
+  for n in [``UInt8.toUInt64_and, ``UInt8.toUInt64_or] do
+    thms ← thms.addConst n (inv := true)
   for n in names do
     if (← getConstInfo n).isDefinition then thms ← thms.addDeclToUnfold n
     else thms ← thms.addConst n
@@ -93,10 +97,16 @@ private def closeLeaf (cfg : Cfg) (g : MVarId) : TacticM Unit := do
   let defs : Array (TSyntax ``Parser.Tactic.simpLemma) ←
     cfg.defs.mapM fun d => `(Parser.Tactic.simpLemma| $d:ident)
   let gs ← run g (← `(tactic| (
-    simp +decide -failIfUnchanged only [$defs,*, SolanaM.bind, Bind.bind, SolanaM.pure, Pure.pure, SolanaM.fail,
-      SolanaM.require, rawLoadU8, rawLoadU16, rawLoadU32, rawLoadU64, rawStoreU8, rawStoreU16,
-      rawStoreU32, rawStoreU64, outOf, machOf, Width.read, Width.write, u64_and_mask,
-      UInt8.toUInt8_toUInt64, UInt16.toUInt16_toUInt64, UInt32.toUInt32_toUInt64,
+    simp +decide -failIfUnchanged only [$defs,*, SolanaM.bind, Bind.bind, SolanaM.pure, Pure.pure,
+      SolanaM.fail, require_apply, ite_app, rawLoadU8, rawLoadU16, rawLoadU32, rawLoadU64,
+      rawStoreU8, rawStoreU16, rawStoreU32, rawStoreU64, loadU8, loadU16, loadU32, loadU64,
+      storeU8, storeU16, storeU32, storeU64, AccountView.isSigner, AccountView.isWritable,
+      AccountView.isExecutable, AccountView.dataLen, AccountView.dataPtr, AccountView.keyPtr,
+      AccountView.ownerPtr, ABI.accIsSignerOffset, ABI.accIsWritableOffset,
+      ABI.accIsExecutableOffset, ABI.accKeyOffset, ABI.accOwnerOffset, ABI.accLamportsOffset,
+      ABI.accDataLenOffset, ABI.accDataOffset, outOf, machOf, Width.read, Width.write,
+      u64_and_mask, UInt64.add_zero, UInt8.toUInt8_toUInt64, UInt16.toUInt16_toUInt64,
+      UInt32.toUInt32_toUInt64, bne_iff_ne, ne_eq, not_true_eq_false, not_false_eq_true,
       beq_iff_eq, beq_self_eq_true, decide_eq_true_eq, Bool.false_eq_true, ↓reduceIte,
       ↓reduceDIte, UInt64.reduceAdd, UInt64.reduceSub, UInt64.reduceMul, UInt64.reduceDiv,
       UInt64.reduceMod, *])))
@@ -255,3 +265,7 @@ elab_rules : tactic
     setGoals (left ++ others)
 
 end LeanSVM.Compiler.SourceSimExecTac
+
+open Lean Elab Command in
+#eval show CommandElabM Unit from liftTermElabM do
+  LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.SourceSimExecTac."
