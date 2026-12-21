@@ -6,6 +6,9 @@ import LeanSVM.Verify.DslStageCheckKit
 import LeanSVM.Verify.DslFootprintFrame
 import LeanSVM.Verify.DslCpiPolicyFrame
 import LeanSVM.Verify.DslForLegs
+import LeanSVM.Verify.MemBytes
+import LeanSVM.Verify.DslArithU128
+import LeanSVM.Verify.DslIdTable
 
 /-!
 # LeanSVM.Svm.DeclExt
@@ -20,6 +23,12 @@ downstream allowlists and transitive imports minimal). Programs that opt into:
 - `#35`: zero-log silent close (`VerifiedCloseHandlerSilent`),
 - `#36`: generic `zeroFillWrites`, `condQuery`, `whenQuery`, and `putPubkey` (`DslCloseSilent` /
   `DslPubkeyQuery`),
+- `#145`: `IdTable` copy / contains / index / subset / no-dup over `[count, u64 × N]`
+  (`DslIdTable`),
+- `#146`: 128-bit scalar arithmetic (`mulHi`, `divU128`, `mulDiv64Sat`, `scaleE6`,
+  `scaleU128ToE6`, `DslArithU128`),
+- `#151`: byte-congruence, read-after-write, zero-of-mem-zero, and fixed-stride slot-array
+  disjoint-write memory lemma kit (`MemBytes`),
 
 import `LeanSVM.Svm.DeclExt` explicitly.
 -/
@@ -126,5 +135,51 @@ export LeanSVM.Verify.DslForLegs
    runForLegsMutList_append runForLegsMutList_err_of_step_err
    runForLegsMutList_inv_frame runForLegsMut_inv_frame
    runForLegsMutList_slot_preserves_other)
+/-! ### `#145` `IdTable` Over `[count, u64 × N]` Fields -/
+
+export LeanSVM.Verify.DslIdTable
+  (IdTable idContains idContains_bounded idContains_eval_iff
+   idIndex idIndex_bounded idIndex_eval idIndex_eval_found_iff idIndex_eval_miss_iff
+   idIndexOrFail idIndexOrFail_bounded
+   idSubset idSubset_bounded idSubset_eval_iff
+   idNoDup idNoDup_bounded idNoDup_eval_iff
+   ixIdList idWriteList idCopyFromIxWrites idCopyFromIx idCopyFromIx_eval_ok
+   idCopyFromIxExec idCopyFromIxState idCopyFromIxExecLoop_eq_state idCopyFromIxState_spec)
+
+/-! ### `#146` `DslArithU128` (`mulHi`, `divU128`, `scaleE6`, `scaleU128ToE6`) -/
+
+export LeanSVM.Verify.DslArithU128
+  (mulHi64 mulHi64_mul_exact mulHi64_toNat mulHi mulHi_eval mulHi_eval_ok_iff mulHi_exact
+   divU128Quot divU128Quot_toNat divU128Pure divU128Exec divU128 divU128Floor divU128Ceil
+   divU128_eval_ok_iff
+   mulDiv64Sat mulDiv64Sat_eval_ok_iff mulDiv64CeilSat mulDiv64CeilSat_eval_ok_iff
+   pow10U64 pow10U64_toNat i32Val scaleE6 scaleE6_eval_ok_iff
+   scaleU128ToE6 scaleU128ToE6_eval_ok_iff)
+
+/-! ### `#151` `MemBytes` Byte-Congruence & Read-After-Write Memory Kit -/
+
+export LeanSVM.Verify.MemBytes
+  (byteArrayReadU8_congr byteArrayReadU16_congr byteArrayReadU32_congr
+   byteArrayReadU64_congr byteArrayReadPubkey_congr
+   byteArrayRead_eq_of_bytes byteArrayReadU16_eq_of_bytes byteArrayReadU32_eq_of_bytes
+   byteArrayReadU64_eq_of_bytes byteArrayReadPubkey_eq_of_bytes
+   readU8_byteArray_of_mem readU16_byteArray_of_mem readU32_byteArray_of_mem
+   readU64_byteArray_of_mem readPubkey_byteArray_of_mem
+   readU8_congr readU16_congr readU32_congr readU64_congr readPubkey_congr
+   readU16_of_mem_eq readU32_of_mem_eq readU64_of_mem_eq readPubkey_of_mem_eq
+   writeU8_mem_byte writeU16_mem_byte writeU32_mem_byte writeU64_mem_byte
+   readU8_mem_byte readU16_mem_byte readU32_mem_byte readU64_mem_byte
+   writeU8_mem_outside writeU16_mem_outside writeU32_mem_outside
+   writeU64_mem_outside writePubkey_mem_outside
+   writeU8_readU8_self writeU16_readU16_self writeU32_readU32_self
+   writeU64_readU64_self writePubkey_readPubkey_self
+   readU8_writeU8_self readU16_writeU16_self readU32_writeU32_self
+   readU64_writeU64_self readPubkey_writePubkey_self
+   readU16_zero_of_mem_zero readU32_zero_of_mem_zero
+   readU64_zero_of_mem_zero readPubkey_zero_of_mem_zero
+   readU64_writeU64_disj readU64_writeU8_disj readU8_writeU64_disj readU32_writeU64_disj
+   stride_field_toNat stride_slots_fields_disj
+   readU64_writeU64_stride_ne readU64_writeU8_stride_ne
+   readU8_writeU64_stride_ne readU32_writeU64_stride_ne readU64_writeU64_stride_field_ne)
 
 end LeanSVM.Svm.DeclExt

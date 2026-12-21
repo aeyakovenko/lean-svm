@@ -187,3 +187,9 @@ import LeanSVM.Verify.DslForLegs
 import LeanSVM.Verify.DslPdaQueryCore
 import LeanSVM.Verify.DslPdaQuery
 import LeanSVM.Verify.DslMatcherCpi
+import LeanSVM.Verify.MemBytesCore
+import LeanSVM.Verify.MemBytes
+import LeanSVM.Verify.DslArithU128Core
+import LeanSVM.Verify.DslArithU128
+import LeanSVM.Verify.DslIdTableCore
+import LeanSVM.Verify.DslIdTable

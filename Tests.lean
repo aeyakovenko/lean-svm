@@ -32,6 +32,10 @@ import LeanSVM.Verify.Simd0460Test
 import LeanSVM.Verify.DslCheckedResultTest
 import LeanSVM.Verify.DslCheckedResultCpiTest
 import LeanSVM.Verify.Token2022Ata170Test
+import LeanSVM.Verify.MemBytesTest
+import LeanSVM.Verify.DslArithU128Test
+import LeanSVM.Verify.DslIdTableTest
+import LeanSVM.Verify.DslPrimitivesCertTest
 import LeanSVM.Svm.ChainWitnessTest
 import LeanSVM.Svm.FullReplayWitnessTest
 import LeanSVM.Svm.RealBytesChainTest
