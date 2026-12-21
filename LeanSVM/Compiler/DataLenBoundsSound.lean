@@ -665,9 +665,13 @@ structure DataLenCheckedArtifact (expectedSize : Nat) (expectedSha256Hex : Strin
   cert     : DataLenBoundsCert
   hBounds  : checkDataLenBounds cert artifact.result.optProg = true
 
-/-- Bridge theorem: every memory load, store, and memory-accessing syscall executed by a
-    `DataLenCheckedArtifact`'s optimized IR program (entry + helpers) stays strictly inside live
-    SIMD-0460 account data bounds (`AccountDataAccessInBounds` / `checkReadRegions`). -/
+/-- Bridge theorem: every direct IR load/store, memory-reading syscall (`sol_log_`,
+    `sol_set_return_data`), and stack-writing syscall (`sol_get_clock_sysvar`,
+    `sol_get_rent_sysvar`) executed by a `DataLenCheckedArtifact`'s optimized IR program
+    (entry + helpers) stays strictly inside live SIMD-0460 account data bounds
+    (`StmtAccessInBounds`). CPI syscalls (`sol_invoke_signed_c`) are governed by `CpiHostBounded`
+    and scrub all cached `dataLen` facts so post-CPI loads/stores must re-validate live lengths.
+    All other syscalls except pure logging are conservatively rejected by `checkDataLenBounds`. -/
 theorem DataLenCheckedArtifact.all_data_accesses_in_bounds {sz hex}
     (art : DataLenCheckedArtifact sz hex) {layout : DataLenLayout} {x : Input} {b0 : Block}
     {c : IRCursor}
