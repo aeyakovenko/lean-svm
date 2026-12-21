@@ -18,6 +18,7 @@ import LeanSVM.Verify.SharePoolAuto
 import LeanSVM.Verify.Token2022Ata170Test
 import LeanSVM.Verify.VerifiedHandlerTest
 import LeanSVM.Verify.VerifiedCpiHandlerTest
+import LeanSVM.Verify.DslB25Test
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Compiler.SpillSafeProofs
 import LeanSVM.SBPF.AssembleSound

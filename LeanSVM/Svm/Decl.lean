@@ -23,6 +23,12 @@ import LeanSVM.Verify.DslSplForward
 import LeanSVM.Verify.DslSubWordAndSize
 import LeanSVM.Verify.DslPubkeyQuery
 import LeanSVM.Verify.Simd0460Bridge
+import LeanSVM.Verify.DslFeeds
+import LeanSVM.Verify.DslCpiBind
+import LeanSVM.Verify.DslIxSysvar
+import LeanSVM.Verify.DslIxOpt
+import LeanSVM.Verify.DslSpecN
+import LeanSVM.Verify.DslPlanRefine
 
 /-!
 # LeanSVM.Svm.Decl
@@ -183,6 +189,41 @@ abbrev verifiedHandlerStrictDataReadSafe :=
   @LeanSVM.Verify.Simd0460.VerifiedHandler.strictDataReadSafe_of_strictQuery
 abbrev verifiedHandlerEvStrictDataReadSafe :=
   @LeanSVM.Verify.Simd0460.VerifiedHandlerEv.strictDataReadSafe_of_strictQuery
+
+export LeanSVM.Verify.DslFeeds
+  (u64ToI64 u32ToI32 u128ToI128 isPosI64 isNonNegI64 isPosI128
+   FeedFreshSlot requireFreshSlot FeedFreshTime requireFreshTime
+   PythConfBpsOk requirePythConfBps ViewDataMatches
+   PYTH_V2_DISCRIMINATOR PYTH_V2_VER_FULL PythV2Layout pythV2FullLayout PythV2Reading
+   decodePythV2 readPythV2View queryPythV2 PythV2Valid requireValidPythV2
+   ChainlinkLayout chainlinkDefaultLayout ChainlinkReading
+   decodeChainlink readChainlinkView queryChainlink ChainlinkValid requireValidChainlink
+   SwitchboardLayout switchboardDefaultLayout SwitchboardReading
+   decodeSwitchboard readSwitchboardView querySwitchboard SwitchboardValid requireValidSwitchboard)
+
+export LeanSVM.Verify.DslCpiBind
+  (invokeBoundSigned BoundCpiTrace BoundCpiSpec
+   invokeBoundSigned_spec invokeBoundSigned_rejects_wrong_target)
+
+export LeanSVM.Verify.DslIxSysvar
+  (sysvarInstructionsId byteArrayReadU16 requireIxSysvar queryU16
+   ixSysvarNumInstructions ixSysvarCurrentIndex ixSysvarEntryOffset
+   IxSysvarEntry decodeIxSysvarEntry decodeIxSysvarDataByte decodeIxSysvarDataWord
+   IxSysvarEntryFits IxSysvarCurrentProgEq IxSysvarSiblingProgEq
+   queryIxSysvarNumInstructions queryIxSysvarCurrentIndex queryIxSysvarEntry
+   queryIxSysvarCurrentEntry queryIxSysvarDataByte queryIxSysvarDataWord
+   readViewU16 readIxSysvarNumInstructionsView readIxSysvarEntryOffsetView)
+
+export LeanSVM.Verify.DslIxOpt
+  (ixOptU64 ixOptPubkey ixOptU8 IxSliceMatches IxReader)
+
+export LeanSVM.Verify.DslSpecN
+  (slot6 slot7 slot8 unpack6 unpack7 unpack8 specs6 specs7 specs8 specsFin
+   KeysDistinct SafeDistinctUpdate2 SafeDistinctUpdateN
+   runFlat6 runFlat7 runFlat8 keysDistinct_of_prefix_nodup)
+
+export LeanSVM.Verify.DslPlanRefine
+  (VerifiedTailHandler)
 
 /-- Declarative `Query.Inputs` over the canonical `n`-account transaction prefix. -/
 def prefixInputs {n : Nat} (c : LeanSVM.Verify.Chain) (metas : List LeanSVM.Verify.TxAccMeta)

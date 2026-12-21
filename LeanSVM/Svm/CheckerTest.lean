@@ -1656,6 +1656,24 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
            `LeanSVM.Svm.CheckerTest.DeadDeclsProg.Impl.splitter] &&
          repDead.deadProofs == #[`LeanSVM.Svm.CheckerTest.DeadDeclsProg.Proofs.unusedLemma] do
     throwError s!"DeadDeclsProg mismatch: impl={repDead.deadImpl} proofs={repDead.deadProofs}"
+  -- (t2) Item #31: `failOnDeadImpl := true` and `leanSvm.checker.strictDeadImpl := true`
+  --      promote `DEAD IMPL` into a hard checker error while clean `GoodProg` still passes.
+  let deadStrictErrs ← collectAuditErrors `LeanSVM.Svm.CheckerTest.DeadDeclsProg true [] true
+  unless deadStrictErrs.any (hasSubstr · "DEAD IMPL RULE") &&
+         deadStrictErrs.any (hasSubstr · "instructionTag") do
+    throwError s!"Expected DEAD IMPL RULE error under failOnDeadImpl=true, got: {deadStrictErrs}"
+  let goodStrictErrs ← collectAuditErrors goodPfx true [] true
+  unless goodStrictErrs.isEmpty do
+    throwError s!"GoodProg unexpectedly failed failOnDeadImpl=true: {goodStrictErrs}"
+  let optStrictErrs ← do
+    let saved ← getOptions
+    try
+      modifyScope fun sc => { sc with opts := sc.opts.setBool `leanSvm.checker.strictDeadImpl true }
+      collectAuditErrors `LeanSVM.Svm.CheckerTest.DeadDeclsProg true
+    finally
+      modifyScope fun sc => { sc with opts := saved }
+  unless optStrictErrs.any (hasSubstr · "DEAD IMPL RULE") do
+    throwError s!"Expected DEAD IMPL RULE error under strictDeadImpl option, got: {optStrictErrs}"
   -- (u) Positive declarative `SplTransferCall` + `splAfter` inside `VerifiedCpiHandler2`
   let repSpl ← collectAuditReport `LeanSVM.Svm.CheckerTest.GoodSplCpiProg true
   unless repSpl.errors.isEmpty && repSpl.deadImpl.isEmpty && repSpl.deadProofs.isEmpty &&

@@ -1058,9 +1058,16 @@ structure AuditReport where
   numWitnesses : Nat
   summary : String
 
+/-- Option to treat unreachable `Impl/` declarations (`DEAD IMPL`) as hard checker errors. -/
+register_option leanSvm.checker.strictDeadImpl : Bool := {
+  defValue := false
+  descr := "Treat unreachable Impl declarations (DEAD IMPL) as hard errors in #audit_check"
+}
+
 /-- Collect all audit-surface rule violations and exact surface counts for `pfx`. -/
 def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
-    (extraAllowed : List Name := []) : CommandElabM AuditReport := do
+    (extraAllowed : List Name := []) (failOnDeadImpl : Bool := false) :
+    CommandElabM AuditReport := do
   let env ← getEnv
   let mut errs : Array String := #[]
   let mods := env.header.moduleNames
@@ -1128,6 +1135,9 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
     errs := errs.push s!"REACH RULE [{pfx}]: {a} reaches forbidden constant {b}"
   -- Dead-decl diagnostics (`DEAD IMPL` from Audit reach, `DEAD PROOFS` from `audit_complete`)
   let deadImpl := filterDeadDecls implUserDecls reach
+  let failDead := failOnDeadImpl || (← getOptions).getBool `leanSvm.checker.strictDeadImpl false
+  if failDead && !deadImpl.isEmpty then
+    errs := errs.push s!"DEAD IMPL RULE [{pfx}]: unreachable Impl declarations {deadImpl}"
   let proofReach : NameSet :=
     if env.contains completeName then walkProofReach env pfx [completeName] else {}
   let deadProofs :=
@@ -1355,12 +1365,14 @@ def collectAuditReport (pfx : Name) (allowInMemory : Bool := false)
 
 /-- Collect audit-surface rule error messages for `pfx` (used by `runAudit` and tests). -/
 def collectAuditErrors (pfx : Name) (allowInMemory : Bool := false)
-    (extraAllowed : List Name := []) : CommandElabM (List String) := do
-  return (← collectAuditReport pfx allowInMemory extraAllowed).errors
+    (extraAllowed : List Name := []) (failOnDeadImpl : Bool := false) :
+    CommandElabM (List String) := do
+  return (← collectAuditReport pfx allowInMemory extraAllowed failOnDeadImpl).errors
 
 /-- Run all 5 audit-surface checks for program namespace prefix `pfx`. -/
-def runAudit (pfx : Name) (strict : Bool) (extraAllowed : List Name := []) : CommandElabM Unit := do
-  let rep ← collectAuditReport pfx false extraAllowed
+def runAudit (pfx : Name) (strict : Bool) (extraAllowed : List Name := [])
+    (failOnDeadImpl : Bool := false) : CommandElabM Unit := do
+  let rep ← collectAuditReport pfx false extraAllowed failOnDeadImpl
   let report := fun (msg : String) => if strict then logError msg else logWarning msg
   for err in rep.errors do
     report err
@@ -1371,15 +1383,21 @@ def runAudit (pfx : Name) (strict : Bool) (extraAllowed : List Name := []) : Com
   logInfo rep.summary
 
 elab "#audit_check " pfx:ident : command =>
-  runAudit pfx.getId true []
+  runAudit pfx.getId true [] false
 
 elab "#audit_check " pfx:ident " [" mods:ident,* "]" : command =>
-  runAudit pfx.getId true (mods.getElems.toList.map (·.getId))
+  runAudit pfx.getId true (mods.getElems.toList.map (·.getId)) false
+
+elab "#audit_check_strict " pfx:ident : command =>
+  runAudit pfx.getId true [] true
+
+elab "#audit_check_strict " pfx:ident " [" mods:ident,* "]" : command =>
+  runAudit pfx.getId true (mods.getElems.toList.map (·.getId)) true
 
 elab "#audit_report " pfx:ident : command =>
-  runAudit pfx.getId false []
+  runAudit pfx.getId false [] false
 
 elab "#audit_report " pfx:ident " [" mods:ident,* "]" : command =>
-  runAudit pfx.getId false (mods.getElems.toList.map (·.getId))
+  runAudit pfx.getId false (mods.getElems.toList.map (·.getId)) false
 
 end LeanSVM.Svm.Checker
