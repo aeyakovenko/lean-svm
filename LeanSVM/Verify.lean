@@ -180,6 +180,8 @@ import LeanSVM.Verify.DslSpecN
 import LeanSVM.Verify.DslPlanRefine
 import LeanSVM.Verify.DslPostStage
 import LeanSVM.Verify.DslStageRunKit
+import LeanSVM.Verify.DslStageCheckKit
+import LeanSVM.Verify.DslFootprintFrame
 import LeanSVM.Verify.DslPdaQueryCore
 import LeanSVM.Verify.DslPdaQuery
 import LeanSVM.Verify.DslMatcherCpi

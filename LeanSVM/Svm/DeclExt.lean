@@ -2,6 +2,8 @@ import LeanSVM.Svm.Decl
 import LeanSVM.Verify.DslSplSelfAuth
 import LeanSVM.Verify.DslCpiPostCheck
 import LeanSVM.Verify.DslCloseSilent
+import LeanSVM.Verify.DslStageCheckKit
+import LeanSVM.Verify.DslFootprintFrame
 
 /-!
 # LeanSVM.Svm.DeclExt
@@ -57,5 +59,40 @@ export LeanSVM.Verify.DslCloseSilent
 export LeanSVM.Verify.DslPubkeyQuery
   (putPubkey putPubkey_fits apply_putPubkey_read_self apply_putPubkey_read_other_byte
    apply_putPubkey_preserves_other_u64 apply_putPubkey_preserves_other_pubkey)
+
+/-! ### `#149` Per-Combinator Run-Level Kit & Byte-Level `wordStores` Read-After-Write -/
+
+export LeanSVM.Verify.DslStageCheckKit
+  (Query.run_ok_iff_eval Query.run_err_iff_eval
+   Query.check_run_iff Query.check_run_err_iff
+   AccountSpec.check_run_iff AccountSpec.check_run_mid_iff
+   checkSpecs_run_iff checkSpecs_run_mid_iff
+   checkDistinct_run_iff guardedRead_run_iff
+   findMapList_run_iff findMapList_run_state_iff
+   findSlot_run_iff findSlotOrFail_run_iff findSlotIdx_run_iff findSlotIdxOrFail_run_iff
+   allSlots_run_iff allSlotsPred_run_iff foldList_run_iff foldSlots_run_iff
+   writeU64_mem_at writeU64_mem_byte
+   writeWords_mem_outside writeWords_readU64_outside writeWords_readU64_last
+   wordStores_run_eq wordStores_pure_run_iff
+   wordStores_readU64_mem wordStores_readU64_outside wordStores_mem_outside)
+
+/-! ### `#150` Generic Commit & CPI Frame by Footprint -/
+
+export LeanSVM.Verify.DslFootprintFrame
+  (writableKeys mem_writableKeys_iff
+   commitTx_unchanged_of_not_writable
+   executeChainTxn_unchanged_of_not_writable executeChainTxnWithCpi_unchanged_of_not_writable
+   signerWritable mem_signerWritable_iff
+   cpi_data_owner_unchanged_of_owner cpi_outcome_preserves_of_owner cpi_unchanged_of_owner
+   externalTx_preserves_of_owner_ne
+   Footprint
+   vhFootprint vh_nonTarget_unchanged
+   vh2Footprint vh2_nonTarget_unchanged
+   vhEvFootprint vhEv_nonTarget_unchanged
+   vhNFootprint vhN_nonTarget_unchanged
+   vhNEvFootprint vhNEv_nonTarget_unchanged
+   localContract_footprint localContract_apply_other localContract_apply_lamports
+   vhCpi2LocalFootprint vhCpi2Footprint vhCpi2_nonTarget_unchanged
+   vhCloseFootprint vhClose_nonTarget_unchanged)
 
 end LeanSVM.Svm.DeclExt
