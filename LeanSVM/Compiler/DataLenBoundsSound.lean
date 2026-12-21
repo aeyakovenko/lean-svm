@@ -193,7 +193,11 @@ private theorem callee_entry_cursorInv {cert : DataLenBoundsCert} {layout : Data
                 (DataLenEnv.ofParams hf.params hc.paramKinds hc.paramMinLens hc.paramPreCpi)
                 (initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096)
                   c.st.rodataBase c.st.rodataBytes) := by
-              refine ofParams_sound (by simp [hArgsSz]) hPkSz hNoDupP hEnv.hLive hPreCpiH ?_ ?_
+              have hIxH : hc.paramPreCpi = true → layout.IxHeadersIntact c.st.mem := by
+                intro hPc
+                simp only [hPc, Bool.not_true, Bool.false_or] at hPreOk
+                exact hEnv.hIxPre hPreOk
+              refine ofParams_sound (by simp [hArgsSz]) hPkSz hNoDupP hEnv.hLive hPreCpiH hIxH ?_ ?_
               · intro i hi
                 have hAll := List.all_eq_true.mp hArgsOk i (List.mem_range.mpr (by omega))
                 have hLe := ptrKindLe_sound hAll (hEnv.hRegs args[i]!)
@@ -222,7 +226,7 @@ private theorem callee_entry_cursorInv {cert : DataLenBoundsCert} {layout : Data
 private theorem headersAgree_trans {layout : DataLenLayout} {m1 m2 m3 : UInt64 → UInt8}
     (h12 : layout.HeadersAgree m1 m2) (h23 : layout.HeadersAgree m2 m3) :
     layout.HeadersAgree m1 m3 :=
-  fun s hs => (h23 s hs).trans (h12 s hs)
+  ⟨fun s hs => (h23.1 s hs).trans (h12.1 s hs), h23.2.1.trans h12.2.1, h23.2.2.trans h12.2.2⟩
 
 private def optSetReg (env : DataLenEnv) (dst? : Option VReg) (k : PtrKind) : DataLenEnv :=
   match dst? with
@@ -442,9 +446,12 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
         (by simp [LowerProofs.bindBlockParams, hRo])
         (by simp [LowerProofs.bindBlockParams, hStkLo])
         (by simp [LowerProofs.bindBlockParams, hStkHi]),
-        fun _ s _ => by simp [LowerProofs.bindBlockParams, bindParallelVals_mem]⟩
+        fun _ => by
+          rw [show (LowerProofs.bindBlockParams tb.params args c.st).mem = c.st.mem by
+            simp [LowerProofs.bindBlockParams, bindParallelVals_mem]]
+          exact DataLenLayout.HeadersAgree.refl _ _⟩
   · intro _ _ _ _ hInv
-    exact ⟨hInv, fun _ _ _ => rfl⟩
+    exact ⟨hInv, fun _ => DataLenLayout.HeadersAgree.refl _ _⟩
   · intro _ _ _ _ _ ih1 ihRest _ _ hCpiOrNo hInv
     have ⟨hInv1, hHa1⟩ := ih1 hCpiOrNo hInv
     have ⟨hInv2, hHa2⟩ := ihRest hCpiOrNo hInv1
@@ -581,16 +588,22 @@ theorem cursorInv_stmt_in_bounds {cert : DataLenBoundsCert} {layout : DataLenLay
 
 /-! ### 3. Main Soundness Theorems & Certified Artifact Wrapper -/
 
-private theorem entry_cursorInv {cert : DataLenBoundsCert} {layout : DataLenLayout}
-    {prog : Program} {x : Input} {b0 : Block} {noCpi : Bool}
+theorem entry_cursorInv_of_env {cert : DataLenBoundsCert} {layout : DataLenLayout}
+    {prog : Program} {x : Input} {b0 : Block} {noCpi : Bool} {args : List UInt64}
     (hProg : checkDataLenBounds cert prog = true)
-    (hValid : ValidDataLenEntryState cert layout prog x)
+    (hValid : ValidDataLenMemState cert layout prog x)
+    (hInit : DataLenEnvHolds layout
+      (DataLenEnv.ofParams prog.entry.params cert.entry.paramKinds cert.entry.paramMinLens
+        cert.entry.paramPreCpi)
+      (initFuncIRState prog.entry args x.initMem x.initStackSp x.rodataBase prog.rodata))
     (hNoCpi : noCpi = true → funcHasNoCpi prog.entry = true)
     (hBlk0 : findBlock? prog.entry.blocks.toList 0 = some b0) :
-    CursorInv cert layout prog x.hostState noCpi cert.entry (initCursor prog x b0) := by
+    CursorInv cert layout prog x.hostState noCpi cert.entry
+      { initCursor prog x b0 with
+        st := initFuncIRState prog.entry args x.initMem x.initStackSp x.rodataBase prog.rodata } := by
   have hProg' := hProg
   simp only [checkDataLenBounds, Bool.and_eq_true] at hProg'
-  rcases hProg' with ⟨⟨hAbi, hEntryOk⟩, _⟩
+  rcases hProg' with ⟨⟨_, hEntryOk⟩, _⟩
   have hEntryOk' := hEntryOk
   simp only [checkFuncDataLenBounds, Bool.and_eq_true] at hEntryOk'
   rcases hEntryOk' with ⟨⟨⟨_, _⟩, hB0Chk⟩, _⟩
@@ -601,12 +614,24 @@ private theorem entry_cursorInv {cert : DataLenBoundsCert} {layout : DataLenLayo
     rw [hEnv0] at hB0Chk
     simp only [Bool.and_eq_true] at hB0Chk
     exact cursorInv_of_block_entry hEntryOk rfl hNoCpi hBlk0 rfl hEnv0
-      (dataLenEnv_le_sound hB0Chk.2 (entry_init_env_holds hAbi hValid))
-      (by simp [initCursor, initFuncIRState, hValid.hRodata])
-      (by simp [initCursor, initFuncIRState, hValid.hStackLo])
-      (by simp [initCursor, initFuncIRState, hValid.hStackHi])
+      (dataLenEnv_le_sound hB0Chk.2 hInit)
+      (by simp [initFuncIRState, hValid.hRodata])
+      (by simp [initFuncIRState, hValid.hStackLo])
+      (by simp [initFuncIRState, hValid.hStackHi])
 
-private theorem conclude_sound {cert : DataLenBoundsCert} {layout : DataLenLayout}
+private theorem entry_cursorInv {cert : DataLenBoundsCert} {layout : DataLenLayout}
+    {prog : Program} {x : Input} {b0 : Block} {noCpi : Bool}
+    (hProg : checkDataLenBounds cert prog = true)
+    (hValid : ValidDataLenEntryState cert layout prog x)
+    (hNoCpi : noCpi = true → funcHasNoCpi prog.entry = true)
+    (hBlk0 : findBlock? prog.entry.blocks.toList 0 = some b0) :
+    CursorInv cert layout prog x.hostState noCpi cert.entry (initCursor prog x b0) := by
+  have hProg' := hProg
+  simp only [checkDataLenBounds, Bool.and_eq_true] at hProg'
+  exact entry_cursorInv_of_env hProg hValid.toValidDataLenMemState
+    (entry_init_env_holds hProg'.1.1 hValid) hNoCpi hBlk0
+
+theorem conclude_sound {cert : DataLenBoundsCert} {layout : DataLenLayout}
     {prog : Program} {h0 : SvmMeta} {c : IRCursor} {fcert : FuncDataLenCert}
     (hInvC : CursorInv cert layout prog h0 true fcert c ∨
       (CpiHostBounded layout h0 ∧ CursorInv cert layout prog h0 false fcert c)) :

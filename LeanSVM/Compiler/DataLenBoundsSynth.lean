@@ -91,10 +91,13 @@ def synthFuncDataLenCert (numSlots curRank : Nat) (helpers : List Func)
     if checkFuncDataLenBounds numSlots helpers helperCerts f fcert then some fcert else none
 
 /-- Synthesize a `DataLenBoundsCert` for `prog` and validate it with `checkDataLenBounds`.
+    `ixParam` types the second entry register as the instruction-data pointer (SIMD-0321). Such a
+    certificate is covered only by the `ValidDataLenIxEntry` soundness theorem.
     Only helpers with a contract in `helperSpecs` get a certificate.  Helpers without one are
     skipped: no unknown-parameter certificate is synthesized for them. -/
 def synthDataLenBoundsCert (prog : Program) (maxSlots : Nat := 16)
-    (helperSpecs : List (String × Array PtrKind × List (Nat × Nat) × PtrKind) := []) :
+    (helperSpecs : List (String × Array PtrKind × List (Nat × Nat) × PtrKind) := [])
+    (ixParam : Bool := false) :
     Option DataLenBoundsCert :=
   let helpers := prog.helpers.toList
   let helperCerts? : Option (Nat × List (String × FuncDataLenCert)) :=
@@ -110,6 +113,8 @@ def synthDataLenBoundsCert (prog : Program) (maxSlots : Nat := 16)
   | some (entryRank, hcerts) =>
     let entryParams : Array PtrKind :=
       if prog.entry.params.size == 0 then #[]
+      else if ixParam && decide (2 ≤ prog.entry.params.size) then
+        #[.inputPtr, .ixData 0] ++ Array.replicate (prog.entry.params.size - 2) .unknown
       else #[.inputPtr] ++ Array.replicate (prog.entry.params.size - 1) .unknown
     match synthFuncDataLenCert maxSlots entryRank helpers hcerts prog.entry entryParams [] .unknown with
     | none => none

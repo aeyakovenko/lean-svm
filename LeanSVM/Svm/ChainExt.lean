@@ -11,6 +11,8 @@
     `FullCursorReplayCertificate.toChainRefinesReadSafe` fixes `prog` to the certificate's
     optimized IR, which is the program its `ChainRefines` bytes are compiled from.
   - No duplicate accounts.
+  - The certificate takes only the input pointer (`usesIxParam cert = false`).  Certificates that
+    also take the instruction-data pointer are covered by `checkDataLenBounds_sound_ix`.
   - At least `cert.minSlots` accounts.
   - Serialized accounts plus instruction data total at most `2 ^ 40` bytes.
   - CPI-free entry, or a CPI host satisfying `CpiHostBounded`.
@@ -62,12 +64,12 @@ private theorem shift_le {base oa ob n : Nat} (h : oa + 88 + n ≤ ob) :
   omega
 
 private theorem ix_fits {total ix off : Nat} (hS : total + ix ≤ 2 ^ 40) (hT : off = total) :
-    0x400000000 + 8 + off + 8 + 1280 + 1024 < 2 ^ 64 := by
+    0x400000000 + 8 + off + 8 + 1280 + 65536 < 2 ^ 64 := by
   omega
 
 private theorem ix_after {base dl st off total n g : Nat} (h1 : 88 + dl + g + 8 ≤ st)
     (h2 : off + st ≤ total) (hT : n = total) :
-    base + 8 + off + 88 + (dl + g) ≤ base + 8 + n + 8 := by
+    base + 8 + off + 88 + (dl + g) + 8 ≤ base + 8 + n + 8 := by
   omega
 
 private theorem ix_nowrap {ix off total : Nat} (hS : total + ix ≤ 2 ^ 40) (hT : off = total) :
@@ -169,6 +171,47 @@ def serializedLayout {s : SvmState} {specs : List SerializedAccSpec} {ixLen : UI
     show ACC_MEM_LO.toNat + 8 ≤ (accPtr ACC_MEM_LO specs k.val).toNat
     have := hv.accPtr_toNat (Nat.le_of_lt k.isLt)
     omega
+  ixLen := ixLen.toNat
+  hIxLen := ixLen.toNat_lt
+  hNumLt := by
+    rw [List.length_ofFn]
+    exact hv.lenLt64
+  hIxGe := by
+    clear hRo
+    have hq := hv.accPtr_toNat (Nat.le_refl specs.length)
+    have hA : ACC_MEM_LO.toNat = 0x400000000 := rfl
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    have hNw := ix_nowrap (off := accOffsetNat specs specs.length) hP.small rfl
+    rw [UInt64.toNat_add, h8, hq, hA, Nat.mod_eq_of_lt hNw]
+    omega
+  hIxEnd := by
+    clear hRo
+    cases hL : (List.ofFn (serializedSlot hv hP)).getLast? with
+    | none =>
+      have h0 : specs = [] := by
+        rw [List.getLast?_eq_none_iff, List.ofFn_eq_nil_iff] at hL
+        exact List.eq_nil_of_length_eq_zero hL
+      subst h0
+      show accPtr ACC_MEM_LO [] 0 + 8 = ACC_MEM_LO + 16
+      decide
+    | some sk =>
+      rw [List.getLast?_eq_getElem?, List.length_ofFn] at hL
+      obtain ⟨hk, rfl⟩ := serializedSlot_base hv hP hL
+      have hLast : specs.length - 1 + 1 = specs.length := by omega
+      have hDup := hP.noDup _ (List.getElem_mem hk)
+      have hStr : (specs[specs.length - 1]).stride =
+          (UInt64.ofNat (specs[specs.length - 1]).dataLen.toNat + ABI.accStrideRoundAdd) &&&
+            ABI.align8Mask := by
+        simp [SerializedAccSpec.stride, hDup, UInt64.ofNat_toNat]
+      show accPtr ACC_MEM_LO specs specs.length + 8 = accPtr ACC_MEM_LO specs (specs.length - 1) +
+        ((UInt64.ofNat (specs[specs.length - 1]).dataLen.toNat + ABI.accStrideRoundAdd) &&&
+          ABI.align8Mask) + 8
+      have hS := accOffsetNat_succ hk
+      rw [hLast] at hS
+      rw [← hStr]
+      unfold accPtr
+      rw [hS, UInt64.ofNat_add, UInt64.ofNat_toNat]
+      simp only [UInt64.add_assoc]
   hIxNW := by
     clear hRo
     have hp := hv.accPtr_toNat (Nat.le_refl specs.length)
@@ -181,7 +224,7 @@ def serializedLayout {s : SvmState} {specs : List SerializedAccSpec} {ixLen : UI
   hIxDisj := fun sl hsl => by
     clear hRo
     obtain ⟨k, rfl⟩ := List.mem_ofFn.mp hsl
-    show (accPtr ACC_MEM_LO specs k.val).toNat + 88 + ((specs[k.val]).dataLen.toNat + 10240) ≤
+    show (accPtr ACC_MEM_LO specs k.val).toNat + 88 + ((specs[k.val]).dataLen.toNat + 10240) + 8 ≤
       (accPtr ACC_MEM_LO specs specs.length + 8).toNat
     have hp := hv.accPtr_toNat (Nat.le_of_lt k.isLt)
     have hq := hv.accPtr_toNat (Nat.le_refl specs.length)
@@ -208,6 +251,20 @@ private theorem serializedLayout_headers {s : SvmState} {specs : List Serialized
   rw [UInt64.ofNat_toNat, ← CompileProofs.svmState_readU64_eq_loadBytes]
   exact hsv.2.2.2.2.2.2.2.1
 
+private theorem serializedLayout_ixHeaders {s : SvmState} {specs : List SerializedAccSpec}
+    {ixLen : UInt64} (hv : ValidSerializedInput s ACC_MEM_LO specs ixLen)
+    (hP : PlainAccounts specs ixLen) (rodataBase : Ptr)
+    (hRo : rodataBase.toNat + 2 ^ 32 + maxTrackedRodataOff.toNat + 1024 ≤ ACC_MEM_LO.toNat) :
+    (serializedLayout hv hP rodataBase hRo).IxHeadersIntact s.mem := by
+  refine ⟨?_, ?_⟩
+  · show loadBytes s.mem ACC_MEM_LO .b8 = UInt64.ofNat (List.ofFn (serializedSlot hv hP)).length
+    rw [List.length_ofFn, ← CompileProofs.svmState_readU64_eq_loadBytes]
+    exact hv.numAccsEq
+  · show loadBytes s.mem (accPtr ACC_MEM_LO specs specs.length + 8 - 8) .b8 =
+      UInt64.ofNat ixLen.toNat
+    rw [UInt64.add_sub_cancel, UInt64.ofNat_toNat, ← CompileProofs.svmState_readU64_eq_loadBytes]
+    exact hv.ixLenEq
+
 /-! ### 2. The read-bounds fact and its chain companion -/
 
 /-- Every memory access of `prog` is within live account data, on every `ChainExecSpec`
@@ -229,7 +286,8 @@ def ReadBoundsSafe (rodataBytes : ByteArray) (rodataBase : UInt64)
 /-- An accepted certificate gives `ReadBoundsSafe`. -/
 theorem readBoundsSafe_of_check {rodataBytes : ByteArray} {rodataBase : UInt64}
     {cpiTcb : VerifyCpiHandler → Prop} {cert : DataLenBoundsCert} {prog : Program}
-    (hOk : checkDataLenBounds cert prog = true) (hRank : cert.entry.rank ≤ 64) :
+    (hOk : checkDataLenBounds cert prog = true) (hRank : cert.entry.rank ≤ 64)
+    (hStd : usesIxParam cert = false := by rfl) :
     ReadBoundsSafe rodataBytes rodataBase cpiTcb cert prog := by
   intro s x hExec specs ixLen hv hP hRo hMin hCpi b0 c hB0 hReach st rest hSt
   obtain ⟨_, _, _, _, _, _, _, hC, hSp, hRoX, _, _⟩ := hExec
@@ -242,6 +300,10 @@ theorem readBoundsSafe_of_check {rodataBytes : ByteArray} {rodataBase : UInt64}
       hHeaders := by
         rw [hMem]
         exact serializedLayout_headers hv hP rodataBase hRo
+      hIxHeaders := by
+        rw [hMem]
+        exact serializedLayout_ixHeaders hv hP rodataBase hRo
+      hStdAbi := hStd
       hInputPtr := hC.ptrEq
       hRodata := hRoX
       hStackLo := by
@@ -270,10 +332,11 @@ theorem _root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertifi
     {dispatch : Ptr → SolanaM Unit} {cert : DataLenBoundsCert}
     (hRef : ChainRefines c.elfBytes c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata
       rodataBase cpiTcb dispatch)
-    (hOk : checkDataLenBounds cert c.optReplay.optProg = true) (hRank : cert.entry.rank ≤ 64) :
+    (hOk : checkDataLenBounds cert c.optReplay.optProg = true) (hRank : cert.entry.rank ≤ 64)
+    (hStd : usesIxParam cert = false := by rfl) :
     ChainRefinesReadSafe c.elfBytes c.elfReplay.textChunk.bytes c.optReplay.optProg.rodata
       rodataBase cpiTcb dispatch cert c.optReplay.optProg :=
-  { hRef with readSafe := readBoundsSafe_of_check hOk hRank }
+  { hRef with readSafe := readBoundsSafe_of_check hOk hRank hStd }
 
 end LeanSVM.Svm
 

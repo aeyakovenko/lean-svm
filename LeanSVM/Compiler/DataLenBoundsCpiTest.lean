@@ -96,7 +96,7 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
   cases h : checkDataLenBounds cert cpiAfterBadProg
   · rfl
   · exfalso
-    obtain ⟨env0, hGet0, hMin0, hReg0, hAll⟩ :=
+    obtain ⟨env0, hGet0, hMin0, hReg0, hNum0, hAll⟩ :=
       entry1_block0_bounds (b0 := cpiAfterBadProg.entry.blocks[0]!) rfl (by decide) h
     let b0 : Block := {
       id := 0
@@ -116,6 +116,11 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
     simp only [Bool.and_eq_true] at hBlk0
     have hSt0 := hBlk0.2
     dsimp only [checkAndStepStmts, checkAndStepStmt] at hSt0
+    have hEnd0 : ∀ k imm, endKindImm env0.numAccs .add64 k imm = none := fun k imm => by
+      rw [hNum0]
+      cases k
+      all_goals rfl
+    simp only [hEnd0, Option.getD_none] at hSt0
     rcases hReg0 with hIn | hUnk
     · rw [hIn] at hSt0
       cases hlt : decide (0 < cert.minSlots) with
@@ -131,8 +136,7 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
             (80 : Int16).toInt (rodataStride .b8) = true := by
           simp [checkMemAccess, checkSlotBaseAccess, rodataStride, show (80 : Int16).toInt = 80 by decide]
         have hB8 : (MemSize.b8 == MemSize.b8) = true := rfl
-        have hDisp80 : ((80 : Int16).toInt == 80) = true := by decide
-        simp only [hMa80, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hB8, hDisp80] at hSt0
+        simp only [hMa80, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hB8] at hSt0
         let envEnd0 := (env0.setReg 1 (.slotBase 0)).setReg 2 (.slotDataLen 0)
         change (let (tEnv, eEnv) := refineTerm (.brCmpImm .ult 2 165 1 #[] 2 #[]) envEnd0
           checkEdge cpiAfterBadProg.entry.blocks.toList cert.entry.blocks tEnv 1 #[] &&
@@ -150,7 +154,7 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
           simp only [Bool.and_eq_true] at hEdge2 hBlk2
           have hLe2 : (refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 165) envEnd0).le env2 =
               true := by
-            simpa [DataLenEnv.bindParams, b2] using hEdge2.2
+            simpa [DataLenEnv.bindParams, b2, refineKind] using hEdge2.2
           have hMinEnd0 : envEnd0.getMinLen 0 = 0 := by simp only [envEnd0, getMinLen_setReg, hMin0]
           have h165Nat : (signExt32 165).toNat = 165 := by decide
           have hE1 : (refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 165) envEnd0).getReg 1 =
@@ -166,7 +170,7 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
             cases hr1 : assocGet env2.regs 1 with
             | none => exact Or.inr rfl
             | some k =>
-              have hKl := hLe2.1.2 (1, k) (assocGet_some_mem hr1)
+              have hKl := hLe2.1.1.2 (1, k) (assocGet_some_mem hr1)
               rw [hE1] at hKl
               cases k with
               | unknown => exact Or.inr rfl
@@ -175,6 +179,22 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
                 cases hKl
                 exact Or.inl rfl
               | _ => simp [PtrKind.le] at hKl
+          have hNum2 : env2.numAccs = none := by
+            have h := hLe2
+            simp only [DataLenEnv.le, Bool.and_eq_true, Bool.or_eq_true] at h
+            have hA : (refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 165) envEnd0).numAccs =
+                none := by
+              simp only [refineCmpTrue, CmpOp.invert, DataLenEnv.raiseMinLen, hMinEnd0, h165Nat,
+                Nat.max_eq_right (Nat.zero_le _), show (165 == 0) = false by decide,
+                Bool.false_eq_true, ↓reduceIte, envEnd0, numAccs_setReg, hNum0]
+            rcases h.2.2 with hn | hn
+            · exact eq_of_beq hn
+            · rw [hA] at hn
+              exact (eq_of_beq hn).symm
+          have hEnd2 : ∀ k imm, endKindImm env2.numAccs .add64 k imm = none := fun k imm => by
+            rw [hNum2]
+            cases k
+            all_goals rfl
           have hSt2 := hBlk2.2
           dsimp only [checkAndStepStmts, checkAndStepStmt] at hSt2
           have hNoPure : isPureSyscall "sol_invoke_signed_c" = false := rfl
@@ -213,6 +233,9 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
             | none => false
             | some env1 => PtrKind.le (env1.getReg 6) cert.entry.retKind) = true at hSt2
           dsimp only [checkAndStepStmts, checkAndStepStmt] at hSt2
+          have hNumPost : envPost.numAccs = env2.numAccs := by
+            simp only [envPost, envPre, numAccs_setReg, DataLenEnv.scrubDataLen]
+          simp only [hNumPost, hEnd2, Option.getD_none] at hSt2
           rw [hReg1Post] at hSt2
           rcases hReg1Env2 with hSb | hUk
           · rw [hSb] at hSt2
@@ -564,6 +587,11 @@ theorem cpiInitMem_headers_intact : sampleLayout1.InitHeadersIntact cpiInitMem :
   subst hs
   decide
 
+theorem cpiInitMem_ixHeaders_intact : sampleLayout1.IxHeadersIntact cpiInitMem := by
+  refine ⟨?_, ?_⟩
+  · decide
+  · decide
+
 /-- Concrete kernel proof that `sol_invoke_signed_c` SUCCEEDS on `cpiInitMem` under
     `cpiResizeMeta` AND genuinely shrinks slot 0's live `curDataLen` from `165` to `100`! -/
 theorem cpi_resize_executes_and_shrinks :
@@ -683,6 +711,7 @@ theorem cpiAfterGood_reaches_post_load :
   have hValid : ValidDataLenEntryState cpiAfterGoodCert sampleLayout1 cpiAfterGoodProg cpiTestInput :=
     { hMinSlots := by decide
       hHeaders := cpiInitMem_headers_intact
+      hIxHeaders := cpiInitMem_ixHeaders_intact
       hInputPtr := rfl
       hRodata := rfl
       hStackLo := by decide

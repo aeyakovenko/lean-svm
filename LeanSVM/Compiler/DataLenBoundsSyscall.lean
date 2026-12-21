@@ -81,22 +81,30 @@ private theorem writeBytes_cpiHandler {s : SvmState} {base : UInt64} {bs : List 
 private theorem headersAgree_of_mem_eq_above {layout : DataLenLayout} {m1 m2 : UInt64 → UInt8}
     (hEq : ∀ p, ACC_MEM_LO.toNat ≤ p.toNat → m2 p = m1 p) :
     layout.HeadersAgree m1 m2 := by
-  intro s _
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have hWord : ∀ (q : UInt64), ACC_MEM_LO.toNat ≤ q.toNat → q.toNat + 8 < 2 ^ 64 →
+      loadBytes m2 q .b8 = loadBytes m1 q .b8 := by
+    intro q hq hqNW
+    have hB : ∀ (k : UInt64), k.toNat < 8 → m2 (q + k) = m1 (q + k) := by
+      intro k hk
+      apply hEq
+      rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+      omega
+    have h0b : m2 q = m1 q := by simpa using hB 0 (by decide)
+    simp only [loadBytes, h0b, hB 1 (by decide), hB 2 (by decide), hB 3 (by decide),
+      hB 4 (by decide), hB 5 (by decide), hB 6 (by decide), hB 7 (by decide)]
+  have hInGe := layout.hInputGe
+  have hInNW := layout.hInputNW
+  have hIxGe := layout.hIxGe
+  have hIxNW := layout.hIxNW
+  have hSub := layout.ixBase_sub_toNat
+  refine ⟨fun s _ => ?_, hWord _ hInGe (by omega), hWord _ (by omega) (by omega)⟩
   have hGe := s.hGeLo
   have hNW := s.hNoWrap
   have hAddr : (s.basePtr + ABI.accDataLenOffset).toNat = s.basePtr.toNat + 80 := by
     rw [UInt64.toNat_add, show ABI.accDataLenOffset.toNat = 80 from rfl,
       Nat.mod_eq_of_lt (by omega)]
-  have hB : ∀ (k : UInt64), k.toNat < 8 →
-      m2 (s.basePtr + ABI.accDataLenOffset + k) = m1 (s.basePtr + ABI.accDataLenOffset + k) := by
-    intro k hk
-    apply hEq
-    rw [UInt64.toNat_add, hAddr, Nat.mod_eq_of_lt (by omega)]
-    omega
-  have h0b : m2 (s.basePtr + ABI.accDataLenOffset) = m1 (s.basePtr + ABI.accDataLenOffset) := by
-    simpa using hB 0 (by decide)
-  simp only [loadBytes, h0b, hB 1 (by decide), hB 2 (by decide), hB 3 (by decide),
-    hB 4 (by decide), hB 5 (by decide), hB 6 (by decide), hB 7 (by decide)]
+  exact hWord _ (by omega) (by omega)
 
 /-- Non-CPI syscalls (`isPureSyscall`, `isMemReadSyscall`, stack-targeted `isStackOutSyscall`)
     preserve both `layout.HeadersAgree st.mem mem'` and `md'.cpiHandler = md.cpiHandler`. -/
@@ -113,15 +121,15 @@ theorem syscall_non_cpi_preserves {layout : DataLenLayout} {env : DataLenEnv}
     rcases hPure with rfl | rfl
     · simp only [solanaSyscallSem, sysLog64, Option.some.injEq, Prod.mk.injEq] at hCall
       rcases hCall with ⟨_, rfl, rfl⟩
-      exact ⟨fun _ _ => rfl, rfl⟩
+      exact ⟨DataLenLayout.HeadersAgree.refl _ _, rfl⟩
     · simp only [solanaSyscallSem, sysLogComputeUnits, Option.some.injEq, Prod.mk.injEq] at hCall
       rcases hCall with ⟨_, rfl, rfl⟩
-      exact ⟨fun _ _ => rfl, rfl⟩
+      exact ⟨DataLenLayout.HeadersAgree.refl _ _, rfl⟩
   · simp only [isMemReadSyscall, Bool.or_eq_true, beq_iff_eq] at hRead
     rcases hRead with rfl | rfl
     · simp only [solanaSyscallSem, sysLog, Option.some.injEq, Prod.mk.injEq] at hCall
       rcases hCall with ⟨_, rfl, rfl⟩
-      exact ⟨fun _ _ => rfl, rfl⟩
+      exact ⟨DataLenLayout.HeadersAgree.refl _ _, rfl⟩
     · change (match sysSetReturnData (evalCallArgs st args).1 (evalCallArgs st args).2.1
           (SvmState.ofMemMeta st.mem md) with
         | .ok () s' => some (0, s'.mem, s'.toMeta) | .err _ _ => none) = some (rv, mem', md') at hCall
@@ -138,7 +146,7 @@ theorem syscall_non_cpi_preserves {layout : DataLenLayout} {env : DataLenEnv}
         split at hS
         · cases hS
         · cases hS
-          exact ⟨fun _ _ => rfl, rfl⟩
+          exact ⟨DataLenLayout.HeadersAgree.refl _ _, rfl⟩
   · have hOutPtr : PtrKindHolds layout st.mem (st.vregs args[0]) .stackPtr := by
       have := hEnv.hRegs args[0]
       rw [hStkReg] at this
@@ -160,7 +168,7 @@ theorem syscall_non_cpi_preserves {layout : DataLenLayout} {env : DataLenEnv}
         unfold sysGetClock at hS
         split at hS
         · cases hS
-          exact ⟨fun _ _ => rfl, rfl⟩
+          exact ⟨DataLenLayout.HeadersAgree.refl _ _, rfl⟩
         · split at hS
           · cases hS
           · cases hS
@@ -193,7 +201,7 @@ theorem syscall_non_cpi_preserves {layout : DataLenLayout} {env : DataLenEnv}
         unfold sysGetRent at hS
         split at hS
         · cases hS
-          exact ⟨fun _ _ => rfl, rfl⟩
+          exact ⟨DataLenLayout.HeadersAgree.refl _ _, rfl⟩
         · split at hS
           · cases hS
           · cases hS
@@ -289,6 +297,62 @@ def TermEdgesOk (blocks : List Block) (fcert : FuncDataLenCert) (envEnd : DataLe
   | .ret v => PtrKind.le (envEnd.getReg v) fcert.retKind = true
   | .unreach => True
 
+/-- Refining under a comparison that holds at run time preserves the environment semantics. -/
+theorem refineKind_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
+    {k : PtrKind} {v bound : UInt64} {op : CmpOp}
+    (hEnv : DataLenEnvHolds layout env st) (hk : PtrKindHolds layout st.mem v k)
+    (hCmp : op.evalU64 v bound = true) :
+    DataLenEnvHolds layout (refineKind k op bound env) st := by
+  cases k with
+  | slotDataLen slot =>
+    rcases hk with ⟨s, hs, hv⟩
+    subst hv
+    exact refineCmpTrue_sound hEnv hs hCmp
+  | ixLen =>
+    change v = UInt64.ofNat layout.ixLen at hk
+    have hv : v.toNat = layout.ixLen := by
+      rw [hk, UInt64.toNat_ofNat', Nat.mod_eq_of_lt layout.hIxLen]
+    have hLow : cmpLower op bound ≤ layout.ixLen := by
+      rw [← hv]
+      cases op with
+      | eq =>
+        have h : v = bound := eq_of_beq hCmp
+        exact Nat.le_of_eq (congrArg UInt64.toNat h.symm)
+      | uge =>
+        simp only [CmpOp.evalU64, decide_eq_true_eq, UInt64.le_iff_toNat_le] at hCmp
+        exact hCmp
+      | ugt =>
+        simp only [CmpOp.evalU64, decide_eq_true_eq, UInt64.lt_iff_toNat_lt] at hCmp
+        exact hCmp
+      | ne =>
+        dsimp only [cmpLower]
+        split
+        · rename_i h0
+          have hb0 : bound = 0 := eq_of_beq h0
+          subst hb0
+          simp only [CmpOp.evalU64, bne_iff_ne] at hCmp
+          exact Nat.pos_of_ne_zero fun hz => hCmp (UInt64.toNat_inj.mp hz)
+        · exact Nat.zero_le _
+      | ult | ule | slt | sle | sgt | sge => exact Nat.zero_le _
+    exact ⟨hEnv.hLive, hEnv.hPreCpi, hEnv.hRegs, hEnv.hMinLen, hEnv.hIxPre,
+      Nat.max_le.mpr ⟨hEnv.hIxMin, hLow⟩, hEnv.hNum⟩
+  | numAccs =>
+    change v = UInt64.ofNat layout.slots.length at hk
+    dsimp only [refineKind]
+    split
+    · rename_i hop
+      have hop' : op = .eq := by
+        cases op
+        all_goals first | rfl | cases hop
+      subst hop'
+      have h : v = bound := eq_of_beq hCmp
+      refine ⟨hEnv.hLive, hEnv.hPreCpi, hEnv.hRegs, hEnv.hMinLen, hEnv.hIxPre, hEnv.hIxMin,
+        fun n hn => ?_⟩
+      cases hn
+      rw [← h, hk, UInt64.toNat_ofNat', Nat.mod_eq_of_lt layout.hNumLt]
+    · exact hEnv
+  | _ => exact hEnv
+
 theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
     {fcert : FuncDataLenCert} {env : DataLenEnv} {st : IRState} {t : Term}
     {tgt : BlockId} {args : Array VReg}
@@ -346,110 +410,58 @@ theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
     simp only [evalIRTerm] at hEval
     have hl := hEnv.hRegs lhs
     have hr := hEnv.hRegs rhs
-    have hTriv : (checkEdge blocks fcert.blocks env tBlk tArgs = true ∧
-        checkEdge blocks fcert.blocks env eBlk eArgs = true) →
+    have hPick : ∀ (tEnv eEnv : DataLenEnv),
+        checkEdge blocks fcert.blocks tEnv tBlk tArgs = true →
+        checkEdge blocks fcert.blocks eEnv eBlk eArgs = true →
+        (op.evalU64 (st.vregs lhs) (st.vregs rhs) = true → DataLenEnvHolds layout tEnv st) →
+        (op.invert.evalU64 (st.vregs lhs) (st.vregs rhs) = true →
+          DataLenEnvHolds layout eEnv st) →
         ∃ bEnv, checkEdge blocks fcert.blocks bEnv tgt args = true ∧
           DataLenEnvHolds layout bEnv st := by
-      intro hPair
+      intro tEnv eEnv hT hE sT sE
       split at hEval
-      · simp only [IRTermResult.jump.injEq] at hEval
+      · rename_i hc
+        simp only [IRTermResult.jump.injEq] at hEval
         rcases hEval with ⟨rfl, rfl⟩
-        exact ⟨env, hPair.1, hEnv⟩
-      · simp only [IRTermResult.jump.injEq] at hEval
+        exact ⟨tEnv, hT, sT hc⟩
+      · rename_i hc
+        simp only [IRTermResult.jump.injEq] at hEval
         rcases hEval with ⟨rfl, rfl⟩
-        exact ⟨env, hPair.2, hEnv⟩
-    cases hkl : env.getReg lhs with
-    | slotDataLen slot =>
-      cases hkr : env.getReg rhs with
-      | constVal bound =>
-        rw [hkl, hkr] at hTerm
+        exact ⟨eEnv, hE, sE (by
+          rw [cmpOp_evalU64_invert, Bool.not_eq_true' ]
+          exact Bool.eq_false_iff.mpr hc)⟩
+    split at hTerm
+    · rename_i bound hkr
+      rw [hkr] at hr
+      change st.vregs rhs = bound at hr
+      exact hPick _ _ hTerm.1 hTerm.2
+        (fun hc => refineKind_sound hEnv hl (hr ▸ hc))
+        (fun hc => refineKind_sound hEnv hl (hr ▸ hc))
+    · split at hTerm
+      · rename_i bound hkl
         rw [hkl] at hl
-        rw [hkr] at hr
-        rcases hl with ⟨s, hs, hEqL⟩
-        split at hEval
-        · rename_i hT
-          simp only [IRTermResult.jump.injEq] at hEval
-          rcases hEval with ⟨rfl, rfl⟩
-          rw [hEqL, hr] at hT
-          exact ⟨refineCmpTrue op slot bound env, hTerm.1, refineCmpTrue_sound hEnv hs hT⟩
-        · rename_i hF
-          simp only [IRTermResult.jump.injEq] at hEval
-          rcases hEval with ⟨rfl, rfl⟩
-          have hInv : op.invert.evalU64 (loadBytes st.mem (s.basePtr + ABI.accDataLenOffset) .b8)
-              bound = true := by
-            rw [cmpOp_evalU64_invert, ← hEqL, ← hr]
-            cases hb : op.evalU64 (st.vregs lhs) (st.vregs rhs)
-            · rfl
-            · exact absurd hb hF
-          exact ⟨refineCmpTrue op.invert slot bound env, hTerm.2, refineCmpTrue_sound hEnv hs hInv⟩
-      | _ =>
-        rw [hkl, hkr] at hTerm
-        exact hTriv hTerm
-    | constVal bound =>
-      cases hkr : env.getReg rhs with
-      | slotDataLen slot =>
-        rw [hkl, hkr] at hTerm
-        rw [hkl] at hl
-        rw [hkr] at hr
-        rcases hr with ⟨s, hs, hEqR⟩
-        split at hEval
-        · rename_i hT
-          simp only [IRTermResult.jump.injEq] at hEval
-          rcases hEval with ⟨rfl, rfl⟩
-          rw [hl, hEqR, ← cmpOp_evalU64_flip] at hT
-          exact ⟨refineCmpTrue op.flip slot bound env, hTerm.1, refineCmpTrue_sound hEnv hs hT⟩
-        · rename_i hF
-          simp only [IRTermResult.jump.injEq] at hEval
-          rcases hEval with ⟨rfl, rfl⟩
-          have hInv : op.flip.invert.evalU64
-              (loadBytes st.mem (s.basePtr + ABI.accDataLenOffset) .b8) bound = true := by
-            rw [cmpOp_evalU64_invert, cmpOp_evalU64_flip, ← hl, ← hEqR]
-            cases hb : op.evalU64 (st.vregs lhs) (st.vregs rhs)
-            · rfl
-            · exact absurd hb hF
-          exact ⟨refineCmpTrue op.flip.invert slot bound env, hTerm.2,
-            refineCmpTrue_sound hEnv hs hInv⟩
-      | _ =>
-        rw [hkl, hkr] at hTerm
-        exact hTriv hTerm
-    | _ =>
-      rw [hkl] at hTerm
-      exact hTriv hTerm
+        change st.vregs lhs = bound at hl
+        exact hPick _ _ hTerm.1 hTerm.2
+          (fun hc => refineKind_sound hEnv hr (by rwa [cmpOp_evalU64_flip, ← hl]))
+          (fun hc => refineKind_sound hEnv hr (by
+            rw [cmpOp_evalU64_invert, cmpOp_evalU64_flip, ← hl, ← cmpOp_evalU64_invert]
+            exact hc))
+      · exact hPick _ _ hTerm.1 hTerm.2 (fun _ => hEnv) (fun _ => hEnv)
   | brCmpImm op lhs imm tBlk tArgs eBlk eArgs =>
     simp only [TermEdgesOk, refineTerm] at hTerm
     simp only [evalIRTerm] at hEval
-    cases hkl : env.getReg lhs with
-    | slotDataLen slot =>
-      rw [hkl] at hTerm
-      have hl := hEnv.hRegs lhs
-      rw [hkl] at hl
-      rcases hl with ⟨s, hs, hEqL⟩
-      split at hEval
-      · rename_i hT
-        simp only [IRTermResult.jump.injEq] at hEval
-        rcases hEval with ⟨rfl, rfl⟩
-        rw [hEqL] at hT
-        exact ⟨refineCmpTrue op slot (signExt32 imm) env, hTerm.1, refineCmpTrue_sound hEnv hs hT⟩
-      · rename_i hF
-        simp only [IRTermResult.jump.injEq] at hEval
-        rcases hEval with ⟨rfl, rfl⟩
-        have hInv : op.invert.evalU64 (loadBytes st.mem (s.basePtr + ABI.accDataLenOffset) .b8)
-            (signExt32 imm) = true := by
-          rw [cmpOp_evalU64_invert, ← hEqL]
-          cases hb : op.evalU64 (st.vregs lhs) (signExt32 imm)
-          · rfl
-          · exact absurd hb hF
-        exact ⟨refineCmpTrue op.invert slot (signExt32 imm) env, hTerm.2,
-          refineCmpTrue_sound hEnv hs hInv⟩
-    | _ =>
-      rw [hkl] at hTerm
-      split at hEval
-      · simp only [IRTermResult.jump.injEq] at hEval
-        rcases hEval with ⟨rfl, rfl⟩
-        exact ⟨env, hTerm.1, hEnv⟩
-      · simp only [IRTermResult.jump.injEq] at hEval
-        rcases hEval with ⟨rfl, rfl⟩
-        exact ⟨env, hTerm.2, hEnv⟩
+    have hl := hEnv.hRegs lhs
+    split at hEval
+    · rename_i hc
+      simp only [IRTermResult.jump.injEq] at hEval
+      rcases hEval with ⟨rfl, rfl⟩
+      exact ⟨_, hTerm.1, refineKind_sound hEnv hl hc⟩
+    · rename_i hc
+      simp only [IRTermResult.jump.injEq] at hEval
+      rcases hEval with ⟨rfl, rfl⟩
+      exact ⟨_, hTerm.2, refineKind_sound hEnv hl (by
+        rw [cmpOp_evalU64_invert, Bool.not_eq_true']
+        exact Bool.eq_false_iff.mpr hc)⟩
   | ret _ | unreach => simp [evalIRTerm] at hEval
 
 end LeanSVM.Compiler.DataLenBounds

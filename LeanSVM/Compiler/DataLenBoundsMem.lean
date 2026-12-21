@@ -205,7 +205,8 @@ theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {
       have hDp := s.dataPtr_toNat
       have hD := layout.hInputDisj s hsMem
       omega
-    · cases hs : layout.slots[0]? with
+    · replace hSlot := hSlot.2
+      cases hs : layout.slots[0]? with
       | none =>
         have hNil : layout.slots = [] := by simpa using hs
         intro entry hMem
@@ -255,9 +256,13 @@ theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {
   | ixData off0 =>
     rw [hk] at hBase hChk
     rcases hBase with ⟨hOffLo, hOffHi, hVNat⟩
-    simp only [checkMemAccess, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hChk
-    rcases hChk with ⟨_, h1, h2⟩
+    simp only [checkMemAccess, Bool.and_eq_true, Bool.not_eq_true'] at hChk
+    rcases hChk with ⟨_, hR⟩
+    simp only [Bool.or_eq_true, decide_eq_true_eq] at hR
     have hIxNW := layout.hIxNW
+    have hIxGe := layout.hIxGe
+    have hM1 : maxTrackedIxOff.toNat = 1280 := rfl
+    have hEff : -8 ≤ off0 + off.toInt := by omega
     have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
     refine access_in_bounds_of_disjoint fun s hsMem => Or.inr ?_
     have hDp := s.dataPtr_toNat
@@ -275,7 +280,8 @@ theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {
     rcases hChk with ⟨_, h1, h2⟩
     have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
     exact access_in_bounds_below_acc (by omega)
-  | slotDataLen _ | slotStrideUnaligned _ | slotStride _ | constVal _ | cmpLen _ _ _ | unknown =>
+  | slotDataLen _ | slotStrideUnaligned _ | slotStride _ | constVal _ | cmpLen _ _ _ | unknown
+  | ixLen | numAccs =>
     rw [hk] at hChk
     simp [checkMemAccess] at hChk
 
@@ -329,10 +335,24 @@ private theorem loadBytes_b8_storeBytes_disjoint (mem : UInt64 → UInt8) (wAddr
 theorem slot_headers_agree_of_disj {layout : DataLenLayout} {mem : UInt64 → UInt8}
     {wAddr : Ptr} {sz : MemSize} {val : UInt64}
     (hNWw : wAddr.toNat + rodataStride sz < 2 ^ 64)
+    (hIn : wAddr.toNat + rodataStride sz ≤ layout.inputBase.toNat ∨
+      layout.inputBase.toNat + 8 ≤ wAddr.toNat)
+    (hIxL : wAddr.toNat + rodataStride sz ≤ layout.ixBase.toNat - 8 ∨
+      layout.ixBase.toNat ≤ wAddr.toNat)
     (hDisj : ∀ s ∈ layout.slots,
       wAddr.toNat + rodataStride sz ≤ s.basePtr.toNat + 80 ∨ s.basePtr.toNat + 88 ≤ wAddr.toNat) :
     layout.HeadersAgree mem (storeBytes mem wAddr sz val) := by
-  intro s hs
+  have hInNW := layout.hInputNW
+  have hIxNW := layout.hIxNW
+  have hIxGe := layout.hIxGe
+  have hSub := layout.ixBase_sub_toNat
+  refine ⟨fun s hs => ?_, ?_, ?_⟩
+  rotate_left
+  · exact loadBytes_b8_storeBytes_disjoint _ _ _ _ _ hNWw (by omega) hIn
+  · exact loadBytes_b8_storeBytes_disjoint _ _ _ _ _ hNWw (by omega)
+      (by rcases hIxL with h | h
+          · exact Or.inl (by omega)
+          · exact Or.inr (by omega))
   have hNW := s.hNoWrap
   have h80 : (s.basePtr + ABI.accDataLenOffset).toNat = s.basePtr.toNat + 80 := by
     rw [UInt64.toNat_add, show ABI.accDataLenOffset.toNat = 80 from rfl,
@@ -353,8 +373,15 @@ private theorem slot_write_headers_agree {layout : DataLenLayout} {mem : UInt64 
     layout.HeadersAgree mem (storeBytes mem wAddr sz val) := by
   have hNW := s.hNoWrap
   have hLeRes := hLive s (List.mem_of_getElem? hSlot)
+  have hMemS := List.mem_of_getElem? hSlot
+  have hAbove := layout.hInputDisj s hMemS
+  have hBelow := layout.hIxDisj s hMemS
   refine slot_headers_agree_of_disj (by rcases hRange with ⟨_, _⟩ | ⟨_, _⟩
-                                        all_goals omega) fun s' hs' => ?_
+                                        all_goals omega)
+    (Or.inr (by rcases hRange with ⟨_, _⟩ | ⟨_, _⟩
+                all_goals omega))
+    (Or.inl (by rcases hRange with ⟨_, _⟩ | ⟨_, _⟩
+                all_goals omega)) fun s' hs' => ?_
   obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hs'
   by_cases hEqIdx : j = slot
   · subst hEqIdx
@@ -393,7 +420,8 @@ private theorem slotBase_write_headers {layout : DataLenLayout} {env : DataLenEn
 theorem checkWrite_preserves_headers {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
     {base : VReg} {off : Int16} {sz : MemSize} {val : UInt64}
     (hEnv : DataLenEnvHolds layout env st)
-    (hChk : checkMemAccess env true (env.getReg base) off.toInt (rodataStride sz) = true) :
+    (hChk : checkMemAccess env true (env.getReg base) off.toInt (rodataStride sz) = true)
+    (hIn : env.getReg base = .inputPtr → 0 < layout.slots.length) :
     layout.HeadersAgree st.mem (storeBytes st.mem (st.vregs base + signExt16 off) sz val) := by
   have hBase := hEnv.hRegs base
   have hw8 := rodataStride_le_8 sz
@@ -403,12 +431,15 @@ theorem checkWrite_preserves_headers {layout : DataLenLayout} {env : DataLenEnv}
   cases hk : env.getReg base with
   | inputPtr =>
     rw [hk] at hBase hChk
-    simp only [checkMemAccess, Bool.not_true, Bool.false_and, Bool.false_or] at hChk
+    simp only [checkMemAccess, Bool.not_true, Bool.false_and, Bool.false_or,
+      Bool.and_eq_true] at hChk
+    replace hChk := hChk.2
     cases hs : layout.slots[0]? with
     | none =>
       have hNil : layout.slots = [] := by simpa using hs
-      intro s' hs'
-      simp [hNil] at hs'
+      have hPos := hIn hk
+      rw [hNil] at hPos
+      cases hPos
     | some s =>
       have hVNat : (st.vregs base).toNat = layout.inputBase.toNat := congrArg UInt64.toNat hBase
       have hInNW := layout.hInputNW
@@ -455,11 +486,14 @@ theorem checkWrite_preserves_headers {layout : DataLenLayout} {env : DataLenEnv}
     rcases hBase with ⟨hLo, hHi⟩
     have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
     have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
-    refine slot_headers_agree_of_disj (by omega) fun s' _ => ?_
+    have hInLo := layout.hInputGe
+    have hIxGe := layout.hIxGe
+    refine slot_headers_agree_of_disj (by omega) (Or.inl (by omega)) (Or.inl (by omega))
+      fun s' _ => ?_
     left
     have hGe := s'.hGeLo
     omega
-  | ixData _ | rodataPtr | slotDataLen _ | slotStrideUnaligned _ | slotStride _
+  | ixLen | numAccs | ixData _ | rodataPtr | slotDataLen _ | slotStrideUnaligned _ | slotStride _
   | constVal _ | cmpLen _ _ _ | unknown =>
     rw [hk] at hChk
     simp [checkMemAccess] at hChk
