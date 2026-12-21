@@ -19,7 +19,7 @@ Audit-level concrete instantiation tests for `lean-svm#128` Item `#3` + `lean-sv
 2. **`lean-svm#170` Bidirectional `composedStep_iff` + Repeated CPI Accounts + Liveness + Trace**:
    - Generic `composedStep_iff` corollary for any callee whose CPI metas are the repeated list
      `[vault, mint, dst, vault]` (`#34` pattern, not `Nodup`). The concrete proved contract and
-     transaction are in `DslCalleeCompSelfAuth`; the concrete `routerHandler` instantiation is
+     transaction are in `DslCalleeCompSelfAuth`, the concrete `routerHandler` instantiation is
      in `DslCalleeCompRouterSpec`.
    - Generic `twoProg_composeLiveness3` (`request → slotAdvance → composedExit` via
      `callerStage_of_composedStep`) yielding `ReachChain` + `Star (TwoProgStep ...)`!

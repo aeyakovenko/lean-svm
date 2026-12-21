@@ -158,13 +158,19 @@ theorem payoutRun_ok (hCpi : VerifyCpiHandler) : isOk (payoutRun okIx hCpi) = tr
 theorem payoutRun_over (hCpi : VerifyCpiHandler) : isOk (payoutRun overIx hCpi) = false := by
   kernel_refl
 
-theorem payoutPost_vault (hCpi : VerifyCpiHandler) :
-    (payoutPost okIx hCpi).accts selfAuthVaultKey = some (vaultAcct 60) := by
+/-- Both committed accounts in one declaration, so the kernel evaluates the run once. -/
+theorem payoutPost_both (hCpi : VerifyCpiHandler) :
+    ((payoutPost okIx hCpi).accts selfAuthVaultKey, (payoutPost okIx hCpi).accts selfAuthDstKey) =
+      (some (vaultAcct 60), some (dstAcct 47)) := by
   kernel_refl
 
+theorem payoutPost_vault (hCpi : VerifyCpiHandler) :
+    (payoutPost okIx hCpi).accts selfAuthVaultKey = some (vaultAcct 60) :=
+  (Prod.mk.inj (payoutPost_both hCpi)).1
+
 theorem payoutPost_dst (hCpi : VerifyCpiHandler) :
-    (payoutPost okIx hCpi).accts selfAuthDstKey = some (dstAcct 47) := by
-  kernel_refl
+    (payoutPost okIx hCpi).accts selfAuthDstKey = some (dstAcct 47) :=
+  (Prod.mk.inj (payoutPost_both hCpi)).2
 
 def PayoutValid (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
     (x : Query.Inputs (Fin 4)) : Prop :=
@@ -303,17 +309,22 @@ def relayPost (ix : ByteArray) : Chain :=
   executeChainTxnWithLinkedCpi payoutGenesis relayPid relayEntry relayMetas [] ix linkedPayout
     payoutLinkedProgs
 
-theorem relayRun_ok : isOk (relayRun okIx) = true := by
+/-- All relay run facts in one declaration, so the kernel shares the linked-CPI evaluation. -/
+theorem relay_facts :
+    isOk (relayRun okIx) = true ∧ isOk (relayRun overIx) = false ∧
+    (relayPost okIx).accts selfAuthVaultKey = some (vaultAcct 60) ∧
+    (relayPost okIx).accts selfAuthDstKey = some (dstAcct 47) := by
   decide +kernel
 
-theorem relayRun_over : isOk (relayRun overIx) = false := by
-  decide +kernel
+theorem relayRun_ok : isOk (relayRun okIx) = true := relay_facts.1
 
-theorem relayPost_vault : (relayPost okIx).accts selfAuthVaultKey = some (vaultAcct 60) := by
-  decide +kernel
+theorem relayRun_over : isOk (relayRun overIx) = false := relay_facts.2.1
 
-theorem relayPost_dst : (relayPost okIx).accts selfAuthDstKey = some (dstAcct 47) := by
-  decide +kernel
+theorem relayPost_vault : (relayPost okIx).accts selfAuthVaultKey = some (vaultAcct 60) :=
+  relay_facts.2.2.1
+
+theorem relayPost_dst : (relayPost okIx).accts selfAuthDstKey = some (dstAcct 47) :=
+  relay_facts.2.2.2
 
 theorem relay_not_writable {k : Pubkey} (h1 : k ≠ selfAuthVaultKey) (h2 : k ≠ selfAuthDstKey) :
     k ∉ writableKeys relayMetas := by
