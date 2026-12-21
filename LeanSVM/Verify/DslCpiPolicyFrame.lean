@@ -177,9 +177,8 @@ theorem cpiWriteback_preserve_word {s t : SvmState} {proposedMem : UInt64 → UI
 /-- **End-to-End Actual CPI Writeback `CpiPolicyAgave → ForeignLamLe`**:
     Combines `CpiPolicyAgave` with Agave's actual `sysInvokeSignedC` writeback mask
     `cpiAddrWritable` to prove `ForeignLamLe s t lamPtr` on the post-writeback `SvmState` `t`!
-    Handles active writable non-callee-owned accounts (atomic 8-byte credit writeback),
-    read-only/absent accounts (proposed memory unchanged), and inactive/executable aliases
-    (`cpiAddrWritable = false` when `hInact` holds). -/
+    Handles active writable non-callee-owned accounts (atomic 8-byte credit writeback under
+    `hActiveIfWr`) and read-only/absent accounts (proposed memory unchanged). -/
 theorem cpiPolicyAgave_writeback_foreignLamLe {progId : Pubkey} {h : VerifyCpiHandler}
     (hPol : CpiPolicyAgave progId h) {s t : SvmState} {proposedMem : UInt64 → UInt8}
     {inv : CpiInvocation} {lamPtr : Ptr} (hNoWrap : lamPtr.toNat + 8 ≤ 2 ^ 64)
