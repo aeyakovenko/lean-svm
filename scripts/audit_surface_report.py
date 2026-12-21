@@ -36,7 +36,9 @@ from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 
-IMPORT_RE = re.compile(r"^\s*(?:public\s+)?import\s+([A-Za-z0-9_.]+)")
+IMPORT_RE = re.compile(
+    r"^\s*(?:(?:public|private|meta)\s+)*import\s+(?:(?:public|private|meta|all)\s+)*([A-Za-z0-9_.]+)"
+)
 
 TOP_DECL_KW_RE = re.compile(
     r"^(?:@\[[^\]]*\]\s*)*"
@@ -125,8 +127,8 @@ def analyze_lean_file(repo: Path, path: Path, mod: str) -> FileMetrics:
     imports: list[str] = []
     code_loc = 0
     non_thm_loc = 0
-    in_thm = False
-    pending_attr_at_col0 = False
+    thm_indent: int | None = None
+    pending_attr_lines = 0
 
     for line in stripped:
         s = line.strip()
@@ -138,31 +140,35 @@ def analyze_lean_file(repo: Path, path: Path, mod: str) -> FileMetrics:
         if m_imp:
             imports.append(m_imp.group(1))
 
-        # Track top-level declarations (column 0).
-        if not line[0].isspace():
-            if s.startswith("@["):
-                # Attribute line preceding a top-level declaration: check if keyword is on same line.
-                m_kw = TOP_DECL_KW_RE.match(line)
-                if m_kw:
-                    in_thm = m_kw.group(1) in THM_KINDS
-                    pending_attr_at_col0 = False
-                else:
-                    # Wait for the declaration keyword on the next col-0 line; don't prematurely
-                    # credit attribute lines of a theorem if followed by `theorem`? Keep simple:
-                    # attribute lines themselves are 1 line of metadata; reset `in_thm` until kw.
-                    in_thm = False
-                    pending_attr_at_col0 = True
-            else:
-                m_kw = TOP_DECL_KW_RE.match(line)
-                if m_kw:
-                    in_thm = m_kw.group(1) in THM_KINDS
-                    pending_attr_at_col0 = False
-                elif pending_attr_at_col0:
-                    pending_attr_at_col0 = False
-                # Lines starting with `|`, `where`, `deriving`, `by`, etc. at col 0 stay in current decl.
+        indent = len(line) - len(line.lstrip())
+        m_kw = TOP_DECL_KW_RE.match(s)
+        is_standalone_attr = s.startswith("@[") and m_kw is None
 
-        if not in_thm:
-            non_thm_loc += 1
+        # If currently inside a theorem/lemma/example, exit only at indentation <= thm_indent
+        # when a new declaration, attribute, or closing block (`end`, etc.) starts.
+        if thm_indent is not None:
+            if indent <= thm_indent and (is_standalone_attr or m_kw is not None):
+                thm_indent = None
+            else:
+                continue
+
+        if is_standalone_attr:
+            pending_attr_lines += 1
+            continue
+
+        if m_kw is not None:
+            if m_kw.group(1) in THM_KINDS:
+                # Standalone attributes directly preceding a theorem/lemma belong to it.
+                pending_attr_lines = 0
+                thm_indent = indent
+            else:
+                non_thm_loc += pending_attr_lines + 1
+                pending_attr_lines = 0
+        else:
+            non_thm_loc += pending_attr_lines + 1
+            pending_attr_lines = 0
+
+    non_thm_loc += pending_attr_lines
 
     rel = path.relative_to(repo).as_posix()
     return FileMetrics(
