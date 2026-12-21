@@ -1,13 +1,20 @@
 /-
   LeanSVM.Compiler.CertDump (`lean-svm#127` R4/R5/CLI):
-  Emits a ready-to-compile, facts-as-data Lean 4 `FullCursorReplayCertificate` module for ANY
-  strictly certified `lean-svm` entrypoint (such as `Percolator.Matcher`).
+  Emits a ready-to-compile, facts-as-data Lean 4 `FullCursorReplayCertificate` module for
+  strictly certified `lean-svm` entrypoints whose syscalls fall within the automatically
+  discharged Tier 1 (`checkHostSafePure`: 0-syscall / `sol_log_64_` / `sol_log_compute_units_`)
+  or Tier 2 (`checkHostSafeStatic`: adding frame-local `sol_get_clock_sysvar` /
+  `sol_get_rent_sysvar`) subsets. Targets using Tier 3 dynamic-pointer syscalls (`sol_sha256`,
+  `sol_set_return_data`, `sol_invoke_signed_c`) fail closed and require a custom
+  `HostSyscallExtraWitness`.
 
   All dataflow facts (`RegFactsCert`, `NarrowFactsCert`) are computed OFFLINE during dump and
-  checked in the kernel via `CheckedRegFacts.ofParts` / `CheckedNarrowFacts.ofParts` (ZERO
-  `computeRegFacts` or `computeNarrowFacts` in the emitted Lean file). Host safety is discharged
-  via `HostSafeCert`, machine replay via `MachineReplayFast.FuncCertSpec`, ELF readback via
-  `ElfReplay.readback_universal`, and `ChainRefines` via `toChainRefines_defaultCpi`.
+  validated (along with cursor bundle, frame layout, cert frames, spill frame, assembler bridge,
+  and host-safety checks) BEFORE writing any Lean file. Emitted code checks facts via
+  `CheckedRegFacts.ofParts` / `CheckedNarrowFacts.ofParts` (ZERO `computeRegFacts` or
+  `computeNarrowFacts` in the kernel), host safety via `HostSafeCert`, machine replay via
+  `MachineReplayFast.FuncCertSpec`, ELF readback via `ElfReplay.readback_universal`, and
+  `ChainRefines` via `toChainRefines_defaultCpi`.
 -/
 import LeanSVM.Compiler.CertifyBase
 import LeanSVM.Compiler.ReplayLayout
@@ -55,6 +62,18 @@ private def collapseSpaces (s : String) : String :=
 private def spaces (n : Nat) : String :=
   String.ofList (List.replicate n ' ')
 
+private def breakLongToken (ind : String) (maxCol : Nat) (tok : String) : List String :=
+  if ind.length + tok.length ≤ maxCol || tok.contains '"' then [ind ++ tok]
+  else
+    let parts := tok.splitOn " "
+    let rec go (cur : String) (acc : List String) : List String → List String
+      | [] => if cur.isEmpty then acc else acc ++ [cur]
+      | w :: ws =>
+        if cur.isEmpty then go (ind ++ w) acc ws
+        else if cur.length + 1 + w.length ≤ maxCol then go (cur ++ " " ++ w) acc ws
+        else go (ind ++ w) (acc ++ [cur]) ws
+    go "" [] parts
+
 /-- Indentation-safe compact line wrapper (`<= maxCol`) that puts every `{` field block at
     its own consistent column so arbitrary nested Lean 4 struct literals always parse cleanly. -/
 private def wrapLines (baseCol maxCol : Nat) (s : String) : String :=
@@ -70,16 +89,35 @@ private def wrapLines (baseCol maxCol : Nat) (s : String) : String :=
         | t :: ts =>
           let piece := if ts.isEmpty then t else t ++ ","
           if cur.isEmpty then
-            goTok (ind ++ piece) acc ts
+            if ind.length + piece.length ≤ maxCol then goTok (ind ++ piece) acc ts
+            else goTok "" (acc ++ breakLongToken ind maxCol piece) ts
           else if cur.length + 1 + piece.length ≤ maxCol then
             goTok (cur ++ " " ++ piece) acc ts
-          else
+          else if ind.length + piece.length ≤ maxCol then
             goTok (ind ++ piece) (acc ++ [cur]) ts
+          else
+            goTok "" (acc ++ [cur] ++ breakLongToken ind maxCol piece) ts
       let opens := seg.toList.count '{'
       let closes := seg.toList.count '}'
       let nextDepth := (depth + opens) - closes
       goLines nextDepth (out ++ goTok "" [] tokens) rest
   String.intercalate "\n" (goLines 0 [] rawLines)
+
+private def isIdentStart (c : Char) : Bool :=
+  c.isAlpha || c == '_'
+
+private def isIdentPart (c : Char) : Bool :=
+  c.isAlphanum || c == '_' || c == '\''
+
+/-- Validate a dotted Lean identifier (`Foo.Bar.baz`) before interpolating into emitted source. -/
+def isValidLeanIdent (s : String) : Bool :=
+  if s.isEmpty then false
+  else
+    let segs := s.splitOn "."
+    segs.all fun seg =>
+      match seg.toList with
+      | [] => false
+      | c :: cs => isIdentStart c && cs.all isIdentPart
 
 private def fmtCompact (baseCol : Nat) (s : String) : String :=
   wrapLines baseCol 116 (collapseSpaces (shortenPrefixes s))
@@ -114,19 +152,21 @@ private def renderNodeCode (decls : List MonoDecl) (c : MonoCode) : String :=
       | none => go (idx + 1) rest
   go 0 decls
 
-private def renderByteArray (ba : ByteArray) : String :=
+private def renderByteArray (baseCol : Nat) (ba : ByteArray) : String :=
   let bytes := ba.data.toList.map fun b => toString b.toNat
-  "ByteArray.mk #[" ++ String.intercalate ", " bytes ++ "]"
+  wrapLines baseCol 116 ("ByteArray.mk #[" ++ String.intercalate ", " bytes ++ "]")
 
 private def renderMonoRodata (ro : LowerSemantics.MonoRodata) : String :=
-  let items := ro.map fun (addr, ba) => s!"({addr.toNat}, {renderByteArray ba})"
-  "[" ++ String.intercalate ", " items ++ "]"
+  let items := ro.map fun (addr, ba) =>
+    let bytes := ba.data.toList.map fun b => toString b.toNat
+    s!"({addr.toNat}, ByteArray.mk #[" ++ String.intercalate ", " bytes ++ "])"
+  wrapLines 2 116 ("[" ++ String.intercalate ", " items ++ "]")
 
 private def renderProgram (p : Program) : String :=
   "{\n" ++
   "  entry :=\n" ++ fmtCompact 4 (reprStr p.entry) ++ ",\n" ++
   "  helpers :=\n" ++ fmtCompact 4 (reprStr p.helpers) ++ ",\n" ++
-  "  rodata := " ++ renderByteArray p.rodata ++ ",\n" ++
+  "  rodata :=\n" ++ renderByteArray 4 p.rodata ++ ",\n" ++
   "  rodataTables :=\n" ++ fmtCompact 4 (reprStr p.rodataTables) ++ "\n}"
 
 private def renderIRLoc (l : IRLoc) : String :=
@@ -184,18 +224,93 @@ private def helperOffsets (entrySpec : FuncCertSpec) (helperSpecs : List FuncCer
     | s :: rest => off :: go (off + s.codeL.size) rest
   go entrySpec.codeL.size helperSpecs
 
-/-- Emit a self-contained, facts-as-data Lean 4 `FullCursorReplayCertificate` module for `res`. -/
+/-- Synthesize a `CursorReplayBundle`, starting from `ReplayLayout.inferCursor` and falling back
+    to forward frontier/constant propagation when the program uses `rawStackAlloc` (e.g., Tier 2
+    `sol_get_clock_sysvar` / `sol_get_rent_sysvar` buffers). -/
+private def inferCursorAuto (rf : LowerRegFacts.RegFactsCert) (ctx : LowerCtx)
+    (layout : RuntimeFrameSafety.FrameLayoutCert) : CursorReplayBundle := Id.run do
+  let base := ReplayLayout.inferCursor ctx layout
+  if LowerReachEndToEnd.checkCursorReplayBundleWith rf base ctx then
+    return base
+  let nCount := ctx.cert.nodes.size
+  let mut deltas : Array UInt64 := Array.replicate nCount 0
+  let mut consts : Array (List (MonoVar × UInt64)) := Array.replicate nCount []
+  let mut visited : Array Bool := Array.replicate nCount false
+  if ctx.cert.entry < nCount then
+    visited := visited.set! ctx.cert.entry true
+  for _ in [:nCount + 2] do
+    let mut changed := false
+    for i in [:nCount] do
+      if visited[i]! then
+        if let some node := ctx.cert.nodes[i]? then
+          let curD := deltas[i]!
+          let curC := consts[i]!
+          let (nextD, nextC) : UInt64 × List (MonoVar × UInt64) :=
+            match node.srcCode with
+            | .letBind dst (.atom (.lit (.uint64 w))) _ =>
+              (curD, (dst, w) :: curC.filter fun p => p.1 != dst)
+            | .letBind dst (.app fn args) _ =>
+              if fn == `LeanSVM.rawStackAlloc then
+                let w? : Option UInt64 := match args.head? with
+                  | some (.lit (.uint64 w)) => some w
+                  | some (.var v) => curC.lookup v
+                  | _ => none
+                match w? with
+                | some w => (curD - LowerStackAlloc.sourceAlign8 w, curC.filter fun p => p.1 != dst)
+                | none => (curD, curC.filter fun p => p.1 != dst)
+              else (curD, curC.filter fun p => p.1 != dst)
+            | .letBind dst _ _ => (curD, curC.filter fun p => p.1 != dst)
+            | .jp _ _ _ _ => (curD, curC)
+            | _ => (curD, [])
+          for j in node.succs do
+            if j < nCount then
+              if !visited[j]! then
+                visited := visited.set! j true
+                deltas := deltas.set! j nextD
+                consts := consts.set! j nextC
+                changed := true
+    if !changed then break
+  let allocNodes := (Array.range nCount).map fun i =>
+    let retD? := match ctx.cert.nodes[i]? with
+      | some n => n.irLoc.helperLabel?.map fun _ => deltas[i]!
+      | none => none
+    LowerReachAlloc.NodeFrontier.mk deltas[i]! retD?
+  let constEntries : List (Nat × MonoVar × UInt64) :=
+    (List.range nCount).flatMap fun i => consts[i]!.map fun p => (i, p.1, p.2)
+  let maxBump := deltas.foldl (fun acc d =>
+    if d == 0 then acc else max acc ((0 - d).toNat)) 0
+  let loads := ctx.cert.nodes.toList.filterMap fun n => match n.srcCode with
+    | .letBind _ (.app fn _) _ => (LowerSemantics.loadOps.lookup fn).map fun _ => n.id
+    | _ => none
+  let cand : CursorReplayBundle :=
+    { frame := layout,
+      alloc := { nodes := allocNodes, constU64 := constEntries },
+      clock := { buf1Off := -56, buf2Off := -96, maxSrcBump := maxBump, minSpillBase := layout.maxFrameBytes },
+      loads := {
+        allowedLoadNodes := loads, allowedShaNodes := [], extraSyscallSyms := [],
+        allowedStackLoadNodes := [], allowedStackShaNodes := [] } }
+  return cand
+
+/-- Emit a self-contained, facts-as-data Lean 4 `FullCursorReplayCertificate` module for `res`.
+    Validates Lean identifiers and every synthesized cursor/layout/spill/facts/host/assembler
+    certificate BEFORE returning `.ok` (fail-closed). -/
 def renderCursorCertModule (modName targetMod entryDecl : String) (res : CertifiedCompileResult) :
     Except String String := do
+  unless isValidLeanIdent modName do
+    throw s!"renderCursorCertModule: invalid module identifier '{modName}'"
+  unless isValidLeanIdent targetMod do
+    throw s!"renderCursorCertModule: invalid target module identifier '{targetMod}'"
+  unless isValidLeanIdent entryDecl do
+    throw s!"renderCursorCertModule: invalid entrypoint identifier '{entryDecl}'"
   let some ev := res.lowerEvidence?
     | .error "renderCursorCertModule: missing lowering evidence"
   let ctx : LowerCtx := ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩
   let layout := ReplayLayout.inferFrame res.rawProg
-  let bundle := ReplayLayout.inferCursor ctx layout
-  let sp : Int := (ExecutionContract.sbpfInitStackSp.toNat : Int)
-  let spillCert := SpillCertSynth.synthSpillProgCert res.optProg sp layout.maxDepth true
   let rf := LowerRegFacts.computeRegFacts res.rawProg
   let nf := LowerNarrowMask.computeNarrowFacts res.rawProg
+  let bundle := inferCursorAuto rf ctx layout
+  let sp : Int := (ExecutionContract.sbpfInitStackSp.toNat : Int)
+  let spillCert := SpillCertSynth.synthSpillProgCert res.optProg sp layout.maxDepth true
   let entrySpec := FuncCertSpec.ofFuncCert res.entryCert
   let helperSpecs := res.helperCerts.map FuncCertSpec.ofFuncCert
   let hOffs := helperOffsets entrySpec helperSpecs
@@ -204,52 +319,104 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
   let usePure := checkHostSafePure res.optProg
   let useStatic := checkHostSafeStatic res.optProg
   let entryParam : VReg := res.optProg.entry.params[0]?.getD 0
+  -- Fail-closed pre-write certificate validation
+  unless res.lowerValid && res.optValid && res.refinementValid && res.translationValid do
+    throw "renderCursorCertModule: CertifiedCompileResult failed strict lower/opt/refinement/translation checks"
+  unless LowerRegFacts.checkRegFacts res.rawProg rf do
+    throw "renderCursorCertModule: synthesized RegFactsCert failed checkRegFacts"
+  unless LowerNarrowMask.checkNarrowFacts res.rawProg nf do
+    throw "renderCursorCertModule: synthesized NarrowFactsCert failed checkNarrowFacts"
+  unless LowerReachEndToEnd.checkCursorReplayBundleWith rf bundle ctx do
+    throw "renderCursorCertModule: synthesized CursorReplayBundle failed checkCursorReplayBundleWith"
+  unless RuntimeFrameSafety.checkFrameLayout bundle.frame res.optProg do
+    throw "renderCursorCertModule: synthesized FrameLayoutCert failed checkFrameLayout"
+  unless RuntimeFrameSafety.checkCertFrames bundle.frame res.entryCert res.helperCerts do
+    throw "renderCursorCertModule: synthesized cert frames failed checkCertFrames"
+  unless SpillReachability.checkSpillProgFrame bundle.frame res.entryCert res.helperCerts sp
+      spillCert res.optProg do
+    throw "renderCursorCertModule: synthesized SpillProgCert failed checkSpillProgFrame"
+  unless res.optProg.entry.params == #[entryParam] do
+    throw "renderCursorCertModule: entry function does not have single pointer parameter"
+  unless usePure || (useStatic && checkCertAllocMatch res.optProg res.entryCert res.helperCerts) do
+    throw ("renderCursorCertModule: target uses Tier 3 dynamic-pointer syscalls or failed " ++
+      "checkCertAllocMatch (requires custom HostSyscallExtraWitness)")
   let labelRes := SBPF.AssembleBridge.collectLabelsFrom res.insns.toList [] 0
+  let roBase : UInt64 := if res.optProg.rodata.size > 0 then 8 else 0
+  let asmOk :=
+    SBPF.AssembleBridge.uniqueLabels (SBPF.AssembleBridge.labelNames res.insns.toList) &&
+    res.insns.toList.all SBPF.RawDecoder.insnRegsFit4 &&
+    SBPF.AssembleBridge.callOffsetsFitInt32 labelRes.1 res.insns.toList 0 &&
+    SBPF.AssembleBridge.noSyscallCollision res.insns &&
+    decide (roBase.toNat + res.optProg.rodata.size ≤ STACK_MEM_LO.toNat)
+  unless asmOk do
+    throw "renderCursorCertModule: assembled instructions failed checkAsmBridge"
   let helperLowerDefs := (List.range res.rawProg.helpers.size).map fun i =>
     let lbl := res.rawProg.helpers[i]!.labelPrefix
     s!"  ⟨some {reprStr lbl}, by decide +kernel⟩"
   let helperRegParts := (List.range res.rawProg.helpers.size).map fun i =>
     s!"  ⟨rawProg.helpers[{i}]!, by decide +kernel, by decide +kernel⟩"
   let helperOptDefs := (List.range res.optCert.helperTraces.length).map fun i =>
-    s!"  FunctionOptReplay.ofTrace rawProg.helpers[{i}]! optCert.optHelpers[{i}]! " ++
-      s!"optCert.helperTraces[{i}]! (by decide +kernel) (by decide +kernel)"
+    s!"  FunctionOptReplay.ofTrace rawProg.helpers[{i}]! optCert.optHelpers[{i}]!\n" ++
+    s!"    optCert.helperTraces[{i}]! (by decide +kernel) (by decide +kernel)"
   let helperSpecDefs := (List.range helperSpecs.length).map fun i =>
     s!"def helperCertSpec_{i} : FuncCertSpec :=\n{renderFuncCertSpec helperSpecs[i]!}\n"
+  let offsetRewrites (i : Nat) : String :=
+    let prev := (List.range i).map fun k =>
+      s!"show optProg.helpers[{k}]! = helperCertSpec_{k}.toFuncCert.func from rfl,\n" ++
+      s!"         helperCertSpec_{k}.code_eq_codeL"
+    let base :=
+      "FuncCertSpec.toFunctionReplay, MachineReplayFast.mkFunctionReplayOfFast,\n" ++
+      "         show optProg.entry = entryCertSpec.toFuncCert.func from rfl,\n" ++
+      "         entryCertSpec.code_eq_codeL"
+    if prev.isEmpty then base else base ++ ",\n         " ++ String.intercalate ",\n         " prev
   let hChainProof :=
     if helperSpecs.isEmpty then "trivial"
     else
       let rec mkChain (i : Nat) : List Nat → String
         | [] => "trivial"
         | _ :: rest =>
-          s!"⟨rfl, rfl, by\n" ++
-          s!"       simp only [FuncCertSpec.toFunctionReplay, MachineReplayFast.mkFunctionReplayOfFast,\n" ++
-          s!"         show optProg.helpers[{i}]! = helperCertSpec_{i}.toFuncCert.func from rfl,\n" ++
-          s!"         helperCertSpec_{i}.code_eq_codeL]\n" ++
-          s!"       decide +kernel, {mkChain (i + 1) rest}⟩"
+          let rwList := offsetRewrites i
+          s!"⟨rfl, rfl, rfl,\n" ++
+          s!"       by simp only [{rwList}]\n" ++
+          s!"          decide +kernel,\n" ++
+          s!"       by simp only [{rwList}]\n" ++
+          s!"          decide +kernel,\n" ++
+          s!"       {mkChain (i + 1) rest}⟩"
       mkChain 0 hOffs
-  let hWholeRewrites :=
-    (List.range helperSpecs.length).map fun i =>
-      s!"show optProg.helpers[{i}]! = helperCertSpec_{i}.toFuncCert.func from rfl, helperCertSpec_{i}.code_eq_codeL"
-  let hWholeExtra := if hWholeRewrites.isEmpty then "" else ", " ++ String.intercalate ", " hWholeRewrites
+  let helperFuncList :=
+    "[" ++ String.intercalate ", "
+      ((List.range helperSpecs.length).map fun i => s!"helperCertSpec_{i}.toFuncCert.func") ++ "]"
+  let helperCodeEqs :=
+    (List.range helperSpecs.length).map fun i => s!"        helperCertSpec_{i}.code_eq_codeL"
+  let hWholeExtra :=
+    if helperSpecs.isEmpty then ""
+    else
+      ",\n        List.map, List.zip, List.zipWith, List.foldl,\n" ++
+      s!"        show optProg.helpers.toList = {helperFuncList} from rfl,\n" ++
+      String.intercalate ",\n" helperCodeEqs
   let helperMachList := (List.range helperSpecs.length).map fun i =>
-    s!"  helperCertSpec_{i}.toFunctionReplay optProg wholeInsns optProg.helpers[{i}]! " ++
-      s!"{hOffs[i]!} (by decide +kernel)"
+    s!"  helperCertSpec_{i}.toFunctionReplay optProg wholeInsns optProg.helpers[{i}]!\n" ++
+    s!"    {hOffs[i]!} (by decide +kernel)"
   let (rodataHostLine, hostSafeLine) ←
     if usePure then
       pure
-        ("  fun _ _ _ _ _ => HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide)",
-         "  fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide)")
+        ("    fun _ _ _ _ _ => HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide)",
+         "    fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide)")
     else if useStatic then
       pure
-        ("  fun x _ _ hSp hRo => HostSafeCert.syscallPreservesRodata_of_checkHostSafeStatic " ++
-          "(ec := entryCertSpec.toFuncCert) (hs := helperCertSpecs.map (·.toFuncCert)) " ++
-          "(priv := fun _ => False) (by decide) (by decide) (hSp ▸ by decide) (hSp ▸ by decide) hRo",
-         "  fun _ _ _ hSp _ _ => HostSafeCert.hostSafe_of_checkHostSafeStatic " ++
-          "(by decide) (by decide) (by decide) (by decide) (hSp ▸ by decide) (hSp ▸ by decide)")
+        ("    fun _ _ _ hSp hRo => HostSafeCert.syscallPreservesRodata_of_checkHostSafeStatic\n" ++
+          "      (fcert := cursorBundle.frame) (ec := entryCertSpec.toFuncCert)\n" ++
+          "      (hs := helperCertSpecs.map (·.toFuncCert)) (priv := fun _ => False)\n" ++
+          "      (by decide) (by decide) (hSp ▸ by decide) (hSp ▸ by decide) hRo",
+         "    fun _ _ _ hSp _ _ => HostSafeCert.hostSafe_of_checkHostSafeStatic\n" ++
+          "      (fcert := cursorBundle.frame) (by decide) (by decide) (by decide)\n" ++
+          "      (by decide) (hSp ▸ by decide) (hSp ▸ by decide)")
     else
-      .error "renderCursorCertModule: target uses dynamic-pointer syscalls requiring custom HostSyscallExtraWitness"
+      .error ("renderCursorCertModule: target uses Tier 3 dynamic-pointer syscalls " ++
+        "(sol_sha256 / sol_set_return_data / sol_invoke_signed_c) requiring custom HostSyscallExtraWitness")
   let header :=
-    s!"/- Auto-generated facts-as-data `FullCursorReplayCertificate` for `{entryDecl}`\n" ++
+    "/- Auto-generated facts-as-data `FullCursorReplayCertificate` for\n" ++
+    s!"   `{entryDecl}`\n" ++
     s!"   ELF size: {res.elfBytes.size} B, SHA-256: {shaHex} -/\n" ++
     s!"import {targetMod}\n" ++
     "import LeanSVM.Compiler.StrictElfDischargeCursor\n" ++
@@ -271,7 +438,7 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "  | .cases _ _ (some d), 0 :: ps => subCode d ps\n" ++
     "  | _, _ => .unreach\n\n" ++
     "def monoProg : MonoProgram :=\n" ++ fmtCompact 2 (reprStr ev.monoProg) ++ "\n\n" ++
-    s!"def monoRodata : MonoRodata :=\n  {renderMonoRodata ev.rodata}\n\n" ++
+    "def monoRodata : MonoRodata :=\n" ++ renderMonoRodata ev.rodata ++ "\n\n" ++
     s!"def rawProg : Program :=\n{renderProgram res.rawProg}\n\n" ++
     s!"def optProg : Program :=\n{renderProgram res.optProg}\n\n" ++
     s!"def lowerCert : LowerCert :=\n  {renderLowerCert ev.monoProg.decls ev.lowerCert}\n\n" ++
@@ -281,11 +448,13 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "def optCert : OptimizeProofs.OptProgramCert :=\n" ++ fmtCompact 2 (reprStr res.optCert) ++ "\n\n" ++
     s!"def entryCertSpec : FuncCertSpec :=\n{renderFuncCertSpec entrySpec}\n\n" ++
     String.intercalate "\n" helperSpecDefs ++
-    "def helperCertSpecs : List FuncCertSpec := [" ++
-      String.intercalate ", " ((List.range helperSpecs.length).map fun i => s!"helperCertSpec_{i}") ++ "]\n\n" ++
+    "def helperCertSpecs : List FuncCertSpec :=\n" ++
+      wrapLines 2 116 ("[" ++ String.intercalate ", "
+        ((List.range helperSpecs.length).map fun i => s!"helperCertSpec_{i}") ++ "]") ++ "\n\n" ++
     "def wholeInsns : Array Insn :=\n" ++ fmtCompact 2 (reprStr res.insns) ++ "\n\n" ++
     "def cursorBundle : CursorReplayBundle :=\n" ++ fmtCompact 2 (reprStr bundle) ++ "\n\n" ++
     "def spillCert : SpillProgCert :=\n" ++ fmtCompact 2 (reprStr spillCert) ++ "\n\n"
+  let labelsFormatted := wrapLines 4 116 (collapseSpaces (reprStr labelRes.1))
   let replayDefs :=
     "def checkedRegFacts : CheckedRegFacts rawProg :=\n" ++
     "  CheckedRegFacts.ofParts rawProg regFactsCert (by decide +kernel) (by decide +kernel)\n" ++
@@ -315,8 +484,8 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "        show optProg.entry = entryCertSpec.toFuncCert.func from rfl,\n" ++
     "        entryCertSpec.code_eq_codeL" ++ hWholeExtra ++ "]\n" ++
     "      decide +kernel⟩\n\n" ++
-    s!"def labelWitness : LabelTableWitness :=\n" ++
-    s!"  ⟨wholeInsns.toList, [], 0, {reprStr labelRes.1}, {labelRes.2}, by decide +kernel⟩\n\n" ++
+    "def labelWitness : LabelTableWitness :=\n" ++
+    "  ⟨wholeInsns.toList, [], 0,\n" ++ labelsFormatted ++ s!",\n   {labelRes.2}, by decide +kernel⟩\n\n" ++
     "def textWitness : TextChunkWitness labelWitness.finalLabels\n" ++
     "    (if optProg.rodata.size > 0 then 8 else 0) optProg.rodata.size :=\n" ++
     s!"  ⟨wholeInsns.toList, 0, {labelRes.2},\n" ++
@@ -360,11 +529,14 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "    hSpillEntryEnv := rfl,\n" ++
     "    syscallPreservesRodata :=\n" ++ rodataHostLine ++ ",\n" ++
     "    hostSafe :=\n" ++ hostSafeLine ++ " }\n\n" ++
-    s!"/-- Auditor-facing `ChainRefines` theorem parameterized ONLY by `NamedFrontendTcb`. -/\n" ++
-    s!"theorem chainRefines_of_tcb (hTcb : NamedFrontendTcb fullCert {entryDecl}) :\n" ++
+    "/-- Auditor-facing `ChainRefines` theorem parameterized ONLY by `NamedFrontendTcb`. -/\n" ++
+    "theorem chainRefines_of_tcb\n" ++
+    s!"    (hTcb : NamedFrontendTcb fullCert {entryDecl}) :\n" ++
     "    LeanSVM.Svm.ChainRefines fullCert.elfBytes fullCert.elfReplay.textChunk.bytes\n" ++
-    "      fullCert.optReplay.optProg.rodata (if fullCert.optReplay.optProg.rodata.size > 0 then 8 else 0)\n" ++
-    s!"      (fun cpi => cpi = defaultCpiHandler) {entryDecl} :=\n" ++
+    "      fullCert.optReplay.optProg.rodata\n" ++
+    "      (if fullCert.optReplay.optProg.rodata.size > 0 then 8 else 0)\n" ++
+    s!"      (fun cpi => cpi = defaultCpiHandler)\n" ++
+    s!"      {entryDecl} :=\n" ++
     s!"  fullCert.toChainRefines_defaultCpi {entryDecl} (by decide +kernel) hTcb\n\n" ++
     s!"end {modName}\n"
   return header ++ dataDefs ++ replayDefs

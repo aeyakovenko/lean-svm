@@ -31,6 +31,9 @@ import LeanSVM.Verify.DslCheckedResultCpiTest
 import LeanSVM.Verify.Token2022Ata170Test
 import LeanSVM.Svm.ChainWitnessTest
 import LeanSVM.Svm.FullReplayWitnessTest
+import LeanSVM.Svm.RealBytesChainTest
+import LeanSVM.Svm.CertDumpHelperTest
+import LeanSVM.Svm.CertDumpClockTest
 import LeanSVM.Svm.CheckerDeclTest
 import LeanSVM.Svm.CheckerTest
 import LeanSVM.Svm.CloseRevivalTest

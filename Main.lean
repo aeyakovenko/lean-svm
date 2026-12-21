@@ -101,8 +101,9 @@ def main (args : List String) : IO UInt32 := do
           return 1
         | .ok () =>
           IO.println s!"Wrote facts-as-data FullCursorReplayCertificate to {outPath} (module {certMod})."
-          IO.println res.formatCertStats
-          return 0
+          if checkElf?.isNone then
+            IO.println res.formatCertStats
+            return 0
       if let some path := checkElf? then
         let elf ← IO.FS.readBinFile path
         unless elf.data == res.elfBytes.data do

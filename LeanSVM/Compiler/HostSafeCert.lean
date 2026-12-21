@@ -547,7 +547,9 @@ private theorem static_sub_supported {p : Program}
         have hS := List.all_eq_true.mp (List.all_eq_true.mp (List.all_eq_true.mp hStat f hf) b hb) _ hs'
         exact absurd (beq_iff_eq.mp hEq ▸ List.contains_iff_mem.mp hS) hNot
       | _ => cases hEq
-/-- Tier 2 zero-side-condition `SyscallPreservesRodata`. -/
+/-- Tier 2 `SyscallPreservesRodata`: discharges `checkHostSafeStatic` (pure/logging + frame-local
+    `sol_get_clock_sysvar` / `sol_get_rent_sysvar`) from statically checkable frame-layout,
+    stack-bound, and `.rodata`-bound premises (no dynamic syscall pointer witnesses required). -/
 theorem syscallPreservesRodata_of_checkHostSafeStatic {fcert : FrameLayoutCert} {p : Program}
     {ec : FuncCert} {hs : List FuncCert} {priv : Ptr → Prop} {x : Input}
     (hStat : checkHostSafeStatic p = true) (hLay : checkFrameLayout fcert p = true)
@@ -562,7 +564,9 @@ theorem syscallPreservesRodata_of_checkHostSafeStatic {fcert : FrameLayoutCert} 
     (HostSyscallExtraWitness.ofStatic
       (hNo "sol_sha256" (by decide)) (hNo "sol_set_return_data" (by decide))
       (hNo "sol_invoke_signed_c" (by decide)))
-/-- Tier 2 zero-side-condition `HostSafePriv`. -/
+/-- Tier 2 `HostSafePriv`: discharges `checkHostSafeStatic` (pure/logging + frame-local
+    `sol_get_clock_sysvar` / `sol_get_rent_sysvar`) from statically checkable frame-layout,
+    cert-frame/alloc-match, and stack-bound premises (no dynamic syscall pointer witnesses). -/
 theorem hostSafe_of_checkHostSafeStatic {fcert : FrameLayoutCert} {p : Program}
     {ec : FuncCert} {hs : List FuncCert} {priv : Ptr → Prop} {x : Input}
     (hStat : checkHostSafeStatic p = true) (hLay : checkFrameLayout fcert p = true)
