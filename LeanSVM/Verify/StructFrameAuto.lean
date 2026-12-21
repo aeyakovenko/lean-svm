@@ -1,6 +1,6 @@
 import LeanSVM.Verify.HandlerAuto
 import LeanSVM.Verify.MathAuto
-import LeanSVM.Verify.WireAuto
+import LeanSVM.Verify.WireAutoCore
 import LeanSVM.Verify.StructUpdateAuto
 
 /-! Layout contexts, readback through mixed state transitions, and pure fixed-point arithmetic. -/

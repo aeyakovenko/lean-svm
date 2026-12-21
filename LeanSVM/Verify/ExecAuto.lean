@@ -1,6 +1,6 @@
 import LeanSVM.Verify.SvmPeel
 import LeanSVM.Verify.TypedStruct
-import LeanSVM.Verify.TypedProgram
+import LeanSVM.Verify.TypedProgramCore
 import LeanSVM.Verify.MathSpecs
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Verify.MetaTacticCore

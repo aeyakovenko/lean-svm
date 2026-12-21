@@ -1,5 +1,5 @@
 import LeanSVM.Verify.ExecAuto
-import LeanSVM.Verify.FrameAuto
+import LeanSVM.Verify.FrameAutoCore
 import LeanSVM.Verify.Hygiene
 
 /-! Constructive transaction bounds, serialized input readback, and successful Agave traces. -/

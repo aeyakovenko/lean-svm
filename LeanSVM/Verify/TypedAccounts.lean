@@ -5,6 +5,7 @@
   Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]`).
 -/
 import Lean
+import LeanSVM.Verify.InputCpiSpecs
 import LeanSVM.Verify.TypedStruct
 
 namespace LeanSVM.Verify

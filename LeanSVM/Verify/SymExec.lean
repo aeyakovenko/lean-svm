@@ -20,7 +20,7 @@
 -/
 import Lean
 import LeanSVM.Verify.PeelFrameAuto
-import LeanSVM.Verify.WireAuto
+import LeanSVM.Verify.WireAutoCore
 import LeanSVM.Verify.MathAuto
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Verify.SymExecRules

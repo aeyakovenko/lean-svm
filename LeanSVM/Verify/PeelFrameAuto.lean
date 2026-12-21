@@ -7,7 +7,7 @@
   Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only):
   0 `sorry`, 0 warnings, 0 `bv_decide`, 0 `native_decide`, 0 heartbeat overrides.
 -/
-import LeanSVM.Verify.FrameAuto
+import LeanSVM.Verify.FrameAutoCore
 import LeanSVM.Verify.SvmPeel
 import LeanSVM.Verify.Hygiene
 

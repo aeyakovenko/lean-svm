@@ -1,6 +1,6 @@
 import LeanSVM.Verify.ForwardRules
 import LeanSVM.Verify.TxBuilderAuto
-import LeanSVM.Verify.WireAuto
+import LeanSVM.Verify.WireAutoCore
 import LeanSVM.Verify.PeelFrameAuto
 import LeanSVM.Verify.TypedIx
 import LeanSVM.Verify.TypedArrayExt

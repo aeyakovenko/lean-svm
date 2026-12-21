@@ -17,6 +17,7 @@ import LeanSVM.Verify.MathSpecs
 import LeanSVM.Verify.SharePool
 import LeanSVM.Verify.SplTokenSpecs
 import LeanSVM.Verify.ChainLiveness
+import LeanSVM.Verify.HandlerFootprintCore
 import LeanSVM.Verify.HandlerFootprint
 import LeanSVM.Verify.ProgramTrace
 import LeanSVM.Verify.CalleeLinkResolve
@@ -34,8 +35,15 @@ import LeanSVM.Verify.TypedStruct
 import LeanSVM.Verify.TypedAccounts
 import LeanSVM.Verify.TypedArray
 import LeanSVM.Verify.TypedCpi
+import LeanSVM.Verify.TypedCodec
+import LeanSVM.Verify.TypedProgramCore
 import LeanSVM.Verify.TypedProgram
+import LeanSVM.Verify.TxCommitFrameCore
 import LeanSVM.Verify.TxCommitFrame
+import LeanSVM.Verify.FrameAutoCore
+import LeanSVM.Verify.FrameAuto
+import LeanSVM.Verify.WireAutoCore
+import LeanSVM.Verify.WireAuto
 import LeanSVM.Verify.HandlerStore
 import LeanSVM.Verify.HandlerGuard
 import LeanSVM.Verify.QueryUpdate

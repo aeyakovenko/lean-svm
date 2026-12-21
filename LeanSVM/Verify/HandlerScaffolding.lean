@@ -20,7 +20,7 @@
   Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only):
   ZERO `sorry`, ZERO `axiom`, ZERO `bv_decide`, ZERO `native_decide`, ZERO heartbeat bumps.
 -/
-import LeanSVM.Verify.HandlerFootprint
+import LeanSVM.Verify.HandlerFootprintCore
 import LeanSVM.Verify.ProgramTrace
 import LeanSVM.Verify.ProRata
 
