@@ -18,6 +18,7 @@ import LeanSVM.Verify.DslTrailAndMatcher
 import LeanSVM.Verify.DslTrailAndMatcherExt
 import LeanSVM.Verify.DslCpiTraceErr
 import LeanSVM.Verify.DslLiveness
+import LeanSVM.Verify.DslPdaAndDelta
 
 /-!
 # LeanSVM.Svm.Decl
@@ -125,6 +126,14 @@ export LeanSVM.Verify.DslLiveness
    slotAdvanceStep dslStep dslCpiStep dslContractStep
    delayedExitLiveness delayedExitLiveness_exact delayedExitLiveness_after_external
    chainStep_of_dslChainStep chainTrace_of_dslChainReach)
+
+export LeanSVM.Verify.DslPdaAndDelta
+  (PdaSpec expectedPdaBytes writePdaMarker requirePdaEq
+   expectedPdaBytes_eq_crypto requirePdaEq_ok_iff requirePdaEq_ok_frame
+   optAccountWhen optAccountWhen_ok_iff optAccountWhenCheck optAccountWhenCheck_ok_iff
+   cpiReadBeforeAfter cpiReadBeforeAfter_ok_iff
+   balanceDeltaAcrossCpi balanceDeltaAcrossCpi_ok_iff
+   balanceDeltaAcrossCpi_eq_token2022_transferChecked)
 
 /-- Declarative `Query.Inputs` over the canonical `n`-account transaction prefix. -/
 def prefixInputs {n : Nat} (c : LeanSVM.Verify.Chain) (metas : List LeanSVM.Verify.TxAccMeta)
