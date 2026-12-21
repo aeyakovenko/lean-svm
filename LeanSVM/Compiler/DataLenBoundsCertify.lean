@@ -3,7 +3,7 @@
   Runs the read-bounds VC (`checkDataLenBounds`) for `lean-svm certify` / `--dump-cert`
   (`aeyakovenko/lean-svm#136`).
 
-  A `PASS` is an IR-level fact about the optimized `SbfIR` program; see `DataLenBoundsSound` for
+  A `PASS` is an IR-level fact about the optimized `SbfIR` program. See `DataLenBoundsSound` for
   its premises.  A rejection means "not proven", not "out of bounds".
 -/
 import LeanSVM.Compiler.DataLenBoundsSynth
