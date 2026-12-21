@@ -70,6 +70,7 @@ import LeanSVM.Compiler.SourceSimulationGen
 import LeanSVM.Compiler.StrictElfDischarge
 import LeanSVM.Compiler.StrictElfDischargeCursor
 import LeanSVM.Compiler.DataLenBoundsVC
+import LeanSVM.Compiler.DataLenBoundsSynth
 import LeanSVM.Compiler.DataLenBoundsEnv
 import LeanSVM.Compiler.DataLenBoundsMem
 import LeanSVM.Compiler.DataLenBoundsTransfer

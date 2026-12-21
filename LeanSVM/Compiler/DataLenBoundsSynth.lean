@@ -90,8 +90,9 @@ def synthFuncDataLenCert (numSlots curRank : Nat) (helpers : List Func)
         blocks := envMap }
     if checkFuncDataLenBounds numSlots helpers helperCerts f fcert then some fcert else none
 
-/-- Synthesize a verified `DataLenBoundsCert` for `prog` (entry + helpers with unknown params by
-    default, or with supplied helper contracts) and validate it with `checkDataLenBounds`. -/
+/-- Synthesize a `DataLenBoundsCert` for `prog` and validate it with `checkDataLenBounds`.
+    Only helpers with a contract in `helperSpecs` get a certificate.  Helpers without one are
+    skipped: no unknown-parameter certificate is synthesized for them. -/
 def synthDataLenBoundsCert (prog : Program) (maxSlots : Nat := 16)
     (helperSpecs : List (String × Array PtrKind × List (Nat × Nat) × PtrKind) := []) :
     Option DataLenBoundsCert :=
