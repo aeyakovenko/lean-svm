@@ -7,7 +7,7 @@
   `Lean.Environment` parameter and no `compileEntrypointCertifiedStrict` equation.
   Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
 -/
-import LeanSVM.Compiler.CertifiedAdmissibility
+import LeanSVM.Compiler.CertifiedAdmissibilityCore
 import LeanSVM.Verify.Hygiene
 
 set_option autoImplicit false

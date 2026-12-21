@@ -3,7 +3,7 @@
   Proves that all 18 `solanaSyscallSem` syscalls, `evalIRProgBlocks`, and all `CertifiedAdmissibility.Reach`
   states preserve `cpiHandler`, `cpiReturnDataHandler`, and `cpiBaselineMem = none`.
 -/
-import LeanSVM.Compiler.CertifiedAdmissibility
+import LeanSVM.Compiler.CertifiedAdmissibilityCore
 import LeanSVM.Compiler.LowerSyscallFraming
 import LeanSVM.Compiler.ProgramCallRefinement
 import LeanSVM.Verify.Hygiene

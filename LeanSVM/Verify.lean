@@ -88,6 +88,7 @@ import LeanSVM.Verify.CpiCommitAuto
 import LeanSVM.Verify.SlotFrameAuto
 import LeanSVM.Verify.OwnerNiAuto
 import LeanSVM.Verify.TokenTransferAuto
+import LeanSVM.Verify.CertifiedProgramAutoCore
 import LeanSVM.Verify.CertifiedProgramAuto
 import LeanSVM.Verify.MultiAccountFrameAuto
 import LeanSVM.Verify.WitnessExecTactic
@@ -95,6 +96,7 @@ import LeanSVM.Verify.DispatchFrameTactic
 import LeanSVM.Verify.CpiStageTactic
 import LeanSVM.Verify.ChainInvTactic
 import LeanSVM.Verify.AccountHeaderTactic
+import LeanSVM.Verify.CheckedProgramAutoCore
 import LeanSVM.Verify.CheckedProgramAuto
 import LeanSVM.Verify.CpiAgaveParity
 import LeanSVM.Verify.CpiCallerFrame

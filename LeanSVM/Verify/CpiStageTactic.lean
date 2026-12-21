@@ -10,7 +10,7 @@ import LeanSVM.Verify.CpiStaging
 import LeanSVM.Verify.CpiCommitAuto
 import LeanSVM.Verify.MultiAccountFrameAuto
 import LeanSVM.Verify.DispatchFrameTactic
-import LeanSVM.Verify.CertifiedProgramAuto
+import LeanSVM.Verify.CertifiedProgramAutoCore
 import LeanSVM.Verify.Hygiene
 
 set_option autoImplicit false

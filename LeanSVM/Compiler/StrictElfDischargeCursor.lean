@@ -6,7 +6,7 @@
 import LeanSVM.Compiler.StrictElfDischarge
 import LeanSVM.Compiler.LowerReachEndToEnd
 import LeanSVM.Svm.Chain
-import LeanSVM.Verify.CheckedProgramAuto
+import LeanSVM.Verify.CheckedProgramAutoCore
 import LeanSVM.Verify.Hygiene
 set_option autoImplicit false
 namespace LeanSVM.Compiler.StrictElfDischargeCursor

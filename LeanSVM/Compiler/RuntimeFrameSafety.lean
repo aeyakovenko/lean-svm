@@ -6,7 +6,7 @@
 
   Strictly pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
 -/
-import LeanSVM.Compiler.CertifiedAdmissibility
+import LeanSVM.Compiler.CertifiedAdmissibilityCore
 import LeanSVM.Compiler.ExecutionContract
 import LeanSVM.Verify.Hygiene
 

@@ -1,6 +1,6 @@
 import LeanSVM.Verify.CheckedDispatchPrelude
-import LeanSVM.Verify.CertifiedProgramAuto
-import LeanSVM.Verify.CheckedProgramAuto
+import LeanSVM.Verify.CertifiedProgramAutoCore
+import LeanSVM.Verify.CheckedProgramAutoCore
 import LeanSVM.Compiler.StrictElfDischarge
 import LeanSVM.Compiler.StrictElfDischargeCursor
 

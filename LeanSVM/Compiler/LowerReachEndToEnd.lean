@@ -5,7 +5,7 @@ import LeanSVM.Compiler.LowerReachSafety
 import LeanSVM.Compiler.LowerReachAlloc
 import LeanSVM.Compiler.LowerReachClock
 import LeanSVM.Compiler.LowerProgramReplay
-import LeanSVM.Verify.CheckedProgramAuto
+import LeanSVM.Verify.CheckedProgramAutoCore
 import LeanSVM.Verify.Hygiene
 set_option autoImplicit false
 namespace LeanSVM.Compiler.LowerReachEndToEnd

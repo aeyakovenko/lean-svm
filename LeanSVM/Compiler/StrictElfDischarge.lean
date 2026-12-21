@@ -9,7 +9,7 @@ import LeanSVM.Compiler.CheckedArtifact
 import LeanSVM.Compiler.MachineReplay
 import LeanSVM.Compiler.OptimizeReplay
 import LeanSVM.Compiler.LowerProgramReplay
-import LeanSVM.Compiler.ElfReplay
+import LeanSVM.Compiler.ElfReplayCore
 import LeanSVM.Compiler.ExecutionContract
 import LeanSVM.Compiler.RuntimeFrameSafety
 import LeanSVM.Compiler.SpillReachability
