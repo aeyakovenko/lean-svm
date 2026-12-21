@@ -16,6 +16,7 @@
 -/
 import LeanSVM.Svm.RealBytesChainCertData
 import LeanSVM.Compiler.SourceSimKit
+import LeanSVM.Svm.ChainExt
 import LeanSVM.Verify.Hygiene
 
 set_option autoImplicit false
@@ -589,6 +590,116 @@ theorem realBytesChain_zero_accts_raw_rejects (progId : Pubkey) :
   exact realBytesChain_chainRefines.errRefines s x 1 s
     ⟨emptyChain, progId, [], [], ByteArray.empty, defaultCpiHandler, rfl, hOut.1, rfl, rfl, hOut.2, rfl⟩
     hDisp
+
+/-! ## Read-Bounds Fact on the Same Real Bytes (`lean-svm#136`) -/
+
+open LeanSVM.Compiler.DataLenBounds LeanSVM.Compiler.LowerIRBridge in
+def readBoundsCert : DataLenBoundsCert :=
+  (certifyReadBounds optProg).getD default
+
+open LeanSVM.Compiler.DataLenBounds in
+theorem readBoundsCert_checks :
+    checkDataLenBounds readBoundsCert fullCert.optReplay.optProg = true := by
+  decide +kernel
+
+/-- `ChainRefines` for the 616-byte ELF, carrying the read-bounds fact for the optimized IR those
+    bytes are compiled from. -/
+theorem realBytesChain_chainRefinesReadSafe :
+    LeanSVM.Svm.ChainRefinesReadSafe fullCert.elfBytes fullCert.elfReplay.textChunk.bytes
+      fullCert.optReplay.optProg.rodata 0 (fun cpi => cpi = defaultCpiHandler) miniMatcherEntry
+      readBoundsCert fullCert.optReplay.optProg :=
+  fullCert.toChainRefinesReadSafe realBytesChain_chainRefines readBoundsCert_checks
+    (by decide +kernel)
+
+open LeanSVM.Compiler.DataLenBounds LeanSVM.Compiler.LowerIRBridge
+  LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.LowerObservation in
+/-- The premises of `readSafe` are satisfiable: on a 1-account Agave transaction with any account
+    data below `2 ^ 20` bytes, every reachable access of the optimized IR is within `data_len`. -/
+theorem realBytesChain_one_acct_reads_in_bounds (progId acctKey : Pubkey) (data : ByteArray)
+    (hData : data.size < 2 ^ 20) :
+    let acct : ChainAcct := { key := acctKey, owner := progId, lamports := 1, data := data }
+    let chain : Chain := {
+      accts := fun k => if k == acctKey then some acct else none,
+      keysConsistent := fun k a h => by
+        by_cases hk : k == acctKey
+        · simp only [hk, ↓reduceIte, Option.some.injEq] at h
+          subst h
+          exact (beq_iff_eq.mp hk).symm
+        · simp only [hk, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at h }
+    let m : TxAccMeta := { key := acctKey, isWritable := true }
+    let s := serializeTxWithRodata 0 ByteArray.empty chain [m] [] ByteArray.empty progId
+      defaultCpiHandler sbpfInitStackSp
+    let x := Input.ofSvmState ACC_MEM_LO s s.stackSp 0 (fun _ => False)
+    ∃ (specs : List SerializedAccSpec) (hv : ValidSerializedInput s ACC_MEM_LO specs 0)
+      (hP : LeanSVM.Svm.PlainAccounts specs 0), specs.length = 1 ∧
+      ∀ (b0 : Block) (c : IRCursor),
+        findBlock? fullCert.optReplay.optProg.entry.blocks.toList 0 = some b0 →
+        IRReachWithCalls fullCert.optReplay.optProg
+          (initCursor fullCert.optReplay.optProg x b0) c →
+        ∀ (st : Stmt) (rest : List Stmt), c.stmts = st :: rest →
+          StmtAccessInBounds ((LeanSVM.Svm.serializedLayout hv hP 0 (by decide)).liveRegions
+            c.st.mem) c.st st := by
+  intro acct chain m s x
+  have hAcctEq : chain.acctOrEmpty acctKey = acct := by
+    simp only [Chain.acctOrEmpty, chain, beq_self_eq_true, ↓reduceIte]
+  have hSmall : ∀ m' ∈ [m],
+      (chain.acctOrEmpty m'.key).data.size + ABI.accStrideRoundAdd.toNat < 2 ^ 64 := by
+    intro m' hm
+    simp only [List.mem_singleton] at hm
+    subst hm
+    rw [show m.key = acctKey from rfl, hAcctEq]
+    show data.size + ABI.accStrideRoundAdd.toNat < 2 ^ 64
+    have hR : ABI.accStrideRoundAdd.toNat = 10343 := rfl
+    omega
+  have hLen : (UInt64.ofNat data.size).toNat = data.size := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+  have hSpecs : txAccSpecs chain [m] [] =
+      [{ isWritable := 1, key := acctKey, owner := progId, lamports := 1,
+         dataLen := UInt64.ofNat data.size }] := by
+    simp only [txAccSpecs, txAccSpecsAux, findKeyIdx, List.reverse_nil, hAcctEq,
+      List.contains_nil, Bool.false_eq_true, ↓reduceIte, metaIsWritable,
+      List.any_cons, List.any_nil, Bool.or_false, beq_self_eq_true, Bool.true_and, m]
+    rfl
+  have hTot : totalAccsBytes (txAccSpecs chain [m] []) ≤ data.size + 10343 := by
+    have hR : ABI.accStrideRoundAdd.toNat = 10343 := rfl
+    have hB := accStride_bounds (UInt64.ofNat data.size) (by omega)
+    rw [hSpecs]
+    simp only [totalAccsBytes, accOffsetNat, List.length_singleton, SerializedAccSpec.stride,
+      Bool.false_eq_true, ↓reduceIte, Nat.add_zero]
+    exact Nat.le_trans hB.2 (by rw [hLen, hR]
+                                exact Nat.le_refl _)
+  have hNW : ACC_MEM_LO.toNat + 8 + totalAccsBytes (txAccSpecs chain [m] []) + 8 +
+      ByteArray.empty.size + 32 < 2 ^ 64 := by
+    have hA : ACC_MEM_LO.toNat = 0x400000000 := rfl
+    simp only [ByteArray.size_empty]
+    omega
+  have hOut := RuntimeInputContract.of_serializeTxWithRodata 0 ByteArray.empty chain [m] []
+    ByteArray.empty progId defaultCpiHandler sbpfInitStackSp (fun _ => False)
+    (by decide) sbpfInitStackSp_geometry (by simp) hSmall hNW (fun _ h => h.elim)
+  have hBase := serializeTxWithCpiSp_valid_input chain [m] [] ByteArray.empty progId
+    defaultCpiHandler sbpfInitStackSp (by simp) hSmall hNW
+  have hS : s = serializeTxWithCpiSp chain [m] [] ByteArray.empty progId
+      defaultCpiHandler sbpfInitStackSp := serializeTxWithRodata_empty_eq chain [m] progId
+  have hv : ValidSerializedInput s ACC_MEM_LO (txAccSpecs chain [m] []) 0 := by
+    rw [hS]
+    exact hBase
+  have hP : LeanSVM.Svm.PlainAccounts (txAccSpecs chain [m] []) 0 :=
+    { noDup := fun a ha => by
+        rw [hSpecs, List.mem_singleton] at ha
+        subst ha
+        rfl
+      small := by
+        have h0 : (0 : UInt64).toNat = 0 := rfl
+        omega }
+  have hOne : (txAccSpecs chain [m] []).length = 1 := by
+    rw [hSpecs]
+    rfl
+  refine ⟨_, hv, hP, hOne, fun b0 c hB0 hReach st rest hSt => ?_⟩
+  refine realBytesChain_chainRefinesReadSafe.readSafe s x
+    ⟨chain, progId, [m], [], ByteArray.empty, defaultCpiHandler, rfl, hOut.1, rfl, rfl, hOut.2, rfl⟩
+    _ 0 hv hP (by decide) ?_ (Or.inl (by decide +kernel)) b0 c hB0 hReach st rest hSt
+  rw [hOne, show readBoundsCert.minSlots = 1 by decide +kernel]
+  exact Nat.le_refl 1
 
 end LeanSVM.Svm.RealBytesChainTest
 
