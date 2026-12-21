@@ -88,4 +88,5 @@ import LeanSVM.Svm.WitnessKit
 import LeanSVM.Svm.Decl
 import LeanSVM.Svm.DeclExt
 import LeanSVM.Svm.Chain
+import LeanSVM.Svm.ChainCallee
 import LeanSVM.Svm.Checker

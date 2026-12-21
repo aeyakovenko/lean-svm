@@ -81,6 +81,66 @@ abbrev directSpillPriv (p : Program) (fcert : FrameLayoutCert) (mr : MachineRepl
     (initStackSp : UInt64) : Ptr → Prop :=
   frameSpillPrivate p fcert mr.entryReplay.fc (mr.helperReplays.map (·.fc)) initStackSp
 
+/-- `RuntimeAdmissibility` from the input layout alone (no `cpiBaselineNone`), so it also
+    applies to CPI-callee entry (`lean-svm#172`). -/
+theorem runtimeAdmissibility_of_layout {p : Program} {ec : FuncCert} {hs : List FuncCert}
+    {fcert : FrameLayoutCert} {scert : SpillProgCert} {entryParam : VReg}
+    {x : Input} {s : SvmState}
+    (hLay : checkFrameLayout fcert p = true) (hCert : checkCertFrames fcert ec hs = true)
+    (hProg : checkSpillProgFrame fcert ec hs (sbpfInitStackSp.toNat : Int) scert p = true)
+    (hParams : p.entry.params = #[entryParam])
+    (hEnv : scert.entry.summary.calleeEntry = { entries := [(entryParam, .inputPtr 0 0)] })
+    (hValid : ∃ specs ixLen, ValidSerializedInput s x.ptr specs ixLen)
+    (hPtr : x.ptr = ACC_MEM_LO) (hMem : x.initMem = s.mem) (hSp : x.initStackSp = sbpfInitStackSp)
+    (hPriv : x.privateRegion = frameSpillPrivate p fcert ec hs x.initStackSp)
+    (hRodata : RodataMirror x.initMem x.rodataBase p.rodata)
+    (hRoBound : x.rodataBase.toNat + p.rodata.size ≤ STACK_MEM_LO.toNat)
+    (hCpiPriv : HostRespectsPrivate (frameSpillPrivate p fcert ec hs x.initStackSp)
+      x.hostState.cpiHandler x.hostState.cpiReturnDataHandler)
+    (hSysRo : SyscallPreservesRodata p x)
+    (hHost : HostSafePriv p ec hs (frameSpillPrivate p fcert ec hs x.initStackSp) x) :
+    RuntimeAdmissibility p ec hs x := by
+  have hL := hLay
+  have hC := hCert
+  simp only [checkFrameLayout, checkCertFrames, Bool.and_eq_true, decide_eq_true_eq] at hL hC
+  have hBounds := sbpfInitStackSp_frame_bounds hL.1.1.2 hL.1.1.1
+  obtain ⟨specs, ixLen, hVal⟩ := hValid
+  let ws : SpillWalkSpec := ⟨s, specs, ixLen, hPtr ▸ hVal⟩
+  let walk? : Option SpillWalkSpec := if scert.useAccWalk then some ws else none
+  have hWalk : walk?.isSome = scert.useAccWalk := by
+    cases hc : scert.useAccWalk
+    all_goals simp [walk?, hc]
+  have hInitMem : ∀ ws', walk? = some ws' → ∀ a : UInt64,
+      ACC_MEM_LO.toNat ≤ a.toNat → x.initMem a = ws'.initMem a := by
+    intro ws' hEq a _
+    cases hc : scert.useAccWalk
+    all_goals simp only [walk?, hc, Bool.false_eq_true, ↓reduceIte] at hEq
+    · cases hEq
+    · cases Option.some.inj hEq
+      exact congrFun hMem a
+  have hInitSpill : SpillTransfer.SpillEnvModels (x.initStackSp.toNat : Int) scert.frameLo
+      scert.entry.summary.calleeEntry
+      (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) walk? :=
+    hEnv ▸ initEntry_models_walk walk? hInitMem rfl hParams rfl (hPtr ▸ ⟨by decide, by decide⟩)
+  obtain ⟨hAccess, hFrame⟩ := reach_access_disjoint_frameSpills_walk walk? hWalk hLay hCert
+    (hSp ▸ hBounds.1) (hSp ▸ hBounds.2) (hSp ▸ hProg) hPriv
+    hInitSpill hRodata hRoBound hSysRo
+  exact
+    { aligned := hSp ▸ sbpfInitStackSp_geometry.2.2,
+      stack_lo := by
+        have hLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat := hSp ▸ hBounds.1
+        have hEF := hC.1
+        omega,
+      stack_hi := hSp ▸ sbpfInitStackSp_geometry.2.1,
+      stack_min := hSp ▸ (show 4096 ≤ sbpfInitStackSp.toNat from by decide),
+      account_lo := hPtr ▸ Nat.le_refl _,
+      account_visible := fun a ha => hPriv ▸ frameSpillPrivate_account_visible hL.1.1.2
+        hCert (hSp ▸ hBounds.1) (hSp ▸ hBounds.2) ha,
+      rodata := hRodata,
+      frame := hFrame,
+      access := hAccess,
+      host := reach_host_spillFrame_priv hPriv hCpiPriv hHost }
+
 /-- Shared M10 (`FrameSafe`), M11b (`AccessSafe` via `reach_access_disjoint_frameSpills`),
     and M12 (`HostSafe`) discharge into `RuntimeAdmissibility`. -/
 theorem runtimeAdmissibility_of_frameSpill {p : Program} {ec : FuncCert} {hs : List FuncCert}
@@ -98,47 +158,9 @@ theorem runtimeAdmissibility_of_frameSpill {p : Program} {ec : FuncCert} {hs : L
       x.hostState.cpiHandler x.hostState.cpiReturnDataHandler)
     (hSysRo : SyscallPreservesRodata p x)
     (hHost : HostSafePriv p ec hs (frameSpillPrivate p fcert ec hs x.initStackSp) x) :
-    RuntimeAdmissibility p ec hs x := by
-  have hL := hLay
-  have hC := hCert
-  simp only [checkFrameLayout, checkCertFrames, Bool.and_eq_true, decide_eq_true_eq] at hL hC
-  have hBounds := sbpfInitStackSp_frame_bounds hL.1.1.2 hL.1.1.1
-  obtain ⟨specs, ixLen, hVal⟩ := hContract.serializedValid
-  let ws : SpillWalkSpec := ⟨s, specs, ixLen, hContract.ptrEq ▸ hVal⟩
-  let walk? : Option SpillWalkSpec := if scert.useAccWalk then some ws else none
-  have hWalk : walk?.isSome = scert.useAccWalk := by
-    cases hc : scert.useAccWalk
-    all_goals simp [walk?, hc]
-  have hInitMem : ∀ ws', walk? = some ws' → ∀ a : UInt64,
-      ACC_MEM_LO.toNat ≤ a.toNat → x.initMem a = ws'.initMem a := by
-    intro ws' hEq a _
-    cases hc : scert.useAccWalk
-    all_goals simp only [walk?, hc, Bool.false_eq_true, ↓reduceIte] at hEq
-    · cases hEq
-    · cases Option.some.inj hEq
-      exact congrFun hContract.inputRep.1 a
-  have hInitSpill : SpillTransfer.SpillEnvModels (x.initStackSp.toNat : Int) scert.frameLo
-      scert.entry.summary.calleeEntry
-      (initFuncIRState p.entry [x.ptr] x.initMem x.initStackSp x.rodataBase p.rodata) walk? :=
-    hEnv ▸ initEntry_models_walk walk? hInitMem rfl hParams rfl (hContract.ptrEq ▸ ⟨by decide, by decide⟩)
-  obtain ⟨hAccess, hFrame⟩ := reach_access_disjoint_frameSpills_walk walk? hWalk hLay hCert
-    (hSp ▸ hBounds.1) (hSp ▸ hBounds.2) (hSp ▸ hProg) hPriv
-    hInitSpill hRodata hRoBound hSysRo
-  exact
-    { aligned := hSp ▸ sbpfInitStackSp_geometry.2.2,
-      stack_lo := by
-        have hLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat := hSp ▸ hBounds.1
-        have hEF := hC.1
-        omega,
-      stack_hi := hSp ▸ sbpfInitStackSp_geometry.2.1,
-      stack_min := hSp ▸ (show 4096 ≤ sbpfInitStackSp.toNat from by decide),
-      account_lo := hContract.ptrEq ▸ Nat.le_refl _,
-      account_visible := fun a ha => hPriv ▸ frameSpillPrivate_account_visible hL.1.1.2
-        hCert (hSp ▸ hBounds.1) (hSp ▸ hBounds.2) ha,
-      rodata := hRodata,
-      frame := hFrame,
-      access := hAccess,
-      host := reach_host_spillFrame_priv hPriv hCpiPriv hHost }
+    RuntimeAdmissibility p ec hs x :=
+  runtimeAdmissibility_of_layout hLay hCert hProg hParams hEnv hContract.serializedValid
+    hContract.ptrEq hContract.inputRep.1 hSp hPriv hRodata hRoBound hCpiPriv hSysRo hHost
 
 /-- Static/computable replay certificate bundling M7c (`LowerProgramReplay`), M7a (`OptProgramReplay`),
     M6 (`MachineReplay`), M8 (`ElfReplay` + `SHA256Trace`), M10 (`FrameLayoutCert`),

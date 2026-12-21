@@ -23,6 +23,7 @@ import LeanSVM.Verify.Hygiene
 import LeanSVM.Compiler.SpillSafeProofs
 import LeanSVM.SBPF.AssembleSound
 import LeanSVM.Svm.CheckerTest
+import LeanSVM.Svm.ChainTest
 
 namespace LeanSVM.Verify.HygieneCheck
 

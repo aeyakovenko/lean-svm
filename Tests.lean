@@ -37,6 +37,7 @@ import LeanSVM.Verify.DslArithU128Test
 import LeanSVM.Verify.DslIdTableTest
 import LeanSVM.Verify.DslPrimitivesCertTest
 import LeanSVM.Svm.ChainWitnessTest
+import LeanSVM.Svm.ChainTest
 import LeanSVM.Svm.FullReplayWitnessTest
 import LeanSVM.Svm.RealBytesChainTest
 import LeanSVM.Svm.CertDumpHelperTest

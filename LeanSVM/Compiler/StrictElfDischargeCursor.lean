@@ -470,12 +470,24 @@ structure NamedFrontendTcb (c : FullCursorReplayCertificate) (dispatch : Entrypo
     RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp →
     dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0
 
-/-- Discharge `CursorObligationsCert` directly from `NamedFrontendTcb`, automatically closing
+/-- Discharge `CursorObligationsCert` from per-input front-end facts, automatically closing
     `MonoTrackable` (when `checkNoAllocOrClockWith = true` and no stack loads), `SrcBumpReady`
     (when `monoProgHasNoStackAlloc = true`), and `ExtraSyscallSafe` (when `extraSyscallSyms = []`). -/
-theorem NamedFrontendTcb.toCursorObligationsCert {c : FullCursorReplayCertificate}
-    {dispatch : Entrypoint} (hTcb : NamedFrontendTcb c dispatch)
-    {x : Input} {s : SvmState} (hRic : RuntimeInputContract x s) (hSp : x.initStackSp = sbpfInitStackSp) :
+theorem cursorObligationsCert_of_frontend (c : FullCursorReplayCertificate) {x : Input}
+    (hSp : x.initStackSp = sbpfInitStackSp)
+    (hTrack : (checkNoAllocOrClockWith c.lowerReplay.regFacts.cert c.lowerReplay.ctx &&
+      c.cursorBundle.loads.allowedStackLoadNodes.isEmpty &&
+      c.cursorBundle.loads.allowedStackShaNodes.isEmpty) = false → MonoTrackable c.lowerReplay.ctx x)
+    (hBump : monoProgHasNoStackAlloc c.lowerReplay.monoProg = false →
+      ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
+        (MonoState.init c.lowerReplay.monoProg x) st → SrcBumpReady c.cursorBundle.clock x st)
+    (hAcc : ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
+      (MonoState.init c.lowerReplay.monoProg x) st →
+      BoundaryAddrsInAccountMem c.cursorBundle.loads c.lowerReplay.ctx x st)
+    (hExtraSys : c.cursorBundle.loads.extraSyscallSyms ≠ [] →
+      ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
+        (MonoState.init c.lowerReplay.monoProg x) st →
+        ExtraSyscallSafe c.cursorBundle.loads (lowerPrivate c.lowerReplay.ctx x) st) :
     CursorObligationsCert c.lowerReplay.regFacts.cert (lowerPrivate c.lowerReplay.ctx)
       c.lowerReplay.ctx x := by
   have hExtra : ∀ st, MonoStepStar c.lowerReplay.monoProg c.lowerReplay.rodata
@@ -483,7 +495,7 @@ theorem NamedFrontendTcb.toCursorObligationsCert {c : FullCursorReplayCertificat
       ExtraSyscallSafe c.cursorBundle.loads (lowerPrivate c.lowerReplay.ctx x) st :=
     fun st hst =>
       if hNil : c.cursorBundle.loads.extraSyscallSyms = [] then extraSyscallSafe_nil hNil _ st
-      else hTcb.extraSyscalls hNil x s hRic hSp st hst
+      else hExtraSys hNil st hst
   cases hFast : checkNoAllocOrClockWith c.lowerReplay.regFacts.cert c.lowerReplay.ctx &&
       c.cursorBundle.loads.allowedStackLoadNodes.isEmpty &&
       c.cursorBundle.loads.allowedStackShaNodes.isEmpty with
@@ -493,16 +505,26 @@ theorem NamedFrontendTcb.toCursorObligationsCert {c : FullCursorReplayCertificat
     simp only [checkFrameLayout, Bool.and_eq_true, decide_eq_true_eq] at hL
     have hB := sbpfInitStackSp_frame_bounds hL.1.1.2 hL.1.1.1
     exact cursorConditions_of_replay_cert_noAlloc c.hCursorBundle hFast.1.1 hFast.1.2 hFast.2
-      (hSp ▸ hB.1) (hSp ▸ hB.2) (hTcb.boundaryAddrs x s hRic hSp) hExtra
+      (hSp ▸ hB.1) (hSp ▸ hB.2) hAcc hExtra
   | false =>
     exact c.toCursorObligationsCert hSp
-      { track := hTcb.monoTrackable hFast x s hRic hSp
+      { track := hTrack hFast
         bump := fun st hst =>
           match hNo : monoProgHasNoStackAlloc c.lowerReplay.monoProg with
           | true => srcBumpReady_of_noStackAlloc hNo hSp hst
-          | false => hTcb.srcBumpReady hNo x s hRic hSp st hst
-        acc := hTcb.boundaryAddrs x s hRic hSp
+          | false => hBump hNo st hst
+        acc := hAcc
         extra := hExtra }
+
+/-- Discharge `CursorObligationsCert` directly from `NamedFrontendTcb`. -/
+theorem NamedFrontendTcb.toCursorObligationsCert {c : FullCursorReplayCertificate}
+    {dispatch : Entrypoint} (hTcb : NamedFrontendTcb c dispatch)
+    {x : Input} {s : SvmState} (hRic : RuntimeInputContract x s) (hSp : x.initStackSp = sbpfInitStackSp) :
+    CursorObligationsCert c.lowerReplay.regFacts.cert (lowerPrivate c.lowerReplay.ctx)
+      c.lowerReplay.ctx x :=
+  cursorObligationsCert_of_frontend c hSp (fun h => hTcb.monoTrackable h x s hRic hSp)
+    (fun h => hTcb.srcBumpReady h x s hRic hSp) (hTcb.boundaryAddrs x s hRic hSp)
+    (fun h => hTcb.extraSyscalls h x s hRic hSp)
 
 /-- End-to-end cursor-scratch specification over domain `P` (legacy `CheckedArtifact` view). -/
 def StrictCursorDischargeSpecOn (P : Input → SvmState → Prop)
@@ -536,28 +558,23 @@ abbrev StrictCursorDischargeSpec (c : FullCursorReplayCertificate)
     (progId : Pubkey) (dispatch : Entrypoint) : Prop :=
   StrictCursorDischargeSpecOn RuntimeInputContract c hRegFacts hNarrowFacts progId dispatch
 
-/-- Core refinement step taking `CursorObligationsCert` directly (supports alloc-free
-    discharge without `MonoTrackable`). -/
-theorem FullCursorReplayCertificate.machineHalts_of_runEntry_cert {P : Input → SvmState → Prop}
-    (hImpl : ∀ x s, P x s → RuntimeInputContract x s)
-    (hAbi : ∀ x s, P x s → P (abiObservationInput x) s)
-    (c : FullCursorReplayCertificate) (dispatch : Entrypoint)
-    (hSource : SourceCorrespondenceOn P dispatch c.lowerReplay.monoProg c.lowerReplay.rodata)
-    {x : Input} {s post : SvmState} {rc : UInt64}
-    (hP : P x s) (hIn : CursorRuntimeInput c x)
+/-- Refinement step from `RuntimeAdmissibility` and one source run, independent of which
+    input contract produced them (shared by top-level and CPI-callee entry). -/
+theorem FullCursorReplayCertificate.machineHalts_of_admissible (c : FullCursorReplayCertificate)
+    {x : Input} {post : SvmState} {rc : UInt64}
+    (ha : RuntimeAdmissibility c.optReplay.optProg c.machineReplay.entryReplay.fc
+      (c.machineReplay.helperReplays.map (·.fc)) x)
     (hObs : CursorObligationsCert c.lowerReplay.regFacts.cert
       (lowerPrivate c.lowerReplay.ctx) c.lowerReplay.ctx (abiObservationInput x))
-    (hr : SolanaM.runEntry (dispatch x.ptr) s = (rc, post)) :
+    (hRun : ∃ y, MonoHalts c.lowerReplay.monoProg c.lowerReplay.rodata (abiObservationInput x) y ∧
+      OutputRep (abiObservationInput x) y rc post) :
     ∃ z, MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x z ∧
       z.retCode = rc ∧ observeHost z.finalHost = observeHost post.toMeta ∧
       (∀ addr, ACC_MEM_LO.toNat ≤ addr.toNat → z.finalMem addr = post.mem addr) ∧
       (∀ n, (machineRun c.machineReplay.whole c.optReplay.optProg.rodata n (initState x)).status ≠ .trapped) ∧
       (∀ other, MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x other → other = z) := by
-  have hContract := hImpl x s hP
-  have ha := c.toRuntimeAdmissibility hContract hIn
   let xa := abiObservationInput x
-  have hContractAbi := runtimeInputContract_abiObservation hContract
-  obtain ⟨y, hy, hrep⟩ := hSource xa s hContractAbi.inputRep (hAbi x s hP) rc post hr
+  obtain ⟨y, hy, hrep⟩ := hRun
   have hl := c.lowerReplay.cursor_sound_checked (lowerPrivate c.lowerReplay.ctx) xa
     hObs.scratch hObs.access hObs.frontier hObs.clock
   obtain ⟨z, hz, hobs⟩ := compose_validated_lower_and_machine_cursor_obs (spillPriv := fun _ => x.privateRegion) hl
@@ -575,6 +592,27 @@ theorem FullCursorReplayCertificate.machineHalts_of_runEntry_cert {P : Input →
   exact ⟨z, hz', hout.1.symm, hout.2.1.symm,
     fun addr had => (hout.2.2 addr (abiObservationInput_account_visible ha addr had)).symm,
     machineHalts_fault_free hz', fun other ho => machineHalts_deterministic _ _ _ _ _ ho hz'⟩
+
+/-- Core refinement step taking `CursorObligationsCert` directly (supports alloc-free
+    discharge without `MonoTrackable`). -/
+theorem FullCursorReplayCertificate.machineHalts_of_runEntry_cert {P : Input → SvmState → Prop}
+    (hImpl : ∀ x s, P x s → RuntimeInputContract x s)
+    (hAbi : ∀ x s, P x s → P (abiObservationInput x) s)
+    (c : FullCursorReplayCertificate) (dispatch : Entrypoint)
+    (hSource : SourceCorrespondenceOn P dispatch c.lowerReplay.monoProg c.lowerReplay.rodata)
+    {x : Input} {s post : SvmState} {rc : UInt64}
+    (hP : P x s) (hIn : CursorRuntimeInput c x)
+    (hObs : CursorObligationsCert c.lowerReplay.regFacts.cert
+      (lowerPrivate c.lowerReplay.ctx) c.lowerReplay.ctx (abiObservationInput x))
+    (hr : SolanaM.runEntry (dispatch x.ptr) s = (rc, post)) :
+    ∃ z, MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x z ∧
+      z.retCode = rc ∧ observeHost z.finalHost = observeHost post.toMeta ∧
+      (∀ addr, ACC_MEM_LO.toNat ≤ addr.toNat → z.finalMem addr = post.mem addr) ∧
+      (∀ n, (machineRun c.machineReplay.whole c.optReplay.optProg.rodata n (initState x)).status ≠ .trapped) ∧
+      (∀ other, MachineHalts c.machineReplay.whole c.optReplay.optProg.rodata x other → other = z) := by
+  have hContractAbi := runtimeInputContract_abiObservation (hImpl x s hP)
+  exact c.machineHalts_of_admissible (c.toRuntimeAdmissibility (hImpl x s hP) hIn) hObs
+    (hSource (abiObservationInput x) s hContractAbi.inputRep (hAbi x s hP) rc post hr)
 
 /-- Shared core refinement step (facts-as-data, ZERO `computeRegFacts` or `computeNarrowFacts`). -/
 theorem FullCursorReplayCertificate.machineHalts_of_runEntry {P : Input → SvmState → Prop}
@@ -906,7 +944,7 @@ private theorem step_star_eq {m ro s₀ s₁ st} (hd : MonoStep m ro s₀ s₁) 
   cases h with
   | refl => exact Or.inl rfl
   | step h1 hr => exact Or.inr (monoStep_deterministic h1 hd ▸ hr)
-private theorem witness_cursor_srcObs (x : Input) (hSp : x.initStackSp = sbpfInitStackSp) :
+theorem witness_cursor_srcObs (x : Input) (hSp : x.initStackSp = sbpfInitStackSp) :
     CursorSourceObligations cursorWitnessBundle cursorWitnessLowerReplay.ctx x := by
   let sp1 : UInt64 := sbpfInitStackSp - sourceAlign8 8
   let e1 := (MonoEnv.empty.bind 0 (.scalar x.ptr)).bind 1 (okVal (.scalar sp1))

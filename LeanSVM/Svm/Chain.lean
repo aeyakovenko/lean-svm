@@ -86,7 +86,8 @@ theorem overlayRodata_above_accLo (rodataBase : UInt64) (rodataBytes : ByteArray
       addr.toNat < rodataBase.toNat + rodataBytes.size) := by omega
   simp only [hNot, ↓reduceIte]
 
-private theorem validSerializedInput_of_accMemEq {s1 s2 : SvmState} {input : Ptr}
+/-- `ValidSerializedInput` only depends on account memory (`≥ ACC_MEM_LO`). -/
+theorem validSerializedInput_of_accMemEq {s1 s2 : SvmState} {input : Ptr}
     {accs : List SerializedAccSpec} {ixLen : UInt64}
     (hAcc : AccMemEq s2 s1)
     (hv : ValidSerializedInput s1 input accs ixLen) :
