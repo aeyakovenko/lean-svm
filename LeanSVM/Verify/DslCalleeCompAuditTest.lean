@@ -17,13 +17,13 @@ Audit-level concrete instantiation tests for `lean-svm#128` Item `#3` + `lean-sv
    - `twoProg_trace_preserves_joint` on `StrictJointInv`, with router-step preservation and
      intermediate-chain bounds proved (`DslCalleeCompRouterInv`).
 2. **`lean-svm#170` Bidirectional `composedStep_iff` + Repeated CPI Accounts + Liveness + Trace**:
-   - Concrete `CalleeIffContract` built from a callee's own bidirectional `iff` theorem,
-   - **Repeated-account self-authority CPI list `[vault, mint, dst, vault]`** (`#34` pattern,
-     explicitly NOT `Nodup`!) exercised through `CalleeIffContract` + `CallerPhaseSpec` +
-     `composedStep_iff` (both forward AND backward!),
-   - Concrete `twoProg_composeLiveness3` (`request → slotAdvance → composedExit` via
+   - Generic `composedStep_iff` corollary for any callee whose CPI metas are the repeated list
+     `[vault, mint, dst, vault]` (`#34` pattern, not `Nodup`). The concrete proved contract and
+     transaction are in `DslCalleeCompSelfAuth`; the concrete `routerHandler` instantiation is
+     in `DslCalleeCompRouterSpec`.
+   - Generic `twoProg_composeLiveness3` (`request → slotAdvance → composedExit` via
      `callerStage_of_composedStep`) yielding `ReachChain` + `Star (TwoProgStep ...)`!
-   - Concrete `twoProg_trace` (`linked_callee_joint_trace_preserves`) discharged directly by
+   - Generic `twoProg_trace` (`linked_callee_joint_trace_preserves`) discharged directly by
      `CalleeIffContract.iff` + `composedStep_iff` with ZERO hand-written `CoreRely`!
 -/
 set_option autoImplicit false
@@ -330,24 +330,6 @@ def selfAuthRepeatedMetas : List TxAccMeta :=
 theorem selfAuthRepeatedMetas_not_nodup :
     ¬ (selfAuthRepeatedMetas.map TxAccMeta.key).Nodup := by
   decide
-
-/-- Concrete `CalleeIffContract` built from a callee program's own bidirectional `iff` theorem,
-    explicitly accepting repeated self-authority metas `[vault, mint, dst, vault]` (no `Nodup`!). -/
-def mkSelfAuthCalleeContract (progId : Pubkey) (dispatch : Ptr → SolanaM Unit)
-    (Enabled : Query.Inputs (Fin 4) → Prop) (Eff : Query.Inputs (Fin 4) → Chain → Chain)
-    (hIff : ∀ c metas signers ix hCpi x,
-      metas = selfAuthRepeatedMetas →
-      let sPre := serializeTxWithCpi c metas signers ix progId hCpi
-      let okB  := ∃ sPost, dispatch ACC_MEM_LO sPre = .ok () sPost
-      let post := executeChainTxnWithCpi c progId dispatch metas signers ix hCpi
-      (okB ↔ Enabled x) ∧ (okB → post = Eff x c) ∧ (¬ okB → post.accts = c.accts)) :
-    CalleeIffContract (Fin 4) where
-  programId := progId
-  dispatch := dispatch
-  Valid := fun _ metas _ _ _ => metas = selfAuthRepeatedMetas
-  Enabled := Enabled
-  Eff := Eff
-  iff := hIff
 
 /-- Bidirectional `composedStep_iff` instantiated on a caller × repeated-account self-authority
     callee (`[vault, mint, dst, vault]`): exercises BOTH forward and backward directions! -/
