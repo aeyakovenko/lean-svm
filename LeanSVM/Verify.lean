@@ -169,6 +169,7 @@ import LeanSVM.Verify.DslPubkeyQuery
 import LeanSVM.Verify.Simd0460
 import LeanSVM.Verify.Simd0460Bridge
 import LeanSVM.Verify.DslFeeds
+import LeanSVM.Verify.DslFeedsChainlink
 import LeanSVM.Verify.DslCpiBind
 import LeanSVM.Verify.DslIxSysvar
 import LeanSVM.Verify.DslIxOpt

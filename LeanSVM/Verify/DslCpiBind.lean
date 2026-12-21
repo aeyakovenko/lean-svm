@@ -29,9 +29,13 @@ open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward
 
 /-! ### 1. Bound CPI Combinator (`invokeBoundSigned`) & Target/Meta/PDA Predicates -/
 
+/-- Declarative account-meta entry `(account, isWritable, isSigner)` (definitionally equal to
+    `CpiInvokeAuto.MetaEntry`, avoiding `CpiInvokeAuto` leaks in `Svm.Decl` `Impl` signatures). -/
+abbrev BoundMetaEntry := AccountView × UInt8 × UInt8
+
 /-- Invoke a CPI via `invokeSigned` after checking that `program`'s 32-byte key equals `targetProg`. -/
 @[inline] def invokeBoundSigned (targetProg : Pubkey) (reserve : UInt64)
-    (program : AccountView) (ix : ByteSlice) (entries : List MetaEntry)
+    (program : AccountView) (ix : ByteSlice) (entries : List BoundMetaEntry)
     (views : List AccountView) (groups count : Ptr)
     (err : UInt64 := Err.incorrectProgramId) : SolanaM Unit := do
   requirePubkeyEq program targetProg err
@@ -180,6 +184,194 @@ private theorem readPubkey_eq_above {s u : SvmState} {p : Ptr}
       (s.readU64 (p + UInt64.ofNat 16)) (s.readU64 (p + UInt64.ofNat 24))
   rw [h0, h8, h16, h24]
 
+private theorem readU64_eq_above {s u : SvmState} {p : Ptr}
+    (hAbove : ∀ x, s.stackSp.toNat ≤ x.toNat → u.mem x = s.mem x)
+    (hLo : s.stackSp.toNat ≤ p.toNat) (hNW : p.toNat + 8 ≤ 2 ^ 64) :
+    u.readU64 p = s.readU64 p :=
+  readU64_eq_of_memEqRange hNW fun x hx => hAbove x (Nat.le_trans hLo hx.1)
+
+/-- **True 32-Byte Meta-Key Binding (`BoundCpiTrace.meta_keys_bound`)**:
+    Every decoded `CpiAccountMeta` in the invoked CPI resolves in `u` to the exact 32-byte key
+    `accKey s (entries[i].1)` and exact `(isWritable, isSigner)` flags of `entries[i]`! -/
+theorem BoundCpiTrace.meta_keys_bound
+    {targetProg : Pubkey} {program : AccountView} {ix : ByteSlice}
+    {entries : List MetaEntry} {views : List AccountView} {groups count : Ptr}
+    {s u t : SvmState} {call : CpiCallArgs}
+    (b : BoundCpiTrace targetProg program ix entries views groups count s u t call)
+    (hKeysLive : ∀ e ∈ entries, s.stackSp.toNat ≤ e.1.keyPtr.toNat ∧ e.1.keyPtr.toNat + 32 ≤ 2 ^ 64) :
+    let decoded := decodeCpiMetas u.mem (call.inv u).metasPtr (call.inv u).metasLen.toNat
+    decoded.map (fun m => (readPubkey u m.pubkeyPtr, m.isWritable, m.isSigner)) =
+      entries.map (fun e => (accKey s e.1, e.2.1 != 0, e.2.2 != 0)) := by
+  dsimp only
+  rw [b.metasEq]
+  have hAbove := b.wire.above
+  clear b
+  induction entries with
+  | nil => rfl
+  | cons e rest ih =>
+    have hE := hKeysLive e List.mem_cons_self
+    have hRest := ih (fun e' he' => hKeysLive e' (List.mem_cons_of_mem e he'))
+    simp only [expectedCpiMetasList, List.map_cons, List.cons.injEq, Prod.mk.injEq, accKey]
+    exact ⟨⟨readPubkey_eq_above hAbove hE.1 hE.2, rfl, rfl⟩, hRest⟩
+
+/-- Valid ABI bounds on each seed slice in a `SeedTable` (each slice `≤ MAX_PDA_SEED_LEN` and
+    non-null when non-empty). -/
+def SeedPartsValid (parts : List ByteSlice) : Prop :=
+  parts.length ≤ MAX_PDA_SEEDS.toNat ∧
+  ∀ part ∈ parts, part.len ≤ MAX_PDA_SEED_LEN ∧ (part.len ≠ 0 → part.ptr ≠ 0)
+
+private theorem memReadBytes_eq_readBytes (s : SvmState) (p : Ptr) :
+    ∀ n : Nat, memReadBytes s.mem p n = s.readBytes p n
+  | 0 => rfl
+  | n + 1 => by
+    simp only [memReadBytes, SvmState.readBytes, SvmState.readU8, memReadBytes_eq_readBytes s (p + 1) n]
+
+private theorem seedTable_decode_some {s u : SvmState} {p : Ptr} {parts : List ByteSlice}
+    (table : SeedTable s p parts)
+    (agree : ∀ x, s.stackSp.toNat ≤ x.toNat → u.mem x = s.mem x)
+    (hValid : ∀ part ∈ parts, part.len ≤ MAX_PDA_SEED_LEN ∧ (part.len ≠ 0 → part.ptr ≠ 0)) :
+    decodeSignerSeedGroup u.mem p parts.length = some (seedBytes s parts) := by
+  induction table with
+  | nil _ => rfl
+  | @cons p part rest lo nw ptr len live endPtr _ ih =>
+    have hPart := hValid part List.mem_cons_self
+    have hRest := ih (fun q hq => hValid q (List.mem_cons_of_mem part hq))
+    have at8 : (p + 8).toNat = p.toNat + 8 :=
+      u64_add_ofNat_toNat_noWrap (a := p) (k := 8) (by omega)
+    have p0 : u.readU64 p = part.ptr := (readU64_eq_above agree lo (by omega)).trans ptr
+    have p8 : u.readU64 (p + 8) = part.len :=
+      (readU64_eq_above (p := p + 8) agree (by omega) (by omega)).trans len
+    have hNotBad : (part.len > MAX_PDA_SEED_LEN || (part.len != 0 && part.ptr == 0)) = false := by
+      have h1 : decide (part.len > MAX_PDA_SEED_LEN) = false :=
+        decide_eq_false (Nat.not_lt.mpr (UInt64.le_iff_toNat_le.mp hPart.1))
+      have h2 : (part.len != 0 && part.ptr == 0) = false := by
+        by_cases hz : part.len = 0
+        · simp [hz]
+        · have hPtrNe := hPart.2 hz
+          have hBeq : (part.ptr == 0) = false := beq_false_of_ne hPtrNe
+          simp [hBeq]
+      simp [h1, h2]
+    simp only [List.length_cons, decodeSignerSeedGroup, memReadU64_eq_readU64, p0, p8, hNotBad,
+      Bool.false_eq_true, ↓reduceIte, hRest]
+    change some (memReadBytes u.mem part.ptr part.len.toNat ++ seedBytes s rest) =
+      some (s.readBytes part.ptr part.len.toNat ++ seedBytes s rest)
+    rw [memReadBytes_eq_readBytes]
+    congr 1
+    exact congrArg (· ++ seedBytes s rest) (SvmState.readBytes_eq_of_mem_eq _ _ _ _ endPtr
+      fun x low _ => agree x (Nat.le_trans live low))
+
+/-- **True Signer-Seed Byte Binding (`BoundCpiTrace.decoded_signer_seeds_eq`)**:
+    Given caller-owned `SignerGroup s groups parts` (with `count = 1`, `groups ≠ 0`, valid seed
+    slice bounds, and 32B `callerProgramId`), proves DIRECTLY from stack/memory descriptors that
+    the invoked CPI's decoded signer seeds equal `[seedBytes s parts]` — ZERO assumptions! -/
+theorem BoundCpiTrace.decoded_signer_seeds_eq
+    {targetProg : Pubkey} {program : AccountView} {ix : ByteSlice}
+    {entries : List MetaEntry} {views : List AccountView} {groups : Ptr}
+    {s u t : SvmState} {call : CpiCallArgs} {parts : List ByteSlice}
+    (b : BoundCpiTrace targetProg program ix entries views groups 1 s u t call)
+    (hCallSeeds : call.seedsPtr = groups ∧ call.seedsLen = 1)
+    (hGrpNe : groups ≠ 0)
+    (hPidLen : s.callerProgramId.length = 32)
+    (hGroup : SignerGroup s groups parts)
+    (hTableNe : parts.length ≠ 0 → s.readU64 groups ≠ 0)
+    (hPartsValid : SeedPartsValid parts) :
+    CpiCallSpec.decodedSignerSeeds call u = [seedBytes s parts] := by
+  rcases call with ⟨ixP, infP, infL, sP, sL⟩
+  dsimp only at hCallSeeds
+  rcases hCallSeeds with ⟨hSP, hSL⟩
+  cases hSP
+  cases hSL
+  obtain ⟨lo, nw, hCnt, hTable⟩ := hGroup
+  have at8 : (groups + 8).toNat = groups.toNat + 8 :=
+    u64_add_ofNat_toNat_noWrap (a := groups) (k := 8) (by omega)
+  have uBase : u.readU64 groups = s.readU64 groups := readU64_eq_above b.wire.above lo (by omega)
+  have uCnt : u.readU64 (groups + 8) = s.readU64 (groups + 8) :=
+    readU64_eq_above (p := groups + 8) b.wire.above (by omega) (by omega)
+  have hCntLe : s.readU64 (groups + 8) ≤ MAX_PDA_SEEDS := by
+    rw [UInt64.le_iff_toNat_le, hCnt]
+    exact hPartsValid.1
+  have hDecode : decodeSignerSeedGroup u.mem (u.readU64 groups) (u.readU64 (groups + 8)).toNat =
+      some (seedBytes s parts) := by
+    rw [uBase, uCnt, hCnt]
+    exact seedTable_decode_some hTable b.wire.above hPartsValid.2
+  have hNotSkip : ((1 : UInt64) == 0 || (1 : UInt64) > MAX_CPI_SIGNERS || groups == 0) = false := by
+    have hNe : (groups == 0) = false := beq_false_of_ne hGrpNe
+    simp [hNe, MAX_CPI_SIGNERS]
+  have hNotBadGrp : (u.readU64 (groups + 8) > MAX_PDA_SEEDS ||
+      (u.readU64 (groups + 8) != 0 && u.readU64 groups == 0) ||
+      u.callerProgramId.length != 32) = false := by
+    have hA : decide (u.readU64 (groups + 8) > MAX_PDA_SEEDS) = false := by
+      rw [uCnt]
+      exact decide_eq_false (Nat.not_lt.mpr (UInt64.le_iff_toNat_le.mp hCntLe))
+    have hB : (u.readU64 (groups + 8) != 0 && u.readU64 groups == 0) = false := by
+      rw [uBase, uCnt]
+      by_cases hz : (s.readU64 (groups + 8)) = 0
+      · simp [hz]
+      · have hPos : parts.length ≠ 0 := by
+          rw [← hCnt]
+          intro hZ
+          exact hz (UInt64.toNat_inj.mp hZ)
+        have hBeq : (s.readU64 groups == 0) = false := beq_false_of_ne (hTableNe hPos)
+        simp [hBeq]
+    have hC : (u.callerProgramId.length != 32) = false := by
+      rw [b.wire.caller, hPidLen]
+      rfl
+    simp [hA, hB, hC]
+  have hNotBadMem : (memReadU64 u.mem (groups + 8) > MAX_PDA_SEEDS ||
+      (memReadU64 u.mem (groups + 8) != 0 && memReadU64 u.mem groups == 0) ||
+      u.callerProgramId.length != 32) = false := by
+    simp only [memReadU64_eq_readU64]
+    exact hNotBadGrp
+  unfold CpiCallSpec.decodedSignerSeeds
+  dsimp only
+  rw [hNotSkip]
+  simp only [Bool.false_eq_true, ↓reduceIte,
+    List.ofFn_succ, List.ofFn_zero, Fin.val_zero, Nat.mul_zero,
+    show UInt64.ofNat 0 = 0 from rfl, u64_add_0]
+  change (List.filterMap id [if (memReadU64 u.mem (groups + 8) > MAX_PDA_SEEDS ||
+      (memReadU64 u.mem (groups + 8) != 0 && memReadU64 u.mem groups == 0) ||
+      u.callerProgramId.length != 32) = true then none
+    else decodeSignerSeedGroup u.mem (memReadU64 u.mem groups) (memReadU64 u.mem (groups + 8)).toNat]) = _
+  rw [hNotBadMem]
+  simp only [Bool.false_eq_true, ↓reduceIte, memReadU64_eq_readU64, hDecode, List.filterMap, id]
+
+/-- **End-to-End Discharged PDA Signer Binding (`BoundCpiTrace.escalated_signer_eq_pda_of_group`)**:
+    Combines `decoded_signer_seeds_eq` and `SignerGroup.derives` to prove with ZERO seed assumptions
+    that ANY escalated signer meta `(i, m, info)` is signed by the EXACT `seedBytes s parts`
+    under `pid` AND is off-curve (`ConcreteIsOffCurvePda`)! -/
+theorem BoundCpiTrace.escalated_signer_eq_pda_of_group
+    {targetProg pid : Pubkey} {program : AccountView} {ix : ByteSlice}
+    {entries : List MetaEntry} {views : List AccountView} {groups : Ptr}
+    {s u t : SvmState} {call : CpiCallArgs} {parts : List ByteSlice}
+    (b : BoundCpiTrace targetProg program ix entries views groups 1 s u t call)
+    (hCallSeeds : call.seedsPtr = groups ∧ call.seedsLen = 1)
+    (hGrpNe : groups ≠ 0)
+    (hPid : s.callerProgramId = pubkeyToBytes pid)
+    (hGroup : SignerGroup s groups parts)
+    (hTableNe : parts.length ≠ 0 → s.readU64 groups ≠ 0)
+    (hPartsValid : SeedPartsValid parts)
+    {i : Nat} {m : CpiAccountMeta} {info : CpiAccountInfo}
+    (entry : CpiMetaSpec u.mem (call.inv u) i m info)
+    (hSg : m.isSigner = true)
+    (hNotCallerSigner : (cpiCallerPrivileges u.callerSlotPrivileges u.mem info).1 = false) :
+    CpiCallSpec.decodedSignerSeeds call u = [seedBytes s parts] ∧
+    pdaDerive (seedBytes s parts) (pubkeyToBytes pid) = pubkeyToBytes (readPubkey u info.keyPtr) ∧
+    ConcreteIsOffCurvePda (readPubkey u info.keyPtr) := by
+  have hPidLen : s.callerProgramId.length = 32 := by
+    rw [hPid]
+    simp [pubkeyToBytes, u64ToLeBytes]
+  have hSeeds := b.decoded_signer_seeds_eq hCallSeeds hGrpNe hPidLen hGroup hTableNe hPartsValid
+  have hValid : cpiSignedBySeeds u.mem u.callerProgramId info.keyPtr (call.inv u).seedsPtr
+      (call.inv u).seedsLen = true :=
+    (entry.signer hSg).resolve_left (by
+      change (cpiCallerPrivileges u.callerSlotPrivileges u.mem info).1 = true → _
+      rw [hNotCallerSigner]
+      decide)
+  rw [b.seedsEq.1, b.seedsEq.2] at hValid
+  have hDer := hGroup.derives b.wire.above hValid
+  rw [b.wire.caller, hPid] at hDer
+  exact ⟨hSeeds, hDer.1, hDer.2⟩
+
 /-- **Main Soundness Theorem (`invokeBoundSigned_spec`)**:
     Any successful execution of `invokeBoundSigned` produces a full `BoundCpiTrace` proving:
     - Exact 32-byte target program pubkey (`targetProg`),
@@ -256,7 +448,7 @@ structure BoundCpiSpec (ι α β : Type) where
   reserve    : UInt64
   progSlot   : ι
   ixSlice    : α → UInt64 → β → Query.Cursor ι → ByteSlice
-  entries    : α → UInt64 → β → Query.Cursor ι → List MetaEntry
+  entries    : α → UInt64 → β → Query.Cursor ι → List BoundMetaEntry
   views      : α → UInt64 → β → Query.Cursor ι → List AccountView
   groups     : α → UInt64 → β → Query.Cursor ι → Ptr
   count      : α → UInt64 → β → Query.Cursor ι → Ptr

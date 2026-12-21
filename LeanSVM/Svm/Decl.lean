@@ -24,6 +24,7 @@ import LeanSVM.Verify.DslSubWordAndSize
 import LeanSVM.Verify.DslPubkeyQuery
 import LeanSVM.Verify.Simd0460Bridge
 import LeanSVM.Verify.DslFeeds
+import LeanSVM.Verify.DslFeedsChainlink
 import LeanSVM.Verify.DslCpiBind
 import LeanSVM.Verify.DslIxSysvar
 import LeanSVM.Verify.DslIxOpt
@@ -192,17 +193,24 @@ abbrev verifiedHandlerEvStrictDataReadSafe :=
 
 export LeanSVM.Verify.DslFeeds
   (u64ToI64 u32ToI32 u128ToI128 isPosI64 isNonNegI64 isPosI128
-   FeedFreshSlot requireFreshSlot FeedFreshTime requireFreshTime
-   PythConfBpsOk requirePythConfBps ViewDataMatches
+   FeedFreshSlot requireFreshSlot FeedFreshTimeSkew requireFreshTimeSkew
+   FeedFreshTime requireFreshTime PythConfBpsOk requirePythConfBps ViewDataMatches
    PYTH_V2_DISCRIMINATOR PYTH_V2_VER_FULL PythV2Layout pythV2FullLayout PythV2Reading
    decodePythV2 readPythV2View queryPythV2 PythV2Valid requireValidPythV2
-   ChainlinkLayout chainlinkDefaultLayout ChainlinkReading
-   decodeChainlink readChainlinkView queryChainlink ChainlinkValid requireValidChainlink
-   SwitchboardLayout switchboardDefaultLayout SwitchboardReading
-   decodeSwitchboard readSwitchboardView querySwitchboard SwitchboardValid requireValidSwitchboard)
+   CHAINLINK_HEADER_TOTAL CHAINLINK_ENTRY_SIZE CHAINLINK_VERSION_OFF CHAINLINK_VERSION_OCR2
+   CHAINLINK_DECIMALS_OFF CHAINLINK_LATEST_ROUND_OFF CHAINLINK_LIVE_LENGTH_OFF
+   CHAINLINK_LIVE_CURSOR_OFF CHAINLINK_ENTRY_SLOT_OFF CHAINLINK_ENTRY_TIMESTAMP_OFF
+   CHAINLINK_ENTRY_ANSWER_LO_OFF CHAINLINK_ENTRY_ANSWER_HI_OFF
+   chainlinkRingIndex chainlinkEntryOff ChainlinkReading ChainlinkOcr2Fits
+   decodeChainlinkOcr2 readChainlinkOcr2View queryChainlinkOcr2 ChainlinkValid requireValidChainlink
+   SwitchboardV2AggregatorLayout switchboardV2AggregatorLayout SwitchboardV2Reading
+   decodeSwitchboardV2Aggregator readSwitchboardV2AggregatorView querySwitchboardV2Aggregator
+   SwitchboardV2Valid requireValidSwitchboardV2
+   SwitchboardOnDemandLayout switchboardOnDemandLayout SwitchboardOnDemandReading
+   decodeSwitchboardOnDemand querySwitchboardOnDemand)
 
 export LeanSVM.Verify.DslCpiBind
-  (invokeBoundSigned BoundCpiTrace BoundCpiSpec
+  (BoundMetaEntry invokeBoundSigned BoundCpiTrace BoundCpiSpec SeedPartsValid
    invokeBoundSigned_spec invokeBoundSigned_rejects_wrong_target)
 
 export LeanSVM.Verify.DslIxSysvar

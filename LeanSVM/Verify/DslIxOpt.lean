@@ -7,18 +7,16 @@ import LeanSVM.Verify.Hygiene
 
 Deliverable for `lean-svm#128` Item `#28` — Optional Trailing Instruction Fields:
 1. **Declarative `Query` combinators** (directly usable inside `VerifiedHandler`,
-   `VerifiedHandler2`, `VerifiedHandlerN`, `VerifiedCpiHandler2`, etc.):
-   - `ixOptU64 off default` (works for ANY instruction length `≥ 0`, returns `default` when
-     `ix.len < off + 8`)
-   - `ixOptPubkey off default` (returns `default` when `ix.len < off + 32`)
-   - `ixOptU8 off default` (exact trailing/interior `u8` read for `8 ≤ ix.len`, e.g. 9B vs ≥17B
-     Deposit/Withdraw & Matchers, returning `default` when `ix.len < off + 1` or `ix.len < 8`)
-   - `ixOptU32 off default` (exact `u32` read for `8 ≤ ix.len`, returning `default` when short)
+   `VerifiedHandler2`, `VerifiedHandlerN`, `VerifiedCpiHandler2`, etc., for ANY instruction length
+   `≥ 0`, including short slices such as 1-byte `[0x42]` and 9B vs ≥17B Deposit/Withdraw):
+   - `ixOptU8 off default` (reads `Query.argByteAt off` iff `off + 1 ≤ ix.len`, else `default`)
+   - `ixOptU64 off default` (reads `Query.argAt off` iff `off + 8 ≤ ix.len`, else `default`)
+   - `ixOptPubkey off default` (reads `argPubkeyAt off` iff `off + 32 ≤ ix.len`, else `default`)
    All with unconditional `bounded`, exact `eval` equivalence, and `SvmState` frame lemmas.
-2. **General `IxReader` combinator** (`IxReader.optU8`, `IxReader.optU16`, `IxReader.optU32`,
-   `IxReader.optU64`, `IxReader.optPubkey`, `IxReader.require`, `Monad IxReader`) working for
-   arbitrary `ix.size ≥ 0` (including `< 8` bytes) with `IxSliceMatches.of_slotBundle` and exact
-   `eval` / `run` equivalence & frame preservation.
+2. **General `IxReader` combinator** (`IxReader.pure`, `IxReader.bind`, `Monad IxReader`,
+   `IxReader.ixLen`, `IxReader.require`, `IxReader.optU8`, `IxReader.optU16`, `IxReader.optU32`,
+   `IxReader.optU64`, `IxReader.optPubkey`, `IxReader.run_frame`) backed by `IxSliceMatches`
+   (`IxSliceMatches.of_slotBundle`, `IxSliceMatches.of_memStackOr`) for arbitrary `ix.size ≥ 0`.
 -/
 set_option autoImplicit false
 
@@ -27,162 +25,64 @@ namespace LeanSVM.Verify.DslIxOpt
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.DslPubkeyQuery
 open LeanSVM.Verify.TxForward
 
-/-! ### 1. Bit-Extraction Lemmas for 8-Byte Word Windows -/
-
-private theorem u32_byte_extract (b0 b1 b2 b3 : UInt8) :
-    let w : UInt32 := b0.toUInt32 ||| (b1.toUInt32 <<< 8) |||
-      (b2.toUInt32 <<< 16) ||| (b3.toUInt32 <<< 24)
-    w.toUInt8 = b0 ∧ (w >>> 8).toUInt8 = b1 ∧
-      (w >>> 16).toUInt8 = b2 ∧ (w >>> 24).toUInt8 = b3 := by
-  have h0 : ∀ a : UInt8, a.toUInt32.toUInt8 = a := by decide
-  have h1 : ∀ a : UInt8, (a.toUInt32 <<< 8).toUInt8 = 0 := by decide
-  have h2 : ∀ a : UInt8, (a.toUInt32 <<< 16).toUInt8 = 0 := by decide
-  have h3 : ∀ a : UInt8, (a.toUInt32 <<< 24).toUInt8 = 0 := by decide
-  have k0 : ∀ a : UInt8, (a.toUInt32 >>> 8).toUInt8 = 0 := by decide
-  have k1 : ∀ a : UInt8, ((a.toUInt32 <<< 8) >>> 8).toUInt8 = a := by decide
-  have k2 : ∀ a : UInt8, ((a.toUInt32 <<< 16) >>> 8).toUInt8 = 0 := by decide
-  have k3 : ∀ a : UInt8, ((a.toUInt32 <<< 24) >>> 8).toUInt8 = 0 := by decide
-  have m0 : ∀ a : UInt8, (a.toUInt32 >>> 16).toUInt8 = 0 := by decide
-  have m1 : ∀ a : UInt8, ((a.toUInt32 <<< 8) >>> 16).toUInt8 = 0 := by decide
-  have m2 : ∀ a : UInt8, ((a.toUInt32 <<< 16) >>> 16).toUInt8 = a := by decide
-  have m3 : ∀ a : UInt8, ((a.toUInt32 <<< 24) >>> 16).toUInt8 = 0 := by decide
-  have n0 : ∀ a : UInt8, (a.toUInt32 >>> 24).toUInt8 = 0 := by decide
-  have n1 : ∀ a : UInt8, ((a.toUInt32 <<< 8) >>> 24).toUInt8 = 0 := by decide
-  have n2 : ∀ a : UInt8, ((a.toUInt32 <<< 16) >>> 24).toUInt8 = 0 := by decide
-  have n3 : ∀ a : UInt8, ((a.toUInt32 <<< 24) >>> 24).toUInt8 = a := by decide
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · simp [UInt32.toUInt8_or, h0, h1, h2, h3]
-  · simp [UInt32.shiftRight_or, UInt32.toUInt8_or, k0, k1, k2, k3]
-  · simp [UInt32.shiftRight_or, UInt32.toUInt8_or, m0, m1, m2, m3]
-  · simp [UInt32.shiftRight_or, UInt32.toUInt8_or, n0, n1, n2, n3]
-
-private theorem u64_lo_hi_shift (lo hi : UInt32) :
-    ((lo.toUInt64 ||| (hi.toUInt64 <<< 32)) >>> 32).toUInt32 = hi := by
-  apply UInt32.toNat_inj.mp
-  have hl := lo.toNat_lt
-  have hh := hi.toNat_lt
-  simp only [UInt64.toNat_toUInt32, UInt64.toNat_shiftRight, UInt64.toNat_or,
-    UInt64.toNat_shiftLeft, UInt32.toNat_toUInt64]
-  have hs : (32 : UInt64).toNat % 64 = 32 := rfl
-  have he : hi.toNat <<< 32 % 2 ^ 64 = hi.toNat <<< 32 := by
-    rw [Nat.shiftLeft_eq]
-    omega
-  rw [hs, he, Nat.shiftRight_or_distrib]
-  have ha : lo.toNat >>> 32 = 0 := by
-    rw [Nat.shiftRight_eq_div_pow]
-    omega
-  rw [ha, Nat.zero_or, Nat.shiftLeft_eq, Nat.shiftRight_eq_div_pow]
-  omega
-
-private theorem u64_shr_toUInt8_eq_u32_shr (w : UInt64) (s : UInt32) (hs : s.toNat ≤ 24) :
-    (w >>> s.toUInt64).toUInt8 = (w.toUInt32 >>> s).toUInt8 := by
-  have hs64 : s.toUInt64.toNat % 64 = s.toNat := by
-    rw [UInt32.toNat_toUInt64, Nat.mod_eq_of_lt (by omega)]
-  have hs32 : s.toNat % 32 = s.toNat := Nat.mod_eq_of_lt (by omega)
-  apply UInt8.toNat_inj.mp
-  simp only [UInt64.toNat_toUInt8, UInt32.toNat_toUInt8, UInt64.toNat_shiftRight,
-    UInt32.toNat_shiftRight, UInt64.toNat_toUInt32, hs64, hs32, Nat.shiftRight_eq_div_pow]
-  have hPow : 2 ^ s.toNat * 2 ^ 8 ∣ 2 ^ 32 := by
-    rw [← Nat.pow_add]
-    exact Nat.pow_dvd_pow 2 (by omega)
-  have hPowPos : 0 < 2 ^ s.toNat := Nat.pow_pos (by decide)
-  have h1 : (w.toNat % 2 ^ 32) / 2 ^ s.toNat % 2 ^ 8 = (w.toNat / 2 ^ s.toNat) % 2 ^ 8 := by
-    rcases hPow with ⟨q, hq⟩
-    have hDiv : w.toNat = 2 ^ 32 * (w.toNat / 2 ^ 32) + w.toNat % 2 ^ 32 :=
-      (Nat.div_add_mod w.toNat (2 ^ 32)).symm
-    have hSplit : w.toNat / 2 ^ s.toNat =
-        2 ^ 8 * (q * (w.toNat / 2 ^ 32)) + (w.toNat % 2 ^ 32) / 2 ^ s.toNat := by
-      have hMul : 2 ^ 32 * (w.toNat / 2 ^ 32) = 2 ^ s.toNat * (2 ^ 8 * (q * (w.toNat / 2 ^ 32))) := by
-        rw [hq, Nat.mul_assoc, Nat.mul_assoc]
-      calc
-        w.toNat / 2 ^ s.toNat
-          = (2 ^ 32 * (w.toNat / 2 ^ 32) + w.toNat % 2 ^ 32) / 2 ^ s.toNat :=
-            congrArg (· / 2 ^ s.toNat) hDiv
-        _ = (2 ^ s.toNat * (2 ^ 8 * (q * (w.toNat / 2 ^ 32))) + w.toNat % 2 ^ 32) / 2 ^ s.toNat := by
-            rw [hMul]
-        _ = 2 ^ 8 * (q * (w.toNat / 2 ^ 32)) + w.toNat % 2 ^ 32 / 2 ^ s.toNat :=
-            Nat.mul_add_div hPowPos _ _
-    rw [hSplit, Nat.mul_add_mod]
-  exact h1.symm
-
-private theorem u64_shr_ge32_toUInt8 (w : UInt64) (s : UInt32) (hs : s.toNat ≤ 24) :
-    (w >>> (32 + s.toUInt64)).toUInt8 = ((w >>> 32).toUInt32 >>> s).toUInt8 := by
-  have hAdd : (32 + s.toUInt64 : UInt64).toNat % 64 = 32 + s.toNat := by
-    rw [UInt64.toNat_add, show (32 : UInt64).toNat = 32 from rfl, UInt32.toNat_toUInt64,
-      Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
-  have hShr : w >>> (32 + s.toUInt64) = (w >>> 32) >>> s.toUInt64 := by
-    apply UInt64.toNat_inj.mp
-    have hs64 : s.toUInt64.toNat % 64 = s.toNat := by
-      rw [UInt32.toNat_toUInt64, Nat.mod_eq_of_lt (by omega)]
-    have h32 : (32 : UInt64).toNat % 64 = 32 := rfl
-    simp only [UInt64.toNat_shiftRight, hAdd, hs64, h32, Nat.shiftRight_eq_div_pow,
-      Nat.div_div_eq_div_mul, ← Nat.pow_add]
-  rw [hShr]
-  exact u64_shr_toUInt8_eq_u32_shr (w >>> 32) s hs
-
-/-- Extracting byte `k < 8` from `byteArrayReadU64 ba base` yields `byteArrayRead ba (base + k)`. -/
-theorem byteArrayReadU64_extractByte (ba : ByteArray) (base : Nat) (k : UInt64) (hk : k.toNat < 8) :
-    (byteArrayReadU64 ba base >>> (k * 8)).toUInt8 = byteArrayRead ba (base + k.toNat) := by
-  have hLo := (byteArrayReadU32_eq_u64_toUInt32 ba base).symm
-  have hHi : (byteArrayReadU64 ba base >>> 32).toUInt32 = byteArrayReadU32 ba (base + 4) :=
-    u64_lo_hi_shift _ _
-  have hLoB := u32_byte_extract (byteArrayRead ba base) (byteArrayRead ba (base + 1))
-    (byteArrayRead ba (base + 2)) (byteArrayRead ba (base + 3))
-  have hHiB := u32_byte_extract (byteArrayRead ba (base + 4)) (byteArrayRead ba (base + 5))
-    (byteArrayRead ba (base + 6)) (byteArrayRead ba (base + 7))
-  have hCase : k.toNat = 0 ∨ k.toNat = 1 ∨ k.toNat = 2 ∨ k.toNat = 3 ∨
-      k.toNat = 4 ∨ k.toNat = 5 ∨ k.toNat = 6 ∨ k.toNat = 7 := by omega
-  rcases hCase with h0 | h1 | h2 | h3 | h4 | h5 | h6 | h7
-  · have hkEq : k = 0 := UInt64.toNat_inj.mp h0
-    subst hkEq
-    have hS := u64_shr_toUInt8_eq_u32_shr (byteArrayReadU64 ba base) 0 (by decide)
-    rw [show (0 : UInt64) * 8 = (0 : UInt32).toUInt64 from rfl, hS, hLo]
-    simpa [byteArrayReadU32] using hLoB.1
-  · have hkEq : k = 1 := UInt64.toNat_inj.mp h1
-    subst hkEq
-    have hS := u64_shr_toUInt8_eq_u32_shr (byteArrayReadU64 ba base) 8 (by decide)
-    rw [show (1 : UInt64) * 8 = (8 : UInt32).toUInt64 from rfl, hS, hLo]
-    simpa [byteArrayReadU32] using hLoB.2.1
-  · have hkEq : k = 2 := UInt64.toNat_inj.mp h2
-    subst hkEq
-    have hS := u64_shr_toUInt8_eq_u32_shr (byteArrayReadU64 ba base) 16 (by decide)
-    rw [show (2 : UInt64) * 8 = (16 : UInt32).toUInt64 from rfl, hS, hLo]
-    simpa [byteArrayReadU32] using hLoB.2.2.1
-  · have hkEq : k = 3 := UInt64.toNat_inj.mp h3
-    subst hkEq
-    have hS := u64_shr_toUInt8_eq_u32_shr (byteArrayReadU64 ba base) 24 (by decide)
-    rw [show (3 : UInt64) * 8 = (24 : UInt32).toUInt64 from rfl, hS, hLo]
-    simpa [byteArrayReadU32] using hLoB.2.2.2
-  · have hkEq : k = 4 := UInt64.toNat_inj.mp h4
-    subst hkEq
-    have hS := u64_shr_ge32_toUInt8 (byteArrayReadU64 ba base) 0 (by decide)
-    rw [show (4 : UInt64) * 8 = 32 + (0 : UInt32).toUInt64 from rfl, hS, hHi]
-    simpa [byteArrayReadU32] using hHiB.1
-  · have hkEq : k = 5 := UInt64.toNat_inj.mp h5
-    subst hkEq
-    have hS := u64_shr_ge32_toUInt8 (byteArrayReadU64 ba base) 8 (by decide)
-    rw [show (5 : UInt64) * 8 = 32 + (8 : UInt32).toUInt64 from rfl, hS, hHi]
-    simpa [byteArrayReadU32, Nat.add_assoc] using hHiB.2.1
-  · have hkEq : k = 6 := UInt64.toNat_inj.mp h6
-    subst hkEq
-    have hS := u64_shr_ge32_toUInt8 (byteArrayReadU64 ba base) 16 (by decide)
-    rw [show (6 : UInt64) * 8 = 32 + (16 : UInt32).toUInt64 from rfl, hS, hHi]
-    simpa [byteArrayReadU32, Nat.add_assoc] using hHiB.2.2.1
-  · have hkEq : k = 7 := UInt64.toNat_inj.mp h7
-    subst hkEq
-    have hS := u64_shr_ge32_toUInt8 (byteArrayReadU64 ba base) 24 (by decide)
-    rw [show (7 : UInt64) * 8 = 32 + (24 : UInt32).toUInt64 from rfl, hS, hHi]
-    simpa [byteArrayReadU32, Nat.add_assoc] using hHiB.2.2.2
-
-/-- Extracting the top byte (`>>> 56`) of `byteArrayReadU64 ba base` yields `byteArrayRead ba (base + 7)`. -/
-theorem byteArrayReadU64_byte7 (ba : ByteArray) (base : Nat) :
-    (byteArrayReadU64 ba base >>> 56).toUInt8 = byteArrayRead ba (base + 7) :=
-  byteArrayReadU64_extractByte ba base 7 (by decide)
-
-/-! ### 2. Declarative `Query` Optional Trailing Instruction-Field Combinators -/
+/-! ### 1. Declarative `Query` Optional Trailing Instruction-Field Combinators -/
 
 section QueryIxOpt
 variable {ι : Type} {l : Nat}
+
+/-- Optional trailing `UInt8` instruction field at offset `off` with explicit `default` when
+    `ix.len < off + 1` (works for ANY instruction length `≥ 0`, including 1-byte slices!). -/
+@[inline] def ixOptU8 (off : UInt64) (default : UInt8) : Query ι l UInt8 :=
+  Query.ixLen >>= fun len =>
+    Query.branch (off < len)
+      (Query.argByteAt off)
+      (Pure.pure default)
+
+/-- `ixOptU8` is unconditionally bounded for every instruction buffer length `≥ 0`. -/
+theorem ixOptU8_bounded (off : UInt64) (default : UInt8) (x : Query.Inputs ι) :
+    (ixOptU8 (l := l) off default).bounded x := by
+  refine ⟨trivial, fun len hLen => ?_⟩
+  simp only [Query.ixLen, Except.ok.injEq] at hLen
+  subst hLen
+  dsimp only [Query.branch]
+  split
+  · rename_i hLt
+    have hOffLt : off.toNat < x.ix.size := by
+      have h' := UInt64.lt_iff_toNat_lt.mp (decide_eq_true_eq.mp hLt)
+      rw [UInt64.toNat_ofNat'] at h'
+      exact Nat.lt_of_lt_of_le h' (Nat.mod_le _ _)
+    change off.toNat + 1 ≤ x.ix.size
+    omega
+  · trivial
+
+/-- Exact pure semantics of `ixOptU8` for ANY instruction buffer (`x.ix.size < 2 ^ 64`):
+    returns `byteArrayRead x.ix off.toNat` iff `off.toNat + 1 ≤ x.ix.size`, else `default`. -/
+theorem ixOptU8_eval (off : UInt64) (default : UInt8) (x : Query.Inputs ι)
+    (hSmall : x.ix.size < 2 ^ 64) :
+    (ixOptU8 (l := l) off default).eval x =
+      .ok (if off.toNat + 1 ≤ x.ix.size then byteArrayRead x.ix off.toNat else default) := by
+  have hLenNat : (UInt64.ofNat x.ix.size).toNat = x.ix.size := by
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hSmall]
+  have hCmp : decide (off < UInt64.ofNat x.ix.size) = decide (off.toNat + 1 ≤ x.ix.size) := by
+    apply Bool.eq_iff_iff.mpr
+    simp only [decide_eq_true_eq, UInt64.lt_iff_toNat_lt, hLenNat]
+    omega
+  dsimp only [ixOptU8, Bind.bind, Query.bind, Query.branch, Query.ixLen, Query.argByteAt,
+    Pure.pure, Query.pure, Except.bind]
+  rw [hCmp]
+  by_cases hIn : off.toNat + 1 ≤ x.ix.size
+  · simp [hIn]
+  · simp [hIn]
+
+/-- Exact `run` equivalence and `SvmState` frame preservation for `ixOptU8`. -/
+theorem ixOptU8_run_eq {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
+    (dec : Query.Decodes l x p s) (off : UInt64) (default : UInt8)
+    (hSmall : x.ix.size < 2 ^ 64) :
+    (ixOptU8 (l := l) off default).run p s =
+      .ok (if off.toNat + 1 ≤ x.ix.size then byteArrayRead x.ix off.toNat else default) s := by
+  rw [(ixOptU8 (l := l) off default).valid dec (ixOptU8_bounded off default x),
+    ixOptU8_eval off default x hSmall]
+  rfl
 
 /-- Optional trailing `UInt64` instruction field at offset `off` with explicit `default` when
     `ix.len < off + 8` (works for ANY minimum length `l`, e.g. 9B vs ≥17B Deposit/Withdraw!). -/
@@ -303,105 +203,18 @@ theorem ixOptPubkey_eval (off : UInt64) (default : Pubkey) (x : Query.Inputs ι)
   · simp [h]
   · simp [h]
 
-/-- Optional trailing `UInt8` instruction field at offset `off` with explicit `default` when
-    `ix.len < off + 1` (or `ix.len < 8`), directly composable inside any `Query ι l` handler
-    (e.g., 9B vs 10B vs ≥17B Deposit/Withdraw & Matchers). -/
-@[inline] def ixOptU8 (off : UInt64) (default : UInt8) : Query ι l UInt8 :=
-  Query.ixLen >>= fun len =>
-    Query.branch (8 <= len && off < len)
-      (Query.branch (off < 7)
-        (Query.argAt 0 >>= fun w => Pure.pure (w >>> (off * 8)).toUInt8)
-        (Query.argAt (off - 7) >>= fun w => Pure.pure (w >>> 56).toUInt8))
-      (Pure.pure default)
-
-/-- `ixOptU8` is unconditionally bounded for every instruction buffer length. -/
-theorem ixOptU8_bounded (off : UInt64) (default : UInt8) (x : Query.Inputs ι) :
-    (ixOptU8 (l := l) off default).bounded x := by
-  refine ⟨trivial, fun len hLen => ?_⟩
-  simp only [Query.ixLen, Except.ok.injEq] at hLen
-  subst hLen
-  dsimp only [Query.branch]
-  split
-  · rename_i hCond
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at hCond
-    have h8 : 8 ≤ x.ix.size := by
-      have h' := UInt64.le_iff_toNat_le.mp hCond.1
-      rw [UInt64.toNat_ofNat'] at h'
-      exact Nat.le_trans h' (Nat.mod_le _ _)
-    have hOffLt : off.toNat < x.ix.size := by
-      have h' := UInt64.lt_iff_toNat_lt.mp hCond.2
-      rw [UInt64.toNat_ofNat'] at h'
-      exact Nat.lt_of_lt_of_le h' (Nat.mod_le _ _)
-    split
-    · exact ⟨by
-        change (0 : UInt64).toNat + 8 ≤ x.ix.size
-        simpa using h8, fun _ _ => trivial⟩
-    · rename_i hGe7
-      have h7 : (7 : UInt64) ≤ off := by
-        have hN : ¬ off < 7 := fun hLt => hGe7 (decide_eq_true hLt)
-        rw [UInt64.le_iff_toNat_le]
-        rw [UInt64.lt_iff_toNat_lt] at hN
-        omega
-      have hSub : (off - 7).toNat = off.toNat - 7 := UInt64.toNat_sub_of_le off 7 h7
-      have h7n : 7 ≤ off.toNat := UInt64.le_iff_toNat_le.mp h7
-      exact ⟨by
-        change (off - 7).toNat + 8 ≤ x.ix.size
-        rw [hSub]
-        omega, fun _ _ => trivial⟩
-  · trivial
-
-/-- Exact pure semantics of `ixOptU8` for any instruction buffer with `8 ≤ x.ix.size < 2 ^ 64`:
-    returns `byteArrayRead x.ix off.toNat` iff `off.toNat + 1 ≤ x.ix.size`, else `default`. -/
-theorem ixOptU8_eval (off : UInt64) (default : UInt8) (x : Query.Inputs ι)
-    (hGe8 : 8 ≤ x.ix.size) (hSmall : x.ix.size < 2 ^ 64) :
-    (ixOptU8 (l := l) off default).eval x =
-      .ok (if off.toNat + 1 ≤ x.ix.size then byteArrayRead x.ix off.toNat else default) := by
-  have hLenNat : (UInt64.ofNat x.ix.size).toNat = x.ix.size := by
-    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hSmall]
-  have h8b : decide ((8 : UInt64) ≤ UInt64.ofNat x.ix.size) = true := by
-    rw [decide_eq_true_eq, UInt64.le_iff_toNat_le, hLenNat]
-    exact hGe8
-  have hCmp : decide (off < UInt64.ofNat x.ix.size) = decide (off.toNat + 1 ≤ x.ix.size) := by
-    apply Bool.eq_iff_iff.mpr
-    simp only [decide_eq_true_eq, UInt64.lt_iff_toNat_lt, hLenNat]
-    omega
-  dsimp only [ixOptU8, Bind.bind, Query.bind, Query.branch, Query.ixLen, Query.argAt,
-    Pure.pure, Query.pure, Except.bind]
-  rw [h8b, Bool.true_and, hCmp]
-  by_cases hIn : off.toNat + 1 ≤ x.ix.size
-  · simp only [hIn, decide_true, ↓reduceIte]
-    split
-    · rename_i hLt7
-      have hk : off.toNat < 8 := by
-        have := UInt64.lt_iff_toNat_lt.mp (decide_eq_true_eq.mp hLt7)
-        have h7 : (7 : UInt64).toNat = 7 := rfl
-        omega
-      exact congrArg (Except.ok (ε := UInt64))
-        (by simpa using byteArrayReadU64_extractByte x.ix 0 off hk)
-    · rename_i hGe7
-      have h7 : (7 : UInt64) ≤ off := by
-        have hN : ¬ off < 7 := fun hLt => hGe7 (decide_eq_true hLt)
-        rw [UInt64.le_iff_toNat_le]
-        rw [UInt64.lt_iff_toNat_lt] at hN
-        omega
-      have hSub : (off - 7).toNat = off.toNat - 7 := UInt64.toNat_sub_of_le off 7 h7
-      have h7n : 7 ≤ off.toNat := UInt64.le_iff_toNat_le.mp h7
-      rw [hSub, byteArrayReadU64_byte7, Nat.sub_add_cancel h7n]
-  · simp [hIn]
-
-/-- Exact `run` equivalence and `SvmState` frame preservation for `ixOptU8`. -/
-theorem ixOptU8_run_eq {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
-    (dec : Query.Decodes l x p s) (off : UInt64) (default : UInt8)
-    (hGe8 : 8 ≤ x.ix.size) (hSmall : x.ix.size < 2 ^ 64) :
-    (ixOptU8 (l := l) off default).run p s =
-      .ok (if off.toNat + 1 ≤ x.ix.size then byteArrayRead x.ix off.toNat else default) s := by
-  rw [(ixOptU8 (l := l) off default).valid dec (ixOptU8_bounded off default x),
-    ixOptU8_eval off default x hGe8 hSmall]
+theorem ixOptPubkey_run_eq {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
+    (dec : Query.Decodes l x p s) (off : UInt64) (default : Pubkey)
+    (hSmall : x.ix.size < 2 ^ 64) (hNoWrap : off.toNat + 32 < 2 ^ 64) :
+    (ixOptPubkey (l := l) off default).run p s =
+      .ok (if off.toNat + 32 ≤ x.ix.size then byteArrayReadPubkey x.ix off.toNat else default) s := by
+  rw [(ixOptPubkey (l := l) off default).valid dec (ixOptPubkey_bounded off default x),
+    ixOptPubkey_eval off default x hSmall hNoWrap]
   rfl
 
 end QueryIxOpt
 
-/-! ### 3. General `IxReader` Combinator (Works for ALL `ix.size ≥ 0`, Incl. `< 8` Bytes) -/
+/-! ### 2. General `IxReader` Combinator (Works for ALL `ix.size ≥ 0`) -/
 
 /-- Agreement between a serialized `ByteSlice` in `SvmState` and a pure `ByteArray`. -/
 structure IxSliceMatches (s : SvmState) (slice : ByteSlice) (ix : ByteArray) : Prop where
@@ -527,6 +340,25 @@ private theorem slice_loadU64 {s : SvmState} {sl : ByteSlice} {ix : ByteArray}
     rw [hLenNat]
     exact hFit)).symm
 
+private theorem noWrap_of_guard {off w len : UInt64} {wn : Nat} (hwn : w.toNat = wn)
+    (hSmall : wn < 2 ^ 64) (hB : (off <= off + w && off + w <= len) = true) :
+    off.toNat + wn ≤ len.toNat ∧ off.toNat + wn < 2 ^ 64 := by
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hB
+  have hMax : off.toNat < 2 ^ 64 := off.toNat_lt
+  have hNW : off.toNat + wn < 2 ^ 64 := by
+    have hLe := UInt64.le_iff_toNat_le.mp hB.1
+    rw [UInt64.toNat_add, hwn] at hLe
+    by_cases hW : off.toNat + wn < 2 ^ 64
+    · exact hW
+    · have hMod : (off.toNat + wn) % 2 ^ 64 = off.toNat + wn - 2 ^ 64 := by
+        rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt (by omega)]
+      omega
+  have hAdd : (off + w).toNat = off.toNat + wn := by
+    rw [UInt64.toNat_add, hwn, Nat.mod_eq_of_lt hNW]
+  have hLe2 := UInt64.le_iff_toNat_le.mp hB.2
+  rw [hAdd] at hLe2
+  exact ⟨hLe2, hNW⟩
+
 /-- Optional trailing `UInt8` at offset `off` with explicit `default` (works for ANY `ix.size ≥ 0`). -/
 @[inline] def optU8 (off : UInt64) (default : UInt8) : IxReader UInt8 :=
   ⟨fun sl => if off < sl.len then loadU8 sl.ptr off else Pure.pure default,
@@ -544,6 +376,45 @@ private theorem slice_loadU64 {s : SvmState} {sl : ByteSlice} {ix : ByteArray}
         rw [UInt64.lt_iff_toNat_lt, hLenNat]
         omega
       simp only [hNot, h, ↓reduceIte, Pure.pure, SolanaM.pure, Query.result]⟩
+
+/-- Optional trailing little-endian `UInt16` at offset `off` with explicit `default`. -/
+@[inline] def optU16 (off : UInt64) (default : UInt16) : IxReader UInt16 :=
+  ⟨fun sl =>
+      if off <= off + 2 && off + 2 <= sl.len then do
+        let b0 ← loadU8 sl.ptr off
+        let b1 ← loadU8 sl.ptr (off + 1)
+        Pure.pure (b0.toUInt16 ||| (b1.toUInt16 <<< 8))
+      else Pure.pure default,
+   fun ix => .ok (if off.toNat + 2 ≤ ix.size then
+       (byteArrayRead ix off.toNat).toUInt16 ||| ((byteArrayRead ix (off.toNat + 1)).toUInt16 <<< 8)
+     else default), by
+    intro s sl ix hm
+    have hLenNat : sl.len.toNat = ix.size := by
+      rw [hm.lenEq, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hm.sizeLt]
+    by_cases h : off.toNat + 2 ≤ ix.size
+    · have hNW : off.toNat + 2 < 2 ^ 64 := Nat.lt_of_le_of_lt h hm.sizeLt
+      have hAdd2 : (off + 2).toNat = off.toNat + 2 := by
+        rw [UInt64.toNat_add, show (2 : UInt64).toNat = 2 from rfl, Nat.mod_eq_of_lt hNW]
+      have hAdd1 : (off + 1).toNat = off.toNat + 1 := by
+        rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl, Nat.mod_eq_of_lt (by omega)]
+      have hC : (off <= off + 2 && off + 2 <= sl.len) = true := by
+        simp only [Bool.and_eq_true, decide_eq_true_eq, UInt64.le_iff_toNat_le, hAdd2, hLenNat]
+        omega
+      have h0 := slice_loadU8 hm (off := off) (by omega)
+      have h1 := slice_loadU8 hm (off := off + 1) (by
+        rw [hAdd1]
+        omega)
+      rw [hAdd1] at h1
+      simp only [hC, h, ↓reduceIte, Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure,
+        h0, h1, Query.result]
+    · have hNot : (off <= off + 2 && off + 2 <= sl.len) = false := by
+        cases hB : (off <= off + 2 && off + 2 <= sl.len) with
+        | false => rfl
+        | true =>
+          have hLe := (noWrap_of_guard (w := 2) (wn := 2) rfl (by decide) hB).1
+          rw [hLenNat] at hLe
+          exact absurd hLe h
+      simp only [hNot, Bool.false_eq_true, h, ↓reduceIte, Pure.pure, SolanaM.pure, Query.result]⟩
 
 /-- Optional trailing `UInt32` at offset `off` with explicit `default` (works for ANY `ix.size ≥ 0`). -/
 @[inline] def optU32 (off : UInt64) (default : UInt32) : IxReader UInt32 :=
@@ -565,21 +436,9 @@ private theorem slice_loadU64 {s : SvmState} {sl : ByteSlice} {ix : ByteArray}
         cases hB : (off <= off + 4 && off + 4 <= sl.len) with
         | false => rfl
         | true =>
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at hB
-          have hMax : off.toNat < 2 ^ 64 := off.toNat_lt
-          have hNW : off.toNat + 4 < 2 ^ 64 := by
-            have hLe := UInt64.le_iff_toNat_le.mp hB.1
-            rw [UInt64.toNat_add, show (4 : UInt64).toNat = 4 from rfl] at hLe
-            by_cases hW : off.toNat + 4 < 2 ^ 64
-            · exact hW
-            · have hMod : (off.toNat + 4) % 2 ^ 64 = off.toNat + 4 - 2 ^ 64 := by
-                rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt (by omega)]
-              omega
-          have hAdd : (off + 4).toNat = off.toNat + 4 := by
-            rw [UInt64.toNat_add, show (4 : UInt64).toNat = 4 from rfl, Nat.mod_eq_of_lt hNW]
-          have hLe2 := UInt64.le_iff_toNat_le.mp hB.2
-          rw [hAdd, hLenNat] at hLe2
-          exact absurd hLe2 h
+          have hLe := (noWrap_of_guard (w := 4) (wn := 4) rfl (by decide) hB).1
+          rw [hLenNat] at hLe
+          exact absurd hLe h
       simp only [hNot, Bool.false_eq_true, h, ↓reduceIte, Pure.pure, SolanaM.pure, Query.result]⟩
 
 /-- Optional trailing `UInt64` at offset `off` with explicit `default` (works for ANY `ix.size ≥ 0`). -/
@@ -602,21 +461,60 @@ private theorem slice_loadU64 {s : SvmState} {sl : ByteSlice} {ix : ByteArray}
         cases hB : (off <= off + 8 && off + 8 <= sl.len) with
         | false => rfl
         | true =>
-          simp only [Bool.and_eq_true, decide_eq_true_eq] at hB
-          have hMax : off.toNat < 2 ^ 64 := off.toNat_lt
-          have hNW : off.toNat + 8 < 2 ^ 64 := by
-            have hLe := UInt64.le_iff_toNat_le.mp hB.1
-            rw [UInt64.toNat_add, show (8 : UInt64).toNat = 8 from rfl] at hLe
-            by_cases hW : off.toNat + 8 < 2 ^ 64
-            · exact hW
-            · have hMod : (off.toNat + 8) % 2 ^ 64 = off.toNat + 8 - 2 ^ 64 := by
-                rw [Nat.mod_eq_sub_mod (by omega), Nat.mod_eq_of_lt (by omega)]
-              omega
-          have hAdd : (off + 8).toNat = off.toNat + 8 := by
-            rw [UInt64.toNat_add, show (8 : UInt64).toNat = 8 from rfl, Nat.mod_eq_of_lt hNW]
-          have hLe2 := UInt64.le_iff_toNat_le.mp hB.2
-          rw [hAdd, hLenNat] at hLe2
-          exact absurd hLe2 h
+          have hLe := (noWrap_of_guard (w := 8) (wn := 8) rfl (by decide) hB).1
+          rw [hLenNat] at hLe
+          exact absurd hLe h
+      simp only [hNot, Bool.false_eq_true, h, ↓reduceIte, Pure.pure, SolanaM.pure, Query.result]⟩
+
+/-- Optional trailing 32-byte `Pubkey` at offset `off` with explicit `default`. -/
+@[inline] def optPubkey (off : UInt64) (default : Pubkey) : IxReader Pubkey :=
+  ⟨fun sl =>
+      if off <= off + 32 && off + 32 <= sl.len then do
+        let w0 ← loadU64 sl.ptr off
+        let w1 ← loadU64 sl.ptr (off + 8)
+        let w2 ← loadU64 sl.ptr (off + 16)
+        let w3 ← loadU64 sl.ptr (off + 24)
+        Pure.pure ⟨w0, w1, w2, w3⟩
+      else Pure.pure default,
+   fun ix => .ok (if off.toNat + 32 ≤ ix.size then byteArrayReadPubkey ix off.toNat else default), by
+    intro s sl ix hm
+    have hLenNat : sl.len.toNat = ix.size := by
+      rw [hm.lenEq, UInt64.toNat_ofNat', Nat.mod_eq_of_lt hm.sizeLt]
+    by_cases h : off.toNat + 32 ≤ ix.size
+    · have hNW : off.toNat + 32 < 2 ^ 64 := Nat.lt_of_le_of_lt h hm.sizeLt
+      have hA8 : (off + 8).toNat = off.toNat + 8 := by
+        rw [UInt64.toNat_add, show (8 : UInt64).toNat = 8 from rfl, Nat.mod_eq_of_lt (by omega)]
+      have hA16 : (off + 16).toNat = off.toNat + 16 := by
+        rw [UInt64.toNat_add, show (16 : UInt64).toNat = 16 from rfl, Nat.mod_eq_of_lt (by omega)]
+      have hA24 : (off + 24).toNat = off.toNat + 24 := by
+        rw [UInt64.toNat_add, show (24 : UInt64).toNat = 24 from rfl, Nat.mod_eq_of_lt (by omega)]
+      have hA32 : (off + 32).toNat = off.toNat + 32 := by
+        rw [UInt64.toNat_add, show (32 : UInt64).toNat = 32 from rfl, Nat.mod_eq_of_lt hNW]
+      have hC : (off <= off + 32 && off + 32 <= sl.len) = true := by
+        simp only [Bool.and_eq_true, decide_eq_true_eq, UInt64.le_iff_toNat_le, hA32, hLenNat]
+        omega
+      have hw0 := slice_loadU64 hm (off := off) (by omega)
+      have hw1 := slice_loadU64 hm (off := off + 8) (by
+        rw [hA8]
+        omega)
+      have hw2 := slice_loadU64 hm (off := off + 16) (by
+        rw [hA16]
+        omega)
+      have hw3 := slice_loadU64 hm (off := off + 24) (by
+        rw [hA24]
+        omega)
+      rw [hA8] at hw1
+      rw [hA16] at hw2
+      rw [hA24] at hw3
+      simp only [hC, h, ↓reduceIte, Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure,
+        hw0, hw1, hw2, hw3, Query.result, byteArrayReadPubkey]
+    · have hNot : (off <= off + 32 && off + 32 <= sl.len) = false := by
+        cases hB : (off <= off + 32 && off + 32 <= sl.len) with
+        | false => rfl
+        | true =>
+          have hLe := (noWrap_of_guard (w := 32) (wn := 32) rfl (by decide) hB).1
+          rw [hLenNat] at hLe
+          exact absurd hLe h
       simp only [hNot, Bool.false_eq_true, h, ↓reduceIte, Pure.pure, SolanaM.pure, Query.result]⟩
 
 end IxReader

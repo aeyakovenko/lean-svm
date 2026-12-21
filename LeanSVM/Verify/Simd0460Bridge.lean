@@ -483,6 +483,19 @@ theorem decodeSlots_poisonSlotGrowthReserve {c : Chain} {ms : List TxAccMeta}
     refine ⟨⟨b.ixSpanValid.1, by omega⟩, ?_⟩
     rw [hLen32, hIxLen]
     exact Nat.le_refl _
+  have hReadArgByte : ∀ o : UInt64, o.toNat + 1 ≤ ix.size →
+      loadU8 (Query.slotCursor b index).ix.ptr o sP = .ok (byteArrayRead ix o.toNat) sP := by
+    intro o ho
+    have hOrig := hBase.argByteAt o ho
+    have hFit : o.toNat + 1 ≤ b.ixSlice.len.toNat := b.ixSlice_len_toNat.symm ▸ ho
+    have hEq := hFrame.readU8_outside b.ixSpanValid hFit
+      (not_in_subspan b.ixSpanValid (w := 1) hFit (fun a ha => hNotResAfter a ha.1)
+        (b.ixSlice.ptr + o) (by
+          have h1 : (1 : UInt64).toNat = 1 := rfl
+          unfold inSpan
+          exact ⟨Nat.le_refl _, by omega⟩))
+    simp only [loadU8, rawLoadU8, SvmStep.ok.injEq, and_true] at hOrig ⊢
+    exact hEq.trans hOrig
   have hReadArg : ∀ o : UInt64, o.toNat + 8 ≤ ix.size →
       loadU64 (Query.slotCursor b index).ix.ptr o sP = .ok (byteArrayReadU64 ix o.toNat) sP := by
     intro o ho
@@ -492,7 +505,8 @@ theorem decodeSlots_poisonSlotGrowthReserve {c : Chain} {ms : List TxAccMeta}
       (not_in_subspan b.ixSpanValid (w := 8) hFit (fun a ha => hNotResAfter a ha.1))
     simp only [loadU64, rawLoadU64, SvmStep.ok.injEq, and_true] at hOrig ⊢
     exact hEq.trans hOrig
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, fun o ho => hReadArg o (Nat.le_trans ho len), hBase.ixLen, hReadArg⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, fun o ho => hReadArg o (Nat.le_trans ho len),
+    hBase.ixLen, hReadArgByte, hReadArg⟩
   · intro key hFit
     rw [← hBase.key key hFit]
     cases key with

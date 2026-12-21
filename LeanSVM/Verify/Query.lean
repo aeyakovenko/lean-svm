@@ -75,6 +75,7 @@ structure Decodes (len : Nat) (x : Inputs ι) (p : Cursor ι) (s : SvmState) : P
   word : ∀ i o, Fits x i o 8 → loadU64 (dataPtr (p.slot i)) o s = .ok (byteArrayReadU64 (x.acct i).data o.toNat) s
   arg : ∀ o : UInt64, o.toNat + 8 ≤ len → loadU64 p.ix.ptr o s = .ok (byteArrayReadU64 x.ix o.toNat) s
   ixLen : p.ix.len = UInt64.ofNat x.ix.size
+  argByteAt : ∀ o : UInt64, o.toNat + 1 ≤ x.ix.size → loadU8 p.ix.ptr o s = .ok (byteArrayRead x.ix o.toNat) s
   argAt : ∀ o : UInt64, o.toNat + 8 ≤ x.ix.size → loadU64 p.ix.ptr o s = .ok (byteArrayReadU64 x.ix o.toNat) s
 
 def result (s : SvmState) {α : Type} : Except UInt64 α → SvmStep α
@@ -338,6 +339,10 @@ open AccountView (dataPtr)
 @[inline] def ixLen : Query ι l UInt64 :=
   ⟨fun p => Pure.pure p.ix.len, fun x => .ok (UInt64.ofNat x.ix.size), fun _ => True,
     fun h _ => congrArg (fun v => SvmStep.ok v _) h.ixLen⟩
+
+@[inline] def argByteAt (o : UInt64) : Query ι l UInt8 :=
+  ⟨fun p => loadU8 p.ix.ptr o, fun x => .ok (byteArrayRead x.ix o.toNat),
+    fun x => o.toNat + 1 ≤ x.ix.size, fun h fit => h.argByteAt o fit⟩
 
 @[inline] def argAt (o : UInt64) : Query ι l UInt64 :=
   ⟨fun p => loadU64 p.ix.ptr o, fun x => .ok (byteArrayReadU64 x.ix o.toNat),

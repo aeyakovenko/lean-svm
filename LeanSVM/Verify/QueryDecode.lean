@@ -43,13 +43,21 @@ theorem decodeSlots (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → 
       simp only [TxSlotBundle.ixSlice, u64_add_toNat_noWrap (a := afterAccsPtr ACC_MEM_LO b.specs)
         (b := 8) (by omega), u64_add_toNat_noWrap (a := UInt64.ofNat ix.size) (b := 32) (by omega)]
       omega
+  have readArgByte : ∀ o : UInt64, o.toNat + 1 ≤ ix.size →
+      loadU8 (slotCursor b index).ix.ptr o t = .ok (byteArrayRead ix o.toNat) t := by
+    intro o h
+    have fit : o.toNat + 1 ≤ b.ixSlice.len.toNat := b.ixSlice_len_toNat.symm ▸ h
+    erw [(fwd_loadU8 ..).run, frame.readU8_outside b.ixSpanValid fit id]
+    have hByte := TxBuilderAuto.readIxByte b o.toNat (by omega)
+    rw [UInt64.ofNat_toNat] at hByte
+    exact congrArg (fun v => SvmStep.ok v _) hByte
   have readArg : ∀ o : UInt64, o.toNat + 8 ≤ ix.size →
       loadU64 (slotCursor b index).ix.ptr o t = .ok (byteArrayReadU64 ix o.toNat) t := by
     intro o h
     have fit : o.toNat + 8 ≤ b.ixSlice.len.toNat := b.ixSlice_len_toNat.symm ▸ h
     erw [(fwd_loadU64 ..).run, frame.readU64_outside b.ixSpanValid fit (fun _ _ => id)]
     exact congrArg (fun v => SvmStep.ok v _) (TxBuilderAuto.readIxWord b o h)
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, fun o h => readArg o (Nat.le_trans h len), rfl, readArg⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, fun o h => readArg o (Nat.le_trans h len), rfl, readArgByte, readArg⟩
   · intro k fit
     cases k with
     | program => exact (frame.readPubkey_outside program.1 program.2 (fun _ _ => id)).trans b.lift_progId

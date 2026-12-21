@@ -14,9 +14,10 @@ Deliverable for `lean-svm#128` Item `#30` — Tying a Pure Plan Spec to a Hand-W
 - `VerifiedTailHandler.verify_plan_contract` & `VerifiedTailHandler.verify_plan_contract_prefix`:
   lifts a single `tail_refines_plan` proof over the kernel tail into full end-to-end
   `HandlerContract.Contract.Validates` for both `h.run` and `h.entry`!
-- `VerifiedTailHandler.verify_plan_rel_prefix`: lifts a pure chain-level plan transition
-  `plan : Chain → Query.Inputs (Fin n) → UInt64 → Except UInt64 Chain` (ideal for Core Ops 10/11/12
-  hybrid ports) with backward refinement + error-code preservation + read-only frame preservation!
+- `VerifiedTailHandler.verify_plan_step_prefix` & `VerifiedTailHandler.entry_error_prefix`:
+  lifts a pure chain-level plan transition
+  `planStep : Chain → Query.Inputs (Fin n) → UInt64 → Except UInt64 Chain` (ideal for Core
+  Ops 10/11/12 hybrid ports) with backward refinement and exact header error-code preservation!
 -/
 set_option autoImplicit false
 

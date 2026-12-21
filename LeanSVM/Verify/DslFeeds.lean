@@ -5,21 +5,20 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslFeeds
 
-Deliverable for `lean-svm#128` Item `#25` — Typed External-Feed Decoders for:
-1. **Pyth V2 (`PriceUpdateV2`)**: discriminator/magic, `verLevel : UInt8`, `feedId : Pubkey` (32B),
-   `price : UInt64` (i64 two's complement), `conf : UInt64`, `expo : UInt32` (i32 two's complement),
-   `publishTime : UInt64` (i64), `postedSlot : UInt64`.
-2. **Chainlink OCR2**: `round : UInt64`, `priceLo : UInt64`, `priceHi : UInt64` (i128 / i64),
-   `timestamp : UInt64`, `decimals : UInt8`.
-3. **Switchboard**: `mantissaLo : UInt64`, `mantissaHi : UInt64` (i128), `scale : UInt32`,
-   `slot : UInt64`.
-
-Every feed provides:
-- Pure `ByteArray` decoder (`decodePythV2`, `decodeChainlink`, `decodeSwitchboard`),
-- Direct `AccountView` (`SolanaM`) reader + exact `SvmState` ↔ `ByteArray` spec lemmas,
-- Declarative `Query` reader + `bounded` + `eval_eq` theorems,
-- Signed two's-complement conversion lemmas + freshness (`FeedFreshSlot`, `FeedFreshTime`) and
-  confidence (`PythConfBpsOk`) predicates and `Query.Scalar` / `Query` guard combinators.
+Deliverable for `lean-svm#128` Item `#25` — Typed External-Feed Decoders for real Solana wire layouts:
+1. **Pyth V2 (`PriceUpdateV2`, `VerificationLevel::Full`, 133B)**: Anchor discriminator
+   (`0xcdf47e9d6323f122`), `verLevel` (`@ 40`), 32B `feedId` (`@ 41`), `price` i64 (`@ 73`),
+   `conf` u64 (`@ 81`), `expo` i32 (`@ 89`), `publishTime` i64 (`@ 93`), `postedSlot` u64 (`@ 125`),
+   with BOTH `postedSlot` freshness AND `publishTime` max-age + future-skew freshness + bps conf guard.
+2. **Chainlink Solana OCR2 `Transmissions` (ring-buffer)**: `version == 2` (`@ 8`), `decimals`
+   (`@ 138`), `latestRoundId` u32 (`@ 143`), `liveLength` u32 (`@ 148`), `liveCursor` u32 (`@ 152`),
+   48B `Transmission` ring starting at `headerTotal = 200` with latest entry index
+   `(liveCursor + liveLength - 1) % liveLength`, reading `slot` (`+0`), `timestamp` (`+8`),
+   `answer` i128 (`+16/+24`).
+3. **Switchboard V2 `AggregatorAccountData` (packed, 386B+)** (`roundOpenSlot @ 350`,
+   `mantissaLo @ 366`, `mantissaHi @ 374`, `scale @ 382`) AND **Switchboard On-Demand
+   `PullFeedAccountData` (2392B+, `PRECISION = 18`)** (`resValLo @ 2264`, `resValHi @ 2272`,
+   `resStdLo @ 2280`, `resStdHi @ 2288`, `numSamples @ 2360`, `resSlot @ 2368`).
 -/
 set_option autoImplicit false
 
@@ -30,28 +29,18 @@ open LeanSVM.Verify.DslPubkeyQuery LeanSVM.AccountView
 
 /-! ### 1. Signed Two's-Complement Helpers & Freshness/Confidence Predicates -/
 
-/-- Interpret a 64-bit little-endian word as a signed 64-bit two's-complement integer. -/
 def u64ToI64 (w : UInt64) : Int :=
   if w.toNat < 2 ^ 63 then (w.toNat : Int) else (w.toNat : Int) - (2 ^ 64 : Int)
 
-/-- Interpret a 32-bit little-endian word as a signed 32-bit two's-complement integer. -/
 def u32ToI32 (w : UInt32) : Int :=
   if w.toNat < 2 ^ 31 then (w.toNat : Int) else (w.toNat : Int) - (2 ^ 32 : Int)
 
-/-- Interpret a `(lo, hi)` pair of 64-bit words as a signed 128-bit two's-complement integer. -/
 def u128ToI128 (lo hi : UInt64) : Int :=
   let raw : Nat := lo.toNat + hi.toNat * 2 ^ 64
   if hi.toNat < 2 ^ 63 then (raw : Int) else (raw : Int) - (2 ^ 128 : Int)
 
-/-- Branchless BPF check that a two's-complement `i64` word is strictly positive (`> 0`). -/
-@[inline] def isPosI64 (w : UInt64) : Bool :=
-  0 < w && w < 0x8000000000000000
-
-/-- Branchless BPF check that a two's-complement `i64` word is non-negative (`≥ 0`). -/
-@[inline] def isNonNegI64 (w : UInt64) : Bool :=
-  w < 0x8000000000000000
-
-/-- Branchless BPF check that a two's-complement `i128` `(lo, hi)` is strictly positive (`> 0`). -/
+@[inline] def isPosI64 (w : UInt64) : Bool := 0 < w && w < 0x8000000000000000
+@[inline] def isNonNegI64 (w : UInt64) : Bool := w < 0x8000000000000000
 @[inline] def isPosI128 (lo hi : UInt64) : Bool :=
   hi < 0x8000000000000000 && (hi != 0 || lo != 0)
 
@@ -64,11 +53,7 @@ theorem isNonNegI64_iff (w : UInt64) : isNonNegI64 w = true ↔ 0 ≤ u64ToI64 w
   · rename_i h
     exact ⟨fun _ => Int.natCast_nonneg _, fun _ => h⟩
   · rename_i h
-    constructor
-    · intro hLt'
-      exact absurd hLt' h
-    · intro hGe
-      omega
+    exact ⟨fun hLt' => absurd hLt' h, fun hGe => by omega⟩
 
 theorem isPosI64_iff (w : UInt64) : isPosI64 w = true ↔ 0 < u64ToI64 w := by
   have hSign : (0x8000000000000000 : UInt64).toNat = 2 ^ 63 := by decide
@@ -77,10 +62,8 @@ theorem isPosI64_iff (w : UInt64) : isPosI64 w = true ↔ 0 < u64ToI64 w := by
   unfold isPosI64 u64ToI64
   simp only [Bool.and_eq_true, decide_eq_true_eq, UInt64.lt_iff_toNat_lt, hSign, hZero]
   split
-  · rename_i h
-    omega
-  · rename_i h
-    omega
+  · omega
+  · omega
 
 theorem isPosI128_iff (lo hi : UInt64) : isPosI128 lo hi = true ↔ 0 < u128ToI128 lo hi := by
   have hSign : (0x8000000000000000 : UInt64).toNat = 2 ^ 63 := by decide
@@ -96,16 +79,13 @@ theorem isPosI128_iff (lo hi : UInt64) : isPosI128 lo hi = true ↔ 0 < u128ToI1
        exact Nat.lt_irrefl 0 h⟩
   simp only [hNe0]
   split
-  · rename_i h
-    omega
-  · rename_i h
-    omega
+  · omega
+  · omega
 
-/-- Slot freshness predicate: `feedSlot ≤ currentSlot` and `currentSlot - feedSlot ≤ maxAgeSlots`. -/
+/-- Slot freshness: `feedSlot ≤ currentSlot` and `currentSlot - feedSlot ≤ maxAgeSlots`. -/
 def FeedFreshSlot (currentSlot feedSlot maxAgeSlots : UInt64) : Prop :=
   feedSlot.toNat ≤ currentSlot.toNat ∧ currentSlot.toNat - feedSlot.toNat ≤ maxAgeSlots.toNat
 
-/-- Declarative `Scalar` guard enforcing `FeedFreshSlot`. -/
 @[inline] def requireFreshSlot (currentSlot feedSlot maxAgeSlots err : UInt64) : Query.Scalar Unit :=
   Query.Scalar.require (feedSlot <= currentSlot && currentSlot - feedSlot <= maxAgeSlots) err
 
@@ -124,39 +104,55 @@ theorem requireFreshSlot_eval_ok_iff (currentSlot feedSlot maxAgeSlots err : UIn
     rw [UInt64.toNat_sub_of_le currentSlot feedSlot (UInt64.le_iff_toNat_le.mpr hLe)]
     exact hAge
 
-/-- Timestamp freshness predicate for non-negative `i64` Unix timestamps. -/
-def FeedFreshTime (currentTime publishTime maxAgeSec : UInt64) : Prop :=
+/-- Two-sided timestamp freshness with both max-age AND future-skew bounds (default 30s skew). -/
+def FeedFreshTimeSkew (currentTime publishTime maxAgeSec maxFutureSkewSec : UInt64) : Prop :=
   0 ≤ u64ToI64 currentTime ∧ 0 ≤ u64ToI64 publishTime ∧
-  publishTime.toNat ≤ currentTime.toNat ∧ currentTime.toNat - publishTime.toNat ≤ maxAgeSec.toNat
+  currentTime.toNat ≤ publishTime.toNat + maxAgeSec.toNat ∧
+  publishTime.toNat ≤ currentTime.toNat + maxFutureSkewSec.toNat
 
-/-- Declarative `Scalar` guard enforcing `FeedFreshTime`. -/
-@[inline] def requireFreshTime (currentTime publishTime maxAgeSec err : UInt64) : Query.Scalar Unit :=
+/-- One-sided timestamp freshness (`maxFutureSkewSec = 0`). -/
+def FeedFreshTime (currentTime publishTime maxAgeSec : UInt64) : Prop :=
+  FeedFreshTimeSkew currentTime publishTime maxAgeSec 0
+
+@[inline] def requireFreshTimeSkew (currentTime publishTime maxAgeSec err : UInt64)
+    (maxFutureSkewSec : UInt64 := 30) : Query.Scalar Unit :=
   Query.Scalar.require
     (isNonNegI64 currentTime && isNonNegI64 publishTime &&
-     publishTime <= currentTime && currentTime - publishTime <= maxAgeSec) err
+     (if publishTime <= currentTime then currentTime - publishTime <= maxAgeSec
+      else publishTime - currentTime <= maxFutureSkewSec)) err
+
+@[inline] def requireFreshTime (currentTime publishTime maxAgeSec err : UInt64) : Query.Scalar Unit :=
+  requireFreshTimeSkew currentTime publishTime maxAgeSec err 0
+
+theorem requireFreshTimeSkew_eval_ok_iff (currentTime publishTime maxAgeSec err maxFutureSkewSec : UInt64)
+    {u : Unit} :
+    (requireFreshTimeSkew currentTime publishTime maxAgeSec err maxFutureSkewSec).eval = .ok u ↔
+      FeedFreshTimeSkew currentTime publishTime maxAgeSec maxFutureSkewSec := by
+  cases u
+  rw [requireFreshTimeSkew, Query.Scalar.eval_ok_require]
+  simp only [Bool.and_eq_true, isNonNegI64_iff, FeedFreshTimeSkew, and_assoc]
+  by_cases hLe : publishTime ≤ currentTime
+  · have hLeN : publishTime.toNat ≤ currentTime.toNat := UInt64.le_iff_toNat_le.mp hLe
+    simp only [hLe, ↓reduceIte, decide_eq_true_eq, UInt64.le_iff_toNat_le,
+      UInt64.toNat_sub_of_le currentTime publishTime hLe]
+    exact ⟨fun ⟨h1, h2, hAge⟩ => ⟨h1, h2, by omega, by omega⟩, fun ⟨h1, h2, hAge, _⟩ => ⟨h1, h2, by omega⟩⟩
+  · have hGt : currentTime ≤ publishTime :=
+      UInt64.le_iff_toNat_le.mpr (Nat.le_of_not_ge (fun h => hLe (UInt64.le_iff_toNat_le.mpr h)))
+    have hGtN : currentTime.toNat < publishTime.toNat :=
+      Nat.lt_of_not_ge (fun h => hLe (UInt64.le_iff_toNat_le.mpr h))
+    simp only [hLe, ↓reduceIte, decide_eq_true_eq, UInt64.le_iff_toNat_le,
+      UInt64.toNat_sub_of_le publishTime currentTime hGt]
+    exact ⟨fun ⟨h1, h2, hSkew⟩ => ⟨h1, h2, by omega, by omega⟩, fun ⟨h1, h2, _, hSkew⟩ => ⟨h1, h2, by omega⟩⟩
 
 theorem requireFreshTime_eval_ok_iff (currentTime publishTime maxAgeSec err : UInt64) {u : Unit} :
     (requireFreshTime currentTime publishTime maxAgeSec err).eval = .ok u ↔
-      FeedFreshTime currentTime publishTime maxAgeSec := by
-  cases u
-  rw [requireFreshTime, Query.Scalar.eval_ok_require]
-  simp only [Bool.and_eq_true, isNonNegI64_iff, decide_eq_true_eq, UInt64.le_iff_toNat_le,
-    FeedFreshTime, and_assoc]
-  constructor
-  · rintro ⟨h1, h2, hLe, hAge⟩
-    rw [UInt64.toNat_sub_of_le currentTime publishTime (UInt64.le_iff_toNat_le.mpr hLe)] at hAge
-    exact ⟨h1, h2, hLe, hAge⟩
-  · rintro ⟨h1, h2, hLe, hAge⟩
-    refine ⟨h1, h2, hLe, ?_⟩
-    rw [UInt64.toNat_sub_of_le currentTime publishTime (UInt64.le_iff_toNat_le.mpr hLe)]
-    exact hAge
+      FeedFreshTime currentTime publishTime maxAgeSec :=
+  requireFreshTimeSkew_eval_ok_iff currentTime publishTime maxAgeSec err 0
 
-/-- Confidence-interval bound in basis points: `price > 0` (as signed i64) and
-    `conf ≤ floor(price * maxConfBps / 10_000)`. -/
+/-- Confidence bound in bps: `price > 0` (as signed i64) and `conf ≤ floor(price * maxConfBps / 10_000)`. -/
 def PythConfBpsOk (price conf maxConfBps : UInt64) : Prop :=
   0 < u64ToI64 price ∧ conf.toNat ≤ price.toNat * maxConfBps.toNat / BPS_DENOM.toNat
 
-/-- Declarative `Scalar` guard enforcing `PythConfBpsOk` via overflow-safe `bpsFloor`. -/
 @[inline] def requirePythConfBps (price conf maxConfBps err : UInt64) : Query.Scalar Unit := do
   Query.Scalar.require (isPosI64 price) err
   let maxConf ← bpsFloor price maxConfBps
@@ -191,18 +187,15 @@ theorem requirePythConfBps_eval_ok_iff (price conf maxConfBps err : UInt64) {u :
 
 /-! ### 2. Private `Fits` & `SvmState` Readback Helpers -/
 
-private theorem fits_of_minSize {ι : Type} {x : Query.Inputs ι} {i : ι} {off : UInt64}
-    {w minSz : Nat} (hMin : minSz ≤ (x.acct i).data.size) (hSmall : (x.acct i).data.size < 2 ^ 64)
-    (hBound : off.toNat + w ≤ minSz) : Fits x i off w := by
-  unfold Fits AccountRegion.fits
-  rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hSmall]
-  omega
-
 private theorem fits_sub {ι : Type} {x : Query.Inputs ι} {i : ι} {off : UInt64} {w minSz : Nat}
     (hMin : minSz ≤ (UInt64.ofNat (x.acct i).data.size).toNat)
     (hBound : off.toNat + w ≤ minSz) : Fits x i off w := by
   unfold Fits AccountRegion.fits
   omega
+
+private theorem add_const_toNat {a c : UInt64} (h : a.toNat + c.toNat < 2 ^ 64) :
+    (a + c).toNat = a.toNat + c.toNat := by
+  rw [UInt64.toNat_add, Nat.mod_eq_of_lt h]
 
 /-- Memory agreement between an `AccountView`'s data buffer in `SvmState` and a `ByteArray`. -/
 structure ViewDataMatches (s : SvmState) (acc : AccountView) (ba : ByteArray) : Prop where
@@ -231,49 +224,11 @@ private theorem view_loadU64 {s : SvmState} {acc : AccountView} {ba : ByteArray}
   simp only [loadU64, rawLoadU64]
   exact congrArg (fun v => SvmStep.ok v s) (rb_u64_of_mem hm.byteEq hm.span hFit).symm
 
-private theorem view_loadPubkey {s : SvmState} {acc : AccountView} {ba : ByteArray}
-    (hm : ViewDataMatches s acc ba) {off : UInt64}
-    (hFit : off.toNat + 32 ≤ (UInt64.ofNat ba.size).toNat) :
-    (do
-      let base := AccountView.dataPtr acc
-      let w0 ← loadU64 base off
-      let w1 ← loadU64 base (off + 8)
-      let w2 ← loadU64 base (off + 16)
-      let w3 ← loadU64 base (off + 24)
-      Pure.pure (Pubkey.mk w0 w1 w2 w3)) s =
-    .ok (byteArrayReadPubkey ba off.toNat) s := by
-  have hLim : (UInt64.ofNat ba.size).toNat < 2 ^ 64 := (UInt64.ofNat ba.size).toNat_lt
-  have hA8 : (off + 8).toNat = off.toNat + 8 := by
-    rw [UInt64.toNat_add, show (8 : UInt64).toNat = 8 from rfl, Nat.mod_eq_of_lt (by omega)]
-  have hA16 : (off + 16).toNat = off.toNat + 16 := by
-    rw [UInt64.toNat_add, show (16 : UInt64).toNat = 16 from rfl, Nat.mod_eq_of_lt (by omega)]
-  have hA24 : (off + 24).toNat = off.toNat + 24 := by
-    rw [UInt64.toNat_add, show (24 : UInt64).toNat = 24 from rfl, Nat.mod_eq_of_lt (by omega)]
-  have hw0 := view_loadU64 hm (off := off) (by omega)
-  have hw1 := view_loadU64 hm (off := off + 8) (by
-    rw [hA8]
-    omega)
-  have hw2 := view_loadU64 hm (off := off + 16) (by
-    rw [hA16]
-    omega)
-  have hw3 := view_loadU64 hm (off := off + 24) (by
-    rw [hA24]
-    omega)
-  rw [hA8] at hw1
-  rw [hA16] at hw2
-  rw [hA24] at hw3
-  simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hw0, hw1, hw2, hw3,
-    byteArrayReadPubkey]
+/-! ### 3. Pyth V2 (`PriceUpdateV2`, `VerificationLevel::Full`, 133B) -/
 
-/-! ### 3. Pyth V2 (`PriceUpdateV2`) Typed Decoder -/
-
-/-- Canonical Anchor discriminator for Pyth V2 `PriceUpdateV2` (`[34, 241, 35, 99, 157, 126, 244, 205]` LE). -/
 abbrev PYTH_V2_DISCRIMINATOR : UInt64 := 0xcdf47e9d6323f122
-
-/-- `VerificationLevel::Full` tag in Pyth V2 `PriceUpdateV2`. -/
 abbrev PYTH_V2_VER_FULL : UInt8 := 1
 
-/-- Byte layout for Pyth V2 `PriceUpdateV2` (defaulting to standard `VerificationLevel::Full` = 133B). -/
 structure PythV2Layout where
   discOff        : UInt64 := 0
   verLevelOff    : UInt64 := 40
@@ -285,25 +240,18 @@ structure PythV2Layout where
   postedSlotOff  : UInt64 := 125
   minSize        : Nat := 133
 
-/-- Well-formedness: every field in `PythV2Layout` lies strictly within `minSize`. -/
 def PythV2Layout.WellFormed (L : PythV2Layout) : Prop :=
-  L.discOff.toNat + 8 ≤ L.minSize ∧
-  L.verLevelOff.toNat + 1 ≤ L.minSize ∧
-  L.feedIdOff.toNat + 32 ≤ L.minSize ∧
-  L.priceOff.toNat + 8 ≤ L.minSize ∧
-  L.confOff.toNat + 8 ≤ L.minSize ∧
-  L.expoOff.toNat + 4 ≤ L.minSize ∧
-  L.publishTimeOff.toNat + 8 ≤ L.minSize ∧
-  L.postedSlotOff.toNat + 8 ≤ L.minSize
+  L.discOff.toNat + 8 ≤ L.minSize ∧ L.verLevelOff.toNat + 1 ≤ L.minSize ∧
+  L.feedIdOff.toNat + 32 ≤ L.minSize ∧ L.priceOff.toNat + 8 ≤ L.minSize ∧
+  L.confOff.toNat + 8 ≤ L.minSize ∧ L.expoOff.toNat + 4 ≤ L.minSize ∧
+  L.publishTimeOff.toNat + 8 ≤ L.minSize ∧ L.postedSlotOff.toNat + 8 ≤ L.minSize
 
-/-- Default `VerificationLevel::Full` `PriceUpdateV2` layout (133 bytes). -/
 abbrev pythV2FullLayout : PythV2Layout := {}
 
 theorem pythV2FullLayout_wf : pythV2FullLayout.WellFormed := by
   unfold PythV2Layout.WellFormed pythV2FullLayout
   decide
 
-/-- Decoded Pyth V2 `PriceUpdateV2` fields. -/
 structure PythV2Reading where
   discriminator : UInt64
   verLevel      : UInt8
@@ -315,16 +263,10 @@ structure PythV2Reading where
   postedSlot    : UInt64
   deriving DecidableEq, Repr
 
-/-- Signed `i64` price projection of a `PythV2Reading`. -/
 def PythV2Reading.priceInt (r : PythV2Reading) : Int := u64ToI64 r.price
-
-/-- Signed `i32` exponent projection of a `PythV2Reading`. -/
 def PythV2Reading.expoInt (r : PythV2Reading) : Int := u32ToI32 r.expo
-
-/-- Signed `i64` publish timestamp projection of a `PythV2Reading`. -/
 def PythV2Reading.publishTimeInt (r : PythV2Reading) : Int := u64ToI64 r.publishTime
 
-/-- Pure `ByteArray` decoder for Pyth V2 `PriceUpdateV2`. -/
 def decodePythV2 (ba : ByteArray) (L : PythV2Layout := pythV2FullLayout) : PythV2Reading where
   discriminator := byteArrayReadU64 ba L.discOff.toNat
   verLevel      := byteArrayRead ba L.verLevelOff.toNat
@@ -335,7 +277,6 @@ def decodePythV2 (ba : ByteArray) (L : PythV2Layout := pythV2FullLayout) : PythV
   publishTime   := byteArrayReadU64 ba L.publishTimeOff.toNat
   postedSlot    := byteArrayReadU64 ba L.postedSlotOff.toNat
 
-/-- Direct `AccountView` reader for Pyth V2 `PriceUpdateV2` (zero heap allocation). -/
 @[inline] def readPythV2View (acc : AccountView) (L : PythV2Layout := pythV2FullLayout) :
     SolanaM PythV2Reading := do
   let base := AccountView.dataPtr acc
@@ -352,45 +293,49 @@ def decodePythV2 (ba : ByteArray) (L : PythV2Layout := pythV2FullLayout) : PythV
   let slot ← loadU64 base L.postedSlotOff
   Pure.pure ⟨disc, ver, ⟨f0, f1, f2, f3⟩, price, conf, expo, pubTime, slot⟩
 
-/-- Exact `SvmState` ↔ `ByteArray` spec lemma for `readPythV2View`. -/
 theorem readPythV2View_eq_decode {s : SvmState} {acc : AccountView} {ba : ByteArray}
     {L : PythV2Layout} (hm : ViewDataMatches s acc ba) (hwf : L.WellFormed)
     (hLen : L.minSize ≤ (UInt64.ofNat ba.size).toNat) :
     readPythV2View acc L s = .ok (decodePythV2 ba L) s := by
   rcases hwf with ⟨hD, hV, hF, hP, hC, hE, hT, hS⟩
+  have hLim : (UInt64.ofNat ba.size).toNat < 2 ^ 64 := (UInt64.ofNat ba.size).toNat_lt
+  have hA8 := add_const_toNat (a := L.feedIdOff) (c := 8) (by
+    have : (8 : UInt64).toNat = 8 := rfl
+    omega)
+  have hA16 := add_const_toNat (a := L.feedIdOff) (c := 16) (by
+    have : (16 : UInt64).toNat = 16 := rfl
+    omega)
+  have hA24 := add_const_toNat (a := L.feedIdOff) (c := 24) (by
+    have : (24 : UInt64).toNat = 24 := rfl
+    omega)
   have h1 := view_loadU64 hm (off := L.discOff) (Nat.le_trans hD hLen)
   have h2 := view_loadU8 hm (off := L.verLevelOff) (Nat.le_trans hV hLen)
-  have h3 := view_loadPubkey hm (off := L.feedIdOff) (Nat.le_trans hF hLen)
+  have hf0 := view_loadU64 hm (off := L.feedIdOff) (by omega)
+  have hf1 := view_loadU64 hm (off := L.feedIdOff + 8) (by
+    have : (8 : UInt64).toNat = 8 := rfl
+    rw [hA8]
+    omega)
+  have hf2 := view_loadU64 hm (off := L.feedIdOff + 16) (by
+    have : (16 : UInt64).toNat = 16 := rfl
+    rw [hA16]
+    omega)
+  have hf3 := view_loadU64 hm (off := L.feedIdOff + 24) (by
+    have : (24 : UInt64).toNat = 24 := rfl
+    rw [hA24]
+    omega)
   have h4 := view_loadU64 hm (off := L.priceOff) (Nat.le_trans hP hLen)
   have h5 := view_loadU64 hm (off := L.confOff) (Nat.le_trans hC hLen)
   have h6 := view_loadU32 hm (off := L.expoOff) (Nat.le_trans hE hLen)
   have h7 := view_loadU64 hm (off := L.publishTimeOff) (Nat.le_trans hT hLen)
   have h8 := view_loadU64 hm (off := L.postedSlotOff) (Nat.le_trans hS hLen)
-  unfold readPythV2View decodePythV2
-  have hLim : (UInt64.ofNat ba.size).toNat < 2 ^ 64 := (UInt64.ofNat ba.size).toNat_lt
-  have hA8 : (L.feedIdOff + 8).toNat = L.feedIdOff.toNat + 8 := by
-    rw [UInt64.toNat_add, show (8 : UInt64).toNat = 8 from rfl, Nat.mod_eq_of_lt (by omega)]
-  have hA16 : (L.feedIdOff + 16).toNat = L.feedIdOff.toNat + 16 := by
-    rw [UInt64.toNat_add, show (16 : UInt64).toNat = 16 from rfl, Nat.mod_eq_of_lt (by omega)]
-  have hA24 : (L.feedIdOff + 24).toNat = L.feedIdOff.toNat + 24 := by
-    rw [UInt64.toNat_add, show (24 : UInt64).toNat = 24 from rfl, Nat.mod_eq_of_lt (by omega)]
-  have hf0 := view_loadU64 hm (off := L.feedIdOff) (by omega)
-  have hf1 := view_loadU64 hm (off := L.feedIdOff + 8) (by
-    rw [hA8]
-    omega)
-  have hf2 := view_loadU64 hm (off := L.feedIdOff + 16) (by
-    rw [hA16]
-    omega)
-  have hf3 := view_loadU64 hm (off := L.feedIdOff + 24) (by
-    rw [hA24]
-    omega)
   rw [hA8] at hf1
   rw [hA16] at hf2
   rw [hA24] at hf3
+  unfold readPythV2View decodePythV2
   simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure,
     h1, h2, hf0, hf1, hf2, hf3, h4, h5, h6, h7, h8, byteArrayReadPubkey]
+  rfl
 
-/-- Declarative `Query` decoder for Pyth V2 `PriceUpdateV2`. -/
 @[inline] def queryPythV2 {ι : Type} {l : Nat} (i : ι) (L : PythV2Layout := pythV2FullLayout) :
     Query ι l PythV2Reading := do
   let disc ← Query.word i L.discOff
@@ -415,258 +360,209 @@ theorem queryPythV2_bounded {ι : Type} {l : Nat} (i : ι) {L : PythV2Layout}
     ⟨fits_sub hLen hP, fun _ _ => ⟨fits_sub hLen hC, fun _ _ => ⟨fits_sub hLen hE, fun _ _ =>
     ⟨fits_sub hLen hT, fun _ _ => ⟨fits_sub hLen hS, fun _ _ => trivial⟩⟩⟩⟩⟩⟩⟩⟩
 
-/-- Checked Pyth V2 validity predicate (discriminator, full verification level, expected feedId,
-    positive price, slot freshness, and bps confidence bound). -/
-def PythV2Valid (r : PythV2Reading) (expectedFeedId : Pubkey) (currentSlot maxAgeSlots maxConfBps : UInt64)
-    (expectedDisc : UInt64 := PYTH_V2_DISCRIMINATOR) : Prop :=
-  r.discriminator = expectedDisc ∧
-  r.verLevel = PYTH_V2_VER_FULL ∧
-  r.feedId = expectedFeedId ∧
-  0 < r.priceInt ∧
-  FeedFreshSlot currentSlot r.postedSlot maxAgeSlots ∧
+/-- Pyth V2 validity enforcing discriminator, `Full` verLevel, expected feedId, positive price,
+    `postedSlot` freshness, `publishTime` max-age + future-skew freshness, and bps confidence bound. -/
+def PythV2Valid (r : PythV2Reading) (expectedFeedId : Pubkey)
+    (currentSlot maxAgeSlots currentTime maxAgeSec maxConfBps : UInt64)
+    (maxFutureSkewSec : UInt64 := 30) (expectedDisc : UInt64 := PYTH_V2_DISCRIMINATOR) : Prop :=
+  r.discriminator = expectedDisc ∧ r.verLevel = PYTH_V2_VER_FULL ∧ r.feedId = expectedFeedId ∧
+  0 < r.priceInt ∧ FeedFreshSlot currentSlot r.postedSlot maxAgeSlots ∧
+  FeedFreshTimeSkew currentTime r.publishTime maxAgeSec maxFutureSkewSec ∧
   PythConfBpsOk r.price r.conf maxConfBps
 
-/-- Declarative `Query.Scalar` validator for a decoded `PythV2Reading`. -/
 @[inline] def requireValidPythV2 (r : PythV2Reading) (expectedFeedId : Pubkey)
-    (currentSlot maxAgeSlots maxConfBps err : UInt64)
-    (expectedDisc : UInt64 := PYTH_V2_DISCRIMINATOR) : Query.Scalar Unit := do
+    (currentSlot maxAgeSlots currentTime maxAgeSec maxConfBps err : UInt64)
+    (maxFutureSkewSec : UInt64 := 30) (expectedDisc : UInt64 := PYTH_V2_DISCRIMINATOR) :
+    Query.Scalar Unit := do
   Query.Scalar.require (r.discriminator == expectedDisc) err
   Query.Scalar.require (r.verLevel == PYTH_V2_VER_FULL) err
   Query.Scalar.require (pubkeyEq4 r.feedId expectedFeedId) err
   requireFreshSlot currentSlot r.postedSlot maxAgeSlots err
+  requireFreshTimeSkew currentTime r.publishTime maxAgeSec err maxFutureSkewSec
   requirePythConfBps r.price r.conf maxConfBps err
 
 theorem requireValidPythV2_eval_ok_iff (r : PythV2Reading) (expectedFeedId : Pubkey)
-    (currentSlot maxAgeSlots maxConfBps err expectedDisc : UInt64) :
-    (requireValidPythV2 r expectedFeedId currentSlot maxAgeSlots maxConfBps err expectedDisc).eval = .ok () ↔
-      PythV2Valid r expectedFeedId currentSlot maxAgeSlots maxConfBps expectedDisc ∧
+    (currentSlot maxAgeSlots currentTime maxAgeSec maxConfBps err maxFutureSkewSec expectedDisc : UInt64) :
+    (requireValidPythV2 r expectedFeedId currentSlot maxAgeSlots currentTime maxAgeSec
+        maxConfBps err maxFutureSkewSec expectedDisc).eval = .ok () ↔
+      PythV2Valid r expectedFeedId currentSlot maxAgeSlots currentTime maxAgeSec
+          maxConfBps maxFutureSkewSec expectedDisc ∧
         r.price.toNat * maxConfBps.toNat / BPS_DENOM.toNat < 2 ^ 64 := by
   unfold requireValidPythV2 PythV2Valid PythV2Reading.priceInt
   simp only [Query.Scalar.eval_ok_bind, Query.Scalar.eval_ok_require, beq_iff_eq,
-    pubkeyEq4_eq_true_iff, requireFreshSlot_eval_ok_iff, requirePythConfBps_eval_ok_iff]
-  constructor
-  · rintro ⟨_, hDisc, _, hVer, _, hFeed, _, hFresh, hConf, hFit⟩
-    exact ⟨⟨hDisc, hVer, hFeed, hConf.1, hFresh, hConf⟩, hFit⟩
-  · rintro ⟨⟨hDisc, hVer, hFeed, _, hFresh, hConf⟩, hFit⟩
-    exact ⟨(), hDisc, (), hVer, (), hFeed, (), hFresh, hConf, hFit⟩
+    pubkeyEq4_eq_true_iff, requireFreshSlot_eval_ok_iff, requireFreshTimeSkew_eval_ok_iff,
+    requirePythConfBps_eval_ok_iff]
+  exact ⟨fun ⟨_, hD, _, hV, _, hF, _, hS, _, hT, hC, hFit⟩ => ⟨⟨hD, hV, hF, hC.1, hS, hT, hC⟩, hFit⟩,
+    fun ⟨⟨hD, hV, hF, _, hS, hT, hC⟩, hFit⟩ => ⟨(), hD, (), hV, (), hF, (), hS, (), hT, hC, hFit⟩⟩
 
-/-! ### 4. Chainlink OCR2 Typed Decoder -/
+/-! ### 4. Switchboard V2 `AggregatorAccountData` (Packed) & On-Demand `PullFeedAccountData` -/
 
-/-- Byte layout for a Chainlink Solana OCR2 transmission / feed account.
-    Default offsets match a 48-byte `Transmission` record (`slot`, `timestamp`, `padding`, `answer:i128`)
-    at a chosen record offset `recOff` (default `192`, the first ring-buffer entry in `Transmissions`),
-    with `decimals` at header offset `138`. -/
-structure ChainlinkLayout where
-  roundOff     : UInt64 := 192
-  timestampOff : UInt64 := 200
-  priceLoOff   : UInt64 := 216
-  priceHiOff   : UInt64 := 224
-  decimalsOff  : UInt64 := 138
-  minSize      : Nat := 232
+/-- Packed Switchboard V2 `AggregatorAccountData` (`roundOpenSlot @ 350`, `mantissaLo @ 366`,
+    `mantissaHi @ 374`, `scale @ 382`, `minSize = 386`). -/
+structure SwitchboardV2AggregatorLayout where
+  roundOpenSlotOff : UInt64 := 350
+  mantissaLoOff    : UInt64 := 366
+  mantissaHiOff    : UInt64 := 374
+  scaleOff         : UInt64 := 382
+  minSize          : Nat := 386
 
-def ChainlinkLayout.WellFormed (L : ChainlinkLayout) : Prop :=
-  L.roundOff.toNat + 8 ≤ L.minSize ∧
-  L.timestampOff.toNat + 8 ≤ L.minSize ∧
-  L.priceLoOff.toNat + 8 ≤ L.minSize ∧
-  L.priceHiOff.toNat + 8 ≤ L.minSize ∧
-  L.decimalsOff.toNat + 1 ≤ L.minSize
+def SwitchboardV2AggregatorLayout.WellFormed (L : SwitchboardV2AggregatorLayout) : Prop :=
+  L.roundOpenSlotOff.toNat + 8 ≤ L.minSize ∧ L.mantissaLoOff.toNat + 8 ≤ L.minSize ∧
+  L.mantissaHiOff.toNat + 8 ≤ L.minSize ∧ L.scaleOff.toNat + 4 ≤ L.minSize
 
-abbrev chainlinkDefaultLayout : ChainlinkLayout := {}
+abbrev switchboardV2AggregatorLayout : SwitchboardV2AggregatorLayout := {}
 
-theorem chainlinkDefaultLayout_wf : chainlinkDefaultLayout.WellFormed := by
-  unfold ChainlinkLayout.WellFormed chainlinkDefaultLayout
+theorem switchboardV2AggregatorLayout_wf : switchboardV2AggregatorLayout.WellFormed := by
+  unfold SwitchboardV2AggregatorLayout.WellFormed switchboardV2AggregatorLayout
   decide
 
-/-- Decoded Chainlink OCR2 round/price/timestamp reading. -/
-structure ChainlinkReading where
-  round     : UInt64
-  timestamp : UInt64
-  priceLo   : UInt64
-  priceHi   : UInt64
-  decimals  : UInt8
+structure SwitchboardV2Reading where
+  roundOpenSlot : UInt64
+  mantissaLo    : UInt64
+  mantissaHi    : UInt64
+  scale         : UInt32
   deriving DecidableEq, Repr
 
-/-- Signed `i128` price projection of a `ChainlinkReading`. -/
-def ChainlinkReading.priceInt (r : ChainlinkReading) : Int := u128ToI128 r.priceLo r.priceHi
-
-/-- Pure `ByteArray` decoder for Chainlink OCR2. -/
-def decodeChainlink (ba : ByteArray) (L : ChainlinkLayout := chainlinkDefaultLayout) : ChainlinkReading where
-  round     := byteArrayReadU64 ba L.roundOff.toNat
-  timestamp := byteArrayReadU64 ba L.timestampOff.toNat
-  priceLo   := byteArrayReadU64 ba L.priceLoOff.toNat
-  priceHi   := byteArrayReadU64 ba L.priceHiOff.toNat
-  decimals  := byteArrayRead ba L.decimalsOff.toNat
-
-/-- Direct `AccountView` reader for Chainlink OCR2. -/
-@[inline] def readChainlinkView (acc : AccountView) (L : ChainlinkLayout := chainlinkDefaultLayout) :
-    SolanaM ChainlinkReading := do
-  let base := AccountView.dataPtr acc
-  let round ← loadU64 base L.roundOff
-  let ts ← loadU64 base L.timestampOff
-  let pLo ← loadU64 base L.priceLoOff
-  let pHi ← loadU64 base L.priceHiOff
-  let dec ← loadU8 base L.decimalsOff
-  Pure.pure ⟨round, ts, pLo, pHi, dec⟩
-
-/-- Exact `SvmState` ↔ `ByteArray` spec lemma for `readChainlinkView`. -/
-theorem readChainlinkView_eq_decode {s : SvmState} {acc : AccountView} {ba : ByteArray}
-    {L : ChainlinkLayout} (hm : ViewDataMatches s acc ba) (hwf : L.WellFormed)
-    (hLen : L.minSize ≤ (UInt64.ofNat ba.size).toNat) :
-    readChainlinkView acc L s = .ok (decodeChainlink ba L) s := by
-  rcases hwf with ⟨hR, hT, hLo, hHi, hD⟩
-  have h1 := view_loadU64 hm (off := L.roundOff) (Nat.le_trans hR hLen)
-  have h2 := view_loadU64 hm (off := L.timestampOff) (Nat.le_trans hT hLen)
-  have h3 := view_loadU64 hm (off := L.priceLoOff) (Nat.le_trans hLo hLen)
-  have h4 := view_loadU64 hm (off := L.priceHiOff) (Nat.le_trans hHi hLen)
-  have h5 := view_loadU8 hm (off := L.decimalsOff) (Nat.le_trans hD hLen)
-  unfold readChainlinkView decodeChainlink
-  simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, h1, h2, h3, h4, h5]
-
-/-- Declarative `Query` decoder for Chainlink OCR2. -/
-@[inline] def queryChainlink {ι : Type} {l : Nat} (i : ι)
-    (L : ChainlinkLayout := chainlinkDefaultLayout) : Query ι l ChainlinkReading := do
-  let round ← Query.word i L.roundOff
-  let ts ← Query.word i L.timestampOff
-  let pLo ← Query.word i L.priceLoOff
-  let pHi ← Query.word i L.priceHiOff
-  let dec ← Query.byte i L.decimalsOff
-  Pure.pure ⟨round, ts, pLo, pHi, dec⟩
-
-theorem queryChainlink_eval {ι : Type} {l : Nat} (i : ι) (L : ChainlinkLayout) (x : Query.Inputs ι) :
-    (queryChainlink (l := l) i L).eval x = .ok (decodeChainlink (x.acct i).data L) := rfl
-
-theorem queryChainlink_bounded {ι : Type} {l : Nat} (i : ι) {L : ChainlinkLayout}
-    (hwf : L.WellFormed) {x : Query.Inputs ι}
-    (hLen : L.minSize ≤ (UInt64.ofNat (x.acct i).data.size).toNat) :
-    (queryChainlink (l := l) i L).bounded x := by
-  rcases hwf with ⟨hR, hT, hLo, hHi, hD⟩
-  refine ⟨fits_sub hLen hR, fun _ _ => ⟨fits_sub hLen hT, fun _ _ =>
-    ⟨fits_sub hLen hLo, fun _ _ => ⟨fits_sub hLen hHi, fun _ _ =>
-    ⟨fits_sub hLen hD, fun _ _ => trivial⟩⟩⟩⟩⟩
-
-/-- Checked Chainlink validity predicate (positive i128 price + fresh timestamp). -/
-def ChainlinkValid (r : ChainlinkReading) (currentTime maxAgeSec : UInt64) : Prop :=
-  0 < r.priceInt ∧ FeedFreshTime currentTime r.timestamp maxAgeSec
-
-@[inline] def requireValidChainlink (r : ChainlinkReading) (currentTime maxAgeSec err : UInt64) :
-    Query.Scalar Unit := do
-  Query.Scalar.require (isPosI128 r.priceLo r.priceHi) err
-  requireFreshTime currentTime r.timestamp maxAgeSec err
-
-theorem requireValidChainlink_eval_ok_iff (r : ChainlinkReading) (currentTime maxAgeSec err : UInt64) :
-    (requireValidChainlink r currentTime maxAgeSec err).eval = .ok () ↔
-      ChainlinkValid r currentTime maxAgeSec := by
-  unfold requireValidChainlink ChainlinkValid ChainlinkReading.priceInt
-  simp only [Query.Scalar.eval_ok_bind, Query.Scalar.eval_ok_require, isPosI128_iff,
-    requireFreshTime_eval_ok_iff]
-  exact ⟨fun ⟨_, hP, hF⟩ => ⟨hP, hF⟩, fun ⟨hP, hF⟩ => ⟨(), hP, hF⟩⟩
-
-/-! ### 5. Switchboard Typed Decoder -/
-
-/-- Byte layout for a Switchboard feed result (`mantissa : i128`, `scale : u32`, `slot : u64`).
-    Default offsets match a compact 32-byte `SwitchboardDecimal + slot` block starting at offset 8
-    (after an 8-byte Anchor discriminator). -/
-structure SwitchboardLayout where
-  mantissaLoOff : UInt64 := 8
-  mantissaHiOff : UInt64 := 16
-  scaleOff      : UInt64 := 24
-  slotOff       : UInt64 := 28
-  minSize       : Nat := 36
-
-def SwitchboardLayout.WellFormed (L : SwitchboardLayout) : Prop :=
-  L.mantissaLoOff.toNat + 8 ≤ L.minSize ∧
-  L.mantissaHiOff.toNat + 8 ≤ L.minSize ∧
-  L.scaleOff.toNat + 4 ≤ L.minSize ∧
-  L.slotOff.toNat + 8 ≤ L.minSize
-
-abbrev switchboardDefaultLayout : SwitchboardLayout := {}
-
-theorem switchboardDefaultLayout_wf : switchboardDefaultLayout.WellFormed := by
-  unfold SwitchboardLayout.WellFormed switchboardDefaultLayout
-  decide
-
-/-- Decoded Switchboard reading (`mantissa : i128`, `scale : u32`, `slot : u64`). -/
-structure SwitchboardReading where
-  mantissaLo : UInt64
-  mantissaHi : UInt64
-  scale      : UInt32
-  slot       : UInt64
-  deriving DecidableEq, Repr
-
-/-- Signed `i128` mantissa projection of a `SwitchboardReading`. -/
-def SwitchboardReading.mantissaInt (r : SwitchboardReading) : Int :=
+def SwitchboardV2Reading.mantissaInt (r : SwitchboardV2Reading) : Int :=
   u128ToI128 r.mantissaLo r.mantissaHi
 
-/-- Pure `ByteArray` decoder for Switchboard. -/
-def decodeSwitchboard (ba : ByteArray) (L : SwitchboardLayout := switchboardDefaultLayout) :
-    SwitchboardReading where
-  mantissaLo := byteArrayReadU64 ba L.mantissaLoOff.toNat
-  mantissaHi := byteArrayReadU64 ba L.mantissaHiOff.toNat
-  scale      := byteArrayReadU32 ba L.scaleOff.toNat
-  slot       := byteArrayReadU64 ba L.slotOff.toNat
+def decodeSwitchboardV2Aggregator (ba : ByteArray)
+    (L : SwitchboardV2AggregatorLayout := switchboardV2AggregatorLayout) : SwitchboardV2Reading where
+  roundOpenSlot := byteArrayReadU64 ba L.roundOpenSlotOff.toNat
+  mantissaLo    := byteArrayReadU64 ba L.mantissaLoOff.toNat
+  mantissaHi    := byteArrayReadU64 ba L.mantissaHiOff.toNat
+  scale         := byteArrayReadU32 ba L.scaleOff.toNat
 
-/-- Direct `AccountView` reader for Switchboard. -/
-@[inline] def readSwitchboardView (acc : AccountView)
-    (L : SwitchboardLayout := switchboardDefaultLayout) : SolanaM SwitchboardReading := do
+@[inline] def readSwitchboardV2AggregatorView (acc : AccountView)
+    (L : SwitchboardV2AggregatorLayout := switchboardV2AggregatorLayout) :
+    SolanaM SwitchboardV2Reading := do
   let base := AccountView.dataPtr acc
+  let slot ← loadU64 base L.roundOpenSlotOff
   let mLo ← loadU64 base L.mantissaLoOff
   let mHi ← loadU64 base L.mantissaHiOff
   let scale ← loadU32 base L.scaleOff
-  let slot ← loadU64 base L.slotOff
-  Pure.pure ⟨mLo, mHi, scale, slot⟩
+  Pure.pure ⟨slot, mLo, mHi, scale⟩
 
-/-- Exact `SvmState` ↔ `ByteArray` spec lemma for `readSwitchboardView`. -/
-theorem readSwitchboardView_eq_decode {s : SvmState} {acc : AccountView} {ba : ByteArray}
-    {L : SwitchboardLayout} (hm : ViewDataMatches s acc ba) (hwf : L.WellFormed)
+theorem readSwitchboardV2AggregatorView_eq_decode {s : SvmState} {acc : AccountView} {ba : ByteArray}
+    {L : SwitchboardV2AggregatorLayout} (hm : ViewDataMatches s acc ba) (hwf : L.WellFormed)
     (hLen : L.minSize ≤ (UInt64.ofNat ba.size).toNat) :
-    readSwitchboardView acc L s = .ok (decodeSwitchboard ba L) s := by
-  rcases hwf with ⟨hLo, hHi, hSc, hSl⟩
-  have h1 := view_loadU64 hm (off := L.mantissaLoOff) (Nat.le_trans hLo hLen)
-  have h2 := view_loadU64 hm (off := L.mantissaHiOff) (Nat.le_trans hHi hLen)
-  have h3 := view_loadU32 hm (off := L.scaleOff) (Nat.le_trans hSc hLen)
-  have h4 := view_loadU64 hm (off := L.slotOff) (Nat.le_trans hSl hLen)
-  unfold readSwitchboardView decodeSwitchboard
+    readSwitchboardV2AggregatorView acc L s = .ok (decodeSwitchboardV2Aggregator ba L) s := by
+  rcases hwf with ⟨hSl, hLo, hHi, hSc⟩
+  have h1 := view_loadU64 hm (off := L.roundOpenSlotOff) (Nat.le_trans hSl hLen)
+  have h2 := view_loadU64 hm (off := L.mantissaLoOff) (Nat.le_trans hLo hLen)
+  have h3 := view_loadU64 hm (off := L.mantissaHiOff) (Nat.le_trans hHi hLen)
+  have h4 := view_loadU32 hm (off := L.scaleOff) (Nat.le_trans hSc hLen)
+  unfold readSwitchboardV2AggregatorView decodeSwitchboardV2Aggregator
   simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, h1, h2, h3, h4]
 
-/-- Declarative `Query` decoder for Switchboard. -/
-@[inline] def querySwitchboard {ι : Type} {l : Nat} (i : ι)
-    (L : SwitchboardLayout := switchboardDefaultLayout) : Query ι l SwitchboardReading := do
+@[inline] def querySwitchboardV2Aggregator {ι : Type} {l : Nat} (i : ι)
+    (L : SwitchboardV2AggregatorLayout := switchboardV2AggregatorLayout) :
+    Query ι l SwitchboardV2Reading := do
+  let slot ← Query.word i L.roundOpenSlotOff
   let mLo ← Query.word i L.mantissaLoOff
   let mHi ← Query.word i L.mantissaHiOff
   let scale ← Query.tag i L.scaleOff
-  let slot ← Query.word i L.slotOff
-  Pure.pure ⟨mLo, mHi, scale, slot⟩
+  Pure.pure ⟨slot, mLo, mHi, scale⟩
 
-theorem querySwitchboard_eval {ι : Type} {l : Nat} (i : ι) (L : SwitchboardLayout) (x : Query.Inputs ι) :
-    (querySwitchboard (l := l) i L).eval x = .ok (decodeSwitchboard (x.acct i).data L) := rfl
+theorem querySwitchboardV2Aggregator_eval {ι : Type} {l : Nat} (i : ι)
+    (L : SwitchboardV2AggregatorLayout) (x : Query.Inputs ι) :
+    (querySwitchboardV2Aggregator (l := l) i L).eval x =
+      .ok (decodeSwitchboardV2Aggregator (x.acct i).data L) := rfl
 
-theorem querySwitchboard_bounded {ι : Type} {l : Nat} (i : ι) {L : SwitchboardLayout}
-    (hwf : L.WellFormed) {x : Query.Inputs ι}
+theorem querySwitchboardV2Aggregator_bounded {ι : Type} {l : Nat} (i : ι)
+    {L : SwitchboardV2AggregatorLayout} (hwf : L.WellFormed) {x : Query.Inputs ι}
     (hLen : L.minSize ≤ (UInt64.ofNat (x.acct i).data.size).toNat) :
-    (querySwitchboard (l := l) i L).bounded x := by
-  rcases hwf with ⟨hLo, hHi, hSc, hSl⟩
-  refine ⟨fits_sub hLen hLo, fun _ _ => ⟨fits_sub hLen hHi, fun _ _ =>
-    ⟨fits_sub hLen hSc, fun _ _ => ⟨fits_sub hLen hSl, fun _ _ => trivial⟩⟩⟩⟩
+    (querySwitchboardV2Aggregator (l := l) i L).bounded x := by
+  rcases hwf with ⟨hSl, hLo, hHi, hSc⟩
+  refine ⟨fits_sub hLen hSl, fun _ _ => ⟨fits_sub hLen hLo, fun _ _ =>
+    ⟨fits_sub hLen hHi, fun _ _ => ⟨fits_sub hLen hSc, fun _ _ => trivial⟩⟩⟩⟩
 
-/-- Checked Switchboard validity predicate (positive mantissa, bounded scale, fresh slot). -/
-def SwitchboardValid (r : SwitchboardReading) (currentSlot maxAgeSlots : UInt64)
+def SwitchboardV2Valid (r : SwitchboardV2Reading) (currentSlot maxAgeSlots : UInt64)
     (maxScale : UInt32 := 18) : Prop :=
-  0 < r.mantissaInt ∧ r.scale ≤ maxScale ∧ FeedFreshSlot currentSlot r.slot maxAgeSlots
+  0 < r.mantissaInt ∧ r.scale ≤ maxScale ∧ FeedFreshSlot currentSlot r.roundOpenSlot maxAgeSlots
 
-@[inline] def requireValidSwitchboard (r : SwitchboardReading) (currentSlot maxAgeSlots err : UInt64)
-    (maxScale : UInt32 := 18) : Query.Scalar Unit := do
+@[inline] def requireValidSwitchboardV2 (r : SwitchboardV2Reading)
+    (currentSlot maxAgeSlots err : UInt64) (maxScale : UInt32 := 18) : Query.Scalar Unit := do
   Query.Scalar.require (isPosI128 r.mantissaLo r.mantissaHi) err
   Query.Scalar.require (r.scale <= maxScale) err
-  requireFreshSlot currentSlot r.slot maxAgeSlots err
+  requireFreshSlot currentSlot r.roundOpenSlot maxAgeSlots err
 
-theorem requireValidSwitchboard_eval_ok_iff (r : SwitchboardReading)
+theorem requireValidSwitchboardV2_eval_ok_iff (r : SwitchboardV2Reading)
     (currentSlot maxAgeSlots err : UInt64) (maxScale : UInt32) :
-    (requireValidSwitchboard r currentSlot maxAgeSlots err maxScale).eval = .ok () ↔
-      SwitchboardValid r currentSlot maxAgeSlots maxScale := by
-  unfold requireValidSwitchboard SwitchboardValid SwitchboardReading.mantissaInt
+    (requireValidSwitchboardV2 r currentSlot maxAgeSlots err maxScale).eval = .ok () ↔
+      SwitchboardV2Valid r currentSlot maxAgeSlots maxScale := by
+  unfold requireValidSwitchboardV2 SwitchboardV2Valid SwitchboardV2Reading.mantissaInt
   simp only [Query.Scalar.eval_ok_bind, Query.Scalar.eval_ok_require, isPosI128_iff,
     decide_eq_true_eq, requireFreshSlot_eval_ok_iff]
   exact ⟨fun ⟨_, hM, _, hS, hF⟩ => ⟨hM, hS, hF⟩, fun ⟨hM, hS, hF⟩ => ⟨(), hM, (), hS, hF⟩⟩
+
+/-- Official Switchboard On-Demand `PullFeedAccountData` layout (`PRECISION = 18`, `CurrentResult`
+    at byte 2264, `minSize = 2392`, matching `Percolator/OracleAdapter.lean`). -/
+structure SwitchboardOnDemandLayout where
+  resValLoOff   : UInt64 := 2264
+  resValHiOff   : UInt64 := 2272
+  resStdLoOff   : UInt64 := 2280
+  resStdHiOff   : UInt64 := 2288
+  numSamplesOff : UInt64 := 2360
+  resSlotOff    : UInt64 := 2368
+  minSize       : Nat := 2392
+
+def SwitchboardOnDemandLayout.WellFormed (L : SwitchboardOnDemandLayout) : Prop :=
+  L.resValLoOff.toNat + 8 ≤ L.minSize ∧ L.resValHiOff.toNat + 8 ≤ L.minSize ∧
+  L.resStdLoOff.toNat + 8 ≤ L.minSize ∧ L.resStdHiOff.toNat + 8 ≤ L.minSize ∧
+  L.numSamplesOff.toNat + 1 ≤ L.minSize ∧ L.resSlotOff.toNat + 8 ≤ L.minSize
+
+abbrev switchboardOnDemandLayout : SwitchboardOnDemandLayout := {}
+
+theorem switchboardOnDemandLayout_wf : switchboardOnDemandLayout.WellFormed := by
+  unfold SwitchboardOnDemandLayout.WellFormed switchboardOnDemandLayout
+  decide
+
+structure SwitchboardOnDemandReading where
+  valLo      : UInt64
+  valHi      : UInt64
+  stdLo      : UInt64
+  stdHi      : UInt64
+  numSamples : UInt8
+  slot       : UInt64
+  deriving DecidableEq, Repr
+
+def SwitchboardOnDemandReading.valueInt (r : SwitchboardOnDemandReading) : Int :=
+  u128ToI128 r.valLo r.valHi
+
+def decodeSwitchboardOnDemand (ba : ByteArray)
+    (L : SwitchboardOnDemandLayout := switchboardOnDemandLayout) : SwitchboardOnDemandReading where
+  valLo := byteArrayReadU64 ba L.resValLoOff.toNat
+  valHi := byteArrayReadU64 ba L.resValHiOff.toNat
+  stdLo := byteArrayReadU64 ba L.resStdLoOff.toNat
+  stdHi := byteArrayReadU64 ba L.resStdHiOff.toNat
+  numSamples := byteArrayRead ba L.numSamplesOff.toNat
+  slot := byteArrayReadU64 ba L.resSlotOff.toNat
+
+@[inline] def querySwitchboardOnDemand {ι : Type} {l : Nat} (i : ι)
+    (L : SwitchboardOnDemandLayout := switchboardOnDemandLayout) :
+    Query ι l SwitchboardOnDemandReading := do
+  let vLo ← Query.word i L.resValLoOff
+  let vHi ← Query.word i L.resValHiOff
+  let sLo ← Query.word i L.resStdLoOff
+  let sHi ← Query.word i L.resStdHiOff
+  let nSamp ← Query.byte i L.numSamplesOff
+  let slot ← Query.word i L.resSlotOff
+  Pure.pure ⟨vLo, vHi, sLo, sHi, nSamp, slot⟩
+
+theorem querySwitchboardOnDemand_eval {ι : Type} {l : Nat} (i : ι)
+    (L : SwitchboardOnDemandLayout) (x : Query.Inputs ι) :
+    (querySwitchboardOnDemand (l := l) i L).eval x =
+      .ok (decodeSwitchboardOnDemand (x.acct i).data L) := rfl
+
+theorem querySwitchboardOnDemand_bounded {ι : Type} {l : Nat} (i : ι)
+    {L : SwitchboardOnDemandLayout} (hwf : L.WellFormed) {x : Query.Inputs ι}
+    (hLen : L.minSize ≤ (UInt64.ofNat (x.acct i).data.size).toNat) :
+    (querySwitchboardOnDemand (l := l) i L).bounded x := by
+  rcases hwf with ⟨h1, h2, h3, h4, h5, h6⟩
+  refine ⟨fits_sub hLen h1, fun _ _ => ⟨fits_sub hLen h2, fun _ _ =>
+    ⟨fits_sub hLen h3, fun _ _ => ⟨fits_sub hLen h4, fun _ _ =>
+    ⟨fits_sub hLen h5, fun _ _ => ⟨fits_sub hLen h6, fun _ _ => trivial⟩⟩⟩⟩⟩⟩
 
 end LeanSVM.Verify.DslFeeds
 
