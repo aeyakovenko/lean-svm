@@ -249,6 +249,93 @@ theorem param_reaches_ix_load :
     exact absurd hBelow (by decide)
   · exact hIn
 
+private theorem walkInput_valid :
+    ValidDataLenEntryState walkCert emptyLayout (walkProg 8) ixInput :=
+  { hMinSlots := by decide
+    hHeaders := fun _ h => by cases h
+    hIxHeaders := ⟨by decide, by decide⟩
+    hInputPtr := rfl
+    hRodata := rfl
+    hStackLo := by decide
+    hStackHi := by decide
+    hStdAbi := by decide }
+
+/-- Same on the one-argument entry: the walk from `input + 8` reaches the `ix[0]` load. -/
+theorem walk_reaches_ix_load :
+    ∃ c : IRCursor,
+      c.stmts = [.load .b1 4 2 8] ∧
+      IRReachWithCalls (walkProg 8)
+        (initCursor (walkProg 8) ixInput (walkProg 8).entry.blocks[0]!) c ∧
+      IxAccessInBounds emptyLayout (c.st.vregs 2 + signExt16 8) 1 := by
+  let c0 := initCursor (walkProg 8) ixInput (walkProg 8).entry.blocks[0]!
+  have hV0 : c0.st.vregs 0 = ACC_MEM_LO := rfl
+  have hN : loadBytes c0.st.mem (c0.st.vregs 0 + signExt16 0) .b8 = 0 := by
+    rw [hV0]
+    decide
+  let c1 : IRCursor := { c0 with stmts := [], st := c0.st.setVReg 1 0 }
+  have hS1 : IRStep (walkProg 8) c0 c1 := by
+    have hEval : evalIRStmt (.load .b8 1 0 0) c0.st = some (c0.st.setVReg 1 0) := by
+      simp only [evalIRStmt, hN]
+    exact .plain rfl rfl hEval
+  let c2 : IRCursor := { c1 with
+    bid := 2, stmts := [.binImm .add64 2 0 8, .load .b8 3 2 0],
+    st := bindBlockParams #[] #[] c1.st }
+  have hJ1 : IRStep (walkProg 8) c1 c2 := by
+    have hTerm : evalIRTerm ((walkProg 8).entry.blocks[0]!).term c1.st = .jump 2 #[] := by
+      simp [walkProg, evalIRTerm, c1, IRState.setVReg, CmpOp.evalU64]
+      decide
+    have hB0 : findBlock? c1.func.blocks.toList 0 = some (walkProg 8).entry.blocks[0]! := by
+      change findBlock? (walkProg 8).entry.blocks.toList 0 = some (walkProg 8).entry.blocks[0]!
+      decide
+    have hB2 : findBlock? c1.func.blocks.toList 2 = some (walkProg 8).entry.blocks[2]! := by
+      change findBlock? (walkProg 8).entry.blocks.toList 2 = some (walkProg 8).entry.blocks[2]!
+      decide
+    exact .jump rfl hB0 hTerm hB2 rfl
+  let c3 : IRCursor := { c2 with
+    stmts := [.load .b8 3 2 0], st := c2.st.setVReg 2 (c2.st.vregs 0 + signExt32 8) }
+  have hS2 : IRStep (walkProg 8) c2 c3 := .plain rfl rfl rfl
+  have hV2 : c3.st.vregs 2 = ACC_MEM_LO + 8 := by
+    change ACC_MEM_LO + signExt32 8 = ACC_MEM_LO + 8
+    decide
+  have hL : loadBytes c3.st.mem (c3.st.vregs 2 + signExt16 0) .b8 = 1 := by
+    rw [hV2]
+    decide
+  let c4 : IRCursor := { c3 with stmts := [], st := c3.st.setVReg 3 1 }
+  have hS3 : IRStep (walkProg 8) c3 c4 := by
+    have hEval : evalIRStmt (.load .b8 3 2 0) c3.st = some (c3.st.setVReg 3 1) := by
+      simp only [evalIRStmt, hL]
+    exact .plain rfl rfl hEval
+  let c5 : IRCursor := { c4 with
+    bid := 3, stmts := [.load .b1 4 2 8], st := bindBlockParams #[] #[] c4.st }
+  have hJ2 : IRStep (walkProg 8) c4 c5 := by
+    have hTerm : evalIRTerm ((walkProg 8).entry.blocks[2]!).term c4.st = .jump 3 #[] := by
+      simp [walkProg, evalIRTerm, c4, IRState.setVReg, CmpOp.evalU64]
+      decide
+    have hB2 : findBlock? c4.func.blocks.toList 2 = some (walkProg 8).entry.blocks[2]! := by
+      change findBlock? (walkProg 8).entry.blocks.toList 2 = some (walkProg 8).entry.blocks[2]!
+      decide
+    have hB3 : findBlock? c4.func.blocks.toList 3 = some (walkProg 8).entry.blocks[3]! := by
+      change findBlock? (walkProg 8).entry.blocks.toList 3 = some (walkProg 8).entry.blocks[3]!
+      decide
+    exact .jump rfl hB2 hTerm hB3 rfl
+  have hReach : IRReachWithCalls (walkProg 8) c0 c5 :=
+    irReachWithCalls_of_irSegs
+      (.step hS1 (.step hJ1 (.step hS2 (.step hS3 (.single hJ2)))))
+  refine ⟨c5, rfl, hReach, ?_⟩
+  have hCpi : CpiHostBounded emptyLayout ixInput.hostState :=
+    fun _ _ _ _ _ _ _ _ _ _ h => by cases h
+  have h := checkDataLenBounds_ix_loads (layout := emptyLayout) walk_ix0_checks
+    walkInput_valid hCpi (by rfl) hReach (sz := .b1) (d := 4) (base := 2) (off := 8)
+    (rest := []) rfl
+  have hAddr : c5.st.vregs 2 + signExt16 8 = emptyLayout.ixBase := by
+    change c3.st.vregs 2 + signExt16 8 = emptyLayout.ixBase
+    rw [hV2]
+    decide
+  rcases h with hBelow | hIn
+  · rw [hAddr] at hBelow
+    exact absurd hBelow (by decide)
+  · exact hIn
+
 end LeanSVM.Compiler.DataLenBounds.IxTests
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Compiler.DataLenBounds.IxTests"
