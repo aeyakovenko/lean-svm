@@ -9,6 +9,7 @@ import LeanSVM.Verify.DslLoop
 import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslCpiEffect
+import LeanSVM.Verify.DslCpiEffectExt
 import LeanSVM.Verify.DslLifecycle
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslLedger
@@ -82,6 +83,9 @@ export LeanSVM.Verify.DslBranch
 export LeanSVM.Verify.DslCpiEffect
   (TOKEN2022_ATA_SIZE requirePubkeyEq requireTokenAccount2022 requireSafeCollateralMint
    CalleePostSpec CpiEffect VerifiedCpiEffectHandler)
+
+export LeanSVM.Verify.DslCpiEffectExt
+  (allSlotsClockPred VerifiedCpiClockHandler)
 
 export LeanSVM.Verify.DslLifecycle
   (MAX_REALLOC_INCREASE VerifiedCreateHandler VerifiedReallocHandler)

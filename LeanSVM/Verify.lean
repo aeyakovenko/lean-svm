@@ -152,6 +152,7 @@ import LeanSVM.Verify.DslLoop
 import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslCpiEffect
+import LeanSVM.Verify.DslCpiEffectExt
 import LeanSVM.Verify.DslLifecycle
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslLedger

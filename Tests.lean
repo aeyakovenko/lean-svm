@@ -4,6 +4,7 @@ import LeanSVM.Verify.DslLoopTest
 import LeanSVM.Verify.DslMultiWriteTest
 import LeanSVM.Verify.DslBranchTest
 import LeanSVM.Verify.DslCpiEffectTest
+import LeanSVM.Verify.DslCpiClockT22Test
 import LeanSVM.Verify.DslLifecycleTest
 import LeanSVM.Verify.DslGenericEntryTest
 import LeanSVM.Verify.DslLedgerTest

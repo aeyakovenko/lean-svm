@@ -6,6 +6,7 @@ import LeanSVM.Verify.DslLoop
 import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslCpiEffect
+import LeanSVM.Verify.DslCpiEffectExt
 
 /-!
 Compilable generic entry point (`parsePrefixFlat`, `withPrefixFlat`, `dsl_entry`, `unroll_entry`,
@@ -28,6 +29,7 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Verify.DslArith LeanSVM.Verify.DslEvent LeanSVM.Verify.DslLoop
 open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBranch LeanSVM.Verify.DslCpiEffect
+open LeanSVM.Verify.DslCpiEffectExt
 
 /-! ### 1. `SolanaM` Monad Normalization Lemmas -/
 
@@ -132,7 +134,8 @@ open Lean Meta Elab Term
 private def dslCarrierTypes : NameSet :=
   [ ``VerifiedHandler, ``VerifiedHandler2, ``VerifiedHandlerEv,
     ``VerifiedHandlerN, ``VerifiedHandlerNEv, ``BranchHandlerN, ``BranchHandlerNEv,
-    ``VerifiedCpiHandler2, ``VerifiedCpiEffectHandler, ``VerifiedCloseHandler,
+    ``VerifiedCpiHandler2, ``VerifiedCpiEffectHandler, ``VerifiedCpiClockHandler,
+    ``VerifiedCloseHandler,
     ``Query.Update, ``Query.Update2, ``UpdateEv, ``UpdateN, ``UpdateNEv,
     ``BranchUpdateN, ``BranchUpdateNEv,
     ``Query.CpiUpdate2, ``Query.Close,
@@ -160,7 +163,10 @@ private def entryExtraDecls : Array Name := #[
   ``VerifiedCpiHandler2.entry, ``VerifiedCpiHandler2.run, ``VerifiedCpiHandler2.toCpiUpdate2,
   ``VerifiedCpiEffectHandler.entry, ``VerifiedCpiEffectHandler.run,
   ``VerifiedCpiEffectHandler.toCpiHandler, ``VerifiedCpiEffectHandler.toCpiUpdate2,
-  ``VerifiedCpiEffectHandler.withPreRead, ``CpiEffect.toAfter, ``CpiEffect.runSplTransfer2022,
+  ``VerifiedCpiEffectHandler.withPreRead, ``VerifiedCpiEffectHandler.withPreReadClock,
+  ``VerifiedCpiClockHandler.entry, ``VerifiedCpiClockHandler.run,
+  ``DslCpiEffectExt.allSlotsClockPred,
+  ``CpiEffect.toAfter, ``CpiEffect.runSplTransfer2022,
   ``VerifiedCloseHandler.entry, ``VerifiedCloseHandler.entryNoClock,
   ``VerifiedCloseHandler.run, ``VerifiedCloseHandler.toClose,
   ``parsePrefixStrict, ``parseSlotsStrict,
