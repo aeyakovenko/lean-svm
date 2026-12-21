@@ -385,28 +385,27 @@ theorem bind_step_eq {α β : Type} {m : SolanaM α} {k : α → SolanaM β}
 
 private theorem mirrorExecTransferChecked_step
     {tokProg src mint dst auth : AccountView} {accs4Ptr signersPtr buf : Ptr}
-    {amt : UInt64} {decimals : UInt8} {sA s1 sD0 sD1 sD2 sM sI u sPost : SvmState}
+    {amt : UInt64} {decimals : UInt8} {sA s1 sD0 sD1 sD2 sM sI u : SvmState}
     (hA0 : sA.readU64 accs4Ptr = src) (hA1 : sA.readU64 (accs4Ptr + 8) = mint)
     (hA2 : sA.readU64 (accs4Ptr + 16) = dst) (hA3 : sA.readU64 (accs4Ptr + 24) = auth)
     (hAlloc : stackAlloc 344 sA = .ok buf s1) (hD0 : storeU8 (buf + 328) 0 12 s1 = .ok () sD0)
     (hD1 : storeU64 (buf + 328) 1 amt sD0 = .ok () sD1) (hD2 : storeU8 (buf + 328) 9 decimals sD1 = .ok () sD2)
     (hM : writeMetasList (buf + 40) [(src, 1, 0), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)] sD2 = .ok () sM)
     (hI : writeInfosList (buf + 104) [src, mint, dst, auth] sM = .ok () sI)
-    (hX : CPI.writeInstruction buf tokProg.keyPtr (buf + 40) 4 (buf + 328) 10 sI = .ok () u)
-    (hSys : (do
+    (hX : CPI.writeInstruction buf tokProg.keyPtr (buf + 40) 4 (buf + 328) 10 sI = .ok () u) :
+    mirrorExecTransferChecked tokProg accs4Ptr amt decimals signersPtr sA =
+      (do
         let rc ← sysInvokeSignedC buf (buf + 104) 4 signersPtr (if signersPtr == 0 then 0 else 1)
-        SolanaM.require (rc == 0) rc) u = .ok () sPost) :
-    mirrorExecTransferChecked tokProg accs4Ptr amt decimals signersPtr sA = .ok () sPost := by
+        SolanaM.require (rc == 0) rc) u := by
   unfold mirrorExecTransferChecked
   rw [bind_step_eq (show loadU64 accs4Ptr 0 sA = .ok src sA by simp only [loadU64, rawLoadU64, u64_add_0, hA0]),
     bind_step_eq (show loadU64 accs4Ptr 8 sA = .ok mint sA by simp only [loadU64, rawLoadU64, hA1]),
     bind_step_eq (show loadU64 accs4Ptr 16 sA = .ok dst sA by simp only [loadU64, rawLoadU64, hA2]),
     bind_step_eq (show loadU64 accs4Ptr 24 sA = .ok auth sA by simp only [loadU64, rawLoadU64, hA3]),
     bind_step_eq hAlloc, bind_step_eq hD0, bind_step_eq hD1, bind_step_eq hD2]
-  rw [writeMetasList_bind4, writeInfosList_bind4]
-  exact bind_unit3_ok hM hI hX hSys
+  rw [writeMetasList_bind4, writeInfosList_bind4, bind_step_eq hM, bind_step_eq hI, bind_step_eq hX]
 
-private theorem mirrorExec_stage_and_marshal
+theorem mirrorExec_stage_and_marshal
     {tokProg src mint dst auth : AccountView} {accs4Ptr signersPtr buf : Ptr}
     {amt : UInt64} {decimals : UInt8} {sA : SvmState}
     (hBufEq : buf = sA.stackSp - 344)
@@ -418,12 +417,11 @@ private theorem mirrorExec_stage_and_marshal
     let views : List AccountView := [src, mint, dst, auth]
     let L := metasFirstLayout buf entries views signersPtr (if signersPtr == 0 then 0 else 1)
     ∃ (u : SvmState),
-      (∀ sPost,
+      mirrorExecTransferChecked tokProg accs4Ptr amt decimals signersPtr sA =
         (do
           let rc ← sysInvokeSignedC L.call.ixPtr L.call.infosPtr L.call.infosLen
             L.call.seedsPtr L.call.seedsLen
-          SolanaM.require (rc == 0) rc) u = .ok () sPost →
-        mirrorExecTransferChecked tokProg accs4Ptr amt decimals signersPtr sA = .ok () sPost) ∧
+          SolanaM.require (rc == 0) rc) u ∧
       CpiInvokeSpec sA u L.call tokProg ⟨buf + 328, 10⟩ entries views ∧
       CpiScratchFrame buf sA.stackSp sA u ∧
       (L.call.inv u).metasPtr = buf + 40 ∧
@@ -531,8 +529,7 @@ private theorem mirrorExec_stage_and_marshal
     (List.cons.inj hBr2).1, hAmtU, hDecU,
     hXFields.1.trans (hIFields.1.trans (hMFields.1.trans hD2Base)),
     hXFields.2.trans (hIFields.2.trans (hMFields.2.trans hD2Link)), bg.nz0⟩
-  intro sPost hSys
-  exact mirrorExecTransferChecked_step hA0 hA1 hA2 hA3 hAlloc hD0 hD1 hD2 hM hI hX hSys
+  exact mirrorExecTransferChecked_step hA0 hA1 hA2 hA3 hAlloc hD0 hD1 hD2 hM hI hX
 
 /-- Constructive forward execution of `mirrorExecTransferChecked` for ANY callee handler satisfying
     `TransferCalleeAdmits` (shared by classic SPL v1 and Token-2022, unsigned and PDA-signed). -/
@@ -742,7 +739,7 @@ theorem mirrorExecTransferChecked_fwd
   subst hEqPost
   obtain ⟨_, _, _, _, _, hSpEq, hHEq, hCEq, hSlEq, _, _, _⟩ :=
     sysInvokeSignedC_ok0_elim _ _ _ _ _ _ _ hSys0
-  exact ⟨sPost, hStepExec sPost hSys, ⟨hSrcBalPost, hDstBalPost, hFramePost, hTrace,
+  exact ⟨sPost, hStepExec.trans hSys, ⟨hSrcBalPost, hDstBalPost, hFramePost, hTrace,
     hSpEq.trans (scU.sp.trans hSpSub.symm), hHEq.trans (scU.handler.trans hAH),
     hCEq.trans (scU.caller.trans hAC), hSlEq.trans (scU.slot.trans hASlot)⟩⟩
 
