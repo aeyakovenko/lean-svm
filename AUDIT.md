@@ -25,9 +25,9 @@ For a detailed module-by-module map of `LeanSVM/Svm/`, see [`LeanSVM/Svm/Spec/RE
 |---|---:|---|---|
 | [`LeanSVM/Svm/Spec.lean`](LeanSVM/Svm/Spec.lean) | 373 / 287 | Zero-import clean-room SVM account-DB DSL (`Acct`/`Db`/`Ix`, `bt`/`rd`/`wr`/`sub64`, handler IR `V`/`C`/`E`/`H`, ownership rule `OwnRule`/`World`, traces `Step`/`Reach`, `Witnessed`) | Once (if program uses `Svm.Spec`) |
 | [`LeanSVM/Svm/Chain.lean`](LeanSVM/Svm/Chain.lean) | 450 / 383 | Compiler-validator-free compilation-chain statement (`ChainRefines`, `ChainExecSpec`, `RawOutcome`, `serializeTxWithRodata`, `overlayRodata`) | Statement once |
-| [`LeanSVM/Svm/Decl.lean`](LeanSVM/Svm/Decl.lean) | 84 / 40 | Declarative handler & query boundary (`Query`, `VerifiedHandler`, `VerifiedHandler2`, `VerifiedCpiHandler2`, `VerifiedCloseHandler`, `Witnessed`, `WitnessKit`) | Statements once |
+| [`LeanSVM/Svm/Decl.lean`](LeanSVM/Svm/Decl.lean) | 149 / 89 | Declarative handler, query, and `Dsl*` boundary (`Query`, `VerifiedHandler`, `VerifiedHandler2`, `VerifiedCpiHandler2`, `VerifiedCloseHandler`, `Dsl*` combinators, `Witnessed`, `WitnessKit`) | Statements once |
 | [`LeanSVM/Svm/WitnessKit.lean`](LeanSVM/Svm/WitnessKit.lean) | 285 / 205 | Concrete byte-buffer and `Chain` constructors (`mkZeroBytes`, `patchFieldList`, `mkChain`) | Definitions once |
-| [`LeanSVM/Svm/Checker.lean`](LeanSVM/Svm/Checker.lean) | 1,313 / 1,158 | CI audit-boundary checker (`#audit_check`, `#audit_report`) | Once (or cross-check manually via §4.2) |
+| [`LeanSVM/Svm/Checker.lean`](LeanSVM/Svm/Checker.lean) | 1,370 / 1,200 | CI audit-boundary checker (`#audit_check`, `#audit_report`, Rule 2 `Svm.Decl` check) | Once (or cross-check manually via §4.2) |
 
 ### 1.2 Full Bytes-Chain Semantic Files (Read Once for `ChainRefines`)
 
@@ -37,26 +37,30 @@ are kernel-checked and contribute **0 audit LOC** (exact declaration-level keep/
 
 | Subsystem | Files | Total / Code LOC | Audited Semantics (definitions only) |
 |---|---|---:|---|
-| **sBPF v3 ISA & raw bytecode machine** | [`SBPF/ISA.lean`](LeanSVM/SBPF/ISA.lean), [`SBPF/RawDecoder.lean`](LeanSVM/SBPF/RawDecoder.lean), [`SBPF/AssembleSound.lean`](LeanSVM/SBPF/AssembleSound.lean), [`Compiler/ProgramMachine.lean`](LeanSVM/Compiler/ProgramMachine.lean), `RodataMirror` in [`Compiler/ProgramRefinement.lean`](LeanSVM/Compiler/ProgramRefinement.lean), ISA block of [`Compiler/Proofs.lean`](LeanSVM/Compiler/Proofs.lean) | 1,965 / 1,679 (+ `RodataMirror` in `ProgramRefinement.lean` & ~149 ISA def LOC in `Proofs.lean`) | `Reg`/`Insn`/`AluOp`/`JmpCond`/`MemSize`, `decodeWordAt`/`decodeInsnAt`/`syscallOfHash` (looks up `knownSyscallHashes` directly without reaching `murmur3_32`), `execInsnChecked`, `MachineState`/`CallFrame`/`initState`, `RodataMirror` (`ProgramRefinement.lean:2093`), `rawStepAt`/`rawMachineRun`/`RawMachineHalts` |
+| **sBPF v3 ISA & raw bytecode machine** | [`SBPF/ISA.lean`](LeanSVM/SBPF/ISA.lean), [`SBPF/RawDecoder.lean`](LeanSVM/SBPF/RawDecoder.lean), [`SBPF/AssembleSound.lean`](LeanSVM/SBPF/AssembleSound.lean), [`Compiler/ProgramMachine.lean`](LeanSVM/Compiler/ProgramMachine.lean), `RodataMirror` in [`Compiler/ProgramRefinement.lean`](LeanSVM/Compiler/ProgramRefinement.lean), ISA block of [`Compiler/Proofs.lean`](LeanSVM/Compiler/Proofs.lean) | 1,966 / 1,679 (+ `RodataMirror` in `ProgramRefinement.lean` & ~149 ISA def LOC in `Proofs.lean`) | `Reg`/`Insn`/`AluOp`/`JmpCond`/`MemSize`, `decodeWordAt`/`decodeInsnAt`/`syscallOfHash` (looks up `knownSyscallHashes` directly without reaching `murmur3_32`), `execInsnChecked`, `MachineState`/`CallFrame`/`initState`, `RodataMirror` (`ProgramRefinement.lean:2093`), `rawStepAt`/`rawMachineRun`/`RawMachineHalts` |
 | **ELF64 sBPF v3 readback** | [`SBPF/ElfReadback.lean`](LeanSVM/SBPF/ElfReadback.lean) | 1,303 / 63 audited defs (+ universal readback theorem) | `checkRodataTable`, `elfReadLE`, `verifyCertifiedElfBytes` (header magic, `e_machine = 247`, `e_flags = 3`, `e_entry = 0x100000000`, `PT_LOAD` `.text`/`.rodata` segments, `.text` section header; imports only `LeanSVM.Compiler.IR` for `RodataTable`). Also proves `verifyCertifiedElfBytes_assembled` once universally for `elfHeaderPrefix rodata text.size ++ text ++ elfSectionSuffix rodata text.size` (0 audited LOC added; eliminates the 29.7 GB per-program kernel OOM). |
-| **Serialization ABI, account model & runtime contract** | [`Types.lean`](LeanSVM/Types.lean), [`Input.lean`](LeanSVM/Input.lean), [`Verify/Layout.lean`](LeanSVM/Verify/Layout.lean), [`Compiler/LowerObservation.lean`](LeanSVM/Compiler/LowerObservation.lean), [`Compiler/EntrypointSemantics.lean`](LeanSVM/Compiler/EntrypointSemantics.lean), [`Compiler/ExecutionContract.lean`](LeanSVM/Compiler/ExecutionContract.lean), [`Verify/World.lean`](LeanSVM/Verify/World.lean) | 5,862 / 4,793 | `Ptr`/`Pubkey`/`Err`, `ABI.*`/`ACC_MEM_LO`/`STACK_MEM_LO`/`STACK_MEM_HI`, `ValidSerializedInput` (`Layout.lean:143`), `Input`/`Output`/`observeHost`, `InputRep`/`RuntimeInputContract`/`sbpfInitStackSp`/`serializeTxWithCpiSp`/`AccMemEq`/`machineSvmState`/`CommitSlotsInAccMem`, `Chain`/`TxAccMeta`/`serializeTx`/`commitTx` |
-| **Syscalls, cryptography & CPI specifications** | [`Runtime.lean`](LeanSVM/Runtime.lean), [`CPI.lean`](LeanSVM/CPI.lean), [`Verify/ChainExt.lean`](LeanSVM/Verify/ChainExt.lean), [`Compiler/CompileProofs.lean`](LeanSVM/Compiler/CompileProofs.lean), `IRSyscallSem` in [`Compiler/ProgramRefinement.lean`](LeanSVM/Compiler/ProgramRefinement.lean), [`Sha256.lean`](LeanSVM/Sha256.lean), [`Keccak256.lean`](LeanSVM/Keccak256.lean), [`Blake3.lean`](LeanSVM/Blake3.lean), [`Ed25519.lean`](LeanSVM/Ed25519.lean) | 7,916 / 6,325 (+ `IRSyscallSem` at `ProgramRefinement.lean:1214`) | `SvmState`/`SolanaM`/`SolanaM.runEntry`, `sys*` handlers, `defaultCpiHandler`, `CpiInvocation`/`decodeCpiInvocation`/`cpiWriteWindowOf`/`sysInvokeSignedC` (all in `Runtime.lean`), stack-allocated SPL/Token-2022/System CPI callers (`CPI.lean`), `VerifyCpiHandler` (`ChainExt.lean:46`), `SvmMeta`/`IRSyscallSem`/`solanaSyscallSem`, pure `Sha256`/`Keccak256`/`Blake3`/`Ed25519` |
-| **Declarative handler DSL** *(only when promises are stated on handlers)* | [`Verify/Query.lean`](LeanSVM/Verify/Query.lean), [`Verify/VerifiedHandler.lean`](LeanSVM/Verify/VerifiedHandler.lean), [`Verify/VerifiedCpiHandler.lean`](LeanSVM/Verify/VerifiedCpiHandler.lean) | 2,742 / 2,311 | `Query`, `AccountSpec`, `VerifiedHandler`/`VerifiedHandler2`, `VerifiedCpiHandler2`/`VerifiedCloseHandler` |
+| **Serialization ABI, account model & runtime contract** | [`Types.lean`](LeanSVM/Types.lean), [`Input.lean`](LeanSVM/Input.lean), [`Verify/Layout.lean`](LeanSVM/Verify/Layout.lean), [`Compiler/LowerObservation.lean`](LeanSVM/Compiler/LowerObservation.lean), [`Compiler/EntrypointSemantics.lean`](LeanSVM/Compiler/EntrypointSemantics.lean), [`Compiler/ExecutionContract.lean`](LeanSVM/Compiler/ExecutionContract.lean), [`Verify/World.lean`](LeanSVM/Verify/World.lean) | 6,113 / 5,007 | `Ptr`/`Pubkey`/`Err`, `ABI.*`/`ACC_MEM_LO`/`STACK_MEM_LO`/`STACK_MEM_HI`, `ValidSerializedInput` (`Layout.lean:143`), `Input`/`Output`/`observeHost`, `InputRep`/`RuntimeInputContract`/`sbpfInitStackSp`/`serializeTxWithCpiSp`/`AccMemEq`/`machineSvmState`/`CommitSlotsInAccMem`, `Chain`/`TxAccMeta`/`serializeTx`/`commitTx` |
+| **Syscalls, cryptography & CPI specifications** | [`Runtime.lean`](LeanSVM/Runtime.lean), [`CPI.lean`](LeanSVM/CPI.lean), [`Verify/ChainExt.lean`](LeanSVM/Verify/ChainExt.lean), [`Compiler/CompileProofs.lean`](LeanSVM/Compiler/CompileProofs.lean), `IRSyscallSem` in [`Compiler/ProgramRefinement.lean`](LeanSVM/Compiler/ProgramRefinement.lean), [`Sha256.lean`](LeanSVM/Sha256.lean), [`Keccak256.lean`](LeanSVM/Keccak256.lean), [`Blake3.lean`](LeanSVM/Blake3.lean), [`Ed25519.lean`](LeanSVM/Ed25519.lean) | 8,013 / 6,406 (+ `IRSyscallSem` at `ProgramRefinement.lean:1214`) | `SvmState`/`SolanaM`/`SolanaM.runEntry`, `sys*` handlers, `defaultCpiHandler`, `CpiInvocation`/`decodeCpiInvocation`/`cpiWriteWindowOf`/`sysInvokeSignedC` (all in `Runtime.lean`), stack-allocated SPL/Token-2022/System CPI callers (`CPI.lean`), `VerifyCpiHandler` (`ChainExt.lean:46`), `SvmMeta`/`IRSyscallSem`/`solanaSyscallSem`, pure `Sha256`/`Keccak256`/`Blake3`/`Ed25519` |
+| **Declarative handler DSL** *(only when promises are stated on handlers)* | [`Verify/Query.lean`](LeanSVM/Verify/Query.lean), [`Verify/VerifiedHandler.lean`](LeanSVM/Verify/VerifiedHandler.lean), [`Verify/VerifiedCpiHandler.lean`](LeanSVM/Verify/VerifiedCpiHandler.lean) | 2,789 / 2,345 | `Query`, `AccountSpec`, `VerifiedHandler`/`VerifiedHandler2`, `VerifiedCpiHandler2`/`VerifiedCloseHandler` |
 
-**Measured declaration-level audit surface (`SURFACE.md` §3):**
-- Legacy `CheckedArtifact` + `CheckedCursorRuntimeObligations` statements reach **18,107 LOC** (12,680 LOC compiler).
+**Measured declaration-level audit surface (`REVIEW-a759fa0.md`, refreshed from `be6aa01`):**
+- Legacy `CheckedArtifact` + `CheckedCursorRuntimeObligations` statements reach **18,573 LOC** raw
+  (**18,452 LOC** deduped after cutting duplicate-name / macro-token artifacts — real delta vs `be6aa01`:
+  `RawDecoder` hash table `-35`, `Dsl*` unroll `+15` moved from Percolator, `#110` spill validators).
 - Restating over `ChainRefines` (with literal `ByteArray` ELF/text/rodata constants) cuts the lean-svm statement
-  closure to **5,039 LOC** (promises + link), **3,981 LOC** (chain vocabulary + 12 entrypoints), or **2,423 LOC**
-  (MIN-A, promises over machine outcomes), with 26–35 LOC of remaining compiler-module helper dependencies
-  (`IRSyscallSem`, `Proofs.writeByte`/`zeroExt32`, `RawDecoder` jump-label helpers, and `RodataTable` from
-  `Compiler.IR` in `ElfReadback.lean`).
+  closure to **5,318 LOC** raw / **5,270 LOC** deduped (promises + link), **4,159 / 4,111 LOC** (chain vocabulary
+  + 12 entrypoints), or **2,393 / 2,388 LOC** (MIN-A, promises over machine outcomes), with remaining compiler-module
+  helper dependencies (`IRSyscallSem`, `Proofs.writeByte`/`zeroExt32`, `RawDecoder` jump-label helpers, and
+  `RodataTable` from `Compiler.IR` in `ElfReadback.lean`).
 - Extracting `LeanSVM/SBPF/ElfReadback.lean` (importing only `LeanSVM.Compiler.IR`, zero `Compiler.Validate`) and
   moving `AccMemEq`/`machineSvmState`/`CommitSlotsInAccMem` to `ExecutionContract.lean` cut `LeanSVM/Svm/Chain.lean`'s
   transitive import closure from **118 modules (129,523 LOC) to 45 modules (55,016 LOC)** — removing **73
   compiler/certifier modules (-74,507 LOC, -57.5%)**, including `CertifyBase`, `Driver`, `SpillSafe`, `SpillTransfer`,
   `SpillReachability`, `SpillCertSynth`, `OptimizeEndToEnd`, `CheckedArtifact`, and `CertifiedProgramAuto`.
-  (`LeanSVM/Svm/Chain.lean` still transitively imports `AssembleSound`, `ProgramRefinement`, and `ExecutionContract`
-  for `RawMachineHalts`, `RodataMirror`, and `RuntimeInputContract`.)
+- Dead-code purge (`#124` Part B): removed **-57,702 net lines** in `7ca3081` + `3f43b6c` (76 dead files, `iris`
+  dep, `equiv-asymmetric-svm/`, loader models, dead `SolanaProg` front end) and **-9,706 net lines** across 18
+  unused `Verify/` tactic/experiment modules + `Shake256` + `RodataProofs` (**-67,408 total lines purged**, bringing
+  the Lean workspace to **375 `.lean` files / 320,312 LOC**).
 
 ### 1.3 The One Top Theorem (`LeanSVM.Svm.ChainRefines`)
 
@@ -103,11 +107,31 @@ Where:
   2. static `.rodata` bound (`roBase + rodata.size ≤ STACK_MEM_LO`),
   3. CPI privacy (`∀ cpi, cpiTcb cpi → HostRespectsPrivate (cursorSpillPriv ...) cpi (fun _ _ => none)`),
   4. `SourceCorrespondenceOn RuntimeInputContract` (connecting `dispatch` to `MonoProgram`),
-  5. `hSrcObs : ∀ x, x.initStackSp = sbpfInitStackSp → CursorSourceObligations ... x`, and
-  6. nonzero dispatch error codes (`hErrNz : ∀ s errCode post, dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0`).
-  *(Note: the concrete witness `witness_allocOk_chainRefines` currently names `cursorWitnessElf` and
-  `cursorWitnessText.bytes`, which are computed via `Compiler.ElfReplay`; a deployed program's `Audit/`
-  statement should bind literal `ByteArray` constants so `Compiler.ElfReplay` never enters the statement.)*
+  5. `hSrcObs : ∀ x s, RuntimeInputContract x s → x.initStackSp = sbpfInitStackSp → CursorSourceObligations ... x`
+     (quantifier restricted to `RuntimeInputContract` in `#129`, demonstrated on input-reading `readInputEntry` by
+     `witness_readInput_chainRefines` in [`ChainWitnessTest.lean`](LeanSVM/Svm/ChainWitnessTest.lean)), and
+  6. nonzero dispatch error codes (`hErrNz : ∀ x s errCode post, RuntimeInputContract x s →`
+     `dispatch ACC_MEM_LO s = .err errCode post → errCode ≠ 0`).
+  *(Note: `witness_allocOk_chainRefines` and `witness_readInput_chainRefines` currently name ELF/text arrays computed
+  via `Compiler.ElfReplay`, whereas a deployed program's `Audit/` statement should bind literal `ByteArray` constants
+  so `Compiler.ElfReplay` never enters the statement.)*
+
+### 1.4 Rust → Lean Reading Primer (for Solana Engineers)
+
+You do **not** need to read proof tactics (`by ...`) to audit a `lean-svm` specification. Read only `structure`,
+`inductive`, `def`, and the *type* (before `:=`) of each `theorem`:
+
+| Lean 4 syntax | Rust / Solana mental model | What an auditor checks |
+|---|---|---|
+| `structure S where f : T` | `struct S { f: T }` | Field types, units (`UInt64` lamports/atoms vs unbounded `Nat`), and omitted fields |
+| `inductive E \| a (x : T) \| b` | `enum E { A(T), B }` | Exhaustive variants (e.g., `SBPF.Insn`, `SvmError`) |
+| `def f (x : T) : U := body` | Pure `fn f(x: T) -> U` | Executable specification — check exact offsets, little-endian width, overflow/wrapping |
+| `SolanaM α` (`SvmState → Except UInt64 (α × SvmState)`) | `Result<T, u64>` mutating `&mut SvmState` | `.ok a s'` = success with new state `s'`, `.err code s'` = abort with `rc = code` |
+| `Prop` / `∀ x, P x → Q x` | Boolean assertion quantified over all inputs | Check **preconditions** (`P x`): overly strong `P` makes `∀` vacuous! |
+| `∃ w, P w` | Witness existence | Must be paired with a concrete witness (e.g., `Witnessed` / `#audit_check`) proving `P` is satisfiable |
+| `theorem t : Statement := by ...` | Kernel-checked proof of `Statement` | **Read `Statement` only** — skip everything after `:=` (Lean's kernel verifies it under standard axioms) |
+| `UInt64` vs `Nat` / `Int` | `u64` (mod $2^{64}$ wrap!) vs `BigUint` / `BigInt` | Watch `a + b` on `UInt64` (wraps!) vs `a.toNat + b.toNat < 2^64` (checked no-overflow) |
+| `a && b` / `p ∧ q` | `&&` (`Bool`) vs logical AND (`Prop`) | Both mean conjunction (`a == b` is `Bool`, `a = b` is propositional equality) |
 
 ---
 
@@ -246,28 +270,36 @@ When `cmp -s` succeeds (and the literal `elfBytes` in the program's `ChainRefine
 
 Read this list honestly before relying on any end-to-end claim:
 
-1. **Per-program `ChainRefines` premises & closed-certificate discharge:**
-   - `FullCursorReplayCertificate.toChainRefines` and `witness_allocOk_chainRefines`
-     ([`StrictElfDischargeCursor.lean`](LeanSVM/Compiler/StrictElfDischargeCursor.lean)) discharge `ChainRefines`
-     from a closed `FullCursorReplayCertificate` without `hOk`/`hErr` machine-refinement premises or
-     `CheckedArtifact` in the statement, and re-index `x.privateRegion` automatically via
-     `checkedCursorRuntimeObligations_of_contract`.
-   - `toChainRefines` still requires its six explicit proof-side hypotheses (§1.3: the four assembly checks,
-     rodata bound, `HostRespectsPrivate` CPI privacy, `SourceCorrespondenceOn RuntimeInputContract`, `hSrcObs`
-     `CursorSourceObligations` for stack-matching inputs, and nonzero error codes `hErrNz`), and callers must
-     independently prove `ChainExecSpec` / `cpiTcb` non-vacuity.
-   - Today, only the concrete `allocOkEntry` witness (`witnessFullCursorCert`, `stackAllocBytes = 16`) has a
-     closed, kernel-checked `FullCursorReplayCertificate` + `SourceCorrespondenceOn` + `CursorSourceObligations`
-     proof in Lean (and its statement still references `cursorWitnessElf`/`cursorWitnessText.bytes` defined via
-     `Compiler.ElfReplay` rather than literal byte arrays). Discharging real Percolator programs through
-     `toChainRefines` still requires (a) reifying a closed `FullCursorReplayCertificate` term with literal ELF
-     bytes per program and (b) discharging `SourceCorrespondenceOn` (`MetaM` `Lower.lean` extraction ↔
-     `MonoProgram`) and `CursorSourceObligations` (`MonoStepStar` scratch/bump/load bounds) per program.
-2. **Native `--certify` execution (`#124`):**
+1. **Per-program `ChainRefines` residuals R1–R5 (`#124` / `#127`):**
+   - `FullCursorReplayCertificate.toChainRefines`
+     ([`StrictElfDischargeCursor.lean`](LeanSVM/Compiler/StrictElfDischargeCursor.lean))
+     discharges `ChainRefines` without `hOk`/`hErr` refinement premises or `CheckedArtifact` in the statement, and
+     `#129` restricted `hSrcObs`/`hErrNz` to `RuntimeInputContract` (witnessed on both `allocOkEntry` and
+     input-reading `readInputEntry` via `witness_readInput_chainRefines`).
+   - Open residuals before real Percolator ELFs discharge `ChainRefines` end-to-end:
+     - **R1 (closed in-Lean cert + facts-as-data):** only toy witnesses (`allocOkEntry`, `readInputEntry`) have
+       closed kernel-checked `FullCursorReplayCertificate` terms today (and still name `Compiler.ElfReplay` terms
+       rather than literal `ByteArray` constants). Passing register/narrow facts and ABI tables as data makes
+       chunked lowering node checks and `.text` encoding feasible, while per-block `checkNarrowFacts` and the
+       optimizer, machine, spill, and cursor-bundle validators remain open (`#127`).
+     - **R3 (`HostSafePriv` beyond toys):** discharging `HostRespectsPrivate` for real syscall-heavy handlers
+       (`invoke_signed_c`, `sol_sha256`, `try_find_pda`).
+     - **R4 (`CursorSourceObligations`):** quantifier fixed (`#129`), but per-program source scratch/bump/load-bound
+       proofs remain open beyond the two witnesses.
+     - **R5 (`SourceCorrespondenceOn`):** proving `MetaM` `Lower.lean` LCNF extraction matches `MonoProgram` per
+       program.
+2. **Native `--certify` execution & unverified peephole pass (`#124` / `#127`):**
    - Production Percolator builds currently run `lake exe lean-svm certify ...` as native compiled code (a trust
      level comparable to `native_decide`), rather than kernel-checking a closed `FullCursorReplayCertificate` term
      with `decide` inside Lean.
-3. **Remaining Percolator ELFs on `--check-spill` (`#110`):**
+   - `--certify` currently skips the peephole pass — restoring and composing `verifiedPeepholeOptimize_sound`
+     through `of_assembledMachine` (and dropping or proving `bbValueTrackPass`) is tracked in `#127`.
+3. **Declarative `Dsl*` kits & Checker boundary (`#130`, `#132`, `#133`):**
+   - `LeanSVM/Svm/Decl.lean` re-exports the `Dsl*` handler kits (`DslArith`..`DslLiveness`), adding ~15 audit LOC
+     for `dsl_entry` unrolling moved out of Percolator (`#132`), while `LeanSVM/Svm/Checker.lean` enforces Rule 2 over
+     `Svm.Decl` (`#133`), and `scripts/check-kernel.sh` replays `.olean` closures independently with `leanchecker`
+     (`#130`). Downstream programs still need to migrate all remaining manual entrypoints onto certified `dsl_entry`.
+4. **Remaining Percolator ELFs on `--check-spill` (`#110`):**
    - **4 / 12** real Percolator ELFs currently pass `--check-spill` with 0 errors: `EvilMatcher`, `LimitMatcher`,
      `GovernanceModule`, and `InsuranceModule`.
    - Exact remaining blockers on the next ELFs:
@@ -279,12 +311,13 @@ Read this list honestly before relying on any end-to-end claim:
        convergence.
      - Remaining ELFs (e.g. updated PropAmm `Matcher`, `Core`): dynamic loop/offset bounds and multi-helper
        synthesis.
-4. **Uncomposed stage theorems & spec-surface refactors (`#124`):**
+5. **Uncomposed stage theorems & spec-surface refactors (`#124` / `#127`):**
    - ~505 standalone stage-soundness theorems remain in `LeanSVM/Compiler/*` (beyond `assemble_sound` and the
      `FullCursorReplayCertificate.toChainRefines` chain); they should be either composed into the single end-to-end
      path or pruned.
    - `LeanSVM/Svm/Spec.lean` is a clean-room account-DB DSL not yet unified with Percolator's `Verify/World` +
-     `Query` stack.
-   - Three spec-surface refactors (`SURFACE.md` §4) remain open to shrink MIN-A from `2,423` to `1,526` LOC:
-     decoupling `defaultCpiHandler` from `SvmMeta`/`serializeTx` defaults (`-412`), narrowing `solanaSyscallSem`
-     to used syscalls (`-467`), and replacing string-label jumps in `RawDecoder` with raw offsets (`-18`).
+     `Query` stack (the planned 8-file `Svm/Spec` split is tracked in `#127` / `PLAN.md` §4).
+   - Spec-surface refactors (`SURFACE.md` §4 / `PLAN.md`) remain open to shrink MIN-A from `2,388` toward `1,394`
+     LOC: narrowing `solanaSyscallSem` to the 5 shipped syscalls (`-536`), decoupling `defaultCpiHandler` from
+     `SvmMeta`/`serializeTx` defaults (`-412`), aliasing `CryptoPda.sha256 := Sha256.hash` (`-118`), keying
+     syscalls by hash (`-41`), and replacing string-label jumps in `RawDecoder` with raw offsets (`-18`).

@@ -19,9 +19,9 @@ are kernel-checked by Lean 4 and are **not** part of the audited specification.
 |---|---:|---|---|
 | [`LeanSVM/Svm/Spec.lean`](../Spec.lean) | 373 / 287 | Zero-import clean-room SVM account-database DSL: little-endian byte ops (`bt`, `rd`, `wr`, `sub64`, `u64At`, `keyAt`), `Acct`/`Db`/`Ix`, declarative handler IR (`V`/`C`/`E`/`H`/`run`), foreign-program ownership rule (`OwnRule`/`Prog`/`World`), world traces (`Step`/`Reach`), and `Witnessed` non-vacuity combinators | Yes (once) |
 | [`LeanSVM/Svm/Chain.lean`](../Chain.lean) | 450 / 383 | Compiler-validator-free compilation-chain statement: `ChainRefines`, `ChainExecSpec`, `RawOutcome`, `serializeTxWithRodata`, `overlayRodata` (zero `CheckedArtifact`, zero `CertifyBase`, zero `CertifiedProgramAuto`) | Statement only (once) |
-| [`LeanSVM/Svm/Decl.lean`](../Decl.lean) | 84 / 40 | Thin re-export boundary for declarative `Query`, `VerifiedHandler`, `VerifiedHandler2`, `VerifiedCpiHandler2`, `VerifiedCloseHandler`, `Witnessed`, and `WitnessKit` | Statements only (once) |
+| [`LeanSVM/Svm/Decl.lean`](../Decl.lean) | 149 / 89 | Thin re-export boundary for declarative `Query`, `VerifiedHandler`, `VerifiedHandler2`, `VerifiedCpiHandler2`, `VerifiedCloseHandler`, `Dsl*` handler kits, `Witnessed`, and `WitnessKit` | Statements only (once) |
 | [`LeanSVM/Svm/WitnessKit.lean`](../WitnessKit.lean) | 285 / 205 | Fast concrete byte-buffer and `Chain` constructors (`mkZeroBytes`, `patchFieldList`, `mkChain`) used in non-vacuity witnesses | Definitions only (once) |
-| [`LeanSVM/Svm/Checker.lean`](../Checker.lean) | 1,313 / 1,158 | CI audit-surface checker (`#audit_check`, `#audit_report`) enforcing import rules, reach walk, axiom check, 1-to-1 non-trivial witness bijection, and code-line surface reporting | Yes (once, or cross-check manually via `#print axioms`) |
+| [`LeanSVM/Svm/Checker.lean`](../Checker.lean) | 1,370 / 1,200 | CI audit-surface checker (`#audit_check`, `#audit_report`) enforcing import rules, Rule 2 `Svm.Decl` check, reach walk, axiom check, 1-to-1 non-trivial witness bijection, and code-line surface reporting | Yes (once, or cross-check manually via `#print axioms`) |
 
 ## 2. Full Bytes-Chain Specification Vocabulary (Read Once for `ChainRefines`)
 
@@ -34,7 +34,7 @@ declaration-level keep list; proof bodies inside these files are kernel-checked 
 | File | Total / Code LOC | Audited Definitions (statements/semantics only) |
 |---|---:|---|
 | [`LeanSVM/SBPF/ISA.lean`](../../SBPF/ISA.lean) | 612 / 488 | `Reg`, `Insn`, `AluOp`, `JmpCond`, `MemSize`, opcode tables |
-| [`LeanSVM/SBPF/RawDecoder.lean`](../../SBPF/RawDecoder.lean) | 459 / 423 | Raw 64-bit word decode half (`decodeWordAt`, `decodeOneWord`, `decodeInsnAt`, `syscallOfHash`) |
+| [`LeanSVM/SBPF/RawDecoder.lean`](../../SBPF/RawDecoder.lean) | 462 / 425 | Raw 64-bit word decode half (`decodeWordAt`, `decodeOneWord`, `decodeInsnAt`, `syscallOfHash`) |
 | [`LeanSVM/SBPF/AssembleSound.lean`](../../SBPF/AssembleSound.lean) | 455 / 431 | Raw bytecode step & halting predicate (`rawStepAt`, `rawMachineRun`, `RawMachineHalts`) |
 | [`LeanSVM/Compiler/ProgramMachine.lean`](../../Compiler/ProgramMachine.lean) | 437 / 335 | `MachineState`, `CallFrame`, `Status`, `initState`, `MachineInputRel`, `MachineOutputRel` |
 | [`LeanSVM/Compiler/ProgramRefinement.lean`](../../Compiler/ProgramRefinement.lean) | 3,444 / 3,170 | `RodataMirror` (line 2093) and `IRSyscallSem` (line 1214); remaining lines are compiler refinement definitions/proofs not in the statement vocabulary |
@@ -56,7 +56,7 @@ declaration-level keep list; proof bodies inside these files are kernel-checked 
 | [`LeanSVM/Compiler/LowerObservation.lean`](../../Compiler/LowerObservation.lean) | 311 / 217 | `Input`, `Output`, `observeHost` |
 | [`LeanSVM/Compiler/EntrypointSemantics.lean`](../../Compiler/EntrypointSemantics.lean) | 168 / 105 | `Entrypoint`, `InputRep`, `OutputRep` |
 | [`LeanSVM/Compiler/ExecutionContract.lean`](../../Compiler/ExecutionContract.lean) | 869 / 704 | `RuntimeInputContract`, `supportedHostSyscalls`, `sbpfInitStackSp`, `serializeTxWithCpiSp`, `AccMemEq`, `machineSvmState`, `CommitSlotsInAccMem` |
-| [`LeanSVM/Verify/World.lean`](../../Verify/World.lean) | 2,653 / 2,247 | `Chain`, `ChainAcct`, `TxAccMeta`, `serializeTx`, `commitTx`, `executeChainTxn` |
+| [`LeanSVM/Verify/World.lean`](../../Verify/World.lean) | 2,904 / 2,461 | `Chain`, `ChainAcct`, `TxAccMeta`, `serializeTx`, `commitTx`, `executeChainTxn` |
 
 ### 2.4 Syscalls, Cryptography & CPI Specifications
 
@@ -64,7 +64,7 @@ declaration-level keep list; proof bodies inside these files are kernel-checked 
 |---|---:|---|
 | [`LeanSVM/Runtime.lean`](../../Runtime.lean) | 4,055 / 3,239 | `SvmState`, `SolanaM`, `SolanaM.runEntry`, `sys*` syscall handlers, `defaultCpiHandler`, `CpiInvocation`, `decodeCpiInvocation`, `cpiWriteWindowOf`, `sysInvokeSignedC` |
 | [`LeanSVM/CPI.lean`](../../CPI.lean) | 946 / 786 | Zero-heap stack-allocated SPL Token, Token-2022, and System Program CPI marshaling & caller helpers (`writeMeta`, `writeInfo`, `tokenTransferChecked*`, `systemTransfer*`) |
-| [`LeanSVM/Verify/ChainExt.lean`](../../Verify/ChainExt.lean) | 1,221 / 965 | `VerifyCpiHandler` (line 46) and serialized-chain CPI helpers |
+| [`LeanSVM/Verify/ChainExt.lean`](../../Verify/ChainExt.lean) | 1,318 / 1,046 | `VerifyCpiHandler` (line 46) and serialized-chain CPI helpers |
 | [`LeanSVM/Compiler/CompileProofs.lean`](../../Compiler/CompileProofs.lean) | 589 / 529 | `solanaSyscallSem` (`IRSyscallSem` is defined in `ProgramRefinement.lean`) |
 | [`LeanSVM/Sha256.lean`](../../Sha256.lean) | 170 / 119 | Pure FIPS 180-4 SHA-256 specification (`sol_sha256`, PDA derivation) |
 | [`LeanSVM/Keccak256.lean`](../../Keccak256.lean) | 454 / 343 | Pure Keccak-256 specification (reached via `solanaSyscallSem`'s `sol_keccak256` arm) |
@@ -77,7 +77,7 @@ declaration-level keep list; proof bodies inside these files are kernel-checked 
 |---|---:|---|
 | [`LeanSVM/Verify/Query.lean`](../../Verify/Query.lean) | 381 / 286 | `Query` declarative read/check/write DSL |
 | [`LeanSVM/Verify/VerifiedHandler.lean`](../../Verify/VerifiedHandler.lean) | 986 / 810 | `AccountSpec`, `VerifiedHandler`, `VerifiedHandler2` declarations |
-| [`LeanSVM/Verify/VerifiedCpiHandler.lean`](../../Verify/VerifiedCpiHandler.lean) | 1,375 / 1,215 | `VerifiedCpiHandler2`, `VerifiedCloseHandler`, `SplTransferCall`, `splAfter` declarations |
+| [`LeanSVM/Verify/VerifiedCpiHandler.lean`](../../Verify/VerifiedCpiHandler.lean) | 1,422 / 1,249 | `VerifiedCpiHandler2`, `VerifiedCloseHandler`, `SplTransferCall`, `splAfter` declarations |
 
 ## 3. Top Theorem Shape
 
