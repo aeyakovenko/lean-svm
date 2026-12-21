@@ -182,7 +182,10 @@ theorem idWriteListLoop_words (t : IdTable ι) (start : Nat) (ids : List UInt64)
           Query.pure (.put (t.elemOff i) v rest))))
       (Query.pure .nil)
 
-@[inline] def idCopyFromIx (t : IdTable ι) (ixOff n errCap : UInt64) : Query ι l LeanSVM.Writes :=
+/-- Word-only `Query` copy builder restricted to `.u64` tables (`hW : t.countWidth = .u64`).
+    For `.u8` count-width tables use `idCopyFromIxByte` or `idCopyFromIxExec`. -/
+@[inline] def idCopyFromIx (t : IdTable ι) (_hW : t.countWidth = .u64)
+    (ixOff n errCap : UInt64) : Query ι l LeanSVM.Writes :=
   Query.bind (Query.check (n <= UInt64.ofNat t.countCap) errCap) (fun _ =>
     Query.bind (idCopyFromIxLoop t ixOff n 0 t.cap) (fun body =>
       Query.pure (.put t.countOff n body)))
@@ -271,11 +274,12 @@ theorem idCopyFromIxLoop_eval (t : IdTable ι) (ixOff n : UInt64) (x : Query.Inp
       have hMin0 : Min.min (n.toNat - i) (rem + 1) = 0 := by omega
       simp [hDec, hMin0, idWriteListLoop]
 
-theorem idCopyFromIx_eval_ok (t : IdTable ι) (ixOff n errCap : UInt64) {x : Query.Inputs ι}
+theorem idCopyFromIx_eval_ok (t : IdTable ι) (hW : t.countWidth = .u64)
+    (ixOff n errCap : UInt64) {x : Query.Inputs ι}
     (hnLe : n.toNat ≤ t.countCap) (hCapLt : t.cap < 2 ^ 64)
     (hIxFit : ixOff.toNat + 8 * n.toNat ≤ x.ix.size) (hIxLt : x.ix.size < 2 ^ 64) :
-    (idCopyFromIx (l := l) t ixOff n errCap).eval x =
-      .ok (idCopyFromIxWrites t x.ix ixOff n.toNat) := by
+    (idCopyFromIx (l := l) t hW ixOff n errCap).eval x =
+      .ok (idCopyFromIxWrites t hW x.ix ixOff n.toNat) := by
   have hCountCapLe := t.countCap_le_cap
   have hLeU64 : decide (n ≤ UInt64.ofNat t.countCap) = true := by
     rw [decide_eq_true_eq, UInt64.le_iff_toNat_le, UInt64.toNat_ofNat',
@@ -379,10 +383,12 @@ end LeanSVM.Verify.Query
 
 namespace LeanSVM.Writes
 
-/-- Alias `Writes.idCopyFromIx` (`lean-svm#145`): pure `Writes` copying `n` u64 IDs from `ix`. -/
+/-- Alias `Writes.idCopyFromIx` (`lean-svm#145`): pure `Writes` copying `n` u64 IDs from `ix`
+    into a `.u64` count-width table (`hW : t.countWidth = .u64`). For `.u8` tables use
+    `ByteWrites.idCopyFromIx`. -/
 abbrev idCopyFromIx {ι : Type} (t : LeanSVM.Verify.DslIdTable.IdTable ι)
-    (ix : ByteArray) (ixOff : UInt64) (n : Nat) : LeanSVM.Writes :=
-  LeanSVM.Verify.DslIdTable.idCopyFromIxWrites t ix ixOff n
+    (hW : t.countWidth = .u64) (ix : ByteArray) (ixOff : UInt64) (n : Nat) : LeanSVM.Writes :=
+  LeanSVM.Verify.DslIdTable.idCopyFromIxWrites t hW ix ixOff n
 
 end LeanSVM.Writes
 

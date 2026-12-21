@@ -111,6 +111,12 @@ theorem idCopyFromIxByte_u8_witness :
       .ok (DslLoop.ByteWrites.idCopyFromIx tbl0 sampleIx 0 2) := by
   apply idCopyFromIxByte_eval_ok tbl0 0 2 0xEE (by decide) (by decide) (by decide) (by decide)
 
+/-- Word-only `Writes.idCopyFromIx` witness restricted to `.u64` count-width table `tbl0U64`. -/
+theorem idCopyFromIx_u64_witness :
+    (idCopyFromIx (l := 16) tbl0U64 rfl 0 2 0xEE).eval (mkInputs sampleAU64 sampleB sampleIx) =
+      .ok (LeanSVM.Writes.idCopyFromIx tbl0U64 rfl sampleIx 0 2) := by
+  apply idCopyFromIx_eval_ok tbl0U64 rfl 0 2 0xEE (by decide) (by decide) (by decide) (by decide)
+
 /-- Concrete `idCopyFromIxExec` wrapper witness for a PARTIAL copy (`n = 2 < cap = 4`) on a `.u8`
     count-width table: updates count at `dp + 5`, copies IDs `0..1`, preserves adjacent sentinel
     byte at `dp + 6`, and preserves untouched tail slots `2..3` (`dp + 24`, `dp + 32`). -/

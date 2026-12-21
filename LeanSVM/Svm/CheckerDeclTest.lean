@@ -214,6 +214,9 @@ def primTbl0 : LeanSVM.Svm.DeclExt.IdTable (Fin 2) :=
 def primTbl1 : LeanSVM.Svm.DeclExt.IdTable (Fin 2) :=
   { acct := 1, countOff := 5, baseOff := 8, cap := 4 }
 
+def primTblU64 : LeanSVM.Svm.DeclExt.IdTable (Fin 2) :=
+  { acct := 0, countOff := 0, baseOff := 8, cap := 4, countWidth := .u64 }
+
 def primHandler : VerifiedHandler (Fin 2) 32 (UInt64 × UInt64 × UInt64 × UInt32) UInt64 where
   target := 0
   specs := [(0, { writable := true, minSize := 48 }), (1, { minSize := 48 })]
@@ -229,6 +232,8 @@ def primHandler : VerifiedHandler (Fin 2) 32 (UInt64 × UInt64 × UInt64 × UInt
     let okNd ← Query.idNoDup (l := 32) primTbl0
     Query.check okNd (Err.custom 203)
     let idx ← Query.idIndexOrFail (l := 32) primTbl0 target (Err.custom 204)
+    let _bw ← LeanSVM.Svm.DeclExt.idCopyFromIxByte (l := 32) primTbl0 0 2 (Err.custom 205)
+    let _ww ← LeanSVM.Svm.DeclExt.idCopyFromIx (l := 32) primTblU64 rfl 0 2 (Err.custom 207)
     return (idx, price, mult, expo.toUInt32)
   compute r _slot := do
     let hi ← Query.Scalar.mulHi r.2.1 r.2.2.1
@@ -237,7 +242,8 @@ def primHandler : VerifiedHandler (Fin 2) 32 (UInt64 × UInt64 × UInt64 × UInt
     let s1 ← Query.Scalar.scaleE6 q r.2.2.2 false
     let s2 ← Query.Scalar.scaleU128ToE6 hi lo r.2.2.2 true
     let sat ← LeanSVM.Svm.DeclExt.mulDiv64Sat s1 r.2.2.1 1000
-    pure (sat + s2 + r.1)
+    let satCeil ← LeanSVM.Svm.DeclExt.mulDiv64CeilSat s2 r.2.2.1 1000
+    pure (sat + satCeil + r.1)
   fields _ _ res := Writes.put 40 res Writes.nil
   event _ _ res := ⟨1, res, 0, 0, 0⟩
 
@@ -263,7 +269,14 @@ end Audit
 
 namespace Proofs
 
+theorem primCopyExec_overCap (c : Query.Cursor (Fin 2)) (s : SvmState) :
+    LeanSVM.Svm.DeclExt.idCopyFromIxExec Impl.primTbl0 0 5 (Err.custom 206) c s =
+      .err (Err.custom 206) s :=
+  LeanSVM.Svm.DeclExt.idCopyFromIxExec_err_cap Impl.primTbl0 0 5 (Err.custom 206) c s
+    (by decide) (by decide)
+
 theorem audit_complete : Audit.AllPromises :=
+  let _ := @primCopyExec_overCap
   ⟨fun _ _ => ⟨rfl, rfl⟩, ⟨Impl.primHandler, rfl, rfl, ⟨rfl, rfl⟩⟩⟩
 
 end Proofs

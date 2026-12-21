@@ -31,15 +31,16 @@ def idWriteListLoop (t : IdTable ι) : Nat → List UInt64 → LeanSVM.Writes
   | i, v :: rest => .put (t.elemOff i) v (idWriteListLoop t (i + 1) rest)
 
 /-- Pure `Writes` writing `countOff := ids.length` (as `u64`) and every entry of `ids`.
-    Use for `.u64` tables, and for `.u8` tables use `idWriteByteList` / `ByteWrites.idCopyFromIx`
-    so neighboring bytes after `countOff` are never touched. -/
-def idWriteList (t : IdTable ι) (ids : List UInt64) : LeanSVM.Writes :=
+    Restricted to `.u64` count-width tables via `hW : t.countWidth = .u64` so `.u8` tables can never
+    emit an 8-byte `storeU64` count write (use `idWriteByteList` / `ByteWrites.idCopyFromIx` for
+    `.u8` tables). -/
+def idWriteList (t : IdTable ι) (_hW : t.countWidth = .u64) (ids : List UInt64) : LeanSVM.Writes :=
   .put t.countOff (UInt64.ofNat ids.length) (idWriteListLoop t 0 ids)
 
 /-- Pure `Writes` copying `n` little-endian `u64` IDs from `ix` at `ixOff` into `.u64` table `t`. -/
-def idCopyFromIxWrites (t : IdTable ι) (ix : ByteArray) (ixOff : UInt64) (n : Nat) :
-    LeanSVM.Writes :=
-  idWriteList t (ixIdList ix ixOff n)
+def idCopyFromIxWrites (t : IdTable ι) (hW : t.countWidth = .u64)
+    (ix : ByteArray) (ixOff : UInt64) (n : Nat) : LeanSVM.Writes :=
+  idWriteList t hW (ixIdList ix ixOff n)
 
 /-- Prepend the 8 little-endian bytes of `v` at `off .. off + 7` onto a `ByteWrites` list. -/
 @[inline] def putU64ByteWrites (off v : UInt64) (next : DslLoop.ByteWrites) : DslLoop.ByteWrites :=
