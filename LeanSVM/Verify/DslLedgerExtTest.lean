@@ -341,11 +341,11 @@ theorem branchTransfer2_preserves_solvency {c : Chain} {s : Scope} {pda : Pubkey
 
 /-! ### 3. Token-2022 Deposit `VerifiedCpiEffectHandler` & `VerifiedCpiClockHandler` + Concrete `DslLedgerReach` -/
 
-private def t22DepSpl : SplTransferCall (Fin 6) (UInt64 × UInt64 × UInt64) UInt64 :=
-  { src := 3, mint := 4, dst := 2, tokProg := 4, auth := .signer 5,
+private def t22DepSpl : SplTransferCall (Fin 7) (UInt64 × UInt64 × UInt64) UInt64 :=
+  { src := 3, mint := 4, dst := 2, tokProg := 6, auth := .signer 5,
     amount := fun a _ => a.2.2, decimals := fun _ => 6 }
 
-def t22DepositHandler : VerifiedCpiEffectHandler (Fin 6) 8 (UInt64 × UInt64 × UInt64) UInt64 where
+def t22DepositHandler : VerifiedCpiEffectHandler (Fin 7) 8 (UInt64 × UInt64 × UInt64) UInt64 where
   first := 0
   second := 1
   specs := [(0, acctSpec), (1, acctSpec)]
@@ -361,13 +361,13 @@ def t22DepositHandler : VerifiedCpiEffectHandler (Fin 6) 8 (UInt64 × UInt64 × 
   effect := .splTransfer2022 t22DepSpl false
 
 /-- Clock-guarded Token-2022 deposit handler requiring `slot ≥ 10`. -/
-def t22DepositClockHandler : VerifiedCpiClockHandler (Fin 6) 8 (UInt64 × UInt64 × UInt64) UInt64 :=
+def t22DepositClockHandler : VerifiedCpiClockHandler (Fin 7) 8 (UInt64 × UInt64 × UInt64) UInt64 :=
   t22DepositHandler.withPreReadClock
     (allSlotsClockPred (DslLoop.SlotTable.mk' 0 0 8 1) (fun slot _ => Query.pure (decide (10 ≤ slot))) 7001)
 
 private theorem t22Deposit_local_bound {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
-    {result : Pubkey → Option ChainAcct} (x : Query.Inputs (Fin 6)) (slot : UInt64)
-    (hPid : x.pid = kPid) (hSync : ∀ i : Fin 6, x.acct i = c.acctOrEmpty (x.key i))
+    {result : Pubkey → Option ChainAcct} (x : Query.Inputs (Fin 7)) (slot : UInt64)
+    (hPid : x.pid = kPid) (hSync : ∀ i : Fin 7, x.acct i = c.acctOrEmpty (x.key i))
     (hKeys : x.key 0 = kA ∧ x.key 1 = kB ∧ x.key 2 = kVault ∧ x.key 3 = kUserA)
     (hLive : ∀ k ∈ demoLedger.keys, liveAt c k)
     (step : (t22DepositHandler.model x slot c.acctOrEmpty).Outcome pda s c true result)
@@ -451,7 +451,7 @@ private theorem ledgerKey_ne_spl {q : Pubkey} (hq : q ∈ demoLedger.keys) :
   all_goals exact ⟨by decide, by decide⟩
 
 private theorem clockDep_base_outcome {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
-    {result : Pubkey → Option ChainAcct} {x : Query.Inputs (Fin 6)} {slot : UInt64}
+    {result : Pubkey → Option ChainAcct} {x : Query.Inputs (Fin 7)} {slot : UInt64}
     (step : (t22DepositClockHandler.model x slot c.acctOrEmpty).Outcome pda s c true result) :
     (t22DepositHandler.model x slot c.acctOrEmpty).Outcome pda s c true result := by
   have hEn := (guardContract_enabled ..).mp (step.1.mp rfl)
@@ -463,8 +463,8 @@ private theorem clockDep_base_outcome {c : Chain} {s : Scope} {pda : Pubkey → 
 /-- Exercises `verifiedCpiEffect_spl2022_preserves_solvency` directly on `t22DepositHandler`
     with ZERO free `hLocal` hypothesis! -/
 theorem t22Deposit_preserves_solvency {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
-    {ok : Bool} {result : Pubkey → Option ChainAcct} (x : Query.Inputs (Fin 6)) (slot : UInt64)
-    (hPid : x.pid = kPid) (hSync : ∀ i : Fin 6, x.acct i = c.acctOrEmpty (x.key i))
+    {ok : Bool} {result : Pubkey → Option ChainAcct} (x : Query.Inputs (Fin 7)) (slot : UInt64)
+    (hPid : x.pid = kPid) (hSync : ∀ i : Fin 7, x.acct i = c.acctOrEmpty (x.key i))
     (hKeys : x.key 0 = kA ∧ x.key 1 = kB ∧ x.key 2 = kVault ∧ x.key 3 = kUserA)
     (hVaultLive : liveAt c kVault) (hLive : ∀ k ∈ demoLedger.keys, liveAt c k)
     (hSolv : demoLedger.Solvent kVault c.accts)
@@ -485,8 +485,8 @@ theorem t22Deposit_preserves_solvency {c : Chain} {s : Scope} {pda : Pubkey → 
 /-- Exercises `verifiedCpiClock_spl2022_preserves_solvency` directly on `t22DepositClockHandler`
     with ZERO free `hLocal` hypothesis! -/
 theorem t22DepositClock_preserves_solvency {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
-    {ok : Bool} {result : Pubkey → Option ChainAcct} (x : Query.Inputs (Fin 6)) (slot : UInt64)
-    (hPid : x.pid = kPid) (hSync : ∀ i : Fin 6, x.acct i = c.acctOrEmpty (x.key i))
+    {ok : Bool} {result : Pubkey → Option ChainAcct} (x : Query.Inputs (Fin 7)) (slot : UInt64)
+    (hPid : x.pid = kPid) (hSync : ∀ i : Fin 7, x.acct i = c.acctOrEmpty (x.key i))
     (hKeys : x.key 0 = kA ∧ x.key 1 = kB ∧ x.key 2 = kVault ∧ x.key 3 = kUserA)
     (hVaultLive : liveAt c kVault) (hLive : ∀ k ∈ demoLedger.keys, liveAt c k)
     (hSolv : demoLedger.Solvent kVault c.accts)
