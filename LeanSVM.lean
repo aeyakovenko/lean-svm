@@ -67,6 +67,8 @@ import LeanSVM.Compiler.SourceSimulation
 import LeanSVM.Compiler.SourceSimulationPrim
 import LeanSVM.Compiler.SourceSimulationControl
 import LeanSVM.Compiler.SourceSimulationGen
+import LeanSVM.Compiler.SourceSimExec
+import LeanSVM.Compiler.SourceSimExecTac
 import LeanSVM.Compiler.StrictElfDischarge
 import LeanSVM.Compiler.StrictElfDischargeCursor
 import LeanSVM.Compiler.DataLenBoundsVC
