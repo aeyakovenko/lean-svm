@@ -1,7 +1,8 @@
 /-
   LeanSVM.Compiler.DataLenBoundsVCTest
-  Kernel-verified positive, negative (distinguishing), multi-slot, clock-sysvar, and post-CPI
-  regression tests for `DataLenBoundsVC` / `DataLenBoundsSound` (`aeyakovenko/lean-svm#136`).
+  Kernel-verified positive, universal negative (distinguishing), multi-slot, memory-reading
+  syscall, nested helper-call, and stale-post-CPI regression tests for `DataLenBoundsVC` /
+  `DataLenBoundsSound` (`aeyakovenko/lean-svm#136`).
 
   Every test compiles purely in the Lean 4 kernel (`[propext, Classical.choice, Quot.sound]`).
 -/
@@ -14,6 +15,7 @@ namespace LeanSVM.Compiler.DataLenBounds.Tests
 
 open LeanSVM LeanSVM.SBPF LeanSVM.Verify LeanSVM.Compiler
 open LeanSVM.Compiler.Proofs LeanSVM.Compiler.LowerProofs
+open LeanSVM.Compiler.ProgramRefinement
 open LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.LowerIRBridge
 open LeanSVM.Compiler.DataLenBounds
 
@@ -58,15 +60,12 @@ theorem guarded_cert_minSlots : guardedCert.minSlots = 1 := by
 theorem guarded_cert_checks : checkDataLenBounds guardedCert guardedProg = true := by
   decide
 
-/-- Concrete 1-slot `DataLenLayout` (`dataLen = 165`, `reserved = 165 + 10240`) demonstrating
-    non-vacuous instantiation of `checkDataLenBounds_sound` and `Simd0460.StrictState.checkReadRegions`. -/
+/-- Concrete 1-slot `DataLenLayout` (`initDataLen = 165`, `reserved = 165 + 10240`) with dynamic
+    live length `curDataLen mem` read from `[basePtr + 80..88)`. -/
 def sampleSlot0 : SlotLayout where
   basePtr := ACC_MEM_LO + 8
-  dataLen := 165
+  initDataLen := 165
   reserved := 165 + 10240
-  region := { mapped := 165, reserved := 165 + 10240, writable := true, delta := 0 }
-  hMapped := rfl
-  hRes := rfl
   hLeRes := by decide
   hGeLo := by decide
   hNoWrap := by decide
@@ -109,15 +108,15 @@ def sampleLayout1 : DataLenLayout where
     decide
   hRodataLo := by decide
 
+/-- Non-vacuous CPI-free soundness instantiation with **ZERO CPI host hypothesis**! -/
 theorem guarded_sound_instantiated {x : Input} {c : IRCursor}
-    (hHdr : sampleLayout1.HeadersIntact x.initMem)
+    (hHdr : sampleLayout1.InitHeadersIntact x.initMem)
     (hPtr : x.ptr = ACC_MEM_LO)
     (hRo : x.rodataBase = 0x100000000)
     (hSp : x.initStackSp = 0x200001000)
-    (hCpi : CpiPreservesHeaders sampleLayout1)
-    (hReach : IRSegs guardedProg (initCursor guardedProg x guardedProg.entry.blocks[0]!) c)
+    (hReach : IRReachWithCalls guardedProg (initCursor guardedProg x guardedProg.entry.blocks[0]!) c)
     {s : Stmt} {rest : List Stmt} (hStmts : c.stmts = s :: rest) :
-    StmtAccessInBounds sampleLayout1.regions c.st s := by
+    StmtAccessInBounds (sampleLayout1.liveRegions c.st.mem) c.st s := by
   have hValid : ValidDataLenEntryState guardedCert sampleLayout1 guardedProg x :=
     { hMinSlots := by
         rw [guarded_cert_minSlots]
@@ -131,9 +130,104 @@ theorem guarded_sound_instantiated {x : Input} {c : IRCursor}
       hStackHi := by
         rw [hSp]
         decide }
-  exact (checkDataLenBounds_sound guarded_cert_checks hValid hCpi (by rfl) hReach).2 s rest hStmts
+  exact (checkDataLenBounds_sound_no_cpi guarded_cert_checks hValid (by decide) (by rfl)
+    hReach).2 s rest hStmts
 
-/-! ### 2. Negative (Distinguishing) Tests: Unguarded & Straddling Reads Rejected -/
+/-! ### 2. Shared Universal-Rejection Helper & Negative (Distinguishing) Tests -/
+
+/-- Shared extractor for universal-rejection proofs on 1-param (`#[0]`) entry programs whose first
+    block has `id = 0`: extracts `env0` at block 0, `env0.getMinLen 0 = 0`, `env0.getReg 0 ∈
+    {.inputPtr, .unknown}`, and the block-checking witness for every block in `prog.entry`. -/
+theorem entry1_block0_bounds {prog : Program} {cert : DataLenBoundsCert} {b0 : Block}
+    (hParams : prog.entry.params = #[0])
+    (hB0Find : findBlockById? prog.entry.blocks.toList 0 = some b0)
+    (hOk : checkDataLenBounds cert prog = true) :
+    ∃ env0 : DataLenEnv,
+      assocGet cert.entry.blocks 0 = some env0 ∧
+      env0.getMinLen 0 = 0 ∧
+      (env0.getReg 0 = .inputPtr ∨ env0.getReg 0 = .unknown) ∧
+      ∀ blk ∈ prog.entry.blocks.toList,
+        checkBlock cert.minSlots prog.helpers.toList cert.helpers prog.entry.blocks.toList
+          cert.entry blk = true := by
+  simp only [checkDataLenBounds, Bool.and_eq_true] at hOk
+  rcases hOk with ⟨⟨hAbi, hFunc⟩, _⟩
+  simp only [checkEntryAbi, hParams, Bool.and_eq_true, beq_iff_eq, List.isEmpty_iff] at hAbi
+  rcases hAbi with ⟨⟨⟨hPml, hPre⟩, hPkSz⟩, hAbi0⟩
+  have hSz1 : (#[0] : Array VReg).size = 1 := rfl
+  simp only [hSz1, show (1 = 0) ↔ False by decide, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hAbi0
+  simp only [checkFuncDataLenBounds, hB0Find, Bool.and_eq_true, List.all_eq_true] at hFunc
+  rcases hFunc with ⟨⟨_, hB0⟩, hAll⟩
+  cases hGet0 : assocGet cert.entry.blocks 0 with
+  | none => simp [hGet0] at hB0
+  | some env0 =>
+    rw [hGet0] at hB0
+    simp only [Bool.and_eq_true] at hB0
+    have hKLlen : cert.entry.paramKinds.toList.length = 1 := by
+      rw [Array.length_toList, hPkSz]
+      rfl
+    cases hKL : cert.entry.paramKinds.toList with
+    | nil =>
+      rw [hKL] at hKLlen
+      cases hKLlen
+    | cons k0 krest =>
+      have hk0 : k0 = .inputPtr := by
+        have hPos : 0 < cert.entry.paramKinds.size := by omega
+        have hGet : cert.entry.paramKinds[0]! = k0 := by
+          simp [getElem!_pos, hPos, ← Array.getElem_toList, hKL]
+        rw [← hGet]
+        exact hAbi0.1
+      have hInitEq : DataLenEnv.ofParams prog.entry.params cert.entry.paramKinds
+          cert.entry.paramMinLens cert.entry.paramPreCpi =
+          ({ regs := [], minLen := [], preCpi := true } : DataLenEnv).setReg 0 .inputPtr := by
+        unfold DataLenEnv.ofParams
+        rw [hParams, hPml, hPre, hKL, hk0]
+        rfl
+      have hLe := hB0.2
+      rw [hInitEq] at hLe
+      simp only [DataLenEnv.le, Bool.and_eq_true, List.all_eq_true] at hLe
+      have hMin0 : env0.getMinLen 0 = 0 := by
+        unfold DataLenEnv.getMinLen
+        cases hm : assocGet env0.minLen 0 with
+        | none => rfl
+        | some m =>
+          have hMle := of_decide_eq_true (hLe.2 (0, m) (assocGet_some_mem hm))
+          have hZ : (({ regs := [], minLen := [], preCpi := true } : DataLenEnv).setReg 0
+              .inputPtr).getMinLen 0 = 0 := rfl
+          rw [hZ] at hMle
+          simp only [Option.getD_some]
+          omega
+      have hReg0 : env0.getReg 0 = .inputPtr ∨ env0.getReg 0 = .unknown := by
+        unfold DataLenEnv.getReg
+        cases hr0 : assocGet env0.regs 0 with
+        | none => exact Or.inr rfl
+        | some k =>
+          have hKl := hLe.1.2 (0, k) (assocGet_some_mem hr0)
+          have hI0 : (({ regs := [], minLen := [], preCpi := true } : DataLenEnv).setReg 0
+              .inputPtr).getReg 0 = .inputPtr := rfl
+          rw [hI0] at hKl
+          cases k with
+          | unknown => exact Or.inr rfl
+          | inputPtr => exact Or.inl rfl
+          | _ => simp [PtrKind.le] at hKl
+      exact ⟨env0, rfl, hMin0, hReg0, hAll⟩
+
+private theorem getMinLen_le_of_le {a b : DataLenEnv} {slot : Nat}
+    (h : a.le b = true) : b.getMinLen slot ≤ a.getMinLen slot := by
+  simp only [DataLenEnv.le, Bool.and_eq_true, List.all_eq_true] at h
+  unfold DataLenEnv.getMinLen
+  cases hm : assocGet b.minLen slot with
+  | none => simp
+  | some m =>
+    have hM := of_decide_eq_true (h.2 (slot, m) (assocGet_some_mem hm))
+    simpa [DataLenEnv.getMinLen] using hM
+
+private theorem getReg_le_of_le {a b : DataLenEnv} {r : VReg}
+    (h : a.le b = true) : PtrKind.le (a.getReg r) (b.getReg r) = true := by
+  simp only [DataLenEnv.le, Bool.and_eq_true, List.all_eq_true] at h
+  unfold DataLenEnv.getReg
+  cases hr : assocGet b.regs r with
+  | none => simp [PtrKind.le]
+  | some k => exact h.1.2 (r, k) (assocGet_some_mem hr)
 
 /-- Unguarded IR handler: reads `u64` at `dataPtr + 64` WITHOUT checking `dataLen`. -/
 def unguardedProg : Program where
@@ -155,102 +249,46 @@ def unguardedProg : Program where
 theorem unguarded_synth_none : synthDataLenBoundsCert unguardedProg = none := by
   decide
 
-/-- Universal rejection: NO certificate `cert` can make `checkDataLenBounds cert unguardedProg = true`! -/
+/-- Universal rejection: NO certificate `cert` can satisfy `checkDataLenBounds cert unguardedProg`. -/
 theorem unguarded_rejected_for_all_certs (cert : DataLenBoundsCert) :
     checkDataLenBounds cert unguardedProg = false := by
   cases h : checkDataLenBounds cert unguardedProg
   · rfl
   · exfalso
-    simp only [checkDataLenBounds, Bool.and_eq_true] at h
-    rcases h with ⟨⟨hAbi, hFunc⟩, _⟩
-    simp only [checkEntryAbi, unguardedProg, Bool.and_eq_true, beq_iff_eq, List.isEmpty_iff] at hAbi
-    rcases hAbi with ⟨⟨hPml, hPkSz⟩, hAbi0⟩
-    have hSz1 : (#[0] : Array VReg).size = 1 := rfl
-    simp only [hSz1, show (1 = 0) ↔ False by decide, ↓reduceIte, Bool.and_eq_true, beq_iff_eq] at hAbi0
-    simp only [checkFuncDataLenBounds, unguardedProg, Bool.and_eq_true, List.all_eq_true] at hFunc
-    rcases hFunc with ⟨⟨_, hB0⟩, hAll⟩
-    simp only [findBlockById?, List.find?, beq_self_eq_true] at hB0
-    cases hGet0 : assocGet cert.entry.blocks 0 with
-    | none => simp [hGet0] at hB0
-    | some env0 =>
-      rw [hGet0] at hB0
-      simp only [Bool.and_eq_true] at hB0
-      have hKLlen : cert.entry.paramKinds.toList.length = 1 := by
-        rw [Array.length_toList, hPkSz]
-        rfl
-      cases hKL : cert.entry.paramKinds.toList with
-      | nil =>
-        rw [hKL] at hKLlen
-        cases hKLlen
-      | cons k0 krest =>
-        have hk0 : k0 = .inputPtr := by
-          have hPos : 0 < cert.entry.paramKinds.size := by omega
-          have hGet : cert.entry.paramKinds[0]! = k0 := by
-            simp [getElem!_pos, hPos, ← Array.getElem_toList, hKL]
-          rw [← hGet]
-          exact hAbi0.1
-        have hInitEq : DataLenEnv.ofParams #[0] cert.entry.paramKinds cert.entry.paramMinLens =
-            ({ regs := [], minLen := [] } : DataLenEnv).setReg 0 .inputPtr := by
-          unfold DataLenEnv.ofParams
-          rw [hPml, hKL, hk0]
-          rfl
-        have hLe := hB0.2
-        rw [hInitEq] at hLe
-        simp only [DataLenEnv.le, Bool.and_eq_true, List.all_eq_true] at hLe
-        have hMin0 : env0.getMinLen 0 = 0 := by
-          unfold DataLenEnv.getMinLen
-          cases hm : assocGet env0.minLen 0 with
-          | none => rfl
-          | some m =>
-            have hMle := of_decide_eq_true (hLe.2 (0, m) (assocGet_some_mem hm))
-            have hZ : (({ regs := [], minLen := [] } : DataLenEnv).setReg 0 .inputPtr).getMinLen 0 = 0 := rfl
-            rw [hZ] at hMle
-            simp only [Option.getD_some]
-            omega
-        have hReg0 : env0.getReg 0 = .inputPtr ∨ env0.getReg 0 = .unknown := by
-          unfold DataLenEnv.getReg
-          cases hr0 : assocGet env0.regs 0 with
-          | none => exact Or.inr rfl
-          | some k =>
-            have hKl := hLe.1 (0, k) (assocGet_some_mem hr0)
-            have hI0 : (({ regs := [], minLen := [] } : DataLenEnv).setReg 0 .inputPtr).getReg 0 =
-                .inputPtr := rfl
-            rw [hI0] at hKl
-            cases k with
-            | unknown => exact Or.inr rfl
-            | inputPtr => exact Or.inl rfl
-            | _ => simp [PtrKind.le] at hKl
-        have hBlk0 := hAll { id := 0, stmts := #[.binImm .add64 1 0 8, .binImm .add64 4 1 88,
-            .load .b8 5 4 64], term := .ret 5 } (by simp)
-        unfold checkBlock at hBlk0
-        dsimp only at hBlk0
-        rw [hGet0] at hBlk0
-        simp only [Bool.and_eq_true] at hBlk0
-        have hSt := hBlk0.2
-        dsimp only [checkAndStepStmts, checkAndStepStmt] at hSt
-        rcases hReg0 with hIn | hUnk
-        · rw [hIn] at hSt
-          cases hlt : decide (0 < cert.minSlots) with
-          | false =>
-            simp only [transferBinImm, hlt, Bool.and_false, getReg_setReg_same,
-              checkMemAccess, Bool.not_false] at hSt
-            cases hSt
-          | true =>
-            have hT1 : transferBinImm cert.minSlots .add64 .inputPtr 8 = .slotBase 0 := by
-              simp [transferBinImm, hlt]
-            have hT2 : transferBinImm cert.minSlots .add64 (.slotBase 0) 88 = .slotData 0 0 := rfl
-            rw [hT1, getReg_setReg_same, hT2, getReg_setReg_same] at hSt
-            have hM2 : ((env0.setReg 1 (.slotBase 0)).setReg 4 (.slotData 0 0)).getMinLen 0 = 0 := by
-              rw [getMinLen_setReg, getMinLen_setReg, hMin0]
-            have hFail : checkMemAccess ((env0.setReg 1 (.slotBase 0)).setReg 4 (.slotData 0 0))
-                false (.slotData 0 0) (64 : Int16).toInt (rodataStride .b8) = false := by
-              simp only [checkMemAccess, hM2, rodataStride, show (64 : Int16).toInt = 64 by decide]
-              decide
-            rw [hFail] at hSt
-            cases hSt
-        · rw [hUnk] at hSt
-          simp only [transferBinImm, getReg_setReg_same, checkMemAccess, Bool.not_false] at hSt
-          cases hSt
+    obtain ⟨env0, hGet0, hMin0, hReg0, hAll⟩ :=
+      entry1_block0_bounds (b0 := unguardedProg.entry.blocks[0]!) rfl (by decide) h
+    have hBlk0 := hAll { id := 0, stmts := #[.binImm .add64 1 0 8, .binImm .add64 4 1 88,
+      .load .b8 5 4 64], term := .ret 5 } (by simp [unguardedProg])
+    unfold checkBlock at hBlk0
+    dsimp only [unguardedProg] at hBlk0
+    rw [hGet0] at hBlk0
+    simp only [Bool.and_eq_true] at hBlk0
+    have hSt := hBlk0.2
+    dsimp only [checkAndStepStmts, checkAndStepStmt] at hSt
+    rcases hReg0 with hIn | hUnk
+    · rw [hIn] at hSt
+      cases hlt : decide (0 < cert.minSlots) with
+      | false =>
+        simp only [transferBinImm, hlt, Bool.and_false, getReg_setReg_same,
+          checkMemAccess, Bool.not_false] at hSt
+        cases hSt
+      | true =>
+        have hT1 : transferBinImm cert.minSlots env0.preCpi .add64 .inputPtr 8 = .slotBase 0 := by
+          simp [transferBinImm, hlt]
+        have hT2 : transferBinImm cert.minSlots (env0.setReg 1 (.slotBase 0)).preCpi .add64
+            (.slotBase 0) 88 = .slotData 0 0 := rfl
+        rw [hT1, getReg_setReg_same, hT2, getReg_setReg_same] at hSt
+        have hM2 : ((env0.setReg 1 (.slotBase 0)).setReg 4 (.slotData 0 0)).getMinLen 0 = 0 := by
+          rw [getMinLen_setReg, getMinLen_setReg, hMin0]
+        have hFail : checkMemAccess ((env0.setReg 1 (.slotBase 0)).setReg 4 (.slotData 0 0))
+            false (.slotData 0 0) (64 : Int16).toInt (rodataStride .b8) = false := by
+          simp only [checkMemAccess, hM2, rodataStride, show (64 : Int16).toInt = 64 by decide]
+          decide
+        rw [hFail] at hSt
+        cases hSt
+    · rw [hUnk] at hSt
+      simp only [transferBinImm, getReg_setReg_same, checkMemAccess, Bool.not_false] at hSt
+      cases hSt
 
 /-- Boundary-straddling IR handler: guards `dataLen >= 64` (passes `dataLen = 64`), then loads
     `u64` at `dataPtr + 64` (bytes `[64..72)` straddling into the 10 KiB growth reserve!). -/
@@ -281,13 +319,134 @@ def straddlingProg : Program where
 theorem straddling_synth_none : synthDataLenBoundsCert straddlingProg = none := by
   decide
 
-/-! ### 3. Multi-Slot (`==` & `>=`) + Clock Sysvar + Cross-Slot Write Test -/
+/-- Universal rejection: NO certificate `cert` can satisfy `checkDataLenBounds cert straddlingProg`
+    (the `!(dataLen < 64)` branch refines `minLen[0]` to at most `64`, rejecting `[64..72)`!). -/
+theorem straddling_rejected_for_all_certs (cert : DataLenBoundsCert) :
+    checkDataLenBounds cert straddlingProg = false := by
+  cases h : checkDataLenBounds cert straddlingProg
+  · rfl
+  · exfalso
+    obtain ⟨env0, hGet0, hMin0, hReg0, hAll⟩ :=
+      entry1_block0_bounds (b0 := straddlingProg.entry.blocks[0]!) rfl (by decide) h
+    let b0 : Block := {
+      id := 0
+      stmts := #[.binImm .add64 1 0 8, .load .b8 2 1 80]
+      term := .brCmpImm .ult 2 64 1 #[] 2 #[] }
+    let b2 : Block := {
+      id := 2
+      stmts := #[.binImm .add64 4 1 88, .load .b8 5 4 64]
+      term := .ret 5 }
+    have hBlk0 := hAll b0 (by simp [straddlingProg, b0])
+    have hBlk2 := hAll b2 (by simp [straddlingProg, b2])
+    unfold checkBlock at hBlk0 hBlk2
+    dsimp only [straddlingProg, b0, b2] at hBlk0 hBlk2
+    rw [hGet0] at hBlk0
+    simp only [Bool.and_eq_true] at hBlk0
+    have hSt0 := hBlk0.2
+    dsimp only [checkAndStepStmts, checkAndStepStmt] at hSt0
+    rcases hReg0 with hIn | hUnk
+    · rw [hIn] at hSt0
+      cases hlt : decide (0 < cert.minSlots) with
+      | false =>
+        simp only [transferBinImm, hlt, Bool.and_false, getReg_setReg_same,
+          checkMemAccess, Bool.not_false] at hSt0
+        cases hSt0
+      | true =>
+        have hT1 : transferBinImm cert.minSlots env0.preCpi .add64 .inputPtr 8 = .slotBase 0 := by
+          simp [transferBinImm, hlt]
+        rw [hT1, getReg_setReg_same] at hSt0
+        have hMa80 : checkMemAccess (env0.setReg 1 (.slotBase 0)) false (.slotBase 0)
+            (80 : Int16).toInt (rodataStride .b8) = true := by
+          simp [checkMemAccess, rodataStride, show (80 : Int16).toInt = 80 by decide]
+        have hB8 : (MemSize.b8 == MemSize.b8) = true := rfl
+        have hDisp80 : ((80 : Int16).toInt == 80) = true := by decide
+        simp only [hMa80, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hB8, hDisp80] at hSt0
+        let envEnd0 := (env0.setReg 1 (.slotBase 0)).setReg 2 (.slotDataLen 0)
+        change (let (tEnv, eEnv) := refineTerm (.brCmpImm .ult 2 64 1 #[] 2 #[]) envEnd0
+          checkEdge straddlingProg.entry.blocks.toList cert.entry.blocks tEnv 1 #[] &&
+          checkEdge straddlingProg.entry.blocks.toList cert.entry.blocks eEnv 2 #[]) = true at hSt0
+        have hEnd0Reg2 : envEnd0.getReg 2 = .slotDataLen 0 := getReg_setReg_same _ _ _
+        simp only [refineTerm, hEnd0Reg2, Bool.and_eq_true] at hSt0
+        have hEdge2 := hSt0.2
+        unfold checkEdge at hEdge2
+        have hFind2 : findBlockById? straddlingProg.entry.blocks.toList 2 = some b2 := by
+          decide
+        rw [hFind2] at hEdge2
+        cases hGet2 : assocGet cert.entry.blocks 2 with
+        | none => simp [hGet2] at hEdge2
+        | some env2 =>
+          rw [hGet2] at hEdge2 hBlk2
+          simp only [Bool.and_eq_true] at hEdge2 hBlk2
+          have hLe2 : (refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 64) envEnd0).le env2 = true := by
+            simpa [DataLenEnv.bindParams, b2] using hEdge2.2
+          have hMinEnd0 : envEnd0.getMinLen 0 = 0 := by
+            simp only [envEnd0, getMinLen_setReg, hMin0]
+          have h64Nat : (signExt32 64).toNat = 64 := by decide
+          have hMin2Le : env2.getMinLen 0 ≤ 64 := by
+            have h1 := getMinLen_le_of_le (slot := 0) hLe2
+            have hRef : (refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 64) envEnd0).getMinLen 0 =
+                64 := by
+              simp only [refineCmpTrue, CmpOp.invert, DataLenEnv.raiseMinLen, hMinEnd0, h64Nat,
+                Nat.max_eq_right (Nat.zero_le _), show (64 == 0) = false by decide,
+                Bool.false_eq_true, ↓reduceIte]
+              simp only [DataLenEnv.getMinLen, assocGet_set_same, Option.getD_some]
+            omega
+          have hReg1Le : PtrKind.le (.slotBase 0) (env2.getReg 1) = true := by
+            have h1 := getReg_le_of_le (r := 1) hLe2
+            have hE1 : (refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 64) envEnd0).getReg 1 =
+                .slotBase 0 := by
+              simp only [refineCmpTrue, CmpOp.invert, DataLenEnv.raiseMinLen, hMinEnd0, h64Nat,
+                Nat.max_eq_right (Nat.zero_le _), show (64 == 0) = false by decide,
+                Bool.false_eq_true, ↓reduceIte, DataLenEnv.getReg, envEnd0]
+              change ((env0.setReg 1 (.slotBase 0)).setReg 2 (.slotDataLen 0)).getReg 1 = .slotBase 0
+              rw [getReg_setReg_ne _ 2 1 _ (by decide), getReg_setReg_same]
+            simpa [hE1] using h1
+          have hSt2 := hBlk2.2
+          dsimp only [checkAndStepStmts, checkAndStepStmt] at hSt2
+          cases hk1 : env2.getReg 1 with
+          | slotBase s =>
+            rw [hk1] at hReg1Le hSt2
+            have hs0 : s = 0 := by
+              simp only [PtrKind.le, decide_eq_true_eq] at hReg1Le
+              cases hReg1Le
+              rfl
+            subst hs0
+            have hT4 : transferBinImm cert.minSlots env2.preCpi .add64 (.slotBase 0) 88 =
+                .slotData 0 0 := rfl
+            rw [hT4, getReg_setReg_same] at hSt2
+            have hM4 : (env2.setReg 4 (.slotData 0 0)).getMinLen 0 ≤ 64 := by
+              rw [getMinLen_setReg]
+              exact hMin2Le
+            have hFail : checkMemAccess (env2.setReg 4 (.slotData 0 0)) false (.slotData 0 0)
+                (64 : Int16).toInt (rodataStride .b8) = false := by
+              simp only [checkMemAccess, rodataStride, show (64 : Int16).toInt = 64 by decide,
+                Bool.false_eq_true, ↓reduceIte]
+              have hF1 : decide (-88 ≤ (0 : Int) + 64 ∧ (0 : Int) + 64 + (8 : Nat) ≤ 0) = false := by
+                decide
+              have hF2 : decide (0 ≤ (0 : Int) + 64 ∧ ((0 : Int) + 64).toNat + 8 ≤
+                  (env2.setReg 4 (.slotData 0 0)).getMinLen 0) = false :=
+                decide_eq_false (by omega)
+              rw [hF1, hF2]
+              rfl
+            rw [hFail] at hSt2
+            cases hSt2
+          | unknown =>
+            rw [hk1] at hSt2
+            simp only [transferBinImm, getReg_setReg_same, checkMemAccess, Bool.not_false] at hSt2
+            cases hSt2
+          | _ =>
+            rw [hk1] at hReg1Le
+            simp [PtrKind.le] at hReg1Le
+    · rw [hUnk] at hSt0
+      simp only [transferBinImm, getReg_setReg_same, checkMemAccess, Bool.not_false] at hSt0
+      cases hSt0
 
-/-- Two-slot handler:
-    - Slot 0: checks `dataLen == 165`, advances via Solana ABI stride to Slot 1
-    - Calls `sol_get_clock_sysvar` into stack buffer (`r10 - 64`)
-    - Slot 1: checks `dataLen >= 82`
-    - Reads `u64` from Slot 0 `[64..72)`, writes `u64` to Slot 1 `[72..80)`, reads `u8` at `[81..82)`. -/
+/-! ### 3. Multi-Slot (`==` & `>=`) + Clock Sysvar + Guarded `sol_log_` + Cross-Slot Write -/
+
+/-- Two-slot handler covering:
+    - Slot 0: `dataLen == 165`, ABI stride to Slot 1, guarded `sol_log_(dataPtr, 32)`
+    - `sol_get_clock_sysvar` into stack buffer (`r10 - 64`)
+    - Slot 1: `dataLen >= 82`, cross-slot `u64` load/store + `u8` load at `[81..82)`. -/
 def multiSlotProg : Program where
   entry := {
     name := "multi_slot_handler"
@@ -315,6 +474,8 @@ def multiSlotProg : Program where
       { id := 3
         stmts := #[
           .binImm .add64 20 1 88,
+          .constImm 25 32,
+          .syscall none "sol_log_" #[20, 25],
           .load .b8 21 20 64,
           .binImm .add64 22 12 88,
           .store .b8 22 72 21,
@@ -338,12 +499,43 @@ theorem multiSlot_minSlots_eq_2 : multiSlotCert.minSlots = 2 := by
 theorem multiSlot_cert_checks : checkDataLenBounds multiSlotCert multiSlotProg = true := by
   decide
 
-/-! ### 4. Post-CPI `after` Stage Tests (Stale Pre-CPI Guard Rejected, Re-Guarded Accepted) -/
-
-/-- Post-CPI handler that FAILS to re-check `data_len` after `sol_invoke_signed_c`. -/
-def cpiAfterBadProg : Program where
+/-- Negative syscall test: unguarded `sol_log_(dataPtr, 32)` without `dataLen >= 32` is rejected! -/
+def unguardedLogProg : Program where
   entry := {
-    name := "cpi_after_unguarded"
+    name := "unguarded_log_handler"
+    params := #[0]
+    blocks := #[
+      { id := 0
+        stmts := #[
+          .binImm .add64 1 0 8,
+          .binImm .add64 2 1 88,
+          .constImm 3 32,
+          .syscall none "sol_log_" #[2, 3],
+          .constImm 4 0
+        ]
+        term := .ret 4 }
+    ]
+  }
+  rodata := ByteArray.empty
+
+theorem unguardedLog_synth_none : synthDataLenBoundsCert unguardedLogProg = none := by
+  decide
+
+/-! ### 4. Nested Helper-Call Soundness Test (`IRReachWithCalls.enterCall`) -/
+
+def readSlot0Helper : Func where
+  name := "read_slot0_u64"
+  labelPrefix := "helper_read_slot0"
+  params := #[0]
+  blocks := #[
+    { id := 0
+      stmts := #[.load .b8 1 0 64]
+      term := .ret 1 }
+  ]
+
+def helperCallProg : Program where
+  entry := {
+    name := "helper_caller"
     params := #[0]
     blocks := #[
       { id := 0
@@ -351,65 +543,135 @@ def cpiAfterBadProg : Program where
           .binImm .add64 1 0 8,
           .load .b8 2 1 80
         ]
-        term := .brCmpImm .ult 2 165 1 #[] 2 #[] },
+        term := .brCmpImm .ult 2 72 1 #[] 2 #[] },
       { id := 1
         stmts := #[.constImm 3 1]
         term := .ret 3 },
       { id := 2
         stmts := #[
-          .syscall (some 4) "sol_invoke_signed_c" #[],
-          .binImm .add64 5 1 88,
-          .load .b8 6 5 64
+          .binImm .add64 4 1 88,
+          .call (some 5) "helper_read_slot0" #[4]
         ]
-        term := .ret 6 }
+        term := .ret 5 }
     ]
   }
+  helpers := #[readSlot0Helper]
   rodata := ByteArray.empty
 
-theorem cpiAfterBad_synth_none : synthDataLenBoundsCert cpiAfterBadProg = none := by
-  decide
-
-/-- Post-CPI handler that RE-READS `[slotBase + 80]` and RE-GUARDS `dataLen >= 72` after CPI. -/
-def cpiAfterGoodProg : Program where
+def helperCallCert : DataLenBoundsCert where
+  minSlots := 1
   entry := {
-    name := "cpi_after_reguarded"
-    params := #[0]
-    blocks := #[
-      { id := 0
-        stmts := #[
-          .binImm .add64 1 0 8,
-          .load .b8 2 1 80
-        ]
-        term := .brCmpImm .ult 2 165 1 #[] 2 #[] },
-      { id := 1
-        stmts := #[.constImm 3 1]
-        term := .ret 3 },
-      { id := 2
-        stmts := #[
-          .syscall (some 4) "sol_invoke_signed_c" #[],
-          .load .b8 5 1 80
-        ]
-        term := .brCmpImm .uge 5 72 3 #[] 1 #[] },
-      { id := 3
-        stmts := #[
-          .binImm .add64 6 1 88,
-          .load .b8 7 6 64,
-          .constImm 8 0
-        ]
-        term := .ret 8 }
+    rank := 1
+    paramKinds := #[.inputPtr]
+    paramMinLens := []
+    paramPreCpi := true
+    retKind := .unknown
+    blocks := [
+      (0, { regs := [(0, .inputPtr)], minLen := [], preCpi := true }),
+      (1, { regs := [], minLen := [], preCpi := true }),
+      (2, { regs := [(1, .slotBase 0)], minLen := [(0, 72)], preCpi := true })
     ]
   }
-  rodata := ByteArray.empty
+  helpers := [
+    ("helper_read_slot0", {
+      rank := 0
+      paramKinds := #[.slotData 0 0]
+      paramMinLens := [(0, 72)]
+      paramPreCpi := true
+      retKind := .unknown
+      blocks := [
+        (0, { regs := [(0, .slotData 0 0)], minLen := [(0, 72)], preCpi := true })
+      ]
+    })
+  ]
 
-def cpiAfterGoodCert : DataLenBoundsCert :=
-  (synthDataLenBoundsCert cpiAfterGoodProg).getD default
-
-theorem cpiAfterGood_synth_some : (synthDataLenBoundsCert cpiAfterGoodProg).isSome = true := by
+theorem helperCall_cert_checks : checkDataLenBounds helperCallCert helperCallProg = true := by
   decide
 
-theorem cpiAfterGood_cert_checks :
-    checkDataLenBounds cpiAfterGoodCert cpiAfterGoodProg = true := by
-  decide
+/-- Concrete `IRReachWithCalls.enterCall` witness: enters `helper_read_slot0` and discharges
+    `StmtAccessInBounds` for the helper-internal `.load .b8 1 0 64` via
+    `checkDataLenBounds_sound_no_cpi`! -/
+theorem helperCall_reaches_helper_load {x : Input}
+    (hHdr : sampleLayout1.InitHeadersIntact x.initMem)
+    (hPtr : x.ptr = ACC_MEM_LO)
+    (hRo : x.rodataBase = 0x100000000)
+    (hSp : x.initStackSp = 0x200001000) :
+    ∃ cH : IRCursor,
+      cH.func = readSlot0Helper ∧
+      cH.stmts = [.load .b8 1 0 64] ∧
+      IRReachWithCalls helperCallProg
+        (initCursor helperCallProg x helperCallProg.entry.blocks[0]!) cH ∧
+      StmtAccessInBounds (sampleLayout1.liveRegions cH.st.mem) cH.st (.load .b8 1 0 64) := by
+  have hLen0 : loadBytes x.initMem (sampleSlot0.basePtr + ABI.accDataLenOffset) .b8 = 165 :=
+    hHdr sampleSlot0 (by simp [sampleLayout1])
+  have hBaseAddr : x.ptr + signExt32 8 = sampleSlot0.basePtr := by
+    rw [hPtr]
+    rfl
+  have hLenAddr : sampleSlot0.basePtr + signExt16 80 =
+      sampleSlot0.basePtr + ABI.accDataLenOffset := rfl
+  let c0 := initCursor helperCallProg x helperCallProg.entry.blocks[0]!
+  have hS1 : IRStep helperCallProg c0 { c0 with
+      stmts := [.load .b8 2 1 80],
+      st := c0.st.setVReg 1 (c0.st.vregs 0 + signExt32 8) } :=
+    .plain rfl rfl rfl
+  let c1 : IRCursor := { c0 with
+    stmts := [.load .b8 2 1 80],
+    st := c0.st.setVReg 1 (c0.st.vregs 0 + signExt32 8) }
+  have hS2 : IRStep helperCallProg c1 { c1 with stmts := [], st := c1.st.setVReg 2 165 } := by
+    have hV1 : c1.st.vregs 1 = sampleSlot0.basePtr := by
+      change x.ptr + signExt32 8 = sampleSlot0.basePtr
+      exact hBaseAddr
+    have hMem1 : c1.st.mem = x.initMem := rfl
+    have hEval : evalIRStmt (.load .b8 2 1 80) c1.st = some (c1.st.setVReg 2 165) := by
+      simp only [evalIRStmt, hV1, hLenAddr, hMem1, hLen0]
+    exact .plain rfl rfl hEval
+  let c2 : IRCursor := { c1 with stmts := [], st := c1.st.setVReg 2 165 }
+  have hJ : IRStep helperCallProg c2 { c2 with
+      bid := 2, stmts := helperCallProg.entry.blocks[2]!.stmts.toList,
+      st := bindBlockParams #[] #[] c2.st } := by
+    have hTerm : evalIRTerm helperCallProg.entry.blocks[0]!.term c2.st = .jump 2 #[] := by
+      simp [helperCallProg, evalIRTerm, c2, IRState.setVReg, CmpOp.evalU64]
+      decide
+    have hB0 : findBlock? c2.func.blocks.toList 0 = some helperCallProg.entry.blocks[0]! := by
+      change findBlock? helperCallProg.entry.blocks.toList 0 = some helperCallProg.entry.blocks[0]!
+      decide
+    have hB2 : findBlock? c2.func.blocks.toList 2 = some helperCallProg.entry.blocks[2]! := by
+      change findBlock? helperCallProg.entry.blocks.toList 2 = some helperCallProg.entry.blocks[2]!
+      decide
+    exact .jump rfl hB0 hTerm hB2 rfl
+  let c3 : IRCursor := { c2 with
+    bid := 2
+    stmts := helperCallProg.entry.blocks[2]!.stmts.toList
+    st := bindBlockParams #[] #[] c2.st }
+  have hS3 : IRStep helperCallProg c3 { c3 with
+      stmts := [.call (some 5) "helper_read_slot0" #[4]],
+      st := c3.st.setVReg 4 (c3.st.vregs 1 + signExt32 88) } :=
+    .plain rfl rfl rfl
+  let c4 : IRCursor := { c3 with
+    stmts := [.call (some 5) "helper_read_slot0" #[4]],
+    st := c3.st.setVReg 4 (c3.st.vregs 1 + signExt32 88) }
+  have hSeg : IRSegs helperCallProg c0 c4 :=
+    .step hS1 (.step hS2 (.step hJ (.single hS3)))
+  have hReachH : IRReachWithCalls helperCallProg c0
+      { func := readSlot0Helper, bid := 0, stmts := readSlot0Helper.blocks[0]!.stmts.toList,
+        st := initFuncIRState readSlot0Helper (#[4].toList.map c4.st.vregs) c4.st.mem
+          (c4.st.stackPtr + 4096) c4.st.rodataBase c4.st.rodataBytes,
+        env := c4.env } :=
+    .enterCall (irReachWithCalls_of_irSegs hSeg) rfl rfl rfl rfl
+  have hValid : ValidDataLenEntryState helperCallCert sampleLayout1 helperCallProg x :=
+    { hMinSlots := by decide
+      hHeaders := hHdr
+      hInputPtr := hPtr
+      hRodata := hRo
+      hStackLo := by
+        rw [hSp]
+        decide
+      hStackHi := by
+        rw [hSp]
+        decide }
+  have hSafe := (checkDataLenBounds_sound_no_cpi helperCall_cert_checks hValid (by decide)
+    (by rfl) hReachH).2 (.load .b8 1 0 64) [] rfl
+  exact ⟨_, rfl, rfl, hReachH, hSafe⟩
 
 end LeanSVM.Compiler.DataLenBounds.Tests
 

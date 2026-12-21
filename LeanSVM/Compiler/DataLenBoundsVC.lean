@@ -12,8 +12,8 @@
   - Conditional branches (`brCmpImm`, `brCmp`, `cmp` + `br`) refine `minLen[slot]`
   - Every `load` / `store` / `storeImm` on `slotData` or `slotBase` checks bounds against
     `minLen[slot]`, rejecting unguarded or unknown-pointer dereferences
-  - CFG edge subsumption (`envSrc ⊑ envDst`) and helper call contracts are checked in one linear
-    O(N) pass (`checkDataLenBounds`).
+  - CFG edge subsumption (`envSrc ⊑ envDst`) and helper call contracts are checked in a single
+    pass over all functions and basic blocks (`checkDataLenBounds`).
 
   Also provides an executable worklist synthesizer `synthDataLenBoundsCert`.
 -/
@@ -105,11 +105,12 @@ def listNoDupNat : List Nat → Bool
   | [] => true
   | x :: xs => !(xs.contains x) && listNoDupNat xs
 
-/-- Per-block abstract environment mapping IR `VReg`s to `PtrKind` and recording proven lower
-    bounds `minLen[slot] ≤ slot.dataLen` dominating this block. -/
+/-- Per-block abstract environment mapping IR `VReg`s to `PtrKind`, recording proven lower
+    bounds `minLen[slot] ≤ slot.curDataLen`, and tracking whether no CPI has run yet (`preCpi`). -/
 structure DataLenEnv where
   regs   : List (VReg × PtrKind) := []
   minLen : List (Nat × Nat) := []
+  preCpi : Bool := true
   deriving Repr, BEq, DecidableEq, Inhabited
 
 namespace DataLenEnv
@@ -131,14 +132,16 @@ def raiseMinLen (env : DataLenEnv) (slot : Nat) (bound : Nat) : DataLenEnv :=
   if nxt == 0 then env
   else { env with minLen := assocSet env.minLen slot nxt }
 
-/-- Forget all proven `minLen` bounds and `data_len`-derived registers (after CPI).
+/-- Forget all proven `minLen` bounds, `data_len`-derived registers, and `preCpi` (after CPI).
     Maps invalidated entries to `.unknown` in place so shadowed duplicate keys are never exposed. -/
 def scrubDataLen (env : DataLenEnv) : DataLenEnv :=
   { regs := env.regs.map (fun p => if p.2.dependsOnDataLen then (p.1, .unknown) else p)
-    minLen := [] }
+    minLen := []
+    preCpi := false }
 
 /-- Subsumption `a ⊑ b`: every fact guaranteed by `b` is at least as strongly guaranteed by `a`. -/
 def le (a b : DataLenEnv) : Bool :=
+  (!b.preCpi || a.preCpi) &&
   b.regs.all (fun p => PtrKind.le (a.getReg p.1) p.2) &&
   b.minLen.all (fun p => decide (p.2 ≤ a.getMinLen p.1))
 
@@ -149,7 +152,7 @@ def join (a b : DataLenEnv) : DataLenEnv :=
   let minLen' := a.minLen.filterMap fun p =>
     let m := min p.2 (b.getMinLen p.1)
     if m > 0 then some (p.1, m) else none
-  { regs := regs', minLen := minLen' }
+  { regs := regs', minLen := minLen', preCpi := a.preCpi && b.preCpi }
 
 /-- Check that all slot references in `env` lie strictly below `numSlots`. -/
 def slotsInRange (numSlots : Nat) (env : DataLenEnv) : Bool :=
@@ -161,10 +164,10 @@ def bindParams (params args : Array VReg) (env : DataLenEnv) : DataLenEnv :=
   let argKinds := args.toList.map env.getReg
   (params.toList.zip argKinds).foldl (fun acc kv => acc.setReg kv.1 kv.2) env
 
-/-- Build initial environment for function parameters from `paramKinds` and `paramMinLens`. -/
+/-- Build initial environment for function parameters from `paramKinds`, `paramMinLens`, and `preCpi`. -/
 def ofParams (params : Array VReg) (paramKinds : Array PtrKind)
-    (paramMinLens : List (Nat × Nat)) : DataLenEnv :=
-  let env0 : DataLenEnv := { regs := [], minLen := paramMinLens }
+    (paramMinLens : List (Nat × Nat)) (preCpi : Bool := true) : DataLenEnv :=
+  let env0 : DataLenEnv := { regs := [], minLen := paramMinLens, preCpi := preCpi }
   (params.toList.zip paramKinds.toList).foldl (fun acc kv => acc.setReg kv.1 kv.2) env0
 
 end DataLenEnv
@@ -176,6 +179,7 @@ end DataLenEnv
 structure FuncDataLenCert where
   paramKinds   : Array PtrKind
   paramMinLens : List (Nat × Nat) := []
+  paramPreCpi  : Bool := true
   retKind      : PtrKind := .unknown
   rank         : Nat := 0
   blocks       : List (BlockId × DataLenEnv)
@@ -190,10 +194,13 @@ structure DataLenBoundsCert where
 
 /-! ### 4. Memory Access & Syscall Policy -/
 
-/-- Syscalls guaranteed never to mutate flat memory (`s'.mem = s.mem`). -/
-def isReadOnlySyscall (sym : String) : Bool :=
-  sym == "sol_log_" || sym == "sol_log_64_" ||
-  sym == "sol_log_compute_units_" || sym == "sol_set_return_data"
+/-- Syscalls that neither read nor write flat memory (`s'.mem = s.mem`). -/
+def isPureSyscall (sym : String) : Bool :=
+  sym == "sol_log_64_" || sym == "sol_log_compute_units_"
+
+/-- Syscalls that read `[args[0], args[0] + args[1])` from flat memory without modifying memory. -/
+def isMemReadSyscall (sym : String) : Bool :=
+  sym == "sol_log_" || sym == "sol_set_return_data"
 
 /-- Sysvar syscalls that write a fixed-size struct (`≤ 40` bytes) only to `args[0]`. -/
 def isStackOutSyscall (sym : String) : Bool :=
@@ -232,7 +239,7 @@ def checkMemAccess (env : DataLenEnv) (isWrite : Bool) (baseKind : PtrKind)
     let eff := off0 + disp
     !isWrite && decide (0 ≤ eff ∧ eff + (w : Int) ≤ maxTrackedIxOff)
   | .stackPtr =>
-    true
+    decide (w ≤ 1024)
   | .rodataPtr =>
     !isWrite && decide (0 ≤ disp ∧ disp + (w : Int) ≤ maxTrackedRodataOff)
   | _ => false
@@ -241,7 +248,8 @@ def checkMemAccess (env : DataLenEnv) (isWrite : Bool) (baseKind : PtrKind)
 
 /-- Abstract arithmetic transfer for `binImm`. Uses nested matching on `lhs` first to avoid
     decision-tree blowup over `BinOp × PtrKind`. -/
-def transferBinImm (numSlots : Nat) (op : BinOp) (lhs : PtrKind) (imm : Int32) : PtrKind :=
+def transferBinImm (numSlots : Nat) (preCpi : Bool) (op : BinOp) (lhs : PtrKind)
+    (imm : Int32) : PtrKind :=
   let cInt : Int := imm.toInt
   let cU64 : UInt64 := if op.is32 then zeroExt32 imm else signExt32 imm
   match lhs with
@@ -266,7 +274,9 @@ def transferBinImm (numSlots : Nat) (op : BinOp) (lhs : PtrKind) (imm : Int32) :
     | _ => .unknown
   | .slotDataLen slot =>
     match op with
-    | .add64 => if signExt32 imm == ABI.accStrideRoundAdd then .slotStrideUnaligned slot else .unknown
+    | .add64 =>
+      if preCpi && signExt32 imm == ABI.accStrideRoundAdd then .slotStrideUnaligned slot
+      else .unknown
     | _ => .unknown
   | .slotStrideUnaligned slot =>
     match op with
@@ -285,7 +295,7 @@ def transferBinImm (numSlots : Nat) (op : BinOp) (lhs : PtrKind) (imm : Int32) :
   | _ => .unknown
 
 /-- Helper for commutative `ptr + const` / `stride + base` binary ops. -/
-def transferAddPtrConst (numSlots : Nat) (p : PtrKind) (c : UInt64) : PtrKind :=
+def transferAddPtrConst (numSlots : Nat) (preCpi : Bool) (p : PtrKind) (c : UInt64) : PtrKind :=
   match p with
   | .inputPtr => if c == 8 && decide (0 < numSlots) then .slotBase 0 else .unknown
   | .slotBase slot =>
@@ -294,7 +304,7 @@ def transferAddPtrConst (numSlots : Nat) (p : PtrKind) (c : UInt64) : PtrKind :=
     let off' := off + (c.toNat : Int)
     if decide (-88 ≤ off' ∧ off' ≤ maxTrackedDataOff) then .slotData slot off' else .unknown
   | .slotDataLen slot =>
-    if c == ABI.accStrideRoundAdd then .slotStrideUnaligned slot else .unknown
+    if preCpi && c == ABI.accStrideRoundAdd then .slotStrideUnaligned slot else .unknown
   | .ixData off =>
     let off' := off + (c.toNat : Int)
     if decide (0 ≤ off' ∧ off' ≤ maxTrackedIxOff) then .ixData off' else .unknown
@@ -307,7 +317,7 @@ def transferAndPtrConst (p : PtrKind) (c : UInt64) : PtrKind :=
   | _ => .unknown
 
 /-- Abstract arithmetic transfer for `binOp`. Uses nested matching for fast kernel reduction. -/
-def transferBinOp (numSlots : Nat) (op : BinOp) (lhs rhs : PtrKind) : PtrKind :=
+def transferBinOp (numSlots : Nat) (preCpi : Bool) (op : BinOp) (lhs rhs : PtrKind) : PtrKind :=
   match lhs, rhs with
   | .constVal a, .constVal b =>
     match op.evalConst a b with
@@ -315,12 +325,12 @@ def transferBinOp (numSlots : Nat) (op : BinOp) (lhs rhs : PtrKind) : PtrKind :=
     | none => .unknown
   | p, .constVal c =>
     match op with
-    | .add64 => transferAddPtrConst numSlots p c
+    | .add64 => transferAddPtrConst numSlots preCpi p c
     | .and64 => transferAndPtrConst p c
     | _ => .unknown
   | .constVal c, p =>
     match op with
-    | .add64 => transferAddPtrConst numSlots p c
+    | .add64 => transferAddPtrConst numSlots preCpi p c
     | .and64 => transferAndPtrConst p c
     | _ => .unknown
   | .slotBase slot, .slotStride slot' | .slotStride slot', .slotBase slot =>
@@ -330,7 +340,8 @@ def transferBinOp (numSlots : Nat) (op : BinOp) (lhs rhs : PtrKind) : PtrKind :=
   | _, _ => .unknown
 
 /-- Check a single IR statement and compute the post-statement `DataLenEnv`.
-    Returns `none` if the statement violates data-length bounds or helper contracts. -/
+    Returns `none` if the statement violates data-length bounds, syscall memory safety, or
+    helper call contracts. -/
 def checkAndStepStmt (numSlots curRank : Nat) (helpers : List Func)
     (helperCerts : List (String × FuncDataLenCert))
     (env : DataLenEnv) (s : Stmt) : Option DataLenEnv :=
@@ -339,9 +350,9 @@ def checkAndStepStmt (numSlots curRank : Nat) (helpers : List Func)
   | .constRodata d _ => some (env.setReg d .rodataPtr)
   | .mov d src => some (env.setReg d (env.getReg src))
   | .binImm op d lhs imm =>
-    some (env.setReg d (transferBinImm numSlots op (env.getReg lhs) imm))
+    some (env.setReg d (transferBinImm numSlots env.preCpi op (env.getReg lhs) imm))
   | .binOp op d lhs rhs =>
-    some (env.setReg d (transferBinOp numSlots op (env.getReg lhs) (env.getReg rhs)))
+    some (env.setReg d (transferBinOp numSlots env.preCpi op (env.getReg lhs) (env.getReg rhs)))
   | .neg64 d src =>
     match env.getReg src with
     | .constVal v => some (env.setReg d (.constVal (0 - v)))
@@ -378,8 +389,18 @@ def checkAndStepStmt (numSlots curRank : Nat) (helpers : List Func)
   | .stackAddr d _ => some (env.setReg d .stackPtr)
   | .rodataLoad _ d _ _ _ => some (env.setReg d .unknown)
   | .syscall dst? sym args =>
-    if isReadOnlySyscall sym then
+    if isPureSyscall sym then
       some (match dst? with | some d => env.setReg d .unknown | none => env)
+    else if isMemReadSyscall sym then
+      if h1 : 1 < args.size then
+        match env.getReg args[1] with
+        | .constVal lenVal =>
+          if decide (lenVal.toNat ≤ 1024) &&
+              checkMemAccess env false (env.getReg args[0]) 0 lenVal.toNat then
+            some (match dst? with | some d => env.setReg d .unknown | none => env)
+          else none
+        | _ => none
+      else none
     else if isStackOutSyscall sym then
       if h0 : 0 < args.size then
         if env.getReg args[0] == .stackPtr then
@@ -395,6 +416,7 @@ def checkAndStepStmt (numSlots curRank : Nat) (helpers : List Func)
     match helpers.find? (fun h => h.labelPrefix == lbl), assocGet helperCerts lbl with
     | some hf, some hc =>
       if decide (hc.rank < curRank) &&
+         (!hc.paramPreCpi || env.preCpi) &&
          args.size == hf.params.size && hc.paramKinds.size == hf.params.size then
         let argsOk := (List.range args.size).all fun i =>
           PtrKind.le (env.getReg args[i]!) hc.paramKinds[i]!
@@ -446,7 +468,7 @@ def refineTerm (t : Term) (env : DataLenEnv) : DataLenEnv × DataLenEnv :=
     | _ => (env, env)
   | _ => (env, env)
 
-/-! ### 6. Linear O(N) Executable Certificate Checker -/
+/-! ### 6. Single-Pass Executable Certificate Checker -/
 
 def findBlockById? (blocks : List Block) (bid : BlockId) : Option Block :=
   blocks.find? (fun b => b.id == bid)
@@ -495,18 +517,18 @@ def checkFuncDataLenBounds (numSlots : Nat) (helpers : List Func)
   listNoDupNat f.params.toList &&
   (match findBlockById? blocks 0, assocGet fcert.blocks 0 with
    | some _, some env0 =>
-     let initEnv := DataLenEnv.ofParams f.params fcert.paramKinds fcert.paramMinLens
+     let initEnv := DataLenEnv.ofParams f.params fcert.paramKinds fcert.paramMinLens fcert.paramPreCpi
      initEnv.slotsInRange numSlots && initEnv.le env0
    | _, _ => false) &&
   blocks.all (checkBlock numSlots helpers helperCerts blocks fcert)
 
-/-- Whole-program O(N) executable data-length bounds checker.
-    For `prog.entry`, parameter 0 (when present) must be `.inputPtr` (or all params match the
-    standard `serializeTx` ABI with `entry.paramMinLens = []`). Every reachable helper must
-    likewise pass `checkFuncDataLenBounds` and preserve `data_len` headers (no CPI inside helpers
-    so callers' `minLen` remains valid across `.call`). -/
+/-- Whole-program executable data-length bounds checker.
+    For `prog.entry`, parameter 0 (when present) must be `.inputPtr` with `paramMinLens = []`
+    and `paramPreCpi = true` (matching `serializeTx` entry ABI). Every reachable helper must
+    pass `checkFuncDataLenBounds` and contain no CPI syscalls (`funcHasNoCpi`). -/
 def checkEntryAbi (entry : Func) (ecert : FuncDataLenCert) : Bool :=
   ecert.paramMinLens.isEmpty &&
+  ecert.paramPreCpi &&
   ecert.paramKinds.size == entry.params.size &&
   (if entry.params.size == 0 then true
    else ecert.paramKinds[0]! == .inputPtr &&

@@ -1,9 +1,9 @@
 /-
   LeanSVM.Compiler.DataLenBoundsSyscall
-  Syscall memory/header-preservation lemmas (`sol_log_*`, `sol_set_return_data`,
-  `sol_get_clock_sysvar`, `sol_get_rent_sysvar`, `sol_invoke_signed_c`) and terminator
-  branch-refinement soundness (`refineTerm_jump`) for `checkDataLenBounds`
-  (`aeyakovenko/lean-svm#136`).
+  Syscall memory/header/handler preservation lemmas (`sol_log_64_`, `sol_log_compute_units_`,
+  `sol_log_`, `sol_set_return_data`, `sol_get_clock_sysvar`, `sol_get_rent_sysvar`,
+  `sol_invoke_signed_c`) and dynamic terminator branch-refinement soundness (`refineTerm_jump`)
+  for `checkDataLenBounds` (`aeyakovenko/lean-svm#136`).
 -/
 import LeanSVM.Compiler.DataLenBoundsTransfer
 
@@ -16,7 +16,7 @@ open LeanSVM.Compiler.Proofs LeanSVM.Compiler.LowerProofs
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.CompileProofs
 open LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.LowerIRBridge
 
-/-! ### 1. Syscall Header-Preservation Lemmas -/
+/-! ### 1. Syscall Header-Agreement & Handler-Preservation Lemmas -/
 
 private theorem writeU8_mem_above {s : SvmState} {base p : UInt64} {v : UInt8}
     (hB : base.toNat < ACC_MEM_LO.toNat) (hP : ACC_MEM_LO.toNat ≤ p.toNat) :
@@ -72,10 +72,16 @@ private theorem writeBytes_mem_above {s : SvmState} {base p : UInt64} {bs : List
     rw [ih h1]
     exact writeU8_mem_above (by omega) hP
 
-private theorem headers_of_mem_eq_above {layout : DataLenLayout} {m1 m2 : UInt64 → UInt8}
-    (hHdr : layout.HeadersIntact m1) (hEq : ∀ p, ACC_MEM_LO.toNat ≤ p.toNat → m2 p = m1 p) :
-    layout.HeadersIntact m2 := by
-  intro s hs
+private theorem writeBytes_cpiHandler {s : SvmState} {base : UInt64} {bs : List UInt8} :
+    (s.writeBytes base bs).cpiHandler = s.cpiHandler := by
+  induction bs generalizing s base with
+  | nil => rfl
+  | cons b rest ih => exact ih
+
+private theorem headersAgree_of_mem_eq_above {layout : DataLenLayout} {m1 m2 : UInt64 → UInt8}
+    (hEq : ∀ p, ACC_MEM_LO.toNat ≤ p.toNat → m2 p = m1 p) :
+    layout.HeadersAgree m1 m2 := by
+  intro s _
   have hGe := s.hGeLo
   have hNW := s.hNoWrap
   have hAddr : (s.basePtr + ABI.accDataLenOffset).toNat = s.basePtr.toNat + 80 := by
@@ -89,47 +95,51 @@ private theorem headers_of_mem_eq_above {layout : DataLenLayout} {m1 m2 : UInt64
     omega
   have h0b : m2 (s.basePtr + ABI.accDataLenOffset) = m1 (s.basePtr + ABI.accDataLenOffset) := by
     simpa using hB 0 (by decide)
-  simpa [loadBytes, h0b, hB 1 (by decide), hB 2 (by decide), hB 3 (by decide),
-    hB 4 (by decide), hB 5 (by decide), hB 6 (by decide), hB 7 (by decide)] using hHdr s hs
+  simp only [loadBytes, h0b, hB 1 (by decide), hB 2 (by decide), hB 3 (by decide),
+    hB 4 (by decide), hB 5 (by decide), hB 6 (by decide), hB 7 (by decide)]
 
-theorem syscall_preserves_headers {layout : DataLenLayout} {env : DataLenEnv}
+/-- Non-CPI syscalls (`isPureSyscall`, `isMemReadSyscall`, stack-targeted `isStackOutSyscall`)
+    preserve both `layout.HeadersAgree st.mem mem'` and `md'.cpiHandler = md.cpiHandler`. -/
+theorem syscall_non_cpi_preserves {layout : DataLenLayout} {env : DataLenEnv}
     {st : IRState} {sym : String} {args : Array VReg} {rv : UInt64}
     {mem' : UInt64 → UInt8} {md md' : SvmMeta}
-    (hEnv : DataLenEnvHolds layout env st) (hCpi : CpiPreservesHeaders layout)
+    (hEnv : DataLenEnvHolds layout env st)
     (hCall : solanaSyscallSem.call sym (evalCallArgs st args) st.mem md = some (rv, mem', md'))
-    (hOk : isReadOnlySyscall sym = true ∨
-      (isStackOutSyscall sym = true ∧ ∃ h0 : 0 < args.size, env.getReg args[0] = .stackPtr) ∨
-      isCpiSyscall sym = true) :
-    layout.HeadersIntact mem' := by
-  rcases hOk with hRo | ⟨hStk, h0, hStkReg⟩ | hCpiSym
-  · simp only [isReadOnlySyscall, Bool.or_eq_true, beq_iff_eq] at hRo
-    rcases hRo with ((rfl | rfl) | rfl) | rfl
-    · simp only [solanaSyscallSem, sysLog, Option.some.injEq, Prod.mk.injEq] at hCall
-      rcases hCall with ⟨_, rfl, _⟩
-      exact hEnv.hHeaders
+    (hOk : isPureSyscall sym = true ∨ isMemReadSyscall sym = true ∨
+      (isStackOutSyscall sym = true ∧ ∃ h0 : 0 < args.size, env.getReg args[0] = .stackPtr)) :
+    layout.HeadersAgree st.mem mem' ∧ md'.cpiHandler = md.cpiHandler := by
+  rcases hOk with hPure | hRead | ⟨hStk, h0, hStkReg⟩
+  · simp only [isPureSyscall, Bool.or_eq_true, beq_iff_eq] at hPure
+    rcases hPure with rfl | rfl
     · simp only [solanaSyscallSem, sysLog64, Option.some.injEq, Prod.mk.injEq] at hCall
-      rcases hCall with ⟨_, rfl, _⟩
-      exact hEnv.hHeaders
+      rcases hCall with ⟨_, rfl, rfl⟩
+      exact ⟨fun _ _ => rfl, rfl⟩
     · simp only [solanaSyscallSem, sysLogComputeUnits, Option.some.injEq, Prod.mk.injEq] at hCall
-      rcases hCall with ⟨_, rfl, _⟩
-      exact hEnv.hHeaders
+      rcases hCall with ⟨_, rfl, rfl⟩
+      exact ⟨fun _ _ => rfl, rfl⟩
+  · simp only [isMemReadSyscall, Bool.or_eq_true, beq_iff_eq] at hRead
+    rcases hRead with rfl | rfl
+    · simp only [solanaSyscallSem, sysLog, Option.some.injEq, Prod.mk.injEq] at hCall
+      rcases hCall with ⟨_, rfl, rfl⟩
+      exact ⟨fun _ _ => rfl, rfl⟩
     · change (match sysSetReturnData (evalCallArgs st args).1 (evalCallArgs st args).2.1
           (SvmState.ofMemMeta st.mem md) with
         | .ok () s' => some (0, s'.mem, s'.toMeta) | .err _ _ => none) = some (rv, mem', md') at hCall
       cases hS : sysSetReturnData (evalCallArgs st args).1 (evalCallArgs st args).2.1
           (SvmState.ofMemMeta st.mem md) with
-      | err _ _ => rw [hS] at hCall
-                   cases hCall
+      | err _ _ =>
+        rw [hS] at hCall
+        cases hCall
       | ok u s' =>
         rw [hS] at hCall
         simp only [Option.some.injEq, Prod.mk.injEq] at hCall
-        rcases hCall with ⟨_, rfl, _⟩
+        rcases hCall with ⟨_, rfl, rfl⟩
         unfold sysSetReturnData at hS
         split at hS
         · cases hS
         · cases hS
-          exact hEnv.hHeaders
-  · have hOutPtr : PtrKindHolds layout (st.vregs args[0]) .stackPtr := by
+          exact ⟨fun _ _ => rfl, rfl⟩
+  · have hOutPtr : PtrKindHolds layout st.mem (st.vregs args[0]) .stackPtr := by
       have := hEnv.hRegs args[0]
       rw [hStkReg] at this
       exact this
@@ -140,23 +150,24 @@ theorem syscall_preserves_headers {layout : DataLenLayout} {env : DataLenEnv}
         | .ok rc s' => some (rc, s'.mem, s'.toMeta) | .err _ _ => none) = some (rv, mem', md') at hCall
       simp only [evalCallArgs, h0, ↓reduceDIte] at hCall
       cases hS : sysGetClock (st.vregs args[0]) (SvmState.ofMemMeta st.mem md) with
-      | err _ _ => rw [hS] at hCall
-                   cases hCall
+      | err _ _ =>
+        rw [hS] at hCall
+        cases hCall
       | ok rc s' =>
         rw [hS] at hCall
         simp only [Option.some.injEq, Prod.mk.injEq] at hCall
-        rcases hCall with ⟨_, rfl, _⟩
+        rcases hCall with ⟨_, rfl, rfl⟩
         unfold sysGetClock at hS
         split at hS
         · cases hS
-          exact hEnv.hHeaders
+          exact ⟨fun _ _ => rfl, rfl⟩
         · split at hS
           · cases hS
           · cases hS
             have hOut : (st.vregs args[0]).toNat + 40 ≤ ACC_MEM_LO.toNat := by
               rcases hOutPtr with ⟨_, hHi⟩
               omega
-            refine headers_of_mem_eq_above hEnv.hHeaders fun p hP => ?_
+            refine ⟨headersAgree_of_mem_eq_above fun p hP => ?_, rfl⟩
             have hB : ∀ (k : UInt64), k.toNat ≤ 32 →
                 (st.vregs args[0] + k).toNat + 8 ≤ ACC_MEM_LO.toNat := by
               intro k hk
@@ -172,16 +183,17 @@ theorem syscall_preserves_headers {layout : DataLenLayout} {env : DataLenEnv}
         | .ok rc s' => some (rc, s'.mem, s'.toMeta) | .err _ _ => none) = some (rv, mem', md') at hCall
       simp only [evalCallArgs, h0, ↓reduceDIte] at hCall
       cases hS : sysGetRent (st.vregs args[0]) (SvmState.ofMemMeta st.mem md) with
-      | err _ _ => rw [hS] at hCall
-                   cases hCall
+      | err _ _ =>
+        rw [hS] at hCall
+        cases hCall
       | ok rc s' =>
         rw [hS] at hCall
         simp only [Option.some.injEq, Prod.mk.injEq] at hCall
-        rcases hCall with ⟨_, rfl, _⟩
+        rcases hCall with ⟨_, rfl, rfl⟩
         unfold sysGetRent at hS
         split at hS
         · cases hS
-          exact hEnv.hHeaders
+          exact ⟨fun _ _ => rfl, rfl⟩
         · split at hS
           · cases hS
           · cases hS
@@ -189,10 +201,77 @@ theorem syscall_preserves_headers {layout : DataLenLayout} {env : DataLenEnv}
             have hOutB : (st.vregs args[0]).toNat + md.rent.toBytes.length ≤ ACC_MEM_LO.toNat := by
               rcases hOutPtr with ⟨_, hHi⟩
               omega
-            exact headers_of_mem_eq_above hEnv.hHeaders fun p hP => writeBytes_mem_above hOutB hP
-  · simp only [isCpiSyscall, beq_iff_eq] at hCpiSym
-    subst hCpiSym
-    exact hCpi _ _ _ _ _ _ hCall hEnv.hHeaders
+            exact ⟨headersAgree_of_mem_eq_above fun p hP => writeBytes_mem_above hOutB hP,
+              by simpa [SvmState.toMeta, SvmState.ofMemMeta] using
+                (writeBytes_cpiHandler (s := SvmState.ofMemMeta st.mem md)
+                  (base := st.vregs args[0]) (bs := md.rent.toBytes))⟩
+
+private theorem sysInvokeSignedC_cpiHandler (ixPtr infosPtr infosLen seedsPtr seedsLen : UInt64)
+    (s s' : SvmState) (rc : UInt64)
+    (hS : sysInvokeSignedC ixPtr infosPtr infosLen seedsPtr seedsLen s = .ok rc s') :
+    s'.cpiHandler = s.cpiHandler := by
+  unfold sysInvokeSignedC at hS
+  by_cases h1 : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255) = true
+  · simp [h1] at hS
+  · simp only [h1] at hS
+    let inv := decodeCpiInvocation s.mem ixPtr infosPtr infosLen seedsPtr seedsLen
+      s.callerProgramId s.txDataAllocated s.callerSlotPrivileges
+      s.slot s.epochStartTimestamp s.epoch s.leaderScheduleEpoch s.unixTimestamp s.rent
+      s.callerSlotOrigDataLens
+    by_cases h2 : (!cpiPrivilegesValid s.mem inv || !cpiAccountInfosValid s.mem inv) = true
+    · simp only [inv, h2, ↓reduceIte] at hS
+      cases hS
+    · simp only [inv, h2] at hS
+      by_cases h3 : (s.cpiBaselineMem.isSome &&
+          !cpiDirectDiffValid (s.cpiBaselineMem.getD s.mem) s.mem s.callerProgramId
+            s.cpiBaselineSlots) = true
+      · simp only [h3, ↓reduceIte] at hS
+        cases hS
+      · simp only [h3] at hS
+        rcases hH : s.cpiHandler s.mem inv with ⟨rc0, proposedMem⟩
+        simp only [inv, hH] at hS
+        by_cases h4 : (rc0 != 0) = true
+        · simp only [h4, ↓reduceIte] at hS
+          cases hS
+        · simp only [h4] at hS
+          by_cases h5 : (cpiModeOf s inv == .committed &&
+              !cpiCommittedWritebackOk s.mem proposedMem inv) = true
+          · simp only [inv, h5, ↓reduceIte] at hS
+            cases hS
+          · simp only [inv, h5] at hS
+            let active := cpiActiveInfos s.mem inv
+            let growth := cpiTotalDataIncrease s.mem proposedMem inv active
+            let newTxAlloc := s.txDataAllocated + growth
+            by_cases h6 : (!cpiDataLensValid s.mem proposedMem inv active) = true
+            · simp only [inv, active, h6, ↓reduceIte] at hS
+              cases hS
+            · simp only [inv, active, h6] at hS
+              by_cases h7 : (newTxAlloc < s.txDataAllocated ||
+                  newTxAlloc > MAX_TX_DATA_ALLOC) = true
+              · simp only [inv, active, growth, newTxAlloc, h7, ↓reduceIte] at hS
+                cases hS
+              · simp only [inv, active, growth, newTxAlloc, h7] at hS
+                cases hS
+                rfl
+
+/-- `sol_invoke_signed_c` never modifies `md.cpiHandler`. -/
+theorem syscall_cpi_preserves_handler {args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64}
+    {mem mem' : UInt64 → UInt8} {md md' : SvmMeta} {rv : UInt64}
+    (hCall : solanaSyscallSem.call "sol_invoke_signed_c" args mem md = some (rv, mem', md')) :
+    md'.cpiHandler = md.cpiHandler := by
+  change (match sysInvokeSignedC args.1 args.2.1 args.2.2.1 args.2.2.2.1 args.2.2.2.2
+      (SvmState.ofMemMeta mem md) with
+    | .ok rc s' => some (rc, s'.mem, s'.toMeta) | .err _ _ => none) = some (rv, mem', md') at hCall
+  cases hS : sysInvokeSignedC args.1 args.2.1 args.2.2.1 args.2.2.2.1 args.2.2.2.2
+      (SvmState.ofMemMeta mem md) with
+  | err _ _ =>
+    rw [hS] at hCall
+    cases hCall
+  | ok rc s' =>
+    rw [hS] at hCall
+    simp only [Option.some.injEq, Prod.mk.injEq] at hCall
+    rcases hCall with ⟨_, _, rfl⟩
+    exact sysInvokeSignedC_cpiHandler _ _ _ _ _ _ _ _ hS
 
 /-! ### 2. Terminator Branch-Refinement Soundness -/
 
@@ -235,8 +314,9 @@ theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
       · rename_i hNz
         simp only [IRTermResult.jump.injEq] at hEval
         rcases hEval with ⟨rfl, rfl⟩
-        have hTrue : op.evalU64 (UInt64.ofNat s.dataLen) bound = true := by
-          cases hb : op.evalU64 (UInt64.ofNat s.dataLen) bound
+        have hTrue : op.evalU64 (loadBytes st.mem (s.basePtr + ABI.accDataLenOffset) .b8) bound =
+            true := by
+          cases hb : op.evalU64 (loadBytes st.mem (s.basePtr + ABI.accDataLenOffset) .b8) bound
           · rw [hb] at hVal
             simp [hVal] at hNz
           · rfl
@@ -244,9 +324,10 @@ theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
       · rename_i hZ
         simp only [IRTermResult.jump.injEq] at hEval
         rcases hEval with ⟨rfl, rfl⟩
-        have hFalse : op.invert.evalU64 (UInt64.ofNat s.dataLen) bound = true := by
+        have hFalse : op.invert.evalU64 (loadBytes st.mem (s.basePtr + ABI.accDataLenOffset) .b8)
+            bound = true := by
           rw [cmpOp_evalU64_invert]
-          cases hb : op.evalU64 (UInt64.ofNat s.dataLen) bound
+          cases hb : op.evalU64 (loadBytes st.mem (s.basePtr + ABI.accDataLenOffset) .b8) bound
           · rfl
           · rw [hb] at hVal
             simp [hVal] at hZ
@@ -294,7 +375,8 @@ theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
         · rename_i hF
           simp only [IRTermResult.jump.injEq] at hEval
           rcases hEval with ⟨rfl, rfl⟩
-          have hInv : op.invert.evalU64 (UInt64.ofNat s.dataLen) bound = true := by
+          have hInv : op.invert.evalU64 (loadBytes st.mem (s.basePtr + ABI.accDataLenOffset) .b8)
+              bound = true := by
             rw [cmpOp_evalU64_invert, ← hEqL, ← hr]
             cases hb : op.evalU64 (st.vregs lhs) (st.vregs rhs)
             · rfl
@@ -319,7 +401,8 @@ theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
         · rename_i hF
           simp only [IRTermResult.jump.injEq] at hEval
           rcases hEval with ⟨rfl, rfl⟩
-          have hInv : op.flip.invert.evalU64 (UInt64.ofNat s.dataLen) bound = true := by
+          have hInv : op.flip.invert.evalU64
+              (loadBytes st.mem (s.basePtr + ABI.accDataLenOffset) .b8) bound = true := by
             rw [cmpOp_evalU64_invert, cmpOp_evalU64_flip, ← hl, ← hEqR]
             cases hb : op.evalU64 (st.vregs lhs) (st.vregs rhs)
             · rfl
@@ -350,7 +433,8 @@ theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
       · rename_i hF
         simp only [IRTermResult.jump.injEq] at hEval
         rcases hEval with ⟨rfl, rfl⟩
-        have hInv : op.invert.evalU64 (UInt64.ofNat s.dataLen) (signExt32 imm) = true := by
+        have hInv : op.invert.evalU64 (loadBytes st.mem (s.basePtr + ABI.accDataLenOffset) .b8)
+            (signExt32 imm) = true := by
           rw [cmpOp_evalU64_invert, ← hEqL]
           cases hb : op.evalU64 (st.vregs lhs) (signExt32 imm)
           · rfl
