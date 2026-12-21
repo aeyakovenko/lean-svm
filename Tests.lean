@@ -34,4 +34,5 @@ import LeanSVM.Svm.FullReplayWitnessTest
 import LeanSVM.Svm.CheckerDeclTest
 import LeanSVM.Svm.CheckerTest
 import LeanSVM.Svm.CloseRevivalTest
+import LeanSVM.Compiler.DataLenBoundsVCTest
 import Examples.JoinPerfRegression

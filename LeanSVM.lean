@@ -69,6 +69,12 @@ import LeanSVM.Compiler.SourceSimulationControl
 import LeanSVM.Compiler.SourceSimulationGen
 import LeanSVM.Compiler.StrictElfDischarge
 import LeanSVM.Compiler.StrictElfDischargeCursor
+import LeanSVM.Compiler.DataLenBoundsVC
+import LeanSVM.Compiler.DataLenBoundsEnv
+import LeanSVM.Compiler.DataLenBoundsMem
+import LeanSVM.Compiler.DataLenBoundsTransfer
+import LeanSVM.Compiler.DataLenBoundsSyscall
+import LeanSVM.Compiler.DataLenBoundsSound
 import LeanSVM.SBPF.RawBytes
 import LeanSVM.SBPF.RawDecoder
 import LeanSVM.SBPF.AssembleBridge

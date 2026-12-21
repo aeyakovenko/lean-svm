@@ -1,0 +1,371 @@
+/-
+  LeanSVM.Compiler.DataLenBoundsSyscall
+  Syscall memory/header-preservation lemmas (`sol_log_*`, `sol_set_return_data`,
+  `sol_get_clock_sysvar`, `sol_get_rent_sysvar`, `sol_invoke_signed_c`) and terminator
+  branch-refinement soundness (`refineTerm_jump`) for `checkDataLenBounds`
+  (`aeyakovenko/lean-svm#136`).
+-/
+import LeanSVM.Compiler.DataLenBoundsTransfer
+
+set_option autoImplicit false
+
+namespace LeanSVM.Compiler.DataLenBounds
+
+open LeanSVM LeanSVM.SBPF LeanSVM.Verify LeanSVM.Compiler
+open LeanSVM.Compiler.Proofs LeanSVM.Compiler.LowerProofs
+open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.CompileProofs
+open LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.LowerIRBridge
+
+/-! ### 1. Syscall Header-Preservation Lemmas -/
+
+private theorem writeU8_mem_above {s : SvmState} {base p : UInt64} {v : UInt8}
+    (hB : base.toNat < ACC_MEM_LO.toNat) (hP : ACC_MEM_LO.toNat ≤ p.toNat) :
+    (s.writeU8 base v).mem p = s.mem p := by
+  simp only [SvmState.writeU8]
+  have hNe : (p == base) = false := beq_eq_false_iff_ne.mpr (by
+    intro heq
+    subst heq
+    omega)
+  simp [hNe]
+
+private theorem writeU16_mem_above {s : SvmState} {base p : UInt64} {v : UInt16}
+    (hB : base.toNat + 2 ≤ ACC_MEM_LO.toNat) (hP : ACC_MEM_LO.toNat ≤ p.toNat) :
+    (s.writeU16 base v).mem p = s.mem p := by
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have h1 : (base + 1).toNat < ACC_MEM_LO.toNat := by
+    rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl, Nat.mod_eq_of_lt (by omega)]
+    omega
+  unfold SvmState.writeU16
+  rw [writeU8_mem_above h1 hP, writeU8_mem_above (by omega) hP]
+
+private theorem writeU32_mem_above {s : SvmState} {base p : UInt64} {v : UInt32}
+    (hB : base.toNat + 4 ≤ ACC_MEM_LO.toNat) (hP : ACC_MEM_LO.toNat ≤ p.toNat) :
+    (s.writeU32 base v).mem p = s.mem p := by
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have h2 : (base + 2).toNat + 2 ≤ ACC_MEM_LO.toNat := by
+    rw [UInt64.toNat_add, show (2 : UInt64).toNat = 2 from rfl, Nat.mod_eq_of_lt (by omega)]
+    omega
+  unfold SvmState.writeU32
+  rw [writeU16_mem_above h2 hP, writeU16_mem_above (by omega) hP]
+
+private theorem writeU64_mem_above {s : SvmState} {base v p : UInt64}
+    (hB : base.toNat + 8 ≤ ACC_MEM_LO.toNat) (hP : ACC_MEM_LO.toNat ≤ p.toNat) :
+    (s.writeU64 base v).mem p = s.mem p := by
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  have h4 : (base + 4).toNat + 4 ≤ ACC_MEM_LO.toNat := by
+    rw [UInt64.toNat_add, show (4 : UInt64).toNat = 4 from rfl, Nat.mod_eq_of_lt (by omega)]
+    omega
+  unfold SvmState.writeU64
+  rw [writeU32_mem_above h4 hP, writeU32_mem_above (by omega) hP]
+
+private theorem writeBytes_mem_above {s : SvmState} {base p : UInt64} {bs : List UInt8}
+    (hB : base.toNat + bs.length ≤ ACC_MEM_LO.toNat) (hP : ACC_MEM_LO.toNat ≤ p.toNat) :
+    (s.writeBytes base bs).mem p = s.mem p := by
+  induction bs generalizing s base with
+  | nil => rfl
+  | cons b rest ih =>
+    simp only [SvmState.writeBytes, List.length_cons] at hB ⊢
+    have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+    have h1 : (base + 1).toNat + rest.length ≤ ACC_MEM_LO.toNat := by
+      rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl, Nat.mod_eq_of_lt (by omega)]
+      omega
+    rw [ih h1]
+    exact writeU8_mem_above (by omega) hP
+
+private theorem headers_of_mem_eq_above {layout : DataLenLayout} {m1 m2 : UInt64 → UInt8}
+    (hHdr : layout.HeadersIntact m1) (hEq : ∀ p, ACC_MEM_LO.toNat ≤ p.toNat → m2 p = m1 p) :
+    layout.HeadersIntact m2 := by
+  intro s hs
+  have hGe := s.hGeLo
+  have hNW := s.hNoWrap
+  have hAddr : (s.basePtr + ABI.accDataLenOffset).toNat = s.basePtr.toNat + 80 := by
+    rw [UInt64.toNat_add, show ABI.accDataLenOffset.toNat = 80 from rfl,
+      Nat.mod_eq_of_lt (by omega)]
+  have hB : ∀ (k : UInt64), k.toNat < 8 →
+      m2 (s.basePtr + ABI.accDataLenOffset + k) = m1 (s.basePtr + ABI.accDataLenOffset + k) := by
+    intro k hk
+    apply hEq
+    rw [UInt64.toNat_add, hAddr, Nat.mod_eq_of_lt (by omega)]
+    omega
+  have h0b : m2 (s.basePtr + ABI.accDataLenOffset) = m1 (s.basePtr + ABI.accDataLenOffset) := by
+    simpa using hB 0 (by decide)
+  simpa [loadBytes, h0b, hB 1 (by decide), hB 2 (by decide), hB 3 (by decide),
+    hB 4 (by decide), hB 5 (by decide), hB 6 (by decide), hB 7 (by decide)] using hHdr s hs
+
+theorem syscall_preserves_headers {layout : DataLenLayout} {env : DataLenEnv}
+    {st : IRState} {sym : String} {args : Array VReg} {rv : UInt64}
+    {mem' : UInt64 → UInt8} {md md' : SvmMeta}
+    (hEnv : DataLenEnvHolds layout env st) (hCpi : CpiPreservesHeaders layout)
+    (hCall : solanaSyscallSem.call sym (evalCallArgs st args) st.mem md = some (rv, mem', md'))
+    (hOk : isReadOnlySyscall sym = true ∨
+      (isStackOutSyscall sym = true ∧ ∃ h0 : 0 < args.size, env.getReg args[0] = .stackPtr) ∨
+      isCpiSyscall sym = true) :
+    layout.HeadersIntact mem' := by
+  rcases hOk with hRo | ⟨hStk, h0, hStkReg⟩ | hCpiSym
+  · simp only [isReadOnlySyscall, Bool.or_eq_true, beq_iff_eq] at hRo
+    rcases hRo with ((rfl | rfl) | rfl) | rfl
+    · simp only [solanaSyscallSem, sysLog, Option.some.injEq, Prod.mk.injEq] at hCall
+      rcases hCall with ⟨_, rfl, _⟩
+      exact hEnv.hHeaders
+    · simp only [solanaSyscallSem, sysLog64, Option.some.injEq, Prod.mk.injEq] at hCall
+      rcases hCall with ⟨_, rfl, _⟩
+      exact hEnv.hHeaders
+    · simp only [solanaSyscallSem, sysLogComputeUnits, Option.some.injEq, Prod.mk.injEq] at hCall
+      rcases hCall with ⟨_, rfl, _⟩
+      exact hEnv.hHeaders
+    · change (match sysSetReturnData (evalCallArgs st args).1 (evalCallArgs st args).2.1
+          (SvmState.ofMemMeta st.mem md) with
+        | .ok () s' => some (0, s'.mem, s'.toMeta) | .err _ _ => none) = some (rv, mem', md') at hCall
+      cases hS : sysSetReturnData (evalCallArgs st args).1 (evalCallArgs st args).2.1
+          (SvmState.ofMemMeta st.mem md) with
+      | err _ _ => rw [hS] at hCall
+                   cases hCall
+      | ok u s' =>
+        rw [hS] at hCall
+        simp only [Option.some.injEq, Prod.mk.injEq] at hCall
+        rcases hCall with ⟨_, rfl, _⟩
+        unfold sysSetReturnData at hS
+        split at hS
+        · cases hS
+        · cases hS
+          exact hEnv.hHeaders
+  · have hOutPtr : PtrKindHolds layout (st.vregs args[0]) .stackPtr := by
+      have := hEnv.hRegs args[0]
+      rw [hStkReg] at this
+      exact this
+    have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+    simp only [isStackOutSyscall, Bool.or_eq_true, beq_iff_eq] at hStk
+    rcases hStk with rfl | rfl
+    · change (match sysGetClock (evalCallArgs st args).1 (SvmState.ofMemMeta st.mem md) with
+        | .ok rc s' => some (rc, s'.mem, s'.toMeta) | .err _ _ => none) = some (rv, mem', md') at hCall
+      simp only [evalCallArgs, h0, ↓reduceDIte] at hCall
+      cases hS : sysGetClock (st.vregs args[0]) (SvmState.ofMemMeta st.mem md) with
+      | err _ _ => rw [hS] at hCall
+                   cases hCall
+      | ok rc s' =>
+        rw [hS] at hCall
+        simp only [Option.some.injEq, Prod.mk.injEq] at hCall
+        rcases hCall with ⟨_, rfl, _⟩
+        unfold sysGetClock at hS
+        split at hS
+        · cases hS
+          exact hEnv.hHeaders
+        · split at hS
+          · cases hS
+          · cases hS
+            have hOut : (st.vregs args[0]).toNat + 40 ≤ ACC_MEM_LO.toNat := by
+              rcases hOutPtr with ⟨_, hHi⟩
+              omega
+            refine headers_of_mem_eq_above hEnv.hHeaders fun p hP => ?_
+            have hB : ∀ (k : UInt64), k.toNat ≤ 32 →
+                (st.vregs args[0] + k).toNat + 8 ≤ ACC_MEM_LO.toNat := by
+              intro k hk
+              rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+              omega
+            rw [writeU64_mem_above (hB 32 (by decide)) hP,
+              writeU64_mem_above (hB 24 (by decide)) hP,
+              writeU64_mem_above (hB 16 (by decide)) hP,
+              writeU64_mem_above (hB 8 (by decide)) hP,
+              writeU64_mem_above (by omega) hP]
+            rfl
+    · change (match sysGetRent (evalCallArgs st args).1 (SvmState.ofMemMeta st.mem md) with
+        | .ok rc s' => some (rc, s'.mem, s'.toMeta) | .err _ _ => none) = some (rv, mem', md') at hCall
+      simp only [evalCallArgs, h0, ↓reduceDIte] at hCall
+      cases hS : sysGetRent (st.vregs args[0]) (SvmState.ofMemMeta st.mem md) with
+      | err _ _ => rw [hS] at hCall
+                   cases hCall
+      | ok rc s' =>
+        rw [hS] at hCall
+        simp only [Option.some.injEq, Prod.mk.injEq] at hCall
+        rcases hCall with ⟨_, rfl, _⟩
+        unfold sysGetRent at hS
+        split at hS
+        · cases hS
+          exact hEnv.hHeaders
+        · split at hS
+          · cases hS
+          · cases hS
+            have hLen : md.rent.toBytes.length ≤ 64 := by simp [RentSysvar.toBytes]
+            have hOutB : (st.vregs args[0]).toNat + md.rent.toBytes.length ≤ ACC_MEM_LO.toNat := by
+              rcases hOutPtr with ⟨_, hHi⟩
+              omega
+            exact headers_of_mem_eq_above hEnv.hHeaders fun p hP => writeBytes_mem_above hOutB hP
+  · simp only [isCpiSyscall, beq_iff_eq] at hCpiSym
+    subst hCpiSym
+    exact hCpi _ _ _ _ _ _ hCall hEnv.hHeaders
+
+/-! ### 2. Terminator Branch-Refinement Soundness -/
+
+/-- Terminator edge check predicate extracted from `checkBlock`. -/
+def TermEdgesOk (blocks : List Block) (fcert : FuncDataLenCert) (envEnd : DataLenEnv)
+    (t : Term) : Prop :=
+  match t with
+  | .jmp tgt args => checkEdge blocks fcert.blocks envEnd tgt args = true
+  | .br _ tBlk tArgs eBlk eArgs
+  | .brCmp _ _ _ tBlk tArgs eBlk eArgs
+  | .brCmpImm _ _ _ tBlk tArgs eBlk eArgs =>
+    let (tEnv, eEnv) := refineTerm t envEnd
+    checkEdge blocks fcert.blocks tEnv tBlk tArgs = true ∧
+    checkEdge blocks fcert.blocks eEnv eBlk eArgs = true
+  | .ret v => PtrKind.le (envEnd.getReg v) fcert.retKind = true
+  | .unreach => True
+
+theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
+    {fcert : FuncDataLenCert} {env : DataLenEnv} {st : IRState} {t : Term}
+    {tgt : BlockId} {args : Array VReg}
+    (hEnv : DataLenEnvHolds layout env st)
+    (hTerm : TermEdgesOk blocks fcert env t)
+    (hEval : evalIRTerm t st = .jump tgt args) :
+    ∃ bEnv, checkEdge blocks fcert.blocks bEnv tgt args = true ∧ DataLenEnvHolds layout bEnv st := by
+  cases t with
+  | jmp tgt' args' =>
+    simp only [evalIRTerm, IRTermResult.jump.injEq] at hEval
+    rcases hEval with ⟨rfl, rfl⟩
+    exact ⟨env, hTerm, hEnv⟩
+  | br cond tBlk tArgs eBlk eArgs =>
+    simp only [TermEdgesOk, refineTerm] at hTerm
+    simp only [evalIRTerm] at hEval
+    cases hkc : env.getReg cond with
+    | cmpLen op slot bound =>
+      rw [hkc] at hTerm
+      have hc := hEnv.hRegs cond
+      rw [hkc] at hc
+      rcases hc with ⟨s, hs, hVal⟩
+      split at hEval
+      · rename_i hNz
+        simp only [IRTermResult.jump.injEq] at hEval
+        rcases hEval with ⟨rfl, rfl⟩
+        have hTrue : op.evalU64 (UInt64.ofNat s.dataLen) bound = true := by
+          cases hb : op.evalU64 (UInt64.ofNat s.dataLen) bound
+          · rw [hb] at hVal
+            simp [hVal] at hNz
+          · rfl
+        exact ⟨refineCmpTrue op slot bound env, hTerm.1, refineCmpTrue_sound hEnv hs hTrue⟩
+      · rename_i hZ
+        simp only [IRTermResult.jump.injEq] at hEval
+        rcases hEval with ⟨rfl, rfl⟩
+        have hFalse : op.invert.evalU64 (UInt64.ofNat s.dataLen) bound = true := by
+          rw [cmpOp_evalU64_invert]
+          cases hb : op.evalU64 (UInt64.ofNat s.dataLen) bound
+          · rfl
+          · rw [hb] at hVal
+            simp [hVal] at hZ
+        exact ⟨refineCmpTrue op.invert slot bound env, hTerm.2, refineCmpTrue_sound hEnv hs hFalse⟩
+    | _ =>
+      rw [hkc] at hTerm
+      split at hEval
+      · simp only [IRTermResult.jump.injEq] at hEval
+        rcases hEval with ⟨rfl, rfl⟩
+        exact ⟨env, hTerm.1, hEnv⟩
+      · simp only [IRTermResult.jump.injEq] at hEval
+        rcases hEval with ⟨rfl, rfl⟩
+        exact ⟨env, hTerm.2, hEnv⟩
+  | brCmp op lhs rhs tBlk tArgs eBlk eArgs =>
+    simp only [TermEdgesOk, refineTerm] at hTerm
+    simp only [evalIRTerm] at hEval
+    have hl := hEnv.hRegs lhs
+    have hr := hEnv.hRegs rhs
+    have hTriv : (checkEdge blocks fcert.blocks env tBlk tArgs = true ∧
+        checkEdge blocks fcert.blocks env eBlk eArgs = true) →
+        ∃ bEnv, checkEdge blocks fcert.blocks bEnv tgt args = true ∧
+          DataLenEnvHolds layout bEnv st := by
+      intro hPair
+      split at hEval
+      · simp only [IRTermResult.jump.injEq] at hEval
+        rcases hEval with ⟨rfl, rfl⟩
+        exact ⟨env, hPair.1, hEnv⟩
+      · simp only [IRTermResult.jump.injEq] at hEval
+        rcases hEval with ⟨rfl, rfl⟩
+        exact ⟨env, hPair.2, hEnv⟩
+    cases hkl : env.getReg lhs with
+    | slotDataLen slot =>
+      cases hkr : env.getReg rhs with
+      | constVal bound =>
+        rw [hkl, hkr] at hTerm
+        rw [hkl] at hl
+        rw [hkr] at hr
+        rcases hl with ⟨s, hs, hEqL⟩
+        split at hEval
+        · rename_i hT
+          simp only [IRTermResult.jump.injEq] at hEval
+          rcases hEval with ⟨rfl, rfl⟩
+          rw [hEqL, hr] at hT
+          exact ⟨refineCmpTrue op slot bound env, hTerm.1, refineCmpTrue_sound hEnv hs hT⟩
+        · rename_i hF
+          simp only [IRTermResult.jump.injEq] at hEval
+          rcases hEval with ⟨rfl, rfl⟩
+          have hInv : op.invert.evalU64 (UInt64.ofNat s.dataLen) bound = true := by
+            rw [cmpOp_evalU64_invert, ← hEqL, ← hr]
+            cases hb : op.evalU64 (st.vregs lhs) (st.vregs rhs)
+            · rfl
+            · exact absurd hb hF
+          exact ⟨refineCmpTrue op.invert slot bound env, hTerm.2, refineCmpTrue_sound hEnv hs hInv⟩
+      | _ =>
+        rw [hkl, hkr] at hTerm
+        exact hTriv hTerm
+    | constVal bound =>
+      cases hkr : env.getReg rhs with
+      | slotDataLen slot =>
+        rw [hkl, hkr] at hTerm
+        rw [hkl] at hl
+        rw [hkr] at hr
+        rcases hr with ⟨s, hs, hEqR⟩
+        split at hEval
+        · rename_i hT
+          simp only [IRTermResult.jump.injEq] at hEval
+          rcases hEval with ⟨rfl, rfl⟩
+          rw [hl, hEqR, ← cmpOp_evalU64_flip] at hT
+          exact ⟨refineCmpTrue op.flip slot bound env, hTerm.1, refineCmpTrue_sound hEnv hs hT⟩
+        · rename_i hF
+          simp only [IRTermResult.jump.injEq] at hEval
+          rcases hEval with ⟨rfl, rfl⟩
+          have hInv : op.flip.invert.evalU64 (UInt64.ofNat s.dataLen) bound = true := by
+            rw [cmpOp_evalU64_invert, cmpOp_evalU64_flip, ← hl, ← hEqR]
+            cases hb : op.evalU64 (st.vregs lhs) (st.vregs rhs)
+            · rfl
+            · exact absurd hb hF
+          exact ⟨refineCmpTrue op.flip.invert slot bound env, hTerm.2,
+            refineCmpTrue_sound hEnv hs hInv⟩
+      | _ =>
+        rw [hkl, hkr] at hTerm
+        exact hTriv hTerm
+    | _ =>
+      rw [hkl] at hTerm
+      exact hTriv hTerm
+  | brCmpImm op lhs imm tBlk tArgs eBlk eArgs =>
+    simp only [TermEdgesOk, refineTerm] at hTerm
+    simp only [evalIRTerm] at hEval
+    cases hkl : env.getReg lhs with
+    | slotDataLen slot =>
+      rw [hkl] at hTerm
+      have hl := hEnv.hRegs lhs
+      rw [hkl] at hl
+      rcases hl with ⟨s, hs, hEqL⟩
+      split at hEval
+      · rename_i hT
+        simp only [IRTermResult.jump.injEq] at hEval
+        rcases hEval with ⟨rfl, rfl⟩
+        rw [hEqL] at hT
+        exact ⟨refineCmpTrue op slot (signExt32 imm) env, hTerm.1, refineCmpTrue_sound hEnv hs hT⟩
+      · rename_i hF
+        simp only [IRTermResult.jump.injEq] at hEval
+        rcases hEval with ⟨rfl, rfl⟩
+        have hInv : op.invert.evalU64 (UInt64.ofNat s.dataLen) (signExt32 imm) = true := by
+          rw [cmpOp_evalU64_invert, ← hEqL]
+          cases hb : op.evalU64 (st.vregs lhs) (signExt32 imm)
+          · rfl
+          · exact absurd hb hF
+        exact ⟨refineCmpTrue op.invert slot (signExt32 imm) env, hTerm.2,
+          refineCmpTrue_sound hEnv hs hInv⟩
+    | _ =>
+      rw [hkl] at hTerm
+      split at hEval
+      · simp only [IRTermResult.jump.injEq] at hEval
+        rcases hEval with ⟨rfl, rfl⟩
+        exact ⟨env, hTerm.1, hEnv⟩
+      · simp only [IRTermResult.jump.injEq] at hEval
+        rcases hEval with ⟨rfl, rfl⟩
+        exact ⟨env, hTerm.2, hEnv⟩
+  | ret _ | unreach => simp [evalIRTerm] at hEval
+
+end LeanSVM.Compiler.DataLenBounds
