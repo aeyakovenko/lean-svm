@@ -925,7 +925,8 @@ theorem agave_commit_checks_ok {origMem : UInt64 → UInt8}
     cases hW : cpiMetaAllowsWrite origMem inv info
     · simp
     · cases memEq32 origMem info.ownerPtr inv.progKeyPtr
-      · simp
+      · obtain ⟨-, -, -, -, r5, -⟩ := hInfoPt info hMem hW
+        simp [← r5]
       · obtain ⟨-, r2, r3, -, r5, r6⟩ := hInfoPt info hMem hW
         simp [r2, r3, ← r5, decide_eq_true r6]
   · unfold cpiCommittedWritebackOk
@@ -1023,6 +1024,8 @@ theorem agave_commit_checks_ok_general {s : SvmState}
     (hRes : resolveCpiInfos s.mem inv = some resolved)
     (hNd : (resolved.map (cpiInfoKey s.mem)).Nodup)
     (geom : CpiSlotsGeom resolved views)
+    (hLen : ∀ info ∈ inv.infos, cpiMetaAllowsWrite s.mem inv info = true →
+      info.dataLen = memReadU64 s.mem (info.lamportsPtr + 8))
     (hLamSum :
       let prop := commitCpiCalleeWritable s.mem inv cs'
       cpiLamportsSumDedup s.mem prop inv prop (cpiActiveInfos s.mem inv) =
@@ -1097,7 +1100,7 @@ theorem agave_commit_checks_ok_general {s : SvmState}
     cases hW : cpiMetaAllowsWrite s.mem inv info
     · simp
     · cases hO : memEq32 s.mem info.ownerPtr inv.progKeyPtr
-      · simp
+      · simp [← hLen info hMem hW]
       · obtain ⟨e1, e2, e3, e4, -, e6⟩ := hCapBound info hMem hW hO
         simp only [Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte,
           Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]

@@ -986,7 +986,9 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
       (hS0 : memReadU64 pre.mem (info.lamportsPtr + 8) = 165)
       (hI1 : memReadU64 proposed (info.infoPtr + 16) = 165)
       (hS1 : memReadU64 proposed (info.lamportsPtr + 8) = 165) :
-      (if !cpiMetaAllowsWrite pre.mem inv info || !memEq32 pre.mem info.ownerPtr inv.progKeyPtr then true
+      (if !cpiMetaAllowsWrite pre.mem inv info then true
+       else if !memEq32 pre.mem info.ownerPtr inv.progKeyPtr then
+         info.dataLen == memReadU64 pre.mem (info.lamportsPtr + 8)
        else
          let newInfoLen := memReadU64 proposed (info.infoPtr + 16)
          let newSlotLen := memReadU64 proposed (info.lamportsPtr + 8)
@@ -997,8 +999,10 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
          (newInfoLen ≤ MAX_ACCOUNT_DATA_LEN)) = true := by
     split
     · rfl
-    · simp only [hL, hS0, hI1, hS1, beq_self_eq_true, decide_eq_true_eq.mpr h165.1,
-        decide_eq_true_eq.mpr h165.2, Bool.and_self]
+    · split
+      · rw [hL, hS0]; exact beq_self_eq_true _
+      · simp only [hL, hS0, hI1, hS1, beq_self_eq_true, decide_eq_true_eq.mpr h165.1,
+          decide_eq_true_eq.mpr h165.2, Bool.and_self]
   unfold cpiDataLensValid
   rw [hInfos, List.all_eq_true]
   intro info hMem

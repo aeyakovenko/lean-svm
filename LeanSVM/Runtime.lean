@@ -1025,7 +1025,8 @@ the model lets succeed are recorded, in order. It is a ghost field: compiled pro
 read it from, and the model never reads it. -/
 
 /-- One account of a call, as the called program was given it or as it left it. `data` is as long as the
-    account was when the call was made: growth by `realloc` is not shown. -/
+    call's account info says, which for a writable account is the account's length when the call was made
+    (`cpiDataLensValid`); growth by `realloc` is not shown. -/
 structure CpiAccountSnapshot where
   key      : List UInt8
   lamports : UInt64
@@ -1056,15 +1057,18 @@ def cpiCallOf (before after : UInt64 → UInt8) (inv : CpiInvocation) : CpiCall 
     sent := (cpiActiveInfos before inv).map (cpiSnapshot before)
     returned := (cpiActiveInfos before inv).map (cpiSnapshot after) }
 
-/-- Agave CPI data-length validation for callee-owned writable accounts (`calleeKey` is the
-    32-byte callee program-ID pointer `inv.progKeyPtr`): entry `dataLen` must match the
-    account-view slot at `lamportsPtr + 8` and be within `MAX_ACCOUNT_DATA_LEN`, and the proposed
-    `data_len` at `infoPtr + 16` and at `lamportsPtr + 8` must agree, grow by at most
-    `MAX_PERMITTED_DATA_INCREASE`, and stay within `MAX_ACCOUNT_DATA_LEN`. -/
+/-- Agave CPI data-length validation. A writable account's entry `dataLen` must be the length in the
+    account-view slot at `lamportsPtr + 8`, whoever owns it: the VM gives the callee the entry's length,
+    so a stale one is what the callee sees, and the model's writeback would then set the caller's length
+    to it, which the VM does not. For callee-owned accounts the length must also be within
+    `MAX_ACCOUNT_DATA_LEN`, and the proposed `data_len` at `infoPtr + 16` and at `lamportsPtr + 8` must
+    agree, grow by at most `MAX_PERMITTED_DATA_INCREASE`, and stay within `MAX_ACCOUNT_DATA_LEN`. -/
 def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
     (infos : List CpiAccountInfo) : Bool :=
   infos.all fun info =>
-    if !cpiMetaAllowsWrite origMem inv info || !memEq32 origMem info.ownerPtr inv.progKeyPtr then true
+    if !cpiMetaAllowsWrite origMem inv info then true
+    else if !memEq32 origMem info.ownerPtr inv.progKeyPtr then
+      info.dataLen == memReadU64 origMem (info.lamportsPtr + 8)
     else
       let newInfoLen := memReadU64 propMem (info.infoPtr + 16)
       let newSlotLen := memReadU64 propMem (info.lamportsPtr + 8)
