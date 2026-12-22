@@ -291,6 +291,63 @@ theorem cpiPolicyAgaveFreeAssign_foreign_owner_kept {progId : Pubkey} {h : Verif
     show memReadU64 mem' (info.ownerPtr + 24) = _ from hW 24 (by decide)]
   rfl
 
+/-- A writable account not owned by the callee never loses lamports (given the word's bytes are
+    disjoint from every other writable span). -/
+theorem cpiPolicyAgaveFreeAssign_foreign_lamports_le {progId : Pubkey} {h : VerifyCpiHandler}
+    (hp : CpiPolicyAgaveFreeAssign progId h) {mem mem' : UInt64 → UInt8} {inv : CpiInvocation}
+    (hNotSpl : ¬ isSplTokenV1Inv mem inv) (hNotSys : ¬ isSystemProgInv mem inv)
+    (hNotSelf : ¬ isProgInv progId mem inv) (hOk : h mem inv = (0, mem')) :
+    ∀ info ∈ inv.infos,
+      cpiMetaAllowsWrite mem inv info = true → memEq32 mem info.ownerPtr inv.progKeyPtr = false →
+      (∀ info' ∈ inv.infos, cpiMetaAllowsWrite mem inv info' = true →
+        memEq32 mem info'.ownerPtr inv.progKeyPtr = true →
+        ∀ k : Nat, k < 8 →
+          ¬ inSpanNat info'.dataPtr (info'.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)
+              (info.lamportsPtr + UInt64.ofNat k) ∧
+          ¬ inSpan (info'.infoPtr + 16) 8 (info.lamportsPtr + UInt64.ofNat k) ∧
+          ¬ inSpan (info'.lamportsPtr + 8) 8 (info.lamportsPtr + UInt64.ofNat k) ∧
+          ¬ inSpan info'.ownerPtr 32 (info.lamportsPtr + UInt64.ofNat k)) →
+      (∀ info' ∈ inv.infos, cpiMetaAllowsWrite mem inv info' = true →
+        info'.lamportsPtr ≠ info.lamportsPtr →
+        ∀ k : Nat, k < 8 → ¬ inSpan info'.lamportsPtr 8 (info.lamportsPtr + UInt64.ofNat k)) →
+      (∀ info' ∈ inv.infos, cpiMetaAllowsWrite mem inv info' = true →
+        info'.lamportsPtr = info.lamportsPtr → memEq32 mem info'.ownerPtr inv.progKeyPtr = false) →
+      (memReadU64 mem info.lamportsPtr).toNat ≤ (memReadU64 mem' info.lamportsPtr).toNat :=
+  (hp.2 mem mem' inv hNotSpl hNotSys hNotSelf hOk).2.1
+
+/-- The caller stack `< ACC_MEM_LO` is unchanged outside writable callee-owned
+    `infoPtr + 16 .. +24`. -/
+theorem cpiPolicyAgaveFreeAssign_stack_frame {progId : Pubkey} {h : VerifyCpiHandler}
+    (hp : CpiPolicyAgaveFreeAssign progId h) {mem mem' : UInt64 → UInt8} {inv : CpiInvocation}
+    (hNotSpl : ¬ isSplTokenV1Inv mem inv) (hNotSys : ¬ isSystemProgInv mem inv)
+    (hNotSelf : ¬ isProgInv progId mem inv) (hOk : h mem inv = (0, mem'))
+    (hAccLo : ∀ info ∈ inv.infos,
+      ACC_MEM_LO.toNat ≤ info.lamportsPtr.toNat ∧ ACC_MEM_LO.toNat ≤ info.dataPtr.toNat ∧
+      ACC_MEM_LO.toNat ≤ info.ownerPtr.toNat) :
+    ∀ x : UInt64, x.toNat < ACC_MEM_LO.toNat →
+      (∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true →
+        memEq32 mem info.ownerPtr inv.progKeyPtr = true → ¬ inSpan (info.infoPtr + 16) 8 x) →
+      mem' x = mem x :=
+  (hp.2 mem mem' inv hNotSpl hNotSys hNotSelf hOk).2.2 hAccLo
+
+/-- A data byte of an account not owned by the callee is unchanged, provided it does not overlap
+    any writable span. -/
+theorem cpiPolicyAgaveFreeAssign_foreign_data_kept {progId : Pubkey} {h : VerifyCpiHandler}
+    (hp : CpiPolicyAgaveFreeAssign progId h) {mem mem' : UInt64 → UInt8} {inv : CpiInvocation}
+    {info : CpiAccountInfo} (hNotSpl : ¬ isSplTokenV1Inv mem inv)
+    (hNotSys : ¬ isSystemProgInv mem inv) (hNotSelf : ¬ isProgInv progId mem inv)
+    (hOk : h mem inv = (0, mem')) (hIn : info ∈ inv.infos)
+    (hForeign : memEq32 mem info.ownerPtr inv.progKeyPtr = false)
+    (hDisjLam : ∀ x, inSpanNat info.dataPtr info.dataLen.toNat x →
+      ∀ w ∈ inv.infos, cpiMetaAllowsWrite mem inv w = true → ¬ inSpan w.lamportsPtr 8 x)
+    (hDisjOwn : ∀ x, inSpanNat info.dataPtr info.dataLen.toNat x →
+      ∀ w ∈ inv.infos, cpiMetaAllowsWrite mem inv w = true →
+        memEq32 mem w.ownerPtr inv.progKeyPtr = true →
+        ¬ cpiAccountWritableByteFreeAssign mem inv w x) :
+    ∀ x, inSpanNat info.dataPtr info.dataLen.toNat x → mem' x = mem x :=
+  fun x hx => (cpi_frame_of_metas_freeAssign hp hNotSpl hNotSys hNotSelf hOk).2.1 info hIn
+    hForeign x (hDisjLam x hx) (hDisjOwn x hx)
+
 /-- An external callee can never mutate a byte of a `progId`-owned account outside the writable
     spans of callee-owned accounts and writable lamports. -/
 theorem cpiPolicyAgaveFreeAssign_no_reentrancy_progOwned {progId : Pubkey}
