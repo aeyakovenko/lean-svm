@@ -210,6 +210,8 @@ theorem exec_load (w : Width) {v : MonoVar} {args : List MonoAtom} {body : MonoC
       simp only [evalRhs, hArgs, hNo]
       rfl
   refine .cons ?_ (.letVal hRhs) next
+  refine ⟨?_, (fun _ _ _ _ _ _ _ _ hm _ _ _ _ => by cases (MonoState.running.inj hm).1),
+    (fun _ _ _ _ _ _ _ _ _ hm _ => by cases (MonoState.running.inj hm).1)⟩
   intro _ _ _ _ _ _ _ w' addr hm hLk hArg
   obtain ⟨hC, rfl, _, _⟩ := MonoState.running.inj hm
   cases hC
@@ -360,7 +362,7 @@ theorem SafeEntry.boundaryAddrs {m : MonoProgram} {ro : MonoRodata} {param : Mon
   rw [init_eq hEntry hIn (hPtr x s hP)] at hst
   have hSafe := (h s (hAdm x s hIn hP)).all_safe (fun _ h => nomatch h) (safe_halted _) st hst
   exact ⟨fun _ _ dst fn args body env k mc w addr hm hC hLk hArg =>
-      Or.inl (hSafe dst fn args body env k mc w addr (hC ▸ hm) hLk hArg),
+      Or.inl (hSafe.1 dst fn args body env k mc w addr (hC ▸ hm) hLk hArg),
     fun n hn dst args body _ _ _ _ _ _ _ hC _ =>
       (no_sha_node_of_check hNoExt n hn dst args body hC).elim⟩
 

@@ -140,7 +140,7 @@ private theorem stateOk_nonload {x : Input} {nid : Nat} {c : MonoCode} {e : Mono
     (hNL : codeIsLoad c = false) : StateOk x (.running c e [] mc) :=
   ⟨fun _ _ _ _ _ => ⟨⟨nid, hr⟩, hB⟩,
    ⟨fun _ _ dst fn args body env k mc' w addr hm hC hLk hArg =>
-      Or.inl (safe_not_load hNL dst fn args body env k mc' w addr (hC ▸ hm) hLk hArg),
+      Or.inl ((safe_not_load hNL).1 dst fn args body env k mc' w addr (hC ▸ hm) hLk hArg),
     fun n hn dst args body _ _ _ _ _ _ _ hC _ => (no_sha_clock n hn dst args body hC).elim⟩⟩
 
 private theorem stateOk_accLoad {x : Input} {nid : Nat} {dst vp vs : MonoVar} {body : MonoCode}
@@ -153,7 +153,7 @@ private theorem stateOk_accLoad {x : Input} {nid : Nat} {dst vp vs : MonoVar} {b
     StateOk x (.running (.letBind dst (.app `LeanSVM.rawLoadU64 [.var vp, .var vs]) body) e [] mc) :=
   ⟨fun _ _ _ _ _ => ⟨⟨nid, hr⟩, hB⟩,
    ⟨fun _ _ dst' fn args body' env k mc' w addr' hm hC hLk hArg =>
-      Or.inl (safe_load8 hP hAcc dst' fn args body' env k mc' w addr' (hC ▸ hm) hLk hArg),
+      Or.inl ((safe_load8 hP hAcc).1 dst' fn args body' env k mc' w addr' (hC ▸ hm) hLk hArg),
     fun n hn dst' args body' _ _ _ _ _ _ _ hC _ => (no_sha_clock n hn dst' args body' hC).elim⟩⟩
 
 private theorem node19_id_of_code {nd : LowerNode}

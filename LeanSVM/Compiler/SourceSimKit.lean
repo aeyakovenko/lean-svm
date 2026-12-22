@@ -25,28 +25,51 @@ open StrictElfDischargeCursor
 
 /-! ## 1. Account-Memory Load Safety & Composable Deterministic Paths -/
 
-/-- State-level account-memory confinement for any `loadOps` primitive step. -/
+/-- The `n` slice descriptors at `p`, and the bytes each one names, lie in account memory. -/
+def SlicesAccount (s : SvmState) (p : UInt64) : Nat → Prop
+  | 0 => True
+  | n + 1 => BytesInAccountMem p 8 ∧ BytesInAccountMem (p + 8) 8 ∧
+    BytesInAccountMem (s.readU64 p) (s.readU64 (p + 8)).toNat ∧ SlicesAccount s (p + 16) n
+
+/-- State-level account-memory confinement for any `loadOps` primitive step, and for the bytes
+    a `sol_set_return_data` or `sol_sha256` call reads. -/
 def SafeMonoState (s : MonoState) : Prop :=
-  ∀ dst fn args body env k mc w addr,
+  (∀ dst fn args body env k mc w addr,
     s = .running (.letBind dst (.app fn args) body) env k mc →
     loadOps.lookup fn = some w → args.head?.bind (evalAtom env) = some (.scalar addr) →
-    BytesInAccountMem addr (memSizeNat w)
+    BytesInAccountMem addr (memSizeNat w)) ∧
+  (∀ dst args body env k mc xs a,
+    s = .running (.letBind dst (.externCall "sol_set_return_data" args) body) env k mc →
+    evalAtoms env args = some xs → sysArgs xs = some a → a.2.1 ≤ MAX_RETURN_DATA → a.2.1 ≠ 0 →
+    BytesInAccountMem a.1 a.2.1.toNat) ∧
+  (∀ dst args body env k mc p n out,
+    s = .running (.letBind dst (.externCall "sol_sha256" args) body) env k mc →
+    evalAtoms env args = some [.scalar p, .scalar n, .scalar out] →
+    SlicesAccount { mem := mc.mem } p n.toNat)
 
-/-- Computable syntactic check: is the head of `c` a `loadOps` primitive call? -/
+/-- Computable syntactic check: does the head of `c` carry a `SafeMonoState` obligation? -/
 def codeIsLoad : MonoCode → Bool
   | .letBind _ (.app fn _) _ => (loadOps.lookup fn).isSome
+  | .letBind _ (.externCall sym _) _ => sym == "sol_set_return_data" || sym == "sol_sha256"
   | _ => false
 
 theorem safe_not_load {c : MonoCode} {e : MonoEnv} {k : List MonoFrame} {mc : MonoMach}
     (h : codeIsLoad c = false) : SafeMonoState (.running c e k mc) := by
-  intro _ _ _ _ _ _ _ _ _ hm hLk _
-  cases (MonoState.running.inj hm).1
-  simp only [codeIsLoad, hLk, Option.isSome_some, Bool.true_eq_false] at h
+  refine ⟨fun _ _ _ _ _ _ _ _ _ hm hLk _ => ?_, fun _ _ _ _ _ _ _ _ hm _ _ _ _ => ?_,
+    fun _ _ _ _ _ _ _ _ _ hm _ => ?_⟩
+  · cases (MonoState.running.inj hm).1
+    simp only [codeIsLoad, hLk, Option.isSome_some, Bool.true_eq_false] at h
+  · cases (MonoState.running.inj hm).1
+    simp only [codeIsLoad, beq_self_eq_true, Bool.true_or, Bool.true_eq_false] at h
+  · cases (MonoState.running.inj hm).1
+    simp only [codeIsLoad, beq_self_eq_true, Bool.or_true, Bool.true_eq_false] at h
 
 theorem safe_load8 {dst vp vs : MonoVar} {body : MonoCode}
     {e : MonoEnv} {k : List MonoFrame} {mc : MonoMach} {addr : UInt64}
     (hP : e.vars vp = some (.scalar addr)) (hAcc : BytesInAccountMem addr 8) :
     SafeMonoState (.running (.letBind dst (.app `LeanSVM.rawLoadU64 [.var vp, .var vs]) body) e k mc) := by
+  refine ⟨?_, (fun _ _ _ _ _ _ _ _ hm _ _ _ _ => by cases (MonoState.running.inj hm).1),
+    (fun _ _ _ _ _ _ _ _ _ hm _ => by cases (MonoState.running.inj hm).1)⟩
   intro _ _ _ _ _ _ _ w addr' hm hLk hArg
   obtain ⟨hC, rfl, _, _⟩ := MonoState.running.inj hm
   cases hC
@@ -57,7 +80,8 @@ theorem safe_load8 {dst vp vs : MonoVar} {body : MonoCode}
   exact hArg ▸ hAcc
 
 theorem safe_halted (y : Output) : SafeMonoState (.halted y) :=
-  fun _ _ _ _ _ _ _ _ _ h => nomatch h
+  ⟨fun _ _ _ _ _ _ _ _ _ h => (nomatch h), fun _ _ _ _ _ _ _ _ h => (nomatch h),
+    fun _ _ _ _ _ _ _ _ _ h => nomatch h⟩
 
 /-- Composable deterministic `MonoStep` path where every visited running state satisfies
     `SafeMonoState`. Supports `trans` for recursive/looping helper calls. -/
@@ -263,7 +287,7 @@ theorem namedFrontendTcb_of_allocFree_noExtern (c : FullCursorReplayCertificate)
       have hSafe := (hPath x hRic.ptrEq).all_safe
         (fun _ h => nomatch h) (safe_halted _) st hst
       refine ⟨fun _ _ dst fn args body env k mc w addr hm hC hLk hArg =>
-          Or.inl (hSafe dst fn args body env k mc w addr (hC ▸ hm) hLk hArg),
+          Or.inl (hSafe.1 dst fn args body env k mc w addr (hC ▸ hm) hLk hArg),
         fun n hn dst args body _ _ _ _ _ _ _ hC _ =>
           (no_sha_node_of_check hNoExt n hn dst args body hC).elim⟩
     extraSyscalls := fun h => absurd hNoExtra h

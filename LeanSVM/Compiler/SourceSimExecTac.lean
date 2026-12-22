@@ -15,7 +15,7 @@
   goal.
 -/
 import Lean
-import LeanSVM.Compiler.SourceSimExec
+import LeanSVM.Compiler.SourceSimExecReturnData
 import LeanSVM.Input
 import LeanSVM.Verify.Hygiene
 
@@ -98,7 +98,8 @@ private def closeLeaf (cfg : Cfg) (g : MVarId) : TacticM Unit := do
     cfg.defs.mapM fun d => `(Parser.Tactic.simpLemma| $d:ident)
   let gs ← run g (← `(tactic| (
     simp +decide -failIfUnchanged only [$defs,*, SolanaM.bind, Bind.bind, SolanaM.pure, Pure.pure,
-      SolanaM.fail, require_apply, ite_app, rawLoadU8, rawLoadU16, rawLoadU32, rawLoadU64,
+      SolanaM.fail, require_apply, ite_app, setReturnData,
+      sysSetReturnData, sha256, sha256_ok, rawLoadU8, rawLoadU16, rawLoadU32, rawLoadU64,
       rawStoreU8, rawStoreU16, rawStoreU32, rawStoreU64, loadU8, loadU16, loadU32, loadU64,
       storeU8, storeU16, storeU32, storeU64, AccountView.isSigner, AccountView.isWritable,
       AccountView.isExecutable, AccountView.dataLen, AccountView.dataPtr, AccountView.keyPtr,
@@ -153,6 +154,31 @@ private partial def exec (cfg : Cfg) (g : MVarId) (fuel : Nat) : TacticM (List M
               side := side ++ (← closeAccess sg)
             else closeRfl sg
           return side ++ (← exec cfg last (fuel - 1))
+    if let (``MonoRhs.externCall, #[sym, _]) := rhs.getAppFnArgs then
+      let rule ← if ← isDefEq sym (mkStrLit "sol_set_return_data") then pure (some ``exec_setReturnData)
+        else if ← isDefEq sym (mkStrLit "sol_sha256") then pure (some ``exec_sha256)
+        else pure none
+      if let some lem := rule then
+        let gs ← applyWith g lem
+        let some last := gs.getLast? | throwError "svm_safe_exec: syscall rule left no goal"
+        let mut side := []
+        for sg in gs.dropLast do
+          if ← sg.isAssigned then continue
+          sg.setType (← sg.withContext (instantiateMVars (← sg.getType)))
+          let t ← sg.withContext (instantiateMVars (← sg.getType))
+          if t.isAppOf ``Eq then closeRfl sg
+          else if t.isAppOf ``LeanSVM.Compiler.LowerReachEndToEnd.BytesInAccountMem then
+            side := side ++ (← closeAccess sg)
+          else if t.isAppOf ``LeanSVM.Compiler.SourceSimKit.SlicesAccount then
+            side := side ++ (← run sg (← `(tactic| (
+              simp (disch := decide) only [SlicesAccount, Width.write, SvmState.readU64_writeU64_same,
+                LeanSVM.Verify.MemBytes.readU64_writeU64_disj,
+                LeanSVM.Compiler.LowerReachEndToEnd.BytesInAccountMem, UInt64.toNat_one, UInt64.add_assoc,
+                UInt64.reduceAdd, and_true]
+              try decide))))
+          else
+            side := side ++ (← run sg (← `(tactic| first | decide | exact Or.inr (by decide))))
+        return side ++ (← exec cfg last (fuel - 1))
     let out ← whnf (← mkAppM ``evalRhs #[m, ro, env, mc, rhs])
     match out.getAppFnArgs with
     | (``RhsOut.val, #[x, _]) =>

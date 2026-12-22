@@ -5,8 +5,10 @@
   discharged Tier 1 (`checkHostSafePure`: 0-syscall / `sol_log_64_` / `sol_log_compute_units_`)
   or Tier 2 (`checkHostSafeStatic`: adding frame-local `sol_get_clock_sysvar` /
   `sol_get_rent_sysvar`) subsets. Tier 3 dynamic-pointer syscalls (`sol_sha256`,
-  `sol_set_return_data`, `sol_invoke_signed_c`) are emitted with an explicit, UNPROVED
-  `SyscallWitness` premise on `chainRefines_of_tcb`.
+  `sol_set_return_data`, `sol_invoke_signed_c`) state their run-time facts as `SyscallWitness`.
+  The generated module proves it when `checkReturnDataArgs` or `checkSha256Args` accepts the
+  program, and otherwise it is an
+  UNPROVED premise on `chainRefines_of_tcb`.
 
   All dataflow facts (`RegFactsCert`, `NarrowFactsCert`) are computed OFFLINE during dump and
   validated (along with cursor bundle, frame layout, cert frames, spill frame, assembler bridge,
@@ -18,6 +20,8 @@
 -/
 import LeanSVM.Compiler.DataLenBoundsCertify
 import LeanSVM.Compiler.CertDumpCursor
+import LeanSVM.Compiler.ReturnDataWitness
+import LeanSVM.Compiler.Sha256Witness
 import LeanSVM.Compiler.CertifyBase
 import LeanSVM.Compiler.ReplayLayout
 import LeanSVM.Compiler.SpillCertSynth
@@ -286,11 +290,18 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
   unless res.optProg.entry.params == #[entryParam] do
     throw "renderCursorCertModule: entry function does not have single pointer parameter"
   let allocMatch := checkCertAllocMatch res.optProg res.entryCert res.helperCerts
-  -- Tier 3: dynamic-pointer syscalls. Their run-time facts become the premise `SyscallWitness`.
+  -- Tier 3: dynamic-pointer syscalls. Their run-time facts are stated as `SyscallWitness`.
   let useWitness := !usePure && !useStatic && checkHostSafe res.optProg && allocMatch
   unless usePure || (useStatic && allocMatch) || useWitness do
     throw "renderCursorCertModule: unsupported syscall or failed checkCertAllocMatch"
-  let certRef := if useWitness then "(fullCert hSys)" else "fullCert"
+  -- The witness is proved in the generated module when the scan succeeds, and is a premise otherwise.
+  let witnessRule : Option String :=
+    if ReturnDataWitness.checkReturnDataArgs res.optProg then some "syscallWitness_of_check"
+    else if Sha256Witness.checkSha256Args res.optProg then some "syscallWitness_of_sha256Check"
+    else none
+  let proveWitness := useWitness && witnessRule.isSome
+  let premise := useWitness && !proveWitness
+  let certRef := if premise then "(fullCert hSys)" else "fullCert"
   let labelRes := SBPF.AssembleBridge.collectLabelsFrom res.insns.toList [] 0
   let roBase : UInt64 := if res.optProg.rodata.size > 0 then 8 else 0
   let asmOk :=
@@ -348,6 +359,7 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
   let helperMachList := (List.range helperSpecs.length).map fun i =>
     s!"  helperCertSpec_{i}.toFunctionReplay optProg wholeInsns optProg.helpers[{i}]!\n" ++
     s!"    {hOffs[i]!} (by decide +kernel)"
+  let witness := if proveWitness then "syscallWitness" else "hSys"
   let (rodataHostLine, hostSafeLine) ←
     if usePure then
       pure
@@ -366,10 +378,10 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
       pure
         ("    fun x s hRic hSp hRo => HostSafeCert.syscallPreservesRodata_of_checkHostSafe\n" ++
           "      (fcert := cursorBundle.frame) (by decide) (by decide) (hSp ▸ by decide)\n" ++
-          "      (hSp ▸ by decide) hRo (hSys x s hRic hSp)",
+          s!"      (hSp ▸ by decide) hRo ({witness} x s hRic hSp)",
          "    fun x s hRic hSp _ _ => HostSafeCert.hostSafe_of_checkHostSafe\n" ++
           "      (fcert := cursorBundle.frame) (by decide) (by decide) (by decide)\n" ++
-          "      (by decide) (hSp ▸ by decide) (hSp ▸ by decide) (hSys x s hRic hSp)")
+          s!"      (by decide) (hSp ▸ by decide) (hSp ▸ by decide) ({witness} x s hRic hSp)")
   let header :=
     "/- Auto-generated facts-as-data `FullCursorReplayCertificate` for\n" ++
     s!"   `{entryDecl}`\n" ++
@@ -377,7 +389,8 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     s!"import {targetMod}\n" ++
     "import LeanSVM.Compiler.StrictElfDischargeCursor\n" ++
     "import LeanSVM.Compiler.MachineReplayFast\n" ++
-    "import LeanSVM.Compiler.DataLenBoundsCertify\n\n" ++
+    "import LeanSVM.Compiler.DataLenBoundsCertify\n" ++
+    (if proveWitness then "import LeanSVM.Compiler.ReturnDataDischarge\n" else "") ++ "\n" ++
     "set_option autoImplicit false\n\n" ++
     s!"namespace {modName}\n\n" ++
     "open LeanSVM SBPF Verify Compiler LowerSource LowerSemantics LowerCertificate LowerProgramReplay\n" ++
@@ -460,8 +473,9 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "   Verify.sha256CompressBlocks _ (Verify.sha256Pad elfBytes.data.toList) Verify.sha256InitState,\n" ++
     "   sha256Pad_length _, rfl⟩\n\n" ++
     (if useWitness then
+      (if proveWitness then "/-- Run-time pointer facts for the syscalls of this program, proved below. -/\n" else
       "/-- UNPROVED premise: run-time pointer facts for `sol_sha256`, `sol_set_return_data` and\n" ++
-      "    `sol_invoke_signed_c`. `--kernel-proof` refuses programs that need it. -/\n" ++
+      "    `sol_invoke_signed_c`. `--kernel-proof` refuses programs that need it. -/\n") ++
       "def SyscallWitness : Prop :=\n" ++
       "  ∀ (x : LowerObservation.Input) (s : SvmState),\n" ++
       "    ExecutionContract.RuntimeInputContract x s →\n" ++
@@ -469,7 +483,13 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
       "    HostSafeCert.HostSyscallExtraWitness optProg machReplay.entryReplay.fc\n" ++
       "      (machReplay.helperReplays.map (·.fc))\n" ++
       "      (cursorSpillPriv optProg cursorBundle.frame machReplay x.initStackSp) x\n\n" ++
-      "def fullCert (hSys : SyscallWitness) : FullCursorReplayCertificate :=\n"
+      (if proveWitness then
+        "theorem syscallWitness : SyscallWitness := fun x s hRic hSp => by\n" ++
+        "  rw [hSp]\n" ++
+        s!"  exact LeanSVM.Compiler.ReturnDataDischarge.{witnessRule.getD ""} (by decide +kernel)\n" ++
+        "    (by decide +kernel) (by decide +kernel) hRic.ptrEq\n\n" ++
+        "def fullCert : FullCursorReplayCertificate :=\n"
+      else "def fullCert (hSys : SyscallWitness) : FullCursorReplayCertificate :=\n")
     else "def fullCert : FullCursorReplayCertificate :=\n") ++
     "  let dig := ByteArray.mk (Verify.sha256StateToBytes shaChunk.finalState).toArray\n" ++
     "  { lowerReplay := lowerReplay,\n" ++
@@ -497,7 +517,7 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "    hSpillEntryEnv := rfl,\n" ++
     "    syscallPreservesRodata :=\n" ++ rodataHostLine ++ ",\n" ++
     "    hostSafe :=\n" ++ hostSafeLine ++ " }\n\n" ++
-    (if useWitness then
+    (if premise then
       "/-- `checkAsmBridge` spelled out without `hSys`, so the kernel can decide it. -/\n" ++
       "theorem asmChecks :\n" ++
       "    (SBPF.AssembleBridge.uniqueLabels\n" ++
@@ -513,14 +533,14 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     else "") ++
     "/-- Auditor-facing `ChainRefines`. Its premises are exactly the binders below. -/\n" ++
     "theorem chainRefines_of_tcb\n" ++
-    (if useWitness then "    (hSys : SyscallWitness)\n" else "") ++
+    (if premise then "    (hSys : SyscallWitness)\n" else "") ++
     s!"    (hTcb : NamedFrontendTcb {certRef} {entryDecl}) :\n" ++
     s!"    LeanSVM.Svm.ChainRefines {certRef}.elfBytes {certRef}.elfReplay.textChunk.bytes\n" ++
     s!"      {certRef}.optReplay.optProg.rodata\n" ++
     s!"      (if {certRef}.optReplay.optProg.rodata.size > 0 then 8 else 0)\n" ++
     s!"      (fun cpi => cpi = defaultCpiHandler)\n" ++
-    s!"      {entryDecl} :={if useWitness then " by" else ""}\n" ++
-    (if useWitness then
+    s!"      {entryDecl} :={if premise then " by" else ""}\n" ++
+    (if premise then
       s!"  have hAsm : {certRef}.checkAsmBridge = true := asmChecks\n" ++
       s!"  exact {certRef}.toChainRefines_defaultCpi {entryDecl} hAsm hTcb\n\n"
     else s!"  {certRef}.toChainRefines_defaultCpi {entryDecl} (by decide +kernel) hTcb\n\n") ++

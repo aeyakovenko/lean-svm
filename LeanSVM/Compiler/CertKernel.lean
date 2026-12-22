@@ -7,11 +7,13 @@
   standard axioms. `chainRefines_so` is stated about a literal of the supplied `.so` bytes, so the
   kernel (not this driver) rejects a `.so` that differs from the certified image.
 
-  Supported class (anything else fails closed): no stack allocation, no syscalls, and source
-  code that `svm_safe_exec` and `svm_never_err0` close without loop lemmas.
+  Supported class (anything else fails closed): no stack allocation, and source code that
+  `svm_safe_exec` and `svm_never_err0` close without loop lemmas. Syscalls are limited to what
+  `checkReturnDataArgs` (only `sol_set_return_data`) or `checkSha256Args` (only `sol_sha256`)
+  accepts, so one program cannot use both.
 -/
 import LeanSVM.Compiler.CertDump
-import LeanSVM.Compiler.FrontendDischarge
+import LeanSVM.Compiler.ReturnDataDischarge
 
 set_option autoImplicit false
 
@@ -77,8 +79,8 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   s!"theorem neverErr0 : NeverErr0 ({entry} LeanSVM.ACC_MEM_LO) := by\n" ++
   s!"  svm_never_err0 [{ds}]\n\n" ++
   s!"theorem frontendTcb : NamedFrontendTcb fullCert {entry} :=\n" ++
-  "  namedFrontendTcb_of_safeEntry (c := fullCert) frontendSafe rfl (by decide +kernel)\n" ++
-  "    (by decide +kernel) (by decide +kernel) rfl neverErr0\n\n" ++
+  "  LeanSVM.Compiler.ReturnDataDischarge.namedFrontendTcb_of_safeEntry_syscalls (c := fullCert)\n" ++
+  "    frontendSafe rfl (by decide +kernel) (by decide +kernel) (by decide +kernel) neverErr0\n\n" ++
   "/-- The bytes of the `.so` under certification, as read from disk. -/\n" ++
   s!"def suppliedElf : ByteArray := {renderBytes so}\n\n" ++
   "theorem supplied_eq : fullCert.elfBytes = suppliedElf := by decide +kernel\n\n" ++
@@ -108,8 +110,13 @@ def renderKernelModule (env : Environment) (modName targetMod : String) (entry :
     (res : CertifiedCompileResult) (so : ByteArray) : Except String String := do
   let some ev := res.lowerEvidence? | .error "missing lowering evidence"
   let entryStr := toString entry
-  unless LeanSVM.Compiler.SourceSimKit.checkNoExternNodes ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩ do
-    throw "program makes syscalls: the front-end discharge covers syscall-free programs only"
+  unless ReturnDataDischarge.checkExternSupported
+      ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩ do
+    throw "unsupported syscall: the front-end discharge covers set_return_data and sha256 only"
+  if res.optProg.entry.blocks.any (fun b => b.stmts.any fun s => s matches .syscall ..) then
+    unless ReturnDataWitness.checkReturnDataArgs res.optProg ||
+        Sha256Witness.checkSha256Args res.optProg do
+      throw "syscall pointer arguments are not ones the witness scans can prove"
   unless LeanSVM.Compiler.StrictElfDischargeCursor.monoProgHasNoStackAlloc ev.monoProg do
     throw "program allocates on the stack: the front-end discharge covers allocation-free only"
   let some d := ev.monoProg.decls.head? | .error "lowered program has no declarations"
@@ -121,7 +128,7 @@ def renderKernelModule (env : Environment) (modName targetMod : String) (entry :
   unless src.endsWith footer do
     throw "unexpected generated module footer"
   let body := (src.take (src.length - footer.length)).toString
-  return "import LeanSVM.Compiler.FrontendDischarge\n" ++ body ++
+  return "import LeanSVM.Compiler.ReturnDataDischarge\n" ++ body ++
     dischargeSection entryStr (userDefs env entry) param so ++ footer
 
 /-- Generate, compile and check. `so?` is the deployed image (default: the compiler output).

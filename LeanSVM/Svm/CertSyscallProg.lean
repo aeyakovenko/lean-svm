@@ -1,7 +1,8 @@
 /-
   LeanSVM.Svm.CertSyscallProg (`lean-svm#173`): smallest handlers reaching each dynamic-pointer
-  syscall. `scripts/check-certify-kernel.sh` dumps their certificates and compiles them. The
-  dumped theorems keep `SyscallWitness` and `NamedFrontendTcb` as premises.
+  syscall. `scripts/check-certify-kernel.sh` dumps their certificates and compiles them.
+  `returnDataEntry` and `sha256Entry` also pass `--kernel-proof` with no premise. The dumped
+  `invokeEntry` theorem keeps `SyscallWitness` and `NamedFrontendTcb` as premises.
 -/
 import LeanSVM
 

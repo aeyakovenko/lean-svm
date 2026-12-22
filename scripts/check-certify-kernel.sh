@@ -2,6 +2,11 @@
 # End-to-end check of `lean-svm certify` (lean-svm#173). Run from the repository root.
 #   1. `--kernel-proof` passes on a 480-byte ELF and fails on the same ELF with one bit flipped.
 #   2. Programs outside the supported class are refused.
+#      `returnDataEntry` (`sol_set_return_data`) and `sha256Entry` pass with no premise.
+#      `Examples.Counter` is refused twice over. The spill read check rejects the loads through
+#      the account-skipping loop's cursor (first `load.b1 [v25 + 0]`, then the instruction data
+#      at `v25 + 8 + len`), and `svm_safe_exec` would also need a loop lemma that `certify` does
+#      not generate.
 #   3. The `--dump-cert` output for each dynamic-pointer syscall compiles without warnings.
 set -euo pipefail
 
@@ -48,7 +53,9 @@ refused() {
   }
   echo "$decl refused: OK"
 }
-refused "$sys" "$sys.returnDataEntry" "program makes syscalls"
+lake env "$bin" certify "$sys" "$sys.returnDataEntry" --kernel-proof
+lake env "$bin" certify "$sys" "$sys.sha256Entry" --kernel-proof
+refused "$sys" "$sys.invokeEntry" "unsupported syscall"
 refused "$mod" "$mod.miniMatcherEntry" "Lean rejected"
 refused Examples.Counter Examples.Counter.entrypoint "checkSpillProgFrame"
 

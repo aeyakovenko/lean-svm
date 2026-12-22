@@ -63,6 +63,24 @@ theorem NeverErr0.ite {α : Type} {c : Prop} [Decidable c] {m n : SolanaM α}
   · exact hm
   · exact hn
 
+theorem NeverErr0.setReturnData (p n : UInt64) : NeverErr0 (LeanSVM.setReturnData p n) := by
+  intro s e s' h
+  change sysSetReturnData p n s = .err e s' at h
+  unfold sysSetReturnData at h
+  split at h
+  · cases h
+    decide
+  · cases h
+
+theorem NeverErr0.sha256 (p n out : UInt64) : NeverErr0 (LeanSVM.sha256 p n out) := by
+  intro s e s' h
+  change sysSha256 p n out s = .err e s' at h
+  unfold sysSha256 at h
+  split at h
+  · cases h
+    decide
+  · cases h
+
 /-- `svm_never_err0 [sourceDefs]`: structural proof of `NeverErr0` by unfolding the listed
     source definitions. Fails (leaves a goal) on a zero or symbolic error code. -/
 syntax (name := svmNeverErr0) "svm_never_err0" " [" ident,* "]" : tactic
@@ -75,6 +93,8 @@ macro_rules
         | exact NeverErr0.pure _
         | exact NeverErr0.fail (by decide)
         | exact NeverErr0.require (by decide)
+        | exact NeverErr0.setReturnData _ _
+        | exact NeverErr0.sha256 _ _ _
         | refine NeverErr0.bindM ?_ (fun _ => ?_)
         | refine NeverErr0.ite ?_ ?_
         | (intro _ _ _ h
