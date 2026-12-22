@@ -85,4 +85,5 @@ import LeanSVM.Verify.DslCpiBurnSignedTest
 import LeanSVM.Verify.DslCpiBurnWitnessState
 import LeanSVM.Verify.DslCpiBurnWitnessReady
 import LeanSVM.Verify.DslCpiBurnWitnessTest
+import LeanSVM.Verify.DslCreateRecordTest
 import Examples.JoinPerfRegression
