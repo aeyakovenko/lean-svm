@@ -4,7 +4,8 @@ import LeanSVM.RecordAction
 /-!
 # LeanSVM.Verify.DslCreateRecordCore
 
-Executable step that creates a program-owned record at a PDA (`aeyakovenko/lean-svm#140`).
+Executable step that creates a program-owned record at the account it is given
+(`aeyakovenko/lean-svm#140`). It does not say which address that is: see `createRecord`.
 This module has no proofs, so entry elaboration can import it cheaply. What a successful run does is
 proved in `DslCreateRecordRun` (machine state) and `DslCreateRecordChain` (accounts).
 -/
@@ -67,23 +68,32 @@ open LeanSVM
   cpiExecAllocate sysProg target space signersPtr
   cpiExecAssign sysProg target pid signersPtr
 
-/-- Create a record of `space` bytes at `target`, owned by the program whose id is at `pid`, and write
-    `fields` into it. All other bytes are zero. The record holds at least `lamports`. `payer` pays what
-    is missing, so lamports sent to the address in advance do not block creation. `signersPtr` holds
-    the target's PDA seeds.
+/-- Create a record of `space` bytes at the account `target`, owned by the program whose id is at `pid`,
+    and write `fields` into it. All other bytes are zero. The record holds at least `lamports`. `payer`
+    pays what is missing, so lamports sent to the address in advance do not block creation. `signersPtr`
+    holds the signer seeds for `target`.
+
+    **It does not say which address `target` is.** Neither this step nor `createRecord_commit` relates the
+    address to the seeds, and a bump chosen by the caller does not make the record unique
+    (`aeyakovenko/lean-svm#137`). Use the step directly only after a check that `target` is the canonical
+    address of the seeds, and sign with those same seeds.
 
     The step rejects a substituted System program (it would receive both signatures), accounts that are
     not writable, `payer = target`, and a target that already has data or an owner. Fields outside the
     record do not type-check. For a `space` known only at run time, test it with `if h : _` and pass `h`.
+    The System program itself rejects a payer that lacks the missing lamports or did not sign for them, and
+    a `space` above 10240 bytes (`MAX_PERMITTED_DATA_INCREASE`).
+
+    If `target` already holds `lamports`, nothing is transferred, and then nobody checks that `payer` signed.
+    A handler must require that signature itself.
 
     For direct use only: it takes any `lamports`, and a record that ends the transaction with 0 lamports is
     removed. A handler should take the amount from the rent rule.
 
-    The caller must already have rejected duplicate account slots, as `parsePrefixStrict` does.
-    `createRecord_commit` assumes that.
-
-    This does not check that `target` is the canonical address of its seeds. A create with a bump
-    chosen by the caller does not make the record unique (`aeyakovenko/lean-svm#137`). -/
+    `createRecord_commit` assumes that the three slots used here are full ones, not duplicate markers. It
+    assumes nothing about the other slots, nor that the three differ. `payer` and `target` have different
+    keys because the step checks it. `payer` can be the System program: that fails if lamports are missing,
+    because the System program does not sign, and otherwise it pays nothing. -/
 @[inline] def createRecord (sysProg payer target : AccountView) (pid : Ptr) (lamports space : UInt64)
     (signersPtr : Ptr) (fields : Writes)
     (_fits : ∀ w ∈ fields.words, w.1.toNat + 8 ≤ space.toNat := by simp [Writes.put, Writes.nil]) :

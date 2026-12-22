@@ -25,7 +25,7 @@ variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {
 def zeroData (space : UInt64) : ByteArray := ⟨Array.replicate space.toNat 0⟩
 
 /-- Accounts after creating a record of `space` bytes at `target` for program `pid` and then writing
-    the words `fields` into it. `payer` pays only what `target` lacks. Nothing else changes.
+    the words `fields` into it. `payer` pays only what `target` lacks. Every other account reads the same.
     An account that does not exist reads as an empty one with 0 lamports. -/
 def createRecordEffect (c : Chain) (pid payer target : Pubkey) (lamports space : UInt64)
     (fields : Contract.Words) : AccountDb :=
@@ -281,9 +281,15 @@ theorem commitIx_writable_slot (c : Chain) (ms : List TxAccMeta) (sg : List Pubk
   rw [hExec, Nat.zero_add] at h
   exact ⟨j, h1, hK, hD, h⟩
 
-/-- **Chain result of `createRecord`.** After every successful run the accounts are exactly
+/-- **Chain result of `createRecord`.** After every successful run the accounts read exactly as
     `createRecordEffect`, and the record exists. The other two facts say that its lamport arithmetic is
     exact: `payer` had what it paid, and the target's sum does not wrap.
+
+    It creates a record at the account in slot `T`. It does not say which address that is: nothing here
+    relates `b.key T` to the seeds. That needs a separate check before the step.
+
+    `acctOrEmpty` does not tell a missing account from an empty one. If the transaction lists another
+    writable account that does not exist, `commitIx` stores an empty entry for it.
 
     This is the state between two instructions, where accounts with 0 lamports still exist. A record with
     0 lamports is removed at the end of the transaction. The handler that takes `lamports` from the rent rule

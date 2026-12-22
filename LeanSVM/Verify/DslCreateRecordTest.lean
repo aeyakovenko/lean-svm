@@ -105,6 +105,43 @@ private def rejectsSelf : Bool :=
 
 #guard rejectsSelf
 
+/-- Run the bare step without fields on `accts`, for a record of `space` bytes. -/
+private def bare (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (payer : Nat) (space : UInt64) : SvmStep Unit :=
+  let specs := txAccSpecs c ms sg
+  let slot := accPtr ACC_MEM_LO specs
+  let step := do
+    let buf ← stackAlloc 88
+    let sig ← CPI.writePdaSigner4 buf testTag (AccountView.keyPtr (slot 3)) (AccountView.keyPtr (slot 4)) 253
+    createRecord (slot 0) (slot payer) (slot 2) (afterAccsPtr ACC_MEM_LO specs + 8 + 0) 2000 space sig .nil
+      (fun _ h => nomatch h)
+  step (serializeAgaveTx c ms sg ByteArray.empty testPid)
+
+/-- The step fails with `code` after exactly `calls` successful CPIs. -/
+private def failsWith (r : SvmStep Unit) (code : UInt64) (calls : Nat) : Bool :=
+  match r with
+  | .err e t => e == code && t.cpiTrace.length == calls
+  | .ok _ _ => false
+
+private def succeeds (r : SvmStep Unit) : Bool :=
+  match r with
+  | .ok _ _ => true
+  | .err _ _ => false
+
+/-- The record address is a System account that already has 8 bytes of data. -/
+private def chainWithData : Chain where
+  accts k := if k = recordKey then some ⟨k, systemProgId, 500, ⟨Array.replicate 8 0⟩, false⟩ else accounts 10000 0 k
+  keysConsistent := fun k a h => by
+    split at h
+    · cases h
+      rfl
+    · exact accounts_key 10000 0 k a h
+
+-- A target that already has data is rejected before any CPI.
+#guard failsWith (bare chainWithData ok [payerKey] 1 64) Err.accountAlreadyInitialized 0
+-- 10240 bytes is the largest record. One byte more passes the transfer and fails in Allocate.
+#guard succeeds (bare (chain 10000 0) ok [payerKey] 1 10240)
+#guard failsWith (bare (chain 10000 0) ok [payerKey] 1 10241) 1 1
+
 -- A field outside the record does not type-check.
 /--
 error: could not synthesize default value for parameter '_fits' using tactics
@@ -229,7 +266,7 @@ theorem record_topped_up : ∃ post, runState boundsHeld = .ok () post ∧
   obtain ⟨post, h, hT, hAll⟩ := created boundsHeld (by decide +kernel) (by decide +kernel)
   exact ⟨post, h, hT, congrFun hAll payerKey⟩
 
-/-- With seeds for another address the same run fails: only the seeds authorize the target. -/
+/-- This one run with seeds for another address fails. It is an example, not a theorem about all seeds. -/
 theorem wrong_seeds : (match runState bounds 252 with | .ok _ _ => false | .err _ _ => true) = true := by
   decide +kernel
 

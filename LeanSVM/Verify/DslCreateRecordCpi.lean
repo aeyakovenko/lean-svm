@@ -218,8 +218,9 @@ private theorem allocate_proposal {mem prop : Ptr → UInt8} {inv : CpiInvocatio
     exact ⟨UInt64.not_lt.mp hGuard.1.1.2, rfl⟩
 
 /-- A successful `cpiExecAllocate` set the data length, zeroed exactly `space` bytes, and changed
-    no other byte above the stack. The only requirements are the account layout, that slot `sysProg`
-    holds the System program, and that the slot's reserved growth room does not wrap the address space. -/
+    no other byte above the stack. It requires a CPI handler that satisfies `CpiPolicyAgave`, 128 bytes
+    of stack room, the account layout, that slot `sysProg` holds the System program, and that the slot's
+    reserved growth room does not wrap the address space. It says nothing about the signer seeds. -/
 theorem cpiExecAllocate_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
     (hPol : CpiPolicyAgave progId hCpi) {sysProg pdaAcc : AccountView} {space : UInt64}
     {signersPtr : Ptr} {s0 s1 : SvmState} (hHand : s0.cpiHandler = hCpi)
