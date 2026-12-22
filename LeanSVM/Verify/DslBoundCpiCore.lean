@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslCpiBind
+import LeanSVM.Verify.DslPdaSigner
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -8,8 +9,7 @@ Shared core primitives for `lean-svm#138` (`DslBoundCpiExt`) and `lean-svm#140` 
 1. `TargetKey ι`: runtime or constant 32-byte pubkey target + `requireProgTarget`.
 2. `IxAtom` / `IxBytes`: declarative little-endian stack-serialized CPI instruction payloads +
    byte-exact `IxBytes.write_spec`.
-3. `PdaSpecN ι`: declarative 2/3/4-seed PDA signer spec (`writePdaSigner2`/`3`/`4`, 0 heap) +
-   `pdaWrite_spec` framing theorem.
+The signer of a bound CPI is a `PdaSigner` (`DslPdaSigner`), the seed description of the PDA checks.
 -/
 set_option autoImplicit false
 
@@ -522,174 +522,9 @@ theorem IxBytes.write_spec (buf off : UInt64) (xs : IxBytes) (done : SolanaM Uni
   rw [xs.valid buf off done]
   exact writeIxAtoms_spec buf off xs.atoms done s hNW hOffNW
 
-/-! ### 3. Optional PDA Signer Spec (`PdaSpecN`) -/
-
-/-- Declarative PDA signer specification: 4B LE tag + 0/1/2 `Query.Key` pubkey seeds + 1B bump.
-    Marshals onto the stack with 0 heap via `CPI.writePdaSigner2` / `3` / `4`. -/
-structure PdaSpecN (ι : Type) where
-  tag   : UInt32
-  seed1 : Option (Query.Key ι) := none
-  seed2 : Option (Query.Key ι) := none
-  bump  : UInt8
-
-namespace PdaSpecN
-variable {ι : Type}
-
-@[inline] def reserve (spec : PdaSpecN ι) : UInt64 :=
-  match spec.seed1, spec.seed2 with
-  | none,   none   => 56
-  | some _, none   => 72
-  | none,   some _ => 72
-  | some _, some _ => 88
-
-@[inline] def write (spec : PdaSpecN ι) (p : Query.Cursor ι) : SolanaM Ptr :=
-  match spec.seed1, spec.seed2 with
-  | none, none => do
-    let sbuf ← stackAlloc 56
-    CPI.writePdaSigner2 sbuf spec.tag spec.bump
-  | some k1, none => do
-    let sbuf ← stackAlloc 72
-    CPI.writePdaSigner3 sbuf spec.tag (keyPtrExt p k1) spec.bump
-  | none, some k2 => do
-    let sbuf ← stackAlloc 72
-    CPI.writePdaSigner3 sbuf spec.tag (keyPtrExt p k2) spec.bump
-  | some k1, some k2 => do
-    let sbuf ← stackAlloc 88
-    CPI.writePdaSigner4 sbuf spec.tag (keyPtrExt p k1) (keyPtrExt p k2) spec.bump
-
-def optReserve : Option (PdaSpecN ι) → UInt64
-  | none     => 0
-  | some pda => pda.reserve
-
-@[inline] def withOpt (opt : Option (PdaSpecN ι)) (p : Query.Cursor ι)
-    (k : Ptr → Ptr → SolanaM Unit) : SolanaM Unit :=
-  match opt with
-  | none     => k 0 0
-  | some pda => pda.write p >>= fun grp => k grp 1
-
-end PdaSpecN
-
 theorem stackAlloc_ok_ext (s : SvmState) (r : UInt64)
     (hAl : ((r + 7) &&& 0xfffffffffffffff8) = r) :
     stackAlloc r s = .ok (s.stackSp - r) { s with stackSp := s.stackSp - r } := by
   simp [stackAlloc, rawStackAlloc, hAl]
-
-private theorem add_k_below (base : Ptr) (sp r k w : Nat)
-    (hBase : base.toNat = sp - r) (hR : r ≤ sp) (hSp : sp ≤ STACK_MEM_HI.toNat)
-    (hKW : k + w ≤ r) :
-    (base + UInt64.ofNat k).toNat + w ≤ sp ∧ (base + UInt64.ofNat k).toNat + w < 2 ^ 64 := by
-  have hHi : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
-  rw [add_ofNat_toNat_ext (by omega), hBase]
-  omega
-
-private theorem mem_above_u8 (st : SvmState) (a x : Ptr) (v : UInt8) (h : a.toNat < x.toNat) :
-    (st.writeU8 a v).mem x = st.mem x :=
-  writeU8_frame_ext st a v x (ne_of_toNat_ne_ext (by omega))
-
-private theorem mem_above_u32 (st : SvmState) (a x : Ptr) (v : UInt32)
-    (hNW : a.toNat + 4 < 2 ^ 64) (h : a.toNat + 4 ≤ x.toNat) :
-    (st.writeU32 a v).mem x = st.mem x :=
-  (writeU32_mem_ext st a v hNW).2 x (Or.inr h)
-
-private theorem mem_above_u64 (st : SvmState) (a x : Ptr) (v : UInt64)
-    (hNW : a.toNat + 8 < 2 ^ 64) (h : a.toNat + 8 ≤ x.toNat) :
-    (st.writeU64 a v).mem x = st.mem x :=
-  (writeU64_mem_ext st a v hNW).2 x (Or.inr h)
-
-theorem pdaWrite_spec {ι : Type} (spec : PdaSpecN ι) (p : Query.Cursor ι) (s : SvmState)
-    (hRoom : STACK_MEM_LO.toNat + spec.reserve.toNat ≤ s.stackSp.toNat ∧
-      s.stackSp.toNat ≤ STACK_MEM_HI.toNat) :
-    ∃ grp t, spec.write p s = .ok grp t ∧
-      t.stackSp = s.stackSp - spec.reserve ∧
-      (∀ x, s.stackSp.toNat ≤ x.toNat → t.mem x = s.mem x) ∧
-      t.cpiHandler = s.cpiHandler ∧ t.callerProgramId = s.callerProgramId ∧
-      t.cpiTrace = s.cpiTrace ∧ t.callerSlotPrivileges = s.callerSlotPrivileges ∧
-      t.linkedCalleeProgs = s.linkedCalleeProgs := by
-  have h56 : (56 : UInt64).toNat = 56 := rfl
-  have h72 : (72 : UInt64).toNat = 72 := rfl
-  have h88 : (88 : UInt64).toNat = 88 := rfl
-  have hW64 : ∀ (st0 : SvmState) (b off v x : Ptr) (r : Nat),
-      b.toNat = s.stackSp.toNat - r → r ≤ s.stackSp.toNat → s.stackSp.toNat ≤ x.toNat →
-      off.toNat + 8 ≤ r → (st0.writeU64 (b + off) v).mem x = st0.mem x := by
-    intro st0 b off v x r hb hle hx ho
-    have h := add_k_below b s.stackSp.toNat r off.toNat 8 hb hle hRoom.2 ho
-    rw [UInt64.ofNat_toNat] at h
-    exact mem_above_u64 st0 (b + off) x v h.2 (by omega)
-  have hW8 : ∀ (st0 : SvmState) (b off x : Ptr) (v : UInt8) (r : Nat),
-      b.toNat = s.stackSp.toNat - r → r ≤ s.stackSp.toNat → s.stackSp.toNat ≤ x.toNat →
-      off.toNat + 1 ≤ r → (st0.writeU8 (b + off) v).mem x = st0.mem x := by
-    intro st0 b off x v r hb hle hx ho
-    have h := add_k_below b s.stackSp.toNat r off.toNat 1 hb hle hRoom.2 ho
-    rw [UInt64.ofNat_toNat] at h
-    exact mem_above_u8 st0 (b + off) x v (by omega)
-  have hW32 : ∀ (st0 : SvmState) (b off x : Ptr) (v : UInt32) (r : Nat),
-      b.toNat = s.stackSp.toNat - r → r ≤ s.stackSp.toNat → s.stackSp.toNat ≤ x.toNat →
-      off.toNat + 4 ≤ r → (st0.writeU32 (b + off) v).mem x = st0.mem x := by
-    intro st0 b off x v r hb hle hx ho
-    have h := add_k_below b s.stackSp.toNat r off.toNat 4 hb hle hRoom.2 ho
-    rw [UInt64.ofNat_toNat] at h
-    exact mem_above_u32 st0 (b + off) x v h.2 (by omega)
-  have h72Case : ∀ (k1 : Query.Key ι),
-      STACK_MEM_LO.toNat + (72 : UInt64).toNat ≤ s.stackSp.toNat →
-      ∃ grp t, (do
-        let sbuf ← stackAlloc 72
-        CPI.writePdaSigner3 sbuf spec.tag (keyPtrExt p k1) spec.bump) s = .ok grp t ∧
-      t.stackSp = s.stackSp - 72 ∧
-      (∀ x, s.stackSp.toNat ≤ x.toNat → t.mem x = s.mem x) ∧
-      t.cpiHandler = s.cpiHandler ∧ t.callerProgramId = s.callerProgramId ∧
-      t.cpiTrace = s.cpiTrace ∧ t.callerSlotPrivileges = s.callerSlotPrivileges ∧
-      t.linkedCalleeProgs = s.linkedCalleeProgs := by
-    intro k1 hRm72
-    have hA := stackAlloc_ok_ext s 72 rfl
-    have hSp : (s.stackSp - 72).toNat = s.stackSp.toNat - 72 :=
-      UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
-    simp only [Bind.bind, SolanaM.bind, hA, CPI.writePdaSigner3,
-      storeU32, storeU8, storeU64, rawStoreU32, rawStoreU8, rawStoreU64, Pure.pure, SolanaM.pure]
-    refine ⟨s.stackSp - 72 + 56, _, rfl, rfl, fun x hx => ?_, rfl, rfl, rfl, rfl, rfl⟩
-    simp only [u64_add_assoc_ext]
-    rw [hW64 _ _ _ _ x 72 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 72 hSp (by omega) hx (by decide),
-      hW64 _ _ _ _ x 72 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 72 hSp (by omega) hx (by decide),
-      hW64 _ _ _ _ x 72 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 72 hSp (by omega) hx (by decide),
-      hW64 _ _ _ _ x 72 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 72 hSp (by omega) hx (by decide),
-      hW8 _ _ _ x _ 72 hSp (by omega) hx (by decide), hW32 _ _ _ x _ 72 hSp (by omega) hx (by decide)]
-  cases hS1 : spec.seed1 with
-  | none =>
-    cases hS2 : spec.seed2 with
-    | none =>
-      simp only [PdaSpecN.reserve, PdaSpecN.write, hS1, hS2] at hRoom ⊢
-      have hA := stackAlloc_ok_ext s 56 rfl
-      have hSp : (s.stackSp - 56).toNat = s.stackSp.toNat - 56 :=
-        UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
-      simp only [Bind.bind, SolanaM.bind, hA, CPI.writePdaSigner2,
-        storeU32, storeU8, storeU64, rawStoreU32, rawStoreU8, rawStoreU64, Pure.pure, SolanaM.pure]
-      refine ⟨s.stackSp - 56 + 40, _, rfl, rfl, fun x hx => ?_, rfl, rfl, rfl, rfl, rfl⟩
-      simp only [u64_add_assoc_ext]
-      rw [hW64 _ _ _ _ x 56 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 56 hSp (by omega) hx (by decide),
-      hW64 _ _ _ _ x 56 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 56 hSp (by omega) hx (by decide),
-      hW64 _ _ _ _ x 56 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 56 hSp (by omega) hx (by decide),
-      hW8 _ _ _ x _ 56 hSp (by omega) hx (by decide), hW32 _ _ _ x _ 56 hSp (by omega) hx (by decide)]
-    | some k2 =>
-      simp only [PdaSpecN.reserve, PdaSpecN.write, hS1, hS2] at hRoom ⊢
-      exact h72Case k2 hRoom.1
-  | some k1 =>
-    cases hS2 : spec.seed2 with
-    | none =>
-      simp only [PdaSpecN.reserve, PdaSpecN.write, hS1, hS2] at hRoom ⊢
-      exact h72Case k1 hRoom.1
-    | some k2 =>
-      simp only [PdaSpecN.reserve, PdaSpecN.write, hS1, hS2] at hRoom ⊢
-      have hA := stackAlloc_ok_ext s 88 rfl
-      have hSp : (s.stackSp - 88).toNat = s.stackSp.toNat - 88 :=
-        UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
-      simp only [Bind.bind, SolanaM.bind, hA, CPI.writePdaSigner4,
-        storeU32, storeU8, storeU64, rawStoreU32, rawStoreU8, rawStoreU64, Pure.pure, SolanaM.pure]
-      refine ⟨s.stackSp - 88 + 72, _, rfl, rfl, fun x hx => ?_, rfl, rfl, rfl, rfl, rfl⟩
-      simp only [u64_add_assoc_ext]
-      rw [hW64 _ _ _ _ x 88 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 88 hSp (by omega) hx (by decide),
-      hW64 _ _ _ _ x 88 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 88 hSp (by omega) hx (by decide),
-      hW64 _ _ _ _ x 88 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 88 hSp (by omega) hx (by decide),
-      hW64 _ _ _ _ x 88 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 88 hSp (by omega) hx (by decide),
-      hW64 _ _ _ _ x 88 hSp (by omega) hx (by decide), hW64 _ _ _ _ x 88 hSp (by omega) hx (by decide),
-      hW8 _ _ _ x _ 88 hSp (by omega) hx (by decide), hW32 _ _ _ x _ 88 hSp (by omega) hx (by decide)]
 
 end LeanSVM.Verify.DslBoundCpiExt

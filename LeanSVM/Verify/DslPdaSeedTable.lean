@@ -4,8 +4,8 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslPdaSeedTable
 
-What `PdaSeeds.writeTable` leaves on the stack (`lean-svm#137`). The checks with a given bump, the canonical
-check both write this table, so they agree on the seeds by construction:
+What `PdaSeeds.writeTable` leaves on the stack (`lean-svm#137`). The check with a given bump, the canonical
+check and the signer group all write this table, so they agree on the seeds by construction:
 - `PdaSeeds.writeTable_frame`: only the 144 bytes of the table change.
 - `PdaSeeds.writeTable_exec`: the four seed entries decode to `PdaSeeds.flatBytes`, nothing at or above the old
   stack pointer changes, and the bump entry holds what the caller passed.
@@ -229,6 +229,13 @@ theorem PdaSeeds.writeTable_frame {ι : Type} (seeds : PdaSeeds ι) (p : Query.C
       simp only [descs, List.length_cons, List.length_nil]
       omega)]
 
+/-- Entry `i` of a seed table at `base` is empty or points at or above address `lo`. -/
+def SeedEntryAbove (mem : UInt64 → UInt8) (base : UInt64) (lo i : Nat) : Prop :=
+  let entry := base + UInt64.ofNat (16 * i)
+  memReadU64 mem (entry + 8) = 0 ∨
+    (lo ≤ (memReadU64 mem entry).toNat ∧
+      (memReadU64 mem entry).toNat + (memReadU64 mem (entry + 8)).toNat ≤ 2 ^ 64)
+
 /-- The state after `PdaSeeds.writeTable`, for any bump entry. -/
 theorem PdaSeeds.writeTable_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (bumpPtr : Ptr → Ptr) (bumpVal : UInt8)
     {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
@@ -241,7 +248,8 @@ theorem PdaSeeds.writeTable_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (bu
       decodeSignerSeedGroup t.mem buf 4 = some (seeds.flatBytes x) ∧
       memReadU64 t.mem (buf + 64) = bumpPtr buf ∧ memReadU64 t.mem (buf + 72) = 1 ∧
       t.mem (buf + 116) = bumpVal ∧
-      t.readBytes (seeds.prog.ptr p) 32 = pubkeyToBytes (seeds.prog.get x) := by
+      t.readBytes (seeds.prog.ptr p) 32 = pubkeyToBytes (seeds.prog.get x) ∧
+      ∀ i < 4, SeedEntryAbove t.mem buf buf.toNat i := by
   dsimp only
   have h144 : (144 : UInt64).toNat = 144 := rfl
   have hSpLo : (144 : UInt64).toNat ≤ s.stackSp.toNat :=
@@ -413,12 +421,44 @@ theorem PdaSeeds.writeTable_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (bu
     rw [SvmState.readBytes_eq_memReadBytes, memReadBytes_32_eq_pubkeyToBytes,
       readPubkey_congr hPtrs.1.2 fun a ha1 _ => hPreAbove a (Nat.le_trans hPtrs.1.1 ha1),
       hDec.key seeds.prog hFits.1]
+  have hItemAbove : ∀ (item : PdaSeedItem ι) (cSlot : Ptr), item.ptrAbove p s.stackSp →
+      buf.toNat ≤ cSlot.toNat → cSlot.toNat + 8 ≤ 2 ^ 64 →
+      (item.pair p (buf + 112) cSlot).2 = 0 ∨ (buf.toNat ≤ (item.pair p (buf + 112) cSlot).1.toNat ∧
+        (item.pair p (buf + 112) cSlot).1.toNat + (item.pair p (buf + 112) cSlot).2.toNat ≤ 2 ^ 64) :=
+    fun item cSlot hP hLo hNW => by
+    have h32 : (32 : UInt64).toNat = 32 := rfl
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    cases item with
+    | none => exact Or.inl rfl
+    | key k => exact Or.inr ⟨Nat.le_trans (by omega) hP.1, hP.2⟩
+    | u64Ix off => exact Or.inr ⟨Nat.le_trans (by omega) hP.1, hP.2⟩
+    | u64Field i off => exact Or.inr ⟨Nat.le_trans (by omega) hP.1, hP.2⟩
+    | u64Const v => exact Or.inr ⟨hLo, hNW⟩
+  have hEntries : ∀ i < 4, SeedEntryAbove sPre.mem buf buf.toNat i := fun i hi => by
+    have hE : buf + UInt64.ofNat (16 * i) + 8 = buf + UInt64.ofNat (8 * (2 * i + 1)) := by
+      rw [UInt64.add_assoc]
+      congr 1
+      rw [show (8 : UInt64) = UInt64.ofNat 8 from rfl, ← UInt64.ofNat_add]
+      congr 1
+      omega
+    unfold SeedEntryAbove
+    dsimp only
+    rw [hE, hPreDesc (2 * i + 1) (by omega), show 16 * i = 8 * (2 * i) from by omega, hPreDesc (2 * i) (by omega)]
+    match i, hi with
+    | 0, _ => exact Or.inr ⟨by
+        change buf.toNat ≤ (buf + 112).toNat
+        omega, by
+        change (buf + 112).toNat + 4 ≤ 2 ^ 64
+        omega⟩
+    | 1, _ => exact hItemAbove seeds.seed1 (buf + 120) hPtrs.2.1 (by omega) (by omega)
+    | 2, _ => exact hItemAbove seeds.seed2 (buf + 128) hPtrs.2.2.1 (by omega) (by omega)
+    | 3, _ => exact hItemAbove seeds.seed3 (buf + 136) hPtrs.2.2.2 (by omega) (by omega)
   have hAlloc : stackAlloc 144 s = .ok buf sA := by
     rw [hsA, hBufEq]
     rfl
   rw [← hBufEq]
   refine ⟨sPre, ?_, hPreMeta.2, hPreMeta.1, hPreAbove, hDecodeSeeds, hPreDesc 8 (by decide),
-    hPreDesc 9 (by decide), hBumpConst, hProgBytes⟩
+    hPreDesc 9 (by decide), hBumpConst, hProgBytes, hEntries⟩
   unfold PdaSeeds.writeTable
   simp only [Bind.bind, SolanaM.bind, hAlloc, storeU64, storeU32, storeU8, rawStoreU64, rawStoreU32, rawStoreU8]
   rw [hsPre, hsBmp, hsTag, hsTab]

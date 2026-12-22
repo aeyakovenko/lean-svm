@@ -147,17 +147,30 @@ theorem runWithPda_validates {ι : Type} {l : Nat} (chk : PdaGate ι)
   let cur ← parsePrefixStrict n input dupErr
   runWithPda chk body cur
 
-/-- On a serialized transaction, `entryWithPda` is the check and the handler on its account slots. This is the
-    `route` argument of `verifySlots_withPdaExt`. -/
+/-- The first `n` accounts are different slots of the transaction. -/
+theorem prefixIndex_injective {ms : List TxAccMeta} {n : Nat} {hLen : n ≤ ms.length} {i j : Fin n}
+    (h : prefixIndex n hLen i = prefixIndex n hLen j) : i = j :=
+  Fin.ext (congrArg (fun k : Fin ms.length => k.val) h)
+
+/-- On a serialized transaction, `entryWithPda` is the check and the handler on its account slots. `s` may have any
+    CPI handler and any stack pointer. -/
+theorem entryWithPda_route_mem {n : Nat} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {pid : Pubkey} (chk : PdaGate (Fin n)) (body : UInt8 → Query.Cursor (Fin n) → SolanaM Unit) (dupErr : UInt64)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (hLen : n ≤ ms.length)
+    (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true) {s : SvmState} (hMem : s.mem = b.sPre.mem) :
+    entryWithPda n chk body ACC_MEM_LO dupErr s =
+      runWithPda chk body (Query.slotCursor b (prefixIndex n hLen)) s := by
+  unfold entryWithPda
+  rw [CheckedDispatch.bind_ok (parsePrefixStrict_valid_mem n dupErr b hLen hNd hMem)]
+
+/-- `entryWithPda_route_mem` in the form of the `route` argument of `verifySlots_withPdaExt`. -/
 theorem entryWithPda_route {n : Nat} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
     {pid : Pubkey} (chk : PdaGate (Fin n)) (body : UInt8 → Query.Cursor (Fin n) → SolanaM Unit) (dupErr sp : UInt64)
     (b : TxSlotBundle c ms sg ix pid ms.length) (hLen : n ≤ ms.length)
     (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true) :
     entryWithPda n chk body ACC_MEM_LO dupErr { b.sPre with stackSp := sp } =
-      runWithPda chk body (Query.slotCursor b (prefixIndex n hLen)) { b.sPre with stackSp := sp } := by
-  unfold entryWithPda
-  rw [CheckedDispatch.bind_ok
-    (parsePrefixStrict_valid_mem (s := { b.sPre with stackSp := sp }) n dupErr b hLen hNd rfl)]
+      runWithPda chk body (Query.slotCursor b (prefixIndex n hLen)) { b.sPre with stackSp := sp } :=
+  entryWithPda_route_mem chk body dupErr b hLen hNd rfl
 
 /-! ### 2. First-Class Combinators: Update, Close, Silent Close & Create -/
 

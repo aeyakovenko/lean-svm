@@ -66,7 +66,7 @@ theorem PdaSeeds.findUnchecked_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) 
       (∀ address bump, seeds.canonical x = some (address, bump) → seeds.findUnchecked p err s = .ok buf t ∧
         t.readBytes (buf + 80) 32 = address ∧ t.readU8 (buf + 116) = bump) := by
   dsimp only
-  obtain ⟨sPre, hTab, hMetaPre, hSpPre, _, hSeeds, _, _, _, hProgBytes⟩ :=
+  obtain ⟨sPre, hTab, hMetaPre, hSpPre, _, hSeeds, _, _, _, hProgBytes, _⟩ :=
     seeds.writeTable_exec (fun buf => buf + 116) 0 hDec hFits hRoom hPtrs
   have hPreOut : ∀ a : Ptr, a.toNat < s.stackSp.toNat - 144 ∨ s.stackSp.toNat ≤ a.toNat → sPre.mem a = s.mem a := by
     obtain ⟨t, hTab', _, hOut⟩ := seeds.writeTable_frame p (fun buf => buf + 116) 0 s hRoom

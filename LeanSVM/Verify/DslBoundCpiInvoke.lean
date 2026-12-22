@@ -14,7 +14,7 @@ namespace LeanSVM.Verify.DslBoundCpiExt
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.AccountFrameAuto LeanSVM.Verify.DslCpiEffect
 open LeanSVM.Verify.DslCpiBind LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
-open LeanSVM.Verify.MathSpecs
+open LeanSVM.Verify.MathSpecs LeanSVM.Verify.DslPdaExt
 
 /-- Convert declarative `(slot, isWritable, isSigner)` entries into `BoundMetaEntry` list. -/
 @[inline] def toMetaEntries {ι : Type} (p : Query.Cursor ι)
@@ -96,12 +96,12 @@ end BoundEntries
 /-- Straight-line CPS zero-heap CPI invocation equivalent to `CpiInvokeAuto.invokeSigned`. -/
 @[inline] def invokeBoundExt {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64)
     (program : AccountView) (ix : IxBytes) (entries : BoundEntries ι)
-    (signer : Option (PdaSpecN ι)) (p : Query.Cursor ι)
+    (signer : Option (PdaSigner ι)) (p : Query.Cursor ι)
     (err : UInt64 := Err.incorrectProgramId) : SolanaM Unit :=
   requireProgTarget program target p err >>= fun _ =>
   stackAlloc ixReserve >>= fun ixBuf =>
   ix.emit ixBuf 0 (
-    PdaSpecN.withOpt signer p fun groups count =>
+    PdaSigner.withOpt signer p fun groups count =>
       stackAlloc reserve >>= fun buf =>
       let infos := buf + entries.infosOff
       entries.emitInfos p infos (
@@ -216,15 +216,17 @@ private theorem marshal_linkedCalleeProgs {call : CpiCallArgs} {program : Accoun
   exact hIx.trans ((writeMetasList_linkedCalleeProgs _ _ h3).trans
     (writeInfosList_linkedCalleeProgs _ _ h1))
 
-theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReserve : UInt64}
+/-- `invokeBoundExt_spec`, and the state in which the signer group was written. `invokeBoundExt_signs`
+    (`DslBoundCpiSigner`) derives from it which address the CPI signs for. -/
+theorem invokeBoundExt_spec_signer {ι : Type} {target : TargetKey ι} {reserve ixReserve : UInt64}
     {s t : SvmState} {program : AccountView} {ix : IxBytes}
-    {entries : BoundEntries ι} {signer : Option (PdaSpecN ι)}
+    {entries : BoundEntries ι} {signer : Option (PdaSigner ι)}
     {p : Query.Cursor ι} {err : UInt64}
     (hIxAl : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve)
     (hIxFit : ix.byteLen ≤ ixReserve.toNat)
     (hResAl : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
     (hResFit : 40 + 72 * entries.list.length ≤ reserve.toNat)
-    (hRoom : STACK_MEM_LO.toNat + ixReserve.toNat + (PdaSpecN.optReserve signer).toNat +
+    (hRoom : STACK_MEM_LO.toNat + ixReserve.toNat + (PdaSigner.optReserve signer).toNat +
       reserve.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hHeaders : ∀ e ∈ entries.list, ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧
       (p.slot e.1).toNat + 88 ≤ 2 ^ 64)
@@ -232,7 +234,7 @@ theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReser
     (hProgNW : program.keyPtr.toNat + 32 ≤ 2 ^ 64)
     (hRun : invokeBoundExt target reserve ixReserve program ix entries signer p err s = .ok () t) :
     let ixBuf := s.stackSp - ixReserve
-    let spAfter := ixBuf - PdaSpecN.optReserve signer
+    let spAfter := ixBuf - PdaSigner.optReserve signer
     ∃ groups count sPre uPost,
       let call := callArgs (spAfter - reserve) (toMetaEntries p entries.list)
         (toAccountViews p entries.list) groups count
@@ -245,7 +247,10 @@ theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReser
       t.cpiTrace = s.cpiTrace ++ [call.inv uPost] ∧
       uPost.cpiHandler = s.cpiHandler ∧
       uPost.linkedCalleeProgs = s.linkedCalleeProgs ∧
-      (∀ x, s.stackSp.toNat ≤ x.toNat → uPost.mem x = s.mem x) := by
+      (∀ x, s.stackSp.toNat ≤ x.toNat → uPost.mem x = s.mem x) ∧
+      sPre.callerProgramId = s.callerProgramId ∧
+      ∀ sg, signer = some sg → ∃ s1, sg.write p s1 = .ok groups sPre ∧
+        MemStackOr s s1 (fun _ => False) ∧ s1.stackSp = ixBuf := by
   have hHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have hIxSp : (s.stackSp - ixReserve).toNat = s.stackSp.toNat - ixReserve.toNat :=
     UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
@@ -258,7 +263,7 @@ theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReser
   have hIxBuf0 : (s.stackSp - ixReserve + 0).toNat = s.stackSp.toNat - ixReserve.toNat := by
     rw [u64_add_0, hIxSp]
   let cont : SolanaM Unit :=
-    PdaSpecN.withOpt signer p fun groups count =>
+    PdaSigner.withOpt signer p fun groups count =>
       stackAlloc reserve >>= fun buf =>
       let infos := buf + entries.infosOff
       entries.emitInfos p infos (
@@ -267,7 +272,7 @@ theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReser
             (s.stackSp - ixReserve) ix.len >>= fun _ =>
           sysInvokeSignedC buf infos entries.num groups count >>= fun rc =>
           SolanaM.require (rc == 0) rc))
-  obtain ⟨s1, hIxW, hIxBytes, hIxFrame, hSp1, hH1, _, hT1, _, _, hL1, _, _⟩ :=
+  obtain ⟨s1, hIxW, hIxBytes, hIxFrame, hSp1, hH1, hP1, hT1, _, _, hL1, _, _⟩ :=
     IxBytes.write_spec (s.stackSp - ixReserve) 0 ix cont { s with stackSp := s.stackSp - ixReserve }
       (by omega) (by
         change 0 + ix.byteLen < 2 ^ 64
@@ -285,32 +290,52 @@ theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReser
               (s.stackSp - ixReserve) ix.len >>= fun _ =>
             sysInvokeSignedC buf infos entries.num groups count >>= fun rc =>
             SolanaM.require (rc == 0) rc))) sPre = .ok () t ∧
-      sPre.stackSp = (s.stackSp - ixReserve) - PdaSpecN.optReserve signer ∧
+      sPre.stackSp = (s.stackSp - ixReserve) - PdaSigner.optReserve signer ∧
       (∀ x, (s.stackSp - ixReserve).toNat ≤ x.toNat → sPre.mem x = s1.mem x) ∧
       (signer = none → groups = 0 ∧ count = 0) ∧
       (signer.isSome = true → count = 1) ∧
       sPre.cpiTrace = s.cpiTrace ∧
       sPre.cpiHandler = s.cpiHandler ∧
-      sPre.linkedCalleeProgs = s.linkedCalleeProgs := by
+      sPre.linkedCalleeProgs = s.linkedCalleeProgs ∧
+      sPre.callerProgramId = s.callerProgramId ∧
+      (∀ sg, signer = some sg → ∃ s1, sg.write p s1 = .ok groups sPre ∧
+        MemStackOr s s1 (fun _ => False) ∧ s1.stackSp = s.stackSp - ixReserve) := by
+    have hFrame1 : MemStackOr s s1 (fun _ => False) := fun a hNot => by
+      have ha : s.stackSp.toNat ≤ a.toNat :=
+        Nat.le_trans hRoom.2 (Nat.le_of_not_lt fun hLt => hNot (Or.inl hLt))
+      exact hIxFrame a (Or.inr (by omega))
     cases signer with
     | none =>
       refine ⟨0, 0, s1, hCont, ?_, fun _ _ => rfl, fun _ => ⟨rfl, rfl⟩,
-        fun h => by simp at h, hT1, hH1, hL1⟩
-      simpa [PdaSpecN.optReserve] using hSp1
+        fun h => by simp at h, hT1, hH1, hL1, hP1, fun _ h => (by cases h)⟩
+      simpa [PdaSigner.optReserve] using hSp1
     | some pda =>
-      obtain ⟨grp, sPre, hW, hSp2, hAb2, hH2, _, hT2, _, hL2⟩ :=
-        pdaWrite_spec pda p s1 (by
-          simp only [PdaSpecN.optReserve] at hRoom
-          rw [hSp1, hIxSp]
-          exact ⟨by omega, by omega⟩)
+      have hRes : (PdaSigner.optReserve (some pda)).toNat = 160 := rfl
+      obtain ⟨sPre, hW, hEq2, hAb2⟩ := pda.write_frame p s1 (by
+        rw [hRes] at hRoom
+        rw [hSp1, hIxSp]
+        exact ⟨by omega, by omega⟩)
+      generalize hG : s1.stackSp - 160 = grp at hW hEq2
+      generalize hM : sPre.mem = m at hEq2
       refine ⟨grp, 1, sPre, ?_, ?_, fun x hx => hAb2 x (by simpa [hSp1] using hx),
-        (fun h => by cases h), (fun _ => rfl), hT2.trans hT1, hH2.trans hH1, hL2.trans hL1⟩
-      · dsimp only [cont, PdaSpecN.withOpt] at hCont
+        (fun h => by cases h), (fun _ => rfl), ?_, ?_, ?_, ?_, fun sg h => ?_⟩
+      · dsimp only [cont, PdaSigner.withOpt] at hCont
         simp only [Bind.bind, SolanaM.bind, hW] at hCont
         exact hCont
-      · simpa [PdaSpecN.optReserve, hSp1] using hSp2
+      · rw [hEq2, ← hG, hSp1]
+        rfl
+      · rw [hEq2]
+        exact hT1
+      · rw [hEq2]
+        exact hH1
+      · rw [hEq2]
+        exact hL1
+      · rw [hEq2]
+        exact hP1
+      · cases h
+        exact ⟨s1, hW, hFrame1, hSp1⟩
   obtain ⟨groups, count, sPre, hBodyOk, hSpPre, hAbovePre, hNone, hSome,
-    hTracePre, hHandPre, hLinkPre⟩ := hOpt
+    hTracePre, hHandPre, hLinkPre, hCallerPre, hSignPre⟩ := hOpt
   have hBodyEq := congrFun (invokeBody_eq_invokeSigned reserve program (s.stackSp - ixReserve)
     ix.len entries groups count p) sPre
   have hInv : invokeSigned reserve program ⟨s.stackSp - ixReserve, UInt64.ofNat ix.byteLen⟩
@@ -322,7 +347,7 @@ theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReser
   have hRoomPre : StackRoom sPre reserve.toNat := by
     unfold StackRoom
     have hSpPreNat : sPre.stackSp.toNat =
-        s.stackSp.toNat - ixReserve.toNat - (PdaSpecN.optReserve signer).toNat := by
+        s.stackSp.toNat - ixReserve.toNat - (PdaSigner.optReserve signer).toNat := by
       rw [hSpPre, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), hIxSp]
     exact ⟨by omega, by omega⟩
   have hFitInv : 40 + 16 * (toMetaEntries p entries.list).length +
@@ -373,7 +398,7 @@ theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReser
     (marshal_linkedCalleeProgs hMar).trans hLinkPre
   rw [hSpPre] at wire signed hTarget hDataBytes hTrace
   refine ⟨groups, count, sPre, uPost, ?_, hDataBytes, wire.dataLen, hNone, hSome,
-    hTrace, hUHand, hULink, hMemAboveS⟩
+    hTrace, hUHand, hULink, hMemAboveS, hCallerPre, hSignPre⟩
   exact {
     wire      := wire
     signed    := signed
@@ -385,10 +410,44 @@ theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReser
     onlyThis  := by rw [signed.trace, wire.trace]
   }
 
+theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReserve : UInt64}
+    {s t : SvmState} {program : AccountView} {ix : IxBytes}
+    {entries : BoundEntries ι} {signer : Option (PdaSigner ι)}
+    {p : Query.Cursor ι} {err : UInt64}
+    (hIxAl : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve)
+    (hIxFit : ix.byteLen ≤ ixReserve.toNat)
+    (hResAl : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
+    (hResFit : 40 + 72 * entries.list.length ≤ reserve.toNat)
+    (hRoom : STACK_MEM_LO.toNat + ixReserve.toNat + (PdaSigner.optReserve signer).toNat +
+      reserve.toNat ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hHeaders : ∀ e ∈ entries.list, ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧
+      (p.slot e.1).toNat + 88 ≤ 2 ^ 64)
+    (hProgAbove : s.stackSp.toNat ≤ program.keyPtr.toNat)
+    (hProgNW : program.keyPtr.toNat + 32 ≤ 2 ^ 64)
+    (hRun : invokeBoundExt target reserve ixReserve program ix entries signer p err s = .ok () t) :
+    let ixBuf := s.stackSp - ixReserve
+    let spAfter := ixBuf - PdaSigner.optReserve signer
+    ∃ groups count sPre uPost,
+      let call := callArgs (spAfter - reserve) (toMetaEntries p entries.list)
+        (toAccountViews p entries.list) groups count
+      BoundCpiTrace (target.read s p) program ⟨ixBuf, UInt64.ofNat ix.byteLen⟩
+        (toMetaEntries p entries.list) (toAccountViews p entries.list) groups count sPre uPost t call ∧
+      memReadBytes uPost.mem (call.inv uPost).dataPtr ix.byteLen = ix.toBytes ∧
+      (call.inv uPost).dataLen = UInt64.ofNat ix.byteLen ∧
+      (signer = none → groups = 0 ∧ count = 0) ∧
+      (signer.isSome = true → count = 1) ∧
+      t.cpiTrace = s.cpiTrace ++ [call.inv uPost] ∧
+      uPost.cpiHandler = s.cpiHandler ∧
+      uPost.linkedCalleeProgs = s.linkedCalleeProgs ∧
+      (∀ x, s.stackSp.toNat ≤ x.toNat → uPost.mem x = s.mem x) := by
+  obtain ⟨groups, count, sPre, uPost, h1, h2, h3, h4, h5, h6, h7, h8, h9, _⟩ :=
+    invokeBoundExt_spec_signer hIxAl hIxFit hResAl hResFit hRoom hHeaders hProgAbove hProgNW hRun
+  exact ⟨groups, count, sPre, uPost, h1, h2, h3, h4, h5, h6, h7, h8, h9⟩
+
 /-- Wrong-target rejection for BOTH `.const` and runtime `.key` targets! -/
 theorem invokeBoundExt_rejects_wrong_target {ι : Type} {target : TargetKey ι}
     {reserve ixReserve : UInt64} {s : SvmState} {program : AccountView} {ix : IxBytes}
-    {entries : BoundEntries ι} {signer : Option (PdaSpecN ι)}
+    {entries : BoundEntries ι} {signer : Option (PdaSigner ι)}
     {p : Query.Cursor ι} {err : UInt64}
     (hNe : accKey s program ≠ target.read s p) :
     invokeBoundExt target reserve ixReserve program ix entries signer p err s = .err err s := by

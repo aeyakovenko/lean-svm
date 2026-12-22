@@ -19,12 +19,12 @@ namespace LeanSVM.Verify.DslBoundCpiExt
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.AccountFrameAuto LeanSVM.Verify.DslCpiEffect
 open LeanSVM.Verify.DslCpiBind LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
-open LeanSVM.Verify.MathSpecs
+open LeanSVM.Verify.MathSpecs LeanSVM.Verify.DslPdaExt
 
 /-! ### Declarative `BoundCpiSpecExt` & `CpiUpdate2` / `VerifiedCpiHandler2` Integration -/
 
 /-- Extended declarative bound-CPI specification with runtime `TargetKey ι`, declarative
-    `IxBytes`, unified `BoundEntries ι`, and optional `PdaSpecN ι` signer. -/
+    `IxBytes`, unified `BoundEntries ι`, and optional `PdaSigner ι` signer. -/
 structure BoundCpiSpecExt (ι α β : Type) where
   target    : TargetKey ι
   progSlot  : ι
@@ -32,7 +32,7 @@ structure BoundCpiSpecExt (ι α β : Type) where
   ixReserve : UInt64
   data      : α → UInt64 → β → IxBytes
   entries   : α → UInt64 → β → BoundEntries ι
-  signer    : α → UInt64 → β → Option (PdaSpecN ι) := fun _ _ _ => none
+  signer    : α → UInt64 → β → Option (PdaSigner ι) := fun _ _ _ => none
   err       : UInt64 := Err.incorrectProgramId
 
 namespace BoundCpiSpecExt
@@ -52,7 +52,7 @@ variable {ι α β : Type}
 @[inline] def signed (target : TargetKey ι) (progSlot : ι) (reserve ixReserve : UInt64)
     (data : α → UInt64 → β → IxBytes)
     (entries : α → UInt64 → β → BoundEntries ι)
-    (signer : α → UInt64 → β → PdaSpecN ι)
+    (signer : α → UInt64 → β → PdaSigner ι)
     (err : UInt64 := Err.incorrectProgramId) : BoundCpiSpecExt ι α β :=
   { target, progSlot, reserve, ixReserve, data, entries,
     signer := fun a s b => some (signer a s b), err }
@@ -74,7 +74,7 @@ theorem BoundCpiSpecExt.toAfter_with_callee {ι α β : Type}
     (hResFit : 40 + 72 * (spec.entries a slot b).list.length ≤ spec.reserve.toNat)
     (hRoom :
       STACK_MEM_LO.toNat + spec.ixReserve.toNat +
-        (PdaSpecN.optReserve (spec.signer a slot b)).toNat + spec.reserve.toNat ≤ mid.stackSp.toNat ∧
+        (PdaSigner.optReserve (spec.signer a slot b)).toNat + spec.reserve.toNat ≤ mid.stackSp.toNat ∧
       mid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hHeaders : ∀ e ∈ (spec.entries a slot b).list,
       ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧ (p.slot e.1).toNat + 88 ≤ 2 ^ 64)
@@ -90,7 +90,7 @@ theorem BoundCpiSpecExt.toAfter_with_callee {ι α β : Type}
         (call.inv uPost))
     (hRun : spec.toAfter a slot b p mid = .ok () postCpi) :
     let ixBuf := mid.stackSp - spec.ixReserve
-    let spAfter := ixBuf - PdaSpecN.optReserve (spec.signer a slot b)
+    let spAfter := ixBuf - PdaSigner.optReserve (spec.signer a slot b)
     ∃ groups count sPre uPost,
       let call := callArgs (spAfter - spec.reserve)
         (toMetaEntries p (spec.entries a slot b).list)
@@ -137,7 +137,7 @@ theorem CpiUpdate2.only_invokes_bound_ext {ι α β : Type} {len : UInt64}
     (hResFit : ∀ a b, 40 + 72 * (spec.entries a slot b).list.length ≤ spec.reserve.toNat)
     (hRoom : ∀ a b,
       STACK_MEM_LO.toNat + spec.ixReserve.toNat +
-        (PdaSpecN.optReserve (spec.signer a slot b)).toNat + spec.reserve.toNat ≤ w.stackSp.toNat ∧
+        (PdaSigner.optReserve (spec.signer a slot b)).toNat + spec.reserve.toNat ≤ w.stackSp.toNat ∧
       w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hHeaders : ∀ a b, ∀ e ∈ (spec.entries a slot b).list,
       ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧ (p.slot e.1).toNat + 88 ≤ 2 ^ 64)
@@ -148,7 +148,7 @@ theorem CpiUpdate2.only_invokes_bound_ext {ι α β : Type} {len : UInt64}
       let mid := Contract.writeWords (AccountView.dataPtr (p.slot u.second))
         (Contract.writeWords (AccountView.dataPtr (p.slot u.first)) w fs₁) fs₂
       let ixBuf := mid.stackSp - spec.ixReserve
-      let spAfter := ixBuf - PdaSpecN.optReserve (spec.signer a slot b)
+      let spAfter := ixBuf - PdaSigner.optReserve (spec.signer a slot b)
       let call := callArgs (spAfter - spec.reserve)
         (toMetaEntries p (spec.entries a slot b).list)
         (toAccountViews p (spec.entries a slot b).list) groups count
@@ -233,7 +233,7 @@ theorem VerifiedCpiHandler2.only_invokes_bound_ext {ι α β : Type} {len : UInt
     (hResFit : ∀ a b, 40 + 72 * (spec.entries a slot b).list.length ≤ spec.reserve.toNat)
     (hRoom : ∀ a b,
       STACK_MEM_LO.toNat + spec.ixReserve.toNat +
-        (PdaSpecN.optReserve (spec.signer a slot b)).toNat + spec.reserve.toNat ≤ w.stackSp.toNat ∧
+        (PdaSigner.optReserve (spec.signer a slot b)).toNat + spec.reserve.toNat ≤ w.stackSp.toNat ∧
       w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hHeaders : ∀ a b, ∀ e ∈ (spec.entries a slot b).list,
       ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧ (p.slot e.1).toNat + 88 ≤ 2 ^ 64)
@@ -244,7 +244,7 @@ theorem VerifiedCpiHandler2.only_invokes_bound_ext {ι α β : Type} {len : UInt
       let mid := Contract.writeWords (AccountView.dataPtr (p.slot h.second))
         (Contract.writeWords (AccountView.dataPtr (p.slot h.first)) w fs₁) fs₂
       let ixBuf := mid.stackSp - spec.ixReserve
-      let spAfter := ixBuf - PdaSpecN.optReserve (spec.signer a slot b)
+      let spAfter := ixBuf - PdaSigner.optReserve (spec.signer a slot b)
       let call := callArgs (spAfter - spec.reserve)
         (toMetaEntries p (spec.entries a slot b).list)
         (toAccountViews p (spec.entries a slot b).list) groups count

@@ -30,7 +30,7 @@ namespace LeanSVM.Verify.DslCalleeCompTest
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Verify.DslArith LeanSVM.Verify.DslCpiBind LeanSVM.Verify.DslBoundCpiExt
-open LeanSVM.Verify.DslFootprintFrame LeanSVM.Verify.DslCalleeComp
+open LeanSVM.Verify.DslFootprintFrame LeanSVM.Verify.DslCalleeComp LeanSVM.Verify.DslPdaExt
 
 /-! ### 1. Concrete Program IDs, Account Keys, and Ledger Readers -/
 
@@ -137,7 +137,7 @@ def routerHandler :
 def routerEntry (input : Ptr) : SolanaM Unit :=
   unroll_entry [routerCpiSpec, BoundCpiSpecExt.toAfter, BoundCpiSpecExt.unsigned,
     invokeBoundExt, requireProgTarget, keyPtrExt, matchFillIx, IxBytes.u8, IxBytes.u64,
-    IxBytes.nil, routerCpiEntries, BoundEntries.cons, BoundEntries.nil, PdaSpecN.withOpt]
+    IxBytes.nil, routerCpiEntries, BoundEntries.cons, BoundEntries.nil, PdaSigner.withOpt]
     (routerHandler.entry getClockSlot Err.invalidAccountData input)
 
 /-! ### 4. Strict 0-Heap sBPF v3 Certification Gate (BOTH Programs!) -/

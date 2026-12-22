@@ -23,7 +23,7 @@ namespace LeanSVM.Verify.DslBoundCpiExtTest
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.DslCpiBind LeanSVM.Verify.DslBoundCpiExt
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
-open LeanSVM.Verify.DslGenericEntry LeanSVM.Verify.MathSpecs
+open LeanSVM.Verify.DslGenericEntry LeanSVM.Verify.MathSpecs LeanSVM.Verify.DslPdaExt
 
 /-! ### 1. Concrete Non-Vacuous Execution Witnesses (Runtime `.field` Target + `IxBytes`) -/
 
@@ -225,7 +225,7 @@ private theorem invokeBoundExt_unsigned_fwd (s : SvmState)
     (requireProgTarget_ok_iff ..).mpr ⟨rfl, hKey⟩
   have hAllocIx := stackAlloc_ok_ext s 16 rfl
   let tail : SolanaM Unit :=
-    PdaSpecN.withOpt none wCur fun groups count =>
+    PdaSigner.withOpt none wCur fun groups count =>
       stackAlloc 128 >>= fun buf =>
       let infos := buf + wEntriesRO.infosOff
       wEntriesRO.emitInfos wCur infos (
@@ -418,19 +418,23 @@ theorem witness_wrong_target_rejects :
 private def vSpec : AccountSpec WSlot := { writable := true, owner := .program, minSize := 64 }
 private def rSpec : AccountSpec WSlot := { writable := true, owner := .program, minSize := 16 }
 
-private abbrev testPda : PdaSpecN WSlot :=
-  ⟨0x5641554C, some (.account 0), none, 254⟩
+/-- The authority of the vault (account 0) is account 1 here. This fixture is about the CPI layout, see
+    `DslPdaSignerTest` for the address that is signed for. -/
+private def testPda : PdaCheck WSlot where
+  tag     := 0x5641554C
+  seed1   := .account 0
+  account := 1
 
 def unsignedRuntimeSpec : BoundCpiSpecExt WSlot UInt64 UInt64 :=
   BoundCpiSpecExt.unsigned runtimeTarget 2 128 16
     (fun _ _ amt => coreWithdrawIx amt)
     (fun _ _ _ => wEntriesWR)
 
-def signedRuntimeSpec : BoundCpiSpecExt WSlot UInt64 UInt64 :=
+def signedRuntimeSpec (signer : PdaSigner WSlot) : BoundCpiSpecExt WSlot UInt64 UInt64 :=
   BoundCpiSpecExt.signed runtimeTarget 2 128 16
     (fun _ _ amt => coreWithdrawIx amt)
     (fun _ _ _ => wEntriesWR)
-    (fun _ _ _ => testPda)
+    (fun _ _ _ => signer)
 
 def unsignedBoundHandler : VerifiedCpiHandler2 WSlot 8 UInt64 UInt64 where
   first    := 0
@@ -443,7 +447,7 @@ def unsignedBoundHandler : VerifiedCpiHandler2 WSlot 8 UInt64 UInt64 where
   fields₂  := fun _ slot _ => LeanSVM.Writes.put 0 slot LeanSVM.Writes.nil
   after    := unsignedRuntimeSpec.toAfter
 
-def signedBoundHandler : VerifiedCpiHandler2 WSlot 8 UInt64 UInt64 where
+def signedBoundHandler (signer : PdaSigner WSlot) : VerifiedCpiHandler2 WSlot 8 UInt64 UInt64 where
   first    := 0
   second   := 1
   specs    := [(0, vSpec), (1, rSpec)]
@@ -452,22 +456,17 @@ def signedBoundHandler : VerifiedCpiHandler2 WSlot 8 UInt64 UInt64 where
   compute  := fun amt _ => Query.Scalar.pure amt
   fields₁  := fun _ _ _ => LeanSVM.Writes.nil
   fields₂  := fun _ slot _ => LeanSVM.Writes.put 0 slot LeanSVM.Writes.nil
-  after    := signedRuntimeSpec.toAfter
+  after    := (signedRuntimeSpec signer).toAfter
 
 /-- Real unsigned runtime-target `BoundCpiSpecExt` entrypoint via `unroll_entry` (0 heap!). -/
 def unsignedRuntimeBoundEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry [unsignedRuntimeSpec, BoundCpiSpecExt.toAfter, BoundCpiSpecExt.unsigned,
-    invokeBoundExt, requireProgTarget, keyPtrExt, coreWithdrawIx, IxBytes.u8, IxBytes.u64,
-    IxBytes.nil, wEntriesWR, BoundEntries.cons, BoundEntries.nil, PdaSpecN.withOpt]
+  unroll_entry
     (unsignedBoundHandler.entry getClockSlot Err.invalidAccountData input)
 
 /-- Real PDA-signed runtime-target `BoundCpiSpecExt` entrypoint via `unroll_entry` (0 heap!). -/
 def signedRuntimeBoundEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry [signedRuntimeSpec, BoundCpiSpecExt.toAfter, BoundCpiSpecExt.signed,
-    invokeBoundExt, requireProgTarget, keyPtrExt, coreWithdrawIx, IxBytes.u8, IxBytes.u64,
-    IxBytes.nil, wEntriesWR, BoundEntries.cons, BoundEntries.nil, testPda,
-    PdaSpecN.withOpt, PdaSpecN.write]
-    (signedBoundHandler.entry getClockSlot Err.invalidAccountData input)
+  unroll_entry
+    (entryWithSigner 3 testPda (fun signer => (signedBoundHandler signer).run noClock) input)
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv

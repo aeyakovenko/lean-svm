@@ -39,6 +39,7 @@ namespace LeanSVM.Verify.DslCalleeComp
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Verify.DslCpiBind LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.DslFootprintFrame
+open LeanSVM.Verify.DslPdaExt
 
 /-! ### 1. Registered `.committed` Writeback Chain Execution -/
 
@@ -401,7 +402,7 @@ theorem compose_verifiedCpi_callee_step
     (hResFit : ∀ a b, 40 + 72 * (spec.entries a slot b).list.length ≤ spec.reserve.toNat)
     (hRoom : ∀ a b,
       STACK_MEM_LO.toNat + spec.ixReserve.toNat +
-        (PdaSpecN.optReserve (spec.signer a slot b)).toNat + spec.reserve.toNat ≤ w.stackSp.toNat ∧
+        (PdaSigner.optReserve (spec.signer a slot b)).toNat + spec.reserve.toNat ≤ w.stackSp.toNat ∧
       w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hHeaders : ∀ a b, ∀ e ∈ (spec.entries a slot b).list,
       ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧ (p.slot e.1).toNat + 88 ≤ 2 ^ 64)
@@ -412,7 +413,7 @@ theorem compose_verifiedCpi_callee_step
       let mid := Contract.writeWords (AccountView.dataPtr (p.slot h.second))
         (Contract.writeWords (AccountView.dataPtr (p.slot h.first)) w fs₁) fs₂
       let ixBuf := mid.stackSp - spec.ixReserve
-      let spAfter := ixBuf - PdaSpecN.optReserve (spec.signer a slot b)
+      let spAfter := ixBuf - PdaSigner.optReserve (spec.signer a slot b)
       let call := callArgs (spAfter - spec.reserve)
         (toMetaEntries p (spec.entries a slot b).list)
         (toAccountViews p (spec.entries a slot b).list) groups count
@@ -470,7 +471,7 @@ theorem compose_verifiedCpi_callee_audit_step
     (hResFit : ∀ a b, 40 + 72 * (spec.entries a slot b).list.length ≤ spec.reserve.toNat)
     (hRoom : ∀ a b,
       STACK_MEM_LO.toNat + spec.ixReserve.toNat +
-        (PdaSpecN.optReserve (spec.signer a slot b)).toNat + spec.reserve.toNat ≤ w.stackSp.toNat ∧
+        (PdaSigner.optReserve (spec.signer a slot b)).toNat + spec.reserve.toNat ≤ w.stackSp.toNat ∧
       w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hHeaders : ∀ a b, ∀ e ∈ (spec.entries a slot b).list,
       ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧ (p.slot e.1).toNat + 88 ≤ 2 ^ 64)
@@ -482,7 +483,7 @@ theorem compose_verifiedCpi_callee_audit_step
       let mid := Contract.writeWords (AccountView.dataPtr (p.slot h.second))
         (Contract.writeWords (AccountView.dataPtr (p.slot h.first)) w fs₁) fs₂
       let ixBuf := mid.stackSp - spec.ixReserve
-      let spAfter := ixBuf - PdaSpecN.optReserve (spec.signer a slot b)
+      let spAfter := ixBuf - PdaSigner.optReserve (spec.signer a slot b)
       let call := callArgs (spAfter - spec.reserve)
         (toMetaEntries p (spec.entries a slot b).list)
         (toAccountViews p (spec.entries a slot b).list) groups count

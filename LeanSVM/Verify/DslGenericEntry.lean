@@ -8,6 +8,7 @@ import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslCpiEffect
 import LeanSVM.Verify.DslCpiEffectExt
 import LeanSVM.Verify.DslPdaExtCpi
+import LeanSVM.Verify.DslBoundCpiSigner
 import LeanSVM.Verify.DslPdaStoredBump
 
 /-!
@@ -31,7 +32,7 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Verify.DslArith LeanSVM.Verify.DslEvent LeanSVM.Verify.DslLoop
 open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBranch LeanSVM.Verify.DslCpiEffect
-open LeanSVM.Verify.DslCpiEffectExt LeanSVM.Verify.DslPdaExt
+open LeanSVM.Verify.DslCpiEffectExt LeanSVM.Verify.DslPdaExt LeanSVM.Verify.DslBoundCpiExt
 
 /-! ### 1. `SolanaM` Monad Normalization Lemmas -/
 
@@ -145,7 +146,8 @@ private def dslCarrierTypes : NameSet :=
     ``DslEvent.DeclEvent, ``LeanSVM.Writes,
     ``DslLoop.SlotTable, ``DslLoop.ByteWrites,
     ``SplTransferCall, ``SplAuthKind, ``CpiEffect, ``CalleePostSpec,
-    ``PdaCheck, ``VerifiedPdaCheckExt, ``PdaGate, ``PdaSeeds, ``PdaSeedSpecExt, ``PdaSeedItem, ``PdaBump,
+    ``PdaCheck, ``VerifiedPdaCheckExt, ``PdaGate, ``PdaSeeds, ``PdaSeedSpecExt, ``PdaSeedItem, ``PdaBump, ``PdaSigner,
+    ``BoundCpiSpecExt, ``TargetKey, ``IxBytes, ``BoundEntries,
     ``List
   ].foldl (fun s n => s.insert n) {}
 
@@ -185,7 +187,7 @@ private def entryExtraDecls : Array Name := #[
   -- CPI helpers & Fin elimination
   ``VerifiedCpiHandler.splAfter, ``SplTransferCall.after, ``SplTransferCall.run,
   ``SplTransferCall.authAcct, ``SplAuthKind.acct,
-  -- PDA checks
+  -- PDA checks, PDA signers and bound CPIs
   ``entryWithPda, ``runWithPda, ``runUpdateWithPdaExt, ``runCloseWithPda, ``runCloseSilentWithPda,
   ``runCreateWithPda, ``runCpiWithPda, ``runCpiEffectWithPda,
   ``PdaCheck.gate, ``PdaCheck.run, ``PdaCheck.storedBump, ``PdaCheck.runStoredBump, ``PdaCheck.withBump,
@@ -193,6 +195,8 @@ private def entryExtraDecls : Array Name := #[
   ``PdaSeeds.requireFits, ``PdaSeeds.findUnchecked, ``PdaSeeds.writeTable,
   ``PdaSeedItem.account, ``PdaSeedItem.requireFits, ``PdaSeedItem.pair, ``PdaSeedItem.constVal,
   ``PdaBump.requireFits, ``PdaBump.ptr, ``PdaBump.constVal, ``PdaBump.read, ``requireKeyFits, ``requireSpanFits,
+  ``entryWithSigner, ``runWithSigner, ``PdaSigner.withOpt, ``PdaSigner.write,
+  ``BoundCpiSpecExt.toAfter, ``invokeBoundExt, ``requireProgTarget, ``keyPtrExt,
   ``Fin.succ, ``Fin.elim0
 ]
 
