@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslArithTest
+import LeanSVM.Verify.DslAccountsMacroTest
 import LeanSVM.Verify.DslEventTest
 import LeanSVM.Verify.DslLoopTest
 import LeanSVM.Verify.DslMultiWriteTest

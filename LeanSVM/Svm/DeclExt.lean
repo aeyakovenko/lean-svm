@@ -1,4 +1,5 @@
 import LeanSVM.Svm.Decl
+import LeanSVM.Svm.AccountsMacro
 import LeanSVM.Verify.DslSplSelfAuth
 import LeanSVM.Verify.DslCpiPostCheck
 import LeanSVM.Verify.DslCloseSilent
@@ -32,6 +33,8 @@ downstream allowlists and transitive imports minimal). Programs that opt into:
   `scaleU128ToE6`, `DslArithU128`),
 - `#151`: byte-congruence, read-after-write, zero-of-mem-zero, and fixed-stride slot-array
   disjoint-write memory lemma kit (`MemBytes`),
+- `#179`: `accounts <Name> := <id1>, <id2>, ...` command generating `count : Nat` and
+  `@[reducible]` `Fin n` account-index constants (`LeanSVM.Svm.AccountsMacro`),
 
 import `LeanSVM.Svm.DeclExt` explicitly.
 -/

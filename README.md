@@ -107,6 +107,25 @@ Lean 4 Monomorphic LCNF (`Lean.Compiler.LCNF.monoExt`)
 - [`LeanSVM/Math.lean`](LeanSVM/Math.lean) — Overflow-safe 128-bit `mulDiv64` / `mulDiv64Ceil` (fast 64-bit path + loop-free Knuth Algorithm D `div128` shared 128-bit fallback) & Newton `isqrt64`, with kernel-checked exact 128-bit arithmetic + memory-frame specs (`mul128_split_exact`, `div128_exact`, `mulDiv64_ok_spec`, `mulDiv64Ceil_ok_spec`)
 - [`LeanSVM/CPI.lean`](LeanSVM/CPI.lean) — Zero-heap stack-allocated `sol_invoke_signed_c` CPIs for **SPL Token**, **SPL Token-2022** (`TransferChecked`, `MintTo`, `Burn`, `InitializeAccount3`), PDA signing, and `SystemProgram` (`Transfer`, PDA-signed `Allocate`, PDA-signed `Assign`), plus formally verified canonical program-ID pinning (`checkSystemProg`, `checkTokenProg`, `checkTokenOr2022Prog`) and dirty-memory zero-initialization (`zeroWords`, `zeroWords_exact`)
 - [`LeanSVM/Verify/`](LeanSVM/Verify.lean) — Reusable pure-kernel formal verification library (`Memory`, `Pure`, `Specs` with `Std.Do`/`mvcgen` `@[spec]` Hoare triples, `Footprint` with `WritesWithin`/`ReadsWithin` non-interference & bounded loops, `Layout` with `ValidSerializedInput`/`parse1..8_valid` & `FieldSpan` `decide` disjointness, `Cpi` with enforced Agave ownership/caller-frame isolation + `defaultCpiHandler` safety/liveness specs incl. `TransferChecked` & `InitializeAccount3` + satisfiable `PdaListDistinct`/`PdaTargetSeedUnique`/`IsOffCurvePda` + pigeonhole refutation `not_global_pda_injective`, and `World` with unforgeable Account-Database `Chain`/`serializeTx`/`commitTx`/`ChainTrace` + `VaultLedgerTrace` CPI bridge)
+- [`LeanSVM/Svm/AccountsMacro.lean`](LeanSVM/Svm/AccountsMacro.lean) — Declarative `accounts` command (`import LeanSVM.Svm.AccountsMacro` or `LeanSVM.Svm.DeclExt`) generating `count : Nat` and `@[reducible]` `Fin n` account-index constants that compile byte-for-byte identically to numeric indices in `dsl_entry` handlers:
+
+  ```lean
+  accounts CloseEscrow := escrow, owner, dest
+
+  def closeEscrow : VerifiedCloseHandler (Fin CloseEscrow.count) 0 UInt64 Unit where
+    target   := CloseEscrow.escrow
+    dest     := CloseEscrow.dest
+    specs    := [(CloseEscrow.escrow, escrowSpec), (CloseEscrow.owner, authSpec),
+                 (CloseEscrow.dest, wrSpec)]
+    distinct := [(CloseEscrow.escrow, CloseEscrow.dest)]
+    read     := Query.word CloseEscrow.escrow 8
+    compute  := fun bal _slot => requireEq bal 0 ERR_NONZERO
+    fields   := fun _ slot _ => Writes.put 0 0 (Writes.put 16 slot Writes.nil)
+    event    := fun _ slot _ lam => ⟨7, lam, slot, 0, 0⟩
+
+  def closeEscrowEntry (input : Ptr) : SolanaM Unit :=
+    dsl_entry closeEscrow getClockSlot Err.invalidAccountData input
+  ```
 - [`LeanSVM/SBPF/`](LeanSVM/SBPF/) — Native sBPF v3 ISA encoder, Murmur3-32 hasher, disassembler, peephole & value-tracking optimizer, and ELF64 `.so` linker
 - [`LeanSVM/Compiler/`](LeanSVM/Compiler/) — `IR`, `Lower`, `Optimize`, `RegAlloc`, **`Validate`**, `CodeGen`, `Driver`, **`Certify`**, **`Proofs`**, **`LowerProofs`**, **`OptimizeProofs`**, **`OptimizeForwardProofs`**, **`OptimizeEndToEnd`**, **`ProgramRefinement`**, and **`CompileProofs`** (0 `sorry`, 0 `bv_decide`, strictly `[propext, Classical.choice, Quot.sound]`)
   - **Large fact tables (`CheckedRegFacts` / `CheckedNarrowFacts`)**: certify them block by block with
