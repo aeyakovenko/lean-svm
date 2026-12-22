@@ -1,4 +1,5 @@
-import LeanSVM.Verify.DslPdaEntry
+import LeanSVM.Verify.DslPdaExt
+import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslPdaExtCpi
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Compiler.CertifyDriver
@@ -519,10 +520,10 @@ theorem serializeTx_cpiEffect_withPda (pdaKey : Pubkey)
 
 /-- Entry point for the multi-`u64` + dynamic `.field`-bump PDA check (`insPdaCheck`) alone. -/
 def pdaExtEntry (input : Ptr) : SolanaM Unit :=
-  pda_entry insPdaCheck (fun _ _ => (Pure.pure () : SolanaM Unit)) input
+  unroll_entry (entryWithPda 3 insPdaCheck (fun _ _ => (Pure.pure () : SolanaM Unit)) input)
 
 theorem pdaExtEntry_eq (input : Ptr) :
-    pdaExtEntry input = entryWithPda insPdaCheck.gate (fun _ _ => Pure.pure ()) input :=
+    pdaExtEntry input = entryWithPda 3 insPdaCheck (fun _ _ => Pure.pure ()) input :=
   DslEvent.verifiedBody_eq _ _
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do

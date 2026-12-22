@@ -7,6 +7,8 @@ import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslCpiEffect
 import LeanSVM.Verify.DslCpiEffectExt
+import LeanSVM.Verify.DslPdaExtCpi
+import LeanSVM.Verify.DslPdaCanonical
 
 /-!
 Compilable generic entry point (`parsePrefixFlat`, `withPrefixFlat`, `dsl_entry`, `unroll_entry`,
@@ -29,7 +31,7 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Verify.DslArith LeanSVM.Verify.DslEvent LeanSVM.Verify.DslLoop
 open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBranch LeanSVM.Verify.DslCpiEffect
-open LeanSVM.Verify.DslCpiEffectExt
+open LeanSVM.Verify.DslCpiEffectExt LeanSVM.Verify.DslPdaExt
 
 /-! ### 1. `SolanaM` Monad Normalization Lemmas -/
 
@@ -143,6 +145,7 @@ private def dslCarrierTypes : NameSet :=
     ``DslEvent.DeclEvent, ``LeanSVM.Writes,
     ``DslLoop.SlotTable, ``DslLoop.ByteWrites,
     ``SplTransferCall, ``SplAuthKind, ``CpiEffect, ``CalleePostSpec,
+    ``PdaCheck, ``VerifiedPdaCheckExt, ``PdaGate, ``PdaSeeds, ``PdaSeedSpecExt, ``PdaSeedItem, ``PdaBump,
     ``List
   ].foldl (fun s n => s.insert n) {}
 
@@ -182,6 +185,13 @@ private def entryExtraDecls : Array Name := #[
   -- CPI helpers & Fin elimination
   ``VerifiedCpiHandler.splAfter, ``SplTransferCall.after, ``SplTransferCall.run,
   ``SplTransferCall.authAcct, ``SplAuthKind.acct,
+  -- PDA checks
+  ``entryWithPda, ``runWithPda, ``runUpdateWithPdaExt, ``runCloseWithPda, ``runCloseSilentWithPda,
+  ``runCreateWithPda, ``runCpiWithPda, ``runCpiEffectWithPda,
+  ``PdaCheck.gate, ``PdaCheck.run, ``VerifiedPdaCheckExt.gate, ``VerifiedPdaCheckExt.run, ``requirePdaMatchesExt,
+  ``PdaSeeds.requireFits, ``PdaSeeds.findUnchecked, ``PdaSeeds.writeTable,
+  ``PdaSeedItem.account, ``PdaSeedItem.requireFits, ``PdaSeedItem.pair, ``PdaSeedItem.constVal,
+  ``PdaBump.requireFits, ``PdaBump.ptr, ``PdaBump.constVal, ``PdaBump.read, ``requireKeyFits, ``requireSpanFits,
   ``Fin.succ, ``Fin.elim0
 ]
 
