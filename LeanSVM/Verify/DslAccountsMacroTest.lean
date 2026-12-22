@@ -51,6 +51,20 @@ error: accounts: account name 'a.b' must be a simple identifier
 #guard_msgs in
 accounts BadQualified := a.b
 
+/--
+error: accounts: account name 'count' is reserved
+-/
+#guard_msgs in
+accounts BadCount := escrow, count
+
+/-! ### 1b. Non-Reserved Keyword Regression (`accounts` as Identifier / Binder) -/
+
+def usesAccountsAsBinder (accounts : Nat) : Nat :=
+  let accounts := accounts + 1
+  accounts
+
+example : usesAccountsAsBinder 41 = 42 := rfl
+
 /-! ### 2. `accounts CloseEscrow := escrow, owner, dest` Expansion Checks -/
 
 accounts CloseEscrow := escrow, owner, dest
