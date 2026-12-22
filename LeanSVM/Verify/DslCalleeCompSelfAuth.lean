@@ -240,7 +240,7 @@ def payoutContract : CalleeIffContract (Fin 4) where
   Enabled := payoutEnabled
   Eff := payoutEff
   iff := by
-    intro c metas signers ix hCpi x hV
+    intro c metas signers ix hCpi x _ hV
     obtain ⟨rfl, rfl, rfl, hIx, rfl⟩ := hV
     rcases hIx with rfl | rfl
     · have hOk := (exists_ok_iff _).mpr (payoutRun_ok hCpi)
@@ -376,6 +376,7 @@ def relaySpec : CallerPhaseSpec (Fin 4) (Fin 4) payoutContract where
   calleeSigners := fun _ => []
   calleeIx := id
   linkedProgs := payoutLinkedProgs
+  calleeCpiOk := trivial
   calleeValid := by
     intro c metas signers ix x hV
     obtain ⟨rfl, _, _, hIx, rfl⟩ := hV

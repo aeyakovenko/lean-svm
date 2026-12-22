@@ -197,7 +197,7 @@ theorem routerForward (c : Chain) (metas : List TxAccMeta) (signers : List Pubke
     rw [routerCalleeIx_amt, h1, hIx]
     exact ⟨hAmt, hFills, hVol⟩
   obtain ⟨hIff, hPost, _⟩ := matcherCalleeIff.iff (routerCommit x c) matcherDirectMetas []
-    (routerCalleeIx ix) defaultCpiHandler (routerCalleeInputs x) hVB
+    (routerCalleeIx ix) defaultCpiHandler (routerCalleeInputs x) trivial hVB
   have hOkB := hIff.mpr hEnB
   refine ⟨hEn, hOkB, ?_⟩
   refine Eq.trans ?_ (hPost hOkB).symm
@@ -266,7 +266,7 @@ def routerPinnedSpec : CallerPhaseSpec (Fin 3) (Fin 1) matcherCalleeIff :=
     getClockSlot Err.invalidAccountData routerEntry_eq matcherCalleeIff
     PinnedValid RouterEnabled routerCommit routerCalleeInputs
     (fun _ => matcherDirectMetas) (fun _ => []) routerCalleeIx defaultCpiHandler
-    matcherLinkedProgs defaultCpiHandler
+    matcherLinkedProgs defaultCpiHandler trivial
     (fun c metas signers ix x h => routerCalleeValid c metas signers ix x h.1)
     (fun c metas signers ix x sPost h hRun =>
       routerForward c metas signers ix x sPost h.1 (by

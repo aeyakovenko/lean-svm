@@ -28,13 +28,13 @@ open LeanSVM.Verify.ConstructiveAuto LeanSVM.Verify.ConstructiveChainAuto LeanSV
 
 /-! ### 1. Shared Keys, Real Off-Curve PDA (`bump = 254`), and Concrete Fixtures -/
 
-private def kPid : Pubkey := ⟨0x1001, 0, 0, 1⟩
+def kPid : Pubkey := ⟨0x1001, 0, 0, 1⟩
 private def kVault : Pubkey := ⟨0x2001, 0, 0, 2⟩
 private def kPool : Pubkey := ⟨0x2002, 0, 0, 3⟩
 private def kSrc : Pubkey := ⟨0x3001, 0, 0, 4⟩
 private def kMint : Pubkey := ⟨0x3002, 0, 0, 5⟩
 private def kDst : Pubkey := ⟨0x3003, 0, 0, 6⟩
-private def kAuth : Pubkey := ⟨0x3004, 0, 0, 7⟩
+def kAuth : Pubkey := ⟨0x3004, 0, 0, 7⟩
 private def kPda : Pubkey :=
   ⟨0xdf07fd93572a8cf3, 0xe7f1f39b6629642b, 0xefc10147cba6829e, 0x07c0fd4022749d0f⟩
 private def VAULT_MAGIC : UInt64 := 0x5641554C54000001
@@ -68,7 +68,7 @@ private def mkTokProg (k : Pubkey) : ChainAcct :=
   { key := k, owner := Pubkey.zero, lamports := 1, data := ByteArray.empty, executable := true }
 private def mkSysAcct (k : Pubkey) : ChainAcct :=
   { key := k, owner := Pubkey.zero, lamports := 1_000_000, data := ByteArray.empty }
-private def u64Ix (v : UInt64) : ByteArray := ByteArray.mk (u64ToLeBytes v).toArray
+def u64Ix (v : UInt64) : ByteArray := ByteArray.mk (u64ToLeBytes v).toArray
 private def u64PairIx (v1 v2 : UInt64) : ByteArray :=
   ByteArray.mk (u64ToLeBytes v1 ++ u64ToLeBytes v2).toArray
 private theorem size_u64Ix (v : UInt64) : (u64Ix v).size = 8 := by simp [u64Ix, ByteArray.size, u64ToLeBytes]
@@ -87,7 +87,7 @@ private def mkTestChain (tokProg authKey : Pubkey) (srcA dstA : ChainAcct) : Cha
      (tokProg, mkTokProg tokProg), (kSrc, srcA), (kMint, mkMintAcct tokProg),
      (kDst, dstA), (authKey, mkSysAcct authKey)] 99
 
-private def chainV1Dep : Chain :=
+def chainV1Dep : Chain :=
   mkTestChain splTokenProgId kAuth (mkTok165 kSrc kAuth 1000) (mkTok165 kDst kVault 50)
 private def chainV1Wdr : Chain :=
   mkTestChain splTokenProgId kPda (mkTok165 kSrc kPda 1000) (mkTok165 kDst kAuth 50)
@@ -95,7 +95,7 @@ private def chain22Dep : Chain :=
   mkTestChain splToken2022ProgId kAuth (mkAta170 kSrc kAuth 1000) (mkAta170 kDst kVault 50)
 private def chain22Wdr : Chain :=
   mkTestChain splToken2022ProgId kPda (mkAta170 kSrc kPda 1000) (mkAta170 kDst kAuth 50)
-private def metasV1Dep : List TxAccMeta := mkMetas splTokenProgId kAuth
+def metasV1Dep : List TxAccMeta := mkMetas splTokenProgId kAuth
 private def metasV1Wdr : List TxAccMeta := mkMetas splTokenProgId kPda
 private def metas22Dep : List TxAccMeta := mkMetas splToken2022ProgId kAuth
 private def metas22Wdr : List TxAccMeta := mkMetas splToken2022ProgId kPda
@@ -192,7 +192,7 @@ private theorem patch64_ata170_spec (a : ByteArray) (v : UInt64)
 
 /-! ### 3. Factored Account Field Facts, Setups, and `SplChainPre` Certificates -/
 
-private theorem tok165_all_facts :
+theorem tok165_all_facts :
     let sd := mkTok165 kSrc kAuth 1000
     let dd := mkTok165 kDst kVault 50
     let sw := mkTok165 kSrc kPda 1000
@@ -247,7 +247,7 @@ private theorem mint_facts (own : Pubkey) :
   all_goals simp only [mkMintAcct, byteArrayReadU32, byteArrayRead_patchFieldList]
   all_goals decide
 
-private theorem mkSetupV1Dep (amt : UInt64) : LocalTxSetup chainV1Dep metasV1Dep [kAuth] (u64Ix amt) kPid :=
+theorem mkSetupV1Dep (amt : UInt64) : LocalTxSetup chainV1Dep metasV1Dep [kAuth] (u64Ix amt) kPid :=
   mkLocalSetup7 (szMax 165 (size_patchFieldList 165 _)) (szMax 165 (size_patchFieldList 165 _))
     (by rw [size_u64Ix]
         decide) (by decide) ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl, rfl, rfl⟩
@@ -266,7 +266,7 @@ private theorem mkSetup22Wdr (amt : UInt64) :
     (by rw [size_u64PairIx]
         decide) (by decide) ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-private theorem preV1_dep (amt : UInt64) (v : UInt64 × UInt64 × UInt64) :
+theorem preV1_dep (amt : UInt64) (v : UInt64 × UInt64 × UInt64) :
     SplChainPreV1 depositCall
       (Query.inputs chainV1Dep metasV1Dep [kAuth] (u64Ix amt) kPid (prefixIndex 7 (by decide))) v kPid :=
   let mf := mint_facts splTokenProgId
@@ -341,7 +341,7 @@ theorem depositV1Effect_bounded : depositV1EffectHandler.toCpiUpdate2.Bounded :=
 theorem depositV1Effect_safeDistinct : SafeDistinct depositV1EffectHandler.toCpiUpdate2 :=
   depositV1_safeDistinct
 
-private theorem mkSplPred25 {α β : Type} {len : UInt64} {h : VerifiedCpiHandler2 (Fin 7) len α β}
+theorem mkSplPred25 {α β : Type} {len : UInt64} {h : VerifiedCpiHandler2 (Fin 7) len α β}
     {spl : SplTransferCall (Fin 7) α β} {x : Query.Inputs (Fin 7)} {s : Scope}
     {pda : Pubkey → Pubkey → Prop} {v : α} {res : β} {fs₁ fs₂ : Contract.Words}
     (hEv : h.eval x 0 = .ok (v, res, fs₁, fs₂)) (hAmt : spl.amount v res = 25)

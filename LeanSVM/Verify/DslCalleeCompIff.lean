@@ -7,7 +7,7 @@ import LeanSVM.Verify.DslLiveness
 
 Deliverable for `lean-svm#170` (`lean-svm#128` Item `#3` forward + backward composition):
 1. **`CalleeIffContract ι`**: callee contract as DATA (`programId`, `dispatch`, `Valid`,
-   `Enabled`, `Eff`, `iff`) — built from a callee program's own Audit `iff` promise, with NO
+   `Enabled`, `Eff`, `CpiOk`, `iff`) — built from a callee program's own Audit `iff` promise, with NO
    blanket `Nodup` restriction so repeated CPI accounts (e.g. `[vault, mint, dst, vault]`
    self-authority payout, `#34`) are natively supported!
 2. **`CallerPhaseSpec` & Bidirectional `composedStep_iff`**:
@@ -34,14 +34,19 @@ open LeanSVM.Verify.DslCalleeComp LeanSVM.Verify.DslLiveness
 /-- A callee program's own audited promise packaged as DATA so a caller can cite it without
     importing callee implementation internals or writing memory-level glue.
     `Valid` is per-op and does NOT require blanket `Nodup`, natively permitting repeated CPI
-    accounts such as `[vault, mint, dst, vault]` self-authority payouts (`#34`). -/
+    accounts such as `[vault, mint, dst, vault]` self-authority payouts (`#34`).
+    `CpiOk` names the CPI handlers the promise holds under (`#174`): a callee that pays through
+    an SPL CPI fails under a handler that rejects it, so it restricts `CpiOk` accordingly. A callee
+    that makes no CPI uses the default `fun _ => True`. -/
 structure CalleeIffContract (ι : Type) where
   programId : Pubkey
   dispatch  : Ptr → SolanaM Unit
   Valid     : Chain → List TxAccMeta → List Pubkey → ByteArray → Query.Inputs ι → Prop
   Enabled   : Query.Inputs ι → Prop
   Eff       : Query.Inputs ι → Chain → Chain
+  CpiOk     : VerifyCpiHandler → Prop := fun _ => True
   iff       : ∀ c metas signers ix hCpi x,
+    CpiOk hCpi →
     Valid c metas signers ix x →
     let sPre := serializeTxWithCpi c metas signers ix programId hCpi
     let okB  := ∃ sPost, dispatch ACC_MEM_LO sPre = .ok () sPost
@@ -67,6 +72,7 @@ structure CallerPhaseSpec (ιA ιB : Type) (K : CalleeIffContract ιB) where
   calleeCpi     : VerifyCpiHandler := defaultCpiHandler
   linkedProgs   : List (List UInt8) := [pubkeyToBytes K.programId]
   fallback      : VerifyCpiHandler := defaultCpiHandler
+  calleeCpiOk   : K.CpiOk calleeCpi
   calleeValid   : ∀ c metas signers ix xA,
     ValidA c metas signers ix xA →
     K.Valid (commitA xA c) (calleeMetas metas) (calleeSigners signers) (calleeIx ix)
@@ -109,7 +115,7 @@ theorem composedStep_iff {ιA ιB : Type} {K : CalleeIffContract ιB}
   have hValidB := A.calleeValid c metas signers ix xA hValidA
   obtain ⟨hIffB, hPostB, _⟩ :=
     K.iff (A.commitA xA c) (A.calleeMetas metas) (A.calleeSigners signers) (A.calleeIx ix)
-      A.calleeCpi (A.calleeInputs xA) hValidB
+      A.calleeCpi (A.calleeInputs xA) A.calleeCpiOk hValidB
   refine ⟨?_, ?_, hRevA⟩
   · constructor
     · intro hOk
@@ -161,6 +167,7 @@ def callerPhaseSpec_of_verifiedCpi
     (calleeCpi : VerifyCpiHandler := defaultCpiHandler)
     (linkedProgs : List (List UInt8) := [pubkeyToBytes K.programId])
     (fallback : VerifyCpiHandler := defaultCpiHandler)
+    (calleeCpiOk : K.CpiOk calleeCpi)
     (calleeValid : ∀ c metas signers ix xA,
       ValidA c metas signers ix xA →
       K.Valid (commitA xA c) (calleeMetas metas) (calleeSigners signers) (calleeIx ix)
@@ -201,6 +208,7 @@ def callerPhaseSpec_of_verifiedCpi
   calleeCpi := calleeCpi
   linkedProgs := linkedProgs
   fallback := fallback
+  calleeCpiOk := calleeCpiOk
   calleeValid := calleeValid
   stepRefines := by
     intro c metas signers ix xA hVal
@@ -334,9 +342,11 @@ theorem callerStage_of_composedStep {ιA ιB : Type} {K : CalleeIffContract ιB}
 
 /-! ### 3. Two-Program Trace (`twoProg_trace` via `linked_callee_joint_trace_preserves`) -/
 
-/-- Direct callee step relation parameterized by a `CalleeIffContract K`. -/
+/-- Direct callee step relation parameterized by a `CalleeIffContract K`, under a CPI handler
+    the contract covers (`K.CpiOk`). -/
 def CalleeStepOf {ιB : Type} (K : CalleeIffContract ιB) (c c' : Chain) : Prop :=
   ∃ metas signers ix hCpi xB,
+    K.CpiOk hCpi ∧
     K.Valid c metas signers ix xB ∧
     c' = executeChainTxnWithCpi c K.programId K.dispatch metas signers ix hCpi
 
@@ -372,8 +382,8 @@ theorem twoProg_trace {ιA ιB : Type} {K : CalleeIffContract ιB}
   refine linked_callee_joint_trace_preserves (CalleeStepOf K) (CallerStepOf A) ExtStep
     CoreContract JointInv ?_ ?_ hExtPres hTr (hGen c0 hG0)
   · intro c1 c2 hStep
-    obtain ⟨metas, signers, ix, hCpi, xB, hValid, rfl⟩ := hStep
-    obtain ⟨hIffB, hPostB, hRevB⟩ := K.iff c1 metas signers ix hCpi xB hValid
+    obtain ⟨metas, signers, ix, hCpi, xB, hCpiOk, hValid, rfl⟩ := hStep
+    obtain ⟨hIffB, hPostB, hRevB⟩ := K.iff c1 metas signers ix hCpi xB hCpiOk hValid
     by_cases hOk : ∃ sPost, K.dispatch ACC_MEM_LO
         (serializeTxWithCpi c1 metas signers ix K.programId hCpi) = .ok () sPost
     · have hEnB := hIffB.mp hOk

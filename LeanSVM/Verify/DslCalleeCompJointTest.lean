@@ -396,7 +396,7 @@ def matcherCalleeIff : CalleeIffContract (Fin 1) where
     let vol := byteArrayReadU64 (x.acct 0).data 8
     updateAcctU64Pair c matcherAcctKey (fills + 1) (vol + amt)
   iff := by
-    intro c metas signers ix hCpi x hVal
+    intro c metas signers ix hCpi x _ hVal
     rcases hVal with ⟨hB, rfl, rfl, hIx9, hTag, ⟨aM, hMA, hMOwn, hMLam, hMSz⟩, rfl⟩
     have hOrM : c.acctOrEmpty matcherAcctKey = aM := by
       unfold Chain.acctOrEmpty
