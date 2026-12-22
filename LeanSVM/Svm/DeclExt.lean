@@ -13,6 +13,7 @@ import LeanSVM.Verify.DslIdTable
 import LeanSVM.Verify.DslBoundCpiExt
 import LeanSVM.Verify.DslCalleeComp
 import LeanSVM.Verify.DslCalleeCompIff
+import LeanSVM.Verify.Transaction
 
 /-!
 # LeanSVM.Svm.DeclExt
@@ -33,6 +34,8 @@ downstream allowlists and transitive imports minimal). Programs that opt into:
   `scaleU128ToE6`, `DslArithU128`),
 - `#151`: byte-congruence, read-after-write, zero-of-mem-zero, and fixed-stride slot-array
   disjoint-write memory lemma kit (`MemBytes`),
+- `#185`: `Transactions`, the relation for promises about any sequence of whole transactions (several
+  instructions each, all or nothing, empty accounts removed at the end) and its proof rules (`Transaction`),
 - `#179`: `accounts <Name> := <id1>, <id2>, ...` command generating `count : Nat` and
   `@[reducible]` `Fin n` account-index constants (`LeanSVM.Svm.AccountsMacro`),
 
@@ -227,5 +230,12 @@ export LeanSVM.Verify.DslCalleeCompIff
    TwoProgTag twoProgLabeledStep reachChain_to_star_twoProg
    twoProg_composeLiveness twoProg_composeLiveness3 callerStage_of_composedStep
    CalleeStepOf CallerStepOf twoProg_trace)
+
+/-! ### `#185` Sequences of Whole Transactions -/
+
+export LeanSVM.Verify
+  (Deployment Deployment.anyone TxEntry TxEntry.ours TxEntry.other EntryStep TransactionStep Transactions
+   Transactions.induct Transactions.preserves Transactions.live
+   Transactions.fromInside EntryStep.split)
 
 end LeanSVM.Svm.DeclExt

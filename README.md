@@ -204,6 +204,35 @@ The runtime semantics model and loader rule are validated by the repository's di
 
 ---
 
+## Promises About Any Sequence of Transactions
+
+State them with `Transactions gov c c' history` (`LeanSVM/Verify/Transaction.lean`, exported by
+`LeanSVM.Svm.DeclExt`), where `gov` is a `Deployment`: the program, and who can sign. A transaction holds several
+instructions, succeeds or fails as a whole, and removes accounts with 0 lamports only at its end. The older
+relations (`ChainTrace`, `DslChainReach` and others) take one instruction per transaction: do not use them for
+new promises.
+
+NOT covered by `Transactions`, so a promise says nothing about these:
+
+- The program calling itself does not run its code again. Such a call is unconstrained and may change anything
+  the runtime lets the program change. A promise that needs records unchanged by a call has to show that the
+  called program is not itself.
+- An upgrade of the program: the same code always runs.
+- SPL Token `FreezeAccount`.
+- A call inside a called program that moves a non-empty account to a new owner when the program that yours
+  called is neither the old nor the new owner (such as closing a token account one level down).
+- A called program that calls back into yours.
+- The rent check at the end of a transaction, which is not applied.
+
+Also not covered (`lean-svm#197`): programs that make the same call twice with identical memory (here they get the
+same answer twice), SPL Token multisig transfers, programs that read the Instructions sysvar, calls that pass a
+writable executable account, programs that use secp256k1 recovery, and programs that read an account's rent-epoch
+bytes.
+
+Theorems about DSL handlers are not connected to `Transactions` yet (`lean-svm#196`). The theorems that carry older
+histories into `Transactions` (`TransactionOld.lean`) assume one call handler satisfying `CpiPolicyNested`, sizes a
+real transaction can have, and, for other programs, the Solana runtime rules.
+
 ## Formal Proofs, Axiom Footprint & Trust Boundaries
 
 ### Axiom Footprint (`Lean.collectAxioms` Exhaustive Audit)

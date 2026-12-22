@@ -553,7 +553,10 @@ theorem compose_caller_callee_chain_step
 /-- One atomic step of a two-program Solana system:
     - `callerCpi`: Program A executes with Program B linked (`B.cpiHandler`, `B.linkedProgs`),
     - `calleeDirect`: Program B executes a direct top-level transaction,
-    - `tick`: arbitrary non-decreasing slot advance preserving all accounts. -/
+    - `tick`: arbitrary non-decreasing slot advance preserving all accounts.
+
+    ONE INSTRUCTION PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 inductive TwoProgStep (A : CallerAuditSpec) (B : NamedCalleeContract)
     (hCpiB : VerifyCpiHandler := defaultCpiHandler) : Chain → Chain → Prop where
   | callerCpi (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey) (ix : ByteArray)
@@ -570,7 +573,10 @@ inductive TwoProgStep (A : CallerAuditSpec) (B : NamedCalleeContract)
       (hAccts : c'.accts = c.accts) :
       TwoProgStep A B hCpiB c c'
 
-/-- Multi-step interleaved reachability trace for a two-program system `(A, B)`. -/
+/-- Multi-step interleaved reachability trace for a two-program system `(A, B)`.
+
+    ONE INSTRUCTION PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 inductive TwoProgReachable (A : CallerAuditSpec) (B : NamedCalleeContract)
     (hCpiB : VerifyCpiHandler := defaultCpiHandler) : Chain → Chain → Prop where
   | refl (c : Chain) : TwoProgReachable A B hCpiB c c

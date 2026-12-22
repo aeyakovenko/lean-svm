@@ -1754,7 +1754,10 @@ def ExternalCannotSign (isOffCurve : IsOffCurvePda) (isProgPda : Pubkey → Prop
          `close_authority` on zero-balance or native-wSOL accounts is modeled separately via
          `SplTokenV1AcctRuleFull` in `MessageLayer.lean`; standard vaults initialized by
          `InitializeAccount3` have `splCloseAuthOpt = 0` and `splDelegateOpt = 0`),
-       - Non-decreasing slot (`c.slot ≤ c'.slot`). -/
+       - Non-decreasing slot (`c.slot ≤ c'.slot`).
+
+    ONE INSTRUCTION PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 inductive ChainStep (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (isOffCurve : IsOffCurvePda) (isProgPda : Pubkey → Prop)
     (allowedSigners : Pubkey → Prop) : Chain → Chain → Prop where
@@ -1820,7 +1823,10 @@ theorem externalTx_pda_vault_non_debit
     ⟨a', hEq, hInit', hMint, hOwn, hDelOpt, _, hClsOpt, _, hBal⟩
   exact ⟨a', hEq, hInit', hMint, hOwn, by rw [hDelOpt, hNoDel], by rw [hClsOpt, hNoClose], hBal⟩
 
-/-- Arbitrary finite multi-transaction trace over the persistent Account-Database `Chain`. -/
+/-- Arbitrary finite multi-transaction trace over the persistent Account-Database `Chain`.
+
+    ONE INSTRUCTION PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 inductive ChainTrace (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (isOffCurve : IsOffCurvePda) (isProgPda : Pubkey → Prop)
     (allowedSigners : Pubkey → Prop) : Chain → Chain → Prop where
