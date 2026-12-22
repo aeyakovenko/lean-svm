@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslPdaCanonical
 import LeanSVM.Verify.DslPdaExt
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.Hygiene
@@ -13,7 +14,7 @@ def castVoteEntry (input : Ptr) : SolanaM Unit :=
 ```
 
 `pda_entry` unrolls `entryWithPda` for the compiler, like `dsl_entry` does for a handler alone. The check must be a
-named definition, such as a `VerifiedPdaCheckExt`, that spells out its fields: a check built from the fields
+named definition, a `PdaCheck` or a `VerifiedPdaCheckExt`, that spells out its fields: a check built from the fields
 of another definition is not unrolled, and the compiler rejects it.
 -/
 set_option autoImplicit false
@@ -44,8 +45,8 @@ theorem entryWithPda_route {n : Nat} {c : Chain} {ms : List TxAccMeta} {sg : Lis
 
 /-- `pda_entry check handler input`: `entryWithPda` as straight-line code. -/
 macro "pda_entry " chk:ident body:term:max input:term:max : term =>
-  `(unroll_entry [$chk, entryWithPda, runWithPda, VerifiedPdaCheckExt.gate,
-      VerifiedPdaCheckExt.run, requirePdaMatchesExt, PdaSeeds.requireFits, PdaSeeds.writeTable,
+  `(unroll_entry [$chk, entryWithPda, runWithPda, PdaCheck.gate, PdaCheck.run, VerifiedPdaCheckExt.gate,
+      VerifiedPdaCheckExt.run, requirePdaMatchesExt, PdaSeeds.requireFits, PdaSeeds.find, PdaSeeds.writeTable,
       PdaSeedItem.account, PdaSeedItem.requireFits, PdaSeedItem.pair, PdaSeedItem.constVal, PdaBump.requireFits,
       PdaBump.ptr, PdaBump.constVal, PdaBump.read, requireKeyFits, requireSpanFits]
     (entryWithPda ($chk).gate $body $input))

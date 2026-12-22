@@ -197,6 +197,7 @@ import LeanSVM.Verify.DslPdaExtSpec
 import LeanSVM.Verify.DslPdaSeedTable
 import LeanSVM.Verify.DslPdaExtCore
 import LeanSVM.Verify.DslPdaGate
+import LeanSVM.Verify.DslPdaCanonical
 import LeanSVM.Verify.DslPdaExt
 import LeanSVM.Verify.DslPdaExtCpi
 import LeanSVM.Verify.DslPdaEntry
