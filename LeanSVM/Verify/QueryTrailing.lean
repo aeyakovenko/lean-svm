@@ -1,5 +1,4 @@
-import LeanSVM.Verify.Query
-import LeanSVM.Verify.Specs
+import LeanSVM.Verify.DslGenericEntry
 
 /-!
 # `Query.withTrailing`: an account looked up by key among the trailing accounts (lean-svm#188)
@@ -169,5 +168,17 @@ trailing account has it, and with `dupErr` on reaching a duplicate marker. -/
       obtain ⟨_, acc, run, view⟩ := spec
       simp only [Bind.bind, SolanaM.bind, run]
       exact q.valid (h.extend view) (bound.2 e found)⟩
+
+/-- `n` declared accounts, then any number of trailing accounts for `withTrailing`. Unroll with
+`unroll_entry_flat`. -/
+@[inline] def withPrefixTrailing {β : Type} (n : Nat) (input : Ptr) (dupErr : UInt64)
+    (kont : Cursor (Fin n) → SolanaM β) : SolanaM β := do
+  let num ← Input.numAccounts input
+  SolanaM.require (num >= UInt64.ofNat n) Err.notEnoughAccountKeys
+  DslGenericEntry.parseSlotsFlat n (Input.firstAccount input) dupErr fun slots cur => do
+    let after ← Input.skipAccounts cur (num - UInt64.ofNat n)
+    let ixLen ← rawLoadU64 after
+    let ixPtr := after + 8
+    kont ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen, ⟨cur, num - UInt64.ofNat n⟩⟩
 
 end LeanSVM.Verify.Query
