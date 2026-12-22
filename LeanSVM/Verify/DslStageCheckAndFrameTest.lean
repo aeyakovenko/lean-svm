@@ -71,7 +71,7 @@ private def sampleState : SvmState :=
   { SvmState.empty with mem := fun _ => 0 }
 
 private def sampleCursor : Query.Cursor (Fin 2) :=
-  ⟨fun i => if i = 0 then ⟨0x100000000⟩ else ⟨0x100001000⟩, ⟨0x200000000, 0⟩, 0x200000020⟩
+  Query.Cursor.fixed (fun i => if i = 0 then ⟨0x100000000⟩ else ⟨0x100001000⟩) ⟨0x200000000, 0⟩ 0x200000020
 
 private def sampleInputs : Query.Inputs (Fin 2) :=
   { key := fun i => if i = 0 then pkA else pkB
@@ -141,7 +141,9 @@ private theorem decState_decodes : Query.Decodes 0 sampleInputs sampleCursor dec
       ixLen := rfl
       argByteAt := fun o hO => by simp [sampleInputs] at hO
       argAt := fun o hO => by simp [sampleInputs] at hO
-      lamports := fun i => ?_ }
+      lamports := fun i => ?_
+      restCount := rfl
+      restWalk := trivial }
   · cases k with
     | program => rfl
     | account i =>

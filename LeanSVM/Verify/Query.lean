@@ -7,6 +7,20 @@ For bounded reads they return identical values or identical program errors. -/
 namespace LeanSVM.Verify
 namespace Query
 
+/-- One trailing account as it was before the call. `dup` marks an account the transaction passed before. -/
+structure TrailEntry where
+  key : Pubkey
+  acct : ChainAcct
+  writable : Bool
+  signer : Bool
+  dup : Bool
+
+/-- The accounts after the declared ones: the first entry and how many there are. The entries are walked
+before the first call only, because a callee can change an account's length. -/
+structure Trailing where
+  start : AccountView
+  count : UInt64
+
 /-- Transaction accounts indexed by role, the instruction and the executing program. -/
 structure Inputs (ι : Type) where
   key : ι → Pubkey
@@ -15,16 +29,19 @@ structure Inputs (ι : Type) where
   signer : ι → Bool
   ix : ByteArray
   pid : Pubkey
+  /-- The trailing accounts, in the order passed. -/
+  rest : List TrailEntry := []
 
 structure Cursor (ι : Type) where
   slot : ι → AccountView
   ix : ByteSlice
   pid : Ptr
+  rest : Trailing := ⟨0, 0⟩
 
 /-- The cursor over a fixed set of accounts. Construct cursors with this name, so that a later field of
 `Cursor` does not change call sites. -/
 abbrev Cursor.fixed {ι : Type} (slot : ι → AccountView) (ix : ByteSlice) (pid : Ptr) : Cursor ι :=
-  ⟨slot, ix, pid⟩
+  ⟨slot, ix, pid, ⟨0, 0⟩⟩
 
 /-- Reads are limited by the serialized data length. Reserved growth capacity is not readable. -/
 def Fits {ι : Type} (x : Inputs ι) (i : ι) (off : UInt64) (width : Nat) : Prop :=
@@ -70,6 +87,30 @@ def Key.fits (x : Inputs ι) : Key ι → Prop
 
 open AccountView (dataPtr)
 
+/-- What the reads of a full account record at `acc` return. -/
+structure ReadsAs (s : SvmState) (acc : AccountView) (e : TrailEntry) : Prop where
+  key : readPubkey s (AccountView.keyPtr acc) = e.key
+  owner : readPubkey s (AccountView.ownerPtr acc) = e.acct.owner
+  field : ∀ o : UInt64, AccountRegion.fits (UInt64.ofNat e.acct.data.size).toNat o.toNat 32 →
+    readPubkey s (dataPtr acc + o) = byteArrayReadPubkey e.acct.data o.toNat
+  writable : AccountView.isWritable acc s = .ok e.writable s
+  signer : AccountView.isSigner acc s = .ok e.signer s
+  size : AccountView.dataLen acc s = .ok (UInt64.ofNat e.acct.data.size) s
+  byte : ∀ o : UInt64, AccountRegion.fits (UInt64.ofNat e.acct.data.size).toNat o.toNat 1 →
+    loadU8 (dataPtr acc) o s = .ok (byteArrayRead e.acct.data o.toNat) s
+  tag : ∀ o : UInt64, AccountRegion.fits (UInt64.ofNat e.acct.data.size).toNat o.toNat 4 →
+    loadU32 (dataPtr acc) o s = .ok (byteArrayReadU32 e.acct.data o.toNat) s
+  word : ∀ o : UInt64, AccountRegion.fits (UInt64.ofNat e.acct.data.size).toNat o.toNat 8 →
+    loadU64 (dataPtr acc) o s = .ok (byteArrayReadU64 e.acct.data o.toNat) s
+
+/-- The entries from `cur` on are `es`. -/
+def Walks (s : SvmState) : AccountView → List TrailEntry → Prop
+  | _, [] => True
+  | cur, e :: es =>
+    (∀ err, AccountView.requireNonDup cur err s = if e.dup then .err err s else .ok () s) ∧
+    (e.dup = false → ReadsAs s cur e) ∧
+    ∃ next : Ptr, AccountView.nextCursor cur s = .ok next s ∧ Walks s next es
+
 structure Decodes (len : Nat) (x : Inputs ι) (p : Cursor ι) (s : SvmState) : Prop where
   key : ∀ k, Key.fits x k → readPubkey s (Key.ptr p k) = Key.get x k
   writable : ∀ i, AccountView.isWritable (p.slot i) s = .ok (x.writable i) s
@@ -83,6 +124,8 @@ structure Decodes (len : Nat) (x : Inputs ι) (p : Cursor ι) (s : SvmState) : P
   argByteAt : ∀ o : UInt64, o.toNat + 1 ≤ x.ix.size → loadU8 p.ix.ptr o s = .ok (byteArrayRead x.ix o.toNat) s
   argAt : ∀ o : UInt64, o.toNat + 8 ≤ x.ix.size → loadU64 p.ix.ptr o s = .ok (byteArrayReadU64 x.ix o.toNat) s
   lamports : ∀ i, AccountView.lamports (p.slot i) s = .ok (x.acct i).lamports s
+  restCount : p.rest.count.toNat = x.rest.length
+  restWalk : Walks s p.rest.start x.rest
 
 def result (s : SvmState) {α : Type} : Except UInt64 α → SvmStep α
   | .ok a => .ok a s

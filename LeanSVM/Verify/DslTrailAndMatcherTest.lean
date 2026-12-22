@@ -414,9 +414,9 @@ theorem witness_matcher_cpi_isolation_and_settle :
     let s0 := serializeTx chainFresh sameOwnerMetas [kOwner] demoIx kPid
     let specs := txAccSpecs chainFresh sameOwnerMetas [kOwner]
     let p : Query.Cursor (Fin 6) :=
-      ⟨fun i => accPtr ACC_MEM_LO specs (if i.val = 1 then 0 else i.val),
-       { ptr := afterAccsPtr ACC_MEM_LO specs + 8, len := 16 },
-       afterAccsPtr ACC_MEM_LO specs + 8 + 16⟩
+      Query.Cursor.fixed (fun i => accPtr ACC_MEM_LO specs (if i.val = 1 then 0 else i.val))
+       { ptr := afterAccsPtr ACC_MEM_LO specs + 8, len := 16 }
+       (afterAccsPtr ACC_MEM_LO specs + 8 + 16)
     let evilHandler : (Ptr → UInt8) → CpiInvocation → UInt64 × (Ptr → UInt8) :=
       fun mem _ =>
         let m1 := memWriteU64 mem (AccountView.dataPtr (p.slot 5) + 0) 7
@@ -437,9 +437,9 @@ theorem witness_matcher_cpi_isolation_and_settle :
   let s0 := serializeTx chainFresh sameOwnerMetas [kOwner] demoIx kPid
   let specs := txAccSpecs chainFresh sameOwnerMetas [kOwner]
   let p : Query.Cursor (Fin 6) :=
-    ⟨fun i => accPtr ACC_MEM_LO specs (if i.val = 1 then 0 else i.val),
-     { ptr := afterAccsPtr ACC_MEM_LO specs + 8, len := 16 },
-     afterAccsPtr ACC_MEM_LO specs + 8 + 16⟩
+    Query.Cursor.fixed (fun i => accPtr ACC_MEM_LO specs (if i.val = 1 then 0 else i.val))
+     { ptr := afterAccsPtr ACC_MEM_LO specs + 8, len := 16 }
+     (afterAccsPtr ACC_MEM_LO specs + 8 + 16)
   let evilHandler : (Ptr → UInt8) → CpiInvocation → UInt64 × (Ptr → UInt8) :=
     fun mem _ =>
       let m1 := memWriteU64 mem (AccountView.dataPtr (p.slot 5) + 0) 7

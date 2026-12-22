@@ -54,7 +54,7 @@ def routerCalleeIx (ix : ByteArray) : ByteArray :=
 
 def routerCalleeInputs (x : Query.Inputs (Fin 3)) : Query.Inputs (Fin 1) :=
   ⟨fun _ => matcherAcctKey, fun _ => x.acct 1, fun _ => true, fun _ => false,
-    routerCalleeIx x.ix, matcherProgId⟩
+    routerCalleeIx x.ix, matcherProgId, []⟩
 
 /-! ### 2. The forwarded instruction bytes -/
 
@@ -116,7 +116,7 @@ theorem routerCalleeValid (c : Chain) (metas : List TxAccMeta) (signers : List P
     rw [hx]
     rfl
   unfold routerCalleeInputs Query.inputs
-  refine Query.Inputs.mk.injEq .. ▸ ⟨?_, ?_, ?_, ?_, ?_, rfl⟩
+  refine Query.Inputs.mk.injEq .. ▸ ⟨?_, ?_, ?_, ?_, ?_, rfl, rfl⟩
   · funext i
     match i with
     | ⟨0, _⟩ => rfl

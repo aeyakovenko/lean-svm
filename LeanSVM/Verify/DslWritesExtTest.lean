@@ -126,9 +126,9 @@ private theorem initRecord_emit_eq (base : Ptr) (v : Pubkey × UInt64) (slot : U
 private theorem initRecord_read_eq (a0 a1 ixPtr ixLen pid : UInt64) :
     (guardedRead initRecordHandler.specs initRecordHandler.errAlias initRecordHandler.distinct
       initRecordHandler.read).run
-      ⟨Fin.cases (motive := fun _ => AccountView) a0
-        (Fin.cases (motive := fun _ => AccountView) a1 Fin.elim0),
-        ⟨ixPtr, ixLen⟩, pid⟩ =
+      (Query.Cursor.fixed (Fin.cases (motive := fun _ => AccountView) a0
+        (Fin.cases (motive := fun _ => AccountView) a1 Fin.elim0))
+        ⟨ixPtr, ixLen⟩ pid) =
     (do
       SolanaM.require (← AccountView.isWritable a0) Err.invalidAccountData
       SolanaM.require (← pubkeyEq (AccountView.ownerPtr a0) pid) Err.illegalOwner
@@ -191,9 +191,9 @@ private theorem initRecordRun_eq (a0 a1 ixPtr ixLen pid : UInt64) :
       storeU64 base 72 0
       log64 1 lo.toUInt64 hi.toUInt64 0 0) =
     initRecordHandler.run noClock
-      ⟨Fin.cases (motive := fun _ => AccountView) a0
-        (Fin.cases (motive := fun _ => AccountView) a1 Fin.elim0),
-        ⟨ixPtr, ixLen⟩, pid⟩ := by
+      (Query.Cursor.fixed (Fin.cases (motive := fun _ => AccountView) a0
+        (Fin.cases (motive := fun _ => AccountView) a1 Fin.elim0))
+        ⟨ixPtr, ixLen⟩ pid) := by
   have f0 : Fin.cases (motive := fun _ => AccountView) a0
       (Fin.cases (motive := fun _ => AccountView) a1 Fin.elim0) (0 : Fin 2) = a0 := rfl
   unfold VerifiedHandler.run VerifiedHandler.toUpdate Query.Update.run

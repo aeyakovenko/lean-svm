@@ -10,7 +10,7 @@ variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {
 def inputs (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (pid : Pubkey)
     (index : ι → Fin ms.length) : Inputs ι :=
   let key := fun i => ms[(index i).val].key
-  ⟨key, fun i => c.acctOrEmpty (key i), fun i => metaIsWritable ms (key i), fun i => decide (key i ∈ sg), ix, pid⟩
+  ⟨key, fun i => c.acctOrEmpty (key i), fun i => metaIsWritable ms (key i), fun i => decide (key i ∈ sg), ix, pid, []⟩
 
 def slotCursor (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length) : Cursor ι :=
   Cursor.fixed (fun i => b.slotPtr (index i)) (TxBuilderAuto.ixSlice b) b.progIdPtr
@@ -57,7 +57,8 @@ theorem decodeSlots (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → 
     have fit : o.toNat + 8 ≤ b.ixSlice.len.toNat := b.ixSlice_len_toNat.symm ▸ h
     erw [(fwd_loadU64 ..).run, frame.readU64_outside b.ixSpanValid fit (fun _ _ => id)]
     exact congrArg (fun v => SvmStep.ok v _) (TxBuilderAuto.readIxWord b o h)
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, fun o h => readArg o (Nat.le_trans h len), rfl, readArgByte, readArg, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, fun o h => readArg o (Nat.le_trans h len), rfl, readArgByte, readArg, ?_,
+    rfl, trivial⟩
   · intro k fit
     cases k with
     | program => exact (frame.readPubkey_outside program.1 program.2 (fun _ _ => id)).trans b.lift_progId

@@ -440,9 +440,9 @@ private def vaultFullSlot (i : Nat) : AccountView :=
   accPtr ACC_MEM_LO vaultFullSpecs i
 
 private def vaultFullCur : Query.Cursor (Fin 4) :=
-  ⟨fun i => vaultFullSlot i.val,
-   { ptr := afterAccsPtr ACC_MEM_LO vaultFullSpecs + 8, len := UInt64.ofNat vaultIxFull.size },
-   afterAccsPtr ACC_MEM_LO vaultFullSpecs + 8 + UInt64.ofNat vaultIxFull.size⟩
+  Query.Cursor.fixed (fun i => vaultFullSlot i.val)
+   { ptr := afterAccsPtr ACC_MEM_LO vaultFullSpecs + 8, len := UInt64.ofNat vaultIxFull.size }
+   (afterAccsPtr ACC_MEM_LO vaultFullSpecs + 8 + UInt64.ofNat vaultIxFull.size)
 
 private def vaultFullSMid : SvmState :=
   (serializeTx vaultChain vaultMetas [kOwner] vaultIxFull kPid).writeU64
@@ -529,7 +529,7 @@ private theorem vaultFull_decMid :
     decide +kernel
   refine ⟨fun k hFit => ?_, fun j => ?_, fun j => ?_, fun j => ?_, fun j o hFit => ?_,
     fun j o hFit => ?_, fun j o hFit => ?_, fun o hFit => ?_, rfl, fun o hFit => ?_, fun o hFit => ?_,
-    fun j => congrArg (fun v => SvmStep.ok v vaultFullSMid) (hLam j)⟩
+    fun j => congrArg (fun v => SvmStep.ok v vaultFullSMid) (hLam j), rfl, trivial⟩
   · cases k with
     | program => exact hAll.1
     | account j => exact hAll.2.1 j

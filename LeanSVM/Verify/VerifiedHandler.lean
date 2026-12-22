@@ -42,7 +42,7 @@ def prefixIndex {ms : List TxAccMeta} (n : Nat) (hLen : n ≤ ms.length) : Fin n
   let after ← Input.skipAccounts cur (num - UInt64.ofNat n)
   let ixLen ← rawLoadU64 after
   let ixPtr := after + 8
-  return ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+  return Query.Cursor.fixed slots { ptr := ixPtr, len := ixLen } (ixPtr + ixLen)
 
 theorem memStackOr_sPreCpi {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     {ix : ByteArray} {pid : Pubkey} {k : Nat}
@@ -114,9 +114,9 @@ theorem parsePrefixStrict_valid_specs {s : SvmState} {specs : List SerializedAcc
     (n : Nat) (dupErr : UInt64) (hv : ValidSerializedInput s ACC_MEM_LO specs ixLen)
     (hLen : n ≤ specs.length) (hNd : ∀ j : Fin n, (specs[j.val]'(Nat.lt_of_lt_of_le j.isLt hLen)).isDup = false) :
     parsePrefixStrict n ACC_MEM_LO dupErr s =
-      .ok ⟨fun j : Fin n => accPtr ACC_MEM_LO specs j.val,
-        { ptr := afterAccsPtr ACC_MEM_LO specs + 8, len := ixLen },
-        afterAccsPtr ACC_MEM_LO specs + 8 + ixLen⟩ s := by
+      .ok (Query.Cursor.fixed (fun j : Fin n => accPtr ACC_MEM_LO specs j.val)
+        { ptr := afterAccsPtr ACC_MEM_LO specs + 8, len := ixLen }
+        (afterAccsPtr ACC_MEM_LO specs + 8 + ixLen)) s := by
   have hLt64 : specs.length < 2 ^ 64 := hv.lenLt64
   obtain ⟨hNum, hReq, hFirst⟩ := parsePrefix_head n hv hLen
   have hSub : UInt64.ofNat specs.length - UInt64.ofNat n = UInt64.ofNat (specs.length - n) := by

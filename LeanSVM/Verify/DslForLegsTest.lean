@@ -121,7 +121,7 @@ private def mkInputs (f0 p0 f1 p1 slot0 bonus0 slot1 bonus1 : UInt64) : Query.In
     | 0 => ⟨pkPfl, pkPid, 1000, mkPflData f0 p0 pkMkt0 f1 p1 pkMkt1, false⟩
     | 1 => ⟨pkMkt0, pkPid, 1000, mkMktData slot0 bonus0, false⟩
     | _ => ⟨pkMkt1, pkPid, 1000, mkMktData slot1 bonus1, false⟩
-  ⟨key, acct, fun i => i.val == 0, fun _ => false, ByteArray.mk (u64ToLeBytes 50).toArray, pkPid⟩
+  ⟨key, acct, fun i => i.val == 0, fun _ => false, ByteArray.mk (u64ToLeBytes 50).toArray, pkPid, []⟩
 
 private theorem byteArrayRead_ofFn {n : Nat} (f : Fin n → UInt8) (k : Nat) (hk : k < n) :
     byteArrayRead (ByteArray.mk (Array.ofFn f)) k = f ⟨k, hk⟩ := by

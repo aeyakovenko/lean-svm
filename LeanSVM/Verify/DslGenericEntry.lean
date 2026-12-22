@@ -100,7 +100,7 @@ theorem fin_cases_mk_succ {n k : Nat} {motive : Fin (n + 1) → Sort u}
     let after ← Input.skipAccounts cur (num - UInt64.ofNat n)
     let ixLen ← rawLoadU64 after
     let ixPtr := after + 8
-    kont ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+    kont (Query.Cursor.fixed slots { ptr := ixPtr, len := ixLen } (ixPtr + ixLen))
 
 /-- Direct cursor-returning flat prefix parser (`withPrefixFlat n input dupErr pure`). -/
 @[inline] def parsePrefixFlat (n : Nat) (input : Ptr)

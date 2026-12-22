@@ -215,8 +215,8 @@ theorem verifiedCloseHandlerSilent_entryWithDup_backward_ok
     (hOk : h.entryWithDup roles clock dupErr input s = .ok () post) :
     ∃ (hn : n ≤ specs.length) (accs : Fin n → AccountView),
       let cur : Query.Cursor (Fin n) :=
-        ⟨accs, { ptr := afterAccsPtr input specs + 8, len := ixLen },
-         afterAccsPtr input specs + 8 + ixLen⟩
+        Query.Cursor.fixed accs { ptr := afterAccsPtr input specs + 8, len := ixLen }
+         (afterAccsPtr input specs + 8 + ixLen)
       h.run clock cur s = .ok () post ∧
       (∀ i : Fin n, ResolvedSlotOk input specs hn roles i (accs i)) ∧
       ∀ (x : Query.Inputs (Fin n)),

@@ -216,8 +216,8 @@ theorem aliasAllowed_entryWithDup_backward (bound : aliasAllowedHandler.toUpdate
     (hOk : aliasAllowedHandler.entryWithDup dupRoles3 clock dupErr input s = .ok () post) :
     ∃ (hn : 3 ≤ specs.length) (accs : Fin 3 → AccountView),
       let cur : Query.Cursor (Fin 3) :=
-        ⟨accs, { ptr := afterAccsPtr input specs + 8, len := ixLen },
-         afterAccsPtr input specs + 8 + ixLen⟩
+        Query.Cursor.fixed accs { ptr := afterAccsPtr input specs + 8, len := ixLen }
+         (afterAccsPtr input specs + 8 + ixLen)
       aliasAllowedHandler.run clock cur s = .ok () post ∧
       (∀ i : Fin 3, ResolvedSlotOk input specs hn dupRoles3 i (accs i)) ∧
       ∀ (x : Query.Inputs (Fin 3)),

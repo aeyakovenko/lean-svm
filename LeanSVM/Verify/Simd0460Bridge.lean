@@ -510,7 +510,7 @@ theorem decodeSlots_poisonSlotGrowthReserve {c : Chain} {ms : List TxAccMeta}
     simp only [loadU64, rawLoadU64, SvmStep.ok.injEq, and_true] at hOrig ⊢
     exact hEq.trans hOrig
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, fun o ho => hReadArg o (Nat.le_trans ho len),
-    hBase.ixLen, hReadArgByte, hReadArg, ?_⟩
+    hBase.ixLen, hReadArgByte, hReadArg, ?_, hBase.restCount, trivial⟩
   · intro key hFit
     rw [← hBase.key key hFit]
     cases key with

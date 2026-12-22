@@ -575,8 +575,8 @@ theorem pdaExtEntry_eq (input : Ptr) :
       let ixLen ← loadU64 p 0
       let ixPtr := p + 8
       let progId := ixPtr + ixLen
-      insPdaCheck.run ⟨fun i => match i.val with | 0 => a0 | 1 => a1 | _ => a2,
-        ⟨ixPtr, ixLen⟩, progId⟩) := by
+      insPdaCheck.run (Query.Cursor.fixed (fun i => match i.val with | 0 => a0 | 1 => a1 | _ => a2)
+        ⟨ixPtr, ixLen⟩ progId)) := by
   funext s
   unfold pdaExtEntry
   simp only [insPdaCheck, VerifiedPdaCheckExt.run, requirePdaMatchesExt, requireKeyFits,
