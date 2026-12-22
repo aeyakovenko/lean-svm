@@ -216,7 +216,6 @@ import LeanSVM.Verify.DslPdaGate
 import LeanSVM.Verify.DslPdaCanonical
 import LeanSVM.Verify.DslPdaExt
 import LeanSVM.Verify.DslPdaExtCpi
-import LeanSVM.Verify.DslPdaEntry
 import LeanSVM.Verify.DslMatcherCpi
 import LeanSVM.Verify.MemBytesCore
 import LeanSVM.Verify.MemBytes

@@ -1,4 +1,5 @@
-import LeanSVM.Verify.DslPdaEntry
+import LeanSVM.Verify.DslPdaCanonical
+import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Compiler.CertifyDriver
 
@@ -42,22 +43,22 @@ def castVote (bump : UInt8) : VerifiedHandler (Fin 3) 8 UInt64 Unit where
   event   := fun choice _ _ => ⟨1, choice, 0, 0, 0⟩
 
 def castVoteEntry (input : Ptr) : SolanaM Unit :=
-  pda_entry voteRecord (fun bump => (castVote bump).run noClock) input
+  unroll_entry (entryWithPda 3 voteRecord (fun bump => (castVote bump).run noClock) input)
 
 theorem castVoteEntry_eq :
-    castVoteEntry = fun input => entryWithPda voteRecord.gate (fun bump => (castVote bump).run noClock) input :=
+    castVoteEntry = fun input => entryWithPda 3 voteRecord (fun bump => (castVote bump).run noClock) input :=
   funext fun _ => verifiedBody_eq _ _
 
 /-- The unsafe variant: the caller sends the bump in instruction byte 8. -/
 def voteRecordGivenBump : VerifiedPdaCheckExt (Fin 3) where
-  spec     := { tag := 0x45544f56, seed1 := .account 0, seed2 := .account 2, bump := .ix 8 }
+  spec     := { voteRecord.toPdaSeeds with bump := .ix 8 }
   expected := .account 1
 
 def castVoteGivenBumpEntry (input : Ptr) : SolanaM Unit :=
-  pda_entry voteRecordGivenBump (fun bump => (castVote bump).run noClock) input
+  unroll_entry (entryWithPda 3 voteRecordGivenBump (fun bump => (castVote bump).run noClock) input)
 
 theorem castVoteGivenBumpEntry_eq : castVoteGivenBumpEntry = fun input =>
-    entryWithPda voteRecordGivenBump.gate (fun bump => (castVote bump).run noClock) input :=
+    entryWithPda 3 voteRecordGivenBump (fun bump => (castVote bump).run noClock) input :=
   funext fun _ => verifiedBody_eq _ _
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
@@ -358,7 +359,7 @@ theorem second_record_rejected :
   exact ⟨⟨s', hErr⟩, hChain⟩
 
 /-- **The attack on a bump from the instruction.** `castVoteGivenBumpEntry` accepts the second address and commits a
-    vote there. The first address passes with bump `255`, so one voter could store two votes on one proposal. -/
+    vote there, at an address that is not the canonical record of this proposal and voter. -/
 theorem second_record_accepted_by_given_bump :
     (∃ s', castVoteGivenBumpEntry ACC_MEM_LO (voteTx secondRecord) = .ok () s') ∧
     (committed secondRecord castVoteGivenBumpEntry).accts secondRecord = some (voted secondRecord 254) := by

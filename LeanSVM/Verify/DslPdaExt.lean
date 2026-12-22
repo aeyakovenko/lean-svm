@@ -13,6 +13,7 @@ PDA check prefix combinators in front of ANY `SolanaM`, Update, Close, Silent Cl
 `fun bump => createVote bump`, or `fun _ => closeVote` if it does not need the bump.
 1. **Generic `runWithPda` prefix combinator**:
    - `runWithPda_exec`, `runWithPda_ok_elim`, `runWithPda_reject_before_mutation`, `runWithPda_validates`.
+   - `entryWithPda`: parse the accounts, check, run the handler. Compile it with `unroll_entry`.
 2. **First-class handler combinators**:
    - `runUpdateWithPdaExt` / `verifySlots_withPdaExt` (`Query.Update`)
    - `runCloseWithPda` / `verify_close_withPda` (`VerifiedCloseHandler`)
@@ -139,6 +140,24 @@ theorem runWithPda_validates {ι : Type} {l : Nat} (chk : PdaGate ι)
     | ok hEn hEnc =>
       refine .ok ⟨rfl, hEn⟩ ?_
       simpa [guardContract, Contract.apply] using hEnc
+
+/-- Parse the first `n` accounts, run the check, then the handler with the bump of the checked address. -/
+@[inline] def entryWithPda (n : Nat) (chk : PdaGate (Fin n)) (body : UInt8 → Query.Cursor (Fin n) → SolanaM Unit)
+    (input : Ptr) (dupErr : UInt64 := Err.invalidAccountData) : SolanaM Unit := do
+  let cur ← parsePrefixStrict n input dupErr
+  runWithPda chk body cur
+
+/-- On a serialized transaction, `entryWithPda` is the check and the handler on its account slots. This is the
+    `route` argument of `verifySlots_withPdaExt`. -/
+theorem entryWithPda_route {n : Nat} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {pid : Pubkey} (chk : PdaGate (Fin n)) (body : UInt8 → Query.Cursor (Fin n) → SolanaM Unit) (dupErr sp : UInt64)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (hLen : n ≤ ms.length)
+    (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true) :
+    entryWithPda n chk body ACC_MEM_LO dupErr { b.sPre with stackSp := sp } =
+      runWithPda chk body (Query.slotCursor b (prefixIndex n hLen)) { b.sPre with stackSp := sp } := by
+  unfold entryWithPda
+  rw [CheckedDispatch.bind_ok
+    (parsePrefixStrict_valid_mem (s := { b.sPre with stackSp := sp }) n dupErr b hLen hNd rfl)]
 
 /-! ### 2. First-Class Combinators: Update, Close, Silent Close & Create -/
 
