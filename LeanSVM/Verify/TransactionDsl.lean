@@ -138,7 +138,8 @@ private theorem fwd_getClockSlot_at_entry (st : SvmState) (stack : st.stackSp = 
 
 /-- Reading the clock changes only memory and the stack pointer. -/
 private theorem getClockSlot_frame {st w : SvmState} {v : UInt64} (run : getClockSlot st = .ok v w) :
-    w = { st with mem := w.mem, stackSp := w.stackSp } := by
+    w = { st with mem := w.mem, stackSp := st.stackSp - 40 } := by
+  have size : (40 + 7 &&& 0xfffffffffffffff8 : UInt64) = 40 := by decide
   obtain ⟨buf, s1, alloc, rest⟩ := (bind_ok_iff ..).mp run
   obtain ⟨rc, s2, clock, rest⟩ := (bind_ok_iff ..).mp rest
   obtain ⟨_, s3, check, read⟩ := (bind_ok_iff ..).mp rest
@@ -149,11 +150,11 @@ private theorem getClockSlot_frame {st w : SvmState} {v : UInt64} (run : getCloc
   unfold getClock sysGetClock at clock
   split at clock
   · simp only [SvmStep.ok.injEq] at clock
-    rw [← clock.2]
+    rw [← clock.2, size]
   · split at clock
     · cases clock
     · simp only [SvmStep.ok.injEq] at clock
-      rw [← clock.2]
+      rw [← clock.2, size]
       simp only [SvmState.writeU64, SvmState.writeU32, SvmState.writeU16, SvmState.writeU8]
 
 /-! ### What a successful entry of a handler means -/
@@ -322,15 +323,15 @@ namespace VerifiedCpiHandler.VerifiedCpiHandler2
 
 /-- A handler with one continuation `after` (the place of its call) that succeeds as an entry of `progId` had its
     first `n` accounts distinct, met its specs, and read and computed from the serialized accounts. `after` ran, with
-    success, from the memory `w` with the two targets written: `h.PostSpec`. `w` is `st` but for the stack, so it has
-    no call in its record that `st` does not have. Nothing is said about what `after` did: that is read from
-    `post`, for a call from `post.cpiCalls`. -/
+    success, from the memory `w` with the two targets written: `h.PostSpec`. `w` is `st` but for the stack, which
+    holds the 40 bytes of the clock, so it has no call in its record that `st` does not have. Nothing is said about
+    what `after` did: that is read from `post`, for a call from `post.cpiCalls`. -/
 theorem holds_of_ok {n : Nat} (h : VerifiedCpiHandler.VerifiedCpiHandler2 (Fin n) len α β)
     (bound : h.toCpiUpdate2.Bounded) (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix) {st post : SvmState}
     (same : st.mem = (serializeTx c ms sg ix pid).mem) (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot)
     (run : h.entry getClockSlot dupErr ACC_MEM_LO st = .ok () post) (fits : n < 2 ^ 64 := by decide) :
     ∃ (b : TxSlotBundle c ms sg ix pid ms.length) (count : n ≤ ms.length) (w : SvmState),
-      (∀ j, b.nonDup (prefixIndex n count j) = true) ∧ w = { st with mem := w.mem, stackSp := w.stackSp } ∧
+      (∀ j, b.nonDup (prefixIndex n count j) = true) ∧ w = { st with mem := w.mem, stackSp := STACK_MEM_HI - 40 } ∧
       MemStackOr st w (fun _ => False) ∧
       h.PostSpec (Query.inputs c ms sg ix pid (prefixIndex n count)) c.slot
         (Query.slotCursor b (prefixIndex n count)) w post := by
@@ -338,7 +339,7 @@ theorem holds_of_ok {n : Nat} (h : VerifiedCpiHandler.VerifiedCpiHandler2 (Fin n
   obtain ⟨value, w, clock, rfl⟩ := fwd_getClockSlot_at_entry st stack
   have spec := h.backward_ok_prefix bound distinct.slots same dupErr count (fun j => distinct.full _ j.isLt)
     clock.run run
-  exact ⟨distinct.slots, count, w, fun j => distinct.full _ j.isLt, getClockSlot_frame clock.run, clock.mem,
+  exact ⟨distinct.slots, count, w, fun j => distinct.full _ j.isLt, stack ▸ getClockSlot_frame clock.run, clock.mem,
     now ▸ spec⟩
 
 /-- `holds_of_ok` on the state of `EntryStep.ours`: pass it the `bounds` and `ok` of the step. -/
@@ -352,7 +353,7 @@ theorem holds_of_entry {n : Nat} (h : VerifiedCpiHandler.VerifiedCpiHandler2 (Fi
     let st := { serializeTxWithCpi c ms sg ix pid cpi with
       linkedCalleeProgs := linked, cpiReturnDataHandler := returns }
     ∃ (b : TxSlotBundle c ms sg ix pid ms.length) (count : n ≤ ms.length) (w : SvmState),
-      (∀ j, b.nonDup (prefixIndex n count j) = true) ∧ w = { st with mem := w.mem, stackSp := w.stackSp } ∧
+      (∀ j, b.nonDup (prefixIndex n count j) = true) ∧ w = { st with mem := w.mem, stackSp := STACK_MEM_HI - 40 } ∧
       MemStackOr st w (fun _ => False) ∧
       h.PostSpec (Query.inputs c ms sg ix pid (prefixIndex n count)) c.slot
         (Query.slotCursor b (prefixIndex n count)) w post :=
