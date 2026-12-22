@@ -4,9 +4,9 @@
   strictly certified `lean-svm` entrypoints whose syscalls fall within the automatically
   discharged Tier 1 (`checkHostSafePure`: 0-syscall / `sol_log_64_` / `sol_log_compute_units_`)
   or Tier 2 (`checkHostSafeStatic`: adding frame-local `sol_get_clock_sysvar` /
-  `sol_get_rent_sysvar`) subsets. Targets using Tier 3 dynamic-pointer syscalls (`sol_sha256`,
-  `sol_set_return_data`, `sol_invoke_signed_c`) fail closed and require a custom
-  `HostSyscallExtraWitness`.
+  `sol_get_rent_sysvar`) subsets. Tier 3 dynamic-pointer syscalls (`sol_sha256`,
+  `sol_set_return_data`, `sol_invoke_signed_c`) are emitted with an explicit, UNPROVED
+  `SyscallWitness` premise on `chainRefines_of_tcb`.
 
   All dataflow facts (`RegFactsCert`, `NarrowFactsCert`) are computed OFFLINE during dump and
   validated (along with cursor bundle, frame layout, cert frames, spill frame, assembler bridge,
@@ -285,9 +285,12 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     throw "renderCursorCertModule: synthesized SpillProgCert failed checkSpillProgFrame"
   unless res.optProg.entry.params == #[entryParam] do
     throw "renderCursorCertModule: entry function does not have single pointer parameter"
-  unless usePure || (useStatic && checkCertAllocMatch res.optProg res.entryCert res.helperCerts) do
-    throw ("renderCursorCertModule: target uses Tier 3 dynamic-pointer syscalls or failed " ++
-      "checkCertAllocMatch (requires custom HostSyscallExtraWitness)")
+  let allocMatch := checkCertAllocMatch res.optProg res.entryCert res.helperCerts
+  -- Tier 3: dynamic-pointer syscalls. Their run-time facts become the premise `SyscallWitness`.
+  let useWitness := !usePure && !useStatic && checkHostSafe res.optProg && allocMatch
+  unless usePure || (useStatic && allocMatch) || useWitness do
+    throw "renderCursorCertModule: unsupported syscall or failed checkCertAllocMatch"
+  let certRef := if useWitness then "(fullCert hSys)" else "fullCert"
   let labelRes := SBPF.AssembleBridge.collectLabelsFrom res.insns.toList [] 0
   let roBase : UInt64 := if res.optProg.rodata.size > 0 then 8 else 0
   let asmOk :=
@@ -360,8 +363,13 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
           "      (fcert := cursorBundle.frame) (by decide) (by decide) (by decide)\n" ++
           "      (by decide) (hSp ▸ by decide) (hSp ▸ by decide)")
     else
-      .error ("renderCursorCertModule: target uses Tier 3 dynamic-pointer syscalls " ++
-        "(sol_sha256 / sol_set_return_data / sol_invoke_signed_c) requiring custom HostSyscallExtraWitness")
+      pure
+        ("    fun x _ _ hSp hRo => HostSafeCert.syscallPreservesRodata_of_checkHostSafe\n" ++
+          "      (fcert := cursorBundle.frame) (by decide) (by decide) (hSp ▸ by decide)\n" ++
+          "      (hSp ▸ by decide) hRo (hSys x hSp)",
+         "    fun x _ _ hSp _ _ => HostSafeCert.hostSafe_of_checkHostSafe\n" ++
+          "      (fcert := cursorBundle.frame) (by decide) (by decide) (by decide)\n" ++
+          "      (by decide) (hSp ▸ by decide) (hSp ▸ by decide) (hSys x hSp)")
   let header :=
     "/- Auto-generated facts-as-data `FullCursorReplayCertificate` for\n" ++
     s!"   `{entryDecl}`\n" ++
@@ -451,7 +459,16 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "   Verify.sha256InitState,\n" ++
     "   Verify.sha256CompressBlocks _ (Verify.sha256Pad elfBytes.data.toList) Verify.sha256InitState,\n" ++
     "   sha256Pad_length _, rfl⟩\n\n" ++
-    "def fullCert : FullCursorReplayCertificate :=\n" ++
+    (if useWitness then
+      "/-- UNPROVED premise: run-time pointer facts for `sol_sha256`, `sol_set_return_data` and\n" ++
+      "    `sol_invoke_signed_c`. `--kernel-proof` refuses programs that need it. -/\n" ++
+      "def SyscallWitness : Prop :=\n" ++
+      "  ∀ x : LowerObservation.Input, x.initStackSp = ExecutionContract.sbpfInitStackSp →\n" ++
+      "    HostSafeCert.HostSyscallExtraWitness optProg machReplay.entryReplay.fc\n" ++
+      "      (machReplay.helperReplays.map (·.fc))\n" ++
+      "      (cursorSpillPriv optProg cursorBundle.frame machReplay x.initStackSp) x\n\n" ++
+      "def fullCert (hSys : SyscallWitness) : FullCursorReplayCertificate :=\n"
+    else "def fullCert : FullCursorReplayCertificate :=\n") ++
     "  let dig := ByteArray.mk (Verify.sha256StateToBytes shaChunk.finalState).toArray\n" ++
     "  { lowerReplay := lowerReplay,\n" ++
     "    optReplay := optReplay,\n" ++
@@ -478,15 +495,33 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "    hSpillEntryEnv := rfl,\n" ++
     "    syscallPreservesRodata :=\n" ++ rodataHostLine ++ ",\n" ++
     "    hostSafe :=\n" ++ hostSafeLine ++ " }\n\n" ++
-    "/-- Auditor-facing `ChainRefines` theorem parameterized ONLY by `NamedFrontendTcb`. -/\n" ++
+    (if useWitness then
+      "/-- `checkAsmBridge` spelled out without `hSys`, so the kernel can decide it. -/\n" ++
+      "theorem asmChecks :\n" ++
+      "    (SBPF.AssembleBridge.uniqueLabels\n" ++
+      "        (SBPF.AssembleBridge.labelNames machReplay.whole.toList) &&\n" ++
+      "      machReplay.whole.toList.all SBPF.RawDecoder.insnRegsFit4 &&\n" ++
+      "      SBPF.AssembleBridge.callOffsetsFitInt32\n" ++
+      "        (SBPF.AssembleBridge.collectLabelsFrom machReplay.whole.toList [] 0).1\n" ++
+      "        machReplay.whole.toList 0 &&\n" ++
+      "      SBPF.AssembleBridge.noSyscallCollision machReplay.whole &&\n" ++
+      "      decide ((if optReplay.optProg.rodata.size > 0 then (8 : UInt64) else 0).toNat +\n" ++
+      "        optReplay.optProg.rodata.size ≤ STACK_MEM_LO.toNat)) = true := by\n" ++
+      "  decide +kernel\n\n"
+    else "") ++
+    "/-- Auditor-facing `ChainRefines`. Its premises are exactly the binders below. -/\n" ++
     "theorem chainRefines_of_tcb\n" ++
-    s!"    (hTcb : NamedFrontendTcb fullCert {entryDecl}) :\n" ++
-    "    LeanSVM.Svm.ChainRefines fullCert.elfBytes fullCert.elfReplay.textChunk.bytes\n" ++
-    "      fullCert.optReplay.optProg.rodata\n" ++
-    "      (if fullCert.optReplay.optProg.rodata.size > 0 then 8 else 0)\n" ++
+    (if useWitness then "    (hSys : SyscallWitness)\n" else "") ++
+    s!"    (hTcb : NamedFrontendTcb {certRef} {entryDecl}) :\n" ++
+    s!"    LeanSVM.Svm.ChainRefines {certRef}.elfBytes {certRef}.elfReplay.textChunk.bytes\n" ++
+    s!"      {certRef}.optReplay.optProg.rodata\n" ++
+    s!"      (if {certRef}.optReplay.optProg.rodata.size > 0 then 8 else 0)\n" ++
     s!"      (fun cpi => cpi = defaultCpiHandler)\n" ++
-    s!"      {entryDecl} :=\n" ++
-    s!"  fullCert.toChainRefines_defaultCpi {entryDecl} (by decide +kernel) hTcb\n\n" ++
+    s!"      {entryDecl} :={if useWitness then " by" else ""}\n" ++
+    (if useWitness then
+      s!"  have hAsm : {certRef}.checkAsmBridge = true := asmChecks\n" ++
+      s!"  exact {certRef}.toChainRefines_defaultCpi {entryDecl} hAsm hTcb\n\n"
+    else s!"  {certRef}.toChainRefines_defaultCpi {entryDecl} (by decide +kernel) hTcb\n\n") ++
     DataLenBounds.renderReadBoundsSection res.optProg ++
     s!"end {modName}\n"
   return header ++ dataDefs ++ replayDefs

@@ -53,6 +53,7 @@ import LeanSVM.Svm.CertDumpClockBufTest
 import LeanSVM.Compiler.SourceSimExecTest
 import LeanSVM.Svm.SourceSimExecChainTest
 import LeanSVM.Svm.FrontendDischargeTest
+import LeanSVM.Svm.CertSyscallProg
 import LeanSVM.Svm.CheckerDeclTest
 import LeanSVM.Svm.CheckerTest
 import LeanSVM.Svm.CloseRevivalTest

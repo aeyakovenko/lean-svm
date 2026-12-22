@@ -146,6 +146,12 @@ def inferCursorAuto (rf : LowerRegFacts.RegFactsCert) (ctx : LowerCtx)
   let shaNodes := nodes.filterMap fun n => match n.srcCode with
     | .letBind _ (.externCall "sol_sha256" _) _ => some n.id
     | _ => none
+  -- Externs the boundary checker does not discharge itself are listed, which makes
+  -- `NamedFrontendTcb.extraSyscalls` a real obligation for them (never assumed away).
+  let extraSyms := (nodes.filterMap fun n => match n.srcCode with
+    | .letBind _ (.externCall sym _) _ =>
+      if isAutoSafeSyscall sym || sym == "sol_sha256" then none else some sym
+    | _ => none).eraseDups
   return {
     frame := layout,
     alloc := { nodes := allocNodes, constU64 := constEntries },
@@ -153,7 +159,7 @@ def inferCursorAuto (rf : LowerRegFacts.RegFactsCert) (ctx : LowerCtx)
     loads := {
       allowedLoadNodes := accLoads,
       allowedShaNodes := if usesAlloc then [] else shaNodes,
-      extraSyscallSyms := [],
+      extraSyscallSyms := extraSyms,
       allowedStackLoadNodes := stackLoads,
       allowedStackShaNodes := if usesAlloc then shaNodes else [] } }
 

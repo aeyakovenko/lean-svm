@@ -166,13 +166,14 @@ theorem respects_rent (region : UInt64 → Prop) :
         SvmState.toMeta_ofMemMeta, SvmState.toMeta_ofMemMeta]
       exact ⟨rfl, rfl, rfl⟩
 
-/-- Check a standalone `sol_get_clock_sysvar`, `sol_get_rent_sysvar`, or `sol_log_64_`
-    syscall node under ABI frames. -/
+/-- Check a standalone syscall node under ABI frames. Its soundness takes the syscall's
+    `SyscallRespectsPrivate` framing as a premise, whatever the symbol. -/
 def checkSafeSyscallABI (ctx : LowerCtx) (n : LowerNode) : Bool :=
   OrdinaryLift.Effects.checkSyscall ctx n && match n.srcCode with
   | .letBind _ (.externCall sym _) _ =>
     sym == "sol_get_clock_sysvar" || sym == "sol_get_rent_sysvar" || sym == "sol_log_64_" ||
-      sym == "sol_try_find_program_address" || sym == "sol_invoke_signed_c"
+      sym == "sol_try_find_program_address" || sym == "sol_invoke_signed_c" ||
+      sym == "sol_set_return_data"
   | _ => false
 
 /-- Source-side syscall privacy framing: at a certificate-node `externCall`, the host call
