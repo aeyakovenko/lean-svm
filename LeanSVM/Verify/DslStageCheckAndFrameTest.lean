@@ -92,11 +92,12 @@ private def pkByteAt (pk : Pubkey) (off : Nat) : UInt8 :=
   else if off < 24 then u64Byte pk.w2 (off - 16)
   else u64Byte pk.w3 (off - 24)
 
-private def slotMem (base : Ptr) (key owner : Pubkey) (word0 : UInt64) (a : Ptr) : Option UInt8 :=
+private def slotMem (base : Ptr) (key owner : Pubkey) (lamports word0 : UInt64) (a : Ptr) : Option UInt8 :=
   if a.toNat < base.toNat then none
   else
     let d := a.toNat - base.toNat
     if d == 2 then some 1
+    else if 72 ≤ d ∧ d < 80 then some (u64Byte lamports (d - 72))
     else if 8 ≤ d ∧ d < 40 then some (pkByteAt key (d - 8))
     else if 40 ≤ d ∧ d < 72 then some (pkByteAt owner (d - 40))
     else if 80 ≤ d ∧ d < 88 then some (u64Byte 8 (d - 80))
@@ -106,10 +107,10 @@ private def slotMem (base : Ptr) (key owner : Pubkey) (word0 : UInt64) (a : Ptr)
 private def decState : SvmState :=
   { sampleState with
     mem := fun a =>
-      match slotMem 0x100000000 pkA pkCallee 0 a with
+      match slotMem 0x100000000 pkA pkCallee 2000 0 a with
       | some b => b
       | none =>
-        match slotMem 0x100001000 pkB pkProg MAGIC_B a with
+        match slotMem 0x100001000 pkB pkProg 3000 MAGIC_B a with
         | some b => b
         | none =>
           if 0x200000020 ≤ a.toNat ∧ a.toNat < 0x200000040 then
@@ -139,7 +140,8 @@ private theorem decState_decodes : Query.Decodes 0 sampleInputs sampleCursor dec
       arg := fun o hO => by omega
       ixLen := rfl
       argByteAt := fun o hO => by simp [sampleInputs] at hO
-      argAt := fun o hO => by simp [sampleInputs] at hO }
+      argAt := fun o hO => by simp [sampleInputs] at hO
+      lamports := fun i => ?_ }
   · cases k with
     | program => rfl
     | account i =>
@@ -191,6 +193,8 @@ private theorem decState_decodes : Query.Decodes 0 sampleInputs sampleCursor dec
     subst hoEq
     rcases fin2_cases i with rfl | rfl
     all_goals rfl
+  · rcases fin2_cases i with rfl | rfl
+    all_goals rfl
 
 /-- Non-vacuous witness: `AccountSpec.check_run_iff` succeeds on valid `pkB` (owned by `pkProg`,
     writable, size 8, magic `MAGIC_B`) and rejects on `pkA` (wrong owner `pkCallee ≠ pkProg`). -/
@@ -212,7 +216,8 @@ theorem witness_accountSpec_check_run :
         magic := fun off exp h => by
           cases h
           rfl
-        tag := fun _ _ h => nomatch h }
+        tag := fun _ _ h => nomatch h
+        lamports := fun _ => by decide }
   · rintro ⟨u, hu⟩
     have hSat := ((AccountSpec.check_run_iff (l := 0) (i := 0) (spec := specB)
       decState_decodes hWf).mp hu).2

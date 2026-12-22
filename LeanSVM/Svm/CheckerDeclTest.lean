@@ -306,7 +306,7 @@ open Lean Elab Command in
   unless repPrim.errors.isEmpty && repPrim.deadImpl.isEmpty && repPrim.deadProofs.isEmpty &&
          repPrim.svmAudLoc > 0 && repPrim.numPromises == 1 && repPrim.numWitnesses == 1 do
     throwError s!"DeclExtPrimProg FAILED: errs={repPrim.errors} deadImpl={repPrim.deadImpl} summary={repPrim.summary}"
-  -- (a2) Exact `LeanSVM.Types` contribution counted honestly in `SvmAud` (7 code lines)
+  -- (a2) Exact `LeanSVM.Types` contribution counted honestly in `SvmAud` (8 code lines)
   let env ← getEnv
   let (declReach, declBad) := LeanSVM.Svm.Checker.walkReach env
     `LeanSVM.Svm.CheckerDeclTest.DeclProg
@@ -324,8 +324,8 @@ open Lean Elab Command in
     ({} : Std.HashMap Name (Array Bool)).insert `LeanSVM.Types (LeanSVM.Svm.Checker.codeMask typesSrc)
   let (typesAudLoc, typesErrs) := LeanSVM.Svm.Checker.sumAuditedRanges
     `LeanSVM.Svm.CheckerDeclTest.DeclProg typesMasks typesRanges
-  unless typesErrs.isEmpty && typesAudLoc == 7 do
-    throwError s!"Expected exact LeanSVM.Types SvmAud contribution = 7, got {typesAudLoc} (errs={typesErrs})"
+  unless typesErrs.isEmpty && typesAudLoc == 8 do
+    throwError s!"Expected exact LeanSVM.Types SvmAud contribution = 8, got {typesAudLoc} (errs={typesErrs})"
   -- (b) Negative `BadForbiddenConstProg` fails closed on Rule 2 (`REACH RULE`)
   let badErrs ← LeanSVM.Svm.Checker.collectAuditErrors
     `LeanSVM.Svm.CheckerDeclTest.BadForbiddenConstProg true

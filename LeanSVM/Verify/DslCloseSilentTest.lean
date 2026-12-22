@@ -128,9 +128,9 @@ theorem closeAccountSilent_exec_zero_logs :
       · exact AccountSpec.Sat.mk (fun _ => rfl) (fun h => Bool.noConfusion h) rfl (fun _ => by
           change (32 : UInt64) ≤ UInt64.ofNat mkTargetAcct.data.size
           rw [mkTargetAcct, size_patchFieldList 32 _]
-          decide) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+          decide) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ => by decide)
       · exact AccountSpec.Sat.mk (fun _ => rfl) (fun h => Bool.noConfusion h) trivial
-          (fun h => absurd h (by decide)) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+          (fun h => absurd h (by decide)) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun h => nomatch h)
     · intro p hp
       simp only [closeAccountSilent, List.mem_cons, List.not_mem_nil, or_false] at hp
       rcases hp with rfl

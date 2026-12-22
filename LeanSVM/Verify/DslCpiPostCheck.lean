@@ -77,7 +77,9 @@ private theorem require_bind_ok_local {β : Type} {cond : Bool} {err : UInt64}
 
 /-- Re-verify BOTH `acc.owner == expectedOwner` and `acc.dataLen ≥ minLen` on the **post-CPI**
     state, returning the verified post-CPI `dataLen`. Always reads live post-CPI header fields
-    rather than trusting pre-CPI length or ownership. -/
+    rather than trusting pre-CPI length or ownership.
+
+    It does not check that the account still holds lamports. -/
 @[inline] def requirePostCpiAccount (acc : AccountView) (expectedOwner : Ptr)
     (minLen : UInt64) (err : UInt64 := Err.invalidAccountData) : SolanaM UInt64 :=
   pubkeyEq (AccountView.ownerPtr acc) expectedOwner >>= fun ownOk =>

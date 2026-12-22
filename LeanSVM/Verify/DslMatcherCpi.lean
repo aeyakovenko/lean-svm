@@ -63,7 +63,10 @@ structure QuoteReader (Quote : Type) where
 
 /-- Declarative 2-phase matcher CPI handler:
     pre-CPI `read` + `compute` (+ optional `preWrites`) -> `checkMatcher` + `invokeMatcher`
-    -> post-CPI `quoteReader` + `validate` + `postWrites` + `DeclEvent`. -/
+    -> post-CPI `quoteReader` + `validate` + `postWrites` + `DeclEvent`.
+
+    The matcher context is not declared in an `AccountSpec`, so its lamports are not checked, unless
+    `read` does it with `Query.requireLamports`. -/
 structure VerifiedMatcherCpiHandler (ι : Type) (len : UInt64) (α β Quote : Type) where
   matcherProg  : ι
   matcherCtx   : ι

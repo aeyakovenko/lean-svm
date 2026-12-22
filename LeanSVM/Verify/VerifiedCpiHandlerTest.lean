@@ -256,16 +256,18 @@ private theorem demoCaller_eval_eq (cpiHook : UInt64 → Query.Cursor (Fin 4) �
                             decide), (fun h => by cases h),
           (by simp [Query.inputs, prefixIndex, callerMetas, hP, progU64Spec]),
           (fun _ => by simp [Query.inputs, prefixIndex, callerMetas, hP, u64Data_size, progU64Spec]),
-          (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+          (fun _ _ h => by cases h), (fun _ _ h => by cases h),
+          (fun _ => by simp [Query.inputs, prefixIndex, callerMetas, hP])⟩
       · exact ⟨(fun _ => by dsimp only [Query.inputs, prefixIndex, callerMetas]
                             decide), (fun h => by cases h),
           (by simp [Query.inputs, prefixIndex, callerMetas, hU, progU64Spec]),
           (fun _ => by simp [Query.inputs, prefixIndex, callerMetas, hU, u64Data_size, progU64Spec]),
-          (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+          (fun _ _ h => by cases h), (fun _ _ h => by cases h),
+          (fun _ => by simp [Query.inputs, prefixIndex, callerMetas, hU])⟩
       · exact ⟨(fun _ => by dsimp only [Query.inputs, prefixIndex, callerMetas]
                             decide), (fun h => by cases h), trivial,
           (fun _ => by simp [Query.inputs, prefixIndex, callerMetas, hE, u64Data_size, extSpec]),
-          (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+          (fun _ _ h => by cases h), (fun _ _ h => by cases h), (fun h => nomatch h)⟩
     · simp only [demoCaller, List.mem_cons, List.not_mem_nil, or_false] at hp
       rcases hp with rfl | rfl | rfl
       all_goals dsimp only [Query.inputs, prefixIndex, callerMetas]
@@ -308,7 +310,8 @@ private theorem demoCallee_eval_eq (poolBal userBal extBal amt : UInt64) :
       subst hp
       exact ⟨(fun _ => rfl), (fun h => by cases h), (by simp [mkCalleeInputs, hE, progU64Spec]),
         (fun _ => by simp [mkCalleeInputs, hE, u64Data_size, progU64Spec]),
-        (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+        (fun _ _ h => by cases h), (fun _ _ h => by cases h),
+        (fun _ => by simp [mkCalleeInputs, hE])⟩
     · simp only [demoCallee, query_bind, query_pure, Query.word, Query.arg,
         Except.ok.injEq, exists_eq_left', Prod.mk.injEq]
       exact ⟨by simpa [mkCalleeInputs, hE] using byteArrayReadU64_u64Data extBal,
@@ -1492,12 +1495,14 @@ theorem demoClose_nonvacuous_ok :
             Chain.acctOrEmpty, receiptSpec]),
           (fun _ => by simp [x, Query.inputs, prefixIndex, closeMetas, c, mkCloseChain, acctFromList, closeAccts,
             Chain.acctOrEmpty, u64Data_size, receiptSpec]),
-          (fun _ _ hEq => ?_), (fun _ _ h => by cases h)⟩
+          (fun _ _ hEq => ?_), (fun _ _ h => by cases h),
+          (fun _ => by simp [x, Query.inputs, prefixIndex, closeMetas, c, mkCloseChain, acctFromList, closeAccts,
+            Chain.acctOrEmpty])⟩
         cases hEq
         simpa [x, Query.inputs, prefixIndex, closeMetas, c, mkCloseChain, acctFromList, closeAccts,
           Chain.acctOrEmpty] using byteArrayReadU64_u64Data RECEIPT_MAGIC
       · exact ⟨(fun _ => by decide), (fun _ => by decide), trivial, (fun h => absurd h (by decide)),
-          (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+          (fun _ _ h => by cases h), (fun _ _ h => by cases h), (fun h => nomatch h)⟩
     · simp only [demoClose, List.mem_cons, List.not_mem_nil, or_false] at hp
       subst hp
       decide

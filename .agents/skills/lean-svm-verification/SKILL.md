@@ -91,7 +91,7 @@ open LeanSVM.Svm.Decl
 ```
 
 ### 2.1 Handler Combinators
-- **`VerifiedHandler` / `VerifiedHandler2`:** Local program-owned account reads, guards (`AccountSpec` — writable, signer, owner, size, magic/tag, distinctness), and pure field writes (`Writes.put`).
+- **`VerifiedHandler` / `VerifiedHandler2`:** Local program-owned account reads, guards (`AccountSpec` — writable, signer, owner, lamports unless the owner is `.any`, size, magic/tag, distinctness), and pure field writes (`Writes.put`).
 - **`VerifiedCpiHandler2`:** Account updates + one SPL Token transfer (`SplTransferCall`, `SplAuthKind` user-signed or PDA-signed, `splAfter`, `guardContract`, `ofExcept`, `Exact`). `h.isSafe` checks distinctness, writability, program ownership, and in-bounds writes; `h.execPrefixOk` captures serialized execution + `commitTx`.
 - **`VerifiedCloseHandler`:** Validated account close with permanent nonzero tombstone, zeroed body, and lamport drain (prevents same-tx revival).
 

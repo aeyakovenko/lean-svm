@@ -300,7 +300,10 @@ end VerifiedCloseTombstone
 
 /-- Composable close-as-a-step handler (`lean-svm#141`): runs `prefixStage` followed by
     declarative guards/reads/compute and conditional close (`shouldClose = true`) or in-place
-    update (`shouldClose = false`), plus optional `DeclEvent` (default `silent`, 0 CU). -/
+    update (`shouldClose = false`), plus optional `DeclEvent` (default `silent`, 0 CU).
+
+    `specs` are checked after `prefixStage`. The prefix must check for itself every account it uses, including
+    that it holds lamports (`Query.requireLamports`). -/
 structure VerifiedCloseStage (ι : Type) (len : UInt64) (γ α β : Type) where
   prefixStage  : Query.Cursor ι → SolanaM γ
   target       : ι

@@ -212,7 +212,10 @@ variable {k : Nat} {ι γ α β : Type} {len : UInt64} (h : VerifiedPostStageN k
   fields   := fun i => h.fields i g
   event    := h.event g
 
-/-- Execute `prefixStage` followed by the declarative post-stage on cursor `p`. -/
+/-- Execute `prefixStage` followed by the declarative post-stage on cursor `p`.
+
+    `specs` are checked after `prefixStage`. The prefix must check for itself every account it uses, including
+    that it holds lamports (`Query.requireLamports`). -/
 @[inline] def run (clock : SolanaM UInt64) (p : Query.Cursor ι) : SolanaM Unit := do
   let g ← h.prefixStage p
   (h.postHandler g).run clock p

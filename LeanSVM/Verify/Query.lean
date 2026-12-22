@@ -82,6 +82,7 @@ structure Decodes (len : Nat) (x : Inputs ι) (p : Cursor ι) (s : SvmState) : P
   ixLen : p.ix.len = UInt64.ofNat x.ix.size
   argByteAt : ∀ o : UInt64, o.toNat + 1 ≤ x.ix.size → loadU8 p.ix.ptr o s = .ok (byteArrayRead x.ix o.toNat) s
   argAt : ∀ o : UInt64, o.toNat + 8 ≤ x.ix.size → loadU64 p.ix.ptr o s = .ok (byteArrayReadU64 x.ix o.toNat) s
+  lamports : ∀ i, AccountView.lamports (p.slot i) s = .ok (x.acct i).lamports s
 
 def result (s : SvmState) {α : Type} : Except UInt64 α → SvmStep α
   | .ok a => .ok a s
@@ -325,6 +326,22 @@ theorem Scalar.run_err_iff (v : Scalar α) (s : SvmState) (e : UInt64) :
   ⟨fun p => AccountView.dataLen (p.slot i), fun x => .ok (UInt64.ofNat (x.acct i).data.size),
     fun _ => True, fun h _ => h.size i⟩
 
+/-- The account's balance in the header. -/
+@[inline] def lamports (i : ι) : Query ι l UInt64 :=
+  ⟨fun p => AccountView.lamports (p.slot i), fun x => .ok (x.acct i).lamports, fun _ => True, fun h _ => h.lamports i⟩
+
+/-- Reject an account without lamports, because the runtime removes it at the end of the transaction.
+
+    The check is for more than 0 lamports, not for the rent minimum. It says what is true when it is evaluated.
+    It does not promise that the account survives: the handler, a call or a later instruction can still take
+    the lamports out.
+
+    If you check an account once and store its address, ask whether it can lose its lamports, vanish, and
+    reappear at the same address; if so, check its lamports when you store it, or re-check its content on
+    every use. -/
+@[inline] def requireLamports (i : ι) (err : UInt64 := Err.accountNotRentExempt) : Query ι l Unit :=
+  lamports i >>= fun v => check (v != 0) err
+
 open AccountView (dataPtr)
 @[inline] def byte (i : ι) (o : UInt64) : Query ι l UInt8 :=
   ⟨fun p => loadU8 (dataPtr (p.slot i)) o, fun x => .ok (byteArrayRead (x.acct i).data o.toNat),
@@ -353,6 +370,16 @@ open AccountView (dataPtr)
   ⟨fun p => loadU64 p.ix.ptr o, fun x => .ok (byteArrayReadU64 x.ix o.toNat),
     fun x => o.toNat + 8 ≤ x.ix.size, fun h fit => h.argAt o fit⟩
 
+
+theorem requireLamports_bounded (i : ι) (err : UInt64) (x : Inputs ι) :
+    (requireLamports (l := l) i err).bounded x := ⟨trivial, fun _ _ => trivial⟩
+
+theorem requireLamports_eval_ok_iff (i : ι) (err : UInt64) (x : Inputs ι) :
+    (requireLamports (l := l) i err).eval x = .ok () ↔ (x.acct i).lamports ≠ 0 := by
+  change (if ((x.acct i).lamports != 0) = true then Except.ok () else Except.error err) = Except.ok () ↔ _
+  by_cases h : (x.acct i).lamports = 0
+  · simp [h]
+  · simp [h]
 
 /-- Any read extending past the serialized account length fails the `Fits` check. -/
 theorem Fits.past_end {x : Inputs ι} {i : ι} {off : UInt64} {width : Nat}
