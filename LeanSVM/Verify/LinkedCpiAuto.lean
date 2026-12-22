@@ -76,7 +76,8 @@ theorem swapCpi_writeU32 (hCpi : VerifyCpiHandler) (linked : List (List UInt8)) 
 
 theorem swapCpi_writeU64 (hCpi : VerifyCpiHandler) (linked : List (List UInt8)) (s : SvmState)
     (p : Ptr) (v : UInt64) :
-    (swapCpi hCpi linked s).writeU64 p v = swapCpi hCpi linked (s.writeU64 p v) := rfl
+    (swapCpi hCpi linked s).writeU64 p v = swapCpi hCpi linked (s.writeU64 p v) := by
+  simp only [SvmState.writeU64, swapCpi_writeU32]
 
 theorem swapCpi_serializeTx (c : Chain) (metas : List TxAccMeta) (signers : List Pubkey)
     (ix : ByteArray) (progId : Pubkey) (hCpi : VerifyCpiHandler) (linked : List (List UInt8)) :

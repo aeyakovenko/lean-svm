@@ -46,7 +46,11 @@ theorem sysInvokeSignedC_succeeds (ixPtr infosPtr infosLen seedsPtr seedsLen : U
         some (fun a => if ((cpiActiveInfos s.mem inv).filterMap
           (cpiWriteWindowOf s.mem propMem inv · (cpiModeOf s inv))).any (·.contains a)
           then propMem a else s.mem a) else s.cpiBaselineMem,
-      cpiTrace := s.cpiTrace ++ [inv] } := by
+      cpiTrace := s.cpiTrace ++ [inv],
+      cpiCalls := s.cpiCalls ++ [cpiCallOf s.mem
+        (fun a => if ((cpiActiveInfos s.mem inv).filterMap
+          (cpiWriteWindowOf s.mem propMem inv · (cpiModeOf s inv))).any (·.contains a)
+          then propMem a else s.mem a) inv] } := by
   have guard : (ixPtr == 0 || (infosLen != 0 && infosPtr == 0) || infosLen > 255) = false := by
     rcases hInfos with h | h
     · simp [hIx, h]

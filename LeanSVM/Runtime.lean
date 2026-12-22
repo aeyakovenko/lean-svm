@@ -982,6 +982,45 @@ def cpiTotalDataIncrease (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvo
         else 0
     inc + cpiTotalDataIncrease origMem proposedMem inv rest
 
+/-! ### The record of calls (`SvmState.cpiCalls`)
+
+TRUSTED: promises about "which calls were made" are read from it. An entry holds values read from memory when
+the call was made, never pointers, so a later write by the caller cannot change what it says. Only calls that
+the model lets succeed are recorded, in order. It is a ghost field: compiled programs have no `SvmState` to
+read it from, and the model never reads it. -/
+
+/-- One account of a call, as the called program was given it or as it left it. `data` is as long as the
+    account was when the call was made: growth by `realloc` is not shown. -/
+structure CpiAccountSnapshot where
+  key      : List UInt8
+  lamports : UInt64
+  owner    : List UInt8
+  data     : List UInt8
+
+/-- One call that the model let succeed. An account marked signer that did not sign the transaction is an
+    address the calling program signed for (`cpiPrivilegesValid`). -/
+structure CpiCall where
+  program  : List UInt8
+  accounts : List (List UInt8 × Bool × Bool)   -- key, writable, signer
+  data     : List UInt8
+  sent     : List CpiAccountSnapshot           -- the non-executable accounts, before the call
+  returned : List CpiAccountSnapshot           -- and after it
+
+def cpiSnapshot (mem : UInt64 → UInt8) (info : CpiAccountInfo) : CpiAccountSnapshot :=
+  { key := memReadBytes mem info.keyPtr 32
+    lamports := memReadU64 mem info.lamportsPtr
+    owner := memReadBytes mem info.ownerPtr 32
+    data := memReadBytes mem info.dataPtr info.dataLen.toNat }
+
+/-- `before`: memory when the call was made. `after`: memory once the call's writes are committed. -/
+def cpiCallOf (before after : UInt64 → UInt8) (inv : CpiInvocation) : CpiCall :=
+  { program := memReadBytes before inv.progKeyPtr 32
+    accounts := (decodeCpiMetas before inv.metasPtr inv.metasLen.toNat).map fun m =>
+      (memReadBytes before m.pubkeyPtr 32, m.isWritable, m.isSigner)
+    data := memReadBytes before inv.dataPtr inv.dataLen.toNat
+    sent := (cpiActiveInfos before inv).map (cpiSnapshot before)
+    returned := (cpiActiveInfos before inv).map (cpiSnapshot after) }
+
 /-- Agave CPI data-length validation for callee-owned writable accounts (`calleeKey` is the
     32-byte callee program-ID pointer `inv.progKeyPtr`): entry `dataLen` must match the
     account-view slot at `lamportsPtr + 8` and be within `MAX_ACCOUNT_DATA_LEN`, and the proposed
@@ -1514,6 +1553,8 @@ structure SvmState where
   cpiReturnDataHandler : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8) := fun _ _ => none
   /-- Ghost trace of committed (`rc = 0`) CPI invocations in chronological order. -/
   cpiTrace : List CpiInvocation := []
+  /-- Ghost record of the same calls by value, see `CpiCall`. Nothing executable reads it. -/
+  cpiCalls : List CpiCall := []
   /-- Pluggable `sol_secp256k1_recover` oracle `(hash32, recoveryId, sig64) ↦ Except code pubkey64`,
       returning `64`-byte uncompressed `X || Y` on `.ok` or error code `1/2/3` (`InvalidHash`,
       `InvalidRecoveryId`, `InvalidSignature`) leaving memory untouched. -/
@@ -3563,7 +3604,8 @@ theorem cpiModeOf_with_cpiReturnDataHandler (s : SvmState)
             returnData := nextRetData,
             returnDataProgramId := nextRetProgId,
             cpiBaselineMem := if s.cpiBaselineMem.isSome then some newMem else s.cpiBaselineMem,
-            cpiTrace := s.cpiTrace ++ [inv] }
+            cpiTrace := s.cpiTrace ++ [inv],
+            cpiCalls := s.cpiCalls ++ [cpiCallOf s.mem newMem inv] }
 
 /-- Invalid pointer geometry or an unknown authoritative caller slot rejects before the callee runs. -/
 theorem sysInvokeSignedC_rejects_invalid_account_infos
