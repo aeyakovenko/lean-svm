@@ -72,6 +72,10 @@ private theorem ix_after {base dl st off total n g : Nat} (h1 : 88 + dl + g + 8 
     base + 8 + off + 88 + (dl + g) + 8 ≤ base + 8 + n + 8 := by
   omega
 
+private theorem prog_nowrap {total ix off : Nat} (hS : total + ix ≤ 2 ^ 40) (hT : off = total) :
+    0x400000000 + 8 + off + 8 + ix + 1024 < 2 ^ 64 := by
+  omega
+
 private theorem ix_nowrap {ix off total : Nat} (hS : total + ix ≤ 2 ^ 40) (hT : off = total) :
     0x400000000 + 8 + off + 8 < 2 ^ 64 := by
   omega
@@ -234,6 +238,14 @@ def serializedLayout {s : SvmState} {specs : List SerializedAccSpec} {ixLen : UI
     have hNw := ix_nowrap (off := accOffsetNat specs specs.length) hP.small rfl
     rw [UInt64.toNat_add, h8, hp, hq, hA, Nat.mod_eq_of_lt hNw]
     exact ix_after h1 h2 rfl
+  hProgNW := by
+    clear hRo
+    have hp := hv.accPtr_toNat (Nat.le_refl specs.length)
+    have hA : ACC_MEM_LO.toNat = 0x400000000 := rfl
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    have hNw := ix_nowrap (off := accOffsetNat specs specs.length) hP.small rfl
+    rw [UInt64.toNat_add, h8, hp, hA, Nat.mod_eq_of_lt hNw]
+    exact prog_nowrap (off := accOffsetNat specs specs.length) hP.small rfl
   hRodataLo := hRo
 
 private theorem serializedLayout_headers {s : SvmState} {specs : List SerializedAccSpec}
@@ -247,9 +259,14 @@ private theorem serializedLayout_headers {s : SvmState} {specs : List Serialized
   have hsv := hv.slotsValid k.val k.isLt
   simp only [ValidAccSlot, hDup, Bool.false_eq_true, ↓reduceIte] at hsv
   show loadBytes s.mem (accPtr ACC_MEM_LO specs k.val + ABI.accDataLenOffset) .b8 =
-    UInt64.ofNat (specs[k.val]).dataLen.toNat
-  rw [UInt64.ofNat_toNat, ← CompileProofs.svmState_readU64_eq_loadBytes]
-  exact hsv.2.2.2.2.2.2.2.1
+      UInt64.ofNat (specs[k.val]).dataLen.toNat ∧
+    loadBytes s.mem (accPtr ACC_MEM_LO specs k.val) .b1 = 255
+  refine ⟨?_, ?_⟩
+  · rw [UInt64.ofNat_toNat, ← CompileProofs.svmState_readU64_eq_loadBytes]
+    exact hsv.2.2.2.2.2.2.2.1
+  · show (s.mem (accPtr ACC_MEM_LO specs k.val)).toUInt64 = 255
+    rw [show s.mem (accPtr ACC_MEM_LO specs k.val) = ABI.nonDupMarker from hsv.1]
+    rfl
 
 private theorem serializedLayout_ixHeaders {s : SvmState} {specs : List SerializedAccSpec}
     {ixLen : UInt64} (hv : ValidSerializedInput s ACC_MEM_LO specs ixLen)

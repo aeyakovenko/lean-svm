@@ -13,7 +13,9 @@
   - Instruction data: `[input + 0]` gives the account count. Once it is guarded to be exactly
     `n`, stepping past slot `n - 1` (or `input + 8` when `n = 0`) reaches the `ix_len` field.
     `brCmpImm` / `brCmp` guards on `ix_len` refine `ixMin`, and ix reads are checked against it.
-    Loops over a runtime account count (`skipAccounts`) are not supported.
+  - A loop over a runtime account count (`skipAccounts`) is followed by the relational walk
+    facts of `DataLenBoundsWalk`.  The duplicate-marker byte of a slot is `0xff` before any CPI,
+    so the duplicate branch of the walk is infeasible and is not checked.
   - Every `load` / `store` / `storeImm` on `slotData` or `slotBase` checks bounds against
     `minLen[slot]`, rejecting unguarded or unknown-pointer dereferences
   - CFG edge subsumption (`envSrc ⊑ envDst`) and helper call contracts are checked in a single
@@ -21,7 +23,7 @@
 
   The worklist synthesizer `synthDataLenBoundsCert` lives in `DataLenBoundsSynth`.
 -/
-import LeanSVM.Compiler.IR
+import LeanSVM.Compiler.DataLenBoundsWalk
 import LeanSVM.SBPF.IsaSemantics
 import LeanSVM.Types
 
@@ -52,6 +54,8 @@ inductive PtrKind where
   | slotStride (slot : Nat)
   | ixData (off : Int)
   | ixLen
+  /-- The `program_id` behind the instruction data. -/
+  | progId
   | numAccs
   | stackPtr
   | rodataPtr
@@ -121,6 +125,7 @@ structure DataLenEnv where
   preCpi : Bool := true
   ixMin  : Nat := 0
   numAccs : Option Nat := none
+  walk   : List (VReg × WalkFact) := []
   deriving Repr, BEq, DecidableEq, Inhabited
 
 namespace DataLenEnv
@@ -130,8 +135,12 @@ def getReg (env : DataLenEnv) (r : VReg) : PtrKind :=
 
 def setReg (env : DataLenEnv) (r : VReg) (k : PtrKind) : DataLenEnv :=
   match k with
-  | .unknown => { env with regs := assocErase env.regs r }
-  | _ => { env with regs := assocSet env.regs r k }
+  | .unknown => { env with regs := assocErase env.regs r, walk := walkKill env.walk r }
+  | _ => { env with regs := assocSet env.regs r k, walk := walkKill env.walk r }
+
+/-- Record a walk fact for `d`.  A fact mentioning `d` itself is not recorded. -/
+def addWalk (env : DataLenEnv) (d : VReg) (f : WalkFact) : DataLenEnv :=
+  if f.ref == some d then env else { env with walk := (d, f) :: env.walk }
 
 def getMinLen (env : DataLenEnv) (slot : Nat) : Nat :=
   (assocGet env.minLen slot).getD 0
@@ -148,14 +157,16 @@ def scrubDataLen (env : DataLenEnv) : DataLenEnv :=
   { env with
     regs := env.regs.map (fun p => if p.2.dependsOnDataLen then (p.1, .unknown) else p)
     minLen := []
-    preCpi := false }
+    preCpi := false
+    walk := [] }
 
 /-- Subsumption `a ⊑ b`: every fact guaranteed by `b` is at least as strongly guaranteed by `a`. -/
 def le (a b : DataLenEnv) : Bool :=
   ((!b.preCpi || a.preCpi) &&
     b.regs.all (fun p => PtrKind.le (a.getReg p.1) p.2) &&
     b.minLen.all (fun p => decide (p.2 ≤ a.getMinLen p.1))) &&
-  (decide (b.ixMin ≤ a.ixMin) && (b.numAccs == none || a.numAccs == b.numAccs))
+  (decide (b.ixMin ≤ a.ixMin) && (b.numAccs == none || a.numAccs == b.numAccs)) &&
+  b.walk.all (fun p => a.walk.contains p)
 
 /-- Least upper bound `a ⊔ b` for worklist certificate synthesis. -/
 def join (a b : DataLenEnv) : DataLenEnv :=
@@ -165,7 +176,8 @@ def join (a b : DataLenEnv) : DataLenEnv :=
     let m := min p.2 (b.getMinLen p.1)
     if m > 0 then some (p.1, m) else none
   { regs := regs', minLen := minLen', preCpi := a.preCpi && b.preCpi, ixMin := min a.ixMin b.ixMin
-    numAccs := if a.numAccs == b.numAccs then a.numAccs else none }
+    numAccs := if a.numAccs == b.numAccs then a.numAccs else none
+    walk := a.walk.filter (fun p => b.walk.contains p) }
 
 /-- Check that all slot references in `env` lie strictly below `numSlots`. -/
 def slotsInRange (numSlots : Nat) (env : DataLenEnv) : Bool :=
@@ -175,7 +187,12 @@ def slotsInRange (numSlots : Nat) (env : DataLenEnv) : Bool :=
 /-- Parallel SSA block-parameter transfer matching `bindBlockParams`. -/
 def bindParams (params args : Array VReg) (env : DataLenEnv) : DataLenEnv :=
   let argKinds := args.toList.map env.getReg
-  (params.toList.zip argKinds).foldl (fun acc kv => acc.setReg kv.1 kv.2) env
+  let env' := (params.toList.zip argKinds).foldl (fun acc kv => acc.setReg kv.1 kv.2) env
+  let pairs := params.toList.zip args.toList
+  pairs.foldl (fun acc q =>
+    match walkBind env.walk params.toList pairs q.2 with
+    | some f => acc.addWalk q.1 f
+    | none => acc) env'
 
 /-- Build initial environment for function parameters from `paramKinds`, `paramMinLens`, and `preCpi`. -/
 def ofParams (params : Array VReg) (paramKinds : Array PtrKind)
@@ -229,7 +246,7 @@ def checkSlotBaseAccess (env : DataLenEnv) (isWrite : Bool) (slot : Nat)
     (disp : Int) (w : Nat) : Bool :=
   let wi : Int := (w : Int)
   if isWrite then
-    decide (0 ≤ disp ∧ disp + wi ≤ 80) ||
+    decide (1 ≤ disp ∧ disp + wi ≤ 80) ||
     decide (88 ≤ disp ∧ (disp - 88).toNat + w ≤ env.getMinLen slot)
   else
     decide (0 ≤ disp ∧ disp + wi ≤ 88) ||
@@ -250,7 +267,7 @@ def checkMemAccess (env : DataLenEnv) (isWrite : Bool) (baseKind : PtrKind)
     let eff := off0 + disp
     let wi : Int := (w : Int)
     if isWrite then
-      decide (-88 ≤ eff ∧ eff + wi ≤ -8) ||
+      decide (-87 ≤ eff ∧ eff + wi ≤ -8) ||
       decide (0 ≤ eff ∧ eff.toNat + w ≤ env.getMinLen slot)
     else
       decide (-88 ≤ eff ∧ eff + wi ≤ 0) ||
@@ -258,6 +275,8 @@ def checkMemAccess (env : DataLenEnv) (isWrite : Bool) (baseKind : PtrKind)
   | .ixData off0 =>
     let eff := off0 + disp
     !isWrite && (decide (eff = -8 ∧ w = 8) || decide (0 ≤ eff ∧ eff + (w : Int) ≤ env.ixMin))
+  | .progId =>
+    !isWrite && decide (0 ≤ disp ∧ disp + (w : Int) ≤ 32)
   | .stackPtr =>
     decide (w ≤ 1024)
   | .rodataPtr =>
@@ -371,9 +390,11 @@ def endKindImm (numAccs : Option Nat) (op : BinOp) (lhs : PtrKind) (imm : Int32)
   | .inputPtr, some 0 => if op == .add64 && imm == 8 then some (.ixData (-8)) else none
   | _, _ => none
 
-/-- The stride step past the last account slot lands on the `ix_len` field. -/
+/-- The stride step past the last account slot lands on the `ix_len` field, and stepping over
+    `ix_len` bytes of instruction data lands on the `program_id`. -/
 def endKindOp (numAccs : Option Nat) (op : BinOp) (lhs rhs : PtrKind) : Option PtrKind :=
   match lhs, rhs, numAccs with
+  | .ixData off, .ixLen, _ => if op == .add64 && off == 0 then some .progId else none
   | .slotBase s, .slotStride s', some n
   | .slotStride s', .slotBase s, some n =>
     if op == .add64 && s == s' && s + 1 == n then some (.ixData (-8)) else none
@@ -390,10 +411,71 @@ def loadKind (numSlots : Nat) (preCpi : Bool) (bk : PtrKind) (disp : Int) : PtrK
   | .ixData off0 => if off0 + disp == -8 && preCpi then .ixLen else .unknown
   | _ => .unknown
 
+/-- A header read through a walk slot. -/
+def walkReadOk (env : DataLenEnv) (base : VReg) (disp : Int) (w : Nat) : Bool :=
+  match walkGet env.walk base with
+  | some (.slot _) => decide (0 ≤ disp ∧ disp + (w : Int) ≤ 88)
+  | _ => false
+
+/-- `[base + disp]` is the duplicate-marker byte of a non-duplicate account slot. -/
+def isMarkerAddr (numSlots : Nat) (env : DataLenEnv) (base : VReg) (disp : Int) : Bool :=
+  (match walkGet env.walk base with
+   | some (.slot _) => disp == 0
+   | _ => false) ||
+  (match env.getReg base with
+   | .slotBase _ => disp == 0
+   | .inputPtr => disp == 8 && decide (0 < numSlots)
+   | _ => false)
+
+/-- Walk facts gained by a statement, read off the pre-state `env` and added to `env'`. -/
+def walkPost (numSlots : Nat) (env : DataLenEnv) (s : Stmt) (env' : DataLenEnv) : DataLenEnv :=
+  match s with
+  | .load sz d base off =>
+    match sz with
+    | .b1 =>
+      if env.preCpi && isMarkerAddr numSlots env base off.toInt then
+        env'.setReg d (.constVal 255)
+      else env'
+    | .b8 =>
+      match walkGet env.walk base with
+      | some (.slot r) =>
+        if env.preCpi && off.toInt == 80 then env'.addWalk d (.len r) else env'
+      | _ => env'
+    | _ => env'
+  | .binImm op d lhs imm =>
+    match op with
+    | .add64 =>
+      match walkGet env.walk lhs with
+      | some (.len r) =>
+        if signExt32 imm == ABI.accStrideRoundAdd then env'.addWalk d (.strideU r) else env'
+      | _ =>
+        if imm == -1 then
+          if env.getReg lhs == .numAccs && decide (0 < numSlots) then env'.addWalk d .numDec
+          else if env.walk.any (fun p => p.2 == .next lhs) then env'.addWalk d (.dec lhs)
+          else env'
+        else env'
+    | .and64 =>
+      match walkGet env.walk lhs with
+      | some (.strideU r) =>
+        if signExt32 imm == ABI.align8Mask then env'.addWalk d (.stride r) else env'
+      | _ => env'
+    | _ => env'
+  | .binOp op d lhs rhs =>
+    match op with
+    | .add64 =>
+      match walkGet env.walk lhs, walkGet env.walk rhs with
+      | some (.slot r), some (.stride r') => if r == r' then env'.addWalk d (.next r) else env'
+      | _, _ =>
+        match env.getReg lhs, env.getReg rhs with
+        | .slotBase 0, .slotStride 0 => env'.addWalk d .first
+        | _, _ => env'
+    | _ => env'
+  | _ => env'
+
 /-- Check a single IR statement and compute the post-statement `DataLenEnv`.
     Returns `none` if the statement violates data-length bounds, syscall memory safety, or
     helper call contracts. -/
-def checkAndStepStmt (numSlots curRank : Nat) (helpers : List Func)
+def checkAndStepStmtCore (numSlots curRank : Nat) (helpers : List Func)
     (helperCerts : List (String × FuncDataLenCert))
     (env : DataLenEnv) (s : Stmt) : Option DataLenEnv :=
   match s with
@@ -420,8 +502,8 @@ def checkAndStepStmt (numSlots curRank : Nat) (helpers : List Func)
     let bk := env.getReg base
     let disp : Int := off.toInt
     let w := rodataStride sz
-    if !checkMemAccess env false bk disp w then none
-    else if !foldedBaseOk numSlots bk disp w then none
+    if !((checkMemAccess env false bk disp w && foldedBaseOk numSlots bk disp w) ||
+        walkReadOk env base disp w) then none
     else
       let resKind := if sz == .b8 then loadKind numSlots env.preCpi bk disp else .unknown
       some (env.setReg d resKind)
@@ -477,6 +559,12 @@ def checkAndStepStmt (numSlots curRank : Nat) (helpers : List Func)
       else none
     | _, _ => none
 
+/-- One statement: the flat `PtrKind` transfer followed by the walk facts it gains. -/
+def checkAndStepStmt (numSlots curRank : Nat) (helpers : List Func)
+    (helperCerts : List (String × FuncDataLenCert))
+    (env : DataLenEnv) (s : Stmt) : Option DataLenEnv :=
+  (checkAndStepStmtCore numSlots curRank helpers helperCerts env s).map (walkPost numSlots env s)
+
 /-- Step through a list of statements, failing immediately on any violation. -/
 def checkAndStepStmts (numSlots curRank : Nat) (helpers : List Func)
     (helperCerts : List (String × FuncDataLenCert)) :
@@ -511,6 +599,32 @@ def refineKind (k : PtrKind) (op : CmpOp) (bound : UInt64) (env : DataLenEnv) : 
   | .numAccs => if op == .eq then { env with numAccs := some bound.toNat } else env
   | _ => env
 
+/-- The counter `x` of a walk is zero: every cursor tracking it is at `ix_len`. -/
+def walkExit (x : VReg) (env : DataLenEnv) : DataLenEnv :=
+  env.walk.foldl (fun acc p => if p.2 == .cur x then acc.setReg p.1 (.ixData (-8)) else acc) env
+
+/-- The counter `x` of a walk is nonzero: every cursor tracking it is at a slot. -/
+def walkEnter (x : VReg) (env : DataLenEnv) : DataLenEnv :=
+  env.walk.foldl (fun acc p => if p.2 == .cur x then acc.addWalk p.1 (.slot x) else acc) env
+
+/-- Refine walk facts along `op lhs imm = true`. -/
+def walkRefine (op : CmpOp) (lhs : VReg) (imm : Int32) (env : DataLenEnv) : DataLenEnv :=
+  if imm == 0 then
+    match op with
+    | .eq => walkExit lhs env
+    | .ne => walkEnter lhs env
+    | _ => env
+  else env
+
+/-- Which edges of `t` can be taken.  Only a branch on a known constant prunes an edge. -/
+def termFeasible (t : Term) (env : DataLenEnv) : Bool × Bool :=
+  match t with
+  | .brCmpImm op lhs imm _ _ _ _ =>
+    match env.getReg lhs with
+    | .constVal v => (op.evalU64 v (signExt32 imm), !op.evalU64 v (signExt32 imm))
+    | _ => (true, true)
+  | _ => (true, true)
+
 /-- Compute the `(thenEnv, elseEnv)` pair produced by refining `env` along a terminator. -/
 def refineTerm (t : Term) (env : DataLenEnv) : DataLenEnv × DataLenEnv :=
   match t with
@@ -530,7 +644,8 @@ def refineTerm (t : Term) (env : DataLenEnv) : DataLenEnv × DataLenEnv :=
       | _ => (env, env)
   | .brCmpImm op lhs imm _ _ _ _ =>
     let bound := signExt32 imm
-    (refineKind (env.getReg lhs) op bound env, refineKind (env.getReg lhs) op.invert bound env)
+    (walkRefine op lhs imm (refineKind (env.getReg lhs) op bound env),
+      walkRefine op.invert lhs imm (refineKind (env.getReg lhs) op.invert bound env))
   | _ => (env, env)
 
 /-! ### 6. Single-Pass Executable Certificate Checker -/
@@ -566,8 +681,9 @@ def checkBlock (numSlots : Nat) (helpers : List Func)
       | .brCmp _ _ _ tBlk tArgs eBlk eArgs
       | .brCmpImm _ _ _ tBlk tArgs eBlk eArgs =>
         let (tEnv, eEnv) := refineTerm blk.term env1
-        checkEdge blocks fcert.blocks tEnv tBlk tArgs &&
-        checkEdge blocks fcert.blocks eEnv eBlk eArgs
+        let (tOk, eOk) := termFeasible blk.term env1
+        (!tOk || checkEdge blocks fcert.blocks tEnv tBlk tArgs) &&
+        (!eOk || checkEdge blocks fcert.blocks eEnv eBlk eArgs)
       | .ret v =>
         PtrKind.le (env1.getReg v) fcert.retKind
       | .unreach => true

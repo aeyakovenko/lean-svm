@@ -1,13 +1,9 @@
 /-
   LeanSVM.Compiler.DataLenBoundsEnv
-  Dynamic SIMD-0460 account-region layout (`SlotLayout.curDataLen`, `liveRegion`, `liveRegions`),
-  `AccountDataAccessInBounds` / `StmtAccessInBounds` (covering direct IR loads/stores AND
-  memory-reading/stack-writing syscalls), and abstract environment semantics (`PtrKindHolds`,
-  `DataLenEnvHolds`) for `checkDataLenBounds` (`aeyakovenko/lean-svm#136`).
+  Abstract environment semantics (`PtrKindHolds`, `DataLenEnvHolds`) for `checkDataLenBounds`
+  (`aeyakovenko/lean-svm#136`).  The layout they refer to is in `DataLenBoundsLayout`.
 -/
-import LeanSVM.Compiler.DataLenBoundsVC
-import LeanSVM.Compiler.LowerIRBridge
-import LeanSVM.Verify.Simd0460
+import LeanSVM.Compiler.DataLenBoundsLayout
 
 set_option autoImplicit false
 
@@ -17,220 +13,6 @@ open LeanSVM LeanSVM.SBPF LeanSVM.Verify LeanSVM.Compiler
 open LeanSVM.Compiler.Proofs LeanSVM.Compiler.LowerProofs
 open LeanSVM.Compiler.ProgramRefinement LeanSVM.Compiler.CompileProofs
 open LeanSVM.Compiler.LowerObservation LeanSVM.Compiler.LowerIRBridge
-
-/-! ### 1. SIMD-0460 Account-Data Bounds Predicate -/
-
-/-- An access `[addr, addr + width)` is SIMD-0460 account-data in-bounds iff whenever it
-    intersects any account region's reserved span `[dataPtr, dataPtr + reg.reserved)`, it lies
-    strictly within `[dataPtr, dataPtr + reg.mapped)`, never touching the 10 KiB growth reserve. -/
-def AccountDataAccessInBounds (regions : List (Ptr × AccountRegion)) (addr : Ptr)
-    (width : Nat) : Prop :=
-  ∀ entry ∈ regions,
-    Simd0460.StrictState.intersectsReserved entry.1 entry.2.reserved addr width = true →
-    entry.1.toNat ≤ addr.toNat ∧
-    addr.toNat + width ≤ entry.1.toNat + entry.2.mapped
-
-theorem accountDataAccessInBounds_iff_checkReadRegions
-    (regions : List (Ptr × AccountRegion)) (addr : Ptr) (width : Nat) :
-    AccountDataAccessInBounds regions addr width ↔
-      Simd0460.StrictState.checkReadRegions regions addr width = true := by
-  rw [Simd0460.StrictState.checkReadRegions_true_iff]
-  constructor
-  · intro h entry hMem hInt
-    have ⟨hLo, hHi⟩ := h entry hMem hInt
-    refine ⟨hLo, (AccountRegion.load_iff ..).mpr ?_⟩
-    omega
-  · intro h entry hMem hInt
-    have ⟨hLo, hLoad⟩ := h entry hMem hInt
-    have hFit := (AccountRegion.load_iff ..).mp hLoad
-    exact ⟨hLo, by omega⟩
-
-/-- Memory-access safety predicate for a single IR statement executed at `st`.
-    Covers all 6 direct IR memory instructions AND memory-reading (`sol_log_`,
-    `sol_set_return_data`) / stack-writing (`sol_get_clock_sysvar`, `sol_get_rent_sysvar`)
-    syscalls. Pure scalar syscalls read/write no memory, and CPI memory safety is enforced by
-    Agave `sysInvokeSignedC` and post-CPI re-validation after `scrubDataLen`. -/
-def StmtAccessInBounds (regions : List (Ptr × AccountRegion)) (st : IRState) : Stmt → Prop
-  | .load sz _ base off =>
-    AccountDataAccessInBounds regions (st.vregs base + signExt16 off) (rodataStride sz)
-  | .store sz base off _ =>
-    AccountDataAccessInBounds regions (st.vregs base + signExt16 off) (rodataStride sz)
-  | .storeImm sz base off _ =>
-    AccountDataAccessInBounds regions (st.vregs base + signExt16 off) (rodataStride sz)
-  | .loadStack sz _ off =>
-    AccountDataAccessInBounds regions (st.stackPtr + signExt16 off) (rodataStride sz)
-  | .storeStack sz off _ =>
-    AccountDataAccessInBounds regions (st.stackPtr + signExt16 off) (rodataStride sz)
-  | .storeStackImm sz off _ =>
-    AccountDataAccessInBounds regions (st.stackPtr + signExt16 off) (rodataStride sz)
-  | .syscall _ sym args =>
-    if isMemReadSyscall sym then
-      ∃ (h1 : 1 < args.size),
-        AccountDataAccessInBounds regions (st.vregs args[0]) (st.vregs args[1]).toNat
-    else if isStackOutSyscall sym then
-      ∃ (h0 : 0 < args.size),
-        AccountDataAccessInBounds regions (st.vregs args[0])
-          (if sym == "sol_get_clock_sysvar" then 40 else 24)
-    else True
-  | _ => True
-
-/-! ### 2. Concrete Account-Slot Layout & Dynamic Live Data-Length -/
-
-/-- Immutable serialized geometry of one non-duplicate account slot. Its runtime data length
-    `curDataLen mem` is read dynamically from live memory `[basePtr + 80..88)`. -/
-structure SlotLayout where
-  basePtr     : Ptr
-  initDataLen : Nat
-  reserved    : Nat
-  writable    : Bool := true
-  delta       : Int := 0
-  hLeRes      : initDataLen ≤ reserved
-  hGeLo       : ACC_MEM_LO.toNat ≤ basePtr.toNat
-  hNoWrap     : basePtr.toNat + 88 + max reserved maxTrackedDataOff.toNat + 1024 < 2 ^ 64
-
-def SlotLayout.dataPtr (s : SlotLayout) : Ptr := s.basePtr + ABI.accDataOffset
-
-/-- Dynamic runtime account data length read from `[s.basePtr + 80..88)` in live memory `mem`. -/
-def SlotLayout.curDataLen (s : SlotLayout) (mem : UInt64 → UInt8) : Nat :=
-  (loadBytes mem (s.basePtr + ABI.accDataLenOffset) .b8).toNat
-
-/-- Live SIMD-0460 `AccountRegion` for slot `s` under current memory `mem`. -/
-def SlotLayout.liveRegion (s : SlotLayout) (mem : UInt64 → UInt8) : AccountRegion :=
-  { mapped := s.curDataLen mem
-    reserved := s.reserved
-    writable := s.writable
-    delta := s.delta }
-
-theorem SlotLayout.dataPtr_toNat (s : SlotLayout) :
-    s.dataPtr.toNat = s.basePtr.toNat + 88 := by
-  unfold SlotLayout.dataPtr
-  have h88 : ABI.accDataOffset.toNat = 88 := rfl
-  have hNw := s.hNoWrap
-  rw [UInt64.toNat_add, h88, Nat.mod_eq_of_lt (by omega)]
-
-/-- Complete concrete memory layout of a serialized Solana transaction input. -/
-structure DataLenLayout where
-  inputBase  : Ptr
-  slots      : List SlotLayout
-  ixBase     : Ptr
-  rodataBase : Ptr
-  hInputGe   : ACC_MEM_LO.toNat ≤ inputBase.toNat
-  hInputNW   : inputBase.toNat + 16 < 2 ^ 64
-  hSlot0     : ∀ (s0 : SlotLayout), slots[0]? = some s0 → s0.basePtr = inputBase + 8
-  hSlotStep  : ∀ (k : Nat) (sk sn : SlotLayout), slots[k]? = some sk → slots[k + 1]? = some sn →
-    sn.basePtr = sk.basePtr + ((UInt64.ofNat sk.initDataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask)
-  hDisjSlots : ∀ (i j : Nat) (si sj : SlotLayout),
-    slots[i]? = some si → slots[j]? = some sj → i ≠ j →
-    si.basePtr.toNat + 88 + si.reserved ≤ sj.basePtr.toNat ∨
-    sj.basePtr.toNat + 88 + sj.reserved ≤ si.basePtr.toNat
-  hInputDisj : ∀ (s : SlotLayout), s ∈ slots → inputBase.toNat + 8 ≤ s.basePtr.toNat
-  ixLen      : Nat
-  hIxLen     : ixLen < 2 ^ 64
-  hNumLt     : slots.length < 2 ^ 64
-  hIxGe      : inputBase.toNat + 16 ≤ ixBase.toNat
-  hIxEnd     : ixBase = match slots.getLast? with
-    | none => inputBase + 16
-    | some s => s.basePtr +
-        ((UInt64.ofNat s.initDataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask) + 8
-  hIxNW      : ixBase.toNat + maxTrackedIxOff.toNat + 65536 < 2 ^ 64
-  hIxDisj    : ∀ (s : SlotLayout), s ∈ slots → s.basePtr.toNat + 88 + s.reserved + 8 ≤ ixBase.toNat
-  hRodataLo  : rodataBase.toNat + 2 ^ 32 + maxTrackedRodataOff.toNat + 1024 ≤ ACC_MEM_LO.toNat
-
-/-- With no accounts, instruction data follows the account count and `ix_len`. -/
-theorem DataLenLayout.ixBase_of_empty (layout : DataLenLayout) (h : layout.slots.length = 0) :
-    layout.ixBase = layout.inputBase + 16 := by
-  have hNil : layout.slots = [] := List.eq_nil_of_length_eq_zero h
-  rw [layout.hIxEnd, hNil]
-  rfl
-
-/-- `ix_len` sits one stride past the last account slot. -/
-theorem DataLenLayout.ixBase_of_last (layout : DataLenLayout) {k : Nat} {sk : SlotLayout}
-    (hk : layout.slots[k]? = some sk) (hLast : k + 1 = layout.slots.length) :
-    layout.ixBase = sk.basePtr +
-      ((UInt64.ofNat sk.initDataLen + ABI.accStrideRoundAdd) &&& ABI.align8Mask) + 8 := by
-  have hL : layout.slots.getLast? = some sk := by
-    rw [List.getLast?_eq_getElem?, ← hLast, Nat.add_sub_cancel]
-    exact hk
-  rw [layout.hIxEnd, hL]
-
-/-- Live SIMD-0460 `(dataPtr, AccountRegion)` table derived from `layout` and live memory `mem`. -/
-def DataLenLayout.liveRegions (layout : DataLenLayout) (mem : UInt64 → UInt8) :
-    List (Ptr × AccountRegion) :=
-  layout.slots.map fun s => (s.dataPtr, s.liveRegion mem)
-
-/-- Every slot's dynamic `curDataLen mem` lies within its reserved buffer capacity `s.reserved`.
-    Preserved by Solana CPI (`cpiDataLensValid`: `newLen ≤ origLen + 10240`). -/
-def DataLenLayout.LiveBoundsIntact (layout : DataLenLayout) (mem : UInt64 → UInt8) : Prop :=
-  ∀ s ∈ layout.slots, s.curDataLen mem ≤ s.reserved
-
-/-- Before any CPI runs, every slot's serialized `data_len` field equals `s.initDataLen`. -/
-def DataLenLayout.InitHeadersIntact (layout : DataLenLayout) (mem : UInt64 → UInt8) : Prop :=
-  ∀ s ∈ layout.slots, loadBytes mem (s.basePtr + ABI.accDataLenOffset) .b8 = UInt64.ofNat s.initDataLen
-
-/-- The serialized account count at `[input]` and `ix_len` at `[ixBase - 8]` are as serialized. -/
-def DataLenLayout.IxHeadersIntact (layout : DataLenLayout) (mem : UInt64 → UInt8) : Prop :=
-  loadBytes mem layout.inputBase .b8 = UInt64.ofNat layout.slots.length ∧
-  loadBytes mem (layout.ixBase - 8) .b8 = UInt64.ofNat layout.ixLen
-
-/-- Two memories agree on every slot's serialized `data_len` header `[s.basePtr + 80..88)`, on the
-    account count and on `ix_len`. -/
-def DataLenLayout.HeadersAgree (layout : DataLenLayout) (m1 m2 : UInt64 → UInt8) : Prop :=
-  (∀ s ∈ layout.slots,
-    loadBytes m2 (s.basePtr + ABI.accDataLenOffset) .b8 =
-      loadBytes m1 (s.basePtr + ABI.accDataLenOffset) .b8) ∧
-  loadBytes m2 layout.inputBase .b8 = loadBytes m1 layout.inputBase .b8 ∧
-  loadBytes m2 (layout.ixBase - 8) .b8 = loadBytes m1 (layout.ixBase - 8) .b8
-
-theorem DataLenLayout.HeadersAgree.refl (layout : DataLenLayout) (m : UInt64 → UInt8) :
-    layout.HeadersAgree m m :=
-  ⟨fun _ _ => rfl, rfl, rfl⟩
-
-theorem DataLenLayout.ixHeaders_of_agree {layout : DataLenLayout} {m1 m2 : UInt64 → UInt8}
-    (hAg : layout.HeadersAgree m1 m2) (h : layout.IxHeadersIntact m1) : layout.IxHeadersIntact m2 :=
-  ⟨hAg.2.1.trans h.1, hAg.2.2.trans h.2⟩
-
-theorem DataLenLayout.ixBase_sub_toNat (layout : DataLenLayout) :
-    (layout.ixBase - 8).toNat = layout.ixBase.toNat - 8 := by
-  have h := layout.hIxGe
-  have h8 : (8 : UInt64).toNat = 8 := rfl
-  rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h8]
-
-theorem DataLenLayout.liveBounds_of_init {layout : DataLenLayout} {mem : UInt64 → UInt8}
-    (hInit : layout.InitHeadersIntact mem) : layout.LiveBoundsIntact mem := by
-  intro s hs
-  unfold SlotLayout.curDataLen
-  rw [hInit s hs]
-  have hNW := s.hNoWrap
-  have hLe := s.hLeRes
-  rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-  exact hLe
-
-/-- Per-host CPI boundedness contract: any `sol_invoke_signed_c` invocation running with the
-    initial host's `cpiHandler` keeps every slot's resized `curDataLen` within `s.reserved`
-    (allowing legitimate account resizes such as `165 -> 100` or `165 -> 200`). Not needed at all
-    for CPI-free programs (`checkDataLenBounds_sound_no_cpi`). -/
-def CpiHostBounded (layout : DataLenLayout) (h0 : SvmMeta) : Prop :=
-  ∀ args mem (md : SvmMeta) rv mem' md',
-    md.cpiHandler = h0.cpiHandler →
-    solanaSyscallSem.call "sol_invoke_signed_c" args mem md = some (rv, mem', md') →
-    layout.LiveBoundsIntact mem →
-    layout.LiveBoundsIntact mem'
-
-/-- Valid initial memory and stack matching `serializeTx` and `cert`. -/
-structure ValidDataLenMemState (cert : DataLenBoundsCert) (layout : DataLenLayout)
-    (prog : Program) (x : Input) : Prop where
-  hMinSlots  : cert.minSlots ≤ layout.slots.length
-  hHeaders   : layout.InitHeadersIntact x.initMem
-  hIxHeaders : layout.IxHeadersIntact x.initMem
-  hInputPtr  : x.ptr = layout.inputBase
-  hRodata    : x.rodataBase = layout.rodataBase
-  hStackLo   : 65536 ≤ x.initStackSp.toNat
-  hStackHi   : x.initStackSp.toNat + 4096 * cert.entry.rank + 66560 ≤ ACC_MEM_LO.toNat
-
-/-- Entry state for certificates that only take the input pointer (`initCursor`). -/
-structure ValidDataLenEntryState (cert : DataLenBoundsCert) (layout : DataLenLayout)
-    (prog : Program) (x : Input) : Prop extends ValidDataLenMemState cert layout prog x where
-  hStdAbi    : usesIxParam cert = false := by rfl
 
 /-! ### 3. Association-List & Environment Semantics -/
 
@@ -357,6 +139,7 @@ def PtrKindHolds (layout : DataLenLayout) (mem : UInt64 → UInt8) (v : UInt64) 
   | .ixData off =>
     -8 ≤ off ∧ off ≤ maxTrackedIxOff ∧ (v.toNat : Int) = (layout.ixBase.toNat : Int) + off
   | .ixLen => v = UInt64.ofNat layout.ixLen
+  | .progId => v.toNat = layout.ixBase.toNat + layout.ixLen
   | .numAccs => v = UInt64.ofNat layout.slots.length
   | .stackPtr =>
     32768 ≤ v.toNat ∧ v.toNat + 33792 ≤ ACC_MEM_LO.toNat
@@ -390,12 +173,12 @@ theorem ptrKindHolds_of_headersAgree {layout : DataLenLayout} {m1 m2 : UInt64 �
   cases k with
   | slotDataLen slot =>
     rcases h with ⟨s, hs, hv⟩
-    exact ⟨s, hs, by rw [hAg.1 s (List.mem_of_getElem? hs), hv]⟩
+    exact ⟨s, hs, by rw [(hAg.1 s (List.mem_of_getElem? hs)).1, hv]⟩
   | cmpLen op slot bound =>
     rcases h with ⟨s, hs, hv⟩
-    exact ⟨s, hs, by rw [hAg.1 s (List.mem_of_getElem? hs), hv]⟩
+    exact ⟨s, hs, by rw [(hAg.1 s (List.mem_of_getElem? hs)).1, hv]⟩
   | inputPtr | slotBase _ | slotData _ _ | slotStrideUnaligned _ | slotStride _
-  | ixData _ | ixLen | numAccs | stackPtr | rodataPtr | constVal _ | unknown => exact h
+  | ixData _ | ixLen | progId | numAccs | stackPtr | rodataPtr | constVal _ | unknown => exact h
 
 /-- Concrete `IRState` models abstract `DataLenEnv` under `layout`. -/
 structure DataLenEnvHolds (layout : DataLenLayout) (env : DataLenEnv) (st : IRState) : Prop where
@@ -406,6 +189,67 @@ structure DataLenEnvHolds (layout : DataLenLayout) (env : DataLenEnv) (st : IRSt
   hIxPre  : env.preCpi = true → layout.IxHeadersIntact st.mem
   hIxMin  : env.ixMin ≤ layout.ixLen
   hNum    : ∀ n, env.numAccs = some n → layout.slots.length = n
+  hWalk   : ∀ p ∈ env.walk, WalkHolds layout st.vregs (st.vregs p.1) p.2
+
+/-- A walk fact survives a write to a register it neither describes nor mentions. -/
+theorem walkHolds_setVReg {layout : DataLenLayout} {st : IRState} {d : VReg} {v x : UInt64}
+    {f : WalkFact} (hf : f.ref ≠ some d) (h : WalkHolds layout st.vregs x f) :
+    WalkHolds layout (st.setVReg d v).vregs x f := by
+  have hR : ∀ r, f.ref = some r → (st.setVReg d v).vregs r = st.vregs r := fun r hr =>
+    IRState.setVReg_ne st d r v fun he => hf (he ▸ hr)
+  cases f
+  case first | numDec => exact h
+  all_goals simpa only [WalkHolds, hR _ rfl] using h
+
+theorem walk_setReg (env : DataLenEnv) (r : VReg) (k : PtrKind) :
+    (env.setReg r k).walk = walkKill env.walk r := by
+  cases k
+  all_goals rfl
+
+theorem walkKill_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState} {d : VReg}
+    {v : UInt64}
+    (h : ∀ p ∈ env.walk, WalkHolds layout st.vregs (st.vregs p.1) p.2) :
+    ∀ p ∈ walkKill env.walk d,
+      WalkHolds layout (st.setVReg d v).vregs ((st.setVReg d v).vregs p.1) p.2 := by
+  intro p hp
+  simp only [walkKill, List.mem_filter, Bool.and_eq_true, bne_iff_ne, ne_eq] at hp
+  rw [IRState.setVReg_ne st d p.1 v hp.2.1]
+  exact walkHolds_setVReg hp.2.2 (h p hp.1)
+
+theorem walkGet_mem {w : List (VReg × WalkFact)} {r : VReg} {f : WalkFact}
+    (h : walkGet w r = some f) : (r, f) ∈ w := by
+  unfold walkGet at h
+  cases hF : w.find? (fun p => p.1 == r) with
+  | none =>
+    rw [hF] at h
+    cases h
+  | some p =>
+    rw [hF] at h
+    have h1 : p.1 = r := by simpa using List.find?_some hF
+    have h2 : p.2 = f := Option.some.inj h
+    rw [← h1, ← h2]
+    exact List.mem_of_find?_eq_some hF
+
+/-- The fact `walkGet` returns holds of the register's current value. -/
+theorem walkGet_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState} {r : VReg}
+    {f : WalkFact} (hEnv : ∀ p ∈ env.walk, WalkHolds layout st.vregs (st.vregs p.1) p.2)
+    (h : walkGet env.walk r = some f) : WalkHolds layout st.vregs (st.vregs r) f :=
+  hEnv (r, f) (walkGet_mem h)
+
+/-- Recording a true fact preserves the environment semantics. -/
+theorem addWalk_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState} {d : VReg}
+    {f : WalkFact} (hEnv : DataLenEnvHolds layout env st)
+    (h : f.ref ≠ some d → WalkHolds layout st.vregs (st.vregs d) f) :
+    DataLenEnvHolds layout (env.addWalk d f) st := by
+  unfold DataLenEnv.addWalk
+  split
+  · exact hEnv
+  · rename_i hne
+    refine ⟨hEnv.hLive, hEnv.hPreCpi, hEnv.hRegs, hEnv.hMinLen, hEnv.hIxPre, hEnv.hIxMin,
+      hEnv.hNum, fun p hp => ?_⟩
+    rcases List.mem_cons.mp hp with rfl | hp
+    · exact h fun he => hne (beq_iff_eq.mpr he)
+    · exact hEnv.hWalk p hp
 
 theorem dataLenEnv_setReg_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
     {d : VReg} {v : UInt64} {k : PtrKind}
@@ -428,6 +272,9 @@ theorem dataLenEnv_setReg_sound {layout : DataLenLayout} {env : DataLenEnv} {st 
     rw [ixMin_setReg]
     exact hEnv.hIxMin
   hNum := fun n hn => hEnv.hNum n (by rwa [numAccs_setReg] at hn)
+  hWalk := by
+    rw [walk_setReg]
+    exact walkKill_sound hEnv.hWalk
 
 theorem dataLenEnv_setMem_of_headersAgree {layout : DataLenLayout} {env : DataLenEnv}
     {st : IRState} {mem' : UInt64 → UInt8}
@@ -435,26 +282,27 @@ theorem dataLenEnv_setMem_of_headersAgree {layout : DataLenLayout} {env : DataLe
     DataLenEnvHolds layout env (st.setMem mem') where
   hLive := fun s hs => by
     unfold SlotLayout.curDataLen
-    rw [IRState.setMem_mem, hAg.1 s hs]
+    rw [IRState.setMem_mem, (hAg.1 s hs).1]
     exact hEnv.hLive s hs
   hPreCpi := fun hp s hs => by
-    rw [IRState.setMem_mem, hAg.1 s hs]
+    rw [IRState.setMem_mem, (hAg.1 s hs).1, (hAg.1 s hs).2]
     exact hEnv.hPreCpi hp s hs
   hRegs := fun r => ptrKindHolds_of_headersAgree hAg (hEnv.hRegs r)
   hMinLen := fun slot s hs => by
     unfold SlotLayout.curDataLen
-    rw [IRState.setMem_mem, hAg.1 s (List.mem_of_getElem? hs)]
+    rw [IRState.setMem_mem, (hAg.1 s (List.mem_of_getElem? hs)).1]
     exact hEnv.hMinLen slot s hs
   hIxPre := fun hp => DataLenLayout.ixHeaders_of_agree hAg (hEnv.hIxPre hp)
   hIxMin := hEnv.hIxMin
   hNum := hEnv.hNum
+  hWalk := hEnv.hWalk
 
 theorem dataLenEnv_le_sound {layout : DataLenLayout} {a b : DataLenEnv} {st : IRState}
     (hle : a.le b = true) (ha : DataLenEnvHolds layout a st) :
     DataLenEnvHolds layout b st := by
   simp only [DataLenEnv.le, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
     List.all_eq_true] at hle
-  rcases hle with ⟨⟨⟨hPre, hRegsLe⟩, hMinLe⟩, hIxLe, hNumLe⟩
+  rcases hle with ⟨⟨⟨⟨hPre, hRegsLe⟩, hMinLe⟩, hIxLe, hNumLe⟩, hWalkLe⟩
   have hPreA : b.preCpi = true → a.preCpi = true := fun hbp => by
     rcases hPre with hbf | hap
     · rw [hbp] at hbf
@@ -462,7 +310,7 @@ theorem dataLenEnv_le_sound {layout : DataLenLayout} {a b : DataLenEnv} {st : IR
     · exact hap
   refine ⟨ha.hLive, fun hbp => ?_, fun r => ?_, fun slot s hs => ?_,
     fun hbp => ha.hIxPre (hPreA hbp), Nat.le_trans (of_decide_eq_true hIxLe) ha.hIxMin,
-    fun n hn => ?_⟩
+    fun n hn => ?_, fun p hp => ha.hWalk p (by simpa using hWalkLe p hp)⟩
   · rcases hPre with hbf | hap
     · rw [hbp] at hbf
       cases hbf
@@ -489,7 +337,7 @@ theorem scrubDataLen_holds {layout : DataLenLayout} {env : DataLenEnv} {st : IRS
     DataLenEnvHolds layout env.scrubDataLen (st.setMem mem') := by
   refine ⟨hLive', (fun h => by cases h), fun r => ?_,
     fun _ _ _ => by simp [DataLenEnv.scrubDataLen, DataLenEnv.getMinLen, assocGet],
-    (fun h => by cases h), hEnv.hIxMin, hEnv.hNum⟩
+    (fun h => by cases h), hEnv.hIxMin, hEnv.hNum, fun _ h => by cases h⟩
   have hMap : env.scrubDataLen.regs =
       env.regs.map (fun p => (p.1, if p.2.dependsOnDataLen then .unknown else p.2)) := by
     unfold DataLenEnv.scrubDataLen
@@ -510,7 +358,7 @@ theorem scrubDataLen_holds {layout : DataLenLayout} {env : DataLenEnv} {st : IRS
     · exact ptrKindHolds_of_not_depends hdep hr
     · trivial
 
-private theorem bindParallelVals_mem_sound (layout : DataLenLayout) (mem : UInt64 → UInt8)
+theorem bindParallelVals_mem_sound (layout : DataLenLayout) (mem : UInt64 → UInt8)
     (ps : List VReg) (vs : List UInt64) (ks : List PtrKind)
     (hLenV : ps.length = vs.length) (hLenK : ps.length = ks.length)
     (hNoDup : listNoDupNat ps = true)
@@ -544,20 +392,6 @@ private theorem bindParallelVals_mem_sound (layout : DataLenLayout) (mem : UInt6
         intro i hi
         exact hMatch (i + 1) (Nat.succ_lt_succ hi)
 
-theorem bindParams_sound {layout : DataLenLayout} {params args : Array VReg}
-    {env : DataLenEnv} {st : IRState}
-    (hSz : args.size = params.size) (hNoDup : listNoDupNat params.toList = true)
-    (hEnv : DataLenEnvHolds layout env st) :
-    DataLenEnvHolds layout (env.bindParams params args)
-      (LowerProofs.bindBlockParams params args st) := by
-  unfold DataLenEnv.bindParams LowerProofs.bindBlockParams
-  refine bindParallelVals_mem_sound layout st.mem params.toList (args.toList.map st.vregs)
-    (args.toList.map env.getReg) (by simp [hSz]) (by simp [hSz]) hNoDup ?_ env st rfl hEnv
-  intro i hi
-  simp only [List.getElem_map]
-  have hi' : i < args.toList.length := by simpa [hSz] using hi
-  exact hEnv.hRegs args.toList[i]
-
 theorem ofParams_sound {layout : DataLenLayout} {f : Func} {paramKinds : Array PtrKind}
     {paramMinLens : List (Nat × Nat)} {paramPreCpi : Bool} {args : List UInt64}
     {mem : UInt64 → UInt8} {sp ro : UInt64} {roBytes : ByteArray}
@@ -575,7 +409,7 @@ theorem ofParams_sound {layout : DataLenLayout} {f : Func} {paramKinds : Array P
   have hBase : DataLenEnvHolds layout { regs := [], minLen := paramMinLens, preCpi := paramPreCpi }
       { vregs := fun _ => 0, mem := mem, stackPtr := sp, rodataBase := ro, rodataBytes := roBytes } := by
     refine ⟨hLive, hPre, fun _ => by simp [DataLenEnv.getReg, assocGet, PtrKindHolds], fun slot s hs => ?_,
-      hIx, Nat.zero_le _, (fun _ h => by cases h)⟩
+      hIx, Nat.zero_le _, (fun _ h => by cases h), (fun _ h => by cases h)⟩
     unfold DataLenEnv.getMinLen
     cases hget : assocGet paramMinLens slot with
     | none => simp
@@ -602,7 +436,8 @@ private theorem fold_unknown_holds {layout : DataLenLayout}
       by
         rw [ixMin_setReg]
         exact hE.hIxMin,
-      fun n h => hE.hNum n (by rwa [numAccs_setReg] at h)⟩
+      fun n h => hE.hNum n (by rwa [numAccs_setReg] at h),
+      fun p hp => hE.hWalk p (List.mem_filter.mp (walk_setReg env kv.1 kv.2 ▸ hp)).1⟩
     by_cases hr : r = kv.1
     · subst hr
       rw [getReg_setReg_same, hkv]
@@ -619,7 +454,7 @@ private theorem entry_base_holds {cert : DataLenBoundsCert} {layout : DataLenLay
   ⟨layout.liveBounds_of_init hValid.hHeaders, fun _ => hValid.hHeaders,
     fun _ => by simp [DataLenEnv.getReg, assocGet, PtrKindHolds],
     fun _ _ _ => by simp [DataLenEnv.getMinLen, assocGet], fun _ => hValid.hIxHeaders,
-    Nat.zero_le _, fun _ h => by cases h⟩
+    Nat.zero_le _, fun _ h => (by cases h), fun _ h => by cases h⟩
 
 private theorem paramKinds_get {kinds : Array PtrKind} {l : List PtrKind} (hl : kinds.toList = l)
     (i : Nat) (hi : i < l.length) : kinds[i]! = l[i] := by

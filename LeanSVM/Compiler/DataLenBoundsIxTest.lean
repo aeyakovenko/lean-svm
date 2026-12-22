@@ -183,6 +183,7 @@ def emptyLayout : DataLenLayout where
   hInputDisj := fun _ h => by cases h
   hIxNW := by decide
   hIxDisj := fun _ h => by cases h
+  hProgNW := by decide
   hRodataLo := by decide
 
 def ixInput : Input where
@@ -244,10 +245,13 @@ theorem param_reaches_ix_load :
     change c0.st.vregs 1 + signExt16 0 = emptyLayout.ixBase
     rw [hV1]
     decide
-  rcases h with hBelow | hIn
+  rcases h with hBelow | hIn | hProg
   · rw [hAddr] at hBelow
     exact absurd hBelow (by decide)
   · exact hIn
+  · have hLo := hProg.1
+    rw [hAddr] at hLo
+    exact absurd hLo (by decide)
 
 private theorem walkInput_valid :
     ValidDataLenEntryState walkCert emptyLayout (walkProg 8) ixInput :=
@@ -331,10 +335,13 @@ theorem walk_reaches_ix_load :
     change c3.st.vregs 2 + signExt16 8 = emptyLayout.ixBase
     rw [hV2]
     decide
-  rcases h with hBelow | hIn
+  rcases h with hBelow | hIn | hProg
   · rw [hAddr] at hBelow
     exact absurd hBelow (by decide)
   · exact hIn
+  · have hLo := hProg.1
+    rw [hAddr] at hLo
+    exact absurd hLo (by decide)
 
 end LeanSVM.Compiler.DataLenBounds.IxTests
 

@@ -57,5 +57,6 @@ import LeanSVM.Svm.CloseRevivalTest
 import LeanSVM.Compiler.DataLenBoundsVCTest
 import LeanSVM.Compiler.DataLenBoundsCpiTest
 import LeanSVM.Compiler.DataLenBoundsIxTest
+import Examples.CounterReadBounds
 import LeanSVM.Compiler.SpillTransferTest
 import Examples.JoinPerfRegression

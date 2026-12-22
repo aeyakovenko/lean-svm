@@ -171,9 +171,13 @@ rather than formal proof:
    - Compiled-IR read-bounds VC (`lean-svm#136`): `checkDataLenBounds` runs in `certify` / `--certify`
      (status line; `--require-read-bounds` makes rejection fatal) and is emitted by `--dump-cert`.
      [`LeanSVM/Svm/ChainExt.lean`](LeanSVM/Svm/ChainExt.lean) pairs it with `ChainRefines`. It is an IR-level
-     account-data fact for transactions without duplicate accounts. It does **not** bound instruction-data
-     reads: a handler that reaches `ix` through the account walk, or indexes data at a loop-variable
-     offset, is reported `NOT CERTIFIED`.
+     account-data fact for transactions without duplicate accounts: the duplicate-marker branch of the
+     account walk is pruned because every slot's marker byte is `0xff` in that case. For the `Input.parse1` shape,
+     instruction-data and `program_id` reads behind the runtime-count `skipAccounts` loop are checked
+     against a guarded `ix_len`
+     ([`Examples/CounterReadBounds.lean`](Examples/CounterReadBounds.lean)). Handlers that reach `ix`
+     through `Input.parse0`, `parse2` or `parse3` with a runtime account count, or that index data at a
+     loop-variable offset, are reported `NOT CERTIFIED`.
    - SIMD-0460 `data_len` read-bounds model (`percolator-lean#235`): base `Runtime.rawLoadU64` and
      `World.slotByte` remain total in the raw memory map for backward compatibility, while
      [`LeanSVM/Verify/Simd0460.lean`](LeanSVM/Verify/Simd0460.lean) and

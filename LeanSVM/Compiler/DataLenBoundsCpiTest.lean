@@ -96,7 +96,7 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
   cases h : checkDataLenBounds cert cpiAfterBadProg
   · rfl
   · exfalso
-    obtain ⟨env0, hGet0, hMin0, hReg0, hNum0, hAll⟩ :=
+    obtain ⟨env0, hGet0, hMin0, hReg0, hNum0, hWalk0, hAll⟩ :=
       entry1_block0_bounds (b0 := cpiAfterBadProg.entry.blocks[0]!) rfl (by decide) h
     let b0 : Block := {
       id := 0
@@ -115,7 +115,9 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
     rw [hGet0] at hBlk0
     simp only [Bool.and_eq_true] at hBlk0
     have hSt0 := hBlk0.2
-    dsimp only [checkAndStepStmts, checkAndStepStmt] at hSt0
+    rw [stmts_eq_core _ _ _ _ _ _ hWalk0 (by decide)] at hSt0
+    dsimp only [coreStmts, checkAndStepStmtCore] at hSt0
+    simp only [walkReadOk_nil, walk_setReg, hWalk0, walkKill_nil, Bool.or_false] at hSt0
     have hEnd0 : ∀ k imm, endKindImm env0.numAccs .add64 k imm = none := fun k imm => by
       rw [hNum0]
       cases k
@@ -136,7 +138,7 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
             (80 : Int16).toInt (rodataStride .b8) = true := by
           simp [checkMemAccess, checkSlotBaseAccess, rodataStride, show (80 : Int16).toInt = 80 by decide]
         have hB8 : (MemSize.b8 == MemSize.b8) = true := rfl
-        simp only [hMa80, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hB8] at hSt0
+        simp only [hMa80, foldedBase_slot0, Bool.and_self, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hB8] at hSt0
         let envEnd0 := (env0.setReg 1 (.slotBase 0)).setReg 2 (.slotDataLen 0)
         change (let (tEnv, eEnv) := refineTerm (.brCmpImm .ult 2 165 1 #[] 2 #[]) envEnd0
           checkEdge cpiAfterBadProg.entry.blocks.toList cert.entry.blocks tEnv 1 #[] &&
@@ -154,7 +156,7 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
           simp only [Bool.and_eq_true] at hEdge2 hBlk2
           have hLe2 : (refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 165) envEnd0).le env2 =
               true := by
-            simpa [DataLenEnv.bindParams, b2, refineKind] using hEdge2.2
+            simpa [DataLenEnv.bindParams, b2, refineKind, walkRefine] using hEdge2.2
           have hMinEnd0 : envEnd0.getMinLen 0 = 0 := by simp only [envEnd0, getMinLen_setReg, hMin0]
           have h165Nat : (signExt32 165).toNat = 165 := by decide
           have hE1 : (refineCmpTrue (CmpOp.ult.invert) 0 (signExt32 165) envEnd0).getReg 1 =
@@ -170,7 +172,7 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
             cases hr1 : assocGet env2.regs 1 with
             | none => exact Or.inr rfl
             | some k =>
-              have hKl := hLe2.1.1.2 (1, k) (assocGet_some_mem hr1)
+              have hKl := hLe2.1.1.1.2 (1, k) (assocGet_some_mem hr1)
               rw [hE1] at hKl
               cases k with
               | unknown => exact Or.inr rfl
@@ -187,7 +189,7 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
               simp only [refineCmpTrue, CmpOp.invert, DataLenEnv.raiseMinLen, hMinEnd0, h165Nat,
                 Nat.max_eq_right (Nat.zero_le _), show (165 == 0) = false by decide,
                 Bool.false_eq_true, ↓reduceIte, envEnd0, numAccs_setReg, hNum0]
-            rcases h.2.2 with hn | hn
+            rcases h.1.2.2 with hn | hn
             · exact eq_of_beq hn
             · rw [hA] at hn
               exact (eq_of_beq hn).symm
@@ -195,8 +197,16 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
             rw [hNum2]
             cases k
             all_goals rfl
+          have hWalk2 : env2.walk = [] :=
+            List.eq_nil_iff_forall_not_mem.mpr fun p hp => by
+              have h := hLe2
+              simp only [DataLenEnv.le, Bool.and_eq_true, List.all_eq_true] at h
+              have h' := h.2 p hp
+              rw [walk_refineCmpTrue] at h'
+              simp [envEnd0, walk_setReg, hWalk0, walkKill_nil] at h'
           have hSt2 := hBlk2.2
-          dsimp only [checkAndStepStmts, checkAndStepStmt] at hSt2
+          rw [stmts_eq_core _ _ _ _ _ _ hWalk2 (by decide)] at hSt2
+          dsimp only [coreStmts, checkAndStepStmtCore] at hSt2
           have hNoPure : isPureSyscall "sol_invoke_signed_c" = false := rfl
           have hNoMemR : isMemReadSyscall "sol_invoke_signed_c" = false := rfl
           have hNoStk : isStackOutSyscall "sol_invoke_signed_c" = false := rfl
@@ -228,11 +238,13 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
             change (envPre.scrubDataLen.setReg 4 .unknown).getMinLen 0 = 0
             rw [getMinLen_setReg]
             rfl
-          change (match (checkAndStepStmts cert.minSlots cert.entry.rank [] cert.helpers
+          change (match (coreStmts cert.minSlots cert.entry.rank [] cert.helpers
               [.binImm .add64 5 1 88, .load .b8 6 5 64] envPost) with
             | none => false
             | some env1 => PtrKind.le (env1.getReg 6) cert.entry.retKind) = true at hSt2
-          dsimp only [checkAndStepStmts, checkAndStepStmt] at hSt2
+          dsimp only [coreStmts, checkAndStepStmtCore] at hSt2
+          have hWPost : envPost.walk = [] := walk_setOpt (some 4) _ rfl
+          simp only [walkReadOk_nil, walk_setReg, hWPost, walkKill_nil, Bool.or_false] at hSt2
           have hNumPost : envPost.numAccs = env2.numAccs := by
             simp only [envPost, envPre, numAccs_setReg, DataLenEnv.scrubDataLen]
           simp only [hNumPost, hEnd2, Option.getD_none] at hSt2
@@ -247,13 +259,13 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
               simp only [checkMemAccess, getMinLen_setReg, hMinPost, rodataStride,
                 show (64 : Int16).toInt = 64 by decide]
               decide
-            rw [hFail] at hSt2
+            rw [hFail, Bool.false_and] at hSt2
             cases hSt2
           · rw [hUk] at hSt2
-            simp only [transferBinImm, getReg_setReg_same, checkMemAccess, Bool.not_false] at hSt2
+            simp only [transferBinImm, getReg_setReg_same, checkMemAccess, Bool.false_and, Bool.not_false] at hSt2
             cases hSt2
     · rw [hUnk] at hSt0
-      simp only [transferBinImm, getReg_setReg_same, checkMemAccess, Bool.not_false] at hSt0
+      simp only [transferBinImm, getReg_setReg_same, checkMemAccess, Bool.false_and, Bool.not_false] at hSt0
       cases hSt0
 
 /-! ### 2. Concrete Length-Changing CPI (`165 -> 100`) & End-to-End Post-CPI Reachability -/

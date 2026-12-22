@@ -124,9 +124,30 @@ private theorem cursorInv_of_block_entry {cert : DataLenBoundsCert} {layout : Da
       exact hBlkOk.2
     | br _ _ _ _ _ | brCmp _ _ _ _ _ _ _ | brCmpImm _ _ _ _ _ _ _ =>
       rw [ht] at hBlkOk
-      simp only [TermEdgesOk, Bool.and_eq_true] at hBlkOk ⊢
-      exact hBlkOk.2
+      have h := hBlkOk.2
+      simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
+      exact ⟨fun hf => h.1.resolve_left fun hc => Bool.noConfusion (hc.symm.trans hf),
+        fun hf => h.2.resolve_left fun hc => Bool.noConfusion (hc.symm.trans hf)⟩
     | unreach => trivial
+
+/-- Calls and syscalls gain no walk facts. -/
+private theorem checkAndStepStmt_call (numSlots curRank : Nat) (helpers : List Func)
+    (helperCerts : List (String × FuncDataLenCert)) (env : DataLenEnv) (dst? : Option VReg)
+    (lbl : String) (args : Array VReg) :
+    checkAndStepStmt numSlots curRank helpers helperCerts env (.call dst? lbl args) =
+      checkAndStepStmtCore numSlots curRank helpers helperCerts env (.call dst? lbl args) :=
+  by
+    unfold checkAndStepStmt
+    exact (congrArg (Option.map · _) (funext fun _ => rfl)).trans (congrFun Option.map_id _)
+
+private theorem checkAndStepStmt_syscall (numSlots curRank : Nat) (helpers : List Func)
+    (helperCerts : List (String × FuncDataLenCert)) (env : DataLenEnv) (dst? : Option VReg)
+    (sym : String) (args : Array VReg) :
+    checkAndStepStmt numSlots curRank helpers helperCerts env (.syscall dst? sym args) =
+      checkAndStepStmtCore numSlots curRank helpers helperCerts env (.syscall dst? sym args) :=
+  by
+    unfold checkAndStepStmt
+    exact (congrArg (Option.map · _) (funext fun _ => rfl)).trans (congrFun Option.map_id _)
 
 /-- At any `.call` site satisfying `CursorInv`, the callee's entry cursor satisfies `CursorInv`
     with `noCpi := true` (every checked helper is CPI-free). Shared between `IRSegs` and
@@ -155,7 +176,8 @@ private theorem callee_entry_cursorInv {cert : DataLenBoundsCert} {layout : Data
       env (.call dst? lbl args) with
   | none => simp [hOne] at hStmts
   | some env1 =>
-    simp only [checkAndStepStmt] at hOne
+    simp only [checkAndStepStmt_call,
+      checkAndStepStmtCore] at hOne
     have hFindEq : prog.helpers.toList.find? (fun h => h.labelPrefix == lbl) = some hf := hHelper
     rw [hFindEq] at hOne
     cases hHc : assocGet cert.helpers lbl with
@@ -226,7 +248,8 @@ private theorem callee_entry_cursorInv {cert : DataLenBoundsCert} {layout : Data
 private theorem headersAgree_trans {layout : DataLenLayout} {m1 m2 m3 : UInt64 → UInt8}
     (h12 : layout.HeadersAgree m1 m2) (h23 : layout.HeadersAgree m2 m3) :
     layout.HeadersAgree m1 m3 :=
-  ⟨fun s hs => (h23.1 s hs).trans (h12.1 s hs), h23.2.1.trans h12.2.1, h23.2.2.trans h12.2.2⟩
+  ⟨fun s hs => ⟨(h23.1 s hs).1.trans (h12.1 s hs).1, (h23.1 s hs).2.trans (h12.1 s hs).2⟩,
+    h23.2.1.trans h12.2.1, h23.2.2.trans h12.2.2⟩
 
 private def optSetReg (env : DataLenEnv) (dst? : Option VReg) (k : PtrKind) : DataLenEnv :=
   match dst? with
@@ -292,7 +315,8 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
     | none => simp [hOne] at hStmts
     | some env1 =>
       rw [hOne] at hStmts
-      simp only [checkAndStepStmt] at hOne
+      simp only [checkAndStepStmt_syscall,
+      checkAndStepStmtCore] at hOne
       have hSp : (hostResult c.st dst? rv mem').stackPtr = c.st.stackPtr := by
         cases dst?
         all_goals rfl
@@ -375,7 +399,8 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
       rw [hOne] at hStmts
       obtain ⟨hc, hHc, hCalleeInv0⟩ := callee_entry_cursorInv hProg hInvOrig hStmtsEq hHelper hBlk0
       have hEnv1Eq : optSetReg env dst? hc.retKind = env1 := by
-        simp only [checkAndStepStmt] at hOne
+        simp only [checkAndStepStmt_call,
+      checkAndStepStmtCore] at hOne
         have hFindEq : prog.helpers.toList.find? (fun h => h.labelPrefix == lbl) = some hf :=
           hHelper
         rw [hFindEq, hHc] at hOne
@@ -506,16 +531,24 @@ theorem cursorInv_stmt_in_bounds {cert : DataLenBoundsCert} {layout : DataLenLay
       env s with
   | none => simp [hOne] at hStmts
   | some env1 =>
+    obtain ⟨env2, hOne⟩ : ∃ e, checkAndStepStmtCore cert.minSlots fcert.rank prog.helpers.toList
+        cert.helpers env s = some e :=
+      let ⟨e, he, _⟩ := Option.map_eq_some_iff.mp hOne
+      ⟨e, he⟩
     have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
     have hStkHi0 : c.st.stackPtr.toNat + 66560 ≤ ACC_MEM_LO.toNat := by omega
     cases s with
     | load sz d base off =>
-      simp only [checkAndStepStmt] at hOne
-      cases hMa : checkMemAccess env false (env.getReg base) off.toInt (rodataStride sz) with
-      | false => simp [hMa] at hOne
-      | true => exact checkMemAccess_sound hEnv hMa
+      simp only [checkAndStepStmtCore] at hOne
+      split at hOne
+      · cases hOne
+      rename_i hOk
+      simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.or_eq_true, Bool.and_eq_true] at hOk
+      rcases hOk with ⟨hMa, _⟩ | hWalk
+      · exact checkMemAccess_sound hEnv hMa
+      · exact walkReadOk_sound hEnv hWalk
     | store sz base off _ | storeImm sz base off _ =>
-      simp only [checkAndStepStmt] at hOne
+      simp only [checkAndStepStmtCore] at hOne
       cases hMa : checkMemAccess env true (env.getReg base) off.toInt (rodataStride sz) with
       | false => simp [hMa] at hOne
       | true => exact checkMemAccess_sound hEnv hMa
@@ -527,7 +560,7 @@ theorem cursorInv_stmt_in_bounds {cert : DataLenBoundsCert} {layout : DataLenLay
       exact access_in_bounds_below_acc (by omega)
     | syscall dst? sym args =>
       simp only [StmtAccessInBounds]
-      simp only [checkAndStepStmt] at hOne
+      simp only [checkAndStepStmtCore] at hOne
       by_cases hMemR : isMemReadSyscall sym = true
       · simp only [hMemR, ↓reduceIte]
         have hNotPure : isPureSyscall sym = false := by

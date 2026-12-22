@@ -142,7 +142,7 @@ private theorem slot_access_of_eff {layout : DataLenLayout} {mem : UInt64 → UI
     (hSlot : layout.slots[slot]? = some s) (hMin : minL ≤ s.curDataLen mem)
     (hAddr : (addr.toNat : Int) = (s.basePtr.toNat : Int) + 88 + eff)
     (hChk : (if isWrite then
-        decide (-88 ≤ eff ∧ eff + (w : Int) ≤ -8) || decide (0 ≤ eff ∧ eff.toNat + w ≤ minL)
+        decide (-87 ≤ eff ∧ eff + (w : Int) ≤ -8) || decide (0 ≤ eff ∧ eff.toNat + w ≤ minL)
       else
         decide (-88 ≤ eff ∧ eff + (w : Int) ≤ 0) || decide (0 ≤ eff ∧ eff.toNat + w ≤ minL)) = true) :
     AccountDataAccessInBounds (layout.liveRegions mem) addr w := by
@@ -152,7 +152,7 @@ private theorem slot_access_of_eff {layout : DataLenLayout} {mem : UInt64 → UI
     · simpa [Bool.or_eq_true, decide_eq_true_eq] using hChk
     · simp only [↓reduceIte, Bool.or_eq_true, decide_eq_true_eq] at hChk
       rcases hChk with ⟨h1, h2⟩ | hR
-      · exact Or.inl ⟨h1, by omega⟩
+      · exact Or.inl ⟨by omega, by omega⟩
       · exact Or.inr hR
   rcases hCases with ⟨_, _⟩ | ⟨_, _⟩
   · exact access_in_bounds_of_header hSlot (by omega) (by omega)
@@ -167,7 +167,7 @@ private theorem slotBase_access_sound {layout : DataLenLayout} {env : DataLenEnv
     (hChk : checkSlotBaseAccess env isWrite slot disp w = true) :
     AccountDataAccessInBounds (layout.liveRegions mem) addr w := by
   have hShift : (if isWrite then
-      decide (-88 ≤ disp - 88 ∧ disp - 88 + (w : Int) ≤ -8) ||
+      decide (-87 ≤ disp - 88 ∧ disp - 88 + (w : Int) ≤ -8) ||
         decide (0 ≤ disp - 88 ∧ (disp - 88).toNat + w ≤ env.getMinLen slot)
     else
       decide (-88 ≤ disp - 88 ∧ disp - 88 + (w : Int) ≤ 0) ||
@@ -178,6 +178,29 @@ private theorem slotBase_access_sound {layout : DataLenLayout} {env : DataLenEnv
     all_goals rcases hChk with ⟨h1, h2⟩ | ⟨h1, h2⟩
     all_goals first | exact Or.inl ⟨by omega, by omega⟩ | exact Or.inr ⟨by omega, by omega⟩
   exact slot_access_of_eff hLive hs hMin (by omega) hShift
+
+/-- A header read through a walk slot stays in the slot header. -/
+theorem walkReadOk_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
+    {base : VReg} {off : Int16} {w : Nat} (hEnv : DataLenEnvHolds layout env st)
+    (h : walkReadOk env base off.toInt w = true) :
+    AccountDataAccessInBounds (layout.liveRegions st.mem) (st.vregs base + signExt16 off) w := by
+  unfold walkReadOk at h
+  split at h
+  · rename_i r hw
+    have hF := walkGet_sound hEnv.hWalk hw
+    rcases hF with ⟨_, _, s, hs, hv⟩
+    simp only [decide_eq_true_eq] at h
+    have hNW := s.hNoWrap
+    have hVNat : (st.vregs base).toNat = s.basePtr.toNat := congrArg UInt64.toNat hv
+    have hoLe : off.toInt < 32768 := Int16.toInt_lt off
+    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    refine slotBase_access_sound (env := env) (isWrite := false)
+      (slot := layout.slots.length - (st.vregs r).toNat) (disp := off.toInt)
+      hEnv.hLive hs (hEnv.hMinLen _ s hs) (by omega) ?_
+    simp only [checkSlotBaseAccess, Bool.false_eq_true, ↓reduceIte, Bool.or_eq_true,
+      decide_eq_true_eq]
+    exact Or.inl h
+  · cases h
 
 /-- General bounds soundness for ANY access width `w ≤ 1024` (covering both direct IR loads/stores
     with `w ∈ {1, 2, 4, 8}` and memory-reading syscalls `sol_log_` / `sol_set_return_data`). -/
@@ -268,6 +291,18 @@ theorem checkMemAccess_sound_width {layout : DataLenLayout} {env : DataLenEnv} {
     have hDp := s.dataPtr_toNat
     have hD := layout.hIxDisj s hsMem
     omega
+  | progId =>
+    rw [hk] at hBase hChk
+    change (st.vregs base).toNat = layout.ixBase.toNat + layout.ixLen at hBase
+    simp only [checkMemAccess, Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at hChk
+    rcases hChk with ⟨_, h1, h2⟩
+    have hNW := layout.hProgNW
+    have hIxGe := layout.hIxGe
+    have hAddr := signExt16_add_toNat (a := st.vregs base) (off := off) (by omega) (by omega)
+    refine access_in_bounds_of_disjoint fun s hsMem => Or.inr ?_
+    have hDp := s.dataPtr_toNat
+    have hD := layout.hIxDisj s hsMem
+    omega
   | stackPtr =>
     rw [hk] at hBase hChk
     rcases hBase with ⟨hLo, hHi⟩
@@ -332,6 +367,35 @@ private theorem loadBytes_b8_storeBytes_disjoint (mem : UInt64 → UInt8) (wAddr
   simp only [loadBytes, h0, hByte 1 (by decide), hByte 2 (by decide), hByte 3 (by decide),
     hByte 4 (by decide), hByte 5 (by decide), hByte 6 (by decide), hByte 7 (by decide)]
 
+private theorem loadBytes_b1_storeBytes_disjoint (mem : UInt64 → UInt8) (wAddr rAddr : UInt64)
+    (sz : MemSize) (val : UInt64) (hNWw : wAddr.toNat + rodataStride sz < 2 ^ 64)
+    (hDisj : wAddr.toNat + rodataStride sz ≤ rAddr.toNat ∨ rAddr.toNat + 1 ≤ wAddr.toNat) :
+    loadBytes (storeBytes mem wAddr sz val) rAddr .b1 = loadBytes mem rAddr .b1 := by
+  have hNe : ∀ (j : UInt64), j.toNat < rodataStride sz → (rAddr == wAddr + j) = false := by
+    intro j hj
+    apply beq_eq_false_iff_ne.mpr
+    intro hEq
+    have hNat := congrArg UInt64.toNat hEq
+    rw [UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)] at hNat
+    omega
+  have hNe0 : (rAddr == wAddr) = false := by
+    have := hNe 0 (by cases sz
+                      all_goals decide)
+    simpa using this
+  have h0 : storeBytes mem wAddr sz val rAddr = mem rAddr := by
+    cases sz with
+    | b1 => simp only [storeBytes, writeByte, hNe0, Bool.false_eq_true, ↓reduceIte]
+    | b2 =>
+      simp only [storeBytes, writeByte, hNe0, hNe 1 (by decide), Bool.false_eq_true, ↓reduceIte]
+    | b4 =>
+      simp only [storeBytes, writeByte, hNe0, hNe 1 (by decide), hNe 2 (by decide),
+        hNe 3 (by decide), Bool.false_eq_true, ↓reduceIte]
+    | b8 =>
+      simp only [storeBytes, writeByte, hNe0, hNe 1 (by decide), hNe 2 (by decide),
+        hNe 3 (by decide), hNe 4 (by decide), hNe 5 (by decide), hNe 6 (by decide),
+        hNe 7 (by decide), Bool.false_eq_true, ↓reduceIte]
+  simp only [loadBytes, h0]
+
 theorem slot_headers_agree_of_disj {layout : DataLenLayout} {mem : UInt64 → UInt8}
     {wAddr : Ptr} {sz : MemSize} {val : UInt64}
     (hNWw : wAddr.toNat + rodataStride sz < 2 ^ 64)
@@ -340,7 +404,8 @@ theorem slot_headers_agree_of_disj {layout : DataLenLayout} {mem : UInt64 → UI
     (hIxL : wAddr.toNat + rodataStride sz ≤ layout.ixBase.toNat - 8 ∨
       layout.ixBase.toNat ≤ wAddr.toNat)
     (hDisj : ∀ s ∈ layout.slots,
-      wAddr.toNat + rodataStride sz ≤ s.basePtr.toNat + 80 ∨ s.basePtr.toNat + 88 ≤ wAddr.toNat) :
+      (wAddr.toNat + rodataStride sz ≤ s.basePtr.toNat + 80 ∨ s.basePtr.toNat + 88 ≤ wAddr.toNat) ∧
+      (wAddr.toNat + rodataStride sz ≤ s.basePtr.toNat ∨ s.basePtr.toNat + 1 ≤ wAddr.toNat)) :
     layout.HeadersAgree mem (storeBytes mem wAddr sz val) := by
   have hInNW := layout.hInputNW
   have hIxNW := layout.hIxNW
@@ -357,17 +422,17 @@ theorem slot_headers_agree_of_disj {layout : DataLenLayout} {mem : UInt64 → UI
   have h80 : (s.basePtr + ABI.accDataLenOffset).toNat = s.basePtr.toNat + 80 := by
     rw [UInt64.toNat_add, show ABI.accDataLenOffset.toNat = 80 from rfl,
       Nat.mod_eq_of_lt (by omega)]
-  exact loadBytes_b8_storeBytes_disjoint _ _ _ _ _ hNWw (by omega)
-    (by rcases hDisj s hs with hL | hR
+  refine ⟨loadBytes_b8_storeBytes_disjoint _ _ _ _ _ hNWw (by omega)
+    (by rcases (hDisj s hs).1 with hL | hR
         · left
           omega
         · right
-          omega)
+          omega), loadBytes_b1_storeBytes_disjoint _ _ _ _ _ hNWw (hDisj s hs).2⟩
 
 private theorem slot_write_headers_agree {layout : DataLenLayout} {mem : UInt64 → UInt8}
     {slot : Nat} {s : SlotLayout} {wAddr : Ptr} {sz : MemSize} {val : UInt64}
     (hLive : layout.LiveBoundsIntact mem) (hSlot : layout.slots[slot]? = some s)
-    (hRange : (s.basePtr.toNat ≤ wAddr.toNat ∧ wAddr.toNat + rodataStride sz ≤ s.basePtr.toNat + 80) ∨
+    (hRange : (s.basePtr.toNat + 1 ≤ wAddr.toNat ∧ wAddr.toNat + rodataStride sz ≤ s.basePtr.toNat + 80) ∨
       (s.basePtr.toNat + 88 ≤ wAddr.toNat ∧
         wAddr.toNat + rodataStride sz ≤ s.basePtr.toNat + 88 + s.curDataLen mem)) :
     layout.HeadersAgree mem (storeBytes mem wAddr sz val) := by
@@ -391,18 +456,14 @@ private theorem slot_write_headers_agree {layout : DataLenLayout} {mem : UInt64 
       exact Option.some.inj hSlot
     rw [hss]
     rcases hRange with ⟨_, _⟩ | ⟨_, _⟩
-    · left
-      omega
-    · right
-      omega
+    · exact ⟨Or.inl (by omega), Or.inr (by omega)⟩
+    · exact ⟨Or.inr (by omega), Or.inr (by omega)⟩
   · have hD := layout.hDisjSlots j slot layout.slots[j] s (List.getElem?_eq_getElem hj) hSlot hEqIdx
     rcases hD with hL | hR
-    · right
-      rcases hRange with ⟨_, _⟩ | ⟨_, _⟩
-      all_goals omega
-    · left
-      rcases hRange with ⟨_, _⟩ | ⟨_, _⟩
-      all_goals omega
+    · rcases hRange with ⟨_, _⟩ | ⟨_, _⟩
+      all_goals exact ⟨Or.inr (by omega), Or.inr (by omega)⟩
+    · rcases hRange with ⟨_, _⟩ | ⟨_, _⟩
+      all_goals exact ⟨Or.inl (by omega), Or.inl (by omega)⟩
 
 private theorem slotBase_write_headers {layout : DataLenLayout} {env : DataLenEnv}
     {mem : UInt64 → UInt8} {slot : Nat} {disp : Int} {s : SlotLayout} {addr : Ptr}
@@ -490,10 +551,9 @@ theorem checkWrite_preserves_headers {layout : DataLenLayout} {env : DataLenEnv}
     have hIxGe := layout.hIxGe
     refine slot_headers_agree_of_disj (by omega) (Or.inl (by omega)) (Or.inl (by omega))
       fun s' _ => ?_
-    left
     have hGe := s'.hGeLo
-    omega
-  | ixLen | numAccs | ixData _ | rodataPtr | slotDataLen _ | slotStrideUnaligned _ | slotStride _
+    exact ⟨Or.inl (by omega), Or.inl (by omega)⟩
+  | ixLen | numAccs | progId | ixData _ | rodataPtr | slotDataLen _ | slotStrideUnaligned _ | slotStride _
   | constVal _ | cmpLen _ _ _ | unknown =>
     rw [hk] at hChk
     simp [checkMemAccess] at hChk

@@ -42,9 +42,10 @@ private def propagateTerm (blocks : List Block) (blk : Block) (env1 : DataLenEnv
   | .brCmp _ _ _ tBlk tArgs eBlk eArgs
   | .brCmpImm _ _ _ tBlk tArgs eBlk eArgs =>
     let (tEnv, eEnv) := refineTerm blk.term env1
-    match pushEdge (envMap, wl) tBlk tArgs tEnv with
+    let (tOk, eOk) := termFeasible blk.term env1
+    match (if tOk then pushEdge (envMap, wl) tBlk tArgs tEnv else some (envMap, wl)) with
     | none => none
-    | some st1 => pushEdge st1 eBlk eArgs eEnv
+    | some st1 => if eOk then pushEdge st1 eBlk eArgs eEnv else some st1
   | .ret _ | .unreach => some (envMap, wl)
 
 /-- Bounded worklist abstract interpreter synthesizing a `FuncDataLenCert` for one function. -/
@@ -90,14 +91,10 @@ def synthFuncDataLenCert (numSlots curRank : Nat) (helpers : List Func)
         blocks := envMap }
     if checkFuncDataLenBounds numSlots helpers helperCerts f fcert then some fcert else none
 
-/-- Synthesize a `DataLenBoundsCert` for `prog` and validate it with `checkDataLenBounds`.
-    `ixParam` types the second entry register as the instruction-data pointer (SIMD-0321). Such a
-    certificate is covered only by the `ValidDataLenIxEntry` soundness theorem.
-    Only helpers with a contract in `helperSpecs` get a certificate.  Helpers without one are
-    skipped: no unknown-parameter certificate is synthesized for them. -/
-def synthDataLenBoundsCert (prog : Program) (maxSlots : Nat := 16)
-    (helperSpecs : List (String × Array PtrKind × List (Nat × Nat) × PtrKind) := [])
-    (ixParam : Bool := false) :
+/-- Synthesize and check a certificate using at most `maxSlots` account slots. -/
+private def synthAtMaxSlots (prog : Program) (maxSlots : Nat)
+    (helperSpecs : List (String × Array PtrKind × List (Nat × Nat) × PtrKind))
+    (ixParam : Bool) :
     Option DataLenBoundsCert :=
   let helpers := prog.helpers.toList
   let helperCerts? : Option (Nat × List (String × FuncDataLenCert)) :=
@@ -125,5 +122,20 @@ def synthDataLenBoundsCert (prog : Program) (maxSlots : Nat := 16)
       match cands.find? (fun n => checkDataLenBounds { minSlots := n, entry := ecert, helpers := hcerts } prog) with
       | some n => some { minSlots := n, entry := ecert, helpers := hcerts }
       | none => none
+
+/-- Synthesize a `DataLenBoundsCert` for `prog` and validate it with `checkDataLenBounds`.
+    A one-slot limit is tried first, so that a walk over a runtime account count does not demand
+    more accounts than the program reads.
+    `ixParam` types the second entry register as the instruction-data pointer (SIMD-0321). Such a
+    certificate is covered only by the `ValidDataLenIxEntry` soundness theorem.
+    Only helpers with a contract in `helperSpecs` get a certificate.  Helpers without one are
+    skipped: no unknown-parameter certificate is synthesized for them. -/
+def synthDataLenBoundsCert (prog : Program) (maxSlots : Nat := 16)
+    (helperSpecs : List (String × Array PtrKind × List (Nat × Nat) × PtrKind) := [])
+    (ixParam : Bool := false) :
+    Option DataLenBoundsCert :=
+  match synthAtMaxSlots prog (min 1 maxSlots) helperSpecs ixParam with
+  | some c => some c
+  | none => synthAtMaxSlots prog maxSlots helperSpecs ixParam
 
 end LeanSVM.Compiler.DataLenBounds

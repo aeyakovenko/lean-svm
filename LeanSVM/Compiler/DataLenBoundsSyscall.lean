@@ -5,7 +5,7 @@
   `sol_invoke_signed_c`) and dynamic terminator branch-refinement soundness (`refineTerm_jump`)
   for `checkDataLenBounds` (`aeyakovenko/lean-svm#136`).
 -/
-import LeanSVM.Compiler.DataLenBoundsTransfer
+import LeanSVM.Compiler.DataLenBoundsWalkSound
 
 set_option autoImplicit false
 
@@ -104,7 +104,9 @@ private theorem headersAgree_of_mem_eq_above {layout : DataLenLayout} {m1 m2 : U
   have hAddr : (s.basePtr + ABI.accDataLenOffset).toNat = s.basePtr.toNat + 80 := by
     rw [UInt64.toNat_add, show ABI.accDataLenOffset.toNat = 80 from rfl,
       Nat.mod_eq_of_lt (by omega)]
-  exact hWord _ (by omega) (by omega)
+  refine ⟨hWord _ (by omega) (by omega), ?_⟩
+  have h0 : m2 s.basePtr = m1 s.basePtr := hEq _ (by omega)
+  simp only [loadBytes, h0]
 
 /-- Non-CPI syscalls (`isPureSyscall`, `isMemReadSyscall`, stack-targeted `isStackOutSyscall`)
     preserve both `layout.HeadersAgree st.mem mem'` and `md'.cpiHandler = md.cpiHandler`. -/
@@ -292,8 +294,9 @@ def TermEdgesOk (blocks : List Block) (fcert : FuncDataLenCert) (envEnd : DataLe
   | .brCmp _ _ _ tBlk tArgs eBlk eArgs
   | .brCmpImm _ _ _ tBlk tArgs eBlk eArgs =>
     let (tEnv, eEnv) := refineTerm t envEnd
-    checkEdge blocks fcert.blocks tEnv tBlk tArgs = true ∧
-    checkEdge blocks fcert.blocks eEnv eBlk eArgs = true
+    let (tOk, eOk) := termFeasible t envEnd
+    (tOk = true → checkEdge blocks fcert.blocks tEnv tBlk tArgs = true) ∧
+    (eOk = true → checkEdge blocks fcert.blocks eEnv eBlk eArgs = true)
   | .ret v => PtrKind.le (envEnd.getReg v) fcert.retKind = true
   | .unreach => True
 
@@ -335,7 +338,7 @@ theorem refineKind_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRSta
         · exact Nat.zero_le _
       | ult | ule | slt | sle | sgt | sge => exact Nat.zero_le _
     exact ⟨hEnv.hLive, hEnv.hPreCpi, hEnv.hRegs, hEnv.hMinLen, hEnv.hIxPre,
-      Nat.max_le.mpr ⟨hEnv.hIxMin, hLow⟩, hEnv.hNum⟩
+      Nat.max_le.mpr ⟨hEnv.hIxMin, hLow⟩, hEnv.hNum, hEnv.hWalk⟩
   | numAccs =>
     change v = UInt64.ofNat layout.slots.length at hk
     dsimp only [refineKind]
@@ -347,7 +350,7 @@ theorem refineKind_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRSta
       subst hop'
       have h : v = bound := eq_of_beq hCmp
       refine ⟨hEnv.hLive, hEnv.hPreCpi, hEnv.hRegs, hEnv.hMinLen, hEnv.hIxPre, hEnv.hIxMin,
-        fun n hn => ?_⟩
+        fun n hn => ?_, hEnv.hWalk⟩
       cases hn
       rw [← h, hk, UInt64.toNat_ofNat', Nat.mod_eq_of_lt layout.hNumLt]
     · exact hEnv
@@ -366,7 +369,7 @@ theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
     rcases hEval with ⟨rfl, rfl⟩
     exact ⟨env, hTerm, hEnv⟩
   | br cond tBlk tArgs eBlk eArgs =>
-    simp only [TermEdgesOk, refineTerm] at hTerm
+    simp only [TermEdgesOk, refineTerm, termFeasible, true_implies] at hTerm
     simp only [evalIRTerm] at hEval
     cases hkc : env.getReg cond with
     | cmpLen op slot bound =>
@@ -406,7 +409,7 @@ theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
         rcases hEval with ⟨rfl, rfl⟩
         exact ⟨env, hTerm.2, hEnv⟩
   | brCmp op lhs rhs tBlk tArgs eBlk eArgs =>
-    simp only [TermEdgesOk, refineTerm] at hTerm
+    simp only [TermEdgesOk, refineTerm, termFeasible, true_implies] at hTerm
     simp only [evalIRTerm] at hEval
     have hl := hEnv.hRegs lhs
     have hr := hEnv.hRegs rhs
@@ -451,17 +454,21 @@ theorem refineTerm_jump {layout : DataLenLayout} {blocks : List Block}
     simp only [TermEdgesOk, refineTerm] at hTerm
     simp only [evalIRTerm] at hEval
     have hl := hEnv.hRegs lhs
+    have hFeas := termFeasible_of_eval (op := op) (lhs := lhs) (imm := imm) (tBlk := tBlk)
+      (eBlk := eBlk) (tArgs := tArgs) (eArgs := eArgs) hEnv
     split at hEval
     · rename_i hc
       simp only [IRTermResult.jump.injEq] at hEval
       rcases hEval with ⟨rfl, rfl⟩
-      exact ⟨_, hTerm.1, refineKind_sound hEnv hl hc⟩
+      exact ⟨_, hTerm.1 (hFeas.1 hc), walkRefine_sound (refineKind_sound hEnv hl hc) hc⟩
     · rename_i hc
       simp only [IRTermResult.jump.injEq] at hEval
       rcases hEval with ⟨rfl, rfl⟩
-      exact ⟨_, hTerm.2, refineKind_sound hEnv hl (by
+      have hInv : op.invert.evalU64 (st.vregs lhs) (signExt32 imm) = true := by
         rw [cmpOp_evalU64_invert, Bool.not_eq_true']
-        exact Bool.eq_false_iff.mpr hc)⟩
+        exact Bool.eq_false_iff.mpr hc
+      exact ⟨_, hTerm.2 (hFeas.2 (Bool.eq_false_iff.mpr hc)),
+        walkRefine_sound (refineKind_sound hEnv hl hInv) hInv⟩
   | ret _ | unreach => simp [evalIRTerm] at hEval
 
 end LeanSVM.Compiler.DataLenBounds

@@ -94,6 +94,31 @@ theorem endKindOp_sound {layout : DataLenLayout} {env : DataLenEnv} {st : IRStat
   have hr := hEnv.hRegs rhs
   unfold endKindOp at h
   split at h
+  · rename_i off hkl hkr
+    split at h
+    · rename_i hc
+      cases h
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      rcases hc with ⟨hop, rfl⟩
+      have hop' : op = .add64 := by
+        cases op
+        all_goals first | rfl | cases hop
+      subst hop'
+      rw [hkl] at hl
+      rw [hkr] at hr
+      rcases hl with ⟨_, _, hVNat⟩
+      change st.vregs rhs = UInt64.ofNat layout.ixLen at hr
+      have hb : (st.vregs rhs).toNat = layout.ixLen := by
+        rw [hr, UInt64.toNat_ofNat', Nat.mod_eq_of_lt layout.hIxLen]
+      have hNW := layout.hProgNW
+      have hC : evalBinOp .add64 (st.vregs lhs) (st.vregs rhs) =
+          st.vregs lhs + st.vregs rhs := by
+        simp [evalBinOp, BinOp.is32, BinOp.toAluOp, evalAlu64]
+      show (evalBinOp .add64 (st.vregs lhs) (st.vregs rhs)).toNat =
+        layout.ixBase.toNat + layout.ixLen
+      rw [hC, UInt64.toNat_add, Nat.mod_eq_of_lt (by omega)]
+      omega
+    · cases h
   · rename_i s s' n hkl hkr hn
     split at h
     · rename_i hc
