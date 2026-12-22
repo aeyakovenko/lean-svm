@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslAuto
 import LeanSVM.Verify.TransactionBetween
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslPubkeyQuery
@@ -106,53 +107,10 @@ abbrev Ends (stop : Nat) : Nat → ByteArray → Prop := fun _ data =>
 abbrev Voted (ballot : Pubkey) : Nat → ByteArray → Prop := fun _ data =>
   byteArrayReadU64 data 0 = MARK ∧ 48 ≤ data.size ∧ byteArrayReadU64 data 8 ≠ 0 ∧ byteArrayReadPubkey data 16 = ballot
 
-private theorem cast_safe : cast.toUpdate2.Safe :=
-  cast.safe (spec₁ := ballotSpec) (spec₂ := markSpec) (.inl (by simp [cast])) (by simp [cast]) rfl rfl
-    (by simp [cast]) rfl rfl (fun _ _ _ _ _ _ _ _ _ => by
-      simp only [cast, putPubkey, Writes.put, Writes.nil, Contract.Fits, List.mem_cons, List.not_mem_nil, or_false]
-      constructor
-      · rintro f rfl
-        dsimp only
-        decide
-      · rintro f (rfl | rfl | rfl | rfl | rfl)
-        all_goals dsimp only
-        all_goals decide)
-
-private theorem clear_safe : clear.toUpdate.Safe :=
-  clear.safe (specT := markSpec) (by simp [clear]) rfl rfl (fun _ _ _ _ _ _ _ _ _ f hf => by
-    simp only [clear, Writes.put, Writes.nil, List.mem_cons, List.not_mem_nil, or_false] at hf
-    rw [hf]
-    dsimp only
-    decide)
-
-private theorem fitsAccounts (x : Query.Inputs (Fin 2))
-    (sat : ∀ p ∈ [((0 : Fin 2), ballotSpec), (1, markSpec)], p.2.Sat x p.1) :
-    24 ≤ (x.acct 0).data.size ∧ 48 ≤ (x.acct 1).data.size :=
-  ⟨(sat (0, ballotSpec) (by simp)).minSize_le, (sat (1, markSpec) (by simp)).minSize_le⟩
-
-private theorem cast_bounded : cast.toUpdate2.Bounded :=
-  cast.bounded
-    (fun p hp => by
-      simp only [cast, List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl
-      all_goals decide)
-    (fun x _ sat _ => by
-      have own0 : ballotSpec.Sat x 0 := sat (0, ballotSpec) (by simp [cast])
-      have own1 : markSpec.Sat x 1 := sat (1, markSpec) (by simp [cast])
-      exact ⟨own0.fits (by decide) (by decide), fun _ _ => ⟨own0.fits (by decide) (by decide), fun _ _ =>
-        ⟨own1.fits (by decide) (by decide), fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩⟩⟩)
-
-private theorem clear_bounded : clear.toUpdate.Bounded :=
-  clear.bounded
-    (fun p hp => by
-      simp only [clear, List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl
-      all_goals decide)
-    (fun x _ sat _ => by
-      have own0 : ballotSpec.Sat x 0 := sat (0, ballotSpec) (by simp [clear])
-      have own1 : markSpec.Sat x 1 := sat (1, markSpec) (by simp [clear])
-      exact ⟨own0.fits (by decide) (by decide), fun _ _ =>
-        ⟨⟨own1.fits (by decide) (by decide), trivial⟩, fun _ _ => trivial⟩⟩)
+private theorem cast_safe : cast.toUpdate2.Safe := by dsl_safe cast
+private theorem clear_safe : clear.toUpdate.Safe := by dsl_safe clear
+private theorem cast_bounded : cast.toUpdate2.Bounded := by dsl_bounded cast
+private theorem clear_bounded : clear.toUpdate.Bounded := by dsl_bounded clear
 
 private theorem entry_eq : entry = dispatchRows rows Err.invalidInstructionData :=
   funext fun _ => DslEvent.verifiedBody_eq _ _
@@ -169,8 +127,7 @@ private theorem marked (data : ByteArray) (size : 48 ≤ data.size) (pk : Pubkey
       24 (u64ToLeBytes pk.w1)) 32 (u64ToLeBytes pk.w2)) 40 (u64ToLeBytes pk.w3)
     byteArrayReadU64 new 0 = byteArrayReadU64 data 0 ∧ byteArrayReadU64 new 8 = 1 ∧
       byteArrayReadPubkey new 16 = pk := by
-  have fit (p : Nat) (le : p ≤ 40) : p + 8 ≤ data.size := by omega
-  simp [byteArrayReadPubkey, byteArrayReadU64_patch_disjoint, byteArrayReadU64_patch_u64, patch_size, fit]
+  dsl_read_back
 
 /-- Each instruction of the program keeps the record at `ballot` or `mark`, if both handlers do. -/
 private theorem both {known : Chain → Prop} {key : Pubkey} {size : Nat} {P : Nat → ByteArray → Prop}
@@ -226,33 +183,21 @@ private theorem voted_kept (ballot mark : Pubkey) (ballotSize size stop : Nat) :
       rw [show x.acct cast.first = x.acct 0 from rfl] at voted
       rw [voted.1] at tag
       exact absurd tag (by decide)
-    · simp only [cast, Query.query_bind, Query.word] at read compute
-      obtain ⟨_, _, _, _, _, third, _, _, pair⟩ := read
-      cases third
-      cases pair
-      rw [Scalar.eval_ok_bind] at compute
-      obtain ⟨_, _, rest⟩ := compute
-      rw [Scalar.eval_ok_bind] at rest
-      obtain ⟨_, unused, _⟩ := rest
-      rw [Scalar.eval_ok_require, beq_iff_eq] at unused
-      exact absurd unused voted.2.2.1
+    · dsl_unpack cast at read compute
+      subst read
+      exact absurd compute.2.1 voted.2.2.1
   · refine clear.entryKeepsGiven clear_safe clear_bounded _
       (fun _ _ x slot v _ known _ _ _ read compute _ _ voted => ?_)
     obtain ⟨c, ⟨ends, early⟩, now, seen⟩ := known
-    simp only [clear, Query.query_bind, Query.word, Query.same] at read compute
-    obtain ⟨_, first, _, same, pair⟩ := read
-    cases first
-    cases same
-    cases pair
-    rw [Scalar.eval_ok_bind] at compute
-    obtain ⟨_, stored, later⟩ := compute
-    rw [Scalar.eval_ok_require] at stored
-    rw [Scalar.eval_ok_require, decide_eq_true_eq, UInt64.le_iff_toNat_le] at later
+    dsl_unpack clear at read compute
+    subst read
+    obtain ⟨stored, later⟩ := compute
     change decide (byteArrayReadPubkey (x.acct 1).data 16 = x.key 0) = true at stored
+    change (byteArrayReadU64 (x.acct 0).data 16) ≤ slot at later
+    rw [UInt64.le_iff_toNat_le] at later
     rw [show x.acct clear.target = x.acct 1 from rfl] at voted
     rw [decide_eq_true_eq, voted.2.2.2] at stored
     have end_ := (ends.seen (seen 0) stored.symm).2.2.2.2
-    change (byteArrayReadU64 (x.acct 0).data 16).toNat ≤ slot.toNat at later
     rw [end_, ← now] at later
     omega
 
@@ -292,19 +237,10 @@ private theorem cast_step {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey
       exact fun _ => rfl
     have key0 : x.key 0 = ballot := key 0
     have key1 : x.key 1 = mark := key 1
-    simp only [cast, Query.query_bind, Query.word] at read compute
-    obtain ⟨_, _, _, stopEq, _, votedEq, _, keyEq, pair⟩ := read
-    cases stopEq
-    cases votedEq
-    cases keyEq
-    have value := (Except.ok.inj pair).symm
-    rw [value] at compute
-    rw [Scalar.eval_ok_bind] at compute
-    obtain ⟨_, inTime, rest⟩ := compute
-    rw [Scalar.eval_ok_require, decide_eq_true_eq, UInt64.lt_iff_toNat_lt] at inTime
-    rw [Scalar.eval_ok_bind] at rest
-    obtain ⟨_, unused, _⟩ := rest
-    rw [Scalar.eval_ok_require, beq_iff_eq] at unused
+    dsl_unpack cast at read compute
+    rw [← read] at compute
+    obtain ⟨inTime, unused, -⟩ := compute
+    rw [UInt64.lt_iff_toNat_lt] at inTime
     change c.slot.toNat < (byteArrayReadU64 (x.acct 0).data 16).toNat at inTime
     change byteArrayReadU64 (x.acct 1).data 8 = 0 at unused
     have funded : ∀ (i : Fin 2) (spec : AccountSpec (Fin 2)), spec.owner = .program → spec.Sat x i →
@@ -336,7 +272,7 @@ private theorem cast_step {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey
     have written := accts mark
     rw [ite_eq_left writable] at written
     have other : mark ≠ x.key cast.first := fun h => distinct ((h.symm.trans key1.symm))
-    have voter : v.2.2.2 = ballot := (congrArg (fun t => t.2.2.2) value).trans key0
+    have voter : v.2.2.2 = ballot := (congrArg (fun t => t.2.2.2) read).symm.trans key0
     have data : (((Contract.words (x.key cast.second) (cast.fields₂ v c.slot new).words).apply
         ((Contract.words (x.key cast.first) (cast.fields₁ v c.slot new).words).apply c.acctOrEmpty)) mark).data =
         patch (patch (patch (patch (patch a.data 8 (u64ToLeBytes 1)) 16 (u64ToLeBytes ballot.w0))
