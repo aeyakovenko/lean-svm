@@ -325,8 +325,12 @@ variable {ι γ α β : Type} {len : UInt64} (h : VerifiedCloseStage ι len γ �
   let a ← (guardedRead (h.specs g) h.errAlias (h.distinct g) (h.read g)).run p
   let slot ← clock
   let b ← (h.compute g a slot).run
-  closeAccountIf (h.shouldClose g a slot b) (p.slot h.target) (p.slot h.dest)
-    (h.closeFields g a slot b) (h.updateFields g a slot b)
+  if h.shouldClose g a slot b then
+    let sameTD ← pubkeyEq (AccountView.keyPtr (p.slot h.target)) (AccountView.keyPtr (p.slot h.dest))
+    SolanaM.require (!sameTD) h.errAlias
+    closeAccountStep (p.slot h.target) (p.slot h.dest) (h.closeFields g a slot b)
+  else
+    (h.updateFields g a slot b).emit (AccountView.dataPtr (p.slot h.target)) (pure ())
   (h.event g a slot b).emit
 
 @[inline] def runNoClock (p : Query.Cursor ι) : SolanaM Unit :=
@@ -355,12 +359,13 @@ theorem bounded_of (g : γ)
   guardedRead_bounded (h.specs g) h.errAlias (h.distinct g) (h.read g) hWf hRead
 
 structure PostOk (g : γ) (xMid : Query.Inputs ι) (slot : UInt64) (a : α) (b : β) : Prop where
-  ixFits  : len.toNat ≤ xMid.ix.size
-  specsOk : ∀ p ∈ h.specs g, p.2.Sat xMid p.1
-  distOk  : ∀ p ∈ h.distinct g, xMid.key p.1 ≠ xMid.key p.2
-  readOk  : (h.read g).eval xMid = .ok a
-  compOk  : (h.compute g a slot).eval = .ok b
-  noOv    : h.shouldClose g a slot b = true →
+  ixFits        : len.toNat ≤ xMid.ix.size
+  specsOk       : ∀ p ∈ h.specs g, p.2.Sat xMid p.1
+  distOk        : ∀ p ∈ h.distinct g, xMid.key p.1 ≠ xMid.key p.2
+  readOk        : (h.read g).eval xMid = .ok a
+  compOk        : (h.compute g a slot).eval = .ok b
+  closeDistinct : h.shouldClose g a slot b = true → xMid.key h.target ≠ xMid.key h.dest
+  noOv          : h.shouldClose g a slot b = true →
     (xMid.acct h.dest).lamports.toNat + (xMid.acct h.target).lamports.toNat < 2 ^ 64
 
 def evalPost (g : γ) (xMid : Query.Inputs ι) (slot : UInt64) :
@@ -369,6 +374,7 @@ def evalPost (g : γ) (xMid : Query.Inputs ι) (slot : UInt64) :
   let a ← (guardedRead (h.specs g) h.errAlias (h.distinct g) (h.read g)).eval xMid
   let b ← (h.compute g a slot).eval
   if h.shouldClose g a slot b then
+    if xMid.key h.target == xMid.key h.dest then throw h.errAlias
     if (xMid.acct h.dest).lamports.toNat + (xMid.acct h.target).lamports.toNat < 2 ^ 64 then
       return (true, (h.closeFields g a slot b).words, h.event g a slot b)
     else throw Err.arithmeticOverflow
@@ -410,25 +416,32 @@ theorem evalPost_ok_iff (g : γ) (xMid : Query.Inputs ι) (slot : UInt64)
       cases hSc : h.shouldClose g a slot b with
       | true =>
         simp only [hSc, ↓reduceIte] at hTail
-        by_cases hNw : (xMid.acct h.dest).lamports.toNat + (xMid.acct h.target).lamports.toNat < 2 ^ 64
-        · simp only [hNw, ↓reduceIte, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hTail
-          obtain ⟨rfl, rfl, rfl⟩ := hTail
-          exact ⟨a, b, ⟨hIx, hS, hD, hR, hComp, fun _ => hNw⟩, hSc, rfl, rfl⟩
-        · simp only [hNw, ↓reduceIte] at hTail
+        by_cases hEqK : xMid.key h.target = xMid.key h.dest
+        · simp only [hEqK, beq_self_eq_true, ↓reduceIte] at hTail
           cases hTail
+        · have hBeqF : (xMid.key h.target == xMid.key h.dest) = false := beq_false_of_ne hEqK
+          simp only [hBeqF, Bool.false_eq_true, ↓reduceIte] at hTail
+          by_cases hNw : (xMid.acct h.dest).lamports.toNat + (xMid.acct h.target).lamports.toNat < 2 ^ 64
+          · simp only [hNw, ↓reduceIte, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hTail
+            obtain ⟨rfl, rfl, rfl⟩ := hTail
+            exact ⟨a, b, ⟨hIx, hS, hD, hR, hComp, fun _ => hEqK, fun _ => hNw⟩, hSc, rfl, rfl⟩
+          · simp only [hNw, ↓reduceIte] at hTail
+            cases hTail
       | false =>
         simp only [hSc, Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure,
           Except.ok.injEq, Prod.mk.injEq] at hTail
         obtain ⟨rfl, rfl, rfl⟩ := hTail
-        exact ⟨a, b, ⟨hIx, hS, hD, hR, hComp, fun h => Bool.noConfusion (hSc.symm.trans h)⟩,
-          hSc, rfl, rfl⟩
+        exact ⟨a, b, ⟨hIx, hS, hD, hR, hComp, fun h => Bool.noConfusion (hSc.symm.trans h),
+          fun h => Bool.noConfusion (hSc.symm.trans h)⟩, hSc, rfl, rfl⟩
     · rintro ⟨a, b, hOk, hSc, hFs, hEv⟩
       refine ⟨a, (guardedRead_eval_ok_iff ..).mpr ⟨hOk.specsOk, hOk.distOk, hOk.readOk⟩, b, hOk.compOk, ?_⟩
       cases hSc' : h.shouldClose g a slot b with
       | true =>
         obtain rfl : closed = true := hSc.symm.trans hSc'
+        have hBeqF : (xMid.key h.target == xMid.key h.dest) = false :=
+          beq_false_of_ne (hOk.closeDistinct hSc')
         simp only [↓reduceIte] at hFs ⊢
-        simp only [hOk.noOv hSc', ↓reduceIte, Pure.pure, Except.pure, hFs, hEv]
+        simp only [hBeqF, Bool.false_eq_true, ↓reduceIte, hOk.noOv hSc', Pure.pure, Except.pure, hFs, hEv]
       | false =>
         obtain rfl : closed = false := hSc.symm.trans hSc'
         simp only [Bool.false_eq_true, ↓reduceIte] at hFs ⊢
@@ -448,6 +461,8 @@ theorem run_ok_of_postOk {g : γ} {xMid : Query.Inputs ι} {p : Query.Cursor ι}
     (packet : p.ix.len.toNat = xMid.ix.size)
     (readsMid : len.toNat ≤ xMid.ix.size → Query.Decodes len.toNat xMid p sMid)
     (time : clock sMid = .ok slot w)
+    (keyT : readPubkey w (AccountView.keyPtr (p.slot h.target)) = xMid.key h.target)
+    (keyD : readPubkey w (AccountView.keyPtr (p.slot h.dest)) = xMid.key h.dest)
     (lamT : AccountView.lamports (p.slot h.target) w = .ok (xMid.acct h.target).lamports w)
     (lamD : AccountView.lamports (p.slot h.dest) w = .ok (xMid.acct h.dest).lamports w)
     (hOk : h.PostOk g xMid slot a b) :
@@ -459,17 +474,23 @@ theorem run_ok_of_postOk {g : γ} {xMid : Query.Inputs ι} {p : Query.Cursor ι}
     (readsMid hOk.ixFits) (bound xMid hOk.ixFits)
   have hFull : (guardedRead (h.specs g) h.errAlias (h.distinct g) (h.read g)).eval xMid = .ok a :=
     (guardedRead_eval_ok_iff ..).mpr ⟨hOk.specsOk, hOk.distOk, hOk.readOk⟩
-  have hIf : closeAccountIf (h.shouldClose g a slot b) (p.slot h.target) (p.slot h.dest)
-      (h.closeFields g a slot b) (h.updateFields g a slot b) w =
-      .ok () (closeIfPostState (h.shouldClose g a slot b) (p.slot h.target) (p.slot h.dest)
-        (h.closeFields g a slot b).words (h.updateFields g a slot b).words
-        (xMid.acct h.target).lamports (xMid.acct h.dest).lamports w) :=
-    (closeAccountIf_ok_iff (fun _ => lamT) (fun _ => lamD)).mpr ⟨hOk.noOv, rfl⟩
-  unfold run
+  have hPk : pubkeyEq (AccountView.keyPtr (p.slot h.target)) (AccountView.keyPtr (p.slot h.dest)) w =
+      .ok (decide (xMid.key h.target = xMid.key h.dest)) w := by
+    rw [(pubkeyEq_ok_iff ..).mpr ⟨rfl, rfl⟩, keyT, keyD]
+  unfold run postState
   simp only [Bind.bind, SolanaM.bind, hPre, SolanaM.require, enough, ↓reduceIte,
-    SolanaM.pure, hGr, hFull, Query.result, time, Query.Scalar.valid, hOk.compOk,
-    hIf, DeclEvent.emit_eq]
-  rfl
+    SolanaM.pure, hGr, hFull, Query.result, time, Query.Scalar.valid, hOk.compOk]
+  cases hSc : h.shouldClose g a slot b with
+  | true =>
+    have hNe : decide (xMid.key h.target = xMid.key h.dest) = false :=
+      decide_eq_false (hOk.closeDistinct hSc)
+    have hStep := closeAccountStep_ok (clearFields := h.closeFields g a slot b) lamT lamD (hOk.noOv hSc)
+    simp only [↓reduceIte, SolanaM.bind, hPk, hNe, Bool.not_false, SolanaM.pure, hStep,
+      DeclEvent.emit_eq, closeIfPostState]
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte, SolanaM.bind,
+      congrFun ((h.updateFields g a slot b).valid _ _) w, wordStores_eq, Pure.pure, SolanaM.pure,
+      DeclEvent.emit_eq, closeIfPostState]
 
 theorem run_post_error {g : γ} {xMid : Query.Inputs ι} {p : Query.Cursor ι} {s sMid w : SvmState}
     {clock : SolanaM UInt64} {slot e : UInt64}
@@ -478,6 +499,8 @@ theorem run_post_error {g : γ} {xMid : Query.Inputs ι} {p : Query.Cursor ι} {
     (packet : p.ix.len.toNat = xMid.ix.size)
     (readsMid : len.toNat ≤ xMid.ix.size → Query.Decodes len.toNat xMid p sMid)
     (time : clock sMid = .ok slot w)
+    (keyT : readPubkey w (AccountView.keyPtr (p.slot h.target)) = xMid.key h.target)
+    (keyD : readPubkey w (AccountView.keyPtr (p.slot h.dest)) = xMid.key h.dest)
     (lamT : AccountView.lamports (p.slot h.target) w = .ok (xMid.acct h.target).lamports w)
     (lamD : AccountView.lamports (p.slot h.dest) w = .ok (xMid.acct h.dest).lamports w)
     (hErr : h.evalPost g xMid slot = .error e) :
@@ -514,14 +537,26 @@ theorem run_post_error {g : γ} {xMid : Query.Inputs ι} {p : Query.Cursor ι} {
           simp only [hSc, Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure] at hErr
           cases hErr
         | true =>
-          simp only [hSc, ↓reduceIte] at hErr
-          by_cases hNw : (xMid.acct h.dest).lamports.toNat + (xMid.acct h.target).lamports.toNat < 2 ^ 64
-          · simp only [hNw, ↓reduceIte, Pure.pure, Except.pure] at hErr
+          have hPk : pubkeyEq (AccountView.keyPtr (p.slot h.target)) (AccountView.keyPtr (p.slot h.dest)) w =
+              .ok (decide (xMid.key h.target = xMid.key h.dest)) w := by
+            rw [(pubkeyEq_ok_iff ..).mpr ⟨rfl, rfl⟩, keyT, keyD]
+          simp only [hSc, ↓reduceIte] at hErr ⊢
+          by_cases hEqK : xMid.key h.target = xMid.key h.dest
+          · simp only [hEqK, beq_self_eq_true, ↓reduceIte, throw, throwThe, MonadExceptOf.throw] at hErr
             cases hErr
-          · simp only [hNw, ↓reduceIte, throw, throwThe, MonadExceptOf.throw] at hErr
-            cases hErr
-            simp only [closeAccountIf, hSc, ↓reduceIte, closeAccountStep_overflow lamT lamD hNw]
+            simp only [SolanaM.bind, hPk, hEqK, decide_true, Bool.not_true]
             exact ⟨w, rfl⟩
+          · have hBeqF : (xMid.key h.target == xMid.key h.dest) = false := beq_false_of_ne hEqK
+            have hDecF : decide (xMid.key h.target = xMid.key h.dest) = false := decide_eq_false hEqK
+            simp only [hBeqF, Bool.false_eq_true, ↓reduceIte] at hErr
+            by_cases hNw : (xMid.acct h.dest).lamports.toNat + (xMid.acct h.target).lamports.toNat < 2 ^ 64
+            · simp only [hNw, ↓reduceIte, Pure.pure, Except.pure] at hErr
+              cases hErr
+            · simp only [hNw, ↓reduceIte, throw, throwThe, MonadExceptOf.throw] at hErr
+              cases hErr
+              simp only [SolanaM.bind, hPk, hDecF, Bool.not_false, ↓reduceIte,
+                SolanaM.pure, closeAccountStep_overflow lamT lamD hNw]
+              exact ⟨w, rfl⟩
   · simp only [Nat.lt_of_not_ge hIx, ↓reduceIte, throw, throwThe, MonadExceptOf.throw] at hErr
     cases hErr
     simp only [Bind.bind, SolanaM.bind, hPre, SolanaM.require, mt enough.mp hIx]
@@ -535,6 +570,8 @@ theorem run_ok_iff {g : γ} {xMid : Query.Inputs ι} {p : Query.Cursor ι}
     (packet : p.ix.len.toNat = xMid.ix.size)
     (readsMid : len.toNat ≤ xMid.ix.size → Query.Decodes len.toNat xMid p sMid)
     (time : clock sMid = .ok slot w)
+    (keyT : readPubkey w (AccountView.keyPtr (p.slot h.target)) = xMid.key h.target)
+    (keyD : readPubkey w (AccountView.keyPtr (p.slot h.dest)) = xMid.key h.dest)
     (lamT : AccountView.lamports (p.slot h.target) w = .ok (xMid.acct h.target).lamports w)
     (lamD : AccountView.lamports (p.slot h.dest) w = .ok (xMid.acct h.dest).lamports w) :
     h.run clock p s = .ok () sPost ↔
@@ -543,18 +580,18 @@ theorem run_ok_iff {g : γ} {xMid : Query.Inputs ι} {p : Query.Cursor ι}
   · intro hRun
     cases hEv : h.evalPost g xMid slot with
     | error e =>
-      obtain ⟨_, hErr⟩ := h.run_post_error bound hPre packet readsMid time lamT lamD hEv
+      obtain ⟨_, hErr⟩ := h.run_post_error bound hPre packet readsMid time keyT keyD lamT lamD hEv
       rw [hRun] at hErr
       cases hErr
     | ok res =>
       rcases res with ⟨closed, fs, ev⟩
       obtain ⟨a, b, hOk, _, _, _⟩ := (h.evalPost_ok_iff g xMid slot closed fs ev).mp hEv
-      have hDet := h.run_ok_of_postOk bound hPre packet readsMid time lamT lamD hOk
+      have hDet := h.run_ok_of_postOk bound hPre packet readsMid time keyT keyD lamT lamD hOk
       rw [hRun] at hDet
       cases hDet
       exact ⟨a, b, hOk, rfl⟩
   · rintro ⟨a, b, hOk, rfl⟩
-    exact h.run_ok_of_postOk bound hPre packet readsMid time lamT lamD hOk
+    exact h.run_ok_of_postOk bound hPre packet readsMid time keyT keyD lamT lamD hOk
 
 /-- Unified `MemStackOr` frame composition across `prefixStage` + conditional close stage. -/
 theorem stage_frame {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
@@ -568,6 +605,8 @@ theorem stage_frame {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : B
     (packet : (slotCursor b index).ix.len.toNat = xMid.ix.size)
     (readsMid : len.toNat ≤ xMid.ix.size → Query.Decodes len.toNat xMid (slotCursor b index) sMid)
     (time : clock sMid = .ok slot w)
+    (keyT : readPubkey w (AccountView.keyPtr (b.slotPtr (index h.target))) = xMid.key h.target)
+    (keyD : readPubkey w (AccountView.keyPtr (b.slotPtr (index h.dest))) = xMid.key h.dest)
     (lamT : AccountView.lamports (b.slotPtr (index h.target)) w = .ok (xMid.acct h.target).lamports w)
     (lamD : AccountView.lamports (b.slotPtr (index h.dest)) w = .ok (xMid.acct h.dest).lamports w)
     (hNdT : b.nonDup (index h.target) = true) (hNdD : b.nonDup (index h.dest) = true)
@@ -577,7 +616,7 @@ theorem stage_frame {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : B
       Contract.Fits (b.acct (index h.target)).data.size (h.updateFields g a slot bVal).words)
     (hRun : h.run clock (slotCursor b index) s = .ok () sPost) :
     MemStackOr s₀ sPost (fun x => Wpre x ∨ Query.Close.dirty b (index h.target) (index h.dest) x) := by
-  obtain ⟨a, bVal, hOk, rfl⟩ := (h.run_ok_iff bound hPre packet readsMid time lamT lamD).mp hRun
+  obtain ⟨a, bVal, hOk, rfl⟩ := (h.run_ok_iff bound hPre packet readsMid time keyT keyD lamT lamD).mp hRun
   have hCloseMem := closeIfPostState_memStackOr (b := b)
     (i := index h.target) (j := index h.dest)
     (lam := (xMid.acct h.target).lamports) (dstLam := (xMid.acct h.dest).lamports)
@@ -597,6 +636,8 @@ theorem verify_close_stage_contract
         p.ix.len.toNat = xMid.ix.size ∧
         (len.toNat ≤ xMid.ix.size → Query.Decodes len.toNat xMid p sMid) ∧
         clock sMid = .ok slot w ∧
+        readPubkey w (AccountView.keyPtr (p.slot h.target)) = xMid.key h.target ∧
+        readPubkey w (AccountView.keyPtr (p.slot h.dest)) = xMid.key h.dest ∧
         AccountView.lamports (p.slot h.target) w = .ok (xMid.acct h.target).lamports w ∧
         AccountView.lamports (p.slot h.dest) w = .ok (xMid.acct h.dest).lamports w ∧
         ((∃ e, h.evalPost g xMid slot = .error e ∧ ¬ contract.Enabled pda scope c.acctOrEmpty) ∨
@@ -606,14 +647,14 @@ theorem verify_close_stage_contract
              (h.postState p w g xMid a slot b)))) :
     contract.Validates pda scope c (h.run clock p s) := by
   rcases hSpec with ⟨e, t, hPre, hDis⟩ |
-      ⟨g, sMid, w, xMid, slot, bound, hPre, pkt, readsMid, time, lamT, lamD, hPost⟩
+      ⟨g, sMid, w, xMid, slot, bound, hPre, pkt, readsMid, time, keyT, keyD, lamT, lamD, hPost⟩
   · rw [h.run_prefix_error hPre]
     exact .err hDis
   · rcases hPost with ⟨e, hErr, hDis⟩ | ⟨a, b, hOk, hEn, hEnc⟩
-    · obtain ⟨_, hRunErr⟩ := h.run_post_error bound hPre pkt readsMid time lamT lamD hErr
+    · obtain ⟨_, hRunErr⟩ := h.run_post_error bound hPre pkt readsMid time keyT keyD lamT lamD hErr
       rw [hRunErr]
       exact .err hDis
-    · rw [h.run_ok_of_postOk bound hPre pkt readsMid time lamT lamD hOk]
+    · rw [h.run_ok_of_postOk bound hPre pkt readsMid time keyT keyD lamT lamD hOk]
       exact .ok hEn hEnc
 
 theorem postModel_other_unchanged (g : γ) (xMid : Query.Inputs ι) (slot : UInt64)

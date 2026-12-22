@@ -30,7 +30,8 @@ open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward TxCommitFrame
     (VerifiedCloseHandlerSilent.tailSilent target dest total)
 
 @[inline] def closeAccountTombstoneStep (target dest : AccountView)
-    (clearFields : LeanSVM.Writes) (tombstoneOff tombstone : UInt64) : SolanaM Unit :=
+    (clearFields : LeanSVM.Writes) (tombstoneOff tombstone : UInt64)
+    (_hNz : tombstone ≠ 0) : SolanaM Unit :=
   closeAccountStep target dest (writesSnoc clearFields tombstoneOff tombstone)
 
 @[inline] def closeAccountIf (cond : Bool) (target dest : AccountView)

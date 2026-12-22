@@ -180,6 +180,8 @@ import LeanSVM.Verify.DslIxOpt
 import LeanSVM.Verify.DslSpecN
 import LeanSVM.Verify.DslPlanRefine
 import LeanSVM.Verify.DslPostStage
+import LeanSVM.Verify.DslCloseStep
+import LeanSVM.Verify.DslCloseExt
 import LeanSVM.Verify.DslStageRunKit
 import LeanSVM.Verify.DslStageCheckKit
 import LeanSVM.Verify.DslFootprintFrame

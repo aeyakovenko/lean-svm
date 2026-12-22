@@ -353,18 +353,49 @@ private def isOkZeroLogs : SvmStep Unit → Bool
   | .ok () post => post.logs.isEmpty
   | .err _ _ => false
 
-/-- Concrete witness for `#141` part 2 (BOTH branches of `VerifiedCloseStage`!):
+@[inline] def allDistinct4 (_ : Fin 4) : DupRole := .distinct
+
+theorem allDistinct4_wf : DupRole.WellFormed allDistinct4 := fun _ => trivial
+
+/-- Negative test (`#141` P1-1): even when `VerifiedCloseStage.distinct` is left empty `[]`,
+    closing `target` into an aliased `dest` (`target == dest` via `.dupOf 1`) is unconditionally
+    rejected with `Err.invalidAccountData`! -/
+theorem witness_close_stage_self_alias_rejected :
+    let selfAliasRoles : Fin 4 → DupRole := fun i => if i.val = 2 then .dupOf 1 else .distinct
+    let stageNoDistinct : VerifiedCloseStage (Fin 4) 8 UInt64 UInt64 UInt64 :=
+      { vaultWithdrawCloseStage with distinct := fun _ => [] }
+    let badMetas : List TxAccMeta := [⟨kVault, true⟩, ⟨kReceipt, true⟩, ⟨kReceipt, true⟩, ⟨kOther, false⟩]
+    let ixFull := ByteArray.mk (u64ToLeBytes 100).toArray
+    let st := serializeTx vaultChain badMetas [kReceipt] ixFull kPid
+    let isAliasErr : SvmStep Unit → Bool
+      | .err c _ => c == Err.invalidAccountData
+      | .ok _ _ => false
+    isAliasErr (stageNoDistinct.entryWithDup selfAliasRoles noClock Err.invalidAccountData ACC_MEM_LO st) =
+      true := by
+  decide +kernel
+
+/-- Concrete witness for `#141` part 2 (BOTH branches of `VerifiedCloseStage` via the exact
+    strict-certified `vaultWithdrawCloseEntry`!):
     - Full withdraw (`burnAmt = 100`): vault `500 -> 400`, receipt reaped to `none`,
       owner `1_000_000 -> 1_250_000`, `other` unchanged, 0 logs!
     - Partial withdraw (`burnAmt = 40`): vault `500 -> 460`, receipt stays live with
       `lamports = 250_000` and shares `60`, owner `1_000_000` unchanged, `other` unchanged, 0 logs! -/
+def vaultWithdrawCloseEntry (input : Ptr) : SolanaM Unit :=
+  unroll_close_stage [vaultWithdrawCloseStage, allDistinct4, vaultBurnPrefix, vaultSpec4,
+      receiptSpec4, ownerDestSpec4, MAGIC_CLOSED]
+    (vaultWithdrawCloseStage.entryWithDup allDistinct4 noClock Err.invalidAccountData input)
+
+theorem vaultWithdrawCloseEntry_eq (input : Ptr) :
+    vaultWithdrawCloseEntry input =
+      vaultWithdrawCloseStage.entryWithDup allDistinct4 noClock Err.invalidAccountData input := rfl
+
 theorem witness_vault_conditional_close_both_branches :
     let ixFull := ByteArray.mk (u64ToLeBytes 100).toArray
     let ixPart := ByteArray.mk (u64ToLeBytes 40).toArray
     let stFull := serializeTx vaultChain vaultMetas [kOwner] ixFull kPid
     let stPart := serializeTx vaultChain vaultMetas [kOwner] ixPart kPid
-    let rFull := vaultWithdrawCloseStage.entry noClock Err.invalidAccountData ACC_MEM_LO stFull
-    let rPart := vaultWithdrawCloseStage.entry noClock Err.invalidAccountData ACC_MEM_LO stPart
+    let rFull := vaultWithdrawCloseEntry ACC_MEM_LO stFull
+    let rPart := vaultWithdrawCloseEntry ACC_MEM_LO stPart
     let cFull := commitStep vaultChain ⟨kPid, vaultMetas, [kOwner]⟩ rFull
     let cPart := commitStep vaultChain ⟨kPid, vaultMetas, [kOwner]⟩ rPart
     isOkZeroLogs rFull = true ∧
@@ -380,6 +411,332 @@ theorem witness_vault_conditional_close_both_branches :
     cPart.accts kOther = vaultChain.accts kOther := by
   decide +kernel
 
+private def vaultIxFull : ByteArray := ByteArray.mk (u64ToLeBytes 100).toArray
+
+private theorem vaultFullBounds : AgaveTxBounds vaultChain vaultMetas [kOwner] vaultIxFull := by
+  refine ⟨by decide, fun m hm => ?_, by decide⟩
+  simp only [vaultMetas, List.mem_cons, List.not_mem_nil, or_false] at hm
+  rcases hm with rfl | rfl | rfl | rfl
+  all_goals decide
+
+private def vaultFullIdx : Fin 4 → Fin vaultMetas.length := fun i => ⟨i.val, i.isLt⟩
+
+private def mkVaultMidAcct : ChainAcct :=
+  { key := kVault, owner := kPid, lamports := 2_000_000, data := mkWords2 400 1 }
+
+private def vaultMidChain : Chain :=
+  mkChain [(kVault, mkVaultMidAcct), (kReceipt, mkReceiptAcct), (kOwner, mkOwnerAcct), (kOther, mkOtherAcct)] 10
+
+private def vaultCloseFs : Contract.Words :=
+  (writesSnoc (zeroFillWrites 8 2 LeanSVM.Writes.nil) 0 MAGIC_CLOSED).words
+
+private def vaultFullContract : Contract :=
+  .seq (.words kVault [(0, 400)]) (.seq (.words kReceipt vaultCloseFs) (.transfer kReceipt kOwner 250_000))
+
+private def vaultFullSpecs : List SerializedAccSpec :=
+  txAccSpecs vaultChain vaultMetas [kOwner]
+
+private def vaultFullSlot (i : Nat) : AccountView :=
+  accPtr ACC_MEM_LO vaultFullSpecs i
+
+private def vaultFullCur : Query.Cursor (Fin 4) :=
+  ⟨fun i => vaultFullSlot i.val,
+   { ptr := afterAccsPtr ACC_MEM_LO vaultFullSpecs + 8, len := UInt64.ofNat vaultIxFull.size },
+   afterAccsPtr ACC_MEM_LO vaultFullSpecs + 8 + UInt64.ofNat vaultIxFull.size⟩
+
+private def vaultFullSMid : SvmState :=
+  (serializeTx vaultChain vaultMetas [kOwner] vaultIxFull kPid).writeU64
+    (AccountView.dataPtr (vaultFullSlot 0)) 400
+
+private def vaultFullXMid : Query.Inputs (Fin 4) :=
+  Query.inputs vaultMidChain vaultMetas [kOwner] vaultIxFull kPid vaultFullIdx
+
+private theorem vaultFull_prefix :
+    let st := serializeTx vaultChain vaultMetas [kOwner] vaultIxFull kPid
+    vaultWithdrawCloseStage.prefixStage vaultFullCur st = .ok 100 vaultFullSMid := by
+  let st := serializeTx vaultChain vaultMetas [kOwner] vaultIxFull kPid
+  have hReads :
+      st.readU8 (vaultFullSlot 0 + ABI.accIsWritableOffset) = 1 ∧
+      readPubkey st (AccountView.ownerPtr (vaultFullSlot 0)) =
+        readPubkey st (afterAccsPtr ACC_MEM_LO vaultFullSpecs + 8 + UInt64.ofNat vaultIxFull.size) ∧
+      st.readU64 (vaultFullSlot 0 + ABI.accDataLenOffset) = 16 ∧
+      st.readU64 (afterAccsPtr ACC_MEM_LO vaultFullSpecs + 8) = 100 ∧
+      st.readU64 (AccountView.dataPtr (vaultFullSlot 0)) = 500 := by
+    decide +kernel
+  have hPk : pubkeyEq (AccountView.ownerPtr (vaultFullSlot 0))
+      (afterAccsPtr ACC_MEM_LO vaultFullSpecs + 8 + UInt64.ofNat vaultIxFull.size) st = .ok true st := by
+    rw [(pubkeyEq_ok_iff ..).mpr ⟨rfl, rfl⟩]
+    simp only [hReads.2.1, decide_true]
+  have hGe8 : decide (UInt64.ofNat vaultIxFull.size ≥ 8) = true := by decide
+  have hWr : (vaultFullSlot 0).requireWritable Err.invalidAccountData st = .ok () st := by
+    unfold AccountView.requireWritable AccountView.isWritable rawLoadU8
+    simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, SolanaM.require, hReads.1]
+    rfl
+  unfold VerifiedCloseStage.prefixStage vaultWithdrawCloseStage vaultBurnPrefix
+  simp only [vaultFullCur, vaultFullSMid, Bind.bind, SolanaM.bind, SolanaM.require, requireWritable,
+    AccountView.dataLen, rawLoadU64, loadU64, storeU64, rawStoreU64, Pure.pure, SolanaM.pure,
+    UInt64.add_zero, Fin.val_zero]
+  rw [hGe8]
+  simp only [↓reduceIte, SolanaM.pure]
+  rw [hWr]
+  dsimp only
+  rw [hPk]
+  simp only [↓reduceIte, SolanaM.pure]
+  rw [hReads.2.2.1]
+  simp only [show decide ((16 : UInt64) ≥ 16) = true by decide, ↓reduceIte, SolanaM.pure]
+  rw [hReads.2.2.2.1, hReads.2.2.2.2]
+  simp only [show decide ((500 : UInt64) ≥ 100) = true by decide, ↓reduceIte, SolanaM.pure]
+  rfl
+
+private theorem vaultFull_decMid :
+    Query.Decodes 8 vaultFullXMid vaultFullCur vaultFullSMid := by
+  have hAll :
+      readPubkey vaultFullSMid vaultFullCur.pid = vaultFullXMid.pid ∧
+      (∀ j : Fin 4, readPubkey vaultFullSMid (AccountView.keyPtr (vaultFullCur.slot j)) =
+        vaultFullXMid.key j) ∧
+      (∀ j : Fin 4, readPubkey vaultFullSMid (AccountView.ownerPtr (vaultFullCur.slot j)) =
+        (vaultFullXMid.acct j).owner) ∧
+      (∀ j : Fin 4, vaultFullSMid.readU8 (vaultFullCur.slot j + ABI.accIsWritableOffset) =
+        if vaultFullXMid.writable j then 1 else 0) ∧
+      (∀ j : Fin 4, vaultFullSMid.readU8 (vaultFullCur.slot j + ABI.accIsSignerOffset) =
+        if vaultFullXMid.signer j then 1 else 0) ∧
+      (∀ j : Fin 4, vaultFullSMid.readU64 (vaultFullCur.slot j + ABI.accDataLenOffset) =
+        UInt64.ofNat (vaultFullXMid.acct j).data.size) ∧
+      (∀ k : Fin 8, vaultFullSMid.readU8 (vaultFullCur.ix.ptr + UInt64.ofNat k.val) =
+        byteArrayRead vaultFullXMid.ix k.val) ∧
+      vaultFullSMid.readU64 (vaultFullCur.ix.ptr + 0) = byteArrayReadU64 vaultFullXMid.ix 0 ∧
+      (∀ k : Fin 16, vaultFullSMid.readU8 (AccountView.dataPtr (vaultFullCur.slot 0) + UInt64.ofNat k.val) =
+        byteArrayRead (vaultFullXMid.acct 0).data k.val) ∧
+      (∀ k : Fin 24, vaultFullSMid.readU8 (AccountView.dataPtr (vaultFullCur.slot 1) + UInt64.ofNat k.val) =
+        byteArrayRead (vaultFullXMid.acct 1).data k.val) ∧
+      (∀ k : Fin 16, vaultFullSMid.readU8 (AccountView.dataPtr (vaultFullCur.slot 3) + UInt64.ofNat k.val) =
+        byteArrayRead (vaultFullXMid.acct 3).data k.val) ∧
+      (∀ k : Fin 13, vaultFullSMid.readU32 (AccountView.dataPtr (vaultFullCur.slot 0) + UInt64.ofNat k.val) =
+        byteArrayReadU32 (vaultFullXMid.acct 0).data k.val) ∧
+      (∀ k : Fin 21, vaultFullSMid.readU32 (AccountView.dataPtr (vaultFullCur.slot 1) + UInt64.ofNat k.val) =
+        byteArrayReadU32 (vaultFullXMid.acct 1).data k.val) ∧
+      (∀ k : Fin 13, vaultFullSMid.readU32 (AccountView.dataPtr (vaultFullCur.slot 3) + UInt64.ofNat k.val) =
+        byteArrayReadU32 (vaultFullXMid.acct 3).data k.val) ∧
+      (∀ k : Fin 9, vaultFullSMid.readU64 (AccountView.dataPtr (vaultFullCur.slot 0) + UInt64.ofNat k.val) =
+        byteArrayReadU64 (vaultFullXMid.acct 0).data k.val) ∧
+      (∀ k : Fin 17, vaultFullSMid.readU64 (AccountView.dataPtr (vaultFullCur.slot 1) + UInt64.ofNat k.val) =
+        byteArrayReadU64 (vaultFullXMid.acct 1).data k.val) ∧
+      (∀ k : Fin 9, vaultFullSMid.readU64 (AccountView.dataPtr (vaultFullCur.slot 3) + UInt64.ofNat k.val) =
+        byteArrayReadU64 (vaultFullXMid.acct 3).data k.val) := by
+    decide +kernel
+  refine ⟨fun k hFit => ?_, fun j => ?_, fun j => ?_, fun j => ?_, fun j o hFit => ?_,
+    fun j o hFit => ?_, fun j o hFit => ?_, fun o hFit => ?_, rfl, fun o hFit => ?_, fun o hFit => ?_⟩
+  · cases k with
+    | program => exact hAll.1
+    | account j => exact hAll.2.1 j
+    | owner j => exact hAll.2.2.1 j
+    | field j o =>
+      have hSz : (UInt64.ofNat (vaultFullXMid.acct j).data.size).toNat ≤ 24 := by
+        rcases j with ⟨_ | _ | _ | _ | _, hj⟩
+        · exact show (UInt64.ofNat (vaultFullXMid.acct 0).data.size).toNat ≤ 24 by decide
+        · exact show (UInt64.ofNat (vaultFullXMid.acct 1).data.size).toNat ≤ 24 by decide
+        · exact show (UInt64.ofNat (vaultFullXMid.acct 2).data.size).toNat ≤ 24 by decide
+        · exact show (UInt64.ofNat (vaultFullXMid.acct 3).data.size).toNat ≤ 24 by decide
+        · omega
+      change o.toNat + 32 ≤ (UInt64.ofNat (vaultFullXMid.acct j).data.size).toNat at hFit
+      omega
+  · unfold AccountView.isWritable rawLoadU8
+    simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hAll.2.2.2.1 j]
+    cases vaultFullXMid.writable j
+    all_goals rfl
+  · unfold AccountView.isSigner rawLoadU8
+    simp only [Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure, hAll.2.2.2.2.1 j]
+    cases vaultFullXMid.signer j
+    all_goals rfl
+  · exact congrArg (fun v => SvmStep.ok v vaultFullSMid) (hAll.2.2.2.2.2.1 j)
+  · have ho : UInt64.ofNat o.toNat = o := UInt64.ofNat_toNat
+    unfold loadU8 rawLoadU8
+    rcases j with ⟨_ | _ | _ | _ | _, hj⟩
+    · have h := hAll.2.2.2.2.2.2.2.2.1 ⟨o.toNat, by
+        have hSz : (UInt64.ofNat (vaultFullXMid.acct 0).data.size).toNat = 16 := by decide
+        change o.toNat + 1 ≤ (UInt64.ofNat (vaultFullXMid.acct 0).data.size).toNat at hFit
+        omega⟩
+      rw [ho] at h
+      exact congrArg (fun v => SvmStep.ok v vaultFullSMid) h
+    · have h := hAll.2.2.2.2.2.2.2.2.2.1 ⟨o.toNat, by
+        have hSz : (UInt64.ofNat (vaultFullXMid.acct 1).data.size).toNat = 24 := by decide
+        change o.toNat + 1 ≤ (UInt64.ofNat (vaultFullXMid.acct 1).data.size).toNat at hFit
+        omega⟩
+      rw [ho] at h
+      exact congrArg (fun v => SvmStep.ok v vaultFullSMid) h
+    · have hSz : (UInt64.ofNat (vaultFullXMid.acct 2).data.size).toNat = 0 := by decide
+      change o.toNat + 1 ≤ (UInt64.ofNat (vaultFullXMid.acct 2).data.size).toNat at hFit
+      omega
+    · have h := hAll.2.2.2.2.2.2.2.2.2.2.1 ⟨o.toNat, by
+        have hSz : (UInt64.ofNat (vaultFullXMid.acct 3).data.size).toNat = 16 := by decide
+        change o.toNat + 1 ≤ (UInt64.ofNat (vaultFullXMid.acct 3).data.size).toNat at hFit
+        omega⟩
+      rw [ho] at h
+      exact congrArg (fun v => SvmStep.ok v vaultFullSMid) h
+    · omega
+  · have ho : UInt64.ofNat o.toNat = o := UInt64.ofNat_toNat
+    unfold loadU32 rawLoadU32
+    rcases j with ⟨_ | _ | _ | _ | _, hj⟩
+    · have h := hAll.2.2.2.2.2.2.2.2.2.2.2.1 ⟨o.toNat, by
+        have hSz : (UInt64.ofNat (vaultFullXMid.acct 0).data.size).toNat = 16 := by decide
+        change o.toNat + 4 ≤ (UInt64.ofNat (vaultFullXMid.acct 0).data.size).toNat at hFit
+        omega⟩
+      rw [ho] at h
+      exact congrArg (fun v => SvmStep.ok v vaultFullSMid) h
+    · have h := hAll.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨o.toNat, by
+        have hSz : (UInt64.ofNat (vaultFullXMid.acct 1).data.size).toNat = 24 := by decide
+        change o.toNat + 4 ≤ (UInt64.ofNat (vaultFullXMid.acct 1).data.size).toNat at hFit
+        omega⟩
+      rw [ho] at h
+      exact congrArg (fun v => SvmStep.ok v vaultFullSMid) h
+    · have hSz : (UInt64.ofNat (vaultFullXMid.acct 2).data.size).toNat = 0 := by decide
+      change o.toNat + 4 ≤ (UInt64.ofNat (vaultFullXMid.acct 2).data.size).toNat at hFit
+      omega
+    · have h := hAll.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨o.toNat, by
+        have hSz : (UInt64.ofNat (vaultFullXMid.acct 3).data.size).toNat = 16 := by decide
+        change o.toNat + 4 ≤ (UInt64.ofNat (vaultFullXMid.acct 3).data.size).toNat at hFit
+        omega⟩
+      rw [ho] at h
+      exact congrArg (fun v => SvmStep.ok v vaultFullSMid) h
+    · omega
+  · have ho : UInt64.ofNat o.toNat = o := UInt64.ofNat_toNat
+    unfold loadU64 rawLoadU64
+    rcases j with ⟨_ | _ | _ | _ | _, hj⟩
+    · have h := hAll.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨o.toNat, by
+        have hSz : (UInt64.ofNat (vaultFullXMid.acct 0).data.size).toNat = 16 := by decide
+        change o.toNat + 8 ≤ (UInt64.ofNat (vaultFullXMid.acct 0).data.size).toNat at hFit
+        omega⟩
+      rw [ho] at h
+      exact congrArg (fun v => SvmStep.ok v vaultFullSMid) h
+    · have h := hAll.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 ⟨o.toNat, by
+        have hSz : (UInt64.ofNat (vaultFullXMid.acct 1).data.size).toNat = 24 := by decide
+        change o.toNat + 8 ≤ (UInt64.ofNat (vaultFullXMid.acct 1).data.size).toNat at hFit
+        omega⟩
+      rw [ho] at h
+      exact congrArg (fun v => SvmStep.ok v vaultFullSMid) h
+    · have hSz : (UInt64.ofNat (vaultFullXMid.acct 2).data.size).toNat = 0 := by decide
+      change o.toNat + 8 ≤ (UInt64.ofNat (vaultFullXMid.acct 2).data.size).toNat at hFit
+      omega
+    · have h := hAll.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2 ⟨o.toNat, by
+        have hSz : (UInt64.ofNat (vaultFullXMid.acct 3).data.size).toNat = 16 := by decide
+        change o.toNat + 8 ≤ (UInt64.ofNat (vaultFullXMid.acct 3).data.size).toNat at hFit
+        omega⟩
+      rw [ho] at h
+      exact congrArg (fun v => SvmStep.ok v vaultFullSMid) h
+    · omega
+  · have h0 : o = 0 := UInt64.toNat_inj.mp (by change o.toNat = 0
+                                               omega)
+    subst h0
+    exact congrArg (fun v => SvmStep.ok v vaultFullSMid) hAll.2.2.2.2.2.2.2.1
+  · have ho : UInt64.ofNat o.toNat = o := UInt64.ofNat_toNat
+    unfold loadU8 rawLoadU8
+    have h := hAll.2.2.2.2.2.2.1 ⟨o.toNat, by
+      have : vaultFullXMid.ix.size = 8 := by decide
+      omega⟩
+    rw [ho] at h
+    exact congrArg (fun v => SvmStep.ok v vaultFullSMid) h
+  · have hSz : vaultFullXMid.ix.size = 8 := by decide
+    have h0 : o = 0 := UInt64.toNat_inj.mp (by change o.toNat = 0
+                                               omega)
+    subst h0
+    exact congrArg (fun v => SvmStep.ok v vaultFullSMid) hAll.2.2.2.2.2.2.2.1
+
+private theorem vaultFull_encodes :
+    Contract.Encodes vaultChain ⟨kPid, vaultMetas, [kOwner]⟩
+      (vaultFullContract.apply vaultChain.acctOrEmpty)
+      (vaultWithdrawCloseStage.postState vaultFullCur vaultFullSMid 100 vaultFullXMid 100 0 0) := by
+  let post := vaultWithdrawCloseStage.postState vaultFullCur vaultFullSMid 100 vaultFullXMid 100 0 0
+  have hEnc3 :
+      readChainAcctFromSlot post kVault (vaultFullSlot 0) false =
+        vaultFullContract.apply vaultChain.acctOrEmpty kVault ∧
+      readChainAcctFromSlot post kReceipt (vaultFullSlot 1) false =
+        vaultFullContract.apply vaultChain.acctOrEmpty kReceipt ∧
+      readChainAcctFromSlot post kOwner (vaultFullSlot 2) false =
+        vaultFullContract.apply vaultChain.acctOrEmpty kOwner := by
+    decide +kernel
+  intro qIdx hq _ wr _
+  change qIdx < 4 at hq
+  rcases qIdx with _ | _ | _ | _ | _
+  · exact hEnc3.1
+  · exact hEnc3.2.1
+  · exact hEnc3.2.2
+  · exact Bool.noConfusion wr
+  · omega
+
+/-- End-to-end `Contract.Validates` discharge via `verify_close_stage_contract` (`#141` P1-2) on the
+    exact strict-certified `vaultWithdrawCloseEntry` (full-withdraw conditional close branch):
+    composes `vaultBurnPrefix` (slot 0 update) + `VerifiedCloseStage` (slot 1 close to slot 2)
+    into a single `Contract.Validates` theorem! -/
+theorem witness_vault_close_stage_validates :
+    let stFull := serializeTx vaultChain vaultMetas [kOwner] vaultIxFull kPid
+    vaultFullContract.Validates (fun _ _ => False) ⟨kPid, vaultMetas, [kOwner]⟩ vaultChain
+      (vaultWithdrawCloseEntry ACC_MEM_LO stFull) := by
+  dsimp only
+  let b := canonical vaultFullBounds kPid
+  let stFull := serializeTx vaultChain vaultMetas [kOwner] vaultIxFull kPid
+  rw [vaultWithdrawCloseEntry_eq]
+  have hRes : ResolvedIndexOk b (by decide) allDistinct4 vaultFullIdx :=
+    ⟨fun i => by match i with | ⟨0, _⟩ => rfl | ⟨1, _⟩ => rfl | ⟨2, _⟩ => rfl | ⟨3, _⟩ => rfl,
+     fun _ => rfl⟩
+  have hRoute : vaultWithdrawCloseStage.entryWithDup allDistinct4 noClock Err.invalidAccountData
+      ACC_MEM_LO stFull = vaultWithdrawCloseStage.run noClock vaultFullCur stFull :=
+    withPrefixWithDup_valid_slotBundle (st := stFull) b (by decide) (by decide)
+      allDistinct4_wf hRes rfl Err.invalidAccountData _
+  rw [hRoute]
+  have hBound : vaultWithdrawCloseStage.Bounded 100 :=
+    vaultWithdrawCloseStage.bounded_of 100
+      (fun q hq => by
+        simp only [vaultWithdrawCloseStage, List.mem_cons, List.not_mem_nil, or_false] at hq
+        rcases hq with rfl | rfl | rfl
+        all_goals decide)
+      (fun x _ hSat _ => by
+        have h1 := UInt64.le_iff_toNat_le.mp
+          ((hSat (1, receiptSpec4) (by simp [vaultWithdrawCloseStage])).minSize (by decide))
+        change 24 ≤ (UInt64.ofNat (x.acct 1).data.size).toNat at h1
+        change (0 : UInt64).toNat + 8 ≤ (UInt64.ofNat (x.acct 1).data.size).toNat
+        change 0 + 8 ≤ _
+        omega)
+  have hPostOk : vaultWithdrawCloseStage.PostOk 100 vaultFullXMid 0 100 0 := by
+    refine ⟨by decide, fun q hq => ?_, fun q hq => ?_, ?_, rfl, by decide, by decide⟩
+    · simp only [vaultWithdrawCloseStage, List.mem_cons, List.not_mem_nil, or_false] at hq
+      rcases hq with rfl | rfl | rfl
+      · exact AccountSpec.Sat.mk (fun _ => rfl) (fun h => Bool.noConfusion h) rfl
+          (fun _ => by decide) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+      · exact AccountSpec.Sat.mk (fun _ => rfl) (fun h => Bool.noConfusion h) rfl
+          (fun _ => by decide) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+      · exact AccountSpec.Sat.mk (fun _ => rfl) (fun _ => rfl) trivial
+          (fun h => absurd h (by decide)) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+    · simp only [vaultWithdrawCloseStage, List.mem_cons, List.not_mem_nil, or_false] at hq
+      rcases hq with rfl | rfl
+      all_goals decide
+    · have hR1 : byteArrayReadU64 (vaultFullXMid.acct 1).data 0 = 100 := by decide
+      simp only [vaultWithdrawCloseStage, Query.word, show (0 : UInt64).toNat = 0 from rfl, hR1]
+  have hLam12 :
+      vaultFullSMid.readU64 (vaultFullSlot 1 + ABI.accLamportsOffset) = (vaultFullXMid.acct 1).lamports ∧
+      vaultFullSMid.readU64 (vaultFullSlot 2 + ABI.accLamportsOffset) = (vaultFullXMid.acct 2).lamports := by
+    decide +kernel
+  refine vaultWithdrawCloseStage.verify_close_stage_contract vaultFullContract (Or.inr
+    ⟨100, vaultFullSMid, vaultFullSMid, vaultFullXMid, 0, hBound, vaultFull_prefix, by decide,
+      fun _ => vaultFull_decMid, rfl,
+      vaultFull_decMid.key (.account 1) trivial, vaultFull_decMid.key (.account 2) trivial,
+      (fwd_lamports ..).run.trans (congrArg (fun v => SvmStep.ok v vaultFullSMid) hLam12.1),
+      (fwd_lamports ..).run.trans (congrArg (fun v => SvmStep.ok v vaultFullSMid) hLam12.2),
+      Or.inr ⟨100, 0, hPostOk, ?_, vaultFull_encodes⟩⟩)
+  refine ⟨Contract.words_enabled (by decide) (by decide) (by
+      intro w hw
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
+      rcases hw with rfl
+      decide),
+    Contract.words_enabled (by decide) (by decide) (by
+      intro w hw
+      have hZ : Contract.Fits 24 (zeroFillWrites 8 2 LeanSVM.Writes.nil).words :=
+        zeroFillWrites_fits (by decide) (by decide) (fun _ hf => nomatch hf)
+      simp only [vaultCloseFs, writesSnoc, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hw
+      rcases hw with hwZ | rfl
+      · exact hZ w hwZ
+      · decide),
+    by decide, by decide, by decide, by decide, by decide, by decide⟩
+
 /-! ### 3. Live Strict 0-Heap sBPF v3 Certification (`compileEntrypointCertifiedStrict`) -/
 
 def closeToOwnerEntry (input : Ptr) : SolanaM Unit :=
@@ -387,11 +744,9 @@ def closeToOwnerEntry (input : Ptr) : SolanaM Unit :=
       MAGIC_OPEN, MAGIC_CLOSED]
     (closeToOwnerHandler.entryWithDupNoClock closeDupRoles Err.invalidAccountData input)
 
-def vaultWithdrawCloseEntry (input : Ptr) : SolanaM Unit := do
-  let (a0, a1, a2, a3, ix, pid) ← Input.parseStrict4 input Err.invalidAccountData
-  unroll_close_stage [vaultWithdrawCloseStage, vaultBurnPrefix, vaultSpec4, receiptSpec4,
-      ownerDestSpec4, MAGIC_CLOSED]
-    (vaultWithdrawCloseStage.runNoClock ⟨slot4 a0 a1 a2 a3, ix, pid⟩)
+theorem closeToOwnerEntry_eq (input : Ptr) :
+    closeToOwnerEntry input =
+      closeToOwnerHandler.entryWithDupNoClock closeDupRoles Err.invalidAccountData input := rfl
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
