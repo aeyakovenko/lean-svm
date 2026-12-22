@@ -154,6 +154,163 @@ def entryA (input : Ptr) : SolanaM Unit :=
         let sc ← stackAlloc SCRATCH
         bodyA.run p sc))
 
+/-! ### Handler B: three optional calls in a row (the create sequence in miniature)
+
+`B1`, `B2` are the same with one and two calls, to measure how code size grows. -/
+
+@[inline] def oneMeta : BoundEntries (Fin 4) := .cons 1 true false .nil
+@[inline] def threeMetas : BoundEntries (Fin 4) :=
+  .cons 1 true false (.cons 3 false false (.cons 0 false false .nil))
+
+@[inline] def first (x : UInt64) : Step (Fin 4) Unit :=
+  onlyIf (x > 0) (call target 2 (callIx 0 x) oneMeta none) ()
+@[inline] def second (y : UInt64) : Step (Fin 4) Unit :=
+  onlyIf (y > 0) (call target 2 (callIx 0 y) plainMetas none) ()
+@[inline] def third (x y : UInt64) : Step (Fin 4) Unit :=
+  onlyIf (x > y) (call target 2 (callIx 0 7) threeMetas none) ()
+
+def bodyB1 : Step (Fin 4) Unit := do
+  Step.require (Query.same (.owner 0) .program) Err.illegalOwner
+  let x ← arg0
+  first x
+def bodyB2 : Step (Fin 4) Unit := do
+  Step.require (Query.same (.owner 0) .program) Err.illegalOwner
+  let x ← arg0
+  let y ← arg8
+  first x
+  second y
+def bodyB3 : Step (Fin 4) Unit := do
+  Step.require (Query.same (.owner 0) .program) Err.illegalOwner
+  let x ← arg0
+  let y ← arg8
+  first x
+  second y
+  third x y
+
+def entryB1 (input : Ptr) : SolanaM Unit :=
+  unroll_entry [target, plainMetas, signedMetas, oneMeta, threeMetas, callIx, TAG,
+      invokeAt, requireProgTarget, keyPtrExt, IxBytes.u64, IxBytes.nil,
+      BoundEntries.cons, BoundEntries.nil, LeanSVM.Writes.put, LeanSVM.Writes.nil]
+    (step_flat [bodyB1, first, second, third, Step.look, Step.require, Step.guard, Step.word,
+        Step.byte, Step.arg0, Step.arg8, Step.writable, Step.write, Step.call, Step.onlyIf,
+        Query.arg, Query.word, Query.byte, Query.writable, Query.check, Query.same, Query.Key.ptr]
+      (withPrefixFlat 4 input Err.invalidAccountData fun p => do
+        SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
+        let sc ← stackAlloc SCRATCH
+        bodyB1.run p sc))
+
+def entryB2 (input : Ptr) : SolanaM Unit :=
+  unroll_entry [target, plainMetas, signedMetas, oneMeta, threeMetas, callIx, TAG,
+      invokeAt, requireProgTarget, keyPtrExt, IxBytes.u64, IxBytes.nil,
+      BoundEntries.cons, BoundEntries.nil, LeanSVM.Writes.put, LeanSVM.Writes.nil]
+    (step_flat [bodyB2, first, second, third, Step.look, Step.require, Step.guard, Step.word,
+        Step.byte, Step.arg0, Step.arg8, Step.writable, Step.write, Step.call, Step.onlyIf,
+        Query.arg, Query.word, Query.byte, Query.writable, Query.check, Query.same, Query.Key.ptr]
+      (withPrefixFlat 4 input Err.invalidAccountData fun p => do
+        SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
+        let sc ← stackAlloc SCRATCH
+        bodyB2.run p sc))
+
+def entryB3 (input : Ptr) : SolanaM Unit :=
+  unroll_entry [target, plainMetas, signedMetas, oneMeta, threeMetas, callIx, TAG,
+      invokeAt, requireProgTarget, keyPtrExt, IxBytes.u64, IxBytes.nil,
+      BoundEntries.cons, BoundEntries.nil, LeanSVM.Writes.put, LeanSVM.Writes.nil]
+    (step_flat [bodyB3, first, second, third, Step.look, Step.require, Step.guard, Step.word,
+        Step.byte, Step.arg0, Step.arg8, Step.writable, Step.write, Step.call, Step.onlyIf,
+        Query.arg, Query.word, Query.byte, Query.writable, Query.check, Query.same, Query.Key.ptr]
+      (withPrefixFlat 4 input Err.invalidAccountData fun p => do
+        SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
+        let sc ← stackAlloc SCRATCH
+        bodyB3.run p sc))
+
+/-! ### The other layout: one `@[noinline]` frame per call
+
+The same two calls as handler A, each in its own frame, written by hand (a macro would generate
+these). -/
+
+@[noinline] def callPlain (prog box auth : AccountView) (value : UInt64) : SolanaM Unit := do
+  let ixBuf ← stackAlloc 16
+  storeU64 ixBuf 0 0
+  storeU64 ixBuf 8 value
+  let buf ← stackAlloc 184
+  CPI.writeAccountInfo (buf + 72) box
+  CPI.writeAccountInfo (buf + 128) auth
+  CPI.writeMeta (buf + 40) box 1 0
+  CPI.writeMeta (buf + 56) auth 0 0
+  CPI.writeInstruction buf (AccountView.keyPtr prog) (buf + 40) 2 ixBuf 16
+  let rc ← sysInvokeSignedC buf (buf + 72) 2 0 0
+  SolanaM.require (rc == 0) rc
+
+@[noinline] def callSigned (prog box auth : AccountView) (value : UInt64) (bump : UInt8) :
+    SolanaM Unit := do
+  let ixBuf ← stackAlloc 16
+  storeU64 ixBuf 0 1
+  storeU64 ixBuf 8 value
+  let sbuf ← stackAlloc 56
+  let grp ← CPI.writePdaSigner2 sbuf TAG bump
+  let buf ← stackAlloc 184
+  CPI.writeAccountInfo (buf + 72) box
+  CPI.writeAccountInfo (buf + 128) auth
+  CPI.writeMeta (buf + 40) box 1 0
+  CPI.writeMeta (buf + 56) auth 0 1
+  CPI.writeInstruction buf (AccountView.keyPtr prog) (buf + 40) 2 ixBuf 16
+  let rc ← sysInvokeSignedC buf (buf + 72) 2 grp 1
+  SolanaM.require (rc == 0) rc
+
+@[inline] def Step.plain (value : UInt64) : Step (Fin 4) Unit :=
+  ⟨fun p _ => requireProgTarget (p.slot 2) target p Err.incorrectProgramId >>= fun _ =>
+    callPlain (p.slot 2) (p.slot 1) (p.slot 3) value⟩
+@[inline] def Step.signed (value : UInt64) (bump : UInt8) : Step (Fin 4) Unit :=
+  ⟨fun p _ => requireProgTarget (p.slot 2) target p Err.incorrectProgramId >>= fun _ =>
+    callSigned (p.slot 2) (p.slot 1) (p.slot 3) value bump⟩
+
+def bodyN : Step (Fin 4) Unit := do
+  Step.require (Query.same (.owner 0) .program) Err.illegalOwner
+  let amount ← arg0
+  let minimum ← arg8
+  let pulled ← onlyIf (amount > 0) (do
+    let before ← word 1 0
+    Step.plain amount
+    let after ← word 1 0
+    pure (after - before)) 0
+  guard (pulled >= minimum) Err.invalidArgument
+  let bump ← byte 0 48
+  onlyIf (pulled > 0) (Step.signed pulled bump) ()
+  let w ← writable 0
+  onlyIf w (write 0 (LeanSVM.Writes.put 0 pulled .nil)) ()
+  let final ← word 1 0
+  guard (final >= pulled) Err.invalidArgument
+
+def entryN (input : Ptr) : SolanaM Unit :=
+  unroll_entry [target, requireProgTarget, keyPtrExt, LeanSVM.Writes.put, LeanSVM.Writes.nil]
+    (step_flat [bodyN, Step.plain, Step.signed, Step.look, Step.require, Step.guard, Step.word,
+        Step.byte, Step.arg0, Step.arg8, Step.writable, Step.write, Step.onlyIf,
+        Query.arg, Query.word, Query.byte, Query.writable, Query.check, Query.same, Query.Key.ptr]
+      (withPrefixFlat 4 input Err.invalidAccountData fun p => do
+        SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
+        bodyN.run p 0))
+
+/-! ### The other program, for the VM run
+
+Takes `[needSigner u64, value u64]`, accounts `[box, signer?, ..]`, and adds `value` to box. -/
+
+def calleeEntry (input : Ptr) : SolanaM Unit := do
+  let num ← Input.numAccounts input
+  SolanaM.require (num >= 1) Err.notEnoughAccountKeys
+  let box := Input.firstAccount input
+  let next ← AccountView.nextCursor box
+  let after ← Input.skipAccounts next (num - 1)
+  let ixLen ← rawLoadU64 after
+  SolanaM.require (ixLen >= 16) Err.invalidInstructionData
+  let needSigner ← loadU64 (after + 8) 0
+  let value ← loadU64 (after + 8) 8
+  if needSigner != 0 then
+    SolanaM.require (num >= 2) Err.notEnoughAccountKeys
+    let signer ← AccountView.isSigner next
+    SolanaM.require signer Err.missingRequiredSignature
+  let cur ← AccountView.readDataU64 box 0
+  AccountView.writeDataU64 box 0 (cur + value)
+
 /-! ### Certification -/
 
 open Lean Elab Command in
@@ -164,6 +321,11 @@ elab "#strict " id:ident : command => do
     logInfo m!"[STRICT] {nm}: insns={res.insnCount} heap={res.heapBytes} lowerValid={res.lowerValid}"
   | .error err => throwError "strict certification failed for {nm}: {err}"
 
+#strict calleeEntry
 #strict entryA
+#strict entryB1
+#strict entryB2
+#strict entryB3
+#strict entryN
 
 end LeanSVM.Verify.StepSpike
