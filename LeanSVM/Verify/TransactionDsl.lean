@@ -10,7 +10,7 @@ set_option autoImplicit false
 
 namespace LeanSVM.Verify
 open LeanSVM LeanSVM.Verify ConstructiveChainAuto HandlerContract TxForward TxCommitFrame
-open LeanSVM.Verify.Query
+open LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
 
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
   {ι α β : Type} {len : UInt64}
@@ -93,9 +93,48 @@ theorem commitIx_of_encodes {c : Chain} {scope : Scope} {db : AccountDb} {t : Sv
     rw [key] at slot
     exact written.trans (congrArg some slot)
 
+/-- An entry that parses its first `n` accounts strictly and succeeds got `n` distinct accounts. -/
+private theorem prefix_of_ok {n : Nat} {α' : Type} (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix)
+    {st post : SvmState} (same : st.mem = (serializeTx c ms sg ix pid).mem) (fits : n < 2 ^ 64) {value : α'}
+    {rest : Query.Cursor (Fin n) → SolanaM α'}
+    (run : (parsePrefixStrict n ACC_MEM_LO dupErr >>= rest) st = .ok value post) :
+    ∃ _ : n ≤ ms.length, StrictInput.Prefix n c ms sg ix pid := by
+  have valid : ValidSerializedInput st ACC_MEM_LO (txAccSpecs c ms sg) (UInt64.ofNat ix.size) :=
+    validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
+  have count : n ≤ ms.length := by
+    refine Classical.byContradiction fun few => ?_
+    have small : decide (st.readU64 ACC_MEM_LO ≥ UInt64.ofNat n) = false := by
+      refine decide_eq_false fun enough => ?_
+      have le := UInt64.le_iff_toNat_le.mp enough
+      have length := bounds.1
+      rw [valid.numAccsEq, txAccSpecs_length, UInt64.toNat_ofNat', UInt64.toNat_ofNat',
+        Nat.mod_eq_of_lt fits, Nat.mod_eq_of_lt (by omega)] at le
+      exact few le
+    unfold parsePrefixStrict Input.numAccounts rawLoadU64 at run
+    simp only [Bind.bind, SolanaM.bind, SolanaM.require, small, Bool.false_eq_true, ↓reduceIte] at run
+    cases run
+  have unique : ((ms.take n).map TxAccMeta.key).Nodup := by
+    refine Classical.byContradiction fun alias => ?_
+    have reject := parsePrefixStrict_reject_alias n dupErr valid alias count
+    simp only [Bind.bind, SolanaM.bind, reject] at run
+    cases run
+  exact ⟨count, bounds, unique⟩
+
+private theorem fwd_getClockSlot_at_entry (st : SvmState) (stack : st.stackSp = STACK_MEM_HI) :
+    ∃ value w, TxExecState (fun _ => False) getClockSlot st value w ∧ value = st.slot ∧ True := by
+  have room : MathSpecs.StackRoom st 41 := by
+    unfold MathSpecs.StackRoom
+    rw [stack]
+    decide
+  have align : st.stackSp.toNat % 8 = 0 := by
+    rw [stack]
+    decide
+  obtain ⟨value, w, clock, now, _⟩ := TxForward.fwd_getClockSlot st room align
+  exact ⟨value, w, clock, now, trivial⟩
+
 /-! ### What a successful entry of a handler means -/
 
-namespace VerifiedHandler
+namespace VerifiedHandler.VerifiedHandler
 
 /-- A handler without calls that succeeds as an entry of `progId` had its first `n` accounts distinct, was
     enabled by its model, and changed the accounts as the model says. Accounts with 0 lamports are still there.
@@ -109,35 +148,8 @@ theorem holds_of_ok {n : Nat} (h : VerifiedHandler (Fin n) len α β) (safe : h.
       (h.model x c.slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ∧
       ∀ k, (commitIx c ms sg post).accts k =
         if metaIsWritable ms k then some ((h.model x c.slot).apply c.acctOrEmpty k) else c.accts k := by
-  have valid : ValidSerializedInput st ACC_MEM_LO (txAccSpecs c ms sg) (UInt64.ofNat ix.size) :=
-    validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
-  have count : n ≤ ms.length := by
-    refine Classical.byContradiction fun few => ?_
-    have small : decide (st.readU64 ACC_MEM_LO ≥ UInt64.ofNat n) = false := by
-      refine decide_eq_false fun enough => ?_
-      have le := UInt64.le_iff_toNat_le.mp enough
-      have length := bounds.1
-      rw [valid.numAccsEq, txAccSpecs_length, UInt64.toNat_ofNat', UInt64.toNat_ofNat',
-        Nat.mod_eq_of_lt fits, Nat.mod_eq_of_lt (by omega)] at le
-      exact few le
-    unfold VerifiedHandler.entry parsePrefixStrict Input.numAccounts rawLoadU64 at run
-    simp only [Bind.bind, SolanaM.bind, SolanaM.require, small, Bool.false_eq_true, ↓reduceIte] at run
-    cases run
-  have unique : ((ms.take n).map TxAccMeta.key).Nodup := by
-    refine Classical.byContradiction fun alias => ?_
-    have reject := parsePrefixStrict_reject_alias n dupErr valid alias count
-    unfold VerifiedHandler.entry at run
-    simp only [Bind.bind, SolanaM.bind, reject] at run
-    cases run
-  have distinct : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
-  have room : MathSpecs.StackRoom st 41 := by
-    unfold MathSpecs.StackRoom
-    rw [stack]
-    decide
-  have align : st.stackSp.toNat % 8 = 0 := by
-    rw [stack]
-    decide
-  obtain ⟨value, w, clock, rfl, _⟩ := TxForward.fwd_getClockSlot st room align
+  obtain ⟨count, distinct⟩ := prefix_of_ok dupErr bounds same fits run
+  obtain ⟨value, w, clock, rfl, _⟩ := fwd_getClockSlot_at_entry st stack
   have verified := h.toUpdate.verifyAt safe bound distinct.slots (prefixIndex n count) (fun j => distinct.full _ j.isLt)
     st same st.slot (prog := h.entry getClockSlot dupErr ACC_MEM_LO) clock (by
       unfold VerifiedHandler.entry
@@ -165,6 +177,49 @@ theorem holds_of_entry {n : Nat} (h : VerifiedHandler (Fin n) len α β) (safe :
   holds_of_ok h safe bound dupErr bounds (run := ok) (fits := fits) (same := by exact rfl) (stack := by exact rfl)
     (now := by exact rfl)
 
-end VerifiedHandler
+end VerifiedHandler.VerifiedHandler
+
+namespace VerifiedHandler.VerifiedHandler2
+
+/-- As `VerifiedHandler.holds_of_ok`, for a handler with two writable accounts. -/
+theorem holds_of_ok {n : Nat} (h : VerifiedHandler2 (Fin n) len α β) (safe : h.toUpdate2.Safe)
+    (bound : h.toUpdate2.Bounded) (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix) {st post : SvmState}
+    (same : st.mem = (serializeTx c ms sg ix pid).mem) (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot)
+    (run : h.entry getClockSlot dupErr ACC_MEM_LO st = .ok () post) (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      (h.model x c.slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ∧
+      ∀ k, (commitIx c ms sg post).accts k =
+        if metaIsWritable ms k then some ((h.model x c.slot).apply c.acctOrEmpty k) else c.accts k := by
+  obtain ⟨count, distinct⟩ := prefix_of_ok dupErr bounds same fits run
+  obtain ⟨value, w, clock, rfl, _⟩ := fwd_getClockSlot_at_entry st stack
+  have verified := h.toUpdate2.verifyAt safe bound distinct.slots (prefixIndex n count)
+    (fun j => distinct.full _ j.isLt) st same st.slot (prog := h.entry getClockSlot dupErr ACC_MEM_LO) clock (by
+      unfold VerifiedHandler2.entry
+      rw [CheckedDispatch.bind_ok (parsePrefixStrict_valid_mem n dupErr distinct.slots count (fun j =>
+        distinct.full _ j.isLt) same)]
+      rfl)
+  have valid' := verified.valid
+  rw [run, now] at valid'
+  cases valid' with
+  | ok enabled bytes => exact ⟨count, enabled, fun k => commitIx_of_encodes bytes k⟩
+
+/-- `holds_of_ok` on the state of `EntryStep.ours`: pass it the `bounds` and `ok` of the step. -/
+theorem holds_of_entry {n : Nat} (h : VerifiedHandler2 (Fin n) len α β) (safe : h.toUpdate2.Safe)
+    (bound : h.toUpdate2.Bounded) (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix)
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    {returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)} {post : SvmState}
+    (ok : h.entry getClockSlot dupErr ACC_MEM_LO { serializeTxWithCpi c ms sg ix pid cpi with
+      linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post)
+    (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      (h.model x c.slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ∧
+      ∀ k, (commitIx c ms sg post).accts k =
+        if metaIsWritable ms k then some ((h.model x c.slot).apply c.acctOrEmpty k) else c.accts k :=
+  holds_of_ok h safe bound dupErr bounds (run := ok) (fits := fits) (same := by exact rfl) (stack := by exact rfl)
+    (now := by exact rfl)
+
+end VerifiedHandler.VerifiedHandler2
 
 end LeanSVM.Verify
