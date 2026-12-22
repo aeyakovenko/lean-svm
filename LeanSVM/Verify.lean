@@ -15,6 +15,7 @@ import LeanSVM.Verify.InputCpiSpecs
 import LeanSVM.Verify.MessageLayer
 import LeanSVM.Verify.Transaction
 import LeanSVM.Verify.TransactionOld
+import LeanSVM.Verify.TransactionDsl
 import LeanSVM.Verify.CpiKeepsOwned
 import LeanSVM.Verify.DoStep
 import LeanSVM.Verify.MathSpecs

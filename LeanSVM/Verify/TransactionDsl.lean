@@ -1,0 +1,170 @@
+import LeanSVM.Verify.Transaction
+import LeanSVM.Verify.TxForward
+import LeanSVM.Verify.VerifiedHandler
+
+/-!
+# DSL handlers without calls inside `Transactions` (`lean-svm#196`)
+-/
+
+set_option autoImplicit false
+
+namespace LeanSVM.Verify
+open LeanSVM LeanSVM.Verify ConstructiveChainAuto HandlerContract TxForward TxCommitFrame
+open LeanSVM.Verify.Query
+
+variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+  {ι α β : Type} {len : UInt64}
+
+/-! ### The accounts after one entry, before any 0-lamport account is removed -/
+
+private theorem commitIxAcctsGo_at (all : List TxAccMeta) (specs : List SerializedAccSpec) (post : SvmState)
+    (k : Pubkey) (writable : metaIsWritable all k = true) :
+    ∀ (ms : List TxAccMeta) (idx : Nat) (ss : List SerializedAccSpec) (acc : Pubkey → Option ChainAcct) (j : Nat)
+      (hj : j < ms.length) (len : ms.length = ss.length), (ms[j]'hj).key = k → (ss[j]'(len ▸ hj)).isDup = false →
+      (∀ (i : Nat) (hi : i < ms.length), i ≠ j → (ms[i]'hi).key = k → (ss[i]'(len ▸ hi)).isDup = true) →
+      commitIxAcctsGo all specs post idx ms ss acc k = some (readChainAcctFromSlot post k
+        (accPtr ACC_MEM_LO specs (idx + j)) ((ss[j]'(len ▸ hj)).isExecutable != 0)) := by
+  intro ms
+  induction ms with
+  | nil =>
+    intro _ _ _ j hj
+    exact absurd hj (Nat.not_lt_zero _)
+  | cons m rest ih =>
+    intro idx ss acc j hj len key first others
+    cases ss with
+    | nil => simp at len
+    | cons sp ss =>
+      have len' : rest.length = ss.length := by simpa using len
+      unfold commitIxAcctsGo
+      dsimp only
+      cases j with
+      | zero =>
+        simp only [List.getElem_cons_zero] at key first ⊢
+        subst key
+        simp only [writable, first, Bool.not_false, Bool.and_self, ↓reduceIte, Nat.add_zero]
+        rcases commitIxAcctsGo_lookup all specs post (idx + 1) rest ss _ m.key with
+          same | ⟨i, hi, hi', ikey, _, inodup, _⟩
+        · rw [same]
+          simp only [BEq.rfl, ↓reduceIte]
+        · have dup := others (i + 1) (Nat.succ_lt_succ hi) (Nat.succ_ne_zero i) ikey
+          simp only [List.getElem_cons_succ] at dup
+          rw [dup] at inodup
+          cases inodup
+      | succ j =>
+        have shift : idx + (j + 1) = idx + 1 + j := by omega
+        rw [shift]
+        exact ih (idx + 1) ss _ j (Nat.lt_of_succ_lt_succ hj) len' key first
+          (fun i hi ne ikey => others (i + 1) (Nat.succ_lt_succ hi) (fun h => ne (Nat.succ.inj h)) ikey)
+
+/-- `commitIx` writes the working accounts that `Encodes` names into every writable key. -/
+theorem commitIx_of_encodes {c : Chain} {scope : Scope} {db : AccountDb} {t : SvmState}
+    (bytes : Contract.Encodes c scope db t) (k : Pubkey) :
+    (commitIx c scope.metas scope.signers t).accts k =
+      if metaIsWritable scope.metas k then some (db k) else c.accts k := by
+  cases writable : metaIsWritable scope.metas k with
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    rcases commitIx_accts_cases c scope.metas scope.signers t k with same | ⟨_, _, _, w, _⟩
+    · exact same
+    · rw [writable] at w
+      cases w
+  | true =>
+    simp only [↓reduceIte]
+    obtain ⟨j, hj, key, nodup, _⟩ := commitTx_writable_slot c scope.metas scope.signers t writable
+    have len := (txAccSpecs_length c scope.metas scope.signers).symm
+    have others : ∀ (i : Nat) (hi : i < scope.metas.length), i ≠ j → (scope.metas[i]'hi).key = k →
+        ((txAccSpecs c scope.metas scope.signers)[i]'(len ▸ hi)).isDup = true := fun i hi ne ikey => by
+      cases dup : ((txAccSpecs c scope.metas scope.signers)[i]'(len ▸ hi)).isDup with
+      | true => rfl
+      | false =>
+        exact absurd (ikey.trans key.symm)
+          (txAccSpecs_nonDup_key_ne c scope.metas scope.signers hi hj ne dup nodup)
+    have exec : (((txAccSpecs c scope.metas scope.signers)[j]'(len ▸ hj)).isExecutable != 0) =
+        (c.acctOrEmpty k).executable := by
+      have h := (txAccSpecs_nonDup_fields c scope.metas scope.signers hj nodup).2.2.2.2.2.1
+      rw [key] at h
+      rw [h]
+      cases (c.acctOrEmpty k).executable
+      all_goals rfl
+    have written := commitIxAcctsGo_at scope.metas (txAccSpecs c scope.metas scope.signers) t k writable
+      scope.metas 0 _ c.accts j hj len key nodup others
+    rw [Nat.zero_add, exec] at written
+    have slot := bytes j hj (key ▸ writable) nodup
+    rw [key] at slot
+    exact written.trans (congrArg some slot)
+
+/-! ### What a successful entry of a handler means -/
+
+namespace VerifiedHandler
+
+/-- A handler without calls that succeeds as an entry of `progId` had its first `n` accounts distinct, was
+    enabled by its model, and changed the accounts as the model says. Accounts with 0 lamports are still there.
+    `st` is any state with the serialized memory: in particular the state of `EntryStep`. -/
+theorem holds_of_ok {n : Nat} (h : VerifiedHandler (Fin n) len α β) (safe : h.toUpdate.Safe)
+    (bound : h.toUpdate.Bounded) (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix) {st post : SvmState}
+    (same : st.mem = (serializeTx c ms sg ix pid).mem) (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot)
+    (run : h.entry getClockSlot dupErr ACC_MEM_LO st = .ok () post) (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      (h.model x c.slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ∧
+      ∀ k, (commitIx c ms sg post).accts k =
+        if metaIsWritable ms k then some ((h.model x c.slot).apply c.acctOrEmpty k) else c.accts k := by
+  have valid : ValidSerializedInput st ACC_MEM_LO (txAccSpecs c ms sg) (UInt64.ofNat ix.size) :=
+    validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
+  have count : n ≤ ms.length := by
+    refine Classical.byContradiction fun few => ?_
+    have small : decide (st.readU64 ACC_MEM_LO ≥ UInt64.ofNat n) = false := by
+      refine decide_eq_false fun enough => ?_
+      have le := UInt64.le_iff_toNat_le.mp enough
+      have length := bounds.1
+      rw [valid.numAccsEq, txAccSpecs_length, UInt64.toNat_ofNat', UInt64.toNat_ofNat',
+        Nat.mod_eq_of_lt fits, Nat.mod_eq_of_lt (by omega)] at le
+      exact few le
+    unfold VerifiedHandler.entry parsePrefixStrict Input.numAccounts rawLoadU64 at run
+    simp only [Bind.bind, SolanaM.bind, SolanaM.require, small, Bool.false_eq_true, ↓reduceIte] at run
+    cases run
+  have unique : ((ms.take n).map TxAccMeta.key).Nodup := by
+    refine Classical.byContradiction fun alias => ?_
+    have reject := parsePrefixStrict_reject_alias n dupErr valid alias count
+    unfold VerifiedHandler.entry at run
+    simp only [Bind.bind, SolanaM.bind, reject] at run
+    cases run
+  have distinct : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
+  have room : MathSpecs.StackRoom st 41 := by
+    unfold MathSpecs.StackRoom
+    rw [stack]
+    decide
+  have align : st.stackSp.toNat % 8 = 0 := by
+    rw [stack]
+    decide
+  obtain ⟨value, w, clock, rfl, _⟩ := TxForward.fwd_getClockSlot st room align
+  have verified := h.toUpdate.verifyAt safe bound distinct.slots (prefixIndex n count) (fun j => distinct.full _ j.isLt)
+    st same st.slot (prog := h.entry getClockSlot dupErr ACC_MEM_LO) clock (by
+      unfold VerifiedHandler.entry
+      rw [CheckedDispatch.bind_ok (parsePrefixStrict_valid_mem n dupErr distinct.slots count (fun j =>
+        distinct.full _ j.isLt) same)]
+      rfl)
+  have valid' := verified.valid
+  rw [run, now] at valid'
+  cases valid' with
+  | ok enabled bytes => exact ⟨count, enabled, fun k => commitIx_of_encodes bytes k⟩
+
+/-- `holds_of_ok` on the state of `EntryStep.ours`: pass it the `bounds` and `ok` of the step. -/
+theorem holds_of_entry {n : Nat} (h : VerifiedHandler (Fin n) len α β) (safe : h.toUpdate.Safe)
+    (bound : h.toUpdate.Bounded) (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix)
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    {returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)} {post : SvmState}
+    (ok : h.entry getClockSlot dupErr ACC_MEM_LO { serializeTxWithCpi c ms sg ix pid cpi with
+      linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post)
+    (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      (h.model x c.slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ∧
+      ∀ k, (commitIx c ms sg post).accts k =
+        if metaIsWritable ms k then some ((h.model x c.slot).apply c.acctOrEmpty k) else c.accts k :=
+  holds_of_ok h safe bound dupErr bounds (run := ok) (fits := fits) (same := by exact rfl) (stack := by exact rfl)
+    (now := by exact rfl)
+
+end VerifiedHandler
+
+end LeanSVM.Verify

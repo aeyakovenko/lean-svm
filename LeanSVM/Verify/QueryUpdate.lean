@@ -116,26 +116,31 @@ theorem enabled (safe : u.Safe) (index : ι → Fin ms.length) (slot : UInt64) :
     obtain ⟨wr, own, fit⟩ := safe x slot fields eq
     exact ⟨fun _ => ⟨fields, rfl⟩, fun _ => Contract.words_enabled wr own fit⟩
 
+/-- Any two states with identical memory satisfy `MemStackOr` with empty write region. -/
+theorem memStackOr_of_mem_eq {s1 s2 : SvmState} (hMem : s2.mem = s1.mem) :
+    MemStackOr s1 s2 (fun _ => False) := fun x _ => congrFun hMem x
+
 open Contract in
-/-- Validate any checked update after routing. The action's pure layout proof covers
-authorization and bounds. No premise mentions the outcome of the transaction. -/
-theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length)
-    (index : ι → Fin ms.length) (full : ∀ j, b.nonDup (index j) = true)
-    (sp slot : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
-    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w)
-    (route : let st := { b.sPre with stackSp := sp }
-      prog st = u.run clock (slotCursor b index) st) :
+/-- Validate any checked update after routing, from any state with the serialized memory, whatever it assumes
+about called programs. The action's pure layout proof covers authorization and bounds. No premise mentions the
+outcome of the transaction. -/
+theorem verifyAt (u : Query.Update ι len α β) (safe : u.Safe) (bound : u.Bounded)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
+    (full : ∀ j, b.nonDup (index j) = true) (st : SvmState) (same : st.mem = b.sPre.mem) (slot : UInt64)
+    {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (route : prog st = u.run clock (slotCursor b index) st) :
     let i := index u.target
     let x := inputs c ms sg ix pid index
-    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
+    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c st
       prog (dirtyData b [i]) (u.Written x slot (b.dataPtr i) b.sPre) := by
   let i := index u.target
   let x := inputs c ms sg ix pid index
-  let st := { b.sPre with stackSp := sp }
   have result : Performs (prog st) w (b.dataPtr i) (u.eval x slot) := by
-    rw [show prog st = _ from route]
+    rw [route]
     exact u.performs bound (p := slotCursor b index) (x := x) b.ixSlice_len_toNat
-      (decodeSlots b index full (MemStackOr.refl _ _)) time.run
+      (decodeSlots b index full (memStackOr_of_mem_eq same)) time.run
+  have before : MemStackOr b.sPre w (fun _ => False) := fun x h => (time.mem x h).trans (congrFun same x)
   dsimp only [model]
   cases eq : u.eval (inputs c ms sg ix pid index) slot with
   | error e =>
@@ -144,7 +149,7 @@ theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms s
     have disabled : ¬ (contract (b.key i) (.error e)).Enabled (fun _ _ => False)
         ⟨pid, ms, sg⟩ c.acctOrEmpty := by simp [contract, Enabled]
     refine ⟨?_, fun h => False.elim (disabled h)⟩
-    rw [show prog _ = _ from err]
+    rw [err]
     exact .err disabled
   | ok fs =>
     rw [show u.eval x slot = _ from eq] at result
@@ -156,10 +161,24 @@ theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms s
     have exec : TxExecState (dirtyData b [i]) prog st () _ :=
       { run with run := ok.trans (done.symm.trans run.run) }
     have bytes := encode_words (s := ⟨pid, ms, sg⟩) (b := b) (i := i) (fields := fs)
-      (full _) fit time.mem exec.mem rfl
-    refine ⟨?_, fun _ => ⟨(), _, exec, fs, w, eq, time.mem, rfl⟩⟩
-    rw [show prog _ = _ from exec.run]
+      (full _) fit before (fun x h => (exec.mem x h).trans (congrFun same x)) rfl
+    refine ⟨?_, fun _ => ⟨(), _, exec, fs, w, eq, before, rfl⟩⟩
+    rw [exec.run]
     exact .ok (words_enabled wr own fit) bytes
+
+open Contract in
+/-- `verifyAt` on the serialized state of `serializeTx`. -/
+theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ j, b.nonDup (index j) = true)
+    (sp slot : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w)
+    (route : let st := { b.sPre with stackSp := sp }
+      prog st = u.run clock (slotCursor b index) st) :
+    let i := index u.target
+    let x := inputs c ms sg ix pid index
+    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
+      prog (dirtyData b [i]) (u.Written x slot (b.dataPtr i) b.sPre) :=
+  verifyAt u safe bound b index full { b.sPre with stackSp := sp } rfl slot time route
 
 theorem verify (safe : u.Safe) (bound : u.Bounded) (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length)
     (sp slot : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
@@ -171,10 +190,6 @@ theorem verify (safe : u.Safe) (bound : u.Bounded) (S : LocalTxSetup c ms sg ix 
     Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { S.slots.sPre with stackSp := sp }
       prog (dirtyData S.slots [i]) (u.Written x slot (S.slots.dataPtr i) S.slots.sPre) :=
   verifySlots u safe bound S.slots index (fun _ => S.nonDup _) sp slot time route
-
-/-- Any two states with identical memory satisfy `MemStackOr` with empty write region. -/
-theorem memStackOr_of_mem_eq {s1 s2 : SvmState} (hMem : s2.mem = s1.mem) :
-    MemStackOr s1 s2 (fun _ => False) := fun x _ => congrFun hMem x
 
 /-- Any disabled contract rolls back a chain `Outcome`, leaving `c.accts` unchanged. -/
 theorem outcome_rollback_of_disabled {C : Contract} {pda : Pubkey → Pubkey → Prop} {s : Scope}

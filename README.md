@@ -229,7 +229,8 @@ same answer twice), SPL Token multisig transfers, programs that read the Instruc
 writable executable account, programs that use secp256k1 recovery, and programs that read an account's rent-epoch
 bytes.
 
-Theorems about DSL handlers are not connected to `Transactions` yet (`lean-svm#196`). The theorems that carry older
+Of the DSL handlers, only `VerifiedHandler` is connected to `Transactions` so far (`holds_of_entry` in
+`LeanSVM/Verify/TransactionDsl.lean`, `lean-svm#196`). The theorems that carry older
 histories into `Transactions` (`TransactionOld.lean`) assume one call handler satisfying `CpiPolicyNested`, sizes a
 real transaction can have, and, for other programs, the Solana runtime rules.
 
