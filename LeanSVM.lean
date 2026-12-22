@@ -63,6 +63,7 @@ import LeanSVM.Compiler.LowerReachSafety
 import LeanSVM.Compiler.LowerReachAlloc
 import LeanSVM.Compiler.LowerReachClock
 import LeanSVM.Compiler.LowerReachEndToEnd
+import LeanSVM.Compiler.LowerReachEndToEndTest
 import LeanSVM.Compiler.SourceSimulation
 import LeanSVM.Compiler.SourceSimulationPrim
 import LeanSVM.Compiler.SourceSimulationControl

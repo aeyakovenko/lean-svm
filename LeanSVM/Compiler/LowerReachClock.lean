@@ -32,6 +32,11 @@ structure ClockLayoutCert where
 def checkClockBuf (minSpillBase : Nat) (off : Int16) : Bool :=
   decide (-(minSpillBase : Int) ≤ off.toInt) &&
   decide (off.toInt + (clockBufBytes : Int) ≤ -16) && decide (off.toInt % 8 = 0)
+/-- Per-node displaced clock buffer: any 8-byte aligned 40-byte slot in the node's own frame,
+    including `[r10 - 40, r10)` as allocated by helper `Clock` reads. -/
+def checkClockNodeBuf (minSpillBase : Nat) (off : Int16) : Bool :=
+  decide (-(minSpillBase : Int) ≤ off.toInt) &&
+  decide (off.toInt + (clockBufBytes : Int) ≤ 0) && decide (off.toInt % 8 = 0)
 /-- Check that two 40-byte clock buffers are strictly disjoint. -/
 def checkClockBufsDisjoint (off1 off2 : Int16) : Bool :=
   decide (off1.toInt + (clockBufBytes : Int) ≤ off2.toInt ∨ off2.toInt + (clockBufBytes : Int) ≤ off1.toInt)
@@ -44,7 +49,7 @@ def checkClockLayout (fcert : FrameLayoutCert) (ccert : ClockLayoutCert) (ctx : 
   ctx.cert.nodes.toList.all fun n => match displacedClockOff? ctx n with
     | none => true
     | some off => match n.callDepth? with
-      | some d => decide (d ≤ fcert.maxDepth) && checkClockBuf ccert.minSpillBase off
+      | some d => decide (d ≤ fcert.maxDepth) && checkClockNodeBuf ccert.minSpillBase off
       | none => false
 /-- Source bump-pointer readiness: `mc.sp` stays 8-byte aligned in frame 0 with 40-byte headroom. -/
 def SrcBumpReady (ccert : ClockLayoutCert) (x : Input) (ms : MonoState) : Prop :=
@@ -68,18 +73,33 @@ private theorem checkClockBuf_parts {minSpillBase : Nat} {off : Int16} (h : chec
     -(minSpillBase : Int) ≤ off.toInt ∧ off.toInt + 40 ≤ -16 ∧ off.toInt % 8 = 0 := by
   simp only [checkClockBuf, Bool.and_eq_true] at h
   exact ⟨of_decide_eq_true h.1.1, of_decide_eq_true h.1.2, of_decide_eq_true h.2⟩
+private theorem checkClockNodeBuf_parts {minSpillBase : Nat} {off : Int16}
+    (h : checkClockNodeBuf minSpillBase off = true) :
+    -(minSpillBase : Int) ≤ off.toInt ∧ off.toInt + 40 ≤ 0 ∧ off.toInt % 8 = 0 := by
+  simp only [checkClockNodeBuf, Bool.and_eq_true] at h
+  exact ⟨of_decide_eq_true h.1.1, of_decide_eq_true h.1.2, of_decide_eq_true h.2⟩
+/-- The stricter layout-witness check implies the per-node check. -/
+theorem checkClockNodeBuf_of_checkClockBuf {minSpillBase : Nat} {off : Int16}
+    (h : checkClockBuf minSpillBase off = true) : checkClockNodeBuf minSpillBase off = true := by
+  obtain ⟨h1, h2, h3⟩ := checkClockBuf_parts h
+  have h0 : off.toInt + (clockBufBytes : Int) ≤ 0 := by
+    simp only [clockBufBytes]
+    omega
+  unfold checkClockNodeBuf
+  rw [decide_eq_true h1, decide_eq_true h0, decide_eq_true h3]
+  rfl
 /-- Geometry lemma for a checked IR displaced 40-byte clock buffer at depth `d`. -/
 theorem clockBuf_admissible_and_private {fcert : FrameLayoutCert} {minSpillBase d : Nat}
     {off : Int16} {x : Input} (hMaxF : fcert.maxFrameBytes ≤ 4096) (hMinB : minSpillBase ≤ fcert.maxFrameBytes)
     (hd : d ≤ fcert.maxDepth) (hSpLo : STACK_MEM_LO.toNat + fcert.maxFrameBytes ≤ x.initStackSp.toNat)
     (hSpHi : x.initStackSp.toNat + 4096 * fcert.maxDepth ≤ STACK_MEM_HI.toNat)
-    (hSpAlign : x.initStackSp.toNat % 8 = 0) (hBuf : checkClockBuf minSpillBase off = true) :
+    (hSpAlign : x.initStackSp.toNat % 8 = 0) (hBuf : checkClockNodeBuf minSpillBase off = true) :
     let r10 := x.initStackSp + UInt64.ofNat (4096 * d)
     let b := r10 + signExt16 off
     b ≠ 0 ∧ b.toNat < ACC_MEM_LO.toNat ∧ b.toNat % 8 = 0 ∧ b.toNat + 40 ≤ 2 ^ 64 ∧
     (∀ p, inSpan b 40 p → inFrameSlot r10 minSpillBase p ∧
       inFrameSlot r10 fcert.maxFrameBytes p ∧ frameSlotRegion fcert x p ∧ p.toNat < ACC_MEM_LO.toNat) := by
-  obtain ⟨hOffLo, hOffHi, hOffMod⟩ := checkClockBuf_parts hBuf
+  obtain ⟨hOffLo, hOffHi, hOffMod⟩ := checkClockNodeBuf_parts hBuf
   have hR10 := frame_sp_toNat hSpHi hd
   obtain ⟨hLoPos, hGap, hAccLt⟩ : 0 < STACK_MEM_LO.toNat ∧ STACK_MEM_HI.toNat < ACC_MEM_LO.toNat ∧
       ACC_MEM_LO.toNat < 2 ^ 64 := by decide
@@ -141,7 +161,7 @@ theorem checkClockLayout_parts {fcert : FrameLayoutCert} {ccert : ClockLayoutCer
     checkClockBuf ccert.minSpillBase ccert.buf2Off = true ∧
     checkClockBufsDisjoint ccert.buf1Off ccert.buf2Off = true ∧
     ∀ n ∈ ctx.cert.nodes.toList, ∀ off, displacedClockOff? ctx n = some off →
-      ∃ d, n.callDepth? = some d ∧ d ≤ fcert.maxDepth ∧ checkClockBuf ccert.minSpillBase off = true := by
+      ∃ d, n.callDepth? = some d ∧ d ≤ fcert.maxDepth ∧ checkClockNodeBuf ccert.minSpillBase off = true := by
   simp only [checkClockLayout, Bool.and_eq_true, List.all_eq_true] at h
   obtain ⟨h8, hM, hB, hA, hS⟩ := of_decide_eq_true h.1.1.1.1
   refine ⟨h8, hM, hB, hA, hS, h.1.1.1.2, h.1.1.2, h.1.2, fun n hn off hoff => ?_⟩
@@ -175,11 +195,11 @@ theorem clockNodes_bounds {fcert : FrameLayoutCert} {ccert : ClockLayoutCert}
     ∀ n ∈ ctx.cert.nodes.toList, ∀ off,
       displacedClockOff? ctx n = some off →
       ∃ d, n.callDepth? = some d ∧ d ≤ fcert.maxDepth ∧
-        -(fcert.maxFrameBytes : Int) ≤ off.toInt ∧ off.toInt + 40 ≤ -16 := by
+        -(fcert.maxFrameBytes : Int) ≤ off.toInt ∧ off.toInt + 40 ≤ 0 := by
   obtain ⟨hGe8, hMaxF, hMinB, _, _, _, _, _, hNodes⟩ := checkClockLayout_parts hClock
   refine ⟨hGe8, hMaxF, fun n hn off hoff => ?_⟩
   obtain ⟨d, hd, hdLe, hBuf⟩ := hNodes n hn off hoff
-  obtain ⟨hLo, hHi, _⟩ := checkClockBuf_parts hBuf
+  obtain ⟨hLo, hHi, _⟩ := checkClockNodeBuf_parts hBuf
   exact ⟨d, hd, hdLe, by omega, hHi⟩
 
 /-- Every static IR displaced clock byte under `checkClockLayout` lies in `frameSlotRegion`. -/
@@ -289,7 +309,8 @@ theorem reachable_displacedClockReady {fcert : FrameLayoutCert} {ccert : ClockLa
        exact clockBufs_disjoint (by omega) (by omega) hBuf1 hBuf2 hDisj, fun b hb => ?_⟩
   obtain ⟨off, rfl, hBuf⟩ : ∃ off, b = ir.stackPtr + signExt16 off ∧ checkClockBuf ccert.minSpillBase off = true :=
     hb.elim (fun h => ⟨ccert.buf1Off, h, hBuf1⟩) (fun h => ⟨ccert.buf2Off, h, hBuf2⟩)
-  have hGeo := clockBuf_admissible_and_private hMaxF hMinB hd hSpLo hSpHi hSpAlign hBuf
+  have hGeo := clockBuf_admissible_and_private hMaxF hMinB hd hSpLo hSpHi hSpAlign
+    (checkClockNodeBuf_of_checkClockBuf hBuf)
   rw [hSp]
   refine ⟨hGeo.1, hGeo.2.1, hGeo.2.2.1, hGeo.2.2.2.1, fun p hp => ?_⟩
   obtain ⟨hSlotMin, hSlotMax, hLP, hAcc⟩ := hGeo.2.2.2.2 p hp

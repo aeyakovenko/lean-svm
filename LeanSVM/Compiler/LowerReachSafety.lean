@@ -468,7 +468,7 @@ theorem irClockPrivate_sub_frameSlotRegion {cert : FrameLayoutCert} {ctx : Lower
     (hNodes : ∀ n ∈ ctx.cert.nodes.toList, ∀ off,
       LowerCursorDisplaced.displacedClockOff? ctx n = some off →
       ∃ d, n.callDepth? = some d ∧ d ≤ cert.maxDepth ∧
-        -(cert.maxFrameBytes : Int) ≤ off.toInt ∧ off.toInt + 40 ≤ -16) :
+        -(cert.maxFrameBytes : Int) ≤ off.toInt ∧ off.toInt + 40 ≤ 0) :
     ∀ a, irClockPrivate ctx x a → frameSlotRegion cert x a := by
   intro a ⟨n, hn, d, off, hd, hoff, haLo, haHi⟩
   obtain ⟨d', hd', hdLe, hOffLo, hOffHi⟩ := hNodes n hn off hoff
@@ -488,7 +488,7 @@ theorem irClockPrivate_cases {cert : FrameLayoutCert} {ctx : LowerCtx} {x : Inpu
     (hNodes : ∀ n ∈ ctx.cert.nodes.toList, ∀ off,
       LowerCursorDisplaced.displacedClockOff? ctx n = some off →
       ∃ d, n.callDepth? = some d ∧ d ≤ cert.maxDepth ∧
-        -(cert.maxFrameBytes : Int) ≤ off.toInt ∧ off.toInt + 40 ≤ -16)
+        -(cert.maxFrameBytes : Int) ≤ off.toInt ∧ off.toInt + 40 ≤ 0)
     {a : Ptr} (ha : irClockPrivate ctx x a) :
     x.initStackSp.toNat ≤ a.toNat ∨
     ∃ n ∈ ctx.cert.nodes.toList, ∃ off,

@@ -17,6 +17,7 @@
   `ChainRefines` via `toChainRefines_defaultCpi`.
 -/
 import LeanSVM.Compiler.DataLenBoundsCertify
+import LeanSVM.Compiler.CertDumpCursor
 import LeanSVM.Compiler.CertifyBase
 import LeanSVM.Compiler.ReplayLayout
 import LeanSVM.Compiler.SpillCertSynth
@@ -29,7 +30,7 @@ set_option autoImplicit false
 namespace LeanSVM.Compiler.CertDump
 
 open LeanSVM SBPF Verify Compiler LowerSource LowerCertificate LowerReachEndToEnd
-open MachineReplayFast HostSafeCert StrictElfDischargeCursor
+open MachineReplayFast HostSafeCert StrictElfDischargeCursor CertDumpCursor
 
 private def shortenPrefixes (s : String) : String :=
   let reps : List (String × String) := [
@@ -237,112 +238,6 @@ private def helperOffsets (entrySpec : FuncCertSpec) (helperSpecs : List FuncCer
     | [] => []
     | s :: rest => off :: go (off + s.codeL.size) rest
   go entrySpec.codeL.size helperSpecs
-
-/-- Synthesize a `CursorReplayBundle`, starting from `ReplayLayout.inferCursor` and falling back
-    to forward frontier, constant, and live-stack-pointer propagation when the program uses
-    `rawStackAlloc` (e.g., Tier 2 `sol_get_clock_sysvar` / `sol_get_rent_sysvar` buffers). -/
-private def inferCursorAuto (rf : LowerRegFacts.RegFactsCert) (ctx : LowerCtx)
-    (layout : RuntimeFrameSafety.FrameLayoutCert) : CursorReplayBundle := Id.run do
-  let base := ReplayLayout.inferCursor ctx layout
-  if LowerReachEndToEnd.checkCursorReplayBundleWith rf base ctx then
-    return base
-  let nCount := ctx.cert.nodes.size
-  let mut deltas : Array UInt64 := Array.replicate nCount 0
-  let mut consts : Array (List (MonoVar × UInt64)) := Array.replicate nCount []
-  let mut stackWraps : Array (List MonoVar) := Array.replicate nCount []
-  let mut stackPtrs : Array (List MonoVar) := Array.replicate nCount []
-  let mut visited : Array Bool := Array.replicate nCount false
-  if ctx.cert.entry < nCount then
-    visited := visited.set! ctx.cert.entry true
-  for _ in [:nCount + 2] do
-    let mut changed := false
-    for i in [:nCount] do
-      if visited[i]! then
-        if let some node := ctx.cert.nodes[i]? then
-          let curD := deltas[i]!
-          let curC := consts[i]!
-          let curW := stackWraps[i]!
-          let curP := stackPtrs[i]!
-          let (nextD, nextC, nextW, nextP) :
-              UInt64 × List (MonoVar × UInt64) × List MonoVar × List MonoVar :=
-            match node.srcCode with
-            | .letBind dst (.atom (.lit (.uint64 w))) _ =>
-              (curD, (dst, w) :: curC.filter fun p => p.1 != dst,
-               curW.filter (· != dst), curP.filter (· != dst))
-            | .letBind dst (.proj 0 src) _ =>
-              let p' := if curW.contains src then dst :: curP.filter (· != dst) else curP.filter (· != dst)
-              (curD, curC.filter fun p => p.1 != dst, curW.filter (· != dst), p')
-            | .letBind dst (.app fn args) _ =>
-              if fn == `LeanSVM.rawStackAlloc then
-                let w? : Option UInt64 := match args.head? with
-                  | some (.lit (.uint64 w)) => some w
-                  | some (.var v) => curC.lookup v
-                  | _ => none
-                let d' := match w? with
-                  | some w => curD - LowerStackAlloc.sourceAlign8 w
-                  | none => curD
-                (d', curC.filter fun p => p.1 != dst,
-                 dst :: curW.filter (· != dst), curP.filter (· != dst))
-              else if (fn == `UInt64.add || fn == `UInt64.sub) then
-                let isStack := match args.head? with
-                  | some (.var v) => curP.contains v
-                  | _ => false
-                let p' := if isStack then dst :: curP.filter (· != dst) else curP.filter (· != dst)
-                (curD, curC.filter fun p => p.1 != dst, curW.filter (· != dst), p')
-              else
-                (curD, curC.filter fun p => p.1 != dst,
-                 curW.filter (· != dst), curP.filter (· != dst))
-            | .letBind dst _ _ =>
-              (curD, curC.filter fun p => p.1 != dst,
-               curW.filter (· != dst), curP.filter (· != dst))
-            | .jp _ _ _ _ => (curD, curC, curW, curP)
-            | .cases scrut alts _ =>
-              let p' := if curW.contains scrut then
-                match alts.find? (fun a => a.1 == 0) with
-                | some (_, ptrV :: _, _) => ptrV :: curP.filter (· != ptrV)
-                | _ => curP
-              else curP
-              (curD, [], curW, p')
-            | _ => (curD, [], curW, curP)
-          for j in node.succs do
-            if j < nCount then
-              if !visited[j]! then
-                visited := visited.set! j true
-                deltas := deltas.set! j nextD
-                consts := consts.set! j nextC
-                stackWraps := stackWraps.set! j nextW
-                stackPtrs := stackPtrs.set! j nextP
-                changed := true
-    if !changed then break
-  let allocNodes := (Array.range nCount).map fun i =>
-    let retD? := match ctx.cert.nodes[i]? with
-      | some n => n.irLoc.helperLabel?.map fun _ => deltas[i]!
-      | none => none
-    LowerReachAlloc.NodeFrontier.mk deltas[i]! retD?
-  let constEntries : List (Nat × MonoVar × UInt64) :=
-    (List.range nCount).flatMap fun i => consts[i]!.map fun p => (i, p.1, p.2)
-  let maxBump := deltas.foldl (fun acc d =>
-    if d == 0 then acc else max acc ((0 - d).toNat)) 0
-  let mut accLoads : List Nat := []
-  let mut stackLoads : List Nat := []
-  for n in ctx.cert.nodes.toList do
-    match n.srcCode with
-    | .letBind _ (.app fn args) _ =>
-      if (LowerSemantics.loadOps.lookup fn).isSome then
-        let isStack := match args.head? with
-          | some (.var v) => (stackPtrs[n.id]?.getD []).contains v
-          | _ => false
-        if isStack then stackLoads := stackLoads ++ [n.id]
-        else accLoads := accLoads ++ [n.id]
-    | _ => pure ()
-  let cand : CursorReplayBundle :=
-    { frame := layout,
-      alloc := { nodes := allocNodes, constU64 := constEntries },
-      clock := { buf1Off := -56, buf2Off := -96, maxSrcBump := maxBump, minSpillBase := layout.maxFrameBytes },
-      loads := {
-        allowedLoadNodes := accLoads, allowedShaNodes := [], extraSyscallSyms := [],
-        allowedStackLoadNodes := stackLoads, allowedStackShaNodes := [] } }
-  return cand
 
 /-- Emit a self-contained, facts-as-data Lean 4 `FullCursorReplayCertificate` module for `res`.
     Validates Lean identifiers and every synthesized cursor/layout/spill/facts/host/assembler
