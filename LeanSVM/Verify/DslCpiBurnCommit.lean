@@ -205,7 +205,6 @@ theorem burned_slots (full : ∀ i, b.nonDup (idx i) = true) (slots : call.Slots
     (pre : MemStackOr b.sPre mid (dirtyData b dirty)) (room : MathSpecs.StackRoom mid 369)
     (handler : mid.cpiHandler = defaultCpiHandler) (caller : mid.callerProgramId = pubkeyToBytes pid)
     (priv : mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
-    (program : b.key (idx call.tokProg) = splTokenProgId)
     (noDelegate : call.NoDelegate (Query.inputs c ms sg ix pid idx)) {prev : Contract}
     (enc : Contract.Encodes c ⟨pid, ms, sg⟩ (prev.apply c.acctOrEmpty) mid)
     (keepAccount : prev.apply c.acctOrEmpty (b.key (idx call.account)) = b.acct (idx call.account))
@@ -220,12 +219,14 @@ theorem burned_slots (full : ∀ i, b.nonDup (idx i) = true) (slots : call.Slots
   let A := idx call.account
   let M := idx call.mint
   have hdr (i : ι) := b.slot_hdr_info_of_unchanged (full i) (b.hdr_unchanged_of_inDirtyDataSlots pre (full i))
+  have program : b.key (idx call.tokProg) = splTokenProgId :=
+    (hdr call.tokProg).1.symm.trans (call.run_ok_iff.mp ok).1
   have uA := clean_u64 pre (full call.account) slots.account_clean
   have kA := clean_key pre (full call.account) slots.account_clean
   have wA := clean_u32 pre (full call.account) slots.account_clean
   have uM := clean_u64 pre (full call.mint) slots.mint_clean
   have eff := call.backward_effect a (Query.slotCursor b idx) (burnGeom full slots pre room) handler
-    ((hdr call.tokProg).1.trans program) (fun len h => by
+    (fun len h => by
       have sz : (b.acct A).data.size = 165 := size_of_len (hdr call.account).2.2.1 len
       exact noDelegate ⟨(wA 72 (by rw [sz]
                                    decide)).symm.trans h.1,
@@ -419,9 +420,11 @@ theorem validates {len : UInt64} (h : VerifiedCpiEffectHandler ι len α β)
       have body : spec.body db x v slot res = call.contract db x v := by
         simp only [spec, nonZeroSpec, whenCalleeSpec, on, ↓reduceIte]
         rfl
-      have run' : call.run v (Query.slotCursor b idx) (mid fs₁ fs₂) = .ok () u := by
+      have sent : call.send (b.slotPtr (idx call.tokProg).val) v (Query.slotCursor b idx)
+          (mid fs₁ fs₂) = .ok () u := by
         simp only [spec, nonZeroSpec, whenCalleeSpec, on, ↓reduceIte] at run
         exact run
+      have run' := (call.run_ok_iff (cur := Query.slotCursor b idx)).mpr ⟨program, sent⟩
       obtain ⟨g₁, c₁, p₁, sp₁⟩ := writeWords_config (b.dataPtr (idx h.first).val) w fs₁
       obtain ⟨g₂, c₂, p₂, sp₂⟩ := writeWords_config (b.dataPtr (idx h.second).val)
         (Contract.writeWords (b.dataPtr (idx h.first).val) w fs₁) fs₂
@@ -445,7 +448,7 @@ theorem validates {len : UInt64} (h : VerifiedCpiEffectHandler ι len α β)
           unfold MathSpecs.StackRoom
           rw [sp]
           exact room)
-        (g₂.trans (g₁.trans handler)) (c₂.trans (c₁.trans caller)) (p₂.trans (p₁.trans priv)) program' noDelegate
+        (g₂.trans (g₁.trans handler)) (c₂.trans (c₁.trans caller)) (p₂.trans (p₁.trans priv)) noDelegate
         enc (keep cleanA.1 cleanA.2) (keep cleanM.1 cleanM.2) run'
       rw [scope, body]
       obtain ⟨wa, wm, sig⟩ := (call.childScope_grants_iff x s _).mp grants
@@ -471,7 +474,7 @@ theorem validates {len : UInt64} (h : VerifiedCpiEffectHandler ι len α β)
       have on : (call.amount v != 0) = true := by simp [zero]
       have active : call.active h.read (Query.inputs c ms sg ix pid idx) = true := (call.active_eq read).trans on
       simp only [nonZeroSpec, whenCalleeSpec, active, on, ↓reduceIte] at grants enabled ⊢
-      exact runs v res fs₁ fs₂ ev zero program grants enabled
+      exact (runs v res fs₁ fs₂ ev zero program grants enabled).imp fun u run => (call.run_ok_iff.mp run).2
 
 /-- **If the handler succeeded, exactly this was committed.** For a handler whose effect is the
     skip-when-zero signed burn, success implies that the whole model was enabled and that the committed
@@ -509,8 +512,8 @@ theorem success_commits {len : UInt64} (h : VerifiedCpiEffectHandler ι len α �
     simp only [VerifiedCpiEffectHandler.toCpiUpdate2, VerifiedCpiEffectHandler.toCpiHandler,
       VerifiedCpiHandler2.toCpiUpdate2, effect, toCpiEffectWhenNonZero, CpiEffect.toAfter, nonZeroSpec,
       whenCalleeSpec, on, ↓reduceIte] at after
-    obtain ⟨_, _, invoke⟩ := SvmPeel.bind_pureM_ok after
-    exact ⟨t, invoke⟩
+    obtain ⟨_, checked, invoke⟩ := SvmPeel.bind_pureM_ok after
+    exact ⟨t, call.run_ok_iff.mpr ⟨(requirePubkeyEq_ok_iff.mp checked).2, invoke⟩⟩
   rw [ok] at valid
   obtain ⟨iff, accts⟩ := outcome_of_validates valid
   exact ⟨iff.mp rfl, accts⟩

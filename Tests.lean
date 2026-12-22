@@ -67,6 +67,7 @@ import LeanSVM.Svm.CheckerDeclTest
 import LeanSVM.Svm.CheckerTest
 import LeanSVM.Svm.CheckerBurnTest
 import LeanSVM.Svm.CheckerLamportsTest
+import LeanSVM.Svm.CheckerSplSendTest
 import LeanSVM.Svm.CloseRevivalTest
 import LeanSVM.Verify.TransactionCloseTest
 import LeanSVM.Verify.CpiModelledTest
@@ -87,6 +88,7 @@ import LeanSVM.Verify.ChainExtFreeAssignTest
 import LeanSVM.Verify.DslWritesExtTest
 import LeanSVM.Verify.DslCpiMintBurnTest
 import LeanSVM.Verify.DslCpiBurnSignedTest
+import LeanSVM.Verify.DslSplProgramCheckTest
 import LeanSVM.Verify.DslCpiBurnWitnessState
 import LeanSVM.Verify.DslCpiBurnWitnessReady
 import LeanSVM.Verify.DslCpiBurnWitnessTest

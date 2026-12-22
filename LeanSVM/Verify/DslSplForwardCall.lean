@@ -376,7 +376,8 @@ theorem splCall_run_fwd_v1 {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {
     obtain ⟨post, hRun, hPost⟩ := splTransferChecked_fwd_ok hHand hGeom hPreV1
       (by simp only [SplAuthKind.minStack] at hSpLo
           omega) hSpHi hSigMid
-    exact ⟨post, 376, by simpa [SplTransferCall.run, hAuth, Query.slotCursor] using hRun, hPost⟩
+    exact ⟨post, 376, (spl.run_slots (hNd spl.tokProg) hPre hChain.tokKey).trans
+      (by simpa [SplTransferCall.send, hAuth, Query.slotCursor] using hRun), hPost⟩
   | pda auth tag seedAcct bump =>
     rw [hAuth] at hSpLo hPdaOk
     have hAuthEq : spl.authAcct = auth := by simp [SplTransferCall.authAcct, hAuth, SplAuthKind.acct]
@@ -398,7 +399,8 @@ theorem splCall_run_fwd_v1 {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {
     obtain ⟨post, hRun, hPost⟩ := splTransferCheckedSigned_fwd_ok hHand hGeom hPreV1
       (by simp only [SplAuthKind.minStack] at hSpLo
           omega) hSpHi hSeedK.1 hSeedK.2 hProgLen hDerMid hOffMid
-    exact ⟨post, 448, by simpa [SplTransferCall.run, hAuth, Query.slotCursor] using hRun, hPost⟩
+    exact ⟨post, 448, (spl.run_slots (hNd spl.tokProg) hPre hChain.tokKey).trans
+      (by simpa [SplTransferCall.send, hAuth, Query.slotCursor] using hRun), hPost⟩
 
 /-- Forward execution of `requireSafeCollateralMint` on an 82-byte base mint (classic SPL or Token-2022). -/
 theorem requireSafeCollateralMint_base82_ok {mint tokProg : AccountView} {decimals : UInt8}
@@ -447,7 +449,8 @@ theorem splCall_run_fwd_2022 {ι α β : Type} {c : Chain} {ms : List TxAccMeta}
     (hChain : SplChainPre2022 spl allowKyc (Query.inputs c ms sg ix pid idx) v pid)
     (hBalLe : (spl.amount v res).toNat ≤ (b.acct (idx spl.src)).splAmount.toNat)
     (hNoOv : (b.acct (idx spl.dst)).splAmount.toNat + (spl.amount v res).toNat < 2 ^ 64)
-    (hAuthSig : match spl.auth with | .signer auth => b.key (idx auth) ∈ sg | .pda _ _ _ _ => True) :
+    (hAuthSig : match spl.auth with | .signer auth => b.key (idx auth) ∈ sg | .pda _ _ _ _ => True)
+    (hProg : spl.programs.allows splToken2022ProgId = true := by rfl) :
     ∃ post stackUsed, CpiEffect.runSplTransfer2022 spl allowKyc v res (Query.slotCursor b idx) mid = .ok () post ∧
       SplTransferFwdPost mid post (b.slotPtr (idx spl.src).val) (b.slotPtr (idx spl.dst).val)
         (spl.amount v res) stackUsed := by
@@ -570,12 +573,12 @@ theorem splCall_run_fwd_2022 {ι α β : Type} {c : Chain} {ms : List TxAccMeta}
       · exact Or.inr h0
       · exact Or.inl hKyc)
   have hWrap : ∀ {post : SvmState},
-      spl.run v res (Query.slotCursor b idx) mid = .ok () post →
+      spl.send v res (Query.slotCursor b idx) mid = .ok () post →
       CpiEffect.runSplTransfer2022 spl allowKyc v res (Query.slotCursor b idx) mid = .ok () post := fun hRun => by
     unfold CpiEffect.runSplTransfer2022
     simp only [Query.slotCursor] at hRun ⊢
     rw [bind_step_eq hReqS, bind_step_eq hReqD, bind_step_eq hReqM]
-    exact hRun
+    exact spl.run_ok_iff.mpr ⟨TokenPrograms.allows_either hProg (Or.inr hPre22.tokKey), hRun⟩
   have hPdaOk := hChain.pdaOk
   cases hAuth : spl.auth with
   | signer auth =>
@@ -588,7 +591,7 @@ theorem splCall_run_fwd_2022 {ι α β : Type} {c : Chain} {ms : List TxAccMeta}
     obtain ⟨post, hRun, hPost⟩ := token2022TransferChecked_ata170_fwd_ok hHand hGeom hPre22
       (by simp only [SplAuthKind.minStack] at hSpLo
           omega) hSpHi hSigMid
-    exact ⟨post, 376, hWrap (by simpa [SplTransferCall.run, hAuth, Query.slotCursor] using hRun), hPost⟩
+    exact ⟨post, 376, hWrap (by simpa [SplTransferCall.send, hAuth, Query.slotCursor] using hRun), hPost⟩
   | pda auth tag seedAcct bump =>
     rw [hAuth] at hSpLo hPdaOk
     have hAuthEq : spl.authAcct = auth := by simp [SplTransferCall.authAcct, hAuth, SplAuthKind.acct]
@@ -610,7 +613,7 @@ theorem splCall_run_fwd_2022 {ι α β : Type} {c : Chain} {ms : List TxAccMeta}
     obtain ⟨post, hRun, hPost⟩ := token2022TransferCheckedSigned_ata170_fwd_ok hHand hGeom hPre22
       (by simp only [SplAuthKind.minStack] at hSpLo
           omega) hSpHi hSeedK.1 hSeedK.2 hProgLen hDerMid hOffMid
-    exact ⟨post, 448, hWrap (by simpa [SplTransferCall.run, hAuth, Query.slotCursor] using hRun), hPost⟩
+    exact ⟨post, 448, hWrap (by simpa [SplTransferCall.send, hAuth, Query.slotCursor] using hRun), hPost⟩
 
 
 end LeanSVM.Verify.DslSplForward

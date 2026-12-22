@@ -35,7 +35,7 @@ def ixShort : ByteArray := ⟨(u64ToLeBytes 200).toArray⟩
 def ixLong : ByteArray := ⟨(u64ToLeBytes 200 ++ u64ToLeBytes 150).toArray⟩
 /-- Declarative PDA-signed SPL Token `TransferChecked` CPI descriptor. -/
 def splCall : SplTransferCall (Fin 9) UInt64 UInt64 :=
-  ⟨3, 4, 5, 6, .pda 7 0x746C7664 0 (fun _ => 255), fun _ pay => pay, fun _ => 6⟩
+  ⟨3, 4, 5, 6, .pda 7 0x746C7664 0 (fun _ => 255), fun _ pay => pay, fun _ => 6, .classic⟩
 private def progSpec : VerifiedHandler.AccountSpec (Fin 9) :=
   { writable := true, owner := .program, minSize := 8, errWritable := 1, errSigner := 2, errOwner := 3,
     errSize := 4, errMagic := 5, errTag := 6 }
@@ -320,6 +320,12 @@ theorem live_cpi_witness :
           exact pda_valid.1)
       (by rw [accKey, readPubkey_agave, hKey7]
           exact pda_valid.2)
+  have sent : splCall.send 150 150 (slotCursor liveSetup.slots (VerifiedHandler.prefixIndex 9 metas_len)) sPreAg =
+      .ok () postAg := hExec.run
+  have run : splCall.run 150 150 (slotCursor liveSetup.slots (VerifiedHandler.prefixIndex 9 metas_len)) sPreAg =
+      .ok () postAg :=
+    (splCall.run_token (p := slotCursor liveSetup.slots (VerifiedHandler.prefixIndex 9 metas_len))
+      hTiAg.tokenKey).trans sent
   have hDirty : MemStackOr liveSetup.slots.sPre postAg (dirtyData liveSetup.slots [⟨4, by decide⟩, ⟨6, by decide⟩]) :=
     fun z hz => ((hExec.mem.weaken (liveSetup.transferWrites_dirty (src := ⟨4, by decide⟩) (dst := ⟨6, by decide⟩)
       (dirty := [⟨4, by decide⟩, ⟨6, by decide⟩]) (by decide) (by decide) (ge72_165 _) (ge72_165 _))) z hz).trans
@@ -334,9 +340,9 @@ theorem live_cpi_witness :
     (defaultCpiHandler_satisfies_cpiPolicyAgave progId) hMemEq metas_len liveSetup.nonDup
     (by decide) rfl (MemStackOr.refl _ _) rfl rfl rfl hRoom.1 hRoom.2
     (fun _ h => nomatch h) (fun k _ hN => mkChain_absent _ k hN) (fun _ h => nomatch h) (mkChain_live _)
-    (hLamPres ⟨4, by decide⟩ (by decide)) (hLamPres ⟨6, by decide⟩ (by decide)) (by simp) (by simp) hExec.run
+    (hLamPres ⟨4, by decide⟩ (by decide)) (hLamPres ⟨6, by decide⟩ (by decide)) (by simp) (by simp) run
   exact ⟨commitTx liveChain metas [] postAg,
-    execAgave_eq ((entry_step liveSetup (by decide) rfl rfl (read_eval_eq rfl rfl)).trans hExec.run)
+    execAgave_eq ((entry_step liveSetup (by decide) rfl rfl (read_eval_eq rfl rfl)).trans run)
       (agavePostCheck_of_dirty liveSetup hDirty ((congrArg (Option.getD · sPreAg.mem) (hPostBase rfl)).trans rfl)),
     readSrcAmt, readDstAmt,
     (hTf.source_amount : ((commitTx liveChain metas [] postAg).acctOrEmpty (pk 13)).splAmount =

@@ -143,7 +143,7 @@ private def dslCarrierTypes : NameSet :=
     ``AccountSpec, ``Query, ``Query.Scalar, ``Query.Event,
     ``DslEvent.DeclEvent, ``LeanSVM.Writes,
     ``DslLoop.SlotTable, ``DslLoop.ByteWrites,
-    ``SplTransferCall, ``SplAuthKind, ``CpiEffect, ``CalleePostSpec,
+    ``SplTransferCall, ``SplAuthKind, ``TokenPrograms, ``CpiEffect, ``CalleePostSpec,
     ``List
   ].foldl (fun s n => s.insert n) {}
 
@@ -183,6 +183,7 @@ private def entryExtraDecls : Array Name := #[
   ``DslBranch.condEvent, ``DslBranch.condDeclEvent, ``DslBranch.condScalar,
   -- CPI helpers & Fin elimination
   ``VerifiedCpiHandler.splAfter, ``SplTransferCall.after, ``SplTransferCall.run,
+  ``SplTransferCall.send, ``TokenPrograms.check,
   ``SplTransferCall.authAcct, ``SplAuthKind.acct,
   ``Fin.succ, ``Fin.elim0
 ]

@@ -158,7 +158,8 @@ theorem splCall_run_back_v1_gen {ι α β : Type} {c : Chain} {ms : List TxAccMe
           simp only [SplAuthKind.minStack] at hSpLo
           omega) hSpHi
         hTokLo hTokNW hTokKeyMid hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hKeySD hDisjSD
-        (by simpa [SplTransferCall.run, hAuth, SplTransferCall.authAcct, SplAuthKind.acct, slotCursor] using hRun)
+        (by simpa [SplTransferCall.send, hAuth, SplTransferCall.authAcct, SplAuthKind.acct, slotCursor] using
+          (spl.run_ok_iff.mp hRun).2)
     rcases hSig with ⟨a, hMemA, hKeyEq, hSigA⟩
     rw [TxCommitFrame.transfer_slot_key_eq_authority slots hPre (a := a)
       (by simpa [slots, SplTransferCall.authAcct, SplAuthKind.acct, hAuth] using hMemA)
@@ -183,7 +184,8 @@ theorem splCall_run_back_v1_gen {ι α β : Type} {c : Chain} {ms : List TxAccMe
           omega) hSpHi
         hTokLo hTokNW hTokKeyMid hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW
         hSeedK.1 hSeedK.2 hKeySD hDisjSD
-        (by simpa [SplTransferCall.run, hAuth, SplTransferCall.authAcct, SplAuthKind.acct, slotCursor] using hRun)
+        (by simpa [SplTransferCall.send, hAuth, SplTransferCall.authAcct, SplAuthKind.acct, slotCursor] using
+          (spl.run_ok_iff.mp hRun).2)
     have hAuthKeyMid : accKey mid (b.slotPtr (idx spl.authAcct).val) = b.key (idx spl.authAcct) :=
       slot_key_mid b (hNd spl.authAcct) hPre
     have hAuthOk : b.key (idx spl.authAcct) ∈ sg ∨ pda pid (b.key (idx spl.authAcct)) := by
@@ -324,8 +326,8 @@ theorem verifiedCpiHandler2_spl_selfAuth_iff {ι α β : Type} {len : UInt64}
           x.acct spl.src := hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂
       have hDstMid : (h.toCpiUpdate2.localModel x slot).apply c.acctOrEmpty (x.key spl.dst) =
           x.acct spl.dst := hMidAcctOf hEv hCleanDst₁ hCleanDst₂
-      dsimp only [SplTransferCall.contract, VerifiedCpiHandler2.localModel]
-      rw [Contract.splTransfer_enabled, hSrcMid, hDstMid]
+      dsimp only [VerifiedCpiHandler2.localModel]
+      rw [spl.contract_enabled_token (x := x) hCh.tokKey, Contract.splTransfer_enabled, hSrcMid, hDstMid]
       have hSrcSz : (x.acct spl.src).data.size = 165 := hCh.srcSz
       have hDstSz : (x.acct spl.dst).data.size = 165 := hCh.dstSz
       refine ⟨hKeyNe hNeSD, hBalLe, hNoOv, ?_, ?_, by omega, ?_, ?_, by omega⟩
@@ -347,7 +349,7 @@ theorem verifiedCpiHandler2_spl_selfAuth_iff {ι α β : Type} {len : UInt64}
         unfold VerifiedCpiHandler2.splBody VerifiedCpiHandler.ofExcept at hEn
         rw [hEv] at hEn
         exact hEn
-      rw [SplTransferCall.contract, Contract.splTransfer_enabled,
+      rw [spl.contract_enabled_token (x := x) hCh.tokKey, Contract.splTransfer_enabled,
           hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂, hMidAcctOf hEv hCleanDst₁ hCleanDst₂] at hEn'
       obtain ⟨_, hBalLe, hNoOv, _⟩ := hEn'
       have hAuthSig : match spl.auth with | .signer auth => b.key (idx auth) ∈ sg | .pda _ _ _ _ => True := by
@@ -396,14 +398,15 @@ theorem verifiedCpiHandler2_spl_selfAuth_iff {ι α β : Type} {len : UInt64}
     constructor
     · rintro ⟨⟨⟨v, res, fs₁, fs₂⟩, hEv⟩, ⟨hWrS, hWrD, hAu⟩, hBody⟩
       change h.eval x slot = .ok (v, res, fs₁, fs₂) at hEv
+      have hCh := hChain v res fs₁ fs₂ hEv
       have hSrcMid : (h.toCpiUpdate2.localModel x slot).apply c.acctOrEmpty (x.key spl.src) =
           x.acct spl.src := hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂
       have hDstMid : (h.toCpiUpdate2.localModel x slot).apply c.acctOrEmpty (x.key spl.dst) =
           x.acct spl.dst := hMidAcctOf hEv hCleanDst₁ hCleanDst₂
       unfold VerifiedCpiHandler2.splBody VerifiedCpiHandler.ofExcept at hBody
       rw [hEv] at hBody
-      dsimp only [SplTransferCall.contract] at hBody
-      rw [Contract.splTransfer_enabled, hSrcMid, hDstMid] at hBody
+      dsimp only at hBody
+      rw [spl.contract_enabled_token (x := x) hCh.tokKey, Contract.splTransfer_enabled, hSrcMid, hDstMid] at hBody
       exact ⟨v, res, fs₁, fs₂, hEv, hWrS, hWrD, hAu, hBody.2.1, hBody.2.2.1⟩
     · rintro ⟨v, res, fs₁, fs₂, hEv, hWrS, hWrD, hAu, hBalLe, hNoOv⟩
       change h.eval x slot = .ok (v, res, fs₁, fs₂) at hEv
@@ -415,8 +418,8 @@ theorem verifiedCpiHandler2_spl_selfAuth_iff {ι α β : Type} {len : UInt64}
           x.acct spl.src := hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂
       have hDstMid : (h.toCpiUpdate2.localModel x slot).apply c.acctOrEmpty (x.key spl.dst) =
           x.acct spl.dst := hMidAcctOf hEv hCleanDst₁ hCleanDst₂
-      dsimp only [SplTransferCall.contract, VerifiedCpiHandler2.localModel]
-      rw [Contract.splTransfer_enabled, hSrcMid, hDstMid]
+      dsimp only [VerifiedCpiHandler2.localModel]
+      rw [spl.contract_enabled_token (x := x) hCh.tokKey, Contract.splTransfer_enabled, hSrcMid, hDstMid]
       have hSrcSz : (x.acct spl.src).data.size = 165 := hCh.srcSz
       have hDstSz : (x.acct spl.dst).data.size = 165 := hCh.dstSz
       refine ⟨hKeyNe hNeSD, hBalLe, hNoOv, ?_, ?_, by omega, ?_, ?_, by omega⟩

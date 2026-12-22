@@ -41,6 +41,20 @@ theorem requirePubkeyEq_ok_iff {acc : AccountView} {expected : Pubkey} {err : UI
       · cases h
     · rintro ⟨rfl, h0, h1, h2, h3⟩
       simp [h0, h1, h2, h3, SolanaM.pure]
+/-- The check compares all 32 bytes and changes nothing. -/
+theorem requirePubkeyEq_eq (acc : AccountView) (expected : Pubkey) (err : UInt64) (s : SvmState) :
+    requirePubkeyEq acc expected err s = if accKey s acc = expected then .ok () s else .err err s := by
+  by_cases key : accKey s acc = expected
+  · rw [ite_eq_left key]
+    exact requirePubkeyEq_ok_iff.mpr ⟨rfl, key⟩
+  · rw [ite_eq_right key]
+    cases h : requirePubkeyEq acc expected err s with
+    | ok u t => exact absurd (requirePubkeyEq_ok_iff.mp h).2 key
+    | err e t =>
+      simp only [requirePubkeyEq, Bind.bind, SolanaM.bind, loadU64, rawLoadU64, SolanaM.require] at h
+      split at h
+      · cases h
+      · exact h.symm
 instance (acc : AccountView) (expected : Pubkey) (err : UInt64) : PureOp (requirePubkeyEq acc expected err) :=
   ⟨fun _ _ _ h => (requirePubkeyEq_ok_iff.mp (by simpa using h)).1⟩
 @[inline] def requireTokenAccount2022 (acc tokProg : AccountView)
@@ -496,8 +510,8 @@ theorem nonFootprint_unchanged (x : Query.Inputs ι) (slot : UInt64)
     have hDst := hOutWs call.dst (by simp [hEff, CpiEffect.writableSlots])
     simp only [model, hEff, VerifiedCpiHandler2.splModel, VerifiedCpiHandler2.cpiModel,
       VerifiedCpiHandler2.splBody, SplTransferCall.contract, Contract.apply]
-    exact (apply_ofExcept_other (h.toCpiHandler.eval x slot) _ _ k (fun _ _ =>
-      Contract.splTransfer_apply_other hSrc hDst)).trans hLocalEq
+    exact (apply_ofExcept_other (h.toCpiHandler.eval x slot) _ _ k (fun _ _ => by
+      simpa only [guardContract, Contract.apply] using Contract.splTransfer_apply_other hSrc hDst)).trans hLocalEq
   | splTransfer2022 call _ =>
     have hSrc := hOutWs call.src (by simp [hEff, CpiEffect.writableSlots])
     have hDst := hOutWs call.dst (by simp [hEff, CpiEffect.writableSlots])
@@ -786,8 +800,8 @@ theorem spl_after_post_slots {ι α β : Type} (spl : SplTransferCall ι α β)
     have hRes := TxCommitFrame.splTransfer_of_memStackOr slots hPol hHand hPriv hMem hPrefix
       (MemStackOr.refl post _) hwDirty hAbsent hDirtyLive hLive hSrcLam hDstLam hCleanSrc hCleanDst
       hSpLo hSpHi
-      (by simpa [SplTransferCall.run, hAuth, slots, transferSlotsOf, SplTransferCall.authAcct,
-        SplAuthKind.acct, Query.slotCursor] using hRun)
+      (by simpa [SplTransferCall.send, hAuth, slots, transferSlotsOf, SplTransferCall.authAcct,
+        SplAuthKind.acct, Query.slotCursor] using (spl.run_ok_iff.mp hRun).2)
     exact ⟨hRes.1, by simpa [SplAuthKind.AuthOk, hAuth, x, Query.inputs, slots, transferSlotsOf,
       SplTransferCall.authAcct, SplAuthKind.acct, TxSlotBundle.key, TxSlotBundle.accMeta] using hRes.2⟩
   | pda auth tag seedAcct bump =>
@@ -796,8 +810,8 @@ theorem spl_after_post_slots {ι α β : Type} (spl : SplTransferCall ι α β)
     have hRes := TxCommitFrame.splTransferSigned_of_memStackOr slots hPol hHand hPriv hMem hPrefix
       (MemStackOr.refl post _) hwDirty hAbsent hDirtyLive hLive hSrcLam hDstLam hCleanSrc hCleanDst
       hSpLo hSpHi hSeedLo hSeedNW
-      (by simpa [SplTransferCall.run, hAuth, slots, transferSlotsOf, SplTransferCall.authAcct,
-        SplAuthKind.acct, Query.slotCursor] using hRun)
+      (by simpa [SplTransferCall.send, hAuth, slots, transferSlotsOf, SplTransferCall.authAcct,
+        SplAuthKind.acct, Query.slotCursor] using (spl.run_ok_iff.mp hRun).2)
     refine ⟨hRes.1, fun hNotMem => ?_⟩
     have hDer := hRes.2 (by
       simpa [slots, transferSlotsOf, SplTransferCall.authAcct, SplAuthKind.acct,
@@ -1765,7 +1779,7 @@ theorem token2022_transfer_exec_slots {ι α β : Type} (spl : SplTransferCall �
     have hRun' : CPI.tokenTransferChecked (b.slotPtr (idx spl.tokProg).val) (b.slotPtr (idx spl.src).val)
         (b.slotPtr (idx spl.mint).val) (b.slotPtr (idx spl.dst).val) (b.slotPtr (idx auth).val)
         (spl.amount a bVal) (spl.decimals a) mid = .ok () post := by
-      simpa [SplTransferCall.run, hAuth, Query.slotCursor] using hRun
+      simpa [SplTransferCall.send, hAuth, Query.slotCursor] using (spl.run_ok_iff.mp hRun).2
     have hDef : CPI.tokenTransferChecked (b.slotPtr (idx spl.tokProg).val) (b.slotPtr (idx spl.src).val)
         (b.slotPtr (idx spl.mint).val) (b.slotPtr (idx spl.dst).val) (b.slotPtr (idx auth).val)
         (spl.amount a bVal) (spl.decimals a) mid =
@@ -1821,7 +1835,7 @@ theorem token2022_transfer_exec_slots {ι α β : Type} (spl : SplTransferCall �
         (b.slotPtr (idx spl.mint).val) (b.slotPtr (idx spl.dst).val) (b.slotPtr (idx auth).val)
         (spl.amount a bVal) (spl.decimals a) tag (AccountView.keyPtr (b.slotPtr (idx seedAcct).val))
         (bump a) mid = .ok () post := by
-      simpa [SplTransferCall.run, hAuth, Query.slotCursor] using hRun
+      simpa [SplTransferCall.send, hAuth, Query.slotCursor] using (spl.run_ok_iff.mp hRun).2
     have hDef : CPI.tokenTransferCheckedSigned (b.slotPtr (idx spl.tokProg).val) (b.slotPtr (idx spl.src).val)
         (b.slotPtr (idx spl.mint).val) (b.slotPtr (idx spl.dst).val) (b.slotPtr (idx auth).val)
         (spl.amount a bVal) (spl.decimals a) tag (AccountView.keyPtr (b.slotPtr (idx seedAcct).val))
@@ -2012,6 +2026,60 @@ private theorem not_mem_pair_of_ne {α : Type} {a b k : α} (h1 : k ≠ a) (h2 :
   rintro (rfl | rfl)
   · exact h1 rfl
   · exact h2 rfl
+
+/-- If the handler succeeded, the token program is one that the declaration accepts. -/
+theorem spl_program_of_ok_slots {ι α β : Type} {len : UInt64} (h : VerifiedCpiEffectHandler ι len α β)
+    (spl : SplTransferCall ι α β) (hEff : h.effect = .splTransfer spl)
+    (safe : h.toCpiUpdate2.Safe) (bound : h.toCpiUpdate2.Bounded)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
+    {st : SvmState} (hMem : st.mem = b.sPre.mem) (hNd : ∀ j : ι, b.nonDup (idx j) = true)
+    {clock : SolanaM UInt64} {slot : UInt64} {w post : SvmState}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (hOk : h.run clock (Query.slotCursor b idx) st = .ok () post) :
+    spl.programs.allows (b.key (idx spl.tokProg)) = true := by
+  let x := Query.inputs c ms sg ix pid idx
+  obtain ⟨hIx, hSat, hDist, hRest⟩ := h.runP_cpi_split bound b.ixSlice_len_toNat
+    (fun hIx => Query.decodeSlots b idx hNd (fun z _ => congrFun hMem z) hIx) time.run hOk
+  cases hR : h.read.eval x with
+  | error _ =>
+    rw [hR] at hRest
+    exact False.elim hRest
+  | ok a =>
+    rw [hR] at hRest
+    dsimp only at hRest
+    cases hC : (h.compute a slot).eval with
+    | error _ =>
+      rw [hC] at hRest
+      exact False.elim hRest
+    | ok bVal =>
+      rw [hC] at hRest
+      have hEv : h.toCpiUpdate2.eval x slot =
+          .ok (a, bVal, (h.fields₁ a slot bVal).words, (h.fields₂ a slot bVal).words) :=
+        (h.toCpiUpdate2.eval_ok x slot a bVal _ _).mpr
+          ⟨hIx, (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mpr ⟨hSat, hDist, hR⟩,
+            hC, rfl, rfl⟩
+      obtain ⟨_, _, _, hFit₁, _, _, hFit₂⟩ := safe x slot _ _ _ _ hEv
+      have hPref := (midState_memStackOr_gen h b idx hNd time.mem hFit₁ hFit₂).1
+      have hRunSpl : spl.run a bVal (Query.slotCursor b idx)
+          (h.midState (Query.slotCursor b idx) w a slot bVal) = .ok () post := by
+        simpa [CpiEffect.AfterPost, hEff] using hRest
+      have key := VerifiedCpiHandler2.slotKey_mid (hNd spl.tokProg)
+        (show MemStackOr b.sPre _ _ from fun z hz => (hPref z hz).trans (congrFun hMem z))
+      exact key ▸ (spl.run_ok_iff.mp hRunSpl).1
+
+/-- If the declaration accepts only SPL Token and the handler succeeded, SPL Token was called. This gives
+    the `hTokKey` argument of `backward_spl_ok_slots`. -/
+theorem spl_token_of_ok_slots {ι α β : Type} {len : UInt64} (h : VerifiedCpiEffectHandler ι len α β)
+    (spl : SplTransferCall ι α β) (hEff : h.effect = .splTransfer spl) (classic : spl.programs = .classic)
+    (safe : h.toCpiUpdate2.Safe) (bound : h.toCpiUpdate2.Bounded)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
+    {st : SvmState} (hMem : st.mem = b.sPre.mem) (hNd : ∀ j : ι, b.nonDup (idx j) = true)
+    {clock : SolanaM UInt64} {slot : UInt64} {w post : SvmState}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (hOk : h.run clock (Query.slotCursor b idx) st = .ok () post) :
+    b.key (idx spl.tokProg) = splTokenProgId :=
+  TokenPrograms.allows_classic.mp
+    (classic ▸ h.spl_program_of_ok_slots spl hEff safe bound b idx hMem hNd time hOk)
 
 /-- Generic-`ι` (`idx : ι → Fin ms.length`) backward SPL transfer & commit theorem for
     `VerifiedCpiEffectHandler ι len α β` with `h.effect = .splTransfer spl` under any

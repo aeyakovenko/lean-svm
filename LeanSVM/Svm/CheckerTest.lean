@@ -546,6 +546,7 @@ def Impl.splCall : LeanSVM.Svm.Decl.SplTransferCall (Fin 7) UInt64 UInt64 where
   auth     := .pda 6 0x746C7664 0 (fun _ => 255)
   amount   := fun _ amt => amt
   decimals := fun _ => 6
+  programs := .classic
 
 def Impl.progAcctSpec : LeanSVM.Svm.Decl.AccountSpec (Fin 7) where
   writable    := true
@@ -627,6 +628,7 @@ private theorem Proofs.withdraw_entry_of_exec {c : LeanSVM.Verify.Chain}
       (LeanSVM.Verify.Query.inputs c ms sg ix pid (LeanSVM.Verify.VerifiedHandler.prefixIndex 7 hLen)) 0 =
       .ok (250, 250, [], []))
     {post : LeanSVM.SvmState}
+    (hTok : LeanSVM.Verify.accKey b.sPre (b.slotPtr 2) = LeanSVM.Verify.splTokenProgId)
     (hRun : LeanSVM.CPI.tokenTransferCheckedSigned (b.slotPtr 2) (b.slotPtr 3) (b.slotPtr 4)
       (b.slotPtr 5) (b.slotPtr 6) 250 6 0x746C7664
       (LeanSVM.AccountView.keyPtr (b.slotPtr 0)) 255 b.sPre = .ok () post) :
@@ -645,7 +647,8 @@ private theorem Proofs.withdraw_entry_of_exec {c : LeanSVM.Verify.Chain}
   rw [hEval] at hPerf
   unfold LeanSVM.Verify.VerifiedCpiHandler.VerifiedCpiHandler2.run
   rw [hPerf]
-  exact hRun
+  exact (Impl.splCall.run_token (a := 250) (b := 250)
+    (p := LeanSVM.Verify.Query.slotCursor b (LeanSVM.Verify.VerifiedHandler.prefixIndex 7 hLen)) hTok).trans hRun
 
 theorem Proofs.spl_foreign_protected_nv : Audit.SplForeignProtectedNV := by
   have hLen : 7 ≤ splWitMetas.length := Nat.le_refl 7
@@ -697,11 +700,14 @@ theorem Proofs.spl_foreign_protected_nv : Audit.SplForeignProtectedNV := by
       change splWitDex ≠ splWitUser
       decide
   have hEntry := Proofs.withdraw_entry_of_exec splWit_setup.slots hLen
-    (fun j => splWit_setup.nonDup _) hEval hExec.run
+    (fun j => splWit_setup.nonDup _) hEval (splWit_setup.facts 2 (by decide)).key hExec.run
+  have hTokKey := Impl.withdrawHandler.spl_token_of_ok_prefix Impl.splCall rfl rfl
+    Proofs.withdraw_safe Proofs.withdraw_bounded splWit_setup.slots rfl 4 hLen splWit_setup.nonDup
+    ⟨rfl, LeanSVM.Verify.MemStackOr.refl _ _, Nat.le_refl _, rfl, rfl, rfl⟩ hEntry
   have hPost := Impl.withdrawHandler.backward_spl_ok_prefix Impl.splCall rfl
     Proofs.withdraw_safe Proofs.withdraw_bounded splWit_setup.slots
     (LeanSVM.Verify.defaultCpiHandler_satisfies_cpiPolicyAgave splWitProg) rfl 4 hLen splWit_setup.nonDup
-    (by decide) rfl (by decide) (by decide) (by decide) (by decide)
+    (by decide) hTokKey (by decide) (by decide) (by decide) (by decide)
     ⟨rfl, LeanSVM.Verify.MemStackOr.refl _ _, Nat.le_refl _, rfl, rfl, rfl⟩
     (by
       rw [sPre_eq_serializeTx]

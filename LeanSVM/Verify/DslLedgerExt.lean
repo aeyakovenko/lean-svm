@@ -333,7 +333,7 @@ private theorem cpiEffect_spl2022_vault_delta (h : VerifiedCpiEffectHandler ι l
     let db1 := (h.localModel x slot).apply c.acctOrEmpty
     obtain ⟨hNeSD, hLe, hNw, hWrS, _, hFitS, hWrD, _, hFitD⟩ :=
       (Contract.splTransfer_enabled (x.key spl.src) (x.key spl.dst)
-        (spl.amount r.1 r.2.1)).mp hSplEn
+        (spl.amount r.1 r.2.1)).mp hSplEn.2
     have hDb1V : db1 vaultKey = c.acctOrEmpty vaultKey := by
       unfold db1 VerifiedCpiEffectHandler.localModel VerifiedCpiHandler2.localModel
         Query.CpiUpdate2.localModel

@@ -686,12 +686,13 @@ private theorem pool_enabled :
     (poolDeposit.splModel poolDepositSpl pX 42 pChain.acctOrEmpty).Enabled
       (fun _ _ => False) pScope pChain.acctOrEmpty := by
   unfold VerifiedCpiHandler2.splModel VerifiedCpiHandler2.cpiModel VerifiedCpiHandler2.splBody
-    VerifiedCpiHandler.ofExcept VerifiedCpiHandler2.localModel Query.CpiUpdate2.localModel SplTransferCall.contract
+    VerifiedCpiHandler.ofExcept VerifiedCpiHandler2.localModel Query.CpiUpdate2.localModel
   dsimp only [VerifiedCpiHandler2.eval]
   rw [show poolDeposit.toCpiUpdate2.eval pX 42 =
       .ok ((300, 300, 500, 150), (450, 450, 650), [(8, 450), (16, 450)], [(8, 650)]) from rfl]
   simp only [Query.CpiUpdate2.localContract, Contract.words, Contract.Enabled,
-    Contract.splTransfer_enabled, Scope.grants, SplTransferCall.childScope, poolDepositSpl]
+    poolDepositSpl.contract_enabled_token (x := pX) rfl, Contract.splTransfer_enabled]
+  simp only [Scope.grants, SplTransferCall.childScope, poolDepositSpl]
   refine ⟨⟨⟨⟨?_, ?_, ?_⟩, ⟨?_, ?_, ?_⟩, trivial⟩, ⟨⟨?_, ?_, ?_⟩, trivial⟩⟩, ⟨fun k hk => by
     simp only [metaIsWritable, List.any_cons, List.any_nil, Bool.and_false, Bool.and_true, Bool.or_false,
       Bool.false_or, Bool.or_eq_true, beq_iff_eq] at hk

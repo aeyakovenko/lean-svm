@@ -671,13 +671,15 @@ private theorem freshState_step_mid :
 private theorem freshState_run_eq_invoke :
     withdrawClockT22.run getClockSlot t22Cur freshState = cpiInvoke cpiBufPtr sStack3Flat := by
   rw [freshState_step_mid]
+  have checked : t22SignerCall.programs.check (t22SlotPtr 5) sMidFlat = .ok () sMidFlat := rfl
   change (requireTokenAccount2022 (t22SlotPtr 2) (t22SlotPtr 5) >>= fun _ =>
     requireTokenAccount2022 (t22SlotPtr 4) (t22SlotPtr 5) >>= fun _ =>
     requireSafeCollateralMint (t22SlotPtr 3) (t22SlotPtr 5) 6 false
       Err.illegalOwner Err.invalidAccountData Err.uninitializedAccount Err.invalidArgument >>= fun _ =>
+    t22SignerCall.programs.check (t22SlotPtr 5) >>= fun _ =>
     CPI.tokenTransferChecked (t22SlotPtr 5) (t22SlotPtr 2) (t22SlotPtr 3)
       (t22SlotPtr 4) (t22SlotPtr 6) 40 6) sMidFlat = _
-  rw [bind_step_ok hTok2_ok, bind_step_ok hTok4_ok, bind_step_ok hMint3_ok,
+  rw [bind_step_ok hTok2_ok, bind_step_ok hTok4_ok, bind_step_ok hMint3_ok, bind_step_ok checked,
     cpi_split_abstract, bind_step_ok cpiChunk1_eq]
   dsimp only
   rw [bind_step_ok cpiChunk2_eq, bind_step_ok cpiChunk3_eq]
