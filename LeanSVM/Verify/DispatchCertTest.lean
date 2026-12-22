@@ -97,6 +97,21 @@ theorem hand2_eq : hand2 = table2 := rfl
 
 theorem hand12_eq : hand12 = table12 := rfl
 
+def inlineRows : OpcodeRows := [(0, increment.entry getClockSlot Err.invalidAccountData)]
+
+def inline1 (input : Ptr) : SolanaM Unit :=
+  unroll_entry (dispatchRows inlineRows Err.invalidInstructionData input)
+
+/-- A row that holds `h.entry ..` is refused, and the error says what to do. -/
+private def inlineRefusal : String := "give each handler its own dsl_entry definition"
+
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``inline1 with
+  | .ok _ => throwError "inline1 certifies: make this a positive test and drop the advice"
+  | .error err =>
+    unless ((toString (repr err)).splitOn inlineRefusal).length > 1 do
+      throwError "unexpected refusal of inline1: {repr err}"
+
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
   for nm in [``table2, ``hand2, ``table12, ``hand12,

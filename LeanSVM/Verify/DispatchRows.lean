@@ -19,6 +19,10 @@ def selectOp : OpcodeRows → UInt64 → UInt8 → Ptr → SolanaM Unit
   | [], bad, _, _ => SolanaM.fail bad
   | row :: rows, bad, op, input => if op == row.1 then row.2 input else selectOp rows bad op input
 
+/-- Read the first data byte and run the row with that tag. To compile it: one definition
+`def h1Entry (input : Ptr) := dsl_entry h1 clock dupErr input` for each handler, rows that name those definitions,
+and `unroll_entry (dispatchRows rows bad input)` as the entry point. A row that holds `h1.entry ..` itself does not
+certify (`reachable .unreach`). -/
 def dispatchRows (rows : OpcodeRows) (bad : UInt64) (input : Ptr) : SolanaM Unit := do
   let (_, _, ix, _) ← parseIxOnly input
   SolanaM.require (ix.len >= 1) Err.invalidInstructionData

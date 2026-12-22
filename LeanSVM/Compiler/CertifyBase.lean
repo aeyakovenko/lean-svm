@@ -185,7 +185,8 @@ def certifyLoweredProgram (entryName : Name) (prog : Program) :
     let bad := (prog.entry :: prog.helpers.toList).findSome? fun f =>
       (reachableUnreachBlock? f).map fun id => s!"{f.name}: reachable .unreach in block {id}. " ++
         "Often a match on Fin n as account selector: use slotN or a named position type; " ++
-        "or a definition that was not unrolled"
+        "or a definition that was not unrolled. In a dispatchRows table give each handler its own dsl_entry " ++
+        "definition and name it in the row"
     let diag := bad.getD "certifyLoweredProg = false"
     throw s!"[lean-svm] Post-lowering IR certification failed for {entryName} ({diag})"
 
