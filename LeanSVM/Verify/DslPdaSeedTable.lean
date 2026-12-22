@@ -5,7 +5,8 @@ import LeanSVM.Verify.Hygiene
 # LeanSVM.Verify.DslPdaSeedTable
 
 What `PdaSeeds.writeTable` leaves on the stack (`lean-svm#137`). The checks with a given bump, the canonical
-check and the signer group all write this table, so they agree on the seeds by construction:
+check both write this table, so they agree on the seeds by construction:
+- `PdaSeeds.writeTable_frame`: only the 144 bytes of the table change.
 - `PdaSeeds.writeTable_exec`: the four seed entries decode to `PdaSeeds.flatBytes`, nothing at or above the old
   stack pointer changes, and the bump entry holds what the caller passed.
 - `decodeSignerSeedGroup_snoc`: one more entry adds its bytes at the end.
@@ -186,6 +187,47 @@ theorem decodeSignerSeedGroup_snoc (mem : UInt64 → UInt8) :
         cases h
         rw [decodeSignerSeedGroup_snoc mem k (base + 16) rest hRest hOk]
         simp only [List.append_assoc]
+
+/-- `writeTable` always succeeds. It changes only its own 144-byte buffer, and the stack pointer. -/
+theorem PdaSeeds.writeTable_frame {ι : Type} (seeds : PdaSeeds ι) (p : Query.Cursor ι) (bumpPtr : Ptr → Ptr)
+    (bumpVal : UInt8) (s : SvmState)
+    (hRoom : STACK_MEM_LO.toNat + 144 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat) :
+    ∃ t : SvmState, seeds.writeTable p bumpPtr bumpVal s = .ok (s.stackSp - 144) t ∧
+      t = { s with mem := t.mem, stackSp := s.stackSp - 144 } ∧
+      ∀ a : Ptr, a.toNat < s.stackSp.toNat - 144 ∨ s.stackSp.toNat ≤ a.toNat → t.mem a = s.mem a := by
+  have h144 : (144 : UInt64).toNat = 144 := rfl
+  have hSpLt : s.stackSp.toNat < 2 ^ 64 := s.stackSp.toNat_lt
+  obtain ⟨buf, hBufEq⟩ : ∃ b : UInt64, b = s.stackSp - 144 := ⟨_, rfl⟩
+  have hBufNat : buf.toNat = s.stackSp.toNat - 144 := by
+    rw [hBufEq, UInt64.toNat_sub_of_le s.stackSp 144 (UInt64.le_iff_toNat_le.mpr (by omega)), h144]
+  have h112 : (buf + 112).toNat = buf.toNat + 112 := u64_add_ofNat_toNat_noWrap (k := 112) (by omega)
+  have h116 : (buf + 116).toNat = buf.toNat + 116 := u64_add_ofNat_toNat_noWrap (k := 116) (by omega)
+  let s1 := seeds.seed1.pair p (buf + 112) (buf + 120)
+  let s2 := seeds.seed2.pair p (buf + 112) (buf + 128)
+  let s3 := seeds.seed3.pair p (buf + 112) (buf + 136)
+  let descs : List UInt64 := [buf + 112, 4, s1.1, s1.2, s2.1, s2.2, s3.1, s3.2, bumpPtr buf, 1]
+  let cvals : List UInt64 := [seeds.seed1.constVal, seeds.seed2.constVal, seeds.seed3.constVal]
+  rw [← hBufEq]
+  refine ⟨writeU64Table buf 120 cvals (((writeU64Table buf 0 descs { s with stackSp := buf }).writeU32
+    (buf + 112) seeds.tag).writeU8 (buf + 116) bumpVal), ?_, rfl, fun a ha => ?_⟩
+  · have hAlloc : stackAlloc 144 s = .ok buf { s with stackSp := buf } := by
+      rw [hBufEq]
+      rfl
+    unfold PdaSeeds.writeTable
+    simp only [Bind.bind, SolanaM.bind, hAlloc, storeU64, storeU32, storeU8, rawStoreU64, rawStoreU32, rawStoreU8]
+    rfl
+  · rw [writeU64Table_out buf 120 cvals _ a (by
+      simp only [cvals, List.length_cons, List.length_nil]
+      omega) (by
+      simp only [cvals, List.length_cons, List.length_nil]
+      omega)]
+    simp only [SvmState.writeU8, beq_false_of_ne (ne_of_toNat_ne (a := a) (b := buf + 116) (by omega)),
+      Bool.false_eq_true, ↓reduceIte]
+    rw [writeU32_out _ (buf + 112) a seeds.tag (by omega) (by omega), writeU64Table_out buf 0 descs _ a (by
+      simp only [descs, List.length_cons, List.length_nil]
+      omega) (by
+      simp only [descs, List.length_cons, List.length_nil]
+      omega)]
 
 /-- The state after `PdaSeeds.writeTable`, for any bump entry. -/
 theorem PdaSeeds.writeTable_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (bumpPtr : Ptr → Ptr) (bumpVal : UInt8)

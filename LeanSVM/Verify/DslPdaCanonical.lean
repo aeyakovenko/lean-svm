@@ -17,7 +17,14 @@ def voteRecord : PdaCheck Role where
 
 There is no bump in the description. The program searches for the canonical address
 (`sol_try_find_program_address`: the first valid bump from 255 down) and requires the account key to equal it.
-`PdaCheck.run` returns the canonical bump, for signing or storing.
+`PdaCheck.run` returns the canonical bump, for signing or storing: search once and reuse the bump.
+
+This is the default. The search costs 1500 compute units for each bump it tries, and two tries on average.
+Only a hot path that cannot pay for it should use a stored bump, see `PdaBump.field`.
+
+The check says where the account is, not who owns it: require the owner in the `AccountSpec` of the handler. Seeds
+that come from account data (`PdaSeedItem.u64Field`) are read when the check runs. They describe the record only as
+long as the handler does not change them.
 - `PdaCheck.run_exec`, `ok_iff`, `err_iff`, `ok_frame`, `oob_rejects`: success iff the key is the canonical address.
 - `PdaCheck.unique`, `run_unique`: two accounts that pass for the same seeds and program have the same key.
 - `PdaCheck.matches_given`: the check with the returned bump accepts the same account.
@@ -30,13 +37,18 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward TxCommitFrame
 open LeanSVM.Verify.DslPdaQuery
 
-/-- The canonical address bytes and bump of the seeds, or `none` if no bump gives a valid address. -/
+/-- The canonical address bytes and bump of the seeds: the first valid address in the search over the bumps 255 down
+    to 1. `none` means that this search found nothing. The runtime does not try bump 0, so `none` says nothing
+    about it. -/
 @[irreducible] def PdaSeeds.canonical {ι : Type} (seeds : PdaSeeds ι) (x : Query.Inputs ι) :
     Option (List UInt8 × UInt8) :=
   tryFindPda (seeds.flatBytes x) (pubkeyToBytes (seeds.prog.get x))
 
-/-- Find the canonical address of the seeds. The returned buffer holds the address at `+80` and the bump at `+116`. -/
-@[inline] def PdaSeeds.find {ι : Type} (seeds : PdaSeeds ι) (p : Query.Cursor ι) (err : UInt64) : SolanaM Ptr := do
+/-- INTERNAL, use `PdaCheck.run`. Find the canonical address WITHOUT checking that the seeds lie inside their accounts
+    and the instruction: the caller must run `PdaSeeds.requireFits` first, as `PdaCheck.run` does. The returned
+    buffer holds the address at `+80` and the bump at `+116`. -/
+@[inline] def PdaSeeds.findUnchecked {ι : Type} (seeds : PdaSeeds ι) (p : Query.Cursor ι) (err : UInt64) :
+    SolanaM Ptr := do
   let buf ← seeds.writeTable p (fun buf => buf + 116) 0
   let rc ← tryFindProgramAddress buf 4 (seeds.prog.ptr p) (buf + 80) (buf + 116)
   SolanaM.require (rc == 0) err
@@ -69,21 +81,26 @@ private theorem sysTryFindProgramAddress_ok_meta {a b c d e rc : UInt64} {s s' :
           · cases h
             exact writeBytes_meta _ d dig
 
-/-- `PdaSeeds.find` succeeds iff the seeds have a canonical address, and then returns exactly that address and bump. -/
-theorem PdaSeeds.find_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (err : UInt64)
+/-- `PdaSeeds.findUnchecked` succeeds iff the seeds have a canonical address, and then returns exactly that address
+    and bump. -/
+theorem PdaSeeds.findUnchecked_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (err : UInt64)
     {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
     (hDec : Query.Decodes l x p s) (hFits : seeds.fits x)
     (hRoom : STACK_MEM_LO.toNat + 144 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hAlign : s.stackSp.toNat % 8 = 0) (hPtrs : seeds.ptrsAbove p s.stackSp) :
     let buf := s.stackSp - 144
     ∃ t : SvmState, SameMeta s t ∧ t.stackSp = buf ∧
-      (∀ a : Ptr, s.stackSp.toNat ≤ a.toNat → t.mem a = s.mem a) ∧
-      (seeds.canonical x = none → seeds.find p err s = .err err t) ∧
-      (∀ address bump, seeds.canonical x = some (address, bump) → seeds.find p err s = .ok buf t ∧
+      (∀ a : Ptr, a.toNat < s.stackSp.toNat - 144 ∨ s.stackSp.toNat ≤ a.toNat → t.mem a = s.mem a) ∧
+      (seeds.canonical x = none → seeds.findUnchecked p err s = .err err t) ∧
+      (∀ address bump, seeds.canonical x = some (address, bump) → seeds.findUnchecked p err s = .ok buf t ∧
         t.readBytes (buf + 80) 32 = address ∧ t.readU8 (buf + 116) = bump) := by
   dsimp only
-  obtain ⟨sPre, hTab, hMetaPre, hSpPre, hPreAbove, hSeeds, _, _, _, hProgBytes⟩ :=
+  obtain ⟨sPre, hTab, hMetaPre, hSpPre, _, hSeeds, _, _, _, hProgBytes⟩ :=
     seeds.writeTable_exec (fun buf => buf + 116) 0 hDec hFits hRoom hPtrs
+  have hPreOut : ∀ a : Ptr, a.toNat < s.stackSp.toNat - 144 ∨ s.stackSp.toNat ≤ a.toNat → sPre.mem a = s.mem a := by
+    obtain ⟨t, hTab', _, hOut⟩ := seeds.writeTable_frame p (fun buf => buf + 116) 0 s hRoom
+    cases hTab.symm.trans hTab'
+    exact hOut
   have h144 : (144 : UInt64).toNat = 144 := rfl
   have hSpLt : s.stackSp.toNat < 2 ^ 64 := s.stackSp.toNat_lt
   obtain ⟨buf, hBufEq⟩ : ∃ b : UInt64, b = s.stackSp - 144 := ⟨_, rfl⟩
@@ -99,9 +116,10 @@ theorem PdaSeeds.find_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (err : UI
     (seeds.flatBytes x) (ne_of_toNat_ne (by omega)) (by decide)
     (Or.inr ⟨ne_of_toNat_ne (by omega), by omega⟩) hSeeds
   rw [hProgBytes] at hSpec
-  have hRun : seeds.find p err s = (tryFindProgramAddress buf 4 (seeds.prog.ptr p) (buf + 80) (buf + 116) >>= fun rc =>
-      SolanaM.require (rc == 0) err >>= fun _ => (pure buf : SolanaM Ptr)) sPre := by
-    unfold PdaSeeds.find
+  have hRun : seeds.findUnchecked p err s =
+      (tryFindProgramAddress buf 4 (seeds.prog.ptr p) (buf + 80) (buf + 116) >>= fun rc =>
+        SolanaM.require (rc == 0) err >>= fun _ => (pure buf : SolanaM Ptr)) sPre := by
+    unfold PdaSeeds.findUnchecked
     simp only [Bind.bind, SolanaM.bind, hTab]
   generalize hF : seeds.canonical x = found
   cases found with
@@ -109,7 +127,7 @@ theorem PdaSeeds.find_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (err : UI
     unfold PdaSeeds.canonical at hF
     have hCall : tryFindProgramAddress buf 4 (seeds.prog.ptr p) (buf + 80) (buf + 116) sPre = .ok 1 sPre :=
       hSpec.1 (Or.inr hF)
-    refine ⟨sPre, hMetaPre, hSpPre, hPreAbove, fun _ => ?_, fun _ _ h => (by cases h)⟩
+    refine ⟨sPre, hMetaPre, hSpPre, hPreOut, fun _ => ?_, fun _ _ h => (by cases h)⟩
     rw [hRun]
     simp only [Bind.bind, SolanaM.bind, hCall]
     rfl
@@ -121,7 +139,7 @@ theorem PdaSeeds.find_exec {ι : Type} {l : Nat} (seeds : PdaSeeds ι) (err : UI
     have hMetaT := sysTryFindProgramAddress_ok_meta hCall
     refine ⟨t, hMetaPre.trans hMetaT.2, hMetaT.1.trans hSpPre, fun a ha => ?_, fun h => (by cases h),
       fun _ _ h => ?_⟩
-    · exact (hFrame a (Or.inr (by omega)) (ne_of_toNat_ne (by omega))).trans (hPreAbove a ha)
+    · exact (hFrame a (by omega) (ne_of_toNat_ne (by omega))).trans (hPreOut a ha)
     · have hCall' : tryFindProgramAddress buf 4 (seeds.prog.ptr p) (buf + 80) (buf + 116) sPre = .ok 0 t := hCall
       cases h
       refine ⟨?_, hAddr, hBump⟩
@@ -141,7 +159,7 @@ variable {ι : Type}
 /-- Require `account` at the canonical address and return the canonical bump. -/
 @[inline] def run (chk : PdaCheck ι) (p : Query.Cursor ι) : SolanaM UInt8 := do
   chk.toPdaSeeds.requireFits p chk.err
-  let buf ← chk.toPdaSeeds.find p chk.err
+  let buf ← chk.toPdaSeeds.findUnchecked p chk.err
   let eq ← pubkeyEq (buf + 80) (AccountView.keyPtr (p.slot chk.account))
   SolanaM.require eq chk.err
   loadU8 buf 116
@@ -150,7 +168,7 @@ variable {ι : Type}
 def matchesPda (chk : PdaCheck ι) (x : Query.Inputs ι) : Bool :=
   (chk.canonical x).any fun found => found.1 == pubkeyToBytes (x.key chk.account)
 
-/-- The canonical bump of the seeds (`0` if they have no valid address, but then the check rejects). -/
+/-- The canonical bump of the seeds (`0` if the search found none, but then the check rejects). -/
 def bump (chk : PdaCheck ι) (x : Query.Inputs ι) : UInt8 :=
   ((chk.canonical x).map Prod.snd).getD 0
 
@@ -193,18 +211,19 @@ theorem matches_given (chk : PdaCheck ι) {x : Query.Inputs ι} (h : chk.matches
   rw [pdaMatchesBytes_eq_true_iff, PdaSeedSpecExt.flattenSeedBytes_seedList, hFlat]
   exact ⟨hSpec.2.2.1.symm, hSpec.2.2.2.2.1⟩
 
-/-- Exact execution: the check accepts and returns the canonical bump, or rejects with `err`. Either way it writes
-    only its own stack buffer. -/
+/-- Exact execution: the check accepts and returns the canonical bump, or rejects with `err`. Either way it changes
+    no memory outside its own stack buffer, the 144 bytes below the old stack pointer. -/
 theorem run_exec {l : Nat} (chk : PdaCheck ι) {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
     (hDec : Query.Decodes l x p s) (hBnd : chk.bounded x)
     (hRoom : STACK_MEM_LO.toNat + 144 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hAlign : s.stackSp.toNat % 8 = 0) (hPtrs : chk.ptrsAbove p s.stackSp) :
     ∃ s' : SvmState, chk.run p s = (if chk.matchesPda x then .ok (chk.bump x) s' else .err chk.err s') ∧
       MemStackOr s s' (fun _ => False) ∧ SameMeta s s' ∧ s'.stackSp = s.stackSp - 144 ∧
-      ∀ a : Ptr, s.stackSp.toNat ≤ a.toNat → s'.mem a = s.mem a := by
-  obtain ⟨t, hMeta, hSp, hAbove, hNone, hSome⟩ := chk.toPdaSeeds.find_exec chk.err hDec hBnd hRoom hAlign hPtrs.1
-  refine ⟨t, ?_, fun a hNot => hAbove a (Nat.le_trans hRoom.2 (Nat.le_of_not_lt fun hLt => hNot (Or.inl hLt))),
-    hMeta, hSp, hAbove⟩
+      ∀ a : Ptr, a.toNat < s.stackSp.toNat - 144 ∨ s.stackSp.toNat ≤ a.toNat → s'.mem a = s.mem a := by
+  obtain ⟨t, hMeta, hSp, hOut, hNone, hSome⟩ :=
+    chk.toPdaSeeds.findUnchecked_exec chk.err hDec hBnd hRoom hAlign hPtrs.1
+  refine ⟨t, ?_, fun a hNot => hOut a (Or.inr (Nat.le_trans hRoom.2 (Nat.le_of_not_lt fun hLt =>
+    hNot (Or.inl hLt)))), hMeta, hSp, hOut⟩
   unfold run matchesPda bump
   simp only [Bind.bind, SolanaM.bind, (chk.toPdaSeeds.requireFits_eq hDec chk.err).1 hBnd]
   generalize hF : chk.canonical x = found
@@ -216,7 +235,7 @@ theorem run_exec {l : Nat} (chk : PdaCheck ι) {x : Query.Inputs ι} {p : Query.
     obtain ⟨address, b⟩ := r
     obtain ⟨hRun, hAddr, hBump⟩ := hSome address b hF
     have hKey : readPubkey t (AccountView.keyPtr (p.slot chk.account)) = x.key chk.account := by
-      rw [readPubkey_congr hPtrs.2.2 fun a ha _ => hAbove a (Nat.le_trans hPtrs.2.1 ha)]
+      rw [readPubkey_congr hPtrs.2.2 fun a ha _ => hOut a (Or.inr (Nat.le_trans hPtrs.2.1 ha))]
       exact hDec.key (.account chk.account) trivial
     have hAddr' : pubkeyToBytes (readPubkey t (s.stackSp - 144 + 80)) = address := by
       rw [← memReadBytes_32_eq_pubkeyToBytes, ← SvmState.readBytes_eq_memReadBytes, hAddr]
@@ -324,7 +343,9 @@ theorem oob_rejects {l : Nat} (chk : PdaCheck ι) {x : Query.Inputs ι} {p : Que
   err := chk.err
   bounded := chk.bounded
   ptrsAbove := chk.ptrsAbove
-  exec := chk.run_exec
+  exec := fun hDec hBnd hRoom hAlign hPtrs => by
+    obtain ⟨s', hRun, hFrame, hMeta, hSp, hOut⟩ := chk.run_exec hDec hBnd hRoom hAlign hPtrs
+    exact ⟨s', hRun, hFrame, hMeta, hSp, fun a ha => hOut a (Or.inr ha)⟩
   oob_rejects := chk.oob_rejects
   ptrsAbove_slotCursor := fun b index full _ hSpHi hBnd =>
     ⟨chk.toPdaSeeds.ptrsAbove_slotCursor b index full hSpHi hBnd, by
