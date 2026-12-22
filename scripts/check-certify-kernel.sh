@@ -64,7 +64,8 @@ refused Examples.Counter Examples.Counter.entrypoint "checkSpillProgFrame"
 # `lean-svm#175`: a 440-byte ELF adding 10, and the same ELF with byte 164 changed to add 11.
 shadow=Examples.ShadowCert
 lake env "$bin" build "$shadow" "$shadow.entry" -o "$work/shadow-good.so" --certify >/dev/null
-lake env "$bin" certify "$shadow" "$shadow.entry" --so "$work/shadow-good.so" --kernel-proof
+lake env "$bin" certify "$shadow" "$shadow.entry" --so "$work/shadow-good.so" --kernel-proof \
+  | tee "$work/shadow-good.log"
 python3 -I - "$work/shadow-good.so" "$work/shadow-bad.so" <<'PY'
 import hashlib, sys
 data = bytearray(open(sys.argv[1], 'rb').read())
@@ -84,6 +85,25 @@ grep -q "decide (fullCert.elfBytes = suppliedElf)" "$work/shadow-bad.log" || {
   exit 1
 }
 echo "changed .so rejected under shadowed names: OK"
+# The driver's kernel check on its own: the certificate accepted above must be rejected as a
+# statement about the changed bytes.
+cert=$(sed -n 's/^certificate : //p' "$work/shadow-good.log")
+mod_name=$(basename "$cert" .lean)
+cat >"$work/statement.lean" <<EOF
+import LeanSVM.Compiler.CertKernel
+open Lean LeanSVM.Compiler.CertKernel
+#eval show IO Unit from do
+  initSearchPath (← findSysroot)
+  searchPathRef.modify (["$(dirname "$cert")", ".lake/build/lib/lean"].map System.FilePath.mk ++ ·)
+  let env ← importModules #[{ module := \`$mod_name }] {}
+  for (file, want) in [("shadow-good.so", true), ("shadow-bad.so", false)] do
+    let so ← IO.FS.readBinFile ("$work/" ++ file)
+    let res := checkStatement env \`$mod_name.chainRefines_so so \`$shadow.entry
+    unless res.toOption.isSome == want do
+      throw (IO.userError s!"checkStatement gave the wrong verdict for {file}")
+EOF
+lake env lean "$work/statement.lean"
+echo "driver kernel check rejects the changed .so: OK"
 refused Examples.ShadowCertMacro Examples.ShadowCertMacro.entry "does not state ChainRefines"
 
 for name in returnDataEntry sha256Entry invokeEntry; do

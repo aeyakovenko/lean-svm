@@ -83,7 +83,7 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   s!"theorem frontendTcb : {c}StrictElfDischargeCursor.NamedFrontendTcb fullCert\n" ++
   s!"    _root_.{entry} :=\n" ++
   s!"  {c}ReturnDataDischarge.namedFrontendTcb_of_safeEntry_syscalls (c := fullCert)\n" ++
-  "    frontendSafe rfl (by decide +kernel) (by decide +kernel) (by decide +kernel) neverErr0\n\n" ++
+  "    frontendSafe _root_.rfl (by decide +kernel) (by decide +kernel) (by decide +kernel) neverErr0\n\n" ++
   "/-- The bytes of the `.so` under certification, as read from disk. -/\n" ++
   s!"def suppliedElf : _root_.ByteArray := {renderBytes so}\n\n" ++
   "theorem supplied_eq : fullCert.elfBytes = suppliedElf := by decide +kernel\n\n" ++
