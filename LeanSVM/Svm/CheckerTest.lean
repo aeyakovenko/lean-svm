@@ -675,14 +675,20 @@ theorem Proofs.spl_foreign_protected_nv : Audit.SplForeignProtectedNV := by
           by
             rw [show x.acct 0 = splWitADex from splWit_lookup0]
             rfl,
-          fun _ => ?_, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h)⟩
+          fun _ => ?_, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h),
+          fun _ => by
+            rw [show x.acct 0 = splWitADex from splWit_lookup0]
+            decide⟩
         rw [show x.acct 0 = splWitADex from splWit_lookup0, hDexSz]
         decide
       · refine ⟨fun _ => rfl, fun h => Bool.noConfusion h,
           by
             rw [show x.acct 1 = splWitAUser from splWit_lookup1]
             rfl,
-          fun _ => ?_, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h)⟩
+          fun _ => ?_, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h),
+          fun _ => by
+            rw [show x.acct 1 = splWitAUser from splWit_lookup1]
+            decide⟩
         rw [show x.acct 1 = splWitAUser from splWit_lookup1, hUserSz]
         decide
     · intro q hq

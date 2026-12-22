@@ -75,6 +75,7 @@ def initRecordHandler : VerifiedHandler (Fin 2) 40 (Pubkey × UInt64) (Pubkey ×
   SolanaM.require (ixLen >= 40) Err.invalidInstructionData
   SolanaM.require (← AccountView.isWritable a0) Err.invalidAccountData
   SolanaM.require (← pubkeyEq (AccountView.ownerPtr a0) pid) Err.illegalOwner
+  SolanaM.require ((← AccountView.lamports a0) != 0) Err.accountNotRentExempt
   SolanaM.require ((← AccountView.dataLen a0) >= 96) Err.invalidAccountData
   SolanaM.require (← AccountView.isSigner a1) Err.missingRequiredSignature
   let w0 ← loadU64 ixPtr 0
@@ -131,6 +132,7 @@ private theorem initRecord_read_eq (a0 a1 ixPtr ixLen pid : UInt64) :
     (do
       SolanaM.require (← AccountView.isWritable a0) Err.invalidAccountData
       SolanaM.require (← pubkeyEq (AccountView.ownerPtr a0) pid) Err.illegalOwner
+      SolanaM.require ((← AccountView.lamports a0) != 0) Err.accountNotRentExempt
       SolanaM.require ((← AccountView.dataLen a0) >= 96) Err.invalidAccountData
       SolanaM.require (← AccountView.isSigner a1) Err.missingRequiredSignature
       let w0 ← loadU64 ixPtr 0
@@ -156,6 +158,7 @@ private theorem initRecord_read_eq (a0 a1 ixPtr ixLen pid : UInt64) :
     fun _ _ => rfl
   simp only [guardedRead, checkSpecs, checkDistinct, AccountSpec.check, initRecordHandler,
     initSpec, authSpec, DslPubkeyQuery.argPubkey, Query.arg, Query.size, Query.check,
+    Query.requireLamports, Query.lamports,
     Query.writable, Query.signer, Query.same, Query.Key.ptr,
     h96, h0, ↓reduceIte, Bool.false_eq_true, qBind, qPure, f0, f1,
     ha1, ha2, ha3, solanaM_bind_assoc, solanaM_pure_bind]
@@ -165,6 +168,7 @@ private theorem initRecordRun_eq (a0 a1 ixPtr ixLen pid : UInt64) :
       SolanaM.require (ixLen >= 40) Err.invalidInstructionData
       SolanaM.require (← AccountView.isWritable a0) Err.invalidAccountData
       SolanaM.require (← pubkeyEq (AccountView.ownerPtr a0) pid) Err.illegalOwner
+      SolanaM.require ((← AccountView.lamports a0) != 0) Err.accountNotRentExempt
       SolanaM.require ((← AccountView.dataLen a0) >= 96) Err.invalidAccountData
       SolanaM.require (← AccountView.isSigner a1) Err.missingRequiredSignature
       let w0 ← loadU64 ixPtr 0
@@ -206,6 +210,10 @@ private theorem initRecordRun_eq (a0 a1 ixPtr ixLen pid : UInt64) :
   refine congrArg (pubkeyEq (AccountView.ownerPtr a0) pid >>= ·) (funext fun b2 => ?_)
   rw [solanaM_bind_assoc]
   refine congrArg (SolanaM.require b2 Err.illegalOwner >>= ·) (funext fun _ => ?_)
+  rw [solanaM_bind_assoc]
+  refine congrArg (AccountView.lamports a0 >>= ·) (funext fun lam => ?_)
+  rw [solanaM_bind_assoc]
+  refine congrArg (SolanaM.require (lam != 0) Err.accountNotRentExempt >>= ·) (funext fun _ => ?_)
   rw [solanaM_bind_assoc]
   refine congrArg (AccountView.dataLen a0 >>= ·) (funext fun len => ?_)
   rw [solanaM_bind_assoc]

@@ -57,7 +57,7 @@ theorem decodeSlots (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → 
     have fit : o.toNat + 8 ≤ b.ixSlice.len.toNat := b.ixSlice_len_toNat.symm ▸ h
     erw [(fwd_loadU64 ..).run, frame.readU64_outside b.ixSpanValid fit (fun _ _ => id)]
     exact congrArg (fun v => SvmStep.ok v _) (TxBuilderAuto.readIxWord b o h)
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, fun o h => readArg o (Nat.le_trans h len), rfl, readArgByte, readArg⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, fun o h => readArg o (Nat.le_trans h len), rfl, readArgByte, readArg, ?_⟩
   · intro k fit
     cases k with
     | program => exact (frame.readPubkey_outside program.1 program.2 (fun _ _ => id)).trans b.lift_progId
@@ -95,6 +95,10 @@ theorem decodeSlots (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → 
     unfold Fits AccountRegion.fits at h
     erw [(fwd_loadU64 ..).run, frame.readU64_outside (span i) h (fun _ _ => id)]
     exact congrArg (fun v => SvmStep.ok v _) (rb_u64_of_mem (mem i) (span i) h).symm
+  · intro i
+    erw [(fwd_lamports ..).run,
+      frame.readU64_outside (hdr i) (off := ABI.accLamportsOffset) (by decide) (fun _ _ => id)]
+    exact congrArg (fun v => SvmStep.ok v _) (fact i).lamports
 
 abbrev cursor (S : LocalTxSetup c ms sg ix pid) := slotCursor (ι := ι) S.slots
 

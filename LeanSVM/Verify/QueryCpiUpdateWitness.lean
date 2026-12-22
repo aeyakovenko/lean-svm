@@ -233,13 +233,15 @@ private theorem entry_step {c : Chain} {ix : ByteArray} (S : LocalTxSetup c meta
       · exact ⟨fun _ => rfl, fun h => Bool.noConfusion h, by rw [hP]
                                                              rfl, fun _ => by rw [hP]
                                                                               decide,
-          (fun _ _ h => nomatch h), (fun _ _ h => nomatch h)⟩
+          (fun _ _ h => nomatch h), (fun _ _ h => nomatch h), fun _ => by rw [hP]
+                                                                          decide⟩
       · exact ⟨fun _ => rfl, fun h => Bool.noConfusion h, by rw [hR]
                                                              rfl, fun _ => by
           rw [hR]
           change (8 : UInt64) ≤ UInt64.ofNat (mkZeroBytes 8).size
           rw [size_mkZeroBytes]
-          decide, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h)⟩
+          decide, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h), fun _ => by rw [hR]
+                                                                                  decide⟩
     · rcases (by simpa [handler] using hq) with rfl
       change poolKey ≠ pk 11
       decide

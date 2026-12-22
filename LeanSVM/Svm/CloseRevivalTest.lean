@@ -304,9 +304,9 @@ private theorem receiptClose_exec_step (ixs : List CompiledIx) :
       · exact ⟨(fun _ => by decide), (fun h => by cases h), (by simp [x, Query.inputs, prefixIndex, closeMetas,
           initChain, mkTwoChain, initReceiptAcct, Chain.acctOrEmpty, receiptSpec]), (fun _ => by decide),
           (fun _ _ h => by cases h
-                           decide), (fun _ _ h => by cases h)⟩
+                           decide), (fun _ _ h => by cases h), (fun _ => by decide)⟩
       · exact ⟨(fun _ => by decide), (fun _ => by decide), trivial, (fun h => absurd h (by decide)),
-          (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+          (fun _ _ h => by cases h), (fun _ _ h => by cases h), (fun h => nomatch h)⟩
     · simp only [receiptClose, CloseWithTombstone.toCloseHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
       exact hp ▸ by decide
   obtain ⟨post, hOk, hEnc⟩ := (receiptClose.toCloseHandler.verify_prefix_noClock receiptClose_safe receiptClose_bounded

@@ -221,6 +221,8 @@ def isWritable (slot : AccountView) : StrictM Bool :=
   loadWith 1 (fun s a => s.readU8 a != 0) slot ABI.accIsWritableOffset
 def dataLen (slot : AccountView) : StrictM UInt64 :=
   loadWith 8 (fun s a => s.readU64 a) slot ABI.accDataLenOffset
+def lamports (slot : AccountView) : StrictM UInt64 :=
+  loadWith 8 (fun s a => s.readU64 a) slot ABI.accLamportsOffset
 
 def pubkeyEq (a b : Ptr) : StrictM Bool := do
   let pa ← loadPubkey a 0
@@ -410,6 +412,7 @@ structure StrictDecodes {ι : Type} (len : Nat) (x : Query.Inputs ι) (p : Query
   ixLen : p.ix.len = UInt64.ofNat x.ix.size
   argAt : ∀ o : UInt64, o.toNat + 8 ≤ x.ix.size →
     StrictM.loadU64 p.ix.ptr o st = .ok (byteArrayReadU64 x.ix o.toNat) st
+  lamports : ∀ i, StrictM.lamports (p.slot i) st = .ok (x.acct i).lamports st
 
 /-- Pairs a declarative `Query ι l α` with its SIMD-0460 strict-read execution `strictRun`,
     proven to match `q.eval` without ever faulting whenever `q.bounded x` holds. -/
@@ -467,6 +470,9 @@ def signer (i : ι) : StrictQuery ι l Bool :=
 def size (i : ι) : StrictQuery ι l UInt64 :=
   ⟨Query.size i, fun p => StrictM.dataLen (p.slot i), fun h _ => h.size i⟩
 
+def lamports (i : ι) : StrictQuery ι l UInt64 :=
+  ⟨Query.lamports i, fun p => StrictM.lamports (p.slot i), fun h _ => h.lamports i⟩
+
 def same (a b : Query.Key ι) : StrictQuery ι l Bool :=
   ⟨Query.same a b, fun p => StrictM.pubkeyEq (Query.Key.ptr p a) (Query.Key.ptr p b), by
     intro x p st hDec hFit
@@ -494,6 +500,10 @@ private def checkOwner (i : ι) (err : UInt64) : OwnerReq ι → StrictQuery ι 
   | .account j => same (.owner i) (.account j) >>= fun b => check b err
   | .ownerOf j => same (.owner i) (.owner j) >>= fun b => check b err
 
+private def checkLamports (i : ι) (err : UInt64) : OwnerReq ι → StrictQuery ι l Unit
+  | .program | .ownerOf _ => lamports i >>= fun v => check (v != 0) err
+  | .any | .account _ => pure ()
+
 private def checkMagic (i : ι) (err : UInt64) : Option (UInt64 × UInt64) → StrictQuery ι l Unit
   | none => pure ()
   | some (off, expected) => word i off >>= fun v => check (v == expected) err
@@ -507,6 +517,7 @@ def checkSpec (i : ι) (spec : AccountSpec ι) : StrictQuery ι l Unit :=
   checkBool spec.writable (writable i >>= fun b => check b spec.errWritable) >>= fun _ =>
   checkBool spec.signer (signer i >>= fun b => check b spec.errSigner) >>= fun _ =>
   checkOwner i spec.errOwner spec.owner >>= fun _ =>
+  checkLamports i spec.errLamports spec.owner >>= fun _ =>
   checkBool (decide (spec.minSize > 0)) (size i >>= fun s => check (s >= spec.minSize) spec.errSize) >>= fun _ =>
   checkMagic i spec.errMagic spec.magic >>= fun _ =>
   checkTag i spec.errTag spec.tag
@@ -540,6 +551,12 @@ theorem checkSpec_toQuery (i : ι) (spec : AccountSpec ι) :
     · rfl
     · rfl
     · rfl
+  have hL : (checkLamports (l := l) i spec.errLamports spec.owner).toQuery =
+      match spec.owner with
+      | .program | .ownerOf _ => Query.requireLamports i spec.errLamports
+      | .any | .account _ => Pure.pure () := by
+    cases spec.owner
+    all_goals rfl
   have hMg : (checkMagic (l := l) i spec.errMagic spec.magic).toQuery =
       match spec.magic with
       | none => Pure.pure ()
@@ -558,10 +575,11 @@ theorem checkSpec_toQuery (i : ι) (spec : AccountSpec ι) :
   change ((checkBool spec.writable _).toQuery >>= fun _ =>
     (checkBool spec.signer _).toQuery >>= fun _ =>
     (checkOwner i spec.errOwner spec.owner).toQuery >>= fun _ =>
+    (checkLamports i spec.errLamports spec.owner).toQuery >>= fun _ =>
     (checkBool (decide (spec.minSize > 0)) _).toQuery >>= fun _ =>
     (checkMagic i spec.errMagic spec.magic).toQuery >>= fun _ =>
     (checkTag i spec.errTag spec.tag).toQuery) = _
-  rw [hW, hS, hO, hM, hMg, hTg]
+  rw [hW, hS, hO, hL, hM, hMg, hTg]
   rfl
 
 def checkSpecs : List (ι × AccountSpec ι) → StrictQuery ι l Unit

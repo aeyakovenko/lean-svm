@@ -293,11 +293,21 @@ inductive OwnerReq (ι : Type) where
   | account (j : ι)
   | ownerOf (j : ι)
 
+/-- The requirements that allow the program itself as the owner. -/
+def OwnerReq.needsLamports {ι : Type} : OwnerReq ι → Bool
+  | .program | .ownerOf _ => true
+  | .any | .account _ => false
+
 /-- Anchor-like declarative specification for a single transaction account slot.
     Compiles directly into `Query` checks so the handler IS the formal model. -/
 structure AccountSpec (ι : Type) where
   writable    : Bool := false
   signer      : Bool := false
+  /-- Who must own the account. With `.program` and `.ownerOf j` the account must also hold lamports,
+      because the runtime removes an account without lamports at the end of the transaction, and a record
+      kept in it is lost. `.ownerOf j` is included because `j` can be owned by the program.
+      Not covered are `.any` and `.account j`: there the check accepts an account without lamports. Whoever
+      relies on the data of such an account in a later transaction must call `Query.requireLamports`. -/
   owner       : OwnerReq ι := .any
   minSize     : UInt64 := 0
   magic       : Option (UInt64 × UInt64) := none
@@ -308,6 +318,7 @@ structure AccountSpec (ι : Type) where
   errSize     : UInt64 := Err.invalidAccountData
   errMagic    : UInt64 := Err.invalidAccountData
   errTag      : UInt64 := Err.invalidAccountData
+  errLamports : UInt64 := Err.accountNotRentExempt
 
 namespace AccountSpec
 
@@ -338,6 +349,7 @@ structure Sat (x : Query.Inputs ι) (i : ι) (spec : AccountSpec ι) : Prop wher
     byteArrayReadU64 (x.acct i).data off.toNat = expected
   tag      : ∀ off expected, spec.tag = some (off, expected) →
     byteArrayReadU32 (x.acct i).data off.toNat = expected
+  lamports : spec.owner.needsLamports = true → (x.acct i).lamports ≠ 0
 
 /-- `Sat` implies the `Nat` data-length lower bound `spec.minSize.toNat ≤ (x.acct i).data.size`. -/
 theorem Sat.minSize_le {x : Query.Inputs ι} {i : ι} {spec : AccountSpec ι}
@@ -371,6 +383,9 @@ theorem Sat.fitsWords {x : Query.Inputs ι} {i : ι} {spec : AccountSpec ι}
     | .program => Query.same (.owner i) .program >>= fun b => Query.check b spec.errOwner
     | .account j => Query.same (.owner i) (.account j) >>= fun b => Query.check b spec.errOwner
     | .ownerOf j => Query.same (.owner i) (.owner j) >>= fun b => Query.check b spec.errOwner) >>= fun _ =>
+  (match spec.owner with
+    | .program | .ownerOf _ => Query.requireLamports i spec.errLamports
+    | .any | .account _ => Pure.pure ()) >>= fun _ =>
   (if spec.minSize > 0 then Query.size i >>= fun s => Query.check (s >= spec.minSize) spec.errSize
     else Pure.pure ()) >>= fun _ =>
   (match spec.magic with
@@ -414,7 +429,7 @@ theorem check_bounded (i : ι) (spec : AccountSpec ι) (hWf : spec.WellFormed) (
     · rename_i hNotPos
       have hNotLt : ¬ 0 < spec.minSize.toNat := fun hlt => hNotPos (UInt64.lt_iff_toNat_lt.mpr hlt)
       exact ⟨trivial, fun _ _ => hMT (by omega)⟩
-  refine ⟨?_, fun _ _ => ⟨?_, fun _ _ => ⟨?_, fun _ _ => hTail⟩⟩⟩
+  refine ⟨?_, fun _ _ => ⟨?_, fun _ _ => ⟨?_, fun _ _ => ⟨?_, fun _ _ => hTail⟩⟩⟩⟩
   · cases spec.writable
     · trivial
     · exact ⟨trivial, fun _ _ => trivial⟩
@@ -424,6 +439,9 @@ theorem check_bounded (i : ι) (spec : AccountSpec ι) (hWf : spec.WellFormed) (
   · cases spec.owner
     · trivial
     all_goals exact ⟨⟨trivial, trivial⟩, fun _ _ => trivial⟩
+  · cases spec.owner
+    case any | account => trivial
+    all_goals exact Query.requireLamports_bounded i spec.errLamports x
 
 /-- Exact characterization: `spec.check` succeeds iff `spec.Sat x i` holds. -/
 theorem check_eval_ok_iff (i : ι) (spec : AccountSpec ι) (x : Query.Inputs ι) :
@@ -455,6 +473,13 @@ theorem check_eval_ok_iff (i : ι) (spec : AccountSpec ι) (x : Query.Inputs ι)
       simp only [query_bind, Query.same, Query.check, succeeds_test, Except.ok.injEq,
         exists_eq_left', decide_eq_true_eq, and_true]
       rfl
+  have hLam : (match spec.owner with
+      | .program | .ownerOf _ => Query.requireLamports (l := l) i spec.errLamports
+      | .any | .account _ => Pure.pure ()).eval x = .ok () ↔
+      (spec.owner.needsLamports = true → (x.acct i).lamports ≠ 0) := by
+    cases spec.owner
+    case any | account => simp [OwnerReq.needsLamports, Pure.pure, Query.pure]
+    all_goals simp [OwnerReq.needsLamports, Query.requireLamports_eval_ok_iff]
   have hSz : (if spec.minSize > 0 then Query.size (l := l) i >>= fun s => Query.check (s >= spec.minSize) spec.errSize
       else Pure.pure ()).eval x = .ok () ↔ (spec.minSize > 0 → spec.minSize ≤ UInt64.ofNat (x.acct i).data.size) := by
     split
@@ -476,9 +501,9 @@ theorem check_eval_ok_iff (i : ι) (spec : AccountSpec ι) (x : Query.Inputs ι)
     rcases spec.tag with _ | ⟨_, _⟩
     · simp [Pure.pure, Query.pure]
     · simp [query_bind, Query.tag, Query.check]
-  simp only [query_bind, exists_unit, hWr, hSg, hOwn, hSz, hMag, hTag]
-  exact ⟨fun ⟨w, sg, own, sz, mag, tg⟩ => ⟨w, sg, own, sz, mag, tg⟩,
-    fun ⟨w, sg, own, sz, mag, tg⟩ => ⟨w, sg, own, sz, mag, tg⟩⟩
+  simp only [query_bind, exists_unit, hWr, hSg, hOwn, hLam, hSz, hMag, hTag]
+  exact ⟨fun ⟨w, sg, own, lam, sz, mag, tg⟩ => ⟨w, sg, own, sz, mag, tg, lam⟩,
+    fun ⟨w, sg, own, sz, mag, tg, lam⟩ => ⟨w, sg, own, lam, sz, mag, tg⟩⟩
 
 end AccountSpec
 
