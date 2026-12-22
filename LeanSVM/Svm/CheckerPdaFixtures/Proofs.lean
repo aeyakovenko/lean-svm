@@ -158,7 +158,8 @@ theorem same_record (x y : Query.Inputs (Fin 3)) (h0 : x.key 0 = y.key 0) (h2 : 
   rfl
 
 theorem audit_complete : Audit.AllPromises :=
-  ⟨⟨⟨fun _ => DslEvent.verifiedBody_eq _ _, fun _ => DslEvent.verifiedBody_eq _ _⟩, same_record⟩,
+  ⟨⟨⟨fun _ => DslEvent.verifiedBody_eq _ _, fun _ => DslEvent.verifiedBody_eq _ _,
+      fun _ => DslEvent.verifiedBody_eq _ _⟩, same_record⟩,
     ⟨inputs, by decide, accepted⟩, ⟨vote_stores, change_keeps⟩,
     ⟨_, _, inputs, 0, _, accepted, vote_possible⟩, hot_path, inputs, holds, hot_path_accepted⟩
 
