@@ -1,3 +1,5 @@
+import LeanSVM.Verify.CallRecord
+import LeanSVM.Verify.DslPostStage
 import LeanSVM.Verify.Transaction
 import LeanSVM.Verify.TxForward
 import LeanSVM.Verify.DslMultiWrite
@@ -359,6 +361,56 @@ theorem holds_of_entry {n : Nat} (h : VerifiedCpiHandler.VerifiedCpiHandler2 (Fi
         (Query.slotCursor b (prefixIndex n count)) w post :=
   holds_of_ok h bound dupErr bounds (run := ok) (fits := fits) (same := by exact rfl) (stack := by exact rfl)
     (now := by exact rfl)
+
+open CallRecord DslBoundCpiExt HandlerContract in
+/-- The one call of a handler that ends in `spec.toAfter`, as it stands in the history: `post.cpiCalls` of an
+    `EntryStep.ours` is this call, with the program, the accounts and the data that `spec` names, at the addresses the
+    instruction gave. What follows the call in `after` must add no call (`rest`, `quiet`). -/
+theorem call_of_entry {n : Nat} {len : UInt64} {α β : Type} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} (h : VerifiedCpiHandler.VerifiedCpiHandler2 (Fin n) len α β)
+    {spec : BoundCpiSpecExt (Fin n) α β} {rest : α → UInt64 → β → SolanaM Unit}
+    (calls : ∀ a slot r p, h.after a slot r p = spec.toAfter a slot r p >>= fun _ => rest a slot r)
+    (quiet : ∀ a slot r, KeepsCalls (rest a slot r))
+    (bound : h.toCpiUpdate2.Bounded) (safe : h.toCpiUpdate2.Safe)
+    (ixAligned : ((spec.ixReserve + 7) &&& 0xfffffffffffffff8) = spec.ixReserve)
+    (ixFits : ∀ a slot r, (spec.data a slot r).byteLen ≤ spec.ixReserve.toNat)
+    (aligned : ((spec.reserve + 7) &&& 0xfffffffffffffff8) = spec.reserve)
+    (sized : ∀ a slot r, 40 + 72 * (spec.entries a slot r).list.length ≤ spec.reserve.toNat)
+    (room : ∀ a slot r, STACK_MEM_LO.toNat + spec.ixReserve.toNat + (PdaSpecN.optReserve (spec.signer a slot r)).toNat +
+      spec.reserve.toNat ≤ (STACK_MEM_HI - 40).toNat)
+    (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix) {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    {returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)} {post : SvmState}
+    (ok : h.entry getClockSlot dupErr ACC_MEM_LO { serializeTxWithCpi c ms sg ix pid cpi with
+      linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post)
+    (fits : n < 2 ^ 64 := by decide) :
+    ∃ (count : n ≤ ms.length) (a : α) (r : β) (made : CpiCall),
+      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      h.read.eval x = .ok a ∧ (h.compute a c.slot).eval = .ok r ∧ post.cpiCalls = [made] ∧
+      made.Is (x.key spec.progSlot) ((spec.entries a c.slot r).list.map fun e => (x.key e.1, e.2))
+        (spec.data a c.slot r).toBytes := by
+  obtain ⟨b, count, w, full, shape, kept, packet, sat, distinct, ran⟩ :=
+    holds_of_entry h bound dupErr bounds ok fits
+  split at ran
+  · exact ran.elim
+  rename_i a read
+  split at ran
+  · exact ran.elim
+  rename_i r computed
+  obtain ⟨_, _, _, fit₁, _, _, fit₂⟩ := safe _ c.slot a r _ _ ((Query.CpiUpdate2.eval_ok ..).mpr
+    ⟨packet, (guardedRead_eval_ok_iff ..).mpr ⟨sat, distinct, read⟩, computed, rfl, rfl⟩)
+  rw [calls] at ran
+  obtain ⟨⟨⟩, sent, ran, last⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp ran
+  let mid₁ := Contract.writeWords (b.dataPtr (prefixIndex n count h.first)) w (h.fields₁ a c.slot r).words
+  have wrote₁ := DslPostStage.writeWords_memStackOr (b := b) w (full h.first) fit₁
+  have wrote₂ := DslPostStage.writeWords_memStackOr (b := b) mid₁ (full h.second) fit₂
+  have start : MemStackOr b.sPre w (TxCommitFrame.dirtyData b []) := kept.weaken fun _ none => none.elim
+  obtain ⟨made, grown, is⟩ := call_of_after full ixAligned (ixFits a c.slot r) aligned (sized a c.slot r)
+    (room a c.slot r)
+    (DslPostStage.memStackOr_dirty_append (DslPostStage.memStackOr_dirty_append start wrote₁) wrote₂) (by
+      rw [(DslPostStage.writeWords_metaEq ..).stackSp, (DslPostStage.writeWords_metaEq ..).stackSp, shape]) ran
+  refine ⟨count, a, r, made, read, computed, (quiet _ _ _ _ _ _ last).trans (grown.trans ?_), is⟩
+  rw [writeWords_cpiCalls, writeWords_cpiCalls, shape]
+  rfl
 
 end VerifiedCpiHandler.VerifiedCpiHandler2
 

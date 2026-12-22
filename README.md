@@ -251,9 +251,10 @@ writable executable account, programs that use secp256k1 recovery, and programs 
 bytes.
 
 Of the DSL handlers, only `VerifiedHandler`, `VerifiedHandlerEv`, `VerifiedHandler2`, `VerifiedHandlerN`,
-`VerifiedHandlerNEv` and `VerifiedCloseHandler` are connected to `Transactions` so far, and `VerifiedCpiHandler2` as
-far as what it read and that its continuation ran, not what its call did (`holds_of_entry` in
-`LeanSVM/Verify/TransactionDsl.lean`, `lean-svm#196`). The theorems that carry older histories into `Transactions`
+`VerifiedHandlerNEv` and `VerifiedCloseHandler` are connected to `Transactions` so far, and `VerifiedCpiHandler2`
+as far as what it read, that its continuation ran and, for one call made with `toAfter`, which call that was, not
+what the call did (`holds_of_entry` and `call_of_entry` in `LeanSVM/Verify/TransactionDsl.lean`, `lean-svm#196`).
+The theorems that carry older histories into `Transactions`
 (`TransactionOld.lean`) assume one call handler satisfying `CpiPolicyNested`, sizes a real transaction can have,
 and, for other programs, the Solana runtime rules.
 
