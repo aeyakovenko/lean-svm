@@ -5,9 +5,12 @@
       `CpiPolicyAgaveFreeAssign` but not `CpiPolicyAgave`,
     - handlers rewriting the owner or data of a foreign-owned account violate
       `CpiPolicyAgaveFreeAssign`,
-    - reassigning a forged "native" account to SPL Token violates `SplNativeMintPolicy`.
+    - reassigning a forged "native" account to SPL Token violates `SplNativeMintPolicy`,
+    - a mint-checking handler reassigns a genuine native-mint account to SPL Token and
+      satisfies both policies.
 -/
 import LeanSVM.Verify.ChainExtFreeAssign
+import LeanSVM.Verify.Hygiene
 
 namespace LeanSVM.Verify.ChainExtFreeAssignTest
 
@@ -312,4 +315,92 @@ theorem assignCpi_spl_forged_rejected :
     (acct 2000) List.mem_cons_self (by decide) (by decide) (by decide) (by decide) (by decide)
   exact absurd h (by decide)
 
+/-- Reassigns to SPL Token only if the resulting account data names the native mint. -/
+def nativeAssignCpi : VerifyCpiHandler := fun mem inv =>
+  if sysOrSpl mem inv then defaultCpiHandler mem inv
+  else
+    match inv.infos with
+    | [info0] =>
+      if memReadPubkey (assignCpi splTokenProgId mem inv).2 info0.dataPtr = nativeMintPubkey then
+        assignCpi splTokenProgId mem inv
+      else (1, mem)
+    | _ => (1, mem)
+
+private theorem nativeAssignCpi_external {mem mem' : UInt64 → UInt8} {inv : CpiInvocation}
+    (hNotSpl : ¬ isSplTokenV1Inv mem inv) (hNotSys : ¬ isSystemProgInv mem inv)
+    (hOk : nativeAssignCpi mem inv = (0, mem')) :
+    assignCpi splTokenProgId mem inv = (0, mem') ∧
+      ∀ info ∈ inv.infos, memReadPubkey mem' info.dataPtr = nativeMintPubkey := by
+  unfold nativeAssignCpi at hOk
+  simp only [sysOrSpl_false hNotSpl hNotSys, Bool.false_eq_true, ↓reduceIte] at hOk
+  cases hInfos : inv.infos with
+  | nil =>
+    rw [hInfos] at hOk
+    cases hOk
+  | cons info0 rest =>
+    rw [hInfos] at hOk
+    cases rest with
+    | cons _ _ => cases hOk
+    | nil =>
+      dsimp only at hOk
+      split at hOk
+      · rename_i hMint
+        refine ⟨hOk, fun info hIn => ?_⟩
+        rw [List.mem_singleton.mp hIn]
+        rw [hOk] at hMint
+        exact hMint
+      · cases hOk
+
+theorem nativeAssignCpi_freeAssign (progId : Pubkey) :
+    CpiPolicyAgaveFreeAssign progId nativeAssignCpi := by
+  have hA := assignCpi_freeAssign progId splTokenProgId
+  refine ⟨fun mem inv h => ?_, fun mem mem' inv hNotSpl hNotSys hNotSelf hOk =>
+    hA.2 mem mem' inv hNotSpl hNotSys hNotSelf (nativeAssignCpi_external hNotSpl hNotSys hOk).1⟩
+  unfold nativeAssignCpi
+  simp only [sysOrSpl_true h, ↓reduceIte]
+
+theorem nativeAssignCpi_splNativeMint (progId : Pubkey) :
+    SplNativeMintPolicy progId nativeAssignCpi := by
+  intro mem mem' inv hNotSpl hNotSys _ hOk info hIn _ _ _ _ _
+  exact (nativeAssignCpi_external hNotSpl hNotSys hOk).2 info hIn
+
+/-- `mem0` with a genuine native mint in the account data. -/
+def memNative : UInt64 → UInt8 := writeKey mem0 6000 nativeMintPubkey
+
+/-- **Positive native-mint witness**: a successful reassignment to SPL Token of a 165-byte account
+    with nonzero `isNative` and the native mint, by a handler satisfying both policies. -/
+theorem nativeAssignCpi_accepted :
+    CpiPolicyAgaveFreeAssign pid nativeAssignCpi ∧
+    SplNativeMintPolicy pid nativeAssignCpi ∧
+    nativeAssignCpi memNative (inv0 2000) = (0, writeKey memNative 2000 splTokenProgId) ∧
+    memReadPubkey (writeKey memNative 2000 splTokenProgId) 2000 = splTokenProgId ∧
+    memReadU64 (writeKey memNative 2000 splTokenProgId) (5000 + 8) = SPL_TOKEN_SIZE ∧
+    memReadU32 (writeKey memNative 2000 splTokenProgId) (6000 + SPL_TOKEN_IS_NATIVE_OFF) ≠ 0 ∧
+    memReadPubkey (writeKey memNative 2000 splTokenProgId) 6000 = nativeMintPubkey := by
+  have h1 : sysOrSpl memNative (inv0 2000) = false := by decide
+  have h2 : (cpiMetaAllowsWrite memNative (inv0 2000) (acct 2000) &&
+      memEq32 memNative (acct 2000).ownerPtr (inv0 2000).progKeyPtr &&
+      decide ((acct 2000).ownerPtr.toNat + 32 < 2 ^ 64)) = true := by decide
+  have hA : assignCpi splTokenProgId memNative (inv0 2000) =
+      (0, writeKey memNative 2000 splTokenProgId) := by
+    unfold assignCpi
+    rw [h1]
+    change (if (cpiMetaAllowsWrite memNative (inv0 2000) (acct 2000) &&
+        memEq32 memNative (acct 2000).ownerPtr (inv0 2000).progKeyPtr &&
+        decide ((acct 2000).ownerPtr.toNat + 32 < 2 ^ 64)) = true
+      then ((0 : UInt64), writeKey memNative 2000 splTokenProgId) else (1, memNative)) = _
+    rw [ite_eq_left h2]
+  have hMint : memReadPubkey (writeKey memNative 2000 splTokenProgId) 6000 = nativeMintPubkey := by
+    decide
+  refine ⟨nativeAssignCpi_freeAssign _, nativeAssignCpi_splNativeMint _, ?_, by decide, by decide,
+    by decide, hMint⟩
+  unfold nativeAssignCpi
+  rw [h1]
+  change (if memReadPubkey (assignCpi splTokenProgId memNative (inv0 2000)).2 6000 = nativeMintPubkey
+    then assignCpi splTokenProgId memNative (inv0 2000) else (1, memNative)) = _
+  rw [hA]
+  exact ite_eq_left hMint
+
 end LeanSVM.Verify.ChainExtFreeAssignTest
+
+#eval LeanSVM.Verify.Hygiene.auditCurrentModule "LeanSVM.Verify.ChainExtFreeAssignTest."
