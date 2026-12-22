@@ -1102,7 +1102,7 @@ theorem agave_commit_checks_ok_general {s : SvmState}
     · cases hO : memEq32 s.mem info.ownerPtr inv.progKeyPtr
       · simp [← hLen info hMem hW]
       · obtain ⟨e1, e2, e3, e4, -, e6⟩ := hCapBound info hMem hW hO
-        simp only [Bool.not_true, Bool.false_or, Bool.false_eq_true, ↓reduceIte,
+        simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte,
           Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
         exact ⟨⟨⟨⟨e1, e2⟩, e3⟩, e4⟩, e6⟩
   · unfold cpiCommittedWritebackOk
