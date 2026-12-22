@@ -288,6 +288,9 @@ theorem commitIx_writable_slot (c : Chain) (ms : List TxAccMeta) (sg : List Pubk
     It creates a record at the account in slot `T`. It does not say which address that is: nothing here
     relates `b.key T` to the seeds. That needs a separate check before the step.
 
+    An address that holds a record of the program, also one with 0 lamports, is refused. After a record was
+    closed and removed, the address is free again.
+
     `acctOrEmpty` does not tell a missing account from an empty one. If the transaction lists another
     writable account that does not exist, `commitIx` stores an empty entry for it.
 
