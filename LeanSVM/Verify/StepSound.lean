@@ -4,12 +4,12 @@ import LeanSVM.Verify.TypedCodec
 import LeanSVM.Verify.MemBytes
 
 /-!
-# Meaning of the steps (lean-svm#191, item 5)
+# Meaning of the steps (lean-svm#191)
 
 `Sound m safe Runs` says what a success of the compiled step `m` implies, about the account values only.
 It is a statement about `m.run`, so the compiled program is the same with or without it. This file has
-`bind`, `look`, `write`, `onlyIf` and `choose`; no calls yet. A proof takes a success apart one step at a
-time with `Step.next` (linear in the handler); `step_runs` on a whole handler is exponential.
+`look` and `write`; no calls yet. A proof takes a success apart one step at a time (`Body.lean`'s
+`step`), which is linear in the handler.
 -/
 set_option autoImplicit false
 
@@ -287,27 +287,6 @@ theorem Rel.store {p : Cursor ι} {x : Inputs ι} {s : SvmState} (r : Rel l p x 
 
 /-! ### The steps -/
 
-theorem Sound.pure (a : α) : Sound l (Pure.pure a : Step ι α) (fun _ => True)
-    (fun x b x' => b = a ∧ x' = x) := by
-  intro p sc x s b s' r _ ok
-  injection ok with h1 h2
-  exact ⟨x, ⟨h1.symm, rfl⟩, h2 ▸ r⟩
-
-/-- The whole-chain rule. -/
-theorem Sound.bind {m : Step ι α} {k : α → Step ι β} {safe R} {safe' : α → Inputs ι → Prop}
-    {R' : α → Inputs ι → β → Inputs ι → Prop} (h : Sound l m safe R) (h' : ∀ a, Sound l (k a) (safe' a) (R' a)) :
-    Sound l (m >>= k) (fun x => safe x ∧ ∀ a x', R x a x' → safe' a x')
-      (fun x b x'' => ∃ a x', R x a x' ∧ R' a x' b x'') := by
-  intro p sc x s b s' r ok run
-  change SolanaM.bind (m.run p sc) (fun a => (k a).run p sc) s = .ok b s' at run
-  unfold SolanaM.bind at run
-  split at run
-  · rename_i a s1 first
-    obtain ⟨x1, R1, r1⟩ := h p sc x s a s1 r ok.1 first
-    obtain ⟨x2, R2, r2⟩ := h' a p sc x1 s1 b s' r1 (ok.2 a x1 R1) run
-    exact ⟨x2, ⟨a, x1, R1, R2⟩, r2⟩
-  · cases run
-
 theorem Sound.look (q : Query ι 16 α) : Sound 16 (Step.look q) q.bounded
     (fun x a x' => q.eval x = .ok a ∧ x' = x) := by
   intro p sc x s a s' r ok run
@@ -357,81 +336,13 @@ theorem Sound.write (i : ι) (ws : LeanSVM.Writes) : Sound l (Step.write i ws)
   rw [ws.valid] at run
   exact ⟨_, rfl, stores_sound i ws.words x s s' r ok.2.2 run⟩
 
-theorem Sound.ite {c : Prop} [Decidable c] {m n : Step ι α} {safe safe' R R'}
-    (h : Sound l m safe R) (h' : Sound l n safe' R') :
-    Sound l (if c then m else n) (fun x => if c then safe x else safe' x)
-      (fun x a x' => if c then R x a x' else R' x a x') := by
-  by_cases hc : c
-  · simp only [if_pos hc]; exact h
-  · simp only [if_neg hc]; exact h'
+/-! ### Facts for one step -/
 
-theorem Sound.onlyIf {b : Bool} {m : Step ι α} {d : α} {safe R} (h : Sound l m safe R) :
-    Sound l (Step.onlyIf b m d) (fun x => b = true → safe x)
-      (fun x a x' => if b then R x a x' else a = d ∧ x' = x) := by
-  intro p sc x s a s' r ok run
-  cases b with
-  | true => exact h p sc x s a s' r (ok rfl) run
-  | false =>
-    injection run with h1 h2
-    exact ⟨x, ⟨h1.symm, rfl⟩, h2 ▸ r⟩
-
-theorem Sound.choose {b : Bool} {m n : Step ι α} {safe safe' R R'}
-    (h : Sound l m safe R) (h' : Sound l n safe' R') :
-    Sound l (Step.choose b m n) (fun x => if b then safe x else safe' x)
-      (fun x a x' => if b then R x a x' else R' x a x') := by
-  cases b with
-  | true => exact h
-  | false => exact h'
-
-/-! ### Reading `safe` and `Runs` off a handler -/
-
-/-- The meaning of a step, found by instance search over its shape. -/
-class Meaning (m : Step ι α) where
-  safe : Inputs ι → Prop
-  Runs : Inputs ι → α → Inputs ι → Prop
-  sound : Sound 16 m safe Runs
-
-namespace Meaning
-
-@[reducible] instance pure (a : α) : Meaning (Pure.pure a : Step ι α) := ⟨_, _, Sound.pure a⟩
-@[reducible] instance bind (m : Step ι α) (k : α → Step ι β) [h : Meaning m] [h' : ∀ a, Meaning (k a)] :
-    Meaning (m >>= k) := ⟨_, _, Sound.bind h.sound fun a => (h' a).sound⟩
-@[reducible] instance ite (c : Prop) [Decidable c] (m n : Step ι α) [h : Meaning m] [h' : Meaning n] :
-    Meaning (if c then m else n) := ⟨_, _, Sound.ite h.sound h'.sound⟩
-@[reducible] instance onlyIf (b : Bool) (m : Step ι α) (d : α) [h : Meaning m] :
-    Meaning (Step.onlyIf b m d) := ⟨_, _, Sound.onlyIf h.sound⟩
-@[reducible] instance choose (b : Bool) (m n : Step ι α) [h : Meaning m] [h' : Meaning n] :
-    Meaning (Step.choose b m n) := ⟨_, _, Sound.choose h.sound h'.sound⟩
-@[reducible] instance look (q : Query ι 16 α) : Meaning (Step.look q) := ⟨_, _, Sound.look q⟩
-@[reducible] instance require (q : Query ι 16 Bool) (e : UInt64) : Meaning (Step.require q e) := ⟨_, _, Sound.look _⟩
-@[reducible] instance guard (b : Bool) (e : UInt64) : Meaning (Step.guard (ι := ι) b e) := ⟨_, _, Sound.look _⟩
-@[reducible] instance word (i : ι) (off : UInt64) : Meaning (Step.word i off) := ⟨_, _, Sound.look _⟩
-@[reducible] instance byte (i : ι) (off : UInt64) : Meaning (Step.byte i off) := ⟨_, _, Sound.look _⟩
-@[reducible] instance arg0 : Meaning (Step.arg0 (ι := ι)) := ⟨_, _, Sound.look _⟩
-@[reducible] instance arg8 : Meaning (Step.arg8 (ι := ι)) := ⟨_, _, Sound.look _⟩
-@[reducible] instance writable (i : ι) : Meaning (Step.writable i) := ⟨_, _, Sound.look _⟩
-@[reducible] instance write (i : ι) (ws : LeanSVM.Writes) : Meaning (Step.write i ws) := ⟨_, _, Sound.write i ws⟩
-
-end Meaning
-
-/-! ### What a look returns -/
-
-theorem eval_bind (q : Query ι l α) (f : α → Query ι l β) (x : Inputs ι) :
-    (q >>= f).eval x = q.eval x >>= fun a => (f a).eval x := rfl
-theorem eval_word (i : ι) (o : UInt64) (x : Inputs ι) :
-    (Query.word (l := l) i o).eval x = .ok (byteArrayReadU64 (x.acct i).data o.toNat) := rfl
-theorem eval_arg (o : UInt64) (fit : o.toNat + 8 ≤ l) (x : Inputs ι) :
-    (Query.arg (ι := ι) (l := l) o fit).eval x = .ok (byteArrayReadU64 x.ix o.toNat) := rfl
-theorem eval_writable (i : ι) (x : Inputs ι) : (Query.writable (l := l) i).eval x = .ok (x.writable i) := rfl
-theorem eval_same (a b : Key ι) (x : Inputs ι) :
-    (Query.same (l := l) a b).eval x = .ok (decide (a.get x = b.get x)) := rfl
 theorem eval_check (b : Bool) (e : UInt64) (u : Unit) (x : Inputs ι) :
     (Query.check (ι := ι) (l := l) b e).eval x = .ok u ↔ b = true := by
   cases b
   · exact ⟨fun h => (nomatch (show (Except.error e : Except UInt64 Unit) = .ok u from h)), fun h => (nomatch h)⟩
   · exact ⟨fun _ => rfl, fun _ => rfl⟩
-theorem ok_bind (a : α) (f : α → Except UInt64 β) : (Except.ok a >>= f) = f a := rfl
-
 theorem setWords_one (x : Inputs ι) (i : ι) (o v : UInt64) :
     setWords x i (LeanSVM.Writes.put o v .nil).words = setWord x i o.toNat v := rfl
 
@@ -443,36 +354,6 @@ theorem Fits_setWord (x : Inputs ι) (i j : ι) (off : Nat) (v : UInt64) (o : UI
     Fits (setWord x i off v) j o w ↔ Fits x j o w := by
   unfold Fits
   rw [setWord_size]
-
-theorem forall_look (C : α → Prop) (x : Inputs ι) (P : α → Inputs ι → Prop) :
-    (∀ a x', C a ∧ x' = x → P a x') ↔ ∀ a, C a → P a x :=
-  ⟨fun h a ha => h a x ⟨ha, rfl⟩, fun h a _ ⟨ha, hx⟩ => hx ▸ h a ha⟩
-theorem forall_onlyIf (c : Prop) [Decidable c] (C : α → Prop) (d : α) (x : Inputs ι) (P : α → Inputs ι → Prop) :
-    (∀ a x', (if c then C a ∧ x' = x else a = d ∧ x' = x) → P a x') ↔ if c then ∀ a, C a → P a x else P d x := by
-  split
-  · exact forall_look C x P
-  · exact ⟨fun h => h d x ⟨rfl, rfl⟩, fun h a _ ⟨ha, hx⟩ => ha ▸ hx ▸ h⟩
-theorem forall_after (y : Inputs ι) (P : Unit → Inputs ι → Prop) :
-    (∀ a x', x' = y → P a x') ↔ P () y :=
-  ⟨fun h => h () y rfl, fun h _ _ hx => hx ▸ h⟩
-theorem ite_ok_unit (c : Prop) [Decidable c] (e : UInt64) (u : Unit) :
-    (if c then (Except.ok () : Except UInt64 Unit) else .error e) = .ok u ↔ c := by
-  by_cases h : c <;> simp [h]
-
-/-- Turn the `safe` of a handler into one obligation per access, about the accounts at entry. -/
-macro "step_safe" : tactic =>
-  `(tactic| simp only [Meaning.safe, Meaning.Runs, forall_look, forall_onlyIf, forall_after, eval_bind, ok_bind, eval_word,
-      eval_arg, eval_writable, eval_same, eval_check, Except.ok.injEq, ite_ok_unit, forall_apply_eq_imp_iff, forall_eq', forall_const,
-      setWords, Except.bind, words_put, List.mem_singleton, forall_eq, decide_eq_true_eq, Query.word, Query.arg,
-      Query.writable, Query.same, Query.check, Bind.bind, Query.bind, Fits_setWord, setWord_size, setWord_owner,
-      setWord_writable, setWord_pid, UInt64.reduceToNat, true_and, implies_true, and_true])
-
-/-- Turn the `Runs` of a handler into one line per step. -/
-macro "step_runs" " at " h:ident : tactic =>
-  `(tactic| simp only [Meaning.Runs, and_assoc, exists_and_left, exists_eq_left, exists_eq_left', exists_const,
-    eval_bind, ok_bind, eval_word, eval_arg, eval_writable, eval_same, eval_check, Except.ok.injEq,
-    setWords_one, setWord_acct_same, setWord_acct_ne, decide_eq_true_eq, ne_eq, not_false_eq_true,
-    Fin.reduceEq, UInt64.reduceToNat] at $h:ident)
 
 /-! ### Reading back what was written -/
 
@@ -514,10 +395,7 @@ theorem readU64_patch_ne (d : ByteArray) (off off' : Nat) (v : UInt64) (sep : of
   simp only [byteArrayReadU64, byteArrayReadU32, Nat.add_assoc, Nat.reduceAdd, h0, h 1 (by omega),
     h 2 (by omega), h 3 (by omega), h 4 (by omega), h 5 (by omega), h 6 (by omega), h 7 (by omega)]
 
-/-! ### One step at a time
-
-`Meaning` of a whole handler is found by instance search and substituted by simp. Both grow
-exponentially with the handler. Taking the success apart one step at a time does not. -/
+/-! ### One step at a time -/
 
 theorem run_bind_ok {m : Step ι α} {k : α → Step ι β} {p : Cursor ι} {sc : Ptr} {s s' : SvmState} {b : β}
     (h : (m >>= k).run p sc s = .ok b s') : ∃ a t, m.run p sc s = .ok a t ∧ (k a).run p sc t = .ok b s' := by
@@ -527,14 +405,5 @@ theorem run_bind_ok {m : Step ι α} {k : α → Step ι β} {p : Cursor ι} {sc
   split at h
   next a t first => exact ⟨a, t, first, h⟩
   next => cases h
-
-/-- The first step of a successful handler: what it needs, what it gives, and the rest of the run. -/
-theorem Step.next {m : Step ι α} [meaning : Meaning m] {k : α → Step ι β} {p : Cursor ι} {sc : Ptr}
-    {x : Inputs ι} {s s' : SvmState} {b : β} (r : Rel 16 p x s) (run : (m >>= k).run p sc s = .ok b s')
-    (safe : meaning.safe x) :
-    ∃ a x' t, meaning.Runs x a x' ∧ Rel 16 p x' t ∧ (k a).run p sc t = .ok b s' := by
-  obtain ⟨a, t, first, rest⟩ := run_bind_ok run
-  obtain ⟨x', runs, r'⟩ := meaning.sound p sc x s a t r safe first
-  exact ⟨a, x', t, runs, r', rest⟩
 
 end LeanSVM.Verify.StepSpike

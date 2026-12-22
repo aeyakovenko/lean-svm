@@ -104,3 +104,4 @@ import Examples.JoinPerfRegression
 import LeanSVM.Verify.QueryTrailingTest
 import LeanSVM.Verify.TransactionTrailingTest
 import LeanSVM.Verify.DslUnrollAttrTest
+import LeanSVM.Verify.StepSoundTest
