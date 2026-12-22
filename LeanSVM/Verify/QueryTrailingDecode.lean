@@ -1,4 +1,4 @@
-import LeanSVM.Verify.QueryDecode
+import LeanSVM.Verify.QueryUpdate
 import LeanSVM.Verify.QueryTrailing
 
 /-!
@@ -205,20 +205,26 @@ theorem run_trailing_eq {α : Type} (q : Query ι l α) (b : TxSlotBundle c ms s
       result b.sPre (q.eval (trailingInputs c ms sg ix pid index n)) :=
   q.valid (decodeTrailing b index full (MemStackOr.refl b.sPre _) len n hn) bound
 
+/-- The serialized input stays valid at every stack pointer. -/
+theorem _root_.LeanSVM.Verify.ValidSerializedInput.atStack {s : SvmState} {input : Ptr}
+    {accs : List SerializedAccSpec} {ixLen : UInt64} (v : ValidSerializedInput s input accs ixLen) (sp : UInt64) :
+    ValidSerializedInput { s with stackSp := sp } input accs ixLen :=
+  ⟨v.aboveAccLo, v.noWrap, v.lenLt64, v.numAccsEq, v.slotsValid, v.ixLenEq⟩
+
 /-- The entry parser hands its continuation `trailingCursor`. -/
 theorem withPrefixTrailing_run {β : Type} (n : Nat) (dupErr : UInt64) (kont : Cursor (Fin n) → SolanaM β)
-    (b : TxSlotBundle c ms sg ix pid ms.length) (hn : n ≤ ms.length)
+    (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmState}
+    (hv : ValidSerializedInput t ACC_MEM_LO b.specs (UInt64.ofNat ix.size)) (hn : n ≤ ms.length)
     (full : ∀ j : Fin n, b.nonDup (VerifiedHandler.prefixIndex n hn j) = true) :
-    withPrefixTrailing n ACC_MEM_LO dupErr kont b.sPre =
-      kont (trailingCursor b (VerifiedHandler.prefixIndex n hn) n) b.sPre := by
-  have hv := b.validInput
+    withPrefixTrailing n ACC_MEM_LO dupErr kont t =
+      kont (trailingCursor b (VerifiedHandler.prefixIndex n hn) n) t := by
   have lenEq : b.specs.length = ms.length := by rw [TxSlotBundle.specs, txAccSpecs_length]
   have hLen : n ≤ b.specs.length := by omega
   have hLt64 : b.specs.length < 2 ^ 64 := hv.lenLt64
   have nd : ∀ j : Fin n, (b.specs[j.val]'(Nat.lt_of_lt_of_le j.isLt hLen)).isDup = false :=
     fun j => b.hNonDup _ (full j)
-  have hNum : Input.numAccounts ACC_MEM_LO b.sPre = .ok (UInt64.ofNat b.specs.length) b.sPre := by
-    change SvmStep.ok (b.sPre.readU64 ACC_MEM_LO) b.sPre = _
+  have hNum : Input.numAccounts ACC_MEM_LO t = .ok (UInt64.ofNat b.specs.length) t := by
+    change SvmStep.ok (t.readU64 ACC_MEM_LO) t = _
     rw [hv.numAccsEq]
   have hReq : SolanaM.require (UInt64.ofNat b.specs.length >= UInt64.ofNat n) Err.notEnoughAccountKeys =
       Pure.pure () := by
@@ -230,8 +236,8 @@ theorem withPrefixTrailing_run {β : Type} (n : Nat) (dupErr : UInt64) (kont : C
     rfl
   have hFirst : Input.firstAccount ACC_MEM_LO = accPtr ACC_MEM_LO b.specs 0 := by
     rw [b.firstAcc_eq]; rfl
-  have hSlots : VerifiedHandler.parseSlotsStrict n (accPtr ACC_MEM_LO b.specs 0) dupErr b.sPre =
-      .ok (fun j : Fin n => accPtr ACC_MEM_LO b.specs j.val, accPtr ACC_MEM_LO b.specs n) b.sPre := by
+  have hSlots : VerifiedHandler.parseSlotsStrict n (accPtr ACC_MEM_LO b.specs 0) dupErr t =
+      .ok (fun j : Fin n => accPtr ACC_MEM_LO b.specs j.val, accPtr ACC_MEM_LO b.specs n) t := by
     simpa [Nat.zero_add] using VerifiedHandler.parseSlotsStrict_valid dupErr hv n 0 (by omega)
       (fun j => by simpa [Nat.zero_add] using nd j)
   have hSub : UInt64.ofNat b.specs.length - UInt64.ofNat n = UInt64.ofNat (b.specs.length - n) := by
@@ -241,8 +247,8 @@ theorem withPrefixTrailing_run {β : Type} (n : Nat) (dupErr : UInt64) (kont : C
     rw [UInt64.le_iff_toNat_le, UInt64.toNat_ofNat', UInt64.toNat_ofNat', Nat.mod_eq_of_lt hLt64,
       Nat.mod_eq_of_lt (by omega)]
     exact hLen
-  have hIxLen : rawLoadU64 (afterAccsPtr ACC_MEM_LO b.specs) b.sPre = .ok (UInt64.ofNat ix.size) b.sPre := by
-    change SvmStep.ok (b.sPre.readU64 (afterAccsPtr ACC_MEM_LO b.specs)) b.sPre = _
+  have hIxLen : rawLoadU64 (afterAccsPtr ACC_MEM_LO b.specs) t = .ok (UInt64.ofNat ix.size) t := by
+    change SvmStep.ok (t.readU64 (afterAccsPtr ACC_MEM_LO b.specs)) t = _
     rw [hv.ixLenEq]
   unfold withPrefixTrailing
   simp only [DslGenericEntry.parseSlotsFlat_eq_parseSlotsStrict]
@@ -250,6 +256,24 @@ theorem withPrefixTrailing_run {β : Type} (n : Nat) (dupErr : UInt64) (kont : C
   dsimp only
   rw [hSub, CheckedDispatch.bind_ok (hv.skipAccounts_valid n hLen), CheckedDispatch.bind_ok hIxLen, lenEq]
   rfl
+
+open Contract TxCommitFrame in
+/-- The chain-level statement of `Update.verifySlots` for a handler that reads trailing accounts. -/
+theorem Update.verifyTrailing {β γ : Type} {len : UInt64} (u : Update ι len β γ) (safe : u.Safe)
+    (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
+    (full : ∀ j, b.nonDup (index j) = true) (n : Nat) (hn : n ≤ ms.length) (sp slot : UInt64)
+    {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w)
+    (route : let st := { b.sPre with stackSp := sp }
+      prog st = u.run clock (trailingCursor b index n) st) :
+    let i := index u.target
+    let x := trailingInputs c ms sg ix pid index n
+    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
+      prog (dirtyData b [i]) (u.Written x slot (b.dataPtr i) b.sPre) :=
+  u.verifyDecoded safe bound b index full (trailingEntries c ms sg n) ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩
+    { b.sPre with stackSp := sp } rfl
+    (fun len => decodeTrailing b index full (t := { b.sPre with stackSp := sp }) (MemStackOr.refl _ _) len n hn)
+    slot time route
 
 end LeanSVM.Verify.Query
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Query."

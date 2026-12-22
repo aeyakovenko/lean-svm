@@ -61,6 +61,8 @@ import LeanSVM.Verify.QueryCpiUpdate
 import LeanSVM.Verify.QueryCpiUpdateWitness
 import LeanSVM.Verify.QueryClose
 import LeanSVM.Verify.QueryByte
+import LeanSVM.Verify.QueryTrailing
+import LeanSVM.Verify.QueryTrailingDecode
 import LeanSVM.Verify.TypedArrayExt
 import LeanSVM.Verify.TypedTrail
 import LeanSVM.Verify.TypedCpiExt

@@ -121,28 +121,30 @@ theorem memStackOr_of_mem_eq {s1 s2 : SvmState} (hMem : s2.mem = s1.mem) :
     MemStackOr s1 s2 (fun _ => False) := fun x _ => congrFun hMem x
 
 open Contract in
-/-- Validate any checked update after routing, from any state with the serialized memory, whatever it assumes
-about called programs. The action's pure layout proof covers authorization and bounds. No premise mentions the
-outcome of the transaction. -/
-theorem verifyAt (u : Query.Update ι len α β) (safe : u.Safe) (bound : u.Bounded)
+/-- `verifyAt` for a cursor that also carries trailing accounts: `es` is what the query sees in them. -/
+theorem verifyDecoded (u : Query.Update ι len α β) (safe : u.Safe) (bound : u.Bounded)
     (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
-    (full : ∀ j, b.nonDup (index j) = true) (st : SvmState) (same : st.mem = b.sPre.mem) (slot : UInt64)
+    (full : ∀ j, b.nonDup (index j) = true) (es : List TrailEntry) (rest : Trailing) (st : SvmState)
+    (same : st.mem = b.sPre.mem)
+    (reads : len.toNat ≤ ix.size → Decodes len.toNat { inputs c ms sg ix pid index with rest := es }
+      { slotCursor b index with rest := rest } st)
+    (slot : UInt64)
     {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
     (time : TxExecState (fun _ => False) clock st slot w)
-    (route : prog st = u.run clock (slotCursor b index) st) :
+    (route : prog st = u.run clock { slotCursor b index with rest := rest } st) :
     let i := index u.target
-    let x := inputs c ms sg ix pid index
+    let x : Inputs ι := { inputs c ms sg ix pid index with rest := es }
     Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c st
       prog (dirtyData b [i]) (u.Written x slot (b.dataPtr i) b.sPre) := by
   let i := index u.target
-  let x := inputs c ms sg ix pid index
+  let x : Inputs ι := { inputs c ms sg ix pid index with rest := es }
   have result : Performs (prog st) w (b.dataPtr i) (u.eval x slot) := by
     rw [route]
-    exact u.performs bound (p := slotCursor b index) (x := x) b.ixSlice_len_toNat
-      (decodeSlots b index full (memStackOr_of_mem_eq same)) time.run
+    exact u.performs bound (p := { slotCursor b index with rest := rest }) (x := x) b.ixSlice_len_toNat
+      reads time.run
   have before : MemStackOr b.sPre w (fun _ => False) := fun x h => (time.mem x h).trans (congrFun same x)
   dsimp only [model]
-  cases eq : u.eval (inputs c ms sg ix pid index) slot with
+  cases eq : u.eval { inputs c ms sg ix pid index with rest := es } slot with
   | error e =>
     rw [show u.eval x slot = _ from eq] at result
     obtain ⟨t, err⟩ := result
@@ -165,6 +167,22 @@ theorem verifyAt (u : Query.Update ι len α β) (safe : u.Safe) (bound : u.Boun
     refine ⟨?_, fun _ => ⟨(), _, exec, fs, w, eq, before, rfl⟩⟩
     rw [exec.run]
     exact .ok (words_enabled wr own fit) bytes
+
+/-- Validate any checked update after routing, from any state with the serialized memory, whatever it assumes
+about called programs. The action's pure layout proof covers authorization and bounds. No premise mentions the
+outcome of the transaction. -/
+theorem verifyAt (u : Query.Update ι len α β) (safe : u.Safe) (bound : u.Bounded)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
+    (full : ∀ j, b.nonDup (index j) = true) (st : SvmState) (same : st.mem = b.sPre.mem) (slot : UInt64)
+    {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (route : prog st = u.run clock (slotCursor b index) st) :
+    let i := index u.target
+    let x := inputs c ms sg ix pid index
+    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c st
+      prog (dirtyData b [i]) (u.Written x slot (b.dataPtr i) b.sPre) :=
+  verifyDecoded u safe bound b index full [] ⟨0, 0⟩ st same
+    (decodeSlots b index full (memStackOr_of_mem_eq same)) slot time route
 
 open Contract in
 /-- `verifyAt` on the serialized state of `serializeTx`. -/

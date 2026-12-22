@@ -44,17 +44,17 @@ def finSelEntry (input : Ptr) : SolanaM Unit := do
     | ⟨0, _⟩ => a0
     | ⟨1, _⟩ => a1
     | ⟨2, _⟩ => a2
-  let (x, y, z) ← preQ.run ⟨sel, ix, pid⟩
+  let (x, y, z) ← preQ.run (Cursor.fixed sel ix pid)
   storeU64 (AccountView.dataPtr a0) 0 z
-  let (p, q) ← postQ.run ⟨sel, ix, pid⟩
+  let (p, q) ← postQ.run (Cursor.fixed sel ix pid)
   log64 x y z p q
 
 /-- The twin of `finSelEntry` with `slot3`. -/
 def slotSelEntry (input : Ptr) : SolanaM Unit := do
   let (a0, a1, a2, ix, pid) ← parseStrict3 input 1
-  let (x, y, z) ← preQ.run ⟨slot3 a0 a1 a2, ix, pid⟩
+  let (x, y, z) ← preQ.run (Cursor.fixed (slot3 a0 a1 a2) ix pid)
   storeU64 (AccountView.dataPtr a0) 0 z
-  let (p, q) ← postQ.run ⟨slot3 a0 a1 a2, ix, pid⟩
+  let (p, q) ← postQ.run (Cursor.fixed (slot3 a0 a1 a2) ix pid)
   log64 x y z p q
 
 @[inline] def mint (amount navDep totSh : UInt64) : Scalar (UInt64 × UInt64) := do
