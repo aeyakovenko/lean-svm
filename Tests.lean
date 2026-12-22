@@ -63,6 +63,7 @@ import LeanSVM.Svm.CheckerDeclTest
 import LeanSVM.Svm.CheckerTest
 import LeanSVM.Svm.CheckerBurnTest
 import LeanSVM.Svm.CloseRevivalTest
+import LeanSVM.Verify.TransactionCloseTest
 import LeanSVM.Verify.CpiModelledTest
 import LeanSVM.Verify.CpiPolicyNestedTest
 import LeanSVM.Svm.CheckerTxTest

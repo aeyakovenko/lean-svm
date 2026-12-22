@@ -268,6 +268,35 @@ theorem holds_of_entry {k n : Nat} (h : VerifiedHandlerN k (Fin n) len α β) (s
 
 end DslMultiWrite.VerifiedHandlerN
 
+/-- What closing the account `t` in favour of `dst` leaves right AFTER the instruction: `t` has 0 lamports, and
+    its owner and data are still there until the end of the transaction. `fields` are the words the handler wrote,
+    nothing else in the data is cleared. -/
+structure ClosedAfter (c c' : Chain) (pid t dst : Pubkey) (fields : HandlerContract.Contract.Words) : Prop where
+  distinct : t ≠ dst
+  owned : (c.acctOrEmpty t).owner = pid
+  closed : c'.accts t =
+    some { (HandlerContract.Contract.words t fields).apply c.acctOrEmpty t with lamports := 0 }
+  paid : c'.accts dst =
+    some { c.acctOrEmpty dst with lamports := (c.acctOrEmpty dst).lamports + (c.acctOrEmpty t).lamports }
+  noOverflow : (c.acctOrEmpty dst).lamports.toNat + (c.acctOrEmpty t).lamports.toNat < 2 ^ 64
+  others : ∀ k, k ≠ t → k ≠ dst → c'.acctOrEmpty k = c.acctOrEmpty k
+
+/-- If the transaction ends right after the close, the account is gone. -/
+theorem ClosedAfter.gone {c c' : Chain} {pid t dst : Pubkey} {fields : HandlerContract.Contract.Words}
+    (closed : ClosedAfter c c' pid t dst fields) : (reapZeroLamportAccounts c').accts t = none :=
+  reapZeroLamportAccounts_accts_none_of_zero closed.closed rfl
+
+/-- Another program's entry can only add lamports to an account of this program: a closed one keeps its owner and
+    data, so if it receives lamports it is still there after the transaction. -/
+theorem EntryStep.other_keeps_owned {d : Deployment} {c c' : Chain} {p key : Pubkey} {a : ChainAcct}
+    (step : EntryStep d c (.other p) c') (get : c.accts key = some a) (own : a.owner = d.progId) :
+    ∃ lamports, a.lamports.toNat ≤ lamports.toNat ∧ c'.accts key = some { a with lamports } := by
+  cases step with
+  | other notOurs rules _ =>
+    exact rules.ownerRule key a get (by
+      rw [own]
+      exact fun h => notOurs h.symm)
+
 namespace VerifiedCpiHandler.VerifiedCloseHandler
 
 /-- As `VerifiedHandler.holds_of_ok`, for a handler that closes an account. `clock` is `getClockSlot` or
@@ -328,6 +357,84 @@ theorem holds_of_entryNoClock {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHan
       ∀ k, (commitIx c ms sg post).accts k =
         if metaIsWritable ms k then some ((h.model x 0).apply c.acctOrEmpty k) else c.accts k :=
   holds_of_ok h safe bound dupErr bounds (time := fwd_pure _ 0) (run := ok) (fits := fits) (same := by exact rfl)
+
+private theorem closed_of_model {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHandler (Fin n) len α β)
+    (safe : h.toClose.Safe) {slot : UInt64} {c' : Chain} (count : n ≤ ms.length)
+    (enabled : (h.model (Query.inputs c ms sg ix pid (prefixIndex n count)) slot).Enabled (fun _ _ => False)
+      ⟨pid, ms, sg⟩ c.acctOrEmpty)
+    (accts : ∀ k, c'.accts k = if metaIsWritable ms k then
+      some ((h.model (Query.inputs c ms sg ix pid (prefixIndex n count)) slot).apply c.acctOrEmpty k)
+      else c.accts k) :
+    let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+    ∃ fields, h.eval x slot = .ok fields ∧ ClosedAfter c c' pid (x.key h.target) (x.key h.dest) fields := by
+  intro x
+  have look : ∀ i, x.acct i = c.acctOrEmpty (x.key i) := fun _ => rfl
+  change (Query.Close.contract (x.key h.target) (x.key h.dest) (x.acct h.target).lamports
+    (h.toClose.eval x slot)).Enabled _ _ _ at enabled
+  change ∀ k, c'.accts k = if metaIsWritable ms k then some ((Query.Close.contract (x.key h.target) (x.key h.dest)
+    (x.acct h.target).lamports (h.toClose.eval x slot)).apply c.acctOrEmpty k) else c.accts k at accts
+  cases eq : h.toClose.eval x slot with
+  | error e =>
+    rw [eq] at enabled
+    simp [Query.Close.contract, HandlerContract.Contract.Enabled] at enabled
+  | ok fields =>
+    obtain ⟨ne, writeT, writeD, own, _⟩ := safe x slot fields eq
+    have sum := ((h.toClose.eval_ok x slot fields).mp eq).2.1
+    change x.key h.target ≠ x.key h.dest at ne
+    change (c.acctOrEmpty (x.key h.dest)).lamports.toNat + (c.acctOrEmpty (x.key h.target)).lamports.toNat
+      < 2 ^ 64 at sum
+    rw [eq] at accts
+    simp only [Query.Close.contract, HandlerContract.Contract.apply, look] at accts
+    have kept : ∀ k, k ≠ x.key h.target →
+        (HandlerContract.Contract.words (x.key h.target) fields).apply c.acctOrEmpty k = c.acctOrEmpty k :=
+      fun k other => Query.Update2.words_other _ _ _ _ other
+    refine ⟨fields, eq, ⟨ne, own, ?_, ?_, sum, fun k notT notD => ?_⟩⟩
+    · rw [accts, show metaIsWritable ms (x.key h.target) = true from writeT]
+      simp only [↓reduceIte, HandlerContract.Contract.words_lamports, UInt64.sub_self]
+    · rw [accts, show metaIsWritable ms (x.key h.dest) = true from writeD]
+      simp only [↓reduceIte, ite_eq_right ne.symm, kept _ ne.symm]
+    · cases writable : metaIsWritable ms k
+      · have old : c'.accts k = c.accts k := by
+          rw [accts, writable]
+          rfl
+        simp only [Chain.acctOrEmpty, old]
+      · have new : c'.accts k = some (c.acctOrEmpty k) := by
+          rw [accts, writable]
+          simp only [↓reduceIte, ite_eq_right notT, ite_eq_right notD, kept _ notT]
+        unfold Chain.acctOrEmpty
+        rw [new]
+        rfl
+
+/-- `holds_of_entry` in words for a closing handler: who is closed, who is paid, and what stays. See
+    `ClosedAfter`, and `EntryStep.other_keeps_owned` for what a later entry can do to the closed account. -/
+theorem closed_of_entry {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHandler (Fin n) len α β)
+    (safe : h.toClose.Safe) (bound : h.toClose.Bounded) (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix)
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    {returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)} {post : SvmState}
+    (ok : h.entry getClockSlot dupErr ACC_MEM_LO { serializeTxWithCpi c ms sg ix pid cpi with
+      linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post)
+    (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      ∃ fields, h.eval x c.slot = .ok fields ∧
+        ClosedAfter c (commitIx c ms sg post) pid (x.key h.target) (x.key h.dest) fields := by
+  obtain ⟨count, enabled, accts⟩ := h.holds_of_entry safe bound dupErr bounds ok fits
+  exact ⟨count, h.closed_of_model safe count enabled accts⟩
+
+/-- `closed_of_entry` for `entryNoClock`. -/
+theorem closed_of_entryNoClock {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHandler (Fin n) len α β)
+    (safe : h.toClose.Safe) (bound : h.toClose.Bounded) (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix)
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    {returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)} {post : SvmState}
+    (ok : h.entryNoClock dupErr ACC_MEM_LO { serializeTxWithCpi c ms sg ix pid cpi with
+      linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post)
+    (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      ∃ fields, h.eval x 0 = .ok fields ∧
+        ClosedAfter c (commitIx c ms sg post) pid (x.key h.target) (x.key h.dest) fields := by
+  obtain ⟨count, enabled, accts⟩ := h.holds_of_entryNoClock safe bound dupErr bounds ok fits
+  exact ⟨count, h.closed_of_model safe count enabled accts⟩
 
 end VerifiedCpiHandler.VerifiedCloseHandler
 
