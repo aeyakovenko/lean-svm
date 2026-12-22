@@ -10,6 +10,9 @@
 #   3. Source modules written to mislead the certificate are refused (lean-svm#175):
 #      `Examples.ShadowCert` shadows names, `Examples.ShadowCertMacro` rewrites the theorem.
 #   4. The `--dump-cert` output for each dynamic-pointer syscall compiles without warnings.
+#      So does the output for `clockSlotAndTsEntry` and `clockHelperEntry`, which read `Clock`
+#      offsets 0 and 32 from the entry frame and from a helper frame. `--kernel-proof` does not
+#      cover `sol_get_clock_sysvar`, so neither has a zero-premise check.
 set -euo pipefail
 
 lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Svm.RealBytesChainProg \
@@ -106,7 +109,7 @@ lake env lean "$work/statement.lean"
 echo "driver kernel check rejects the changed .so: OK"
 refused Examples.ShadowCertMacro Examples.ShadowCertMacro.entry "does not state ChainRefines"
 
-for name in returnDataEntry sha256Entry invokeEntry; do
+for name in returnDataEntry sha256Entry invokeEntry clockSlotAndTsEntry clockHelperEntry; do
   lake env "$bin" certify "$sys" "$sys.$name" --dump-cert "$work/$name.lean" "Cert_$name" >/dev/null
   lake env lean -DwarningAsError=true -R "$work" "$work/$name.lean" >/dev/null
   echo "certificate for $name compiles: OK"

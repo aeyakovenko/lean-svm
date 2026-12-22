@@ -314,11 +314,35 @@ def displacedClockSite? (ctx : LowerCtx) (n : LowerNode) :
     else none
   | _ => none
 
-/-- A clock read either returns the raw load result or unpacks it to continue. -/
+/-- Source variables of a second read, `Clock.unix_timestamp` at byte 32 of the buffer:
+    `c32 := 32`, `p32 := buf + c32`, `res2 := rawLoadU64 p32`, then `cases res2` binds `ts st2`. -/
+structure ClockTs where
+  c32 : MonoVar
+  p32 : MonoVar
+  res2 : MonoVar
+  ts : MonoVar
+  st2 : MonoVar
+  deriving DecidableEq
+
+/-- IR registers of the second read: the constant 32, the address and the loaded word. -/
+structure ClockTsRegs where
+  rC : VReg
+  rP : VReg
+  rTs : VReg
+
+/-- A clock read either returns the raw load result or unpacks it to continue, optionally
+    reading `unix_timestamp` as well before the buffer pointer dies. -/
 inductive ClockUse where
   | direct
-  | bind (slot state : MonoVar) (body : MonoCode)
+  | bind (slot state : MonoVar) (ts? : Option ClockTs) (body : MonoCode)
   deriving DecidableEq
+
+def ClockUse.ts? : ClockUse → Option ClockTs
+  | .direct => none
+  | .bind _ _ t? _ => t?
+
+/-- Number of statements of the `ok` block the combined step consumes. -/
+def ClockUse.okStmts (use : ClockUse) : Nat := if use.ts?.isSome then 4 else 1
 
 /-- Matched source shape for a real `LeanSVM.getClockSlot` displaced 40-byte clock-slot region:
     `rawStackAlloc 40` -> `cases` -> `sol_get_clock_sysvar` -> `ctor 0` -> `cases` ->
@@ -346,7 +370,7 @@ structure BranchedClockShape where
 def BranchedClockShape.body (shape : BranchedClockShape) : MonoCode :=
   match shape.use with
   | .direct => .ret shape.loadRes
-  | .bind _ _ body => body
+  | .bind _ _ _ body => body
 
 /-- Matched IR shape for a branched displaced 40-byte clock-slot region. -/
 structure BranchedClockIR where
@@ -360,6 +384,19 @@ structure BranchedClockIR where
   errBid : BlockId
   okBid : BlockId
   rSlot : VReg
+  ts? : Option ClockTsRegs
+
+def matchClockTs (ptrVar state : MonoVar) : MonoCode → Option (ClockTs × MonoCode)
+  | .letBind c32 (.atom (.lit (.uint64 off)))
+      (.letBind p32 (.app addFn [.var ptr, .var c32'])
+        (.letBind res2 (.app loadFn [.var p32', .var state']) (.cases res2' alts _))) =>
+    if off == 32 && addFn == `UInt64.add && ptr == ptrVar && c32' == c32 &&
+        loadFn == `LeanSVM.rawLoadU64 && p32' == p32 && state' == state && res2' == res2 then
+      match alts.find? (fun a => a.1 == 0) with
+      | some (_, [ts, st2], body) => some (⟨c32, p32, res2, ts, st2⟩, body)
+      | _ => none
+    else none
+  | _ => none
 
 def matchClockOkArm (ptrVar : MonoVar) :
     MonoCode → Option (MonoVar × MonoAtom × ClockUse)
@@ -372,7 +409,9 @@ def matchClockOkArm (ptrVar : MonoVar) :
     if loadFn == `LeanSVM.rawLoadU64 && ptrVar2 == ptrVar && loadRes' == loadRes then
       match altsLoad.find? (fun a => a.1 == 0) with
       | some (_, [slotVar, s3Var], body) =>
-        some (loadRes, loadStateAtom, .bind slotVar s3Var body)
+        match matchClockTs ptrVar s3Var body with
+        | some (t, body') => some (loadRes, loadStateAtom, .bind slotVar s3Var (some t) body')
+        | none => some (loadRes, loadStateAtom, .bind slotVar s3Var none body)
       | _ => none
     else none
   | _ => none
@@ -437,6 +476,16 @@ def matchBranchedClockCode : MonoCode → Option BranchedClockShape
     else none
   | _ => none
 
+/-- The IR of the second read, directly after the first load. -/
+def clockTsRegs? (use : ClockUse) (rPtr : VReg) (rest : List Stmt) : Option (Option ClockTsRegs) :=
+  match use.ts? with
+  | none => some none
+  | some _ =>
+    match rest with
+    | .constImm rC 32 :: .binOp .add64 rP rB rC' :: .load .b8 rTs rP' 0 :: _ =>
+      if rB == rPtr && rC' == rC && rP' == rP then some (some ⟨rC, rP, rTs⟩) else none
+    | _ => none
+
 /-- Extract the IR target site of a branched displaced clock-slot region. -/
 def branchedClockSite? (ctx : LowerCtx) (n : LowerNode) :
     Option (BranchedClockShape × BranchedClockIR) := do
@@ -466,9 +515,10 @@ def branchedClockSite? (ctx : LowerCtx) (n : LowerNode) :
       let okBlk ← findBlock? f.blocks.toList okBid
       if okBlk.params.isEmpty then
         match okBlk.stmts.toList with
-        | .load .b8 rSlot rPtr2 0 :: _ =>
+        | .load .b8 rSlot rPtr2 0 :: rest =>
           if rPtr2 == rPtr then
-            some (shape, ⟨f, rPtr, off, rRc, rZeroImm?, rZero, rCmp, errBid, okBid, rSlot⟩)
+            (clockTsRegs? shape.use rPtr rest).map fun t? =>
+              (shape, ⟨f, rPtr, off, rRc, rZeroImm?, rZero, rCmp, errBid, okBid, rSlot, t?⟩)
           else none
         | _ => none
       else none
@@ -504,7 +554,7 @@ def displacedClockOff? (ctx : LowerCtx) (n : LowerNode) : Option Int16 :=
         match branchedClockSite? ctx n with
         | some (shape, ir) =>
           if s.srcCode == shape.body &&
-              s.irLoc == ⟨n.irLoc.helperLabel?, ir.okBid, 1⟩ &&
+              s.irLoc == ⟨n.irLoc.helperLabel?, ir.okBid, shape.use.okStmts⟩ &&
               branchedClockFrame ctx.target ir then
             some ir.off
           else none

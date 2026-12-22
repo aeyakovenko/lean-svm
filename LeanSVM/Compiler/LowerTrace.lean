@@ -1879,7 +1879,7 @@ def replay (source : MonoProgram) (p : Program) :
             let combined : ReplayM Nat := do
               let postVars : VarMap := match shape.use with
                 | .direct => [(shape.loadRes, .ctorTag 0 [.reg ir.rSlot, .erased])]
-                | .bind slotVar s3Var _ =>
+                | .bind slotVar s3Var ts? _ =>
                   let optAvoids (r? : Option VReg) (rep : VarRep) : Bool :=
                     match r? with
                     | none => true
@@ -1893,7 +1893,9 @@ def replay (source : MonoProgram) (p : Program) :
                   let survived := vars.filter fun q =>
                     !isTemp q.1 && LowerValue.avoids ir.rPtr q.2 &&
                       LowerValue.avoids ir.rRc q.2 && optAvoids ir.rZeroImm? q.2 &&
-                      LowerValue.avoids ir.rCmp q.2 && LowerValue.avoids ir.rSlot q.2
+                      LowerValue.avoids ir.rCmp q.2 && LowerValue.avoids ir.rSlot q.2 &&
+                      LowerCursorClockTs.tsAvoids ir.ts? q.2
+                  let tsEntries := LowerCursorClockTs.tsEntries ts? ir.ts?
                   let zeroRep := match ir.rZeroImm? with
                     | some rZ =>
                       if rZ != ir.rCmp && rZ != ir.rSlot then VarRep.reg rZ else VarRep.constScalar 0
@@ -1910,10 +1912,12 @@ def replay (source : MonoProgram) (p : Program) :
                         (match shape.zeroVar? with | none => true | some zv => zv != shape.cmpVar) then
                       [(shape.cmpVar, VarRep.constScalar 1)]
                     else []
-                  (slotVar, VarRep.reg ir.rSlot) :: (s3Var, VarRep.erased) ::
-                    (zeroEntry ++ cmpEntry ++ survived)
+                  tsEntries ++ (slotVar, VarRep.reg ir.rSlot) :: (s3Var, VarRep.erased) ::
+                    (zeroEntry ++ cmpEntry ++ survived.filter fun q =>
+                      (LowerCursorClockTs.tsRep? ts? ir.ts? q.1).isNone)
               let id ← node code loc vars .mem kont jpMap depth reuse
-              let succ ← replay source p fuel shape.body ⟨loc.helperLabel?, ir.okBid, 1⟩ postVars
+              let succ ← replay source p fuel shape.body
+                ⟨loc.helperLabel?, ir.okBid, shape.use.okStmts⟩ postVars
                 jpMap kont depth none
               link id [succ]
               let ctx ← context source p

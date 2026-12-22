@@ -1,8 +1,10 @@
 /-
   LeanSVM.Svm.CertSyscallProg (`lean-svm#173`): smallest handlers reaching each dynamic-pointer
-  syscall. `scripts/check-certify-kernel.sh` dumps their certificates and compiles them.
-  `returnDataEntry` and `sha256Entry` also pass `--kernel-proof` with no premise. The dumped
-  `invokeEntry` theorem keeps `SyscallWitness` and `NamedFrontendTcb` as premises.
+  syscall, plus two that read `Clock` offsets 0 and 32.
+  `scripts/check-certify-kernel.sh` dumps their certificates and compiles them. `returnDataEntry`
+  and `sha256Entry` also pass `--kernel-proof` with no premise. The dumped `invokeEntry` theorem
+  keeps `SyscallWitness` and `NamedFrontendTcb` as premises. The dumped clock theorems keep
+  `NamedFrontendTcb`.
 -/
 import LeanSVM
 
@@ -65,5 +67,36 @@ def invokeEntry (input : Ptr) : SolanaM Unit := do
   rawStoreU64 (buf + 136) 36
   let _ ← sysInvokeSignedC (buf + 104) (buf + 48) 1 0 0
   rawStoreU64 (input + 40) keyWord
+
+/-- `Clock.slot` (offset 0) and `Clock.unix_timestamp` (offset 32) from one syscall, the shape of
+    Percolator's `getClockSlotAndTs`. -/
+@[inline] def getClockSlotAndTs : SolanaM (UInt64 × UInt64) := do
+  let buf ← stackAlloc 40
+  let rc ← sysGetClock buf
+  SolanaM.require (rc == 0) Err.invalidAccountData
+  let sl ← loadU64 buf 0
+  let ts ← loadU64 buf 32
+  return (sl, ts)
+
+/-- Stores both clock words into account memory. The buffer is in the entry frame, where the
+    certificate keeps one node per step. -/
+def clockSlotAndTsEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  let (slot, ts) ← getClockSlotAndTs
+  rawStoreU64 (input + 96) slot
+  rawStoreU64 (input + 104) ts
+
+@[noinline] def storeClockSlotAndTs (input : Ptr) : SolanaM Unit := do
+  let (slot, ts) ← getClockSlotAndTs
+  rawStoreU64 (input + 96) slot
+  rawStoreU64 (input + 104) ts
+
+/-- The same reads in a helper frame. The buffer must be displaced there, so one combined
+    certificate node has to consume both loads. -/
+def clockHelperEntry (input : Ptr) : SolanaM Unit := do
+  let n ← rawLoadU64 input
+  SolanaM.require (n != 0) 1
+  storeClockSlotAndTs input
 
 end LeanSVM.Svm.CertSyscallProg
