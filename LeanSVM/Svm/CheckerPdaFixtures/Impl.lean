@@ -1,0 +1,43 @@
+import LeanSVM.Svm.DeclExt
+
+/-!
+# LeanSVM.Svm.CheckerPdaFixtures.Impl
+
+Implementation half of a small downstream program: a vote with one record for each proposal and voter, and a later
+change of that vote on the hot path, with the stored bump. The entry points are in `Program`.
+`LeanSVM.Svm.CheckerPdaTest` runs `#audit_check` on it.
+-/
+
+set_option autoImplicit false
+
+namespace LeanSVM.Svm.CheckerPdaFixtures.Impl
+
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
+open LeanSVM.Svm.DeclExt
+
+/-- The one vote record (account 1) of a proposal (account 0) and a voter (account 2). -/
+def voteRecord : PdaCheck (Fin 3) where
+  tag     := 0x45544f56
+  seed1   := .account 0
+  seed2   := .account 2
+  account := 1
+
+/-- Store the choice, and the bump that the search found. -/
+def castVote (bump : UInt8) : VerifiedHandler (Fin 3) 8 UInt64 Unit where
+  target  := 1
+  specs   := [(1, { writable := true, owner := .program, minSize := 16 }), (2, { signer := true })]
+  read    := Query.arg 0
+  compute := fun _ _ => Query.Scalar.pure ()
+  fields  := fun choice _ _ => Writes.put 0 choice (Writes.put 8 bump.toUInt64 Writes.nil)
+  event   := fun choice _ _ => ⟨1, choice, 0, 0, 0⟩
+
+/-- Store a new choice. The bump in the record stays. -/
+def changeVote : VerifiedHandler (Fin 3) 8 UInt64 Unit where
+  target  := 1
+  specs   := [(1, { writable := true, owner := .program, minSize := 16 }), (2, { signer := true })]
+  read    := Query.arg 0
+  compute := fun _ _ => Query.Scalar.pure ()
+  fields  := fun choice _ _ => Writes.put 0 choice Writes.nil
+  event   := fun choice _ _ => ⟨2, choice, 0, 0, 0⟩
+
+end LeanSVM.Svm.CheckerPdaFixtures.Impl

@@ -11,6 +11,8 @@ import LeanSVM.Verify.MemBytes
 import LeanSVM.Verify.DslArithU128
 import LeanSVM.Verify.DslIdTable
 import LeanSVM.Verify.DslBoundCpiExt
+import LeanSVM.Verify.DslPdaStoredBump
+import LeanSVM.Verify.DslPdaExt
 import LeanSVM.Verify.DslCalleeComp
 import LeanSVM.Verify.DslCalleeCompIff
 import LeanSVM.Verify.Transaction
@@ -32,6 +34,8 @@ downstream allowlists and transitive imports minimal). Programs that opt into:
   (`DslIdTable`),
 - `#146`: 128-bit scalar arithmetic (`mulHi`, `divU128`, `mulDiv64Sat`, `scaleE6`,
   `scaleU128ToE6`, `DslArithU128`),
+- `#137`: address checks: `PdaCheck` (searches the bump, the default), `PdaCheck.storedBump` (a bump from an account
+  of the program, for hot paths), `entryWithPda`,
 - `#151`: byte-congruence, read-after-write, zero-of-mem-zero, and fixed-stride slot-array
   disjoint-write memory lemma kit (`MemBytes`),
 - `#185`: `Transactions`, the relation for promises about any sequence of whole transactions (several
@@ -206,6 +210,10 @@ export LeanSVM.Verify.DslBoundCpiExt
    IxAtom IxBytes IxDataSpec writeIxAtoms ixAtomsByteLen ixAtomsToBytes
    PdaSpecN pdaWrite_spec BoundEntries invokeBoundExt invokeBoundExt_spec
    invokeBoundExt_rejects_wrong_target BoundCpiSpecExt only_invokes_bound_target)
+
+/-! ### `#137` PDA checks -/
+
+export LeanSVM.Verify.DslPdaExt (PdaCheck PdaSeeds PdaSeedItem PdaGate entryWithPda runWithPda)
 
 /-! ### `#128 #3` Named Callee Contracts & Two-Program Interleaved Composition -/
 
