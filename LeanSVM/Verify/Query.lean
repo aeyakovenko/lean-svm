@@ -21,6 +21,11 @@ structure Cursor (ι : Type) where
   ix : ByteSlice
   pid : Ptr
 
+/-- The cursor over a fixed set of accounts. Construct cursors with this name, so that a later field of
+`Cursor` does not change call sites. -/
+abbrev Cursor.fixed {ι : Type} (slot : ι → AccountView) (ix : ByteSlice) (pid : Ptr) : Cursor ι :=
+  ⟨slot, ix, pid⟩
+
 /-- Reads are limited by the serialized data length. Reserved growth capacity is not readable. -/
 def Fits {ι : Type} (x : Inputs ι) (i : ι) (off : UInt64) (width : Nat) : Prop :=
   AccountRegion.fits (UInt64.ofNat (x.acct i).data.size).toNat off.toNat width

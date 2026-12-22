@@ -13,7 +13,7 @@ def inputs (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray)
   ⟨key, fun i => c.acctOrEmpty (key i), fun i => metaIsWritable ms (key i), fun i => decide (key i ∈ sg), ix, pid⟩
 
 def slotCursor (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length) : Cursor ι :=
-  ⟨fun i => b.slotPtr (index i), TxBuilderAuto.ixSlice b, b.progIdPtr⟩
+  Cursor.fixed (fun i => b.slotPtr (index i)) (TxBuilderAuto.ixSlice b) b.progIdPtr
 
 /-- Read the original accounts and instruction even after stack allocations or syscalls. -/
 theorem decodeSlots (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)

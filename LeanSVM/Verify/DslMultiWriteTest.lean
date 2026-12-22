@@ -114,20 +114,20 @@ def demoSettle3 : VerifiedHandler3 (Fin 4) 16
 @[inline] def demoSettle3Unrolled (a0 a1 a2 a3 : AccountView) (ix : ByteSlice) (pid : Ptr) :
     SolanaM Unit :=
   unroll_multi [demoSettle3, mkPortSpec, mkMktSpec, mkDexSpec, mkKeeperSpec, settle3Distinct]
-    (demoSettle3.run noClock ⟨slot4 a0 a1 a2 a3, ix, pid⟩)
+    (demoSettle3.run noClock (Query.Cursor.fixed (slot4 a0 a1 a2 a3) ix pid))
 
 @[inline] def demoSettle4Unrolled (a0 a1 a2 a3 a4 : AccountView) (ix : ByteSlice) (pid : Ptr) :
     SolanaM Unit :=
   unroll_multi [demoSettle4, mkPortSpec, mkMktSpec, mkDexSpec, mkKeeperSpec, settleDistinct]
-    (demoSettle4.run noClock ⟨slot5 a0 a1 a2 a3 a4, ix, pid⟩)
+    (demoSettle4.run noClock (Query.Cursor.fixed (slot5 a0 a1 a2 a3 a4) ix pid))
 
 theorem demoSettle3_unrolled_eq (a0 a1 a2 a3 : AccountView) (ix : ByteSlice) (pid : Ptr) :
     demoSettle3Unrolled a0 a1 a2 a3 ix pid =
-      demoSettle3.run noClock ⟨slot4 a0 a1 a2 a3, ix, pid⟩ := rfl
+      demoSettle3.run noClock (Query.Cursor.fixed (slot4 a0 a1 a2 a3) ix pid) := rfl
 
 theorem demoSettle4_unrolled_eq (a0 a1 a2 a3 a4 : AccountView) (ix : ByteSlice) (pid : Ptr) :
     demoSettle4Unrolled a0 a1 a2 a3 a4 ix pid =
-      demoSettle4.run noClock ⟨slot5 a0 a1 a2 a3 a4, ix, pid⟩ := rfl
+      demoSettle4.run noClock (Query.Cursor.fixed (slot5 a0 a1 a2 a3 a4) ix pid) := rfl
 
 def demoSettle3CompiledEntry (input : Ptr) : SolanaM Unit := do
   let (a0, a1, a2, a3, ix, pid) ← Input.parseStrict4 input Err.invalidAccountData

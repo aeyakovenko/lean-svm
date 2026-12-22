@@ -455,7 +455,7 @@ private theorem syncLegStep_eq (j : Fin 3) (budget : UInt64) (cur : Query.Cursor
     - **Rejecting run (`budget = 60`)**: legs 0 and 1 leave `rem = 30 < 50`, so leg 2 rejects
       early with `.err 9003` via `runForLegsMutList_err_of_step_err`. -/
 theorem witness_runForLegsMut_succeeds_and_rejects :
-    let cur : Query.Cursor (Fin 1) := ⟨fun _ => ⟨0x400000000⟩, ⟨0x500000000, 8⟩, 0x500000020⟩
+    let cur : Query.Cursor (Fin 1) := Query.Cursor.fixed (fun _ => ⟨0x400000000⟩) ⟨0x500000000, 8⟩ 0x500000020
     let p : Ptr := AccountView.dataPtr (cur.slot 0)
     let s0 : SvmState :=
       Contract.writeWords p { SvmState.empty with mem := fun _ => 0 }
@@ -661,18 +661,18 @@ def forLegsFreshEntry (input : Ptr) : SolanaM Unit := do
   let (a0, a1, a2, ix, pid) ← Input.parseStrict3 input Err.invalidAccountData
   unroll_forLegs [forLegsFreshHandler, pflSpec, mktSpec, legsTable2, trailSlot2,
       legMarketRole2, isLegOpen, freshLegsCheck, MKT_MAGIC]
-    (forLegsFreshHandler.run noClock ⟨slot3 a0 a1 a2, ix, pid⟩)
+    (forLegsFreshHandler.run noClock (Query.Cursor.fixed (slot3 a0 a1 a2) ix pid))
 
 def forLegsNavEntry (input : Ptr) : SolanaM Unit := do
   let (a0, a1, a2, ix, pid) ← Input.parseStrict3 input Err.invalidAccountData
   unroll_forLegs [forLegsNavHandler, pflSpec, legsTable2, isLegOpen, navTableSumQuery]
-    (forLegsNavHandler.run noClock ⟨slot3 a0 a1 a2, ix, pid⟩)
+    (forLegsNavHandler.run noClock (Query.Cursor.fixed (slot3 a0 a1 a2) ix pid))
 
 /-- Strict-certified 0-heap mutating leg-loop entrypoint (`runForLegsMut` with state-dependent
     budget deduction, early rejection `9003`, and per-slot mutation). -/
 def forLegsMutEntry (input : Ptr) : SolanaM Unit := do
   let (a0, ix, pid) ← Input.parseStrict1 input Err.invalidAccountData
-  let cur : Query.Cursor (Fin 1) := ⟨fun _ => a0, ix, pid⟩
+  let cur : Query.Cursor (Fin 1) := (Query.Cursor.fixed (fun _ => a0) ix pid)
   let initBudget ← loadU64 ix.ptr 0
   let rem ← unroll_forLegs [rawTable3, syncLegStep]
     (runForLegsMut rawTable3 syncLegStep cur initBudget)

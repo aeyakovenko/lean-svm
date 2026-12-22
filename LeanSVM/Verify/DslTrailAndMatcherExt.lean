@@ -160,7 +160,7 @@ section DupVerifiedHandlerN
     (clock : SolanaM UInt64) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) :
     SolanaM Unit :=
   withPrefixWithDup n roles input dupErr fun slots _ _ ix pid =>
-    h.run clock ⟨slots, ix, pid⟩
+    h.run clock (Query.Cursor.fixed slots ix pid)
 
 /-- Backward soundness theorem for `VerifiedHandlerN.entryWithDup`: unpacks `withPrefixWithDup`
     into `ResolvedSlotOk` for every `i : Fin n` (handling both `.distinct` and `.dupOf prev`

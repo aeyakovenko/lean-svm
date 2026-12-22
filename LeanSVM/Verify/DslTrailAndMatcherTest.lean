@@ -80,7 +80,7 @@ def demoMatcher : MatcherCpiRead (Fin 6) 2
       trailAllFreshWord trailStart trailCnt 8 curSlot 5 Err.invalidAccountData
       let cashTaker ← loadU64 (AccountView.dataPtr (accs 2)) 8
       let cashLp ← loadU64 (AccountView.dataPtr (accs 3)) 8
-      demoMatcher.run1 ⟨accs, ix, pid⟩ (cashTaker, cashLp, maxSize, limitPrice)
+      demoMatcher.run1 (Query.Cursor.fixed accs ix pid) (cashTaker, cashLp, maxSize, limitPrice)
 
 /-- Zero-allocation unrolled entrypoint anchored to `demoTradeWithMatcherSpec` by kernel `rfl`. -/
 def demoTradeWithMatcherEntry (input : Ptr) : SolanaM Unit :=

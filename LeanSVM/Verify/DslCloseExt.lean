@@ -179,7 +179,7 @@ theorem withPrefixWithDup_valid_slotBundle {α : Type}
     (clock : SolanaM UInt64) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) :
     SolanaM Unit :=
   withPrefixWithDup n roles input dupErr fun slots _ _ ix pid =>
-    h.run clock ⟨slots, ix, pid⟩
+    h.run clock (Query.Cursor.fixed slots ix pid)
 
 @[inline] def _root_.LeanSVM.Verify.DslCloseSilent.VerifiedCloseHandlerSilent.entryWithDupNoClock
     {n : Nat} {len : UInt64} {α β : Type}
@@ -345,7 +345,7 @@ variable {ι γ α β : Type} {len : UInt64} (h : VerifiedCloseStage ι len γ �
     (roles : Fin n → DupRole) (clock : SolanaM UInt64)
     (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit :=
   withPrefixWithDup n roles input dupErr fun slots _ _ ix pid =>
-    h.run clock ⟨slots, ix, pid⟩
+    h.run clock (Query.Cursor.fixed slots ix pid)
 
 def Bounded (g : γ) : Prop :=
   ∀ x : Query.Inputs ι, len.toNat ≤ x.ix.size →

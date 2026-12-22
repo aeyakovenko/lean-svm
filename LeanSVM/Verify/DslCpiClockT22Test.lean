@@ -263,7 +263,7 @@ private def mint82Byte (dec : UInt8) (off : Nat) : UInt8 :=
 private def t22SlotPtr (i : Fin 7) : AccountView := ACC_MEM_LO + UInt64.ofNat ((i.val + 1) * 0x1000)
 private def t22IxPtr : Ptr := ACC_MEM_LO + 0x9000
 private def t22PidPtr : Ptr := ACC_MEM_LO + 0xa000
-private def t22Cur : Query.Cursor (Fin 7) := ⟨t22SlotPtr, ⟨t22IxPtr, 8⟩, t22PidPtr⟩
+private def t22Cur : Query.Cursor (Fin 7) := Query.Cursor.fixed t22SlotPtr ⟨t22IxPtr, 8⟩ t22PidPtr
 
 private def mkBaseMem (r2 : UInt64) : UInt64 → UInt8 := fun addr =>
   if addr < ACC_MEM_LO then 0

@@ -70,7 +70,7 @@ def gateLegs : SlotTable LoopRole := SlotTable.mk' 0 16 32 4
   let dlen ← AccountView.dataLen a0
   SolanaM.require (dlen >= 144) Err.invalidAccountData
   let nowSlot ← loadU64 ix.ptr 0
-  let cur : Query.Cursor LoopRole := ⟨loopSlot2 a0 a1, ix, pid⟩
+  let cur : Query.Cursor LoopRole := (Query.Cursor.fixed (loopSlot2 a0 a1) ix pid)
   (gateAllFresh nowSlot 10).run cur
   let tot ← gateSumMargin.run cur
   storeU64 (AccountView.dataPtr a0) 0 tot
@@ -145,7 +145,7 @@ def gatePythFeedId : Pubkey := ⟨0x1111, 0x2222, 0x3333, 0x4444⟩
   SolanaM.require (flen >= 133) Err.invalidAccountData
   let curSlot ← loadU64 ix.ptr 0
   let curTime ← loadU64 ix.ptr 8
-  let cur : Query.Cursor LoopRole := ⟨loopSlot2 target feed, ix, pid⟩
+  let cur : Query.Cursor LoopRole := (Query.Cursor.fixed (loopSlot2 target feed) ix pid)
   let r ← (queryPythV2 (l := 16) 1).run cur
   (requireValidPythV2 r gatePythFeedId curSlot 20 curTime 60 100 0x7025 30).run
   storeU64 (AccountView.dataPtr target) 0 r.price
@@ -194,7 +194,7 @@ theorem certGateCpiBind_eq (input : Ptr) :
   SolanaM.require owned Err.illegalOwner
   let dlen ← AccountView.dataLen target
   SolanaM.require (dlen >= 16) Err.invalidAccountData
-  let cur : Query.Cursor LoopRole := ⟨loopSlot2 target ixSys, ix, pid⟩
+  let cur : Query.Cursor LoopRole := (Query.Cursor.fixed (loopSlot2 target ixSys) ix pid)
   (requireIxSysvar (l := 0) 1 Err.invalidAccountData).run cur
   let (_curIdx, entry) ← (queryIxSysvarCurrentEntry (l := 0) 1 Err.invalidAccountData).run cur
   let w0 ← (queryIxSysvarDataWord (l := 0) 1 entry 0 Err.invalidAccountData).run cur
