@@ -201,6 +201,7 @@ import LeanSVM.Verify.DslPdaGate
 import LeanSVM.Verify.DslPdaGivenBump
 import LeanSVM.Verify.DslPdaFind
 import LeanSVM.Verify.DslPdaCanonical
+import LeanSVM.Verify.DslPdaStoredBump
 import LeanSVM.Verify.DslPdaExt
 import LeanSVM.Verify.DslPdaExtCpi
 import LeanSVM.Verify.DslMatcherCpi

@@ -8,8 +8,7 @@ import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslCpiEffect
 import LeanSVM.Verify.DslCpiEffectExt
 import LeanSVM.Verify.DslPdaExtCpi
-import LeanSVM.Verify.DslPdaGivenBump
-import LeanSVM.Verify.DslPdaCanonical
+import LeanSVM.Verify.DslPdaStoredBump
 
 /-!
 Compilable generic entry point (`parsePrefixFlat`, `withPrefixFlat`, `dsl_entry`, `unroll_entry`,
@@ -189,7 +188,8 @@ private def entryExtraDecls : Array Name := #[
   -- PDA checks
   ``entryWithPda, ``runWithPda, ``runUpdateWithPdaExt, ``runCloseWithPda, ``runCloseSilentWithPda,
   ``runCreateWithPda, ``runCpiWithPda, ``runCpiEffectWithPda,
-  ``PdaCheck.gate, ``PdaCheck.run, ``VerifiedPdaCheckExt.gate, ``VerifiedPdaCheckExt.run, ``requirePdaMatchesExt,
+  ``PdaCheck.gate, ``PdaCheck.run, ``PdaCheck.storedBump, ``PdaCheck.runStoredBump, ``PdaCheck.withBump,
+  ``VerifiedPdaCheckExt.gate, ``VerifiedPdaCheckExt.run, ``requirePdaMatchesExt,
   ``PdaSeeds.requireFits, ``PdaSeeds.findUnchecked, ``PdaSeeds.writeTable,
   ``PdaSeedItem.account, ``PdaSeedItem.requireFits, ``PdaSeedItem.pair, ``PdaSeedItem.constVal,
   ``PdaBump.requireFits, ``PdaBump.ptr, ``PdaBump.constVal, ``PdaBump.read, ``requireKeyFits, ``requireSpanFits,

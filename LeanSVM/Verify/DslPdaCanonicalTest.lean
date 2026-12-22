@@ -61,20 +61,20 @@ theorem castVoteEntry_eq :
 
 /-! ### 2. Two real addresses for the same seeds -/
 
-private def progId : Pubkey :=
+def progId : Pubkey :=
   ⟨0x4142434445464748, 0x5152535455565758, 0x6162636465666768, 0x7172737475767778⟩
-private def proposal : Pubkey :=
+def proposal : Pubkey :=
   ⟨0x0102030405060708, 0x1112131415161718, 0x2122232425262728, 0x3132333435363738⟩
-private def voter : Pubkey :=
+def voter : Pubkey :=
   ⟨1, 0x191a1b1c1d1e1f20, 0x292a2b2c2d2e2f30, 0x393a3b3c3d3e3f40⟩
 
-private def seedBytes : List UInt8 := u32ToLeBytes 0x45544f56 ++ pubkeyToBytes proposal ++ pubkeyToBytes voter
+def seedBytes : List UInt8 := u32ToLeBytes 0x45544f56 ++ pubkeyToBytes proposal ++ pubkeyToBytes voter
 
 /-- The canonical record address (bump `255`). -/
-@[irreducible] private def record : Pubkey := createProgramAddress (seedBytes ++ [255]) progId
+@[irreducible] def record : Pubkey := createProgramAddress (seedBytes ++ [255]) progId
 
 /-- A second valid address of the same seeds (bump `254`). -/
-@[irreducible] private def secondRecord : Pubkey := createProgramAddress (seedBytes ++ [254]) progId
+@[irreducible] def secondRecord : Pubkey := createProgramAddress (seedBytes ++ [254]) progId
 
 /-- Kernel-decided: the search finds `record` with bump `255`. -/
 theorem record_canonical : tryFindPda seedBytes (pubkeyToBytes progId) = some (pubkeyToBytes record, 255) := by
@@ -160,6 +160,40 @@ private theorem second_no_match : voteRecord.matchesPda (inputs secondRecord) = 
   refine Bool.eq_false_iff.mpr fun h => secondRecord_valid.2 ?_
   rw [PdaCheck.matchesPda_iff, canonical_eq] at h
   exact (pubkeyToBytes_injective (congrArg Prod.fst (Option.some.inj h))).symm
+
+private theorem record_bump : voteRecord.bump (inputs record) = 255 := by
+  unfold PdaCheck.bump
+  rw [canonical_eq]
+  rfl
+
+private theorem record_match : voteRecord.matchesPda (inputs record) = true := by
+  rw [PdaCheck.matchesPda_iff, record_bump]
+  exact canonical_eq record
+
+private theorem ptrsAbove (rec : Pubkey) (hNe : Distinct rec) :
+    voteRecord.ptrsAbove (Query.slotCursor (slots rec hNe) (idx rec)) STACK_MEM_HI :=
+  voteRecord.gate.ptrsAbove_slotCursor _ (idx rec) (nonDup rec hNe) (Nat.le_refl _) (bounded rec)
+
+private theorem stackHi : (STACK_MEM_LO.toNat + 144 ≤ STACK_MEM_HI.toNat ∧ STACK_MEM_HI.toNat ≤ STACK_MEM_HI.toNat) ∧
+    STACK_MEM_HI.toNat % 8 = 0 := by decide
+
+/-- The check alone accepts the canonical record, returns its bump, and changes only stack memory. -/
+theorem check_accepts_record :
+    ∃ s', voteRecord.run (Query.slotCursor (slots record record_distinct) (idx record)) (start record record_distinct) =
+        .ok 255 s' ∧ MemStackOr (start record record_distinct) s' (fun _ => False) := by
+  obtain ⟨s', hOk⟩ := (voteRecord.ok_iff (decodes record record_distinct) (bounded _) stackHi.1 stackHi.2
+    (ptrsAbove _ _)).mpr (canonical_eq record)
+  exact ⟨s', hOk, (voteRecord.ok_frame (decodes record record_distinct) (bounded _) stackHi.1 stackHi.2
+    (ptrsAbove _ _) hOk).2.2.1⟩
+
+/-- If the check accepts any account as the record of this proposal and voter, it is `record`, with bump `255`. -/
+theorem accepted_record_unique (rec : Pubkey) (hNe : Distinct rec) {b : UInt8} {s' : SvmState}
+    (hOk : voteRecord.run (Query.slotCursor (slots rec hNe) (idx rec)) (start rec hNe) = .ok b s') :
+    rec = record ∧ b = 255 := by
+  obtain ⟨_, hRecord, _⟩ := check_accepts_record
+  exact voteRecord.run_unique voteRecord (x₁ := inputs rec) (x₂ := inputs record) rfl rfl
+    (decodes rec hNe) (bounded _) stackHi.1 stackHi.2 (ptrsAbove _ _)
+    (decodes record record_distinct) (bounded _) stackHi.1 stackHi.2 (ptrsAbove _ _) hOk hRecord
 
 /-! ### 3. The whole entry point -/
 
@@ -290,16 +324,9 @@ private theorem vote_commits (rec : Pubkey) (hNe : Distinct rec) (bump : UInt8) 
 theorem canonical_record_accepted :
     (∃ s', castVoteEntry ACC_MEM_LO (voteTx record) = .ok () s') ∧
     (committed record castVoteEntry).accts record = some (voted record 255) := by
-  have hBump : voteRecord.bump (inputs record) = 255 := by
-    unfold PdaCheck.bump
-    rw [canonical_eq]
-    rfl
-  have hMatch : voteRecord.matchesPda (inputs record) = true := by
-    rw [PdaCheck.matchesPda_iff, hBump]
-    exact canonical_eq record
   have h := castVote_verified record record_distinct
   dsimp only at h
-  rw [hMatch, hBump] at h
+  rw [record_match, record_bump] at h
   exact vote_commits record record_distinct 255 h
 
 /-- `castVoteEntry` rejects the second valid address of the same seeds, and the chain does not change. -/
