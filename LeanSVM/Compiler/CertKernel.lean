@@ -1,11 +1,11 @@
 /-
   LeanSVM.Compiler.CertKernel (`lean-svm#173`): driver of `lean-svm certify .. --kernel-proof`.
 
-  Generates the `CertDump` certificate plus a front-end discharge section into
-  `.lake/build/cert-cache/<sha256 of the .so>/`, compiles it with `lake env lean`, and accepts it
-  only if the premise-free theorem `chainRefines_so` elaborates with the three standard axioms.
-  `chainRefines_so` is stated about a literal of the supplied `.so` bytes, so the kernel (not
-  this driver) rejects a `.so` that differs from the certified image.
+  Generates the `CertDump` certificate plus a front-end discharge section into a per-invocation
+  directory `.lake/build/cert-cache/<sha256 of the .so>/<entry>_<pid>/`, compiles it with `lake env
+  lean`, and accepts it only if the premise-free theorem `chainRefines_so` elaborates with the three
+  standard axioms. `chainRefines_so` is stated about a literal of the supplied `.so` bytes, so the
+  kernel (not this driver) rejects a `.so` that differs from the certified image.
 
   Supported class (anything else fails closed): no stack allocation, no syscalls, and source
   code that `svm_safe_exec` and `svm_never_err0` close without loop lemmas.
@@ -21,6 +21,15 @@ open Lean LeanSVM LeanSVM.Compiler LowerSource
 
 /-- Printed by the generated module only after its axiom check succeeds. -/
 def okMarker : String := "LSVM_KERNEL_PROOF_OK"
+
+/-- `okMarker` bound to the requested entrypoint and image, so no other run's output matches. -/
+def boundMarker (entry sha : String) : String :=
+  s!"{okMarker} entry={entry} sha256={sha} axioms="
+
+/-- Directory name of one invocation: the sanitized entrypoint and the process id. -/
+private def runDirName (entry : String) (pid : UInt32) : String :=
+  let safe := entry.toList.map fun c => if c.isAlphanum || c == '_' || c == '.' then c else '_'
+  s!"{String.ofList (safe.take 80)}_{pid}"
 
 private def moduleOf (env : Environment) (n : Name) : Name :=
   match env.getModuleIdxFor? n with
@@ -91,7 +100,8 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   "    (← liftCoreM (collectAxioms ``so_sha256))\n" ++
   "  unless axs.all ([``propext, ``Classical.choice, ``Quot.sound].contains ·) do\n" ++
   "    throwError \"unexpected axioms: {axs}\"\n" ++
-  s!"  logInfo m!\"{okMarker} axioms=\{axs.toList.eraseDups}\"\n\n"
+  s!"  let tag : String := {reprStr (boundMarker entry sha)}\n" ++
+  "  logInfo m!\"{tag}{axs.toList.eraseDups}\"\n\n"
 
 /-- Full source of the certificate module, or why the program is outside the supported class. -/
 def renderKernelModule (env : Environment) (modName targetMod : String) (entry : Name)
@@ -129,18 +139,22 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
     | .error e =>
       IO.eprintln s!"kernel-proof FAIL ({entry}): {e}"
       return 1
-  let dir : System.FilePath := ".lake" / "build" / "cert-cache" / sha
+  let dir : System.FilePath :=
+    ".lake" / "build" / "cert-cache" / sha / runDirName (toString entry) (← IO.Process.getPID)
+  -- Process ids are reused, so drop anything an earlier run left here.
+  if ← dir.pathExists then IO.FS.removeDirAll dir
   IO.FS.createDirAll dir
   let file := dir / s!"{modName}.lean"
   let olean := dir / s!"{modName}.olean"
-  if ← olean.pathExists then IO.FS.removeFile olean
   IO.FS.writeFile file src
   IO.println s!"certificate : {file}"
   let out ← IO.Process.output
     { cmd := "lake",
       args := #["env", "lean", "-R", dir.toString, "-o", olean.toString, file.toString] }
   IO.FS.writeFile (dir / "lean.log") (out.stdout ++ out.stderr)
-  if out.exitCode == 0 && (out.stdout.splitOn okMarker).length == 2 then
+  let occursOnce (m : String) := (out.stdout.splitOn m).length == 2
+  if out.exitCode == 0 && occursOnce okMarker &&
+      occursOnce (boundMarker (toString entry) sha) then
     IO.println out.stdout
     IO.println s!"kernel-proof PASS: {modName}.chainRefines_so for .so SHA-256 {sha}"
     return 0

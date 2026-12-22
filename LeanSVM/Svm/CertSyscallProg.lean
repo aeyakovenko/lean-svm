@@ -16,20 +16,53 @@ def returnDataEntry (input : Ptr) : SolanaM Unit := do
   SolanaM.require (n != 0) 1
   setReturnData (input + 96) 8
 
+/-- Hashes one 8-byte slice. The descriptor `(input + 96, 8)` is written into account memory
+    first, so both it and the bytes it names are in account memory for every input. -/
 def sha256Entry (input : Ptr) : SolanaM Unit := do
   let n ← rawLoadU64 input
   SolanaM.require (n != 0) 1
+  rawStoreU64 (input + 96) (input + 96)
+  rawStoreU64 (input + 104) 8
   let _ ← sha256 (input + 96) 1 (input + 200)
 
+/-- System Program `Assign` of account 0 to the owner it already has, which `defaultCpiHandler`
+    accepts without signer or writable privileges. One 144-byte buffer holds the program key (`+0`),
+    account meta (`+32`), account info (`+48`) and instruction (`+104`).
+
+    To keep the dumped certificate within the heartbeat budget the instruction data is not copied:
+    it is `input + 44 .. input + 80`, the `u32` tag 1 followed by account 0's owner. The tag is
+    written over bytes 24..31 of account 0's pubkey (`input + 40`), and the word is restored after
+    the CPI. So the invocation carries an altered pubkey: meta, account info and caller slot agree
+    because all three read it from the same address, but a validator would not find that account.
+    This fixture exercises certificate dumping and is not a deployable program. Account info fields
+    the handler does not consult are left unwritten (they do appear in `cpiTrace`).
+
+    The CPI returning `.ok` also needs `txDataAllocated ≤ MAX_TX_DATA_ALLOC`, and caller slot
+    privileges that are either absent at key `0` or present for account 0's lamports.
+    `RuntimeInputContract` pins neither these nor `cpiHandler`, so `sourceCorrespondence` over that
+    domain does not hold for this program (nor for any program with a reachable CPI). -/
 def invokeEntry (input : Ptr) : SolanaM Unit := do
   let n ← rawLoadU64 input
   SolanaM.require (n != 0) 1
-  let ix ← rawStackAlloc 40
-  rawStoreU64 ix (input + 96)
-  rawStoreU64 (ix + 8) 0
-  rawStoreU64 (ix + 16) 0
-  rawStoreU64 (ix + 24) 0
-  rawStoreU64 (ix + 32) 0
-  let _ ← sysInvokeSignedC ix 0 0 0 0
+  let keyWord ← rawLoadU64 (input + 40)
+  rawStoreU64 (input + 40) 0x100000000
+  let buf ← rawStackAlloc 144
+  rawStoreU64 buf 0
+  rawStoreU64 (buf + 8) 0
+  rawStoreU64 (buf + 16) 0
+  rawStoreU64 (buf + 24) 0
+  rawStoreU64 (buf + 32) (input + 16)
+  rawStoreU64 (buf + 40) 0
+  rawStoreU64 (buf + 48) (input + 16)
+  rawStoreU64 (buf + 56) (input + 80)
+  rawStoreU64 (buf + 72) (input + 96)
+  rawStoreU64 (buf + 80) (input + 48)
+  rawStoreU64 (buf + 104) buf
+  rawStoreU64 (buf + 112) (buf + 32)
+  rawStoreU64 (buf + 120) 1
+  rawStoreU64 (buf + 128) (input + 44)
+  rawStoreU64 (buf + 136) 36
+  let _ ← sysInvokeSignedC (buf + 104) (buf + 48) 1 0 0
+  rawStoreU64 (input + 40) keyWord
 
 end LeanSVM.Svm.CertSyscallProg
