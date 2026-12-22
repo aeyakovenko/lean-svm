@@ -8,7 +8,8 @@ import LeanSVM.Verify.MemBytes
 
 `Sound m safe Runs` says what a success of the compiled step `m` implies, about the account values only.
 It is a statement about `m.run`, so the compiled program is the same with or without it. This file has
-`bind`, `look`, `write`, `onlyIf` and `choose`; no calls yet.
+`bind`, `look`, `write`, `onlyIf` and `choose`; no calls yet. A proof takes a success apart one step at a
+time with `Step.next` (linear in the handler); `step_runs` on a whole handler is exponential.
 -/
 set_option autoImplicit false
 
@@ -443,13 +444,28 @@ theorem Fits_setWord (x : Inputs ι) (i j : ι) (off : Nat) (v : UInt64) (o : UI
   unfold Fits
   rw [setWord_size]
 
+theorem forall_look (C : α → Prop) (x : Inputs ι) (P : α → Inputs ι → Prop) :
+    (∀ a x', C a ∧ x' = x → P a x') ↔ ∀ a, C a → P a x :=
+  ⟨fun h a ha => h a x ⟨ha, rfl⟩, fun h a _ ⟨ha, hx⟩ => hx ▸ h a ha⟩
+theorem forall_onlyIf (c : Prop) [Decidable c] (C : α → Prop) (d : α) (x : Inputs ι) (P : α → Inputs ι → Prop) :
+    (∀ a x', (if c then C a ∧ x' = x else a = d ∧ x' = x) → P a x') ↔ if c then ∀ a, C a → P a x else P d x := by
+  split
+  · exact forall_look C x P
+  · exact ⟨fun h => h d x ⟨rfl, rfl⟩, fun h a _ ⟨ha, hx⟩ => ha ▸ hx ▸ h⟩
+theorem forall_after (y : Inputs ι) (P : Unit → Inputs ι → Prop) :
+    (∀ a x', x' = y → P a x') ↔ P () y :=
+  ⟨fun h => h () y rfl, fun h _ _ hx => hx ▸ h⟩
+theorem ite_ok_unit (c : Prop) [Decidable c] (e : UInt64) (u : Unit) :
+    (if c then (Except.ok () : Except UInt64 Unit) else .error e) = .ok u ↔ c := by
+  by_cases h : c <;> simp [h]
+
 /-- Turn the `safe` of a handler into one obligation per access, about the accounts at entry. -/
 macro "step_safe" : tactic =>
-  `(tactic| (simp only [Meaning.safe, Meaning.Runs, eval_bind, ok_bind, eval_word, eval_arg, eval_writable,
-      eval_same, eval_check, Except.ok.injEq, and_imp, forall_eq, forall_eq', forall_const, setWords, Except.bind,
-      words_put, List.mem_singleton, decide_eq_true_eq, Query.word, Query.arg, Query.writable, Query.same,
-      Query.check, Bind.bind, Query.bind, Fits_setWord, setWord_size, setWord_owner, setWord_writable, setWord_pid,
-      UInt64.reduceToNat, true_and, implies_true, and_true] <;> intros <;> subst_vars))
+  `(tactic| simp only [Meaning.safe, Meaning.Runs, forall_look, forall_onlyIf, forall_after, eval_bind, ok_bind, eval_word,
+      eval_arg, eval_writable, eval_same, eval_check, Except.ok.injEq, ite_ok_unit, forall_apply_eq_imp_iff, forall_eq', forall_const,
+      setWords, Except.bind, words_put, List.mem_singleton, forall_eq, decide_eq_true_eq, Query.word, Query.arg,
+      Query.writable, Query.same, Query.check, Bind.bind, Query.bind, Fits_setWord, setWord_size, setWord_owner,
+      setWord_writable, setWord_pid, UInt64.reduceToNat, true_and, implies_true, and_true])
 
 /-- Turn the `Runs` of a handler into one line per step. -/
 macro "step_runs" " at " h:ident : tactic =>
@@ -497,5 +513,28 @@ theorem readU64_patch_ne (d : ByteArray) (off off' : Nat) (v : UInt64) (sep : of
   have h0 : byteArrayRead (patch d off v) off' = byteArrayRead d off' := h 0 (by omega)
   simp only [byteArrayReadU64, byteArrayReadU32, Nat.add_assoc, Nat.reduceAdd, h0, h 1 (by omega),
     h 2 (by omega), h 3 (by omega), h 4 (by omega), h 5 (by omega), h 6 (by omega), h 7 (by omega)]
+
+/-! ### One step at a time
+
+`Meaning` of a whole handler is found by instance search and substituted by simp. Both grow
+exponentially with the handler. Taking the success apart one step at a time does not. -/
+
+theorem run_bind_ok {m : Step ι α} {k : α → Step ι β} {p : Cursor ι} {sc : Ptr} {s s' : SvmState} {b : β}
+    (h : (m >>= k).run p sc s = .ok b s') : ∃ a t, m.run p sc s = .ok a t ∧ (k a).run p sc t = .ok b s' := by
+  change (match m.run p sc s with
+    | .ok a t => (k a).run p sc t
+    | .err e t => .err e t) = .ok b s' at h
+  split at h
+  next a t first => exact ⟨a, t, first, h⟩
+  next => cases h
+
+/-- The first step of a successful handler: what it needs, what it gives, and the rest of the run. -/
+theorem Step.next {m : Step ι α} [meaning : Meaning m] {k : α → Step ι β} {p : Cursor ι} {sc : Ptr}
+    {x : Inputs ι} {s s' : SvmState} {b : β} (r : Rel 16 p x s) (run : (m >>= k).run p sc s = .ok b s')
+    (safe : meaning.safe x) :
+    ∃ a x' t, meaning.Runs x a x' ∧ Rel 16 p x' t ∧ (k a).run p sc t = .ok b s' := by
+  obtain ⟨a, t, first, rest⟩ := run_bind_ok run
+  obtain ⟨x', runs, r'⟩ := meaning.sound p sc x s a t r safe first
+  exact ⟨a, x', t, runs, r', rest⟩
 
 end LeanSVM.Verify.StepSpike

@@ -339,3 +339,23 @@ fn second_call_sees_the_new_length() {
         println!("entryL {before} -> {after}: {} CU", m.compute_units_consumed);
     }
 }
+
+/// `StepSoundTest.entryP`, the handler with `total_within_cap`.
+#[test]
+fn proved_handler_holds_the_total_at_the_cap() {
+    // (amount, total left)
+    for (amount, total) in [(5u64, 15u64), (500, 100)] {
+        let mut w = world("entryP.so");
+        let keys: [Address; 4] = std::array::from_fn(|_| Address::new_unique());
+        for (k, first, second) in [(keys[0], 10u64, 0u64), (keys[1], 100, 7), (keys[2], 0, 0), (keys[3], 0, 0)] {
+            let mut data = first.to_le_bytes().to_vec();
+            data.extend_from_slice(&second.to_le_bytes());
+            let a = Account { lamports: 10_000_000, data, owner: w.prog, executable: false, rent_epoch: 0 };
+            w.svm.set_account(k, a).unwrap();
+        }
+        let mut metas = vec![AccountMeta::new(keys[0], false)];
+        metas.extend(keys[1..].iter().map(|k| AccountMeta::new_readonly(*k, false)));
+        send(&mut w, metas, amount, 0).expect("entryP");
+        assert_eq!((word_at(&w, &keys[0], 0), word_at(&w, &keys[0], 8)), (total, 7), "amount={amount}");
+    }
+}

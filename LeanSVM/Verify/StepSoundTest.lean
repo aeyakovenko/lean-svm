@@ -40,68 +40,91 @@ def entryP (input : Ptr) : SolanaM Unit :=
   | .ok res => Lean.logInfo m!"[STRICT] entryP: insns={res.insnCount}"
   | .error err => throwError "strict certification failed: {err}"
 
-set_option synthInstance.maxSize 1024 in
 /-- The total never ends above the cap, and the cap's account is not touched. -/
 theorem total_within_cap {p : Cursor (Fin 4)} {x : Inputs (Fin 4)} {s s' : SvmState} {sc : Ptr}
     (r : Rel 16 p x s) (room : 16 ≤ (x.acct 0).data.size) (room1 : 16 ≤ (x.acct 1).data.size)
     (ok : bodyP.run p sc s = .ok () s') :
     ∃ x', Rel 16 p x' s' ∧
       byteArrayReadU64 (x'.acct 0).data 0 ≤ byteArrayReadU64 (x.acct 1).data 0 ∧ x'.acct 1 = x.acct 1 := by
+  have fits : ∀ (j : Fin 4) (o : UInt64), o.toNat + 8 ≤ (x.acct j).data.size → Fits x j o 8 := fun j _ h =>
+    (Fits.iff_le_size (r.apart.size j)).mpr h
   unfold bodyP at ok
   dsimp only at ok
-  have res := Sound.use (Meaning.sound (m := _)) r ?hs ok
-  case hs =>
-    step_safe
-    have fits : ∀ (j : Fin 4) (o : UInt64), o.toNat + 8 ≤ (x.acct j).data.size → Fits x j o 8 := fun j _ h =>
-      (Fits.iff_le_size (r.apart.size j)).mpr h
-    have at0 : 0 + 8 ≤ (x.acct 0).data.size := by omega
-    have at8 : 8 + 8 ≤ (x.acct 0).data.size := by omega
-    refine ⟨⟨trivial, trivial⟩, fun _ x1 owned h1 w x2 hw h2 _ x3 writes h3 amount x4 _ h4 => ?_⟩
-    subst x1 x2 x3 x4
-    have owner : (x.acct 0).owner = x.pid := by
-      split at owned
-      next h => exact h
-      next => cases owned
-    have writable : x.writable 0 = true := by
-      split at writes
-      next h => exact hw.trans h
-      next => cases writes
-    refine ⟨fits 0 0 at0, fun old x5 _ h5 => ?_⟩
-    subst x5
-    refine ⟨⟨writable, owner, at0⟩, fits 0 0 at0, fun new x6 _ h6 => ?_⟩
-    subst x6
-    refine ⟨by simpa only [Fits_setWord] using fits 1 0 (by simpa using (show 0 + 8 ≤ (x.acct 1).data.size by omega)),
-      fun cap x7 _ h7 => ?_⟩
-    subst x7
-    refine ⟨fun _ => by simpa only [Fits_setWord] using fits 1 8 (by simpa using room1), fun bonus x8 early => ?_⟩
-    have same : x8 = setWord x 0 0 (old + amount) := by split at early <;> exact early.2
-    subst x8
-    simp only [setWord_writable, setWord_pid, setWord_owner, setWord_size]
-    split
-    · exact ⟨⟨writable, owner, at0⟩, writable, owner, at8⟩
-    · exact ⟨writable, owner, at8⟩
-  step_runs at res
-  obtain ⟨_, _, last, ⟨bonus, mid, early, late⟩, r'⟩ := res
-  have booked : mid = setWord x 0 0 (byteArrayReadU64 (x.acct 0).data 0 + byteArrayReadU64 x.ix 0) := by
+  obtain ⟨_, _, _, owned, r, ok⟩ := Step.next r ok (by step_safe; exact ⟨trivial, trivial⟩)
+  step_runs at owned
+  obtain ⟨owned, same⟩ := owned
+  rw [same] at r
+  have owner : (x.acct 0).owner = x.pid := owned
+  obtain ⟨w, _, _, hw, r, ok⟩ := Step.next r ok trivial
+  step_runs at hw
+  obtain ⟨hw, same⟩ := hw
+  rw [same] at r
+  subst hw
+  obtain ⟨_, _, _, writes, r, ok⟩ := Step.next r ok trivial
+  step_runs at writes
+  obtain ⟨writes, same⟩ := writes
+  rw [same] at r
+  obtain ⟨amount, _, _, hamount, r, ok⟩ := Step.next r ok trivial
+  step_runs at hamount
+  obtain ⟨-, same⟩ := hamount
+  rw [same] at r
+  obtain ⟨old, _, _, hold, r, ok⟩ := Step.next r ok (fits 0 0 (by simpa using (show 0 + 8 ≤ (x.acct 0).data.size by omega)))
+  step_runs at hold
+  obtain ⟨-, same⟩ := hold
+  rw [same] at r
+  have at0 : 0 + 8 ≤ (x.acct 0).data.size := by omega
+  obtain ⟨_, x1, _, booked, r, ok⟩ := Step.next r ok (by exact ⟨writes, owner, fun _ h => by
+    rw [words_put, List.mem_singleton] at h; subst h; exact at0⟩)
+  change x1 = setWord x 0 0 (old + amount) at booked
+  have size1 : ∀ j, (x1.acct j).data.size = (x.acct j).data.size := fun j => by rw [booked, setWord_size]
+  have fits1 : ∀ (j : Fin 4) (o : UInt64), o.toNat + 8 ≤ (x.acct j).data.size → Fits x1 j o 8 := fun j o h => by
+    rw [booked, Fits_setWord]; exact fits j o h
+  obtain ⟨new, _, _, hnew, r, ok⟩ := Step.next r ok (fits1 0 0 (by simpa using at0))
+  step_runs at hnew
+  obtain ⟨hnew, same⟩ := hnew
+  rw [same] at r
+  obtain ⟨cap, _, _, hcap, r, ok⟩ := Step.next r ok (fits1 1 0 (by simpa using (show 0 + 8 ≤ (x.acct 1).data.size by omega)))
+  step_runs at hcap
+  obtain ⟨hcap, same⟩ := hcap
+  rw [same] at r
+  obtain ⟨bonus, x2, _, early, r, ok⟩ := Step.next r ok (fun _ => fits1 1 8 (by simpa using room1))
+  have unchanged : x2 = x1 := by
+    change (if _ then _ else _) at early
     split at early <;> exact early.2
-  subst booked
+  subst x2
   have ne : (1 : Fin 4) ≠ 0 := by decide
-  have fit : 0 + 8 ≤ (x.acct 0).data.size := by omega
-  rw [readU64_patch_self _ _ _ fit] at late
-  refine ⟨last, r', ?_⟩
-  split at late
+  have was : new = old + amount := by
+    rw [← hnew, booked, setWord_acct_same]; exact readU64_patch_self _ _ _ at0
+  have capped : cap = byteArrayReadU64 (x.acct 1).data 0 := by
+    rw [← hcap, booked, setWord_acct_ne _ _ _ _ _ ne]
+  have other : x1.acct 1 = x.acct 1 := by rw [booked, setWord_acct_ne _ _ _ _ _ ne]
+  have writes1 : x1.writable 0 = true := by rw [booked]; exact writes
+  have owner1 : (x1.acct 0).owner = x1.pid := by rw [booked, setWord_owner]; exact owner
+  split at ok
   next over =>
-    subst late
-    simp only [setWord_acct_same, setWord_acct_ne _ _ _ _ _ ne]
-    rw [readU64_patch_ne _ 8 0 _ (by omega) (by simp only [patch_size]; omega),
-      readU64_patch_self _ _ _ (by simpa only [patch_size] using fit)]
-    exact ⟨UInt64.le_refl _, trivial⟩
+    obtain ⟨_, x3, _, held, r, ok⟩ := Step.next r ok (by exact ⟨writes1, owner1, fun _ h => by
+      rw [words_put, List.mem_singleton] at h; subst h; rw [size1]; exact at0⟩)
+    change x3 = setWord x1 0 0 cap at held
+    have size3 : (x3.acct 0).data.size = (x.acct 0).data.size := by rw [held, setWord_size, size1]
+    obtain ⟨x4, last, r⟩ := Sound.use (Meaning.sound (m := _)) r
+      (by exact ⟨by rw [held]; exact writes1, by rw [held, setWord_owner]; exact owner1, fun _ h => by
+        rw [words_put, List.mem_singleton] at h; subst h; rw [size3]; simpa using (show 8 + 8 ≤ (x.acct 0).data.size by omega)⟩) ok
+    change x4 = setWord x3 0 8 bonus at last
+    have word0 : byteArrayReadU64 (x4.acct 0).data 0 = cap := by
+      rw [last, setWord_acct_same, readU64_patch_ne _ 8 0 _ (by omega) (by rw [held, setWord_size, size1]; exact at0),
+        held, setWord_acct_same]
+      exact readU64_patch_self _ _ _ (by rw [size1]; exact at0)
+    refine ⟨x4, r, by rw [word0, capped]; exact UInt64.le_refl _, ?_⟩
+    rw [last, setWord_acct_ne _ _ _ _ _ ne, held, setWord_acct_ne _ _ _ _ _ ne, other]
   next under =>
-    subst late
-    simp only [setWord_acct_same, setWord_acct_ne _ _ _ _ _ ne]
-    rw [readU64_patch_ne _ 8 0 _ (by omega) (by simpa only [patch_size] using fit),
-      readU64_patch_self _ _ _ fit]
-    exact ⟨UInt64.not_lt.mp under, trivial⟩
+    obtain ⟨x4, last, r⟩ := Sound.use (Meaning.sound (m := _)) r
+      (by exact ⟨writes1, owner1, fun _ h => by
+        rw [words_put, List.mem_singleton] at h; subst h; rw [size1]; simpa using (show 8 + 8 ≤ (x.acct 0).data.size by omega)⟩) ok
+    change x4 = setWord x1 0 8 bonus at last
+    have word0 : byteArrayReadU64 (x4.acct 0).data 0 = new := by
+      rw [last, setWord_acct_same, readU64_patch_ne _ 8 0 _ (by omega) (by rw [size1]; exact at0), hnew]
+    refine ⟨x4, r, by rw [word0, ← capped]; exact UInt64.not_lt.mp under, ?_⟩
+    rw [last, setWord_acct_ne _ _ _ _ _ ne, other]
 
 /-- The hypothesis of `total_within_cap` holds for the state the serializer produces. -/
 example {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
