@@ -169,66 +169,70 @@ open Lean Meta Elab Term in
 elab "step_flat " "[" ds:ident,* "]" t:term : term => do
   let e ← elabTerm t none
   synthesizeSyntheticMVarsNoPostponing
-  let e ← instantiateMVars e
-  let lib : Array Name := #[``Step.look, ``Step.require, ``Step.guard, ``Step.reject, ``Step.word,
-    ``Step.byte, ``Step.arg0, ``Step.arg8, ``Step.writable, ``Step.write, ``Step.call,
-    ``Step.onlyIf, ``Step.choose, ``invokeAt, ``Signer.write, ``Signer.bytes, ``Rest.emit,
-    ``Rest.mostOf, ``writeSlot, ``fillRest, ``copyRest, ``requireProgTarget, ``keyPtrExt, ``IxBytes.u64, ``IxBytes.nil,
-    ``BoundEntries.cons, ``BoundEntries.nil, ``LeanSVM.Writes.put, ``LeanSVM.Writes.nil,
-    ``Query.arg, ``Query.word, ``Query.byte, ``Query.writable, ``Query.check, ``Query.same,
-    ``Query.Key.ptr]
-  let mut names := lib
-  for id in ds.getElems do
-    names := names.push (← realizeGlobalConstNoOverloadWithInfo id)
-  let mut thms : SimpTheorems := {}
-  for n in names do
-    thms ← thms.addDeclToUnfold n
-  for n in [``Step.run_bind, ``Step.run_pure, ``Query.run_bind, ``Query.run_pure] do
-    thms ← thms.addConst n
-  let ctx ← Simp.mkContext (config := { zeta := true, beta := true, iota := true, proj := true })
-    (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
-  -- `(if c then s else t).run p sc` is not reduced by `dsimp`: push `.run` into the branches, repeat
-  let mut cur := e
-  for _ in [0:8] do
-    let (e'', _) ← dsimp cur ctx (simprocs := #[← Simp.getSimprocs])
-    cur ← Meta.transform e'' (post := fun s => do
-      let args := s.getAppArgs
-      if s.getAppFn.isConstOf ``Step.run && args.size == 5 && args[2]!.isAppOfArity ``ite 5 then
-        let i := args[2]!.getAppArgs
-        let run (x : Expr) := mkAppN s.getAppFn #[args[0]!, args[1]!, x, args[3]!, args[4]!]
-        let ty ← inferType s
-        return .done (mkApp5 (mkConst ``ite [← getLevel ty]) ty i[1]! i[2]! (run i[3]!) (run i[4]!))
+  -- unrolled slots make deep terms
+  withTheReader Core.Context (fun c => { c with maxRecDepth := max c.maxRecDepth 8000 }) do
+    let e ← instantiateMVars e
+    let lib : Array Name := #[``Step.look, ``Step.require, ``Step.guard, ``Step.reject, ``Step.word,
+      ``Step.byte, ``Step.arg0, ``Step.arg8, ``Step.writable, ``Step.write, ``Step.call,
+      ``Step.onlyIf, ``Step.choose, ``invokeAt, ``Signer.write, ``Signer.bytes, ``Rest.emit,
+      ``Rest.mostOf, ``writeSlot, ``fillRest, ``copyRest, ``requireProgTarget, ``keyPtrExt, ``IxBytes.u64, ``IxBytes.nil,
+      ``BoundEntries.cons, ``BoundEntries.nil, ``LeanSVM.Writes.put, ``LeanSVM.Writes.nil,
+      ``Query.arg, ``Query.word, ``Query.byte, ``Query.writable, ``Query.check, ``Query.same,
+      ``Query.Key.ptr]
+    let mut names := lib
+    for id in ds.getElems do
+      names := names.push (← realizeGlobalConstNoOverloadWithInfo id)
+    let mut thms : SimpTheorems := {}
+    for n in names do
+      thms ← thms.addDeclToUnfold n
+    for n in [``Step.run_bind, ``Step.run_pure, ``Query.run_bind, ``Query.run_pure] do
+      thms ← thms.addConst n
+    let ctx ← Simp.mkContext (config := { zeta := true, beta := true, iota := true, proj := true })
+      (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+    -- `(if c then s else t).run p sc` is not reduced by `dsimp`: push `.run` into the branches, repeat
+    let mut cur := e
+    for _ in [0:8] do
+      let (e'', _) ← dsimp cur ctx (simprocs := #[← Simp.getSimprocs])
+      cur ← Meta.transform e'' (post := fun s => do
+        let args := s.getAppArgs
+        if s.getAppFn.isConstOf ``Step.run && args.size == 5 && args[2]!.isAppOfArity ``ite 5 then
+          let i := args[2]!.getAppArgs
+          let run (x : Expr) := mkAppN s.getAppFn #[args[0]!, args[1]!, x, args[3]!, args[4]!]
+          let ty ← inferType s
+          return .done (mkApp5 (mkConst ``ite [← getLevel ty]) ty i[1]! i[2]! (run i[3]!) (run i[4]!))
+        return .continue)
+    let e' := cur
+    let nat (x : Expr) : MetaM Nat := do
+      let v ← withTransparency .all <| reduce x
+      let some k := v.nat? <|> v.rawNatLit? | throwError "step_flat: not a constant: {x}"
+      return k
+    let most ← IO.mkRef ((0, 0, 0) : Nat × Nat × Nat)
+    let e' ← Meta.transform e' (post := fun s => do
+      if s.isAppOfArity ``needs 5 then
+        let (a, b, c) := (← nat (s.getArg! 1), ← nat (s.getArg! 2), ← nat (s.getArg! 3))
+        most.modify fun (x, y, z) => (max x a, max y b, max z c)
+        return .done (s.getArg! 4)
+      if s.isAppOfArity ``off 1 then
+        return .done (← mkNumeral (mkConst ``UInt64) (← nat (s.getArg! 0)))
       return .continue)
-  let e' := cur
-  let nat (x : Expr) : MetaM Nat := do
-    let v ← withTransparency .all <| reduce x
-    let some k := v.nat? <|> v.rawNatLit? | throwError "step_flat: not a constant: {x}"
-    return k
-  let most ← IO.mkRef ((0, 0, 0) : Nat × Nat × Nat)
-  let e' ← Meta.transform e' (post := fun s => do
-    if s.isAppOfArity ``needs 5 then
-      let (a, b, c) := (← nat (s.getArg! 1), ← nat (s.getArg! 2), ← nat (s.getArg! 3))
-      most.modify fun (x, y, z) => (max x a, max y b, max z c)
-      return .done (s.getArg! 4)
-    if s.isAppOfArity ``off 1 then
-      return .done (← mkNumeral (mkConst ``UInt64) (← nat (s.getArg! 0)))
-    return .continue)
-  let (slots, ixBytes, seedBytes) ← most.get
-  let metas := 56 * slots
-  let insn := metas + 16 * slots
-  let ixBase := insn + 40
-  let seeds := ixBase + (ixBytes + 7) / 8 * 8
-  let size := if slots == 0 then 0 else seeds + seedBytes
-  if size > SCRATCH_LIMIT then
-    throwError m!"step_flat: the calls of this handler need {size} bytes of stack, the limit is {SCRATCH_LIMIT}"
-  else if size > 0 then
-    logInfo m!"step_flat: shared buffer of {size} bytes"
-  let mut out := e'
-  for (name, value) in [(``scratchSize, size), (``metasAt, metas), (``insnAt, insn), (``ixAt, ixBase),
-      (``seedsAt, seeds)] do
-    let lit ← mkNumeral (mkConst ``UInt64) value
-    out := out.replace fun x => if x.isConstOf name then some lit else none
-  return out
+    let (slots, ixBytes, seedBytes) ← most.get
+    let metas := 56 * slots
+    let insn := metas + 16 * slots
+    let ixBase := insn + 40
+    let seeds := ixBase + (ixBytes + 7) / 8 * 8
+    let size := if slots == 0 then 0 else seeds + seedBytes
+    if size > SCRATCH_LIMIT then
+      throwError m!"step_flat: the calls of this handler need {size} bytes of stack, the limit is {SCRATCH_LIMIT}"
+    else if size > 0 then
+      logInfo m!"step_flat: shared buffer of {size} bytes"
+    let mut out := e'
+    for (name, value) in [(``scratchSize, size), (``metasAt, metas), (``insnAt, insn), (``ixAt, ixBase),
+        (``seedsAt, seeds)] do
+      let lit ← mkNumeral (mkConst ``UInt64) value
+      out := out.replace fun x => if x.isConstOf name then some lit else none
+    if let some x := out.find? fun x => x.isConstOf ``needs || x.isConstOf ``invokeAt || x.isConstOf ``off then
+      throwError "step_flat: a call was not unfolded: {x}"
+    return out
 
 /-! ### Handler A: check, optional call returning a value, check, optional signed call,
 optional write, read again, check
@@ -463,7 +467,6 @@ def bodyV (rest : Rest) : Step (Fin 13) Unit := do
   let final ← word 2 0
   guard (final >= after) Err.invalidArgument
 
-set_option maxRecDepth 4000 in
 def entryV (input : Ptr) : SolanaM Unit :=
   unroll_entry
     (step_flat [bodyV, vault_target, liquidateMetas, depositMetas, callIx, TAG]
@@ -480,6 +483,39 @@ def entryV (input : Ptr) : SolanaM Unit :=
           SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
           let sc ← stackAlloc scratchSize
           (bodyV { filler := slots 0, start := cur, count := nRest, most := 16 }).run p sc))
+
+def bodyV2 (rest second : Rest) : Step (Fin 13) Unit := do
+  Step.require (Query.same (.owner 0) .program) Err.illegalOwner
+  let qty ← arg0
+  let bump ← byte 0 48
+  let before ← word 2 0
+  call vault_target 11 (callIx 0 qty) liquidateMetas (.bump TAG bump) (some rest)
+  let after ← word 2 0
+  guard (after >= before) Err.invalidArgument
+  let fee := after - before
+  onlyIf (fee > 0) (call vault_target 11 (callIx 0 fee) depositMetas (.bump TAG bump) (some second)) ()
+  let w ← writable 0
+  onlyIf w (write 0 (LeanSVM.Writes.put 0 fee .nil)) ()
+  let final ← word 2 0
+  guard (final >= after) Err.invalidArgument
+
+def entryV2 (input : Ptr) : SolanaM Unit :=
+  unroll_entry
+    (step_flat [bodyV2, vault_target, liquidateMetas, depositMetas, callIx, TAG]
+      (do
+        let num ← Input.numAccounts input
+        SolanaM.require (num >= 13) Err.notEnoughAccountKeys
+        parseSlotsFlat 13 (Input.firstAccount input) Err.invalidAccountData fun slots cur => do
+          let nRest := num - 13
+          SolanaM.require (nRest <= 16) Err.invalidArgument
+          let after ← Input.skipAccounts cur nRest
+          let ixLen ← rawLoadU64 after
+          let ixPtr := after + 8
+          let p : Query.Cursor (Fin 13) := ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+          SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
+          let sc ← stackAlloc scratchSize
+          (bodyV2 { filler := slots 0, start := cur, count := nRest, most := 16 }
+            { filler := slots 0, start := cur, count := if nRest < 8 then nRest else 8, most := 8 }).run p sc))
 
 /- Shape 2 alone: the same sizes with fixed account lists (16 more read-only entries, repeating the price
 feed), no forwarding. -/
@@ -503,7 +539,6 @@ def bodyW : Step (Fin 13) Unit := do
   let final ← word 2 0
   guard (final >= after) Err.invalidArgument
 
-set_option maxRecDepth 4000 in
 def entryW (input : Ptr) : SolanaM Unit :=
   unroll_entry
     (step_flat [bodyW, vault_target, widenedMetas, depositMetas, callIx, TAG]
@@ -543,6 +578,39 @@ def entryR (input : Ptr) : SolanaM Unit :=
           SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
           let sc ← stackAlloc scratchSize
           (bodyR { filler := slots 0, start := cur, count := nRest, most := 16 }).run p sc))
+
+/- Probe: the forwarding call by hand in a `@[noinline]` helper with its own frame, as Percolator does. -/
+@[noinline] def helperR (prog box start : AccountView) (count x : UInt64) : SolanaM Unit :=
+  step_flat [fillRest, copyRest, writeSlot] (do
+    let sc ← stackAlloc 1280
+    let metas := sc + 952
+    let insn := sc + 1224
+    let data := sc + 1264
+    storeU64 data 0 0
+    storeU64 data 8 x
+    CPI.writeMeta metas box 1 0
+    CPI.writeAccountInfo sc box
+    fillRest (metas + 16) (sc + 56) box 16
+    copyRest (metas + 16) (sc + 56) count 16 0 start
+    CPI.writeInstruction insn (AccountView.keyPtr prog) metas (1 + if count < 16 then count else 16) data 16
+    let rc ← sysInvokeSignedC insn sc (1 + if count < 16 then count else 16) 0 0
+    SolanaM.require (rc == 0) rc)
+
+def entryH (input : Ptr) : SolanaM Unit :=
+  unroll_entry
+    (step_flat [bodyR, target, oneMeta, callIx]
+      (do
+        let num ← Input.numAccounts input
+        SolanaM.require (num >= 4) Err.notEnoughAccountKeys
+        parseSlotsFlat 4 (Input.firstAccount input) Err.invalidAccountData fun slots cur => do
+          let nRest := num - 4
+          SolanaM.require (nRest <= 16) Err.invalidArgument
+          let after ← Input.skipAccounts cur nRest
+          let ixLen ← rawLoadU64 after
+          let ixPtr := after + 8
+          let p : Query.Cursor (Fin 4) := ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+          SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
+          helperR (slots 2) (slots 1) cur nRest p.ix.len))
 
 def entryR2 (input : Ptr) : SolanaM Unit :=
   unroll_entry
@@ -689,6 +757,8 @@ elab "#strict " id:ident : command => do
 #strict entryR4
 #strict entryR8
 #strict entryR
+-- rejected: #strict entryH    ("replay fuel exhausted" at the stock bound and at blocks * 8)
+-- rejected: #strict entryV2   (second forwarding call: "unsafe syscall sol_invoke_signed_c: SpillVal.unknown")
 #strict entryV
 #strict entryI
 #strict entryS
