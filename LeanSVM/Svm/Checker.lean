@@ -96,6 +96,7 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslPdaStoredBump,
     `LeanSVM.Verify.DslPdaExt,
     `LeanSVM.Verify.DslPdaSigner,
+    `LeanSVM.Verify.DslSignedCpi,
     `LeanSVM.Verify.DslSplForwardCore,
     `LeanSVM.Verify.DslSplForwardBridge,
     `LeanSVM.Verify.DslSplForwardCall,

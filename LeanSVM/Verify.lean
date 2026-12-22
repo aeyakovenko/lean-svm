@@ -207,6 +207,9 @@ import LeanSVM.Verify.DslPdaExtCpi
 import LeanSVM.Verify.DslPdaSigner
 import LeanSVM.Verify.DslBoundCpiInvoke
 import LeanSVM.Verify.DslBoundCpiSigner
+import LeanSVM.Verify.DslSignedCpi
+import LeanSVM.Verify.DslPdaSeedFrame
+import LeanSVM.Verify.DslPdaSignerRun
 import LeanSVM.Verify.DslMatcherCpi
 import LeanSVM.Verify.MemBytesCore
 import LeanSVM.Verify.MemBytes

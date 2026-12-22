@@ -14,6 +14,7 @@ import LeanSVM.Verify.DslBoundCpiExt
 import LeanSVM.Verify.DslPdaStoredBump
 import LeanSVM.Verify.DslPdaExt
 import LeanSVM.Verify.DslPdaSigner
+import LeanSVM.Verify.DslSignedCpi
 import LeanSVM.Verify.DslCalleeComp
 import LeanSVM.Verify.DslCalleeCompIff
 import LeanSVM.Verify.Transaction
@@ -36,7 +37,7 @@ downstream allowlists and transitive imports minimal). Programs that opt into:
 - `#146`: 128-bit scalar arithmetic (`mulHi`, `divU128`, `mulDiv64Sat`, `scaleE6`,
   `scaleU128ToE6`, `DslArithU128`),
 - `#137`: address checks: `PdaCheck` (searches the bump, the default), `PdaCheck.storedBump` (a bump from an account
-  of the program, for hot paths), `entryWithPda`, and CPIs signed for a checked address:
+  of the program, for hot paths), `entryWithPda`, and CPIs signed for a checked address: `SignedCpiHandler`,
   `entryWithSigner`,
 - `#151`: byte-congruence, read-after-write, zero-of-mem-zero, and fixed-stride slot-array
   disjoint-write memory lemma kit (`MemBytes`),
@@ -217,7 +218,7 @@ export LeanSVM.Verify.DslBoundCpiExt
 
 export LeanSVM.Verify.DslPdaExt
   (PdaCheck PdaSeeds PdaSeedItem PdaGate entryWithPda runWithPda
-   PdaSigner entryWithSigner runWithSigner)
+   PdaSigner entryWithSigner runWithSigner SignedCpiHandler)
 
 /-! ### `#128 #3` Named Callee Contracts & Two-Program Interleaved Composition -/
 

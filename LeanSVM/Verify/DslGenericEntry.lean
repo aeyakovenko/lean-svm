@@ -8,7 +8,7 @@ import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslCpiEffect
 import LeanSVM.Verify.DslCpiEffectExt
 import LeanSVM.Verify.DslPdaExtCpi
-import LeanSVM.Verify.DslBoundCpiSigner
+import LeanSVM.Verify.DslSignedCpi
 import LeanSVM.Verify.DslPdaStoredBump
 
 /-!
@@ -147,7 +147,7 @@ private def dslCarrierTypes : NameSet :=
     ``DslLoop.SlotTable, ``DslLoop.ByteWrites,
     ``SplTransferCall, ``SplAuthKind, ``CpiEffect, ``CalleePostSpec,
     ``PdaCheck, ``VerifiedPdaCheckExt, ``PdaGate, ``PdaSeeds, ``PdaSeedSpecExt, ``PdaSeedItem, ``PdaBump, ``PdaSigner,
-    ``BoundCpiSpecExt, ``TargetKey, ``IxBytes, ``BoundEntries,
+    ``BoundCpiSpecExt, ``TargetKey, ``IxBytes, ``BoundEntries, ``SignedCpiHandler,
     ``List
   ].foldl (fun s n => s.insert n) {}
 
@@ -196,6 +196,7 @@ private def entryExtraDecls : Array Name := #[
   ``PdaSeedItem.account, ``PdaSeedItem.requireFits, ``PdaSeedItem.pair, ``PdaSeedItem.constVal,
   ``PdaBump.requireFits, ``PdaBump.ptr, ``PdaBump.constVal, ``PdaBump.read, ``requireKeyFits, ``requireSpanFits,
   ``entryWithSigner, ``runWithSigner, ``PdaSigner.withOpt, ``PdaSigner.write,
+  ``SignedCpiHandler.entry, ``SignedCpiHandler.run, ``SignedCpiHandler.handler, ``SignedCpiHandler.cpi,
   ``BoundCpiSpecExt.toAfter, ``invokeBoundExt, ``requireProgTarget, ``keyPtrExt,
   ``Fin.succ, ``Fin.elim0
 ]
