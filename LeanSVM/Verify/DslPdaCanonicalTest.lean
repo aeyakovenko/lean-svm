@@ -11,6 +11,8 @@ A vote record that must be unique for its proposal and voter (`lean-svm#137`):
    the first and rejects the account at the second. The check with a given bump accepts the second, so with it the
    voter could vote twice.
 3. `castVote_verified`: the whole entry point against its contract on `serializeTx`, for any record account.
+4. `canonical_record_accepted`, `second_record_rejected`, `second_record_accepted_by_given_bump`: the two entry
+   points on concrete serialized transactions, up to the committed accounts.
 -/
 set_option autoImplicit false
 
@@ -54,6 +56,10 @@ def voteRecordGivenBump : VerifiedPdaCheckExt (Fin 3) where
 def castVoteGivenBumpEntry (input : Ptr) : SolanaM Unit :=
   pda_entry voteRecordGivenBump (fun bump => (castVote bump).run noClock) input
 
+theorem castVoteGivenBumpEntry_eq : castVoteGivenBumpEntry = fun input =>
+    entryWithPda voteRecordGivenBump.gate (fun bump => (castVote bump).run noClock) input :=
+  funext fun _ => verifiedBody_eq _ _
+
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
   for entry in [``castVoteEntry, ``castVoteGivenBumpEntry] do
@@ -61,7 +67,7 @@ def castVoteGivenBumpEntry (input : Ptr) : SolanaM Unit :=
     | .ok res =>
       if !res.lowerValid then throwError "lowerValid=false for {entry}"
       if res.heapBytes != 0 then throwError "{res.heapBytes}B heap for {entry}"
-      IO.println s!"[STRICT-CERT OK] {entry}: heap={res.heapBytes}B lowerValid={res.lowerValid}"
+      IO.println s!"[STRICT-CERT OK] {entry}: insns={res.insns.size} heap={res.heapBytes}B lowerValid={res.lowerValid}"
     | .error err => throwError "compileEntrypointCertifiedStrict failed for {entry}: {err}"
 
 /-! ### 2. Two real addresses for the same seeds -/
@@ -87,7 +93,8 @@ theorem record_canonical : tryFindPda seedBytes (pubkeyToBytes progId) = some (p
 
 /-- Kernel-decided: `secondRecord` is a real valid program address of the same seeds, and a different one. -/
 theorem secondRecord_valid :
-    pdaMatchesBytes [ByteArray.mk (seedBytes ++ [254]).toArray] progId secondRecord = true ∧
+    pdaMatchesBytes [ByteArray.mk (u32ToLeBytes 0x45544f56).toArray, ByteArray.mk (pubkeyToBytes proposal).toArray,
+      ByteArray.mk (pubkeyToBytes voter).toArray, ByteArray.mk #[254]] progId secondRecord = true ∧
     secondRecord ≠ record := by
   decide +kernel
 
@@ -160,53 +167,25 @@ private theorem canonical_eq (rec : Pubkey) :
   rw [hSeeds]
   exact record_canonical
 
-/-- The canonical check accepts the canonical record and returns its bump. -/
-theorem canonical_record_accepted :
-    ∃ s', voteRecord.run (Query.slotCursor (slots record record_distinct) (idx _)) (start record record_distinct) =
-      .ok 255 s' :=
-  (voteRecord.ok_iff (decodes _ _) (bounded _) ⟨by decide, by decide⟩ (by decide)
-    (voteRecord.gate.ptrsAbove_slotCursor _ (idx _) (nonDup _ _) (Nat.le_refl _) (bounded _))).mpr (canonical_eq record)
-
 private theorem second_no_match : voteRecord.matchesPda (inputs secondRecord) = false := by
   refine Bool.eq_false_iff.mpr fun h => secondRecord_valid.2 ?_
   rw [PdaCheck.matchesPda_iff, canonical_eq] at h
   exact (pubkeyToBytes_injective (congrArg Prod.fst (Option.some.inj h))).symm
 
-/-- The canonical check rejects the second valid address, before the vote is stored: the chain does not change. -/
-theorem second_record_rejected :
-    let run := runUpdateWithPdaExt voteRecord (fun bump => (castVote bump).toUpdate) noClock
-      (Query.slotCursor (slots secondRecord secondRecord_distinct) (idx _)) (start secondRecord secondRecord_distinct)
-    (∃ s', run = .err Err.invalidSeeds s') ∧
-    commitStep (chain secondRecord) ⟨progId, metas secondRecord, [voter]⟩ run = chain secondRecord := by
-  obtain ⟨s', hErr, _, _, hChain⟩ := runWithPda_reject_before_mutation voteRecord
-    (fun bump => (castVote bump).toUpdate.run noClock) (chain secondRecord) ⟨progId, metas secondRecord, [voter]⟩
-    (decodes secondRecord secondRecord_distinct) (bounded _) ⟨by decide, by decide⟩ (by decide)
-    (voteRecord.gate.ptrsAbove_slotCursor _ (idx _) (nonDup _ _) (Nat.le_refl _) (bounded _)) second_no_match
-  exact ⟨⟨s', hErr⟩, hChain⟩
-
-private theorem given_bounded : voteRecordGivenBump.bounded (inputs secondRecord) := by
+private theorem given_bounded (rec : Pubkey) : voteRecordGivenBump.bounded (inputs rec) := by
   refine ⟨⟨trivial, trivial, trivial, trivial, ?_⟩, trivial⟩
   change (8 : UInt64).toNat + 1 ≤ (UInt64.ofNat voteIx.size).toNat
   decide
 
-/-- The check with a given bump accepts the second address. This is why it is not safe for unique records. -/
-theorem second_record_accepted_by_given_bump :
-    ∃ s', voteRecordGivenBump.run (Query.slotCursor (slots secondRecord secondRecord_distinct) (idx _))
-      (start secondRecord secondRecord_distinct) = .ok () s' := by
-  refine (voteRecordGivenBump.ok_iff (decodes _ _) given_bounded ⟨by decide, by decide⟩ (by decide)
-    (voteRecordGivenBump.ptrsAbove_slotCursor _ (idx _) (nonDup _ _) (Nat.le_refl _) given_bounded)).mpr ?_
-  have hBump : byteArrayRead voteIx 8 = 254 := by decide +kernel
-  have hBytes : voteRecordGivenBump.spec.flatBytes (inputs secondRecord) = seedBytes ++ [254] := by
-    rw [← hBump]
-    exact congrArg (· ++ [byteArrayRead voteIx 8]) (List.append_nil seedBytes)
-  have hValid := secondRecord_valid.1
+private theorem voteIx_bump : byteArrayRead voteIx 8 = 254 := by decide +kernel
+
+private theorem second_given_match : voteRecordGivenBump.matchesPda (inputs secondRecord) = true := by
+  have hSeeds : voteRecordGivenBump.spec.seedList (inputs secondRecord) =
+      [ByteArray.mk (u32ToLeBytes 0x45544f56).toArray, ByteArray.mk (pubkeyToBytes proposal).toArray,
+        ByteArray.mk (pubkeyToBytes voter).toArray, ByteArray.mk #[byteArrayRead voteIx 8]] := rfl
   unfold VerifiedPdaCheckExt.matchesPda
-  unfold pdaMatchesBytes
-  unfold pdaMatchesBytes at hValid
-  rw [PdaSeedSpecExt.flattenSeedBytes_seedList, hBytes]
-  change ((Sha256.hash (seedBytes ++ [254] ++ pubkeyToBytes progId ++ pdaMarkerBytes) == pubkeyToBytes secondRecord) &&
-    Ed25519.isOffCurveBytes (Sha256.hash (seedBytes ++ [254] ++ pubkeyToBytes progId ++ pdaMarkerBytes))) = true
-  simpa [flattenSeedBytes] using hValid
+  rw [hSeeds, voteIx_bump]
+  exact secondRecord_valid.1
 
 /-! ### 3. The whole entry point -/
 
@@ -237,6 +216,159 @@ theorem castVote_verified (rec : Pubkey) (hNe : Distinct rec) :
     ((congrFun (congrFun castVoteEntry_eq ACC_MEM_LO) _).trans
       (entryWithPda_route voteRecord.gate (fun bump => (castVote bump).run noClock) _ _ (slots rec hNe)
         (Nat.le_refl 3) (nonDup rec hNe)))
+
+/-- The unsafe entry point against its contract, which only requires a valid address for the bump of the caller. -/
+theorem castVoteGivenBump_verified (rec : Pubkey) (hNe : Distinct rec) :
+    let x := inputs rec
+    let bump := voteRecordGivenBump.spec.bump.byte x
+    Verified (guardContract (voteRecordGivenBump.matchesPda x) ((castVote bump).model x 0))
+      (fun _ _ => False) ⟨progId, metas rec, [voter]⟩ (chain rec) (start rec hNe) (castVoteGivenBumpEntry ACC_MEM_LO)
+      (dirtyData (slots rec hNe) [idx rec 1])
+      (fun t => voteRecordGivenBump.matchesPda x = true ∧
+        (castVote bump).toUpdate.Written x 0 ((slots rec hNe).dataPtr (idx rec 1)) (slots rec hNe).sPre t) :=
+  verifySlots_withPdaExt voteRecordGivenBump.gate (fun bump => (castVote bump).toUpdate) castVote_safe castVote_bounded
+    (slots rec hNe) (idx rec) (nonDup rec hNe) (given_bounded rec) STACK_MEM_HI 0 ⟨by decide, by decide⟩ (by decide)
+    (fun s1 _ _ _ => ⟨s1, noClock_exec s1⟩)
+    ((congrFun (congrFun castVoteGivenBumpEntry_eq ACC_MEM_LO) _).trans
+      (entryWithPda_route voteRecordGivenBump.gate (fun bump => (castVote bump).run noClock) _ _ (slots rec hNe)
+        (Nat.le_refl 3) (nonDup rec hNe)))
+
+/-! ### 4. Concrete transactions
+
+Each theorem runs an entry point on the serialized transaction of a chain with one record account, and commits the
+result. The kernel does not run the bump search inside the entry point. It decides `record_canonical` and
+`secondRecord_valid`, and the two theorems of section 3 carry them to the entry points. -/
+
+/-- The transaction that votes with `rec` as the record account. -/
+private abbrev voteTx (rec : Pubkey) : SvmState := serializeTx (chain rec) (metas rec) [voter] voteIx progId
+
+private abbrev committed (rec : Pubkey) (entry : Ptr → SolanaM Unit) : Chain :=
+  commitStep (chain rec) ⟨progId, metas rec, [voter]⟩ (entry ACC_MEM_LO (voteTx rec))
+
+/-- The record account after the vote: the choice `7`, then the bump. -/
+private def voted (rec : Pubkey) (bump : UInt64) : ChainAcct :=
+  ⟨rec, progId, 1000, ByteArray.mk (u64ToLeBytes 7 ++ u64ToLeBytes bump).toArray, false⟩
+
+private theorem chain_rec (rec : Pubkey) (hNe : Distinct rec) :
+    (chain rec).acctOrEmpty rec = ⟨rec, progId, 1000, ByteArray.mk (Array.replicate 16 0), false⟩ := by
+  simp [Chain.acctOrEmpty, chain, Ne.symm hNe.1]
+
+private theorem vote_eval (rec : Pubkey) (hNe : Distinct rec) (bump : UInt8) :
+    (castVote bump).toUpdate.eval (inputs rec) 0 = .ok [(0, 7), (8, bump.toUInt64)] := by
+  rw [Query.Update.eval_ok]
+  refine ⟨(by decide : (8 : UInt64).toNat ≤ voteIx.size), 7,
+    (guardedRead_eval_ok_iff ..).mpr ⟨fun p hp => ?_, by simp [castVote], ?_⟩, (), rfl, rfl⟩
+  · simp only [castVote, List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl
+    · constructor
+      · intro _
+        simp [Query.inputs, metas, idx, prefixIndex, metaIsWritable]
+      · intro h
+        cases h
+      · change ((chain rec).acctOrEmpty rec).owner = progId
+        rw [chain_rec rec hNe]
+      · intro _
+        change (16 : UInt64) ≤ UInt64.ofNat ((chain rec).acctOrEmpty rec).data.size
+        rw [chain_rec rec hNe]
+        exact (by decide : (16 : UInt64) ≤ UInt64.ofNat 16)
+      · intro _ _ h
+        cases h
+      · intro _ _ h
+        cases h
+    · constructor
+      · intro h
+        cases h
+      · intro _
+        simp [Query.inputs, metas, idx, prefixIndex]
+      · trivial
+      · intro h
+        exact absurd h (by decide)
+      · intro _ _ h
+        cases h
+      · intro _ _ h
+        cases h
+  · exact congrArg Except.ok (by decide +kernel : byteArrayReadU64 voteIx 0 = 7)
+
+private theorem vote_commits (rec : Pubkey) (hNe : Distinct rec) (bump : UInt8) {entry : Ptr → SolanaM Unit}
+    {W : Ptr → Prop} {view : SvmState → Prop}
+    (h : Verified (guardContract true ((castVote bump).model (inputs rec) 0)) (fun _ _ => False)
+      ⟨progId, metas rec, [voter]⟩ (chain rec) (voteTx rec) (entry ACC_MEM_LO) W view) :
+    (∃ s', entry ACC_MEM_LO (voteTx rec) = .ok () s') ∧
+    (committed rec entry).accts rec = some (voted rec bump.toUInt64) := by
+  have hModel : (castVote bump).model (inputs rec) 0 = .words rec [(0, 7), (8, bump.toUInt64)] := by
+    unfold VerifiedHandler.model Query.Update.model
+    rw [vote_eval rec hNe bump]
+    rfl
+  rw [hModel] at h
+  have hWr : metaIsWritable (metas rec) rec = true := by simp [metas, metaIsWritable]
+  have hOk : (guardContract true (.words rec [(0, 7), (8, bump.toUInt64)])).Enabled (fun _ _ => False)
+      ⟨progId, metas rec, [voter]⟩ (chain rec).acctOrEmpty := by
+    refine ⟨rfl, Contract.words_enabled (db := (chain rec).acctOrEmpty) hWr (by rw [chain_rec rec hNe]) ?_⟩
+    rw [chain_rec rec hNe]
+    intro f hf
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hf
+    rcases hf with rfl | rfl
+    · exact (by decide : (0 : UInt64).toNat + 8 ≤ 16)
+    · exact (by decide : (8 : UInt64).toNat + 8 ≤ 16)
+  obtain ⟨_, s', hExec, _⟩ := h.forward hOk
+  refine ⟨⟨s', hExec.run⟩, ?_⟩
+  have hOut := (outcome_of_validates h.valid).2
+  rw [hExec.run] at hOut
+  unfold committed
+  rw [hExec.run, hOut]
+  have hAcct : (Contract.words rec [(0, 7), (8, bump.toUInt64)]).apply (chain rec).acctOrEmpty rec =
+      voted rec bump.toUInt64 := by
+    simp only [Contract.words, Contract.apply, ↓reduceIte, chain_rec rec hNe]
+    refine congrArg (fun data => (⟨rec, progId, 1000, data, false⟩ : ChainAcct)) (congrArg ByteArray.mk ?_)
+    rfl
+  change (if metaIsWritable (metas rec) rec = true then _ else _) = _
+  rw [ite_eq_left hWr]
+  change (if ((Contract.words rec [(0, 7), (8, bump.toUInt64)]).apply (chain rec).acctOrEmpty rec).lamports == 0
+    then none else some ((Contract.words rec [(0, 7), (8, bump.toUInt64)]).apply (chain rec).acctOrEmpty rec)) = _
+  rw [hAcct]
+  rfl
+
+/-- `castVoteEntry` accepts the canonical record and commits the choice `7` and the canonical bump `255`. -/
+theorem canonical_record_accepted :
+    (∃ s', castVoteEntry ACC_MEM_LO (voteTx record) = .ok () s') ∧
+    (committed record castVoteEntry).accts record = some (voted record 255) := by
+  have hBump : voteRecord.bump (inputs record) = 255 := by
+    unfold PdaCheck.bump
+    rw [canonical_eq]
+    rfl
+  have hMatch : voteRecord.matchesPda (inputs record) = true := by
+    rw [PdaCheck.matchesPda_iff, hBump]
+    exact canonical_eq record
+  have h := castVote_verified record record_distinct
+  dsimp only at h
+  rw [hMatch, hBump] at h
+  exact vote_commits record record_distinct 255 h
+
+/-- `castVoteEntry` rejects the second valid address of the same seeds, and the chain does not change. -/
+theorem second_record_rejected :
+    (∃ s', castVoteEntry ACC_MEM_LO (voteTx secondRecord) = .err Err.invalidSeeds s') ∧
+    committed secondRecord castVoteEntry = chain secondRecord := by
+  obtain ⟨s', hErr, _, _, hChain⟩ := runWithPda_reject_before_mutation voteRecord
+    (fun bump => (castVote bump).run noClock) (chain secondRecord) ⟨progId, metas secondRecord, [voter]⟩
+    (decodes secondRecord secondRecord_distinct) (bounded _) ⟨by decide, by decide⟩ (by decide)
+    (voteRecord.gate.ptrsAbove_slotCursor _ (idx _) (nonDup _ _) (Nat.le_refl _) (bounded _)) second_no_match
+  have hRoute : castVoteEntry ACC_MEM_LO (voteTx secondRecord) = _ :=
+    (congrFun (congrFun castVoteEntry_eq ACC_MEM_LO) _).trans
+      (entryWithPda_route voteRecord.gate (fun bump => (castVote bump).run noClock) _ STACK_MEM_HI
+        (slots secondRecord secondRecord_distinct) (Nat.le_refl 3) (nonDup _ _))
+  unfold committed
+  rw [hRoute]
+  exact ⟨⟨s', hErr⟩, hChain⟩
+
+/-- **The attack on a bump from the instruction.** `castVoteGivenBumpEntry` accepts the second address and commits a
+    vote there. The first address passes with bump `255`, so one voter could store two votes on one proposal. -/
+theorem second_record_accepted_by_given_bump :
+    (∃ s', castVoteGivenBumpEntry ACC_MEM_LO (voteTx secondRecord) = .ok () s') ∧
+    (committed secondRecord castVoteGivenBumpEntry).accts secondRecord = some (voted secondRecord 254) := by
+  have h := castVoteGivenBump_verified secondRecord secondRecord_distinct
+  dsimp only at h
+  rw [second_given_match, show voteRecordGivenBump.spec.bump.byte (inputs secondRecord) = 254 from voteIx_bump] at h
+  exact vote_commits secondRecord secondRecord_distinct 254 h
 
 end LeanSVM.Verify.DslPdaCanonicalTest
 

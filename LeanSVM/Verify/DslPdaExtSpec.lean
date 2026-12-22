@@ -33,7 +33,8 @@ inductive PdaSeedItem (ι : Type) where
 
 /-- Where a check with a GIVEN bump takes the bump from. The same seeds have a valid address for about half
     of all bumps, so such a check does not make the account unique for its seeds. To check a record that must
-    be unique, use `PdaCheck` (`DslPdaCanonical`), which finds the canonical address and has no bump to choose. -/
+    be unique, use `PdaCheck` (`DslPdaCanonical`), which finds the canonical address and has no bump to choose.
+    That is the default. A given bump is the exception, for hot paths that cannot pay for the search. -/
 inductive PdaBump (ι : Type) where
   /-- A bump fixed in the program. The account is unique for its seeds, because no caller can change it. -/
   | const (b : UInt8)
@@ -41,12 +42,15 @@ inductive PdaBump (ι : Type) where
       voter could own several valid records and vote several times. Use it only if it does not matter how many
       valid addresses the seeds have. -/
   | ix (off : UInt64)
-  /-- A bump stored in an account. Safe for unique records only if the stored bump was the canonical one when it
-      was written (`PdaCheck` returns it), and the record is bound to the account that stores it. -/
+  /-- A bump stored in an account, for hot paths. Safe for unique records only if the bump was found canonically
+      when the record was created (`PdaCheck` returns it), the record is bound to that address, and no handler
+      changes the stored bump later. -/
   | field (i : ι) (off : UInt64)
 
 /-- The seeds of a program address, without the bump: a 4-byte little-endian tag and up to 3 seeds
-    (32-byte keys or 8-byte little-endian `u64`s), and the program that owns the address. -/
+    (32-byte keys or 8-byte little-endian `u64`s), and the program id `prog` that the address is derived from.
+    `prog` says nothing about the owner of the account: require that in its `AccountSpec`. A `u64Field` seed is
+    read when the check runs, so it describes the record only as long as the handler does not change that field. -/
 structure PdaSeeds (ι : Type) where
   tag   : UInt32
   seed1 : PdaSeedItem ι := .none

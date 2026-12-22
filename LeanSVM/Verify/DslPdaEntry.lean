@@ -46,7 +46,8 @@ theorem entryWithPda_route {n : Nat} {c : Chain} {ms : List TxAccMeta} {sg : Lis
 /-- `pda_entry check handler input`: `entryWithPda` as straight-line code. -/
 macro "pda_entry " chk:ident body:term:max input:term:max : term =>
   `(unroll_entry [$chk, entryWithPda, runWithPda, PdaCheck.gate, PdaCheck.run, VerifiedPdaCheckExt.gate,
-      VerifiedPdaCheckExt.run, requirePdaMatchesExt, PdaSeeds.requireFits, PdaSeeds.find, PdaSeeds.writeTable,
+      VerifiedPdaCheckExt.run, requirePdaMatchesExt, PdaSeeds.requireFits, PdaSeeds.findUnchecked,
+      PdaSeeds.writeTable,
       PdaSeedItem.account, PdaSeedItem.requireFits, PdaSeedItem.pair, PdaSeedItem.constVal, PdaBump.requireFits,
       PdaBump.ptr, PdaBump.constVal, PdaBump.read, requireKeyFits, requireSpanFits]
     (entryWithPda ($chk).gate $body $input))
