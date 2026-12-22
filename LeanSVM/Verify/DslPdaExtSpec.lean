@@ -7,7 +7,7 @@ import LeanSVM.Verify.Hygiene
 Extended PDA seed specifications and overflow-safe runtime bounds guards (`aeyakovenko/lean-svm#137`):
 - `PdaSeedItem`: empty, 32B `Query.Key`, or 8B LE `u64` from instruction data (`u64Ix`),
   account data (`u64Field`), or literal constant (`u64Const`).
-- `PdaBump`: 1B bump from literal constant (`const`), instruction byte (`ix`), or account byte (`field`).
+- `PdaBump`: 1B bump from literal constant (`const`) or account byte (`field`).
 - `PdaSeedSpecExt`: 4B LE tag + up to 3 seeds + 1B bump + program ID (`Query.Key`).
 - `requireSpanFits`, `requireKeyFits`, `PdaSeedItem.requireFits`, `PdaBump.requireFits`,
   `requirePdaMatchesExt`, and `requirePdaMatchesExt_oob_rejects` (0-stack, 0-syscall rejection on OOB).
@@ -34,14 +34,14 @@ inductive PdaSeedItem (ι : Type) where
 /-- Where a check with a GIVEN bump takes the bump from. The same seeds have a valid address for about half
     of all bumps, so such a check does not make the account unique for its seeds. To check a record that must
     be unique, use `PdaCheck` (`DslPdaCanonical`), which finds the canonical address and has no bump to choose.
-    That is the default. A given bump is the exception, for hot paths that cannot pay for the search. -/
+    That is the default. A given bump is the exception, for hot paths that cannot pay for the search.
+
+    There is no bump from the instruction: the caller could choose among the valid addresses, and with a vote record
+    `[tag, proposal, voter]` one voter could own several records and vote several times. For the same reason, a
+    stored bump must have been found by the search when it was stored. -/
 inductive PdaBump (ι : Type) where
   /-- A bump fixed in the program. The account is unique for its seeds, because no caller can change it. -/
   | const (b : UInt8)
-  /-- NOT SAFE FOR UNIQUE RECORDS: the caller chooses the bump. For a vote record `[tag, proposal, voter]` one
-      voter could own several valid records and vote several times. Use it only if it does not matter how many
-      valid addresses the seeds have. -/
-  | ix (off : UInt64)
   /-- A bump stored in an account, for hot paths. Safe for unique records only if the bump was found canonically
       when the record was created (`PdaCheck` returns it), the record is bound to that address, and no handler
       changes the stored bump later. -/
@@ -122,24 +122,20 @@ variable {ι : Type}
 
 def byte (x : Query.Inputs ι) : PdaBump ι → UInt8
   | .const b => b
-  | .ix off => byteArrayRead x.ix off.toNat
   | .field i off => byteArrayRead (x.acct i).data off.toNat
 
 def fits (x : Query.Inputs ι) : PdaBump ι → Prop
   | .const _ => True
-  | .ix off => off.toNat + 1 ≤ (UInt64.ofNat x.ix.size).toNat
   | .field i off => Query.Fits x i off 1
 
 def ptrAbove (p : Query.Cursor ι) (sp : UInt64) : PdaBump ι → Prop
   | .const _ => True
-  | .ix off => sp.toNat ≤ (p.ix.ptr + off).toNat ∧ (p.ix.ptr + off).toNat + 1 ≤ 2 ^ 64
   | .field i off =>
     sp.toNat ≤ (AccountView.dataPtr (p.slot i) + off).toNat ∧
     (AccountView.dataPtr (p.slot i) + off).toNat + 1 ≤ 2 ^ 64
 
 @[inline] def ptr (p : Query.Cursor ι) (constPtr : Ptr) : PdaBump ι → Ptr
   | .const _ => constPtr
-  | .ix off => p.ix.ptr + off
   | .field i off => AccountView.dataPtr (p.slot i) + off
 
 @[inline] def constVal : PdaBump ι → UInt8
@@ -250,12 +246,11 @@ theorem liftPdaSeedSpec_flatBytes {ι : Type} (spec : PdaSeedSpec ι) (x : Query
     let sz ← AccountView.dataLen (p.slot i)
     requireSpanFits sz off 8 err
 
-/-- Runtime bounds check for a `PdaBump` before any ix/field pointer dereference. -/
+/-- Runtime bounds check for a `PdaBump` before it is read from an account. -/
 @[inline] def PdaBump.requireFits {ι : Type} (bump : PdaBump ι) (p : Query.Cursor ι)
     (err : UInt64) : SolanaM Unit :=
   match bump with
   | .const _ => pure ()
-  | .ix off => requireSpanFits p.ix.len off 1 err
   | .field i off => do
     let sz ← AccountView.dataLen (p.slot i)
     requireSpanFits sz off 1 err
@@ -366,9 +361,6 @@ theorem requireBumpFits_eq {ι : Type} {l : Nat} {x : Query.Inputs ι} {p : Quer
     (¬ bump.fits x → bump.requireFits p err s = .err err s) := by
   cases bump with
   | const _ => exact ⟨fun _ => rfl, fun h => absurd trivial h⟩
-  | ix off =>
-    simp only [PdaBump.requireFits, hDec.ixLen, PdaBump.fits]
-    exact requireSpanFits_eq (UInt64.ofNat x.ix.size) off 1 err s
   | field i off =>
     simp only [PdaBump.requireFits, Bind.bind, SolanaM.bind, hDec.size i,
       PdaBump.fits, Query.Fits, AccountRegion.fits]

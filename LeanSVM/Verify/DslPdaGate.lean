@@ -86,10 +86,6 @@ theorem VerifiedPdaCheckExt.ptrsAbove_slotCursor {ι : Type} {c : Chain} {ms : L
     have hFit := hBnd.1.2.2.2.2
     cases hBm : chk.spec.bump with
     | const _ => trivial
-    | ix off =>
-      rw [hBm] at hFit
-      obtain ⟨h1, h2⟩ := slotCursor_ixPtr_above b off 1 (b.ixSlice_len_toNat ▸ hFit)
-      exact ⟨Nat.le_trans hSpHi h1, h2⟩
     | field i off =>
       rw [hBm] at hFit
       obtain ⟨h1, h2⟩ := slotCursor_fieldPtr_above b index full i off 1 hFit
@@ -125,7 +121,6 @@ structure PdaGate (ι : Type) where
 @[inline] def PdaBump.read {ι : Type} (bump : PdaBump ι) (p : Query.Cursor ι) : SolanaM UInt8 :=
   match bump with
   | .const b => pure b
-  | .ix off => loadU8 p.ix.ptr off
   | .field i off => loadU8 (AccountView.dataPtr (p.slot i)) off
 
 private theorem loadU8_of_mem {s t : SvmState} {p off : Ptr} {v : UInt8} (hMem : t.mem (p + off) = s.mem (p + off))
@@ -139,10 +134,6 @@ private theorem PdaBump.read_eq {ι : Type} {l : Nat} (bump : PdaBump ι) {x : Q
     bump.read p t = .ok (bump.byte x) t := by
   cases bump with
   | const _ => rfl
-  | ix off =>
-    refine loadU8_of_mem (hAbove _ hPtr.1) (hDec.argByteAt off (Nat.le_trans hFit ?_))
-    rw [UInt64.toNat_ofNat']
-    exact Nat.mod_le _ _
   | field i off => exact loadU8_of_mem (hAbove _ hPtr.1) (hDec.byte i off hFit)
 
 /-- The check with a given bump as a gate. -/
