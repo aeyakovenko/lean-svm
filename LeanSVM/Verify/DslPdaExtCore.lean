@@ -4,7 +4,8 @@ import LeanSVM.Verify.Hygiene
 /-!
 # LeanSVM.Verify.DslPdaExtCore
 
-Stack-lowering soundness (`requirePdaMatchesExt_exec`) and `VerifiedPdaCheckExt` (`lean-svm#137`):
+INTERNAL, use `PdaCheck` (`DslPdaCanonical`). The check with a given bump and its execution theorem
+(`requirePdaMatchesExt_exec`, `VerifiedPdaCheckExt`, `lean-svm#137`):
 - Exact `.ok`/`.err` reduction for `requirePdaMatchesExt` (`144B` stack, 0B heap) with `MemStackOr` & `SameMeta`.
 - `VerifiedPdaCheckExt` with `ok_iff`, `err_iff`, `ok_frame`, `oob_rejects`, and `liftPdaCheck`.
 -/
