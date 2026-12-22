@@ -180,16 +180,19 @@ def checkStatement (env : Environment) (thm : Name) (so : ByteArray) (entry : Na
   unless info.type.getAppFn.isConstOf ``LeanSVM.Svm.ChainRefines && args.size == 6 &&
       info.levelParams.isEmpty do
     .error s!"{thm} does not state ChainRefines"
+  let checkedName := thm ++ `checkedByDriver
   let decl := Declaration.thmDecl
-    { name := thm ++ `checkedByDriver, levelParams := [],
+    { name := checkedName, levelParams := [],
       type := expectedType so args[1]! args[2]! entry, value := mkConst thm }
-  if let .error e := env.addDeclCore 0 100000 decl none then
-    let why := match e with
-      | .declTypeMismatch .. => "declaration type mismatch"
-      | .other msg => msg
-      | _ => "kernel error"
-    .error s!"the kernel rejects {thm} as a theorem about this .so and {entry}: {why}"
-  let axs ← axiomsOf env thm
+  let env' ← match env.addDeclCore 0 100000 decl none with
+    | .ok env' => pure env'
+    | .error e =>
+      let why := match e with
+        | .declTypeMismatch .. => "declaration type mismatch"
+        | .other msg => msg
+        | _ => "kernel error"
+      .error s!"the kernel rejects {thm} as a theorem about this .so and {entry}: {why}"
+  let axs ← axiomsOf env' checkedName
   unless axs.all ([``propext, ``Classical.choice, ``Quot.sound].contains ·) do
     .error s!"unexpected axioms: {axs}"
   return axs
@@ -234,7 +237,14 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
   searchPathRef.modify (dir :: ·)
   let certEnv ← importModules #[{ module := Name.mkSimple modName }] {}
   let thm := Name.str (Name.mkSimple modName) "chainRefines_so"
-  match checkStatement certEnv thm so entry with
+  let shaThm := Name.str (Name.mkSimple modName) "so_sha256"
+  let checkAll : Except String (List Name) := do
+    let axs ← checkStatement certEnv thm so entry
+    let shaAxs ← axiomsOf certEnv shaThm
+    unless shaAxs.all ([``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+      .error s!"unexpected axioms in {shaThm}: {shaAxs}"
+    return axs
+  match checkAll with
   | .error e => fail e
   | .ok axs =>
     IO.println out.stdout
