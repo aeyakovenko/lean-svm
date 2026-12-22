@@ -301,7 +301,10 @@ theorem Decodes.extend {x : Inputs ι} {p : Cursor ι} {s : SvmState} (h : Decod
   restWalk := h.restWalk
 
 /-- Run `q` with the trailing account whose key is `key` as role `none`. Fails with `missing` if no
-trailing account has it, and with `dupErr` on reaching a duplicate marker. -/
+trailing account has it, and with `dupErr` on reaching a duplicate marker. It checks nothing about the
+account except the key: use `findTrailing`. A declared account is never found here (passed again it is a
+`dup` entry), so a handler that also accepts a declared account must compare with its declared accounts
+first. -/
 @[inline] def withTrailing (key : Key ι) (missing dupErr : UInt64) (q : Query (Option ι) l α) : Query ι l α :=
   ⟨fun p => findRun (key.ptr p) missing dupErr p.rest.start p.rest.count >>= fun acc => q.run (p.extend acc),
     fun x => findEval (key.get x) missing dupErr x.rest >>= fun e => q.eval (x.extend e),
@@ -321,7 +324,8 @@ trailing account has it, and with `dupErr` on reaching a duplicate marker. -/
       simp only [Bind.bind, SolanaM.bind, run]
       exact q.valid (h.extend view) (bound.2 e found)⟩
 
-/-- `withTrailing`, then the standard account check on the account found. `spec` refers to it as `none`. -/
+/-- `withTrailing`, then the standard account check on the account found. `spec` refers to it as `none`.
+As with `withTrailing`, a declared account is never found here: compare with the declared accounts first. -/
 @[inline] def findTrailing (key : Key ι) (missing dupErr : UInt64)
     (spec : VerifiedHandler.AccountSpec (Option ι)) (q : Query (Option ι) l α) : Query ι l α :=
   withTrailing key missing dupErr (spec.check none >>= fun _ => q)

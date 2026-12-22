@@ -1,3 +1,4 @@
+import LeanSVM.Verify.FrameAutoCore
 import LeanSVM.Verify.QueryUpdate
 import LeanSVM.Verify.QueryTrailing
 
@@ -89,6 +90,63 @@ private def firsts (b : TxSlotBundle c ms sg ix pid ms.length) : TxSlotBundle c 
     rw [isDup_eq i]
     simpa using h
 
+private theorem nextCursor_slot (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmState}
+    (frame : MemStackOr b.sPre t (fun _ => False)) {n : Nat} (lt : n < ms.length) :
+    AccountView.nextCursor (b.slotPtr n) t = .ok (b.slotPtr (n + 1)) t := by
+  have specLt : n < b.specs.length := by
+    rw [TxSlotBundle.specs, txAccSpecs_length]; exact lt
+  have valid := b.validInput.slotsValid n specLt
+  have dupEq : (b.specs[n]'specLt).isDup = (trailingEntry c ms sg ⟨n, lt⟩).dup :=
+    isDup_eq (c := c) (sg := sg) ⟨n, lt⟩ specLt
+  have span : SpanValid (b.slotPtr n) 1 := by
+    have at_ : (b.slotPtr n).toNat = ACC_MEM_LO.toNat + 8 + accOffsetNat b.specs n :=
+      b.validInput.accPtr_toNat (Nat.le_of_lt specLt)
+    have total := accOffsetNat_add_stride_le_total specLt
+    have bound := b.validInput.noWrap
+    have pos : 8 ≤ ((b.specs[n]'specLt).stride).toNat := by
+      unfold SerializedAccSpec.stride
+      cases h : (b.specs[n]'specLt).isDup with
+      | true => simp
+      | false =>
+        have valid' := valid
+        unfold ValidAccSlot at valid'
+        simp only [h, Bool.false_eq_true, ite_false] at valid'
+        have := accStride_bounds (b.specs[n]'specLt).dataLen valid'.2.2.2.2.2.2.2.2
+        simp only [Bool.false_eq_true, ite_false]
+        omega
+    have stack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+    refine ⟨by omega, ?_⟩
+    change (b.slotPtr n).toNat + 1 < 2 ^ 64
+    change ACC_MEM_LO.toNat + 8 + totalAccsBytes b.specs + 8 + (UInt64.ofNat ix.size).toNat + 32 < 2 ^ 64 at bound
+    omega
+  have marker : t.readU8 (b.slotPtr n) = b.sPre.readU8 (b.slotPtr n) := by
+    have := frame.readU8_outside span (off := 0) (by decide) id
+    rwa [u64_add_0] at this
+  have pre := (nextCursor_ok_iff ..).mp (b.nextCursor_at lt)
+  refine (nextCursor_ok_iff ..).mpr ⟨rfl, ?_⟩
+  rw [pre.2, marker]
+  split
+  · rename_i full
+    have nd : (b.specs[n]'specLt).isDup = false := by
+      cases h : (b.specs[n]'specLt).isDup with
+      | false => rfl
+      | true =>
+        unfold ValidAccSlot at valid
+        simp only [h, ite_true] at valid
+        change b.sPre.readU8 (b.slotPtr n) = _ ∧ _ at valid
+        exact absurd (valid.1.symm.trans (beq_iff_eq.mp full)) valid.2
+    have fact := slotFacts (firsts b) lt (by
+      simp [firsts, ← dupEq, nd])
+    have hdr : SpanValid (b.slotPtr n) 88 := by
+      have fit : (b.slotPtr n).toNat + 88 + (b.acct ⟨n, lt⟩).data.size + ABI.maxPermittedDataIncrease.toNat <
+          2 ^ 64 := fact.fits
+      have above : STACK_MEM_HI.toNat ≤ (b.slotPtr n).toNat := fact.above
+      refine ⟨above, ?_⟩
+      change (b.slotPtr n).toNat + 88 < 2 ^ 64
+      omega
+    rw [frame.readU64_outside hdr (off := ABI.accDataLenOffset) (by decide) (fun _ _ => id)]
+  · rfl
+
 private theorem walks (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmState}
     (frame : MemStackOr b.sPre t (fun _ => False)) (len : l ≤ ix.size) :
     ∀ (k n : Nat), ms.length - n = k → n ≤ ms.length →
@@ -139,31 +197,7 @@ private theorem walks (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmState}
     have marker : t.readU8 (b.slotPtr n) = b.sPre.readU8 (b.slotPtr n) := by
       have := frame.readU8_outside span (off := 0) (by decide) id
       rwa [u64_add_0] at this
-    have step : AccountView.nextCursor (b.slotPtr n) t = .ok (b.slotPtr (n + 1)) t := by
-      have pre := (nextCursor_ok_iff ..).mp (b.nextCursor_at lt)
-      refine (nextCursor_ok_iff ..).mpr ⟨rfl, ?_⟩
-      rw [pre.2, marker]
-      split
-      · rename_i full
-        have nd : (b.specs[n]'specLt).isDup = false := by
-          cases h : (b.specs[n]'specLt).isDup with
-          | false => rfl
-          | true =>
-            unfold ValidAccSlot at valid
-            simp only [h, ite_true] at valid
-            change b.sPre.readU8 (b.slotPtr n) = _ ∧ _ at valid
-            exact absurd (valid.1.symm.trans (beq_iff_eq.mp full)) valid.2
-        have fact := slotFacts (firsts b) lt (by
-          simp [firsts, ← dupEq, nd])
-        have hdr : SpanValid (b.slotPtr n) 88 := by
-          have fit : (b.slotPtr n).toNat + 88 + (b.acct ⟨n, lt⟩).data.size + ABI.maxPermittedDataIncrease.toNat <
-              2 ^ 64 := fact.fits
-          have above : STACK_MEM_HI.toNat ≤ (b.slotPtr n).toNat := fact.above
-          refine ⟨above, ?_⟩
-          change (b.slotPtr n).toNat + 88 < 2 ^ 64
-          omega
-        rw [frame.readU64_outside hdr (off := ABI.accDataLenOffset) (by decide) (fun _ _ => id)]
-      · rfl
+    have step := nextCursor_slot b frame lt
     refine ⟨fun err => ?_, fun first => ?_, b.slotPtr (n + 1), step, ih (n + 1) (by omega) (by omega)⟩
     · have run : AccountView.requireNonDup (b.slotPtr n) err t =
           SolanaM.require (t.readU8 (b.slotPtr n) == ABI.nonDupMarker) err t := by
@@ -220,6 +254,104 @@ theorem decodeTrailing (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι �
     have := b.hB.1
     omega
   simp [trailingCursor, trailingInputs, trailingEntries, Nat.mod_eq_of_lt small]
+
+/-- The lookup returns the record of a later transaction position: the one the model finds. -/
+theorem findRun_slot (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmState}
+    (frame : MemStackOr b.sPre t (fun _ => False)) {key : Ptr} {k : Pubkey} {missing dupErr : UInt64}
+    (hk : readPubkey t key = k) {acc : AccountView} {u : SvmState} :
+    ∀ (m n : Nat), ms.length - n = m → n ≤ ms.length →
+      findRun key missing dupErr (b.slotPtr n) (UInt64.ofNat m) t = .ok acc u →
+      ∃ j : Fin ms.length, n ≤ j.val ∧ acc = b.slotPtr j.val ∧
+        findEval k missing dupErr (trailingEntries c ms sg n) = .ok (trailingEntry c ms sg j) := by
+  have big : ms.length < 2 ^ 64 := by
+    have := b.hB.1
+    omega
+  intro m
+  induction m with
+  | zero =>
+    intro n _ _ run
+    rw [findRun, dite_eq_left (show UInt64.ofNat 0 = 0 from rfl)] at run
+    cases run
+  | succ m ih =>
+    intro n hm hn run
+    have lt : n < ms.length := by omega
+    have split : trailingEntries c ms sg n =
+        trailingEntry c ms sg ⟨n, lt⟩ :: trailingEntries c ms sg (n + 1) := by
+      unfold trailingEntries
+      rw [List.drop_eq_getElem_cons (by simpa using lt), List.map_cons, List.getElem_finRange]
+      rfl
+    have some_ : (UInt64.ofNat (m + 1)) ≠ 0 := by
+      intro h
+      have := congrArg UInt64.toNat h
+      rw [UInt64.toNat_ofNat_of_lt' (by change _ < 2 ^ 64; omega)] at this
+      exact absurd this (Nat.succ_ne_zero m)
+    have less : UInt64.ofNat (m + 1) - 1 = UInt64.ofNat m := by
+      rw [UInt64.ofNat_add]
+      exact UInt64.add_sub_cancel ..
+    have walk := walks (c := c) (sg := sg) b frame (l := 0) (Nat.zero_le _) _ n rfl hn
+    rw [split] at walk
+    obtain ⟨marker, reads, _⟩ := walk
+    rw [findRun, dite_eq_right some_] at run
+    cases hd : (trailingEntry c ms sg ⟨n, lt⟩).dup with
+    | true =>
+      simp only [Bind.bind, SolanaM.bind, marker, hd, ite_true] at run
+      cases run
+    | false =>
+      have eq : pubkeyEq (AccountView.keyPtr (b.slotPtr n)) key t =
+          .ok (decide ((trailingEntry c ms sg ⟨n, lt⟩).key = k)) t :=
+        (pubkeyEq_ok_iff ..).mpr ⟨by rw [(reads hd).key, hk], rfl⟩
+      simp only [Bind.bind, SolanaM.bind, marker, hd, Bool.false_eq_true, ite_false, eq, decide_eq_true_eq] at run
+      rw [split, findEval]
+      simp only [hd, Bool.false_eq_true, ite_false]
+      split at run
+      · rename_i hit
+        cases run
+        exact ⟨⟨n, lt⟩, Nat.le_refl _, rfl, ite_eq_left hit⟩
+      · rename_i miss
+        simp only [SolanaM.bind, nextCursor_slot b frame lt, less] at run
+        obtain ⟨j, after, same, found⟩ := ih (n + 1) (by omega) (by omega) run
+        exact ⟨j, by omega, same, (ite_eq_right miss).trans found⟩
+
+open FrameAuto TxCommitFrame in
+/-- The frame fact for a found account of a serialized transaction: after writes to the data of other accounts
+(and to the stack) it reads as before. -/
+theorem readsAs_trailing (b : TxSlotBundle c ms sg ix pid ms.length) {j : Fin ms.length}
+    (first : (trailingEntry c ms sg j).dup = false) {dirty : List (Fin ms.length)} (clean : j ∉ dirty)
+    {t : SvmState} (frame : MemStackOr b.sPre t (dirtyData b dirty)) :
+    ReadsAs t (b.slotPtr j.val) (trailingEntry c ms sg j) := by
+  have split : trailingEntries c ms sg j.val =
+      trailingEntry c ms sg j :: trailingEntries c ms sg (j.val + 1) := by
+    unfold trailingEntries
+    rw [List.drop_eq_getElem_cons (by simp), List.map_cons, List.getElem_finRange]
+    rfl
+  have walk := walks (c := c) (sg := sg) b (MemStackOr.refl b.sPre _) (l := 0) (Nat.zero_le _) _ j.val rfl
+    (Nat.le_of_lt j.isLt)
+  rw [split] at walk
+  have view := walk.2.1 first
+  have full : (firsts b).nonDup j = true := by simp [firsts, first]
+  have fact := slotFacts (firsts b) j.isLt full
+  have fit : (b.slotPtr j.val).toNat + 88 + (b.acct j).data.size + ABI.maxPermittedDataIncrease.toNat <
+      2 ^ 64 := fact.fits
+  have above : STACK_MEM_HI.toNat ≤ (b.slotPtr j.val).toNat := fact.above
+  have size : (trailingEntry c ms sg j).acct.data.size = (b.acct j).data.size := rfl
+  refine view.frame (by omega) fun x lo hi => frame x ?_
+  rintro (stack | written)
+  · change x.toNat < STACK_MEM_HI.toNat at stack
+    omega
+  · have base : b.slotPtr j.val = (firsts b).slotPtr j.val := rfl
+    have same : ((firsts b).acct j).data.size = (b.acct j).data.size := rfl
+    have within : WithinSlot (firsts b) j x 1 := by
+      unfold WithinSlot slotSize
+      rw [← base, same]
+      have one : (1 : UInt64).toNat = 1 := rfl
+      omega
+    have also : dirtyData (firsts b) dirty x := by
+      obtain ⟨j', listed, nd, inside⟩ := written
+      have := b.hNonDup j' nd
+      rw [isDup_eq] at this
+      exact ⟨j', listed, by simp [firsts, this], inside⟩
+    exact not_dirtyData_of_clean_slot (b := firsts b) within full clean
+      (show inSpan x 1 x from ⟨Nat.le_refl _, by change x.toNat < x.toNat + 1; omega⟩) also
 
 /-- A query over the trailing accounts computes its result on the serialized input and leaves it unchanged. -/
 theorem run_trailing_eq {α : Type} (q : Query ι l α) (b : TxSlotBundle c ms sg ix pid ms.length)
@@ -333,7 +465,7 @@ theorem verify_trailing {n : Nat} (h : VerifiedHandler (Fin n) len α β) (safe 
 theorem accepted {ι : Type} (h : VerifiedHandler ι len α β) {x : Inputs ι} {slot : UInt64}
     {pda : Pubkey → Pubkey → Prop} {s : Scope} {st t : SvmState} {prog : SolanaM Unit} {W : Ptr → Prop}
     {view : SvmState → Prop} (v : Verified (h.model x slot) pda s c st prog W view) (ok : prog st = .ok () t) :
-    (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ ∃ a, h.read.eval x = .ok a := by
+    (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) ∧ ∃ a, h.read.eval x = .ok a := by
   have valid := v.valid
   rw [ok] at valid
   cases valid with
@@ -347,8 +479,8 @@ theorem accepted {ι : Type} (h : VerifiedHandler ι len α β) {x : Inputs ι} 
       change (guardedRead h.specs h.errAlias h.distinct h.read).eval x = .ok a at read
       unfold guardedRead at read
       obtain ⟨⟨⟩, specs, rest⟩ := Query.query_bind.mp read
-      obtain ⟨_, _, body⟩ := Query.query_bind.mp rest
-      exact ⟨(checkSpecs_eval_ok_iff _ _).mp specs, a, body⟩
+      obtain ⟨_, apart, body⟩ := Query.query_bind.mp rest
+      exact ⟨(checkSpecs_eval_ok_iff _ _).mp specs, (checkDistinct_eval_ok_iff _ _ _).mp apart, a, body⟩
 
 end VerifiedHandler
 end LeanSVM.Verify.VerifiedHandler

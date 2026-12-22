@@ -34,6 +34,12 @@ fn compile() -> Vec<u8> {
 
 const FLOOR: u64 = 1000;
 
+#[derive(PartialEq)]
+enum Repeat {
+    Ahead,
+    Behind,
+}
+
 struct Market {
     owner_is_program: bool,
     price: u64,
@@ -41,8 +47,8 @@ struct Market {
 }
 
 /// Run with `before` unrelated accounts of the given data lengths, then the named market, if any.
-/// `repeat` passes the first unrelated account a second time, ahead of the market.
-fn run(elf: &[u8], before: &[usize], market: Option<Market>, repeat: bool) -> (Result<u64, u32>, u64) {
+/// `repeat` passes the first unrelated account a second time, ahead of the market or behind it.
+fn run(elf: &[u8], before: &[usize], market: Option<Market>, repeat: Option<Repeat>) -> (Result<u64, u32>, u64) {
     let mut svm = LiteSVM::new();
     let program = Address::new_from_array([7; 32]);
     svm.add_program(program, elf).unwrap();
@@ -71,8 +77,9 @@ fn run(elf: &[u8], before: &[usize], market: Option<Market>, repeat: bool) -> (R
         put(&mut svm, key, program, data);
         metas.push(AccountMeta::new_readonly(key, false));
     }
-    if repeat {
-        metas.push(AccountMeta::new_readonly(Address::new_from_array([100; 32]), false));
+    let again = AccountMeta::new_readonly(Address::new_from_array([100; 32]), false);
+    if repeat == Some(Repeat::Ahead) {
+        metas.push(again.clone());
     }
     if let Some(market) = market {
         let mut data = vec![0u8; market.len];
@@ -82,6 +89,9 @@ fn run(elf: &[u8], before: &[usize], market: Option<Market>, repeat: bool) -> (R
         let owner = if market.owner_is_program { program } else { Address::new_from_array([9; 32]) };
         put(&mut svm, named, owner, data);
         metas.push(AccountMeta::new_readonly(named, false));
+    }
+    if repeat == Some(Repeat::Behind) {
+        metas.push(again);
     }
     let ix = Instruction { program_id: program, accounts: metas, data: vec![] };
     let message = Message::new(&[ix], Some(&payer.pubkey()));
@@ -108,25 +118,26 @@ fn good(price: u64, len: usize) -> Option<Market> {
 fn lookup_among_trailing_accounts() {
     let elf = compile();
     // The named market alone, and last after many accounts, with data lengths of every alignment.
-    let lengths: Vec<usize> = (0..24).map(|i| [0, 1, 7, 8, 9, 17, 33, 165][i % 8]).collect();
+    let lengths: Vec<usize> = (0..24).map(|i| i % 8 + [0, 8, 160][i / 8]).collect();
     let mut units = Vec::new();
     for n in [0, 1, 8, 24] {
-        let (result, cu) = run(&elf, &lengths[..n], good(1234, 19), false);
+        let (result, cu) = run(&elf, &lengths[..n], good(1234, 19), None);
         assert_eq!(result, Ok(1234), "{n} accounts before the market");
         println!("{n} accounts before the named one: {cu} CU");
         units.push(cu);
     }
     println!("per account walked past: {:.1} CU", (units[3] - units[1]) as f64 / 23.0);
     // Exactly at the floor passes, one below fails.
-    assert_eq!(run(&elf, &[], good(FLOOR, 16), false).0, Ok(FLOOR));
-    assert_eq!(run(&elf, &[], good(FLOOR - 1, 16), false).0, Err(11));
+    assert_eq!(run(&elf, &[], good(FLOOR, 16), None).0, Ok(FLOOR));
+    assert_eq!(run(&elf, &[], good(FLOOR - 1, 16), None).0, Err(11));
     // No trailing account at all, and only other accounts.
-    assert_eq!(run(&elf, &[], None, false).0, Err(7));
-    assert_eq!(run(&elf, &lengths[..8], None, false).0, Err(7));
-    // A repeated account ahead of the market.
-    assert_eq!(run(&elf, &[24], good(1234, 16), true).0, Err(8));
+    assert_eq!(run(&elf, &[], None, None).0, Err(7));
+    assert_eq!(run(&elf, &lengths[..8], None, None).0, Err(7));
+    // A repeated account is refused ahead of the market; behind it the walk has already stopped.
+    assert_eq!(run(&elf, &[24], good(1234, 16), Some(Repeat::Ahead)).0, Err(8));
+    assert_eq!(run(&elf, &[24], good(1234, 16), Some(Repeat::Behind)).0, Ok(1234));
     // The account check on the one found: owner, then size.
     let foreign = Some(Market { owner_is_program: false, price: 1234, len: 16 });
-    assert_eq!(run(&elf, &[24], foreign, false).0, Err(9));
-    assert_eq!(run(&elf, &[24], good(1234, 15), false).0, Err(10));
+    assert_eq!(run(&elf, &[24], foreign, None).0, Err(9));
+    assert_eq!(run(&elf, &[24], good(1234, 15), None).0, Err(10));
 }

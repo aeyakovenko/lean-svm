@@ -15,7 +15,7 @@ open LeanSVM.Verify.VerifiedHandler (VerifiedHandler AccountSpec prefixIndex gua
 
 namespace LeanSVM.Verify.QueryTrailingTest
 
-/-- The market named at `table[0]` belongs to the program and has 16 bytes. -/
+/-- The market named at `table[0]` belongs to the program and has at least 16 bytes. -/
 def marketSpec : AccountSpec (Option (Fin 2)) := { owner := .program, minSize := 16, errOwner := 9, errSize := 10 }
 
 /-- Its price is at least the number at `table[64]`. -/
@@ -29,7 +29,7 @@ def marketSpec : AccountSpec (Option (Fin 2)) := { owner := .program, minSize :=
 /-- A second market, named at `table[32]`: its walk starts from the first trailing account again. -/
 @[inline] def twoQ : Query (Fin 2) 0 (UInt64 × UInt64) := do
   let a ← priceQ
-  let b ← withTrailing (.field 0 32) 7 8 (word none 8)
+  let b ← findTrailing (.field 0 32) 7 8 marketSpec (word none 8)
   return (a, b)
 
 def trailingEntry (input : Ptr) : SolanaM Unit := do
@@ -134,7 +134,7 @@ theorem recordEntry_sound {t : SvmState} (ok : recordEntry ACC_MEM_LO { b.sPre w
       (c.acctOrEmpty ms[j].key).owner = pid ∧ 16 ≤ (c.acctOrEmpty ms[j].key).data.size ∧
       byteArrayReadU64 (c.acctOrEmpty table).data 64 ≤ byteArrayReadU64 (c.acctOrEmpty ms[j].key).data 8 := by
   intro table
-  obtain ⟨_, price, read⟩ := record.accepted (recordEntry_verified b hn full sp) ok
+  obtain ⟨_, _, price, read⟩ := record.accepted (recordEntry_verified b hn full sp) ok
   change (findEval _ 7 8 _).bind _ = .ok price at read
   obtain ⟨e, found, read⟩ := succeeds_bind.mp read
   obtain ⟨mem, key, _⟩ := findEval_ok found
@@ -161,6 +161,44 @@ theorem recordEntry_refuses (absent : ∀ j : Fin ms.length, 2 ≤ j.val → ms[
     exact absurd key (absent j after)
 
 end Chain
+
+/-! One successful and one refused run on concrete accounts. -/
+
+private def kP : Pubkey := ⟨9, 0, 0, 0⟩
+
+private def bytes (size : Nat) (words : List (Nat × UInt64)) : ByteArray :=
+  words.foldl (fun b p => (List.range 8).foldl (fun b i => b.set! (p.1 + i) (p.2 >>> (8 * i).toUInt64).toUInt8) b)
+    ⟨Array.replicate size 0⟩
+
+/-- `kA` is the table and names `kC` with floor 3; `kC` has the price 5; `kB` is any other account. -/
+private def chain : Chain :=
+  { accts := fun k =>
+      if k = kA then some { key := k, lamports := 1, owner := kP, data := bytes 80 [(0, 3), (64, 3)] }
+      else if k = kC then some { key := k, lamports := 1, owner := kP, data := bytes 16 [(8, 5)] }
+      else none
+    keysConsistent := fun k a found => by
+      split at found
+      · cases found; rfl
+      · split at found
+        · cases found; rfl
+        · cases found }
+
+private def tx (market : Pubkey) : List TxAccMeta := [⟨kA, true⟩, ⟨kB, false⟩, ⟨market, false⟩]
+
+private def ran (market : Pubkey) : Bool :=
+  match recordEntry ACC_MEM_LO (serializeTx chain (tx market) [] ⟨#[]⟩ kP) with
+  | .ok _ _ => true
+  | .err _ _ => false
+
+/-- The run succeeds and the table holds the price where it held zero. -/
+theorem record_runs :
+    ran kC = true ∧ byteArrayReadU64 (chain.acctOrEmpty kA).data 72 = 0 ∧
+    byteArrayReadU64 ((executeChainTxn chain kP (fun p s => recordEntry p s) (tx kC) []
+      ⟨#[]⟩).acctOrEmpty kA).data 72 = 5 := by
+  decide +kernel
+
+/-- With another account in the market's place it is refused. -/
+theorem record_refused_run : ran kB = false := by decide +kernel
 
 end LeanSVM.Verify.QueryTrailingTest
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.QueryTrailingTest."
