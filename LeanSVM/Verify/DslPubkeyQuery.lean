@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslUnrollAttr
 import LeanSVM.Verify.DslSubWordAndSize
 import LeanSVM.Verify.DslArith
 import LeanSVM.Verify.Hygiene
@@ -115,7 +116,7 @@ variable {ι : Type} {l : Nat}
     exact (loadPubkeyAt_ok_iff _ 0 _ _ _).mpr ⟨by simpa [Key.ptr, Key.get, u64_add_0] using hk.symm, rfl⟩⟩
 
 /-- Read a 32-byte `Pubkey` stored at byte offset `off` inside account slot `i`'s data buffer. -/
-@[inline] def pubkeyField (i : ι) (off : UInt64) : Query ι l Pubkey :=
+@[inline, dsl_unroll] def pubkeyField (i : ι) (off : UInt64) : Query ι l Pubkey :=
   ⟨fun p => do
       let base := AccountView.dataPtr (p.slot i)
       let w0 ← loadU64 base off

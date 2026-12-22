@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslUnrollAttr
 import LeanSVM.Verify.DslGenericEntry
 
 /-!
@@ -243,7 +244,7 @@ theorem ReadsAs.frame {s t : SvmState} {acc : AccountView} {e : TrailEntry} (vie
     rw [value]
 
 /-- The declared roles plus the looked-up account as `none`. -/
-@[inline] def Cursor.extend (p : Cursor ι) (acc : AccountView) : Cursor (Option ι) :=
+@[inline, dsl_unroll] def Cursor.extend (p : Cursor ι) (acc : AccountView) : Cursor (Option ι) :=
   ⟨fun | none => acc | some i => p.slot i, p.ix, p.pid, p.rest⟩
 
 def Inputs.extend (x : Inputs ι) (e : TrailEntry) : Inputs (Option ι) where
@@ -305,7 +306,7 @@ trailing account has it, and with `dupErr` on reaching a duplicate marker. It ch
 account except the key: use `findTrailing`. A declared account is never found here (passed again it is a
 `dup` entry), so a handler that also accepts a declared account must compare with its declared accounts
 first. -/
-@[inline] def withTrailing (key : Key ι) (missing dupErr : UInt64) (q : Query (Option ι) l α) : Query ι l α :=
+@[inline, dsl_unroll] def withTrailing (key : Key ι) (missing dupErr : UInt64) (q : Query (Option ι) l α) : Query ι l α :=
   ⟨fun p => findRun (key.ptr p) missing dupErr p.rest.start p.rest.count >>= fun acc => q.run (p.extend acc),
     fun x => findEval (key.get x) missing dupErr x.rest >>= fun e => q.eval (x.extend e),
     fun x => key.fits x ∧
@@ -326,13 +327,13 @@ first. -/
 
 /-- `withTrailing`, then the standard account check on the account found. `spec` refers to it as `none`.
 As with `withTrailing`, a declared account is never found here: compare with the declared accounts first. -/
-@[inline] def findTrailing (key : Key ι) (missing dupErr : UInt64)
+@[inline, dsl_unroll] def findTrailing (key : Key ι) (missing dupErr : UInt64)
     (spec : VerifiedHandler.AccountSpec (Option ι)) (q : Query (Option ι) l α) : Query ι l α :=
   withTrailing key missing dupErr (spec.check none >>= fun _ => q)
 
 /-- `n` declared accounts, then any number of trailing accounts for `withTrailing`. Unroll with
 `unroll_entry_flat`. -/
-@[inline] def withPrefixTrailing {β : Type} (n : Nat) (input : Ptr) (dupErr : UInt64)
+@[inline, dsl_unroll] def withPrefixTrailing {β : Type} (n : Nat) (input : Ptr) (dupErr : UInt64)
     (kont : Cursor (Fin n) → SolanaM β) : SolanaM β := do
   let num ← Input.numAccounts input
   SolanaM.require (num >= UInt64.ofNat n) Err.notEnoughAccountKeys

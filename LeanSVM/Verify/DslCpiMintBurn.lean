@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslUnrollAttr
 import LeanSVM.Verify.DslCpiEffect
 import LeanSVM.Verify.DslCpiTraceErr
 import LeanSVM.Verify.SignedMint
@@ -382,7 +383,7 @@ namespace SplMintToCall
 variable {ι α β : Type} (call : SplMintToCall ι α β)
 
 /-- Execute the SPL `MintTo` CPI via `CPI.tokenMintToSigned`. -/
-@[inline] def run (a : α) (b : β) (cur : Query.Cursor ι) : SolanaM Unit :=
+@[inline, dsl_unroll] def run (a : α) (b : β) (cur : Query.Cursor ι) : SolanaM Unit :=
   CPI.tokenMintToSigned (cur.slot call.tokProg) (cur.slot call.mint) (cur.slot call.dest)
     (cur.slot call.auth) (call.amount a b) call.tag
     (AccountView.keyPtr (cur.slot call.seedAcct)) (call.bump a)
@@ -409,7 +410,7 @@ def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β) : Contract
   splMintToContract db (x.key call.mint) (x.key call.dest) (call.amount a b)
 
 /-- `CalleePostSpec` for `SplMintToCall` pinned to classic SPL Token (`splTokenProgId`). -/
-@[inline] def toCalleePostSpec : CalleePostSpec ι α β where
+@[inline, dsl_unroll] def toCalleePostSpec : CalleePostSpec ι α β where
   programId := splTokenProgId
   invoke := fun _ a _ b cur => call.run a b cur
   childScope := call.childScope
@@ -422,7 +423,7 @@ def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β) : Contract
 
 /-- Conditional `CpiEffect` for `SplMintToCall` that skips the CPI when `amount == 0` and uses
     `emptyChildScope` when `scopeActive x = false`. -/
-@[inline] def toCpiEffectWhenNonZero (scopeActive : Query.Inputs ι → Bool) : CpiEffect ι α β :=
+@[inline, dsl_unroll] def toCpiEffectWhenNonZero (scopeActive : Query.Inputs ι → Bool) : CpiEffect ι α β :=
   .calleeCall call.tokProg [call.mint, call.dest]
     (whenCalleeSpec (fun a b => call.amount a b != 0) scopeActive call.toCalleePostSpec)
 
@@ -513,7 +514,7 @@ namespace SplBurnCall
 variable {ι α β : Type} (call : SplBurnCall ι α β)
 
 /-- Execute the SPL `Burn` CPI via `CPI.tokenBurn` (0 PDA signer seeds). -/
-@[inline] def run (a : α) (b : β) (cur : Query.Cursor ι) : SolanaM Unit :=
+@[inline, dsl_unroll] def run (a : α) (b : β) (cur : Query.Cursor ι) : SolanaM Unit :=
   CPI.tokenBurn (cur.slot call.tokProg) (cur.slot call.account) (cur.slot call.mint)
     (cur.slot call.auth) (call.amount a b)
 
@@ -528,7 +529,7 @@ def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β) : Contract
   splBurnContract db (x.key call.account) (x.key call.mint) (x.key call.auth) (call.amount a b)
 
 /-- `CalleePostSpec` for `SplBurnCall` pinned to classic SPL Token (`splTokenProgId`). -/
-@[inline] def toCalleePostSpec : CalleePostSpec ι α β where
+@[inline, dsl_unroll] def toCalleePostSpec : CalleePostSpec ι α β where
   programId := splTokenProgId
   invoke := fun _ a _ b cur => call.run a b cur
   childScope := call.childScope
@@ -541,7 +542,7 @@ def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β) : Contract
 
 /-- Conditional `CpiEffect` for `SplBurnCall` that skips the CPI when `amount == 0` and uses
     `emptyChildScope` when `scopeActive x = false`. -/
-@[inline] def toCpiEffectWhenNonZero (scopeActive : Query.Inputs ι → Bool) : CpiEffect ι α β :=
+@[inline, dsl_unroll] def toCpiEffectWhenNonZero (scopeActive : Query.Inputs ι → Bool) : CpiEffect ι α β :=
   .calleeCall call.tokProg [call.account, call.mint]
     (whenCalleeSpec (fun a b => call.amount a b != 0) scopeActive call.toCalleePostSpec)
 

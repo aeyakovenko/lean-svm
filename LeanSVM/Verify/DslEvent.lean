@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslUnrollAttr
 import Lean
 import LeanSVM.Verify.VerifiedHandler
 import LeanSVM.Verify.DslArith
@@ -732,8 +733,9 @@ def withUnrollDepth {α : Type} (x : TermElabM α) : TermElabM α :=
   withTheReader Core.Context (fun c => { c with maxRecDepth := max c.maxRecDepth 4096 }) x
 
 private def unrollHandlerCore (extra : Array Name) (e : Expr) : TermElabM Expr := withUnrollDepth do
+  let base := unrollBaseDecls ++ (← LeanSVM.Verify.DslUnroll.dslUnrollDecls)
   let mut thms : SimpTheorems := {}
-  for n in unrollBaseDecls ++ extra do
+  for n in base ++ extra do
     thms ← thms.addDeclToUnfold n
   for n in unrollRflLemmas do
     thms ← thms.addConst n
@@ -741,7 +743,7 @@ private def unrollHandlerCore (extra : Array Name) (e : Expr) : TermElabM Expr :
     (config := { zeta := true, beta := true, iota := true, proj := true, decide := true })
     (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
   let (e1, _) ← dsimp e ctx
-  let (e2, hCtrl?) ← lowerDslControl (unrollBaseDecls ++ extra) unrollRflLemmas e1
+  let (e2, hCtrl?) ← lowerDslControl (base ++ extra) unrollRflLemmas e1
   let (e3, hPk?) ← lowerPubkeyEq4 e2
   let ty ← inferType e
   let proof ← match hCtrl?, hPk? with

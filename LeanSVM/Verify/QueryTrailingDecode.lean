@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslUnrollAttr
 import LeanSVM.Verify.FrameAutoCore
 import LeanSVM.Verify.QueryUpdate
 import LeanSVM.Verify.QueryTrailing
@@ -442,7 +443,7 @@ variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {
 namespace VerifiedHandler
 
 /-- `entry` for a handler whose read looks accounts up among those after the declared ones. -/
-@[inline] def entryTrailing {n : Nat} (h : VerifiedHandler (Fin n) len α β) (clock : SolanaM UInt64)
+@[inline, dsl_unroll] def entryTrailing {n : Nat} (h : VerifiedHandler (Fin n) len α β) (clock : SolanaM UInt64)
     (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit :=
   withPrefixTrailing n input dupErr fun cur => h.run clock cur
 

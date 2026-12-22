@@ -92,3 +92,4 @@ import LeanSVM.Verify.DslCpiBurnWitnessTest
 import LeanSVM.Verify.DslCreateRecordTest
 import Examples.JoinPerfRegression
 import LeanSVM.Verify.QueryTrailingTest
+import LeanSVM.Verify.DslUnrollAttrTest

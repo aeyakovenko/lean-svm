@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslUnrollAttr
 import LeanSVM.Verify.TypedTrail
 import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.CpiInvokeAuto
@@ -36,7 +37,7 @@ inductive DupRole where | distinct | dupOf (prev : Nat) deriving DecidableEq, Re
 def DupRole.WellFormed {k : Nat} (roles : Fin k → DupRole) : Prop :=
   ∀ i : Fin k, match roles i with
     | .distinct => True | .dupOf prev => ∃ hp : prev < i.val, roles ⟨prev, Nat.lt_trans hp i.isLt⟩ = .distinct
-@[inline] def resolveRole {k : Nat} (roles : Fin k → DupRole) (raw : Fin k → AccountView) (err : UInt64)
+@[inline, dsl_unroll] def resolveRole {k : Nat} (roles : Fin k → DupRole) (raw : Fin k → AccountView) (err : UInt64)
     (i : Fin k) : SolanaM AccountView := match roles i with
   | .distinct => AccountView.requireNonDup (raw i) err >>= fun _ => pure (raw i)
   | .dupOf prev => if h : prev < k then
@@ -49,7 +50,7 @@ def ResolvedSlotOk (input : Ptr) (specs : List SerializedAccSpec) {k : Nat} (hk 
     (∃ (hp : prev < specs.length), v = accPtr input specs prev ∧ (specs[prev]'hp).isDup = false ∧
       (specs[i.val]'(Nat.lt_of_lt_of_le i.isLt hk)).isDup = true ∧
       (specs[i.val]'(Nat.lt_of_lt_of_le i.isLt hk)).dupIdx = UInt8.ofNat prev)
-@[inline] def walkDupPrefix {k : Nat} {α : Type} (roles : Fin k → DupRole) (err : UInt64) :
+@[inline, dsl_unroll] def walkDupPrefix {k : Nat} {α : Type} (roles : Fin k → DupRole) (err : UInt64) :
     (rem start : Nat) → (start + rem = k) → AccountView → (Fin k → AccountView) →
     ((Fin k → AccountView) → Ptr → SolanaM α) → SolanaM α
   | 0, _, _, cur, acc, cont => cont acc cur
@@ -57,7 +58,7 @@ def ResolvedSlotOk (input : Ptr) (specs : List SerializedAccSpec) {k : Nat} (hk 
     resolveRole roles (fun j => if j.val = start then cur else acc j) err ⟨start, by omega⟩ >>= fun v =>
       AccountView.nextCursor cur >>= fun nxt =>
         walkDupPrefix roles err rem (start + 1) (by omega) nxt (fun j => if j.val = start then v else acc j) cont
-@[inline] def withPrefixWithDup {α : Type} (k : Nat) (roles : Fin k → DupRole) (input : Ptr)
+@[inline, dsl_unroll] def withPrefixWithDup {α : Type} (k : Nat) (roles : Fin k → DupRole) (input : Ptr)
     (dupErr : UInt64 := Err.invalidAccountData)
     (cont : (Fin k → AccountView) → Ptr → UInt64 → IxData → Ptr → SolanaM α) : SolanaM α :=
   Input.numAccounts input >>= fun n => SolanaM.require (n >= UInt64.ofNat k) Err.notEnoughAccountKeys >>= fun _ =>

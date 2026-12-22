@@ -311,9 +311,10 @@ private def peelEntryToFlat (e : Expr) : MetaM (Expr × Option Expr) := do
 private def unrollEntryCore (allowPeel : Bool) (extra : Array Name) (e : Expr) : TermElabM Expr :=
     DslEvent.withUnrollDepth do
   let autoDecls ← collectDslDecls e
+  let base := entryBaseDecls ++ (← LeanSVM.Verify.DslUnroll.dslUnrollDecls)
   let (workExpr, stepPrf?) ← if allowPeel then peelEntryToFlat e else pure (e, none)
   let mut thms : SimpTheorems := {}
-  for n in entryBaseDecls ++ autoDecls ++ extra do
+  for n in base ++ autoDecls ++ extra do
     thms ← thms.addDeclToUnfold n
   for n in entryRflLemmas do
     thms ← thms.addConst n
@@ -324,7 +325,7 @@ private def unrollEntryCore (allowPeel : Bool) (extra : Array Name) (e : Expr) :
   let ty ← inferType e
   let (e1, _) ← dsimp workExpr ctx (simprocs := #[simprocs])
   let e1 ← betaReduceFinCases e1
-  let (e2, hCtrl?) ← DslEvent.lowerDslControl (entryBaseDecls ++ autoDecls ++ extra)
+  let (e2, hCtrl?) ← DslEvent.lowerDslControl (base ++ autoDecls ++ extra)
     entryRflLemmas e1
   let e2 ← betaReduceFinCases e2
   let (e3, hPk?) ← DslEvent.lowerPubkeyEq4 e2

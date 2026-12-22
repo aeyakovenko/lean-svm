@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslUnrollAttr
 import LeanSVM.Verify.VerifiedCpiHandler
 import LeanSVM.Verify.Token2022Specs
 import LeanSVM.Verify.Token2022Cpi
@@ -16,7 +17,7 @@ open LeanSVM.AccountView (dataPtr)
 
 /-! ### 1. Token-2022 165B / 170B+ ATA Guard, Mint Policy (No PermanentDelegate), & Key Pinning -/
 abbrev TOKEN2022_ATA_SIZE : UInt64 := 170
-@[inline] def requirePubkeyEq (acc : AccountView) (expected : Pubkey)
+@[inline, dsl_unroll] def requirePubkeyEq (acc : AccountView) (expected : Pubkey)
     (err : UInt64 := Err.incorrectProgramId) : SolanaM Unit := do
   let key := AccountView.keyPtr acc
   let w0 ← loadU64 key 0

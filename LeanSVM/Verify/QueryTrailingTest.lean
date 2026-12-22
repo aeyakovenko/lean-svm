@@ -34,8 +34,7 @@ def marketSpec : AccountSpec (Option (Fin 2)) :=
   return (a, b)
 
 def trailingEntry (input : Ptr) : SolanaM Unit := do
-  unroll_entry_flat [priceQ, twoQ, withPrefixTrailing, findTrailing, withTrailing, Cursor.extend,
-    AccountSpec.check, marketSpec]
+  unroll_entry_flat [priceQ, twoQ, marketSpec]
     (withPrefixTrailing 2 input 1 fun cur => do
       let (a, b) ← twoQ.run cur
       log64 a b 0 0 0)
@@ -94,9 +93,7 @@ theorem record_bounded : record.toUpdate.Bounded := by
     ⟨table.fits (off := 64) (w := 8) (by decide) (by decide), fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩⟩
 
 def recordEntry (input : Ptr) : SolanaM Unit := do
-  unroll_entry_flat [record, priceQ, marketSpec, VerifiedHandler.entryTrailing, VerifiedHandler.run,
-      VerifiedHandler.toUpdate, guardedRead, checkSpecs, checkDistinct, Update.run, withPrefixTrailing,
-      findTrailing, withTrailing, Cursor.extend, AccountSpec.check, Writes.put, Writes.nil]
+  unroll_entry_flat [record, priceQ, marketSpec]
     (record.entryTrailing (Pure.pure 0) 1 input)
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do

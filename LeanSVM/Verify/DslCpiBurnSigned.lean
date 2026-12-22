@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslUnrollAttr
 import LeanSVM.Verify.DslCpiBurnBackward
 
 /-!
@@ -36,7 +37,7 @@ namespace SplBurnSignedCall
 variable {ι α β : Type} (call : SplBurnSignedCall ι α)
 
 /-- Execute the PDA-signed SPL `Burn` CPI via `CPI.tokenBurnSigned`. -/
-abbrev run (a : α) (cur : Query.Cursor ι) : SolanaM Unit :=
+@[dsl_unroll] abbrev run (a : α) (cur : Query.Cursor ι) : SolanaM Unit :=
   CPI.tokenBurnSigned (cur.slot call.tokProg) (cur.slot call.account) (cur.slot call.mint)
     (cur.slot call.auth) (call.amount a) call.tag (AccountView.keyPtr (cur.slot call.seedAcct)) (call.bump a)
 
@@ -68,7 +69,7 @@ def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) : Contract :=
 
 /-- `CalleePostSpec` for `SplBurnSignedCall` pinned to classic SPL Token (`splTokenProgId`).
     `invoke` spells out `call.run`, because `dsl_entry` does not unfold that name. -/
-@[inline] def toCalleePostSpec : CalleePostSpec ι α β where
+@[inline, dsl_unroll] def toCalleePostSpec : CalleePostSpec ι α β where
   programId := splTokenProgId
   invoke := fun _ a _ _ cur =>
     CPI.tokenBurnSigned (cur.slot call.tokProg) (cur.slot call.account) (cur.slot call.mint)
@@ -95,7 +96,7 @@ theorem active_eq {n : Nat} {read : Query ι n α} {x : Query.Inputs ι} {a : α
 
 /-- `CpiEffect` that skips the CPI, and asks for no child privileges, when `amount a = 0`.
     `read` must be the handler's own query. -/
-@[inline] def toCpiEffectWhenNonZero {n : Nat} (read : Query ι n α) : CpiEffect ι α β :=
+@[inline, dsl_unroll] def toCpiEffectWhenNonZero {n : Nat} (read : Query ι n α) : CpiEffect ι α β :=
   .calleeCall call.tokProg [call.account, call.mint] (call.nonZeroSpec read)
 
 theorem childScope_grants_iff (x : Query.Inputs ι) (parent : Scope) (pda : Pubkey → Pubkey → Prop) :
