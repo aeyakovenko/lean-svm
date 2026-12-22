@@ -296,28 +296,9 @@ theorem VerifiedHandler2.safeDistinct {ι α β : Type} {len : UInt64}
     SafeDistinctUpdate2 h.toUpdate2 := by
   intro x slot fs₁ fs₂ hNe hEv
   obtain ⟨hIx, a, hR, b, hC, rfl, rfl⟩ := (h.toUpdate2.eval_ok x slot fs₁ fs₂).mp hEv
-  obtain ⟨hSat, hDist, hRead⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hR
-  obtain ⟨hFit₁, hFit₂⟩ := hFields x a slot b hIx hSat hDist hNe hRead hC
-  have hS₁ := hSat (h.first, spec₁) hMem₁
-  have hS₂ := hSat (h.second, spec₂) hMem₂
-  have hFitOf : ∀ {s : AccountSpec ι} {i : ι} {ws : Contract.Words},
-      s.Sat x i → Contract.Fits s.minSize.toNat ws → Contract.Fits (x.acct i).data.size ws := by
-    intro s i ws hS hF w hw
-    have hW := hF w hw
-    have h0 : (0 : UInt64).toNat = 0 := rfl
-    have hPos : s.minSize > 0 := UInt64.lt_iff_toNat_lt.mpr (by omega)
-    have hLe := UInt64.le_iff_toNat_le.mp (hS.minSize hPos)
-    rw [UInt64.toNat_ofNat'] at hLe
-    exact Nat.le_trans hW (Nat.le_trans hLe (Nat.mod_le _ _))
-  have hO₁ : (x.acct h.first).owner = x.pid := by
-    have hO := hS₁.owner
-    rw [hOwn₁] at hO
-    exact hO
-  have hO₂ : (x.acct h.second).owner = x.pid := by
-    have hO := hS₂.owner
-    rw [hOwn₂] at hO
-    exact hO
-  exact ⟨hS₁.writable hWr₁, hO₁, hFitOf hS₁ hFit₁, hS₂.writable hWr₂, hO₂, hFitOf hS₂ hFit₂⟩
+  exact guardedRead_writeTargets h.specs h.errAlias h.distinct h.read
+    hMem₁ hWr₁ hOwn₁ hMem₂ hWr₂ hOwn₂ hR fun hSat hDist hRead =>
+      hFields x a slot b hIx hSat hDist hNe hRead hC
 
 /-- Derive `SafeDistinctUpdateN` for ANY `VerifiedHandlerN m (Fin n) len α β` (including `n = 6, 7, 8`)
     when the `m` target slots are distinct `Fin n` indices with writable program-owned specs! -/

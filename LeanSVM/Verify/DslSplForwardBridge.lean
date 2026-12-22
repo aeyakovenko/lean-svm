@@ -29,6 +29,27 @@ def SafeDistinct {ι α β : Type} {len : UInt64} (u : Query.CpiUpdate2 ι len �
 theorem Safe.toSafeDistinct {ι α β : Type} {len : UInt64} {u : Query.CpiUpdate2 ι len α β}
     (safe : u.Safe) : SafeDistinct u := fun x slot a b fs₁ fs₂ _ hEv => (safe x slot a b fs₁ fs₂ hEv).2
 
+/-- The local and CPI handlers share the same guarded read. Once the handler's
+    field proof supplies the two size bounds, the account specs justify both writes. -/
+theorem guardedRead_writeTargets {ι α : Type} {l : Nat}
+    (specs : List (ι × AccountSpec ι)) (errAlias : UInt64) (distinct : List (ι × ι))
+    (read : Query ι l α) {x : Query.Inputs ι} {a : α} {first second : ι}
+    {spec₁ spec₂ : AccountSpec ι} {fs₁ fs₂ : Contract.Words}
+    (hMem₁ : (first, spec₁) ∈ specs) (hWr₁ : spec₁.writable = true) (hOwn₁ : spec₁.owner = .program)
+    (hMem₂ : (second, spec₂) ∈ specs) (hWr₂ : spec₂.writable = true) (hOwn₂ : spec₂.owner = .program)
+    (hR : (guardedRead specs errAlias distinct read).eval x = .ok a)
+    (hFields : (∀ p ∈ specs, p.2.Sat x p.1) → (∀ p ∈ distinct, x.key p.1 ≠ x.key p.2) →
+      read.eval x = .ok a → Contract.Fits spec₁.minSize.toNat fs₁ ∧ Contract.Fits spec₂.minSize.toNat fs₂) :
+    x.writable first = true ∧ (x.acct first).owner = x.pid ∧ Contract.Fits (x.acct first).data.size fs₁ ∧
+    x.writable second = true ∧ (x.acct second).owner = x.pid ∧ Contract.Fits (x.acct second).data.size fs₂ := by
+  obtain ⟨hSat, hDist, hRead⟩ := (guardedRead_eval_ok_iff specs errAlias distinct read x a).mp hR
+  obtain ⟨hFit₁, hFit₂⟩ := hFields hSat hDist hRead
+  have hS₁ := hSat (first, spec₁) hMem₁
+  have hS₂ := hSat (second, spec₂) hMem₂
+  have hO₁ : (x.acct first).owner = x.pid := by simpa [hOwn₁] using hS₁.owner
+  have hO₂ : (x.acct second).owner = x.pid := by simpa [hOwn₂] using hS₂.owner
+  exact ⟨hS₁.writable hWr₁, hO₁, hS₁.fitsWords hFit₁, hS₂.writable hWr₂, hO₂, hS₂.fitsWords hFit₂⟩
+
 theorem VerifiedCpiHandler2.safeDistinct {ι α β : Type} {len : UInt64}
     (h : VerifiedCpiHandler2 ι len α β) {spec₁ spec₂ : AccountSpec ι}
     (hMem₁ : (h.first, spec₁) ∈ h.specs) (hWr₁ : spec₁.writable = true) (hOwn₁ : spec₁.owner = .program)
@@ -41,28 +62,9 @@ theorem VerifiedCpiHandler2.safeDistinct {ι α β : Type} {len : UInt64}
     SafeDistinct h.toCpiUpdate2 := by
   intro x slot a b fs₁ fs₂ hNe hEv
   obtain ⟨hIx, hR, hC, rfl, rfl⟩ := (h.toCpiUpdate2.eval_ok x slot a b fs₁ fs₂).mp hEv
-  obtain ⟨hSat, hDist, hRead⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hR
-  obtain ⟨hFit₁, hFit₂⟩ := hFields x a slot b hIx hSat hDist hNe hRead hC
-  have hS₁ := hSat (h.first, spec₁) hMem₁
-  have hS₂ := hSat (h.second, spec₂) hMem₂
-  have hFitOf : ∀ {s : AccountSpec ι} {i : ι} {ws : Contract.Words},
-      s.Sat x i → Contract.Fits s.minSize.toNat ws → Contract.Fits (x.acct i).data.size ws := by
-    intro s i ws hS hF w hw
-    have hW := hF w hw
-    have h0 : (0 : UInt64).toNat = 0 := rfl
-    have hPos : s.minSize > 0 := UInt64.lt_iff_toNat_lt.mpr (by omega)
-    have hLe := UInt64.le_iff_toNat_le.mp (hS.minSize hPos)
-    rw [UInt64.toNat_ofNat'] at hLe
-    exact Nat.le_trans hW (Nat.le_trans hLe (Nat.mod_le _ _))
-  have hO₁ : (x.acct h.first).owner = x.pid := by
-    have hO := hS₁.owner
-    rw [hOwn₁] at hO
-    exact hO
-  have hO₂ : (x.acct h.second).owner = x.pid := by
-    have hO := hS₂.owner
-    rw [hOwn₂] at hO
-    exact hO
-  exact ⟨hS₁.writable hWr₁, hO₁, hFitOf hS₁ hFit₁, hS₂.writable hWr₂, hO₂, hFitOf hS₂ hFit₂⟩
+  exact guardedRead_writeTargets h.specs h.errAlias h.distinct h.read
+    hMem₁ hWr₁ hOwn₁ hMem₂ hWr₂ hOwn₂ hR fun hSat hDist hRead =>
+      hFields x a slot b hIx hSat hDist hNe hRead hC
 
 theorem VerifiedCpiEffectHandler.safeDistinct {ι α β : Type} {len : UInt64}
     (h : VerifiedCpiEffectHandler ι len α β) {spec₁ spec₂ : AccountSpec ι}
