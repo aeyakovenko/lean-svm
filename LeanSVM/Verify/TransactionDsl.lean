@@ -1,6 +1,7 @@
 import LeanSVM.Verify.Transaction
 import LeanSVM.Verify.TxForward
 import LeanSVM.Verify.DslMultiWrite
+import LeanSVM.Verify.VerifiedCpiHandler
 import LeanSVM.Verify.VerifiedHandler
 
 /-!
@@ -265,5 +266,68 @@ theorem holds_of_entry {k n : Nat} (h : VerifiedHandlerN k (Fin n) len α β) (s
     (now := by exact rfl)
 
 end DslMultiWrite.VerifiedHandlerN
+
+namespace VerifiedCpiHandler.VerifiedCloseHandler
+
+/-- As `VerifiedHandler.holds_of_ok`, for a handler that closes an account. `clock` is `getClockSlot` or
+    `noClock`. The closed account has 0 lamports and is still there. -/
+theorem holds_of_ok {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHandler (Fin n) len α β) (safe : h.toClose.Safe)
+    (bound : h.toClose.Bounded) (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix) {st w post : SvmState}
+    (same : st.mem = (serializeTx c ms sg ix pid).mem) {clock : SolanaM UInt64} {slot : UInt64}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (run : h.entry clock dupErr ACC_MEM_LO st = .ok () post) (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      (h.model x slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ∧
+      ∀ k, (commitIx c ms sg post).accts k =
+        if metaIsWritable ms k then some ((h.model x slot).apply c.acctOrEmpty k) else c.accts k := by
+  obtain ⟨count, distinct⟩ := prefix_of_ok dupErr bounds same fits run
+  have verified := h.toClose.verifyAt safe bound distinct.slots (prefixIndex n count)
+    (fun j => distinct.full _ j.isLt) st same slot (prog := h.entry clock dupErr ACC_MEM_LO) time (by
+      unfold VerifiedCpiHandler.VerifiedCloseHandler.entry
+      rw [CheckedDispatch.bind_ok (parsePrefixStrict_valid_mem n dupErr distinct.slots count (fun j =>
+        distinct.full _ j.isLt) same)]
+      rfl)
+  have valid' := verified.valid
+  rw [run] at valid'
+  cases valid' with
+  | ok enabled bytes => exact ⟨count, enabled, fun k => commitIx_of_encodes bytes k⟩
+
+/-- `holds_of_ok` for `entry getClockSlot` on the state of `EntryStep.ours`. -/
+theorem holds_of_entry {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHandler (Fin n) len α β)
+    (safe : h.toClose.Safe) (bound : h.toClose.Bounded) (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix)
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    {returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)} {post : SvmState}
+    (ok : h.entry getClockSlot dupErr ACC_MEM_LO { serializeTxWithCpi c ms sg ix pid cpi with
+      linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post)
+    (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      (h.model x c.slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ∧
+      ∀ k, (commitIx c ms sg post).accts k =
+        if metaIsWritable ms k then some ((h.model x c.slot).apply c.acctOrEmpty k) else c.accts k := by
+  let st : SvmState := { serializeTxWithCpi c ms sg ix pid cpi with
+    linkedCalleeProgs := linked, cpiReturnDataHandler := returns }
+  obtain ⟨value, w, time, now, _⟩ := fwd_getClockSlot_at_entry st (show st.stackSp = STACK_MEM_HI from rfl)
+  obtain rfl : value = c.slot := now.trans (show st.slot = c.slot from rfl)
+  exact holds_of_ok h safe bound dupErr bounds (time := time) (run := ok) (fits := fits)
+    (same := show st.mem = _ from rfl)
+
+/-- `holds_of_ok` for `entryNoClock` on the state of `EntryStep.ours`. -/
+theorem holds_of_entryNoClock {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHandler (Fin n) len α β)
+    (safe : h.toClose.Safe) (bound : h.toClose.Bounded) (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix)
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    {returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)} {post : SvmState}
+    (ok : h.entryNoClock dupErr ACC_MEM_LO { serializeTxWithCpi c ms sg ix pid cpi with
+      linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post)
+    (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      (h.model x 0).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ∧
+      ∀ k, (commitIx c ms sg post).accts k =
+        if metaIsWritable ms k then some ((h.model x 0).apply c.acctOrEmpty k) else c.accts k :=
+  holds_of_ok h safe bound dupErr bounds (time := fwd_pure _ 0) (run := ok) (fits := fits) (same := by exact rfl)
+
+end VerifiedCpiHandler.VerifiedCloseHandler
 
 end LeanSVM.Verify
