@@ -1,11 +1,12 @@
 import LeanSVM.CPI
+import LeanSVM.RecordAction
 
 /-!
 # LeanSVM.Verify.DslCreateRecordCore
 
 Executable step that creates a program-owned record at a PDA (`aeyakovenko/lean-svm#140`).
 This module has no proofs, so entry elaboration can import it cheaply. What a successful run does is
-proved in `DslCreateRecordRun`.
+proved in `DslCreateRecordRun` (machine state) and `DslCreateRecordChain` (accounts).
 -/
 set_option autoImplicit false
 
@@ -49,7 +50,7 @@ open LeanSVM
   return (w0 ||| w1 ||| w2 ||| w3) == 0
 
 /-- Turn `target` into an account of `space` zero bytes owned by the program whose id is at `pid`,
-    holding at least `lamports`. `payer` pays what is missing. -/
+    holding at least `lamports`. `createRecord` below is this step plus the record's fields. -/
 @[inline] def allocateRecord (sysProg payer target : AccountView) (pid : Ptr) (lamports space : UInt64)
     (signersPtr : Ptr) : SolanaM Unit := do
   CPI.checkSystemProg sysProg
@@ -65,5 +66,29 @@ open LeanSVM
   if held < lamports then CPI.systemTransfer sysProg payer target (lamports - held)
   cpiExecAllocate sysProg target space signersPtr
   cpiExecAssign sysProg target pid signersPtr
+
+/-- Create a record of `space` bytes at `target`, owned by the program whose id is at `pid`, and write
+    `fields` into it. All other bytes are zero. The record holds at least `lamports`. `payer` pays what
+    is missing, so lamports sent to the address in advance do not block creation. `signersPtr` holds
+    the target's PDA seeds.
+
+    The step rejects a substituted System program (it would receive both signatures), accounts that are
+    not writable, `payer = target`, and a target that already has data or an owner. Fields outside the
+    record do not type-check. For a `space` known only at run time, test it with `if h : _` and pass `h`.
+
+    For direct use only: it takes any `lamports`, and a record that ends the transaction with 0 lamports is
+    removed. A handler should take the amount from the rent rule.
+
+    The caller must already have rejected duplicate account slots, as `parsePrefixStrict` does.
+    `createRecord_commit` assumes that.
+
+    This does not check that `target` is the canonical address of its seeds. A create with a bump
+    chosen by the caller does not make the record unique (`aeyakovenko/lean-svm#137`). -/
+@[inline] def createRecord (sysProg payer target : AccountView) (pid : Ptr) (lamports space : UInt64)
+    (signersPtr : Ptr) (fields : Writes)
+    (_fits : ∀ w ∈ fields.words, w.1.toNat + 8 ≤ space.toNat := by simp [Writes.put, Writes.nil]) :
+    SolanaM Unit := do
+  allocateRecord sysProg payer target pid lamports space signersPtr
+  fields.emit (AccountView.dataPtr target) (pure ())
 
 end LeanSVM.Verify.DslCreateRecord

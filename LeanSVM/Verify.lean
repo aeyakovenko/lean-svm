@@ -163,6 +163,7 @@ import LeanSVM.Verify.DslCpiEffectExt
 import LeanSVM.Verify.DslLifecycle
 import LeanSVM.Verify.DslCreateRecordCpi
 import LeanSVM.Verify.DslCreateRecordRun
+import LeanSVM.Verify.DslCreateRecordChain
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslLedger
 import LeanSVM.Verify.DslLedgerExt
