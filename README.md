@@ -204,6 +204,27 @@ The runtime semantics model and loader rule are validated by the repository's di
 
 ---
 
+## Proving a DSL Handler
+
+`LeanSVM.Verify.DslAuto` holds the steps every handler needs. The handler's name is an argument.
+
+```lean
+theorem cast_safe : cast.toUpdate2.Safe := by dsl_safe cast           -- writes are allowed and fit
+theorem cast_bounded : cast.toUpdate2.Bounded := by dsl_bounded cast  -- no read leaves an account
+```
+
+In the proof of a promise, `dsl_unpack` turns a successful `read` and `compute` into the conditions they checked,
+stated on the accounts, and `dsl_read_back` reads back a word or an address that was just written:
+
+```lean
+dsl_unpack cast at read compute
+dsl_read_back
+```
+
+`LeanSVM/Verify/TransactionBallotTest.lean` uses all four.
+
+---
+
 ## Promises About Any Sequence of Transactions
 
 State them with `Transactions gov c c' history` (`LeanSVM/Verify/Transaction.lean`, exported by
