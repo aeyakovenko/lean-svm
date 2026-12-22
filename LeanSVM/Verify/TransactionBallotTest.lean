@@ -86,11 +86,11 @@ def deployment : Deployment := Deployment.anyone programId entry (fun _ => False
 /-! ### The promise -/
 
 /-- One mark counts at most once on one ballot: no history holds two instructions with tag 0 (`cast`) on the same
-    ballot and mark. A history lists only instructions that succeeded. Both accounts exist at the start. -/
+    ballot and mark. A history lists only instructions that succeeded. Nothing is assumed about the accounts: the
+    first vote shows what they are. -/
 def MarkCountsOnce : Prop :=
   ∀ (ballot mark : Pubkey) (c c' : Chain) (history : List (List TxEntry)) (before middle after : List TxEntry)
     (ms ms' : List TxAccMeta) (sg sg' : List Pubkey) (ix ix' : ByteArray) (calls calls' : List CpiCall),
-    Record programId ballot 24 (fun _ _ => True) c → Record programId mark 48 (fun _ _ => True) c →
     Transactions deployment c c' history →
     (ms.take 2).map TxAccMeta.key = [ballot, mark] → (ms'.take 2).map TxAccMeta.key = [ballot, mark] →
     byteArrayRead ix 0 = 0 → byteArrayRead ix' 0 = 0 →
@@ -99,11 +99,12 @@ def MarkCountsOnce : Prop :=
 /-! ### The proof -/
 
 /-- The ballot ends at `stop`. -/
-abbrev Ends (stop : Nat) : Nat → ByteArray → Prop := fun _ data => (byteArrayReadU64 data 16).toNat = stop
+abbrev Ends (stop : Nat) : Nat → ByteArray → Prop := fun _ data =>
+  byteArrayReadU64 data 0 = BALLOT ∧ 24 ≤ data.size ∧ (byteArrayReadU64 data 16).toNat = stop
 
 /-- The mark says it has voted on `ballot`. -/
 abbrev Voted (ballot : Pubkey) : Nat → ByteArray → Prop := fun _ data =>
-  byteArrayReadU64 data 0 = MARK ∧ byteArrayReadU64 data 8 ≠ 0 ∧ byteArrayReadPubkey data 16 = ballot
+  byteArrayReadU64 data 0 = MARK ∧ 48 ≤ data.size ∧ byteArrayReadU64 data 8 ≠ 0 ∧ byteArrayReadPubkey data 16 = ballot
 
 private theorem cast_safe : cast.toUpdate2.Safe :=
   cast.safe (spec₁ := ballotSpec) (spec₂ := markSpec) (.inl (by simp [cast])) (by simp [cast]) rfl rfl
@@ -163,12 +164,13 @@ private theorem clearEntry_eq : clearEntry = clear.entry getClockSlot :=
   funext fun _ => DslEvent.verifiedBody_eq _ _
 
 /-- Writing the vote keeps the tag and leaves a voted mark for `pk`. -/
-private theorem marked (data : ByteArray) (size : data.size = 48) (pk : Pubkey) :
+private theorem marked (data : ByteArray) (size : 48 ≤ data.size) (pk : Pubkey) :
     let new := patch (patch (patch (patch (patch data 8 (u64ToLeBytes 1)) 16 (u64ToLeBytes pk.w0))
       24 (u64ToLeBytes pk.w1)) 32 (u64ToLeBytes pk.w2)) 40 (u64ToLeBytes pk.w3)
     byteArrayReadU64 new 0 = byteArrayReadU64 data 0 ∧ byteArrayReadU64 new 8 = 1 ∧
       byteArrayReadPubkey new 16 = pk := by
-  simp [byteArrayReadPubkey, byteArrayReadU64_patch_disjoint, byteArrayReadU64_patch_u64, patch_size, size]
+  have fit (p : Nat) (le : p ≤ 40) : p + 8 ≤ data.size := by omega
+  simp [byteArrayReadPubkey, byteArrayReadU64_patch_disjoint, byteArrayReadU64_patch_u64, patch_size, fit]
 
 /-- Each instruction of the program keeps the record at `ballot` or `mark`, if both handlers do. -/
 private theorem both {known : Chain → Prop} {key : Pubkey} {size : Nat} {P : Nat → ByteArray → Prop}
@@ -186,34 +188,36 @@ private theorem both {known : Chain → Prop} {key : Pubkey} {size : Nat} {P : N
   · rw [clearEntry_eq] at done
     exact free c ms sg ix st post now record trivial bounds same stack slot done
 
-private theorem ballot_kept (ballot : Pubkey) (stop : Nat) :
-    EntryKeeps deployment.progId ballot 24 (Ends stop) deployment.entrypoint := by
+private theorem ballot_kept (ballot : Pubkey) (size stop : Nat) :
+    EntryKeeps deployment.progId ballot size (Ends stop) deployment.entrypoint := by
   refine (both (known := fun _ => True) ?_ ?_).entryKeeps
   · refine cast.entryKeepsGiven cast_safe cast_bounded _
-      (fun _ _ x _ _ _ _ _ _ _ _ _ _ size ends => ?_) (fun _ _ x _ _ _ _ _ _ sat _ _ _ size _ => ?_)
-    · simp only [Ends, afterWrites, cast, Writes.put, Writes.nil, Contract.words, Contract.apply, ↓reduceIte]
-      change (x.acct 0).data.size = 24 at size
-      change (byteArrayReadU64 (x.acct 0).data 16).toNat = stop at ends
-      change (byteArrayReadU64 (patch (x.acct 0).data 8 (u64ToLeBytes _)) 16).toNat = stop
-      rwa [byteArrayReadU64_patch_disjoint (by omega) (.inr (by decide))]
-    · have big := (fitsAccounts x sat).2
-      change (x.acct 1).data.size = 24 at size
-      omega
-  · refine clear.entryKeepsGiven clear_safe clear_bounded _ (fun _ _ x _ _ _ _ _ _ sat _ _ _ size _ => ?_)
-    have big := (fitsAccounts x sat).2
-    change (x.acct 1).data.size = 24 at size
-    omega
+      (fun _ _ x _ _ _ _ _ _ _ _ _ _ _ ends => ?_) (fun _ _ x _ _ _ _ _ _ sat _ _ _ _ ends => ?_)
+    · obtain ⟨tag, long, last⟩ := ends
+      change byteArrayReadU64 (x.acct 0).data 0 = BALLOT at tag
+      change 24 ≤ (x.acct 0).data.size at long
+      change (byteArrayReadU64 (x.acct 0).data 16).toNat = stop at last
+      change byteArrayReadU64 (patch (x.acct 0).data 8 (u64ToLeBytes _)) 0 = BALLOT ∧
+        24 ≤ (patch (x.acct 0).data 8 (u64ToLeBytes _)).size ∧
+        (byteArrayReadU64 (patch (x.acct 0).data 8 (u64ToLeBytes _)) 16).toNat = stop
+      rw [byteArrayReadU64_patch_disjoint (by omega) (.inl (by decide)), patch_size,
+        byteArrayReadU64_patch_disjoint (by omega) (.inr (by decide))]
+      exact ⟨tag, long, last⟩
+    · have mark : byteArrayReadU64 (x.acct 1).data 0 = MARK := (sat (1, markSpec) (by simp [cast])).magic 0 MARK rfl
+      have tag := ends.1
+      change byteArrayReadU64 (x.acct 1).data 0 = BALLOT at tag
+      rw [mark] at tag
+      exact absurd tag (by decide)
+  · refine clear.entryKeepsGiven clear_safe clear_bounded _ (fun _ _ x _ _ _ _ _ _ sat _ _ _ _ ends => ?_)
+    have mark : byteArrayReadU64 (x.acct 1).data 0 = MARK := (sat (1, markSpec) (by simp [clear])).magic 0 MARK rfl
+    have tag := ends.1
+    change byteArrayReadU64 (x.acct 1).data 0 = BALLOT at tag
+    rw [mark] at tag
+    exact absurd tag (by decide)
 
-private theorem mark_funded (mark : Pubkey) {known : Chain → Prop} :
-    EntryKeepsGiven known deployment.progId mark 48 (fun _ _ => True) deployment.entrypoint := by
-  refine both ?_ ?_
-  · exact cast.entryKeepsGiven cast_safe cast_bounded _ (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => trivial)
-      (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => trivial)
-  · exact clear.entryKeepsGiven clear_safe clear_bounded _ (fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => trivial)
-
-private theorem voted_kept (ballot mark : Pubkey) (stop : Nat) :
-    EntryKeepsGiven (fun c => Record programId ballot 24 (Ends stop) c ∧ c.slot.toNat < stop) deployment.progId
-      mark 48 (Voted ballot) deployment.entrypoint := by
+private theorem voted_kept (ballot mark : Pubkey) (ballotSize size stop : Nat) :
+    EntryKeepsGiven (fun c => Record programId ballot ballotSize (Ends stop) c ∧ c.slot.toNat < stop) deployment.progId
+      mark size (Voted ballot) deployment.entrypoint := by
   refine both ?_ ?_
   · refine cast.entryKeepsGiven cast_safe cast_bounded _
       (fun _ _ x _ _ _ _ _ _ sat _ _ _ _ voted => ?_) (fun _ _ x _ v _ _ _ _ _ read compute _ _ voted => ?_)
@@ -231,7 +235,7 @@ private theorem voted_kept (ballot mark : Pubkey) (stop : Nat) :
       rw [Scalar.eval_ok_bind] at rest
       obtain ⟨_, unused, _⟩ := rest
       rw [Scalar.eval_ok_require, beq_iff_eq] at unused
-      exact absurd unused voted.2.1
+      exact absurd unused voted.2.2.1
   · refine clear.entryKeepsGiven clear_safe clear_bounded _
       (fun _ _ x slot v _ known _ _ _ read compute _ _ voted => ?_)
     obtain ⟨c, ⟨ends, early⟩, now, seen⟩ := known
@@ -246,20 +250,18 @@ private theorem voted_kept (ballot mark : Pubkey) (stop : Nat) :
     rw [Scalar.eval_ok_require, decide_eq_true_eq, UInt64.le_iff_toNat_le] at later
     change decide (byteArrayReadPubkey (x.acct 1).data 16 = x.key 0) = true at stored
     rw [show x.acct clear.target = x.acct 1 from rfl] at voted
-    rw [decide_eq_true_eq, voted.2.2] at stored
-    have end_ := (ends.seen (seen 0) stored.symm).2.2
-    rw [now] at end_
+    rw [decide_eq_true_eq, voted.2.2.2] at stored
+    have end_ := (ends.seen (seen 0) stored.symm).2.2.2.2
     change (byteArrayReadU64 (x.acct 0).data 16).toNat ≤ slot.toNat at later
     rw [end_, ← now] at later
     omega
 
-/-- What a successful `cast` on `ballot` and `mark` says. -/
+/-- What a successful `cast` on `ballot` and `mark` says: what the two accounts were, and that it voted. -/
 private theorem cast_step {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
-    {calls : List CpiCall} {ballot mark : Pubkey} {stop : Nat} (step : EntryStep deployment c (.ours ms sg ix calls) c')
-    (keys : (ms.take 2).map TxAccMeta.key = [ballot, mark]) (tag : byteArrayRead ix 0 = 0)
-    (ends : Record programId ballot 24 (Ends stop) c) :
-    c.slot.toNat < stop ∧ byteArrayReadU64 (c.acctOrEmpty mark).data 8 = 0 ∧
-      (Record programId mark 48 (fun _ _ => True) c → Record programId mark 48 (Voted ballot) c') := by
+    {calls : List CpiCall} {ballot mark : Pubkey} (step : EntryStep deployment c (.ours ms sg ix calls) c')
+    (keys : (ms.take 2).map TxAccMeta.key = [ballot, mark]) (tag : byteArrayRead ix 0 = 0) :
+    ∃ stop ballotSize size, c.slot.toNat < stop ∧ byteArrayReadU64 (c.acctOrEmpty mark).data 8 = 0 ∧
+      Record programId ballot ballotSize (Ends stop) c ∧ Record programId mark size (Voted ballot) c' := by
   cases step with
   | ours _ _ bounds _ run _ =>
     rw [show deployment.entrypoint = entry from rfl, entry_eq] at run
@@ -303,18 +305,34 @@ private theorem cast_step {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey
     rw [Scalar.eval_ok_bind] at rest
     obtain ⟨_, unused, _⟩ := rest
     rw [Scalar.eval_ok_require, beq_iff_eq] at unused
-    have end_ := (ends.seen (acct 0) key0).2.2
-    change (byteArrayReadU64 (x.acct 0).data 16).toNat = stop at end_
     change c.slot.toNat < (byteArrayReadU64 (x.acct 0).data 16).toNat at inTime
-    rw [end_] at inTime
     change byteArrayReadU64 (x.acct 1).data 8 = 0 at unused
-    refine ⟨inTime, by rwa [acct 1, key1] at unused, fun funded => ?_⟩
-    obtain ⟨a, get, own, size, lam, _⟩ := funded
+    have funded : ∀ (i : Fin 2) (spec : AccountSpec (Fin 2)), spec.owner = .program → spec.Sat x i →
+        ∃ a, c.accts (x.key i) = some a ∧ x.acct i = a ∧ a.owner = programId ∧ a.lamports ≠ 0 := by
+      intro i spec program own
+      have lam : (x.acct i).lamports ≠ 0 := own.lamports (by rw [program]; rfl)
+      have owner : (x.acct i).owner = x.pid := by simpa [program] using own.owner
+      have pid : x.pid = programId := by
+        subst eq
+        rfl
+      have here := acct i
+      unfold Chain.acctOrEmpty at here
+      split at here
+      · next a found => exact ⟨a, found, here, here ▸ owner.trans pid, here ▸ lam⟩
+      · exact absurd (here ▸ rfl : (x.acct i).lamports = 0) lam
+    have sat0 : ballotSpec.Sat x 0 := sat (0, ballotSpec) (by simp [cast])
+    have sat1 : markSpec.Sat x 1 := sat (1, markSpec) (by simp [cast])
+    obtain ⟨b, getB, seenB, ownB, lamB⟩ := funded 0 ballotSpec rfl sat0
+    obtain ⟨a, get, seenA, own, lam⟩ := funded 1 markSpec rfl sat1
+    rw [key0] at getB
+    rw [key1] at get
     have old : c.acctOrEmpty mark = a := by simp [Chain.acctOrEmpty, get]
+    have size : 48 ≤ a.data.size := seenA ▸ sat1.minSize_le
+    refine ⟨_, b.data.size, a.data.size, seenB ▸ inTime, by rwa [acct 1, key1] at unused,
+      ⟨b, getB, ownB, rfl, lamB, seenB ▸ sat0.magic 0 BALLOT rfl, seenB ▸ sat0.minSize_le, seenB ▸ rfl⟩, ?_⟩
     have writable : metaIsWritable ms mark = true :=
       key1 ▸ (flag 1) ▸ (sat (1, markSpec) (by simp [cast])).writable rfl
-    have magic : byteArrayReadU64 (x.acct 1).data 0 = MARK := (sat (1, markSpec) (by simp [cast])).magic 0 MARK rfl
-    rw [acct 1, key1, old] at magic
+    have magic : byteArrayReadU64 a.data 0 = MARK := seenA ▸ sat1.magic 0 MARK rfl
     have written := accts mark
     rw [ite_eq_left writable] at written
     have other : mark ≠ x.key cast.first := fun h => distinct ((h.symm.trans key1.symm))
@@ -335,35 +353,33 @@ private theorem cast_step {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey
     · exact ((Contract.words _ _).metadata _ mark).2.1.trans (((Contract.words _ _).metadata _ mark).2.1.trans
         (old ▸ own))
     · exact ((Contract.words _ _).metadata _ mark).2.2.2.trans (((Contract.words _ _).metadata _ mark).2.2.2.trans
-        (old ▸ size))
+        (old ▸ rfl))
     · rw [Contract.words_lamports, Contract.words_lamports, old]
       exact lam
-    · refine ⟨tagged.trans magic, ?_, keyed⟩
+    · refine ⟨tagged.trans magic, ?_, ?_, keyed⟩
+      · rw [data]
+        simpa only [patch_size] using size
       rw [set]
       decide
 
 theorem markCountsOnce : MarkCountsOnce := by
-  intro ballot mark c c' history before middle after ms ms' sg sg' ix ix' calls calls' hasBallot hasMark run keys
-    keys' tag tag' split
-  obtain ⟨a, get, own, size, lam, _⟩ := hasBallot
-  have ballot0 : Record programId ballot 24 (Ends (byteArrayReadU64 a.data 16).toNat) c :=
-    ⟨a, get, own, size, lam, rfl⟩
-  revert ballot0
-  generalize (byteArrayReadU64 a.data 16).toNat = stop
-  intro ballot0
-  have still : ∀ s s' data, s ≤ s' → Ends stop s data → Ends stop s' data := fun _ _ _ _ h => h
-  have ballots := Kept.record (d := deployment) still (ballot_kept ballot stop)
-  have marks := ballots.and (fun _ _ _ _ h => h) (mark_funded mark)
-  have votes := ballots.until stop (fun _ _ _ _ h => h) (voted_kept ballot mark stop)
+  intro ballot mark c c' history before middle after ms ms' sg sg' ix ix' calls calls' run keys keys' tag tag' split
   obtain ⟨c1, c1', c2, c2', first, second, carry⟩ := run.between split
-  have at1 := (carry _ _ marks).1 (fun e _ => TxEntry.all_allowed e) ⟨ballot0, hasMark⟩
-  have voted := (cast_step first keys tag at1.1).2.2 at1.2
-  have at1' := ballots.entry _ _ _ (TxEntry.all_allowed _) at1.1 first
-  have at2 := (carry _ _ votes).2 (fun e _ => TxEntry.all_allowed e) ⟨at1', .inr voted⟩
-  obtain ⟨early, unused, _⟩ := cast_step second keys' tag' at2.1
-  obtain ⟨b, get2, _, _, _, holds⟩ := at2.2.resolve_left (Nat.not_le.mpr early)
-  have acct : c2.acctOrEmpty mark = b := by simp [Chain.acctOrEmpty, get2]
-  exact holds.2.1 (acct ▸ unused)
+  obtain ⟨stop, n, m, _, _, ends, voted⟩ := cast_step first keys tag
+  have still : ∀ s s' data, s ≤ s' → Ends stop s data → Ends stop s' data := fun _ _ _ _ h => h
+  have ballots := Kept.record (d := deployment) still (ballot_kept ballot n stop)
+  have votes := ballots.until stop (fun _ _ _ _ h => h) (voted_kept ballot mark n m stop)
+  have at1 := ballots.entry _ _ _ (TxEntry.all_allowed _) ends first
+  have at2 := (carry _ _ votes).2 (fun e _ => TxEntry.all_allowed e) ⟨at1, .inr voted⟩
+  obtain ⟨stop', n', _, early, unused, ends', _⟩ := cast_step second keys' tag'
+  have same : stop' = stop := by
+    obtain ⟨b, get, _, _, _, _, _, last⟩ := at2.1
+    obtain ⟨b', get', _, _, _, _, _, last'⟩ := ends'
+    cases get.symm.trans get'
+    exact last'.symm.trans last
+  obtain ⟨a, get, _, _, _, holds⟩ := at2.2.resolve_left (Nat.not_le.mpr (same ▸ early))
+  have acct : c2.acctOrEmpty mark = a := by simp [Chain.acctOrEmpty, get]
+  exact holds.2.2.1 (acct ▸ unused)
 
 /-! ### A vote does succeed -/
 
