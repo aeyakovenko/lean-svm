@@ -1,6 +1,7 @@
 import LeanSVM.Verify.DslBoundCpiExt
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Compiler.CertifyDriver
+import LeanSVM.Verify.World
 
 /-!
 # Spike for step-sequence handlers (lean-svm#191)
@@ -27,7 +28,7 @@ optional block the certifier rejects the handler ("replay stack allocation rejec
 No size or offset is written down. Each call is wrapped in `needs slots ixBytes seedBytes`, which follow
 from the call's own shape; `step_flat` takes the largest of each over the whole handler and puts the
 results in place of the four constants below. -/
-def needs {α : Type} (_slots _ixBytes _seedBytes : Nat) (m : SolanaM α) : SolanaM α := m
+def needs {α : Type} (_infos _metas _ixBytes _seedBytes : Nat) (m : SolanaM α) : SolanaM α := m
 def scratchSize : UInt64 := 0
 def metasAt : UInt64 := 0
 def insnAt : UInt64 := 0
@@ -110,7 +111,7 @@ structure Rest where
     (entries : BoundEntries ι) (signer : Signer ι) (rest : Option Rest) (p : Query.Cursor ι) (sc : Ptr) :
     SolanaM Unit :=
   let n : Nat := entries.list.length
-  needs (n + Rest.mostOf rest) ix.byteLen signer.bytes (
+  needs (n + Rest.mostOf rest) (n + Rest.mostOf rest) ix.byteLen signer.bytes (
   requireProgTarget program target p Err.incorrectProgramId >>= fun _ =>
   ix.emit (sc + ixAt) 0 (
     signer.write p (sc + seedsAt) fun groups count =>
@@ -121,6 +122,62 @@ structure Rest where
           CPI.writeInstruction (sc + insnAt) (AccountView.keyPtr program) metas total (sc + ixAt) ix.len >>= fun _ =>
           sysInvokeSignedC (sc + insnAt) sc total groups count >>= fun rc =>
           SolanaM.require (rc == 0) rc))))
+
+/- ### One array of account infos for the whole handler
+
+The trailing accounts are walked ONCE, before the first call: a called program may change the length of an
+account it owns, so a walk after a call can land in the middle of an account. The infos of all accounts are
+written then; each call writes only its metas, instruction bytes and seeds, and passes the whole array
+(infos without a meta are ignored). A forwarded account's key is taken from its info. The number of infos
+passed is always the maximum: unused slots hold the filler, which comes after the real entry for the same
+key, and the certifier needs a constant here. -/
+structure Shared where
+  /-- Parsed accounts, whose infos come first. -/
+  parsed : Nat
+  /-- Trailing accounts: how many (run time) and the most there can be. -/
+  rest : UInt64
+  most : Nat
+
+def fillInfos (infos : Ptr) (filler : AccountView) : Nat → SolanaM Unit
+  | 0 => pure ()
+  | i + 1 => CPI.writeAccountInfo (infos + off (56 * i)) filler >>= fun _ => fillInfos infos filler i
+
+def copyInfos (infos : Ptr) (count : UInt64) : Nat → Nat → AccountView → SolanaM Unit
+  | 0, _, _ => pure ()
+  | left + 1, i, cur => do
+    if off i < count then
+      AccountView.requireNonDup cur Err.invalidAccountData
+      CPI.writeAccountInfo (infos + off (56 * i)) cur
+      if off (i + 1) < count then
+        let next ← AccountView.nextCursor cur
+        copyInfos infos count left (i + 1) next
+
+def copyKeys (metas infos : Ptr) : Nat → Nat → SolanaM Unit
+  | 0, _ => pure ()
+  | left + 1, i =>
+    rawLoadU64 (infos + off (56 * i)) >>= fun key =>
+    storeU64 (metas + off (16 * i)) 0 key >>= fun _ =>
+    storeU8 (metas + off (16 * i)) 8 0 >>= fun _ =>
+    storeU8 (metas + off (16 * i)) 9 0 >>= fun _ =>
+    copyKeys metas infos left (i + 1)
+
+/-- A call over the shared infos, forwarding up to `fwd` of the trailing accounts. -/
+@[inline] def invokeShared {ι : Type} (target : TargetKey ι) (program : AccountView) (ix : IxBytes)
+    (entries : BoundEntries ι) (signer : Signer ι) (sh : Shared) (fwd : Nat) (p : Query.Cursor ι) (sc : Ptr) :
+    SolanaM Unit :=
+  let n : Nat := entries.list.length
+  needs (sh.parsed + sh.most) (n + fwd) ix.byteLen signer.bytes (
+  requireProgTarget program target p Err.incorrectProgramId >>= fun _ =>
+  ix.emit (sc + ixAt) 0 (
+    signer.write p (sc + seedsAt) fun groups num =>
+      entries.emitMetas p (sc + metasAt) (
+        copyKeys (sc + metasAt + off (16 * n)) (sc + off (56 * sh.parsed)) fwd 0 >>= fun _ =>
+        let forwarded := if fwd = 0 then 0 else if sh.rest < off fwd then sh.rest else off fwd
+        CPI.writeInstruction (sc + insnAt) (AccountView.keyPtr program) (sc + metasAt) (off n + forwarded)
+          (sc + ixAt) ix.len >>= fun _ =>
+        sysInvokeSignedC (sc + insnAt) sc (off (sh.parsed + sh.most))
+          groups num >>= fun rc =>
+        SolanaM.require (rc == 0) rc)))
 
 namespace Step
 variable {ι α β : Type}
@@ -175,7 +232,8 @@ elab "step_flat " "[" ds:ident,* "]" t:term : term => do
     let lib : Array Name := #[``Step.look, ``Step.require, ``Step.guard, ``Step.reject, ``Step.word,
       ``Step.byte, ``Step.arg0, ``Step.arg8, ``Step.writable, ``Step.write, ``Step.call,
       ``Step.onlyIf, ``Step.choose, ``invokeAt, ``Signer.write, ``Signer.bytes, ``Rest.emit,
-      ``Rest.mostOf, ``writeSlot, ``fillRest, ``copyRest, ``requireProgTarget, ``keyPtrExt, ``IxBytes.u64, ``IxBytes.nil,
+      ``Rest.mostOf, ``writeSlot, ``fillRest, ``copyRest, `LeanSVM.Verify.StepSpike.Step.share, `LeanSVM.Verify.StepSpike.Step.callShared, ``invokeShared,
+    ``fillInfos, ``copyInfos, ``copyKeys, ``requireProgTarget, ``keyPtrExt, ``IxBytes.u64, ``IxBytes.nil,
       ``BoundEntries.cons, ``BoundEntries.nil, ``LeanSVM.Writes.put, ``LeanSVM.Writes.nil,
       ``Query.arg, ``Query.word, ``Query.byte, ``Query.writable, ``Query.check, ``Query.same,
       ``Query.Key.ptr]
@@ -184,7 +242,7 @@ elab "step_flat " "[" ds:ident,* "]" t:term : term => do
       names := names.push (← realizeGlobalConstNoOverloadWithInfo id)
     let mut thms : SimpTheorems := {}
     for n in names do
-      thms ← thms.addDeclToUnfold n
+      if (← getEnv).contains n then thms ← thms.addDeclToUnfold n
     for n in [``Step.run_bind, ``Step.run_pure, ``Query.run_bind, ``Query.run_pure] do
       thms ← thms.addConst n
     let ctx ← Simp.mkContext (config := { zeta := true, beta := true, iota := true, proj := true })
@@ -206,18 +264,18 @@ elab "step_flat " "[" ds:ident,* "]" t:term : term => do
       let v ← withTransparency .all <| reduce x
       let some k := v.nat? <|> v.rawNatLit? | throwError "step_flat: not a constant: {x}"
       return k
-    let most ← IO.mkRef ((0, 0, 0) : Nat × Nat × Nat)
+    let most ← IO.mkRef ((0, 0, 0, 0) : Nat × Nat × Nat × Nat)
     let e' ← Meta.transform e' (post := fun s => do
-      if s.isAppOfArity ``needs 5 then
-        let (a, b, c) := (← nat (s.getArg! 1), ← nat (s.getArg! 2), ← nat (s.getArg! 3))
-        most.modify fun (x, y, z) => (max x a, max y b, max z c)
-        return .done (s.getArg! 4)
+      if s.isAppOfArity ``needs 6 then
+        let (a, m, b, c) := (← nat (s.getArg! 1), ← nat (s.getArg! 2), ← nat (s.getArg! 3), ← nat (s.getArg! 4))
+        most.modify fun (x, w, y, z) => (max x a, max w m, max y b, max z c)
+        return .done (s.getArg! 5)
       if s.isAppOfArity ``off 1 then
         return .done (← mkNumeral (mkConst ``UInt64) (← nat (s.getArg! 0)))
       return .continue)
-    let (slots, ixBytes, seedBytes) ← most.get
+    let (slots, metaSlots, ixBytes, seedBytes) ← most.get
     let metas := 56 * slots
-    let insn := metas + 16 * slots
+    let insn := metas + 16 * metaSlots
     let ixBase := insn + 40
     let seeds := ixBase + (ixBytes + 7) / 8 * 8
     let size := if slots == 0 then 0 else seeds + seedBytes
@@ -233,6 +291,19 @@ elab "step_flat " "[" ds:ident,* "]" t:term : term => do
     if let some x := out.find? fun x => x.isConstOf ``needs || x.isConstOf ``invokeAt || x.isConstOf ``off then
       throwError "step_flat: a call was not unfolded: {x}"
     return out
+
+/- The walk has its own frame: inlined, the certifier no longer told the cursor apart from a stack pointer
+once the rest of the handler followed the nested `if`s. -/
+@[noinline] def walkRest (infos : Ptr) (count : UInt64) (start : AccountView) : SolanaM Unit :=
+  step_flat [copyInfos] (copyInfos infos count 16 0 start)
+
+@[inline] def Step.share {ι : Type} (all : BoundEntries ι) (filler start : AccountView) (sh : Shared) : Step ι Unit :=
+  ⟨fun p sc => all.emitInfos p sc (
+    fillInfos (sc + off (56 * sh.parsed)) filler sh.most >>= fun _ =>
+    walkRest (sc + off (56 * sh.parsed)) sh.rest start)⟩
+@[inline] def Step.callShared {ι : Type} (target : TargetKey ι) (prog : ι) (ix : IxBytes) (entries : BoundEntries ι)
+    (signer : Signer ι) (sh : Shared) (fwd : Nat := 0) : Step ι Unit :=
+  ⟨fun p sc => invokeShared target (p.slot prog) ix entries signer sh fwd p sc⟩
 
 /-! ### Handler A: check, optional call returning a value, check, optional signed call,
 optional write, read again, check
@@ -714,6 +785,140 @@ def tooBig (p : Query.Cursor (Fin 4)) (sc : Ptr) : SolanaM Unit :=
     ((call target 2 (callIx 0 1) oneMeta .none
       (some { filler := 0, start := Input.firstAccount 0, count := 0, most := 60 })).run p sc)
 
+/-! ### Two forwarding calls over one array of infos (Vault Op 4) -/
+
+@[inline] def all13 : BoundEntries (Fin 13) :=
+  .cons 0 false false (.cons 1 false false (.cons 2 false false (.cons 3 false false (.cons 4 false false (.cons 5 false false (.cons 6 false false (.cons 7 false false (.cons 8 false false (.cons 9 false false (.cons 10 false false (.cons 11 false false (.cons 12 false false (.nil)))))))))))))
+
+def bodyT (filler start : AccountView) (sh : Shared) : Step (Fin 13) Unit := do
+  share all13 filler start sh
+  Step.require (Query.same (.owner 0) .program) Err.illegalOwner
+  let qty ← arg0
+  let bump ← byte 0 48
+  let before ← word 2 0
+  callShared vault_target 11 (callIx 0 qty) liquidateMetas (.bump TAG bump) sh 16
+  let after ← word 2 0
+  guard (after >= before) Err.invalidArgument
+  let fee := after - before
+  onlyIf (fee > 0) (callShared vault_target 11 (callIx 0 fee) depositMetas (.bump TAG bump) sh 8) ()
+  let w ← writable 0
+  onlyIf w (write 0 (LeanSVM.Writes.put 0 fee .nil)) ()
+  let final ← word 2 0
+  guard (final >= after) Err.invalidArgument
+
+def entryT (input : Ptr) : SolanaM Unit :=
+  unroll_entry
+    (step_flat [bodyT, vault_target, all13, liquidateMetas, depositMetas, callIx, TAG]
+      (do
+        let num ← Input.numAccounts input
+        SolanaM.require (num >= 13) Err.notEnoughAccountKeys
+        parseSlotsFlat 13 (Input.firstAccount input) Err.invalidAccountData fun slots cur => do
+          let nRest := num - 13
+          SolanaM.require (nRest <= 16) Err.invalidArgument
+          let after ← Input.skipAccounts cur nRest
+          let ixLen ← rawLoadU64 after
+          let ixPtr := after + 8
+          let p : Query.Cursor (Fin 13) := ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+          SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
+          let sc ← stackAlloc scratchSize
+          (bodyT (slots 0) cur { parsed := 13, rest := nRest, most := 16 }).run p sc))
+
+/-! ### A call that changes an account's length, then a second call with the same infos -/
+
+@[inline] def all4 : BoundEntries (Fin 4) :=
+  .cons 0 false false (.cons 1 false false (.cons 2 false false (.cons 3 false false (.nil))))
+
+def bodyL (filler start : AccountView) (sh : Shared) : Step (Fin 4) Unit := do
+  share all4 filler start sh
+  Step.require (Query.same (.owner 0) .program) Err.illegalOwner
+  let len ← arg0
+  callShared target 2 (callIx 0 len) oneMeta .none sh 1
+  callShared target 2 (callIx 1 0) oneMeta .none sh 1
+
+def entryL (input : Ptr) : SolanaM Unit :=
+  unroll_entry
+    (step_flat [bodyL, target, all4, oneMeta, callIx]
+      (do
+        let num ← Input.numAccounts input
+        SolanaM.require (num >= 4) Err.notEnoughAccountKeys
+        parseSlotsFlat 4 (Input.firstAccount input) Err.invalidAccountData fun slots cur => do
+          let after ← Input.skipAccounts cur (num - 4)
+          let ixLen ← rawLoadU64 after
+          let ixPtr := after + 8
+          let p : Query.Cursor (Fin 4) := ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+          SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
+          let sc ← stackAlloc scratchSize
+          (bodyL (slots 0) cur { parsed := 4, rest := 0, most := 16 }).run p sc))
+
+/-- The program `entryL` calls. `[0, n]`: set the length of the first account to `n`.
+`[1, _]`: write the length it sees into that account's first word. -/
+def resizeEntry (input : Ptr) : SolanaM Unit := do
+  let num ← Input.numAccounts input
+  SolanaM.require (num >= 1) Err.notEnoughAccountKeys
+  let box := Input.firstAccount input
+  let next ← AccountView.nextCursor box
+  let after ← Input.skipAccounts next (num - 1)
+  let ixLen ← rawLoadU64 after
+  SolanaM.require (ixLen >= 16) Err.invalidInstructionData
+  let mode ← loadU64 (after + 8) 0
+  let value ← loadU64 (after + 8) 8
+  if mode == 0 then
+    storeU64 box ABI.accDataLenOffset value
+  else
+    let len ← AccountView.dataLen box
+    AccountView.writeDataU64 box 0 len
+
+/-! ### The same in the model: the second call, given the same info, sees the new length -/
+
+namespace LengthModel
+
+def word64 (v : UInt64) : ByteArray :=
+  ⟨(Array.range 8).map fun i => (v >>> UInt64.ofNat (8 * i)).toUInt8⟩
+
+def pid : Pubkey := ⟨10, 0, 0, 0⟩
+def stateKey : Pubkey := ⟨1, 0, 0, 0⟩
+def boxKey : Pubkey := ⟨2, 0, 0, 0⟩
+def calleeKey : Pubkey := ⟨3, 0, 0, 0⟩
+def authKey : Pubkey := ⟨4, 0, 0, 0⟩
+
+def zeros (n : Nat) : ByteArray := ⟨Array.replicate n 0⟩
+
+def chain (boxLen : Nat) : Chain where
+  accts := fun k =>
+    let mk (key owner : Pubkey) (data : ByteArray) (ex : Bool) : ChainAcct :=
+      { key := key, owner := owner, lamports := 1000, data := data, executable := ex }
+    [mk stateKey pid (zeros 16 ++ word64 3 ++ zeros 32) false, mk boxKey calleeKey (zeros boxLen) false,
+     mk calleeKey pid ByteArray.empty true, mk authKey pid ByteArray.empty false].find? (fun a => decide (a.key = k))
+  keysConsistent := fun _ _ h => of_decide_eq_true (List.find?_some h :)
+
+def metas : List TxAccMeta := [⟨stateKey, true⟩, ⟨boxKey, true⟩, ⟨calleeKey, false⟩, ⟨authKey, false⟩]
+
+/-- `resizeEntry` as a model of the callee: the box is the only account of each call. -/
+def callee (mem : UInt64 → UInt8) (inv : CpiInvocation) : UInt64 × (UInt64 → UInt8) :=
+  match inv.infos.find? fun i => memReadU64 mem i.keyPtr == 2 with
+  | none => (1, mem)
+  | some box =>
+    if memReadU64 mem inv.dataPtr == 0 then
+      let len := memReadU64 mem (inv.dataPtr + 8)
+      (0, memWriteU64 (memWriteU64 mem (box.infoPtr + 16) len) (box.lamportsPtr + 8) len)
+    else (0, memWriteU64 mem box.dataPtr box.dataLen)
+
+def runs (before after : Nat) : Bool :=
+  let c := chain before
+  let s : SvmState := { serializeTx c metas [] (word64 (UInt64.ofNat after) ++ word64 0) pid with cpiHandler := callee }
+  match entryL ACC_MEM_LO s with
+  | .ok () post =>
+    let box := accPtr ACC_MEM_LO (txAccSpecs c metas []) 1
+    post.readU64 (AccountView.dataPtr box) == UInt64.ofNat after &&
+    post.readU64 (box + ABI.accDataLenOffset) == UInt64.ofNat after
+  | _ => false
+
+#guard runs 8 40
+#guard runs 40 8
+#guard runs 8 8
+
+end LengthModel
+
 /-! ### The other program, for the VM run
 
 Takes `[needSigner u64, value u64]`, accounts `[box, signer?, ..]`, and adds `value` to box. -/
@@ -762,5 +967,8 @@ elab "#strict " id:ident : command => do
 #strict entryV
 #strict entryI
 #strict entryS
+#strict entryT
+#strict entryL
+#strict resizeEntry
 
 end LeanSVM.Verify.StepSpike

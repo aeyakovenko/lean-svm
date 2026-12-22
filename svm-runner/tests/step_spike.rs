@@ -307,3 +307,35 @@ fn key_and_number_signer_seeds() {
     assert_eq!(word(&w, &w.boxed), 5);
     println!("entryS: {} CU", m.compute_units_consumed);
 }
+
+#[test]
+fn two_forwarding_calls_share_the_infos() {
+    for n in [0usize, 1, 5, 8, 9, 16] {
+        let mut w = world("entryT.so");
+        let metas = vault_metas(&w, n);
+        let m = send(&mut w, metas.clone(), 5, 0).expect("entryT");
+        assert_eq!(calls(&m), vec![(0, 5, 9 + n), (0, 5, 7 + n.min(8))]);
+        let got = call_keys(&m, &metas, &w);
+        let keys = |range: Vec<usize>| range.into_iter().map(|i| metas[i].pubkey).collect::<Vec<_>>();
+        assert_eq!(got[0], keys((2..11).chain(13..13 + n).collect()), "first call, n={n}");
+        assert_eq!(got[1], keys([2, 9, 10, 5, 6, 7, 8].into_iter().chain(13..13 + n.min(8)).collect()), "n={n}");
+        assert_eq!((word(&w, &w.boxed), word(&w, &w.state)), (10, 5));
+        println!("entryT {n} trailing: {} CU", m.compute_units_consumed);
+    }
+}
+
+/// The first call changes the box's length; the second, given the same infos, sees the new length.
+#[test]
+fn second_call_sees_the_new_length() {
+    for (before, after) in [(8usize, 40usize), (40, 8), (8, 8)] {
+        let mut w = world("entryL.so");
+        w.svm.add_program(w.callee, &so("resizeEntry.so")).unwrap();
+        let mut acc = w.svm.get_account(&w.boxed).unwrap();
+        acc.data = vec![0u8; before];
+        w.svm.set_account(w.boxed, acc).unwrap();
+        let m = run(&mut w, after as u64, 0, true).expect("entryL");
+        assert_eq!(w.svm.get_account(&w.boxed).unwrap().data.len(), after);
+        assert_eq!(word(&w, &w.boxed), after as u64);
+        println!("entryL {before} -> {after}: {} CU", m.compute_units_consumed);
+    }
+}
