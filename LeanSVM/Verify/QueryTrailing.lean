@@ -108,6 +108,131 @@ theorem findRun_spec {key : Ptr} {k : Pubkey} {missing dupErr : UInt64} {s : Svm
         rw [run, ite_eq_right hit]
         exact tail
 
+/-- A found account reads the same after any writes outside its own record, which is the `88 + size` bytes
+from `acc`: writes to other accounts keep it readable. -/
+theorem ReadsAs.frame {s t : SvmState} {acc : AccountView} {e : TrailEntry} (view : ReadsAs s acc e)
+    (noWrap : acc.toNat + 88 + e.acct.data.size < 2 ^ 64)
+    (kept : ∀ x : UInt64, acc.toNat ≤ x.toNat → x.toNat < acc.toNat + 88 + e.acct.data.size →
+      t.mem x = s.mem x) : ReadsAs t acc e := by
+  have sizeNat : (UInt64.ofNat e.acct.data.size).toNat = e.acct.data.size :=
+    UInt64.toNat_ofNat_of_lt' (by change _ < 2 ^ 64; omega)
+  have same (d w : UInt64) (fit : d.toNat + w.toNat ≤ 88 + e.acct.data.size) :
+      memEqRange s.mem t.mem (acc + d) w := by
+    intro x hx
+    have at_ : (acc + d).toNat = acc.toNat + d.toNat := by
+      rw [UInt64.toNat_add]
+      refine Nat.mod_eq_of_lt ?_
+      change _ < 2 ^ 64
+      omega
+    have lo := hx.1
+    have hi := hx.2
+    exact (kept x (by omega) (by omega)).symm
+  have data (o w : UInt64) (fit : o.toNat + w.toNat ≤ e.acct.data.size) :
+      memEqRange s.mem t.mem (AccountView.dataPtr acc + o) w := by
+    have h88 : (88 : UInt64).toNat = 88 := rfl
+    have eq : AccountView.dataPtr acc + o = acc + (88 + o) := UInt64.add_assoc ..
+    have sum : (88 + o : UInt64).toNat = 88 + o.toNat := by
+      rw [UInt64.toNat_add, h88]
+      refine Nat.mod_eq_of_lt ?_
+      change _ < 2 ^ 64
+      omega
+    rw [eq]
+    exact same _ _ (by omega)
+  have at_ (d : UInt64) (fit : d.toNat ≤ 88 + e.acct.data.size) : (acc + d).toNat = acc.toNat + d.toNat := by
+    rw [UInt64.toNat_add]
+    refine Nat.mod_eq_of_lt ?_
+    change _ < 2 ^ 64
+    omega
+  have byteAt (p : Ptr) (h : memEqRange s.mem t.mem p 1) : t.readU8 p = s.readU8 p :=
+    (readU8_eq_of_memEqRange h).symm
+  have dataAt (o : UInt64) (fit : o.toNat ≤ e.acct.data.size) :
+      (AccountView.dataPtr acc + o).toNat = acc.toNat + 88 + o.toNat := by
+    have h88 : (88 : UInt64).toNat = 88 := rfl
+    have eq : AccountView.dataPtr acc + o = acc + (88 + o) := UInt64.add_assoc ..
+    have sum : (88 + o : UInt64).toNat = 88 + o.toNat := by
+      rw [UInt64.toNat_add, h88]
+      refine Nat.mod_eq_of_lt ?_
+      change _ < 2 ^ 64
+      omega
+    rw [eq, at_ _ (by omega), sum]
+    omega
+  refine
+    { key := (readPubkey_eq_of_memEqRange ?_ (same ABI.accKeyOffset 32 ?_)).symm.trans view.key
+      owner := (readPubkey_eq_of_memEqRange ?_ (same ABI.accOwnerOffset 32 ?_)).symm.trans view.owner
+      field := fun o fit => ?_
+      writable := ?_
+      signer := ?_
+      size := ?_
+      byte := fun o fit => ?_
+      tag := fun o fit => ?_
+      word := fun o fit => ?_ }
+  · change (acc + 8).toNat + 32 ≤ 2 ^ 64
+    have h8 : (8 : UInt64).toNat = 8 := rfl
+    rw [at_ 8 (by omega), h8]
+    omega
+  · change 8 + 32 ≤ 88 + e.acct.data.size
+    omega
+  · change (acc + 40).toNat + 32 ≤ 2 ^ 64
+    have h40 : (40 : UInt64).toNat = 40 := rfl
+    rw [at_ 40 (by omega), h40]
+    omega
+  · change 40 + 32 ≤ 88 + e.acct.data.size
+    omega
+  · have fit' := fit
+    unfold AccountRegion.fits at fit'
+    rw [sizeNat] at fit'
+    have where_ := dataAt o (by omega)
+    exact (readPubkey_eq_of_memEqRange (by omega) (data o 32 fit')).symm.trans (view.field o fit)
+  · have old := view.writable
+    change SvmStep.ok (s.readU8 (acc + 2) != 0) s = .ok e.writable s at old
+    change SvmStep.ok (t.readU8 (acc + 2) != 0) t = .ok e.writable t
+    rw [byteAt _ (same 2 1 (by change 2 + 1 ≤ 88 + e.acct.data.size; omega))]
+    injection old with value
+    rw [value]
+  · have old := view.signer
+    change SvmStep.ok (s.readU8 (acc + 1) != 0) s = .ok e.signer s at old
+    change SvmStep.ok (t.readU8 (acc + 1) != 0) t = .ok e.signer t
+    rw [byteAt _ (same 1 1 (by change 1 + 1 ≤ 88 + e.acct.data.size; omega))]
+    injection old with value
+    rw [value]
+  · have old := view.size
+    change SvmStep.ok (s.readU64 (acc + 80)) s = .ok _ s at old
+    change SvmStep.ok (t.readU64 (acc + 80)) t = .ok _ t
+    have h80 : (80 : UInt64).toNat = 80 := rfl
+    have eq := readU64_eq_of_memEqRange (s1 := s) (s2 := t) (a := acc + 80) (by rw [at_ 80 (by omega), h80]; omega)
+      (same 80 8 (by change 80 + 8 ≤ 88 + e.acct.data.size; omega))
+    injection old with value
+    rw [← eq, value]
+  · have fit' := fit
+    unfold AccountRegion.fits at fit'
+    rw [sizeNat] at fit'
+    have old := view.byte o fit
+    change SvmStep.ok (s.readU8 (AccountView.dataPtr acc + o)) s = .ok _ s at old
+    change SvmStep.ok (t.readU8 (AccountView.dataPtr acc + o)) t = .ok _ t
+    rw [byteAt _ (data o 1 fit')]
+    injection old with value
+    rw [value]
+  · have fit' := fit
+    unfold AccountRegion.fits at fit'
+    rw [sizeNat] at fit'
+    have where_ := dataAt o (by omega)
+    have old := view.tag o fit
+    change SvmStep.ok (s.readU32 (AccountView.dataPtr acc + o)) s = .ok _ s at old
+    change SvmStep.ok (t.readU32 (AccountView.dataPtr acc + o)) t = .ok _ t
+    rw [← readU32_eq_of_memEqRange (s1 := s) (s2 := t) (by omega) (data o 4 fit')]
+    injection old with value
+    rw [value]
+  · have fit' := fit
+    unfold AccountRegion.fits at fit'
+    rw [sizeNat] at fit'
+    have where_ := dataAt o (by omega)
+    have old := view.word o fit
+    change SvmStep.ok (s.readU64 (AccountView.dataPtr acc + o)) s = .ok _ s at old
+    change SvmStep.ok (t.readU64 (AccountView.dataPtr acc + o)) t = .ok _ t
+    rw [← readU64_eq_of_memEqRange (s1 := s) (s2 := t) (by omega) (data o 8 fit')]
+    injection old with value
+    rw [value]
+
 /-- The declared roles plus the looked-up account as `none`. -/
 @[inline] def Cursor.extend (p : Cursor ι) (acc : AccountView) : Cursor (Option ι) :=
   ⟨fun | none => acc | some i => p.slot i, p.ix, p.pid, p.rest⟩
