@@ -82,7 +82,7 @@ theorem u32_eq_abv {s1 s2 : SvmState} (p : Ptr)
     (hAbv : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → s1.mem x = s2.mem x) : s1.readU32 p = s2.readU32 p :=
   readU32_eq_of_memEqRange hNW fun x hx => hAbv x (by unfold inSpan at hx; omega)
 
-private theorem memReadU64_eq_of_span {m1 m2 : UInt64 → UInt8} {a : UInt64}
+theorem memReadU64_eq_of_span {m1 m2 : UInt64 → UInt8} {a : UInt64}
     (hNW : a.toNat + 8 ≤ 2 ^ 64) (h : ∀ x, inSpan a 8 x → m1 x = m2 x) :
     memReadU64 m1 a = memReadU64 m2 a :=
   readU64_eq_of_memEqRange (s1 := { SvmState.empty with mem := m1 }) (s2 := { SvmState.empty with mem := m2 }) hNW h
@@ -92,7 +92,7 @@ theorem u64_eq_abv {s1 s2 : SvmState} (p : Ptr)
     (hAbv : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → s1.mem x = s2.mem x) : s1.readU64 p = s2.readU64 p :=
   readU64_eq_of_memEqRange hNW fun x hx => hAbv x (by unfold inSpan at hx; omega)
 
-private theorem readPubkey_eq_of_32bytes {s1 s2 : SvmState} {p q : Ptr}
+theorem readPubkey_eq_of_32bytes {s1 s2 : SvmState} {p q : Ptr}
     (hp : p.toNat + 32 < 2 ^ 64) (hq : q.toNat + 32 < 2 ^ 64)
     (h : ∀ i < 32, s1.mem (p + UInt64.ofNat i) = s2.mem (q + UInt64.ofNat i)) :
     readPubkey s1 p = readPubkey s2 q := by
@@ -156,7 +156,7 @@ theorem store4_u64_spec {a v0 v1 v2 v3 : UInt64} {s : SvmState} (hNW : a.toNat +
   exact ⟨h0, h1, h2, h3, fun x hx => mem_writePubkey_outside_span s a x _ hNW
     fun hin => hx ⟨hin.1, by have := hin.2; have : (32 : UInt64).toNat = 32 := rfl; omega⟩⟩
 
-private theorem cpiAddrWritable_of_owned_owner (origMem proposedMem : UInt64 → UInt8)
+theorem cpiAddrWritable_of_owned_owner (origMem proposedMem : UInt64 → UInt8)
     (inv : CpiInvocation) (info : CpiAccountInfo) (a : UInt64)
     (hMem : info ∈ cpiActiveInfos origMem inv) (hWrt : cpiMetaAllowsWrite origMem inv info = true)
     (hOwn : memEq32 origMem info.ownerPtr inv.progKeyPtr = true) (hIn : a - info.ownerPtr < 32) :
@@ -164,7 +164,7 @@ private theorem cpiAddrWritable_of_owned_owner (origMem proposedMem : UInt64 →
   unfold cpiAddrWritable; refine List.any_eq_true.mpr ⟨info, hMem, ?_⟩
   unfold cpiAccountWritable cpiWriteWindowOf; simp [hWrt, hOwn, CpiWriteWindow.contains, hIn]
 
-private theorem cpiAddrWritable_of_owned_alloc_data (origMem proposedMem : UInt64 → UInt8)
+theorem cpiAddrWritable_of_owned_alloc_data (origMem proposedMem : UInt64 → UInt8)
     (inv : CpiInvocation) (info : CpiAccountInfo) (space a : UInt64)
     (hMem : info ∈ cpiActiveInfos origMem inv) (hWrt : cpiMetaAllowsWrite origMem inv info = true)
     (hOwn : memEq32 origMem info.ownerPtr inv.progKeyPtr = true)
