@@ -2,7 +2,8 @@ import LeanSVM.Input
 
 /-!
 The router on the first data byte. It is apart from `CheckedDispatch`, which has the theorems about it, so that
-an audited deployment can use it.
+an audited deployment can use it. To compile it, give each row its own `DslGenericEntry.dsl_entry` definition and
+take `unroll_entry (dispatchRows rows bad input)` as the entry point. `DispatchCertTest` certifies such a program.
 -/
 
 set_option autoImplicit false
@@ -12,8 +13,11 @@ open LeanSVM LeanSVM.Input
 
 abbrev OpcodeRows := List (UInt8 × (Ptr → SolanaM Unit))
 
-def selectOp (rows : OpcodeRows) (bad : UInt64) (op : UInt8) (input : Ptr) : SolanaM Unit :=
-  rows.foldr (fun r rest => if op == r.1 then r.2 input else rest) (SolanaM.fail bad)
+/-- The handler of the first row with tag `op`, else error `bad`. Written by recursion on the rows so that
+`unroll_entry` turns it into a chain of comparisons. -/
+def selectOp : OpcodeRows → UInt64 → UInt8 → Ptr → SolanaM Unit
+  | [], bad, _, _ => SolanaM.fail bad
+  | row :: rows, bad, op, input => if op == row.1 then row.2 input else selectOp rows bad op input
 
 def dispatchRows (rows : OpcodeRows) (bad : UInt64) (input : Ptr) : SolanaM Unit := do
   let (_, _, ix, _) ← parseIxOnly input

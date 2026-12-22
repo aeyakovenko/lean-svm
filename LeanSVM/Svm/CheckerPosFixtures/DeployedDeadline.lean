@@ -1,5 +1,5 @@
 import LeanSVM.Verify.DispatchRows
-import LeanSVM.Verify.VerifiedHandler
+import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.Transaction
 
 /-!
@@ -15,6 +15,7 @@ set_option autoImplicit false
 namespace LeanSVM.Svm.CheckerPosFixtures.DeployedDeadline
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
+open LeanSVM.Verify.DslGenericEntry
 
 def programId : Pubkey := ⟨1, 0, 0, 0⟩
 
@@ -40,10 +41,14 @@ def counter (new : UInt64 → Scalar UInt64) : VerifiedHandler (Fin 1) 1 (UInt64
 def increment := counter fun count => Scalar.add count 1
 def reset := counter fun _ => Scalar.pure 0
 
-def rows : CheckedDispatch.OpcodeRows :=
-  [(0, increment.entry getClockSlot Err.invalidAccountData), (1, reset.entry getClockSlot Err.invalidAccountData)]
+def incrementEntry (input : Ptr) : SolanaM Unit := dsl_entry increment getClockSlot Err.invalidAccountData input
+def resetEntry (input : Ptr) : SolanaM Unit := dsl_entry reset getClockSlot Err.invalidAccountData input
 
-def entry (input : Ptr) : SolanaM Unit := CheckedDispatch.dispatchRows rows Err.invalidInstructionData input
+def rows : CheckedDispatch.OpcodeRows := [(0, incrementEntry), (1, resetEntry)]
+
+/-- The router, unrolled for the compiler. It is equal to `dispatchRows rows` by `rfl`. -/
+def entry (input : Ptr) : SolanaM Unit :=
+  unroll_entry (CheckedDispatch.dispatchRows rows Err.invalidInstructionData input)
 
 def deployment : Deployment := Deployment.anyone programId entry (fun _ => False) (fun _ => False)
 

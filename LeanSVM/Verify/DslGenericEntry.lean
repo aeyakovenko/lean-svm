@@ -7,6 +7,7 @@ import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslCpiEffect
 import LeanSVM.Verify.DslCpiEffectExt
+import LeanSVM.Verify.DispatchRows
 
 /-!
 Compilable generic entry point (`parsePrefixFlat`, `withPrefixFlat`, `dsl_entry`, `unroll_entry`,
@@ -149,6 +150,7 @@ private def dslCarrierTypes : NameSet :=
 /-- Entry/multi-write/branch/CPI/close declarations extending shared `DslEvent.unrollBaseDecls`. -/
 private def entryExtraDecls : Array Name := #[
   -- Entry wrappers & prefix parsers
+  ``CheckedDispatch.dispatchRows, ``CheckedDispatch.selectOp,
   ``VerifiedHandler.entry,
   ``VerifiedHandler2.entry, ``VerifiedHandler2.run, ``VerifiedHandler2.toUpdate2,
   ``VerifiedHandlerEv.entry,

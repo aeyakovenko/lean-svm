@@ -77,13 +77,12 @@ theorem dispatchRows_eq (rows : OpcodeRows) (bad : UInt64) {op : UInt8} {input :
 theorem selectOp_iff {rows : OpcodeRows} {bad : UInt64} {op : UInt8} {input : Ptr} {s post : SvmState}
     (unique : (rows.map Prod.fst).Nodup) :
     selectOp rows bad op input s = .ok () post ↔ ∃ h, (op, h) ∈ rows ∧ h input s = .ok () post := by
-  unfold selectOp
   induction rows with
-  | nil => simp [SolanaM.fail]
+  | nil => simp [selectOp, SolanaM.fail]
   | cons row rows ih =>
     obtain ⟨k, f⟩ := row
     obtain ⟨fresh, tail⟩ := List.nodup_cons.mp unique
-    rw [List.foldr_cons]
+    rw [selectOp]
     by_cases eq : op = k
     · subst op
       have absent (h : Ptr → SolanaM Unit) : (k, h) ∉ rows :=
@@ -110,13 +109,12 @@ theorem dispatchRows_iff {rows : OpcodeRows} {bad : UInt64} {input : Ptr} {s pos
 theorem selectOp_past {rows : OpcodeRows} {bad : UInt64} {op : UInt8} {input : Ptr} {s : SvmState}
     {n : Nat} (ge : n ≤ op.toNat) (lt : rows.all (fun r => r.1.toNat < n)) :
     selectOp rows bad op input s = .err bad s := by
-  unfold selectOp
   induction rows with
   | nil => rfl
   | cons r rows ih =>
     simp only [List.all_cons, Bool.and_eq_true, decide_eq_true_eq] at lt
     have ne : op ≠ r.1 := fun e => Nat.not_lt_of_le ge (e ▸ lt.1)
-    simpa [ne] using ih lt.2
+    simpa [selectOp, ne] using ih lt.2
 theorem u64_add_mul_toNat_noWrap {base i stride : UInt64}
     (hNW : base.toNat + i.toNat * stride.toNat < 2 ^ 64) :
     (base + i * stride).toNat = base.toNat + i.toNat * stride.toNat := by

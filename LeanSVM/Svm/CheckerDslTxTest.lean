@@ -96,11 +96,15 @@ private theorem closed_keeps (new : UInt64 → Scalar UInt64) (key : Pubkey) (co
 
 private theorem final : Audit.Final := by
   intro ⟨key, count, deadline, c, c', history⟩ ⟨⟨a, get, own, size, lam, atCount, atDeadline⟩, closed, run⟩
-  have keeps : EntryKeeps programId key 16 (Closed count deadline) entry := by
+  have keeps : EntryKeeps programId key 16 (Closed count deadline)
+      (CheckedDispatch.dispatchRows rows Err.invalidInstructionData) := by
     refine dispatchRows_keeps rows _ fun row member => ?_
     simp only [rows, List.mem_cons, List.not_mem_nil, or_false] at member
     rcases member with rfl | rfl
-    all_goals exact closed_keeps _ key count deadline _
+    · exact (funext fun _ => DslEvent.verifiedBody_eq _ _ : incrementEntry = increment.entry _ _) ▸
+        closed_keeps (Scalar.add · 1) key count deadline _
+    · exact (funext fun _ => DslEvent.verifiedBody_eq _ _ : resetEntry = reset.entry _ _) ▸
+        closed_keeps (fun _ => Scalar.pure 0) key count deadline _
   obtain ⟨a', get', own', size', lam', _, atCount', atDeadline'⟩ :=
     Transactions.keeps_record (d := deployment) (fun _ _ _ later ⟨late, facts⟩ => ⟨Nat.le_trans late later, facts⟩)
       keeps run ⟨a, get, own, size, lam, closed, atCount, atDeadline⟩
