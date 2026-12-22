@@ -65,4 +65,6 @@ import Examples.CounterReadBounds
 import Examples.TwoAccountReadBounds
 import LeanSVM.Compiler.SpillTransferTest
 import LeanSVM.Verify.ChainExtFreeAssignTest
+import LeanSVM.Verify.DslWritesExtTest
+import LeanSVM.Verify.DslCpiMintBurnTest
 import Examples.JoinPerfRegression
