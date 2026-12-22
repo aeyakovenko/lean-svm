@@ -400,6 +400,7 @@ theorem serializeTx_closeSilent_withPda (pdaKey : Pubkey)
 
 /-! ### 3. Create Handler (`VerifiedCreateHandler`) Behind `epochPdaCheck` -/
 
+/-- Fixture for the PDA prefix only: `createCpi` is a no-op, so the declared amounts are zero. -/
 def demoCreate : VerifiedCreateHandler (Fin 3) 17 Unit Unit where
   system    := 0
   payer     := 2
@@ -409,8 +410,8 @@ def demoCreate : VerifiedCreateHandler (Fin 3) 17 Unit Unit where
   distinct  := [(1, 2)]
   read      := Query.pure ()
   compute   := fun _ _ => Query.Scalar.pure ()
-  lamports  := fun _ _ _ => 100
-  space     := fun _ _ _ => 16
+  lamports  := fun _ _ _ => 0
+  space     := fun _ _ _ => 0
   fields    := fun _ _ _ => Writes.nil
   createCpi := fun _ _ _ _ => pure ()
 
