@@ -160,6 +160,7 @@ theorem ReadsAs.frame {s t : SvmState} {acc : AccountView} {e : TrailEntry} (vie
     { key := (readPubkey_eq_of_memEqRange ?_ (same ABI.accKeyOffset 32 ?_)).symm.trans view.key
       owner := (readPubkey_eq_of_memEqRange ?_ (same ABI.accOwnerOffset 32 ?_)).symm.trans view.owner
       field := fun o fit => ?_
+      lamports := ?_
       writable := ?_
       signer := ?_
       size := ?_
@@ -183,6 +184,14 @@ theorem ReadsAs.frame {s t : SvmState} {acc : AccountView} {e : TrailEntry} (vie
     rw [sizeNat] at fit'
     have where_ := dataAt o (by omega)
     exact (readPubkey_eq_of_memEqRange (by omega) (data o 32 fit')).symm.trans (view.field o fit)
+  · have old := view.lamports
+    change SvmStep.ok (s.readU64 (acc + 72)) s = .ok _ s at old
+    change SvmStep.ok (t.readU64 (acc + 72)) t = .ok _ t
+    have h72 : (72 : UInt64).toNat = 72 := rfl
+    have eq := readU64_eq_of_memEqRange (s1 := s) (s2 := t) (a := acc + 72) (by rw [at_ 72 (by omega), h72]; omega)
+      (same 72 8 (by change 72 + 8 ≤ 88 + e.acct.data.size; omega))
+    injection old with value
+    rw [← eq, value]
   · have old := view.writable
     change SvmStep.ok (s.readU8 (acc + 2) != 0) s = .ok e.writable s at old
     change SvmStep.ok (t.readU8 (acc + 2) != 0) t = .ok e.writable t

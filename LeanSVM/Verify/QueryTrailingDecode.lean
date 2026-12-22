@@ -184,8 +184,22 @@ private theorem walks (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmState}
         rw [valid.1]; rfl
     · have view := decodeSlots (l := l) (ι := Unit) (firsts b) (fun _ => ⟨n, lt⟩)
         (fun _ => by simp [firsts, first]) frame len
+      have fact := slotFacts (firsts b) lt (by simp [firsts, first])
+      have hdr : SpanValid (b.slotPtr n) 88 := by
+        have fit : (b.slotPtr n).toNat + 88 + (b.acct ⟨n, lt⟩).data.size + ABI.maxPermittedDataIncrease.toNat <
+            2 ^ 64 := fact.fits
+        have above : STACK_MEM_HI.toNat ≤ (b.slotPtr n).toNat := fact.above
+        refine ⟨above, ?_⟩
+        change (b.slotPtr n).toNat + 88 < 2 ^ 64
+        omega
+      have balance : AccountView.lamports (b.slotPtr n) t =
+          .ok (trailingEntry c ms sg ⟨n, lt⟩).acct.lamports t := by
+        change SvmStep.ok (t.readU64 (b.slotPtr n + ABI.accLamportsOffset)) t = _
+        rw [frame.readU64_outside hdr (off := ABI.accLamportsOffset) (by decide) (fun _ _ => id)]
+        exact congrArg (fun v => SvmStep.ok v _) fact.lamports
       exact
-        { key := view.key (.account ()) trivial
+        { lamports := balance
+          key := view.key (.account ()) trivial
           owner := view.key (.owner ()) trivial
           field := fun o fit => view.key (.field () o) fit
           writable := view.writable ()

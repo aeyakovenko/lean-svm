@@ -93,6 +93,7 @@ structure ReadsAs (s : SvmState) (acc : AccountView) (e : TrailEntry) : Prop whe
   owner : readPubkey s (AccountView.ownerPtr acc) = e.acct.owner
   field : ∀ o : UInt64, AccountRegion.fits (UInt64.ofNat e.acct.data.size).toNat o.toNat 32 →
     readPubkey s (dataPtr acc + o) = byteArrayReadPubkey e.acct.data o.toNat
+  lamports : AccountView.lamports acc s = .ok e.acct.lamports s
   writable : AccountView.isWritable acc s = .ok e.writable s
   signer : AccountView.isSigner acc s = .ok e.signer s
   size : AccountView.dataLen acc s = .ok (UInt64.ofNat e.acct.data.size) s
