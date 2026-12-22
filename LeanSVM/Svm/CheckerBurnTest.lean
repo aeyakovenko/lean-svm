@@ -19,7 +19,8 @@ open LeanSVM.Svm.Checker in
   let errors ← collectAuditErrors `LeanSVM.Svm.CheckerBurnNegFixtures
   let expected :=
     ["CheckerBurnNegFixtures.Audit imports forbidden module LeanSVM.Verify.DslCpiBurnCommit",
-     "Audit.usesProofModule reaches forbidden constant"]
+     "Audit.usesProofModule reaches forbidden constant " ++
+       "LeanSVM.Verify.DslCpiMintBurn.SplBurnSignedCall.NoDelegate"]
   for message in expected do
     unless errors.any fun e => (e.splitOn message).length > 1 do
       throwError "expected an error with `{message}`, got {errors}"
