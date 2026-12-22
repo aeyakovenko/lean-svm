@@ -10,6 +10,7 @@ import LeanSVM.Compiler.CertificateArtifact
 import LeanSVM.Compiler.ReplaySpills
 import LeanSVM.Compiler.SpillCertSynth
 import LeanSVM.Compiler.CertDump
+import LeanSVM.Compiler.CertKernel
 import LeanSVM.Compiler.DataLenBoundsCertify
 import LeanSVM.Verify.DiffOracleVectors
 
@@ -24,6 +25,7 @@ private def usage : String :=
   "  lean-svm certify <ModuleName> <EntrypointDecl>\n" ++
   "    [--check-frame-layout <ELF> | --check-cursor <ELF> | --check-spill <ELF> |\n" ++
   "     --dump-cert <out.lean> [CertModuleName]]\n" ++
+  "  lean-svm certify <ModuleName> <EntrypointDecl> [--so <ELF>] --kernel-proof\n" ++
   "  lean-svm certify <ModuleName> <EntrypointDecl> --check-input <ELF> <serialized-input> <max-steps>\n" ++
   "  lean-svm --oracle [--self-test]\n\n" ++
   "Options:\n" ++
@@ -68,6 +70,11 @@ def main (args : List String) : IO UInt32 := do
   | "certify" :: modStr :: declStr :: rawFlags =>
     let requireBounds := rawFlags.contains "--require-read-bounds"
     let flags := rawFlags.filter (· != "--require-read-bounds")
+    let kernelSo? : Option (Option System.FilePath) := match flags with
+      | ["--kernel-proof"] => some none
+      | ["--so", so, "--kernel-proof"] | ["--kernel-proof", "--so", so] => some (some ⟨so⟩)
+      | _ => none
+    let flags := if kernelSo?.isSome then [] else flags
     let (dumpCert?, checkElf?) ← match flags with
       | [] | ["--certify-strict"] => pure (none, none)
       | ["--dump-cert", outPath] => pure (some (outPath, "GeneratedCert"), none)
@@ -89,7 +96,8 @@ def main (args : List String) : IO UInt32 := do
       IO.eprintln s!"error: failed to import Lean module '{modStr}': {e}"
       IO.eprintln "hint: run `lake build` first so the module .olean is up to date"
       return 1
-    let result := if checkElf?.isSome || dumpCert?.isSome then compileEntrypointCertifiedStrict env declName
+    let strict := checkElf?.isSome || dumpCert?.isSome || kernelSo?.isSome
+    let result := if strict then compileEntrypointCertifiedStrict env declName
                   else (diagnoseStrict env declName {}).mapError reprStr
     match result with
     | .error err =>
@@ -100,6 +108,8 @@ def main (args : List String) : IO UInt32 := do
         IO.eprintln s!"certify error ({declStr}): read-bounds VC not certified"
         return 1
       IO.println (DataLenBounds.readBoundsStatus res.optProg)
+      if let some so? := kernelSo? then
+        return ← CertKernel.certify env modStr declName res so?
       if let some (outPath, certMod) := dumpCert? then
         match ← CertDump.writeCursorCertModule ⟨outPath⟩ certMod modStr declStr res with
         | .error e =>
