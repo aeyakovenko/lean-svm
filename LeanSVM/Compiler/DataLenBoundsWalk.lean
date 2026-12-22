@@ -17,10 +17,10 @@ open LeanSVM LeanSVM.Compiler
 
 /-- A fact about one register, kept alongside its `PtrKind`. -/
 inductive WalkFact where
-  /-- Boundary `1`. -/
-  | first
-  /-- `n - 1`, with `1 ≤ n`. -/
-  | numDec
+  /-- Boundary `k`, reached by `k` inline account steps. -/
+  | first (k : Nat)
+  /-- `n - k`, with `k ≤ n`. -/
+  | numDec (k : Nat)
   /-- Boundary `n - R`, with `R ≤ n`. -/
   | cur (r : VReg)
   /-- The header of slot `n - R`, with `0 < R ≤ n`. -/
@@ -45,13 +45,13 @@ instance : LawfulBEq WalkFact where
 
 /-- The counter register a fact mentions. -/
 def WalkFact.ref : WalkFact → Option VReg
-  | .first | .numDec => none
+  | .first _ | .numDec _ => none
   | .cur r | .slot r | .len r | .strideU r | .stride r | .next r | .dec r => some r
 
 /-- Replace the counter register a fact mentions. -/
 def WalkFact.withRef (s : VReg) : WalkFact → WalkFact
-  | .first => .first
-  | .numDec => .numDec
+  | .first k => .first k
+  | .numDec k => .numDec k
   | .cur _ => .cur s
   | .slot _ => .slot s
   | .len _ => .len s
@@ -85,10 +85,10 @@ def walkBind (w : List (VReg × WalkFact)) (params : List VReg) (pairs : List (V
     (a : VReg) : Option WalkFact :=
   match walkGet w a with
   | none => none
-  | some .first =>
-    match pairs.find? (fun q => walkGet w q.2 == some .numDec) with
+  | some (.first k) =>
+    match pairs.find? (fun q => walkGet w q.2 == some (.numDec k)) with
     | some q => some (.cur q.1)
-    | none => some .first
+    | none => some (.first k)
   | some (.next r) =>
     match pairs.find? (fun q => walkGet w q.2 == some (.dec r)) with
     | some q => some (.cur q.1)

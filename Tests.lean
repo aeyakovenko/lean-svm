@@ -59,6 +59,7 @@ import LeanSVM.Compiler.DataLenBoundsVCTest
 import LeanSVM.Compiler.DataLenBoundsCpiTest
 import LeanSVM.Compiler.DataLenBoundsIxTest
 import Examples.CounterReadBounds
+import Examples.TwoAccountReadBounds
 import LeanSVM.Compiler.SpillTransferTest
 import LeanSVM.Verify.ChainExtFreeAssignTest
 import Examples.JoinPerfRegression

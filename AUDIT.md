@@ -172,12 +172,15 @@ rather than formal proof:
      (status line; `--require-read-bounds` makes rejection fatal) and is emitted by `--dump-cert`.
      [`LeanSVM/Svm/ChainExt.lean`](LeanSVM/Svm/ChainExt.lean) pairs it with `ChainRefines`. It is an IR-level
      account-data fact for transactions without duplicate accounts: the duplicate-marker branch of the
-     account walk is pruned because every slot's marker byte is `0xff` in that case. For the `Input.parse1` shape,
-     instruction-data and `program_id` reads behind the runtime-count `skipAccounts` loop are checked
-     against a guarded `ix_len`
-     ([`Examples/CounterReadBounds.lean`](Examples/CounterReadBounds.lean)). Handlers that reach `ix`
-     through `Input.parse0`, `parse2` or `parse3` with a runtime account count, or that index data at a
-     loop-variable offset, are reported `NOT CERTIFIED`.
+     account walk is pruned because every slot's marker byte is `0xff` in that case. Behind the
+     runtime-count `skipAccounts` loop of `Input.parse1`, `parse2` and `parse3`, instruction-data and
+     `program_id` reads are checked against a guarded `ix_len`. Helper contracts are inferred from call
+     sites, one per kind of call site
+     ([`Examples/CounterReadBounds.lean`](Examples/CounterReadBounds.lean),
+     [`Examples/TwoAccountReadBounds.lean`](Examples/TwoAccountReadBounds.lean)). Reported `NOT CERTIFIED`:
+     handlers that reach `ix` through `Input.parse0`, that index data at a loop-variable offset, that
+     call a helper containing CPI, or that step to later accounts through the outlined
+     `AccountView.nextCursor` helper (as `Examples.CpiKeyResolution` does).
    - SIMD-0460 `data_len` read-bounds model (`percolator-lean#235`): base `Runtime.rawLoadU64` and
      `World.slotByte` remain total in the raw memory map for backward compatibility, while
      [`LeanSVM/Verify/Simd0460.lean`](LeanSVM/Verify/Simd0460.lean) and

@@ -46,9 +46,9 @@ theorem walkReadOk_nil {env : DataLenEnv} {base : VReg} {disp : Int} {w : Nat}
 theorem foldedBase_slot0 (n : Nat) (disp : Int) (w : Nat) :
     foldedBaseOk n (.slotBase 0) disp w = true := rfl
 
-/-- `add` of an immediate other than `-1`, and 8-byte loads, gain nothing from an empty walk. -/
+/-- `add` of a non-negative immediate, and 8-byte loads, gain nothing from an empty walk. -/
 def walkNeutral : Stmt → Bool
-  | .binImm .add64 _ _ imm => imm != -1
+  | .binImm .add64 _ _ imm => decide (0 ≤ imm.toInt)
   | .load .b8 _ _ _ => true
   | .constImm _ _ => true
   | .stackAddr _ _ => true
@@ -81,9 +81,13 @@ theorem stmts_eq_core (numSlots curRank : Nat) (helpers : List Func)
       unfold walkNeutral at hN
       split at hN
       · rename_i d lhs imm
-        have h1 : (imm == -1) = false := by simpa using hN
+        have h0 : ¬ imm.toInt < 0 := Int.not_lt.mpr (of_decide_eq_true hN)
+        have h1 : (imm == -1) = false := by
+          refine beq_eq_false_iff_ne.mpr fun he => h0 ?_
+          rw [he]
+          decide
         have hPost : ∀ e, walkPost numSlots env (.binImm .add64 d lhs imm) e = e := fun e => by
-          simp [walkPost, hw, walkGet, h1]
+          simp [walkPost, hw, walkGet, h0, h1]
         refine ⟨?_, fun env' h => ?_⟩
         · unfold checkAndStepStmt
           exact (congrArg (Option.map · _) (funext hPost)).trans (congrFun Option.map_id _)

@@ -149,9 +149,99 @@ private theorem checkAndStepStmt_syscall (numSlots curRank : Nat) (helpers : Lis
     unfold checkAndStepStmt
     exact (congrArg (Option.map · _) (funext fun _ => rfl)).trans (congrFun Option.map_id _)
 
-/-- At any `.call` site satisfying `CursorInv`, the callee's entry cursor satisfies `CursorInv`
-    with `noCpi := true` (every checked helper is CPI-free). Shared between `IRSegs` and
-    `IRReachWithCalls`. -/
+private def optSetReg (env : DataLenEnv) (dst? : Option VReg) (k : PtrKind) : DataLenEnv :=
+  match dst? with
+  | some d => env.setReg d k
+  | none => env
+
+/-- An accepted `.call` statement selects a contract `hc` under which the callee's entry cursor
+    satisfies `CursorInv` with `noCpi := true` (every checked helper is CPI-free). -/
+private theorem callee_entry_of_step {cert : DataLenBoundsCert} {layout : DataLenLayout}
+    {prog : Program} {h0 : SvmMeta} {curRank : Nat} {c : IRCursor} {env env1 : DataLenEnv}
+    {dst? : Option VReg} {lbl : String} {args : Array VReg}
+    {hf : Func} {blk0 : Block}
+    (hProg : checkDataLenBounds cert prog = true)
+    (hHelper : findHelper? prog.helpers.toList lbl = some hf)
+    (hBlk0 : findBlock? hf.blocks.toList 0 = some blk0)
+    (hOne : checkAndStepStmt cert.minSlots curRank prog.helpers.toList cert.helpers
+      env (.call dst? lbl args) = some env1)
+    (hHnd : c.env.cpiHandler = h0.cpiHandler)
+    (hEnv : DataLenEnvHolds layout env c.st)
+    (hRo : c.st.rodataBase = layout.rodataBase)
+    (hStkLo : 65536 ≤ c.st.stackPtr.toNat)
+    (hStkHi : c.st.stackPtr.toNat + 4096 * curRank + 66560 ≤ ACC_MEM_LO.toNat) :
+    ∃ (hc : FuncDataLenCert),
+      optSetReg env dst? hc.retKind = env1 ∧
+      CursorInv cert layout prog h0 true hc
+        { func := hf, bid := 0, stmts := blk0.stmts.toList
+          st := initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem
+            (c.st.stackPtr + 4096) c.st.rodataBase c.st.rodataBytes
+          env := c.env } := by
+  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
+  simp only [checkAndStepStmt_call, checkAndStepStmtCore] at hOne
+  have hFindEq : prog.helpers.toList.find? (fun h => h.labelPrefix == lbl) = some hf := hHelper
+  rw [hFindEq] at hOne
+  dsimp only at hOne
+  cases hHc : cert.helpers.find?
+      (fun p => p.1 == lbl && callAccepts curRank env hf args p.2) with
+  | none => simp [hHc] at hOne
+  | some q =>
+    rw [hHc] at hOne
+    have hMem := List.mem_of_find?_eq_some hHc
+    have hPred := List.find?_some hHc
+    simp only [callAccepts, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hPred
+    obtain ⟨hLbl, ⟨⟨⟨⟨hRankLt, hPreOk⟩, hArgsSz⟩, hPkSz⟩, hArgsOk⟩, hMinOk⟩ := hPred
+    have hProg' := hProg
+    simp only [checkDataLenBounds, Bool.and_eq_true] at hProg'
+    have hfAll := List.all_eq_true.mp hProg'.2 q hMem
+    rw [hLbl, hFindEq] at hfAll
+    simp only [Bool.and_eq_true] at hfAll
+    obtain ⟨lbl', hc⟩ := q
+    dsimp only at hOne hRankLt hPreOk hArgsSz hPkSz hArgsOk hMinOk hfAll
+    have hcFuncOk' := hfAll.2
+    simp only [checkFuncDataLenBounds, Bool.and_eq_true] at hcFuncOk'
+    rcases hcFuncOk' with ⟨⟨⟨_, hNoDupP⟩, hBlk0Chk⟩, _⟩
+    rw [show findBlockById? hf.blocks.toList 0 = some blk0 from hBlk0] at hBlk0Chk
+    cases hEnv0 : assocGet hc.blocks 0 with
+    | none => simp [hEnv0] at hBlk0Chk
+    | some env0 =>
+      rw [hEnv0] at hBlk0Chk
+      simp only [Bool.and_eq_true] at hBlk0Chk
+      have hPreCpiH : hc.paramPreCpi = true → layout.InitHeadersIntact c.st.mem := by
+        intro hPc
+        simp only [hPc, Bool.not_true, Bool.false_or] at hPreOk
+        exact hEnv.hPreCpi hPreOk
+      have hInitEnv : DataLenEnvHolds layout
+          (DataLenEnv.ofParams hf.params hc.paramKinds hc.paramMinLens hc.paramPreCpi)
+          (initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096)
+            c.st.rodataBase c.st.rodataBytes) := by
+        have hIxH : hc.paramPreCpi = true → layout.IxHeadersIntact c.st.mem := by
+          intro hPc
+          simp only [hPc, Bool.not_true, Bool.false_or] at hPreOk
+          exact hEnv.hIxPre hPreOk
+        refine ofParams_sound (by simp [hArgsSz]) hPkSz hNoDupP hEnv.hLive hPreCpiH hIxH ?_ ?_
+        · intro i hi
+          have hAll := List.all_eq_true.mp hArgsOk i (List.mem_range.mpr (by omega))
+          have hLe := ptrKindLe_sound hAll (hEnv.hRegs args[i]!)
+          have hiA : i < args.size := by omega
+          have hiK : i < hc.paramKinds.size := by omega
+          simpa [hiA, hiK] using hLe
+        · intro p hp s hs
+          have hm := of_decide_eq_true (List.all_eq_true.mp hMinOk p hp)
+          exact Nat.le_trans hm (hEnv.hMinLen p.1 s hs)
+      have hSpPlus : (c.st.stackPtr + 4096).toNat = c.st.stackPtr.toNat + 4096 := by
+        rw [UInt64.toNat_add, show (4096 : UInt64).toNat = 4096 from rfl,
+          Nat.mod_eq_of_lt (by omega)]
+      refine ⟨hc, Option.some.inj hOne, cursorInv_of_block_entry hfAll.2 hHnd (fun _ => hfAll.1)
+        hBlk0 rfl hEnv0 (dataLenEnv_le_sound hBlk0Chk.2 hInitEnv)
+        (by simp [initFuncIRState, hRo])
+        (by simp only [initFuncIRState, bindParallelVals_stackPtr, hSpPlus]
+            omega)
+        (by simp only [initFuncIRState, bindParallelVals_stackPtr, hSpPlus]
+            have hMul : 4096 * hc.rank + 4096 ≤ 4096 * curRank := by omega
+            omega)⟩
+
+/-- `callee_entry_of_step` at a cursor satisfying `CursorInv`, for `IRReachWithCalls`. -/
 private theorem callee_entry_cursorInv {cert : DataLenBoundsCert} {layout : DataLenLayout}
     {prog : Program} {h0 : SvmMeta} {noCpi : Bool} {fcert : FuncDataLenCert} {c : IRCursor}
     {dst? : Option VReg} {lbl : String} {args : Array VReg} {rest : List Stmt}
@@ -162,13 +252,11 @@ private theorem callee_entry_cursorInv {cert : DataLenBoundsCert} {layout : Data
     (hHelper : findHelper? prog.helpers.toList lbl = some hf)
     (hBlk0 : findBlock? hf.blocks.toList 0 = some blk0) :
     ∃ (hc : FuncDataLenCert),
-      assocGet cert.helpers lbl = some hc ∧
       CursorInv cert layout prog h0 true hc
         { func := hf, bid := 0, stmts := blk0.stmts.toList
           st := initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem
             (c.st.stackPtr + 4096) c.st.rodataBase c.st.rodataBytes
           env := c.env } := by
-  have hAcc : ACC_MEM_LO.toNat = 0x400000000 := rfl
   rcases hInv with ⟨_, hHnd, _, _, env, _, _, _, hStmts, _, hEnv, hRo, hStkLo, hStkHi⟩
   rw [hStmtsEq] at hStmts
   simp only [checkAndStepStmts] at hStmts
@@ -176,72 +264,8 @@ private theorem callee_entry_cursorInv {cert : DataLenBoundsCert} {layout : Data
       env (.call dst? lbl args) with
   | none => simp [hOne] at hStmts
   | some env1 =>
-    simp only [checkAndStepStmt_call,
-      checkAndStepStmtCore] at hOne
-    have hFindEq : prog.helpers.toList.find? (fun h => h.labelPrefix == lbl) = some hf := hHelper
-    rw [hFindEq] at hOne
-    cases hHc : assocGet cert.helpers lbl with
-    | none => simp [hHc] at hOne
-    | some hc =>
-      rw [hHc] at hOne
-      dsimp only at hOne
-      split at hOne
-      · rename_i hSzCond
-        split at hOne
-        · rename_i hArgMin
-          simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at hSzCond hArgMin
-          rcases hSzCond with ⟨⟨⟨hRankLt, hPreOk⟩, hArgsSz⟩, hPkSz⟩
-          rcases hArgMin with ⟨hArgsOk, hMinOk⟩
-          have ⟨hfMem, hfLbl⟩ := findHelper?_mem hHelper
-          have hProg' := hProg
-          simp only [checkDataLenBounds, Bool.and_eq_true, List.all_eq_true] at hProg'
-          have hfAll := hProg'.2 hf hfMem
-          rw [hfLbl, hHc] at hfAll
-          simp only [Bool.and_eq_true] at hfAll
-          have hcFuncOk' := hfAll.2
-          simp only [checkFuncDataLenBounds, Bool.and_eq_true] at hcFuncOk'
-          rcases hcFuncOk' with ⟨⟨⟨_, hNoDupP⟩, hBlk0Chk⟩, _⟩
-          rw [show findBlockById? hf.blocks.toList 0 = some blk0 from hBlk0] at hBlk0Chk
-          cases hEnv0 : assocGet hc.blocks 0 with
-          | none => simp [hEnv0] at hBlk0Chk
-          | some env0 =>
-            rw [hEnv0] at hBlk0Chk
-            simp only [Bool.and_eq_true] at hBlk0Chk
-            have hPreCpiH : hc.paramPreCpi = true → layout.InitHeadersIntact c.st.mem := by
-              intro hPc
-              simp only [hPc, Bool.not_true, Bool.false_or] at hPreOk
-              exact hEnv.hPreCpi hPreOk
-            have hInitEnv : DataLenEnvHolds layout
-                (DataLenEnv.ofParams hf.params hc.paramKinds hc.paramMinLens hc.paramPreCpi)
-                (initFuncIRState hf (args.toList.map c.st.vregs) c.st.mem (c.st.stackPtr + 4096)
-                  c.st.rodataBase c.st.rodataBytes) := by
-              have hIxH : hc.paramPreCpi = true → layout.IxHeadersIntact c.st.mem := by
-                intro hPc
-                simp only [hPc, Bool.not_true, Bool.false_or] at hPreOk
-                exact hEnv.hIxPre hPreOk
-              refine ofParams_sound (by simp [hArgsSz]) hPkSz hNoDupP hEnv.hLive hPreCpiH hIxH ?_ ?_
-              · intro i hi
-                have hAll := List.all_eq_true.mp hArgsOk i (List.mem_range.mpr (by omega))
-                have hLe := ptrKindLe_sound hAll (hEnv.hRegs args[i]!)
-                have hiA : i < args.size := by omega
-                have hiK : i < hc.paramKinds.size := by omega
-                simpa [hiA, hiK] using hLe
-              · intro p hp s hs
-                have hm := of_decide_eq_true (List.all_eq_true.mp hMinOk p hp)
-                exact Nat.le_trans hm (hEnv.hMinLen p.1 s hs)
-            have hSpPlus : (c.st.stackPtr + 4096).toNat = c.st.stackPtr.toNat + 4096 := by
-              rw [UInt64.toNat_add, show (4096 : UInt64).toNat = 4096 from rfl,
-                Nat.mod_eq_of_lt (by omega)]
-            refine ⟨hc, rfl, cursorInv_of_block_entry hfAll.2 hHnd (fun _ => hfAll.1) hBlk0 rfl
-              hEnv0 (dataLenEnv_le_sound hBlk0Chk.2 hInitEnv)
-              (by simp [initFuncIRState, hRo])
-              (by simp only [initFuncIRState, bindParallelVals_stackPtr, hSpPlus]
-                  omega)
-              (by simp only [initFuncIRState, bindParallelVals_stackPtr, hSpPlus]
-                  have hMul : 4096 * hc.rank + 4096 ≤ 4096 * fcert.rank := by omega
-                  omega)⟩
-        · cases hOne
-      · cases hOne
+    obtain ⟨hc, _, h⟩ := callee_entry_of_step hProg hHelper hBlk0 hOne hHnd hEnv hRo hStkLo hStkHi
+    exact ⟨hc, h⟩
 
 /-! ### 2. Mutual `IRStep` / `IRSegs` Invariant & Header Preservation -/
 
@@ -250,11 +274,6 @@ private theorem headersAgree_trans {layout : DataLenLayout} {m1 m2 m3 : UInt64 �
     layout.HeadersAgree m1 m3 :=
   ⟨fun s hs => ⟨(h23.1 s hs).1.trans (h12.1 s hs).1, (h23.1 s hs).2.trans (h12.1 s hs).2⟩,
     h23.2.1.trans h12.2.1, h23.2.2.trans h12.2.2⟩
-
-private def optSetReg (env : DataLenEnv) (dst? : Option VReg) (k : PtrKind) : DataLenEnv :=
-  match dst? with
-  | some d => env.setReg d k
-  | none => env
 
 private theorem hostResult_envHolds {layout : DataLenLayout} {env : DataLenEnv} {st : IRState}
     {dst? : Option VReg} {rv : UInt64} {mem' : UInt64 → UInt8}
@@ -397,19 +416,8 @@ theorem segs_preserves_cursorInv_and_headers {cert : DataLenBoundsCert} {layout 
     | none => simp [hOne] at hStmts
     | some env1 =>
       rw [hOne] at hStmts
-      obtain ⟨hc, hHc, hCalleeInv0⟩ := callee_entry_cursorInv hProg hInvOrig hStmtsEq hHelper hBlk0
-      have hEnv1Eq : optSetReg env dst? hc.retKind = env1 := by
-        simp only [checkAndStepStmt_call,
-      checkAndStepStmtCore] at hOne
-        have hFindEq : prog.helpers.toList.find? (fun h => h.labelPrefix == lbl) = some hf :=
-          hHelper
-        rw [hFindEq, hHc] at hOne
-        dsimp only at hOne
-        split at hOne
-        · split at hOne
-          · exact Option.some.inj hOne
-          · cases hOne
-        · cases hOne
+      obtain ⟨hc, hEnv1Eq, hCalleeInv0⟩ :=
+        callee_entry_of_step hProg hHelper hBlk0 hOne hHnd hEnv hRo hStkLo hStkHi
       rw [← hEnv1Eq] at hStmts
       have ⟨hCeInv, hCeHa⟩ := ihSegs (noCpi := true) (Or.inl rfl) hCalleeInv0
       rcases hCeInv with ⟨_, hCeHnd, _, blkCe, envCe, envEndCe, hBlkCe, _, hStCe, hTermCe,
@@ -512,9 +520,9 @@ theorem reachWithCalls_preserves_cursorInv {cert : DataLenBoundsCert} {layout : 
   | enterCall _ hStmtsEq hHelper _ hBlk0 ih =>
     intro noCpi fcert hCpiOrNo hInv
     obtain ⟨fcert1, h1 | ⟨_, h1⟩⟩ := ih hCpiOrNo hInv
-    · obtain ⟨hc, _, hCalleeInv⟩ := callee_entry_cursorInv hProg h1 hStmtsEq hHelper hBlk0
+    · obtain ⟨hc, hCalleeInv⟩ := callee_entry_cursorInv hProg h1 hStmtsEq hHelper hBlk0
       exact ⟨hc, Or.inl hCalleeInv⟩
-    · obtain ⟨hc, _, hCalleeInv⟩ := callee_entry_cursorInv hProg h1 hStmtsEq hHelper hBlk0
+    · obtain ⟨hc, hCalleeInv⟩ := callee_entry_cursorInv hProg h1 hStmtsEq hHelper hBlk0
       exact ⟨hc, Or.inl hCalleeInv⟩
 
 /-- Any cursor satisfying `CursorInv` whose next statement is `s` obeys `StmtAccessInBounds`

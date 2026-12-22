@@ -179,28 +179,30 @@ private theorem walkBinImm_sound {layout : DataLenLayout} {env env' : DataLenEnv
         rw [hAdd, hv, eq_of_beq h]
       · exact hEnv'
     · split
-      · rename_i h1
-        have hImm : imm = -1 := eq_of_beq h1
-        have hSub : evalBinImm .add64 (st.vregs lhs) imm = st.vregs lhs - 1 := by
-          rw [hAdd, hImm, show signExt32 (-1) = -1 by decide, UInt64.sub_eq_add_neg]
-        split
-        · rename_i h
-          simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+      · rename_i h
+        simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at h
+        refine addNew_sound hEnv' fun _ => ?_
+        have hl := hEnv.hRegs lhs
+        rw [h.1] at hl
+        change st.vregs lhs = UInt64.ofNat layout.slots.length at hl
+        have hn : (st.vregs lhs).toNat = layout.slots.length := by
+          rw [hl, UInt64.toNat_ofNat', Nat.mod_eq_of_lt layout.hNumLt]
+        have hLe : (0 - signExt32 imm).toNat ≤ layout.slots.length := Nat.le_trans h.2.2 hNum
+        have hSub : evalBinImm .add64 (st.vregs lhs) imm =
+            st.vregs lhs - (0 - signExt32 imm) := by
+          rw [hAdd, UInt64.zero_sub, UInt64.sub_eq_add_neg, UInt64.neg_neg]
+        show (evalBinImm .add64 (st.vregs lhs) imm).toNat + (0 - signExt32 imm).toNat =
+          layout.slots.length
+        rw [hSub, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))]
+        omega
+      · split
+        · rename_i h1
+          simp only [Bool.and_eq_true] at h1
+          have hImm : imm = -1 := eq_of_beq h1.1
           refine addNew_sound hEnv' fun _ => ?_
-          have hl := hEnv.hRegs lhs
-          rw [h.1] at hl
-          change st.vregs lhs = UInt64.ofNat layout.slots.length at hl
-          have hn : (st.vregs lhs).toNat = layout.slots.length := by
-            rw [hl, UInt64.toNat_ofNat', Nat.mod_eq_of_lt layout.hNumLt]
-          have hPos : 1 ≤ layout.slots.length := Nat.lt_of_lt_of_le h.2 hNum
-          have h1n : (1 : UInt64).toNat = 1 := rfl
-          show (evalBinImm .add64 (st.vregs lhs) imm).toNat + 1 = layout.slots.length
-          rw [hSub, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))]
-          omega
-        · split
-          · exact addNew_sound hEnv' fun _ => hSub
-          · exact hEnv'
-      · exact hEnv'
+          show evalBinImm .add64 (st.vregs lhs) imm = st.vregs lhs - 1
+          rw [hAdd, hImm, show signExt32 (-1) = -1 by decide, UInt64.sub_eq_add_neg]
+        · exact hEnv'
   | and64 =>
     dsimp only
     split
@@ -227,22 +229,27 @@ private theorem walkBinOp_sound {layout : DataLenLayout} {env env' : DataLenEnv}
       simp [evalBinOp, BinOp.is32, BinOp.toAluOp, evalAlu64]
     have hFirst : ∀ (k1 k2 : PtrKind), env.getReg lhs = k1 → env.getReg rhs = k2 →
         DataLenEnvHolds layout (match k1, k2 with
-          | .slotBase 0, .slotStride 0 => env'.addWalk d .first
+          | .slotBase k, .slotStride k' =>
+            if k == k' then env'.addWalk d (.first (k + 1)) else env'
           | _, _ => env')
           (st.setVReg d (evalBinOp .add64 (st.vregs lhs) (st.vregs rhs))) := by
       intro k1 k2 h1 h2
       split
-      · refine addNew_sound hEnv' fun _ => ?_
-        have hl := hEnv.hRegs lhs
-        have hr := hEnv.hRegs rhs
-        rw [h1] at hl
-        rw [h2] at hr
-        rcases hl with ⟨s, hs, hl⟩
-        rcases hr with ⟨s', hs', hr⟩
-        have hEq : s' = s := Option.some.inj (hs'.symm.trans hs)
-        show AtBoundary layout 1 (evalBinOp .add64 (st.vregs lhs) (st.vregs rhs))
-        rw [hAdd, hl, hr, hEq]
-        exact atBoundary_succ hs
+      · rename_i k k'
+        split
+        · rename_i hkk
+          refine addNew_sound hEnv' fun _ => ?_
+          have hl := hEnv.hRegs lhs
+          have hr := hEnv.hRegs rhs
+          rw [h1] at hl
+          rw [h2, ← eq_of_beq hkk] at hr
+          rcases hl with ⟨s, hs, hl⟩
+          rcases hr with ⟨s', hs', hr⟩
+          have hEq : s' = s := Option.some.inj (hs'.symm.trans hs)
+          show AtBoundary layout (k + 1) (evalBinOp .add64 (st.vregs lhs) (st.vregs rhs))
+          rw [hAdd, hl, hr, hEq]
+          exact atBoundary_succ hs
+        · exact hEnv'
       · exact hEnv'
     dsimp only
     split
@@ -445,7 +452,7 @@ private theorem walkHolds_withRef {layout : DataLenLayout} {vr vr' : VReg → UI
     {f : WalkFact} {r s : VReg} (hr : f.ref = some r) (hs : vr' s = vr r)
     (h : WalkHolds layout vr x f) : WalkHolds layout vr' x (f.withRef s) := by
   cases f
-  case first | numDec => cases hr
+  case first _ | numDec _ => cases hr
   all_goals cases hr
   all_goals simpa only [WalkFact.withRef, WalkHolds, hs] using h
 
@@ -460,7 +467,7 @@ private theorem walkRename_sound {layout : DataLenLayout} {vr vr' : VReg → UIn
   · rename_i hr
     cases hRen
     cases f
-    case first | numDec => exact h
+    case first _ | numDec _ => exact h
     all_goals cases hr
   · rename_i r hr
     split at hRen
@@ -476,7 +483,7 @@ private theorem walkRename_sound {layout : DataLenLayout} {vr vr' : VReg → UIn
         cases hRen
         have hEq := hOther r (by simpa using hc)
         cases f
-        case first | numDec => exact h
+        case first _ | numDec _ => exact h
         all_goals cases hr
         all_goals simpa only [WalkHolds, hEq] using h
 
@@ -490,19 +497,19 @@ private theorem walkBind_sound {layout : DataLenLayout} {env : DataLenEnv} {st :
   unfold walkBind at hBind
   split at hBind
   · cases hBind
-  · rename_i hw
+  · rename_i k hw
     have hF := walkGet_sound hEnv.hWalk hw
     split at hBind
     · rename_i q hq
       cases hBind
-      have h2 : walkGet env.walk q.2 = some .numDec := by simpa using List.find?_some hq
-      have hD : (st.vregs q.2).toNat + 1 = layout.slots.length := walkGet_sound hEnv.hWalk h2
+      have h2 : walkGet env.walk q.2 = some (.numDec k) := by simpa using List.find?_some hq
+      have hD : (st.vregs q.2).toNat + k = layout.slots.length := walkGet_sound hEnv.hWalk h2
       have hV := hAt q.1 q.2 (List.mem_of_find?_eq_some hq)
       have hLe : (vr' q.1).toNat ≤ layout.slots.length := by
         rw [hV]
         omega
       refine ⟨hLe, ?_⟩
-      rw [hV, show layout.slots.length - (st.vregs q.2).toNat = 1 by omega]
+      rw [hV, show layout.slots.length - (st.vregs q.2).toNat = k by omega]
       exact hF
     · cases hBind
       exact hF

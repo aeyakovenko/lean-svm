@@ -198,7 +198,7 @@ theorem walkHolds_setVReg {layout : DataLenLayout} {st : IRState} {d : VReg} {v 
   have hR : ∀ r, f.ref = some r → (st.setVReg d v).vregs r = st.vregs r := fun r hr =>
     IRState.setVReg_ne st d r v fun he => hf (he ▸ hr)
   cases f
-  case first | numDec => exact h
+  case first _ | numDec _ => exact h
   all_goals simpa only [WalkHolds, hR _ rfl] using h
 
 theorem walk_setReg (env : DataLenEnv) (r : VReg) (k : PtrKind) :

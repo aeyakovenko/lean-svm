@@ -247,8 +247,8 @@ def AtBoundary (layout : DataLenLayout) (i : Nat) (v : UInt64) : Prop :=
 
 /-- Meaning of a walk fact about a register holding `v`, with `vr` the register file. -/
 def WalkHolds (layout : DataLenLayout) (vr : VReg → UInt64) (v : UInt64) : WalkFact → Prop
-  | .first => AtBoundary layout 1 v
-  | .numDec => v.toNat + 1 = layout.slots.length
+  | .first k => AtBoundary layout k v
+  | .numDec k => v.toNat + k = layout.slots.length
   | .cur r => (vr r).toNat ≤ layout.slots.length ∧
       AtBoundary layout (layout.slots.length - (vr r).toNat) v
   | .slot r => 0 < (vr r).toNat ∧ (vr r).toNat ≤ layout.slots.length ∧

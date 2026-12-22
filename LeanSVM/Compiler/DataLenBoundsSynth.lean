@@ -14,7 +14,7 @@ open LeanSVM LeanSVM.SBPF LeanSVM.Compiler
 /-! ### Executable Worklist Certificate Synthesizer -/
 
 /-- Join a candidate environment into block `bid`'s map entry, returning `(updatedMap, changed)`. -/
-private def joinBlockEnv (envMap : List (BlockId × DataLenEnv)) (bid : BlockId)
+def joinBlockEnv (envMap : List (BlockId × DataLenEnv)) (bid : BlockId)
     (cand : DataLenEnv) : List (BlockId × DataLenEnv) × Bool :=
   match assocGet envMap bid with
   | none => (assocSet envMap bid cand, true)
@@ -23,7 +23,7 @@ private def joinBlockEnv (envMap : List (BlockId × DataLenEnv)) (bid : BlockId)
     else (assocSet envMap bid (old.join cand), true)
 
 /-- Push outgoing edges of `blk` under `env1` into the worklist state. -/
-private def propagateTerm (blocks : List Block) (blk : Block) (env1 : DataLenEnv)
+def propagateTerm (blocks : List Block) (blk : Block) (env1 : DataLenEnv)
     (envMap : List (BlockId × DataLenEnv)) (wl : List BlockId) :
     Option (List (BlockId × DataLenEnv) × List BlockId) :=
   let pushEdge (st : List (BlockId × DataLenEnv) × List BlockId)
@@ -68,7 +68,7 @@ private def synthFuncWorklist (numSlots curRank : Nat) (helpers : List Func)
     | _, _ => none
 
 /-- Compute the smallest `minSlots` covering all slot indices referenced in a block table. -/
-private def neededSlotsOfBlocks (bs : List (BlockId × DataLenEnv)) : Nat :=
+def neededSlotsOfBlocks (bs : List (BlockId × DataLenEnv)) : Nat :=
   bs.foldl (fun acc (_, env) =>
     let rMax := env.regs.foldl (fun a p => match p.2.slot? with | some s => max a (s + 1) | none => a) acc
     env.minLen.foldl (fun a p => max a (p.1 + 1)) rMax) 0

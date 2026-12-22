@@ -6,29 +6,21 @@
   A `PASS` is an IR-level fact about the optimized `SbfIR` program. See `DataLenBoundsSound` for
   its premises.  A rejection means "not proven", not "out of bounds".
 -/
-import LeanSVM.Compiler.DataLenBoundsSynth
+import LeanSVM.Compiler.DataLenBoundsInfer
 
 set_option autoImplicit false
 
 namespace LeanSVM.Compiler.DataLenBounds
 
-/-- Synthesize a certificate and keep it only when the checker accepts it. -/
+/-- Synthesize a certificate, inferring helper contracts from call sites, and keep it only when
+    the checker accepts it. -/
 def certifyReadBounds (prog : LeanSVM.Compiler.Program) : Option DataLenBoundsCert :=
-  match synthDataLenBoundsCert prog with
-  | some cert => if checkDataLenBounds cert prog then some cert else none
-  | none => none
+  (inferDataLenBoundsCert prog).filter (fun cert => checkDataLenBounds cert prog)
 
 /-- Whatever `certifyReadBounds` returns is accepted by the checker. -/
 theorem certifyReadBounds_checks {prog : LeanSVM.Compiler.Program} {cert : DataLenBoundsCert}
-    (h : certifyReadBounds prog = some cert) : checkDataLenBounds cert prog = true := by
-  unfold certifyReadBounds at h
-  split at h
-  · split at h
-    · rename_i hOk
-      cases h
-      exact hOk
-    · cases h
-  · cases h
+    (h : certifyReadBounds prog = some cert) : checkDataLenBounds cert prog = true :=
+  (Option.filter_eq_some_iff.mp h).2
 
 /-- One-line CLI status. -/
 def readBoundsStatus (prog : LeanSVM.Compiler.Program) : String :=

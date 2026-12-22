@@ -74,6 +74,7 @@ import LeanSVM.Compiler.StrictElfDischarge
 import LeanSVM.Compiler.StrictElfDischargeCursor
 import LeanSVM.Compiler.DataLenBoundsVC
 import LeanSVM.Compiler.DataLenBoundsSynth
+import LeanSVM.Compiler.DataLenBoundsInfer
 import LeanSVM.Compiler.DataLenBoundsEnv
 import LeanSVM.Compiler.DataLenBoundsMem
 import LeanSVM.Compiler.DataLenBoundsIxStep

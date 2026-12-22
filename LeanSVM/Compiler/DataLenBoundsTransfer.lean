@@ -58,7 +58,24 @@ theorem transferBinImm_sound {layout : DataLenLayout} {mem : UInt64 → UInt8}
         refine ⟨layout.slots[0], List.getElem?_eq_getElem h0, ?_⟩
         rw [layout.hSlot0 _ (List.getElem?_eq_getElem h0), hLhs, hc.1]
         rfl
-      · trivial
+      · split
+        · rename_i hc
+          have ⟨h1, h2, h3⟩ := of_decide_eq_true hc
+          have h0 : 0 < layout.slots.length := Nat.lt_of_lt_of_le h3 hNum
+          have hs := List.getElem?_eq_getElem h0
+          have hNW := (layout.slots[0]).hNoWrap
+          have hM : maxTrackedDataOff = 10485760 := rfl
+          have hIn := layout.hInputNW
+          have hb : (layout.slots[0]).basePtr.toNat = layout.inputBase.toNat + 8 := by
+            rw [layout.hSlot0 _ hs, UInt64.toNat_add, show (8 : UInt64).toNat = 8 from rfl,
+              Nat.mod_eq_of_lt (by omega)]
+          have hAdd := signExt32_add_toNat (a := layout.inputBase) (imm := imm) (by omega) (by omega)
+          refine ⟨_, hs, by omega, by omega, ?_⟩
+          change ((a + signExt32 imm).toNat : Int) =
+            ((layout.slots[0]).basePtr.toNat : Int) + 88 + (imm.toInt - 96)
+          rw [show a = layout.inputBase from hLhs]
+          omega
+        · trivial
     | _ => trivial
   | slotBase slot =>
     cases op with

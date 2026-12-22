@@ -7,6 +7,7 @@
   block across entry and helper functions:
   - `slotBase slot + 88` (`ABI.accDataOffset`) produces `slotData slot 0`
   - `slotData slot off + c` produces `slotData slot (off + c)`
+  - `input + 8` is `slotBase 0`, and a larger folded offset `input + c` is `slotData 0 (c - 96)`
   - `load.b8 (slotBase slot + 80)` (`ABI.accDataLenOffset`) produces `slotDataLen slot`
   - `slotBase slot + ((slotDataLen slot + 10343) &&& ~7)` advances to `slotBase (slot + 1)`
   - Conditional branches (`brCmpImm`, `brCmp`, `cmp` + `br`) refine `minLen[slot]`
@@ -19,9 +20,11 @@
   - Every `load` / `store` / `storeImm` on `slotData` or `slotBase` checks bounds against
     `minLen[slot]`, rejecting unguarded or unknown-pointer dereferences
   - CFG edge subsumption (`envSrc ⊑ envDst`) and helper call contracts are checked in a single
-    pass over all functions and basic blocks (`checkDataLenBounds`).
+    pass over all functions and basic blocks (`checkDataLenBounds`).  A helper may carry one
+    contract per kind of call site, so it can be applied to different accounts.
 
-  The worklist synthesizer `synthDataLenBoundsCert` lives in `DataLenBoundsSynth`.
+  The worklist synthesizer `synthDataLenBoundsCert` lives in `DataLenBoundsSynth`, and helper
+  contracts are inferred from call sites in `DataLenBoundsInfer`.
 -/
 import LeanSVM.Compiler.DataLenBoundsWalk
 import LeanSVM.SBPF.IsaSemantics
@@ -215,7 +218,8 @@ structure FuncDataLenCert where
   blocks       : List (BlockId × DataLenEnv)
   deriving Repr, BEq, DecidableEq, Inhabited
 
-/-- Whole-program data-length bounds certificate covering `prog.entry` and `prog.helpers`. -/
+/-- Whole-program data-length bounds certificate covering `prog.entry` and `prog.helpers`.
+    A helper label may carry several contracts.  Each call site uses the first that accepts it. -/
 structure DataLenBoundsCert where
   minSlots : Nat := 1
   entry    : FuncDataLenCert
@@ -299,7 +303,12 @@ def transferBinImm (numSlots : Nat) (preCpi : Bool) (op : BinOp) (lhs : PtrKind)
   match lhs with
   | .inputPtr =>
     match op with
-    | .add64 => if imm == 8 && decide (0 < numSlots) then .slotBase 0 else .unknown
+    | .add64 =>
+      if imm == 8 && decide (0 < numSlots) then .slotBase 0
+      -- A folded account-0 field or data pointer (`input + 96` is `data`).
+      else if decide (8 < cInt ∧ cInt ≤ maxTrackedDataOff + 96 ∧ 0 < numSlots) then
+        .slotData 0 (cInt - 96)
+      else .unknown
     | _ => .unknown
   | .slotBase slot =>
     match op with
@@ -449,10 +458,11 @@ def walkPost (numSlots : Nat) (env : DataLenEnv) (s : Stmt) (env' : DataLenEnv) 
       | some (.len r) =>
         if signExt32 imm == ABI.accStrideRoundAdd then env'.addWalk d (.strideU r) else env'
       | _ =>
-        if imm == -1 then
-          if env.getReg lhs == .numAccs && decide (0 < numSlots) then env'.addWalk d .numDec
-          else if env.walk.any (fun p => p.2 == .next lhs) then env'.addWalk d (.dec lhs)
-          else env'
+        let k := (0 - signExt32 imm).toNat
+        if env.getReg lhs == .numAccs && decide (imm.toInt < 0 ∧ k ≤ numSlots) then
+          env'.addWalk d (.numDec k)
+        else if imm == -1 && env.walk.any (fun p => p.2 == .next lhs) then
+          env'.addWalk d (.dec lhs)
         else env'
     | .and64 =>
       match walkGet env.walk lhs with
@@ -467,10 +477,19 @@ def walkPost (numSlots : Nat) (env : DataLenEnv) (s : Stmt) (env' : DataLenEnv) 
       | some (.slot r), some (.stride r') => if r == r' then env'.addWalk d (.next r) else env'
       | _, _ =>
         match env.getReg lhs, env.getReg rhs with
-        | .slotBase 0, .slotStride 0 => env'.addWalk d .first
+        | .slotBase k, .slotStride k' =>
+          if k == k' then env'.addWalk d (.first (k + 1)) else env'
         | _, _ => env'
     | _ => env'
   | _ => env'
+
+/-- A call of `hf` from `env` satisfies the contract `hc`. -/
+def callAccepts (curRank : Nat) (env : DataLenEnv) (hf : Func) (args : Array VReg)
+    (hc : FuncDataLenCert) : Bool :=
+  decide (hc.rank < curRank) && (!hc.paramPreCpi || env.preCpi) &&
+    args.size == hf.params.size && hc.paramKinds.size == hf.params.size &&
+    (List.range args.size).all (fun i => PtrKind.le (env.getReg args[i]!) hc.paramKinds[i]!) &&
+    hc.paramMinLens.all (fun p => decide (p.2 ≤ env.getMinLen p.1))
 
 /-- Check a single IR statement and compute the post-statement `DataLenEnv`.
     Returns `none` if the statement violates data-length bounds, syscall memory safety, or
@@ -545,19 +564,12 @@ def checkAndStepStmtCore (numSlots curRank : Nat) (helpers : List Func)
     else
       none
   | .call dst? lbl args =>
-    match helpers.find? (fun h => h.labelPrefix == lbl), assocGet helperCerts lbl with
-    | some hf, some hc =>
-      if decide (hc.rank < curRank) &&
-         (!hc.paramPreCpi || env.preCpi) &&
-         args.size == hf.params.size && hc.paramKinds.size == hf.params.size then
-        let argsOk := (List.range args.size).all fun i =>
-          PtrKind.le (env.getReg args[i]!) hc.paramKinds[i]!
-        let minOk := hc.paramMinLens.all fun p => decide (p.2 ≤ env.getMinLen p.1)
-        if argsOk && minOk then
-          some (match dst? with | some d => env.setReg d hc.retKind | none => env)
-        else none
-      else none
-    | _, _ => none
+    match helpers.find? (fun h => h.labelPrefix == lbl) with
+    | some hf =>
+      match helperCerts.find? (fun p => p.1 == lbl && callAccepts curRank env hf args p.2) with
+      | some p => some (match dst? with | some d => env.setReg d p.2.retKind | none => env)
+      | none => none
+    | none => none
 
 /-- One statement: the flat `PtrKind` transfer followed by the walk facts it gains. -/
 def checkAndStepStmt (numSlots curRank : Nat) (helpers : List Func)
@@ -734,11 +746,11 @@ def checkDataLenBounds (cert : DataLenBoundsCert) (prog : Program) : Bool :=
   let helpers := prog.helpers.toList
   checkEntryAbi prog.entry cert.entry &&
   checkFuncDataLenBounds cert.minSlots helpers cert.helpers prog.entry cert.entry &&
-  helpers.all fun hf =>
-    match assocGet cert.helpers hf.labelPrefix with
+  cert.helpers.all fun p =>
+    match helpers.find? (fun h => h.labelPrefix == p.1) with
     | none => true
-    | some hc =>
+    | some hf =>
       funcHasNoCpi hf &&
-      checkFuncDataLenBounds cert.minSlots helpers cert.helpers hf hc
+      checkFuncDataLenBounds cert.minSlots helpers cert.helpers hf p.2
 
 end LeanSVM.Compiler.DataLenBounds
