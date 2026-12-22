@@ -8,6 +8,7 @@ import LeanSVM.Verify.Cpi
 import LeanSVM.Verify.World
 import LeanSVM.Verify.ProRata
 import LeanSVM.Verify.ChainExt
+import LeanSVM.Verify.ChainExtFreeAssign
 import LeanSVM.Verify.CryptoPda
 import LeanSVM.Verify.CommitLift
 import LeanSVM.Verify.InputCpiSpecs
