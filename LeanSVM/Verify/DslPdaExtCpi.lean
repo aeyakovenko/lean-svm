@@ -7,8 +7,7 @@ import LeanSVM.Verify.Hygiene
 
 The wrappers of `DslPdaExt` for CPI handlers (`aeyakovenko/lean-svm#137`):
 - `runCpiWithPda` / `verify_cpi_local_withPda` / `verify_cpi_withPda` (`VerifiedCpiHandler2`)
-- `runCpiEffectWithPda` / `backward_ok_cpiEffect_withPda` / `verify_cpiEffect_none_withPda`
-  (`VerifiedCpiEffectHandler`)
+- `runCpiEffectWithPda` / `verify_cpiEffect_none_withPda` (`VerifiedCpiEffectHandler`)
 -/
 set_option autoImplicit false
 
@@ -182,36 +181,6 @@ theorem verify_cpi_withPda {ι α β : Type} {len : UInt64}
       fun _ grants bodyEn =>
         let ⟨t, hAfter, hSlots⟩ := after_ok s1 w hFrame1 hSp1 hMeta1 hTime v res fs₁ fs₂ eq grants bodyEn
         ⟨t, hAfter, Contract.Encodes.of_cpi_writeback midEnc bodyEn hSlots⟩
-
-/-- Backward extraction for `runCpiEffectWithPda`: success certifies `chk.matchesPda x = true` and
-    `h.toCpiHandler.PostSpec` from the post-check state. -/
-theorem backward_ok_cpiEffect_withPda {ι α β : Type} {len : UInt64}
-    {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-    (chk : PdaGate ι) (h : UInt8 → VerifiedCpiEffectHandler ι len α β) (bound : ∀ bump, (h bump).toCpiUpdate2.Bounded)
-    (bs : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
-    (full : ∀ q, bs.nonDup (index q) = true)
-    (hPdaBnd : chk.bounded (Query.inputs c ms sg ix pid index))
-    (sp slot : UInt64)
-    (hRoom : STACK_MEM_LO.toNat + 144 ≤ sp.toNat ∧ sp.toNat ≤ STACK_MEM_HI.toNat)
-    (hAlign : sp.toNat % 8 = 0) {clock : SolanaM UInt64} {post : SvmState}
-    (time : ∀ s1, MemStackOr bs.sPre s1 (fun _ => False) → s1.stackSp = sp - 144 →
-      SameMeta bs.sPre s1 → ∃ w, clock s1 = .ok slot w)
-    (hOk : runCpiEffectWithPda chk h clock (Query.slotCursor bs index) { bs.sPre with stackSp := sp } = .ok () post) :
-    let x := Query.inputs c ms sg ix pid index
-    chk.matchesPda x = true ∧
-    ∃ s1 w, MemStackOr bs.sPre s1 (fun _ => False) ∧ clock s1 = .ok slot w ∧
-      (h (chk.bump x)).toCpiHandler.PostSpec x slot (Query.slotCursor bs index) w post := by
-  let x := Query.inputs c ms sg ix pid index
-  let st := { bs.sPre with stackSp := sp }
-  have hDec0 : Query.Decodes 0 x (Query.slotCursor bs index) st :=
-    Query.decodeSlots bs index full (MemStackOr.refl bs.sPre (fun _ => False)) (Nat.zero_le _)
-  have hPtrs := chk.ptrsAbove_slotCursor bs index full hRoom.2 hPdaBnd
-  obtain ⟨hMatch, s1, hBodyOk, hFrame1, hMeta1, hSp1⟩ :=
-    runWithPda_ok_elim chk (fun bump => (h bump).run clock) hDec0 hPdaBnd hRoom hAlign hPtrs hOk
-  obtain ⟨w, hClock⟩ := time s1 hFrame1 hSp1 hMeta1
-  have hPost := (h (chk.bump x)).toCpiHandler.backward_ok (bound _) bs.ixSlice_len_toNat
-    (fun hIx => Query.decodeSlots bs index full hFrame1 hIx) hClock hBodyOk
-  exact ⟨hMatch, s1, w, hFrame1, hClock, hPost⟩
 
 /-- End-to-end `Contract.Validates` for `VerifiedCpiEffectHandler` (`.none` local branch) behind `chk`. -/
 theorem verify_cpiEffect_none_withPda {ι α β : Type} {len : UInt64}
