@@ -1,4 +1,5 @@
 import LeanSVM.Verify.CheckedDispatchPrelude
+import LeanSVM.Verify.DispatchRows
 import LeanSVM.Verify.CertifiedProgramAutoCore
 import LeanSVM.Verify.CheckedProgramAutoCore
 import LeanSVM.Compiler.StrictElfDischarge
@@ -68,17 +69,6 @@ theorem op_ne_of_lt_le {op k : UInt8} {n : Nat} (hGe : n ≤ op.toNat) (hLt : k.
     op ≠ k := fun h => by
   subst h
   omega
-abbrev OpcodeRows := List (UInt8 × (Ptr → SolanaM Unit))
-
-def selectOp (rows : OpcodeRows) (bad : UInt64) (op : UInt8) (input : Ptr) : SolanaM Unit :=
-  rows.foldr (fun r rest => if op == r.1 then r.2 input else rest) (SolanaM.fail bad)
-
-def dispatchRows (rows : OpcodeRows) (bad : UInt64) (input : Ptr) : SolanaM Unit := do
-  let (_, _, ix, _) ← parseIxOnly input
-  SolanaM.require (ix.len >= 1) Err.invalidInstructionData
-  let op ← loadU8 ix.ptr 0
-  selectOp rows bad op input
-
 theorem dispatchRows_eq (rows : OpcodeRows) (bad : UInt64) {op : UInt8} {input : Ptr} {s : SvmState}
     (hOp : OpcodeInput op input s) : dispatchRows rows bad input s = selectOp rows bad op input s := by
   obtain ⟨_, _, _, _, hP, hR, hL⟩ := opcode_prefix_ok hOp

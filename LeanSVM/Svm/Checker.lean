@@ -158,6 +158,7 @@ private def svmAuditedMods : List Name :=
     declaration in these modules is counted honestly in `SvmAud`. -/
 private def svmProgramRuntimeMods : List Name :=
   [ `LeanSVM.Verify.QueryByte,
+    `LeanSVM.Verify.DispatchRows,
     `LeanSVM.CPI,
     `LeanSVM.Ed25519,
     `LeanSVM.Input,

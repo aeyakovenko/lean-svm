@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DispatchRows
 import LeanSVM.Verify.VerifiedHandler
 import LeanSVM.Verify.Transaction
 
@@ -5,7 +6,8 @@ import LeanSVM.Verify.Transaction
 # LeanSVM.Svm.CheckerPosFixtures.DeployedDeadline
 
 A counter with a deadline, written with the DSL, for `CheckerDslTxTest`. Its account holds the count in bytes
-0..8 and the last open slot bound in bytes 8..16. The one instruction adds 1 while the current slot is below it.
+0..8 and the last open slot bound in bytes 8..16. The first data byte chooses the instruction: 0 adds 1, 1 sets the
+count to 0, both only while the current slot is below the bound.
 -/
 
 set_option autoImplicit false
@@ -21,7 +23,8 @@ def counterSpec : AccountSpec (Fin 1) where
   owner    := .program
   minSize  := 16
 
-def counter : VerifiedHandler (Fin 1) 0 (UInt64 × UInt64) UInt64 where
+/-- The handler that writes `new count` before the deadline. -/
+def counter (new : UInt64 → Scalar UInt64) : VerifiedHandler (Fin 1) 1 (UInt64 × UInt64) UInt64 where
   target  := 0
   specs   := [(0, counterSpec)]
   read    := do
@@ -30,12 +33,17 @@ def counter : VerifiedHandler (Fin 1) 0 (UInt64 × UInt64) UInt64 where
     return (count, deadline)
   compute := fun v slot => do
     Scalar.require (decide (slot < v.2)) 1
-    Scalar.add v.1 1
-  fields  := fun _ _ new => Writes.put 0 new Writes.nil
-  event   := fun _ _ new => ⟨1, new, 0, 0, 0⟩
+    new v.1
+  fields  := fun _ _ result => Writes.put 0 result Writes.nil
+  event   := fun _ _ result => ⟨1, result, 0, 0, 0⟩
 
-def entry (input : Ptr) : SolanaM Unit :=
-  counter.entry getClockSlot Err.invalidAccountData input
+def increment := counter fun count => Scalar.add count 1
+def reset := counter fun _ => Scalar.pure 0
+
+def rows : CheckedDispatch.OpcodeRows :=
+  [(0, increment.entry getClockSlot Err.invalidAccountData), (1, reset.entry getClockSlot Err.invalidAccountData)]
+
+def entry (input : Ptr) : SolanaM Unit := CheckedDispatch.dispatchRows rows Err.invalidInstructionData input
 
 def deployment : Deployment := Deployment.anyone programId entry (fun _ => False) (fun _ => False)
 

@@ -358,7 +358,8 @@ theorem holds_of_entryNoClock {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHan
         if metaIsWritable ms k then some ((h.model x 0).apply c.acctOrEmpty k) else c.accts k :=
   holds_of_ok h safe bound dupErr bounds (time := fwd_pure _ 0) (run := ok) (fits := fits) (same := by exact rfl)
 
-private theorem closed_of_model {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHandler (Fin n) len α β)
+/-- `ClosedAfter` from what `holds_of_ok` gives, for any clock. -/
+theorem closed_of_model {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHandler (Fin n) len α β)
     (safe : h.toClose.Safe) {slot : UInt64} {c' : Chain} (count : n ≤ ms.length)
     (enabled : (h.model (Query.inputs c ms sg ix pid (prefixIndex n count)) slot).Enabled (fun _ _ => False)
       ⟨pid, ms, sg⟩ c.acctOrEmpty)
