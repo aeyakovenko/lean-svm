@@ -213,6 +213,26 @@ theorem verify_plan_contract (bound : h.Bounded)
     rw [hp]
     exact tail_refines_plan a b ((h.evalHeader_ok_iff x slot a b).mp hEv)
 
+/-- Shared facts for the contract, step and error bridges on a serialized prefix. -/
+private theorem prefix_run {n : Nat} (h : VerifiedTailHandler (Fin n) len α β)
+    {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+    (S : StrictInput.Prefix n c ms sg ix pid) {st : SvmState}
+    (hMem : st.mem = S.slots.sPre.mem) (dupErr : UInt64) (hLen : n ≤ ms.length)
+    (clock : SolanaM UInt64) :
+    let idx := prefixIndex n hLen
+    let x := Query.inputs c ms sg ix pid idx
+    let p := Query.slotCursor S.slots idx
+    h.entry clock dupErr ACC_MEM_LO st = h.run clock p st ∧
+      p.ix.len.toNat = x.ix.size ∧ (len.toNat ≤ x.ix.size → Query.Decodes len.toNat x p st) := by
+  intro idx x p
+  have hNd : ∀ j : Fin n, S.slots.nonDup (idx j) = true := fun j => S.full (idx j) j.isLt
+  refine ⟨?_, S.slots.ixSlice_len_toNat, fun hLe =>
+    Query.decodeSlots S.slots idx hNd (Query.Update.memStackOr_of_mem_eq hMem) hLe⟩
+  have hParse := parsePrefixStrict_valid_mem n dupErr S.slots hLen hNd hMem
+  unfold VerifiedTailHandler.entry
+  simp only [Bind.bind, SolanaM.bind, hParse]
+  rfl
+
 /-- **Prefix Entrypoint Contract Refinement Bridge (`verify_plan_contract_prefix`)**:
     Lifts `tail_refines_plan` all the way through `parsePrefixStrict n` to `h.entry clock dupErr ACC_MEM_LO st`! -/
 theorem verify_plan_contract_prefix {n : Nat} (h : VerifiedTailHandler (Fin n) len α β)
@@ -234,17 +254,8 @@ theorem verify_plan_contract_prefix {n : Nat} (h : VerifiedTailHandler (Fin n) l
     (h.planModel planContract x slot).Validates pda ⟨pid, ms, sg⟩ c
       (h.entry clock dupErr ACC_MEM_LO st) := by
   intro idx x
-  have hNd : ∀ j : Fin n, S.slots.nonDup (idx j) = true := fun j => S.full (idx j) j.isLt
-  have hParse := parsePrefixStrict_valid_mem n dupErr S.slots hLen hNd hMem
-  have hEntry : h.entry clock dupErr ACC_MEM_LO st = h.run clock (Query.slotCursor S.slots idx) st := by
-    unfold VerifiedTailHandler.entry
-    simp only [Bind.bind, SolanaM.bind, hParse]
-    rfl
+  obtain ⟨hEntry, hPacket, hReads⟩ := h.prefix_run S hMem dupErr hLen clock
   rw [hEntry]
-  have hPacket : (Query.slotCursor S.slots idx).ix.len.toNat = x.ix.size := S.slots.ixSlice_len_toNat
-  have hReads : len.toNat ≤ x.ix.size → Query.Decodes len.toNat x (Query.slotCursor S.slots idx) st :=
-    fun hLe => Query.decodeSlots S.slots idx hNd
-      (Query.Update.memStackOr_of_mem_eq hMem) hLe
   exact h.verify_plan_contract bound planContract hPacket hReads time tail_refines_plan
 
 /-! ### 4. Pure Chain-Transition Plan Refinement (`verify_plan_step_prefix`) -/
@@ -270,17 +281,8 @@ theorem verify_plan_step_prefix {n : Nat} (h : VerifiedTailHandler (Fin n) len �
     let x := Query.inputs c ms sg ix pid idx
     (∃ a b, h.HeaderOk x slot a b) ∧ planStep c x slot = .ok (commitTx c ms sg t) := by
   intro idx x
-  have hNd : ∀ j : Fin n, S.slots.nonDup (idx j) = true := fun j => S.full (idx j) j.isLt
-  have hParse := parsePrefixStrict_valid_mem n dupErr S.slots hLen hNd hMem
-  have hEntry : h.entry clock dupErr ACC_MEM_LO st = h.run clock (Query.slotCursor S.slots idx) st := by
-    unfold VerifiedTailHandler.entry
-    simp only [Bind.bind, SolanaM.bind, hParse]
-    rfl
+  obtain ⟨hEntry, hPacket, hReads⟩ := h.prefix_run S hMem dupErr hLen clock
   rw [hEntry] at hRun
-  have hPacket : (Query.slotCursor S.slots idx).ix.len.toNat = x.ix.size := S.slots.ixSlice_len_toNat
-  have hReads : len.toNat ≤ x.ix.size → Query.Decodes len.toNat x (Query.slotCursor S.slots idx) st :=
-    fun hLe => Query.decodeSlots S.slots idx hNd
-      (Query.Update.memStackOr_of_mem_eq hMem) hLe
   obtain ⟨a, b, hOk, hTail⟩ := h.run_ok_elim bound hPacket hReads time hRun
   exact ⟨⟨a, b, hOk⟩, tail_refines_plan a b hOk hTail⟩
 
@@ -294,19 +296,8 @@ theorem entry_error_prefix {n : Nat} (h : VerifiedTailHandler (Fin n) len α β)
     {clock : SolanaM UInt64} (time : clock st = .ok slot w)
     (hErr : h.evalHeader (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot = .error e) :
     ∃ t, h.entry clock dupErr ACC_MEM_LO st = .err e t := by
-  let idx := prefixIndex n hLen
-  let x := Query.inputs c ms sg ix pid idx
-  have hNd : ∀ j : Fin n, S.slots.nonDup (idx j) = true := fun j => S.full (idx j) j.isLt
-  have hParse := parsePrefixStrict_valid_mem n dupErr S.slots hLen hNd hMem
-  have hEntry : h.entry clock dupErr ACC_MEM_LO st = h.run clock (Query.slotCursor S.slots idx) st := by
-    unfold VerifiedTailHandler.entry
-    simp only [Bind.bind, SolanaM.bind, hParse]
-    rfl
+  obtain ⟨hEntry, hPacket, hReads⟩ := h.prefix_run S hMem dupErr hLen clock
   rw [hEntry]
-  have hPacket : (Query.slotCursor S.slots idx).ix.len.toNat = x.ix.size := S.slots.ixSlice_len_toNat
-  have hReads : len.toNat ≤ x.ix.size → Query.Decodes len.toNat x (Query.slotCursor S.slots idx) st :=
-    fun hLe => Query.decodeSlots S.slots idx hNd
-      (Query.Update.memStackOr_of_mem_eq hMem) hLe
   exact h.run_error bound hPacket hReads time hErr
 
 end VerifiedTailHandler
