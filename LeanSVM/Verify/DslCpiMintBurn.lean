@@ -57,68 +57,89 @@ theorem skipIfZero_zero_cpiTrace {amt : α → β → UInt64}
   cases hOk
   exact ⟨rfl, rfl⟩
 
-/-- Gate a `CalleePostSpec` on `cond a b`: when `cond a b = false`, the CPI is skipped (`Pure.pure ()`),
-    the contract model is `.require true` (no-op), and the postcondition is `post = mid`. -/
-@[inline] def whenCalleeSpec (cond : α → β → Bool) (spec : CalleePostSpec ι α β) :
-    CalleePostSpec ι α β where
+/-- Trivial empty child scope carrying zero writable metas and zero signers. -/
+def emptyChildScope (progId : Pubkey) : Scope :=
+  ⟨progId, [], []⟩
+
+theorem scope_grants_empty (parent : Scope) (progId : Pubkey) (pda : Pubkey → Pubkey → Prop) :
+    parent.grants (emptyChildScope progId) pda :=
+  ⟨fun _ h => by simp [emptyChildScope, metaIsWritable] at h, fun _ h => by cases h⟩
+
+/-- Gate a `CalleePostSpec` on `cond a b` with input-level scope predicate `scopeActive`:
+    - When `cond a b = false`, the CPI is skipped (`Pure.pure ()`), the contract model is
+      `.require true` (no-op), and the postcondition is `post = mid`.
+    - When `scopeActive x = false`, `childScope x` is `emptyChildScope spec.programId`, so
+      `Scope.grants` holds unconditionally even when unused child privileges are absent. -/
+@[inline] def whenCalleeSpec (cond : α → β → Bool) (scopeActive : Query.Inputs ι → Bool)
+    (spec : CalleePostSpec ι α β) : CalleePostSpec ι α β where
   programId := spec.programId
   invoke := fun progAcc a slot b cur =>
     if cond a b then spec.invoke progAcc a slot b cur else Pure.pure ()
-  childScope := spec.childScope
+  childScope := fun x =>
+    if scopeActive x then spec.childScope x else emptyChildScope spec.programId
   body := fun db x a slot b =>
     if cond a b then spec.body db x a slot b else .require true
   Post := fun x a slot b mid post =>
     if cond a b then spec.Post x a slot b mid post else post = mid
 
-theorem whenCalleeSpec_skip_invoke (cond : α → β → Bool) (spec : CalleePostSpec ι α β)
-    {progAcc : AccountView} {a : α} {slot : UInt64} {b : β} {cur : Query.Cursor ι} {mid : SvmState}
-    (hSkip : cond a b = false) :
-    (whenCalleeSpec cond spec).invoke progAcc a slot b cur mid = .ok () mid := by
+theorem whenCalleeSpec_skip_childScope_grants (cond : α → β → Bool)
+    (scopeActive : Query.Inputs ι → Bool) (spec : CalleePostSpec ι α β)
+    (parent : Scope) (pda : Pubkey → Pubkey → Prop) {x : Query.Inputs ι} {progKey : Pubkey}
+    (hSkip : scopeActive x = false) :
+    parent.grants { (whenCalleeSpec cond scopeActive spec).childScope x with program := progKey } pda := by
+  simp only [whenCalleeSpec, hSkip, Bool.false_eq_true, ↓reduceIte, emptyChildScope]
+  exact scope_grants_empty parent progKey pda
+
+theorem whenCalleeSpec_skip_invoke (cond : α → β → Bool) (scopeActive : Query.Inputs ι → Bool)
+    (spec : CalleePostSpec ι α β) {progAcc : AccountView} {a : α} {slot : UInt64} {b : β}
+    {cur : Query.Cursor ι} {mid : SvmState} (hSkip : cond a b = false) :
+    (whenCalleeSpec cond scopeActive spec).invoke progAcc a slot b cur mid = .ok () mid := by
   simp [whenCalleeSpec, hSkip, Pure.pure, SolanaM.pure]
 
-theorem whenCalleeSpec_skip_post (cond : α → β → Bool) (spec : CalleePostSpec ι α β)
-    {progAcc : AccountView} {a : α} {slot : UInt64} {b : β} {cur : Query.Cursor ι}
-    {mid post : SvmState} (hSkip : cond a b = false)
-    (hOk : (whenCalleeSpec cond spec).invoke progAcc a slot b cur mid = .ok () post) :
+theorem whenCalleeSpec_skip_post (cond : α → β → Bool) (scopeActive : Query.Inputs ι → Bool)
+    (spec : CalleePostSpec ι α β) {progAcc : AccountView} {a : α} {slot : UInt64} {b : β}
+    {cur : Query.Cursor ι} {mid post : SvmState} (hSkip : cond a b = false)
+    (hOk : (whenCalleeSpec cond scopeActive spec).invoke progAcc a slot b cur mid = .ok () post) :
     post = mid ∧ post.cpiTrace = mid.cpiTrace := by
-  rw [whenCalleeSpec_skip_invoke cond spec hSkip] at hOk
+  rw [whenCalleeSpec_skip_invoke cond scopeActive spec hSkip] at hOk
   cases hOk
   exact ⟨rfl, rfl⟩
 
-theorem whenCalleeSpec_skip_cpiTrace_empty (cond : α → β → Bool) (spec : CalleePostSpec ι α β)
+theorem whenCalleeSpec_skip_cpiTrace_empty (cond : α → β → Bool)
+    (scopeActive : Query.Inputs ι → Bool) (spec : CalleePostSpec ι α β)
     {progAcc : AccountView} {a : α} {slot : UInt64} {b : β} {cur : Query.Cursor ι}
     {mid post : SvmState} (hSkip : cond a b = false) (hEmpty : mid.cpiTrace = [])
-    (hOk : (whenCalleeSpec cond spec).invoke progAcc a slot b cur mid = .ok () post) :
+    (hOk : (whenCalleeSpec cond scopeActive spec).invoke progAcc a slot b cur mid = .ok () post) :
     post.cpiTrace = [] :=
-  ((whenCalleeSpec_skip_post cond spec hSkip hOk).2).trans hEmpty
+  ((whenCalleeSpec_skip_post cond scopeActive spec hSkip hOk).2).trans hEmpty
 
-theorem whenCalleeSpec_skip_apply (cond : α → β → Bool) (spec : CalleePostSpec ι α β)
-    (db : AccountDb) (x : Query.Inputs ι) {a : α} (slot : UInt64) {b : β} (k : Pubkey)
-    (hSkip : cond a b = false) :
-    ((whenCalleeSpec cond spec).body db x a slot b).apply db k = db k := by
+theorem whenCalleeSpec_skip_apply (cond : α → β → Bool) (scopeActive : Query.Inputs ι → Bool)
+    (spec : CalleePostSpec ι α β) (db : AccountDb) (x : Query.Inputs ι) {a : α} (slot : UInt64)
+    {b : β} (k : Pubkey) (hSkip : cond a b = false) :
+    ((whenCalleeSpec cond scopeActive spec).body db x a slot b).apply db k = db k := by
   simp [whenCalleeSpec, hSkip, Contract.apply]
 
-theorem whenCalleeSpec_skip_enabled (cond : α → β → Bool) (spec : CalleePostSpec ι α β)
-    (pda : Pubkey → Pubkey → Prop) (s : Scope) (db : AccountDb) (x : Query.Inputs ι)
-    {a : α} (slot : UInt64) {b : β} (hSkip : cond a b = false) :
-    ((whenCalleeSpec cond spec).body db x a slot b).Enabled pda s db := by
+theorem whenCalleeSpec_skip_enabled (cond : α → β → Bool) (scopeActive : Query.Inputs ι → Bool)
+    (spec : CalleePostSpec ι α β) (pda : Pubkey → Pubkey → Prop) (s : Scope) (db : AccountDb)
+    (x : Query.Inputs ι) {a : α} (slot : UInt64) {b : β} (hSkip : cond a b = false) :
+    ((whenCalleeSpec cond scopeActive spec).body db x a slot b).Enabled pda s db := by
   simp [whenCalleeSpec, hSkip, Contract.Enabled]
 
-theorem whenCalleeSpec_footprintSafe (cond : α → β → Bool) {ws : List ι}
-    {spec : CalleePostSpec ι α β} {x : Query.Inputs ι} {a : α} {slot : UInt64} {b : β}
-    {midDb : AccountDb} (hSafe : CpiEffect.CalleeFootprintSafe ws spec x a slot b midDb) :
-    CpiEffect.CalleeFootprintSafe ws (whenCalleeSpec cond spec) x a slot b midDb := by
+theorem whenCalleeSpec_footprintSafe (cond : α → β → Bool) (scopeActive : Query.Inputs ι → Bool)
+    {ws : List ι} {spec : CalleePostSpec ι α β} {x : Query.Inputs ι} {a : α} {slot : UInt64}
+    {b : β} {midDb : AccountDb} (hSafe : CpiEffect.CalleeFootprintSafe ws spec x a slot b midDb) :
+    CpiEffect.CalleeFootprintSafe ws (whenCalleeSpec cond scopeActive spec) x a slot b midDb := by
   intro k hOut
   cases hC : cond a b with
-  | false => exact whenCalleeSpec_skip_apply cond spec midDb x slot k hC
+  | false => exact whenCalleeSpec_skip_apply cond scopeActive spec midDb x slot k hC
   | true =>
     simpa [whenCalleeSpec, hC] using hSafe k hOut
 
-theorem whenCalleeSpec_foreign (cond : α → β → Bool) {spec : CalleePostSpec ι α β}
-    {db : AccountDb} {x : Query.Inputs ι} {a : α} {slot : UInt64} {b : β} {owner pid : Pubkey}
-    (hNe : pid ≠ owner)
+theorem whenCalleeSpec_foreign (cond : α → β → Bool) (scopeActive : Query.Inputs ι → Bool)
+    {spec : CalleePostSpec ι α β} {db : AccountDb} {x : Query.Inputs ι} {a : α} {slot : UInt64}
+    {b : β} {owner pid : Pubkey} (hNe : pid ≠ owner)
     (hBody : cond a b = true → (spec.body db x a slot b).Foreign owner pid) :
-    ((whenCalleeSpec cond spec).body db x a slot b).Foreign owner pid := by
+    ((whenCalleeSpec cond scopeActive spec).body db x a slot b).Foreign owner pid := by
   cases hC : cond a b with
   | false => simpa [whenCalleeSpec, hC, Contract.Foreign] using hNe
   | true => simpa [whenCalleeSpec, hC] using hBody hC
@@ -147,22 +168,45 @@ theorem whenCalleeSpec_foreign (cond : α → β → Bool) {spec : CalleePostSpe
   Post := fun _ a _ b mid post =>
     ∃ cur, CpiEffect.runSplTransfer2022 call allowKyc a b cur mid = .ok () post
 
-/-- Gate any `CpiEffect` on `cond a b` without modifying `DslCpiEffect.lean`:
-    when `cond a b = false`, the effect executes no CPI and preserves `post = mid` and `cpiTrace`. -/
-@[inline] def whenCpiEffect (cond : α → β → Bool) : CpiEffect ι α β → CpiEffect ι α β
+/-- Gate any `CpiEffect` on `cond a b` with input-level scope predicate `scopeActive`:
+    when `cond a b = false`, the effect executes no CPI and preserves `post = mid` and `cpiTrace`,
+    and when `scopeActive x = false`, `childScope x` is empty so unused child privileges are not required. -/
+@[inline] def whenCpiEffect (cond : α → β → Bool) (scopeActive : Query.Inputs ι → Bool) :
+    CpiEffect ι α β → CpiEffect ι α β
   | .none => .none
   | .splTransfer call => .calleeCall call.tokProg [call.src, call.dst]
-      (whenCalleeSpec cond (splTransferCalleeSpec call))
+      (whenCalleeSpec cond scopeActive (splTransferCalleeSpec call))
   | .splTransfer2022 call allowKyc => .calleeCall call.tokProg [call.src, call.dst]
-      (whenCalleeSpec cond (splTransfer2022CalleeSpec call allowKyc))
-  | .calleeCall prog ws spec => .calleeCall prog ws (whenCalleeSpec cond spec)
+      (whenCalleeSpec cond scopeActive (splTransfer2022CalleeSpec call allowKyc))
+  | .calleeCall prog ws spec => .calleeCall prog ws (whenCalleeSpec cond scopeActive spec)
+
+/-- Model-level agreement when skipped: if `h.effect = .calleeCall prog ws (whenCalleeSpec cond
+    scopeActive spec)`, `h.eval x slot = .ok (a, b, fs₁, fs₂)`, `cond a b = false`,
+    `scopeActive x = false`, and `x.key prog = spec.programId`, then `h.model x slot db` is enabled
+    whenever `h.localModel x slot` is enabled — requiring ZERO child account privileges! -/
+theorem model_enabled_of_whenCalleeSpec_skip {len : UInt64} (h : VerifiedCpiEffectHandler ι len α β)
+    {prog : ι} {ws : List ι} {cond : α → β → Bool} {scopeActive : Query.Inputs ι → Bool}
+    {spec : CalleePostSpec ι α β}
+    (hEff : h.effect = .calleeCall prog ws (whenCalleeSpec cond scopeActive spec))
+    {pda : Pubkey → Pubkey → Prop} {s : Scope} {db : AccountDb} {x : Query.Inputs ι} {slot : UInt64}
+    {a : α} {b : β} {fs₁ fs₂ : Contract.Words}
+    (hEv : h.eval x slot = .ok (a, b, fs₁, fs₂))
+    (hSkip : cond a b = false) (hScopeSkip : scopeActive x = false)
+    (hProg : x.key prog = spec.programId)
+    (hLocal : (h.localModel x slot).Enabled pda s db) :
+    (h.model x slot db).Enabled pda s db := by
+  rw [VerifiedCpiEffectHandler.model, hEff]
+  refine ⟨hLocal, whenCalleeSpec_skip_childScope_grants cond scopeActive spec s pda hScopeSkip, ?_⟩
+  simp only [VerifiedCpiHandler.ofExcept, hEv, guardContract, Contract.Enabled, beq_iff_eq, hProg,
+    whenCalleeSpec, hSkip, Bool.false_eq_true, ↓reduceIte, and_self]
 
 /-- Soundness & zero-CPI-trace theorem for a `VerifiedCpiEffectHandler` whose effect is gated by
     `whenCalleeSpec`: on the skip branch (`cond a b = false`), `post = h.midState cur w a slot b`,
     `post.cpiTrace = w.cpiTrace`, and `cur.slot prog` is pinned to `spec.programId`. -/
 theorem backward_whenCalleeSpec_skip {len : UInt64} (h : VerifiedCpiEffectHandler ι len α β)
-    {prog : ι} {ws : List ι} {cond : α → β → Bool} {spec : CalleePostSpec ι α β}
-    (hEff : h.effect = .calleeCall prog ws (whenCalleeSpec cond spec))
+    {prog : ι} {ws : List ι} {cond : α → β → Bool} {scopeActive : Query.Inputs ι → Bool}
+    {spec : CalleePostSpec ι α β}
+    (hEff : h.effect = .calleeCall prog ws (whenCalleeSpec cond scopeActive spec))
     (bound : h.toCpiUpdate2.Bounded) {x : Query.Inputs ι} {cur : Query.Cursor ι}
     {s w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
     (packet : cur.ix.len.toNat = x.ix.size)
@@ -193,7 +237,7 @@ theorem backward_whenCalleeSpec_skip {len : UInt64} (h : VerifiedCpiEffectHandle
       rw [CpiEffect.AfterPost.eq_def, hEff] at hRest
       obtain ⟨hKey, hInv⟩ := hRest
       refine ⟨hKey, fun hSkip => ?_, fun hRun => ?_⟩
-      · obtain ⟨hEq, _⟩ := whenCalleeSpec_skip_post cond spec hSkip hInv
+      · obtain ⟨hEq, _⟩ := whenCalleeSpec_skip_post cond scopeActive spec hSkip hInv
         have hMidTrace : (h.midState cur w a slot b).cpiTrace = w.cpiTrace := by
           unfold VerifiedCpiEffectHandler.midState
           have hW : ∀ (p : Ptr) (st : SvmState) (fs : Contract.Words),
@@ -223,14 +267,26 @@ def splMintToContract (db : AccountDb) (mint dst : Pubkey) (amount : UInt64) : C
     (.seq (.store mint 36 (u64ToLeBytes (sup0 + amount)))
           (.store dst 64 (u64ToLeBytes (dst0 + amount))))
 
-/-- Functional SPL Token `Burn` contract: decreases `account` balance (offset 64) and `mint` supply
-    (offset 36) by `amount`, guarded by `account ≠ mint`, `amount ≤ bal`, and `amount ≤ supply`. -/
-def splBurnContract (db : AccountDb) (account mint : Pubkey) (amount : UInt64) : Contract :=
+/-- Owner-only SPL Token authority check (no matching delegate):
+    `acct.owner = auth` (offset 32) and `¬ (delegate_opt = 1 ∧ delegate = auth)` (offsets 72, 76).
+    Matches `defaultCpiHandler`'s zero-delegate-writeback Burn path (`Runtime.lean:1365-1382`)
+    and `ConstructiveTokenOpsAuto.burn_handler_succeeds`. -/
+def splOwnerOnlyAuthOk (acct : ChainAcct) (auth : Pubkey) : Bool :=
+  byteArrayReadPubkey acct.data 32 == auth &&
+  !(byteArrayReadU32 acct.data 72 == 1 && byteArrayReadPubkey acct.data 76 == auth)
+
+/-- Functional SPL Token `Burn` contract (owner-only, no matching delegate, transaction-signer
+    domain): requires `auth ∈ s.signers`, `splOwnerOnlyAuthOk (db account) auth`, `account ≠ mint`,
+    `amount ≤ bal`, and `amount ≤ supply`, then decreases `account` balance (offset 64) and `mint`
+    supply (offset 36) by `amount` with zero delegate-allowance writeback. -/
+def splBurnContract (db : AccountDb) (account mint auth : Pubkey) (amount : UInt64) : Contract :=
   let bal0 := (db account).splAmount
   let sup0 := splSupply (db mint)
-  .seq (.require (decide (account ≠ mint ∧ amount ≤ bal0 ∧ amount ≤ sup0)))
-    (.seq (.store account 64 (u64ToLeBytes (bal0 - amount)))
-          (.store mint 36 (u64ToLeBytes (sup0 - amount))))
+  .seq (.signed auth)
+    (.seq (.require (decide (account ≠ mint ∧ amount ≤ bal0 ∧ amount ≤ sup0) &&
+        splOwnerOnlyAuthOk (db account) auth))
+      (.seq (.store account 64 (u64ToLeBytes (bal0 - amount)))
+            (.store mint 36 (u64ToLeBytes (sup0 - amount)))))
 
 section SplMintBurnContracts
 variable {s : Scope} {db : AccountDb} {pda : Pubkey → Pubkey → Prop}
@@ -269,38 +325,39 @@ theorem splMintToContract_amounts {mint dst : Pubkey} {amount : UInt64} (ne : mi
   simp only [splMintToContract, Contract.apply, ne, ne.symm, ↓reduceIte, splSupply, ChainAcct.splAmount]
   exact ⟨Contract.byteArrayReadU64_patch_u64 fitM, Contract.byteArrayReadU64_patch_u64 fitD⟩
 
-theorem splBurnContract_enabled (account mint : Pubkey) (amount : UInt64) :
-    (splBurnContract db account mint amount).Enabled pda s db ↔
-      account ≠ mint ∧ amount ≤ (db account).splAmount ∧ amount ≤ splSupply (db mint) ∧
+theorem splBurnContract_enabled (account mint auth : Pubkey) (amount : UInt64) :
+    (splBurnContract db account mint auth amount).Enabled pda s db ↔
+      auth ∈ s.signers ∧ account ≠ mint ∧ amount ≤ (db account).splAmount ∧
+      amount ≤ splSupply (db mint) ∧ splOwnerOnlyAuthOk (db account) auth = true ∧
       metaIsWritable s.metas account = true ∧ (db account).owner = s.program ∧
         72 ≤ (db account).data.size ∧
       metaIsWritable s.metas mint = true ∧ (db mint).owner = s.program ∧ 44 ≤ (db mint).data.size := by
   unfold splBurnContract
-  simp only [Contract.Enabled, Contract.apply, decide_eq_true_eq, u64ToLeBytes,
+  simp only [Contract.Enabled, Contract.apply, Bool.and_eq_true, decide_eq_true_eq, u64ToLeBytes,
     List.length_cons, List.length_nil]
   constructor
-  · rintro ⟨⟨ne, leA, leM⟩, ⟨wrA, ownA, fitA⟩, wrM, ownM, fitM⟩
+  · rintro ⟨hSg, ⟨⟨ne, leA, leM⟩, hOwnAuth⟩, ⟨wrA, ownA, fitA⟩, wrM, ownM, fitM⟩
     simp only [ne.symm, ↓reduceIte] at ownM fitM
-    exact ⟨ne, leA, leM, wrA, ownA, fitA, wrM, ownM, fitM⟩
-  · rintro ⟨ne, leA, leM, wrA, ownA, fitA, wrM, ownM, fitM⟩
-    refine ⟨⟨ne, leA, leM⟩, ⟨wrA, ownA, fitA⟩, wrM, ?_, ?_⟩
+    exact ⟨hSg, ne, leA, leM, hOwnAuth, wrA, ownA, fitA, wrM, ownM, fitM⟩
+  · rintro ⟨hSg, ne, leA, leM, hOwnAuth, wrA, ownA, fitA, wrM, ownM, fitM⟩
+    refine ⟨hSg, ⟨⟨ne, leA, leM⟩, hOwnAuth⟩, ⟨wrA, ownA, fitA⟩, wrM, ?_, ?_⟩
     · simpa [ne.symm] using ownM
     · simpa [ne.symm] using fitM
 
-theorem splBurnContract_foreign (account mint : Pubkey) (amount : UInt64) {owner pid : Pubkey}
-    (ne : pid ≠ owner) : (splBurnContract db account mint amount).Foreign owner pid :=
-  ⟨ne, ne, ne⟩
+theorem splBurnContract_foreign (account mint auth : Pubkey) (amount : UInt64) {owner pid : Pubkey}
+    (ne : pid ≠ owner) : (splBurnContract db account mint auth amount).Foreign owner pid :=
+  ⟨ne, ne, ne, ne⟩
 
-theorem splBurnContract_apply_other {account mint k : Pubkey} {amount : UInt64}
+theorem splBurnContract_apply_other {account mint auth k : Pubkey} {amount : UInt64}
     (hNeA : k ≠ account) (hNeM : k ≠ mint) :
-    (splBurnContract db account mint amount).apply db k = db k := by
+    (splBurnContract db account mint auth amount).apply db k = db k := by
   simp [splBurnContract, Contract.apply, hNeA, hNeM]
 
-theorem splBurnContract_amounts {account mint : Pubkey} {amount : UInt64} (ne : account ≠ mint)
+theorem splBurnContract_amounts {account mint auth : Pubkey} {amount : UInt64} (ne : account ≠ mint)
     (fitA : 72 ≤ (db account).data.size) (fitM : 44 ≤ (db mint).data.size) :
-    ((splBurnContract db account mint amount).apply db account).splAmount =
+    ((splBurnContract db account mint auth amount).apply db account).splAmount =
       (db account).splAmount - amount ∧
-    splSupply ((splBurnContract db account mint amount).apply db mint) =
+    splSupply ((splBurnContract db account mint auth amount).apply db mint) =
       splSupply (db mint) - amount := by
   simp only [splBurnContract, Contract.apply, ne, ne.symm, ↓reduceIte, splSupply, ChainAcct.splAmount]
   exact ⟨Contract.byteArrayReadU64_patch_u64 fitA, Contract.byteArrayReadU64_patch_u64 fitM⟩
@@ -363,10 +420,11 @@ def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β) : Contract
 @[inline] def toCpiEffect : CpiEffect ι α β :=
   .calleeCall call.tokProg [call.mint, call.dest] call.toCalleePostSpec
 
-/-- Conditional `CpiEffect` for `SplMintToCall` that skips the CPI when `amount == 0`. -/
-@[inline] def toCpiEffectWhenNonZero : CpiEffect ι α β :=
+/-- Conditional `CpiEffect` for `SplMintToCall` that skips the CPI when `amount == 0` and uses
+    `emptyChildScope` when `scopeActive x = false`. -/
+@[inline] def toCpiEffectWhenNonZero (scopeActive : Query.Inputs ι → Bool) : CpiEffect ι α β :=
   .calleeCall call.tokProg [call.mint, call.dest]
-    (whenCalleeSpec (fun a b => call.amount a b != 0) call.toCalleePostSpec)
+    (whenCalleeSpec (fun a b => call.amount a b != 0) scopeActive call.toCalleePostSpec)
 
 theorem childScope_grants_iff (x : Query.Inputs ι) (parent : Scope) (pda : Pubkey → Pubkey → Prop) :
     parent.grants (call.childScope x) pda ↔
@@ -396,29 +454,31 @@ theorem footprintSafe (x : Query.Inputs ι) (a : α) (slot : UInt64) (b : β) (m
   have hNeD : k ≠ x.key call.dest := hOut call.dest (List.mem_cons_of_mem _ List.mem_cons_self)
   exact splMintToContract_apply_other hNeM hNeD
 
-theorem footprintSafe_whenNonZero (x : Query.Inputs ι) (a : α) (slot : UInt64) (b : β)
-    (midDb : AccountDb) :
+theorem footprintSafe_whenNonZero (scopeActive : Query.Inputs ι → Bool) (x : Query.Inputs ι)
+    (a : α) (slot : UInt64) (b : β) (midDb : AccountDb) :
     CpiEffect.CalleeFootprintSafe [call.mint, call.dest]
-      (whenCalleeSpec (fun a b => call.amount a b != 0) call.toCalleePostSpec) x a slot b midDb :=
-  whenCalleeSpec_footprintSafe _ (call.footprintSafe x a slot b midDb)
+      (whenCalleeSpec (fun a b => call.amount a b != 0) scopeActive call.toCalleePostSpec)
+      x a slot b midDb :=
+  whenCalleeSpec_footprintSafe _ scopeActive (call.footprintSafe x a slot b midDb)
 
 theorem foreign (db : AccountDb) (x : Query.Inputs ι) (a : α) (slot : UInt64) (b : β)
     {owner pid : Pubkey} (hNe : pid ≠ owner) :
     (call.toCalleePostSpec.body db x a slot b).Foreign owner pid :=
   splMintToContract_foreign (x.key call.mint) (x.key call.dest) (call.amount a b) hNe
 
-theorem foreign_whenNonZero (db : AccountDb) (x : Query.Inputs ι) (a : α) (slot : UInt64) (b : β)
-    {owner pid : Pubkey} (hNe : pid ≠ owner) :
-    ((whenCalleeSpec (fun a b => call.amount a b != 0) call.toCalleePostSpec).body db x a slot b).Foreign
-      owner pid :=
-  whenCalleeSpec_foreign _ hNe (fun _ => call.foreign db x a slot b hNe)
+theorem foreign_whenNonZero (scopeActive : Query.Inputs ι → Bool) (db : AccountDb)
+    (x : Query.Inputs ι) (a : α) (slot : UInt64) (b : β) {owner pid : Pubkey} (hNe : pid ≠ owner) :
+    ((whenCalleeSpec (fun a b => call.amount a b != 0) scopeActive call.toCalleePostSpec).body
+      db x a slot b).Foreign owner pid :=
+  whenCalleeSpec_foreign _ scopeActive hNe (fun _ => call.foreign db x a slot b hNe)
 
-theorem skip_zero_cpiTrace {progAcc : AccountView} {a : α} {slot : UInt64} {b : β}
-    {cur : Query.Cursor ι} {mid post : SvmState} (hZero : call.amount a b = 0)
-    (hOk : (whenCalleeSpec (fun a b => call.amount a b != 0) call.toCalleePostSpec).invoke
-      progAcc a slot b cur mid = .ok () post) :
+theorem skip_zero_cpiTrace (scopeActive : Query.Inputs ι → Bool) {progAcc : AccountView} {a : α}
+    {slot : UInt64} {b : β} {cur : Query.Cursor ι} {mid post : SvmState}
+    (hZero : call.amount a b = 0)
+    (hOk : (whenCalleeSpec (fun a b => call.amount a b != 0) scopeActive
+      call.toCalleePostSpec).invoke progAcc a slot b cur mid = .ok () post) :
     post = mid ∧ post.cpiTrace = mid.cpiTrace :=
-  whenCalleeSpec_skip_post _ _ (by simp [hZero]) hOk
+  whenCalleeSpec_skip_post _ scopeActive _ (by simp [hZero]) hOk
 
 /-- Direct bridge from `SplMintToCall.run` to `SignedMint.stage`: establishes the staged 9-byte
     SPL `MintTo` instruction `[7] ++ u64ToLeBytes amount` and 3 account metas `[mint(W), dest(W), auth(S)]`. -/
@@ -439,7 +499,9 @@ end SplMintToCall
 
 /-! ### 4. Declarative SPL `Burn` Helper (`SplBurnCall`) -/
 
-/-- Declarative authority-signed SPL Token `Burn` CPI descriptor (opcode 8), matching `CPI.tokenBurn`. -/
+/-- Declarative owner-only, transaction-signer SPL Token `Burn` CPI descriptor (opcode 8), matching
+    `CPI.tokenBurn` (which passes 0 PDA signer seeds). Scoped to the owner-only (no matching
+    delegate) Burn domain where `defaultCpiHandler` performs no delegate-allowance writeback. -/
 structure SplBurnCall (ι α β : Type) where
   tokProg : ι
   account : ι
@@ -450,7 +512,7 @@ structure SplBurnCall (ι α β : Type) where
 namespace SplBurnCall
 variable {ι α β : Type} (call : SplBurnCall ι α β)
 
-/-- Execute the SPL `Burn` CPI via `CPI.tokenBurn`. -/
+/-- Execute the SPL `Burn` CPI via `CPI.tokenBurn` (0 PDA signer seeds). -/
 @[inline] def run (a : α) (b : β) (cur : Query.Cursor ι) : SolanaM Unit :=
   CPI.tokenBurn (cur.slot call.tokProg) (cur.slot call.account) (cur.slot call.mint)
     (cur.slot call.auth) (call.amount a b)
@@ -461,9 +523,9 @@ def childScope (x : Query.Inputs ι) : Scope :=
     [⟨x.key call.account, true⟩, ⟨x.key call.mint, true⟩, ⟨x.key call.auth, false⟩],
     [x.key call.auth]⟩
 
-/-- Functional `Contract` for `Burn`. -/
+/-- Functional `Contract` for owner-only, transaction-signer `Burn`. -/
 def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β) : Contract :=
-  splBurnContract db (x.key call.account) (x.key call.mint) (call.amount a b)
+  splBurnContract db (x.key call.account) (x.key call.mint) (x.key call.auth) (call.amount a b)
 
 /-- `CalleePostSpec` for `SplBurnCall` pinned to classic SPL Token (`splTokenProgId`). -/
 @[inline] def toCalleePostSpec : CalleePostSpec ι α β where
@@ -477,22 +539,28 @@ def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β) : Contract
 @[inline] def toCpiEffect : CpiEffect ι α β :=
   .calleeCall call.tokProg [call.account, call.mint] call.toCalleePostSpec
 
-/-- Conditional `CpiEffect` for `SplBurnCall` that skips the CPI when `amount == 0`. -/
-@[inline] def toCpiEffectWhenNonZero : CpiEffect ι α β :=
+/-- Conditional `CpiEffect` for `SplBurnCall` that skips the CPI when `amount == 0` and uses
+    `emptyChildScope` when `scopeActive x = false`. -/
+@[inline] def toCpiEffectWhenNonZero (scopeActive : Query.Inputs ι → Bool) : CpiEffect ι α β :=
   .calleeCall call.tokProg [call.account, call.mint]
-    (whenCalleeSpec (fun a b => call.amount a b != 0) call.toCalleePostSpec)
+    (whenCalleeSpec (fun a b => call.amount a b != 0) scopeActive call.toCalleePostSpec)
 
-theorem childScope_grants_iff (x : Query.Inputs ι) (parent : Scope) (pda : Pubkey → Pubkey → Prop) :
-    parent.grants (call.childScope x) pda ↔
+/-- Because `CPI.tokenBurn` passes 0 PDA signer seeds (`pda := fun _ _ => False`), `childScope`
+    strictly requires `auth` to be an outer transaction signer (`x.key call.auth ∈ parent.signers`). -/
+theorem childScope_grants_noPda_iff (x : Query.Inputs ι) (parent : Scope) :
+    parent.grants (call.childScope x) (fun _ _ => False) ↔
       metaIsWritable parent.metas (x.key call.account) = true ∧
       metaIsWritable parent.metas (x.key call.mint) = true ∧
-      (x.key call.auth ∈ parent.signers ∨ pda parent.program (x.key call.auth)) := by
+      x.key call.auth ∈ parent.signers := by
   unfold Scope.grants childScope
   constructor
   · rintro ⟨hWr, hSg⟩
+    have hAuth := hSg (x.key call.auth) List.mem_cons_self
     refine ⟨hWr (x.key call.account) (by simp [metaIsWritable]),
-      hWr (x.key call.mint) (by simp [metaIsWritable]),
-      hSg (x.key call.auth) List.mem_cons_self⟩
+      hWr (x.key call.mint) (by simp [metaIsWritable]), ?_⟩
+    rcases hAuth with hIn | hFalse
+    · exact hIn
+    · exact False.elim hFalse
   · rintro ⟨hA, hM, hAuth⟩
     refine ⟨fun k hk => ?_, fun k hk => ?_⟩
     · simp only [metaIsWritable, List.any_cons, List.any_nil, Bool.or_false,
@@ -501,7 +569,7 @@ theorem childScope_grants_iff (x : Query.Inputs ι) (parent : Scope) (pda : Pubk
       · exact hA
       · exact hM
     · simp only [List.mem_singleton] at hk
-      exact hk ▸ hAuth
+      exact Or.inl (hk ▸ hAuth)
 
 theorem footprintSafe (x : Query.Inputs ι) (a : α) (slot : UInt64) (b : β) (midDb : AccountDb) :
     CpiEffect.CalleeFootprintSafe [call.account, call.mint] call.toCalleePostSpec x a slot b midDb := by
@@ -510,29 +578,32 @@ theorem footprintSafe (x : Query.Inputs ι) (a : α) (slot : UInt64) (b : β) (m
   have hNeM : k ≠ x.key call.mint := hOut call.mint (List.mem_cons_of_mem _ List.mem_cons_self)
   exact splBurnContract_apply_other hNeA hNeM
 
-theorem footprintSafe_whenNonZero (x : Query.Inputs ι) (a : α) (slot : UInt64) (b : β)
-    (midDb : AccountDb) :
+theorem footprintSafe_whenNonZero (scopeActive : Query.Inputs ι → Bool) (x : Query.Inputs ι)
+    (a : α) (slot : UInt64) (b : β) (midDb : AccountDb) :
     CpiEffect.CalleeFootprintSafe [call.account, call.mint]
-      (whenCalleeSpec (fun a b => call.amount a b != 0) call.toCalleePostSpec) x a slot b midDb :=
-  whenCalleeSpec_footprintSafe _ (call.footprintSafe x a slot b midDb)
+      (whenCalleeSpec (fun a b => call.amount a b != 0) scopeActive call.toCalleePostSpec)
+      x a slot b midDb :=
+  whenCalleeSpec_footprintSafe _ scopeActive (call.footprintSafe x a slot b midDb)
 
 theorem foreign (db : AccountDb) (x : Query.Inputs ι) (a : α) (slot : UInt64) (b : β)
     {owner pid : Pubkey} (hNe : pid ≠ owner) :
     (call.toCalleePostSpec.body db x a slot b).Foreign owner pid :=
-  splBurnContract_foreign (x.key call.account) (x.key call.mint) (call.amount a b) hNe
+  splBurnContract_foreign (x.key call.account) (x.key call.mint) (x.key call.auth)
+    (call.amount a b) hNe
 
-theorem foreign_whenNonZero (db : AccountDb) (x : Query.Inputs ι) (a : α) (slot : UInt64) (b : β)
-    {owner pid : Pubkey} (hNe : pid ≠ owner) :
-    ((whenCalleeSpec (fun a b => call.amount a b != 0) call.toCalleePostSpec).body db x a slot b).Foreign
-      owner pid :=
-  whenCalleeSpec_foreign _ hNe (fun _ => call.foreign db x a slot b hNe)
+theorem foreign_whenNonZero (scopeActive : Query.Inputs ι → Bool) (db : AccountDb)
+    (x : Query.Inputs ι) (a : α) (slot : UInt64) (b : β) {owner pid : Pubkey} (hNe : pid ≠ owner) :
+    ((whenCalleeSpec (fun a b => call.amount a b != 0) scopeActive call.toCalleePostSpec).body
+      db x a slot b).Foreign owner pid :=
+  whenCalleeSpec_foreign _ scopeActive hNe (fun _ => call.foreign db x a slot b hNe)
 
-theorem skip_zero_cpiTrace {progAcc : AccountView} {a : α} {slot : UInt64} {b : β}
-    {cur : Query.Cursor ι} {mid post : SvmState} (hZero : call.amount a b = 0)
-    (hOk : (whenCalleeSpec (fun a b => call.amount a b != 0) call.toCalleePostSpec).invoke
-      progAcc a slot b cur mid = .ok () post) :
+theorem skip_zero_cpiTrace (scopeActive : Query.Inputs ι → Bool) {progAcc : AccountView} {a : α}
+    {slot : UInt64} {b : β} {cur : Query.Cursor ι} {mid post : SvmState}
+    (hZero : call.amount a b = 0)
+    (hOk : (whenCalleeSpec (fun a b => call.amount a b != 0) scopeActive
+      call.toCalleePostSpec).invoke progAcc a slot b cur mid = .ok () post) :
     post = mid ∧ post.cpiTrace = mid.cpiTrace :=
-  whenCalleeSpec_skip_post _ _ (by simp [hZero]) hOk
+  whenCalleeSpec_skip_post _ scopeActive _ (by simp [hZero]) hOk
 
 end SplBurnCall
 

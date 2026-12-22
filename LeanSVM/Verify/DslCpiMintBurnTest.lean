@@ -67,6 +67,10 @@ def rewardBurnCall : SplBurnCall Slot6 (UInt64 × UInt64 × UInt64) UInt64 where
   auth    := sAuth
   amount  := fun _ amt => amt
 
+/-- Input-level non-zero check matching `mintBurnRead`'s `Query.arg 0`. -/
+private def ixAmtNonZero (x : Query.Inputs Slot6) : Bool :=
+  byteArrayReadU64 x.ix 0 != 0
+
 /-- Handler that updates local accounting and conditionally executes SPL `MintTo` when `amt ≠ 0`. -/
 def mintIncentiveHandler :
     VerifiedCpiEffectHandler Slot6 8 (UInt64 × UInt64 × UInt64) UInt64 where
@@ -78,7 +82,7 @@ def mintIncentiveHandler :
   compute := fun a _ => Scalar.pure a.2.2
   fields₁ := fun a _ amt => Writes.put 0 (a.1 + amt) Writes.nil
   fields₂ := fun a _ amt => Writes.put 0 (a.2.1 + amt) Writes.nil
-  effect := incentiveMintCall.toCpiEffectWhenNonZero
+  effect := incentiveMintCall.toCpiEffectWhenNonZero ixAmtNonZero
 
 /-- Handler that updates local accounting and conditionally executes SPL `Burn` when `amt ≠ 0`. -/
 def burnRewardHandler :
@@ -91,7 +95,7 @@ def burnRewardHandler :
   compute := fun a _ => Scalar.pure a.2.2
   fields₁ := fun a _ amt => Writes.put 0 (a.1 - amt) Writes.nil
   fields₂ := fun a _ amt => Writes.put 0 (a.2.1 - amt) Writes.nil
-  effect := rewardBurnCall.toCpiEffectWhenNonZero
+  effect := rewardBurnCall.toCpiEffectWhenNonZero ixAmtNonZero
 
 def mintIncentiveEntry (input : Ptr) : SolanaM Unit :=
   unroll_entry
@@ -215,7 +219,7 @@ theorem mintIncentive_nonFootprint_unchanged {c : Chain} {s : Scope} {pda : Pubk
     (hOut : ∀ i ∈ mintIncentiveHandler.footprint, k ≠ x.key i)
     (live : ∀ r, c.accts k = some r → r.lamports ≠ 0) : result k = c.accts k :=
   mintIncentiveHandler.nonFootprint_unchanged x slot step hOut
-    (fun a b _ _ _ => incentiveMintCall.footprintSafe_whenNonZero x a slot b _) live
+    (fun a b _ _ _ => incentiveMintCall.footprintSafe_whenNonZero ixAmtNonZero x a slot b _) live
 
 /-- 1-line non-footprint framing for `burnRewardHandler` (all keys outside `{cfg, user, tok, mint}`
     are unchanged!). -/
@@ -226,7 +230,7 @@ theorem burnReward_nonFootprint_unchanged {c : Chain} {s : Scope} {pda : Pubkey 
     (hOut : ∀ i ∈ burnRewardHandler.footprint, k ≠ x.key i)
     (live : ∀ r, c.accts k = some r → r.lamports ≠ 0) : result k = c.accts k :=
   burnRewardHandler.nonFootprint_unchanged x slot step hOut
-    (fun a b _ _ _ => rewardBurnCall.footprintSafe_whenNonZero x a slot b _) live
+    (fun a b _ _ _ => rewardBurnCall.footprintSafe_whenNonZero ixAmtNonZero x a slot b _) live
 
 /-- 1-line foreign-owner protection for `mintIncentiveHandler`. -/
 theorem mintIncentive_protects {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
@@ -237,7 +241,8 @@ theorem mintIncentive_protects {c : Chain} {s : Scope} {pda : Pubkey → Pubkey 
     (live : ∀ k, metaIsWritable s.metas k = true → ∀ r, c.accts k = some r → r.lamports ≠ 0) :
     Contract.Protects owner c result :=
   mintIncentiveHandler.protects_effect x slot step otherLocal
-    ⟨otherTok, fun a b _ _ _ => incentiveMintCall.foreign_whenNonZero _ x a slot b otherTok⟩ live
+    ⟨otherTok, fun a b _ _ _ =>
+      incentiveMintCall.foreign_whenNonZero ixAmtNonZero _ x a slot b otherTok⟩ live
 
 /-- 1-line foreign-owner protection for `burnRewardHandler`. -/
 theorem burnReward_protects {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
@@ -248,29 +253,42 @@ theorem burnReward_protects {c : Chain} {s : Scope} {pda : Pubkey → Pubkey →
     (live : ∀ k, metaIsWritable s.metas k = true → ∀ r, c.accts k = some r → r.lamports ≠ 0) :
     Contract.Protects owner c result :=
   burnRewardHandler.protects_effect x slot step otherLocal
-    ⟨otherTok, fun a b _ _ _ => rewardBurnCall.foreign_whenNonZero _ x a slot b otherTok⟩ live
+    ⟨otherTok, fun a b _ _ _ =>
+      rewardBurnCall.foreign_whenNonZero ixAmtNonZero _ x a slot b otherTok⟩ live
 
-/-! ### 3. Concrete `#guard` & `Contract.apply` Witnesses for `MintTo`, `Burn`, and Skip-Zero -/
+/-! ### 3. Concrete `#guard`, Skip-Scope Agreement, & Owner-Only Burn Witnesses -/
 
-private def kMint : Pubkey := ⟨100, 0, 0, 1⟩
-private def kTok  : Pubkey := ⟨200, 0, 0, 2⟩
+private def kPid   : Pubkey := ⟨1, 2, 3, 4⟩
+private def kCfg   : Pubkey := ⟨10, 0, 0, 1⟩
+private def kUser  : Pubkey := ⟨20, 0, 0, 2⟩
+private def kMint  : Pubkey := ⟨100, 0, 0, 1⟩
+private def kTok   : Pubkey := ⟨200, 0, 0, 2⟩
+private def kAuth  : Pubkey := ⟨250, 0, 0, 5⟩
 private def kOther : Pubkey := ⟨300, 0, 0, 3⟩
 
 private def mkMintAcct (supply : UInt64) : ChainAcct :=
   let d := patch (ByteArray.mk (Array.replicate 82 0)) 36 (u64ToLeBytes supply)
   { key := kMint, owner := splTokenProgId, lamports := 1000, data := d, executable := false }
 
-private def mkTokAcct (bal : UInt64) : ChainAcct :=
-  let d := patch (ByteArray.mk (Array.replicate 165 0)) 64 (u64ToLeBytes bal)
-  { key := kTok, owner := splTokenProgId, lamports := 1000, data := d, executable := false }
+private def mkTokAcct (bal : UInt64) (ownerKey : Pubkey := kAuth) : ChainAcct :=
+  let d0 := ByteArray.mk (Array.replicate 165 0)
+  let d1 := patch d0 32 (pubkeyToBytes ownerKey)
+  let d2 := patch d1 64 (u64ToLeBytes bal)
+  { key := kTok, owner := splTokenProgId, lamports := 1000, data := d2, executable := false }
+
+private def mkDelegatedTokAcct (bal : UInt64) (ownerKey delKey : Pubkey) : ChainAcct :=
+  let d0 := (mkTokAcct bal ownerKey).data
+  let d1 := patch d0 72 (u32ToLeBytes 1)
+  let d2 := patch d1 76 (pubkeyToBytes delKey)
+  { key := kTok, owner := splTokenProgId, lamports := 1000, data := d2, executable := false }
 
 private def testDb : AccountDb := fun k =>
   if k = kMint then mkMintAcct 1000
-  else if k = kTok then mkTokAcct 250
+  else if k = kTok then mkTokAcct 250 kAuth
   else { key := k, owner := Pubkey.zero, lamports := 500, data := ByteArray.empty, executable := false }
 
 private def afterMintDb : AccountDb := (splMintToContract testDb kMint kTok 75).apply testDb
-private def afterBurnDb : AccountDb := (splBurnContract testDb kTok kMint 50).apply testDb
+private def afterBurnDb : AccountDb := (splBurnContract testDb kTok kMint kAuth 50).apply testDb
 
 #guard splSupply (afterMintDb kMint) == 1075
 #guard (afterMintDb kTok).splAmount == 325
@@ -278,6 +296,69 @@ private def afterBurnDb : AccountDb := (splBurnContract testDb kTok kMint 50).ap
 #guard (afterBurnDb kTok).splAmount == 200
 #guard splSupply (afterBurnDb kMint) == 950
 #guard (afterBurnDb kOther).lamports == 500
+#guard splOwnerOnlyAuthOk (mkTokAcct 250 kAuth) kAuth == true
+#guard splOwnerOnlyAuthOk (mkDelegatedTokAcct 250 kAuth kAuth) kAuth == false
+#guard splOwnerOnlyAuthOk (mkDelegatedTokAcct 250 kOther kAuth) kAuth == false
+
+/-- P1-2 witness: `splBurnContract` is strictly disabled when `auth` is a matching delegate
+    (`delOpt = 1 ∧ delegate = auth`), matching the owner-only zero-delegate-writeback Burn domain. -/
+theorem splBurn_rejects_matching_delegate {pda : Pubkey → Pubkey → Prop} {s : Scope} :
+    let dbDel : AccountDb := fun k =>
+      if k = kTok then mkDelegatedTokAcct 250 kAuth kAuth else testDb k
+    ¬ (splBurnContract dbDel kTok kMint kAuth 50).Enabled pda s dbDel := by
+  intro dbDel hEn
+  rw [splBurnContract_enabled] at hEn
+  have hFalse : splOwnerOnlyAuthOk (dbDel kTok) kAuth = false := by
+    have hEq : dbDel kTok = mkDelegatedTokAcct 250 kAuth kAuth := by simp [dbDel]
+    rw [hEq]
+    decide +kernel
+  rw [hFalse] at hEn
+  exact Bool.noConfusion hEn.2.2.2.2.1
+
+private def skipLocalAcct (k : Pubkey) : ChainAcct :=
+  { key := k, owner := kPid, lamports := 1000, data := ByteArray.mk (Array.replicate 16 0),
+    executable := false }
+
+private def skipTestX : Query.Inputs Slot6 where
+  pid := kPid
+  ix := ByteArray.mk (u64ToLeBytes 0).toArray
+  key := fun i => match i.val with
+    | 0 => kCfg | 1 => kUser | 2 => kMint | 3 => kTok | 4 => kAuth | _ => splTokenProgId
+  acct := fun i => match i.val with
+    | 0 => skipLocalAcct kCfg | 1 => skipLocalAcct kUser | _ => testDb kOther
+  writable := fun i => i.val == 0 || i.val == 1
+  signer := fun _ => false
+
+/-- P1-1 witness: when `amt = 0` and the parent `Scope` grants ZERO privileges for unused child
+    slots (`mint`/`tok` not writable, `auth` not a signer, `pda := fun _ _ => False`),
+    `mintIncentiveHandler.model` is STILL `Enabled` — agreeing with skipped runtime execution! -/
+theorem mintIncentive_skip_model_enabled_without_child_privs :
+    let db : AccountDb := fun k =>
+      if k = kCfg then skipLocalAcct kCfg
+      else if k = kUser then skipLocalAcct kUser
+      else testDb k
+    let parentNoChildPrivs : Scope := ⟨kPid, [⟨kCfg, true⟩, ⟨kUser, true⟩], []⟩
+    (mintIncentiveHandler.model skipTestX 0 db).Enabled (fun _ _ => False) parentNoChildPrivs db := by
+  intro db parentNoChildPrivs
+  have hEv : mintIncentiveHandler.eval skipTestX 0 =
+      .ok ((0, 0, 0), 0, [(0, 0)], [(0, 0)]) := rfl
+  have hSkip : (incentiveMintCall.amount (0, 0, 0) 0 != 0) = false := rfl
+  have hScopeSkip : ixAmtNonZero skipTestX = false := rfl
+  have hProg : skipTestX.key sProg = splTokenProgId := rfl
+  have hLocal : (mintIncentiveHandler.localModel skipTestX 0).Enabled (fun _ _ => False)
+      parentNoChildPrivs db := by
+    have hEvU : mintIncentiveHandler.toCpiHandler.toCpiUpdate2.eval skipTestX 0 =
+        .ok ((0, 0, 0), 0, [(0, 0)], [(0, 0)]) := hEv
+    unfold VerifiedCpiEffectHandler.localModel VerifiedCpiHandler2.localModel
+      Query.CpiUpdate2.localModel
+    rw [hEvU]
+    simp only [Query.CpiUpdate2.localContract, Contract.words, Contract.Enabled, Contract.apply,
+      VerifiedCpiEffectHandler.toCpiHandler, VerifiedCpiHandler2.toCpiUpdate2,
+      mintIncentiveHandler, skipTestX, parentNoChildPrivs, db, skipLocalAcct, sCfg, sUser,
+      metaIsWritable, List.any_cons, List.any_nil, u64ToLeBytes, List.length_cons, List.length_nil]
+    have hNe : kUser ≠ kCfg := by decide
+    simp [hNe, ByteArray.size]
+  exact model_enabled_of_whenCalleeSpec_skip mintIncentiveHandler rfl hEv hSkip hScopeSkip hProg hLocal
 
 theorem splMintTo_and_splBurn_concrete_witness :
     splSupply (afterMintDb kMint) = 1075 ∧
@@ -295,19 +376,22 @@ theorem splMintTo_and_splBurn_concrete_witness :
     rw [hEq, mkMintAcct, patch_size]
     simp [ByteArray.size]
   have hFitT : 72 ≤ (testDb kTok).data.size := by
-    have hEq : testDb kTok = mkTokAcct 250 := by simp [testDb, hNeTM]
-    rw [hEq, mkTokAcct, patch_size]
+    have hEq : testDb kTok = mkTokAcct 250 kAuth := by simp [testDb, hNeTM]
+    rw [hEq, mkTokAcct, patch_size, patch_size]
     simp [ByteArray.size]
   have hSup0 : splSupply (testDb kMint) = 1000 := by
     have hEq : testDb kMint = mkMintAcct 1000 := by simp [testDb]
     rw [hEq, splSupply, mkMintAcct]
     exact Contract.byteArrayReadU64_patch_u64 (by simp [ByteArray.size])
   have hBal0 : (testDb kTok).splAmount = 250 := by
-    have hEq : testDb kTok = mkTokAcct 250 := by simp [testDb, hNeTM]
+    have hEq : testDb kTok = mkTokAcct 250 kAuth := by simp [testDb, hNeTM]
     rw [hEq, ChainAcct.splAmount, mkTokAcct]
-    exact Contract.byteArrayReadU64_patch_u64 (by simp [ByteArray.size])
+    exact Contract.byteArrayReadU64_patch_u64 (by
+      rw [patch_size]
+      simp [ByteArray.size])
   obtain ⟨hMS, hMT⟩ := splMintToContract_amounts (db := testDb) (amount := 75) hNeMT hFitM hFitT
-  obtain ⟨hBT, hBM⟩ := splBurnContract_amounts (db := testDb) (amount := 50) hNeTM hFitT hFitM
+  obtain ⟨hBT, hBM⟩ := splBurnContract_amounts (db := testDb) (auth := kAuth) (amount := 50)
+    hNeTM hFitT hFitM
   refine ⟨?_, ?_, splMintToContract_apply_other hNeOM hNeOT,
     ?_, ?_, splBurnContract_apply_other hNeOT hNeOM⟩
   · rw [afterMintDb, hMS, hSup0]
