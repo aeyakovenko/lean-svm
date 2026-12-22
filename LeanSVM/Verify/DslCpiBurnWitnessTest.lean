@@ -7,6 +7,9 @@ import LeanSVM.Verify.DslFootprintFrame
 Concrete nonzero PDA-signed `Burn` execution witness for `SplBurnSignedCall.fwd_ok`: `wBurnCall.run`
 burns 50 tokens from the PDA-owned token account of `wBurnState`, with every `BurnReady` obligation
 discharged on the actual staged state (`DslCpiBurnWitnessReady`).
+
+This is a witness for the call on a hand-made state, not for a serialized transaction. `DslCpiBurnSignedTest`
+lists how it differs from the example entrypoint `burnRewardSignedEntry`.
 -/
 set_option autoImplicit false
 

@@ -147,8 +147,8 @@ theorem burnRewardHandler_bounded : burnRewardHandler.toCpiUpdate2.Bounded :=
 
 /-! ### 2. Universal Skip-When-Zero (Zero CPI Trace), Frame & Protection Theorems -/
 
-/-- When `amt = 0`, `mintIncentiveHandler.run` skips the SPL `MintTo` CPI completely:
-    `post = midState` and `post.cpiTrace = []` from any empty-trace initial state! -/
+/-- When `amt = 0`, a successful `mintIncentiveHandler.run` made no SPL `MintTo` CPI: a CPI trace that was
+    empty before the run is empty after it. -/
 theorem mintIncentive_zero_skips_cpi {x : Query.Inputs Slot6} {cur : Query.Cursor Slot6}
     {s post : SvmState} (packet : cur.ix.len.toNat = x.ix.size)
     (reads : 8 ≤ x.ix.size → Query.Decodes 8 x cur s)
@@ -178,8 +178,8 @@ theorem mintIncentive_zero_skips_cpi {x : Query.Inputs Slot6} {cur : Query.Curso
       simp [incentiveMintCall, hAmt]
     exact ((hRest.2.1 hSkip).2).trans hEmpty
 
-/-- When `amt = 0`, `burnRewardHandler.run` skips the SPL `Burn` CPI completely:
-    `post = midState` and `post.cpiTrace = []` from any empty-trace initial state! -/
+/-- When `amt = 0`, a successful `burnRewardHandler.run` made no SPL `Burn` CPI: a CPI trace that was
+    empty before the run is empty after it. -/
 theorem burnReward_zero_skips_cpi {x : Query.Inputs Slot6} {cur : Query.Cursor Slot6}
     {s post : SvmState} (packet : cur.ix.len.toNat = x.ix.size)
     (reads : 8 ≤ x.ix.size → Query.Decodes 8 x cur s)

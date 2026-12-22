@@ -78,6 +78,8 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslBranch,
     `LeanSVM.Verify.DslCpiEffect,
     `LeanSVM.Verify.DslCpiEffectExt,
+    `LeanSVM.Verify.DslCpiMintBurn,
+    `LeanSVM.Verify.DslCpiBurnSigned,
     `LeanSVM.Verify.DslLifecycle,
     `LeanSVM.Verify.DslGenericEntry,
     `LeanSVM.Verify.DslLedger,

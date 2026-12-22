@@ -60,6 +60,7 @@ import LeanSVM.Svm.FrontendDischargeTest
 import LeanSVM.Svm.CertSyscallProg
 import LeanSVM.Svm.CheckerDeclTest
 import LeanSVM.Svm.CheckerTest
+import LeanSVM.Svm.CheckerBurnTest
 import LeanSVM.Svm.CloseRevivalTest
 import LeanSVM.Compiler.DataLenBoundsVCTest
 import LeanSVM.Compiler.DataLenBoundsCpiTest

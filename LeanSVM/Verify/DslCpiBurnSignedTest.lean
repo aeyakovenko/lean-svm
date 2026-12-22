@@ -9,7 +9,12 @@ Test handler for the three-seed PDA-signed SPL `Burn` (`SplBurnSignedCall`), mim
 2. `burnRewardSignedEntry_success` and `burnRewardSignedEntry_zero_iff` on the `dsl_entry` entrypoint,
 3. a strict compiler certification gate with zero heap, and the hygiene audit.
 
-The concrete nonzero execution witness is in `DslCpiBurnWitnessTest`.
+The concrete nonzero execution witness is in `DslCpiBurnWitnessTest`. It runs `SplBurnSignedCall.run` on a
+hand-made state. It does not show a successful nonzero run of `burnRewardSignedEntry` on a serialized
+transaction, and no theorem here shows one. The witness differs from this example in four ways: its tag is
+`0x5641554C` and not `0x52574442`, its cursor uses one account for the configuration and the user slot, its
+memory holds an account count of zero, so that the runtime does not look up caller privileges in account
+slots, and its amount is passed directly and not read from instruction data.
 -/
 set_option autoImplicit false
 
@@ -110,8 +115,8 @@ theorem burnRewardSigned_zero_skips_cpi {x : Query.Inputs Slot6} {cur : Query.Cu
       simp [hAmt]
     exact ((hRest.2.1 hSkip).2).trans hEmpty
 
-/-- 1-line non-footprint framing for `burnRewardSignedHandler` (all keys outside
-    `{cfg, user, tok, mint}` are unchanged!). -/
+/-- Every account outside `{cfg, user, tok, mint}` is unchanged. `live` says that the account, if it
+    exists, starts with nonzero lamports: the commit removes a writable account that has none. -/
 theorem burnRewardSigned_nonFootprint_unchanged {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
     {ok : Bool} {result : Pubkey → Option ChainAcct} {k : Pubkey}
     (x : Query.Inputs Slot6) (slot : UInt64)
@@ -167,10 +172,12 @@ private theorem entry_slots (hLen : 6 ≤ ms.length) : rewardBurnSignedCall.Slot
   constructor
   all_goals simp [rewardBurnSignedCall, burnRewardSignedHandler, prefixIndex]
 
-/-- **What an auditor relies on.** If the entrypoint succeeded, the model was enabled (so the burn had
-    the balance, the supply and the owner's signature or seeds) and the committed accounts are exactly
-    the model's. If it failed, no account changed. The hypotheses describe the starting state only:
-    serialized accounts, runtime configuration, stack room, and no delegation to the authority. -/
+/-- **What an auditor relies on.** If the entrypoint succeeded, the model was enabled and the committed
+    accounts are exactly the model's. For a nonzero amount this means that the burn had the balance, the
+    supply and the owner's signature or seeds. A zero amount burns nothing, and requires no child privileges
+    and no token account checks. If the entrypoint failed, no account changed. The hypotheses describe the
+    starting state only: serialized accounts, runtime configuration, stack room, and no delegation to the
+    authority. -/
 theorem burnRewardSignedEntry_success (bs : TxSlotBundle c ms sg ix pid ms.length) (hLen : 6 ≤ ms.length)
     (hNd : ∀ j : Slot6, bs.nonDup (prefixIndex 6 hLen j) = true) {st : SvmState}
     (hMem : st.mem = bs.sPre.mem) (room : MathSpecs.StackRoom st 369)
@@ -208,7 +215,8 @@ theorem burnRewardSignedEntry_success_serialized (bs : TxSlotBundle c ms sg ix p
   burnRewardSignedEntry_success bs hLen hNd rfl
     ⟨(by decide : 369 ≤ STACK_MEM_HI.toNat), Nat.le_refl _⟩ rfl rfl rfl noDelegate
 
-/-- With a zero amount the entrypoint succeeds exactly when the model is enabled, for any `pda`. -/
+/-- With a zero amount the entrypoint succeeds exactly when the model is enabled
+    under the handler's own seeds (`burnAuthority x`). -/
 theorem burnRewardSignedEntry_zero_iff (bs : TxSlotBundle c ms sg ix pid ms.length) (hLen : 6 ≤ ms.length)
     (hNd : ∀ j : Slot6, bs.nonDup (prefixIndex 6 hLen j) = true) {st : SvmState}
     (hMem : st.mem = bs.sPre.mem) (room : MathSpecs.StackRoom st 369)

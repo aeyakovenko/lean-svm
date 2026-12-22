@@ -474,9 +474,11 @@ theorem validates {len : UInt64} (h : VerifiedCpiEffectHandler ι len α β)
       exact runs v res fs₁ fs₂ ev zero program grants enabled
 
 /-- **If the handler succeeded, exactly this was committed.** For a handler whose effect is the
-    skip-when-zero signed burn, success implies that the whole model was enabled (local guards, writable
-    accounts, authority signed by the transaction or by the three seeds, enough balance and supply) and
-    that the committed accounts are the model's. There is no hypothesis about the CPI's outcome. -/
+    skip-when-zero signed burn, success implies that the whole model was enabled and that the committed
+    accounts are the model's. The local guards always hold. A nonzero amount also requires writable token
+    accounts, an authority signed by the transaction or by the three seeds, and enough balance and supply.
+    A zero amount skips the CPI and requires no child privileges and none of these token account checks.
+    There is no hypothesis about the CPI's outcome. -/
 theorem success_commits {len : UInt64} (h : VerifiedCpiEffectHandler ι len α β)
     (effect : h.effect = call.toCpiEffectWhenNonZero h.read) (safe : h.toCpiUpdate2.Safe)
     (bound : h.toCpiUpdate2.Bounded) (full : ∀ i, b.nonDup (idx i) = true)
