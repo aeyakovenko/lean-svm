@@ -352,13 +352,12 @@ private theorem round53_of_lt_2p53 {n : Nat} (h : n < 9007199254740992) : round5
   have hk : Nat.log2 n - 52 = 0 := by omega
   simp [hk, roundDivPow2Even]
 
-private theorem scaleF64Nat_two_eq_of_lt (base : Nat) (h : base < 9007199254740992) :
-    scaleF64Nat base 0x4000000000000000 = Nat.min (base * 2) 18446744073709551615 := by
+private theorem round53_mul_2p52 {base : Nat} (h : base < 9007199254740992) :
+    round53 (base * 4503599627370496) = base * 4503599627370496 := by
   by_cases hb0 : base = 0
   · subst hb0
     rfl
-  · have hRoundBase : round53 base = base := round53_of_lt_2p53 h
-    have h2pos : (0 : Nat) < 2 := Nat.succ_pos 1
+  · have h2pos : (0 : Nat) < 2 := Nat.succ_pos 1
     have hProdLt : base * 2 ^ 52 < 2 ^ 105 := by
       have h1 : base * 2 ^ 52 < 2 ^ 53 * 2 ^ 52 := Nat.mul_lt_mul_of_pos_right h (Nat.pow_pos h2pos)
       rwa [← Nat.pow_add] at h1
@@ -373,11 +372,19 @@ private theorem scaleF64Nat_two_eq_of_lt (base : Nat) (h : base < 90071992547409
     have hkLe : k ≤ 52 := by omega
     have hMul : base * 2 ^ 52 = (base * 2 ^ (52 - k)) * 2 ^ k := by
       rw [Nat.mul_assoc, ← Nat.pow_add, Nat.sub_add_cancel hkLe]
-    have hRoundProd : round53 (base * 4503599627370496) = base * 4503599627370496 := by
-      have h52 : (4503599627370496 : Nat) = 2 ^ 52 := rfl
-      rw [h52]
-      change roundDivPow2Even (base * 2 ^ 52) k * 2 ^ k = base * 2 ^ 52
-      rw [hMul, roundDivPow2Even_mul, ← hMul]
+    have h52 : (4503599627370496 : Nat) = 2 ^ 52 := rfl
+    rw [h52]
+    change roundDivPow2Even (base * 2 ^ 52) k * 2 ^ k = base * 2 ^ 52
+    rw [hMul, roundDivPow2Even_mul, ← hMul]
+
+private theorem scaleF64Nat_two_eq_of_lt (base : Nat) (h : base < 9007199254740992) :
+    scaleF64Nat base 0x4000000000000000 = Nat.min (base * 2) 18446744073709551615 := by
+  by_cases hb0 : base = 0
+  · subst hb0
+    rfl
+  · have hRoundBase : round53 base = base := round53_of_lt_2p53 h
+    have h2pos : (0 : Nat) < 2 := Nat.succ_pos 1
+    have hRoundProd := round53_mul_2p52 h
     have hDiv : (base * 4503599627370496) / 2 ^ 51 = base * 2 := by
       have h52 : (4503599627370496 : Nat) = 2 * 2 ^ 51 := rfl
       rw [h52, ← Nat.mul_assoc, Nat.mul_div_cancel _ (Nat.pow_pos h2pos)]
@@ -441,6 +448,34 @@ theorem rentExemptMinBalance_eq_scaleF64Nat (r : RentSysvar) (dataLen : Nat) :
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
     rw [hc.1, scaleF64Nat_two_eq_of_lt _ hc.2]
   · rfl
+
+/-- At exemption threshold `1.0` the minimum is the base rent, as long as `f64` represents that exactly. -/
+theorem rentExemptMinBalance_threshold_one (r : RentSysvar) (dataLen : Nat)
+    (hOne : r.exemptionThresholdBits = 0x3ff0000000000000)
+    (h : (128 + dataLen) * r.lamportsPerByteYear.toNat < 9007199254740992) :
+    rentExemptMinBalance r dataLen = (128 + dataLen) * r.lamportsPerByteYear.toNat := by
+  rw [rentExemptMinBalance_eq_scaleF64Nat, hOne]
+  generalize (128 + dataLen) * r.lamportsPerByteYear.toNat = base at h
+  have hDiv : (base * 4503599627370496) / 2 ^ 52 = base :=
+    Nat.mul_div_cancel _ (by decide : 0 < 4503599627370496)
+  have hCap : Nat.min base 18446744073709551615 = base := Nat.min_eq_left (by omega)
+  unfold scaleF64Nat
+  dsimp only
+  rw [show (0x3ff0000000000000 : UInt64).toNat = 4607182418800017408 from rfl]
+  have hC1 : (decide (4607182418800017408 < 9223372036854775808) &&
+      ((4607182418800017408 / 4503599627370496) % 2048 == 2047) &&
+      (4607182418800017408 % 4503599627370496 == 0)) = false := rfl
+  have hC2 : (decide (4607182418800017408 ≥ 9223372036854775808) ||
+      ((4607182418800017408 / 4503599627370496) % 2048 == 2047) ||
+      ((4607182418800017408 / 4503599627370496) % 2048 == 0 &&
+        4607182418800017408 % 4503599627370496 == 0)) = false := rfl
+  have hE0 : ((4607182418800017408 / 4503599627370496) % 2048 == 0) = false := rfl
+  have hSig : 4503599627370496 + 4607182418800017408 % 4503599627370496 = 4503599627370496 := rfl
+  have hExpGe : ¬ ((4607182418800017408 / 4503599627370496) % 2048 ≥ 1075) := by decide
+  have hExpSub : 1075 - (4607182418800017408 / 4503599627370496) % 2048 = 52 := rfl
+  rw [hC1, hC2]
+  simp only [hE0, hSig, hExpGe, hExpSub, round53_of_lt_2p53 h, round53_mul_2p52 h, hDiv, hCap,
+    Bool.false_eq_true, ↓reduceIte]
 
 /-- `rentExemptMinBalance` is monotone in `dataLen` for any `RentSysvar`. -/
 theorem rentExemptMinBalance_mono (r : RentSysvar) {a b : Nat} (h : a ≤ b) :
