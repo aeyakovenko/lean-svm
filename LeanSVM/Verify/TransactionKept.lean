@@ -34,6 +34,23 @@ def EntryKeeps (pid key : Pubkey) (size : Nat) (P : Nat → ByteArray → Prop) 
     st.mem = (serializeTx c ms sg ix pid).mem → st.stackSp = STACK_MEM_HI → st.slot = c.slot →
     run ACC_MEM_LO st = .ok () post → Record pid key size P (commitIx c ms sg post)
 
+/-- `EntryKeeps` while something else is `known` of the chain before the instruction. -/
+def EntryKeepsGiven (known : Chain → Prop) (pid key : Pubkey) (size : Nat) (P : Nat → ByteArray → Prop)
+    (run : Ptr → SolanaM Unit)
+    (allowed : List TxAccMeta → List Pubkey → ByteArray → Prop := fun _ _ _ => True) : Prop :=
+  ∀ (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (st post : SvmState),
+    known c → Record pid key size P c → allowed ms sg ix → AgaveTxBounds c ms sg ix →
+    st.mem = (serializeTx c ms sg ix pid).mem → st.stackSp = STACK_MEM_HI → st.slot = c.slot →
+    run ACC_MEM_LO st = .ok () post → Record pid key size P (commitIx c ms sg post)
+
+theorem EntryKeepsGiven.entryKeeps {run : Ptr → SolanaM Unit}
+    (keeps : EntryKeepsGiven (fun _ => True) pid key size P run allowed) : EntryKeeps pid key size P run allowed :=
+  fun c ms sg ix st post => keeps c ms sg ix st post trivial
+
+/-- What a handler step may use of `known`: the chain its accounts were read from has it. -/
+def Known {ι : Type} (known : Chain → Prop) (x : Query.Inputs ι) (slot : UInt64) : Prop :=
+  ∃ c, known c ∧ c.slot = slot ∧ ∀ i, x.acct i = c.acctOrEmpty (x.key i)
+
 /-- An instruction of this program is `allowed`. Entries of other programs always are. -/
 def TxEntry.Allowed (allowed : List TxAccMeta → List Pubkey → ByteArray → Prop) : TxEntry → Prop
   | .ours ms sg ix _ => allowed ms sg ix
@@ -87,14 +104,13 @@ theorem EntryKeeps.excluded {run : Ptr → SolanaM Unit} (never : ∀ ms sg ix, 
     EntryKeeps pid key size P run allowed :=
   fun _ ms sg ix _ _ _ ok => (never ms sg ix ok).elim
 
-/-- An entry point that routes on the first data byte keeps the record if every handler does. Each handler may
-    use that the first byte is its tag. -/
-theorem dispatchRows_keeps (rows : CheckedDispatch.OpcodeRows) (bad : UInt64)
-    (each : ∀ row ∈ rows, EntryKeeps pid key size P row.2
-      (fun ms sg ix => allowed ms sg ix ∧ 0 < ix.size ∧ byteArrayRead ix 0 = row.1))
+/-- When a dispatch table succeeds on an instruction with a first data byte, the row with that tag ran. -/
+theorem dispatchRows_row {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {c : Chain} {ms : List TxAccMeta}
+    {sg : List Pubkey} {ix : ByteArray} {st post : SvmState} (bounds : AgaveTxBounds c ms sg ix)
+    (same : st.mem = (serializeTx c ms sg ix pid).mem)
+    (run : CheckedDispatch.dispatchRows rows bad ACC_MEM_LO st = .ok () post)
     (unique : (rows.map Prod.fst).Nodup := by decide) :
-    EntryKeeps pid key size P (CheckedDispatch.dispatchRows rows bad) allowed := by
-  intro c ms sg ix st post record ok bounds same stack now run
+    0 < ix.size ∧ ∃ handler, (byteArrayRead ix 0, handler) ∈ rows ∧ handler ACC_MEM_LO st = .ok () post := by
   have valid : ValidSerializedInput st ACC_MEM_LO (txAccSpecs c ms sg) (UInt64.ofNat ix.size) :=
     validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
   obtain ⟨long, chosen⟩ := DispatchFrameTactic.dispatch_opcode_peel
@@ -109,7 +125,17 @@ theorem dispatchRows_keeps (rows : CheckedDispatch.OpcodeRows) (bad : UInt64)
     rw [show (UInt64.ofNat 0 : UInt64) = 0 from rfl, u64_add_0] at h
     exact (congrFun same _).trans h
   rw [byte] at chosen
-  obtain ⟨handler, member, done⟩ := (CheckedDispatch.selectOp_iff unique).mp chosen
+  exact ⟨nonEmpty, (CheckedDispatch.selectOp_iff unique).mp chosen⟩
+
+/-- An entry point that routes on the first data byte keeps the record if every handler does. Each handler may
+    use that the first byte is its tag. -/
+theorem dispatchRows_keeps (rows : CheckedDispatch.OpcodeRows) (bad : UInt64)
+    (each : ∀ row ∈ rows, EntryKeeps pid key size P row.2
+      (fun ms sg ix => allowed ms sg ix ∧ 0 < ix.size ∧ byteArrayRead ix 0 = row.1))
+    (unique : (rows.map Prod.fst).Nodup := by decide) :
+    EntryKeeps pid key size P (CheckedDispatch.dispatchRows rows bad) allowed := by
+  intro c ms sg ix st post record ok bounds same stack now run
+  obtain ⟨nonEmpty, handler, member, done⟩ := dispatchRows_row bounds same run unique
   exact each _ member c ms sg ix st post record ⟨ok, nonEmpty, rfl⟩ bounds same stack now done
 
 /-! ### What the DSL handlers leave to the author -/
@@ -162,25 +188,26 @@ namespace VerifiedHandler.VerifiedHandler
 
 variable {ι α β : Type} {len : UInt64}
 
-/-- A DSL handler keeps the record if, run with the record as its target, what it writes still satisfies `P`. -/
-theorem entryKeeps {n : Nat} (h : VerifiedHandler (Fin n) len α β) (safe : h.toUpdate.Safe)
+/-- `entryKeeps` for `EntryKeepsGiven`: each step may also use `Known known x slot`. -/
+theorem entryKeepsGiven {n : Nat} {known : Chain → Prop} (h : VerifiedHandler (Fin n) len α β) (safe : h.toUpdate.Safe)
     (bound : h.toUpdate.Bounded) (dupErr : UInt64)
     (step : ∀ (ms : List TxAccMeta) (sg : List Pubkey) (x : Query.Inputs (Fin n)) (slot : UInt64) (v : α) (new : β),
-      allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      Known known x slot → allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key →
+        (∀ p ∈ h.specs, p.2.Sat x p.1) →
       h.read.eval x = .ok v → (h.compute v slot).eval = .ok new → x.key h.target = key →
       (x.acct h.target).data.size = size → P slot.toNat (x.acct h.target).data →
       P slot.toNat (afterWrites (x.acct h.target) (h.fields v slot new).words))
     (fits : n < 2 ^ 64 := by decide) :
-    EntryKeeps pid key size P (h.entry getClockSlot dupErr) allowed := by
-  intro c ms sg ix st post ⟨a, get, own, sized, lam, holds⟩ ok bounds same stack now run
+    EntryKeepsGiven known pid key size P (h.entry getClockSlot dupErr) allowed := by
+  intro c ms sg ix st post kn ⟨a, get, own, sized, lam, holds⟩ ok bounds same stack now run
   obtain ⟨count, enabled, accts⟩ := h.holds_of_ok safe bound dupErr bounds same stack now run fits
   have acct : c.acctOrEmpty key = a := by simp [Chain.acctOrEmpty, get]
   have keys := keys_of_prefix (c := c) (sg := sg) (ix := ix) (pid := pid) count
   have written := accts key
   generalize inputs : Query.inputs c ms sg ix pid (prefixIndex n count) = x at enabled written keys
-  have look : x.acct h.target = c.acctOrEmpty (x.key h.target) := by
+  have look : ∀ i, x.acct i = c.acctOrEmpty (x.key i) := by
     subst inputs
-    rfl
+    exact fun _ => rfl
   have data : x.ix = ix := by
     subst inputs
     rfl
@@ -199,8 +226,22 @@ theorem entryKeeps {n : Nat} (h : VerifiedHandler (Fin n) len α β) (safe : h.t
     refine record_of_apply get own sized lam holds rfl written
       (by rw [Query.Update.contract, Contract.words_lamports, acct]) (words_keeps acct holds fun target => ?_)
     have old : x.acct h.target = a := by rw [look, target, acct]
-    exact old ▸ step ms sg x c.slot v new (data.symm ▸ ok) keys sat read compute target (old.symm ▸ sized)
+    exact old ▸ step ms sg x c.slot v new ⟨c, kn, rfl, look⟩ (data.symm ▸ ok)
+      keys sat read compute target (old.symm ▸ sized)
       (old.symm ▸ holds)
+
+/-- A DSL handler keeps the record if, run with the record as its target, what it writes still satisfies `P`. -/
+theorem entryKeeps {n : Nat} (h : VerifiedHandler (Fin n) len α β) (safe : h.toUpdate.Safe)
+    (bound : h.toUpdate.Bounded) (dupErr : UInt64)
+    (step : ∀ (ms : List TxAccMeta) (sg : List Pubkey) (x : Query.Inputs (Fin n)) (slot : UInt64) (v : α) (new : β),
+      allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      h.read.eval x = .ok v → (h.compute v slot).eval = .ok new → x.key h.target = key →
+      (x.acct h.target).data.size = size → P slot.toNat (x.acct h.target).data →
+      P slot.toNat (afterWrites (x.acct h.target) (h.fields v slot new).words))
+    (fits : n < 2 ^ 64 := by decide) :
+    EntryKeeps pid key size P (h.entry getClockSlot dupErr) allowed :=
+  (h.entryKeepsGiven safe bound dupErr (known := fun _ => True)
+    (fun ms sg x slot v new _ => step ms sg x slot v new) fits).entryKeeps
 
 end VerifiedHandler.VerifiedHandler
 
@@ -208,22 +249,25 @@ namespace VerifiedHandler.VerifiedHandler2
 
 variable {ι α β : Type} {len : UInt64}
 
-/-- As `VerifiedHandler.entryKeeps`, with one question for each of the two written accounts. -/
-theorem entryKeeps {n : Nat} (h : VerifiedHandler2 (Fin n) len α β) (safe : h.toUpdate2.Safe)
+/-- `entryKeeps` for `EntryKeepsGiven`: each step may also use `Known known x slot`. -/
+theorem entryKeepsGiven {n : Nat} {known : Chain → Prop} (h : VerifiedHandler2 (Fin n) len α β)
+  (safe : h.toUpdate2.Safe)
     (bound : h.toUpdate2.Bounded) (dupErr : UInt64)
     (first : ∀ (ms : List TxAccMeta) (sg : List Pubkey) (x : Query.Inputs (Fin n)) (slot : UInt64) (v : α) (new : β),
-      allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      Known known x slot → allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key →
+        (∀ p ∈ h.specs, p.2.Sat x p.1) →
       h.read.eval x = .ok v → (h.compute v slot).eval = .ok new → x.key h.first = key →
       (x.acct h.first).data.size = size → P slot.toNat (x.acct h.first).data →
       P slot.toNat (afterWrites (x.acct h.first) (h.fields₁ v slot new).words))
     (second : ∀ (ms : List TxAccMeta) (sg : List Pubkey) (x : Query.Inputs (Fin n)) (slot : UInt64) (v : α) (new : β),
-      allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      Known known x slot → allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key →
+        (∀ p ∈ h.specs, p.2.Sat x p.1) →
       h.read.eval x = .ok v → (h.compute v slot).eval = .ok new → x.key h.second = key →
       (x.acct h.second).data.size = size → P slot.toNat (x.acct h.second).data →
       P slot.toNat (afterWrites (x.acct h.second) (h.fields₂ v slot new).words))
     (fits : n < 2 ^ 64 := by decide) :
-    EntryKeeps pid key size P (h.entry getClockSlot dupErr) allowed := by
-  intro c ms sg ix st post ⟨a, get, own, sized, lam, holds⟩ ok bounds same stack now run
+    EntryKeepsGiven known pid key size P (h.entry getClockSlot dupErr) allowed := by
+  intro c ms sg ix st post kn ⟨a, get, own, sized, lam, holds⟩ ok bounds same stack now run
   obtain ⟨count, enabled, accts⟩ := h.holds_of_ok safe bound dupErr bounds same stack now run fits
   have acct : c.acctOrEmpty key = a := by simp [Chain.acctOrEmpty, get]
   have keys := keys_of_prefix (c := c) (sg := sg) (ix := ix) (pid := pid) count
@@ -258,14 +302,33 @@ theorem entryKeeps {n : Nat} (h : VerifiedHandler2 (Fin n) len α β) (safe : h.
     dsimp only [VerifiedHandler2.toUpdate2]
     refine words_keeps (a := (Contract.words (x.key h.first) _ |>.apply c.acctOrEmpty) key) rfl
       (words_keeps acct holds fun target => ?_) fun target => ?_
-    · exact old _ target ▸ first ms sg x c.slot v new (data.symm ▸ ok) keys sat read compute target
+    · exact old _ target ▸ first ms sg x c.slot v new ⟨c, kn, rfl, look⟩ (data.symm ▸ ok) keys sat read compute target
         ((old _ target).symm ▸ sized) ((old _ target).symm ▸ holds)
     · have other : key ≠ x.key h.first := fun e => distinct (e.symm.trans target.symm)
       rw [show afterWrites ((Contract.words (x.key h.first) (h.fields₁ v c.slot new).words).apply c.acctOrEmpty key)
           (h.fields₂ v c.slot new).words = afterWrites a (h.fields₂ v c.slot new).words by
         rw [Query.Update2.words_other _ _ _ _ other, acct]]
-      exact old _ target ▸ second ms sg x c.slot v new (data.symm ▸ ok) keys sat read compute target
+      exact old _ target ▸ second ms sg x c.slot v new ⟨c, kn, rfl, look⟩ (data.symm ▸ ok) keys sat read compute target
         ((old _ target).symm ▸ sized) ((old _ target).symm ▸ holds)
+
+/-- As `VerifiedHandler.entryKeeps`, with one question for each of the two written accounts. -/
+theorem entryKeeps {n : Nat} (h : VerifiedHandler2 (Fin n) len α β) (safe : h.toUpdate2.Safe)
+    (bound : h.toUpdate2.Bounded) (dupErr : UInt64)
+    (first : ∀ (ms : List TxAccMeta) (sg : List Pubkey) (x : Query.Inputs (Fin n)) (slot : UInt64) (v : α) (new : β),
+      allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      h.read.eval x = .ok v → (h.compute v slot).eval = .ok new → x.key h.first = key →
+      (x.acct h.first).data.size = size → P slot.toNat (x.acct h.first).data →
+      P slot.toNat (afterWrites (x.acct h.first) (h.fields₁ v slot new).words))
+    (second : ∀ (ms : List TxAccMeta) (sg : List Pubkey) (x : Query.Inputs (Fin n)) (slot : UInt64) (v : α) (new : β),
+      allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      h.read.eval x = .ok v → (h.compute v slot).eval = .ok new → x.key h.second = key →
+      (x.acct h.second).data.size = size → P slot.toNat (x.acct h.second).data →
+      P slot.toNat (afterWrites (x.acct h.second) (h.fields₂ v slot new).words))
+    (fits : n < 2 ^ 64 := by decide) :
+    EntryKeeps pid key size P (h.entry getClockSlot dupErr) allowed :=
+  (h.entryKeepsGiven safe bound dupErr (known := fun _ => True)
+    (fun ms sg x slot v new _ => first ms sg x slot v new)
+    (fun ms sg x slot v new _ => second ms sg x slot v new) fits).entryKeeps
 
 end VerifiedHandler.VerifiedHandler2
 
@@ -273,17 +336,18 @@ namespace VerifiedCpiHandler.VerifiedCloseHandler
 
 variable {ι α β : Type} {len : UInt64}
 
-/-- A closing handler keeps the record if the record is never the account it closes. Receiving the lamports
-    changes nothing that `Record` sees. -/
-theorem entryKeeps {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHandler (Fin n) len α β) (safe : h.toClose.Safe)
+/-- `entryKeeps` for `EntryKeepsGiven`: each step may also use `Known known x slot`. -/
+theorem entryKeepsGiven {n : Nat} {known : Chain → Prop} (h : VerifiedCpiHandler.VerifiedCloseHandler (Fin n) len α β)
+  (safe : h.toClose.Safe)
     (bound : h.toClose.Bounded) (dupErr : UInt64)
     (never : ∀ (ms : List TxAccMeta) (sg : List Pubkey) (x : Query.Inputs (Fin n)) (slot : UInt64) (v : α) (new : β),
-      allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      Known known x slot → allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key →
+        (∀ p ∈ h.specs, p.2.Sat x p.1) →
       h.read.eval x = .ok v → (h.compute v slot).eval = .ok new → x.key h.target = key →
       (x.acct h.target).data.size = size → P slot.toNat (x.acct h.target).data → False)
     (fits : n < 2 ^ 64 := by decide) :
-    EntryKeeps pid key size P (h.entry getClockSlot dupErr) allowed := by
-  intro c ms sg ix st post ⟨a, get, own, sized, lam, holds⟩ ok bounds same stack now run
+    EntryKeepsGiven known pid key size P (h.entry getClockSlot dupErr) allowed := by
+  intro c ms sg ix st post kn ⟨a, get, own, sized, lam, holds⟩ ok bounds same stack now run
   obtain ⟨value, w, time, slot, _⟩ := TxForward.fwd_getClockSlot st
     (by unfold MathSpecs.StackRoom
         rw [stack]
@@ -309,7 +373,8 @@ theorem entryKeeps {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHandler (Fin n
   · obtain ⟨_, _, v, read, new, compute, _⟩ := (Query.Close.eval_ok ..).mp eq
     obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
     have old : x.acct h.target = a := by rw [look, target, acct]
-    exact (never ms sg x c.slot v new (data.symm ▸ ok) keys sat read compute target (old.symm ▸ sized)
+    exact (never ms sg x c.slot v new ⟨c, kn, rfl, look⟩ (data.symm ▸ ok)
+      keys sat read compute target (old.symm ▸ sized)
       (old.symm ▸ holds)).elim
   by_cases paid : x.key h.dest = key
   · have sum := closed.noOverflow
@@ -328,31 +393,46 @@ theorem entryKeeps {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHandler (Fin n
     · next found => exact found.trans (congrArg some same')
     · exact absurd (congrArg ChainAcct.lamports same').symm lam
 
+/-- A closing handler keeps the record if the record is never the account it closes. Receiving the lamports
+    changes nothing that `Record` sees. -/
+theorem entryKeeps {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHandler (Fin n) len α β) (safe : h.toClose.Safe)
+    (bound : h.toClose.Bounded) (dupErr : UInt64)
+    (never : ∀ (ms : List TxAccMeta) (sg : List Pubkey) (x : Query.Inputs (Fin n)) (slot : UInt64) (v : α) (new : β),
+      allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      h.read.eval x = .ok v → (h.compute v slot).eval = .ok new → x.key h.target = key →
+      (x.acct h.target).data.size = size → P slot.toNat (x.acct h.target).data → False)
+    (fits : n < 2 ^ 64 := by decide) :
+    EntryKeeps pid key size P (h.entry getClockSlot dupErr) allowed :=
+  (h.entryKeepsGiven safe bound dupErr (known := fun _ => True)
+    (fun ms sg x slot v new _ => never ms sg x slot v new) fits).entryKeeps
+
 end VerifiedCpiHandler.VerifiedCloseHandler
 
 namespace DslEvent.VerifiedHandlerEv
 
 variable {ι α β : Type} {len : UInt64}
 
-/-- As `VerifiedHandler.entryKeeps`, for a handler with an event. -/
-theorem entryKeeps {n : Nat} (h : DslEvent.VerifiedHandlerEv (Fin n) len α β) (safe : h.toUpdateEv.Safe)
+/-- `entryKeeps` for `EntryKeepsGiven`: each step may also use `Known known x slot`. -/
+theorem entryKeepsGiven {n : Nat} {known : Chain → Prop} (h : DslEvent.VerifiedHandlerEv (Fin n) len α β)
+  (safe : h.toUpdateEv.Safe)
     (bound : h.toUpdateEv.Bounded) (dupErr : UInt64)
     (step : ∀ (ms : List TxAccMeta) (sg : List Pubkey) (x : Query.Inputs (Fin n)) (slot : UInt64) (v : α) (new : β),
-      allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      Known known x slot → allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key →
+        (∀ p ∈ h.specs, p.2.Sat x p.1) →
       h.read.eval x = .ok v → (h.compute v slot).eval = .ok new → x.key h.target = key →
       (x.acct h.target).data.size = size → P slot.toNat (x.acct h.target).data →
       P slot.toNat (afterWrites (x.acct h.target) (h.fields v slot new).words))
     (fits : n < 2 ^ 64 := by decide) :
-    EntryKeeps pid key size P (h.entry getClockSlot dupErr) allowed := by
-  intro c ms sg ix st post ⟨a, get, own, sized, lam, holds⟩ ok bounds same stack now run
+    EntryKeepsGiven known pid key size P (h.entry getClockSlot dupErr) allowed := by
+  intro c ms sg ix st post kn ⟨a, get, own, sized, lam, holds⟩ ok bounds same stack now run
   obtain ⟨count, enabled, accts⟩ := h.holds_of_ok safe bound dupErr bounds same stack now run fits
   have acct : c.acctOrEmpty key = a := by simp [Chain.acctOrEmpty, get]
   have keys := keys_of_prefix (c := c) (sg := sg) (ix := ix) (pid := pid) count
   have written := accts key
   generalize inputs : Query.inputs c ms sg ix pid (prefixIndex n count) = x at enabled written keys
-  have look : x.acct h.target = c.acctOrEmpty (x.key h.target) := by
+  have look : ∀ i, x.acct i = c.acctOrEmpty (x.key i) := by
     subst inputs
-    rfl
+    exact fun _ => rfl
   have data : x.ix = ix := by
     subst inputs
     rfl
@@ -372,8 +452,22 @@ theorem entryKeeps {n : Nat} (h : DslEvent.VerifiedHandlerEv (Fin n) len α β) 
     refine record_of_apply get own sized lam holds rfl written
       (by rw [Query.Update.contract, Contract.words_lamports, acct]) (words_keeps acct holds fun target => ?_)
     have old : x.acct h.target = a := by rw [look, target, acct]
-    exact old ▸ step ms sg x c.slot v new (data.symm ▸ ok) keys sat read compute target (old.symm ▸ sized)
+    exact old ▸ step ms sg x c.slot v new ⟨c, kn, rfl, look⟩ (data.symm ▸ ok)
+      keys sat read compute target (old.symm ▸ sized)
       (old.symm ▸ holds)
+
+/-- As `VerifiedHandler.entryKeeps`, for a handler with an event. -/
+theorem entryKeeps {n : Nat} (h : DslEvent.VerifiedHandlerEv (Fin n) len α β) (safe : h.toUpdateEv.Safe)
+    (bound : h.toUpdateEv.Bounded) (dupErr : UInt64)
+    (step : ∀ (ms : List TxAccMeta) (sg : List Pubkey) (x : Query.Inputs (Fin n)) (slot : UInt64) (v : α) (new : β),
+      allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key → (∀ p ∈ h.specs, p.2.Sat x p.1) →
+      h.read.eval x = .ok v → (h.compute v slot).eval = .ok new → x.key h.target = key →
+      (x.acct h.target).data.size = size → P slot.toNat (x.acct h.target).data →
+      P slot.toNat (afterWrites (x.acct h.target) (h.fields v slot new).words))
+    (fits : n < 2 ^ 64 := by decide) :
+    EntryKeeps pid key size P (h.entry getClockSlot dupErr) allowed :=
+  (h.entryKeepsGiven safe bound dupErr (known := fun _ => True)
+    (fun ms sg x slot v new _ => step ms sg x slot v new) fits).entryKeeps
 
 end DslEvent.VerifiedHandlerEv
 
@@ -424,18 +518,19 @@ namespace DslMultiWrite.VerifiedHandlerN
 
 variable {k : Nat} {ι α β : Type} {len : UInt64}
 
-/-- As `VerifiedHandler.entryKeeps`, with the question asked for each written account. -/
-theorem entryKeeps {n : Nat} (h : DslMultiWrite.VerifiedHandlerN k (Fin n) len α β) (safe : h.toUpdateN.Safe)
+/-- `entryKeeps` for `EntryKeepsGiven`: each step may also use `Known known x slot`. -/
+theorem entryKeepsGiven {n : Nat} {known : Chain → Prop} (h : DslMultiWrite.VerifiedHandlerN k (Fin n) len α β)
+  (safe : h.toUpdateN.Safe)
     (bound : h.toUpdateN.Bounded) (dupErr : UInt64)
     (step : ∀ (ms : List TxAccMeta) (sg : List Pubkey) (x : Query.Inputs (Fin n)) (slot : UInt64) (v : α) (new : β)
-      (i : Fin k), allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key →
+      (i : Fin k), Known known x slot → allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key →
       (∀ p ∈ h.specs, p.2.Sat x p.1) → h.read.eval x = .ok v → (h.compute v slot).eval = .ok new →
       x.key (h.targets i) = key → (x.acct (h.targets i)).data.size = size →
       P slot.toNat (x.acct (h.targets i)).data →
       P slot.toNat (afterWrites (x.acct (h.targets i)) (h.fields i v slot new).words))
     (fits : n < 2 ^ 64 := by decide) :
-    EntryKeeps pid key size P (h.entry getClockSlot dupErr) allowed := by
-  intro c ms sg ix st post ⟨a, get, own, sized, lam, holds⟩ ok bounds same stack now run
+    EntryKeepsGiven known pid key size P (h.entry getClockSlot dupErr) allowed := by
+  intro c ms sg ix st post kn ⟨a, get, own, sized, lam, holds⟩ ok bounds same stack now run
   obtain ⟨count, enabled, accts⟩ := h.holds_of_ok safe bound dupErr bounds same stack now run fits
   have acct : c.acctOrEmpty key = a := by simp [Chain.acctOrEmpty, get]
   have keys := keys_of_prefix (c := c) (sg := sg) (ix := ix) (pid := pid) count
@@ -468,18 +563,13 @@ theorem entryKeeps {n : Nat} (h : DslMultiWrite.VerifiedHandlerN k (Fin n) len �
       exact congrArg ChainAcct.lamports acct
     refine contractN_keeps distinct acct holds fun i target => ?_
     have old : x.acct (h.targets i) = a := by rw [look, target, acct]
-    exact old ▸ step ms sg x c.slot v new i (data.symm ▸ ok) keys sat read compute target (old.symm ▸ sized)
+    exact old ▸ step ms sg x c.slot v new i ⟨c, kn, rfl, look⟩ (data.symm ▸ ok)
+      keys sat read compute target (old.symm ▸ sized)
       (old.symm ▸ holds)
 
-end DslMultiWrite.VerifiedHandlerN
-
-namespace DslMultiWrite.VerifiedHandlerNEv
-
-variable {k : Nat} {ι α β : Type} {len : UInt64}
-
 /-- As `VerifiedHandler.entryKeeps`, with the question asked for each written account. -/
-theorem entryKeeps {n : Nat} (h : DslMultiWrite.VerifiedHandlerNEv k (Fin n) len α β) (safe : h.toUpdateNEv.Safe)
-    (bound : h.toUpdateNEv.Bounded) (dupErr : UInt64)
+theorem entryKeeps {n : Nat} (h : DslMultiWrite.VerifiedHandlerN k (Fin n) len α β) (safe : h.toUpdateN.Safe)
+    (bound : h.toUpdateN.Bounded) (dupErr : UInt64)
     (step : ∀ (ms : List TxAccMeta) (sg : List Pubkey) (x : Query.Inputs (Fin n)) (slot : UInt64) (v : α) (new : β)
       (i : Fin k), allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key →
       (∀ p ∈ h.specs, p.2.Sat x p.1) → h.read.eval x = .ok v → (h.compute v slot).eval = .ok new →
@@ -487,8 +577,29 @@ theorem entryKeeps {n : Nat} (h : DslMultiWrite.VerifiedHandlerNEv k (Fin n) len
       P slot.toNat (x.acct (h.targets i)).data →
       P slot.toNat (afterWrites (x.acct (h.targets i)) (h.fields i v slot new).words))
     (fits : n < 2 ^ 64 := by decide) :
-    EntryKeeps pid key size P (h.entry getClockSlot dupErr) allowed := by
-  intro c ms sg ix st post ⟨a, get, own, sized, lam, holds⟩ ok bounds same stack now run
+    EntryKeeps pid key size P (h.entry getClockSlot dupErr) allowed :=
+  (h.entryKeepsGiven safe bound dupErr (known := fun _ => True)
+    (fun ms sg x slot v new i _ => step ms sg x slot v new i) fits).entryKeeps
+
+end DslMultiWrite.VerifiedHandlerN
+
+namespace DslMultiWrite.VerifiedHandlerNEv
+
+variable {k : Nat} {ι α β : Type} {len : UInt64}
+
+/-- `entryKeeps` for `EntryKeepsGiven`: each step may also use `Known known x slot`. -/
+theorem entryKeepsGiven {n : Nat} {known : Chain → Prop} (h : DslMultiWrite.VerifiedHandlerNEv k (Fin n) len α β)
+  (safe : h.toUpdateNEv.Safe)
+    (bound : h.toUpdateNEv.Bounded) (dupErr : UInt64)
+    (step : ∀ (ms : List TxAccMeta) (sg : List Pubkey) (x : Query.Inputs (Fin n)) (slot : UInt64) (v : α) (new : β)
+      (i : Fin k), Known known x slot → allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key →
+      (∀ p ∈ h.specs, p.2.Sat x p.1) → h.read.eval x = .ok v → (h.compute v slot).eval = .ok new →
+      x.key (h.targets i) = key → (x.acct (h.targets i)).data.size = size →
+      P slot.toNat (x.acct (h.targets i)).data →
+      P slot.toNat (afterWrites (x.acct (h.targets i)) (h.fields i v slot new).words))
+    (fits : n < 2 ^ 64 := by decide) :
+    EntryKeepsGiven known pid key size P (h.entry getClockSlot dupErr) allowed := by
+  intro c ms sg ix st post kn ⟨a, get, own, sized, lam, holds⟩ ok bounds same stack now run
   obtain ⟨count, enabled, accts⟩ := h.holds_of_ok safe bound dupErr bounds same stack now run fits
   have acct : c.acctOrEmpty key = a := by simp [Chain.acctOrEmpty, get]
   have keys := keys_of_prefix (c := c) (sg := sg) (ix := ix) (pid := pid) count
@@ -524,8 +635,23 @@ theorem entryKeeps {n : Nat} (h : DslMultiWrite.VerifiedHandlerNEv k (Fin n) len
       exact congrArg ChainAcct.lamports acct
     refine contractN_keeps distinct acct holds fun i target => ?_
     have old : x.acct (h.targets i) = a := by rw [look, target, acct]
-    exact old ▸ step ms sg x c.slot v new i (data.symm ▸ ok) keys sat read compute target (old.symm ▸ sized)
+    exact old ▸ step ms sg x c.slot v new i ⟨c, kn, rfl, look⟩ (data.symm ▸ ok)
+      keys sat read compute target (old.symm ▸ sized)
       (old.symm ▸ holds)
+
+/-- As `VerifiedHandler.entryKeeps`, with the question asked for each written account. -/
+theorem entryKeeps {n : Nat} (h : DslMultiWrite.VerifiedHandlerNEv k (Fin n) len α β) (safe : h.toUpdateNEv.Safe)
+    (bound : h.toUpdateNEv.Bounded) (dupErr : UInt64)
+    (step : ∀ (ms : List TxAccMeta) (sg : List Pubkey) (x : Query.Inputs (Fin n)) (slot : UInt64) (v : α) (new : β)
+      (i : Fin k), allowed ms sg x.ix → (ms.take n).map TxAccMeta.key = List.ofFn x.key →
+      (∀ p ∈ h.specs, p.2.Sat x p.1) → h.read.eval x = .ok v → (h.compute v slot).eval = .ok new →
+      x.key (h.targets i) = key → (x.acct (h.targets i)).data.size = size →
+      P slot.toNat (x.acct (h.targets i)).data →
+      P slot.toNat (afterWrites (x.acct (h.targets i)) (h.fields i v slot new).words))
+    (fits : n < 2 ^ 64 := by decide) :
+    EntryKeeps pid key size P (h.entry getClockSlot dupErr) allowed :=
+  (h.entryKeepsGiven safe bound dupErr (known := fun _ => True)
+    (fun ms sg x slot v new i _ => step ms sg x slot v new i) fits).entryKeeps
 
 end DslMultiWrite.VerifiedHandlerNEv
 
