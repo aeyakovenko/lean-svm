@@ -31,11 +31,29 @@ decreasing_by
   rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]
   omega
 
-/-- The lookup by key in the list of trailing accounts. -/
+/-- The lookup by key in the list of trailing accounts. Declared accounts are not in the list: a transaction
+that repeats a declared account after them has a `dup` entry, so the account is never found here, and a handler
+that wants it must compare with its declared accounts first. -/
 def findEval (key : Pubkey) (missing dupErr : UInt64) : List TrailEntry → Except UInt64 TrailEntry
   | [] => .error missing
   | e :: es =>
     if e.dup then .error dupErr else if e.key = key then .ok e else findEval key missing dupErr es
+
+/-- What a successful lookup says about the list. -/
+theorem findEval_ok {key : Pubkey} {missing dupErr : UInt64} {es : List TrailEntry} {e : TrailEntry}
+    (h : findEval key missing dupErr es = .ok e) : e ∈ es ∧ e.key = key ∧ e.dup = false := by
+  induction es with
+  | nil => cases h
+  | cons a es ih =>
+    rw [findEval] at h
+    split at h
+    · cases h
+    · rename_i first
+      split at h
+      · rename_i hit
+        cases h
+        exact ⟨.head _, hit, Bool.eq_false_iff.mpr first⟩
+      · exact ⟨.tail _ (ih h).1, (ih h).2⟩
 
 theorem findRun_spec {key : Ptr} {k : Pubkey} {missing dupErr : UInt64} {s : SvmState}
     (hk : readPubkey s key = k) (es : List TrailEntry) :

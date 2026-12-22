@@ -25,6 +25,16 @@ def trailingEntry (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (j : Fin 
 def trailingEntries (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (n : Nat) : List TrailEntry :=
   (List.finRange ms.length |>.drop n).map (trailingEntry c ms sg)
 
+theorem mem_trailingEntries {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {n : Nat} {e : TrailEntry}
+    (h : e ∈ trailingEntries c ms sg n) : ∃ j : Fin ms.length, n ≤ j.val ∧ e = trailingEntry c ms sg j := by
+  obtain ⟨j, mem, rfl⟩ := List.mem_map.mp h
+  obtain ⟨k, lt, eq⟩ := List.mem_iff_getElem.mp mem
+  rw [List.getElem_drop, List.getElem_finRange] at eq
+  refine ⟨j, ?_, rfl⟩
+  have := congrArg Fin.val eq
+  simp only [Fin.val_cast] at this
+  omega
+
 def trailingInputs (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (pid : Pubkey)
     (index : ι → Fin ms.length) (n : Nat) : Inputs ι :=
   { inputs c ms sg ix pid index with rest := trailingEntries c ms sg n }
@@ -276,4 +286,58 @@ theorem Update.verifyTrailing {β γ : Type} {len : UInt64} (u : Update ι len �
     slot time route
 
 end LeanSVM.Verify.Query
+
+namespace LeanSVM.Verify.VerifiedHandler
+open LeanSVM.Verify LeanSVM.Verify.Query ConstructiveChainAuto HandlerContract TxForward TxCommitFrame
+
+variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+  {α β : Type} {len : UInt64}
+
+namespace VerifiedHandler
+
+/-- `entry` for a handler whose read looks accounts up among those after the declared ones. -/
+@[inline] def entryTrailing {n : Nat} (h : VerifiedHandler (Fin n) len α β) (clock : SolanaM UInt64)
+    (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit :=
+  withPrefixTrailing n input dupErr fun cur => h.run clock cur
+
+/-- `verify_prefix` for `entryTrailing`: the model reads the declared accounts and the list of all others. -/
+theorem verify_trailing {n : Nat} (h : VerifiedHandler (Fin n) len α β) (safe : h.toUpdate.Safe)
+    (bound : h.toUpdate.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length) (hn : n ≤ ms.length)
+    (full : ∀ j : Fin n, b.nonDup (prefixIndex n hn j) = true) (dupErr sp slot : UInt64)
+    {clock : SolanaM UInt64} {w : SvmState}
+    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w) :
+    let idx := prefixIndex n hn
+    let x := trailingInputs c ms sg ix pid idx n
+    Verified (h.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
+      (h.entryTrailing clock dupErr ACC_MEM_LO) (dirtyData b [idx h.target])
+      (h.toUpdate.Written x slot (b.dataPtr (idx h.target)) b.sPre) :=
+  h.toUpdate.verifyTrailing safe bound b (prefixIndex n hn) full n hn sp slot
+    (prog := h.entryTrailing clock dupErr ACC_MEM_LO) time
+    (withPrefixTrailing_run n dupErr (fun cur => h.run clock cur) b (b.validInput.atStack sp) hn full)
+
+/-- A successful run means that the specs, the distinctness rules and the read all passed. -/
+theorem accepted {ι : Type} (h : VerifiedHandler ι len α β) {x : Inputs ι} {slot : UInt64}
+    {pda : Pubkey → Pubkey → Prop} {s : Scope} {st t : SvmState} {prog : SolanaM Unit} {W : Ptr → Prop}
+    {view : SvmState → Prop} (v : Verified (h.model x slot) pda s c st prog W view) (ok : prog st = .ok () t) :
+    (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ ∃ a, h.read.eval x = .ok a := by
+  have valid := v.valid
+  rw [ok] at valid
+  cases valid with
+  | ok enabled _ =>
+    cases eq : h.toUpdate.eval x slot with
+    | error e =>
+      rw [VerifiedHandler.model, Query.Update.model, eq] at enabled
+      simp [Query.Update.contract, Contract.Enabled] at enabled
+    | ok fs =>
+      obtain ⟨_, a, read, _⟩ := (Query.Update.eval_ok ..).mp eq
+      change (guardedRead h.specs h.errAlias h.distinct h.read).eval x = .ok a at read
+      unfold guardedRead at read
+      obtain ⟨⟨⟩, specs, rest⟩ := Query.query_bind.mp read
+      obtain ⟨_, _, body⟩ := Query.query_bind.mp rest
+      exact ⟨(checkSpecs_eval_ok_iff _ _).mp specs, a, body⟩
+
+end VerifiedHandler
+end LeanSVM.Verify.VerifiedHandler
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.VerifiedHandler."
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Query."

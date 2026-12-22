@@ -11,7 +11,7 @@ open LeanSVM LeanSVM.Input
 open LeanSVM.Verify (Query)
 open LeanSVM.Verify.Query
 open LeanSVM.Verify.DslEvent (slot2)
-open LeanSVM.Verify.VerifiedHandler (AccountSpec prefixIndex)
+open LeanSVM.Verify.VerifiedHandler (VerifiedHandler AccountSpec prefixIndex guardedRead checkSpecs checkDistinct)
 
 namespace LeanSVM.Verify.QueryTrailingTest
 
@@ -63,63 +63,104 @@ theorem found_missing : found kB (metas.take 3) = .error 7 := rfl
 theorem found_repeated : found kB metas = .error 8 := rfl
 theorem found_declared_again : found kA metas = .error 8 := rfl
 
-/-! A staged handler: read a trailing market, write its price into the declared table. -/
+/-! A whole handler: the price of the market named in the table is written into the table. -/
 
-@[inline] def record : Update (Fin 2) 0 UInt64 Unit where
+@[inline] def record : VerifiedHandler (Fin 2) 0 UInt64 Unit where
   target := 0
-  read := do
-    check (← writable 0) 12
-    check (← same (.owner 0) .program) 13
-    check ((← size 0) >= 72) 14
-    findTrailing (.field 0 0) 7 8 marketSpec (word none 8)
+  specs := [(0, { writable := true, owner := .program, minSize := 80 })]
+  read := priceQ
   compute _ _ := pure ()
-  fields price _ _ := Writes.put 64 price Writes.nil
+  fields price _ _ := Writes.put 72 price Writes.nil
   event _ _ _ := ⟨0, 0, 0, 0, 0⟩
 
-theorem record_safe : record.Safe := by
-  intro x slot fs ok
-  rw [Update.eval_ok] at ok
-  obtain ⟨_, price, read, _, _, rfl⟩ := ok
-  svm_query_ok [record] at read
-  obtain ⟨wr, own, size, _⟩ := read
-  refine ⟨wr, of_decide_eq_true own, fun f hf => ?_⟩
+theorem record_safe : record.toUpdate.Safe := by
+  refine record.safe (.head _) rfl rfl fun x price _ _ _ _ _ _ _ f hf => ?_
   simp only [record, Writes.put, Writes.nil, List.mem_singleton] at hf
   subst hf
-  change 72 ≤ (x.acct 0).data.size
-  exact u64_le_ofNat_le size
+  change 72 + 8 ≤ 80
+  decide
 
-theorem record_bounded : record.Bounded := by
-  intro x _
-  have market (y : Inputs (Option (Fin 2))) :
-      (marketSpec.check (l := 0) none >>= fun _ => word none 8).bounded y :=
-    ⟨AccountSpec.check_bounded none marketSpec ⟨trivial, trivial⟩ y, fun _ ok =>
-      ((AccountSpec.check_eval_ok_iff none marketSpec y).mp ok).fits (by decide) (by decide)⟩
-  svm_query_bounds [record, findTrailing, withTrailing]
-  exact (market _).2 _ (by assumption)
+theorem record_bounded : record.toUpdate.Bounded := by
+  refine record.bounded (fun p hp => ?_) (fun x _ sat _ => ?_)
+  · simp only [record, List.mem_singleton] at hp
+    subst hp
+    exact ⟨trivial, trivial⟩
+  have table := sat _ (.head _)
+  refine ⟨table.fits (by decide) (by decide), fun e _ => ?_⟩
+  refine ⟨AccountSpec.check_bounded none marketSpec ⟨trivial, trivial⟩ _, fun _ ok => ?_⟩
+  have market := (AccountSpec.check_eval_ok_iff none marketSpec _).mp ok
+  exact ⟨market.fits (by decide) (by decide), fun _ _ =>
+    ⟨table.fits (off := 64) (w := 8) (by decide) (by decide), fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩⟩
 
 def recordEntry (input : Ptr) : SolanaM Unit := do
-  unroll_entry_flat [record, Update.run, withPrefixTrailing, findTrailing, withTrailing, Cursor.extend,
-      AccountSpec.check, marketSpec, Writes.put, Writes.nil]
-    (withPrefixTrailing 2 input 1 fun cur => record.run (Pure.pure 0) cur)
+  unroll_entry_flat [record, priceQ, marketSpec, VerifiedHandler.entryTrailing, VerifiedHandler.run,
+      VerifiedHandler.toUpdate, guardedRead, checkSpecs, checkDistinct, Update.run, withPrefixTrailing,
+      findTrailing, withTrailing, Cursor.extend, AccountSpec.check, Writes.put, Writes.nil]
+    (record.entryTrailing (Pure.pure 0) 1 input)
 
-theorem recordEntry_eq (input : Ptr) :
-    recordEntry input = withPrefixTrailing 2 input 1 fun cur => record.run (Pure.pure 0) cur := rfl
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``recordEntry with
+  | .ok res =>
+    if !res.lowerValid || res.heapBytes != 0 then throwError "recordEntry: {res.lowerValid} {res.heapBytes}"
+    IO.println s!"[STRICT-CERT OK] recordEntry: insns={res.insnCount}"
+  | .error err => throwError "recordEntry does not certify: {err}"
 
-/-- On every serialized transaction whose first two accounts are not repeats, the compiled entry does what
-`record.model` says, on the accounts as they were: including the lookup among all further accounts. -/
-theorem recordEntry_verified {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
-    {pid : Pubkey} (b : TxSlotBundle c ms sg ix pid ms.length) (hn : 2 ≤ ms.length)
-    (full : ∀ j : Fin 2, b.nonDup (prefixIndex 2 hn j) = true) (sp : UInt64) :
-    let index := prefixIndex 2 hn
-    let x := trailingInputs c ms sg ix pid index 2
+theorem recordEntry_eq (input : Ptr) : recordEntry input = record.entryTrailing (Pure.pure 0) 1 input := rfl
+
+section Chain
+
+variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+  (b : TxSlotBundle c ms sg ix pid ms.length) (hn : 2 ≤ ms.length)
+  (full : ∀ j : Fin 2, b.nonDup (prefixIndex 2 hn j) = true) (sp : UInt64)
+include full
+
+theorem recordEntry_verified :
+    let x := trailingInputs c ms sg ix pid (prefixIndex 2 hn) 2
     HandlerContract.Verified (record.model x 0) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
-      (recordEntry ACC_MEM_LO) (TxCommitFrame.dirtyData b [index 0])
-      (record.Written x 0 (b.dataPtr (index 0)) b.sPre) :=
-  record.verifyTrailing record_safe record_bounded b _ full 2 hn sp 0 (prog := recordEntry ACC_MEM_LO)
-    (TxForward.fwd_of_eq rfl)
-    (by
-      rw [recordEntry_eq]
-      exact withPrefixTrailing_run 2 1 (fun cur => record.run (Pure.pure 0) cur) b (b.validInput.atStack sp) hn full)
+      (recordEntry ACC_MEM_LO) (TxCommitFrame.dirtyData b [prefixIndex 2 hn 0])
+      (record.toUpdate.Written x 0 (b.dataPtr (prefixIndex 2 hn 0)) b.sPre) := by
+  rw [show recordEntry ACC_MEM_LO = record.entryTrailing (Pure.pure 0) 1 ACC_MEM_LO from funext
+    fun _ => congrFun (recordEntry_eq _) _]
+  exact record.verify_trailing record_safe record_bounded b hn full 1 sp 0 (TxForward.fwd_of_eq rfl)
+
+/-- The key the table names. -/
+def named (c : Chain) (table : Pubkey) : Pubkey := byteArrayReadPubkey (c.acctOrEmpty table).data 0
+
+/-- After a successful run: an account after the two declared ones has the key named in the table, belongs to
+the program, and its price is at least the floor in the table. All facts are about the accounts before. -/
+theorem recordEntry_sound {t : SvmState} (ok : recordEntry ACC_MEM_LO { b.sPre with stackSp := sp } = .ok () t) :
+    let table := ms[0].key
+    ∃ j : Fin ms.length, 2 ≤ j.val ∧ ms[j].key = named c table ∧
+      (c.acctOrEmpty ms[j].key).owner = pid ∧ 16 ≤ (c.acctOrEmpty ms[j].key).data.size ∧
+      byteArrayReadU64 (c.acctOrEmpty table).data 64 ≤ byteArrayReadU64 (c.acctOrEmpty ms[j].key).data 8 := by
+  intro table
+  obtain ⟨_, price, read⟩ := record.accepted (recordEntry_verified b hn full sp) ok
+  change (findEval _ 7 8 _).bind _ = .ok price at read
+  obtain ⟨e, found, read⟩ := succeeds_bind.mp read
+  obtain ⟨mem, key, _⟩ := findEval_ok found
+  change e ∈ trailingEntries c ms sg 2 at mem
+  obtain ⟨j, after, rfl⟩ := mem_trailingEntries mem
+  obtain ⟨⟨⟩, checked, read⟩ := query_bind.mp read
+  have market := (AccountSpec.check_eval_ok_iff none marketSpec _).mp checked
+  obtain ⟨p, hp, read⟩ := query_bind.mp read
+  obtain ⟨floor, hf, read⟩ := query_bind.mp read
+  obtain ⟨⟨⟩, enough, _⟩ := query_bind.mp read
+  cases hp
+  cases hf
+  refine ⟨j, after, key, market.owner, u64_le_ofNat_le (a := 16) (market.minSize (by decide)), ?_⟩
+  change (if decide (_ ≥ _) = true then Except.ok () else Except.error (11 : UInt64)) = .ok () at enough
+  exact of_decide_eq_true (succeeds_test.mp enough).1
+
+/-- Without such an account after the declared two, the run fails. -/
+theorem recordEntry_refuses (absent : ∀ j : Fin ms.length, 2 ≤ j.val → ms[j].key ≠ named c ms[0].key) :
+    ∃ e t, recordEntry ACC_MEM_LO { b.sPre with stackSp := sp } = .err e t := by
+  cases run : recordEntry ACC_MEM_LO { b.sPre with stackSp := sp } with
+  | err e t => exact ⟨e, t, rfl⟩
+  | ok _ t =>
+    obtain ⟨j, after, key, _⟩ := recordEntry_sound b hn full sp run
+    exact absurd key (absent j after)
+
+end Chain
 
 end LeanSVM.Verify.QueryTrailingTest
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.QueryTrailingTest."
