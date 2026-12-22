@@ -359,3 +359,14 @@ fn proved_handler_holds_the_total_at_the_cap() {
         assert_eq!((word_at(&w, &keys[0], 0), word_at(&w, &keys[0], 8)), (total, 7), "amount={amount}");
     }
 }
+
+/// A maximum of 0 trailing accounts (`entryZ0`), and a call over shared infos forwarding none.
+#[test]
+fn forwarding_zero_accounts() {
+    for handler in ["entryZ0.so", "entryF0.so"] {
+        let mut w = world(handler);
+        run(&mut w, 7, 0, true).expect(handler);
+        run(&mut w, 5, 0, true).expect(handler);
+        assert_eq!(word(&w, &w.boxed), 12, "{handler}");
+    }
+}

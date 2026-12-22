@@ -101,6 +101,7 @@ structure Rest where
   | none => k (off fixed)
   | some r =>
     SolanaM.require (r.count <= UInt64.ofNat r.most) Err.invalidArgument >>= fun _ =>
+    if r.most = 0 then k (off fixed) else
     fillRest (metas + off (16 * fixed)) (infos + off (56 * fixed)) r.filler r.most >>= fun _ =>
     copyRest (metas + off (16 * fixed)) (infos + off (56 * fixed)) r.count r.most 0 r.start >>= fun _ =>
     -- the clamp changes nothing after the `require`; the certifier needs the bound at the call
@@ -171,13 +172,18 @@ def copyKeys (metas infos : Ptr) : Nat → Nat → SolanaM Unit
   ix.emit (sc + ixAt) 0 (
     signer.write p (sc + seedsAt) fun groups num =>
       entries.emitMetas p (sc + metasAt) (
-        copyKeys (sc + metasAt + off (16 * n)) (sc + off (56 * sh.parsed)) fwd 0 >>= fun _ =>
-        let forwarded := if fwd = 0 then 0 else if sh.rest < off fwd then sh.rest else off fwd
-        CPI.writeInstruction (sc + insnAt) (AccountView.keyPtr program) (sc + metasAt) (off n + forwarded)
-          (sc + ixAt) ix.len >>= fun _ =>
-        sysInvokeSignedC (sc + insnAt) sc (off (sh.parsed + sh.most))
-          groups num >>= fun rc =>
-        SolanaM.require (rc == 0) rc)))
+        let send := fun (total : UInt64) =>
+          CPI.writeInstruction (sc + insnAt) (AccountView.keyPtr program) (sc + metasAt) total
+            (sc + ixAt) ix.len >>= fun _ =>
+          sysInvokeSignedC (sc + insnAt) sc (off (sh.parsed + sh.most))
+            groups num >>= fun rc =>
+          SolanaM.require (rc == 0) rc
+        -- a `match`, not an `if`: with `fwd = 0` the kernel does not finish on the empty copy
+        match fwd with
+        | 0 => send (off n)
+        | _ + 1 =>
+          copyKeys (sc + metasAt + off (16 * n)) (sc + off (56 * sh.parsed)) fwd 0 >>= fun _ =>
+          send (off n + (if sh.rest < off fwd then sh.rest else off fwd)))))
 
 namespace Step
 variable {ι α β : Type}
@@ -309,6 +315,8 @@ once the rest of the handler followed the nested `if`s. -/
 
 @[inline] def Step.share {ι : Type} (all : BoundEntries ι) (filler start : AccountView) (sh : Shared) : Step ι Unit :=
   ⟨fun p sc => all.emitInfos p sc (
+    -- no trailing accounts: nothing to write (and the kernel does not finish on the empty loop)
+    if sh.most = 0 then Pure.pure () else
     fillInfos (sc + off (56 * sh.parsed)) filler sh.most >>= fun _ =>
     walkRest (sc + off (56 * sh.parsed)) sh.rest start)⟩
 @[inline] def Step.callShared {ι : Type} (target : TargetKey ι) (prog : ι) (ix : IxBytes) (entries : BoundEntries ι)
@@ -860,6 +868,32 @@ def entryL (input : Ptr) : SolanaM Unit :=
           let sc ← stackAlloc scratchSize
           (bodyL (slots 0) cur { parsed := 4, rest := 0, most := 16 }).run p sc))
 
+/-! ### No trailing accounts to forward
+
+A call with a maximum of 0 trailing accounts, and calls over shared infos that forward none. -/
+
+def entryZ0 (input : Ptr) : SolanaM Unit :=
+  unroll_entry
+    (step_flat [bodyR, target, oneMeta, callIx]
+      (withPrefixFlat 4 input Err.invalidAccountData fun p => do
+        SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
+        let sc ← stackAlloc scratchSize
+        (bodyR { filler := p.slot 0, start := p.slot 0, count := 0, most := 0 }).run p sc))
+
+def bodyF (sh : Shared) : Step (Fin 4) Unit := do
+  share all4 (Input.firstAccount 0) (Input.firstAccount 0) sh
+  Step.require (Query.same (.owner 0) .program) Err.illegalOwner
+  let x ← arg0
+  callShared target 2 (callIx 0 x) oneMeta .none sh 0
+
+def entryF0 (input : Ptr) : SolanaM Unit :=
+  unroll_entry
+    (step_flat [bodyF, target, all4, oneMeta, callIx]
+      (withPrefixFlat 4 input Err.invalidAccountData fun p => do
+        SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
+        let sc ← stackAlloc scratchSize
+        (bodyF { parsed := 4, rest := 0, most := 0 }).run p sc))
+
 /-- The program `entryL` calls. `[0, n]`: set the length of the first account to `n`.
 `[1, _]`: write the length it sees into that account's first word. -/
 def resizeEntry (input : Ptr) : SolanaM Unit := do
@@ -979,6 +1013,8 @@ elab "#strict " id:ident : command => do
 #strict entryS
 #strict entryT
 #strict entryL
+#strict entryZ0
+#strict entryF0
 #strict resizeEntry
 
 end LeanSVM.Verify.StepSpike
