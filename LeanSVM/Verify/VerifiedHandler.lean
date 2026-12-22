@@ -73,7 +73,7 @@ private theorem parsePrefix_head {s : SvmState} {accs : List SerializedAccSpec} 
       · rfl
     rw [h0, show UInt64.ofNat 0 = 0 from rfl, u64_add_0]
 
-private theorem parseSlotsStrict_valid {s : SvmState} {input : Ptr}
+theorem parseSlotsStrict_valid {s : SvmState} {input : Ptr}
     {accs : List SerializedAccSpec} {ixLen : UInt64} (dupErr : UInt64)
     (hv : ValidSerializedInput s input accs ixLen) :
     ∀ k idx (_hBound : idx + k ≤ accs.length),

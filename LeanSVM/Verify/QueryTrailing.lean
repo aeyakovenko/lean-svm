@@ -48,7 +48,7 @@ theorem findRun_spec {key : Ptr} {k : Pubkey} {missing dupErr : UInt64} {s : Svm
     intro cur rem hr _
     have h0 : rem = 0 := UInt64.toNat_inj.mp hr
     simp only [findEval]
-    rw [findRun, dif_pos h0]
+    rw [findRun, dite_eq_left h0]
     rfl
   | cons e es ih =>
     intro cur rem hr walk
@@ -64,12 +64,12 @@ theorem findRun_spec {key : Ptr} {k : Pubkey} {missing dupErr : UInt64} {s : Svm
           pubkeyEq (AccountView.keyPtr cur) key >>= fun hit =>
           if hit then Pure.pure cur
           else AccountView.nextCursor cur >>= fun n => findRun key missing dupErr n (rem - 1)) := by
-      rw [findRun, dif_neg h0]
+      rw [findRun, dite_eq_right h0]
     cases hd : e.dup with
     | true =>
-      simp only [findEval, hd, if_true]
+      simp only [findEval, hd, ite_true]
       rw [unfoldRun]
-      simp only [Bind.bind, SolanaM.bind, marker, hd, if_true]
+      simp only [Bind.bind, SolanaM.bind, marker, hd, ite_true]
     | false =>
       have view := reads hd
       have eq : pubkeyEq (AccountView.keyPtr cur) key s = .ok (decide (e.key = k)) s :=
@@ -77,17 +77,17 @@ theorem findRun_spec {key : Ptr} {k : Pubkey} {missing dupErr : UInt64} {s : Svm
       have run : findRun key missing dupErr cur rem s =
           if e.key = k then .ok cur s else findRun key missing dupErr next (rem - 1) s := by
         rw [unfoldRun]
-        simp only [Bind.bind, SolanaM.bind, marker, hd, Bool.false_eq_true, if_false, eq, decide_eq_true_eq]
+        simp only [Bind.bind, SolanaM.bind, marker, hd, Bool.false_eq_true, ite_false, eq, decide_eq_true_eq]
         split
         · rfl
-        · simp only [Bind.bind, SolanaM.bind, step]
-      simp only [findEval, hd, Bool.false_eq_true, if_false]
+        · simp only [SolanaM.bind, step]
+      simp only [findEval, hd, Bool.false_eq_true, ite_false]
       by_cases hit : e.key = k
-      · simp only [hit, if_true]
-        exact ⟨hd, cur, by rw [run, if_pos hit], view⟩
-      · simp only [hit, if_false]
+      · simp only [hit, ite_true]
+        exact ⟨hd, cur, by rw [run, ite_eq_left hit], view⟩
+      · simp only [hit, ite_false]
         have tail := ih next (rem - 1) sub rest
-        rw [run, if_neg hit]
+        rw [run, ite_eq_right hit]
         exact tail
 
 /-- The declared roles plus the looked-up account as `none`. -/
@@ -168,6 +168,11 @@ trailing account has it, and with `dupErr` on reaching a duplicate marker. -/
       obtain ⟨_, acc, run, view⟩ := spec
       simp only [Bind.bind, SolanaM.bind, run]
       exact q.valid (h.extend view) (bound.2 e found)⟩
+
+/-- `withTrailing`, then the standard account check on the account found. `spec` refers to it as `none`. -/
+@[inline] def findTrailing (key : Key ι) (missing dupErr : UInt64)
+    (spec : VerifiedHandler.AccountSpec (Option ι)) (q : Query (Option ι) l α) : Query ι l α :=
+  withTrailing key missing dupErr (spec.check none >>= fun _ => q)
 
 /-- `n` declared accounts, then any number of trailing accounts for `withTrailing`. Unroll with
 `unroll_entry_flat`. -/

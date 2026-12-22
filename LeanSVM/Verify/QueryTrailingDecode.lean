@@ -1,0 +1,255 @@
+import LeanSVM.Verify.QueryDecode
+import LeanSVM.Verify.QueryTrailing
+
+/-!
+# Serialized transactions satisfy `Query.Decodes` with their trailing accounts (lean-svm#188)
+
+`trailingEntries` is what a handler with `n` declared accounts sees after them: every further account of the
+transaction, in order, `dup` when the same key was passed before. `decodeTrailing` proves that the
+serialized input decodes to exactly that list.
+-/
+
+namespace LeanSVM.Verify.Query
+open ConstructiveChainAuto HandlerContract TxForward AccountView
+
+variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+  {ι : Type} {l : Nat}
+
+/-- Transaction position `j` as a trailing entry. -/
+def trailingEntry (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (j : Fin ms.length) : TrailEntry :=
+  let key := ms[j].key
+  ⟨key, c.acctOrEmpty key, metaIsWritable ms key, decide (key ∈ sg),
+    decide (key ∈ (ms.take j.val).map (·.key))⟩
+
+/-- The entries from position `n` on. -/
+def trailingEntries (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (n : Nat) : List TrailEntry :=
+  (List.finRange ms.length |>.drop n).map (trailingEntry c ms sg)
+
+def trailingInputs (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (pid : Pubkey)
+    (index : ι → Fin ms.length) (n : Nat) : Inputs ι :=
+  { inputs c ms sg ix pid index with rest := trailingEntries c ms sg n }
+
+def trailingCursor (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length) (n : Nat) : Cursor ι :=
+  { slotCursor b index with rest := ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩ }
+
+private theorem findKeyIdx_isSome (k : Pubkey) (xs : List Pubkey) :
+    (findKeyIdx k xs).isSome = decide (k ∈ xs) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [findKeyIdx]
+    by_cases h : x = k
+    · simp [h]
+    · have h' : ¬ k = x := fun e => h e.symm
+      simp [h, h', ih]
+
+private theorem txAccSpecsAux_isDup (all : List TxAccMeta) (tail : List TxAccMeta) :
+    ∀ (seenRev : List Pubkey) (j : Nat) (hj : j < (txAccSpecsAux c all sg seenRev tail).length)
+      (hj' : j < tail.length),
+      ((txAccSpecsAux c all sg seenRev tail)[j]).isDup =
+        decide (tail[j].key ∈ seenRev.reverse ++ (tail.take j).map (·.key)) := by
+  induction tail with
+  | nil => intro _ j _ h; cases h
+  | cons m rest ih =>
+    intro seenRev j hj hj'
+    cases j with
+    | zero =>
+      simp only [txAccSpecsAux, List.getElem_cons_zero, List.take_zero, List.map_nil, List.append_nil]
+      rw [← findKeyIdx_isSome]
+      cases findKeyIdx m.key seenRev.reverse <;> rfl
+    | succ j =>
+      simp only [txAccSpecsAux, List.getElem_cons_succ]
+      rw [ih (m.key :: seenRev) j]
+      · simp
+      · simpa using hj'
+
+private theorem isDup_eq (j : Fin ms.length) (h : j.val < (txAccSpecs c ms sg).length) :
+    ((txAccSpecs c ms sg)[j.val]).isDup = (trailingEntry c ms sg j).dup := by
+  have := txAccSpecsAux_isDup (c := c) (sg := sg) ms ms [] j.val h j.isLt
+  simp only [List.reverse_nil, List.nil_append] at this
+  refine this.trans (decide_eq_decide.mpr ?_)
+  exact Iff.rfl
+
+/-- The bundle that marks every first occurrence as a full record. -/
+private def firsts (b : TxSlotBundle c ms sg ix pid ms.length) : TxSlotBundle c ms sg ix pid ms.length where
+  hB := b.hB
+  hLen := b.hLen
+  nonDup := fun i => !(trailingEntry c ms sg i).dup
+  hNonDup := fun i h => by
+    rw [isDup_eq i]
+    simpa using h
+
+private theorem walks (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmState}
+    (frame : MemStackOr b.sPre t (fun _ => False)) (len : l ≤ ix.size) :
+    ∀ (k n : Nat), ms.length - n = k → n ≤ ms.length →
+      Walks t (b.slotPtr n) (trailingEntries c ms sg n) := by
+  intro k
+  induction k with
+  | zero =>
+    intro n hk hn
+    have : trailingEntries c ms sg n = [] := by
+      simp [trailingEntries, List.drop_eq_nil_iff, show ms.length ≤ n by omega]
+    rw [this]
+    trivial
+  | succ k ih =>
+    intro n hk hn
+    have lt : n < ms.length := by omega
+    have split : trailingEntries c ms sg n =
+        trailingEntry c ms sg ⟨n, lt⟩ :: trailingEntries c ms sg (n + 1) := by
+      unfold trailingEntries
+      rw [List.drop_eq_getElem_cons (by simpa using lt), List.map_cons, List.getElem_finRange]
+      rfl
+    rw [split]
+    have specLt : n < b.specs.length := by
+      rw [TxSlotBundle.specs, txAccSpecs_length]; exact lt
+    have valid := b.validInput.slotsValid n specLt
+    have dupEq : (b.specs[n]'specLt).isDup = (trailingEntry c ms sg ⟨n, lt⟩).dup :=
+      isDup_eq (c := c) (sg := sg) ⟨n, lt⟩ specLt
+    have span : SpanValid (b.slotPtr n) 1 := by
+      have at_ : (b.slotPtr n).toNat = ACC_MEM_LO.toNat + 8 + accOffsetNat b.specs n :=
+        b.validInput.accPtr_toNat (Nat.le_of_lt specLt)
+      have total := accOffsetNat_add_stride_le_total specLt
+      have bound := b.validInput.noWrap
+      have pos : 8 ≤ ((b.specs[n]'specLt).stride).toNat := by
+        unfold SerializedAccSpec.stride
+        cases h : (b.specs[n]'specLt).isDup with
+        | true => simp
+        | false =>
+          have valid' := valid
+          unfold ValidAccSlot at valid'
+          simp only [h, Bool.false_eq_true, ite_false] at valid'
+          have := accStride_bounds (b.specs[n]'specLt).dataLen valid'.2.2.2.2.2.2.2.2
+          simp only [Bool.false_eq_true, ite_false]
+          omega
+      have stack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+      refine ⟨by omega, ?_⟩
+      change (b.slotPtr n).toNat + 1 < 2 ^ 64
+      change ACC_MEM_LO.toNat + 8 + totalAccsBytes b.specs + 8 + (UInt64.ofNat ix.size).toNat + 32 < 2 ^ 64 at bound
+      omega
+    have marker : t.readU8 (b.slotPtr n) = b.sPre.readU8 (b.slotPtr n) := by
+      have := frame.readU8_outside span (off := 0) (by decide) id
+      rwa [u64_add_0] at this
+    have step : AccountView.nextCursor (b.slotPtr n) t = .ok (b.slotPtr (n + 1)) t := by
+      have pre := (nextCursor_ok_iff ..).mp (b.nextCursor_at lt)
+      refine (nextCursor_ok_iff ..).mpr ⟨rfl, ?_⟩
+      rw [pre.2, marker]
+      split
+      · rename_i full
+        have nd : (b.specs[n]'specLt).isDup = false := by
+          cases h : (b.specs[n]'specLt).isDup with
+          | false => rfl
+          | true =>
+            unfold ValidAccSlot at valid
+            simp only [h, ite_true] at valid
+            change b.sPre.readU8 (b.slotPtr n) = _ ∧ _ at valid
+            exact absurd (valid.1.symm.trans (beq_iff_eq.mp full)) valid.2
+        have fact := slotFacts (firsts b) lt (by
+          simp [firsts, ← dupEq, nd])
+        have hdr : SpanValid (b.slotPtr n) 88 := by
+          have fit : (b.slotPtr n).toNat + 88 + (b.acct ⟨n, lt⟩).data.size + ABI.maxPermittedDataIncrease.toNat <
+              2 ^ 64 := fact.fits
+          have above : STACK_MEM_HI.toNat ≤ (b.slotPtr n).toNat := fact.above
+          refine ⟨above, ?_⟩
+          change (b.slotPtr n).toNat + 88 < 2 ^ 64
+          omega
+        rw [frame.readU64_outside hdr (off := ABI.accDataLenOffset) (by decide) (fun _ _ => id)]
+      · rfl
+    refine ⟨fun err => ?_, fun first => ?_, b.slotPtr (n + 1), step, ih (n + 1) (by omega) (by omega)⟩
+    · have run : AccountView.requireNonDup (b.slotPtr n) err t =
+          SolanaM.require (t.readU8 (b.slotPtr n) == ABI.nonDupMarker) err t := by
+        simp only [AccountView.requireNonDup, Bind.bind, SolanaM.bind, rawLoadU8]
+      rw [run, marker]
+      unfold ValidAccSlot at valid
+      rw [dupEq] at valid
+      cases h : (trailingEntry c ms sg ⟨n, lt⟩).dup with
+      | true =>
+        simp only [h, ite_true] at valid
+        change b.sPre.readU8 (b.slotPtr n) = _ ∧ _ at valid
+        have ne : (b.sPre.readU8 (b.slotPtr n) == ABI.nonDupMarker) = false := by
+          rw [valid.1]; simpa using valid.2
+        rw [ne]; rfl
+      | false =>
+        simp only [h, Bool.false_eq_true, ite_false] at valid
+        change b.sPre.readU8 (b.slotPtr n) = _ ∧ _ at valid
+        rw [valid.1]; rfl
+    · have view := decodeSlots (l := l) (ι := Unit) (firsts b) (fun _ => ⟨n, lt⟩)
+        (fun _ => by simp [firsts, first]) frame len
+      exact
+        { key := view.key (.account ()) trivial
+          owner := view.key (.owner ()) trivial
+          field := fun o fit => view.key (.field () o) fit
+          writable := view.writable ()
+          signer := view.signer ()
+          size := view.size ()
+          byte := view.byte ()
+          tag := view.tag ()
+          word := view.word () }
+
+/-- The serializer supplies the declared slots and every trailing account. -/
+theorem decodeTrailing (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
+    (full : ∀ i, b.nonDup (index i) = true) {t : SvmState} (frame : MemStackOr b.sPre t (fun _ => False))
+    (len : l ≤ ix.size) (n : Nat) (hn : n ≤ ms.length) :
+    Decodes l (trailingInputs c ms sg ix pid index n) (trailingCursor b index n) t := by
+  have base := decodeSlots (l := l) b index full frame len
+  refine { base with restCount := ?_, restWalk := walks b frame len _ n rfl hn }
+  have small : ms.length - n < 2 ^ 64 := by
+    have := b.hB.1
+    omega
+  simp [trailingCursor, trailingInputs, trailingEntries, Nat.mod_eq_of_lt small]
+
+/-- A query over the trailing accounts computes its result on the serialized input and leaves it unchanged. -/
+theorem run_trailing_eq {α : Type} (q : Query ι l α) (b : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ i, b.nonDup (index i) = true) (len : l ≤ ix.size) (n : Nat)
+    (hn : n ≤ ms.length) (bound : q.bounded (trailingInputs c ms sg ix pid index n)) :
+    q.run (trailingCursor b index n) b.sPre =
+      result b.sPre (q.eval (trailingInputs c ms sg ix pid index n)) :=
+  q.valid (decodeTrailing b index full (MemStackOr.refl b.sPre _) len n hn) bound
+
+/-- The entry parser hands its continuation `trailingCursor`. -/
+theorem withPrefixTrailing_run {β : Type} (n : Nat) (dupErr : UInt64) (kont : Cursor (Fin n) → SolanaM β)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (hn : n ≤ ms.length)
+    (full : ∀ j : Fin n, b.nonDup (VerifiedHandler.prefixIndex n hn j) = true) :
+    withPrefixTrailing n ACC_MEM_LO dupErr kont b.sPre =
+      kont (trailingCursor b (VerifiedHandler.prefixIndex n hn) n) b.sPre := by
+  have hv := b.validInput
+  have lenEq : b.specs.length = ms.length := by rw [TxSlotBundle.specs, txAccSpecs_length]
+  have hLen : n ≤ b.specs.length := by omega
+  have hLt64 : b.specs.length < 2 ^ 64 := hv.lenLt64
+  have nd : ∀ j : Fin n, (b.specs[j.val]'(Nat.lt_of_lt_of_le j.isLt hLen)).isDup = false :=
+    fun j => b.hNonDup _ (full j)
+  have hNum : Input.numAccounts ACC_MEM_LO b.sPre = .ok (UInt64.ofNat b.specs.length) b.sPre := by
+    change SvmStep.ok (b.sPre.readU64 ACC_MEM_LO) b.sPre = _
+    rw [hv.numAccsEq]
+  have hReq : SolanaM.require (UInt64.ofNat b.specs.length >= UInt64.ofNat n) Err.notEnoughAccountKeys =
+      Pure.pure () := by
+    have ge : decide (UInt64.ofNat b.specs.length >= UInt64.ofNat n) = true := by
+      rw [decide_eq_true_eq, ge_iff_le, UInt64.le_iff_toNat_le, UInt64.toNat_ofNat', UInt64.toNat_ofNat',
+        Nat.mod_eq_of_lt hLt64, Nat.mod_eq_of_lt (by omega)]
+      exact hLen
+    simp only [SolanaM.require, ge, ite_true]
+    rfl
+  have hFirst : Input.firstAccount ACC_MEM_LO = accPtr ACC_MEM_LO b.specs 0 := by
+    rw [b.firstAcc_eq]; rfl
+  have hSlots : VerifiedHandler.parseSlotsStrict n (accPtr ACC_MEM_LO b.specs 0) dupErr b.sPre =
+      .ok (fun j : Fin n => accPtr ACC_MEM_LO b.specs j.val, accPtr ACC_MEM_LO b.specs n) b.sPre := by
+    simpa [Nat.zero_add] using VerifiedHandler.parseSlotsStrict_valid dupErr hv n 0 (by omega)
+      (fun j => by simpa [Nat.zero_add] using nd j)
+  have hSub : UInt64.ofNat b.specs.length - UInt64.ofNat n = UInt64.ofNat (b.specs.length - n) := by
+    apply UInt64.toNat_inj.mp
+    rw [UInt64.toNat_sub_of_le, UInt64.toNat_ofNat', UInt64.toNat_ofNat', UInt64.toNat_ofNat',
+      Nat.mod_eq_of_lt hLt64, Nat.mod_eq_of_lt (by omega), Nat.mod_eq_of_lt (by omega)]
+    rw [UInt64.le_iff_toNat_le, UInt64.toNat_ofNat', UInt64.toNat_ofNat', Nat.mod_eq_of_lt hLt64,
+      Nat.mod_eq_of_lt (by omega)]
+    exact hLen
+  have hIxLen : rawLoadU64 (afterAccsPtr ACC_MEM_LO b.specs) b.sPre = .ok (UInt64.ofNat ix.size) b.sPre := by
+    change SvmStep.ok (b.sPre.readU64 (afterAccsPtr ACC_MEM_LO b.specs)) b.sPre = _
+    rw [hv.ixLenEq]
+  unfold withPrefixTrailing
+  simp only [DslGenericEntry.parseSlotsFlat_eq_parseSlotsStrict]
+  rw [CheckedDispatch.bind_ok hNum, hReq, pure_bind, hFirst, CheckedDispatch.bind_ok hSlots]
+  dsimp only
+  rw [hSub, CheckedDispatch.bind_ok (hv.skipAccounts_valid n hLen), CheckedDispatch.bind_ok hIxLen, lenEq]
+  rfl
+
+end LeanSVM.Verify.Query
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Query."
