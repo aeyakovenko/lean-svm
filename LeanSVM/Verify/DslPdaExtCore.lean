@@ -1,16 +1,12 @@
-import LeanSVM.Verify.DslPdaQuery
+import LeanSVM.Verify.DslPdaExtSpec
 import LeanSVM.Verify.Hygiene
 
 /-!
 # LeanSVM.Verify.DslPdaExtCore
 
-Core extended PDA seed specifications and zero-heap (`144B` stack) lowering (`lean-svm#137`):
-- `PdaSeedItem`: empty, 32B `Query.Key`, or 8B LE `u64` from instruction data (`u64Ix`),
-  account data (`u64Field`), or literal constant (`u64Const`).
-- `PdaBump`: 1B bump from literal constant (`const`), instruction byte (`ix`), or account byte (`field`).
-- `PdaSeedSpecExt` & `VerifiedPdaCheckExt`: 4B LE tag + up to 3 seeds + 1B bump + program ID.
-- `requirePdaMatchesExt` & `requirePdaMatchesExt_exec`: exact `.ok`/`.err` reduction with
-  `MemStackOr`, `SameMeta`, and `TxSlotBundle` pointer discharge (`ptrsAbove_slotCursor`).
+Stack-lowering soundness (`requirePdaMatchesExt_exec`) and `VerifiedPdaCheckExt` (`lean-svm#137`):
+- Exact `.ok`/`.err` reduction for `requirePdaMatchesExt` (`144B` stack, 0B heap) with `MemStackOr` & `SameMeta`.
+- `VerifiedPdaCheckExt` with `ok_iff`, `err_iff`, `ok_frame`, `oob_rejects`, and `liftPdaCheck`.
 -/
 set_option autoImplicit false
 
@@ -19,207 +15,6 @@ namespace LeanSVM.Verify.DslPdaExt
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward TxCommitFrame
 open LeanSVM.Verify.DslPdaQuery
-
-/-! ### 1. Extended PDA Seed Items, Dynamic Bumps & `PdaSeedSpecExt` -/
-
-/-- A single PDA seed item: empty, 32-byte `Query.Key`, or 8-byte LE `u64`
-    from instruction data, an account data field, or a literal constant. -/
-inductive PdaSeedItem (ι : Type) where
-  | none
-  | key (k : Query.Key ι)
-  | u64Ix (off : UInt64)
-  | u64Field (i : ι) (off : UInt64)
-  | u64Const (v : UInt64)
-
-/-- Source for the 1-byte PDA bump: literal constant, instruction byte, or account field byte. -/
-inductive PdaBump (ι : Type) where
-  | const (b : UInt8)
-  | ix (off : UInt64)
-  | field (i : ι) (off : UInt64)
-
-/-- Extended PDA specification supporting 4B LE tag + up to 3 seeds (32B keys or 8B LE `u64`s)
-    + 1B bump + program ID (same-program or cross-program). -/
-structure PdaSeedSpecExt (ι : Type) where
-  tag   : UInt32
-  seed1 : PdaSeedItem ι := .none
-  seed2 : PdaSeedItem ι := .none
-  seed3 : PdaSeedItem ι := .none
-  bump  : PdaBump ι
-  prog  : Query.Key ι := .program
-
-namespace PdaSeedItem
-variable {ι : Type}
-
-def bytes (x : Query.Inputs ι) : PdaSeedItem ι → List UInt8
-  | .none => []
-  | .key k => pubkeyToBytes (k.get x)
-  | .u64Ix off => u64ToLeBytes (byteArrayReadU64 x.ix off.toNat)
-  | .u64Field i off => u64ToLeBytes (byteArrayReadU64 (x.acct i).data off.toNat)
-  | .u64Const v => u64ToLeBytes v
-
-def seedList (x : Query.Inputs ι) : PdaSeedItem ι → List ByteArray
-  | .none => []
-  | item => [ByteArray.mk (item.bytes x).toArray]
-
-theorem flattenSeedBytes_seedList (item : PdaSeedItem ι) (x : Query.Inputs ι) :
-    flattenSeedBytes (item.seedList x) = item.bytes x := by
-  cases item with
-  | none => rfl
-  | key _ => simp [seedList, flattenSeedBytes]
-  | u64Ix _ => simp [seedList, flattenSeedBytes]
-  | u64Field _ _ => simp [seedList, flattenSeedBytes]
-  | u64Const _ => simp [seedList, flattenSeedBytes]
-
-def fits (x : Query.Inputs ι) : PdaSeedItem ι → Prop
-  | .none => True
-  | .key k => k.fits x
-  | .u64Ix off => off.toNat + 8 ≤ x.ix.size
-  | .u64Field i off => Query.Fits x i off 8
-  | .u64Const _ => True
-
-def ptrAbove (p : Query.Cursor ι) (sp : UInt64) : PdaSeedItem ι → Prop
-  | .none => True
-  | .key k => sp.toNat ≤ (k.ptr p).toNat ∧ (k.ptr p).toNat + 32 ≤ 2 ^ 64
-  | .u64Ix off => sp.toNat ≤ (p.ix.ptr + off).toNat ∧ (p.ix.ptr + off).toNat + 8 ≤ 2 ^ 64
-  | .u64Field i off =>
-    sp.toNat ≤ (AccountView.dataPtr (p.slot i) + off).toNat ∧
-    (AccountView.dataPtr (p.slot i) + off).toNat + 8 ≤ 2 ^ 64
-  | .u64Const _ => True
-
-@[inline] def pair (p : Query.Cursor ι) (emptyPtr constSlot : Ptr) : PdaSeedItem ι → Ptr × UInt64
-  | .none => (emptyPtr, 0)
-  | .key k => (k.ptr p, 32)
-  | .u64Ix off => (p.ix.ptr + off, 8)
-  | .u64Field i off => (AccountView.dataPtr (p.slot i) + off, 8)
-  | .u64Const _ => (constSlot, 8)
-
-@[inline] def constVal : PdaSeedItem ι → UInt64
-  | .u64Const v => v
-  | _ => 0
-
-end PdaSeedItem
-
-namespace PdaBump
-variable {ι : Type}
-
-def byte (x : Query.Inputs ι) : PdaBump ι → UInt8
-  | .const b => b
-  | .ix off => byteArrayRead x.ix off.toNat
-  | .field i off => byteArrayRead (x.acct i).data off.toNat
-
-def fits (x : Query.Inputs ι) : PdaBump ι → Prop
-  | .const _ => True
-  | .ix off => off.toNat + 1 ≤ x.ix.size
-  | .field i off => Query.Fits x i off 1
-
-def ptrAbove (p : Query.Cursor ι) (sp : UInt64) : PdaBump ι → Prop
-  | .const _ => True
-  | .ix off => sp.toNat ≤ (p.ix.ptr + off).toNat ∧ (p.ix.ptr + off).toNat + 1 ≤ 2 ^ 64
-  | .field i off =>
-    sp.toNat ≤ (AccountView.dataPtr (p.slot i) + off).toNat ∧
-    (AccountView.dataPtr (p.slot i) + off).toNat + 1 ≤ 2 ^ 64
-
-@[inline] def ptr (p : Query.Cursor ι) (constPtr : Ptr) : PdaBump ι → Ptr
-  | .const _ => constPtr
-  | .ix off => p.ix.ptr + off
-  | .field i off => AccountView.dataPtr (p.slot i) + off
-
-@[inline] def constVal : PdaBump ι → UInt8
-  | .const b => b
-  | _ => 0
-
-end PdaBump
-
-namespace PdaSeedSpecExt
-variable {ι : Type}
-
-def seedList (spec : PdaSeedSpecExt ι) (x : Query.Inputs ι) : List ByteArray :=
-  [ByteArray.mk (u32ToLeBytes spec.tag).toArray] ++
-  spec.seed1.seedList x ++ spec.seed2.seedList x ++ spec.seed3.seedList x ++
-  [ByteArray.mk #[spec.bump.byte x]]
-
-def flatBytes (spec : PdaSeedSpecExt ι) (x : Query.Inputs ι) : List UInt8 :=
-  u32ToLeBytes spec.tag ++
-  spec.seed1.bytes x ++ spec.seed2.bytes x ++ spec.seed3.bytes x ++
-  [spec.bump.byte x]
-
-private theorem flattenSeedBytes_append (a b : List ByteArray) :
-    flattenSeedBytes (a ++ b) = flattenSeedBytes a ++ flattenSeedBytes b := by
-  induction a with
-  | nil => rfl
-  | cons hd tl ih =>
-    unfold flattenSeedBytes at ih ⊢
-    simp [ih, List.append_assoc]
-
-theorem flattenSeedBytes_seedList (spec : PdaSeedSpecExt ι) (x : Query.Inputs ι) :
-    flattenSeedBytes (spec.seedList x) = spec.flatBytes x := by
-  unfold seedList flatBytes
-  rw [flattenSeedBytes_append, flattenSeedBytes_append, flattenSeedBytes_append,
-    flattenSeedBytes_append, PdaSeedItem.flattenSeedBytes_seedList,
-    PdaSeedItem.flattenSeedBytes_seedList, PdaSeedItem.flattenSeedBytes_seedList]
-  simp [flattenSeedBytes, List.append_assoc]
-
-def fits (spec : PdaSeedSpecExt ι) (x : Query.Inputs ι) : Prop :=
-  spec.prog.fits x ∧ spec.seed1.fits x ∧ spec.seed2.fits x ∧ spec.seed3.fits x ∧ spec.bump.fits x
-
-def ptrsAbove (spec : PdaSeedSpecExt ι) (p : Query.Cursor ι) (sp : UInt64) : Prop :=
-  (sp.toNat ≤ (spec.prog.ptr p).toNat ∧ (spec.prog.ptr p).toNat + 32 ≤ 2 ^ 64) ∧
-  spec.seed1.ptrAbove p sp ∧ spec.seed2.ptrAbove p sp ∧ spec.seed3.ptrAbove p sp ∧
-  spec.bump.ptrAbove p sp
-
-end PdaSeedSpecExt
-
-/-- Lift any legacy `PdaSeedSpec` into `PdaSeedSpecExt` without losing semantics. -/
-def liftPdaSeedSpec {ι : Type} (spec : PdaSeedSpec ι) : PdaSeedSpecExt ι where
-  tag   := spec.tag
-  seed1 := match spec.seed1 with | none => .none | some k => .key k
-  seed2 := match spec.seed2 with | none => .none | some k => .key k
-  seed3 := .none
-  bump  := .const spec.bump
-  prog  := spec.prog
-
-theorem liftPdaSeedSpec_flatBytes {ι : Type} (spec : PdaSeedSpec ι) (x : Query.Inputs ι) :
-    (liftPdaSeedSpec spec).flatBytes x = spec.flatBytes x := by
-  unfold liftPdaSeedSpec PdaSeedSpecExt.flatBytes PdaSeedSpec.flatBytes PdaBump.byte
-  cases spec.seed1 with
-  | none =>
-    cases spec.seed2 with
-    | none => simp [PdaSeedItem.bytes]
-    | some _ => simp [PdaSeedItem.bytes]
-  | some _ =>
-    cases spec.seed2 with
-    | none => simp [PdaSeedItem.bytes]
-    | some _ => simp [PdaSeedItem.bytes]
-
-/-! ### 2. Zero-Heap Stack Lowering (`requirePdaMatchesExt`, `144B` stack) -/
-
-/-- Stack-only (`0B` heap, `144B` stack) `SolanaM` lowering via `sol_create_program_address`
-    supporting 4B tag + 3 seeds (keys or 8B LE `u64`s) + 1B bump (const/ix/field). -/
-@[inline] def requirePdaMatchesExt {ι : Type} (spec : PdaSeedSpecExt ι) (expected : Query.Key ι)
-    (p : Query.Cursor ι) (err : UInt64 := Err.invalidSeeds) : SolanaM Unit := do
-  let buf ← stackAlloc 144
-  storeU64 buf 0 (buf + 112)
-  storeU64 buf 8 4
-  let (s1Ptr, s1Len) := spec.seed1.pair p (buf + 112) (buf + 120)
-  storeU64 buf 16 s1Ptr
-  storeU64 buf 24 s1Len
-  let (s2Ptr, s2Len) := spec.seed2.pair p (buf + 112) (buf + 128)
-  storeU64 buf 32 s2Ptr
-  storeU64 buf 40 s2Len
-  let (s3Ptr, s3Len) := spec.seed3.pair p (buf + 112) (buf + 136)
-  storeU64 buf 48 s3Ptr
-  storeU64 buf 56 s3Len
-  storeU64 buf 64 (spec.bump.ptr p (buf + 116))
-  storeU64 buf 72 1
-  storeU32 buf 112 spec.tag
-  storeU8 buf 116 spec.bump.constVal
-  storeU64 buf 120 spec.seed1.constVal
-  storeU64 buf 128 spec.seed2.constVal
-  storeU64 buf 136 spec.seed3.constVal
-  let rc ← LeanSVM.createProgramAddress buf 5 (spec.prog.ptr p) (buf + 80)
-  SolanaM.require (rc == 0) err
-  let eq ← pubkeyEq (buf + 80) (expected.ptr p)
-  SolanaM.require eq err
 
 private theorem ne_of_toNat_ne {a b : UInt64} (h : a.toNat ≠ b.toNat) : a ≠ b :=
   fun e => h (congrArg UInt64.toNat e)
@@ -509,8 +304,13 @@ theorem requirePdaMatchesExt_exec {ι : Type} {l : Nat} (spec : PdaSeedSpecExt �
       simp [hB1, memReadBytes, hBumpConst, hB, PdaBump.constVal, PdaBump.byte]
     | ix off =>
       have hB1 : bPtr = p.ix.ptr + off := by simp [bPtr, hB, PdaBump.ptr]
-      have hFitB : off.toNat + 1 ≤ x.ix.size := by
+      have hFitB0 : off.toNat + 1 ≤ (UInt64.ofNat x.ix.size).toNat := by
         simpa [PdaSeedSpecExt.fits, hB, PdaBump.fits] using hFits.1.2.2.2.2
+      have hFitB : off.toNat + 1 ≤ x.ix.size := by
+        have hMod : (UInt64.ofNat x.ix.size).toNat ≤ x.ix.size := by
+          rw [UInt64.toNat_ofNat']
+          exact Nat.mod_le _ _
+        exact Nat.le_trans hFitB0 hMod
       have hPtrB : s.stackSp.toNat ≤ (p.ix.ptr + off).toNat ∧ (p.ix.ptr + off).toNat + 1 ≤ 2 ^ 64 := by
         simpa [PdaSeedSpecExt.ptrsAbove, hB, PdaBump.ptrAbove] using hPtrs.1.2.2.2.2
       have hNe0 : p.ix.ptr + off ≠ 0 := ne_of_toNat_ne (by omega)
@@ -548,7 +348,12 @@ theorem requirePdaMatchesExt_exec {ι : Type} {l : Nat} (spec : PdaSeedSpecExt �
     | u64Ix off =>
       have hLo := hP.1
       have hNe0 : p.ix.ptr + off ≠ 0 := ne_of_toNat_ne (by omega)
-      have hLoad := hDec.argAt off hF
+      have hFitIx : off.toNat + 8 ≤ x.ix.size := by
+        have hMod : (UInt64.ofNat x.ix.size).toNat ≤ x.ix.size := by
+          rw [UInt64.toNat_ofNat']
+          exact Nat.mod_le _ _
+        exact Nat.le_trans hF hMod
+      have hLoad := hDec.argAt off hFitIx
       simp only [loadU64, rawLoadU64, SvmStep.ok.injEq] at hLoad
       refine ⟨by simp [PdaSeedItem.pair, MAX_PDA_SEED_LEN, hNe0], ?_⟩
       change memReadBytes sPre.mem (p.ix.ptr + off) 8 = u64ToLeBytes (byteArrayReadU64 x.ix off.toNat)
@@ -612,8 +417,14 @@ theorem requirePdaMatchesExt_exec {ι : Type} {l : Nat} (spec : PdaSeedSpecExt �
         SolanaM.require (rc == 0) err >>= fun _ =>
           pubkeyEq (buf + 80) (expected.ptr p) >>= fun eq => SolanaM.require eq err) sPre := by
     unfold requirePdaMatchesExt
-    simp only [Bind.bind, SolanaM.bind, hAlloc, storeU64, storeU32, storeU8,
-      rawStoreU64, rawStoreU32, rawStoreU8]
+    simp only [Bind.bind, SolanaM.bind,
+      (requireKeyFits_eq hDec spec.prog err).1 hFits.1.1,
+      (requireItemFits_eq hDec spec.seed1 err).1 hFits.1.2.1,
+      (requireItemFits_eq hDec spec.seed2 err).1 hFits.1.2.2.1,
+      (requireItemFits_eq hDec spec.seed3 err).1 hFits.1.2.2.2.1,
+      (requireBumpFits_eq hDec spec.bump err).1 hFits.1.2.2.2.2,
+      (requireKeyFits_eq hDec expected err).1 hFits.2,
+      hAlloc, storeU64, storeU32, storeU8, rawStoreU64, rawStoreU32, rawStoreU8]
     change (LeanSVM.createProgramAddress buf 5 (spec.prog.ptr p) (buf + 80) >>= fun rc =>
       SolanaM.require (rc == 0) err >>= fun _ =>
         pubkeyEq (buf + 80) (expected.ptr p) >>= fun eq => SolanaM.require eq err)
@@ -766,6 +577,11 @@ theorem ok_frame {l : Nat} (chk : VerifiedPdaCheckExt ι) {x : Query.Inputs ι} 
     rw [hM'] at hOk
     obtain ⟨_, rfl⟩ := SvmStep.ok.inj hOk
     exact ⟨rfl, hFrame, hMeta, hSp⟩
+
+theorem oob_rejects {l : Nat} (chk : VerifiedPdaCheckExt ι) {x : Query.Inputs ι} {p : Query.Cursor ι}
+    {s : SvmState} (hDec : Query.Decodes l x p s) (hOob : ¬ chk.bounded x) :
+    chk.run p s = .err chk.err s :=
+  requirePdaMatchesExt_oob_rejects chk.spec chk.expected chk.err hDec hOob
 
 end VerifiedPdaCheckExt
 

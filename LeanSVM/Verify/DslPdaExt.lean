@@ -87,7 +87,7 @@ theorem VerifiedPdaCheckExt.ptrsAbove_slotCursor {ι : Type} {c : Chain} {ms : L
     | none => trivial
     | key k => exact liftKey k hit
     | u64Ix off =>
-      obtain ⟨h1, h2⟩ := slotCursor_ixPtr_above b off 8 hit
+      obtain ⟨h1, h2⟩ := slotCursor_ixPtr_above b off 8 (b.ixSlice_len_toNat ▸ hit)
       exact ⟨Nat.le_trans hSpHi h1, h2⟩
     | u64Field i off =>
       obtain ⟨h1, h2⟩ := slotCursor_fieldPtr_above b index full i off 8 hit
@@ -98,7 +98,9 @@ theorem VerifiedPdaCheckExt.ptrsAbove_slotCursor {ι : Type} {c : Chain} {ms : L
     | const _ => trivial
     | ix off =>
       have hFit : off.toNat + 1 ≤ ix.size := by
-        simpa [hBm, PdaBump.fits, Query.inputs] using hBnd.1.2.2.2.2
+        have h0 : off.toNat + 1 ≤ (UInt64.ofNat ix.size).toNat := by
+          simpa [hBm, PdaBump.fits, Query.inputs] using hBnd.1.2.2.2.2
+        exact b.ixSlice_len_toNat ▸ h0
       obtain ⟨h1, h2⟩ := slotCursor_ixPtr_above b off 1 hFit
       exact ⟨Nat.le_trans hSpHi h1, h2⟩
     | field i off =>
@@ -161,6 +163,15 @@ theorem runWithPda_ok_elim {ι α : Type} {l : Nat} (chk : VerifiedPdaCheckExt �
   | true =>
     rw [hM] at hOk
     exact ⟨rfl, s1, hOk, hFrame, hMeta, hSp⟩
+
+/-- Out-of-bounds rejection for `runWithPda`: if any ix/field seed, bump, or key is out of bounds,
+    `runWithPda` rejects immediately with `chk.err` at the unchanged state `s` (before `body`). -/
+theorem runWithPda_oob_rejects {ι α : Type} {l : Nat} (chk : VerifiedPdaCheckExt ι)
+    (body : Query.Cursor ι → SolanaM α) {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
+    (hDec : Query.Decodes l x p s) (hOob : ¬ chk.bounded x) :
+    runWithPda chk body p s = .err chk.err s := by
+  unfold runWithPda
+  simp only [Bind.bind, SolanaM.bind, chk.oob_rejects hDec hOob]
 
 /-- Reject-before-mutation theorem: on PDA mismatch, `runWithPda` rejects with `chk.err`, leaves
     all non-stack memory & metadata untouched, and commits zero chain changes. -/

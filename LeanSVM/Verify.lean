@@ -189,6 +189,9 @@ import LeanSVM.Verify.DslCpiPolicyFrame
 import LeanSVM.Verify.DslForLegs
 import LeanSVM.Verify.DslPdaQueryCore
 import LeanSVM.Verify.DslPdaQuery
+import LeanSVM.Verify.DslPdaExtSpec
+import LeanSVM.Verify.DslPdaExtCore
+import LeanSVM.Verify.DslPdaExt
 import LeanSVM.Verify.DslMatcherCpi
 import LeanSVM.Verify.MemBytesCore
 import LeanSVM.Verify.MemBytes
