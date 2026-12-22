@@ -36,7 +36,7 @@ def EntryKeeps (pid key : Pubkey) (size : Nat) (P : Nat → ByteArray → Prop) 
 
 /-- An instruction of this program is `allowed`. Entries of other programs always are. -/
 def TxEntry.Allowed (allowed : List TxAccMeta → List Pubkey → ByteArray → Prop) : TxEntry → Prop
-  | .ours ms sg ix => allowed ms sg ix
+  | .ours ms sg ix _ => allowed ms sg ix
   | .other _ => True
 
 theorem TxEntry.all_allowed (e : TxEntry) : e.Allowed (fun _ _ _ => True) := by
@@ -48,7 +48,7 @@ theorem EntryStep.keeps_record (later : ∀ s s' data, s ≤ s' → P s data →
     (keeps : EntryKeeps d.progId key size P d.entrypoint allowed) {e : TxEntry} (step : EntryStep d c e c')
     (ok : e.Allowed allowed) (record : Record d.progId key size P c) : Record d.progId key size P c' := by
   cases step with
-  | ours _ _ bounds _ run =>
+  | ours _ _ bounds _ run _ =>
     exact keeps c _ _ _ _ _ record ok bounds (by exact rfl) (by exact rfl) (by exact rfl) run
   | other notOurs rules _ =>
     obtain ⟨a, get, own, sized, lam, holds⟩ := record

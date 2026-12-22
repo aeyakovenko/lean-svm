@@ -30,10 +30,29 @@ def Deployment.anyone (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit) (isO
     (isProgPda : Pubkey → Prop) : Deployment :=
   { progId, entrypoint, isOffCurve, isProgPda, userSigns := fun _ => True, pdaSigns := fun k => ¬ isProgPda k }
 
-/-- One entry of a history: one instruction, or one call made by an instruction. -/
+/-- One entry of a history: one instruction, or one call made by an instruction.
+
+    `calls` of an instruction of `progId` are the calls it made that the model let succeed, in order, with their
+    contents as they were at the time of each call (`CpiCall`). Growth of an account by `realloc` is not shown. A
+    failed instruction has no entry, since it changes nothing. Read them with `CpiCall.programIs`,
+    `CpiCall.hasAccount` and `CpiCall.Is`. -/
 inductive TxEntry where
-  | ours (accounts : List TxAccMeta) (signers : List Pubkey) (data : ByteArray)
+  | ours (accounts : List TxAccMeta) (signers : List Pubkey) (data : ByteArray) (calls : List CpiCall)
   | other (programId : Pubkey)
+
+/-- The call is to program `p`. -/
+def _root_.LeanSVM.CpiCall.programIs (call : CpiCall) (p : Pubkey) : Prop :=
+  call.program = pubkeyToBytes p
+
+/-- The call passes `key` with these flags. A signer here that did not sign the transaction is an address that
+    `progId` signed for. -/
+def _root_.LeanSVM.CpiCall.hasAccount (call : CpiCall) (key : Pubkey) (writable signer : Bool) : Prop :=
+  (pubkeyToBytes key, writable, signer) ∈ call.accounts
+
+/-- The whole call: the program, every account as `(key, writable, signer)` in order, and the data. -/
+def _root_.LeanSVM.CpiCall.Is (call : CpiCall) (program : Pubkey) (accounts : List (Pubkey × Bool × Bool))
+    (data : List UInt8) : Prop :=
+  call.programIs program ∧ call.accounts = accounts.map (fun a => (pubkeyToBytes a.1, a.2)) ∧ call.data = data
 
 /-- One entry that succeeds. Accounts with 0 lamports stay, with their data. The `bounds` (at most 255 accounts,
     sizes that fit the input region) are guaranteed by the runtime and exclude no real transaction.
@@ -63,6 +82,8 @@ inductive TxEntry where
     * SPL Token `FreezeAccount`: the token rule keeps an initialized account unfrozen.
     * The rent check at the end of a transaction is not applied, so some transactions that Solana rejects are
       steps here.
+    * A call whose account info states an old length for a writable account that the called program does not own:
+      the runtime accepts it, the model refuses it, so no transaction with such a call is covered.
 
     Also not covered (`lean-svm#197`):
     * Programs that make the same call twice with identical memory: here they get the same answer twice.
@@ -72,14 +93,15 @@ inductive TxEntry where
     * Programs that use secp256k1 recovery: it always fails here.
     * Programs that read the rent-epoch bytes of a serialized account: they are 0 here. -/
 inductive EntryStep (d : Deployment) : Chain → TxEntry → Chain → Prop where
-  | ours {c accounts signers data cpi linked returns post}
+  | ours {c accounts signers data calls cpi linked returns post}
       (policy : CpiPolicyNested d.progId cpi)
       (signed : ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns signers)
       (bounds : AgaveTxBounds c accounts signers data)
       (unlinked : PinnedUnlinked linked)
       (ok : d.entrypoint ACC_MEM_LO { serializeTxWithCpi c accounts signers data d.progId cpi with
-        linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post) :
-      EntryStep d c (.ours accounts signers data) (commitIx c accounts signers post)
+        linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post)
+      (recorded : post.cpiCalls = calls) :
+      EntryStep d c (.ours accounts signers data calls) (commitIx c accounts signers post)
   | other {c c' p} (notOurs : p ≠ d.progId)
       (rules : AgaveExternalIxStep p d.isOffCurve d.isProgPda d.userSigns c c')
       (sameClock : c' = { c with accts := c'.accts, keysConsistent := c'.keysConsistent }) :

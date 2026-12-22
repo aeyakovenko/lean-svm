@@ -181,7 +181,7 @@ private theorem never_down : Audit.NeverDown := by
   refine Transactions.induct (fun _ x => Counter x key n) ?_ ?_ ?_ run before
   · intro _ s _ s' inv step
     cases step with
-    | ours _ _ bounds _ ok => exact instruction_keeps inv _ _ _ _ _ _ bounds _ ok
+    | ours _ _ bounds _ ok _ => exact instruction_keeps inv _ _ _ _ _ _ bounds _ ok
     | other notOurs rules _ =>
       obtain ⟨a, get, own, size, lam, le⟩ := inv
       obtain ⟨lam', more, get'⟩ := rules.ownerRule key a get (by
@@ -224,7 +224,8 @@ private def after : Option (Pubkey × Nat × UInt64 × Nat) :=
   | .err _ _ => none
 
 private theorem increment_runs :
-    ∃ c', Transactions deployment start c' [[.ours metas [] ByteArray.empty]] ∧ Counter c' counterKey 1 := by
+    ∃ c' calls, Transactions deployment start c' [[.ours metas [] ByteArray.empty calls]] ∧
+      Counter c' counterKey 1 := by
   have result : after = some (programId, 8, 1, 1) := by decide +kernel
   unfold after at result
   split at result
@@ -237,10 +238,11 @@ private theorem increment_runs :
       decide +kernel
     have signed : ExtendedSignerOk deployment.isOffCurve deployment.userSigns deployment.pdaSigns [] :=
       fun _ member => absurd member List.not_mem_nil
-    have step : EntryStep deployment start (.ours metas [] ByteArray.empty) (commitIx start metas [] post) :=
+    have step : EntryStep deployment start (.ours metas [] ByteArray.empty post.cpiCalls)
+        (commitIx start metas [] post) :=
       .ours (linked := []) (returns := fun _ _ => none) (defaultCpiHandler_satisfies_cpiPolicyNested programId)
-        signed bounds unlinked_nil run
-    refine ⟨_, .cons (.transaction (.cons step (.nil _))) (.nil _), ?_⟩
+        signed bounds unlinked_nil run rfl
+    refine ⟨_, _, .cons (.transaction (.cons step (.nil _))) (.nil _), ?_⟩
     obtain ⟨a, get, facts⟩ := Option.map_eq_some_iff.mp result
     simp only [Prod.mk.injEq] at facts
     obtain ⟨own, size, lam, count⟩ := facts
@@ -251,8 +253,8 @@ private theorem increment_runs :
 
 theorem audit_complete : Audit.AllPromises := by
   refine ⟨never_down, ?_⟩
-  obtain ⟨c', run, more⟩ := increment_runs
-  have pre : Pre (counterKey, 0, start, c', [[.ours metas [] ByteArray.empty]]) :=
+  obtain ⟨c', calls, run, more⟩ := increment_runs
+  have pre : Pre (counterKey, 0, start, c', [[.ours metas [] ByteArray.empty calls]]) :=
     ⟨⟨account, by simp [start], rfl, rfl, by decide, Nat.zero_le _⟩, run⟩
   obtain ⟨a', get, _, _, _, one⟩ := more
   exact ⟨_, pre, ⟨account, a', by simp [start], get, Nat.lt_of_lt_of_le (by decide +kernel) one⟩,

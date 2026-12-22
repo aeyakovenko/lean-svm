@@ -187,12 +187,21 @@ def tokenByte : Option UInt8 :=
   | .ok _ post => ((commitIx chain metas [] post).accts tokenKey).map (fun a => a.data.get! 0)
   | .err _ _ => none
 
+/-- The programs of the recorded calls. -/
+def calledPrograms : Option (List (List UInt8)) :=
+  match calls ACC_MEM_LO before with
+  | .ok _ post => some (post.cpiCalls.map CpiCall.program)
+  | .err _ _ => none
+
 theorem entry_changes_token :
-    ∃ c', EntryStep deployment chain (.ours metas [] ByteArray.empty) c' ∧
+    ∃ c' record, EntryStep deployment chain (.ours metas [] ByteArray.empty record) c' ∧
+      (∃ call, record = [call] ∧ call.programIs calleeId) ∧
       (chain.accts tokenKey).map (fun a => a.data.get! 0) = some 0 ∧
       (c'.accts tokenKey).map (fun a => a.data.get! 0) = some 7 := by
   have changed : tokenByte = some 7 := by decide +kernel
+  have called : calledPrograms = some [pubkeyToBytes calleeId] := by decide +kernel
   unfold tokenByte at changed
+  unfold calledPrograms at called
   split at changed
   case h_2 => cases changed
   case h_1 post run =>
@@ -206,8 +215,14 @@ theorem entry_changes_token :
     have unlinked : PinnedUnlinked [pubkeyToBytes calleeId] := by
       unfold PinnedUnlinked
       decide +kernel
-    exact ⟨_, .ours (linked := [pubkeyToBytes calleeId]) (returns := fun _ _ => none)
-      (writesForeign_allowed progId) signed bounds unlinked run, by decide +kernel, changed⟩
+    rw [run] at called
+    simp only [Option.some.injEq] at called
+    have one : ∃ call, post.cpiCalls = [call] ∧ call.programIs calleeId := by
+      obtain ⟨call, rest, shape, program, none⟩ := List.map_eq_cons_iff.mp called
+      rw [List.map_eq_nil_iff] at none
+      exact ⟨call, none ▸ shape, program⟩
+    exact ⟨_, _, .ours (linked := [pubkeyToBytes calleeId]) (returns := fun _ _ => none)
+      (writesForeign_allowed progId) signed bounds unlinked run rfl, one, by decide +kernel, changed⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiPolicyNestedTest."
 

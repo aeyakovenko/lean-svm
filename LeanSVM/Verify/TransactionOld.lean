@@ -45,9 +45,9 @@ theorem transactionStep_of_executeChainTxnWithCpi {c : Chain} (live : LiveChain 
     rwa [reapZeroLamportAccounts_eq_self_of_live live] at h
   | ok u post =>
     cases u
-    refine ⟨[.ours accounts signers data], ?_⟩
+    refine ⟨[.ours accounts signers data post.cpiCalls], ?_⟩
     have h := TransactionStep.transaction (d := d) (ReachChain.single (Step := EntryStep d)
-      (EntryStep.ours (linked := []) (returns := fun _ _ => none) policy signed bounds unlinked_nil run))
+      (EntryStep.ours (linked := []) (returns := fun _ _ => none) policy signed bounds unlinked_nil run rfl))
     rwa [reapZeroLamportAccounts_commitIx_eq_commitTx c accounts signers post live] at h
 
 /-- An older external step that is one instruction of another program under the runtime rules. It may move
@@ -148,7 +148,7 @@ private theorem entries_of_execCompiledIxs {cpi : VerifyCpiHandler}
             cases u
             rw [run] at one
             cases one
-            exact ⟨_, .ours (linked := []) (returns := fun _ _ => none) policy signed size unlinked_nil run⟩
+            exact ⟨_, .ours (linked := []) (returns := fun _ _ => none) policy signed size unlinked_nil run rfl⟩
         · simp only [ours, Bool.false_eq_true, ↓reduceIte] at one
           have notOurs : ixProgramId msg ix ≠ d.progId := fun eq => ours (beq_iff_eq.mpr eq)
           have sound := extSound _ _ _ _ _ notOurs one

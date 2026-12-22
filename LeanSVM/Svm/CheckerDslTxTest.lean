@@ -145,7 +145,7 @@ private def after : Option (UInt64 × UInt64) :=
   | .err _ _ => none
 
 private theorem open_rises :
-    ∃ c' a', Transactions deployment start c' [[.ours metas [] oneByte]] ∧
+    ∃ c' calls a', Transactions deployment start c' [[.ours metas [] oneByte calls]] ∧
       c'.accts openKey = some a' ∧ byteArrayReadU64 a'.data 0 = 1 := by
   have result : after = some (1, 10) := by decide +kernel
   unfold after at result
@@ -159,17 +159,17 @@ private theorem open_rises :
       decide +kernel
     have signed : ExtendedSignerOk deployment.isOffCurve deployment.userSigns deployment.pdaSigns [] :=
       fun _ member => absurd member List.not_mem_nil
-    have step : EntryStep deployment start (.ours metas [] oneByte) (commitIx start metas [] post) :=
+    have step : EntryStep deployment start (.ours metas [] oneByte post.cpiCalls) (commitIx start metas [] post) :=
       .ours (linked := []) (returns := fun _ _ => none) (defaultCpiHandler_satisfies_cpiPolicyNested programId)
-        signed bounds unlinked_nil run
+        signed bounds unlinked_nil run rfl
     obtain ⟨a, get, facts⟩ := Option.map_eq_some_iff.mp result
     simp only [Prod.mk.injEq] at facts
-    exact ⟨_, a, .cons (.transaction (.cons step (.nil _))) (.nil _), get, facts.1⟩
+    exact ⟨_, _, a, .cons (.transaction (.cons step (.nil _))) (.nil _), get, facts.1⟩
 
 theorem audit_complete : Audit.AllPromises := by
   refine ⟨final, ?_⟩
-  obtain ⟨c', a', run, get, one⟩ := open_rises
-  have pre : Pre (closedKey, 0, 0, start, c', [[.ours metas [] oneByte]]) :=
+  obtain ⟨c', calls, a', run, get, one⟩ := open_rises
+  have pre : Pre (closedKey, 0, 0, start, c', [[.ours metas [] oneByte calls]]) :=
     ⟨⟨account closedKey 0, by simp [start], rfl, rfl, by simp [account],
       show (byteArrayReadU64 (account closedKey 0).data 0).toNat = 0 by decide +kernel,
       show (byteArrayReadU64 (account closedKey 0).data 8).toNat = 0 by decide +kernel⟩,
