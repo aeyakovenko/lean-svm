@@ -306,7 +306,8 @@ private def peelEntryToFlat (e : Expr) : MetaM (Expr × Option Expr) := do
 /-- Core elaborator: replaces `parsePrefixStrict >>= kont` with `withPrefixFlat` in one O(1)
     proof step, then runs pure kernel-`rfl` `dsimp` + `betaReduceFinCases` to produce straight-line
     zero-allocation `SolanaM Unit` anchored to the original spec via `verifiedBody`. -/
-private def unrollEntryCore (allowPeel : Bool) (extra : Array Name) (e : Expr) : TermElabM Expr := do
+private def unrollEntryCore (allowPeel : Bool) (extra : Array Name) (e : Expr) : TermElabM Expr :=
+    DslEvent.withUnrollDepth do
   let autoDecls ← collectDslDecls e
   let (workExpr, stepPrf?) ← if allowPeel then peelEntryToFlat e else pure (e, none)
   let mut thms : SimpTheorems := {}

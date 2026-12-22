@@ -725,7 +725,12 @@ def lowerPubkeyEq4 (e : Expr) : MetaM (Expr × Option Expr) := do
   let (res, _) ← Simp.main e ctx
   return (res.expr, res.proof?)
 
-private def unrollHandlerCore (extra : Array Name) (e : Expr) : TermElabM Expr := do
+/-- Unrolling recurses once per bound value, past Lean's default limit of 512, so the unrolling
+elaborators set their own. The limit is the elaborator's only: the kernel checks the result as always. -/
+def withUnrollDepth {α : Type} (x : TermElabM α) : TermElabM α :=
+  withTheReader Core.Context (fun c => { c with maxRecDepth := max c.maxRecDepth 4096 }) x
+
+private def unrollHandlerCore (extra : Array Name) (e : Expr) : TermElabM Expr := withUnrollDepth do
   let mut thms : SimpTheorems := {}
   for n in unrollBaseDecls ++ extra do
     thms ← thms.addDeclToUnfold n

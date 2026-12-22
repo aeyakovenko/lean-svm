@@ -2,6 +2,7 @@ import LeanSVM.Verify.DslArithTest
 import LeanSVM.Verify.DslAccountsMacroTest
 import LeanSVM.Verify.DslEventTest
 import LeanSVM.Verify.DslReplayBoundTest
+import LeanSVM.Verify.DslUnrollDepthTest
 import LeanSVM.Verify.DslLoopTest
 import LeanSVM.Verify.DslMultiWriteTest
 import LeanSVM.Verify.DslBranchTest
