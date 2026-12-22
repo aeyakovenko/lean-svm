@@ -58,6 +58,7 @@ private def renderBytes (ba : ByteArray) : String :=
 /-- The section appended inside the generated namespace. -/
 private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
     (so : ByteArray) : String :=
+  let sha := CertificateSHA256.toHex (CertificateSHA256.sha256 so)
   let ds := ",\n    ".intercalate (defs.map toString)
   "\n/-! ## Front-end discharge: no premise about the program -/\n" ++
   "open LeanSVM.Compiler.SourceSimExec LeanSVM.Compiler.FrontendDischarge\n\n" ++
@@ -79,13 +80,18 @@ private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
   "      (fun cpi => cpi = defaultCpiHandler)\n" ++
   s!"      {entry} :=\n" ++
   "  supplied_eq ▸ chainRefines_of_tcb frontendTcb\n\n" ++
-  "#check @chainRefines_so\n\n" ++
+  "/-- Ties the printed hash to the bytes `chainRefines_so` speaks about. -/\n" ++
+  s!"theorem so_sha256 : sha256Hex suppliedElf = \"{sha}\" :=\n" ++
+  "  supplied_eq ▸ sha256Hex_eq_of_trace fullCert.shaTrace fullCert.hHex\n\n" ++
+  "#check @chainRefines_so\n" ++
+  "#check @so_sha256\n\n" ++
   "open Lean Elab Command in\n" ++
   "#eval show CommandElabM Unit from do\n" ++
-  "  let axs ← liftCoreM (collectAxioms ``chainRefines_so)\n" ++
+  "  let axs := (← liftCoreM (collectAxioms ``chainRefines_so)) ++\n" ++
+  "    (← liftCoreM (collectAxioms ``so_sha256))\n" ++
   "  unless axs.all ([``propext, ``Classical.choice, ``Quot.sound].contains ·) do\n" ++
   "    throwError \"unexpected axioms: {axs}\"\n" ++
-  s!"  logInfo m!\"{okMarker} axioms=\{axs}\"\n\n"
+  s!"  logInfo m!\"{okMarker} axioms=\{axs.toList.eraseDups}\"\n\n"
 
 /-- Full source of the certificate module, or why the program is outside the supported class. -/
 def renderKernelModule (env : Environment) (modName targetMod : String) (entry : Name)

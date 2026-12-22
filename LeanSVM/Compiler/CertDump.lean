@@ -364,12 +364,12 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
           "      (by decide) (hSp ▸ by decide) (hSp ▸ by decide)")
     else
       pure
-        ("    fun x _ _ hSp hRo => HostSafeCert.syscallPreservesRodata_of_checkHostSafe\n" ++
+        ("    fun x s hRic hSp hRo => HostSafeCert.syscallPreservesRodata_of_checkHostSafe\n" ++
           "      (fcert := cursorBundle.frame) (by decide) (by decide) (hSp ▸ by decide)\n" ++
-          "      (hSp ▸ by decide) hRo (hSys x hSp)",
-         "    fun x _ _ hSp _ _ => HostSafeCert.hostSafe_of_checkHostSafe\n" ++
+          "      (hSp ▸ by decide) hRo (hSys x s hRic hSp)",
+         "    fun x s hRic hSp _ _ => HostSafeCert.hostSafe_of_checkHostSafe\n" ++
           "      (fcert := cursorBundle.frame) (by decide) (by decide) (by decide)\n" ++
-          "      (by decide) (hSp ▸ by decide) (hSp ▸ by decide) (hSys x hSp)")
+          "      (by decide) (hSp ▸ by decide) (hSp ▸ by decide) (hSys x s hRic hSp)")
   let header :=
     "/- Auto-generated facts-as-data `FullCursorReplayCertificate` for\n" ++
     s!"   `{entryDecl}`\n" ++
@@ -463,7 +463,9 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
       "/-- UNPROVED premise: run-time pointer facts for `sol_sha256`, `sol_set_return_data` and\n" ++
       "    `sol_invoke_signed_c`. `--kernel-proof` refuses programs that need it. -/\n" ++
       "def SyscallWitness : Prop :=\n" ++
-      "  ∀ x : LowerObservation.Input, x.initStackSp = ExecutionContract.sbpfInitStackSp →\n" ++
+      "  ∀ (x : LowerObservation.Input) (s : SvmState),\n" ++
+      "    ExecutionContract.RuntimeInputContract x s →\n" ++
+      "    x.initStackSp = ExecutionContract.sbpfInitStackSp →\n" ++
       "    HostSafeCert.HostSyscallExtraWitness optProg machReplay.entryReplay.fc\n" ++
       "      (machReplay.helperReplays.map (·.fc))\n" ++
       "      (cursorSpillPriv optProg cursorBundle.frame machReplay x.initStackSp) x\n\n" ++

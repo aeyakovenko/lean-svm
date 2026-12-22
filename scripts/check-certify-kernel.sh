@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # End-to-end check of `lean-svm certify` (lean-svm#173). Run from the repository root.
 #   1. `--kernel-proof` passes on a 480-byte ELF and fails on the same ELF with one bit flipped.
-#   2. The `--dump-cert` output for each dynamic-pointer syscall compiles.
+#   2. Programs outside the supported class are refused.
+#   3. The `--dump-cert` output for each dynamic-pointer syscall compiles without warnings.
 set -euo pipefail
 
 lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Svm.RealBytesChainProg \
-  LeanSVM.Svm.CertSyscallProg
+  LeanSVM.Svm.CertSyscallProg Examples.Counter
 
 bin=.lake/build/bin/lean-svm
 work=.lake/build/check-certify-kernel
@@ -34,8 +35,25 @@ grep -q "decide (fullCert.elfBytes = suppliedElf)" "$work/bad.log" || {
 echo "flipped .so rejected by the kernel: OK"
 
 sys=LeanSVM.Svm.CertSyscallProg
+# Programs outside the supported class must fail, each for its own reason.
+refused() {
+  local module=$1 decl=$2 reason=$3 log="$work/$2.log"
+  if timeout 900 lake env "$bin" certify "$module" "$decl" --kernel-proof >"$log" 2>&1; then
+    echo "FAIL: $decl was accepted"
+    exit 1
+  fi
+  grep -q "$reason" "$log" || {
+    echo "FAIL: $decl was not refused with '$reason' (see $log)"
+    exit 1
+  }
+  echo "$decl refused: OK"
+}
+refused "$sys" "$sys.returnDataEntry" "program makes syscalls"
+refused "$mod" "$mod.miniMatcherEntry" "Lean rejected"
+refused Examples.Counter Examples.Counter.entrypoint "checkSpillProgFrame"
+
 for name in returnDataEntry sha256Entry invokeEntry; do
   lake env "$bin" certify "$sys" "$sys.$name" --dump-cert "$work/$name.lean" "Cert_$name" >/dev/null
-  lake env lean -R "$work" "$work/$name.lean" >/dev/null
+  lake env lean -DwarningAsError=true -R "$work" "$work/$name.lean" >/dev/null
   echo "certificate for $name compiles: OK"
 done
