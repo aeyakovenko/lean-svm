@@ -1,4 +1,5 @@
-import LeanSVM.Verify.DslCreateRecordChain
+import LeanSVM.Verify.DslCreateRecordFacts
+import LeanSVM.Verify.DslCreateRecordRent
 import LeanSVM.Verify.CpiStageTactic
 
 /-!
@@ -199,7 +200,8 @@ private theorem seeds_ok {k1 k2 : Ptr} {bump : UInt8} {s t : SvmState} {buf sig 
     decide
   exact ScratchConfined.writePdaSigner4 hB _ sig t start h
 
-/-- So `createRecord_commit` covers `create` on any chain. -/
+/-- So `createRecord_commit` covers `create` on any chain. The last conclusion is
+    `createRecordEffect_lamports`, with every hypothesis taken from `createRecord_commit`. -/
 theorem create_commit {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     (b : TxSlotBundle c ms sg ix pid ms.length) {S P T : Fin ms.length} (hS : S.val = 0) (hP : P.val = 1)
     (hT : T.val = 2) {bump : UInt8} {lamports : UInt64} (full : ∀ j : Fin ms.length, b.nonDup j = true)
@@ -209,7 +211,9 @@ theorem create_commit {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix :
     (h : create b.slotPtr b.progIdPtr bump lamports s = .ok () post) :
     let effect := createRecordEffect c pid (b.key P) (b.key T) lamports 64 [(0, 77), (56, lamports)]
     (commitIx c ms sg post).acctOrEmpty = effect ∧
-      (commitIx c ms sg post).accts (b.key T) = some (effect (b.key T)) := by
+      (commitIx c ms sg post).accts (b.key T) = some (effect (b.key T)) ∧
+      (effect (b.key P)).lamports.toNat + (effect (b.key T)).lamports.toNat =
+        (c.acctOrEmpty (b.key P)).lamports.toNat + (c.acctOrEmpty (b.key T)).lamports.toNat := by
   unfold create at h
   rw [← hS, ← hP, ← hT] at h
   obtain ⟨buf, s1, hAlloc, h⟩ := (bind_ok_iff ..).mp h
@@ -227,7 +231,8 @@ theorem create_commit {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix :
   have E := createRecord_commit (defaultCpiHandler_satisfies_cpiPolicyAgave pid) b (full S) (full P) (full T)
     (fields := .put 0 77 (.put 56 lamports .nil)) (lamports := lamports) (space := 64) (sig := sig)
     (s := s2) (post := post) frame2 hHand2 hRoom h
-  exact ⟨E.1, E.2.1⟩
+  obtain ⟨all, record, funded, fits, -, -, -, -, distinct⟩ := E
+  exact ⟨all, record, createRecordEffect_lamports distinct funded fits⟩
 
 /-- What `record_created` and `record_topped_up` say about the state after the instruction. -/
 private theorem created {payer held : UInt64} (hB : AgaveTxBounds (chain payer held) ok [payerKey] ByteArray.empty)
@@ -244,7 +249,7 @@ private theorem created {payer held : UInt64} (hB : AgaveTxBounds (chain payer h
   | ok _ post =>
     have h := create_commit (HandlerContract.canonical hB testPid) (S := ⟨0, by decide⟩) (P := ⟨1, by decide⟩)
       (T := ⟨2, by decide⟩) rfl rfl rfl full (MemStackOr.refl _ _) rfl rfl hR
-    exact ⟨post, rfl, h.2, h.1⟩
+    exact ⟨post, rfl, h.2.1, h.1⟩
 
 /-- **Kernel witness.** Only the payer signs. The run succeeds, and afterwards the record exists with the
     declared owner, lamports and contents, and the payer paid exactly that. -/
@@ -266,6 +271,24 @@ theorem record_topped_up : ∃ post, runState boundsHeld = .ok () post ∧
   obtain ⟨post, h, hT, hAll⟩ := created boundsHeld (by decide +kernel) (by decide +kernel)
   exact ⟨post, h, hT, congrFun hAll payerKey⟩
 
+/-- **Kernel witness.** The other accounts are as before at the end of the transaction, and payer and record
+    together hold what the payer held. -/
+theorem others_unchanged : ∃ post, runState bounds = .ok () post ∧
+    let after := commitIx (chain 10000 0) ok [payerKey] post
+    (∀ k, k ≠ payerKey → k ≠ recordKey →
+      (reapZeroLamportAccounts after).accts k = (chain 10000 0).accts k) ∧
+    (after.acctOrEmpty payerKey).lamports.toNat + (after.acctOrEmpty recordKey).lamports.toNat = 10000 := by
+  obtain ⟨post, h, -, hAll⟩ := created bounds (by decide +kernel) (by decide +kernel)
+  refine ⟨post, h, fun k => createRecord_others hAll fun k a found => ?_, ?_⟩
+  · change accounts 10000 0 k = some a at found
+    unfold accounts at found
+    repeat' split at found
+    all_goals simp only [Option.some.injEq, reduceCtorEq] at found
+    all_goals rw [← found]
+    all_goals simp_all
+  · rw [hAll]
+    exact createRecordEffect_lamports (by decide) (by decide) (by decide)
+
 /-- This one run with seeds for another address fails. It is an example, not a theorem about all seeds. -/
 theorem wrong_seeds : (match runState bounds 252 with | .ok _ _ => false | .err _ _ => true) = true := by
   decide +kernel
@@ -277,6 +300,31 @@ theorem owned_empty_target_rejected :
       | .ok _ _ => false
       | .err e t => e == Err.accountAlreadyInitialized && t.cpiTrace.length == 0) = true := by
   decide +kernel
+
+/-- `rentMinimum` under the given Rent sysvar: the result, or the error code. -/
+def minimum (rate threshold space : UInt64) (bound : space ≤ 10240 := by decide) : Except UInt64 UInt64 :=
+  let s : SvmState := { (SvmState.empty : SvmState) with
+    stackSp := STACK_MEM_HI, rent := ⟨rate, threshold, 50⟩ }
+  match rentMinimum space bound s with
+  | .ok v _ => .ok v
+  | .err e _ => .error e
+
+private def is (expected : UInt64) : Except UInt64 UInt64 → Bool
+  | .ok v => v == expected
+  | .error _ => false
+private def refused : Except UInt64 UInt64 → Bool
+  | .ok _ => false
+  | .error e => e == Err.invalidArgument
+
+-- Mainnet values at slot 484722873: threshold 1.0. Then the older representation with threshold 2.0.
+#guard is 754475 (minimum 2575 0x3ff0000000000000 165)
+#guard is 2039280 (minimum 3480 0x4000000000000000 165)
+#guard is 329600 (minimum 2575 0x3ff0000000000000 0)
+-- Threshold 1.5, a rate of 0 and a rate above the bound.
+#guard refused (minimum 2575 0x3ff8000000000000 165)
+#guard refused (minimum 0 0x3ff0000000000000 165)
+#guard is (293 * 0x8000000000) (minimum 0x8000000000 0x3ff0000000000000 165)
+#guard refused (minimum 0x8000000001 0x3ff0000000000000 165)
 
 end LeanSVM.Verify.DslCreateRecordTest
 

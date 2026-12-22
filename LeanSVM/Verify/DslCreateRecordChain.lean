@@ -282,8 +282,10 @@ theorem commitIx_writable_slot (c : Chain) (ms : List TxAccMeta) (sg : List Pubk
   exact ⟨j, h1, hK, hD, h⟩
 
 /-- **Chain result of `createRecord`.** After every successful run the accounts read exactly as
-    `createRecordEffect`, and the record exists. The other two facts say that its lamport arithmetic is
-    exact: `payer` had what it paid, and the target's sum does not wrap.
+    `createRecordEffect`, and the record exists. The next two facts say that its lamport arithmetic is
+    exact: `payer` had what it paid, and the target's sum does not wrap. The rest is what the step checked:
+    before, the target belonged to the System program and had no data. The first slot is the System program,
+    and `payer` and target are writable and differ.
 
     It creates a record at the account in slot `T`. It does not say which address that is: nothing here
     relates `b.key T` to the seeds. That needs a separate check before the step.
@@ -292,7 +294,8 @@ theorem commitIx_writable_slot (c : Chain) (ms : List TxAccMeta) (sg : List Pubk
     closed and removed, the address is free again.
 
     `acctOrEmpty` does not tell a missing account from an empty one. If the transaction lists another
-    writable account that does not exist, `commitIx` stores an empty entry for it.
+    writable account that does not exist, `commitIx` stores an empty entry for it until the end of the
+    transaction. `createRecord_others` (`DslCreateRecordFacts`) says that nothing remains of it then.
 
     This is the state between two instructions, where accounts with 0 lamports still exist. A record with
     0 lamports is removed at the end of the transaction. The handler that takes `lamports` from the rent rule
@@ -311,7 +314,10 @@ theorem createRecord_commit {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : 
     let paid := topUp (b.acct T).lamports lamports
     (commitIx c ms sg post).acctOrEmpty = effect ∧
       (commitIx c ms sg post).accts (b.key T) = some (effect (b.key T)) ∧
-      paid ≤ (b.acct P).lamports ∧ (b.acct T).lamports.toNat + paid.toNat < 2 ^ 64 := by
+      paid ≤ (b.acct P).lamports ∧ (b.acct T).lamports.toNat + paid.toNat < 2 ^ 64 ∧
+      ((b.acct T).owner = systemProgId ∧ (b.acct T).data.size = 0) ∧
+      (b.key S = systemProgId ∧ metaIsWritable ms (b.key P) = true ∧ metaIsWritable ms (b.key T) = true ∧
+        b.key P ≠ b.key T) := by
   obtain ⟨_, t, hOk, hEmit⟩ := (bind_ok_iff ..).mp hOk
   have hPost := emit_ok hEmit
   have hFit : Contract.Fits space.toNat fields.words := fits
@@ -343,8 +349,8 @@ theorem createRecord_commit {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : 
         (b.slot_info hj).2.2.2.1
       unfold inSpan at hy
       omega
-  have hG := guards_ok hOk
-  have hNe : P ≠ T := fun e => hG.2.2.2.1 (by rw [e])
+  have hG := (requireCreatable_ok (bind_ok_iff .. |>.mp hOk).choose_spec.choose_spec.1).2
+  have hNe : P ≠ T := fun e => hG.2.2.2 (by rw [e])
   have hWP := flag hP hG.2.1
   have hWT := flag hT hG.2.2.1
   have R := allocateRecord_ok hPol hHand hRoom (layout_of_slots b hS hP hT hNe) hOk
@@ -376,6 +382,21 @@ theorem createRecord_commit {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : 
       (b.slot_info hi).2.2.2.2.2.1
     unfold inSpan at hy
     omega
+  have hOwner0 : (b.acct T).owner = systemProgId := by
+    have hB := slot_bounds b hT
+    refine ((readPubkey_eq_of_memEqRange (s2 := b.sPre) (by omega) fun y hy => sPreMem y ?_).trans
+      (b.slot_info hT).2.2.2.2.1).symm.trans R.wasSystem
+    unfold inSpan at hy
+    omega
+  have hData0 : (b.acct T).data.size = 0 := by
+    have hB := slot_bounds b hT
+    have hL : UInt64.ofNat (b.acct T).data.size = 0 :=
+      ((readU64_eq_of_memEqRange (s2 := b.sPre) (by omega) fun y hy => sPreMem y (by
+        unfold inSpan at hy
+        omega)).trans (b.slot_info hT).2.2.2.2.2.2.1).symm.trans R.wasEmpty
+    have hN := congrArg UInt64.toNat hL
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at hN
+    exact hN
   have lamT : post.readU64 (b.slotPtr T + ABI.accLamportsOffset) =
       (b.acct T).lamports +
         topUp (b.acct T).lamports lamports := by
@@ -509,7 +530,9 @@ theorem createRecord_commit {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : 
         rw [ite_eq_right hKP]
         refine congrArg some (hR.trans ?_)
         rw [hL]
-  refine ⟨funext fun k => ?_, written _ hWT, UInt64.le_iff_toNat_le.mpr hFunds, hOver⟩
+  refine ⟨funext fun k => ?_, written _ hWT, UInt64.le_iff_toNat_le.mpr hFunds, hOver,
+    ⟨hOwner0, hData0⟩, (keyAt hS).symm.trans hG.1, hWP, hWT, fun h => hG.2.2.2 ((keyAt hP).trans (h.trans
+      (keyAt hT).symm))⟩
   by_cases hw : metaIsWritable ms k = true
   · unfold Chain.acctOrEmpty
     rw [written k hw]

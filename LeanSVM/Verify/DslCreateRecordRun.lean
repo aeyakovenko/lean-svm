@@ -94,9 +94,7 @@ private theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : Cpi
     (hLo : 200 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (L : CreateRecordLayout sysAcc payerAcc pdaAcc ownerKey) (hSysId : accKey s sysAcc = systemProgId)
     (hDistinct : accKey s payerAcc ≠ accKey s pdaAcc)
-    (hRun : (if s.readU64 (pdaAcc + ABI.accLamportsOffset) < lamports then
-        CPI.systemTransfer sysAcc payerAcc pdaAcc (lamports - s.readU64 (pdaAcc + ABI.accLamportsOffset))
-      else pure ()) s = .ok () t) :
+    (hRun : fundRecord sysAcc payerAcc pdaAcc lamports s = .ok () t) :
     let delta := topUp (s.readU64 (pdaAcc + ABI.accLamportsOffset)) lamports
     s.stackSp.toNat ≤ t.stackSp.toNat + 200 ∧ t.stackSp.toNat ≤ s.stackSp.toNat ∧
     t.cpiHandler = s.cpiHandler ∧ t.callerProgramId = s.callerProgramId ∧
@@ -109,6 +107,10 @@ private theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : Cpi
     ∀ x : Ptr, STACK_MEM_HI.toNat ≤ x.toNat → ¬ inSpan (payerAcc + ABI.accLamportsOffset) 8 x →
       ¬ inSpan (pdaAcc + ABI.accLamportsOffset) 8 x → t.mem x = s.mem x := by
   dsimp only
+  unfold fundRecord at hRun
+  obtain ⟨_, _, hHeld, hRun⟩ := (bind_ok_iff ..).mp hRun
+  change SvmStep.ok (s.readU64 (pdaAcc + ABI.accLamportsOffset)) s = _ at hHeld
+  cases hHeld
   by_cases hC : s.readU64 (pdaAcc + ABI.accLamportsOffset) < lamports
   · have hD : topUp (s.readU64 (pdaAcc + ABI.accLamportsOffset)) lamports =
         lamports - s.readU64 (pdaAcc + ABI.accLamportsOffset) := by
@@ -146,31 +148,19 @@ private theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : Cpi
     exact ⟨by omega, Nat.le_refl _, rfl, rfl, by omega, by omega, by simp, by simp, fun _ _ _ _ => rfl⟩
 
 /-- What the checks in front of the first CPI establish. -/
-theorem guards_ok {s t : SvmState} {sysAcc payerAcc pdaAcc : AccountView} {pid sig : Ptr}
-    {lamports space : UInt64}
-    (hOk : allocateRecord sysAcc payerAcc pdaAcc pid lamports space sig s = .ok () t) :
-    accKey s sysAcc = systemProgId ∧ s.mem (payerAcc + ABI.accIsWritableOffset) ≠ 0 ∧
-    s.mem (pdaAcc + ABI.accIsWritableOffset) ≠ 0 ∧ accKey s payerAcc ≠ accKey s pdaAcc ∧
-    ((if s.readU64 (pdaAcc + ABI.accLamportsOffset) < lamports then
-        CPI.systemTransfer sysAcc payerAcc pdaAcc (lamports - s.readU64 (pdaAcc + ABI.accLamportsOffset))
-      else pure ()) >>= fun _ => cpiExecAllocate sysAcc pdaAcc space sig >>= fun _ =>
-        cpiExecAssign sysAcc pdaAcc pid sig) s = .ok () t := by
-  unfold allocateRecord at hOk
+theorem requireCreatable_ok {s t : SvmState} {sysAcc payerAcc pdaAcc : AccountView}
+    (hOk : requireCreatable sysAcc payerAcc pdaAcc s = .ok () t) :
+    t = s ∧ accKey s sysAcc = systemProgId ∧ s.mem (payerAcc + ABI.accIsWritableOffset) ≠ 0 ∧
+    s.mem (pdaAcc + ABI.accIsWritableOffset) ≠ 0 ∧ accKey s payerAcc ≠ accKey s pdaAcc := by
+  unfold requireCreatable at hOk
   obtain ⟨hSys, hOk⟩ := SymExec.step_checkSystemProg hOk
   change (SolanaM.require (s.mem (payerAcc + ABI.accIsWritableOffset) != 0 &&
     s.mem (pdaAcc + ABI.accIsWritableOffset) != 0) _ >>= _) s = _ at hOk
   obtain ⟨hW, hOk⟩ := bind_require_ok hOk
   have hNe := bind_require_ok (bind_pubkeyEq_ok hOk)
-  obtain ⟨-, hOk⟩ := bind_require_ok hNe.2
+  have hLast := ((require_ok_iff ..).mp hNe.2).2
   simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hW
-  refine ⟨hSys, hW.1, hW.2, by simpa [accKey] using hNe.1, ?_⟩
-  obtain ⟨held, _, hHeld, hOk⟩ := (bind_ok_iff ..).mp hOk
-  obtain ⟨rfl, rfl⟩ := (rawLoadU64_ok_iff ..).mp hHeld
-  split
-  · rename_i h
-    rwa [ite_eq_left h] at hOk
-  · rename_i h
-    rwa [ite_eq_right h] at hOk
+  exact ⟨hLast, hSys, hW.1, hW.2, by simpa [accKey] using hNe.1⟩
 
 /-- **A successful `allocateRecord` created exactly the declared record.** -/
 theorem allocateRecord_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
@@ -181,7 +171,9 @@ theorem allocateRecord_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
     (hOk : allocateRecord sysAcc payerAcc pdaAcc ownerKey lamports space sig s = .ok () t) :
     CreateRecordPost s t sysAcc payerAcc pdaAcc ownerKey space
       (topUp (s.readU64 (pdaAcc + ABI.accLamportsOffset)) lamports) := by
-  obtain ⟨hSysId, hPW, hTW, hDist, hOk⟩ := guards_ok hOk
+  obtain ⟨_, _, hGuards, hOk⟩ := (bind_ok_iff ..).mp hOk
+  obtain ⟨hSame, hSysId, hPW, hTW, hDist⟩ := requireCreatable_ok hGuards
+  rw [hSame] at hOk
   obtain ⟨_, sTop, hTop, hOk⟩ := (bind_ok_iff ..).mp hOk
   obtain ⟨_, sAlloc, hAlloc, hAssign⟩ := (bind_ok_iff ..).mp hOk
   obtain ⟨sp1, sp1', h1, c1, hFund, hOv, hP1, hT1, f1⟩ :=

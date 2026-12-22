@@ -50,10 +50,9 @@ open LeanSVM
   let w3 ← rawLoadU64 (p + 24)
   return (w0 ||| w1 ||| w2 ||| w3) == 0
 
-/-- Turn `target` into an account of `space` zero bytes owned by the program whose id is at `pid`,
-    holding at least `lamports`. `createRecord` below is this step plus the record's fields. -/
-@[inline] def allocateRecord (sysProg payer target : AccountView) (pid : Ptr) (lamports space : UInt64)
-    (signersPtr : Ptr) : SolanaM Unit := do
+/-- The checks before a creation. Not inlined, like the other steps here: with their branches in the middle
+    of a larger entry point the strict certificate check fails. -/
+@[noinline] def requireCreatable (sysProg payer target : AccountView) : SolanaM Unit := do
   CPI.checkSystemProg sysProg
   let payerW ← AccountView.isWritable payer
   let targetW ← AccountView.isWritable target
@@ -63,10 +62,44 @@ open LeanSVM
   let len ← AccountView.dataLen target
   let unowned ← systemOwned target
   SolanaM.require (len == 0 && unowned) Err.accountAlreadyInitialized
+
+/-- `payer` pays what `target` lacks to hold `lamports`. -/
+@[noinline] def fundRecord (sysProg payer target : AccountView) (lamports : UInt64) : SolanaM Unit := do
   let held ← AccountView.lamports target
   if held < lamports then CPI.systemTransfer sysProg payer target (lamports - held)
+
+/-- Turn `target` into an account of `space` zero bytes owned by the program whose id is at `pid`,
+    holding at least `lamports`. `createRecord` below is this step plus the record's fields. -/
+@[inline] def allocateRecord (sysProg payer target : AccountView) (pid : Ptr) (lamports space : UInt64)
+    (signersPtr : Ptr) : SolanaM Unit := do
+  requireCreatable sysProg payer target
+  fundRecord sysProg payer target lamports
   cpiExecAllocate sysProg target space signersPtr
   cpiExecAssign sysProg target pid signersPtr
+
+/-- The lamports that make an account of `space` bytes rent-exempt, from the Rent sysvar. The result is
+    never 0. The program has no floating point, so it accepts the two exemption thresholds `1.0` and `2.0`
+    and rejects any other. It also rejects a rate of 0 and a rate above `2^39`, far above any real one.
+    24 stack bytes. -/
+@[noinline] def rentMinimum (space : UInt64) (_bound : space ≤ 10240) : SolanaM UInt64 := do
+  let buf ← stackAlloc 24
+  let rc ← getRent buf
+  SolanaM.require (rc == 0) rc
+  let rate ← loadU64 buf 0
+  let threshold ← loadU64 buf 8
+  SolanaM.require (rate - 1 < 0x8000000000) Err.invalidArgument
+  let base := (128 + space) * rate
+  if threshold == 0x3ff0000000000000 then return base
+  SolanaM.require (threshold == 0x4000000000000000) Err.invalidArgument
+  return base + base
+
+/-- INTERNAL, for the create handler. `allocateRecord` with the lamports from the Rent sysvar. It checks
+    neither that `target` is at its canonical address nor that `payer` signed. This module is not on the
+    audited surface, so the audit refuses a program that uses this directly. -/
+@[inline] def allocateRentExempt (sysProg payer target : AccountView) (pid : Ptr) (space : UInt64)
+    (bound : space ≤ 10240) (signersPtr : Ptr) : SolanaM Unit := do
+  let lamports ← rentMinimum space bound
+  allocateRecord sysProg payer target pid lamports space signersPtr
 
 /-- Create a record of `space` bytes at the account `target`, owned by the program whose id is at `pid`,
     and write `fields` into it. All other bytes are zero. The record holds at least `lamports`. `payer`
