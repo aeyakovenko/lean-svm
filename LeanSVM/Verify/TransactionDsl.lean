@@ -1,5 +1,6 @@
 import LeanSVM.Verify.Transaction
 import LeanSVM.Verify.TxForward
+import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.VerifiedHandler
 
 /-!
@@ -221,5 +222,48 @@ theorem holds_of_entry {n : Nat} (h : VerifiedHandler2 (Fin n) len α β) (safe 
     (now := by exact rfl)
 
 end VerifiedHandler.VerifiedHandler2
+
+namespace DslMultiWrite.VerifiedHandlerN
+
+/-- As `VerifiedHandler.holds_of_ok`, for a handler with `k` writable accounts. -/
+theorem holds_of_ok {k n : Nat} (h : VerifiedHandlerN k (Fin n) len α β) (safe : h.toUpdateN.Safe)
+    (bound : h.toUpdateN.Bounded) (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix) {st post : SvmState}
+    (same : st.mem = (serializeTx c ms sg ix pid).mem) (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot)
+    (run : h.entry getClockSlot dupErr ACC_MEM_LO st = .ok () post) (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      (h.model x c.slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ∧
+      ∀ k, (commitIx c ms sg post).accts k =
+        if metaIsWritable ms k then some ((h.model x c.slot).apply c.acctOrEmpty k) else c.accts k := by
+  obtain ⟨count, distinct⟩ := prefix_of_ok dupErr bounds same fits run
+  obtain ⟨value, w, clock, rfl, _⟩ := fwd_getClockSlot_at_entry st stack
+  have verified := h.toUpdateN.verifyAt safe bound distinct.slots (prefixIndex n count)
+    (fun j => distinct.full _ j.isLt) st same st.slot (prog := h.entry getClockSlot dupErr ACC_MEM_LO) clock (by
+      unfold VerifiedHandlerN.entry
+      rw [CheckedDispatch.bind_ok (parsePrefixStrict_valid_mem n dupErr distinct.slots count (fun j =>
+        distinct.full _ j.isLt) same)]
+      rfl)
+  have valid' := verified.valid
+  rw [run, now] at valid'
+  cases valid' with
+  | ok enabled bytes => exact ⟨count, enabled, fun k => commitIx_of_encodes bytes k⟩
+
+/-- `holds_of_ok` on the state of `EntryStep.ours`: pass it the `bounds` and `ok` of the step. -/
+theorem holds_of_entry {k n : Nat} (h : VerifiedHandlerN k (Fin n) len α β) (safe : h.toUpdateN.Safe)
+    (bound : h.toUpdateN.Bounded) (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix)
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    {returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)} {post : SvmState}
+    (ok : h.entry getClockSlot dupErr ACC_MEM_LO { serializeTxWithCpi c ms sg ix pid cpi with
+      linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post)
+    (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      (h.model x c.slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ∧
+      ∀ k, (commitIx c ms sg post).accts k =
+        if metaIsWritable ms k then some ((h.model x c.slot).apply c.acctOrEmpty k) else c.accts k :=
+  holds_of_ok h safe bound dupErr bounds (run := ok) (fits := fits) (same := by exact rfl) (stack := by exact rfl)
+    (now := by exact rfl)
+
+end DslMultiWrite.VerifiedHandlerN
 
 end LeanSVM.Verify

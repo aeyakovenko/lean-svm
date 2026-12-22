@@ -368,22 +368,22 @@ theorem enabled (safe : u.Safe) (index : ι → Fin ms.length) (slot : UInt64) :
     obtain ⟨hDist, hOk⟩ := safe x slot fs eq
     exact ⟨fun _ => ⟨fs, rfl⟩, fun _ => contractNGo_enabled k _ fs (.require true) rfl (fun _ => rfl) hDist hOk⟩
 open Contract in
-theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length)
-    (index : ι → Fin ms.length) (full : ∀ j, b.nonDup (index j) = true) (sp slot : UInt64)
-    {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
-    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w)
-    (route : prog { b.sPre with stackSp := sp } =
-      u.run clock (slotCursor b index) { b.sPre with stackSp := sp }) :
+/-- `verifySlots` from any state with the serialized memory, whatever it assumes about called programs. -/
+theorem verifyAt (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ j, b.nonDup (index j) = true) (st : SvmState)
+    (same : st.mem = b.sPre.mem) (slot : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (route : prog st = u.run clock (slotCursor b index) st) :
     let idx := fun i => index (u.targets i)
     let x := inputs c ms sg ix pid index
-    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
+    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c st
       prog (dirtyData b (slotsListN k idx)) (u.Written x slot (fun i => b.dataPtr (idx i)) b.sPre) := by
   let idx := fun i => index (u.targets i)
   let x := inputs c ms sg ix pid index
-  let st := { b.sPre with stackSp := sp }
   have result : Performs (prog st) w (fun i => b.dataPtr (idx i)) (u.eval x slot) :=
     route ▸ u.performs bound (p := slotCursor b index) (x := x) b.ixSlice_len_toNat
-      (decodeSlots b index full (MemStackOr.refl _ _)) time.run
+      (decodeSlots b index full (Query.Update.memStackOr_of_mem_eq same)) time.run
+  have before : MemStackOr b.sPre w (fun _ => False) := fun x h => (time.mem x h).trans (congrFun same x)
   dsimp only [model]
   cases eq : u.eval (inputs c ms sg ix pid index) slot with
   | error e =>
@@ -405,13 +405,26 @@ theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms s
       { runAll.weaken fun _ hx => hx.elim False.elim id with
         run := ok.trans ((CheckedDispatch.bind_ok (f := fun _ => cont) time.run).symm.trans runAll.run) }
     have bytes := encode_wordsN (s := ⟨pid, ms, sg⟩) (b := b)
-      (fun i => full (u.targets i)) hDist (fun i => (hOk i).2.2) time.mem hMem
+      (fun i => full (u.targets i)) hDist (fun i => (hOk i).2.2) before hMem
     have en : (contract (fun i => b.key (idx i)) (.ok fs)).Enabled
         (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty := by
       have h := (u.enabled safe index slot).mpr ⟨fs, eq⟩
       dsimp only [model] at h
       rwa [eq] at h
-    exact ⟨exec.run ▸ .ok en bytes, fun _ => ⟨(), tPost, exec, fs, w, eq, time.mem, hMem⟩⟩
+    exact ⟨exec.run ▸ .ok en bytes, fun _ => ⟨(), tPost, exec, fs, w, eq, before, hMem⟩⟩
+open Contract in
+/-- `verifyAt` on the serialized state of `serializeTx`. -/
+theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ j, b.nonDup (index j) = true) (sp slot : UInt64)
+    {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w)
+    (route : prog { b.sPre with stackSp := sp } =
+      u.run clock (slotCursor b index) { b.sPre with stackSp := sp }) :
+    let idx := fun i => index (u.targets i)
+    let x := inputs c ms sg ix pid index
+    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
+      prog (dirtyData b (slotsListN k idx)) (u.Written x slot (fun i => b.dataPtr (idx i)) b.sPre) :=
+  verifyAt u safe bound b index full { b.sPre with stackSp := sp } rfl slot time route
 theorem verify (safe : u.Safe) (bound : u.Bounded) (S : LocalTxSetup c ms sg ix pid)
     (index : ι → Fin ms.length) (sp slot : UInt64) {clock : SolanaM UInt64} {w : SvmState}
     {prog : SolanaM Unit} (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } slot w)
