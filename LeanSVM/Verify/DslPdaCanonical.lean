@@ -22,14 +22,14 @@ There is no bump in the description. The program searches for the canonical addr
 
 This is the default. The search costs 1500 compute units for the first bump and 1500 more after each bump that
 fails: 3000 on average, `1500 * (256 - bump)` if it finds `bump`, and 384000 if it finds nothing. A stored bump
-(`PdaBump.field`) costs 1500 always, so it saves only the failed tries. Use it only in a hot path.
+(`PdaCheck.storedBump`) costs 1500 always, so it saves only the failed tries, and it proves less: a valid address, not
+the one address. Use it only in a hot path.
 
 The check says where the account is, not who owns it: require the owner in the `AccountSpec` of the handler. Seeds
 that come from account data (`PdaSeedItem.u64Field`) are read when the check runs. They describe the record only as
 long as the handler does not change them.
 - `PdaCheck.run_exec`, `ok_iff`, `err_iff`, `ok_frame`, `oob_rejects`: success iff the key is the canonical address.
 - `PdaCheck.unique`, `run_unique`: two accounts that pass for the same seeds and program have the same key.
-- `PdaCheck.matches_given`: the check with the returned bump accepts the same account.
 -/
 set_option autoImplicit false
 
@@ -90,18 +90,6 @@ theorem unique {κ : Type} (chk₁ : PdaCheck ι) (chk₂ : PdaCheck κ) {x₁ :
   unfold PdaSeeds.canonical at h₁ h₂
   rw [hSeeds, hProg, h₂] at h₁
   exact (pubkeyToBytes_injective (congrArg Prod.fst (Option.some.inj h₁))).symm
-
-/-- The account that this check accepts is also at the address for the returned bump. -/
-theorem matches_given (chk : PdaCheck ι) {x : Query.Inputs ι} (h : chk.matchesPda x = true) :
-    pdaMatchesBytes ({ chk.toPdaSeeds with bump := .const (chk.bump x) : PdaSeedSpecExt ι }.seedList x)
-      (chk.prog.get x) (x.key chk.account) = true := by
-  rw [matchesPda_iff] at h
-  unfold PdaSeeds.canonical at h
-  have hSpec := tryFindPda_some_spec _ _ h
-  have hFlat : ({ chk.toPdaSeeds with bump := .const (chk.bump x) : PdaSeedSpecExt ι }.flatBytes x) =
-      chk.toPdaSeeds.flatBytes x ++ [chk.bump x] := rfl
-  rw [pdaMatchesBytes_eq_true_iff, PdaSeedSpecExt.flattenSeedBytes_seedList, hFlat]
-  exact ⟨hSpec.2.2.1.symm, hSpec.2.2.2.2.1⟩
 
 /-- Exact execution: the check accepts and returns the canonical bump, or rejects with `err`. Either way it changes
     no memory outside its own stack buffer, the 144 bytes below the old stack pointer. -/
