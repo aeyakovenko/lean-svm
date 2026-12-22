@@ -273,121 +273,29 @@ variable {ι α β : Type} {len : UInt64}
 variable {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop} {ok : Bool}
   {result : Pubkey → Option ChainAcct}
 
-private theorem cpiEffect_targets_ne (h : VerifiedCpiEffectHandler ι len α β)
+/-- A successful Token-2022 invocation passed its extra check. The check writes
+    nothing, so the underlying transfer commits exactly the same accounts.
+    This implication is restricted to success. A failed check need not disable SPL. -/
+private theorem spl2022_success_to_spl (h : VerifiedCpiEffectHandler ι len α β)
+    (spl : SplTransferCall ι α β) (allowKyc : Bool)
+    (hEff : h.effect = .splTransfer2022 spl allowKyc)
     (x : Query.Inputs ι) (slot : UInt64)
-    (hDist : (h.first, h.second) ∈ h.distinct ∨ (h.second, h.first) ∈ h.distinct)
-    (hEn : (h.localModel x slot).Enabled pda s c.acctOrEmpty) :
-    x.key h.first ≠ x.key h.second := by
-  unfold VerifiedCpiEffectHandler.localModel VerifiedCpiHandler2.localModel
-    Query.CpiUpdate2.localModel at hEn
-  cases hEv : h.toCpiHandler.toCpiUpdate2.eval x slot with
+    (step : (h.model x slot c.acctOrEmpty).Outcome pda s c true result) :
+    (h.toCpiHandler.splModel spl x slot c.acctOrEmpty).Outcome pda s c true result := by
+  unfold VerifiedCpiEffectHandler.model at step
+  rw [hEff] at step
+  have hEn := step.1.mp rfl
+  have hPost := step.2
+  unfold VerifiedCpiHandler2.splModel VerifiedCpiHandler2.splBody
+  unfold VerifiedCpiEffectHandler.eval at hEn hPost
+  cases hEv : h.toCpiHandler.eval x slot with
   | error _ =>
     rw [hEv] at hEn
-    exact False.elim (Bool.noConfusion hEn)
+    exact False.elim (Bool.noConfusion hEn.2.2)
   | ok r =>
-    obtain ⟨_, hFull, _, _, _⟩ := (Query.CpiUpdate2.eval_ok ..).mp hEv
-    obtain ⟨_, hDistAll, _⟩ :=
-      (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x r.1).mp hFull
-    exact hDist.elim (fun hm => hDistAll _ hm) (fun hm => (hDistAll _ hm).symm)
-
-private theorem cpiEffect_spl2022_local_enabled (h : VerifiedCpiEffectHandler ι len α β)
-    (spl : SplTransferCall ι α β) (allowKyc : Bool)
-    (hEff : h.effect = .splTransfer2022 spl allowKyc)
-    (x : Query.Inputs ι) (slot : UInt64)
-    (hEn : (h.model x slot c.acctOrEmpty).Enabled pda s c.acctOrEmpty) :
-    (h.localModel x slot).Enabled pda s c.acctOrEmpty := by
-  unfold VerifiedCpiEffectHandler.model at hEn
-  rw [hEff] at hEn
-  exact hEn.1
-
-private theorem cpiEffect_spl2022_vault_delta (h : VerifiedCpiEffectHandler ι len α β)
-    (spl : SplTransferCall ι α β) (allowKyc : Bool)
-    (hEff : h.effect = .splTransfer2022 spl allowKyc)
-    (x : Query.Inputs ι) (slot : UInt64)
-    (step : (h.model x slot c.acctOrEmpty).Outcome pda s c true result)
-    {vaultKey : Pubkey} (hNe₁ : vaultKey ≠ x.key h.first) (hNe₂ : vaultKey ≠ x.key h.second)
-    (hVaultLive : ∀ r, c.accts vaultKey = some r → r.lamports ≠ 0)
-    (hSide : vaultKey = x.key spl.src ∨ vaultKey = x.key spl.dst) :
-    match h.eval x slot with
-    | .error _ => False
-    | .ok r =>
-      (vaultKey = x.key spl.dst →
-        vaultSplBalance result vaultKey =
-          vaultSplBalance c.accts vaultKey + (spl.amount r.1 r.2.1).toNat) ∧
-      (vaultKey = x.key spl.src →
-        vaultSplBalance result vaultKey + (spl.amount r.1 r.2.1).toNat =
-          vaultSplBalance c.accts vaultKey) := by
-  have hEn := step.1.mp rfl
-  unfold VerifiedCpiEffectHandler.model at hEn
-  rw [hEff] at hEn
-  obtain ⟨_, hGrants, hEnBody⟩ := hEn
-  unfold VerifiedCpiHandler.ofExcept at hEnBody
-  cases hEv : h.eval x slot with
-  | error _ =>
-    rw [hEv] at hEnBody
-    exact False.elim (Bool.noConfusion hEnBody)
-  | ok r =>
-    rw [hEv] at hEnBody
-    simp only at hEnBody ⊢
-    obtain ⟨hOk22, hSplEn⟩ := (guardContract_enabled ..).mp hEnBody
-    let db1 := (h.localModel x slot).apply c.acctOrEmpty
-    obtain ⟨hNeSD, hLe, hNw, hWrS, _, hFitS, hWrD, _, hFitD⟩ :=
-      (Contract.splTransfer_enabled (x.key spl.src) (x.key spl.dst)
-        (spl.amount r.1 r.2.1)).mp hSplEn
-    have hDb1V : db1 vaultKey = c.acctOrEmpty vaultKey := by
-      unfold db1 VerifiedCpiEffectHandler.localModel VerifiedCpiHandler2.localModel
-        Query.CpiUpdate2.localModel
-      have hEv' : h.toCpiHandler.toCpiUpdate2.eval x slot = .ok r := hEv
-      rw [hEv']
-      simp only [Query.CpiUpdate2.localContract, Contract.apply,
-        VerifiedCpiEffectHandler.toCpiHandler, VerifiedCpiHandler2.toCpiUpdate2]
-      rw [Query.Update2.words_other (x.key h.second) vaultKey r.2.2.2 _ hNe₂,
-        Query.Update2.words_other (x.key h.first) vaultKey r.2.2.1 _ hNe₁]
-    have hFitV : 72 ≤ (c.acctOrEmpty vaultKey).data.size :=
-      hDb1V ▸ hSide.elim (fun e => e ▸ hFitS) (fun e => e ▸ hFitD)
-    have hWrV : metaIsWritable s.metas vaultKey = true :=
-      hSide.elim (fun e => e ▸ hGrants.1 _ hWrS) (fun e => e ▸ hGrants.1 _ hWrD)
-    cases hcV : c.accts vaultKey with
-    | none => simp [Chain.acctOrEmpty, hcV] at hFitV
-    | some v =>
-      have hAppEq : (h.model x slot c.acctOrEmpty).apply c.acctOrEmpty vaultKey =
-          (Contract.splTransfer db1 (x.key spl.src) (x.key spl.dst)
-            (spl.amount r.1 r.2.1)).apply db1 vaultKey := by
-        unfold VerifiedCpiEffectHandler.model
-        rw [hEff]
-        simp only [VerifiedCpiHandler2.cpiModel, VerifiedCpiHandler.ofExcept,
-          guardContract, Contract.apply, hEv, SplTransferCall.contract]
-        rfl
-      have hLam : ((h.model x slot c.acctOrEmpty).apply c.acctOrEmpty vaultKey).lamports =
-          v.lamports := by
-        rw [hAppEq, HandlerCpiWriteback.splTransfer_lamports, hDb1V]
-        simp [Chain.acctOrEmpty, hcV]
-      have hResV : result vaultKey =
-          some ((Contract.splTransfer db1 (x.key spl.src) (x.key spl.dst)
-            (spl.amount r.1 r.2.1)).apply db1 vaultKey) := by
-        have hStepEq := step.2
-        simp only [ite_true] at hStepEq
-        simp only [hStepEq, Contract.commit, hWrV, ↓reduceIte, hLam]
-        rw [hAppEq, ite_eq_right (fun hz => hVaultLive v hcV (beq_iff_eq.mp hz))]
-      have hVBal : (db1 vaultKey).splAmount = v.splAmount := by
-        rw [hDb1V]
-        simp [Chain.acctOrEmpty, hcV]
-      obtain ⟨hAmtS, hAmtD⟩ :=
-        Contract.splTransfer_amounts (db := db1) (amount := spl.amount r.1 r.2.1)
-          hNeSD hFitS hFitD
-      refine ⟨fun hDst => ?_, fun hSrc => ?_⟩
-      · have hNwV : v.splAmount.toNat + (spl.amount r.1 r.2.1).toNat < 2 ^ 64 := by
-          rw [← hDst] at hNw
-          exact hVBal ▸ hNw
-        simp only [vaultSplBalance, hResV, hcV]
-        rw [hDst, hAmtD, ← hDst, hVBal]
-        exact u64_add_toNat_noWrap hNwV
-      · have hLeV : spl.amount r.1 r.2.1 ≤ v.splAmount := by
-          rw [← hSrc] at hLe
-          exact hVBal ▸ hLe
-        simp only [vaultSplBalance, hResV, hcV]
-        rw [hSrc, hAmtS, ← hSrc, hVBal, UInt64.toNat_sub_of_le _ _ hLeV]
-        exact Nat.sub_add_cancel (UInt64.le_iff_toNat_le.mp hLeV)
+    rw [hEv] at hEn hPost
+    obtain ⟨hLoc, hGrants, hBody⟩ := hEn
+    exact ⟨iff_of_true rfl ⟨hLoc, hGrants, ((guardContract_enabled ..).mp hBody).2⟩, hPost⟩
 
 /-- **Token-2022 / Dual-SPL Deposit & Withdraw Solvency VC** for `VerifiedCpiEffectHandler`
     with `h.effect = .splTransfer2022 spl allowKyc`: automatically derives the exact vault
@@ -420,48 +328,13 @@ theorem verifiedCpiEffect_spl2022_preserves_solvency (isDeposit : Bool)
   cases ok with
   | false => exact (show result = c.accts by simpa using step.2) ▸ hSolv
   | true =>
-    have hEn := step.1.mp rfl
-    have hLocEn := cpiEffect_spl2022_local_enabled h spl allowKyc hEff x slot hEn
-    have hNe12 := cpiEffect_targets_ne h x slot hDist hLocEn
-    have hSide : vaultKey = x.key spl.src ∨ vaultKey = x.key spl.dst := by
+    have hVaultKey : vaultKey = if isDeposit then x.key spl.dst else x.key spl.src := by
       cases isDeposit
-      · exact Or.inl hVaultSide
-      · exact Or.inr hVaultSide
-    have hDelta := cpiEffect_spl2022_vault_delta h spl allowKyc hEff x slot step
-      hVaultNe₁ hVaultNe₂ hVaultLive hSide
-    cases hEv : h.eval x slot with
-    | error _ =>
-      rw [hEv] at hDelta
-      exact False.elim hDelta
-    | ok r =>
-      rw [hEv] at hDelta
-      have hLoc := hLocal r.1 r.2.1 r.2.2.1 r.2.2.2 rfl hEv
-      refine L.solvency_step_of_pair_delta hNe12 ?_ hSolv ?_
-      · intro q hq h1 h2
-        by_cases hS : q = x.key spl.src
-        · exact hSplOut q hq h1 h2 (Or.inl hS)
-        · by_cases hD : q = x.key spl.dst
-          · exact hSplOut q hq h1 h2 (Or.inr hD)
-          · have hOut : ∀ i ∈ h.footprint, q ≠ x.key i := by
-              intro i hi
-              simp only [VerifiedCpiEffectHandler.footprint, CpiEffect.footprint,
-                CpiEffect.writableSlots, hEff, List.mem_cons, List.not_mem_nil, or_false] at hi
-              rcases hi with rfl | rfl | rfl | rfl
-              · exact h1
-              · exact h2
-              · exact hS
-              · exact hD
-            rw [h.nonFootprint_unchanged x slot step hOut (by
-              rw [hEff]
-              trivial)
-              (live q hq h1 h2 hS hD)]
-      · cases isDeposit
-        · simp only [Bool.false_eq_true, ↓reduceIte] at hVaultSide hLoc
-          have hSub := hDelta.2 hVaultSide
-          omega
-        · simp only [↓reduceIte] at hVaultSide hLoc
-          have hAdd := hDelta.1 hVaultSide
-          omega
+      · exact hVaultSide
+      · exact hVaultSide
+    exact DslLedger.VerifiedCpiHandler2.preserves_solvency_of_spl_model h.toCpiHandler
+      isDeposit L vaultKey spl x slot (spl2022_success_to_spl h spl allowKyc hEff x slot step)
+      hDist hVaultKey hVaultNe₁ hVaultNe₂ hVaultLive hSplOut live hSolv hLocal
 
 /-- **Clock-Guarded Token-2022 / Dual-SPL Solvency VC** for `VerifiedCpiClockHandler`:
     lifts `verifiedCpiEffect_spl2022_preserves_solvency` directly through `h.withPreReadClock guard`. -/

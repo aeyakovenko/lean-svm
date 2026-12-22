@@ -434,10 +434,10 @@ private theorem splModel_vault_delta (spl : SplTransferCall ι α β) (x : Query
         simp only [vaultSplBalance, hResV, hcV]
         rw [hSrc, hAmtS, ← hSrc, hVBal, UInt64.toNat_sub_of_le _ _ hLeV]
         exact Nat.sub_add_cancel (UInt64.le_iff_toNat_le.mp hLeV)
-/-- **SPL Deposit/Withdraw Solvency VC**: bound to `h.after = splAfter spl`, injects
-    `vault' = vault + amt` (`isDeposit = true`) or `vault' + amt = vault` (`isDeposit = false`). -/
-theorem preserves_solvency_of_spl_vc (isDeposit : Bool) (L : LedgerSpec) (vaultKey : Pubkey)
-    (spl : SplTransferCall ι α β) (_hAfter : h.after = splAfter spl) (x : Query.Inputs ι) (slot : UInt64)
+/-- A transfer outcome suffices for the ledger argument. A guarded token model
+    can reuse it by proving the same successful outcome, including the committed accounts. -/
+theorem preserves_solvency_of_spl_model (isDeposit : Bool) (L : LedgerSpec) (vaultKey : Pubkey)
+    (spl : SplTransferCall ι α β) (x : Query.Inputs ι) (slot : UInt64)
     (step : (h.splModel spl x slot c.acctOrEmpty).Outcome pda s c ok result)
     (hDist : (h.first, h.second) ∈ h.distinct ∨ (h.second, h.first) ∈ h.distinct)
     (hVaultKey : vaultKey = if isDeposit then x.key spl.dst else x.key spl.src)
@@ -477,6 +477,31 @@ theorem preserves_solvency_of_spl_vc (isDeposit : Bool) (L : LedgerSpec) (vaultK
       have hV := hDel.2 (by simpa using hVaultKey)
       simp only [Bool.false_eq_true, ↓reduceIte] at hLoc
       omega
+
+/-- **SPL Deposit/Withdraw Solvency VC**: bound to `h.after = splAfter spl`, injects
+    `vault' = vault + amt` (`isDeposit = true`) or `vault' + amt = vault` (`isDeposit = false`). -/
+theorem preserves_solvency_of_spl_vc (isDeposit : Bool) (L : LedgerSpec) (vaultKey : Pubkey)
+    (spl : SplTransferCall ι α β) (_hAfter : h.after = splAfter spl) (x : Query.Inputs ι) (slot : UInt64)
+    (step : (h.splModel spl x slot c.acctOrEmpty).Outcome pda s c ok result)
+    (hDist : (h.first, h.second) ∈ h.distinct ∨ (h.second, h.first) ∈ h.distinct)
+    (hVaultKey : vaultKey = if isDeposit then x.key spl.dst else x.key spl.src)
+    (hVaultNe₁ : vaultKey ≠ x.key h.first) (hVaultNe₂ : vaultKey ≠ x.key h.second)
+    (hVaultLive : ∀ r, c.accts vaultKey = some r → r.lamports ≠ 0)
+    (hSplOut : ∀ k ∈ L.keys, k ≠ x.key h.first → k ≠ x.key h.second →
+      (k = x.key spl.src ∨ k = x.key spl.dst) → L.contrib k (result k) = L.contrib k (c.accts k))
+    (live : ∀ k ∈ L.keys, k ≠ x.key h.first → k ≠ x.key h.second →
+      k ≠ x.key spl.src → k ≠ x.key spl.dst → ∀ r, c.accts k = some r → r.lamports ≠ 0)
+    (hSolv : L.Solvent vaultKey c.accts)
+    (hLocal : ∀ a b fs₁ fs₂, ok = true → h.eval x slot = .ok (a, b, fs₁, fs₂) →
+      if isDeposit then
+        L.singleContrib (x.key h.first) result + L.singleContrib (x.key h.second) result ≤
+          L.singleContrib (x.key h.first) c.accts + L.singleContrib (x.key h.second) c.accts + (spl.amount a b).toNat
+      else
+        L.singleContrib (x.key h.first) result + L.singleContrib (x.key h.second) result + (spl.amount a b).toNat ≤
+          L.singleContrib (x.key h.first) c.accts + L.singleContrib (x.key h.second) c.accts) :
+    L.Solvent vaultKey result := by
+  exact preserves_solvency_of_spl_model h isDeposit L vaultKey spl x slot step hDist hVaultKey
+    hVaultNe₁ hVaultNe₂ hVaultLive hSplOut live hSolv hLocal
 
 /-- **Validated Entrypoint SPL Solvency VC**: lifts `h.splModel.Validates` (e.g. from `cpi_compose_spl`
     with `h.after = splAfter spl`) directly to `executeChainTxn` via `Contract.refines`. -/
