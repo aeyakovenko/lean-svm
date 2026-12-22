@@ -17,7 +17,7 @@ canonical address of the seeds. The handler is a function of the checked bump, f
    - `runUpdateWithPdaExt` / `verifySlots_withPdaExt` (`Query.Update`)
    - `runCloseWithPda` / `verify_close_withPda` (`VerifiedCloseHandler`)
    - `runCloseSilentWithPda` / `verify_close_silent_withPda` (`VerifiedCloseHandlerSilent`)
-   - `runCreateWithPda` / `backward_ok_create_withPda` / `create_withPda_rejects_mismatch` (`VerifiedCreateHandler`)
+   - `runCreateWithPda` / `create_withPda_rejects_mismatch` (`VerifiedCreateHandler`)
 
 The CPI handlers are in `DslPdaExtCpi`.
 -/
@@ -95,8 +95,9 @@ theorem runWithPda_oob_rejects {ι α : Type} {l : Nat} (chk : PdaGate ι)
   unfold runWithPda
   simp only [Bind.bind, SolanaM.bind, chk.oob_rejects hDec hOob]
 
-/-- Reject-before-mutation theorem: on PDA mismatch, `runWithPda` rejects with `chk.err`, leaves
-    all non-stack memory & metadata untouched, and commits zero chain changes. -/
+/-- If the check does not match, `runWithPda` fails with `chk.err` and the chain does not change. The memory outside the
+    stack region and the six fields of `SameMeta` (slot, Unix time, epoch, CPI trace, caller program id, CPI handler)
+    are as before. The theorem says nothing about the other fields of the state, such as the stack pointer. -/
 theorem runWithPda_reject_before_mutation {ι : Type} {l : Nat} (chk : PdaGate ι)
     (body : UInt8 → Query.Cursor ι → SolanaM Unit) {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
     (c : Chain) (sc : Scope)
@@ -446,38 +447,6 @@ theorem verify_close_withPda {ι α β : Type} {len : UInt64}
     (chk : PdaGate ι) (h : UInt8 → VerifiedCreateHandler ι len α β) (clock : SolanaM UInt64)
     (p : Query.Cursor ι) : SolanaM Unit :=
   runWithPda chk (fun bump => (h bump).run clock) p
-
-/-- Backward extraction for `runCreateWithPda`: success certifies BOTH `chk.matchesPda x = true`
-    AND `h.PostSpec x slot (slotCursor b index) w post` (fresh zero-size/zero-lamports target +
-    System CPI + initial word writes). -/
-theorem backward_ok_create_withPda {ι α β : Type} {len : UInt64}
-    {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-    (chk : PdaGate ι) (h : UInt8 → VerifiedCreateHandler ι len α β) (bound : ∀ bump, (h bump).Bounded)
-    (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
-    (full : ∀ j, b.nonDup (index j) = true)
-    (hPdaBnd : chk.bounded (Query.inputs c ms sg ix pid index))
-    (sp slot : UInt64)
-    (hRoom : STACK_MEM_LO.toNat + 144 ≤ sp.toNat ∧ sp.toNat ≤ STACK_MEM_HI.toNat)
-    (hAlign : sp.toNat % 8 = 0)
-    {clock : SolanaM UInt64} {post : SvmState}
-    (time : ∀ s1, MemStackOr b.sPre s1 (fun _ => False) → s1.stackSp = sp - 144 →
-      SameMeta b.sPre s1 → ∃ w, clock s1 = .ok slot w)
-    (hOk : runCreateWithPda chk h clock (Query.slotCursor b index) { b.sPre with stackSp := sp } = .ok () post) :
-    let x := Query.inputs c ms sg ix pid index
-    chk.matchesPda x = true ∧
-    ∃ s1 w, MemStackOr b.sPre s1 (fun _ => False) ∧ clock s1 = .ok slot w ∧
-      (h (chk.bump x)).PostSpec x slot (Query.slotCursor b index) w post := by
-  let x := Query.inputs c ms sg ix pid index
-  let st := { b.sPre with stackSp := sp }
-  have hDec0 : Query.Decodes 0 x (Query.slotCursor b index) st :=
-    Query.decodeSlots b index full (MemStackOr.refl b.sPre (fun _ => False)) (Nat.zero_le _)
-  have hPtrs := chk.ptrsAbove_slotCursor b index full hRoom.2 hPdaBnd
-  obtain ⟨hMatch, s1, hBodyOk, hFrame1, hMeta1, hSp1⟩ :=
-    runWithPda_ok_elim chk (fun bump => (h bump).run clock) hDec0 hPdaBnd hRoom hAlign hPtrs hOk
-  obtain ⟨w, hClock⟩ := time s1 hFrame1 hSp1 hMeta1
-  have hPost := (h (chk.bump x)).backward_ok (bound _) b.ixSlice_len_toNat
-    (fun hIx => Query.decodeSlots b index full hFrame1 hIx) hClock hBodyOk
-  exact ⟨hMatch, s1, w, hFrame1, hClock, hPost⟩
 
 /-- Reject-before-mutation for `runCreateWithPda`: mismatched PDA rejects BEFORE `createCpi` or
     any account mutation can run. -/

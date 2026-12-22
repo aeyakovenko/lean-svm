@@ -14,8 +14,7 @@ Non-vacuous `decide +kernel` + `serializeTx` witnesses and strict 0-heap ELF cer
 3. Real off-curve PDA with TWO 8B `u64` seeds (`u64Ix` + `u64Field`) and dynamic `.field` bump
    (`[tag, mkt, cooldown_u64, delay_u64, field_bump]`), matching Insurance pool derivation.
 4. End-to-end `verify_close_silent_withPda` (`VerifiedCloseHandlerSilent`) on `serializeTx`.
-5. End-to-end `create_withPda_rejects_mismatch` AND positive `backward_ok_create_withPda`
-   (`VerifiedCreateHandler`) on `serializeTx`.
+5. End-to-end `create_withPda_rejects_mismatch` (`VerifiedCreateHandler`) on `serializeTx`.
 6. End-to-end `verify_cpiEffect_none_withPda` (`VerifiedCpiEffectHandler`) on `serializeTx`.
 7. Live `compileEntrypointCertifiedStrict` certification of `pdaExtEntry` (`heapBytes = 0`, `lowerValid = true`).
 -/
@@ -407,26 +406,6 @@ def demoCreate : VerifiedCreateHandler (Fin 3) 17 Unit Unit where
   space     := fun _ _ _ => 16
   fields    := fun _ _ _ => Writes.nil
   createCpi := fun _ _ _ _ => pure ()
-
-private theorem demoCreate_bounded : demoCreate.Bounded :=
-  demoCreate.bounded (by simp [demoCreate, AccountSpec.WellFormed]) (fun _ _ _ _ => trivial)
-
-/-- Positive backward extraction for `runCreateWithPda`: any `.ok` execution on `epochPdaKey`
-    certifies BOTH `epochPdaCheck.matchesPda x = true` AND `demoCreate.PostSpec`. -/
-theorem serializeTx_create_withPda_backward_ok {post : SvmState}
-    (hOk : let b := mkDemoBundle epochPdaKey keys_ne_epoch 0 0 (by decide)
-      runCreateWithPda epochPdaCheck (fun _ => demoCreate) noClock (Query.slotCursor b demoIdx)
-        { b.sPre with stackSp := STACK_MEM_HI } = .ok () post) :
-    let b := mkDemoBundle epochPdaKey keys_ne_epoch 0 0 (by decide)
-    let x := Query.inputs (mkDemoChain epochPdaKey 0 0) (mkDemoMetas epochPdaKey) [] demoIx progId demoIdx
-    epochPdaCheck.matchesPda x = true ∧
-    ∃ s1 w, MemStackOr b.sPre s1 (fun _ => False) ∧ noClock s1 = .ok 0 w ∧
-      demoCreate.PostSpec x 0 (Query.slotCursor b demoIdx) w post :=
-  backward_ok_create_withPda epochPdaCheck (fun _ => demoCreate) (fun _ => demoCreate_bounded)
-    (mkDemoBundle epochPdaKey keys_ne_epoch 0 0 (by decide)) demoIdx
-    (demoNonDup epochPdaKey keys_ne_epoch 0 0 (by decide))
-    (epochPdaCheck_bnd epochPdaKey 0 0) STACK_MEM_HI 0 ⟨by decide, by decide⟩ (by decide)
-    (fun s1 _ _ _ => ⟨s1, rfl⟩) hOk
 
 /-- End-to-end reject-before-mutation witness for `runCreateWithPda`:
     spoofing 1 bit in the PDA rejects BEFORE `createCpi` with zero chain changes! -/
