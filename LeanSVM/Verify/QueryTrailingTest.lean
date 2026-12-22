@@ -128,11 +128,13 @@ theorem recordEntry_verified :
 def named (c : Chain) (table : Pubkey) : Pubkey := byteArrayReadPubkey (c.acctOrEmpty table).data 0
 
 /-- After a successful run: an account after the two declared ones has the key named in the table, belongs to
-the program, holds lamports, and its price is at least the floor in the table. All facts are about the accounts before. -/
+the program, holds lamports, and its price is at least the floor in the table. All facts are about the accounts
+before. -/
 theorem recordEntry_sound {t : SvmState} (ok : recordEntry ACC_MEM_LO { b.sPre with stackSp := sp } = .ok () t) :
     let table := ms[0].key
     ∃ j : Fin ms.length, 2 ≤ j.val ∧ ms[j].key = named c table ∧
-      (c.acctOrEmpty ms[j].key).owner = pid ∧ (c.acctOrEmpty ms[j].key).lamports ≠ 0 ∧ 16 ≤ (c.acctOrEmpty ms[j].key).data.size ∧
+      (c.acctOrEmpty ms[j].key).owner = pid ∧ (c.acctOrEmpty ms[j].key).lamports ≠ 0 ∧
+      16 ≤ (c.acctOrEmpty ms[j].key).data.size ∧
       byteArrayReadU64 (c.acctOrEmpty table).data 64 ≤ byteArrayReadU64 (c.acctOrEmpty ms[j].key).data 8 := by
   intro table
   obtain ⟨_, _, price, read⟩ := record.accepted (recordEntry_verified b hn full sp) ok
@@ -172,10 +174,10 @@ private def bytes (size : Nat) (words : List (Nat × UInt64)) : ByteArray :=
     ⟨Array.replicate size 0⟩
 
 /-- `kA` is the table and names `kC` with floor 3; `kC` has the price 5; `kB` is any other account. -/
-private def chain : Chain :=
+private def chain (marketLamports : UInt64 := 1) : Chain :=
   { accts := fun k =>
       if k = kA then some { key := k, lamports := 1, owner := kP, data := bytes 80 [(0, 3), (64, 3)] }
-      else if k = kC then some { key := k, lamports := 1, owner := kP, data := bytes 16 [(8, 5)] }
+      else if k = kC then some { key := k, lamports := marketLamports, owner := kP, data := bytes 16 [(8, 5)] }
       else none
     keysConsistent := fun k a found => by
       split at found
@@ -186,20 +188,24 @@ private def chain : Chain :=
 
 private def tx (market : Pubkey) : List TxAccMeta := [⟨kA, true⟩, ⟨kB, false⟩, ⟨market, false⟩]
 
-private def ran (market : Pubkey) : Bool :=
-  match recordEntry ACC_MEM_LO (serializeTx chain (tx market) [] ⟨#[]⟩ kP) with
-  | .ok _ _ => true
-  | .err _ _ => false
+/-- The error of a run, `none` if it succeeded. -/
+private def ran (market : Pubkey) (marketLamports : UInt64 := 1) : Option UInt64 :=
+  match recordEntry ACC_MEM_LO (serializeTx (chain marketLamports) (tx market) [] ⟨#[]⟩ kP) with
+  | .ok _ _ => none
+  | .err e _ => some e
 
 /-- The run succeeds and the table holds the price where it held zero. -/
 theorem record_runs :
-    ran kC = true ∧ byteArrayReadU64 (chain.acctOrEmpty kA).data 72 = 0 ∧
+    ran kC = none ∧ byteArrayReadU64 (chain.acctOrEmpty kA).data 72 = 0 ∧
     byteArrayReadU64 ((executeChainTxn chain kP (fun p s => recordEntry p s) (tx kC) []
       ⟨#[]⟩).acctOrEmpty kA).data 72 = 5 := by
   decide +kernel
 
 /-- With another account in the market's place it is refused. -/
-theorem record_refused_run : ran kB = false := by decide +kernel
+theorem record_refused_run : ran ⟨4, 0, 0, 0⟩ = some 7 := by decide +kernel
+
+/-- The market with everything right but no lamports is refused by the account check. -/
+theorem record_refused_empty : ran kC 0 = some 12 := by decide +kernel
 
 end LeanSVM.Verify.QueryTrailingTest
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.QueryTrailingTest."

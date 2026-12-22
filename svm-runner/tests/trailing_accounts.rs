@@ -142,7 +142,9 @@ fn lookup_among_trailing_accounts() {
     let foreign = Some(Market { owner_is_program: false, lamports: 10_000_000, price: 1234, len: 16 });
     assert_eq!(run(&elf, &[24], foreign, None).0, Err(9));
     assert_eq!(run(&elf, &[24], good(1234, 15), None).0, Err(10));
-    // Without lamports the account is not accepted, whatever it holds.
+    // Without lamports an account does not exist when a transaction starts: whatever was stored for it, the
+    // program sees an empty account of the system program. The lamports check itself (error 12) matters only
+    // for an account emptied earlier in the same transaction; `record_refused_empty` runs it.
     let empty = Some(Market { owner_is_program: true, lamports: 0, price: 1234, len: 16 });
-    assert_eq!(run(&elf, &[24], empty, None).0, Err(12));
+    assert_eq!(run(&elf, &[24], empty, None).0, Err(9));
 }
