@@ -123,7 +123,7 @@ private theorem prefix_of_ok {n : Nat} {α' : Type} (dupErr : UInt64) (bounds : 
   exact ⟨count, bounds, unique⟩
 
 private theorem fwd_getClockSlot_at_entry (st : SvmState) (stack : st.stackSp = STACK_MEM_HI) :
-    ∃ value w, TxExecState (fun _ => False) getClockSlot st value w ∧ value = st.slot ∧ True := by
+    ∃ value w, TxExecState (fun _ => False) getClockSlot st value w ∧ value = st.slot := by
   have room : MathSpecs.StackRoom st 41 := by
     unfold MathSpecs.StackRoom
     rw [stack]
@@ -132,7 +132,7 @@ private theorem fwd_getClockSlot_at_entry (st : SvmState) (stack : st.stackSp = 
     rw [stack]
     decide
   obtain ⟨value, w, clock, now, _⟩ := TxForward.fwd_getClockSlot st room align
-  exact ⟨value, w, clock, now, trivial⟩
+  exact ⟨value, w, clock, now⟩
 
 /-! ### What a successful entry of a handler means -/
 
@@ -151,7 +151,7 @@ theorem holds_of_ok {n : Nat} (h : VerifiedHandler (Fin n) len α β) (safe : h.
       ∀ k, (commitIx c ms sg post).accts k =
         if metaIsWritable ms k then some ((h.model x c.slot).apply c.acctOrEmpty k) else c.accts k := by
   obtain ⟨count, distinct⟩ := prefix_of_ok dupErr bounds same fits run
-  obtain ⟨value, w, clock, rfl, _⟩ := fwd_getClockSlot_at_entry st stack
+  obtain ⟨value, w, clock, rfl⟩ := fwd_getClockSlot_at_entry st stack
   have verified := h.toUpdate.verifyAt safe bound distinct.slots (prefixIndex n count) (fun j => distinct.full _ j.isLt)
     st same st.slot (prog := h.entry getClockSlot dupErr ACC_MEM_LO) clock (by
       unfold VerifiedHandler.entry
@@ -194,7 +194,7 @@ theorem holds_of_ok {n : Nat} (h : VerifiedHandler2 (Fin n) len α β) (safe : h
       ∀ k, (commitIx c ms sg post).accts k =
         if metaIsWritable ms k then some ((h.model x c.slot).apply c.acctOrEmpty k) else c.accts k := by
   obtain ⟨count, distinct⟩ := prefix_of_ok dupErr bounds same fits run
-  obtain ⟨value, w, clock, rfl, _⟩ := fwd_getClockSlot_at_entry st stack
+  obtain ⟨value, w, clock, rfl⟩ := fwd_getClockSlot_at_entry st stack
   have verified := h.toUpdate2.verifyAt safe bound distinct.slots (prefixIndex n count)
     (fun j => distinct.full _ j.isLt) st same st.slot (prog := h.entry getClockSlot dupErr ACC_MEM_LO) clock (by
       unfold VerifiedHandler2.entry
@@ -237,7 +237,7 @@ theorem holds_of_ok {k n : Nat} (h : VerifiedHandlerN k (Fin n) len α β) (safe
       ∀ k, (commitIx c ms sg post).accts k =
         if metaIsWritable ms k then some ((h.model x c.slot).apply c.acctOrEmpty k) else c.accts k := by
   obtain ⟨count, distinct⟩ := prefix_of_ok dupErr bounds same fits run
-  obtain ⟨value, w, clock, rfl, _⟩ := fwd_getClockSlot_at_entry st stack
+  obtain ⟨value, w, clock, rfl⟩ := fwd_getClockSlot_at_entry st stack
   have verified := h.toUpdateN.verifyAt safe bound distinct.slots (prefixIndex n count)
     (fun j => distinct.full _ j.isLt) st same st.slot (prog := h.entry getClockSlot dupErr ACC_MEM_LO) clock (by
       unfold VerifiedHandlerN.entry
@@ -308,7 +308,7 @@ theorem holds_of_entry {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHandler (F
         if metaIsWritable ms k then some ((h.model x c.slot).apply c.acctOrEmpty k) else c.accts k := by
   let st : SvmState := { serializeTxWithCpi c ms sg ix pid cpi with
     linkedCalleeProgs := linked, cpiReturnDataHandler := returns }
-  obtain ⟨value, w, time, now, _⟩ := fwd_getClockSlot_at_entry st (show st.stackSp = STACK_MEM_HI from rfl)
+  obtain ⟨value, w, time, now⟩ := fwd_getClockSlot_at_entry st (show st.stackSp = STACK_MEM_HI from rfl)
   obtain rfl : value = c.slot := now.trans (show st.slot = c.slot from rfl)
   exact holds_of_ok h safe bound dupErr bounds (time := time) (run := ok) (fits := fits)
     (same := show st.mem = _ from rfl)
@@ -329,5 +329,48 @@ theorem holds_of_entryNoClock {n : Nat} (h : VerifiedCpiHandler.VerifiedCloseHan
   holds_of_ok h safe bound dupErr bounds (time := fwd_pure _ 0) (run := ok) (fits := fits) (same := by exact rfl)
 
 end VerifiedCpiHandler.VerifiedCloseHandler
+
+namespace DslMultiWrite.VerifiedHandlerNEv
+
+/-- As `VerifiedHandler.holds_of_ok`, for a handler with `k` writable accounts and an event. -/
+theorem holds_of_ok {k n : Nat} (h : VerifiedHandlerNEv k (Fin n) len α β) (safe : h.toUpdateNEv.Safe)
+    (bound : h.toUpdateNEv.Bounded) (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix) {st post : SvmState}
+    (same : st.mem = (serializeTx c ms sg ix pid).mem) (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot)
+    (run : h.entry getClockSlot dupErr ACC_MEM_LO st = .ok () post) (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      (h.model x c.slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ∧
+      ∀ k, (commitIx c ms sg post).accts k =
+        if metaIsWritable ms k then some ((h.model x c.slot).apply c.acctOrEmpty k) else c.accts k := by
+  obtain ⟨count, distinct⟩ := prefix_of_ok dupErr bounds same fits run
+  obtain ⟨value, w, clock, rfl⟩ := fwd_getClockSlot_at_entry st stack
+  have verified := h.toUpdateNEv.verifyAt safe bound distinct.slots (prefixIndex n count)
+    (fun j => distinct.full _ j.isLt) st same st.slot (prog := h.entry getClockSlot dupErr ACC_MEM_LO) clock (by
+      unfold VerifiedHandlerNEv.entry
+      rw [CheckedDispatch.bind_ok (parsePrefixStrict_valid_mem n dupErr distinct.slots count (fun j =>
+        distinct.full _ j.isLt) same)]
+      rfl)
+  have valid' := verified.valid
+  rw [run, now] at valid'
+  cases valid' with
+  | ok enabled bytes => exact ⟨count, enabled, fun k => commitIx_of_encodes bytes k⟩
+
+/-- `holds_of_ok` on the state of `EntryStep.ours`: pass it the `bounds` and `ok` of the step. -/
+theorem holds_of_entry {k n : Nat} (h : VerifiedHandlerNEv k (Fin n) len α β) (safe : h.toUpdateNEv.Safe)
+    (bound : h.toUpdateNEv.Bounded) (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix)
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    {returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)} {post : SvmState}
+    (ok : h.entry getClockSlot dupErr ACC_MEM_LO { serializeTxWithCpi c ms sg ix pid cpi with
+      linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post)
+    (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      (h.model x c.slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ∧
+      ∀ k, (commitIx c ms sg post).accts k =
+        if metaIsWritable ms k then some ((h.model x c.slot).apply c.acctOrEmpty k) else c.accts k :=
+  holds_of_ok h safe bound dupErr bounds (run := ok) (fits := fits) (same := by exact rfl) (stack := by exact rfl)
+    (now := by exact rfl)
+
+end DslMultiWrite.VerifiedHandlerNEv
 
 end LeanSVM.Verify
