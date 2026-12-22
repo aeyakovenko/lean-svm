@@ -245,6 +245,10 @@ elab "step_flat " "[" ds:ident,* "]" t:term : term => do
       if (← getEnv).contains n then thms ← thms.addDeclToUnfold n
     for n in [``Step.run_bind, ``Step.run_pure, ``Query.run_bind, ``Query.run_pure] do
       thms ← thms.addConst n
+    -- the equations of the layers above this file
+    for n in [`LeanSVM.Verify.StepSpike.Body.step_bind, `LeanSVM.Verify.StepSpike.Body.step_pure] do
+      if (← getEnv).contains n then
+        thms ← thms.addConst n
     let ctx ← Simp.mkContext (config := { zeta := true, beta := true, iota := true, proj := true })
       (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
     -- `(if c then s else t).run p sc` is not reduced by `dsimp`: push `.run` into the branches, repeat
@@ -253,6 +257,12 @@ elab "step_flat " "[" ds:ident,* "]" t:term : term => do
       let (e'', _) ← dsimp cur ctx (simprocs := #[← Simp.getSimprocs])
       cur ← Meta.transform e'' (post := fun s => do
         let args := s.getAppArgs
+        if let .const n _ := s.getAppFn then
+          if n == `LeanSVM.Verify.StepSpike.Body.step && args.size == 4 && args[3]!.isAppOfArity ``ite 5 then
+            let i := args[3]!.getAppArgs
+            let step (x : Expr) := mkAppN s.getAppFn #[args[0]!, args[1]!, args[2]!, x]
+            let ty ← inferType s
+            return .done (mkApp5 (mkConst ``ite [← getLevel ty]) ty i[1]! i[2]! (step i[3]!) (step i[4]!))
         if s.getAppFn.isConstOf ``Step.run && args.size == 5 && args[2]!.isAppOfArity ``ite 5 then
           let i := args[2]!.getAppArgs
           let run (x : Expr) := mkAppN s.getAppFn #[args[0]!, args[1]!, x, args[3]!, args[4]!]
