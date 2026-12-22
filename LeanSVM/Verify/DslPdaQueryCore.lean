@@ -23,8 +23,9 @@ open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward TxCommitFrame
 def flattenSeedBytes (seeds : List ByteArray) : List UInt8 :=
   seeds.foldr (fun ba acc => ba.data.toList ++ acc) []
 
-/-- Pure `Pubkey::create_program_address` predicate (`Sha256.hash` + `Ed25519.isOffCurveBytes`). -/
-def pdaMatchesBytes (seeds : List ByteArray) (pid : Pubkey) (expected : Pubkey) : Bool :=
+/-- Pure `Pubkey::create_program_address` predicate (`Sha256.hash` + `Ed25519.isOffCurveBytes`).
+    Irreducible, so that the unifier does not evaluate the hash when it compares two checks on concrete keys. -/
+@[irreducible] def pdaMatchesBytes (seeds : List ByteArray) (pid : Pubkey) (expected : Pubkey) : Bool :=
   let digest := Sha256.hash (flattenSeedBytes seeds ++ pubkeyToBytes pid ++ pdaMarkerBytes)
   (digest == pubkeyToBytes expected) && Ed25519.isOffCurveBytes digest
 

@@ -210,8 +210,12 @@ import LeanSVM.Verify.DslForLegs
 import LeanSVM.Verify.DslPdaQueryCore
 import LeanSVM.Verify.DslPdaQuery
 import LeanSVM.Verify.DslPdaExtSpec
+import LeanSVM.Verify.DslPdaSeedTable
 import LeanSVM.Verify.DslPdaExtCore
+import LeanSVM.Verify.DslPdaGate
 import LeanSVM.Verify.DslPdaExt
+import LeanSVM.Verify.DslPdaExtCpi
+import LeanSVM.Verify.DslPdaEntry
 import LeanSVM.Verify.DslMatcherCpi
 import LeanSVM.Verify.MemBytesCore
 import LeanSVM.Verify.MemBytes
