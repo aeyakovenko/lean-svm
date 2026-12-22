@@ -270,6 +270,37 @@ theorem decodeSlots_of_txExec (b : TxSlotBundle c ms sg ix pid ms.length) (idx :
     Query.Decodes len.toNat (Query.inputs c ms sg ix pid idx) (Query.slotCursor b idx) w :=
   Query.decodeSlots b idx hNd (fun z hz => (time.mem z hz).trans (congrFun hMem z)) hIx
 
+/-- Eliminate the clock guard once, then pass the corresponding model to the base handler. -/
+theorem backward_transfer_ok_slots (spl : SplTransferCall ι α β)
+    (safe : h.base.toCpiUpdate2.Safe) (bound : h.Bounded)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
+    {hCpi : VerifyCpiHandler}
+    {st : SvmState} (hMem : st.mem = b.sPre.mem)
+    (hNd : ∀ j : ι, b.nonDup (idx j) = true) (hNeSD : idx spl.src ≠ idx spl.dst)
+    (model : VerifiedCpiEffectHandler.TransferModel h.base.effect spl pid hCpi (b.key (idx spl.tokProg)))
+    (hCleanSrc₁ : idx spl.src ≠ idx h.base.first) (hCleanSrc₂ : idx spl.src ≠ idx h.base.second)
+    (hCleanDst₁ : idx spl.dst ≠ idx h.base.first) (hCleanDst₂ : idx spl.dst ≠ idx h.base.second)
+    {clock : SolanaM UInt64} {slot : UInt64} {w post : SvmState}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (hHand : w.cpiHandler = hCpi) (hCaller : w.callerProgramId = pubkeyToBytes pid)
+    (hPriv : w.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
+    (hSpLo : spl.auth.minStack ≤ w.stackSp.toNat) (hSpHi : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hAbsent : CoversAbsentWritable b [idx spl.src, idx spl.dst, idx h.base.first, idx h.base.second])
+    (hLive₁ : (b.acct (idx h.base.first)).lamports ≠ 0)
+    (hLive₂ : (b.acct (idx h.base.second)).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable ms key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
+    (hSrcLam : post.readU64 (b.slotPtr (idx spl.src).val + ABI.accLamportsOffset) ≠ 0)
+    (hDstLam : post.readU64 (b.slotPtr (idx spl.dst).val + ABI.accLamportsOffset) ≠ 0)
+    (hOk : h.run clock (Query.slotCursor b idx) st = .ok () post) :
+    (h.guard slot).eval (Query.inputs c ms sg ix pid idx) = .ok () ∧
+    h.base.SplPostSpecSlots spl b idx slot w post := by
+  have hElim := h.run_ok_elim bound b.ixSlice_len_toNat
+    (fun hIx => Query.decodeSlots b idx hNd (fun z _ => congrFun hMem z) hIx)
+    (fun hIx => decodeSlots_of_txExec b idx hNd hMem time hIx) time.run hOk
+  exact ⟨hElim.1, h.base.backward_transfer_ok_slots spl safe bound.1 b idx hMem hNd hNeSD model
+    hCleanSrc₁ hCleanSrc₂ hCleanDst₁ hCleanDst₂ time hHand hCaller hPriv hSpLo hSpHi hAbsent
+    hLive₁ hLive₂ hLive hSrcLam hDstLam hElim.2⟩
+
 /-- Generic classic SPL (`CpiEffect.splTransfer`) post-CPI backward theorem for
     `VerifiedCpiClockHandler`: pins BOTH `(h.guard slot).eval x = .ok ()` AND `SplPostSpecSlots`. -/
 theorem backward_spl_ok_slots (spl : SplTransferCall ι α β)
@@ -296,13 +327,10 @@ theorem backward_spl_ok_slots (spl : SplTransferCall ι α β)
     (hDstLam : post.readU64 (b.slotPtr (idx spl.dst).val + ABI.accLamportsOffset) ≠ 0)
     (hOk : h.run clock (Query.slotCursor b idx) st = .ok () post) :
     (h.guard slot).eval (Query.inputs c ms sg ix pid idx) = .ok () ∧
-    h.base.SplPostSpecSlots spl b idx slot w post := by
-  have hElim := h.run_ok_elim bound b.ixSlice_len_toNat
-    (fun hIx => Query.decodeSlots b idx hNd (fun z _ => congrFun hMem z) hIx)
-    (fun hIx => decodeSlots_of_txExec b idx hNd hMem time hIx) time.run hOk
-  exact ⟨hElim.1, h.base.backward_spl_ok_slots spl hEff safe bound.1 b idx hPol hMem hNd hNeSD hTok
-    hCleanSrc₁ hCleanSrc₂ hCleanDst₁ hCleanDst₂ time hHand hCaller hPriv hSpLo hSpHi hAbsent
-    hLive₁ hLive₂ hLive hSrcLam hDstLam hElim.2⟩
+    h.base.SplPostSpecSlots spl b idx slot w post :=
+  h.backward_transfer_ok_slots spl safe bound b idx hMem hNd hNeSD (.classic hEff hPol hTok)
+    hCleanSrc₁ hCleanSrc₂ hCleanDst₁ hCleanDst₂ time hHand hCaller hPriv hSpLo hSpHi
+    hAbsent hLive₁ hLive₂ hLive hSrcLam hDstLam hOk
 
 /-- Generic dual classic SPL v1 / Token-2022 (`CpiEffect.splTransfer2022`) post-CPI backward
     theorem for `VerifiedCpiClockHandler`: pins BOTH `(h.guard slot).eval x = .ok ()` AND
@@ -331,13 +359,10 @@ theorem backward_spl2022_ok_slots (spl : SplTransferCall ι α β) (allowKyc : B
     (hDstLam : post.readU64 (b.slotPtr (idx spl.dst).val + ABI.accLamportsOffset) ≠ 0)
     (hOk : h.run clock (Query.slotCursor b idx) st = .ok () post) :
     (h.guard slot).eval (Query.inputs c ms sg ix pid idx) = .ok () ∧
-    h.base.SplPostSpecSlots spl b idx slot w post := by
-  have hElim := h.run_ok_elim bound b.ixSlice_len_toNat
-    (fun hIx => Query.decodeSlots b idx hNd (fun z _ => congrFun hMem z) hIx)
-    (fun hIx => decodeSlots_of_txExec b idx hNd hMem time hIx) time.run hOk
-  exact ⟨hElim.1, h.base.backward_spl2022_ok_slots spl allowKyc hEff safe bound.1 b idx hPol22 hMem
-    hNd hNeSD hTok hCleanSrc₁ hCleanSrc₂ hCleanDst₁ hCleanDst₂ time hHand hCaller hPriv hSpLo hSpHi
-    hAbsent hLive₁ hLive₂ hLive hSrcLam hDstLam hElim.2⟩
+    h.base.SplPostSpecSlots spl b idx slot w post :=
+  h.backward_transfer_ok_slots spl safe bound b idx hMem hNd hNeSD (.checked allowKyc hEff hPol22 hTok)
+    hCleanSrc₁ hCleanSrc₂ hCleanDst₁ hCleanDst₂ time hHand hCaller hPriv hSpLo hSpHi
+    hAbsent hLive₁ hLive₂ hLive hSrcLam hDstLam hOk
 
 /-- Convenience specialization of `backward_spl2022_ok_slots` for `token2022CpiHandler`. -/
 theorem backward_spl2022_ok_token2022CpiHandler (spl : SplTransferCall ι α β) (allowKyc : Bool)

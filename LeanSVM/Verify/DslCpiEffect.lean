@@ -1,6 +1,7 @@
 import LeanSVM.Verify.VerifiedCpiHandler
 import LeanSVM.Verify.Token2022Specs
 import LeanSVM.Verify.Token2022Cpi
+import LeanSVM.Verify.Token2022Transfer
 import LeanSVM.Verify.CpiChainStepAuto
 
 /-! First-class declarative `CpiEffect` combinator and Token-2022 170B+ ATA + mint TLV guards over
@@ -669,65 +670,8 @@ theorem TokenTransferCommit.ofTransferFrame {b : TxSlotBundle c ms sg ix pid ms.
     TokenTransferCommit b dirty sPost slots.source slots.destination amount :=
   ⟨tf.toFrame, tf.debit_le, tf.credit_fits, tf.source_amount, tf.destination_amount, tf.lamports_unchanged⟩
 
-/-- Build canonical `TxCommitFrame.TransferSlots` from any `SplTransferCall ι α β` and arbitrary
-    slot mapping `idx : ι → Fin ms.length`. -/
-def transferSlotsOf {ι α β : Type} (spl : SplTransferCall ι α β)
-    (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
-    (hNd : ∀ j : ι, b.nonDup (idx j) = true) (hNeSD : idx spl.src ≠ idx spl.dst)
-    (hTokKey : b.key (idx spl.tokProg) = splTokenProgId) : TransferSlots b where
-  token := idx spl.tokProg
-  source := idx spl.src
-  mint := idx spl.mint
-  destination := idx spl.dst
-  authority := idx spl.authAcct
-  token_nonDup := hNd spl.tokProg
-  source_nonDup := hNd spl.src
-  mint_nonDup := hNd spl.mint
-  destination_nonDup := hNd spl.dst
-  authority_nonDup := hNd spl.authAcct
-  source_ne_destination := hNeSD
-  token_key := hTokKey
-
-private theorem seedKeyPtr_props_gen {b : TxSlotBundle c ms sg ix pid ms.length}
-    {dirty : List (Fin ms.length)} {i : Fin ms.length} (hnd : b.nonDup i = true) {sMid : SvmState}
-    (hPre : MemStackOr b.sPre sMid (dirtyData b dirty)) :
-    ACC_MEM_LO.toNat ≤ (AccountView.keyPtr (b.slotPtr i.val)).toNat ∧
-    (AccountView.keyPtr (b.slotPtr i.val)).toNat + 32 < 2 ^ 64 ∧
-    readPubkey sMid (AccountView.keyPtr (b.slotPtr i.val)) = b.key i := by
-  have hInfo := b.slot_info hnd
-  have hKeyPtr : (AccountView.keyPtr (b.slotPtr i.val)).toNat = (b.slotPtr i.val).toNat + 8 :=
-    keyPtr_toNat_of_lt (by omega)
-  have hHdr := b.hdr_unchanged_of_inDirtyDataSlots hPre hnd
-  exact ⟨by omega, by omega, (b.slot_hdr_info_of_unchanged hnd hHdr).1⟩
-
-private theorem memStackOr_writeWords_dirty_gen {b : TxSlotBundle c ms sg ix pid ms.length}
-    {dirty : List (Fin ms.length)} {i : Fin ms.length} (hi : i ∈ dirty) (hnd : b.nonDup i = true)
-    {s : SvmState} {fs : Contract.Words} (hFit : Contract.Fits (b.acct i).data.size fs) :
-    MemStackOr s (Contract.writeWords (b.dataPtr i.val) s fs) (dirtyData b dirty) := by
-  induction fs generalizing s with
-  | nil => exact MemStackOr.refl s (dirtyData b dirty)
-  | cons f rest ih =>
-    have hF := hFit f List.mem_cons_self
-    have hInfo := (b.slot_info hnd).2.1
-    have hData : (b.dataPtr i.val).toNat = (b.slotPtr i.val).toNat + 88 :=
-      dataPtr_toNat_of_lt (by omega)
-    have hStep : MemStackOr s (s.writeU64 (b.dataPtr i.val + f.1) f.2) (dirtyData b dirty) := by
-      intro x hx
-      refine mem_writeU64_outside_span s (b.dataPtr i.val + f.1) x f.2 (by
-        rw [u64_add_toNat_noWrap (by omega)]
-        omega) fun hIn => hx (Or.inr (TxCommitFrame.in_dirtyData hi hnd (off := f.1) (size := 8) (by
-          change f.1.toNat + 8 ≤ (b.acct i).data.size
-          exact hF) hIn))
-    exact hStep.trans_same (ih (fun g hg => hFit g (List.mem_cons_of_mem f hg)))
-
-private theorem writeWords_meta_gen (p : Ptr) (s : SvmState) (fs : Contract.Words) :
-    (Contract.writeWords p s fs).cpiHandler = s.cpiHandler ∧
-    (Contract.writeWords p s fs).callerProgramId = s.callerProgramId ∧
-    (Contract.writeWords p s fs).callerSlotPrivileges = s.callerSlotPrivileges ∧
-    (Contract.writeWords p s fs).stackSp = s.stackSp := by
-  induction fs generalizing s with
-  | nil => exact ⟨rfl, rfl, rfl, rfl⟩
-  | cons f rest ih => exact ih (s.writeU64 (p + f.1) f.2)
+-- Preserve the names used by callers of the effect interface.
+export VerifiedCpiHandler2 (transferSlotsOf spl_after_post_slots)
 
 private theorem midState_memStackOr_gen {ι α β : Type} {len : UInt64}
     (h : VerifiedCpiEffectHandler ι len α β) (b : TxSlotBundle c ms sg ix pid ms.length)
@@ -739,71 +683,7 @@ private theorem midState_memStackOr_gen {ι α β : Type} {len : UInt64}
     MemStackOr st mid (dirtyData b [idx h.first, idx h.second]) ∧
     mid.cpiHandler = w.cpiHandler ∧ mid.callerProgramId = w.callerProgramId ∧
     mid.callerSlotPrivileges = w.callerSlotPrivileges ∧ mid.stackSp = w.stackSp := by
-  let dirty : List (Fin ms.length) := [idx h.first, idx h.second]
-  let fs₁ := (h.fields₁ a slot bVal).words
-  let fs₂ := (h.fields₂ a slot bVal).words
-  let mid1 := Contract.writeWords (b.dataPtr (idx h.first).val) w fs₁
-  have hPre1 : MemStackOr st w (dirtyData b dirty) := hW.weaken fun _ hF => False.elim hF
-  have hPre2 : MemStackOr w mid1 (dirtyData b dirty) :=
-    memStackOr_writeWords_dirty_gen (i := idx h.first) List.mem_cons_self (hNd h.first) hFit₁
-  have hPre3 : MemStackOr mid1 (Contract.writeWords (b.dataPtr (idx h.second).val) mid1 fs₂) (dirtyData b dirty) :=
-    memStackOr_writeWords_dirty_gen (i := idx h.second) (List.mem_cons_of_mem _ List.mem_cons_self)
-      (hNd h.second) hFit₂
-  obtain ⟨hH1, hC1, hP1, hS1⟩ := writeWords_meta_gen (b.dataPtr (idx h.first).val) w fs₁
-  obtain ⟨hH2, hC2, hP2, hS2⟩ := writeWords_meta_gen (b.dataPtr (idx h.second).val) mid1 fs₂
-  exact ⟨hPre1.trans_same (hPre2.trans_same hPre3),
-    hH2.trans hH1, hC2.trans hC1, hP2.trans hP1, hS2.trans hS1⟩
-
-/-- Classic SPL Token v1 post-CPI extractor over arbitrary slot index type `ι` (`idx : ι → Fin ms.length`)
-    under any `CpiPolicyAgave pid hCpi` (including both `defaultCpiHandler` and `token2022CpiHandler`). -/
-theorem spl_after_post_slots {ι α β : Type} (spl : SplTransferCall ι α β)
-    (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length) {dirty : List (Fin ms.length)}
-    {st mid post : SvmState} {hCpi : VerifyCpiHandler} {a : α} {bVal : β}
-    (hPol : CpiPolicyAgave pid hCpi) (hMem : st.mem = b.sPre.mem)
-    (hNd : ∀ j : ι, b.nonDup (idx j) = true) (hNeSD : idx spl.src ≠ idx spl.dst)
-    (hTokKey : b.key (idx spl.tokProg) = splTokenProgId)
-    (hPrefix : MemStackOr st mid (dirtyData b dirty))
-    (hHand : mid.cpiHandler = hCpi) (hCaller : mid.callerProgramId = pubkeyToBytes pid)
-    (hPriv : mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
-    (hSpLo : spl.auth.minStack ≤ mid.stackSp.toNat) (hSpHi : mid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hwDirty : ∀ j ∈ dirty, WritableSlot b j)
-    (hAbsent : CoversAbsentWritable b (idx spl.src :: idx spl.dst :: dirty))
-    (hDirtyLive : ∀ j ∈ dirty, (b.acct j).lamports ≠ 0)
-    (hLive : ∀ key, metaIsWritable ms key = true → ∀ acct, c.accts key = some acct → acct.lamports ≠ 0)
-    (hSrcLam : post.readU64 (b.slotPtr (idx spl.src).val + ABI.accLamportsOffset) ≠ 0)
-    (hDstLam : post.readU64 (b.slotPtr (idx spl.dst).val + ABI.accLamportsOffset) ≠ 0)
-    (hCleanSrc : idx spl.src ∉ dirty) (hCleanDst : idx spl.dst ∉ dirty)
-    (hRun : spl.run a bVal (Query.slotCursor b idx) mid = .ok () post) :
-    TransferFrame b dirty post (transferSlotsOf spl b idx hNd hNeSD hTokKey) (spl.amount a bVal) ∧
-    spl.auth.AuthOk (Query.inputs c ms sg ix pid idx) sg a := by
-  let x := Query.inputs c ms sg ix pid idx
-  let slots := transferSlotsOf spl b idx hNd hNeSD hTokKey
-  have hPreB : MemStackOr b.sPre mid (dirtyData b dirty) := fun z hz => (hPrefix z hz).trans (congrFun hMem z)
-  cases hAuth : spl.auth with
-  | signer auth =>
-    rw [hAuth] at hSpLo
-    have hRes := TxCommitFrame.splTransfer_of_memStackOr slots hPol hHand hPriv hMem hPrefix
-      (MemStackOr.refl post _) hwDirty hAbsent hDirtyLive hLive hSrcLam hDstLam hCleanSrc hCleanDst
-      hSpLo hSpHi
-      (by simpa [SplTransferCall.run, hAuth, slots, transferSlotsOf, SplTransferCall.authAcct,
-        SplAuthKind.acct, Query.slotCursor] using hRun)
-    exact ⟨hRes.1, by simpa [SplAuthKind.AuthOk, hAuth, x, Query.inputs, slots, transferSlotsOf,
-      SplTransferCall.authAcct, SplAuthKind.acct, TxSlotBundle.key, TxSlotBundle.accMeta] using hRes.2⟩
-  | pda auth tag seedAcct bump =>
-    rw [hAuth] at hSpLo
-    obtain ⟨hSeedLo, hSeedNW, hSeedKey⟩ := seedKeyPtr_props_gen (i := idx seedAcct) (hNd seedAcct) hPreB
-    have hRes := TxCommitFrame.splTransferSigned_of_memStackOr slots hPol hHand hPriv hMem hPrefix
-      (MemStackOr.refl post _) hwDirty hAbsent hDirtyLive hLive hSrcLam hDstLam hCleanSrc hCleanDst
-      hSpLo hSpHi hSeedLo hSeedNW
-      (by simpa [SplTransferCall.run, hAuth, slots, transferSlotsOf, SplTransferCall.authAcct,
-        SplAuthKind.acct, Query.slotCursor] using hRun)
-    refine ⟨hRes.1, fun hNotMem => ?_⟩
-    have hDer := hRes.2 (by
-      simpa [slots, transferSlotsOf, SplTransferCall.authAcct, SplAuthKind.acct,
-        hAuth, TxSlotBundle.key, TxSlotBundle.accMeta, x, Query.inputs] using hNotMem)
-    rw [hSeedKey, hCaller] at hDer
-    simpa [slots, transferSlotsOf, SplTransferCall.authAcct, SplAuthKind.acct,
-      hAuth, TxSlotBundle.key, TxSlotBundle.accMeta, x, Query.inputs] using hDer
+  exact h.toCpiHandler.midState_memStackOr_slots b idx hNd hW hFit₁ hFit₂
 
 private theorem extensionAt_of_mem_agree {s₁ s₂ : SvmState} {ptr : Ptr} {ty : UInt16}
     {rem cur payload : UInt64} (hLo : ACC_MEM_LO.toNat ≤ ptr.toNat)
@@ -916,149 +796,6 @@ theorem collateralMintSafe_zero_fee {mid : SvmState} {mint tokProg : AccountView
         | true => simp [isRejectedKycMintExtension] at hRej)
     subst hZ
     rfl
-
-private theorem writeMetasList_bind4_gen (p : Ptr) (a0 a1 a2 a3 : AccountView)
-    (w0 sg0 w1 sg1 w2 sg2 w3 sg3 : UInt8) (k : SolanaM Unit) :
-    (CPI.writeMeta p a0 w0 sg0 >>= fun _ => CPI.writeMeta (p + 16) a1 w1 sg1 >>= fun _ =>
-      CPI.writeMeta (p + 32) a2 w2 sg2 >>= fun _ => CPI.writeMeta (p + 48) a3 w3 sg3 >>= fun _ => k) =
-      (writeMetasList p [(a0, w0, sg0), (a1, w1, sg1), (a2, w2, sg2), (a3, w3, sg3)] >>=
-        fun _ => k) := by
-  simp only [writeMetasList, bind_assoc, pure_bind, u64_add_assoc, UInt64.reduceAdd]
-
-private theorem writeInfosList_bind4_gen (p : Ptr) (a0 a1 a2 a3 : AccountView) (k : SolanaM Unit) :
-    (CPI.writeAccountInfo p a0 >>= fun _ => CPI.writeAccountInfo (p + 56) a1 >>= fun _ =>
-      CPI.writeAccountInfo (p + 112) a2 >>= fun _ => CPI.writeAccountInfo (p + 168) a3 >>= fun _ => k) =
-      (writeInfosList p [a0, a1, a2, a3] >>= fun _ => k) := by
-  simp only [writeInfosList, bind_assoc, pure_bind, u64_add_assoc, UInt64.reduceAdd]
-
-private theorem mirrorExecTransferChecked_tok22_core
-    {hCpi : VerifyCpiHandler} (hPol22 : CpiPolicyAgaveToken2022 pid hCpi)
-    {tokProg src mint dst auth : AccountView} {a signersPtr : Ptr} {amount : UInt64} {decimals : UInt8}
-    {s0 sA sPost : SvmState}
-    (hHand0 : s0.cpiHandler = hCpi) (hAH : sA.cpiHandler = s0.cpiHandler)
-    (hAC : sA.callerProgramId = s0.callerProgramId)
-    (hAPriv : sA.callerSlotPrivileges = s0.callerSlotPrivileges)
-    (hASp : sA.stackSp = a) (hALo : 344 ≤ a.toNat) (hAHi : a.toNat ≤ STACK_MEM_HI.toNat)
-    (hAbvA : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → sA.mem x = s0.mem x)
-    (hA0 : sA.readU64 a = src) (hA1 : sA.readU64 (a + 8) = mint)
-    (hA2 : sA.readU64 (a + 16) = dst) (hA3 : sA.readU64 (a + 24) = auth)
-    (hTokLo : ACC_MEM_LO.toNat ≤ tokProg.toNat) (hTokNW : tokProg.toNat + 88 < 2 ^ 64)
-    (hTok22 : accKey s0 tokProg = splToken2022ProgId)
-    (hSrcW : CpiInvokeAuto.AccWindow src) (hMintW : CpiInvokeAuto.AccWindow mint)
-    (hDstW : CpiInvokeAuto.AccWindow dst) (hAuthW : CpiInvokeAuto.AccWindow auth)
-    (hExec : SplTokenSpecs.mirrorExecTransferChecked tokProg a amount decimals signersPtr sA = .ok () sPost) :
-    let buf := a - 344
-    ∃ sPrep : SvmState, ∃ proposedMem : UInt64 → UInt8, ∃ inv : CpiInvocation,
-      (∀ x : UInt64, ¬ inSpanNat buf 344 x → sPrep.mem x = sA.mem x) ∧
-      (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → sPrep.mem x = s0.mem x) ∧
-      sPrep.callerProgramId = s0.callerProgramId ∧
-      sPrep.callerSlotPrivileges = s0.callerSlotPrivileges ∧
-      inv.progKeyPtr = AccountView.keyPtr tokProg ∧
-      inv.metasPtr = buf + 40 ∧ inv.metasLen = 4 ∧
-      inv.seedsPtr = signersPtr ∧ inv.seedsLen = (if signersPtr == 0 then 0 else 1) ∧
-      inv.callerProgramId = s0.callerProgramId ∧
-      inv.callerSlotPrivileges = s0.callerSlotPrivileges ∧
-      inv.infos = [SplTokenSpecs.tcInfo sA (buf + 104) src, SplTokenSpecs.tcInfo sA (buf + 160) mint,
-        SplTokenSpecs.tcInfo sA (buf + 216) dst, SplTokenSpecs.tcInfo sA (buf + 272) auth] ∧
-      isToken2022Inv sPrep.mem inv ∧ sPrep.mem inv.dataPtr = 12 ∧
-      memReadU64 sPrep.mem (inv.dataPtr + 1) = amount ∧
-      cpiPrivilegesValid sPrep.mem inv = true ∧
-      token2022CpiHandler sPrep.mem inv = (0, proposedMem) ∧
-      (∀ info ∈ inv.infos, memReadU64 sPrep.mem (info.infoPtr + 16) = info.dataLen) ∧
-      (∀ x : UInt64, sPost.mem x =
-        if cpiAddrWritable sPrep.mem proposedMem inv x (cpiModeOf sPrep inv) then proposedMem x else sPrep.mem x) := by
-  iterate 4 replace hExec := LeanSVM.Verify.bind_loadU64_ok hExec
-  rw [u64_add_0, hA0, hA1, hA2, hA3] at hExec
-  simp only [writeMetasList_bind4_gen, writeInfosList_bind4_gen, bind_ok_iff] at hExec
-  obtain ⟨buf, s1, hAlloc, _, sD0, hD0, _, sD1, hD1, _, sD2, hD2, _, sM, hM, _, sI, hI, _, sPrep, hIx, _, _,
-    hSys, hReq0⟩ := hExec
-  obtain ⟨hRc, rfl⟩ := (require_ok_iff ..).mp hReq0
-  cases beq_iff_eq.mp hRc
-  have ⟨hBufEq, _, hs1Eq⟩ := SplTokenSpecs.stackAlloc_ok (n := 344) (by decide) (hASp ▸ hALo) hAlloc
-  obtain ⟨hNz, -⟩ := sysInvokeSignedC_ok0_elim _ _ _ _ _ _ _ hSys
-  have h344Lt : (344 : UInt64) < sA.stackSp := UInt64.lt_iff_toNat_lt.mpr
-    (Nat.lt_of_le_of_ne (show (344 : UInt64).toNat ≤ sA.stackSp.toNat from hASp ▸ hALo) fun h =>
-      hNz (UInt64.toNat_inj.mp (UInt64.toNat_zero.symm ▸ by
-        have : (344 : UInt64).toNat = 344 := rfl
-        omega)))
-  have ⟨_, bg, sc0⟩ := CpiInvokeAuto.CpiScratchBudget.alloc_frame_eq (by decide) ⟨hASp ▸ hALo, hASp ▸ hAHi⟩
-    h344Lt (hBufEq.trans (by rw [hASp])).symm
-  obtain ⟨sc1, br1, -⟩ := bg.step_op_u64 (hs1Eq ▸ sc0) (k := 328) (by decide) hD0 hD1
-  have hD2' : storeU8 (buf + 337) 0 decimals sD1 = .ok () sD2 := by
-    simpa only [storeU8, u64_add_0, u64_add_assoc, UInt64.reduceAdd] using hD2
-  obtain ⟨_, wD2⟩ := bg.storeU8_step (k := 337) (by decide) hD2'
-  have scD2 := sc1.step_storeU8 ((u64_add_0 (buf + 337)).symm ▸ bg.fit (k := 337) (w := 1) (by decide)) hD2'
-  let entries : List CpiInvokeAuto.MetaEntry := [(src, 1, 0), (mint, 0, 0), (dst, 1, 0), (auth, 0, 1)]
-  let views := [src, mint, dst, auth]
-  let L := CpiInvokeAuto.metasFirstLayout buf entries views signersPtr (if signersPtr == 0 then 0 else 1)
-  have windows : ∀ acc ∈ views, CpiInvokeAuto.AccWindow acc := fun acc ha => by
-    simp only [views, List.mem_cons, List.not_mem_nil, or_false] at ha
-    rcases ha with rfl | rfl | rfl | rfl
-    · exact hSrcW
-    · exact hMintW
-    · exact hDstW
-    · exact hAuthW
-  have ⟨hEL, hVL⟩ : entries.length = 4 ∧ views.length = 4 := ⟨rfl, rfl⟩
-  have fitL : L.Fits buf sA.stackSp := by
-    apply bg.fits_metasFirst
-    all_goals first | rfl | exact hEL ▸ hVL ▸ by decide | exact hEL ▸ by decide | exact hVL ▸ by decide | decide
-  obtain ⟨wire, mPtrEq, scU, wAllMem⟩ := bg.marshal_metasFirst_within (L := L) (wAll := 328) (kM := 40)
-    (kI := 104) (wM := 64) (wI := 224) tokProg ⟨buf + 328, 10⟩ fitL scD2 windows rfl rfl rfl rfl rfl
-    (by decide) (by decide) (by decide) (by decide) hM hI hIx
-  have signed := CpiInvokeAuto.signedCall_of_run (call := L.call) hSys
-  have hBufA : buf = a - 344 := hBufEq.trans (by rw [hASp])
-  have hPrepOut : ∀ x, ¬ inSpanNat (a - 344) 344 x → sPrep.mem x = sA.mem x := fun x hx =>
-    scU.outside x (by
-      rw [← hBufA] at hx
-      unfold inSpanNat at hx
-      have : (344 : UInt64).toNat = 344 := rfl
-      omega)
-  have hPrepAbv : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → sPrep.mem x = s0.mem x := fun x hx =>
-    (scU.agreeAccMem (hASp ▸ hAHi) x (Nat.le_trans (by decide) hx)).trans (hAbvA x hx)
-  have brPrep := (br1.preserveSpan bg (k1 := 328) (k2 := 337) (w1 := 9) (w2 := 1) (by decide) (by decide)
-    rfl (Or.inl (by decide)) wD2).preserveSpan bg (k1 := 328) (k2 := 0) (w1 := 9) (w2 := 328) (by decide)
-    (by decide) rfl (Or.inr (by decide)) (by simpa only [u64_add_0] using wAllMem)
-  have ⟨hOp12, hBytesAmt⟩ := List.cons.inj (brPrep.2 : memReadBytes sPrep.mem (buf + 328) (1 + 8) = _)
-  have hKeyPtr : (AccountView.keyPtr tokProg).toNat = tokProg.toNat + 8 := keyPtr_toNat_of_lt (by omega)
-  have hProgKey22 : readPubkey sPrep (L.call.inv sPrep).progKeyPtr = splToken2022ProgId :=
-    wire.programPtr ▸ (readPubkey_eq_of_memEqRange (by omega) fun x hx =>
-      hPrepAbv x (Nat.le_trans (by omega) hx.1)).trans hTok22
-  have h22 : isToken2022Inv sPrep.mem (L.call.inv sPrep) :=
-    (isProgInv_iff_readPubkey splToken2022ProgId sPrep _).mpr hProgKey22
-  have hCpiCall : hCpi sPrep.mem (L.call.inv sPrep) = (0, CpiInvokeAuto.proposal L.call sPrep) :=
-    hHand0 ▸ hAH ▸ scU.handler ▸ signed.success
-  have hTok22Ok : token2022CpiHandler sPrep.mem (L.call.inv sPrep) =
-      (0, CpiInvokeAuto.proposal L.call sPrep) :=
-    (hPol22.2 sPrep.mem (L.call.inv sPrep) h22).symm.trans hCpiCall
-  have hCallerEq : sPrep.callerProgramId = s0.callerProgramId := scU.caller.trans hAC
-  have hPrivEq : sPrep.callerSlotPrivileges = s0.callerSlotPrivileges := scU.privileges.trans hAPriv
-  have hInfoDataLen : ∀ info ∈ (L.call.inv sPrep).infos,
-      memReadU64 sPrep.mem (info.infoPtr + 16) = info.dataLen := by
-    intro info hMemI
-    have hDec : ∀ n p, ∀ info ∈ decodeCpiInfos sPrep.mem p n,
-        memReadU64 sPrep.mem (info.infoPtr + 16) = info.dataLen := by
-      intro n
-      induction n with
-      | zero =>
-        intro _ _ h
-        cases h
-      | succ k ih =>
-        intro p info h
-        simp only [decodeCpiInfos, List.mem_cons] at h
-        rcases h with rfl | hTail
-        · rfl
-        · exact ih (p + 56) info hTail
-    exact hDec _ _ info hMemI
-  refine ⟨sPrep, CpiInvokeAuto.proposal L.call sPrep, L.call.inv sPrep, hPrepOut, hPrepAbv,
-    hCallerEq, hPrivEq, wire.programPtr, hBufA ▸ mPtrEq,
-    (CpiInvokeAuto.IxHdrReady.of_write (bg.hi0 (w := 40) (by decide)) hIx).2.2.2.1,
-    rfl, rfl, hCallerEq, hPrivEq, ?_, h22, wire.dataPtr ▸ hOp12,
-    wire.dataPtr ▸ ((memReadU64_eq_readU64 sPrep _).trans
-      (CpiInvokeAuto.BytesReady.to_readU64 ⟨u64_add_assoc buf 328 1 ▸
-        Nat.le_of_lt (bg.lim (k := 329) (w := 8) (by decide)), hBytesAmt⟩)),
-    signed.privileges, hTok22Ok, hInfoDataLen, signed.writeback⟩
-  simpa only [show L.call.infosPtr = buf + 104 from rfl, show L.views = views from rfl, views,
-    expectedCpiInfosList, expectedCpiInfo, u64_add_assoc, UInt64.reduceAdd, hBufA] using wire.infos
 
 private theorem cpiMetaAllowsWrite_of_calleeWritable {mem : UInt64 → UInt8} {inv : CpiInvocation}
     {k : Nat} {info : CpiAccountInfo} (h : cpiCalleeIsWritable mem inv k info = true) :
@@ -1442,29 +1179,50 @@ private theorem tok22_mirror_commit {ι α β : Type} (spl : SplTransferCall ι 
   have h64v : (64 : UInt64).toNat = 64 := rfl
   have h65v : (65 : UInt64).toNat = 65 := rfl
   have h80v : ABI.accDataLenOffset.toNat = 80 := rfl
-  have hWinOf := fun (j : ι) => CpiInvokeAuto.AccWindow.of_inAccMem88
-    (by
-      have hj := b.slot_info (hNd j)
-      have hjNW := hj.2.1
-      exact ⟨Nat.le_trans (Nat.le_of_lt hStLt) hj.1, by omega⟩)
-  have hTokInfo := b.slot_info (hNd spl.tokProg)
   have hSrcInfo := b.slot_info (hNd spl.src)
   have hDstInfo := b.slot_info (hNd spl.dst)
   have hMintInfo := b.slot_info (hNd spl.mint)
   have hAuthInfo := b.slot_info (hNd spl.authAcct)
-  have hTokNW := hTokInfo.2.1
   have hSrcNW0 := hSrcInfo.2.1
   have hDstNW0 := hDstInfo.2.1
   have hMintNW0 := hMintInfo.2.1
   have hAuthNW0 := hAuthInfo.2.1
-  obtain ⟨sPrep, proposedMem, inv, hPrepOut, hPrepAbv, hPrepCaller, hPrepPriv,
-    hInvProg, hInvMetasPtr, hInvMetasLen, hInvSeedsPtr, hInvSeedsLen, hInvCaller, hInvPriv,
-    hInvInfos, h22, hOp12, hAmt, hPrivOk, hTok22Ok, hInfoDataLen, hMemPost⟩ :=
-    mirrorExecTransferChecked_tok22_core hPol22 hHand hAH hAC hAPriv hASp hALo hAHi hAbvA
-      hA0 hA1 hA2 hA3 hTokInfo.1 (by omega) ((hHdrOf spl.tokProg).1.trans hTok22)
-      (hWinOf spl.src) (hWinOf spl.mint) (hWinOf spl.dst) (hWinOf spl.authAcct) hExec
+  have prep := Token2022Transfer.mirrorExecTransferChecked_prep_slots
+    (src := idx spl.src) (mint := idx spl.mint) (dst := idx spl.dst) (auth := idx spl.authAcct)
+    (token := idx spl.tokProg) b (hNd spl.tokProg) (by
+      intro i hi
+      obtain ⟨j, _, rfl⟩ := List.mem_map.mp
+        (show i ∈ [spl.src, spl.mint, spl.dst, spl.authAcct].map idx from hi)
+      exact hNd j)
+    hHand hAH hAC hAPriv hASp hALo hAHi hAbvA hA0 hA1 hA2 hA3
+    ((hHdrOf spl.tokProg).1.trans hTok22) hExec
+  let sPrep := prep.sPrep
+  let proposedMem := prep.proposedMem
+  let inv := prep.inv
+  have hPrepOut := prep.hPrepOut
+  have hInvInfos := prep.hInvInfos
+  rw [prep.hBufEq] at hPrepOut hInvInfos
+  have hPrepAbv := prep.hPrepAbv
+  have hPrepPriv := prep.hPrepPriv
+  have hInvSeedsPtr : inv.seedsPtr = signersPtr :=
+    congrArg CpiInvocation.seedsPtr prep.hInvEq
+  have hInvSeedsLen : inv.seedsLen = (if signersPtr == 0 then 0 else 1) :=
+    congrArg CpiInvocation.seedsLen prep.hInvEq
+  have hInvCaller : inv.callerProgramId = mid.callerProgramId :=
+    (congrArg CpiInvocation.callerProgramId prep.hInvEq).trans prep.hPrepCaller
+  have hInvPriv : inv.callerSlotPrivileges = mid.callerSlotPrivileges :=
+    (congrArg CpiInvocation.callerSlotPrivileges prep.hInvEq).trans hPrepPriv
+  have hAmt := prep.hamount
+  have hPrivOk := prep.hPrivOk
+  have hInfoDataLen := prep.hInfoDataLen
+  have hMemPost : ∀ x, post.mem x =
+      if cpiAddrWritable sPrep.mem proposedMem inv x (cpiModeOf sPrep inv)
+      then proposedMem x else sPrep.mem x := prep.hMemPost
+  have h22 : isToken2022Inv sPrep.mem inv := prep.h22
+  have hTok22Ok : token2022CpiHandler sPrep.mem inv = (0, proposedMem) :=
+    (hPol22.2 sPrep.mem inv h22).symm.trans prep.hHandCall
   obtain ⟨sI, mI, dI, aI, hInf', hChk, _, hAmtLe, hBal, hPFrame, -, -⟩ :=
-    token2022_transferChecked_effect h22 hOp12 hTok22Ok
+    token2022_transferChecked_effect h22 prep.hop hTok22Ok
   have hEqInf := hInvInfos.symm.trans hInf'
   simp only [List.cons.injEq, and_true] at hEqInf
   obtain ⟨rfl, rfl, rfl, rfl⟩ := hEqInf
@@ -1932,7 +1690,8 @@ theorem token2022_transfer_exec_slots {ι α β : Type} (spl : SplTransferCall �
         hPrepOut z fun hin => by
           unfold inSpanNat at hin
           omega
-      obtain ⟨hSeedLo, hSeedNW, hSeedKey⟩ := seedKeyPtr_props_gen (i := idx seedAcct) (hNd seedAcct) hPreB
+      obtain ⟨hSeedLo, hSeedNW, hSeedKey⟩ :=
+        VerifiedCpiHandler2.seedKeyPtr_props (i := idx seedAcct) (hNd seedAcct) hPreB
       have hAuthInfo := b.slot_info (hNd spl.authAcct)
       have hAuthLo := hAuthInfo.1
       have hAuthNW := hAuthInfo.2.1
@@ -2012,17 +1771,26 @@ private theorem not_mem_pair_of_ne {α : Type} {a b k : α} (h1 : k ≠ a) (h2 :
   · exact h1 rfl
   · exact h2 rfl
 
-/-- Generic-`ι` (`idx : ι → Fin ms.length`) backward SPL transfer & commit theorem for
-    `VerifiedCpiEffectHandler ι len α β` with `h.effect = .splTransfer spl` under any
-    `CpiPolicyAgave pid hCpi` (including `defaultCpiHandler` and `token2022CpiHandler`). -/
-theorem backward_spl_ok_slots {ι α β : Type} {len : UInt64} (h : VerifiedCpiEffectHandler ι len α β)
-    (spl : SplTransferCall ι α β) (hEff : h.effect = .splTransfer spl)
+/-- The selected effect determines both the handler policy and the accepted
+program keys. The checked transfer can also target classic SPL Token. -/
+inductive TransferModel {ι α β : Type} (effect : CpiEffect ι α β) (spl : SplTransferCall ι α β)
+    (pid : Pubkey) (handler : VerifyCpiHandler) (key : Pubkey) : Prop where
+  | classic (hEff : effect = .splTransfer spl) (policy : CpiPolicyAgave pid handler)
+      (program : key = splTokenProgId)
+  | checked (allowKyc : Bool) (hEff : effect = .splTransfer2022 spl allowKyc)
+      (policy : CpiPolicyAgaveToken2022 pid handler)
+      (program : key = splTokenProgId ∨ key = splToken2022ProgId)
+
+/-- Derive the local writes and their frame once. Only the final CPI
+execution and commit depend on the selected transfer model. -/
+theorem backward_transfer_ok_slots {ι α β : Type} {len : UInt64} (h : VerifiedCpiEffectHandler ι len α β)
+    (spl : SplTransferCall ι α β)
     (safe : h.toCpiUpdate2.Safe) (bound : h.toCpiUpdate2.Bounded)
     (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
     {st : SvmState} {hCpi : VerifyCpiHandler}
-    (hPol : CpiPolicyAgave pid hCpi) (hMem : st.mem = b.sPre.mem)
+    (hMem : st.mem = b.sPre.mem)
     (hNd : ∀ j : ι, b.nonDup (idx j) = true) (hNeSD : idx spl.src ≠ idx spl.dst)
-    (hTokKey : b.key (idx spl.tokProg) = splTokenProgId)
+    (model : TransferModel h.effect spl pid hCpi (b.key (idx spl.tokProg)))
     (hCleanSrc₁ : idx spl.src ≠ idx h.first) (hCleanSrc₂ : idx spl.src ≠ idx h.second)
     (hCleanDst₁ : idx spl.dst ≠ idx h.first) (hCleanDst₂ : idx spl.dst ≠ idx h.second)
     {clock : SolanaM UInt64} {slot : UInt64} {w post : SvmState}
@@ -2038,10 +1806,12 @@ theorem backward_spl_ok_slots {ι α β : Type} {len : UInt64} (h : VerifiedCpiE
     (hOk : h.run clock (Query.slotCursor b idx) st = .ok () post) :
     h.SplPostSpecSlots spl b idx slot w post := by
   let x := Query.inputs c ms sg ix pid idx
-  have hPost := h.runP_cpi_split bound b.ixSlice_len_toNat
-    (fun hIx => Query.decodeSlots b idx hNd (fun z _ => congrFun hMem z) hIx) time.run hOk
-  refine ⟨hPost, ?_⟩
+  have hPost : h.toCpiHandler.PostSpec x slot (Query.slotCursor b idx) w post :=
+    h.toCpiHandler.backward_ok bound b.ixSlice_len_toNat
+      (fun hIx => Query.decodeSlots b idx hNd (fun z _ => congrFun hMem z) hIx) time.run hOk
+  refine ⟨h.effectPostSpec_of_postSpec hPost, ?_⟩
   obtain ⟨hIx, hSat, hDist, hRest⟩ := hPost
+  dsimp only [toCpiHandler] at hSat hDist hRest
   cases hR : h.read.eval x with
   | error _ =>
     rw [hR] at hRest
@@ -2076,14 +1846,50 @@ theorem backward_spl_ok_slots {ι α β : Type} {len : UInt64} (h : VerifiedCpiE
         rcases hj with rfl | rfl
         · exact hLive₁
         · exact hLive₂
-      have hRunSpl : spl.run a bVal (Query.slotCursor b idx)
-          (h.midState (Query.slotCursor b idx) w a slot bVal) = .ok () post := by
-        simpa [CpiEffect.AfterPost, hEff] using hRest
-      obtain ⟨hTf, hAuth⟩ := spl_after_post_slots spl b idx hPol hMem hNd hNeSD hTokKey hPref
-        (hH.trans hHand) (hCal.trans hCaller) (hPr.trans hPriv) (hSp ▸ hSpLo) (hSp ▸ hSpHi)
-        hwDirty hAbsent hDLive hLive hSrcLam hDstLam
-        (not_mem_pair_of_ne hCleanSrc₁ hCleanSrc₂) (not_mem_pair_of_ne hCleanDst₁ hCleanDst₂) hRunSpl
-      exact ⟨TokenTransferCommit.ofTransferFrame hTf, hAuth⟩
+      cases model with
+      | classic hEff hPol hTokKey =>
+        rw [hEff] at hRest
+        obtain ⟨hTf, hAuth⟩ := spl_after_post_slots spl b idx hPol hMem hNd hNeSD hTokKey hPref
+          (hH.trans hHand) (hCal.trans hCaller) (hPr.trans hPriv) (hSp ▸ hSpLo) (hSp ▸ hSpHi)
+          hwDirty hAbsent hDLive hLive hSrcLam hDstLam
+          (not_mem_pair_of_ne hCleanSrc₁ hCleanSrc₂) (not_mem_pair_of_ne hCleanDst₁ hCleanDst₂) hRest
+        exact ⟨TokenTransferCommit.ofTransferFrame hTf, hAuth⟩
+      | checked allowKyc hEff hPol22 hTok =>
+        rw [hEff] at hRest
+        obtain ⟨_, _, _, hCom, hAuth⟩ := spl2022_after_post_slots spl allowKyc b idx hPol22 hMem hNd hNeSD
+          hTok hPref (hH.trans hHand) (hCal.trans hCaller) (hPr.trans hPriv) (hSp ▸ hSpLo) (hSp ▸ hSpHi)
+          hwDirty hAbsent hDLive hLive hSrcLam hDstLam
+          (not_mem_pair_of_ne hCleanSrc₁ hCleanSrc₂) (not_mem_pair_of_ne hCleanDst₁ hCleanDst₂) hRest
+        exact ⟨hCom, hAuth⟩
+
+/-- Generic-`ι` (`idx : ι → Fin ms.length`) backward SPL transfer & commit theorem for
+    `VerifiedCpiEffectHandler ι len α β` with `h.effect = .splTransfer spl` under any
+    `CpiPolicyAgave pid hCpi` (including `defaultCpiHandler` and `token2022CpiHandler`). -/
+theorem backward_spl_ok_slots {ι α β : Type} {len : UInt64} (h : VerifiedCpiEffectHandler ι len α β)
+    (spl : SplTransferCall ι α β) (hEff : h.effect = .splTransfer spl)
+    (safe : h.toCpiUpdate2.Safe) (bound : h.toCpiUpdate2.Bounded)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
+    {st : SvmState} {hCpi : VerifyCpiHandler}
+    (hPol : CpiPolicyAgave pid hCpi) (hMem : st.mem = b.sPre.mem)
+    (hNd : ∀ j : ι, b.nonDup (idx j) = true) (hNeSD : idx spl.src ≠ idx spl.dst)
+    (hTokKey : b.key (idx spl.tokProg) = splTokenProgId)
+    (hCleanSrc₁ : idx spl.src ≠ idx h.first) (hCleanSrc₂ : idx spl.src ≠ idx h.second)
+    (hCleanDst₁ : idx spl.dst ≠ idx h.first) (hCleanDst₂ : idx spl.dst ≠ idx h.second)
+    {clock : SolanaM UInt64} {slot : UInt64} {w post : SvmState}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (hHand : w.cpiHandler = hCpi) (hCaller : w.callerProgramId = pubkeyToBytes pid)
+    (hPriv : w.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
+    (hSpLo : spl.auth.minStack ≤ w.stackSp.toNat) (hSpHi : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hAbsent : CoversAbsentWritable b [idx spl.src, idx spl.dst, idx h.first, idx h.second])
+    (hLive₁ : (b.acct (idx h.first)).lamports ≠ 0) (hLive₂ : (b.acct (idx h.second)).lamports ≠ 0)
+    (hLive : ∀ key, metaIsWritable ms key = true → ∀ a, c.accts key = some a → a.lamports ≠ 0)
+    (hSrcLam : post.readU64 (b.slotPtr (idx spl.src).val + ABI.accLamportsOffset) ≠ 0)
+    (hDstLam : post.readU64 (b.slotPtr (idx spl.dst).val + ABI.accLamportsOffset) ≠ 0)
+    (hOk : h.run clock (Query.slotCursor b idx) st = .ok () post) :
+    h.SplPostSpecSlots spl b idx slot w post :=
+  h.backward_transfer_ok_slots spl safe bound b idx hMem hNd hNeSD (.classic hEff hPol hTokKey)
+    hCleanSrc₁ hCleanSrc₂ hCleanDst₁ hCleanDst₂ time hHand hCaller hPriv hSpLo hSpHi
+    hAbsent hLive₁ hLive₂ hLive hSrcLam hDstLam hOk
 
 /-- Convenience specialization of `backward_spl_ok_slots` for `defaultCpiHandler`. -/
 theorem backward_spl_ok_defaultCpiHandler {ι α β : Type} {len : UInt64}
@@ -2137,62 +1943,10 @@ theorem backward_spl2022_ok_slots {ι α β : Type} {len : UInt64} (h : Verified
     (hSrcLam : post.readU64 (b.slotPtr (idx spl.src).val + ABI.accLamportsOffset) ≠ 0)
     (hDstLam : post.readU64 (b.slotPtr (idx spl.dst).val + ABI.accLamportsOffset) ≠ 0)
     (hOk : h.run clock (Query.slotCursor b idx) st = .ok () post) :
-    h.SplPostSpecSlots spl b idx slot w post := by
-  let x := Query.inputs c ms sg ix pid idx
-  have hPost := h.runP_cpi_split bound b.ixSlice_len_toNat
-    (fun hIx => Query.decodeSlots b idx hNd (fun z _ => congrFun hMem z) hIx) time.run hOk
-  refine ⟨hPost, ?_⟩
-  obtain ⟨hIx, hSat, hDist, hRest⟩ := hPost
-  cases hR : h.read.eval x with
-  | error _ =>
-    rw [hR] at hRest
-    exact False.elim hRest
-  | ok a =>
-    rw [hR] at hRest
-    dsimp only at hRest ⊢
-    cases hC : (h.compute a slot).eval with
-    | error _ =>
-      rw [hC] at hRest
-      exact False.elim hRest
-    | ok bVal =>
-      rw [hC] at hRest
-      have hEv : h.toCpiUpdate2.eval x slot =
-          .ok (a, bVal, (h.fields₁ a slot bVal).words, (h.fields₂ a slot bVal).words) := by
-        have hFull : (guardedRead h.specs h.errAlias h.distinct h.read).eval x = .ok a :=
-          (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mpr ⟨hSat, hDist, hR⟩
-        have hIx' : ¬ x.ix.size < len.toNat := Nat.not_lt.mpr hIx
-        simp only [Query.CpiUpdate2.eval, toCpiUpdate2, toCpiHandler, VerifiedCpiHandler2.toCpiUpdate2,
-          hIx', ↓reduceIte, Bind.bind, Except.bind, hFull, hC, Pure.pure, Except.pure]
-      obtain ⟨_, hWr₁, _, hFit₁, hWr₂, _, hFit₂⟩ := safe x slot _ _ _ _ hEv
-      obtain ⟨hPref, hH, hCal, hPr, hSp⟩ := midState_memStackOr_gen h b idx hNd time.mem hFit₁ hFit₂
-      have hwDirty : ∀ j ∈ [idx h.first, idx h.second], WritableSlot b j := by
-        intro j hj
-        simp only [List.mem_cons, List.not_mem_nil, or_false] at hj
-        rcases hj with rfl | rfl
-        · exact ⟨hNd h.first, hWr₁⟩
-        · exact ⟨hNd h.second, hWr₂⟩
-      have hDLive : ∀ j ∈ [idx h.first, idx h.second], (b.acct j).lamports ≠ 0 := by
-        intro j hj
-        simp only [List.mem_cons, List.not_mem_nil, or_false] at hj
-        rcases hj with rfl | rfl
-        · exact hLive₁
-        · exact hLive₂
-      have hRun22 : CpiEffect.runSplTransfer2022 spl allowKyc a bVal (Query.slotCursor b idx)
-          (h.midState (Query.slotCursor b idx) w a slot bVal) = .ok () post := by
-        have hAfter : h.toCpiHandler.PostSpec x slot (Query.slotCursor b idx) w post :=
-          h.toCpiHandler.backward_ok bound b.ixSlice_len_toNat
-            (fun hIx => Query.decodeSlots b idx hNd (fun z _ => congrFun hMem z) hIx) time.run hOk
-        obtain ⟨_, _, _, hAfterRest⟩ := hAfter
-        dsimp only [toCpiHandler] at hAfterRest
-        rw [hR] at hAfterRest
-        dsimp only at hAfterRest
-        rw [hC] at hAfterRest
-        simpa [hEff, CpiEffect.toAfter, midState] using hAfterRest
-      obtain ⟨_, _, _, hCom, hAuth⟩ := spl2022_after_post_slots spl allowKyc b idx hPol22 hMem hNd hNeSD
-        hTok hPref (hH.trans hHand) (hCal.trans hCaller) (hPr.trans hPriv) (hSp ▸ hSpLo) (hSp ▸ hSpHi)
-        hwDirty hAbsent hDLive hLive hSrcLam hDstLam
-        (not_mem_pair_of_ne hCleanSrc₁ hCleanSrc₂) (not_mem_pair_of_ne hCleanDst₁ hCleanDst₂) hRun22
-      exact ⟨hCom, hAuth⟩
+    h.SplPostSpecSlots spl b idx slot w post :=
+  h.backward_transfer_ok_slots spl safe bound b idx hMem hNd hNeSD (.checked allowKyc hEff hPol22 hTok)
+    hCleanSrc₁ hCleanSrc₂ hCleanDst₁ hCleanDst₂ time hHand hCaller hPriv hSpLo hSpHi
+    hAbsent hLive₁ hLive₂ hLive hSrcLam hDstLam hOk
 
 /-- Convenience specialization of `backward_spl2022_ok_slots` for `token2022CpiHandler`. -/
 theorem backward_spl2022_ok_token2022CpiHandler {ι α β : Type} {len : UInt64}

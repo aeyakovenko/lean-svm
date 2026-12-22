@@ -113,8 +113,13 @@ private theorem writeInfosList_bind4 (p : Ptr) (a0 a1 a2 a3 : AccountView) (k : 
       CPI.writeAccountInfo (p + 112) a2 >>= fun _ => CPI.writeAccountInfo (p + 168) a3 >>= fun _ => k) =
       (writeInfosList p [a0, a1, a2, a3] >>= fun _ => k) := by
   simp only [writeInfosList, bind_assoc, pure_bind, u64_add_assoc, UInt64.reduceAdd]
-noncomputable def mirrorExecTransferChecked_prep
-    (b : TxSlotBundle c metas signers ix pid count) (nd : ∀ i, b.nonDup i = true) {src dst mint auth : Fin count}
+
+/-- Preparing the call needs non-duplicate slots only for the token program
+and the four accounts in the transfer. Other transaction slots may alias. -/
+noncomputable def mirrorExecTransferChecked_prep_slots
+    (b : TxSlotBundle c metas signers ix pid count) {src dst mint auth : Fin count}
+    (ndToken : b.nonDup token = true)
+    (nd : ∀ i ∈ [src, mint, dst, auth], b.nonDup i = true)
     {a signersPtr : Ptr} {amount : UInt64} {decimals : UInt8} {s0 sA sPost : SvmState}
     (hHand0 : s0.cpiHandler = hCpi) (hAH : sA.cpiHandler = s0.cpiHandler)
     (hAC : sA.callerProgramId = s0.callerProgramId) (hAPriv : sA.callerSlotPrivileges = s0.callerSlotPrivileges)
@@ -156,9 +161,9 @@ noncomputable def mirrorExecTransferChecked_prep
     let L := CpiInvokeAuto.metasFirstLayout buf entries views signersPtr (if signersPtr == 0 then 0 else 1)
     have ⟨hEL, hVL⟩ : entries.length = 4 ∧ views.length = 4 := ⟨rfl, rfl⟩
     have windows : ∀ acc ∈ views, CpiInvokeAuto.AccWindow acc := fun acc ha => by
-      obtain ⟨i, _, rfl⟩ := List.mem_map.mp
+      obtain ⟨i, hi, rfl⟩ := List.mem_map.mp
         (show acc ∈ [src, mint, dst, auth].map (fun i => b.slotPtr i.val) from ha)
-      exact CpiInvokeAuto.AccWindow.of_inAccMem88 ((inAccMem_slot (nd i)).mono (by omega))
+      exact CpiInvokeAuto.AccWindow.of_inAccMem88 ((inAccMem_slot (nd i hi)).mono (by omega))
     have fitL : L.Fits buf sA.stackSp := by
       apply bg.fits_metasFirst
       all_goals first | rfl | exact hEL ▸ hVL ▸ by decide | exact hEL ▸ by decide | exact hVL ▸ by decide | decide
@@ -177,7 +182,7 @@ noncomputable def mirrorExecTransferChecked_prep
       rfl (Or.inl (by decide)) wD2).preserveSpan bg (k1 := 328) (k2 := 0) (w1 := 9) (w2 := 328) (by decide)
       (by decide) rfl (Or.inr (by decide)) (by simpa only [u64_add_0] using wAllMem)
     have ⟨hOp12, hBytesAmt⟩ := List.cons.inj (brPrep.2 : memReadBytes sPrep.mem (buf + 328) (1 + 8) = _)
-    obtain ⟨progLo, progHi, progKey, -⟩ := SlotPtrFacts.of b (nd token)
+    obtain ⟨progLo, progHi, progKey, -⟩ := SlotPtrFacts.of b ndToken
     have hProgKey22 : readPubkey sPrep (L.call.inv sPrep).progKeyPtr = splToken2022ProgId :=
       wire.programPtr ▸ (readPubkey_of_accMem (by omega) (by omega) hPrepAbv).trans hTok22
     exact ⟨⟨buf, sPrep, CpiInvokeAuto.proposal L.call sPrep, L.call.inv sPrep, rfl, hBufEq.trans (by rw [hASp]),
@@ -193,6 +198,24 @@ noncomputable def mirrorExecTransferChecked_prep
       wire.dataPtr ▸ hOp12, wire.dataPtr ▸ ((memReadU64_eq_readU64 sPrep _).trans
         (CpiInvokeAuto.BytesReady.to_readU64 ⟨u64_add_assoc buf 328 1 ▸
           Nat.le_of_lt (bg.lim (k := 329) (w := 8) (by decide)), hBytesAmt⟩))⟩⟩
+
+/-- Compatibility entry point for callers with a bound on the full transaction. -/
+noncomputable def mirrorExecTransferChecked_prep
+    (b : TxSlotBundle c metas signers ix pid count) (nd : ∀ i, b.nonDup i = true) {src dst mint auth : Fin count}
+    {a signersPtr : Ptr} {amount : UInt64} {decimals : UInt8} {s0 sA sPost : SvmState}
+    (hHand0 : s0.cpiHandler = hCpi) (hAH : sA.cpiHandler = s0.cpiHandler)
+    (hAC : sA.callerProgramId = s0.callerProgramId) (hAPriv : sA.callerSlotPrivileges = s0.callerSlotPrivileges)
+    (hASp : sA.stackSp = a) (hALo : 344 ≤ a.toNat) (hAHi : a.toNat ≤ STACK_MEM_HI.toNat)
+    (hAbvA : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → sA.mem x = s0.mem x)
+    (hA0 : sA.readU64 a = b.slotPtr src.val) (hA1 : sA.readU64 (a + 8) = b.slotPtr mint.val)
+    (hA2 : sA.readU64 (a + 16) = b.slotPtr dst.val) (hA3 : sA.readU64 (a + 24) = b.slotPtr auth.val)
+    (hTok22 : accKey s0 (b.slotPtr token.val) = splToken2022ProgId)
+    (hExec : mirrorExecTransferChecked (b.slotPtr token.val) a amount decimals signersPtr sA = .ok () sPost) :
+    MirrorTransferPrep (token := token) b src dst mint auth a signersPtr amount hCpi s0 sA sPost :=
+  mirrorExecTransferChecked_prep_slots (src := src) (dst := dst) (mint := mint) (auth := auth)
+    b (nd token) (fun i _ => nd i) hHand0 hAH hAC hAPriv hASp hALo hAHi hAbvA
+    hA0 hA1 hA2 hA3 hTok22 hExec
+
 private theorem alloc_store4_ptrs
     {n : UInt64} {v0 v1 v2 v3 : UInt64} {s0 t : SvmState} {k : Ptr → SolanaM Unit}
     (hAlign : (n + 7 &&& 18446744073709551608) = n) (hn : 32 ≤ n.toNat)
@@ -339,6 +362,27 @@ variable {b : TxSlotBundle c metas signers ix pid count} {src dst mint auth : Fi
   (p : MirrorTransferPrep (token := token) b src dst mint auth a signersPtr amount hCpi s0 sA sPost)
   (nd : ∀ i, b.nonDup i = true) {dirty : List (Fin count)}
   (pre : MemStackOr b.sPre s0 (TxCommitFrame.dirtyData b dirty))
+
+/-- Each decoded account info carries the length stored in its descriptor.
+Derive the readback from the decoding equation, keeping the record constructor unchanged. -/
+theorem MirrorTransferPrep.hInfoDataLen :
+    ∀ info ∈ p.inv.infos, memReadU64 p.sPrep.mem (info.infoPtr + 16) = info.dataLen := by
+  have readback : ∀ n ptr, ∀ info ∈ decodeCpiInfos p.sPrep.mem ptr n,
+      memReadU64 p.sPrep.mem (info.infoPtr + 16) = info.dataLen := by
+    intro n
+    induction n with
+    | zero =>
+      intro _ _ h
+      cases h
+    | succ n ih =>
+      intro ptr info h
+      simp only [decodeCpiInfos, List.mem_cons] at h
+      rcases h with rfl | tail
+      · rfl
+      · exact ih (ptr + 56) info tail
+  rw [p.hInvEq]
+  exact readback _ _
+
 include nd pre
 private theorem MirrorTransferPrep.keyOf (i : Fin count) :
     readPubkey p.sPrep (AccountView.keyPtr (b.slotPtr i.val)) = b.key i := by
