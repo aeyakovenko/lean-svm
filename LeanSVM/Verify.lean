@@ -200,3 +200,8 @@ import LeanSVM.Verify.DslArithU128
 import LeanSVM.Verify.DslIdTableCore
 import LeanSVM.Verify.DslIdTableExec
 import LeanSVM.Verify.DslIdTable
+import LeanSVM.Verify.DslCpiMintBurn
+import LeanSVM.Verify.DslCpiSignedBurnStage
+import LeanSVM.Verify.DslCpiBurnBackward
+import LeanSVM.Verify.DslCpiBurnSigned
+import LeanSVM.Verify.DslCpiBurnCommit

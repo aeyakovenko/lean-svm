@@ -184,6 +184,57 @@ namespace LeanSVM.CPI
   let rc ← sysInvokeSignedC buf infos 3 0 0
   SolanaM.require (rc == 0) rc
 
+/-- Shared outlined 4-arg `Burn` PDA-signed CPI executor (compiled ONCE per binary!).
+    `accs3Ptr` points to `[account, mint, pdaAuthority]` (3 × 8B `AccountView` pointers).
+    Stack layout (272 bytes total, 0 heap!). -/
+@[noinline] def cpiExecBurn (tokProg : AccountView) (accs3Ptr : Ptr)
+    (amount : UInt64) (signersPtr : Ptr) : SolanaM Unit := do
+  let account      ← loadU64 accs3Ptr 0
+  let mint         ← loadU64 accs3Ptr 8
+  let pdaAuthority ← loadU64 accs3Ptr 16
+  let buf ← stackAlloc 272
+  let metas := buf + 40
+  let infos := buf + 88
+  let data  := buf + 256
+  -- Instruction data: `[8, amount_le8]` (9 bytes)
+  storeU8  data 0 8
+  storeU64 data 1 amount
+  -- AccountMetas: [account(W), mint(W), pdaAuthority(S)]
+  writeMeta metas        account      1 0
+  writeMeta (metas + 16) mint         1 0
+  writeMeta (metas + 32) pdaAuthority 0 1
+  -- AccountInfos
+  writeAccountInfo infos         account
+  writeAccountInfo (infos + 56)  mint
+  writeAccountInfo (infos + 112) pdaAuthority
+  -- SolInstruction
+  writeInstruction buf (AccountView.keyPtr tokProg) metas 3 data 9
+  let rc ← sysInvokeSignedC buf infos 3 signersPtr 1
+  SolanaM.require (rc == 0) rc
+
+/-- Invoke SPL Token OR SPL Token-2022 `Burn` (opcode 8) WITH a 3-seed PDA signer
+    `[tag(4B), keySeed(32B), bump(1B)]`! Mirrors `tokenMintToSigned` (96B caller stack, 0 heap!). -/
+@[inline] def tokenBurnSigned (tokenProg account mint pdaAuthority : AccountView)
+    (amount : UInt64) (tagU32 : UInt32) (keySeedPtr : Ptr) (bump : UInt8) : SolanaM Unit := do
+  let sbuf ← stackAlloc 96
+  storeU64 sbuf 0  account
+  storeU64 sbuf 8  mint
+  storeU64 sbuf 16 pdaAuthority
+  let seedBuf    := sbuf + 24
+  let seedsArr   := sbuf + 32
+  let signersArr := sbuf + 80
+  storeU32 seedBuf 0 tagU32
+  storeU8  seedBuf 4 bump
+  storeU64 seedsArr 0  seedBuf
+  storeU64 seedsArr 8  4
+  storeU64 seedsArr 16 keySeedPtr
+  storeU64 seedsArr 24 32
+  storeU64 seedsArr 32 (seedBuf + 4)
+  storeU64 seedsArr 40 1
+  storeU64 signersArr 0 seedsArr
+  storeU64 signersArr 8 3
+  cpiExecBurn tokenProg sbuf amount signersArr
+
 /-- Invoke Solana `SystemProgram::Transfer` (opcode 2u32) to transfer `lamports`
     from transaction signer `fromAcc` to `toAcc`.
     Stack layout (200 bytes total, 0 heap!). -/

@@ -70,4 +70,8 @@ import LeanSVM.Compiler.SpillTransferTest
 import LeanSVM.Verify.ChainExtFreeAssignTest
 import LeanSVM.Verify.DslWritesExtTest
 import LeanSVM.Verify.DslCpiMintBurnTest
+import LeanSVM.Verify.DslCpiBurnSignedTest
+import LeanSVM.Verify.DslCpiBurnWitnessState
+import LeanSVM.Verify.DslCpiBurnWitnessReady
+import LeanSVM.Verify.DslCpiBurnWitnessTest
 import Examples.JoinPerfRegression

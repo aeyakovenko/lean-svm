@@ -8,16 +8,15 @@ import LeanSVM.Verify.Hygiene
 
 Regression, theorem-witness, `#guard`, and strict compiler certification suite for
 `LeanSVM.Verify.DslCpiMintBurn`:
-1. **Conditional skip-CPI (`whenCalleeSpec`, `skipIfZero`, `toCpiEffectWhenNonZero`):**
-   - `mintIncentiveHandler` (`SplMintToCall.toCpiEffectWhenNonZero`) and `burnRewardHandler`
-     (`SplBurnCall.toCpiEffectWhenNonZero`) both skip the CPI when `amount == 0` with `post = mid`
-     and `post.cpiTrace = []` (zero CPI trace!).
-2. **SPL `MintTo` & `Burn` `Contract` soundness, readback, and framing:**
-   - Supply & balance deltas (`splMintToContract_amounts`, `splBurnContract_amounts`),
-     1-line `nonFootprint_unchanged`, and `protects_effect` for both handlers.
+1. **Conditional skip-CPI (`whenCalleeSpec`, `toCpiEffectWhenNonZero`):** `mintIncentiveHandler` and
+   `burnRewardHandler` leave the CPI trace empty when `amount == 0`.
+2. **SPL `MintTo` & `Burn` `Contract` soundness, readback, and framing:** supply and balance deltas,
+   `nonFootprint_unchanged`, and `protects_effect`.
 3. **Executable `#guard` checks & concrete `Contract.apply` / skip-CPI witnesses.**
-4. **Live `compileEntrypointCertifiedStrict` 0-heap gate** on both `mintIncentiveEntry` and
+4. **Live `compileEntrypointCertifiedStrict` 0-heap gate** on `mintIncentiveEntry` and
    `burnRewardEntry`, plus `Hygiene.auditNamespace`.
+
+The PDA-signed `Burn` handler is tested in `DslCpiBurnSignedTest`.
 -/
 set_option autoImplicit false
 
@@ -31,18 +30,18 @@ open LeanSVM.Verify.DslEvent
 /-! ### 1. Declarative `MintTo` (Skip-When-Zero) & `Burn` (Skip-When-Zero) Handlers -/
 
 abbrev Slot6 := Fin 6
-private abbrev sCfg   : Slot6 := ⟨0, by decide⟩
-private abbrev sUser  : Slot6 := ⟨1, by decide⟩
-private abbrev sMint  : Slot6 := ⟨2, by decide⟩
-private abbrev sTok   : Slot6 := ⟨3, by decide⟩
-private abbrev sAuth  : Slot6 := ⟨4, by decide⟩
-private abbrev sProg  : Slot6 := ⟨5, by decide⟩
+abbrev sCfg   : Slot6 := ⟨0, by decide⟩
+abbrev sUser  : Slot6 := ⟨1, by decide⟩
+abbrev sMint  : Slot6 := ⟨2, by decide⟩
+abbrev sTok   : Slot6 := ⟨3, by decide⟩
+abbrev sAuth  : Slot6 := ⟨4, by decide⟩
+abbrev sProg  : Slot6 := ⟨5, by decide⟩
 
-private def localSpecs : List (Slot6 × AccountSpec Slot6) :=
+def localSpecs : List (Slot6 × AccountSpec Slot6) :=
   [ (sCfg,  { writable := true, owner := .program, minSize := 16 })
   , (sUser, { writable := true, owner := .program, minSize := 16 }) ]
 
-private def mintBurnRead : Query Slot6 8 (UInt64 × UInt64 × UInt64) := do
+def mintBurnRead : Query Slot6 8 (UInt64 × UInt64 × UInt64) := do
   let c0 ← Query.word sCfg 0
   let u0 ← Query.word sUser 0
   let amt ← Query.arg 0
@@ -59,7 +58,7 @@ def incentiveMintCall : SplMintToCall Slot6 (UInt64 × UInt64 × UInt64) UInt64 
   bump     := fun _ => 255
   amount   := fun _ amt => amt
 
-/-- Authority-signed SPL `Burn` descriptor matching `Reward` Op 3. -/
+/-- Authority-signed SPL `Burn` descriptor matching `Reward` Op 3 (tx-signer authority). -/
 def rewardBurnCall : SplBurnCall Slot6 (UInt64 × UInt64 × UInt64) UInt64 where
   tokProg := sProg
   account := sTok
@@ -119,7 +118,7 @@ theorem burnRewardEntry_eq :
     burnRewardEntry = burnRewardHandler.entry noClock Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
-private theorem local_bounded (h : VerifiedCpiEffectHandler Slot6 8 (UInt64 × UInt64 × UInt64) UInt64)
+theorem local_bounded (h : VerifiedCpiEffectHandler Slot6 8 (UInt64 × UInt64 × UInt64) UInt64)
     (hSpecs : h.specs = localSpecs) (hRead : h.read = mintBurnRead) :
     h.toCpiUpdate2.Bounded := by
   apply h.bounded
@@ -261,8 +260,8 @@ theorem burnReward_protects {c : Chain} {s : Scope} {pda : Pubkey → Pubkey →
 private def kPid   : Pubkey := ⟨1, 2, 3, 4⟩
 private def kCfg   : Pubkey := ⟨10, 0, 0, 1⟩
 private def kUser  : Pubkey := ⟨20, 0, 0, 2⟩
-private def kMint  : Pubkey := ⟨100, 0, 0, 1⟩
-private def kTok   : Pubkey := ⟨200, 0, 0, 2⟩
+def kMint  : Pubkey := ⟨100, 0, 0, 1⟩
+def kTok   : Pubkey := ⟨200, 0, 0, 2⟩
 private def kAuth  : Pubkey := ⟨250, 0, 0, 5⟩
 private def kOther : Pubkey := ⟨300, 0, 0, 3⟩
 
