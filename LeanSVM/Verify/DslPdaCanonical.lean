@@ -19,8 +19,9 @@ There is no bump in the description. The program searches for the canonical addr
 (`sol_try_find_program_address`: the first valid bump from 255 down) and requires the account key to equal it.
 `PdaCheck.run` returns the canonical bump, for signing or storing: search once and reuse the bump.
 
-This is the default. The search costs 1500 compute units for each bump it tries, and two tries on average.
-Only a hot path that cannot pay for it should use a stored bump, see `PdaBump.field`.
+This is the default. The search costs 1500 compute units for the first bump and 1500 more after each bump that
+fails: 3000 on average, `1500 * (256 - bump)` if it finds `bump`, and 384000 if it finds nothing. A stored bump
+(`PdaBump.field`) costs 1500 always, so it saves only the failed tries. Use it only in a hot path.
 
 The check says where the account is, not who owns it: require the owner in the `AccountSpec` of the handler. Seeds
 that come from account data (`PdaSeedItem.u64Field`) are read when the check runs. They describe the record only as

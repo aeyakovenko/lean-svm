@@ -9,11 +9,11 @@ import LeanSVM.Compiler.CertifyDriver
 A vote record that must be unique for its proposal and voter (`lean-svm#137`):
 1. `castVoteEntry` passes the strict certificate gate with 0 heap.
 2. The seeds have two real valid addresses, with bumps `255` and `254`. The canonical check accepts the account at
-   the first and rejects the account at the second. The check with a given bump accepts the second, so with it the
-   voter could vote twice.
+   the first and rejects the account at the second. This is what the check is for: a second record for the same
+   proposal and voter would be a second vote.
 3. `castVote_verified`: the whole entry point against its contract on `serializeTx`, for any record account.
-4. `canonical_record_accepted`, `second_record_rejected`, `second_record_accepted_by_given_bump`: the two entry
-   points on concrete serialized transactions, up to the committed accounts.
+4. `canonical_record_accepted`, `second_record_rejected`: the entry point on concrete serialized transactions, up to
+   the committed accounts.
 -/
 set_option autoImplicit false
 
@@ -49,21 +49,9 @@ theorem castVoteEntry_eq :
     castVoteEntry = fun input => entryWithPda 3 voteRecord (fun bump => (castVote bump).run noClock) input :=
   funext fun _ => verifiedBody_eq _ _
 
-/-- The unsafe variant: the caller sends the bump in instruction byte 8. -/
-def voteRecordGivenBump : VerifiedPdaCheckExt (Fin 3) where
-  spec     := { voteRecord.toPdaSeeds with bump := .ix 8 }
-  expected := .account 1
-
-def castVoteGivenBumpEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (entryWithPda 3 voteRecordGivenBump (fun bump => (castVote bump).run noClock) input)
-
-theorem castVoteGivenBumpEntry_eq : castVoteGivenBumpEntry = fun input =>
-    entryWithPda 3 voteRecordGivenBump (fun bump => (castVote bump).run noClock) input :=
-  funext fun _ => verifiedBody_eq _ _
-
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
-  for entry in [``castVoteEntry, ``castVoteGivenBumpEntry] do
+  for entry in [``castVoteEntry] do
     match LeanSVM.Compiler.compileEntrypointCertifiedStrict env entry with
     | .ok res =>
       if !res.lowerValid then throwError "lowerValid=false for {entry}"
@@ -99,8 +87,8 @@ theorem secondRecord_valid :
     secondRecord ≠ record := by
   decide +kernel
 
-/-- Instruction: the choice `7` as `u64`, then the bump `254` that only the unsafe variant reads. -/
-private def voteIx : ByteArray := ByteArray.mk ((u64ToLeBytes 7).toArray ++ #[254])
+/-- Instruction: the choice `7` as `u64`. -/
+private def voteIx : ByteArray := ByteArray.mk (u64ToLeBytes 7).toArray
 
 private def chain (rec : Pubkey) : Chain where
   accts := fun k =>
@@ -173,21 +161,6 @@ private theorem second_no_match : voteRecord.matchesPda (inputs secondRecord) = 
   rw [PdaCheck.matchesPda_iff, canonical_eq] at h
   exact (pubkeyToBytes_injective (congrArg Prod.fst (Option.some.inj h))).symm
 
-private theorem given_bounded (rec : Pubkey) : voteRecordGivenBump.bounded (inputs rec) := by
-  refine ⟨⟨trivial, trivial, trivial, trivial, ?_⟩, trivial⟩
-  change (8 : UInt64).toNat + 1 ≤ (UInt64.ofNat voteIx.size).toNat
-  decide
-
-private theorem voteIx_bump : byteArrayRead voteIx 8 = 254 := by decide +kernel
-
-private theorem second_given_match : voteRecordGivenBump.matchesPda (inputs secondRecord) = true := by
-  have hSeeds : voteRecordGivenBump.spec.seedList (inputs secondRecord) =
-      [ByteArray.mk (u32ToLeBytes 0x45544f56).toArray, ByteArray.mk (pubkeyToBytes proposal).toArray,
-        ByteArray.mk (pubkeyToBytes voter).toArray, ByteArray.mk #[byteArrayRead voteIx 8]] := rfl
-  unfold VerifiedPdaCheckExt.matchesPda
-  rw [hSeeds, voteIx_bump]
-  exact secondRecord_valid.1
-
 /-! ### 3. The whole entry point -/
 
 private theorem castVote_bounded (bump : UInt8) : (castVote bump).toUpdate.Bounded :=
@@ -218,27 +191,11 @@ theorem castVote_verified (rec : Pubkey) (hNe : Distinct rec) :
       (entryWithPda_route voteRecord.gate (fun bump => (castVote bump).run noClock) _ _ (slots rec hNe)
         (Nat.le_refl 3) (nonDup rec hNe)))
 
-/-- The unsafe entry point against its contract, which only requires a valid address for the bump of the caller. -/
-theorem castVoteGivenBump_verified (rec : Pubkey) (hNe : Distinct rec) :
-    let x := inputs rec
-    let bump := voteRecordGivenBump.spec.bump.byte x
-    Verified (guardContract (voteRecordGivenBump.matchesPda x) ((castVote bump).model x 0))
-      (fun _ _ => False) ⟨progId, metas rec, [voter]⟩ (chain rec) (start rec hNe) (castVoteGivenBumpEntry ACC_MEM_LO)
-      (dirtyData (slots rec hNe) [idx rec 1])
-      (fun t => voteRecordGivenBump.matchesPda x = true ∧
-        (castVote bump).toUpdate.Written x 0 ((slots rec hNe).dataPtr (idx rec 1)) (slots rec hNe).sPre t) :=
-  verifySlots_withPdaExt voteRecordGivenBump.gate (fun bump => (castVote bump).toUpdate) castVote_safe castVote_bounded
-    (slots rec hNe) (idx rec) (nonDup rec hNe) (given_bounded rec) STACK_MEM_HI 0 ⟨by decide, by decide⟩ (by decide)
-    (fun s1 _ _ _ => ⟨s1, noClock_exec s1⟩)
-    ((congrFun (congrFun castVoteGivenBumpEntry_eq ACC_MEM_LO) _).trans
-      (entryWithPda_route voteRecordGivenBump.gate (fun bump => (castVote bump).run noClock) _ _ (slots rec hNe)
-        (Nat.le_refl 3) (nonDup rec hNe)))
-
 /-! ### 4. Concrete transactions
 
-Each theorem runs an entry point on the serialized transaction of a chain with one record account, and commits the
+Each theorem runs the entry point on the serialized transaction of a chain with one record account, and commits the
 result. The kernel does not run the bump search inside the entry point. It decides `record_canonical` and
-`secondRecord_valid`, and the two theorems of section 3 carry them to the entry points. -/
+`secondRecord_valid`, and `castVote_verified` carries them to the entry point. -/
 
 /-- The transaction that votes with `rec` as the record account. -/
 private abbrev voteTx (rec : Pubkey) : SvmState := serializeTx (chain rec) (metas rec) [voter] voteIx progId
@@ -357,16 +314,6 @@ theorem second_record_rejected :
   unfold committed
   rw [hRoute]
   exact ⟨⟨s', hErr⟩, hChain⟩
-
-/-- **The attack on a bump from the instruction.** `castVoteGivenBumpEntry` accepts the second address and commits a
-    vote there, at an address that is not the canonical record of this proposal and voter. -/
-theorem second_record_accepted_by_given_bump :
-    (∃ s', castVoteGivenBumpEntry ACC_MEM_LO (voteTx secondRecord) = .ok () s') ∧
-    (committed secondRecord castVoteGivenBumpEntry).accts secondRecord = some (voted secondRecord 254) := by
-  have h := castVoteGivenBump_verified secondRecord secondRecord_distinct
-  dsimp only at h
-  rw [second_given_match, show voteRecordGivenBump.spec.bump.byte (inputs secondRecord) = 254 from voteIx_bump] at h
-  exact vote_commits secondRecord secondRecord_distinct 254 h
 
 end LeanSVM.Verify.DslPdaCanonicalTest
 

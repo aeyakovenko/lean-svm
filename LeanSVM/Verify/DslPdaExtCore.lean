@@ -92,22 +92,6 @@ theorem requirePdaMatchesExt_exec {ι : Type} {l : Nat} (spec : PdaSeedSpecExt �
       have hB1 : bPtr = buf + 116 := by simp [bPtr, hB, PdaBump.ptr]
       refine ⟨by simp [hB1, MAX_PDA_SEED_LEN, h116Ne0], ?_⟩
       simp [hB1, memReadBytes, hBumpConst, hB, PdaBump.constVal, PdaBump.byte]
-    | ix off =>
-      have hB1 : bPtr = p.ix.ptr + off := by simp [bPtr, hB, PdaBump.ptr]
-      have hFitB0 : off.toNat + 1 ≤ (UInt64.ofNat x.ix.size).toNat := by
-        simpa [PdaSeedSpecExt.fits, hB, PdaBump.fits] using hFits.1.2.2.2.2
-      have hFitB : off.toNat + 1 ≤ x.ix.size := by
-        have hMod : (UInt64.ofNat x.ix.size).toNat ≤ x.ix.size := by
-          rw [UInt64.toNat_ofNat']
-          exact Nat.mod_le _ _
-        exact Nat.le_trans hFitB0 hMod
-      have hPtrB : s.stackSp.toNat ≤ (p.ix.ptr + off).toNat ∧ (p.ix.ptr + off).toNat + 1 ≤ 2 ^ 64 := by
-        simpa [PdaSeedSpecExt.ptrsAbove, hB, PdaBump.ptrAbove] using hPtrs.1.2.2.2.2
-      have hNe0 : p.ix.ptr + off ≠ 0 := ne_of_toNat_ne (by omega)
-      have hLoad := hDec.argByteAt off hFitB
-      simp only [loadU8, rawLoadU8, SvmState.readU8, SvmStep.ok.injEq] at hLoad
-      refine ⟨by simp [hB1, MAX_PDA_SEED_LEN, hNe0], ?_⟩
-      simp only [hB1, memReadBytes, hPreAbove (p.ix.ptr + off) hPtrB.1, hLoad.1, PdaBump.byte]
     | field i off =>
       have hB1 : bPtr = AccountView.dataPtr (p.slot i) + off := by simp [bPtr, hB, PdaBump.ptr]
       have hFitB : Query.Fits x i off 1 := by
