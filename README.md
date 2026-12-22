@@ -236,6 +236,12 @@ far as what it read and that its continuation ran, not what its call did (`holds
 (`TransactionOld.lean`) assume one call handler satisfying `CpiPolicyNested`, sizes a real transaction can have,
 and, for other programs, the Solana runtime rules.
 
+For a call made with `invokeBoundExt`, `call_recorded` (`LeanSVM/Verify/CallRecord.lean`) gives the recorded call: its
+program, its accounts with their flags, and its data. `call_keeps` says which memory the call left alone, and
+`call_accepted` (`LeanSVM/Verify/CallAccepted.lean`) shows that an unsigned call succeeds if the called program
+accepts it. `call_of_after` is `call_recorded` for the `after` of a DSL handler. `stages`
+(`LeanSVM/Verify/CallStages.lean`) gives the states inside an unsigned call.
+
 ## Formal Proofs, Axiom Footprint & Trust Boundaries
 
 ### Axiom Footprint (`Lean.collectAxioms` Exhaustive Audit)

@@ -71,6 +71,7 @@ import LeanSVM.Svm.CloseRevivalTest
 import LeanSVM.Verify.TransactionCloseTest
 import LeanSVM.Verify.CpiModelledTest
 import LeanSVM.Verify.CpiPolicyNestedTest
+import LeanSVM.Verify.CallRecordTest
 import LeanSVM.Svm.CheckerTxTest
 import LeanSVM.Svm.CheckerDslTxTest
 import LeanSVM.Verify.DispatchCertTest
