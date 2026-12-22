@@ -171,12 +171,12 @@ private def renderNodeCode (decls : List MonoDecl) (c : MonoCode) : String :=
 
 private def renderByteArray (baseCol : Nat) (ba : ByteArray) : String :=
   let bytes := ba.data.toList.map fun b => toString b.toNat
-  wrapLines baseCol 116 ("ByteArray.mk #[" ++ String.intercalate ", " bytes ++ "]")
+  wrapLines baseCol 116 ("_root_.ByteArray.mk #[" ++ String.intercalate ", " bytes ++ "]")
 
 private def renderMonoRodata (ro : LowerSemantics.MonoRodata) : String :=
   let items := ro.map fun (addr, ba) =>
     let bytes := ba.data.toList.map fun b => toString b.toNat
-    s!"({addr.toNat}, ByteArray.mk #[" ++ String.intercalate ", " bytes ++ "])"
+    s!"({addr.toNat}, _root_.ByteArray.mk #[" ++ String.intercalate ", " bytes ++ "])"
   wrapLines 2 116 ("[" ++ String.intercalate ", " items ++ "]")
 
 private def renderProgram (p : Program) : String :=
@@ -318,16 +318,19 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
   let helperRegParts := (List.range res.rawProg.helpers.size).map fun i =>
     s!"  ⟨rawProg.helpers[{i}]!, by decide +kernel, by decide +kernel⟩"
   let helperOptDefs := (List.range res.optCert.helperTraces.length).map fun i =>
-    s!"  FunctionOptReplay.ofTrace rawProg.helpers[{i}]! optCert.optHelpers[{i}]!\n" ++
+    s!"  _root_.LeanSVM.Compiler.OptimizeReplay.FunctionOptReplay.ofTrace rawProg.helpers[{i}]! " ++
+    s!"optCert.optHelpers[{i}]!\n" ++
     s!"    optCert.helperTraces[{i}]! (by decide +kernel) (by decide +kernel)"
   let helperSpecDefs := (List.range helperSpecs.length).map fun i =>
-    s!"def helperCertSpec_{i} : FuncCertSpec :=\n{renderFuncCertSpec helperSpecs[i]!}\n"
+    s!"def helperCertSpec_{i} : _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec " ++
+    s!":=\n{renderFuncCertSpec helperSpecs[i]!}\n"
   let offsetRewrites (i : Nat) : String :=
     let prev := (List.range i).map fun k =>
       s!"show optProg.helpers[{k}]! = helperCertSpec_{k}.toFuncCert.func from rfl,\n" ++
       s!"         helperCertSpec_{k}.code_eq_codeL"
     let base :=
-      "FuncCertSpec.toFunctionReplay, MachineReplayFast.mkFunctionReplayOfFast,\n" ++
+      "_root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec.toFunctionReplay,\n" ++
+      "         _root_.LeanSVM.Compiler.MachineReplayFast.mkFunctionReplayOfFast,\n" ++
       "         show optProg.entry = entryCertSpec.toFuncCert.func from rfl,\n" ++
       "         entryCertSpec.code_eq_codeL"
     if prev.isEmpty then base else base ++ ",\n         " ++ String.intercalate ",\n         " prev
@@ -353,7 +356,7 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
   let hWholeExtra :=
     if helperSpecs.isEmpty then ""
     else
-      ",\n        List.map, List.zip, List.zipWith, List.foldl,\n" ++
+      ",\n        _root_.List.map, _root_.List.zip, _root_.List.zipWith, _root_.List.foldl,\n" ++
       "        show optProg.helpers.toList =\n" ++ helperFuncList ++ "\n        from rfl,\n" ++
       String.intercalate ",\n" helperCodeEqs
   let helperMachList := (List.range helperSpecs.length).map fun i =>
@@ -363,23 +366,25 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
   let (rodataHostLine, hostSafeLine) ←
     if usePure then
       pure
-        ("    fun _ _ _ _ _ => HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide)",
-         "    fun _ _ _ _ _ _ => HostSafeCert.hostSafe_of_checkHostSafePure (by decide)")
+        ("    fun _ _ _ _ _ => " ++
+          "_root_.LeanSVM.Compiler.HostSafeCert.syscallPreservesRodata_of_checkHostSafePure (by decide)",
+         "    fun _ _ _ _ _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafePure (by decide)")
     else if useStatic then
       pure
-        ("    fun _ _ _ hSp hRo => HostSafeCert.syscallPreservesRodata_of_checkHostSafeStatic\n" ++
+        ("    fun _ _ _ hSp hRo => " ++
+          "_root_.LeanSVM.Compiler.HostSafeCert.syscallPreservesRodata_of_checkHostSafeStatic\n" ++
           "      (fcert := cursorBundle.frame) (ec := entryCertSpec.toFuncCert)\n" ++
-          "      (hs := helperCertSpecs.map (·.toFuncCert)) (priv := fun _ => False)\n" ++
+          "      (hs := helperCertSpecs.map (·.toFuncCert)) (priv := fun _ => _root_.False)\n" ++
           "      (by decide) (by decide) (hSp ▸ by decide) (hSp ▸ by decide) hRo",
-         "    fun _ _ _ hSp _ _ => HostSafeCert.hostSafe_of_checkHostSafeStatic\n" ++
+         "    fun _ _ _ hSp _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafeStatic\n" ++
           "      (fcert := cursorBundle.frame) (by decide) (by decide) (by decide)\n" ++
           "      (by decide) (hSp ▸ by decide) (hSp ▸ by decide)")
     else
       pure
-        ("    fun x s hRic hSp hRo => HostSafeCert.syscallPreservesRodata_of_checkHostSafe\n" ++
+        ("    fun x s hRic hSp hRo => _root_.LeanSVM.Compiler.HostSafeCert.syscallPreservesRodata_of_checkHostSafe\n" ++
           "      (fcert := cursorBundle.frame) (by decide) (by decide) (hSp ▸ by decide)\n" ++
           s!"      (hSp ▸ by decide) hRo ({witness} x s hRic hSp)",
-         "    fun x s hRic hSp _ _ => HostSafeCert.hostSafe_of_checkHostSafe\n" ++
+         "    fun x s hRic hSp _ _ => _root_.LeanSVM.Compiler.HostSafeCert.hostSafe_of_checkHostSafe\n" ++
           "      (fcert := cursorBundle.frame) (by decide) (by decide) (by decide)\n" ++
           s!"      (by decide) (hSp ▸ by decide) (hSp ▸ by decide) ({witness} x s hRic hSp)")
   let header :=
@@ -392,13 +397,10 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "import LeanSVM.Compiler.DataLenBoundsCertify\n" ++
     (if proveWitness then "import LeanSVM.Compiler.ReturnDataDischarge\n" else "") ++ "\n" ++
     "set_option autoImplicit false\n\n" ++
-    s!"namespace {modName}\n\n" ++
-    "open LeanSVM SBPF Verify Compiler LowerSource LowerSemantics LowerCertificate LowerProgramReplay\n" ++
-    "open LowerFactsReplay OptimizeReplay CertifiedEmission MachineReplay MachineReplayFast ElfReplay\n" ++
-    "open CertificateSHA256 CertificateSHA256Chunks LowerReachEndToEnd SpillReachability\n" ++
-    "open StrictElfDischargeCursor HostSafeCert\n\n"
+    s!"namespace {modName}\n\n"
   let dataDefs :=
-    "private def subCode : MonoCode → List Nat → MonoCode\n" ++
+    "private def subCode : _root_.LeanSVM.Compiler.LowerSource.MonoCode → _root_.List _root_.Nat →\n" ++
+    "    _root_.LeanSVM.Compiler.LowerSource.MonoCode\n" ++
     "  | c, [] => c\n" ++
     "  | .letBind _ _ body, 0 :: ps => subCode body ps\n" ++
     "  | .jp _ _ jb _, 0 :: ps => subCode jb ps\n" ++
@@ -407,91 +409,108 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     "    match alts[k]? with | some (_, _, b) => subCode b ps | none => .unreach\n" ++
     "  | .cases _ _ (some d), 0 :: ps => subCode d ps\n" ++
     "  | _, _ => .unreach\n\n" ++
-    "def monoProg : MonoProgram :=\n" ++ fmtCompact 2 (reprStr ev.monoProg) ++ "\n\n" ++
-    "def monoRodata : MonoRodata :=\n" ++ renderMonoRodata ev.rodata ++ "\n\n" ++
-    s!"def rawProg : Program :=\n{renderProgram res.rawProg}\n\n" ++
-    s!"def optProg : Program :=\n{renderProgram res.optProg}\n\n" ++
-    s!"def lowerCert : LowerCert :=\n  {renderLowerCert ev.monoProg.decls ev.lowerCert}\n\n" ++
+    "def monoProg : _root_.LeanSVM.Compiler.LowerSource.MonoProgram :=\n" ++ fmtCompact 2 (reprStr
+    ev.monoProg) ++ "\n\n" ++
+    "def monoRodata : _root_.LeanSVM.Compiler.LowerSemantics.MonoRodata :=\n" ++ renderMonoRodata ev.rodata ++ "\n\n" ++
+    s!"def rawProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram res.rawProg}\n\n" ++
+    s!"def optProg : _root_.LeanSVM.Compiler.Program :=\n{renderProgram res.optProg}\n\n" ++
+    s!"def lowerCert : _root_.LeanSVM.Compiler.LowerCertificate.LowerCert :=\n  " ++
+    s!"{renderLowerCert ev.monoProg.decls ev.lowerCert}\n\n" ++
     "-- Precomputed facts-as-data (ZERO `computeRegFacts` / `computeNarrowFacts` in kernel)\n" ++
-    "def regFactsCert : LowerRegFacts.RegFactsCert :=\n" ++ fmtCompact 2 (reprStr rf) ++ "\n\n" ++
-    "def narrowFactsCert : LowerNarrowMask.NarrowFactsCert :=\n" ++ fmtCompact 2 (reprStr nf) ++ "\n\n" ++
-    "def optCert : OptimizeProofs.OptProgramCert :=\n" ++ fmtCompact 2 (reprStr res.optCert) ++ "\n\n" ++
-    s!"def entryCertSpec : FuncCertSpec :=\n{renderFuncCertSpec entrySpec}\n\n" ++
+    "def regFactsCert : _root_.LeanSVM.Compiler.LowerRegFacts.RegFactsCert :=\n" ++ fmtCompact 2 (reprStr rf)
+    ++ "\n\n" ++
+    "def narrowFactsCert : _root_.LeanSVM.Compiler.LowerNarrowMask.NarrowFactsCert :=\n" ++ fmtCompact 2
+    (reprStr nf) ++ "\n\n" ++
+    "def optCert : _root_.LeanSVM.Compiler.OptimizeProofs.OptProgramCert :=\n" ++ fmtCompact 2 (reprStr
+    res.optCert) ++ "\n\n" ++
+    s!"def entryCertSpec : _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec " ++
+    s!":=\n{renderFuncCertSpec entrySpec}\n\n" ++
     String.intercalate "\n" helperSpecDefs ++
-    "def helperCertSpecs : List FuncCertSpec :=\n" ++
+    "def helperCertSpecs : _root_.List _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec :=\n" ++
       wrapLines 2 116 ("[" ++ String.intercalate ", "
         ((List.range helperSpecs.length).map fun i => s!"helperCertSpec_{i}") ++ "]") ++ "\n\n" ++
-    "def wholeInsns : Array Insn :=\n" ++ fmtCompact 2 (reprStr res.insns) ++ "\n\n" ++
-    "def cursorBundle : CursorReplayBundle :=\n" ++ fmtCompact 2 (reprStr bundle) ++ "\n\n" ++
-    "def spillCert : SpillProgCert :=\n" ++ fmtCompact 2 (reprStr spillCert) ++ "\n\n"
+    "def wholeInsns : _root_.Array _root_.LeanSVM.SBPF.Insn :=\n" ++ fmtCompact 2 (reprStr res.insns) ++ "\n\n" ++
+    "def cursorBundle : _root_.LeanSVM.Compiler.LowerReachEndToEnd.CursorReplayBundle :=\n" ++ fmtCompact 2
+    (reprStr bundle) ++ "\n\n" ++
+    "def spillCert : _root_.LeanSVM.Compiler.SpillReachability.SpillProgCert :=\n" ++ fmtCompact 2 (reprStr
+    spillCert) ++ "\n\n"
   let labelsFormatted := wrapLines 4 116 (collapseSpaces (reprStr labelRes.1))
   let replayDefs :=
-    "def checkedRegFacts : CheckedRegFacts rawProg :=\n" ++
-    "  CheckedRegFacts.ofParts rawProg regFactsCert (by decide +kernel) (by decide +kernel)\n" ++
+    "def checkedRegFacts : _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts rawProg :=\n" ++
+    "  _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedRegFacts.ofParts rawProg regFactsCert (by decide " ++
+    "+kernel) (by decide +kernel)\n" ++
     "    [" ++ String.intercalate ",\n" helperRegParts ++ "] rfl\n\n" ++
-    "def checkedNarrowFacts : CheckedNarrowFacts rawProg :=\n" ++
-    "  CheckedNarrowFacts.ofParts rawProg narrowFactsCert (by decide +kernel) (by decide +kernel)\n" ++
+    "def checkedNarrowFacts : _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedNarrowFacts rawProg :=\n" ++
+    "  _root_.LeanSVM.Compiler.LowerFactsReplay.CheckedNarrowFacts.ofParts rawProg narrowFactsCert (by decide " ++
+    "+kernel) (by decide +kernel)\n" ++
     "    [" ++ String.intercalate ",\n" helperRegParts ++ "] rfl\n\n" ++
-    "def lowerReplay : LowerProgramReplay .cursorScratch :=\n" ++
+    "def lowerReplay : _root_.LeanSVM.Compiler.LowerProgramReplay.LowerProgramReplay .cursorScratch :=\n" ++
     "  ⟨monoProg, monoRodata, rawProg, lowerCert, checkedRegFacts, checkedNarrowFacts,\n" ++
     "   by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,\n" ++
     "   by decide +kernel, by decide +kernel, by decide +kernel,\n" ++
     "   ⟨none, by decide +kernel⟩,\n" ++
     "   [" ++ String.intercalate ",\n" helperLowerDefs ++ "], rfl, by decide +kernel⟩\n\n" ++
-    "def optReplay : OptProgramReplay :=\n" ++
+    "def optReplay : _root_.LeanSVM.Compiler.OptimizeReplay.OptProgramReplay :=\n" ++
     "  ⟨rawProg, optProg, optCert,\n" ++
-    "   FunctionOptReplay.ofTrace rawProg.entry optProg.entry optCert.entryTrace\n" ++
+    "   _root_.LeanSVM.Compiler.OptimizeReplay.FunctionOptReplay.ofTrace rawProg.entry optProg.entry " ++
+    "optCert.entryTrace\n" ++
     "     (by decide +kernel) (by decide +kernel),\n" ++
     "   [" ++ String.intercalate ",\n" helperOptDefs ++ "],\n" ++
     "   rfl, rfl, rfl, rfl, rfl, rfl, by decide +kernel, rfl⟩\n\n" ++
-    "def machReplay : MachineReplay :=\n" ++
+    "def machReplay : _root_.LeanSVM.Compiler.MachineReplay.MachineReplay :=\n" ++
     "  ⟨optProg, wholeInsns,\n" ++
     "   entryCertSpec.toFunctionReplay optProg wholeInsns optProg.entry 0 (by decide +kernel),\n" ++
     "   [" ++ String.intercalate ",\n" helperMachList ++ "],\n" ++
     s!"   by decide +kernel, rfl, rfl, rfl, rfl, rfl, rfl, {hChainProof},\n" ++
-    "   by simp only [certifiedInsns, FuncCertSpec.toFunctionReplay,\n" ++
-    "        MachineReplayFast.mkFunctionReplayOfFast,\n" ++
+    "   by simp only [_root_.LeanSVM.Compiler.CertifiedEmission.certifiedInsns,\n" ++
+    "        _root_.LeanSVM.Compiler.MachineReplayFast.FuncCertSpec.toFunctionReplay,\n" ++
+    "        _root_.LeanSVM.Compiler.MachineReplayFast.mkFunctionReplayOfFast,\n" ++
     "        show optProg.entry = entryCertSpec.toFuncCert.func from rfl,\n" ++
     "        entryCertSpec.code_eq_codeL" ++ hWholeExtra ++ "]\n" ++
     "      decide +kernel⟩\n\n" ++
-    "def labelWitness : LabelTableWitness :=\n" ++
+    "def labelWitness : _root_.LeanSVM.Compiler.ElfReplay.LabelTableWitness :=\n" ++
     "  ⟨wholeInsns.toList, [], 0,\n" ++ labelsFormatted ++ s!",\n   {labelRes.2}, by decide +kernel⟩\n\n" ++
-    "def textWitness : TextChunkWitness labelWitness.finalLabels\n" ++
+    "def textWitness : _root_.LeanSVM.Compiler.ElfReplay.TextChunkWitness labelWitness.finalLabels\n" ++
     "    (if optProg.rodata.size > 0 then 8 else 0) optProg.rodata.size :=\n" ++
     s!"  ⟨wholeInsns.toList, 0, {labelRes.2},\n" ++
-    "   match encodeSegment labelWitness.finalLabels (if optProg.rodata.size > 0 then 8 else 0)\n" ++
+    "   match _root_.LeanSVM.Compiler.ElfReplay.encodeSegment labelWitness.finalLabels (if optProg.rodata.size " ++
+    "> 0 then 8 else 0)\n" ++
     "       optProg.rodata.size 0 wholeInsns.toList with\n" ++
-    "   | .ok (b, _) => b | .error _ => ByteArray.empty, rfl⟩\n\n" ++
-    "def elfBytes : ByteArray :=\n" ++
-    "  ElfReplay.elfHeaderPrefix optProg.rodata textWitness.bytes.size ++ textWitness.bytes ++\n" ++
-    "    ElfReplay.elfSectionSuffix optProg.rodata textWitness.bytes.size\n\n" ++
-    "def elfReplay : ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
+    "   | .ok (b, _) => b | .error _ => _root_.ByteArray.empty, rfl⟩\n\n" ++
+    "def elfBytes : _root_.ByteArray :=\n" ++
+    "  _root_.LeanSVM.Compiler.ElfReplay.elfHeaderPrefix optProg.rodata textWitness.bytes.size ++ " ++
+    "textWitness.bytes ++\n" ++
+    "    _root_.LeanSVM.Compiler.ElfReplay.elfSectionSuffix optProg.rodata textWitness.bytes.size\n\n" ++
+    "def elfReplay : _root_.LeanSVM.Compiler.ElfReplay.ElfReplay wholeInsns optProg.rodata elfBytes :=\n" ++
     "  ⟨labelWitness, textWitness, rfl, rfl, rfl, rfl, rfl, rfl⟩\n\n" ++
-    "def shaChunk : SHA256Chunk :=\n" ++
-    "  ⟨Verify.sha256Pad elfBytes.data.toList, (elfBytes.data.toList.length + 72) / 64,\n" ++
-    "   Verify.sha256InitState,\n" ++
-    "   Verify.sha256CompressBlocks _ (Verify.sha256Pad elfBytes.data.toList) Verify.sha256InitState,\n" ++
-    "   sha256Pad_length _, rfl⟩\n\n" ++
+    "def shaChunk : _root_.LeanSVM.Compiler.CertificateSHA256Chunks.SHA256Chunk :=\n" ++
+    "  ⟨_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList, (elfBytes.data.toList.length + 72) / 64,\n" ++
+    "   _root_.LeanSVM.Verify.sha256InitState,\n" ++
+    "   _root_.LeanSVM.Verify.sha256CompressBlocks _ (_root_.LeanSVM.Verify.sha256Pad elfBytes.data.toList) " ++
+    "_root_.LeanSVM.Verify.sha256InitState,\n" ++
+    "   _root_.LeanSVM.Compiler.CertificateSHA256Chunks.sha256Pad_length _, rfl⟩\n\n" ++
     (if useWitness then
       (if proveWitness then "/-- Run-time pointer facts for the syscalls of this program, proved below. -/\n" else
       "/-- UNPROVED premise: run-time pointer facts for `sol_sha256`, `sol_set_return_data` and\n" ++
       "    `sol_invoke_signed_c`. `--kernel-proof` refuses programs that need it. -/\n") ++
       "def SyscallWitness : Prop :=\n" ++
-      "  ∀ (x : LowerObservation.Input) (s : SvmState),\n" ++
-      "    ExecutionContract.RuntimeInputContract x s →\n" ++
-      "    x.initStackSp = ExecutionContract.sbpfInitStackSp →\n" ++
-      "    HostSafeCert.HostSyscallExtraWitness optProg machReplay.entryReplay.fc\n" ++
+      "  ∀ (x : _root_.LeanSVM.Compiler.LowerObservation.Input) (s : _root_.LeanSVM.SvmState),\n" ++
+      "    _root_.LeanSVM.Compiler.ExecutionContract.RuntimeInputContract x s →\n" ++
+      "    x.initStackSp = _root_.LeanSVM.Compiler.ExecutionContract.sbpfInitStackSp →\n" ++
+      "    _root_.LeanSVM.Compiler.HostSafeCert.HostSyscallExtraWitness optProg machReplay.entryReplay.fc\n" ++
       "      (machReplay.helperReplays.map (·.fc))\n" ++
-      "      (cursorSpillPriv optProg cursorBundle.frame machReplay x.initStackSp) x\n\n" ++
+      "      (_root_.LeanSVM.Compiler.StrictElfDischargeCursor.cursorSpillPriv optProg cursorBundle.frame " ++
+      "machReplay x.initStackSp) x\n\n" ++
       (if proveWitness then
         "theorem syscallWitness : SyscallWitness := fun x s hRic hSp => by\n" ++
         "  rw [hSp]\n" ++
-        s!"  exact LeanSVM.Compiler.ReturnDataDischarge.{witnessRule.getD ""} (by decide +kernel)\n" ++
+        s!"  exact _root_.LeanSVM.Compiler.ReturnDataDischarge.{witnessRule.getD ""} (by decide +kernel)\n" ++
         "    (by decide +kernel) (by decide +kernel) hRic.ptrEq\n\n" ++
-        "def fullCert : FullCursorReplayCertificate :=\n"
-      else "def fullCert (hSys : SyscallWitness) : FullCursorReplayCertificate :=\n")
-    else "def fullCert : FullCursorReplayCertificate :=\n") ++
-    "  let dig := ByteArray.mk (Verify.sha256StateToBytes shaChunk.finalState).toArray\n" ++
+        "def fullCert : _root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertificate :=\n"
+      else "def fullCert (hSys : SyscallWitness) : " ++
+        "_root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertificate :=\n")
+    else "def fullCert : _root_.LeanSVM.Compiler.StrictElfDischargeCursor.FullCursorReplayCertificate :=\n") ++
+    "  let dig := _root_.ByteArray.mk (_root_.LeanSVM.Verify.sha256StateToBytes shaChunk.finalState).toArray\n" ++
     "  { lowerReplay := lowerReplay,\n" ++
     "    optReplay := optReplay,\n" ++
     "    hOptLink := rfl,\n" ++
@@ -520,30 +539,31 @@ def renderCursorCertModule (modName targetMod entryDecl : String) (res : Certifi
     (if premise then
       "/-- `checkAsmBridge` spelled out without `hSys`, so the kernel can decide it. -/\n" ++
       "theorem asmChecks :\n" ++
-      "    (SBPF.AssembleBridge.uniqueLabels\n" ++
-      "        (SBPF.AssembleBridge.labelNames machReplay.whole.toList) &&\n" ++
-      "      machReplay.whole.toList.all SBPF.RawDecoder.insnRegsFit4 &&\n" ++
-      "      SBPF.AssembleBridge.callOffsetsFitInt32\n" ++
-      "        (SBPF.AssembleBridge.collectLabelsFrom machReplay.whole.toList [] 0).1\n" ++
+      "    (_root_.LeanSVM.SBPF.AssembleBridge.uniqueLabels\n" ++
+      "        (_root_.LeanSVM.SBPF.AssembleBridge.labelNames machReplay.whole.toList) &&\n" ++
+      "      machReplay.whole.toList.all _root_.LeanSVM.SBPF.RawDecoder.insnRegsFit4 &&\n" ++
+      "      _root_.LeanSVM.SBPF.AssembleBridge.callOffsetsFitInt32\n" ++
+      "        (_root_.LeanSVM.SBPF.AssembleBridge.collectLabelsFrom machReplay.whole.toList [] 0).1\n" ++
       "        machReplay.whole.toList 0 &&\n" ++
-      "      SBPF.AssembleBridge.noSyscallCollision machReplay.whole &&\n" ++
-      "      decide ((if optReplay.optProg.rodata.size > 0 then (8 : UInt64) else 0).toNat +\n" ++
-      "        optReplay.optProg.rodata.size ≤ STACK_MEM_LO.toNat)) = true := by\n" ++
+      "      _root_.LeanSVM.SBPF.AssembleBridge.noSyscallCollision machReplay.whole &&\n" ++
+      "      decide ((if optReplay.optProg.rodata.size > 0 then (8 : _root_.UInt64) else 0).toNat +\n" ++
+      "        optReplay.optProg.rodata.size ≤ _root_.LeanSVM.Verify.STACK_MEM_LO.toNat)) = true := by\n" ++
       "  decide +kernel\n\n"
     else "") ++
     "/-- Auditor-facing `ChainRefines`. Its premises are exactly the binders below. -/\n" ++
     "theorem chainRefines_of_tcb\n" ++
     (if premise then "    (hSys : SyscallWitness)\n" else "") ++
-    s!"    (hTcb : NamedFrontendTcb {certRef} {entryDecl}) :\n" ++
-    s!"    LeanSVM.Svm.ChainRefines {certRef}.elfBytes {certRef}.elfReplay.textChunk.bytes\n" ++
+    s!"    (hTcb : _root_.LeanSVM.Compiler.StrictElfDischargeCursor.NamedFrontendTcb {certRef} " ++
+    s!"_root_.{entryDecl}) :\n" ++
+    s!"    _root_.LeanSVM.Svm.ChainRefines {certRef}.elfBytes {certRef}.elfReplay.textChunk.bytes\n" ++
     s!"      {certRef}.optReplay.optProg.rodata\n" ++
     s!"      (if {certRef}.optReplay.optProg.rodata.size > 0 then 8 else 0)\n" ++
-    s!"      (fun cpi => cpi = defaultCpiHandler)\n" ++
-    s!"      {entryDecl} :={if premise then " by" else ""}\n" ++
+    s!"      (fun cpi => cpi = _root_.LeanSVM.defaultCpiHandler)\n" ++
+    s!"      _root_.{entryDecl} :={if premise then " by" else ""}\n" ++
     (if premise then
       s!"  have hAsm : {certRef}.checkAsmBridge = true := asmChecks\n" ++
-      s!"  exact {certRef}.toChainRefines_defaultCpi {entryDecl} hAsm hTcb\n\n"
-    else s!"  {certRef}.toChainRefines_defaultCpi {entryDecl} (by decide +kernel) hTcb\n\n") ++
+      s!"  exact {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} hAsm hTcb\n\n"
+    else s!"  {certRef}.toChainRefines_defaultCpi _root_.{entryDecl} (by decide +kernel) hTcb\n\n") ++
     DataLenBounds.renderReadBoundsSection res.optProg ++
     s!"end {modName}\n"
   return header ++ dataDefs ++ replayDefs

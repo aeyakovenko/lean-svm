@@ -33,11 +33,11 @@ def renderReadBoundsSection (prog : LeanSVM.Compiler.Program) : String :=
   match certifyReadBounds prog with
   | some cert =>
     "/-- Read-bounds certificate (`lean-svm#136`). -/\n" ++
-    "def dataLenCert : LeanSVM.Compiler.DataLenBounds.DataLenBoundsCert :=\n" ++
+    "def dataLenCert : _root_.LeanSVM.Compiler.DataLenBounds.DataLenBoundsCert :=\n" ++
     "  " ++ (reprStr cert).replace "\n" "\n  " ++ "\n\n" ++
     "/-- Kernel-checked read-bounds VC on the optimized IR. -/\n" ++
     "theorem dataLenBoundsChecked :\n" ++
-    "    LeanSVM.Compiler.DataLenBounds.checkDataLenBounds dataLenCert optProg = true := by\n" ++
+    "    _root_.LeanSVM.Compiler.DataLenBounds.checkDataLenBounds dataLenCert optProg = true := by\n" ++
     "  decide +kernel\n\n"
   | none => "-- read-bounds: NOT CERTIFIED (checkDataLenBounds found no certificate).\n\n"
 

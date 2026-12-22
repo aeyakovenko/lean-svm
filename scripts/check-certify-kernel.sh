@@ -7,11 +7,13 @@
 #      the account-skipping loop's cursor (first `load.b1 [v25 + 0]`, then the instruction data
 #      at `v25 + 8 + len`), and `svm_safe_exec` would also need a loop lemma that `certify` does
 #      not generate.
-#   3. The `--dump-cert` output for each dynamic-pointer syscall compiles without warnings.
+#   3. Source modules written to mislead the certificate are refused (lean-svm#175):
+#      `Examples.ShadowCert` shadows names, `Examples.ShadowCertMacro` rewrites the theorem.
+#   4. The `--dump-cert` output for each dynamic-pointer syscall compiles without warnings.
 set -euo pipefail
 
 lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Svm.RealBytesChainProg \
-  LeanSVM.Svm.CertSyscallProg Examples.Counter
+  LeanSVM.Svm.CertSyscallProg Examples.Counter Examples.ShadowCert Examples.ShadowCertMacro
 
 bin=.lake/build/bin/lean-svm
 work=.lake/build/check-certify-kernel
@@ -58,6 +60,31 @@ lake env "$bin" certify "$sys" "$sys.sha256Entry" --kernel-proof
 refused "$sys" "$sys.invokeEntry" "unsupported syscall"
 refused "$mod" "$mod.miniMatcherEntry" "Lean rejected"
 refused Examples.Counter Examples.Counter.entrypoint "checkSpillProgFrame"
+
+# `lean-svm#175`: a 440-byte ELF adding 10, and the same ELF with byte 164 changed to add 11.
+shadow=Examples.ShadowCert
+lake env "$bin" build "$shadow" "$shadow.entry" -o "$work/shadow-good.so" --certify >/dev/null
+lake env "$bin" certify "$shadow" "$shadow.entry" --so "$work/shadow-good.so" --kernel-proof
+python3 -I - "$work/shadow-good.so" "$work/shadow-bad.so" <<'PY'
+import hashlib, sys
+data = bytearray(open(sys.argv[1], 'rb').read())
+data[164] = 11
+# The hash `Examples/ShadowCert.lean` forges. If codegen moves, update both.
+want = '0f26f121d9fff902eb0c8b71a89e9ae409250711b3e677508620fb66aaeecfed'
+assert hashlib.sha256(data).hexdigest() == want, 'the ShadowCert attack no longer matches the ELF'
+open(sys.argv[2], 'wb').write(data)
+PY
+if lake env "$bin" certify "$shadow" "$shadow.entry" --so "$work/shadow-bad.so" --kernel-proof \
+    >"$work/shadow-bad.log" 2>&1; then
+  echo "FAIL: the changed .so was accepted under shadowed names"
+  exit 1
+fi
+grep -q "decide (fullCert.elfBytes = suppliedElf)" "$work/shadow-bad.log" || {
+  echo "FAIL: the changed .so was rejected for the wrong reason (see $work/shadow-bad.log)"
+  exit 1
+}
+echo "changed .so rejected under shadowed names: OK"
+refused Examples.ShadowCertMacro Examples.ShadowCertMacro.entry "does not state ChainRefines"
 
 for name in returnDataEntry sha256Entry invokeEntry; do
   lake env "$bin" certify "$sys" "$sys.$name" --dump-cert "$work/$name.lean" "Cert_$name" >/dev/null

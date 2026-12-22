@@ -2,10 +2,18 @@
   LeanSVM.Compiler.CertKernel (`lean-svm#173`): driver of `lean-svm certify .. --kernel-proof`.
 
   Generates the `CertDump` certificate plus a front-end discharge section into a per-invocation
-  directory `.lake/build/cert-cache/<sha256 of the .so>/<entry>_<pid>/`, compiles it with `lake env
-  lean`, and accepts it only if the premise-free theorem `chainRefines_so` elaborates with the three
-  standard axioms. `chainRefines_so` is stated about a literal of the supplied `.so` bytes, so the
-  kernel (not this driver) rejects a `.so` that differs from the certified image.
+  directory `.lake/build/cert-cache/<sha256 of the .so>/<entry>_<pid>/` and compiles it with
+  `lake env lean`.
+
+  The generated file imports the module under certification, so its names, macros and elaborators
+  can change what that file says (`lean-svm#175`). It is therefore not trusted to judge itself:
+  this driver loads the compiled `.olean`, builds `ChainRefines <.so bytes> .. <entry>` as a kernel
+  term, has the kernel check `chainRefines_so` against it, and collects its axioms. As a second
+  layer the generated file has no `open`, writes trusted names with `_root_.` and declares into a
+  namespace with a random suffix.
+
+  Not covered: a source module whose metaprograms add declarations to the environment without
+  kernel checking, or tamper with files during elaboration.
 
   Supported class (anything else fails closed): no stack allocation, and source code that
   `svm_safe_exec` and `svm_never_err0` close without loop lemmas. Syscalls are limited to what
@@ -20,13 +28,6 @@ set_option autoImplicit false
 namespace LeanSVM.Compiler.CertKernel
 
 open Lean LeanSVM LeanSVM.Compiler LowerSource
-
-/-- Printed by the generated module only after its axiom check succeeds. -/
-def okMarker : String := "LSVM_KERNEL_PROOF_OK"
-
-/-- `okMarker` bound to the requested entrypoint and image, so no other run's output matches. -/
-def boundMarker (entry sha : String) : String :=
-  s!"{okMarker} entry={entry} sha256={sha} axioms="
 
 /-- Directory name of one invocation: the sanitized entrypoint and the process id. -/
 private def runDirName (entry : String) (pid : UInt32) : String :=
@@ -64,46 +65,41 @@ private def renderBytes (ba : ByteArray) : String :=
     | 0, _ | _, [] => acc.reverse
     | f + 1, _ => chunks f (l.drop 20) (("  " ++ ", ".intercalate (l.take 20)) :: acc)
   let items := ba.data.toList.map fun b => toString b.toNat
-  "ByteArray.mk #[\n" ++ ",\n".intercalate (chunks (items.length + 1) items []) ++ "]"
+  "_root_.ByteArray.mk #[\n" ++ ",\n".intercalate (chunks (items.length + 1) items []) ++ "]"
 
 /-- The section appended inside the generated namespace. -/
 private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
     (so : ByteArray) : String :=
   let sha := CertificateSHA256.toHex (CertificateSHA256.sha256 so)
-  let ds := ",\n    ".intercalate (defs.map toString)
+  let ds := ",\n    ".intercalate (defs.map fun d => s!"_root_.{d}")
+  let c := "_root_.LeanSVM.Compiler."
   "\n/-! ## Front-end discharge: no premise about the program -/\n" ++
-  "open LeanSVM.Compiler.SourceSimExec LeanSVM.Compiler.FrontendDischarge\n\n" ++
-  "theorem frontendSafe : SafeEntry monoProg monoRodata " ++ toString param ++ "\n" ++
-  "    (monoProg.decls.head (by decide)).body (fun _ => True)\n" ++
-  s!"    {entry} := by\n  svm_safe_exec [{ds}]\n\n" ++
-  s!"theorem neverErr0 : NeverErr0 ({entry} LeanSVM.ACC_MEM_LO) := by\n" ++
+  s!"theorem frontendSafe : {c}SourceSimExec.SafeEntry monoProg monoRodata {param}\n" ++
+  "    (monoProg.decls.head (by decide)).body (fun _ => _root_.True)\n" ++
+  s!"    _root_.{entry} := by\n  svm_safe_exec [{ds}]\n\n" ++
+  s!"theorem neverErr0 : {c}FrontendDischarge.NeverErr0\n" ++
+  s!"    (_root_.{entry} _root_.LeanSVM.ACC_MEM_LO) := by\n" ++
   s!"  svm_never_err0 [{ds}]\n\n" ++
-  s!"theorem frontendTcb : NamedFrontendTcb fullCert {entry} :=\n" ++
-  "  LeanSVM.Compiler.ReturnDataDischarge.namedFrontendTcb_of_safeEntry_syscalls (c := fullCert)\n" ++
+  s!"theorem frontendTcb : {c}StrictElfDischargeCursor.NamedFrontendTcb fullCert\n" ++
+  s!"    _root_.{entry} :=\n" ++
+  s!"  {c}ReturnDataDischarge.namedFrontendTcb_of_safeEntry_syscalls (c := fullCert)\n" ++
   "    frontendSafe rfl (by decide +kernel) (by decide +kernel) (by decide +kernel) neverErr0\n\n" ++
   "/-- The bytes of the `.so` under certification, as read from disk. -/\n" ++
-  s!"def suppliedElf : ByteArray := {renderBytes so}\n\n" ++
+  s!"def suppliedElf : _root_.ByteArray := {renderBytes so}\n\n" ++
   "theorem supplied_eq : fullCert.elfBytes = suppliedElf := by decide +kernel\n\n" ++
   "theorem chainRefines_so :\n" ++
-  "    LeanSVM.Svm.ChainRefines suppliedElf fullCert.elfReplay.textChunk.bytes\n" ++
+  "    _root_.LeanSVM.Svm.ChainRefines suppliedElf fullCert.elfReplay.textChunk.bytes\n" ++
   "      fullCert.optReplay.optProg.rodata\n" ++
   "      (if fullCert.optReplay.optProg.rodata.size > 0 then 8 else 0)\n" ++
-  "      (fun cpi => cpi = defaultCpiHandler)\n" ++
-  s!"      {entry} :=\n" ++
+  "      (fun cpi => cpi = _root_.LeanSVM.defaultCpiHandler)\n" ++
+  s!"      _root_.{entry} :=\n" ++
   "  supplied_eq ▸ chainRefines_of_tcb frontendTcb\n\n" ++
   "/-- Ties the printed hash to the bytes `chainRefines_so` speaks about. -/\n" ++
-  s!"theorem so_sha256 : sha256Hex suppliedElf = \"{sha}\" :=\n" ++
-  "  supplied_eq ▸ sha256Hex_eq_of_trace fullCert.shaTrace fullCert.hHex\n\n" ++
+  s!"theorem so_sha256 : {c}CertificateSHA256Chunks.sha256Hex suppliedElf = \"{sha}\" :=\n" ++
+  s!"  supplied_eq ▸ {c}CertificateSHA256Chunks.sha256Hex_eq_of_trace fullCert.shaTrace\n" ++
+  "    fullCert.hHex\n\n" ++
   "#check @chainRefines_so\n" ++
-  "#check @so_sha256\n\n" ++
-  "open Lean Elab Command in\n" ++
-  "#eval show CommandElabM Unit from do\n" ++
-  "  let axs := (← liftCoreM (collectAxioms ``chainRefines_so)) ++\n" ++
-  "    (← liftCoreM (collectAxioms ``so_sha256))\n" ++
-  "  unless axs.all ([``propext, ``Classical.choice, ``Quot.sound].contains ·) do\n" ++
-  "    throwError \"unexpected axioms: {axs}\"\n" ++
-  s!"  let tag : String := {reprStr (boundMarker entry sha)}\n" ++
-  "  logInfo m!\"{tag}{axs.toList.eraseDups}\"\n\n"
+  "#check @so_sha256\n\n"
 
 /-- Full source of the certificate module, or why the program is outside the supported class. -/
 def renderKernelModule (env : Environment) (modName targetMod : String) (entry : Name)
@@ -131,6 +127,73 @@ def renderKernelModule (env : Environment) (modName targetMod : String) (entry :
   return "import LeanSVM.Compiler.ReturnDataDischarge\n" ++ body ++
     dischargeSection entryStr (userDefs env entry) param so ++ footer
 
+/-- The `ByteArray` literal of `so`, built here rather than by the generated module. -/
+private def bytesExpr (so : ByteArray) : Expr :=
+  let u8 := mkConst ``UInt8
+  let list := so.data.foldr (init := mkApp (mkConst ``List.nil [.zero]) u8) fun b acc =>
+    mkApp3 (mkConst ``List.cons [.zero]) u8 (mkApp (mkConst ``UInt8.ofNat) (mkRawNatLit b.toNat)) acc
+  mkApp (mkConst ``ByteArray.mk) (mkApp2 (mkConst ``List.toArray [.zero]) u8 list)
+
+/-- `ChainRefines so text rodata (if rodata.size > 0 then 8 else 0) (· = defaultCpiHandler) entry`.
+    `text` and `rodata` are free: `ChainRefines.elfValid` ties them to the bytes of `so`. -/
+private def expectedType (so : ByteArray) (text rodata : Expr) (entry : Name) : Expr :=
+  let nat := mkConst ``Nat
+  let u64 := mkConst ``UInt64
+  let size := mkApp (mkConst ``ByteArray.size) rodata
+  let lit64 (n : Nat) := mkApp (mkConst ``UInt64.ofNat) (mkRawNatLit n)
+  let pos := mkApp4 (mkConst ``GT.gt [.zero]) nat (mkConst ``instLTNat) size (mkRawNatLit 0)
+  let base := mkApp5 (mkConst ``ite [.succ .zero]) u64 pos
+    (mkApp2 (mkConst ``Nat.decLt) (mkRawNatLit 0) size) (lit64 8) (lit64 0)
+  let handlerType := mkConst ``LeanSVM.Verify.VerifyCpiHandler
+  let cpiTcb := mkLambda `cpi .default handlerType
+    (mkApp3 (mkConst ``Eq [.succ .zero]) handlerType (mkBVar 0) (mkConst ``LeanSVM.defaultCpiHandler))
+  mkAppN (mkConst ``LeanSVM.Svm.ChainRefines)
+    #[bytesExpr so, text, rodata, base, cpiTcb, mkConst entry]
+
+/-- Every axiom that `root` depends on, read off the constants of `env`. -/
+private partial def axiomsOf (env : Environment) (root : Name) : Except String (List Name) :=
+  let rec go (todo : List Name) (seen : NameSet) (axs : List Name) : Except String (List Name) :=
+    match todo with
+    | [] => .ok axs
+    | n :: rest =>
+      if seen.contains n then go rest seen axs
+      else match env.find? n with
+        | none => .error s!"unknown constant {n}"
+        | some info =>
+          let value := match info with
+            | .thmInfo v => v.value.getUsedConstants
+            | .defnInfo v => v.value.getUsedConstants
+            | .opaqueInfo v => v.value.getUsedConstants
+            | .inductInfo v => v.ctors.toArray
+            | _ => #[]
+          let next := (info.type.getUsedConstants ++ value).toList
+          let axs := if info matches .axiomInfo _ then n :: axs else axs
+          go (next ++ rest) (seen.insert n) axs
+  go [root] {} []
+
+/-- Decides acceptance: `thm` of `env` must have the type this driver states about `so` and
+    `entry`, as checked by the kernel, and depend on the standard axioms only. -/
+def checkStatement (env : Environment) (thm : Name) (so : ByteArray) (entry : Name) :
+    Except String (List Name) := do
+  let some (.thmInfo info) := env.find? thm | .error s!"{thm} is not a theorem"
+  let args := info.type.getAppArgs
+  unless info.type.getAppFn.isConstOf ``LeanSVM.Svm.ChainRefines && args.size == 6 &&
+      info.levelParams.isEmpty do
+    .error s!"{thm} does not state ChainRefines"
+  let decl := Declaration.thmDecl
+    { name := thm ++ `checkedByDriver, levelParams := [],
+      type := expectedType so args[1]! args[2]! entry, value := mkConst thm }
+  if let .error e := env.addDeclCore 0 100000 decl none then
+    let why := match e with
+      | .declTypeMismatch .. => "declaration type mismatch"
+      | .other msg => msg
+      | _ => "kernel error"
+    .error s!"the kernel rejects {thm} as a theorem about this .so and {entry}: {why}"
+  let axs ← axiomsOf env thm
+  unless axs.all ([``propext, ``Classical.choice, ``Quot.sound].contains ·) do
+    .error s!"unexpected axioms: {axs}"
+  return axs
+
 /-- Generate, compile and check. `so?` is the deployed image (default: the compiler output).
     Returns the process exit code. -/
 def certify (env : Environment) (targetMod : String) (entry : Name)
@@ -140,7 +203,9 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
     | none => pure res.elfBytes
   let sha := CertificateSHA256.toHex (CertificateSHA256.sha256 so)
   IO.println s!".so SHA-256 : {sha} ({so.size} bytes)"
-  let modName := "LsvmKernelCert"
+  -- Unpredictable, so that no source module can declare names in this namespace in advance.
+  let nonce ← IO.getRandomBytes 8
+  let modName := "LsvmKernelCert_" ++ CertificateSHA256.toHex nonce
   let src ← match renderKernelModule env modName targetMod entry res so with
     | .ok s => pure s
     | .error e =>
@@ -159,16 +224,22 @@ def certify (env : Environment) (targetMod : String) (entry : Name)
     { cmd := "lake",
       args := #["env", "lean", "-R", dir.toString, "-o", olean.toString, file.toString] }
   IO.FS.writeFile (dir / "lean.log") (out.stdout ++ out.stderr)
-  let occursOnce (m : String) := (out.stdout.splitOn m).length == 2
-  if out.exitCode == 0 && occursOnce okMarker &&
-      occursOnce (boundMarker (toString entry) sha) then
-    IO.println out.stdout
-    IO.println s!"kernel-proof PASS: {modName}.chainRefines_so for .so SHA-256 {sha}"
-    return 0
-  else
+  let fail (why : String) : IO UInt32 := do
     if ← olean.pathExists then IO.FS.removeFile olean
-    IO.eprintln ((out.stdout ++ out.stderr).take 4000).toString
+    IO.eprintln why
     IO.eprintln s!"kernel-proof FAIL ({entry}): Lean rejected {file} (log: {dir / "lean.log"})"
     return 1
+  unless out.exitCode == 0 do
+    return ← fail ((out.stdout ++ out.stderr).take 4000).toString
+  searchPathRef.modify (dir :: ·)
+  let certEnv ← importModules #[{ module := Name.mkSimple modName }] {}
+  let thm := Name.str (Name.mkSimple modName) "chainRefines_so"
+  match checkStatement certEnv thm so entry with
+  | .error e => fail e
+  | .ok axs =>
+    IO.println out.stdout
+    IO.println s!"axioms: {axs}"
+    IO.println s!"kernel-proof PASS: {thm} for .so SHA-256 {sha}"
+    return 0
 
 end LeanSVM.Compiler.CertKernel
