@@ -19,6 +19,50 @@ example : midNEv2Stage.toUpdateNEv.Bounded := by dsl_bounded midNEv2Stage
 example : poolDeposit.toCpiUpdate2.Safe := by dsl_safe poolDeposit
 example : poolDeposit.toCpiUpdate2.Bounded := by dsl_bounded poolDeposit
 
+/-- An account the program may write. -/
+def cell : AccountSpec (Fin 3) := { writable := true, owner := .program, minSize := 48 }
+
+/-- One write with an event: the reads hold an address comparison and checked arithmetic. -/
+def one : DslEvent.VerifiedHandlerEv (Fin 3) 1 (Bool × UInt64 × UInt64) UInt64 where
+  target   := 0
+  specs    := [(0, cell), (1, cell), (2, {})]
+  distinct := [(0, 1)]
+  read     := do
+    let same ← Query.same (.field 0 0) (.account 2)
+    let a ← Query.word 0 8
+    let b ← Query.word 1 0
+    return (same, a, b)
+  compute  := fun r _ => do
+    Scalar.require r.1 1
+    DslArith.requireLt r.2.1 100 2
+    DslArith.checkedAdd r.2.1 r.2.2
+  fields   := fun _ _ sum => Writes.put 8 sum Writes.nil
+  event    := fun _ _ _ => DslEvent.DeclEvent.silent
+
+/-- Two writes without an event. -/
+def two : DslMultiWrite.VerifiedHandlerN 2 (Fin 3) 1 UInt64 UInt64 where
+  targets  := fun i => if i.val == 0 then 0 else 1
+  specs    := [(0, cell), (1, cell)]
+  distinct := [(0, 1)]
+  read     := Query.word 0 0
+  compute  := fun a _ => Pure.pure a
+  fields   := fun _ _ _ a => Writes.put 8 a Writes.nil
+  event    := fun _ _ _ => ⟨0, 0, 0, 0, 0⟩
+
+example : one.toUpdateEv.Safe := by dsl_safe one
+example : one.toUpdateEv.Bounded := by dsl_bounded one
+example : two.toUpdateN.Safe := by dsl_safe two
+example : two.toUpdateN.Bounded := by dsl_bounded two
+
+/-- `dsl_unpack` states the conditions on the accounts, with the comparison and the arithmetic opened. -/
+example (x : Query.Inputs (Fin 3)) (slot : UInt64) (r : Bool × UInt64 × UInt64) (sum : UInt64)
+    (read : one.read.eval x = .ok r) (compute : (one.compute r slot).eval = .ok sum) :
+    sum = r.2.1 + r.2.2 ∧ r.2.1 = byteArrayReadU64 (x.acct 0).data 8 := by
+  dsl_unpack one at read compute
+  obtain ⟨_, _, _, added, _⟩ := compute
+  subst read
+  exact ⟨added, rfl⟩
+
 /-- A write to an account that the handler does not declare writable. -/
 def readOnly : VerifiedHandler (Fin 1) 1 Unit Unit where
   target   := 0

@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslArith
 import LeanSVM.Verify.DslEvent
 import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.VerifiedCpiHandler
@@ -17,7 +18,7 @@ theorem cast_bounded : cast.toUpdate2.Bounded := by dsl_bounded cast
 
 Two more for the proofs of promises: `dsl_unpack h at read compute` and `dsl_read_back`.
 
-A goal the tactics cannot close is left open. Then use the handler's `safe` or `bounded` theorem by hand.
+If `dsl_safe` or `dsl_bounded` fails, use the handler's `safe` or `bounded` theorem by hand.
 -/
 namespace LeanSVM.Verify
 
@@ -47,8 +48,14 @@ scoped macro "dsl_read_back" : tactic =>
 /-- Turn a successful `read` and `compute` of the handler into the conditions they checked, stated on the
     accounts. -/
 scoped macro "dsl_unpack " h:ident loc:(Lean.Parser.Tactic.location)? : tactic =>
-  `(tactic| svm_query_ok [$h, LeanSVM.Verify.DslPubkeyQuery.readKey, LeanSVM.Verify.DslPubkeyQuery.pubkeyField]
-    $[$loc]?)
+  `(tactic| (
+    svm_query_ok [$h, LeanSVM.Verify.DslPubkeyQuery.readKey, LeanSVM.Verify.DslPubkeyQuery.pubkeyField] $[$loc]?
+    try dsimp (config := { instances := true }) only [LeanSVM.Verify.Query.Key.get] $[$loc]?
+    try simp only [LeanSVM.Verify.DslArith.checkedAdd_eval_ok_iff, LeanSVM.Verify.DslArith.checkedSub_eval_ok_iff,
+      LeanSVM.Verify.DslArith.checkedMul_eval_ok_iff, LeanSVM.Verify.DslArith.requireLt_eval_ok_iff,
+      LeanSVM.Verify.DslArith.requireLe_eval_ok_iff, LeanSVM.Verify.DslArith.requireEq_eval_ok_iff,
+      LeanSVM.Verify.DslArith.requireNe_eval_ok_iff, LeanSVM.Verify.DslArith.requirePos_eval_ok_iff,
+      decide_eq_true_eq, bne_iff_ne] $[$loc]?))
 
 /-- A property of every element of a literal list, one element at a time. -/
 scoped macro "dsl_each " t:tacticSeq : tactic =>
