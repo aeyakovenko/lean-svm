@@ -1,7 +1,8 @@
 /-
   LeanSVM.Compiler.ReturnDataDischarge (`lean-svm#173`): closes every field of `NamedFrontendTcb`
   for allocation-free programs whose only syscalls are `sol_set_return_data` and `sol_sha256`.
-  `svm_safe_exec` has no rule for any other syscall, so `SafeEntry` rejects them.
+  `certify` refuses other syscalls here (`checkExternSupported`). `ClockDischarge` covers
+  `sol_get_clock_sysvar`.
 -/
 import LeanSVM.Compiler.FrontendDischarge
 import LeanSVM.Compiler.ReturnDataWitness
@@ -165,7 +166,7 @@ theorem namedFrontendTcb_of_safeEntry_syscalls {c : FullCursorReplayCertificate}
       errNonZero := fun _ s errCode post _ _ h => hErr s errCode post h }
   · have h := hAll x s hR st hst
     exact ⟨fun _ _ dst fn args body env k mc w addr hm hC hLk hArg =>
-        Or.inl (h.1 dst fn args body env k mc w addr (hC ▸ hm) hLk hArg),
+        Or.inl ((h.1 dst fn args body env k mc w addr (hC ▸ hm) hLk hArg).resolve_right id),
       fun _ _ dst args body env k mc p cnt out hm hC hArgs =>
         slicesInBoundary _ _ ((slicesAccount_mem (SvmState.ofMemMeta mc.mem mc.host) _ _).mp
         (h.2.2 dst args body env k mc p cnt out (hC ▸ hm) hArgs))⟩

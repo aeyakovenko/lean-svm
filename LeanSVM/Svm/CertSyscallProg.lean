@@ -1,10 +1,14 @@
 /-
   LeanSVM.Svm.CertSyscallProg (`lean-svm#173`): smallest handlers reaching each dynamic-pointer
   syscall, plus two that read `Clock` offsets 0 and 32.
-  `scripts/check-certify-kernel.sh` dumps their certificates and compiles them. `returnDataEntry`
-  and `sha256Entry` also pass `--kernel-proof` with no premise. The dumped `invokeEntry` theorem
-  keeps `SyscallWitness` and `NamedFrontendTcb` as premises. The dumped clock theorems keep
-  `NamedFrontendTcb`.
+  `scripts/check-certify-kernel.sh` dumps their certificates and compiles them. `returnDataEntry`,
+  `sha256Entry` and `clockSlotAndTsEntry` also pass `--kernel-proof` with no premise. The dumped
+  `invokeEntry` theorem keeps `SyscallWitness` and `NamedFrontendTcb` as premises, the dumped
+  clock theorems keep `NamedFrontendTcb`.
+
+  `--kernel-proof` refuses `clockHelperEntry`. Besides the helper call, its combined clock node
+  skips the source state after the allocation, so no certificate node carries that state and
+  `NamedFrontendTcb.monoTrackable` cannot hold for that certificate.
 -/
 import LeanSVM
 

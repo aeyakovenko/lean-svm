@@ -15,13 +15,17 @@
   Not covered: a source module whose metaprograms add declarations to the environment without
   kernel checking, or tamper with files during elaboration.
 
-  Supported class (anything else fails closed): no stack allocation, and source code that
-  `svm_safe_exec` and `svm_never_err0` close without loop lemmas. Syscalls are limited to what
-  `checkReturnDataArgs` (only `sol_set_return_data`) or `checkSha256Args` (only `sol_sha256`)
-  accepts, so one program cannot use both.
+  Supported class (anything else fails closed): source code that `svm_safe_exec` and
+  `svm_never_err0` close without loop lemmas, and one of
+  - no stack allocation, with syscalls limited to what `checkReturnDataArgs` (only
+    `sol_set_return_data`) or `checkSha256Args` (only `sol_sha256`) accepts, so one program
+    cannot use both, or
+  - entry-frame buffers filled by `sol_get_clock_sysvar` (`ClockDischarge.checkClockTracked`):
+    no other syscall, no helper call and no join point.
 -/
 import LeanSVM.Compiler.CertDump
 import LeanSVM.Compiler.ReturnDataDischarge
+import LeanSVM.Compiler.ClockDischarge
 
 set_option autoImplicit false
 
@@ -67,23 +71,43 @@ private def renderBytes (ba : ByteArray) : String :=
   let items := ba.data.toList.map fun b => toString b.toNat
   "_root_.ByteArray.mk #[\n" ++ ",\n".intercalate (chunks (items.length + 1) items []) ++ "]"
 
+/-- `frontendSafe` for programs whose loads all read account memory. -/
+private def accountSafety (entry ds : String) (param : Nat) : String :=
+  let c := "_root_.LeanSVM.Compiler."
+  s!"theorem frontendSafe : {c}SourceSimExec.SafeEntry monoProg monoRodata {param}\n" ++
+  "    (monoProg.decls.head (by decide)).body (fun _ => _root_.True)\n" ++
+  s!"    _root_.{entry} := by\n  svm_safe_exec [{ds}]\n\n"
+
+/-- `frontendSafe` for entry-frame `Clock` buffers, which the program loads from the stack. -/
+private def clockSafety (entry ds : String) (param : Nat) : String :=
+  let c := "_root_.LeanSVM.Compiler."
+  s!"theorem frontendSafe : {c}ClockDischarge.ClockEntry fullCert.lowerReplay.ctx\n" ++
+  s!"    fullCert.cursorBundle.loads {param} (monoProg.decls.head (by decide)).body\n" ++
+  s!"    _root_.{entry} := by\n  intro s\n" ++
+  s!"  change {c}SourceSimKit.SafePathW ({c}SourceSimExec.stackWindow\n" ++
+  "    fullCert.lowerReplay.ctx fullCert.cursorBundle.loads) monoProg monoRodata _ _\n" ++
+  s!"  svm_safe_exec [{ds}]\n\n"
+
 /-- The section appended inside the generated namespace. -/
 private def dischargeSection (entry : String) (defs : List Name) (param : Nat)
-    (so : ByteArray) : String :=
+    (so : ByteArray) (clock : Bool) : String :=
   let sha := CertificateSHA256.toHex (CertificateSHA256.sha256 so)
   let ds := ",\n    ".intercalate (defs.map fun d => s!"_root_.{d}")
   let c := "_root_.LeanSVM.Compiler."
   "\n/-! ## Front-end discharge: no premise about the program -/\n" ++
-  s!"theorem frontendSafe : {c}SourceSimExec.SafeEntry monoProg monoRodata {param}\n" ++
-  "    (monoProg.decls.head (by decide)).body (fun _ => _root_.True)\n" ++
-  s!"    _root_.{entry} := by\n  svm_safe_exec [{ds}]\n\n" ++
+  (if clock then clockSafety entry ds param else accountSafety entry ds param) ++
   s!"theorem neverErr0 : {c}FrontendDischarge.NeverErr0\n" ++
   s!"    (_root_.{entry} _root_.LeanSVM.ACC_MEM_LO) := by\n" ++
   s!"  svm_never_err0 [{ds}]\n\n" ++
   s!"theorem frontendTcb : {c}StrictElfDischargeCursor.NamedFrontendTcb fullCert\n" ++
   s!"    _root_.{entry} :=\n" ++
-  s!"  {c}ReturnDataDischarge.namedFrontendTcb_of_safeEntry_syscalls (c := fullCert)\n" ++
-  "    frontendSafe _root_.rfl (by decide +kernel) (by decide +kernel) (by decide +kernel) neverErr0\n\n" ++
+  (if clock then
+    s!"  {c}ClockDischarge.namedFrontendTcb_of_clockEntry (c := fullCert)\n" ++
+    "    frontendSafe _root_.rfl (by decide +kernel) (by decide +kernel) neverErr0\n\n"
+  else
+    s!"  {c}ReturnDataDischarge.namedFrontendTcb_of_safeEntry_syscalls (c := fullCert)\n" ++
+    "    frontendSafe _root_.rfl (by decide +kernel) (by decide +kernel) (by decide +kernel) " ++
+      "neverErr0\n\n") ++
   "/-- The bytes of the `.so` under certification, as read from disk. -/\n" ++
   s!"def suppliedElf : _root_.ByteArray := {renderBytes so}\n\n" ++
   "theorem supplied_eq : fullCert.elfBytes = suppliedElf := by decide +kernel\n\n" ++
@@ -106,15 +130,26 @@ def renderKernelModule (env : Environment) (modName targetMod : String) (entry :
     (res : CertifiedCompileResult) (so : ByteArray) : Except String String := do
   let some ev := res.lowerEvidence? | .error "missing lowering evidence"
   let entryStr := toString entry
-  unless ReturnDataDischarge.checkExternSupported
-      ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩ do
-    throw "unsupported syscall: the front-end discharge covers set_return_data and sha256 only"
-  if res.optProg.entry.blocks.any (fun b => b.stmts.any fun s => s matches .syscall ..) then
-    unless ReturnDataWitness.checkReturnDataArgs res.optProg ||
-        Sha256Witness.checkSha256Args res.optProg do
-      throw "syscall pointer arguments are not ones the witness scans can prove"
-  unless LeanSVM.Compiler.StrictElfDischargeCursor.monoProgHasNoStackAlloc ev.monoProg do
-    throw "program allocates on the stack: the front-end discharge covers allocation-free only"
+  let ctx : LowerCertificate.LowerCtx := ⟨ev.monoProg, ev.rodata, res.rawProg, ev.lowerCert⟩
+  let clock := !LeanSVM.Compiler.StrictElfDischargeCursor.monoProgHasNoStackAlloc ev.monoProg
+  if clock then
+    if ev.lowerCert.nodes.toList.any (fun n => match n.srcCode with
+        | .letBind _ (.externCall sym _) _ => sym != "sol_get_clock_sysvar"
+        | _ => false) then
+      throw ("unsupported syscall: a program with a stack allocation may only read the Clock " ++
+        "sysvar")
+    -- The other checks of `checkClockTracked` run in the kernel, on the generated certificate.
+    unless ClockDischarge.checkClockShape ctx do
+      throw ("unsupported program with a stack allocation: the front-end discharge covers " ++
+        "entry-frame Clock buffers only (no call to a helper or join point)")
+  else
+    unless ReturnDataDischarge.checkExternSupported ctx do
+      throw ("unsupported syscall: without a stack allocation the front-end discharge covers " ++
+        "set_return_data and sha256 only")
+    if res.optProg.entry.blocks.any (fun b => b.stmts.any fun s => s matches .syscall ..) then
+      unless ReturnDataWitness.checkReturnDataArgs res.optProg ||
+          Sha256Witness.checkSha256Args res.optProg do
+        throw "syscall pointer arguments are not ones the witness scans can prove"
   let some d := ev.monoProg.decls.head? | .error "lowered program has no declarations"
   unless d.name == ev.monoProg.entry do
     throw "lowered entry declaration is not first"
@@ -124,8 +159,8 @@ def renderKernelModule (env : Environment) (modName targetMod : String) (entry :
   unless src.endsWith footer do
     throw "unexpected generated module footer"
   let body := (src.take (src.length - footer.length)).toString
-  return "import LeanSVM.Compiler.ReturnDataDischarge\n" ++ body ++
-    dischargeSection entryStr (userDefs env entry) param so ++ footer
+  return "import LeanSVM.Compiler.ReturnDataDischarge\nimport LeanSVM.Compiler.ClockDischarge\n" ++ body ++
+    dischargeSection entryStr (userDefs env entry) param so clock ++ footer
 
 /-- The `ByteArray` literal of `so`, built here rather than by the generated module. -/
 private def bytesExpr (so : ByteArray) : Expr :=

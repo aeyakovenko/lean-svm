@@ -72,6 +72,7 @@ import LeanSVM.Compiler.SourceSimExec
 import LeanSVM.Compiler.SourceSimExecTac
 import LeanSVM.Compiler.FrontendDischarge
 import LeanSVM.Compiler.ReturnDataDischarge
+import LeanSVM.Compiler.ClockDischarge
 import LeanSVM.Compiler.SyscallErrorTrap
 import LeanSVM.Compiler.StrictElfDischarge
 import LeanSVM.Compiler.StrictElfDischargeCursor
