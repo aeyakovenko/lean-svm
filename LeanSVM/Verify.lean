@@ -209,10 +209,13 @@ import LeanSVM.Verify.DslCpiPolicyFrame
 import LeanSVM.Verify.DslForLegs
 import LeanSVM.Verify.DslPdaQueryCore
 import LeanSVM.Verify.DslPdaQuery
+import LeanSVM.Verify.DslPdaSeeds
 import LeanSVM.Verify.DslPdaExtSpec
 import LeanSVM.Verify.DslPdaSeedTable
 import LeanSVM.Verify.DslPdaExtCore
 import LeanSVM.Verify.DslPdaGate
+import LeanSVM.Verify.DslPdaGivenBump
+import LeanSVM.Verify.DslPdaFind
 import LeanSVM.Verify.DslPdaCanonical
 import LeanSVM.Verify.DslPdaExt
 import LeanSVM.Verify.DslPdaExtCpi

@@ -7,9 +7,8 @@ import LeanSVM.Verify.Hygiene
 # LeanSVM.Verify.DslPdaExt
 
 PDA check prefix combinators in front of ANY `SolanaM`, Update, Close, Silent Close and Create handler
-(`aeyakovenko/lean-svm#137`). Each takes a `PdaGate`, so it accepts both kinds of check:
-`PdaCheck` (the canonical address, safe for unique records) and `VerifiedPdaCheckExt` (a given bump, see
-`PdaBump`). The handler is a function of the checked bump, for signing or storing: write
+(`aeyakovenko/lean-svm#137`). Each takes a `PdaGate`, so it accepts every kind of check: use `PdaCheck`, the one
+canonical address of the seeds. The handler is a function of the checked bump, for signing or storing: write
 `fun bump => createVote bump`, or `fun _ => closeVote` if it does not need the bump.
 1. **Generic `runWithPda` prefix combinator**:
    - `runWithPda_exec`, `runWithPda_ok_elim`, `runWithPda_reject_before_mutation`, `runWithPda_validates`.

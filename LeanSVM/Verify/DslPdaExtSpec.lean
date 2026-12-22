@@ -1,16 +1,15 @@
-import LeanSVM.Verify.DslPdaQuery
+import LeanSVM.Verify.DslPdaSeeds
 import LeanSVM.Verify.Hygiene
 
 /-!
 # LeanSVM.Verify.DslPdaExtSpec
 
-Extended PDA seed specifications and overflow-safe runtime bounds guards (`aeyakovenko/lean-svm#137`):
-- `PdaSeedItem`: empty, 32B `Query.Key`, or 8B LE `u64` from instruction data (`u64Ix`),
-  account data (`u64Field`), or literal constant (`u64Const`).
-- `PdaBump`: 1B bump from literal constant (`const`) or account byte (`field`).
-- `PdaSeedSpecExt`: 4B LE tag + up to 3 seeds + 1B bump + program ID (`Query.Key`).
-- `requireSpanFits`, `requireKeyFits`, `PdaSeedItem.requireFits`, `PdaBump.requireFits`,
-  `requirePdaMatchesExt`, and `requirePdaMatchesExt_oob_rejects` (0-stack, 0-syscall rejection on OOB).
+INTERNAL: the lowering of the address checks (`lean-svm#137`). Programs use `PdaCheck` (`DslPdaCanonical`) and
+`PdaCheck.storedBump`. Definitions here can read seeds without a bounds check, or accept an address for any bump, so
+the audit checker rejects this module in a program.
+- `PdaBump`, `PdaSeedSpecExt`: seeds with a given bump, a constant or an account byte.
+- `requireSpanFits`, `requireKeyFits`, `PdaSeedItem.requireFits`, `PdaBump.requireFits`: overflow-safe bounds checks.
+- `requirePdaMatchesExt`: the bounds checks, then the address check with the given bump.
 -/
 set_option autoImplicit false
 
@@ -20,16 +19,7 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward TxCommitFrame
 open LeanSVM.Verify.DslPdaQuery
 
-/-! ### 1. Extended PDA Seed Items, Dynamic Bumps & `PdaSeedSpecExt` -/
-
-/-- A single PDA seed item: empty, 32-byte `Query.Key`, or 8-byte LE `u64`
-    from instruction data, an account data field, or a literal constant. -/
-inductive PdaSeedItem (ι : Type) where
-  | none
-  | key (k : Query.Key ι)
-  | u64Ix (off : UInt64)
-  | u64Field (i : ι) (off : UInt64)
-  | u64Const (v : UInt64)
+/-! ### 1. Given Bumps & `PdaSeedSpecExt` -/
 
 /-- Where a check with a GIVEN bump takes the bump from. The same seeds have a valid address for about half
     of all bumps, so such a check does not make the account unique for its seeds. To check a record that must
@@ -47,75 +37,9 @@ inductive PdaBump (ι : Type) where
       changes the stored bump later. -/
   | field (i : ι) (off : UInt64)
 
-/-- The seeds of a program address, without the bump: a 4-byte little-endian tag and up to 3 seeds
-    (32-byte keys or 8-byte little-endian `u64`s), and the program id `prog` that the address is derived from.
-    `prog` says nothing about the owner of the account: require that in its `AccountSpec`. A `u64Field` seed is
-    read when the check runs, so it describes the record only as long as the handler does not change that field. -/
-structure PdaSeeds (ι : Type) where
-  tag   : UInt32
-  seed1 : PdaSeedItem ι := .none
-  seed2 : PdaSeedItem ι := .none
-  seed3 : PdaSeedItem ι := .none
-  prog  : Query.Key ι := .program
-
 /-- Seeds together with a given bump. See `PdaBump` for when a given bump is safe. -/
 structure PdaSeedSpecExt (ι : Type) extends PdaSeeds ι where
   bump  : PdaBump ι
-
-namespace PdaSeedItem
-variable {ι : Type}
-
-/-- The key of account `i` as a seed. -/
-@[reducible, inline] def account (i : ι) : PdaSeedItem ι := .key (.account i)
-
-def bytes (x : Query.Inputs ι) : PdaSeedItem ι → List UInt8
-  | .none => []
-  | .key k => pubkeyToBytes (k.get x)
-  | .u64Ix off => u64ToLeBytes (byteArrayReadU64 x.ix off.toNat)
-  | .u64Field i off => u64ToLeBytes (byteArrayReadU64 (x.acct i).data off.toNat)
-  | .u64Const v => u64ToLeBytes v
-
-def seedList (x : Query.Inputs ι) : PdaSeedItem ι → List ByteArray
-  | .none => []
-  | item => [ByteArray.mk (item.bytes x).toArray]
-
-theorem flattenSeedBytes_seedList (item : PdaSeedItem ι) (x : Query.Inputs ι) :
-    flattenSeedBytes (item.seedList x) = item.bytes x := by
-  cases item with
-  | none => rfl
-  | key _ => simp [seedList, flattenSeedBytes]
-  | u64Ix _ => simp [seedList, flattenSeedBytes]
-  | u64Field _ _ => simp [seedList, flattenSeedBytes]
-  | u64Const _ => simp [seedList, flattenSeedBytes]
-
-def fits (x : Query.Inputs ι) : PdaSeedItem ι → Prop
-  | .none => True
-  | .key k => k.fits x
-  | .u64Ix off => off.toNat + 8 ≤ (UInt64.ofNat x.ix.size).toNat
-  | .u64Field i off => Query.Fits x i off 8
-  | .u64Const _ => True
-
-def ptrAbove (p : Query.Cursor ι) (sp : UInt64) : PdaSeedItem ι → Prop
-  | .none => True
-  | .key k => sp.toNat ≤ (k.ptr p).toNat ∧ (k.ptr p).toNat + 32 ≤ 2 ^ 64
-  | .u64Ix off => sp.toNat ≤ (p.ix.ptr + off).toNat ∧ (p.ix.ptr + off).toNat + 8 ≤ 2 ^ 64
-  | .u64Field i off =>
-    sp.toNat ≤ (AccountView.dataPtr (p.slot i) + off).toNat ∧
-    (AccountView.dataPtr (p.slot i) + off).toNat + 8 ≤ 2 ^ 64
-  | .u64Const _ => True
-
-@[inline] def pair (p : Query.Cursor ι) (emptyPtr constSlot : Ptr) : PdaSeedItem ι → Ptr × UInt64
-  | .none => (emptyPtr, 0)
-  | .key k => (k.ptr p, 32)
-  | .u64Ix off => (p.ix.ptr + off, 8)
-  | .u64Field i off => (AccountView.dataPtr (p.slot i) + off, 8)
-  | .u64Const _ => (constSlot, 8)
-
-@[inline] def constVal : PdaSeedItem ι → UInt64
-  | .u64Const v => v
-  | _ => 0
-
-end PdaSeedItem
 
 namespace PdaBump
 variable {ι : Type}
@@ -143,22 +67,6 @@ def ptrAbove (p : Query.Cursor ι) (sp : UInt64) : PdaBump ι → Prop
   | _ => 0
 
 end PdaBump
-
-namespace PdaSeeds
-variable {ι : Type}
-
-/-- The concatenated seed bytes, without a bump. -/
-def flatBytes (seeds : PdaSeeds ι) (x : Query.Inputs ι) : List UInt8 :=
-  u32ToLeBytes seeds.tag ++ seeds.seed1.bytes x ++ seeds.seed2.bytes x ++ seeds.seed3.bytes x
-
-def fits (seeds : PdaSeeds ι) (x : Query.Inputs ι) : Prop :=
-  seeds.prog.fits x ∧ seeds.seed1.fits x ∧ seeds.seed2.fits x ∧ seeds.seed3.fits x
-
-def ptrsAbove (seeds : PdaSeeds ι) (p : Query.Cursor ι) (sp : UInt64) : Prop :=
-  (sp.toNat ≤ (seeds.prog.ptr p).toNat ∧ (seeds.prog.ptr p).toNat + 32 ≤ 2 ^ 64) ∧
-  seeds.seed1.ptrAbove p sp ∧ seeds.seed2.ptrAbove p sp ∧ seeds.seed3.ptrAbove p sp
-
-end PdaSeeds
 
 namespace PdaSeedSpecExt
 variable {ι : Type}
@@ -263,9 +171,11 @@ theorem liftPdaSeedSpec_flatBytes {ι : Type} (spec : PdaSeedSpec ι) (x : Query
   seeds.seed2.requireFits p err
   seeds.seed3.requireFits p err
 
-/-- Write the seed table on a fresh 144-byte stack buffer and return the buffer. Five `(pointer, length)` entries
-    (tag, 3 seeds, bump) sit at `+0`, room for an address at `+80`, the tag at `+112`, `bumpVal` at `+116`, and the
-    constant seeds at `+120`. `bumpPtr` gives the bump entry its pointer. A `.none` seed is an empty entry. -/
+/-- INTERNAL. Write the seed table WITHOUT checking that the seeds lie inside their accounts and the instruction: the
+    caller must run `PdaSeeds.requireFits` first. Allocates 144 bytes on the stack and returns the buffer. Five
+    `(pointer, length)` entries (tag, 3 seeds, bump) sit at `+0`, room for an address at `+80`, the tag at `+112`,
+    `bumpVal` at `+116`, and the constant seeds at `+120`. `bumpPtr` gives the bump entry its pointer. A `.none` seed
+    is an empty entry. -/
 @[inline] def PdaSeeds.writeTable {ι : Type} (seeds : PdaSeeds ι) (p : Query.Cursor ι)
     (bumpPtr : Ptr → Ptr) (bumpVal : UInt8) : SolanaM Ptr := do
   let buf ← stackAlloc 144

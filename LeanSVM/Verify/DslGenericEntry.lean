@@ -9,6 +9,7 @@ import LeanSVM.Verify.DslCpiEffect
 import LeanSVM.Verify.DslCpiEffectExt
 import LeanSVM.Verify.DispatchRows
 import LeanSVM.Verify.DslPdaExtCpi
+import LeanSVM.Verify.DslPdaGivenBump
 import LeanSVM.Verify.DslPdaCanonical
 
 /-!
