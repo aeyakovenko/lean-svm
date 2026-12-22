@@ -211,13 +211,14 @@ def decodeCpiCallerSlots (mem : UInt64 → UInt8)
   if numAccs == 0 || numAccs > 255 then []
   else decodeCpiCallerSlotsLoop mem (ACC_MEM_LO + 8) numAccs.toNat origLens
 
-/-- Solana `#[repr(C)]` 24-byte `Rent` sysvar fields (mainnet defaults: `3480`, `2.0`, `50`). -/
+/-- Solana `#[repr(C)]` 24-byte `Rent` sysvar fields. The defaults preserve the historical
+    test fixture. For a cluster snapshot, pass the values from its Rent sysvar explicitly. -/
 structure RentSysvar where
-  /-- Rental rate in lamports per byte-year (default `3480`). -/
+  /-- Rental rate in lamports per byte-year. -/
   lamportsPerByteYear    : UInt64 := 3480
-  /-- Rent-exemption threshold as IEEE-754 `f64` bit pattern (default `2.0` = `0x4000000000000000`). -/
+  /-- Rent-exemption threshold as an IEEE-754 `f64` bit pattern. -/
   exemptionThresholdBits : UInt64 := 0x4000000000000000
-  /-- Percentage of collected rent burned (default `50`). -/
+  /-- Percentage of collected rent burned. -/
   burnPercent            : UInt8  := 50
   deriving Repr, BEq, DecidableEq
 
@@ -422,7 +423,7 @@ private theorem scaleF64Nat_mono {a b : Nat} (h : a ≤ b) (bits : UInt64) :
       · exact Nat.div_le_div_right (hProd _)
 
 /-- Agave `Rent::minimum_balance(dataLen)` (`((128 + dataLen) * lamportsPerByteYear) * exemptionThreshold`):
-    fast-paths default `exemptionThresholdBits = 0x4000000000000000` (`2.0`) when `base < 2^53`
+    fast-paths `exemptionThresholdBits = 0x4000000000000000` (`2.0`) when `base < 2^53`
     (where `f64` represents `base` and `base * 2` exactly), and decodes all other values
     via `scaleF64Nat` for exact IEEE-754 `f64` parity (including rounding when `base ≥ 2^53`). -/
 def rentExemptMinBalance (r : RentSysvar) (dataLen : Nat) : Nat :=
