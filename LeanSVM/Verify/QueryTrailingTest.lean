@@ -16,7 +16,8 @@ open LeanSVM.Verify.VerifiedHandler (VerifiedHandler AccountSpec prefixIndex gua
 namespace LeanSVM.Verify.QueryTrailingTest
 
 /-- The market named at `table[0]` belongs to the program and has at least 16 bytes. -/
-def marketSpec : AccountSpec (Option (Fin 2)) := { owner := .program, minSize := 16, errOwner := 9, errSize := 10 }
+def marketSpec : AccountSpec (Option (Fin 2)) :=
+  { owner := .program, minSize := 16, errOwner := 9, errSize := 10, errLamports := 12 }
 
 /-- Its price is at least the number at `table[64]`. -/
 @[inline] def priceQ : Query (Fin 2) 0 UInt64 :=
@@ -127,11 +128,11 @@ theorem recordEntry_verified :
 def named (c : Chain) (table : Pubkey) : Pubkey := byteArrayReadPubkey (c.acctOrEmpty table).data 0
 
 /-- After a successful run: an account after the two declared ones has the key named in the table, belongs to
-the program, and its price is at least the floor in the table. All facts are about the accounts before. -/
+the program, holds lamports, and its price is at least the floor in the table. All facts are about the accounts before. -/
 theorem recordEntry_sound {t : SvmState} (ok : recordEntry ACC_MEM_LO { b.sPre with stackSp := sp } = .ok () t) :
     let table := ms[0].key
     ∃ j : Fin ms.length, 2 ≤ j.val ∧ ms[j].key = named c table ∧
-      (c.acctOrEmpty ms[j].key).owner = pid ∧ 16 ≤ (c.acctOrEmpty ms[j].key).data.size ∧
+      (c.acctOrEmpty ms[j].key).owner = pid ∧ (c.acctOrEmpty ms[j].key).lamports ≠ 0 ∧ 16 ≤ (c.acctOrEmpty ms[j].key).data.size ∧
       byteArrayReadU64 (c.acctOrEmpty table).data 64 ≤ byteArrayReadU64 (c.acctOrEmpty ms[j].key).data 8 := by
   intro table
   obtain ⟨_, _, price, read⟩ := record.accepted (recordEntry_verified b hn full sp) ok
@@ -147,7 +148,7 @@ theorem recordEntry_sound {t : SvmState} (ok : recordEntry ACC_MEM_LO { b.sPre w
   obtain ⟨⟨⟩, enough, _⟩ := query_bind.mp read
   cases hp
   cases hf
-  refine ⟨j, after, key, market.owner, u64_le_ofNat_le (a := 16) (market.minSize (by decide)), ?_⟩
+  refine ⟨j, after, key, market.owner, market.lamports rfl, u64_le_ofNat_le (a := 16) (market.minSize (by decide)), ?_⟩
   change (if decide (_ ≥ _) = true then Except.ok () else Except.error (11 : UInt64)) = .ok () at enough
   exact of_decide_eq_true (succeeds_test.mp enough).1
 

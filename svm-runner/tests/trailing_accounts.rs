@@ -42,6 +42,7 @@ enum Repeat {
 
 struct Market {
     owner_is_program: bool,
+    lamports: u64,
     price: u64,
     len: usize,
 }
@@ -87,7 +88,8 @@ fn run(elf: &[u8], before: &[usize], market: Option<Market>, repeat: Option<Repe
             data[8..16].copy_from_slice(&market.price.to_le_bytes());
         }
         let owner = if market.owner_is_program { program } else { Address::new_from_array([9; 32]) };
-        put(&mut svm, named, owner, data);
+        let account = Account { lamports: market.lamports, data, owner, executable: false, rent_epoch: 0 };
+        svm.set_account(named, account).unwrap();
         metas.push(AccountMeta::new_readonly(named, false));
     }
     if repeat == Some(Repeat::Behind) {
@@ -111,7 +113,7 @@ fn run(elf: &[u8], before: &[usize], market: Option<Market>, repeat: Option<Repe
 }
 
 fn good(price: u64, len: usize) -> Option<Market> {
-    Some(Market { owner_is_program: true, price, len })
+    Some(Market { owner_is_program: true, lamports: 10_000_000, price, len })
 }
 
 #[test]
@@ -137,7 +139,10 @@ fn lookup_among_trailing_accounts() {
     assert_eq!(run(&elf, &[24], good(1234, 16), Some(Repeat::Ahead)).0, Err(8));
     assert_eq!(run(&elf, &[24], good(1234, 16), Some(Repeat::Behind)).0, Ok(1234));
     // The account check on the one found: owner, then size.
-    let foreign = Some(Market { owner_is_program: false, price: 1234, len: 16 });
+    let foreign = Some(Market { owner_is_program: false, lamports: 10_000_000, price: 1234, len: 16 });
     assert_eq!(run(&elf, &[24], foreign, None).0, Err(9));
     assert_eq!(run(&elf, &[24], good(1234, 15), None).0, Err(10));
+    // Without lamports the account is not accepted, whatever it holds.
+    let empty = Some(Market { owner_is_program: true, lamports: 0, price: 1234, len: 16 });
+    assert_eq!(run(&elf, &[24], empty, None).0, Err(12));
 }
