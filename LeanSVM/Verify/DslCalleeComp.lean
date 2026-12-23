@@ -407,7 +407,7 @@ theorem compose_verifiedCpi_callee_step
       ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧ (p.slot e.1).toNat + 88 ≤ 2 ^ 64)
     (hProgAbove : w.stackSp.toNat ≤ (p.slot spec.progSlot).keyPtr.toNat)
     (hProgNW : (p.slot spec.progSlot).keyPtr.toNat + 32 ≤ 2 ^ 64)
-    (hRun : h.run clock p s = .ok () t) :
+    (hRun : h.run clock p s = .ok () t) (plain : spec.passed = none := by rfl) :
     ∃ a b fs₁ fs₂ groups count sPre uPost cs cs',
       let mid := Contract.writeWords (AccountView.dataPtr (p.slot h.second))
         (Contract.writeWords (AccountView.dataPtr (p.slot h.first)) w fs₁) fs₂
@@ -434,7 +434,7 @@ theorem compose_verifiedCpi_callee_step
   obtain ⟨a, b, fs₁, fs₂, groups, count, sPre, uPost, hEv, hTrace, hData, _, _, hTr,
       hUHand, hULink, hAbove⟩ :=
     DslBoundCpiExt.VerifiedCpiHandler2.only_invokes_bound_ext h spec hAfter bound packet reads time
-      hIxAl hIxFit hResAl hResFit hRoom hHeaders hProgAbove hProgNW hRun
+      hIxAl hIxFit hResAl hResFit hRoom hHeaders hProgAbove hProgNW hRun plain
   have hTgt := hTarget a b fs₁ fs₂ hEv
   dsimp only at hTgt hTrace
   rw [hTgt] at hTrace
@@ -476,7 +476,7 @@ theorem compose_verifiedCpi_callee_audit_step
       ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧ (p.slot e.1).toNat + 88 ≤ 2 ^ 64)
     (hProgAbove : w.stackSp.toNat ≤ (p.slot spec.progSlot).keyPtr.toNat)
     (hProgNW : (p.slot spec.progSlot).keyPtr.toNat + 32 ≤ 2 ^ 64)
-    (hRun : h.run clock p s = .ok () t)
+    (hRun : h.run clock p s = .ok () t) (plain : spec.passed = none := by rfl)
     (hInvBMid : B.Inv cMid)
     (hBridge : ∀ a b fs₁ fs₂ groups count sPre uPost cs cs',
       let mid := Contract.writeWords (AccountView.dataPtr (p.slot h.second))
@@ -500,7 +500,7 @@ theorem compose_verifiedCpi_callee_audit_step
   obtain ⟨a, b, fs₁, fs₂, groups, count, sPre, uPost, cs, cs',
       hEv, hTrace, _, _, _, hMarshal, hDisp, hProp, _⟩ :=
     compose_verifiedCpi_callee_step h spec B hAfter bound packet reads time hClockCpi hTarget
-      hIxAl hIxFit hResAl hResFit hRoom hHeaders hProgAbove hProgNW hRun
+      hIxAl hIxFit hResAl hResFit hRoom hHeaders hProgAbove hProgNW hRun plain
   exact B.lift_direct_post_of_dispatch hDisp
     (hBridge a b fs₁ fs₂ groups count sPre uPost cs cs' hEv hTrace hMarshal hDisp hProp) hInvBMid
 

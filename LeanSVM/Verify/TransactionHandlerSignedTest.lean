@@ -80,7 +80,7 @@ theorem bounded (now : UInt64) : (startEpoch now).toUpdateN.Bounded := by
   exact (sat _ (List.Mem.head _)).fits (off := 8) (w := 8) (by decide) (by decide)
 
 private theorem sized : Handler.WellSized sendRewards := by
-  refine ⟨by decide, fun _ _ _ => ?_, by decide, fun _ _ _ => ?_, fun _ _ _ => ?_⟩
+  refine ⟨by decide, fun _ _ _ => ?_, by decide, fun _ _ _ => ?_, fun _ _ _ => ?_, rfl⟩
   · change 9 ≤ 16
     decide
   all_goals

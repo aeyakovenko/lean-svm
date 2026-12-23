@@ -22,9 +22,11 @@ variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray
 
 /-- The signed call reads only the declared accounts, so the accounts after them make no difference to it. -/
 theorem toAfterSigned_trailing {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (signer : PdaSigner ι) (a : α)
-    (slot : UInt64) (new : β) (p : Query.Cursor ι) (rest : Query.Trailing) :
+    (slot : UInt64) (new : β) (p : Query.Cursor ι) (rest : Query.Trailing)
+    (plain : spec.passed = none) :
     spec.toAfterSigned signer a slot new { p with rest := rest } = spec.toAfterSigned signer a slot new p := by
-  unfold BoundCpiSpecExt.toAfterSigned invokeBoundExt
+  simp only [BoundCpiSpecExt.toAfterSigned, plain]
+  unfold invokeBoundExt
   have body : ∀ (ixBuf ixLen : UInt64) (groups count : Ptr) (q : Query.Cursor ι),
       (stackAlloc spec.reserve >>= fun buf =>
         let infos := buf + (spec.entries a slot new).infosOff
@@ -141,8 +143,9 @@ theorem ran_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGat
   · next yes =>
     have plain : call.toAfterSigned (authority.signer x) v c.slot new (Query.slotCursor b idx) before =
         .ok () done := by
-      rw [← toAfterSigned_trailing call _ v c.slot new _ ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩]
+      rw [← toAfterSigned_trailing call _ v c.slot new _ ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩ sized.plain]
       exact stepped
+    simp only [BoundCpiSpecExt.toAfterSigned, sized.plain] at plain
     have low : before.stackSp = STACK_MEM_HI - 184 := by
       rw [only]
       exact sp

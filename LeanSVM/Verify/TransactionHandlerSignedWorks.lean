@@ -209,7 +209,9 @@ private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (
                   CPI.writeInstruction buf_ (AccountView.keyPtr (p.slot spec.progSlot)) (buf_ + 40)
                     (spec.entries v slot new).num buf data.len >>= fun _ =>
                   sysInvokeSignedC buf_ infos (spec.entries v slot new).num groups count_ >>= fun rc =>
-                  SolanaM.require (rc == 0) rc)))) before := rfl
+                  SolanaM.require (rc == 0) rc)))) before := by
+    simp only [BoundCpiSpecExt.toAfterSigned, sized.plain]
+    rfl
   have whole : spec.toAfterSigned signer v slot new p before = .ok () u := by
     have targetSlots : requireProgTarget (p.slot spec.progSlot) spec.target p spec.err before = .ok () before :=
       targetOk
@@ -221,7 +223,7 @@ private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (
     rw [invokeBody_eq_invokeSigned]
     exact run
   refine Eq.trans ?_ whole
-  exact congrFun (toAfterSigned_trailing spec signer v slot new p ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩) before
+  exact congrFun (toAfterSigned_trailing spec signer v slot new p ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩ sized.plain) before
 
 /-- An instruction of `signedEntry` succeeds and is a step of the transaction model. The accounts and data meet the
 specs and the address check as they are on the chain, `read` and `compute` succeed, and `apart` says that the handler

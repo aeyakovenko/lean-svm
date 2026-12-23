@@ -939,7 +939,8 @@ private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
         stackAlloc spec.ixReserve >>= fun buf => data.emit buf 0
           (CpiInvokeAuto.invokeSigned spec.reserve (p.slot spec.progSlot) ⟨buf, data.len⟩ (toMetaEntries p es)
             (toAccountViews p es) 0 0)) s := by
-    unfold BoundCpiSpecExt.toAfter invokeBoundExt
+    simp only [BoundCpiSpecExt.toAfter, sized.plain]
+    unfold invokeBoundExt
     rw [unsigned]
     simp only [invokeBody_eq_invokeSigned]
     rfl
