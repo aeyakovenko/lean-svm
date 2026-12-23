@@ -24,6 +24,9 @@ abbrev Cancel.AtLeastTheseAccounts : Prop := Attempt.AtLeast dispatch 5 Impl.Can
 abbrev Cancel.ExactlyTheseAccounts : Prop := Attempt.Exactly dispatch 5 Impl.Cancel.count
 ```
 
+`AtLeastTheseAccounts` says that no successful call is left out by the type: with fewer accounts it is refused.
+`ExactlyTheseAccounts` says that also with more it is refused; a promise names the one that holds.
+
 Binders after the name are passed on: `svm_call Deposit (kind : Goal) accounts .. opcode kind.op`.
 -/
 
@@ -136,15 +139,19 @@ private def taken : List Name :=
 @[command_elab svmCall] def elabSvmCall : CommandElab := fun stx => do
   let `(svmCall| svm_call $name:ident $binders* accounts $decl:ident entry $entry:term opcode $op:term
       $[records $[$recs:ident : $types:term],*]?) := stx | throwUnsupportedSyntax
-  let env ← getEnv
-  let table := Svm.AccountsMacro.accountsExt.getState env
-  let found := (← resolveGlobalName decl.getId).filterMap (fun (c, rest) => if rest.isEmpty then some c else none)
-  let candidates := found.map Name.getPrefix ++ [(← getCurrNamespace) ++ decl.getId, decl.getId] ++
-    (← getOpenDecls).filterMap (fun
-      | .simple ns _ => some (ns ++ decl.getId)
-      | .explicit .. => none)
-  let hits := (candidates.filter table.contains).eraseDups
-  let [full] := hits | throwErrorAt decl "svm_call: no `accounts {decl.getId}` declaration, or more than one: {hits}"
+  let table := Svm.AccountsMacro.accountsExt.getState (← getEnv)
+  -- Look in the current namespace and the ones around it, then in the open ones.
+  let rec outward : Name → List Name
+    | .str p s => .str p s :: outward p
+    | _ => [.anonymous]
+  let opened := (← getOpenDecls).filterMap fun
+    | .simple ns _ => some ns
+    | .explicit .. => none
+  let full ← match (outward (← getCurrNamespace)).map (· ++ decl.getId) |>.find? table.contains with
+    | some full => pure full
+    | none => match (opened.map (· ++ decl.getId)).filter table.contains |>.eraseDups with
+      | [full] => pure full
+      | hits => throwErrorAt decl "svm_call: no `accounts {decl.getId}` declaration, or more than one: {hits}"
   let some names := table.find? full | unreachable!
   let recs : Array (TSyntax `ident) := recs.getD #[]
   let types : Array (TSyntax `term) := (types.map (·.map (⟨·.raw⟩))).getD #[]
