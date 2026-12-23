@@ -18,7 +18,8 @@ example : typed.toUpdateNEv.Bounded := by
     · exact Portfolio.accountOf_wellFormed _ _ rfl (by decide)
   have lenM := (Market.account_sat (sat _ (List.Mem.head _))).2.1
   have lenP := (Portfolio.account_sat (sat _ (List.Mem.tail _ (List.Mem.head _)))).2.1
-  refine ⟨Market.fits_q.status lenM, fun _ _ => ⟨trivial, fun _ _ => ⟨trivial, fun n _ => ⟨trivial, fun _ small => ?_⟩⟩⟩⟩
+  refine ⟨Market.fits_q.status lenM, fun _ _ => ⟨trivial, fun _ _ => ⟨trivial, fun n _ => ⟨trivial, fun _
+    small => ?_⟩⟩⟩⟩
   have small : n < 8 := by
     revert small
     simp [check]
