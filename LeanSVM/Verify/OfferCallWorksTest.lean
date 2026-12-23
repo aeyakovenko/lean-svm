@@ -587,7 +587,7 @@ private theorem portfolio_not_passed : ∀ signer, (portfolio, true, signer) ∉
 theorem it_trades : ∃ c' calls a, EntryStep deployment chain (.ours metas [user] order calls) c' ∧
     c'.accts portfolio = some a ∧ a.data = bytes portfolioAfter := by
   obtain ⟨c', calls, step, ran⟩ := succeeds
-  obtain ⟨_, b, c₂, g, out, first, -, -, after, kept, -, -, last, replied⟩ :=
+  obtain ⟨_, b, c₂, g, out, first, -, -, after, kept, -, -, -, last, replied⟩ :=
     ProofTest.ran chain c' metas [user] order programId calls _ bounds (by decide) ran
   rw [slot_is] at first after
   obtain rfl : asked = b := Except.ok.inj (before.symm.trans first)

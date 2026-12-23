@@ -406,7 +406,8 @@ theorem ran (k : Compiled h ask step top call room reserve askWork work) :
       rw [all] at start
       obtain ⟨base, s₁, route, shape, begins, rep, asks⟩ := start
       obtain ⟨⟨⟩, mid, sent, tail⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp (route.symm.trans run)
-      obtain ⟨t, g, notSelf, called, exact_, ⟨made, recorded, isCall⟩, sat, answer, rep₂, high⟩ :=
+      obtain ⟨t, g, notSelf, called, exact_, ⟨made, recorded, isCall⟩, sizes, sat, answer, rep₂,
+          high⟩ :=
         Send.send_ran h S.2 long k.reserveAligned k.reserveHolds k.callIs k.fits begins rep asks st.slot sent
       have pass := from_call h k bounds count full pre all called sat rep₂ high
       dsimp only at pass
@@ -424,7 +425,8 @@ theorem ran (k : Compiled h ask step top call room reserve askWork work) :
         have both := tail.symm.trans ends
         cases both
         refine ⟨asked.asked, commitIx c ms sg t, g, out, ?_, notSelf, ⟨made, ?_, now ▸ isCall⟩, ?_,
-          fun key acct out_ had => exact_ key acct had fun signer mem => out_ ?_, sat, answer, model, replied_⟩
+          fun key acct out_ had => exact_ key acct had fun signer mem => out_ ?_, sizes, sat, answer, model,
+          replied_⟩
         · rw [← now]
           exact (before_ok_iff h (ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)) _ _).mpr
             ⟨a, asked, pre, all, rfl⟩
@@ -460,7 +462,7 @@ theorem works (k : Compiled h ask step top call room reserve askWork work) :
       rw [handler] at called
       obtain ⟨sat, g, _, answer, -⟩ := good c₂ called
       exact ⟨sat, g, answer⟩)
-  obtain ⟨t, g, -, called, -, -, sat, answer, rep₂, high⟩ :=
+  obtain ⟨t, g, -, called, -, -, -, sat, answer, rep₂, high⟩ :=
     Send.send_ran h unique long k.reserveAligned k.reserveHolds k.callIs k.fits begins rep asks c.slot sent
   rw [handler] at called
   obtain ⟨-, g', out, answer', model⟩ := good _ called

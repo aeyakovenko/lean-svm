@@ -1,4 +1,4 @@
-import LeanSVM.Verify.AskHandlerCall
+import LeanSVM.Verify.AskHandlerAccounts
 import LeanSVM.Verify.CallLength
 
 /-!
@@ -300,6 +300,44 @@ theorem grown (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
   · refine (memEq32_iff_memReadPubkey ..).mpr ?_
     rw [wire.programPtr]
     exact (header i full).2.trans (owned.trans (header _ (first program)).1.symm)
+
+/-- `grown` for the chain that the call left. -/
+theorem sizes (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
+    (unique : ((ms.take n).map TxAccMeta.key).Nodup)
+    (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
+    (sized : 40 + 72 * accounts.length ≤ reserve.toNat)
+    {before after : SvmState} (ready : Ready bounds pid reserve data len before)
+    (called : frameCall reserve program accounts
+      (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) data len before =
+        .ok () after) (key : Pubkey)
+    (owned : (c.acctOrEmpty key).owner = (trailingInputs c ms sg ix pid (prefixIndex n count) n).key program) :
+    ((commitIx c ms sg after).acctOrEmpty key).data.size ≤ (c.acctOrEmpty key).data.size + 10240 := by
+  let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
+  cases writes : metaIsWritable ms key with
+  | false =>
+    have same : (commitIx c ms sg after).accts key = c.accts key := by
+      rcases commitIx_accts_cases c ms sg after key with same | ⟨_, _, _, w, _⟩
+      · exact same
+      · rw [writes] at w
+        cases w
+    unfold Chain.acctOrEmpty
+    rw [same]
+    exact Nat.le_add_right _ _
+  | true =>
+    obtain ⟨j, hj, keyJ, nodup, _⟩ := commitTx_writable_slot c ms sg after writes
+    have nd : b.nonDup ⟨j, hj⟩ = true := by simp [b, canonical, nodup]
+    have keyB : b.key ⟨j, hj⟩ = key := keyJ
+    have acct : b.acct ⟨j, hj⟩ = c.acctOrEmpty key := congrArg c.acctOrEmpty keyB
+    have small := grown bounds count unique aligned sized ready called nd ((congrArg (·.owner) acct).trans owned)
+    have held := AskHandler.commit_record bounds after nd keyB writes
+    have is : (commitIx c ms sg after).acctOrEmpty key =
+        readChainAcctFromSlot after key (b.slotPtr j) (c.acctOrEmpty key).executable := by
+      unfold Chain.acctOrEmpty at held ⊢
+      rw [held]
+    rw [is]
+    change (readByteArray after _ _).size ≤ _
+    rw [readByteArray_size, ← acct]
+    exact small
 
 /-- A called program that accepts the call makes it return. With `ran` this says what it left. -/
 theorem runs (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)

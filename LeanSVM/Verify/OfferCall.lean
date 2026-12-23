@@ -328,6 +328,9 @@ def Ran (entry : Ptr → SolanaM Unit) : Prop :=
         -- writable is the same afterwards, if an absent one is read as empty. One that exists stays exactly as it was
         AfterCall cpi program data (h.callAccounts x) c c₂ ∧
         (∀ key a, key ∉ passed → c.accts key = some a → c₂.accts key = some a) ∧
+        -- the quoter made no account of its own longer than the runtime allows
+        (∀ key, (c.acctOrEmpty key).owner = program →
+          (c₂.acctOrEmpty key).data.size ≤ (c.acctOrEmpty key).data.size + 10240) ∧
         -- the answer, and what was done with it
         (∀ p ∈ h.asks.answerSpecs, p.2.Sat y p.1) ∧ (h.asks.answer b.read).eval y = .ok g ∧
         h.after x y b g = .ok out ∧ Replied c c₂ c' pid out

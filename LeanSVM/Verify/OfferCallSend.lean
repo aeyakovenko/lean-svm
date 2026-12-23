@@ -75,6 +75,8 @@ theorem send_ran (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.to
         c₂.accts key = some acct) ∧
       (∃ made : CpiCall, post.cpiCalls = base.cpiCalls ++ [made] ∧
         made.Is (x.key h.asks.program) (h.callAccounts x) data) ∧
+      (∀ key, (c.acctOrEmpty key).owner = x.key h.asks.program →
+        (c₂.acctOrEmpty key).data.size ≤ (c.acctOrEmpty key).data.size + 10240) ∧
       -- the header of the answer
       (∀ p ∈ h.asks.answerSpecs, p.2.Sat y p.1) ∧ (h.asks.answer a.asked.read).eval y = .ok g ∧
       -- what the pass over the answers starts from
@@ -120,7 +122,9 @@ theorem send_ran (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.to
     (h.asks.answer a.asked.read) readable (fits.answerBounded _ _ long) g).mp read
   rw [held] at left isMade
   rw [cpi] at left
-  refine ⟨t, g, ?_, left, stay, ⟨made, ?_, isMade⟩, sat, good, ?_, kept_high h fits asked.fixed.onStack g t⟩
+  refine ⟨t, g, ?_, left, stay, ⟨made, ?_, isMade⟩,
+    FrameCall.sizes bounds count unique aligned sized isReady called, sat, good, ?_,
+    kept_high h fits asked.fixed.onStack g t⟩
   · rw [programKey, pidKey] at differ
     simpa using differ
   · have stored := InMemory.frame t (run + 288) g
