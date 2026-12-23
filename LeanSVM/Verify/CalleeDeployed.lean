@@ -58,7 +58,8 @@ theorem AcceptedAll.ran {program : Pubkey} {entry : Ptr → SolanaM Unit} {cpi :
     {linked : List (List UInt8)} {data : List UInt8} {accounts : List (Pubkey × Bool × Bool)} {pid : Pubkey}
     {writes : List (Pubkey × HandlerContract.Contract.Words)} {c c' : Chain}
     (deployed : Deployed program entry cpi linked) (call : AcceptedAll cpi program data accounts pid writes c c') :
-    ∃ c₁ c₀ after, Wrote c c₁ pid writes ∧ SameContents accounts c₀ c₁ ∧ CalleeRan program entry data accounts c₀ after ∧
+    ∃ c₁ c₀ after, Wrote c c₁ pid writes ∧ SameContents accounts c₀ c₁ ∧
+      CalleeRan program entry data accounts c₀ after ∧
       ∀ k signer, (k, true, signer) ∈ accounts → (after.acctOrEmpty k).data.size = (c₁.acctOrEmpty k).data.size →
         (c₁.acctOrEmpty k).data.size ≤ MAX_ACCOUNT_DATA_LEN.toNat →
           CpiAccountSnapshot.of (c'.acctOrEmpty k) = CpiAccountSnapshot.of (after.acctOrEmpty k) := by

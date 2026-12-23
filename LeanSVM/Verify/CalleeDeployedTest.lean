@@ -340,7 +340,8 @@ private theorem source_lengths : (memReadU64 answer ((info 0 true true).lamports
     ∀ other ∈ inv.infos, other.lamportsPtr = (info 0 true true).lamportsPtr →
       memReadU64 answer (other.infoPtr + 16) = memReadU64 answer ((info 0 true true).lamportsPtr + 8) := by
   decide +kernel
-private theorem destination_key : (CpiAccountSnapshot.of (left.acctOrEmpty destination)).key = pubkeyToBytes destination := by
+private theorem destination_key :
+    (CpiAccountSnapshot.of (left.acctOrEmpty destination)).key = pubkeyToBytes destination := by
   decide +kernel
 private theorem destination_lamports : (cpiSnapshot answer (info 1 false true)).lamports =
     (CpiAccountSnapshot.of (left.acctOrEmpty destination)).lamports := by decide +kernel
@@ -368,7 +369,8 @@ theorem holds : Holds answer inv accounts left := by
     obtain rfl := Option.some.inj h
     obtain rfl := Option.some.inj h'
     exact snapshots (CpiAccountSnapshot.of (left.acctOrEmpty destination))
-      { cpiSnapshot answer (info 1 false true) with key := pubkeyToBytes destination } destination_key destination_lamports.symm
+      { cpiSnapshot answer (info 1 false true) with key := pubkeyToBytes destination } destination_key
+      destination_lamports.symm
       destination_owner.symm destination_data.symm
   | 2, h, _ =>
     obtain rfl := Option.some.inj h
