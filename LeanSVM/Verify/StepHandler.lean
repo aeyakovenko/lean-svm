@@ -24,15 +24,19 @@ structure Loop (n : Nat) (α : Type) where
   table : Fin n
   count : α → UInt64
   step : α → ByteArray → Nat → ByteArray → Except UInt64 ByteArray
-  body : α → Query.Cursor (Fin n) → UInt64 → SolanaM Unit
+  /-- One step, given where the table's data and the instruction data are. -/
+  body : α → Ptr → Ptr → UInt64 → SolanaM Unit
   /-- What the handler's checks give and the step relies on: sizes, and that `a` was read from `x`. -/
   valid : α → Inputs (Fin n) → Prop := fun _ _ => True
 
 variable {n : Nat} {α : Type}
 
 /-- The `after` of the handler. -/
-@[inline] def Loop.after (l : Loop n α) (a : α) (p : Query.Cursor (Fin n)) : SolanaM Unit :=
-  StepLoop.steps (l.body a p) 0 (l.count a)
+@[inline, dsl_unroll] def Loop.after (l : Loop n α) (a : α) (p : Query.Cursor (Fin n)) : SolanaM Unit :=
+  -- the pointers are taken out of the cursor once: the loop itself is not unrolled
+  let table := AccountView.dataPtr (p.slot l.table)
+  let ix := p.ix.ptr
+  StepLoop.steps (l.body a table ix) 0 (l.count a)
 
 /-- Memory `s` shows the instruction data of `x` and, at the table account of `p`, the bytes `table`. -/
 structure Ready (x : Inputs (Fin n)) (t : Fin n) (p : Query.Cursor (Fin n)) (table : ByteArray) (s : SvmState) :
@@ -48,7 +52,7 @@ structure Ready (x : Inputs (Fin n)) (t : Fin n) (p : Query.Cursor (Fin n)) (tab
 def Loop.Refines (l : Loop n α) : Prop :=
   ∀ (a : α) (x : Inputs (Fin n)) (p : Query.Cursor (Fin n)) (j : UInt64), l.valid a x → j < l.count a →
     ∀ (table : ByteArray) (s : SvmState), Ready x l.table p table s →
-      StepLoop.Runs (fun new s' => Stepped (AccountView.dataPtr (p.slot l.table)) table new s s') (l.body a p j) s
+      StepLoop.Runs (fun new s' => Stepped (AccountView.dataPtr (p.slot l.table)) table new s s') (l.body a (AccountView.dataPtr (p.slot l.table)) p.ix.ptr j) s
         ((l.step a x.ix j.toNat table).map (((), ·)))
 
 /-- The table after all the steps. -/
@@ -62,7 +66,7 @@ loop. The one account that the handler writes is the table. -/
 
 variable {len : UInt64} {β : Type}
 
-def withLoop (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α) : UInt64 → Handler 1 (Fin n) len α β :=
+@[inline, dsl_unroll] def withLoop (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α) : UInt64 → Handler 1 (Fin n) len α β :=
   fun slot => { h slot with targets := fun _ => l.table, after := fun a _ _ p => l.after a p }
 
 /-- What the loop starts from: the table with the header words stored. -/
