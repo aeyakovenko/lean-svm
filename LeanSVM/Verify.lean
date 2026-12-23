@@ -73,6 +73,8 @@ import LeanSVM.Verify.TransactionTrailing
 import LeanSVM.Verify.TransactionHandler
 import LeanSVM.Verify.TransactionHandlerTransfer
 import LeanSVM.Verify.PromiseHistory
+import LeanSVM.Verify.EveryOwned
+import LeanSVM.Verify.RecordAddress
 import LeanSVM.Verify.PromiseWords
 import LeanSVM.Verify.PromiseSyntax
 import LeanSVM.Verify.PassedWalkCommand
