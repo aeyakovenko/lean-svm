@@ -243,6 +243,9 @@ structure WellFormed : Prop where
   record : lr = w.table.size.toNat ∧ w.table.size.toNat % 8 = 0 ∧ w.table.size.toNat < 65536 ∧
     w.table.used.toNat + 1 ≤ w.table.size.toNat ∧ w.table.id.toNat + 8 ≤ w.table.size.toNat ∧
     w.table.key.toNat + 32 ≤ w.table.size.toNat
+  -- the declared read stays inside its accounts, as for a `VerifiedHandler`
+  bounded : ∀ x : Query.Inputs (Fin n), len.toNat ≤ x.ix.size →
+    (guardedRead w.specs Err.invalidAccountData w.distinct w.read).bounded x
   sums : ∀ off ∈ w.sums, off.toNat + 8 ≤ w.table.size.toNat
   words : ∀ v, Contract.Fits la (w.step.accWords v).words ∧ Contract.Fits w.table.size.toNat (w.step.recWords v).words
 

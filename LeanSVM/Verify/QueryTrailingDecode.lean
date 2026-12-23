@@ -75,7 +75,7 @@ private theorem txAccSpecsAux_isDup (all : List TxAccMeta) (tail : List TxAccMet
       · simp
       · simpa using hj'
 
-private theorem isDup_eq (j : Fin ms.length) (h : j.val < (txAccSpecs c ms sg).length) :
+theorem isDup_eq (j : Fin ms.length) (h : j.val < (txAccSpecs c ms sg).length) :
     ((txAccSpecs c ms sg)[j.val]).isDup = (trailingEntry c ms sg j).dup := by
   have := txAccSpecsAux_isDup (c := c) (sg := sg) ms ms [] j.val h j.isLt
   simp only [List.reverse_nil, List.nil_append] at this
