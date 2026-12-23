@@ -10,6 +10,7 @@ import LeanSVM.Compiler.CertifyDriver
 2. `Closed` is not met by a program that only takes the lamports, although the account is gone in `d.after`; it is met
    by one that also empties the data and gives the account back.
 3. `svm_call` with a binder: the sentence about the number of accounts speaks of every value of it.
+4. `passed`: the accounts after the declared ones, under the name `svm_call` gives them.
 -/
 
 set_option autoImplicit false
@@ -163,6 +164,37 @@ theorem closes : (onFunded closeEntry).ok ∧ (Shut.record (onFunded closeEntry)
     ((onFunded closeEntry).committed.acctOrEmpty record).data.size = 0 ∧
     ((onFunded closeEntry).committed.acctOrEmpty record).owner = systemProgId
   decide +kernel
+
+/-! ### The accounts after the declared ones -/
+
+svm_call Longer accounts Stamp entry looseEntry opcode 0 passed others : Mark
+
+private def other : Pubkey := ⟨4, 0, 0, 0⟩
+
+private theorem longerBounds : AgaveTxBounds funded [⟨record, true⟩, ⟨owner, false⟩, ⟨other, true⟩] [] data := by
+  refine ⟨by decide, fun m member => ?_, by decide +kernel⟩
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+  rcases member with rfl | rfl | rfl <;> decide +kernel
+
+private def longer : Longer :=
+  { c := funded, pid := programId, sg := [], ix := data,
+    metas := [⟨record, true⟩, ⟨owner, false⟩, ⟨other, true⟩], cpi := defaultCpiHandler, linked := [],
+    returns := fun _ _ => none, enough := by decide, fits := longerBounds, opcode := by decide,
+    policy := defaultCpiHandler_satisfies_cpiPolicyNested programId, unlinked := unlinked_nil }
+
+/-- The call succeeds with one account more, and that account keeps its owner. -/
+theorem passedKeepOwner : longer.ok ∧ longer.others.map (·.key) = [other] ∧
+    ∀ a ∈ longer.others, a.new.owner = a.old.owner := by
+  refine ⟨?_, rfl, fun a member => ?_⟩
+  · have h : (match looseEntry ACC_MEM_LO longer.start with | .ok _ _ => true | .err _ _ => false) = true := by
+      decide +kernel
+    split at h
+    · next post run => exact ⟨post, run⟩
+    · cases h
+  · change a ∈ [longer.accountAt ⟨other, true⟩ Mark.readBytes] at member
+    rw [List.mem_singleton.mp member]
+    change (longer.after.acctOrEmpty other).owner = (funded.acctOrEmpty other).owner
+    decide +kernel
 
 /-! ### A binder -/
 

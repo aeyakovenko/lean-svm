@@ -144,12 +144,20 @@ def calls : List CpiCall :=
   | .ok _ post => post.cpiCalls
   | .err _ _ => []
 
-/-- The account in position `i`. -/
-def account {R : Type} (i : Fin n) (read : ByteArray → R) : AttemptAccount R :=
-  let m := d.metas[i.val]'(Nat.lt_of_lt_of_le i.isLt d.enough)
+/-- The account that `m` names, as this call leaves it. -/
+def accountAt {R : Type} (m : TxAccMeta) (read : ByteArray → R) : AttemptAccount R :=
   { key := m.key, signed := m.key ∈ d.sg, writable := metaIsWritable d.metas m.key = true,
     old := d.c.acctOrEmpty m.key, new := d.after.acctOrEmpty m.key,
     committed := d.committed.acctOrEmpty m.key, read }
+
+/-- The account in position `i`. -/
+def account {R : Type} (i : Fin n) (read : ByteArray → R) : AttemptAccount R :=
+  d.accountAt (d.metas[i.val]'(Nat.lt_of_lt_of_le i.isLt d.enough)) read
+
+/-- The accounts after the first `n`, in order, for an instruction that takes a list of them. One of them may be the
+same account as another, or as one of the first `n`. -/
+def passed {R : Type} (read : ByteArray → R) : List (AttemptAccount R) :=
+  (d.metas.drop n).map fun m => d.accountAt m read
 
 /-- Every address that is not in `keys` holds what it held, with an account or without, also before accounts without
 lamports are removed. So it holds in `after` too. -/

@@ -18,6 +18,9 @@ abbrev Cancel.ExactlyThisManyAccounts : Prop := Attempt.Exactly dispatch 5 Impl.
 `AtLeastThisManyAccounts` says that no successful call is left out by the type: with fewer accounts it is refused.
 `ExactlyThisManyAccounts` says that also with more it is refused; a promise names the one that holds.
 
+With `passed markets : Market` at the end there is also
+`abbrev Cancel.markets (d : Cancel) := d.passed Market.readBytes`, the accounts after the declared ones.
+
 Binders after the name are passed on: `svm_call Deposit (kind : Goal) accounts .. opcode kind.op`. The two sentences
 about the number of accounts then speak of every `kind`.
 -/
@@ -31,16 +34,16 @@ namespace PromiseSyntax
 open Lean Elab Command
 
 syntax (name := svmCall) "svm_call " ident (ppSpace bracketedBinder)* &" accounts " ident &" entry " term:max
-  &" opcode " term:max (&" records " (ident " : " term),+)? : command
+  &" opcode " term:max (&" records " (ident " : " term),+)? (&" passed " ident " : " ident)? : command
 
 /-- Names that an account cannot have, since `d.name` already means something. -/
 private def taken : List Name :=
   [`c, `pid, `sg, `ix, `metas, `cpi, `linked, `returns, `enough, `fits, `opcode, `policy, `unlinked, `start, `ok,
-    `after, `calls, `account, `OnlyChanges, `refused, `AtLeast, `Exactly]
+    `after, `calls, `account, `accountAt, `passed, `OnlyChanges, `refused, `AtLeast, `Exactly]
 
 @[command_elab svmCall] def elabSvmCall : CommandElab := fun stx => do
   let `(svmCall| svm_call $name:ident $binders* accounts $decl:ident entry $entry:term opcode $op:term
-      $[records $[$recs:ident : $types:term],*]?) := stx | throwUnsupportedSyntax
+      $[records $[$recs:ident : $types:term],*]? $[passed $rest:ident : $restType:ident]?) := stx | throwUnsupportedSyntax
   let table := Svm.AccountsMacro.accountsExt.getState (← getEnv)
   -- Look in the current namespace and the ones around it, then in the open ones.
   let rec outward : Name → List Name
@@ -83,6 +86,11 @@ private def taken : List Name :=
       | none => `(id)
     let pos := mkCIdentFrom decl (full ++ a)
     gen `(command| abbrev $(under a):ident $implicit* (d : $attempt) := Attempt.account d $pos $read)
+  if let (some rest, some t) := (rest, restType) then
+    if taken.contains rest.getId || names.contains rest.getId then
+      throwErrorAt rest "svm_call: `{rest.getId}` already means something"
+    let read := mkIdentFrom t (t.getId ++ `readBytes)
+    gen `(command| abbrev $(under rest.getId):ident $implicit* (d : $attempt) := Attempt.passed d $read)
   for (sentence, word) in
       [(`AtLeastThisManyAccounts, ``Attempt.AtLeast), (`ExactlyThisManyAccounts, ``Attempt.Exactly)] do
     let body : TSyntax `term ← `($(mkCIdent word) $entry $op $count)
