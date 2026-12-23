@@ -30,7 +30,7 @@ def internal : List String :=
     -- Proofs about a created record: `DslCreateStep`.
     "DslCreateRecordCpi", "DslCreateRecordRun", "DslCreateRecordRent", "DslCreateRecordChain", "DslCreateRecordFacts",
     "DslCreateRecordAccepted", "DslCreateRecordCalls", "DslCreateRecordFunded", "DslCreateRecordSlots",
-    "DslCreateRecordWorks", "DslCreateStepRun", "DslCreateStepWorks",
+    "DslCreateRecordWorks", "DslCreateStepRun", "DslCreateStepWorks", "DslCreateTokenAccepted",
     -- Proofs about matcher calls: `DslTrailAndMatcher`.
     "DslMatcherInvoke",
     -- Lemmas and tactics for `Proofs` modules.
