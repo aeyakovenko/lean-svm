@@ -8,6 +8,22 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler 
 
 variable {n : Nat} {len : UInt64} {la lr : Nat} {α γ δ ρ : Type} {w : Walk n len la lr α γ δ ρ}
 
+/-- Account writes do not touch a record's duplicate marker. -/
+theorem Mem.marker {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+    {b : TxSlotBundle c ms sg ix pid ms.length} {D : Fin ms.length → ByteArray} {s : SvmState} (m : Mem b D s)
+    {j : Fin ms.length} (full : b.nonDup j = true) : s.readU8 (b.slotPtr j) = b.sPre.readU8 (b.slotPtr j) := by
+  have hdr := header_span (b := b) full
+  have apart := header_apart (b := b) full
+  have one : SpanValid (b.slotPtr j) 1 := ⟨hdr.1, by
+    have := hdr.2
+    change (b.slotPtr j.val).toNat + 88 < 2 ^ 64 at this
+    change (b.slotPtr j.val).toNat + 1 < 2 ^ 64
+    omega⟩
+  have := m.rest.readU8_outside one (off := 0) (by decide) fun inside => ?_
+  · rwa [u64_add_0] at this
+  · rw [u64_add_0] at inside
+    exact apart _ (Nat.le_refl _) (by omega) inside
+
 /-- A full account's `next` pointer comes from its own record, which account writes do not touch. -/
 theorem Mem.next {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     {b : TxSlotBundle c ms sg ix pid ms.length} {D : Fin ms.length → ByteArray} {s : SvmState} (m : Mem b D s)
@@ -15,16 +31,7 @@ theorem Mem.next {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : Byte
     AccountView.nextCursor (b.slotPtr j) s = .ok (b.slotPtr (j.val + 1)) s := by
   have hdr := header_span (b := b) full
   have apart := header_apart (b := b) full
-  have marker : s.readU8 (b.slotPtr j) = b.sPre.readU8 (b.slotPtr j) := by
-    have one : SpanValid (b.slotPtr j) 1 := ⟨hdr.1, by
-      have := hdr.2
-      change (b.slotPtr j.val).toNat + 88 < 2 ^ 64 at this
-      change (b.slotPtr j.val).toNat + 1 < 2 ^ 64
-      omega⟩
-    have := m.rest.readU8_outside one (off := 0) (by decide) fun inside => ?_
-    · rwa [u64_add_0] at this
-    · rw [u64_add_0] at inside
-      exact apart _ (Nat.le_refl _) (by omega) inside
+  have marker := m.marker full
   have size : s.readU64 (b.slotPtr j + ABI.accDataLenOffset) = b.sPre.readU64 (b.slotPtr j + ABI.accDataLenOffset) := by
     refine m.rest.readU64_outside hdr (off := ABI.accDataLenOffset) (by decide) fun x hx => ?_
     have room : (b.slotPtr j + ABI.accDataLenOffset).toNat = (b.slotPtr j).toNat + 80 := by

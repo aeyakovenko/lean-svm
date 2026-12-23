@@ -243,4 +243,86 @@ theorem lookBody_runs (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailE
     rw [Scalar.valid, looked]
     rfl
 
+/-! ### Pass 2 -/
+
+theorem writeBody_runs (wf : w.WellFormed) {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {pid : Pubkey} {b : TxSlotBundle c ms sg ix pid ms.length} {D : Fin ms.length → ByteArray} {s : SvmState}
+    {e : TrailEntry} {g g' : Walk.Done} {j h : Fin ms.length} {run pidPtr : Ptr} {last : UInt64}
+    {keys : List Ptr} (blk : Block s run g.state last pidPtr keys) (mem : Mem b D s) (full : b.nonDup j = true)
+    (tableFull : b.nonDup h = true) (key : e.key = b.key j)
+    (data : D j = e.acct.data) (size : la ≤ e.acct.data.size) (table : D h = g.table)
+    (inside : w.table.first.toNat + w.table.count.toNat * w.table.size.toNat ≤ (D h).size)
+    (stepped : w.writeStep g e = .ok g') :
+    ∃ post, writeBody w (b.slotPtr j) (b.dataPtr h + w.table.first) run s = .ok () post := by
+  have window := mem.window full
+  have records : Records w s (b.dataPtr h) (D h) := ⟨mem.window tableFull, inside⟩
+  obtain ⟨-, -, -, accIdFits, -, -⟩ := wf.passed
+  have keyAt : readPubkey s (AccountView.keyPtr (b.slotPtr j)) = e.key := by
+    have info := (b.slot_info full).2.2.2.1
+    have hdr := header_span (b := b) full
+    have apart := header_apart (b := b) full
+    have room : (b.slotPtr j + 8).toNat = (b.slotPtr j).toNat + 8 := by
+      have lim := (b.slot_info full).2.1
+      refine u64_add_toNat_noWrap ?_
+      change (b.slotPtr j.val).toNat + 8 < 2 ^ 64
+      omega
+    rw [show AccountView.keyPtr (b.slotPtr j) = b.slotPtr j + 8 from rfl]
+    rw [mem.rest.readPubkey_outside hdr (off := 8) (by decide) fun x hx => ?_, key]
+    · exact info
+    unfold inSpan at hx
+    rw [room, show (32 : UInt64).toNat = 32 from rfl] at hx
+    exact apart x (by omega) (by omega)
+  have marked : AccountView.requireNonDup (b.slotPtr j) w.errDup s = .ok () s := by
+    have marker : s.readU8 (b.slotPtr j) = ABI.nonDupMarker := (mem.marker full).trans (b.slot_info full).2.2.1
+    refine then_runs (s' := s) (a := ABI.nonDupMarker) (congrArg (fun v => SvmStep.ok v s) marker) ?_
+    exact (require_ok_iff ..).mpr ⟨rfl, rfl⟩
+  unfold Walk.writeStep at stepped
+  cases placed : w.place g.table e with
+  | error err =>
+    rw [placed] at stepped
+    cases stepped
+  | ok k =>
+  rw [placed] at stepped
+  change (w.writeOne g.state e.acct.data (w.record g.table k) >>= _) = .ok g' at stepped
+  unfold Walk.writeOne at stepped
+  cases made : (w.step.compute g.state ((w.step.acc (w.step.row.eval (w.record g.table k))).eval e.acct.data)
+      (w.step.row.eval (w.record g.table k))).eval with
+  | error err =>
+    dsimp only at stepped
+    rw [made] at stepped
+    cases stepped
+  | ok v =>
+  rw [← table] at placed made
+  obtain ⟨lt, found⟩ := findRecord_runs wf.sizes records wf.record.2.2.2.2.2 keyAt placed
+  have recSize := records.record_size lt
+  have view := View.run_window (w.step.acc (w.step.row.eval (w.record (D h) k))) window (by rw [data]; exact size)
+  rw [data] at view
+  have written : ∃ post,
+      (do
+        (w.step.accWords v).emit (AccountView.dataPtr (b.slotPtr j)) (pure ())
+        (w.step.recWords v).emit (b.dataPtr h + UInt64.ofNat (w.recAt k)) (pure ())
+        if w.step.clear v then zeroWords (b.dataPtr h + UInt64.ofNat (w.recAt k)) 0 (w.table.size >>> 3)
+        saveState run (w.step.next v)) s = .ok () post := by
+    refine Exists.imp (fun _ done => then_runs (emit_run ..) (then_runs (emit_run ..) done)) ?_
+    cases w.step.clear v
+    · exact ⟨_, saveState_run ..⟩
+    · exact ⟨_, then_runs (zeroWords_run ..) (saveState_run ..)⟩
+  obtain ⟨post, written⟩ := written
+  refine ⟨post, ?_⟩
+  unfold writeBody
+  refine then_runs marked ?_
+  refine then_runs (s' := s) (a := w.idOf e) ?_ ?_
+  · have le : w.table.accId.toNat + 8 ≤ (D j).size := by rw [data]; omega
+    have word := window.word w.table.accId.toNat le
+    rw [UInt64.ofNat_toNat, data] at word
+    rw [(TxForward.fwd_loadU64 _ _ s).run]
+    exact congrArg (fun v => SvmStep.ok v s) word
+  refine then_runs found ?_
+  refine then_runs (View.run_window w.step.row (records.record lt)
+    (by rw [recSize]; exact Nat.le_of_eq wf.record.1)) ?_
+  refine then_runs (s' := s) view ?_
+  refine then_runs (loadState_block blk) ?_
+  refine then_runs (s' := s) (a := v) (by rw [hide_eq, Scalar.valid, made]; rfl) ?_
+  exact written
+
 end LeanSVM.Verify.PassedWalk
