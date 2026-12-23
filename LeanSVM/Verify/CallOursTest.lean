@@ -27,18 +27,17 @@ theorem others_keep (d : Attempt (dispatchRows rows Err.invalidInstructionData) 
     (record_safe _) (record_bounded _) forward_sized (fun _ _ _ _ => rfl) other ok read computed).others d
       (fun _ => apart) own
 
-/-- The same call, to a program other than System and SPL Token: an account that was not the program's, and is after
+/-- The same call: an account that was not the program's, and is after
 the call, holds zeros. -/
 theorem given_is_zero (d : Attempt (dispatchRows rows Err.invalidInstructionData) 1 4) (ok : d.ok)
-    (other : d.inputs.key 3 ≠ d.pid) (system : d.inputs.key 3 ≠ systemProgId)
-    (token : d.inputs.key 3 ≠ splTokenProgId) {q : Pubkey} (apart : q ≠ d.inputs.key 0)
+    (other : d.inputs.key 3 ≠ d.pid) {q : Pubkey} (apart : q ≠ d.inputs.key 0)
     (notOurs : (d.c.acctOrEmpty q).owner ≠ d.pid) (ours : (d.committed.acctOrEmpty q).owner = d.pid)
     (inside : 0 < (d.committed.acctOrEmpty q).data.size) : (d.committed.acctOrEmpty q).data.get! 0 = 0 := by
   obtain ⟨⟨-, -, -, v, new, read, computed⟩, -⟩ := d.met_calls recordAndForward (spec := forward)
     (when_ := fun a _ _ => a != 0) rfl (List.Mem.head _) (record_safe _) (record_bounded _) forward_sized
     (fun _ _ _ _ => rfl) ok
   exact (d.calls_keep_ours recordAndForward (spec := forward) (when_ := fun a _ _ => a != 0) rfl (List.Mem.head _)
-    (record_safe _) (record_bounded _) forward_sized (fun _ _ _ _ => rfl) other ok read computed).given d system token
+    (record_safe _) (record_bounded _) forward_sized (fun _ _ _ _ => rfl) other ok read computed).given d
       (fun _ => apart) notOurs ours inside (by decide)
 
 /-- Signed, with further accounts passed on: after the write of the record nothing of the program is lost. -/

@@ -2,6 +2,7 @@ import LeanSVM.Verify.CpiPolicyNested
 import LeanSVM.Verify.TxCpiWallAuto
 import LeanSVM.Verify.InputCpiSpecs
 import LeanSVM.Verify.CpiCommitAuto
+import LeanSVM.Verify.CpiDefaultFrame
 
 /-!
 # A call to another program keeps our accounts (`lean-svm#185`)
@@ -286,13 +287,13 @@ def CpiSameAccount (a b : CpiAccountInfo) : Prop :=
 
 /-- A writable passed account that was not `progId`'s before a call and is after it has zero data: up to its new
     length, as far as one call may grow an account. `length`: the two copies of the data length agree, for every
-    info of this account. `own`: the owner word is not among the account's lamports or data. `apart`: no writable
-    info of another account covers it. All three hold for serialized accounts. Calls of `IsModelledCall` are not
-    covered. -/
+    info of this account, and `decoded`: `info` states that length. `own`: the owner word is not among the account's
+    lamports or data. `apart`: no writable info of another account covers it. `layout`, for every account that the
+    System or token program can be given: its owner word does not wrap, its lamports, length and data are not in this
+    owner word, and if its owner word is, then it is this account. All hold for serialized accounts. -/
 theorem call_hands_zeroed (run : CpiStep call 0 s t)
     (policy : CpiPolicyNested progId s.cpiHandler)
     (notSelf : ¬ isProgInv progId s.mem (call.inv s)) (flat : ∀ info ∈ (call.inv s).infos, CpiNoWrap info)
-    (other : ¬ IsModelledCall s.mem (call.inv s))
     {info : CpiAccountInfo} (member : info ∈ (call.inv s).infos) (notOurs : ¬ OwnedByProg progId s.mem info)
     (ours : OwnedByProg progId t.mem info)
     (length : ∀ o ∈ (call.inv s).infos, CpiSameAccount o info →
@@ -301,7 +302,11 @@ theorem call_hands_zeroed (run : CpiStep call 0 s t)
       ¬ inSpanNat info.dataPtr (info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)
         (info.ownerPtr + UInt64.ofNat k))
     (apart : ∀ o ∈ (call.inv s).infos, cpiMetaAllowsWrite s.mem (call.inv s) o = true → ¬ CpiSameAccount o info →
-      ∀ x : Ptr, inSpan info.ownerPtr 32 x → ¬ inSpan o.lamportsPtr 8 x ∧ ¬ CpiOwnerBytes o x) :
+      ∀ x : Ptr, inSpan info.ownerPtr 32 x → ¬ inSpan o.lamportsPtr 8 x ∧ ¬ CpiOwnerBytes o x)
+    (decoded : info.dataLen = memReadU64 s.mem (info.infoPtr + 16))
+    (layout : ∀ o, (o ∈ (call.inv s).infos ∨ ∃ cs ∈ (call.inv s).callerSlots, cs.isExecutable = true ∧ o = cs.info) →
+      o.ownerPtr.toNat + 32 ≤ 2 ^ 64 ∧ (∀ k : Nat, k < 32 → CpiAway o (info.ownerPtr + UInt64.ofNat k)) ∧
+      ∀ k : Nat, k < 32 → inSpan o.ownerPtr 32 (info.ownerPtr + UInt64.ofNat k) → CpiSameAccount o info) :
     ∀ k : Nat, k < (memReadU64 t.mem (info.lamportsPtr + 8)).toNat → k < 10240 →
       t.mem (info.dataPtr + UInt64.ofNat k) = 0 := by
   obtain ⟨proposed, handled, mem⟩ := effect run
@@ -376,6 +381,60 @@ theorem call_hands_zeroed (run : CpiStep call 0 s t)
   have owner : ∀ k : Nat, k < 32 →
       t.mem (writer.ownerPtr + UInt64.ofNat k) = proposed (writer.ownerPtr + UInt64.ofNat k) :=
     fun k small => copied _ (.inl (near _ k 32 small (by omega) (by decide)))
+  by_cases modelled : IsModelledCall s.mem (call.inv s)
+  · have run' : defaultCpiHandler s.mem (call.inv s) = (0, proposed) := policy.1 _ _ modelled ▸ handled
+    have moved : proposed (info.ownerPtr + UInt64.ofNat k₀) ≠ s.mem (info.ownerPtr + UInt64.ofNat k₀) := by
+      rw [← sameOwner, ← owner k₀ small₀, sameOwner]
+      exact differs
+    have assign : isSystemProgInv s.mem (call.inv s) ∧ memReadU32 s.mem (call.inv s).dataPtr = 1 :=
+      Classical.byContradiction fun no => moved (defaultCpiHandler_writes run' no fun o given =>
+        (layout o given).2.1 k₀ small₀)
+    obtain ⟨o, given, within, zero, outside⟩ :=
+      defaultCpiHandler_assign run' assign.1 assign.2 moved fun o given => (layout o given).1
+    have twin := (layout o given).2.2 k₀ small₀ within
+    -- what is not in this owner word is as it was
+    have kept (y : Ptr) (no : ∀ k : Nat, k < 32 → y ≠ info.ownerPtr + UInt64.ofNat k) : t.mem y = s.mem y := by
+      have same : proposed y = s.mem y := by
+        refine outside y fun inside => ?_
+        rw [twin.1] at inside
+        have fits := (layout info (Or.inl member)).1
+        unfold inSpan at inside
+        rw [h32] at inside
+        refine no (y.toNat - info.ownerPtr.toNat) (by omega) (UInt64.toNat_inj.mp ?_)
+        have := y.toNat_lt
+        rw [step _ _ (by omega)]
+        omega
+      rw [mem]
+      split
+      · exact same
+      · rfl
+    have length' : memReadU64 t.mem (info.lamportsPtr + 8) = memReadU64 s.mem (info.lamportsPtr + 8) := by
+      refine CpiCommitted.word_eq fun k small => kept _ fun j bound equal => ?_
+      have away := (layout info (Or.inl member)).2.1 j bound
+      have fits := away.lamportsFits
+      refine away.lamports ?_
+      have h16 : (16 : UInt64).toNat = 16 := rfl
+      have at8 : (info.lamportsPtr + 8).toNat = info.lamportsPtr.toNat + 8 := by
+        rw [UInt64.toNat_add, h8, Nat.mod_eq_of_lt (by omega)]
+      rw [← equal]
+      unfold inSpan
+      rw [step _ k (by omega), at8, h16]
+      omega
+    intro k short far
+    have inside : k < info.dataLen.toNat := by
+      rw [decoded, length info member ⟨rfl, rfl, rfl, rfl⟩, ← length']
+      exact short
+    have data := (flat info member).data
+    rw [inc] at data
+    rw [kept]
+    · rw [← twin.2.2.1]
+      exact memAllZero_at zero (twin.2.2.2 ▸ inside)
+    · intro j bound equal
+      refine (own j bound).2 ?_
+      rw [← equal, inc]
+      unfold inSpanNat
+      rw [step _ k (by omega)]
+      omega
   have theirs : OwnedByProg progId proposed writer :=
     ownedByProg_of_owner_kept owner ours'
   have shifted : (writer.lamportsPtr + 8).toNat = writer.lamportsPtr.toNat + 8 := by
@@ -392,7 +451,7 @@ theorem call_hands_zeroed (run : CpiStep call 0 s t)
     · rw [one.2.2.1.trans sameData.symm, one.2.2.2.trans sameLength.symm] at inside
       exact (own' k small).2 inside
     · exact (apart o member' allows one _ (sameOwner ▸ inOwner k small)).2 (.inl inside)
-  obtain ⟨agree, zero⟩ := (policy.2 s.mem proposed (call.inv s) other notSelf handled).2.2.2 writer listed allowed
+  obtain ⟨agree, zero⟩ := (policy.2 s.mem proposed (call.inv s) modelled notSelf handled).2.2.2 writer listed allowed
     notOurs' theirs notData agreed
   intro k short far
   rw [← sameLamports] at short

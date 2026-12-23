@@ -59,7 +59,10 @@ private theorem walk (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen) {orig :
       ∀ cs ∈ decodeCpiCallerSlotsLoop s.mem (accPtr ACC_MEM_LO accs i) rem orig,
         ∃ j, ∃ hj : j < accs.length, (accs[j]'hj).isDup = false ∧
           cs.info.keyPtr = accPtr ACC_MEM_LO accs j + ABI.accKeyOffset ∧
-          cs.info.infoPtr = accPtr ACC_MEM_LO accs j + 64 := by
+          cs.info.infoPtr = accPtr ACC_MEM_LO accs j + 64 ∧
+          cs.info.ownerPtr = accPtr ACC_MEM_LO accs j + ABI.accOwnerOffset ∧
+          cs.info.lamportsPtr = accPtr ACC_MEM_LO accs j + ABI.accLamportsOffset ∧
+          cs.info.dataPtr = accPtr ACC_MEM_LO accs j + ABI.accDataOffset := by
   intro rem
   induction rem with
   | zero => exact fun _ _ => ⟨rfl, fun _ none => nomatch none⟩
@@ -121,7 +124,7 @@ private theorem walk (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen) {orig :
         rw [length, byte ABI.accIsSignerOffset (by decide), byte ABI.accIsWritableOffset (by decide),
           byte ABI.accIsExecutableOffset (by decide)]
       · rcases List.mem_cons.mp member with rfl | tail
-        · exact ⟨i, hi, dup, rfl, rfl⟩
+        · exact ⟨i, hi, dup, rfl, rfl, rfl, rfl, rfl⟩
         · exact members cs tail
 
 private theorem find_congr {α : Type} {p q : α → Bool} : ∀ {l : List α}, (∀ a ∈ l, p a = q a) → l.find? p = l.find? q
@@ -143,7 +146,10 @@ private theorem walk_all (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen) {or
     decodeCpiCallerSlots mem orig = (decodeCpiCallerSlots s.mem orig).map (lengthIn mem) ∧
       ∀ cs ∈ decodeCpiCallerSlots s.mem orig, ∃ j, ∃ hj : j < accs.length, (accs[j]'hj).isDup = false ∧
         cs.info.keyPtr = accPtr ACC_MEM_LO accs j + ABI.accKeyOffset ∧
-        cs.info.infoPtr = accPtr ACC_MEM_LO accs j + 64 := by
+        cs.info.infoPtr = accPtr ACC_MEM_LO accs j + 64 ∧
+        cs.info.ownerPtr = accPtr ACC_MEM_LO accs j + ABI.accOwnerOffset ∧
+        cs.info.lamportsPtr = accPtr ACC_MEM_LO accs j + ABI.accLamportsOffset ∧
+        cs.info.dataPtr = accPtr ACC_MEM_LO accs j + ABI.accDataOffset := by
   have count : memReadU64 mem ACC_MEM_LO = memReadU64 s.mem ACC_MEM_LO := by
     rw [memReadU64_eq_readU64 { SvmState.empty with mem := mem }, memReadU64_eq_readU64 s]
     exact readU64_eq_of_memEqRange (by decide) fun x hx => same x (.inl hx)
@@ -159,6 +165,25 @@ private theorem walk_all (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen) {or
   · exact ⟨rfl, fun _ none => nomatch none⟩
   · rw [total]
     exact ⟨list, members⟩
+
+/-- Every account that the runtime finds in the caller's table is one of the accounts of `accs`, with the data length
+that memory has now. -/
+theorem caller_slots_named (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen) {orig : UInt64 → Option UInt64}
+    (few : accs.length ≤ 255)
+    (known : ∀ j (hj : j < accs.length), (accs[j]'hj).isDup = false →
+      orig (accPtr ACC_MEM_LO accs j) = some (accs[j]'hj).dataLen)
+    {mem : Ptr → UInt8} (same : ∀ x, CallerKeyByte ACC_MEM_LO accs x → mem x = s.mem x) :
+    ∀ cs ∈ decodeCpiCallerSlots mem orig, ∃ j, ∃ hj : j < accs.length, (accs[j]'hj).isDup = false ∧
+      cs.info.ownerPtr = accPtr ACC_MEM_LO accs j + ABI.accOwnerOffset ∧
+      cs.info.lamportsPtr = accPtr ACC_MEM_LO accs j + ABI.accLamportsOffset ∧
+      cs.info.dataPtr = accPtr ACC_MEM_LO accs j + ABI.accDataOffset ∧
+      cs.info.infoPtr = accPtr ACC_MEM_LO accs j + 64 ∧ cs.info.dataLen = memReadU64 mem (cs.info.infoPtr + 16) := by
+  intro cs member
+  obtain ⟨list, members⟩ := walk_all hv few known same
+  rw [list] at member
+  obtain ⟨was, listed, rfl⟩ := List.mem_map.mp member
+  obtain ⟨j, hj, full, -, info, owner, lamports, data⟩ := members was listed
+  exact ⟨j, hj, full, owner, lamports, data, info, rfl⟩
 
 /-- Account `k` is found in every state with the same count, markers, flags and addresses, whatever the data lengths
 are now. -/
@@ -212,7 +237,7 @@ theorem CallerSlotCert.resized (c : CallerSlotCert s accs ixLen k m)
       rw [address j hj full h, address k c.lt c.nonDup h]
     refine .inr ⟨lengthIn s'.mem cs, find same, exec, key, lamports, fun mem agree => ?_⟩
     rw [find (high agree)]
-    obtain ⟨j, hj, full, -, at_⟩ := (walk_all c.valid c.len known same).2 cs (List.mem_of_find?_eq_some found)
+    obtain ⟨j, hj, full, -, at_, -⟩ := (walk_all c.valid c.len known same).2 cs (List.mem_of_find?_eq_some found)
     have length : memReadU64 mem (cs.info.infoPtr + 16) = memReadU64 s'.mem (cs.info.infoPtr + 16) := by
       have eighty := hdr_add_toNat c.valid hj full (o := ABI.accDataLenOffset) (by decide)
       have e80 : ABI.accDataLenOffset.toNat = 80 := rfl

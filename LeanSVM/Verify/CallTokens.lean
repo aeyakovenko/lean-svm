@@ -784,7 +784,7 @@ theorem ran_signed_tokens {k n : Nat} {len : UInt64} {α β : Type} {authority :
   rw [silent, List.nil_append] at grown
   refine .inr ⟨sent_, calls_.trans grown, ?_⟩
   refine by_call sized b (fun j nodup => (slots j nodup).1) count (fun j => (at_ j).1) memory ?spare stepped
-    @fun _ u made_ program _ _ _ keep low_ wire named signed handler_ linked_ is => ?_
+    @fun _ u made_ program _ _ _ keep low_ wire named signed handler_ linked_ _ is => ?_
   case spare =>
     have top : (STACK_MEM_HI - 184).toNat = STACK_MEM_HI.toNat - 184 := by decide
     rw [low, top]

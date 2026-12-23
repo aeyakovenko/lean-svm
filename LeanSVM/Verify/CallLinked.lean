@@ -1,11 +1,13 @@
 import LeanSVM.Verify.PassedCall
 
 /-!
-# A declared call leaves the list of linked programs alone
+# A declared call leaves the runtime's own tables alone
 
 `call_keeps_bytes` and `call_keeps_lamports` ask which programs are linked in the state in which the call is made. That
 state has the list the handler had before the call, because `done` has it too (`linked_invokeBoundExt`,
-`linked_invokeBoundPassed`) and the call itself does not change it (`linked_of_step`).
+`linked_invokeBoundPassed`) and the call itself does not change it (`linked_of_step`). The same holds of the data
+lengths of the start of the instruction, with which the runtime finds the accounts of the caller
+(`lens_invokeBoundExt`, `lens_invokeBoundPassed`, `lens_of_step`).
 -/
 set_option autoImplicit false
 
@@ -17,8 +19,13 @@ open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.DslCpiBind LeanSVM.Verify.DslCp
 def KeepsLinked {α : Type} (m : SolanaM α) : Prop :=
   ∀ s v t, m s = .ok v t → t.linkedCalleeProgs = s.linkedCalleeProgs
 
-theorem linked_of_step {call : CpiCallArgs} {u t : SvmState} (step : CpiStep call 0 u t) :
-    t.linkedCalleeProgs = u.linkedCalleeProgs := by
+/-- `m` leaves the list of linked programs and the data lengths of the start alone. -/
+def KeepsTables {α : Type} (m : SolanaM α) : Prop :=
+  ∀ s v t, m s = .ok v t →
+    t.linkedCalleeProgs = s.linkedCalleeProgs ∧ t.callerSlotOrigDataLens = s.callerSlotOrigDataLens
+
+private theorem tables_of_step {call : CpiCallArgs} {u t : SvmState} (step : CpiStep call 0 u t) :
+    t.linkedCalleeProgs = u.linkedCalleeProgs ∧ t.callerSlotOrigDataLens = u.callerSlotOrigDataLens := by
   unfold CpiStep sysInvokeSignedC at step
   split at step
   · cases step
@@ -36,62 +43,72 @@ theorem linked_of_step {call : CpiCallArgs} {u t : SvmState} (step : CpiStep cal
   split at step
   · cases step
   cases step
-  rfl
+  exact ⟨rfl, rfl⟩
 
-namespace KeepsLinked
+theorem linked_of_step {call : CpiCallArgs} {u t : SvmState} (step : CpiStep call 0 u t) :
+    t.linkedCalleeProgs = u.linkedCalleeProgs :=
+  (tables_of_step step).1
 
-theorem pure {α : Type} (a : α) : KeepsLinked (Pure.pure a : SolanaM α) := fun _ _ _ run => by
+theorem lens_of_step {call : CpiCallArgs} {u t : SvmState} (step : CpiStep call 0 u t) :
+    t.callerSlotOrigDataLens = u.callerSlotOrigDataLens :=
+  (tables_of_step step).2
+
+namespace KeepsTables
+
+theorem pure {α : Type} (a : α) : KeepsTables (Pure.pure a : SolanaM α) := fun _ _ _ run => by
   cases run
-  rfl
+  exact ⟨rfl, rfl⟩
 
-theorem bind {α β : Type} {m : SolanaM α} {k : α → SolanaM β} (hm : KeepsLinked m)
-    (hk : ∀ a, KeepsLinked (k a)) : KeepsLinked (m >>= k) := fun _ _ _ run => by
+theorem bind {α β : Type} {m : SolanaM α} {k : α → SolanaM β} (hm : KeepsTables m)
+    (hk : ∀ a, KeepsTables (k a)) : KeepsTables (m >>= k) := fun _ _ _ run => by
   obtain ⟨a, _, first, rest⟩ := (bind_ok_iff ..).mp run
-  exact (hk a _ _ _ rest).trans (hm _ _ _ first)
+  have later := hk a _ _ _ rest
+  have before := hm _ _ _ first
+  exact ⟨later.1.trans before.1, later.2.trans before.2⟩
 
-theorem stack (n : UInt64) : KeepsLinked (stackAlloc n) := fun _ _ _ run => by
+theorem stack (n : UInt64) : KeepsTables (stackAlloc n) := fun _ _ _ run => by
   obtain ⟨_, rfl⟩ := (stackAlloc_ok_iff ..).mp run
-  rfl
+  exact ⟨rfl, rfl⟩
 
-theorem metas (p : Ptr) (es : List MetaEntry) : KeepsLinked (writeMetasList p es) := by
+theorem metas (p : Ptr) (es : List MetaEntry) : KeepsTables (writeMetasList p es) := by
   induction es generalizing p with
   | nil => exact pure ()
   | cons e es ih =>
     exact bind (fun _ _ _ run => by
       cases run
-      rfl) fun _ => ih (p + 16)
+      exact ⟨rfl, rfl⟩) fun _ => ih (p + 16)
 
-theorem infos (p : Ptr) (views : List AccountView) : KeepsLinked (writeInfosList p views) := by
+theorem infos (p : Ptr) (views : List AccountView) : KeepsTables (writeInfosList p views) := by
   induction views generalizing p with
   | nil => exact pure ()
   | cons a views ih =>
     exact bind (fun _ _ _ run => by
       cases run
-      rfl) fun _ => ih (p + 56)
+      exact ⟨rfl, rfl⟩) fun _ => ih (p + 56)
 
-theorem instruction (a b c d e f : UInt64) : KeepsLinked (CPI.writeInstruction a b c d e f) := fun _ _ _ run => by
+theorem instruction (a b c d e f : UInt64) : KeepsTables (CPI.writeInstruction a b c d e f) := fun _ _ _ run => by
   cases run
-  rfl
+  exact ⟨rfl, rfl⟩
 
-theorem store8 (p off : UInt64) (v : UInt8) : KeepsLinked (storeU8 p off v) := fun _ _ _ run => by
+theorem store8 (p off : UInt64) (v : UInt8) : KeepsTables (storeU8 p off v) := fun _ _ _ run => by
   cases run
-  rfl
+  exact ⟨rfl, rfl⟩
 
-theorem store32 (p off : UInt64) (v : UInt32) : KeepsLinked (storeU32 p off v) := fun _ _ _ run => by
+theorem store32 (p off : UInt64) (v : UInt32) : KeepsTables (storeU32 p off v) := fun _ _ _ run => by
   cases run
-  rfl
+  exact ⟨rfl, rfl⟩
 
-theorem store64 (p off v : UInt64) : KeepsLinked (storeU64 p off v) := fun _ _ _ run => by
+theorem store64 (p off v : UInt64) : KeepsTables (storeU64 p off v) := fun _ _ _ run => by
   cases run
-  rfl
+  exact ⟨rfl, rfl⟩
 
 /-- The call, and the check that it returned 0. -/
-theorem call (args : CpiCallArgs) : KeepsLinked (sysInvokeSignedC args.ixPtr args.infosPtr args.infosLen args.seedsPtr
+theorem call (args : CpiCallArgs) : KeepsTables (sysInvokeSignedC args.ixPtr args.infosPtr args.infosLen args.seedsPtr
     args.seedsLen >>= fun rc => SolanaM.require (rc == 0) rc) := fun _ _ _ run =>
-  linked_of_step (call := args) (cpi_require_rc0_elim (err := id) run)
+  tables_of_step (call := args) (cpi_require_rc0_elim (err := id) run)
 
-theorem data (ix : IxBytes) (buf off : UInt64) {done : SolanaM Unit} (rest : KeepsLinked done) :
-    KeepsLinked (ix.emit buf off done) := by
+theorem data (ix : IxBytes) (buf off : UInt64) {done : SolanaM Unit} (rest : KeepsTables done) :
+    KeepsTables (ix.emit buf off done) := by
   rw [ix.valid]
   induction ix.atoms generalizing off with
   | nil => exact rest
@@ -102,21 +119,21 @@ theorem data (ix : IxBytes) (buf off : UInt64) {done : SolanaM Unit} (rest : Kee
     cases x
     all_goals
       cases run
-      rfl
+      exact ⟨rfl, rfl⟩
 
-theorem signer {ι : Type} (signer : CallSigner ι) (p : Query.Cursor ι) : KeepsLinked (signer.write p) := by
+theorem signer {ι : Type} (signer : CallSigner ι) (p : Query.Cursor ι) : KeepsTables (signer.write p) := by
   cases signer with
   | seeds pda =>
-    change KeepsLinked (pda.write p)
+    change KeepsTables (pda.write p)
     unfold PdaSpecN.write
     split
     all_goals
       refine bind (stack _) fun _ => fun _ _ _ run => ?_
       cases run
-      rfl
+      exact ⟨rfl, rfl⟩
   | checked signer =>
     have table (seeds : DslPdaExt.PdaSeeds ι) (bumpPtr : Ptr → Ptr) (bump : UInt8) :
-        KeepsLinked (seeds.writeTable p bumpPtr bump) :=
+        KeepsTables (seeds.writeTable p bumpPtr bump) :=
       bind (stack _) fun _ => bind (store64 _ _ _) fun _ => bind (store64 _ _ _) fun _ => bind (store64 _ _ _) fun _ =>
         bind (store64 _ _ _) fun _ => bind (store64 _ _ _) fun _ => bind (store64 _ _ _) fun _ =>
         bind (store64 _ _ _) fun _ => bind (store64 _ _ _) fun _ => bind (store64 _ _ _) fun _ =>
@@ -125,41 +142,48 @@ theorem signer {ι : Type} (signer : CallSigner ι) (p : Query.Cursor ι) : Keep
     exact bind (table _ _ _) fun _ => bind (stack _) fun _ => bind (store64 _ _ _) fun _ =>
       bind (store64 _ _ _) fun _ => pure _
 
-theorem passInfos (cur : AccountView) (at_ : Ptr) (i n : UInt64) : KeepsLinked (passInfos cur at_ i n) := by
+theorem passInfos (cur : AccountView) (at_ : Ptr) (i n : UInt64) : KeepsTables (passInfos cur at_ i n) := by
   fun_induction DslBoundCpiExt.passInfos cur at_ i n with
   | case1 cur i _ _ ih =>
-    exact bind (fun _ _ _ run => by rw [((AccountView.requireNonDup_ok_iff ..).mp run).2]) fun _ =>
+    exact bind (fun _ _ _ run => by
+      rw [((AccountView.requireNonDup_ok_iff ..).mp run).2]
+      exact ⟨rfl, rfl⟩) fun _ =>
       bind (fun _ _ _ run => by
         cases run
-        rfl) fun _ => bind (fun _ _ _ run => by rw [((nextCursor_ok_iff ..).mp run).1]) fun next => ih next
+        exact ⟨rfl, rfl⟩) fun _ => bind (fun _ _ _ run => by
+      rw [((nextCursor_ok_iff ..).mp run).1]
+      exact ⟨rfl, rfl⟩) fun next => ih next
   | case2 => exact pure ()
   | case3 => exact pure ()
 
-theorem passMetas (cur : AccountView) (at_ : Ptr) (i n : UInt64) : KeepsLinked (passMetas cur at_ i n) := by
+theorem passMetas (cur : AccountView) (at_ : Ptr) (i n : UInt64) : KeepsTables (passMetas cur at_ i n) := by
   fun_induction DslBoundCpiExt.passMetas cur at_ i n with
   | case1 cur i _ _ ih =>
     exact bind (fun _ _ _ run => by
       cases run
-      rfl) fun _ => bind (fun _ _ _ run => by rw [((nextCursor_ok_iff ..).mp run).1]) fun next => ih next
+      exact ⟨rfl, rfl⟩) fun _ => bind (fun _ _ _ run => by
+      rw [((nextCursor_ok_iff ..).mp run).1]
+      exact ⟨rfl, rfl⟩) fun next => ih next
   | case2 => exact pure ()
   | case3 => exact pure ()
 
-theorem prefill (at_ : Ptr) (acc : AccountView) {done : SolanaM Unit} (rest : KeepsLinked done) (k : Nat) :
-    KeepsLinked (prefill at_ acc k done) := by
+theorem prefill (at_ : Ptr) (acc : AccountView) {done : SolanaM Unit} (rest : KeepsTables done) (k : Nat) :
+    KeepsTables (prefill at_ acc k done) := by
   induction k with
   | zero => exact rest
   | succ k ih =>
     exact bind (fun _ _ _ run => by
       cases run
-      rfl) fun _ => ih
+      exact ⟨rfl, rfl⟩) fun _ => ih
 
-end KeepsLinked
+end KeepsTables
 
-open KeepsLinked in
-theorem linked_invokeBoundExt {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64) (program : AccountView)
+open KeepsTables in
+private theorem tables_invokeBoundExt {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64)
+    (program : AccountView)
     (ix : IxBytes) (entries : BoundEntries ι) (signed : Option (CallSigner ι)) (p : Query.Cursor ι) (err : UInt64) :
-    KeepsLinked (invokeBoundExt target reserve ixReserve program ix entries signed p err) := by
-  have tables (ixBuf groups count : UInt64) : KeepsLinked (invokeSigned reserve program ⟨ixBuf, ix.len⟩
+    KeepsTables (invokeBoundExt target reserve ixReserve program ix entries signed p err) := by
+  have tables (ixBuf groups count : UInt64) : KeepsTables (invokeSigned reserve program ⟨ixBuf, ix.len⟩
       (toMetaEntries p entries.list) (toAccountViews p entries.list) groups count) :=
     bind (stack _) fun buf => bind (bind (infos _ _) fun _ => bind (metas _ _) fun _ => instruction _ _ _ _ _ _)
       fun _ => call (callArgs buf (toMetaEntries p entries.list) (toAccountViews p entries.list) groups count)
@@ -167,20 +191,23 @@ theorem linked_invokeBoundExt {ι : Type} (target : TargetKey ι) (reserve ixRes
     groups count p ▸ tables ixBuf groups count
   refine bind (fun _ _ _ run => ?_) fun _ => bind (stack _) fun ixBuf => data _ _ _ ?_
   · rw [((requireProgTarget_ok_iff ..).mp run).1]
+    exact ⟨rfl, rfl⟩
   · cases signed with
     | none => exact body ixBuf 0 0
     | some pda => exact bind (signer pda p) fun groups => body ixBuf groups 1
 
-open KeepsLinked in
-theorem linked_invokeBoundPassed {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64)
+open KeepsTables in
+private theorem tables_invokeBoundPassed {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64)
     (program : AccountView) (ix : IxBytes) (entries : BoundEntries ι) (signed : Option (CallSigner ι))
     (p : Query.Cursor ι) (max : Nat) (err : UInt64) :
-    KeepsLinked (invokeBoundPassed target reserve ixReserve program ix entries signed p max err) := by
+    KeepsTables (invokeBoundPassed target reserve ixReserve program ix entries signed p max err) := by
   refine bind (fun _ _ _ run => ?_) fun _ => bind (fun _ _ _ run => ?_) fun _ => bind (stack _) fun ixBuf =>
     data _ _ _ ?_
   · rw [((requireProgTarget_ok_iff ..).mp run).1]
+    exact ⟨rfl, rfl⟩
   · rw [((require_ok_iff ..).mp run).2]
-  have body (groups count : Ptr) : KeepsLinked (stackAlloc reserve >>= fun buf =>
+    exact ⟨rfl, rfl⟩
+  have body (groups count : Ptr) : KeepsTables (stackAlloc reserve >>= fun buf =>
       let infos := buf + entries.infosOff + UInt64.ofNat (16 * max)
       let num := entries.num + p.rest.count
       DslBoundCpiExt.prefill (infos + entries.num * 56) program max (
@@ -199,5 +226,30 @@ theorem linked_invokeBoundPassed {ι : Type} (target : TargetKey ι) (reserve ix
   cases signed with
   | none => exact body 0 0
   | some pda => exact bind (signer pda p) fun groups => body groups 1
+
+theorem linked_invokeBoundExt {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64) (program : AccountView)
+    (ix : IxBytes) (entries : BoundEntries ι) (signed : Option (CallSigner ι)) (p : Query.Cursor ι) (err : UInt64) :
+    KeepsLinked (invokeBoundExt target reserve ixReserve program ix entries signed p err) := fun s v t run =>
+  (tables_invokeBoundExt target reserve ixReserve program ix entries signed p err s v t run).1
+
+theorem lens_invokeBoundExt {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64) (program : AccountView)
+    (ix : IxBytes) (entries : BoundEntries ι) (signed : Option (CallSigner ι)) (p : Query.Cursor ι) (err : UInt64)
+    {s t : SvmState} (run : invokeBoundExt target reserve ixReserve program ix entries signed p err s = .ok () t) :
+    t.callerSlotOrigDataLens = s.callerSlotOrigDataLens :=
+  (tables_invokeBoundExt target reserve ixReserve program ix entries signed p err s () t run).2
+
+theorem linked_invokeBoundPassed {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64)
+    (program : AccountView) (ix : IxBytes) (entries : BoundEntries ι) (signed : Option (CallSigner ι))
+    (p : Query.Cursor ι) (max : Nat) (err : UInt64) :
+    KeepsLinked (invokeBoundPassed target reserve ixReserve program ix entries signed p max err) := fun s v t run =>
+  (tables_invokeBoundPassed target reserve ixReserve program ix entries signed p max err s v t run).1
+
+theorem lens_invokeBoundPassed {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64)
+    (program : AccountView) (ix : IxBytes) (entries : BoundEntries ι) (signed : Option (CallSigner ι))
+    (p : Query.Cursor ι) (max : Nat) (err : UInt64)
+    {s t : SvmState} (run : invokeBoundPassed target reserve ixReserve program ix entries signed p max err s =
+      .ok () t) :
+    t.callerSlotOrigDataLens = s.callerSlotOrigDataLens :=
+  (tables_invokeBoundPassed target reserve ixReserve program ix entries signed p max err s () t run).2
 
 end LeanSVM.Verify.CallLinked

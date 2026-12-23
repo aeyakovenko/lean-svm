@@ -1,4 +1,5 @@
 import LeanSVM.Verify.CallLamports
+import LeanSVM.Verify.CpiCallerResized
 import LeanSVM.Verify.CallLinked
 import LeanSVM.Verify.CpiKeepsOwned
 import LeanSVM.Verify.HandlerMeets
@@ -14,8 +15,8 @@ passed on. The reason is the runtime's rule that only the owner of an account ma
 
 `Attempt.calls_keep_ours` and `Attempt.signed_calls_keep_ours` say it for a handler.
 
-The other way round, an account that the program did not own and owns after the call holds zeros (`GivenZero`), if the
-called program is neither System nor SPL Token. So no other program can hand over a record that it filled.
+The other way round, an account that the program did not own and owns after the call holds zeros (`GivenZero`). So no
+other program can hand over a record that it filled.
 -/
 set_option autoImplicit false
 
@@ -24,7 +25,8 @@ open LeanSVM LeanSVM.Verify ConstructiveChainAuto HandlerContract TxForward TxCo
 open LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Verify.CallRecord LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBoundCpiExt
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.DslCpiBind LeanSVM.Verify.DslCpiEffect
-open LeanSVM.Verify.DslPdaExt LeanSVM.Verify.DslStageRunKit
+open LeanSVM.Verify.DslPdaExt LeanSVM.Verify.DslStageRunKit LeanSVM.Verify.CpiCallerTransport
+open LeanSVM.Verify.CpiCallerFrame
 
 /-- From `c` to `c'` no account that `pid` owns lost anything: all of it is the same but its lamports, and those did
 not fall. -/
@@ -32,12 +34,10 @@ def OursKept (pid : Pubkey) (c c' : Chain) : Prop := ∀ k, (c.acctOrEmpty k).ow
   c'.acctOrEmpty k = { c.acctOrEmpty k with lamports := (c'.acctOrEmpty k).lamports } ∧
     (c.acctOrEmpty k).lamports ≤ (c'.acctOrEmpty k).lamports
 
-/-- An account that `pid` did not own at `c` and owns at `c'`, after a call to a program other than System and SPL
-Token, holds zeros, as far as one call may grow an account. -/
-def GivenZero (pid callee : Pubkey) (c c' : Chain) : Prop :=
-  callee ≠ systemProgId → callee ≠ splTokenProgId → ∀ k, (c.acctOrEmpty k).owner ≠ pid →
-    (c'.acctOrEmpty k).owner = pid → ∀ i, i < (c'.acctOrEmpty k).data.size → i < 10240 →
-      (c'.acctOrEmpty k).data.get! i = 0
+/-- An account that `pid` did not own at `c` and owns at `c'` holds zeros, as far as one call may grow an account. -/
+def GivenZero (pid : Pubkey) (c c' : Chain) : Prop :=
+  ∀ k, (c.acctOrEmpty k).owner ≠ pid → (c'.acctOrEmpty k).owner = pid →
+    ∀ i, i < (c'.acctOrEmpty k).data.size → i < 10240 → (c'.acctOrEmpty k).data.get! i = 0
 
 private theorem decoded_length (mem : UInt64 → UInt8) (p : UInt64) (n : Nat) :
     ∀ info ∈ decodeCpiInfos mem p n, info.dataLen = memReadU64 mem (info.infoPtr + 16) := by
@@ -350,10 +350,10 @@ private theorem given_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
     {views : List AccountView} (wire : CpiInvokeSpec w u call program data entries views)
     (named : ∀ a ∈ views, ∃ j : Fin ms.length, b.nonDup j = true ∧ a = b.slotPtr j.val)
     (signed : SignedCpiCallSpec call u done) (policy : CpiPolicyNested pid u.cpiHandler)
-    (unlinked : PinnedUnlinked u.linkedCalleeProgs) {callee : Pubkey}
-    (is : readPubkey u (AccountView.keyPtr program) = callee) (other : callee ≠ pid) :
-    GivenZero pid callee (commitIx c ms sg before) (commitIx c ms sg done) := by
-  intro system token k notOurs ours
+    (unlinked : PinnedUnlinked u.linkedCalleeProgs) (other : readPubkey u (AccountView.keyPtr program) ≠ pid)
+    (lens : u.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens) :
+    GivenZero pid (commitIx c ms sg before) (commitIx c ms sg done) := by
+  intro k notOurs ours
   cases writable : metaIsWritable ms k with
   | false =>
     refine absurd ours ?_
@@ -403,7 +403,7 @@ private theorem given_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
   change (b.slotPtr i + ABI.accLamportsOffset + 8).toNat = (b.slotPtr i).toNat + 80 at s4
   change STACK_MEM_HI.toNat ≤ (b.slotPtr i).toNat at s7
   have notSelf : ¬ isProgInv pid u.mem (call.inv u) := fun self =>
-    other (is.symm.trans (wire.programPtr ▸ (isProgInv_iff_readPubkey pid u (call.inv u)).mp self))
+    other (wire.programPtr ▸ (isProgInv_iff_readPubkey pid u (call.inv u)).mp self)
   obtain ⟨sent, flat⟩ := tables_sent b memory keep low wire named
   have ownerByte (m : Nat) (small : m < 32) : (AccountView.ownerPtr (b.slotPtr i) + UInt64.ofNat m).toNat =
       (b.slotPtr i).toNat + 40 + m := by
@@ -482,8 +482,100 @@ private theorem given_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
         u.readU64 (b.slotPtr i + ABI.accDataLenOffset) := by
       rw [UInt64.toNat_inj.mp (s4.trans s6.symm)]
     exact (S.size.symm.trans (congrArg UInt64.toNat length.symm))
-  have zero := call_hands_zeroed signed.run policy notSelf flat
-    (unmodelled (wire.programPtr ▸ is) system token) listed
+  -- every account that the runtime can name, from the call or from the caller's table, is one of the slots
+  have slotted : ∀ o, (o ∈ (call.inv u).infos ∨
+      ∃ cs ∈ (call.inv u).callerSlots, cs.isExecutable = true ∧ o = cs.info) →
+      ∃ j : Fin ms.length, b.nonDup j = true ∧ o.ownerPtr = AccountView.ownerPtr (b.slotPtr j.val) ∧
+        o.lamportsPtr = b.slotPtr j.val + ABI.accLamportsOffset ∧ o.dataPtr = AccountView.dataPtr (b.slotPtr j.val) ∧
+        o.dataLen.toNat = (b.acct j).data.size ∧ ((o.infoPtr + 16).toNat + 8 ≤ STACK_MEM_HI.toNat ∨
+          (o.infoPtr + 16).toNat = (b.slotPtr j.val).toNat + 80) := by
+    rintro o (listed_ | ⟨cs, inTable, -, rfl⟩)
+    · obtain ⟨j, nd, oOwner, oLam, oData, oLen, oStack, -⟩ := sent o listed_
+      exact ⟨j, nd, oOwner, oLam, oData, oLen, .inl oStack⟩
+    have keys : ∀ x, CallerKeyByte ACC_MEM_LO b.specs x → u.mem x = b.sPre.mem x := fun x hit => by
+      have far : STACK_MEM_HI.toNat ≤ x.toNat :=
+        Nat.le_trans (by decide) (CallerHeaderByte.input_le b.validInput hit.header)
+      refine (keepU x far).trans (memory x fun written => written.elim (by omega) fun dirtied => ?_)
+      exact not_callerHeaderByte_of_inDirtyDataSlots b dirtied hit.header
+    have table : (call.inv u).callerSlots = decodeCpiCallerSlots u.mem u.callerSlotOrigDataLens := rfl
+    rw [table, lens] at inTable
+    obtain ⟨j, hj, full_, oOwner, oLam, oData, oInfo, oLen⟩ :=
+      caller_slots_named (orig := b.sPre.callerSlotOrigDataLens) b.validInput
+        ((txAccSpecs_length c ms sg).symm ▸ b.hB.1) (fun j hj nd => b.validInput.origDataLensOfSpecs_accPtr hj nd)
+        keys cs inTable
+    have inside : j < ms.length := (txAccSpecs_length c ms sg) ▸ hj
+    have nd : b.nonDup ⟨j, inside⟩ = true := every ⟨j, inside⟩ full_
+    have J := at_ ⟨j, inside⟩ nd
+    have a1 := J.fits
+    change (b.slotPtr j).toNat + 88 + (b.acct ⟨j, inside⟩).data.size + 10240 < 2 ^ 64 at a1
+    have length : (cs.info.infoPtr + 16).toNat = (b.slotPtr j).toNat + 80 := by
+      rw [oInfo, u64_add_assoc]
+      exact u64_add_ofNat_toNat_noWrap (a := b.slotPtr j) (k := 80) (by omega)
+    refine ⟨⟨j, inside⟩, nd, oOwner, oLam, oData, ?_, .inr length⟩
+    rw [oLen, ← J.size]
+    refine congrArg UInt64.toNat (congrArg u.readU64 (UInt64.toNat_inj.mp ?_) :)
+    exact length.trans (J.lengthAt').symm
+  have layout : ∀ o, (o ∈ (call.inv u).infos ∨
+      ∃ cs ∈ (call.inv u).callerSlots, cs.isExecutable = true ∧ o = cs.info) → o.ownerPtr.toNat + 32 ≤ 2 ^ 64 ∧
+      (∀ m : Nat, m < 32 → CpiAway o (info.ownerPtr + UInt64.ofNat m)) ∧
+      ∀ m : Nat, m < 32 → inSpan o.ownerPtr 32 (info.ownerPtr + UInt64.ofNat m) → CpiSameAccount o info := by
+    intro o given
+    obtain ⟨j, nd, oOwner, oLam, oData, oLen, oStack⟩ := slotted o given
+    have J := at_ j nd
+    have a1 := J.fits
+    have a2 := J.ownerAt
+    have a3 := J.lamportsAt
+    have a5 := J.dataAt
+    have high : STACK_MEM_HI.toNat ≤ (b.slotPtr I.val).toNat := S.high
+    have two (ne : j ≠ I) : SlotDisjoint b I j := slotDisjoint (Ne.symm ne) full nd
+    have here (m : Nat) (small : m < 32) :
+        (info.ownerPtr + UInt64.ofNat m).toNat = (b.slotPtr I.val).toNat + 40 + m := by
+      rw [hOwn]
+      exact ownerByte m small
+    refine ⟨by rw [oOwner]; omega, fun m small => ?_, fun m small within => ?_⟩
+    · have x := here m small
+      refine ⟨by rw [oLam]; omega, ?_, by omega, ?_, by rw [oData]; omega, ?_⟩
+      · unfold inSpan
+        rw [x, oLam, a3, show (16 : UInt64).toNat = 16 from rfl]
+        by_cases one : j = I
+        · subst one
+          change ¬ ((b.slotPtr I.val).toNat + 72 ≤ _ ∧ _ < (b.slotPtr I.val).toNat + 72 + 16)
+          omega
+        · have apart_ := two one
+          unfold SlotDisjoint at apart_
+          omega
+      · unfold inSpan
+        rw [x, h8]
+        rcases oStack with stack | atSlot
+        · omega
+        rw [atSlot]
+        by_cases one : j = I
+        · subst one
+          change ¬ ((b.slotPtr I.val).toNat + 80 ≤ _ ∧ _ < (b.slotPtr I.val).toNat + 80 + 8)
+          omega
+        · have apart_ := two one
+          unfold SlotDisjoint at apart_
+          omega
+      · unfold inSpanNat
+        rw [x, oData, a5, oLen, inc]
+        by_cases one : j = I
+        · subst one
+          change ¬ ((b.slotPtr I.val).toNat + 88 ≤ _ ∧ _)
+          omega
+        · have apart_ := two one
+          unfold SlotDisjoint at apart_
+          omega
+    · have x := here m small
+      unfold inSpan at within
+      rw [x, oOwner, a2, h32] at within
+      have one : j = I := Classical.byContradiction fun ne => by
+        have apart_ := two ne
+        unfold SlotDisjoint at apart_
+        omega
+      subst one
+      exact ⟨oOwner.trans hOwn.symm, oLam.trans hLam.symm, oData.trans hData.symm,
+        UInt64.toNat_inj.mp (oLen.trans hLen.symm)⟩
+  have zero := call_hands_zeroed signed.run policy notSelf flat listed
     (fun owned => notOurs (ownerU.symm.trans ((ownedBy u hOwn).mp owned))) ((ownedBy done hOwn).mpr ours) lengths
     (fun m small => by
       have at40 := ownerByte m small
@@ -509,6 +601,7 @@ private theorem given_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
         have h2 := inside.2
         change (b.slotPtr i).toNat + 40 ≤ _ ∧ _ < (b.slotPtr i).toNat + 88 + _
         omega)
+    (decoded_length u.mem _ _ info listed) layout
   intro m inside small
   have length : memReadU64 done.mem (info.lamportsPtr + 8) = done.readU64 (b.slotPtr i + ABI.accDataLenOffset) := by
     rw [hLam, UInt64.toNat_inj.mp (s4.trans s6.symm)]
@@ -552,6 +645,7 @@ theorem by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} 
       CpiInvokeSpec w u call program data entries views →
       (∀ a ∈ views, ∃ j : Fin ms.length, b.nonDup j = true ∧ a = b.slotPtr j.val) → SignedCpiCallSpec call u done →
       u.cpiHandler = before.cpiHandler → u.linkedCalleeProgs = before.linkedCalleeProgs →
+      u.callerSlotOrigDataLens = before.callerSlotOrigDataLens →
       readPubkey u (AccountView.keyPtr program) = b.key (prefixIndex n count spec.progSlot) → Q) : Q := by
   have top : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have callee {w u : SvmState} (keep : ∀ a : Ptr, before.stackSp.toNat ≤ a.toNat → w.mem a = before.mem a)
@@ -587,11 +681,13 @@ theorem by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} 
     have linked : u.linkedCalleeProgs = before.linkedCalleeProgs :=
       (CallLinked.linked_of_step trace.signed.run).symm.trans
         (CallLinked.linked_invokeBoundExt _ _ _ _ _ _ _ _ _ _ _ _ run)
+    have lens : u.callerSlotOrigDataLens = before.callerSlotOrigDataLens :=
+      (CallLinked.lens_of_step trace.signed.run).symm.trans (CallLinked.lens_invokeBoundExt _ _ _ _ _ _ _ _ _ run)
     have is := callee kept trace.wire.above low
     exact given (fun a far => kept a (Nat.le_trans room.2 far)) (Nat.le_trans low room.2) trace.wire
       (fun a member => by
         obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
-        exact ⟨prefixIndex n count e.1, full e.1, rfl⟩) trace.signed handler linked is
+        exact ⟨prefixIndex n count e.1, full e.1, rfl⟩) trace.signed handler linked lens is
   | some max =>
     simp only [passing] at run
     have lenOk : ms.length < 2 ^ 64 := by
@@ -603,9 +699,12 @@ theorem by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} 
     have linked : u.linkedCalleeProgs = before.linkedCalleeProgs :=
       (CallLinked.linked_of_step signed.run).symm.trans
         (CallLinked.linked_invokeBoundPassed _ _ _ _ _ _ _ _ _ _ _ _ _ run)
+    have lens : u.callerSlotOrigDataLens = before.callerSlotOrigDataLens :=
+      (CallLinked.lens_of_step signed.run).symm.trans
+        (CallLinked.lens_invokeBoundPassed _ _ _ _ _ _ _ _ _ _ run)
     have is := callee kept wire.above low
     refine given (fun a far => kept a (Nat.le_trans room.2 far)) (Nat.le_trans low room.2) wire ?named signed
-      (wire.handler.trans handler) linked is
+      (wire.handler.trans handler) linked lens is
     case named =>
       intro a member
       obtain ⟨e, listed, rfl⟩ := List.mem_map.mp member
@@ -629,6 +728,7 @@ theorem ours_kept_by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
       before.stackSp.toNat ∧ before.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (policy : CpiPolicyNested pid before.cpiHandler) (unlinked : PinnedUnlinked before.linkedCalleeProgs)
     (other : b.key (prefixIndex n count spec.progSlot) ≠ pid)
+    (lens : before.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
     (run : (match spec.passed with
       | none => invokeBoundExt spec.target spec.reserve spec.ixReserve
           ((trailingCursor b (prefixIndex n count) n).slot spec.progSlot) (spec.data v slot new)
@@ -637,21 +737,22 @@ theorem ours_kept_by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
           ((trailingCursor b (prefixIndex n count) n).slot spec.progSlot) (spec.data v slot new)
           (spec.entries v slot new) signer (trailingCursor b (prefixIndex n count) n) max err) before =
         .ok () done) : OursKept pid (commitIx c ms sg before) (commitIx c ms sg done) ∧
-      GivenZero pid (b.key (prefixIndex n count spec.progSlot)) (commitIx c ms sg before) (commitIx c ms sg done) :=
-  by_call sized b every count full memory room run fun keep low wire named signed handler linked is =>
+      GivenZero pid (commitIx c ms sg before) (commitIx c ms sg done) :=
+  by_call sized b every count full memory room run fun keep low wire named signed handler linked same is =>
     ⟨ours_of_tables b every memory keep low wire named signed (handler ▸ policy) (linked ▸ unlinked) (is ▸ other),
-      given_of_tables b every memory keep low wire named signed (handler ▸ policy) (linked ▸ unlinked) is other⟩
+      given_of_tables b every memory keep low wire named signed (handler ▸ policy) (linked ▸ unlinked) (is ▸ other)
+        (same.trans lens)⟩
 
-private theorem both_congr {callee : Pubkey} {a c₁ c₂ : Chain} (both : OursKept pid a c₁ ∧ GivenZero pid callee a c₁)
-    (same : ∀ q, c₂.accts q = c₁.accts q) : OursKept pid a c₂ ∧ GivenZero pid callee a c₂ := by
+private theorem both_congr {a c₁ c₂ : Chain} (both : OursKept pid a c₁ ∧ GivenZero pid a c₁)
+    (same : ∀ q, c₂.accts q = c₁.accts q) : OursKept pid a c₂ ∧ GivenZero pid a c₂ := by
   have equal (k : Pubkey) : c₂.acctOrEmpty k = c₁.acctOrEmpty k := by
     unfold Chain.acctOrEmpty
     rw [same]
-  refine ⟨fun k own => ?_, fun system token k notOurs ours => ?_⟩
+  refine ⟨fun k own => ?_, fun k notOurs ours => ?_⟩
   · rw [equal]
     exact both.1 k own
   · rw [equal] at ours ⊢
-    exact both.2 system token k notOurs ours
+    exact both.2 k notOurs ours
 
 /-- After the writes of the handler (`c₁`), its call takes nothing from an account of the program. The called program
 must be another one. -/
@@ -667,20 +768,20 @@ theorem ran_call_ours {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
       ∃ (v : α) (new : β), (h c.slot).read.eval x = .ok v ∧ ((h c.slot).compute v c.slot).eval = .ok new ∧
         (x.key spec.progSlot ≠ pid → ∃ c₁, Wrote c c₁ pid
           (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) ∧
-          OursKept pid c₁ c' ∧ GivenZero pid (x.key spec.progSlot) c₁ c') := by
+          OursKept pid c₁ c' ∧ GivenZero pid c₁ c') := by
+  obtain ⟨st, post, rest⟩ := success
   obtain ⟨count, v, new, b, before, done, -, -, read, computed, -, at_, memory, low, -, -, policy, unlinked, -, -,
-    slots, wrote, stepped, agree, -⟩ := ran h safe bound bounds success fits
+    slots, wrote, stepped, agree, -, -, -, -, lens, -⟩ := ran_with h safe bound bounds ⟨st, post, rfl, rest⟩ fits
   refine ⟨count, v, new, read, computed, fun other => ⟨_, wrote, both_congr ?_ agree⟩⟩
   rw [declared] at stepped
   split at stepped
   · unfold BoundCpiSpecExt.toAfter at stepped
-    rw [← (at_ spec.progSlot).2]
     refine ours_kept_by_call sized b (fun j nodup => (slots j nodup).1) count (fun j => (at_ j).1) memory ?_ policy
-      unlinked (fun self => other ((at_ spec.progSlot).2.symm.trans self)) stepped
+      unlinked (fun self => other ((at_ spec.progSlot).2.symm.trans self)) lens stepped
     rw [low, CallSigner.optReserve_ofSeeds]
     exact ⟨sized.room v c.slot new, by decide⟩
   · cases stepped
-    exact ⟨fun _ _ => ⟨rfl, UInt64.le_refl _⟩, fun _ _ _ notOurs ours => absurd ours notOurs⟩
+    exact ⟨fun _ _ => ⟨rfl, UInt64.le_refl _⟩, fun _ notOurs ours => absurd ours notOurs⟩
 
 /-- `ran_call_ours` for a call that the program signs. -/
 theorem ran_signed_ours {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGate (Fin n)}
@@ -698,24 +799,24 @@ theorem ran_signed_ours {k n : Nat} {len : UInt64} {α β : Type} {authority : P
       ∃ (v : α) (new : β), g.read.eval x = .ok v ∧ (g.compute v c.slot).eval = .ok new ∧
         (x.key call.progSlot ≠ pid → ∃ c₁, Wrote c c₁ pid
           (List.ofFn fun i => (x.key (g.targets i), (g.fields i v c.slot new).words)) ∧ OursKept pid c₁ c' ∧
-          GivenZero pid (x.key call.progSlot) c₁ c') := by
+          GivenZero pid c₁ c') := by
   unfold signedEntryWith at success
   obtain ⟨count, v, new, b, before, done, -, -, -, read, computed, -, at_, memory, low, -, -, -, policy, unlinked, -,
-    -, -, slots, wrote, stepped, agree, -⟩ := ran_pda _ (fun signer => safe signer) (fun signer => bound signer) bounds
+    -, lens, slots, wrote, stepped, agree, -⟩ :=
+    ran_pda _ (fun signer => safe signer) (fun signer => bound signer) bounds
       success fits
   refine ⟨count, v, new, read, computed, fun other => ⟨_, wrote, both_congr ?_ agree⟩⟩
   dsimp only at stepped
   split at stepped
   · unfold BoundCpiSpecExt.toAfterSigned at stepped
-    rw [← (at_ call.progSlot).2]
     refine ours_kept_by_call sized b (fun j nodup => (slots j nodup).1) count (fun j => (at_ j).1) memory ?_ policy
-      unlinked (fun self => other ((at_ call.progSlot).2.symm.trans self)) stepped
+      unlinked (fun self => other ((at_ call.progSlot).2.symm.trans self)) lens stepped
     have top : (STACK_MEM_HI - 184).toNat = STACK_MEM_HI.toNat - 184 := by decide
     rw [low, top]
     change STACK_MEM_LO.toNat + call.ixReserve.toNat + 160 + call.reserve.toNat ≤ _ ∧ _
     exact ⟨by omega, by omega⟩
   · cases stepped
-    exact ⟨fun _ _ => ⟨rfl, UInt64.le_refl _⟩, fun _ _ _ notOurs ours => absurd ours notOurs⟩
+    exact ⟨fun _ _ => ⟨rfl, UInt64.le_refl _⟩, fun _ notOurs ours => absurd ours notOurs⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 end Handler
@@ -726,13 +827,13 @@ variable {entryPoint : Ptr → SolanaM Unit} {op : UInt8} {n : Nat} (d : Attempt
 
 /-- What the attempt left of the accounts of its program: `c₁` is the chain after the handler's own writes, and from
 there on none of them lost anything. -/
-def KeepsOurs (H : Handler k (Fin n) len α β) (v : α) (new : β) (callee : Pubkey) : Prop :=
+def KeepsOurs (H : Handler k (Fin n) len α β) (v : α) (new : β) : Prop :=
   ∃ c₁, Wrote d.c c₁ d.pid (d.writes H v new) ∧ OursKept d.pid c₁ d.committed ∧
-    GivenZero d.pid callee c₁ d.committed
+    GivenZero d.pid c₁ d.committed
 
 /-- An account of the program that the handler did not write kept its owner and data, and has no fewer lamports. -/
-theorem KeepsOurs.others {H : Handler k (Fin n) len α β} {v : α} {new : β} {callee : Pubkey}
-    (kept : d.KeepsOurs H v new callee) {q : Pubkey}
+theorem KeepsOurs.others {H : Handler k (Fin n) len α β} {v : α} {new : β}
+    (kept : d.KeepsOurs H v new) {q : Pubkey}
     (apart : ∀ i, q ≠ d.inputs.key (H.targets i)) (own : (d.c.acctOrEmpty q).owner = d.pid) :
     d.committed.acctOrEmpty q =
         { d.c.acctOrEmpty q with lamports := (d.committed.acctOrEmpty q).lamports } ∧
@@ -745,10 +846,10 @@ theorem KeepsOurs.others {H : Handler k (Fin n) len α β} {v : α} {new : β} {
   exact same ▸ kept q (same.symm ▸ own)
 
 /-- An account that the program did not own before and the handler did not write holds zeros if the program owns it
-now. The call must be to a program other than System and SPL Token. -/
-theorem KeepsOurs.given {H : Handler k (Fin n) len α β} {v : α} {new : β} {callee : Pubkey}
-    (kept : d.KeepsOurs H v new callee) (system : callee ≠ systemProgId) (token : callee ≠ splTokenProgId)
-    {q : Pubkey} (apart : ∀ i, q ≠ d.inputs.key (H.targets i)) (notOurs : (d.c.acctOrEmpty q).owner ≠ d.pid)
+now. -/
+theorem KeepsOurs.given {H : Handler k (Fin n) len α β} {v : α} {new : β}
+    (kept : d.KeepsOurs H v new) {q : Pubkey} (apart : ∀ i, q ≠ d.inputs.key (H.targets i))
+    (notOurs : (d.c.acctOrEmpty q).owner ≠ d.pid)
     (ours : (d.committed.acctOrEmpty q).owner = d.pid) {i : Nat} (inside : i < (d.committed.acctOrEmpty q).data.size)
     (small : i < 10240) : (d.committed.acctOrEmpty q).data.get! i = 0 := by
   obtain ⟨c₁, wrote, -, zero⟩ := kept
@@ -756,7 +857,7 @@ theorem KeepsOurs.given {H : Handler k (Fin n) len α β} {v : α} {new : β} {c
     obtain ⟨p, member, is⟩ := List.mem_map.mp listed
     obtain ⟨j, rfl⟩ := List.mem_ofFn.mp member
     exact apart j is.symm
-  exact zero system token q (same.symm ▸ notOurs) ours i inside small
+  exact zero q (same.symm ▸ notOurs) ours i inside small
 
 /-- The declared call of a successful attempt takes nothing from the accounts of its program, also not from those that
 it got writable. The called program must be another one. -/
@@ -769,7 +870,7 @@ theorem calls_keep_ours (h : UInt64 → Handler k (Fin n) len α β) {spec : Bou
     (other : d.inputs.key spec.progSlot ≠ d.pid) (ok : d.ok) {v : α} {new : β}
     (read : (h d.c.slot).read.eval d.inputs = .ok v) (computed : ((h d.c.slot).compute v d.c.slot).eval = .ok new)
     (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
-    d.KeepsOurs (h d.c.slot) v new (d.inputs.key spec.progSlot) := by
+    d.KeepsOurs (h d.c.slot) v new := by
   obtain ⟨_, ran⟩ := RanCalling.exactly d.fits (d.ran_routed (Routes.of_rows table member unique) ok) fits
   obtain ⟨_, v', new', read', computed', kept⟩ := Handler.ran_call_ours h safe bound sized declared d.fits ran fits
   obtain rfl : v' = v := Except.ok.inj (read'.symm.trans read)
@@ -789,7 +890,7 @@ theorem signed_calls_keep_ours (h : PdaSigner (Fin n) → UInt64 → VerifiedHan
     (computed : ((h (authority.signer d.inputs) d.c.slot).compute v d.c.slot).eval = .ok new)
     (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
     (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
-    d.KeepsOurs { h (authority.signer d.inputs) d.c.slot with } v new (d.inputs.key call.progSlot) := by
+    d.KeepsOurs { h (authority.signer d.inputs) d.c.slot with } v new := by
   obtain ⟨_, ran⟩ := RanCalling.exactly d.fits (d.ran_routed (Routes.of_rows table member unique) ok) fits
   obtain ⟨_, v', new', read', computed', kept⟩ := Handler.ran_signed_ours h safe bound sized d.fits ran room fits
   obtain rfl : v' = v := Except.ok.inj (read'.symm.trans read)

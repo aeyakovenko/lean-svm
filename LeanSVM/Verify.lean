@@ -22,6 +22,7 @@ import LeanSVM.Verify.CallRecordAccounts
 import LeanSVM.Verify.CallAccepted
 import LeanSVM.Verify.CallStages
 import LeanSVM.Verify.ExactAccounts
+import LeanSVM.Verify.CpiDefaultFrame
 import LeanSVM.Verify.CpiKeepsOwned
 import LeanSVM.Verify.DoStep
 import LeanSVM.Verify.MathSpecs
