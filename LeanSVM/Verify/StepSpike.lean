@@ -568,7 +568,7 @@ def entryV (input : Ptr) : SolanaM Unit :=
           let after ← Input.skipAccounts cur nRest
           let ixLen ← rawLoadU64 after
           let ixPtr := after + 8
-          let p : Query.Cursor (Fin 13) := ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+          let p : Query.Cursor (Fin 13) := { slot := slots, ix := { ptr := ixPtr, len := ixLen }, pid := ixPtr + ixLen }
           SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
           let sc ← stackAlloc scratchSize
           (bodyV { filler := slots 0, start := cur, count := nRest, most := 16 }).run p sc))
@@ -600,7 +600,7 @@ def entryV2 (input : Ptr) : SolanaM Unit :=
           let after ← Input.skipAccounts cur nRest
           let ixLen ← rawLoadU64 after
           let ixPtr := after + 8
-          let p : Query.Cursor (Fin 13) := ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+          let p : Query.Cursor (Fin 13) := { slot := slots, ix := { ptr := ixPtr, len := ixLen }, pid := ixPtr + ixLen }
           SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
           let sc ← stackAlloc scratchSize
           (bodyV2 { filler := slots 0, start := cur, count := nRest, most := 16 }
@@ -640,7 +640,7 @@ def entryW (input : Ptr) : SolanaM Unit :=
           let after ← Input.skipAccounts cur nRest
           let ixLen ← rawLoadU64 after
           let ixPtr := after + 8
-          let p : Query.Cursor (Fin 13) := ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+          let p : Query.Cursor (Fin 13) := { slot := slots, ix := { ptr := ixPtr, len := ixLen }, pid := ixPtr + ixLen }
           SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
           let sc ← stackAlloc scratchSize
           bodyW.run p sc))
@@ -663,7 +663,7 @@ def entryR (input : Ptr) : SolanaM Unit :=
           let after ← Input.skipAccounts cur nRest
           let ixLen ← rawLoadU64 after
           let ixPtr := after + 8
-          let p : Query.Cursor (Fin 4) := ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+          let p : Query.Cursor (Fin 4) := { slot := slots, ix := { ptr := ixPtr, len := ixLen }, pid := ixPtr + ixLen }
           SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
           let sc ← stackAlloc scratchSize
           (bodyR { filler := slots 0, start := cur, count := nRest, most := 16 }).run p sc))
@@ -697,7 +697,7 @@ def entryH (input : Ptr) : SolanaM Unit :=
           let after ← Input.skipAccounts cur nRest
           let ixLen ← rawLoadU64 after
           let ixPtr := after + 8
-          let p : Query.Cursor (Fin 4) := ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+          let p : Query.Cursor (Fin 4) := { slot := slots, ix := { ptr := ixPtr, len := ixLen }, pid := ixPtr + ixLen }
           SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
           helperR (slots 2) (slots 1) cur nRest p.ix.len))
 
@@ -713,7 +713,7 @@ def entryR2 (input : Ptr) : SolanaM Unit :=
           let after ← Input.skipAccounts cur nRest
           let ixLen ← rawLoadU64 after
           let ixPtr := after + 8
-          let p : Query.Cursor (Fin 4) := ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+          let p : Query.Cursor (Fin 4) := { slot := slots, ix := { ptr := ixPtr, len := ixLen }, pid := ixPtr + ixLen }
           SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
           let sc ← stackAlloc scratchSize
           (bodyR { filler := slots 0, start := cur, count := nRest, most := 2 }).run p sc))
@@ -730,7 +730,7 @@ def entryR4 (input : Ptr) : SolanaM Unit :=
           let after ← Input.skipAccounts cur nRest
           let ixLen ← rawLoadU64 after
           let ixPtr := after + 8
-          let p : Query.Cursor (Fin 4) := ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+          let p : Query.Cursor (Fin 4) := { slot := slots, ix := { ptr := ixPtr, len := ixLen }, pid := ixPtr + ixLen }
           SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
           let sc ← stackAlloc scratchSize
           (bodyR { filler := slots 0, start := cur, count := nRest, most := 4 }).run p sc))
@@ -747,7 +747,7 @@ def entryR8 (input : Ptr) : SolanaM Unit :=
           let after ← Input.skipAccounts cur nRest
           let ixLen ← rawLoadU64 after
           let ixPtr := after + 8
-          let p : Query.Cursor (Fin 4) := ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+          let p : Query.Cursor (Fin 4) := { slot := slots, ix := { ptr := ixPtr, len := ixLen }, pid := ixPtr + ixLen }
           SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
           let sc ← stackAlloc scratchSize
           (bodyR { filler := slots 0, start := cur, count := nRest, most := 8 }).run p sc))
@@ -836,7 +836,7 @@ def entryT (input : Ptr) : SolanaM Unit :=
           let after ← Input.skipAccounts cur nRest
           let ixLen ← rawLoadU64 after
           let ixPtr := after + 8
-          let p : Query.Cursor (Fin 13) := ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+          let p : Query.Cursor (Fin 13) := { slot := slots, ix := { ptr := ixPtr, len := ixLen }, pid := ixPtr + ixLen }
           SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
           let sc ← stackAlloc scratchSize
           (bodyT (slots 0) cur { parsed := 13, rest := nRest, most := 16 }).run p sc))
@@ -863,7 +863,7 @@ def entryL (input : Ptr) : SolanaM Unit :=
           let after ← Input.skipAccounts cur (num - 4)
           let ixLen ← rawLoadU64 after
           let ixPtr := after + 8
-          let p : Query.Cursor (Fin 4) := ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+          let p : Query.Cursor (Fin 4) := { slot := slots, ix := { ptr := ixPtr, len := ixLen }, pid := ixPtr + ixLen }
           SolanaM.require (p.ix.len >= 16) Err.invalidInstructionData
           let sc ← stackAlloc scratchSize
           (bodyL (slots 0) cur { parsed := 4, rest := 0, most := 16 }).run p sc))

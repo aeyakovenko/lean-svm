@@ -40,6 +40,8 @@ structure Rel (l : Nat) (p : Cursor ι) (x : Inputs ι) (s : SvmState) : Prop wh
   decodes : Decodes l x p s
   apart : Apart p x
   len : l ≤ x.ix.size
+  /-- No trailing account lookups: the steps walk the trailing accounts themselves. -/
+  noRest : x.rest = []
 
 /-- What a success of `m` implies. -/
 def Sound (l : Nat) (m : Step ι α) (safe : Inputs ι → Prop) (Runs : Inputs ι → α → Inputs ι → Prop) : Prop :=
@@ -82,6 +84,14 @@ theorem setWord_size (x : Inputs ι) (i j : ι) (off : Nat) (v : UInt64) :
   · rename_i h; subst h; exact patch_size ..
   · rfl
 
+theorem setWord_lamports (x : Inputs ι) (i j : ι) (off : Nat) (v : UInt64) :
+    ((setWord x i off v).acct j).lamports = (x.acct j).lamports := by
+  unfold setWord
+  dsimp only
+  split
+  · rename_i h; subst h; rfl
+  · rfl
+
 theorem setWord_owner (x : Inputs ι) (i j : ι) (off : Nat) (v : UInt64) :
     ((setWord x i off v).acct j).owner = (x.acct j).owner := by
   unfold setWord
@@ -114,7 +124,7 @@ theorem Apart.setWord {p : Cursor ι} {x : Inputs ι} (h : Apart p x) (i : ι) (
 theorem Rel.store {p : Cursor ι} {x : Inputs ι} {s : SvmState} (r : Rel l p x s) (i : ι) (off v : UInt64)
     (fit : off.toNat + 8 ≤ (x.acct i).data.size) :
     Rel l p (setWord x i off.toNat v) (s.writeU64 (AccountView.dataPtr (p.slot i) + off) v) := by
-  refine ⟨?_, r.apart.setWord i _ _, r.len⟩
+  refine ⟨?_, r.apart.setWord i _ _, r.len, r.noRest⟩
   have d := r.decodes
   have g := r.apart
   have dataNat : ∀ j, (UInt64.ofNat (x.acct j).data.size).toNat = (x.acct j).data.size := fun j => by
@@ -227,7 +237,7 @@ theorem Rel.store {p : Cursor ι} {x : Inputs ι} {s : SvmState} (r : Rel l p x 
     rw [readU64_writeU64_disj s _ _ v wFit (by rw [e]; omega) sep]
     injection old with old
     rw [old]
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, d.ixLen, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, d.ixLen, ?_, ?_, ?_, d.restCount, ?_⟩
   · intro key fit
     cases key with
     | program =>
@@ -284,6 +294,18 @@ theorem Rel.store {p : Cursor ι} {x : Inputs ι} {s : SvmState} (r : Rel l p x 
     exact congrArg (fun a => SvmStep.ok a _) old
   · intro o h
     exact argRead o h (d.argAt o h)
+  · intro j
+    have h := d.lamports j
+    rw [(fwd_lamports ..).run] at h ⊢
+    have := g.headerFits j
+    have o : ABI.accLamportsOffset.toNat + 8 ≤ 88 := by decide
+    rw [readU64_writeU64_disj s _ _ v wFit (by rw [headNat j _ (by omega)]; omega)
+      (by rw [headNat j _ (by omega)]; exact headSep j _ 8 o)]
+    injection h with h
+    rw [h, setWord_lamports]
+  · change Walks _ _ x.rest
+    rw [r.noRest]
+    trivial
 
 /-! ### The steps -/
 

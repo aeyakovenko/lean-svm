@@ -47,7 +47,7 @@ theorem slot_end_le (b : TxSlotBundle c ms sg ix pid ms.length) (j : Fin ms.leng
 theorem Rel.entry (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length)
     (distinct : ∀ i j, i ≠ j → index i ≠ index j) (sp : UInt64) (len : l ≤ ix.size) :
     Rel l ((cursor S index)) (inputs c ms sg ix pid index) { S.slots.sPre with stackSp := sp } := by
-  refine ⟨decode S index sp len, ?_, len⟩
+  refine ⟨decode S index sp len, ?_, len, rfl⟩
   have b := S.slots
   have nd : ∀ i : ι, S.slots.nonDup (index i) = true := fun _ => S.nonDup _
   have size : ∀ i, (S.slots.acct (index i)).data.size + ABI.accStrideRoundAdd.toNat < 2 ^ 64 := fun i =>
