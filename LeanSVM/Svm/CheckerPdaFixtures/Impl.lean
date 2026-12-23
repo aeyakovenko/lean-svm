@@ -31,6 +31,16 @@ def castVote (bump : UInt8) : VerifiedHandler (Fin 3) 8 UInt64 Unit where
   fields  := fun choice _ _ => Writes.put 0 choice (Writes.put 8 bump.toUInt64 Writes.nil)
   event   := fun choice _ _ => ⟨1, choice, 0, 0, 0⟩
 
+/-- Store the slot, and the bump that the check in front of the handler found. -/
+def openVote (check : DslPdaExt.PdaSigner (Fin 3)) (_now : UInt64) :
+    DslMultiWrite.VerifiedHandlerN 1 (Fin 3) 0 Unit Unit where
+  targets := fun _ => 1
+  specs   := [(1, { writable := true, owner := .program, minSize := 16 }), (2, { signer := true })]
+  read    := Query.pure ()
+  compute := fun _ _ => Query.Scalar.pure ()
+  fields  := fun _ _ slot _ => Writes.put 0 slot (Writes.put 8 check.bump.toUInt64 Writes.nil)
+  event   := fun _ slot _ => ⟨4, slot, 0, 0, 0⟩
+
 /-- Store a new choice. The bump in the record stays. -/
 def changeVote : VerifiedHandler (Fin 3) 8 UInt64 Unit where
   target  := 1

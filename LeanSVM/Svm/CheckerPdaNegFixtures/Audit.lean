@@ -3,6 +3,7 @@ import LeanSVM.Verify.DslPdaFind
 import LeanSVM.Verify.DslPdaGivenBump
 import LeanSVM.Verify.DslPdaSigner
 import LeanSVM.Verify.SignedClosesForm
+import LeanSVM.Verify.HandlerForm
 
 /-!
 # LeanSVM.Svm.CheckerPdaNegFixtures.Audit
@@ -45,6 +46,10 @@ def forgedSigner : PdaSigner (Fin 3) := by
   · exact 254
 
 def usesForgedSigner : Prop := forgedSigner.bump = 254
+
+/-- The handler of `Handler.entryPda` without the check in front of it. -/
+def usesHandlerWithoutCheck (input : Ptr) (s t : SvmState) : Prop :=
+  Handler.entry (fun now => { openVote forgedSigner now with }) (Pure.pure 0) Err.invalidAccountData input s = .ok () t
 
 /-- The signer for theorems, on inputs that no check has seen. -/
 def usesSignerOfInputs (x : Query.Inputs (Fin 3)) : Prop := (voteRecord.gate.signer x).bump = 254

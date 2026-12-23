@@ -27,6 +27,9 @@ def giveEntry (input : Ptr) : SolanaM Unit :=
 def settleEntry (input : Ptr) : SolanaM Unit :=
   unroll_entry (Handler.signedClosesEntry payer settle 0 5 payOne (input := input))
 
+def openEntry (input : Ptr) : SolanaM Unit :=
+  unroll_entry (Handler.entryPda voteRecord (fun check now => { openVote check now with }) (input := input))
+
 /-- `voteEntry` as the program `pid`. Anyone may sign, but nobody has a private key for `record`. -/
 def voteProgram (pid record : Pubkey) : Deployment :=
   .anyone pid voteEntry (fun k => k = record) (fun k => k = record)
@@ -41,6 +44,7 @@ def EntriesCheckFirst : Prop :=
   (∀ input, changeVoteEntry input =
     entryWithPda 3 (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ => changeVote.run noClock) input) ∧
   (∀ input, giveEntry input = Handler.signedEntry treasury give giveOne (input := input)) ∧
-  ∀ input, settleEntry input = Handler.signedClosesEntry payer settle 0 5 payOne (input := input)
+  (∀ input, settleEntry input = Handler.signedClosesEntry payer settle 0 5 payOne (input := input)) ∧
+  ∀ input, openEntry input = Handler.entryPda voteRecord (fun check now => { openVote check now with }) (input := input)
 
 end LeanSVM.Svm.CheckerPdaFixtures.Program

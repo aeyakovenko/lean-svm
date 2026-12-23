@@ -235,7 +235,8 @@ theorem change_changes : Audit.Changes Program.changeVoteProgram inputs (Audit.H
 
 theorem audit_complete : Audit.AllPromises :=
   ⟨⟨⟨fun _ => DslEvent.verifiedBody_eq _ _, fun _ => DslEvent.verifiedBody_eq _ _,
-    fun _ => DslEvent.verifiedBody_eq _ _, fun _ => DslEvent.verifiedBody_eq _ _⟩, same_record⟩,
+    fun _ => DslEvent.verifiedBody_eq _ _, fun _ => DslEvent.verifiedBody_eq _ _,
+    fun _ => DslEvent.verifiedBody_eq _ _⟩, same_record⟩,
     ⟨inputs, by decide, accepted⟩, ⟨vote_stores, change_keeps⟩,
     ⟨inputs, accepted, vote_changes, change_changes⟩, hot_path, inputs, holds, hot_path_accepted⟩
 

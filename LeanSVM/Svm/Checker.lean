@@ -377,9 +377,10 @@ private def uncheckedCalls : List Name :=
     `LeanSVM.Verify.DslTrailAndMatcher.sendMatcher1,
     `LeanSVM.Verify.CreateCall.run ]
 
-/-- What gives a `PdaSigner` without a check. A program gets a signer only from an address check (`Handler.signedEntry`,
-    `entryWithSigner`), so its own code must name neither of these. The constructor is private, but `by constructor`
-    still finds it. `PdaGate.signer` is for theorems: on made-up inputs it gives a signer for any stored bump. -/
+/-- What gives a `PdaSigner` without a check. A program gets a signer only from an address check (`Handler.entryPda`,
+    `Handler.signedEntry`, `entryWithSigner`), so its own code must name neither of these. The constructor is private,
+    but `by constructor` still finds it. `PdaGate.signer` is for theorems: on made-up inputs it gives a signer for any
+    stored bump. -/
 private def buildsSigner (d : Name) : Bool :=
   privateToUserName? d == some `LeanSVM.Verify.DslPdaExt.PdaSigner.mk ||
     d == `LeanSVM.Verify.DslPdaExt.PdaGate.signer
