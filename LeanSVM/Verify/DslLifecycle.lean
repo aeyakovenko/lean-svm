@@ -86,6 +86,20 @@ def applyWordsBytes (data : ByteArray) : Contract.Words → ByteArray
     (applyWordsBytes data fs).size = data.size := by
   induction fs generalizing data with
   | nil => rfl | cons p _ ih => simpa [applyWordsBytes, patch_size] using ih (patch data p.1.toNat (u64ToLeBytes p.2))
+theorem applyWordsBytes_append (data : ByteArray) (fs₁ fs₂ : Contract.Words) :
+    applyWordsBytes data (fs₁ ++ fs₂) = applyWordsBytes (applyWordsBytes data fs₁) fs₂ := by
+  induction fs₁ generalizing data with
+  | nil => rfl
+  | cons p _ ih => exact ih (patch data p.1.toNat (u64ToLeBytes p.2))
+
+theorem contract_words_apply_data (k : Pubkey) (fs : Contract.Words) (db : AccountDb) :
+    ((Contract.words k fs).apply db k).data = applyWordsBytes (db k).data fs := by
+  induction fs generalizing db with
+  | nil => rfl
+  | cons p _ ih =>
+    simpa [Contract.words, Contract.apply, applyWordsBytes] using
+      ih ((Contract.store k p.1.toNat (u64ToLeBytes p.2)).apply db)
+
 def resizeBytes (data : ByteArray) (newLen : Nat) : ByteArray :=
   ⟨Array.ofFn fun i : Fin newLen => if h : i.val < data.size then data[i.val] else 0⟩
 @[simp] theorem resizeBytes_size (data : ByteArray) (newLen : Nat) :
