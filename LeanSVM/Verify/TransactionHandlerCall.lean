@@ -59,11 +59,11 @@ def Accepts (cpi : VerifyCpiHandler) (program : Pubkey) (data : List UInt8) (acc
       (cpiTotalDataIncrease mem mem' inv (cpiActiveInfos mem inv)).toNat ≤ MAX_TX_DATA_ALLOC.toNat
 
 /-- A called program that changed only data bytes of the accounts it was given stayed within the limits that
-`Accepts` asks for: account lengths, lamports, owners and allocated data. `small`: the accounts are not over the size
-limit of an account. -/
+`Accepts` asks for: account lengths, lamports, owners and allocated data. `small`: the accounts passed writable are
+not over the size limit of an account. -/
 theorem Presents.within_limits {mem mem' : Ptr → UInt8} {inv : CpiInvocation} {program : Pubkey} {data : List UInt8}
     {accounts : List (Pubkey × Bool × Bool)} {c : Chain} (at_ : Presents mem inv program data accounts c)
-    (small : ∀ info ∈ inv.infos, info.dataLen ≤ MAX_ACCOUNT_DATA_LEN)
+    (small : ∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true → info.dataLen ≤ MAX_ACCOUNT_DATA_LEN)
     (only : ∀ x : Ptr, (∀ info ∈ inv.infos, ¬ inSpanNat info.dataPtr info.dataLen.toNat x) → mem' x = mem x) :
     cpiDataLensValid mem mem' inv (cpiActiveInfos mem inv) = true ∧
       cpiCommittedWritebackOk mem mem' inv = true ∧
@@ -145,9 +145,11 @@ theorem Presents.within_limits {mem mem' : Ptr → UInt8} {inv : CpiInvocation} 
     have member := cpiActiveInfos_mem active
     split
     · rfl
+    rename_i allows
     split
     · simp [← at_.lengths info member]
-    simp [← at_.lengths info member, small info member, entry info member, length info member]
+    have writable : cpiMetaAllowsWrite mem inv info = true := by simpa using allows
+    simp [← at_.lengths info member, small info member writable, entry info member, length info member]
   · have sum : ∀ infos : List CpiAccountInfo, (∀ info ∈ infos, info ∈ inv.infos) →
         cpiLamportsSumDedup mem mem' inv mem infos = cpiLamportsSumDedup mem mem' inv mem' infos := fun infos => by
       induction infos with

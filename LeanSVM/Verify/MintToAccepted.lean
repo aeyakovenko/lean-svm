@@ -2,6 +2,7 @@ import LeanSVM.Verify.ConstructiveTokenOpsAuto
 import LeanSVM.Verify.HandlerCpiWriteback
 import LeanSVM.Verify.TokenWords
 import LeanSVM.Verify.TransactionHandlerCall
+import LeanSVM.Verify.PromiseWords
 
 /-!
 # When the classic token program accepts `MintTo`, and what it then did
@@ -10,6 +11,7 @@ For a call that shows the token program a mint, a destination and an authority (
 
 - `ready_of_accepted`: if `defaultCpiHandler` accepts, the chain had what `MintReady` asks.
 - `accepted_of_ready`: with `MintReady` and the privileges, it accepts.
+- `accepts_of_ready`: with `TokenRuns` and `MintReady`, the call is `Accepts`ed, as `meets_calls` asks.
 - `minted`: if it accepts and a chain shows the two accounts as the program left them, that chain has `Minted`.
 -/
 set_option autoImplicit false
@@ -361,6 +363,77 @@ theorem accepted_of_ready {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Ch
 private theorem toNat_at (p : UInt64) (k : Nat) (fits : p.toNat + k < 2 ^ 64) :
     (p + UInt64.ofNat k).toNat = p.toNat + k := by
   rw [UInt64.toNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (show k < 2 ^ 64 by omega), Nat.mod_eq_of_lt fits]
+
+/-- Only the mint and the destination can be written: the authority is passed read-only. -/
+private theorem written {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {mint dst auth : Pubkey}
+    {amount : UInt64} {m d a info : CpiAccountInfo}
+    (at_ : Presents mem inv splTokenProgId (data amount) (accounts mint dst auth) c)
+    (s : Shown mem inv c mint dst auth amount m d a) (apart : [mint, dst, auth].Nodup)
+    (listed : info ∈ inv.infos) (allows : cpiMetaAllowsWrite mem inv info = true) : info = m ∨ info = d := by
+  rw [s.infos] at listed
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at listed
+  rcases listed with h | h | rfl
+  · exact .inl h
+  · exact .inr h
+  refine absurd allows (Bool.eq_false_iff.mp ?_)
+  refine cpiMetaAllowsWrite_false_of_metas_not_writable mem inv info fun one member writable => ?_
+  have shown_ : (memReadBytes mem one.pubkeyPtr 32, one.isWritable, one.isSigner) ∈
+      (accounts mint dst auth).map fun x => (pubkeyToBytes x.1, x.2) :=
+    at_.metas ▸ List.mem_map.mpr ⟨one, member, rfl⟩
+  simp only [accounts, List.map_cons, List.map_nil, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false,
+    writable, Bool.true_eq_false, false_and, and_false] at shown_
+  refine Bool.eq_false_iff.mpr fun same => ?_
+  have keys := (memEq32_iff_memReadPubkey ..).mp same
+  rw [s.authAt.key] at keys
+  simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or] at apart
+  rcases shown_ with ⟨key, -⟩ | ⟨key, -⟩
+  · exact apart.1.2 (keys.trans (pubkey_of_bytes key)).symm
+  · exact apart.2.1 (keys.trans (pubkey_of_bytes key)).symm
+
+/-- Where the program answers as Solana's token program does, a `MintTo` from accounts that are ready is accepted,
+with the limits that `Accepts` asks for: the called program changes only the two balances. -/
+theorem accepts_of_ready {cpi : VerifyCpiHandler} {c : Chain} {mint dst auth : Pubkey} {amount : UInt64}
+    (runs : TokenRuns cpi) (apart : [mint, dst, auth].Nodup) (ready : MintReady c mint dst auth amount) :
+    Accepts cpi splTokenProgId (data amount) (accounts mint dst auth) c := by
+  intro mem inv shown_
+  obtain ⟨m, d, a, s⟩ := shown shown_
+  obtain ⟨mem', accepted⟩ := accepted_of_ready shown_ apart ready fun m' d' a' infos => by
+    have declared := shown_.privileges
+    refine ⟨?_, ?_, ?_⟩
+    · exact (declared 0 _ m' rfl (by rw [infos]; rfl)).1 rfl
+    · exact (declared 1 _ d' rfl (by rw [infos]; rfl)).1 rfl
+    · exact (declared 2 _ a' rfl (by rw [infos]; rfl)).2 rfl
+  have writes := (inverted s apart accepted).2.2
+  have member : m ∈ inv.infos ∧ d ∈ inv.infos := by
+    rw [s.infos]
+    exact ⟨List.mem_cons_self, List.mem_cons_of_mem _ List.mem_cons_self⟩
+  have mintLen : m.dataLen.toNat = 82 := s.mintAt.size.trans ready.mintAccount.2
+  have dstLen : d.dataLen.toNat = 165 := s.dstAt.size.trans ready.destination.2.1
+  have small : ∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true → info.dataLen ≤ MAX_ACCOUNT_DATA_LEN :=
+      fun info listed allows => by
+    have max : MAX_ACCOUNT_DATA_LEN.toNat = 10485760 := rfl
+    refine UInt64.le_iff_toNat_le.mpr ?_
+    rcases written shown_ s apart listed allows with rfl | rfl <;> omega
+  refine ⟨mem', (runs mem inv shown_.program) ▸ accepted, shown_.within_limits small fun x outside => ?_⟩
+  have off : ∀ (info : CpiAccountInfo), info ∈ inv.infos → ∀ (k : Nat), k + 8 ≤ info.dataLen.toNat →
+      ¬ inSpan (info.dataPtr + UInt64.ofNat k) 8 x ∧ (info.dataPtr + UInt64.ofNat k).toNat + 8 ≤ 2 ^ 64 :=
+    fun info listed k inside => by
+      have slot := shown_.slots info listed
+      have sixteen : (16 : UInt64).toNat = 16 := rfl
+      have eight : (8 : UInt64).toNat = 8 := rfl
+      have high := slot.high
+      have data : info.dataPtr.toNat = info.lamportsPtr.toNat + 16 := by
+        rw [slot.data, u64_add_toNat_noWrap (by omega), sixteen]
+      have at_ := toNat_at info.dataPtr k (by omega)
+      refine ⟨fun within => outside info listed ?_, by omega⟩
+      unfold inSpan at within
+      unfold inSpanNat
+      omega
+  obtain ⟨one, oneFits⟩ := off m member.1 36 (by omega)
+  obtain ⟨two, twoFits⟩ := off d member.2 64 (by omega)
+  rw [show UInt64.ofNat 36 = 36 from rfl] at one oneFits
+  rw [show UInt64.ofNat 64 = 64 from rfl] at two twoFits
+  rw [writes, memWriteU64_outside _ _ _ _ twoFits two, memWriteU64_outside _ _ _ _ oneFits one]
 
 /-- A byte of a span that does not meet the 8 bytes at `w` is not one of them. -/
 private theorem off_span {w p x : UInt64} {len : UInt64} (apart : spansDisjoint w 8 p len)

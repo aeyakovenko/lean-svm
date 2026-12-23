@@ -115,7 +115,8 @@ private theorem token_accepts (c : Chain) (mintSame : c.acctOrEmpty mint = chain
   have dstLen : d.dataLen.toNat = 165 := by
     rw [s.dstAt.size, dstSame]
     decide +kernel
-  have small : ∀ info ∈ inv.infos, info.dataLen ≤ MAX_ACCOUNT_DATA_LEN := fun info listed => by
+  have small : ∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true → info.dataLen ≤ MAX_ACCOUNT_DATA_LEN :=
+      fun info listed _ => by
     rw [s.infos] at listed
     have max : MAX_ACCOUNT_DATA_LEN.toNat = 10485760 := rfl
     refine UInt64.le_iff_toNat_le.mpr ?_
