@@ -127,7 +127,7 @@ private def metas : List TxAccMeta :=
 private def packet : ByteArray := ByteArray.mk #[2]
 
 /-- The check of the pool's address, as `signedEntry` takes it. -/
-private def gate : PdaGate (Fin 5) := authority
+def gate : PdaGate (Fin 5) := authority
 
 private def entrypoint : Ptr → SolanaM Unit :=
   Handler.signedEntry gate startEpoch signedPing getClockSlot (fun due _ _ => due != 0)
@@ -145,7 +145,7 @@ private theorem sized : Handler.WellSized signedPing := by
     decide
 
 /-- The one spec of the epoch, from facts about the pool's account. -/
-private theorem sat_pool (x : Query.Inputs (Fin 5)) (now : UInt64) (writable : x.writable 0 = true)
+theorem sat_pool (x : Query.Inputs (Fin 5)) (now : UInt64) (writable : x.writable 0 = true)
     (owner : (x.acct 0).owner = x.pid) (size : (x.acct 0).data.size = 32) (lamports : (x.acct 0).lamports ≠ 0) :
     ∀ p ∈ (startEpoch now).specs, p.2.Sat x p.1 := by
   intro p member
@@ -158,7 +158,7 @@ private theorem sat_pool (x : Query.Inputs (Fin 5)) (now : UInt64) (writable : x
   decide
 
 /-- The seeds of the pool's address are within the pool's account. -/
-private theorem bounded_pool (x : Query.Inputs (Fin 5)) (size : (x.acct 0).data.size = 32) : gate.bounded x := by
+theorem bounded_pool (x : Query.Inputs (Fin 5)) (size : (x.acct 0).data.size = 32) : gate.bounded x := by
   refine ⟨trivial, trivial, ?_, trivial⟩
   change AccountRegion.fits (UInt64.ofNat (x.acct 0).data.size).toNat 0 8
   rw [size]

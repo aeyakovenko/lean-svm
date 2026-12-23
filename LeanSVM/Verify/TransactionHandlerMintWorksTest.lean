@@ -1,0 +1,205 @@
+import LeanSVM.Verify.MintToAccepted
+import LeanSVM.Verify.TransactionHandlerSignedWorksTest
+
+/-!
+`Handler.works_signed` with a real called program: the classic token program as `defaultCpiHandler` models it. The pool
+of `TransactionHandlerSignedTest` mints its rewards, with the pool's address as the mint authority. All premises hold
+on a concrete chain: the instruction is a step of the transaction model and it made the `MintTo`.
+-/
+set_option autoImplicit false
+
+namespace LeanSVM.Verify.TransactionHandlerMintWorksTest
+
+open LeanSVM LeanSVM.CPI LeanSVM.Verify ConstructiveChainAuto TxForward HandlerContract
+open LeanSVM.Verify.Query LeanSVM.Verify.CallRecord LeanSVM.Verify.DslBoundCpiExt
+open LeanSVM.Verify.VerifiedHandler (prefixIndex)
+open LeanSVM.Verify.TransactionHandlerSignedTest LeanSVM.Verify.TransactionHandlerSignedWorksTest
+open LeanSVM.Verify.DslPdaExt LeanSVM.Verify.VerifiedHandler
+
+private def programId : Pubkey := ⟨1, 0, 0, 0⟩
+private def pool : Pubkey := ⟨11, 0, 0, 0⟩
+private def mint : Pubkey := ⟨13, 0, 0, 0⟩
+private def dst : Pubkey := ⟨14, 0, 0, 0⟩
+
+/-- The address of `pool` with number 5, at bump 255. -/
+private def pda : Pubkey := ⟨5734459557553534251, 5184284971611924122, 13982338523880286995, 17409046322433086968⟩
+
+/-- The amount due, minted from the mint (2) to the staking account (3), signed for account 1. -/
+def mintRewards : BoundCpiSpecExt (Fin 5) UInt64 Unit :=
+  .unsigned (.const splTokenProgId) 4 256 16
+    (fun due _ _ => IxBytes.u8 7 (IxBytes.u64 due IxBytes.nil))
+    (fun _ _ _ => BoundEntries.cons 2 true false (BoundEntries.cons 3 true false
+      (BoundEntries.cons 1 false true BoundEntries.nil)))
+
+private def account (key holder : Pubkey) (data : List UInt8) (executable : Bool := false) : ChainAcct :=
+  { key, owner := holder, lamports := 1, data := ByteArray.mk data.toArray, executable }
+
+/-- A mint whose authority is `pda`, with supply 100. -/
+private def mintData : List UInt8 :=
+  [1, 0, 0, 0] ++ pubkeyToBytes pda ++ u64ToLeBytes 100 ++ [6, 1] ++ List.replicate 36 0
+
+/-- A token account of `mint` with 3 tokens. -/
+private def dstData : List UInt8 :=
+  pubkeyToBytes mint ++ pubkeyToBytes pool ++ u64ToLeBytes 3 ++ List.replicate 36 0 ++ [1] ++ List.replicate 56 0
+
+private def holdings : List ChainAcct :=
+  [account pool programId (u64ToLeBytes 5 ++ u64ToLeBytes 40 ++ u64ToLeBytes 0 ++ [255] ++ List.replicate 7 0),
+   account pda ⟨0, 0, 0, 0⟩ [], account mint splTokenProgId mintData, account dst splTokenProgId dstData,
+   account splTokenProgId ⟨2, 0, 0, 0⟩ [] true]
+
+private def chain : Chain :=
+  { slot := 100
+    accts := fun k => holdings.find? (·.key == k)
+    keysConsistent := fun k a found => by
+      have := List.find?_some found
+      exact beq_iff_eq.mp this }
+
+private def metas : List TxAccMeta :=
+  [{ key := pool, isWritable := true }, { key := pda, isWritable := false }, { key := mint, isWritable := true },
+   { key := dst, isWritable := true }, { key := splTokenProgId, isWritable := false }]
+
+private def packet : ByteArray := ByteArray.mk #[2]
+
+private def entrypoint : Ptr → SolanaM Unit :=
+  Handler.signedEntry gate startEpoch mintRewards getClockSlot (fun due _ _ => due != 0)
+
+private def deployment : Deployment :=
+  { progId := programId, entrypoint, isOffCurve := fun _ => False, isProgPda := fun _ => False,
+    userSigns := fun _ => True, pdaSigns := fun _ => False }
+
+private theorem sized : Handler.WellSized mintRewards := by
+  refine ⟨by decide, fun _ _ _ => ?_, by decide, fun _ _ _ => ?_, fun _ _ _ => ?_⟩
+  · change 9 ≤ 16
+    decide
+  all_goals
+    simp only [mintRewards, BoundCpiSpecExt.unsigned]
+    decide
+
+/-- The token program accepts the `MintTo` of the rewards on any chain that has the mint and the account as here. -/
+private theorem token_accepts (c : Chain) (mintSame : c.acctOrEmpty mint = chain.acctOrEmpty mint)
+    (dstSame : c.acctOrEmpty dst = chain.acctOrEmpty dst) (authSame : c.acctOrEmpty pda = chain.acctOrEmpty pda) :
+    Accepts defaultCpiHandler splTokenProgId (SplMintTo.data 40) (SplMintTo.accounts mint dst pda) c := by
+  intro mem inv shown
+  have apart : [mint, dst, pda].Nodup := by decide
+  have ready : SplMintTo.MintReady c mint dst pda 40 := by
+    refine ⟨?_, ?_, ?_, ?_, ?_⟩
+    · unfold IsTokenAccount
+      rw [dstSame]
+      decide +kernel
+    all_goals
+      simp only [mintSame, dstSame]
+      decide +kernel
+  obtain ⟨m, d, a, s⟩ := SplMintTo.shown shown
+  obtain ⟨mem', accepted⟩ := SplMintTo.accepted_of_ready shown apart ready fun m' d' a' infos => by
+    have declared := shown.privileges
+    refine ⟨?_, ?_, ?_⟩
+    · refine (declared 0 _ m' rfl ?_).1 rfl
+      rw [infos]
+      rfl
+    · refine (declared 1 _ d' rfl ?_).1 rfl
+      rw [infos]
+      rfl
+    · refine (declared 2 _ a' rfl ?_).2 rfl
+      rw [infos]
+      rfl
+  have writes := (SplMintTo.inverted s apart accepted).2.2
+  have member : m ∈ inv.infos ∧ d ∈ inv.infos := by
+    rw [s.infos]
+    exact ⟨List.mem_cons_self, List.mem_cons_of_mem _ List.mem_cons_self⟩
+  have mintLen : m.dataLen.toNat = 82 := by
+    rw [s.mintAt.size, mintSame]
+    decide +kernel
+  have dstLen : d.dataLen.toNat = 165 := by
+    rw [s.dstAt.size, dstSame]
+    decide +kernel
+  have small : ∀ info ∈ inv.infos, info.dataLen ≤ MAX_ACCOUNT_DATA_LEN := fun info listed => by
+    rw [s.infos] at listed
+    have max : MAX_ACCOUNT_DATA_LEN.toNat = 10485760 := rfl
+    refine UInt64.le_iff_toNat_le.mpr ?_
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at listed
+    rcases listed with rfl | rfl | rfl
+    · omega
+    · omega
+    have empty : info.dataLen.toNat = 0 := by
+      rw [s.authAt.size, authSame]
+      decide +kernel
+    omega
+  refine ⟨mem', accepted, shown.within_limits small fun x outside => ?_⟩
+  have off : ∀ (info : CpiAccountInfo), info ∈ inv.infos → ∀ (k : Nat), k + 8 ≤ info.dataLen.toNat →
+      ¬ inSpan (info.dataPtr + UInt64.ofNat k) 8 x ∧ (info.dataPtr + UInt64.ofNat k).toNat + 8 ≤ 2 ^ 64 :=
+    fun info listed k inside => by
+      have slot := shown.slots info listed
+      have sixteen : (16 : UInt64).toNat = 16 := rfl
+      have eight : (8 : UInt64).toNat = 8 := rfl
+      have high := slot.high
+      have data : info.dataPtr.toNat = info.lamportsPtr.toNat + 16 := by
+        rw [slot.data, u64_add_toNat_noWrap (by omega), sixteen]
+      have size : k < 2 ^ 64 := by omega
+      have at_ : (info.dataPtr + UInt64.ofNat k).toNat = info.dataPtr.toNat + k := by
+        have offset : (UInt64.ofNat k).toNat = k := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt size]
+        rw [u64_add_toNat_noWrap (by omega), offset]
+      refine ⟨fun within => outside info listed ?_, by omega⟩
+      unfold inSpan at within
+      unfold inSpanNat
+      omega
+  obtain ⟨one, oneFits⟩ := off m member.1 36 (by omega)
+  obtain ⟨two, twoFits⟩ := off d member.2 64 (by omega)
+  rw [show UInt64.ofNat 36 = 36 from rfl] at one oneFits
+  rw [show UInt64.ofNat 64 = 64 from rfl] at two twoFits
+  rw [writes, memWriteU64_outside _ _ _ _ twoFits two, memWriteU64_outside _ _ _ _ oneFits one]
+
+/-- Rewards are due: the instruction is a step of the transaction model, and it made the `MintTo`, signed for the
+pool's address, under `defaultCpiHandler`. -/
+theorem mints : ∃ made c', EntryStep deployment chain (.ours metas [] packet [made]) c' := by
+  have signed : ExtendedSignerOk deployment.isOffCurve deployment.userSigns deployment.pdaSigns [] :=
+    fun _ no => nomatch no
+  have bounds : AgaveTxBounds chain metas [] packet := by
+    unfold AgaveTxBounds
+    decide +kernel
+  have key : gate.key.get (trailingInputs chain metas [] packet programId (prefixIndex 5 (by decide)) 5) = pda := by
+    decide +kernel
+  have signerKey : (trailingInputs chain metas [] packet programId (prefixIndex 5 (by decide)) 5).key 1 = pda := by
+    decide +kernel
+  have done := Handler.works_signed (c := chain) (ms := metas) (sg := []) (ix := packet) (authority := gate)
+    startEpoch (call := mintRewards) (when_ := fun due _ _ => due != 0) (dupErr := Err.invalidAccountData)
+    (owned := rfl) (unsigned := fun _ _ _ => rfl) (safe _) (bounded _) sized deployment
+    (cpi := defaultCpiHandler) (linked := []) (returns := fun _ _ => none)
+    (defaultCpiHandler_satisfies_cpiPolicyNested _) unlinked_nil rfl signed bounds
+    (by decide) (by decide) (by decide) (v := (40 : UInt64)) (new := ())
+    (bounded_pool _ (by decide +kernel)) (by decide +kernel)
+    (sat_pool _ _ (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
+    (fun _ no => nomatch no) rfl rfl
+    (fun _ => by
+      change Handler.CanCall (trailingInputs chain metas [] packet programId (prefixIndex 5 (by decide)) 5)
+        [gate.key.get (trailingInputs chain metas [] packet programId (prefixIndex 5 (by decide)) 5)]
+        splTokenProgId mintRewards 40 100 ()
+      rw [key]
+      refine ⟨by decide +kernel, by decide +kernel, fun e member wants => ?_, fun e member wants => ?_⟩
+      all_goals
+        change e ∈ [(2, true, false), (3, true, false), (1, false, true)] at member
+        simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+        rcases member with rfl | rfl | rfl
+      all_goals
+        first
+          | exact absurd wants (by decide)
+          | decide +kernel)
+    (fun _ c₁ wrote => by
+      have accounts : ((mintRewards.entries 40 chain.slot ()).list.map fun e =>
+          ((trailingInputs chain metas [] packet deployment.progId (prefixIndex 5 (by decide)) 5).key e.1, e.2)) =
+            SplMintTo.accounts mint dst pda := by decide +kernel
+      rw [accounts]
+      have kept : ∀ k, k ≠ pool → c₁.acctOrEmpty k = chain.acctOrEmpty k := fun k other =>
+        wrote.others k fun listed => other (by
+          have same : (List.ofFn fun i => ((trailingInputs chain metas [] packet deployment.progId
+              (prefixIndex 5 (by decide)) 5).key ((startEpoch chain.slot).targets i),
+              ((startEpoch chain.slot).fields i 40 chain.slot ()).words)).map Prod.fst = [pool] := by decide +kernel
+          rw [same] at listed
+          exact List.mem_singleton.mp listed)
+      exact token_accepts c₁ (kept _ (by decide)) (kept _ (by decide)) (kept _ (by decide)))
+  obtain ⟨calls, c', step, called, -⟩ := done
+  obtain ⟨made, one, -⟩ := called
+  exact ⟨made, c', one ▸ step⟩
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TransactionHandlerMintWorksTest."
+
+end LeanSVM.Verify.TransactionHandlerMintWorksTest

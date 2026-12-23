@@ -249,7 +249,7 @@ private theorem room {a b : UInt64} (h : decide (a + b < a) = false) : a.toNat +
   (u64_add_ge_self_iff a b).mp (UInt64.not_lt.mp (of_decide_eq_false h))
 
 /-- What an accepted call passed, at the level of the memory, and what it wrote. -/
-private theorem inverted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {mint dst auth : Pubkey}
+theorem inverted {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {mint dst auth : Pubkey}
     {amount : UInt64} {m d a : CpiAccountInfo} (s : Shown mem inv c mint dst auth amount m d a)
     (apart : [mint, dst, auth].Nodup) (accepted : defaultCpiHandler mem inv = (0, mem')) :
     resolveDefaultCpiInfos mem inv = some [m, d, a] ∧ MintReady c mint dst auth amount ∧
