@@ -55,7 +55,7 @@ structure Reads (n : Nat) (len : UInt64) (lr lm ll : Nat) (α M P L : Type) wher
 structure Asks (n : Nat) (len : UInt64) (la : Nat) (α M P L A γ σ o : Type) where
   start : α → UInt64 → σ                    -- the second argument is the clock slot
   look : σ → α → L → M → P → P → Scalar σ  -- every market: leg, market, taker's and maker's position
-  offer : α → L → M → P → P → Scalar o     -- every traded market
+  offer : σ → α → L → M → P → P → Scalar o -- every traded market; `σ` is what `look` has just returned
   offerWords : o → LeanSVM.Writes           -- offsets in the offer place
   headSize : Nat
   offerSize : Nat
@@ -159,7 +159,7 @@ def askOne (x : Query.Inputs (Fin n)) (b : Asked α σ) (p : TrailEntry × Nat) 
   let row := h.reads.row.eval e.acct.data
   let s ← (h.asks.look b.state b.read (h.legOf x i) row a c).eval
   if h.traded x i then
-    let offer ← (h.asks.offer b.read (h.legOf x i) row a c).eval
+    let offer ← (h.asks.offer s b.read (h.legOf x i) row a c).eval
     return { b with offers := b.offers ++ [h.asks.offerWords offer], state := s }
   else return { b with state := s }
 

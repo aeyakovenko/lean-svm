@@ -55,7 +55,7 @@ def reads : Reads 5 0 104 240 8 Read UInt64 UInt64 UInt64 where
 def asks : Asks 5 0 8 Read UInt64 UInt64 UInt64 UInt64 Unit St (UInt64 × UInt64) where
   start _ _ := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
   look s _ _ _ _ _ := Scalar.pure s
-  offer _ units mark _ _ := Scalar.pure (mark, units)
+  offer _ _ units mark _ _ := Scalar.pure (mark, units)
   offerWords o := .put 0 o.1 <| .put 8 o.2 .nil
   headSize := 16
   offerSize := 16

@@ -61,7 +61,7 @@ def asks : Asks 5 0 8 Read Asset UInt64 UInt64 UInt64 Unit UInt64 (UInt64 × UIn
   look spent _ units asset _ _ := do
     Scalar.require (units ≤ asset.most) Err.invalidArgument
     return spent
-  offer _ units asset _ _ := Scalar.pure (asset.id, units)
+  offer _ _ units asset _ _ := Scalar.pure (asset.id, units)
   offerWords o := .put 0 o.1 <| .put 8 o.2 .nil
   headSize := 16
   offerSize := 16

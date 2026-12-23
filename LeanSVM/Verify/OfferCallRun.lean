@@ -104,7 +104,7 @@ decreasing_by exact up hi
   if h.reads.size leg != 0 then
     let j ← loadU64 run 32
     SolanaM.require (j < UInt64.ofNat maxOffers) h.reads.err
-    let v ← (h.asks.offer a leg row p q).run
+    let v ← (h.asks.offer s a leg row p q).run
     (h.asks.offerWords v).emit
       (run + UInt64.ofNat (384 + h.asks.headSize) + j * UInt64.ofNat h.asks.offerSize) (pure ())
     storeU64 run 32 (j + 1)
