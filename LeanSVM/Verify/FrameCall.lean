@@ -28,8 +28,8 @@ def flags (accounts : List (Fin n × Bool)) : List (Fin n × Bool × Bool) := ac
   CpiInvokeAuto.invokeSigned reserve (p.slot program) ⟨data, len⟩ (toMetaEntries p (flags accounts))
     (toAccountViews p (flags accounts)) 0 0
 
-/-- The state in which the call is made: nothing but the stack was written since the start of the instruction, the
-data lies above the stack pointer, and the tables of the call have room below it. -/
+/-- The state in which the call is made. `inputs` is a condition on the handler: it has written no account before the
+call, only its stack. The data lies above the stack pointer, and the tables of the call have room below it. -/
 structure Ready (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (reserve data len : UInt64) (s : SvmState) :
     Prop where
   inputs : ∀ x : Ptr, STACK_MEM_HI.toNat ≤ x.toNat →
@@ -211,6 +211,40 @@ theorem ran (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
   · refine kept_of_unchanged bounds fun y high outside => (same y (by omega) fun a inList yes => ?_).trans
       (ready.inputs y (by omega))
     exact outside _ ⟨full a.1, a.1.isLt, (plain a inList yes).1⟩
+
+/-- The whole record of an account that was not passed writable is as before the call. `i` may be any account of the
+instruction, also one after the first `n`. `same` is what `ran` says of the memory. -/
+theorem record_kept (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
+    (unique : ((ms.take n).map TxAccMeta.key).Nodup) {before after : SvmState}
+    (ready : Ready bounds pid reserve data len before)
+    (same : ∀ y : Ptr, before.stackSp.toNat ≤ y.toNat →
+      (∀ a ∈ accounts, a.2 = true → Outside bounds pid (prefixIndex n count a.1) y) → after.mem y = before.mem y)
+    {i : Fin ms.length} (full : (canonical (ix := ix) (sg := sg) bounds pid).nonDup i = true)
+    (other : ∀ a ∈ accounts, a.2 = true → prefixIndex n count a.1 ≠ i) (y : Ptr)
+    (lo : ((canonical (ix := ix) (sg := sg) bounds pid).slotPtr i.val).toNat ≤ y.toNat)
+    (hi : y.toNat < ((canonical (ix := ix) (sg := sg) bounds pid).slotPtr i.val).toNat + 88 +
+      ((canonical (ix := ix) (sg := sg) bounds pid).acct i).data.size + 10240) : after.mem y = before.mem y := by
+  let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
+  have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  have low := ready.above
+  have top := ready.top
+  have here := (b.slot_info full).1
+  refine same y (by omega) fun a inList yes => ?_
+  have nd : b.nonDup (prefixIndex n count a.1) = true :=
+    (⟨bounds, unique⟩ : StrictInput.Prefix n c ms sg ix pid).full _ a.1.isLt
+  have apart := inSlotFull_disjoint_of_ne c ms sg ix pid bounds (prefixIndex n count a.1).isLt i.isLt
+    (fun eq => other a inList yes (Fin.ext eq)) (b.hNonDup _ nd) (b.hNonDup _ full) (x := y)
+    (by
+      change (b.slotPtr i.val).toNat ≤ y.toNat ∧
+        y.toNat < (b.slotPtr i.val).toNat + (88 + (b.acct i).data.size + 10240)
+      omega)
+  change ¬ ((b.slotPtr (prefixIndex n count a.1).val).toNat ≤ y.toNat ∧
+    y.toNat < (b.slotPtr (prefixIndex n count a.1).val).toNat +
+      (88 + (b.acct (prefixIndex n count a.1)).data.size + 10240)) at apart
+  change y.toNat < (b.slotPtr (prefixIndex n count a.1).val).toNat + 40 ∨
+    (b.slotPtr (prefixIndex n count a.1).val).toNat + 88 + (b.acct (prefixIndex n count a.1)).data.size + 10240 ≤
+      y.toNat
+  omega
 
 /-- A called program that accepts the call makes it return. With `ran` this says what it left. -/
 theorem runs (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
