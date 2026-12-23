@@ -1,5 +1,6 @@
 import LeanSVM.Verify.DslCreateStep
 import LeanSVM.Verify.DslCreateRecordWorks
+import LeanSVM.Verify.DslCreateTokenAccepted
 import LeanSVM.Verify.DslPdaSignerApart
 import LeanSVM.Verify.DslPdaSignerRun
 
@@ -7,7 +8,8 @@ import LeanSVM.Verify.DslPdaSignerRun
 # LeanSVM.Verify.DslCreateStepWorks
 
 `CreateCall.run` succeeds when the chain allows the creation (`CreateCall.CanCreate`), from the state in which it
-starts. For a whole instruction see `Handler.works_create`. What a successful run did is `CreateCall.ran`.
+starts, and `CreateTokenCall.run` when it also has a mint to use (`CreateTokenCall.CanCreate`). For a whole instruction
+see `Handler.works_create` and `Handler.works_create_token`. What a successful run did is in `DslCreateStepRun`.
 -/
 set_option autoImplicit false
 
@@ -19,29 +21,47 @@ open LeanSVM.Verify.SystemCall LeanSVM.Verify.CallAccepted LeanSVM.Verify.SplTok
 open LeanSVM.Verify.CpiCallerFrame LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslStageRunKit
 open LeanSVM.Verify.CpiCallerTransport
 
-namespace CreateCall
-variable {ι α β : Type}
-
-/-- What a creation needs, besides the checks and reads of the handler. -/
-structure CanCreate (create : CreateCall ι α β) (x : Inputs ι) (sg : List Pubkey) (rent : RentSysvar) : Prop where
+/-- What it takes to create an account of `size` bytes at an address of the program. -/
+structure CanAllocate {ι : Type} (address : PdaCheck ι) (payer system : ι) (size : UInt64) (x : Inputs ι)
+    (sg : List Pubkey) (rent : RentSysvar) : Prop where
   /-- The new account is at the one address of its seeds. -/
-  atItsAddress : create.address.matchesPda x = true
+  atItsAddress : address.matchesPda x = true
   /-- Seeds that are read from accounts or from the instruction lie inside them. -/
-  seedsInside : create.address.bounded x
-  system : x.key create.system = systemProgId
-  signs : x.key create.payer ∈ sg
-  different : x.key create.payer ≠ x.key create.address.account
-  writable : x.writable create.payer = true ∧ x.writable create.address.account = true
+  seedsInside : address.bounded x
+  system : x.key system = systemProgId
+  signs : x.key payer ∈ sg
+  different : x.key payer ≠ x.key address.account
+  writable : x.writable payer = true ∧ x.writable address.account = true
   /-- Nothing is at the address yet, except perhaps lamports. -/
-  unused : (x.acct create.address.account).owner = systemProgId ∧ (x.acct create.address.account).data.size = 0 ∧
-    (x.acct create.address.account).executable = false
+  unused : (x.acct address.account).owner = systemProgId ∧ (x.acct address.account).data.size = 0 ∧
+    (x.acct address.account).executable = false
   /-- If the address lacks lamports, the payer has them. Only the System program can take them from the payer, and only
   if it is a wallet: an account of the System program without data. -/
-  pays : (x.acct create.address.account).lamports.toNat < rentExemptMinBalance rent create.size.toNat →
-    (x.acct create.payer).owner = systemProgId ∧ (x.acct create.payer).data.size = 0 ∧
-    (x.acct create.payer).executable = false ∧ rentExemptMinBalance rent create.size.toNat ≤
-      (x.acct create.address.account).lamports.toNat + (x.acct create.payer).lamports.toNat
+  pays : (x.acct address.account).lamports.toNat < rentExemptMinBalance rent size.toNat →
+    (x.acct payer).owner = systemProgId ∧ (x.acct payer).data.size = 0 ∧
+    (x.acct payer).executable = false ∧ rentExemptMinBalance rent size.toNat ≤
+      (x.acct address.account).lamports.toNat + (x.acct payer).lamports.toNat
   rent : UsualRent rent
+
+/-- What a creation needs, besides the checks and reads of the handler. -/
+abbrev CreateCall.CanCreate {ι α β : Type} (create : CreateCall ι α β) (x : Inputs ι) (sg : List Pubkey)
+    (rent : RentSysvar) : Prop :=
+  CanAllocate create.address create.payer create.system create.size x sg rent
+
+/-- What the creation of a token account needs: that of an account of 165 bytes, and a mint of the classic token
+program. Lamports sent to the address before do not stand in the way. -/
+structure CreateTokenCall.CanCreate {ι : Type} (create : CreateTokenCall ι) (x : Inputs ι) (sg : List Pubkey)
+    (rent : RentSysvar) : Prop extends CanAllocate create.address create.payer create.system 165 x sg rent where
+  tokenProgram : x.key create.tokenProgram = splTokenProgId
+  mintOwned : (x.acct create.mint).owner = splTokenProgId
+  mintSize : (x.acct create.mint).data.size = 82
+  /-- The mint is initialised. -/
+  mintReady : byteArrayRead (x.acct create.mint).data 45 = 1
+  /-- It is not the mint of wrapped SOL. -/
+  plain : x.key create.mint ≠ nativeMintPubkey
+
+namespace CreateCall
+variable {ι α β : Type}
 
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
@@ -207,86 +227,87 @@ private theorem emit_works (w : Writes) (p : Ptr) (s : SvmState) :
 
 /-- The group on the stack signs for the new account, in every memory `m` that differs from the one after
 `signer.write` only below the stack pointer and where the calls of the creation write. -/
-private theorem signs (create : CreateCall ι α β) (b : TxSlotBundle c ms sg ix pid ms.length)
+private theorem signs (address : PdaCheck ι) (owned : address.prog = .program) (payer : ι) (space : UInt64)
+    (small : space.toNat ≤ 10240) (b : TxSlotBundle c ms sg ix pid ms.length)
     (idx : ι → Fin ms.length) (full : ∀ i, b.nonDup (idx i) = true) {dirty : List (Fin ms.length)} {s w : SvmState}
     (memory : MemStackOr b.sPre s (dirtyData b dirty))
     (room : STACK_MEM_LO.toNat + 1024 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     {x : Inputs ι} (pidIs : x.pid = pid)
-    (keyIs : x.key create.address.account = b.key (idx create.address.account))
-    (inside : create.address.toPdaSeeds.fits (Query.inputs c ms sg ix pid idx))
-    (seeds : create.address.toPdaSeeds.flatBytes (midInputs b idx s) = create.address.toPdaSeeds.flatBytes x)
-    (atIts : create.address.matchesPda x = true) (empty : (b.acct (idx create.address.account)).data.size = 0)
-    {group : Ptr} (write : (create.address.gate.signer x).write (Query.slotCursor b idx) s = .ok group w)
+    (keyIs : x.key address.account = b.key (idx address.account))
+    (inside : address.toPdaSeeds.fits (Query.inputs c ms sg ix pid idx))
+    (seeds : address.toPdaSeeds.flatBytes (midInputs b idx s) = address.toPdaSeeds.flatBytes x)
+    (atIts : address.matchesPda x = true) (empty : (b.acct (idx address.account)).data.size = 0)
+    {group : Ptr} (write : (address.gate.signer x).write (Query.slotCursor b idx) s = .ok group w)
     (sp : w.stackSp.toNat ≤ s.stackSp.toNat) (above : ∀ a : Ptr, s.stackSp.toNat ≤ a.toNat → w.mem a = s.mem a)
     (m : Ptr → UInt8) (same : ∀ a : Ptr, w.stackSp.toNat ≤ a.toNat →
-      ¬ Moved (b.slotPtr (idx create.payer).val) (b.slotPtr (idx create.address.account).val) create.size a →
+      ¬ Moved (b.slotPtr (idx payer).val) (b.slotPtr (idx address.account).val) space a →
       m a = w.mem a) :
     cpiSignedBySeeds m (pubkeyToBytes pid)
-      (AccountView.keyPtr (b.slotPtr (idx create.address.account).val)) group 1 = true := by
-  let signer := create.address.gate.signer x
+      (AccountView.keyPtr (b.slotPtr (idx address.account).val)) group 1 = true := by
+  let signer := address.gate.signer x
   let y := midInputs b idx s
   have high : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
   have e32 : (32 : UInt64).toNat = 32 := rfl
-  have small : create.size.toNat ≤ 10240 := UInt64.le_iff_toNat_le.mp create.small
-  have insideY : create.address.toPdaSeeds.fits y :=
-    create.address.toPdaSeeds.fits_congr (x := Query.inputs c ms sg ix pid idx)
+  have insideY : address.toPdaSeeds.fits y :=
+    address.toPdaSeeds.fits_congr (x := Query.inputs c ms sg ix pid idx)
       (fun i => midAcct_data_size b s (idx i)) rfl inside
   have ptrs : signer.toPdaSeeds.ptrsAbove (Query.slotCursor b idx) s.stackSp :=
-    create.address.toPdaSeeds.ptrsAbove_slotCursor b idx full room.2 inside
-  have free {a : Ptr} := not_moved b (full create.payer) (full create.address.account) empty small (x := a)
+    address.toPdaSeeds.ptrsAbove_slotCursor b idx full room.2 inside
+  have free {a : Ptr} := not_moved b (full payer) (full address.account) empty small (x := a)
   have onStack (a : Ptr) (low : w.stackSp.toNat ≤ a.toNat) (up : a.toNat < s.stackSp.toNat) : m a = w.mem a := by
     refine same a low fun h => ?_
-    have boundsI := slot_bounds b (full create.payer)
-    have boundsK := slot_bounds b (full create.address.account)
-    have i72 := SplTokenSpecs.ptr_add (b := b.slotPtr (idx create.payer).val) ABI.accLamportsOffset 72 (by omega)
-    have k72 := SplTokenSpecs.ptr_add (b := b.slotPtr (idx create.address.account).val) ABI.accLamportsOffset 72
+    have boundsI := slot_bounds b (full payer)
+    have boundsK := slot_bounds b (full address.account)
+    have i72 := SplTokenSpecs.ptr_add (b := b.slotPtr (idx payer).val) ABI.accLamportsOffset 72 (by omega)
+    have k72 := SplTokenSpecs.ptr_add (b := b.slotPtr (idx address.account).val) ABI.accLamportsOffset 72
       (by omega)
-    have k80 := SplTokenSpecs.ptr_add (b := b.slotPtr (idx create.address.account).val) ABI.accDataLenOffset 80
+    have k80 := SplTokenSpecs.ptr_add (b := b.slotPtr (idx address.account).val) ABI.accDataLenOffset 80
       (by omega)
-    have kData := dataPtr_toNat_of_lt (a := b.slotPtr (idx create.address.account).val) (by omega)
+    have kData := dataPtr_toNat_of_lt (a := b.slotPtr (idx address.account).val) (by omega)
     unfold Moved inSpan inSpanNat at h
     omega
-  have onSeeds (a : Ptr) (low : ACC_MEM_LO.toNat ≤ a.toNat) (h : ¬ Moved (b.slotPtr (idx create.payer).val)
-      (b.slotPtr (idx create.address.account).val) create.size a) : m a = w.mem a := same a (by omega) h
-  have item := seed_same b idx full (payer := create.payer) (target := create.address.account) empty small onSeeds
-  have bounds := slot_bounds b (full create.address.account)
-  have keyAt := keyPtr_toNat_of_lt (a := b.slotPtr (idx create.address.account).val) (by omega)
-  have address : memReadBytes m (AccountView.keyPtr (b.slotPtr (idx create.address.account).val)) 32 =
-      memReadBytes w.mem (AccountView.keyPtr (b.slotPtr (idx create.address.account).val)) 32 :=
+  have onSeeds (a : Ptr) (low : ACC_MEM_LO.toNat ≤ a.toNat) (h : ¬ Moved (b.slotPtr (idx payer).val)
+      (b.slotPtr (idx address.account).val) space a) : m a = w.mem a := same a (by omega) h
+  have item := seed_same b idx full (payer := payer) (target := address.account) empty small onSeeds
+  have bounds := slot_bounds b (full address.account)
+  have keyAt := keyPtr_toNat_of_lt (a := b.slotPtr (idx address.account).val) (by omega)
+  have addressRead : memReadBytes m (AccountView.keyPtr (b.slotPtr (idx address.account).val)) 32 =
+      memReadBytes w.mem (AccountView.keyPtr (b.slotPtr (idx address.account).val)) 32 :=
     memReadBytes_congr 32 fun i hi => by
       have at_ := u64_add_ofNat_toNat_noWrap
-        (a := AccountView.keyPtr (b.slotPtr (idx create.address.account).val)) (k := i) (by omega)
-      exact same _ (by omega) (free (.inl ⟨_, full create.address.account, .inl (by omega)⟩))
+        (a := AccountView.keyPtr (b.slotPtr (idx address.account).val)) (k := i) (by omega)
+      exact same _ (by omega) (free (.inl ⟨_, full address.account, .inl (by omega)⟩))
   rw [signer.signs_apart ⟨by omega, room.2⟩ ptrs write onStack (fun _ _ _ => rfl) (item _ inside.2.1)
-    (item _ inside.2.2.1) (item _ inside.2.2.2) address]
+    (item _ inside.2.2.1) (item _ inside.2.2.2) addressRead]
   have own : signer.prog.get y = pid := by
-    change create.address.prog.get y = pid
-    rw [create.owned]
+    change address.prog.get y = pid
+    rw [owned]
     rfl
-  have ownX : create.address.prog.get x = pid := by
-    rw [create.owned]
+  have ownX : address.prog.get x = pid := by
+    rw [owned]
     exact pidIs
   have accepts := signer.write_signs (decodes_mid b idx full memory fun _ _ => rfl) insideY
-    ⟨by omega, room.2⟩ ptrs write (fun _ _ => rfl) (AccountView.keyPtr (b.slotPtr (idx create.address.account).val))
+    ⟨by omega, room.2⟩ ptrs write (fun _ _ => rfl) (AccountView.keyPtr (b.slotPtr (idx address.account).val))
   rw [own] at accepts
   have memoryW : MemStackOr b.sPre w (dirtyData b dirty) := fun a ha =>
     (above a (Nat.le_trans room.2 (Nat.le_of_not_lt fun h => ha (.inl h)))).trans (memory a ha)
-  have read : memReadPubkey w.mem (AccountView.keyPtr (b.slotPtr (idx create.address.account).val)) =
-      b.key (idx create.address.account) :=
-    (b.slot_hdr_info_of_unchanged (full create.address.account)
-      (b.hdr_unchanged_of_inDirtyDataSlots memoryW (full create.address.account))).1
+  have read : memReadPubkey w.mem (AccountView.keyPtr (b.slotPtr (idx address.account).val)) =
+      b.key (idx address.account) :=
+    (b.slot_hdr_info_of_unchanged (full address.account)
+      (b.hdr_unchanged_of_inDirtyDataSlots memoryW (full address.account))).1
   rw [accepts, read]
-  have checked := (create.address.gate.signer_only atIts (b.key (idx create.address.account))).mpr keyIs.symm
+  have checked := (address.gate.signer_only atIts (b.key (idx address.account))).mpr keyIs.symm
   rw [pdaMatchesBytes_eq_true_iff, PdaSeedSpecExt.flattenSeedBytes_seedList] at checked ⊢
   have flat : signer.spec.flatBytes y = signer.spec.flatBytes x :=
-    congrArg (· ++ [create.address.gate.bump x]) seeds
+    congrArg (· ++ [address.gate.bump x]) seeds
   rw [flat]
   change _ ∧ _ at checked
-  rwa [show create.address.gate.seeds.prog.get x = pid from ownX] at checked
+  rwa [show address.gate.seeds.prog.get x = pid from ownX] at checked
 
-/-- **The step succeeds.** `s` is the state after the writes of the handler to the data of its own accounts, `x` what
-the instruction was given. `seeds`: the writes left the seeds of the new address as they were. -/
-theorem works (create : CreateCall ι α β) (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
+/-- The signature of the payer, the seeds on the stack, the rent and the calls of the System program succeed. `w` is
+the state after the seeds, `r` the one after the rent, `t` the one in which the account exists. -/
+theorem allocated_works (address : PdaCheck ι) (owned : address.prog = .program) (payer system : ι) (size : UInt64)
+    (fitsSize : size ≤ 10240) (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
     (full : ∀ i, b.nonDup (idx i) = true) {dirty : List (Fin ms.length)} {s : SvmState}
     (memory : MemStackOr b.sPre s (dirtyData b dirty)) (caller : s.callerProgramId = pubkeyToBytes pid)
     (privileges : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
@@ -294,47 +315,70 @@ theorem works (create : CreateCall ι α β) (b : TxSlotBundle c ms sg ix pid ms
     (baseline : s.cpiBaselineMem = none) (allocated : s.txDataAllocated = 0)
     (policy : CpiPolicyNested pid s.cpiHandler) (rent : s.rent = c.rent)
     (room : STACK_MEM_LO.toNat + 1024 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (aligned : s.stackSp.toNat % 8 = 0) {rest : List Query.TrailEntry} :
-    let x : Inputs ι := { Query.inputs c ms sg ix pid idx with rest := rest }
-    create.address.toPdaSeeds.flatBytes (midInputs b idx s) = create.address.toPdaSeeds.flatBytes x →
-    create.CanCreate x sg c.rent → ∀ (v : α) (slot : UInt64) (new : β),
-      ∃ done, create.run (create.address.gate.signer x) v slot new (Query.slotCursor b idx) s = .ok () done := by
-  intro x seeds can v slot new
+    (aligned : s.stackSp.toNat % 8 = 0) {x : Inputs ι} (pidIs : x.pid = pid)
+    (keyIs : x.key address.account = b.key (idx address.account))
+    (seeds : address.toPdaSeeds.flatBytes (midInputs b idx s) = address.toPdaSeeds.flatBytes x)
+    (insideIs : address.toPdaSeeds.fits (Query.inputs c ms sg ix pid idx))
+    (atIts : address.matchesPda x = true) (isSystem : b.key (idx system) = systemProgId)
+    (signed : b.key (idx payer) ∈ sg) (different : b.key (idx payer) ≠ b.key (idx address.account))
+    (writable : metaIsWritable ms (b.key (idx payer)) = true ∧
+      metaIsWritable ms (b.key (idx address.account)) = true)
+    (unused : (b.acct (idx address.account)).owner = systemProgId ∧ (b.acct (idx address.account)).data.size = 0 ∧
+      (b.acct (idx address.account)).executable = false)
+    (pays : (b.acct (idx address.account)).lamports.toNat < rentExemptMinBalance c.rent size.toNat →
+      (b.acct (idx payer)).owner = systemProgId ∧ (b.acct (idx payer)).data.size = 0 ∧
+      (b.acct (idx payer)).executable = false ∧ rentExemptMinBalance c.rent size.toNat ≤
+        (b.acct (idx address.account)).lamports.toNat + (b.acct (idx payer)).lamports.toNat)
+    (usual : UsualRent c.rent) :
+    AccountView.isSigner (b.slotPtr (idx payer).val) s = .ok true s ∧
+    ∃ w lamports r t, (address.gate.signer x).write (Query.slotCursor b idx) s = .ok (s.stackSp - 160) w ∧
+      rentMinimum size fitsSize w = .ok lamports r ∧
+      allocateRecord (b.slotPtr (idx system).val) (b.slotPtr (idx payer).val) (b.slotPtr (idx address.account).val)
+        b.progIdPtr lamports size (s.stackSp - 160) r = .ok () t ∧
+      (∀ owner : Ptr, DslCreateRecord.KeySafe (b.slotPtr (idx payer).val) (b.slotPtr (idx address.account).val)
+          owner →
+        ∃ t', allocateRecord (b.slotPtr (idx system).val) (b.slotPtr (idx payer).val)
+          (b.slotPtr (idx address.account).val) owner lamports size (s.stackSp - 160) r = .ok () t' ∧
+          SameCaller 40960 r t') ∧
+      Ready b r ∧ MemStackOr b.sPre r (dirtyData b dirty) ∧ r.cpiHandler = s.cpiHandler ∧
+      r.txDataAllocated.toNat = 0 ∧ STACK_MEM_LO.toNat + 480 < r.stackSp.toNat ∧
+      r.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
   have high : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
   have top : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have low : STACK_MEM_LO.toNat = 8589934592 := rfl
   have h160 : (160 : UInt64).toNat = 160 := rfl
   have max : MAX_TX_DATA_ALLOC.toNat = 20971520 := rfl
-  have small : create.size.toNat ≤ 10240 := UInt64.le_iff_toNat_le.mp create.small
-  have payerFull := full create.payer
-  have targetFull := full create.address.account
-  have empty : (b.acct (idx create.address.account)).data.size = 0 := can.unused.2.1
+  have small : size.toNat ≤ 10240 := UInt64.le_iff_toNat_le.mp fitsSize
+  have payerFull := full payer
+  have targetFull := full address.account
+  have empty : (b.acct (idx address.account)).data.size = 0 := unused.2.1
   -- The signature of the payer.
-  have flag : AccountView.isSigner (b.slotPtr (idx create.payer).val) s = .ok true s := by
+  have flag : AccountView.isSigner (b.slotPtr (idx payer).val) s = .ok true s := by
     have kept := b.hdr_unchanged_of_inDirtyDataSlots memory payerFull
     have info := b.slot_info payerFull
-    have at1 : (b.slotPtr (idx create.payer) + ABI.accIsSignerOffset).toNat =
-        (b.slotPtr (idx create.payer)).toNat + 1 := u64_add_toNat_noWrap (by
+    have at1 : (b.slotPtr (idx payer) + ABI.accIsSignerOffset).toNat =
+        (b.slotPtr (idx payer)).toNat + 1 := u64_add_toNat_noWrap (by
       change _ + 1 < _
       omega)
-    have nonzero := info.2.2.2.2.2.2.2.1.mpr can.signs
+    have nonzero := info.2.2.2.2.2.2.2.1.mpr signed
     rw [kept _ (by
       have h88 : (88 : UInt64).toNat = 88 := rfl
       unfold inSpan
       omega)] at nonzero
     exact congrArg (SvmStep.ok · s) (bne_iff_ne.mpr nonzero)
+  refine ⟨flag, ?_⟩
   -- The seeds on the stack.
-  obtain ⟨w, write, shape, above⟩ := (create.address.gate.signer x).write_frame (Query.slotCursor b idx) s
+  obtain ⟨w, write, shape, above⟩ := (address.gate.signer x).write_frame (Query.slotCursor b idx) s
     ⟨by omega, room.2⟩
   have sp : w.stackSp.toNat = s.stackSp.toNat - 160 := by
     rw [shape]
     exact (u64_sub_toNat_noWrap (by omega)).trans (by rw [h160])
   have rentW : w.rent = c.rent := (congrArg SvmState.rent shape).trans rent
   -- The rent.
-  obtain ⟨lamports, r, read, stack⟩ := rentMinimum_works create.small (s := w) ⟨by omega, by omega⟩ (by omega)
-    (rentW ▸ can.rent)
-  obtain ⟨amount, -, spR, handler, frame⟩ := rentMinimum_ok create.small ⟨by omega, by omega⟩ (by omega) read
-  have keeps := keeps_rentMinimum create.small _ _ _ read
+  obtain ⟨lamports, r, read, stack⟩ := rentMinimum_works fitsSize (s := w) ⟨by omega, by omega⟩ (by omega)
+    (rentW ▸ usual)
+  obtain ⟨amount, -, spR, handler, frame⟩ := rentMinimum_ok fitsSize ⟨by omega, by omega⟩ (by omega) read
+  have keeps := keeps_rentMinimum fitsSize _ _ _ read
   have grown := keeps.grown
   have allocatedW : w.txDataAllocated.toNat = 0 := by
     rw [shape]
@@ -373,25 +417,54 @@ theorem works (create : CreateCall ι α β) (b : TxSlotBundle c ms sg ix pid ms
     have facts := b.slot_info (full i)
     have h88 : (88 : UInt64).toNat = 88 := rfl
     exact ((header i).readU64 ⟨by omega, by omega⟩ (by decide)).symm.trans facts.2.2.2.2.2.1
-  obtain ⟨t, create_⟩ := allocateRecord_works (group := s.stackSp - 160) ready (full create.system) can.system
-    payerFull can.writable.1 ⟨targetFull, Nat.le_trans (Nat.le_of_eq empty) (Nat.zero_le _),
-      fun _ => ⟨can.writable.2, can.unused.2.2⟩, nofun⟩ can.different
-    (lamports := lamports) (space := create.size) roomR (by
+  have run := fun (owner : Ptr) (safe : DslCreateRecord.KeySafe (b.slotPtr (idx payer).val)
+      (b.slotPtr (idx address.account).val) owner) =>
+    allocateRecord_works (group := s.stackSp - 160) ready (full system) isSystem
+    payerFull writable.1 ⟨targetFull, Nat.le_trans (Nat.le_of_eq empty) (Nat.zero_le _),
+      fun _ => ⟨writable.2, unused.2.2⟩, nofun⟩ different
+    (lamports := lamports) (space := size) safe roomR (by
       rw [handler, shape]
-      exact policy) ((info create.address.account).2.2.1.trans (congrArg UInt64.ofNat empty))
-    ((info create.address.account).2.1.trans can.unused.1) (fun less => by
+      exact policy) ((info address.account).2.2.1.trans (congrArg UInt64.ofNat empty))
+    ((info address.account).2.1.trans unused.1) (fun less => by
       rw [balance] at less
       have less' := UInt64.lt_iff_toNat_lt.mp less
       rw [amount, rentW] at less'
-      obtain ⟨owner, none, plain, enough⟩ := can.pays less'
-      have none' : (b.acct (idx create.payer)).data.size = 0 := none
-      refine ⟨⟨payerFull, Nat.le_trans (Nat.le_of_eq none') (Nat.zero_le _), fun _ => ⟨can.writable.1, plain⟩,
-        fun _ => can.signs⟩, ?_, (info create.payer).2.1.trans owner, ?_⟩
-      · exact (info create.payer).2.2.1.trans (congrArg UInt64.ofNat none')
+      obtain ⟨owner, none, plain, enough⟩ := pays less'
+      have none' : (b.acct (idx payer)).data.size = 0 := none
+      refine ⟨⟨payerFull, Nat.le_trans (Nat.le_of_eq none') (Nat.zero_le _), fun _ => ⟨writable.1, plain⟩,
+        fun _ => signed⟩, ?_, (info payer).2.1.trans owner, ?_⟩
+      · exact (info payer).2.2.1.trans (congrArg UInt64.ofNat none')
       · rw [balance, balance, amount, rentW]
-        exact enough) create.small allocatedR fun m same =>
-    signs create b idx full memory room rfl rfl can.seedsInside seeds can.atItsAddress empty write (by omega) above m
+        exact enough) fitsSize allocatedR fun m same =>
+    signs address owned payer size small b idx full memory room pidIs keyIs insideIs seeds atIts empty write (by omega) above m
       fun a h still => (same a (by omega) still).trans (toW a h)
+  have safe := (layout_of_slots b (full system) payerFull targetFull
+    fun h => different (congrArg b.key h)).ownerSafe
+  obtain ⟨t, create_, -⟩ := run _ safe
+  exact ⟨w, lamports, r, t, write, read, create_, run, ready, memory', handler.trans (by rw [shape]),
+    by omega, roomR, by omega⟩
+
+/-- **The step succeeds.** `s` is the state after the writes of the handler to the data of its own accounts, `x` what
+the instruction was given. `seeds`: the writes left the seeds of the new address as they were. -/
+theorem works (create : CreateCall ι α β) (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
+    (full : ∀ i, b.nonDup (idx i) = true) {dirty : List (Fin ms.length)} {s : SvmState}
+    (memory : MemStackOr b.sPre s (dirtyData b dirty)) (caller : s.callerProgramId = pubkeyToBytes pid)
+    (privileges : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
+    (lens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens) (unlinked : PinnedUnlinked s.linkedCalleeProgs)
+    (baseline : s.cpiBaselineMem = none) (allocated : s.txDataAllocated = 0)
+    (policy : CpiPolicyNested pid s.cpiHandler) (rent : s.rent = c.rent)
+    (room : STACK_MEM_LO.toNat + 1024 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (aligned : s.stackSp.toNat % 8 = 0) {rest : List Query.TrailEntry} :
+    let x : Inputs ι := { Query.inputs c ms sg ix pid idx with rest := rest }
+    create.address.toPdaSeeds.flatBytes (midInputs b idx s) = create.address.toPdaSeeds.flatBytes x →
+    create.CanCreate x sg c.rent → ∀ (v : α) (slot : UInt64) (new : β),
+      ∃ done, create.run (create.address.gate.signer x) v slot new (Query.slotCursor b idx) s = .ok () done := by
+  intro x seeds can v slot new
+  have small : create.size.toNat ≤ 10240 := UInt64.le_iff_toNat_le.mp create.small
+  obtain ⟨flag, w, lamports, r, t, write, read, create_, -⟩ := allocated_works create.address create.owned create.payer
+    create.system create.size create.small b idx full memory caller privileges lens unlinked baseline allocated policy
+    rent room aligned (x := x) rfl rfl seeds can.seedsInside can.atItsAddress can.system can.signs can.different
+    can.writable can.unused can.pays can.rent
   refine ⟨Contract.writeWords (AccountView.dataPtr (b.slotPtr (idx create.address.account).val)) t
     (create.contents v slot new (create.address.bump x)).words, ?_⟩
   unfold CreateCall.run
@@ -406,6 +479,222 @@ theorem works (create : CreateCall ι α β) (b : TxSlotBundle c ms sg ix pid ms
     ((CheckedDispatch.bind_ok write).trans ((CheckedDispatch.bind_ok made).trans (emit_works ..))))
 
 end CreateCall
+namespace CreateTokenCall
+variable {ι : Type}
+variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+
+private theorem classic_ok {token : AccountView} {s : SvmState} (is : accKey s token = splTokenProgId) :
+    CPI.checkTokenProg token s = .ok () s := by
+  unfold accKey readPubkey splTokenProgId at is
+  simp only [Pubkey.mk.injEq] at is
+  have words : (s.readU64 (AccountView.keyPtr token + 0) == CPI.TOKEN_PROG_W0 &&
+      s.readU64 (AccountView.keyPtr token + 8) == CPI.TOKEN_PROG_W1 &&
+      s.readU64 (AccountView.keyPtr token + 16) == CPI.TOKEN_PROG_W2 &&
+      s.readU64 (AccountView.keyPtr token + 24) == CPI.TOKEN_PROG_W3) = true := by
+    rw [u64_add_0, is.1, is.2.1, is.2.2.1, is.2.2.2]
+    simp
+  change SolanaM.require _ Err.incorrectProgramId s = .ok () s
+  exact (require_ok_iff ..).mpr ⟨words, rfl⟩
+
+private theorem plain_ok {mint : AccountView} {s : SvmState} (plain : accKey s mint ≠ nativeMintPubkey) :
+    requireNotWrappedSol mint s = .ok () s := by
+  have words : (!(s.readU64 (AccountView.keyPtr mint + 0) == SPL_NATIVE_MINT_W0 &&
+      s.readU64 (AccountView.keyPtr mint + 8) == SPL_NATIVE_MINT_W1 &&
+      s.readU64 (AccountView.keyPtr mint + 16) == SPL_NATIVE_MINT_W2 &&
+      s.readU64 (AccountView.keyPtr mint + 24) == SPL_NATIVE_MINT_W3)) = true := by
+    rw [Bool.not_eq_true']
+    refine Bool.eq_false_iff.mpr fun all => plain ?_
+    simp only [Bool.and_eq_true, beq_iff_eq] at all
+    rw [u64_add_0] at all
+    unfold accKey readPubkey nativeMintPubkey
+    rw [all.1.1.1, all.1.1.2, all.1.2, all.2]
+  change SolanaM.require _ Err.invalidArgument s = .ok () s
+  exact (require_ok_iff ..).mpr ⟨words, rfl⟩
+
+/-- **The step succeeds.** `s` is the state after the writes of the handler to the data of the accounts in `dirty`, `x`
+what the instruction was given. `seeds`: the writes left the seeds of the new address as they were. `apart`: they did
+not go to the mint. -/
+theorem works (create : CreateTokenCall ι) (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
+    (full : ∀ i, b.nonDup (idx i) = true) {dirty : List (Fin ms.length)} {s : SvmState}
+    (memory : MemStackOr b.sPre s (dirtyData b dirty)) (caller : s.callerProgramId = pubkeyToBytes pid)
+    (privileges : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
+    (lens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens) (unlinked : PinnedUnlinked s.linkedCalleeProgs)
+    (baseline : s.cpiBaselineMem = none) (allocated : s.txDataAllocated = 0)
+    (policy : CpiPolicyNested pid s.cpiHandler) (rent : s.rent = c.rent)
+    (room : STACK_MEM_LO.toNat + 1024 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (aligned : s.stackSp.toNat % 8 = 0) (apart : ∀ j ∈ dirty, b.key j ≠ b.key (idx create.mint))
+    {rest : List Query.TrailEntry} :
+    let x : Inputs ι := { Query.inputs c ms sg ix pid idx with rest := rest }
+    create.address.toPdaSeeds.flatBytes (midInputs b idx s) = create.address.toPdaSeeds.flatBytes x →
+    create.CanCreate x sg c.rent →
+      ∃ done, create.run (create.address.gate.signer x) (Query.slotCursor b idx) s = .ok () done := by
+  intro x seeds can
+  have high : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
+  have wide : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
+  have low : STACK_MEM_LO.toNat = 8589934592 := rfl
+  have h32 : (32 : UInt64).toNat = 32 := rfl
+  have h88 : (88 : UInt64).toNat = 88 := rfl
+  have e8 : (8 : UInt64).toNat = 8 := rfl
+  have max : MAX_TX_DATA_ALLOC.toNat = 20971520 := rfl
+  have P := full create.payer
+  have T := full create.address.account
+  have K := full create.tokenProgram
+  have M := full create.mint
+  have A := full create.authority
+  have empty : (b.acct (idx create.address.account)).data.size = 0 := can.unused.2.1
+  have mintOwned : (b.acct (idx create.mint)).owner = splTokenProgId := can.mintOwned
+  have mintSize : (b.acct (idx create.mint)).data.size = 82 := can.mintSize
+  -- The mint is neither the new account nor the payer's data.
+  have mintNew : idx create.mint ≠ idx create.address.account := fun same => by
+    have system : (b.acct (idx create.address.account)).owner = systemProgId := can.unused.1
+    rw [← same, mintOwned] at system
+    exact absurd system (by decide)
+  obtain ⟨flag, w, lamports, r, t, write, read, -, run, ready, memoryR, handler, allocatedR, roomR, topR⟩ :=
+    CreateCall.allocated_works create.address create.owned create.payer create.system 165 (by decide) b idx full memory
+      caller privileges lens unlinked baseline allocated policy rent room aligned (x := x) rfl rfl seeds
+      can.seedsInside can.atItsAddress can.system can.signs can.different can.writable can.unused can.pays can.rent
+  have boundsP := slot_bounds b P
+  have boundsT := slot_bounds b T
+  have boundsK := slot_bounds b K
+  have boundsM := slot_bounds b M
+  have boundsA := slot_bounds b A
+  have keyK := keyPtr_toNat_of_lt (a := b.slotPtr (idx create.tokenProgram).val) (by omega)
+  have keyA := keyPtr_toNat_of_lt (a := b.slotPtr (idx create.authority).val) (by omega)
+  have different : idx create.payer ≠ idx create.address.account := fun h => can.different (congrArg b.key h)
+  have safe : KeySafe (b.slotPtr (idx create.payer).val) (b.slotPtr (idx create.address.account).val)
+      (AccountView.keyPtr (b.slotPtr (idx create.tokenProgram).val)) := keySafe_slot b P T K (by omega)
+  obtain ⟨t', allocate, same⟩ := run _ safe
+  have R := allocateRecord_ok (by rw [handler]; exact policy) rfl ⟨by omega, topR⟩
+    { layout_of_slots b (full create.system) P T different with ownerSafe := safe } allocate
+  have stack := R.stack
+  have footprint (x : Ptr) (here : ACC_MEM_LO.toNat ≤ x.toNat)
+      (h : createFootprint (b.slotPtr (idx create.payer).val) (b.slotPtr (idx create.address.account).val) 165 x) :
+      ((b.slotPtr (idx create.payer).val).toNat + 72 ≤ x.toNat ∧
+          x.toNat < (b.slotPtr (idx create.payer).val).toNat + 80) ∨
+        ((b.slotPtr (idx create.address.account).val).toNat + 40 ≤ x.toNat ∧
+          x.toNat < (b.slotPtr (idx create.address.account).val).toNat + 88 + 165) := by
+    have i72 := SplTokenSpecs.ptr_add (b := b.slotPtr (idx create.payer).val) ABI.accLamportsOffset 72 (by omega)
+    have k72 := SplTokenSpecs.ptr_add (b := b.slotPtr (idx create.address.account).val) ABI.accLamportsOffset 72
+      (by omega)
+    have k80 := SplTokenSpecs.ptr_add (b := b.slotPtr (idx create.address.account).val) ABI.accDataLenOffset 80
+      (by omega)
+    have kOwner := ownerPtr_toNat_of_lt (a := b.slotPtr (idx create.address.account).val) (by omega)
+    have kData := dataPtr_toNat_of_lt (a := b.slotPtr (idx create.address.account).val) (by omega)
+    have e165 : (165 : UInt64).toNat = 165 := rfl
+    unfold createFootprint inSpan inSpanNat at h
+    omega
+  have readyT : Ready b t' := ready.next same (by omega) fun x hx => by
+    have above := CallerHeaderByte.input_le b.validInput hx.header
+    refine R.frame x (by omega) fun h => ?_
+    rcases footprint x above h with h | h
+    · exact key_not_rest P (by omega) (by omega) hx
+    · exact key_not_rest T (by omega) (by omega) hx
+  -- The mint is as it was given.
+  have untouched (x : Ptr) (lo : (b.slotPtr (idx create.mint).val).toNat + 8 ≤ x.toNat)
+      (hi : x.toNat < (b.slotPtr (idx create.mint).val).toNat + 88 + 82)
+      (off : ¬ (72 + (b.slotPtr (idx create.mint).val).toNat ≤ x.toNat ∧
+        x.toNat < (b.slotPtr (idx create.mint).val).toNat + 80))
+      (clean : ¬ dirtyData b dirty x) : t'.mem x = b.sPre.mem x := by
+    have above : ACC_MEM_LO.toNat ≤ x.toNat := by omega
+    refine (R.frame x (by omega) fun h => ?_).trans (memoryR x fun h => h.elim (fun h => by omega) clean)
+    rcases footprint x above h with h | h
+    · by_cases isPayer : idx create.mint = idx create.payer
+      · rw [isPayer] at lo hi off
+        omega
+      · have d := slots_apart b isPayer M P
+        omega
+    · have d := slots_apart b mintNew M T
+      omega
+  have headerClean (x : Ptr) (lo : (b.slotPtr (idx create.mint).val).toNat + 8 ≤ x.toNat)
+      (hi : x.toNat < (b.slotPtr (idx create.mint).val).toNat + 88) : ¬ dirtyData b dirty x := by
+    rintro ⟨j, _, fullJ, h⟩
+    have boundsJ := slot_bounds b fullJ
+    have data := dataPtr_toNat_of_lt (a := b.slotPtr j.val) (by omega)
+    change inSpanNat (AccountView.dataPtr (b.slotPtr j.val)) ((b.acct j).data.size + 10240) x at h
+    unfold inSpanNat at h
+    by_cases isJ : idx create.mint = j
+    · rw [← isJ] at h data
+      omega
+    · have d := slots_apart b isJ M fullJ
+      omega
+  have dataClean (x : Ptr) (lo : (b.slotPtr (idx create.mint).val).toNat + 88 ≤ x.toNat)
+      (hi : x.toNat < (b.slotPtr (idx create.mint).val).toNat + 88 + 82) : ¬ dirtyData b dirty x := by
+    rintro ⟨j, inDirty, fullJ, h⟩
+    have boundsJ := slot_bounds b fullJ
+    have data := dataPtr_toNat_of_lt (a := b.slotPtr j.val) (by omega)
+    change inSpanNat (AccountView.dataPtr (b.slotPtr j.val)) ((b.acct j).data.size + 10240) x at h
+    unfold inSpanNat at h
+    by_cases isJ : idx create.mint = j
+    · obtain ⟨j', listed, e⟩ := List.mem_map.mp inDirty
+      exact apart j (Fin.ext e ▸ listed) (congrArg b.key isJ.symm)
+    · have d := slots_apart b isJ M fullJ
+      omega
+  have info := b.slot_info M
+  have ownerAt := ownerPtr_toNat_of_lt (a := b.slotPtr (idx create.mint).val) (by omega)
+  have dataAt := dataPtr_toNat_of_lt (a := b.slotPtr (idx create.mint).val) (by omega)
+  have lenAt := SplTokenSpecs.ptr_add (b := b.slotPtr (idx create.mint).val) ABI.accDataLenOffset 80 (by omega)
+  have mintOwner : accOwner t' (b.slotPtr (idx create.mint).val) = splTokenProgId := by
+    refine Eq.trans (readPubkey_eq_of_memEqRange (s2 := b.sPre) (by omega) fun x hx => ?_)
+      (info.2.2.2.2.1.trans mintOwned)
+    have h1 := hx.1
+    have h2 := hx.2
+    exact untouched x (by omega) (by omega) (by omega) (headerClean x (by omega) (by omega))
+  have mintLen : t'.readU64 (b.slotPtr (idx create.mint).val + ABI.accDataLenOffset) = 82 := by
+    refine (readU64_eq_of_memEqRange (s2 := b.sPre) (by omega) fun x hx => ?_).trans
+      (info.2.2.2.2.2.2.1.trans (congrArg UInt64.ofNat mintSize))
+    unfold inSpan at hx
+    exact untouched x (by omega) (by omega) (by omega) (headerClean x (by omega) (by omega))
+  have mintByte : t'.mem (AccountView.dataPtr (b.slotPtr (idx create.mint).val) + 45) = 1 := by
+    have at45 : (AccountView.dataPtr (b.slotPtr (idx create.mint).val) + 45).toNat =
+        (b.slotPtr (idx create.mint).val).toNat + 88 + 45 := by
+      rw [SplTokenSpecs.ptr_add 45 45 (by omega), dataAt]
+    refine (untouched _ (by omega) (by omega) (by omega) (dataClean _ (by omega) (by omega))).trans
+      ((info.2.2.2.2.2.2.2.2.2 45 (by omega)).trans can.mintReady)
+  have ready_ : Initializable t' (b.slotPtr (idx create.address.account).val) (b.slotPtr (idx create.mint).val) :=
+    ⟨R.owner.trans (ready.slot K).1 |>.trans can.tokenProgram, R.length,
+      R.zeroed _ (by
+        have kData := dataPtr_toNat_of_lt (a := b.slotPtr (idx create.address.account).val) (by omega)
+        have e165 : (165 : UInt64).toNat = 165 := rfl
+        have at108 := SplTokenSpecs.ptr_add (b := AccountView.dataPtr
+          (b.slotPtr (idx create.address.account).val)) 108 108 (by omega)
+        unfold inSpanNat
+        omega),
+      mintOwner, mintLen, mintByte, fun native => can.plain ((readyT.slot M).1.symm.trans native)⟩
+  have growth := same.grown
+  obtain ⟨done, init⟩ := initialize_works (owner := AccountView.keyPtr (b.slotPtr (idx create.authority).val))
+    readyT K ((readyT.slot K).1.trans can.tokenProgram)
+    (k := idx create.address.account) (m := idx create.mint)
+    ⟨T, Nat.le_trans (Nat.le_of_eq empty) (Nat.zero_le _), fun _ => ⟨can.writable.2, can.unused.2.2⟩, nofun⟩
+    ⟨M, by rw [mintSize]; decide, nofun, nofun⟩ (fun h => mintNew (by
+      have keys := (readyT.slot T).1.trans (h.trans (readyT.slot M).1.symm)
+      have owners : (b.acct (idx create.address.account)).owner = (b.acct (idx create.mint)).owner := by
+        rw [show b.acct (idx create.address.account) = b.acct (idx create.mint) from congrArg c.acctOrEmpty h]
+      have system : (b.acct (idx create.address.account)).owner = systemProgId := can.unused.1
+      rw [system, mintOwned] at owners
+      exact absurd owners (by decide))) (by omega) (same.handler.trans handler ▸ policy) ready_
+    (by omega) (by omega) (by omega)
+  refine ⟨done, ?_⟩
+  -- What the step reads before the seeds.
+  have kept (i : ι) := b.hdr_unchanged_of_inDirtyDataSlots memory (full i)
+  have keyNow (i : ι) : accKey s (b.slotPtr (idx i).val) = b.key (idx i) :=
+    (b.slot_hdr_info_of_unchanged (full i) (kept i)).1
+  have program := classic_ok ((keyNow create.tokenProgram).trans can.tokenProgram)
+  have notNative := plain_ok (s := s) (mint := b.slotPtr (idx create.mint).val) fun native =>
+    can.plain ((keyNow create.mint).symm.trans native)
+  unfold CreateTokenCall.run
+  have need (t : SvmState) : SolanaM.require true Err.missingRequiredSignature t = .ok () t := rfl
+  have made : allocateRentExempt (b.slotPtr (idx create.system).val) (b.slotPtr (idx create.payer).val)
+      (b.slotPtr (idx create.address.account).val) (AccountView.keyPtr (b.slotPtr (idx create.tokenProgram).val)) 165
+      (by decide) (s.stackSp - 160) w = .ok () t' := by
+    unfold allocateRentExempt
+    rw [CheckedDispatch.bind_ok read]
+    exact allocate
+  exact (CheckedDispatch.bind_ok flag).trans ((CheckedDispatch.bind_ok (need s)).trans
+    ((CheckedDispatch.bind_ok program).trans ((CheckedDispatch.bind_ok notNative).trans
+      ((CheckedDispatch.bind_ok write).trans ((CheckedDispatch.bind_ok made).trans init)))))
+
+end CreateTokenCall
 end LeanSVM.Verify
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CreateCall."
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CreateTokenCall."

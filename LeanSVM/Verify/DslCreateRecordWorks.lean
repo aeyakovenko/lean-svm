@@ -207,12 +207,20 @@ theorem keeps_allocate (sys a : AccountView) (space : UInt64) (group : Ptr) :
     (keeps_writeMeta _ _ _ _).then fun _ => (keeps_writeAccountInfo _ _).then fun _ =>
     (keeps_writeInstruction _ _ _ _ _ _).then fun _ => keeps_call _ _ 1 _ _
 
+theorem keeps_assign (sys a : AccountView) (owner group : Ptr) :
+    KeepsCaller 10240 (cpiExecAssign sys a owner group) := by
+  unfold cpiExecAssign
+  exact (keeps_stackAlloc _).then fun _ => (keeps_storeU32 _ _ _).then fun _ => (keeps_pubkeyCopy _ _).then fun _ =>
+    (keeps_writeMeta _ _ _ _).then fun _ => (keeps_writeAccountInfo _ _).then fun _ =>
+    (keeps_writeInstruction _ _ _ _ _ _).then fun _ => keeps_call _ _ 1 _ _
+
 /-- **The three calls succeed.** If the target lacks lamports, the payer signed, is a wallet and has them (`pays`). The
 target is unused.
 The seeds sign for it (`signs`) also after the first two calls have changed the accounts. -/
 theorem allocateRecord_works (R : Ready b s) (full : b.nonDup j = true) (system : b.key j = systemProgId)
     (fullP : b.nonDup i = true) (writeP : metaIsWritable ms (b.key i) = true) (T : Granted b k true false)
-    (differ : b.key i ≠ b.key k) {lamports space : UInt64} {group : Ptr}
+    (differ : b.key i ≠ b.key k) {lamports space : UInt64} {group owner_ : Ptr}
+    (ownerSafe : DslCreateRecord.KeySafe (b.slotPtr i.val) (b.slotPtr k.val) owner_)
     (room : STACK_MEM_LO.toNat + 480 < s.stackSp.toNat) (policy : CpiPolicyNested pid s.cpiHandler)
     (empty : s.readU64 (b.slotPtr k.val + ABI.accDataLenOffset) = 0)
     (owner : accOwner s (b.slotPtr k.val) = systemProgId)
@@ -225,8 +233,8 @@ theorem allocateRecord_works (R : Ready b s) (full : b.nonDup j = true) (system 
     (signs : ∀ m : Ptr → UInt8, (∀ x, s.stackSp.toNat ≤ x.toNat →
       ¬ Moved (b.slotPtr i.val) (b.slotPtr k.val) space x → m x = s.mem x) →
       cpiSignedBySeeds m (pubkeyToBytes pid) (AccountView.keyPtr (b.slotPtr k.val)) group 1 = true) :
-    ∃ t, allocateRecord (b.slotPtr j.val) (b.slotPtr i.val) (b.slotPtr k.val) b.progIdPtr lamports space group s =
-      .ok () t := by
+    ∃ t, allocateRecord (b.slotPtr j.val) (b.slotPtr i.val) (b.slotPtr k.val) owner_ lamports space group s =
+      .ok () t ∧ SameCaller 40960 s t := by
   have top := R.top
   have high : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
   have low : STACK_MEM_LO.toNat = 8589934592 := rfl
@@ -334,7 +342,7 @@ theorem allocateRecord_works (R : Ready b s) (full : b.nonDup j = true) (system 
     · unfold inSpanNat at h
       omega
   have grown2 := caller2.grown
-  obtain ⟨s3, assign, -⟩ := assign_works (group := group) (new := b.progIdPtr) ready2 full
+  obtain ⟨s3, assign, -⟩ := assign_works (group := group) (new := owner_) ready2 full
     ((ready2.slot full).1.trans system) T (by omega) (fun u agree => signs u.mem fun x hx still =>
       (agree x (by omega)).trans ((kept2 x (by omega) (fun h => still (.inr (.inr (.inl h))))
         fun h => still (.inr (.inr (.inr h)))).trans
@@ -343,8 +351,9 @@ theorem allocateRecord_works (R : Ready b s) (full : b.nonDup j = true) (system 
       rw [A.length]
       exact small') (fun x hx => by
       rw [A.length] at hx
-      exact A.zeroed x hx) owner2 L.ownerSafe.lo L.ownerSafe.noWrap (by omega)
-  refine ⟨s3, ?_⟩
+      exact A.zeroed x hx) owner2 ownerSafe.lo ownerSafe.noWrap (by omega)
+  have caller3 := keeps_assign _ _ _ _ _ _ _ assign
+  refine ⟨s3, ?_, (caller1.trans caller2).trans caller3⟩
   unfold allocateRecord
   rw [CheckedDispatch.bind_ok checks, CheckedDispatch.bind_ok fund, CheckedDispatch.bind_ok allocate]
   exact assign

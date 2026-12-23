@@ -17,7 +17,7 @@ variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ixd : ByteArray} 
   {b : TxSlotBundle c ms sg ixd pid ms.length} {s : SvmState} {i j k : Fin ms.length}
 
 /-- Two passed accounts with different addresses resolve to themselves. -/
-private theorem two_resolved {mem : Ptr → UInt8} {inv : CpiInvocation} {x y : CpiAccountInfo}
+theorem two_resolved {mem : Ptr → UInt8} {inv : CpiInvocation} {x y : CpiAccountInfo}
     (infos : inv.infos = [x, y]) (len : inv.metasLen = 2) (ptr : inv.metasPtr ≠ 0)
     (one : memReadU64 mem inv.metasPtr = x.keyPtr) (two : memReadU64 mem (inv.metasPtr + 16) = y.keyPtr)
     (differ : memEq32 mem x.keyPtr y.keyPtr = false) : resolveDefaultCpiInfos mem inv = some [x, y] := by
@@ -33,7 +33,7 @@ private theorem two_resolved {mem : Ptr → UInt8} {inv : CpiInvocation} {x y : 
     exact absurd key (by decide)
   · exact found
 
-/-- The call of the transfer written out, in the form of `Ready.system_call`. -/
+/-- The call of the transfer written out, in the form of `Ready.builtin_call`. -/
 private theorem transfer_eq (system p t : AccountView) (amount : UInt64) :
     CPI.systemTransfer system p t amount = (do
       let buf ← stackAlloc 200
@@ -263,7 +263,8 @@ private theorem transfer_called (R : Ready b s) (full : b.nonDup j = true)
           SolanaM.require (rc == 0) rc) s = .ok () t ∧
       (STACK_MEM_LO.toNat ≤ s.stackSp.toNat → StackKept (aboveTables s 2) t) := by
   let es : List (Passed ms) := [(i, 1, 1), (k, 1, 0)]
-  exact R.system_call (es := es) (groups := 0) (count := 0) (ix := ⟨s.stackSp + 184, 12⟩) full system low (by
+  exact R.builtin_call (es := es) (groups := 0) (count := 0) (ix := ⟨s.stackSp + 184, 12⟩) full
+    (R.system_unlinked system) low (by
       change _ + 184 ≤ _
       omega) (show 2 ≤ 255 by decide) allocated (by
       refine List.nodup_cons.mpr ⟨fun h => differ (List.mem_singleton.mp h), ?_⟩

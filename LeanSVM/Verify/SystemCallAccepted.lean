@@ -5,7 +5,8 @@ import LeanSVM.Verify.CpiPolicyNested
 /-!
 # LeanSVM.Verify.SystemCallAccepted
 
-`Ready.system_call`: a call to the System program succeeds when the program accepts it. It is
+`Ready.builtin_call`: a call to a program that is not linked, as the System program and SPL Token, succeeds when the
+program accepts it. It is
 `CallAccepted.call_accepted` for calls that change accounts, that a program-derived address signs, and that
 follow other such calls.
 
@@ -346,11 +347,14 @@ abbrev layoutOf (b : TxSlotBundle c ms sg ixd pid ms.length) (s : SvmState) (es 
 abbrev aboveTables (s : SvmState) (n : Nat) : SvmState :=
   { s with stackSp := s.stackSp + UInt64.ofNat (40 + 16 * n + 56 * n) }
 
-/-- **A call to the System program succeeds when that program accepts it.** `s` is the state after the instruction data
+theorem Ready.system_unlinked (R : Ready b s) {a : AccountView} (system : accKey s a = systemProgId) :
+    pubkeyToBytes (accKey s a) ∉ s.linkedCalleeProgs := system ▸ R.unlinked.2
+
+/-- **A call to a program that is not linked succeeds when that program accepts it.** `s` is the state after the instruction data
 was written, the tables go to the stack pointer of `s`. `accepts` is asked for the state `u` in which the call is made.
 The accounts are distinct, and the call asks for no right that the transaction or the signer seeds do not give. -/
-theorem Ready.system_call (R : Ready b s) (full : b.nonDup j = true)
-    (system : accKey s (b.slotPtr j.val) = systemProgId) {es : List (Passed ms)} {groups count : Ptr}
+theorem Ready.builtin_call (R : Ready b s) (full : b.nonDup j = true)
+    (unlinked : pubkeyToBytes (accKey s (b.slotPtr j.val)) ∉ s.linkedCalleeProgs) {es : List (Passed ms)} {groups count : Ptr}
     {ix : LeanSVM.ByteSlice} (low : 0 < s.stackSp.toNat)
     (fit : s.stackSp.toNat + (40 + 16 * es.length + 56 * es.length) ≤ STACK_MEM_HI.toNat) (few : es.length ≤ 255)
     (small : s.txDataAllocated.toNat + 10240 * es.length ≤ MAX_TX_DATA_ALLOC.toNat)
@@ -430,8 +434,8 @@ theorem Ready.system_call (R : Ready b s) (full : b.nonDup j = true)
     have h := congrArg List.length wire.metas
     rwa [decodeCpiMetas_length, metas_length] at h
   have direct : (cpiModeOf u (L.call.inv u) == .committed) = false := by
-    have key : memReadBytes u.mem (L.call.inv u).progKeyPtr 32 = pubkeyToBytes systemProgId := by
-      rw [wire.programPtr, ← system]
+    have key : memReadBytes u.mem (L.call.inv u).progKeyPtr 32 = pubkeyToBytes (accKey s (b.slotPtr j.val)) := by
+      rw [wire.programPtr]
       have window := (R.slot full).2.2
       have at_ : (AccountView.keyPtr (b.slotPtr j.val)).toNat = (b.slotPtr j.val).toNat + 8 :=
         keyPtr_toNat_of_lt (by
@@ -449,7 +453,7 @@ theorem Ready.system_call (R : Ready b s) (full : b.nonDup j = true)
     unfold cpiModeOf
     rw [key, caller.linked, ite_eq_right (by
       rw [List.contains_iff_mem]
-      exact R.unlinked.2)]
+      exact unlinked)]
     rfl
   obtain ⟨t, call, -, -, frame⟩ := CpiMarshalForward.of_wire_forward (reserve := reserve.toNat) (err := id) wire
     (by omega) scratch.sp scratch.slot scratch.txAlloc budget.spBounds (by

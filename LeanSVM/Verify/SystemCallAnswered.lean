@@ -263,7 +263,7 @@ private theorem asked_one (R : Ready b s) (full : b.nonDup j = true)
     have same : memReadU64 u.mem (info.infoPtr + 16) = info.dataLen := lens_at _ _ member
     exact same
 
-/-- The step written out, in the form of `Ready.system_call`. -/
+/-- The step written out, in the form of `Ready.builtin_call`. -/
 private theorem tail_eq (system a : AccountView) (buf len group : Ptr) :
     DslCreateRecord.groupTail system a buf len group =
       (writeMetasList (buf + 40) [(a, 1, 1)] >>= fun _ => writeInfosList (buf + 56) [a] >>= fun _ =>
@@ -302,9 +302,9 @@ theorem one_signed (R : Ready b s) (full : b.nonDup j = true)
     change cpiSignedBySeeds u.mem s.callerProgramId _ _ _ = true
     rw [R.caller]
     exact signs u fun x hx => scratch.outside x (.inr (by omega))
-  obtain ⟨t, run, stack⟩ := R.system_call (es := es) (groups := group) (count := 1) (ix := ⟨s.stackSp + 112, len⟩)
-    full system
-    low fit (show 1 ≤ 255 by decide) allocated (List.nodup_cons.mpr ⟨List.not_mem_nil, List.nodup_nil⟩)
+  obtain ⟨t, run, stack⟩ := R.builtin_call (es := es) (groups := group) (count := 1) (ix := ⟨s.stackSp + 112, len⟩)
+    full
+    (R.system_unlinked system) low fit (show 1 ≤ 255 by decide) allocated (List.nodup_cons.mpr ⟨List.not_mem_nil, List.nodup_nil⟩)
     (fun e h => by
       obtain rfl := List.mem_singleton.mp h
       exact ⟨show (1 : UInt8) ≤ 1 by decide, show (1 : UInt8) ≤ 1 by decide, G⟩)
