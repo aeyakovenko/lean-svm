@@ -64,6 +64,12 @@ svm_struct Plain where
   | magic : u32 @ 0
   | count : u64 @ 8
 
+svm_record_theorems Receipt
+svm_record_theorems Pool
+svm_record_theorems Leg
+svm_record_theorems Narrow
+svm_record_theorems Basis
+
 accounts Cancel := receipt, owner
 
 /-! ### `CancelWithdraw` -/

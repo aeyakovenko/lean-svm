@@ -49,6 +49,11 @@ svm_struct Leg unmarked where
   | pnl : u64 @ 64
   | lockedMm : u64 @ 72
 
+svm_record_theorems Market
+svm_record_theorems Side
+svm_record_theorems Portfolio
+svm_record_theorems Leg
+
 /-! ### The handler with names -/
 
 accounts Clear := market, portfolio
