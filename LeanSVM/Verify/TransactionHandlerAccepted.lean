@@ -31,8 +31,32 @@ the program owns and did not resize are as it left them (`Answered`). -/
 def AfterCall (cpi : VerifyCpiHandler) (program : Pubkey) (data : List UInt8) (accounts : List (Pubkey × Bool × Bool))
     (c₁ c₂ : Chain) : Prop :=
   ∃ mem inv mem', Presents mem inv program data accounts c₁ ∧ cpi mem inv = (0, mem') ∧
-    (∀ key, (∀ signer, (key, true, signer) ∉ accounts) → c₂.accts key = c₁.accts key) ∧
+    (∀ key, (∀ signer, (key, true, signer) ∉ accounts) → c₂.acctOrEmpty key = c₁.acctOrEmpty key) ∧
     Answered mem' inv program accounts c₁ c₂
+
+section SameAccounts
+variable {cpi : VerifyCpiHandler} {program : Pubkey} {data : List UInt8} {accounts : List (Pubkey × Bool × Bool)}
+  {c₀ c₁ c₂ : Chain} (same : ∀ key, c₁.acctOrEmpty key = c₀.acctOrEmpty key)
+include same
+
+/-- What a called program is shown depends only on the accounts of the chain. -/
+theorem Presents.of_same {mem : UInt64 → UInt8} {inv : CpiInvocation}
+    (shown : Presents mem inv program data accounts c₁) : Presents mem inv program data accounts c₀ :=
+  { shown with
+    infos := by simpa only [same] using shown.infos
+    executable := by simpa only [same] using shown.executable }
+
+theorem Accepts.of_same (accepts : Accepts cpi program data accounts c₀) : Accepts cpi program data accounts c₁ :=
+  fun mem inv shown => accepts mem inv (shown.of_same same)
+
+theorem AfterCall.of_same (left : AfterCall cpi program data accounts c₁ c₂) :
+    AfterCall cpi program data accounts c₀ c₂ := by
+  obtain ⟨mem, inv, mem', shown, answered, others, passed⟩ := left
+  refine ⟨mem, inv, mem', shown.of_same same, answered, fun key free => (others key free).trans (same key), ?_⟩
+  unfold Answered at passed ⊢
+  simpa only [same] using passed
+
+end SameAccounts
 
 /-- The called program accepted the call: after the handler's writes (`c₁`), it was shown the instruction, the
 handler `cpi` of calls answered success on that, and `c'` holds what it left in the accounts that it owns. -/

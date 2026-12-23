@@ -479,7 +479,10 @@ theorem after_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α �
           omega) (k := key) (fun e member yes is => free (is ▸ (entriesFirst e member yes).2)) hj keyJ nodup bounds y_
         lo top).trans (keep y_ (by omega))
     · exact (len_after_writes b memory hj nodup).trans (by rw [keyJ])
-  refine ⟨afterKept, mem, inv, mem', presents, accepted, fun key free => untouched key fun listed => ?_, answered⟩
+  refine ⟨afterKept, mem, inv, mem', presents, accepted, fun key free => congrArg (fun a => match a with
+    | some a => a
+    | none => { key, owner := Pubkey.zero, lamports := 0, data := ByteArray.empty })
+      (untouched key fun listed => ?_), answered⟩
   obtain ⟨e, member, rfl⟩ := List.mem_map.mp listed
   obtain ⟨member, writes⟩ := List.mem_filter.mp member
   have named : (x.key e.1, e.2) ∈ Handler.calledWith x spec v slot new := by

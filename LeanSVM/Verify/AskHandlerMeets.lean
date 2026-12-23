@@ -34,6 +34,49 @@ variable {entryPoint : Ptr → SolanaM Unit} {op : UInt8} {n : Nat} (d : Attempt
 def inputsOn (c₂ : Chain) : Query.Inputs (Fin n) :=
   trailingInputs c₂ d.metas d.sg d.ix d.pid (prefixIndex n d.enough) n
 
+/-- What it means that the accounts `c₂` pass a check for a record of a program that account `j` names: `R.account
+{ owner := .account j }`. -/
+theorem sat_answer (c₂ : Chain) (i j : Fin n) (spec : AccountSpec (Fin n)) {size : UInt64} {marker : UInt32}
+    (small : (c₂.acctOrEmpty (d.key i)).data.size < 2 ^ 64) (owner : spec.owner = .account j)
+    (reads : spec.writable = false) (unsigned : spec.signer = false) (magic : spec.magic = none)
+    (tag : spec.tag = some (0, marker)) (exact_ : spec.exactSize = some size) (least : spec.minSize ≤ size) :
+    spec.Sat (d.inputsOn c₂) i ↔ IsRecord (c₂.acctOrEmpty (d.key i)) (d.key j) size marker := by
+  have sized : UInt64.ofNat (c₂.acctOrEmpty (d.key i)).data.size = size ↔
+      (c₂.acctOrEmpty (d.key i)).data.size = size.toNat := by
+    constructor
+    · intro e
+      rw [← e, UInt64.toNat_ofNat', Nat.mod_eq_of_lt small]
+    · intro e
+      rw [e, UInt64.ofNat_toNat]
+  constructor
+  · intro s
+    have live := s.lamports (by
+      rw [owner]
+      rfl)
+    have owned := s.owner
+    rw [owner] at owned
+    exact ⟨live, owned, sized.mp (s.exactSize size exact_), s.tag 0 marker tag⟩
+  · rintro ⟨live, owned, len, tagged⟩
+    refine ⟨fun e => ?_, fun e => ?_, ?_, fun _ => ?_, fun off v e => ?_, fun off v e => ?_, fun _ => live,
+      fun m e => ?_⟩
+    · rw [reads] at e
+      cases e
+    · rw [unsigned] at e
+      cases e
+    · rw [owner]
+      exact owned
+    · change spec.minSize ≤ UInt64.ofNat (c₂.acctOrEmpty (d.key i)).data.size
+      rw [sized.mpr len]
+      exact least
+    · rw [magic] at e
+      cases e
+    · rw [tag] at e
+      cases e
+      exact tagged
+    · rw [exact_] at e
+      cases e
+      exact sized.mpr len
+
 /-- **A successful instruction met the handler, and did what the handler declares.** -/
 theorem met_ask_routed (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) {dupErr tooMany : UInt64}
     (routed : Routes entryPoint op
@@ -62,7 +105,7 @@ theorem met_ask_routed (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) {
     (show d.start.mem = (serializeTx d.c d.metas d.sg d.ix d.pid).mem from rfl) small run
   obtain ⟨_, did⟩ := AskHandler.ran h d.c d.committed d.metas d.sg d.ix d.pid dupErr d.calls d.cpi d.fits small checked
     ⟨d.start, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, d.policy, d.unlinked, run, committed, calls.symm⟩
-  have ⟨v, new, _, _, _, _, sat, read, computed, _⟩ := did
+  have ⟨v, new, _, _, _, _, _, sat, read, computed, _⟩ := did
   exact ⟨⟨by omega, parsed.unique, sat, v, new, read, computed⟩, did⟩
 
 /-- `met_ask_routed` behind a dispatch table. -/
@@ -86,6 +129,20 @@ def AnswersWell (H : AskHandler k m (Fin n) len α β γ δ) (v : α) (new : β)
     Accepts d.cpi program data accounts c₁ ∧
     ∀ c₂, AfterCall d.cpi program data accounts c₁ c₂ → H.Takes (d.inputsOn c₂) v d.c.slot new
 
+/-- `AnswersWell` for a handler that writes nothing before the call: it is enough to look at the accounts as they are
+when the instruction starts. -/
+theorem answersWell_of_start {H : AskHandler k m (Fin n) len α β γ δ} {v : α} {new : β}
+    (none_ : d.writes H.toHandler v new = [])
+    (accepts : Accepts d.cpi (H.call.target.eval d.inputs) (H.call.data v d.c.slot new).toBytes
+      (Handler.calledWith d.inputs H.call v d.c.slot new) d.c)
+    (takes : ∀ c₂, AfterCall d.cpi (H.call.target.eval d.inputs) (H.call.data v d.c.slot new).toBytes
+      (Handler.calledWith d.inputs H.call v d.c.slot new) d.c c₂ → H.Takes (d.inputsOn c₂) v d.c.slot new) :
+    d.AnswersWell H v new := by
+  intro c₁ wrote
+  rw [none_] at wrote
+  have same : ∀ key, c₁.acctOrEmpty key = d.c.acctOrEmpty key := fun key => wrote.others key List.not_mem_nil
+  exact ⟨accepts.of_same same, fun c₂ left => takes c₂ (left.of_same same)⟩
+
 /-- **An instruction that meets the handler succeeds, if it may make the call and the called program answers well.**
 A call to this program itself is refused, so the target must be another one. -/
 theorem meets_ask_routed (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) {dupErr tooMany : UInt64}
@@ -98,7 +155,6 @@ theorem meets_ask_routed (h : UInt64 → AskHandler k m (Fin n) len α β γ δ)
       (h d.c.slot).call.target.eval d.inputs ≠ d.pid ∧
       Handler.CanCall d.inputs d.sg ((h d.c.slot).call.target.eval d.inputs) (h d.c.slot).call v d.c.slot new ∧
       Handler.PassedFits d.inputs (h d.c.slot).call ∧ d.AnswersWell (h d.c.slot) v new)
-    (inside : (h d.c.slot).call.target.fits d.inputs := by trivial)
     (kept : ∀ i a slot new, (h d.c.slot).call.target.apartFrom ((h d.c.slot).targets i)
       (((h d.c.slot).fields i a slot new).words.map Prod.fst) = true := by seeds_apart)
     (fits : n + (h d.c.slot).call.more < 2 ^ 64 := by decide) : d.ok := by
@@ -141,7 +197,7 @@ theorem meets_ask_routed (h : UInt64 → AskHandler k m (Fin n) len α β γ δ)
           rw [own, prog, can.program]
           exact other)).symm, rfl⟩
       -- the call succeeds
-      have target := Handler.target_read d.fits d.enough unique inside (targets := H.targets)
+      have target := Handler.target_read d.fits d.enough unique (checked.inside d.inputs sat) (targets := H.targets)
         (fields := fun i => (H.fields i v d.c.slot new).words) frame (fun i => (each i).2.2)
         (fun i => kept i v d.c.slot new) at_.memory
       have targetOk := (requireProgTarget_ok_iff _ H.call.target _ H.call.err _ _).mpr
@@ -207,12 +263,11 @@ theorem meets_ask (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) {dupEr
       (h d.c.slot).call.target.eval d.inputs ≠ d.pid ∧
       Handler.CanCall d.inputs d.sg ((h d.c.slot).call.target.eval d.inputs) (h d.c.slot).call v d.c.slot new ∧
       Handler.PassedFits d.inputs (h d.c.slot).call ∧ d.AnswersWell (h d.c.slot) v new)
-    (inside : (h d.c.slot).call.target.fits d.inputs := by trivial)
     (kept : ∀ i a slot new, (h d.c.slot).call.target.apartFrom ((h d.c.slot).targets i)
       (((h d.c.slot).fields i a slot new).words.map Prod.fst) = true := by seeds_apart)
     (fits : n + (h d.c.slot).call.more < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
     d.ok :=
-  d.meets_ask_routed h (Routes.of_rows table member unique) checked apart long met calls inside kept fits
+  d.meets_ask_routed h (Routes.of_rows table member unique) checked apart long met calls kept fits
 
 end Attempt
 

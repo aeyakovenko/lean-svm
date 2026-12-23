@@ -1,4 +1,4 @@
-import LeanSVM.Verify.AskHandlerCall
+import LeanSVM.Verify.AskHandlerAccounts
 
 /-!
 # What a successful instruction of an `AskHandler` did (`lean-svm#191`)
@@ -203,46 +203,6 @@ private theorem writeWordsN_calls : ∀ (q : Nat) (ps : Fin q → Ptr) (fs : Fin
     (writeWordsN q ps fs s).cpiCalls = s.cpiCalls
   | 0, _, _, _ => rfl
   | q + 1, _, _, _ => (writeWordsN_calls q _ _ _).trans (writeWords_calls _ _ _)
-
-/-- A writable account is read from its record. -/
-private theorem commit_record (bounds : AgaveTxBounds c ms sg ix) (t : SvmState) {j : Fin ms.length}
-    (full : (canonical (ix := ix) (sg := sg) bounds pid).nonDup j = true) {key : Pubkey}
-    (keyIs : (canonical (ix := ix) (sg := sg) bounds pid).key j = key)
-    (writable : metaIsWritable ms key = true) :
-    (commitIx c ms sg t).accts key = some (readChainAcctFromSlot t key
-      ((canonical (ix := ix) (sg := sg) bounds pid).slotPtr j.val) (c.acctOrEmpty key).executable) := by
-  refine commitIx_slot (c := c) (ms := ms) (sg := sg) t key writable _ (fun i hi ikey inodup => ?_)
-  have nodup : ((txAccSpecs c ms sg)[j.val]'((txAccSpecs_length c ms sg).symm ▸ j.isLt)).isDup = false := by
-    simpa [canonical] using full
-  have one : i = j.val := Classical.byContradiction fun ne =>
-    absurd (ikey.trans keyIs.symm) (txAccSpecs_nonDup_key_ne c ms sg hi j.isLt ne inodup nodup)
-  subst one
-  rfl
-
-/-- The writes before the call keep the owner and the size of an account. -/
-private theorem owner_size_kept (bounds : AgaveTxBounds c ms sg ix) {before : SvmState} {dirty : List (Fin ms.length)}
-    (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre before
-      (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty)) {j : Fin ms.length}
-    (full : (canonical (ix := ix) (sg := sg) bounds pid).nonDup j = true) {key : Pubkey}
-    (keyIs : (canonical (ix := ix) (sg := sg) bounds pid).key j = key) (writable : metaIsWritable ms key = true) :
-    ((commitIx c ms sg before).acctOrEmpty key).owner = (c.acctOrEmpty key).owner ∧
-      ((commitIx c ms sg before).acctOrEmpty key).data.size = (c.acctOrEmpty key).data.size := by
-  let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
-  obtain ⟨-, owner, len, -, -⟩ := b.slot_hdr_info_of_unchanged full (b.hdr_unchanged_of_inDirtyDataSlots memory full)
-  have same : b.acct j = c.acctOrEmpty key := congrArg c.acctOrEmpty keyIs
-  have small : (b.acct j).data.size < 2 ^ 64 := by
-    have := (b.slot_info full).2.1
-    omega
-  rw [same] at owner len small
-  have get := commit_record bounds before full keyIs writable
-  have is : (commitIx c ms sg before).acctOrEmpty key = readChainAcctFromSlot before key (b.slotPtr j.val)
-      (c.acctOrEmpty key).executable := by
-    unfold Chain.acctOrEmpty at get ⊢
-    rw [get]
-  rw [is]
-  refine ⟨owner, ?_⟩
-  change (readByteArray before _ (before.readU64 (b.slotPtr j.val + ABI.accDataLenOffset)).toNat).size = _
-  rw [readByteArray_size, len, UInt64.toNat_ofNat', Nat.mod_eq_of_lt small]
 
 /-- The writes after the call, on a state `t` in which the written records still have their size. -/
 private theorem replied_of_writes (bounds : AgaveTxBounds c ms sg ix) (t : SvmState) (q : Nat)
@@ -538,7 +498,8 @@ theorem ran (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) : Statement 
       rw [settle] at settled
       cases settled
       have acct : ∀ i : Fin n, b.acct (idx i) = x.acct i := fun _ => rfl
-      obtain ⟨replyApart, replyEach⟩ := checked.replySafe x y v new g d rfl rfl rfl sat apartKeys read
+      obtain ⟨replyApart, replyEach⟩ := checked.replySafe x y v new g d rfl rfl rfl
+        (fun _ _ => first_apart count unique) sat apartKeys read
         computed answerSat answerRead settle
       -- the call was not given the written accounts, so they are as before it
       have still : ∀ i, (c₂.acctOrEmpty (x.key (H.replyTargets i))).owner = pid ∧
@@ -548,8 +509,7 @@ theorem ran (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) : Statement 
         have kept := owner_size_kept bounds memory (full (H.replyTargets i)) (at_ (H.replyTargets i)).2 writable
         have same : c₂.acctOrEmpty (x.key (H.replyTargets i)) =
             (commitIx c ms sg before).acctOrEmpty (x.key (H.replyTargets i)) := by
-          unfold Chain.acctOrEmpty
-          rw [untouched _ free]
+          exact untouched _ free
         rw [same]
         exact ⟨kept.1.trans owned, kept.2⟩
       have replied := replied_of_writes bounds after m (fun i => idx (H.replyTargets i))
@@ -590,9 +550,10 @@ theorem ran (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) : Statement 
         sized.aligned (sized.ixFits v c.slot new) (sized.sized v c.slot new)
         (fun max is => sized.passedFits max is v c.slot new) b count (fun j => full j) room memory bounds wrote
         silent (fun _ => rfl) rfl run_
-      refine ⟨count, v, new, commitIx c ms sg before, commitIx c ms sg after, g, d, sat, read,
-        computed, wrote, madeCalls ▸ calledOk, program, handler ▸ left,
-        answerSat, answerRead, settle, final⟩
+      refine ⟨count, v, new, commitIx c ms sg before, commitIx c ms sg after, g, d, long, sat, read,
+        computed, wrote, madeCalls ▸ calledOk,
+        program_named bounds count unique dirtyOk memory (checked.inside x sat) called, program, handler ▸ left,
+        answerSat, fun i => size_after bounds after (full i), answerRead, settle, final⟩
 
 end LeanSVM.Verify.AskHandler
 
