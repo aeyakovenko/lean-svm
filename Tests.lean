@@ -25,6 +25,7 @@ import LeanSVM.Verify.DslPdaExtTest
 import LeanSVM.Verify.DslPdaCanonicalTest
 import LeanSVM.Verify.DslPdaSignerTest
 import LeanSVM.Verify.DslPdaStoredBumpTest
+import LeanSVM.Verify.DslMatcherCpiTest
 import LeanSVM.Verify.DslCpiTraceErrTest
 import LeanSVM.Verify.DslLivenessTest
 import LeanSVM.Verify.DslSplForwardTest
