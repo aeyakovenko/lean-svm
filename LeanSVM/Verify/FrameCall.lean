@@ -229,7 +229,9 @@ theorem record_kept (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length
   have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have low := ready.above
   have top := ready.top
-  have here := (b.slot_info full).1
+  have here : ACC_MEM_LO.toNat ≤ (b.slotPtr i.val).toNat := (b.slot_info full).1
+  change (b.slotPtr i.val).toNat ≤ y.toNat at lo
+  change y.toNat < (b.slotPtr i.val).toNat + 88 + (b.acct i).data.size + 10240 at hi
   refine same y (by omega) fun a inList yes => ?_
   have nd : b.nonDup (prefixIndex n count a.1) = true :=
     (⟨bounds, unique⟩ : StrictInput.Prefix n c ms sg ix pid).full _ a.1.isLt

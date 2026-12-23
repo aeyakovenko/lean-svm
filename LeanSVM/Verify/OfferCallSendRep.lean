@@ -33,7 +33,7 @@ def AnswerBounded : Prop :=
     (guardedRead h.asks.answerSpecs Err.invalidAccountData [] (h.asks.answer a)).bounded y
 
 section
-variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
 /-- The context of a run whose frame is at `run`. The declared accounts are the first `n` of the transaction. -/
 abbrev ctx (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (count : n ≤ ms.length) (run : Ptr) :
@@ -109,7 +109,7 @@ private theorem frame_fits {room : Nat} (fits : Fits h room) :
 abbrev headed (run : Ptr) (slot : UInt64) (a : Ask α σ) (s : SvmState) : SvmState :=
   Contract.writeWords (run + 384) s (h.asks.head a.asked.read slot (UInt64.ofNat a.asked.offers.length)).words
 
-private theorem headed_mem {pid : Pubkey} {C : Ctx n c ms sg ix pid} {room : Nat} (fits : Fits h room)
+private theorem headed_mem {C : Ctx n c ms sg ix pid} {room : Nat} (fits : Fits h room)
     {base s : SvmState} {a : Ask α σ} (asked : AskRep h C room base s a) (slot : UInt64) (y : Ptr)
     (out : y.toNat < C.run.toNat + 384 ∨ C.run.toNat + 384 + h.asks.headSize ≤ y.toNat) :
     (headed h C.run slot a s).mem y = s.mem y := by
@@ -121,10 +121,10 @@ private theorem headed_mem {pid : Pubkey} {C : Ctx n c ms sg ix pid} {room : Nat
     omega)
   exact DslCreateRecord.writeWords_outside (n := h.asks.headSize) (by omega) (fun inside => by
     unfold inSpanNat at inside
-    omega) _ s (fits.head ..)
+    omega) _ s (fits.head _ _ _)
 
 /-- The memory then holds the data of the call. -/
-theorem headed_data {pid : Pubkey} {C : Ctx n c ms sg ix pid} {room : Nat} (fits : Fits h room)
+theorem headed_data {C : Ctx n c ms sg ix pid} {room : Nat} (fits : Fits h room)
     {base s : SvmState} {a : Ask α σ} (asked : AskRep h C room base s a) (asking : Asking h C s a) (slot : UInt64) :
     memReadBytes (headed h C.run slot a s).mem (C.run + 384)
       (h.asks.headSize + a.asked.offers.length * h.asks.offerSize) = (h.callData a.asked slot).data.toList := by
@@ -143,7 +143,7 @@ theorem headed_data {pid : Pubkey} {C : Ctx n c ms sg ix pid} {room : Nat} (fits
       (h.asks.head a.asked.read slot (UInt64.ofNat a.asked.offers.length)).words s (zeros h.asks.headSize)
       (by omega) (by
         rw [zerosSize]
-        exact fits.head ..) (by
+        exact fits.head _ _ _) (by
         rw [zerosSize]
         exact asked.head)
     rw [zerosSize] at this
@@ -153,7 +153,7 @@ theorem headed_data {pid : Pubkey} {C : Ctx n c ms sg ix pid} {room : Nat} (fits
     refine (List.map_id _).symm.trans (List.map_congr_left fun p _ => ?_)
     exact Prod.ext (UInt64.add_zero _).symm rfl
   have held := h.data_held a.asked slot (s := headed h C.run slot a s) (p := C.run + 384) (by omega)
-    (fits.head ..) asking.placed headHeld fun j w at_j => by
+    (fits.head _ _ _) asking.placed headHeld fun j w at_j => by
       have lt : j < a.asked.offers.length := (List.getElem?_eq_some_iff.mp at_j).1
       have end_ : (j + 1) * h.asks.offerSize ≤ 8 * h.asks.offerSize := Nat.mul_le_mul_right _ (by omega)
       rw [Nat.succ_mul] at end_
@@ -173,8 +173,6 @@ theorem headed_data {pid : Pubkey} {C : Ctx n c ms sg ix pid} {room : Nat} (fits
   rw [h.callData_size] at held
   rw [← held]
   exact (Handler.bytes_ofFn ..).trans Array.toList_ofFn.symm
-
-variable {pid : Pubkey}
 
 theorem offers_len {room : Nat} (fits : Fits h room) {m : Nat} (few : m ≤ 8) :
     (UInt64.ofNat h.asks.headSize + UInt64.ofNat m * UInt64.ofNat h.asks.offerSize).toNat =
@@ -281,7 +279,7 @@ private theorem kept_mem {run : Ptr} (g : γ) (after : SvmState) (small : InMemo
   have at288 : (run + 288).toNat = run.toNat + 288 := u64_add_toNat_noWrap (by
     change run.toNat + 288 < _
     omega)
-  exact (writeU64_mem_outside _ _ y _ (by omega) (by omega)).trans
+  exact (SvmState.writeU64_mem_outside _ _ y _ (by omega) (by omega)).trans
     (InMemory.outside after (run + 288) g y (by omega) (by omega))
 
 /-- After the call the memory holds the state in which the pass over the answers starts. -/
@@ -483,7 +481,7 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
       change (run + 288).toNat + _ < _
       omega) fun y lo hi => ?_).trans (InMemory.read_write _ _ _ (by omega))
     change (run + 288).toNat ≤ y.toNat at lo
-    exact writeU64_mem_outside _ _ y _ (by omega) (by omega)
+    exact SvmState.writeU64_mem_outside _ _ y _ (by omega) (by omega)
   case taker =>
     exact holds _ _ rfl (fun e member yes eq => (fits.notPassed e member yes).1
       (DslPdaExt.prefixIndex_injective (hLen := count) eq)) asked.taker

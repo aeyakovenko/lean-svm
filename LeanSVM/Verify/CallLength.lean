@@ -17,7 +17,7 @@ open LeanSVM.Verify.Handler (off_header slot_facts info_slot)
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
 private theorem metas_linked : ∀ (es : List MetaEntry) (p : Ptr) (s t : SvmState),
-    CpiInvokeAuto.writeMetasList p es s = .ok () t → t.linkedCalleeProgs = s.linkedCalleeProgs
+    writeMetasList p es s = .ok () t → t.linkedCalleeProgs = s.linkedCalleeProgs
   | [], _, _, _, run => by
     cases run
     rfl
@@ -28,7 +28,7 @@ private theorem metas_linked : ∀ (es : List MetaEntry) (p : Ptr) (s t : SvmSta
     rfl
 
 private theorem infos_linked : ∀ (views : List AccountView) (p : Ptr) (s t : SvmState),
-    CpiInvokeAuto.writeInfosList p views s = .ok () t → t.linkedCalleeProgs = s.linkedCalleeProgs
+    writeInfosList p views s = .ok () t → t.linkedCalleeProgs = s.linkedCalleeProgs
   | [], _, _, _, run => by
     cases run
     rfl
