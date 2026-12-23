@@ -4,7 +4,7 @@ import LeanSVM.Svm.CheckerPdaFixtures.Program
 # LeanSVM.Svm.CheckerPdaFixtures.Audit
 
 Promise half of the fixture:
-- Both entry points check the address first, and a proposal and a voter have one record.
+- The entry points check the address first, and a proposal and a voter have one record.
 - The two handlers store only the bump that the search found.
 - If a record holds the found bump, the hot path accepts it only at the one address.
 

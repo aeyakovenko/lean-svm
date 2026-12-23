@@ -13,7 +13,7 @@ set_option autoImplicit false
 namespace LeanSVM.Svm.CheckerPdaFixtures.Impl
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
-open LeanSVM.Svm.DeclExt
+open LeanSVM.Svm.DeclExt LeanSVM.Verify.DslBoundCpiExt
 
 /-- The one vote record (account 1) of a proposal (account 0) and a voter (account 2). -/
 def voteRecord : PdaCheck (Fin 3) where
@@ -39,5 +39,26 @@ def changeVote : VerifiedHandler (Fin 3) 8 UInt64 Unit where
   compute := fun _ _ => Query.Scalar.pure ()
   fields  := fun choice _ _ => Writes.put 0 choice Writes.nil
   event   := fun choice _ _ => ⟨2, choice, 0, 0, 0⟩
+
+/-- The treasury (account 0) of the program. -/
+def treasury : PdaCheck (Fin 4) where
+  tag     := 0x53455254
+  account := 0
+
+/-- One token from account 1 to account 2, in the name of the treasury. -/
+def giveOne : BoundCpiSpecExt (Fin 4) Unit Unit :=
+  .unsigned (.const splTokenProgId) 3 256 16
+    (fun _ _ _ => IxBytes.u8 3 (IxBytes.u64 1 IxBytes.nil))
+    (fun _ _ _ => BoundEntries.cons 1 true false (BoundEntries.cons 2 true false
+      (BoundEntries.cons 0 false true BoundEntries.nil)))
+
+/-- Anyone may ask. No account of the program changes. -/
+def give (_ : UInt64) : DslMultiWrite.VerifiedHandlerN 0 (Fin 4) 0 Unit Unit where
+  targets := fun i => i.elim0
+  specs   := []
+  read    := Query.pure ()
+  compute := fun _ _ => Query.Scalar.pure ()
+  fields  := fun i => i.elim0
+  event   := fun _ _ _ => ⟨3, 1, 0, 0, 0⟩
 
 end LeanSVM.Svm.CheckerPdaFixtures.Impl

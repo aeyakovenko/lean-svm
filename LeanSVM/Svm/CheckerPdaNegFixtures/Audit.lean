@@ -1,12 +1,14 @@
 import LeanSVM.Svm.CheckerPdaFixtures.Impl
 import LeanSVM.Verify.DslPdaFind
 import LeanSVM.Verify.DslPdaGivenBump
+import LeanSVM.Verify.DslPdaSigner
 
 /-!
 # LeanSVM.Svm.CheckerPdaNegFixtures.Audit
 
 Negative fixture: what a program must not use. The modules `DslPdaFind`, `DslPdaExtSpec`, `DslPdaExtCore` and
 `DslPdaGivenBump` are not on the audited declaration surface, so the audit check must reject each definition here.
+`PdaSigner` is on the surface, but a program must not get one without a check.
 -/
 
 set_option autoImplicit false
@@ -34,5 +36,16 @@ def usesGivenBump (x : Query.Inputs (Fin 3)) : Prop :=
 /-- `withBump` itself, without the gate. -/
 def usesWithBump (x : Query.Inputs (Fin 3)) : Prop :=
   (voteRecord.withBump (.field 1 8)).expected.get x = x.key 1
+
+/-- A signer without a check, for a bump of the author's choice. -/
+def forgedSigner : PdaSigner (Fin 3) := by
+  constructor
+  · exact voteRecord.toPdaSeeds
+  · exact 254
+
+def usesForgedSigner : Prop := forgedSigner.bump = 254
+
+/-- The signer for theorems, on inputs that no check has seen. -/
+def usesSignerOfInputs (x : Query.Inputs (Fin 3)) : Prop := (voteRecord.gate.signer x).bump = 254
 
 end LeanSVM.Svm.CheckerPdaNegFixtures.Audit

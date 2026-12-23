@@ -6,8 +6,10 @@ import LeanSVM.Svm.CheckerPdaNegFixtures.Audit
 # LeanSVM.Svm.CheckerPdaTest
 
 The PDA checks are on the audited declaration surface, their internals are not (`lean-svm#137`):
-1. a downstream program that uses `entryWithPda`, a `PdaCheck` and its `storedBump` passes `#audit_check`,
-2. an `Audit` module that reads seeds or a bump without a bounds check, or takes a bump from anywhere, fails.
+1. a downstream program that uses `entryWithPda`, `Handler.signedEntry`, a `PdaCheck` and its `storedBump` passes
+   `#audit_check`,
+2. an `Audit` module that reads seeds or a bump without a bounds check, or takes a bump from anywhere, fails,
+   and so does one that builds a signer without a check.
 -/
 
 set_option autoImplicit false
@@ -24,7 +26,9 @@ open LeanSVM.Svm.Checker in
      "Audit.usesUncheckedTable reaches forbidden constant LeanSVM.Verify.DslPdaExt.PdaSeeds.writeTable",
      "Audit.usesUncheckedBump reaches forbidden constant LeanSVM.Verify.DslPdaExt.PdaBump.read",
      "Audit.usesGivenBump reaches forbidden constant LeanSVM.Verify.DslPdaExt.VerifiedPdaCheckExt.gate",
-     "Audit.usesWithBump reaches forbidden constant LeanSVM.Verify.DslPdaExt.PdaCheck.withBump"]
+     "Audit.usesWithBump reaches forbidden constant LeanSVM.Verify.DslPdaExt.PdaCheck.withBump",
+     "Audit.forgedSigner reaches forbidden constant", "DslPdaExt.PdaSigner.mk",
+     "Audit.usesSignerOfInputs reaches forbidden constant LeanSVM.Verify.DslPdaExt.PdaGate.signer"]
   for message in expected do
     unless errors.any fun e => (e.splitOn message).length > 1 do
       throwError "expected an error with `{message}`, got {errors}"

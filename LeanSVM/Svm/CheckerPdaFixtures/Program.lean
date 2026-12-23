@@ -1,4 +1,5 @@
 import LeanSVM.Svm.CheckerPdaFixtures.Impl
+import LeanSVM.Verify.SignedHandlerForm
 import LeanSVM.Verify.Transaction
 
 /-!
@@ -19,6 +20,9 @@ def voteEntry (input : Ptr) : SolanaM Unit :=
 def changeVoteEntry (input : Ptr) : SolanaM Unit :=
   unroll_entry (entryWithPda 3 (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ => changeVote.run noClock) input)
 
+def giveEntry (input : Ptr) : SolanaM Unit :=
+  unroll_entry (Handler.signedEntry treasury give giveOne noClock (input := input))
+
 /-- `voteEntry` as the program `pid`. Anyone may sign, but nobody has a private key for `record`. -/
 def voteProgram (pid record : Pubkey) : Deployment :=
   .anyone pid voteEntry (fun k => k = record) (fun k => k = record)
@@ -30,7 +34,8 @@ def changeVoteProgram (pid record : Pubkey) : Deployment :=
 /-- The entry points are the check in front of the handler. -/
 def EntriesCheckFirst : Prop :=
   (∀ input, voteEntry input = entryWithPda 3 voteRecord (fun bump => (castVote bump).run noClock) input) ∧
-  ∀ input, changeVoteEntry input =
-    entryWithPda 3 (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ => changeVote.run noClock) input
+  (∀ input, changeVoteEntry input =
+    entryWithPda 3 (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ => changeVote.run noClock) input) ∧
+  ∀ input, giveEntry input = Handler.signedEntry treasury give giveOne noClock (input := input)
 
 end LeanSVM.Svm.CheckerPdaFixtures.Program

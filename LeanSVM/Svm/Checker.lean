@@ -76,6 +76,7 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.TokenWords,
     `LeanSVM.Verify.HandlerForm,
     `LeanSVM.Verify.HandlerClosesForm,
+    `LeanSVM.Verify.SignedHandlerForm,
     `LeanSVM.Verify.VerifiedHandler,
     `LeanSVM.Verify.VerifiedCpiHandler,
     `LeanSVM.Verify.DslArith,
@@ -101,6 +102,7 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslPdaCanonical,
     `LeanSVM.Verify.DslPdaStoredBump,
     `LeanSVM.Verify.DslPdaExt,
+    `LeanSVM.Verify.DslPdaSigner,
     `LeanSVM.Verify.DslSplForwardCore,
     `LeanSVM.Verify.DslSplForwardBridge,
     `LeanSVM.Verify.DslSplForwardCall,
@@ -119,6 +121,8 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslFeedsChainlink,
     `LeanSVM.Verify.DslCpiBind,
     `LeanSVM.Verify.DslBoundCpiCore,
+    `LeanSVM.Verify.DslCallSigner,
+    `LeanSVM.Verify.DslBoundCpiInvoke,
     `LeanSVM.Verify.DslBoundCpiExt,
     `LeanSVM.Verify.DslCalleeComp,
     `LeanSVM.Verify.DslCalleeCompIff,
@@ -364,6 +368,13 @@ private def uncheckedCalls : List Name :=
     `LeanSVM.Verify.DslTrailAndMatcher.sendMatcher,
     `LeanSVM.Verify.DslTrailAndMatcher.sendMatcher1 ]
 
+/-- What gives a `PdaSigner` without a check. A program gets a signer only from an address check (`Handler.signedEntry`,
+    `entryWithSigner`), so its own code must name neither of these. The constructor is private, but `by constructor`
+    still finds it. `PdaGate.signer` is for theorems: on made-up inputs it gives a signer for any stored bump. -/
+private def buildsSigner (d : Name) : Bool :=
+  privateToUserName? d == some `LeanSVM.Verify.DslPdaExt.PdaSigner.mk ||
+    d == `LeanSVM.Verify.DslPdaExt.PdaGate.signer
+
 /-- What a promise may name of `LeanSVM.Runtime`: the type of one call in a history (`TxEntry.ours`), and which program,
     accounts and data the call had. They are data. Only an `Audit` declaration of the program may name them. All other
     constants of the module follow the usual rules, so a promise reaches neither the function that builds this record
@@ -405,7 +416,7 @@ partial def walkReach (env : Environment) (pfx : Name) (roots : List Name)
         match modOf env d with
         | some m =>
           if isCoreMod m then pure ()
-          else if uncheckedCalls.contains d then bad := (n, d) :: bad
+          else if uncheckedCalls.contains d || buildsSigner d then bad := (n, d) :: bad
           else if fromAudit && m == `LeanSVM.Runtime && callRecord.contains d then named := d :: named
           else if inChainMod then
             if m == `LeanSVM.Svm.Chain then stack := d :: stack
