@@ -620,7 +620,8 @@ theorem askWork_works : ∀ (run legPtr data pt pm : Ptr) (o : Nat) (st : St) (a
           [(24, 0), (32, 8), (40, 16), (48, 24), (56, 32), (64, 40)] s3 =
         .ok () (Contract.writeWords (run + UInt64.ofNat o) s3 (core.asks.offerWords v).words) := by
       have value : ∀ (off x : UInt64), off.toNat + 8 ≤ 72 → off.toNat % 8 = 0 →
-          (outWords r).reverse.lookup off = some x → s3.readU64 (run + UInt64.ofNat 880 + 352 + off) = x := fun off x le even is => by
+          (outWords r).reverse.lookup off = some x →
+          s3.readU64 (run + UInt64.ofNat 880 + 352 + off) = x := fun off x le even is => by
         rw [outKept off le, outRead off le even, is]
         rfl
       have are := giveCopied s3 (run + UInt64.ofNat 880 + 352) v
@@ -662,5 +663,30 @@ theorem askWork_works : ∀ (run legPtr data pt pm : Ptr) (o : Nat) (st : St) (a
     refine ⟨(), s3, rfl, finish s3 (Touch.refl s3) fun v is => ?_⟩
     rw [none_] at is
     cases is
+
+/-! ### In the shape of `AskWorks` -/
+
+/-- `Ask.AskWorks` with where the data, the leg and the two records lie. -/
+def AskWorksPlaced (room : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit) : Prop :=
+  ∀ (run legPtr data pt pm : Ptr) (o : Nat) (st : St) (a : Read) (leg : Order) (row : MarketAsk) (p q : Pos)
+    (s : SvmState),
+    run.toNat + stackSize core + room ≤ STACK_MEM_HI.toNat →
+    384 + core.asks.headSize ≤ o → o ≤ zeroAt core →
+    Above legPtr 18 → Above data core.reads.market.minSize.toNat →
+    (Above pt 96 ∨ (run.toNat ≤ pt.toNat ∧ pt.toNat + 96 ≤ run.toNat + stackSize core)) →
+    (Above pm 96 ∨ (run.toNat ≤ pm.toNat ∧ pm.toNat + 96 ≤ run.toNat + stackSize core)) →
+    (∀ t, Touch run (fun k => stackSize core ≤ k ∧ k < stackSize core + room) s t →
+      core.reads.leg.run legPtr t = .ok leg t ∧ InMemory.read t (run + 96) = a ∧ InMemory.read t (run + 192) = st ∧
+        core.reads.row.run data t = .ok row t ∧ core.reads.position.run pt t = .ok p t ∧
+        core.reads.position.run pm t = .ok q t) →
+    Matches (work (run + UInt64.ofNat (stackSize core)) run legPtr data pt pm (run + UInt64.ofNat o) s)
+      (askResult core st a leg row p q)
+      fun r _ s' => Touch run (AskWrites core room o leg) s s' ∧ InMemory.read s' (run + 192) = r.1 ∧
+        ∀ w, r.2 = some w → readByteArray s (run + UInt64.ofNat o) core.asks.offerSize = zeros core.asks.offerSize →
+          readByteArray s' (run + UInt64.ofNat o) core.asks.offerSize = put (zeros core.asks.offerSize) 0 w
+
+theorem askWork_is : AskWorksPlaced 944 askWork :=
+  fun run legPtr data pt pm o st a leg row p q s on low high legAbove dataAbove ptAt pmAt reads =>
+    askWork_works run legPtr data pt pm o st a leg row p q s on low high legAbove dataAbove ptAt pmAt reads
 
 end CoreSpike
