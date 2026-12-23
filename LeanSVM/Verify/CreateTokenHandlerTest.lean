@@ -10,6 +10,9 @@ import LeanSVM.Verify.TypedRecord
 `initPool` creates the vault, a token account at an address of the program, and writes its address, the mint and the
 bump into the pool. `succeeds` says when the instruction goes through and `made` what it then did. `refused` shows one
 call that it turns down: a vault that already has data.
+
+`possible`: the premises of `succeeds` can hold together. There is a chain that meets all of them. The one fact that is
+assumed there is that `vault` is the address of its seeds: it is a SHA-256 search, which the kernel cannot compute.
 -/
 set_option autoImplicit false
 
@@ -165,6 +168,124 @@ theorem refused (d : Deployment) {calls : List CpiCall} (bounds : AgaveTxBounds 
   fun success => by
     obtain ⟨_, created, -⟩ := made d bounds success
     exact used created.unused.2
+
+/-! ### A chain on which all of it holds -/
+
+def poolKey : Pubkey := ⟨1, 0, 0, 0⟩
+def adminKey : Pubkey := ⟨2, 0, 0, 0⟩
+def mintKey : Pubkey := ⟨3, 0, 0, 0⟩
+def programKey : Pubkey := ⟨4, 0, 0, 0⟩
+
+/-- The six accounts, the vault at `vault`. -/
+def metas (vault : Pubkey) : List TxAccMeta :=
+  [⟨poolKey, true⟩, ⟨vault, true⟩, ⟨adminKey, true⟩, ⟨systemProgId, false⟩, ⟨splTokenProgId, false⟩,
+    ⟨mintKey, false⟩]
+
+def poolAccount : ChainAcct :=
+  { key := poolKey, owner := programKey, lamports := 1000000, data := ⟨(List.replicate 72 0).toArray⟩ }
+
+def adminAccount : ChainAcct :=
+  { key := adminKey, owner := systemProgId, lamports := 1000000000, data := ByteArray.empty }
+
+def mintAccount : ChainAcct :=
+  { key := mintKey, owner := splTokenProgId, lamports := 1000000,
+    data := ⟨((List.replicate 82 0).set 45 1).toArray⟩ }
+
+/-- A blank pool, an admin with SOL and an initialised mint. Nothing is anywhere else, so nothing is at the vault. -/
+def chain : Chain where
+  accts k := if k = poolKey then some poolAccount else if k = adminKey then some adminAccount
+    else if k = mintKey then some mintAccount else none
+  keysConsistent k a found := by
+    split at found
+    · next same =>
+      cases found
+      exact same.symm
+    split at found
+    · next same =>
+      cases found
+      exact same.symm
+    split at found
+    · next same =>
+      cases found
+      exact same.symm
+    cases found
+
+def one : ByteArray := ⟨#[0]⟩
+
+/-- On `chain` every premise of `succeeds` about the accounts holds, for a `vault` that is the address of its seeds and
+none of the other five accounts. -/
+theorem possible (vault : Pubkey)
+    (atSeeds : vaultAccount.address.matchesPda (trailingInputs chain (metas vault) [adminKey] one programKey
+      (prefixIndex Init.count (Nat.le_refl _)) Init.count) = true)
+    (apart : vault ≠ poolKey ∧ vault ≠ adminKey ∧ vault ≠ mintKey ∧ vault ≠ systemProgId ∧
+      vault ≠ splTokenProgId) :
+    AgaveTxBounds chain (metas vault) [adminKey] one ∧ (((metas vault).take Init.count).map TxAccMeta.key).Nodup ∧
+      Allowed (trailingInputs chain (metas vault) [adminKey] one programKey
+        (prefixIndex Init.count (Nat.le_refl _)) Init.count) [adminKey] chain.rent := by
+  obtain ⟨notPool, notAdmin, notMint, notSystem, notToken⟩ := apart
+  have absent : chain.acctOrEmpty vault = emptyChainAcct vault := by
+    simp only [Chain.acctOrEmpty, chain, notPool, notAdmin, notMint, ↓reduceIte]
+    rfl
+  have pool : chain.acctOrEmpty poolKey = poolAccount := rfl
+  have admin : chain.acctOrEmpty adminKey = adminAccount := rfl
+  have mint : chain.acctOrEmpty mintKey = mintAccount := rfl
+  refine ⟨⟨show 6 ≤ 255 by decide, fun m member => ?_, ?_⟩, ?_, ?_⟩
+  · simp only [metas, List.mem_cons, List.not_mem_nil, or_false] at member
+    rcases member with rfl | rfl | rfl | rfl | rfl | rfl
+    · decide +kernel
+    · change (chain.acctOrEmpty vault).data.size + _ < _
+      rw [absent]
+      change 0 + ABI.accStrideRoundAdd.toNat < 2 ^ 64
+      decide +kernel
+    all_goals decide +kernel
+  · simp +decide [txAccSpecs, txAccSpecsAux, findKeyIdx, metaIsWritable, metas, pool, admin, mint, absent,
+      totalAccsBytes, accOffsetNat, SerializedAccSpec.stride, show poolKey ≠ vault from Ne.symm notPool,
+      show vault ≠ systemProgId from notSystem, show vault ≠ splTokenProgId from notToken,
+      show vault ≠ mintKey from notMint, show vault ≠ adminKey from notAdmin]
+    simp only [show chain.acctOrEmpty systemProgId = emptyChainAcct systemProgId from rfl,
+      show chain.acctOrEmpty splTokenProgId = emptyChainAcct splTokenProgId from rfl, emptyChainAcct, poolAccount,
+      adminAccount, mintAccount]
+    decide +kernel
+  · change [poolKey, vault, adminKey, systemProgId, splTokenProgId, mintKey].Nodup
+    simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or, List.nodup_nil,
+      not_false_eq_true, and_true]
+    exact ⟨⟨Ne.symm notPool, by decide, by decide, by decide, by decide⟩, ⟨notAdmin, notSystem, notToken, notMint⟩,
+      ⟨by decide, by decide, by decide⟩, ⟨by decide, by decide⟩, by decide⟩
+  · have writable : metaIsWritable (metas vault) vault = true := by
+      simp [metaIsWritable, metas]
+    have adminWritable : metaIsWritable (metas vault) adminKey = true := by
+      simp [metaIsWritable, metas]
+    refine
+      { poolOurs := ⟨rfl, show (1000000 : UInt64) ≠ 0 by decide⟩
+        poolWritable := rfl
+        poolBlank := ⟨rfl, by
+          change byteArrayReadU64 poolAccount.data 0 = 0
+          decide +kernel⟩
+        adminSigns := rfl
+        different := ⟨Ne.symm notPool, show poolKey ≠ mintKey by decide, notMint⟩
+        vault :=
+          { atItsAddress := atSeeds
+            seedsInside := ⟨trivial, trivial, trivial, trivial⟩
+            system := rfl
+            signs := List.mem_singleton.mpr rfl
+            different := Ne.symm notAdmin
+            writable := ⟨adminWritable, writable⟩
+            unused := ?_
+            pays := fun _ => ⟨rfl, rfl, rfl, ?_⟩
+            rent := ⟨by decide, by decide, .inr rfl⟩
+            tokenProgram := rfl
+            mintOwned := rfl
+            mintSize := rfl
+            mintReady := rfl
+            plain := show mintKey ≠ nativeMintPubkey by decide } }
+    · change (chain.acctOrEmpty vault).owner = systemProgId ∧ (chain.acctOrEmpty vault).data.size = 0 ∧
+        (chain.acctOrEmpty vault).executable = false
+      rw [absent]
+      exact ⟨rfl, rfl, rfl⟩
+    · change rentExemptMinBalance chain.rent 165 ≤ (chain.acctOrEmpty vault).lamports.toNat + 1000000000
+      rw [absent]
+      change rentExemptMinBalance chain.rent 165 ≤ 0 + 1000000000
+      decide +kernel
 
 end LeanSVM.Verify.CreateTokenHandlerTest
 

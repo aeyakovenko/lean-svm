@@ -210,7 +210,7 @@ private theorem init_called (R : Ready b s) (full : b.nonDup j = true)
         have same : z ≠ x.dataPtr + 108 := fun h => by
           have := congrArg UInt64.toNat h
           omega
-        rw [show ∀ (mem : Ptr → UInt8) v, memWriteU8 mem (x.dataPtr + 108) v z = mem z from fun _ _ => if_neg (mt
+        rw [show ∀ (mem : Ptr → UInt8) v, memWriteU8 mem (x.dataPtr + 108) v z = mem z from fun _ _ => ite_eq_right (mt
             eq_of_beq same),
           memZeroBytes_outside _ _ z 93 (by omega) (fun h => by
             unfold inSpanNat at h
