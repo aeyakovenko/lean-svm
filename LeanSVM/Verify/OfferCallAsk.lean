@@ -38,11 +38,15 @@ def AskWrites (room o : Nat) (leg : L) (k : Nat) : Prop :=
 
 /-- `work` of `askBody` succeeds exactly when `askResult` does. Then memory holds that state, and the offer if the
 market is traded and its place held zeros. It writes nothing else. It can count on reading the same values after it
-has written its `room`. -/
+has written its `room`. The leg and the market's data lie above the stack, and each of the two records lies there too or
+in the frame (the zero record), so a work may copy what it reads into its `room`. -/
 def AskWorks (room : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit) : Prop :=
   ∀ (run legPtr data pt pm : Ptr) (o : Nat) (st : σ) (a : α) (leg : L) (row : M) (p q : P) (s : SvmState),
     run.toNat + stackSize h + room ≤ STACK_MEM_HI.toNat →
     384 + h.asks.headSize ≤ o → o ≤ zeroAt h →
+    Above legPtr ll → Above data h.reads.market.minSize.toNat →
+    Above pt lr ∨ (run.toNat ≤ pt.toNat ∧ pt.toNat + lr ≤ run.toNat + stackSize h) →
+    Above pm lr ∨ (run.toNat ≤ pm.toNat ∧ pm.toNat + lr ≤ run.toNat + stackSize h) →
     (∀ t, Touch run (fun k => stackSize h ≤ k ∧ k < stackSize h + room) s t →
       h.reads.leg.run legPtr t = .ok leg t ∧ InMemory.read t (run + 96) = a ∧ InMemory.read t (run + 192) = st ∧
         h.reads.row.run data t = .ok row t ∧ h.reads.position.run pt t = .ok p t ∧
@@ -62,7 +66,7 @@ theorem put_zero (d : ByteArray) (w : LeanSVM.Writes) : applyWordsBytes d w.word
 
 /-- `askInPlace` does what `AskWorks` asks. -/
 theorem askInPlace_works (room : Nat) (fits : Fits h room) : AskWorks h room (askInPlace h) := by
-  intro run legPtr data pt pm o st a leg row p q s on low high reads
+  intro run legPtr data pt pm o st a leg row p q s on low high _ _ _ _ reads
   obtain ⟨legRun, readIs, stateIs, rowRun, pRun, qRun⟩ := reads s (Touch.refl s)
   have stateFits := fits.state
   have spare := fits.spare
@@ -184,6 +188,37 @@ theorem askResult_shape {st : σ} {a : α} {leg : L} {row : M} {p q : P} {r : σ
       rw [offered] at is
       cases is
       exact .inr ⟨rfl, v, rfl⟩
+
+omit [InMemory α] [InMemory σ] [InMemory γ] in
+/-- The record of a position lies in its account, above the stack, or it is the zero record of the frame. -/
+theorem position_above {s : SvmState} {t : Table n} {head none run : Ptr} {T : ByteArray} (w : Window s head T)
+    (low : STACK_MEM_HI.toNat ≤ head.toNat) (holds : OfferCall.Inside t T) (hl : lr = t.size.toNat)
+    (frame : run.toNat ≤ none.toNat ∧ none.toNat + lr ≤ run.toNat + stackSize h)
+    {found : Option Nat} (lt : ∀ j, found = some j → j < t.count.toNat) :
+    let p := if slotOr found t.count < t.count then head + t.first + slotOr found t.count * t.size else none
+    Above p lr ∨ (run.toNat ≤ p.toNat ∧ p.toNat + lr ≤ run.toNat + stackSize h) := by
+  intro p
+  cases found with
+  | none =>
+    have no : ¬ t.count < t.count := fun x => by
+      have := UInt64.lt_iff_toNat_lt.mp x
+      omega
+    have e : p = none := ite_eq_right no
+    rw [e]
+    exact .inr frame
+  | some j =>
+    have l := lt j rfl
+    have val : (UInt64.ofNat j).toNat = j := UInt64.toNat_ofNat_of_lt' (Nat.lt_trans l t.count.toNat_lt)
+    have less : UInt64.ofNat j < t.count := UInt64.lt_iff_toNat_lt.mpr (by omega)
+    have e : p = head + UInt64.ofNat (recAt t j) := by
+      change (if UInt64.ofNat j < t.count then head + t.first + UInt64.ofNat j * t.size else none) = _
+      rw [ite_eq_left less, record_ptr, val]
+    have inside := rec_le holds l
+    have fit := w.fit
+    have at' : (head + UInt64.ofNat (recAt t j)).toNat = head.toNat + recAt t j :=
+      u64_add_ofNat_toNat_noWrap (by omega)
+    rw [e]
+    exact .inl ⟨by omega, by omega⟩
 
 /-! ## One turn -/
 
@@ -466,9 +501,33 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
           omega)
     · exact position_window h atT.2.2.2.2.1.2 need.takerHolds fits.taker.size.1 zeroKept zeroFit jtLt
     · exact position_window h atT.2.2.2.2.2.2 need.makerHolds fits.maker.size.1 zeroKept zeroFit jmLt
+  -- where `work` finds it
+  have aboveLeg : Above (C.ixPtr + UInt64.ofNat (h.reads.legFirst + i * ll)) ll := by
+    have high := at3.1.static.ixHigh
+    have fit := at3.1.static.ixFit
+    have at' : (C.ixPtr + UInt64.ofNat (h.reads.legFirst + i * ll)).toNat =
+        C.ixPtr.toNat + (h.reads.legFirst + i * ll) := u64_add_ofNat_toNat_noWrap (by omega)
+    exact ⟨by omega, by omega⟩
+  have aboveData : Above (AccountView.dataPtr (C.b.slotPtr (n + i))) h.reads.market.minSize.toNat := by
+    have here := at3.2.2.2.1 i lt (by
+        rw [he]
+        exact full)
+    rw [he] at here
+    have low' := (PassedWalk.data_bounds (b := C.b) here.1).1
+    have fit : (AccountView.dataPtr (C.b.slotPtr (n + i))).toNat + e.acct.data.size < 2 ^ 64 := here.2.fit
+    have := market.2.2.1
+    exact ⟨low', by omega⟩
+  have zeroIn : C.run.toNat ≤ (C.run + UInt64.ofNat (zeroAt h)).toNat ∧
+      (C.run + UInt64.ofNat (zeroAt h)).toNat + lr ≤ C.run.toNat + stackSize h := by
+    rw [at_run (runSmall _ (by omega))]
+    omega
+  have aboveT := position_above h at3.2.2.2.2.1.2 (PassedWalk.data_bounds (b := C.b) at3.2.2.2.2.1.1).1
+    need.takerHolds fits.taker.size.1 zeroIn jtLt
+  have aboveM := position_above h at3.2.2.2.2.2.2 (PassedWalk.data_bounds (b := C.b) at3.2.2.2.2.2.1).1
+    need.makerHolds fits.maker.size.1 zeroIn jmLt
   have ran := works C.run (C.ixPtr + UInt64.ofNat (h.reads.legFirst + i * ll))
     (AccountView.dataPtr (C.b.slotPtr (n + i))) _ _ at_ a.asked.state a.asked.read (h.legOf C.x i)
-    (h.reads.row.eval e.acct.data) _ _ s3 on (by omega) (by omega) stable
+    (h.reads.row.eval e.acct.data) _ _ s3 on (by omega) (by omega) aboveLeg aboveData aboveT aboveM stable
   have model : h.askOne C.x a.asked (e, i) =
       askResult h a.asked.state a.asked.read (h.legOf C.x i) (h.reads.row.eval e.acct.data)
         (h.positionAt h.reads.taker (C.x.acct h.reads.taker.acc).data jt)
