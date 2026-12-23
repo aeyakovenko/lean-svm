@@ -240,6 +240,10 @@ instructions, succeeds or fails as a whole, and removes accounts with 0 lamports
 relations (`ChainTrace`, `DslChainReach` and others) take one instruction per transaction: do not use them for
 new promises.
 
+A promise that relies on a record of one other program (a governance proposal, a price) assumes so in
+`TransactionsKeeping d other keeps` (`LeanSVM/Verify/TransactionKeeping.lean`): you trust that program and whoever
+can upgrade it.
+
 NOT covered by `Transactions`, so a promise says nothing about these:
 
 - The program calling itself does not run its code again. Such a call is unconstrained and may change anything

@@ -27,33 +27,37 @@ structure Kept (d : Deployment) (allowed : List TxAccMeta → List Pubkey → By
 
 /-! ### A history as one path -/
 
-private inductive Path (d : Deployment) : Chain → List TxEntry → Chain → Prop where
-  | nil (c : Chain) : Path d c [] c
-  | entry {c c' c'' e es} (step : EntryStep d c e c') (rest : Path d c' es c'') : Path d c (e :: es) c''
-  | reap {c c'' es} (rest : Path d (reapZeroLamportAccounts c) es c'') : Path d c es c''
-  | time {c c' c'' es} (slot : c.slot.toNat ≤ c'.slot.toNat) (accts : c'.accts = c.accts) (rest : Path d c' es c'') :
-      Path d c es c''
+/-- The entries of a history in one row, with the removals of empty accounts and the passing of time between
+    them. `R` is what one entry may do. -/
+inductive HistoryPath (R : Chain → TxEntry → Chain → Prop) : Chain → List TxEntry → Chain → Prop where
+  | nil (c : Chain) : HistoryPath R c [] c
+  | entry {c c' c'' e es} (step : R c e c') (rest : HistoryPath R c' es c'') : HistoryPath R c (e :: es) c''
+  | reap {c c'' es} (rest : HistoryPath R (reapZeroLamportAccounts c) es c'') : HistoryPath R c es c''
+  | time {c c' c'' es} (slot : c.slot.toNat ≤ c'.slot.toNat) (accts : c'.accts = c.accts)
+      (rest : HistoryPath R c' es c'') : HistoryPath R c es c''
 
-private theorem Path.of_entries {mid c'' : Chain} {entries es : List TxEntry}
-    (run : ReachChain (EntryStep d) c mid entries) (rest : Path d (reapZeroLamportAccounts mid) es c'') :
-    Path d c (entries ++ es) c'' := by
+variable {R : Chain → TxEntry → Chain → Prop}
+
+/-- A whole transaction in front of a path. -/
+theorem HistoryPath.of_entries {mid c'' : Chain} {entries es : List TxEntry} (run : ReachChain R c mid entries)
+    (rest : HistoryPath R (reapZeroLamportAccounts mid) es c'') : HistoryPath R c (entries ++ es) c'' := by
   induction run with
   | nil => exact .reap rest
   | cons step _ ih => exact .entry step (ih rest)
 
-private theorem Path.of_transactions {history : List (List TxEntry)} (run : Transactions d c c' history) :
-    Path d c history.flatten c' := by
+private theorem HistoryPath.of_transactions {history : List (List TxEntry)} (run : Transactions d c c' history) :
+    HistoryPath (EntryStep d) c history.flatten c' := by
   induction run with
   | nil => exact .nil _
   | cons step _ ih =>
     rw [List.flatten_cons]
     cases step with
-    | transaction tx => exact Path.of_entries tx ih
+    | transaction tx => exact HistoryPath.of_entries tx ih
     | timePasses slot accts => exact .time slot accts ih
 
-private theorem Path.split {all : List TxEntry} (path : Path d c all c') :
+private theorem HistoryPath.split {all : List TxEntry} (path : HistoryPath R c all c') :
     ∀ (xs : List TxEntry) (e : TxEntry) (ys : List TxEntry), all = xs ++ e :: ys →
-      ∃ c1 c1', Path d c xs c1 ∧ EntryStep d c1 e c1' ∧ Path d c1' ys c' := by
+      ∃ c1 c1', HistoryPath R c xs c1 ∧ R c1 e c1' ∧ HistoryPath R c1' ys c' := by
   induction path with
   | nil => exact fun xs e ys h => by simp at h
   | entry step rest ih =>
@@ -76,15 +80,31 @@ private theorem Path.split {all : List TxEntry} (path : Path d c all c') :
     obtain ⟨c1, c1', before, found, after⟩ := ih xs e ys h
     exact ⟨c1, c1', .time slot accts before, found, after⟩
 
-private theorem Path.carry (kept : Kept d allowed Inv) {es : List TxEntry} (path : Path d c es c')
+/-- What every entry, every removal of empty accounts and time keep holds at the end of a path. -/
+theorem HistoryPath.carry {es : List TxEntry} (path : HistoryPath R c es c')
+    (entry : ∀ c e c', e.Allowed allowed → Inv c → R c e c' → Inv c')
+    (removeEmpty : ∀ c, Inv c → Inv (reapZeroLamportAccounts c))
+    (time : ∀ c c', c.slot.toNat ≤ c'.slot.toNat → c'.accts = c.accts → Inv c → Inv c')
     (all : ∀ e ∈ es, e.Allowed allowed) (start : Inv c) : Inv c' := by
   induction path with
   | nil => exact start
   | entry step _ ih =>
     exact ih (fun e member => all e (List.mem_cons_of_mem _ member))
-      (kept.entry _ _ _ (all _ List.mem_cons_self) start step)
-  | reap _ ih => exact ih all (kept.removeEmpty _ start)
-  | time slot accts _ ih => exact ih all (kept.time _ _ slot accts start)
+      (entry _ _ _ (all _ List.mem_cons_self) start step)
+  | reap _ ih => exact ih all (removeEmpty _ start)
+  | time slot accts _ ih => exact ih all (time _ _ slot accts start)
+
+/-- Two entries of a path, and the parts before and between them. -/
+theorem HistoryPath.two {all before middle after : List TxEntry} {first second : TxEntry}
+    (path : HistoryPath R c all c') (shape : all = before ++ [first] ++ middle ++ [second] ++ after) :
+    ∃ c1 c1' c2 c2', R c1 first c1' ∧ R c2 second c2' ∧ HistoryPath R c before c1 ∧
+      HistoryPath R c1' middle c2 := by
+  have row : all = (before ++ first :: middle) ++ second :: after := by
+    rw [shape]
+    simp
+  obtain ⟨c2, c2', early, step2, _⟩ := path.split _ _ _ row
+  obtain ⟨c1, c1', head, step1, mid⟩ := early.split before first middle rfl
+  exact ⟨c1, c1', c2, c2', step1, step2, head, mid⟩
 
 /-- Two entries of one history. What is `Kept` carries from the start to right before the first one, and from right
     after the first to right before the second. Both may be in the middle of a transaction. -/
@@ -95,13 +115,10 @@ theorem Transactions.between {history : List (List TxEntry)} (run : Transactions
       ∀ (allowed : List TxAccMeta → List Pubkey → ByteArray → Prop) (Inv : Chain → Prop), Kept d allowed Inv →
         ((∀ e ∈ before, e.Allowed allowed) → Inv c → Inv c1) ∧
         ((∀ e ∈ middle, e.Allowed allowed) → Inv c1' → Inv c2) := by
-  have shape : history.flatten = (before ++ first :: middle) ++ second :: after := by
-    rw [split]
-    simp
-  obtain ⟨c2, c2', early, step2, _⟩ := (Path.of_transactions run).split _ _ _ shape
-  obtain ⟨c1, c1', head, step1, mid⟩ := early.split before first middle rfl
+  obtain ⟨c1, c1', c2, c2', step1, step2, head, mid⟩ := (HistoryPath.of_transactions run).two split
   exact ⟨c1, c1', c2, c2', step1, step2, fun _ _ kept =>
-    ⟨fun all start => head.carry kept all start, fun all start => mid.carry kept all start⟩⟩
+    ⟨fun all start => head.carry kept.entry kept.removeEmpty kept.time all start,
+      fun all start => mid.carry kept.entry kept.removeEmpty kept.time all start⟩⟩
 
 /-! ### The three rules -/
 
