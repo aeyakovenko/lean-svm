@@ -231,24 +231,47 @@ def eval (x : Query.Inputs (Fin n)) (slot : UInt64) : Except UInt64 (List (Pubke
     if v < 2 ^ 64 then .ok (UInt64.ofNat v) else .error Err.arithmeticOverflow
   return g.passed ++ [(x.key w.table.acc, g.head ++ (w.finish a g.state sums).words)]
 
-/-- Static conditions on a walk: every read and write lies inside its window. None depends on a transaction. -/
+/-! ## Static conditions: every read and write lies inside its window. None depends on a transaction.
+
+`svm_passed_walk` proves them as `name.wellFormed`, clause by clause (`name.wf.table`, ...). -/
+
+/-- The table lies inside its account, and `finish` writes inside it. -/
+def TableFits : Prop := ∃ s, (w.table.acc, s) ∈ w.specs ∧ s.writable = true ∧ s.owner = .program ∧
+  w.table.first.toNat + w.table.count.toNat * w.table.size.toNat ≤ s.minSize.toNat ∧
+  ∀ a st sums, Contract.Fits s.minSize.toNat (w.finish a st sums).words
+
+/-- A passed account is writable and the program's, and what is read of it lies inside `la` bytes. -/
+def PassedFits : Prop := w.passed.writable = true ∧ w.passed.owner = .program ∧ w.passed.minSize.toNat = la ∧
+  w.table.accId.toNat + 8 ≤ la ∧ (∀ r ∈ w.backRefs, r.1.toNat + 32 ≤ la) ∧ w.backRefs.length ≤ 8
+
+/-- The steps do not check these, so a passed account may not ask for them. -/
+def Unchecked : Prop := w.passed.signer = false ∧ w.passed.magic = none ∧ ∀ off v, w.passed.tag = some (off, v) →
+  off.toNat + 4 ≤ la
+
+/-- The record views span one record, whose size and offsets the compiled loops can hold. -/
+def RecordFits : Prop := lr = w.table.size.toNat ∧ w.table.size.toNat % 8 = 0 ∧ w.table.size.toNat < 65536 ∧
+  w.table.used.toNat + 1 ≤ w.table.size.toNat ∧ w.table.id.toNat + 8 ≤ w.table.size.toNat ∧
+  w.table.key.toNat + 32 ≤ w.table.size.toNat
+
+/-- The declared read stays inside its accounts, as for a `VerifiedHandler`. -/
+def ReadBounded : Prop := ∀ x : Query.Inputs (Fin n), len.toNat ≤ x.ix.size →
+  (guardedRead w.specs Err.invalidAccountData w.distinct w.read).bounded x
+
+/-- Every summed offset is a word of a record. -/
+def SumsFit : Prop := ∀ off ∈ w.sums, off.toNat + 8 ≤ w.table.size.toNat
+
+/-- `step` writes inside the account and inside the record. -/
+def WordsFit : Prop :=
+  ∀ v, Contract.Fits la (w.step.accWords v).words ∧ Contract.Fits w.table.size.toNat (w.step.recWords v).words
+
 structure WellFormed : Prop where
-  table : ∃ s, (w.table.acc, s) ∈ w.specs ∧ s.writable = true ∧ s.owner = .program ∧
-    w.table.first.toNat + w.table.count.toNat * w.table.size.toNat ≤ s.minSize.toNat ∧
-    ∀ a st sums, Contract.Fits s.minSize.toNat (w.finish a st sums).words
-  passed : w.passed.writable = true ∧ w.passed.owner = .program ∧ w.passed.minSize.toNat = la ∧
-    w.table.accId.toNat + 8 ≤ la ∧ (∀ r ∈ w.backRefs, r.1.toNat + 32 ≤ la) ∧ w.backRefs.length ≤ 8
-  -- the steps do not check these, so a passed account may not ask for them
-  unchecked : w.passed.signer = false ∧ w.passed.magic = none ∧ ∀ off v, w.passed.tag = some (off, v) →
-      off.toNat + 4 ≤ la
-  record : lr = w.table.size.toNat ∧ w.table.size.toNat % 8 = 0 ∧ w.table.size.toNat < 65536 ∧
-    w.table.used.toNat + 1 ≤ w.table.size.toNat ∧ w.table.id.toNat + 8 ≤ w.table.size.toNat ∧
-    w.table.key.toNat + 32 ≤ w.table.size.toNat
-  -- the declared read stays inside its accounts, as for a `VerifiedHandler`
-  bounded : ∀ x : Query.Inputs (Fin n), len.toNat ≤ x.ix.size →
-    (guardedRead w.specs Err.invalidAccountData w.distinct w.read).bounded x
-  sums : ∀ off ∈ w.sums, off.toNat + 8 ≤ w.table.size.toNat
-  words : ∀ v, Contract.Fits la (w.step.accWords v).words ∧ Contract.Fits w.table.size.toNat (w.step.recWords v).words
+  table : w.TableFits
+  passed : w.PassedFits
+  unchecked : w.Unchecked
+  record : w.RecordFits
+  bounded : w.ReadBounded
+  sums : w.SumsFit
+  words : w.WordsFit
 
 end Walk
 end LeanSVM.Verify.PassedWalk
