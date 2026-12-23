@@ -86,6 +86,86 @@ theorem layout_unpack (size used idOff : UInt64) (a : size.toNat < 65536) (b : u
   · rw [UInt64.toNat_shiftRight, show (32 : UInt64).toNat % 64 = 32 from rfl, Nat.shiftRight_eq_div_pow, total]
     omega
 
+private theorem next (i count : UInt64) (lt : ¬ i ≥ count) : (i + 1).toNat = i.toNat + 1 := by
+  have : i.toNat < count.toNat := Nat.lt_of_not_ge fun h => lt (UInt64.le_iff_toNat_le.mpr h)
+  have := count.toNat_lt
+  rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl, Nat.mod_eq_of_lt (by omega)]
+
+private theorem drop_range {i count : Nat} (lt : i < count) :
+    (List.range count).drop i = i :: (List.range count).drop (i + 1) := by
+  rw [List.drop_eq_getElem_cons (by simpa using lt), List.getElem_range]
+
+/-- `findId` on a table held in memory: the first used record with this id, or `count`. -/
+theorem findId_table {n : Nat} (t : Table n) {s : SvmState} {head : Ptr} {T : ByteArray} (window : Window s head T)
+    (inside : t.first.toNat + t.count.toNat * t.size.toNat ≤ T.size) (size : t.size.toNat < 65536)
+    (used : t.used.toNat + 1 ≤ t.size.toNat) (idIn : t.id.toNat + 8 ≤ t.size.toNat) (id : UInt64) :
+    findId (head + t.first) t.count (layout t.size t.used t.id) id 0 s =
+      .ok (match (List.range t.count.toNat).find? (fun j =>
+          byteArrayRead T (t.first.toNat + j * t.size.toNat + t.used.toNat) != 0 &&
+            byteArrayReadU64 T (t.first.toNat + j * t.size.toNat + t.id.toNat) == id) with
+        | some j => UInt64.ofNat j
+        | none => t.count) s := by
+  obtain ⟨u1, u2, u3⟩ := layout_unpack t.size t.used t.id size (by omega) (by omega)
+  have field : ∀ (i off : UInt64) (width : Nat), i.toNat < t.count.toNat → off.toNat + width ≤ t.size.toNat →
+      t.first.toNat + i.toNat * t.size.toNat + off.toNat + width ≤ T.size ∧
+        head + t.first + i * t.size + off =
+          head + UInt64.ofNat (t.first.toNat + i.toNat * t.size.toNat + off.toNat) := by
+    intro i off width lt le
+    have := Nat.mul_le_mul_right t.size.toNat (show i.toNat + 1 ≤ t.count.toNat by omega)
+    rw [Nat.add_one_mul] at this
+    refine ⟨by omega, ?_⟩
+    simp only [UInt64.ofNat_add, UInt64.ofNat_mul, UInt64.ofNat_toNat, UInt64.add_assoc]
+  have all : ∀ (k : Nat) (i : UInt64), t.count.toNat - i.toNat = k →
+      findId (head + t.first) t.count (layout t.size t.used t.id) id i s =
+        .ok (match ((List.range t.count.toNat).drop i.toNat).find? (fun j =>
+            byteArrayRead T (t.first.toNat + j * t.size.toNat + t.used.toNat) != 0 &&
+              byteArrayReadU64 T (t.first.toNat + j * t.size.toNat + t.id.toNat) == id) with
+          | some j => UInt64.ofNat j
+          | none => t.count) s := by
+    intro k
+    induction k with
+    | zero =>
+      intro i hk
+      have done : i ≥ t.count := UInt64.le_iff_toNat_le.mpr (by omega)
+      rw [findId]
+      simp only [done, dite_eq_left]
+      rw [List.drop_eq_nil_of_le (by
+          simp
+          omega)]
+      rfl
+    | succ k ih =>
+      intro i hk
+      have more : ¬ i ≥ t.count := fun h => by
+          have := UInt64.le_iff_toNat_le.mp h
+          omega
+      have lt : i.toNat < t.count.toNat := by omega
+      have step := next i t.count more
+      have rest := ih (i + 1) (by omega)
+      rw [step] at rest
+      have usedLoad : loadU8 (head + t.first + i * t.size) t.used s =
+          .ok (byteArrayRead T (t.first.toNat + i.toNat * t.size.toNat + t.used.toNat)) s := by
+        obtain ⟨fit, at_⟩ := field i t.used 1 lt used
+        rw [(TxForward.fwd_loadU8 _ _ s).run]
+        simp only [SvmState.readU8, at_, window.byte _
+          (show t.first.toNat + i.toNat * t.size.toNat + t.used.toNat < T.size by omega)]
+      have idLoad : loadU64 (head + t.first + i * t.size) t.id s =
+          .ok (byteArrayReadU64 T (t.first.toNat + i.toNat * t.size.toNat + t.id.toNat)) s := by
+        obtain ⟨fit, at_⟩ := field i t.id 8 lt idIn
+        rw [(TxForward.fwd_loadU64 _ _ s).run]
+        simp only [at_, window.word _ fit]
+      rw [findId, dite_eq_right more, drop_range lt, List.find?_cons]
+      simp only [u1, u2, u3]
+      rw [CheckedDispatch.bind_ok usedLoad]
+      cases usedByte : byteArrayRead T (t.first.toNat + i.toNat * t.size.toNat + t.used.toNat) != 0
+      · simpa using rest
+      · simp only [↓reduceIte, Bool.true_and]
+        rw [CheckedDispatch.bind_ok idLoad]
+        cases same : byteArrayReadU64 T (t.first.toNat + i.toNat * t.size.toNat + t.id.toNat) == id
+        · simpa using rest
+        · simp only [↓reduceIte, UInt64.ofNat_toNat]
+          rfl
+  simpa using all _ 0 rfl
+
 section Table
 variable {n : Nat} {len : UInt64} {la lr : Nat} {α γ δ ρ : Type} {w : Walk n len la lr α γ δ ρ}
 
@@ -151,15 +231,6 @@ theorem Sizes.unpack (z : Sizes w) :
   have := z.size; have := z.used; have := z.id
   exact layout_unpack _ _ _ z.size (by omega) (by omega)
 
-private theorem next (i count : UInt64) (lt : ¬ i ≥ count) : (i + 1).toNat = i.toNat + 1 := by
-  have : i.toNat < count.toNat := Nat.lt_of_not_ge fun h => lt (UInt64.le_iff_toNat_le.mpr h)
-  have := count.toNat_lt
-  rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl, Nat.mod_eq_of_lt (by omega)]
-
-private theorem drop_range {i count : Nat} (lt : i < count) :
-    (List.range count).drop i = i :: (List.range count).drop (i + 1) := by
-  rw [List.drop_eq_getElem_cons (by simpa using lt), List.getElem_range]
-
 theorem countUsed_run (z : Sizes w) {s : SvmState} {head : Ptr} {T : ByteArray} (h : Records w s head T) :
     countUsed (head + w.table.first) w.table.count (layout w.table.size w.table.used w.table.id) 0 0 s =
       .ok (UInt64.ofNat ((List.range w.table.count.toNat).countP (w.inUse T))) s := by
@@ -196,42 +267,8 @@ theorem findId_run (z : Sizes w) {s : SvmState} {head : Ptr} {T : ByteArray} (h 
       .ok (match (List.range w.table.count.toNat).find? (fun j =>
           w.inUse T j && byteArrayReadU64 T (w.recAt j + w.table.id.toNat) == id) with
         | some j => UInt64.ofNat j
-        | none => w.table.count) s := by
-  have all : ∀ (k : Nat) (i : UInt64), w.table.count.toNat - i.toNat = k →
-      findId (head + w.table.first) w.table.count (layout w.table.size w.table.used w.table.id) id i s =
-        .ok (match ((List.range w.table.count.toNat).drop i.toNat).find? (fun j =>
-            w.inUse T j && byteArrayReadU64 T (w.recAt j + w.table.id.toNat) == id) with
-          | some j => UInt64.ofNat j
-          | none => w.table.count) s := by
-    intro k
-    induction k with
-    | zero =>
-      intro i hk
-      have done : i ≥ w.table.count := UInt64.le_iff_toNat_le.mpr (by omega)
-      rw [findId]
-      simp only [done, dite_eq_left]
-      rw [List.drop_eq_nil_of_le (by simp; omega)]
-      rfl
-    | succ k ih =>
-      intro i hk
-      have more : ¬ i ≥ w.table.count := fun h => by have := UInt64.le_iff_toNat_le.mp h; omega
-      have lt : i.toNat < w.table.count.toNat := by omega
-      have step := next i w.table.count more
-      have rest := ih (i + 1) (by omega)
-      rw [step] at rest
-      rw [findId, dite_eq_right more, drop_range lt, List.find?_cons]
-      simp only [z.unpack.1, z.unpack.2.1, z.unpack.2.2]
-      rw [CheckedDispatch.bind_ok (h.used i lt z.used)]
-      unfold Walk.inUse at rest ⊢
-      cases used : byteArrayRead T (w.recAt i.toNat + w.table.used.toNat) != 0
-      · simpa using rest
-      · simp only [↓reduceIte, Bool.true_and]
-        rw [CheckedDispatch.bind_ok (h.id i lt z.id)]
-        cases same : byteArrayReadU64 T (w.recAt i.toNat + w.table.id.toNat) == id
-        · simpa using rest
-        · simp only [↓reduceIte, UInt64.ofNat_toNat]
-          rfl
-  simpa using all _ 0 rfl
+        | none => w.table.count) s :=
+  findId_table w.table h.window h.inside z.size z.used z.id id
 
 end Table
 

@@ -89,7 +89,7 @@ private theorem infos_listed (s : SvmState) (a : AccountView) : ∀ (views : Lis
 /-- A call that succeeded on the tables of the entries `es`: the called program was shown them and accepted. `before`
 is the state after the handler's writes, `w` the state in which the tables were written and `done` the state after the
 call. -/
-private theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBounds c ms sg ix)
+theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBounds c ms sg ix)
     (idx : ι → Fin ms.length) (injective : Function.Injective idx) (n : Nat)
     (full : ∀ i, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (idx i) = true)
     {es : List (ι × Bool × Bool)} {prog : ι} {dirty : List (Fin ms.length)}

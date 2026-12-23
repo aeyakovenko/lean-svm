@@ -1,5 +1,5 @@
 import Examples.MatcherTrade
-import LeanSVM.Verify.CalleeModel
+import LeanSVM.Verify.CalleeWrites
 
 /-!
 # A matcher that answers `Examples.MatcherTrade`
@@ -14,6 +14,7 @@ set_option autoImplicit false
 
 namespace Examples.MatcherTrade
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query
+open LeanSVM.Verify.Overwrite (length_bytes read_u64)
 
 /-- The matcher program. -/
 def matcherProgram : Pubkey := ⟨99, 0, 0, 0⟩
@@ -21,10 +22,6 @@ def matcherProgram : Pubkey := ⟨99, 0, 0, 0⟩
 /-- The bytes of a quote: the marker "QUOT", then the book, the number of the request, price and amount. -/
 def quoteBytes (book request price amount : List UInt8) : List UInt8 :=
   [81, 85, 79, 84, 0, 0, 0, 0] ++ book ++ request ++ price ++ amount
-
-/-- `mem` with `bytes` written at `at_`. -/
-def written (mem : UInt64 → UInt8) (at_ : UInt64) (bytes : List UInt8) : UInt64 → UInt8 := fun x =>
-  if at_.toNat ≤ x.toNat ∧ x.toNat < at_.toNat + bytes.length then bytes.getD (x.toNat - at_.toNat) 0 else mem x
 
 /-- What the matcher asks of a call: instruction 2 with its 17 bytes, and a writable account of its own, with room for a
 quote. -/
@@ -40,17 +37,13 @@ def sell : CalleeAnswer := fun mem inv =>
     let request := (data.drop 1).take 8
     let amount := data.drop 9
     if Asked mem inv quote then
-      some (written mem quote.dataPtr (quoteBytes (memReadBytes mem book.keyPtr 32) request (u64ToLeBytes 3) amount))
+      some (overwrite mem quote.dataPtr (quoteBytes (memReadBytes mem book.keyPtr 32) request (u64ToLeBytes 3) amount))
     else none
   | _ => none
 
 def matcher : VerifyCpiHandler := calleeModel matcherProgram sell
 
 /-! ## The matcher keeps its part -/
-
-theorem length_bytes (mem : UInt64 → UInt8) : ∀ (n : Nat) (p : UInt64), (memReadBytes mem p n).length = n
-  | 0, _ => rfl
-  | n + 1, p => congrArg (· + 1) (length_bytes mem n (p + 1))
 
 theorem quote_length (mem : UInt64 → UInt8) (p q : UInt64) : (quoteBytes (memReadBytes mem q 32)
     (((memReadBytes mem p 17).drop 1).take 8) (u64ToLeBytes 3) ((memReadBytes mem p 17).drop 9)).length = 64 := by
@@ -76,48 +69,6 @@ theorem sell_own : OnlyOwnData matcherProgram sell := by
 
 theorem matcher_policy (pid : Pubkey) : CpiPolicyNested pid matcher :=
   calleeModel_policy sell_own (by decide) (by decide) pid
-
-/-- Reading back what was written. -/
-theorem read_written (mem : UInt64 → UInt8) (at_ : UInt64) (bytes : List UInt8)
-    (room : at_.toNat + bytes.length < 2 ^ 64) :
-    memReadBytes (written mem at_ bytes) at_ bytes.length = bytes := by
-  have get : ∀ (n : Nat) (p : UInt64) (f : UInt64 → UInt8) (i : Nat), i < n →
-      (memReadBytes f p n)[i]? = some (f (p + UInt64.ofNat i)) := by
-    intro n
-    induction n with
-    | zero => exact fun _ _ i lt => absurd lt (Nat.not_lt_zero i)
-    | succ n ih =>
-      intro p f i lt
-      cases i with
-      | zero => simp [memReadBytes]
-      | succ i =>
-        have step : p + 1 + UInt64.ofNat i = p + UInt64.ofNat (i + 1) := by
-          rw [UInt64.ofNat_add, UInt64.add_assoc, UInt64.add_comm 1]
-          rfl
-        exact (ih (p + 1) f i (Nat.lt_of_succ_lt_succ lt)).trans (congrArg (fun q => some (f q)) step)
-  refine List.ext_getElem? fun i => ?_
-  by_cases lt : i < bytes.length
-  · rw [get _ _ _ _ lt]
-    have small : (UInt64.ofNat i).toNat = i := by
-      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-    have at_i : (at_ + UInt64.ofNat i).toNat = at_.toNat + i := by
-      rw [u64_add_toNat_noWrap (by omega), small]
-    unfold written
-    rw [at_i, ite_eq_left (by omega), Nat.add_sub_cancel_left, List.getD_eq_getElem?_getD,
-      List.getElem?_eq_getElem lt]
-    rfl
-  · rw [List.getElem?_eq_none (by
-      rw [length_bytes]
-      omega), List.getElem?_eq_none (by omega)]
-
-/-- A 64-bit number read where its bytes are. -/
-theorem read_u64 (data : ByteArray) (off : Nat) (v : UInt64)
-    (bytes : (List.range 8).map (fun i => byteArrayRead data (off + i)) = u64ToLeBytes v) :
-    byteArrayReadU64 data off = v := by
-  let mem : UInt64 → UInt8 := fun x => byteArrayRead data (off + x.toNat)
-  have same : memReadBytes mem 0 8 = u64ToLeBytes v := bytes
-  rw [memReadBytes_8_eq_u64ToLeBytes] at same
-  exact u64ToLeBytes_injective same
 
 /-- `Asked` holds when a trade makes the call, and the called program sees the two accounts as they are. -/
 theorem shown_asked (d : Call) (owned : d.quote.old.owner = matcherProgram)
@@ -177,7 +128,7 @@ theorem sells (d : Call) (owned : d.quote.old.owner = matcherProgram) (room : d.
     (shown : Presents mem inv matcherProgram (request d) (given d) d.c) :
     ∃ quote book, inv.infos = [quote, book] ∧ quote.dataLen = 64 ∧
       cpiSnapshot mem quote = CpiAccountSnapshot.of d.quote.old ∧
-      sell mem inv = some (written mem quote.dataPtr (answer d)) := by
+      sell mem inv = some (overwrite mem quote.dataPtr (answer d)) := by
   obtain ⟨quote, book, two, asked, is, key⟩ := shown_asked d owned room shown
   have data := shown.data
   rw [asked.1] at data
@@ -219,56 +170,16 @@ theorem matcher_answers (d : Call) (runs : d.cpi = matcher) (allowed : Allowed d
   · obtain ⟨_, _, _, _, _, sold⟩ := sells d served.owned served.room shown
     exact ⟨_, sold⟩
   obtain ⟨quote, book, two, size, is, sold⟩ := sells d served.owned served.room shown
-  have left : mem' = written mem quote.dataPtr (answer d) := by
+  have left : mem' = overwrite mem quote.dataPtr (answer d) := by
     unfold matcher calleeModel at ran
     rw [ite_eq_left shown.program, sold] at ran
     exact (congrArg Prod.snd ran).symm
-  have slot := shown.slots quote (two ▸ List.Mem.head _)
-  have high := slot.high
-  have low := slot.low
-  have length : (answer d).length = 64 := rfl
-  have h64 : (64 : UInt64).toNat = 64 := rfl
-  have h16 : (16 : UInt64).toNat = 16 := rfl
-  have h8 : (8 : UInt64).toNat = 8 := rfl
-  have h32 : (32 : UInt64).toNat = 32 := rfl
-  rw [size, h64] at high
-  have dataAt : quote.dataPtr.toNat = quote.lamportsPtr.toNat + 16 := by
-    rw [slot.data, u64_add_toNat_noWrap (by omega), h16]
-  -- the bytes in front of the data are as before
-  have front (x : UInt64) (before : x.toNat < quote.dataPtr.toNat) : mem' x = mem x := by
-    rw [left]
-    exact ite_eq_right fun inside => by omega
-  have lenAt : (quote.lamportsPtr + 8).toNat = quote.lamportsPtr.toNat + 8 := by
-    rw [u64_add_toNat_noWrap (by omega), h8]
-  have ownerAt : quote.ownerPtr.toNat = quote.lamportsPtr.toNat - 32 := by
-    rw [slot.owner, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h32]
-  have word (p : UInt64) (before : p.toNat + 8 ≤ quote.dataPtr.toNat) : memReadU64 mem' p = memReadU64 mem p :=
-    SplTokenSpecs.memReadU64_eq_of_span (by omega) fun x inside => front x (by
-      have := inside.2
-      omega)
-  have now := passed 0 (d.quote.key, true, false) quote rfl (by
+  subst left
+  obtain ⟨lamports, owner, holds⟩ := overwritten_account (i := 0) (a := (d.quote.key, true, false)) shown passed rfl (by
     rw [two]
     rfl) rfl served.owned (by
-      rw [word _ (by omega)]
-      exact (shown.lengths quote (two ▸ List.Mem.head _)).symm)
-  have lamports : (c₂.acctOrEmpty d.quote.key).lamports = d.quote.old.lamports :=
-    (congrArg CpiAccountSnapshot.lamports now).trans
-      ((word _ (by omega)).trans (congrArg CpiAccountSnapshot.lamports is))
-  have owner : (c₂.acctOrEmpty d.quote.key).owner = matcherProgram := by
-    refine pubkeyToBytes_injective ((congrArg CpiAccountSnapshot.owner now).trans
-      (Eq.trans ?_ ((congrArg CpiAccountSnapshot.owner is).trans (congrArg pubkeyToBytes served.owned))))
-    refine DslPdaExt.memReadBytes_congr 32 fun i lt => front _ ?_
-    have small : (UInt64.ofNat i).toNat = i := by
-      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-    rw [u64_add_toNat_noWrap (by omega), small]
-    omega
-  have bytes : (c₂.acctOrEmpty d.quote.key).data.data.toList = answer d := by
-    refine (congrArg CpiAccountSnapshot.data now).trans ?_
-    change memReadBytes mem' quote.dataPtr quote.dataLen.toNat = _
-    rw [size, left]
-    exact read_written mem quote.dataPtr (answer d) (by omega)
-  have holds : (c₂.acctOrEmpty d.quote.key).data = ⟨(answer d).toArray⟩ := by
-    rw [← bytes]
+    rw [size]
+    rfl) is
   -- so the account holds this quote
   have ours : (Quote.readBytes (c₂.acctOrEmpty d.quote.key).data).book = d.book.key := by
     rw [holds]
