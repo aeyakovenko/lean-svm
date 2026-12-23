@@ -3,8 +3,12 @@ import LeanSVM.Verify.TransactionHandlerAccepted
 /-!
 # A handler that calls, reads the answer, checks it and then writes (`lean-svm#191`)
 
-An instruction runs in this order: reads and checks; writes (often none); one declared call; the accounts that the
-answer is read from are checked again; the answer is read; checks and arithmetic on it; writes; a log line.
+An instruction runs in this order:
+1. reads and checks, then writes (often none),
+2. one declared call,
+3. checks of the accounts that hold the answer, then the answer is read, with checks and arithmetic on it,
+4. writes and a log line.
+
 A call to this program itself is refused. `AskHandler.Did` below says what a successful instruction did. The proof is
 `ran`, or for an attempt `Attempt.met_ask`. When an instruction succeeds is `Attempt.meets_ask`.
 -/
@@ -59,16 +63,18 @@ def toHandler (h : AskHandler k m ι len α β γ δ) : Handler k ι len α β :
   { targets := h.targets, specs := h.specs, distinct := h.distinct, errAlias := h.errAlias, read := h.read,
     compute := h.compute, fields := h.fields, event := fun _ _ _ => ⟨0, 0, 0, 0, 0⟩ }
 
-/-- What the writes after the call need, in any accounts `y` that the answer is read from: distinct writable accounts
-of this program, of the size they had before the call (`x`), with room for the words. -/
+/-- What the writes after the call need. `x` is what is read before the call, `y` after it. The written accounts are
+distinct, writable, of this program and long enough before the call, and the call does not pass them writable. So the
+called program cannot change them, and the handler need not check them again. -/
 def ReplySafe (h : AskHandler k m ι len α β γ δ) (slot : UInt64) : Prop :=
   ∀ (x y : Query.Inputs ι) (v : α) (new : β) (g : γ) (d : δ), y.key = x.key → y.writable = x.writable →
     y.pid = x.pid → (∀ p ∈ h.specs, p.2.Sat x p.1) → (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) →
+    h.read.eval x = .ok v → (h.compute v slot).eval = .ok new →
     (∀ p ∈ h.answerSpecs, p.2.Sat y p.1) → (h.answer v new).eval y = .ok g → (h.settle v slot new g).eval = .ok d →
-    (∀ i j, i ≠ j → y.key (h.replyTargets i) ≠ y.key (h.replyTargets j)) ∧
-    ∀ i, y.writable (h.replyTargets i) = true ∧ (y.acct (h.replyTargets i)).owner = y.pid ∧
-      (y.acct (h.replyTargets i)).data.size = (x.acct (h.replyTargets i)).data.size ∧
-      Contract.Fits (y.acct (h.replyTargets i)).data.size (h.replies i v slot new g d).words
+    (∀ i j, i ≠ j → x.key (h.replyTargets i) ≠ x.key (h.replyTargets j)) ∧
+    ∀ i, x.writable (h.replyTargets i) = true ∧ (x.acct (h.replyTargets i)).owner = x.pid ∧
+      Contract.Fits (x.acct (h.replyTargets i)).data.size (h.replies i v slot new g d).words ∧
+      ∀ signer, (x.key (h.replyTargets i), true, signer) ∉ Handler.calledWith x h.call v slot new
 
 /-- What the author of a handler shows about it. -/
 structure Checked {n : Nat} (h : AskHandler k m (Fin n) len α β γ δ) (slot : UInt64) : Prop where

@@ -219,6 +219,31 @@ private theorem commit_record (bounds : AgaveTxBounds c ms sg ix) (t : SvmState)
   subst one
   rfl
 
+/-- The writes before the call keep the owner and the size of an account. -/
+private theorem owner_size_kept (bounds : AgaveTxBounds c ms sg ix) {before : SvmState} {dirty : List (Fin ms.length)}
+    (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre before
+      (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty)) {j : Fin ms.length}
+    (full : (canonical (ix := ix) (sg := sg) bounds pid).nonDup j = true) {key : Pubkey}
+    (keyIs : (canonical (ix := ix) (sg := sg) bounds pid).key j = key) (writable : metaIsWritable ms key = true) :
+    ((commitIx c ms sg before).acctOrEmpty key).owner = (c.acctOrEmpty key).owner ∧
+      ((commitIx c ms sg before).acctOrEmpty key).data.size = (c.acctOrEmpty key).data.size := by
+  let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
+  obtain ⟨-, owner, len, -, -⟩ := b.slot_hdr_info_of_unchanged full (b.hdr_unchanged_of_inDirtyDataSlots memory full)
+  have same : b.acct j = c.acctOrEmpty key := congrArg c.acctOrEmpty keyIs
+  have small : (b.acct j).data.size < 2 ^ 64 := by
+    have := (b.slot_info full).2.1
+    omega
+  rw [same] at owner len small
+  have get := commit_record bounds before full keyIs writable
+  have is : (commitIx c ms sg before).acctOrEmpty key = readChainAcctFromSlot before key (b.slotPtr j.val)
+      (c.acctOrEmpty key).executable := by
+    unfold Chain.acctOrEmpty at get ⊢
+    rw [get]
+  rw [is]
+  refine ⟨owner, ?_⟩
+  change (readByteArray before _ (before.readU64 (b.slotPtr j.val + ABI.accDataLenOffset)).toNat).size = _
+  rw [readByteArray_size, len, UInt64.toNat_ofNat', Nat.mod_eq_of_lt small]
+
 /-- The writes after the call, on a state `t` in which the written records still have their size. -/
 private theorem replied_of_writes (bounds : AgaveTxBounds c ms sg ix) (t : SvmState) (q : Nat)
     (idx : Fin q → Fin ms.length) (fs : Fin q → Contract.Words) (keys : Fin q → Pubkey)
@@ -513,13 +538,24 @@ theorem ran (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) : Statement 
       rw [settle] at settled
       cases settled
       have acct : ∀ i : Fin n, b.acct (idx i) = x.acct i := fun _ => rfl
-      obtain ⟨replyApart, replyEach⟩ := checked.replySafe x y v new g d rfl rfl rfl sat apartKeys answerSat
-        answerRead settle
+      obtain ⟨replyApart, replyEach⟩ := checked.replySafe x y v new g d rfl rfl rfl sat apartKeys read
+        computed answerSat answerRead settle
+      -- the call was not given the written accounts, so they are as before it
+      have still : ∀ i, (c₂.acctOrEmpty (x.key (H.replyTargets i))).owner = pid ∧
+          (c₂.acctOrEmpty (x.key (H.replyTargets i))).data.size = (x.acct (H.replyTargets i)).data.size := fun i => by
+        obtain ⟨writable, owned, -, free⟩ := replyEach i
+        obtain ⟨_, _, _, -, -, untouched, -⟩ := left
+        have kept := owner_size_kept bounds memory (full (H.replyTargets i)) (at_ (H.replyTargets i)).2 writable
+        have same : c₂.acctOrEmpty (x.key (H.replyTargets i)) =
+            (commitIx c ms sg before).acctOrEmpty (x.key (H.replyTargets i)) := by
+          unfold Chain.acctOrEmpty
+          rw [untouched _ free]
+        rw [same]
+        exact ⟨kept.1.trans owned, kept.2⟩
       have replied := replied_of_writes bounds after m (fun i => idx (H.replyTargets i))
         (fun i => (H.replies i v c.slot new g d).words) (fun i => y.key (H.replyTargets i))
         (fun i => (at_ (H.replyTargets i)).2) (fun i => full _) replyApart (fun i => (replyEach i).1)
-        (fun i => (replyEach i).2.1) (fun i => (replyEach i).2.2.1)
-        (fun i => (replyEach i).2.2.1 ▸ (replyEach i).2.2.2)
+        (fun i => (still i).1) (fun i => (still i).2) (fun i => (replyEach i).2.2.1)
       let last := writeWordsN m (fun i => b.dataPtr (idx (H.replyTargets i)))
         (fun i => (H.replies i v c.slot new g d).words) after
       change (H.event v c.slot new g d).emit last = .ok () done at stored

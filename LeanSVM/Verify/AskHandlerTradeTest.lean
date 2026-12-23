@@ -6,7 +6,7 @@ import LeanSVM.Verify.DslGenericEntry
 
 /-!
 Trade ONE market per instruction against a matcher, with a margin check over two markets (`lean-svm#191`,
-Percolator's Op 23 in small). The traded market is a declared account; the other market of the portfolio is passed
+Percolator's Op 23 in small). The traded market is a declared account. The other market of the portfolio is passed
 after the declared accounts and only read.
 -/
 set_option autoImplicit false
