@@ -594,7 +594,7 @@ theorem systemTransfer_ok_of_model
     s'.readU64 (toAcc + ABI.accLamportsOffset) = s.readU64 (toAcc + ABI.accLamportsOffset) + lamports ∧
     MemStackOr s s' (fun x =>
       inSpan (fromAcc + ABI.accLamportsOffset) 8 x ∨ inSpan (toAcc + ABI.accLamportsOffset) 8 x) ∧
-    s.readU64 (fromAcc + ABI.accDataLenOffset) = 0 := by
+    s.readU64 (fromAcc + ABI.accDataLenOffset) = 0 ∧ accOwner s fromAcc = systemProgId := by
   unfold CPI.systemTransfer at hOk
   rcases (bind_ok_iff ..).mp hOk with ⟨b, sA, hAlloc, hOk⟩
   have ⟨hB, hBHi, hsA⟩ := stackAlloc_ok' (n := 200) (by decide) hSpLo hAlloc
@@ -961,8 +961,14 @@ theorem systemTransfer_ok_of_model
       rw [hMem' x]; split
       · rw [hFr x (fun hor => hx (Or.inr hor))]; exact hAbvSt x hSt
       · exact hAbvSt x hSt
+    have hOwnSys : accOwner s fromAcc = systemProgId := by
+      have hFOk := ownerPtr_toNat_of_lt (a := fromAcc) (by omega)
+      have h32 : (32 : UInt64).toNat = 32 := rfl
+      exact (readPubkey_eq_of_memEqRange (s1 := s) (s2 := sPrep) (by omega)
+        (fun x hx => (hAbv x (by unfold inSpan at hx; omega)).symm)).trans
+        ((memIsZero32_iff_readPubkey sPrep (AccountView.ownerPtr fromAcc)).mp hOwn0)
     exact ⟨hSp'.trans (hPrepSp.trans hB), hH'.trans (hPrepHand.trans hHand.symm), hC'.trans hPrepCaller,
-      hSl'.trans hPrepSlot, hSig0, hWrt0, hWrt1, hBalLe, hNoOv, hFromPost', hToPost', hMemStack, hDL⟩
+      hSl'.trans hPrepSlot, hSig0, hWrt0, hWrt1, hBalLe, hNoOv, hFromPost', hToPost', hMemStack, hDL, hOwnSys⟩
   · simp [hRc, SolanaM.fail] at hReq
 
 /-- `systemTransfer_ok_of_model` for a CPI handler that satisfies `CpiPolicyAgave`. -/
@@ -989,7 +995,7 @@ theorem systemTransfer_ok
     s'.readU64 (toAcc + ABI.accLamportsOffset) = s.readU64 (toAcc + ABI.accLamportsOffset) + lamports ∧
     MemStackOr s s' (fun x =>
       inSpan (fromAcc + ABI.accLamportsOffset) 8 x ∨ inSpan (toAcc + ABI.accLamportsOffset) 8 x) ∧
-    s.readU64 (fromAcc + ABI.accDataLenOffset) = 0 :=
+    s.readU64 (fromAcc + ABI.accDataLenOffset) = 0 ∧ accOwner s fromAcc = systemProgId :=
   systemTransfer_ok_of_model (fun mem inv system _ => hPol.1 mem inv (Or.inr system)) hHand hSpLo hSpHi hSysLo
     hSysNW hSysId hFromLo hFromNW hToLo hToNW hDisj hDistinct hOk
 

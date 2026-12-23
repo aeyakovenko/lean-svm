@@ -91,6 +91,8 @@ structure CreateRecordPost (s t : SvmState) (sysAcc payerAcc pdaAcc : AccountVie
   calls : OnlySystemCalls s t
   /-- System takes lamports only from an account without data. -/
   payerEmpty : delta ≠ 0 → s.readU64 (payerAcc + ABI.accDataLenOffset) = 0
+  /-- And only from an account of the System program: a wallet. -/
+  payerSystem : delta ≠ 0 → accOwner s payerAcc = systemProgId
 
 theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNested progId hCpi)
     {s t : SvmState} {sysAcc payerAcc pdaAcc : AccountView} {ownerKey : Ptr} {lamports : UInt64}
@@ -108,7 +110,7 @@ theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNe
       s.readU64 (payerAcc + ABI.accLamportsOffset) - delta ∧
     t.readU64 (pdaAcc + ABI.accLamportsOffset) =
       s.readU64 (pdaAcc + ABI.accLamportsOffset) + delta ∧
-    (delta ≠ 0 → s.readU64 (payerAcc + ABI.accDataLenOffset) = 0) ∧
+    (delta ≠ 0 → s.readU64 (payerAcc + ABI.accDataLenOffset) = 0 ∧ accOwner s payerAcc = systemProgId) ∧
     ∀ x : Ptr, STACK_MEM_HI.toNat ≤ x.toNat → ¬ inSpan (payerAcc + ABI.accLamportsOffset) 8 x →
       ¬ inSpan (pdaAcc + ABI.accLamportsOffset) 8 x → t.mem x = s.mem x := by
   dsimp only
@@ -129,7 +131,7 @@ theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNe
     have hP := ptr_add (b := payerAcc) ABI.accLamportsOffset 72 (by omega)
     have hT := ptr_add (b := pdaAcc) ABI.accLamportsOffset 72 (by omega)
     have hApart := L.apart
-    obtain ⟨hSp, hH, hCa, -, -, -, -, hBal, hOv, hP', hT', hFr, hData⟩ :=
+    obtain ⟨hSp, hH, hCa, -, -, -, -, hBal, hOv, hP', hT', hFr, hData, hOwner⟩ :=
       systemTransfer_ok_of_model (fun mem inv system op =>
           hPol.1 mem inv (Or.inl ⟨system, by simp [op, modelledSystemOps]⟩)) hHand
         hLo hHi L.system.lo (Nat.le_of_lt L.system.noWrap) hSysId
@@ -140,7 +142,7 @@ theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNe
     have hSpN : t.stackSp.toNat = s.stackSp.toNat - 200 := by
       rw [hSp, u64_sub_toNat_noWrap (by omega), h200]
     have hStack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-    refine ⟨by omega, by omega, hH, hCa, hBal, hOv, hP', hT', fun _ => hData, fun x hx h1 h2 => hFr x ?_⟩
+    refine ⟨by omega, by omega, hH, hCa, hBal, hOv, hP', hT', fun _ => ⟨hData, hOwner⟩, fun x hx h1 h2 => hFr x ?_⟩
     rintro (h | h | h)
     · omega
     · exact h1 h
@@ -224,7 +226,7 @@ theorem allocateRecord_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
       exact (B.frame x hx' (d x hx).2.1).trans (A.frame x hx' (d x hx).1 (d x hx).2.2)
   refine ⟨hSysId, hPW, hTW, hDist, B.handler.trans (A.handler.trans h1),
     B.caller.trans (A.caller.trans c1), ?_, ?_, hFund, hOv, A.spaceLe, ?_, ?_, ?_,
-    B.owner.trans (key3 _ L.ownerSafe), fun x hx => ?_, fun x hx hN => ?_, ?_, hEmpty⟩
+    B.owner.trans (key3 _ L.ownerSafe), fun x hx => ?_, fun x hx hN => ?_, ?_, fun h => (hEmpty h).1, fun h => (hEmpty h).2⟩
   · refine (readU64_eq_of_memEqRange (by omega) fun x hx => ?_).trans A.wasEmpty
     unfold inSpan at hx
     refine (f1 x (by omega) ?_ ?_).symm

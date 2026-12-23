@@ -144,7 +144,8 @@ theorem createRecord_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (h
       paid ≤ (b.acct P).lamports ∧ (b.acct T).lamports.toNat + paid.toNat < 2 ^ 64 ∧
       ((b.acct T).owner = systemProgId ∧ (b.acct T).data.size = 0) ∧
       (b.key S = systemProgId ∧ metaIsWritable ms (b.key P) = true ∧ metaIsWritable ms (b.key T) = true ∧
-        b.key P ≠ b.key T) ∧ OnlySystemCalls s post ∧ (paid ≠ 0 → (b.acct P).data.size = 0) := by
+        b.key P ≠ b.key T) ∧ OnlySystemCalls s post ∧ (paid ≠ 0 → (b.acct P).data.size = 0) ∧
+      (paid ≠ 0 → (b.acct P).owner = systemProgId) := by
   obtain ⟨_, t, hOk, hEmit⟩ := (bind_ok_iff ..).mp hOk
   have hPost := emit_ok hEmit
   have hFit : Contract.Fits space.toNat fields.words := fits
@@ -396,7 +397,7 @@ theorem createRecord_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (h
   refine ⟨funext fun k => ?_, written _ hWT, UInt64.le_iff_toNat_le.mpr hFunds, hOver,
     ⟨hOwner0, hData0⟩, ⟨(keyAt hS).symm.trans hG.1, hWP, hWT, fun h => hG.2.2.2 ((keyAt hP).trans (h.trans
       (keyAt hT).symm))⟩, fun call made => R.calls call (by
-      rwa [hPost, CallRecord.writeWords_cpiCalls] at made), fun short => ?_⟩
+      rwa [hPost, CallRecord.writeWords_cpiCalls] at made), fun short => ?_, fun short => ?_⟩
   by_cases hw : metaIsWritable ms k = true
   · unfold Chain.acctOrEmpty
     rw [written k hw]
@@ -420,6 +421,14 @@ theorem createRecord_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (h
     have hN := congrArg UInt64.toNat hL
     rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at hN
     exact hN
+  · have hB := slot_bounds b hP
+    have hPO := ownerPtr_toNat_of_lt (a := b.slotPtr P) (by omega)
+    have h32 : (32 : UInt64).toNat = 32 := rfl
+    refine ((b.slot_info hP).2.2.2.2.1.symm.trans (readPubkey_eq_of_memEqRange (s2 := s) (by omega) fun y hy => by
+      unfold inSpan at hy
+      exact (headMem hP y (by omega) (by omega)).symm)).trans (R.payerSystem ?_)
+    rw [lam0 T hT]
+    exact short
 
 /-- `createRecord_commit_after` when nothing was written before: the effect is on `c` itself. -/
 theorem createRecord_commit {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNested progId hCpi)
