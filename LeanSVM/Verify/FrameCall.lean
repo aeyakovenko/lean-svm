@@ -5,8 +5,8 @@ import LeanSVM.Verify.AskHandlerCall
 
 A handler that builds the data of a call piece by piece keeps it in its own frame and passes the address: `frameCall`.
 `ran` says what such a call did if it returned, `runs` that it returns if the called program accepts it, and
-`answer_read` that a query then reads the accounts of the chain that the call left. The program does not sign the call,
-and wrote nothing but its stack before it (`Ready`).
+`answer_read` that a query then reads the accounts of the chain that the call left. `taken` puts them together. The
+program does not sign the call, and wrote nothing but its stack before it (`Ready`).
 -/
 set_option autoImplicit false
 
@@ -307,6 +307,34 @@ theorem answer_read {γ : Type} {l : Nat} (bounds : AgaveTxBounds c ms sg ix) (c
     · rintro ⟨rfl, sat, good⟩
       cases read.symm.trans (means.mpr ⟨sat, fun _ none_ => (List.not_mem_nil none_).elim, good⟩)
       rfl
+
+/-- A good answer is taken: if the called program accepts the call, and the answer can be read on every chain it can
+leave, then the call and the reading of the answer succeed. -/
+theorem taken {γ : Type} {l : Nat} (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
+    (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : l ≤ ix.size)
+    (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
+    (sized : 40 + 72 * accounts.length ≤ reserve.toNat) (apart : (accounts.map Prod.fst).Nodup)
+    (specs : List (Fin n × AccountSpec (Fin n))) (err : UInt64) (q : Query (Fin n) l γ)
+    (bounded : ∀ y : Query.Inputs (Fin n), l ≤ y.ix.size → (guardedRead specs err [] q).bounded y)
+    {before : SvmState} (ready : Ready bounds pid reserve data len before)
+    (allocated : before.txDataAllocated = 0) (base : before.cpiBaselineMem = none) :
+    let p := trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n
+    let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+    let y := fun c₂ => trailingInputs c₂ ms sg ix pid (prefixIndex n count) n
+    let bytes := memReadBytes before.mem data len.toNat
+    let passed := accounts.map fun a => (x.key a.1, a.2, false)
+    (∀ a ∈ accounts, a.2 = true → x.writable a.1 = true ∧ (x.acct a.1).executable = false) →
+    Accepts before.cpiHandler (x.key program) bytes passed c →
+    (∀ c₂, AfterCall before.cpiHandler (x.key program) bytes passed c c₂ →
+      (∀ e ∈ specs, e.2.Sat (y c₂) e.1) ∧ ∃ g, q.eval (y c₂) = .ok g) →
+    ∃ after g, frameCall reserve program accounts p data len before = .ok () after ∧
+      (guardedRead specs err [] q).run p after = .ok g after ∧ q.eval (y (commitIx c ms sg after)) = .ok g := by
+  intro p x y bytes passed allowed accepts good
+  obtain ⟨after, called⟩ := runs bounds count unique aligned sized apart ready allocated base allowed accepts
+  obtain ⟨left, -, -, kept, -⟩ := ran bounds count unique aligned sized ready called
+  obtain ⟨sat, g, read⟩ := good _ left
+  exact ⟨after, g, called,
+    (answer_read bounds count unique long specs err q kept (bounded _ long) g).mpr ⟨rfl, sat, read⟩, read⟩
 
 end LeanSVM.Verify.FrameCall
 
