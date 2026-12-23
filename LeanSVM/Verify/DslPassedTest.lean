@@ -2,7 +2,7 @@ import LeanSVM.Verify.SignedClosesForm
 import LeanSVM.Verify.TransactionHandlerSigned
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.DslGenericEntry
-import LeanSVM.Verify.HandlerMeets
+import LeanSVM.Verify.HandlerMeetsSignedCloses
 
 /-!
 A call that passes on the accounts after the declared ones (`lean-svm#216`), signed for an address of the program,
@@ -213,6 +213,72 @@ theorem signed_meets (d : Attempt (dispatchRows rows Err.invalidInstructionData)
         Handler.PassedFits d.inputs forward ∧ d.CalleeAccepts { record d.c.slot with } forward v new) : d.ok :=
   d.meets_passed_signed record rfl (List.Mem.head _) (record_safe d.c.slot) (record_bounded d.c.slot) forward_sized
     (fun _ listed => nomatch listed) long met bounded pda calls
+
+/-! ### With the close of the record after the call -/
+
+/-- `record`, asking also that the account the lamports go to is writable. -/
+@[inline] def recordToClose (now : UInt64) : VerifiedHandlerN 1 (Fin 4) 8 UInt64 Unit :=
+  { record now with
+    specs := [(0, { writable := true, owner := .program, minSize := 32 }), (2, { writable := true })] }
+
+/-- The record (account 0) is closed into account 2 after the call. -/
+def signedClosesUpTo (input : Ptr) : SolanaM Unit :=
+  unroll_entry (upTo 4 forward.more (fun i => Handler.signedClosesEntry authority.gate recordToClose 0 2 forward
+    (fun a _ _ => a != 0) (input := i)) Err.invalidArgument input)
+
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``signedClosesUpTo with
+  | .ok res =>
+    if !res.lowerValid || res.heapBytes != 0 then throwError "{res.lowerValid} {res.heapBytes}"
+    IO.println s!"[STRICT-CERT OK] passed, signed, closes, upTo: insns={res.insnCount}"
+  | .error err => throwError "does not certify: {err}"
+
+def closingRows : OpcodeRows :=
+  [(1, upTo 4 forward.more (Handler.signedClosesEntry authority.gate recordToClose 0 2 forward (fun a _ _ => a != 0)))]
+
+theorem recordToClose_safe (now : UInt64) : (recordToClose now).toUpdateN.Safe := by
+  refine (recordToClose now).safe (tSpecs := fun _ => { writable := true, owner := .program, minSize := 32 })
+    (fun i j ne => absurd (Subsingleton.elim (α := Fin 1) i j) ne) (fun _ => List.Mem.head _) (fun _ => rfl)
+    (fun _ => rfl) (fun _ _ _ _ _ _ _ _ _ _ => ?_)
+  simp only [recordToClose, record, Writes.put, Writes.nil, Contract.Fits, List.mem_singleton]
+  intro f hf
+  subst hf
+  change 0 + 8 ≤ 32
+  decide
+
+theorem recordToClose_bounded (now : UInt64) : (recordToClose now).toUpdateN.Bounded := by
+  refine (recordToClose now).bounded (fun p hp => ?_) (fun _ _ _ _ => trivial)
+  simp only [recordToClose, List.mem_cons, List.not_mem_nil, or_false] at hp
+  obtain rfl | rfl := hp <;> exact ⟨trivial, trivial⟩
+
+/-- What a successful instruction of the closing form met, and that the record ends closed into account 2. -/
+theorem closes_met (d : Attempt (dispatchRows closingRows Err.invalidInstructionData) 1 4) (ok : d.ok) :
+    d.MeetsPassed { recordToClose d.c.slot with } forward.more ∧
+      ∃ c₁, Handler.ClosedInto d.c c₁ d.committed (d.key 0) (d.key 2) :=
+  have met := d.met_signed_closes recordToClose (call := forward) (when_ := fun a _ _ => a != 0) 0 2 rfl
+    (List.Mem.head _) (recordToClose_safe d.c.slot) (recordToClose_bounded d.c.slot) forward_sized
+    ⟨_, List.Mem.head _, rfl, rfl⟩ ⟨_, List.Mem.tail _ (List.Mem.head _), rfl, rfl⟩ (show (0 : Fin 4) ≠ 2 by decide) ok
+  have ⟨c₁, shut, _⟩ := met.2.2
+  ⟨met.1, c₁, shut⟩
+
+/-- And the converse. -/
+theorem closes_meets (d : Attempt (dispatchRows closingRows Err.invalidInstructionData) 1 4)
+    (met : d.MeetsPassed { recordToClose d.c.slot with } forward.more) (long : 8 ≤ d.ix.size)
+    (bounded : authority.gate.bounded d.inputs) (pda : authority.gate.matchesPda d.inputs = true)
+    (calls : ∀ v new, (recordToClose d.c.slot).read.eval d.inputs = .ok v →
+      ((recordToClose d.c.slot).compute v d.c.slot).eval = .ok new → (v != 0) = true →
+        Handler.CanCall d.inputs (authority.gate.key.get d.inputs :: d.sg) (forward.target.eval d.inputs) forward v
+          d.c.slot new ∧
+        Handler.PassedFits d.inputs forward ∧ d.CalleeAccepts { recordToClose d.c.slot with } forward v new)
+    (balances : ∀ post, Handler.signedEntry authority.gate recordToClose forward (fun a _ _ => a != 0)
+        Err.invalidAccountData rfl (fun _ _ _ => rfl) ACC_MEM_LO d.start = .ok () post →
+      ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key 2)).lamports.toNat +
+        ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key 0)).lamports.toNat < 2 ^ 64) : d.ok :=
+  d.meets_signed_closes recordToClose 0 2 rfl (List.Mem.head _) (recordToClose_safe d.c.slot)
+    (recordToClose_bounded d.c.slot) forward_sized ⟨_, List.Mem.head _, rfl, rfl⟩
+    ⟨_, List.Mem.tail _ (List.Mem.head _), rfl, rfl⟩ (show (0 : Fin 4) ≠ 2 by decide) (fun _ listed => nomatch listed)
+    long met bounded
+    pda calls balances
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslPassedTest."
 
