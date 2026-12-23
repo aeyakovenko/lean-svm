@@ -83,9 +83,6 @@ structure Fits (room : Nat) : Prop where
   listed : (h.asks.accounts.map Prod.fst).Nodup
   answerBounded : ∀ a (y : Query.Inputs (Fin n)), len.toNat ≤ y.ix.size →
     (guardedRead h.asks.answerSpecs Err.invalidAccountData [] (h.asks.answer a)).bounded y
-  -- all answer records are inside the account that the quoter wrote
-  answers : ∃ s, (h.asks.answers, s) ∈ h.asks.answerSpecs ∧
-    h.asks.answerFirst + maxOffers * la ≤ s.minSize.toNat
   offer : ∀ v, Inside (h.asks.offerWords v) h.asks.offerSize
   head : ∀ a slot count, Inside (h.asks.head a slot count) h.asks.headSize
   -- the step writes inside the records, and in the market never the id

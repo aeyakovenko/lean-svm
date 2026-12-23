@@ -50,7 +50,7 @@ theorem ask_pass {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UIn
           (C.table h.reads.maker) C.run s =
         (reply a cur slot C.run >>= fun _ => storeU64 C.run 32 0 >>= fun _ =>
           afterCall h step top a cur.rest.start taker maker (C.table h.reads.taker) (C.table h.reads.maker) C.run) s₁ ∧
-        AskRep h C room s s₁ st
+        AskRep h C room s s₁ st ∧ Ask.Clean h C s₁
     | .error _ => ∃ code s', afterSetup h ask step top reply slot a cur taker maker (C.table h.reads.taker)
           (C.table h.reads.maker) C.run s = .err code s' := by
   have sixteen : C.x.rest.length ≤ 16 := Nat.le_trans most fits.most
@@ -71,7 +71,7 @@ theorem ask_pass {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UIn
     exact ⟨code, s', Rep.bind_err ran'⟩
   | ok st =>
     rw [fold] at loop
-    obtain ⟨⟨⟩, s₁, ran, rep₁, -⟩ := loop
+    obtain ⟨⟨⟩, s₁, ran, rep₁, cl₁⟩ := loop
     obtain ⟨-, -, -, -, -, ts, mks⟩ := fold_ok h C _ _ _ _ fold
     dsimp only at ts mks
     rw [Nat.zero_add] at ts mks
@@ -119,7 +119,7 @@ theorem ask_pass {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UIn
     · simp only [t, m, ↓reduceIte]
       exact ⟨_, _, rfl⟩
     simp only [t, m]
-    exact ⟨s₁, rfl, rep₁⟩
+    exact ⟨s₁, rfl, rep₁, cl₁⟩
 
 end
 end LeanSVM.Verify.OfferCall.Join

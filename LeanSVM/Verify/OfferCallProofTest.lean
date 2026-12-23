@@ -55,7 +55,6 @@ theorem fits : Fits basket 0 where
     have held := (sat (3, { writable := true, minSize := 72 }) List.mem_cons_self).minSize (by decide)
     have fit : Query.Fits x 3 0 8 := Nat.le_trans (by decide) (UInt64.le_iff_toNat_le.mp held)
     exact ⟨⟨trivial, trivial⟩, fun _ _ => ⟨trivial, fun _ _ => ⟨fit, fun _ _ => trivial⟩⟩⟩
-  answers := ⟨_, List.mem_cons_self, by decide⟩
   offer := fun _ => inside_two (by decide) (by decide)
   head := fun _ _ _ => inside_two (by decide) (by decide)
   marketWords := fun _ => ⟨fun _ no => (nomatch no), fun _ no => (nomatch no)⟩
@@ -135,6 +134,7 @@ theorem compiled : Join.Compiled basket askLoop stepLoop topLoop
     (fun slot data len => callQuoter (slot 2) (slot 3) data len) 0 112 (inPlace basket) where
   fits := fits
   readBounded := fun x _ => readBounded x
+  answers := ⟨_, List.mem_cons_self, by decide⟩
   quoterOwns := quoterOwns
   askIs := askIs
   stepIs := stepIs

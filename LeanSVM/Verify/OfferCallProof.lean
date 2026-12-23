@@ -17,20 +17,28 @@ variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ 
   [InMemory α] [InMemory σ] [InMemory γ]
   (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
 
-/-- What an instance shows about its constants, its loops and its call. `reserve` is the stack that the call takes. -/
-structure Compiled (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit)
-    (call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit) (room : Nat) (reserve : UInt64)
+/-- What an instance shows about its constants and its loops. -/
+structure Loops (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit) (room : Nat)
     (work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ) : Prop where
   fits : Fits h room
   readBounded : ∀ x : Query.Inputs (Fin n), len.toNat ≤ x.ix.size →
     (guardedRead h.reads.specs Err.invalidAccountData h.reads.distinct h.reads.read).bounded x
-  /-- `read` checks that the quoter owns the answer account. -/
-  quoterOwns : ∀ x a, (guardedRead h.reads.specs Err.invalidAccountData h.reads.distinct h.reads.read).eval x = .ok a →
-    (x.acct h.asks.answers).owner = x.key h.asks.program
   askIs : Loop (askBody h) ask
   stepIs : Loop (stepBody h work) step
   topIs : ∀ u, h.atEnd.topUp = some u → Loop (topBody u h) top
   works : Rep.Works h room work
+
+/-- What an instance with a quoter shows. `reserve` is the stack that the call takes. -/
+structure Compiled (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit)
+    (call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit) (room : Nat) (reserve : UInt64)
+    (work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ) : Prop
+    extends Loops h ask step top room work where
+  -- all answer records are inside the account that the quoter wrote
+  answers : ∃ s, (h.asks.answers, s) ∈ h.asks.answerSpecs ∧
+    h.asks.answerFirst + maxOffers * la ≤ s.minSize.toNat
+  /-- `read` checks that the quoter owns the answer account. -/
+  quoterOwns : ∀ x a, (guardedRead h.reads.specs Err.invalidAccountData h.reads.distinct h.reads.read).eval x = .ok a →
+    (x.acct h.asks.answers).owner = x.key h.asks.program
   callIs : Send.CallIs h reserve call
   reserveAligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve
   reserveHolds : 40 + 72 * h.asks.accounts.length ≤ reserve.toNat
@@ -210,6 +218,50 @@ variable {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → 
 def frameAt (room : Nat) : Ptr :=
   STACK_MEM_HI - 40 - ((UInt64.ofNat (stackSize h + room) + 7) &&& 0xFFFFFFFFFFFFFFF8)
 
+/-- `main` up to `reply`, when the first checks pass. -/
+theorem to_reply (k : Loops h ask step top room work) (reply : α → Query.Cursor (Fin n) → UInt64 → Ptr → SolanaM Unit)
+    (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
+    (full : ∀ j : Fin n, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (prefixIndex n count j) = true)
+    (long : len.toNat ≤ ix.size) {st : SvmState} (same : st.mem = (serializeTx c ms sg ix pid).mem)
+    (stack : st.stackSp = STACK_MEM_HI) {a : α}
+    (pre : preEval h (trailingInputs c ms sg ix pid (prefixIndex n count) n) = .ok a) :
+    let C : Ctx n c ms sg ix pid := ctx bounds pid count (frameAt h room)
+    match askAll h C a st.slot with
+    | .ok asked => ∃ base s₁, mainWith h ask step top reply room getClockSlot ACC_MEM_LO st =
+          (reply asked.asked.read (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n)
+              st.slot (frameAt h room) >>=
+            fun _ => storeU64 (frameAt h room) 32 0 >>= fun _ =>
+              afterCall h step top asked.asked.read (C.b.slotPtr n) (C.b.dataPtr (C.decl h.reads.taker.acc))
+                (C.b.dataPtr (C.decl h.reads.maker.acc)) (C.table h.reads.taker) (C.table h.reads.maker) C.run) s₁ ∧
+        base = { st with stackSp := frameAt h room, mem := base.mem } ∧ MemStackOr C.b.sPre base (fun _ => False) ∧
+        AskRep h C room base s₁ asked ∧ Ask.Clean h C s₁ ∧ asked.asked.read = a
+    | .error _ => ∃ code s', mainWith h ask step top reply room getClockSlot ACC_MEM_LO st = .err code s' := by
+  intro C
+  obtain ⟨most, -⟩ := preEval_ok h pre
+  have setup := main_ask h (ask := ask) (step := step) (top := top) (reply := reply) room bounds count full long k.fits
+    k.readBounded same stack
+  dsimp only at setup
+  rw [pre] at setup
+  obtain ⟨base, route, shape, frame, rep⟩ := setup
+  have pass := ask_pass h (C := C) (step := step) (top := top) (reply := reply) k.fits k.askIs
+    (needs h C k.fits rep.fixed) most rep (clean h C rep.fixed frame)
+    (cur := trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) rfl
+    (C.b.dataPtr (C.decl h.reads.taker.acc)) (C.b.dataPtr (C.decl h.reads.maker.acc))
+  cases all : askAll h C a st.slot with
+  | error e =>
+    rw [all] at pass
+    obtain ⟨code, s', ran⟩ := pass
+    exact ⟨code, s', route.trans ran⟩
+  | ok asked =>
+    rw [all] at pass
+    obtain ⟨s₁, ran, rep₁, clean₁⟩ := pass
+    have readIs : asked.asked.read = a := by
+      obtain ⟨-, -, -, fold, -, -, -⟩ := fold_ok h _ _ _ _ _ ((askAll_ok h _).mp all).1
+      exact askFold_read h _ _ _ _ fold
+    refine ⟨base, s₁, ?_, shape, frame, rep₁, clean₁, readIs⟩
+    rw [readIs]
+    exact route.trans ran
+
 /-- `main` up to the call, when the first checks pass. -/
 theorem to_call (k : Compiled h ask step top call room reserve work) (bounds : AgaveTxBounds c ms sg ix)
     (count : n ≤ ms.length)
@@ -231,38 +283,25 @@ theorem to_call (k : Compiled h ask step top call room reserve work) (bounds : A
         Send.Asking h C s₁ asked
     | .error _ => ∃ code s', main h ask step top call room getClockSlot ACC_MEM_LO st = .err code s' := by
   intro C
-  obtain ⟨most, read⟩ := preEval_ok h pre
-  have setup := main_ask h (ask := ask) (step := step) (top := top)
-    (reply := fun a cur slot run => send h call slot a cur run) room bounds count full long k.fits
-    k.readBounded same stack
-  dsimp only at setup
-  rw [pre] at setup
-  obtain ⟨base, route, shape, frame, rep⟩ := setup
-  have pass := ask_pass h (C := C) (step := step) (top := top)
-    (reply := fun a cur slot run => send h call slot a cur run) k.fits k.askIs
-    (needs h C k.fits rep.fixed) most rep (clean h C rep.fixed frame)
-    (cur := trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) rfl
-    (C.b.dataPtr (C.decl h.reads.taker.acc)) (C.b.dataPtr (C.decl h.reads.maker.acc))
+  obtain ⟨-, read⟩ := preEval_ok h pre
+  have route := to_reply h k.toLoops (fun a cur slot run => send h call slot a cur run) bounds count full long
+    same stack pre
+  dsimp only at route
   cases all : askAll h C a st.slot with
   | error e =>
-    rw [all] at pass
-    obtain ⟨code, s', ran⟩ := pass
-    exact ⟨code, s', route.trans ran⟩
+    rw [all] at route
+    exact route
   | ok asked =>
-    rw [all] at pass
-    obtain ⟨s₁, ran, rep₁⟩ := pass
-    have readIs : asked.asked.read = a := by
-      obtain ⟨-, -, -, fold, -, -, -⟩ := fold_ok h _ _ _ _ _ ((askAll_ok h _).mp all).1
-      exact askFold_read h _ _ _ _ fold
+    rw [all] at route
+    obtain ⟨base, s₁, ran, shape, frame, rep₁, -, -⟩ := route
     have at_ := run_toNat k.fits.stack
     have stackRoom : STACK_MEM_LO.toNat + 12288 ≤ STACK_MEM_HI.toNat := by decide
     have small := k.fits.stack
     have low := k.reserveSmall
     refine ⟨base, s₁, ?_, shape, ⟨fun y high => frame y (fun which => which.elim (Nat.not_lt.mpr high) id),
       ?_, ?_, ?_, ?_⟩, rep₁, asking h bounds count _ (k.quoterOwns _ _ read) rep₁ all⟩
-    · rw [readIs]
-      refine route.trans (ran.trans (congrFun ?_ s₁))
-      exact (bind_assoc (send h call st.slot a
+    · refine ran.trans (congrFun ?_ s₁)
+      exact (bind_assoc (send h call st.slot asked.asked.read
         (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) (frameAt h room))
         (fun _ => storeU64 (frameAt h room) 32 0) _).symm
     · rw [shape]
@@ -307,7 +346,7 @@ theorem from_call (k : Compiled h ask step top call room reserve work) (bounds :
   obtain ⟨_, _, _, -, -, stay, -⟩ := called
   have size : h.asks.answerFirst + maxOffers * la ≤
       ((trailingInputs (commitIx c ms sg t) ms sg ix pid (prefixIndex n count) n).acct h.asks.answers).data.size := by
-    obtain ⟨spec, mem, le⟩ := k.fits.answers
+    obtain ⟨spec, mem, le⟩ := k.answers
     exact Nat.le_trans le (sat _ mem).minSize_le
   have tables : ∀ t : Table n, TableFits h t → (C.x.acct t.acc).owner = pid ∧ C.x.writable t.acc = true :=
     fun t fit => by

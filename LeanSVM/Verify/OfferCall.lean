@@ -335,5 +335,32 @@ def Works (entry : Ptr → SolanaM Unit) : Prop :=
           ∃ g out, (h.asks.answer b.read).eval y = .ok g ∧ h.after x y b g = .ok out) →
       ∃ c' calls, EntryStep d c (.ours ms sg ix calls) c' ∧ RanWith cpi entry c ms sg ix d.progId c' calls
 
+/-! ## With no quoter
+
+The handler calls nobody: what is read after the offers is what was read before them. `g` stands for the header of an
+answer, which there is none of. -/
+
+/-- What a successful instruction with no quoter did. -/
+def RanDirect (entry : Ptr → SolanaM Unit) : Prop :=
+  ∀ (c c' : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (pid : Pubkey) (calls : List CpiCall)
+    (cpi : VerifyCpiHandler), AgaveTxBounds c ms sg ix → n < 2 ^ 64 → RanWith cpi entry c ms sg ix pid c' calls →
+    ∃ count : n ≤ ms.length,
+      let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+      ∃ (b : Asked α σ) (g : γ) (out : List (Pubkey × ByteArray)),
+        h.before x c.slot = .ok b ∧ calls = [] ∧ h.after x x b g = .ok out ∧ Replied c c c' pid out
+
+/-- If the checks and the calculation succeed, the instruction succeeds. What it did is then `RanDirect`. -/
+def WorksDirect (entry : Ptr → SolanaM Unit) : Prop :=
+  ∀ (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (d : Deployment) (cpi : VerifyCpiHandler)
+    (linked : List (List UInt8)) (returns : Handler.ReturnData),
+    CpiPolicyNested d.progId cpi → PinnedUnlinked linked →
+    d.entrypoint ACC_MEM_LO (Handler.start c ms sg ix d.progId cpi linked returns) =
+      entry ACC_MEM_LO (Handler.start c ms sg ix d.progId cpi linked returns) →
+    ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg → AgaveTxBounds c ms sg ix →
+    ∀ count : n ≤ ms.length, ((ms.take n).map TxAccMeta.key).Nodup → len.toNat ≤ ix.size →
+    let x := trailingInputs c ms sg ix d.progId (prefixIndex n count) n
+    ∀ b : Asked α σ, h.before x c.slot = .ok b → (∀ g, ∃ out, h.after x x b g = .ok out) →
+      ∃ c' calls, EntryStep d c (.ours ms sg ix calls) c' ∧ RanWith cpi entry c ms sg ix d.progId c' calls
+
 end OfferCall
 end LeanSVM.Verify.OfferCall
