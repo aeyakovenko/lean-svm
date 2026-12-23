@@ -938,6 +938,12 @@ private def flatJoinedResume (p : Program) (loc : IRLoc) (rep : VarRep) : Option
   let (rep', []) ← LowerHelpers.Support.rebindFlat arm.rep arm.params | none
   some (⟨loc.helperLabel?, arm.tgt, 0⟩, rep')
 
+/-- A several-word success value into a join that does not test the tag. -/
+private def tagFlatResume (p : Program) (loc : IRLoc) (rep : VarRep) : Option (IRLoc × VarRep) := do
+  let arm ← LowerTagFlatJoin.tagFlatArm? p loc rep
+  let (rep', []) ← LowerHelpers.Support.rebindFlat rep arm.params | none
+  some (⟨loc.helperLabel?, arm.next, 0⟩, rep')
+
 /-- Join blocks targeted by arithmetic zero-guard diamonds (never user `jp` targets first). -/
 private def arithJoinBlocks (f : Func) : List BlockId :=
   f.blocks.toList.filterMap fun b =>
@@ -2432,11 +2438,11 @@ def replay (source : MonoProgram) (p : Program) :
             | none =>
               pure ((joinedResume p st.regFacts loc rep wantsBool <|>
                 pairJoinedResume p loc rep <|>
-                structJoinedResume p loc rep existing?).getD (loc, rep))
+                structJoinedResume p loc rep existing? <|> tagFlatResume p loc rep).getD (loc, rep))
           else
             pure ((joinedResume p st.regFacts loc rep wantsBool <|>
               pairJoinedResume p loc rep <|>
-              structJoinedResume p loc rep existing?).getD (loc, rep))
+              structJoinedResume p loc rep existing? <|> tagFlatResume p loc rep).getD (loc, rep))
         inlineReturn resumeId dst resumeLoc resumeRep
         let id ← node code loc vars .inline kont jpMap depth reuse
         link id [resumeId]

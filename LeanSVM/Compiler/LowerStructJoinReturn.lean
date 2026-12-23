@@ -1,4 +1,4 @@
-import LeanSVM.Compiler.LowerABIFrames
+import LeanSVM.Compiler.LowerTagFlatJoin
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -1273,7 +1273,8 @@ theorem checkFlatJoinReturn_sound (ctx : LowerCtx) (n : LowerNode)
 
 def checkStructJoinReturn (ctx : LowerCtx) (n : LowerNode) : Bool :=
   checkStructJoinOkReturn ctx n || checkStructJoinErrSyntax ctx n ||
-    checkUnitJoinedReturn ctx n || checkFlatJoinReturn ctx n
+    checkUnitJoinedReturn ctx n || checkFlatJoinReturn ctx n ||
+    LowerTagFlatJoin.checkTagFlatReturn ctx n
 
 theorem checkStructJoinOkReturn_sound (ctx : LowerCtx) (n : LowerNode)
     (h : checkStructJoinOkReturn ctx n = true) :
@@ -1545,13 +1546,15 @@ theorem checkStructJoinReturn_sound (ctx : LowerCtx) (n : LowerNode)
     (h : checkStructJoinReturn ctx n = true) :
     LowerABIEndToEnd.NodeSimulationABI ctx n := by
   unfold checkStructJoinReturn at h
-  rcases Bool.or_eq_true_iff.mp h with hprev | hflat
-  · rcases Bool.or_eq_true_iff.mp hprev with hprev2 | hunit
-    · rcases Bool.or_eq_true_iff.mp hprev2 with hok | herr
-      · exact checkStructJoinOkReturn_sound ctx n hok
-      · exact checkStructJoinErrSyntax_sound ctx n herr
-    · exact checkUnitJoinedReturn_sound ctx n hunit
-  · exact checkFlatJoinReturn_sound ctx n hflat
+  rcases Bool.or_eq_true_iff.mp h with hfour | htag
+  · rcases Bool.or_eq_true_iff.mp hfour with hprev | hflat
+    · rcases Bool.or_eq_true_iff.mp hprev with hprev2 | hunit
+      · rcases Bool.or_eq_true_iff.mp hprev2 with hok | herr
+        · exact checkStructJoinOkReturn_sound ctx n hok
+        · exact checkStructJoinErrSyntax_sound ctx n herr
+      · exact checkUnitJoinedReturn_sound ctx n hunit
+    · exact checkFlatJoinReturn_sound ctx n hflat
+  · exact LowerTagFlatJoin.checkTagFlatReturn_sound ctx n htag
 
 end LeanSVM.Compiler.LowerStructJoinReturn
 

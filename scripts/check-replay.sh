@@ -14,6 +14,9 @@ lake env .lake/build/bin/lean-svm certify Examples.Counter Examples.Counter.entr
 # Takes a few seconds. Without the remembered join slot kinds it takes minutes.
 timeout 60 lake env .lake/build/bin/lean-svm build Examples.BoolJoinReplay Examples.BoolJoinReplay.entrypoint \
   -o build/bool_join.so --certify
+# A four-word struct returned by a load that cannot fail.
+lake env .lake/build/bin/lean-svm build Examples.StructReturnReplay Examples.StructReturnReplay.entry \
+  -o build/struct_return.so --certify
 # A writable eight-byte counter and a one-byte increment instruction.
 python3 - <<'PYINPUT'
 from pathlib import Path
