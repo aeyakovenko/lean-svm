@@ -1,4 +1,4 @@
-import LeanSVM.Verify.MintToAccepted
+import LeanSVM.Verify.TokenLayout
 import LeanSVM.Verify.TransactionHandlerAccepted
 import LeanSVM.Verify.TransactionHandlerSignedWorksTest
 
@@ -270,8 +270,6 @@ private theorem tokens {c₁ c' : Chain} {mem mem' : Ptr → UInt8} {inv : CpiIn
       unfold inSpan at within
       omega
     rw [writes, memWriteU64_outside _ _ _ _ (by omega) two, memWriteU64_outside _ _ _ _ (by omega) one]
-  have disjoint : ∀ (p len q other : UInt64), p.toNat + len.toNat ≤ q.toNat ∨ q.toNat + other.toNat ≤ p.toNat →
-      spansDisjoint p len q other := fun _ _ _ _ held => held
   have mKey : m.keyPtr.toNat = m.lamportsPtr.toNat - 64 := by
     rw [mSlot.key, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), sixtyfour]
   have dKey : d.keyPtr.toNat = d.lamportsPtr.toNat - 64 := by
@@ -280,13 +278,10 @@ private theorem tokens {c₁ c' : Chain} {mem mem' : Ptr → UInt8} {inv : CpiIn
     rw [mSlot.owner, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), thirtytwo]
   have dOwner : d.ownerPtr.toNat = d.lamportsPtr.toNat - 32 := by
     rw [dSlot.owner, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), thirtytwo]
-  have mintData_ : (82 : UInt64).toNat = 82 := rfl
-  have dstData_ : (165 : UInt64).toNat = 165 := rfl
-  have separate : SplMintTo.Separate m d := by
-    refine ⟨by omega, by omega, ⟨by omega, by omega⟩, ⟨disjoint _ _ _ _ (by omega), ?_, ?_⟩,
-      ⟨disjoint _ _ _ _ (by omega), ?_, ?_⟩⟩
-    all_goals
-      exact ⟨disjoint _ _ _ _ (by omega), disjoint _ _ _ _ (by omega), disjoint _ _ _ _ (by omega)⟩
+  have differKeys : memReadPubkey mem m.keyPtr ≠ memReadPubkey mem d.keyPtr := by
+    rw [s.mintAt.key, s.dstAt.key]
+    decide
+  have separate := SplMintTo.separate presents mMember dMember differKeys mintLen dstLen
   have left : ∀ (i : Nat) (k : Pubkey) (info : CpiAccountInfo),
       (SplMintTo.accounts mint dst pda)[i]? = some (k, true, false) → inv.infos[i]? = some info →
       (c₁.acctOrEmpty k).owner = splTokenProgId → info ∈ inv.infos →

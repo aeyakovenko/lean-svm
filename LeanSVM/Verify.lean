@@ -84,6 +84,7 @@ import LeanSVM.Verify.TransactionHandlerWorks
 import LeanSVM.Verify.TransactionHandlerAccepted
 import LeanSVM.Verify.TransactionHandlerCall
 import LeanSVM.Verify.MintToAccepted
+import LeanSVM.Verify.TokenLayout
 import LeanSVM.Verify.TransactionRunCore
 import LeanSVM.Verify.TypedArrayExt
 import LeanSVM.Verify.TypedTrail
