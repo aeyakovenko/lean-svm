@@ -121,15 +121,16 @@ end BoundEntries
 /-- The most accounts a call can pass on. The two loops below stop here. -/
 abbrev maxPassed : Nat := 16
 
-/-- The 56-byte account infos of the `n - i` accounts from `cur` on. An account that repeats an earlier account of
-the instruction fails. -/
+/-- The 56-byte account infos of the accounts `i` to `n - 1`, the first of them at `cur`, into the slots of the array
+at `infos`. An account that repeats an earlier account of the instruction fails. The offsets are written as `i * 56`,
+with a literal bound on `i`, so that the spill gate can bound them. -/
 def passInfos (cur : AccountView) (infos : Ptr) (i n : UInt64) : SolanaM Unit := do
   if _h : i < 16 then
     if i < n then
       AccountView.requireNonDup cur
-      CPI.writeAccountInfo infos cur
+      CPI.writeAccountInfo (infos + i * 56) cur
       let next ← AccountView.nextCursor cur
-      passInfos next (infos + 56) (i + 1) n
+      passInfos next infos (i + 1) n
 termination_by 16 - i.toNat
 decreasing_by exact passStep _h
 
@@ -137,9 +138,9 @@ decreasing_by exact passStep _h
 def passMetas (cur : AccountView) (metas : Ptr) (i n : UInt64) : SolanaM Unit := do
   if _h : i < 16 then
     if i < n then
-      CPI.writeMeta metas cur 0 0
+      CPI.writeMeta (metas + i * 16) cur 0 0
       let next ← AccountView.nextCursor cur
-      passMetas next (metas + 16) (i + 1) n
+      passMetas next metas (i + 1) n
 termination_by 16 - i.toNat
 decreasing_by exact passStep _h
 
@@ -148,7 +149,9 @@ decreasing_by exact passStep _h
   | 0, done => done
   | k + 1, done => CPI.writeAccountInfo (infos + UInt64.ofNat (56 * k)) acc >>= fun _ => prefill infos acc k done
 
-/-- `invokeBoundExt`, then the accounts after the declared ones, at most `max`, read-only and not signers. -/
+/-- `invokeBoundExt`, then the accounts after the declared ones, at most `max`, read-only and not signers. The `max`
+info slots are written once before the loop fills the first ones, only so that the spill gate knows every slot when
+the call is certified. The called program is given `num` accounts and never sees a slot after them. -/
 @[inline, dsl_unroll] def invokeBoundPassed {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64)
     (program : AccountView) (ix : IxBytes) (entries : BoundEntries ι) (signer : Option (CallSigner ι))
     (p : Query.Cursor ι) (max : Nat) (err : UInt64 := Err.incorrectProgramId) : SolanaM Unit :=
@@ -160,9 +163,9 @@ decreasing_by exact passStep _h
       stackAlloc reserve >>= fun buf =>
       let infos := buf + entries.infosOff + UInt64.ofNat (16 * max)
       let num := entries.num + p.rest.count
-      prefill (infos + UInt64.ofNat (56 * entries.list.length)) program max (
+      prefill (infos + entries.num * 56) program max (
         entries.emitInfos p infos (
-          passInfos p.rest.start (infos + UInt64.ofNat (56 * entries.list.length)) 0 p.rest.count >>= fun _ =>
+          passInfos p.rest.start (infos + entries.num * 56) 0 p.rest.count >>= fun _ =>
           entries.emitMetas p (buf + 40) (
             passMetas p.rest.start (buf + entries.infosOff) 0 p.rest.count >>= fun _ =>
             CPI.writeInstruction buf (AccountView.keyPtr program) (buf + 40) num ixBuf ix.len >>= fun _ =>
