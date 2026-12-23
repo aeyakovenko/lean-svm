@@ -482,7 +482,7 @@ private theorem dirty_writable {n k : Nat} {pid : Pubkey} (bounds : AgaveTxBound
   exact writes j
 
 /-- `ran_call`, saying also what the success of the call says about the called program: it accepted (`AcceptedCall`).
-The call is unsigned. -/
+The call has no signer of the program's; for a call signed by the program use `accepted_signed`. -/
 theorem accepted_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
     {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool} (sized : WellSized spec)
