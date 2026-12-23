@@ -61,7 +61,9 @@ def _root_.LeanSVM.CpiCall.Is (call : CpiCall) (program : Pubkey) (accounts : Li
     ASSUMED about another program `p`: what it changes obeys the Solana runtime rules (`AgaveExternalIxStep`:
     it keeps the data and owner of accounts it does not own and takes no lamports from them, and an account
     changes owner only zeroed), the SPL Token authority rule when `p` is SPL Token, and it cannot change
-    the clock or other sysvars.
+    the clock or rent that programs read by syscall. The data of a sysvar ACCOUNT, such as the Instructions
+    account, may change between entries to anything, as an entry of its owner. Nothing ties it to the
+    instructions that run (`InstructionsAccount`).
 
     Calls of `progId` into other programs are inside `ours`. What they may change is `CpiPolicyNested`, and
     `linked` and `returns` are arbitrary: which callees have their writes to other owners' accounts copied
@@ -89,7 +91,6 @@ def _root_.LeanSVM.CpiCall.Is (call : CpiCall) (program : Pubkey) (accounts : Li
     Also not covered (`lean-svm#197`):
     * Programs that make the same call twice with identical memory: here they get the same answer twice.
     * SPL Token transfers authorized by the members of a multisig.
-    * Programs that read the Instructions sysvar: its current index does not move between entries.
     * Calls that pass a writable executable account fail here.
     * Programs that use secp256k1 recovery: it always fails here.
     * Programs that read the rent-epoch bytes of a serialized account: they are 0 here. -/

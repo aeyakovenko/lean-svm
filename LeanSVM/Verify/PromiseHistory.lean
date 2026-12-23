@@ -5,6 +5,9 @@ import LeanSVM.Verify.PromiseWords
 
 Definitions only, and no import of proof machinery: this module is part of the statement surface. A history is any sequence of whole transactions, of this and other programs, and the passing of
 time (`HistoryPath`). The program starts on a chain where it has no account.
+
+Between any two instructions, also of one transaction, the Instructions sysvar account, if there is one, may get any data. So a
+promise over a history covers a program that reads it, but cannot assume that the data names the instructions that run.
 -/
 
 set_option autoImplicit false
