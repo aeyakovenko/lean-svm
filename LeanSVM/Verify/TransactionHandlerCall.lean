@@ -64,7 +64,8 @@ def Accepts (cpi : VerifyCpiHandler) (program : Pubkey) (data : List UInt8) (acc
 /-- A called program that changed only data bytes and lamports of the accounts it was given, keeping the sum of the
 lamports it may write (`sum`), stayed within the limits that `Accepts` asks for. `small`: the accounts passed writable
 are not over the size limit of an account. -/
-theorem Presents.within_limits_moving {mem mem' : Ptr → UInt8} {inv : CpiInvocation} {program : Pubkey} {data : List UInt8}
+theorem Presents.within_limits_moving {mem mem' : Ptr → UInt8} {inv : CpiInvocation} {program : Pubkey}
+    {data : List UInt8}
     {accounts : List (Pubkey × Bool × Bool)} {c : Chain} (at_ : Presents mem inv program data accounts c)
     (small : ∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true → info.dataLen ≤ MAX_ACCOUNT_DATA_LEN)
     (only : ∀ x : Ptr, (∀ info ∈ inv.infos, ¬ inSpanNat info.dataPtr info.dataLen.toNat x ∧
