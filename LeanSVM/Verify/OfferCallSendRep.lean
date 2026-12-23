@@ -1,5 +1,5 @@
 import LeanSVM.Verify.OfferCallData
-import LeanSVM.Verify.OfferCallRep
+import LeanSVM.Verify.OfferCallFrame
 import LeanSVM.Verify.FrameCall
 import LeanSVM.Verify.AskHandlerAccounts
 import LeanSVM.Verify.MemBytes
@@ -28,11 +28,6 @@ variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ 
 def CallIs (reserve : UInt64) (call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit) : Prop :=
   ∀ (p : Query.Cursor (Fin n)) (data size : UInt64),
     call p.slot data size = frameCall reserve h.asks.program h.asks.accounts p data size
-
-/-- `answer` reads only inside the accounts. -/
-def AnswerBounded : Prop :=
-  ∀ (a : α) (y : Query.Inputs (Fin n)), len.toNat ≤ y.ix.size →
-    (guardedRead h.asks.answerSpecs Err.invalidAccountData [] (h.asks.answer a)).bounded y
 
 section
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
@@ -64,7 +59,7 @@ structure Start (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (reserve : UI
 /-- What the first pass leaves for the call, besides `AskRep`. -/
 structure Asking (C : Ctx n c ms sg ix pid) (s : SvmState) (a : Ask α σ) : Prop where
   /-- Every offer lies in its place: it is `offerWords` of something. -/
-  placed : ∀ w ∈ a.asked.offers, Inside w h.asks.offerSize
+  placed : ∀ w ∈ a.asked.offers, Rep.Inside w h.asks.offerSize
   /-- No market is passed twice, or is a declared account. -/
   fresh : ∀ e ∈ C.x.rest, e.dup = false
   /-- The pointers that the set-up saved. -/
@@ -94,6 +89,25 @@ private theorem key_same {s t : SvmState} {p : Ptr} (fit : p.toNat + 32 ≤ 2 ^ 
     (same : ∀ y : Ptr, p.toNat ≤ y.toNat → y.toNat < p.toNat + 32 → t.mem y = s.mem y) :
     readPubkey t p = readPubkey s p :=
   readPubkey_eq_of_memEqRange fit fun y inside => same y inside.1 inside.2
+
+/-- What a turn of a loop reads of an account's record: the mark of a full record, and the length of its data. -/
+private theorem mark_read (p : Ptr) (err : UInt64) (s : SvmState) : AccountView.requireNonDup p err s =
+    if s.mem p == ABI.nonDupMarker then .ok () s else .err err s := by
+  change SolanaM.require (s.mem p == ABI.nonDupMarker) err s = _
+  unfold SolanaM.require
+  split
+  · rfl
+  · rfl
+
+private theorem next_read (p : Ptr) (s : SvmState) : AccountView.nextCursor p s = .ok
+    (if s.mem p == ABI.nonDupMarker then
+      p + ((s.readU64 (p + ABI.accDataLenOffset) + ABI.accStrideRoundAdd) &&& ABI.align8Mask)
+    else p + 8) s := by
+  unfold AccountView.nextCursor
+  change (if s.mem p == ABI.nonDupMarker then _ else _ : SolanaM Ptr) s = _
+  split
+  · rfl
+  · rfl
 
 theorem words_only (p : Ptr) : ∀ (ws : Contract.Words) (s : SvmState),
     Contract.writeWords p s ws = { s with mem := (Contract.writeWords p s ws).mem }
@@ -382,7 +396,17 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
   have was := asked.fixed
   constructor
   case fixed =>
-    refine ⟨was.onStack, was.passed, fun p lt => ?_, (word 0 (by omega) (by omega) (by omega)).trans was.pidWord,
+    have slotOf : ∀ p (lt : p < C.x.rest.length), ∀ y : Ptr, (b.slotPtr (n + p)).toNat ≤ y.toNat →
+        y.toNat < (b.slotPtr (n + p)).toNat + 88 → (kept run g after).mem y = s.mem y := fun p lt y lo hi => by
+      refine record _ ((was.passed p lt).2 (asking.fresh _ (List.getElem_mem lt))).1 (late p lt) y lo ?_
+      change y.toNat < (b.slotPtr (n + p)).toNat + 88 + _ + 10240
+      omega
+    have far : ∀ p (lt : p < C.x.rest.length), (b.slotPtr (n + p)).toNat + 88 < 2 ^ 64 := fun p lt => by
+      have := (b.slot_info ((was.passed p lt).2 (asking.fresh _ (List.getElem_mem lt))).1).2.1
+      change (b.slotPtr (n + p)).toNat + 88 + _ + _ < 2 ^ 64 at this
+      omega
+    refine ⟨was.onStack, was.passed, fun p lt => ?_, was.sized, fun p lt err => ?_, fun p lt => ?_,
+      (word 0 (by omega) (by omega) (by omega)).trans was.pidWord,
       (word 8 (by omega) (by omega) (by omega)).trans was.answers,
       (word 16 (by omega) (by omega) (by omega)).trans was.count,
       (word 40 (by omega) (by omega) (by omega)).trans was.ixWord, fun j lt => ?_, ?_, ?_, ?_, was.ixRoom⟩
@@ -406,6 +430,29 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
         omega) (by
         change y.toNat < (b.slotPtr (n + p)).toNat + 88 + _ + 10240
         omega)
+    · have old := was.mark p lt err
+      rw [asking.fresh _ (List.getElem_mem lt)] at old ⊢
+      change AccountView.requireNonDup (b.slotPtr (n + p)) err s = .ok () s at old
+      change AccountView.requireNonDup (b.slotPtr (n + p)) err (kept run g after) = .ok () (kept run g after)
+      rw [mark_read] at old ⊢
+      rw [slotOf p lt _ (Nat.le_refl _) (by omega)]
+      split at old
+      · next yes => rw [ite_eq_left yes]
+      · cases old
+    · have old := was.next p lt
+      change AccountView.nextCursor (b.slotPtr (n + p)) s = .ok (b.slotPtr (n + p + 1)) s at old
+      change AccountView.nextCursor (b.slotPtr (n + p)) (kept run g after) =
+        .ok (b.slotPtr (n + p + 1)) (kept run g after)
+      have := far p lt
+      have lenAt : (b.slotPtr (n + p) + ABI.accDataLenOffset).toNat = (b.slotPtr (n + p)).toNat + 80 :=
+        u64_add_toNat_noWrap (by
+          change (b.slotPtr (n + p)).toNat + 80 < _
+          omega)
+      rw [next_read] at old ⊢
+      rw [slotOf p lt _ (Nat.le_refl _) (by omega),
+        word_same (by omega) fun y lo hi => slotOf p lt y (by omega) (by omega)]
+      injection old with to_
+      rw [to_]
     · have few := fits.backRefs
       have pointer := asking.pointers j lt
       have moved := word (64 + 8 * j) (by omega) (by omega) (by omega)
@@ -496,6 +543,7 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
     exact holds _ _ rfl (fun e member yes eq => (fits.notPassed e member yes).2
       (DslPdaExt.prefixIndex_injective (hLen := count) eq)) asked.maker
   case sizes => exact ⟨rfl, rfl⟩
+  case kept => exact fun _ _ => ⟨rfl, rfl⟩
   case markets =>
     intro p lt notDup
     have acct := ((was.passed p lt).2 notDup).2.1

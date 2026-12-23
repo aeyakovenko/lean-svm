@@ -57,8 +57,8 @@ private theorem program_read {base s : SvmState} {a : Ask α σ} (unique : ((ms.
 /-- If `send` returned: what was asked, what the quoter did, and what the memory holds then. -/
 theorem send_ran (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size)
     (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
-    (sized : 40 + 72 * h.asks.accounts.length ≤ reserve.toNat) (is : CallIs h reserve call)
-    (bounded : AnswerBounded h) (fits : Fits h room) {base s post : SvmState} {a : Ask α σ}
+    (sized : 40 + 72 * h.asks.accounts.length ≤ reserve.toNat) (is : CallIs h reserve call) (fits : Fits h room)
+    {base s post : SvmState} {a : Ask α σ}
     (start : Start bounds pid reserve run base) (asked : AskRep h (ctx bounds pid count run) room base s a)
     (asking : Asking h (ctx bounds pid count run) s a) (slot : UInt64)
     (done : sendThenReset h call slot a.asked.read
@@ -114,7 +114,7 @@ theorem send_ran (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.to
   obtain ⟨left, ⟨made, recorded, isMade⟩, -, readable, -⟩ :=
     FrameCall.ran bounds count unique aligned sized isReady called
   obtain ⟨rfl, sat, good⟩ := (FrameCall.answer_read bounds count unique long h.asks.answerSpecs _
-    (h.asks.answer a.asked.read) readable (bounded _ _ long) g).mp read
+    (h.asks.answer a.asked.read) readable (fits.answerBounded _ _ long) g).mp read
   rw [held] at left isMade
   rw [cpi] at left
   refine ⟨t, g, ?_, left, ⟨made, ?_, isMade⟩, sat, good, ?_⟩
@@ -130,8 +130,8 @@ theorem send_ran (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.to
 `send_ran`. -/
 theorem send_runs (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size)
     (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
-    (sized : 40 + 72 * h.asks.accounts.length ≤ reserve.toNat) (apart : (h.asks.accounts.map Prod.fst).Nodup)
-    (is : CallIs h reserve call) (bounded : AnswerBounded h) (fits : Fits h room) {base s : SvmState} {a : Ask α σ}
+    (sized : 40 + 72 * h.asks.accounts.length ≤ reserve.toNat) (is : CallIs h reserve call) (fits : Fits h room)
+    {base s : SvmState} {a : Ask α σ}
     (start : Start bounds pid reserve run base) (allocated : base.txDataAllocated = 0)
     (baseline : base.cpiBaselineMem = none) (asked : AskRep h (ctx bounds pid count run) room base s a)
     (asking : Asking h (ctx bounds pid count run) s a) (slot : UInt64) :
@@ -157,8 +157,8 @@ theorem send_runs (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.t
       UInt64.ofNat a.asked.offers.length * UInt64.ofNat h.asks.offerSize).toNat = data := by
     rw [size]
     exact headed_data h fits asked asking slot
-  obtain ⟨after, g, called, read, -⟩ := FrameCall.taken bounds count unique long aligned sized apart
-    h.asks.answerSpecs Err.invalidAccountData (h.asks.answer a.asked.read) (bounded _) isReady
+  obtain ⟨after, g, called, read, -⟩ := FrameCall.taken bounds count unique long aligned sized fits.listed
+    h.asks.answerSpecs Err.invalidAccountData (h.asks.answer a.asked.read) (fits.answerBounded _) isReady
     (by
       rw [same]
       exact allocated) (by
