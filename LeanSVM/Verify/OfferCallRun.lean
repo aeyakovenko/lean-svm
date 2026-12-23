@@ -82,6 +82,14 @@ decreasing_by exact up hi
 @[inline, dsl_unroll] def stackSize (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ) : Nat :=
   (zeroAt h + lr + 7) / 8 * 8
 
+/-- `l` as `(from, to)`: the word at `src + from` to `dst + to`, one by one. For a `work` that brings what it reads
+into its room. -/
+@[inline, dsl_unroll] def copyWords (src dst : Ptr) : List (UInt64 × UInt64) → SolanaM Unit
+  | [] => pure ()
+  | (a, b) :: rest => do
+    storeU64 dst b (← loadU64 src a)
+    copyWords src dst rest
+
 /-- `x` if `j < count`, else `y`. Not inlined: every `if` in a loop body is a join, which the certifier replays. -/
 @[noinline] def pick (j count x y : UInt64) : UInt64 := if j < count then x else y
 
@@ -271,5 +279,11 @@ and all that follows are the same. -/
     (call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit) (room : Nat)
     (clock : SolanaM UInt64) (input : Ptr) : SolanaM Unit :=
   mainWith h ask step top (fun a cur slot run => send h call slot a cur run) room clock input
+
+/-- The same with no quoter: the offers are the trades, and the passes over the markets follow at once. -/
+@[inline, dsl_unroll] def mainDirect (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
+    (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit) (room : Nat)
+    (clock : SolanaM UInt64) (input : Ptr) : SolanaM Unit :=
+  mainWith h ask step top (fun _ _ _ _ => Pure.pure ()) room clock input
 
 end LeanSVM.Verify.OfferCall

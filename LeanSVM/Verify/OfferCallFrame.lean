@@ -1,3 +1,4 @@
+import LeanSVM.Verify.TransactionHandlerWorks
 import LeanSVM.Verify.OfferCallRun
 import LeanSVM.Verify.OfferCallTable
 import LeanSVM.Verify.PassedWalkMem
@@ -14,6 +15,7 @@ namespace LeanSVM.Verify.OfferCall.Rep
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract LeanSVM.Verify.VerifiedHandler
 open LeanSVM.Verify.PassedWalk (Window Table)
 open LeanSVM.Verify.OfferCall.OfferCall
+open LeanSVM.Verify.Handler (wordStores_run)
 
 /-! ## Succeeding and failing together -/
 
@@ -72,6 +74,8 @@ structure Fits (room : Nat) : Prop where
   tag : ∀ off v, h.reads.market.tag = some (off, v) → off.toNat + 4 ≤ h.reads.market.minSize.toNat
   refsIn : ∀ r ∈ h.reads.backRefs, r.1.toNat + 32 ≤ h.reads.market.minSize.toNat
   stack : stackSize h + room ≤ 4096
+  -- `work` of `askBody` may write one offer past the last place, before the count is checked
+  spare : h.asks.offerSize ≤ lr + room
   taker : TableFits h h.reads.taker
   maker : TableFits h h.reads.maker
   tables : h.reads.taker.acc ≠ h.reads.maker.acc ∧ h.reads.taker.acc ≠ h.asks.answers ∧
@@ -83,9 +87,6 @@ structure Fits (room : Nat) : Prop where
   listed : (h.asks.accounts.map Prod.fst).Nodup
   answerBounded : ∀ a (y : Query.Inputs (Fin n)), len.toNat ≤ y.ix.size →
     (guardedRead h.asks.answerSpecs Err.invalidAccountData [] (h.asks.answer a)).bounded y
-  -- all answer records are inside the account that the quoter wrote
-  answers : ∃ s, (h.asks.answers, s) ∈ h.asks.answerSpecs ∧
-    h.asks.answerFirst + maxOffers * la ≤ s.minSize.toNat
   offer : ∀ v, Inside (h.asks.offerWords v) h.asks.offerSize
   head : ∀ a slot count, Inside (h.asks.head a slot count) h.asks.headSize
   -- the step writes inside the records, and in the market never the id
@@ -289,13 +290,62 @@ def Loop (body loop : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → Sol
       body acc firstT firstM run i
       loop (← AccountView.nextCursor acc) firstT firstM run (i + 1)
 
-/-- `work` of `stepBody` gives what `perAnswer.step` gives and writes only its `room` bytes. -/
-def Works (room : Nat) (work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ) : Prop :=
-  ∀ (buf : Ptr) (st : σ) (g : γ) (leg : L) (answer : A) (row : μ) (p q : κ) (s : SvmState),
-    buf.toNat + room ≤ STACK_MEM_HI.toNat →
-    Matches (work buf st g leg answer row p q s) (h.perAnswer.step st g leg answer row p q).eval
-      fun v w s' => w = v ∧ s' = { s with mem := s'.mem } ∧
-        ∀ x : Ptr, x.toNat < buf.toNat ∨ buf.toNat + room ≤ x.toNat → s'.mem x = s.mem x
+theorem emit_run (ws : LeanSVM.Writes) (p : Ptr) (s : SvmState) :
+    ws.emit p (pure ()) s = .ok () (Contract.writeWords p s ws.words) := by
+  rw [ws.valid, wordStores_run]
+  rfl
+
+/-- What a step with the result `v` leaves in memory. -/
+def written (v : ρ) (data rt rm run : Ptr) : SolanaM Unit := do
+  (h.perAnswer.marketWords v).emit data (pure ())
+  (h.perAnswer.takerWords v).emit rt (pure ())
+  (h.perAnswer.makerWords v).emit rm (pure ())
+  InMemory.store (run + 192) (h.perAnswer.next v)
+
+/-- `l` bytes at `p` lie above the stack. -/
+def Above (p : Ptr) (l : Nat) : Prop := STACK_MEM_HI.toNat ≤ p.toNat ∧ p.toNat + l < 2 ^ 64
+
+/-- `work` of `stepBody` succeeds exactly if `perAnswer.step` does on what the views read, and then it has written what
+the step says, after changing at most its `room` bytes behind the frame. All that it reads besides the frame lies above
+the stack, so writing the room leaves it. -/
+def Works (room : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit) : Prop :=
+  ∀ (run legPtr answerPtr data rt rm : Ptr) (s : SvmState) (st : σ) (g : γ) (leg : L) (answer : A) (row : μ)
+    (p q : κ),
+    run.toNat + stackSize h + room ≤ STACK_MEM_HI.toNat →
+    Above legPtr ll → Above answerPtr la → Above data h.reads.market.minSize.toNat → Above rt lr → Above rm lr →
+    h.reads.leg.run legPtr s = .ok leg s → h.asks.record.run answerPtr s = .ok answer s →
+    h.perAnswer.row.run data s = .ok row s →
+    h.perAnswer.position.run rt s = .ok p s → h.perAnswer.position.run rm s = .ok q s →
+    InMemory.load (α := γ) (run + 288) s = .ok g s → InMemory.load (α := σ) (run + 192) s = .ok st s →
+    let buf := run + UInt64.ofNat (stackSize h)
+    Matches (work buf run legPtr answerPtr data rt rm s) (h.perAnswer.step st g leg answer row p q).eval
+      fun v _ s' => ∃ s0, s0 = { s with mem := s0.mem } ∧
+        (∀ x : Ptr, x.toNat < buf.toNat ∨ buf.toNat + room ≤ x.toNat → s0.mem x = s.mem x) ∧
+        written h v data rt rm run s0 = .ok () s'
+
+omit [InMemory α] in
+/-- A step that is computed in the loop body itself needs nothing more. -/
+theorem inPlace_works : Works h 0 (inPlace h) := by
+  intro run legPtr answerPtr data rt rm s st g leg answer row p q _ _ _ _ _ _ hleg hanswer hrow hp hq hg hst buf
+  have done : ∀ {β : Type} {m : SolanaM β} {b : β} {f : β → SolanaM Unit}, m s = .ok b s → (m >>= f) s = f b s :=
+    fun first => CheckedDispatch.bind_ok first
+  unfold inPlace
+  rw [done hleg, done hanswer, done hrow, done hp, done hq, done hg, done hst]
+  cases step : (h.perAnswer.step st g leg answer row p q).eval with
+  | error code =>
+    have fails : (h.perAnswer.step st g leg answer row p q).run s = .err code s := (Scalar.run_err_iff ..).mpr step
+    exact ⟨code, s, by simp only [Bind.bind, SolanaM.bind, fails]⟩
+  | ok v =>
+    have runs : (h.perAnswer.step st g leg answer row p q).run s = .ok v s := (Scalar.run_ok_iff ..).mpr step
+    rw [done runs]
+    have after : written h v data rt rm run s = .ok () (InMemory.write
+        (Contract.writeWords rm (Contract.writeWords rt (Contract.writeWords data s
+          (h.perAnswer.marketWords v).words) (h.perAnswer.takerWords v).words) (h.perAnswer.makerWords v).words)
+        (run + 192) (h.perAnswer.next v)) := by
+      unfold written
+      rw [CheckedDispatch.bind_ok (emit_run _ _ _), CheckedDispatch.bind_ok (emit_run _ _ _),
+        CheckedDispatch.bind_ok (emit_run _ _ _), InMemory.store_eq]
+    exact ⟨(), _, after, s, rfl, fun _ _ => rfl, after⟩
 
 section
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}

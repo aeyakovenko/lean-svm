@@ -44,6 +44,7 @@ theorem fits : Fits basket 0 where
   tag := fun _ _ no => nomatch no
   refsIn := by decide
   stack := by decide
+  spare := by decide
   taker := tableFits 0 (.inl rfl)
   maker := tableFits 1 (.inr rfl)
   tables := by decide
@@ -55,7 +56,6 @@ theorem fits : Fits basket 0 where
     have held := (sat (3, { writable := true, minSize := 72 }) List.mem_cons_self).minSize (by decide)
     have fit : Query.Fits x 3 0 8 := Nat.le_trans (by decide) (UInt64.le_iff_toNat_le.mp held)
     exact ⟨⟨trivial, trivial⟩, fun _ _ => ⟨trivial, fun _ _ => ⟨fit, fun _ _ => trivial⟩⟩⟩
-  answers := ⟨_, List.mem_cons_self, by decide⟩
   offer := fun _ => inside_two (by decide) (by decide)
   head := fun _ _ _ => inside_two (by decide) (by decide)
   marketWords := fun _ => ⟨fun _ no => (nomatch no), fun _ no => (nomatch no)⟩
@@ -99,7 +99,7 @@ theorem quoterOwns (x : Query.Inputs (Fin 5)) (a : Read)
     rw [decide_eq_false (p := (x.acct 3).owner = x.key 2) no] at passed
     cases passed
 
-theorem askOne_is : askOne = askBody basket := by
+theorem askOne_is : askOne = askBody basket (askInPlace basket) := by
   funext acc firstT firstM run i
   exact DslEvent.verifiedBody_eq ..
 
@@ -107,7 +107,7 @@ theorem stepOne_is : stepOne = stepBody basket (inPlace basket) := by
   funext acc firstT firstM run i
   exact DslEvent.verifiedBody_eq ..
 
-theorem askIs : Loop (askBody basket) askLoop := fun acc firstT firstM run i => by
+theorem askIs : Loop (askBody basket (askInPlace basket)) askLoop := fun acc firstT firstM run i => by
   rw [← askOne_is, askLoop]
   split
   · rfl
@@ -124,22 +124,17 @@ theorem entry_is : entry = main basket askLoop Test.stepLoop topLoop
   funext input
   exact DslEvent.verifiedBody_eq ..
 
-theorem inPlace_works : Rep.Works basket 0 (inPlace basket) := by
-  intro buf st g leg answer row p q s _
-  unfold inPlace
-  cases step : (basket.perAnswer.step st g leg answer row p q).eval with
-  | error code => exact ⟨code, s, (Scalar.run_err_iff ..).mpr step⟩
-  | ok v => exact ⟨v, s, (Scalar.run_ok_iff ..).mpr step, rfl, rfl, fun _ _ => rfl⟩
-
 theorem compiled : Join.Compiled basket askLoop stepLoop topLoop
-    (fun slot data len => callQuoter (slot 2) (slot 3) data len) 0 112 (inPlace basket) where
+    (fun slot data len => callQuoter (slot 2) (slot 3) data len) 0 112 (askInPlace basket) (inPlace basket) where
   fits := fits
   readBounded := fun x _ => readBounded x
+  answers := ⟨_, List.mem_cons_self, by decide⟩
   quoterOwns := quoterOwns
   askIs := askIs
+  askWorks := Ask.askInPlace_works basket 0 fits
   stepIs := stepIs
   topIs := fun _ no => nomatch no
-  works := inPlace_works
+  works := Rep.inPlace_works basket
   callIs := fun _ _ _ => rfl
   reserveAligned := by decide
   reserveHolds := by decide
