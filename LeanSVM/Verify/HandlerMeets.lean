@@ -35,6 +35,7 @@ into the conditions of the handler's `check`s, in their order.
    For a handler with one declared call use `met_calls` and `meets_calls`, or `met_signed` and `meets_signed` if the
    program signs it. `met_*` also gives `CallMade`: the call and the words written. `meets_*` asks for `CanCall` (what
    the instruction must grant) and `CalleeAccepts` (the called program accepts it), which stay premises of your theorem.
+   `CalleeAccepts` includes that Solana itself would not fail the call, which the model does not check (see `Accepts`).
    Give `spec` and `when_` to the unsigned pair: an unconditional call does not fix `when_`. For a signed handler
    `Meets` is stated on `{ g now with }`; write the dispatch row out in full in `table`, as
    `exactly n (Handler.signedEntry ..)`, since matching it against a named row list times out; `authority.bounded`

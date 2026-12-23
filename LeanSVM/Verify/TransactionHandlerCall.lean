@@ -54,7 +54,11 @@ structure Presents (mem : UInt64 → UInt8) (inv : CpiInvocation) (program : Pub
       b.lamportsPtr.toNat + 16 + b.dataLen.toNat + 72 ≤ a.lamportsPtr.toNat
 
 /-- The called program, behaving as `cpi`, given exactly this data and these accounts as they are in `c`, succeeds
-and stays within the runtime's limits: account lengths, lamports, owners, and the data a transaction may allocate. -/
+and stays within the runtime's limits: account lengths, lamports, owners, and the data a transaction may allocate.
+
+This premise says more than these clauses show. `cpi` stands for what the called program does **on Solana**, the
+runtime's rules included: if Solana would fail the call, the premise does not hold for the real program. The model does
+not check by itself that the called program lowers lamports only of accounts it owns (lean-svm#220). -/
 def Accepts (cpi : VerifyCpiHandler) (program : Pubkey) (data : List UInt8) (accounts : List (Pubkey × Bool × Bool))
     (c : Chain) : Prop :=
   ∀ mem inv, Presents mem inv program data accounts c →
