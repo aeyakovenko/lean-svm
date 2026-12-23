@@ -331,6 +331,7 @@ end Attempt
 /-- The `specs` of a handler as facts of the attempt: `spec_facts [myHandler, Rec.account, Rec.accountOf]`. -/
 macro "spec_facts" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" loc:(Lean.Parser.Tactic.location)? : tactic =>
   `(tactic| simp (disch := first | rfl | decide) only [List.forall_mem_cons, List.not_mem_nil, false_implies,
-    implies_true, and_true, true_and, true_implies, reduceCtorEq, Bool.false_eq_true, Attempt.sat_record, Attempt.sat_plain,
+    implies_true, and_true, true_and, true_implies, reduceCtorEq, Bool.false_eq_true,
+    Attempt.sat_record, Attempt.sat_plain,
     $defs,*] $(loc)?)
 end LeanSVM.Verify
