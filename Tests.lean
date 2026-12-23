@@ -115,6 +115,7 @@ import LeanSVM.Verify.TransactionHandlerSignedRunTest
 import LeanSVM.Verify.TransactionHandlerSignedWorksTest
 import LeanSVM.Verify.TransactionHandlerMintWorksTest
 import LeanSVM.Verify.TransactionHandlerTransferWorksTest
+import LeanSVM.Verify.TransactionHandlerBurnWorksTest
 import LeanSVM.Verify.DslIxSysvarKeyTest
 import LeanSVM.Verify.TransactionVaultRunTest
 import LeanSVM.Compiler.DataLenBoundsVCTest
