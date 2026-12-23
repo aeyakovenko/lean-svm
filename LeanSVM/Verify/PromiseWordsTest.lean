@@ -167,7 +167,7 @@ theorem closes : (onFunded closeEntry).ok ∧ (Shut.record (onFunded closeEntry)
 
 /-! ### The accounts after the declared ones -/
 
-svm_call Longer accounts Stamp entry looseEntry opcode 0 passed others : Mark
+svm_call Longer accounts Stamp entry looseEntry opcode 0 records record : Mark passed others : Mark
 
 private def other : Pubkey := ⟨4, 0, 0, 0⟩
 

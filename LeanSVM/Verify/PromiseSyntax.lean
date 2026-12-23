@@ -34,7 +34,7 @@ namespace PromiseSyntax
 open Lean Elab Command
 
 syntax (name := svmCall) "svm_call " ident (ppSpace bracketedBinder)* &" accounts " ident &" entry " term:max
-  &" opcode " term:max (&" records " (ident " : " term),+)? (&" passed " ident " : " ident)? : command
+  &" opcode " term:max (&" records " (ident " : " ident),+)? (&" passed " ident " : " ident)? : command
 
 /-- Names that an account cannot have, since `d.name` already means something. -/
 private def taken : List Name :=
@@ -43,7 +43,7 @@ private def taken : List Name :=
 
 @[command_elab svmCall] def elabSvmCall : CommandElab := fun stx => do
   let `(svmCall| svm_call $name:ident $binders* accounts $decl:ident entry $entry:term opcode $op:term
-      $[records $[$recs:ident : $types:term],*]? $[passed $rest:ident : $restType:ident]?) := stx
+      $[records $[$recs:ident : $types:ident],*]? $[passed $rest:ident : $restType:ident]?) := stx
     | throwUnsupportedSyntax
   let table := Svm.AccountsMacro.accountsExt.getState (← getEnv)
   -- Look in the current namespace and the ones around it, then in the open ones.
@@ -60,7 +60,7 @@ private def taken : List Name :=
       | hits => throwErrorAt decl "svm_call: no `accounts {decl.getId}` declaration, or more than one: {hits}"
   let some names := table.find? full | unreachable!
   let recs : Array (TSyntax `ident) := recs.getD #[]
-  let types : Array (TSyntax `term) := (types.map (·.map (⟨·.raw⟩))).getD #[]
+  let types : Array (TSyntax `ident) := types.getD #[]
   for r in recs do
     unless names.contains r.getId do throwErrorAt r "svm_call: `{r.getId}` is not an account of {full}"
   let count := mkCIdentFrom decl (full ++ `count)
@@ -81,9 +81,7 @@ private def taken : List Name :=
   for a in names do
     if taken.contains a then throwErrorAt decl "svm_call: an account cannot be called `{a}`"
     let read : TSyntax `term ← match recs.findIdx? (·.getId == a) with
-      | some i => do
-        let `($t:ident) := types[i]! | throwErrorAt types[i]! "svm_call: name a record type"
-        pure (mkIdentFrom t (t.getId ++ `readBytes))
+      | some i => pure (mkIdentFrom types[i]! (types[i]!.getId ++ `readBytes))
       | none => `(id)
     let pos := mkCIdentFrom decl (full ++ a)
     gen `(command| abbrev $(under a):ident $implicit* (d : $attempt) := Attempt.account d $pos $read)
