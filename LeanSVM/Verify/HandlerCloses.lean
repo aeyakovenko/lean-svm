@@ -13,8 +13,8 @@ import LeanSVM.Verify.Hygiene
 `Handler.ran_closes`: a successful instruction of `h.closes target dest` is a successful instruction of `h` followed by
 the close. So `ran`, `ran_call`, `ran_transfer` and the other theorems apply to `h` unchanged.
 
-`ClosedInto` says what the close leaves. Right after the instruction the closed address holds no lamports and no data, and
-belongs to the System program. The runtime removes it at the end of the transaction. Until then, and afterwards,
+`ClosedInto` says what the close leaves. Right after the instruction the closed address holds no lamports and no data,
+and belongs to the System program. The runtime removes it at the end of the transaction. Until then, and afterwards,
 anybody may send lamports there again, which gives a plain empty account. A `dest` that did not exist before must end up
 rent exempt, or the runtime refuses the whole transaction. This is not covered.
 -/
@@ -498,7 +498,8 @@ theorem works_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
   have stack : st.stackSp = STACK_MEM_HI := rfl
   have now : st.slot = c.slot := rfl
   obtain ⟨_, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
-  obtain ⟨w, routed⟩ := route (α := α) (β := β) (k := k) (len := len) (dupErr := dupErr) bounds same stack distinct count
+  obtain ⟨w, routed⟩ := route (α := α) (β := β) (k := k) (len := len) (dupErr := dupErr) bounds same stack distinct
+    count
   have first : RanCalling (entry h getClockSlot dupErr) c ms sg ix pid (commitIx c ms sg post) post.cpiCalls :=
     ⟨st, post, same, stack, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, rfl⟩
   obtain ⟨_, _, _, _, _, _, saw, sat, _⟩ := Handler.ran h safe bound bounds first fits
