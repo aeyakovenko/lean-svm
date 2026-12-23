@@ -261,7 +261,7 @@ theorem splCall_run_fwd_v1_of_facts {ι α β : Type} {c : Chain} {ms : List TxA
     {ix : ByteArray} {pid : Pubkey} (spl : SplTransferCall ι α β)
     (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
     {dirty : List (Fin ms.length)} {mid : SvmState} {v : α} {res : β}
-    (hHand : mid.cpiHandler = defaultCpiHandler ∨ mid.cpiHandler = token2022CpiHandler)
+    (hHand : ∀ mem inv, IsModelledCall mem inv → mid.cpiHandler mem inv = defaultCpiHandler mem inv)
     (hPre : MemStackOr b.sPre mid (b.inDirtyDataSlots (dirty.map Fin.val)))
     (hCaller : mid.callerProgramId = pubkeyToBytes pid)
     (hPriv : mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
@@ -442,7 +442,13 @@ theorem splCall_run_fwd_v1 {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {
     ∃ post stackUsed, spl.run v res (Query.slotCursor b idx) mid = .ok () post ∧
       SplTransferFwdPost mid post (b.slotPtr (idx spl.src).val) (b.slotPtr (idx spl.dst).val)
         (spl.amount v res) stackUsed := by
-  refine splCall_run_fwd_v1_of_facts spl b idx hHand hPre hCaller hPriv hOrig hTxOk hBaseNone hUnlinked hSpLo hSpHi
+  have agrees : ∀ mem inv, IsModelledCall mem inv → mid.cpiHandler mem inv = defaultCpiHandler mem inv := by
+    rcases hHand with plain | wide
+    · intro _ _ _
+      rw [plain]
+    · rw [wide]
+      exact (cpiPolicyNested_of_agave (token2022CpiHandler_satisfies_cpiPolicyAgave pid)).1
+  refine splCall_run_fwd_v1_of_facts spl b idx agrees hPre hCaller hPriv hOrig hTxOk hBaseNone hUnlinked hSpLo hSpHi
     hNd hNodup4 hCleanSrc hCleanDst hCleanMint hSrcWr hDstWr hChain.tokKey ?_ hChain.authLenMax hChain.pdaOk hAuthSig
   exact {
     srcOwner := hChain.srcOwn, mintOwner := hChain.mintOwn, dstOwner := hChain.dstOwn, srcSize := hChain.srcSz

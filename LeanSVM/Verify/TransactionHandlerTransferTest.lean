@@ -226,8 +226,11 @@ private theorem sat (op : UInt8) : ∀ p ∈ (take start.slot).specs, p.2.Sat (g
 
 private theorem routed (op : UInt8) (handler : Ptr → SolanaM Unit) (small : (packet op).size = 9)
     (member : (byteArrayRead (packet op) 0, handler) ∈ rows) :
-    deployment.entrypoint ACC_MEM_LO (Handler.start start metas [signer] (packet op) deployment.progId) =
-      handler ACC_MEM_LO (Handler.start start metas [signer] (packet op) deployment.progId) :=
+    deployment.entrypoint ACC_MEM_LO
+        (Handler.start start metas [signer] (packet op) deployment.progId defaultCpiHandler []
+        (fun _ _ => none)) =
+      handler ACC_MEM_LO (Handler.start start metas [signer] (packet op) deployment.progId defaultCpiHandler []
+        (fun _ _ => none)) :=
   Handler.dispatchRows_run (bounds op small) (by omega) member (by
     change [(0 : UInt8), 1].Nodup
     decide)
@@ -247,7 +250,9 @@ theorem works : ∃ calls c', EntryStep deployment start (.ours metas [signer] (
     decide +kernel
   have done := Handler.works_transfer (c := start) (ms := metas) (sg := [signer]) (ix := packet 0) take
     (take_safe _) (take_bounded _) (spl := payOut) (when_ := fun a _ _ => a != 0) (fun _ _ _ _ => rfl) (dupErr := 1)
-    deployment (routed 0 _ (by decide) (List.mem_cons_self ..)) signed (bounds 0 (by decide)) count
+    deployment (cpi := defaultCpiHandler) (linked := []) (returns := fun _ _ => none)
+    (defaultCpiHandler_satisfies_cpiPolicyNested _) unlinked_nil (routed 0 _ (by decide) (List.mem_cons_self ..)) signed
+    (bounds 0 (by decide)) count
     (by decide +kernel) (by decide) (v := 40) (new := ()) (sat 0) (fun _ member => nomatch member) (by rfl) rfl
     (by decide)
     (fun _ => ⟨by
@@ -266,6 +271,8 @@ theorem works : ∃ calls c', EntryStep deployment start (.ours metas [signer] (
 theorem notes : ∃ c', EntryStep deployment start (.ours metas [signer] (packet 1) []) c' := by
   obtain ⟨c', step, -⟩ := Handler.works_no_call (c := start) (ms := metas) (sg := [signer]) (ix := packet 1) note
     (take_safe _) (take_bounded _) (dupErr := 1) deployment
+    (cpi := defaultCpiHandler) (linked := []) (returns := fun _ _ => none)
+    (defaultCpiHandler_satisfies_cpiPolicyNested _) unlinked_nil
     (routed 1 _ (by decide) (List.mem_cons_of_mem _ (List.mem_cons_self ..))) signed (bounds 1 (by decide)) count
     (by decide +kernel) (by decide) (v := 40) (new := ()) (sat 1) (fun _ member => nomatch member) (by rfl) rfl
     (fun _ => rfl)

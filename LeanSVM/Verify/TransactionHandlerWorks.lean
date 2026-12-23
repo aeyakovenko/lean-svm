@@ -9,14 +9,17 @@ import LeanSVM.Verify.TransactionKept
 the state with the writes (`AtCall`), the instruction is a step of the transaction model, and its effect is that of
 `after` from that state.
 
+`cpi`, `linked` and `returns` say how the called programs behave, with the generality of `EntryStep.ours`: any `cpi`
+with `CpiPolicyNested`. The theorems hold for each such behaviour for which their premises hold.
+
 The entry point is asked to run the handler on this instruction only (`entryIs`, in the state `start`), so a program
 with several instructions is covered: `dispatchRows_run` gives it for the row that the first data byte selects, and a
 program with one handler has it by `rfl`. What the instruction did follows from `Handler.ran` or `Handler.ran_call`,
 applied to the `RanCalling` that `works` returns.
 
-Three corollaries: `Handler.works_no_call` for an `after` that does nothing, `Handler.works_call` for one declared call,
-and `Handler.works_transfer` for a declared transfer, where `SplTransferFacts` on the accounts as they were replace the
-premise about `after`. For any other call into another program, that the call succeeds stays a premise.
+Two corollaries: `Handler.works_no_call` for an `after` that does nothing, and `Handler.works_transfer` for a declared
+transfer, where `SplTransferFacts` on the accounts as they were replace the premise about `after`. For a call into
+another program `Handler.works_of_call_step` is a building block: its premise is the success of the whole call step.
 -/
 set_option autoImplicit false
 
@@ -59,23 +62,28 @@ private theorem writeWordsN_mem_only (s : SvmState) : ∀ (k : Nat) (ps : Fin k 
     rw [writeWords_mem_only (ps 0) (fs 0) s]
     exact writeWordsN_mem_only _ k _ _
 
-/-- The state in which `works` runs the program: the serialized transaction with the CPI handler of the runtime model,
-no linked callees and no return data from a callee. -/
-def start (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (pid : Pubkey) : SvmState :=
-  { serializeTxWithCpi c ms sg ix pid defaultCpiHandler with
-    linkedCalleeProgs := [], cpiReturnDataHandler := fun _ _ => none }
+/-- What a callee leaves as return data. -/
+abbrev ReturnData := (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)
+
+/-- The state in which `works` runs the program, as in `EntryStep.ours`: the serialized transaction, with `cpi` for
+what called programs do, `linked` for the callees that are linked and `returns` for their return data. -/
+def start (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (pid : Pubkey)
+    (cpi : VerifyCpiHandler) (linked : List (List UInt8)) (returns : ReturnData) : SvmState :=
+  { serializeTxWithCpi c ms sg ix pid cpi with linkedCalleeProgs := linked, cpiReturnDataHandler := returns }
 
 /-- The forward twin of `RanCalling.row`: a program that routes on the first data byte runs the row of that byte. -/
 theorem dispatchRows_run {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {handler : Ptr → SolanaM Unit}
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
     (bounds : AgaveTxBounds c ms sg ix) (nonEmpty : 0 < ix.size) (member : (byteArrayRead ix 0, handler) ∈ rows)
     (unique : (rows.map Prod.fst).Nodup := by decide) :
-    CheckedDispatch.dispatchRows rows bad ACC_MEM_LO (start c ms sg ix pid) =
-      handler ACC_MEM_LO (start c ms sg ix pid) := by
-  have same : (start c ms sg ix pid).mem = (serializeTx c ms sg ix pid).mem := rfl
-  have valid : ValidSerializedInput (start c ms sg ix pid) ACC_MEM_LO (txAccSpecs c ms sg) (UInt64.ofNat ix.size) :=
+    CheckedDispatch.dispatchRows rows bad ACC_MEM_LO (start c ms sg ix pid cpi linked returns) =
+      handler ACC_MEM_LO (start c ms sg ix pid cpi linked returns) := by
+  have same : (start c ms sg ix pid cpi linked returns).mem = (serializeTx c ms sg ix pid).mem := rfl
+  have valid : ValidSerializedInput (start c ms sg ix pid cpi linked returns) ACC_MEM_LO (txAccSpecs c ms sg)
+      (UInt64.ofNat ix.size) :=
     validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
   have short := bounds.2.2
-  have byte : (start c ms sg ix pid).readU8 (afterAccsPtr ACC_MEM_LO (txAccSpecs c ms sg) + 8) =
+  have byte : (start c ms sg ix pid cpi linked returns).readU8 (afterAccsPtr ACC_MEM_LO (txAccSpecs c ms sg) + 8) =
       byteArrayRead ix 0 := by
     have h := serializeTx_ix_byte c ms sg ix pid short nonEmpty
     rw [show (UInt64.ofNat 0 : UInt64) = 0 from rfl, u64_add_0] at h
@@ -83,7 +91,7 @@ theorem dispatchRows_run {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {han
   have long : 1 ≤ (UInt64.ofNat ix.size).toNat := by
     rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
     exact nonEmpty
-  have opcode : CheckedDispatch.OpcodeInput (byteArrayRead ix 0) ACC_MEM_LO (start c ms sg ix pid) :=
+  have opcode : CheckedDispatch.OpcodeInput (byteArrayRead ix 0) ACC_MEM_LO (start c ms sg ix pid cpi linked returns) :=
     ⟨_, _, _, _, valid.parseIxOnly_valid, long, byte⟩
   rw [CheckedDispatch.dispatchRows_eq rows bad opcode]
   clear opcode byte
@@ -104,19 +112,21 @@ theorem dispatchRows_run {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {han
 transaction started, except for the 40 bytes of stack the clock took. -/
 structure AtCall {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     (b : TxSlotBundle c ms sg ix pid ms.length) (dirty : List (Fin ms.length))
-    (writes : List (Pubkey × Contract.Words)) (s : SvmState) : Prop where
+    (writes : List (Pubkey × Contract.Words)) (cpi : VerifyCpiHandler) (linked : List (List UInt8))
+    (returns : ReturnData) (s : SvmState) : Prop where
   memory : MemStackOr b.sPre s (dirtyData b dirty)
   wrote : Wrote c (commitIx c ms sg s) pid writes
   stack : s.stackSp = STACK_MEM_HI - 40
   slot : s.slot = c.slot
   calls : s.cpiCalls = []
-  handler : s.cpiHandler = defaultCpiHandler
+  handler : s.cpiHandler = cpi
   caller : s.callerProgramId = pubkeyToBytes pid
   privileges : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges
   lens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens
   allocated : s.txDataAllocated = 0
   baseline : s.cpiBaselineMem = none
-  linked : s.linkedCalleeProgs = []
+  linked : s.linkedCalleeProgs = linked
+  returned : s.cpiReturnDataHandler = returns
 
 /-- A transaction instruction of a handler succeeds when its `after` does, and does what `after` does from the state
 with the writes. The accounts and data meet the specs as they are on the chain, `read` and `compute` succeed, and
@@ -126,8 +136,10 @@ state described by `AtCall`. When it calls another program, that the call succee
 What the instruction did follows from `Handler.ran` or `Handler.ran_call`, applied to the returned `RanCalling`. -/
 theorem works {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded) {dupErr : UInt64} (d : Deployment)
-    (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId) =
-      entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId))
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
+    (policy : CpiPolicyNested d.progId cpi) (unlinked : PinnedUnlinked linked)
+    (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) =
+      entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns))
     (signed : ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg) (bounds : AgaveTxBounds c ms sg ix)
     (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size)
     {v : α} {new : β}
@@ -139,16 +151,18 @@ theorem works {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler 
     (after : ∀ s, AtCall (canonical bounds d.progId)
         (slotsListN k fun i => prefixIndex n count ((h c.slot).targets i))
         (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key ((h c.slot).targets i),
-          ((h c.slot).fields i v c.slot new).words)) s →
+          ((h c.slot).fields i v c.slot new).words)) cpi linked returns s →
       ∃ done, (h c.slot).after v c.slot new
         (trailingCursor (canonical bounds d.progId) (prefixIndex n count) n) s = .ok () done) :
-    ∃ before done c',
+    ∃ before done c' post,
       AtCall (canonical bounds d.progId) (slotsListN k fun i => prefixIndex n count ((h c.slot).targets i))
         (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key ((h c.slot).targets i),
-          ((h c.slot).fields i v c.slot new).words)) before ∧
+          ((h c.slot).fields i v c.slot new).words)) cpi linked returns before ∧
       (h c.slot).after v c.slot new (trailingCursor (canonical bounds d.progId) (prefixIndex n count) n) before =
         .ok () done ∧
       EntryStep d c (.ours ms sg ix done.cpiCalls) c' ∧
+      entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
+      c' = commitIx c ms sg post ∧
       RanCalling (entry h getClockSlot dupErr) c ms sg ix d.progId c' done.cpiCalls ∧
       (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot := by
   let S : StrictInput.Prefix n c ms sg ix d.progId := ⟨bounds, unique⟩
@@ -156,7 +170,7 @@ theorem works {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler 
   let idx := prefixIndex n count
   let x := trailingInputs c ms sg ix d.progId idx n
   have full : ∀ j : Fin n, b.nonDup (idx j) = true := fun j => S.full _ j.isLt
-  let st : SvmState := start c ms sg ix d.progId
+  let st : SvmState := start c ms sg ix d.progId cpi linked returns
   have same : st.mem = b.sPre.mem := rfl
   have stack : st.stackSp = STACK_MEM_HI := rfl
   obtain ⟨value, w, clock, rfl⟩ := fwd_getClockSlot_at_entry st stack
@@ -193,9 +207,10 @@ theorem works {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler 
     Wrote.of_many keys (fun i => saw.writable _ ▸ (each i).1)
       (fun i => saw.acct _ ▸ saw.program ▸ (each i).2.1) (fun q => commitIx_of_encodes bytes q) rfl
   have atCall : AtCall b (slotsListN k dirty)
-      (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) before := by
-    have start : MemStackOr b.sPre w (dirtyData b []) := frame.weaken fun _ none => False.elim none
-    refine ⟨DslPostStage.memStackOr_dirty_append start wrote, written, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words))
+      cpi linked returns before := by
+    have begun : MemStackOr b.sPre w (dirtyData b []) := frame.weaken fun _ none => False.elim none
+    refine ⟨DslPostStage.memStackOr_dirty_append begun wrote, written, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     all_goals rw [only, shape]
     all_goals rfl
   obtain ⟨done, stepped⟩ := after before atCall
@@ -236,18 +251,19 @@ theorem works {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler 
     rw [same]
     exact fun q => congrFun (commitIxAcctsGo_logs ms (txAccSpecs c ms sg) done l 0 ms _ _) q
   have ran : RanCalling (entry h getClockSlot dupErr) c ms sg ix d.progId (commitIx c ms sg last) done.cpiCalls :=
-    ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, defaultCpiHandler_satisfies_cpiPolicyNested _, unlinked_nil, run, rfl,
-      sameCalls⟩
-  refine ⟨before, done, commitIx c ms sg last, atCall, stepped, ?_, ran, agree, rfl⟩
+    ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, sameCalls⟩
+  refine ⟨before, done, commitIx c ms sg last, last, atCall, stepped, ?_, run, rfl, ran, agree, rfl⟩
   rw [← sameCalls]
-  exact .ours (cpi := defaultCpiHandler) (linked := []) (returns := fun _ _ => none)
-    (defaultCpiHandler_satisfies_cpiPolicyNested _) signed bounds unlinked_nil (entryIs.trans run) rfl
+  exact .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run)
+    rfl
 
 /-- An `after` that does nothing: the instruction succeeds, makes no call, and wrote exactly the declared words. -/
 theorem works_no_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded) {dupErr : UInt64} (d : Deployment)
-    (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId) =
-      entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId))
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
+    (policy : CpiPolicyNested d.progId cpi) (unlinked : PinnedUnlinked linked)
+    (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) =
+      entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns))
     (signed : ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg) (bounds : AgaveTxBounds c ms sg ix)
     (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size)
     {v : α} {new : β}
@@ -261,8 +277,9 @@ theorem works_no_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
       Wrote c c' d.progId (List.ofFn fun i =>
         ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key ((h c.slot).targets i),
           ((h c.slot).fields i v c.slot new).words)) := by
-  obtain ⟨before, done, c', at_, stepped, step, _, agree, now⟩ :=
-    works h safe bound d entryIs signed bounds count unique long sat apart read computed (dupErr := dupErr)
+  obtain ⟨before, done, c', _, at_, stepped, step, _, _, _, agree, now⟩ :=
+    works h safe bound d policy unlinked entryIs signed bounds count unique long sat apart read computed
+      (dupErr := dupErr)
       (fun s _ => ⟨s, by
         rw [quiet]
         rfl⟩)
@@ -304,8 +321,11 @@ theorem works_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 →
     {spl : SplTransferCall (Fin n) α β} {when_ : α → UInt64 → β → Bool}
     (declared : ∀ a slot new p, (h c.slot).after a slot new p = if when_ a slot new then spl.run a new p
       else Pure.pure ())
-    {dupErr : UInt64} (d : Deployment) (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId) =
-      entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId))
+    {dupErr : UInt64} (d : Deployment)
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
+    (policy : CpiPolicyNested d.progId cpi) (unlinked : PinnedUnlinked linked)
+    (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) =
+      entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns))
     (signed : ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg) (bounds : AgaveTxBounds c ms sg ix)
     (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size)
     {v : α} {new : β}
@@ -330,7 +350,7 @@ theorem works_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 →
         WroteBut c c' d.progId writes [x.key spl.src, x.key spl.dst]
       else calls = [] ∧ WroteBut c c' d.progId writes [] := by
   intro x writes
-  have done := works h safe bound d entryIs signed bounds count unique long sat apart read computed
+  have done := works h safe bound d policy unlinked entryIs signed bounds count unique long sat apart read computed
     (dupErr := dupErr) (fun s at_ => by
       rw [declared]
       cases yes : when_ v c.slot new with
@@ -361,14 +381,16 @@ theorem works_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 →
             List.Pairwise.map idx (fun i j ne same => ne (inj i j same)) four
           exact mapped
         obtain ⟨done, -, ran, -⟩ := splCall_run_fwd_v1_of_facts spl b idx (mid := s) (v := v) (res := new)
-          (Or.inl at_.handler) at_.memory at_.caller at_.privileges at_.lens
+          (fun mem inv known => by
+            rw [at_.handler]
+            exact policy.1 mem inv known) at_.memory at_.caller at_.privileges at_.lens
           (by
             rw [at_.allocated]
             decide)
           at_.baseline
           (by
             rw [at_.linked]
-            exact List.not_mem_nil)
+            exact unlinked.1)
           (at_.stack.symm ▸ minimum) (at_.stack.symm ▸ low) full distinct
           (outside _ fun j => (clean j).1) (outside _ fun j => (clean j).2.2) (outside _ fun j => (clean j).2.1)
           ok.sourceWritable ok.destinationWritable ok.token ok.facts ok.authoritySize
@@ -387,7 +409,7 @@ theorem works_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 →
               exact signs
             | pda _ _ _ _ => trivial)
         exact ⟨done, ran⟩)
-  obtain ⟨_, last, c', _, _, step, success, _⟩ := done
+  obtain ⟨_, last, c', _, _, _, step, _, _, success, _⟩ := done
   refine ⟨last.cpiCalls, c', step, ?_⟩
   have ne : spl.src ≠ spl.dst := by
     simp only [List.nodup_cons, List.mem_cons, not_or] at four
@@ -409,20 +431,23 @@ theorem works_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 →
     rw [ite_eq_right no] at did
     exact did
 
-/-- `works` for a handler whose `after` is the declared call `spec`, made only when `when_` holds: the instruction is a
-step of the transaction model, it made that call, and it wrote the declared words on every account that was not passed
-writable to the callee.
+/-- A building block, not an "it works" theorem: the premise `callSucceeds` covers the whole call step, including the
+program in its slot and the accounts and privileges as passed on. A program that passes wrong privileges never satisfies
+it, so this theorem alone must not be what promises that an instruction works.
 
-That the call succeeds is a premise (`callSucceeds`), to be shown by the author. It is more than the callee accepting:
-it is the whole call step in the state `AtCall` describes, so also the program in the slot, and the accounts and
-privileges as passed on. The theorem does not derive any of these from the accounts. -/
-theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+For a handler whose `after` is the declared call `spec`, made only when `when_` holds: the instruction is a step of the
+transaction model, it made that call, and it wrote the declared words on every account that was not passed writable to
+the callee. -/
+theorem works_of_call_step {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
     {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool} (sized : WellSized spec)
     (declared : ∀ a slot new p,
       (h c.slot).after a slot new p = if when_ a slot new then spec.toAfter a slot new p else Pure.pure ())
-    {dupErr : UInt64} (d : Deployment) (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId) =
-      entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId))
+    {dupErr : UInt64} (d : Deployment)
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
+    (policy : CpiPolicyNested d.progId cpi) (unlinked : PinnedUnlinked linked)
+    (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) =
+      entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns))
     (signed : ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg) (bounds : AgaveTxBounds c ms sg ix)
     (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size)
     {v : α} {new : β}
@@ -434,7 +459,7 @@ theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
     (callSucceeds : when_ v c.slot new = true → ∀ s, AtCall (canonical bounds d.progId)
         (slotsListN k fun i => prefixIndex n count ((h c.slot).targets i))
         (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key ((h c.slot).targets i),
-          ((h c.slot).fields i v c.slot new).words)) s →
+          ((h c.slot).fields i v c.slot new).words)) cpi linked returns s →
       ∃ done, spec.toAfter v c.slot new
         (trailingCursor (canonical bounds d.progId) (prefixIndex n count) n) s = .ok () done)
     (fits : n < 2 ^ 64 := by decide) :
@@ -444,13 +469,13 @@ theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
       Called x (if when_ v c.slot new then some spec else none) v c.slot new calls ∧
       WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some spec else none) v c.slot new) := by
   intro x writes
-  have done := works h safe bound d entryIs signed bounds count unique long sat apart read computed
+  have done := works h safe bound d policy unlinked entryIs signed bounds count unique long sat apart read computed
     (dupErr := dupErr) (fun s at_ => by
       rw [declared]
       cases yes : when_ v c.slot new with
       | false => exact ⟨s, rfl⟩
       | true => exact callSucceeds yes s at_)
-  obtain ⟨_, last, c', _, _, step, success, _⟩ := done
+  obtain ⟨_, last, c', _, _, _, step, _, _, success, _⟩ := done
   obtain ⟨_, v', new', _, _, read', computed', _, called, wrote⟩ :=
     ran_call h safe bound sized declared bounds success fits
   have value : v' = v := by

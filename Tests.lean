@@ -110,4 +110,5 @@ import LeanSVM.Verify.TransactionTrailingTest
 import LeanSVM.Verify.TransactionHandlerTest
 import LeanSVM.Verify.TransactionBurnTest
 import LeanSVM.Verify.TransactionHandlerTransferTest
+import LeanSVM.Verify.TransactionHandlerWorksTest
 import LeanSVM.Verify.DslUnrollAttrTest

@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslSplForwardSigned
+import LeanSVM.Verify.CpiPolicyNested
 
 /-!
 Shared above-`ACC_MEM_LO` memory/privilege helpers and constructive forward `TransferChecked`
@@ -351,11 +352,11 @@ structure SplV1TransferPre (s0 : SvmState) (tokProg src mint dst auth : AccountV
   noOv         : (splBalance s0 dst).toNat + amt.toNat < 2 ^ 64
   disjBal      : apart (AccountView.dataPtr src + 64) 8 (AccountView.dataPtr dst + 64) 8
 
-/-- Classic SPL Token v1 callee obligation holds under EITHER `defaultCpiHandler` or
-    `token2022CpiHandler` (which agrees with `defaultCpiHandler` on `splTokenProgId`). -/
+/-- Classic SPL Token v1 callee obligation holds under every handler that behaves like `defaultCpiHandler` on the
+    calls it models, as `CpiPolicyNested` requires. -/
 theorem splV1_callee_admits {s0 : SvmState} {tokProg src mint dst auth : AccountView}
     {amt : UInt64} {decimals : UInt8}
-    (hHand : s0.cpiHandler = defaultCpiHandler ∨ s0.cpiHandler = token2022CpiHandler)
+    (hHand : ∀ mem inv, IsModelledCall mem inv → s0.cpiHandler mem inv = defaultCpiHandler mem inv)
     (geom : TransferViewsGeom s0 tokProg src mint dst auth)
     (pre : SplV1TransferPre s0 tokProg src mint dst auth amt decimals) :
     TransferCalleeAdmits s0 tokProg src mint dst auth amt decimals := by
@@ -363,13 +364,10 @@ theorem splV1_callee_admits {s0 : SvmState} {tokProg src mint dst auth : Account
     hProgPtr hMPtr hMLen hDPtr hDLen hInfos hMetas hOp hAmtU hDecU _ _ hAuth
   have hProgV1 : isSplTokenV1Inv u.mem inv :=
     isProgInv_of_above geom.tokOk hProgPtr pre.tokKey hAbv
-  have hHandEq : s0.cpiHandler u.mem inv = defaultCpiHandler u.mem inv := by
-    rcases hHand with hD | h22
-    · rw [hD]
-    · rw [h22]
-      apply token2022CpiHandler_agree_default
-      intro hT22
-      exact (Token2022Cpi.distinctPrograms hT22).1 hProgV1
+  have hHandEq : s0.cpiHandler u.mem inv = defaultCpiHandler u.mem inv :=
+    hHand _ _ (Or.inr ⟨hProgV1, by
+      rw [show u.mem inv.dataPtr = 12 from hDPtr ▸ hOp]
+      decide⟩)
   have hSrcSpan : (AccountView.dataPtr src).toNat + 165 < 2 ^ 64 := by
     have hS := geom.srcSpan
     rw [pre.srcLen] at hS
@@ -496,10 +494,11 @@ theorem splV1_callee_admits {s0 : SvmState} {tokProg src mint dst auth : Account
       memWriteU64_outside _ (AccountView.dataPtr src + 64) x _ hSrc64NW (fun h => hNS (inSpan_8_iff_inSpanNat.mp h))]
 
 /-- **THEOREM (`splTransferChecked_fwd_ok`)**: Generic constructive forward execution for unsigned
-    classic SPL Token v1 `CPI.tokenTransferChecked` under `defaultCpiHandler` or `token2022CpiHandler`. -/
+    classic SPL Token v1 `CPI.tokenTransferChecked`, for every handler that agrees with `defaultCpiHandler` on the
+    modelled calls. -/
 theorem splTransferChecked_fwd_ok
     {tokProg src mint dst auth : AccountView} {amt : UInt64} {decimals : UInt8} {s0 : SvmState}
-    (hHand : s0.cpiHandler = defaultCpiHandler ∨ s0.cpiHandler = token2022CpiHandler)
+    (hHand : ∀ mem inv, IsModelledCall mem inv → s0.cpiHandler mem inv = defaultCpiHandler mem inv)
     (geom : TransferViewsGeom s0 tokProg src mint dst auth)
     (pre : SplV1TransferPre s0 tokProg src mint dst auth amt decimals)
     (hSpLo : 377 ≤ s0.stackSp.toNat) (hSpHi : s0.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -515,12 +514,12 @@ theorem splTransferChecked_fwd_ok
     hAuthSig (splV1_callee_admits hHand geom pre)
 
 /-- **THEOREM (`splTransferCheckedSigned_fwd_ok`)**: Generic constructive forward execution for
-    3-seed PDA-signed classic SPL Token v1 `CPI.tokenTransferCheckedSigned` under
-    `defaultCpiHandler` or `token2022CpiHandler`. -/
+    3-seed PDA-signed classic SPL Token v1 `CPI.tokenTransferCheckedSigned`, for every handler that agrees with
+    `defaultCpiHandler` on the modelled calls. -/
 theorem splTransferCheckedSigned_fwd_ok
     {tokProg src mint dst pdaAuth : AccountView} {amt : UInt64} {decimals : UInt8}
     {tagU32 : UInt32} {keySeedPtr : Ptr} {bump : UInt8} {s0 : SvmState}
-    (hHand : s0.cpiHandler = defaultCpiHandler ∨ s0.cpiHandler = token2022CpiHandler)
+    (hHand : ∀ mem inv, IsModelledCall mem inv → s0.cpiHandler mem inv = defaultCpiHandler mem inv)
     (geom : TransferViewsGeom s0 tokProg src mint dst pdaAuth)
     (pre : SplV1TransferPre s0 tokProg src mint dst pdaAuth amt decimals)
     (hSpLo : 449 ≤ s0.stackSp.toNat) (hSpHi : s0.stackSp.toNat ≤ STACK_MEM_HI.toNat)
