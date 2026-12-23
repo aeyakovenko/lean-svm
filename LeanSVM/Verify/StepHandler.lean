@@ -52,7 +52,8 @@ structure Ready (x : Inputs (Fin n)) (t : Fin n) (p : Query.Cursor (Fin n)) (tab
 def Loop.Refines (l : Loop n α) : Prop :=
   ∀ (a : α) (x : Inputs (Fin n)) (p : Query.Cursor (Fin n)) (j : UInt64), l.valid a x → j < l.count a →
     ∀ (table : ByteArray) (s : SvmState), Ready x l.table p table s →
-      StepLoop.Runs (fun new s' => Stepped (AccountView.dataPtr (p.slot l.table)) table new s s') (l.body a (AccountView.dataPtr (p.slot l.table)) p.ix.ptr j) s
+      StepLoop.Runs (fun new s' => Stepped (AccountView.dataPtr (p.slot l.table)) table new s s')
+        (l.body a (AccountView.dataPtr (p.slot l.table)) p.ix.ptr j) s
         ((l.step a x.ix j.toNat table).map (((), ·)))
 
 /-- The table after all the steps. -/
@@ -66,7 +67,8 @@ loop. The one account that the handler writes is the table. -/
 
 variable {len : UInt64} {β : Type}
 
-@[inline, dsl_unroll] def withLoop (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α) : UInt64 → Handler 1 (Fin n) len α β :=
+@[inline, dsl_unroll] def withLoop (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α) :
+    UInt64 → Handler 1 (Fin n) len α β :=
   fun slot => { h slot with targets := fun _ => l.table, after := fun a _ _ p => l.after a p }
 
 /-- What the loop starts from: the table with the header words stored. -/
@@ -406,21 +408,33 @@ theorem ran (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
         rw [← recorded, logged]
         exact calls_
 
-theorem works (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
+/-- `works`, with the run itself: what a test of one instruction asks for. -/
+theorem works_run (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
     (safe : ∀ slot, (withLoop h l slot).toUpdateN.Safe) (bound : ∀ slot, (withLoop h l slot).toUpdateN.Bounded)
-    (refines : l.Refines) (checked : Checked h l) : Works h l := by
-  intro c ms sg ix dupErr d cpi linked returns policy unlinked entryIs signed bounds count unique long x a new table
-    sat apart read computed folded
-  let S : StrictInput.Prefix n c ms sg ix d.progId := ⟨bounds, unique⟩
-  let b : TxSlotBundle c ms sg ix d.progId ms.length := canonical bounds d.progId
+    (refines : l.Refines) (checked : Checked h l) (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey)
+    (ix : ByteArray) (pid : Pubkey) (dupErr : UInt64) (cpi : VerifyCpiHandler) (linked : List (List UInt8))
+    (returns : Handler.ReturnData) (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
+    (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size) :
+    let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+    ∀ (a : α) (new : β) (table : ByteArray),
+      (∀ p ∈ (h c.slot).specs, p.2.Sat x p.1) →
+      (∀ p ∈ (h c.slot).distinct, x.key p.1 ≠ x.key p.2) →
+      (h c.slot).read.eval x = .ok a → ((h c.slot).compute a c.slot).eval = .ok new →
+      l.result a ix (startTable h l x a c.slot new) = .ok table →
+      ∃ last, Handler.entry (withLoop h l) getClockSlot dupErr ACC_MEM_LO
+          (Handler.start c ms sg ix pid cpi linked returns) = .ok () last ∧ last.cpiCalls = [] ∧
+        Changes c (commitIx c ms sg last) (x.key l.table) table := by
+  intro x a new table sat apart read computed folded
+  let S : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
+  let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   have full : ∀ j : Fin n, b.nonDup (prefixIndex n count j) = true := fun j => S.full _ j.isLt
-  let st : SvmState := Handler.start c ms sg ix d.progId cpi linked returns
+  let st : SvmState := Handler.start c ms sg ix pid cpi linked returns
   have same : st.mem = b.sPre.mem := rfl
   have stack : st.stackSp = STACK_MEM_HI := rfl
   obtain ⟨value, w, clock, rfl⟩ := fwd_getClockSlot_at_entry st stack
   have shape := getClockSlot_frame clock.run
   have valid : ValidSerializedInput st ACC_MEM_LO b.specs (UInt64.ofNat ix.size) := by
-    have v' := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix d.progId bounds)
+    have v' := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
     rwa [TxSlotBundle.specs]
   have frame : MemStackOr b.sPre w (fun _ => False) := fun a ha => (clock.mem a ha).trans (congrFun same a)
   obtain ⟨writable, before, mem, size, silent, whole⟩ :=
@@ -449,7 +463,16 @@ theorem works (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
   have none : last.cpiCalls = [] := by
     rw [logged]
     exact calls_
-  refine ⟨commitIx c ms sg last, ?_, changed bounds count full writable held logged⟩
+  exact ⟨last, run, none, changed bounds count full writable held logged⟩
+
+theorem works (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
+    (safe : ∀ slot, (withLoop h l slot).toUpdateN.Safe) (bound : ∀ slot, (withLoop h l slot).toUpdateN.Bounded)
+    (refines : l.Refines) (checked : Checked h l) : Works h l := by
+  intro c ms sg ix dupErr d cpi linked returns policy unlinked entryIs signed bounds count unique long x a new table
+    sat apart read computed folded
+  obtain ⟨last, run, none, changed⟩ := works_run h l safe bound refines checked c ms sg ix d.progId dupErr cpi linked
+    returns bounds count unique long a new table sat apart read computed folded
+  refine ⟨commitIx c ms sg last, ?_, changed⟩
   rw [← none]
   exact .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run) rfl
 
