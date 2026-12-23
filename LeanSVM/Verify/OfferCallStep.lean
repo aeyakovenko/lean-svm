@@ -172,7 +172,7 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
     (nodup : (C.x.rest.map (·.key)).Nodup)
     (ixClear : ∀ x, inSpanNat C.ixPtr C.x.ix.size x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x)
     (pidClear : ∀ x, inSpanNat C.pidPtr 32 x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x)
-    (refClear : ∀ j (lt : j < h.reads.backRefs.length), ∀ x,
+    (refClear : ∀ j (_ : j < h.reads.backRefs.length), ∀ x,
       inSpanNat (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))) 32 x →
         STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x)
     (refFit : ∀ j (lt : j < h.reads.backRefs.length),
@@ -186,7 +186,8 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
       (C.b.acct (C.decl h.asks.answers)).data.size + ABI.maxPermittedDataIncrease.toNat) :
     Matches (stepBody h work (C.b.slotPtr (n + i)) (C.table h.reads.taker) (C.table h.reads.maker) C.run
         (UInt64.ofNat i) s) (h.stepOne C.x y g d (C.x.rest[i], i))
-      fun d' _ s' => Rep h C room y base s' a g d' := by
+      fun d' _ s' => Rep h C room y base s' a g d' ∧ ∀ j, j < h.reads.backRefs.length →
+        s'.readU64 (C.run + UInt64.ofNat (64 + 8 * j)) = s.readU64 (C.run + UInt64.ofNat (64 + 8 * j)) := by
   have fixed := rep.fixed
   have dup := full i lt
   -- the accounts of this turn
@@ -227,7 +228,7 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
     have size : (h.reads.size (h.legOf C.x i) != 0) = false := by
       simpa [OfferCall.traded] using traded
     simp only [size, traded, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
-    exact ⟨(), s, rfl, rep⟩
+    exact ⟨(), s, rfl, rep, fun _ _ => rfl⟩
   have size : (h.reads.size (h.legOf C.x i) != 0) = true := traded
   have few := count traded
   simp only [size, traded, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
@@ -748,9 +749,136 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
         all_goals
           unfold Data inSpanNat
           omega
-  refine ⟨(), s8, ?_, rep'⟩
+  refine ⟨(), s8, ?_, rep', fun q qlt => by have := fits.backRefs; exact wordKept (64 + 8 * q) (by omega)⟩
   · rw [CheckedDispatch.bind_ok (emit_run _ _ _), CheckedDispatch.bind_ok (emit_run _ _ _),
       CheckedDispatch.bind_ok (emit_run _ _ _), CheckedDispatch.bind_ok (InMemory.store_eq _ _ _)]
     exact run8
+
+/-! ## The loop -/
+
+omit [InMemory α] [InMemory σ] [InMemory γ] in
+/-- What one `stepOne` does to the count and to the keys of the markets. -/
+theorem stepOne_ok {x y : Query.Inputs (Fin n)} {g : γ} {d d' : Done σ} {e : TrailEntry} {i : Nat}
+    (ran : h.stepOne x y g d (e, i) = .ok d') :
+    d'.used = d.used + (if h.traded x i then 1 else 0) ∧
+      ∀ key ∈ d'.markets.map Prod.fst, key ∈ d.markets.map Prod.fst ∨ key = e.key := by
+  unfold OfferCall.stepOne at ran
+  by_cases traded : h.traded x i = true
+  case neg =>
+    simp only [traded, Bool.not_false, Bool.false_eq_true, ↓reduceIte] at ran ⊢
+    cases ran
+    exact ⟨rfl, fun _ m => Or.inl m⟩
+  simp only [traded, Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bind.bind, Except.bind] at ran ⊢
+  split at ran
+  · cases ran
+  split at ran
+  · cases ran
+  split at ran
+  · cases ran
+  cases ran
+  refine ⟨rfl, fun key m => ?_⟩
+  rw [List.map_append, List.mem_append] at m
+  rcases m with m | m
+  · exact Or.inl m
+  · exact Or.inr (List.mem_singleton.mp m)
+
+/-- D: the step loop from passed account `k` on. -/
+theorem stepLoop (room k : Nat) (work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ)
+    (step : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit) (y : Query.Inputs (Fin n))
+    (base s : SvmState) (a : α) (g : γ) (d : Done σ) (loop : Loop (stepBody h work) step)
+    (fits : Fits h room) (works : Works h room work)
+    (answersSize : h.asks.answerFirst + maxOffers * la ≤ (y.acct h.asks.answers).data.size)
+    (kLe : k ≤ C.x.rest.length) (most : C.x.rest.length ≤ h.reads.max)
+    (full : ∀ p (lt : p < C.x.rest.length), C.x.rest[p].dup = false)
+    (nodup : (C.x.rest.map (·.key)).Nodup)
+    (done : ∀ key ∈ d.markets.map Prod.fst, key ∈ (C.x.rest.take k).map (·.key))
+    (count : d.used + ((C.x.rest.drop k).zipIdx k).countP (fun e => h.traded C.x e.2) ≤ maxOffers)
+    (rep : Rep h C room y base s a g d)
+    (ixClear : ∀ x, inSpanNat C.ixPtr C.x.ix.size x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x)
+    (pidClear : ∀ x, inSpanNat C.pidPtr 32 x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x)
+    (refClear : ∀ j (_ : j < h.reads.backRefs.length), ∀ x,
+      inSpanNat (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))) 32 x →
+        STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x)
+    (refFit : ∀ j (lt : j < h.reads.backRefs.length),
+      (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))).toNat + 32 < 2 ^ 64)
+    (pidFit : C.pidPtr.toNat + 32 < 2 ^ 64)
+    (takerSize : (C.x.acct h.reads.taker.acc).data.size = (C.b.acct (C.decl h.reads.taker.acc)).data.size)
+    (makerSize : (C.x.acct h.reads.maker.acc).data.size = (C.b.acct (C.decl h.reads.maker.acc)).data.size)
+    (takerRoom : OfferCall.Inside h.reads.taker (C.x.acct h.reads.taker.acc).data)
+    (makerRoom : OfferCall.Inside h.reads.maker (C.x.acct h.reads.maker.acc).data)
+    (quoterFull : C.b.nonDup (C.decl h.asks.answers) = true)
+    (quoterSize : (y.acct h.asks.answers).data.size ≤
+      (C.b.acct (C.decl h.asks.answers)).data.size + ABI.maxPermittedDataIncrease.toNat) :
+    Matches (step (C.b.slotPtr (n + k)) (C.table h.reads.taker) (C.table h.reads.maker) C.run (UInt64.ofNat k) s)
+      (((C.x.rest.drop k).zipIdx k).foldlM (h.stepOne C.x y g) d)
+      fun d' _ s' => Rep h C room y base s' a g d' := by
+  have sixteen := fits.most
+  generalize left : C.x.rest.length - k = rem
+  induction rem generalizing k s d with
+  | zero =>
+    have all : k = C.x.rest.length := by omega
+    rw [List.drop_eq_nil_of_le (by omega)]
+    refine ⟨(), s, ?_, rep⟩
+    rw [loop]
+    split
+    · rfl
+    have load : loadU64 C.run 16 s = .ok (UInt64.ofNat C.x.rest.length) s := by
+      rw [(TxForward.fwd_loadU64 _ _ s).run]
+      exact congrArg (fun v => SvmStep.ok v s) rep.fixed.count
+    have over : UInt64.ofNat k ≥ UInt64.ofNat C.x.rest.length := by rw [all]; exact UInt64.le_refl _
+    rw [CheckedDispatch.bind_ok load]
+    simp only [over, ↓reduceIte]
+    rfl
+  | succ rem ih =>
+    have lt : k < C.x.rest.length := by omega
+    have kVal : (UInt64.ofNat k).toNat = k := UInt64.toNat_ofNat_of_lt' (show k < 2 ^ 64 by omega)
+    have lenVal : (UInt64.ofNat C.x.rest.length).toNat = C.x.rest.length :=
+      UInt64.toNat_ofNat_of_lt' (show C.x.rest.length < 2 ^ 64 by omega)
+    have under : ¬ UInt64.ofNat k ≥ 16 := fun big => by
+      have := UInt64.le_iff_toNat_le.mp big
+      rw [kVal, show (16 : UInt64).toNat = 16 from rfl] at this
+      omega
+    have more : ¬ UInt64.ofNat k ≥ UInt64.ofNat C.x.rest.length := fun big => by
+      have := UInt64.le_iff_toNat_le.mp big
+      omega
+    have load : loadU64 C.run 16 s = .ok (UInt64.ofNat C.x.rest.length) s := by
+      rw [(TxForward.fwd_loadU64 _ _ s).run]
+      exact congrArg (fun v => SvmStep.ok v s) rep.fixed.count
+    have cons : (C.x.rest.drop k).zipIdx k = (C.x.rest[k], k) :: (C.x.rest.drop (k + 1)).zipIdx (k + 1) := by
+      rw [List.drop_eq_getElem_cons lt, List.zipIdx_cons]
+    rw [cons, List.countP_cons] at count
+    rw [loop, ite_eq_right under, CheckedDispatch.bind_ok load]
+    simp only [more, ↓reduceIte, cons, List.foldlM_cons]
+    have fresh : C.x.rest[k].key ∉ d.markets.map Prod.fst := fun m => by
+      obtain ⟨e, me, same⟩ := List.mem_map.mp (done _ m)
+      obtain ⟨p, plt, rfl⟩ := List.mem_iff_getElem.mp me
+      rw [List.length_take] at plt
+      rw [List.getElem_take] at same
+      have differ := List.pairwise_iff_getElem.mp nodup p k (by rw [List.length_map]; omega)
+        (by rw [List.length_map]; omega) (by omega)
+      exact differ (by simpa using same)
+    have turn := stepBody_turn h C room k work y base s a g d lt fits works answersSize fresh
+      (fun traded => by simp only [traded, ↓reduceIte] at count; omega) rep full nodup ixClear pidClear refClear
+      refFit pidFit takerSize makerSize (by unfold OfferCall.Inside at takerRoom ⊢; rw [rep.sizes.1]; exact takerRoom)
+      (by unfold OfferCall.Inside at makerRoom ⊢; rw [rep.sizes.2]; exact makerRoom) quoterFull quoterSize
+    refine Matches.bind turn fun d' v s' ran ⟨rep', refs⟩ => ?_
+    obtain ⟨used', keys'⟩ := stepOne_ok h ran
+    rw [CheckedDispatch.bind_ok (rep'.fixed.next k lt), Nat.add_assoc,
+      show UInt64.ofNat k + 1 = UInt64.ofNat (k + 1) by rw [UInt64.ofNat_add]; rfl]
+    refine ih (k + 1) s' d' (by omega) ?_ ?_ rep' ?_ ?_ (by omega)
+    · intro key m
+      rw [List.take_succ_eq_append_getElem lt, List.map_append, List.mem_append]
+      rcases keys' key m with old | rfl
+      · exact Or.inl (done key old)
+      · exact Or.inr (by simp)
+    · rw [used']
+      dsimp only at count
+      omega
+    · intro q qlt x hx
+      rw [refs q qlt] at hx
+      exact refClear q qlt x hx
+    · intro q qlt
+      rw [refs q qlt]
+      exact refFit q qlt
 
 end LeanSVM.Verify.OfferCall.Rep
