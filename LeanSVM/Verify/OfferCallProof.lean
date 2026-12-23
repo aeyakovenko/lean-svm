@@ -340,7 +340,8 @@ theorem ran (k : Compiled h ask step top call room reserve work) :
   obtain ⟨count, S⟩ := VerifiedHandler2.prefixTrailing_of_ok h.reads.err bounds same nFit unfolded
   have full : ∀ j : Fin n, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (prefixIndex n count j) = true :=
     fun j => S.full _ j.isLt
-  have long := main_long h ask step top (fun a cur slot run => send h call slot a cur run) room bounds count full same stack run
+  have long := main_long h ask step top (fun a cur slot run => send h call slot a cur run) room bounds count full
+    same stack run
   refine ⟨count, ?_⟩
   cases pre : preEval h (trailingInputs c ms sg ix pid (prefixIndex n count) n) with
   | error e =>
