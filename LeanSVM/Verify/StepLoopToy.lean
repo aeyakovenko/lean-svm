@@ -1,10 +1,11 @@
 import LeanSVM
+import LeanSVM.Verify.StepLoop
 
 /-! Toy for a `k`-step loop over items of the instruction data and a table of records in an account. -/
 set_option autoImplicit false
 
 namespace LeanSVM.Verify.StepLoopToy
-open LeanSVM LeanSVM.Input
+open LeanSVM LeanSVM.Input LeanSVM.Verify.StepLoop
 
 /-- Whether a record answers an item: the pure part of the find. -/
 @[inline] def fits (active market remaining price wantMarket limit : UInt64) : Bool :=
@@ -34,33 +35,6 @@ open LeanSVM LeanSVM.Input
   storeU64 quote 8 fill
   return true
 
-def scan (d item quote i : UInt64) : SolanaM Unit := do
-  if h : i < 8 then
-    if ← tryRec d item quote i then return ()
-    else scan d item quote (i + 1)
-  else
-    SolanaM.fail 7
-termination_by (8 - i.toNat)
-decreasing_by
-  have hlt : i.toNat < 8 := UInt64.lt_iff_toNat_lt.mp h
-  have hadd : (i + 1).toNat = i.toNat + 1 := by
-    rw [UInt64.toNat_add]; exact Nat.mod_eq_of_lt (by simp only [UInt64.reduceToNat]; omega)
-  omega
-
-def steps (d ix j k : UInt64) : SolanaM Unit := do
-  if h : j < k then
-    scan d (ix + 8 + j * 24) (d + 320 + j * 16) 0
-    steps d ix (j + 1) k
-  else
-    return ()
-termination_by (k.toNat - j.toNat)
-decreasing_by
-  have hlt : j.toNat < k.toNat := UInt64.lt_iff_toNat_lt.mp h
-  have hk := k.toNat_lt
-  have hadd : (j + 1).toNat = j.toNat + 1 := by
-    rw [UInt64.toNat_add]; exact Nat.mod_eq_of_lt (by simp only [UInt64.reduceToNat]; omega)
-  omega
-
 def entry (input : Ptr) : SolanaM Unit := do
   let (acc, ix, pid) ← parseStrict1 input
   SolanaM.require (← AccountView.isWritable acc) Err.invalidAccountData
@@ -70,6 +44,7 @@ def entry (input : Ptr) : SolanaM Unit := do
   let k ← loadU64 ix.ptr 0
   SolanaM.require (k <= 8) Err.invalidInstructionData
   SolanaM.require (ix.len >= 8 + k * 24) Err.invalidInstructionData
-  steps (AccountView.dataPtr acc) ix.ptr 0 k
+  let d := AccountView.dataPtr acc
+  steps (fun j => scan (tryRec d (ix.ptr + 8 + j * 24) (d + 320 + j * 16)) 8 0 7) 0 k
 
 end LeanSVM.Verify.StepLoopToy
