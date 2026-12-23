@@ -54,6 +54,11 @@ svm_struct Narrow marker "NRRW" where
   | flag : u8 @ 14
   | spare : u8 @ 15
 
+/-- A field whose name starts with `raw` is an ordinary field. -/
+svm_struct Basis unmarked where
+  | rawBasis : u64
+  | rawBasisShort : u64
+
 /-- A plain `svm_struct` next to records: unchanged. -/
 svm_struct Plain where
   | magic : u32 @ 0

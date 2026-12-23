@@ -169,7 +169,7 @@ def emitReaders (fields : Array RField) : CommandElabM Unit := do
 /-- `R.q.raw<n>` and `R.qAt.raw<n>`: the whole word, for `.raw<n>`. -/
 def emitRawReaders (cases : Array PutCase) : CommandElabM Unit := do
   for c in cases do
-    if c.ctor.getId.toString.startsWith "raw" then
+    if c.parts.isSome then
       let off := c.words[0]!.1
       let base := mkIdent `base; let l := mkIdent `l; let at_ ← atOff base off
       elabCommand (← `(command| @[inline] def $(mkIdent (`q ++ c.ctor.getId)) {ι : Type} {$l : Nat} (i : ι) :
