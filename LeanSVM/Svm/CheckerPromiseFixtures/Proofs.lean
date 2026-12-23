@@ -123,8 +123,11 @@ theorem stamped (d : Stamp) (h : d.ok) : d.owner.signed ∧
 
 /-- All that the promises about `pay` need. -/
 theorem paid (d : Pay) (h : d.ok) : d.owner.signed ∧
-    (byteArrayReadU64 d.ix 1 ≠ 0 → d.vault.Survives → d.receiver.Survives →
+    (byteArrayReadU64 d.ix 1 ≠ 0 → FundedTransfer d.vault.old d.receiver.old (byteArrayReadU64 d.ix 1) →
       Transferred d.c d.after d.mint.key d.vault.key d.receiver.key d.authority.key (byteArrayReadU64 d.ix 1)) ∧
+    (byteArrayReadU64 d.ix 1 ≠ 0 → ∃ made, d.calls = [made] ∧
+      made.Is d.tokProg.key [(d.vault.key, true, false), (d.mint.key, false, false), (d.receiver.key, true, false),
+        (d.authority.key, false, true)] (12 :: u64ToLeBytes (byteArrayReadU64 d.ix 1) ++ [6])) ∧
     d.OnlyChanges [d.record.key, d.vault.key, d.receiver.key] := by
   have ran := payRan d h
   obtain ⟨_, v, _, saw, sat, read, _, _, done⟩ := Handler.ran_transfer pay (pay_safe _) (pay_bounded _)
@@ -155,22 +158,30 @@ theorem paid (d : Pay) (h : d.ok) : d.owner.signed ∧
       · exact List.Mem.tail _ (List.Mem.tail _ (List.Mem.head _))
   split at done
   · next yes =>
-    obtain ⟨allows, _, token⟩ := done
+    obtain ⟨allows, call, token⟩ := done
     obtain ⟨_, moved, wrote⟩ := token (eq_of_beq allows)
-    refine ⟨signed, fun _ source destination => d.transferred h ?_ source destination, keys _ _ wrote (fun p listed => ?_)
-      (fun k listed => ?_)⟩
-    · change Transferred d.c d.committed (d.key Impl.Pay.mint) (d.key Impl.Pay.vault) (d.key Impl.Pay.receiver)
+    refine ⟨signed, fun _ funded => ?_, fun _ => ?_, keys _ _ wrote (fun p listed => ?_) (fun k listed => ?_)⟩
+    · refine d.transferredFunded h ?_ funded
+      change Transferred d.c d.committed (d.key Impl.Pay.mint) (d.key Impl.Pay.vault) (d.key Impl.Pay.receiver)
         (d.key Impl.Pay.authority) _
       rw [key, key, key, key, ← amount]
       exact moved
+    · obtain ⟨made, calls, is⟩ := call
+      refine ⟨made, calls, ?_⟩
+      change made.Is (d.key Impl.Pay.tokProg) [(d.key Impl.Pay.vault, true, false), (d.key Impl.Pay.mint, false, false),
+        (d.key Impl.Pay.receiver, true, false), (d.key Impl.Pay.authority, false, true)] _
+      rw [key, key, key, key, key, ← amount]
+      exact is
     · obtain ⟨_, rfl⟩ := List.mem_ofFn.mp listed
       exact (key _).symm
     · rw [key, key]
       simpa only [payOut, List.mem_cons, List.not_mem_nil, or_false] using listed
   · next no =>
     obtain ⟨_, wrote⟩ := done
-    refine ⟨signed, fun nonzero _ _ => ?_, keys _ _ wrote (fun p listed => ?_)
+    refine ⟨signed, fun nonzero _ => ?_, fun nonzero => ?_, keys _ _ wrote (fun p listed => ?_)
       (fun _ none => (List.not_mem_nil none).elim)⟩
+    · rw [amount] at no
+      exact absurd (bne_iff_ne.mpr nonzero) no
     · rw [amount] at no
       exact absurd (bne_iff_ne.mpr nonzero) no
     · obtain ⟨_, rfl⟩ := List.mem_ofFn.mp listed
@@ -261,7 +272,8 @@ theorem audit_complete : AllPromises := by
   refine ⟨?_, ⟨stampCall, stamps⟩, fun d h => (stamped d h).1, ⟨stampCall, stamps, (stamped _ stamps).1⟩,
     fun d h => (stamped d h).2.1, ⟨stampCall, stamps, ?_⟩, fun d h => (stamped d h).2.2,
     ⟨stampCall, stamps, ?_⟩, ?_, ⟨payCall, pays⟩, fun d h => (paid d h).1, ⟨payCall, pays, (paid _ pays).1⟩,
-    fun d h => (paid d h).2.1, ⟨payCall, pays, ?_⟩, fun d h => (paid d h).2.2, ⟨payCall, pays, ?_⟩⟩
+    fun d h => (paid d h).2.1, ⟨payCall, pays, ?_⟩, fun d h => (paid d h).2.2.1, ⟨payCall, pays, ?_⟩,
+    fun d h => (paid d h).2.2.2, ⟨payCall, pays, ?_⟩⟩
   · exact Attempt.exactlyOf (tooMany := Err.invalidArgument) (fun d h => by
       have ran := d.row entry_eq (List.Mem.head _ : ((0 : UInt8), stampEntry) ∈ rows) h
       rwa [stampEntry_eq] at ran) (show Impl.Stamp.count < 2 ^ 64 by decide)
@@ -271,6 +283,8 @@ theorem audit_complete : AllPromises := by
     decide
   · exact Handler.atLeast pay pay_safe pay_bounded (fun d h => payRan d h)
       (show Impl.Pay.count < 2 ^ 64 by decide)
+  · change byteArrayReadU64 payIx 1 ≠ 0
+    decide +kernel
   · change byteArrayReadU64 payIx 1 ≠ 0
     decide +kernel
   · change record ≠ vault

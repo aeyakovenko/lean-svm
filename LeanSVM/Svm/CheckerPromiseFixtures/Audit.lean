@@ -27,10 +27,14 @@ svm_call Pay accounts Impl.Pay entry Program.entry opcode 1 records record : Mar
 
 /-- Only an owner who signed can pay. -/
 def Pay.OwnerSigned : Prop := ∀ d : Pay, d.ok → d.owner.signed
-/-- The amount in the data leaves the vault and arrives, unless it is 0 or one of the two token accounts is left
-without lamports. -/
-def Pay.Moves : Prop := ∀ d : Pay, d.ok → byteArrayReadU64 d.ix 1 ≠ 0 → d.vault.Survives → d.receiver.Survives →
+/-- The amount in the data leaves the vault and arrives, unless it is 0. -/
+def Pay.Moves : Prop := ∀ d : Pay, d.ok → byteArrayReadU64 d.ix 1 ≠ 0 →
+  FundedTransfer d.vault.old d.receiver.old (byteArrayReadU64 d.ix 1) →
   Transferred d.c d.after d.mint.key d.vault.key d.receiver.key d.authority.key (byteArrayReadU64 d.ix 1)
+/-- Unless the amount is 0, one call was made: `TransferChecked`, signed for the vault's address. -/
+def Pay.OneCall : Prop := ∀ d : Pay, d.ok → byteArrayReadU64 d.ix 1 ≠ 0 → ∃ made, d.calls = [made] ∧
+  made.Is d.tokProg.key [(d.vault.key, true, false), (d.mint.key, false, false), (d.receiver.key, true, false),
+    (d.authority.key, false, true)] (12 :: u64ToLeBytes (byteArrayReadU64 d.ix 1) ++ [6])
 /-- Only the record, the vault and the receiver change. -/
 def Pay.NothingElse : Prop := ∀ d : Pay, d.ok → d.OnlyChanges [d.record.key, d.vault.key, d.receiver.key]
 
@@ -43,12 +47,14 @@ def Stamp.NothingElseNV : Prop := ∃ d : Stamp, d.ok ∧ d.record.key ≠ d.own
 def Pay.AtLeastTheseAccountsNV : Prop := ∃ d : Pay, d.ok
 def Pay.OwnerSignedNV : Prop := ∃ d : Pay, d.ok ∧ d.owner.signed
 def Pay.MovesNV : Prop := ∃ d : Pay, d.ok ∧ byteArrayReadU64 d.ix 1 ≠ 0
+def Pay.OneCallNV : Prop := ∃ d : Pay, d.ok ∧ byteArrayReadU64 d.ix 1 ≠ 0
 def Pay.NothingElseNV : Prop := ∃ d : Pay, d.ok ∧ d.record.key ≠ d.vault.key
 
 def AllPromises : Prop :=
   Stamp.ExactlyTheseAccounts ∧ Stamp.ExactlyTheseAccountsNV ∧ Stamp.OwnerSigned ∧ Stamp.OwnerSignedNV ∧
   Stamp.SetsSlot ∧ Stamp.SetsSlotNV ∧ Stamp.NothingElse ∧ Stamp.NothingElseNV ∧
   Pay.AtLeastTheseAccounts ∧ Pay.AtLeastTheseAccountsNV ∧ Pay.OwnerSigned ∧ Pay.OwnerSignedNV ∧
-  Pay.Moves ∧ Pay.MovesNV ∧ Pay.NothingElse ∧ Pay.NothingElseNV
+  Pay.Moves ∧ Pay.MovesNV ∧ Pay.OneCall ∧ Pay.OneCallNV ∧
+  Pay.NothingElse ∧ Pay.NothingElseNV
 
 end LeanSVM.Svm.CheckerPromiseFixtures.Audit

@@ -15,6 +15,8 @@ with the accounts without lamports still there; the last step goes from it to `d
    read and that it wrote `WroteBut`. `d.key i = x.key i` by `d.key_eq`.
 3. `d.onlyChanges`, `d.onlyData` and `d.newData` turn `WroteBut` into the sentences.
 
+`Attempt.ofStep` says that no successful instruction of a history is missed.
+
 For the sentences about the number of accounts use `Handler.atLeast` or `Attempt.exactlyOf`.
 -/
 
@@ -149,6 +151,56 @@ theorem transferred (h : d.ok) {mint src dst auth : Pubkey} {amount : UInt64}
   have t := d.after_survivor h destination
   exact ⟨moved.source, moved.destination, moved.allowed, s ▸ moved.left, t ▸ moved.arrived, s ▸ moved.sourceBytes,
     s ▸ moved.sourceByOwner, t ▸ moved.destinationBytes, s ▸ t ▸ moved.wrapped⟩
+
+/-- A transfer that `committed` shows is shown by `after`, if the token accounts were funded before the call. -/
+theorem transferredFunded (h : d.ok) {mint src dst auth : Pubkey} {amount : UInt64}
+    (moved : Transferred d.c d.committed mint src dst auth amount)
+    (funded : FundedTransfer (d.c.acctOrEmpty src) (d.c.acctOrEmpty dst) amount) :
+    Transferred d.c d.after mint src dst auth amount := by
+  obtain ⟨sourceHas, destinationHas, enough, wrappedBoth⟩ := funded
+  have source : (d.committed.acctOrEmpty src).lamports ≠ 0 := by
+    by_cases native : (d.c.acctOrEmpty src).splIsNative = 0
+    · rw [moved.sourceBytes.2.2.1 native]
+      exact sourceHas
+    · intro empty
+      have left := (moved.wrapped native).1
+      rw [empty] at left
+      have less := enough native
+      simp only [UInt64.toNat_zero, Nat.zero_add] at left
+      omega
+  have destination : (d.committed.acctOrEmpty dst).lamports ≠ 0 := by
+    by_cases native : (d.c.acctOrEmpty dst).splIsNative = 0
+    · rw [moved.destinationBytes.2.2.1 native]
+      exact destinationHas
+    · intro empty
+      have arrived := (moved.wrapped (wrappedBoth native)).2
+      rw [empty] at arrived
+      simp only [UInt64.toNat_zero] at arrived
+      exact destinationHas (UInt64.toNat_inj.mp (by rw [UInt64.toNat_zero]; omega))
+  refine d.transferred h moved ?_ ?_
+  · rw [d.after_acct h (.inl source)]
+    exact source
+  · rw [d.after_acct h (.inl destination)]
+    exact destination
+
+/-- Every successful instruction of a history whose first data byte is `op` is an `Attempt` that is `ok`, with the
+same chain and calls. So a sentence about all attempts speaks of all of them. -/
+theorem ofStep {deployment : Deployment} {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {calls : List CpiCall} (step : EntryStep deployment c (.ours ms sg ix calls) c') (data : 0 < ix.size) :
+    ∃ a : Attempt deployment.entrypoint (byteArrayRead ix 0) 0, a.c = c ∧ a.pid = deployment.progId ∧ a.sg = sg ∧
+      a.ix = ix ∧ a.metas = ms ∧ a.ok ∧ a.committed = c' ∧ a.calls = calls := by
+  cases step with
+  | @ours _ _ _ _ cpi linked returns post policy _ bounds unlinked run recorded =>
+    let a : Attempt deployment.entrypoint (byteArrayRead ix 0) 0 :=
+      { c, pid := deployment.progId, sg, ix, metas := ms, cpi, linked, returns, enough := Nat.zero_le _,
+        fits := bounds, opcode := ⟨data, rfl⟩, policy, unlinked }
+    have ran : deployment.entrypoint ACC_MEM_LO a.start = .ok () post := run
+    refine ⟨a, rfl, rfl, rfl, rfl, rfl, ⟨post, ran⟩, ?_, ?_⟩
+    · unfold committed
+      rw [ran]
+    · unfold Attempt.calls
+      rw [ran]
+      exact recorded
 
 /-- Only the accounts written, and those passed writable to a call, can change. -/
 theorem onlyChanges (h : d.ok) (wrote : WroteBut d.c d.committed d.pid writes passed) {keys : List Pubkey}

@@ -97,6 +97,13 @@ def OnlyDataChanges : Prop :=
 
 end AttemptAccount
 
+/-- A token transfer of `amount` from `src` to `dst`, as they are before the call, leaves both with lamports: each has
+some now, and of wrapped SOL the source has more than the amount. Wrapped SOL goes only to wrapped SOL. A promise
+about tokens asks for this, since an account without lamports is gone after the transaction. -/
+def FundedTransfer (src dst : ChainAcct) (amount : UInt64) : Prop :=
+  src.lamports ≠ 0 ∧ dst.lamports ≠ 0 ∧ (src.splIsNative ≠ 0 → amount.toNat < src.lamports.toNat) ∧
+  (dst.splIsNative ≠ 0 → src.splIsNative ≠ 0)
+
 namespace Attempt
 variable {entry : Ptr → SolanaM Unit} {op : UInt8} {n : Nat} (d : Attempt entry op n)
 
