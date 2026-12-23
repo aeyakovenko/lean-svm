@@ -25,6 +25,8 @@ structure Loop (n : Nat) (α : Type) where
   count : α → UInt64
   step : α → ByteArray → Nat → ByteArray → Except UInt64 ByteArray
   body : α → Query.Cursor (Fin n) → UInt64 → SolanaM Unit
+  /-- What the handler's checks give and the step relies on: sizes, and that `a` was read from `x`. -/
+  valid : α → Inputs (Fin n) → Prop := fun _ _ => True
 
 variable {n : Nat} {α : Type}
 
@@ -44,7 +46,7 @@ structure Ready (x : Inputs (Fin n)) (t : Fin n) (p : Query.Cursor (Fin n)) (tab
 
 /-- The one thing to prove about `body`: in such a memory, step `j` does what `step` says. -/
 def Loop.Refines (l : Loop n α) : Prop :=
-  ∀ (a : α) (x : Inputs (Fin n)) (p : Query.Cursor (Fin n)) (j : UInt64), j < l.count a →
+  ∀ (a : α) (x : Inputs (Fin n)) (p : Query.Cursor (Fin n)) (j : UInt64), l.valid a x → j < l.count a →
     ∀ (table : ByteArray) (s : SvmState), Ready x l.table p table s →
       StepLoop.Runs (fun new s' => Stepped (AccountView.dataPtr (p.slot l.table)) table new s s') (l.body a p j) s
         ((l.step a x.ix j.toNat table).map (((), ·)))
@@ -72,6 +74,11 @@ def startTable (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α) (x :
 def Changes (c c' : Chain) (key : Pubkey) (data : ByteArray) : Prop :=
   c'.acctOrEmpty key = { c.acctOrEmpty key with data := data } ∧
     (∀ q, q ≠ key → c'.acctOrEmpty q = c.acctOrEmpty q) ∧ c'.slot = c.slot
+
+/-- What passed the handler's checks is `valid` for the loop. -/
+def Checked (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α) : Prop :=
+  ∀ (slot : UInt64) (x : Inputs (Fin n)) (a : α), (∀ p ∈ (h slot).specs, p.2.Sat x p.1) →
+    (h slot).read.eval x = .ok a → l.valid a x
 
 /-- Success gives the fold: the checks passed, every step succeeded, and the account holds the last table. -/
 def Ran (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α) : Prop :=
@@ -204,7 +211,8 @@ theorem run_loop (bounds : AgaveTxBounds c ms sg ix) (safe : (withLoop h l c.slo
 /-- The loop, from memory that holds `table`. -/
 theorem loop_runs (refines : l.Refines) (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (full : ∀ j : Fin n, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (prefixIndex n count j) = true)
-    (a : α) {table : ByteArray} {s : SvmState} :
+    (a : α) (valid : l.valid a (trailingInputs c ms sg ix pid (prefixIndex n count) n)) {table : ByteArray}
+    {s : SvmState} :
     let b := canonical (ix := ix) (sg := sg) bounds pid
     let j := prefixIndex n count l.table
     Mem b (holding b j table) s → table.size = (b.acct j).data.size → s.cpiCalls = [] →
@@ -235,7 +243,7 @@ theorem loop_runs (refines : l.Refines) (bounds : AgaveTxBounds c ms sg ix) (cou
       exact ix_room (b := b)
     · rw [saw.data]
       rfl
-  have one := refines a _ _ k below model t ready
+  have one := refines a _ _ k valid below model t ready
   rw [saw.data] at one
   refine Runs.imp one fun next post step => ?_
   have step' : Stepped (b.dataPtr j) (holding b j model j) next t post := by
@@ -293,7 +301,7 @@ end handler
 
 theorem ran (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
     (safe : ∀ slot, (withLoop h l slot).toUpdateN.Safe) (bound : ∀ slot, (withLoop h l slot).toUpdateN.Bounded)
-    (refines : l.Refines) (fits : n < 2 ^ 64 := by decide) : Ran h l := by
+    (refines : l.Refines) (checked : Checked h l) (fits : n < 2 ^ 64 := by decide) : Ran h l := by
   intro c c' ms sg ix pid dupErr calls bounds ran
   obtain ⟨st, post, same, stack, now, -, none, -, -, -, -, -, -, run, rfl, recorded⟩ := ran
   obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
@@ -366,7 +374,7 @@ theorem ran (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
       have quiet : before.cpiCalls = [] := by
         rw [silent, shape]
         exact none
-      have loops := loop_runs refines bounds count full a mem size quiet
+      have loops := loop_runs refines bounds count full a (checked _ _ _ sat read) mem size quiet
       cases folded : l.result a ix (startTable h l x a c.slot new) with
       | error e =>
         rw [folded] at loops
@@ -396,7 +404,7 @@ theorem ran (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
 
 theorem works (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
     (safe : ∀ slot, (withLoop h l slot).toUpdateN.Safe) (bound : ∀ slot, (withLoop h l slot).toUpdateN.Bounded)
-    (refines : l.Refines) : Works h l := by
+    (refines : l.Refines) (checked : Checked h l) : Works h l := by
   intro c ms sg ix dupErr d cpi linked returns policy unlinked entryIs signed bounds count unique long x a new table
     sat apart read computed folded
   let S : StrictInput.Prefix n c ms sg ix d.progId := ⟨bounds, unique⟩
@@ -416,7 +424,7 @@ theorem works (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
   have quiet : before.cpiCalls = [] := by
     rw [silent, shape]
     rfl
-  have loops := loop_runs refines bounds count full a mem size quiet
+  have loops := loop_runs refines bounds count full a (checked _ _ _ sat read) mem size quiet
   rw [folded] at loops
   obtain ⟨done, loop, held, -, calls_⟩ := loops
   obtain ⟨last, log, -⟩ := Contract.logged ((h c.slot).event a c.slot new).id ((h c.slot).event a c.slot new).a
