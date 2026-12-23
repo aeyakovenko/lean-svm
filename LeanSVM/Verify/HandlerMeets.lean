@@ -597,6 +597,46 @@ theorem apart_of_first {i j : Fin n} (distinct : ((d.metas.take n).map (·.key))
   rw [List.getElem_map, List.getElem_map, List.getElem_take, List.getElem_take]
   exact same
 
+/-- No account is passed twice: the first `n` are distinct, and the call that passed the rest on ran. -/
+theorem distinct_of_passed {β' : Type} {spec : BoundCpiSpecExt (Fin n) β' β} {max : Nat}
+    (first : ((d.metas.take n).map (·.key)).Nodup) (passing : spec.passed = some max)
+    (fits : Handler.PassedFits d.inputs spec) : d.Distinct := by
+  refine List.pairwise_iff_getElem.mpr fun i j hi hj less => ?_
+  rw [List.length_map] at hi hj
+  rw [List.getElem_map, List.getElem_map]
+  intro same
+  have enough := d.enough
+  by_cases early : j < n
+  · have wide : ((d.metas.take n).map (·.key)).length = n := by
+      rw [List.length_map, List.length_take, Nat.min_eq_left d.enough]
+    have := (List.Nodup.getElem_inj first (i := i) (j := j) (hi := by omega) (hj := by omega)).mp (by
+      rw [List.getElem_map, List.getElem_map, List.getElem_take, List.getElem_take]
+      exact same)
+    omega
+  have listed : trailingEntry d.c d.metas d.sg ⟨j, hj⟩ ∈ d.inputs.rest := by
+    change _ ∈ trailingEntries d.c d.metas d.sg n
+    refine List.mem_map.mpr ⟨⟨j, hj⟩, List.mem_iff_getElem.mpr ⟨j - n, ?_, ?_⟩, rfl⟩
+    · rw [List.length_drop, List.length_finRange]
+      omega
+    · rw [List.getElem_drop, List.getElem_finRange]
+      exact Fin.ext (by
+        change n + (j - n) = j
+        omega)
+  refine of_decide_eq_false ((fits max passing).2 _ listed) (List.mem_map.mpr ?_)
+  exact ⟨d.metas[i], List.mem_iff_getElem.mpr ⟨i, by
+    change i < (d.metas.take j).length
+    rw [List.length_take]
+    omega, List.getElem_take⟩, same⟩
+
+/-- The accounts after the first `n`, as a call that passes them on names them. -/
+theorem rest_named : d.inputs.rest.map (fun e => (e.key, false, false)) =
+    (d.metas.drop n).map fun m => (m.key, false, false) := by
+  change (trailingEntries d.c d.metas d.sg n).map _ = _
+  unfold trailingEntries
+  rw [List.map_map]
+  refine List.ext_getElem (by simp) fun i left right => ?_
+  simp [trailingEntry]
+
 /-- **A successful call of a handler with a call that hands further accounts on met the handler.** -/
 theorem met_passed_routed {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool}
     (routed : Routes entryPoint op

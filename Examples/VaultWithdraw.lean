@@ -6,6 +6,7 @@ import LeanSVM.Verify.TypedRecord
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.TransactionHandlerCall
+import LeanSVM.Verify.HandlerMeetsSignedCloses
 
 /-!
 # Withdraw from a vault: a signed call with passed accounts, then close
@@ -61,9 +62,12 @@ def payOut : BoundCpiSpecExt (Fin Withdraw.count) UInt64 Unit :=
   fields := fun _ _ _ _ => Position.set [.owed 0]
   event := fun owed _ _ => ⟨1, owed, 0, 0, 0⟩
 
-/-- Write, call Core, close the position into the owner. -/
+/-- Opcode 1, with the five accounts and at most 8 markets: write, call Core, close the position into the owner. -/
+def rows : CheckedDispatch.OpcodeRows := [(1, CheckedDispatch.upTo Withdraw.count payOut.more
+    (fun i => Handler.signedClosesEntry authority.gate withdraw 0 Withdraw.owner payOut (input := i)))]
+
 def entry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (Handler.signedClosesEntry authority.gate withdraw 0 Withdraw.owner payOut (input := input))
+  unroll_entry (CheckedDispatch.dispatchRows rows Err.invalidInstructionData input)
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``entry with
@@ -109,5 +113,150 @@ def AllowedWithdrawsSucceed : Prop := ∀ d : Call, Allowed d →
   (∀ c₁, Wrote d.c c₁ d.pid [(d.position.key, (Position.set [.owed 0]).words)] →
     Accepts d.cpi coreProgram (1 :: u64ToLeBytes d.position.before.owed) (payAccounts d) c₁) →
   d.ok
+
+/-! ## The proofs -/
+
+theorem withdraw_safe (now : UInt64) : (withdraw now).toUpdateN.Safe := by
+  refine (withdraw now).safe (tSpecs := fun _ => Position.account { writable := true })
+    (fun i j ne => absurd (Subsingleton.elim (α := Fin 1) i j) ne) (fun _ => List.Mem.head _) (fun _ => rfl)
+    (fun _ => rfl) (fun _ _ _ _ _ _ _ _ _ _ => ?_)
+  exact Position.set_fits _ _ (by decide)
+
+theorem withdraw_bounded (now : UInt64) : (withdraw now).toUpdateN.Bounded := by
+  refine (withdraw now).bounded (fun p hp => ?_) (fun x _ sats _ => ?_)
+  · simp only [withdraw, List.mem_cons, List.not_mem_nil, or_false] at hp
+    obtain rfl | rfl := hp
+    · exact Position.account_wellFormed _
+    · exact ⟨trivial, trivial⟩
+  have long := (Position.account_sat (sats _ (List.Mem.head _))).2.1
+  exact ⟨⟨Position.fits_q.owner long, trivial⟩, fun _ _ => ⟨trivial, fun _ _ => Position.fits_q.owed long⟩⟩
+
+theorem payOut_sized : Handler.WellSized payOut := by
+  refine ⟨by decide, fun a slot b => ?_, by decide, fun a slot b => ?_, fun a slot b => ?_,
+    fun max passing a slot b => ?_⟩
+  · change 9 ≤ 16
+    decide
+  · change 40 + 72 * 2 ≤ 1376
+    decide
+  · simp only [payOut, BoundCpiSpecExt.unsigned]
+    decide
+  · cases passing
+    change 40 + 72 * (2 + 8) ≤ 1376
+    decide
+
+/-- The bump a search found is the only one there is. -/
+theorem found_some (found : Option (List UInt8 × UInt8)) (address : List UInt8) :
+    found = some (address, (found.map Prod.snd).getD 0) ↔ ∃ bump, found = some (address, bump) := by
+  constructor
+  · exact fun same => ⟨_, same⟩
+  · intro ⟨bump, same⟩
+    subst same
+    rfl
+
+theorem pda_iff (x : Query.Inputs (Fin Withdraw.count)) : authority.gate.matchesPda x = true ↔
+    AtCanonical (u32ToLeBytes authority.tag) x.pid (x.key Withdraw.authority) := by
+  have bytes : authority.flatBytes x = u32ToLeBytes authority.tag := by
+    change u32ToLeBytes authority.tag ++ [] ++ [] ++ [] = _
+    simp only [List.append_nil]
+  have same : authority.gate.matchesPda x = authority.matchesPda x := rfl
+  rw [same, PdaCheck.matchesPda_iff]
+  unfold PdaCheck.bump PdaSeeds.canonical AtCanonical CanonicalBump
+  rw [bytes]
+  change tryFindPda _ (pubkeyToBytes x.pid) = some (pubkeyToBytes (x.key Withdraw.authority), _) ↔ _
+  exact found_some (tryFindPda (u32ToLeBytes authority.tag) (pubkeyToBytes x.pid)) _
+
+theorem routed : Attempt.Routes entry 1 (CheckedDispatch.upTo Withdraw.count payOut.more
+    (fun i => Handler.signedClosesEntry authority.gate withdraw 0 Withdraw.owner payOut (input := i))) :=
+  Attempt.Routes.of_rows (rows := rows) (bad := Err.invalidInstructionData) rfl (List.Mem.head _) (by decide)
+
+theorem withdrawsOnlyIfAllowed : WithdrawsOnlyIfAllowed := by
+  intro d ok
+  have met := d.met_signed_closes_routed withdraw (call := payOut) (when_ := fun _ _ _ => true) 0 Withdraw.owner routed
+    (withdraw_safe d.c.slot) (withdraw_bounded d.c.slot) payOut_sized
+    ⟨_, List.Mem.head _, rfl, rfl⟩ ⟨_, List.Mem.tail _ (List.Mem.head _), rfl, rfl⟩
+    (show Withdraw.position ≠ Withdraw.owner by decide) ok (authority := authority.gate) (owned := rfl)
+    (unsigned := fun _ _ _ => rfl)
+  obtain ⟨⟨few, distinct, sats, v, new, read, computed⟩, pda, c₁, closed, rest⟩ := met
+  obtain ⟨called, wrote, constKey, -, -⟩ := rest v new read computed
+  have few' : d.metas.length ≤ Withdraw.count + 8 := few
+  have posSat := sats _ (List.Mem.head _)
+  have ownSat := sats _ (List.Mem.tail _ (List.Mem.head _))
+  rw [d.sat_record Withdraw.position (Position.account { writable := true }) (size := Position.size)
+    (marker := Position.marker) rfl rfl rfl rfl (by decide)] at posSat
+  rw [d.sat_plain Withdraw.owner { writable := true, signer := true } rfl rfl rfl rfl rfl] at ownSat
+  have fitting : PassedFits d.inputs payOut := (rest v new read computed).2.2.2.1 rfl
+  have all : d.Distinct := d.distinct_of_passed distinct rfl fitting
+  have reads : d.position.before.owner = d.owner.key ∧ v = d.position.before.owed := by
+    simp [withdraw, Bind.bind, Query.bind, same, check, Except.bind] at read
+    split at read
+    · cases read
+    · next passes =>
+      split at passes
+      · next owner => exact ⟨owner, (Except.ok.inj read).symm⟩
+      · cases passes
+  have isRecord : IsRecord d.position.old d.pid Position.size Position.marker := posSat.2.2
+  have written : d.writes { withdraw d.c.slot with } v new =
+      [(d.position.key, (Position.set [.owed 0]).words)] := rfl
+  have to : passedTo d.inputs (if true = true then some payOut else none) v d.c.slot new = [d.payee.key] := rfl
+  rw [written, to] at wrote
+  have apart (i j : Fin Withdraw.count) (ne : i ≠ j) : d.key i ≠ d.key j := d.apart_of_first distinct ne
+  have positionPayee : d.position.key ≠ d.payee.key := apart Withdraw.position Withdraw.payee (by decide)
+  have ownerPosition : d.owner.key ≠ d.position.key := apart Withdraw.owner Withdraw.position (by decide)
+  have ownerPayee : d.owner.key ≠ d.payee.key := apart Withdraw.owner Withdraw.payee (by decide)
+  have get : d.c.accts d.position.key = some d.position.old := by
+    have live : d.position.old.lamports ≠ 0 := isRecord.1
+    change d.c.accts d.position.key = some (d.c.acctOrEmpty d.position.key)
+    change (d.c.acctOrEmpty d.position.key).lamports ≠ 0 at live
+    unfold Chain.acctOrEmpty at live ⊢
+    cases had : d.c.accts d.position.key with
+    | none => exact absurd (by rw [had]) live
+    | some a => rfl
+  have between : c₁.accts d.position.key =
+      some { d.position.old with data := afterWrites d.position.old (Position.set [.owed 0]).words } :=
+    wrote.written _ (List.Mem.head _) (by simpa using positionPayee) _ get
+  have ownerBetween : c₁.acctOrEmpty d.owner.key = d.owner.old :=
+    wrote.others _ (by simpa using ownerPosition) (by simpa using ownerPayee)
+  have gone : d.committed.accts d.position.key = _ := closed.gone
+  have shut : d.position.committed =
+      { c₁.acctOrEmpty d.position.key with owner := Pubkey.zero, lamports := 0, data := ByteArray.empty } := by
+    change d.committed.acctOrEmpty d.position.key = _
+    unfold Chain.acctOrEmpty
+    rw [gone]
+    rfl
+  refine ⟨⟨all, few', ownSat.2 rfl, ownSat.1 rfl, posSat.1 rfl, isRecord, reads.1, (pda_iff d.inputs).mp pda⟩,
+    ?_, ?_, ?_, ?_⟩
+  · have program : d.inputs.key payOut.progSlot = coreProgram := constKey rfl coreProgram rfl
+    obtain ⟨made, one, is⟩ := called
+    refine ⟨made, one, ?_⟩
+    rw [program] at is
+    have accounts : calledWith d.inputs payOut v d.c.slot new = payAccounts d := by
+      change _ ++ d.inputs.rest.map (fun e => (e.key, false, false)) = _
+      rw [d.rest_named]
+      unfold payAccounts Call.markets Attempt.passed
+      rw [List.map_map]
+      rfl
+    rw [accounts, reads.2] at is
+    exact is
+  · unfold AttemptAccount.Closed
+    rw [shut]
+    exact ⟨rfl, rfl, rfl⟩
+  · have sum := closed.lamports
+    change d.owner.committed.lamports.toNat = (c₁.acctOrEmpty d.owner.key).lamports.toNat +
+      (c₁.acctOrEmpty d.position.key).lamports.toNat at sum
+    rw [sum, ownerBetween]
+    unfold Chain.acctOrEmpty
+    rw [between]
+  · intro k out
+    simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at out
+    have same : c₁.acctOrEmpty k = d.c.acctOrEmpty k :=
+      wrote.others k (by simpa using out.1) (by simpa using out.2.2)
+    have kept : d.committed.accts k = c₁.accts k :=
+      closed.others k out.1 out.2.1 (by
+        unfold InLimit
+        rw [same]
+        exact Nat.le_add_right _ _)
+    rw [← same]
+    unfold Chain.acctOrEmpty
+    rw [kept]
 
 end Examples.VaultWithdraw
