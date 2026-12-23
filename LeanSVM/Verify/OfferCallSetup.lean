@@ -21,7 +21,7 @@ variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ 
 
 /-- `main` from the ask loop on. -/
 def afterSetup (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit)
-    (call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit) (slot : UInt64) (a : α) (cur : Cursor (Fin n))
+    (reply : α → Cursor (Fin n) → UInt64 → Ptr → SolanaM Unit) (slot : UInt64) (a : α) (cur : Cursor (Fin n))
     (taker maker firstT firstM run : UInt64) : SolanaM Unit := do
   ask cur.rest.start firstT firstM run 0
   if h.reads.takerAll then
@@ -32,7 +32,7 @@ def afterSetup (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt6
     let used ← countUsed firstM h.reads.maker.count
       (layout h.reads.maker.size h.reads.maker.used h.reads.maker.id) 0 0
     SolanaM.require (used == (← loadU64 run 56)) h.reads.err
-  send h call slot a cur run
+  reply a cur slot run
   storeU64 run 32 0
   step cur.rest.start firstT firstM run 0
   let g ← InMemory.load (α := γ) (run + 288)
@@ -126,7 +126,7 @@ theorem writeWords_append (p : Ptr) : ∀ (a b : Contract.Words) (s : SvmState),
   | f :: a, b, s => writeWords_append p a b (s.writeU64 (p + f.1) f.2)
 
 variable (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit)
-  (call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit) (room : Nat)
+  (reply : α → Cursor (Fin n) → UInt64 → Ptr → SolanaM Unit) (room : Nat)
 
 /-- The state where the ask loop begins. -/
 def loopStart (slot : Fin n → AccountView) (pidPtr ixPtr : Ptr) (count : UInt64) (run : Ptr) (a : α) (time : UInt64)
@@ -153,11 +153,11 @@ theorem main_setup (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     ∃ w : SvmState, w = { st with mem := w.mem, stackSp := STACK_MEM_HI - 40 } ∧
       (∀ y : Ptr, STACK_MEM_HI.toNat ≤ y.toNat → w.mem y = b.sPre.mem y) ∧
       match preEval h x with
-      | .ok a => main h ask step top call room getClockSlot ACC_MEM_LO st =
-          afterSetup h ask step top call st.slot a cur taker maker (taker + h.reads.taker.first)
+      | .ok a => mainWith h ask step top reply room getClockSlot ACC_MEM_LO st =
+          afterSetup h ask step top reply st.slot a cur taker maker (taker + h.reads.taker.first)
             (maker + h.reads.maker.first) run
             (loopStart h cur.slot cur.pid cur.ix.ptr cur.rest.count run a st.slot w)
-      | .error _ => ∃ code s', main h ask step top call room getClockSlot ACC_MEM_LO st = .err code s' := by
+      | .error _ => ∃ code s', mainWith h ask step top reply room getClockSlot ACC_MEM_LO st = .err code s' := by
   intro b cur x run taker maker
   obtain ⟨value, w0, clock, slotIs⟩ := fwd_getClockSlot_at_entry st stack
   have shape := getClockSlot_frame clock.run
@@ -177,7 +177,7 @@ theorem main_setup (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
       decide_eq_true (UInt64.le_iff_toNat_le.mpr (by omega))
     simp only [SolanaM.require, ge, ite_true]
     rfl
-  have start : main h ask step top call room getClockSlot ACC_MEM_LO st =
+  have start : mainWith h ask step top reply room getClockSlot ACC_MEM_LO st =
       ((guardedRead h.reads.specs Err.invalidAccountData h.reads.distinct h.reads.read).run cur >>= fun a => do
         SolanaM.require (cur.rest.count <= UInt64.ofNat h.reads.max) h.reads.err
         SolanaM.require (cur.ix.len >= UInt64.ofNat h.reads.legFirst + cur.rest.count * UInt64.ofNat ll)
@@ -191,9 +191,9 @@ theorem main_setup (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
         saveKeys cur.slot h.reads.backRefs 64 run
         InMemory.store (run + 96) a
         InMemory.store (run + 192) (h.asks.start a st.slot)
-        afterSetup h ask step top call st.slot a cur taker maker (taker + h.reads.taker.first)
+        afterSetup h ask step top reply st.slot a cur taker maker (taker + h.reads.taker.first)
           (maker + h.reads.maker.first) run) w0 := by
-    unfold main mainWith
+    unfold mainWith
     rw [withPrefixTrailing_run n h.reads.err _ b (validSerializedInput_of_mem_eq same
       (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)) count full]
     refine (CheckedDispatch.bind_ok clock.run).trans ?_
@@ -769,20 +769,20 @@ theorem main_ask (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     let maker := AccountView.dataPtr (cur.slot h.reads.maker.acc)
     match preEval h x with
     | .ok a => ∃ s : SvmState,
-        main h ask step top call room getClockSlot ACC_MEM_LO st =
-          afterSetup h ask step top call st.slot a cur taker maker (taker + h.reads.taker.first)
+        mainWith h ask step top reply room getClockSlot ACC_MEM_LO st =
+          afterSetup h ask step top reply st.slot a cur taker maker (taker + h.reads.taker.first)
             (maker + h.reads.maker.first) run s ∧
         s = { st with stackSp := run, mem := s.mem } ∧ MemStackOr b.sPre s (fun _ => False) ∧
         AskRep h (ctx bounds pid count run) room s s ⟨⟨a, [], h.asks.start a st.slot⟩, 0, 0, 0⟩
-    | .error _ => ∃ code s', main h ask step top call room getClockSlot ACC_MEM_LO st = .err code s' := by
+    | .error _ => ∃ code s', mainWith h ask step top reply room getClockSlot ACC_MEM_LO st = .err code s' := by
   intro b cur x run taker maker
-  obtain ⟨w, shape, above, result⟩ := main_setup h ask step top call room bounds count full long fits.legs
+  obtain ⟨w, shape, above, result⟩ := main_setup h ask step top reply room bounds count full long fits.legs
     fits.most fits.stack bounded same stack
   change (match preEval h x with
-    | .ok a => main h ask step top call room getClockSlot ACC_MEM_LO st =
-        afterSetup h ask step top call st.slot a cur taker maker (taker + h.reads.taker.first)
+    | .ok a => mainWith h ask step top reply room getClockSlot ACC_MEM_LO st =
+        afterSetup h ask step top reply st.slot a cur taker maker (taker + h.reads.taker.first)
           (maker + h.reads.maker.first) run (loopStart h cur.slot cur.pid cur.ix.ptr cur.rest.count run a st.slot w)
-    | .error _ => ∃ code s', main h ask step top call room getClockSlot ACC_MEM_LO st = .err code s') at result
+    | .error _ => ∃ code s', mainWith h ask step top reply room getClockSlot ACC_MEM_LO st = .err code s') at result
   cases checked : preEval h x with
   | error e =>
     rw [checked] at result
@@ -805,10 +805,10 @@ theorem main_ask (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
 theorem main_long (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (full : ∀ j : Fin n, (canonical (ix := ix) bounds pid).nonDup (prefixIndex n count j) = true)
     {st post : SvmState} (same : st.mem = (serializeTx c ms sg ix pid).mem) (stack : st.stackSp = STACK_MEM_HI)
-    (ran : main h ask step top call room getClockSlot ACC_MEM_LO st = .ok () post) : len.toNat ≤ ix.size := by
+    (ran : mainWith h ask step top reply room getClockSlot ACC_MEM_LO st = .ok () post) : len.toNat ≤ ix.size := by
   let b := canonical (ix := ix) bounds pid
   obtain ⟨value, w, clock, -⟩ := fwd_getClockSlot_at_entry st stack
-  unfold main mainWith at ran
+  unfold mainWith at ran
   rw [withPrefixTrailing_run n h.reads.err _ b (validSerializedInput_of_mem_eq same
     (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)) count full] at ran
   obtain ⟨_, s1, clocked, tail⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp ran

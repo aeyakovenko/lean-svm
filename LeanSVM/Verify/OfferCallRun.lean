@@ -272,4 +272,10 @@ and all that follows are the same. -/
     (clock : SolanaM UInt64) (input : Ptr) : SolanaM Unit :=
   mainWith h ask step top (fun a cur slot run => send h call slot a cur run) room clock input
 
+/-- The same with no quoter: the offers are the trades, and the passes over the markets follow at once. -/
+@[inline, dsl_unroll] def mainDirect (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
+    (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit) (room : Nat)
+    (clock : SolanaM UInt64) (input : Ptr) : SolanaM Unit :=
+  mainWith h ask step top (fun _ _ _ _ => Pure.pure ()) room clock input
+
 end LeanSVM.Verify.OfferCall
