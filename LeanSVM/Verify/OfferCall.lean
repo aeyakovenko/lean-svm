@@ -1,6 +1,7 @@
 import LeanSVM.Verify.PassedWalk
 import LeanSVM.Verify.PassedWalkModel
 import LeanSVM.Verify.TransactionHandlerAccepted
+import LeanSVM.Verify.TransactionHandlerWorks
 
 /-!
 # One offer per passed account, one call, one step per answer (`lean-svm#188`)
@@ -284,16 +285,15 @@ structure Replied (c c₂ c' : Chain) (pid : Pubkey) (out : List (Pubkey × Byte
     (c₂.acctOrEmpty key).data.size ≤ (c.acctOrEmpty key).data.size + 10240 → c'.acctOrEmpty key = c₂.acctOrEmpty key
   slot : c'.slot = c.slot
 
-/-- `entry` will be the compiled form of `h`. Nothing is assumed about the quoter beyond the runtime's rules on calls.
-`x` is what the handler reads before the call, `y` what it reads after it. Nothing is written before the call, so the
-quoter sees the chain `c` as it was; `c₂` is the chain as the quoter left it. -/
+/-- What a successful instruction did. `entry` is the compiled form of `h`. Nothing is assumed about the quoter beyond
+the runtime's rules on calls. `x` is what the handler reads before the call, `y` what it reads after it. Nothing is
+written before the call, so the quoter sees the chain `c` as it was; `c₂` is the chain as the quoter left it. -/
 def Ran (entry : Ptr → SolanaM Unit) : Prop :=
   ∀ (c c' : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (pid : Pubkey) (calls : List CpiCall)
     (cpi : VerifyCpiHandler), AgaveTxBounds c ms sg ix → n < 2 ^ 64 → RanWith cpi entry c ms sg ix pid c' calls →
     ∃ count : n ≤ ms.length,
       let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
-      ∃ (b : Asked α σ) (c₂ : Chain) (g : γ) (out : List (Pubkey × ByteArray)) (mem : UInt64 → UInt8)
-        (inv : CpiInvocation) (mem' : UInt64 → UInt8),
+      ∃ (b : Asked α σ) (c₂ : Chain) (g : γ) (out : List (Pubkey × ByteArray)),
         let y := trailingInputs c₂ ms sg ix pid (prefixIndex n count) n
         let program := x.key h.asks.program
         let data := (h.callData b c.slot).data.toList
@@ -301,13 +301,36 @@ def Ran (entry : Ptr → SolanaM Unit) : Prop :=
         -- the offers, and the one call with them
         h.before x c.slot = .ok b ∧ program ≠ pid ∧
         (∃ made, calls = [made] ∧ made.Is program (h.callAccounts x) data) ∧
-        Presents mem inv program data (h.callAccounts x) c ∧ cpi mem inv = (0, mem') ∧
-        -- what the call may have changed
-        (∀ key, key ∉ passed → c₂.accts key = c.accts key) ∧
-        Answered mem' inv program (h.callAccounts x) c c₂ ∧
+        -- the quoter was shown this data and the accounts as in `c`, and accepted. An account that is not passed
+        -- writable is the same afterwards, if an absent one is read as empty; one that exists stays exactly as it was
+        AfterCall cpi program data (h.callAccounts x) c c₂ ∧
+        (∀ key a, key ∉ passed → c.accts key = some a → c₂.accts key = some a) ∧
         -- the answer, and what was done with it
         (∀ p ∈ h.asks.answerSpecs, p.2.Sat y p.1) ∧ (h.asks.answer b.read).eval y = .ok g ∧
         h.after x y b g = .ok out ∧ Replied c c₂ c' pid out
+
+/-- If the checks before the call pass, the quoter accepts the call, and the rest succeeds for every answer that the
+quoter can leave, then the instruction succeeds. What it did is then `Ran`. `d` is how the program is deployed. -/
+def Works (entry : Ptr → SolanaM Unit) : Prop :=
+  ∀ (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (d : Deployment) (cpi : VerifyCpiHandler)
+    (linked : List (List UInt8)) (returns : Handler.ReturnData),
+    CpiPolicyNested d.progId cpi → PinnedUnlinked linked →
+    d.entrypoint ACC_MEM_LO (Handler.start c ms sg ix d.progId cpi linked returns) =
+      entry ACC_MEM_LO (Handler.start c ms sg ix d.progId cpi linked returns) →
+    ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg → AgaveTxBounds c ms sg ix →
+    ∀ count : n ≤ ms.length, ((ms.take n).map TxAccMeta.key).Nodup → len.toNat ≤ ix.size →
+    let x := trailingInputs c ms sg ix d.progId (prefixIndex n count) n
+    ∀ b : Asked α σ, h.before x c.slot = .ok b →
+      let program := x.key h.asks.program
+      let data := (h.callData b c.slot).data.toList
+      program ≠ d.progId →
+      (∀ a ∈ h.asks.accounts, a.2 = true → x.writable a.1 = true ∧ (x.acct a.1).executable = false) →
+      Accepts cpi program data (h.callAccounts x) c →
+      (∀ c₂, AfterCall cpi program data (h.callAccounts x) c c₂ →
+        let y := trailingInputs c₂ ms sg ix d.progId (prefixIndex n count) n
+        (∀ p ∈ h.asks.answerSpecs, p.2.Sat y p.1) ∧
+          ∃ g out, (h.asks.answer b.read).eval y = .ok g ∧ h.after x y b g = .ok out) →
+      ∃ c' calls, EntryStep d c (.ours ms sg ix calls) c' ∧ RanWith cpi entry c ms sg ix d.progId c' calls
 
 end OfferCall
 end LeanSVM.Verify.OfferCall

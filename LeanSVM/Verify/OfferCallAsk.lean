@@ -430,7 +430,8 @@ theorem carried {room : Nat} {base s t : SvmState} {a : Ask α σ} (need : Needs
     exact cl.clean x out
   refine ⟨?_, clean, ?_, fun p lt nd => held _ _ (rep.markets p lt nd), held _ _ rep.taker, held _ _ rep.maker⟩
   · refine ⟨on, rep.fixed.passed, fun p lt => ?_, rep.fixed.sized, fun p lt => (passed_reads h C need clean lt).1,
-      fun p lt => nextCursor_slot C.b clean.clean (by have := C.enough; omega), (low 0 (by omega)).trans rep.fixed.pidWord,
+      fun p lt => nextCursor_slot C.b clean.clean (by have := C.enough; omega),
+      (low 0 (by omega)).trans rep.fixed.pidWord,
       (low 8 (by omega)).trans rep.fixed.answers, (low 16 (by omega)).trans rep.fixed.count,
       (low 40 (by omega)).trans rep.fixed.ixWord, fun j lt => ?_, ?_, ?_, ?_, rep.fixed.ixRoom⟩
     · have le : n + p ≤ ms.length := by have := C.enough; omega
@@ -700,7 +701,8 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
     rfl
   refine step_ok foundTLoad ?_
   obtain ⟨s2, hs2⟩ : ∃ t, t = s1.writeU64 (C.run + UInt64.ofNat 48) (UInt64.ofNat (a.foundT + cT)) := ⟨_, rfl⟩
-  have store2 : storeU64 C.run 48 (UInt64.ofNat a.foundT + pick (slotOr jt h.reads.taker.count) h.reads.taker.count 1 0) s1 =
+  have store2 : storeU64 C.run 48
+      (UInt64.ofNat a.foundT + pick (slotOr jt h.reads.taker.count) h.reads.taker.count 1 0) s1 =
       .ok () s2 := by
     rw [pickT, ← UInt64.ofNat_add, hs2]
     rfl
@@ -712,7 +714,8 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
     rfl
   refine step_ok foundMLoad ?_
   obtain ⟨s3, hs3⟩ : ∃ t, t = s2.writeU64 (C.run + UInt64.ofNat 56) (UInt64.ofNat (a.foundM + cM)) := ⟨_, rfl⟩
-  have store3 : storeU64 C.run 56 (UInt64.ofNat a.foundM + pick (slotOr jm h.reads.maker.count) h.reads.maker.count 1 0) s2 =
+  have store3 : storeU64 C.run 56
+      (UInt64.ofNat a.foundM + pick (slotOr jm h.reads.maker.count) h.reads.maker.count 1 0) s2 =
       .ok () s3 := by
     rw [pickM, ← UInt64.ofNat_add, hs3]
     rfl
@@ -854,7 +857,8 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
       omega
     have after := carried h C need fits rep cl all inside
     refine ⟨(), s4, rfl, ⟨after.1, ?_, ?_, rep.few, ?_, ?_, ?_, stored, ?_, ?_, after.2.2.2.1,
-      fun p lt nd => (passed_reads h C need after.2.1 lt).2 nd, after.2.2.2.2.1, after.2.2.2.2.2, after.2.2.1⟩, after.2.1⟩
+      fun p lt nd => (passed_reads h C need after.2.1 lt).2 nd,
+      after.2.2.2.2.1, after.2.2.2.2.2, after.2.2.1⟩, after.2.1⟩
     · exact (word_kept ((t2.trans t3).trans t4) (o := 24) (runSmall _ (by omega)) (fun k q => by omega)).trans
         idWord
     · exact (word_kept all (o := 32) (runSmall _ (by omega)) (fun k q => by omega)).trans rep.used
@@ -955,7 +959,8 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
       omega
     have after := carried h C need fits rep cl all inside
     refine ⟨(), s6, store6, ⟨after.1, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, after.2.2.2.1,
-      fun p lt nd => (passed_reads h C need after.2.1 lt).2 nd, after.2.2.2.2.1, after.2.2.2.2.2, after.2.2.1⟩, after.2.1⟩
+      fun p lt nd => (passed_reads h C need after.2.1 lt).2 nd,
+      after.2.2.2.2.1, after.2.2.2.2.2, after.2.2.1⟩, after.2.1⟩
     · exact (word_kept ((((t2.trans t3).trans t4).trans t5).trans t6) (o := 24) (runSmall _ (by omega))
         (fun k q => by omega)).trans idWord
     · change s6.readU64 (C.run + 32) = UInt64.ofNat (a.asked.offers ++ [h.asks.offerWords w]).length
