@@ -25,7 +25,7 @@ variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
 position that the address check and the clock leave. -/
 private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (Fin n)}
     {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec) {pid program : Pubkey} {v : α} {new : β}
-    {slot : UInt64} (target : spec.target = .const program) (bounds : AgaveTxBounds c ms sg ix)
+    {slot : UInt64} (bounds : AgaveTxBounds c ms sg ix)
     (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
     {writes : List (Pubkey × Contract.Words)} {cpi : VerifyCpiHandler}
     (writable : ∀ i ∈ dirty, metaIsWritable ms ((canonical (ix := ix) (sg := sg) bounds pid).key i) = true)
@@ -49,6 +49,10 @@ private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (
     (caller : before.callerProgramId = pubkeyToBytes pid)
     (privileges : before.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
     (lens : before.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (targetOk : requireProgTarget
+      ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n).slot spec.progSlot)
+      spec.target (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) spec.err
+      before = .ok () before)
     (room : STACK_MEM_LO.toNat + spec.ixReserve.toNat + spec.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat) :
     ∃ done, spec.toAfterSigned (authority.signer (trailingInputs c ms sg ix pid (prefixIndex n count) n)) v slot new
       (trailingCursor (canonical bounds pid) (prefixIndex n count) n) before = .ok () done := by
@@ -65,9 +69,6 @@ private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (
   have low : 0 < STACK_MEM_LO.toNat := by decide
   have keyHere : ∀ i, accKey before (p.slot i) = x.key i := fun i =>
     (b.slot_hdr_info_of_unchanged (full i) (b.hdr_unchanged_of_inDirtyDataSlots memory (full i))).1
-  have targetOk : requireProgTarget (p.slot spec.progSlot) spec.target p spec.err before = .ok () before := by
-    rw [target]
-    exact (requireProgTarget_ok_iff ..).mpr ⟨rfl, (keyHere _).trans can.program⟩
   have top : (STACK_MEM_HI - 184).toNat = STACK_MEM_HI.toNat - 184 := by decide
   have stackNat : before.stackSp.toNat = STACK_MEM_HI.toNat - 184 := by rw [stack, top]
   let s1 : SvmState := { before with stackSp := before.stackSp - spec.ixReserve }
@@ -210,7 +211,9 @@ private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (
                   sysInvokeSignedC buf_ infos (spec.entries v slot new).num groups count_ >>= fun rc =>
                   SolanaM.require (rc == 0) rc)))) before := rfl
   have whole : spec.toAfterSigned signer v slot new p before = .ok () u := by
-    rw [body, CheckedDispatch.bind_ok targetOk, CheckedDispatch.bind_ok first]
+    have targetSlots : requireProgTarget (p.slot spec.progSlot) spec.target p spec.err before = .ok () before :=
+      targetOk
+    rw [body, CheckedDispatch.bind_ok targetSlots, CheckedDispatch.bind_ok first]
     refine emitted.trans ?_
     change (signer.write p >>= fun group => _) w = _
     refine (CheckedDispatch.bind_ok signing).trans ?_
@@ -227,13 +230,15 @@ address counts as a signer) and the called program accepts this data and these a
 them (`Accepts`). It then made that call and wrote the declared words on every account that was not passed writable to
 the callee; when `when_` does not hold it made no call.
 
-Not covered: the same account passed twice in one call, and a target read from the accounts. -/
+`inside` says that a target read from account data lies within it, and `kept` that the handler does not write over it.
+
+Not covered: the same account passed twice in one call. -/
 theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGate (Fin n)}
     (h : UInt64 → VerifiedHandlerN k (Fin n) len α β) {call : BoundCpiSpecExt (Fin n) α β}
     {when_ : α → UInt64 → β → Bool} {dupErr : UInt64} {owned : authority.seeds.prog = .program}
     {unsigned : ∀ a slot b, call.signer a slot b = none} (safe : (h c.slot).toUpdateN.Safe)
     (bound : (h c.slot).toUpdateN.Bounded) (sized : WellSized call)
-    {program : Pubkey} (target : call.target = .const program) (d : Deployment)
+    (d : Deployment)
     {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
     (policy : CpiPolicyNested d.progId cpi) (unlinked : PinnedUnlinked linked)
     (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) =
@@ -251,15 +256,20 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
     (computed : ((h c.slot).compute v c.slot).eval = .ok new)
     (can : when_ v c.slot new = true →
       CanCall (trailingInputs c ms sg ix d.progId (prefixIndex n count) n)
-        (authority.key.get (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) :: sg) program call v c.slot new)
+        (authority.key.get (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) :: sg)
+        (call.target.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n)) call v c.slot new)
     (accepts : when_ v c.slot new = true → ∀ c₁, Wrote c c₁ d.progId
         (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key ((h c.slot).targets i),
           ((h c.slot).fields i v c.slot new).words)) →
-      Accepts cpi program (call.data v c.slot new).toBytes ((call.entries v c.slot new).list.map fun e =>
+      Accepts cpi (call.target.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n))
+        (call.data v c.slot new).toBytes ((call.entries v c.slot new).list.map fun e =>
         ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key e.1, e.2)) c₁)
     (apart : ∀ i a slot b, authority.seeds.apartFrom ((h c.slot).targets i)
       (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
+    (inside : call.target.fits (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) := by trivial)
+    (kept : ∀ i a slot b, call.target.apartFrom ((h c.slot).targets i)
+      (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (fits : n < 2 ^ 64 := by decide) :
     let x := trailingInputs c ms sg ix d.progId (prefixIndex n count) n
     let writes := List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)
@@ -324,8 +334,16 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
     | false => exact ⟨before, rfl⟩
     | true =>
       have inputsFit : authority.seeds.fits (Query.inputs c ms sg ix d.progId idx) := (authority.fits bounded).1
-      refine signed_call_step sized target bounds count unique (fun i member => ?_) bounded accepted owned (can yes)
-        (accepts yes) memory wrote ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ room
+      have target := target_read bounds count unique inside (targets := (h c.slot).targets)
+        (fields := fun i => ((h c.slot).fields i v c.slot new).words) fresh fit (fun i => kept i v c.slot new)
+        (stores ▸ memory)
+      rw [← stores] at target
+      have targetOk := (requireProgTarget_ok_iff _ call.target (trailingCursor b idx n) call.err before before).mpr
+        ⟨rfl, (b.slot_hdr_info_of_unchanged (full call.progSlot)
+          (b.hdr_unchanged_of_inDirtyDataSlots memory (full call.progSlot))).1.trans
+            ((can yes).program.trans target.symm)⟩
+      refine signed_call_step sized bounds count unique (fun i member => ?_) bounded accepted owned (can yes)
+        (accepts yes) memory wrote ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ targetOk room
       · obtain ⟨j, rfl⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
         exact (each j).1
       · rw [stores, authority.seeds.flatBytes_writeWordsN b idx (fun _ _ => prefixIndex_injective) full inputsFit k

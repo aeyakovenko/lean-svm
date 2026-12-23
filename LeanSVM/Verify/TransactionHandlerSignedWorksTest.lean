@@ -186,7 +186,7 @@ private theorem epoch (due : UInt64) (bounds : AgaveTxBounds (chain due) metas [
     fun _ no => nomatch no
   have done := Handler.works_signed (c := chain due) (ms := metas) (sg := []) (ix := packet) (authority := gate)
     startEpoch (call := signedPing) (when_ := fun due _ _ => due != 0) (dupErr := Err.invalidAccountData)
-    (owned := rfl) (unsigned := fun _ _ _ => rfl) (safe _) (bounded _) sized (program := calleeId) rfl deployment
+    (owned := rfl) (unsigned := fun _ _ _ => rfl) (safe _) (bounded _) sized deployment
     (cpi := reader) (linked := []) (returns := fun _ _ => none) (reader_policy _) unlinked_nil rfl signed bounds
     (by decide) (by decide) (by decide) (v := due) (new := ())
     bounded_ accepted sat

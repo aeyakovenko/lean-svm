@@ -1,5 +1,7 @@
 import LeanSVM.Verify.TransactionHandlerWorks
 import LeanSVM.Verify.DslCreateRecordChain
+import LeanSVM.Verify.DslPdaSignerRun
+import LeanSVM.Verify.TransactionHandlerSigned
 
 /-!
 `Handler.works_call`: a handler whose `after` is one declared unsigned call succeeds. What the author still shows is
@@ -45,6 +47,7 @@ open LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.Verified
 open LeanSVM.Verify.CallRecord LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslSplForward LeanSVM.Verify.Token2022Cpi
 open LeanSVM.Verify.DslBoundCpiExt
 open LeanSVM.Verify.CpiInvokeAuto (MetaEntry AccWindow)
+open LeanSVM.Verify.DslPdaExt LeanSVM.Verify.DslStageRunKit
 
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
 
@@ -510,9 +513,63 @@ theorem invoke_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α 
       exact caller e.1)
   exact ⟨t, run⟩
 
+/-- The 32 bytes of a target that is read from the accounts, as a seed. -/
+def _root_.LeanSVM.Verify.DslBoundCpiExt.TargetKey.seeds {ι : Type} : TargetKey ι → PdaSeeds ι
+  | .const _ => { tag := 0 }
+  | .key k => { tag := 0, seed1 := .key k }
+
+/-- 8-byte writes to account `i` at the offsets `offs` do not overlap the key that names the target. A constant, an
+account key and an owner always do not. `rfl` proves this for constant offsets. -/
+def _root_.LeanSVM.Verify.DslBoundCpiExt.TargetKey.apartFrom {ι : Type} [DecidableEq ι] (target : TargetKey ι) (i : ι)
+    (offs : List UInt64) : Bool :=
+  target.seeds.apartFrom i offs
+
+/-- After writes that leave the key alone, the check of the program slot reads the target of the inputs. -/
+theorem target_read {k n : Nat} {target : TargetKey (Fin n)} {pid : Pubkey} (bounds : AgaveTxBounds c ms sg ix)
+    (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup)
+    (inside : target.fits (trailingInputs c ms sg ix pid (prefixIndex n count) n)) {targets : Fin k → Fin n}
+    {fields : Fin k → Contract.Words} {w : SvmState}
+    (frame : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre w (fun _ => False))
+    (fit : ∀ i, Contract.Fits
+      ((canonical (ix := ix) (sg := sg) bounds pid).acct (prefixIndex n count (targets i))).data.size (fields i))
+    (kept : ∀ i, target.apartFrom (targets i) ((fields i).map Prod.fst) = true)
+    (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre
+      (writeWordsN k (fun i => (canonical (ix := ix) (sg := sg) bounds pid).dataPtr (prefixIndex n count (targets i)))
+        fields w)
+      (dirtyData (canonical (ix := ix) (sg := sg) bounds pid)
+        (slotsListN k fun i => prefixIndex n count (targets i)))) :
+    target.read
+      (writeWordsN k (fun i => (canonical (ix := ix) (sg := sg) bounds pid).dataPtr (prefixIndex n count (targets i)))
+        fields w)
+      (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) =
+      target.eval (trailingInputs c ms sg ix pid (prefixIndex n count) n) := by
+  cases target with
+  | const _ => rfl
+  | key key =>
+    let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
+    let idx := prefixIndex n count
+    have S : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
+    have full : ∀ j : Fin n, b.nonDup (idx j) = true := fun j => S.full _ j.isLt
+    let before := writeWordsN k (fun i => b.dataPtr (idx (targets i))) fields w
+    let y := midInputs b idx before
+    have size : ∀ i, (y.acct i).data.size = ((Query.inputs c ms sg ix pid idx).acct i).data.size :=
+      fun i => midAcct_data_size b before (idx i)
+    let seeds : PdaSeeds (Fin n) := (TargetKey.key key).seeds
+    have seedsFit : seeds.fits (Query.inputs c ms sg ix pid idx) := ⟨trivial, inside, trivial, trivial⟩
+    have same : seeds.flatBytes y = seeds.flatBytes (Query.inputs c ms sg ix pid idx) := by
+      rw [seeds.flatBytes_writeWordsN b idx (fun _ _ => prefixIndex_injective) full seedsFit k targets fields w fit
+        kept, midInputs_clean b idx full frame]
+    have keys : key.get y = key.get (Query.inputs c ms sg ix pid idx) := by
+      apply pubkeyToBytes_injective
+      simpa [seeds, TargetKey.seeds, PdaSeeds.flatBytes, PdaSeedItem.bytes] using same
+    have decodes : Query.Decodes 0 y (Query.slotCursor b idx) before :=
+      decodes_mid b idx full memory fun _ _ => rfl
+    have fitsY : key.fits y := Query.Key.fits_congr key size inside
+    exact (decodes.key key fitsY).trans keys
+
 /-- The call step succeeds in the state `works` leaves `after` in, when the called program accepts the call. -/
 private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
-    {pid program : Pubkey} {v : α} {new : β} {slot : UInt64} (target : spec.target = .const program)
+    {pid program : Pubkey} {v : α} {new : β} {slot : UInt64}
     (unsigned : spec.signer v slot new = none) (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
     {writes : List (Pubkey × Contract.Words)} {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
@@ -529,6 +586,10 @@ private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
       ((spec.entries v slot new).list.map fun e =>
         ((trailingInputs c ms sg ix pid (prefixIndex n count) n).key e.1, e.2)) c₁)
     {s : SvmState}
+    (targetOk : requireProgTarget
+      ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n).slot spec.progSlot)
+      spec.target (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) spec.err s =
+      .ok () s)
     (at_ : AtCall (canonical bounds pid) dirty writes cpi linked returns s) :
     ∃ done, spec.toAfter v slot new (trailingCursor (canonical bounds pid) (prefixIndex n count) n) s =
       .ok () done := by
@@ -565,9 +626,6 @@ private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
   rw [top, none_] at room
   have keyHere : ∀ i, accKey s (p.slot i) = x.key i := fun i =>
     (b.slot_hdr_info_of_unchanged (full i) (b.hdr_unchanged_of_inDirtyDataSlots at_.memory (full i))).1
-  have targetOk : requireProgTarget (p.slot spec.progSlot) spec.target p spec.err s = .ok () s := by
-    rw [target]
-    exact (requireProgTarget_ok_iff ..).mpr ⟨rfl, (keyHere _).trans slotKey⟩
   let s1 : SvmState := { s with stackSp := s.stackSp - spec.ixReserve }
   have first : stackAlloc spec.ixReserve s = .ok (s.stackSp - spec.ixReserve) s1 :=
     stackAlloc_ok_ext s spec.ixReserve sized.ixAligned
@@ -625,20 +683,22 @@ structure CanCall {ι α β : Type} (x : Query.Inputs ι) (sg : List Pubkey) (pr
     x.writable e.1 = true ∧ (x.acct e.1).executable = false
   signed : ∀ e ∈ (spec.entries v slot new).list, e.2.2 = true → x.key e.1 ∈ sg
 
-/-- `works` for a handler whose `after` is the declared call `spec`, made only when `when_` holds. The call goes to a
-fixed program and is not signed by the calling program. If the instruction grants what the call passes (`CanCall`)
-and the called program accepts this data and these accounts as the handler's writes left them (`Accepts`), the
-instruction is a step of the transaction model, it made that call, and it wrote the declared words on every account
-that was not passed writable to the callee.
+/-- `works` for a handler whose `after` is the declared call `spec`, made only when `when_` holds. The call goes to
+`spec.target`, a fixed program or a key read from the accounts, and is not signed by the calling program. If the
+instruction grants what the call passes (`CanCall`) and the called program accepts this data and these accounts as
+the handler's writes left them (`Accepts`), the instruction is a step of the transaction model, it made that call,
+and it wrote the declared words on every account that was not passed writable to the callee.
 
-Not covered: the same account passed twice in one call, a target read from the accounts, and a call the program signs
-for one of its addresses (`works_of_call_step` is the building block for those). -/
+`inside` says that a target read from account data lies within it, and `kept` that the handler does not write over it.
+The call reads the target after the writes. `kept` is found automatically for a handler with constant offsets.
+
+Not covered: the same account passed twice in one call. For a call signed for an address of the program see
+`works_signed`. -/
 theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
     {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool} (sized : WellSized spec)
     (declared : ∀ a slot new p,
       (h c.slot).after a slot new p = if when_ a slot new then spec.toAfter a slot new p else Pure.pure ())
-    {program : Pubkey} (target : spec.target = .const program)
     (unsigned : ∀ a slot new, spec.signer a slot new = none)
     {dupErr : UInt64} (d : Deployment)
     {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
@@ -654,29 +714,60 @@ theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
     (read : (h c.slot).read.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) = .ok v)
     (computed : ((h c.slot).compute v c.slot).eval = .ok new)
     (can : when_ v c.slot new = true →
-      CanCall (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) sg program spec v c.slot new)
+      CanCall (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) sg
+        (spec.target.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n)) spec v c.slot new)
     (accepts : when_ v c.slot new = true → ∀ c₁, Wrote c c₁ d.progId
         (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key ((h c.slot).targets i),
           ((h c.slot).fields i v c.slot new).words)) →
-      Accepts cpi program (spec.data v c.slot new).toBytes ((spec.entries v c.slot new).list.map fun e =>
+      Accepts cpi (spec.target.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n))
+        (spec.data v c.slot new).toBytes ((spec.entries v c.slot new).list.map fun e =>
         ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key e.1, e.2)) c₁)
+    (inside : spec.target.fits (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) := by trivial)
+    (kept : ∀ i a slot new, spec.target.apartFrom ((h c.slot).targets i)
+      (((h c.slot).fields i a slot new).words.map Prod.fst) = true := by seeds_apart)
     (fits : n < 2 ^ 64 := by decide) :
     let x := trailingInputs c ms sg ix d.progId (prefixIndex n count) n
     let writes := List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)
     ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
       Called x (if when_ v c.slot new then some spec else none) v c.slot new calls ∧
       WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some spec else none) v c.slot new) := by
-  refine works_of_call_step h safe bound sized declared d policy unlinked entryIs signed bounds count unique long sat
-    apart read computed (fun yes s at_ => ?_) fits
-  have evaluated : (h c.slot).toUpdateN.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) c.slot =
-      .ok (fun i => ((h c.slot).fields i v c.slot new).words) :=
-    ((h c.slot).toUpdateN.eval_ok _ c.slot _).mpr
-      ⟨long, v, (guardedRead_eval_ok_iff _ _ _ _ _ v).mpr ⟨sat, apart, read⟩, new, computed, rfl⟩
-  obtain ⟨-, each⟩ := safe _ c.slot _ evaluated
-  refine call_step sized target (unsigned _ _ _) bounds count unique (fun i member => ?_) (can yes).program
-    (can yes).different (fun e inside => ⟨(can yes).writable e inside, (can yes).signed e inside⟩) (accepts yes) at_
-  obtain ⟨j, rfl⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
-  exact (each j).1
+  intro x writes
+  have done := works_stored h safe bound d policy unlinked entryIs signed bounds count unique long sat apart read
+    computed (dupErr := dupErr) (fun w frame at_ => by
+      rw [declared]
+      cases yes : when_ v c.slot new with
+      | false => exact ⟨_, rfl⟩
+      | true =>
+        have evaluated : (h c.slot).toUpdateN.eval x c.slot =
+            .ok (fun i => ((h c.slot).fields i v c.slot new).words) :=
+          ((h c.slot).toUpdateN.eval_ok x c.slot _).mpr
+            ⟨long, v, (guardedRead_eval_ok_iff _ _ _ _ x v).mpr ⟨sat, apart, read⟩, new, computed, rfl⟩
+        obtain ⟨-, each⟩ := safe x c.slot _ evaluated
+        have target := target_read bounds count unique inside (targets := (h c.slot).targets)
+          (fields := fun i => ((h c.slot).fields i v c.slot new).words) frame (fun i => (each i).2.2)
+          (fun i => kept i v c.slot new) at_.memory
+        have targetOk := (requireProgTarget_ok_iff _ spec.target _ spec.err _ _).mpr
+          ⟨rfl, ((canonical (ix := ix) (sg := sg) bounds d.progId).slot_hdr_info_of_unchanged
+            (StrictInput.Prefix.full (n := n) (c := c) (ms := ms) (sg := sg) (ix := ix) (pid := d.progId)
+              ⟨bounds, unique⟩ _ (spec.progSlot).isLt)
+            ((canonical bounds d.progId).hdr_unchanged_of_inDirtyDataSlots at_.memory
+              (StrictInput.Prefix.full (n := n) (c := c) (ms := ms) (sg := sg) (ix := ix) (pid := d.progId)
+                ⟨bounds, unique⟩ _ (spec.progSlot).isLt))).1.trans ((can yes).program.trans target.symm)⟩
+        refine call_step sized (unsigned _ _ _) bounds count unique (fun i member => ?_) (can yes).program
+          (can yes).different (fun e inside => ⟨(can yes).writable e inside, (can yes).signed e inside⟩)
+          (accepts yes) targetOk at_
+        obtain ⟨j, rfl⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
+        exact (each j).1)
+  obtain ⟨_, last, c', _, _, _, step, _, _, success, _⟩ := done
+  obtain ⟨_, v', new', _, _, read', computed', _, called, wrote⟩ :=
+    ran_call h safe bound sized declared bounds success fits
+  have value : v' = v := by
+    have passes : (h c.slot).read.eval x = .ok v := read
+    exact Except.ok.inj (read'.symm.trans passes)
+  subst value
+  have result : new' = new := Except.ok.inj (computed'.symm.trans computed)
+  subst result
+  exact ⟨last.cpiCalls, c', step, called, wrote⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 

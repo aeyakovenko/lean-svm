@@ -295,8 +295,8 @@ theorem works_from_accepts : ∃ made c', EntryStep deployment start (.ours meta
       refine ⟨?_, fun i => i.elim0⟩
       exact fun i => i.elim0)
     ((ping start.slot).toVerifiedHandlerN.bounded (fun _ no => nomatch no) (fun _ _ _ _ => trivial))
-    (spec := pingCall) (when_ := fun _ _ _ => true) sized (fun _ _ _ _ => rfl) (program := calleeId) rfl
-    (fun _ _ _ => rfl) (dupErr := 1) deployment (cpi := callee) (linked := []) (returns := fun _ _ => none)
+    (spec := pingCall) (when_ := fun _ _ _ => true) sized (fun _ _ _ _ => rfl) (fun _ _ _ => rfl) (dupErr := 1)
+    deployment (cpi := callee) (linked := []) (returns := fun _ _ => none)
     (callee_policy _) unlinked_nil rfl signed bounds count (by decide) (by decide) (v := ()) (new := ())
     (fun _ no => nomatch no) (fun _ no => nomatch no) rfl rfl
     (fun _ => ⟨by decide +kernel, List.nodup_nil, fun _ no => (nomatch no), fun _ no => (nomatch no)⟩)
@@ -304,6 +304,13 @@ theorem works_from_accepts : ∃ made c', EntryStep deployment start (.ours meta
   obtain ⟨calls, c', step, called, -⟩ := done
   obtain ⟨made, one, -⟩ := called
   exact ⟨made, c', one ▸ step⟩
+
+/-! ### A target read from account data (`kept`) -/
+
+/-- A key at offset 40 is kept by writes at 8 and 16, and not by a write at 64 or by one to the bytes it starts in. -/
+theorem field_kept : (TargetKey.field (0 : Fin 1) 40).apartFrom 0 [8, 16, 72] = true ∧
+    (TargetKey.field (0 : Fin 1) 40).apartFrom 0 [64] = false ∧
+    (TargetKey.field (0 : Fin 1) 40).apartFrom 0 [40] = false := by decide
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TransactionHandlerWorksTest."
 

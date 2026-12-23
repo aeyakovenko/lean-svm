@@ -241,6 +241,83 @@ theorem run_from {k n : Nat} {len : UInt64} {α β : Type} (h : Handler k (Fin n
   rw [same]
   exact fun q => congrFun (commitIxAcctsGo_logs ms (txAccSpecs c ms sg) done l 0 ms _ _) q
 
+/-- `works` for an `after` that needs to know which writes came before it: it is asked for in the state with exactly
+the declared words stored over the memory `w` in which the handler read them. -/
+theorem works_stored {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded) {dupErr : UInt64} (d : Deployment)
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
+    (policy : CpiPolicyNested d.progId cpi) (unlinked : PinnedUnlinked linked)
+    (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) =
+      entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns))
+    (signed : ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg) (bounds : AgaveTxBounds c ms sg ix)
+    (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size)
+    {v : α} {new : β}
+    (sat : ∀ p ∈ (h c.slot).specs, p.2.Sat (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) p.1)
+    (apart : ∀ p ∈ (h c.slot).distinct, (trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key p.1 ≠
+      (trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key p.2)
+    (read : (h c.slot).read.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) = .ok v)
+    (computed : ((h c.slot).compute v c.slot).eval = .ok new)
+    (after : ∀ w : SvmState, MemStackOr (canonical (ix := ix) (sg := sg) bounds d.progId).sPre w (fun _ => False) →
+      let before := writeWordsN k (fun i => (canonical (ix := ix) (sg := sg) bounds d.progId).dataPtr
+        (prefixIndex n count ((h c.slot).targets i))) (fun i => ((h c.slot).fields i v c.slot new).words) w
+      AtCall (canonical bounds d.progId)
+        (slotsListN k fun i => prefixIndex n count ((h c.slot).targets i))
+        (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key ((h c.slot).targets i),
+          ((h c.slot).fields i v c.slot new).words)) cpi linked returns before →
+      ∃ done, (h c.slot).after v c.slot new
+        (trailingCursor (canonical bounds d.progId) (prefixIndex n count) n) before = .ok () done) :
+    ∃ before done c' post,
+      AtCall (canonical bounds d.progId) (slotsListN k fun i => prefixIndex n count ((h c.slot).targets i))
+        (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key ((h c.slot).targets i),
+          ((h c.slot).fields i v c.slot new).words)) cpi linked returns before ∧
+      (h c.slot).after v c.slot new (trailingCursor (canonical bounds d.progId) (prefixIndex n count) n) before =
+        .ok () done ∧
+      EntryStep d c (.ours ms sg ix done.cpiCalls) c' ∧
+      entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
+      c' = commitIx c ms sg post ∧
+      RanCalling (entry h getClockSlot dupErr) c ms sg ix d.progId c' done.cpiCalls ∧
+      (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot := by
+  let S : StrictInput.Prefix n c ms sg ix d.progId := ⟨bounds, unique⟩
+  let b : TxSlotBundle c ms sg ix d.progId ms.length := canonical bounds d.progId
+  let idx := prefixIndex n count
+  have full : ∀ j : Fin n, b.nonDup (idx j) = true := fun j => S.full _ j.isLt
+  let st : SvmState := start c ms sg ix d.progId cpi linked returns
+  have same : st.mem = b.sPre.mem := rfl
+  have stack : st.stackSp = STACK_MEM_HI := rfl
+  obtain ⟨value, w, clock, rfl⟩ := fwd_getClockSlot_at_entry st stack
+  have shape := getClockSlot_frame clock.run
+  have valid : ValidSerializedInput st ACC_MEM_LO b.specs (UInt64.ofNat ix.size) := by
+    have v' := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix d.progId bounds)
+    rwa [TxSlotBundle.specs]
+  have frame : MemStackOr b.sPre w (fun _ => False) := fun a ha => (clock.mem a ha).trans (congrFun same a)
+  obtain ⟨before, only, memory, stores, -, written, finish⟩ := run_from (h c.slot) safe bound bounds count full long
+    sat apart read computed frame
+  have atCall : AtCall b (slotsListN k fun i => idx ((h c.slot).targets i))
+      (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId idx n).key ((h c.slot).targets i),
+        ((h c.slot).fields i v c.slot new).words))
+      cpi linked returns before := by
+    refine ⟨memory, written, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    all_goals rw [only, shape]
+    all_goals rfl
+  obtain ⟨done, stepped⟩ : ∃ done, (h c.slot).after v c.slot new (trailingCursor b idx n) before = .ok () done := by
+    rw [stores] at atCall ⊢
+    exact after w frame atCall
+  obtain ⟨last, ran_, sameCalls, agree⟩ := finish done stepped
+  have run : entry h getClockSlot dupErr ACC_MEM_LO st = .ok () last := by
+    have route : entry h getClockSlot dupErr ACC_MEM_LO st =
+        (h st.slot).run (pure st.slot) (trailingCursor b idx n) w := by
+      unfold entry
+      rw [withPrefixTrailing_run n dupErr _ b valid count full]
+      exact CheckedDispatch.bind_ok clock.run
+    rw [route]
+    exact ran_
+  have ran : RanCalling (entry h getClockSlot dupErr) c ms sg ix d.progId (commitIx c ms sg last) done.cpiCalls :=
+    ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, sameCalls⟩
+  refine ⟨before, done, commitIx c ms sg last, last, atCall, stepped, ?_, run, rfl, ran, agree, rfl⟩
+  rw [← sameCalls]
+  exact .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run)
+    rfl
+
 /-- A transaction instruction of a handler succeeds when its `after` does, and does what `after` does from the state
 with the writes. The accounts and data meet the specs as they are on the chain, `read` and `compute` succeed, and
 `safe` says that the written accounts are then distinct, writable and the program's. `after` is asked for in any
@@ -277,45 +354,9 @@ theorem works {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler 
       entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
       c' = commitIx c ms sg post ∧
       RanCalling (entry h getClockSlot dupErr) c ms sg ix d.progId c' done.cpiCalls ∧
-      (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot := by
-  let S : StrictInput.Prefix n c ms sg ix d.progId := ⟨bounds, unique⟩
-  let b : TxSlotBundle c ms sg ix d.progId ms.length := canonical bounds d.progId
-  let idx := prefixIndex n count
-  have full : ∀ j : Fin n, b.nonDup (idx j) = true := fun j => S.full _ j.isLt
-  let st : SvmState := start c ms sg ix d.progId cpi linked returns
-  have same : st.mem = b.sPre.mem := rfl
-  have stack : st.stackSp = STACK_MEM_HI := rfl
-  obtain ⟨value, w, clock, rfl⟩ := fwd_getClockSlot_at_entry st stack
-  have shape := getClockSlot_frame clock.run
-  have valid : ValidSerializedInput st ACC_MEM_LO b.specs (UInt64.ofNat ix.size) := by
-    have v' := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix d.progId bounds)
-    rwa [TxSlotBundle.specs]
-  have frame : MemStackOr b.sPre w (fun _ => False) := fun a ha => (clock.mem a ha).trans (congrFun same a)
-  obtain ⟨before, only, memory, -, -, written, finish⟩ := run_from (h c.slot) safe bound bounds count full long
-    sat apart read computed frame
-  have atCall : AtCall b (slotsListN k fun i => idx ((h c.slot).targets i))
-      (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId idx n).key ((h c.slot).targets i),
-        ((h c.slot).fields i v c.slot new).words))
-      cpi linked returns before := by
-    refine ⟨memory, written, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    all_goals rw [only, shape]
-    all_goals rfl
-  obtain ⟨done, stepped⟩ := after before atCall
-  obtain ⟨last, ran_, sameCalls, agree⟩ := finish done stepped
-  have run : entry h getClockSlot dupErr ACC_MEM_LO st = .ok () last := by
-    have route : entry h getClockSlot dupErr ACC_MEM_LO st =
-        (h st.slot).run (pure st.slot) (trailingCursor b idx n) w := by
-      unfold entry
-      rw [withPrefixTrailing_run n dupErr _ b valid count full]
-      exact CheckedDispatch.bind_ok clock.run
-    rw [route]
-    exact ran_
-  have ran : RanCalling (entry h getClockSlot dupErr) c ms sg ix d.progId (commitIx c ms sg last) done.cpiCalls :=
-    ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, sameCalls⟩
-  refine ⟨before, done, commitIx c ms sg last, last, atCall, stepped, ?_, run, rfl, ran, agree, rfl⟩
-  rw [← sameCalls]
-  exact .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run)
-    rfl
+      (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot :=
+  works_stored h safe bound d policy unlinked entryIs signed bounds count unique long sat apart read computed
+    (dupErr := dupErr) (fun _ _ at_ => after _ at_)
 
 /-- An `after` that does nothing: the instruction succeeds, makes no call, and wrote exactly the declared words. -/
 theorem works_no_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)

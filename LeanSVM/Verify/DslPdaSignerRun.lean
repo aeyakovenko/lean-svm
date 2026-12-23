@@ -20,7 +20,7 @@ open LeanSVM.Verify.DslPostStage LeanSVM.Verify.CpiInvokeAuto
 
 variable {ι : Type} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
-private theorem _root_.LeanSVM.Verify.Query.Key.fits_congr (k : Query.Key ι) {x y : Query.Inputs ι}
+theorem _root_.LeanSVM.Verify.Query.Key.fits_congr (k : Query.Key ι) {x y : Query.Inputs ι}
     (hSize : ∀ i, (y.acct i).data.size = (x.acct i).data.size) (hk : k.fits x) : k.fits y := by
   cases k with
   | program => trivial
