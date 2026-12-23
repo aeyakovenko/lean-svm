@@ -91,7 +91,7 @@ private def firsts (b : TxSlotBundle c ms sg ix pid ms.length) : TxSlotBundle c 
     rw [isDup_eq i]
     simpa using h
 
-private theorem nextCursor_slot (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmState}
+theorem nextCursor_slot (b : TxSlotBundle c ms sg ix pid ms.length) {t : SvmState}
     (frame : MemStackOr b.sPre t (fun _ => False)) {n : Nat} (lt : n < ms.length) :
     AccountView.nextCursor (b.slotPtr n) t = .ok (b.slotPtr (n + 1)) t := by
   have specLt : n < b.specs.length := by
