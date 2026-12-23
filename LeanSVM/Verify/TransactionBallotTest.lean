@@ -283,11 +283,11 @@ theorem foreign : KeepsForeign deployment.entrypoint deployment.progId := by
   · change Ran castEntry c ms sg ix programId c' at ran
     rw [castEntry_eq] at ran
     obtain ⟨_, _, _, _, _, _, _, _, wrote⟩ := cast.did cast_safe cast_bounded bounds ran
-    exact wrote.foreign get other
+    exact ⟨_, Nat.le_refl _, wrote.foreign get other⟩
   · change Ran clearEntry c ms sg ix programId c' at ran
     rw [clearEntry_eq] at ran
     obtain ⟨_, _, _, _, _, _, _, wrote⟩ := clear.did clear_safe clear_bounded bounds ran
-    exact wrote.foreign get other
+    exact ⟨_, Nat.le_refl _, wrote.foreign get other⟩
 
 /-! ### A vote does succeed -/
 

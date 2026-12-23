@@ -1,4 +1,4 @@
-import LeanSVM.Verify.TransactionKeeping
+import LeanSVM.Verify.TransactionBallotTest
 
 /-!
 The assumption of `TransactionsKeeping` on concrete accounts. A proposal of another program holds the slot at which
@@ -99,6 +99,20 @@ theorem stays (c c' : Chain) (entries : List (List TxEntry))
 theorem refused : ¬ TransactionsKeeping deployment governance (KeepsRecord governance proposal 16 (EndsAt 100))
     (chain [100, 0]) (reapZeroLamportAccounts (chain [200, 0])) [[.other governance]] :=
   fun run => moved.2.2 (stays _ _ _ run moved.2.1)
+
+/-- The same beside the ballot program, which does succeed: its instructions leave the proposal alone, and nothing
+    about them is left to show. -/
+theorem stays_beside_ballot (c c' : Chain) (entries : List (List TxEntry))
+    (run : TransactionsKeeping TransactionBallotTest.deployment governance
+      (KeepsRecord governance proposal 16 (EndsAt 100)) c c' entries)
+    (start : Record governance proposal 16 (EndsAt 100) c) :
+    Record governance proposal 16 (EndsAt 100) c' := by
+  have kept : KeptKeeping TransactionBallotTest.deployment governance
+      (KeepsRecord governance proposal 16 (EndsAt 100)) (fun _ _ _ => True)
+      (fun c => True ∧ Record governance proposal 16 (EndsAt 100) c) :=
+    KeptKeeping.foreign_record (Given := fun _ => True) ⟨fun _ _ _ _ _ _ => trivial, fun _ _ => trivial,
+      fun _ _ _ _ _ => trivial⟩ (by decide) (fun _ _ _ _ h => h) (fun _ _ h => h) TransactionBallotTest.foreign
+  exact (kept.over run (fun e _ => TxEntry.all_allowed e) ⟨trivial, start⟩).2
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TransactionKeepingTest."
 

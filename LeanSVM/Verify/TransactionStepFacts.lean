@@ -93,6 +93,30 @@ theorem Wrote.foreign {writes : List (Pubkey × Contract.Words)} (wrote : Wrote 
   rw [same, show c.acctOrEmpty k = a by simp [Chain.acctOrEmpty, get]] at own
   exact other own
 
+/-- The same after the transaction removed accounts without lamports, for an account that was not written. -/
+theorem Wrote.reaped {writes : List (Pubkey × Contract.Words)} (wrote : Wrote c c' pid writes) {k : Pubkey}
+    (out : k ∉ writes.map Prod.fst) : (reapZeroLamportAccounts c').accts k = c.accts k ∨
+      ((reapZeroLamportAccounts c').accts k = none ∧ (c.acctOrEmpty k).lamports = 0) := by
+  cases get : c.accts k with
+  | some a =>
+    have now := wrote.kept k a get out
+    by_cases empty : a.lamports = 0
+    · exact .inr ⟨reapZeroLamportAccounts_accts_none_of_zero now empty, by simp [Chain.acctOrEmpty, get, empty]⟩
+    · exact .inl (reapZeroLamportAccounts_accts_some.mpr ⟨now, empty⟩)
+  | none =>
+    refine .inl ?_
+    have same := wrote.others k out
+    cases now : c'.accts k with
+    | none =>
+      cases after : (reapZeroLamportAccounts c').accts k with
+      | none => rfl
+      | some b =>
+        rw [(reapZeroLamportAccounts_accts_some.mp after).1] at now
+        cases now
+    | some b =>
+      simp only [Chain.acctOrEmpty, now, get] at same
+      exact reapZeroLamportAccounts_accts_none_of_zero now (by rw [same])
+
 private theorem words_at (k x : Pubkey) (fields : Contract.Words) (db : AccountDb) :
     (Contract.words k fields).apply db x =
       { db x with data := if x = k then afterWrites (db x) fields else (db x).data } := by
@@ -143,7 +167,8 @@ private theorem of_accts {writes : List (Pubkey × Contract.Words)} {contract : 
       rw [show c'.accts k = some (c.acctOrEmpty k) from new]
       rfl
 
-private theorem of_one {t : Pubkey} {fields : Contract.Words} (writable : metaIsWritable ms t = true)
+/-- For a handler that is not run by `h.entry`: the accounts after one write, before any removal. -/
+theorem Wrote.of_one {t : Pubkey} {fields : Contract.Words} (writable : metaIsWritable ms t = true)
     (owned : (c.acctOrEmpty t).owner = pid)
     (accts : ∀ k, c'.accts k = if metaIsWritable ms k then
       some ((Contract.words t fields).apply c.acctOrEmpty k) else c.accts k)
@@ -154,7 +179,7 @@ private theorem of_one {t : Pubkey} {fields : Contract.Words} (writable : metaIs
     rw [words_at]
     simp
 
-private theorem of_two {t u : Pubkey} {first second : Contract.Words} (distinct : t ≠ u)
+theorem Wrote.of_two {t u : Pubkey} {first second : Contract.Words} (distinct : t ≠ u)
     (writable : metaIsWritable ms t = true) (writable' : metaIsWritable ms u = true)
     (owned : (c.acctOrEmpty t).owner = pid) (owned' : (c.acctOrEmpty u).owner = pid)
     (accts : ∀ k, c'.accts k = if metaIsWritable ms k then
@@ -200,7 +225,7 @@ theorem VerifiedHandler.VerifiedHandler.did {n : Nat} (h : VerifiedHandler (Fin 
     obtain ⟨writable, owned, _⟩ := safe x c.slot fields eq
     obtain ⟨_, v, read, new, compute, rfl⟩ := (Query.Update.eval_ok ..).mp eq
     obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
-    exact ⟨x, v, new, saw, sat, read, compute, of_one (saw.writable _ ▸ writable)
+    exact ⟨x, v, new, saw, sat, read, compute, Wrote.of_one (saw.writable _ ▸ writable)
       (saw.acct _ ▸ saw.program ▸ owned) accts rfl⟩
 
 /-- Two written accounts. -/
@@ -230,7 +255,7 @@ theorem VerifiedHandler.VerifiedHandler2.did {n : Nat} (h : VerifiedHandler2 (Fi
     obtain ⟨distinct, writable, owned, _, writable', owned', _⟩ := safe x c.slot fields₁ fields₂ eq
     obtain ⟨_, v, read, new, compute, rfl, rfl⟩ := (Query.Update2.eval_ok ..).mp eq
     obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
-    exact ⟨x, v, new, saw, sat, read, compute, distinct, of_two distinct (saw.writable _ ▸ writable)
+    exact ⟨x, v, new, saw, sat, read, compute, distinct, Wrote.of_two distinct (saw.writable _ ▸ writable)
       (saw.writable _ ▸ writable') (saw.acct _ ▸ saw.program ▸ owned) (saw.acct _ ▸ saw.program ▸ owned')
       accts rfl⟩
 
@@ -258,15 +283,17 @@ theorem DslEvent.VerifiedHandlerEv.did {n : Nat} (h : DslEvent.VerifiedHandlerEv
     obtain ⟨writable, owned, _⟩ := safe x c.slot fields event eq
     obtain ⟨_, v, read, new, compute, rfl, _⟩ := (h.toUpdateEv.eval_ok_iff x c.slot fields event).mp eq
     obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
-    exact ⟨x, v, new, saw, sat, read, compute, of_one (saw.writable _ ▸ writable)
+    exact ⟨x, v, new, saw, sat, read, compute, Wrote.of_one (saw.writable _ ▸ writable)
       (saw.acct _ ▸ saw.program ▸ owned) accts rfl⟩
 
 /-! ### Accounts of other programs -/
 
-/-- Every successful run of `entry` leaves the accounts of other programs as before. -/
+/-- Every successful run of `entry` leaves the accounts of other programs their owner and data. Their lamports can
+    only grow. -/
 def KeepsForeign (entry : Ptr → SolanaM Unit) (pid : Pubkey) : Prop :=
   ∀ c ms sg ix c', AgaveTxBounds c ms sg ix → Ran entry c ms sg ix pid c' →
-    ∀ k a, c.accts k = some a → a.owner ≠ pid → c'.accts k = some a
+    ∀ k a, c.accts k = some a → a.owner ≠ pid →
+      ∃ lamports, a.lamports.toNat ≤ lamports.toNat ∧ c'.accts k = some { a with lamports }
 
 theorem KeepsForeign.rows {rows : CheckedDispatch.OpcodeRows} {bad : UInt64}
     (each : ∀ row ∈ rows, KeepsForeign row.2 pid) (unique : (rows.map Prod.fst).Nodup := by decide) :
@@ -287,7 +314,10 @@ theorem KeptKeeping.foreign_record {d : Deployment} {other key : Pubkey} {keeps 
   refine base.other_record third later follows fun c ms sg ix calls c' _ _ record step => ?_
   obtain ⟨bounds, ran⟩ := step.ran
   obtain ⟨a, get, own, sized, lam, holds⟩ := record
-  refine ⟨a, foreign c ms sg ix c' bounds ran key a get (own ▸ third), own, sized, lam, ?_⟩
-  exact step.slot_eq ▸ holds
+  obtain ⟨more, grew, now⟩ := foreign c ms sg ix c' bounds ran key a get (own ▸ third)
+  refine ⟨_, now, own, sized, fun empty => lam (UInt64.toNat_inj.mp ?_), step.slot_eq ▸ holds⟩
+  change more = 0 at empty
+  rw [empty] at grew
+  exact Nat.le_zero.mp grew
 
 end LeanSVM.Verify
