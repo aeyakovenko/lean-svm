@@ -53,7 +53,7 @@ private def isCoreMod (m : Name) : Bool :=
 /-- Exact minimal statement/DSL/world modules re-exported by `LeanSVM.Svm.Decl`
     (counted honestly in `SvmAud` with `thmValues = false`, never `Hygiene` or proof-only
     automation modules). -/
-private def svmDeclSurfaceMods : List Name :=
+def svmDeclSurfaceMods : List Name :=
   [ `LeanSVM.Svm.WitnessKit,
     `LeanSVM.RecordAction,
     `LeanSVM.Verify.Memory,
