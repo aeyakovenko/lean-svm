@@ -16,9 +16,8 @@ open LeanSVM
 
 /-- What the chain `c'` holds afterwards, for the accounts that the call passed writable: if the called program owned
 one (in `c₁`, the chain at the time of the call) and did not resize it, `c'` has its lamports, owner and data as the
-program left them in `mem'`. Nothing is said of resized accounts, or of writable
-accounts of another owner, whose lamports the program may still have raised, nor of an account that the call passed
-twice. -/
+program left them in `mem'`. Nothing is said of resized accounts, of writable accounts of another owner (whose
+lamports the program may still have raised), or of an account that the call passed twice. -/
 def Answered (mem' : UInt64 → UInt8) (inv : CpiInvocation) (program : Pubkey)
     (accounts : List (Pubkey × Bool × Bool)) (c₁ c' : Chain) : Prop :=
   ∀ (i : Nat) a info, accounts[i]? = some a → inv.infos[i]? = some info → a.2.1 = true →

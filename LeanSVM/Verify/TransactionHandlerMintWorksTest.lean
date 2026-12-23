@@ -5,8 +5,9 @@ import LeanSVM.Verify.TransactionHandlerSignedWorksTest
 /-!
 `Handler.works_signed` with a real called program: the classic token program as `defaultCpiHandler` models it. The pool
 of `TransactionHandlerSignedTest` mints its rewards, with the pool's address as the mint authority. All premises hold
-on a concrete chain: the instruction is a step of the transaction model and it made the `MintTo`. `Handler.accepted_signed`
-then reads the other way: the step succeeded, so the token program accepted and the tokens are there.
+on a concrete chain: the instruction is a step of the transaction model and it made the `MintTo`.
+`Handler.accepted_signed` then reads the other way: the step succeeded, so the token program accepted and the tokens
+are there.
 -/
 set_option autoImplicit false
 
