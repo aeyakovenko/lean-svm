@@ -33,6 +33,11 @@ def ChainAcct.splAllowance (a : ChainAcct) : UInt64 := byteArrayReadU64 a.data 1
 /-- How many tokens of a mint exist. -/
 def ChainAcct.splSupply (a : ChainAcct) : UInt64 := byteArrayReadU64 a.data 36
 
+/-- An initialized mint of SPL Token without a freeze authority: nobody can ever freeze an account of this coin. -/
+def NobodyCanFreeze (mint : ChainAcct) : Prop :=
+  mint.owner = splTokenProgId ∧ mint.data.size = 82 ∧ byteArrayRead mint.data 45 = 1 ∧
+  byteArrayReadU32 mint.data 46 = 0
+
 /-- What a transfer of `amount` tokens of `mint` from `src` to `dst`, signed by `auth`, did from `c` to `c'`. -/
 structure Transferred (c c' : Chain) (mint src dst auth : Pubkey) (amount : UInt64) : Prop where
   source : IsTokenAccount c mint src
