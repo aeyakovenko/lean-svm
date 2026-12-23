@@ -27,6 +27,9 @@ into the conditions of the handler's `check`s, in their order.
 4. The calculation: `Scalar.eval_ok_require` and the like. `ix_size_iff` reads a check of `ixLen`.
 5. `ok → Allowed` is `d.met` and then `h_iff`; the converse is `h_iff` and then `d.meets`. For a handler that closes
    an account use `met_closes` and `meets_closes`, which also speak of the two balances.
+6. For a handler with one declared call use `met_calls` and `meets_calls`, or `met_signed` and `meets_signed` if the
+   program signs it. `met_*` also gives `CallMade`: the call and the words written. `meets_*` asks for `CanCall` (what
+   the instruction must grant) and `CalleeAccepts` (the called program accepts it), which stay premises of your theorem.
 -/
 set_option autoImplicit false
 
