@@ -557,7 +557,8 @@ private def spillPointer : SpillVal → Bool
   | .stackPtr .. | .purePtrBox _ | .callerBox .. => true
   | _ => false
 /-- Which of the caller's stack entries a callee can reach through its pointer arguments. `none` unless every
-    such argument is a bounded stack pointer and no reachable word holds another pointer. -/
+    such argument is a bounded stack pointer and no reachable word holds another pointer. Sound only for a callee
+    whose frame is at most 4096 bytes: a larger one could reach down into the caller's frame. -/
 private def spillReach (mem : Std.HashMap Int SpillVal) (args : Array SpillVal) : Option (Int → Bool) :=
   if args.any (fun a => match a with | .purePtrBox _ | .callerBox .. => true | _ => false) then none else
   let boxes := args.filterMap fun a => match a with | .stackPtr lo hi _ _ => some (lo, hi) | _ => none
@@ -689,7 +690,8 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
                   (fun e => s!"{callee.name}: {e}")
               -- Give the callee only the entries it can reach, so that the others do not make each call differ.
               -- The mark comes back unchanged only if the callee did nothing to the entries as a whole.
-              let reach := if hasStackArg && 32 ≤ s.mem.size && !(← getThe SpillCache).wide.contains label then
+              let reach := if hasStackArg && 32 ≤ s.mem.size && callee.stackAllocBytes ≤ 4096 &&
+                  !(← getThe SpillCache).wide.contains label then
                 spillReach s.mem (args.map get)
                 else none
               let mark : Int := -4611686018427387904 - sp
