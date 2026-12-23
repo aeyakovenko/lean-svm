@@ -223,6 +223,22 @@ dsl_read_back
 
 `LeanSVM/Verify/TransactionBallotTest.lean` uses all four.
 
+A promise about a history reaches one successful instruction through `LeanSVM/Verify/TransactionStepFacts.lean`:
+
+```lean
+obtain ⟨bounds, run⟩ := step.ran                 -- step : EntryStep deployment c (.ours ms sg ix calls) c'
+obtain ⟨_, handler, member, done⟩ := run.row bounds  -- the row of the dispatch table with the first data byte
+-- after picking the row and rewriting `handler` to `cast.entry getClockSlot`:
+obtain ⟨x, v, new, saw, sat, read, compute, distinct, wrote⟩ := cast.did cast_safe cast_bounded bounds done
+dsl_unpack cast at read compute
+```
+
+`saw` says what the accounts were on `c` (`Saw.account`, `signed`, `passedWritable`, `held`), `wrote` what `c'` holds
+(`written`, `kept`, `others`). `did` covers the handlers without calls that run as `h.entry`; handlers with calls and
+closing handlers are not covered. `cast_step` in the ballot example is such a proof. That example also shows
+`KeepsForeign`: its instructions leave the accounts of other programs as they are, which is what
+`KeptKeeping.foreign_record` needs.
+
 A handler accepts more accounts than it declares and ignores the rest. To refuse them, write
 `dsl_entry exactly h clock dupErr input`. The error is `invalidArgument`, before anything but the number of accounts is
 read. `exactly_ok` (`LeanSVM/Verify/ExactAccounts.lean`) then gives `ms.length = n` for every instruction that succeeds,
