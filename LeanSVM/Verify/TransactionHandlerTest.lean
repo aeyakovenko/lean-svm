@@ -118,6 +118,37 @@ private def after : Chain :=
 
 theorem paused : byteArrayReadU64 (after.acctOrEmpty (key 1)).data 48 = 100 := by decide +kernel
 
+/-! A handler whose check needs the time of day: it writes the unix time, if that is after `after_`. -/
+
+def stamp (now : Handler.ClockNow) : Handler 1 (Fin 1) 1 UInt64 Unit where
+  targets := fun _ => 0
+  specs := [(0, { writable := true, owner := .program, minSize := 8 })]
+  errAlias := Err.invalidAccountData
+  read := Query.pure 50
+  compute := fun after_ _ => Scalar.require (after_ < now.unixTime) Err.invalidArgument
+  fields := fun _ _ _ _ => Writes.put 0 now.unixTime Writes.nil
+  event := fun _ slot _ => ⟨8, slot, now.unixTime, 0, 0⟩
+
+def stampEntry (input : Ptr) : SolanaM Unit := do
+  dsl_entry stamp Handler.getClockNow Err.invalidAccountData input
+
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``stampEntry with
+  | .ok result => Lean.logInfo m!"[STRICT-CERT OK] stampEntry: insns={result.insnCount}"
+  | .error e => throwError "stampEntry does not certify: {e}"
+
+private def stamped (time : UInt64) : Chain :=
+  let account : ChainAcct := { key := key 1, lamports := 1, owner := key 9, data := bytes 8 [] }
+  let c : Chain :=
+    { slot := 100
+      unixTimestamp := time
+      accts := fun k => [account].find? (·.key == k)
+      keysConsistent := fun k a found => by simpa using List.find?_some found }
+  executeChainTxn c (key 9) (fun p s => stampEntry p s) [⟨key 1, true⟩] [] ⟨#[0]⟩
+
+theorem stamped_time : byteArrayReadU64 ((stamped 77).acctOrEmpty (key 1)).data 0 = 77 ∧
+    byteArrayReadU64 ((stamped 3).acctOrEmpty (key 1)).data 0 = 0 := by decide +kernel
+
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TransactionHandlerTest."
 
 end LeanSVM.Verify.TransactionHandlerTest

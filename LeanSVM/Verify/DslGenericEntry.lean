@@ -391,10 +391,14 @@ private def handlerType (h : Term) : TermElabM (Name × Array Expr) := do
     return (body.getAppFn.constName?.getD .anonymous, args)
 
 /-- Shorthand `dsl_entry h clock dupErr input`, expanding to `unroll_entry (h.entry clock dupErr input)`. For the
-    general form, where `h` takes the clock slot, to `unroll_entry (Handler.entry h clock dupErr input)`. -/
+    general form, where `h` takes the clock slot, to `unroll_entry (Handler.entry h clock dupErr input)`, and where
+    it takes a `Handler.ClockNow` to `Handler.entryTimed` (with `clock` then `Handler.getClockNow`). -/
 elab "dsl_entry " h:term:max clock:term:max dupErr:term:max input:term:max : term <= expected => do
   let stx ← if (← handlerType h).1 == `LeanSVM.Verify.Handler then
-      `(unroll_entry ($(mkIdent `LeanSVM.Verify.Handler.entry) $h $clock $dupErr $input))
+      let ty ← whnfR (← inferType (← elabTerm h none))
+      let timed := ty.isForall && ty.bindingDomain!.isConstOf `LeanSVM.Verify.Handler.ClockNow
+      let entry := if timed then `LeanSVM.Verify.Handler.entryTimed else `LeanSVM.Verify.Handler.entry
+      `(unroll_entry ($(mkIdent entry) $h $clock $dupErr $input))
     else `(unroll_entry (($h).entry $clock $dupErr $input))
   elabTerm stx expected
 

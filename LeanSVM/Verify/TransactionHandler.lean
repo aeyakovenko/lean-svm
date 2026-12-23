@@ -36,6 +36,46 @@ namespace Handler
     (clock : SolanaM UInt64) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit :=
   withPrefixTrailing n input dupErr fun cur => clock >>= fun now => (h now).run (pure now) cur
 
+/-- What a handler that needs the time of day sees of the clock: the slot, and the unix time in seconds (an `i64`
+    on the chain, such as the publish time of a price). -/
+structure ClockNow where
+  slot : UInt64
+  unixTime : UInt64
+
+/-- `getClockSlot`, keeping the unix time too. -/
+@[inline] def getClockNow : SolanaM ClockNow := do
+  let buf ← stackAlloc 40
+  let rc ← getClock buf
+  SolanaM.require (rc == 0) Err.unsupportedSysvar
+  let slot ← rawLoadU64 buf
+  let unixTime ← rawLoadU64 (buf + 32)
+  pure ⟨slot, unixTime⟩
+
+/-- `entry` for a handler whose checks need the unix time, such as the age of a price. Declare it with
+    `dsl_entry h getClockNow dupErr input`. For theorems, `untimed` turns it into `entry`. -/
+@[inline, dsl_unroll] def entryTimed {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow → Handler k (Fin n) len α β)
+    (clock : SolanaM ClockNow) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit :=
+  withPrefixTrailing n input dupErr fun cur => clock >>= fun now => (h now).run (pure now.slot) cur
+
+private theorem getClockNow_of {s w : SvmState} {v : UInt64} (stack : s.stackSp = STACK_MEM_HI)
+    (run : getClockSlot s = .ok v w) : getClockNow s = .ok ⟨v, s.unixTimestamp⟩ w := by
+  have alloc : stackAlloc 40 s = .ok (STACK_MEM_HI - 40) { s with stackSp := STACK_MEM_HI - 40 } := by
+    rw [DslBoundCpiExt.stackAlloc_ok_ext s 40 (by decide), stack]
+  obtain ⟨t, call, -, -, -, -, time⟩ := (sysGetClock_spec (STACK_MEM_HI - 40)
+    { s with stackSp := STACK_MEM_HI - 40 }).2 (by decide) (by decide) (by decide)
+  have short : getClockSlot s = .ok (t.readU64 (STACK_MEM_HI - 40)) t := by
+    unfold getClockSlot getClock
+    rw [CheckedDispatch.bind_ok alloc, CheckedDispatch.bind_ok call]
+    rfl
+  have long : getClockNow s =
+      .ok ⟨t.readU64 (STACK_MEM_HI - 40), t.readU64 (STACK_MEM_HI - 40 + 32)⟩ t := by
+    unfold getClockNow getClock
+    rw [CheckedDispatch.bind_ok alloc, CheckedDispatch.bind_ok call]
+    rfl
+  rw [short] at run
+  cases run
+  rw [long, time]
+
 /-- Logs are not part of what an instruction leaves on the chain. -/
 theorem commitIxAcctsGo_logs (all : List TxAccMeta) (specs : List SerializedAccSpec) (s : SvmState)
     (l : List String) (i : Nat) (ms : List TxAccMeta) (ss : List SerializedAccSpec)
@@ -67,6 +107,27 @@ private theorem writeWordsN_only_mem (s : SvmState) : ∀ (k : Nat) (ps : Fin k 
 
 variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
+/-- A successful instruction of a timed handler is one of `entry`, for the handler at the chain's unix time: `ran`,
+    `ran_call` and the other theorems about `entry` apply to it. -/
+theorem untimed {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow → Handler k (Fin n) len α β)
+    {dupErr : UInt64} {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
+    (ran : RanCalling (entryTimed h getClockNow dupErr) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) :
+    RanCalling (entry (fun slot => h ⟨slot, c.unixTimestamp⟩) getClockSlot dupErr) c ms sg ix pid c' calls := by
+  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, policy, unlinked, run, done, recorded⟩ := ran
+  refine ⟨st, post, same, stack, now, time, none, caller, privileges, policy, unlinked, ?_, done, recorded⟩
+  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
+    have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
+    rwa [TxSlotBundle.specs]
+  have full : ∀ j : Fin n, distinct.slots.nonDup (prefixIndex n count j) = true := fun j => distinct.full _ j.isLt
+  obtain ⟨value, w, clock, -⟩ := fwd_getClockSlot_at_entry st stack
+  unfold entryTimed at run
+  unfold entry
+  rw [withPrefixTrailing_run n dupErr _ distinct.slots valid count full] at run ⊢
+  rw [CheckedDispatch.bind_ok (getClockNow_of stack clock.run), time] at run
+  rw [CheckedDispatch.bind_ok clock.run]
+  exact run
+
 /-- What one successful instruction did. `before` is the state in which `after` started: the writes are in its
 memory and no call has been made. `done` is the state `after` left; only the log line follows. This is for proving
 a new kind of `after`; authors of handlers use `ran_call`, or the theorem for their kind. -/
@@ -91,7 +152,7 @@ theorem ran {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k 
           (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) ∧
         (h c.slot).after v c.slot new (trailingCursor b (prefixIndex n count) n) before = .ok () done ∧
         (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot ∧ calls = done.cpiCalls := by
-  obtain ⟨st, post, same, stack, now, none, caller, privileges, policy, unlinked, run, rfl, recorded⟩ := ran
+  obtain ⟨st, post, same, stack, now, -, none, caller, privileges, policy, unlinked, run, rfl, recorded⟩ := ran
   obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
   have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
     have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)

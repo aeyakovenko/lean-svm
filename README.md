@@ -256,6 +256,9 @@ Which handler form:
   then the writes, then `after`, then the log, so a call sees the new values. Declare the entry with `dsl_entry`.
   `Handler.ran_call` says what a successful instruction did when the step is one declared call or nothing;
   `Handler.ran` is for proving another kind of step. `TransactionHandlerTest` has an example.
+  If a check needs the unix time (such as the age of a price), the handler takes `Handler.ClockNow` instead of the
+  slot and is declared with `dsl_entry h Handler.getClockNow dupErr input`; `Handler.untimed` then gives the same theorems, for
+  the handler at `c.unixTimestamp`.
 
 A handler accepts more accounts than it declares and ignores the rest. To refuse them, write
 `dsl_entry exactly h clock dupErr input`. The error is `invalidArgument`, before anything but the number of accounts is
