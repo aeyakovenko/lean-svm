@@ -17,12 +17,13 @@ open LeanSVM.Verify.SplTransferAuto LeanSVM.Verify.SplTokenSpecs
 
 /-- Where the program answers as Solana's token program does, a `Transfer` from accounts that are ready and not
 executable, of wrapped SOL or any other mint, is accepted with the limits that `Accepts` asks for. -/
-theorem accepts_of_ready_any {cpi : VerifyCpiHandler} {c : Chain} {src dst auth : Pubkey} {amount : UInt64}
-    (runs : TokenRuns cpi) (apart : [src, dst, auth].Nodup) (ready : TransferReady c src dst auth amount)
+theorem accepts_of_ready_any {pid : Pubkey} {cpi : VerifyCpiHandler}
+    {c : Chain} {src dst auth : Pubkey} {amount : UInt64}
+    (policy : CpiPolicyNested pid cpi) (apart : [src, dst, auth].Nodup) (ready : TransferReady c src dst auth amount)
     (plain : (c.acctOrEmpty src).executable = false ∧ (c.acctOrEmpty dst).executable = false) :
     Accepts cpi splTokenProgId (data amount) (accounts src dst auth) c := by
   by_cases unwrapped : (c.acctOrEmpty src).splIsNative = 0
-  · exact accepts_of_ready runs apart ready unwrapped
+  · exact accepts_of_ready policy apart ready unwrapped
   intro mem inv shown_
   obtain ⟨differ, other⟩ : src ≠ dst ∧ dst ≠ auth := by
     simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or] at apart
@@ -214,7 +215,8 @@ theorem accepts_of_ready_any {cpi : VerifyCpiHandler} {c : Chain} {src dst auth 
       UInt64.toNat_sub_of_le _ _ funds.1, UInt64.toNat_add, Nat.mod_eq_of_lt funds.2]
     have := UInt64.le_iff_toNat_le.mp funds.1
     omega
-  exact ⟨mem', (runs mem inv shown_.program) ▸ accepted, shown_.within_limits_moving small only sum⟩
+  exact ⟨mem', (policy.token_call shown_.program (h.op ▸ by decide)) ▸ accepted,
+    shown_.within_limits_moving small only sum⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.SplTransfer.accepts_of_ready_any"
 

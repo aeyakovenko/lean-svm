@@ -9,7 +9,7 @@ authority.
 
 - `ready_of_accepted`: if `defaultCpiHandler` accepts, the chain had what `BurnReady` asks.
 - `accepted_of_ready`: with `BurnReady` and the privileges, it accepts.
-- `accepts_of_ready`: with `TokenRuns` and `BurnReady`, the call is `Accepts`ed, as `meets_calls` asks.
+- `accepts_of_ready`: with the CPI policy and `BurnReady`, the call is `Accepts`ed, as `meets_calls` asks.
 - `burned`: if it accepts and a chain shows the two accounts as the program left them, that chain has `Burned`.
 
 No handler in `lean-svm` shows this end to end yet.
@@ -389,8 +389,8 @@ private theorem written {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chai
 
 /-- Where the program answers as Solana's token program does, a `Burn` from accounts that are ready is accepted, with
 the limits that `Accepts` asks for: the called program changes only bytes of the two accounts' data. -/
-theorem accepts_of_ready {cpi : VerifyCpiHandler} {c : Chain} {src mint auth : Pubkey} {amount : UInt64}
-    (runs : TokenRuns cpi) (apart : [src, mint, auth].Nodup) (ready : BurnReady c src mint auth amount) :
+theorem accepts_of_ready {pid : Pubkey} {cpi : VerifyCpiHandler} {c : Chain} {src mint auth : Pubkey} {amount : UInt64}
+    (policy : CpiPolicyNested pid cpi) (apart : [src, mint, auth].Nodup) (ready : BurnReady c src mint auth amount) :
     Accepts cpi splTokenProgId (data amount) (accounts src mint auth) c := by
   intro mem inv shown_
   obtain ⟨differ, other, own⟩ : src ≠ mint ∧ mint ≠ auth ∧ src ≠ auth := by
@@ -422,7 +422,8 @@ theorem accepts_of_ready {cpi : VerifyCpiHandler} {c : Chain} {src mint auth : P
     rcases written shown_ h apart listed allows with rfl | rfl
     · omega
     · omega
-  refine ⟨mem', (runs mem inv shown_.program) ▸ accepted, shown_.within_limits small fun x outside => ?_⟩
+  refine ⟨mem', (policy.token_call shown_.program (h.op ▸ by decide)) ▸ accepted,
+    shown_.within_limits small fun x outside => ?_⟩
   have g := geometry shown_ h differ srcLen mintLen
   have off : ∀ (info : CpiAccountInfo), info ∈ inv.infos → ∀ (k len : Nat), k + len ≤ info.dataLen.toNat →
       ¬ (info.dataPtr.toNat + k ≤ x.toNat ∧ x.toNat < info.dataPtr.toNat + k + len) :=

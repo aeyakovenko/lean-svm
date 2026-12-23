@@ -102,6 +102,16 @@ def CpiPolicyNested (progId : Pubkey) (h : VerifyCpiHandler) : Prop :=
           ¬ inSpan (info.infoPtr + 16) 8 x) →
         mem' x = mem x))
 
+/-- A call of the token program with a modelled instruction is answered as Solana's token program answers it. -/
+theorem CpiPolicyNested.token_call {progId : Pubkey} {h : VerifyCpiHandler} (policy : CpiPolicyNested progId h)
+    {mem : UInt64 → UInt8} {inv : CpiInvocation}
+    (program : memReadBytes mem inv.progKeyPtr 32 = pubkeyToBytes splTokenProgId)
+    (op : mem inv.dataPtr ∈ modelledTokenOps) : h mem inv = defaultCpiHandler mem inv := by
+  rw [memReadBytes_32_eq_pubkeyToBytes_mem] at program
+  have key := pubkeyToBytes_injective program
+  exact policy.1 mem inv (Or.inr ⟨⟨congrArg Pubkey.w0 key, congrArg Pubkey.w1 key, congrArg Pubkey.w2 key,
+    congrArg Pubkey.w3 key⟩, op⟩)
+
 /-- The list of callees whose writes to other owners' accounts are copied back does not name SPL Token or System:
     neither makes calls, so all either changes is what a program that is not listed can change (data and owner of
     accounts it owns, and lamport credits): leaving them out loses no behaviour. -/

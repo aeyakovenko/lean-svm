@@ -12,7 +12,7 @@ authority.
 
 - `ready_of_accepted`: if `defaultCpiHandler` accepts, the chain had what `TransferReady` asks.
 - `accepted_of_ready`: with `TransferReady` and the privileges, it accepts.
-- `accepts_of_ready`: with `TokenRuns` and `TransferReady`, for a source that is not wrapped SOL, the call is
+- `accepts_of_ready`: with the CPI policy and `TransferReady`, for a source that is not wrapped SOL, the call is
   `Accepts`ed, as `meets_calls` asks.
   Wrapped SOL too: `accepts_of_ready_any` in `TransferWrapped`.
 - `transferred`: if it accepts and a chain shows the two token accounts as the program left them, that chain has
@@ -547,8 +547,8 @@ theorem written {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src 
 other than wrapped SOL, is accepted with the limits that `Accepts` asks for: the called program changes only bytes of
 the two accounts' data.
 For any mint, wrapped SOL included, use `accepts_of_ready_any` in `TransferWrapped`. -/
-theorem accepts_of_ready {cpi : VerifyCpiHandler} {c : Chain} {src dst auth : Pubkey} {amount : UInt64}
-    (runs : TokenRuns cpi) (apart : [src, dst, auth].Nodup) (ready : TransferReady c src dst auth amount)
+theorem accepts_of_ready {pid : Pubkey} {cpi : VerifyCpiHandler} {c : Chain} {src dst auth : Pubkey} {amount : UInt64}
+    (policy : CpiPolicyNested pid cpi) (apart : [src, dst, auth].Nodup) (ready : TransferReady c src dst auth amount)
     (unwrapped : (c.acctOrEmpty src).splIsNative = 0) :
     Accepts cpi splTokenProgId (data amount) (accounts src dst auth) c := by
   intro mem inv shown_
@@ -581,7 +581,8 @@ theorem accepts_of_ready {cpi : VerifyCpiHandler} {c : Chain} {src dst auth : Pu
     rcases written shown_ h apart listed allows with rfl | rfl
     · omega
     · omega
-  refine ⟨mem', (runs mem inv shown_.program) ▸ accepted, shown_.within_limits small fun x outside => ?_⟩
+  refine ⟨mem', (policy.token_call shown_.program (h.op ▸ by decide)) ▸ accepted,
+    shown_.within_limits small fun x outside => ?_⟩
   have g := geometry shown_ h differ srcLen dstLen
   have srcData : Words mem s (c.acctOrEmpty src) := words h.srcAt ready.source.2.1
   have plain : (memReadU32 mem (s.dataPtr + 109) != 0) = false := by

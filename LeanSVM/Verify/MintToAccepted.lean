@@ -11,7 +11,7 @@ For a call that shows the token program a mint, a destination and an authority (
 
 - `ready_of_accepted`: if `defaultCpiHandler` accepts, the chain had what `MintReady` asks.
 - `accepted_of_ready`: with `MintReady` and the privileges, it accepts.
-- `accepts_of_ready`: with `TokenRuns` and `MintReady`, the call is `Accepts`ed, as `meets_calls` asks.
+- `accepts_of_ready`: with the CPI policy and `MintReady`, the call is `Accepts`ed, as `meets_calls` asks.
 - `minted`: if it accepts and a chain shows the two accounts as the program left them, that chain has `Minted`.
 -/
 set_option autoImplicit false
@@ -392,8 +392,8 @@ private theorem written {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chai
 
 /-- Where the program answers as Solana's token program does, a `MintTo` from accounts that are ready is accepted,
 with the limits that `Accepts` asks for: the called program changes only the two balances. -/
-theorem accepts_of_ready {cpi : VerifyCpiHandler} {c : Chain} {mint dst auth : Pubkey} {amount : UInt64}
-    (runs : TokenRuns cpi) (apart : [mint, dst, auth].Nodup) (ready : MintReady c mint dst auth amount) :
+theorem accepts_of_ready {pid : Pubkey} {cpi : VerifyCpiHandler} {c : Chain} {mint dst auth : Pubkey} {amount : UInt64}
+    (policy : CpiPolicyNested pid cpi) (apart : [mint, dst, auth].Nodup) (ready : MintReady c mint dst auth amount) :
     Accepts cpi splTokenProgId (data amount) (accounts mint dst auth) c := by
   intro mem inv shown_
   obtain ⟨m, d, a, s⟩ := shown shown_
@@ -414,7 +414,8 @@ theorem accepts_of_ready {cpi : VerifyCpiHandler} {c : Chain} {mint dst auth : P
     have max : MAX_ACCOUNT_DATA_LEN.toNat = 10485760 := rfl
     refine UInt64.le_iff_toNat_le.mpr ?_
     rcases written shown_ s apart listed allows with rfl | rfl <;> omega
-  refine ⟨mem', (runs mem inv shown_.program) ▸ accepted, shown_.within_limits small fun x outside => ?_⟩
+  refine ⟨mem', (policy.token_call shown_.program (s.op ▸ by decide)) ▸ accepted,
+    shown_.within_limits small fun x outside => ?_⟩
   have off : ∀ (info : CpiAccountInfo), info ∈ inv.infos → ∀ (k : Nat), k + 8 ≤ info.dataLen.toNat →
       ¬ inSpan (info.dataPtr + UInt64.ofNat k) 8 x ∧ (info.dataPtr + UInt64.ofNat k).toNat + 8 ≤ 2 ^ 64 :=
     fun info listed k inside => by

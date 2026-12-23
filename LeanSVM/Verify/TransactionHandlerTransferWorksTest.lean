@@ -86,7 +86,7 @@ private theorem token_accepts (c : Chain) (vaultSame : c.acctOrEmpty vault = cha
     all_goals
       simp only [vaultSame, dstSame]
       decide +kernel
-  refine SplTransfer.accepts_of_ready (fun _ _ _ => rfl) (by decide) ready ?_
+  refine SplTransfer.accepts_of_ready (defaultCpiHandler_satisfies_cpiPolicyNested programId) (by decide) ready ?_
   rw [vaultSame]
   decide +kernel
 

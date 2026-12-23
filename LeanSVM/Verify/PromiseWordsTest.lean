@@ -223,7 +223,7 @@ theorem atLeastTwo : Either.AtLeastThisManyAccounts := by
 
 /-! ### The words about creating records and about histories -/
 
-example : SystemRuns defaultCpiHandler ∧ TokenRuns defaultCpiHandler := ⟨fun _ _ _ => rfl, fun _ _ _ => rfl⟩
+example : SystemRuns defaultCpiHandler := fun _ _ _ => rfl
 
 /-- An account without lamports is no record, whatever it holds. -/
 example (a : ChainAcct) (empty : a.lamports = 0) (pid : Pubkey) (size : UInt64) (tag : UInt32) :

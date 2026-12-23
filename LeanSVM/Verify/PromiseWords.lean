@@ -239,8 +239,4 @@ program. -/
 def SystemRuns (cpi : VerifyCpiHandler) : Prop := ∀ mem inv,
   memReadBytes mem inv.progKeyPtr 32 = pubkeyToBytes systemProgId → cpi mem inv = defaultCpiHandler mem inv
 
-/-- When the program calls the classic token program, it answers as Solana's does. -/
-def TokenRuns (cpi : VerifyCpiHandler) : Prop := ∀ mem inv,
-  memReadBytes mem inv.progKeyPtr 32 = pubkeyToBytes splTokenProgId → cpi mem inv = defaultCpiHandler mem inv
-
 end LeanSVM.Verify
