@@ -2,6 +2,8 @@ import Examples.Noop
 import Examples.Counter
 import Examples.Vault
 import Examples.VaultWithdraw
+import Examples.MatcherTrade
+import Examples.MatcherTradeAnswer
 import Examples.HashCheck
 import Examples.Amm
 import Examples.Lending
