@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslFlatArity
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslSplForwardBridge
 import LeanSVM.Verify.Hygiene
@@ -26,168 +27,15 @@ open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Verify.DslEvent LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslGenericEntry
 open LeanSVM.Verify.DslSplForward
 
-/-! ### 1. Flat 6/7/8-Account Slot Tables (`slot6`, `slot7`, `slot8`) -/
+/-! ### 1. Flat slot tables and single-frame unpackers -/
 
-@[inline] def slot6 (a0 a1 a2 a3 a4 a5 : AccountView) (i : Fin 6) : AccountView :=
-  match i.val with
-  | 0 => a0
-  | 1 => a1
-  | 2 => a2
-  | 3 => a3
-  | 4 => a4
-  | _ => a5
+open scoped LeanSVM.Verify.DslFlatArity
 
-@[inline] def slot7 (a0 a1 a2 a3 a4 a5 a6 : AccountView) (i : Fin 7) : AccountView :=
-  match i.val with
-  | 0 => a0
-  | 1 => a1
-  | 2 => a2
-  | 3 => a3
-  | 4 => a4
-  | 5 => a5
-  | _ => a6
+declare_flat_arity 6 with_unpack
+declare_flat_arity 7 with_unpack
+declare_flat_arity 8 with_unpack
 
-@[inline] def slot8 (a0 a1 a2 a3 a4 a5 a6 a7 : AccountView) (i : Fin 8) : AccountView :=
-  match i.val with
-  | 0 => a0
-  | 1 => a1
-  | 2 => a2
-  | 3 => a3
-  | 4 => a4
-  | 5 => a5
-  | 6 => a6
-  | _ => a7
-
-theorem slot6_0 (a0 a1 a2 a3 a4 a5 : AccountView) : slot6 a0 a1 a2 a3 a4 a5 0 = a0 := rfl
-theorem slot6_1 (a0 a1 a2 a3 a4 a5 : AccountView) : slot6 a0 a1 a2 a3 a4 a5 1 = a1 := rfl
-theorem slot6_2 (a0 a1 a2 a3 a4 a5 : AccountView) : slot6 a0 a1 a2 a3 a4 a5 2 = a2 := rfl
-theorem slot6_3 (a0 a1 a2 a3 a4 a5 : AccountView) : slot6 a0 a1 a2 a3 a4 a5 3 = a3 := rfl
-theorem slot6_4 (a0 a1 a2 a3 a4 a5 : AccountView) : slot6 a0 a1 a2 a3 a4 a5 4 = a4 := rfl
-theorem slot6_5 (a0 a1 a2 a3 a4 a5 : AccountView) : slot6 a0 a1 a2 a3 a4 a5 5 = a5 := rfl
-
-theorem slot7_0 (a0 a1 a2 a3 a4 a5 a6 : AccountView) : slot7 a0 a1 a2 a3 a4 a5 a6 0 = a0 := rfl
-theorem slot7_1 (a0 a1 a2 a3 a4 a5 a6 : AccountView) : slot7 a0 a1 a2 a3 a4 a5 a6 1 = a1 := rfl
-theorem slot7_2 (a0 a1 a2 a3 a4 a5 a6 : AccountView) : slot7 a0 a1 a2 a3 a4 a5 a6 2 = a2 := rfl
-theorem slot7_3 (a0 a1 a2 a3 a4 a5 a6 : AccountView) : slot7 a0 a1 a2 a3 a4 a5 a6 3 = a3 := rfl
-theorem slot7_4 (a0 a1 a2 a3 a4 a5 a6 : AccountView) : slot7 a0 a1 a2 a3 a4 a5 a6 4 = a4 := rfl
-theorem slot7_5 (a0 a1 a2 a3 a4 a5 a6 : AccountView) : slot7 a0 a1 a2 a3 a4 a5 a6 5 = a5 := rfl
-theorem slot7_6 (a0 a1 a2 a3 a4 a5 a6 : AccountView) : slot7 a0 a1 a2 a3 a4 a5 a6 6 = a6 := rfl
-
-theorem slot8_0 (a0 a1 a2 a3 a4 a5 a6 a7 : AccountView) : slot8 a0 a1 a2 a3 a4 a5 a6 a7 0 = a0 := rfl
-theorem slot8_1 (a0 a1 a2 a3 a4 a5 a6 a7 : AccountView) : slot8 a0 a1 a2 a3 a4 a5 a6 a7 1 = a1 := rfl
-theorem slot8_2 (a0 a1 a2 a3 a4 a5 a6 a7 : AccountView) : slot8 a0 a1 a2 a3 a4 a5 a6 a7 2 = a2 := rfl
-theorem slot8_3 (a0 a1 a2 a3 a4 a5 a6 a7 : AccountView) : slot8 a0 a1 a2 a3 a4 a5 a6 a7 3 = a3 := rfl
-theorem slot8_4 (a0 a1 a2 a3 a4 a5 a6 a7 : AccountView) : slot8 a0 a1 a2 a3 a4 a5 a6 a7 4 = a4 := rfl
-theorem slot8_5 (a0 a1 a2 a3 a4 a5 a6 a7 : AccountView) : slot8 a0 a1 a2 a3 a4 a5 a6 a7 5 = a5 := rfl
-theorem slot8_6 (a0 a1 a2 a3 a4 a5 a6 a7 : AccountView) : slot8 a0 a1 a2 a3 a4 a5 a6 a7 6 = a6 := rfl
-theorem slot8_7 (a0 a1 a2 a3 a4 a5 a6 a7 : AccountView) : slot8 a0 a1 a2 a3 a4 a5 a6 a7 7 = a7 := rfl
-
-theorem fin_cases_eq_slot6 (a0 a1 a2 a3 a4 a5 : AccountView) :
-    Fin.cases a0 (Fin.cases a1 (Fin.cases a2 (Fin.cases a3 (Fin.cases a4 (Fin.cases a5 Fin.elim0))))) =
-      slot6 a0 a1 a2 a3 a4 a5 := by
-  funext i
-  rcases i with ⟨v, hv⟩
-  match v, hv with
-  | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ => rfl
-
-theorem fin_cases_eq_slot7 (a0 a1 a2 a3 a4 a5 a6 : AccountView) :
-    Fin.cases a0 (Fin.cases a1 (Fin.cases a2 (Fin.cases a3
-      (Fin.cases a4 (Fin.cases a5 (Fin.cases a6 Fin.elim0)))))) =
-      slot7 a0 a1 a2 a3 a4 a5 a6 := by
-  funext i
-  rcases i with ⟨v, hv⟩
-  match v, hv with
-  | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ => rfl
-
-theorem fin_cases_eq_slot8 (a0 a1 a2 a3 a4 a5 a6 a7 : AccountView) :
-    Fin.cases a0 (Fin.cases a1 (Fin.cases a2 (Fin.cases a3
-      (Fin.cases a4 (Fin.cases a5 (Fin.cases a6 (Fin.cases a7 Fin.elim0))))))) =
-      slot8 a0 a1 a2 a3 a4 a5 a6 a7 := by
-  funext i
-  rcases i with ⟨v, hv⟩
-  match v, hv with
-  | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
-
-/-! ### 2. Single-Frame Flat Unpackers (`unpack6`, `unpack7`, `unpack8`) -/
-
-/-- Unpack 6 non-duplicate accounts, instruction slice, and program ID in a SINGLE flat CPS frame. -/
-@[inline] def unpack6 {α : Type} (input : Ptr) (dupErr : UInt64 := Err.invalidAccountData)
-    (kont : AccountView → AccountView → AccountView → AccountView →
-            AccountView → AccountView → ByteSlice → Ptr → SolanaM α) : SolanaM α := do
-  let num ← Input.numAccounts input
-  SolanaM.require (num >= 6) Err.notEnoughAccountKeys
-  let a0 := Input.firstAccount input
-  AccountView.requireNonDup a0 dupErr
-  let a1 ← AccountView.nextCursor a0
-  AccountView.requireNonDup a1 dupErr
-  let a2 ← AccountView.nextCursor a1
-  AccountView.requireNonDup a2 dupErr
-  let a3 ← AccountView.nextCursor a2
-  AccountView.requireNonDup a3 dupErr
-  let a4 ← AccountView.nextCursor a3
-  AccountView.requireNonDup a4 dupErr
-  let a5 ← AccountView.nextCursor a4
-  AccountView.requireNonDup a5 dupErr
-  let cur ← AccountView.nextCursor a5
-  let after ← Input.skipAccounts cur (num - 6)
-  let ixLen ← rawLoadU64 after
-  let ixPtr := after + 8
-  kont a0 a1 a2 a3 a4 a5 { ptr := ixPtr, len := ixLen } (ixPtr + ixLen)
-
-/-- Unpack 7 non-duplicate accounts, instruction slice, and program ID in a SINGLE flat CPS frame. -/
-@[inline] def unpack7 {α : Type} (input : Ptr) (dupErr : UInt64 := Err.invalidAccountData)
-    (kont : AccountView → AccountView → AccountView → AccountView →
-            AccountView → AccountView → AccountView → ByteSlice → Ptr → SolanaM α) : SolanaM α := do
-  let num ← Input.numAccounts input
-  SolanaM.require (num >= 7) Err.notEnoughAccountKeys
-  let a0 := Input.firstAccount input
-  AccountView.requireNonDup a0 dupErr
-  let a1 ← AccountView.nextCursor a0
-  AccountView.requireNonDup a1 dupErr
-  let a2 ← AccountView.nextCursor a1
-  AccountView.requireNonDup a2 dupErr
-  let a3 ← AccountView.nextCursor a2
-  AccountView.requireNonDup a3 dupErr
-  let a4 ← AccountView.nextCursor a3
-  AccountView.requireNonDup a4 dupErr
-  let a5 ← AccountView.nextCursor a4
-  AccountView.requireNonDup a5 dupErr
-  let a6 ← AccountView.nextCursor a5
-  AccountView.requireNonDup a6 dupErr
-  let cur ← AccountView.nextCursor a6
-  let after ← Input.skipAccounts cur (num - 7)
-  let ixLen ← rawLoadU64 after
-  let ixPtr := after + 8
-  kont a0 a1 a2 a3 a4 a5 a6 { ptr := ixPtr, len := ixLen } (ixPtr + ixLen)
-
-/-- Unpack 8 non-duplicate accounts, instruction slice, and program ID in a SINGLE flat CPS frame. -/
-@[inline] def unpack8 {α : Type} (input : Ptr) (dupErr : UInt64 := Err.invalidAccountData)
-    (kont : AccountView → AccountView → AccountView → AccountView →
-            AccountView → AccountView → AccountView → AccountView → ByteSlice → Ptr → SolanaM α) :
-    SolanaM α := do
-  let num ← Input.numAccounts input
-  SolanaM.require (num >= 8) Err.notEnoughAccountKeys
-  let a0 := Input.firstAccount input
-  AccountView.requireNonDup a0 dupErr
-  let a1 ← AccountView.nextCursor a0
-  AccountView.requireNonDup a1 dupErr
-  let a2 ← AccountView.nextCursor a1
-  AccountView.requireNonDup a2 dupErr
-  let a3 ← AccountView.nextCursor a2
-  AccountView.requireNonDup a3 dupErr
-  let a4 ← AccountView.nextCursor a3
-  AccountView.requireNonDup a4 dupErr
-  let a5 ← AccountView.nextCursor a4
-  AccountView.requireNonDup a5 dupErr
-  let a6 ← AccountView.nextCursor a5
-  AccountView.requireNonDup a6 dupErr
-  let a7 ← AccountView.nextCursor a6
-  AccountView.requireNonDup a7 dupErr
-  let cur ← AccountView.nextCursor a7
-  let after ← Input.skipAccounts cur (num - 8)
-  let ixLen ← rawLoadU64 after
-  let ixPtr := after + 8
-  kont a0 a1 a2 a3 a4 a5 a6 a7 { ptr := ixPtr, len := ixLen } (ixPtr + ixLen)
+/-! ### 2. Agreement with generic prefix parsers -/
 
 theorem unpack6_eq_withPrefixFlat {α : Type} (input : Ptr) (dupErr : UInt64)
     (kont : Query.Cursor (Fin 6) → SolanaM α) :

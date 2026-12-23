@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslFlatArity
 import LeanSVM.Verify.DslUnrollAttr
 import Lean
 import LeanSVM.Verify.VerifiedHandler
@@ -399,46 +400,12 @@ end VerifiedHandlerEv
 theorem verifiedBody_eq {α : Type} (compiled : α) {spec : α} (h : compiled = spec) :
     verifiedBody compiled h = spec := h
 
-@[inline] def slot2 (a0 a1 : AccountView) (i : Fin 2) : AccountView :=
-  match i.val with
-  | 0 => a0
-  | _ => a1
+open scoped LeanSVM.Verify.DslFlatArity
 
-@[inline] def slot3 (a0 a1 a2 : AccountView) (i : Fin 3) : AccountView :=
-  match i.val with
-  | 0 => a0
-  | 1 => a1
-  | _ => a2
-
-@[inline] def slot4 (a0 a1 a2 a3 : AccountView) (i : Fin 4) : AccountView :=
-  match i.val with
-  | 0 => a0
-  | 1 => a1
-  | 2 => a2
-  | _ => a3
-
-@[inline] def slot5 (a0 a1 a2 a3 a4 : AccountView) (i : Fin 5) : AccountView :=
-  match i.val with
-  | 0 => a0
-  | 1 => a1
-  | 2 => a2
-  | 3 => a3
-  | _ => a4
-
-theorem slot2_0 (a0 a1 : AccountView) : slot2 a0 a1 0 = a0 := rfl
-theorem slot2_1 (a0 a1 : AccountView) : slot2 a0 a1 1 = a1 := rfl
-theorem slot3_0 (a0 a1 a2 : AccountView) : slot3 a0 a1 a2 0 = a0 := rfl
-theorem slot3_1 (a0 a1 a2 : AccountView) : slot3 a0 a1 a2 1 = a1 := rfl
-theorem slot3_2 (a0 a1 a2 : AccountView) : slot3 a0 a1 a2 2 = a2 := rfl
-theorem slot4_0 (a0 a1 a2 a3 : AccountView) : slot4 a0 a1 a2 a3 0 = a0 := rfl
-theorem slot4_1 (a0 a1 a2 a3 : AccountView) : slot4 a0 a1 a2 a3 1 = a1 := rfl
-theorem slot4_2 (a0 a1 a2 a3 : AccountView) : slot4 a0 a1 a2 a3 2 = a2 := rfl
-theorem slot4_3 (a0 a1 a2 a3 : AccountView) : slot4 a0 a1 a2 a3 3 = a3 := rfl
-theorem slot5_0 (a0 a1 a2 a3 a4 : AccountView) : slot5 a0 a1 a2 a3 a4 0 = a0 := rfl
-theorem slot5_1 (a0 a1 a2 a3 a4 : AccountView) : slot5 a0 a1 a2 a3 a4 1 = a1 := rfl
-theorem slot5_2 (a0 a1 a2 a3 a4 : AccountView) : slot5 a0 a1 a2 a3 a4 2 = a2 := rfl
-theorem slot5_3 (a0 a1 a2 a3 a4 : AccountView) : slot5 a0 a1 a2 a3 a4 3 = a3 := rfl
-theorem slot5_4 (a0 a1 a2 a3 a4 : AccountView) : slot5 a0 a1 a2 a3 a4 4 = a4 := rfl
+declare_flat_arity 2
+declare_flat_arity 3
+declare_flat_arity 4
+declare_flat_arity 5
 
 theorem query_run_seqRight {ι α β : Type} {l : Nat} (q : Query ι l α) (r : Query ι l β)
     (p : Query.Cursor ι) :
