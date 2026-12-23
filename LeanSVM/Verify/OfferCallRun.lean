@@ -175,6 +175,30 @@ decreasing_by exact up hi
   | [] => []
   | o :: rest => UInt64.ofNat o :: words rest
 
+/-- The call: its head behind the offers, the call itself, the header of the answer. -/
+@[inline, dsl_unroll] def send (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
+    (call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit) (slot : UInt64) (a : α) (cur : Cursor (Fin n))
+    (run : UInt64) : SolanaM Unit := do
+  let offers ← loadU64 run 32
+  SolanaM.require (offers <= UInt64.ofNat maxOffers) h.reads.err
+  let data := run + 384
+  (h.asks.head a slot offers).emit data (pure ())
+  let program := cur.slot h.asks.program
+  SolanaM.require (!(← pubkeyEq (AccountView.keyPtr program) cur.pid)) Err.incorrectProgramId
+  call cur.slot data (UInt64.ofNat h.asks.headSize + offers * UInt64.ofNat h.asks.offerSize)
+  let g ← (guardedRead h.asks.answerSpecs Err.invalidAccountData [] (h.asks.answer a)).run cur
+  InMemory.store (run + 288) g
+
+/-- The sums, the check, and the two table headers. -/
+@[inline, dsl_unroll] def finish (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ) (a : α) (g : γ)
+    (taker maker firstT firstM run : UInt64) : SolanaM Unit :=
+  sumAll firstT h.reads.taker.size h.reads.taker.count (words h.atEnd.takerSums) fun ts =>
+    sumAll firstM h.reads.maker.size h.reads.maker.count (words h.atEnd.makerSums) fun ms => do
+      let s ← InMemory.load (α := σ) (run + 192)
+      let v ← (h.atEnd.check s a g ts ms).run
+      (h.atEnd.takerHead v).emit taker (pure ())
+      (h.atEnd.makerHead v).emit maker (pure ())
+
 /-- The loops and the call are passed in, one copy per instance: `loop acc takerFirst makerFirst run i`, and
 `call slot data len`, the call of `asks.program` with `asks.accounts`. `room` bytes after the frame are for `work` of `stepBody`, which
 says what `perAnswer.step` says. -/
@@ -211,27 +235,15 @@ says what `perAnswer.step` says. -/
       let used ← countUsed firstM h.reads.maker.count
         (layout h.reads.maker.size h.reads.maker.used h.reads.maker.id) 0 0
       SolanaM.require (used == (← loadU64 run 56)) h.reads.err
-    let offers ← loadU64 run 32
-    SolanaM.require (offers <= UInt64.ofNat maxOffers) h.reads.err
-    let data := run + 384
-    (h.asks.head a slot offers).emit data (pure ())
-    let program := cur.slot h.asks.program
-    SolanaM.require (!(← pubkeyEq (AccountView.keyPtr program) cur.pid)) Err.incorrectProgramId
-    call cur.slot data (UInt64.ofNat h.asks.headSize + offers * UInt64.ofNat h.asks.offerSize)
-    let g ← (guardedRead h.asks.answerSpecs Err.invalidAccountData [] (h.asks.answer a)).run cur
-    InMemory.store (run + 288) g
+    send h call slot a cur run
     storeU64 run 32 0
     step cur.rest.start firstT firstM run 0
+    let g ← InMemory.load (α := γ) (run + 288)
     let s ← (h.atEnd.settle (← InMemory.load (run + 192)) a g).run
     InMemory.store (run + 192) s
     match h.atEnd.topUp with
     | Option.none => pure ()
     | Option.some _ => top cur.rest.start firstT firstM run 0
-    sumAll firstT h.reads.taker.size h.reads.taker.count (words h.atEnd.takerSums) fun ts =>
-      sumAll firstM h.reads.maker.size h.reads.maker.count (words h.atEnd.makerSums) fun ms => do
-        let s ← InMemory.load (α := σ) (run + 192)
-        let v ← (h.atEnd.check s a g ts ms).run
-        (h.atEnd.takerHead v).emit taker (pure ())
-        (h.atEnd.makerHead v).emit maker (pure ())
+    finish h a g taker maker firstT firstM run
 
 end LeanSVM.Verify.OfferCall
