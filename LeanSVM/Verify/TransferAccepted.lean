@@ -14,6 +14,7 @@ authority.
 - `accepted_of_ready`: with `TransferReady` and the privileges, it accepts.
 - `accepts_of_ready`: with `TokenRuns` and `TransferReady`, for a source that is not wrapped SOL, the call is
   `Accepts`ed, as `meets_calls` asks.
+  Wrapped SOL too: `accepts_of_ready_any` in `TransferWrapped`.
 - `transferred`: if it accepts and a chain shows the two token accounts as the program left them, that chain has
   `Transferred`.
 -/
@@ -517,7 +518,7 @@ theorem accepted_of_ready {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Ch
     exact ⟨_, rfl⟩
 
 /-- Only the source and the destination can be written: the authority is passed read-only. -/
-private theorem written {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src dst auth : Pubkey}
+theorem written {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src dst auth : Pubkey}
     {amount : UInt64} {s d a info : CpiAccountInfo}
     (at_ : Presents mem inv splTokenProgId (data amount) (accounts src dst auth) c)
     (h : Shown mem inv c src dst auth amount s d a) (apart : [src, dst, auth].Nodup) (listed : info ∈ inv.infos)

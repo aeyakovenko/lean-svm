@@ -61,40 +61,50 @@ def Accepts (cpi : VerifyCpiHandler) (program : Pubkey) (data : List UInt8) (acc
       cpiCommittedWritebackOk mem mem' inv = true ∧
       (cpiTotalDataIncrease mem mem' inv (cpiActiveInfos mem inv)).toNat ≤ MAX_TX_DATA_ALLOC.toNat
 
-/-- A called program that changed only data bytes of the accounts it was given stayed within the limits that
-`Accepts` asks for: account lengths, lamports, owners and allocated data. `small`: the accounts passed writable are
-not over the size limit of an account. -/
-theorem Presents.within_limits {mem mem' : Ptr → UInt8} {inv : CpiInvocation} {program : Pubkey} {data : List UInt8}
+/-- A called program that changed only data bytes and lamports of the accounts it was given, keeping the sum of the
+lamports it may write (`sum`), stayed within the limits that `Accepts` asks for. `small`: the accounts passed writable
+are not over the size limit of an account. -/
+theorem Presents.within_limits_moving {mem mem' : Ptr → UInt8} {inv : CpiInvocation} {program : Pubkey} {data : List UInt8}
     {accounts : List (Pubkey × Bool × Bool)} {c : Chain} (at_ : Presents mem inv program data accounts c)
     (small : ∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true → info.dataLen ≤ MAX_ACCOUNT_DATA_LEN)
-    (only : ∀ x : Ptr, (∀ info ∈ inv.infos, ¬ inSpanNat info.dataPtr info.dataLen.toNat x) → mem' x = mem x) :
+    (only : ∀ x : Ptr, (∀ info ∈ inv.infos, ¬ inSpanNat info.dataPtr info.dataLen.toNat x ∧
+      ¬ inSpan info.lamportsPtr 8 x) → mem' x = mem x)
+    (sum : cpiLamportsSumDedup mem mem' inv mem (cpiActiveInfos mem inv) =
+      cpiLamportsSumDedup mem mem' inv mem' (cpiActiveInfos mem inv)) :
     cpiDataLensValid mem mem' inv (cpiActiveInfos mem inv) = true ∧
       cpiCommittedWritebackOk mem mem' inv = true ∧
       (cpiTotalDataIncrease mem mem' inv (cpiActiveInfos mem inv)).toNat ≤ MAX_TX_DATA_ALLOC.toNat := by
   have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have top : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
-  -- what is read at `q` is unchanged when no account's data is there
+  -- what is read at `q` is unchanged when no account's data or lamports are there
   have word : ∀ q : Ptr, q.toNat + 8 < 2 ^ 64 → (∀ info ∈ inv.infos,
-      q.toNat + 8 ≤ info.dataPtr.toNat ∨ info.dataPtr.toNat + info.dataLen.toNat ≤ q.toNat) →
+      (q.toNat + 8 ≤ info.dataPtr.toNat ∨ info.dataPtr.toNat + info.dataLen.toNat ≤ q.toNat) ∧
+        (q.toNat + 8 ≤ info.lamportsPtr.toNat ∨ info.lamportsPtr.toNat + 8 ≤ q.toNat)) →
       memReadU64 mem' q = memReadU64 mem q := fun q fits clear =>
-    SplTokenSpecs.memReadU64_eq_of_span (by omega) fun x inside => only x fun info member within => by
+    SplTokenSpecs.memReadU64_eq_of_span (by omega) fun x inside => only x fun info member => by
       have := clear info member
       have := inside.1
       have := inside.2
-      have := within.1
-      have := within.2
       have size : (8 : UInt64).toNat = 8 := rfl
-      omega
+      refine ⟨fun within => ?_, fun within => ?_⟩
+      · have := within.1
+        have := within.2
+        omega
+      · have := within.1
+        have := within.2
+        omega
   have dataAt : ∀ info ∈ inv.infos, info.dataPtr.toNat = info.lamportsPtr.toNat + 16 := fun info member => by
     have slot := at_.slots info member
     have := slot.high
     have sixteen : (16 : UInt64).toNat = 16 := rfl
     rw [slot.data, u64_add_toNat_noWrap (by omega), sixteen]
-  -- the header of every account is off the data of every account
+  -- the header of every account, apart from the lamports, is off the data and the lamports of every account
   have header : ∀ info ∈ inv.infos, ∀ q : Ptr, info.lamportsPtr.toNat - 32 ≤ q.toNat →
-      q.toNat + 8 ≤ info.lamportsPtr.toNat + 16 → ∀ other ∈ inv.infos,
-      q.toNat + 8 ≤ other.dataPtr.toNat ∨ other.dataPtr.toNat + other.dataLen.toNat ≤ q.toNat :=
-    fun info member q low end_ other listed => by
+      q.toNat + 8 ≤ info.lamportsPtr.toNat + 16 →
+      (q.toNat + 8 ≤ info.lamportsPtr.toNat ∨ info.lamportsPtr.toNat + 8 ≤ q.toNat) → ∀ other ∈ inv.infos,
+      (q.toNat + 8 ≤ other.dataPtr.toNat ∨ other.dataPtr.toNat + other.dataLen.toNat ≤ q.toNat) ∧
+        (q.toNat + 8 ≤ other.lamportsPtr.toNat ∨ other.lamportsPtr.toNat + 8 ≤ q.toNat) :=
+    fun info member q low end_ off other listed => by
       rw [dataAt other listed]
       by_cases same : info.lamportsPtr = other.lamportsPtr
       · rw [← same]
@@ -113,17 +123,13 @@ theorem Presents.within_limits {mem mem' : Ptr → UInt8} {inv : CpiInvocation} 
       have := (at_.slots other listed).low
       omega]
     exact at_.stored info member
-  have lamports : ∀ info ∈ inv.infos, memReadU64 mem' info.lamportsPtr = memReadU64 mem info.lamportsPtr :=
-    fun info member => by
-      have := (at_.slots info member).high
-      exact word _ (by omega) (header info member _ (by omega) (by omega))
   have length : ∀ info ∈ inv.infos, memReadU64 mem' (info.lamportsPtr + 8) = info.dataLen := fun info member => by
     have slot := at_.slots info member
     have := slot.high
     have eight : (8 : UInt64).toNat = 8 := rfl
     have at8 : (info.lamportsPtr + 8).toNat = info.lamportsPtr.toNat + 8 := by
       rw [u64_add_toNat_noWrap (by omega), eight]
-    rw [word _ (by omega) (header info member _ (by omega) (by omega))]
+    rw [word _ (by omega) (header info member _ (by omega) (by omega) (by omega))]
     exact (at_.lengths info member).symm
   have owner : ∀ info ∈ inv.infos, memEq32Across mem' mem info.ownerPtr info.ownerPtr = true := fun info member => by
     have slot := at_.slots info member
@@ -137,9 +143,9 @@ theorem Presents.within_limits {mem mem' : Ptr → UInt8} {inv : CpiInvocation} 
         memReadU64 mem' (info.ownerPtr + d) = memReadU64 mem (info.ownerPtr + d) := fun d k is le => by
       have at_d : (info.ownerPtr + d).toNat = info.lamportsPtr.toNat - 32 + k := by
         rw [u64_add_toNat_noWrap (by omega), at_32, is]
-      exact word _ (by omega) (header info member _ (by omega) (by omega))
+      exact word _ (by omega) (header info member _ (by omega) (by omega) (by omega))
     have first : memReadU64 mem' info.ownerPtr = memReadU64 mem info.ownerPtr :=
-      word _ (by omega) (header info member _ (by omega) (by omega))
+      word _ (by omega) (header info member _ (by omega) (by omega) (by omega))
     unfold memEq32Across
     rw [first, part 8 8 rfl (by omega), part 16 16 rfl (by omega), part 24 24 rfl (by omega)]
     simp
@@ -153,22 +159,54 @@ theorem Presents.within_limits {mem mem' : Ptr → UInt8} {inv : CpiInvocation} 
     · simp [← at_.lengths info member]
     have writable : cpiMetaAllowsWrite mem inv info = true := by simpa using allows
     simp [← at_.lengths info member, small info member writable, entry info member, length info member]
-  · have sum : ∀ infos : List CpiAccountInfo, (∀ info ∈ infos, info ∈ inv.infos) →
-        cpiLamportsSumDedup mem mem' inv mem infos = cpiLamportsSumDedup mem mem' inv mem' infos := fun infos => by
-      induction infos with
-      | nil => exact fun _ => rfl
-      | cons info rest ih =>
-        intro all
-        simp only [cpiLamportsSumDedup, ih fun x member => all x (List.mem_cons_of_mem _ member),
-          lamports info (all info List.mem_cons_self)]
-    unfold cpiCommittedWritebackOk
+  · unfold cpiCommittedWritebackOk
     simp only [Bool.and_eq_true, beq_iff_eq]
-    refine ⟨sum _ fun _ => cpiActiveInfos_mem, List.all_eq_true.mpr fun info active => ?_⟩
+    refine ⟨sum, List.all_eq_true.mpr fun info active => ?_⟩
     simp [owner info (cpiActiveInfos_mem active)]
   · rw [CpiInvokeAuto.cpiTotalDataIncrease_eq_zero_of_le _ _ _ _ fun info active _ _ => by
       rw [entry info (cpiActiveInfos_mem active)]
       exact UInt64.le_refl _]
     exact Nat.zero_le _
+
+/-- A called program that changed only data bytes of the accounts it was given stayed within the limits that
+`Accepts` asks for: account lengths, lamports, owners and allocated data. `small`: the accounts passed writable are
+not over the size limit of an account. -/
+theorem Presents.within_limits {mem mem' : Ptr → UInt8} {inv : CpiInvocation} {program : Pubkey} {data : List UInt8}
+    {accounts : List (Pubkey × Bool × Bool)} {c : Chain} (at_ : Presents mem inv program data accounts c)
+    (small : ∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true → info.dataLen ≤ MAX_ACCOUNT_DATA_LEN)
+    (only : ∀ x : Ptr, (∀ info ∈ inv.infos, ¬ inSpanNat info.dataPtr info.dataLen.toNat x) → mem' x = mem x) :
+    cpiDataLensValid mem mem' inv (cpiActiveInfos mem inv) = true ∧
+      cpiCommittedWritebackOk mem mem' inv = true ∧
+      (cpiTotalDataIncrease mem mem' inv (cpiActiveInfos mem inv)).toNat ≤ MAX_TX_DATA_ALLOC.toNat := by
+  have eight : (8 : UInt64).toNat = 8 := rfl
+  have kept : ∀ info ∈ inv.infos, memReadU64 mem' info.lamportsPtr = memReadU64 mem info.lamportsPtr :=
+    fun info member => by
+      have slot := at_.slots info member
+      have high := slot.high
+      refine SplTokenSpecs.memReadU64_eq_of_span (by omega) fun x inside => only x fun other listed within => ?_
+      have sixteen : (16 : UInt64).toNat = 16 := rfl
+      have data : other.dataPtr.toNat = other.lamportsPtr.toNat + 16 := by
+        have fits := (at_.slots other listed).high
+        rw [(at_.slots other listed).data, u64_add_toNat_noWrap (by omega), sixteen]
+      have := inside.1
+      have := inside.2
+      have := within.1
+      have := within.2
+      by_cases same : info.lamportsPtr = other.lamportsPtr
+      · rw [← same] at data
+        omega
+      have := at_.apart info member other listed same
+      omega
+  refine at_.within_limits_moving small (fun x outside => only x fun info member => (outside info member).1) ?_
+  have sum : ∀ infos : List CpiAccountInfo, (∀ info ∈ infos, info ∈ inv.infos) →
+      cpiLamportsSumDedup mem mem' inv mem infos = cpiLamportsSumDedup mem mem' inv mem' infos := fun infos => by
+    induction infos with
+    | nil => exact fun _ => rfl
+    | cons info rest ih =>
+      intro all
+      simp only [cpiLamportsSumDedup, ih fun x member => all x (List.mem_cons_of_mem _ member),
+        kept info (all info List.mem_cons_self)]
+  exact sum _ fun _ => cpiActiveInfos_mem
 
 namespace Handler
 

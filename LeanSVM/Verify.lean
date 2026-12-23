@@ -87,6 +87,7 @@ import LeanSVM.Verify.MintToAccepted
 import LeanSVM.Verify.TokenLayout
 import LeanSVM.Verify.TransferAccepted
 import LeanSVM.Verify.BurnAccepted
+import LeanSVM.Verify.TransferWrapped
 import LeanSVM.Verify.TransactionRunCore
 import LeanSVM.Verify.TypedArrayExt
 import LeanSVM.Verify.TypedTrail
