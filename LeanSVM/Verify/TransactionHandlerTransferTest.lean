@@ -1,11 +1,11 @@
-import LeanSVM.Verify.TransactionHandlerTransfer
+import LeanSVM.Verify.TransactionHandlerWorks
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Compiler.CertifyDriver
 
 /-!
 `Handler.ran_transfer` on a handler that writes the slot into a record and takes an amount out of a vault, signed by the
 vault's address. With the amount zero it only writes. The entry compiles and certifies, and on concrete accounts it
-succeeds and moves the tokens.
+succeeds and moves the tokens: by running it, and by `Handler.works_transfer`, which needs no run.
 -/
 set_option autoImplicit false
 
@@ -172,6 +172,104 @@ private theorem writes_only : ran 0 = some ⟨100, 0, 100, []⟩ := by
 /-- More than the vault holds: the instruction fails. -/
 private theorem overdraw_fails : ran 101 = none := by
   decide +kernel
+
+/-! ### The same from `Handler.works_transfer`, through a dispatcher, without running it
+
+The program has two instructions: byte 0 is `take`, byte 1 is `note`, which writes the record and calls nobody. -/
+
+/-- `take` without the transfer. -/
+def note (now : UInt64) : Handler 1 (Fin 7) 9 UInt64 Unit :=
+  { take now with after := fun _ _ _ _ => pure () }
+
+private def rows : CheckedDispatch.OpcodeRows :=
+  [(0, Handler.entry take getClockSlot 1), (1, Handler.entry note getClockSlot 1)]
+
+private def deployment : Deployment :=
+  { progId := programId, entrypoint := CheckedDispatch.dispatchRows rows 9, isOffCurve := fun k => k = authority,
+    isProgPda := fun k => k = authority, userSigns := fun k => k ≠ authority, pdaSigns := fun k => k ≠ authority }
+
+private def packet (op : UInt8) : ByteArray := ByteArray.mk (op :: u64ToLeBytes 40).toArray
+
+private theorem count : 7 ≤ metas.length := by decide
+
+private def given (op : UInt8) : Inputs (Fin 7) :=
+  trailingInputs start metas [signer] (packet op) programId (prefixIndex 7 count) 7
+
+private theorem bounds (op : UInt8) (small : (packet op).size = 9) :
+    AgaveTxBounds start metas [signer] (packet op) := by
+  unfold AgaveTxBounds
+  rw [small]
+  decide +kernel
+
+private theorem signed : ExtendedSignerOk deployment.isOffCurve deployment.userSigns deployment.pdaSigns [signer] := by
+  intro k member
+  obtain rfl := List.mem_singleton.mp member
+  have ne : signer ≠ authority := by decide +kernel
+  exact Or.inl ⟨ne, ne⟩
+
+private theorem sat (op : UInt8) : ∀ p ∈ (take start.slot).specs, p.2.Sat (given op) p.1 := by
+  have data : ∀ p ∈ (take start.slot).specs, p.2.Sat (given 0) p.1 := by
+    intro p member
+    simp only [take, List.mem_cons, List.not_mem_nil, or_false] at member
+    rcases member with rfl | rfl
+    · exact { writable := fun no => (nomatch no), signer := fun _ => by decide +kernel, owner := trivial,
+              minSize := fun no => absurd no (by decide), magic := fun _ _ no => (nomatch no),
+              tag := fun _ _ no => (nomatch no), lamports := fun no => (nomatch no) }
+    · exact { writable := fun _ => by decide +kernel, signer := fun no => (nomatch no),
+              owner := show ((given 0).acct 6).owner = (given 0).pid by decide +kernel,
+              minSize := fun _ => by decide +kernel, magic := fun _ _ no => (nomatch no),
+              tag := fun _ _ no => (nomatch no), lamports := fun _ => by decide +kernel }
+  intro p member
+  have at0 := data p member
+  refine ⟨at0.writable, at0.signer, ?_, at0.minSize, at0.magic, at0.tag, at0.lamports, at0.exactSize⟩
+  exact at0.owner
+
+private theorem routed (op : UInt8) (handler : Ptr → SolanaM Unit) (small : (packet op).size = 9)
+    (member : (byteArrayRead (packet op) 0, handler) ∈ rows) :
+    deployment.entrypoint ACC_MEM_LO (Handler.start start metas [signer] (packet op) deployment.progId) =
+      handler ACC_MEM_LO (Handler.start start metas [signer] (packet op) deployment.progId) :=
+  Handler.dispatchRows_run (bounds op small) (by omega) member (by
+    change [(0 : UInt8), 1].Nodup
+    decide)
+
+/-- Byte 0 on these accounts is a step of the transaction model, and it moves the 40 tokens. -/
+theorem works : ∃ calls c', EntryStep deployment start (.ours metas [signer] (packet 0) calls) c' ∧
+    Transferred start c' mintKey vault receiver authority 40 := by
+  have facts : ConstructiveChainAuto.SplTransferFacts ((given 0).acct 1) ((given 0).acct 3) ((given 0).acct 0)
+      ((given 0).key 3) ((given 0).key 2) 40 6 := by
+    constructor
+    all_goals decide +kernel
+  have can : Handler.CanSend payOut (given 0) [signer] 40 () := by
+    refine ⟨by decide +kernel, facts, ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
+    change pdaDerive (pda3SeedsBytes 0x746c7576 ((given 0).key 3) 254) (pubkeyToBytes (given 0).pid) =
+      pubkeyToBytes ((given 0).key 2) ∧ ConcreteIsOffCurvePda ((given 0).key 2)
+    unfold ConcreteIsOffCurvePda
+    decide +kernel
+  have done := Handler.works_transfer (c := start) (ms := metas) (sg := [signer]) (ix := packet 0) take
+    (take_safe _) (take_bounded _) (spl := payOut) (when_ := fun a _ _ => a != 0) (fun _ _ _ _ => rfl) (dupErr := 1)
+    deployment (routed 0 _ (by decide) (List.mem_cons_self ..)) signed (bounds 0 (by decide)) count
+    (by decide +kernel) (by decide) (v := 40) (new := ()) (sat 0) (fun _ member => nomatch member) (by rfl) rfl
+    (by decide)
+    (fun _ => ⟨by
+      change (6 : Fin 7) ≠ 1
+      decide, by
+      change (6 : Fin 7) ≠ 3
+      decide, by
+      change (6 : Fin 7) ≠ 0
+      decide⟩)
+    (fun _ => can)
+  obtain ⟨calls, c', step, did⟩ := done
+  rw [ite_eq_left (show ((40 : UInt64) != 0) = true by decide)] at did
+  exact ⟨calls, c', step, did.2.1⟩
+
+/-- Byte 1 is a step too, and it makes no call. -/
+theorem notes : ∃ c', EntryStep deployment start (.ours metas [signer] (packet 1) []) c' := by
+  obtain ⟨c', step, -⟩ := Handler.works_no_call (c := start) (ms := metas) (sg := [signer]) (ix := packet 1) note
+    (take_safe _) (take_bounded _) (dupErr := 1) deployment
+    (routed 1 _ (by decide) (List.mem_cons_of_mem _ (List.mem_cons_self ..))) signed (bounds 1 (by decide)) count
+    (by decide +kernel) (by decide) (v := 40) (new := ()) (sat 1) (fun _ member => nomatch member) (by rfl) rfl
+    (fun _ => rfl)
+  exact ⟨c', step⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TransactionHandlerTransferTest."
 

@@ -37,7 +37,7 @@ namespace Handler
   withPrefixTrailing n input dupErr fun cur => clock >>= fun now => (h now).run (pure now) cur
 
 /-- Logs are not part of what an instruction leaves on the chain. -/
-private theorem commitIxAcctsGo_logs (all : List TxAccMeta) (specs : List SerializedAccSpec) (s : SvmState)
+theorem commitIxAcctsGo_logs (all : List TxAccMeta) (specs : List SerializedAccSpec) (s : SvmState)
     (l : List String) (i : Nat) (ms : List TxAccMeta) (ss : List SerializedAccSpec)
     (acc : Pubkey → Option ChainAcct) :
     commitIxAcctsGo all specs { s with logs := l } i ms ss acc = commitIxAcctsGo all specs s i ms ss acc := by
