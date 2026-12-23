@@ -229,12 +229,12 @@ theorem readsAs_after (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {t : SvmStat
       · have small : k < (b.acct j).data.size := h₁
         have left : byteArrayRead (b.acct j).data k = (b.acct j).data.data[k] := by
           unfold byteArrayRead
-          rw [dif_pos small]
+          rw [dite_eq_left small]
           rfl
         have right : byteArrayRead (readByteArray t (AccountView.dataPtr (b.slotPtr j.val)) (b.acct j).data.size) k =
             (readByteArray t (AccountView.dataPtr (b.slotPtr j.val)) (b.acct j).data.size).data[k] := by
           unfold byteArrayRead
-          rw [dif_pos (by rw [readByteArray_size]; exact small)]
+          rw [dite_eq_left (by rw [readByteArray_size]; exact small)]
           rfl
         have data : (AccountView.dataPtr (b.slotPtr j.val)).toNat = (b.slotPtr j.val).toNat + 88 :=
           u64_add_toNat_noWrap (a := b.slotPtr j.val) (b := 88) (by
