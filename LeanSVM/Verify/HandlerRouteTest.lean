@@ -1,7 +1,8 @@
 import LeanSVM.Verify.HandlerMeets
 
 /-!
-`Attempt.Routes` for an entry point that compares the first data byte by hand, without a dispatch table.
+`Attempt.Routes` for an entry point that compares the first data byte by hand, without a dispatch table, and `query_ok`
+on two checks. The audit at the end is part of the second test: a proof by `simp` must not add a theorem that it refuses.
 -/
 set_option autoImplicit false
 
@@ -25,5 +26,16 @@ theorem routes_seven : Attempt.Routes dispatch 7 second := by
     opcode_prefix_ok (byte ▸ Handler.opcodeInput_at bounds same nonEmpty)
   simp only [dispatch, bind_ok hP, bind_ok hR, bind_ok hL]
   rfl
+
+def twoChecks : Query (Fin 2) 1 Unit := do
+  Query.check (← Query.same (.owner 0) .program) 1
+  Query.check ((← Query.word 0 8) != 0) 2
+
+theorem two_checks {x : Query.Inputs (Fin 2)} : twoChecks.eval x = .ok () ↔
+    (Query.Key.owner (0 : Fin 2)).get x = (Query.Key.program : Query.Key (Fin 2)).get x ∧
+      byteArrayReadU64 (x.acct 0).data (8 : UInt64).toNat ≠ 0 := by
+  query_ok [twoChecks]
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.HandlerRouteTest."
 
 end LeanSVM.Verify.HandlerRouteTest

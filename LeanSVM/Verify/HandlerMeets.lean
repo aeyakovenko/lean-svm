@@ -73,12 +73,13 @@ theorem Query.key_field {ι : Type} (x : Query.Inputs ι) (i : ι) (o : UInt64) 
     (Query.Key.field i o).get x = byteArrayReadPubkey (x.acct i).data o.toNat := by
   exact rfl
 
-/-- Take `read.eval x = .ok v` apart into the handler's conditions. Add the handler and its record getters. -/
+/-- Take `read.eval x = .ok v` apart into the handler's conditions. Add the handler and its record getters.
+    `Query.exists_unit` and not `exists_const`: for that one `simp` stores a theorem that the audit refuses. -/
 macro "query_ok" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" loc:(Lean.Parser.Tactic.location)? : tactic =>
   `(tactic| simp only [Query.query_bind, Query.query_pure, Query.check_ok, Query.ixLen, Query.lamports, Query.same,
     Query.byte, Query.u16, Query.tag, Query.word, Query.argByteAt, Query.argAt, Query.key_program,
     Query.key_account, Query.key_owner, Query.key_field, Except.ok.injEq, exists_eq_left,
-    exists_eq_left', exists_and_left, exists_const, beq_iff_eq, decide_eq_true_eq, Bool.or_eq_true,
+    exists_eq_left', exists_and_left, Query.exists_unit, beq_iff_eq, decide_eq_true_eq, Bool.or_eq_true,
     Bool.and_eq_true, bne_iff_ne, $defs,*] $(loc)?)
 
 namespace Attempt
