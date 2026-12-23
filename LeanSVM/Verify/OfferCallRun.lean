@@ -85,8 +85,12 @@ decreasing_by exact up hi
 /-- `x` if `j < count`, else `y`. Not inlined: every `if` in a loop body is a join, which the certifier replays. -/
 @[noinline] def pick (j count x y : UInt64) : UInt64 := if j < count then x else y
 
-/-- First pass over one market: check it, look at it, and write its offer. -/
+/-- First pass over one market: check it and find its records. `work room run leg data taker maker at` looks at it: it
+writes the new state to `run + 192` and, for a traded market, the offer to `at`. `leg` is the market's leg in the
+instruction data, `data` the market's data, `taker` and `maker` its records, or zeros. It may use `room`. It returns no
+values: several words that live across the branch for a traded market do not certify. -/
 @[inline, dsl_unroll] def askBody (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
+    (work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit)
     (acc firstT firstM run i : UInt64) : SolanaM Unit := do
   let acc : AccountView := acc
   AccountView.requireNonDup acc h.reads.err
@@ -103,7 +107,21 @@ decreasing_by exact up hi
   let none := run + UInt64.ofNat (zeroAt h)
   let pt := if jt < h.reads.taker.count then firstT + jt * h.reads.taker.size else none
   let pm := if jm < h.reads.maker.count then firstM + jm * h.reads.maker.size else none
-  let leg ← legAt h run i
+  let used ← loadU64 run 32
+  -- always true; it bounds where `work` writes
+  SolanaM.require (used <= UInt64.ofNat maxOffers) h.reads.err
+  let at_ := run + UInt64.ofNat (384 + h.asks.headSize) + used * UInt64.ofNat h.asks.offerSize
+  let legPtr := (← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * UInt64.ofNat ll
+  work (run + UInt64.ofNat (stackSize h)) run legPtr data pt pm at_
+  if h.reads.size (← legAt h run i) != 0 then
+    let j ← loadU64 run 32
+    SolanaM.require (j < UInt64.ofNat maxOffers) h.reads.err
+    storeU64 run 32 (j + 1)
+
+/-- `work` of `askBody` for a small calculation: in the loop body itself. -/
+@[inline, dsl_unroll] def askInPlace (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
+    (_room run legPtr data pt pm at_ : Ptr) : SolanaM Unit := do
+  let leg ← h.reads.leg.run legPtr
   let a ← InMemory.load (α := α) (run + 96)
   let row ← h.reads.row.run data
   let p ← h.reads.position.run pt
@@ -111,44 +129,42 @@ decreasing_by exact up hi
   let s ← (h.asks.look (← InMemory.load (run + 192)) a leg row p q).run
   InMemory.store (run + 192) s
   if h.reads.size leg != 0 then
-    let j ← loadU64 run 32
-    SolanaM.require (j < UInt64.ofNat maxOffers) h.reads.err
     let v ← (h.asks.offer s a leg row p q).run
-    (h.asks.offerWords v).emit
-      (run + UInt64.ofNat (384 + h.asks.headSize) + j * UInt64.ofNat h.asks.offerSize) (pure ())
-    storeU64 run 32 (j + 1)
+    (h.asks.offerWords v).emit at_ (pure ())
 
-/-- `work` of `stepBody` for a small calculation: in the loop body itself. -/
-@[inline, dsl_unroll] def inPlace (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
-    (_ : Ptr) (s : σ) (g : γ) (leg : L) (answer : A) (row : μ) (p q : κ) : SolanaM ρ :=
-  (h.perAnswer.step s g leg answer row p q).run
-
-/-- Pass over the answers, for one market. -/
+/-- Pass over the answers, for one market: find or make its records. `work room run leg answer data taker maker` does
+the step: it writes the market, both records and the new state at `run + 192`. It may use `room`. -/
 @[inline, dsl_unroll] def stepBody (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
-    (work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ)
+    (work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit)
     (acc firstT firstM run i : UInt64) : SolanaM Unit := do
   let acc : AccountView := acc
   AccountView.requireNonDup acc h.reads.err
-  let leg ← legAt h run i
-  if h.reads.size leg != 0 then
+  if h.reads.size (← legAt h run i) != 0 then
     let data := AccountView.dataPtr acc
     let used ← loadU64 run 32
     SolanaM.require (used < UInt64.ofNat maxOffers) h.reads.err
-    let answer ← h.asks.record.run
-      ((← loadU64 run 8) + UInt64.ofNat h.asks.answerFirst + used * UInt64.ofNat la)
+    let answer := (← loadU64 run 8) + UInt64.ofNat h.asks.answerFirst + used * UInt64.ofNat la
     let id ← loadU64 data h.reads.taker.accId
     let rt ← placeAt h h.reads.taker firstT id acc
     let rm ← placeAt h h.reads.maker firstM id acc
-    let row ← h.perAnswer.row.run data
-    let p ← h.perAnswer.position.run rt
-    let q ← h.perAnswer.position.run rm
-    let g ← InMemory.load (α := γ) (run + 288)
-    let v ← work (run + UInt64.ofNat (stackSize h)) (← InMemory.load (run + 192)) g leg answer row p q
-    (h.perAnswer.marketWords v).emit data (pure ())
-    (h.perAnswer.takerWords v).emit rt (pure ())
-    (h.perAnswer.makerWords v).emit rm (pure ())
-    InMemory.store (run + 192) (h.perAnswer.next v)
+    let legPtr := (← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * UInt64.ofNat ll
+    work (run + UInt64.ofNat (stackSize h)) run legPtr answer data rt rm
     storeU64 run 32 (used + 1)
+
+/-- `work` of `stepBody` for a small calculation: in the loop body itself. -/
+@[inline, dsl_unroll] def inPlace (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
+    (_room run legPtr answerPtr data rt rm : Ptr) : SolanaM Unit := do
+  let leg ← h.reads.leg.run legPtr
+  let answer ← h.asks.record.run answerPtr
+  let row ← h.perAnswer.row.run data
+  let p ← h.perAnswer.position.run rt
+  let q ← h.perAnswer.position.run rm
+  let g ← InMemory.load (α := γ) (run + 288)
+  let v ← (h.perAnswer.step (← InMemory.load (run + 192)) g leg answer row p q).run
+  (h.perAnswer.marketWords v).emit data (pure ())
+  (h.perAnswer.takerWords v).emit rt (pure ())
+  (h.perAnswer.makerWords v).emit rm (pure ())
+  InMemory.store (run + 192) (h.perAnswer.next v)
 
 @[inline, dsl_unroll] def topOneRun (u : TopUp lr σ π τ) (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
     (maker : Bool) (t : Table n) (first id run : UInt64) (acc : AccountView) : SolanaM Unit := do
@@ -248,8 +264,8 @@ and all that follows are the same. -/
     finish h a g taker maker firstT firstM run
 
 /-- The loops and the call are passed in, one copy per instance: `loop acc takerFirst makerFirst run i`, and
-`call slot data len`, the call of `asks.program` with `asks.accounts`. `room` bytes after the frame are for `work` of
-`stepBody`, which says what `perAnswer.step` says. -/
+`call slot data len`, the call of `asks.program` with `asks.accounts`. `room` bytes after the frame are for the `work` of
+`askBody` and `stepBody`, which say what `look`, `offer` and `step` say. -/
 @[inline, dsl_unroll] def main (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
     (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit)
     (call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit) (room : Nat)

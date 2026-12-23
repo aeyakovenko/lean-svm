@@ -28,8 +28,8 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.DslGenericEntry 
   InMemory.iso (fun r => (r.cash, r.quoterCash, r.seq)) (fun (a, b, c) => ⟨a, b, c⟩) (fun _ => rfl)
 
 @[noinline] def askOne (acc firstT firstM run i : UInt64) : SolanaM Unit :=
-  unroll_reached basket [askBody, zeroAt, stackSize, InMemory.load, InMemory.store, InMemory.size]
-    (askBody basket acc firstT firstM run i)
+  unroll_reached basket [askBody, askInPlace, zeroAt, stackSize, InMemory.load, InMemory.store, InMemory.size]
+    (askBody basket (askInPlace basket) acc firstT firstM run i)
 
 @[noinline] def stepOne (acc firstT firstM run i : UInt64) : SolanaM Unit :=
   unroll_reached basket [stepBody, inPlace, zeroAt, stackSize, InMemory.load, InMemory.store, InMemory.size]
