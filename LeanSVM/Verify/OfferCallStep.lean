@@ -25,23 +25,37 @@ theorem window_same {s t : SvmState} {p : Ptr} {d : ByteArray} (w : Window s p d
 
 theorem window_self (s : SvmState) (p : Ptr) (n : Nat) (fit : p.toNat + n < 2 ^ 64) :
     Window s p (readByteArray s p n) :=
-  ⟨by rw [readByteArray_size]; exact fit, by rw [readByteArray_size]⟩
+  ⟨by
+      rw [readByteArray_size]
+      exact fit, by rw [readByteArray_size]⟩
 
 theorem word_same {s t : SvmState} {p : Ptr} (fit : p.toNat + 8 < 2 ^ 64)
     (same : ∀ x, inSpanNat p 8 x → t.mem x = s.mem x) : t.readU64 p = s.readU64 p := by
   have w := window_self s p 8 fit
-  have w' := window_same (t := t) w (by rw [readByteArray_size]; exact same)
-  have a := w.word 0 (by rw [readByteArray_size]; omega)
-  have b := w'.word 0 (by rw [readByteArray_size]; omega)
+  have w' := window_same (t := t) w (by
+      rw [readByteArray_size]
+      exact same)
+  have a := w.word 0 (by
+      rw [readByteArray_size]
+      omega)
+  have b := w'.word 0 (by
+      rw [readByteArray_size]
+      omega)
   rw [show p + UInt64.ofNat 0 = p from UInt64.add_zero _] at a b
   rw [a, b]
 
 theorem pubkey_same {s t : SvmState} {p : Ptr} (fit : p.toNat + 32 < 2 ^ 64)
     (same : ∀ x, inSpanNat p 32 x → t.mem x = s.mem x) : readPubkey t p = readPubkey s p := by
   have w := window_self s p 32 fit
-  have w' := window_same (t := t) w (by rw [readByteArray_size]; exact same)
-  have a := w.pubkey 0 (by rw [readByteArray_size]; omega)
-  have b := w'.pubkey 0 (by rw [readByteArray_size]; omega)
+  have w' := window_same (t := t) w (by
+      rw [readByteArray_size]
+      exact same)
+  have a := w.pubkey 0 (by
+      rw [readByteArray_size]
+      omega)
+  have b := w'.pubkey 0 (by
+      rw [readByteArray_size]
+      omega)
   rw [show p + UInt64.ofNat 0 = p from UInt64.add_zero _] at a b
   rw [a, b]
 
@@ -82,7 +96,9 @@ theorem read_spared (fs : Contract.Words) (d : ByteArray) (at_ : Nat) (small : d
   | nil => rfl
   | cons f rest ih =>
     rw [TypedRecord.applyWordsBytes_cons,
-      ih _ (by rw [TypedRecord.store_size]; exact small) (fun p m => spared p (List.mem_cons_of_mem _ m))]
+      ih _ (by
+          rw [TypedRecord.store_size]
+          exact small) (fun p m => spared p (List.mem_cons_of_mem _ m))]
     have := spared f List.mem_cons_self
     exact TypedRecord.read64_out _ _ _ _ (by omega)
 
@@ -134,7 +150,9 @@ theorem window_other {s t : SvmState} {j k : Fin ms.length} (ne : j ≠ k) (fj :
     (fk : C.b.nonDup k = true) {d : ByteArray} (w : Window s (C.b.dataPtr k) d)
     (size : d.size ≤ (C.b.acct k).data.size + ABI.maxPermittedDataIncrease.toNat)
     (only : ∀ x, ¬ Data C j x → t.mem x = s.mem x) : Window t (C.b.dataPtr k) d :=
-  window_same w fun x hx => only x (data_apart C ne.symm fk fj ⟨hx.1, by have := hx.2; omega⟩)
+  window_same w fun x hx => only x (data_apart C ne.symm fk fj ⟨hx.1, by
+      have := hx.2
+      omega⟩)
 
 /-- The record of an account before its data is in no account's data. -/
 theorem header_clear {j : Fin ms.length} (full : C.b.nonDup j = true) {x : Ptr}
@@ -155,7 +173,10 @@ theorem key_span {j : Fin ms.length} (full : C.b.nonDup j = true) :
     change (C.b.slotPtr j.val).toNat + 8 < 2 ^ 64
     omega
   change (C.b.slotPtr j.val).toNat + 88 + (C.b.acct j).data.size + ABI.maxPermittedDataIncrease.toNat < 2 ^ 64 at lim
-  refine ⟨by rw [at_]; change (C.b.slotPtr j.val).toNat + 8 + 32 < 2 ^ 64; omega, fun x hx => ?_⟩
+  refine ⟨by
+      rw [at_]
+      change (C.b.slotPtr j.val).toNat + 8 + 32 < 2 ^ 64
+      omega, fun x hx => ?_⟩
   unfold inSpanNat at hx ⊢
   omega
 
@@ -230,7 +251,9 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
   have legRun : legAt h C.run (UInt64.ofNat i) s = .ok (h.legOf C.x i) s := by
     unfold legAt
     rw [CheckedDispatch.bind_ok ixLoad, legPtr]
-    exact view_run h.reads.leg (fixed.ix.sub _ _ ixEnd) (Nat.le_of_eq (by rw [ByteArray.size_extract]; omega))
+    exact view_run h.reads.leg (fixed.ix.sub _ _ ixEnd) (Nat.le_of_eq (by
+        rw [ByteArray.size_extract]
+        omega))
   unfold stepBody
   rw [CheckedDispatch.bind_ok marked, CheckedDispatch.bind_ok legRun]
   unfold OfferCall.stepOne
@@ -266,7 +289,9 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
       C.b.dataPtr (C.decl h.asks.answers) + UInt64.ofNat (h.asks.answerFirst + d.used * la) := by
     rw [UInt64.ofNat_add h.asks.answerFirst, UInt64.ofNat_mul, UInt64.add_assoc]
   have ansRun := view_run h.asks.record (rep.records.sub (h.asks.answerFirst + d.used * la) la ansEnd)
-    (Nat.le_of_eq (by rw [ByteArray.size_extract]; omega))
+    (Nat.le_of_eq (by
+        rw [ByteArray.size_extract]
+        omega))
   have marketSize := rep.sized _ (List.getElem_mem lt)
   obtain ⟨-, -, lmLe, idLe⟩ := fits.market
   have idLoad : loadU64 (AccountView.dataPtr (C.b.slotPtr (n + i))) h.reads.taker.accId s =
@@ -280,7 +305,9 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
   have mkFull : C.b.nonDup (C.passed i lt) = true := mFull
   have mFull' := rep.maker.1
   have hTM : C.decl h.reads.taker.acc ≠ C.decl h.reads.maker.acc := fun eq =>
-    fits.tables.1 (Fin.ext (by have := congrArg Fin.val eq; exact this))
+    fits.tables.1 (Fin.ext (by
+        have := congrArg Fin.val eq
+        exact this))
   have declNe : ∀ a : Fin n, C.decl a ≠ C.passed i lt := fun a eq => by
     have v : a.val = n + i := congrArg Fin.val eq
     have := a.isLt
@@ -311,7 +338,9 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
   rw [hT] at placedT
   obtain ⟨jLt, s1, run1, win1, frame1, out1⟩ := placedT
   have t1Size : t1.size = d.taker.size :=
-    (place_ok h takerRoom fits.taker.shape (by have := rep.taker.2.fit; omega) hT).2.1
+    (place_ok h takerRoom fits.taker.shape (by
+        have := rep.taker.2.fit
+        omega) hT).2.1
   have c1 : Changes s s1 (Data C (C.decl h.reads.taker.acc)) := by
     refine ⟨frame1, fun x out => out1 x fun inside => out ?_⟩
     have le := rec_le takerRoom jLt
@@ -348,7 +377,9 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
   rw [hM] at placedM
   obtain ⟨kLt, s2, run2, win2, frame2, out2⟩ := placedM
   have t2Size : t2.size = d.maker.size :=
-    (place_ok h makerRoom fits.maker.shape (by have := rep.maker.2.fit; omega) hM).2.1
+    (place_ok h makerRoom fits.maker.shape (by
+        have := rep.maker.2.fit
+        omega) hM).2.1
   have c2 : Changes s1 s2 (Data C (C.decl h.reads.maker.acc)) := by
     refine ⟨frame2, fun x out => out2 x fun inside => out ?_⟩
     have le := rec_le makerRoom kLt
@@ -365,32 +396,54 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
       (window_other C (declNe _) tFull mkFull mData.2 (by omega) c1.mem) (by omega) c2.mem
   have winT2 : Window s2 (C.b.dataPtr (C.decl h.reads.taker.acc)) t1 :=
     window_other C hTM.symm mFull' tFull win1 (by omega) c2.mem
-  have takerIn : OfferCall.Inside h.reads.taker t1 := by unfold OfferCall.Inside at takerRoom ⊢; omega
-  have makerIn : OfferCall.Inside h.reads.maker t2 := by unfold OfferCall.Inside at makerRoom ⊢; omega
+  have takerIn : OfferCall.Inside h.reads.taker t1 := by
+      unfold OfferCall.Inside at takerRoom ⊢
+      omega
+  have makerIn : OfferCall.Inside h.reads.maker t2 := by
+      unfold OfferCall.Inside at makerRoom ⊢
+      omega
   have recT := rec_le takerIn jLt
   have recM := rec_le makerIn kLt
   have rowRun := view_run h.perAnswer.row market2 (by omega)
-  have pRun : h.perAnswer.position.run (C.b.dataPtr (C.decl h.reads.taker.acc) + UInt64.ofNat (recAt h.reads.taker j)) s2 =
+  have pRun : h.perAnswer.position.run (C.b.dataPtr (C.decl h.reads.taker.acc)
+        + UInt64.ofNat (recAt h.reads.taker j)) s2 =
       .ok (h.perAnswer.position.eval (record h.reads.taker t1 j)) s2 :=
     view_run h.perAnswer.position (winT2.sub (recAt h.reads.taker j) h.reads.taker.size.toNat recT)
-      (by unfold record; rw [ByteArray.size_extract]; have := fits.taker.size.1; omega)
-  have qRun : h.perAnswer.position.run (C.b.dataPtr (C.decl h.reads.maker.acc) + UInt64.ofNat (recAt h.reads.maker k)) s2 =
+      (by
+          unfold record
+          rw [ByteArray.size_extract]
+          have := fits.taker.size.1
+          omega)
+  have qRun : h.perAnswer.position.run (C.b.dataPtr (C.decl h.reads.maker.acc)
+        + UInt64.ofNat (recAt h.reads.maker k)) s2 =
       .ok (h.perAnswer.position.eval (record h.reads.maker t2 k)) s2 :=
     view_run h.perAnswer.position (win2.sub (recAt h.reads.maker k) h.reads.maker.size.toNat recM)
-      (by unfold record; rw [ByteArray.size_extract]; have := fits.maker.size.1; omega)
+      (by
+          unfold record
+          rw [ByteArray.size_extract]
+          have := fits.maker.size.1
+          omega)
   -- the stack
   have onStack := fixed.onStack
   have low : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
-  have roomy : zeroAt h + lr ≤ stackSize h := by unfold stackSize; omega
-  have deep : 384 ≤ zeroAt h := by unfold zeroAt; omega
+  have roomy : zeroAt h + lr ≤ stackSize h := by
+      unfold stackSize
+      omega
+  have deep : 384 ≤ zeroAt h := by
+      unfold zeroAt
+      omega
   have at_ : ∀ off : Nat, off ≤ stackSize h + room → (C.run + UInt64.ofNat off).toNat = C.run.toNat + off :=
     fun off le => u64_add_ofNat_toNat_noWrap (by omega)
   have o192 : (C.run + 192).toNat = C.run.toNat + 192 := at_ 192 (by omega)
   have o288 : (C.run + 288).toNat = C.run.toNat + 288 := at_ 288 (by omega)
   have o96 : (C.run + 96).toNat = C.run.toNat + 96 := at_ 96 (by omega)
   have stack2 : ∀ x : Ptr, x.toNat < STACK_MEM_HI.toNat → s2.mem x = s.mem x := fun x below =>
-    (c2.mem x fun hx => by have := data_high C mFull' hx; omega).trans
-      (c1.mem x fun hx => by have := data_high C tFull hx; omega)
+    (c2.mem x fun hx => by
+        have := data_high C mFull' hx
+        omega).trans
+      (c1.mem x fun hx => by
+          have := data_high C tFull hx
+          omega)
   have gLoad : InMemory.load (α := γ) (C.run + 288) s2 = .ok g s2 := by
     rw [InMemory.load_eq, ← rep.answer]
     have := fits.answer
@@ -453,7 +506,9 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
   have market4 : Window s4 (C.b.dataPtr (C.passed i lt))
       (put C.x.rest[i].acct.data 0 (h.perAnswer.marketWords w)) := by
     have fit := market3.fit
-    refine ⟨by rw [put_size]; exact fit, ?_⟩
+    refine ⟨by
+        rw [put_size]
+        exact fit, ?_⟩
     rw [put_size, put_zero]
     exact DslCreateRecord.writeWords_read _ s3 _ fit mFits market3.held
   -- the taker's record
@@ -498,7 +553,9 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
   have c8 : Changes s7 s8 (fun x => C.run.toNat + 32 ≤ x.toNat ∧ x.toNat < C.run.toNat + 40) := by
     refine ⟨rfl, fun x out => ?_⟩
     have := word_outside s7 (C.run + 32) x 8 0 (by omega) (by omega) (UInt64.ofNat d.used + 1)
-      (fun inside => out (by unfold inSpanNat at inside; omega))
+      (fun inside => out (by
+          unfold inSpanNat at inside
+          omega))
     rwa [show C.run + 32 + UInt64.ofNat 0 = C.run + 32 from UInt64.add_zero _] at this
   have run8 : storeU64 C.run 32 (UInt64.ofNat d.used + 1) s7 = .ok () s8 :=
     (TxForward.fwd_storeU64 _ _ _ s7 (by omega)).run
@@ -537,13 +594,18 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
     refine all.mem x fun hit => ?_
     have low' : x.toNat < STACK_MEM_HI.toNat := by omega
     rcases hit with hit | hit | hit | hit | hit | hit
-    · have := data_high C tFull hit; omega
-    · have := data_high C mFull' hit; omega
-    · have := data_high C mkFull hit; omega
+    · have := data_high C tFull hit
+      omega
+    · have := data_high C mFull' hit
+      omega
+    · have := data_high C mkFull hit
+      omega
     all_goals omega
   have wordKept : ∀ off : Nat, (off + 8 ≤ 32 ∨ (40 ≤ off ∧ off + 8 ≤ 192)) →
       s8.readU64 (C.run + UInt64.ofNat off) = s.readU64 (C.run + UInt64.ofNat off) := fun off where_ =>
-    word_same (by rw [at_ off (by omega)]; omega) (stackKept off 8 (by omega))
+    word_same (by
+        rw [at_ off (by omega)]
+        omega) (stackKept off 8 (by omega))
   have valueKept : ∀ {τ : Type} [InMemory τ] (off : Nat), InMemory.bytes τ ≤ 96 →
       (off = 96 ∨ off = 288) → InMemory.read s8 (C.run + UInt64.ofNat off) =
         (InMemory.read s (C.run + UInt64.ofNat off) : τ) := by
@@ -561,7 +623,9 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
       have lim := (C.b.slot_info pFull).2.1
       change (C.b.slotPtr (n + p)).toNat + 88 + _ + _ < 2 ^ 64 at lim
       obtain ⟨high, no⟩ := header_clear C pFull (x := C.b.slotPtr (n + p))
-        ⟨Nat.le_refl _, by change _ < (C.b.slotPtr (n + p)).toNat + 88; omega⟩
+        ⟨Nat.le_refl _, by
+            change _ < (C.b.slotPtr (n + p)).toNat + 88
+            omega⟩
       exact outside _ high no
     have was := fixed.mark p plt err
     rw [full p plt] at was ⊢
@@ -580,30 +644,45 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
     have lim : (C.b.slotPtr (n + p)).toNat + 88 < 2 ^ 64 := hdr.2
     have marker : s8.readU8 (C.b.slotPtr (n + p)) = s.readU8 (C.b.slotPtr (n + p)) := by
       obtain ⟨high, no⟩ := header_clear C pFull (x := C.b.slotPtr (n + p))
-        ⟨Nat.le_refl _, by change _ < (C.b.slotPtr (n + p)).toNat + 88; omega⟩
+        ⟨Nat.le_refl _, by
+            change _ < (C.b.slotPtr (n + p)).toNat + 88
+            omega⟩
       exact outside _ high no
     have size : s8.readU64 (C.b.slotPtr (n + p) + ABI.accDataLenOffset) =
         s.readU64 (C.b.slotPtr (n + p) + ABI.accDataLenOffset) := by
       have room' : (C.b.slotPtr (n + p) + ABI.accDataLenOffset).toNat = (C.b.slotPtr (n + p)).toNat + 80 :=
-        u64_add_toNat_noWrap (by change (C.b.slotPtr (n + p)).toNat + 80 < 2 ^ 64; omega)
-      refine word_same (by rw [room']; omega) fun x hx => ?_
+        u64_add_toNat_noWrap (by
+            change (C.b.slotPtr (n + p)).toNat + 80 < 2 ^ 64
+            omega)
+      refine word_same (by
+          rw [room']
+          omega) fun x hx => ?_
       unfold inSpanNat at hx
       rw [room'] at hx
       obtain ⟨high, no⟩ := header_clear C pFull (x := x)
-        ⟨by change (C.b.slotPtr (n + p)).toNat ≤ _; omega, by change _ < (C.b.slotPtr (n + p)).toNat + 88; omega⟩
+        ⟨by
+            change (C.b.slotPtr (n + p)).toNat ≤ _
+            omega, by
+                change _ < (C.b.slotPtr (n + p)).toNat + 88
+                omega⟩
       exact outside x high no
     have pre := (nextCursor_ok_iff ..).mp (fixed.next p plt)
     exact (nextCursor_ok_iff ..).mpr ⟨rfl, by rw [pre.2, marker, size]⟩
   have zeroKept : readByteArray s8 (C.run + UInt64.ofNat (zeroAt h)) lr = zeros lr := by
-    have fit : (C.run + UInt64.ofNat (zeroAt h)).toNat + lr < 2 ^ 64 := by rw [at_ _ (by omega)]; omega
+    have fit : (C.run + UInt64.ofNat (zeroAt h)).toNat + lr < 2 ^ 64 := by
+        rw [at_ _ (by omega)]
+        omega
     have was := window_self s (C.run + UInt64.ofNat (zeroAt h)) lr fit
     rw [fixed.zero] at was
     have size : (zeros lr).size = lr := Array.size_replicate ..
-    have now := window_same (t := s8) was (by rw [size]; exact stackKept (zeroAt h) lr (by omega))
+    have now := window_same (t := s8) was (by
+        rw [size]
+        exact stackKept (zeroAt h) lr (by omega))
     have held := now.held
     rwa [size] at held
   have fixed8 : Fixed h C room s8 := by
-    refine ⟨fixed.onStack, fixed.passed, fun p plt _ => keysKept p plt, markKept, nextKept, ?_, ?_, ?_, ?_, ?_, ?_, zeroKept,
+    refine ⟨fixed.onStack, fixed.passed, fun p plt _ => keysKept p plt, markKept, nextKept, ?_, ?_, ?_, ?_,
+        ?_, ?_, zeroKept,
       fixed.static, ?_, ?_, fixed.ixRoom⟩
     · exact (wordKept 0 (by omega)).trans fixed.pidWord
     · exact (wordKept 8 (by omega)).trans fixed.answers
@@ -632,8 +711,11 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
     refine window_same winT5 fun x hx => after5.mem x fun hit => ?_
     rw [put_size, t1Size, dtSize] at hx
     rcases hit with hit | hit
-    · exact data_apart C hTM tFull mFull' ⟨hx.1, by have := hx.2; omega⟩ hit
-    · have := data_high C tFull (x := x) hx; omega
+    · exact data_apart C hTM tFull mFull' ⟨hx.1, by
+        have := hx.2
+        omega⟩ hit
+    · have := data_high C tFull (x := x) hx
+      omega
   have makerWin : Window s8 (C.b.dataPtr (C.decl h.reads.maker.acc))
       (put t2 (recAt h.reads.maker k) (h.perAnswer.makerWords w)) := by
     refine window_same winM6 fun x hx => after6.mem x fun hit => ?_
@@ -650,9 +732,14 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
     refine window_same market4 fun x hx => after4.mem x fun hit => ?_
     rw [newSize, mSize] at hx
     rcases hit with hit | hit | hit
-    · exact data_apart C mkT mkFull tFull ⟨hx.1, by have := hx.2; omega⟩ hit
-    · exact data_apart C mkM mkFull mFull' ⟨hx.1, by have := hx.2; omega⟩ hit
-    · have := data_high C mkFull (x := x) hx; omega
+    · exact data_apart C mkT mkFull tFull ⟨hx.1, by
+        have := hx.2
+        omega⟩ hit
+    · exact data_apart C mkM mkFull mFull' ⟨hx.1, by
+        have := hx.2
+        omega⟩ hit
+    · have := data_high C mkFull (x := x) hx
+      omega
   -- the markets, by key
   have sameKey : ∀ p (plt : p < C.x.rest.length), C.x.rest[p].key = C.x.rest[i].key → p = i := by
     intro p plt eq
@@ -684,7 +771,8 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
       rw [ite_eq_right eq]
       simp [List.lookup_cons, other]
   have rep' : Rep h C room y base s8 a g d' := by
-    refine ⟨fixed8, rep.full, rep.nodup, rep.sized, rep.answerGrown, ?_, ?_, ?_, ?_, ?_, ⟨tFull, takerWin⟩, ⟨mFull', makerWin⟩, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨fixed8, rep.full, rep.nodup, rep.sized, rep.answerGrown, ?_, ?_, ?_, ?_, ?_, ⟨tFull, takerWin⟩,
+        ⟨mFull', makerWin⟩, ?_, ?_, ?_, ?_, ?_⟩
     · show s8.readU64 (C.run + 32) = UInt64.ofNat (d.used + 1)
       rw [UInt64.ofNat_add]
       exact SvmState.readU64_writeU64_same ..
@@ -727,7 +815,9 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
         rw [size] at hx
         have grown : inSpanNat (C.b.dataPtr (C.passed p plt))
             ((C.b.acct (C.passed p plt)).data.size + ABI.maxPermittedDataIncrease.toNat) x :=
-          ⟨hx.1, by have := hx.2; omega⟩
+          ⟨hx.1, by
+              have := hx.2
+              omega⟩
         exact clear x (data_high C pFull hx) (data_apart C pT pFull tFull grown)
           (data_apart C pM pFull mFull' grown) (data_apart C other pFull mkFull grown)
     · intro e he
@@ -737,18 +827,26 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
         obtain ⟨p, plt, rfl⟩ := List.mem_iff_getElem.mp he
         obtain rfl := sameKey p plt eq
         refine ⟨newSize, ?_⟩
-        have small : C.x.rest[p].acct.data.size < 2 ^ 64 := by have := mData.2.fit; omega
+        have small : C.x.rest[p].acct.data.size < 2 ^ 64 := by
+            have := mData.2.fit
+            omega
         rw [put_zero, read_spared _ _ _ small (fits.marketWords w).2]
         rfl
       · exact rep.kept e he
     · have qT : C.decl h.asks.answers ≠ C.decl h.reads.taker.acc := fun eq =>
-        fits.tables.2.1 (Fin.ext (by have v := congrArg Fin.val eq; exact v.symm))
+        fits.tables.2.1 (Fin.ext (by
+            have v := congrArg Fin.val eq
+            exact v.symm))
       have qM : C.decl h.asks.answers ≠ C.decl h.reads.maker.acc := fun eq =>
-        fits.tables.2.2 (Fin.ext (by have v := congrArg Fin.val eq; exact v.symm))
+        fits.tables.2.2 (Fin.ext (by
+            have v := congrArg Fin.val eq
+            exact v.symm))
       refine window_same rep.records fun x hx => ?_
       have grown : inSpanNat (C.b.dataPtr (C.decl h.asks.answers))
           ((C.b.acct (C.decl h.asks.answers)).data.size + ABI.maxPermittedDataIncrease.toNat) x :=
-        ⟨hx.1, by have := hx.2; omega⟩
+        ⟨hx.1, by
+            have := hx.2
+            omega⟩
       have high : STACK_MEM_HI.toNat ≤ x.toNat :=
         Nat.le_trans (PassedWalk.data_bounds (b := C.b) quoterFull).1 hx.1
       exact clear x high (data_apart C qT quoterFull tFull grown) (data_apart C qM quoterFull mFull' grown)
@@ -762,7 +860,9 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
         all_goals
           unfold Data inSpanNat
           omega
-  refine ⟨(), s8, ?_, rep', fun q qlt => by have := fits.backRefs; exact wordKept (64 + 8 * q) (by omega)⟩
+  refine ⟨(), s8, ?_, rep', fun q qlt => by
+      have := fits.backRefs
+      exact wordKept (64 + 8 * q) (by omega)⟩
   · rw [CheckedDispatch.bind_ok (emit_run _ _ _), CheckedDispatch.bind_ok (emit_run _ _ _),
       CheckedDispatch.bind_ok (emit_run _ _ _), CheckedDispatch.bind_ok (InMemory.store_eq _ _ _)]
     exact run8
@@ -821,7 +921,9 @@ theorem stepLoop (room k : Nat) (work : Ptr → σ → γ → L → A → μ →
     have load : loadU64 C.run 16 s = .ok (UInt64.ofNat C.x.rest.length) s := by
       rw [(TxForward.fwd_loadU64 _ _ s).run]
       exact congrArg (fun v => SvmStep.ok v s) rep.fixed.count
-    have over : UInt64.ofNat k ≥ UInt64.ofNat C.x.rest.length := by rw [all]; exact UInt64.le_refl _
+    have over : UInt64.ofNat k ≥ UInt64.ofNat C.x.rest.length := by
+        rw [all]
+        exact UInt64.le_refl _
     rw [CheckedDispatch.bind_ok load]
     simp only [over, ↓reduceIte]
     rfl
@@ -850,15 +952,23 @@ theorem stepLoop (room k : Nat) (work : Ptr → σ → γ → L → A → μ →
       obtain ⟨p, plt, rfl⟩ := List.mem_iff_getElem.mp me
       rw [List.length_take] at plt
       rw [List.getElem_take] at same
-      have differ := List.pairwise_iff_getElem.mp rep.nodup p k (by rw [List.length_map]; omega)
-        (by rw [List.length_map]; omega) (by omega)
+      have differ := List.pairwise_iff_getElem.mp rep.nodup p k (by
+          rw [List.length_map]
+          omega)
+        (by
+            rw [List.length_map]
+            omega) (by omega)
       exact differ (by simpa using same)
     have turn := stepBody_turn h C room k work y base s a g d lt fits works answersSize fresh
-      (fun traded => by simp only [traded, ↓reduceIte] at count; omega) rep
+      (fun traded => by
+          simp only [traded, ↓reduceIte] at count
+          omega) rep
     refine Matches.bind turn fun d' v s' ran ⟨rep', refs⟩ => ?_
     obtain ⟨used', keys'⟩ := stepOne_ok h ran
     rw [CheckedDispatch.bind_ok (rep'.fixed.next k lt), Nat.add_assoc,
-      show UInt64.ofNat k + 1 = UInt64.ofNat (k + 1) by rw [UInt64.ofNat_add]; rfl]
+      show UInt64.ofNat k + 1 = UInt64.ofNat (k + 1) by
+          rw [UInt64.ofNat_add]
+          rfl]
     refine ih (k + 1) s' d' (by omega) ?_ ?_ rep' (by omega)
     · intro key m
       rw [List.take_succ_eq_append_getElem lt, List.map_append, List.mem_append]

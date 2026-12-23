@@ -120,7 +120,8 @@ theorem window_byte (w : Window s head d) (off : Nat) (lt : off < d.size) (v : U
       have := congrArg UInt64.toNat eq
       rw [w.toNat_at i (by omega), w.toNat_at off (by omega)] at this
       omega
-    · intro eq; rw [eq]
+    · intro eq
+      rw [eq]
   by_cases at_ : off = i
   · simp [at_]
   · simp only [beq_iff_eq, same, at_, ite_false, w.byte i hi]
@@ -128,7 +129,9 @@ theorem window_byte (w : Window s head d) (off : Nat) (lt : off < d.size) (v : U
 theorem window_word (w : Window s head d) (off : Nat) (le : off + 8 ≤ d.size) (v : UInt64) :
     Window (s.writeU64 (head + UInt64.ofNat off) v) head (store d off v) := by
   have fit := w.fit
-  have val : (UInt64.ofNat off).toNat = off := UInt64.toNat_ofNat_of_lt' (by change off < 2 ^ 64; omega)
+  have val : (UInt64.ofNat off).toNat = off := UInt64.toNat_ofNat_of_lt' (by
+      change off < 2 ^ 64
+      omega)
   have written := DslCreateRecord.writeWords_read (p := head) [(UInt64.ofNat off, v)] s d fit
     (fun f m => by
       rw [List.mem_singleton] at m
@@ -154,7 +157,9 @@ theorem byte_outside (s : SvmState) (a x : Ptr) (size off : Nat) (lt : off < siz
 
 theorem word_outside (s : SvmState) (a x : Ptr) (size off : Nat) (le : off + 8 ≤ size) (small : a.toNat + size < 2 ^ 64)
     (v : UInt64) (out : ¬ inSpanNat a size x) : (s.writeU64 (a + UInt64.ofNat off) v).mem x = s.mem x := by
-  have val : (UInt64.ofNat off).toNat = off := UInt64.toNat_ofNat_of_lt' (by change off < 2 ^ 64; omega)
+  have val : (UInt64.ofNat off).toNat = off := UInt64.toNat_ofNat_of_lt' (by
+      change off < 2 ^ 64
+      omega)
   exact DslCreateRecord.writeWords_outside small out [(UInt64.ofNat off, v)] s (fun f m => by
     rw [List.mem_singleton] at m
     subst m
@@ -179,11 +184,15 @@ theorem findFree_run {t : Table n} (w : Window s head d) (holds : Inside t d) (z
       have done : i ≥ t.count := UInt64.le_iff_toNat_le.mpr (by omega)
       rw [findFree]
       simp only [done, dite_eq_left]
-      rw [List.drop_eq_nil_of_le (by simp; omega)]
+      rw [List.drop_eq_nil_of_le (by
+          simp
+          omega)]
       rfl
     | succ k ih =>
       intro i hk
-      have more : ¬ i ≥ t.count := fun h => by have := UInt64.le_iff_toNat_le.mp h; omega
+      have more : ¬ i ≥ t.count := fun h => by
+          have := UInt64.le_iff_toNat_le.mp h
+          omega
       have lt : i.toNat < t.count.toNat := by omega
       have step : (i + 1).toNat = i.toNat + 1 := by
         have := t.count.toNat_lt
@@ -231,7 +240,9 @@ theorem findAt_run {t : Table n} (w : Window s head d) (holds : Inside t d) (z :
       byteArrayRead d (t.first.toNat + j * t.size.toNat + t.used.toNat) != 0 &&
         byteArrayReadU64 d (t.first.toNat + j * t.size.toNat + t.id.toNat) == id) with
   | none =>
-    have no : ¬ t.count < t.count := fun x => by have := UInt64.lt_iff_toNat_lt.mp x; omega
+    have no : ¬ t.count < t.count := fun x => by
+        have := UInt64.lt_iff_toNat_lt.mp x
+        omega
     simp only [no, ↓reduceIte]
     rfl
   | some j =>
@@ -275,12 +286,15 @@ theorem find_lt {t : Table n} {d : ByteArray} {id : UInt64} {key : Pubkey} {j : 
   unfold OfferCall.find at found
   cases search : (List.range t.count.toNat).find? (fun j =>
       inUse t d j && byteArrayReadU64 d (recAt t j + t.id.toNat) == id) with
-  | none => rw [search] at found; cases found
+  | none =>
+    rw [search] at found
+    cases found
   | some k =>
     rw [search] at found
     have lt := List.mem_range.mp (List.mem_of_find?_eq_some search)
     dsimp only at found
-    split at found <;> cases found
+    split at found
+    all_goals cases found
     exact lt
 
 /-- A word of bytes that are those of `v`. -/
@@ -338,12 +352,22 @@ theorem new_record {t : Table n} {d : ByteArray} (z : Shape t) {a : Nat}
     rw [show List.range 4 = [0, 1, 2, 3] from rfl]
     simp only [List.foldl_cons, List.foldl_nil, Nat.mul_zero, Nat.mul_one, Nat.reduceMul]
     rw [words.1, words.2.1, words.2.2.1, words.2.2.2,
-      put_one _ _ _ _ (by rw [UInt64.toNat_ofNat']; omega),
-      put_one _ _ _ _ (by rw [UInt64.toNat_ofNat']; omega),
-      put_one _ _ _ _ (by rw [UInt64.toNat_ofNat']; omega),
-      put_one _ _ _ _ (by rw [UInt64.toNat_ofNat']; omega)]
+      put_one _ _ _ _ (by
+          rw [UInt64.toNat_ofNat']
+          omega),
+      put_one _ _ _ _ (by
+          rw [UInt64.toNat_ofNat']
+          omega),
+      put_one _ _ _ _ (by
+          rw [UInt64.toNat_ofNat']
+          omega),
+      put_one _ _ _ _ (by
+          rw [UInt64.toNat_ofNat']
+          omega)]
     simp only [UInt64.toNat_ofNat', Nat.reducePow, Nat.reduceMod, Nat.add_zero, Nat.add_assoc]
-  rw [put4, put_one _ _ _ _ (by rw [show (0 : UInt64).toNat = 0 from rfl]; omega),
+  rw [put4, put_one _ _ _ _ (by
+      rw [show (0 : UInt64).toNat = 0 from rfl]
+      omega),
     show (0 : UInt64).toNat = 0 from rfl]
   simp only [Nat.add_zero]
   have same : (store (store (store (store (store d (a + t.key.toNat) key.w0)
@@ -353,9 +377,19 @@ theorem new_record {t : Table n} {d : ByteArray} (z : Shape t) {a : Nat}
     have uk := z.usedKey
     have ui := z.usedId
     have ik := z.idKey
-    rw [set_store _ _ _ _ _ (by omega) (by (try simp); omega),
-      set_store _ _ _ _ _ (by omega) (by (try simp); omega), set_store _ _ _ _ _ (by omega) (by (try simp); omega),
-      set_store _ _ _ _ _ (by omega) (by (try simp); omega), set_store _ _ _ _ _ (by omega) (by (try simp); omega)]
+    rw [set_store _ _ _ _ _ (by omega) (by
+        (try simp)
+        omega),
+      set_store _ _ _ _ _ (by omega) (by
+          (try simp)
+          omega), set_store _ _ _ _ _ (by omega) (by
+              (try simp)
+              omega),
+      set_store _ _ _ _ _ (by omega) (by
+          (try simp)
+          omega), set_store _ _ _ _ _ (by omega) (by
+              (try simp)
+              omega)]
     change _ = store (store (store (store (store (d.set! (a + t.used.toNat) 1) (a + t.id.toNat) id)
       (a + t.key.toNat) key.w0) (a + (t.key.toNat + 8)) key.w1) (a + (t.key.toNat + 16)) key.w2)
       (a + (t.key.toNat + 24)) key.w3
@@ -363,12 +397,24 @@ theorem new_record {t : Table n} {d : ByteArray} (z : Shape t) {a : Nat}
     generalize d.set! (a + t.used.toNat) 1 = d1 at size1 ⊢
     rw [store_store d1 (a + t.id.toNat) (a + t.key.toNat) id key.w0 (by omega) (by omega) (by omega),
       store_store (store d1 (a + t.key.toNat) key.w0) (a + t.id.toNat) (a + (t.key.toNat + 8)) id key.w1
-        (by omega) (by simp; omega) (by simp; omega),
+        (by omega) (by
+            simp
+            omega) (by
+                simp
+                omega),
       store_store (store (store d1 (a + t.key.toNat) key.w0) (a + (t.key.toNat + 8)) key.w1)
-        (a + t.id.toNat) (a + (t.key.toNat + 16)) id key.w2 (by omega) (by simp; omega) (by simp; omega),
+        (a + t.id.toNat) (a + (t.key.toNat + 16)) id key.w2 (by omega) (by
+            simp
+            omega) (by
+                simp
+                omega),
       store_store (store (store (store d1 (a + t.key.toNat) key.w0) (a + (t.key.toNat + 8)) key.w1)
         (a + (t.key.toNat + 16)) key.w2) (a + t.id.toNat) (a + (t.key.toNat + 24)) id key.w3
-        (by omega) (by simp; omega) (by simp; omega)]
+        (by omega) (by
+            simp
+            omega) (by
+                simp
+                omega)]
   exact same
 
 theorem newRecord_size (t : Table n) (d : ByteArray) (a : Nat) (id : UInt64) (key : Pubkey) :
@@ -385,7 +431,9 @@ theorem place_ok {t : Table n} {d d' : ByteArray} (holds : Inside t d) (z : Shap
       ∀ i, i < d.size → i < recAt t j ∨ recAt t j + t.size.toNat ≤ i → byteArrayRead d' i = byteArrayRead d i := by
   unfold OfferCall.place at placed
   cases looked : h.find t d id key with
-  | error e => rw [looked] at placed; cases placed
+  | error e =>
+    rw [looked] at placed
+    cases placed
   | ok at? =>
     rw [looked] at placed
     cases at? with
@@ -395,7 +443,9 @@ theorem place_ok {t : Table n} {d d' : ByteArray} (holds : Inside t d) (z : Shap
       unfold OfferCall.find at looked
       cases search : (List.range t.count.toNat).find? (fun j =>
           inUse t d j && byteArrayReadU64 d (recAt t j + t.id.toNat) == id) with
-      | none => rw [search] at looked; cases looked
+      | none =>
+        rw [search] at looked
+        cases looked
       | some m =>
         rw [search] at looked
         have was := List.find?_some search
@@ -410,7 +460,9 @@ theorem place_ok {t : Table n} {d d' : ByteArray} (holds : Inside t d) (z : Shap
     | none =>
       simp only [Bind.bind, Except.bind] at placed
       cases search : (List.range t.count.toNat).find? (fun j => !inUse t d j) with
-      | none => rw [search] at placed; cases placed
+      | none =>
+        rw [search] at placed
+        cases placed
       | some f =>
         rw [search] at placed
         have lt : f < t.count.toNat := List.mem_range.mp (List.mem_of_find?_eq_some search)
@@ -434,17 +486,27 @@ theorem place_ok {t : Table n} {d d' : ByteArray} (holds : Inside t d) (z : Shap
         · unfold newRecord
           rw [read64_out _ _ _ _ (by omega), read64_out _ _ _ _ (by omega), read64_out _ _ _ _ (by omega),
             read64_out _ _ _ _ (by omega)]
-          exact Contract.byteArrayReadU64_patch_u64 (by rw [size_set]; omega)
+          exact Contract.byteArrayReadU64_patch_u64 (by
+              rw [size_set]
+              omega)
         · unfold byteArrayReadPubkey newRecord
           simp only [Nat.add_assoc]
           congr 1
           · rw [read64_out _ _ _ _ (by omega), read64_out _ _ _ _ (by omega), read64_out _ _ _ _ (by omega)]
-            exact Contract.byteArrayReadU64_patch_u64 (by simp only [store_size, size_set]; omega)
+            exact Contract.byteArrayReadU64_patch_u64 (by
+                simp only [store_size, size_set]
+                omega)
           · rw [read64_out _ _ _ _ (by omega), read64_out _ _ _ _ (by omega)]
-            exact Contract.byteArrayReadU64_patch_u64 (by simp only [store_size, size_set]; omega)
+            exact Contract.byteArrayReadU64_patch_u64 (by
+                simp only [store_size, size_set]
+                omega)
           · rw [read64_out _ _ _ _ (by omega)]
-            exact Contract.byteArrayReadU64_patch_u64 (by simp only [store_size, size_set]; omega)
-          · exact Contract.byteArrayReadU64_patch_u64 (by simp only [store_size, size_set]; omega)
+            exact Contract.byteArrayReadU64_patch_u64 (by
+                simp only [store_size, size_set]
+                omega)
+          · exact Contract.byteArrayReadU64_patch_u64 (by
+              simp only [store_size, size_set]
+              omega)
         · unfold newRecord
           rw [read8_out _ _ _ _ (by omega), read8_out _ _ _ _ (by omega), read8_out _ _ _ _ (by omega),
             read8_out _ _ _ _ (by omega), read8_out _ _ _ _ (by omega), read_set _ _ _ _ hi,
@@ -485,7 +547,9 @@ theorem placeAt_run {t : Table n} (w : Window s head d) (holds : Inside t d) (z 
       simp only [less, ↓reduceIte, record_ptr, val]
       rfl
     | none =>
-      have no : ¬ t.count < t.count := fun x => by have := UInt64.lt_iff_toNat_lt.mp x; omega
+      have no : ¬ t.count < t.count := fun x => by
+          have := UInt64.lt_iff_toNat_lt.mp x
+          omega
       have free := findFree_run w holds z
       simp only [Bind.bind, Except.bind]
       cases search : (List.range t.count.toNat).find? (fun j => !inUse t d j) with
@@ -539,11 +603,21 @@ theorem placeAt_run {t : Table n} (w : Window s head d) (holds : Inside t d) (z 
         let d5 := store d4 (a + (t.key.toNat + 16)) key.w2
         let d6 := store d5 (a + (t.key.toNat + 24)) key.w3
         have w1 : Window s1 head d1 := window_byte w _ (by omega) _
-        have w2 : Window s2 head d2 := window_word w1 _ (by simp [d1]; omega) _
-        have w3 : Window s3 head d3 := window_word w2 _ (by simp [d2, d1]; omega) _
-        have w4 : Window s4 head d4 := window_word w3 _ (by simp [d3, d2, d1]; omega) _
-        have w5 : Window s5 head d5 := window_word w4 _ (by simp [d4, d3, d2, d1]; omega) _
-        have w6 : Window s6 head d6 := window_word w5 _ (by simp [d5, d4, d3, d2, d1]; omega) _
+        have w2 : Window s2 head d2 := window_word w1 _ (by
+            simp [d1]
+            omega) _
+        have w3 : Window s3 head d3 := window_word w2 _ (by
+            simp [d2, d1]
+            omega) _
+        have w4 : Window s4 head d4 := window_word w3 _ (by
+            simp [d3, d2, d1]
+            omega) _
+        have w5 : Window s5 head d5 := window_word w4 _ (by
+            simp [d4, d3, d2, d1]
+            omega) _
+        have w6 : Window s6 head d6 := window_word w5 _ (by
+            simp [d5, d4, d3, d2, d1]
+            omega) _
         have out : ∀ x, ¬ inSpanNat (head + UInt64.ofNat a) t.size.toNat x →
             s1.mem x = s.mem x ∧ s2.mem x = s.mem x ∧ s3.mem x = s.mem x ∧ s4.mem x = s.mem x ∧
               s5.mem x = s.mem x ∧ s6.mem x = s.mem x := by
@@ -565,7 +639,9 @@ theorem placeAt_run {t : Table n} (w : Window s head d) (holds : Inside t d) (z 
           exact ⟨h1, h2, h3, h4, h5, (word s5 _ _ (by omega)).trans h5⟩
         -- the key stays where it is read from
         have keyHeld : Window s (AccountView.keyPtr acc) (readByteArray s (AccountView.keyPtr acc) 32) :=
-          ⟨by rw [readByteArray_size]; exact keyFit, by rw [readByteArray_size]⟩
+          ⟨by
+              rw [readByteArray_size]
+              exact keyFit, by rw [readByteArray_size]⟩
         have keyStays : ∀ st : SvmState,
             (∀ x, ¬ inSpanNat (head + UInt64.ofNat a) t.size.toNat x → st.mem x = s.mem x) →
             ∀ k : Nat, k + 8 ≤ 32 → st.readU64 (AccountView.keyPtr acc + UInt64.ofNat k) =
@@ -578,7 +654,9 @@ theorem placeAt_run {t : Table n} (w : Window s head d) (holds : Inside t d) (z 
             rw [byteArrayRead_readByteArray _ _ _ _ (by simpa only [readByteArray_size] using lt),
               byteArrayRead_readByteArray _ _ _ _ (by simpa only [readByteArray_size] using lt)]
             refine same _ fun hit => apart (AccountView.keyPtr acc + UInt64.ofNat i) ?_ ?_
-            · have := keyHeld.toNat_at i (by rw [readByteArray_size]; omega)
+            · have := keyHeld.toNat_at i (by
+                rw [readByteArray_size]
+                omega)
               exact ⟨by omega, by omega⟩
             · unfold inSpanNat at hit ⊢
               exact ⟨by omega, by omega⟩
@@ -615,7 +693,8 @@ theorem placeAt_run {t : Table n} (w : Window s head d) (holds : Inside t d) (z 
             storeU64 (head + UInt64.ofNat a) off v st =
               .ok () (st.writeU64 (head + UInt64.ofNat (a + off.toNat)) v) := fun st off v le => by
           rw [(TxForward.fwd_storeU64 _ _ _ st (by
-            rw [field, w.toNat_at _ (by omega)]; omega)).run, field]
+            rw [field, w.toNat_at _ (by omega)]
+            omega)).run, field]
         refine ⟨s6, ?_, ?_, rfl, fun x hx => (out x hx).2.2.2.2.2⟩
         · unfold placeAt
           rw [CheckedDispatch.bind_ok found]
@@ -648,8 +727,12 @@ theorem window_put {t : Table n} (w : Window s head d) (holds : Inside t d) {j :
       (Contract.writeWords (head + UInt64.ofNat (recAt t j)) s ws.words).mem x = s.mem x :=
     fun x hx => DslCreateRecord.writeWords_outside (by omega) hx ws.words s fits
   refine ⟨?_, outside⟩
-  have size : (put d (recAt t j) ws).size = d.size := by unfold put; rw [applyWordsBytes_size]
-  refine ⟨by rw [size]; exact fit, ?_⟩
+  have size : (put d (recAt t j) ws).size = d.size := by
+      unfold put
+      rw [applyWordsBytes_size]
+  refine ⟨by
+      rw [size]
+      exact fit, ?_⟩
   rw [size]
   have shifted : ∀ (fs : Contract.Words) (st : SvmState), Contract.writeWords (head + UInt64.ofNat (recAt t j)) st fs =
       Contract.writeWords head st (fs.map fun p => (p.1 + UInt64.ofNat (recAt t j), p.2)) := by
@@ -673,7 +756,9 @@ theorem extract_size {d : ByteArray} {a k : Nat} (le : a + k ≤ d.size) : (d.ex
 
 theorem read_extract {d : ByteArray} {a k i : Nat} (le : a + k ≤ d.size) (lt : i < k) :
     byteArrayRead (d.extract a (a + k)) i = byteArrayRead d (a + i) := by
-  have x : i < (d.extract a (a + k)).size := by rw [extract_size le]; exact lt
+  have x : i < (d.extract a (a + k)).size := by
+      rw [extract_size le]
+      exact lt
   have y : a + i < d.size := by omega
   simp only [byteArrayRead, x, y, dite_true, ByteArray.getElem_extract]
 
@@ -686,7 +771,9 @@ theorem extract_store_in {d : ByteArray} {a k off : Nat} (le : a + k ≤ d.size)
   rw [read_extract le' lt]
   by_cases hit : off ≤ i ∧ i < off + 8
   · rw [read8_in _ _ _ _ ⟨by omega, by omega, by omega⟩,
-      read8_in _ _ _ _ ⟨hit.1, hit.2, by rw [extract_size le]; exact inside⟩,
+      read8_in _ _ _ _ ⟨hit.1, hit.2, by
+          rw [extract_size le]
+          exact inside⟩,
       show a + i - (a + off) = i - off by omega]
   · rw [read8_out _ _ _ _ (by omega), read8_out _ _ _ _ (by omega), read_extract le lt]
 
@@ -713,7 +800,9 @@ theorem record_put {t : Table n} {d : ByteArray} (holds : Inside t d) {j : Nat} 
   | cons f rest ih =>
     obtain ⟨off, v⟩ := f
     have here : off.toNat + 8 ≤ k := fits (off, v) List.mem_cons_self
-    rw [apply_at_cons _ _ _ _ _ (by omega), apply_at_cons _ _ _ _ _ (by have := off.toNat_lt; omega),
+    rw [apply_at_cons _ _ _ _ _ (by omega), apply_at_cons _ _ _ _ _ (by
+        have := off.toNat_lt
+        omega),
       Nat.zero_add, ← extract_store_in inside here]
     exact ih (d := store d (a + off.toNat) v) (by simpa using small) (by simpa using inside)
       (fun f m => fits f (List.mem_cons_of_mem _ m))

@@ -130,10 +130,15 @@ abbrev ctx (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (count : n ≤ ms.
 variable (C : Ctx n c ms sg ix pid)
 
 /-- Declared account `a`. -/
-def Ctx.decl (a : Fin n) : Fin ms.length := ⟨a.val, by have := C.enough; have := a.isLt; omega⟩
+def Ctx.decl (a : Fin n) : Fin ms.length := ⟨a.val, by
+    have := C.enough
+    have := a.isLt
+    omega⟩
 
 /-- Passed account number `p`. -/
-def Ctx.passed (p : Nat) (lt : p < C.x.rest.length) : Fin ms.length := ⟨n + p, by have := C.enough; omega⟩
+def Ctx.passed (p : Nat) (lt : p < C.x.rest.length) : Fin ms.length := ⟨n + p, by
+    have := C.enough
+    omega⟩
 
 def Ctx.table (t : Table n) : Ptr := C.b.dataPtr (C.decl t.acc) + t.first
 
