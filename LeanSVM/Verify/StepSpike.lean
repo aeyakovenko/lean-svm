@@ -114,6 +114,9 @@ structure Rest where
   let n : Nat := entries.list.length
   needs (n + Rest.mostOf rest) (n + Rest.mostOf rest) ix.byteLen signer.bytes (
   requireProgTarget program target p Err.incorrectProgramId >>= fun _ =>
+  -- no call to this program itself: it could change our own accounts under the handler's feet
+  pubkeyEq (AccountView.keyPtr program) p.pid >>= fun self =>
+  SolanaM.require (!self) Err.incorrectProgramId >>= fun _ =>
   ix.emit (sc + ixAt) 0 (
     signer.write p (sc + seedsAt) fun groups count =>
       let metas := sc + metasAt
@@ -169,6 +172,9 @@ def copyKeys (metas infos : Ptr) : Nat → Nat → SolanaM Unit
   let n : Nat := entries.list.length
   needs (sh.parsed + sh.most) (n + fwd) ix.byteLen signer.bytes (
   requireProgTarget program target p Err.incorrectProgramId >>= fun _ =>
+  -- no call to this program itself: it could change our own accounts under the handler's feet
+  pubkeyEq (AccountView.keyPtr program) p.pid >>= fun self =>
+  SolanaM.require (!self) Err.incorrectProgramId >>= fun _ =>
   ix.emit (sc + ixAt) 0 (
     signer.write p (sc + seedsAt) fun groups num =>
       entries.emitMetas p (sc + metasAt) (
@@ -237,7 +243,7 @@ elab "step_flat " "[" ds:ident,* "]" t:term : term => do
     let e ← instantiateMVars e
     let lib : Array Name := #[``Step.look, ``Step.require, ``Step.guard, ``Step.reject, ``Step.word,
       ``Step.byte, ``Step.arg0, ``Step.arg8, ``Step.writable, ``Step.write, ``Step.call,
-      ``Step.onlyIf, ``Step.choose, ``invokeAt, ``Signer.write, ``Signer.bytes, ``Rest.emit,
+      ``Step.onlyIf, ``Step.choose, ``Step.guard, ``invokeAt, ``Signer.write, ``Signer.bytes, ``Rest.emit,
       ``Rest.mostOf, ``writeSlot, ``fillRest, ``copyRest, `LeanSVM.Verify.StepSpike.Step.share, `LeanSVM.Verify.StepSpike.Step.callShared, ``invokeShared,
     ``fillInfos, ``copyInfos, ``copyKeys, ``requireProgTarget, ``keyPtrExt, ``IxBytes.u64, ``IxBytes.nil,
       ``BoundEntries.cons, ``BoundEntries.nil, ``LeanSVM.Writes.put, ``LeanSVM.Writes.nil,

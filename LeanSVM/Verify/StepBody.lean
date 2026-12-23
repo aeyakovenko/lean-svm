@@ -53,8 +53,13 @@ theorem step_pure (a : α) : (Pure.pure a : Body S α).step = Pure.pure a := rfl
 
 @[inline] def arg0 : Body S UInt64 := ⟨Step.arg0⟩
 
+/-- A word of account `i`. A called program can shrink an account it owns, so for an account that is not
+this program's the length is checked again here, every time. -/
 @[inline] def word (i : ι) (o : UInt64) (_inside : o.toNat + 8 ≤ (minOf S i).toNat := by decide) :
-    Body S UInt64 := ⟨Step.word i o⟩
+    Body S UInt64 :=
+  if ours S i then ⟨Step.word i o⟩
+  else ⟨Step.look (Query.size i) >>= fun n =>
+    Step.guard (decide (o + 8 ≤ n)) Err.invalidAccountData >>= fun _ => Step.word i o⟩
 
 @[inline] def write (i : ι) (o v : UInt64) (_mine : ours S i = true := by decide)
     (_inside : o.toNat + 8 ≤ (minOf S i).toNat := by decide) : Body S Unit :=
@@ -156,9 +161,22 @@ theorem arg0_next {k : UInt64 → Body S β} (r : Rel 16 p x s)
 theorem word_next {i : ι} {o : UInt64} {inside} {k : UInt64 → Body S β} (r : Rel 16 p x s) (kept : Kept S x)
     (ok : (word i o inside >>= k).step.run p sc s = .ok b s') :
     ∃ v t, v = byteArrayReadU64 (x.acct i).data o.toNat ∧ Rel 16 p x t ∧ (k v).step.run p sc t = .ok b s' := by
-  obtain ⟨v, t, value, r', rest⟩ :=
-    look_next r ok ((Fits.iff_le_size (r.apart.size i)).mpr (Nat.le_trans inside (kept.long i)))
-  exact ⟨v, t, (Except.ok.inj value).symm, r', rest⟩
+  unfold word at ok
+  split at ok
+  · obtain ⟨v, t, value, r', rest⟩ :=
+      look_next r ok ((Fits.iff_le_size (r.apart.size i)).mpr (Nat.le_trans inside (kept.long i)))
+    exact ⟨v, t, (Except.ok.inj value).symm, r', rest⟩
+  · obtain ⟨v, w, first, rest⟩ := run_bind_ok ok
+    obtain ⟨n, t, size, first⟩ := run_bind_ok first
+    obtain ⟨_, u, long, first⟩ := run_bind_ok first
+    obtain ⟨_, ⟨_, same1⟩, r'⟩ := Sound.use (Sound.look (Query.size i)) r trivial size
+    rw [same1] at r'
+    obtain ⟨_, ⟨_, same2⟩, r''⟩ := Sound.use (Sound.look (Query.check (l := 16) _ _)) r' trivial long
+    rw [same2] at r''
+    have inBounds := (Fits.iff_le_size (r.apart.size i)).mpr (Nat.le_trans inside (kept.long i))
+    obtain ⟨_, ⟨value, same⟩, r3⟩ := Sound.use (Sound.look (Query.word (l := 16) i o)) r'' inBounds first
+    rw [same] at r3
+    exact ⟨v, w, (Except.ok.inj value).symm, r3, rest⟩
 
 theorem write_next {i : ι} {o v : UInt64} {mine inside} {k : Unit → Body S β} (r : Rel 16 p x s)
     (kept : Kept S x) (ok : (write i o v mine inside >>= k).step.run p sc s = .ok b s') :
