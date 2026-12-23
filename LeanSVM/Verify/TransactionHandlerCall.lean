@@ -1333,6 +1333,29 @@ asks nothing. -/
 def PassedFits {ι α β : Type} (x : Query.Inputs ι) (spec : BoundCpiSpecExt ι α β) : Prop :=
   ∀ max, spec.passed = some max → x.rest.length ≤ min max maxPassed ∧ ∀ e ∈ x.rest, e.dup = false
 
+/-- `PassedFits` of an instruction that names no account twice (`Attempt.Distinct`): what is left is how many
+accounts it names. -/
+theorem passedFits_of_distinct {ι α β : Type} {spec : BoundCpiSpecExt ι α β} {index : ι → Fin ms.length}
+    {pid : Pubkey} {n : Nat} (distinct : (ms.map TxAccMeta.key).Nodup)
+    (few : ∀ max, spec.passed = some max → ms.length - n ≤ min max maxPassed) :
+    PassedFits (trailingInputs c ms sg ix pid index n) spec := by
+  intro max passing
+  have len : (trailingEntries c ms sg n).length = ms.length - n := by simp [trailingEntries]
+  refine ⟨len.symm ▸ few max passing, fun e listed => ?_⟩
+  obtain ⟨j, -, rfl⟩ := Query.mem_trailingEntries listed
+  refine decide_eq_false fun earlier => ?_
+  obtain ⟨other, member, same⟩ := List.mem_map.mp earlier
+  obtain ⟨i, inside, rfl⟩ := List.mem_iff_getElem.mp member
+  rw [List.length_take] at inside
+  rw [List.getElem_take] at same
+  refine List.pairwise_iff_getElem.mp distinct i j.val (by
+    rw [List.length_map]
+    omega) (by
+    rw [List.length_map]
+    exact j.isLt) (by omega) ?_
+  rw [List.getElem_map, List.getElem_map]
+  exact same
+
 /-- `PassedFits`, about the accounts of the instruction. -/
 theorem passed_tail {ι α β : Type} {spec : BoundCpiSpecExt ι α β} {index : ι → Fin ms.length} {pid : Pubkey} {n : Nat}
     (passed : PassedFits (trailingInputs c ms sg ix pid index n) spec) :

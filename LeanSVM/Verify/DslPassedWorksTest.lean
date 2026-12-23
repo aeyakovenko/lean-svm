@@ -114,11 +114,9 @@ private def deployment : Deployment :=
     pdaSigns := fun _ => False }
 
 /-- One instruction with `passed` accounts after the four, and the authority as signer. -/
-private theorem works_with (passed : Nat) (few : passed ≤ 16) (long : 4 ≤ (metas passed).length)
+private theorem works_with (passed : Nat) (long : 4 ≤ (metas passed).length)
     (bounds : AgaveTxBounds start (metas passed) [authorityKey] packet)
-    (rest : (trailingInputs start (metas passed) [authorityKey] packet programId (prefixIndex 4 long) 4).rest.length ≤
-        16 ∧ ∀ e ∈ (trailingInputs start (metas passed) [authorityKey] packet programId (prefixIndex 4 long) 4).rest,
-        e.dup = false)
+    (count : (metas passed).length - 4 ≤ 16) (distinct : ((metas passed).map TxAccMeta.key).Nodup)
     (facts : (∀ p ∈ (recordAndForward 100).specs, p.2.Sat (trailingInputs start (metas passed) [authorityKey] packet
           programId (prefixIndex 4 long) 4) p.1) ∧
       (trailingInputs start (metas passed) [authorityKey] packet programId (prefixIndex 4 long) 4).key 3 = calleeId ∧
@@ -177,18 +175,18 @@ private theorem works_with (passed : Nat) (few : passed ≤ 16) (long : 4 ≤ (m
           rfl
       · obtain ⟨e, -, rfl⟩ := List.mem_map.mp rest_
         rfl)
-    (passed := fun _ max is => by
+    (passed := fun _ => Handler.passedFits_of_distinct distinct fun max is => by
       obtain rfl := Option.some.inj is
-      exact rest)
+      exact count)
   obtain ⟨calls, c', step, called, -⟩ := done
   obtain ⟨made, one, -⟩ := called
   exact ⟨made, c', one ▸ step⟩
 
 /-- With no account after the four. -/
 theorem works_none : ∃ made c', EntryStep deployment start (.ours (metas 0) [authorityKey] packet [made]) c' := by
-  refine works_with 0 (by decide) (by decide) (by
+  refine works_with 0 (by decide) (by
     unfold AgaveTxBounds
-    decide +kernel) (by decide +kernel) ?_ (by decide)
+    decide +kernel) (by decide) (by decide +kernel) ?_ (by decide)
   refine ⟨fun p member => ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
   simp only [recordAndForward, record, List.mem_singleton] at member
   subst member
@@ -197,9 +195,9 @@ theorem works_none : ∃ made c', EntryStep deployment start (.ours (metas 0) [a
 
 /-- With sixteen accounts after the four. -/
 theorem works_sixteen : ∃ made c', EntryStep deployment start (.ours (metas 16) [authorityKey] packet [made]) c' := by
-  refine works_with 16 (by decide) (by decide) (by
+  refine works_with 16 (by decide) (by
     unfold AgaveTxBounds
-    decide +kernel) (by decide +kernel) ?_ (by decide)
+    decide +kernel) (by decide) (by decide +kernel) ?_ (by decide)
   refine ⟨fun p member => ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
   simp only [recordAndForward, record, List.mem_singleton] at member
   subst member
