@@ -74,6 +74,12 @@ private partial def places (c : MonoCode) (l : Option (Code .pure)) (sc : Scope)
     List (MonoCode × Option (Code .pure) × Scope) :=
   (c, l, sc) :: match c with
     | .letBind v rhs k =>
+      -- a syscall is one `let` in LCNF and two here, both for `v`: the name stays for the second
+      let syscall := match rhs, k with
+        | .externCall .., .letBind w _ _ => w == v
+        | _, _ => false
+      if syscall then places k l (bind sc v (match l with | some (.let d _) => some d.binderName | _ => none)
+        (origin sc rhs)) else
       let (n, lk) := match l with
         | some (.let d lk) => (some d.binderName, some lk)
         | _ => (none, none)
@@ -102,7 +108,13 @@ private def declPlaces (env : Environment) (d : MonoDecl) : List (MonoCode × Op
     | some src =>
       (src.params.toList.map (·.binderName), match src.value with | .code c => some c | .extern _ => none)
     | none => ([], none)
-  places d.body l (bindParams {} d.params ns "parameter of the function")
+  let sc := bindParams {} d.params ns "parameter of the function"
+  -- the entry's state parameter is dropped here and bound by a `let` that LCNF does not have
+  match d.body with
+  | .letBind v (.atom .erased) k =>
+    if ns.length > d.params.length then places k l (bindParams sc [v] (ns.drop d.params.length) "state")
+    else places d.body l sc
+  | _ => places d.body l sc
 
 private def listing (title : String) (lines : List String) : String :=
   if lines.isEmpty then "" else
@@ -111,6 +123,14 @@ private def listing (title : String) (lines : List String) : String :=
 
 private def parseVars (s : String) : List (Option MonoVar) :=
   (s.splitOn ",").map (·.toNat?)
+
+/-- Calls and numbers in the code: they survive compilation, so the reader can look for them in the source. -/
+private def landmarks (c : MonoCode) : List String :=
+  (subterms c).filterMap (fun
+    | .letBind _ (.app fn _) _ => some s!"call of `{fn}`"
+    | .letBind _ (.externCall sym _) _ => some s!"syscall {sym}"
+    | .letBind _ (.atom (.lit (.uint64 n))) _ => if n > 4096 then some s!"the number {n}" else none
+    | _ => none) |>.eraseDups.take 6
 
 /-- The join `j`: what its first jump passes, what it takes, and what it reads from before. -/
 private def aboutJoin (j : Nat) (all : List (MonoCode × Option (Code .pure) × Scope))
@@ -128,7 +148,8 @@ private def aboutJoin (j : Nat) (all : List (MonoCode × Option (Code .pure) × 
     else none).head?.elim outer (·.2)
   some (listing s!"a jump to join {j} passes" passed ++
     listing s!"join {j} takes" (ps.map (get paramScope)) ++
-    listing "it also reads, from before the join" ((free jb |>.filter (!ps.contains ·)).map (get outer)))
+    listing "it also reads, from before the join" ((free jb |>.filter (!ps.contains ·)).map (get outer)) ++
+    listing s!"code after join {j} has" (landmarks jb))
 
 /-- The message of a refused certification, with the function and the variables it is about. -/
 def explain (env : Environment) (entry : Name) (msg : String) : String :=
@@ -160,7 +181,10 @@ def explain (env : Environment) (entry : Name) (msg : String) : String :=
             | _ => none).head?
           some (s!"\nin `{d.name}`, at the call of `{fn}`" ++ listing "with" (as.map (atom sc)))
         | _ => none
-      if found.isEmpty then msg else head ++ "".intercalate (found.take 3)
+      let hint := if !head.endsWith "no checked replay join block" then "" else
+        "\n  Known causes: a record chosen by an `if` and used after it (choose each field with a @[noinline]" ++
+        "\n  function), and `||` in `require` (write `if x != 0 then Scalar.require y err`)."
+      if found.isEmpty then msg else head ++ "".intercalate (found.take 3) ++ hint
   | _ => msg
 
 end LeanSVM.Compiler.ReplayExplain
