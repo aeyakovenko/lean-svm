@@ -391,10 +391,18 @@ theorem called_from {k n : Nat} {α β : Type} (spec : BoundCpiSpecExt (Fin n) �
       (spec.entries v c.slot new) signer (Query.slotCursor b (prefixIndex n count)) spec.err before = .ok () done) :
     let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
     Called x (some spec) v c.slot new done.cpiCalls ∧
-      WroteBut c c' pid writes (passedTo x (some spec) v c.slot new) := by
+      WroteBut c c' pid writes (passedTo x (some spec) v c.slot new) ∧
+      (∀ key, spec.target = .const key → x.key spec.progSlot = key) := by
+  have declared : ∀ key, spec.target = .const key →
+      (trailingInputs c ms sg ix pid (prefixIndex n count) n).key spec.progSlot = key := fun key fixed => by
+    obtain ⟨⟨⟩, after, check, -⟩ := (bind_ok_iff ..).mp stepped
+    have held := ((requireProgTarget_ok_iff ..).mp check).2
+    rw [fixed] at held
+    exact ((b.slot_hdr_info_of_unchanged (full spec.progSlot)
+      (b.hdr_unchanged_of_inDirtyDataSlots memory (full spec.progSlot))).1.symm.trans held :)
   obtain ⟨call, grown, is⟩ := call_of_invoke full ixAligned ixFits aligned sized room memory stepped
   refine ⟨⟨call, by simp only [grown, silent, List.nil_append], is⟩,
-    WroteBut.of_agree wrote (fun q free => ?_) slotKept⟩
+    WroteBut.of_agree wrote (fun q free => ?_) slotKept, declared⟩
   refine (agree q).trans (commitIx_agree bounds (fun j hj key nodup y lo hi => ?_) (fun j hj key nodup => ?_))
   · have passed : ∀ e ∈ (spec.entries v c.slot new).list, e.2.1 = true → b.key (prefixIndex n count e.1) ≠ q :=
       fun e listed writable same =>
@@ -402,8 +410,8 @@ theorem called_from {k n : Nat} {α β : Type} (spec : BoundCpiSpecExt (Fin n) �
     exact slot_kept full ixAligned ixFits aligned sized room memory stepped passed hj key nodup bounds y lo hi
   · exact (len_after_writes b memory hj nodup).trans (by rw [key])
 
-/-- A handler whose `after` is `spec`, made only when `when` holds: the call, and the writes on every account that
-was not passed writable to it. -/
+/-- A handler whose `after` is `spec`, made only when `when` holds: the call, the writes on every account that
+was not passed writable to it, and, for a fixed `spec.target`, that the program account passed is that one. -/
 theorem ran_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
     (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
     {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool} (sized : WellSized spec)
@@ -419,7 +427,8 @@ theorem ran_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
         Called x (if when_ v c.slot new then some spec else none) v c.slot new calls ∧
         WroteBut c c' pid
           (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words))
-          (passedTo x (if when_ v c.slot new then some spec else none) v c.slot new) := by
+          (passedTo x (if when_ v c.slot new then some spec else none) v c.slot new) ∧
+        (when_ v c.slot new = true → ∀ key, spec.target = .const key → x.key spec.progSlot = key) := by
   obtain ⟨count, v, new, b, before, done, saw, sat, read, computed, apart, at_, memory, low, _, silent, _, _,
     _, _, slots, wrote, stepped, agree, slotKept, made⟩ := Handler.ran h safe bound bounds success fits
   refine ⟨count, v, new, saw, sat, read, computed, apart, ?_⟩
@@ -431,15 +440,16 @@ theorem ran_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
       rw [← toAfter_trailing spec v c.slot new _ ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩]
       exact stepped
     rw [made]
-    exact called_from spec sized.ixAligned sized.aligned (sized.ixFits v c.slot new) (sized.sized v c.slot new) b count
-      (fun i => (at_ i).1) (by
+    obtain ⟨called, others, declared⟩ := called_from spec sized.ixAligned sized.aligned (sized.ixFits v c.slot new)
+      (sized.sized v c.slot new) b count (fun i => (at_ i).1) (by
         rw [low, CallSigner.optReserve_ofSeeds]
         exact ⟨sized.room v c.slot new, by decide⟩) memory bounds wrote silent agree slotKept plain
+    exact ⟨called, others, fun _ => declared⟩
   · next no =>
     cases stepped
     have off : when_ v c.slot new = false := by simpa using no
     simp only [off, Bool.false_eq_true, ↓reduceIte, Called, passedTo]
-    exact ⟨by rw [made, silent], WroteBut.of_agree wrote (fun q _ => agree q) slotKept⟩
+    exact ⟨by rw [made, silent], WroteBut.of_agree wrote (fun q _ => agree q) slotKept, fun yes => nomatch yes⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 

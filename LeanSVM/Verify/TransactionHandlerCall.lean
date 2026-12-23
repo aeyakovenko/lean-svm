@@ -1036,7 +1036,7 @@ theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
         obtain ⟨j, rfl⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
         exact (each j).1)
   obtain ⟨_, last, c', post, _, _, step, run, commit, success, _, _, sameCalls⟩ := done
-  obtain ⟨_, v', new', _, _, read', computed', _, called, wrote⟩ :=
+  obtain ⟨_, v', new', _, _, read', computed', _, called, wrote, -⟩ :=
     ran_call h safe bound sized declared bounds success fits
   have value : v' = v := by
     have passes : (h c.slot).read.eval x = .ok v := read

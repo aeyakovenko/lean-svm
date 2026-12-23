@@ -56,6 +56,7 @@ macro "seeds_apart" : tactic =>
 - The call was made if `when_` holds, and then it is the only one. Every signer in it signed the transaction or is
   `authority`. If `when_` does not hold there was no call, and the address was checked all the same.
 - Accounts that were neither written nor passed writable to the call are unchanged.
+- If the call was made and `call.target` is a fixed program, the program account passed is that one.
 
 `apart`: the handler does not write over a seed of `authority`. The call signs with the seeds as they are after the
 writes. The last three conditions are found automatically for a handler with constant offsets. -/
@@ -81,7 +82,8 @@ theorem ran_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGat
         (∀ made ∈ calls, ∀ key writable, made.hasAccount key writable true → key ∈ sg ∨ key = authority.key.get x) ∧
         WroteBut c c' pid
           (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words))
-          (passedTo x (if when_ v c.slot new then some call else none) v c.slot new) := by
+          (passedTo x (if when_ v c.slot new then some call else none) v c.slot new) ∧
+        (when_ v c.slot new = true → ∀ key, call.target = .const key → x.key call.progSlot = key) := by
   obtain ⟨st, post, same, stack, now, -, none, caller, privileges, lens, -, -, run, rfl, recorded⟩ := success
   obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
   let b := distinct.slots
@@ -149,12 +151,12 @@ theorem ran_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGat
       have top : (STACK_MEM_HI - 184).toNat = STACK_MEM_HI.toNat - 184 := by decide
       rw [low, top]
       exact ⟨by omega, by omega⟩
-    obtain ⟨called, others⟩ := called_from
+    obtain ⟨called, others, declared⟩ := called_from
       (signer := some (.checked (authority.signer x))) call sized.ixAligned sized.aligned (sized.ixFits v c.slot new)
       (sized.sized v c.slot new) b count full at_ memory bounds wrote silent agree rfl plain
     simp only [yes, ↓reduceIte]
     rw [after]
-    refine ⟨called, fun one listed key writable signs => ?_, others⟩
+    refine ⟨called, fun one listed key writable signs => ?_, others, fun _ => declared⟩
     obtain ⟨sent, single, is⟩ := called
     rw [single, List.mem_singleton] at listed
     subst listed
@@ -181,7 +183,8 @@ theorem ran_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGat
     have none : calls = [] := after.trans silent
     subst none
     simp only [off, Bool.false_eq_true, ↓reduceIte, Called, passedTo]
-    exact ⟨trivial, fun _ listed => (List.not_mem_nil listed).elim, WroteBut.of_agree wrote (fun q _ => agree q) rfl⟩
+    exact ⟨trivial, fun _ listed => (List.not_mem_nil listed).elim, WroteBut.of_agree wrote (fun q _ => agree q) rfl,
+      fun yes => nomatch yes⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 

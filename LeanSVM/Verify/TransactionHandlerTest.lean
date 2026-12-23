@@ -90,7 +90,7 @@ theorem pause_sound {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix 
         Handler.Called x (if !v.stopped then some stopQuoting else none) v c.slot () calls ∧
         WroteBut c c' pid [(x.key 0, [(48, c.slot)])]
           (Handler.passedTo x (if !v.stopped then some stopQuoting else none) v c.slot ()) := by
-  obtain ⟨count, v, new, _, sat, _, _, _, called, wrote⟩ := Handler.ran_call pause (pause_safe _)
+  obtain ⟨count, v, new, _, sat, _, _, _, called, wrote, -⟩ := Handler.ran_call pause (pause_safe _)
     (pause_bounded _) (when_ := fun a _ _ => !a.stopped) stopQuoting_sized (fun _ _ _ _ => rfl) bounds success
   exact ⟨count, v, sat, called, wrote⟩
 
