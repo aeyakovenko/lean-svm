@@ -453,6 +453,9 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
       mid.stackSp.toNat - ixReserve.toNat - (CallSigner.optReserve signer).toNat - reserve.toNat ≤
         call.infosPtr.toNat ∧
       memReadBytes u.mem (mid.stackSp - ixReserve) data.len.toNat = data.toBytes ∧
+      (w.cpiHandler = mid.cpiHandler ∧ (signer = none → w.callerProgramId = mid.callerProgramId ∧
+        w.callerSlotPrivileges = mid.callerSlotPrivileges ∧
+        w.callerSlotOrigDataLens = mid.callerSlotOrigDataLens)) ∧
       (∀ sg : DslPdaExt.PdaSigner ι, signer = some (.checked sg) → ∃ s1 s2 : SvmState,
         MemStackOr mid s1 (fun _ => False) ∧ s1.stackSp = mid.stackSp - ixReserve ∧
         sg.write (trailingCursor b idx n) s1 = .ok call.seedsPtr s2 ∧ call.seedsLen = 1 ∧ w.stackSp = s2.stackSp ∧
@@ -480,7 +483,7 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
   have sp : (mid.stackSp - ixReserve).toNat = mid.stackSp.toNat - ixReserve.toNat :=
     UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
   simp only [Bind.bind, SolanaM.bind, stackAlloc_ok_ext _ ixReserve ixAligned] at run2
-  obtain ⟨s1, wrote, sent, kept, vsp, _, pid1, _, priv1, _, _, _, lens1⟩ :=
+  obtain ⟨s1, wrote, sent, kept, vsp, handler1, pid1, _, priv1, _, _, _, lens1⟩ :=
     IxBytes.write_spec (mid.stackSp - ixReserve) 0 data _
     { mid with stackSp := mid.stackSp - ixReserve } (by
       rw [u64_add_0]
@@ -509,18 +512,20 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
               SolanaM.require (rc == 0) rc)))) s2 = .ok () post ∧
       s2.stackSp.toNat = mid.stackSp.toNat - ixReserve.toNat - (CallSigner.optReserve signer).toNat ∧
       (∀ x, (mid.stackSp - ixReserve).toNat ≤ x.toNat → s2.mem x = s1.mem x) ∧
+      (s2.cpiHandler = s1.cpiHandler ∧ (signer = none → s2 = s1)) ∧
       (∀ sg : DslPdaExt.PdaSigner ι, signer = some (.checked sg) →
         sg.write (trailingCursor b idx n) s1 = .ok groups s2 ∧ cnt = 1 ∧ s2.callerProgramId = s1.callerProgramId ∧
         s2.callerSlotPrivileges = s1.callerSlotPrivileges ∧ s2.callerSlotOrigDataLens = s1.callerSlotOrigDataLens) := by
     cases signer with
-    | none => exact ⟨0, 0, s1, body, s1sp, fun _ _ => rfl, fun _ no => nomatch no⟩
+    | none => exact ⟨0, 0, s1, body, s1sp, fun _ _ => rfl, ⟨rfl, fun _ => rfl⟩, fun _ no => nomatch no⟩
     | some pda =>
       simp only [CallSigner.optReserve] at room ⊢
-      obtain ⟨groups, s2, wrotePda, wsp, keptPda, _⟩ := pda.write_spec (trailingCursor b idx n) s1
+      obtain ⟨groups, s2, wrotePda, wsp, keptPda, handlerPda, -⟩ := pda.write_spec (trailingCursor b idx n) s1
         ⟨by omega, by omega⟩
       dsimp only [CallSigner.withOpt] at body
       simp only [Bind.bind, SolanaM.bind, wrotePda] at body
-      refine ⟨groups, 1, s2, body, ?_, fun x live => keptPda x (by omega), fun sg checked => ?_⟩
+      refine ⟨groups, 1, s2, body, ?_, fun x live => keptPda x (by omega), ⟨handlerPda, fun no => nomatch no⟩,
+        fun sg checked => ?_⟩
       · rw [wsp, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), s1sp]
       · cases checked
         obtain ⟨t, ran, shape, -⟩ := sg.write_frame (trailingCursor b idx n) s1 ⟨by
@@ -530,7 +535,7 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
         refine ⟨wrotePda, rfl, ?_⟩
         rw [same, shape]
         exact ⟨rfl, rfl, rfl⟩
-  obtain ⟨groups, cnt, s2, body2, s2sp, above2, checkedFacts⟩ := signed
+  obtain ⟨groups, cnt, s2, body2, s2sp, above2, ⟨handler2, unsigned2⟩, checkedFacts⟩ := signed
   obtain ⟨buf, s3, alloc, body3⟩ := (bind_ok_iff ..).mp body2
   have base : (s2.stackSp - reserve).toNat = s2.stackSp.toNat - reserve.toNat :=
     UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
@@ -724,7 +729,7 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
     rw [s4only]
     exact ⟨rfl, rfl, rfl⟩
   refine ⟨keyEq, dups, _, { s4 with stackSp := s2.stackSp }, s9, below, s4above, ?_, signedCall_of_run step, step,
-    ?_, ?_, ?_, fun sg checked => ?_⟩
+    ?_, ?_, ?_, ⟨?_, fun no => ?_⟩, fun sg checked => ?_⟩
   · rw [metasAll, viewsAll]
     exact wire
   · change (_ : Ptr).toNat + _ ≤ _
@@ -750,6 +755,11 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
       exact (s4kept _ (Or.inr (by omega))).trans (above2 _ (by omega))
     rw [lenNat, same]
     simpa [u64_add_0] using sent
+  · change s4.cpiHandler = _
+    rw [s4only]
+    exact handler2.trans handler1
+  · obtain rfl := unsigned2 no
+    exact ⟨rights.1.trans pid1, rights.2.1.trans priv1, rights.2.2.trans lens1⟩
   · obtain ⟨written, one, pid2, priv2, lens2⟩ := checkedFacts sg checked
     refine ⟨s1, s2, fun x outside => ?_, vsp, written, one, rfl, fun x live => ?_,
       rights.1.trans (pid2.trans pid1), rights.2.1.trans (priv2.trans priv1), rights.2.2.trans (lens2.trans lens1)⟩

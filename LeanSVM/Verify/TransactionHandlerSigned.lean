@@ -247,7 +247,7 @@ theorem ran_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGat
       have lenOk : ms.length < 2 ^ 64 := by
         have := bounds.1
         omega
-      obtain ⟨-, dups, sent, w', u, low', kept, wire, signed, -, -, -, bytes, checked⟩ :=
+      obtain ⟨-, dups, sent, w', u, low', kept, wire, signed, -, -, -, bytes, -, checked⟩ :=
         PassedCall.invokeBoundPassed_tables (dirty := slotsListN k fun i => idx ((h c.slot).targets i))
           (signer := some (.checked (authority.signer x))) full lenOk
           sized.ixAligned (sized.ixFits v c.slot new) sized.aligned (sized.passedFits max passing v c.slot new) at_
