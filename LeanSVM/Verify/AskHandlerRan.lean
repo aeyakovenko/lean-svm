@@ -146,7 +146,7 @@ private theorem read_written {n : Nat} {bounds : AgaveTxBounds c ms sg ix} :
 variable {k m n : Nat} {len : UInt64} {α β γ δ : Type}
 
 /-- `run` after the writes before the call. -/
-private def rest {ι : Type} (h : AskHandler k m ι len α β γ δ) (a : α) (slot : UInt64) (b : β)
+def rest {ι : Type} (h : AskHandler k m ι len α β γ δ) (a : α) (slot : UInt64) (b : β)
     (p : Query.Cursor ι) : SolanaM Unit := do
   let self ← pubkeyEq (AccountView.keyPtr (p.slot h.call.progSlot)) p.pid
   SolanaM.require (!self) Err.incorrectProgramId
@@ -156,7 +156,7 @@ private def rest {ι : Type} (h : AskHandler k m ι len α β γ δ) (a : α) (s
   emitTargets m h.replyTargets (fun i => h.replies i a slot b g d) p (h.event a slot b g d).emit
 
 /-- The `Handler` whose step after the writes is the rest of `run`, and which logs one line more. -/
-private def whole {ι : Type} (h : AskHandler k m ι len α β γ δ) : Handler k ι len α β :=
+def whole {ι : Type} (h : AskHandler k m ι len α β γ δ) : Handler k ι len α β :=
   { h.toHandler with after := fun a slot b p => rest h a slot b p }
 
 /-- `whole`, with all the checks of the read inside `read`, so that a theorem about it speaks of `distinct` too. -/
@@ -179,7 +179,7 @@ private theorem wordStoresN_bind (d : SolanaM Unit) (f : Unit → SolanaM Unit) 
     simp only [wordStoresN]
     rw [wordStoresN_bind d f q, wordStores_bind]
 
-private theorem run_whole {ι : Type} (h : AskHandler k m ι len α β γ δ) (clock : SolanaM UInt64)
+theorem run_whole {ι : Type} (h : AskHandler k m ι len α β γ δ) (clock : SolanaM UInt64)
     (p : Query.Cursor ι) : (whole h).run clock p = h.run clock p >>= fun _ => (⟨0, 0, 0, 0, 0⟩ : Event).emit := by
   have tail (a : α) (slot : UInt64) (b : β) :
       emitTargets k h.targets (fun i => h.fields i a slot b) p

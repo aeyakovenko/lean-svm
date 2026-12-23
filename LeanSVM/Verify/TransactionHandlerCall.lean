@@ -1365,7 +1365,7 @@ theorem passed_tail {ι α β : Type} {spec : BoundCpiSpecExt ι α β} {index :
   exact ⟨len ▸ few, fun j listed => dups _ (List.mem_map.mpr ⟨j, listed, rfl⟩)⟩
 
 /-- The call step succeeds in the state `works` leaves `after` in, when the called program accepts the call. -/
-private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
+theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
     {pid program : Pubkey} {v : α} {new : β} {slot : UInt64}
     (unsigned : spec.signer v slot new = none) (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
