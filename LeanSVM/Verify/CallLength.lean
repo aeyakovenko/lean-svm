@@ -107,7 +107,8 @@ theorem length_after (b : TxSlotBundle c ms sg ix pid ms.length) {before w u : S
     change (if !cpiMetaAllowsWrite u.mem inv info then true
       else if !memEq32 u.mem info.ownerPtr inv.progKeyPtr then _ else _) = true at checked
     rw [allows, owned] at checked
-    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at checked
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, beq_iff_eq,
+      decide_eq_true_eq] at checked
     obtain ⟨⟨⟨⟨oldLen, -⟩, equal⟩, grown⟩, -⟩ := checked
     rw [ptr, next] at oldLen equal
     have old : info.dataLen.toNat = (b.acct J).data.size := (congrArg UInt64.toNat oldLen).trans before_

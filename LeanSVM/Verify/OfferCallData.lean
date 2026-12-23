@@ -186,3 +186,5 @@ theorem data_held (b : Asked α σ) (slot : UInt64) {s : SvmState} {p : Ptr}
     exact right.symm
 
 end LeanSVM.Verify.OfferCall.OfferCall
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.OfferCall.OfferCall."
