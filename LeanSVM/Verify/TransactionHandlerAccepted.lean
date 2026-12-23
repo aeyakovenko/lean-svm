@@ -43,7 +43,7 @@ def KeptLength (mem' : UInt64 → UInt8) (inv : CpiInvocation) (info : CpiAccoun
 /-- `Answered` without the ownership condition: the chain `c'` holds what the call returned in `mem'` for every account
 passed writable that kept its length, whoever owns it. It is true of a call to a program that is listed as linked,
 whose changes to accounts of other owners (made by the programs it calls) come back to the caller. -/
-def Holds (mem' : UInt64 → UInt8) (inv : CpiInvocation) (accounts : List (Pubkey × Bool × Bool)) (c' : Chain) :
+def WrittenBack (mem' : UInt64 → UInt8) (inv : CpiInvocation) (accounts : List (Pubkey × Bool × Bool)) (c' : Chain) :
     Prop :=
   ∀ (i : Nat) a info, accounts[i]? = some a → inv.infos[i]? = some info → a.2.1 = true → KeptLength mem' inv info →
     CpiAccountSnapshot.of (c'.acctOrEmpty a.1) = { cpiSnapshot mem' info with key := pubkeyToBytes a.1 }
@@ -86,7 +86,7 @@ def AcceptedAll (cpi : VerifyCpiHandler) (program : Pubkey) (data : List UInt8)
     (accounts : List (Pubkey × Bool × Bool)) (pid : Pubkey) (writes : List (Pubkey × HandlerContract.Contract.Words))
     (c c' : Chain) : Prop :=
   ∃ c₁ mem inv mem', Wrote c c₁ pid writes ∧ Presents mem inv program data accounts c₁ ∧ cpi mem inv = (0, mem') ∧
-    Holds mem' inv accounts c'
+    WrittenBack mem' inv accounts c'
 
 /-- `RanWith`, naming the programs that the instruction started with as linked. -/
 def RanLinked (linked : List (List UInt8)) (cpi : VerifyCpiHandler) (entry : Ptr → SolanaM Unit) (c : Chain)
@@ -158,7 +158,7 @@ theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : AgaveTxBound
       Answered mem' (call.inv u) program accounts (commitIx c ms sg before) (commitIx c ms sg done) ∧
       FundsKept u.mem mem' (call.inv u) (ms.map (·.key)) c (commitIx c ms sg done) ∧
       (cpiModeOf u (call.inv u) = .committed →
-        Holds mem' (call.inv u) accounts (commitIx c ms sg done)) := by
+        WrittenBack mem' (call.inv u) accounts (commitIx c ms sg done)) := by
   intro x accounts
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   let p : Query.Cursor ι := trailingCursor b idx n
@@ -595,7 +595,7 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
         Answered mem' inv (x.key spec.progSlot) accounts (commitIx c ms sg before) (commitIx c ms sg done) ∧
         FundsKept mem mem' inv (ms.map (·.key)) c (commitIx c ms sg done) ∧
         (pubkeyToBytes (x.key spec.progSlot) ∈ before.linkedCalleeProgs →
-          Holds mem' inv accounts (commitIx c ms sg done)) := by
+          WrittenBack mem' inv accounts (commitIx c ms sg done)) := by
   intro x accounts
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   let idx := prefixIndex n count_
@@ -695,7 +695,7 @@ theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
           (commitIx c ms sg done) ∧
         FundsKept mem mem' inv (ms.map (·.key)) c (commitIx c ms sg done) ∧
         (spec.passed = none → pubkeyToBytes (x.key spec.progSlot) ∈ before.linkedCalleeProgs →
-          Holds mem' inv (calledWith x spec v slot new) (commitIx c ms sg done)) := by
+          WrittenBack mem' inv (calledWith x spec v slot new) (commitIx c ms sg done)) := by
   intro x
   cases passing : spec.passed with
   | none =>
@@ -833,7 +833,7 @@ theorem accepted_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
 
 private theorem holds_congr {mem' : UInt64 → UInt8} {inv : CpiInvocation}
     {accounts : List (Pubkey × Bool × Bool)} {d c' : Chain} (same : ∀ q, c'.accts q = d.accts q)
-    (holds : Holds mem' inv accounts d) : Holds mem' inv accounts c' := by
+    (holds : WrittenBack mem' inv accounts d) : WrittenBack mem' inv accounts c' := by
   intro i a info declared here wants kept
   have equal : c'.acctOrEmpty a.1 = d.acctOrEmpty a.1 := by
     unfold Chain.acctOrEmpty

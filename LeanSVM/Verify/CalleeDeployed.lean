@@ -44,7 +44,8 @@ def Deployed (program : Pubkey) (entry : Ptr → SolanaM Unit) (cpi : VerifyCpiH
     (linked : List (List UInt8)) : Prop :=
   pubkeyToBytes program ∈ linked ∧
   ∀ mem inv mem' data accounts c₁, Presents mem inv program data accounts c₁ → cpi mem inv = (0, mem') →
-    ∃ c₀ c', SameContents accounts c₀ c₁ ∧ CalleeRan program entry data accounts c₀ c' ∧ Holds mem' inv accounts c' ∧
+    ∃ c₀ c', SameContents accounts c₀ c₁ ∧ CalleeRan program entry data accounts c₀ c' ∧
+      WrittenBack mem' inv accounts c' ∧
       -- the lengths that the caller gets back are the length that the account has
       ∀ (i : Nat) a info, accounts[i]? = some a → inv.infos[i]? = some info → a.2.1 = true →
         (memReadU64 mem' (info.lamportsPtr + 8)).toNat = (c'.acctOrEmpty a.1).data.size ∧

@@ -356,7 +356,7 @@ private theorem destination_lengths : (memReadU64 answer ((info 1 false true).la
   decide +kernel
 
 /-- The memory that the call returns holds what `left` holds, in accounts of another program too. -/
-theorem holds : Holds answer inv accounts left := by
+theorem holds : WrittenBack answer inv accounts left := by
   intro i a x h h' wants _
   match i, h, h' with
   | 0, h, h' =>
