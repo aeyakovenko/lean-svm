@@ -53,13 +53,15 @@ structure CreateCall (ι α β : Type) where
 namespace CreateCall
 variable {ι α β : Type}
 
-/-- The three calls of the System program. It is a definition of its own, and not unrolled, so that the entry of a
-program does not name `allocateRentExempt`: a program that calls that directly is refused by `#audit_check`. -/
-@[inline] def allocate (system payer account : AccountView) (pid : Ptr) (size : UInt64) (small : size ≤ 10240)
+/-- The three calls of the System program. It is not unrolled, so that the entry of a program does not name
+`allocateRentExempt`: `#audit_check` refuses a program that names that. This name is private, so a program cannot call
+it instead. -/
+@[inline] private def allocate (system payer account : AccountView) (pid : Ptr) (size : UInt64) (small : size ≤ 10240)
     (group : Ptr) : SolanaM Unit :=
   allocateRentExempt system payer account pid size small group
 
-/-- The step. `signer` comes from the entry point, which checked `address` before the handler ran. -/
+/-- The step. `signer` comes from the entry point, which checked `address` before the handler ran. A program does not
+call this itself, since a signer of another check would not say where the new account is: `#audit_check` refuses it. -/
 @[inline, dsl_unroll] def run (create : CreateCall ι α β) (signer : PdaSigner ι) (v : α) (slot : UInt64) (new : β)
     (p : Query.Cursor ι) : SolanaM Unit := do
   let signs ← AccountView.isSigner (p.slot create.payer)

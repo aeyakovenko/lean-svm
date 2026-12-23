@@ -79,6 +79,8 @@ import LeanSVM.Svm.CheckerCallRecordTest
 import LeanSVM.Svm.CheckerPdaTest
 import LeanSVM.Svm.CheckerHandlerTest
 import LeanSVM.Svm.CheckerPromiseTest
+import LeanSVM.Svm.CheckerCreateTest
+import LeanSVM.Svm.CheckerCreateRunTest
 import LeanSVM.Verify.PromiseWordsTest
 import LeanSVM.Svm.CheckerRecordTest
 import LeanSVM.Verify.PassedWalkTest

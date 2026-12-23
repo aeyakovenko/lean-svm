@@ -220,7 +220,8 @@ abbrev EXTRA_META_ENTRY_SIZE : UInt64 := 35
   storeU64 group 0 seeds
   storeU64 group 8 seedCount
 
-/-- System `Allocate` signed by one PDA derived from `seedCount` C seed descriptors. -/
+/-- System `Allocate` signed by one PDA derived from `seedCount` C seed descriptors. It checks no address: for a new
+    account of the program use `CreateCall`. It stays only until Percolator's governance uses that (`lean-svm#140`). -/
 @[inline] def systemAllocateWithSeeds (sysProg pdaAcc : AccountView) (space : UInt64)
     (seeds : Ptr) (seedCount : UInt64) : SolanaM Unit := do
   CPI.checkSystemProg sysProg
@@ -236,7 +237,7 @@ abbrev EXTRA_META_ENTRY_SIZE : UInt64 := 35
   let rc ← sysInvokeSignedC buf (buf + 56) 1 signer 1
   SolanaM.require (rc == 0) rc
 
-/-- System `Assign` signed by one PDA derived from `seedCount` C seed descriptors. -/
+/-- System `Assign` signed by one PDA derived from `seedCount` C seed descriptors. See `Allocate` above. -/
 @[inline] def systemAssignWithSeeds (sysProg pdaAcc : AccountView) (newOwner : Ptr)
     (seeds : Ptr) (seedCount : UInt64) : SolanaM Unit := do
   CPI.checkSystemProg sysProg

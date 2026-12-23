@@ -77,6 +77,8 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.HandlerForm,
     `LeanSVM.Verify.HandlerClosesForm,
     `LeanSVM.Verify.SignedHandlerForm,
+    `LeanSVM.Verify.DslCreateStep,
+    `LeanSVM.Verify.CreateHandlerForm,
     `LeanSVM.Verify.VerifiedHandler,
     `LeanSVM.Verify.VerifiedCpiHandler,
     `LeanSVM.Verify.DslArith,
@@ -356,8 +358,9 @@ private def isUnderEnv (env : Environment) (pfx n : Name) : Bool :=
   | some m => isUnder pfx m
   | none => isUnder pfx ((privateToUserName? n).getD n)
 
-/-- Calls of another program that do not check it first. A program uses the checked `run` of the declared
-    token calls and `invokeMatcher`. The unchecked parts are public because the handlers and proofs need them.
+/-- Calls of another program that do not check it first, and the creation of an account without the check of its
+    address. A program uses the checked `run` of the declared token calls, `invokeMatcher` and `Handler.createEntry`.
+    The unchecked parts are public because the handlers and proofs need them.
     The refusal works on the constants in the source. It does not find the body of such a call in an unrolled
     entry, where the name is gone. That is fine if the source goes through the checked call. -/
 private def uncheckedCalls : List Name :=
@@ -366,7 +369,8 @@ private def uncheckedCalls : List Name :=
     `LeanSVM.Verify.DslCpiMintBurn.SplBurnCall.send,
     `LeanSVM.Verify.DslCpiMintBurn.SplBurnSignedCall.send,
     `LeanSVM.Verify.DslTrailAndMatcher.sendMatcher,
-    `LeanSVM.Verify.DslTrailAndMatcher.sendMatcher1 ]
+    `LeanSVM.Verify.DslTrailAndMatcher.sendMatcher1,
+    `LeanSVM.Verify.CreateCall.run ]
 
 /-- What gives a `PdaSigner` without a check. A program gets a signer only from an address check (`Handler.signedEntry`,
     `entryWithSigner`), so its own code must name neither of these. The constructor is private, but `by constructor`

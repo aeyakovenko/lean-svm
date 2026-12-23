@@ -264,6 +264,13 @@ Which handler form:
   slot and is declared with `dsl_entry h Handler.getClockNow dupErr input`; `Handler.untimed` then gives the same theorems, for
   the handler at `c.unixTimestamp`.
 
+An instruction that creates an account of the program declares it as a `CreateCall` (address, payer, size, first
+contents) and its entry as `Handler.createEntry`, which also checks the address. It uses the lamports that somebody
+sent there first, and the payer adds what is missing. `Attempt.created` gives `New` and `Paid`, `Attempt.create_ok`
+says when it succeeds. `LeanSVM/Svm/CheckerCreateFixtures` is a full example.
+A number that the same instruction changes cannot be a seed of the address: the address is checked with the old
+number, the creation signs with the new one, and every creation fails.
+
 A handler accepts more accounts than it declares and ignores the rest. To refuse them, write
 `dsl_entry exactly h clock dupErr input`. The error is `invalidArgument`, before anything but the number of accounts is
 read. `exactly_ok` (`LeanSVM/Verify/ExactAccounts.lean`) then gives `ms.length = n` for every instruction that succeeds,
@@ -336,12 +343,14 @@ once:
 
 | module | lines | what it holds |
 |---|---|---|
-| `Verify/PromiseWords.lean` | 241 | the words |
+| `Verify/PromiseWords.lean` | 246 | the words |
 | `Verify/PromiseHistory.lean` | 46 | the words over a history |
 | `Verify/PromiseSyntax.lean` | 100 | the macro `svm_call`; its header shows what it writes |
 | `Verify/TokenWords.lean` | 93 | what a token transfer, burn or mint did |
-| `Verify/HandlerForm.lean` | 62 | what a program written with `Handler` runs |
+| `Verify/HandlerForm.lean` | 67 | what a program written with `Handler` runs |
 | `Verify/HandlerClosesForm.lean` | 35 | what `Handler.closes` adds: closing a record |
+| `Verify/CreateHandlerForm.lean` | 25 | what `Handler.createEntry` adds: creating a record |
+| `Verify/DslCreateStep.lean` | 76 | the declaration of the record it creates |
 
 ## Formal Proofs, Axiom Footprint & Trust Boundaries
 
