@@ -34,7 +34,7 @@ structure Top where
 def holdings (account : Fin 5) : Table 5 :=
   { acc := account, first := 40, size := 104, count := 8, used := 0, id := 8, key := 16, accId := 0 }
 
-def reads : Reads 5 0 104 240 8 Read UInt64 Unit UInt64 where
+def reads : Reads 5 0 104 240 8 Read UInt64 UInt64 UInt64 where
   specs := [(0, { writable := true, owner := .program, minSize := 872 }),
             (1, { writable := true, owner := .program, minSize := 872 }),
             (3, { writable := true, minSize := 72 })]
@@ -47,12 +47,12 @@ def reads : Reads 5 0 104 240 8 Read UInt64 Unit UInt64 where
   taker := holdings 0
   maker := holdings 1
   row := View.u64 160            -- the mark price
-  position := pure ()            -- no pass reads it; the top-up reads its own words (lean-svm#224)
+  position := pure 0             -- no pass reads it (lean-svm#224); `Unit` here does not certify
   legFirst := 0
   leg := View.u64 0
   size units := units
 
-def asks : Asks 5 0 8 Read UInt64 Unit UInt64 UInt64 Unit St (UInt64 × UInt64) where
+def asks : Asks 5 0 8 Read UInt64 UInt64 UInt64 UInt64 Unit St (UInt64 × UInt64) where
   start _ _ := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
   look s _ _ _ _ _ := Scalar.pure s
   offer _ units mark _ _ := Scalar.pure (mark, units)
@@ -69,7 +69,7 @@ def asks : Asks 5 0 8 Read UInt64 Unit UInt64 UInt64 Unit St (UInt64 × UInt64) 
   answerFirst := 8
   record := View.u64 0
 
-def perAnswer : PerAnswer Read UInt64 Unit UInt64 UInt64 Unit St Unit where
+def perAnswer : PerAnswer Read UInt64 UInt64 UInt64 UInt64 Unit St Unit where
   step _ _ _ _ _ _ _ _ := Scalar.pure ()
   next _ := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
   marketWords _ := .nil
@@ -114,7 +114,7 @@ def atEnd : AtEnd 104 Read Lock Unit St Top Sums where
   takerHead c := .put 0 c.capT .nil
   makerHead c := .put 0 c.capM .nil
 
-def core : OfferCall 5 0 8 104 240 8 Read UInt64 Unit UInt64 UInt64 Unit St (UInt64 × UInt64) Unit Top Sums Lock :=
+def core : OfferCall 5 0 8 104 240 8 Read UInt64 UInt64 UInt64 UInt64 Unit St (UInt64 × UInt64) Unit Top Sums Lock :=
   ⟨reads, asks, perAnswer, atEnd⟩
 
 /-! ### The loops -/
