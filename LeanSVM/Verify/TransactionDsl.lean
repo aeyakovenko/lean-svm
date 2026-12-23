@@ -126,7 +126,8 @@ private theorem prefix_of_ok {n : Nat} {α' : Type} (dupErr : UInt64) (bounds : 
     cases run
   exact ⟨count, bounds, unique⟩
 
-private theorem fwd_getClockSlot_at_entry (st : SvmState) (stack : st.stackSp = STACK_MEM_HI) :
+/-- Reading the clock at the start of an entry succeeds and returns the slot. -/
+theorem fwd_getClockSlot_at_entry (st : SvmState) (stack : st.stackSp = STACK_MEM_HI) :
     ∃ value w, TxExecState (fun _ => False) getClockSlot st value w ∧ value = st.slot := by
   have room : MathSpecs.StackRoom st 41 := by
     unfold MathSpecs.StackRoom

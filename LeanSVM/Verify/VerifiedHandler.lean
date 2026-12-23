@@ -50,7 +50,8 @@ theorem memStackOr_sPreCpi {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     MemStackOr b.sPre { b.sPreCpi hCpi with stackSp := sp } (fun _ => False) :=
   Query.Update.memStackOr_of_mem_eq rfl
 
-private theorem parsePrefix_head {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
+/-- The first steps of an entry that parses `n` accounts, on a valid serialized input. -/
+theorem parsePrefix_head {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
     (n : Nat) (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen) (hN : n ≤ accs.length) :
     Input.numAccounts ACC_MEM_LO s = .ok (UInt64.ofNat accs.length) s ∧
     SolanaM.require (UInt64.ofNat accs.length >= UInt64.ofNat n) Err.notEnoughAccountKeys = Pure.pure () ∧
@@ -189,16 +190,14 @@ private theorem parseSlotsStrict_fail {s : SvmState} {input : Ptr}
       rw [bind_ok hReq, bind_ok hNext, StrictInput.bind_error (ih (idx + 1) (by omega) hRestFail)]
     · exact StrictInput.bind_error (requireNonDup_rejects_dup_preserves_state _ _ _ h0)
 
-/-- Generic `n`-account alias rejection: `parsePrefixStrict n` rejects any `StrictInput.Aliased n ms`
-    with `.err dupErr s`, preserving the full state `s` (generalizing `StrictInput.pair`/`four` to all `n`). -/
-theorem parsePrefixStrict_reject_alias {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+/-- With a repeated account among the first `n`, the strict walk over them fails. -/
+theorem parseSlotsStrict_reject_alias {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     {ixLen : UInt64} {s : SvmState} (n : Nat) (dupErr : UInt64)
     (hv : ValidSerializedInput s ACC_MEM_LO (txAccSpecs c ms sg) ixLen)
     (hAlias : StrictInput.Aliased n ms) (hLen : n ≤ ms.length) :
-    parsePrefixStrict n ACC_MEM_LO dupErr s = .err dupErr s := by
+    parseSlotsStrict n (accPtr ACC_MEM_LO (txAccSpecs c ms sg) 0) dupErr s = .err dupErr s := by
   have hSpecsLen : (txAccSpecs c ms sg).length = ms.length := txAccSpecs_length c ms sg
   have hNLeSpecs : n ≤ (txAccSpecs c ms sg).length := by rwa [hSpecsLen]
-  obtain ⟨hNum, hReq, hFirst⟩ := parsePrefix_head n hv hNLeSpecs
   have hFail : ¬ ∀ j : Fin n, s.mem (accPtr ACC_MEM_LO (txAccSpecs c ms sg) (0 + j.val)) = ABI.nonDupMarker := by
     intro hAll
     apply hAlias
@@ -210,9 +209,20 @@ theorem parsePrefixStrict_reject_alias {c : Chain} {ms : List TxAccMeta} {sg : L
     rw [List.getElem_map, List.getElem_map, List.getElem_take, List.getElem_take]
     exact txAccSpecs_nonDup_key_ne c ms sg (i := i) (j := j) (by omega) (by omega)
       (Nat.ne_of_lt hlt) (hNd i (by omega)) (hNd j (by omega))
+  exact parseSlotsStrict_fail dupErr hv n 0 (by omega) hFail
+
+/-- Generic `n`-account alias rejection: `parsePrefixStrict n` rejects any `StrictInput.Aliased n ms`
+    with `.err dupErr s`, preserving the full state `s` (generalizing `StrictInput.pair`/`four` to all `n`). -/
+theorem parsePrefixStrict_reject_alias {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ixLen : UInt64} {s : SvmState} (n : Nat) (dupErr : UInt64)
+    (hv : ValidSerializedInput s ACC_MEM_LO (txAccSpecs c ms sg) ixLen)
+    (hAlias : StrictInput.Aliased n ms) (hLen : n ≤ ms.length) :
+    parsePrefixStrict n ACC_MEM_LO dupErr s = .err dupErr s := by
+  have hNLeSpecs : n ≤ (txAccSpecs c ms sg).length := by rwa [txAccSpecs_length]
+  obtain ⟨hNum, hReq, hFirst⟩ := parsePrefix_head n hv hNLeSpecs
   unfold parsePrefixStrict
   rw [bind_ok hNum, hReq, pure_bind, hFirst,
-    StrictInput.bind_error (parseSlotsStrict_fail dupErr hv n 0 (by omega) hFail)]
+    StrictInput.bind_error (parseSlotsStrict_reject_alias n dupErr hv hAlias hLen)]
 
 section PrefixBridge
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
