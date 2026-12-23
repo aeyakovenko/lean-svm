@@ -1,5 +1,5 @@
 import LeanSVM.Verify.DslGenericEntry
-import LeanSVM.Verify.HandlerForm
+import LeanSVM.Verify.HandlerClosesForm
 import LeanSVM.Verify.Transaction
 
 /-!
@@ -27,6 +27,10 @@ def programId : Pubkey := ⟨1, 0, 0, 0⟩
   event := fun _ slot _ => ⟨1, slot, 0, 0, 0⟩
 
 def stampEntry (input : Ptr) : SolanaM Unit := dsl_entry stamp getClockSlot Err.invalidAccountData input
+
+/-- `stamp`, after which the record is closed and its lamports go to the owner. -/
+def closeEntry (input : Ptr) : SolanaM Unit :=
+  dsl_entry (fun now => (stamp now).closes 0 1) getClockSlot Err.invalidAccountData input
 
 def deployment : Deployment := Deployment.anyone programId stampEntry (fun _ => False) (fun _ => False)
 

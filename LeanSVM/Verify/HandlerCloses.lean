@@ -1,0 +1,383 @@
+import LeanSVM.Verify.HandlerClosesForm
+import LeanSVM.Verify.TransactionHandler
+import LeanSVM.Verify.HandlerClose
+import LeanSVM.Verify.HandlerCpiWriteback
+import LeanSVM.Verify.DslPdaExt
+import LeanSVM.Verify.Hygiene
+
+/-!
+# What a successful instruction of a closing handler did (`lean-svm#199`)
+
+`Handler.ran_closes`: a successful instruction of `h.closes target dest` is a successful instruction of `h` followed by
+the close. So `ran`, `ran_call`, `ran_transfer` and the other theorems apply to `h` unchanged.
+
+`ClosedInto` says what the close leaves. Right after the instruction the closed address holds no lamports and no data, and
+belongs to the System program. The runtime removes it at the end of the transaction. Until then, and afterwards,
+anybody may send lamports there again, which gives a plain empty account. A `dest` that did not exist before must end up
+rent exempt, or the runtime refuses the whole transaction. This is not covered.
+-/
+set_option autoImplicit false
+
+namespace LeanSVM.Verify
+open LeanSVM LeanSVM.Verify ConstructiveChainAuto HandlerContract TxForward TxCommitFrame
+open LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.CallRecord
+open LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.CpiInvokeAuto
+
+namespace Handler
+
+/-- The declared specs make account `i` writable. -/
+def Writable {k : Nat} {ι α β : Type} {len : UInt64} (h : Handler k ι len α β) (i : ι) : Prop :=
+  ∃ p ∈ h.specs, p.1 = i ∧ p.2.writable = true
+
+/-- The data of `k` is not longer in `c₁` than the runtime's limit of growth allows. -/
+def InLimit (c c₁ : Chain) (k : Pubkey) : Prop :=
+  (c₁.acctOrEmpty k).data.size ≤ (c.acctOrEmpty k).data.size + ABI.maxPermittedDataIncrease.toNat
+
+/-- `c'` is `c₁` with the account `t` closed and its lamports moved to `d`. `c` is the chain before the instruction:
+    an account that grew beyond the runtime's limit is not spoken about. -/
+structure ClosedInto (c c₁ c' : Chain) (t d : Pubkey) : Prop where
+  apart : t ≠ d
+  gone : c'.accts t = some { c₁.acctOrEmpty t with owner := Pubkey.zero, lamports := 0, data := ByteArray.empty }
+  lamports : (c'.acctOrEmpty d).lamports.toNat = (c₁.acctOrEmpty d).lamports.toNat +
+    (c₁.acctOrEmpty t).lamports.toNat
+  dest : InLimit c c₁ d →
+    c'.acctOrEmpty d = { c₁.acctOrEmpty d with lamports := (c'.acctOrEmpty d).lamports }
+  others : ∀ k, k ≠ t → k ≠ d → InLimit c c₁ k → c'.accts k = c₁.accts k
+  slot : c'.slot = c₁.slot
+
+private theorem emitTargets_step {ι : Type} (p : Query.Cursor ι) (s : SvmState) :
+    ∀ (k : Nat) (ts : Fin k → ι) (fs : Fin k → LeanSVM.Writes),
+      ∃ s', ∀ cont : SolanaM Unit, emitTargets k ts fs p cont s = cont s'
+  | 0, _, _ => ⟨s, fun _ => rfl⟩
+  | k + 1, ts, fs => by
+    suffices every : ∀ s, ∃ s', ∀ cont : SolanaM Unit, emitTargets (k + 1) ts fs p cont s = cont s' from every s
+    intro s
+    obtain ⟨s', rest⟩ := emitTargets_step p
+      (Contract.writeWords (AccountView.dataPtr (p.slot (ts 0))) s (fs 0).words) k (fun i => ts i.succ)
+      (fun i => fs i.succ)
+    refine ⟨s', fun cont => ?_⟩
+    change (fs 0).emit _ _ s = _
+    rw [(fs 0).valid, DslPdaExt.wordStores_eq_local]
+    exact rest cont
+
+/-- A successful run of the closing handler is a successful run of `h`, followed by the close. -/
+private theorem run_closes {k : Nat} {ι α β : Type} {len : UInt64} (h : Handler k ι len α β) (target : Fin k)
+    (dest : ι) (slot : UInt64) (p : Query.Cursor ι) {s post : SvmState}
+    (run : (h.closes target dest).run (pure slot) p s = .ok () post) :
+    ∃ (done closed : SvmState) (logs : List String),
+      h.run (pure slot) p s = .ok () { done with logs := logs } ∧
+      closeTo (p.slot (h.targets target)) (p.slot dest) done = .ok () closed ∧
+      post.mem = closed.mem ∧ post.cpiCalls = closed.cpiCalls ∧ ∃ l, post = { closed with logs := l } := by
+  unfold Handler.run closes at run
+  obtain ⟨_, s1, enough, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  obtain ⟨a, s2, read, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  obtain ⟨now, s3, clock, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  obtain ⟨new, s4, computed, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  obtain ⟨s5, step⟩ := emitTargets_step p s4 k h.targets (fun i => h.fields i a now new)
+  rw [step] at run
+  obtain ⟨_, closed, stepped, logged⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  obtain ⟨_, done, after, close⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp stepped
+  have silent : ∀ t : SvmState, ∃ l, (h.event a now new).emit t = .ok () { t with logs := l } := fun _ => ⟨_, rfl⟩
+  obtain ⟨l, emitted⟩ := silent done
+  obtain ⟨l', emitted'⟩ := silent closed
+  have same : post = { closed with logs := l' } := by
+    have eq := logged.symm.trans emitted'
+    exact (SvmStep.ok.inj eq).2
+  refine ⟨done, closed, l, ?_, close, by rw [same], by rw [same], l', same⟩
+  unfold Handler.run
+  refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s1, enough, ?_⟩
+  refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s2, read, ?_⟩
+  refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s3, clock, ?_⟩
+  refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s4, computed, ?_⟩
+  rw [step]
+  exact (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, done, after, emitted⟩
+
+/-- What a successful `closeTo` did. -/
+private theorem closeTo_ok {target dest : AccountView} {s t : SvmState} (run : closeTo target dest s = .ok () t) :
+    ∃ total : UInt64,
+      total.toNat = (s.readU64 (dest + ABI.accLamportsOffset)).toNat +
+        (s.readU64 (target + ABI.accLamportsOffset)).toNat ∧
+      t = Contract.closedState target dest total s := by
+  unfold closeTo AccountView.lamports at run
+  obtain ⟨lam, s1, first, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  obtain ⟨rfl, rfl⟩ := (rawLoadU64_ok_iff ..).mp first
+  obtain ⟨held, s2, second, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  obtain ⟨rfl, rfl⟩ := (rawLoadU64_ok_iff ..).mp second
+  obtain ⟨total, s3, added, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  obtain ⟨_, rfl, exact_, rfl⟩ := (checkedAdd64_ok_iff ..).mp added
+  rw [Query.Close.release_run] at run
+  cases run
+  exact ⟨_, exact_, rfl⟩
+
+variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+
+/-- The commit of the closed memory, seen from the commit of the memory before the close. -/
+private theorem closed_commit (b : TxSlotBundle c ms sg ix pid ms.length) {i j : Fin ms.length}
+    (hi : b.nonDup i = true) (hj : b.nonDup j = true) (ne : b.key i ≠ b.key j)
+    (writableI : metaIsWritable ms (b.key i) = true) (writableJ : metaIsWritable ms (b.key j) = true)
+    {done : SvmState} {total : UInt64}
+    (sum : total.toNat = (done.readU64 (b.slotPtr j + ABI.accLamportsOffset)).toNat +
+      (done.readU64 (b.slotPtr i + ABI.accLamportsOffset)).toNat) :
+    ClosedInto c (commitIx c ms sg done)
+      (commitIx c ms sg (Contract.closedState (b.slotPtr i) (b.slotPtr j) total done)) (b.key i) (b.key j) := by
+  let post := Contract.closedState (b.slotPtr i) (b.slotPtr j) total done
+  have neFin : i ≠ j := fun h => ne (congrArg b.key h)
+  have at' (q : Fin ms.length) (hq : b.nonDup q = true) (off : UInt64) (fit : off.toNat ≤ 88) :
+      (b.slotPtr q + off).toNat = (b.slotPtr q).toNat + off.toNat := by
+    have info := (b.slot_info hq).2.1
+    exact u64_add_toNat_noWrap (by omega)
+  have ownI : (b.slotPtr i + ABI.accOwnerOffset).toNat = (b.slotPtr i).toNat + 40 := at' i hi _ (by decide)
+  have lamI : (b.slotPtr i + ABI.accLamportsOffset).toNat = (b.slotPtr i).toNat + 72 := at' i hi _ (by decide)
+  have lenI : (b.slotPtr i + ABI.accDataLenOffset).toNat = (b.slotPtr i).toNat + 80 := at' i hi _ (by decide)
+  have lamJ : (b.slotPtr j + ABI.accLamportsOffset).toNat = (b.slotPtr j).toNat + 72 := at' j hj _ (by decide)
+  have h32 : (32 : UInt64).toNat = 32 := rfl
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  have boundI := (b.slot_info hi).2.1
+  have boundJ := (b.slot_info hj).2.1
+  have agree (x : Ptr)
+      (no : ¬ ((b.slotPtr i).toNat + 40 ≤ x.toNat ∧ x.toNat < (b.slotPtr i).toNat + 88))
+      (nd : ¬ ((b.slotPtr j).toNat + 72 ≤ x.toNat ∧ x.toNat < (b.slotPtr j).toNat + 80)) :
+      post.mem x = done.mem x := by
+    change (writePubkey _ _ _).mem x = _
+    rw [mem_writePubkey_outside_span _ _ _ _ (by omega) (by unfold inSpan
+                                                            omega),
+      mem_writeU64_outside_span _ _ _ _ (by omega) (by unfold inSpan
+                                                       omega),
+      mem_writeU64_outside_span _ _ _ _ (by omega) (by unfold inSpan
+                                                       omega),
+      mem_writeU64_outside_span _ _ _ _ (by omega) (by unfold inSpan
+                                                       omega)]
+  -- the closed account
+  have ownerT : readPubkey post (b.slotPtr i + ABI.accOwnerOffset) = Pubkey.zero :=
+    readPubkey_writePubkey_same _ _ _ (by omega)
+  have lenT : post.readU64 (b.slotPtr i + ABI.accDataLenOffset) = 0 := by
+    change (writePubkey _ _ _).readU64 _ = _
+    rw [readU64_eq_of_memEqRange (by omega) fun x hx => mem_writePubkey_outside_span _ _ x _ (by omega) (by
+        unfold inSpan at hx ⊢
+        omega),
+      readU64_writeU64_same']
+  have lamT : post.readU64 (b.slotPtr i + ABI.accLamportsOffset) = 0 := by
+    change (writePubkey _ _ _).readU64 _ = _
+    rw [readU64_eq_of_memEqRange (by omega) fun x hx => mem_writePubkey_outside_span _ _ x _ (by omega) (by
+        unfold inSpan at hx ⊢
+        omega),
+      readU64_writeU64_disjoint_span _ _ _ _ (by omega) (by omega) (by unfold spansDisjoint
+                                                                       omega),
+      readU64_writeU64_same']
+  -- the account that is paid
+  have disj : SlotDisjoint b i j := TxCommitFrame.slotDisjoint neFin hi hj
+  unfold SlotDisjoint at disj
+  have lamD : post.readU64 (b.slotPtr j + ABI.accLamportsOffset) = total := by
+    have far : post.readU64 (b.slotPtr j + ABI.accLamportsOffset) =
+        (done.writeU64 (b.slotPtr j + ABI.accLamportsOffset) total).readU64
+          (b.slotPtr j + ABI.accLamportsOffset) :=
+      readU64_eq_of_memEqRange (by omega) fun x hx => by
+        unfold inSpan at hx
+        change (writePubkey _ _ _).mem x = _
+        rw [mem_writePubkey_outside_span _ _ _ _ (by omega) (by unfold inSpan
+                                                                omega),
+          mem_writeU64_outside_span _ _ _ _ (by omega) (by unfold inSpan
+                                                           omega),
+          mem_writeU64_outside_span _ _ _ _ (by omega) (by unfold inSpan
+                                                           omega)]
+    rw [far, readU64_writeU64_same']
+  -- both commits write back the one slot of each writable key
+  have size (q : Fin ms.length) (hq : b.nonDup q = true) (k : Pubkey) (key : b.key q = k)
+      (limit : InLimit c (commitIx c ms sg done) k) (writable : metaIsWritable ms (b.key q) = true) :
+      (done.readU64 (b.slotPtr q + ABI.accDataLenOffset)).toNat ≤
+        (b.acct q).data.size + ABI.maxPermittedDataIncrease.toNat := by
+    have slot : (commitIx c ms sg done).accts k =
+        some (readChainAcctFromSlot done k (b.slotPtr q) (c.acctOrEmpty k).executable) := by
+      refine commitIx_slot done k (key ▸ writable) _ fun q' hq' key' nodup' => ?_
+      have same : q' = q.val := txAccSpecs_nonDup_unique c ms sg hq' q.isLt nodup' (b.hNonDup q hq)
+        (key'.trans key.symm)
+      subst same
+      rfl
+    unfold InLimit Chain.acctOrEmpty at limit
+    rw [slot] at limit
+    change (readByteArray done _ _).size ≤ (c.acctOrEmpty k).data.size + _ at limit
+    rw [readByteArray_size] at limit
+    have data : (b.acct q).data.size = (c.acctOrEmpty k).data.size := by
+      rw [← key]
+      rfl
+    rw [data]
+    exact limit
+  have both (q : Fin ms.length) (k : Pubkey) (key : b.key q = k) (writable : metaIsWritable ms k = true)
+      (hq : b.nonDup q = true) (s : SvmState) :
+      (commitIx c ms sg s).accts k =
+        some (readChainAcctFromSlot s k (b.slotPtr q) (c.acctOrEmpty k).executable) := by
+    refine commitIx_slot s k writable _ fun q' hq' key' nodup' => ?_
+    have same : q' = q.val := txAccSpecs_nonDup_unique c ms sg hq' q.isLt nodup' (b.hNonDup q hq)
+      (key'.trans key.symm)
+    subst same
+    rfl
+  have doneI := both i _ rfl writableI hi done
+  have doneJ := both j _ rfl writableJ hj done
+  have postI := both i _ rfl writableI hi post
+  have postJ := both j _ rfl writableJ hj post
+  have orEmpty (d : Chain) (k : Pubkey) (a : ChainAcct) (h : d.accts k = some a) : d.acctOrEmpty k = a := by
+    unfold Chain.acctOrEmpty
+    rw [h]
+  have lamports : ((commitIx c ms sg post).acctOrEmpty (b.key j)).lamports = total := by
+    rw [orEmpty _ _ _ postJ]
+    exact lamD
+  refine ⟨ne, ?_, ?_, ?_, ?_, rfl⟩
+  · change (commitIx c ms sg post).accts _ = _
+    rw [postI, orEmpty _ _ _ doneI]
+    unfold readChainAcctFromSlot AccountView.ownerPtr
+    dsimp only
+    rw [ownerT, lenT, lamT]
+    rfl
+  · change ((commitIx c ms sg post).acctOrEmpty _).lamports.toNat = _
+    rw [lamports, orEmpty _ _ _ doneJ, orEmpty _ _ _ doneI]
+    exact sum
+  · intro limit
+    change (commitIx c ms sg post).acctOrEmpty _ = _
+    have short := size j hj _ rfl limit writableJ
+    rw [orEmpty _ _ _ postJ, orEmpty _ _ _ doneJ]
+    have owner : readPubkey post (b.slotPtr j + ABI.accOwnerOffset) =
+        readPubkey done (b.slotPtr j + ABI.accOwnerOffset) := by
+      have own : (b.slotPtr j + ABI.accOwnerOffset).toNat = (b.slotPtr j).toNat + 40 := at' j hj _ (by decide)
+      exact readPubkey_eq_of_memEqRange (by omega) fun x hx => by
+        unfold inSpan at hx
+        exact agree x (by omega) (by omega)
+    have len : post.readU64 (b.slotPtr j + ABI.accDataLenOffset) =
+        done.readU64 (b.slotPtr j + ABI.accDataLenOffset) := by
+      have l : (b.slotPtr j + ABI.accDataLenOffset).toNat = (b.slotPtr j).toNat + 80 := at' j hj _ (by decide)
+      exact readU64_eq_of_memEqRange (by omega) fun x hx => by
+        unfold inSpan at hx
+        exact agree x (by omega) (by omega)
+    have data : readByteArray post (b.slotPtr j + ABI.accDataOffset)
+        (done.readU64 (b.slotPtr j + ABI.accDataLenOffset)).toNat =
+        readByteArray done (b.slotPtr j + ABI.accDataOffset)
+          (done.readU64 (b.slotPtr j + ABI.accDataLenOffset)).toNat := by
+      apply byteArray_ext_of_read_eq (by rw [readByteArray_size, readByteArray_size])
+      intro n hn
+      rw [readByteArray_size] at hn
+      rw [byteArrayRead_readByteArray _ _ _ _ hn, byteArrayRead_readByteArray _ _ _ _ hn]
+      have d : (b.slotPtr j + ABI.accDataOffset).toNat = (b.slotPtr j).toNat + 88 := at' j hj _ (by decide)
+      have byte : (b.slotPtr j + ABI.accDataOffset + UInt64.ofNat n).toNat = (b.slotPtr j).toNat + 88 + n := by
+        rw [u64_add_ofNat_toNat_noWrap (by omega), d]
+      exact agree _ (by omega) (by omega)
+    rw [show readChainAcctFromSlot post (b.key j) (b.slotPtr j) (c.acctOrEmpty (b.key j)).executable =
+        { readChainAcctFromSlot done (b.key j) (b.slotPtr j) (c.acctOrEmpty (b.key j)).executable with
+          lamports := post.readU64 (b.slotPtr j + ABI.accLamportsOffset) } from by
+      unfold readChainAcctFromSlot AccountView.ownerPtr AccountView.dataPtr
+      dsimp only
+      rw [owner, len, data]]
+  · intro k notI notJ limit
+    change (commitIx c ms sg post).accts k = (commitIx c ms sg done).accts k
+    cases writable : metaIsWritable ms k with
+    | false =>
+      have kept (s : SvmState) : (commitIx c ms sg s).accts k = c.accts k := by
+        rcases commitIx_accts_cases c ms sg s k with same | ⟨_, _, _, w, _⟩
+        · exact same
+        · rw [writable] at w
+          cases w
+      rw [kept, kept]
+    | true =>
+      obtain ⟨n, hn, key, nodup, _⟩ := commitTx_writable_slot c ms sg done writable
+      let q : Fin ms.length := ⟨n, hn⟩
+      let full := canonical (c := c) b.hB pid
+      have fq : full.nonDup q = true := by simp only [full, canonical, q, nodup, Bool.not_false]
+      have fi : full.nonDup i = true := by simp only [full, canonical, b.hNonDup i hi, Bool.not_false]
+      have fj : full.nonDup j = true := by simp only [full, canonical, b.hNonDup j hj, Bool.not_false]
+      have keyQ : full.key q = k := key
+      have neqI : q ≠ i := fun e => notI (by
+        rw [← keyQ, e]
+        rfl)
+      have neqJ : q ≠ j := fun e => notJ (by
+        rw [← keyQ, e]
+        rfl)
+      have dI : SlotDisjoint full q i := TxCommitFrame.slotDisjoint neqI fq fi
+      have dJ : SlotDisjoint full q j := TxCommitFrame.slotDisjoint neqJ fq fj
+      unfold SlotDisjoint at dI dJ
+      have slot (s : SvmState) : (commitIx c ms sg s).accts k =
+          some (readChainAcctFromSlot s k (full.slotPtr q) (c.acctOrEmpty k).executable) := by
+        refine commitIx_slot s k writable _ fun q' hq' key' nodup' => ?_
+        have same : q' = n := txAccSpecs_nonDup_unique c ms sg hq' hn nodup' nodup (key'.trans key.symm)
+        subst same
+        rfl
+      have limitQ := (show (done.readU64 (full.slotPtr q + ABI.accDataLenOffset)).toNat ≤
+          (full.acct q).data.size + ABI.maxPermittedDataIncrease.toNat from by
+        have s := slot done
+        unfold InLimit Chain.acctOrEmpty at limit
+        rw [s] at limit
+        change (readByteArray done _ _).size ≤ (c.acctOrEmpty k).data.size + _ at limit
+        rw [readByteArray_size] at limit
+        have data : (full.acct q).data.size = (c.acctOrEmpty k).data.size := by
+          rw [← keyQ]
+          rfl
+        rw [data]
+        exact limit)
+      have boundQ := (full.slot_info fq).2.1
+      rw [slot, slot]
+      refine congrArg some (HandlerCpiWriteback.readChainAcctFromSlot_eq_of_mem (by omega) fun x lo hi' => ?_)
+      change (b.slotPtr i).toNat + 88 + (b.acct i).data.size + _ < 2 ^ 64 at boundI
+      have sameI : full.slotPtr i = b.slotPtr i := rfl
+      have sameJ : full.slotPtr j = b.slotPtr j := rfl
+      have dataI : (full.acct i).data.size = (b.acct i).data.size := rfl
+      have dataJ : (full.acct j).data.size = (b.acct j).data.size := rfl
+      rw [sameI, dataI] at dI
+      rw [sameJ, dataJ] at dJ
+      exact agree x (by omega) (by omega)
+
+/-- **A successful instruction of `h.closes target dest` is one of `h`, followed by the close.** `c₁` is what `h`
+    alone leaves, with the same calls, and `c'` is `c₁` with the record closed. -/
+theorem ran_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (target : Fin k) (dest : Fin n) (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
+    (writableTarget : (h c.slot).Writable ((h c.slot).targets target)) (writableDest : (h c.slot).Writable dest)
+    (separate : (h c.slot).targets target ≠ dest) {dupErr : UInt64}
+    {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
+    (success : RanCalling (entry (fun now => (h now).closes target dest) getClockSlot dupErr) c ms sg ix pid c' calls)
+    (fits : n < 2 ^ 64 := by decide) :
+    ∃ (c₁ : Chain) (count : n ≤ ms.length),
+      let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+      RanCalling (entry h getClockSlot dupErr) c ms sg ix pid c₁ calls ∧
+      ClosedInto c c₁ c' (x.key ((h c.slot).targets target)) (x.key dest) := by
+  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, policy, unlinked, run, rfl, recorded⟩ := success
+  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
+    have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
+    rwa [TxSlotBundle.specs]
+  have full : ∀ j : Fin n, distinct.slots.nonDup (prefixIndex n count j) = true := fun j => distinct.full _ j.isLt
+  obtain ⟨value, w, clock, rfl⟩ := fwd_getClockSlot_at_entry st stack
+  let b := distinct.slots
+  let cursor : Query.Cursor (Fin n) := trailingCursor b (prefixIndex n count) n
+  have route (g : UInt64 → Handler k (Fin n) len α β) :
+      entry g getClockSlot dupErr ACC_MEM_LO st = (g st.slot).run (pure st.slot) cursor w := by
+    unfold entry
+    rw [withPrefixTrailing_run n dupErr _ distinct.slots valid count full]
+    exact CheckedDispatch.bind_ok clock.run
+  rw [route, now] at run
+  obtain ⟨done, closed, logs, ranH, close, _, sameCalls, l, rfl⟩ := run_closes (h c.slot) target dest c.slot cursor run
+  obtain ⟨total, sum, rfl⟩ : ∃ total : UInt64, _ ∧ closed = Contract.closedState _ _ total done := closeTo_ok close
+  have first : RanCalling (entry h getClockSlot dupErr) c ms sg ix pid
+      (commitIx c ms sg { done with logs := logs }) calls := by
+    refine ⟨st, _, same, stack, now, time, none, caller, privileges, policy, unlinked, ?_, rfl, ?_⟩
+    · rw [route, now]
+      exact ranH
+    · exact sameCalls.symm.trans recorded
+  obtain ⟨_, _, _, _, _, _, saw, sat, _⟩ := Handler.ran h safe bound bounds first fits
+  let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+  let idx := prefixIndex n count
+  have writable (i : Fin n) (w : (h c.slot).Writable i) : metaIsWritable ms (x.key i) = true := by
+    obtain ⟨p, listed, rfl, flag⟩ := w
+    exact saw.writable _ ▸ (sat p listed).writable flag
+  have neKey : b.key (idx ((h c.slot).targets target)) ≠ b.key (idx dest) := fun e => by
+    have same_ := txAccSpecs_nonDup_unique c ms sg (idx _).isLt (idx _).isLt (b.hNonDup _ (full _))
+      (b.hNonDup _ (full _)) e
+    exact separate (Fin.ext same_)
+  refine ⟨_, count, first, ?_⟩
+  have shut := closed_commit b (full _) (full dest) neKey (writable _ writableTarget) (writable _ writableDest) sum
+  have logged (s : SvmState) (l' : List String) : commitIx c ms sg { s with logs := l' } = commitIx c ms sg s := by
+    unfold commitIx
+    simp only [commitIxAcctsGo_logs]
+  rw [logged done logs]
+  exact (logged (Contract.closedState (b.slotPtr (idx ((h c.slot).targets target))) (b.slotPtr (idx dest)) total done) l).symm
+    ▸ shut
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
+
+end Handler
+end LeanSVM.Verify

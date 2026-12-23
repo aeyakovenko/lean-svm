@@ -74,6 +74,7 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.PromiseSyntax,
     `LeanSVM.Verify.TokenWords,
     `LeanSVM.Verify.HandlerForm,
+    `LeanSVM.Verify.HandlerClosesForm,
     `LeanSVM.Verify.VerifiedHandler,
     `LeanSVM.Verify.VerifiedCpiHandler,
     `LeanSVM.Verify.DslArith,

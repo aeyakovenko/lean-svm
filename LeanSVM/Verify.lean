@@ -57,6 +57,8 @@ import LeanSVM.Verify.WireAuto
 import LeanSVM.Verify.HandlerStore
 import LeanSVM.Verify.HandlerGuard
 import LeanSVM.Verify.HandlerClose
+import LeanSVM.Verify.HandlerCloses
+import LeanSVM.Verify.HandlerClosesForm
 import LeanSVM.Verify.QueryUpdate
 import LeanSVM.Verify.QueryMultiUpdate
 import LeanSVM.Verify.QueryCpiUpdate

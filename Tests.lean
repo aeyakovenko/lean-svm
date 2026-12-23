@@ -83,6 +83,7 @@ import LeanSVM.Verify.PassedWalkTest
 import LeanSVM.Svm.CheckerWalkFixtures.Proofs
 import LeanSVM.Svm.CloseRevivalTest
 import LeanSVM.Verify.CloseLifeTest
+import LeanSVM.Verify.HandlerClosesTest
 import LeanSVM.Verify.TransactionCloseTest
 import LeanSVM.Verify.CpiModelledTest
 import LeanSVM.Verify.CpiPolicyNestedTest
