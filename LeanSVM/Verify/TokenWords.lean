@@ -51,6 +51,8 @@ structure Transferred (c c' : Chain) (mint src dst auth : Pubkey) (amount : UInt
   wrapped : (c.acctOrEmpty src).splIsNative ≠ 0 →
     (c'.acctOrEmpty src).lamports.toNat + amount.toNat = (c.acctOrEmpty src).lamports.toNat ∧
     (c'.acctOrEmpty dst).lamports.toNat = (c.acctOrEmpty dst).lamports.toNat + amount.toNat
+  /-- If the source is not wrapped SOL, the destination's lamports stay, whatever it is marked as. -/
+  unwrapped : (c.acctOrEmpty src).splIsNative = 0 → (c'.acctOrEmpty dst).lamports = (c.acctOrEmpty dst).lamports
 
 /-- What a burn of `amount` tokens of `mint` from `src`, signed by `auth`, did from `c` to `c'`. -/
 structure Burned (c c' : Chain) (mint src auth : Pubkey) (amount : UInt64) : Prop where

@@ -399,7 +399,7 @@ theorem VerifiedCpiHandler.SplTransferCall.transferred {ι α β : Type} (spl : 
     intro plain
     rw [ite_eq_left plain] at flow
     exact UInt64.toNat_inj.mp flow.2
-  refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, fun k notSrc notDst => ?_⟩
+  refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, stillDst⟩, fun k notSrc notDst => ?_⟩
   · exact ⟨(owner _).trans moved.sourceOwnerBefore, srcSize, mintBefore _ (Or.inl rfl) cleanSrc srcSize⟩
   · exact ⟨(owner _).trans moved.destOwnerBefore, dstSize, mintBefore _ (Or.inr rfl) cleanDst dstSize⟩
   · change (b.acct (idx spl.src)).splOwner = b.key (idx spl.authAcct) ∨

@@ -798,7 +798,7 @@ theorem transferred {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c c' : 
     · rw [dstLamports, ← h.dstAt.lamports, writes]
       exact memReadU64_eq_of_span g.dstLam fun x hx => kept x (Or.inr hx)
   have enough := UInt64.le_iff_toNat_le.mp ready.balance
-  refine ⟨ready.source, ready.destination, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨ready.source, ready.destination, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun plain => (plainLamports plain).2⟩
   · have allowed := ready.allowed
     by_cases delegated : (c.acctOrEmpty src).splDelegateOpt = 1 ∧ (c.acctOrEmpty src).splDelegate = auth
     · rw [ite_eq_left delegated] at allowed

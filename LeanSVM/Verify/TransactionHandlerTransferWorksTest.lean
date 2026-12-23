@@ -193,11 +193,11 @@ theorem pays : ∃ made c', EntryStep deployment chain (.ours metas [] packet [m
     rw [vaultSame]
     decide +kernel
   rw [mintIs] at moved
-  obtain ⟨source, destination, allowed, left, arrived, sourceBytes, sourceByOwner, destinationBytes, wrapped⟩ := moved
+  obtain ⟨source, destination, allowed, left, arrived, sourceBytes, sourceByOwner, destinationBytes, wrapped, unwrapped⟩ := moved
   unfold IsTokenAccount at source destination
-  rw [vaultSame] at source allowed left sourceBytes sourceByOwner wrapped
-  rw [dstSame] at destination arrived destinationBytes wrapped
-  exact ⟨source, destination, allowed, left, arrived, sourceBytes, sourceByOwner, destinationBytes, wrapped⟩
+  rw [vaultSame] at source allowed left sourceBytes sourceByOwner wrapped unwrapped
+  rw [dstSame] at destination arrived destinationBytes wrapped unwrapped
+  exact ⟨source, destination, allowed, left, arrived, sourceBytes, sourceByOwner, destinationBytes, wrapped, unwrapped⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TransactionHandlerTransferWorksTest."
 

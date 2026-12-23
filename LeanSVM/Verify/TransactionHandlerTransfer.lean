@@ -405,7 +405,7 @@ private theorem transferred_congr {c c' c'' : Chain} {mint src dst auth : Pubkey
     rw [same q]
   exact ⟨moved.source, moved.destination, moved.allowed, eq src ▸ moved.left, eq dst ▸ moved.arrived,
     eq src ▸ moved.sourceBytes, eq src ▸ moved.sourceByOwner, eq dst ▸ moved.destinationBytes,
-    eq src ▸ eq dst ▸ moved.wrapped⟩
+    eq src ▸ eq dst ▸ moved.wrapped, eq dst ▸ moved.unwrapped⟩
 
 namespace Handler
 

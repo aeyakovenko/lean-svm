@@ -160,14 +160,14 @@ theorem transferred (h : d.ok) {mint src dst auth : Pubkey} {amount : UInt64}
   have s := d.after_survivor h source
   have t := d.after_survivor h destination
   exact ⟨moved.source, moved.destination, moved.allowed, s ▸ moved.left, t ▸ moved.arrived, s ▸ moved.sourceBytes,
-    s ▸ moved.sourceByOwner, t ▸ moved.destinationBytes, s ▸ t ▸ moved.wrapped⟩
+    s ▸ moved.sourceByOwner, t ▸ moved.destinationBytes, s ▸ t ▸ moved.wrapped, t ▸ moved.unwrapped⟩
 
 /-- A transfer that `committed` shows is shown by `after`, if the token accounts were funded before the call. -/
 theorem transferredFunded (h : d.ok) {mint src dst auth : Pubkey} {amount : UInt64}
     (moved : Transferred d.c d.committed mint src dst auth amount)
     (funded : FundedTransfer (d.c.acctOrEmpty src) (d.c.acctOrEmpty dst) amount) :
     Transferred d.c d.after mint src dst auth amount := by
-  obtain ⟨sourceHas, destinationHas, enough, wrappedBoth⟩ := funded
+  obtain ⟨sourceHas, destinationHas, enough⟩ := funded
   have source : (d.committed.acctOrEmpty src).lamports ≠ 0 := by
     by_cases native : (d.c.acctOrEmpty src).splIsNative = 0
     · rw [moved.sourceBytes.2.2.1 native]
@@ -179,11 +179,11 @@ theorem transferredFunded (h : d.ok) {mint src dst auth : Pubkey} {amount : UInt
       simp only [UInt64.toNat_zero, Nat.zero_add] at left
       omega
   have destination : (d.committed.acctOrEmpty dst).lamports ≠ 0 := by
-    by_cases native : (d.c.acctOrEmpty dst).splIsNative = 0
-    · rw [moved.destinationBytes.2.2.1 native]
+    by_cases native : (d.c.acctOrEmpty src).splIsNative = 0
+    · rw [moved.unwrapped native]
       exact destinationHas
     · intro empty
-      have arrived := (moved.wrapped (wrappedBoth native)).2
+      have arrived := (moved.wrapped native).2
       rw [empty] at arrived
       simp only [UInt64.toNat_zero] at arrived
       exact destinationHas (UInt64.toNat_inj.mp (by rw [UInt64.toNat_zero]; omega))
