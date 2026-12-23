@@ -484,4 +484,285 @@ theorem framed_start (slot : Fin n → AccountView) (pidPtr ixPtr : Ptr) (count 
     exact c2.mem x (by omega)
   · exact InMemory.read_write _ _ _ (by omega)
 
+/-! ## The instruction data and the program id -/
+
+/-- Every account's data ends before the instruction data. -/
+theorem data_end (b : TxSlotBundle c ms sg ix pid ms.length) {j : Fin ms.length} (full : b.nonDup j = true) :
+    (b.dataPtr j).toNat + (b.acct j).data.size ≤ b.ixSlice.ptr.toNat := by
+  have info := b.slot_info full
+  have lim := info.2.1
+  have specLt : j.val < b.specs.length := by rw [TxSlotBundle.specs, txAccSpecs_length]; exact j.isLt
+  have nd : (b.specs[j.val]'specLt).isDup = false := b.hNonDup j full
+  have valid := b.validInput.slotsValid j.val specLt
+  unfold ValidAccSlot at valid
+  simp only [nd, Bool.false_eq_true, ↓reduceIte] at valid
+  obtain ⟨-, -, -, -, -, -, -, len_, bound⟩ := valid
+  have small : (b.acct j).data.size + ABI.accStrideRoundAdd.toNat < 2 ^ 64 :=
+    b.hB.2.1 (b.accMeta j) (List.getElem_mem (Nat.lt_of_lt_of_le j.isLt b.hLen))
+  have sizeIs : (b.specs[j.val]'specLt).dataLen = UInt64.ofNat (b.acct j).data.size :=
+    len_.symm.trans info.2.2.2.2.2.2.1
+  have sizeNat : (b.specs[j.val]'specLt).dataLen.toNat = (b.acct j).data.size := by
+    rw [sizeIs]
+    exact UInt64.toNat_ofNat_of_lt' (show (b.acct j).data.size < 2 ^ 64 by omega)
+  have stride : 88 + (b.acct j).data.size ≤ (b.specs[j.val]'specLt).stride.toNat := by
+    have low := (accStride_bounds _ bound).1
+    unfold SerializedAccSpec.stride
+    simp only [nd, Bool.false_eq_true, ↓reduceIte]
+    omega
+  have total := accOffsetNat_add_stride_le_total specLt
+  have at_ : (b.slotPtr j.val).toNat = ACC_MEM_LO.toNat + 8 + accOffsetNat b.specs j.val :=
+    b.validInput.accPtr_toNat (Nat.le_of_lt specLt)
+  have data : (b.dataPtr j).toNat = (b.slotPtr j.val).toNat + 88 :=
+    u64_add_toNat_noWrap (show (b.slotPtr j.val).toNat + 88 < 2 ^ 64 by omega)
+  have ixAt : b.ixSlice.ptr.toNat = ACC_MEM_LO.toNat + 8 + totalAccsBytes b.specs + 8 := by
+    have after : (afterAccsPtr ACC_MEM_LO b.specs).toNat = ACC_MEM_LO.toNat + 8 + totalAccsBytes b.specs :=
+      b.validInput.accPtr_toNat (Nat.le_refl _)
+    have no := b.validInput.noWrap
+    change (afterAccsPtr ACC_MEM_LO b.specs + 8).toNat = _
+    rw [u64_add_toNat_noWrap (show (afterAccsPtr ACC_MEM_LO b.specs).toNat + (8 : UInt64).toNat < 2 ^ 64 by
+      rw [after]; change _ + 8 < _; omega), after]
+    rfl
+  omega
+
+/-- The instruction data and the program id lie above the stack, outside all account data. -/
+theorem input_clear (b : TxSlotBundle c ms sg ix pid ms.length) :
+    (∀ x, inSpanNat b.ixSlice.ptr ix.size x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion b x) ∧
+    (∀ x, inSpanNat b.progIdPtr 32 x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion b x) ∧
+    b.progIdPtr.toNat + 32 < 2 ^ 64 ∧ b.ixSlice.ptr.toNat + ix.size < 2 ^ 64 := by
+  have above : STACK_MEM_HI.toNat ≤ b.ixSlice.ptr.toNat := b.ixSpanValid.1
+  have no := b.hB.2.2
+  have ixAt : b.ixSlice.ptr.toNat + ix.size + 32 < 2 ^ 64 := by
+    have after : (afterAccsPtr ACC_MEM_LO b.specs).toNat = ACC_MEM_LO.toNat + 8 + totalAccsBytes b.specs :=
+      b.validInput.accPtr_toNat (Nat.le_refl _)
+    have bound := b.validInput.noWrap
+    have len_ : (UInt64.ofNat ix.size).toNat = ix.size :=
+      UInt64.toNat_ofNat_of_lt' (show ix.size < 2 ^ 64 by omega)
+    change (afterAccsPtr ACC_MEM_LO b.specs + 8).toNat + _ + _ < _
+    rw [u64_add_toNat_noWrap (show (afterAccsPtr ACC_MEM_LO b.specs).toNat + (8 : UInt64).toNat < 2 ^ 64 by
+      rw [after]; change _ + 8 < _; omega), after]
+    change _ + 8 + _ + _ < _
+    omega
+  have pidAt : b.progIdPtr.toNat = b.ixSlice.ptr.toNat + ix.size := by
+    have len_ : (UInt64.ofNat ix.size).toNat = ix.size :=
+      UInt64.toNat_ofNat_of_lt' (show ix.size < 2 ^ 64 by omega)
+    change (b.ixSlice.ptr + UInt64.ofNat ix.size).toNat = _
+    rw [u64_add_toNat_noWrap (by rw [len_]; omega), len_]
+  have outside : ∀ x : Ptr, b.ixSlice.ptr.toNat ≤ x.toNat → ¬ PassedWalk.DataRegion b x := by
+    rintro x le ⟨j, full, inside⟩
+    have := data_end b full
+    unfold inSpanNat at inside
+    omega
+  refine ⟨fun x hx => ?_, fun x hx => ?_, by omega, by omega⟩
+  · unfold inSpanNat at hx
+    exact ⟨by omega, outside x hx.1⟩
+  · unfold inSpanNat at hx
+    exact ⟨by omega, outside x (by omega)⟩
+
+/-! ## Where the ask loop begins -/
+
+/-- The frame of this run: the slots, what is read before the call, and the pointers `main` computes. -/
+def ctx (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length) (run : Ptr) : Ctx n c ms sg ix pid :=
+  let b := canonical (ix := ix) bounds pid
+  let cur : Query.Cursor (Fin n) := trailingCursor b (prefixIndex n count) n
+  { b := b, x := trailingInputs c ms sg ix pid (prefixIndex n count) n, run := run, pidPtr := cur.pid,
+    ixPtr := cur.ix.ptr,
+    enough := by
+      change n + (trailingEntries c ms sg n).length = ms.length
+      simp only [trailingEntries, List.length_map, List.length_drop, List.length_finRange]
+      omega }
+
+theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
+    (full : ∀ j : Fin n, (canonical (ix := ix) bounds pid).nonDup (prefixIndex n count j) = true)
+    (long : len.toNat ≤ ix.size) (fits : Fits h room) (a : α) (time : UInt64)
+    (read : (guardedRead h.reads.specs Err.invalidAccountData h.reads.distinct h.reads.read).eval
+      (trailingInputs c ms sg ix pid (prefixIndex n count) n) = .ok a)
+    (most : (trailingInputs c ms sg ix pid (prefixIndex n count) n).rest.length ≤ h.reads.max)
+    (legs : h.reads.legFirst + (trailingInputs c ms sg ix pid (prefixIndex n count) n).rest.length * ll ≤ ix.size)
+    {w : SvmState} (above : ∀ y : Ptr, STACK_MEM_HI.toNat ≤ y.toNat →
+      w.mem y = (canonical (ix := ix) bounds pid).sPre.mem y) :
+    let b := canonical (ix := ix) bounds pid
+    let cur : Query.Cursor (Fin n) := trailingCursor b (prefixIndex n count) n
+    let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+    let run : Ptr := STACK_MEM_HI - 40 - ((UInt64.ofNat (stackSize h + room) + 7) &&& 0xFFFFFFFFFFFFFFF8)
+    let C : Ctx n c ms sg ix pid := ctx bounds count run
+    let s := loopStart h cur.slot cur.pid cur.ix.ptr cur.rest.count run a time w
+    s = { w with stackSp := run, mem := s.mem } ∧ MemStackOr b.sPre s (fun _ => False) ∧
+      AskRep h C room s s ⟨⟨a, [], h.asks.start a time⟩, 0, 0, 0⟩ := by
+  intro b cur x run C s
+  have hi : STACK_MEM_HI.toNat = 12884901888 := rfl
+  have stackFits := fits.stack
+  have runAt := run_toNat (size := stackSize h + room) stackFits
+  change run.toNat + _ + 40 ≤ _ ∧ _ at runAt
+  obtain ⟨big, eight⟩ := stackSize_ge h
+  have top : run.toNat + stackSize h ≤ STACK_MEM_HI.toNat := by omega
+  obtain ⟨changes, framed_⟩ := framed_start h cur.slot cur.pid cur.ix.ptr cur.rest.count run a time w fits top
+  change Changes { w with stackSp := run } s (inSpanNat run (stackSize h)) at changes
+  change Framed h s cur.slot cur.pid cur.ix.ptr cur.rest.count run a time at framed_
+  have frame : MemStackOr b.sPre s (fun _ => False) := by
+    intro y hy
+    have high : STACK_MEM_HI.toNat ≤ y.toNat := Nat.le_of_not_lt fun low => hy (.inl low)
+    refine (changes.mem y fun inside => ?_).trans (above y high)
+    unfold inSpanNat at inside
+    omega
+  have lengthIs : x.rest.length = (trailingEntries c ms sg n).length := rfl
+  have countIs : cur.rest.count = UInt64.ofNat x.rest.length := by
+    change UInt64.ofNat (ms.length - n) = _
+    rw [lengthIs]
+    simp only [trailingEntries, List.length_map, List.length_drop, List.length_finRange]
+  have mem : PassedWalk.Mem b (fun j => (b.acct j).data) s := PassedWalk.Mem.start frame
+  have decodes := decodeTrailing (l := len.toNat) b (prefixIndex n count) full (t := s) frame long n count
+  have declFull : ∀ q : Fin n, b.nonDup (C.decl q) = true := fun q => full q
+  have sat := ((guardedRead_eval_ok_iff _ _ _ _ x a).mp read).1
+  have roomOf : ∀ t, TableFits h t → OfferCall.Inside t (x.acct t.acc).data := by
+    intro t tf
+    obtain ⟨spec, listed, -, -, le⟩ := tf.account
+    exact Nat.le_trans le (sat _ listed).minSize_le
+  have clear := input_clear (c := c) (sg := sg) (ix := ix) (pid := pid) b
+  have static : Static h C :=
+    { declFull := declFull
+      declAcct := fun _ => rfl
+      takerRoom := roomOf _ fits.taker
+      makerRoom := roomOf _ fits.maker
+      ixClear := clear.1
+      pidClear := clear.2.1
+      pidFit := clear.2.2.1 }
+  have passedAt := fun p (lt : p < x.rest.length) =>
+    passed_at (len := len) full frame long (p := p) lt
+  have refWord : ∀ j (lt : j < h.reads.backRefs.length),
+      s.readU64 (run + UInt64.ofNat (64 + 8 * j)) = AccountView.keyPtr (b.slotPtr (C.decl h.reads.backRefs[j].2)) :=
+    framed_.refs
+  have zero : ∀ o k, o + k ≤ stackSize h → (24 ≤ o ∧ o + k ≤ 40) ∨ (48 ≤ o ∧ o + k ≤ 64) ∨ 384 ≤ o →
+      readByteArray s (run + UInt64.ofNat o) k = zeros k := framed_.zero
+  have zeroWord : ∀ o, o + 8 ≤ stackSize h → (24 ≤ o ∧ o + 8 ≤ 40) ∨ (48 ≤ o ∧ o + 8 ≤ 64) →
+      s.readU64 (run + UInt64.ofNat o) = 0 := by
+    intro o le where_
+    have z := zero o 8 le (by omega)
+    have val : (run + UInt64.ofNat o).toNat = run.toNat + o := u64_add_ofNat_toNat_noWrap (by omega)
+    have win : Window s (run + UInt64.ofNat o) (zeros 8) := by
+      have size : (zeros 8).size = 8 := rfl
+      exact ⟨by rw [size, val]; omega, by rw [size]; exact z⟩
+    have word := win.word 0 (by decide)
+    rw [show run + UInt64.ofNat o + UInt64.ofNat 0 = run + UInt64.ofNat o from UInt64.add_zero _] at word
+    rw [word]
+    decide
+  have zeroSize : zeroAt h + lr ≤ stackSize h := by
+    unfold stackSize
+    omega
+  have places : 384 + h.asks.headSize + maxOffers * h.asks.offerSize = zeroAt h := rfl
+  have fixed : Fixed h C room s := by
+    refine
+      { onStack := by change run.toNat + _ + _ ≤ _; omega
+        passed := fun p lt => ?_
+        keys := fun p lt nd => ((passedAt p lt).2.1 nd).key
+        mark := fun p lt => (passedAt p lt).1
+        next := fun p lt => (passedAt p lt).2.2
+        pidWord := framed_.pid
+        answers := framed_.answers
+        count := framed_.count.trans countIs
+        ixWord := framed_.ix
+        refs := fun j lt => ?_
+        zero := ?_
+        refPtrs := refWord
+        static := static
+        ix := ?_
+        pid := decodes.key .program trivial
+        ixRoom := legs }
+    · have eq := PassedWalk.passed_get (c := c) (ms := ms) (sg := sg) (n := n) (k := p) lt
+      change (trailingEntries c ms sg n)[p].key = _ ∧ ((trailingEntries c ms sg n)[p].dup = false → _ ∧
+        (trailingEntries c ms sg n)[p].acct = _)
+      refine ⟨by rw [eq]; rfl, fun nd => ⟨?_, by rw [eq]; rfl⟩⟩
+      exact PassedWalk.passed_full (pid := pid) bounds lt nd
+    · change readPubkey s (s.readU64 (run + UInt64.ofNat (64 + 8 * j))) = _
+      rw [refWord j lt]
+      exact decodes.key (.account h.reads.backRefs[j].2) trivial
+    · refine zero (zeroAt h) lr zeroSize (Or.inr (Or.inr ?_))
+      unfold zeroAt
+      omega
+    · have fit : b.ixSlice.ptr.toNat + ix.size < 2 ^ 64 := clear.2.2.2
+      refine ⟨fit, byteArray_ext_of_read_eq (readByteArray_size ..) fun i lt => ?_⟩
+      rw [readByteArray_size] at lt
+      change i < ix.size at lt
+      change byteArrayRead (readByteArray s b.ixSlice.ptr ix.size) i = byteArrayRead ix i
+      rw [byteArrayRead_readByteArray _ _ _ _ lt]
+      have val : (b.ixSlice.ptr + UInt64.ofNat i).toNat = b.ixSlice.ptr.toNat + i :=
+        u64_add_ofNat_toNat_noWrap (by omega)
+      have out := (clear.1 (b.ixSlice.ptr + UInt64.ofNat i) ⟨by omega, by omega⟩).1
+      rw [frame _ fun hit => hit.elim (fun low => by omega) False.elim]
+      have byte := TxBuilderAuto.readIxByte b i lt
+      exact byte
+  refine ⟨by rw [changes.frame], frame, ?_⟩
+  refine
+    { fixed := fixed
+      lastId := zeroWord 24 (by omega) (by omega)
+      used := zeroWord 32 (by omega) (by omega)
+      few := Nat.zero_le _
+      foundT := zeroWord 48 (by omega) (by omega)
+      foundM := zeroWord 56 (by omega) (by omega)
+      read := framed_.read
+      state := framed_.state
+      offers := fun j lt => ?_
+      head := zero 384 h.asks.headSize (by omega) (by omega)
+      markets := fun p lt nd => ?_
+      records := fun p lt nd => (passedAt p lt).2.1 nd
+      taker := ⟨declFull _, mem.window (declFull _)⟩
+      maker := ⟨declFull _, mem.window (declFull _)⟩
+      only := ⟨rfl, fun _ _ _ => rfl⟩ }
+  · change readByteArray s (run + UInt64.ofNat (384 + h.asks.headSize + j * h.asks.offerSize)) h.asks.offerSize =
+      zeros h.asks.offerSize
+    have one := Nat.mul_le_mul_right h.asks.offerSize (show j + 1 ≤ maxOffers from lt)
+    rw [Nat.add_one_mul] at one
+    exact zero _ _ (by omega) (by omega)
+  · have inside := (fixed.passed p lt).2 nd
+    refine ⟨inside.1, ?_⟩
+    rw [show C.x.rest[p].acct = b.acct (C.passed p lt) from inside.2]
+    exact mem.window inside.1
+
+/-- A, first half: if the checks before the loop pass, `main` goes on from a state that stands for the model's
+start; if not, it fails. -/
+theorem main_ask (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
+    (full : ∀ j : Fin n, (canonical (ix := ix) bounds pid).nonDup (prefixIndex n count j) = true)
+    (long : len.toNat ≤ ix.size) (fits : Fits h room)
+    (bounded : ∀ x : Query.Inputs (Fin n), len.toNat ≤ x.ix.size →
+      (guardedRead h.reads.specs Err.invalidAccountData h.reads.distinct h.reads.read).bounded x)
+    {st : SvmState} (same : st.mem = (serializeTx c ms sg ix pid).mem) (stack : st.stackSp = STACK_MEM_HI) :
+    let b := canonical (ix := ix) bounds pid
+    let cur : Query.Cursor (Fin n) := trailingCursor b (prefixIndex n count) n
+    let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+    let run : Ptr := STACK_MEM_HI - 40 - ((UInt64.ofNat (stackSize h + room) + 7) &&& 0xFFFFFFFFFFFFFFF8)
+    let taker := AccountView.dataPtr (cur.slot h.reads.taker.acc)
+    let maker := AccountView.dataPtr (cur.slot h.reads.maker.acc)
+    match preEval h x with
+    | .ok a => ∃ s : SvmState,
+        main h ask step top call room getClockSlot ACC_MEM_LO st =
+          afterSetup h ask step top call st.slot a cur taker maker (taker + h.reads.taker.first)
+            (maker + h.reads.maker.first) run s ∧
+        s = { st with stackSp := run, mem := s.mem } ∧ MemStackOr b.sPre s (fun _ => False) ∧
+        AskRep h (ctx (pid := pid) bounds count run) room s s ⟨⟨a, [], h.asks.start a st.slot⟩, 0, 0, 0⟩
+    | .error _ => ∃ code s', main h ask step top call room getClockSlot ACC_MEM_LO st = .err code s' := by
+  intro b cur x run taker maker
+  obtain ⟨w, shape, above, result⟩ := main_setup h ask step top call room bounds count full long fits.legs
+    fits.most fits.stack bounded same stack
+  change (match preEval h x with
+    | .ok a => main h ask step top call room getClockSlot ACC_MEM_LO st =
+        afterSetup h ask step top call st.slot a cur taker maker (taker + h.reads.taker.first)
+          (maker + h.reads.maker.first) run (loopStart h cur.slot cur.pid cur.ix.ptr cur.rest.count run a st.slot w)
+    | .error _ => ∃ code s', main h ask step top call room getClockSlot ACC_MEM_LO st = .err code s') at result
+  cases checked : preEval h x with
+  | error e =>
+    rw [checked] at result
+    exact result
+  | ok a =>
+    rw [checked] at result
+    unfold preEval at checked
+    split at checked
+    · cases checked
+    split at checked
+    · cases checked
+    rename_i many short
+    obtain ⟨asRecord, frame, rep⟩ := loop_start h room bounds count full long fits a st.slot checked
+      (Nat.le_of_not_lt many) (Nat.le_of_not_lt short) above
+    refine ⟨_, result, ?_, frame, rep⟩
+    refine asRecord.trans ?_
+    rw [shape]
+
 end LeanSVM.Verify.OfferCall.Rep
