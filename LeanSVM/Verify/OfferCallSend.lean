@@ -71,6 +71,8 @@ theorem send_ran (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.to
       -- the one call
       x.key h.asks.program ≠ pid ∧
       AfterCall base.cpiHandler (x.key h.asks.program) data (h.callAccounts x) c c₂ ∧
+      (∀ key acct, c.accts key = some acct → (∀ signer, (key, true, signer) ∉ h.callAccounts x) →
+        c₂.accts key = some acct) ∧
       (∃ made : CpiCall, post.cpiCalls = base.cpiCalls ++ [made] ∧
         made.Is (x.key h.asks.program) (h.callAccounts x) data) ∧
       -- the header of the answer
@@ -111,13 +113,13 @@ theorem send_ran (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.to
   obtain ⟨g, t, read, stored⟩ := (bind_ok_iff ..).mp sent6
   rw [InMemory.store_eq] at stored
   cases stored
-  obtain ⟨left, ⟨made, recorded, isMade⟩, -, readable, -⟩ :=
+  obtain ⟨left, stay, ⟨made, recorded, isMade⟩, -, readable, -⟩ :=
     FrameCall.ran bounds count unique aligned sized isReady called
   obtain ⟨rfl, sat, good⟩ := (FrameCall.answer_read bounds count unique long h.asks.answerSpecs _
     (h.asks.answer a.asked.read) readable (fits.answerBounded _ _ long) g).mp read
   rw [held] at left isMade
   rw [cpi] at left
-  refine ⟨t, g, ?_, left, ⟨made, ?_, isMade⟩, sat, good, ?_⟩
+  refine ⟨t, g, ?_, left, stay, ⟨made, ?_, isMade⟩, sat, good, ?_⟩
   · rw [programKey, pidKey] at differ
     simpa using differ
   · have stored := InMemory.frame t (run + 288) g

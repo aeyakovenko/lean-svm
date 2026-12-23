@@ -44,8 +44,8 @@ abbrev ctx (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (count : n ≤ ms.
     simp only [trailingInputs, trailingEntries, List.length_map, List.length_drop, List.length_finRange]
     omega
 
-/-- What holds since the start of the instruction: the accounts are as the runtime serialized them, and the call has
-room below the frame at `run`. -/
+/-- `base` is the state in which `main` has just made its frame at `run`: the accounts are as the runtime serialized
+them, and the call has room below the frame. -/
 structure Start (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (reserve : UInt64) (run : Ptr) (base : SvmState) :
     Prop where
   inputs : ∀ y : Ptr, STACK_MEM_HI.toNat ≤ y.toNat →
@@ -336,7 +336,7 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
   have unlinked : (headed h run slot a s).linkedCalleeProgs = [] := by
     rw [headed_only h asked slot]
     exact start.unlinked
-  obtain ⟨-, -, -, readable, same, -⟩ := FrameCall.ran bounds count unique aligned sized isReady called
+  obtain ⟨-, -, -, -, readable, same, -⟩ := FrameCall.ran bounds count unique aligned sized isReady called
   have full : ∀ j : Fin n, b.nonDup (prefixIndex n count j) = true := fun j =>
     (⟨bounds, unique⟩ : StrictInput.Prefix n c ms sg ix pid).full _ j.isLt
   have decodes := decode_after_call bounds readable (prefixIndex n count) full long count

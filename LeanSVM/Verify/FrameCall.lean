@@ -78,6 +78,8 @@ theorem ran (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     let passed := accounts.map fun a => (x.key a.1, a.2, false)
     -- the chain it left
     AfterCall before.cpiHandler (x.key program) bytes passed c (commitIx c ms sg after) ∧
+    (∀ key a, c.accts key = some a → (∀ signer, (key, true, signer) ∉ passed) →
+      (commitIx c ms sg after).accts key = some a) ∧
     (∃ made : CpiCall, after.cpiCalls = before.cpiCalls ++ [made] ∧ made.Is (x.key program) passed bytes) ∧
     (∀ a ∈ accounts, a.2 = true → metaIsWritable ms (x.key a.1) = true ∧ (x.acct a.1).executable = false) ∧
     -- the memory it left: queries can read the accounts, and all the rest is as before, the frame included
@@ -193,7 +195,8 @@ theorem ran (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
       rw [← is_, eq, yes]
       rfl
     · exact (len_after_writes b memory hj nodup).trans (by rw [keyJ])
-  refine ⟨?_, ⟨made, recorded.trans (congrArg (· ++ [made]) calls), ?_⟩, plain, ?_, same, frame.stack.1, frame.stack.2⟩
+  refine ⟨?_, fun key a get free => (untouched key free).trans (ready.chain.kept key a get fun none_ => nomatch none_),
+    ⟨made, recorded.trans (congrArg (· ++ [made]) calls), ?_⟩, plain, ?_, same, frame.stack.1, frame.stack.2⟩
   · exact AfterCall.of_same (fun key => ready.chain.others key (fun none_ => nomatch none_))
       ⟨u.mem, _, mem', shown, accepted, fun key free => congrArg (fun a => match a with
         | some a => a
@@ -409,7 +412,7 @@ theorem taken {γ : Type} {l : Nat} (bounds : AgaveTxBounds c ms sg ix) (count :
       (guardedRead specs err [] q).run p after = .ok g after ∧ q.eval (y (commitIx c ms sg after)) = .ok g := by
   intro p x y bytes passed allowed accepts good
   obtain ⟨after, called⟩ := runs bounds count unique aligned sized apart ready allocated base allowed accepts
-  obtain ⟨left, -, -, kept, -⟩ := ran bounds count unique aligned sized ready called
+  obtain ⟨left, -, -, -, kept, -⟩ := ran bounds count unique aligned sized ready called
   obtain ⟨sat, g, read⟩ := good _ left
   exact ⟨after, g, called,
     (answer_read bounds count unique long specs err q kept (bounded _ long) g).mpr ⟨rfl, sat, read⟩, read⟩
