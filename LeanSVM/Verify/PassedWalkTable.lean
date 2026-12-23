@@ -1,3 +1,4 @@
+import LeanSVM.Verify.PassedWalkModel
 import LeanSVM.Verify.PassedWalkRun
 import LeanSVM.Verify.CommitLift
 
