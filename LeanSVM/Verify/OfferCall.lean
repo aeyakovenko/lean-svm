@@ -50,9 +50,11 @@ structure Reads (n : Nat) (len : UInt64) (lr lm ll : Nat) (α M P L : Type) wher
   legFirst : Nat                           -- leg `i`, for the `i`-th market, starts at `legFirst + i * ll` in the data
   leg : View ll L
   size : L → UInt64                        -- 0: the market is only looked at
+  /-- How many markets may be passed, traded or only looked at, at most 16. With `takerAll` and `makerAll` all markets
+  in which either side holds a position must be passed, so two full tables of 8 need 16. -/
+  max : Nat
   takerAll : Bool := true                  -- every used record of the table must be of a passed market
   makerAll : Bool := true
-  max : Nat := 8                           -- markets passed in one instruction, at most 16
   err : UInt64 := Err.invalidArgument      -- wrong count, order or key, or no free record
 
 /-- What is asked. `σ` is what is carried from market to market (in the compiled form, at most 12 words). -/

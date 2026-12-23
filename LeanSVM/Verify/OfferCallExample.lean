@@ -53,6 +53,7 @@ def reads : Reads 5 0 56 16 8 Read Asset UInt64 UInt64 where
   legFirst := 0
   leg := View.u64 0              -- units to buy
   size units := units
+  max := 8                       -- assets in one order
   takerAll := false              -- an order need not name what the user or the quoter holds besides
   makerAll := false
 
