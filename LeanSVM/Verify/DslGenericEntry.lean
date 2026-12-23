@@ -39,6 +39,13 @@ open LeanSVM.Verify.DslCpiEffectExt LeanSVM.Verify.DslPdaExt
 theorem solanaM_pure_bind {α β : Type} (a : α) (f : α → SolanaM β) :
     (Pure.pure a >>= f) = f a := rfl
 
+/-- `solanaM_pure_bind` with a proof that is not `rfl`, so that `simp` records each use of it. With `rfl` lemmas
+    only, the kernel has to find the removed `pure`s again by comparing the two programs, and the time for that
+    doubles with each store (`lean-svm#212`). -/
+theorem solanaM_pure_bind_step {α β : Type} (a : α) (f : α → SolanaM β) : (Pure.pure a >>= f) = f a := by
+  funext s
+  rfl
+
 theorem solanaM_bind_pure {α : Type} (m : SolanaM α) :
     (m >>= Pure.pure) = m := by
   funext s
@@ -209,7 +216,7 @@ private def entryBaseDecls : Array Name :=
 
 private def entryRflLemmas : Array Name :=
   DslEvent.unrollCoreRflLemmas ++ #[
-    ``solanaM_pure_bind, ``solanaM_seqRight_eq,
+    ``solanaM_seqRight_eq,
     ``fin_cases_zero, ``fin_cases_succ, ``fin_cases_mk_zero, ``fin_cases_mk_succ,
     ``DslMultiWrite.vec3_0, ``DslMultiWrite.vec3_1, ``DslMultiWrite.vec3_2,
     ``DslMultiWrite.vec4_0, ``DslMultiWrite.vec4_1, ``DslMultiWrite.vec4_2, ``DslMultiWrite.vec4_3,
@@ -322,6 +329,29 @@ private def peelEntryToFlat (e : Expr) : MetaM (Expr × Option Expr) := do
     | none => break
   return (e, none)
 
+/-- `dsimp` to `rfl` normal form, with each `pure x >>= f` removed by `simp`, which leaves a proof step for it.
+    Returns the result and a proof of `e = result` where one of those steps was taken; the unfolding between the
+    steps is left to the kernel. -/
+private partial def reduceRecording (ctx : Simp.Context) (simprocs : Simp.SimprocsArray) (e : Expr) :
+    MetaM (Expr × Option Expr) := do
+  let mut thms : SimpTheorems := {}
+  thms ← thms.addConst ``solanaM_pure_bind_step
+  let stepCtx ← Simp.mkContext
+    (config := { zeta := false, beta := true, iota := false, proj := false, decide := false })
+    (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
+  let rec go (fuel : Nat) (e : Expr) (proof? : Option Expr) : MetaM (Expr × Option Expr) := do
+    let (e1, _) ← dsimp e ctx (simprocs := simprocs)
+    let e1 ← betaReduceFinCases e1
+    let (res, _) ← Simp.main e1 stepCtx (methods := Simp.mkDefaultMethodsCore #[])
+    let some step := res.proof? | return (e1, proof?)
+    let proof ← match proof? with
+      | none => pure step
+      | some prev => mkEqTrans prev step
+    match fuel with
+    | 0 => return (res.expr, some proof)
+    | fuel + 1 => go fuel res.expr (some proof)
+  go 16 e none
+
 /-- Core elaborator: replaces `parsePrefixStrict >>= kont` with `withPrefixFlat` in one O(1)
     proof step, then runs pure kernel-`rfl` `dsimp` + `betaReduceFinCases` to produce straight-line
     zero-allocation `SolanaM Unit` anchored to the original spec via `verifiedBody`. -/
@@ -340,23 +370,25 @@ private def unrollEntryCore (allowPeel : Bool) (extra : Array Name) (e : Expr) :
     (config := { zeta := true, beta := true, iota := true, proj := true, decide := true })
     (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
   let ty ← inferType e
-  let (e1, _) ← dsimp workExpr ctx (simprocs := #[simprocs])
-  let e1 ← betaReduceFinCases e1
+  let (e1, hBind?) ← reduceRecording ctx #[simprocs] workExpr
   let (e2, hCtrl?) ← DslEvent.lowerDslControl (base ++ autoDecls ++ extra)
-    entryRflLemmas e1
+    (entryRflLemmas.push ``solanaM_pure_bind_step) e1
   let e2 ← betaReduceFinCases e2
   let (e3, hPk?) ← DslEvent.lowerPubkeyEq4 e2
-  let hMid? ← match hCtrl?, hPk? with
-    | none, none => pure none
-    | some hC, none => pure (some hC)
-    | none, some hP => pure (some hP)
-    | some hC, some hP => pure (some (← mkEqTrans hC hP))
+  let mut hMid? : Option Expr := none
+  for h? in [hBind?, hCtrl?, hPk?] do
+    if let some h := h? then
+      hMid? ← match hMid? with
+        | none => pure (some h)
+        | some prev => pure (some (← mkEqTrans prev h))
   let proof ← match stepPrf?, hMid? with
     | some p, none => pure p
     | some p, some hM => mkEqTrans (← mkEqSymm hM) p
     | none, none => mkAppOptM ``Eq.refl #[ty, e]
     | none, some hM => mkEqSymm hM
-  mkAppOptM ``verifiedBody #[ty, e3, e, proof]
+  -- `proof` can state `workExpr = e` where `e3 = e` is wanted, equal by unfolding only. `mkAppM` would check that
+  -- with the elaborator's `isDefEq`, which does not finish on three stores; the kernel checks it anyway.
+  return mkApp4 (mkConst ``verifiedBody) ty e3 e proof
 
 /-- Elaborate with nothing left to fill in, such as the coercion of a `PdaCheck` to a `PdaGate`: the unroller only
     unfolds what is in the term. -/
