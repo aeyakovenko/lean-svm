@@ -21,7 +21,7 @@ namespace Handler
 variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
 /-- The signed call reads only the declared accounts, so the accounts after them make no difference to it. -/
-private theorem toAfterSigned_trailing {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (signer : PdaSigner ι) (a : α)
+theorem toAfterSigned_trailing {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (signer : PdaSigner ι) (a : α)
     (slot : UInt64) (new : β) (p : Query.Cursor ι) (rest : Query.Trailing) :
     spec.toAfterSigned signer a slot new { p with rest := rest } = spec.toAfterSigned signer a slot new p := by
   unfold BoundCpiSpecExt.toAfterSigned invokeBoundExt

@@ -200,18 +200,14 @@ theorem write_frame (signer : PdaSigner ι) (p : Query.Cursor ι) (s : SvmState)
   · rw [writeU64_out _ _ a _ (by omega) (by omega), writeU64_out _ _ a _ (by omega) (by omega)]
     exact hAbove a (Or.inr ha)
 
-/-- **The group signs for at most one address.** After `write`, in every memory `m` that keeps the group and what is
-    above it (so also when the CPI runs, with its other tables below), the runtime accepts the group for the key at
-    `keyPtr` iff that key is the address of the seeds and the bump. If they have no valid address (the digest is on
-    the curve), the group signs for no key. `PdaGate.signer_only` says when there is an address: after an accepted
-    check, it is the key of the checked account. -/
-theorem write_signs {l : Nat} (signer : PdaSigner ι) {x : Query.Inputs ι} {p : Query.Cursor ι} {s t : SvmState}
-    {group : Ptr} (hDec : Query.Decodes l x p s) (hFits : signer.toPdaSeeds.fits x)
+/-- What `write` leaves in memory: one group of five seeds that decodes to the seeds and the bump. -/
+private theorem write_group {l : Nat} (signer : PdaSigner ι) {x : Query.Inputs ι} {p : Query.Cursor ι}
+    {s t : SvmState} {group : Ptr} (hDec : Query.Decodes l x p s) (hFits : signer.toPdaSeeds.fits x)
     (hRoom : STACK_MEM_LO.toNat + 160 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hPtrs : signer.toPdaSeeds.ptrsAbove p s.stackSp) (hRun : signer.write p s = .ok group t)
-    {m : UInt64 → UInt8} (hMem : ∀ a : UInt64, t.stackSp.toNat ≤ a.toNat → m a = t.mem a) (keyPtr : Ptr) :
-    cpiSignedBySeeds m (pubkeyToBytes (signer.prog.get x)) keyPtr group 1 =
-      pdaMatchesBytes (signer.spec.seedList x) (signer.prog.get x) (memReadPubkey m keyPtr) := by
+    {m : UInt64 → UInt8} (hMem : ∀ a : UInt64, t.stackSp.toNat ≤ a.toNat → m a = t.mem a) :
+    group ≠ 0 ∧ memReadU64 m (group + 8) = 5 ∧ ∃ table : UInt64, table ≠ 0 ∧ memReadU64 m group = table ∧
+      decodeSignerSeedGroup m table 5 = some (signer.flatBytes x ++ [signer.bump]) := by
   have hSpLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have hLoPos : 0 < STACK_MEM_LO.toNat := by decide
   have hZero : (0 : UInt64).toNat = 0 := rfl
@@ -274,12 +270,48 @@ theorem write_signs {l : Nat} (signer : PdaSigner ι) {x : Query.Inputs ι} {p :
         exact Or.inr ⟨by omega, by omega⟩
   have hGroupNe : group ≠ 0 := ne_of_toNat_ne (by omega)
   have hTableNe : table ≠ 0 := ne_of_toNat_ne (by omega)
+  exact ⟨hGroupNe, hNum, table, hTableNe, hArr, hDecode⟩
+
+/-- **The group signs for at most one address.** After `write`, in every memory `m` that keeps the group and what is
+    above it (so also when the CPI runs, with its other tables below), the runtime accepts the group for the key at
+    `keyPtr` iff that key is the address of the seeds and the bump. If they have no valid address (the digest is on
+    the curve), the group signs for no key. `PdaGate.signer_only` says when there is an address: after an accepted
+    check, it is the key of the checked account. -/
+theorem write_signs {l : Nat} (signer : PdaSigner ι) {x : Query.Inputs ι} {p : Query.Cursor ι} {s t : SvmState}
+    {group : Ptr} (hDec : Query.Decodes l x p s) (hFits : signer.toPdaSeeds.fits x)
+    (hRoom : STACK_MEM_LO.toNat + 160 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hPtrs : signer.toPdaSeeds.ptrsAbove p s.stackSp) (hRun : signer.write p s = .ok group t)
+    {m : UInt64 → UInt8} (hMem : ∀ a : UInt64, t.stackSp.toNat ≤ a.toNat → m a = t.mem a) (keyPtr : Ptr) :
+    cpiSignedBySeeds m (pubkeyToBytes (signer.prog.get x)) keyPtr group 1 =
+      pdaMatchesBytes (signer.spec.seedList x) (signer.prog.get x) (memReadPubkey m keyPtr) := by
+  obtain ⟨hGroupNe, hNum, table, hTableNe, hArr, hDecode⟩ :=
+    signer.write_group hDec hFits hRoom hPtrs hRun hMem
   have hFlat : signer.spec.flatBytes x = signer.flatBytes x ++ [signer.bump] := rfl
   unfold cpiSignedBySeeds pdaMatchesBytes
   rw [PdaSeedSpecExt.flattenSeedBytes_seedList, hFlat, ← memReadBytes_32_eq_pubkeyToBytes_mem]
   simp only [show (1 : UInt64).toNat = 1 from rfl, cpiSignedBySeedsLoop, hNum, hArr,
     show (5 : UInt64).toNat = 5 from rfl, hDecode,
     show ∀ pk, (pubkeyToBytes pk).length = 32 from fun _ => rfl, Bool.or_false]
+  simp [hGroupNe, hTableNe, MAX_CPI_SIGNERS, MAX_PDA_SEEDS]
+
+/-- **The group is valid** where its address is off the curve, so the runtime does not reject the call for it. -/
+theorem write_valid {l : Nat} (signer : PdaSigner ι) {x : Query.Inputs ι} {p : Query.Cursor ι} {s t : SvmState}
+    {group : Ptr} (hDec : Query.Decodes l x p s) (hFits : signer.toPdaSeeds.fits x)
+    (hRoom : STACK_MEM_LO.toNat + 160 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hPtrs : signer.toPdaSeeds.ptrsAbove p s.stackSp) (hRun : signer.write p s = .ok group t)
+    {m : UInt64 → UInt8} (hMem : ∀ a : UInt64, t.stackSp.toNat ≤ a.toNat → m a = t.mem a)
+    (hOff : Ed25519.isOffCurveBytes (Sha256.hash
+      (signer.flatBytes x ++ [signer.bump] ++ pubkeyToBytes (signer.prog.get x) ++ pdaMarkerBytes)) = true)
+    (inv : CpiInvocation) (hLen : inv.seedsLen = 1) (hPtr : inv.seedsPtr = group)
+    (hCaller : inv.callerProgramId = pubkeyToBytes (signer.prog.get x)) :
+    cpiSignerSeedsValid m inv = true := by
+  obtain ⟨hGroupNe, hNum, table, hTableNe, hArr, hDecode⟩ :=
+    signer.write_group hDec hFits hRoom hPtrs hRun hMem
+  unfold cpiSignerSeedsValid
+  rw [hLen, hPtr, hCaller]
+  simp only [show (1 : UInt64).toNat = 1 from rfl, cpiSignerSeedsValidLoop, hNum, hArr,
+    show (5 : UInt64).toNat = 5 from rfl, hDecode, show ∀ pk, (pubkeyToBytes pk).length = 32 from fun _ => rfl,
+    hOff, Bool.and_true]
   simp [hGroupNe, hTableNe, MAX_CPI_SIGNERS, MAX_PDA_SEEDS]
 
 end PdaSigner

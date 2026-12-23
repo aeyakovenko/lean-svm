@@ -21,12 +21,14 @@ structure SameRecord (s t : SvmState) : Prop where
   privileges : t.callerSlotPrivileges = s.callerSlotPrivileges
   dataLens   : t.callerSlotOrigDataLens = s.callerSlotOrigDataLens
   linked     : t.linkedCalleeProgs = s.linkedCalleeProgs
+  allocated  : t.txDataAllocated = s.txDataAllocated
+  baseline   : t.cpiBaselineMem = s.cpiBaselineMem
 
-theorem SameRecord.refl (s : SvmState) : SameRecord s s := ⟨rfl, rfl, rfl, rfl⟩
+theorem SameRecord.refl (s : SvmState) : SameRecord s s := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem SameRecord.trans {s t u : SvmState} (h₁ : SameRecord s t) (h₂ : SameRecord t u) : SameRecord s u :=
   ⟨h₂.calls.trans h₁.calls, h₂.privileges.trans h₁.privileges, h₂.dataLens.trans h₁.dataLens,
-    h₂.linked.trans h₁.linked⟩
+    h₂.linked.trans h₁.linked, h₂.allocated.trans h₁.allocated, h₂.baseline.trans h₁.baseline⟩
 
 /-- Every successful run of `m` keeps the record of calls. -/
 def Quiet {α : Type} (m : SolanaM α) : Prop := ∀ s a t, m s = .ok a t → SameRecord s t
@@ -48,19 +50,19 @@ theorem pubkeyEq (a b : Ptr) : Quiet (LeanSVM.pubkeyEq a b) := of_pure (PureM.pu
 
 theorem stackAlloc (n : UInt64) : Quiet (LeanSVM.stackAlloc n) := fun _ _ _ h => by
   cases h
-  exact ⟨rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem storeU8 (p off : UInt64) (v : UInt8) : Quiet (LeanSVM.storeU8 p off v) := fun _ _ _ h => by
   cases h
-  exact ⟨rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem storeU32 (p off : UInt64) (v : UInt32) : Quiet (LeanSVM.storeU32 p off v) := fun _ _ _ h => by
   cases h
-  exact ⟨rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem storeU64 (p off v : UInt64) : Quiet (LeanSVM.storeU64 p off v) := fun _ _ _ h => by
   cases h
-  exact ⟨rfl, rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem writeTable {ι : Type} (seeds : PdaSeeds ι) (p : Query.Cursor ι) (bumpPtr : Ptr → Ptr) (bump : UInt8) :
     Quiet (seeds.writeTable p bumpPtr bump) :=
@@ -74,7 +76,7 @@ theorem writeTable {ι : Type} (seeds : PdaSeeds ι) (p : Query.Cursor ι) (bump
 private theorem writeBytes_same (s : SvmState) (p : Ptr) (bs : List UInt8) : SameRecord s (s.writeBytes p bs) := by
   induction bs generalizing s p with
   | nil => exact .refl s
-  | cons v _ ih => exact SameRecord.trans (t := s.writeU8 p v) ⟨rfl, rfl, rfl, rfl⟩ (ih _ (p + 1))
+  | cons v _ ih => exact SameRecord.trans (t := s.writeU8 p v) ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩ (ih _ (p + 1))
 
 theorem tryFind (a n b c d : UInt64) : Quiet (tryFindProgramAddress a n b c d) := by
   intro s rc t h
@@ -100,7 +102,7 @@ theorem tryFind (a n b c d : UInt64) : Quiet (tryFindProgramAddress a n b c d) :
           split at h
           · cases h
           · cases h
-            exact SameRecord.trans (t := s.writeU8 d bump) ⟨rfl, rfl, rfl, rfl⟩
+            exact SameRecord.trans (t := s.writeU8 d bump) ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
               (writeBytes_same _ c digest)
 
 theorem requireKeyFits {ι : Type} (k : Query.Key ι) (p : Query.Cursor ι) (err : UInt64) :

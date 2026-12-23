@@ -154,6 +154,93 @@ structure AtCall {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : Byte
   linked : s.linkedCalleeProgs = linked
   returned : s.cpiReturnDataHandler = returns
 
+/-- `run` of a handler, from a state `w` in which the accounts are as the transaction passed them: it stores the
+declared words, runs `after` from that state `before`, and emits the event. So it succeeds when `after` does. -/
+theorem run_from {k n : Nat} {len : UInt64} {α β : Type} (h : Handler k (Fin n) len α β)
+    (safe : h.toUpdateN.Safe) (bound : h.toUpdateN.Bounded) (bounds : AgaveTxBounds c ms sg ix) {pid : Pubkey}
+    (count : n ≤ ms.length) (full : ∀ j : Fin n, (canonical (ix := ix) (sg := sg) bounds pid).nonDup
+      (prefixIndex n count j) = true) (long : len.toNat ≤ ix.size) {v : α} {new : β}
+    (sat : ∀ p ∈ h.specs, p.2.Sat (trailingInputs c ms sg ix pid (prefixIndex n count) n) p.1)
+    (apart : ∀ p ∈ h.distinct, (trailingInputs c ms sg ix pid (prefixIndex n count) n).key p.1 ≠
+      (trailingInputs c ms sg ix pid (prefixIndex n count) n).key p.2)
+    (read : h.read.eval (trailingInputs c ms sg ix pid (prefixIndex n count) n) = .ok v)
+    (computed : (h.compute v c.slot).eval = .ok new) {w : SvmState}
+    (frame : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre w (fun _ => False)) :
+    ∃ before : SvmState, before = { w with mem := before.mem } ∧
+      MemStackOr (canonical bounds pid).sPre before
+        (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) (slotsListN k fun i => prefixIndex n count (h.targets i))) ∧
+      before = writeWordsN k (fun i => (canonical (ix := ix) (sg := sg) bounds pid).dataPtr
+        (prefixIndex n count (h.targets i))) (fun i => (h.fields i v c.slot new).words) w ∧
+      (∀ i, Contract.Fits ((canonical (ix := ix) (sg := sg) bounds pid).acct (prefixIndex n count (h.targets i))).data.size
+        (h.fields i v c.slot new).words) ∧
+      Wrote c (commitIx c ms sg before) pid
+        (List.ofFn fun i => ((trailingInputs c ms sg ix pid (prefixIndex n count) n).key (h.targets i),
+          (h.fields i v c.slot new).words)) ∧
+      ∀ done : SvmState, h.after v c.slot new
+          (trailingCursor (canonical bounds pid) (prefixIndex n count) n) before = .ok () done →
+        ∃ last : SvmState, h.run (pure c.slot) (trailingCursor (canonical bounds pid) (prefixIndex n count) n) w =
+            .ok () last ∧
+          last.cpiCalls = done.cpiCalls ∧ ∀ q, (commitIx c ms sg last).accts q = (commitIx c ms sg done).accts q := by
+  let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
+  let idx := prefixIndex n count
+  let x := trailingInputs c ms sg ix pid idx n
+  have decodes := decodeTrailing (l := len.toNat) b idx full (t := w) frame long n count
+  have readRun : h.toUpdateN.read.run (trailingCursor b idx n) w = .ok v w := by
+    rw [h.toUpdateN.read.valid decodes (bound x long)]
+    change Query.result w (h.toUpdateN.read.eval x) = .ok v w
+    have passes : h.toUpdateN.read.eval x = .ok v := (guardedRead_eval_ok_iff _ _ _ _ x v).mpr ⟨sat, apart, read⟩
+    rw [passes]
+    rfl
+  have evaluated : h.toUpdateN.eval x c.slot = .ok (fun i => (h.fields i v c.slot new).words) :=
+    (h.toUpdateN.eval_ok x c.slot _).mpr
+      ⟨long, v, (guardedRead_eval_ok_iff _ _ _ _ x v).mpr ⟨sat, apart, read⟩, new, computed, rfl⟩
+  obtain ⟨keys, each⟩ := safe x c.slot _ evaluated
+  let dirty := fun i => idx (h.targets i)
+  let before := writeWordsN k (fun i => b.dataPtr (dirty i)) (fun i => (h.fields i v c.slot new).words) w
+  have only : before = { w with mem := before.mem } := writeWordsN_mem_only w _ _ _
+  have fit : ∀ i, Contract.Fits (b.acct (dirty i)).data.size (h.fields i v c.slot new).words :=
+    fun i => (each i).2.2
+  have wrote := DslPostStage.writeWordsN_memStackOr (b := b) dirty _ w (fun _ => full _) fit
+  have saw : Saw x c ms sg ix pid := by
+    have s := Saw.of_inputs (c := c) (sg := sg) (ix := ix) (pid := pid) count
+    exact ⟨s.keys, s.acct, s.writable, s.signer, s.data, s.program⟩
+  have bytes := encode_wordsN (s := ⟨pid, ms, sg⟩) (b := b) (post := before) (fun i => full _) keys fit frame rfl
+  have written : Wrote c (commitIx c ms sg before) pid
+      (List.ofFn fun i => (x.key (h.targets i), (h.fields i v c.slot new).words)) :=
+    Wrote.of_many keys (fun i => saw.writable _ ▸ (each i).1)
+      (fun i => saw.acct _ ▸ saw.program ▸ (each i).2.1) (fun q => commitIx_of_encodes bytes q) rfl
+  have begun : MemStackOr b.sPre w (dirtyData b []) := frame.weaken fun _ none => False.elim none
+  refine ⟨before, only, DslPostStage.memStackOr_dirty_append begun wrote, rfl, fit, written, fun done stepped => ?_⟩
+  have logged := Contract.logged (h.event v c.slot new).id (h.event v c.slot new).a
+    (h.event v c.slot new).b (h.event v c.slot new).c (h.event v c.slot new).d done
+  obtain ⟨last, log, -⟩ := logged
+  have run : h.run (pure c.slot) (trailingCursor b idx n) w = .ok () last := by
+    have length : (trailingCursor b idx n).ix.len >= len := by
+      rw [ge_iff_le, UInt64.le_iff_toNat_le]
+      exact b.ixSlice_len_toNat.symm ▸ long
+    unfold Handler.run
+    have enough : SolanaM.require (decide ((trailingCursor b idx n).ix.len >= len)) Err.invalidInstructionData w =
+        .ok () w := (require_ok_iff ..).mpr ⟨decide_eq_true length, rfl⟩
+    refine (CheckedDispatch.bind_ok enough).trans ?_
+    refine (CheckedDispatch.bind_ok readRun).trans ?_
+    refine (CheckedDispatch.bind_ok (show (pure c.slot : SolanaM UInt64) w = .ok c.slot w from rfl)).trans ?_
+    refine (CheckedDispatch.bind_ok (show (h.compute v c.slot).run w = .ok new w by
+      rw [Scalar.valid, computed]
+      rfl)).trans ?_
+    rw [emitTargets_valid, wordStoresN_run]
+    change SolanaM.bind (h.after v c.slot new (trailingCursor b idx n))
+      (fun _ => (h.event v c.slot new).emit) before = .ok () last
+    exact (CheckedDispatch.bind_ok stepped).trans log.run
+  have sameCalls := (KeepsAccounts.log64 _ _ _ _ _ _ _ _ log.run).1
+  have logs : ∃ l, last = { done with logs := l } := by
+    have r := log.run
+    cases r
+    exact ⟨_, rfl⟩
+  refine ⟨last, run, sameCalls, ?_⟩
+  obtain ⟨l, same⟩ := logs
+  rw [same]
+  exact fun q => congrFun (commitIxAcctsGo_logs ms (txAccSpecs c ms sg) done l 0 ms _ _) q
+
 /-- A transaction instruction of a handler succeeds when its `after` does, and does what `after` does from the state
 with the writes. The accounts and data meet the specs as they are on the chain, `read` and `compute` succeed, and
 `safe` says that the written accounts are then distinct, writable and the program's. `after` is asked for in any
@@ -194,7 +281,6 @@ theorem works {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler 
   let S : StrictInput.Prefix n c ms sg ix d.progId := ⟨bounds, unique⟩
   let b : TxSlotBundle c ms sg ix d.progId ms.length := canonical bounds d.progId
   let idx := prefixIndex n count
-  let x := trailingInputs c ms sg ix d.progId idx n
   have full : ∀ j : Fin n, b.nonDup (idx j) = true := fun j => S.full _ j.isLt
   let st : SvmState := start c ms sg ix d.progId cpi linked returns
   have same : st.mem = b.sPre.mem := rfl
@@ -205,77 +291,25 @@ theorem works {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler 
     have v' := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix d.progId bounds)
     rwa [TxSlotBundle.specs]
   have frame : MemStackOr b.sPre w (fun _ => False) := fun a ha => (clock.mem a ha).trans (congrFun same a)
-  have decodes := decodeTrailing (l := len.toNat) b idx full (t := w) frame long n count
-  have readRun : (h c.slot).toUpdateN.read.run (trailingCursor b idx n) w = .ok v w := by
-    rw [(h c.slot).toUpdateN.read.valid decodes (bound x long)]
-    change Query.result w ((h c.slot).toUpdateN.read.eval x) = .ok v w
-    have passes : (h c.slot).toUpdateN.read.eval x = .ok v :=
-      (guardedRead_eval_ok_iff _ _ _ _ x v).mpr ⟨sat, apart, read⟩
-    rw [passes]
-    rfl
-  have evaluated : (h c.slot).toUpdateN.eval x c.slot =
-      .ok (fun i => ((h c.slot).fields i v c.slot new).words) :=
-    ((h c.slot).toUpdateN.eval_ok x c.slot _).mpr
-      ⟨long, v, (guardedRead_eval_ok_iff _ _ _ _ x v).mpr ⟨sat, apart, read⟩, new, computed, rfl⟩
-  obtain ⟨keys, each⟩ := safe x c.slot _ evaluated
-  let dirty := fun i => idx ((h c.slot).targets i)
-  let before := writeWordsN k (fun i => b.dataPtr (dirty i)) (fun i => ((h c.slot).fields i v c.slot new).words) w
-  have only : before = { w with mem := before.mem } := writeWordsN_mem_only w _ _ _
-  have fit : ∀ i, Contract.Fits (b.acct (dirty i)).data.size ((h c.slot).fields i v c.slot new).words :=
-    fun i => (each i).2.2
-  have wrote := DslPostStage.writeWordsN_memStackOr (b := b) dirty _ w (fun _ => full _) fit
-  have saw : Saw x c ms sg ix d.progId := by
-    have s := Saw.of_inputs (c := c) (sg := sg) (ix := ix) (pid := d.progId) count
-    exact ⟨s.keys, s.acct, s.writable, s.signer, s.data, s.program⟩
-  have bytes := encode_wordsN (s := ⟨d.progId, ms, sg⟩) (b := b) (post := before) (fun i => full _) keys fit frame rfl
-  have written : Wrote c (commitIx c ms sg before) d.progId
-      (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) :=
-    Wrote.of_many keys (fun i => saw.writable _ ▸ (each i).1)
-      (fun i => saw.acct _ ▸ saw.program ▸ (each i).2.1) (fun q => commitIx_of_encodes bytes q) rfl
-  have atCall : AtCall b (slotsListN k dirty)
-      (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words))
+  obtain ⟨before, only, memory, -, -, written, finish⟩ := run_from (h c.slot) safe bound bounds count full long
+    sat apart read computed frame
+  have atCall : AtCall b (slotsListN k fun i => idx ((h c.slot).targets i))
+      (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId idx n).key ((h c.slot).targets i),
+        ((h c.slot).fields i v c.slot new).words))
       cpi linked returns before := by
-    have begun : MemStackOr b.sPre w (dirtyData b []) := frame.weaken fun _ none => False.elim none
-    refine ⟨DslPostStage.memStackOr_dirty_append begun wrote, written, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨memory, written, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     all_goals rw [only, shape]
     all_goals rfl
   obtain ⟨done, stepped⟩ := after before atCall
-  have logged := Contract.logged ((h c.slot).event v c.slot new).id ((h c.slot).event v c.slot new).a
-    ((h c.slot).event v c.slot new).b ((h c.slot).event v c.slot new).c ((h c.slot).event v c.slot new).d done
-  obtain ⟨last, log, -⟩ := logged
+  obtain ⟨last, ran_, sameCalls, agree⟩ := finish done stepped
   have run : entry h getClockSlot dupErr ACC_MEM_LO st = .ok () last := by
     have route : entry h getClockSlot dupErr ACC_MEM_LO st =
         (h st.slot).run (pure st.slot) (trailingCursor b idx n) w := by
       unfold entry
       rw [withPrefixTrailing_run n dupErr _ b valid count full]
       exact CheckedDispatch.bind_ok clock.run
-    have now : st.slot = c.slot := rfl
-    have length : (trailingCursor b idx n).ix.len >= len := by
-      rw [ge_iff_le, UInt64.le_iff_toNat_le]
-      exact b.ixSlice_len_toNat.symm ▸ long
-    rw [route, now]
-    unfold Handler.run
-    have enough : SolanaM.require (decide ((trailingCursor b idx n).ix.len >= len)) Err.invalidInstructionData w =
-        .ok () w := (require_ok_iff ..).mpr ⟨decide_eq_true length, rfl⟩
-    refine (CheckedDispatch.bind_ok enough).trans ?_
-    refine (CheckedDispatch.bind_ok readRun).trans ?_
-    refine (CheckedDispatch.bind_ok (show (pure c.slot : SolanaM UInt64) w = .ok c.slot w from rfl)).trans ?_
-    refine (CheckedDispatch.bind_ok (show ((h c.slot).compute v c.slot).run w = .ok new w by
-      rw [Scalar.valid, computed]
-      rfl)).trans ?_
-    rw [emitTargets_valid, wordStoresN_run]
-    change SolanaM.bind ((h c.slot).after v c.slot new (trailingCursor b idx n))
-      (fun _ => ((h c.slot).event v c.slot new).emit) before = .ok () last
-    exact (CheckedDispatch.bind_ok stepped).trans log.run
-  have sameCalls := (KeepsAccounts.log64 _ _ _ _ _ _ _ _ log.run).1
-  have logs : ∃ l, last = { done with logs := l } := by
-    have r := log.run
-    cases r
-    exact ⟨_, rfl⟩
-  have agree : ∀ q, (commitIx c ms sg last).accts q = (commitIx c ms sg done).accts q := by
-    obtain ⟨l, same⟩ := logs
-    rw [same]
-    exact fun q => congrFun (commitIxAcctsGo_logs ms (txAccSpecs c ms sg) done l 0 ms _ _) q
+    rw [route]
+    exact ran_
   have ran : RanCalling (entry h getClockSlot dupErr) c ms sg ix d.progId (commitIx c ms sg last) done.cpiCalls :=
     ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, sameCalls⟩
   refine ⟨before, done, commitIx c ms sg last, last, atCall, stepped, ?_, run, rfl, ran, agree, rfl⟩

@@ -236,6 +236,280 @@ private theorem presented {ι : Type} (w : SvmState) (mem : Ptr → UInt8) (inv 
     obtain ⟨e, among, r, rfl⟩ := member info inside
     exact lengths e among
 
+/-- The invocation of a declared call succeeds from a state `w` that holds the instruction data at `buf`, when the
+called program accepts the call. `s` is the state after the handler's writes: `w` differs from it in the stack only.
+The signer group, if any, is given by `groups` and `count`: it must be valid, and it must sign for every account that
+the call passes as signer and that did not sign the transaction. -/
+theorem invoke_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
+    {pid program : Pubkey} {v : α} {new : β} {slot : UInt64} (bounds : AgaveTxBounds c ms sg ix)
+    (count_ : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
+    {writes : List (Pubkey × Contract.Words)} {cpi : VerifyCpiHandler}
+    (writable : ∀ i ∈ dirty, metaIsWritable ms ((canonical (ix := ix) (sg := sg) bounds pid).key i) = true)
+    (slotKey : (trailingInputs c ms sg ix pid (prefixIndex n count_) n).key spec.progSlot = program)
+    (distinct : ((spec.entries v slot new).list.map fun e =>
+      (trailingInputs c ms sg ix pid (prefixIndex n count_) n).key e.1).Nodup)
+    (privileges : ∀ e ∈ (spec.entries v slot new).list, e.2.1 = true →
+      (trailingInputs c ms sg ix pid (prefixIndex n count_) n).writable e.1 = true ∧
+        ((trailingInputs c ms sg ix pid (prefixIndex n count_) n).acct e.1).executable = false)
+    (accepts : ∀ c₁, Wrote c c₁ pid writes → Accepts cpi program (spec.data v slot new).toBytes
+      ((spec.entries v slot new).list.map fun e =>
+        ((trailingInputs c ms sg ix pid (prefixIndex n count_) n).key e.1, e.2)) c₁)
+    {s w : SvmState}
+    (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre s
+      (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty))
+    (wrote : Wrote c (commitIx c ms sg s) pid writes)
+    (sLens : s.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (handler : w.cpiHandler = cpi) (allocated : w.txDataAllocated = 0) (wBase : w.cpiBaselineMem = none)
+    (wPriv : w.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
+    (wLens : w.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = s.mem a)
+    (stackLow : STACK_MEM_LO.toNat + spec.reserve.toNat ≤ w.stackSp.toNat)
+    (stackHigh : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    {buf : Ptr} (bufAbove : w.stackSp.toNat ≤ buf.toNat)
+    (bufTop : buf.toNat + (spec.data v slot new).byteLen ≤ STACK_MEM_HI.toNat)
+    (bytes : memReadBytes w.mem buf (spec.data v slot new).byteLen = (spec.data v slot new).toBytes)
+    {groups count : Ptr}
+    (seedsValid : ∀ u, CpiInvokeAuto.CpiInvokeSpec w u
+        (CpiInvokeAuto.callArgs (w.stackSp - spec.reserve)
+          (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+            (spec.entries v slot new).list)
+          (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+            (spec.entries v slot new).list) groups count)
+        ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n).slot spec.progSlot)
+        ⟨buf, (spec.data v slot new).len⟩
+        (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+          (spec.entries v slot new).list)
+        (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+          (spec.entries v slot new).list) →
+      cpiSignerSeedsValid u.mem ((CpiInvokeAuto.callArgs (w.stackSp - spec.reserve)
+        (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+          (spec.entries v slot new).list)
+        (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+          (spec.entries v slot new).list) groups count).inv u) = true)
+    (signs : ∀ u : SvmState, (∀ a : Ptr, w.stackSp.toNat ≤ a.toNat → u.mem a = w.mem a) →
+      u.callerProgramId = w.callerProgramId → ∀ e ∈ (spec.entries v slot new).list, e.2.2 = true →
+        (trailingInputs c ms sg ix pid (prefixIndex n count_) n).key e.1 ∈ sg ∨
+          cpiSignedBySeeds u.mem u.callerProgramId
+            ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n).slot e.1).keyPtr
+            groups count = true) :
+    ∃ t, CpiInvokeAuto.invokeSigned spec.reserve
+      ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n).slot spec.progSlot)
+      ⟨buf, (spec.data v slot new).len⟩
+      (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+        (spec.entries v slot new).list)
+      (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+        (spec.entries v slot new).list) groups count w = .ok () t := by
+  let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
+  let idx := prefixIndex n count_
+  let x := trailingInputs c ms sg ix pid idx n
+  let p : Query.Cursor (Fin n) := trailingCursor b idx n
+  let es := (spec.entries v slot new).list
+  let data := spec.data v slot new
+  have S : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
+  have full : ∀ j : Fin n, b.nonDup (idx j) = true := fun j => S.full _ j.isLt
+  have few : es.length ≤ 255 := by
+    have indices : (es.map fun e => e.1.val).Nodup := by
+      have keys : (es.map fun e => x.key e.1).Nodup := distinct
+      refine List.pairwise_map.mpr ((List.pairwise_map.mp keys).imp fun differ same => differ ?_)
+      rw [Fin.ext same]
+    have := nodup_length_le n _ indices fun a member => by
+      obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
+      exact e.1.isLt
+    rw [List.length_map] at this
+    have := bounds.1
+    omega
+  have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  have stackSmall : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
+  have low : 0 < STACK_MEM_LO.toNat := by decide
+  have above : ∀ i, ACC_MEM_LO.toNat ≤ (p.slot i).toNat ∧ (p.slot i).toNat + 88 ≤ 2 ^ 64 := fun i => by
+    have info := b.slot_info (full i)
+    refine ⟨info.1, ?_⟩
+    have := info.2.1
+    change (b.slotPtr (idx i).val).toNat + 88 ≤ 2 ^ 64
+    omega
+  have window : ∀ i, AccWindow (p.slot i) := fun i => (slot_accPtrOk b (full i)).toWindow
+  have keyHere : ∀ i, accKey s (p.slot i) = x.key i := fun i =>
+    (b.slot_hdr_info_of_unchanged (full i) (b.hdr_unchanged_of_inDirtyDataSlots memory (full i))).1
+  have size : ∀ i, (b.acct (idx i)).data.size < 2 ^ 64 := fun i => slot_size_lt64 b (idx i)
+  have priv_ : ∀ i, w.callerSlotPrivileges (p.slot i + ABI.accLamportsOffset) =
+      some (decide (x.key i ∈ sg), metaIsWritable ms (x.key i)) := fun i => by
+    rw [wPriv]
+    exact b.bundle_callerSlotPrivileges_at (full i)
+  have caller : ∀ i, CallerAccount w (p.slot i) := fun i => by
+    refine ⟨(above i).1, (above i).2, ?_⟩
+    rw [priv_ i]
+    simp
+  have consistent : ∀ i (flag : Bool), (!flag || !(x.acct i).executable) = true →
+      AgaveAuto.CallerSlotConsistent w (p.slot i) flag := fun i flag free => by
+    have before : AgaveAuto.CallerSlotConsistent s (p.slot i) flag :=
+      (CpiCallerTransport.callerSlotCert_of_serialized b (full i) free).of_memStackOr sLens memory
+        fun _ inside => CpiCallerTransport.not_callerHeaderByte_of_inDirtyDataSlots b inside
+    unfold AgaveAuto.CallerSlotConsistent at before ⊢
+    rw [wLens, ← sLens]
+    change _ ∨ _
+    rcases before with ⟨_, none⟩ | ⟨slot_, _, free_, key, lamports, found⟩
+    · exact Or.inl ⟨none w.mem keep, fun mem same => none mem fun a far => (same a far).trans (keep a far)⟩
+    · exact Or.inr ⟨slot_, found w.mem keep, free_, key, lamports, fun mem same =>
+        found mem fun a far => (same a far).trans (keep a far)⟩
+  have viewsKeys : (toAccountViews p es).map (accKey w) = es.map fun e => x.key e.1 := by
+    unfold toAccountViews
+    rw [List.map_map]
+    refine List.map_congr_left fun e _ => ?_
+    refine (SplTokenSpecs.key_eq_abv _ (above e.1).1 ?_ fun a far => keep a (by omega)).trans (keyHere e.1)
+    have := (b.slot_info (full e.1)).2.1
+    change (b.slotPtr (idx e.1).val).toNat + 88 < 2 ^ 64
+    omega
+  have small : ∀ i, (p.slot i).toNat + 88 < 2 ^ 64 := fun i => by
+    have := (b.slot_info (full i)).2.1
+    change (b.slotPtr (idx i).val).toNat + 88 < 2 ^ 64
+    omega
+  obtain ⟨u, t, run, -⟩ := CpiInvokeAuto.CpiMarshalForward.invokeSigned_forward (reserve := spec.reserve) (s := w)
+    (program := p.slot spec.progSlot) (ix := ⟨buf, data.len⟩)
+    (entries := toMetaEntries p es) (views := toAccountViews p es) (groups := groups) (count := count)
+    sized.aligned (by
+      have := sized.sized v slot new
+      simp only [toMetaEntries, toAccountViews, List.length_map]
+      change 40 + 16 * es.length + 56 * es.length ≤ spec.reserve.toNat
+      change 40 + 72 * es.length ≤ spec.reserve.toNat at this
+      omega) ⟨by omega, by omega⟩ (UInt64.lt_iff_toNat_lt.mpr (by omega)) (by
+      simp only [toMetaEntries, List.length_map]
+      exact few) (by
+      simp only [toAccountViews, List.length_map]
+      exact few) (fun m member => by
+      obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
+      dsimp only
+      constructor
+      all_goals
+        split
+        all_goals decide) seedsValid (fun m member => by
+      obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
+      exact window e.1) (fun a member => by
+      obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
+      exact window e.1) (viewsKeys.symm ▸ distinct) (fun q wire m member => by
+      obtain ⟨e, inside, rfl⟩ := List.mem_map.mp member
+      have view : p.slot e.1 ∈ toAccountViews p es := List.mem_map.mpr ⟨e, inside, rfl⟩
+      have allowed := privileges e inside
+      refine ⟨p.slot e.1, view, rfl, consistent e.1 _ ?_, fun wants => ?_, fun wants => ?_⟩
+      · cases flag : e.2.1 with
+        | false => rfl
+        | true =>
+          rw [(allowed flag).2]
+          rfl
+      · cases flag : e.2.1 with
+        | false =>
+          dsimp only at wants
+          rw [flag] at wants
+          exact absurd rfl wants
+        | true =>
+          unfold SplTokenSpecs.accCallerWritable
+          rw [priv_ e.1]
+          exact (allowed flag).1
+      · cases flag : e.2.2 with
+        | false =>
+          dsimp only at wants
+          rw [flag] at wants
+          exact absurd rfl wants
+        | true =>
+          refine (signs q wire.above wire.caller e inside flag).imp_left fun signed => ?_
+          unfold SplTokenSpecs.accCallerSigner
+          rw [priv_ e.1]
+          exact decide_eq_true signed)
+    (fun q _ _ _ some_ => by
+      rename_i held _
+      rw [held, wBase] at some_
+      cases some_) (fun q wire => by
+      intro _
+      have high_ : ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → q.mem a = s.mem a := fun a far =>
+        (wire.above a (by omega)).trans (keep a (by omega))
+      have read : ∀ (a : Ptr) (m : Nat), ACC_MEM_LO.toNat ≤ a.toNat → a.toNat + m < 2 ^ 64 →
+          memReadBytes q.mem a m = memReadBytes s.mem a m := fun a m far fit =>
+        memReadBytes_congr_ext fit fun k inside => high_ _ (by
+          rw [add_ofNat_toNat_ext (by omega)]
+          omega)
+      have word : ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → a.toNat + 8 < 2 ^ 64 →
+          memReadU64 q.mem a = s.readU64 a := fun a far fit =>
+        SplTokenSpecs.memReadU64_eq_of_span (by omega) fun k inside => high_ k (by
+          have := inside.1
+          omega)
+      have pubkey : ∀ a : Ptr, memReadBytes s.mem a 32 = pubkeyToBytes (readPubkey s a) := fun a => by
+        rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadPubkey_eq_readPubkey]
+      have field : ∀ i (off : Ptr) (k : Nat), off.toNat = k → k ≤ 88 →
+          (p.slot i + off).toNat = (p.slot i).toNat + k := fun i off k is fit => by
+        have := small i
+        rw [u64_add_toNat_noWrap (by omega), is]
+      have dataAt : ∀ i, (AccountView.dataPtr (p.slot i)).toNat = (p.slot i).toNat + 88 := fun i =>
+        dataPtr_toNat_of_lt (by
+          have := (b.slot_info (full i)).2.1
+          change (b.slotPtr (idx i).val).toNat + 88 < 2 ^ 64
+          omega)
+      have header : ∀ i, AccMemUnchanged b.sPre s (p.slot i) 88 := fun i =>
+        b.hdr_unchanged_of_inDirtyDataSlots memory (full i)
+      have length : ∀ i, s.readU64 (p.slot i + ABI.accDataLenOffset) = UInt64.ofNat (b.acct (idx i)).data.size :=
+        fun i => (b.slot_hdr_info_of_unchanged (full i) (header i)).2.2.1
+      have dataLen_ : ∀ i, w.readU64 (p.slot i + ABI.accDataLenOffset) =
+          s.readU64 (p.slot i + ABI.accDataLenOffset) := fun i =>
+        (SplTokenSpecs.accHeader_eq_of_above (above i).1 (small i) fun a far => keep a (by omega)).1
+      have shown : ∀ e ∈ es, ∀ r, cpiSnapshot q.mem (expectedCpiInfo w r (p.slot e.1)) =
+          CpiAccountSnapshot.of ((commitIx c ms sg s).acctOrEmpty (x.key e.1)) := fun e _ r =>
+        slot_snapshot b (idx e.1) (full e.1) memory
+          (fun readonly member => absurd (readonly.symm.trans (writable _ member)) (by decide))
+          (fun a far => keep a (by omega)) high_ r
+      have keyOf : ∀ i, memReadBytes q.mem (AccountView.keyPtr (p.slot i)) 32 = pubkeyToBytes (x.key i) := fun i => by
+        have far := (above i).1
+        have := small i
+        have at8 : (AccountView.keyPtr (p.slot i)).toNat = (p.slot i).toNat + 8 := keyPtr_toNat_of_lt (by omega)
+        rw [read _ 32 (by omega) (by omega), pubkey]
+        exact congrArg pubkeyToBytes (keyHere i)
+      have dataShown : memReadBytes q.mem buf data.len.toNat = data.toBytes := by
+        have dataTop : buf.toNat + data.byteLen ≤ STACK_MEM_HI.toNat := bufTop
+        have lengths_ : data.len.toNat = data.byteLen := by
+          rw [data.lenEq]
+          change (UInt64.ofNat data.byteLen).toNat = data.byteLen
+          rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt]
+          omega
+        rw [lengths_]
+        refine (memReadBytes_congr_ext ?_ fun k inside => wire.above _ ?_).trans bytes
+        · omega
+        · rw [add_ofNat_toNat_ext (by omega)]
+          omega
+      have lengthsShown : ∀ e ∈ es, w.readU64 (p.slot e.1 + ABI.accDataLenOffset) =
+          memReadU64 q.mem (p.slot e.1 + ABI.accLamportsOffset + 8) := fun e _ => by
+        have far := (above e.1).1
+        have := small e.1
+        have at80 : (p.slot e.1 + ABI.accDataLenOffset).toNat = (p.slot e.1).toNat + 80 :=
+          field e.1 _ 80 rfl (by omega)
+        rw [show p.slot e.1 + ABI.accLamportsOffset + 8 = p.slot e.1 + ABI.accDataLenOffset by
+          rw [u64_add_assoc_ext]
+          rfl, word _ (by omega) (by omega), dataLen_]
+      have presents := presented w q.mem ((CpiInvokeAuto.callArgs (w.stackSp - spec.reserve) (toMetaEntries p es)
+          (toAccountViews p es) groups count).inv q) p.slot x.key (commitIx c ms sg s) es
+        (CpiInvokeAuto.callArgs (w.stackSp - spec.reserve) (toMetaEntries p es)
+          (toAccountViews p es) groups count).infosPtr (program := program) (data := data.toBytes)
+        (by
+          have far := (above spec.progSlot).1
+          have := small spec.progSlot
+          have at32 : (AccountView.keyPtr (p.slot spec.progSlot)).toNat = (p.slot spec.progSlot).toNat + 8 :=
+            keyPtr_toNat_of_lt (by omega)
+          rw [wire.programPtr, read _ 32 (by omega) (by omega), pubkey]
+          exact congrArg pubkeyToBytes ((keyHere _).trans slotKey))
+        (by
+          rw [wire.dataPtr, wire.dataLen]
+          exact dataShown)
+        wire.metas wire.infos (fun e _ => keyOf e.1) shown (fun e _ => caller e.1) lengthsShown
+      obtain ⟨mem', accepted, lengths, committed, budget⟩ :=
+        accepts _ wrote q.mem _ presents
+      refine ⟨mem', lengths, ?_, fun _ _ => committed, ?_⟩
+      · change w.cpiHandler q.mem _ = _
+        rw [handler]
+        exact accepted
+      · change w.txDataAllocated ≤ w.txDataAllocated + _ ∧ w.txDataAllocated + _ ≤ _
+        rw [allocated, UInt64.zero_add]
+        exact ⟨UInt64.le_iff_toNat_le.mpr (Nat.zero_le _), UInt64.le_iff_toNat_le.mpr budget⟩)
+    (fun a member => by
+      obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
+      exact caller e.1)
+  exact ⟨t, run⟩
+
 /-- The call step succeeds in the state `works` leaves `after` in, when the called program accepts the call. -/
 private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
     {pid program : Pubkey} {v : α} {new : β} {slot : UInt64} (target : spec.target = .const program)
@@ -279,6 +553,7 @@ private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
     omega
   have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have stackSmall : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
+  have low : 0 < STACK_MEM_LO.toNat := by decide
   have stack : s.stackSp = STACK_MEM_HI - 40 := at_.stack
   have stackNat : s.stackSp.toNat = STACK_MEM_HI.toNat - 40 := by
     rw [stack]
@@ -288,14 +563,6 @@ private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
   have top : (STACK_MEM_HI - 40).toNat = STACK_MEM_HI.toNat - 40 := by decide
   have none_ : (PdaSpecN.optReserve (none : Option (PdaSpecN (Fin n)))).toNat = 0 := rfl
   rw [top, none_] at room
-  have big : 40 ≤ STACK_MEM_HI.toNat := by decide
-  have above : ∀ i, ACC_MEM_LO.toNat ≤ (p.slot i).toNat ∧ (p.slot i).toNat + 88 ≤ 2 ^ 64 := fun i => by
-    have info := b.slot_info (full i)
-    refine ⟨info.1, ?_⟩
-    have := info.2.1
-    change (b.slotPtr (idx i).val).toNat + 88 ≤ 2 ^ 64
-    omega
-  have window : ∀ i, AccWindow (p.slot i) := fun i => (slot_accPtrOk b (full i)).toWindow
   have keyHere : ∀ i, accKey s (p.slot i) = x.key i := fun i =>
     (b.slot_hdr_info_of_unchanged (full i) (b.hdr_unchanged_of_inDirtyDataSlots at_.memory (full i))).1
   have targetOk : requireProgTarget (p.slot spec.progSlot) spec.target p spec.err s = .ok () s := by
@@ -318,9 +585,6 @@ private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
       change 0 + data.byteLen < 2 ^ 64
       omega)
   rw [u64_add_0] at bytes kept
-  have wPriv : w.callerSlotPrivileges = b.sPre.callerSlotPrivileges := privs.trans at_.privileges
-  have wLens : w.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens := lens.trans at_.lens
-  have wBase : w.cpiBaselineMem = none := base.trans at_.baseline
   have wNat : w.stackSp.toNat = STACK_MEM_HI.toNat - 40 - spec.ixReserve.toNat := by
     rw [sp]
     change (s.stackSp - spec.ixReserve).toNat = _
@@ -328,186 +592,14 @@ private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
   have keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = s.mem a := fun a far => by
     refine kept a (Or.inr ?_)
     omega
-  have low : 0 < STACK_MEM_LO.toNat := by decide
-  have size : ∀ i, (b.acct (idx i)).data.size < 2 ^ 64 := fun i => slot_size_lt64 b (idx i)
-  have priv_ : ∀ i, w.callerSlotPrivileges (p.slot i + ABI.accLamportsOffset) =
-      some (decide (x.key i ∈ sg), metaIsWritable ms (x.key i)) := fun i => by
-    rw [wPriv]
-    exact b.bundle_callerSlotPrivileges_at (full i)
-  have caller : ∀ i, CallerAccount w (p.slot i) := fun i => by
-    refine ⟨(above i).1, (above i).2, ?_⟩
-    rw [priv_ i]
-    simp
-  have consistent : ∀ i (flag : Bool), (!flag || !(x.acct i).executable) = true →
-      AgaveAuto.CallerSlotConsistent w (p.slot i) flag := fun i flag free => by
-    have before : AgaveAuto.CallerSlotConsistent s (p.slot i) flag :=
-      (CpiCallerTransport.callerSlotCert_of_serialized b (full i) free).of_memStackOr at_.lens at_.memory
-        fun _ inside => CpiCallerTransport.not_callerHeaderByte_of_inDirtyDataSlots b inside
-    unfold AgaveAuto.CallerSlotConsistent at before ⊢
-    rw [lens]
-    change _ ∨ _
-    rcases before with ⟨_, none⟩ | ⟨slot_, _, free_, key, lamports, found⟩
-    · exact Or.inl ⟨none w.mem keep, fun mem same => none mem fun a far => (same a far).trans (keep a far)⟩
-    · exact Or.inr ⟨slot_, found w.mem keep, free_, key, lamports, fun mem same =>
-        found mem fun a far => (same a far).trans (keep a far)⟩
-  have viewsKeys : (toAccountViews p es).map (accKey w) = es.map fun e => x.key e.1 := by
-    unfold toAccountViews
-    rw [List.map_map]
-    refine List.map_congr_left fun e _ => ?_
-    refine (SplTokenSpecs.key_eq_abv _ (above e.1).1 ?_ fun a far => keep a (by omega)).trans (keyHere e.1)
-    have := (b.slot_info (full e.1)).2.1
-    change (b.slotPtr (idx e.1).val).toNat + 88 < 2 ^ 64
-    omega
-  have small : ∀ i, (p.slot i).toNat + 88 < 2 ^ 64 := fun i => by
-    have := (b.slot_info (full i)).2.1
-    change (b.slotPtr (idx i).val).toNat + 88 < 2 ^ 64
-    omega
-  obtain ⟨u, t, run, -⟩ := CpiInvokeAuto.CpiMarshalForward.invokeSigned_forward (reserve := spec.reserve) (s := w)
-    (program := p.slot spec.progSlot) (ix := ⟨s.stackSp - spec.ixReserve, data.len⟩)
-    (entries := toMetaEntries p es) (views := toAccountViews p es) (groups := 0) (count := 0)
-    sized.aligned (by
-      have := sized.sized v slot new
-      simp only [toMetaEntries, toAccountViews, List.length_map]
-      change 40 + 16 * es.length + 56 * es.length ≤ spec.reserve.toNat
-      change 40 + 72 * es.length ≤ spec.reserve.toNat at this
-      omega) ⟨by omega, by omega⟩ (UInt64.lt_iff_toNat_lt.mpr (by omega)) (by
-      simp only [toMetaEntries, List.length_map]
-      exact few) (by
-      simp only [toAccountViews, List.length_map]
-      exact few) (fun m member => by
-      obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
-      dsimp only
-      constructor
-      all_goals
-        split
-        all_goals decide) (fun _ _ => cpiSignerSeedsValid_of_zero _ _ rfl) (fun m member => by
-      obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
-      exact window e.1) (fun a member => by
-      obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
-      exact window e.1) (viewsKeys.symm ▸ distinct) (fun q _ m member => by
-      obtain ⟨e, inside, rfl⟩ := List.mem_map.mp member
-      have view : p.slot e.1 ∈ toAccountViews p es := List.mem_map.mpr ⟨e, inside, rfl⟩
-      have allowed := privileges e inside
-      refine ⟨p.slot e.1, view, rfl, consistent e.1 _ ?_, fun wants => ?_, fun wants => Or.inl ?_⟩
-      · cases flag : e.2.1 with
-        | false => rfl
-        | true =>
-          rw [(allowed.1 flag).2]
-          rfl
-      · cases flag : e.2.1 with
-        | false =>
-          dsimp only at wants
-          rw [flag] at wants
-          exact absurd rfl wants
-        | true =>
-          unfold SplTokenSpecs.accCallerWritable
-          rw [priv_ e.1]
-          exact (allowed.1 flag).1
-      · cases flag : e.2.2 with
-        | false =>
-          dsimp only at wants
-          rw [flag] at wants
-          exact absurd rfl wants
-        | true =>
-          unfold SplTokenSpecs.accCallerSigner
-          rw [priv_ e.1]
-          exact decide_eq_true (allowed.2 flag))
-    (fun q _ _ _ some_ => by
-      rename_i held _
-      rw [held, wBase] at some_
-      cases some_) (fun q wire => by
-      intro _
-      have high_ : ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → q.mem a = s.mem a := fun a far =>
-        (wire.above a (by omega)).trans (keep a (by omega))
-      have read : ∀ (a : Ptr) (m : Nat), ACC_MEM_LO.toNat ≤ a.toNat → a.toNat + m < 2 ^ 64 →
-          memReadBytes q.mem a m = memReadBytes s.mem a m := fun a m far fit =>
-        memReadBytes_congr_ext fit fun k inside => high_ _ (by
-          rw [add_ofNat_toNat_ext (by omega)]
-          omega)
-      have word : ∀ a : Ptr, ACC_MEM_LO.toNat ≤ a.toNat → a.toNat + 8 < 2 ^ 64 →
-          memReadU64 q.mem a = s.readU64 a := fun a far fit =>
-        SplTokenSpecs.memReadU64_eq_of_span (by omega) fun k inside => high_ k (by
-          have := inside.1
-          omega)
-      have pubkey : ∀ a : Ptr, memReadBytes s.mem a 32 = pubkeyToBytes (readPubkey s a) := fun a => by
-        rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadPubkey_eq_readPubkey]
-      have field : ∀ i (off : Ptr) (k : Nat), off.toNat = k → k ≤ 88 →
-          (p.slot i + off).toNat = (p.slot i).toNat + k := fun i off k is fit => by
-        have := small i
-        rw [u64_add_toNat_noWrap (by omega), is]
-      have dataAt : ∀ i, (AccountView.dataPtr (p.slot i)).toNat = (p.slot i).toNat + 88 := fun i =>
-        dataPtr_toNat_of_lt (by
-          have := (b.slot_info (full i)).2.1
-          change (b.slotPtr (idx i).val).toNat + 88 < 2 ^ 64
-          omega)
-      have header : ∀ i, AccMemUnchanged b.sPre s (p.slot i) 88 := fun i =>
-        b.hdr_unchanged_of_inDirtyDataSlots at_.memory (full i)
-      have length : ∀ i, s.readU64 (p.slot i + ABI.accDataLenOffset) = UInt64.ofNat (b.acct (idx i)).data.size :=
-        fun i => (b.slot_hdr_info_of_unchanged (full i) (header i)).2.2.1
-      have dataLen_ : ∀ i, w.readU64 (p.slot i + ABI.accDataLenOffset) =
-          s.readU64 (p.slot i + ABI.accDataLenOffset) := fun i =>
-        (SplTokenSpecs.accHeader_eq_of_above (above i).1 (small i) fun a far => keep a (by omega)).1
-      have shown : ∀ e ∈ es, ∀ r, cpiSnapshot q.mem (expectedCpiInfo w r (p.slot e.1)) =
-          CpiAccountSnapshot.of ((commitIx c ms sg s).acctOrEmpty (x.key e.1)) := fun e _ r =>
-        slot_snapshot b (idx e.1) (full e.1) at_.memory
-          (fun readonly member => absurd (readonly.symm.trans (writable _ member)) (by decide))
-          (fun a far => keep a (by omega)) high_ r
-      have keyOf : ∀ i, memReadBytes q.mem (AccountView.keyPtr (p.slot i)) 32 = pubkeyToBytes (x.key i) := fun i => by
-        have far := (above i).1
-        have := small i
-        have at8 : (AccountView.keyPtr (p.slot i)).toNat = (p.slot i).toNat + 8 := keyPtr_toNat_of_lt (by omega)
-        rw [read _ 32 (by omega) (by omega), pubkey]
-        exact congrArg pubkeyToBytes (keyHere i)
-      have dataShown : memReadBytes q.mem (s.stackSp - spec.ixReserve) data.len.toNat = data.toBytes := by
-        have count_ : data.len.toNat = data.byteLen := by
-          rw [data.lenEq]
-          change (UInt64.ofNat data.byteLen).toNat = data.byteLen
-          rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt]
-          have := spec.ixReserve.toNat_lt
-          omega
-        rw [count_]
-        refine (memReadBytes_congr_ext ?_ fun k inside => wire.above _ ?_).trans bytes
-        · omega
-        · rw [add_ofNat_toNat_ext (by omega), wNat, bufNat]
-          omega
-      have lengthsShown : ∀ e ∈ es, w.readU64 (p.slot e.1 + ABI.accDataLenOffset) =
-          memReadU64 q.mem (p.slot e.1 + ABI.accLamportsOffset + 8) := fun e _ => by
-        have far := (above e.1).1
-        have := small e.1
-        have at80 : (p.slot e.1 + ABI.accDataLenOffset).toNat = (p.slot e.1).toNat + 80 :=
-          field e.1 _ 80 rfl (by omega)
-        rw [show p.slot e.1 + ABI.accLamportsOffset + 8 = p.slot e.1 + ABI.accDataLenOffset by
-          rw [u64_add_assoc_ext]
-          rfl, word _ (by omega) (by omega), dataLen_]
-      have presents := presented w q.mem ((CpiInvokeAuto.callArgs (w.stackSp - spec.reserve) (toMetaEntries p es)
-          (toAccountViews p es) 0 0).inv q) p.slot x.key (commitIx c ms sg s) es
-        (CpiInvokeAuto.callArgs (w.stackSp - spec.reserve) (toMetaEntries p es)
-          (toAccountViews p es) 0 0).infosPtr (program := program) (data := data.toBytes)
-        (by
-          have far := (above spec.progSlot).1
-          have := small spec.progSlot
-          have at32 : (AccountView.keyPtr (p.slot spec.progSlot)).toNat = (p.slot spec.progSlot).toNat + 8 :=
-            keyPtr_toNat_of_lt (by omega)
-          rw [wire.programPtr, read _ 32 (by omega) (by omega), pubkey]
-          exact congrArg pubkeyToBytes ((keyHere _).trans slotKey))
-        (by
-          rw [wire.dataPtr, wire.dataLen]
-          exact dataShown)
-        wire.metas wire.infos (fun e _ => keyOf e.1) shown (fun e _ => caller e.1) lengthsShown
-      obtain ⟨mem', accepted, lengths, committed, budget⟩ :=
-        accepts _ at_.wrote q.mem _ presents
-      refine ⟨mem', lengths, ?_, fun _ _ => committed, ?_⟩
-      · rw [handler]
-        change s.cpiHandler q.mem _ = _
-        rw [at_.handler]
-        exact accepted
-      · rw [alloc]
-        change s.txDataAllocated ≤ s.txDataAllocated + _ ∧ s.txDataAllocated + _ ≤ _
-        rw [at_.allocated, UInt64.zero_add]
-        exact ⟨UInt64.le_iff_toNat_le.mpr (Nat.zero_le _), UInt64.le_iff_toNat_le.mpr budget⟩)
-    (fun a member => by
-      obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
-      exact caller e.1)
+  obtain ⟨t, run⟩ := invoke_step sized bounds count unique writable slotKey distinct
+    (fun e inside => (privileges e inside).1) accepts at_.memory at_.wrote at_.lens (w := w)
+    (handler.trans at_.handler) (alloc.trans at_.allocated) (base.trans at_.baseline)
+    (privs.trans at_.privileges) (lens.trans at_.lens) keep (by omega) (by omega)
+    (buf := s.stackSp - spec.ixReserve) (by omega) (by
+      have := sized.ixFits v slot new
+      omega) bytes (groups := 0) (count := 0) (fun _ _ => cpiSignerSeedsValid_of_zero _ _ rfl)
+    (fun _ _ _ e inside signs => Or.inl ((privileges e inside).2 signs))
   refine ⟨t, ?_⟩
   have body : spec.toAfter v slot new p s =
       (requireProgTarget (p.slot spec.progSlot) spec.target p spec.err >>= fun _ =>

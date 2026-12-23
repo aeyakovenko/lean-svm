@@ -100,6 +100,7 @@ import LeanSVM.Verify.TransactionTransferTest
 import LeanSVM.Verify.TransactionVaultTest
 import LeanSVM.Verify.TransactionHandlerSignedTest
 import LeanSVM.Verify.TransactionHandlerSignedRunTest
+import LeanSVM.Verify.TransactionHandlerSignedWorksTest
 import LeanSVM.Verify.TransactionVaultRunTest
 import LeanSVM.Compiler.DataLenBoundsVCTest
 import LeanSVM.Compiler.DataLenBoundsCpiTest

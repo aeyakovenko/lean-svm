@@ -31,7 +31,7 @@ private theorem _root_.LeanSVM.Verify.Query.Key.fits_congr (k : Query.Key ι) {x
     exact hk
 
 /-- Bounds depend only on account sizes and the instruction. -/
-private theorem PdaSeeds.fits_congr (seeds : PdaSeeds ι) {x y : Query.Inputs ι}
+theorem PdaSeeds.fits_congr (seeds : PdaSeeds ι) {x y : Query.Inputs ι}
     (hSize : ∀ i, (y.acct i).data.size = (x.acct i).data.size) (hIx : y.ix = x.ix) (h : seeds.fits x) :
     seeds.fits y := by
   have hKey : ∀ k : Query.Key ι, k.fits x → k.fits y := fun k hk => k.fits_congr hSize hk
@@ -49,7 +49,7 @@ private theorem PdaSeeds.fits_congr (seeds : PdaSeeds ι) {x y : Query.Inputs ι
   exact ⟨hKey _ h.1, hItem _ h.2.1, hItem _ h.2.2.1, hItem _ h.2.2.2⟩
 
 /-- The state decodes the same after more writes to stack memory. -/
-private theorem decodes_mid (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
+theorem decodes_mid (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
     (full : ∀ i, b.nonDup (index i) = true) {dirty : List (Fin ms.length)} {s s1 : SvmState}
     (hFrame : MemStackOr b.sPre s (dirtyData b dirty)) (hStack : MemStackOr s s1 (fun _ => False)) :
     Query.Decodes 0 (midInputs b index s) (Query.slotCursor b index) s1 := by

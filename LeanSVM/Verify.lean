@@ -239,6 +239,7 @@ import LeanSVM.Verify.DslPdaSigner
 import LeanSVM.Verify.DslPdaSignerRun
 import LeanSVM.Verify.SignedHandlerForm
 import LeanSVM.Verify.TransactionHandlerSigned
+import LeanSVM.Verify.TransactionHandlerSignedWorks
 import LeanSVM.Verify.DslQuiet
 import LeanSVM.Verify.DslCallSigner
 import LeanSVM.Verify.DslBoundCpiInvoke

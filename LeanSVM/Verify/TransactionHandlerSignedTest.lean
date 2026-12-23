@@ -60,7 +60,7 @@ def storedBumpEntry (input : Ptr) : SolanaM Unit :=
 
 /-! ### What an epoch did, for every transaction -/
 
-private theorem safe (now : UInt64) : (startEpoch now).toUpdateN.Safe := by
+theorem safe (now : UInt64) : (startEpoch now).toUpdateN.Safe := by
   refine (startEpoch now).safe (tSpecs := fun _ => { writable := true, owner := .program, minSize := 32 })
     (fun i j ne => absurd (Subsingleton.elim (α := Fin 1) i j) ne) (fun _ => List.Mem.head _) (fun _ => rfl)
     (fun _ => rfl) (fun _ _ _ _ _ _ _ _ _ _ => ?_)
@@ -72,7 +72,7 @@ private theorem safe (now : UInt64) : (startEpoch now).toUpdateN.Safe := by
   · change 16 + 8 ≤ 32
     decide
 
-private theorem bounded (now : UInt64) : (startEpoch now).toUpdateN.Bounded := by
+theorem bounded (now : UInt64) : (startEpoch now).toUpdateN.Bounded := by
   refine (startEpoch now).bounded (fun p hp => ?_) (fun x _ sat _ => ?_)
   · simp only [startEpoch, List.mem_singleton] at hp
     subst hp
