@@ -169,17 +169,117 @@ theorem whenCalleeSpec_foreign (cond : α → β → Bool) (scopeActive : Query.
   Post := fun _ a _ b mid post =>
     ∃ cur, CpiEffect.runSplTransfer2022 call allowKyc a b cur mid = .ok () post
 
+/-- Unchecked SPL `TransferChecked` CPI targeting `prog`. Used only inside `whenCpiEffect` after
+    `CpiEffect.calleeCall` has verified `prog` against `programId`. Spells out `call.send` against
+    `prog` so unrolled entries need no extra name and never reference `SplTransferCall.send`. -/
+@[inline, dsl_unroll] private def sendSplTransfer (call : SplTransferCall ι α β)
+    (prog : AccountView) (a : α) (b : β) (cur : Query.Cursor ι) : SolanaM Unit :=
+  match call.auth with
+  | .signer auth =>
+    CPI.tokenTransferChecked prog (cur.slot call.src) (cur.slot call.mint) (cur.slot call.dst)
+      (cur.slot auth) (call.amount a b) (call.decimals a)
+  | .pda auth tag seedAcct bump =>
+    CPI.tokenTransferCheckedSigned prog (cur.slot call.src) (cur.slot call.mint) (cur.slot call.dst)
+      (cur.slot auth) (call.amount a b) (call.decimals a) tag
+      (AccountView.keyPtr (cur.slot seedAcct)) (bump a)
+
+/-- Token-2022 account and mint guards followed by the unchecked transfer CPI targeting `prog`, or
+    `Err.incorrectProgramId` when `call.programs = .classic` (matching `CpiEffect.runSplTransfer2022`).
+    Used only inside `whenCpiEffect` after `CpiEffect.calleeCall` has verified `prog = splToken2022ProgId`. -/
+@[inline, dsl_unroll] private def sendSplTransfer2022 (call : SplTransferCall ι α β)
+    (allowKyc : Bool) (prog : AccountView) (a : α) (b : β) (cur : Query.Cursor ι) : SolanaM Unit := do
+  requireTokenAccount2022 (cur.slot call.src) prog
+  requireTokenAccount2022 (cur.slot call.dst) prog
+  requireSafeCollateralMint (cur.slot call.mint) prog (call.decimals a) allowKyc
+    Err.illegalOwner Err.invalidAccountData Err.uninitializedAccount Err.invalidArgument
+  match call.programs with
+  | .tokenOr2022 => sendSplTransfer call prog a b cur
+  | .classic => SolanaM.require false Err.incorrectProgramId
+
+private theorem sendSplTransfer_eq_send (call : SplTransferCall ι α β)
+    (a : α) (b : β) (cur : Query.Cursor ι) :
+    sendSplTransfer call (cur.slot call.tokProg) a b cur = call.send a b cur := by
+  cases call.auth <;> rfl
+
+private theorem pure_bind_eq {f g₁ g₂ : SolanaM Unit} {s : SvmState}
+    (hp : ∀ t, f s = .ok () t → t = s) (h : g₁ s = g₂ s) :
+    (f >>= fun _ => g₁) s = (f >>= fun _ => g₂) s := by
+  simp only [Bind.bind, SolanaM.bind]
+  cases hf : f s with
+  | err _ _ => rfl
+  | ok u t =>
+    cases hp t hf
+    exact h
+
 /-- Gate any `CpiEffect` on `cond a b` with input-level scope predicate `scopeActive`:
     when `cond a b = false`, the effect executes no CPI and preserves `post = mid` and `cpiTrace`,
-    and when `scopeActive x = false`, `childScope x` is empty so unused child privileges are not required. -/
+    and when `scopeActive x = false`, `childScope x` is empty so unused child privileges are not required.
+    For `.splTransfer` and `.splTransfer2022`, `CpiEffect.calleeCall` checks `call.tokProg` against
+    `splTokenProgId` / `splToken2022ProgId`, and the conditional invocation uses that checked account
+    directly without repeating the program-id comparison. -/
 @[inline] def whenCpiEffect (cond : α → β → Bool) (scopeActive : Query.Inputs ι → Bool) :
     CpiEffect ι α β → CpiEffect ι α β
   | .none => .none
   | .splTransfer call => .calleeCall call.tokProg [call.src, call.dst]
-      (whenCalleeSpec cond scopeActive (splTransferCalleeSpec call))
+      (whenCalleeSpec cond scopeActive
+        { splTransferCalleeSpec call with
+          invoke := fun prog a _ b cur => sendSplTransfer call prog a b cur })
   | .splTransfer2022 call allowKyc => .calleeCall call.tokProg [call.src, call.dst]
-      (whenCalleeSpec cond scopeActive (splTransfer2022CalleeSpec call allowKyc))
+      (whenCalleeSpec cond scopeActive
+        { splTransfer2022CalleeSpec call allowKyc with
+          invoke := fun prog a _ b cur => sendSplTransfer2022 call allowKyc prog a b cur })
   | .calleeCall prog ws spec => .calleeCall prog ws (whenCalleeSpec cond scopeActive spec)
+
+/-- `whenCpiEffect` on `.splTransfer` has the exact same runtime semantics (including errors,
+    skip branch, and both `TokenPrograms` / `SplAuthKind` cases) as wrapping
+    `splTransferCalleeSpec`, without repeating the program-id check. -/
+theorem whenCpiEffect_splTransfer_toAfter_eq (cond : α → β → Bool)
+    (scopeActive : Query.Inputs ι → Bool) (call : SplTransferCall ι α β)
+    (a : α) (slot : UInt64) (b : β) (cur : Query.Cursor ι) (s : SvmState) :
+    (whenCpiEffect cond scopeActive (.splTransfer call)).toAfter a slot b cur s =
+      (CpiEffect.calleeCall call.tokProg [call.src, call.dst]
+        (whenCalleeSpec cond scopeActive (splTransferCalleeSpec call))).toAfter a slot b cur s := by
+  simp only [whenCpiEffect, CpiEffect.toAfter, whenCalleeSpec, splTransferCalleeSpec,
+    Bind.bind, SolanaM.bind, requirePubkeyEq_eq]
+  by_cases hKey : accKey s (cur.slot call.tokProg) = splTokenProgId
+  · simp only [hKey, ↓reduceIte]
+    cases hC : cond a b with
+    | false => rfl
+    | true =>
+      simp only [↓reduceIte]
+      rw [sendSplTransfer_eq_send, call.run_token hKey]
+  · simp only [hKey, ↓reduceIte]
+
+/-- `whenCpiEffect` on `.splTransfer2022` has the exact same runtime semantics (including `allowKyc`,
+    error codes, order of checks, skip branch, and both `TokenPrograms` / `SplAuthKind` cases) as
+    wrapping `splTransfer2022CalleeSpec`, without repeating the program-id check. -/
+theorem whenCpiEffect_splTransfer2022_toAfter_eq (cond : α → β → Bool)
+    (scopeActive : Query.Inputs ι → Bool) (call : SplTransferCall ι α β) (allowKyc : Bool)
+    (a : α) (slot : UInt64) (b : β) (cur : Query.Cursor ι) (s : SvmState) :
+    (whenCpiEffect cond scopeActive (.splTransfer2022 call allowKyc)).toAfter a slot b cur s =
+      (CpiEffect.calleeCall call.tokProg [call.src, call.dst]
+        (whenCalleeSpec cond scopeActive (splTransfer2022CalleeSpec call allowKyc))).toAfter
+        a slot b cur s := by
+  simp only [whenCpiEffect, CpiEffect.toAfter, whenCalleeSpec, splTransfer2022CalleeSpec,
+    Bind.bind, SolanaM.bind, requirePubkeyEq_eq]
+  by_cases hKey : accKey s (cur.slot call.tokProg) = splToken2022ProgId
+  · simp only [hKey, ↓reduceIte]
+    cases hC : cond a b with
+    | false => rfl
+    | true =>
+      dsimp only [sendSplTransfer2022, CpiEffect.runSplTransfer2022]
+      refine pure_bind_eq (fun _ hf => (requireTokenAccount2022_ok_iff.mp hf).1)
+        (pure_bind_eq (fun _ hf => (requireTokenAccount2022_ok_iff.mp hf).1)
+          (pure_bind_eq (fun _ hf => (collateralMintSafe_of_requireSafeCollateralMint hf).1) ?_))
+      rw [call.run_eq, hKey]
+      cases hP : call.programs with
+      | tokenOr2022 =>
+        have hAllow : TokenPrograms.allows .tokenOr2022 splToken2022ProgId = true := by decide
+        simp only [hAllow, ite_true, sendSplTransfer_eq_send]
+      | classic =>
+        have hDisallow : TokenPrograms.allows .classic splToken2022ProgId = false := by decide
+        simp only [hDisallow, Bool.false_eq_true, ite_false, SolanaM.require, SolanaM.fail]
+  · simp only [hKey, ↓reduceIte]
 
 /-- Model-level agreement when skipped: if `h.effect = .calleeCall prog ws (whenCalleeSpec cond
     scopeActive spec)`, `h.eval x slot = .ok (a, b, fs₁, fs₂)`, `cond a b = false`,
