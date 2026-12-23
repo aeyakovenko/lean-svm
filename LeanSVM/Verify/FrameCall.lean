@@ -122,7 +122,8 @@ theorem ran (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     rfl
   obtain ⟨mem', shown, accepted, answered, -⟩ := Handler.answered_of_tables (program := x.key program) bounds idx
     (fun _ _ => DslPdaExt.prefixIndex_injective) n full (es := flags accounts) (prog := program) (dirty := [])
-    (fun _ none_ => nomatch none_) rfl memory ready.lens (fun _ _ => rfl) room.2 ready.rights ready.lens wire signed sent
+    (fun _ none_ => nomatch none_) rfl memory ready.lens (fun _ _ => rfl) room.2 ready.rights ready.lens wire signed
+    sent
   rw [accounts_] at shown answered
   rw [wire.handler] at accepted
   let entries : List (Fin ms.length × Bool × Bool) := (flags accounts).map fun e => (idx e.1, e.2)

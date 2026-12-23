@@ -497,8 +497,8 @@ theorem after_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α �
     wire, signed, listed_⟩ := tables_of_call (dirty := dirty) sized bounds count unique
       unsigned memory low rights held called
   have afterKept : KeptAfterCall bounds pid n after :=
-    kept_of_unchanged bounds (unchanged_after_call bounds entriesFull (fun e member yes => (entriesFirst e member yes).1)
-      dirtyOk memory keep stackHigh wPriv wire signed)
+    kept_of_unchanged bounds (unchanged_after_call bounds entriesFull
+      (fun e member yes => (entriesFirst e member yes).1) dirtyOk memory keep stackHigh wPriv wire signed)
   have room : STACK_MEM_LO.toNat + spec.ixReserve.toNat +
       (CallSigner.optReserve (CallSigner.ofSeeds (spec.signer v slot new))).toNat + spec.reserve.toNat ≤
         before.stackSp.toNat ∧ before.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
