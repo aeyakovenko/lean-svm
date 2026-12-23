@@ -1,0 +1,246 @@
+import LeanSVM.Verify.PassedWalkLoop
+
+/-!
+# A turn of each loop of a passed walk succeeds when its fold step does
+
+The other direction of `PassedWalkPass`, `PassedWalkWrite` and `PassedWalkLoop`. Only success is shown here: what the
+state holds afterwards is what those modules say about a successful run.
+-/
+set_option autoImplicit false
+namespace LeanSVM.Verify.PassedWalk
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.HandlerContract
+  ConstructiveChainAuto LeanSVM.Verify.DslLifecycle LeanSVM.Verify.CheckedDispatch
+
+variable {n : Nat} {len : UInt64} {la lr : Nat} {α γ δ ρ : Type} {w : Walk n len la lr α γ δ ρ}
+
+theorem then_runs {α β : Type} {m : SolanaM α} {f : α → SolanaM β} {s s' : SvmState} {a : α} {b : β} {t : SvmState}
+    (h : m s = .ok a s') (rest : f a s' = .ok b t) : (m >>= f) s = .ok b t :=
+  (bind_ok h).trans rest
+
+theorem require_runs {cond : Bool} {code : UInt64} {β : Type} {f : Unit → SolanaM β} {s t : SvmState} {b : β}
+    (h : cond = true) (rest : f () s = .ok b t) : (SolanaM.require cond code >>= f) s = .ok b t :=
+  then_runs ((require_ok_iff ..).mpr ⟨h, rfl⟩) rest
+
+theorem keys_run {p q : Ptr} {β : Type} {f : Bool → SolanaM β} {s t : SvmState} {b : β}
+    (h : readPubkey s p = readPubkey s q) (rest : f true s = .ok b t) : (pubkeyEq p q >>= f) s = .ok b t :=
+  then_runs ((pubkeyEq_ok_iff ..).mpr ⟨(decide_eq_true h).symm, rfl⟩) rest
+
+theorem checkPassed_runs {acc pidPtr : Ptr} {s : SvmState} {e : TrailEntry} {program : Pubkey}
+    (reads : ReadsAs s acc e) (pid : readPubkey s pidPtr = program) (spec : AccountSpec (Option (Fin n)))
+    (lamports : e.acct.lamports ≠ 0) (writable : e.writable = true) (owner : e.acct.owner = program)
+    (least : spec.minSize ≤ UInt64.ofNat e.acct.data.size)
+    (exact_ : ∀ l, spec.exactSize = some l → UInt64.ofNat e.acct.data.size = l)
+    (tag : ∀ off v, spec.tag = some (off, v) →
+      byteArrayReadU32 e.acct.data off.toNat = v ∧
+        AccountRegion.fits (UInt64.ofNat e.acct.data.size).toNat off.toNat 4) :
+    checkPassed spec acc pidPtr s = .ok () s := by
+  unfold checkPassed
+  refine then_runs reads.lamports (require_runs (bne_iff_ne.mpr lamports) ?_)
+  refine then_runs reads.writable (require_runs writable ?_)
+  refine keys_run (by rw [reads.owner, pid, owner]) (require_runs rfl ?_)
+  refine then_runs reads.size (require_runs (decide_eq_true least) ?_)
+  cases h : spec.exactSize with
+  | none =>
+    cases g : spec.tag with
+    | none => rfl
+    | some q =>
+      obtain ⟨is, fits⟩ := tag q.1 q.2 g
+      exact then_runs (reads.tag q.1 fits) ((require_ok_iff ..).mpr ⟨beq_iff_eq.mpr is, rfl⟩)
+  | some l =>
+    cases g : spec.tag with
+    | none => exact require_runs (beq_iff_eq.mpr (exact_ l h)) rfl
+    | some q =>
+      obtain ⟨is, fits⟩ := tag q.1 q.2 g
+      exact require_runs (beq_iff_eq.mpr (exact_ l h))
+        (then_runs (reads.tag q.1 fits) ((require_ok_iff ..).mpr ⟨beq_iff_eq.mpr is, rfl⟩))
+
+theorem checkRefs_runs {data run : Ptr} {s : SvmState} (slot : Fin n → Ptr) :
+    ∀ (refs : List (UInt64 × Fin n)) (at_ : UInt64),
+      (∀ (k : Nat) (lt : k < refs.length), s.readU64 (run + (at_ + UInt64.ofNat (8 * k))) =
+        AccountView.keyPtr (slot refs[k].2)) →
+      (∀ r ∈ refs, readPubkey s (data + r.1) = readPubkey s (AccountView.keyPtr (slot r.2))) →
+      checkRefs refs at_ data run s = .ok () s
+  | [], _, _, _ => rfl
+  | (off, i) :: rest, at_, keys, same => by
+    rw [checkRefs]
+    have first := keys 0 (by simp)
+    rw [show UInt64.ofNat (8 * 0) = 0 from rfl, UInt64.add_zero] at first
+    refine then_runs (TxForward.fwd_loadU64 run at_ s).run ?_
+    rw [first]
+    change (pubkeyEq (data + off) (AccountView.keyPtr (slot i)) >>= fun b =>
+      SolanaM.require b Err.invalidAccountData >>= fun _ => checkRefs rest (at_ + 8) data run) s = .ok () s
+    refine keys_run (p := data + off) (q := AccountView.keyPtr (slot i)) (same (off, i) (List.mem_cons_self ..))
+      (require_runs rfl ?_)
+    refine checkRefs_runs slot rest (at_ + 8) (fun k lt => ?_) (fun r m => same r (List.mem_cons_of_mem _ m))
+    have here := keys (k + 1) (by simpa using lt)
+    have shift : at_ + UInt64.ofNat (8 * (k + 1)) = at_ + 8 + UInt64.ofNat (8 * k) := by
+      rw [Nat.mul_add, Nat.add_comm, UInt64.ofNat_add, ← UInt64.add_assoc]
+      rfl
+    rw [shift] at here
+    exact here
+
+theorem findRecord_runs {s : SvmState} {head acc : Ptr} {T : ByteArray} (z : Sizes w) (held : Records w s head T)
+    (keyLe : w.table.key.toNat + 32 ≤ w.table.size.toNat) {e : TrailEntry}
+    (key : readPubkey s (AccountView.keyPtr acc) = e.key) {j : Nat} (placed : w.place T e = .ok j) :
+    j < w.table.count.toNat ∧
+      findRecord w acc (head + w.table.first) (w.idOf e) s = .ok (head + UInt64.ofNat (w.recAt j)) s := by
+  unfold Walk.place at placed
+  split at placed
+  · cases placed
+  next k found =>
+  split at placed
+  next same =>
+    cases placed
+    have lt : j < w.table.count.toNat := List.mem_range.mp (List.mem_of_find?_eq_some found)
+    have small : j < 2 ^ 64 := Nat.lt_trans lt w.table.count.toNat_lt
+    have val : (UInt64.ofNat j).toNat = j := UInt64.toNat_ofNat_of_lt' small
+    refine ⟨lt, ?_⟩
+    unfold findRecord
+    rw [bind_ok (findId_run z held (w.idOf e)), found]
+    have ptr := Records.ptr w head (UInt64.ofNat j)
+    rw [val] at ptr
+    have at_ : head + w.table.first + UInt64.ofNat j * w.table.size + w.table.key =
+        head + UInt64.ofNat (w.recAt j + w.table.key.toNat) := by
+      rw [ptr, UInt64.ofNat_add (w.recAt j), UInt64.ofNat_toNat, UInt64.add_assoc]
+    have inside := held.rec_le lt
+    refine require_runs (decide_eq_true (UInt64.lt_iff_toNat_lt.mpr (by rw [val]; exact lt))) ?_
+    refine keys_run ?_ (require_runs rfl (by rw [← ptr]; rfl))
+    rw [at_, held.window.pubkey _ (by omega), key]
+    exact beq_iff_eq.mp same
+  · cases placed
+
+/-- `admit` in the words of the checks. -/
+theorem admit_facts {x : Query.Inputs (Fin n)} {e : TrailEntry} (h : w.admit x e = .ok ()) :
+    e.dup = false ∧ w.passed.Sat (x.extend e) none ∧
+      ∀ r ∈ w.backRefs, byteArrayReadPubkey e.acct.data r.1.toNat = x.key r.2 := by
+  unfold Walk.admit at h
+  dsimp only at h
+  split at h
+  · cases h
+  next dup =>
+  cases check : (w.passed.check (l := len.toNat) none).eval (x.extend e) with
+  | error err =>
+    rw [check] at h
+    cases h
+  | ok u =>
+    rw [check] at h
+    refine ⟨by simpa using dup, (AccountSpec.check_eval_ok_iff (l := len.toNat) none _ _).mp check, ?_⟩
+    change ((forIn (m := Except UInt64) w.backRefs PUnit.unit fun r _ =>
+      if byteArrayReadPubkey e.acct.data r.1.toNat != x.key r.2 then
+        (.error Err.invalidAccountData : Except UInt64 (ForInStep PUnit))
+      else .ok (.yield PUnit.unit)) >>= fun _ => (Except.ok () : Except UInt64 Unit)) = .ok () at h
+    have all : ∀ refs : List (UInt64 × Fin n),
+        ((forIn (m := Except UInt64) refs PUnit.unit fun r _ =>
+          if byteArrayReadPubkey e.acct.data r.1.toNat != x.key r.2 then
+            (.error Err.invalidAccountData : Except UInt64 (ForInStep PUnit))
+          else .ok (.yield PUnit.unit)) >>= fun _ => (Except.ok () : Except UInt64 Unit)) = .ok () →
+        ∀ r ∈ refs, byteArrayReadPubkey e.acct.data r.1.toNat = x.key r.2 := by
+      intro refs
+      induction refs with
+      | nil => exact fun _ _ m => nomatch m
+      | cons r rest ih =>
+        intro done q m
+        rw [List.forIn_cons] at done
+        split at done
+        · cases done
+        next differ =>
+        rcases List.mem_cons.mp m with rfl | later
+        · rw [bne, key_beq] at differ
+          simpa using differ
+        · exact ih done q later
+    exact all _ h
+
+/-- What `admit` asks of a passed account is what the checks of pass 1 ask. -/
+structure Admitted (w : Walk n len la lr α γ δ ρ) (x : Query.Inputs (Fin n)) (e : TrailEntry) : Prop where
+  full : e.dup = false
+  writable : e.writable = true
+  owner : e.acct.owner = x.pid
+  lamports : e.acct.lamports ≠ 0
+  least : w.passed.minSize ≤ UInt64.ofNat e.acct.data.size
+  exact_ : ∀ l, w.passed.exactSize = some l → UInt64.ofNat e.acct.data.size = l
+  tag : ∀ off v, w.passed.tag = some (off, v) → byteArrayReadU32 e.acct.data off.toNat = v
+  size : la ≤ e.acct.data.size
+  refs : ∀ r ∈ w.backRefs, byteArrayReadPubkey e.acct.data r.1.toNat = x.key r.2
+
+theorem admitted (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailEntry} (h : w.admit x e = .ok ()) :
+    Admitted w x e := by
+  obtain ⟨full, sat, refs⟩ := admit_facts h
+  obtain ⟨writable, owned, least, -⟩ := wf.passed
+  have owner := sat.owner
+  rw [owned] at owner
+  refine ⟨full, sat.writable writable, owner, sat.lamports (by rw [owned]; rfl), ?_, sat.exactSize, sat.tag,
+    least ▸ sat.minSize_le, refs⟩
+  by_cases zero : w.passed.minSize > 0
+  · exact sat.minSize zero
+  · rw [UInt64.le_iff_toNat_le]
+    have := mt UInt64.lt_iff_toNat_lt.mpr zero
+    rw [UInt64.toNat_zero] at this
+    omega
+
+theorem lookBody_runs (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailEntry} {t : SvmState}
+    {acc head run pidPtr : Ptr} {T : ByteArray} {slot : Fin n → Ptr} {S S' : State} {last : UInt64}
+    (on : OnStack run) (blk : Block t run S last pidPtr (w.backRefs.map fun r => AccountView.keyPtr (slot r.2)))
+    (facts : ∀ u : SvmState, (∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → u.mem a = t.mem a) →
+      Entry w x e u acc head pidPtr T slot)
+    (small : e.acct.data.size < 2 ^ 64) (checked : w.admit x e = .ok ()) (rises : last.toNat < (w.idOf e).toNat)
+    (looked : w.lookOne T S e = .ok S') :
+    ∃ post, lookBody w acc (head + w.table.first) run t = .ok () post := by
+  obtain ⟨-, -, least, accIdFits, refFits, few⟩ := wf.passed
+  obtain ⟨-, -, tagFits⟩ := wf.unchecked
+  have keep := facts t fun _ _ => rfl
+  have ok := admitted wf checked
+  have reads := keep.reads ok.full
+  have sizeNat : (UInt64.ofNat e.acct.data.size).toNat = e.acct.data.size := UInt64.toNat_ofNat_of_lt' small
+  have size := ok.size
+  unfold lookBody
+  refine ⟨Contract.writeWords run (t.writeU64 (run + 32) (w.idOf e)) (stateWords S'), ?_⟩
+  refine then_runs (s' := t) (a := ()) (by rw [keep.marker, ok.full]; rfl) ?_
+  refine then_runs (s' := t) (a := pidPtr) (by rw [(TxForward.fwd_loadU64 run 48 t).run, blk.pid]) ?_
+  refine then_runs (checkPassed_runs reads keep.pid w.passed ok.lamports ok.writable ok.owner ok.least ok.exact_
+    fun off v h => ⟨ok.tag off v h, by
+      have := tagFits off v h
+      change off.toNat + 4 ≤ (UInt64.ofNat e.acct.data.size).toNat
+      omega⟩) ?_
+  have keys : ∀ (k : Nat) (lt : k < w.backRefs.length),
+      t.readU64 (run + (56 + UInt64.ofNat (8 * k))) = AccountView.keyPtr (slot w.backRefs[k].2) := by
+    intro k lt
+    have here := blk.key k (by simpa using lt)
+    rw [show UInt64.ofNat (56 + 8 * k) = 56 + UInt64.ofNat (8 * k) by rw [UInt64.ofNat_add]; rfl] at here
+    rw [here, List.getElem_map]
+  refine then_runs (checkRefs_runs slot w.backRefs 56 keys fun r mem => ?_) ?_
+  · have fits := refFits r mem
+    rw [reads.field r.1 (by change r.1.toNat + 32 ≤ (UInt64.ofNat e.acct.data.size).toNat; omega), keep.refs r mem]
+    exact ok.refs r mem
+  refine then_runs (s' := t) (a := w.idOf e) (reads.word w.table.accId (by
+    change w.table.accId.toNat + 8 ≤ (UInt64.ofNat e.acct.data.size).toNat
+    omega)) ?_
+  refine then_runs (s' := t) (a := last) (by rw [(TxForward.fwd_loadU64 run 32 t).run, blk.last]) ?_
+  refine require_runs (decide_eq_true (UInt64.lt_iff_toNat_lt.mpr rises)) ?_
+  refine then_runs (s' := t.writeU64 (run + 32) (w.idOf e)) (a := ()) rfl ?_
+  have e32 : (32 : UInt64) = UInt64.ofNat 32 := rfl
+  have above : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → (t.writeU64 (run + 32) (w.idOf e)).mem a = t.mem a :=
+    fun a ha => e32 ▸ on.above t _ (by omega) ha
+  have now := facts _ above
+  unfold Walk.lookOne at looked
+  cases placed : w.place T e with
+  | error err =>
+    rw [placed] at looked
+    cases looked
+  | ok j =>
+    rw [placed] at looked
+    change (w.look.compute S ((w.look.acc (w.look.row.eval (w.record T j))).eval e.acct.data)
+      (w.look.row.eval (w.record T j))).eval = .ok S' at looked
+    obtain ⟨lt, found⟩ := findRecord_runs wf.sizes now.records wf.record.2.2.2.2.2 (now.reads ok.full).key placed
+    refine then_runs found ?_
+    have recSize := now.records.record_size lt
+    refine then_runs (View.run_window w.look.row (now.records.record lt)
+      (by rw [recSize]; exact Nat.le_of_eq wf.record.1)) ?_
+    refine then_runs (View.run_window (w.look.acc (w.look.row.eval (w.record T j))) (now.data ok.full) size) ?_
+    have moved : Block (t.writeU64 (run + 32) (w.idOf e)) run S (w.idOf e) pidPtr
+        (w.backRefs.map fun r => AccountView.keyPtr (slot r.2)) := blk.newLast on _ (by simpa using few)
+    refine then_runs (loadState_block moved) ?_
+    refine then_runs (s' := t.writeU64 (run + 32) (w.idOf e)) (a := S') ?_ (saveState_run ..)
+    rw [Scalar.valid, looked]
+    rfl
+
+end LeanSVM.Verify.PassedWalk

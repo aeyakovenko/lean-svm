@@ -35,6 +35,28 @@ structure Entry (w : Walk n len la lr α γ δ ρ) (x : Query.Inputs (Fin n)) (e
   pid : readPubkey s pidPtr = x.pid
   refs : ∀ r ∈ w.backRefs, readPubkey s (AccountView.keyPtr (slot r.2)) = x.key r.2
 
+/-- Storing the last id changes that word of the block only. -/
+theorem Block.newLast {t : SvmState} {run : Ptr} {S : State} {last pidPtr : UInt64} {keys : List Ptr}
+    (blk : Block t run S last pidPtr keys) (on : OnStack run) (id : UInt64) (few : keys.length ≤ 8) :
+    Block (t.writeU64 (run + 32) id) run S id pidPtr keys := by
+  have e32 : (32 : UInt64) = UInt64.ofNat 32 := rfl
+  have z : (0 : UInt64) = UInt64.ofNat 0 := rfl
+  have e8 : (8 : UInt64) = UInt64.ofNat 8 := rfl
+  have e16 : (16 : UInt64) = UInt64.ofNat 16 := rfl
+  have e24 : (24 : UInt64) = UInt64.ofNat 24 := rfl
+  have e48 : (48 : UInt64) = UInt64.ofNat 48 := rfl
+  have other (q : Nat) (lq : q ≤ 112) (apart : q + 8 ≤ 32 ∨ 40 ≤ q) :
+      (t.writeU64 (run + 32) id).readU64 (run + UInt64.ofNat q) = t.readU64 (run + UInt64.ofNat q) := by
+    rw [e32]
+    exact on.other t _ (by omega) lq (by omega)
+  refine ⟨?_, ?_, ?_, ?_, readU64_writeU64_same' .., ?_, fun k lt' => ?_⟩
+  · rw [z, other 0 (by omega) (by omega), ← z, blk.a]
+  · rw [e8, other 8 (by omega) (by omega), ← e8, blk.b]
+  · rw [e16, other 16 (by omega) (by omega), ← e16, blk.c]
+  · rw [e24, other 24 (by omega) (by omega), ← e24, blk.d]
+  · rw [e48, other 48 (by omega) (by omega), ← e48, blk.pid]
+  · rw [other (56 + 8 * k) (by omega) (by omega), blk.key k lt']
+
 theorem lookBody_ok (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailEntry} {t post : SvmState}
     {acc head run pidPtr : Ptr} {T : ByteArray} {slot : Fin n → Ptr} {S : State} {last : UInt64}
     (on : OnStack run) (blk : Block t run S last pidPtr (w.backRefs.map fun r => AccountView.keyPtr (slot r.2)))
@@ -128,24 +150,7 @@ theorem lookBody_ok (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailEnt
   rw [view] at viewRun
   cases viewRun
   have moved : Block (t.writeU64 (run + 32) (w.idOf e)) run S (w.idOf e) pidPtr
-      (w.backRefs.map fun r => AccountView.keyPtr (slot r.2)) := by
-    have z : (0 : UInt64) = UInt64.ofNat 0 := rfl
-    have e8 : (8 : UInt64) = UInt64.ofNat 8 := rfl
-    have e16 : (16 : UInt64) = UInt64.ofNat 16 := rfl
-    have e24 : (24 : UInt64) = UInt64.ofNat 24 := rfl
-    have e48 : (48 : UInt64) = UInt64.ofNat 48 := rfl
-    have other (q : Nat) (lq : q ≤ 112) (apart : q + 8 ≤ 32 ∨ 40 ≤ q) :
-        (t.writeU64 (run + 32) (w.idOf e)).readU64 (run + UInt64.ofNat q) = t.readU64 (run + UInt64.ofNat q) := by
-      rw [e32]
-      exact on.other t _ (by omega) lq (by omega)
-    refine ⟨?_, ?_, ?_, ?_, readU64_writeU64_same' .., ?_, fun k lt' => ?_⟩
-    · rw [z, other 0 (by omega) (by omega), ← z, blk.a]
-    · rw [e8, other 8 (by omega) (by omega), ← e8, blk.b]
-    · rw [e16, other 16 (by omega) (by omega), ← e16, blk.c]
-    · rw [e24, other 24 (by omega) (by omega), ← e24, blk.d]
-    · rw [e48, other 48 (by omega) (by omega), ← e48, blk.pid]
-    · have : k < w.backRefs.length := by simpa using lt'
-      rw [other (56 + 8 * k) (by omega) (by omega), blk.key k lt']
+      (w.backRefs.map fun r => AccountView.keyPtr (slot r.2)) := blk.newLast on _ (by simpa using few)
   obtain ⟨old, s12, load, tail12⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp tail11
   rw [loadState_block moved] at load
   cases load
