@@ -3,8 +3,8 @@ import LeanSVM.Verify.CallLamports
 /-!
 # How long an account can be after a call (`lean-svm#188`)
 
-`length_after`: a call makes no account more than 10240 bytes longer, whoever is called. The state must have no linked
-programs, as it has none when an instruction starts.
+`length_after`: a call makes no account of the called program more than 10240 bytes longer. For a writable account of
+another owner the model has no such bound if the called program is linked, since it may have called others.
 -/
 set_option autoImplicit false
 
@@ -16,40 +16,7 @@ open LeanSVM.Verify.Handler (off_header slot_facts info_slot)
 
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
-private theorem metas_linked : ∀ (es : List MetaEntry) (p : Ptr) (s t : SvmState),
-    writeMetasList p es s = .ok () t → t.linkedCalleeProgs = s.linkedCalleeProgs
-  | [], _, _, _, run => by
-    cases run
-    rfl
-  | _ :: rest, _, _, _, run => by
-    obtain ⟨_, u, head, tail⟩ := (bind_ok_iff ..).mp run
-    refine (metas_linked rest _ _ _ tail).trans ?_
-    cases head
-    rfl
-
-private theorem infos_linked : ∀ (views : List AccountView) (p : Ptr) (s t : SvmState),
-    writeInfosList p views s = .ok () t → t.linkedCalleeProgs = s.linkedCalleeProgs
-  | [], _, _, _, run => by
-    cases run
-    rfl
-  | _ :: rest, _, _, _, run => by
-    obtain ⟨_, u, head, tail⟩ := (bind_ok_iff ..).mp run
-    refine (infos_linked rest _ _ _ tail).trans ?_
-    cases head
-    rfl
-
-/-- Writing the tables of a call links no program. -/
-theorem linked_kept {call : CpiCallArgs} {program : AccountView} {data : ByteSlice} {entries : List MetaEntry}
-    {views : List AccountView} {s t : SvmState}
-    (run : CpiInvokeAuto.marshal call program data entries views s = .ok () t) :
-    t.linkedCalleeProgs = s.linkedCalleeProgs := by
-  obtain ⟨_, u, infos, rest⟩ := (bind_ok_iff ..).mp run
-  obtain ⟨_, v, metas, last⟩ := (bind_ok_iff ..).mp rest
-  refine Eq.trans ?_ ((metas_linked _ _ _ _ metas).trans (infos_linked _ _ _ _ infos))
-  cases last
-  rfl
-
-/-- After the call, account `J` is at most 10240 bytes longer. -/
+/-- After the call, account `J`, which the called program owns, is at most 10240 bytes longer. -/
 theorem length_after (b : TxSlotBundle c ms sg ix pid ms.length) {before w u : SvmState}
     {dirty : List (Fin ms.length)} (memory : MemStackOr b.sPre before (dirtyData b dirty))
     (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = before.mem a)
@@ -58,8 +25,9 @@ theorem length_after (b : TxSlotBundle c ms sg ix pid ms.length) {before w u : S
     {views : List AccountView}
     (wire : CpiInvokeAuto.CpiInvokeSpec w u call program ixSlice entries views)
     (named : ∀ a ∈ views, ∃ J : Fin ms.length, b.nonDup J = true ∧ a = b.slotPtr J.val)
-    {done : SvmState} (signed : SignedCpiCallSpec call u done) (direct : cpiModeOf u (call.inv u) = .direct)
-    (J : Fin ms.length) (nd : b.nonDup J = true) :
+    {done : SvmState} (signed : SignedCpiCallSpec call u done) (J : Fin ms.length)
+    (nd : b.nonDup J = true)
+    (owned : memEq32 u.mem (AccountView.ownerPtr (b.slotPtr J.val)) (call.inv u).progKeyPtr = true) :
     (done.readU64 (b.slotPtr J.val + ABI.accDataLenOffset)).toNat ≤ (b.acct J).data.size + 10240 := by
   let prop := CpiInvokeAuto.proposal call u
   let inv := call.inv u
@@ -129,22 +97,13 @@ theorem length_after (b : TxSlotBundle c ms sg ix pid ms.length) {before w u : S
           have ptr : info.lamportsPtr = b.slotPtr K.val + ABI.accLamportsOffset := by
             rw [same]
             rfl
-          rw [direct]
           unfold cpiAccountWritable cpiWriteWindowOf
           cases allows : cpiMetaAllowsWrite u.mem inv info with
           | false => simp
           | true =>
-            have foreign : memEq32 u.mem info.ownerPtr inv.progKeyPtr = false :=
-              Bool.eq_false_iff.mpr fun owned => some_ ⟨info, member, ptr, allows, owned⟩
-            have off : decide (x - info.lamportsPtr < 8) = false := by
-              rw [ptr]
-              refine decide_eq_false fun lt => ?_
-              have := UInt64.lt_iff_toNat_lt.mp lt
-              rw [UInt64.toNat_sub_of_le x _ (UInt64.le_iff_toNat_le.mpr (by omega))] at this
-              omega
-            have mode : (CpiWritebackMode.direct == CpiWritebackMode.committed) = false := rfl
-            simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, CpiWriteWindow.contains, foreign, off, mode,
-              Bool.and_false, Bool.or_false, Bool.false_and, not_false_eq_true]
+            refine absurd ⟨info, member, ptr, allows, ?_⟩ some_
+            rw [same]
+            exact owned
         · rw [same]
           exact Bool.eq_false_iff.mp (off_header b nd ndK mine u.mem prop inv _ lowInfo (facts K ndK).2.2.2 (by omega)
             (by omega))

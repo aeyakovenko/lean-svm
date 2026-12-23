@@ -52,7 +52,6 @@ structure Start (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (reserve : UI
     base.mem y = (canonical (ix := ix) (sg := sg) bounds pid).sPre.mem y
   rights : base.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges
   lens : base.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens
-  unlinked : base.linkedCalleeProgs = []
   room : STACK_MEM_LO.toNat + reserve.toNat ≤ base.stackSp.toNat
   below : base.stackSp.toNat ≤ run.toNat
 
@@ -60,6 +59,9 @@ structure Start (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (reserve : UI
 structure Asking (C : Ctx n c ms sg ix pid) (s : SvmState) (a : Ask α σ) : Prop where
   /-- Every offer lies in its place: it is `offerWords` of something. -/
   placed : ∀ w ∈ a.asked.offers, Rep.Inside w h.asks.offerSize
+  /-- The quoter owns the answer account. `read` has to check it before the call: it bounds how long the account can
+  be afterwards. -/
+  owned : (C.x.acct h.asks.answers).owner = C.x.key h.asks.program
   /-- No market is passed twice, or is a declared account. -/
   fresh : ∀ e ∈ C.x.rest, e.dup = false
   /-- The pointers that the set-up saved. -/
@@ -333,9 +335,6 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
   have sp : (headed h run slot a s).stackSp.toNat ≤ run.toNat := by
     rw [headed_only h asked slot]
     exact start.below
-  have unlinked : (headed h run slot a s).linkedCalleeProgs = [] := by
-    rw [headed_only h asked slot]
-    exact start.unlinked
   obtain ⟨-, -, -, -, readable, same, -⟩ := FrameCall.ran bounds count unique aligned sized isReady called
   have full : ∀ j : Fin n, b.nonDup (prefixIndex n count j) = true := fun j =>
     (⟨bounds, unique⟩ : StrictInput.Prefix n c ms sg ix pid).full _ j.isLt
@@ -559,7 +558,7 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
     have grow : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
     have dataAt : (b.dataPtr j).toNat = (b.slotPtr j.val).toNat + 88 := dataPtr_toNat_of_lt (by omega)
     have short : (y₂.acct i).data.size < 2 ^ 64 := AskHandler.size_after bounds after nd
-    have length := FrameCall.grown bounds count unique aligned sized isReady unlinked called nd
+    have length := FrameCall.grown bounds count unique aligned sized isReady called nd asking.owned
     have sizeIs : after.readU64 (b.slotPtr j.val + ABI.accDataLenOffset) = UInt64.ofNat (y₂.acct i).data.size := by
       injection decodes.size i
     change (after.readU64 (b.slotPtr j.val + ABI.accDataLenOffset)).toNat ≤ (b.acct j).data.size + 10240 at length

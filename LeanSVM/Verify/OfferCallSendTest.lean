@@ -26,6 +26,6 @@ example (a : Read) (y : Query.Inputs (Fin 5)) (_ : (0 : UInt64).toNat ≤ y.ix.s
 example {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} (bounds : AgaveTxBounds c ms sg ix)
     (pid : Pubkey) (cpi : VerifyCpiHandler) (run : Ptr) (room : STACK_MEM_LO.toNat + 112 ≤ run.toNat) :
     Send.Start bounds pid 112 run { serializeTxWithCpi c ms sg ix pid cpi with stackSp := run } :=
-  ⟨fun _ _ => rfl, rfl, rfl, rfl, room, Nat.le_refl _⟩
+  ⟨fun _ _ => rfl, rfl, rfl, room, Nat.le_refl _⟩
 
 end LeanSVM.Verify.OfferCall.SendTest

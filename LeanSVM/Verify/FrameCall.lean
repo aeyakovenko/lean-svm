@@ -252,16 +252,17 @@ theorem record_kept (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length
       y.toNat
   omega
 
-/-- The call makes no account more than 10240 bytes longer. -/
+/-- The call makes no account of the called program more than 10240 bytes longer. -/
 theorem grown (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (unique : ((ms.take n).map TxAccMeta.key).Nodup)
     (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
     (sized : 40 + 72 * accounts.length ≤ reserve.toNat)
     {before after : SvmState} (ready : Ready bounds pid reserve data len before)
-    (unlinked : before.linkedCalleeProgs = [])
     (called : frameCall reserve program accounts
       (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) data len before =
-        .ok () after) {i : Fin ms.length} (full : (canonical (ix := ix) (sg := sg) bounds pid).nonDup i = true) :
+        .ok () after) {i : Fin ms.length} (full : (canonical (ix := ix) (sg := sg) bounds pid).nonDup i = true)
+    (owned : ((canonical (ix := ix) (sg := sg) bounds pid).acct i).owner =
+      (trailingInputs c ms sg ix pid (prefixIndex n count) n).key program) :
     (after.readU64 ((canonical (ix := ix) (sg := sg) bounds pid).slotPtr i.val + ABI.accDataLenOffset)).toNat ≤
       ((canonical (ix := ix) (sg := sg) bounds pid).acct i).data.size + 10240 := by
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
@@ -285,13 +286,20 @@ theorem grown (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
       have := info.2.1
       change (b.slotPtr (prefixIndex n count e.1).val).toNat + 88 ≤ 2 ^ 64
       omega) called
-  have linked : u.linkedCalleeProgs = [] := (CallLength.linked_kept marshalled).trans unlinked
-  refine CallLength.length_after b memory (fun _ _ => rfl) (by omega) wire (fun a member => ?_) signed ?_ i full
+  have header : ∀ j : Fin ms.length, b.nonDup j = true →
+      accKey u (b.slotPtr j.val) = b.key j ∧ accOwner u (b.slotPtr j.val) = (b.acct j).owner := fun j nd => by
+    have all := b.slot_hdr_info_of_unchanged (s := u) nd fun y inside => by
+      have here := (b.slot_info nd).1
+      have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+      have := inside.1
+      exact ((wire.above y (by omega)).trans (ready.inputs y (by omega))).symm
+    exact ⟨all.1, all.2.1⟩
+  refine CallLength.length_after b memory (fun _ _ => rfl) (by omega) wire (fun a member => ?_) signed i full ?_
   · obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
     exact ⟨_, first e.1, rfl⟩
-  · unfold cpiModeOf
-    rw [linked]
-    rfl
+  · refine (memEq32_iff_memReadPubkey ..).mpr ?_
+    rw [wire.programPtr]
+    exact (header i full).2.trans (owned.trans (header _ (first program)).1.symm)
 
 /-- A called program that accepts the call makes it return. With `ran` this says what it left. -/
 theorem runs (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
