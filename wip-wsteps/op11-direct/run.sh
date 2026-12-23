@@ -5,7 +5,7 @@ mkdir -p $W/pl/Percolator/Core/Impl $W/lib/Percolator/Core/Impl $W/out
 M="Layout Records Core/Impl/Settle Core/Impl/Portfolio Core/Impl/TradeStep Core/Impl/TradeBook Core/Impl/TradeMoney
   Core/Impl/TradeSides Core/Impl/TradeFill"
 cd $R
-nice lake build LeanSVM.Verify.OfferCallRun LeanSVM.Verify.PassedWalkCommand LeanSVM.Compiler.CertifyDriver \
+nice lake build LeanSVM.Verify.OfferCallRun LeanSVM.Verify.OfferCallCopy LeanSVM.Verify.OfferCallDirect LeanSVM.Verify.PassedWalkCommand LeanSVM.Compiler.CertifyDriver \
   LeanSVM.Verify.TypedRecordForm lean-svm > $W/build.log 2>&1 || { tail -20 $W/build.log; exit 1; }
 for m in $M; do
   [ -f $W/lib/Percolator/$m.olean ] && continue

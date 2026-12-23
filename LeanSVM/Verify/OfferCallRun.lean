@@ -90,6 +90,14 @@ into its room. -/
     storeU64 dst b (← loadU64 src a)
     copyWords src dst rest
 
+/-- `l` as `(total, more)`: the word at `src + more` added to the one at `dst + total`, one by one. For a `work` that
+adds what its calculation gives to the state. -/
+@[inline, dsl_unroll] def addWords (dst src : Ptr) : List (UInt64 × UInt64) → SolanaM Unit
+  | [] => pure ()
+  | (a, b) :: rest => do
+    storeU64 dst a (← checkedAdd64 (← loadU64 dst a) (← loadU64 src b))
+    addWords dst src rest
+
 /-- `x` if `j < count`, else `y`. Not inlined: every `if` in a loop body is a join, which the certifier replays. -/
 @[noinline] def pick (j count x y : UInt64) : UInt64 := if j < count then x else y
 
