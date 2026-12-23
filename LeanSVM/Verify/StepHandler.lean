@@ -39,7 +39,7 @@ structure Ready (x : Inputs (Fin n)) (t : Fin n) (p : Query.Cursor (Fin n)) (tab
     Prop where
   size : table.size = (x.acct t).data.size
   holds : table = readByteArray s (AccountView.dataPtr (p.slot t)) table.size
-  room : (AccountView.dataPtr (p.slot t)).toNat + table.size ≤ 2 ^ 64
+  room : (AccountView.dataPtr (p.slot t)).toNat + table.size < 2 ^ 64
   ix : x.ix = readByteArray s p.ix.ptr x.ix.size
   ixRoom : p.ix.ptr.toNat + x.ix.size ≤ 2 ^ 64
   len : p.ix.len = UInt64.ofNat x.ix.size
@@ -235,7 +235,7 @@ theorem loop_runs (refines : l.Refines) (bounds : AgaveTxBounds c ms sg ix) (cou
     · rw [size, saw.acct l.table]
       rfl
     · have := (data_bounds nodup).2
-      change (b.dataPtr j).toNat + model.size ≤ 2 ^ 64
+      change (b.dataPtr j).toNat + model.size < 2 ^ 64
       omega
     · rw [saw.data]
       exact ix_holds mem
