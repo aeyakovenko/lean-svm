@@ -23,7 +23,7 @@ def outcome (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α) (x : In
 is refused with the error that `outcome` gives, or the table account holds the table that `outcome` gives and no other
 byte above the stack has changed. `outcome` does not know `t`.
 
-It does not say that no such byte is read: a step may read one and drop it. -/
+It does not say that no such byte is read: a step may read one and drop it. It says nothing about the log. -/
 def IgnoresBehind (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α) : Prop :=
   ∀ {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     (b : TxSlotBundle c ms sg ix pid ms.length) (count : n ≤ ms.length)
