@@ -1,5 +1,6 @@
 import LeanSVM.Verify.OfferCallPasses
 import LeanSVM.Verify.OfferCallTopUp
+import LeanSVM.Verify.OfferCallFinish
 
 /-!
 # From the call to the end of an `OfferCall` (`lean-svm#188`)
@@ -95,25 +96,6 @@ def Ended (base : SvmState) (out : List (Pubkey × ByteArray)) (s : SvmState) : 
     (∀ l ∈ d.markets, ∃ p, ∃ lt : p < C.x.rest.length, l = (C.x.rest[p].key, marketNow d C.x.rest[p])) ∧
     Only h C base s
 
-/-- `settle` as `main` does it (part F). -/
-def SettleRuns (room : Nat) : Prop :=
-  ∀ (y : Query.Inputs (Fin n)) (base s : SvmState) (a : α) (g : γ) (d : Done σ), Rep h C room y base s a g d →
-    Matches ((do
-        let g ← InMemory.load (α := γ) (C.run + 288)
-        let st ← (h.atEnd.settle (← InMemory.load (C.run + 192)) a g).run
-        InMemory.store (C.run + 192) st) s) (h.atEnd.settle d.state a g).eval
-      fun st _ s' => Rep h C room y base s' a g { d with state := st }
-
-/-- The sums, the check and the headers (part F). -/
-def FinishRuns (room : Nat) : Prop :=
-  ∀ (y : Query.Inputs (Fin n)) (base s : SvmState) (a : α) (g : γ) (d : Done σ), Rep h C room y base s a g d →
-    Matches (finish h a g (C.b.dataPtr (C.decl h.reads.taker.acc)) (C.b.dataPtr (C.decl h.reads.maker.acc))
-        (C.table h.reads.taker) (C.table h.reads.maker) C.run s) (finishModel h a g d)
-      fun t _ s' => Holds C s' (C.decl h.reads.taker.acc) t.1 ∧ Holds C s' (C.decl h.reads.maker.acc) t.2 ∧
-        (∀ p (lt : p < C.x.rest.length), C.x.rest[p].dup = false →
-          Holds C s' (C.passed p lt) (marketNow d C.x.rest[p])) ∧
-        Only h C base s'
-
 omit [InMemory α] [InMemory σ] [InMemory γ] in
 theorem finish_sizes {a : α} {g : γ} {d : Done σ} {t : ByteArray × ByteArray} (ran : finishModel h a g d = .ok t) :
     t.1.size = d.taker.size ∧ t.2.size = d.maker.size := by
@@ -149,7 +131,6 @@ theorem same_program {β β' : Type} {f f' : SolanaM β} (eq : f = f') {s : SvmS
 theorem answer_pass {step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit} {room : Nat}
     {work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ} (fits : Fits h room) (works : Rep.Works h room work)
     (stepIs : Loop (stepBody h work) step) (topIs : ∀ u, h.atEnd.topUp = some u → Loop (topBody u h) top)
-    (settles : SettleRuns h C room) (finishes : FinishRuns h C room)
     (most : C.x.rest.length ≤ h.reads.max) {y : Query.Inputs (Fin n)} {b : Asked α σ} {g : γ} {base s : SvmState}
     (answersSize : h.asks.answerFirst + maxOffers * la ≤ (y.acct h.asks.answers).data.size)
     (few : C.x.rest.zipIdx.countP (fun e => h.traded C.x e.2) ≤ maxOffers)
@@ -169,7 +150,7 @@ theorem answer_pass {step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt
   subst listed
   have load : InMemory.load (α := γ) (C.run + 288) s₁ = .ok g s₁ := by
     rw [InMemory.load_eq, rep₁.answer]
-  have settle := settles y base s₁ b.read g d rep₁
+  have settle := settle_run h C room y base s₁ b.read g d fits rep₁
   rw [CheckedDispatch.bind_ok load] at settle
   rw [CheckedDispatch.bind_ok load]
   refine same_program (f' := (InMemory.load (α := σ) (C.run + 192) >>= fun st =>
@@ -186,7 +167,7 @@ theorem answer_pass {step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt
           pure (d'.markets ++ [(C.x.key h.reads.taker.acc, t.1), (C.x.key h.reads.maker.acc, t.2)]))
         fun out _ s' => Ended h C base out s' := by
     intro d' s₃ same rep₃
-    have done := finishes y base s₃ b.read g d' rep₃
+    have done := finish_run h C room y base s₃ b.read g d' fits rep₃
     cases model : finishModel h b.read g d' with
     | error e =>
       rw [model] at done
