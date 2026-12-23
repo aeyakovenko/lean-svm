@@ -1,0 +1,215 @@
+import LeanSVM.Verify.OfferCallRun
+import LeanSVM.Verify.PassedWalkMem
+
+/-!
+# What it means that the machine represents the model (DRAFT for the parts of `OfferCall`)
+
+The parts compare a compiled piece with a model piece. `Matches`: they succeed together, with results that are
+related, or fail together; error codes are not compared. `Rep` and `AskRep`: the memory holds the model state.
+`Fits`: what an instance must satisfy, all of it about constants.
+-/
+set_option autoImplicit false
+namespace LeanSVM.Verify.OfferCall.Rep
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract LeanSVM.Verify.VerifiedHandler
+open LeanSVM.Verify.PassedWalk (Window Table)
+open LeanSVM.Verify.OfferCall.OfferCall
+
+/-! ## Succeeding and failing together -/
+
+/-- The compiled result `r` and the model `m`: both succeed and `R` relates them, or both fail. -/
+def Matches {α β : Type} (r : SvmStep α) (m : Except UInt64 β) (R : β → α → SvmState → Prop) : Prop :=
+  match m with
+  | .ok b => ∃ v s, r = .ok v s ∧ R b v s
+  | .error _ => ∃ code s, r = .err code s
+
+/-- Two pieces after each other. -/
+theorem Matches.bind {α α' β β' : Type} {x : SolanaM α} {f : α → SolanaM α'} {m : Except UInt64 β}
+    {g : β → Except UInt64 β'} {R : β → α → SvmState → Prop} {R' : β' → α' → SvmState → Prop} {s : SvmState}
+    (first : Matches (x s) m R) (next : ∀ b v s', m = .ok b → R b v s' → Matches (f v s') (g b) R') :
+    Matches ((x >>= f) s) (m >>= g) R' := by
+  cases m with
+  | error e =>
+    obtain ⟨code, s', hx⟩ := first
+    exact ⟨code, s', by simp only [Bind.bind, SolanaM.bind, hx]⟩
+  | ok b =>
+    obtain ⟨v, s', hx, hr⟩ := first
+    have h := next b v s' rfl hr
+    have e : (x >>= f) s = f v s' := by simp only [Bind.bind, SolanaM.bind, hx]
+    rw [e]
+    exact h
+
+variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ φ π μ κ : Type}
+  [InMemory α] [InMemory σ] [InMemory γ]
+  (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
+
+/-! ## What an instance must satisfy -/
+
+/-- All writes lie in the first `size` bytes. -/
+def Inside (ws : LeanSVM.Writes) (size : Nat) : Prop := ∀ p ∈ ws.words, p.1.toNat + 8 ≤ size
+
+/-- No write touches the 8 bytes at `at_`. -/
+def Spares (ws : LeanSVM.Writes) (at_ : Nat) : Prop := ∀ p ∈ ws.words, p.1.toNat + 8 ≤ at_ ∨ at_ + 8 ≤ p.1.toNat
+
+structure TableFits (t : Table n) : Prop where
+  size : lr = t.size.toNat ∧ t.size.toNat % 8 = 0 ∧ t.size.toNat < 65536
+  used : t.used.toNat < 65536 ∧ t.used.toNat + 1 ≤ t.size.toNat
+  id : t.id.toNat < 2 ^ 32 ∧ t.id.toNat + 8 ≤ t.size.toNat
+  key : t.key.toNat + 32 ≤ t.size.toNat
+  account : ∃ s, (t.acc, s) ∈ h.reads.specs ∧ s.writable = true ∧ s.owner = .program ∧
+    t.first.toNat + t.count.toNat * t.size.toNat ≤ s.minSize.toNat
+
+/-- About constants only, so an instance proves it once. `room` is what `work` of `stepBody` may write. -/
+structure Fits (room : Nat) : Prop where
+  read : InMemory.bytes α ≤ 96
+  state : InMemory.bytes σ ≤ 96
+  answer : InMemory.bytes γ ≤ 96
+  backRefs : h.reads.backRefs.length ≤ 4
+  most : h.reads.max ≤ 16
+  stack : stackSize h + room ≤ 4096
+  taker : TableFits h h.reads.taker
+  maker : TableFits h h.reads.maker
+  tables : h.reads.taker.acc ≠ h.reads.maker.acc ∧ h.reads.taker.acc ≠ h.asks.answers ∧
+    h.reads.maker.acc ≠ h.asks.answers
+  -- the quoter cannot write a table
+  notPassed : ∀ a ∈ h.asks.accounts, a.2 = true → a.1 ≠ h.reads.taker.acc ∧ a.1 ≠ h.reads.maker.acc
+  market : h.reads.market.writable = true ∧ h.reads.market.owner = .program ∧ lm ≤ h.reads.market.minSize.toNat ∧
+    h.reads.taker.accId.toNat + 8 ≤ h.reads.market.minSize.toNat
+  -- all answer records are inside the account that the quoter wrote
+  answers : ∃ s, (h.asks.answers, s) ∈ h.asks.answerSpecs ∧
+    h.asks.answerFirst + maxOffers * la ≤ s.minSize.toNat
+  offer : ∀ v, Inside (h.asks.offerWords v) h.asks.offerSize
+  head : ∀ a slot count, Inside (h.asks.head a slot count) h.asks.headSize
+  -- the step writes inside the records, and in the market never the id
+  marketWords : ∀ v, Inside (h.perAnswer.marketWords v) h.reads.market.minSize.toNat ∧
+    Spares (h.perAnswer.marketWords v) h.reads.taker.accId.toNat
+  takerWords : ∀ v, Inside (h.perAnswer.takerWords v) h.reads.taker.size.toNat
+  makerWords : ∀ v, Inside (h.perAnswer.makerWords v) h.reads.maker.size.toNat
+  topWords : ∀ u, h.atEnd.topUp = some u →
+    ∀ v, Inside (u.words v) h.reads.taker.size.toNat ∧ Inside (u.words v) h.reads.maker.size.toNat
+  takerSums : ∀ off ∈ h.atEnd.takerSums, off + 8 ≤ h.reads.taker.size.toNat
+  makerSums : ∀ off ∈ h.atEnd.makerSums, off + 8 ≤ h.reads.maker.size.toNat
+  takerHead : ∀ v, Inside (h.atEnd.takerHead v) h.reads.taker.first.toNat
+  makerHead : ∀ v, Inside (h.atEnd.makerHead v) h.reads.maker.first.toNat
+
+/-! ## Where things are -/
+
+section
+variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+
+/-- What stays put during one run: the slots, what was read before the call, and the pointers `main` computes.
+The declared accounts are the first `n` of the transaction, the passed ones follow. -/
+structure Ctx (n : Nat) (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (pid : Pubkey) where
+  b : TxSlotBundle c ms sg ix pid ms.length
+  x : Query.Inputs (Fin n)
+  run : Ptr
+  pidPtr : Ptr
+  ixPtr : Ptr
+  enough : n + x.rest.length = ms.length
+
+variable (C : Ctx n c ms sg ix pid)
+
+/-- Declared account `a`. -/
+def Ctx.decl (a : Fin n) : Fin ms.length := ⟨a.val, by have := C.enough; have := a.isLt; omega⟩
+
+/-- Passed account number `p`. -/
+def Ctx.passed (p : Nat) (lt : p < C.x.rest.length) : Fin ms.length := ⟨n + p, by have := C.enough; omega⟩
+
+def Ctx.table (t : Table n) : Ptr := C.b.dataPtr (C.decl t.acc) + t.first
+
+/-- The account at `j` is there, not a duplicate, and holds `d`. -/
+def Holds (s : SvmState) (j : Fin ms.length) (d : ByteArray) : Prop :=
+  C.b.nonDup j = true ∧ Window s (C.b.dataPtr j) d
+
+/-- Facts that no piece between the set-up and the end changes. -/
+structure Fixed (room : Nat) (s : SvmState) : Prop where
+  onStack : C.run.toNat + stackSize h + room ≤ STACK_MEM_HI.toNat
+  -- the passed accounts, as `x` says
+  passed : ∀ p (lt : p < C.x.rest.length), C.x.rest[p].key = C.b.key (C.passed p lt) ∧
+    (C.x.rest[p].dup = false → C.b.nonDup (C.passed p lt) = true ∧
+      C.x.rest[p].acct = C.b.acct (C.passed p lt) ∧
+      C.x.rest[p].writable = (C.b.accMeta (C.passed p lt)).isWritable)
+  keys : ∀ p (lt : p < C.x.rest.length),
+    readPubkey s (AccountView.keyPtr (C.b.slotPtr (n + p))) = C.x.rest[p].key
+  -- the frame words that the set-up writes
+  pidWord : s.readU64 (C.run + 0) = C.pidPtr
+  answers : s.readU64 (C.run + 8) = C.b.dataPtr (C.decl h.asks.answers)
+  count : s.readU64 (C.run + 16) = UInt64.ofNat C.x.rest.length
+  ixWord : s.readU64 (C.run + 40) = C.ixPtr
+  refs : ∀ j (lt : j < h.reads.backRefs.length),
+    readPubkey s (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))) = C.x.key h.reads.backRefs[j].2
+  zero : readByteArray s (C.run + UInt64.ofNat (zeroAt h)) lr = zeros lr
+  -- outside the accounts' data
+  ix : Window s C.ixPtr C.x.ix
+  pid : readPubkey s C.pidPtr = C.x.pid
+  ixRoom : h.reads.legFirst + C.x.rest.length * ll ≤ C.x.ix.size
+
+/-- The places of the offers: those written hold their words, the others are still zero. -/
+def Offers (s : SvmState) (offers : List LeanSVM.Writes) : Prop :=
+  ∀ j, j < maxOffers →
+    readByteArray s (C.run + UInt64.ofNat (384 + h.asks.headSize + j * h.asks.offerSize)) h.asks.offerSize =
+      match offers[j]? with
+      | some w => put (zeros h.asks.offerSize) 0 w
+      | none => zeros h.asks.offerSize
+
+/-- `s` differs from `base` in memory only, and there only on the stack and in the data of the two tables and the
+passed markets. -/
+structure Only (base s : SvmState) : Prop where
+  same : s = { base with mem := s.mem }
+  mem : ∀ y : Ptr, STACK_MEM_HI.toNat ≤ y.toNat →
+    (∀ j : Fin ms.length, (j = C.decl h.reads.taker.acc ∨ j = C.decl h.reads.maker.acc ∨ n ≤ j.val) →
+      y.toNat < (C.b.dataPtr j).toNat ∨ (C.b.dataPtr j).toNat + (C.b.acct j).data.size ≤ y.toNat) →
+    s.mem y = base.mem y
+
+/-! ## The first pass (parts A and B): nothing in the accounts is written -/
+
+/-- The model of the first pass, market by market: the state so far, the last id, and how many records were found.
+`before` does the same checks in another order; they succeed together. -/
+structure Ask (α σ : Type) where
+  asked : Asked α σ
+  lastId : UInt64
+  foundT : Nat
+  foundM : Nat
+
+structure AskRep (room : Nat) (base s : SvmState) (a : Ask α σ) : Prop where
+  fixed : Fixed h C room s
+  lastId : s.readU64 (C.run + 24) = a.lastId
+  used : s.readU64 (C.run + 32) = UInt64.ofNat a.asked.offers.length
+  few : a.asked.offers.length ≤ maxOffers
+  foundT : s.readU64 (C.run + 48) = UInt64.ofNat a.foundT
+  foundM : s.readU64 (C.run + 56) = UInt64.ofNat a.foundM
+  read : InMemory.read s (C.run + 96) = a.asked.read
+  state : InMemory.read s (C.run + 192) = a.asked.state
+  offers : Offers h C s a.asked.offers
+  head : readByteArray s (C.run + 384) h.asks.headSize = zeros h.asks.headSize
+  markets : ∀ p (lt : p < C.x.rest.length), C.x.rest[p].dup = false →
+    Holds C s (C.passed p lt) C.x.rest[p].acct.data
+  taker : Holds C s (C.decl h.reads.taker.acc) (C.x.acct h.reads.taker.acc).data
+  maker : Holds C s (C.decl h.reads.maker.acc) (C.x.acct h.reads.maker.acc).data
+  only : Only h C base s
+
+/-! ## After the call (parts D, E, F)
+
+`base` is the state as the call left it, `y` what the accounts hold then. -/
+
+/-- A market holds what the steps so far wrote for it, else what it held before. -/
+def marketNow (d : Done σ) (e : TrailEntry) : ByteArray := (d.markets.lookup e.key).getD e.acct.data
+
+structure Rep (room : Nat) (y : Query.Inputs (Fin n)) (base s : SvmState) (a : α) (g : γ) (d : Done σ) :
+    Prop where
+  fixed : Fixed h C room s
+  used : s.readU64 (C.run + 32) = UInt64.ofNat d.used
+  few : d.used ≤ maxOffers
+  read : InMemory.read s (C.run + 96) = a
+  state : InMemory.read s (C.run + 192) = d.state
+  answer : InMemory.read s (C.run + 288) = g
+  taker : Holds C s (C.decl h.reads.taker.acc) d.taker
+  maker : Holds C s (C.decl h.reads.maker.acc) d.maker
+  sizes : d.taker.size = (C.x.acct h.reads.taker.acc).data.size ∧
+    d.maker.size = (C.x.acct h.reads.maker.acc).data.size
+  markets : ∀ p (lt : p < C.x.rest.length), C.x.rest[p].dup = false →
+    Holds C s (C.passed p lt) (marketNow d C.x.rest[p])
+  records : Window s (C.b.dataPtr (C.decl h.asks.answers)) (y.acct h.asks.answers).data
+  only : Only h C base s
+
+end
+end LeanSVM.Verify.OfferCall.Rep
