@@ -1123,7 +1123,7 @@ theorem tokenInitializeAccount3_memStackOr
   have ⟨hSl, hMem⟩ := tokenInitializeAccount3_slot_and_memStackOr hPol hHand hSpLo hSpHi
     hTokLo hTokNW hTokId hAccLo hAccNW hMintLo hMintNW hOwnLo hOwnNW hOk
   obtain ⟨hSp, hH, hC, hOwn, hLen, hWrt, hMint, hSpOwn, hBal, hSt, hDel, hNat, _⟩ :=
-    SplTokenSpecs.tokenInitializeAccount3_ok hPol hHand hSpLo hSpHi hTokLo hTokNW hTokId
+    SplTokenSpecs.tokenInitializeAccount3_ok (fun m inv spl _ => hPol.1 m inv (Or.inl spl)) hHand hSpLo hSpHi hTokLo hTokNW hTokId
       hAccLo hAccNW hMintLo hMintNW hOwnLo hOwnNW hOk
   exact ⟨hSp, hSl, hH, hC, hOwn, hLen, hWrt, hMint, hSpOwn, hBal, hSt, hDel, hNat, hMem⟩
 

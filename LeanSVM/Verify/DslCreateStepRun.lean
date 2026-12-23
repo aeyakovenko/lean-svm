@@ -535,7 +535,7 @@ theorem ran {ι : Type} (create : CreateTokenCall ι) (signer : PdaSigner ι)
     exact mintSame.symm.trans ((keyAt (full create.mint)).trans ((keyAfter (full create.mint)).symm.trans
       ((isNativeMintKey_iff_readPubkey t _).mp yes)))
   obtain ⟨spInit, -, -, -, length, -, isMint, isOwner, isBalance, isState, -, -, outside, zeros⟩ :=
-    SplTokenSpecs.tokenInitializeAccount3_ok_of_answer (hCpi := t.cpiHandler)
+    SplTokenSpecs.tokenInitializeAccount3_ok (hCpi := t.cpiHandler)
       (fun m inv spl op => by
         rw [R.handler, handler']
         exact policy.1 m inv (Or.inr ⟨spl, by rw [op]; decide⟩))

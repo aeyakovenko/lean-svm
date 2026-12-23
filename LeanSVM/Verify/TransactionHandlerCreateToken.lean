@@ -18,7 +18,7 @@ variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray
 
 /-- What a successful instruction did that creates a token account: as `ran_create`, with `CreatedToken` for the new
 account. The handler is the one that got the signer of the new address. Every call was to the System program or to the
-classic SPL Token program. -/
+classic SPL Token program. The instruction data has at least the `len` bytes that `h` declares. -/
 theorem ran_create_token {k n : Nat} {len : UInt64} {α β : Type}
     (h : PdaSigner (Fin n) → UInt64 → VerifiedHandlerN k (Fin n) len α β) {create : CreateTokenCall (Fin n)}
     {dupErr : UInt64} (safe : ∀ signer, (h signer c.slot).toUpdateN.Safe)
@@ -31,7 +31,7 @@ theorem ran_create_token {k n : Nat} {len : UInt64} {α β : Type}
     ∃ count : n ≤ ms.length,
       let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
       let g := h (create.address.gate.signer x) c.slot
-      ∃ (v : α) (new : β), Saw x c ms sg ix pid ∧ (∀ i j, i ≠ j → x.key i ≠ x.key j) ∧
+      ∃ (v : α) (new : β), len.toNat ≤ ix.size ∧ Saw x c ms sg ix pid ∧ (∀ i j, i ≠ j → x.key i ≠ x.key j) ∧
         create.address.matchesPda x = true ∧
         x.key create.payer ∈ sg ∧ x.key create.system = systemProgId ∧ x.key create.tokenProgram = splTokenProgId ∧
         x.key create.mint ≠ nativeMintPubkey ∧
@@ -87,7 +87,7 @@ theorem ran_create_token {k n : Nat} {len : UInt64} {α β : Type}
   have fresh : MemStackOr b.sPre w (fun _ => False) := fun a ha =>
     (forward.mem a ha).trans ((frame1 a ha).trans (clean a ha))
   have record := gate.quiet _ _ _ _ checked
-  obtain ⟨v, new, before, done, -, saw, sat, read, computed, ne, -, -, only, memory, wrote, stepped, agree, made, -⟩ :=
+  obtain ⟨v, new, before, done, long, saw, sat, read, computed, ne, -, -, only, memory, wrote, stepped, agree, made, -⟩ :=
     ran_parsed _ (safe _) (bound _) b count full fresh run
   dsimp only at stepped wrote
   have inj : ∀ i j, idx i = idx j → i = j := fun _ _ => prefixIndex_injective
@@ -122,7 +122,7 @@ theorem ran_create_token {k n : Nat} {len : UInt64} {α β : Type}
   have eq : (commitIx c ms sg post).acctOrEmpty = (commitIx c ms sg done).acctOrEmpty := funext fun q => by
     unfold Chain.acctOrEmpty
     rw [agree q]
-  refine ⟨count, v, new, saw, differ, accepted, signs, system, token, native, sat, read, computed, ne, ?_,
+  refine ⟨count, v, new, long, saw, differ, accepted, signs, system, token, native, sat, read, computed, ne, ?_,
     fun call listed => ?_, WroteBut.of_agree wrote (fun q free => ?_) rfl⟩
   · obtain ⟨unused, there, holds, stays, paid, kept, other, empty, wallet⟩ := created
     rw [← eq] at there holds stays paid kept
