@@ -46,7 +46,7 @@ private theorem span_of_sub {p x n : UInt64} (fits : p.toNat + n.toNat ≤ 2 ^ 6
   unfold inSpan
   omega
 
-private theorem ownerBytes_of_window {info : CpiAccountInfo} (flat : CpiNoWrap info) {x new : UInt64}
+theorem ownerBytes_of_window {info : CpiAccountInfo} (flat : CpiNoWrap info) {x new : UInt64}
     (h : x - info.ownerPtr < 32 ∨ x - (info.infoPtr + 16) < 8 ∨ x - (info.lamportsPtr + 8) < 8 ∨
       x - info.dataPtr < cpiWritebackDataLen info.dataLen new) : CpiOwnerBytes info x := by
   have lam := flat.lamports

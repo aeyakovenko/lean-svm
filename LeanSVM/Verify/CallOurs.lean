@@ -49,7 +49,7 @@ private theorem decoded_length (mem : UInt64 → UInt8) (p : UInt64) (n : Nat) :
     · rfl
     · exact ih _ info later
 
-private theorem unmodelled {u : SvmState} {inv : CpiInvocation} {callee : Pubkey}
+theorem unmodelled {u : SvmState} {inv : CpiInvocation} {callee : Pubkey}
     (is : readPubkey u inv.progKeyPtr = callee) (system : callee ≠ systemProgId) (token : callee ≠ splTokenProgId) :
     ¬ IsModelledCall u.mem inv := by
   subst is
@@ -65,7 +65,7 @@ namespace Handler
 variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
 /-- Where a slot and its fields are, and what its header holds when the call is made. -/
-private structure Slot (b : TxSlotBundle c ms sg ix pid ms.length) (u : SvmState) (j : Fin ms.length) : Prop where
+structure Slot (b : TxSlotBundle c ms sg ix pid ms.length) (u : SvmState) (j : Fin ms.length) : Prop where
   high : STACK_MEM_HI.toNat ≤ (b.slotPtr j.val).toNat
   fits : (b.slotPtr j.val).toNat + 88 + (b.acct j).data.size + 10240 < 2 ^ 64
   ownerAt : (AccountView.ownerPtr (b.slotPtr j.val)).toNat = (b.slotPtr j.val).toNat + 40
@@ -76,7 +76,7 @@ private structure Slot (b : TxSlotBundle c ms sg ix pid ms.length) (u : SvmState
   owner : readPubkey u (AccountView.ownerPtr (b.slotPtr j.val)) = (b.acct j).owner
   size : (u.readU64 (b.slotPtr j.val + ABI.accDataLenOffset)).toNat = (b.acct j).data.size
 
-private theorem slot_at (b : TxSlotBundle c ms sg ix pid ms.length) {before u : SvmState} {dirty : List (Fin ms.length)}
+theorem slot_at (b : TxSlotBundle c ms sg ix pid ms.length) {before u : SvmState} {dirty : List (Fin ms.length)}
     (memory : MemStackOr b.sPre before (dirtyData b dirty))
     (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → u.mem a = before.mem a) (j : Fin ms.length)
     (nd : b.nonDup j = true) : Slot b u j := by
@@ -95,11 +95,11 @@ private theorem slot_at (b : TxSlotBundle c ms sg ix pid ms.length) {before u : 
   rw [here.2.2.1, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
 
 /-- The bytes of slot `i` that belong to the account: owner, lamports, length and data. -/
-private def Bytes (b : TxSlotBundle c ms sg ix pid ms.length) (i : Fin ms.length) (x : Ptr) : Prop :=
+def Bytes (b : TxSlotBundle c ms sg ix pid ms.length) (i : Fin ms.length) (x : Ptr) : Prop :=
   (b.slotPtr i.val).toNat + 40 ≤ x.toNat ∧ x.toNat < (b.slotPtr i.val).toNat + 88 + (b.acct i).data.size
 
 /-- Every info of the call is one of the slots, and none of its windows wraps. -/
-private theorem tables_sent (b : TxSlotBundle c ms sg ix pid ms.length) {dirty : List (Fin ms.length)}
+theorem tables_sent (b : TxSlotBundle c ms sg ix pid ms.length) {dirty : List (Fin ms.length)}
     {before w u : SvmState} (memory : MemStackOr b.sPre before (dirtyData b dirty))
     (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = before.mem a)
     (low : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -110,7 +110,7 @@ private theorem tables_sent (b : TxSlotBundle c ms sg ix pid ms.length) {dirty :
       info.ownerPtr = AccountView.ownerPtr (b.slotPtr j.val) ∧
       info.lamportsPtr = b.slotPtr j.val + ABI.accLamportsOffset ∧
       info.dataPtr = AccountView.dataPtr (b.slotPtr j.val) ∧ info.dataLen.toNat = (b.acct j).data.size ∧
-      (info.infoPtr + 16).toNat + 8 ≤ STACK_MEM_HI.toNat) ∧
+      (info.infoPtr + 16).toNat + 8 ≤ STACK_MEM_HI.toNat ∧ info.keyPtr = AccountView.keyPtr (b.slotPtr j.val)) ∧
     ∀ info ∈ (call.inv u).infos, CpiNoWrap info := by
   have keepU (a : Ptr) (far : STACK_MEM_HI.toNat ≤ a.toNat) : u.mem a = before.mem a :=
     (wire.above a (Nat.le_trans low far)).trans (keep a far)
@@ -121,14 +121,14 @@ private theorem tables_sent (b : TxSlotBundle c ms sg ix pid ms.length) {dirty :
       info.ownerPtr = AccountView.ownerPtr (b.slotPtr j.val) ∧
       info.lamportsPtr = b.slotPtr j.val + ABI.accLamportsOffset ∧
       info.dataPtr = AccountView.dataPtr (b.slotPtr j.val) ∧ info.dataLen.toNat = (b.acct j).data.size ∧
-      (info.infoPtr + 16).toNat + 8 ≤ STACK_MEM_HI.toNat := by
+      (info.infoPtr + 16).toNat + 8 ≤ STACK_MEM_HI.toNat ∧ info.keyPtr = AccountView.keyPtr (b.slotPtr j.val) := by
     rw [wire.infos] at listed
     obtain ⟨view, inside, is, -, end_⟩ := info_of_mem _ views wire.infosEnd listed
     obtain ⟨j, nd, rfl⟩ := named view inside
     have hiStack : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
     have infosEnd := wire.infosEnd
     refine ⟨j, nd, congrArg CpiAccountInfo.ownerPtr is, congrArg CpiAccountInfo.lamportsPtr is,
-      congrArg CpiAccountInfo.dataPtr is, ?_, ?_⟩
+      congrArg CpiAccountInfo.dataPtr is, ?_, ?_, congrArg CpiAccountInfo.keyPtr is⟩
     · have len : info.dataLen = w.readU64 (b.slotPtr j.val + ABI.accDataLenOffset) := congrArg CpiAccountInfo.dataLen is
       have J := slot_at b memory (u := w) keep j nd
       rw [len]
@@ -137,7 +137,7 @@ private theorem tables_sent (b : TxSlotBundle c ms sg ix pid ms.length) {dirty :
         u64_add_ofNat_toNat_noWrap (k := 16) (by omega)
       omega
   have flat (info : CpiAccountInfo) (listed : info ∈ (call.inv u).infos) : CpiNoWrap info := by
-    obtain ⟨j, nd, hOwner, hLam, hData, hLen, hStack⟩ := sent info listed
+    obtain ⟨j, nd, hOwner, hLam, hData, hLen, hStack, -⟩ := sent info listed
     have J := at_ j nd
     have a1 := J.fits
     have a2 := J.ownerAt
@@ -245,7 +245,7 @@ private theorem ours_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
       done.mem x = before.mem x := by
     refine (call_keeps_bytes signed.run policy unlinked notSelf flat fun info listed _ => ?_).trans
       (keepU x (Nat.le_trans (Nat.le_trans s7 (Nat.le_add_right _ _)) inside.1))
-    obtain ⟨j, nd, hOwner, hLam, hData, hLen, hStack⟩ := sent info listed
+    obtain ⟨j, nd, hOwner, hLam, hData, hLen, hStack, -⟩ := sent info listed
     by_cases one : j = I
     · subst one
       exact ⟨hLam ▸ off, fun no => absurd (owned hOwner) no⟩
@@ -261,7 +261,7 @@ private theorem ours_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
         exact kept
       · intro o member _ m small
         rw [hLam]
-        obtain ⟨j, nd, oOwner, oLam, oData, oLen, oStack⟩ := sent o member
+        obtain ⟨j, nd, oOwner, oLam, oData, oLen, oStack, -⟩ := sent o member
         by_cases one : j = I
         · subst one
           have at72 := lamByte m small
@@ -274,14 +274,14 @@ private theorem ours_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
         · exact (apart nd one oOwner oLam oData oLen oStack (lamIn m small)).2
       · intro o member _ differ m small
         rw [hLam] at differ ⊢
-        obtain ⟨j, nd, oOwner, oLam, oData, oLen, oStack⟩ := sent o member
+        obtain ⟨j, nd, oOwner, oLam, oData, oLen, oStack, -⟩ := sent o member
         by_cases one : j = I
         · subst one
           exact absurd oLam differ
         · exact (apart nd one oOwner oLam oData oLen oStack (lamIn m small)).1
       · intro o member _ equal
         rw [hLam] at equal
-        obtain ⟨j, nd, oOwner, oLam, oData, oLen, oStack⟩ := sent o member
+        obtain ⟨j, nd, oOwner, oLam, oData, oLen, oStack, -⟩ := sent o member
         by_cases one : j = I
         · subst one
           exact owned oOwner
@@ -292,7 +292,7 @@ private theorem ours_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
           omega
     · refine Nat.le_of_eq (congrArg UInt64.toNat (readU64_eq_of_mem_eq fun m small => ?_).symm)
       refine call_keeps_bytes signed.run policy unlinked notSelf flat fun info listed allows => ?_
-      obtain ⟨j, nd, hOwner, hLam, hData, hLen, hStack⟩ := sent info listed
+      obtain ⟨j, nd, hOwner, hLam, hData, hLen, hStack, -⟩ := sent info listed
       by_cases one : j = I
       · subst one
         exact absurd ⟨info, listed, allows, hLam, hOwner⟩ passed
@@ -416,7 +416,7 @@ private theorem given_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
   have apart {info : CpiAccountInfo} (listed : info ∈ (call.inv u).infos)
       (ne : info.ownerPtr ≠ AccountView.ownerPtr (b.slotPtr i)) {x : Ptr} (inside : Bytes b I x) :
       ¬ inSpan info.lamportsPtr 8 x ∧ ¬ CpiOwnerBytes info x := by
-    obtain ⟨j, nd, hOwner, hLam, hData, hLen, a6⟩ := sent info listed
+    obtain ⟨j, nd, hOwner, hLam, hData, hLen, a6, -⟩ := sent info listed
     have differ : j ≠ I := fun one => ne (by rw [hOwner, one])
     have J := at_ j nd
     have a2 := J.ownerAt
@@ -461,7 +461,7 @@ private theorem given_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
     have away := apart listed (fun same => none_ ⟨info, listed, allows, same⟩) inside
     exact ⟨away.1, fun _ => away.2⟩
   obtain ⟨info, listed, allows, hOwn⟩ := passed
-  obtain ⟨j, nd, hOwner, hLam, hData, hLen, -⟩ := sent info listed
+  obtain ⟨j, nd, hOwner, hLam, hData, hLen, -, -⟩ := sent info listed
   have one : j = I := Classical.byContradiction fun ne => by
     have J := at_ j nd
     have two : SlotDisjoint b I j := slotDisjoint (Ne.symm ne) full nd
@@ -493,7 +493,7 @@ private theorem given_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
       omega)
     (fun o member _ different x inside => by
       refine apart member (fun same => different ?_) ?_
-      · obtain ⟨j', nd', oOwner, oLam, oData, oLen, -⟩ := sent o member
+      · obtain ⟨j', nd', oOwner, oLam, oData, oLen, -, -⟩ := sent o member
         have one : j' = I := Classical.byContradiction fun ne => by
           have J := at_ j' nd'
           have two : SlotDisjoint b I j' := slotDisjoint (Ne.symm ne) full nd'
@@ -528,17 +528,16 @@ private theorem given_of_tables (b : TxSlotBundle c ms sg ix pid ms.length)
   rw [getElem!_pos _ _ (by simpa using inside)]
   simpa using byte
 
-/-- `OursKept` for one declared call, from the state before it to the state after it. -/
-theorem ours_kept_by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec) {v : α}
+/-- The state in which a declared call is made, and what is known of it: for a statement about that call. -/
+theorem by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec) {v : α}
     {new : β} {slot : UInt64} (b : TxSlotBundle c ms sg ix pid ms.length)
     (every : ∀ j : Fin ms.length, ((txAccSpecs c ms sg)[j.val]'((txAccSpecs_length c ms sg).symm ▸ j.isLt)).isDup =
       false → b.nonDup j = true) (count : n ≤ ms.length) (full : ∀ j, b.nonDup (prefixIndex n count j) = true)
     {dirty : List (Fin ms.length)} {signer : Option (CallSigner (Fin n))} {before done : SvmState} {err : UInt64}
+    {Q : Prop}
     (memory : MemStackOr b.sPre before (dirtyData b dirty))
     (room : STACK_MEM_LO.toNat + spec.ixReserve.toNat + (CallSigner.optReserve signer).toNat + spec.reserve.toNat ≤
       before.stackSp.toNat ∧ before.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (policy : CpiPolicyNested pid before.cpiHandler) (unlinked : PinnedUnlinked before.linkedCalleeProgs)
-    (other : b.key (prefixIndex n count spec.progSlot) ≠ pid)
     (run : (match spec.passed with
       | none => invokeBoundExt spec.target spec.reserve spec.ixReserve
           ((trailingCursor b (prefixIndex n count) n).slot spec.progSlot) (spec.data v slot new)
@@ -546,8 +545,14 @@ theorem ours_kept_by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
       | some max => invokeBoundPassed spec.target spec.reserve spec.ixReserve
           ((trailingCursor b (prefixIndex n count) n).slot spec.progSlot) (spec.data v slot new)
           (spec.entries v slot new) signer (trailingCursor b (prefixIndex n count) n) max err) before =
-        .ok () done) : OursKept pid (commitIx c ms sg before) (commitIx c ms sg done) ∧
-      GivenZero pid (b.key (prefixIndex n count spec.progSlot)) (commitIx c ms sg before) (commitIx c ms sg done) := by
+        .ok () done)
+    (given : ∀ {w u : SvmState} {call : CpiCallArgs} {program : AccountView} {data : ByteSlice}
+      {entries : List MetaEntry} {views : List AccountView},
+      (∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = before.mem a) → w.stackSp.toNat ≤ STACK_MEM_HI.toNat →
+      CpiInvokeSpec w u call program data entries views →
+      (∀ a ∈ views, ∃ j : Fin ms.length, b.nonDup j = true ∧ a = b.slotPtr j.val) → SignedCpiCallSpec call u done →
+      u.cpiHandler = before.cpiHandler → u.linkedCalleeProgs = before.linkedCalleeProgs →
+      readPubkey u (AccountView.keyPtr program) = b.key (prefixIndex n count spec.progSlot) → Q) : Q := by
   have top : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have callee {w u : SvmState} (keep : ∀ a : Ptr, before.stackSp.toNat ≤ a.toNat → w.mem a = before.mem a)
       (above : ∀ a : Ptr, w.stackSp.toNat ≤ a.toNat → u.mem a = w.mem a)
@@ -583,15 +588,10 @@ theorem ours_kept_by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
       (CallLinked.linked_of_step trace.signed.run).symm.trans
         (CallLinked.linked_invokeBoundExt _ _ _ _ _ _ _ _ _ _ _ _ run)
     have is := callee kept trace.wire.above low
-    exact ⟨ours_of_tables b every memory (fun a far => kept a (Nat.le_trans room.2 far)) (Nat.le_trans low room.2)
-        trace.wire (fun a member => by
-          obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
-          exact ⟨prefixIndex n count e.1, full e.1, rfl⟩) trace.signed (handler ▸ policy) (linked ▸ unlinked)
-        (is ▸ other),
-      given_of_tables b every memory (fun a far => kept a (Nat.le_trans room.2 far)) (Nat.le_trans low room.2)
-        trace.wire (fun a member => by
-          obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
-          exact ⟨prefixIndex n count e.1, full e.1, rfl⟩) trace.signed (handler ▸ policy) (linked ▸ unlinked) is other⟩
+    exact given (fun a far => kept a (Nat.le_trans room.2 far)) (Nat.le_trans low room.2) trace.wire
+      (fun a member => by
+        obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
+        exact ⟨prefixIndex n count e.1, full e.1, rfl⟩) trace.signed handler linked is
   | some max =>
     simp only [passing] at run
     have lenOk : ms.length < 2 ^ 64 := by
@@ -604,10 +604,8 @@ theorem ours_kept_by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
       (CallLinked.linked_of_step signed.run).symm.trans
         (CallLinked.linked_invokeBoundPassed _ _ _ _ _ _ _ _ _ _ _ _ _ run)
     have is := callee kept wire.above low
-    refine ⟨ours_of_tables b every memory (fun a far => kept a (Nat.le_trans room.2 far)) (Nat.le_trans low room.2)
-        wire ?named signed ((wire.handler.trans handler) ▸ policy) (linked ▸ unlinked) (is ▸ other),
-      given_of_tables b every memory (fun a far => kept a (Nat.le_trans room.2 far)) (Nat.le_trans low room.2)
-        wire ?named signed ((wire.handler.trans handler) ▸ policy) (linked ▸ unlinked) is other⟩
+    refine given (fun a far => kept a (Nat.le_trans room.2 far)) (Nat.le_trans low room.2) wire ?named signed
+      (wire.handler.trans handler) linked is
     case named =>
       intro a member
       obtain ⟨e, listed, rfl⟩ := List.mem_map.mp member
@@ -619,6 +617,30 @@ theorem ours_kept_by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
         exact every j ((Query.isDup_eq (c := c) (sg := sg) j (by
           rw [txAccSpecs_length]
           exact j.isLt)).trans (dups j inside))
+
+/-- `OursKept` and `GivenZero` for one declared call, from the state before it to the state after it. -/
+theorem ours_kept_by_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec) {v : α}
+    {new : β} {slot : UInt64} (b : TxSlotBundle c ms sg ix pid ms.length)
+    (every : ∀ j : Fin ms.length, ((txAccSpecs c ms sg)[j.val]'((txAccSpecs_length c ms sg).symm ▸ j.isLt)).isDup =
+      false → b.nonDup j = true) (count : n ≤ ms.length) (full : ∀ j, b.nonDup (prefixIndex n count j) = true)
+    {dirty : List (Fin ms.length)} {signer : Option (CallSigner (Fin n))} {before done : SvmState} {err : UInt64}
+    (memory : MemStackOr b.sPre before (dirtyData b dirty))
+    (room : STACK_MEM_LO.toNat + spec.ixReserve.toNat + (CallSigner.optReserve signer).toNat + spec.reserve.toNat ≤
+      before.stackSp.toNat ∧ before.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (policy : CpiPolicyNested pid before.cpiHandler) (unlinked : PinnedUnlinked before.linkedCalleeProgs)
+    (other : b.key (prefixIndex n count spec.progSlot) ≠ pid)
+    (run : (match spec.passed with
+      | none => invokeBoundExt spec.target spec.reserve spec.ixReserve
+          ((trailingCursor b (prefixIndex n count) n).slot spec.progSlot) (spec.data v slot new)
+          (spec.entries v slot new) signer (trailingCursor b (prefixIndex n count) n) err
+      | some max => invokeBoundPassed spec.target spec.reserve spec.ixReserve
+          ((trailingCursor b (prefixIndex n count) n).slot spec.progSlot) (spec.data v slot new)
+          (spec.entries v slot new) signer (trailingCursor b (prefixIndex n count) n) max err) before =
+        .ok () done) : OursKept pid (commitIx c ms sg before) (commitIx c ms sg done) ∧
+      GivenZero pid (b.key (prefixIndex n count spec.progSlot)) (commitIx c ms sg before) (commitIx c ms sg done) :=
+  by_call sized b every count full memory room run fun keep low wire named signed handler linked is =>
+    ⟨ours_of_tables b every memory keep low wire named signed (handler ▸ policy) (linked ▸ unlinked) (is ▸ other),
+      given_of_tables b every memory keep low wire named signed (handler ▸ policy) (linked ▸ unlinked) is other⟩
 
 private theorem both_congr {callee : Pubkey} {a c₁ c₂ : Chain} (both : OursKept pid a c₁ ∧ GivenZero pid callee a c₁)
     (same : ∀ q, c₂.accts q = c₁.accts q) : OursKept pid a c₂ ∧ GivenZero pid callee a c₂ := by
