@@ -17,6 +17,14 @@ variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ 
   [InMemory α] [InMemory σ] [InMemory γ]
   (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
 
+/-- `main` after `settle`: the top-ups, the sums, the check and the headers. -/
+def ending (top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit) (a : α) (g : γ)
+    (first taker maker firstT firstM run : UInt64) : SolanaM Unit := do
+  match h.atEnd.topUp with
+  | Option.none => pure ()
+  | Option.some _ => top first firstT firstM run 0
+  finish h a g taker maker firstT firstM run
+
 /-- `main` after the call: the pass over the answers, and the end. -/
 def afterCall (step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit) (a : α)
     (first taker maker firstT firstM run : UInt64) : SolanaM Unit := do
@@ -24,10 +32,7 @@ def afterCall (step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 →
   let g ← InMemory.load (α := γ) (run + 288)
   let s ← (h.atEnd.settle (← InMemory.load (run + 192)) a g).run
   InMemory.store (run + 192) s
-  match h.atEnd.topUp with
-  | Option.none => pure ()
-  | Option.some _ => top first firstT firstM run 0
-  finish h a g taker maker firstT firstM run
+  ending h top a g first taker maker firstT firstM run
 
 section
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}

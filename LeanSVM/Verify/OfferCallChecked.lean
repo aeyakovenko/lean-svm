@@ -79,6 +79,7 @@ theorem keys_nodup (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
   rw [(fixed.passed i iLt).1, (fixed.passed j jLt).1]
   exact ne
 
+omit [InMemory γ] in
 /-- What the ask pass leaves for the call. -/
 theorem asking (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length) (run : Ptr) {room : Nat}
     {base s : SvmState} {a : α} {slot : UInt64} {st : Ask α σ}
