@@ -247,6 +247,16 @@ payment in and one out. The ballot example also shows
 `KeepsForeign`: its instructions leave the accounts of other programs as they are, which is what
 `KeptKeeping.foreign_record` needs.
 
+Which handler form:
+
+- `VerifiedHandler`, `VerifiedHandler2`, `VerifiedHandlerN`: writes to declared accounts, no call.
+- `VerifiedCpiHandler2`: two written accounts and one call.
+- `Handler` (`LeanSVM/Verify/TransactionHandler.lean`): any number of written accounts, accounts after the declared
+  ones that are only read, the clock read before the checks, and one step after the writes. Reads and checks run first,
+  then the writes, then `after`, then the log, so a call sees the new values. Declare the entry with `dsl_entry`.
+  `Handler.ran_call` says what a successful instruction did when the step is one declared call or nothing;
+  `Handler.ran` is for proving another kind of step. `TransactionHandlerTest` has an example.
+
 A handler accepts more accounts than it declares and ignores the rest. To refuse them, write
 `dsl_entry exactly h clock dupErr input`. The error is `invalidArgument`, before anything but the number of accounts is
 read. `exactly_ok` (`LeanSVM/Verify/ExactAccounts.lean`) then gives `ms.length = n` for every instruction that succeeds,

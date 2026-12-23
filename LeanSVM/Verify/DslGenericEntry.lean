@@ -144,7 +144,7 @@ private def dslCarrierTypes : NameSet :=
     ``DslEvent.DeclEvent, ``LeanSVM.Writes,
     ``DslLoop.SlotTable, ``DslLoop.ByteWrites,
     ``SplTransferCall, ``SplAuthKind, ``TokenPrograms, ``CpiEffect, ``CalleePostSpec,
-    ``List
+    ``List, `LeanSVM.Verify.Handler, `LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt
   ].foldl (fun s n => s.insert n) {}
 
 /-- Entry/multi-write/branch/CPI/close declarations extending shared `DslEvent.unrollBaseDecls`. -/
@@ -368,22 +368,33 @@ elab "unroll_entry " t:term : term => do
   let e ← elabTerm t none
   unrollEntryCore true #[] e
 
-/-- Shorthand `dsl_entry h clock dupErr input` expanding directly to
-    `unroll_entry (h.entry clock dupErr input)`. -/
-macro "dsl_entry " h:term:max clock:term:max dupErr:term:max input:term:max : term =>
-  `(unroll_entry (($h).entry $clock $dupErr $input))
+/-- The head of the type of `h`, after the arguments that `h` still takes, and the arguments of that type. -/
+private def handlerType (h : Term) : TermElabM (Name × Array Expr) := do
+  let ty ← inferType (← elabTerm h none)
+  forallTelescopeReducing ty fun _ body => do
+    let body ← whnfR body
+    let mut args := #[]
+    for arg in body.getAppArgs do
+      args := args.push (← whnfR arg)
+    return (body.getAppFn.constName?.getD .anonymous, args)
+
+/-- Shorthand `dsl_entry h clock dupErr input`, expanding to `unroll_entry (h.entry clock dupErr input)`. For the
+    general form, where `h` takes the clock slot, to `unroll_entry (Handler.entry h clock dupErr input)`. -/
+elab "dsl_entry " h:term:max clock:term:max dupErr:term:max input:term:max : term <= expected => do
+  let stx ← if (← handlerType h).1 == `LeanSVM.Verify.Handler then
+      `(unroll_entry ($(mkIdent `LeanSVM.Verify.Handler.entry) $h $clock $dupErr $input))
+    else `(unroll_entry (($h).entry $clock $dupErr $input))
+  elabTerm stx expected
 
 /-- `dsl_entry` for a handler that takes its declared accounts and no more: `exactly n` around the same entry, with `n`
     from the type of `h`. For an entry of another form write `CheckedDispatch.exactly n` around it. -/
 elab "dsl_entry " &"exactly " h:term:max clock:term:max dupErr:term:max input:term:max : term => do
-  let ty ← whnfR (← inferType (← elabTerm h none))
-  for arg in ty.getAppArgs do
-    let arg ← whnfR arg
+  for arg in (← handlerType h).2 do
     if arg.isAppOfArity ``Fin 1 then
       let .lit (.natVal n) ← whnf arg.appArg! | break
       let entry ← `(fun i => dsl_entry $h $clock $dupErr i)
       return ← elabTerm (← `(CheckedDispatch.exactly $(quote n) $entry Err.invalidArgument $input)) none
-  throwError "dsl_entry exactly: the number of accounts is not a constant in {ty}"
+  throwError "dsl_entry exactly: the number of accounts is not a constant in the type of {h}"
 
 end GenericEntryElab
 

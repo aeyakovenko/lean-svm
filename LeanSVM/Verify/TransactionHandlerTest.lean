@@ -1,5 +1,6 @@
 import LeanSVM.Verify.TransactionHandler
 import LeanSVM.Compiler.CertifyDriver
+import LeanSVM.Verify.DslGenericEntry
 
 /-!
 The general handler form on a shortened pause: it writes the slot into a vault and, unless the context says that the
@@ -11,7 +12,7 @@ open LeanSVM LeanSVM.Verify ConstructiveChainAuto TxForward
 open LeanSVM.Verify.Query LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.DslBoundCpiExt.TargetKey
 open LeanSVM.Verify.CallRecord
 open LeanSVM.Verify.VerifiedHandler (AccountSpec prefixIndex guardedRead checkSpecs checkDistinct)
-open LeanSVM.Verify.DslMultiWrite
+open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslGenericEntry
 
 structure Pause where
   pending : UInt64
@@ -43,9 +44,7 @@ def stopQuoting : BoundCpiSpecExt (Fin 5) Pause Unit :=
   after := fun a slot b p => if !a.stopped then stopQuoting.toAfter a slot b p else Pure.pure ()
 
 def pauseEntry (input : Ptr) : SolanaM Unit := do
-  unroll_entry_flat [pause, pauseRead, stopQuoting, BoundCpiSpecExt.signed, BoundCpiSpecExt.toAfter, Handler.entry,
-    Handler.run, VerifiedHandlerN.toUpdateN,
-    guardedRead, checkSpecs, checkDistinct, AccountSpec.check, Writes.put, Writes.nil, emitTargets] (Handler.entry pause getClockSlot 1 input)
+  dsl_entry pause getClockSlot 1 input
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``pauseEntry with
