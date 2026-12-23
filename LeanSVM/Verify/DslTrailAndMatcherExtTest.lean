@@ -8,7 +8,7 @@ import LeanSVM.Verify.Hygiene
 Non-vacuous end-to-end witnesses for Issue #128 Item #12 (`LeanSVM.Verify.DslTrailAndMatcherExt`):
 1. Non-decorative **forward + backward** `MatcherAssumption` witness where `priceBandSpec`
    supplies `90 ≤ q.price` (not checked by `bandMatcherCpi.validate`) AND
-   `bandMatcher_backward_settlement` preserves `invokeMatcher`, `validate`,
+   `bandMatcher_backward_settlement` preserves `sendMatcher`, `validate`,
    `bandSettlementPost`, AND exact final-state writeback equality!
 2. Genuine aliased `VerifiedHandlerN.entryWithDup` (`dup_of`) witness (`aliasAllowedHandler`,
    `distinct = [(0, 1)]`, slot 2 = `.dupOf 0`) with BOTH the universal backward theorem AND a
@@ -68,7 +68,7 @@ theorem bandMatcher_forward_settlement (p : Query.Cursor (Fin 4)) {s mid : SvmSt
     (hExec : s.readU8 (p.slot 2 + ABI.accIsExecutableOffset) ≠ 0)
     (hNePid : readPubkey s (AccountView.keyPtr (p.slot 2)) ≠ readPubkey s p.pid)
     (hOwn : readPubkey s (AccountView.ownerPtr (p.slot 3)) = readPubkey s (AccountView.keyPtr (p.slot 2)))
-    (hInv : invokeMatcher 112 (p.slot 2) (p.slot 3) [] p.ix s = .ok () mid)
+    (hInv : sendMatcher 112 (p.slot 2) (p.slot 3) [] p.ix s = .ok () mid)
     (hLenP : mid.readU64 (p.slot 3 + ABI.accDataLenOffset) ≥ 8)
     (hLenS : mid.readU64 (p.slot 3 + ABI.accDataLenOffset) ≥ 16)
     (hAssume : MatcherAssumption priceBandSpec (matcherReadQuote bandMatcherCpi p) s.mem mid.mem) :
@@ -119,17 +119,17 @@ theorem bandMatcher_forward_settlement (p : Query.Cursor (Fin 4)) {s mid : SvmSt
   exact ⟨out, post, hRun, hPost⟩
 
 /-- **Backward Validation Witness (`matcherCpi_backward_with_assumption`)**:
-    Preserves the invocation (`invokeMatcher`), quote validation (`validate`), joint settlement
+    Preserves the invocation (`sendMatcher`), quote validation (`validate`), joint settlement
     invariant (`bandSettlementPost`), AND exact final-state writeback equality! -/
 theorem bandMatcher_backward_settlement (p : Query.Cursor (Fin 4))
     (pre : UInt64 × UInt64 × UInt64 × UInt64) {s post : SvmState}
     (hSetup : MatcherCpiSetup s 112 (p.slot 3) [])
-    (hAssume : ∀ mid, invokeMatcher 112 (p.slot 2) (p.slot 3) [] p.ix s = .ok () mid →
+    (hAssume : ∀ mid, sendMatcher 112 (p.slot 2) (p.slot 3) [] p.ix s = .ok () mid →
       MatcherAssumption priceBandSpec (matcherReadQuote bandMatcherCpi p) s.mem mid.mem)
     (hRun : bandMatcherCpi.run p pre s = .ok () post) :
     ∃ (mid : SvmState) (out : UInt64 × UInt64 × UInt64),
       let q := matcherReadQuote bandMatcherCpi p mid.mem
-      invokeMatcher 112 (p.slot 2) (p.slot 3) [] p.ix s = .ok () mid ∧
+      sendMatcher 112 (p.slot 2) (p.slot 3) [] p.ix s = .ok () mid ∧
       (bandMatcherCpi.validate pre q).eval = .ok out ∧
       bandSettlementPost pre q out ∧
       post = (bandMatcherCpi.event pre q out).nextState

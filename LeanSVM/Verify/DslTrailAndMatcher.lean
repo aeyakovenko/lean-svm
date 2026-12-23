@@ -474,6 +474,8 @@ structure CounterpartySpec (Quote : Type) where
   quoteRel : (Ptr → UInt8) → (Ptr → UInt8) → Quote → Prop
 def MatcherAssumption {Quote : Type} (spec : CounterpartySpec Quote) (readQuote : (Ptr → UInt8) → Quote)
     (preMem postMem : Ptr → UInt8) : Prop := spec.quoteRel preMem postMem (readQuote postMem)
+/-- The checks before a matcher call: `matcherProg` is executable, it is not this program, and it owns
+    `matcherCtx`. This does not say WHICH program it is. Compare it with a stored key if that matters. -/
 @[inline] def checkMatcher (matcherProg matcherCtx : AccountView) (pid : Ptr) (err : UInt64 := Err.invalidAccountData) :
     SolanaM Unit :=
   AccountView.isExecutable matcherProg >>= fun exec => SolanaM.require exec err >>= fun _ =>
@@ -503,17 +505,50 @@ theorem checkMatcher_reject_nonExec (matcherProg matcherCtx : AccountView) (pid 
     checkMatcher matcherProg matcherCtx pid err s = .err err s := by
   simp [checkMatcher, AccountView.isExecutable, Bind.bind, SolanaM.bind, rawLoadU8, Pure.pure, SolanaM.pure,
     SolanaM.require, SolanaM.fail, hNonExec]
+/-- What `checkMatcher` requires: the program is executable, it is not this program, and it owns the context. -/
+def MatcherAllowed (s : SvmState) (matcherProg matcherCtx : AccountView) (pid : Ptr) : Prop :=
+  s.readU8 (matcherProg + ABI.accIsExecutableOffset) ≠ 0 ∧
+    readPubkey s (AccountView.keyPtr matcherProg) ≠ readPubkey s pid ∧
+    readPubkey s (AccountView.ownerPtr matcherCtx) = readPubkey s (AccountView.keyPtr matcherProg)
+/-- Otherwise it fails with `err` in the unchanged state. -/
+theorem checkMatcher_refused {matcherProg matcherCtx : AccountView} {pid : Ptr} {err : UInt64} {s : SvmState}
+    (other : ¬ MatcherAllowed s matcherProg matcherCtx pid) :
+    checkMatcher matcherProg matcherCtx pid err s = .err err s := by
+  unfold MatcherAllowed at other
+  by_cases exec : s.readU8 (matcherProg + ABI.accIsExecutableOffset) = 0
+  · exact checkMatcher_reject_nonExec _ _ _ _ _ exec
+  · simp only [checkMatcher, AccountView.isExecutable, rawLoadU8, Bind.bind, SolanaM.bind, Pure.pure, SolanaM.pure,
+      SolanaM.require, bne_iff_ne.mpr exec, ↓reduceIte, pubkeyEq_eval]
+    by_cases self : readPubkey s (AccountView.keyPtr matcherProg) = readPubkey s pid
+    · simp [self, SolanaM.fail]
+    · have owner : readPubkey s (AccountView.ownerPtr matcherCtx) ≠ readPubkey s (AccountView.keyPtr matcherProg) :=
+        fun h => other ⟨exec, self, h⟩
+      simp [self, owner, SolanaM.fail, SolanaM.pure]
 @[inline] def matcherMetas (ctx : AccountView) (ro : List AccountView) : List MetaEntry :=
   (ctx, 1, 0) :: ro.map (fun a => (a, 0, 0))
 @[inline] def matcherInfos (ctx : AccountView) (ro : List AccountView) : List AccountView := ctx :: ro
-@[inline] def invokeMatcher (reserve : UInt64) (matcherProg matcherCtx : AccountView) (roAccs : List AccountView)
+/-- The matcher CPI alone, without `checkMatcher` and without signer seeds. The declared matcher handlers use
+    it after their check. A program uses `invokeMatcher`. -/
+@[inline] def sendMatcher (reserve : UInt64) (matcherProg matcherCtx : AccountView) (roAccs : List AccountView)
     (ix : ByteSlice) : SolanaM Unit :=
   CpiInvokeAuto.invokeSigned reserve matcherProg ix
     (matcherMetas matcherCtx roAccs) (matcherInfos matcherCtx roAccs) 0 0
-@[inline] def invokeMatcher1 (matcherProg matcherCtx : AccountView) (ix : ByteSlice) : SolanaM Unit :=
+/-- Check with `checkMatcher`, then call the matcher program without signer seeds. A program that fails the
+    check is not called. This does not say WHICH program it is. Compare it with a stored key if that
+    matters. -/
+@[inline] def invokeMatcher (reserve : UInt64) (matcherProg matcherCtx : AccountView) (roAccs : List AccountView)
+    (ix : ByteSlice) (pid : Ptr) (err : UInt64 := Err.invalidAccountData) : SolanaM Unit :=
+  checkMatcher matcherProg matcherCtx pid err >>= fun _ => sendMatcher reserve matcherProg matcherCtx roAccs ix
+/-- `sendMatcher` for a call with no read-only accounts. -/
+@[inline] def sendMatcher1 (matcherProg matcherCtx : AccountView) (ix : ByteSlice) : SolanaM Unit :=
   svm_invoke_signed matcherProg ix metas [(matcherCtx, 1, 0)] infos [matcherCtx] seeds 0 0
-theorem invokeMatcher1_eq (matcherProg matcherCtx : AccountView) (ix : ByteSlice) :
-    invokeMatcher1 matcherProg matcherCtx ix = invokeMatcher 112 matcherProg matcherCtx [] ix := rfl
+/-- `invokeMatcher` for a call with no read-only accounts. Use this one in a program: the general form takes
+    a list of accounts, which the compiler rejects. -/
+@[inline] def invokeMatcher1 (matcherProg matcherCtx : AccountView) (ix : ByteSlice) (pid : Ptr)
+    (err : UInt64 := Err.invalidAccountData) : SolanaM Unit :=
+  checkMatcher matcherProg matcherCtx pid err >>= fun _ => sendMatcher1 matcherProg matcherCtx ix
+theorem sendMatcher1_eq (matcherProg matcherCtx : AccountView) (ix : ByteSlice) :
+    sendMatcher1 matcherProg matcherCtx ix = sendMatcher 112 matcherProg matcherCtx [] ix := rfl
 structure MatcherQuote where
   price : UInt64
   size : UInt64
@@ -581,7 +616,7 @@ private theorem cpiMetaAllowsWrite_matcher_only (u : SvmState) (inv : CpiInvocat
 /-- Unconditional untrusted-matcher isolation over ALL `s.cpiHandler`. -/
 theorem matcherCpi_frame {s t : SvmState} {reserve : UInt64} {matcherProg matcherCtx : AccountView}
     {roAccs : List AccountView} {ix : ByteSlice} (hSetup : MatcherCpiSetup s reserve matcherCtx roAccs)
-    (hRun : invokeMatcher reserve matcherProg matcherCtx roAccs ix s = .ok () t) :
+    (hRun : sendMatcher reserve matcherProg matcherCtx roAccs ix s = .ok () t) :
     t.slot = s.slot ∧ t.callerProgramId = s.callerProgramId ∧ t.cpiHandler = s.cpiHandler ∧
     ∀ x : Ptr, OutsideMatcherCtx s matcherCtx x → t.mem x = s.mem x := by
   obtain ⟨hAligned, hFit, hRoom, hHdrs, hRoDistinct⟩ := hSetup
@@ -644,12 +679,12 @@ structure MatcherCpiRead (ι : Type) (k : Nat) (α β : Type) where
 @[inline] def MatcherCpiRead.run {ι α β : Type} {k : Nat} (m : MatcherCpiRead ι k α β) (p : Query.Cursor ι)
     (pre : α) : SolanaM Unit :=
   checkMatcher (p.slot m.matcherProg) (p.slot m.matcherCtx) p.pid m.err >>= fun _ =>
-    invokeMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx) (m.roSlots.map p.slot) p.ix >>= fun _ =>
+    sendMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx) (m.roSlots.map p.slot) p.ix >>= fun _ =>
       m.finish p pre
 @[inline] def MatcherCpiRead.run1 {ι α β : Type} {k : Nat} (m : MatcherCpiRead ι k α β) (p : Query.Cursor ι)
     (pre : α) : SolanaM Unit :=
   checkMatcher (p.slot m.matcherProg) (p.slot m.matcherCtx) p.pid m.err >>= fun _ =>
-    invokeMatcher1 (p.slot m.matcherProg) (p.slot m.matcherCtx) p.ix >>= fun _ => m.finish p pre
+    sendMatcher1 (p.slot m.matcherProg) (p.slot m.matcherCtx) p.ix >>= fun _ => m.finish p pre
 theorem MatcherCpiRead.run1_eq {ι α β : Type} {k : Nat} (m : MatcherCpiRead ι k α β) (hRo : m.roSlots = [])
     (hRes : m.reserve = 112) (p : Query.Cursor ι) (pre : α) : m.run1 p pre = m.run p pre := by
   simp only [MatcherCpiRead.run1, MatcherCpiRead.run, hRo, hRes]
@@ -662,7 +697,7 @@ theorem matcherCpi_backward_ok {ι α β : Type} {k : Nat} (m : MatcherCpiRead �
     readPubkey s (AccountView.ownerPtr (p.slot m.matcherCtx)) =
       readPubkey s (AccountView.keyPtr (p.slot m.matcherProg)) ∧
     ∃ (mid : SvmState) (out : β),
-      invokeMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx) (m.roSlots.map p.slot) p.ix s = .ok () mid ∧
+      sendMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx) (m.roSlots.map p.slot) p.ix s = .ok () mid ∧
       (∀ x : Ptr, OutsideMatcherCtx s (p.slot m.matcherCtx) x → mid.mem x = s.mem x) ∧
       let q := readQuoteMem mid.mem (p.slot m.matcherCtx) m.priceOff m.sizeOff
       (m.validate pre q).eval = .ok out ∧
@@ -692,7 +727,7 @@ macro "unroll_trail_matcher " "[" ds:ident,* "]" t:term : term =>
   `(unroll_handler [LeanSVM.Verify.DslTrailAndMatcher.withPrefixWithDup,
     LeanSVM.Verify.DslTrailAndMatcher.walkDupPrefix, LeanSVM.Verify.DslTrailAndMatcher.resolveRole,
     LeanSVM.Verify.DslTrailAndMatcher.MatcherCpiRead.run, LeanSVM.Verify.DslTrailAndMatcher.MatcherCpiRead.run1,
-    LeanSVM.Verify.DslTrailAndMatcher.MatcherCpiRead.finish, LeanSVM.Verify.DslTrailAndMatcher.invokeMatcher1,
+    LeanSVM.Verify.DslTrailAndMatcher.MatcherCpiRead.finish, LeanSVM.Verify.DslTrailAndMatcher.sendMatcher1,
     LeanSVM.Verify.DslTrailAndMatcher.checkMatcher, LeanSVM.Verify.DslTrailAndMatcher.readMatcherQuote,
     LeanSVM.Verify.DslMultiWrite.emitTargets, LeanSVM.Verify.DslMultiWrite.vec3,
     LeanSVM.Verify.DslMultiWrite.vec4, List.map, List.length, Fin.succ, $ds,*] $t)

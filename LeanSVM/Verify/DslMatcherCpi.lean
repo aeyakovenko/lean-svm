@@ -10,7 +10,7 @@ First-class declarative DSL Matcher CPI stage (`lean-svm#128` `#12`):
 - `QuoteReader`: generic post-CPI quote readback contract (with `QuoteReader.matcherQuote` for `MatcherQuote`).
 - `VerifiedMatcherCpiHandler (ι : Type) (len : UInt64) (α β Quote : Type)`:
   1. declarative pre-CPI `Query` + `compute` + optional `preWrites`,
-  2. declared `invokeMatcher` CPI effect (`matcherProg`, `matcherCtx`, `roAccs`, `CounterpartySpec Quote`),
+  2. declared `sendMatcher` CPI effect (`matcherProg`, `matcherCtx`, `roAccs`, `CounterpartySpec Quote`),
   3. post-CPI quote readback, `validate`, `postWrites`, and `DeclEvent`.
 - Core theorems:
   - `performs_backward`: extracts `CounterpartySpec` quote, pre/post writes, and full memory frame
@@ -62,7 +62,7 @@ structure QuoteReader (Quote : Type) where
 /-! ### 2. `VerifiedMatcherCpiHandler` Declarative Stage -/
 
 /-- Declarative 2-phase matcher CPI handler:
-    pre-CPI `read` + `compute` (+ optional `preWrites`) -> `checkMatcher` + `invokeMatcher`
+    pre-CPI `read` + `compute` (+ optional `preWrites`) -> `checkMatcher` + `sendMatcher`
     -> post-CPI `quoteReader` + `validate` + `postWrites` + `DeclEvent`.
 
     The matcher context is not declared in an `AccountSpec`, so its lamports are not checked, unless
@@ -94,7 +94,7 @@ variable {ι α β Quote : Type} {len : UInt64}
   let mp ← (h.compute a).run
   (h.preWrites a mp).emit (AccountView.dataPtr (p.slot h.target)) (Pure.pure ())
   checkMatcher (p.slot h.matcherProg) (p.slot h.matcherCtx) p.pid h.err
-  invokeMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx)
+  sendMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx)
     (h.roAccs.map p.slot) (mp.toSlice p)
   let q ← h.quoteReader.run (p.slot h.matcherCtx)
   let out ← (h.validate a mp q).run
@@ -218,7 +218,7 @@ private theorem run_split_pre (h : VerifiedMatcherCpiHandler ι len α β Quote)
           Pure.pure (a, mp)) >>= fun ⟨a, mp⟩ => do
         (h.preWrites a mp).emit (AccountView.dataPtr (p.slot h.target)) (Pure.pure ())
         checkMatcher (p.slot h.matcherProg) (p.slot h.matcherCtx) p.pid h.err
-        invokeMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx)
+        sendMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx)
           (h.roAccs.map p.slot) (mp.toSlice p)
         let q ← h.quoteReader.run (p.slot h.matcherCtx)
         let out ← (h.validate a mp q).run
@@ -232,7 +232,7 @@ private theorem run_split_pre (h : VerifiedMatcherCpiHandler ι len α β Quote)
     When `h.run p s = .ok () post` succeeds, extracts:
     1. Pure pre-CPI result `h.preEval x = .ok (a, mp)` and post-`preWrites` state `sPreW`,
     2. Matcher safety guards (`isExecutable ≠ 0`, `matcherProg ≠ pid`, `owner(matcherCtx) = matcherProg`),
-    3. Exact CPI execution `invokeMatcher ... (mp.toSlice p) sPreW = .ok () mid`,
+    3. Exact CPI execution `sendMatcher ... (mp.toSlice p) sPreW = .ok () mid`,
     4. Active `CounterpartySpec` quote relation `h.counterparty.quoteRel sPreW.mem mid.mem q`,
     5. Validated post-CPI output `(h.validate a mp q).eval = .ok out`,
     6. Exact post-state `post = (h.event a mp q out).nextState (writeWords target mid postWrites)`,
@@ -245,7 +245,7 @@ theorem performs_backward (h : VerifiedMatcherCpiHandler ι len α β Quote)
       MatcherCpiSetup sPreW h.reserve (p.slot h.matcherCtx) (h.roAccs.map p.slot))
     (hAssume : ∀ a mp mid, h.preEval x = .ok (a, mp) →
       let sPreW := Contract.writeWords (AccountView.dataPtr (p.slot h.target)) s (h.preWrites a mp).words
-      invokeMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx)
+      sendMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx)
         (h.roAccs.map p.slot) (mp.toSlice p) sPreW = .ok () mid →
       MatcherAssumption h.counterparty (h.quoteReader.eval (p.slot h.matcherCtx)) sPreW.mem mid.mem)
     (hRun : h.run p s = .ok () post) :
@@ -257,7 +257,7 @@ theorem performs_backward (h : VerifiedMatcherCpiHandler ι len α β Quote)
       readPubkey sPreW (AccountView.keyPtr (p.slot h.matcherProg)) ≠ readPubkey sPreW p.pid ∧
       readPubkey sPreW (AccountView.ownerPtr (p.slot h.matcherCtx)) =
         readPubkey sPreW (AccountView.keyPtr (p.slot h.matcherProg)) ∧
-      invokeMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx)
+      sendMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx)
         (h.roAccs.map p.slot) (mp.toSlice p) sPreW = .ok () mid ∧
       h.counterparty.quoteRel sPreW.mem mid.mem q ∧
       h.evalWithQuote x q = .ok (a, mp, out, (h.preWrites a mp).words, (h.postWrites a mp q out).words) ∧
@@ -281,7 +281,7 @@ theorem performs_backward (h : VerifiedMatcherCpiHandler ι len α β Quote)
       wordStores_eq_tail, Pure.pure, SolanaM.pure] at hRun
     let sPreW := Contract.writeWords (AccountView.dataPtr (p.slot h.target)) s (h.preWrites a mp).words
     have hStep : (checkMatcher (p.slot h.matcherProg) (p.slot h.matcherCtx) p.pid h.err >>= fun _ =>
-        invokeMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx)
+        sendMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx)
           (h.roAccs.map p.slot) (mp.toSlice p) >>= fun _ =>
         h.quoteReader.run (p.slot h.matcherCtx) >>= fun q =>
         (h.validate a mp q).run >>= fun out =>
@@ -341,7 +341,7 @@ theorem performs_forward (h : VerifiedMatcherCpiHandler ι len α β Quote)
       (AccountView.ownerPtr (p.slot h.matcherCtx)) =
       readPubkey (Contract.writeWords (AccountView.dataPtr (p.slot h.target)) s (h.preWrites a mp).words)
         (AccountView.keyPtr (p.slot h.matcherProg)))
-    (hInv : invokeMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx) (h.roAccs.map p.slot) (mp.toSlice p)
+    (hInv : sendMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx) (h.roAccs.map p.slot) (mp.toSlice p)
       (Contract.writeWords (AccountView.dataPtr (p.slot h.target)) s (h.preWrites a mp).words) = .ok () mid)
     (hQOk : h.quoteReader.ok (p.slot h.matcherCtx) mid.mem)
     (hAssume : MatcherAssumption h.counterparty (h.quoteReader.eval (p.slot h.matcherCtx))
@@ -441,7 +441,7 @@ theorem verify_matcher_contract (h : VerifiedMatcherCpiHandler ι len α β Quot
           (AccountView.dataPtr (p.slot h.target) + UInt64.ofNat off))
     (hAssume : ∀ a mp mid, h.preEval (Query.inputs c ms sg ix pid index) = .ok (a, mp) →
       let sPreW := Contract.writeWords (AccountView.dataPtr (p.slot h.target)) s (h.preWrites a mp).words
-      invokeMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx)
+      sendMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx)
         (h.roAccs.map p.slot) (mp.toSlice p) sPreW = .ok () mid →
       MatcherAssumption h.counterparty (h.quoteReader.eval (p.slot h.matcherCtx)) sPreW.mem mid.mem)
     (hRun : h.run p s = .ok () post) :
@@ -451,7 +451,7 @@ theorem verify_matcher_contract (h : VerifiedMatcherCpiHandler ι len α β Quot
       let q := h.quoteReader.eval (p.slot h.matcherCtx) mid.mem
       let C := h.matcherContract x q
       h.preEval x = .ok (a, mp) ∧
-      invokeMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx)
+      sendMatcher h.reserve (p.slot h.matcherProg) (p.slot h.matcherCtx)
         (h.roAccs.map p.slot) (mp.toSlice p) sPreW = .ok () mid ∧
       h.evalWithQuote x q = .ok (a, mp, out, (h.preWrites a mp).words, (h.postWrites a mp q out).words) ∧
       h.counterparty.quoteRel sPreW.mem mid.mem q ∧

@@ -176,6 +176,7 @@ import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslLedger
 import LeanSVM.Verify.DslLedgerExt
 import LeanSVM.Verify.DslTrailAndMatcher
+import LeanSVM.Verify.DslMatcherInvoke
 import LeanSVM.Verify.DslTrailAndMatcherExt
 import LeanSVM.Verify.DslCpiTraceErr
 import LeanSVM.Verify.DslLiveness

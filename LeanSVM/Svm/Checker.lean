@@ -340,15 +340,17 @@ private def isUnderEnv (env : Environment) (pfx n : Name) : Bool :=
   | some m => isUnder pfx m
   | none => isUnder pfx ((privateToUserName? n).getD n)
 
-/-- Parts of the declared SPL calls that call the token program without checking it first. A program uses
-    `run`, which checks. `send` is public because the proofs need it.
-    The refusal works on the constants in the source. It does not find the body of `send` in an unrolled
-    entry, where the name is gone. That is fine if the source goes through `run`. -/
-private def uncheckedSplCalls : List Name :=
+/-- Calls of another program that do not check it first. A program uses the checked `run` of the declared
+    token calls and `invokeMatcher`. The unchecked parts are public because the handlers and proofs need them.
+    The refusal works on the constants in the source. It does not find the body of such a call in an unrolled
+    entry, where the name is gone. That is fine if the source goes through the checked call. -/
+private def uncheckedCalls : List Name :=
   [ `LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.send,
     `LeanSVM.Verify.DslCpiMintBurn.SplMintToCall.send,
     `LeanSVM.Verify.DslCpiMintBurn.SplBurnCall.send,
-    `LeanSVM.Verify.DslCpiMintBurn.SplBurnSignedCall.send ]
+    `LeanSVM.Verify.DslCpiMintBurn.SplBurnSignedCall.send,
+    `LeanSVM.Verify.DslTrailAndMatcher.sendMatcher,
+    `LeanSVM.Verify.DslTrailAndMatcher.sendMatcher1 ]
 
 /-- Walk all constants reachable from `roots`. For non-theorems (`defnInfo`, `opaqueInfo`,
     `inductInfo`, etc.) this walks BOTH type and value (catching proofs hidden inside
@@ -377,7 +379,7 @@ partial def walkReach (env : Environment) (pfx : Name) (roots : List Name)
         match modOf env d with
         | some m =>
           if isCoreMod m then pure ()
-          else if uncheckedSplCalls.contains d then bad := (n, d) :: bad
+          else if uncheckedCalls.contains d then bad := (n, d) :: bad
           else if inChainMod then
             if m == `LeanSVM.Svm.Chain then stack := d :: stack
             else if isSvmAuditedMod m then seen := seen.insert d

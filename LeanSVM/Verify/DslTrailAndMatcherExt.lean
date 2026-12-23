@@ -71,7 +71,7 @@ theorem matcherCpi_backward_with_assumption (m : MatcherCpiRead ι k α β)
     (p : Query.Cursor ι) (pre : α) {s post : SvmState}
     (hSetup : MatcherCpiSetup s m.reserve (p.slot m.matcherCtx) (m.roSlots.map p.slot))
     (hAssume : ∀ mid,
-      invokeMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx)
+      sendMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx)
         (m.roSlots.map p.slot) p.ix s = .ok () mid →
       MatcherAssumption spec (matcherReadQuote m p) s.mem mid.mem)
     (hJoint : ∀ (mid : SvmState) q out,
@@ -83,7 +83,7 @@ theorem matcherCpi_backward_with_assumption (m : MatcherCpiRead ι k α β)
       readPubkey s (AccountView.keyPtr (p.slot m.matcherProg)) ∧
     ∃ (mid : SvmState) (out : β),
       let q := matcherReadQuote m p mid.mem
-      invokeMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx)
+      sendMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx)
         (m.roSlots.map p.slot) p.ix s = .ok () mid ∧
       (∀ x : Ptr, OutsideMatcherCtx s (p.slot m.matcherCtx) x → mid.mem x = s.mem x) ∧
       spec.quoteRel s.mem mid.mem q ∧
@@ -111,7 +111,7 @@ theorem matcherCpi_forward_with_assumption (m : MatcherCpiRead ι k α β)
     (hNePid : readPubkey s (AccountView.keyPtr (p.slot m.matcherProg)) ≠ readPubkey s p.pid)
     (hOwn : readPubkey s (AccountView.ownerPtr (p.slot m.matcherCtx)) =
       readPubkey s (AccountView.keyPtr (p.slot m.matcherProg)))
-    (hInv : invokeMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx)
+    (hInv : sendMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx)
       (m.roSlots.map p.slot) p.ix s = .ok () mid)
     (hLenP : mid.readU64 (p.slot m.matcherCtx + ABI.accDataLenOffset) ≥ m.priceOff + 8)
     (hLenS : mid.readU64 (p.slot m.matcherCtx + ABI.accDataLenOffset) ≥ m.sizeOff + 8)

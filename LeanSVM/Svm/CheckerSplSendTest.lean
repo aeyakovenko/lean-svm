@@ -1,11 +1,12 @@
 import LeanSVM.Svm.Checker
 import LeanSVM.Verify.DslCpiBurnSigned
+import LeanSVM.Verify.DslTrailAndMatcher
 
 /-!
 # LeanSVM.Svm.CheckerSplSendTest
 
 The declared SPL calls check the token program in `run`. A handler that uses `send`, the call without the
-check, must be rejected by the audit.
+check, must be rejected by the audit. The same holds for `invokeMatcher` and `sendMatcher`.
 -/
 
 set_option autoImplicit false
@@ -72,7 +73,18 @@ def Impl.sendsMint := Impl.handler fun amount _ b cur => Impl.mint.send (cur.slo
 def Impl.sendsBurn := Impl.handler fun amount _ b cur => Impl.burn.send (cur.slot 2) amount b cur
 def Impl.sendsBurnSigned := Impl.handler fun amount _ _ cur => Impl.burnSigned.send (cur.slot 2) amount cur
 
+def Impl.invokesMatcher := Impl.handler fun _ _ _ cur =>
+  DslTrailAndMatcher.invokeMatcher 112 (cur.slot 2) (cur.slot 3) [] cur.ix cur.pid
+def Impl.invokesMatcher1 := Impl.handler fun _ _ _ cur =>
+  DslTrailAndMatcher.invokeMatcher1 (cur.slot 2) (cur.slot 3) cur.ix cur.pid
+def Impl.sendsMatcher := Impl.handler fun _ _ _ cur =>
+  DslTrailAndMatcher.sendMatcher 112 (cur.slot 2) (cur.slot 3) [] cur.ix
+def Impl.sendsMatcher1 := Impl.handler fun _ _ _ cur =>
+  DslTrailAndMatcher.sendMatcher1 (cur.slot 2) (cur.slot 3) cur.ix
+
 def Audit.FirstSlots : Prop :=
+  Impl.invokesMatcher.first = 0 ∧ Impl.sendsMatcher.first = 0 ∧ Impl.sendsMatcher1.first = 0 ∧
+    Impl.invokesMatcher1.first = 0 ∧
   Impl.usesRun.first = 0 ∧ Impl.sendsTransfer.first = 0 ∧ Impl.sendsMint.first = 0 ∧
     Impl.sendsBurn.first = 0 ∧ Impl.sendsBurnSigned.first = 0
 
@@ -86,11 +98,14 @@ open LeanSVM.Svm.Checker in
     ["Impl.sendsTransfer reaches forbidden constant LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.send",
      "Impl.sendsMint reaches forbidden constant LeanSVM.Verify.DslCpiMintBurn.SplMintToCall.send",
      "Impl.sendsBurn reaches forbidden constant LeanSVM.Verify.DslCpiMintBurn.SplBurnCall.send",
-     "Impl.sendsBurnSigned reaches forbidden constant LeanSVM.Verify.DslCpiMintBurn.SplBurnSignedCall.send"]
+     "Impl.sendsBurnSigned reaches forbidden constant LeanSVM.Verify.DslCpiMintBurn.SplBurnSignedCall.send",
+     "Impl.sendsMatcher reaches forbidden constant LeanSVM.Verify.DslTrailAndMatcher.sendMatcher",
+     "Impl.sendsMatcher1 reaches forbidden constant LeanSVM.Verify.DslTrailAndMatcher.sendMatcher1"]
   for message in expected do
     unless has message do
       throwError "expected an error with `{message}`, got {errors}"
-  if has "Impl.usesRun reaches" then
-    throwError "`run` must be allowed, got {errors}"
+  for allowed in ["Impl.usesRun", "Impl.invokesMatcher", "Impl.invokesMatcher1"] do
+    if has s!"{allowed} reaches" then
+      throwError "`{allowed}` must be allowed, got {errors}"
 
 end LeanSVM.Svm.CheckerSplSendTest

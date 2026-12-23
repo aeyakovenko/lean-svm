@@ -17,6 +17,7 @@ import LeanSVM.Verify.DslGenericEntryTest
 import LeanSVM.Verify.DslLedgerTest
 import LeanSVM.Verify.DslLedgerExtTest
 import LeanSVM.Verify.DslTrailAndMatcherTest
+import LeanSVM.Verify.DslMatcherInvokeTest
 import LeanSVM.Verify.DslTrailAndMatcherExtTest
 import LeanSVM.Verify.DslPdaAndDeltaTest
 import LeanSVM.Verify.DslPdaQueryTest
