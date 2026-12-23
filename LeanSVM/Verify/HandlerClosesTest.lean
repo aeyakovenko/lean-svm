@@ -111,6 +111,73 @@ theorem redeem_is_take {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {
         decide) bounds first (by decide)
   exact ⟨c₀, c₁, count, start, firstClose, second⟩
 
+/-! ### The call succeeds: `Handler.works`, then `Handler.works_closes` -/
+
+/-- The owner who signs writes the slot into a record. -/
+@[inline] def stamp (now : UInt64) : Handler 1 (Fin 2) 1 Unit Unit where
+  targets := fun _ => 0
+  specs := [(1, { signer := true, writable := true }), (0, { writable := true, owner := .program, minSize := 8 })]
+  errAlias := Err.invalidAccountData
+  read := Pure.pure ()
+  compute := fun _ _ => Pure.pure ()
+  fields := fun _ _ _ _ => Writes.put 0 now Writes.nil
+  event := fun _ slot _ => ⟨8, slot, 0, 0, 0⟩
+
+/-- `stamp`, after which the record is closed and its lamports go to the owner. -/
+def wipeEntry (input : Ptr) : SolanaM Unit := dsl_entry (fun now => (stamp now).closes 0 1) getClockSlot 1 input
+
+theorem stamp_safe (now : UInt64) : (stamp now).toUpdateN.Safe := by
+  refine (stamp now).toVerifiedHandlerN.safe
+    (tSpecs := fun _ => { writable := true, owner := .program, minSize := 8 })
+    (fun i j ne => absurd (Subsingleton.elim (α := Fin 1) i j) ne) (fun _ => List.Mem.tail _ (List.Mem.head _))
+    (fun _ => rfl) (fun _ => rfl) (fun _ _ _ _ _ _ _ _ _ _ => ?_)
+  intro f hf
+  simp only [stamp, Writes.put, Writes.nil, List.mem_singleton] at hf
+  subst hf
+  change 0 + 8 ≤ 8
+  decide
+
+theorem stamp_bounded (now : UInt64) : (stamp now).toUpdateN.Bounded := by
+  refine (stamp now).toVerifiedHandlerN.bounded (fun p hp => ?_) (fun x _ _ _ => ?_)
+  · simp only [stamp, List.mem_cons, List.not_mem_nil, or_false] at hp
+    rcases hp with rfl | rfl
+    all_goals exact ⟨trivial, trivial⟩
+  exact trivial
+
+/-- What `wipeEntry` asks of a call: two different accounts, as the specs say, whose lamports fit together. -/
+structure Allowed {op : UInt8} (d : Attempt wipeEntry op 2) : Prop where
+  unique : ((d.metas.take 2).map TxAccMeta.key).Nodup
+  sat : ∀ p ∈ (stamp d.c.slot).specs,
+    p.2.Sat (trailingInputs d.c d.metas d.sg d.ix d.pid (VerifiedHandler.prefixIndex 2 d.enough) 2) p.1
+  room : (d.c.acctOrEmpty (d.key 1)).lamports.toNat + (d.c.acctOrEmpty (d.key 0)).lamports.toNat < 2 ^ 64
+
+/-- An allowed call succeeds, whatever the called programs do. -/
+theorem allowed_ok {op : UInt8} (d : Attempt wipeEntry op 2) (allowed : Allowed d) : d.ok := by
+  obtain ⟨before, done, _, post, at_, stepped, -, run, rfl, -, agree, -⟩ := Handler.works (c := d.c) (ms := d.metas)
+    (sg := d.sg) (ix := d.ix) stamp (stamp_safe _) (stamp_bounded _) (dupErr := 1) (returns := d.returns)
+    ⟨d.pid, Handler.entry stamp getClockSlot 1, fun _ => False, fun _ => False, fun _ => True, fun _ => True⟩
+    d.policy d.unlinked rfl (fun _ _ => Or.inl ⟨trivial, not_false⟩) d.fits d.enough allowed.unique d.opcode.1
+    (v := ()) (new := ()) allowed.sat (fun _ member => nomatch member) rfl rfl (fun s _ => ⟨s, rfl⟩)
+  cases stepped
+  have funded : ∀ p ∈ [(d.key 0, ((stamp d.c.slot).fields 0 () d.c.slot ()).words)],
+      (d.c.acctOrEmpty p.1).lamports ≠ 0 := fun p member => by
+    obtain rfl := List.mem_singleton.mp member
+    exact (allowed.sat _ (List.Mem.tail _ (List.Mem.head _))).lamports rfl
+  have same : ∀ k, ((commitIx d.c d.metas d.sg post).acctOrEmpty k).lamports = (d.c.acctOrEmpty k).lamports :=
+    fun k => by
+      unfold Chain.acctOrEmpty
+      rw [agree]
+      exact Handler.Wrote.lamports at_.wrote funded k
+  obtain ⟨post', ran', -⟩ := Handler.works_closes stamp 0 1 (stamp_safe _) (stamp_bounded _)
+    ⟨_, List.Mem.tail _ (List.Mem.head _), rfl, rfl⟩ ⟨_, List.Mem.head _, rfl, rfl⟩
+    (by change (0 : Fin 2) ≠ 1
+        decide) d.fits d.policy d.unlinked run d.enough (by
+      change ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key 1)).lamports.toNat +
+        ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key 0)).lamports.toNat < 2 ^ 64
+      rw [same, same]
+      exact allowed.room)
+  exact ⟨post', ran'⟩
+
 /-! ### A concrete run -/
 
 private def programId : Pubkey := ⟨1, 0, 0, 0⟩

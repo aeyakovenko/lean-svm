@@ -1,5 +1,6 @@
 import LeanSVM.Verify.HandlerClosesForm
 import LeanSVM.Verify.PromiseHandler
+import LeanSVM.Verify.TransactionHandlerWorks
 import LeanSVM.Verify.TransactionHandler
 import LeanSVM.Verify.HandlerClose
 import LeanSVM.Verify.HandlerCpiWriteback
@@ -323,6 +324,135 @@ private theorem closed_commit (b : TxSlotBundle c ms sg ix pid ms.length) {i j :
       rw [sameJ, dataJ] at dJ
       exact agree x (by omega) (by omega)
 
+/-! ### The closing handler works if `h` does -/
+
+/-- Writing data moves no lamports. So for a handler without calls the sum that `works_closes` asks for is the one of
+    the chain before the instruction. -/
+theorem Wrote.lamports {c c' : Chain} {pid : Pubkey} {writes : List (Pubkey × Contract.Words)}
+    (wrote : Wrote c c' pid writes) (funded : ∀ p ∈ writes, (c.acctOrEmpty p.1).lamports ≠ 0) (k : Pubkey) :
+    (c'.acctOrEmpty k).lamports = (c.acctOrEmpty k).lamports := by
+  by_cases listed : k ∈ writes.map Prod.fst
+  · obtain ⟨p, member, rfl⟩ := List.mem_map.mp listed
+    have held := funded p member
+    cases found : c.accts p.1 with
+    | none =>
+      unfold Chain.acctOrEmpty at held
+      rw [found] at held
+      exact absurd rfl held
+    | some a =>
+      unfold Chain.acctOrEmpty
+      rw [wrote.written p member a found, found]
+  · rw [wrote.others k listed]
+
+/-- On the state a transaction starts in, `entry g` is `g` run on the parsed accounts after the clock. -/
+private theorem route {k n : Nat} {len : UInt64} {α β : Type} {st : SvmState} {dupErr : UInt64}
+    (bounds : AgaveTxBounds c ms sg ix) (same : st.mem = (serializeTx c ms sg ix pid).mem)
+    (stack : st.stackSp = STACK_MEM_HI) (distinct : StrictInput.Prefix n c ms sg ix pid) (count : n ≤ ms.length) :
+    ∃ w, ∀ g : UInt64 → Handler k (Fin n) len α β, entry g getClockSlot dupErr ACC_MEM_LO st =
+      (g st.slot).run (pure st.slot) (trailingCursor distinct.slots (prefixIndex n count) n) w := by
+  have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
+    have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
+    rwa [TxSlotBundle.specs]
+  obtain ⟨value, w, clock, rfl⟩ := fwd_getClockSlot_at_entry st stack
+  refine ⟨w, fun g => ?_⟩
+  unfold entry
+  rw [withPrefixTrailing_run n dupErr _ distinct.slots valid count fun j => distinct.full _ j.isLt]
+  exact CheckedDispatch.bind_ok clock.run
+
+/-- What `closeTo` needs: only that the two balances fit in 64 bits together. -/
+private theorem closeTo_run (target dest : AccountView) (s : SvmState)
+    (room : (s.readU64 (dest + ABI.accLamportsOffset)).toNat +
+      (s.readU64 (target + ABI.accLamportsOffset)).toNat < 2 ^ 64) :
+    ∃ t, closeTo target dest s = .ok () t ∧ t.cpiCalls = s.cpiCalls := by
+  refine ⟨Contract.closedState target dest
+    (s.readU64 (dest + ABI.accLamportsOffset) + s.readU64 (target + ABI.accLamportsOffset)) s, ?_, rfl⟩
+  unfold closeTo AccountView.lamports
+  refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s, (rawLoadU64_ok_iff ..).mpr ⟨rfl, rfl⟩, ?_⟩
+  refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s, (rawLoadU64_ok_iff ..).mpr ⟨rfl, rfl⟩, ?_⟩
+  refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s, checkedAdd64_succeeds _ _ s room, ?_⟩
+  exact Query.Close.release_run ..
+
+/-- A run of `h` whose end lets the close succeed is a run of the closing handler. -/
+private theorem closes_of_run {k : Nat} {ι α β : Type} {len : UInt64} (h : Handler k ι len α β) (target : Fin k)
+    (dest : ι) (slot : UInt64) (p : Query.Cursor ι) {s post : SvmState} (run : h.run (pure slot) p s = .ok () post)
+    (room : ∀ done : SvmState, (∃ l, post = { done with logs := l }) →
+      (done.readU64 (p.slot dest + ABI.accLamportsOffset)).toNat +
+        (done.readU64 (p.slot (h.targets target) + ABI.accLamportsOffset)).toNat < 2 ^ 64) :
+    ∃ post', (h.closes target dest).run (pure slot) p s = .ok () post' ∧ post'.cpiCalls = post.cpiCalls := by
+  unfold Handler.run at run
+  obtain ⟨_, s1, enough, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  obtain ⟨a, s2, read, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  obtain ⟨now, s3, clock, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  obtain ⟨new, s4, computed, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  obtain ⟨s5, step⟩ := emitTargets_step p s4 k h.targets (fun i => h.fields i a slot new)
+  have now_ : now = slot := by
+    cases clock
+    rfl
+  subst now
+  rw [step] at run
+  obtain ⟨_, done, stepped, logged⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  have silent : ∀ t : SvmState, ∃ l, (h.event a slot new).emit t = .ok () { t with logs := l } := fun _ => ⟨_, rfl⟩
+  obtain ⟨l, emitted⟩ := silent done
+  have shape : post = { done with logs := l } := (SvmStep.ok.inj (logged.symm.trans emitted)).2
+  obtain ⟨closed, close, calls⟩ := closeTo_run _ _ done (room done ⟨l, shape⟩)
+  obtain ⟨l', emitted'⟩ := silent closed
+  refine ⟨{ closed with logs := l' }, ?_, by rw [shape]; exact calls⟩
+  unfold Handler.run closes
+  refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s1, enough, ?_⟩
+  refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s2, read, ?_⟩
+  refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s3, clock, ?_⟩
+  refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, s4, computed, ?_⟩
+  rw [step]
+  refine (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨(), closed, ?_, emitted'⟩
+  exact (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨(), done, stepped, close⟩
+
+/-- `ran_closes` on one given start state. -/
+private theorem ran_closes_at {k n : Nat} {len : UInt64} {α β : Type}
+    (h : UInt64 → Handler k (Fin n) len α β) (target : Fin k) (dest : Fin n) (safe : (h c.slot).toUpdateN.Safe)
+    (bound : (h c.slot).toUpdateN.Bounded) (writableTarget : (h c.slot).Writable ((h c.slot).targets target))
+    (writableDest : (h c.slot).Writable dest) (separate : (h c.slot).targets target ≠ dest) {dupErr : UInt64}
+    (bounds : AgaveTxBounds c ms sg ix) {st post : SvmState} (same : st.mem = (serializeTx c ms sg ix pid).mem)
+    (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot)
+    (step : ∀ post₀, entry h getClockSlot dupErr ACC_MEM_LO st = .ok () post₀ →
+      RanCalling (entry h getClockSlot dupErr) c ms sg ix pid (commitIx c ms sg post₀) post₀.cpiCalls)
+    (run : entry (fun now => (h now).closes target dest) getClockSlot dupErr ACC_MEM_LO st = .ok () post)
+    (fits : n < 2 ^ 64) :
+    ∃ (post₀ : SvmState) (count : n ≤ ms.length),
+      let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+      entry h getClockSlot dupErr ACC_MEM_LO st = .ok () post₀ ∧ post₀.cpiCalls = post.cpiCalls ∧
+      ClosedInto c (commitIx c ms sg post₀) (commitIx c ms sg post) (x.key ((h c.slot).targets target))
+        (x.key dest) := by
+  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  obtain ⟨w, routed⟩ := route (k := k) (len := len) (α := α) (β := β) (dupErr := dupErr) bounds same stack distinct
+    count
+  let b := distinct.slots
+  have full : ∀ j : Fin n, b.nonDup (prefixIndex n count j) = true := fun j => distinct.full _ j.isLt
+  rw [routed, now] at run
+  obtain ⟨done, closed, logs, ranH, close, _, sameCalls, l, rfl⟩ :=
+    run_closes (h c.slot) target dest c.slot _ run
+  have first : entry h getClockSlot dupErr ACC_MEM_LO st = .ok () { done with logs := logs } := by
+    rw [routed, now]
+    exact ranH
+  obtain ⟨total, sum, rfl⟩ : ∃ total : UInt64, _ ∧ closed = Contract.closedState _ _ total done := closeTo_ok close
+  obtain ⟨_, _, _, _, _, _, saw, sat, _⟩ := Handler.ran h safe bound bounds (step _ first) fits
+  let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+  let idx := prefixIndex n count
+  have writable (i : Fin n) (w : (h c.slot).Writable i) : metaIsWritable ms (x.key i) = true := by
+    obtain ⟨p, listed, rfl, flag⟩ := w
+    exact saw.writable _ ▸ (sat p listed).writable flag
+  have neKey : b.key (idx ((h c.slot).targets target)) ≠ b.key (idx dest) := fun e => by
+    have same_ := txAccSpecs_nonDup_unique c ms sg (idx _).isLt (idx _).isLt (b.hNonDup _ (full _))
+      (b.hNonDup _ (full _)) e
+    exact separate (Fin.ext same_)
+  refine ⟨_, count, first, sameCalls.symm, ?_⟩
+  have shut := closed_commit b (full _) (full dest) neKey (writable _ writableTarget) (writable _ writableDest) sum
+  have logged (s : SvmState) (l' : List String) : commitIx c ms sg { s with logs := l' } = commitIx c ms sg s := by
+    unfold commitIx
+    simp only [commitIxAcctsGo_logs]
+  rw [logged done logs]
+  exact (logged (Contract.closedState (b.slotPtr (idx ((h c.slot).targets target))) (b.slotPtr (idx dest)) total done)
+    l).symm ▸ shut
+
 /-- **A successful instruction of `h.closes target dest` is one of `h`, followed by the close.** `c₁` is what `h`
     alone leaves, with the same calls, and `c'` is `c₁` with the record closed. -/
 theorem ran_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
@@ -337,46 +467,105 @@ theorem ran_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
       RanCalling (entry h getClockSlot dupErr) c ms sg ix pid c₁ calls ∧
       ClosedInto c c₁ c' (x.key ((h c.slot).targets target)) (x.key dest) := by
   obtain ⟨st, post, same, stack, now, time, none, caller, privileges, policy, unlinked, run, rfl, recorded⟩ := success
-  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
-  have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
-    have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
-    rwa [TxSlotBundle.specs]
-  have full : ∀ j : Fin n, distinct.slots.nonDup (prefixIndex n count j) = true := fun j => distinct.full _ j.isLt
-  obtain ⟨value, w, clock, rfl⟩ := fwd_getClockSlot_at_entry st stack
-  let b := distinct.slots
-  let cursor : Query.Cursor (Fin n) := trailingCursor b (prefixIndex n count) n
-  have route (g : UInt64 → Handler k (Fin n) len α β) :
-      entry g getClockSlot dupErr ACC_MEM_LO st = (g st.slot).run (pure st.slot) cursor w := by
-    unfold entry
-    rw [withPrefixTrailing_run n dupErr _ distinct.slots valid count full]
-    exact CheckedDispatch.bind_ok clock.run
-  rw [route, now] at run
-  obtain ⟨done, closed, logs, ranH, close, _, sameCalls, l, rfl⟩ := run_closes (h c.slot) target dest c.slot cursor run
-  obtain ⟨total, sum, rfl⟩ : ∃ total : UInt64, _ ∧ closed = Contract.closedState _ _ total done := closeTo_ok close
-  have first : RanCalling (entry h getClockSlot dupErr) c ms sg ix pid
-      (commitIx c ms sg { done with logs := logs }) calls := by
-    refine ⟨st, _, same, stack, now, time, none, caller, privileges, policy, unlinked, ?_, rfl, ?_⟩
-    · rw [route, now]
-      exact ranH
-    · exact sameCalls.symm.trans recorded
+  obtain ⟨post₀, count, first, calls_, shut⟩ := ran_closes_at h target dest safe bound writableTarget writableDest
+    separate bounds same stack now (fun _ ran₀ =>
+      ⟨st, _, same, stack, now, time, none, caller, privileges, policy, unlinked, ran₀, rfl, rfl⟩) run fits
+  exact ⟨_, count, ⟨st, post₀, same, stack, now, time, none, caller, privileges, policy, unlinked, first, rfl,
+    calls_.trans recorded⟩, shut⟩
+
+/-- **If `h` succeeds, so does `h.closes target dest`.** On one and the same start of a transaction: the same called
+    programs, the same calls made, and the accounts are those that `h` alone leaves with the record closed. The one
+    condition is that the lamports of the two accounts, as `h` leaves them, fit in 64 bits together. -/
+theorem works_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (target : Fin k) (dest : Fin n) (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
+    (writableTarget : (h c.slot).Writable ((h c.slot).targets target)) (writableDest : (h c.slot).Writable dest)
+    (separate : (h c.slot).targets target ≠ dest) {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix)
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
+    (policy : CpiPolicyNested pid cpi) (unlinked : PinnedUnlinked linked) {post : SvmState}
+    (run : entry h getClockSlot dupErr ACC_MEM_LO (Handler.start c ms sg ix pid cpi linked returns) = .ok () post)
+    (count : n ≤ ms.length)
+    (room : let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+      ((commitIx c ms sg post).acctOrEmpty (x.key dest)).lamports.toNat +
+        ((commitIx c ms sg post).acctOrEmpty (x.key ((h c.slot).targets target))).lamports.toNat < 2 ^ 64)
+    (fits : n < 2 ^ 64 := by decide) :
+    let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+    ∃ post', entry (fun now => (h now).closes target dest) getClockSlot dupErr ACC_MEM_LO
+        (Handler.start c ms sg ix pid cpi linked returns) = .ok () post' ∧ post'.cpiCalls = post.cpiCalls ∧
+      ClosedInto c (commitIx c ms sg post) (commitIx c ms sg post') (x.key ((h c.slot).targets target))
+        (x.key dest) := by
+  let st := Handler.start c ms sg ix pid cpi linked returns
+  have same : st.mem = (serializeTx c ms sg ix pid).mem := rfl
+  have stack : st.stackSp = STACK_MEM_HI := rfl
+  have now : st.slot = c.slot := rfl
+  obtain ⟨_, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  obtain ⟨w, routed⟩ := route (α := α) (β := β) (k := k) (len := len) (dupErr := dupErr) bounds same stack distinct count
+  have first : RanCalling (entry h getClockSlot dupErr) c ms sg ix pid (commitIx c ms sg post) post.cpiCalls :=
+    ⟨st, post, same, stack, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, rfl⟩
   obtain ⟨_, _, _, _, _, _, saw, sat, _⟩ := Handler.ran h safe bound bounds first fits
   let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+  let b := distinct.slots
   let idx := prefixIndex n count
+  have full : ∀ j : Fin n, b.nonDup (idx j) = true := fun j => distinct.full _ j.isLt
   have writable (i : Fin n) (w : (h c.slot).Writable i) : metaIsWritable ms (x.key i) = true := by
     obtain ⟨p, listed, rfl, flag⟩ := w
     exact saw.writable _ ▸ (sat p listed).writable flag
-  have neKey : b.key (idx ((h c.slot).targets target)) ≠ b.key (idx dest) := fun e => by
-    have same_ := txAccSpecs_nonDup_unique c ms sg (idx _).isLt (idx _).isLt (b.hNonDup _ (full _))
-      (b.hNonDup _ (full _)) e
-    exact separate (Fin.ext same_)
-  refine ⟨_, count, first, ?_⟩
-  have shut := closed_commit b (full _) (full dest) neKey (writable _ writableTarget) (writable _ writableDest) sum
-  have logged (s : SvmState) (l' : List String) : commitIx c ms sg { s with logs := l' } = commitIx c ms sg s := by
-    unfold commitIx
-    simp only [commitIxAcctsGo_logs]
-  rw [logged done logs]
-  exact (logged (Contract.closedState (b.slotPtr (idx ((h c.slot).targets target))) (b.slotPtr (idx dest)) total done) l).symm
-    ▸ shut
+  have held (i : Fin n) (flag : (h c.slot).Writable i) (done : SvmState) (l : List String)
+      (shape : post = { done with logs := l }) :
+      (done.readU64 (b.slotPtr (idx i) + ABI.accLamportsOffset)).toNat =
+        ((commitIx c ms sg post).acctOrEmpty (x.key i)).lamports.toNat := by
+    have slot : (commitIx c ms sg post).accts (b.key (idx i)) =
+        some (readChainAcctFromSlot post (b.key (idx i)) (b.slotPtr (idx i))
+          (c.acctOrEmpty (b.key (idx i))).executable) := by
+      refine commitIx_slot post _ (writable i flag) _ fun q' hq' key' nodup' => ?_
+      have eq : q' = (idx i).val := txAccSpecs_nonDup_unique c ms sg hq' (idx i).isLt nodup'
+        (b.hNonDup _ (full _)) key'
+      subst eq
+      rfl
+    change _ = ((commitIx c ms sg post).acctOrEmpty (b.key (idx i))).lamports.toNat
+    unfold Chain.acctOrEmpty
+    rw [slot, shape]
+    rfl
+  have h_run : (h c.slot).run (pure c.slot) (trailingCursor b idx n) w = .ok () post := by
+    rw [← now, ← routed h]
+    exact run
+  obtain ⟨post', shutRun, calls⟩ := closes_of_run (h c.slot) target dest c.slot (trailingCursor b idx n) h_run
+    fun done ⟨l, shape⟩ => by
+      change (done.readU64 (b.slotPtr (idx dest) + ABI.accLamportsOffset)).toNat +
+        (done.readU64 (b.slotPtr (idx ((h c.slot).targets target)) + ABI.accLamportsOffset)).toNat < 2 ^ 64
+      rw [held dest writableDest done l shape, held _ writableTarget done l shape]
+      exact room
+  have ran' : entry (fun now => (h now).closes target dest) getClockSlot dupErr ACC_MEM_LO st = .ok () post' := by
+    rw [routed, now]
+    exact shutRun
+  refine ⟨post', ran', calls, ?_⟩
+  obtain ⟨post₀, _, first', _, shut⟩ := ran_closes_at h target dest safe bound writableTarget writableDest separate
+    bounds same stack now (fun _ ran₀ =>
+      ⟨st, _, same, stack, rfl, rfl, rfl, rfl, rfl, policy, unlinked, ran₀, rfl, rfl⟩) ran' fits
+  have eq : post₀ = post := (SvmStep.ok.inj (first'.symm.trans run)).2
+  exact eq ▸ shut
+
+/-- `works_closes` for a step of a history: what a theorem such as `works_call` gives about the program without the
+    close holds for the program with it. -/
+theorem works_closes_step {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (target : Fin k) (dest : Fin n) (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
+    (writableTarget : (h c.slot).Writable ((h c.slot).targets target)) (writableDest : (h c.slot).Writable dest)
+    (separate : (h c.slot).targets target ≠ dest) {dupErr : UInt64} {d : Deployment} {calls : List CpiCall}
+    {c₁ : Chain} (is : d.entrypoint = entry h getClockSlot dupErr)
+    (step : EntryStep d c (.ours ms sg ix calls) c₁) (count : n ≤ ms.length)
+    (room : let x := trailingInputs c ms sg ix d.progId (prefixIndex n count) n
+      (c₁.acctOrEmpty (x.key dest)).lamports.toNat +
+        (c₁.acctOrEmpty (x.key ((h c.slot).targets target))).lamports.toNat < 2 ^ 64)
+    (fits : n < 2 ^ 64 := by decide) :
+    let x := trailingInputs c ms sg ix d.progId (prefixIndex n count) n
+    ∃ c', EntryStep { d with entrypoint := entry (fun now => (h now).closes target dest) getClockSlot dupErr } c
+        (.ours ms sg ix calls) c' ∧
+      ClosedInto c c₁ c' (x.key ((h c.slot).targets target)) (x.key dest) := by
+  cases step with
+  | ours policy signed bounds unlinked ok recorded =>
+    rw [is] at ok
+    obtain ⟨post', ran', calls_, shut⟩ := works_closes h target dest safe bound writableTarget writableDest separate
+      bounds policy unlinked ok count room fits
+    exact ⟨_, EntryStep.ours policy signed bounds unlinked ran' (calls_.trans recorded), shut⟩
 
 /-- In the words of promises: the account in position `i` of an attempted call, if it is the closed one, is `Closed`,
     and `dest` holds what it held before the close plus exactly the lamports of the closed account. `c₁` is what the
