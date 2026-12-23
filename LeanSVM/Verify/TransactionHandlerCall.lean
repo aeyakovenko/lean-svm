@@ -45,6 +45,9 @@ structure Presents (mem : UInt64 → UInt8) (inv : CpiInvocation) (program : Pub
     (a.2.1 = true → cpiCalleeIsWritable mem inv i info = true) ∧
       (a.2.2 = true → cpiCalleeIsSigner mem inv i info = true)
   slots : ∀ info ∈ inv.infos, InSlot info
+  /-- An account that is not executable in `c` is not taken for executable by the call. -/
+  executable : ∀ (i : Nat) a info, accounts[i]? = some a → inv.infos[i]? = some info →
+    (c.acctOrEmpty a.1).executable = false → cpiIsExecutableKey mem inv info.keyPtr = false
   apart : ∀ a ∈ inv.infos, ∀ b ∈ inv.infos, a.lamportsPtr ≠ b.lamportsPtr →
     a.lamportsPtr.toNat + 16 + a.dataLen.toNat + 72 ≤ b.lamportsPtr.toNat ∨
       b.lamportsPtr.toNat + 16 + b.dataLen.toNat + 72 ≤ a.lamportsPtr.toNat
@@ -364,6 +367,8 @@ private theorem presented {ι : Type} (w : SvmState) (mem : Ptr → UInt8) (inv 
       expectedCpiMetasList (es.map fun e => (view e.1, if e.2.1 then 1 else 0, if e.2.2 then 1 else 0)))
     (infos : inv.infos = expectedCpiInfosList w q (es.map fun e => view e.1))
     (keys : ∀ e ∈ es, memReadBytes mem (AccountView.keyPtr (view e.1)) 32 = pubkeyToBytes (key e.1))
+    (free : ∀ e ∈ es, (now.acctOrEmpty (key e.1)).executable = false →
+      cpiIsExecutableKey mem inv (AccountView.keyPtr (view e.1)) = false)
     (shown : ∀ e ∈ es, ∀ r, cpiSnapshot mem (expectedCpiInfo w r (view e.1)) =
       CpiAccountSnapshot.of (now.acctOrEmpty (key e.1)))
     (caller : ∀ e ∈ es, CallerAccount w (view e.1))
@@ -386,7 +391,7 @@ private theorem presented {ι : Type} (w : SvmState) (mem : Ptr → UInt8) (inv 
     obtain ⟨a, listed, r, same⟩ := infos_member w _ _ info inside
     obtain ⟨e, among, rfl⟩ := List.mem_map.mp listed
     exact ⟨e, among, r, same⟩
-  refine ⟨named, bytes, ?_, ?_, ?_, ?_, stored, ?_, slots, apart⟩
+  refine ⟨named, bytes, ?_, ?_, ?_, ?_, stored, ?_, slots, ?_, apart⟩
   · rw [metas, metas_shown, List.map_map, List.map_map, List.map_map]
     refine List.map_congr_left fun e among => ?_
     refine Prod.ext (keys e among) ?_
@@ -427,6 +432,14 @@ private theorem presented {ι : Type} (w : SvmState) (mem : Ptr → UInt8) (inv 
     · exact (cpiCalleeIsSigner_of_expected length some_ ((rights e among r).2 wants) meta_ (by
         rw [wants]
         decide)).1
+  · intro i a info declared found plain
+    rw [List.getElem?_map] at declared
+    obtain ⟨e, here, rfl⟩ := Option.map_eq_some_iff.mp declared
+    rw [infos] at found
+    obtain ⟨view_, r, at_, rfl⟩ := infos_at w _ _ i info found
+    rw [List.getElem?_map, here] at at_
+    obtain rfl := Option.some.inj at_
+    exact free e (List.mem_of_getElem? here) plain
 
 /-- What a call shows the called program, from the arrays that the handler marshalled. `s` is the state after the
 handler's writes, `w` the state that built the arrays, which differs from `s` in the stack only, and `u` the state
@@ -442,6 +455,9 @@ theorem presents_of_wire {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
     (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = s.mem a)
     (stackHigh : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (wPriv : w.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
+    (nonExec : ∀ i, ((trailingInputs c ms sg ix pid (prefixIndex n count_) n).acct i).executable = false →
+      AgaveAuto.CallerSlotConsistent w
+        ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n).slot i) true)
     {buf : Ptr} {ixSlice : ByteSlice} {groups count : Ptr}
     (wire : CpiInvokeAuto.CpiInvokeSpec w u
       (CpiInvokeAuto.callArgs buf
@@ -623,6 +639,36 @@ theorem presents_of_wire {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
       (p.slot j + ABI.accLamportsOffset).toNat + 16 + _ + 72 ≤ (p.slot i + ABI.accLamportsOffset).toNat
     rw [lamportsAt, lamportsAt]
     omega
+  have free : ∀ e ∈ es, ((commitIx c ms sg s).acctOrEmpty (x.key e.1)).executable = false →
+      cpiIsExecutableKey u.mem ((CpiInvokeAuto.callArgs buf (toMetaEntries p es)
+        (toAccountViews p es) groups count).inv u) (AccountView.keyPtr (p.slot e.1)) = false := fun e _ plain => by
+    have held : ((commitIx c ms sg s).acctOrEmpty (x.key e.1)).executable = (x.acct e.1).executable := by
+      change ((commitIx c ms sg s).acctOrEmpty (b.key (idx e.1))).executable = (b.acct (idx e.1)).executable
+      cases writes_ : metaIsWritable ms (b.key (idx e.1)) with
+      | true =>
+        obtain ⟨j, hj, -, -, committed⟩ := DslCreateRecord.commitIx_writable_slot c ms sg s writes_
+        unfold Chain.acctOrEmpty
+        rw [committed]
+        rfl
+      | false =>
+        have kept_ : (commitIx c ms sg s).accts (b.key (idx e.1)) = c.accts (b.key (idx e.1)) := by
+          rcases commitIx_accts_cases c ms sg s (b.key (idx e.1)) with same | ⟨_, _, _, yes, _⟩
+          · exact same
+          · rw [writes_] at yes
+            cases yes
+        unfold Chain.acctOrEmpty
+        rw [kept_]
+        rfl
+    rcases (nonExec e.1 (held.symm.trans plain)).to_match (u := u) (inv := (CpiInvokeAuto.callArgs buf
+          (toMetaEntries p es) (toAccountViews p es) groups count).inv u)
+          (info := expectedCpiInfo w 0 (p.slot e.1)) (fun a far => wire.above a (by omega))
+          (by simp [CpiCallArgs.inv, decodeCpiInvocation, wire.origDataLens]) rfl rfl with empty | ⟨cs, look, ok, -⟩
+    · unfold cpiIsExecutableKey cpiCallerSlotLookup
+      rw [empty]
+      rfl
+    · unfold cpiIsExecutableKey
+      rw [look]
+      simpa using ok
   exact presented w u.mem ((CpiInvokeAuto.callArgs buf (toMetaEntries p es)
       (toAccountViews p es) groups count).inv u) p.slot x.key (commitIx c ms sg s) es
     (CpiInvokeAuto.callArgs buf (toMetaEntries p es)
@@ -637,7 +683,7 @@ theorem presents_of_wire {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
     (by
       rw [wire.dataPtr, wire.dataLen]
       exact bytes)
-    wire.metas wire.infos (fun e _ => keyOf e.1) shown (fun e _ => caller e.1) lengthsShown
+    wire.metas wire.infos (fun e _ => keyOf e.1) free shown (fun e _ => caller e.1) lengthsShown
     (infos_stored u.mem _ _) (fun some_ zero => by
       have nonzero : ((CpiInvokeAuto.callArgs buf (toMetaEntries p es)
           (toAccountViews p es) groups count).inv u).metasLen ≠ 0 := fun none => by
@@ -850,6 +896,10 @@ theorem invoke_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α 
         · rw [add_ofNat_toNat_ext (by omega)]
           omega
       have presents := presents_of_wire (pid := pid) (bounds := bounds) (count_ := count_) (unique := unique)
+        (nonExec := fun i plain => consistent i true (by
+          change (!true || !(x.acct i).executable) = true
+          rw [show (x.acct i).executable = false from plain]
+          rfl))
         (writable := writable)
         (memory := memory) (keep := keep) (stackHigh := stackHigh) (wPriv := wPriv) (wire := wire)
         (slotKey := slotKey) (ixSlice := ⟨buf, data.len⟩) (bytes := dataShown) (data := data.toBytes)

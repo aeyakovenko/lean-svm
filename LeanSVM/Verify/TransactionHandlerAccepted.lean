@@ -222,7 +222,22 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
     change data.byteLen ≤ spec.ixReserve.toNat at fit
     have := spec.ixReserve.toNat_lt
     rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+  have nonExec : ∀ i, (x.acct i).executable = false →
+      AgaveAuto.CallerSlotConsistent sPre (p.slot i) true := fun i plain => by
+    have first : AgaveAuto.CallerSlotConsistent before (p.slot i) true :=
+      (CpiCallerTransport.callerSlotCert_of_serialized b (full i) (m := true) (by
+        change (!true || !(x.acct i).executable) = true
+        rw [plain]
+        rfl)).of_memStackOr lens memory
+          fun _ member => CpiCallerTransport.not_callerHeaderByte_of_inDirtyDataSlots b member
+    unfold AgaveAuto.CallerSlotConsistent at first ⊢
+    rw [wLens, ← lens]
+    rcases first with ⟨_, none⟩ | ⟨slot_, _, free_, key, lamports, found⟩
+    · exact Or.inl ⟨none sPre.mem keep, fun mem same => none mem fun a far => (same a far).trans (keep a far)⟩
+    · exact Or.inr ⟨slot_, found sPre.mem keep, free_, key, lamports, fun mem same =>
+        found mem fun a far => (same a far).trans (keep a far)⟩
   have presents := presents_of_wire (pid := pid) (bounds := bounds) (count_ := count_) (unique := unique)
+    (nonExec := nonExec)
     (writable := writable) (memory := memory) (keep := keep) (stackHigh := stackHigh) (wPriv := wPriv)
     (wire := wire) (slotKey := rfl) (data := data.toBytes) (bytes := by
       have held := sent
