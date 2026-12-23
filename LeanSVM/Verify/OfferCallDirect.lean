@@ -70,7 +70,8 @@ theorem replied_quiet {c₂ c' : Chain} {out : List (Pubkey × ByteArray)} (did 
 
 /-- From the empty reply to the end. `base` is the state where the ask loop began. -/
 theorem from_reply {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit} {room : Nat}
-    {askWork work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit} (k : Direct h ask step top room askWork work)
+    {askWork work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit}
+    (k : Direct h ask step top room askWork work)
     (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (full : ∀ j : Fin n, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (prefixIndex n count j) = true)
     {a : α} {slot : UInt64} {asked : Ask α σ} {base s : SvmState}

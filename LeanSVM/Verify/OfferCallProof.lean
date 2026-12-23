@@ -221,7 +221,8 @@ def frameAt (room : Nat) : Ptr :=
   STACK_MEM_HI - 40 - ((UInt64.ofNat (stackSize h + room) + 7) &&& 0xFFFFFFFFFFFFFFF8)
 
 /-- `main` up to `reply`, when the first checks pass. -/
-theorem to_reply (k : Loops h ask step top room askWork work) (reply : α → Query.Cursor (Fin n) → UInt64 → Ptr → SolanaM Unit)
+theorem to_reply (k : Loops h ask step top room askWork work)
+    (reply : α → Query.Cursor (Fin n) → UInt64 → Ptr → SolanaM Unit)
     (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (full : ∀ j : Fin n, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (prefixIndex n count j) = true)
     (long : len.toNat ≤ ix.size) {st : SvmState} (same : st.mem = (serializeTx c ms sg ix pid).mem)
