@@ -175,14 +175,89 @@ def asks : Asks 5 2 0 Read MarketAsk Pos Order Unit Unit St Unit where
   answerFirst := 0
   record := Pure.pure ()
 
-def perAnswer : PerAnswer 96 424 UInt64 UInt64 Order Unit Unit St Unit where
-  row := pure 0                  -- the step is written by hand below
-  position := pure 0
-  step _ _ _ _ _ _ _ := Scalar.pure ()
-  next _ := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
-  marketWords _ := .nil
-  takerWords _ := .nil
-  makerWords _ := .nil
+/-! ### The step on one traded market -/
+
+/-- The numbers of a market that a fill reads. -/
+structure Mkt where
+  (kL cL uL kS cS uS : UInt64)
+  (cash insurance owed lent openLegs fees premium : UInt64)
+  (mark imBps mmBps minMargin word0 feeBps maxContracts maxMoveBps lastSlot maxStale : UInt64)
+
+def mktView : View 424 Mkt := do
+  return ⟨← View.u64 304, ← View.u64 320, ← View.u64 336, ← View.u64 312, ← View.u64 328, ← View.u64 344,
+    ← View.u64 360, ← View.u64 368, ← View.u64 376, ← View.u64 384, ← View.u64 352, ← View.u64 400, ← View.u64 296,
+    ← View.u64 280, ← View.u64 208, ← View.u64 216, ← View.u64 256, ← View.u64 0, ← View.u64 232, ← View.u64 248,
+    ← View.u64 240, ← View.u64 288, ← View.u64 264⟩
+
+@[inline] def positionOf (x : Pos) : TradeFill.Position :=
+  ⟨x.long, x.short, x.entryK, x.unpaid, x.mm, x.im, x.lock⟩
+
+/-- What a fill gives: the market, both positions, both tallies and the two credits. -/
+structure Filled where
+  (book : TradeFill.Book) (a b : TradeFill.Position) (n k : TradeFill.Tally) (credA credB : UInt64)
+
+/-- The checks of one traded market and the fill. `x` is the buyer's position, `y` the seller's. -/
+@[inline] def fillCalc (slot buyerOnly sellerOnly size price : UInt64) (w : Mkt) (x y : TradeFill.Position) :
+    Scalar Filled := do
+  let status := (w.word0 >>> 32) &&& 0xFF
+  let t : TradeStep.Terms :=
+    { mark := w.mark, imBps := w.imBps, mmBps := w.mmBps, minMargin := w.minMargin, lendBps := w.word0 >>> 48
+      active := isActive w.word0, feeBps := w.feeBps, maxContracts := w.maxContracts, maxMoveBps := w.maxMoveBps
+      premium := w.feeBps != 0 }
+  let m : TradeFill.Book :=
+    ⟨⟨w.kL, w.cL, w.uL⟩, ⟨w.kS, w.cS, w.uS⟩, ⟨w.cash, w.insurance, w.owed, w.lent⟩, w.openLegs, w.fees, w.premium⟩
+  Scalar.require (t.mark != 0 && status ≤ 1) Err.invalidAccountData
+  Scalar.require (price ≤ 1000000000000) Err.invalidInstructionData
+  let heldShort ← TradeFill.worth m.short x.short
+  let heldLong ← TradeFill.worth m.long y.long
+  Scalar.require (buyerOnly == 0 || size ≤ heldShort) Err.invalidArgument
+  Scalar.require (sellerOnly == 0 || size ≤ heldLong) Err.invalidArgument
+  let closes := Settle.least size (Settle.least heldShort heldLong)
+  let young := Portfolio.young t.mark slot w.lastSlot w.maxStale
+  Scalar.require (size ≤ closes || !t.active || young) PErr.oracleStale
+  let (m, (a, n), (b, k)) ← TradeFill.fill t ⟨4, size, price⟩ m x y
+  let credA ← creditOf t.active w.word0 m.pool.cash m.pool.insurance m.pool.owed m.pool.lent a.unpaid
+  let credB ← creditOf t.active w.word0 m.pool.cash m.pool.insurance m.pool.owed m.pool.lent b.unpaid
+  return ⟨m, a, b, n, k, credA, credB⟩
+
+/-- A record again: in use, its side, the units. -/
+@[inline] def legWords (x : TradeFill.Position) : LeanSVM.Writes :=
+  .put 0 (1 + TradeFill.pick x.long 256 (TradeFill.pick x.short 512 0)) <| .put 48 (x.long + x.short) <|
+  .put 56 x.entryK <| .put 64 x.unpaid <| .put 72 x.mm <| .put 80 x.im <| .put 88 x.lock .nil
+
+@[inline] def bookWords (m : TradeFill.Book) : LeanSVM.Writes :=
+  .put 320 m.long.contracts <| .put 336 m.long.units <| .put 328 m.short.contracts <| .put 344 m.short.units <|
+  .put 360 m.pool.cash <| .put 368 m.pool.insurance <| .put 376 m.pool.owed <| .put 384 m.pool.lent <|
+  .put 352 m.openLegs <| .put 400 m.fees <| .put 296 m.premium .nil
+
+structure Stepped where
+  (filled : Filled) (next : St)
+
+/-- One traded market: the fill, and both tallies and credits added up. -/
+def stepCalc (s : St) (o : Order) (w : Mkt) (x y : TradeFill.Position) : Scalar Stepped := do
+  let v ← fillCalc (s.aM >>> 32) o.buyerOnly.toUInt64 o.sellerOnly.toUInt64 o.qty o.price w x y
+  let dT ← checkedAdd s.dT v.n.debt
+  let fT ← checkedAdd s.fT v.n.freed
+  let gT ← checkedAdd s.gT v.n.gets
+  let pT ← checkedAdd s.pT v.n.pays
+  let aT ← checkedAdd s.aT (if v.n.needsInitial then 1 else 0)
+  let dM ← checkedAdd s.dM v.k.debt
+  let fM ← checkedAdd s.fM v.k.freed
+  let gM ← checkedAdd s.gM v.k.gets
+  let pM ← checkedAdd s.pM v.k.pays
+  let aM ← checkedAdd s.aM (if v.k.needsInitial then 1 else 0)
+  let credT ← checkedAdd s.credT v.credA
+  let credM ← checkedAdd s.credM v.credB
+  return ⟨v, ⟨dT, fT, gT, pT, aT, dM, fM, gM, pM, aM, credT, credM⟩⟩
+
+def perAnswer : PerAnswer 96 424 Mkt TradeFill.Position Order Unit Unit St Stepped where
+  row := mktView
+  position := do return positionOf (← posAsk)
+  step s _ o _ w x y := stepCalc s o w x y
+  next v := v.next
+  marketWords v := bookWords v.filled.book
+  takerWords v := legWords v.filled.a
+  makerWords v := legWords v.filled.b
 
 def settleOne (cap debt freed gets pays : UInt64) : Scalar UInt64 := do
   let f ← checkedSub cap debt Err.insufficientFunds
@@ -221,7 +296,7 @@ def atEnd : AtEnd 96 Read Held Unit St Top Sums where
   takerHead c := .put 104 c.capT <| .put 112 c.lockT <| .put 120 c.mmT <| .put 128 c.imT .nil
   makerHead c := .put 104 c.capM <| .put 112 c.lockM <| .put 120 c.mmM <| .put 128 c.imM .nil
 
-def core : OfferCall 5 2 0 96 424 18 Read MarketAsk Pos Order Unit Unit St Unit Unit Top Sums Held UInt64 UInt64 :=
+def core : OfferCall 5 2 0 96 424 18 Read MarketAsk Pos Order Unit Unit St Unit Stepped Top Sums Held Mkt TradeFill.Position :=
   ⟨reads, asks, perAnswer, atEnd⟩
 
 /-! ### The calculation of the step, on plain memory
@@ -230,53 +305,38 @@ Words of `i`: 0.. the market, 20.. the taker's record, 30.. the maker's, 40.. th
 
 @[inline] def w (i : Ptr) (n : UInt64) : SolanaM UInt64 := loadU64 i (n * 8)
 @[inline] def p (o : Ptr) (n v : UInt64) : SolanaM Unit := storeU64 o (n * 8) v
-@[inline] def pool (i : Ptr) (n : UInt64) : SolanaM Settle.Pool := do
-  return ⟨← w i n, ← w i (n+1), ← w i (n+2), ← w i (n+3)⟩
-@[inline] def book (i : Ptr) : SolanaM TradeFill.Book := do
-  return ⟨⟨← w i 0, ← w i 1, ← w i 2⟩, ⟨← w i 3, ← w i 4, ← w i 5⟩, ← pool i 10, ← w i 16, ← w i 17, ← w i 18⟩
 @[inline] def pos (i : Ptr) (n : UInt64) : SolanaM TradeFill.Position := do
   let x := posOf (← w i n) (← w i (n+1)) (← w i (n+2)) (← w i (n+3)) (← w i (n+4)) (← w i (n+5)) (← w i (n+6))
   return ⟨x.long, x.short, x.entryK, x.unpaid, x.mm, x.im, x.lock⟩
-@[inline] def terms (i : Ptr) : SolanaM TradeStep.Terms := do
-  let word0 ← w i 44
-  let feeBps ← w i 46
-  return { mark := ← w i 40, imBps := ← w i 41, mmBps := ← w i 42, minMargin := ← w i 43, lendBps := word0 >>> 48
-           active := isActive word0, feeBps, maxContracts := ← w i 47, maxMoveBps := ← w i 48
-           premium := feeBps != 0 }
 /-- A record again: in use, its side, the units. -/
 @[inline] def putPos (o : Ptr) (n : UInt64) (x : TradeFill.Position) : SolanaM Unit := do
   p o n (1 + TradeFill.pick x.long 256 (TradeFill.pick x.short 512 0)); p o (n+1) (x.long + x.short); p o (n+2) x.entryK
   p o (n+3) x.unpaid; p o (n+4) x.mm; p o (n+5) x.im; p o (n+6) x.lock
 
-/-- Words of `i`: 0.. the market, 20.. the buyer's record, 30.. the seller's, 40.. the market's terms (50 last price
-slot, 51 oldest age, 52 the clock slot in its upper half), 60.. the leg. -/
+/-- Words of `i`: 0.. the market, 20.. the buyer's record, 30.. the seller's, 40.. the market's terms (52 the clock slot
+in its upper half), 60.. the leg. -/
+@[inline] def mkt (i : Ptr) : SolanaM Mkt := do
+  return ⟨← w i 0, ← w i 1, ← w i 2, ← w i 3, ← w i 4, ← w i 5, ← w i 10, ← w i 11, ← w i 12, ← w i 13, ← w i 16,
+    ← w i 17, ← w i 18, ← w i 40, ← w i 41, ← w i 42, ← w i 43, ← w i 44, ← w i 46, ← w i 47, ← w i 48, ← w i 50,
+    ← w i 51⟩
+
 @[inline, dsl_unroll] def body (i o : Ptr) : SolanaM Unit := do
-  let t ← terms i
-  let m ← book i
+  let m ← mkt i
   let x ← pos i 20
   let y ← pos i 30
   let buyerOnly ← w i 60
   let sellerOnly ← w i 61
   let size ← w i 62
   let price ← w i 63
-  let status := ((← w i 44) >>> 32) &&& 0xFF
-  (Scalar.require (t.mark != 0 && status ≤ 1) Err.invalidAccountData).run
-  (Scalar.require (price ≤ 1000000000000) Err.invalidInstructionData).run
-  let heldShort ← (TradeFill.worth m.short x.short).run
-  let heldLong ← (TradeFill.worth m.long y.long).run
-  (Scalar.require (buyerOnly == 0 || size ≤ heldShort) Err.invalidArgument).run
-  (Scalar.require (sellerOnly == 0 || size ≤ heldLong) Err.invalidArgument).run
-  let closes := Settle.least size (Settle.least heldShort heldLong)
-  let young := Portfolio.young t.mark ((← w i 52) >>> 32) (← w i 50) (← w i 51)
-  (Scalar.require (size ≤ closes || !t.active || young) PErr.oracleStale).run
-  let (m, (a, n), (b, k)) ← (TradeFill.fill t ⟨4, size, price⟩ m x y).run
-  p o 0 m.long.contracts; p o 1 m.long.units; p o 2 m.short.contracts; p o 3 m.short.units; p o 4 m.pool.cash
-  p o 5 m.pool.insurance; p o 6 m.pool.owed; p o 7 m.pool.lent; p o 8 m.openLegs; p o 9 m.fees; p o 10 m.premium
-  putPos o 20 a; putPos o 30 b
-  p o 40 n.debt; p o 41 n.freed; p o 42 n.gets; p o 43 n.pays; p o 44 (if n.needsInitial then 1 else 0)
-  p o 45 k.debt; p o 46 k.freed; p o 47 k.gets; p o 48 k.pays; p o 49 (if k.needsInitial then 1 else 0)
-  p o 50 (← (creditOf t.active (← w i 44) m.pool.cash m.pool.insurance m.pool.owed m.pool.lent a.unpaid).run)
-  p o 51 (← (creditOf t.active (← w i 44) m.pool.cash m.pool.insurance m.pool.owed m.pool.lent b.unpaid).run)
+  let slot := (← w i 52) >>> 32
+  let v ← (fillCalc slot buyerOnly sellerOnly size price m x y).run
+  p o 0 v.book.long.contracts; p o 1 v.book.long.units; p o 2 v.book.short.contracts; p o 3 v.book.short.units
+  p o 4 v.book.pool.cash; p o 5 v.book.pool.insurance; p o 6 v.book.pool.owed; p o 7 v.book.pool.lent
+  p o 8 v.book.openLegs; p o 9 v.book.fees; p o 10 v.book.premium
+  putPos o 20 v.a; putPos o 30 v.b
+  p o 40 v.n.debt; p o 41 v.n.freed; p o 42 v.n.gets; p o 43 v.n.pays; p o 44 (if v.n.needsInitial then 1 else 0)
+  p o 45 v.k.debt; p o 46 v.k.freed; p o 47 v.k.gets; p o 48 v.k.pays; p o 49 (if v.k.needsInitial then 1 else 0)
+  p o 50 v.credA; p o 51 v.credB
 
 /-! ### The calculation of the first pass, on plain memory -/
 
@@ -295,7 +355,7 @@ slot, 51 oldest age, 52 the clock slot in its upper half), 60.. the leg. -/
     DslArith.bpsCeil, DslArith.bpsFloor, DslArith.mulDivCeil, DslArith.mulDivFloor, DslArith.checkedAdd,
     DslArith.checkedSub, Settle.least, Settle.greatest, Settle.most] (askCalc i o)
 
-abbrev Core := OfferCall 5 2 0 96 424 18 Read MarketAsk Pos Order Unit Unit St Unit Unit Top Sums Held UInt64 UInt64
+abbrev Core := OfferCall 5 2 0 96 424 18 Read MarketAsk Pos Order Unit Unit St Unit Stepped Top Sums Held Mkt TradeFill.Position
 
 @[inline, dsl_unroll] def askWork (room run leg data pt pm _at : Ptr) : SolanaM Unit := do
   copyWords data room
@@ -312,7 +372,7 @@ abbrev Core := OfferCall 5 2 0 96 424 18 Read MarketAsk Pos Order Unit Unit St U
   unroll_reached core [askBody, askWork, copyWords, zeroAt, stackSize, findAt, legAt]
     (askBody core askWork acc firstT firstM run i)
 
-@[noinline] def calcF (i o : Ptr) : SolanaM Unit := unroll_entry_flat [body, w, p, pool, book, pos, terms, putPos,
+@[noinline] def calcF (i o : Ptr) : SolanaM Unit := unroll_entry_flat [body, fillCalc, w, p, mkt, pos, putPos,
     posOf, creditOf, isActive, TradeFill.pick, Portfolio.young, DslArith.checkedAdd, DslArith.checkedSub,
     DslArith.mulDivCeil, DslArith.mulDivFloor, DslArith.bpsCeil, DslArith.bpsFloor,
     TradeFill.fill, TradeFill.place, TradeFill.worth, TradeFill.allowed, TradeFill.pickPosition,
@@ -344,14 +404,14 @@ abbrev Core := OfferCall 5 2 0 96 424 18 Read MarketAsk Pos Order Unit Unit St U
   storeU64 run 200 (← checkedAdd64 (← loadU64 run 200) (← loadU64 out 328))
   storeU64 run 208 (← checkedAdd64 (← loadU64 run 208) (← loadU64 out 336))
   storeU64 run 216 (← checkedAdd64 (← loadU64 run 216) (← loadU64 out 344))
+  storeU64 run 224 (← checkedAdd64 (← loadU64 run 224) (← loadU64 out 352))
   storeU64 run 232 (← checkedAdd64 (← loadU64 run 232) (← loadU64 out 360))
   storeU64 run 240 (← checkedAdd64 (← loadU64 run 240) (← loadU64 out 368))
   storeU64 run 248 (← checkedAdd64 (← loadU64 run 248) (← loadU64 out 376))
   storeU64 run 256 (← checkedAdd64 (← loadU64 run 256) (← loadU64 out 384))
+  storeU64 run 264 (← checkedAdd64 (← loadU64 run 264) (← loadU64 out 392))
   storeU64 run 272 (← checkedAdd64 (← loadU64 run 272) (← loadU64 out 400))
   storeU64 run 280 (← checkedAdd64 (← loadU64 run 280) (← loadU64 out 408))
-  storeU64 run 224 (← checkedAdd64 (← loadU64 run 224) (← loadU64 out 352))
-  storeU64 run 264 (← checkedAdd64 (← loadU64 run 264) (← loadU64 out 392))
 
 @[noinline] def stepOne (acc firstT firstM run i : UInt64) : SolanaM Unit :=
   unroll_reached core [stepBody, stepWork, copyWords, zeroAt, stackSize, placeAt, findAt, legAt]
