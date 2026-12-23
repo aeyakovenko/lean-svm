@@ -5,8 +5,8 @@ import LeanSVM.Verify.TransactionHandlerAccepted
 
 An instruction runs in this order: reads and checks; writes (often none); one declared call; the accounts that the
 answer is read from are checked again; the answer is read; checks and arithmetic on it; writes; a log line.
-A call to this program itself is refused. `Statement` below says what a successful instruction did; it is proved in
-`AskHandlerRan` (`ran`). What makes an instruction succeed is not stated yet.
+A call to this program itself is refused. `AskHandler.Did` below says what a successful instruction did. The proof is
+`ran`, or for an attempt `Attempt.met_ask`. When an instruction succeeds is `Attempt.meets_ask`.
 -/
 set_option autoImplicit false
 
@@ -90,30 +90,33 @@ structure Replied (c c₂ c' : Chain) (pid : Pubkey) (writes : List (Pubkey × C
     (c₂.acctOrEmpty key).data.size ≤ (c.acctOrEmpty key).data.size + 10240 → c'.acctOrEmpty key = c₂.acctOrEmpty key
   slot : c'.slot = c.slot
 
+/-- What a successful instruction did, from the chain `c` to `c'`. `c₁` is the chain at the time of the call, `c₂` after
+it: `AfterCall` says what the call may have changed. `at_ c` is what the handler reads when the accounts are as in `c`,
+so `x` is what it read before the call and `y` what it read after it. -/
+def Did (h : AskHandler k m ι len α β γ δ) (cpi : VerifyCpiHandler) (c c' : Chain) (pid : Pubkey) (calls : List CpiCall)
+    (at_ : Chain → Query.Inputs ι) : Prop :=
+  let x := at_ c
+  ∃ (v : α) (new : β) (c₁ c₂ : Chain) (g : γ) (d : δ),
+    let y := at_ c₂
+    let program := x.key h.call.progSlot
+    -- what was checked and computed before the call
+    (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ h.read.eval x = .ok v ∧ (h.compute v c.slot).eval = .ok new ∧
+    -- the writes before the call, and the call
+    Wrote c c₁ pid (List.ofFn fun i => (x.key (h.targets i), (h.fields i v c.slot new).words)) ∧
+    Handler.Called x (some h.call) v c.slot new calls ∧ program ≠ pid ∧
+    AfterCall cpi program (h.call.data v c.slot new).toBytes (Handler.calledWith x h.call v c.slot new) c₁ c₂ ∧
+    -- what was checked and computed on the answer, and the writes after it
+    (∀ p ∈ h.answerSpecs, p.2.Sat y p.1) ∧ (h.answer v new).eval y = .ok g ∧ (h.settle v c.slot new g).eval = .ok d ∧
+    Replied c c₂ c' pid (List.ofFn fun i => (y.key (h.replyTargets i), (h.replies i v c.slot new g d).words))
+
 /-- What a successful instruction did. No assumption about the called program beyond the runtime's rules on calls
-(inside `RanWith`). `c₁` is the chain at the time of the call, `c₂` after it; `x` and `y` are what the handler
-reads of them. `AfterCall` says what the call may have changed. -/
+(inside `RanWith`). -/
 def Statement {n : Nat} (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) : Prop :=
   ∀ (c c' : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (pid : Pubkey) (dupErr : UInt64)
     (calls : List CpiCall) (cpi : VerifyCpiHandler), AgaveTxBounds c ms sg ix → n < 2 ^ 64 →
     (h c.slot).Checked c.slot → RanWith cpi (entry h getClockSlot dupErr) c ms sg ix pid c' calls →
-    ∃ count : n ≤ ms.length,
-      let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
-      let H := h c.slot
-      ∃ (v : α) (new : β) (c₁ c₂ : Chain) (g : γ) (d : δ),
-        let y := trailingInputs c₂ ms sg ix pid (prefixIndex n count) n
-        let program := x.key H.call.progSlot
-        let accounts := Handler.calledWith x H.call v c.slot new
-        -- what was checked and computed before the call
-        (∀ p ∈ H.specs, p.2.Sat x p.1) ∧ H.read.eval x = .ok v ∧ (H.compute v c.slot).eval = .ok new ∧
-        -- the writes before the call, and the call
-        Wrote c c₁ pid (List.ofFn fun i => (x.key (H.targets i), (H.fields i v c.slot new).words)) ∧
-        Handler.Called x (some H.call) v c.slot new calls ∧ program ≠ pid ∧
-        AfterCall cpi program (H.call.data v c.slot new).toBytes accounts c₁ c₂ ∧
-        -- what was checked and computed on the answer, and the writes after it
-        (∀ p ∈ H.answerSpecs, p.2.Sat y p.1) ∧ (H.answer v new).eval y = .ok g ∧
-        (H.settle v c.slot new g).eval = .ok d ∧
-        Replied c c₂ c' pid (List.ofFn fun i => (y.key (H.replyTargets i), (H.replies i v c.slot new g d).words))
+    ∃ count : n ≤ ms.length, (h c.slot).Did cpi c c' pid calls fun now =>
+      trailingInputs now ms sg ix pid (prefixIndex n count) n
 
 end AskHandler
 end LeanSVM.Verify

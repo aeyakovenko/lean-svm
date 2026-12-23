@@ -150,7 +150,9 @@ theorem readsAs_after (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {t : SvmStat
   have byteAt : ∀ off : UInt64, off.toNat + 1 ≤ 40 → t.readU8 (b.slotPtr j.val + off) =
       b.sPre.readU8 (b.slotPtr j.val + off) := by
     intro off le
-    refine frame.readU8_outside hdr (off := off) (by change _ ≤ 88; omega) (fun no => no ?_)
+    refine frame.readU8_outside hdr (off := off) (by
+      change _ ≤ 88
+      omega) (fun no => no ?_)
     have small : (b.slotPtr j.val).toNat + off.toNat < 2 ^ 64 := by
       have := hdr.2
       change (b.slotPtr j.val).toNat + 88 < 2 ^ 64 at this
@@ -234,7 +236,9 @@ theorem readsAs_after (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {t : SvmStat
         have right : byteArrayRead (readByteArray t (AccountView.dataPtr (b.slotPtr j.val)) (b.acct j).data.size) k =
             (readByteArray t (AccountView.dataPtr (b.slotPtr j.val)) (b.acct j).data.size).data[k] := by
           unfold byteArrayRead
-          rw [dite_eq_left (by rw [readByteArray_size]; exact small)]
+          rw [dite_eq_left (by
+            rw [readByteArray_size]
+            exact small)]
           rfl
         have data : (AccountView.dataPtr (b.slotPtr j.val)).toNat = (b.slotPtr j.val).toNat + 88 :=
           u64_add_toNat_noWrap (a := b.slotPtr j.val) (b := 88) (by
@@ -247,7 +251,8 @@ theorem readsAs_after (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {t : SvmStat
           rw [u64_add_toNat_noWrap (by omega), data, nat]
         refine left.symm.trans (Eq.trans ?_ right)
         rw [byteArrayRead_readByteArray _ _ _ _ small,
-          whole (AccountView.dataPtr (b.slotPtr j.val) + UInt64.ofNat k) (show (b.slotPtr j.val).toNat ≤ (AccountView.dataPtr (b.slotPtr j.val) + UInt64.ofNat k).toNat by omega)
+          whole (AccountView.dataPtr (b.slotPtr j.val) + UInt64.ofNat k)
+            (show (b.slotPtr j.val).toNat ≤ (AccountView.dataPtr (b.slotPtr j.val) + UInt64.ofNat k).toNat by omega)
             (show (AccountView.dataPtr (b.slotPtr j.val) + UInt64.ofNat k).toNat <
               (b.slotPtr j.val).toNat + 88 + (b.acct j).data.size by omega)]
         exact (fact.data k small).symm
@@ -267,7 +272,8 @@ private theorem nextCursor_after (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {
     split
     · rename_i isFull
       have specLt : m < b.specs.length := by
-        rw [TxSlotBundle.specs, txAccSpecs_length]; exact lt
+        rw [TxSlotBundle.specs, txAccSpecs_length]
+        exact lt
       have valid := b.validInput.slotsValid m specLt
       have dup : (b.specs[m]'specLt).isDup = true := by
         simpa [b, canonical, TxSlotBundle.specs] using full
@@ -325,12 +331,15 @@ private theorem walks_after (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {t : S
       rfl
     rw [split]
     have dupIs : (trailingEntry (commitIx c ms sg t) ms sg ⟨m, lt⟩).dup = !b.nonDup ⟨m, lt⟩ := by
-      have := isDup_eq (c := c) (sg := sg) (ms := ms) ⟨m, lt⟩ (by rw [txAccSpecs_length]; exact lt)
+      have := isDup_eq (c := c) (sg := sg) (ms := ms) ⟨m, lt⟩ (by
+        rw [txAccSpecs_length]
+        exact lt)
       change (trailingEntry c ms sg ⟨m, lt⟩).dup = !(!_)
       rw [Bool.not_not, this]
     have mark : t.readU8 (b.slotPtr m) = ABI.nonDupMarker ↔ b.nonDup ⟨m, lt⟩ = true := by
       have specLt : m < b.specs.length := by
-        rw [TxSlotBundle.specs, txAccSpecs_length]; exact lt
+        rw [TxSlotBundle.specs, txAccSpecs_length]
+        exact lt
       have valid := b.validInput.slotsValid m specLt
       cases full : b.nonDup ⟨m, lt⟩ with
       | true =>
@@ -418,7 +427,9 @@ theorem decode_after_call (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {t : Svm
       rw [u64_add_toNat_noWrap (by omega)]
       omega
     erw [(fwd_loadU64 ..).run, frame.readU64_outside b.ixSpanValid fit
-      (fun x inside no => no (by unfold inSpan at inside; omega))]
+      (fun x inside no => no (by
+        unfold inSpan at inside
+        omega))]
     exact congrArg (fun v => SvmStep.ok v _) (TxBuilderAuto.readIxWord b o h)
   refine ⟨?_, fun i => (reads i).writable, fun i => (reads i).signer, fun i => (reads i).size,
     fun i => (reads i).byte, fun i => (reads i).tag, fun i => (reads i).word,

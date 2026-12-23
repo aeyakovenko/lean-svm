@@ -37,7 +37,8 @@ private theorem kept_of_outside (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {t
       t.mem x = (canonical (ix := ix) (sg := sg) bounds pid).sPre.mem x) : KeptAfterCall bounds pid n t := by
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   have specLt (j : Fin ms.length) : j.val < b.specs.length := by
-    rw [TxSlotBundle.specs, txAccSpecs_length]; exact j.isLt
+    rw [TxSlotBundle.specs, txAccSpecs_length]
+    exact j.isLt
   have at_ (j : Fin ms.length) : (b.slotPtr j.val).toNat = ACC_MEM_LO.toNat + 8 + accOffsetNat b.specs j.val :=
     b.validInput.accPtr_toNat (Nat.le_of_lt (specLt j))
   have apart (j i : Fin ms.length) (ne : j.val ≠ i.val) :
@@ -74,7 +75,9 @@ private theorem kept_of_outside (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {t
     omega
   have short (j : Fin ms.length) : 8 ≤ (b.specs[j.val]'(specLt j)).stride.toNat := by
     cases nd : b.nonDup j with
-    | true => have := full j nd; omega
+    | true =>
+      have := full j nd
+      omega
     | false =>
       have dup : (b.specs[j.val]'(specLt j)).isDup = true := by
         simpa [b, canonical, TxSlotBundle.specs] using nd
@@ -96,10 +99,14 @@ private theorem kept_of_outside (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {t
     have := at_ i
     change x.toNat < (b.slotPtr i.val).toNat + 40 ∨
       (b.slotPtr i.val).toNat + 88 + (b.acct i).data.size + 10240 ≤ x.toNat
-    rcases apart j i (fun eq => here eq.symm) with first | later <;> omega
+    rcases apart j i (fun eq => here eq.symm) with first | later
+    · omega
+    · omega
   refine ⟨fun j nd x lo hi => ?_, fun j dup => ?_, fun j nd free x lo hi => ?_, fun x far => ?_⟩
   · have := full j nd
-    refine inRecord j x lo (by change x.toNat < (b.slotPtr j.val).toNat + 40 at hi; omega) (fun i here _ => ?_)
+    refine inRecord j x lo (by
+      change x.toNat < (b.slotPtr j.val).toNat + 40 at hi
+      omega) (fun i here _ => ?_)
     obtain rfl : i = j := Fin.ext here
     exact Or.inl hi
   · have := short j
@@ -180,7 +187,8 @@ private theorem unchanged_after_call (bounds : AgaveTxBounds c ms sg ix) {n : Na
         omega)
     have far : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
     have lo : (b.dataPtr d.val).toNat ≤ x.toNat := inside.1
-    have hi : x.toNat < (b.dataPtr d.val).toNat + ((b.acct d).data.size + ABI.maxPermittedDataIncrease.toNat) := inside.2
+    have hi : x.toNat < (b.dataPtr d.val).toNat + ((b.acct d).data.size + ABI.maxPermittedDataIncrease.toNat) :=
+      inside.2
     have : x.toNat < (b.slotPtr d.val).toNat + 40 ∨
         (b.slotPtr d.val).toNat + 88 + (b.acct d).data.size + 10240 ≤ x.toNat := outside d (dirtyOk d inDirty)
     omega

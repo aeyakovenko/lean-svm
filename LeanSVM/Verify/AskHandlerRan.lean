@@ -65,7 +65,8 @@ private theorem read_written {n : Nat} {bounds : AgaveTxBounds c ms sg ix} :
           ((b.acct (idx j')).data.size + ABI.maxPermittedDataIncrease.toNat) := inside.2
       have room : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
       have dup (x : Fin (m + 1)) : ((txAccSpecs c ms sg)[(idx x).val]'(by
-          rw [txAccSpecs_length]; exact (idx x).isLt)).isDup = false := by
+          rw [txAccSpecs_length]
+          exact (idx x).isLt)).isDup = false := by
         simpa [b, canonical] using full x
       have one := at'.2.1
       have this := inSlotFull_disjoint_of_ne c ms sg ix pid bounds (idx j').isLt (idx j).isLt (Ne.symm ne)
@@ -534,7 +535,9 @@ theorem ran (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) : Statement 
       have final : Replied c (commitIx c ms sg after) c' pid
           (List.ofFn fun i => (y.key (H.replyTargets i), (H.replies i v c.slot new g d).words)) := by
         refine ⟨replied.owned, fun p member a get => (agreeLast _).trans (replied.written p member a get),
-          fun key out bound => ?_, by rw [committed]; rfl⟩
+          fun key out bound => ?_, by
+            rw [committed]
+            rfl⟩
         refine Eq.trans ?_ (replied.others key out bound)
         unfold Chain.acctOrEmpty
         rw [agreeLast]

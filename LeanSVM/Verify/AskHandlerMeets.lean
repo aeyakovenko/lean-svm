@@ -2,10 +2,12 @@ import LeanSVM.Verify.AskHandlerRan
 import LeanSVM.Verify.HandlerMeets
 
 /-!
-# When an instruction of an `AskHandler` succeeds (`lean-svm#191`)
+# What a handler that asks another program needs, in the words of an attempt (`lean-svm#191`)
+
+`Attempt.met_ask`: a successful instruction was what the handler asks for, and it did what `AskHandler.Did` says.
 
 `Attempt.meets_ask`: the instruction is what the handler asks for, it may make the call, and the called program answers
-well (`AnswersWell`). Then it succeeds. What it did is `AskHandler.ran`.
+well (`AnswersWell`). Then it succeeds.
 
 `AnswersWell` is what the author assumes about the called program. It says nothing about an account that the called
 program resized, so an answer that is read from one is outside the theorem.
@@ -31,6 +33,48 @@ variable {entryPoint : Ptr → SolanaM Unit} {op : UInt8} {n : Nat} (d : Attempt
 /-- What a handler reads of this attempt when the accounts are as in `c₂`. -/
 def inputsOn (c₂ : Chain) : Query.Inputs (Fin n) :=
   trailingInputs c₂ d.metas d.sg d.ix d.pid (prefixIndex n d.enough) n
+
+/-- **A successful instruction met the handler, and did what the handler declares.** -/
+theorem met_ask_routed (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) {dupErr tooMany : UInt64}
+    (routed : Routes entryPoint op
+      (CheckedDispatch.upTo n (h d.c.slot).call.more (AskHandler.entry h getClockSlot dupErr) tooMany))
+    (checked : (h d.c.slot).Checked d.c.slot) (ok : d.ok)
+    (fits : n + (h d.c.slot).call.more < 2 ^ 64 := by decide) :
+    d.MeetsPassed (h d.c.slot).toHandler (h d.c.slot).call.more ∧
+      (h d.c.slot).Did d.cpi d.c d.committed d.pid d.calls d.inputsOn := by
+  have small : n < 2 ^ 64 := Nat.lt_of_le_of_lt (Nat.le_add_right _ _) fits
+  obtain ⟨post, run⟩ := ok
+  have committed : d.committed = commitIx d.c d.metas d.sg post := by
+    unfold Attempt.committed
+    rw [run]
+  have calls : d.calls = post.cpiCalls := by
+    unfold Attempt.calls
+    rw [run]
+  rw [d.at_start routed, CheckedDispatch.upTo_run (st := d.start) d.fits rfl fits] at run
+  by_cases few : d.metas.length < n
+  · rw [ite_eq_left few] at run
+    cases run
+  by_cases many : n + (h d.c.slot).call.more < d.metas.length
+  · rw [ite_eq_right few, ite_eq_left many] at run
+    cases run
+  rw [ite_eq_right few, ite_eq_right many] at run
+  obtain ⟨_, parsed⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr d.fits
+    (show d.start.mem = (serializeTx d.c d.metas d.sg d.ix d.pid).mem from rfl) small run
+  obtain ⟨_, did⟩ := AskHandler.ran h d.c d.committed d.metas d.sg d.ix d.pid dupErr d.calls d.cpi d.fits small checked
+    ⟨d.start, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, d.policy, d.unlinked, run, committed, calls.symm⟩
+  have ⟨v, new, _, _, _, _, sat, read, computed, _⟩ := did
+  exact ⟨⟨by omega, parsed.unique, sat, v, new, read, computed⟩, did⟩
+
+/-- `met_ask_routed` behind a dispatch table. -/
+theorem met_ask (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) {dupErr tooMany bad : UInt64}
+    {rows : CheckedDispatch.OpcodeRows} (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.upTo n (h d.c.slot).call.more (AskHandler.entry h getClockSlot dupErr) tooMany) ∈
+      rows)
+    (checked : (h d.c.slot).Checked d.c.slot) (ok : d.ok)
+    (fits : n + (h d.c.slot).call.more < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    d.MeetsPassed (h d.c.slot).toHandler (h d.c.slot).call.more ∧
+      (h d.c.slot).Did d.cpi d.c d.committed d.pid d.calls d.inputsOn :=
+  d.met_ask_routed h (Routes.of_rows table member unique) checked ok fits
 
 /-- The called program accepts the request, on the accounts as the writes before the call leave them and within
 Solana's limits (`Accepts`). And whatever it then leaves, the handler takes it as an answer. -/
