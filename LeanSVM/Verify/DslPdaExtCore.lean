@@ -66,7 +66,7 @@ theorem requirePdaMatchesExt_exec {ι : Type} {l : Nat} (spec : PdaSeedSpecExt �
   have h144 : (144 : UInt64).toNat = 144 := rfl
   have hSpLo : (144 : UInt64).toNat ≤ s.stackSp.toNat := by omega
   have hSpLt : s.stackSp.toNat < 2 ^ 64 := s.stackSp.toNat_lt
-  obtain ⟨sPre, hTab, hMetaPre, hSpPre, hPreAbove, hSeeds, hBp, hBl, hBumpConst, hProgBytes⟩ :=
+  obtain ⟨sPre, hTab, hMetaPre, hSpPre, hPreAbove, hSeeds, hBp, hBl, hBumpConst, hProgBytes, _⟩ :=
     spec.toPdaSeeds.writeTable_exec (fun buf => spec.bump.ptr p (buf + 116)) spec.bump.constVal hDec
       ⟨hFits.1.1, hFits.1.2.1, hFits.1.2.2.1, hFits.1.2.2.2.1⟩ hRoom
       ⟨hPtrs.1.1, hPtrs.1.2.1, hPtrs.1.2.2.1, hPtrs.1.2.2.2.1⟩

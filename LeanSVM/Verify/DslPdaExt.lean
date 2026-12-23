@@ -66,7 +66,7 @@ theorem runWithPda_exec {ι α : Type} {l : Nat} (chk : PdaGate ι)
   | true => rfl
 
 /-- Backward extraction: if `runWithPda chk body p s = .ok a post`, then the PDA matched AND
-    `body (chk.bump x) p` succeeded from an account-unchanged post-check state `s1`. -/
+    `body (chk.bump x) p` succeeded from the state `s1` after the check, which left the accounts unchanged. -/
 theorem runWithPda_ok_elim {ι α : Type} {l : Nat} (chk : PdaGate ι)
     (body : UInt8 → Query.Cursor ι → SolanaM α) {x : Query.Inputs ι} {p : Query.Cursor ι} {s post : SvmState} {a : α}
     (hDec : Query.Decodes l x p s) (hBnd : chk.bounded x)
@@ -74,17 +74,18 @@ theorem runWithPda_ok_elim {ι α : Type} {l : Nat} (chk : PdaGate ι)
     (hAlign : s.stackSp.toNat % 8 = 0) (hPtrs : chk.ptrsAbove p s.stackSp)
     (hOk : runWithPda chk body p s = .ok a post) :
     chk.matchesPda x = true ∧
-    ∃ s1 : SvmState, body (chk.bump x) p s1 = .ok a post ∧ MemStackOr s s1 (fun _ => False) ∧
-      SameMeta s s1 ∧ s1.stackSp = s.stackSp - 144 := by
-  obtain ⟨s1, hRun, hFrame, hMeta, hSp, _⟩ := runWithPda_exec chk body hDec hBnd hRoom hAlign hPtrs
-  rw [hRun] at hOk
+    ∃ s1 : SvmState, chk.run p s = .ok (chk.bump x) s1 ∧ body (chk.bump x) p s1 = .ok a post ∧
+      MemStackOr s s1 (fun _ => False) ∧ SameMeta s s1 ∧ s1.stackSp = s.stackSp - 144 := by
+  obtain ⟨s1, hRun, hFrame, hMeta, hSp, _⟩ := chk.exec hDec hBnd hRoom hAlign hPtrs
+  unfold runWithPda at hOk
+  simp only [Bind.bind, SolanaM.bind, hRun] at hOk
   cases hM : chk.matchesPda x with
   | false =>
     rw [hM] at hOk
     cases hOk
   | true =>
-    rw [hM] at hOk
-    exact ⟨rfl, s1, hOk, hFrame, hMeta, hSp⟩
+    rw [hM] at hOk hRun
+    exact ⟨rfl, s1, hRun, hOk, hFrame, hMeta, hSp⟩
 
 /-- Out-of-bounds rejection for `runWithPda`: if any ix/field seed, bump, or key is out of bounds,
     `runWithPda` rejects immediately with `chk.err` at the unchanged state `s` (before `body`). -/
@@ -147,17 +148,30 @@ theorem runWithPda_validates {ι : Type} {l : Nat} (chk : PdaGate ι)
   let cur ← parsePrefixStrict n input dupErr
   runWithPda chk body cur
 
-/-- On a serialized transaction, `entryWithPda` is the check and the handler on its account slots. This is the
-    `route` argument of `verifySlots_withPdaExt`. -/
+/-- The first `n` accounts are different slots of the transaction. -/
+theorem prefixIndex_injective {ms : List TxAccMeta} {n : Nat} {hLen : n ≤ ms.length} {i j : Fin n}
+    (h : prefixIndex n hLen i = prefixIndex n hLen j) : i = j :=
+  Fin.ext (congrArg (fun k : Fin ms.length => k.val) h)
+
+/-- On a serialized transaction, `entryWithPda` is the check and the handler on its account slots. `s` may have any
+    CPI handler and any stack pointer. -/
+theorem entryWithPda_route_mem {n : Nat} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {pid : Pubkey} (chk : PdaGate (Fin n)) (body : UInt8 → Query.Cursor (Fin n) → SolanaM Unit) (dupErr : UInt64)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (hLen : n ≤ ms.length)
+    (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true) {s : SvmState} (hMem : s.mem = b.sPre.mem) :
+    entryWithPda n chk body ACC_MEM_LO dupErr s =
+      runWithPda chk body (Query.slotCursor b (prefixIndex n hLen)) s := by
+  unfold entryWithPda
+  rw [CheckedDispatch.bind_ok (parsePrefixStrict_valid_mem n dupErr b hLen hNd hMem)]
+
+/-- `entryWithPda_route_mem` in the form of the `route` argument of `verifySlots_withPdaExt`. -/
 theorem entryWithPda_route {n : Nat} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
     {pid : Pubkey} (chk : PdaGate (Fin n)) (body : UInt8 → Query.Cursor (Fin n) → SolanaM Unit) (dupErr sp : UInt64)
     (b : TxSlotBundle c ms sg ix pid ms.length) (hLen : n ≤ ms.length)
     (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true) :
     entryWithPda n chk body ACC_MEM_LO dupErr { b.sPre with stackSp := sp } =
-      runWithPda chk body (Query.slotCursor b (prefixIndex n hLen)) { b.sPre with stackSp := sp } := by
-  unfold entryWithPda
-  rw [CheckedDispatch.bind_ok
-    (parsePrefixStrict_valid_mem (s := { b.sPre with stackSp := sp }) n dupErr b hLen hNd rfl)]
+      runWithPda chk body (Query.slotCursor b (prefixIndex n hLen)) { b.sPre with stackSp := sp } :=
+  entryWithPda_route_mem chk body dupErr b hLen hNd rfl
 
 /-! ### 2. First-Class Combinators: Update, Close, Silent Close & Create -/
 
