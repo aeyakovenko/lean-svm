@@ -90,29 +90,30 @@ theorem untimed {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow → Hand
   rw [CheckedDispatch.bind_ok clock.run]
   exact run
 
-/-- `ran`, saying also that `after` runs with the handler of the calls that the instruction started with. -/
-theorem ran_with {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
-    (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded) {dupErr : UInt64}
-    {calls : List CpiCall} {cpi : VerifyCpiHandler} (bounds : AgaveTxBounds c ms sg ix)
-    (ran : RanWith cpi (entry h getClockSlot dupErr) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) :
+/-- `ran` for a run from any state `st` that holds the serialized instruction, whatever its call handler does: `after`
+starts with the call handler, the linked programs, the caller and its privileges of `st`. -/
+theorem ran_from {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded) {dupErr : UInt64} {st post : SvmState}
+    (bounds : AgaveTxBounds c ms sg ix) (same : st.mem = (serializeTx c ms sg ix pid).mem)
+    (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot) (none : st.cpiCalls = [])
+    (run : entry h getClockSlot dupErr ACC_MEM_LO st = .ok () post) (fits : n < 2 ^ 64 := by decide) :
     ∃ count : n ≤ ms.length,
       let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
       ∃ (v : α) (new : β) (b : TxSlotBundle c ms sg ix pid ms.length) (before done : SvmState),
-        Saw x c ms sg ix pid ∧ (∀ p ∈ (h c.slot).specs, p.2.Sat x p.1) ∧ (h c.slot).read.eval x = .ok v ∧
-        ((h c.slot).compute v c.slot).eval = .ok new ∧
+        len.toNat ≤ ix.size ∧ Saw x c ms sg ix pid ∧ (∀ p ∈ (h c.slot).specs, p.2.Sat x p.1) ∧
+        (h c.slot).read.eval x = .ok v ∧ ((h c.slot).compute v c.slot).eval = .ok new ∧
         (∀ i j, i ≠ j → x.key ((h c.slot).targets i) ≠ x.key ((h c.slot).targets j)) ∧
         (∀ i, b.nonDup (prefixIndex n count i) = true ∧ b.key (prefixIndex n count i) = x.key i) ∧
         MemStackOr b.sPre before (dirtyData b (slotsListN k fun i => prefixIndex n count ((h c.slot).targets i))) ∧
         before.stackSp = STACK_MEM_HI - 40 ∧ before.slot = c.slot ∧ before.cpiCalls = [] ∧
-        CpiPolicyNested pid before.cpiHandler ∧ PinnedUnlinked before.linkedCalleeProgs ∧
-        before.callerProgramId = pubkeyToBytes pid ∧ before.callerSlotPrivileges = b.sPre.callerSlotPrivileges ∧
+        before.cpiHandler = st.cpiHandler ∧ before.linkedCalleeProgs = st.linkedCalleeProgs ∧
+        before.callerProgramId = st.callerProgramId ∧ before.callerSlotPrivileges = st.callerSlotPrivileges ∧
         (∀ j : Fin ms.length, ((txAccSpecs c ms sg)[j.val]'((txAccSpecs_length c ms sg).symm ▸ j.isLt)).isDup = false →
           b.nonDup j = true ∧ b.acct j = c.acctOrEmpty (ms[j.val]).key) ∧
         Wrote c (commitIx c ms sg before) pid
           (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) ∧
         (h c.slot).after v c.slot new (trailingCursor b (prefixIndex n count) n) before = .ok () done ∧
-        (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot ∧ calls = done.cpiCalls ∧ before.cpiHandler = cpi := by
-  obtain ⟨st, post, handler, same, stack, now, -, none, caller, privileges, policy, unlinked, run, rfl, recorded⟩ := ran
+        (∀ q, (commitIx c ms sg post).accts q = (commitIx c ms sg done).accts q) ∧ post.cpiCalls = done.cpiCalls := by
   obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
   have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
     have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
@@ -192,8 +193,8 @@ theorem ran_with {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
         obtain ⟨l, rfl⟩ := logs
         exact fun q => congrFun (commitIxAcctsGo_logs ms (txAccSpecs c ms sg) done l 0 ms _ _) q
       obtain ⟨sat, _, inner⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
-      refine ⟨count, v, new, b, before, done, saw, sat, inner, computed, apart, fun i => ⟨full i, rfl⟩, ?_, ?_, ?_, ?_,
-        ?_, ?_, ?_, ?_, ?_, ?_, stepped, agree, rfl, ?_, ?_⟩
+      refine ⟨count, v, new, b, before, done, long, saw, sat, inner, computed, apart, fun i => ⟨full i, rfl⟩, ?_, ?_, ?_,
+        ?_, ?_, ?_, ?_, ?_, ?_, ?_, stepped, agree, sameCalls⟩
       · have start : MemStackOr b.sPre w (dirtyData b []) := frame.weaken fun _ none => False.elim none
         exact DslPostStage.memStackOr_dirty_append start wrote
       · have only : before = { w with mem := before.mem } := writeWordsN_only_mem w _ _ _
@@ -206,24 +207,46 @@ theorem ran_with {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
         exact none
       · have only : before = { w with mem := before.mem } := writeWordsN_only_mem w _ _ _
         rw [only, shape]
-        exact policy
       · have only : before = { w with mem := before.mem } := writeWordsN_only_mem w _ _ _
         rw [only, shape]
-        exact unlinked
       · have only : before = { w with mem := before.mem } := writeWordsN_only_mem w _ _ _
         rw [only, shape]
-        exact caller
       · have only : before = { w with mem := before.mem } := writeWordsN_only_mem w _ _ _
         rw [only, shape]
-        exact privileges
       · intro j nodup
         exact ⟨by simp only [b, canonical, nodup, Bool.not_false], rfl⟩
       · exact Wrote.of_many apart (fun i => saw.writable _ ▸ (each i).1)
           (fun i => saw.acct _ ▸ saw.program ▸ (each i).2.1) accts rfl
-      · exact recorded.symm.trans sameCalls
-      · have only : before = { w with mem := before.mem } := writeWordsN_only_mem w _ _ _
-        rw [only, shape]
-        exact handler
+
+/-- `ran`, saying also that `after` runs with the handler of the calls that the instruction started with. -/
+theorem ran_with {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded) {dupErr : UInt64}
+    {calls : List CpiCall} {cpi : VerifyCpiHandler} (bounds : AgaveTxBounds c ms sg ix)
+    (ran : RanWith cpi (entry h getClockSlot dupErr) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+      ∃ (v : α) (new : β) (b : TxSlotBundle c ms sg ix pid ms.length) (before done : SvmState),
+        Saw x c ms sg ix pid ∧ (∀ p ∈ (h c.slot).specs, p.2.Sat x p.1) ∧ (h c.slot).read.eval x = .ok v ∧
+        ((h c.slot).compute v c.slot).eval = .ok new ∧
+        (∀ i j, i ≠ j → x.key ((h c.slot).targets i) ≠ x.key ((h c.slot).targets j)) ∧
+        (∀ i, b.nonDup (prefixIndex n count i) = true ∧ b.key (prefixIndex n count i) = x.key i) ∧
+        MemStackOr b.sPre before (dirtyData b (slotsListN k fun i => prefixIndex n count ((h c.slot).targets i))) ∧
+        before.stackSp = STACK_MEM_HI - 40 ∧ before.slot = c.slot ∧ before.cpiCalls = [] ∧
+        CpiPolicyNested pid before.cpiHandler ∧ PinnedUnlinked before.linkedCalleeProgs ∧
+        before.callerProgramId = pubkeyToBytes pid ∧ before.callerSlotPrivileges = b.sPre.callerSlotPrivileges ∧
+        (∀ j : Fin ms.length, ((txAccSpecs c ms sg)[j.val]'((txAccSpecs_length c ms sg).symm ▸ j.isLt)).isDup = false →
+          b.nonDup j = true ∧ b.acct j = c.acctOrEmpty (ms[j.val]).key) ∧
+        Wrote c (commitIx c ms sg before) pid
+          (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) ∧
+        (h c.slot).after v c.slot new (trailingCursor b (prefixIndex n count) n) before = .ok () done ∧
+        (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot ∧ calls = done.cpiCalls ∧
+        before.cpiHandler = cpi := by
+  obtain ⟨st, post, own, same, stack, now, -, none, caller, privileges, policy, unlinked, run, rfl, recorded⟩ := ran
+  obtain ⟨count, v, new, b, before, done, -, saw, sat, read, computed, apart, at_, memory, low, slot, silent, handler,
+    linked, by_, passed, slots, wrote, stepped, agree, made⟩ := ran_from h safe bound bounds same stack now none run fits
+  exact ⟨count, v, new, b, before, done, saw, sat, read, computed, apart, at_, memory, low, slot, silent,
+    handler ▸ policy, linked ▸ unlinked, by_.trans caller, passed.trans privileges, slots, wrote, stepped, agree, rfl,
+    recorded.symm.trans made, handler.trans own⟩
 
 /-- What one successful instruction did. `before` is the state in which `after` started: the writes are in its
 memory and no call has been made. `done` is the state `after` left; only the log line follows. This is for proving
@@ -255,6 +278,30 @@ theorem ran {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k 
     ran_with h safe bound bounds ⟨st, post, rfl, rest⟩ fits
   exact ⟨count, v, new, b, before, done, saw, sat, read, computed, apart, at_, memory, low, now, silent, policy,
     unlinked, caller, privileges, slots, wrote, stepped, agree, slotKept, made⟩
+
+/-- What a successful instruction of a handler that makes no call did: `after` does nothing. -/
+theorem ran_no_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded) {dupErr : UInt64}
+    (quiet : ∀ v new p, (h c.slot).after v c.slot new p = Pure.pure ()) {st post : SvmState}
+    (bounds : AgaveTxBounds c ms sg ix) (same : st.mem = (serializeTx c ms sg ix pid).mem)
+    (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot) (none : st.cpiCalls = [])
+    (run : entry h getClockSlot dupErr ACC_MEM_LO st = .ok () post) (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+      ∃ (v : α) (new : β), len.toNat ≤ ix.size ∧ Saw x c ms sg ix pid ∧ (∀ p ∈ (h c.slot).specs, p.2.Sat x p.1) ∧
+        (h c.slot).read.eval x = .ok v ∧ ((h c.slot).compute v c.slot).eval = .ok new ∧ post.cpiCalls = [] ∧
+        Wrote c (commitIx c ms sg post) pid
+          (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) := by
+  obtain ⟨count, v, new, b, before, done, long, saw, sat, read, computed, _, _, _, _, _, silent, _, _, _, _, _, wrote,
+    stepped, agree, made⟩ := ran_from h safe bound bounds same stack now none run fits
+  rw [quiet] at stepped
+  cases stepped
+  refine ⟨count, v, new, long, saw, sat, read, computed, made.trans silent, wrote.owned,
+    fun p listed a get => (agree _).trans (wrote.written p listed a get),
+    fun q a get out => (agree _).trans (wrote.kept q a get out), fun q out => ?_, rfl⟩
+  refine Eq.trans ?_ (wrote.others q out)
+  unfold Chain.acctOrEmpty
+  rw [agree q]
 
 /-! ### `after` is one declared call -/
 
