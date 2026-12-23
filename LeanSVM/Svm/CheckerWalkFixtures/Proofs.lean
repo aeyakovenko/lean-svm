@@ -22,14 +22,14 @@ theorem walked (d : Collect) (h : d.ok) :
     (by rfl) (List.mem_cons_self ..) h
   rwa [collect.entry_eq] at ran
 
-theorem onceEach : Collect.OnceEach := fun d h => by
-  obtain ⟨nodup, count, each⟩ := walk.attempt_each collect.wellFormed d (walked d h) Item.readBytes
-  refine ⟨nodup, ?_, fun key member => ?_⟩
-  · refine count.trans ?_
-    exact List.countP_eq_length_filter.trans (List.length_map _).symm
-  · obtain ⟨j, used, rfl⟩ := List.mem_map.mp member
-    obtain ⟨inside, used⟩ := List.mem_filter.mp used
-    exact each j (List.mem_range.mp inside) used
+theorem exactlyTheBooks : Collect.ExactlyTheBooks := fun d h =>
+  (walk.attempt_named collect.wellFormed d (walked d h) Item.readBytes).symm
+
+/-- The step writes no used byte, id or key, so `Walk.attempt_settles` speaks about this walk. -/
+theorem recordsKept : walk.RecordsKept := fun v f member => by
+  cases List.mem_singleton.mp member
+  change (48 + 8 ≤ 0 ∨ 0 + 1 ≤ 48) ∧ (48 + 8 ≤ 8 ∨ 8 + 8 ≤ 48) ∧ (48 + 8 ≤ 16 ∨ 16 + 32 ≤ 48)
+  decide
 
 theorem emptied : Collect.Emptied := fun d h item member => by
   obtain ⟨_, new, -, size⟩ := walk.attempt_passed collect.wellFormed d (walked d h) h Item.readBytes member
@@ -105,7 +105,7 @@ private theorem succeeds : call.ok := by
       (by rfl) (List.mem_cons_self ..)
     rwa [collect.entry_eq] at row
 
-theorem onceEachNV : Collect.OnceEachNV := ⟨call, succeeds, by decide +kernel⟩
+theorem exactlyTheBooksNV : Collect.ExactlyTheBooksNV := ⟨call, succeeds, by decide +kernel⟩
 
 theorem emptiedNV : Collect.EmptiedNV := ⟨call, succeeds, by decide +kernel⟩
 
@@ -125,6 +125,6 @@ theorem stepsNV : ∃ c', EntryStep (Deployment.anyone pid Program.entry Concret
       (fun _ h => absurd h List.not_mem_nil) call.fits call.enough (by decide +kernel) evaluated
     exact ⟨c', step⟩
 
-theorem audit_complete : AllPromises := ⟨onceEach, onceEachNV, emptied, emptiedNV⟩
+theorem audit_complete : AllPromises := ⟨exactlyTheBooks, exactlyTheBooksNV, emptied, emptiedNV⟩
 
 end LeanSVM.Svm.CheckerWalkFixtures.Proofs

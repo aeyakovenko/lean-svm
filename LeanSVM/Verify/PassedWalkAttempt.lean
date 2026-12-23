@@ -1,4 +1,4 @@
-import LeanSVM.Verify.PassedWalkWorks
+import LeanSVM.Verify.PassedWalkNamed
 import LeanSVM.Verify.PromiseHandler
 
 /-!
@@ -253,24 +253,17 @@ theorem attempt_each (wf : w.WellFormed) (d : Attempt entry op n)
     rw [keys read, same]
     exact List.mem_map.mpr ⟨e, member, rfl⟩
 
-/-- A passed account holds what `step` wrote into it, and nothing else of it changes. -/
-theorem attempt_passed (wf : w.WellFormed) (d : Attempt entry op n)
-    (ran : RanCalling (w.entry getClockSlot) d.c d.metas d.sg d.ix d.pid d.committed d.calls)
-    (ok : d.ok) {R : Type} (read : ByteArray → R) {a : AttemptAccount R} (member : a ∈ d.passed read)
-    (fits : n < 2 ^ 64 := by decide) :
-    ∃ v, a.new = { a.old with data := afterWrites a.old (w.step.accWords v).words } ∧ a.old.lamports ≠ 0 ∧
-      la ≤ a.old.data.size := by
-  obtain ⟨out, saw, -, evaluated, wrote, keys, olds, -, -⟩ := w.attempt wf d ran fits
-  obtain ⟨-, admits, -, ps, head, outIs, psKeys, words⟩ := eval_passed evaluated
-  obtain ⟨m, listed, rfl⟩ := List.mem_map.mp member
-  have keyIn : m.key ∈ ps.map Prod.fst := by
-    rw [psKeys, ← keys id]
-    exact List.mem_map.mpr ⟨_, List.mem_map.mpr ⟨m, listed, rfl⟩, rfl⟩
-  obtain ⟨p, inPs, same⟩ := List.mem_map.mp keyIn
-  obtain ⟨v, fields⟩ := words p inPs
+/-- What `eval` lists for the address of a passed account is what that account holds. -/
+private theorem holds_written (wf : w.WellFormed) (d : Attempt entry op n) (ok : d.ok)
+    {x : Query.Inputs (Fin n)} {slot : UInt64} {out : List (Pubkey × Contract.Words)}
+    (evaluated : w.eval x slot = .ok out) (wrote : Wrote d.c d.committed d.pid out)
+    {R : Type} (read : ByteArray → R) (olds : (d.passed read).map (·.old) = x.rest.map (·.acct))
+    {a : AttemptAccount R} (member : a ∈ d.passed read) {ws : Contract.Words} (listed : (a.key, ws) ∈ out) :
+    a.new = { a.old with data := afterWrites a.old ws } ∧ a.old.lamports ≠ 0 ∧ la ≤ a.old.data.size := by
+  obtain ⟨-, admits, -, -⟩ := eval_passed evaluated
+  obtain ⟨m, inMetas, rfl⟩ := List.mem_map.mp member
   have met : (d.c.acctOrEmpty m.key).lamports ≠ 0 ∧ la ≤ (d.c.acctOrEmpty m.key).data.size := by
-    have old : d.c.acctOrEmpty m.key ∈ (d.passed id).map (·.old) :=
-      List.mem_map.mpr ⟨_, List.mem_map.mpr ⟨m, listed, rfl⟩, rfl⟩
+    have old : d.c.acctOrEmpty m.key ∈ (d.passed read).map (·.old) := List.mem_map.mpr ⟨_, member, rfl⟩
     rw [olds] at old
     obtain ⟨e, inRest, acct⟩ := List.mem_map.mp old
     have admitted := admits e inRest
@@ -287,17 +280,102 @@ theorem attempt_passed (wf : w.WellFormed) (d : Attempt entry op n)
     cases here : d.c.accts m.key with
     | none => exact absurd (by simp [Chain.acctOrEmpty, here]) lamports
     | some acct => simp [Chain.acctOrEmpty, here]
-  have written := wrote.written p (outIs ▸ List.mem_append_left _ inPs) _ (same ▸ got)
+  have written := wrote.written (m.key, ws) listed _ got
   have committed : d.committed.acctOrEmpty m.key =
-      { d.c.acctOrEmpty m.key with data := afterWrites (d.c.acctOrEmpty m.key) p.2 } := by
-    rw [← same]
+      { d.c.acctOrEmpty m.key with data := afterWrites (d.c.acctOrEmpty m.key) ws } := by
     simp only [Chain.acctOrEmpty, written]
   have after : d.after.acctOrEmpty m.key = d.committed.acctOrEmpty m.key :=
     d.after_acct ok (.inl (by rw [committed]; exact lamports))
-  refine ⟨v, ?_, lamports, size⟩
+  refine ⟨?_, lamports, size⟩
   change d.after.acctOrEmpty m.key = _
-  rw [after, committed, fields]
+  rw [after, committed]
   rfl
+
+/-- A passed account holds what `step` wrote into it, and nothing else of it changes. -/
+theorem attempt_passed (wf : w.WellFormed) (d : Attempt entry op n)
+    (ran : RanCalling (w.entry getClockSlot) d.c d.metas d.sg d.ix d.pid d.committed d.calls)
+    (ok : d.ok) {R : Type} (read : ByteArray → R) {a : AttemptAccount R} (member : a ∈ d.passed read)
+    (fits : n < 2 ^ 64 := by decide) :
+    ∃ v, a.new = { a.old with data := afterWrites a.old (w.step.accWords v).words } ∧ a.old.lamports ≠ 0 ∧
+      la ≤ a.old.data.size := by
+  obtain ⟨out, -, -, evaluated, wrote, keys, olds, -, -⟩ := w.attempt wf d ran fits
+  obtain ⟨-, -, -, ps, head, outIs, psKeys, words⟩ := eval_passed evaluated
+  have keyIn : a.key ∈ ps.map Prod.fst := by
+    rw [psKeys, ← keys read]
+    exact List.mem_map.mpr ⟨_, member, rfl⟩
+  obtain ⟨p, inPs, same⟩ := List.mem_map.mp keyIn
+  obtain ⟨v, fields⟩ := words p inPs
+  refine ⟨v, holds_written wf d ok evaluated wrote read (olds read) member ?_⟩
+  rw [← fields, ← same]
+  exact outIs ▸ List.mem_append_left _ inPs
+
+/-! ### Which accounts, and where each write comes from -/
+
+/-- **The accounts passed are exactly the ones in the table**: the keys held by the records in use are the keys of
+    `d.passed`, each as often. So, with `attempt_each`, each record in use names one passed account and each passed
+    account is named by one record. -/
+theorem attempt_named (wf : w.WellFormed) (d : Attempt entry op n)
+    (ran : RanCalling (w.entry getClockSlot) d.c d.metas d.sg d.ix d.pid d.committed d.calls)
+    {R : Type} (read : ByteArray → R) (fits : n < 2 ^ 64 := by decide) :
+    let t := (d.c.acctOrEmpty (d.key w.table.acc)).data
+    (((List.range w.table.count.toNat).filter (w.inUse t)).map fun j =>
+      byteArrayReadPubkey t (w.recAt j + w.table.key.toNat)).Perm ((d.passed read).map (·.key)) := by
+  intro t
+  obtain ⟨out, saw, -, evaluated, -, keys, -, nodup, -⟩ := w.attempt wf d ran fits
+  have table : (d.c.acctOrEmpty (d.key w.table.acc)) =
+      (trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n d.enough) n).acct w.table.acc := by
+    rw [saw.acct, d.key_eq saw]
+  simp only [t, table, keys read]
+  exact eval_named evaluated nodup
+
+/-- **Each passed account got what `step` computes from its own record.** For the `p`-th passed account `b` there
+    is a record in use that holds `b`'s key and id, and `b` holds what `step` wrote for that record, `b` as it was,
+    and the state `state p`. `decide` gives `state 0` and each turn gives the next. The record is read from the table
+    as the call found it. -/
+theorem attempt_settles (wf : w.WellFormed) (kept : w.RecordsKept) (d : Attempt entry op n)
+    (ran : RanCalling (w.entry getClockSlot) d.c d.metas d.sg d.ix d.pid d.committed d.calls)
+    (ok : d.ok) {R : Type} (read : ByteArray → R) (fits : n < 2 ^ 64 := by decide) :
+    let t := (d.c.acctOrEmpty (d.key w.table.acc)).data
+    let x := trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n d.enough) n
+    ∃ (a : α) (s1 : State) (state : Nat → State),
+      (guardedRead w.specs Err.invalidAccountData w.distinct w.read).eval x = .ok a ∧
+      x.rest.foldlM (w.lookOne t) (w.start a d.c.slot) = .ok s1 ∧ (w.decide a s1).eval = .ok (state 0) ∧
+      ∀ (p : Nat) (lt : p < (d.passed read).length), ∃ j v,
+        j < w.table.count.toNat ∧ w.inUse t j = true ∧
+        byteArrayReadU64 t (w.recAt j + w.table.id.toNat) =
+          byteArrayReadU64 (d.passed read)[p].old.data w.table.accId.toNat ∧
+        byteArrayReadPubkey t (w.recAt j + w.table.key.toNat) = (d.passed read)[p].key ∧
+        (w.step.compute (state p) ((w.step.acc (w.step.row.eval (w.record t j))).eval (d.passed read)[p].old.data)
+          (w.step.row.eval (w.record t j))).eval = .ok v ∧ state (p + 1) = w.step.next v ∧
+        (d.passed read)[p].new =
+          { (d.passed read)[p].old with data := afterWrites (d.passed read)[p].old (w.step.accWords v).words } := by
+  intro t x
+  obtain ⟨out, saw, -, evaluated, wrote, keys, olds, nodup, -⟩ := w.attempt wf d ran fits
+  have table : (d.c.acctOrEmpty (d.key w.table.acc)) = x.acct w.table.acc := by
+    rw [saw.acct, d.key_eq saw]
+  have same : t = (x.acct w.table.acc).data := congrArg ChainAcct.data table
+  obtain ⟨a, s1, state, readOk, looked, decided, each⟩ := eval_settles wf kept evaluated nodup
+  refine ⟨a, s1, state, readOk, same ▸ looked, decided, fun p lt => ?_⟩
+  have length := congrArg List.length (keys read)
+  rw [List.length_map, List.length_map] at length
+  have ltRest : p < x.rest.length := length ▸ lt
+  have keyIs : (d.passed read)[p].key = x.rest[p].key := by
+    have h := congrArg (fun l => l[p]?) (keys read)
+    simp only [List.getElem?_map, List.getElem?_eq_getElem lt] at h
+    rw [List.getElem?_eq_getElem ltRest] at h
+    exact Option.some.inj h
+  have oldIs : (d.passed read)[p].old = x.rest[p].acct := by
+    have h := congrArg (fun l => l[p]?) (olds read)
+    simp only [List.getElem?_map, List.getElem?_eq_getElem lt] at h
+    rw [List.getElem?_eq_getElem ltRest] at h
+    exact Option.some.inj h
+  obtain ⟨j, v, inside, used, id, key, computed, next, listed⟩ := each p ltRest
+  refine ⟨j, v, inside, same ▸ used, ?_, same ▸ keyIs ▸ key, ?_, next, ?_⟩
+  · rw [same, oldIs]
+    exact id
+  · rw [same, oldIs]
+    exact computed
+  · exact (holds_written wf d ok evaluated wrote read (olds read) (List.getElem_mem lt) (keyIs ▸ listed)).1
 
 /-- The converse of `attempt`: the call succeeds when `eval` does. `runs` says that the program runs this walk on
 this call (`d.row_start` with a dispatch table). -/
