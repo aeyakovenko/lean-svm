@@ -47,6 +47,8 @@ into the conditions of the handler's `check`s, in their order.
    writable and is no program, and `LamportsFit` if a record is closed after the call. None of these is a check of your
    handler, so none follows from `Allowed`: state each as a premise. `Examples/VaultWithdraw.lean` has all of them.
 9. A handler that creates an account (`Handler.createEntry`) has `met_create` and `meets_create`: `HandlerMeetsCreate`.
+10. A handler that ends with a token transfer (`SplTransferCall.run`) has `met_transfer` and `meets_transfer`:
+   `HandlerMeetsTransfer`.
 -/
 set_option autoImplicit false
 

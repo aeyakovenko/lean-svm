@@ -61,6 +61,7 @@ import LeanSVM.Verify.HandlerCloses
 import LeanSVM.Verify.HandlerMeets
 import LeanSVM.Verify.HandlerMeetsSignedCloses
 import LeanSVM.Verify.HandlerMeetsCreate
+import LeanSVM.Verify.HandlerMeetsTransfer
 import LeanSVM.Verify.SignedCloses
 import LeanSVM.Verify.HandlerClosesForm
 import LeanSVM.Verify.AskHandlerMeets
