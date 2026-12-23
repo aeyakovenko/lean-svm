@@ -192,6 +192,9 @@ rather than formal proof:
      `VerifiedHandlerEv` whose `AccountSpec`s are `WellFormed` and whose `read` is bounded satisfies `Bounded` and
      `GrowthReserveIndependent` (`simd0460_read_safe`); any `VerifiedHandler` / `VerifiedHandlerEv` whose read is
      built via `StrictQuery` additionally satisfies `StrictDataReadSafe` (`strictDataReadSafe_of_strictQuery`).
+     [`LeanSVM/Verify/HandlerReads.lean`](LeanSVM/Verify/HandlerReads.lean) (`Handler.behind_ignored`) proves for
+     every `Handler` and `VerifiedHandlerN` with a `Bounded` theorem that the bytes behind an account's data never
+     change what it decides, refusals included. It does not say that no such byte is read (`#136`).
      [`LeanSVM/Verify/Simd0460Test.lean`](LeanSVM/Verify/Simd0460Test.lean) proves the concrete distinguishing
      witness (an unguarded offset-8 read on an 8-byte account faults with `.accessViolation`, whereas a
      `dataLen >= 16` guarded handler cleanly returns `Err.accountDataTooSmall` and never faults) and a 2-account
