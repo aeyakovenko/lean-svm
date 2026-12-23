@@ -78,6 +78,7 @@ import LeanSVM.Verify.TransactionHandlerTransfer
 import LeanSVM.Verify.PromiseHistory
 import LeanSVM.Verify.EveryOwned
 import LeanSVM.Verify.RecordAddress
+import LeanSVM.Verify.HistoryStays
 import LeanSVM.Verify.PromiseWords
 import LeanSVM.Verify.PromiseSyntax
 import LeanSVM.Verify.PassedWalkCommand
@@ -273,6 +274,7 @@ import LeanSVM.Verify.TransactionHandlerSignedWorks
 import LeanSVM.Verify.CreateHandlerForm
 import LeanSVM.Verify.TransactionHandlerCreate
 import LeanSVM.Verify.TransactionHandlerCreateWorks
+import LeanSVM.Verify.RecordAddressKept
 import LeanSVM.Verify.PromiseCreate
 import LeanSVM.Verify.DslQuiet
 import LeanSVM.Verify.DslCallSigner

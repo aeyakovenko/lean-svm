@@ -142,6 +142,7 @@ import LeanSVM.Verify.TypedRecordTest
 import LeanSVM.Verify.TypedRecordClearTest
 import LeanSVM.Verify.TypedRecordClearProofTest
 import LeanSVM.Verify.TransactionBurnTest
+import LeanSVM.Verify.RecordAddressKeptTest
 import LeanSVM.Verify.TransactionHandlerTransferTest
 import LeanSVM.Verify.TransactionHandlerWorksTest
 import LeanSVM.Verify.DslUnrollAttrTest

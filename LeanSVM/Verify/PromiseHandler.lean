@@ -15,7 +15,8 @@ says, the last step goes from it to `d.after`.
    read and that it wrote `WroteBut`. `d.key i = x.key i` by `d.key_eq`.
 3. `d.onlyChanges`, `d.onlyData` and `d.newData` turn `WroteBut` into the sentences.
 
-`Attempt.ofStep` says that no successful instruction of a history is missed.
+`Attempt.ofStep` says that no successful instruction of a history is missed. `EntryStep.row` gives the row that ran, and
+`Attempt.ofStepAt` the attempt with the opcode and number of accounts of that row.
 
 For the sentences about the number of accounts use `Handler.atLeast` or `Attempt.exactlyOf`.
 -/
@@ -210,6 +211,26 @@ theorem ofStep {deployment : Deployment} {c c' : Chain} {ms : List TxAccMeta} {s
     · unfold Attempt.calls
       rw [ran]
       exact recorded
+
+/-- A successful instruction of a program with a dispatch table: the row of its first data byte ran. -/
+theorem _root_.LeanSVM.Verify.EntryStep.row {dep : Deployment} {c c' : Chain} {ms : List TxAccMeta}
+    {sg : List Pubkey} {ix : ByteArray} {calls : List CpiCall} {rows : OpcodeRows} {bad : UInt64} (step : EntryStep dep c (.ours ms sg ix calls) c')
+    (table : dep.entrypoint = dispatchRows rows bad) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    AgaveTxBounds c ms sg ix ∧ 0 < ix.size ∧
+      ∃ run, (byteArrayRead ix 0, run) ∈ rows ∧ RanCalling run c ms sg ix dep.progId c' calls := by
+  obtain ⟨bounds, ran⟩ := step.ranCalling
+  rw [table] at ran
+  exact ⟨bounds, RanCalling.row bounds ran unique⟩
+
+/-- `Attempt.ofStep` with the opcode and the number of accounts of the row. -/
+theorem ofStepAt {dep : Deployment} {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {calls : List CpiCall} {op : UInt8} {n : Nat} (step : EntryStep dep c (.ours ms sg ix calls) c')
+    (opcode : 0 < ix.size ∧ byteArrayRead ix 0 = op) (enough : n ≤ ms.length) :
+    ∃ a : Attempt dep.entrypoint op n, a.c = c ∧ a.pid = dep.progId ∧ a.sg = sg ∧
+      a.ix = ix ∧ a.metas = ms ∧ a.ok ∧ a.committed = c' ∧ a.calls = calls := by
+  obtain ⟨data, rfl⟩ := opcode
+  obtain ⟨a, chain, pid, signers, bytes, metas, ok, after, made⟩ := ofStep step data
+  exact ⟨{ a with enough := metas ▸ enough }, chain, pid, signers, bytes, metas, ok, after, made⟩
 
 /-- Only the accounts written, and those passed writable to a call, can change. -/
 theorem onlyChanges (wrote : WroteBut d.c d.committed d.pid writes passed) {keys : List Pubkey}
