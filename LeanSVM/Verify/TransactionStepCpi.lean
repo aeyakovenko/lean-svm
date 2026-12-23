@@ -24,7 +24,9 @@ variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray
 def RanCalling (entry : Ptr → SolanaM Unit) (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray)
     (pid : Pubkey) (c' : Chain) (calls : List CpiCall) : Prop :=
   ∃ st post : SvmState, st.mem = (serializeTx c ms sg ix pid).mem ∧ st.stackSp = STACK_MEM_HI ∧ st.slot = c.slot ∧
-    st.cpiCalls = [] ∧ CpiPolicyNested pid st.cpiHandler ∧ PinnedUnlinked st.linkedCalleeProgs ∧
+    st.cpiCalls = [] ∧ st.callerProgramId = pubkeyToBytes pid ∧
+    st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges ∧
+    CpiPolicyNested pid st.cpiHandler ∧ PinnedUnlinked st.linkedCalleeProgs ∧
     entry ACC_MEM_LO st = .ok () post ∧ c' = commitIx c ms sg post ∧ post.cpiCalls = calls
 
 theorem EntryStep.ranCalling {d : Deployment} {calls : List CpiCall}
@@ -32,7 +34,8 @@ theorem EntryStep.ranCalling {d : Deployment} {calls : List CpiCall}
     AgaveTxBounds c ms sg ix ∧ RanCalling d.entrypoint c ms sg ix d.progId c' calls := by
   cases step with
   | ours policy _ bounds unlinked ok recorded =>
-    exact ⟨bounds, _, _, by exact rfl, by exact rfl, by exact rfl, by exact rfl, policy, unlinked, ok, rfl, recorded⟩
+    exact ⟨bounds, _, _, by exact rfl, by exact rfl, by exact rfl, by exact rfl, by exact rfl, by exact rfl,
+      policy, unlinked, ok, rfl, recorded⟩
 
 /-- The signers of an instruction of ours are users with a key on the curve, or our addresses off it. -/
 theorem EntryStep.signed {d : Deployment} {calls : List CpiCall}
@@ -66,9 +69,10 @@ theorem RanCalling.row {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {calls
     (ran : RanCalling (CheckedDispatch.dispatchRows rows bad) c ms sg ix pid c' calls)
     (unique : (rows.map Prod.fst).Nodup := by decide) :
     0 < ix.size ∧ ∃ handler, (byteArrayRead ix 0, handler) ∈ rows ∧ RanCalling handler c ms sg ix pid c' calls := by
-  obtain ⟨st, post, same, stack, now, none, policy, unlinked, ok, after, recorded⟩ := ran
+  obtain ⟨st, post, same, stack, now, none, caller, privileges, policy, unlinked, ok, after, recorded⟩ := ran
   obtain ⟨long, handler, member, done⟩ := dispatchRows_row bounds same ok unique
-  exact ⟨long, handler, member, st, post, same, stack, now, none, policy, unlinked, done, after, recorded⟩
+  exact ⟨long, handler, member, st, post, same, stack, now, none, caller, privileges, policy, unlinked, done, after,
+    recorded⟩
 
 /-- As `Wrote`, for an instruction that also made a call which was passed the accounts `passed` writable: nothing is
     said here about those. -/
@@ -82,7 +86,7 @@ structure WroteBut (c c' : Chain) (pid : Pubkey) (writes : List (Pubkey × Contr
   slot : c'.slot = c.slot
 
 /-- `mid` is what `Wrote` describes, and `c'` agrees with it on every account that was not passed. -/
-private theorem WroteBut.of_agree {mid : Chain} {writes : List (Pubkey × Contract.Words)} {passed : List Pubkey}
+theorem WroteBut.of_agree {mid : Chain} {writes : List (Pubkey × Contract.Words)} {passed : List Pubkey}
     (wrote : Wrote c mid pid writes) (agree : ∀ k, k ∉ passed → c'.accts k = mid.accts k) (slot : c'.slot = c.slot) :
     WroteBut c c' pid writes passed := by
   refine ⟨wrote.owned, fun p listed out a get => ?_, fun k a get out free => ?_, fun k out free => ?_, slot⟩
@@ -94,6 +98,21 @@ private theorem WroteBut.of_agree {mid : Chain} {writes : List (Pubkey × Contra
     unfold Chain.acctOrEmpty at same ⊢
     rw [agree _ free]
     exact same
+
+/-- A handler that wrote accounts and stack left the length in every slot. `b` need not mark the slot: this goes
+    through the bundle that marks every one. -/
+theorem len_after_writes (b : TxSlotBundle c ms sg ix pid ms.length) {mid : SvmState} {dirty : List (Fin ms.length)}
+    (same : MemStackOr b.sPre mid (TxCommitFrame.dirtyData b dirty)) {j : Nat} (hj : j < ms.length)
+    (nodup : ((txAccSpecs c ms sg)[j]'(txAccSpecs_length c ms sg ▸ hj)).isDup = false) :
+    mid.readU64 (accPtr ACC_MEM_LO (txAccSpecs c ms sg) j + ABI.accDataLenOffset) =
+      UInt64.ofNat (c.acctOrEmpty (ms[j]'hj).key).data.size := by
+  let S := canonical (c := c) b.hB pid
+  have own : S.nonDup ⟨j, hj⟩ = true := by
+    simp only [S, canonical, nodup, Bool.not_false]
+  have marked : MemStackOr S.sPre mid (TxCommitFrame.dirtyData S dirty) :=
+    same.weaken fun x ⟨i, member, nd, hit⟩ => ⟨i, member, by
+      simp only [S, canonical, b.hNonDup i nd, Bool.not_false], hit⟩
+  exact (S.slot_hdr_info_of_unchanged own (S.hdr_unchanged_of_inDirtyDataSlots marked own)).2.2.1
 
 /-- A call leaves the slot of an account that it was not passed writable. -/
 private theorem slot_kept {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.length} {idx : ι → Fin ms.length}
@@ -175,7 +194,7 @@ private theorem slot_kept {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.length
     omega
 
 /-- Two final states that hold the same bytes in the slot of `k` commit the same account there. -/
-private theorem commitIx_agree {s t : SvmState} {k : Pubkey} (bounds : AgaveTxBounds c ms sg ix)
+theorem commitIx_agree {s t : SvmState} {k : Pubkey} (bounds : AgaveTxBounds c ms sg ix)
     (same : ∀ j (hj : j < ms.length), (ms[j]'hj).key = k →
       ((txAccSpecs c ms sg)[j]'(txAccSpecs_length c ms sg ▸ hj)).isDup = false → ∀ x : Ptr,
       (accPtr ACC_MEM_LO (txAccSpecs c ms sg) j).toNat ≤ x.toNat →
@@ -220,29 +239,33 @@ private theorem commitIx_agree {s t : SvmState} {k : Pubkey} (bounds : AgaveTxBo
         exact same i hj key nodup x lo hi'
     · rfl
 
-/-- One successful call and two written accounts. -/
-theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α β : Type}
-    (h : VerifiedCpiHandler2 (Fin n) len α β) {spec : BoundCpiSpecExt (Fin n) α β} {calls : List CpiCall}
-    {rest : α → UInt64 → β → SolanaM Unit}
-    (one : ∀ a slot r p, h.after a slot r p = spec.toAfter a slot r p >>= fun _ => rest a slot r)
-    (quiet : ∀ a slot r, KeepsAccounts (rest a slot r))
-    (bound : h.toCpiUpdate2.Bounded) (safe : h.toCpiUpdate2.Safe)
-    (ixAligned : ((spec.ixReserve + 7) &&& 0xfffffffffffffff8) = spec.ixReserve)
-    (ixFits : ∀ a slot r, (spec.data a slot r).byteLen ≤ spec.ixReserve.toNat)
-    (aligned : ((spec.reserve + 7) &&& 0xfffffffffffffff8) = spec.reserve)
-    (sized : ∀ a slot r, 40 + 72 * (spec.entries a slot r).list.length ≤ spec.reserve.toNat)
-    (room : ∀ a slot r, STACK_MEM_LO.toNat + spec.ixReserve.toNat +
-      (PdaSpecN.optReserve (spec.signer a slot r)).toNat + spec.reserve.toNat ≤ (STACK_MEM_HI - 40).toNat)
-    {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix)
-    (ran : RanCalling (h.entry getClockSlot dupErr) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) :
-    ∃ x v new made, Saw x c ms sg ix pid ∧ (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ h.read.eval x = .ok v ∧
-      (h.compute v c.slot).eval = .ok new ∧ x.key h.first ≠ x.key h.second ∧ calls = [made] ∧
-      made.Is (x.key spec.progSlot) ((spec.entries v c.slot new).list.map fun e => (x.key e.1, e.2))
-        (spec.data v c.slot new).toBytes ∧
-      WroteBut c c' pid [(x.key h.first, (h.fields₁ v c.slot new).words),
-        (x.key h.second, (h.fields₂ v c.slot new).words)]
-        (((spec.entries v c.slot new).list.filter fun e => e.2.1).map fun e => x.key e.1) := by
-  obtain ⟨st, post, same, stack, now, none, _, _, run, rfl, recorded⟩ := ran
+private theorem writeWords_caller (p : Ptr) (fs : Contract.Words) (s : SvmState) :
+    (Contract.writeWords p s fs).callerProgramId = s.callerProgramId ∧
+    (Contract.writeWords p s fs).callerSlotPrivileges = s.callerSlotPrivileges := by
+  induction fs generalizing s with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons f rest ih => exact ih (s.writeU64 (p + f.1) f.2)
+
+/-- A successful run of a handler with one call, up to the call: what it saw, read and computed, and its two writes.
+    `mid` is the state in which the handler goes on with `after`, and `post` the one in which it ends. `b` is the
+    accounts as serialized. `lean-svm#206`: `did` and `transferred` go on from here. -/
+theorem VerifiedCpiHandler.VerifiedCpiHandler2.before {n : Nat} {len : UInt64} {α β : Type}
+    (h : VerifiedCpiHandler2 (Fin n) len α β) (bound : h.toCpiUpdate2.Bounded) (safe : h.toCpiUpdate2.Safe)
+    {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix) {st post : SvmState}
+    (same : st.mem = (serializeTx c ms sg ix pid).mem) (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot)
+    (none : st.cpiCalls = []) (caller : st.callerProgramId = pubkeyToBytes pid)
+    (privileges : st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges)
+    (run : h.entry getClockSlot dupErr ACC_MEM_LO st = .ok () post) (fits : n < 2 ^ 64 := by decide) :
+    ∃ (b : TxSlotBundle c ms sg ix pid ms.length) (count : n ≤ ms.length) (v : α) (new : β) (mid : SvmState),
+      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      (∀ i, b.nonDup (prefixIndex n count i) = true) ∧ Saw x c ms sg ix pid ∧ (∀ p ∈ h.specs, p.2.Sat x p.1) ∧
+      h.read.eval x = .ok v ∧ (h.compute v c.slot).eval = .ok new ∧ x.key h.first ≠ x.key h.second ∧
+      h.after v c.slot new (Query.slotCursor b (prefixIndex n count)) mid = .ok () post ∧
+      MemStackOr b.sPre mid (TxCommitFrame.dirtyData b [prefixIndex n count h.first, prefixIndex n count h.second]) ∧
+      mid.stackSp = STACK_MEM_HI - 40 ∧ mid.cpiCalls = [] ∧ mid.cpiHandler = st.cpiHandler ∧
+      mid.callerProgramId = pubkeyToBytes pid ∧ mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges ∧
+      Wrote c (commitIx c ms sg mid) pid [(x.key h.first, (h.fields₁ v c.slot new).words),
+        (x.key h.second, (h.fields₂ v c.slot new).words)] := by
   obtain ⟨b₀, count, _, full₀, _⟩ := h.holds_of_ok bound dupErr bounds same stack now run fits
   have unique : ((ms.take n).map TxAccMeta.key).Nodup := by
     rw [(Saw.of_inputs (c := c) (sg := sg) (ix := ix) (pid := pid) count).keys]
@@ -276,9 +299,6 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α 
     (Query.CpiUpdate2.eval_ok ..).mpr
       ⟨packet, (guardedRead_eval_ok_iff ..).mpr ⟨sat, distinct, read⟩, computed, rfl, rfl⟩
   obtain ⟨ne, writable₁, owned₁, fit₁, writable₂, owned₂, fit₂⟩ := safe x c.slot v new _ _ evaluated
-  rw [one] at ran
-  obtain ⟨⟨⟩, post', called, last⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp ran
-  obtain ⟨sameCalls, sameMem⟩ := quiet _ _ _ _ _ _ last
   let mid₁ := Contract.writeWords (b.dataPtr (prefixIndex n count h.first)) w (h.fields₁ v c.slot new).words
   let mid := Contract.writeWords (b.dataPtr (prefixIndex n count h.second)) mid₁ (h.fields₂ v c.slot new).words
   have acct (i : Fin n) : b.acct (prefixIndex n count i) = x.acct i := by
@@ -294,14 +314,6 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α 
   have midSame := DslPostStage.memStackOr_dirty_append (DslPostStage.memStackOr_dirty_append start wrote₁) wrote₂
   have low : mid.stackSp = STACK_MEM_HI - 40 := by
     rw [(DslPostStage.writeWords_metaEq ..).stackSp, (DslPostStage.writeWords_metaEq ..).stackSp, shape]
-  obtain ⟨made, grown, is⟩ := call_of_after full ixAligned (ixFits v c.slot new) aligned (sized v c.slot new)
-    (room v c.slot new) midSame low called
-  have silent : mid.cpiCalls = [] := by
-    rw [writeWords_cpiCalls, writeWords_cpiCalls, shape]
-    exact none
-  have only : calls = [made] := by
-    rw [← recorded, sameCalls, grown, silent]
-    rfl
   -- the run without the call ends in `mid`, so `mid` holds what the handler's own writes give
   let still : VerifiedCpiHandler2 (Fin n) len α β := { h with after := fun _ _ _ _ => Pure.pure () }
   have route : still.entry getClockSlot dupErr ACC_MEM_LO st =
@@ -342,24 +354,71 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α 
       rfl
     rw [model] at committed
     exact committed
+  have silent : mid.cpiCalls = [] := by
+    rw [writeWords_cpiCalls, writeWords_cpiCalls, shape]
+    exact none
+  have meta_ : mid.cpiHandler = st.cpiHandler := by
+    rw [(DslPostStage.writeWords_metaEq ..).cpiHandler, (DslPostStage.writeWords_metaEq ..).cpiHandler, shape]
+  have who : mid.callerProgramId = pubkeyToBytes pid := by
+    rw [(writeWords_caller ..).1, (writeWords_caller ..).1, shape]
+    exact caller
+  have rights : mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges := by
+    rw [(writeWords_caller ..).2, (writeWords_caller ..).2, shape]
+    exact privileges
+  subst eqx
+  exact ⟨b, count, v, new, mid, full, saw, sat, read, computed, ne, ran,
+    midSame.weaken fun _ hit => hit, low, silent, meta_, who, rights, wrote⟩
+
+/-- One successful call and two written accounts. -/
+theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α β : Type}
+    (h : VerifiedCpiHandler2 (Fin n) len α β) {spec : BoundCpiSpecExt (Fin n) α β} {calls : List CpiCall}
+    {rest : α → UInt64 → β → SolanaM Unit}
+    (one : ∀ a slot r p, h.after a slot r p = spec.toAfter a slot r p >>= fun _ => rest a slot r)
+    (quiet : ∀ a slot r, KeepsAccounts (rest a slot r))
+    (bound : h.toCpiUpdate2.Bounded) (safe : h.toCpiUpdate2.Safe)
+    (ixAligned : ((spec.ixReserve + 7) &&& 0xfffffffffffffff8) = spec.ixReserve)
+    (ixFits : ∀ a slot r, (spec.data a slot r).byteLen ≤ spec.ixReserve.toNat)
+    (aligned : ((spec.reserve + 7) &&& 0xfffffffffffffff8) = spec.reserve)
+    (sized : ∀ a slot r, 40 + 72 * (spec.entries a slot r).list.length ≤ spec.reserve.toNat)
+    (room : ∀ a slot r, STACK_MEM_LO.toNat + spec.ixReserve.toNat +
+      (PdaSpecN.optReserve (spec.signer a slot r)).toNat + spec.reserve.toNat ≤ (STACK_MEM_HI - 40).toNat)
+    {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix)
+    (ran : RanCalling (h.entry getClockSlot dupErr) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) :
+    ∃ x v new made, Saw x c ms sg ix pid ∧ (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ h.read.eval x = .ok v ∧
+      (h.compute v c.slot).eval = .ok new ∧ x.key h.first ≠ x.key h.second ∧ calls = [made] ∧
+      made.Is (x.key spec.progSlot) ((spec.entries v c.slot new).list.map fun e => (x.key e.1, e.2))
+        (spec.data v c.slot new).toBytes ∧
+      WroteBut c c' pid [(x.key h.first, (h.fields₁ v c.slot new).words),
+        (x.key h.second, (h.fields₂ v c.slot new).words)]
+        (((spec.entries v c.slot new).list.filter fun e => e.2.1).map fun e => x.key e.1) := by
+  obtain ⟨st, post, same, stack, now, none, caller, privileges, _, _, run, rfl, recorded⟩ := ran
+  obtain ⟨b, count, v, new, mid, full, saw, sat, read, computed, ne, ran, midSame, low, silent, _, _, _, wrote⟩ :=
+    h.before bound safe bounds same stack now none caller privileges run fits
+  rw [one] at ran
+  obtain ⟨⟨⟩, post', called, last⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp ran
+  obtain ⟨sameCalls, sameMem⟩ := quiet _ _ _ _ _ _ last
+  generalize eqx : Query.inputs c ms sg ix pid (prefixIndex n count) = x at saw sat read computed ne wrote
+  have keys : ∀ i, x.key i = b.key (prefixIndex n count i) := fun _ => by
+    rw [← eqx]
+    rfl
+  obtain ⟨made, grown, is⟩ := call_of_after full ixAligned (ixFits v c.slot new) aligned (sized v c.slot new)
+    (room v c.slot new) midSame low called
+  have only : calls = [made] := by
+    rw [← recorded, sameCalls, grown, silent]
+    rfl
   refine ⟨x, v, new, made, saw, sat, read, computed, ne, only, ?_, WroteBut.of_agree wrote (fun k free => ?_) rfl⟩
-  · subst eqx
+  · simp only [keys]
     exact is
   have apart : ∀ e ∈ (spec.entries v c.slot new).list, e.2.1 = true → b.key (prefixIndex n count e.1) ≠ k := by
     intro e listed writable same'
     refine free (List.mem_map.mpr ⟨e, List.mem_filter.mpr ⟨listed, writable⟩, ?_⟩)
-    rw [← eqx]
-    exact same'
+    exact (keys _).trans same'
   refine commitIx_agree bounds (fun j hj key nodup y lo hi => ?_) (fun j hj key nodup => ?_)
   · have high : ACC_MEM_LO.toNat ≤ y.toNat :=
       Nat.le_trans (serializeTx_slot_info c ms sg ix Pubkey.zero bounds hj nodup).1 lo
     refine (sameMem y high).trans ?_
     exact slot_kept full ixAligned (ixFits v c.slot new) aligned (sized v c.slot new) (room v c.slot new) midSame low
       called apart hj key nodup bounds y lo hi
-  · have own : b.nonDup ⟨j, hj⟩ = true := by
-      simp only [b, canonical, nodup, Bool.not_false]
-    have header := (b.slot_hdr_info_of_unchanged own (b.hdr_unchanged_of_inDirtyDataSlots midSame own)).2.2.1
-    refine header.trans (congrArg (fun a : ChainAcct => UInt64.ofNat a.data.size) ?_)
-    exact congrArg c.acctOrEmpty key
+  · exact (len_after_writes b midSame hj nodup).trans (by rw [key])
 
 end LeanSVM.Verify

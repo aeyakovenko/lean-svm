@@ -1,0 +1,44 @@
+import LeanSVM.Verify.World
+
+/-!
+# Words for what happened to a token account (`lean-svm#206`)
+
+For promises about token transfers: which bytes of an account changed, and what a transfer of an amount did. Both
+accounts are read on the chain before and after, so no word here speaks of memory.
+-/
+set_option autoImplicit false
+
+namespace LeanSVM.Verify
+open LeanSVM
+
+/-- From `a` to `b` only the data bytes `lo` to `hi - 1` change. The lamports change only for wrapped SOL. -/
+def OnlyBytes (lo hi : Nat) (a b : ChainAcct) : Prop :=
+  b.owner = a.owner ∧ b.data.size = a.data.size ∧ (a.splIsNative = 0 → b.lamports = a.lamports) ∧
+  ∀ i, i < lo ∨ hi ≤ i → byteArrayRead b.data i = byteArrayRead a.data i
+
+/-- Of a token account only the balance changes (data bytes 64 to 71): same mint, same owner, and nobody new may spend
+    from it. -/
+def OnlyBalance (a b : ChainAcct) : Prop := OnlyBytes 64 72 a b
+
+/-- An account of SPL Token that holds tokens of this mint. -/
+def IsTokenAccount (c : Chain) (mint k : Pubkey) : Prop :=
+  (c.acctOrEmpty k).owner = splTokenProgId ∧ (c.acctOrEmpty k).data.size = 165 ∧ (c.acctOrEmpty k).splMint = mint
+
+/-- What a transfer of `amount` tokens of `mint` from `src` to `dst`, signed by `auth`, did from `c` to `c'`. -/
+structure Transferred (c c' : Chain) (mint src dst auth : Pubkey) (amount : UInt64) : Prop where
+  source : IsTokenAccount c mint src
+  destination : IsTokenAccount c mint dst
+  /-- `auth` owned the source, or the source had a delegate. -/
+  allowed : (c.acctOrEmpty src).splOwner = auth ∨ (c.acctOrEmpty src).splDelegateOpt = 1
+  left : (c'.acctOrEmpty src).splAmount.toNat + amount.toNat = (c.acctOrEmpty src).splAmount.toNat
+  arrived : (c'.acctOrEmpty dst).splAmount.toNat = (c.acctOrEmpty dst).splAmount.toNat + amount.toNat
+  /-- The balance, and the allowance of a delegate. -/
+  sourceBytes : OnlyBytes 64 129 (c.acctOrEmpty src) (c'.acctOrEmpty src)
+  sourceByOwner : (c.acctOrEmpty src).splDelegateOpt = 0 → OnlyBalance (c.acctOrEmpty src) (c'.acctOrEmpty src)
+  destinationBytes : OnlyBalance (c.acctOrEmpty dst) (c'.acctOrEmpty dst)
+  /-- A wrapped SOL account moves as many lamports as tokens. -/
+  wrapped : (c.acctOrEmpty src).splIsNative ≠ 0 →
+    (c'.acctOrEmpty src).lamports.toNat + amount.toNat = (c.acctOrEmpty src).lamports.toNat ∧
+    (c'.acctOrEmpty dst).lamports.toNat = (c.acctOrEmpty dst).lamports.toNat + amount.toNat
+
+end LeanSVM.Verify
