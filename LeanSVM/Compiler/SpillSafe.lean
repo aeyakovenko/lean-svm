@@ -401,6 +401,7 @@ private structure SpillCache where
   memo : SpillMemo := {}
   funcs : Std.HashMap String FuncCache := {}
   helpers : Std.HashMap String Func := {}
+  wide : Std.HashMap String Unit := {}  -- callees that did something to the entries as a whole
 /-- Whether these statements can write outside the frame, themselves or through a helper. Out of fuel counts.
     Only chooses the loops that get finer partition keys: a wrong answer costs time or a refusal, never accepts more. -/
 private def spillMayWrite (helpers : Std.HashMap String Func) : Nat → Array Stmt → Bool
@@ -550,6 +551,18 @@ private def buildFuncCache (helpers : Std.HashMap String Func) (f : Func) : Exce
           liveIn := liveIn.insert bid cur
           livenessChanged := true
   return { blocks, first, sizes, counts, scc, sccCounters, sccParams, rpo, rpoSize := post.size, liveIn }
+/-- A marker put among the entries a callee is given. No program builds this header. -/
+private def spillMark : SpillVal := .header 1000000 true 0 1
+private def spillPointer : SpillVal → Bool
+  | .stackPtr .. | .purePtrBox _ | .callerBox .. => true
+  | _ => false
+/-- Which of the caller's stack entries a callee can reach through its pointer arguments. `none` unless every
+    such argument is a bounded stack pointer and no reachable word holds another pointer. -/
+private def spillReach (mem : Std.HashMap Int SpillVal) (args : Array SpillVal) : Option (Int → Bool) :=
+  if args.any (fun a => match a with | .purePtrBox _ | .callerBox .. => true | _ => false) then none else
+  let boxes := args.filterMap fun a => match a with | .stackPtr lo hi _ _ => some (lo, hi) | _ => none
+  let near (k : Int) := boxes.any fun (lo, hi) => lo < k + 8 && k < hi
+  if mem.fold (fun bad k v => bad || (near k && spillPointer v)) false then none else some near
 private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
     StateT SpillCache (Except String) (Array (SpillState × SpillVal))
   | 0, _, _, _ => throw "analysis call-depth exhausted"
@@ -671,8 +684,26 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
                   minAccounts := s.minAccounts, spans := s.spans, cpiTouched := s.cpiTouched }
               for i in [:callee.params.size] do
                 cs := cs.put callee.params[i]! (args[i]?.map get |>.getD .unknown)
-              let outs ← fun cache => (spillFunc prog fuel callee (sp + 4096) cs cache).mapError
-                (fun e => s!"{callee.name}: {e}")
+              let run (c : SpillState) : StateT SpillCache (Except String) (Array (SpillState × SpillVal)) :=
+                fun cache => (spillFunc prog fuel callee (sp + 4096) c cache).mapError
+                  (fun e => s!"{callee.name}: {e}")
+              -- Give the callee only the entries it can reach, so that the others do not make each call differ.
+              -- The mark comes back unchanged only if the callee did nothing to the entries as a whole.
+              let reach := if hasStackArg && 32 ≤ s.mem.size && !(← getThe SpillCache).wide.contains label then
+                spillReach s.mem (args.map get)
+                else none
+              let mark : Int := -4611686018427387904 - sp
+              let outs ← match reach with
+                | none => run cs
+                | some near => do
+                  let small ← run { cs with mem := (s.mem.filter fun k _ => near k).insert mark spillMark }
+                  if small.all (fun (o, _) => o.mem.get? mark == some spillMark) then
+                    let rest := s.mem.filter fun k _ => !near k
+                    pure (small.map fun (o, rv) =>
+                      ({ o with mem := (o.mem.erase mark).fold (fun m k v => m.insert k v) rest }, rv))
+                  else
+                    modify fun st => { st with wide := st.wide.insert label () }
+                    run cs
               let live (v : SpillVal) := match v with
                 | .stackPtr bl _ _ _ => if bl < sp then v else .unknown
                 | .purePtrBox _ => .unknown
