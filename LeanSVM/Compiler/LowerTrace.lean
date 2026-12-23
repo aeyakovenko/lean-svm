@@ -23,6 +23,10 @@ namespace LowerTrace
 open LeanSVM LowerSource LowerSemantics LowerCertificate LowerEndToEnd LowerValue
 open LowerProofs
 
+/-- Source variable numbers for `ReplayExplain`. -/
+private def markAtoms (args : List MonoAtom) : String :=
+  ",".intercalate (args.map fun | .var v => toString v | _ => "_")
+
 private def requireSome (msg : String) : Option α → Except String α
   | some a => .ok a
   | none => .error msg
@@ -231,7 +235,7 @@ private def binding (p : Program) (regFacts : LowerRegFacts.RegFactsCert)
           if let some r := (LowerScalar.regsWithFacts fs vars x).find? (LowerRegFacts.hasMask fs · m) then
             return (.scalar, .reg r, loc)
     let some (sh, _, _) := matched
-      | throw s!"unsupported replay application: {fn} {repr args}"
+      | throw s!"unsupported replay application: {fn} @@app {fn} {markAtoms args}"
     let rd := LowerScalar.slot ss (sh.len - 1)
     return (.scalar, .reg rd, advance loc sh.len)
   | .externCall sym _ =>
@@ -513,9 +517,9 @@ private def chooseBlock (jpSid : Nat) (jpKey : Option String × MonoVar)
 where
   go (initZeroRetries : Nat) :
       Nat → List Block → ReplayState → Option (String × Nat) → EStateM.Result String ReplayState Nat
-    | _, [], st, best => .error (best.map (·.1) |>.getD "no checked replay join block")
+    | _, [], st, best => .error (best.map (·.1) |>.getD s!"no checked replay join block @@jp {jpKey.2}")
         { st with progress := max st.progress (best.map (·.2) |>.getD 0) }
-    | 0, _, st, best => .error (best.map (·.1) |>.getD "no checked replay join block")
+    | 0, _, st, best => .error (best.map (·.1) |>.getD s!"no checked replay join block @@jp {jpKey.2}")
         { st with progress := max st.progress (best.map (·.2) |>.getD 0) }
     | fuel + 1, b :: bs, st, best =>
       let counted := {
@@ -2237,7 +2241,7 @@ def replay (source : MonoProgram) (p : Program) :
           link id [succ]
           let ctx ← context source p
           let n ← requireSome "missing replay join node" ctx.cert.nodes[id]?
-          unless LowerControl.checkJp ctx n j ps jb body do throw "replay join rejected"
+          unless LowerControl.checkJp ctx n j ps jb body do throw s!"replay join rejected @@jp {j}"
           return id
         match mask with
         | some bs =>
@@ -2395,7 +2399,7 @@ def replay (source : MonoProgram) (p : Program) :
                 | .reg _, some (.boolReg _) => some ((loc.helperLabel?, j), idx)
                 | _, _ => none
               modify fun st => { st with boolHints := hints.filter (!st.boolHints.contains ·) ++ st.boolHints }
-        throw "replay jump rejected"
+        throw s!"replay jump rejected @@jmp {j} {markAtoms args}"
       let altZeroPossible :=
         loc.stmtIdx == 0 &&
         match (← findBlockM p loc.helperLabel? loc.blockId) with

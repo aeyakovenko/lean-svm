@@ -1,3 +1,4 @@
+import LeanSVM.Compiler.ReplayExplain
 import LeanSVM.Compiler.CertifiedIR
 
 namespace LeanSVM.Compiler
@@ -35,7 +36,8 @@ def certifyModeStages (mode : CertificationMode) (env : Environment) (entry : Na
   | .compat => return r
   | .strict =>
     let ev ← (LowerTrace.emit env entry r.rawProg).mapError
-      (fun msg => s!"[lean-svm] Strict lowering certification failed for {entry}: {msg}")
+      (fun msg => s!"[lean-svm] Strict lowering certification failed for {entry}: \
+        {ReplayExplain.explain env entry msg}")
     if !ProgramEndToEnd.validateMachineProgram r.optProg r.entryCert r.helperCerts then
       throw "machine-program validation failed"
     if !CertifiedElf.checkCertifiedImage r then
