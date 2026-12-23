@@ -79,6 +79,8 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.SignedHandlerForm,
     `LeanSVM.Verify.DslCreateStep,
     `LeanSVM.Verify.CreateHandlerForm,
+    `LeanSVM.Verify.PassedWalk,
+    `LeanSVM.Verify.PassedWalkCommand,
     `LeanSVM.Verify.VerifiedHandler,
     `LeanSVM.Verify.VerifiedCpiHandler,
     `LeanSVM.Verify.DslArith,
@@ -177,6 +179,8 @@ private def svmAuditedMods : List Name :=
 private def svmProgramRuntimeMods : List Name :=
   [ `LeanSVM.Verify.QueryByte,
     `LeanSVM.Verify.DispatchRows,
+    `LeanSVM.Verify.PassedWalkRun,
+    `LeanSVM.Verify.QueryTrailing,
     `LeanSVM.CPI,
     `LeanSVM.Ed25519,
     `LeanSVM.Input,
