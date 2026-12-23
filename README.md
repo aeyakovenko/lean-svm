@@ -341,6 +341,7 @@ once:
 | `Verify/PromiseSyntax.lean` | 100 | the macro `svm_call`; its header shows what it writes |
 | `Verify/TokenWords.lean` | 93 | what a token transfer, burn or mint did |
 | `Verify/HandlerForm.lean` | 62 | what a program written with `Handler` runs |
+| `Verify/HandlerClosesForm.lean` | 35 | what `Handler.closes` adds: closing a record |
 
 ## Formal Proofs, Axiom Footprint & Trust Boundaries
 

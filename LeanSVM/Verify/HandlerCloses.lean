@@ -1,4 +1,5 @@
 import LeanSVM.Verify.HandlerClosesForm
+import LeanSVM.Verify.PromiseHandler
 import LeanSVM.Verify.TransactionHandler
 import LeanSVM.Verify.HandlerClose
 import LeanSVM.Verify.HandlerCpiWriteback
@@ -376,6 +377,27 @@ theorem ran_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
   rw [logged done logs]
   exact (logged (Contract.closedState (b.slotPtr (idx ((h c.slot).targets target))) (b.slotPtr (idx dest)) total done) l).symm
     ▸ shut
+
+/-- In the words of promises: the account in position `i` of an attempted call, if it is the closed one, is `Closed`,
+    and `dest` holds what it held before the close plus exactly the lamports of the closed account. `c₁` is what the
+    handler without the close leaves. -/
+theorem ClosedInto.closed {entry : Ptr → SolanaM Unit} {op : UInt8} {n : Nat} (d : Attempt entry op n)
+    {c₁ : Chain} {t dest : Pubkey} (shut : ClosedInto d.c c₁ d.committed t dest) {R : Type} (i : Fin n)
+    (read : ByteArray → R) (here : d.key i = t) :
+    (d.account i read).Closed ∧
+      (d.committed.acctOrEmpty dest).lamports.toNat =
+        (c₁.acctOrEmpty dest).lamports.toNat + (c₁.acctOrEmpty t).lamports.toNat := by
+  refine ⟨?_, shut.lamports⟩
+  have gone : (d.account i read).committed =
+      { c₁.acctOrEmpty t with owner := Pubkey.zero, lamports := 0, data := ByteArray.empty } := by
+    change d.committed.acctOrEmpty (d.key i) = _
+    rw [here]
+    unfold Chain.acctOrEmpty
+    rw [shut.gone]
+    rfl
+  unfold AttemptAccount.Closed
+  rw [gone]
+  exact ⟨rfl, rfl, rfl⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 
