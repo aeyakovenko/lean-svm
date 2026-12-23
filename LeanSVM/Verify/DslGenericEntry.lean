@@ -203,9 +203,11 @@ private def entryExtraDecls : Array Name := #[
 private def entryBaseDecls : Array Name :=
   DslEvent.unrollBaseDecls ++ DslLoop.unrollLoopDecls ++ entryExtraDecls
 
+-- Keep pure binds until inlining. If dsimp erases one under an opaque clock read,
+-- the final equality check can end up reducing every store on a symbolic state.
 private def entryRflLemmas : Array Name :=
   DslEvent.unrollCoreRflLemmas ++ #[
-    ``solanaM_pure_bind, ``solanaM_seqRight_eq,
+    ``solanaM_seqRight_eq,
     ``fin_cases_zero, ``fin_cases_succ, ``fin_cases_mk_zero, ``fin_cases_mk_succ,
     ``DslMultiWrite.vec3_0, ``DslMultiWrite.vec3_1, ``DslMultiWrite.vec3_2,
     ``DslMultiWrite.vec4_0, ``DslMultiWrite.vec4_1, ``DslMultiWrite.vec4_2, ``DslMultiWrite.vec4_3,

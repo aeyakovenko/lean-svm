@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslGenericEntry
+import LeanSVM.Svm.AccountsMacro
 import LeanSVM.Compiler.Driver
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.Hygiene
@@ -657,6 +658,30 @@ theorem cpiWithPreRead8Entry_eq :
     cpiWithPreRead8Entry = cpiWithPreRead8.entry getClockSlot Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
+/-! ### 7b. Clock Read + Pure `compute` + Two-Word Write Regression (Issue #212) -/
+
+namespace PureClockTwoWrite
+
+accounts Count := payer, record
+
+def count : VerifiedHandler (Fin Count.count) 1 UInt64 UInt64 where
+  target := Count.record
+  specs := [(Count.payer, { signer := true }),
+    (Count.record, { writable := true, owner := .program, minSize := 136 })]
+  read := Query.word Count.record 0
+  compute := fun v _ => return v
+  fields := fun _ _ result => Writes.put 0 result (Writes.put 8 result Writes.nil)
+  event := fun _ _ result => ⟨1, result, 0, 0, 0⟩
+
+def openEntry (input : Ptr) : SolanaM Unit :=
+  dsl_entry count getClockSlot Err.invalidAccountData input
+
+theorem openEntry_eq :
+    openEntry = count.entry getClockSlot Err.invalidAccountData :=
+  funext fun _ => verifiedBody_eq _ _
+
+end PureClockTwoWrite
+
 /-! ### 8. Live `compileEntrypoint` + `compileEntrypointCertifiedStrict` 0-Heap Gate (All Shapes) -/
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
@@ -677,7 +702,8 @@ theorem cpiWithPreRead8Entry_eq :
     ``pubkeyEqGenericEntry,
     ``silentMulti3Entry,
     ``silentBranch2Entry,
-    ``cpiWithPreRead8Entry
+    ``cpiWithPreRead8Entry,
+    ``PureClockTwoWrite.openEntry
   ]
   for nm in targets do
     match LeanSVM.Compiler.compileEntrypoint env nm with
