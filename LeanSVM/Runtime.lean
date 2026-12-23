@@ -1060,7 +1060,8 @@ def cpiCallOf (before after : UInt64 → UInt8) (inv : CpiInvocation) : CpiCall 
 /-- Agave CPI data-length validation. A writable account's entry `dataLen` must be the length in the
     account-view slot at `lamportsPtr + 8`, whoever owns it: the VM gives the callee the entry's length,
     so a stale one is what the callee sees, and the model's writeback would then set the caller's length
-    to it, which the VM does not. For callee-owned accounts the length must also be within
+    to it, which the VM does not (with a stale length the VM lets the call succeed for an account of the
+    caller and fails it for a third program's account). For callee-owned accounts the length must also be within
     `MAX_ACCOUNT_DATA_LEN`, and the proposed `data_len` at `infoPtr + 16` and at `lamportsPtr + 8` must
     agree, grow by at most `MAX_PERMITTED_DATA_INCREASE`, and stay within `MAX_ACCOUNT_DATA_LEN`. -/
 def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)

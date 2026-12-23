@@ -2,9 +2,9 @@
 # A call with a stale data length is refused
 
 A program fills in a `SolAccountInfo`, changes the length of the account, and calls with the old
-information. The VM gives the callee the length in the information and leaves the caller's length
-as the caller set it. The model's writeback from a linked callee would set the caller's length back,
-so the model refuses the call.
+information. For an account of the calling program the VM lets this call SUCCEED: the callee sees the
+length in the information and the caller keeps the length it set (LiteSVM). The model's writeback from a
+linked callee would set the caller's length back, so the model refuses the call.
 -/
 import LeanSVM.CPI
 import LeanSVM.Verify.CalleeLink

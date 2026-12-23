@@ -82,7 +82,7 @@ def _root_.LeanSVM.CpiCall.Is (call : CpiCall) (program : Pubkey) (accounts : Li
     * SPL Token `FreezeAccount`: the token rule keeps an initialized account unfrozen.
     * The rent check at the end of a transaction is not applied, so some transactions that Solana rejects are
       steps here.
-    * A call whose account info states an old length for a writable account that the called program does not own:
+    * A call whose account info states an old length for a writable account of the calling program:
       the runtime accepts it, the model refuses it, so no transaction with such a call is covered.
 
     Also not covered (`lean-svm#197`):
