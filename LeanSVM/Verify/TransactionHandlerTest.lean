@@ -30,7 +30,7 @@ def stopQuoting : BoundCpiSpecExt (Fin 5) Pause Unit :=
     (fun _ _ _ => IxBytes.u8 3 IxBytes.nil)
     (fun _ _ _ => BoundEntries.cons 4 false true (BoundEntries.cons 1 false false
       (BoundEntries.cons 2 true false BoundEntries.nil)))
-    (fun _ _ _ => { tag := 0x746c7576, bump := 255 })
+    (fun _ _ _ => { tag := 0x746c7576, seed1 := some (.account 0), bump := 255 })
 
 @[inline] def pause (now : UInt64) : Handler 1 (Fin 5) 1 Pause Unit where
   targets := fun _ => 0

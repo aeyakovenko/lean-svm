@@ -543,7 +543,7 @@ variable {ι : Type}
   | none,   some _ => 72
   | some _, some _ => 88
 
-@[inline] def write (spec : PdaSpecN ι) (p : Query.Cursor ι) : SolanaM Ptr :=
+@[inline, dsl_unroll] def write (spec : PdaSpecN ι) (p : Query.Cursor ι) : SolanaM Ptr :=
   match spec.seed1, spec.seed2 with
   | none, none => do
     let sbuf ← stackAlloc 56
