@@ -74,6 +74,28 @@ theorem Saw.account {n : Nat} {x : Query.Inputs (Fin n)} (saw : Saw x c ms sg ix
   · next a found => exact ⟨a, found, here, here ▸ owner, here ▸ lam⟩
   · exact absurd (here ▸ rfl : (x.acct i).lamports = 0) lam
 
+/-- A declared signer signed. -/
+theorem Saw.signed {n : Nat} {x : Query.Inputs (Fin n)} (saw : Saw x c ms sg ix pid) {spec : AccountSpec (Fin n)}
+    {i : Fin n} (sat : spec.Sat x i) (signer : spec.signer = true) : x.key i ∈ sg := by
+  have h := sat.signer signer
+  rw [saw.signer] at h
+  exact of_decide_eq_true h
+
+/-- A declared writable account was passed writable. -/
+theorem Saw.passedWritable {n : Nat} {x : Query.Inputs (Fin n)} (saw : Saw x c ms sg ix pid)
+    {spec : AccountSpec (Fin n)} {i : Fin n} (sat : spec.Sat x i) (writable : spec.writable = true) :
+    metaIsWritable ms (x.key i) = true :=
+  saw.writable i ▸ sat.writable writable
+
+/-- What any spec says about the data `c` holds there, also with `owner := .any`: the least size and the two tags.
+    With `.any` nothing is known about the owner, nor that the account exists. -/
+theorem Saw.held {n : Nat} {x : Query.Inputs (Fin n)} (saw : Saw x c ms sg ix pid) {spec : AccountSpec (Fin n)}
+    {i : Fin n} (sat : spec.Sat x i) :
+    spec.minSize.toNat ≤ (c.acctOrEmpty (x.key i)).data.size ∧
+      (∀ off w, spec.magic = some (off, w) → byteArrayReadU64 (c.acctOrEmpty (x.key i)).data off.toNat = w) ∧
+      (∀ off w, spec.tag = some (off, w) → byteArrayReadU32 (c.acctOrEmpty (x.key i)).data off.toNat = w) :=
+  saw.acct i ▸ ⟨sat.minSize_le, sat.magic, sat.tag⟩
+
 /-! ### What the chain holds afterwards -/
 
 /-- The instruction wrote the words of `writes`, account by account, and nothing else. -/
