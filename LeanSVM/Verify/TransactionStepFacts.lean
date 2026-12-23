@@ -200,6 +200,41 @@ theorem Wrote.of_two {t u : Pubkey} {first second : Contract.Words} (distinct : 
       rw [words_at, before]
       simp
 
+/-- The accounts after `k` writes, before any removal. -/
+theorem Wrote.of_many {k : Nat} {ks : Fin k → Pubkey} {fs : Fin k → Contract.Words}
+    (distinct : ∀ i j : Fin k, i ≠ j → ks i ≠ ks j) (writable : ∀ i, metaIsWritable ms (ks i) = true)
+    (owned : ∀ i, (c.acctOrEmpty (ks i)).owner = pid)
+    (accts : ∀ x, c'.accts x = if metaIsWritable ms x then
+      some ((DslMultiWrite.contractN k ks fs).apply c.acctOrEmpty x) else c.accts x)
+    (slot : c'.slot = c.slot) : Wrote c c' pid (List.ofFn fun i => (ks i, fs i)) := by
+  have listed : ∀ p ∈ List.ofFn (fun i => (ks i, fs i)), ∃ i, p = (ks i, fs i) := fun p member => by
+    obtain ⟨i, same⟩ := List.mem_ofFn.mp member
+    exact ⟨i, same.symm⟩
+  refine of_accts (contract := DslMultiWrite.contractN k ks fs) (fun p member => ?_) (fun p member => ?_)
+    (fun x out => ?_) (fun p member => ?_) accts slot
+  · obtain ⟨i, rfl⟩ := listed p member
+    exact writable i
+  · obtain ⟨i, rfl⟩ := listed p member
+    exact owned i
+  · refine DslMultiWrite.contractN_other fun i same => out ?_
+    exact List.mem_map.mpr ⟨(ks i, fs i), List.mem_ofFn.mpr ⟨i, rfl⟩, same.symm⟩
+  · obtain ⟨i, rfl⟩ := listed p member
+    have data : ((DslMultiWrite.contractN k ks fs).apply c.acctOrEmpty (ks i)).data =
+        afterWrites (c.acctOrEmpty (ks i)) (fs i) := contractNGo_data k ks fs _ c.acctOrEmpty distinct i
+    have lam : ((DslMultiWrite.contractN k ks fs).apply c.acctOrEmpty (ks i)).lamports =
+        (c.acctOrEmpty (ks i)).lamports := contractNGo_lamports _ k ks fs _ c.acctOrEmpty
+    have meta_ := (DslMultiWrite.contractN k ks fs).metadata c.acctOrEmpty (ks i)
+    change _ = { c.acctOrEmpty (ks i) with data := afterWrites (c.acctOrEmpty (ks i)) (fs i) }
+    rw [← data]
+    generalize (DslMultiWrite.contractN k ks fs).apply c.acctOrEmpty (ks i) = new at meta_ lam ⊢
+    obtain ⟨key, owner, executable, _⟩ := meta_
+    cases new
+    cases old : c.acctOrEmpty (ks i)
+    rw [old] at key owner executable lam
+    simp only at key owner executable lam
+    subst key owner executable lam
+    rfl
+
 /-! ### The handler kinds -/
 
 /-- One written account. -/
@@ -285,6 +320,65 @@ theorem DslEvent.VerifiedHandlerEv.did {n : Nat} (h : DslEvent.VerifiedHandlerEv
     obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
     exact ⟨x, v, new, saw, sat, read, compute, Wrote.of_one (saw.writable _ ▸ writable)
       (saw.acct _ ▸ saw.program ▸ owned) accts rfl⟩
+
+/-- `k` written accounts. -/
+theorem DslMultiWrite.VerifiedHandlerN.did {k n : Nat} (h : DslMultiWrite.VerifiedHandlerN k (Fin n) len α β)
+    (safe : h.toUpdateN.Safe) (bound : h.toUpdateN.Bounded) {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix)
+    (ran : Ran (h.entry getClockSlot dupErr) c ms sg ix pid c') (fits : n < 2 ^ 64 := by decide) :
+    ∃ x v new, Saw x c ms sg ix pid ∧ (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ h.read.eval x = .ok v ∧
+      (h.compute v c.slot).eval = .ok new ∧ (∀ i j : Fin k, i ≠ j → x.key (h.targets i) ≠ x.key (h.targets j)) ∧
+      Wrote c c' pid (List.ofFn fun i => (x.key (h.targets i), (h.fields i v c.slot new).words)) := by
+  obtain ⟨st, post, same, stack, now, run, rfl⟩ := ran
+  obtain ⟨count, enabled, accts⟩ := h.holds_of_ok safe bound dupErr bounds same stack now run fits
+  have saw := Saw.of_inputs (c := c) (sg := sg) (ix := ix) (pid := pid) count
+  generalize Query.inputs c ms sg ix pid (prefixIndex n count) = x at enabled accts saw
+  change (DslMultiWrite.UpdateN.contract (fun i => x.key (h.targets i))
+    (h.toUpdateN.eval x c.slot)).Enabled _ _ _ at enabled
+  change ∀ a, (commitIx c ms sg post).accts a = if metaIsWritable ms a then
+    some ((DslMultiWrite.UpdateN.contract (fun i => x.key (h.targets i))
+      (h.toUpdateN.eval x c.slot)).apply c.acctOrEmpty a) else c.accts a at accts
+  cases eq : h.toUpdateN.eval x c.slot with
+  | error e =>
+    rw [eq] at enabled
+    simp [DslMultiWrite.UpdateN.contract, Contract.Enabled] at enabled
+  | ok fields =>
+    rw [eq] at accts
+    obtain ⟨distinct, each⟩ := safe x c.slot fields eq
+    obtain ⟨_, v, read, new, compute, rfl⟩ := (h.toUpdateN.eval_ok x c.slot fields).mp eq
+    obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
+    exact ⟨x, v, new, saw, sat, read, compute, distinct, Wrote.of_many distinct
+      (fun i => saw.writable _ ▸ (each i).1) (fun i => saw.acct _ ▸ saw.program ▸ (each i).2.1) accts rfl⟩
+
+/-- `k` written accounts and an event. -/
+theorem DslMultiWrite.VerifiedHandlerNEv.did {k n : Nat} (h : DslMultiWrite.VerifiedHandlerNEv k (Fin n) len α β)
+    (safe : h.toUpdateNEv.Safe) (bound : h.toUpdateNEv.Bounded) {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix)
+    (ran : Ran (h.entry getClockSlot dupErr) c ms sg ix pid c') (fits : n < 2 ^ 64 := by decide) :
+    ∃ x v new, Saw x c ms sg ix pid ∧ (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ h.read.eval x = .ok v ∧
+      (h.compute v c.slot).eval = .ok new ∧ (∀ i j : Fin k, i ≠ j → x.key (h.targets i) ≠ x.key (h.targets j)) ∧
+      Wrote c c' pid (List.ofFn fun i => (x.key (h.targets i), (h.fields i v c.slot new).words)) := by
+  obtain ⟨st, post, same, stack, now, run, rfl⟩ := ran
+  obtain ⟨count, enabled, accts⟩ := h.holds_of_ok safe bound dupErr bounds same stack now run fits
+  have saw := Saw.of_inputs (c := c) (sg := sg) (ix := ix) (pid := pid) count
+  generalize Query.inputs c ms sg ix pid (prefixIndex n count) = x at enabled accts saw
+  change (DslMultiWrite.UpdateN.contract (fun i => x.key (h.targets i))
+    (h.toUpdateNEv.evalWords x c.slot)).Enabled _ _ _ at enabled
+  change ∀ a, (commitIx c ms sg post).accts a = if metaIsWritable ms a then
+    some ((DslMultiWrite.UpdateN.contract (fun i => x.key (h.targets i))
+      (h.toUpdateNEv.evalWords x c.slot)).apply c.acctOrEmpty a) else c.accts a at accts
+  cases eq : h.toUpdateNEv.eval x c.slot with
+  | error e =>
+    rw [show h.toUpdateNEv.evalWords x c.slot = .error e by
+      simp only [DslMultiWrite.UpdateNEv.evalWords, eq]] at enabled
+    simp [DslMultiWrite.UpdateN.contract, Contract.Enabled] at enabled
+  | ok result =>
+    obtain ⟨fields, event⟩ := result
+    rw [show h.toUpdateNEv.evalWords x c.slot = .ok fields by
+      simp only [DslMultiWrite.UpdateNEv.evalWords, eq]] at accts
+    obtain ⟨distinct, each⟩ := safe x c.slot fields event eq
+    obtain ⟨_, v, read, new, compute, rfl, _⟩ := (h.toUpdateNEv.eval_ok_iff x c.slot fields event).mp eq
+    obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
+    exact ⟨x, v, new, saw, sat, read, compute, distinct, Wrote.of_many distinct
+      (fun i => saw.writable _ ▸ (each i).1) (fun i => saw.acct _ ▸ saw.program ▸ (each i).2.1) accts rfl⟩
 
 /-! ### Accounts of other programs -/
 

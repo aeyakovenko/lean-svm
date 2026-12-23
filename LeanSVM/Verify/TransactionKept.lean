@@ -473,7 +473,7 @@ end DslEvent.VerifiedHandlerEv
 
 /-! ### Handlers with `k` written accounts -/
 
-private theorem contractNGo_data :
+theorem contractNGo_data :
     ∀ (k : Nat) (ks : Fin k → Pubkey) (fs : Fin k → Contract.Words) (acc : Contract) (db : AccountDb),
     (∀ i j : Fin k, i ≠ j → ks i ≠ ks j) → ∀ i : Fin k,
     ((DslMultiWrite.contractNGo k ks fs acc).apply db (ks i)).data = afterWrites (acc.apply db (ks i)) (fs i)
@@ -492,7 +492,7 @@ private theorem contractNGo_data :
       exact congrArg (fun a => afterWrites a (fs i.succ))
         (Query.Update2.words_other (ks 0) (ks i.succ) (fs 0) (acc.apply db) (distinct i.succ 0 (Fin.succ_ne_zero i)))
 
-private theorem contractNGo_lamports (x : Pubkey) :
+theorem contractNGo_lamports (x : Pubkey) :
     ∀ (k : Nat) (ks : Fin k → Pubkey) (fs : Fin k → Contract.Words) (acc : Contract) (db : AccountDb),
     ((DslMultiWrite.contractNGo k ks fs acc).apply db x).lamports = (acc.apply db x).lamports
   | 0, _, _, _, _ => rfl
