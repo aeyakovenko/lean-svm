@@ -57,8 +57,6 @@ structure Start (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (reserve : UI
 
 /-- What the first pass leaves for the call, besides `AskRep`. -/
 structure Asking (C : Ctx n c ms sg ix pid) (s : SvmState) (a : Ask α σ) : Prop where
-  /-- Every offer lies in its place: it is `offerWords` of something. -/
-  placed : ∀ w ∈ a.asked.offers, Rep.Inside w h.asks.offerSize
   /-- The quoter owns the answer account. `read` has to check it before the call: it bounds how long the account can
   be afterwards. -/
   owned : (C.x.acct h.asks.answers).owner = C.x.key h.asks.program
@@ -149,7 +147,7 @@ private theorem headed_mem {C : Ctx n c ms sg ix pid} {room : Nat} (fits : Fits 
 
 /-- The memory then holds the data of the call. -/
 theorem headed_data {C : Ctx n c ms sg ix pid} {room : Nat} (fits : Fits h room)
-    {base s : SvmState} {a : Ask α σ} (asked : AskRep h C room base s a) (asking : Asking h C s a) (slot : UInt64) :
+    {base s : SvmState} {a : Ask α σ} (asked : AskRep h C room base s a) (slot : UInt64) :
     memReadBytes (headed h C.run slot a s).mem (C.run + 384)
       (h.asks.headSize + a.asked.offers.length * h.asks.offerSize) = (h.callData a.asked slot).data.toList := by
   have sizes := frame_fits h fits
@@ -177,7 +175,7 @@ theorem headed_data {C : Ctx n c ms sg ix pid} {room : Nat} (fits : Fits h room)
     refine (List.map_id _).symm.trans (List.map_congr_left fun p _ => ?_)
     exact Prod.ext (UInt64.add_zero _).symm rfl
   have held := h.data_held a.asked slot (s := headed h C.run slot a s) (p := C.run + 384) (by omega)
-    (fits.head _ _ _) asking.placed headHeld fun j w at_j => by
+    (fits.head _ _ _) asked.placed headHeld fun j w at_j => by
       have lt : j < a.asked.offers.length := (List.getElem?_eq_some_iff.mp at_j).1
       have end_ : (j + 1) * h.asks.offerSize ≤ 8 * h.asks.offerSize := Nat.mul_le_mul_right _ (by omega)
       rw [Nat.succ_mul] at end_
@@ -429,7 +427,7 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
       (word 0 (by omega) (by omega) (by omega)).trans was.pidWord,
       (word 8 (by omega) (by omega) (by omega)).trans was.answers,
       (word 16 (by omega) (by omega) (by omega)).trans was.count,
-      (word 40 (by omega) (by omega) (by omega)).trans was.ixWord, fun j lt => ?_, ?_, fun j lt => ?_, was.static, ?_, ?_, was.ixRoom⟩
+      (word 40 (by omega) (by omega) (by omega)).trans was.ixWord, fun j lt => ?_, fun i => ?_, ?_, was.static, ?_, ?_, was.ixRoom⟩
     · have nd : b.nonDup (C.passed p lt) = true := ((was.passed p lt).2 (asking.fresh _ (List.getElem_mem lt))).1
       have info := b.slot_info nd
       have := info.1
@@ -474,20 +472,14 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
       injection old with to_
       rw [to_]
     · have few := fits.backRefs
-      have pointer := was.refPtrs j lt
-      have moved := word (64 + 8 * j) (by omega) (by omega) (by omega)
-      let i := h.reads.backRefs[j].2
-      have info := b.slot_info (full i)
+      exact (word (64 + 8 * j) (by omega) (by omega) (by omega)).trans (was.pointers j lt)
+    · have info := b.slot_info (full i)
       have := info.1
       have := info.2.1
       have keyAt : (AccountView.keyPtr (b.slotPtr (prefixIndex n count i).val)).toNat =
           (b.slotPtr (prefixIndex n count i).val).toNat + 8 := keyPtr_toNat_of_lt (by omega)
-      change readPubkey _ ((kept run g after).readU64 (run + UInt64.ofNat (64 + 8 * j))) = x.key i
-      rw [moved]
-      change s.readU64 (run + UInt64.ofNat (64 + 8 * j)) =
-        AccountView.keyPtr (b.slotPtr (prefixIndex n count i).val) at pointer
-      rw [pointer]
-      exact (keyAfter _ (by omega) (by omega)).trans (decodes.key (.account i) trivial)
+      exact (keyAfter (AccountView.keyPtr (b.slotPtr (prefixIndex n count i).val)) (by omega) (by omega)).trans
+        (decodes.key (.account i) trivial)
     · have zeroIs : zeroAt h = 384 + h.asks.headSize + 8 * h.asks.offerSize := rfl
       have := at_ (zeroAt h) (by omega)
       refine (bytes_same (by
@@ -496,8 +488,6 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
       change (run + UInt64.ofNat (zeroAt h)).toNat ≤ y.toNat at lo
       change y.toNat < (run + UInt64.ofNat (zeroAt h)).toNat + lr at hi
       exact frame y (by omega) (by omega) (by omega) (by omega)
-    · have few := fits.backRefs
-      exact (word (64 + 8 * j) (by omega) (by omega) (by omega)).trans (was.refPtrs j lt)
     · have span := b.ixSpanValid
       have start_ : STACK_MEM_HI.toNat ≤ b.ixSlice.ptr.toNat := span.1
       refine ⟨was.ix.fit, byteArray_ext_of_read_eq (readByteArray_size ..) fun i lt => ?_⟩

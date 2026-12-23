@@ -28,38 +28,32 @@ theorem admit_ok {x : Query.Inputs (Fin n)} {e : TrailEntry} (admitted : h.admit
   exact ⟨Bool.not_eq_true _ ▸ once, (AccountSpec.check_eval_ok_iff none h.reads.market (x.extend e)).mp checked⟩
 
 omit [InMemory α] [InMemory σ] [InMemory γ] in
-/-- Every offer is `offerWords` of something, and there is one for every traded market. -/
+/-- There is one offer for every traded market. -/
 theorem askFold_offers (x : Query.Inputs (Fin n)) : ∀ (l : List (TrailEntry × Nat)) (a a' : Asked α σ),
-    l.foldlM (h.askOne x) a = .ok a' →
-    a'.offers.length = a.offers.length + l.countP (fun p => h.traded x p.2) ∧
-      ((∀ w ∈ a.offers, ∃ v, w = h.asks.offerWords v) → ∀ w ∈ a'.offers, ∃ v, w = h.asks.offerWords v)
+    l.foldlM (h.askOne x) a = .ok a' → a'.offers.length = a.offers.length + l.countP fun p => h.traded x p.2
   | [], _, _, ran => by
     cases ran
-    exact ⟨rfl, id⟩
+    rfl
   | (e, i) :: l, a, a', ran => by
     rw [List.foldlM_cons] at ran
     obtain ⟨m, first, rest⟩ := bind_ok.mp ran
-    obtain ⟨count, all⟩ := askFold_offers x l m a' rest
     unfold OfferCall.askOne at first
     obtain ⟨_, -, first⟩ := bind_ok.mp first
     obtain ⟨_, -, first⟩ := bind_ok.mp first
     obtain ⟨_, -, first⟩ := bind_ok.mp first
-    rw [List.countP_cons, count]
+    rw [List.countP_cons, askFold_offers x l m a' rest]
     split at first
     · next traded =>
       obtain ⟨w, -, first⟩ := bind_ok.mp first
       cases first
-      dsimp only at traded all ⊢
-      refine ⟨?_, fun was => all fun v at_ => ?_⟩
-      · rw [List.length_append, List.length_singleton, ite_eq_left traded]
-        omega
-      · rcases List.mem_append.mp at_ with at_ | at_
-        · exact was v at_
-        · exact ⟨w, List.mem_singleton.mp at_⟩
+      dsimp only at traded ⊢
+      rw [List.length_append, List.length_singleton, ite_eq_left traded]
+      omega
     · next idle =>
       cases first
-      dsimp only at idle all ⊢
-      exact ⟨by rw [ite_eq_right idle]; omega, all⟩
+      dsimp only at idle ⊢
+      rw [ite_eq_right idle]
+      omega
 
 section
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
@@ -87,7 +81,7 @@ theorem keys_nodup (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
 
 /-- What the ask pass leaves for the call. -/
 theorem asking (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length) (run : Ptr) {room : Nat}
-    (fits : Fits h room) {base s : SvmState} {a : α} {slot : UInt64} {st : Ask α σ}
+    {base s : SvmState} {a : α} {slot : UInt64} {st : Ask α σ}
     (owned : ((Send.ctx (ix := ix) bounds pid count run).x.acct h.asks.answers).owner =
       (Send.ctx (ix := ix) bounds pid count run).x.key h.asks.program)
     (rep : AskRep h (Send.ctx bounds pid count run) room base s st)
@@ -96,10 +90,7 @@ theorem asking (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length) (ru
   obtain ⟨done, -, -⟩ := (askAll_ok h _).mp all
   obtain ⟨admits, -, -, fold, -, -, -⟩ := fold_ok h _ _ _ _ _ done
   have once := fun e at_ => (admit_ok h (admits e at_)).1
-  refine ⟨fun w at_ => ?_, owned, once, keys_nodup h bounds count run rep.fixed once, fun e at_ => ?_⟩
-  · obtain ⟨v, rfl⟩ := (askFold_offers h _ _ _ _ fold).2 (fun _ m => (nomatch m)) w at_
-    exact fits.offer v
-  · exact (admit_ok h (admits e at_)).2.minSize_le
+  exact ⟨owned, once, keys_nodup h bounds count run rep.fixed once, fun e at_ => (admit_ok h (admits e at_)).2.minSize_le⟩
 
 variable (C : Ctx n c ms sg ix pid)
 
@@ -131,20 +122,16 @@ theorem traded_few {a : α} {slot : UInt64} {st : Ask α σ} (all : askAll h C a
     C.x.rest.zipIdx.countP (fun e => h.traded C.x e.2) ≤ maxOffers := by
   obtain ⟨done, -, -⟩ := (askAll_ok h _).mp all
   obtain ⟨-, -, -, fold, few, -, -⟩ := fold_ok h _ _ _ _ _ done
-  have count := (askFold_offers h _ _ _ _ fold).1
+  have count := askFold_offers h _ _ _ _ fold
   have := few (Nat.zero_le _)
   rw [count] at this
   exact Nat.le_trans (Nat.le_add_left _ _) this
 
-theorem needs {room : Nat} {s : SvmState} (fits : Fits h room) (fixed : Fixed h C room s)
-    (rest : C.x.rest = trailingEntries c ms sg n) (small : 0 < C.x.ix.size ∨ STACK_MEM_HI.toNat ≤ C.ixPtr.toNat) :
+theorem needs {room : Nat} {s : SvmState} (fits : Fits h room) (fixed : Fixed h C room s) :
     Ask.Needs h C where
-  rest := rest
-  ixHigh := by
-    rcases small with some_ | high
-    · exact (fixed.static.ixClear C.ixPtr ⟨Nat.le_refl _, by omega⟩).1
-    · exact high
-  pidHigh := (fixed.static.pidClear C.pidPtr ⟨Nat.le_refl _, by omega⟩).1
+  rest := fixed.static.rest
+  ixHigh := fixed.static.ixHigh
+  pidHigh := fixed.static.pidHigh
   pidSmall := Nat.le_of_lt fixed.static.pidFit
   signer := fits.signer
   magic := fits.magic
@@ -157,7 +144,7 @@ theorem needs {room : Nat} {s : SvmState} (fits : Fits h room) (fixed : Fixed h 
 
 omit [InMemory α] [InMemory σ] [InMemory γ] in
 theorem clean {room : Nat} {s : SvmState} (fixed : Fixed h C room s) (same : MemStackOr C.b.sPre s (fun _ => False)) :
-    Ask.Clean h C s := ⟨same, fixed.refPtrs⟩
+    Ask.Clean h C s := ⟨same, fixed.pointers⟩
 
 end
 end LeanSVM.Verify.OfferCall.Join

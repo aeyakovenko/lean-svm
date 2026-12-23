@@ -93,7 +93,7 @@ theorem send_ran (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.to
   have held : memReadBytes (headed h run slot a s).mem (run + 384) (UInt64.ofNat h.asks.headSize +
       UInt64.ofNat a.asked.offers.length * UInt64.ofNat h.asks.offerSize).toNat = data := by
     rw [size]
-    exact headed_data h fits asked asking slot
+    exact headed_data h fits asked slot
   obtain ⟨_, s₂, sent, last⟩ := (bind_ok_iff ..).mp done
   cases last
   unfold send at sent
@@ -159,7 +159,7 @@ theorem send_runs (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.t
   have held : memReadBytes (headed h run slot a s).mem (run + 384) (UInt64.ofNat h.asks.headSize +
       UInt64.ofNat a.asked.offers.length * UInt64.ofNat h.asks.offerSize).toNat = data := by
     rw [size]
-    exact headed_data h fits asked asking slot
+    exact headed_data h fits asked slot
   obtain ⟨after, g, called, read, -⟩ := FrameCall.taken bounds count unique long aligned sized fits.listed
     h.asks.answerSpecs Err.invalidAccountData (h.asks.answer a.asked.read) (fits.answerBounded _) isReady
     (by

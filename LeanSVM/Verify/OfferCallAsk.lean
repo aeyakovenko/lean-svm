@@ -433,16 +433,12 @@ theorem carried {room : Nat} {base s t : SvmState} {a : Ask α σ} (need : Needs
       fun p lt => nextCursor_slot C.b clean.clean (by have := C.enough; omega),
       (low 0 (by omega)).trans rep.fixed.pidWord,
       (low 8 (by omega)).trans rep.fixed.answers, (low 16 (by omega)).trans rep.fixed.count,
-      (low 40 (by omega)).trans rep.fixed.ixWord, fun j lt => ?_, ?_, fun j lt => (refWord j lt).trans (cl.refs j lt),
-      rep.fixed.static, ?_, ?_, rep.fixed.ixRoom⟩
+      (low 40 (by omega)).trans rep.fixed.ixWord, fun j lt => (refWord j lt).trans (cl.refs j lt),
+      fun i => (declKey i).trans (rep.fixed.declKeys i), ?_, rep.fixed.static, ?_, ?_, rep.fixed.ixRoom⟩
     · have le : n + p ≤ ms.length := by have := C.enough; omega
       have k := key_at C (n + p) le
       rw [key_kept touch within on' k.1 k.2]
       exact rep.fixed.keys p lt nd
-    · have before := rep.fixed.refs j lt
-      rw [cl.refs j lt] at before
-      rw [refWord j lt, cl.refs j lt, declKey]
-      exact before
     · rw [bytes_kept touch (o := zeroAt h) (len := lr) (by omega)]
       · exact rep.fixed.zero
       · intro k q
@@ -606,7 +602,7 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
       rw [UInt64.toNat_ofNat_of_lt' small]
       omega
     · obtain ⟨k, klt, rfl⟩ := List.getElem_of_mem mem
-      have := rep.fixed.refs k klt
+      have := Fixed.refs h C rep.fixed k klt
       rwa [cl.refs k klt] at this
   rintro _ _ t - same
   rw [same]
@@ -857,7 +853,7 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
       unfold Writable
       omega
     have after := carried h C need fits rep cl all inside
-    refine ⟨(), s4, rfl, ⟨after.1, ?_, ?_, rep.few, ?_, ?_, ?_, stored, ?_, ?_, after.2.2.2.1,
+    refine ⟨(), s4, rfl, ⟨after.1, ?_, ?_, rep.few, rep.placed, ?_, ?_, ?_, stored, ?_, ?_, after.2.2.2.1,
       fun p lt nd => (passed_reads h C need after.2.1 lt).2 nd,
       after.2.2.2.2.1, after.2.2.2.2.2, after.2.2.1⟩, after.2.1⟩
     · exact (word_kept ((t2.trans t3).trans t4) (o := 24) (runSmall _ (by omega)) (fun k q => by omega)).trans
@@ -959,7 +955,12 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
       unfold Writable
       omega
     have after := carried h C need fits rep cl all inside
-    refine ⟨(), s6, store6, ⟨after.1, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, after.2.2.2.1,
+    have placed : ∀ v ∈ a.asked.offers ++ [h.asks.offerWords w], Rep.Inside v h.asks.offerSize := fun v at_ => by
+      rcases List.mem_append.mp at_ with at_ | at_
+      · exact rep.placed v at_
+      · rw [List.mem_singleton.mp at_]
+        exact fits.offer w
+    refine ⟨(), s6, store6, ⟨after.1, ?_, ?_, ?_, placed, ?_, ?_, ?_, ?_, ?_, ?_, after.2.2.2.1,
       fun p lt nd => (passed_reads h C need after.2.1 lt).2 nd,
       after.2.2.2.2.1, after.2.2.2.2.2, after.2.2.1⟩, after.2.1⟩
     · exact (word_kept ((((t2.trans t3).trans t4).trans t5).trans t6) (o := 24) (runSmall _ (by omega))
