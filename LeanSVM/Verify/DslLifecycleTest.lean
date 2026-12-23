@@ -6,7 +6,6 @@ Unit, lifecycle, non-vacuity concrete execution, conservation, framing, init-onc
 for `DslLifecycle`:
 1. `VerifiedCreateHandler` (PDA `CreateAccount` + concrete succeeding fresh creation with nonempty `initWrites`!)
 2. `VerifiedReallocHandler` (bounded resize + concrete succeeding `.fundFromPayer` & `.refundToPayer`!)
-3. `CloseWithTombstone` (final-write tombstone permanence even when `clearFields` zeroes offset 0 + drain delta!)
 -/
 set_option autoImplicit false
 
@@ -23,7 +22,6 @@ private abbrev sTarget : Slot4 := ⟨2, by decide⟩
 private abbrev sOther  : Slot4 := ⟨3, by decide⟩
 
 private abbrev MAGIC_POOL : UInt64 := 0x504F4F4C00000001
-private abbrev TOMBSTONE_CLOSED : UInt64 := 0xDEAD0000C105ED01
 private def demoPid   : Pubkey := ⟨10, 11, 12, 13⟩
 private def payerKey  : Pubkey := ⟨20, 21, 22, 23⟩
 private def targetKey : Pubkey := ⟨30, 31, 32, 33⟩
@@ -457,64 +455,6 @@ theorem growPool_protects {foreign : Pubkey} (c : Chain) (x : Query.Inputs Slot4
     (hPayerOwn : (c.acctOrEmpty (x.key sPayer)).owner ≠ foreign) :
     Contract.Protects foreign c (growPoolHandler.stepAccts c x slot) :=
   growPoolHandler.protects c x slot hTargetOwn hPayerOwn
-
-/-! ### 3. `CloseWithTombstone` (Final-Write Tombstone Permanence + Exact Drain Delta) -/
-
-/-- Even when `clearFields` zeroes offset `0` AND offset `8`, `CloseWithTombstone` stamps
-    `TOMBSTONE_CLOSED` LAST so the final pre-reap bytes at offset 0 are permanently nonzero! -/
-private def closePoolHandler : CloseWithTombstone Slot4 0 UInt64 Unit where
-  target       := sTarget
-  dest         := sPayer
-  specs        := reallocSpecs
-  distinct     := [(sTarget, sPayer)]
-  tombstoneOff := 0
-  tombstone    := TOMBSTONE_CLOSED
-  tombstone_ne := by decide
-  read         := Query.word sTarget 0
-  compute      := fun _ _ => return ()
-  clearFields  := fun _ _ _ => Writes.put 0 0 (Writes.put 8 0 Writes.nil)
-  event        := fun _ slot _ lam => Event.mk 0xC105E slot lam 0 0
-
-/-- P1 #4: Final pre-reap tombstone bytes at offset 0 equal `TOMBSTONE_CLOSED ≠ 0` even though
-    `clearFields` attempted to write `0` to offset `0`! -/
-theorem closePool_tombstone_final_data {c : Chain} {x : Query.Inputs Slot4} {slot : UInt64}
-    {fs : Contract.Words} {j : Nat} (hEv : closePoolHandler.eval x slot = .ok fs) (hj : j < 8)
-    (hFit : 8 ≤ (c.acctOrEmpty (x.key sTarget)).data.size) :
-    byteArrayRead (((closePoolHandler.model x slot).apply c.acctOrEmpty (x.key sTarget)).data) j =
-      (u64ToLeBytes TOMBSTONE_CLOSED)[j]'hj ∧ TOMBSTONE_CLOSED ≠ 0 := by
-  have h := closePoolHandler.tombstone_final_data hEv hj hFit
-  have h1 : byteArrayRead (((closePoolHandler.model x slot).apply c.acctOrEmpty (x.key sTarget)).data) (0 + j) =
-      (u64ToLeBytes TOMBSTONE_CLOSED)[j]'hj := h.1
-  rw [Nat.zero_add] at h1
-  exact ⟨h1, h.2⟩
-
-/-- P1 #4 & P1 #6: CONCRETE close witness proving `target` is reaped (`none`), `dest` receives
-    exact drained lamports (`1000 + 2500 = 3500`), `other` is untouched, AND pre-reap tombstone
-    bytes at offsets 0..7 equal `u64ToLeBytes TOMBSTONE_CLOSED` despite `clearFields` zeroing offset 0! -/
-theorem closePool_concrete_tombstone_and_drain :
-    let tAcct : ChainAcct := ⟨targetKey, demoPid, 2500, ⟨Array.replicate 16 0xAA⟩, false⟩
-    let c := mkChain4 1000 (some tAcct) 999 (fun _ h => Option.some.inj h ▸ rfl)
-    let x := mkInputs4 c ByteArray.empty
-    let sc : Scope := ⟨demoPid,
-      [⟨systemProgId, false⟩, ⟨payerKey, true⟩, ⟨targetKey, true⟩, ⟨otherKey, false⟩], [payerKey]⟩
-    let preReap := (closePoolHandler.model x 70).apply c.acctOrEmpty targetKey
-    let post := (closePoolHandler.model x 70).commit sc c
-    post targetKey = none ∧
-    acctLamports post payerKey = 3500 ∧
-    acctLamports post otherKey = 999 ∧
-    byteArrayRead preReap.data 0 = 0x01 ∧
-    byteArrayRead preReap.data 7 = 0xDE := by
-  decide +kernel
-
-theorem closePool_lamports_conserved {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
-    {ok : Bool} {result : Pubkey → Option ChainAcct} (x : Query.Inputs Slot4) (slot : UInt64)
-    (hAcctT : x.acct sTarget = c.acctOrEmpty (x.key sTarget))
-    (hAcctP : x.acct sPayer = c.acctOrEmpty (x.key sPayer)) (hNe : x.key sTarget ≠ x.key sPayer)
-    (hWrT : metaIsWritable s.metas (x.key sTarget) = true) (hWrP : metaIsWritable s.metas (x.key sPayer) = true)
-    (step : (closePoolHandler.model x slot).Outcome pda s c ok result) :
-    acctLamports result (x.key sTarget) + acctLamports result (x.key sPayer) =
-      acctLamports c.accts (x.key sTarget) + acctLamports c.accts (x.key sPayer) :=
-  closePoolHandler.lamports_conserved x slot hAcctT hAcctP hNe hWrT hWrP step
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslLifecycle."
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslLifecycleTest."

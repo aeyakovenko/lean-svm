@@ -46,23 +46,21 @@ A `CloseAccount` instruction sets only the 4-byte discriminator/magic to `0` and
 3. `InitOtherType(acc)` → sees `magic == 0` and `dataLen >= otherSize`, skips zeroing fields it assumes are `0`, and inherits residual bytes from the previous type (e.g., an owner pubkey overlapping a `shares` or `capital` `u64`!).
 
 **How to Prevent (`lean-svm`):**
-1. Write a **permanent nonzero tombstone magic** on close (e.g., `MAGIC_CLOSED : UInt32 := 0x44454144`), distinct from `0` and every live magic, so neither live handlers nor fresh-init (`magic == 0`) branches can ever accept a closed account.
+1. Leave **nothing at the address** on close: move all lamports, set the data length to 0 and assign the account to the System program. `VerifiedCloseHandler` does this, and a hand-written handler calls `DslCloseSilent.closeAccountStep`. Owner and size checks then refuse the closed account, also when it gets new lamports in the same transaction.
 2. Enforce **exact** `dataLen == exactSize` (never `>=`) on every account check and init path, and give distinct account types distinct sizes where practical.
-3. Call `LeanSVM.CPI.zeroWords (AccountView.dataPtr acc) 0 (size >>> 3)` on **both** fresh initialization and close (defense-in-depth; costs ~5 CUs per 8-byte word on one-time init/close, **0 CU on hot paths**).
+3. Call `LeanSVM.CPI.zeroWords (AccountView.dataPtr acc) 0 (size >>> 3)` on fresh initialization of an account that already has data (costs ~5 CUs per 8-byte word, **0 CU on hot paths**).
 
 **Formal Proof Pattern (`SvmState.mem`):**
 - Use `LeanSVM.CPI.zeroWords_exact` + `LeanSVM.CPI.bind_ok_elim` to prove:
-  1. Closing writes `MAGIC_CLOSED ≠ 0`, distinct from all live magics, and zeroes `[4, size)`.
+  1. After closing, the address holds nothing (`Transactions`: `ClosedAfter.empty`).
   2. Fresh initialization from **arbitrary dirty `SvmState.mem`** always yields `0` for all balance/share/debt fields (see `Examples.Lending.lending_initObligation_zero_inits_dirty_mem`).
 
 **LiteSVM Test Recipe:**
 ```rust
-// Single atomic transaction: [CloseAccount(acc), SystemTransfer(payer -> acc, rent), InitOtherType(acc)]
+// Single atomic transaction: [CloseAccount(acc), SystemTransfer(payer -> acc, rent), Use(acc)]
 // Assert the tx FAILS!
-// Also test [CloseAccount(acc), SystemTransfer(payer -> acc, rent)] alone, then inspect:
-//   assert_eq!(&acc.data[0..4], &MAGIC_CLOSED.to_le_bytes());
-//   assert!(acc.data[4..].iter().all(|&b| b == 0));
-//   and verify a follow-up Init*(acc) in the next tx ALSO fails!
+// Also: [CloseAccount(acc), CloseAccount(acc)] fails, and creating the record again, in the same and in the
+// next tx, works and starts with zero data. See svm-runner/tests/close_revival.rs.
 ```
 
 ---
@@ -412,8 +410,8 @@ Before deploying any `lean-svm` program to devnet or mainnet:
    - Canonical CPI program ID pinning (`checkTokenProg` / `checkTokenOr2022Prog` / `checkSystemProg`)
    - Balance-delta accounting (`postBal - preBal`) on arbitrary external SPL/Token-2022 deposits
 3. **Audit every init & close path:**
-   - Full `zeroWords` on fresh init AND close
-   - Permanent nonzero `MAGIC_CLOSED` tombstone on close
+   - Full `zeroWords` on init of an account that already has data
+   - Close leaves nothing at the address: no lamports, data length 0, owner System program
    - Verified with a `SvmState.mem` theorem (not just a `Nat` model!)
 4. **Audit real-world Solana mainnet threat model:**
    - `K = 4` consecutive adversarial leader slots & exact compounded move envelopes

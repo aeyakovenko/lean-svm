@@ -328,7 +328,6 @@ def closeVault : VerifiedCloseHandler (Fin 3) 0 UInt64 Unit where
   distinct := [(0, 1)]
   read := Query.word 0 8
   compute := fun bal _slot => requireEq bal 0 ERR_LOW_BAL
-  fields := fun _ slot _ => Writes.put 0 0 (Writes.put 16 slot Writes.nil)
   event := fun _ slot _ lam => ⟨7, lam, slot, 0, 0⟩
 
 def closeVaultEntry (input : Ptr) : SolanaM Unit :=

@@ -6,9 +6,9 @@ import LeanSVM.Compiler.CertifyDriver
 # LeanSVM.Verify.DslCloseExtTest
 
 End-to-end verification and live strict 0-heap sBPF v3 certification for `lean-svm#141`:
-1. Dup-resolved silent close-with-tombstone (`dest == owner` via `DupRole.dupOf 0`):
+1. Dup-resolved silent close (`dest == owner` via `DupRole.dupOf 0`):
    verifies `owner.lamports' = owner.lamports + target.lamports`, `target` reaped to `none`
-   with `MAGIC_CLOSED` tombstone written last, `post.logs = []`, frame on `kOther`, and
+   with nothing left at its address right after the instruction, `post.logs = []`, frame on `kOther`, and
    rejection when `target` aliases `owner`/`dest`.
 2. Composable conditional close-as-a-step (`VerifiedCloseStage` composing a vault-update
    `prefixStage` with conditional receipt close-on-zero):
@@ -38,7 +38,6 @@ private def kVault : Pubkey := ⟨0x5410, 0, 0, 5⟩
 private def kReceipt : Pubkey := ⟨0x6410, 0, 0, 6⟩
 
 private def MAGIC_OPEN : UInt64 := 0x4F50454E00000001
-private def MAGIC_CLOSED : UInt64 := 0x434C4F5345440001
 
 private def mkWords2 (w0 w1 : UInt64) : ByteArray :=
   ByteArray.mk (u64ToLeBytes w0 ++ u64ToLeBytes w1).toArray
@@ -66,50 +65,37 @@ private def ownerSpec4 : AccountSpec (Fin 4) := { signer := true, writable := tr
 private def targetSpec4 : AccountSpec (Fin 4) := { writable := true, owner := .program, minSize := 32 }
 private def destSpec4 : AccountSpec (Fin 4) := { writable := true }
 
-def closeToOwnerHandler : VerifiedCloseTombstone (Fin 4) 8 UInt64 Unit where
+def closeToOwnerHandler : VerifiedCloseHandlerSilent (Fin 4) 8 UInt64 Unit where
   target := 1
   dest := 2
   specs := [(0, ownerSpec4), (1, targetSpec4), (2, destSpec4)]
   distinct := [(1, 2)]
-  tombstoneOff := 0
-  tombstone := MAGIC_CLOSED
-  tombstone_ne := by decide
   read := do
     let m ← Query.word 1 0
     Query.check (m == MAGIC_OPEN) (Err.custom 1)
     return m
   compute := fun _ _ => Query.Scalar.pure ()
-  clearFields := fun _ _ _ => zeroFillWrites 8 2 LeanSVM.Writes.nil
 
-theorem closeToOwner_bounded : closeToOwnerHandler.toSilent.Bounded :=
-  closeToOwnerHandler.toSilent.bounded (fun p hp => by
-    simp only [VerifiedCloseTombstone.toSilent, closeToOwnerHandler,
+theorem closeToOwner_bounded : closeToOwnerHandler.Bounded :=
+  closeToOwnerHandler.bounded (fun p hp => by
+    simp only [closeToOwnerHandler,
       List.mem_cons, List.not_mem_nil, or_false] at hp
     rcases hp with rfl | rfl | rfl
     all_goals decide) (fun x _ hSat _ => by
     have h1 := UInt64.le_iff_toNat_le.mp
-      ((hSat (1, targetSpec4) (by simp [VerifiedCloseTombstone.toSilent, closeToOwnerHandler])).minSize
+      ((hSat (1, targetSpec4) (by simp [closeToOwnerHandler])).minSize
         (by decide))
     change 32 ≤ (UInt64.ofNat (x.acct 1).data.size).toNat at h1
-    simp only [VerifiedCloseTombstone.toSilent, closeToOwnerHandler, Query.word, Query.check,
+    simp only [closeToOwnerHandler, Query.word, Query.check,
       Query.Fits, Bind.bind, Query.bind, Pure.pure, Query.pure]
     exact ⟨by change 0 + 8 ≤ _
               omega, fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩)
 
-theorem closeToOwner_safe : closeToOwnerHandler.toSilent.Safe :=
-  closeToOwnerHandler.toSilent.safe (specT := targetSpec4) (specD := destSpec4)
-    (Or.inl (by simp [VerifiedCloseTombstone.toSilent, closeToOwnerHandler]))
-    (by simp [VerifiedCloseTombstone.toSilent, closeToOwnerHandler]) rfl rfl
-    (by simp [VerifiedCloseTombstone.toSilent, closeToOwnerHandler]) rfl
-    (fun _ _ _ _ _ _ _ _ _ => by
-      change Contract.Fits 32 (writesSnoc (zeroFillWrites 8 2 LeanSVM.Writes.nil) 0 MAGIC_CLOSED).words
-      have hZ : Contract.Fits 32 (zeroFillWrites 8 2 LeanSVM.Writes.nil).words :=
-        zeroFillWrites_fits (by decide) (by decide) (fun _ hf => nomatch hf)
-      intro w hw
-      simp only [writesSnoc, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hw
-      rcases hw with hwZ | rfl
-      · exact hZ w hwZ
-      · decide)
+theorem closeToOwner_safe : closeToOwnerHandler.Safe :=
+  closeToOwnerHandler.safe (specT := targetSpec4) (specD := destSpec4)
+    (Or.inl (by simp [closeToOwnerHandler]))
+    (by simp [closeToOwnerHandler]) rfl rfl
+    (by simp [closeToOwnerHandler]) rfl
 
 private def mkOwnerAcct : ChainAcct :=
   { key := kOwner, owner := Pubkey.zero, lamports := 1_000_000, data := ByteArray.empty }
@@ -159,8 +145,8 @@ private theorem dupCloseResIdx_ok :
 
 /-- End-to-end witness for `#141` part 1 (`dest == owner` dup stub):
     closes `kTarget` into signing `kOwner` (slot 2 aliased to slot 0), transfers exact lamports
-    (`1_000_000 + 500_000 = 1_500_000`), reaps `kTarget` to `none`, writes `MAGIC_CLOSED`
-    tombstone last, leaves `kOther` completely untouched, and emits 0 logs! -/
+    (`1_000_000 + 500_000 = 1_500_000`), reaps `kTarget` to `none`, leaves
+    nothing at its address right after the instruction, leaves `kOther` completely untouched, and emits 0 logs! -/
 theorem witness_close_dest_aliases_owner :
     let st := serializeTx dupCloseChain dupCloseMetas [kOwner] dupCloseIx kPid
     let r := closeToOwnerHandler.entryWithDupNoClock closeDupRoles Err.invalidAccountData ACC_MEM_LO st
@@ -169,32 +155,30 @@ theorem witness_close_dest_aliases_owner :
     cPost.accts kTarget = none ∧
     (cPost.acctOrEmpty kOwner).lamports = 1_500_000 ∧
     cPost.accts kOther = dupCloseChain.accts kOther ∧
-    (∀ (j : Nat) (hj : j < 8),
-      byteArrayRead ((closeToOwnerHandler.model
-        (Query.inputs dupCloseChain dupCloseMetas [kOwner] dupCloseIx kPid dupCloseResIdx) 0).apply
-          dupCloseChain.acctOrEmpty kTarget).data j = (u64ToLeBytes MAGIC_CLOSED)[j]'hj) := by
+    closeToOwnerHandler.after (Query.inputs dupCloseChain dupCloseMetas [kOwner] dupCloseIx kPid dupCloseResIdx) 0
+      dupCloseChain.acctOrEmpty kTarget =
+      { key := kTarget, owner := Pubkey.zero, lamports := 0, data := ByteArray.empty } := by
   let b := canonical dupCloseBounds kPid
   let st := serializeTx dupCloseChain dupCloseMetas [kOwner] dupCloseIx kPid
   have hEqR : ∀ s, closeToOwnerHandler.entryWithDupNoClock closeDupRoles Err.invalidAccountData ACC_MEM_LO s =
-      closeToOwnerHandler.toSilent.entryWithDup closeDupRoles noClock Err.invalidAccountData ACC_MEM_LO s :=
+      closeToOwnerHandler.entryWithDup closeDupRoles noClock Err.invalidAccountData ACC_MEM_LO s :=
     fun _ => rfl
   dsimp only
   rw [hEqR st]
   have hTime : TxExecState (fun _ => False) noClock { b.sPre with stackSp := st.stackSp } 0 st :=
     ⟨rfl, fun _ _ => rfl, Nat.le_refl _, rfl, rfl, rfl⟩
-  have hVal := verify_close_silent_withDup closeToOwnerHandler.toSilent closeToOwner_safe
+  have hVal := verify_close_silent_withDup closeToOwnerHandler closeToOwner_safe
     closeToOwner_bounded b (by decide) (by decide) closeDupRoles_wf dupCloseResIdx_ok
     st.stackSp 0 Err.invalidAccountData hTime
   have hStEq : ({ b.sPre with stackSp := st.stackSp } : SvmState) = st := rfl
   rw [hStEq] at hVal
   let x := Query.inputs dupCloseChain dupCloseMetas [kOwner] dupCloseIx kPid dupCloseResIdx
-  have hEv : closeToOwnerHandler.eval x 0 =
-      .ok (writesSnoc (zeroFillWrites 8 2 LeanSVM.Writes.nil) 0 MAGIC_CLOSED).words := by
-    refine (closeToOwnerHandler.toSilent.toCloseModel.eval_ok x 0 _).mpr
-      ⟨by decide, by decide, MAGIC_OPEN, ?_, (), rfl, rfl⟩
+  have hEv : closeToOwnerHandler.eval x 0 = .ok () := by
+    refine (closeToOwnerHandler.toCloseModel.eval_ok x 0).mpr
+      ⟨by decide, by decide, MAGIC_OPEN, ?_, (), rfl⟩
     refine (guardedRead_eval_ok_iff ..).mpr ⟨?_, ?_, ?_⟩
     · intro p hp
-      simp only [VerifiedCloseTombstone.toSilent, closeToOwnerHandler,
+      simp only [closeToOwnerHandler,
         List.mem_cons, List.not_mem_nil, or_false] at hp
       rcases hp with rfl | rfl | rfl
       · exact AccountSpec.Sat.mk (fun _ => rfl) (fun _ => rfl) trivial
@@ -204,28 +188,29 @@ theorem witness_close_dest_aliases_owner :
       · exact AccountSpec.Sat.mk (fun _ => rfl) (fun h => Bool.noConfusion h) trivial
           (fun h => absurd h (by decide)) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun h => nomatch h)
     · intro p hp
-      simp only [VerifiedCloseTombstone.toSilent, closeToOwnerHandler,
+      simp only [closeToOwnerHandler,
         List.mem_cons, List.not_mem_nil, or_false] at hp
       rcases hp with rfl
       decide
     · have hM : byteArrayReadU64 mkTargetAcct.data 0 = MAGIC_OPEN := by decide
-      simp only [VerifiedCloseTombstone.toSilent, closeToOwnerHandler, Query.word, Query.check,
+      simp only [closeToOwnerHandler, Query.word, Query.check,
         Bind.bind, Query.bind, Except.bind, Pure.pure, Query.pure,
         show x.acct 1 = mkTargetAcct from rfl, show (0 : UInt64).toNat = 0 from rfl,
         hM, beq_self_eq_true, ↓reduceIte]
-  have hEx := closeToOwnerHandler.toSilent.exact (c := dupCloseChain) (ms := dupCloseMetas)
+  have hEx := closeToOwnerHandler.exact (c := dupCloseChain) (ms := dupCloseMetas)
     (sg := [kOwner]) (ix := dupCloseIx) (pid := kPid) closeToOwner_safe dupCloseResIdx 0
-  have hOut := outcome_of_validates hVal
+  have hOut := outcome_of_validatesTo (fun _ =>
+    closeToOwnerHandler.toCloseModel.after_sameLive dupCloseResIdx 0 hEv) hVal
   have hIff := Exact.outcome_iff hEx hOut
-  have hOkB : (closeToOwnerHandler.toSilent.eval x 0).isOk = true := by
-    rw [show closeToOwnerHandler.toSilent.eval x 0 = closeToOwnerHandler.eval x 0 from rfl, hEv]
+  have hOkB : (closeToOwnerHandler.eval x 0).isOk = true := by
+    rw [hEv]
     rfl
   have hCom := hIff.2.2.2 hOkB
-  have hRoute : closeToOwnerHandler.toSilent.entryWithDup closeDupRoles noClock Err.invalidAccountData
-      ACC_MEM_LO st = closeToOwnerHandler.toSilent.run noClock (Query.slotCursor b dupCloseResIdx) st :=
+  have hRoute : closeToOwnerHandler.entryWithDup closeDupRoles noClock Err.invalidAccountData
+      ACC_MEM_LO st = closeToOwnerHandler.run noClock (Query.slotCursor b dupCloseResIdx) st :=
     withPrefixWithDup_valid_slotBundle (st := st) b (by decide) (by decide)
       closeDupRoles_wf dupCloseResIdx_ok rfl Err.invalidAccountData _
-  have hPerf := closeToOwnerHandler.toSilent.performs_silent (clock := noClock) (slot := 0)
+  have hPerf := closeToOwnerHandler.performs_silent (clock := noClock) (slot := 0)
     closeToOwner_bounded b.ixSlice_len_toNat
     (fun hIx => Query.decodeSlots b dupCloseResIdx dupCloseResIdx_ok.nonDupRes
       (MemStackOr.refl _ _) hIx)
@@ -235,28 +220,23 @@ theorem witness_close_dest_aliases_owner :
     (by have info := b.slot_info (dupCloseResIdx_ok.nonDupRes 2)
         exact (fwd_lamports ..).run.trans (congrArg (fun v => SvmStep.ok v st) info.2.2.2.2.2.1))
   have hPostLogs : ∃ post,
-      closeToOwnerHandler.toSilent.entryWithDup closeDupRoles noClock Err.invalidAccountData ACC_MEM_LO st =
+      closeToOwnerHandler.entryWithDup closeDupRoles noClock Err.invalidAccountData ACC_MEM_LO st =
         .ok () post ∧ post.logs = [] := by
-    rw [show closeToOwnerHandler.toSilent.eval x 0 = closeToOwnerHandler.eval x 0 from rfl, hEv] at hPerf
+    rw [hEv] at hPerf
     dsimp only [VerifiedCloseHandlerSilent.PerformsSilent] at hPerf
-    rw [VerifiedCloseHandlerSilent.wordStores_tailSilent_eq] at hPerf
-    refine ⟨_, hRoute.trans hPerf, ?_⟩
-    exact (closePostState_logs (b.slotPtr (dupCloseResIdx 1)) (b.slotPtr (dupCloseResIdx 2))
-      (writesSnoc (zeroFillWrites 8 2 LeanSVM.Writes.nil) 0 MAGIC_CLOSED).words
-      (x.acct 1).lamports (x.acct 2).lamports st).trans rfl
-  refine ⟨hPostLogs, ?_, ?_, ?_, fun j hj => ?_⟩
+    exact ⟨_, hRoute.trans hPerf, (closedState_logs ..).trans rfl⟩
+  refine ⟨hPostLogs, ?_, ?_, ?_, ?_⟩
   · rw [hCom]
-    exact closeToOwnerHandler.toSilent.toCloseModel.reaped closeToOwner_safe dupCloseResIdx 0 ⟨_, hEv⟩
+    exact closeToOwnerHandler.toCloseModel.reaped closeToOwner_safe dupCloseResIdx 0 hEv
   · unfold Chain.acctOrEmpty
     change (match (commitStep dupCloseChain ⟨kPid, dupCloseMetas, [kOwner]⟩
-        (closeToOwnerHandler.toSilent.entryWithDup closeDupRoles noClock Err.invalidAccountData
+        (closeToOwnerHandler.entryWithDup closeDupRoles noClock Err.invalidAccountData
           ACC_MEM_LO st)).accts kOwner with
       | some a => a
       | none => { key := kOwner, owner := Pubkey.zero, lamports := 0, data := ByteArray.empty }).lamports = 1_500_000
     rw [hCom]
-    have hMod : closeToOwnerHandler.toSilent.model x 0 =
-        Query.Close.contract kTarget kOwner 500_000
-          (.ok (writesSnoc (zeroFillWrites 8 2 LeanSVM.Writes.nil) 0 MAGIC_CLOSED).words) := by
+    have hMod : closeToOwnerHandler.model x 0 =
+        Query.Close.contract kTarget kOwner 500_000 (.ok ()) := by
       unfold VerifiedCloseHandlerSilent.model Query.Close.model
       change Query.Close.contract kTarget kOwner 500_000 (closeToOwnerHandler.eval x 0) = _
       rw [hEv]
@@ -264,20 +244,15 @@ theorem witness_close_dest_aliases_owner :
     have hNeOT : kOwner ≠ kTarget := by decide
     have hWrO : metaIsWritable dupCloseMetas kOwner = true := by decide
     simp only [Contract.commit, Query.Close.contract, Contract.apply, hWrO, hNeOT, ↓reduceIte,
-      Contract.words_lamports,
       show (dupCloseChain.acctOrEmpty kOwner).lamports = 1_000_000 from rfl]
     decide
-  · exact closeToOwnerHandler.toSilent.nonTarget_unchanged x 0 hOut (by decide) (by decide)
+  · exact closeToOwnerHandler.nonTarget_unchanged x 0 hOut (by decide) (by decide)
       (fun r hr => by
         have hO : dupCloseChain.accts kOther = some mkOtherAcct := by decide
         rw [hO] at hr
         cases hr
         decide)
-  · have hT := (closeToOwnerHandler.tombstone_final_data (c := dupCloseChain) hEv hj (by decide)).1
-    change byteArrayRead ((closeToOwnerHandler.model x 0).apply dupCloseChain.acctOrEmpty (x.key 1)).data
-        (0 + j) = (u64ToLeBytes MAGIC_CLOSED)[j]'hj at hT
-    rw [Nat.zero_add] at hT
-    exact hT
+  · decide +kernel
 
 /-- Negative test: if `target` (slot 1, `.distinct`) is aliased with `owner` (slot 0),
     `entryWithDupNoClock` rejects (cannot return `.ok`)! -/
@@ -293,8 +268,7 @@ theorem witness_aliased_target_dest_rejected :
     rcases hm with rfl | rfl | rfl | rfl
     all_goals decide
   have hDup1 : (txAccSpecs dupCloseChain badMetas [kOwner])[1].isDup = true := by decide
-  unfold VerifiedCloseTombstone.entryWithDupNoClock
-    VerifiedCloseHandlerSilent.entryWithDupNoClock VerifiedCloseHandlerSilent.entryWithDup at hOk
+  unfold VerifiedCloseHandlerSilent.entryWithDupNoClock VerifiedCloseHandlerSilent.entryWithDup at hOk
   obtain ⟨_, _, hRes, _, _⟩ :=
     withPrefixWithDup_ok (k := 4) (by decide) closeDupRoles_wf (hB.valid_input kPid) hOk
   have h1 := hRes ⟨1, by decide⟩
@@ -322,7 +296,7 @@ private def ownerDestSpec4 : AccountSpec (Fin 4) := { signer := true, writable :
   return burnAmt
 
 /-- Composable Vault withdraw handler: runs `vaultBurnPrefix` on vault (`slot 0`), then checks
-    receipt (`slot 1`) and closes receipt into `owner` (`slot 2`) with `MAGIC_CLOSED` iff
+    receipt (`slot 1`) and closes receipt into `owner` (`slot 2`) iff
     remaining receipt shares reach `0`, otherwise updates receipt shares in place! -/
 def vaultWithdrawCloseStage : VerifiedCloseStage (Fin 4) 8 UInt64 UInt64 UInt64 where
   prefixStage := vaultBurnPrefix
@@ -333,8 +307,6 @@ def vaultWithdrawCloseStage : VerifiedCloseStage (Fin 4) 8 UInt64 UInt64 UInt64 
   read := fun _ => Query.word 1 0
   compute := fun burnAmt recSh _ => Query.Scalar.sub recSh burnAmt
   shouldClose := fun _ _ _ newRecSh => newRecSh == 0
-  closeFields := fun _ _ _ _ =>
-    writesSnoc (zeroFillWrites 8 2 LeanSVM.Writes.nil) 0 MAGIC_CLOSED
   updateFields := fun _ _ _ newRecSh => LeanSVM.Writes.put 0 newRecSh LeanSVM.Writes.nil
 
 private def mkVaultAcct : ChainAcct :=
@@ -382,7 +354,7 @@ theorem witness_close_stage_self_alias_rejected :
       `lamports = 250_000` and shares `60`, owner `1_000_000` unchanged, `other` unchanged, 0 logs! -/
 def vaultWithdrawCloseEntry (input : Ptr) : SolanaM Unit :=
   unroll_close_stage [vaultWithdrawCloseStage, allDistinct4, vaultBurnPrefix, vaultSpec4,
-      receiptSpec4, ownerDestSpec4, MAGIC_CLOSED]
+      receiptSpec4, ownerDestSpec4]
     (vaultWithdrawCloseStage.entryWithDup allDistinct4 noClock Err.invalidAccountData input)
 
 theorem vaultWithdrawCloseEntry_eq (input : Ptr) :
@@ -427,11 +399,12 @@ private def mkVaultMidAcct : ChainAcct :=
 private def vaultMidChain : Chain :=
   mkChain [(kVault, mkVaultMidAcct), (kReceipt, mkReceiptAcct), (kOwner, mkOwnerAcct), (kOther, mkOtherAcct)] 10
 
-private def vaultCloseFs : Contract.Words :=
-  (writesSnoc (zeroFillWrites 8 2 LeanSVM.Writes.nil) 0 MAGIC_CLOSED).words
-
 private def vaultFullContract : Contract :=
-  .seq (.words kVault [(0, 400)]) (.seq (.words kReceipt vaultCloseFs) (.transfer kReceipt kOwner 250_000))
+  .seq (.words kVault [(0, 400)]) (.transfer kReceipt kOwner 250_000)
+
+/-- The accounts right after the full withdrawal: nothing is left at the receipt's address. -/
+private def vaultFullAfter : AccountDb :=
+  Contract.released kReceipt (vaultFullContract.apply vaultChain.acctOrEmpty)
 
 private def vaultFullSpecs : List SerializedAccSpec :=
   txAccSpecs vaultChain vaultMetas [kOwner]
@@ -647,16 +620,16 @@ private theorem vaultFull_decMid :
 
 private theorem vaultFull_encodes :
     Contract.Encodes vaultChain ⟨kPid, vaultMetas, [kOwner]⟩
-      (vaultFullContract.apply vaultChain.acctOrEmpty)
+      vaultFullAfter
       (vaultWithdrawCloseStage.postState vaultFullCur vaultFullSMid 100 vaultFullXMid 100 0 0) := by
   let post := vaultWithdrawCloseStage.postState vaultFullCur vaultFullSMid 100 vaultFullXMid 100 0 0
   have hEnc3 :
       readChainAcctFromSlot post kVault (vaultFullSlot 0) false =
-        vaultFullContract.apply vaultChain.acctOrEmpty kVault ∧
+        vaultFullAfter kVault ∧
       readChainAcctFromSlot post kReceipt (vaultFullSlot 1) false =
-        vaultFullContract.apply vaultChain.acctOrEmpty kReceipt ∧
+        vaultFullAfter kReceipt ∧
       readChainAcctFromSlot post kOwner (vaultFullSlot 2) false =
-        vaultFullContract.apply vaultChain.acctOrEmpty kOwner := by
+        vaultFullAfter kOwner := by
     decide +kernel
   intro qIdx hq _ wr _
   change qIdx < 4 at hq
@@ -667,13 +640,13 @@ private theorem vaultFull_encodes :
   · exact Bool.noConfusion wr
   · omega
 
-/-- End-to-end `Contract.Validates` discharge via `verify_close_stage_contract` (`#141` P1-2) on the
+/-- End-to-end `Contract.ValidatesTo` discharge via `verify_close_stage_contract` (`#141` P1-2) on the
     exact strict-certified `vaultWithdrawCloseEntry` (full-withdraw conditional close branch):
     composes `vaultBurnPrefix` (slot 0 update) + `VerifiedCloseStage` (slot 1 close to slot 2)
-    into a single `Contract.Validates` theorem! -/
+    into a single `Contract.ValidatesTo` theorem! -/
 theorem witness_vault_close_stage_validates :
     let stFull := serializeTx vaultChain vaultMetas [kOwner] vaultIxFull kPid
-    vaultFullContract.Validates (fun _ _ => False) ⟨kPid, vaultMetas, [kOwner]⟩ vaultChain
+    vaultFullContract.ValidatesTo vaultFullAfter (fun _ _ => False) ⟨kPid, vaultMetas, [kOwner]⟩ vaultChain
       (vaultWithdrawCloseEntry ACC_MEM_LO stFull) := by
   dsimp only
   let b := canonical vaultFullBounds kPid
@@ -719,7 +692,7 @@ theorem witness_vault_close_stage_validates :
       vaultFullSMid.readU64 (vaultFullSlot 1 + ABI.accLamportsOffset) = (vaultFullXMid.acct 1).lamports ∧
       vaultFullSMid.readU64 (vaultFullSlot 2 + ABI.accLamportsOffset) = (vaultFullXMid.acct 2).lamports := by
     decide +kernel
-  refine vaultWithdrawCloseStage.verify_close_stage_contract vaultFullContract (Or.inr
+  refine vaultWithdrawCloseStage.verify_close_stage_contract vaultFullContract vaultFullAfter (Or.inr
     ⟨100, vaultFullSMid, vaultFullSMid, vaultFullXMid, 0, hBound, vaultFull_prefix, by decide,
       fun _ => vaultFull_decMid, rfl,
       vaultFull_decMid.key (.account 1) trivial, vaultFull_decMid.key (.account 2) trivial,
@@ -731,21 +704,13 @@ theorem witness_vault_close_stage_validates :
       simp only [List.mem_cons, List.not_mem_nil, or_false] at hw
       rcases hw with rfl
       decide),
-    Contract.words_enabled (by decide) (by decide) (by
-      intro w hw
-      have hZ : Contract.Fits 24 (zeroFillWrites 8 2 LeanSVM.Writes.nil).words :=
-        zeroFillWrites_fits (by decide) (by decide) (fun _ hf => nomatch hf)
-      simp only [vaultCloseFs, writesSnoc, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hw
-      rcases hw with hwZ | rfl
-      · exact hZ w hwZ
-      · decide),
     by decide, by decide, by decide, by decide, by decide, by decide⟩
 
 /-! ### 3. Live Strict 0-Heap sBPF v3 Certification (`compileEntrypointCertifiedStrict`) -/
 
 def closeToOwnerEntry (input : Ptr) : SolanaM Unit :=
   unroll_close_stage [closeToOwnerHandler, closeDupRoles, ownerSpec4, targetSpec4, destSpec4,
-      MAGIC_OPEN, MAGIC_CLOSED]
+      MAGIC_OPEN]
     (closeToOwnerHandler.entryWithDupNoClock closeDupRoles Err.invalidAccountData input)
 
 theorem closeToOwnerEntry_eq (input : Ptr) :

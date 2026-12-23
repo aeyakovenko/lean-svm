@@ -4,9 +4,8 @@ import LeanSVM.Verify.Hygiene
 /-!
 # What a close leaves right after the instruction (`lean-svm#196`)
 
-One concrete close: the handler writes 0 into the first word and pays the lamports to the second account. The
-closed account is still there, owned by the program, and its second word is untouched. Only the end of the
-transaction removes it.
+One concrete close, run in the kernel: the lamports go to the second account, and the closed address holds nothing,
+before the transaction ends (`lean-svm#199`). At the end of the transaction the account is gone.
 -/
 
 set_option autoImplicit false
@@ -25,7 +24,6 @@ def close : VerifiedCloseHandler (Fin 2) 0 Unit Unit where
   specs   := [(0, { writable := true, owner := .program, minSize := 16 }), (1, { writable := true })]
   read    := Pure.pure ()
   compute := fun _ _ => Pure.pure ()
-  fields  := fun _ _ _ => Writes.put 0 0 Writes.nil
   event   := fun _ _ _ _ => ⟨0, 0, 0, 0, 0⟩
 
 private def account (key owner : Pubkey) (lamports : UInt64) (data : List UInt8) : ChainAcct :=
@@ -60,8 +58,7 @@ private def outcome : Option (Pubkey × UInt64 × List UInt8 × UInt64 × Bool) 
       (a.owner, a.lamports, a.data.data.toList, p.lamports, ((reapZeroLamportAccounts after).accts recordKey).isSome)
   | .err _ _ => none
 
-theorem closed_is_still_there :
-    outcome = some (programId, 0, List.replicate 8 0 ++ List.replicate 8 7, 6, false) := by
+theorem closed_holds_nothing : outcome = some (Pubkey.zero, 0, [], 6, false) := by
   decide +kernel
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TransactionCloseTest."

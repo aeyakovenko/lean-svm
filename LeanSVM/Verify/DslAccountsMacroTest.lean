@@ -116,7 +116,6 @@ def closeEscrowNamed : VerifiedCloseHandler (Fin CloseEscrow.count) 0 UInt64 Uni
   distinct := [(CloseEscrow.escrow, CloseEscrow.dest)]
   read := Query.word CloseEscrow.escrow 8
   compute := fun bal _slot => requireEq bal 0 ERR_NONZERO
-  fields := fun _ slot _ => Writes.put 0 0 (Writes.put 16 slot Writes.nil)
   event := fun _ slot _ lam => ⟨7, lam, slot, 0, 0⟩
 
 def closeEscrowNumeric : VerifiedCloseHandler (Fin 3) 0 UInt64 Unit where
@@ -129,7 +128,6 @@ def closeEscrowNumeric : VerifiedCloseHandler (Fin 3) 0 UInt64 Unit where
   distinct := [(0, 2)]
   read := Query.word 0 8
   compute := fun bal _slot => requireEq bal 0 ERR_NONZERO
-  fields := fun _ slot _ => Writes.put 0 0 (Writes.put 16 slot Writes.nil)
   event := fun _ slot _ lam => ⟨7, lam, slot, 0, 0⟩
 
 def closeEscrowNamedEntry (input : Ptr) : SolanaM Unit :=

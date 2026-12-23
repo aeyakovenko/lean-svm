@@ -449,10 +449,9 @@ def vhCloseFootprint (h : VerifiedCloseHandler ι len α β) (x : Query.Inputs �
     unfold VerifiedCloseHandler.model Query.Close.model
     cases h.toClose.eval x slot with
     | error _ => rfl
-    | ok fs =>
+    | ok =>
       simp only [Query.Close.contract, Contract.apply, VerifiedCloseHandler.toClose,
-        hNeT, hNeD, ↓reduceIte]
-      exact Query.Update2.words_other (x.key h.target) q fs db hNeT⟩
+        hNeT, hNeD, ↓reduceIte]⟩
 
 theorem vhClose_nonTarget_unchanged (h : VerifiedCloseHandler ι len α β)
     {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop} {ok : Bool}

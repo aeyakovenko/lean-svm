@@ -216,7 +216,6 @@ def closeHandler : VerifiedCloseHandler (Fin 3) 0 UInt64 Unit where
   distinct := [(0, 1)]
   read := Query.word 0 8
   compute := fun bal _slot => requireEq bal 0 ERR_NONZERO
-  fields := fun _ slot _ => Writes.put 0 0 (Writes.put 16 slot Writes.nil)
   event := fun _ slot _ lam => ⟨7, lam, slot, 0, 0⟩
 
 def closeEntry (input : Ptr) : SolanaM Unit :=
@@ -241,7 +240,6 @@ theorem closeHandler_safe : closeHandler.toClose.Safe :=
     (Or.inl (by simp [closeHandler]))
     (by simp [closeHandler]) rfl rfl
     (by simp [closeHandler]) rfl
-    (fun _ _ _ _ _ _ _ _ _ => fits_put0_16 _ _)
 
 /-- Generic `VerifiedCloseHandler.checked_result` instance over compiled `closeEntry`. -/
 theorem closeEntry_checked_result {sz hex} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
@@ -473,7 +471,7 @@ private theorem closeSetup (bal : UInt64) :
 private theorem close_eval_0 :
     closeHandler.toClose.eval
       (Query.inputs (closeChain 0) closeMetas closeSigners ByteArray.empty testPid
-        (prefixIndex 3 (by decide))) 99 = .ok [(0, 0), (16, 99)] :=
+        (prefixIndex 3 (by decide))) 99 = .ok () :=
   rfl
 
 private theorem close_eval_5 :
@@ -504,13 +502,11 @@ theorem closeEntry_exec_commit :
         (prefixIndex 3 (by decide))) 99).Enabled (fun _ _ => False)
       ⟨testPid, closeMetas, closeSigners⟩ (closeChain 0).acctOrEmpty := by
     simp only [VerifiedCloseHandler.model, Query.Close.model, close_eval_0]
-    refine ⟨Contract.words_enabled (by decide) rfl (by
-      change Contract.Fits (mkVaultData VAULT_MAGIC 0 0).size _
-      rw [mkVaultData, size_patchFieldList 24 _]
-      exact fits_put0_16 0 99), ?_⟩
-    simp only [Contract.Enabled, Contract.words, Contract.apply,
+    simp only [Query.Close.contract, Contract.Enabled,
       closeChain, closeMetas, mkChain, testVaultAcct, testPoolAcct]
     exact ⟨by decide, by decide, by decide, rfl, by decide, by decide⟩
+  have same := closeHandler.toClose.after_sameLive (c := closeChain 0) (ms := closeMetas) (sg := closeSigners)
+    (ix := ByteArray.empty) (pid := testPid) (prefixIndex 3 (by decide)) 99 close_eval_0
   cases hRun : closeEntry ACC_MEM_LO
       (serializeTx (closeChain 0) closeMetas closeSigners ByteArray.empty testPid) with
   | err e post =>
@@ -523,17 +519,15 @@ theorem closeEntry_exec_commit :
     cases hVal with
     | ok _ hEnc =>
       refine ⟨post, rfl, ?_, ?_⟩
-      · have hCom := congrFun (Contract.commit_eq hEnc) testPoolKey
+      · have hCom := congrFun (Contract.commit_eq_to same hEnc) testPoolKey
         dsimp only [Chain.acctOrEmpty]
         rw [hCom]
-        simp only [Contract.commit, VerifiedCloseHandler.model, Query.Close.model,
-          close_eval_0, Query.Close.contract]
+        simp only [Contract.commit, Query.Close.model, close_eval_0, Query.Close.contract]
         rfl
-      · have hCom := congrFun (Contract.commit_eq hEnc) testVaultKey
+      · have hCom := congrFun (Contract.commit_eq_to same hEnc) testVaultKey
         dsimp only [Chain.acctOrEmpty]
         rw [hCom]
-        simp only [Contract.commit, VerifiedCloseHandler.model, Query.Close.model,
-          close_eval_0, Query.Close.contract]
+        simp only [Contract.commit, Query.Close.model, close_eval_0, Query.Close.contract]
         rfl
 
 /-- Real rejection witness: `closeEntry` rejects a non-zero vault (`bal = 5`) on `serializeTx`. -/

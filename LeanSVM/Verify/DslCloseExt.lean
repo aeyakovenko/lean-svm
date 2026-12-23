@@ -4,16 +4,12 @@ import LeanSVM.Verify.DslTrailAndMatcher
 /-!
 # LeanSVM.Verify.DslCloseExt
 
-Additive account-close extensions for `lean-svm#141` (100% backwards-compatible with
-`CloseWithTombstone` and `VerifiedCloseHandlerSilent`):
-1. Re-exports `DslCloseStep` (`closeAccountStep`, `closeAccountTombstoneStep`, `closeAccountIf`,
-   `encode_lamports_close`).
-2. Dup-resolved close (`ResolvedIndexOk`, `withPrefixWithDup_valid_slotBundle`,
+Account-close extensions for `lean-svm#141`:
+1. Dup-resolved close (`ResolvedIndexOk`, `withPrefixWithDup_valid_slotBundle`,
    `VerifiedCloseHandlerSilent.entryWithDup`, `verify_close_silent_withDup`,
-   `verifiedCloseHandlerSilent_entryWithDup_backward_ok`, `VerifiedCloseTombstone`) allowing
-   `dest` to alias an earlier slot (e.g., signing `owner` via `DupRole.dupOf`) while keeping
-   `target ≠ dest`.
-3. Composable `VerifiedCloseStage` (`prefixStage` + conditional close-on-zero or update) with
+   `verifiedCloseHandlerSilent_entryWithDup_backward_ok`) allowing `dest` to alias an earlier slot
+   (e.g., signing `owner` via `DupRole.dupOf`) while keeping `target ≠ dest`.
+2. Composable `VerifiedCloseStage` (`prefixStage` + conditional close-on-zero or update) with
    `run`, `entry`, `entryWithDup`, `run_ok_iff`, `stage_frame`, `verify_close_stage_contract`,
    `postModel_reaped_when_closed`, `postModel_other_unchanged`, and `unroll_close_stage`.
 -/
@@ -27,7 +23,7 @@ open LeanSVM.Verify.DslEvent LeanSVM.Verify.DslCloseSilent LeanSVM.Verify.DslPos
 open LeanSVM.Verify.DslTrailAndMatcher LeanSVM.Verify.DslLifecycle
 open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward TxCommitFrame
 
-/-! ### 1. Dup-Resolved Account Close (`ResolvedIndexOk`, `entryWithDup`, `VerifiedCloseTombstone`) -/
+/-! ### 1. Dup-Resolved Account Close (`ResolvedIndexOk`, `entryWithDup`) -/
 
 /-- Witness that `resIdx : Fin n → Fin ms.length` resolves every prefix slot under `roles`
     to a non-dup slot in `b`, allowing `.dupOf prev` to alias an earlier slot (`dest == owner`). -/
@@ -187,7 +183,7 @@ theorem withPrefixWithDup_valid_slotBundle {α : Type}
     (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit :=
   h.entryWithDup roles noClock dupErr input
 
-/-- Chain-level `Contract.Validates` for dup-resolved silent close (`dest == owner`). -/
+/-- Chain-level `ValidatesTo` for dup-resolved silent close (`dest == owner`). -/
 theorem verify_close_silent_withDup {n : Nat} {len : UInt64} {α β : Type}
     (h : VerifiedCloseHandlerSilent (Fin n) len α β)
     {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
@@ -198,7 +194,7 @@ theorem verify_close_silent_withDup {n : Nat} {len : UInt64} {α β : Type}
     (sp slot dupErr : UInt64) {clock : SolanaM UInt64} {w : SvmState}
     (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w) :
     let x := Query.inputs c ms sg ix pid resIdx
-    (h.model x slot).Validates (fun _ _ => False) ⟨pid, ms, sg⟩ c
+    (h.model x slot).ValidatesTo (h.after x slot c.acctOrEmpty) (fun _ _ => False) ⟨pid, ms, sg⟩ c
       (h.entryWithDup roles clock dupErr ACC_MEM_LO { b.sPre with stackSp := sp }) := by
   refine h.verify_close_silent safe bound b resIdx hRes.nonDupRes sp slot time ?_
   exact withPrefixWithDup_valid_slotBundle (st := { b.sPre with stackSp := sp })
@@ -230,76 +226,11 @@ theorem verifiedCloseHandlerSilent_entryWithDup_backward_ok
   exact ⟨hn, accs, hRun, hRes, fun x hPkt hDec hLamT hLamD =>
     h.backward_ok bound hPkt hDec time hLamT hLamD hRun⟩
 
-/-- Additive silent close-with-tombstone handler (`lean-svm#141`): 0 log CU + mandatory non-zero
-    `tombstone` written last at `tombstoneOff`, plus `entryWithDup` for `dest == owner`. -/
-structure VerifiedCloseTombstone (ι : Type) (len : UInt64) (α β : Type) where
-  target       : ι
-  dest         : ι
-  specs        : List (ι × AccountSpec ι)
-  distinct     : List (ι × ι) := []
-  errAlias     : UInt64 := Err.invalidAccountData
-  tombstoneOff : UInt64 := 0
-  tombstone    : UInt64
-  tombstone_ne : tombstone ≠ 0
-  read         : Query ι len.toNat α
-  compute      : α → UInt64 → Query.Scalar β
-  clearFields  : α → UInt64 → β → LeanSVM.Writes
-
-namespace VerifiedCloseTombstone
-
-variable {ι α β : Type} {len : UInt64} (h : VerifiedCloseTombstone ι len α β)
-
-@[inline] def toSilent : VerifiedCloseHandlerSilent ι len α β :=
-  ⟨h.target, h.dest, h.specs, h.distinct, h.errAlias, h.read, h.compute,
-    fun a slot b => writesSnoc (h.clearFields a slot b) h.tombstoneOff h.tombstone⟩
-
-@[inline] def run (clock : SolanaM UInt64) (p : Query.Cursor ι) : SolanaM Unit :=
-  h.toSilent.run clock p
-
-@[inline] def runNoClock (p : Query.Cursor ι) : SolanaM Unit :=
-  h.toSilent.runNoClock p
-
-@[inline] def entryWithDup {n : Nat} (h : VerifiedCloseTombstone (Fin n) len α β)
-    (roles : Fin n → DupRole) (clock : SolanaM UInt64)
-    (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit :=
-  h.toSilent.entryWithDup roles clock dupErr input
-
-@[inline] def entryWithDupNoClock {n : Nat} (h : VerifiedCloseTombstone (Fin n) len α β)
-    (roles : Fin n → DupRole) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) :
-    SolanaM Unit :=
-  h.toSilent.entryWithDupNoClock roles dupErr input
-
-def eval (x : Query.Inputs ι) (slot : UInt64) : Except UInt64 Contract.Words :=
-  h.toSilent.eval x slot
-
-def model (x : Query.Inputs ι) (slot : UInt64) : Contract :=
-  h.toSilent.model x slot
-
-theorem tombstone_last {x : Query.Inputs ι} {slot : UInt64} {fs : Contract.Words}
-    (hEv : h.eval x slot = .ok fs) :
-    ∃ init, fs = init ++ [(h.tombstoneOff, h.tombstone)] ∧ h.tombstone ≠ 0 :=
-  let ⟨_, _, a, _, b, _, hFs⟩ := (Query.Close.eval_ok ..).mp hEv
-  ⟨(h.clearFields a slot b).words, hFs.symm, h.tombstone_ne⟩
-
-theorem tombstone_final_data {c : Chain} {x : Query.Inputs ι} {slot : UInt64}
-    {fs : Contract.Words} {j : Nat} (hEv : h.eval x slot = .ok fs) (hj : j < 8)
-    (hFit : h.tombstoneOff.toNat + 8 ≤ (c.acctOrEmpty (x.key h.target)).data.size) :
-    byteArrayRead (((h.model x slot).apply c.acctOrEmpty (x.key h.target)).data)
-      (h.tombstoneOff.toNat + j) = (u64ToLeBytes h.tombstone)[j]'hj ∧ h.tombstone ≠ 0 := by
-  obtain ⟨init, rfl, hNz⟩ := h.tombstone_last hEv
-  refine ⟨?_, hNz⟩
-  unfold model VerifiedCloseHandlerSilent.model Query.Close.model
-  rw [show h.toSilent.toCloseModel.eval x slot = .ok (init ++ [(h.tombstoneOff, h.tombstone)]) from hEv]
-  simp only [Query.Close.contract, Contract.apply, toSilent, VerifiedCloseHandlerSilent.toCloseModel,
-    ↓reduceIte, contract_words_apply_data]
-  exact applyWordsBytes_snoc_byte hj hFit
-
-end VerifiedCloseTombstone
-
 /-! ### 2. Composable Close-as-a-Step (`VerifiedCloseStage`) -/
 
 /-- Composable close-as-a-step handler (`lean-svm#141`): runs `prefixStage` followed by
-    declarative guards/reads/compute and conditional close (`shouldClose = true`) or in-place
+    declarative guards/reads/compute and conditional close (`shouldClose = true`, after which the address
+    holds nothing, as for `VerifiedCloseHandler`) or in-place
     update (`shouldClose = false`), plus optional `DeclEvent` (default `silent`, 0 CU).
 
     `specs` are checked after `prefixStage`. The prefix must check for itself every account it uses, including
@@ -314,7 +245,6 @@ structure VerifiedCloseStage (ι : Type) (len : UInt64) (γ α β : Type) where
   read         : γ → Query ι len.toNat α
   compute      : γ → α → UInt64 → Query.Scalar β
   shouldClose  : γ → α → UInt64 → β → Bool := fun _ _ _ _ => true
-  closeFields  : γ → α → UInt64 → β → LeanSVM.Writes
   updateFields : γ → α → UInt64 → β → LeanSVM.Writes := fun _ _ _ _ => LeanSVM.Writes.nil
   event        : γ → α → UInt64 → β → DeclEvent := fun _ _ _ _ => DeclEvent.silent
 
@@ -331,7 +261,7 @@ variable {ι γ α β : Type} {len : UInt64} (h : VerifiedCloseStage ι len γ �
   if h.shouldClose g a slot b then
     let sameTD ← pubkeyEq (AccountView.keyPtr (p.slot h.target)) (AccountView.keyPtr (p.slot h.dest))
     SolanaM.require (!sameTD) h.errAlias
-    closeAccountStep (p.slot h.target) (p.slot h.dest) (h.closeFields g a slot b)
+    closeAccountStep (p.slot h.target) (p.slot h.dest)
   else
     (h.updateFields g a slot b).emit (AccountView.dataPtr (p.slot h.target)) (pure ())
   (h.event g a slot b).emit
@@ -371,43 +301,48 @@ structure PostOk (g : γ) (xMid : Query.Inputs ι) (slot : UInt64) (a : α) (b :
   noOv          : h.shouldClose g a slot b = true →
     (xMid.acct h.dest).lamports.toNat + (xMid.acct h.target).lamports.toNat < 2 ^ 64
 
+/-- `none` for a close, `some` with the written words for an update. -/
 def evalPost (g : γ) (xMid : Query.Inputs ι) (slot : UInt64) :
-    Except UInt64 (Bool × Contract.Words × DeclEvent) := do
+    Except UInt64 (Option Contract.Words × DeclEvent) := do
   if xMid.ix.size < len.toNat then throw Err.invalidInstructionData
   let a ← (guardedRead (h.specs g) h.errAlias (h.distinct g) (h.read g)).eval xMid
   let b ← (h.compute g a slot).eval
   if h.shouldClose g a slot b then
     if xMid.key h.target == xMid.key h.dest then throw h.errAlias
     if (xMid.acct h.dest).lamports.toNat + (xMid.acct h.target).lamports.toNat < 2 ^ 64 then
-      return (true, (h.closeFields g a slot b).words, h.event g a slot b)
+      return (none, h.event g a slot b)
     else throw Err.arithmeticOverflow
   else
-    return (false, (h.updateFields g a slot b).words, h.event g a slot b)
+    return (some (h.updateFields g a slot b).words, h.event g a slot b)
 
 def postContract (target dest : Pubkey) (lam : UInt64) :
-    Except UInt64 (Bool × Contract.Words × DeclEvent) → Contract
+    Except UInt64 (Option Contract.Words × DeclEvent) → Contract
   | .error _ => .require false
-  | .ok (true, fs, _) => .seq (.words target fs) (.transfer target dest lam)
-  | .ok (false, fs, _) => .words target fs
+  | .ok (none, _) => .transfer target dest lam
+  | .ok (some fs, _) => .words target fs
 
 def postModel (g : γ) (xMid : Query.Inputs ι) (slot : UInt64) : Contract :=
   postContract (xMid.key h.target) (xMid.key h.dest) (xMid.acct h.target).lamports
     (h.evalPost g xMid slot)
 
+/-- The accounts right after the instruction: as `postModel` says, and a closed `target` holds nothing. -/
+def postAfter (g : γ) (xMid : Query.Inputs ι) (slot : UInt64) (db : AccountDb) : AccountDb :=
+  match h.evalPost g xMid slot with
+  | .ok (none, _) => Contract.released (xMid.key h.target) ((h.postModel g xMid slot).apply db)
+  | _ => (h.postModel g xMid slot).apply db
+
 def postState (p : Query.Cursor ι) (w : SvmState) (g : γ) (xMid : Query.Inputs ι)
     (a : α) (slot : UInt64) (b : β) : SvmState :=
   (h.event g a slot b).nextState
     (closeIfPostState (h.shouldClose g a slot b) (p.slot h.target) (p.slot h.dest)
-      (h.closeFields g a slot b).words (h.updateFields g a slot b).words
+      (h.updateFields g a slot b).words
       (xMid.acct h.target).lamports (xMid.acct h.dest).lamports w)
 
 theorem evalPost_ok_iff (g : γ) (xMid : Query.Inputs ι) (slot : UInt64)
-    (closed : Bool) (fs : Contract.Words) (ev : DeclEvent) :
-    h.evalPost g xMid slot = .ok (closed, fs, ev) ↔
+    (act : Option Contract.Words) (ev : DeclEvent) :
+    h.evalPost g xMid slot = .ok (act, ev) ↔
       ∃ a b, h.PostOk g xMid slot a b ∧
-        h.shouldClose g a slot b = closed ∧
-        (if closed then (h.closeFields g a slot b).words
-         else (h.updateFields g a slot b).words) = fs ∧
+        (if h.shouldClose g a slot b then none else some (h.updateFields g a slot b).words) = act ∧
         h.event g a slot b = ev := by
   unfold evalPost
   by_cases hIx : len.toNat ≤ xMid.ix.size
@@ -426,28 +361,26 @@ theorem evalPost_ok_iff (g : γ) (xMid : Query.Inputs ι) (slot : UInt64)
           simp only [hBeqF, Bool.false_eq_true, ↓reduceIte] at hTail
           by_cases hNw : (xMid.acct h.dest).lamports.toNat + (xMid.acct h.target).lamports.toNat < 2 ^ 64
           · simp only [hNw, ↓reduceIte, Pure.pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hTail
-            obtain ⟨rfl, rfl, rfl⟩ := hTail
-            exact ⟨a, b, ⟨hIx, hS, hD, hR, hComp, fun _ => hEqK, fun _ => hNw⟩, hSc, rfl, rfl⟩
+            obtain ⟨rfl, rfl⟩ := hTail
+            exact ⟨a, b, ⟨hIx, hS, hD, hR, hComp, fun _ => hEqK, fun _ => hNw⟩, by simp [hSc], rfl⟩
           · simp only [hNw, ↓reduceIte] at hTail
             cases hTail
       | false =>
         simp only [hSc, Bool.false_eq_true, ↓reduceIte, Pure.pure, Except.pure,
           Except.ok.injEq, Prod.mk.injEq] at hTail
-        obtain ⟨rfl, rfl, rfl⟩ := hTail
+        obtain ⟨rfl, rfl⟩ := hTail
         exact ⟨a, b, ⟨hIx, hS, hD, hR, hComp, fun h => Bool.noConfusion (hSc.symm.trans h),
-          fun h => Bool.noConfusion (hSc.symm.trans h)⟩, hSc, rfl, rfl⟩
-    · rintro ⟨a, b, hOk, hSc, hFs, hEv⟩
+          fun h => Bool.noConfusion (hSc.symm.trans h)⟩, by simp [hSc], rfl⟩
+    · rintro ⟨a, b, hOk, hFs, hEv⟩
       refine ⟨a, (guardedRead_eval_ok_iff ..).mpr ⟨hOk.specsOk, hOk.distOk, hOk.readOk⟩, b, hOk.compOk, ?_⟩
       cases hSc' : h.shouldClose g a slot b with
       | true =>
-        obtain rfl : closed = true := hSc.symm.trans hSc'
         have hBeqF : (xMid.key h.target == xMid.key h.dest) = false :=
           beq_false_of_ne (hOk.closeDistinct hSc')
-        simp only [↓reduceIte] at hFs ⊢
+        simp only [hSc', ↓reduceIte] at hFs ⊢
         simp only [hBeqF, Bool.false_eq_true, ↓reduceIte, hOk.noOv hSc', Pure.pure, Except.pure, hFs, hEv]
       | false =>
-        obtain rfl : closed = false := hSc.symm.trans hSc'
-        simp only [Bool.false_eq_true, ↓reduceIte] at hFs ⊢
+        simp only [hSc', Bool.false_eq_true, ↓reduceIte] at hFs ⊢
         simp only [Pure.pure, Except.pure, hFs, hEv]
   · simp only [Nat.lt_of_not_ge hIx, ↓reduceIte]
     exact ⟨fun hErr => (by cases hErr), fun ⟨_, _, hOk, _⟩ => absurd hOk.ixFits hIx⟩
@@ -487,7 +420,7 @@ theorem run_ok_of_postOk {g : γ} {xMid : Query.Inputs ι} {p : Query.Cursor ι}
   | true =>
     have hNe : decide (xMid.key h.target = xMid.key h.dest) = false :=
       decide_eq_false (hOk.closeDistinct hSc)
-    have hStep := closeAccountStep_ok (clearFields := h.closeFields g a slot b) lamT lamD (hOk.noOv hSc)
+    have hStep := closeAccountStep_ok lamT lamD (hOk.noOv hSc)
     simp only [↓reduceIte, SolanaM.bind, hPk, hNe, Bool.not_false, SolanaM.pure, hStep,
       DeclEvent.emit_eq, closeIfPostState]
   | false =>
@@ -587,8 +520,8 @@ theorem run_ok_iff {g : γ} {xMid : Query.Inputs ι} {p : Query.Cursor ι}
       rw [hRun] at hErr
       cases hErr
     | ok res =>
-      rcases res with ⟨closed, fs, ev⟩
-      obtain ⟨a, b, hOk, _, _, _⟩ := (h.evalPost_ok_iff g xMid slot closed fs ev).mp hEv
+      rcases res with ⟨act, ev⟩
+      obtain ⟨a, b, hOk, _, _⟩ := (h.evalPost_ok_iff g xMid slot act ev).mp hEv
       have hDet := h.run_ok_of_postOk bound hPre packet readsMid time keyT keyD lamT lamD hOk
       rw [hRun] at hDet
       cases hDet
@@ -613,24 +546,24 @@ theorem stage_frame {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : B
     (lamT : AccountView.lamports (b.slotPtr (index h.target)) w = .ok (xMid.acct h.target).lamports w)
     (lamD : AccountView.lamports (b.slotPtr (index h.dest)) w = .ok (xMid.acct h.dest).lamports w)
     (hNdT : b.nonDup (index h.target) = true) (hNdD : b.nonDup (index h.dest) = true)
-    (hFitC : ∀ a bVal, h.PostOk g xMid slot a bVal → h.shouldClose g a slot bVal = true →
-      Contract.Fits (b.acct (index h.target)).data.size (h.closeFields g a slot bVal).words)
     (hFitE : ∀ a bVal, h.PostOk g xMid slot a bVal → h.shouldClose g a slot bVal = false →
       Contract.Fits (b.acct (index h.target)).data.size (h.updateFields g a slot bVal).words)
     (hRun : h.run clock (slotCursor b index) s = .ok () sPost) :
-    MemStackOr s₀ sPost (fun x => Wpre x ∨ Query.Close.dirty b (index h.target) (index h.dest) x) := by
+    MemStackOr s₀ sPost (fun x => Wpre x ∨ Query.Close.dirty b (index h.target) (index h.dest) x ∨
+      dirtyData b [index h.target] x) := by
   obtain ⟨a, bVal, hOk, rfl⟩ := (h.run_ok_iff bound hPre packet readsMid time keyT keyD lamT lamD).mp hRun
   have hCloseMem := closeIfPostState_memStackOr (b := b)
     (i := index h.target) (j := index h.dest)
     (lam := (xMid.acct h.target).lamports) (dstLam := (xMid.acct h.dest).lamports)
-    w hNdT hNdD (hFitC a bVal hOk) (hFitE a bVal hOk)
+    w hNdT hNdD (hFitE a bVal hOk)
   exact hPreFrame.trans (MemStackOr.stack_then hClockMem fun x hx => hCloseMem x hx)
 
-/-- Unified `Contract.Validates` composition across `prefixStage` + `VerifiedCloseStage`. -/
+/-- Unified `ValidatesTo` composition across `prefixStage` + `VerifiedCloseStage`. `after` is the account database
+    right after the instruction, see `postAfter`. -/
 theorem verify_close_stage_contract
     {pda : Pubkey → Pubkey → Prop} {scope : Scope} {c : Chain}
     {p : Query.Cursor ι} {s : SvmState} {clock : SolanaM UInt64}
-    (contract : Contract)
+    (contract : Contract) (after : AccountDb)
     (hSpec :
       (∃ e t, h.prefixStage p s = .err e t ∧ ¬ contract.Enabled pda scope c.acctOrEmpty) ∨
       ∃ g sMid w xMid slot,
@@ -646,9 +579,9 @@ theorem verify_close_stage_contract
         ((∃ e, h.evalPost g xMid slot = .error e ∧ ¬ contract.Enabled pda scope c.acctOrEmpty) ∨
          (∃ a b, h.PostOk g xMid slot a b ∧
            contract.Enabled pda scope c.acctOrEmpty ∧
-           Contract.Encodes c scope (contract.apply c.acctOrEmpty)
+           Contract.Encodes c scope after
              (h.postState p w g xMid a slot b)))) :
-    contract.Validates pda scope c (h.run clock p s) := by
+    contract.ValidatesTo after pda scope c (h.run clock p s) := by
   rcases hSpec with ⟨e, t, hPre, hDis⟩ |
       ⟨g, sMid, w, xMid, slot, bound, hPre, pkt, readsMid, time, keyT, keyD, lamT, lamD, hPost⟩
   · rw [h.run_prefix_error hPre]
@@ -667,23 +600,29 @@ theorem postModel_other_unchanged (g : γ) (xMid : Query.Inputs ι) (slot : UInt
   cases h.evalPost g xMid slot with
   | error _ => rfl
   | ok res =>
-    rcases res with ⟨closed, fs, _⟩
-    cases closed with
-    | true =>
-      simp only [Contract.apply, neT, neD, ↓reduceIte]
-      exact Query.Update2.words_other (xMid.key h.target) k fs db neT
-    | false => exact Query.Update2.words_other (xMid.key h.target) k fs db neT
+    rcases res with ⟨act, _⟩
+    cases act with
+    | none => simp only [Contract.apply, neT, neD, ↓reduceIte]
+    | some fs => exact Query.Update2.words_other (xMid.key h.target) k fs db neT
 
 theorem postModel_reaped_when_closed {c : Chain} {s : Scope}
-    (g : γ) (xMid : Query.Inputs ι) (slot : UInt64) {fs : Contract.Words} {ev : DeclEvent}
-    (hEv : h.evalPost g xMid slot = .ok (true, fs, ev))
+    (g : γ) (xMid : Query.Inputs ι) (slot : UInt64) {ev : DeclEvent}
+    (hEv : h.evalPost g xMid slot = .ok (none, ev))
     (hAcctT : xMid.acct h.target = c.acctOrEmpty (xMid.key h.target))
     (hWrT : metaIsWritable s.metas (xMid.key h.target) = true) :
     (h.postModel g xMid slot).commit s c (xMid.key h.target) = none := by
   unfold postModel postContract
   rw [hEv, hAcctT]
-  simp only [Contract.commit, Contract.apply, hWrT, ↓reduceIte,
-    Contract.words_lamports, UInt64.sub_self, BEq.rfl]
+  simp only [Contract.commit, Contract.apply, hWrT, ↓reduceIte, UInt64.sub_self, BEq.rfl]
+
+/-- After a close through the stage the address holds nothing, right after the instruction. -/
+theorem postAfter_closed (g : γ) (xMid : Query.Inputs ι) (slot : UInt64) (db : AccountDb) {ev : DeclEvent}
+    (hEv : h.evalPost g xMid slot = .ok (none, ev)) (same : xMid.acct h.target = db (xMid.key h.target)) :
+    h.postAfter g xMid slot db (xMid.key h.target) =
+      { db (xMid.key h.target) with owner := Pubkey.zero, lamports := 0, data := ByteArray.empty } := by
+  unfold postAfter postModel postContract
+  rw [hEv]
+  simp only [Contract.released, Contract.apply, ↓reduceIte, same, UInt64.sub_self]
 
 end VerifiedCloseStage
 
@@ -693,24 +632,18 @@ macro "unroll_close_stage " "[" ds:ident,* "]" t:term : term =>
   `(unroll_multi [LeanSVM.Verify.DslCloseExt.VerifiedCloseStage.run,
     LeanSVM.Verify.DslCloseExt.VerifiedCloseStage.runNoClock,
     LeanSVM.Verify.DslCloseExt.VerifiedCloseStage.entryWithDup,
-    LeanSVM.Verify.DslCloseExt.VerifiedCloseTombstone.run,
-    LeanSVM.Verify.DslCloseExt.VerifiedCloseTombstone.runNoClock,
-    LeanSVM.Verify.DslCloseExt.VerifiedCloseTombstone.entryWithDup,
-    LeanSVM.Verify.DslCloseExt.VerifiedCloseTombstone.entryWithDupNoClock,
-    LeanSVM.Verify.DslCloseExt.VerifiedCloseTombstone.toSilent,
     LeanSVM.Verify.DslCloseSilent.VerifiedCloseHandlerSilent.run,
     LeanSVM.Verify.DslCloseSilent.VerifiedCloseHandlerSilent.runNoClock,
     LeanSVM.Verify.DslCloseSilent.VerifiedCloseHandlerSilent.entryWithDup,
     LeanSVM.Verify.DslCloseSilent.VerifiedCloseHandlerSilent.entryWithDupNoClock,
-    LeanSVM.Verify.DslCloseSilent.VerifiedCloseHandlerSilent.tailSilent,
+    LeanSVM.Verify.Query.Close.release,
+    LeanSVM.Verify.storePubkeyAt,
     LeanSVM.Verify.DslTrailAndMatcher.withPrefixWithDup,
     LeanSVM.Verify.DslTrailAndMatcher.walkDupPrefix,
     LeanSVM.Verify.DslTrailAndMatcher.resolveRole,
     LeanSVM.Verify.DslCloseExt.closeAccountIf,
-    LeanSVM.Verify.DslCloseExt.closeAccountStep,
-    LeanSVM.Verify.DslCloseExt.closeAccountTombstoneStep,
+    LeanSVM.Verify.DslCloseSilent.closeAccountStep,
     LeanSVM.Verify.DslCloseSilent.zeroFillWrites,
-    LeanSVM.Verify.DslLifecycle.writesSnoc,
     $ds,*] $t)
 
 end LeanSVM.Verify.DslCloseExt

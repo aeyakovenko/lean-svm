@@ -1,8 +1,10 @@
 import LeanSVM.Verify.QueryUpdate
+import LeanSVM.Verify.HandlerClose
 import LeanSVM.Verify.HandlerLedger
 
-/-! Validated account closure: query guards, optional clock and scalar compute, clearing
-    word stores to `target`, full lamport transfer from `target` to `dest`, and event log. -/
+/-! Validated account closure (`lean-svm#199`): query guards, optional clock and scalar compute, then the account is
+    given up and an event is logged. After a close the address holds nothing: the lamports of `target` are at `dest`,
+    `target` has no data and belongs to the System program. -/
 namespace LeanSVM.Verify.Query
 open ConstructiveChainAuto HandlerContract TxForward TxCommitFrame
 
@@ -11,16 +13,23 @@ structure Close (ι : Type) (len : UInt64) (α β : Type) where
   dest : ι
   read : Query ι len.toNat α
   compute : α → UInt64 → Scalar β
-  fields : α → UInt64 → β → LeanSVM.Writes
   /-- Event emitted on closure, receiving `(decoded, slot, computed, drainedTargetLamports)`. -/
   event : α → UInt64 → β → UInt64 → Event
 
 namespace Close
 variable {ι α β : Type} {len : UInt64} (u : Close ι len α β)
 
-@[inline] def tail (target dest : AccountView) (total : UInt64) (e : Event) : SolanaM Unit := do
+/-- Give up the account `target`: `dest` gets the balance `total`, and `target` is left with 0 lamports, no data and
+    the System program as its owner. If any step of the instruction fails, the runtime drops all of its changes, so
+    no half closed account can remain. -/
+@[inline] def release (target dest : AccountView) (total : UInt64) : SolanaM Unit := do
   AccountView.setLamports dest total
   AccountView.setLamports target 0
+  storeU64 target ABI.accDataLenOffset 0
+  storePubkeyAt target ABI.accOwnerOffset Pubkey.zero
+
+@[inline] def tail (target dest : AccountView) (total : UInt64) (e : Event) : SolanaM Unit := do
+  release target dest total
   e.emit
 
 @[inline] def run (clock : SolanaM UInt64) (p : Cursor ι) : SolanaM Unit := do
@@ -31,41 +40,44 @@ variable {ι α β : Type} {len : UInt64} (u : Close ι len α β)
   let lam ← AccountView.lamports (p.slot u.target)
   let dstLam ← AccountView.lamports (p.slot u.dest)
   let total ← checkedAdd64 dstLam lam
-  (u.fields a slot b).emit (AccountView.dataPtr (p.slot u.target))
-    (tail (p.slot u.target) (p.slot u.dest) total (u.event a slot b lam))
+  tail (p.slot u.target) (p.slot u.dest) total (u.event a slot b lam)
 
 /-- Run a close handler that does not need a clock syscall (`slot := 0`). -/
 @[inline] def runNoClock (p : Cursor ι) : SolanaM Unit :=
   u.run (Pure.pure (f := SolanaM) 0) p
 
-def eval (x : Inputs ι) (slot : UInt64) : Except UInt64 Contract.Words := do
+def eval (x : Inputs ι) (slot : UInt64) : Except UInt64 Unit := do
   if x.ix.size < len.toNat then throw Err.invalidInstructionData
   let a ← u.read.eval x
-  let b ← (u.compute a slot).eval
+  let _ ← (u.compute a slot).eval
   if (x.acct u.dest).lamports.toNat + (x.acct u.target).lamports.toNat < 2 ^ 64 then
-    return (u.fields a slot b).words
+    return ()
   else throw Err.arithmeticOverflow
 
 def Bounded : Prop := ∀ x : Inputs ι, len.toNat ≤ x.ix.size → u.read.bounded x
-def Safe : Prop := ∀ x slot fields, u.eval x slot = .ok fields →
+def Safe : Prop := ∀ x slot, u.eval x slot = .ok () →
   x.key u.target ≠ x.key u.dest ∧ x.writable u.target = true ∧ x.writable u.dest = true ∧
-  (x.acct u.target).owner = x.pid ∧ Contract.Fits (x.acct u.target).data.size fields
-def contract (target dest : Pubkey) (lam : UInt64) : Except UInt64 Contract.Words → Contract
+  (x.acct u.target).owner = x.pid
+def contract (target dest : Pubkey) (lam : UInt64) : Except UInt64 Unit → Contract
   | .error _ => .require false
-  | .ok fields => .seq (.words target fields) (.transfer target dest lam)
+  | .ok () => .transfer target dest lam
+/-- What a close does by the end of the transaction, where an account with 0 lamports is gone. For the state right
+    after the instruction see `after`. -/
 def model (x : Inputs ι) (slot : UInt64) : Contract :=
   contract (x.key u.target) (x.key u.dest) (x.acct u.target).lamports (u.eval x slot)
+/-- The accounts right after a successful close: the lamports have moved, and `target` holds nothing. -/
+def after (x : Inputs ι) (slot : UInt64) (db : AccountDb) : AccountDb :=
+  Contract.released (x.key u.target) ((u.model x slot).apply db)
 
-theorem eval_ok (x : Inputs ι) (slot : UInt64) (fs : Contract.Words) :
-    u.eval x slot = .ok fs ↔ len.toNat ≤ x.ix.size ∧
+theorem eval_ok (x : Inputs ι) (slot : UInt64) :
+    u.eval x slot = .ok () ↔ len.toNat ≤ x.ix.size ∧
       (x.acct u.dest).lamports.toNat + (x.acct u.target).lamports.toNat < 2 ^ 64 ∧
-      ∃ v, u.read.eval x = .ok v ∧ ∃ b, (u.compute v slot).eval = .ok b ∧
-        (u.fields v slot b).words = fs := by
+      ∃ v, u.read.eval x = .ok v ∧ ∃ b, (u.compute v slot).eval = .ok b := by
   unfold eval
   by_cases h : len.toNat ≤ x.ix.size
   · simp only [h, Nat.not_lt.mpr h, ↓reduceIte, true_and, succeeds_bind]
     by_cases nw : (x.acct u.dest).lamports.toNat + (x.acct u.target).lamports.toNat < 2 ^ 64
-    · simp only [nw, ↓reduceIte, true_and, Pure.pure, Except.pure, Except.ok.injEq]
+    · simp only [nw, ↓reduceIte, true_and, Pure.pure, Except.pure, and_true]
     · simp only [nw, ↓reduceIte, false_and, iff_false]
       rintro ⟨_, _, _, _, eq⟩
       cases eq
@@ -77,53 +89,87 @@ theorem foreign (x : Inputs ι) (slot : UInt64) {owner pid : Pubkey} (ne : pid �
   unfold model
   cases u.eval x slot with
   | error => exact ne
-  | ok fs =>
-    refine ⟨?_, ne⟩
-    induction fs with
-    | nil => exact ne
-    | cons _ _ ih => exact ⟨ne, ih⟩
+  | ok => exact ne
 
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
 theorem enabled (safe : u.Safe) (index : ι → Fin ms.length) (slot : UInt64) :
     let x := inputs c ms sg ix pid index
     (u.model x slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty ↔
-      ∃ fields, u.eval x slot = .ok fields := by
+      u.eval x slot = .ok () := by
   let x := inputs c ms sg ix pid index
   dsimp only [model]
   cases eq : u.eval (inputs c ms sg ix pid index) slot with
   | error => simp [contract, Contract.Enabled]
-  | ok fields =>
-    obtain ⟨ne, wrT, wrD, own, fit⟩ := safe x slot fields eq
-    have nw := ((u.eval_ok x slot fields).mp eq).2.1
-    refine ⟨fun _ => ⟨fields, rfl⟩, fun _ => ⟨Contract.words_enabled wrT own fit, ?_⟩⟩
-    exact ⟨ne, wrT, wrD, ((Contract.words (x.key u.target) fields).metadata c.acctOrEmpty _).2.1.trans own,
-      by rw [Contract.words_lamports]
-         exact UInt64.le_refl _, by rwa [Contract.words_lamports]⟩
+  | ok =>
+    obtain ⟨ne, wrT, wrD, own⟩ := safe x slot eq
+    have nw := ((u.eval_ok x slot).mp eq).2.1
+    exact ⟨fun _ => rfl, fun _ => ⟨ne, wrT, wrD, own, UInt64.le_refl _, nw⟩⟩
+
+/-- Right after the instruction and at the end of the transaction the accounts agree, except that the end of the
+    transaction also removes `target`, which has 0 lamports. -/
+theorem after_sameLive (index : ι → Fin ms.length) (slot : UInt64)
+    (ok : u.eval (inputs c ms sg ix pid index) slot = .ok ()) :
+    let x := inputs c ms sg ix pid index
+    Contract.SameLive (u.after x slot c.acctOrEmpty) ((u.model x slot).apply c.acctOrEmpty) := by
+  refine Contract.SameLive.released ?_
+  dsimp only [model]
+  rw [ok]
+  simp only [contract, Contract.apply, ↓reduceIte]
+  exact UInt64.sub_self _
 
 /-- Closing an enabled target drains its lamports so outer commit reaps it to `none`. -/
 theorem reaped (safe : u.Safe) (index : ι → Fin ms.length) (slot : UInt64)
-    (ok : ∃ fields, u.eval (inputs c ms sg ix pid index) slot = .ok fields) :
+    (ok : u.eval (inputs c ms sg ix pid index) slot = .ok ()) :
     let x := inputs c ms sg ix pid index
     (u.model x slot).commit ⟨pid, ms, sg⟩ c (x.key u.target) = none := by
-  obtain ⟨fields, eq⟩ := ok
-  obtain ⟨_, wrT, _, _, _⟩ := safe (inputs c ms sg ix pid index) slot fields eq
+  obtain ⟨_, wrT, _, _⟩ := safe (inputs c ms sg ix pid index) slot ok
   dsimp only [model]
-  rw [eq]
+  rw [ok]
   dsimp only [inputs] at wrT ⊢
-  simp only [contract, Contract.commit, Contract.apply, wrT, ↓reduceIte,
-    Contract.words_lamports, UInt64.sub_self, BEq.rfl]
+  simp only [contract, Contract.commit, Contract.apply, wrT, ↓reduceIte, UInt64.sub_self, BEq.rfl]
 
-/-- Footprint of a validated close: target data plus the two 8-byte lamports headers. -/
+/-- What a close writes: owner, lamports and length of `target`, which are 48 bytes in a row, and the lamports of
+    `dest`. No byte of the data. -/
 def dirty {n : Nat} (b : TxSlotBundle c ms sg ix pid n) (i j : Fin n) (x : Ptr) : Prop :=
-  dirtyData b [i] x ∨ inSpan (b.slotPtr i + ABI.accLamportsOffset) 8 x ∨
+  inSpan (b.slotPtr i + ABI.accOwnerOffset) 48 x ∨
   inSpan (b.slotPtr j + ABI.accLamportsOffset) 8 x
 
 def Performs (out : SvmStep Unit) (w : SvmState) (target dest : AccountView) (lam dstLam : UInt64) :
-    Except UInt64 Contract.Words → Prop
+    Except UInt64 Unit → Prop
   | .error e => ∃ t, out = .err e t
-  | .ok fields => ∃ event : Event, out =
-      wordStores (AccountView.dataPtr target) fields (tail target dest (dstLam + lam) event) w
+  | .ok () => ∃ event : Event, out = tail target dest (dstLam + lam) event w
+
+theorem release_run (target dest : AccountView) (total : UInt64) (w : SvmState) :
+    release target dest total w = .ok () (Contract.closedState target dest total w) := by
+  unfold release storePubkeyAt Contract.closedState writePubkey
+  simp only [AccountView.setLamports, storeU64, rawStoreU64, Bind.bind, SolanaM.bind, u64_add_assoc]
+
+/-- `release` always succeeds, leaves `closedState`, and writes only the 56 bytes named here. -/
+theorem release_exec (target dest : AccountView) (total : UInt64) (w : SvmState)
+    (boundT : target.toNat + 88 ≤ 2 ^ 64) (boundD : dest.toNat + 88 ≤ 2 ^ 64) :
+    TxExecState (fun x => inSpan (target + ABI.accOwnerOffset) 48 x ∨ inSpan (dest + ABI.accLamportsOffset) 8 x)
+      (release target dest total) w () (Contract.closedState target dest total w) := by
+  have h32 : (32 : UInt64).toNat = 32 := rfl
+  have h48 : (48 : UInt64).toNat = 48 := rfl
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  have own : (target + ABI.accOwnerOffset).toNat = target.toNat + 40 :=
+    u64_add_toNat_noWrap (by change _ + 40 < _
+                             omega)
+  have lam : (target + ABI.accLamportsOffset).toNat = target.toNat + 72 :=
+    u64_add_toNat_noWrap (by change _ + 72 < _
+                             omega)
+  have len : (target + ABI.accDataLenOffset).toNat = target.toNat + 80 :=
+    u64_add_toNat_noWrap (by change _ + 80 < _
+                             omega)
+  have lamD : (dest + ABI.accLamportsOffset).toNat = dest.toNat + 72 :=
+    u64_add_toNat_noWrap (by change _ + 72 < _
+                             omega)
+  refine (fwd_bind (fwd_rawStoreU64 _ total w (by omega)) (fwd_bind (fwd_rawStoreU64 _ 0 _ (by omega))
+    (fwd_bind (fwd_storeU64 _ _ 0 _ (by omega)) (fwd_storePubkeyAt _ _ Pubkey.zero _ (by omega))))).weaken ?_
+  intro x hx
+  unfold inSpan at hx ⊢
+  omega
 
 theorem performs (bound : u.Bounded) {x : Inputs ι} {p : Cursor ι} {s w : SvmState}
     {clock : SolanaM UInt64} {slot : UInt64} (packet : p.ix.len.toNat = x.ix.size)
@@ -148,7 +194,7 @@ theorem performs (bound : u.Bounded) {x : Inputs ι} {p : Cursor ι} {s w : SvmS
         by_cases nw : (x.acct u.dest).lamports.toNat + (x.acct u.target).lamports.toNat < 2 ^ 64
         · simp only [lamT, lamD, checkedAdd64, SolanaM.require, decide_eq_true_eq,
             u64_add_ge_self_iff, nw, ↓reduceIte, Pure.pure, Except.pure]
-          exact ⟨u.event a slot b (x.acct u.target).lamports, congrFun ((u.fields a slot b).valid _ _) w⟩
+          exact ⟨u.event a slot b (x.acct u.target).lamports, rfl⟩
         · simp only [lamT, lamD, checkedAdd64, SolanaM.require, decide_eq_true_eq,
             u64_add_ge_self_iff, nw, ↓reduceIte, throw, throwThe, MonadExceptOf.throw]
           exact ⟨w, rfl⟩
@@ -156,10 +202,8 @@ theorem performs (bound : u.Bounded) {x : Inputs ι} {p : Cursor ι} {s w : SvmS
     exact ⟨s, rfl⟩
 
 def Written (x : Inputs ι) (slot : UInt64) (target dest : AccountView) (st t : SvmState) : Prop :=
-  ∃ fields w, u.eval x slot = .ok fields ∧ MemStackOr st w (fun _ => False) ∧
-    t.mem = (((Contract.writeWords (AccountView.dataPtr target) w fields).writeU64
-      (dest + ABI.accLamportsOffset) ((x.acct u.dest).lamports + (x.acct u.target).lamports)).writeU64
-      (target + ABI.accLamportsOffset) 0).mem
+  ∃ w, u.eval x slot = .ok () ∧ MemStackOr st w (fun _ => False) ∧
+    t.mem = (Contract.closedState target dest ((x.acct u.dest).lamports + (x.acct u.target).lamports) w).mem
 
 open Contract in
 /-- Validate any checked account close after routing, from any state with the serialized memory, whatever it
@@ -173,7 +217,7 @@ theorem verifyAt (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg i
     let i := index u.target
     let j := index u.dest
     let x := inputs c ms sg ix pid index
-    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c st
+    Contract.VerifiedTo (u.model x slot) (u.after x slot c.acctOrEmpty) (fun _ _ => False) ⟨pid, ms, sg⟩ c st
       prog (dirty b i j) (u.Written x slot (b.slotPtr i) (b.slotPtr j) b.sPre) := by
   let i := index u.target
   let j := index u.dest
@@ -200,42 +244,40 @@ theorem verifyAt (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg i
         (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty := by simp [contract, Enabled]
     exact ⟨by rw [show prog _ = _ from err]
               exact .err dis, fun h => False.elim (dis h)⟩
-  | ok fs =>
+  | ok =>
     rw [show u.eval x slot = _ from eq] at result
     obtain ⟨event, ok⟩ := result
-    obtain ⟨ne, _, _, _, fit⟩ := safe x slot fs eq
-    let t1 := writeWords (b.dataPtr i) w fs
-    let t2 := t1.writeU64 (b.slotPtr j + ABI.accLamportsOffset) ((b.acct j).lamports + (b.acct i).lamports)
+    obtain ⟨ne, _, _, _⟩ := safe x slot eq
+    have boundI : (b.slotPtr i).toNat + 88 ≤ 2 ^ 64 := by
+      have info : (b.slotPtr i).toNat + 88 + (b.acct i).data.size + ABI.maxPermittedDataIncrease.toNat < 2 ^ 64 :=
+        (b.slot_info (full u.target)).2.1
+      omega
+    have boundJ : (b.slotPtr j).toNat + 88 ≤ 2 ^ 64 := by
+      have info : (b.slotPtr j).toNat + 88 + (b.acct j).data.size + ABI.maxPermittedDataIncrease.toNat < 2 ^ 64 :=
+        (b.slot_info (full u.dest)).2.1
+      omega
     obtain ⟨tPost, hLog, hMem⟩ := Contract.logged event.id event.a event.b event.c event.d
-      (t2.writeU64 (b.slotPtr i + ABI.accLamportsOffset) 0)
-    have tailCert := fwd_bind (f := fun _ => AccountView.setLamports (b.slotPtr i) 0 >>= fun _ => event.emit)
-      (fwd_rawStoreU64 _ _ t1 (lamports_bound (s := ⟨pid, ms, sg⟩) (b := b) (full u.dest)).2)
-      (fwd_bind (f := fun _ => event.emit)
-        (fwd_rawStoreU64 _ 0 t2 (lamports_bound (s := ⟨pid, ms, sg⟩) (b := b) (full u.target)).2) hLog)
-    have run1 := run_stores (b := b) (i := i) (fields := fs) (st := w) (full u.target) fit (fwd_pure t1 ())
-    have enc1 := encode_words (s := ⟨pid, ms, sg⟩) (b := b) (i := i) (fields := fs)
-      (full u.target) fit before (MemStackOr.stack_then before run1.mem) rfl
-    let cont := wordStores (b.dataPtr i) fs
-      (tail (b.slotPtr i) (b.slotPtr j) ((b.acct j).lamports + (b.acct i).lamports) event)
-    have runAll := fwd_bind (f := fun _ => cont) time (run_stores_then (full u.target) fit tailCert)
+      (closedState (b.slotPtr i) (b.slotPtr j) ((b.acct j).lamports + (b.acct i).lamports) w)
+    have closing := fwd_bind (f := fun _ => event.emit)
+      (release_exec (b.slotPtr i) (b.slotPtr j) ((b.acct j).lamports + (b.acct i).lamports) w boundI boundJ) hLog
+    have runAll := fwd_bind
+      (f := fun _ => tail (b.slotPtr i) (b.slotPtr j) ((b.acct j).lamports + (b.acct i).lamports) event) time closing
     have exec : TxExecState (dirty b i j) prog st () tPost :=
       { runAll.weaken fun _ hx => by
-          rcases hx with hF | hD | hJ | hI | hF2
+          rcases hx with hF | hC | hF
           · exact False.elim hF
-          · exact Or.inl hD
-          · exact Or.inr (Or.inr hJ)
-          · exact Or.inr (Or.inl hI)
-          · exact False.elim hF2 with
-        run := ok.trans ((CheckedDispatch.bind_ok (f := fun _ => cont) time.run).symm.trans runAll.run) }
-    have bytes := encode_close (s := ⟨pid, ms, sg⟩) (b := b) (full u.target) (full u.dest) ne enc1
-      (MemStackOr.stack_then before run1.mem) hMem
-    have en : (contract (b.key i) (b.key j) (b.acct i).lamports (.ok fs)).Enabled
-        (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty := by
-      have h := (u.enabled safe index slot).mpr ⟨fs, eq⟩
-      dsimp only [model] at h
-      rwa [eq] at h
-    exact ⟨by rw [show prog _ = _ from exec.run]
-              exact .ok en bytes, fun _ => ⟨(), tPost, exec, fs, w, eq, before, hMem⟩⟩
+          · exact hC
+          · exact False.elim hF with
+        run := ok.trans closing.run }
+    have bytes := encode_closed_entry (s := ⟨pid, ms, sg⟩) (b := b) (full u.target) (full u.dest) ne before hMem
+    have en := (u.enabled safe index slot).mpr eq
+    dsimp only [model] at en
+    rw [eq] at en
+    refine ⟨by rw [show prog _ = _ from exec.run]
+               exact .ok en (by
+                 dsimp only [after, model]
+                 rw [eq]
+                 exact bytes), fun _ => ⟨(), tPost, exec, w, eq, before, hMem⟩⟩
 
 open Contract in
 /-- `verifyAt` on the serialized state of `serializeTx`. -/
@@ -248,7 +290,8 @@ theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms s
     let i := index u.target
     let j := index u.dest
     let x := inputs c ms sg ix pid index
-    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
+    Contract.VerifiedTo (u.model x slot) (u.after x slot c.acctOrEmpty) (fun _ _ => False) ⟨pid, ms, sg⟩ c
+      { b.sPre with stackSp := sp }
       prog (dirty b i j) (u.Written x slot (b.slotPtr i) (b.slotPtr j) b.sPre) :=
   verifyAt u safe bound b index full { b.sPre with stackSp := sp } rfl slot time route
 
@@ -260,7 +303,8 @@ theorem verify (safe : u.Safe) (bound : u.Bounded) (S : LocalTxSetup c ms sg ix 
     let i := index u.target
     let j := index u.dest
     let x := inputs c ms sg ix pid index
-    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { S.slots.sPre with stackSp := sp }
+    Contract.VerifiedTo (u.model x slot) (u.after x slot c.acctOrEmpty) (fun _ _ => False) ⟨pid, ms, sg⟩ c
+      { S.slots.sPre with stackSp := sp }
       prog (dirty S.slots i j) (u.Written x slot (S.slots.slotPtr i) (S.slots.slotPtr j) S.slots.sPre) :=
   verifySlots u safe bound S.slots index (fun _ => S.nonDup _) sp slot time route
 
@@ -272,17 +316,18 @@ theorem verifyNoClock (safe : u.Safe) (bound : u.Bounded) (S : LocalTxSetup c ms
     let i := index u.target
     let j := index u.dest
     let x := inputs c ms sg ix pid index
-    Verified (u.model x 0) (fun _ _ => False) ⟨pid, ms, sg⟩ c { S.slots.sPre with stackSp := sp }
+    Contract.VerifiedTo (u.model x 0) (u.after x 0 c.acctOrEmpty) (fun _ _ => False) ⟨pid, ms, sg⟩ c
+      { S.slots.sPre with stackSp := sp }
       prog (dirty S.slots i j) (u.Written x 0 (S.slots.slotPtr i) (S.slots.slotPtr j) S.slots.sPre) :=
   verify u safe bound S index sp 0 (fwd_pure _ 0) route
 
 /-- When `eval` rejects, the close contract is disabled on any account database. -/
 theorem disabled_of_eval_err {pda : Pubkey → Pubkey → Prop} {s : Scope} {db : AccountDb}
-    (x : Inputs ι) (slot : UInt64) (rej : ∀ fields, u.eval x slot ≠ .ok fields) :
+    (x : Inputs ι) (slot : UInt64) (rej : u.eval x slot ≠ .ok ()) :
     ¬ (u.model x slot).Enabled pda s db :=
   Update.disabled_of_except_err
     (f := contract (x.key u.target) (x.key u.dest) (x.acct u.target).lamports)
-    rej fun _ => by simp [contract, Contract.Enabled]
+    (fun _ => rej) fun _ => by simp [contract, Contract.Enabled]
 
 /-- Aliasing `target` and `dest` unconditionally disables the close contract. -/
 theorem disabled_of_alias {pda : Pubkey → Pubkey → Prop} {s : Scope} {db : AccountDb}
@@ -293,7 +338,7 @@ theorem disabled_of_alias {pda : Pubkey → Pubkey → Prop} {s : Scope} {db : A
   | error => simp [contract, Contract.Enabled]
   | ok _ =>
     intro h
-    exact h.2.1 alias
+    exact h.1 alias
 
 /-- Aliasing `target` and `dest` rolls back any close `Outcome`, leaving `c.accts` unchanged. -/
 theorem reject_alias {pda : Pubkey → Pubkey → Prop} {s : Scope} {ok : Bool} {next : Pubkey → Option ChainAcct}
@@ -306,19 +351,23 @@ theorem reject_alias {pda : Pubkey → Pubkey → Prop} {s : Scope} {ok : Bool} 
 /-- Any close query guard enforcing `x.key i ≠ x.key j` causes aliased keys to roll back with `c.accts` unchanged. -/
 theorem reject_alias_keys {pda : Pubkey → Pubkey → Prop} {s : Scope} {ok : Bool}
     {next : Pubkey → Option ChainAcct} (x : Inputs ι) (slot : UInt64) {i j : ι}
-    (disj : ∀ fields, u.eval x slot = .ok fields → x.key i ≠ x.key j) (alias : x.key i = x.key j)
+    (disj : u.eval x slot = .ok () → x.key i ≠ x.key j) (alias : x.key i = x.key j)
     (run : (u.model x slot).Outcome pda s c ok next) :
     ok = false ∧ next = c.accts :=
   Update.outcome_rollback_of_disabled
-    (u.disabled_of_eval_err (pda := pda) (s := s) (db := c.acctOrEmpty) x slot fun fs eq => disj fs eq alias) run
+    (u.disabled_of_eval_err (pda := pda) (s := s) (db := c.acctOrEmpty) x slot fun eq => disj eq alias) run
 
 /-- Aliasing `target` and `dest` rolls back `executeChainTxn`, leaving `c.accts` unchanged. -/
 theorem reject_alias_txn {pda : Pubkey → Pubkey → Prop} {prog : Ptr → SolanaM Unit}
     (x : Inputs ι) (slot : UInt64) (alias : x.key u.target = x.key u.dest)
-    (v : (u.model x slot).Validates pda ⟨pid, ms, sg⟩ c
+    (v : (u.model x slot).ValidatesTo (u.after x slot c.acctOrEmpty) pda ⟨pid, ms, sg⟩ c
       (prog ACC_MEM_LO (serializeTx c ms sg ix pid))) :
-    (executeChainTxn c pid prog ms sg ix).accts = c.accts :=
-  (u.reject_alias x slot alias (Contract.refines v)).2
+    (executeChainTxn c pid prog ms sg ix).accts = c.accts := by
+  dsimp only [executeChainTxn]
+  generalize prog ACC_MEM_LO (serializeTx c ms sg ix pid) = result at v ⊢
+  cases v with
+  | ok enabled _ => exact absurd enabled (u.disabled_of_alias x slot alias)
+  | err _ => rfl
 
 /-- Closing an account owned by a non-SPL program preserves `LedgerFunds` across reaping. -/
 theorem ledger {pda : Pubkey → Pubkey → Prop} {s : Scope} {next : Chain} {ok : Bool}

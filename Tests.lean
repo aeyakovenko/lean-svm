@@ -70,6 +70,7 @@ import LeanSVM.Svm.CertSyscallProg
 import LeanSVM.Svm.CheckerDeclTest
 import LeanSVM.Svm.CheckerTest
 import LeanSVM.Svm.CheckerBurnTest
+import LeanSVM.Svm.CheckerCloseTest
 import LeanSVM.Svm.CheckerLamportsTest
 import LeanSVM.Svm.CheckerSplSendTest
 import LeanSVM.Svm.CheckerCallRecordTest
@@ -81,6 +82,7 @@ import LeanSVM.Svm.CheckerRecordTest
 import LeanSVM.Verify.PassedWalkTest
 import LeanSVM.Svm.CheckerWalkFixtures.Proofs
 import LeanSVM.Svm.CloseRevivalTest
+import LeanSVM.Verify.CloseLifeTest
 import LeanSVM.Verify.TransactionCloseTest
 import LeanSVM.Verify.CpiModelledTest
 import LeanSVM.Verify.CpiPolicyNestedTest

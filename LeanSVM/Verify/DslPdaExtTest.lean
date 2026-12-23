@@ -359,7 +359,6 @@ def demoCloseSilent : VerifiedCloseHandlerSilent (Fin 3) 17 Unit Unit where
   distinct := [(1, 2)]
   read     := Query.pure ()
   compute  := fun _ _ => Query.Scalar.pure ()
-  fields   := fun _ _ _ => Writes.put 0 0 Writes.nil
 
 private theorem demoCloseSilent_bounded : demoCloseSilent.Bounded :=
   demoCloseSilent.bounded (by simp [demoCloseSilent, AccountSpec.WellFormed]) (fun _ _ _ _ => trivial)
@@ -369,10 +368,6 @@ private theorem demoCloseSilent_safe : demoCloseSilent.Safe :=
     (specD := { writable := true, owner := .any, minSize := 0 })
     (Or.inl (by simp [demoCloseSilent])) (by simp [demoCloseSilent]) rfl rfl
     (by simp [demoCloseSilent]) rfl
-    (fun _ _ _ _ _ _ _ _ _ f hf => by
-      simp only [demoCloseSilent, Writes.put, Writes.nil, List.mem_singleton] at hf
-      subst hf
-      decide)
 
 /-- End-to-end `verify_close_silent_withPda` on `serializeTx`: validates
     `guardContract (epochPdaCheck.matchesPda x) (demoCloseSilent.model x 0)`. -/
@@ -380,7 +375,8 @@ theorem serializeTx_closeSilent_withPda (pdaKey : Pubkey)
     (hNe : mktKey ≠ pdaKey ∧ mktKey ≠ destKey ∧ pdaKey ≠ destKey) :
     let b := mkDemoBundle pdaKey hNe 16 1000 (by decide)
     let x := Query.inputs (mkDemoChain pdaKey) (mkDemoMetas pdaKey) [] demoIx progId demoIdx
-    (guardContract (epochPdaCheck.matchesPda x) (demoCloseSilent.model x 0)).Validates
+    (guardContract (epochPdaCheck.matchesPda x) (demoCloseSilent.model x 0)).ValidatesTo
+      (demoCloseSilent.after x 0 (mkDemoChain pdaKey).acctOrEmpty)
       (fun _ _ => False) ⟨progId, mkDemoMetas pdaKey, []⟩ (mkDemoChain pdaKey)
       (runCloseSilentWithPda epochPdaCheck (fun _ => demoCloseSilent) noClock
         (Query.slotCursor b demoIdx) { b.sPre with stackSp := STACK_MEM_HI }) :=

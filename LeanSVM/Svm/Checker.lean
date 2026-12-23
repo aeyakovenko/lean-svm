@@ -1142,7 +1142,6 @@ private def handlerReturnHeads : List Name :=
     `LeanSVM.Verify.VerifiedCpiHandler.VerifiedCloseHandler,
     `LeanSVM.Verify.DslCpiEffect.VerifiedCpiEffectHandler,
     `LeanSVM.Verify.DslCpiEffectExt.VerifiedCpiClockHandler,
-    `LeanSVM.Verify.DslLifecycle.CloseWithTombstone,
     `LeanSVM.Verify.DslLifecycle.VerifiedCreateHandler,
     `LeanSVM.Verify.DslLifecycle.VerifiedReallocHandler,
     `LeanSVM.Verify.DslCloseSilent.VerifiedCloseHandlerSilent,

@@ -1,7 +1,7 @@
 /-
-  LeanSVM.Svm.CloseRevivalTest — Agave same-tx 0-lamport account revival witnesses (#131):
-  (1) `close_midTx_keeps_zero_lamport_account`, (2) `close_then_transfer_revives_account` (rent-valid!),
-  (3) `close_single_ix_reaped_at_tx_end`, (4) `tombstone_blocks_sameTx_reaccept`.
+  LeanSVM.Svm.CloseRevivalTest — a closed record does not come back within its transaction (#131, #199):
+  (1) `close_midTx_address_empty`, (2) `close_then_transfer_leaves_plain_account` (rent-valid!),
+  (3) `close_single_ix_reaped_at_tx_end`, (4) `closed_record_not_accepted_again`.
   Pure Lean 4 kernel proofs (`[propext, Classical.choice, Quot.sound]` only).
 -/
 import LeanSVM.Verify.MessageLayer
@@ -13,7 +13,6 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.VerifiedHandler
 open LeanSVM.Verify.VerifiedCpiHandler LeanSVM.Verify.DslLifecycle
 def RECEIPT_MAGIC : UInt64 := 0x5245435430303031
-def TOMBSTONE_CLOSED : UInt64 := 0x44454144434C4F53
 def PAYLOAD_WORD : UInt64 := 0x0807060504030201
 def closePid : Pubkey := ⟨40, 0, 0, 0⟩
 def receiptKey : Pubkey := ⟨41, 0, 0, 0⟩
@@ -23,30 +22,24 @@ private theorem alice_ne_receipt : aliceKey ≠ receiptKey := by decide
 def receiptSpec : AccountSpec (Fin 2) :=
   { writable := true, owner := .program, minSize := 16, magic := some (0, RECEIPT_MAGIC) }
 def aliceSpec : AccountSpec (Fin 2) := { writable := true, signer := true }
-def receiptClose : CloseWithTombstone (Fin 2) 0 Unit Unit :=
+def receiptClose : VerifiedCloseHandler (Fin 2) 0 Unit Unit :=
   { target := 0, dest := 1, specs := [(0, receiptSpec), (1, aliceSpec)], distinct := [(0, 1)]
-    tombstoneOff := 0, tombstone := TOMBSTONE_CLOSED, tombstone_ne := by decide
     read := Pure.pure (), compute := fun _ _ => Pure.pure ()
-    clearFields := fun _ _ _ => Writes.nil, event := fun _ _ _ lam => ⟨99, lam, 0, 0, 0⟩ }
+    event := fun _ _ _ lam => ⟨99, lam, 0, 0, 0⟩ }
 @[inline] def receiptCloseEntry (input : Ptr) : SolanaM Unit :=
-  receiptClose.toCloseHandler.entryNoClock Err.invalidAccountData input
-theorem receiptClose_bounded : receiptClose.toCloseHandler.toClose.Bounded :=
-  receiptClose.toCloseHandler.bounded (fun _ hp => by
-    simp only [receiptClose, CloseWithTombstone.toCloseHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
+  receiptClose.entryNoClock Err.invalidAccountData input
+theorem receiptClose_bounded : receiptClose.toClose.Bounded :=
+  receiptClose.bounded (fun _ hp => by
+    simp only [receiptClose, List.mem_cons, List.not_mem_nil, or_false] at hp
     rcases hp with rfl | rfl
     all_goals decide) (fun _ _ _ _ => trivial)
-theorem receiptClose_safe : receiptClose.toCloseHandler.toClose.Safe :=
-  receiptClose.toCloseHandler.safe (specT := receiptSpec) (specD := aliceSpec)
-    (Or.inl (by simp [receiptClose, CloseWithTombstone.toCloseHandler]))
-    (by simp [receiptClose, CloseWithTombstone.toCloseHandler]) rfl rfl
-    (by simp [receiptClose, CloseWithTombstone.toCloseHandler]) rfl
-    (fun _ _ _ _ _ _ _ _ _ _ hp => by
-      simp [receiptClose, CloseWithTombstone.toCloseHandler, writesSnoc, Writes.nil] at hp
-      exact hp ▸ by decide)
+theorem receiptClose_safe : receiptClose.toClose.Safe :=
+  receiptClose.safe (specT := receiptSpec) (specD := aliceSpec)
+    (Or.inl (by simp [receiptClose]))
+    (by simp [receiptClose]) rfl rfl
+    (by simp [receiptClose]) rfl
 def initReceiptData : ByteArray :=
   patch (patch (ByteArray.mk (Array.replicate 16 0)) 0 (u64ToLeBytes RECEIPT_MAGIC)) 8 (u64ToLeBytes PAYLOAD_WORD)
-def closedReceiptData : ByteArray :=
-  patch (patch (ByteArray.mk (Array.replicate 16 0)) 0 (u64ToLeBytes TOMBSTONE_CLOSED)) 8 (u64ToLeBytes PAYLOAD_WORD)
 private theorem keysConsistent_upd2 (a b : ChainAcct) {base : Pubkey → Option ChainAcct}
     (hBase : ∀ k x, base k = some x → x.key = k) :
     ∀ k x, (if k == a.key then some a else if k == b.key then some b else base k) = some x → x.key = k := by
@@ -77,10 +70,10 @@ private theorem upd2_swap {a b a' b' : ChainAcct} (h1 : a'.key = a.key) (h2 : b'
 def initReceiptAcct : ChainAcct := ⟨receiptKey, closePid, 1500000, initReceiptData, false⟩
 def initAliceAcct : ChainAcct := ⟨aliceKey, systemProgId, 5000000, ByteArray.empty, false⟩
 def initChain : Chain := mkTwoChain initReceiptAcct initAliceAcct
-def midReceiptAcct : ChainAcct := ⟨receiptKey, closePid, 0, closedReceiptData, false⟩
+def midReceiptAcct : ChainAcct := ⟨receiptKey, Pubkey.zero, 0, ByteArray.empty, false⟩
 def midAliceAcct : ChainAcct := ⟨aliceKey, systemProgId, 6500000, ByteArray.empty, false⟩
 def midChain : Chain := mkTwoChain midReceiptAcct midAliceAcct
-def revivedReceiptAcct : ChainAcct := ⟨receiptKey, closePid, 1100000, closedReceiptData, false⟩
+def revivedReceiptAcct : ChainAcct := ⟨receiptKey, Pubkey.zero, 1100000, ByteArray.empty, false⟩
 def revivedAliceAcct : ChainAcct := ⟨aliceKey, systemProgId, 5400000, ByteArray.empty, false⟩
 def revivedChain : Chain := mkTwoChain revivedReceiptAcct revivedAliceAcct
 def closeMetas : List TxAccMeta := [{ key := receiptKey, isWritable := true }, { key := aliceKey, isWritable := true }]
@@ -248,14 +241,14 @@ private theorem testCrypto : Ed25519CryptoAssumptions verifySigTest testOffCurve
 private theorem initChain_live : LiveChain initChain :=
   fun _ _ hGet => (initChain_cases hGet).elim (fun h => h ▸ by decide) (fun h => h ▸ by decide)
 private theorem closeSetup_of_chain (c : Chain) (rData : ByteArray) (rLam aLam : UInt64)
-    (hR : c.accts receiptKey = some ⟨receiptKey, closePid, rLam, rData, false⟩)
+    (owner : Pubkey) (hR : c.accts receiptKey = some ⟨receiptKey, owner, rLam, rData, false⟩)
     (hA : c.accts aliceKey = some ⟨aliceKey, systemProgId, aLam, ByteArray.empty, false⟩)
-    (hSz : rData.size = 16) : LocalTxSetup c closeMetas [aliceKey] ByteArray.empty closePid := by
+    (hSz : rData.size ≤ 16) : LocalTxSetup c closeMetas [aliceKey] ByteArray.empty closePid := by
   refine ⟨fun m hm => ?_, by decide, by decide, by decide⟩
   simp only [closeMetas, List.mem_cons, List.not_mem_nil, or_false] at hm
   rcases hm with rfl | rfl
-  · exact (by simp only [Chain.acctOrEmpty, hR, hSz]
-              decide)
+  · simp only [Chain.acctOrEmpty, hR]
+    exact Nat.le_trans hSz (by decide)
   · simp [Chain.acctOrEmpty, hA]
 private theorem commitIx_two_eq {c : Chain} {post : SvmState} {db : AccountDb}
     (hEnc : Contract.Encodes c ⟨closePid, closeMetas, [aliceKey]⟩ db post) (k : Pubkey) :
@@ -281,25 +274,25 @@ private theorem commitIx_two_eq {c : Chain} {post : SvmState} {db : AccountDb}
   rw [hS0, hS1]
 private theorem receiptClose_exec_step (ixs : List CompiledIx) :
     runIx (mkTestMsg ixs) initChain ixClose = some midChain := by
-  have hSetup := closeSetup_of_chain initChain initReceiptData 1500000 5000000
+  have hSetup := closeSetup_of_chain initChain initReceiptData 1500000 5000000 closePid
     (two_fst _ _) (two_snd alice_ne_receipt) (by decide)
   let x := Query.inputs initChain closeMetas [aliceKey] ByteArray.empty closePid (prefixIndex 2 (by decide))
-  have hEval : receiptClose.toCloseHandler.eval x 0 = .ok [(0, TOMBSTONE_CLOSED)] := by
+  have hEval : receiptClose.eval x 0 = .ok () := by
     rw [VerifiedCloseHandler.eval, Query.Close.eval_ok]
     refine ⟨by decide, ?_, (), (guardedRead_eval_ok_iff ..).mpr ⟨fun _ hp => ?_, fun _ hp => ?_, rfl⟩,
-      (), rfl, rfl⟩
-    · have hD : (x.acct receiptClose.toCloseHandler.toClose.dest).lamports = 5000000 := by
+      (), rfl⟩
+    · have hD : (x.acct receiptClose.toClose.dest).lamports = 5000000 := by
         simp [x, Query.inputs, prefixIndex, closeMetas, initChain, mkTwoChain, initReceiptAcct, initAliceAcct,
-          Chain.acctOrEmpty, receiptClose, CloseWithTombstone.toCloseHandler, VerifiedCloseHandler.toClose,
+          Chain.acctOrEmpty, receiptClose, VerifiedCloseHandler.toClose,
           alice_ne_receipt]
-      have hT : (x.acct receiptClose.toCloseHandler.toClose.target).lamports = 1500000 := by
+      have hT : (x.acct receiptClose.toClose.target).lamports = 1500000 := by
         simp [x, Query.inputs, prefixIndex, closeMetas, initChain, mkTwoChain, initReceiptAcct, initAliceAcct,
-          Chain.acctOrEmpty, receiptClose, CloseWithTombstone.toCloseHandler, VerifiedCloseHandler.toClose]
+          Chain.acctOrEmpty, receiptClose, VerifiedCloseHandler.toClose]
       rw [hD, hT]
       have h1 : (5000000 : UInt64).toNat = 5000000 := rfl
       have h2 : (1500000 : UInt64).toNat = 1500000 := rfl
       omega
-    · simp only [receiptClose, CloseWithTombstone.toCloseHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
+    · simp only [receiptClose, List.mem_cons, List.not_mem_nil, or_false] at hp
       rcases hp with rfl | rfl
       · exact {
           writable := (fun _ => by decide), signer := (fun h => by cases h)
@@ -313,12 +306,11 @@ private theorem receiptClose_exec_step (ixs : List CompiledIx) :
           writable := (fun _ => by decide), signer := (fun _ => by decide), owner := trivial
           minSize := (fun h => absurd h (by decide)), magic := (fun _ _ h => by cases h)
           tag := (fun _ _ h => by cases h), lamports := (fun h => nomatch h) }
-    · simp only [receiptClose, CloseWithTombstone.toCloseHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
+    · simp only [receiptClose, List.mem_cons, List.not_mem_nil, or_false] at hp
       exact hp ▸ by decide
-  obtain ⟨post, hOk, hEnc⟩ := (receiptClose.toCloseHandler.verify_prefix_noClock receiptClose_safe receiptClose_bounded
+  obtain ⟨post, hOk, hEnc⟩ := (receiptClose.verify_prefix_noClock receiptClose_safe receiptClose_bounded
     (StrictInput.Prefix.ofLocal 2 hSetup) Err.invalidAccountData STACK_MEM_HI (by decide)).valid.success
-    ((receiptClose.toCloseHandler.toClose.enabled receiptClose_safe (prefixIndex 2 (by decide)) 0).mpr
-      ⟨[(0, TOMBSTONE_CLOSED)], hEval⟩)
+    ((receiptClose.toClose.enabled receiptClose_safe (prefixIndex 2 (by decide)) 0).mpr hEval)
   rw [runIx_close_eq, serializeTxWithCpi_default,
     show receiptCloseEntry ACC_MEM_LO (serializeTx initChain closeMetas [aliceKey] ByteArray.empty closePid) =
       .ok () post from hOk]
@@ -326,16 +318,14 @@ private theorem receiptClose_exec_step (ixs : List CompiledIx) :
   refine congrArg some (by
     congr 1
     funext k
-    have hMid := receiptClose.toCloseHandler.midTx_preserved (prefixIndex 2 (by decide)) 0 hEval
-    have hMeta := (receiptClose.toCloseHandler.model x 0).metadata initChain.acctOrEmpty receiptKey
-    have hApplyR : (receiptClose.toCloseHandler.model x 0).apply initChain.acctOrEmpty receiptKey = midReceiptAcct :=
-      chainAcct_ext hMeta.1 hMid.1 hMid.2.1 (hMid.2.2.2.trans (by decide)) hMeta.2.2.1
-    have hApplyA : (receiptClose.toCloseHandler.model x 0).apply initChain.acctOrEmpty aliceKey = midAliceAcct := by
-      unfold VerifiedCloseHandler.model Query.Close.model Query.Close.contract
-      rw [show receiptClose.toCloseHandler.toClose.eval x 0 = .ok [(0, TOMBSTONE_CLOSED)] from hEval]
-      simp [Contract.apply, Contract.words, x, Query.inputs, prefixIndex, closeMetas, initChain, mkTwoChain,
-        initReceiptAcct, initAliceAcct, midAliceAcct, Chain.acctOrEmpty, receiptClose,
-        CloseWithTombstone.toCloseHandler, VerifiedCloseHandler.toClose, alice_ne_receipt]
+    have hApplyR : receiptClose.after x 0 initChain.acctOrEmpty receiptKey = midReceiptAcct :=
+      (receiptClose.after_target (x := x) initChain.acctOrEmpty hEval rfl).trans rfl
+    have hApplyA : receiptClose.after x 0 initChain.acctOrEmpty aliceKey = midAliceAcct := by
+      unfold VerifiedCloseHandler.after Query.Close.after Query.Close.model
+      rw [show receiptClose.toClose.eval x 0 = .ok () from hEval]
+      simp [Contract.released, Query.Close.contract, Contract.apply, x, Query.inputs, prefixIndex, closeMetas,
+        initChain, mkTwoChain, initReceiptAcct, initAliceAcct, midAliceAcct, Chain.acctOrEmpty, receiptClose,
+        VerifiedCloseHandler.toClose, alice_ne_receipt]
     have hk := commitIx_two_eq hEnc k
     dsimp only [commitIx] at hk
     rw [hk, hApplyR, hApplyA]
@@ -403,7 +393,7 @@ private theorem rentValid_default {pre post : ChainAcct}
   simp [RentStateTransitionValid, rentStateTransitionValid, hMin]
 private theorem revivedReceipt_rentValid :
     RentStateTransitionValid initChain.rent initReceiptAcct revivedReceiptAcct := by
-  have hSz : revivedReceiptAcct.data.size = 16 := by decide
+  have hSz : revivedReceiptAcct.data.size = 0 := rfl
   have hL : revivedReceiptAcct.lamports.toNat = 1100000 := rfl
   exact rentValid_default (by omega) (by omega)
 private theorem revivedAlice_rentValid :
@@ -411,16 +401,19 @@ private theorem revivedAlice_rentValid :
   have hSz : revivedAliceAcct.data.size = 0 := rfl
   have hL : revivedAliceAcct.lamports.toNat = 5400000 := rfl
   exact rentValid_default (by omega) (by omega)
-/-- **Witness 1 (Mid-Tx 0-Lamport Preservation)** -/
-theorem close_midTx_keeps_zero_lamport_account :
-    ∃ cMid aMid, runIx (mkTestMsg [ixClose, ixTransfer]) initChain ixClose = some cMid ∧
-      cMid.accts receiptKey = some aMid ∧ aMid.owner = closePid ∧ aMid.lamports = 0 ∧
-      aMid.data.size = 16 ∧ byteArrayReadU64 aMid.data 0 = TOMBSTONE_CLOSED ∧
-      byteArrayReadU64 aMid.data 8 = PAYLOAD_WORD ∧ cMid.accts aliceKey = some midAliceAcct :=
-  ⟨midChain, midReceiptAcct, receiptClose_exec_step [ixClose, ixTransfer],
-    two_fst _ _, rfl, rfl, by decide, by decide, by decide, two_snd alice_ne_receipt⟩
-/-- **Witness 2 (Rent-Valid Same-Tx Revival `[close, SystemProgram::Transfer]`)** -/
-theorem close_then_transfer_revives_account :
+/-- **Witness 1**: right after the close, inside the transaction, the address looks like one that was never used. -/
+theorem close_midTx_address_empty :
+    ∃ cMid, runIx (mkTestMsg [ixClose, ixTransfer]) initChain ixClose = some cMid ∧
+      cMid.acctOrEmpty receiptKey =
+        { key := receiptKey, owner := Pubkey.zero, lamports := 0, data := ByteArray.empty } ∧
+      cMid.accts aliceKey = some midAliceAcct :=
+  ⟨midChain, receiptClose_exec_step [ixClose, ixTransfer], by
+    unfold Chain.acctOrEmpty
+    rw [show midChain.accts receiptKey = some midReceiptAcct from two_fst _ _]
+    rfl, two_snd alice_ne_receipt⟩
+/-- **Witness 2**: `[close, SystemProgram::Transfer]`, a transaction that the rent rule allows. The address has lamports
+    again, but nothing of the old record: no data, and the program does not own it. -/
+theorem close_then_transfer_leaves_plain_account :
     let msg := mkTestMsg [ixClose, ixTransfer]
     let cFinal := runTx msg initChain
     SanitizedTx verifySigTest testMsgBytes initChain msg testSigs ∧
@@ -428,9 +421,8 @@ theorem close_then_transfer_revives_account :
     RentStateTransitionValid initChain.rent initAliceAcct revivedAliceAcct ∧
     (∃ cPre, InTxTrace closePid receiptCloseEntry testOffCurve testOffCurve (fun k => k = aliceKey) initChain cPre ∧
       cFinal = reapZeroLamportAccounts cPre) ∧
-    (∃ aFinal, cFinal.accts receiptKey = some aFinal ∧ aFinal.owner = closePid ∧ aFinal.lamports = 1100000 ∧
-      aFinal.data.size = 16 ∧ byteArrayReadU64 aFinal.data 0 = TOMBSTONE_CLOSED ∧
-      byteArrayReadU64 aFinal.data 8 = PAYLOAD_WORD) ∧ cFinal.accts aliceKey = some revivedAliceAcct := by
+    (∃ aFinal, cFinal.accts receiptKey = some aFinal ∧ aFinal.owner = Pubkey.zero ∧ aFinal.lamports = 1100000 ∧
+      aFinal.data = ByteArray.empty) ∧ cFinal.accts aliceKey = some revivedAliceAcct := by
   intro msg cFinal
   have hSan := mkTestMsg_sanitized [ixClose, ixTransfer] (fun _ h => by
     simp only [List.mem_cons, List.not_mem_nil, or_false] at h
@@ -448,7 +440,7 @@ theorem close_then_transfer_revives_account :
       (fun _ _ _ _ _ _ _ _ hRun => systemTransferExtExec_sound hRun) [ixClose, ixTransfer] initChain revivedChain hIxs,
       hFinalEq⟩,
     ⟨revivedReceiptAcct, hFinalEq ▸ reapZeroLamportAccounts_accts_some.mpr ⟨two_fst _ _, by decide⟩,
-      rfl, rfl, by decide, by decide, by decide⟩,
+      rfl, rfl, rfl⟩,
     hFinalEq ▸ reapZeroLamportAccounts_accts_some.mpr ⟨two_snd alice_ne_receipt, by decide⟩⟩
 /-- **Witness 3 (End-of-Tx Reclamation `[close]`)**: single-ix close reaps `receiptKey` to `none` at tx end. -/
 theorem close_single_ix_reaped_at_tx_end :
@@ -471,43 +463,44 @@ theorem close_single_ix_reaped_at_tx_end :
     hSan testCrypto (defaultCpiHandler_satisfies_cpiPolicyAgave closePid),
     hFinalEq ▸ reapZeroLamportAccounts_accts_none_of_zero (a := midReceiptAcct) (two_fst _ _) rfl,
     hFinalEq ▸ reapZeroLamportAccounts_accts_some.mpr ⟨two_snd alice_ne_receipt, by decide⟩⟩
-private theorem tombstone_rejects_second_close (c : Chain) (rLam aLam : UInt64)
-    (hR : c.accts receiptKey = some ⟨receiptKey, closePid, rLam, closedReceiptData, false⟩)
+private theorem second_close_rejected (c : Chain) (rLam aLam : UInt64)
+    (hR : c.accts receiptKey = some ⟨receiptKey, Pubkey.zero, rLam, ByteArray.empty, false⟩)
     (hA : c.accts aliceKey = some ⟨aliceKey, systemProgId, aLam, ByteArray.empty, false⟩) :
     ∀ post, receiptCloseEntry ACC_MEM_LO
       (serializeTxWithCpi c closeMetas [aliceKey] ByteArray.empty closePid defaultCpiHandler) ≠ .ok () post := by
   intro post hOk
-  have hSetup := closeSetup_of_chain c closedReceiptData rLam aLam hR hA (by decide)
-  have hMagic : byteArrayReadU64 (c.acctOrEmpty receiptKey).data 0 = RECEIPT_MAGIC :=
-    ((receiptClose.toCloseHandler.backward_ok_prefix receiptClose_bounded hSetup.slots
+  have hSetup := closeSetup_of_chain c ByteArray.empty rLam aLam Pubkey.zero hR hA (by decide)
+  have hOwner : (c.acctOrEmpty receiptKey).owner = closePid :=
+    ((receiptClose.backward_ok_prefix receiptClose_bounded hSetup.slots
       defaultCpiHandler STACK_MEM_HI Err.invalidAccountData (by decide)
       (fun _ => hSetup.nonDup _) (noClock_exec _) hOk).2.1 (0, receiptSpec)
-      (by simp [receiptClose, CloseWithTombstone.toCloseHandler])).magic 0 RECEIPT_MAGIC rfl
-  unfold Chain.acctOrEmpty at hMagic
-  rw [hR] at hMagic
-  exact (by decide : byteArrayReadU64 closedReceiptData 0 ≠ RECEIPT_MAGIC) hMagic
+      (by simp [receiptClose])).owner
+  unfold Chain.acctOrEmpty at hOwner
+  rw [hR] at hOwner
+  exact (by decide : Pubkey.zero ≠ closePid) hOwner
 /-- Error code of a run, `none` if it succeeds. -/
 private def errorOf : SvmStep Unit → Option UInt64
   | .ok _ _ => none
   | .err code _ => some code
-/-- The second close fails for two different reasons. Directly after the first one the receipt has no lamports;
-    after a transfer it has lamports again, and the closed marker is in the way. -/
+/-- The second close fails with the same error directly after the first one and after a transfer has put lamports
+    back: the program does not own the account. -/
 theorem second_close_errors :
     errorOf (receiptCloseEntry ACC_MEM_LO (serializeTxWithCpi midChain closeMetas [aliceKey]
-      ByteArray.empty closePid defaultCpiHandler)) = some Err.accountNotRentExempt ∧
+      ByteArray.empty closePid defaultCpiHandler)) = some Err.illegalOwner ∧
     errorOf (receiptCloseEntry ACC_MEM_LO (serializeTxWithCpi revivedChain closeMetas [aliceKey]
-      ByteArray.empty closePid defaultCpiHandler)) = some Err.invalidAccountData := by
+      ByteArray.empty closePid defaultCpiHandler)) = some Err.illegalOwner := by
   decide +kernel
-/-- **Witness 4 (Tombstone Safety Contrast)**: `[close, close]` and `[close, transfer, close]` reject and roll back. -/
-theorem tombstone_blocks_sameTx_reaccept :
+/-- **Witness 4**: the program does not accept the closed record again. `[close, close]` and `[close, transfer, close]`
+    are rejected and rolled back. -/
+theorem closed_record_not_accepted_again :
     (∀ post, receiptCloseEntry ACC_MEM_LO (serializeTxWithCpi midChain closeMetas [aliceKey]
       ByteArray.empty closePid defaultCpiHandler) ≠ .ok () post) ∧
     (∀ post, receiptCloseEntry ACC_MEM_LO (serializeTxWithCpi revivedChain closeMetas [aliceKey]
       ByteArray.empty closePid defaultCpiHandler) ≠ .ok () post) ∧
     runTx (mkTestMsg [ixClose, ixClose]) initChain = initChain ∧
     runTx (mkTestMsg [ixClose, ixTransfer, ixClose]) initChain = initChain := by
-  have hRejMid := tombstone_rejects_second_close midChain 0 6500000 (two_fst _ _) (two_snd alice_ne_receipt)
-  have hRejRev := tombstone_rejects_second_close revivedChain 1100000 5400000 (two_fst _ _) (two_snd alice_ne_receipt)
+  have hRejMid := second_close_rejected midChain 0 6500000 (two_fst _ _) (two_snd alice_ne_receipt)
+  have hRejRev := second_close_rejected revivedChain 1100000 5400000 (two_fst _ _) (two_snd alice_ne_receipt)
   have hExecNone : ∀ ixs c, (∀ post, receiptCloseEntry ACC_MEM_LO (serializeTxWithCpi c closeMetas [aliceKey]
       ByteArray.empty closePid defaultCpiHandler) ≠ .ok () post) → runIx (mkTestMsg ixs) c ixClose = none := by
     intro ixs c hRej

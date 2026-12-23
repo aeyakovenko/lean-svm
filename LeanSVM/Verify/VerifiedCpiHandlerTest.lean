@@ -1427,7 +1427,6 @@ def demoClose : VerifiedCloseHandler (Fin 2) 0 Unit Unit where
   distinct := [(0, 1)]
   read     := Pure.pure ()
   compute  := fun _ _ => Pure.pure ()
-  fields   := fun _ _ _ => Writes.put 0 0 Writes.nil
   event    := fun _ _ _ lam => ⟨99, lam, 0, 0, 0⟩
 
 @[inline] def demoCloseEntry (input : Ptr) : SolanaM Unit :=
@@ -1442,7 +1441,6 @@ theorem demoClose_bounded : demoClose.toClose.Bounded :=
 theorem demoClose_safe : demoClose.toClose.Safe :=
   demoClose.safe (specT := receiptSpec) (specD := destSpec) (Or.inl (by simp [demoClose]))
     (by simp [demoClose]) rfl rfl (by simp [demoClose]) rfl
-    (fun _ _ _ _ _ _ _ _ _ => fits_put0 (by decide) _)
 
 private def receiptKey : Pubkey := ⟨41, 0, 0, 0⟩
 private def destKey : Pubkey := ⟨42, 0, 0, 0⟩
@@ -1471,7 +1469,8 @@ private theorem mkCloseSetup (receiptData : ByteArray) (hSz : receiptData.size �
 
 /-- **Positive Non-Vacuity Close + Rent Refund Witness**:
     On a real 2-account `LocalTxSetup`, `demoCloseEntry` succeeds, reaps `receiptKey` to `none`,
-    credits `destKey` with `500 + 2000 = 2500` lamports, and clears `receiptKey`'s magic word to `0`! -/
+    credits `destKey` with `500 + 2000 = 2500` lamports, and nothing is left at `receiptKey` right after the
+    instruction. -/
 theorem demoClose_nonvacuous_ok :
     let c := mkCloseChain (u64Data RECEIPT_MAGIC)
     let next := executeChainTxn c closePid demoCloseEntry closeMetas [destKey] ByteArray.empty
@@ -1480,20 +1479,22 @@ theorem demoClose_nonvacuous_ok :
       .ok () post) ∧
     next.accts receiptKey = none ∧
     next.accts destKey = some { key := destKey, owner := systemProgId, lamports := 2500, data := ByteArray.empty } ∧
-    byteArrayReadU64 ((demoClose.model x 0).apply c.acctOrEmpty receiptKey).data 0 = 0 := by
+    demoClose.after x 0 c.acctOrEmpty receiptKey =
+      { key := receiptKey, owner := Pubkey.zero, lamports := 0, data := ByteArray.empty } := by
   let c := mkCloseChain (u64Data RECEIPT_MAGIC)
   let P : StrictInput.Prefix 2 c closeMetas [destKey] ByteArray.empty closePid :=
     StrictInput.Prefix.ofLocal 2 (mkCloseSetup (u64Data RECEIPT_MAGIC) (by decide) [destKey])
   let x := Query.inputs c closeMetas [destKey] ByteArray.empty closePid (prefixIndex 2 (by decide))
-  have hVal : (demoClose.model x 0).Validates (fun _ _ => False) ⟨closePid, closeMetas, [destKey]⟩ c
+  have hVal : (demoClose.model x 0).ValidatesTo (demoClose.after x 0 c.acctOrEmpty)
+      (fun _ _ => False) ⟨closePid, closeMetas, [destKey]⟩ c
       (demoCloseEntry ACC_MEM_LO (serializeTx c closeMetas [destKey] ByteArray.empty closePid)) :=
     (demoClose.verify_prefix_noClock demoClose_safe demoClose_bounded P Err.invalidAccountData
       STACK_MEM_HI (by decide)).valid
-  have hEval : demoClose.eval x 0 = .ok [(0, 0)] := by
+  have hEval : demoClose.eval x 0 = .ok () := by
     rw [VerifiedCloseHandler.eval, Query.Close.eval_ok]
     refine ⟨by decide, by simp [x, Query.inputs, prefixIndex, closeMetas, c, mkCloseChain, acctFromList,
       closeAccts, Chain.acctOrEmpty, receiptKey, destKey, demoClose, VerifiedCloseHandler.toClose],
-      (), ?_, (), rfl, rfl⟩
+      (), ?_, (), rfl⟩
     rw [VerifiedCloseHandler.toClose, guardedRead_eval_ok_iff]
     refine ⟨fun p hp => ?_, fun p hp => ?_, rfl⟩
     · simp only [demoClose, List.mem_cons, List.not_mem_nil, or_false] at hp
@@ -1520,22 +1521,20 @@ theorem demoClose_nonvacuous_ok :
       subst hp
       decide
   have hEn : (demoClose.model x 0).Enabled (fun _ _ => False) ⟨closePid, closeMetas, [destKey]⟩ c.acctOrEmpty :=
-    (demoClose.toClose.enabled demoClose_safe (prefixIndex 2 (by decide)) 0).mpr ⟨[(0, 0)], hEval⟩
+    (demoClose.toClose.enabled demoClose_safe (prefixIndex 2 (by decide)) 0).mpr hEval
   obtain ⟨post, hOk, _⟩ := hVal.success hEn
-  have hOut := Contract.refines hVal
+  have hOut := Contract.ValidatesTo.refines (fun _ =>
+    demoClose.toClose.after_sameLive (prefixIndex 2 (by decide)) 0 hEval) hVal
   have hLive : (c.acctOrEmpty (x.key demoClose.dest)).lamports +
       (c.acctOrEmpty (x.key demoClose.target)).lamports ≠ 0 := by
     simp [x, Query.inputs, prefixIndex, closeMetas, c, mkCloseChain, acctFromList, closeAccts,
       Chain.acctOrEmpty, receiptKey, destKey, demoClose]
-  obtain ⟨_, hReap, hDest, _, hData⟩ :=
+  obtain ⟨_, hReap, hDest⟩ :=
     demoClose.outcome_reclaimed demoClose_safe (prefixIndex 2 (by decide)) 0 hEval hLive hOut
   refine ⟨⟨post, hOk⟩, hReap, ?_, ?_⟩
   · simpa [x, Query.inputs, prefixIndex, closeMetas, c, mkCloseChain, acctFromList, closeAccts,
       Chain.acctOrEmpty, receiptKey, destKey, demoClose] using hDest
-  · have hData' : ((demoClose.model x 0).apply c.acctOrEmpty receiptKey).data =
-        ((Contract.words receiptKey [(0, 0)]).apply c.acctOrEmpty receiptKey).data := hData
-    rw [hData', words_apply_one]
-    exact Contract.byteArrayReadU64_patch_u64 (by decide)
+  · exact (demoClose.after_target (x := x) c.acctOrEmpty hEval rfl).trans rfl
 
 /-- **Close Rejection Witness 1 (Missing Signer, Arbitrary `VerifyCpiHandler`)**:
     Omitting `destKey` from `signers` causes `demoCloseEntry` to reject for ANY `VerifyCpiHandler`. -/

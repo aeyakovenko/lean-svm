@@ -6,9 +6,9 @@ import LeanSVM.Svm.WitnessKit
 
 Concrete tests for `lean-svm#128` `#35` (Silent Close `VerifiedCloseHandlerSilent`, emitting
 ZERO log events!) and `#36` (`zeroFillWrites`, `condQuery`, `whenQuery`):
-1. Concrete `VerifiedCloseHandlerSilent` closing a program-owned account with `zeroFillWrites`
-   clearing bytes `0..24` (`3` words), draining lamports to `dest`, and preserving `logs = []`!
-2. Concrete verification of `verify_close_silent` (`Contract.Validates`), `backward_ok`,
+1. Concrete `VerifiedCloseHandlerSilent` closing a program-owned account, draining lamports to `dest`, and
+   preserving `logs = []`!
+2. Concrete verification of `verify_close_silent` (`Contract.ValidatesTo`), `backward_ok`,
    `apply_zeroFillWrites_word`, `apply_zeroFillWrites_other_byte`, `condQuery_eval`, and
    `whenQuery_eval`.
 -/
@@ -31,7 +31,7 @@ private def targetSpec : AccountSpec (Fin 2) :=
 private def destSpec : AccountSpec (Fin 2) :=
   { writable := true }
 
-/-- Silent close handler (`#35`) using `zeroFillWrites` (`#36`) and `whenQuery` (`#36`). -/
+/-- Silent close handler (`#35`) using `whenQuery` (`#36`). -/
 def closeAccountSilent : VerifiedCloseHandlerSilent (Fin 2) 8 UInt64 Unit where
   target := 0
   dest := 1
@@ -43,7 +43,6 @@ def closeAccountSilent : VerifiedCloseHandlerSilent (Fin 2) 8 UInt64 Unit where
     whenQuery (flag != 0) (Query.check (m == MAGIC) (Err.custom 1))
     return m
   compute := fun _ _ => Query.Scalar.pure ()
-  fields := fun _ _ _ => zeroFillWrites 0 3 LeanSVM.Writes.nil
 
 theorem closeAccountSilent_bounded : closeAccountSilent.Bounded :=
   closeAccountSilent.bounded (fun p hp => by
@@ -65,8 +64,6 @@ theorem closeAccountSilent_bounded : closeAccountSilent.Bounded :=
 theorem closeAccountSilent_safe : closeAccountSilent.Safe :=
   closeAccountSilent.safe (specT := targetSpec) (specD := destSpec) (Or.inl (by simp [closeAccountSilent]))
     (by simp [closeAccountSilent]) rfl rfl (by simp [closeAccountSilent]) rfl
-    (fun _ _ _ _ _ _ _ _ _ =>
-      zeroFillWrites_fits (by decide) (by simp [targetSpec]) (fun _ hf => nomatch hf))
 
 private def mkTargetAcct : ChainAcct :=
   { key := kTarget, owner := kPid, lamports := 500_000,
@@ -92,8 +89,7 @@ private theorem closeSetup : LocalTxSetup closeChain closeMetas [] closeIx kPid 
   · exact Nat.zero_le _
 
 /-- Concrete witness: `closeAccountSilent` runs on a real `serializeTx` state, drains lamports
-    (`500_000 -> 0`, `1_000_000 -> 1_500_000`), zeroes bytes `0..24` while preserving word `@24`,
-    AND emits ZERO log events (`post.logs = []`)! -/
+    (`500_000 -> 0`, `1_000_000 -> 1_500_000`), AND emits ZERO log events (`post.logs = []`)! -/
 theorem closeAccountSilent_exec_zero_logs :
     let st := serializeTx closeChain closeMetas [] closeIx kPid
     let r := closeAccountSilent.entryNoClock Err.invalidAccountData ACC_MEM_LO st
@@ -119,8 +115,8 @@ theorem closeAccountSilent_exec_zero_logs :
   have hStEq : ({ S.slots.sPre with stackSp := st.stackSp } : SvmState) = st := rfl
   rw [hStEq] at hVal
   have hEv : closeAccountSilent.eval (Query.inputs closeChain closeMetas [] closeIx kPid
-      (prefixIndex 2 (by decide))) 0 = .ok (zeroFillWrites 0 3 LeanSVM.Writes.nil).words := by
-    refine (closeAccountSilent.toCloseModel.eval_ok _ 0 _).mpr ⟨by decide, by decide, MAGIC, ?_, (), rfl, rfl⟩
+      (prefixIndex 2 (by decide))) 0 = .ok () := by
+    refine (closeAccountSilent.toCloseModel.eval_ok _ 0).mpr ⟨by decide, by decide, MAGIC, ?_, (), rfl⟩
     refine (guardedRead_eval_ok_iff ..).mpr ⟨?_, ?_, ?_⟩
     · intro p hp
       simp only [closeAccountSilent, List.mem_cons, List.not_mem_nil, or_false] at hp
@@ -151,7 +147,10 @@ theorem closeAccountSilent_exec_zero_logs :
       rfl
   have hEx := closeAccountSilent.exact (c := closeChain) (ms := closeMetas) (sg := []) (ix := closeIx)
     (pid := kPid) closeAccountSilent_safe (prefixIndex 2 (by decide)) 0
-  have hIff := Exact.outcome_iff hEx (outcome_of_validates hVal)
+  have hIff := Exact.outcome_iff hEx (outcome_of_validatesTo (fun enabled =>
+    closeAccountSilent.toCloseModel.after_sameLive (prefixIndex 2 (by decide)) 0
+      ((closeAccountSilent.toCloseModel.enabled closeAccountSilent_safe (prefixIndex 2 (by decide)) 0).mp enabled))
+      hVal)
   have hOkB : (closeAccountSilent.eval (Query.inputs closeChain closeMetas [] closeIx kPid
       (prefixIndex 2 (by decide))) 0).isOk = true := by
     rw [hEv]
@@ -197,12 +196,11 @@ theorem closeAccountSilent_exec_zero_logs :
       dsimp only [closeAccountSilent, Query.Scalar.eval] at hBody
       refine ⟨post, rfl, ?_⟩
       rw [hBody]
-      simp only [SvmState.writeU64]
       rfl
   have hCom := hIff.2.2.2 hOkB
   refine ⟨hPostLogs, ?_, ?_⟩
   · rw [hCom]
-    exact closeAccountSilent.toCloseModel.reaped closeAccountSilent_safe (prefixIndex 2 (by decide)) 0 ⟨_, hEv⟩
+    exact closeAccountSilent.toCloseModel.reaped closeAccountSilent_safe (prefixIndex 2 (by decide)) 0 hEv
   · unfold Chain.acctOrEmpty
     change (match (commitStep closeChain ⟨kPid, closeMetas, []⟩
         (closeAccountSilent.entryNoClock Err.invalidAccountData ACC_MEM_LO st)).accts kDest with
@@ -211,7 +209,7 @@ theorem closeAccountSilent_exec_zero_logs :
     rw [hCom]
     have hMod : closeAccountSilent.model (Query.inputs closeChain closeMetas [] closeIx kPid
         (prefixIndex 2 (by decide))) 0 =
-        Query.Close.contract kTarget kDest 500_000 (.ok (zeroFillWrites 0 3 LeanSVM.Writes.nil).words) := by
+        Query.Close.contract kTarget kDest 500_000 (.ok ()) := by
       unfold VerifiedCloseHandlerSilent.model Query.Close.model
       change Query.Close.contract kTarget kDest 500_000
         (closeAccountSilent.eval (Query.inputs closeChain closeMetas [] closeIx kPid

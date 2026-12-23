@@ -109,7 +109,9 @@ theorem VerifiedCloseHandler.checked_result {sz hex}
     Contract.CheckedResult art xIn (h.model (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot)
       (fun _ _ => False) ⟨pid, ms, sg⟩ c :=
   (ptr.symm ▸ (h.verify_prefix safe bound S dupErr sp slot hLen time).valid).checked_result
-    art obs S.bounds
+    art obs S.bounds (fun enabled => h.toClose.after_sameLive (prefixIndex n hLen) slot
+      ((h.toClose.enabled safe (prefixIndex n hLen) slot).mp enabled))
+    (Contract.NoLonger.released (Contract.noLonger_apply _ _))
 
 end LeanSVM.Verify.VerifiedCpiHandler
 

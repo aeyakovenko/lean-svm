@@ -114,17 +114,17 @@ theorem runWithPda_reject_before_mutation {ι : Type} {l : Nat} (chk : PdaGate �
   rw [hMismatch] at hRun
   exact ⟨s1, hRun, hFrame, hMeta, by simp [commitStep, hRun]⟩
 
-/-- Generic `Contract.Validates` lifter: composes ANY validated body behind `chk` to validate
-    `guardContract (chk.matchesPda x) a` with zero boilerplate. -/
-theorem runWithPda_validates {ι : Type} {l : Nat} (chk : PdaGate ι)
+/-- Any validated body stays validated behind `chk`, with the PDA check added to the contract. `after` is the account
+    database right after the instruction. -/
+theorem runWithPda_validatesTo {ι : Type} {l : Nat} (chk : PdaGate ι)
     (body : UInt8 → Query.Cursor ι → SolanaM Unit) {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
-    {a : Contract} {pda : Pubkey → Pubkey → Prop} {sc : Scope} {c : Chain}
+    {a : Contract} {after : AccountDb} {pda : Pubkey → Pubkey → Prop} {sc : Scope} {c : Chain}
     (hDec : Query.Decodes l x p s) (hBnd : chk.bounded x)
     (hRoom : STACK_MEM_LO.toNat + 144 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hAlign : s.stackSp.toNat % 8 = 0) (hPtrs : chk.ptrsAbove p s.stackSp)
     (hBody : ∀ s1, chk.matchesPda x = true → MemStackOr s s1 (fun _ => False) → SameMeta s s1 →
-      s1.stackSp = s.stackSp - 144 → a.Validates pda sc c (body (chk.bump x) p s1)) :
-    (guardContract (chk.matchesPda x) a).Validates pda sc c (runWithPda chk body p s) := by
+      s1.stackSp = s.stackSp - 144 → a.ValidatesTo after pda sc c (body (chk.bump x) p s1)) :
+    (guardContract (chk.matchesPda x) a).ValidatesTo after pda sc c (runWithPda chk body p s) := by
   obtain ⟨s1, hRun, hFrame, hMeta, hSp, _⟩ := runWithPda_exec chk body hDec hBnd hRoom hAlign hPtrs
   rw [hRun]
   cases hM : chk.matchesPda x with
@@ -139,8 +139,20 @@ theorem runWithPda_validates {ι : Type} {l : Nat} (chk : PdaGate ι)
     | err hDis =>
       exact .err fun hEn => hDis hEn.2
     | ok hEn hEnc =>
-      refine .ok ⟨rfl, hEn⟩ ?_
-      simpa [guardContract, Contract.apply] using hEnc
+      exact .ok ⟨rfl, hEn⟩ hEnc
+
+/-- `runWithPda_validatesTo` for a body whose accounts right after the instruction are what its contract computes. -/
+theorem runWithPda_validates {ι : Type} {l : Nat} (chk : PdaGate ι)
+    (body : UInt8 → Query.Cursor ι → SolanaM Unit) {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState}
+    {a : Contract} {pda : Pubkey → Pubkey → Prop} {sc : Scope} {c : Chain}
+    (hDec : Query.Decodes l x p s) (hBnd : chk.bounded x)
+    (hRoom : STACK_MEM_LO.toNat + 144 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hAlign : s.stackSp.toNat % 8 = 0) (hPtrs : chk.ptrsAbove p s.stackSp)
+    (hBody : ∀ s1, chk.matchesPda x = true → MemStackOr s s1 (fun _ => False) → SameMeta s s1 →
+      s1.stackSp = s.stackSp - 144 → a.Validates pda sc c (body (chk.bump x) p s1)) :
+    (guardContract (chk.matchesPda x) a).Validates pda sc c (runWithPda chk body p s) :=
+  Contract.validatesTo_apply.mp (runWithPda_validatesTo chk body hDec hBnd hRoom hAlign hPtrs
+    fun s1 hit frame same sp => Contract.validatesTo_apply.mpr (hBody s1 hit frame same sp))
 
 /-- Parse the first `n` accounts, run the check, then the handler with the bump of the checked address. -/
 @[inline] def entryWithPda (n : Nat) (chk : PdaGate (Fin n)) (body : UInt8 → Query.Cursor (Fin n) → SolanaM Unit)
@@ -318,9 +330,8 @@ private theorem readLam_of_frame {ι : Type} {c : Chain} {ms : List TxAccMeta} {
   have eq := hWMem.readU64_outside hdr (off := ABI.accLamportsOffset) (by decide) (fun _ _ => id)
   exact (fwd_lamports ..).run.trans (congrArg (fun v => SvmStep.ok v w) (eq.trans info.2.2.2.2.2.1))
 
-/-- End-to-end `Contract.Validates` theorem for `VerifiedCloseHandlerSilent` behind `chk`:
-    rejects before any mutation on PDA mismatch and validates
-    `guardContract (chk.matchesPda x) ((h (chk.bump x)).model x slot)`. -/
+/-- End-to-end `ValidatesTo` theorem for `VerifiedCloseHandlerSilent` behind `chk`: rejects before any mutation on PDA
+    mismatch and validates `guardContract (chk.matchesPda x) ((h (chk.bump x)).model x slot)`. -/
 theorem verify_close_silent_withPda {ι α β : Type} {len : UInt64}
     {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     (chk : PdaGate ι) (h : UInt8 → VerifiedCloseHandlerSilent ι len α β)
@@ -335,16 +346,17 @@ theorem verify_close_silent_withPda {ι α β : Type} {len : UInt64}
     (time : ∀ s1, MemStackOr b.sPre s1 (fun _ => False) → s1.stackSp = sp - 144 →
       SameMeta b.sPre s1 → ∃ w, TxExecState (fun _ => False) clock s1 slot w) :
     let x := Query.inputs c ms sg ix pid index
-    (guardContract (chk.matchesPda x) ((h (chk.bump x)).model x slot)).Validates (fun _ _ => False) ⟨pid, ms, sg⟩ c
+    (guardContract (chk.matchesPda x) ((h (chk.bump x)).model x slot)).ValidatesTo
+      ((h (chk.bump x)).after x slot c.acctOrEmpty) (fun _ _ => False) ⟨pid, ms, sg⟩ c
       (runCloseSilentWithPda chk h clock (Query.slotCursor b index) { b.sPre with stackSp := sp }) := by
   let x := Query.inputs c ms sg ix pid index
   let st := { b.sPre with stackSp := sp }
   have hDec0 : Query.Decodes 0 x (Query.slotCursor b index) st :=
     Query.decodeSlots b index full (MemStackOr.refl b.sPre (fun _ => False)) (Nat.zero_le _)
   have hPtrs := chk.ptrsAbove_slotCursor b index full hRoom.2 hPdaBnd
-  refine runWithPda_validates chk (fun bump => (h bump).run clock) hDec0 hPdaBnd hRoom hAlign hPtrs
+  refine runWithPda_validatesTo chk (fun bump => (h bump).run clock) hDec0 hPdaBnd hRoom hAlign hPtrs
     fun s1 _ hFrame1 hMeta1 hSp1 => ?_
-  change ((h (chk.bump x)).model x slot).Validates _ _ _
+  change ((h (chk.bump x)).model x slot).ValidatesTo ((h (chk.bump x)).after x slot c.acctOrEmpty) _ _ _
     ((h (chk.bump x)).run clock (Query.slotCursor b index) s1)
   have safe := safe (chk.bump x)
   have bound := bound (chk.bump x)
@@ -360,31 +372,22 @@ theorem verify_close_silent_withPda {ι α β : Type} {len : UInt64}
     obtain ⟨t, hErr⟩ := hPerf
     rw [hErr]
     exact .err fun hEn => by
-      obtain ⟨fs, hFs⟩ := (h.toCloseModel.enabled safe index slot).mp hEn
+      have hFs := (h.toCloseModel.enabled safe index slot).mp hEn
       have hEv' : h.toCloseModel.eval x slot = .error e := hEv
       rw [hEv'] at hFs
       cases hFs
-  | ok fs =>
+  | ok =>
     rw [hEv] at hPerf
     dsimp only [VerifiedCloseHandlerSilent.PerformsSilent] at hPerf
-    rw [hPerf, wordStores_eq_local]
-    have hOk := (h.toCloseModel.enabled safe index slot).mpr ⟨fs, hEv⟩
-    obtain ⟨hNeKey, _, _, _, hFit⟩ := safe x slot fs hEv
-    let t1 := Contract.writeWords (b.dataPtr (index h.target)) w fs
-    have run1 := Contract.run_stores (b := b) (i := index h.target) (fields := fs) (st := w)
-      (full h.target) hFit (fwd_pure t1 ())
-    have enc1 := Contract.encode_words (s := ⟨pid, ms, sg⟩) (b := b) (i := index h.target) (fields := fs)
-      (full h.target) hFit hWMem (MemStackOr.stack_then hWMem run1.mem) rfl
-    have hEncode := Contract.encode_close (s := ⟨pid, ms, sg⟩) (b := b) (full h.target) (full h.dest)
-      hNeKey enc1 (MemStackOr.stack_then hWMem run1.mem) rfl
-    refine .ok hOk ?_
-    change Contract.Encodes c ⟨pid, ms, sg⟩ ((h.toCloseModel.model x slot).apply c.acctOrEmpty) _
-    unfold Query.Close.model
-    have hEv' : h.toCloseModel.eval x slot = .ok fs := hEv
+    rw [hPerf]
+    have hEv' : h.toCloseModel.eval x slot = .ok () := hEv
+    obtain ⟨hNeKey, _, _, _⟩ := safe x slot hEv'
+    refine .ok ((h.toCloseModel.enabled safe index slot).mpr hEv') ?_
+    unfold VerifiedCloseHandlerSilent.after Query.Close.after Query.Close.model
     rw [hEv']
-    exact hEncode
+    exact Contract.encode_closed_entry (s := ⟨pid, ms, sg⟩) (b := b) (full h.target) (full h.dest) hNeKey hWMem rfl
 
-/-- End-to-end `Contract.Validates` theorem for `VerifiedCloseHandler` (with event) behind `chk`. -/
+/-- End-to-end `ValidatesTo` theorem for `VerifiedCloseHandler` (with event) behind `chk`. -/
 theorem verify_close_withPda {ι α β : Type} {len : UInt64}
     {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     (chk : PdaGate ι) (h : UInt8 → VerifiedCloseHandler ι len α β)
@@ -399,16 +402,17 @@ theorem verify_close_withPda {ι α β : Type} {len : UInt64}
     (time : ∀ s1, MemStackOr b.sPre s1 (fun _ => False) → s1.stackSp = sp - 144 →
       SameMeta b.sPre s1 → ∃ w, TxExecState (fun _ => False) clock s1 slot w) :
     let x := Query.inputs c ms sg ix pid index
-    (guardContract (chk.matchesPda x) ((h (chk.bump x)).model x slot)).Validates (fun _ _ => False) ⟨pid, ms, sg⟩ c
+    (guardContract (chk.matchesPda x) ((h (chk.bump x)).model x slot)).ValidatesTo
+      ((h (chk.bump x)).after x slot c.acctOrEmpty) (fun _ _ => False) ⟨pid, ms, sg⟩ c
       (runCloseWithPda chk h clock (Query.slotCursor b index) { b.sPre with stackSp := sp }) := by
   let x := Query.inputs c ms sg ix pid index
   let st := { b.sPre with stackSp := sp }
   have hDec0 : Query.Decodes 0 x (Query.slotCursor b index) st :=
     Query.decodeSlots b index full (MemStackOr.refl b.sPre (fun _ => False)) (Nat.zero_le _)
   have hPtrs := chk.ptrsAbove_slotCursor b index full hRoom.2 hPdaBnd
-  refine runWithPda_validates chk (fun bump => (h bump).run clock) hDec0 hPdaBnd hRoom hAlign hPtrs
+  refine runWithPda_validatesTo chk (fun bump => (h bump).run clock) hDec0 hPdaBnd hRoom hAlign hPtrs
     fun s1 _ hFrame1 hMeta1 hSp1 => ?_
-  change ((h (chk.bump x)).model x slot).Validates _ _ _
+  change ((h (chk.bump x)).model x slot).ValidatesTo ((h (chk.bump x)).after x slot c.acctOrEmpty) _ _ _
     ((h (chk.bump x)).run clock (Query.slotCursor b index) s1)
   have safe := safe (chk.bump x)
   have bound := bound (chk.bump x)
@@ -422,37 +426,30 @@ theorem verify_close_withPda {ι α β : Type} {len : UInt64}
   | error e =>
     rw [hEv] at hPerf
     obtain ⟨t, hErr⟩ := hPerf
-    change (h.toClose.model x slot).Validates _ _ _ (h.toClose.run clock (Query.slotCursor b index) s1)
+    change (h.toClose.model x slot).ValidatesTo _ _ _ _ (h.toClose.run clock (Query.slotCursor b index) s1)
     rw [hErr]
     exact .err fun hEn => by
-      obtain ⟨fs, hFs⟩ := (h.toClose.enabled safe index slot).mp hEn
+      have hFs := (h.toClose.enabled safe index slot).mp hEn
       rw [hEv] at hFs
       cases hFs
-  | ok fs =>
+  | ok =>
     rw [hEv] at hPerf
     obtain ⟨ev, hRun⟩ := hPerf
-    change (h.toClose.model x slot).Validates _ _ _ (h.toClose.run clock (Query.slotCursor b index) s1)
-    rw [hRun, wordStores_eq_local]
-    have hOk := (h.toClose.enabled safe index slot).mpr ⟨fs, hEv⟩
-    obtain ⟨hNeKey, _, _, _, hFit⟩ := safe x slot fs hEv
-    let t1 := Contract.writeWords (b.dataPtr (index h.target)) w fs
-    let t2 := (t1.writeU64 (b.slotPtr (index h.dest) + ABI.accLamportsOffset)
-      ((x.acct h.dest).lamports + (x.acct h.target).lamports)).writeU64
-      (b.slotPtr (index h.target) + ABI.accLamportsOffset) 0
-    cases ev with
-    | mk v0 v1 v2 v3 v4 =>
-      change (h.toClose.model x slot).Validates _ _ _ (LeanSVM.log64 v0 v1 v2 v3 v4 t2)
-      dsimp only [LeanSVM.log64]
-      have run1 := Contract.run_stores (b := b) (i := index h.target) (fields := fs) (st := w)
-        (full h.target) hFit (fwd_pure t1 ())
-      have enc1 := Contract.encode_words (s := ⟨pid, ms, sg⟩) (b := b) (i := index h.target) (fields := fs)
-        (full h.target) hFit hWMem (MemStackOr.stack_then hWMem run1.mem) rfl
-      have hEncode := Contract.encode_close (s := ⟨pid, ms, sg⟩) (b := b) (full h.target) (full h.dest)
-        hNeKey enc1 (MemStackOr.stack_then hWMem run1.mem) rfl
-      refine .ok hOk ?_
-      unfold Query.Close.model
-      rw [hEv]
-      exact hEncode.of_mem_eq rfl
+    obtain ⟨hNeKey, _, _, _⟩ := safe x slot hEv
+    obtain ⟨tL, hLog, hMemL⟩ := Contract.logged ev.id ev.a ev.b ev.c ev.d (Contract.closedState
+      (b.slotPtr (index h.target)) (b.slotPtr (index h.dest))
+      ((x.acct h.dest).lamports + (x.acct h.target).lamports) w)
+    have hOut : h.toClose.run clock (Query.slotCursor b index) s1 = .ok () tL := by
+      rw [hRun]
+      unfold Query.Close.tail
+      rw [CheckedDispatch.bind_ok (Query.Close.release_run _ _ _ w)]
+      exact hLog.run
+    change (h.toClose.model x slot).ValidatesTo _ _ _ _ (h.toClose.run clock (Query.slotCursor b index) s1)
+    rw [hOut]
+    refine .ok ((h.toClose.enabled safe index slot).mpr hEv) ?_
+    unfold VerifiedCloseHandler.after Query.Close.after Query.Close.model
+    rw [hEv]
+    exact Contract.encode_closed_entry (s := ⟨pid, ms, sg⟩) (b := b) (full h.target) (full h.dest) hNeKey hWMem hMemL
 
 /-! #### 2b. Create Handler (`VerifiedCreateHandler`) with PDA Prefix -/
 

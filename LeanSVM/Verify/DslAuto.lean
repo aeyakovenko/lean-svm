@@ -111,7 +111,7 @@ scoped macro_rules
         | refine Or.inr ?_
           dsl_mem
       case fit => dsl_fits $h
-    | refine' ($h $args*).safe ?dist ?mem1 ?wr1 ?own1 ?mem2 ?wr2 ?fit
+    | refine' ($h $args*).safe ?dist ?mem1 ?wr1 ?own1 ?mem2 ?wr2
       case mem1 => dsl_mem
       case wr1 => rfl
       case own1 => rfl
@@ -123,7 +123,6 @@ scoped macro_rules
           dsl_mem
         | refine Or.inr ?_
           dsl_mem
-      case fit => dsl_fits $h
     | refine' ($h $args*).safe
         (tSpecs := fun i => ((($h $args*).specs.find? (·.1 == ($h $args*).targets i)).map (·.2)).getD {})
         ?dist ?mem ?wr ?own ?fit

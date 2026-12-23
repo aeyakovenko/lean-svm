@@ -106,6 +106,15 @@ theorem outcome_of_validates {c : Chain} {r : SvmStep Unit} (v : a.Validates pda
   | ok en bytes => exact ⟨iff_of_true rfl en, Contract.commit_eq bytes⟩
   | err h => exact ⟨iff_of_false Bool.false_ne_true h, rfl⟩
 
+/-- `outcome_of_validates` for a run whose accounts right afterwards are `after`, for example after a close. -/
+theorem outcome_of_validatesTo {c : Chain} {r : SvmStep Unit} {after : AccountDb}
+    (same : a.Enabled pda s c.acctOrEmpty → Contract.SameLive after (a.apply c.acctOrEmpty))
+    (v : a.ValidatesTo after pda s c r) :
+    a.Outcome pda s c (Contract.succeeded r) (commitStep c s r).accts := by
+  cases v with
+  | ok en bytes => exact ⟨iff_of_true rfl en, Contract.commit_eq_to (same en) bytes⟩
+  | err h => exact ⟨iff_of_false Bool.false_ne_true h, rfl⟩
+
 end ContractCombinators
 
 /-! ### 2. Arbitrary-Word-List Committed Readback & Forwarded Route Predicates -/
@@ -532,13 +541,13 @@ end VerifiedCpiHandler2
 
 /-! ### 4. Layer-2 `VerifiedCloseHandler` (Backed by `Query.Close`) -/
 
-/-- Declarative account-close handler: writes clearing/tombstone `fields` to `target`, drains
-    `target`'s lamports to `dest` (`target.lamports := 0`), and leaves `owner` and `data.size`
-    unchanged. Matches Agave semantics: `target` is reaped to `none` ONLY at end-of-transaction
-    (`commitTx` / `reapZeroLamportAccounts`) if no subsequent instruction in the same transaction
-    refunds lamports to `target`. Mid-transaction (`commitIx`), `target` stays alive at 0 lamports
-    with its program owner, written `fields`, and any uncleared data bytes intact (so callers
-    MUST clear/tombstone discriminator bytes in `fields` to defend against same-tx revival!). -/
+/-- Declarative account-close handler (`lean-svm#199`). After a successful close the address holds nothing: `dest`
+    has exactly the lamports of `target` more, and `target` has 0 lamports, no data and the System program as its
+    owner. This holds right after the instruction. So another instruction of the same transaction that sends
+    lamports to `target` does not bring the old record back.
+
+    The address is free again. A record that must be unique for good must not be closed. At an ordinary address
+    (not a PDA) the holder of its key can use it again, starting without data. -/
 structure VerifiedCloseHandler (ι : Type) (len : UInt64) (α β : Type) where
   target   : ι
   dest     : ι
@@ -547,16 +556,17 @@ structure VerifiedCloseHandler (ι : Type) (len : UInt64) (α β : Type) where
   errAlias : UInt64 := Err.invalidAccountData
   read     : Query ι len.toNat α
   compute  : α → UInt64 → Scalar β
-  fields   : α → UInt64 → β → LeanSVM.Writes
   event    : α → UInt64 → β → UInt64 → Event
 
 namespace VerifiedCloseHandler
 variable {ι α β : Type} {len : UInt64} (h : VerifiedCloseHandler ι len α β)
 @[inline] def toClose : Query.Close ι len α β :=
-  ⟨h.target, h.dest, guardedRead h.specs h.errAlias h.distinct h.read, h.compute, h.fields, h.event⟩
+  ⟨h.target, h.dest, guardedRead h.specs h.errAlias h.distinct h.read, h.compute, h.event⟩
 @[inline] def run (clock : SolanaM UInt64) (p : Query.Cursor ι) : SolanaM Unit := h.toClose.run clock p
-def eval (x : Query.Inputs ι) (slot : UInt64) : Except UInt64 Contract.Words := h.toClose.eval x slot
+def eval (x : Query.Inputs ι) (slot : UInt64) : Except UInt64 Unit := h.toClose.eval x slot
 def model (x : Query.Inputs ι) (slot : UInt64) : Contract := h.toClose.model x slot
+/-- The accounts right after a successful close, see `Query.Close.after`. -/
+def after (x : Query.Inputs ι) (slot : UInt64) (db : AccountDb) : AccountDb := h.toClose.after x slot db
 @[inline] def entry {n : Nat} (h : VerifiedCloseHandler (Fin n) len α β)
     (clock : SolanaM UInt64) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit := do
   let cur ← parsePrefixStrict n input dupErr
@@ -570,18 +580,14 @@ theorem bounded (hWf : ∀ p ∈ h.specs, p.2.WellFormed)
 theorem safe {specT specD : AccountSpec ι}
     (hDist : (h.target, h.dest) ∈ h.distinct ∨ (h.dest, h.target) ∈ h.distinct)
     (hMemT : (h.target, specT) ∈ h.specs) (hWrT : specT.writable = true) (hOwnT : specT.owner = .program)
-    (hMemD : (h.dest, specD) ∈ h.specs) (hWrD : specD.writable = true)
-    (hFields : ∀ x a slot b, len.toNat ≤ x.ix.size → (∀ p ∈ h.specs, p.2.Sat x p.1) →
-      (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → h.read.eval x = .ok a → (h.compute a slot).eval = .ok b →
-      Contract.Fits specT.minSize.toNat (h.fields a slot b).words) : h.toClose.Safe := by
-  intro x slot fs hOk
-  obtain ⟨hIx, _, a, hFull, b, hComp, rfl⟩ := (Query.Close.eval_ok ..).mp hOk
-  obtain ⟨hSatAll, hDistAll, hReadOk⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hFull
+    (hMemD : (h.dest, specD) ∈ h.specs) (hWrD : specD.writable = true) : h.toClose.Safe := by
+  intro x slot hOk
+  obtain ⟨_, _, a, hFull, _⟩ := (Query.Close.eval_ok ..).mp hOk
+  obtain ⟨hSatAll, hDistAll, _⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hFull
   have hSatT := hSatAll (h.target, specT) hMemT
   have hSatD := hSatAll (h.dest, specD) hMemD
   exact ⟨hDist.elim (fun hm => hDistAll _ hm) (fun hm => (hDistAll _ hm).symm),
-    hSatT.writable hWrT, hSatD.writable hWrD, by simpa [hOwnT, toClose] using hSatT.owner,
-    hSatT.fitsWords (hFields x a slot b hIx hSatAll hDistAll hReadOk hComp)⟩
+    hSatT.writable hWrT, hSatD.writable hWrD, by simpa [hOwnT, toClose] using hSatT.owner⟩
 /-- Existential-free backward post-specification for close handlers. -/
 def PostSpec (x : Query.Inputs ι) (slot : UInt64) (w post : SvmState) (target dest : AccountView) : Prop :=
   len.toNat ≤ x.ix.size ∧ (∀ q ∈ h.specs, q.2.Sat x q.1) ∧ (∀ q ∈ h.distinct, x.key q.1 ≠ x.key q.2) ∧
@@ -591,10 +597,9 @@ def PostSpec (x : Query.Inputs ι) (slot : UInt64) (w post : SvmState) (target d
   | .ok a =>
     match (h.compute a slot).eval with
     | .error _ => False
-    | .ok b =>
-      post.mem = (((Contract.writeWords (dataPtr target) w (h.fields a slot b).words).writeU64
-        (dest + ABI.accLamportsOffset) ((x.acct h.dest).lamports + (x.acct h.target).lamports)).writeU64
-        (target + ABI.accLamportsOffset) 0).mem
+    | .ok _ =>
+      post.mem = (Contract.closedState target dest
+        ((x.acct h.dest).lamports + (x.acct h.target).lamports) w).mem
 theorem backward_ok (bound : h.toClose.Bounded) {x : Query.Inputs ι} {cur : Query.Cursor ι}
     {s w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
     (packet : cur.ix.len.toNat = x.ix.size) (reads : len.toNat ≤ x.ix.size → Query.Decodes len.toNat x cur s)
@@ -609,22 +614,23 @@ theorem backward_ok (bound : h.toClose.Bounded) {x : Query.Inputs ι} {cur : Que
     obtain ⟨_, hErr⟩ := hPerf
     rw [show h.toClose.run clock cur s = .ok () post from hOk] at hErr
     cases hErr
-  | ok fs =>
+  | ok =>
     rw [hEv] at hPerf
     obtain ⟨ev, hRun⟩ := hPerf
-    obtain ⟨hIx, hNw, a, hFull, b, hComp, hFs⟩ := (h.toClose.eval_ok x slot fs).mp hEv
+    obtain ⟨hIx, hNw, a, hFull, b, hComp⟩ := (h.toClose.eval_ok x slot).mp hEv
     obtain ⟨hSat, hDist, hRead⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hFull
     rw [show h.toClose.run clock cur s = .ok () post from hOk] at hRun
-    have hTail := wordStores_ok_tail hRun.symm
-    unfold Query.Close.tail AccountView.setLamports Event.emit at hTail
-    simp only [Bind.bind, SolanaM.bind, rawStoreU64] at hTail
-    obtain ⟨tL, hLog, hMemL⟩ := Contract.logged ev.id ev.a ev.b ev.c ev.d _
-    rw [hLog.run] at hTail
-    cases hTail
+    obtain ⟨tL, hLog, hMemL⟩ := Contract.logged ev.id ev.a ev.b ev.c ev.d
+      (Contract.closedState (cur.slot h.toClose.target)
+      (cur.slot h.toClose.dest) ((x.acct h.toClose.dest).lamports + (x.acct h.toClose.target).lamports) w)
+    unfold Query.Close.tail Event.emit at hRun
+    simp only [Bind.bind, SolanaM.bind, Query.Close.release_run] at hRun
+    rw [hLog.run] at hRun
+    cases hRun
     refine ⟨hIx, hSat, hDist, hNw, ?_⟩
-    dsimp only [toClose] at hComp hFs
+    dsimp only [toClose] at hComp
     simp only [hRead, hComp]
-    simpa [toClose, hFs] using hMemL
+    exact hMemL
 theorem protects {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop} {ok : Bool}
     {result : Pubkey → Option ChainAcct} {owner : Pubkey} (x : Query.Inputs ι) (slot : UInt64)
     (step : (h.model x slot).Outcome pda s c ok result) (other : s.program ≠ owner)
@@ -638,22 +644,17 @@ theorem nonTarget_unchanged {c : Chain} {s : Scope} {pda : Pubkey → Pubkey →
   unfold model Query.Close.model
   cases h.toClose.eval x slot with
   | error => rfl
-  | ok fs =>
-    simp only [Query.Close.contract, Contract.apply, toClose, neT, neD, ↓reduceIte]
-    exact Query.Update2.words_other (x.key h.target) k fs c.acctOrEmpty neT
+  | ok => simp only [Query.Close.contract, Contract.apply, toClose, neT, neD, ↓reduceIte]
 theorem exact {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     (safe : h.toClose.Safe) (index : ι → Fin ms.length) (slot : UInt64) :
     let x := Query.inputs c ms sg ix pid index
     Exact (h.model x slot) ((h.eval x slot).isOk = true) (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
-  exact_of_enabled_iff (h.toClose.enabled safe index slot)
-/-- End-of-transaction rent-reclaim theorem: on an enabled close (when no subsequent instruction in
-    the same transaction refunds `target`), end-of-tx commit (`Contract.commit` / `commitTx`) reaps
-    `target` to `none`, credits `dest` with `dest.lamports + target.lamports`, and `h.model.apply`
-    gives `target`'s mid-transaction pre-reap state (`lamports = 0`, `data` patched by `fs`). -/
+  exact_of_enabled_iff ((h.toClose.enabled safe index slot).trans ⟨fun ok => ⟨(), ok⟩, fun ⟨_, ok⟩ => ok⟩)
+/-- At the end of the transaction the closed account is gone and `dest` has its lamports. -/
 theorem outcome_reclaimed {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
-    {pid : Pubkey} {ok : Bool} {result : Pubkey → Option ChainAcct} {fs : Contract.Words}
+    {pid : Pubkey} {ok : Bool} {result : Pubkey → Option ChainAcct}
     (safe : h.toClose.Safe) (index : ι → Fin ms.length) (slot : UInt64)
-    (hEv : h.eval (Query.inputs c ms sg ix pid index) slot = .ok fs)
+    (hEv : h.eval (Query.inputs c ms sg ix pid index) slot = .ok ())
     (hDestLive : (c.acctOrEmpty ((Query.inputs c ms sg ix pid index).key h.dest)).lamports +
       (c.acctOrEmpty ((Query.inputs c ms sg ix pid index).key h.target)).lamports ≠ 0)
     (step : (h.model (Query.inputs c ms sg ix pid index) slot).Outcome (fun _ _ => False)
@@ -661,78 +662,34 @@ theorem outcome_reclaimed {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {
     let x := Query.inputs c ms sg ix pid index
     ok = true ∧ result (x.key h.target) = none ∧
     result (x.key h.dest) = some
-      { x.acct h.dest with lamports := (x.acct h.dest).lamports + (x.acct h.target).lamports } ∧
-    ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).lamports = 0 ∧
-    ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).data =
-      ((Contract.words (x.key h.target) fs).apply c.acctOrEmpty (x.key h.target)).data := by
+      { x.acct h.dest with lamports := (x.acct h.dest).lamports + (x.acct h.target).lamports } := by
   let x := Query.inputs c ms sg ix pid index
-  have hOk : ok = true := step.1.mpr ((h.toClose.enabled safe index slot).mpr ⟨fs, hEv⟩)
+  have hOk : ok = true := step.1.mpr ((h.toClose.enabled safe index slot).mpr hEv)
   have hRes : result = (h.model x slot).commit ⟨pid, ms, sg⟩ c := by simpa [hOk] using step.2
-  obtain ⟨hNe, _, hWrD, _, _⟩ := safe x slot fs hEv
+  obtain ⟨hNe, _, hWrD, _⟩ := safe x slot hEv
   have hNe' : x.key h.dest ≠ x.key h.target := hNe.symm
-  have hEval : h.toClose.eval x slot = .ok fs := hEv
+  have hEval : h.toClose.eval x slot = .ok () := hEv
   have hDestApply : (h.model x slot).apply c.acctOrEmpty (x.key h.dest) =
       { x.acct h.dest with lamports := (x.acct h.dest).lamports + (x.acct h.target).lamports } := by
     unfold model Query.Close.model
     rw [hEval]
     simp only [Query.Close.contract, Contract.apply, toClose, hNe', ↓reduceIte]
-    rw [Query.Update2.words_other (x.key h.target) (x.key h.dest) fs c.acctOrEmpty hNe']
     rfl
-  refine ⟨hOk, hRes ▸ h.toClose.reaped safe index slot ⟨fs, hEv⟩, ?_, ?_, ?_⟩
-  · change result (x.key h.dest) = _
-    rw [hRes]
-    have hWrD' : metaIsWritable ms (x.key h.dest) = true := hWrD
-    simp only [Contract.commit, hWrD', ↓reduceIte, hDestApply, beq_iff_eq]
-    rw [ite_eq_right (show (x.acct h.dest).lamports + (x.acct h.target).lamports ≠ 0 from hDestLive)]
-  · change ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).lamports = 0
-    unfold model Query.Close.model
-    rw [hEval]
-    simp only [Query.Close.contract, Contract.apply, toClose, ↓reduceIte, Contract.words_lamports]
-    exact UInt64.sub_self _
-  · change ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).data = _
-    unfold model Query.Close.model
-    rw [hEval]
-    simp only [Query.Close.contract, Contract.apply, toClose, ↓reduceIte]
-    rfl
+  refine ⟨hOk, hRes ▸ h.toClose.reaped safe index slot hEv, ?_⟩
+  change result (x.key h.dest) = _
+  rw [hRes]
+  have hWrD' : metaIsWritable ms (x.key h.dest) = true := hWrD
+  simp only [Contract.commit, hWrD', ↓reduceIte, hDestApply, beq_iff_eq]
+  rw [ite_eq_right (show (x.acct h.dest).lamports + (x.acct h.target).lamports ≠ 0 from hDestLive)]
 
-/-- Mid-transaction (pre-reap) state of a close handler: before end-of-transaction reaping, `target`
-    retains its original `owner` and `data.size` at `lamports = 0`, with `data` patched ONLY by the
-    written `fields` (any uncleared bytes survive if a subsequent instruction in the same tx
-    credits lamports back to `target`!). -/
-theorem midTx_preserved {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
-    {pid : Pubkey} {fs : Contract.Words}
-    (index : ι → Fin ms.length) (slot : UInt64)
-    (hEv : h.eval (Query.inputs c ms sg ix pid index) slot = .ok fs) :
-    let x := Query.inputs c ms sg ix pid index
-    let preReap := (h.model x slot).apply c.acctOrEmpty (x.key h.target)
-    preReap.owner = (x.acct h.target).owner ∧
-    preReap.lamports = 0 ∧
-    preReap.data.size = (x.acct h.target).data.size ∧
-    preReap.data = ((Contract.words (x.key h.target) fs).apply c.acctOrEmpty (x.key h.target)).data := by
-  let x := Query.inputs c ms sg ix pid index
-  have hEval : h.toClose.eval x slot = .ok fs := hEv
-  have hMeta := (Contract.words (x.key h.target) fs).metadata c.acctOrEmpty (x.key h.target)
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · change ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).owner = _
-    unfold model Query.Close.model
-    rw [hEval]
-    simp only [Query.Close.contract, Contract.apply, toClose, ↓reduceIte]
-    exact hMeta.2.1
-  · change ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).lamports = 0
-    unfold model Query.Close.model
-    rw [hEval]
-    simp only [Query.Close.contract, Contract.apply, toClose, ↓reduceIte, Contract.words_lamports]
-    exact UInt64.sub_self _
-  · change ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).data.size = _
-    unfold model Query.Close.model
-    rw [hEval]
-    simp only [Query.Close.contract, Contract.apply, toClose, ↓reduceIte]
-    exact hMeta.2.2.2
-  · change ((h.model x slot).apply c.acctOrEmpty (x.key h.target)).data = _
-    unfold model Query.Close.model
-    rw [hEval]
-    simp only [Query.Close.contract, Contract.apply, toClose, ↓reduceIte]
-    rfl
+/-- Right after the instruction the closed account has 0 lamports, no data and the System program as its owner. -/
+theorem after_target {x : Query.Inputs ι} {slot : UInt64} (db : AccountDb)
+    (hEv : h.eval x slot = .ok ()) (same : x.acct h.target = db (x.key h.target)) :
+    h.after x slot db (x.key h.target) =
+      { db (x.key h.target) with owner := Pubkey.zero, lamports := 0, data := ByteArray.empty } := by
+  unfold after Query.Close.after Query.Close.model
+  rw [show h.toClose.eval x slot = .ok () from hEv]
+  simp only [Query.Close.contract, Contract.released, Contract.apply, toClose, ↓reduceIte, same, UInt64.sub_self]
 
 section ClosePrefix
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey} {n : Nat}
@@ -771,7 +728,8 @@ theorem verify_prefix (safe : h.toClose.Safe) (bound : h.toClose.Bounded)
     (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } slot w) :
     let idx := prefixIndex n hLen
     let x := Query.inputs c ms sg ix pid idx
-    Verified (h.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { S.slots.sPre with stackSp := sp }
+    Contract.VerifiedTo (h.model x slot) (h.after x slot c.acctOrEmpty) (fun _ _ => False) ⟨pid, ms, sg⟩ c
+      { S.slots.sPre with stackSp := sp }
       (h.entry clock dupErr ACC_MEM_LO) (Query.Close.dirty S.slots (idx h.target) (idx h.dest))
       (h.toClose.Written x slot (S.slots.slotPtr (idx h.target)) (S.slots.slotPtr (idx h.dest)) S.slots.sPre) :=
   h.toClose.verifySlots safe bound S.slots (prefixIndex n hLen) (fun j => S.full _ j.isLt) sp slot time (by
@@ -783,7 +741,8 @@ theorem verify_prefix_noClock (safe : h.toClose.Safe) (bound : h.toClose.Bounded
     (S : StrictInput.Prefix n c ms sg ix pid) (dupErr sp : UInt64) (hLen : n ≤ ms.length) :
     let idx := prefixIndex n hLen
     let x := Query.inputs c ms sg ix pid idx
-    Verified (h.model x 0) (fun _ _ => False) ⟨pid, ms, sg⟩ c { S.slots.sPre with stackSp := sp }
+    Contract.VerifiedTo (h.model x 0) (h.after x 0 c.acctOrEmpty) (fun _ _ => False) ⟨pid, ms, sg⟩ c
+      { S.slots.sPre with stackSp := sp }
       (h.entryNoClock dupErr ACC_MEM_LO) (Query.Close.dirty S.slots (idx h.target) (idx h.dest))
       (h.toClose.Written x 0 (S.slots.slotPtr (idx h.target)) (S.slots.slotPtr (idx h.dest)) S.slots.sPre) :=
   h.verify_prefix safe bound S dupErr sp 0 hLen (noClock_exec _)

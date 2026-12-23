@@ -356,7 +356,7 @@ theorem entryKeepsGiven {n : Nat} {known : Chain → Prop} (h : VerifiedCpiHandl
         decide)
   obtain rfl : value = c.slot := slot.trans now
   obtain ⟨count, enabled, accts⟩ := h.holds_of_ok safe bound dupErr bounds same time run fits
-  obtain ⟨fields, eq, closed⟩ := h.closed_of_model safe count enabled accts
+  obtain ⟨eq, closed⟩ := h.closed_of_model safe count enabled accts
   have acct : c.acctOrEmpty key = a := by simp [Chain.acctOrEmpty, get]
   have keys := keys_of_prefix (c := c) (sg := sg) (ix := ix) (pid := pid) count
   generalize inputs : Query.inputs c ms sg ix pid (prefixIndex n count) = x at eq closed keys
@@ -370,7 +370,7 @@ theorem entryKeepsGiven {n : Nat} {known : Chain → Prop} (h : VerifiedCpiHandl
   unfold Record
   rw [nowSlot]
   by_cases target : x.key h.target = key
-  · obtain ⟨_, _, v, read, new, compute, _⟩ := (Query.Close.eval_ok ..).mp eq
+  · obtain ⟨_, _, v, read, new, compute⟩ := (Query.Close.eval_ok ..).mp eq
     obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
     have old : x.acct h.target = a := by rw [look, target, acct]
     exact (never ms sg x c.slot v new ⟨c, kn, rfl, look⟩ (data.symm ▸ ok)

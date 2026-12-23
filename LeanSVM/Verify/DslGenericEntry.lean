@@ -180,7 +180,8 @@ private def entryExtraDecls : Array Name := #[
   -- Multi-target, branch, CPI, and close update engines
   ``Query.Update2.run, ``UpdateN.run, ``UpdateNEv.run,
   ``BranchUpdateN.run, ``BranchUpdateNEv.run,
-  ``Query.CpiUpdate2.run, ``Query.Close.run, ``Query.Close.tail, ``Query.Close.runNoClock,
+  ``Query.CpiUpdate2.run, ``Query.Close.run, ``Query.Close.tail, ``Query.Close.release, ``storePubkeyAt,
+  ``Query.Close.runNoClock,
   ``DslMultiWrite.emitTargets, ``DslMultiWrite.vec3, ``DslMultiWrite.vec4,
   ``DslBranch.vec1, ``DslBranch.vec2,
   ``DslBranch.condWrites, ``DslBranch.whenWrites, ``DslBranch.appendWrites,

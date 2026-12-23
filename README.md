@@ -122,12 +122,16 @@ Lean 4 Monomorphic LCNF (`Lean.Compiler.LCNF.monoExt`)
     distinct := [(CloseEscrow.escrow, CloseEscrow.dest)]
     read     := Query.word CloseEscrow.escrow 8
     compute  := fun bal _slot => requireEq bal 0 ERR_NONZERO
-    fields   := fun _ slot _ => Writes.put 0 0 (Writes.put 16 slot Writes.nil)
     event    := fun _ slot _ lam => ⟨7, lam, slot, 0, 0⟩
 
   def closeEscrowEntry (input : Ptr) : SolanaM Unit :=
     dsl_entry closeEscrow getClockSlot Err.invalidAccountData input
   ```
+
+  A close leaves nothing at the address: no lamports, no data, and the System program owns it again. Lamports sent
+  there later in the same transaction do not bring the old record back (`lean-svm#199`). The address is free
+  afterwards. A record that must be unique for good must not be closed, and at an ordinary address (not a PDA) the
+  holder of its key can use it again, starting without data.
 - [`LeanSVM/SBPF/`](LeanSVM/SBPF/) — Native sBPF v3 ISA encoder, Murmur3-32 hasher, disassembler, peephole & value-tracking optimizer, and ELF64 `.so` linker
 - [`LeanSVM/Compiler/`](LeanSVM/Compiler/) — `IR`, `Lower`, `Optimize`, `RegAlloc`, **`Validate`**, `CodeGen`, `Driver`, **`Certify`**, **`Proofs`**, **`LowerProofs`**, **`OptimizeProofs`**, **`OptimizeForwardProofs`**, **`OptimizeEndToEnd`**, **`ProgramRefinement`**, and **`CompileProofs`** (0 `sorry`, 0 `bv_decide`, strictly `[propext, Classical.choice, Quot.sound]`)
   - **Large fact tables (`CheckedRegFacts` / `CheckedNarrowFacts`)**: certify them block by block with
