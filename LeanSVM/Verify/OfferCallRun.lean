@@ -120,12 +120,12 @@ decreasing_by exact up hi
 
 /-- `work` of `stepBody` for a small calculation: in the loop body itself. -/
 @[inline, dsl_unroll] def inPlace (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
-    (_ : Ptr) (s : σ) (a : α) (g : γ) (leg : L) (answer : A) (row : μ) (p q : κ) : SolanaM ρ :=
-  (h.perAnswer.step s a g leg answer row p q).run
+    (_ : Ptr) (s : σ) (g : γ) (leg : L) (answer : A) (row : μ) (p q : κ) : SolanaM ρ :=
+  (h.perAnswer.step s g leg answer row p q).run
 
 /-- Pass over the answers, for one market. -/
 @[inline, dsl_unroll] def stepBody (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
-    (work : Ptr → σ → α → γ → L → A → μ → κ → κ → SolanaM ρ)
+    (work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ)
     (acc firstT firstM run i : UInt64) : SolanaM Unit := do
   let acc : AccountView := acc
   AccountView.requireNonDup acc h.reads.err
@@ -142,9 +142,8 @@ decreasing_by exact up hi
     let row ← h.perAnswer.row.run data
     let p ← h.perAnswer.position.run rt
     let q ← h.perAnswer.position.run rm
-    let a ← InMemory.load (α := α) (run + 96)
     let g ← InMemory.load (α := γ) (run + 288)
-    let v ← work (run + UInt64.ofNat (stackSize h)) (← InMemory.load (run + 192)) a g leg answer row p q
+    let v ← work (run + UInt64.ofNat (stackSize h)) (← InMemory.load (run + 192)) g leg answer row p q
     (h.perAnswer.marketWords v).emit data (pure ())
     (h.perAnswer.takerWords v).emit rt (pure ())
     (h.perAnswer.makerWords v).emit rm (pure ())

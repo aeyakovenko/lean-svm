@@ -70,10 +70,10 @@ structure Asks (n : Nat) (len : UInt64) (la : Nat) (α M P L A γ σ o : Type) w
 
 /-- What is done with each answer. It reads the market and the two positions with its own views: a pass must not load
 words it does not use. -/
-structure PerAnswer (lr lm : Nat) (α μ κ L A γ σ ρ : Type) where
+structure PerAnswer (lr lm : Nat) (μ κ L A γ σ ρ : Type) where
   row : View lm μ                            -- of a market
   position : View lr κ                       -- of a record of either table
-  step : σ → α → γ → L → A → μ → κ → κ → Scalar ρ
+  step : σ → γ → L → A → μ → κ → κ → Scalar ρ   -- what it needs of `read` is put into `σ` by `start`
   next : ρ → σ
   marketWords : ρ → LeanSVM.Writes
   takerWords : ρ → LeanSVM.Writes
@@ -100,7 +100,7 @@ structure AtEnd (lr : Nat) (α π γ σ τ φ : Type) where
 structure OfferCall (n : Nat) (len : UInt64) (la lr lm ll : Nat) (α M P L A γ σ o ρ τ φ π μ κ : Type) where
   reads : Reads n len lr lm ll α M P L
   asks : Asks n len la α M P L A γ σ o
-  perAnswer : PerAnswer lr lm α μ κ L A γ σ ρ
+  perAnswer : PerAnswer lr lm μ κ L A γ σ ρ
   atEnd : AtEnd lr α π γ σ τ φ
 
 /-- At most this many markets are traded in one call. -/
@@ -218,7 +218,7 @@ def place (t : Table n) (d : ByteArray) (id : UInt64) (key : Pubkey) : Except UI
       let new := put new (recAt t j + t.id.toNat) (.put 0 id .nil)
       return (j, new.set! (recAt t j + t.used.toNat) 1)
 
-def stepOne (x y : Query.Inputs (Fin n)) (a : α) (g : γ) (d : Done σ) (p : TrailEntry × Nat) :
+def stepOne (x y : Query.Inputs (Fin n)) (g : γ) (d : Done σ) (p : TrailEntry × Nat) :
     Except UInt64 (Done σ) := do
   let (e, i) := p
   if !h.traded x i then return d
@@ -227,7 +227,7 @@ def stepOne (x y : Query.Inputs (Fin n)) (a : α) (g : γ) (d : Done σ) (p : Tr
   let answer := h.asks.record.eval (ans.extract at_ (at_ + la))
   let (j, t) ← h.place h.reads.taker d.taker (h.idOf e) e.key
   let (k, m) ← h.place h.reads.maker d.maker (h.idOf e) e.key
-  let v ← (h.perAnswer.step d.state a g (h.legOf x i) answer (h.perAnswer.row.eval e.acct.data)
+  let v ← (h.perAnswer.step d.state g (h.legOf x i) answer (h.perAnswer.row.eval e.acct.data)
     (h.perAnswer.position.eval (record h.reads.taker t j)) (h.perAnswer.position.eval (record h.reads.maker m k))).eval
   return { taker := put t (recAt h.reads.taker j) (h.perAnswer.takerWords v)
            maker := put m (recAt h.reads.maker k) (h.perAnswer.makerWords v)
@@ -261,7 +261,7 @@ def sumOf (t : Table n) (d : ByteArray) (off : Nat) : Except UInt64 UInt64 :=
 `y` what the accounts hold after it. -/
 def after (x y : Query.Inputs (Fin n)) (b : Asked α σ) (g : γ) : Except UInt64 (List (Pubkey × ByteArray)) := do
   let tables : Done σ := ⟨(x.acct h.reads.taker.acc).data, (x.acct h.reads.maker.acc).data, [], 0, b.state⟩
-  let d ← x.rest.zipIdx.foldlM (h.stepOne x y b.read g) tables
+  let d ← x.rest.zipIdx.foldlM (h.stepOne x y g) tables
   let d := { d with state := ← (h.atEnd.settle d.state b.read g).eval }
   let d ← match h.atEnd.topUp with
     | none => pure d

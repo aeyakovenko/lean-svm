@@ -80,10 +80,10 @@ def asks : Asks 5 0 8 Read Asset UInt64 UInt64 UInt64 Unit UInt64 (UInt64 × UIn
 structure Bought where
   (spent userUnits quoterUnits : UInt64)
 
-def perAsset : PerAnswer 56 16 Read UInt64 UInt64 UInt64 UInt64 Unit UInt64 Bought where
+def perAsset : PerAnswer 56 16 UInt64 UInt64 UInt64 UInt64 Unit UInt64 Bought where
   row := pure 0                   -- nothing of the asset is needed again
   position := View.u64 48
-  step spent _ _ units price _ mine theirs := do
+  step spent _ units price _ mine theirs := do
     let cost ← checkedMul units price
     return ⟨← checkedAdd spent cost, ← checkedAdd mine units, ← checkedSub theirs units⟩
   next b := b.spent

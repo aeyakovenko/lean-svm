@@ -17,19 +17,11 @@ structure Top where
   (lock : UInt64)
   s : St
 
-@[inline, dsl_unroll] def saveRead (p : Ptr) (r : Read) : SolanaM Unit := do
-  storeU64 p 0 r.capT
-  storeU64 p 8 r.capM
-  storeU64 p 16 r.seq
-@[inline, dsl_unroll] def loadRead (p : Ptr) : SolanaM Read := return ⟨← loadU64 p 0, ← loadU64 p 8, ← loadU64 p 16⟩
-@[inline, dsl_unroll] def saveSt (p : Ptr) (s : St) : SolanaM Unit := do
-  storeU64 p 0 s.dT; storeU64 p 8 s.fT; storeU64 p 16 s.gT; storeU64 p 24 s.pT; storeU64 p 32 s.aT
-  storeU64 p 40 s.dM; storeU64 p 48 s.fM; storeU64 p 56 s.gM; storeU64 p 64 s.pM; storeU64 p 72 s.aM
-@[inline, dsl_unroll] def loadSt (p : Ptr) : SolanaM St := do
-  return ⟨← loadU64 p 0, ← loadU64 p 8, ← loadU64 p 16, ← loadU64 p 24, ← loadU64 p 32,
-    ← loadU64 p 40, ← loadU64 p 48, ← loadU64 p 56, ← loadU64 p 64, ← loadU64 p 72⟩
-@[reducible] instance storedRead : Stored Read := ⟨saveRead, loadRead⟩
-@[reducible] instance storedSt : Stored St := ⟨saveSt, loadSt⟩
+@[inline] instance : InMemory Read :=
+  InMemory.iso (fun x => (x.capT, x.capM, x.seq)) (fun (a, b, c) => ⟨a, b, c⟩) (fun _ => rfl)
+@[inline] instance : InMemory St :=
+  InMemory.iso (fun x => (x.dT, x.fT, x.gT, x.pT, x.aT, x.dM, x.fM, x.gM, x.pM, x.aM))
+    (fun (a, b, c, d, e, f, g, h, i, j) => ⟨a, b, c, d, e, f, g, h, i, j⟩) (fun _ => rfl)
 
 def holdings (account : Fin 5) : Table 5 :=
   { acc := account, first := 40, size := 104, count := 8, used := 0, id := 8, key := 16, accId := 0 }
@@ -69,8 +61,10 @@ def asks : Asks 5 0 8 Read UInt64 UInt64 UInt64 UInt64 Unit St (UInt64 × UInt64
   answerFirst := 8
   record := View.u64 0
 
-def perAnswer : PerAnswer Read UInt64 UInt64 UInt64 UInt64 Unit St Unit where
-  step _ _ _ _ _ _ _ _ := Scalar.pure ()
+def perAnswer : PerAnswer 104 240 UInt64 UInt64 UInt64 UInt64 Unit St Unit where
+  row := pure 0                  -- the step is written by hand below
+  position := pure 0
+  step _ _ _ _ _ _ _ := Scalar.pure ()
   next _ := ⟨0, 0, 0, 0, 0, 0, 0, 0, 0, 0⟩
   marketWords _ := .nil
   takerWords _ := .nil
@@ -114,13 +108,13 @@ def atEnd : AtEnd 104 Read Lock Unit St Top Sums where
   takerHead c := .put 0 c.capT .nil
   makerHead c := .put 0 c.capM .nil
 
-def core : OfferCall 5 0 8 104 240 8 Read UInt64 UInt64 UInt64 UInt64 Unit St (UInt64 × UInt64) Unit Top Sums Lock :=
+def core : OfferCall 5 0 8 104 240 8 Read UInt64 UInt64 UInt64 UInt64 Unit St (UInt64 × UInt64) Unit Top Sums Lock UInt64 UInt64 :=
   ⟨reads, asks, perAnswer, atEnd⟩
 
 /-! ### The loops -/
 
 @[noinline] def askOne (acc firstT firstM run i : UInt64) : SolanaM Unit :=
-  unroll_reached core [askBody, zeroAt, stackSize, storedRead, storedSt, saveRead, loadRead, saveSt, loadSt]
+  unroll_reached core [askBody, zeroAt, stackSize, InMemory.load, InMemory.store, InMemory.size]
     (askBody core acc firstT firstM run i)
 
 @[inline, dsl_unroll] def stepRaw (acc firstT firstM run i : UInt64) : SolanaM Unit := do
@@ -148,7 +142,7 @@ def core : OfferCall 5 0 8 104 240 8 Read UInt64 UInt64 UInt64 UInt64 Unit St (U
   storeU64 run 32 (used + 1)
 
 @[noinline] def stepOne (acc firstT firstM run i : UInt64) : SolanaM Unit :=
-  unroll_reached core [stepRaw, placeAt, findAt, storedRead, storedSt] (stepRaw acc firstT firstM run i)
+  unroll_reached core [stepRaw, placeAt, findAt, InMemory.load, InMemory.store, InMemory.size] (stepRaw acc firstT firstM run i)
 
 def askLoop (acc firstT firstM run i : UInt64) : SolanaM Unit := do
   if h : i ≥ 16 then return ()
@@ -169,7 +163,7 @@ termination_by (16 - i).toNat
 decreasing_by exact PassedWalk.up h
 
 @[noinline] def topOne (acc firstT firstM run i : UInt64) : SolanaM Unit :=
-  unroll_reached core [topBody, topOneRun, legAt, findAt, storedRead, storedSt, saveRead, loadRead, saveSt, loadSt]
+  unroll_reached core [topBody, topOneRun, legAt, findAt, InMemory.load, InMemory.store, InMemory.size]
     (topBody topUp core acc firstT firstM run i)
 
 def topLoop (acc firstT firstM run i : UInt64) : SolanaM Unit := do
@@ -189,8 +183,8 @@ decreasing_by exact PassedWalk.up h
 
 def entry (input : Ptr) : SolanaM Unit :=
   unroll_reached core [main, zeroAt, stackSize, words, LeanSVM.Verify.PassedWalk.sumAll,
-      LeanSVM.Verify.PassedWalk.saveKeys, storedRead, storedSt, saveRead, loadRead, saveSt, loadSt]
-    (main core askLoop stepLoop topLoop (fun slot data len => callQuoter (slot 2) (slot 3) data len)
+      LeanSVM.Verify.PassedWalk.saveKeys, InMemory.load, InMemory.store, InMemory.size]
+    (main core askLoop stepLoop topLoop (fun slot data len => callQuoter (slot 2) (slot 3) data len) 0
       LeanSVM.getClockSlot input)
 
 end CoreSpike
