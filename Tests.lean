@@ -111,6 +111,7 @@ import LeanSVM.Verify.TransactionVaultTest
 import LeanSVM.Verify.TransactionHandlerPdaTest
 import LeanSVM.Verify.HandlerMeetsPdaTest
 import LeanSVM.Verify.TransactionHandlerSignedTest
+import LeanSVM.Verify.SignedEntryWithTest
 import LeanSVM.Verify.TransactionHandlerSignedRunTest
 import LeanSVM.Verify.TransactionHandlerSignedWorksTest
 import LeanSVM.Verify.TransactionHandlerMintWorksTest
