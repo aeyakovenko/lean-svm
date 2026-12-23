@@ -27,11 +27,11 @@ class Stored (α : Type) where
 instance : Stored Unit := ⟨fun _ _ => pure (), fun _ => pure ()⟩
 instance : Stored UInt64 := ⟨fun p v => storeU64 p 0 v, fun p => loadU64 p 0⟩
 
-variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ φ : Type}
+variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ φ π : Type}
   [Stored α] [Stored σ] [Stored γ]
 
 /-- The position record with this id that holds the key, or `count`. -/
-@[inline] def findAt (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ) (t : Table n) (first id : UInt64)
+@[inline] def findAt (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π) (t : Table n) (first id : UInt64)
     (acc : AccountView) : SolanaM UInt64 := do
   let j ← findId first t.count (layout t.size t.used t.id) id 0
   if j < t.count then
@@ -47,7 +47,7 @@ termination_by (count - i).toNat
 decreasing_by exact up hi
 
 /-- The record of a position, taking a free one if there is none. -/
-@[inline] def placeAt (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ) (t : Table n) (first id : UInt64)
+@[inline] def placeAt (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π) (t : Table n) (first id : UInt64)
     (acc : AccountView) : SolanaM Ptr := do
   let j ← findAt h t first id acc
   if j < t.count then return first + j * t.size
@@ -64,20 +64,20 @@ decreasing_by exact up hi
     storeU64 r (t.key + 24) (← loadU64 key 24)
     return r
 
-@[inline] def legAt (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ) (run i : UInt64) : SolanaM L := do
+@[inline] def legAt (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π) (run i : UInt64) : SolanaM L := do
   h.reads.leg.run ((← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * UInt64.ofNat ll)
 
-@[inline, dsl_unroll] def zeroAt (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ) : Nat :=
+@[inline, dsl_unroll] def zeroAt (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π) : Nat :=
   384 + h.asks.headSize + maxOffers * h.asks.offerSize
 
-@[inline, dsl_unroll] def stackSize (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ) : Nat :=
+@[inline, dsl_unroll] def stackSize (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π) : Nat :=
   (zeroAt h + lr + 7) / 8 * 8
 
 /-- `x` if `j < count`, else `y`. Not inlined: every `if` in a loop body is a join, which the certifier replays. -/
 @[noinline] def pick (j count x y : UInt64) : UInt64 := if j < count then x else y
 
 /-- First pass over one market: check it, look at it, and write its offer. -/
-@[inline, dsl_unroll] def askBody (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ)
+@[inline, dsl_unroll] def askBody (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π)
     (acc firstT firstM run i : UInt64) : SolanaM Unit := do
   let acc : AccountView := acc
   AccountView.requireNonDup acc h.reads.err
@@ -110,7 +110,7 @@ decreasing_by exact up hi
     storeU64 run 32 (j + 1)
 
 /-- Pass over the answers, for one market. -/
-@[inline, dsl_unroll] def stepBody (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ)
+@[inline, dsl_unroll] def stepBody (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π)
     (acc firstT firstM run i : UInt64) : SolanaM Unit := do
   let acc : AccountView := acc
   AccountView.requireNonDup acc h.reads.err
@@ -136,18 +136,18 @@ decreasing_by exact up hi
     Stored.save (run + 192) (h.perAnswer.next v)
     storeU64 run 32 (used + 1)
 
-@[inline, dsl_unroll] def topOneRun (u : TopUp σ P τ) (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ)
+@[inline, dsl_unroll] def topOneRun (u : TopUp lr σ π τ) (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π)
     (maker : Bool) (t : Table n) (first id run : UInt64) (acc : AccountView) : SolanaM Unit := do
   let j ← findAt h t first id acc
   if j < t.count then
     let r := first + j * t.size
-    let p ← h.reads.position.run r
+    let p ← u.view.run r
     let v ← (u.compute maker (← Stored.load (run + 192)) p).run
     (u.words v).emit r (pure ())
     if u.empty v then zeroWords r 0 (t.size >>> 3)
     Stored.save (run + 192) (u.next v)
 
-@[inline, dsl_unroll] def topBody (u : TopUp σ P τ) (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ)
+@[inline, dsl_unroll] def topBody (u : TopUp lr σ π τ) (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π)
     (acc firstT firstM run i : UInt64) : SolanaM Unit := do
   let acc : AccountView := acc
   AccountView.requireNonDup acc h.reads.err
@@ -163,7 +163,7 @@ decreasing_by exact up hi
 
 /-- The loops and the call are passed in, one copy per instance: `loop acc takerFirst makerFirst run i`, and
 `call slot data len`, the call of `asks.program` with `asks.accounts`. -/
-@[inline, dsl_unroll] def main (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ)
+@[inline, dsl_unroll] def main (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π)
     (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit)
     (call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit)
     (clock : SolanaM UInt64) (input : Ptr) : SolanaM Unit :=

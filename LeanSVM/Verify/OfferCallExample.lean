@@ -89,7 +89,7 @@ def perAsset : PerAnswer Read Asset UInt64 UInt64 UInt64 Unit UInt64 Bought wher
   takerWords b := .put 48 b.userUnits .nil
   makerWords b := .put 48 b.quoterUnits .nil
 
-def atEnd : AtEnd Read UInt64 Unit UInt64 Unit Cash where
+def atEnd : AtEnd 56 Read UInt64 Unit UInt64 Unit Cash where
   check spent a _ _ _ := do      -- the user can pay
     Scalar.require (spent ≤ a.cash) Err.insufficientFunds
     return ⟨a.cash - spent, ← checkedAdd a.quoterCash spent⟩
@@ -97,7 +97,7 @@ def atEnd : AtEnd Read UInt64 Unit UInt64 Unit Cash where
   makerHead c := .put 0 c.quoter .nil
 
 def basket : OfferCall 5 0 8 56 16 8 Read Asset UInt64 UInt64 UInt64 Unit UInt64 (UInt64 × UInt64)
-    Bought Unit Cash :=
+    Bought Unit Cash UInt64 :=
   ⟨reads, asks, perAsset, atEnd⟩
 
 end LeanSVM.Verify.OfferCall.Example

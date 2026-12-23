@@ -77,34 +77,35 @@ structure PerAnswer (α M P L A γ σ ρ : Type) where
   makerWords : ρ → LeanSVM.Writes
 
 /-- A second look at each traded position after the last answer, for example to fill up a lock. -/
-structure TopUp (σ P τ : Type) where
-  compute : Bool → σ → P → Scalar τ        -- `true` for the maker's position
+structure TopUp (lr : Nat) (σ π τ : Type) where
+  view : View lr π                          -- what it reads of the record; a pass must not load words it does not use
+  compute : Bool → σ → π → Scalar τ        -- `true` for the maker's position
   next : τ → σ
   words : τ → LeanSVM.Writes                -- offsets in the record
   empty : τ → Bool := fun _ => false        -- the record becomes all zeros
 
 /-- What is checked and written at the end. Only `check` and the header writes are needed. -/
-structure AtEnd (α P γ σ τ φ : Type) where
+structure AtEnd (lr : Nat) (α π γ σ τ φ : Type) where
   settle : σ → α → γ → Scalar σ := fun s _ _ => Scalar.pure s
-  topUp : Option (TopUp σ P τ) := none
+  topUp : Option (TopUp lr σ π τ) := none
   takerSums : List Nat := []               -- record offsets to add up over all records
   makerSums : List Nat := []
   check : σ → α → γ → List UInt64 → List UInt64 → Scalar φ   -- the last argument lists are the sums
   takerHead : φ → LeanSVM.Writes            -- offsets in the taker's table account
   makerHead : φ → LeanSVM.Writes
 
-structure OfferCall (n : Nat) (len : UInt64) (la lr lm ll : Nat) (α M P L A γ σ o ρ τ φ : Type) where
+structure OfferCall (n : Nat) (len : UInt64) (la lr lm ll : Nat) (α M P L A γ σ o ρ τ φ π : Type) where
   reads : Reads n len lr lm ll α M P L
   asks : Asks n len la α M P L A γ σ o
   perAnswer : PerAnswer α M P L A γ σ ρ
-  atEnd : AtEnd α P γ σ τ φ
+  atEnd : AtEnd lr α π γ σ τ φ
 
 /-- At most this many markets are traded in one call. -/
 def maxOffers : Nat := 8
 
 namespace OfferCall
-variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ φ : Type}
-  (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ)
+variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ φ π : Type}
+  (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π)
 
 /-! ## The meaning: two folds over the markets, without pointers -/
 
@@ -231,17 +232,17 @@ def stepOne (x y : Query.Inputs (Fin n)) (a : α) (g : γ) (d : Done σ) (p : Tr
            used := d.used + 1, state := h.perAnswer.next v }
 
 /-- Top up one position and clear it if it is empty. -/
-def topOne (u : TopUp σ P τ) (maker : Bool) (t : Table n) (d : ByteArray) (s : σ) (id : UInt64) (key : Pubkey) :
+def topOne (u : TopUp lr σ π τ) (maker : Bool) (t : Table n) (d : ByteArray) (s : σ) (id : UInt64) (key : Pubkey) :
     Except UInt64 (ByteArray × σ) := do
   match ← h.find t d id key with
   | none => return (d, s)
   | some j =>
-    let v ← (u.compute maker s (h.positionAt t d (some j))).eval
+    let v ← (u.compute maker s (u.view.eval (record t d j))).eval
     let d := put d (recAt t j) (u.words v)
     let d := if u.empty v then (List.range t.size.toNat).foldl (fun d k => d.set! (recAt t j + k) 0) d else d
     return (d, u.next v)
 
-def topBoth (u : TopUp σ P τ) (x : Query.Inputs (Fin n)) (d : Done σ) (p : TrailEntry × Nat) :
+def topBoth (u : TopUp lr σ π τ) (x : Query.Inputs (Fin n)) (d : Done σ) (p : TrailEntry × Nat) :
     Except UInt64 (Done σ) := do
   let (e, i) := p
   if !h.traded x i then return d
