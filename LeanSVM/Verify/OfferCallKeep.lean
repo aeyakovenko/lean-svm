@@ -254,4 +254,91 @@ theorem Wrote.other (W : Wrote σ C j s s') (F : Fixed h C room s) (few : InMemo
     unfold inSpanNat at at_
     omega
 
+/-! ## `Rep` after a write into a table -/
+
+/-- What the checks before the call give for the loops after it: no market is passed twice, both tables are as long
+as their constants say, and the call added no more to the answers' account than Solana allows. -/
+structure Ready (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ) (C : Ctx n c ms sg ix pid)
+    (y : Query.Inputs (Fin n)) : Prop where
+  alone : ∀ e ∈ C.x.rest, e.dup = false
+  taker : OfferCall.Inside h.reads.taker (C.x.acct h.reads.taker.acc).data ∧
+    (C.x.acct h.reads.taker.acc).data.size = (C.b.acct (C.decl h.reads.taker.acc)).data.size
+  maker : OfferCall.Inside h.reads.maker (C.x.acct h.reads.maker.acc).data ∧
+    (C.x.acct h.reads.maker.acc).data.size = (C.b.acct (C.decl h.reads.maker.acc)).data.size
+  answers : C.b.nonDup (C.decl h.asks.answers) = true ∧
+    (y.acct h.asks.answers).data.size ≤ (C.b.acct (C.decl h.asks.answers)).data.size + 10240
+
+variable {y : Query.Inputs (Fin n)} {base : SvmState} {a : α} {g : γ} {d d' : Done σ}
+
+theorem Ctx.decl_ne {a a' : Fin n} (ne : a ≠ a') : C.decl a ≠ C.decl a' :=
+  fun e => ne (Fin.ext (Fin.mk.inj e))
+
+theorem Ctx.passed_ne (a : Fin n) (q : Nat) (lt : q < C.x.rest.length) : C.passed q lt ≠ C.decl a := fun e => by
+  have : n + q = a.val := congrArg Fin.val e
+  omega
+
+theorem Rep.wrote (R : Rep h C room y base s a g d) (F : Fits h room) (G : Ready h C y) (P : Placed h C s)
+    (W : Wrote σ C j s s') (which : j = C.decl h.reads.taker.acc ∨ j = C.decl h.reads.maker.acc)
+    (markets : d'.markets = d.markets) (used : d'.used = d.used)
+    (state : InMemory.read s' (C.run + 192) = d'.state)
+    (taker : Holds C s' (C.decl h.reads.taker.acc) d'.taker) (maker : Holds C s' (C.decl h.reads.maker.acc) d'.maker)
+    (sizes : d'.taker.size = d.taker.size ∧ d'.maker.size = d.maker.size) :
+    Rep h C room y base s' a g d' ∧ Placed h C s' := by
+  have fixed := R.fixed
+  have top := fixed.top
+  have small := stack_small
+  have full : C.b.nonDup j = true := by
+    rcases which with rfl | rfl
+    · exact R.taker.1
+    · exact R.maker.1
+  have once (q : Nat) (lt : q < C.x.rest.length) : ¬ C.x.rest[q].dup = true := by
+    rw [G.alone _ (List.getElem_mem lt)]
+    exact Bool.false_ne_true
+  have keeps := W.keeps fixed F.state full
+  -- a value in the frame outside the state
+  have value (k size : Nat) (le : k + size ≤ 192 ∨ (288 ≤ k ∧ k + size ≤ 384)) :
+      Same s s' (C.run + UInt64.ofNat k) size ∧ (C.run + UInt64.ofNat k).toNat + size < 2 ^ 64 := by
+    have start := fixed.at_ k (by omega)
+    refine ⟨fun y at_ => W.frame fixed F.state full ?_ ?_, by omega⟩
+    · unfold inSpanNat at at_
+      omega
+    · unfold inSpanNat at at_
+      omega
+  have now : ∀ e, marketNow d' e = marketNow d e := fun e => by unfold marketNow; rw [markets]
+  have other : ∀ a : Fin n, a ≠ h.reads.taker.acc → a ≠ h.reads.maker.acc → C.decl a ≠ j := by
+    intro a one two
+    rcases which with rfl | rfl
+    · exact Ctx.decl_ne one
+    · exact Ctx.decl_ne two
+  refine ⟨⟨?_, ?_, used ▸ R.few, ?_, state, ?_, taker, maker, ?_, fun q lt single => ?_, fun e mem => ?_, ?_, ?_⟩,
+    P.keep fixed F.backRefs keeps⟩
+  · exact fixed.keep F.backRefs P keeps (fun q lt dup => absurd dup (once q lt)) fun q lt dup => absurd dup (once q lt)
+  · have := value 32 8 (by omega)
+    exact (this.1.word (Nat.le_of_lt this.2)).trans (used ▸ R.used)
+  · have := value 96 (InMemory.bytes α) (by have := F.read; omega)
+    exact (this.1.value this.2).trans R.read
+  · have := value 288 (InMemory.bytes γ) (by have := F.answer; omega)
+    exact (this.1.value this.2).trans R.answer
+  · rw [sizes.1, sizes.2]
+    exact R.sizes
+  · have was := R.markets q lt single
+    have there := (fixed.passed q lt).2 single
+    refine ⟨was.1, now _ ▸ W.other fixed F.state full ?_ was.1 ?_ was.2⟩
+    · rcases which with rfl | rfl
+      · exact Ctx.passed_ne _ q lt
+      · exact Ctx.passed_ne _ q lt
+    · rw [(R.kept _ (List.getElem_mem lt)).1, there.2.1]
+      omega
+  · rw [now]
+    exact R.kept e mem
+  · exact W.other fixed F.state full (other _ (Ne.symm F.tables.2.1) (Ne.symm F.tables.2.2)) G.answers.1 G.answers.2
+      R.records
+  · refine ⟨by rw [W.same, R.only.same], fun y high far => (W.mem y (fun at_ => ?_) fun at_ => ?_).trans
+      (R.only.mem y high far)⟩
+    · have := far j (which.imp_right Or.inl)
+      unfold inSpanNat at at_
+      omega
+    · have := fixed.inState F.state at_
+      omega
+
 end LeanSVM.Verify.OfferCall.Rep
