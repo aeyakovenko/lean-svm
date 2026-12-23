@@ -99,6 +99,36 @@ private theorem length_covered {orig new : UInt64} {k : Nat} (is : orig.toNat = 
   · omega
   · omega
 
+/-- A call whose first data byte is no instruction that the model states is not one that it states. -/
+private theorem unmodelled_op {before after : UInt64 → UInt8} {inv : CpiInvocation} {op : UInt8}
+    (head : (cpiCallOf before after inv).data.head? = some op) (token : op ∉ modelledTokenOps)
+    (system : op.toUInt32 ∉ modelledSystemOps) : ¬ IsModelledCall before inv := by
+  change (memReadBytes before inv.dataPtr inv.dataLen.toNat).head? = some op at head
+  have first : before inv.dataPtr = op := by
+    cases long : inv.dataLen.toNat with
+    | zero =>
+      rw [long] at head
+      exact nomatch head
+    | succ k =>
+      rw [long] at head
+      exact Option.some.inj head
+  rintro (⟨-, listed⟩ | ⟨-, listed⟩)
+  · refine system ?_
+    have low : (memReadU32 before inv.dataPtr).toUInt8 = op := by
+      rw [← first]
+      unfold memReadU32
+      apply UInt8.toBitVec_inj.mp
+      refine BitVec.eq_of_getLsbD_eq fun i small => ?_
+      simp only [UInt32.toBitVec_toUInt8, UInt32.toBitVec_or, UInt32.toBitVec_shiftLeft, UInt8.toBitVec_toUInt32,
+        BitVec.getLsbD_setWidth, BitVec.getLsbD_or, BitVec.shiftLeft_eq', BitVec.getLsbD_shiftLeft]
+      simp [small, show i < 16 by omega, show i < 24 by omega, show i < 32 by omega]
+    simp only [modelledSystemOps, List.mem_cons, List.not_mem_nil, or_false] at listed ⊢
+    rcases listed with is | is | is <;>
+      · rw [is] at low
+        subst low
+        decide
+  · exact token (first ▸ listed)
+
 namespace Handler
 
 variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
@@ -716,7 +746,10 @@ theorem ran_signed_tokens {k n : Nat} {len : UInt64} {α β : Type} {authority :
       let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
       let g := h (authority.signer x) c.slot
       ∃ (v : α) (new : β), g.read.eval x = .ok v ∧ (g.compute v c.slot).eval = .ok new ∧
-        (x.key call.progSlot ≠ pid → x.key call.progSlot ≠ systemProgId → x.key call.progSlot ≠ splTokenProgId →
+        (x.key call.progSlot ≠ pid →
+          (x.key call.progSlot = systemProgId ∨ x.key call.progSlot = splTokenProgId →
+            ∀ made ∈ calls, ∃ op, made.data.head? = some op ∧ op ∉ modelledTokenOps ∧
+              op.toUInt32 ∉ modelledSystemOps) →
           ∃ c₁, Wrote c c₁ pid (List.ofFn fun i => (x.key (g.targets i), (g.fields i v c.slot new).words)) ∧
             ((calls = [] ∧ ∀ q, c'.acctOrEmpty q = c₁.acctOrEmpty q) ∨
               ∃ made, calls = [made] ∧ TokensRuled d made c₁ c')) := by
@@ -729,7 +762,7 @@ theorem ran_signed_tokens {k n : Nat} {len : UInt64} {α β : Type} {authority :
   have chain (q : Pubkey) : c'.acctOrEmpty q = (commitIx c ms sg done).acctOrEmpty q := by
     unfold Chain.acctOrEmpty
     rw [after, agree]
-  refine ⟨count, v, new, read, computed, fun self system token => ⟨_, wrote, ?_⟩⟩
+  refine ⟨count, v, new, read, computed, fun self builtin => ⟨_, wrote, ?_⟩⟩
   have calls_ : calls = done.cpiCalls := recorded.symm.trans made
   dsimp only at stepped
   split at stepped
@@ -747,11 +780,11 @@ theorem ran_signed_tokens {k n : Nat} {len : UInt64} {α β : Type} {authority :
     | some max =>
       simp only [passing] at run_
       exact PassedCall.one_invokeBoundPassed _ _ _ _ _ _ _ _ _ _ _ _ _ run_
-  obtain ⟨x, grown⟩ := one
+  obtain ⟨sent_, grown⟩ := one
   rw [silent, List.nil_append] at grown
-  refine .inr ⟨x, calls_.trans grown, ?_⟩
+  refine .inr ⟨sent_, calls_.trans grown, ?_⟩
   refine by_call sized b (fun j nodup => (slots j nodup).1) count (fun j => (at_ j).1) memory ?spare stepped
-    fun keep low_ wire named signed handler_ linked_ is => ?_
+    @fun _ u made_ program _ _ _ keep low_ wire named signed handler_ linked_ is => ?_
   case spare =>
     have top : (STACK_MEM_HI - 184).toNat = STACK_MEM_HI.toNat - 184 := by decide
     rw [low, top]
@@ -759,10 +792,23 @@ theorem ran_signed_tokens {k n : Nat} {len : UInt64} {α β : Type} {authority :
     exact ⟨by omega, by omega⟩
   have callee := is.trans (at_ call.progSlot).2
   have ruled := tokens_of_tables (d := d) b (fun j nodup => (slots j nodup).1) memory keep low_ wire named signed
-    (by rwa [handler_, handler, handled]) (unmodelled (wire.programPtr ▸ callee) system token)
+    (by rwa [handler_, handler, handled]) ?other
+  case other =>
+    have named_ : readPubkey u (made_.inv u).progKeyPtr = _ := wire.programPtr ▸ callee
+    by_cases system : readPubkey u (made_.inv u).progKeyPtr = systemProgId ∨
+        readPubkey u (made_.inv u).progKeyPtr = splTokenProgId
+    case neg =>
+      rw [not_or] at system
+      exact unmodelled rfl system.1 system.2
+    have record : done.cpiCalls = _ := cpiCalls_of_step signed.run
+    rw [grown] at record
+    have empty := (List.append_inj' (show [] ++ [sent_] = _ ++ [_] from record) rfl).2
+    obtain ⟨op, head, notToken, notSystem⟩ := builtin (named_ ▸ system) sent_ (by rw [calls_, grown]; exact List.mem_singleton_self _)
+    rw [(List.cons.inj empty).1] at head
+    exact unmodelled_op head notToken notSystem
   have record : done.cpiCalls = _ := cpiCalls_of_step signed.run
   rw [grown] at record
-  have empty := (List.append_inj' (show [] ++ [x] = _ ++ [_] from record) rfl).2
+  have empty := (List.append_inj' (show [] ++ [sent_] = _ ++ [_] from record) rfl).2
   rw [← (List.cons.inj empty).1] at ruled
   obtain ⟨⟨signers, signs, rules⟩, frame⟩ := ruled
   refine ⟨⟨signers, signs, fun q is_ => ?_⟩, fun q unnamed => ?_⟩
