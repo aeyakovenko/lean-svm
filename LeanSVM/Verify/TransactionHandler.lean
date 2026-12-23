@@ -111,7 +111,8 @@ theorem ran_parsed {k n : Nat} {len : UInt64} {α β : Type} (h : Handler k (Fin
       Wrote c (commitIx c ms sg before) pid
         (List.ofFn fun i => (x.key (h.targets i), (h.fields i v c.slot new).words)) ∧
       h.after v c.slot new (trailingCursor b (prefixIndex n count) n) before = .ok () done ∧
-      (∀ q, (commitIx c ms sg post).accts q = (commitIx c ms sg done).accts q) ∧ post.cpiCalls = done.cpiCalls := by
+      (∀ q, (commitIx c ms sg post).accts q = (commitIx c ms sg done).accts q) ∧ post.cpiCalls = done.cpiCalls ∧
+      (∀ i, x.writable (h.targets i) = true) := by
   let cursor : Query.Cursor (Fin n) := trailingCursor b (prefixIndex n count) n
   let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
   have saw : Saw x c ms sg ix pid := by
@@ -177,7 +178,7 @@ theorem ran_parsed {k n : Nat} {len : UInt64} {α β : Type} (h : Handler k (Fin
         exact fun q => congrFun (commitIxAcctsGo_logs ms (txAccSpecs c ms sg) done l 0 ms _ _) q
       obtain ⟨sat, _, inner⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
       refine ⟨v, new, before, done, long, saw, sat, inner, computed, apart, fit, rfl, writeWordsN_only_mem w _ _ _,
-        ?_, ?_, stepped, agree, sameCalls⟩
+        ?_, ?_, stepped, agree, sameCalls, fun i => (each i).1⟩
       · have start : MemStackOr b.sPre w (dirtyData b []) := frame.weaken fun _ none => False.elim none
         exact DslPostStage.memStackOr_dirty_append start wrote
       · exact Wrote.of_many apart (fun i => saw.writable _ ▸ (each i).1)
@@ -206,7 +207,10 @@ theorem ran_from {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
         Wrote c (commitIx c ms sg before) pid
           (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) ∧
         (h c.slot).after v c.slot new (trailingCursor b (prefixIndex n count) n) before = .ok () done ∧
-        (∀ q, (commitIx c ms sg post).accts q = (commitIx c ms sg done).accts q) ∧ post.cpiCalls = done.cpiCalls := by
+        (∀ q, (commitIx c ms sg post).accts q = (commitIx c ms sg done).accts q) ∧ post.cpiCalls = done.cpiCalls ∧
+        (∀ i, x.writable ((h c.slot).targets i) = true) ∧
+        before.callerSlotOrigDataLens = st.callerSlotOrigDataLens ∧ b = canonical bounds pid ∧
+        ((ms.take n).map TxAccMeta.key).Nodup := by
   obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
   have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
     have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
@@ -224,10 +228,10 @@ theorem ran_from {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
   have frame : MemStackOr b.sPre w (fun _ => False) := fun a ha => (clock.mem a ha).trans (congrFun same a)
   rw [now] at run
   obtain ⟨v, new, before, done, long, saw, sat, read, computed, apart, -, -, only, memory, wrote, stepped, agree,
-    made⟩ :=
+    made, writes_⟩ :=
     ran_parsed (h c.slot) safe bound b count full frame run
   refine ⟨count, v, new, b, before, done, long, saw, sat, read, computed, apart, fun i => ⟨full i, rfl⟩, memory, ?_, ?_,
-    ?_, ?_, ?_, ?_, ?_, ?_, wrote, stepped, agree, made⟩
+    ?_, ?_, ?_, ?_, ?_, ?_, wrote, stepped, agree, made, ?_, ?_, ?_, ?_⟩
   · rw [only, shape, stack]
   · rw [only, shape]
     exact now
@@ -239,6 +243,10 @@ theorem ran_from {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
   · rw [only, shape]
   · intro j nodup
     exact ⟨by simp only [b, canonical, nodup, Bool.not_false], rfl⟩
+  · exact writes_
+  · rw [only, shape]
+  · rfl
+  · exact distinct.unique
 
 /-- `ran`, saying also that `after` runs with the handler of the calls that the instruction started with. -/
 theorem ran_with {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
@@ -262,15 +270,17 @@ theorem ran_with {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
           (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) ∧
         (h c.slot).after v c.slot new (trailingCursor b (prefixIndex n count) n) before = .ok () done ∧
         (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot ∧ calls = done.cpiCalls ∧
-        before.cpiHandler = cpi := by
-  obtain ⟨st, post, own, same, stack, now, -, none, caller, privileges, -, policy, unlinked, run, rfl,
+        before.cpiHandler = cpi ∧ (∀ i, x.writable ((h c.slot).targets i) = true) ∧
+        before.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens ∧ b = canonical bounds pid ∧
+        ((ms.take n).map TxAccMeta.key).Nodup := by
+  obtain ⟨st, post, own, same, stack, now, -, none, caller, privileges, lens, policy, unlinked, run, rfl,
     recorded⟩ := ran
   obtain ⟨count, v, new, b, before, done, -, saw, sat, read, computed, apart, at_, memory, low, slot, silent, handler,
-    linked, by_, passed, slots, wrote, stepped, agree, made⟩ :=
+    linked, by_, passed, slots, wrote, stepped, agree, made, writes_, held, is, unique⟩ :=
     ran_from h safe bound bounds same stack now none run fits
   exact ⟨count, v, new, b, before, done, saw, sat, read, computed, apart, at_, memory, low, slot, silent,
     handler ▸ policy, linked ▸ unlinked, by_.trans caller, passed.trans privileges, slots, wrote, stepped, agree, rfl,
-    recorded.symm.trans made, handler.trans own⟩
+    recorded.symm.trans made, handler.trans own, writes_, held.trans (is ▸ lens), is, unique⟩
 
 /-- What one successful instruction did. `before` is the state in which `after` started: the writes are in its
 memory and no call has been made. `done` is the state `after` left; only the log line follows. This is for proving
@@ -317,7 +327,7 @@ theorem ran_no_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Ha
         Wrote c (commitIx c ms sg post) pid
           (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) := by
   obtain ⟨count, v, new, b, before, done, long, saw, sat, read, computed, _, _, _, _, _, silent, _, _, _, _, _, wrote,
-    stepped, agree, made⟩ := ran_from h safe bound bounds same stack now none run fits
+    stepped, agree, made, -⟩ := ran_from h safe bound bounds same stack now none run fits
   rw [quiet] at stepped
   cases stepped
   refine ⟨count, v, new, long, saw, sat, read, computed, made.trans silent, wrote.owned,

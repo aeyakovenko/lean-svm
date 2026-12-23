@@ -310,10 +310,14 @@ theorem invokeBoundExt_spec_signer {ι : Type} {target : TargetKey ι} {reserve 
       uPost.cpiHandler = s.cpiHandler ∧
       uPost.linkedCalleeProgs = s.linkedCalleeProgs ∧
       (∀ x, s.stackSp.toNat ≤ x.toNat → uPost.mem x = s.mem x) ∧
-      ∀ sg, signer = some (.checked sg) → ∃ s1, sg.write p s1 = .ok groups sPre ∧
+      (∀ sg, signer = some (.checked sg) → ∃ s1, sg.write p s1 = .ok groups sPre ∧
         MemStackOr s s1 (fun _ => False) ∧ s1.stackSp = ixBuf ∧ sPre.callerProgramId = s.callerProgramId ∧
         sPre.callerSlotPrivileges = s.callerSlotPrivileges ∧
-        sPre.callerSlotOrigDataLens = s.callerSlotOrigDataLens := by
+        sPre.callerSlotOrigDataLens = s.callerSlotOrigDataLens) ∧
+      uPost.callerProgramId = s.callerProgramId ∧ uPost.callerSlotPrivileges = s.callerSlotPrivileges ∧
+      ((signer = none ∨ ∃ g, signer = some (.checked g)) →
+        uPost.callerSlotOrigDataLens = s.callerSlotOrigDataLens) ∧
+      sPre.stackSp.toNat ≤ s.stackSp.toNat ∧ (∀ x, s.stackSp.toNat ≤ x.toNat → sPre.mem x = s.mem x) := by
   have hHiLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have hIxSp : (s.stackSp - ixReserve).toNat = s.stackSp.toNat - ixReserve.toNat :=
     UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
@@ -363,7 +367,9 @@ theorem invokeBoundExt_spec_signer {ι : Type} {target : TargetKey ι} {reserve 
       (∀ sg, signer = some (.checked sg) → ∃ s1, sg.write p s1 = .ok groups sPre ∧
         MemStackOr s s1 (fun _ => False) ∧ s1.stackSp = s.stackSp - ixReserve ∧
         sPre.callerProgramId = s.callerProgramId ∧ sPre.callerSlotPrivileges = s.callerSlotPrivileges ∧
-        sPre.callerSlotOrigDataLens = s.callerSlotOrigDataLens) := by
+        sPre.callerSlotOrigDataLens = s.callerSlotOrigDataLens) ∧
+      sPre.callerProgramId = s.callerProgramId ∧ sPre.callerSlotPrivileges = s.callerSlotPrivileges ∧
+      (signer = none → sPre.callerSlotOrigDataLens = s.callerSlotOrigDataLens) := by
     have hFrame1 : MemStackOr s s1 (fun _ => False) := fun a hNot => by
       have ha : s.stackSp.toNat ≤ a.toNat :=
         Nat.le_trans hRoom.2 (Nat.le_of_not_lt fun hLt => hNot (Or.inl hLt))
@@ -371,16 +377,17 @@ theorem invokeBoundExt_spec_signer {ι : Type} {target : TargetKey ι} {reserve 
     cases signer with
     | none =>
       refine ⟨0, 0, s1, hCont, ?_, fun _ _ => rfl, fun _ => ⟨rfl, rfl⟩,
-        fun h => by simp at h, hT1, hH1, hL1, fun _ h => (by cases h)⟩
+        fun h => by simp at h, hT1, hH1, hL1, fun _ h => (by cases h), hP1, hPr1, fun _ => hLens1⟩
       simpa [CallSigner.optReserve] using hSp1
     | some pda =>
-      obtain ⟨grp, sPre, hW, hSp2, hAb2, hH2, _, hT2, _, hL2⟩ :=
+      obtain ⟨grp, sPre, hW, hSp2, hAb2, hH2, hP2, hT2, hPr2, hL2⟩ :=
         pda.write_spec p s1 (by
           simp only [CallSigner.optReserve] at hRoom
           rw [hSp1, hIxSp]
           exact ⟨by omega, by omega⟩)
       refine ⟨grp, 1, sPre, ?_, ?_, fun x hx => hAb2 x (by simpa [hSp1] using hx),
-        (fun h => by cases h), (fun _ => rfl), hT2.trans hT1, hH2.trans hH1, hL2.trans hL1, fun sg h => ?_⟩
+        (fun h => by cases h), (fun _ => rfl), hT2.trans hT1, hH2.trans hH1, hL2.trans hL1, fun sg h => ?_,
+        hP2.trans hP1, hPr2.trans hPr1, fun no => (nomatch no)⟩
       · dsimp only [cont, CallSigner.withOpt] at hCont
         simp only [Bind.bind, SolanaM.bind, hW] at hCont
         exact hCont
@@ -403,7 +410,7 @@ theorem invokeBoundExt_spec_signer {ι : Type} {target : TargetKey ι} {reserve 
         · rw [hEq']
           exact hLens1
   obtain ⟨groups, count, sPre, hBodyOk, hSpPre, hAbovePre, hNone, hSome,
-    hTracePre, hHandPre, hLinkPre, hSignPre⟩ := hOpt
+    hTracePre, hHandPre, hLinkPre, hSignPre, hProgPre, hPrivPre, hLensPre⟩ := hOpt
   have hBodyEq := congrFun (invokeBody_eq_invokeSigned reserve program (s.stackSp - ixReserve)
     ix.len entries groups count p) sPre
   have hInv : invokeSigned reserve program ⟨s.stackSp - ixReserve, UInt64.ofNat ix.byteLen⟩
@@ -466,17 +473,30 @@ theorem invokeBoundExt_spec_signer {ι : Type} {target : TargetKey ι} {reserve 
     (marshal_linkedCalleeProgs hMar).trans hLinkPre
   rw [hSpPre] at wire signed hTarget hDataBytes hTrace
   refine ⟨groups, count, sPre, uPost, ?_, hDataBytes, wire.dataLen, hNone, hSome,
-    hTrace, hUHand, hULink, hMemAboveS, hSignPre⟩
-  exact {
-    wire      := wire
-    signed    := signed
-    targetEq  := hTarget
-    metasEq   := wire.metas
-    infosEq   := wire.infos
-    seedsEq   := ⟨rfl, rfl⟩
-    privValid := signed.privileges
-    onlyThis  := by rw [signed.trace, wire.trace]
-  }
+    hTrace, hUHand, hULink, hMemAboveS, hSignPre, ?_, ?_, fun which => ?_, ?_, fun x hx => ?_⟩
+  · exact {
+      wire      := wire
+      signed    := signed
+      targetEq  := hTarget
+      metasEq   := wire.metas
+      infosEq   := wire.infos
+      seedsEq   := ⟨rfl, rfl⟩
+      privValid := signed.privileges
+      onlyThis  := by rw [signed.trace, wire.trace]
+    }
+  · exact wire.caller.trans hProgPre
+  · exact wire.privileges.trans hPrivPre
+  · refine wire.origDataLens.trans ?_
+    rcases which with same | ⟨g, same⟩
+    · exact hLensPre same
+    · obtain ⟨_, _, _, _, _, _, lens⟩ := hSignPre g same
+      exact lens
+  · rw [hSpPre, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))]
+    omega
+  · rw [hAbovePre x (by omega)]
+    exact hIxFrame x (Or.inr (by
+      rw [u64_add_0, hIxSp]
+      omega))
 
 theorem invokeBoundExt_spec {ι : Type} {target : TargetKey ι} {reserve ixReserve : UInt64}
     {s t : SvmState} {program : AccountView} {ix : IxBytes}

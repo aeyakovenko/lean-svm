@@ -529,7 +529,7 @@ theorem ran_transfer_classic {k n : Nat} {len : UInt64} {α β : Type} (h : UInt
     rw [ite_eq_left yes] at did
     obtain ⟨allowed, ⟨made, one, is⟩, token⟩ := did
     obtain ⟨_, v', new', b, before, done, _, _, read', computed', _, at_, _, low, _, silent, _, _, _, _, _, _,
-      stepped, _, _, sent, handler⟩ := Handler.ran_with h safe bound bounds success fits
+      stepped, _, _, sent, handler, -⟩ := Handler.ran_with h safe bound bounds success fits
     have value : v' = v := Except.ok.inj (read'.symm.trans read)
     subst value
     have result : new' = new := Except.ok.inj (computed'.symm.trans computed)

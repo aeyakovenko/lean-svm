@@ -78,6 +78,7 @@ theorem invokeBoundExt_signs {ι : Type} {target : TargetKey ι} {reserve ixRese
   obtain ⟨groups, count, sPre, u, hTrace, hData, _, _, hCount, hCpi, _, _, hAbove, hSign⟩ :=
     invokeBoundExt_spec_signer (signer := some (.checked signer)) hIxAl hIxFit hResAl hResFit hRoom hHeaders hProgAbove
       hProgNW hRun
+  obtain ⟨hSign, -⟩ := hSign
   obtain ⟨s1, hWrite, hFrame, hSp, hCallerPre, hRights⟩ := hSign signer rfl
   have hSpNat : s1.stackSp.toNat = s.stackSp.toNat - ixReserve.toNat := by
     rw [hSp]
