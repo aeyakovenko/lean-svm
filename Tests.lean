@@ -104,4 +104,5 @@ import Examples.JoinPerfRegression
 import LeanSVM.Verify.QueryTrailingTest
 import LeanSVM.Verify.TransactionTrailingTest
 import LeanSVM.Verify.TransactionHandlerTest
+import LeanSVM.Verify.TransactionHandlerTransferTest
 import LeanSVM.Verify.DslUnrollAttrTest
