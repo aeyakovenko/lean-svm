@@ -234,8 +234,11 @@ dsl_unpack cast at read compute
 ```
 
 `saw` says what the accounts were on `c` (`Saw.account`, `signed`, `passedWritable`, `held`), `wrote` what `c'` holds
-(`written`, `kept`, `others`). `did` covers the handlers without calls that run as `h.entry`; handlers with calls and
-closing handlers are not covered. `cast_step` in the ballot example is such a proof. That example also shows
+(`written`, `kept`, `others`). `did` covers the handlers without calls that run as `h.entry`; closing handlers are not
+covered. A handler with one call starts from `step.ranCalling` and `ran.row`; its `did`
+(`LeanSVM/Verify/TransactionStepCpi.lean`) also gives the recorded call, and says nothing about the accounts that were
+passed to the call. `TransactionVaultTest` uses it. `cast_step` in the ballot example is a proof of the first kind.
+That example also shows
 `KeepsForeign`: its instructions leave the accounts of other programs as they are, which is what
 `KeptKeeping.foreign_record` needs.
 

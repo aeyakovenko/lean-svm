@@ -7,7 +7,8 @@ import LeanSVM.Verify.TransactionStepFacts
 # What a successful instruction with one call says about its accounts (`lean-svm#206`)
 
 `did` for `VerifiedCpiHandler2`: what the handler saw, read and computed, the call as the history records it, and
-its two writes. About the accounts that were passed to the call nothing is said here.
+its two writes. About the accounts that were passed to the call nothing is said here. What the handler does after
+the call may log, but may not call or write to accounts (`KeepsAccounts`).
 -/
 set_option autoImplicit false
 
@@ -31,6 +32,32 @@ theorem EntryStep.ranCalling {d : Deployment} {calls : List CpiCall}
   cases step with
   | ours policy _ bounds unlinked ok recorded =>
     exact ⟨bounds, _, _, by exact rfl, by exact rfl, by exact rfl, by exact rfl, policy, unlinked, ok, rfl, recorded⟩
+
+/-- The signers of an instruction of ours are users with a key on the curve, or our addresses off it. -/
+theorem EntryStep.signed {d : Deployment} {calls : List CpiCall}
+    (step : EntryStep d c (.ours ms sg ix calls) c') :
+    ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg := by
+  cases step with
+  | ours _ signed => exact signed
+
+/-- `m` makes no call and leaves the memory of the accounts. -/
+def KeepsAccounts {α : Type} (m : SolanaM α) : Prop :=
+  ∀ s v t, m s = .ok v t → t.cpiCalls = s.cpiCalls ∧ ∀ x : Ptr, ACC_MEM_LO.toNat ≤ x.toNat → t.mem x = s.mem x
+
+theorem KeepsAccounts.pure {α : Type} (a : α) : KeepsAccounts (Pure.pure a : SolanaM α) := fun _ _ _ run => by
+  cases run
+  exact ⟨rfl, fun _ _ => rfl⟩
+
+theorem KeepsAccounts.bind {α β : Type} {m : SolanaM α} {k : α → SolanaM β} (hm : KeepsAccounts m)
+    (hk : ∀ a, KeepsAccounts (k a)) : KeepsAccounts (m >>= k) := fun _ _ _ run => by
+  obtain ⟨a, _, first, rest⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  obtain ⟨calls, mem⟩ := hm _ _ _ first
+  obtain ⟨calls', mem'⟩ := hk a _ _ _ rest
+  exact ⟨calls'.trans calls, fun x high => (mem' x high).trans (mem x high)⟩
+
+theorem KeepsAccounts.log64 (a b c d e : UInt64) : KeepsAccounts (LeanSVM.log64 a b c d e) := fun _ _ _ run => by
+  cases run
+  exact ⟨rfl, fun _ _ => rfl⟩
 
 /-- The row of the dispatch table whose tag is the first data byte is what ran. -/
 theorem RanCalling.row {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {calls : List CpiCall}
@@ -192,7 +219,9 @@ private theorem commitIx_agree {s t : SvmState} {k : Pubkey} (bounds : AgaveTxBo
 /-- One successful call and two written accounts. -/
 theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α β : Type}
     (h : VerifiedCpiHandler2 (Fin n) len α β) {spec : BoundCpiSpecExt (Fin n) α β} {calls : List CpiCall}
-    (one : ∀ a slot r p, h.after a slot r p = spec.toAfter a slot r p >>= fun _ => Pure.pure ())
+    {rest : α → UInt64 → β → SolanaM Unit}
+    (one : ∀ a slot r p, h.after a slot r p = spec.toAfter a slot r p >>= fun _ => rest a slot r)
+    (quiet : ∀ a slot r, KeepsAccounts (rest a slot r))
     (bound : h.toCpiUpdate2.Bounded) (safe : h.toCpiUpdate2.Safe)
     (ixAligned : ((spec.ixReserve + 7) &&& 0xfffffffffffffff8) = spec.ixReserve)
     (ixFits : ∀ a slot r, (spec.data a slot r).byteLen ≤ spec.ixReserve.toNat)
@@ -245,7 +274,7 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α 
   obtain ⟨ne, writable₁, owned₁, fit₁, writable₂, owned₂, fit₂⟩ := safe x c.slot v new _ _ evaluated
   rw [one] at ran
   obtain ⟨⟨⟩, post', called, last⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp ran
-  obtain ⟨_, rfl⟩ := (pure_ok_iff ..).mp last
+  obtain ⟨sameCalls, sameMem⟩ := quiet _ _ _ _ _ _ last
   let mid₁ := Contract.writeWords (b.dataPtr (prefixIndex n count h.first)) w (h.fields₁ v c.slot new).words
   let mid := Contract.writeWords (b.dataPtr (prefixIndex n count h.second)) mid₁ (h.fields₂ v c.slot new).words
   have acct (i : Fin n) : b.acct (prefixIndex n count i) = x.acct i := by
@@ -267,32 +296,32 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α 
     rw [writeWords_cpiCalls, writeWords_cpiCalls, shape]
     exact none
   have only : calls = [made] := by
-    rw [← recorded, grown, silent]
+    rw [← recorded, sameCalls, grown, silent]
     rfl
   -- the run without the call ends in `mid`, so `mid` holds what the handler's own writes give
-  let quiet : VerifiedCpiHandler2 (Fin n) len α β := { h with after := fun _ _ _ _ => Pure.pure () }
-  have route : quiet.entry getClockSlot dupErr ACC_MEM_LO st =
-      quiet.toCpiUpdate2.run getClockSlot (Query.slotCursor b (prefixIndex n count)) st := by
+  let still : VerifiedCpiHandler2 (Fin n) len α β := { h with after := fun _ _ _ _ => Pure.pure () }
+  have route : still.entry getClockSlot dupErr ACC_MEM_LO st =
+      still.toCpiUpdate2.run getClockSlot (Query.slotCursor b (prefixIndex n count)) st := by
     dsimp only [VerifiedCpiHandler2.entry, VerifiedCpiHandler2.run]
     rw [CheckedDispatch.bind_ok (parsePrefixStrict_valid_mem n dupErr b count full same)]
   have time : TxExecState (fun _ => False) getClockSlot st c.slot w := now ▸ clock
-  have valid := quiet.toCpiUpdate2.verify_local_state (prog := quiet.entry getClockSlot dupErr ACC_MEM_LO) safe
+  have valid := still.toCpiUpdate2.verify_local_state (prog := still.entry getClockSlot dupErr ACC_MEM_LO) safe
     bound b (prefixIndex n count) full same c.slot time route (fun v' res fs₁ fs₂ _ => ⟨_, rfl, rfl⟩)
   rw [eqx] at valid
-  have enabled : (quiet.toCpiUpdate2.localModel x c.slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty := by
+  have enabled : (still.toCpiUpdate2.localModel x c.slot).Enabled (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty := by
     subst eqx
-    exact (quiet.toCpiUpdate2.localModel_enabled safe (prefixIndex n count) c.slot).mpr ⟨_, evaluated⟩
-  have encoded : Contract.Encodes c ⟨pid, ms, sg⟩ ((quiet.toCpiUpdate2.localModel x c.slot).apply c.acctOrEmpty)
+    exact (still.toCpiUpdate2.localModel_enabled safe (prefixIndex n count) c.slot).mpr ⟨_, evaluated⟩
+  have encoded : Contract.Encodes c ⟨pid, ms, sg⟩ ((still.toCpiUpdate2.localModel x c.slot).apply c.acctOrEmpty)
       mid := by
-    generalize result : quiet.entry getClockSlot dupErr ACC_MEM_LO st = r at valid
+    generalize result : still.entry getClockSlot dupErr ACC_MEM_LO st = r at valid
     cases valid with
     | err refused => exact (refused enabled).elim
     | @ok t _ bytes =>
-      have after : quiet.PostSpec x c.slot (Query.slotCursor b (prefixIndex n count)) w t := by
+      have after : still.PostSpec x c.slot (Query.slotCursor b (prefixIndex n count)) w t := by
         subst eqx
-        exact now ▸ quiet.backward_ok_prefix bound b same dupErr count full clock.run result
+        exact now ▸ still.backward_ok_prefix bound b same dupErr count full clock.run result
       obtain ⟨_, _, _, ended⟩ := after
-      simp only [show quiet.read = h.read from rfl, read, show quiet.compute = h.compute from rfl, computed]
+      simp only [show still.read = h.read from rfl, read, show still.compute = h.compute from rfl, computed]
         at ended
       obtain ⟨_, rfl⟩ := (pure_ok_iff ..).mp ended
       exact bytes
@@ -301,11 +330,11 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α 
     refine Wrote.of_two ne (saw.writable _ ▸ writable₁) (saw.writable _ ▸ writable₂)
       (saw.acct _ ▸ saw.program ▸ owned₁) (saw.acct _ ▸ saw.program ▸ owned₂) (fun k => ?_) rfl
     have committed := commitIx_of_encodes encoded k
-    have model : quiet.toCpiUpdate2.localModel x c.slot =
+    have model : still.toCpiUpdate2.localModel x c.slot =
         .seq (.words (x.key h.first) (h.fields₁ v c.slot new).words)
           (.words (x.key h.second) (h.fields₂ v c.slot new).words) := by
       unfold Query.CpiUpdate2.localModel
-      rw [show quiet.toCpiUpdate2.eval x c.slot = h.toCpiUpdate2.eval x c.slot from rfl, evaluated]
+      rw [show still.toCpiUpdate2.eval x c.slot = h.toCpiUpdate2.eval x c.slot from rfl, evaluated]
       rfl
     rw [model] at committed
     exact committed
@@ -318,7 +347,10 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α 
     rw [← eqx]
     exact same'
   refine commitIx_agree bounds (fun j hj key nodup y lo hi => ?_) (fun j hj key nodup => ?_)
-  · exact slot_kept full ixAligned (ixFits v c.slot new) aligned (sized v c.slot new) (room v c.slot new) midSame low
+  · have high : ACC_MEM_LO.toNat ≤ y.toNat :=
+      Nat.le_trans (serializeTx_slot_info c ms sg ix Pubkey.zero bounds hj nodup).1 lo
+    refine (sameMem y high).trans ?_
+    exact slot_kept full ixAligned (ixFits v c.slot new) aligned (sized v c.slot new) (room v c.slot new) midSame low
       called apart hj key nodup bounds y lo hi
   · have own : b.nonDup ⟨j, hj⟩ = true := by
       simp only [b, canonical, nodup, Bool.not_false]

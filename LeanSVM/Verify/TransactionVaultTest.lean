@@ -1,6 +1,7 @@
 import LeanSVM.Verify.DslAuto
 import LeanSVM.Verify.TransactionKept
 import LeanSVM.Verify.TransactionDsl
+import LeanSVM.Verify.TransactionStepCpi
 
 /-!
 A vault, and the promise that the program signs in the name of the vault's address for nobody but the owner
@@ -135,46 +136,40 @@ private theorem each {authority : Pubkey} {c c' : Chain} {ms : List TxAccMeta} {
     (step : EntryStep (deployment authority) c (.ours ms sg ix calls) c') (call : CpiCall) (made : call ∈ calls)
     (writable : Bool)
     (signs : call.hasAccount authority writable true) : byteArrayRead ix 0 = 1 ∧ owner ∈ sg := by
-  cases step with
-  | ours _ signed bounds _ run recorded =>
-    have outside : authority ∉ sg := fun member => by
-      rcases signed _ member with ⟨no, -⟩ | ⟨no, -⟩
-      all_goals exact no rfl
-    rw [show (deployment authority).entrypoint = entry from rfl, entry_eq] at run
-    obtain ⟨_, handler, member, done⟩ := dispatchRows_row bounds (by exact rfl) run
-    simp only [rows, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at member
-    subst recorded
-    rcases member with ⟨_, rfl⟩ | ⟨tag, rfl⟩
-    · rw [depositEntry_eq] at done
-      obtain ⟨count, amount, r, one, sat, read, computed, only, is⟩ :=
-        VerifiedCpiHandler.VerifiedCpiHandler2.call_of_entry deposit (spec := transfer)
-          (rest := fun _ _ _ => Pure.pure ()) deposit_after (fun _ _ _ => CallRecord.KeepsCalls.pure ())
-          deposit_bounded deposit_safe rfl (fun _ _ _ => Nat.le_of_ble_eq_true rfl) rfl
-          (fun _ _ _ => Nat.le_of_ble_eq_true rfl) (fun _ _ _ => room 0 (by decide)) _ bounds done
-      rw [only, List.mem_singleton] at made
-      subst made
-      have listed := signs
-      unfold CpiCall.hasAccount at listed
-      rw [is.2.1] at listed
-      simp only [transfer, BoundCpiSpecExt.unsigned, BoundEntries.cons, BoundEntries.nil, List.map_cons,
-        List.map_nil, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false, Bool.true_eq_false,
-        Bool.false_eq_true, and_false, false_or] at listed
-      obtain ⟨same, -⟩ := listed
-      have held := (sat (4, { signer := true }) (by simp [deposit])).signer rfl
-      change decide ((inputs c ms sg ix (deployment authority).progId (prefixIndex 7 count)).key 4 ∈ sg) = true at held
-      rw [← pubkeyToBytes_injective same] at held
-      exact absurd (of_decide_eq_true held) outside
-    · rw [withdrawEntry_eq] at done
-      obtain ⟨count, amount, r, one, sat, read, -, -, -⟩ :=
-        VerifiedCpiHandler.VerifiedCpiHandler2.call_of_entry withdraw (spec := payOut)
-          (rest := fun _ _ _ => Pure.pure ()) withdraw_after (fun _ _ _ => CallRecord.KeepsCalls.pure ())
-          withdraw_bounded withdraw_safe rfl (fun _ _ _ => Nat.le_of_ble_eq_true rfl) rfl
-          (fun _ _ _ => Nat.le_of_ble_eq_true rfl) (fun _ _ _ => room 56 (by decide)) _ bounds done
-      refine ⟨tag, ?_⟩
-      have held := (sat (6, { signer := true }) (by simp [withdraw])).signer rfl
-      change decide ((inputs c ms sg ix (deployment authority).progId (prefixIndex 7 count)).key 6 ∈ sg) = true at held
-      dsl_unpack withdraw at read
-      exact read.1 ▸ of_decide_eq_true held
+  have outside : authority ∉ sg := fun member => by
+    rcases step.signed _ member with ⟨no, -⟩ | ⟨no, -⟩
+    all_goals exact no rfl
+  obtain ⟨bounds, ran⟩ := step.ranCalling
+  rw [show (deployment authority).entrypoint = entry from rfl, entry_eq] at ran
+  obtain ⟨_, handler, member, done⟩ := ran.row bounds
+  simp only [rows, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at member
+  rcases member with ⟨_, rfl⟩ | ⟨tag, rfl⟩
+  · rw [depositEntry_eq] at done
+    obtain ⟨x, _, _, sent, saw, sat, -, -, -, only, is, -⟩ :=
+      deposit.did (spec := transfer) (rest := fun _ _ _ => Pure.pure ()) deposit_after
+        (fun _ _ _ => KeepsAccounts.pure ()) deposit_bounded deposit_safe rfl (fun _ _ _ => Nat.le_of_ble_eq_true rfl)
+        rfl (fun _ _ _ => Nat.le_of_ble_eq_true rfl) (fun _ _ _ => room 0 (by decide)) bounds done
+    rw [only, List.mem_singleton] at made
+    subst made
+    have listed := signs
+    unfold CpiCall.hasAccount at listed
+    rw [is.2.1] at listed
+    simp only [transfer, BoundCpiSpecExt.unsigned, BoundEntries.cons, BoundEntries.nil, List.map_cons,
+      List.map_nil, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false, Bool.true_eq_false,
+      Bool.false_eq_true, and_false, false_or] at listed
+    obtain ⟨same, -⟩ := listed
+    have held := saw.signed (sat (4, { signer := true }) (by simp [deposit])) rfl
+    rw [← pubkeyToBytes_injective same] at held
+    exact absurd held outside
+  · rw [withdrawEntry_eq] at done
+    obtain ⟨x, _, _, _, saw, sat, read, -⟩ :=
+      withdraw.did (spec := payOut) (rest := fun _ _ _ => Pure.pure ()) withdraw_after
+        (fun _ _ _ => KeepsAccounts.pure ()) withdraw_bounded withdraw_safe rfl (fun _ _ _ => Nat.le_of_ble_eq_true rfl)
+        rfl (fun _ _ _ => Nat.le_of_ble_eq_true rfl) (fun _ _ _ => room 56 (by decide)) bounds done
+    refine ⟨tag, ?_⟩
+    have held := saw.signed (sat (6, { signer := true }) (by simp [withdraw])) rfl
+    dsl_unpack withdraw at read
+    exact read.1 ▸ held
 
 theorem signsOnlyForOwner : SignsOnlyForOwner := by
   intro authority c c' history run ms sg ix calls member call made writable signs

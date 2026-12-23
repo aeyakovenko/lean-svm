@@ -19,7 +19,8 @@ theorem deposit_leaves {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {
       k ∉ [x.key 0, x.key 1] → k ∉ [x.key 2, x.key 3, x.key 4] → c'.accts k = some a := by
   have room : STACK_MEM_LO.toNat + 16 + 256 ≤ (STACK_MEM_HI - 40).toNat := by decide
   obtain ⟨x, _, _, _, saw, sat, _, _, _, _, _, wrote⟩ :=
-    deposit.did (spec := transfer) (fun _ _ _ _ => rfl) (by dsl_bounded deposit) (by dsl_safe deposit) rfl
+    deposit.did (spec := transfer) (rest := fun _ _ _ => Pure.pure ()) (fun _ _ _ _ => rfl)
+      (fun _ _ _ => KeepsAccounts.pure ()) (by dsl_bounded deposit) (by dsl_safe deposit) rfl
       (fun _ _ _ => Nat.le_of_ble_eq_true rfl) rfl (fun _ _ _ => Nat.le_of_ble_eq_true rfl) (fun _ _ _ => room)
       bounds ran
   refine ⟨x, saw, (sat (4, { signer := true }) (by simp [deposit])).signer rfl, fun k a get out free => ?_⟩
