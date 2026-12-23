@@ -11,6 +11,8 @@ authority.
 - `accepted_of_ready`: with `BurnReady` and the privileges, it accepts.
 - `accepts_of_ready`: with `TokenRuns` and `BurnReady`, the call is `Accepts`ed, as `meets_calls` asks.
 - `burned`: if it accepts and a chain shows the two accounts as the program left them, that chain has `Burned`.
+
+No handler in `lean-svm` shows this end to end yet.
 -/
 set_option autoImplicit false
 
