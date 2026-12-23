@@ -133,6 +133,54 @@ def moveTypedEntry (input : Ptr) : SolanaM Unit := dsl_entry moveTyped LeanSVM.g
 
 def moveRawEntry (input : Ptr) : SolanaM Unit := dsl_entry moveRaw LeanSVM.getClockSlot 1 input
 
+/-! ### What the statements about a record look like -/
+
+/-- A read is the field of the record that the promise speaks about. -/
+example (x : Query.Inputs (Fin 2)) :
+    (Receipt.q.pending (l := 1) 0).eval x = .ok (Receipt.readBytes (x.acct 0).data).pending := rfl
+
+/-- The stores of a `set` list, as `Handler.ran`'s `Wrote` applies them to the account. -/
+example (db : HandlerContract.AccountDb) (k : Pubkey) (slot : UInt64) (fit : 136 ≤ (db k).data.size) :
+    let stores := (Receipt.set [.pending 0, .startSlot slot]).words
+    Receipt.readBytes ((HandlerContract.Contract.words k stores).apply db k).data
+      = { Receipt.readBytes (db k).data with pending := 0, startSlot := slot } := by
+  intro stores
+  rw [DslLifecycle.contract_words_apply_data, Receipt.readBytes_set _ _ fit]; rfl
+
+/-- The same for a record that starts at byte `leg`, with fields that share a word. -/
+example (data : ByteArray) (leg units : UInt64) (fit : leg.toNat + 64 ≤ data.size) (small : data.size < 2 ^ 64) :
+    Leg.readBytesAt (DslLifecycle.applyWordsBytes data (Leg.setAt leg [.units units, .word0 1 0]).words) leg
+      = { Leg.readBytesAt data leg with units := units, active := 1, side := 0 } := by
+  rw [Leg.readBytesAt_setAt _ _ _ fit small]; rfl
+
+/-- The marker's word keeps the marker and takes the fields beside it. -/
+example (data : ByteArray) (bump kind : UInt8) (fit : 48 ≤ data.size) :
+    Pool.readBytes (DslLifecycle.applyWordsBytes data (Pool.set [.header bump kind]).words)
+      = { Pool.readBytes data with bump := bump, kind := kind } ∧
+    byteArrayReadU32 (DslLifecycle.applyWordsBytes data (Pool.set [.header bump kind]).words) 0 = Pool.marker := by
+  refine ⟨by rw [Pool.readBytes_set _ _ fit]; rfl, ?_⟩
+  change byteArrayReadU32 (TypedRecord.store data 0 _) 0 = _
+  rw [TypedRecord.read32_in data 0 0 _ (by omega)]
+  change _ = (0x50534E49 : UInt32)
+  generalize (0x50534E49 : UInt32) = m
+  record_bits UInt32.toBitVec_inj.mp
+
+/-! ### What does not type-check -/
+
+-- a field the record does not have
+#guard_msgs (drop info) in
+#check_failure (Receipt.set [.total 0])
+-- a value of the wrong width
+#guard_msgs (drop info) in
+#check_failure (fun v : UInt8 => Receipt.set [.pending v])
+#guard_msgs (drop info) in
+#check_failure (fun _v : UInt64 => Pool.set [.header _v 0])
+-- a field of another record
+#guard_msgs (drop info) in
+#check_failure (Receipt.set [(Pool.Put.total 0)])
+#guard_msgs (drop info) in
+#check_failure (Receipt.q.total (l := 1) (0 : Fin 2))
+
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
   for (a, b) in [(``cancelTypedEntry, ``cancelRawEntry), (``moveTypedEntry, ``moveRawEntry)] do
@@ -140,5 +188,7 @@ def moveRawEntry (input : Ptr) : SolanaM Unit := dsl_entry moveRaw LeanSVM.getCl
     | .ok x, .ok y => unless x.elfBytes == y.elfBytes do throwError "{a} and {b} give different programs"
     | .error e, _ => throwError "{a}: {e}"
     | _, .error e => throwError "{b}: {e}"
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TypedRecordTest."
 
 end LeanSVM.Verify.TypedRecordTest

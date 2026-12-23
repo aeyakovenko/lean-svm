@@ -221,7 +221,7 @@ def readProof (at? : Bool) (width j : Nat) (stores : Array (Nat × Term)) : Comm
   if rules.isEmpty then `(tactic| skip) else `(tactic| rw [$rules,*])
 
 /-- `R.readBytes_set`, `R.readBytesAt_setAt`: the stores of a `set` list change the record as `Put.apply` says. -/
-def emitWriteTheorems (record : Ident) (size : Nat) (marker : Option Nat) (fields : Array RField)
+def emitWriteTheorems (size : Nat) (marker : Option Nat) (fields : Array RField)
     (cases : Array PutCase) : CommandElabM Unit := do
   let put := mkIdent `Put; let p := mkIdent `p; let ps := mkIdent `ps; let next := mkIdent `next
   let data := mkIdent `data; let base := mkIdent `base; let h := mkIdent `h; let hn := mkIdent `hn
@@ -297,8 +297,9 @@ def emitWriteTheorems (record : Ident) (size : Nat) (marker : Option Nat) (field
           try simp (disch := decide) only [LeanSVM.Verify.TypedRecord.toNat_at (size := $szLit) h' $hn,
             UInt64.reduceToNat])]
         else pure #[]
-      let close : TSyntax `tactic ← if proofs.size == 1 then `(tactic| (rw [$(mkIdent `mk.injEq):ident]; exact $(proofs[0]!)))
-        else `(tactic| (rw [$(mkIdent `mk.injEq):ident]; exact ⟨$proofs,*⟩))
+      let inj := mkIdent `mk.injEq
+      let close : TSyntax `tactic ← if proofs.size == 1 then `(tactic| (rw [$inj:ident]; exact $(proofs[0]!)))
+        else `(tactic| (rw [$inj:ident]; exact ⟨$proofs,*⟩))
       let proof ← `(tacticSeq|
         have h' : $(← if at? then `(($base).toNat + $szLit) else pure szLit) ≤ ($data).size := $h
         simp only [$lemmas,*]
@@ -393,7 +394,8 @@ def emitWriteTheorems (record : Ident) (size : Nat) (marker : Option Nat) (field
         minSize := $size, exactSize := some $size
         tag := some (0, $(lit v)), errTag := $err }))
     let ι := mkIdent `ι; let i := mkIdent `i; let x := mkIdent `x; let h := mkIdent `h
-    elabCommand (← `(command| theorem $(mkIdent `account_sat) {$ι : Type} {$base : LeanSVM.Verify.VerifiedHandler.AccountSpec $ι}
+    let spec := mkIdent ``LeanSVM.Verify.VerifiedHandler.AccountSpec
+    elabCommand (← `(command| theorem $(mkIdent `account_sat) {$ι : Type} {$base : $spec $ι}
       {$x : LeanSVM.Verify.Query.Inputs $ι} {$i : $ι} ($h : ($(mkIdent `account) $base).Sat $x $i) :
       $size ≤ (($x).acct $i).data.size ∧ UInt64.ofNat (($x).acct $i).data.size = $size ∧
         byteArrayReadU32 (($x).acct $i).data 0 = $(mkIdent `marker) ∧
@@ -407,7 +409,7 @@ def emitWriteTheorems (record : Ident) (size : Nat) (marker : Option Nat) (field
   let word0 ← marker.mapM fun v => `(($(lit v) : UInt32).toUInt64)
   let cases ← putCases word0 fields
   emitWriters record cases
-  emitWriteTheorems record (fields.foldl (fun n f => max n (f.off + f.width)) 0) marker fields cases
+  emitWriteTheorems (fields.foldl (fun n f => max n (f.off + f.width)) 0) marker fields cases
   elabCommand (← `(command| end $record))
 
 end TypedRecord

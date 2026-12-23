@@ -37,7 +37,7 @@ theorem read8_in (a : ByteArray) (o j : Nat) (v : UInt64) (h : o ≤ j ∧ j < o
   obtain ⟨k, rfl⟩ : ∃ k, j = o + k := ⟨j - o, by omega⟩
   have hk : k < 8 := by omega
   unfold store
-  rw [patch_byte (by omega : o + k < a.size), if_pos (by omega : o ≤ o + k), Nat.add_sub_cancel_left]
+  rw [patch_byte (by omega : o + k < a.size), ite_eq_left (by omega : o ≤ o + k), Nat.add_sub_cancel_left]
   match k, hk with
   | 0, _ => simp [u64ToLeBytes]
   | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ => rfl
@@ -95,8 +95,7 @@ theorem read16_in (a : ByteArray) (o j : Nat) (v : UInt64) (h : o ≤ j ∧ j + 
   intro i hi
   by_cases h1 : i < 8
   · simp [h1, hi]
-  · simp [h1, hi, show i - 8 < 8 by omega, show 8 * (j - o) + 8 + (i - 8) = 8 * (j - o) + i by omega,
-      show i - 8 < 16 by omega]
+  · simp [h1, hi, show i - 8 < 8 by omega, show 8 * (j - o) + 8 + (i - 8) = 8 * (j - o) + i by omega]
 
 theorem read32_in (a : ByteArray) (o j : Nat) (v : UInt64) (h : o ≤ j ∧ j + 4 ≤ o + 8 ∧ o + 8 ≤ a.size) :
     byteArrayReadU32 (store a o v) j = (v >>> UInt64.ofNat (8 * (j - o))).toUInt32 := by
@@ -115,12 +114,12 @@ theorem read32_in (a : ByteArray) (o j : Nat) (v : UInt64) (h : o ≤ j ∧ j + 
   by_cases h1 : i < 8
   · simp [h1, hi, show i < 16 by omega, show i < 24 by omega]
   by_cases h2 : i < 16
-  · simp [h1, h2, hi, show i < 24 by omega, show i - 8 < 8 by omega, show i - 8 < 32 by omega,
+  · simp [h1, h2, hi, show i < 24 by omega, show i - 8 < 8 by omega,
       show 8 * (j - o) + 8 + (i - 8) = 8 * (j - o) + i by omega]
   by_cases h3 : i < 24
-  · simp [h1, h2, h3, hi, show i - 16 < 8 by omega, show i - 16 < 32 by omega, show ¬ i - 8 < 8 by omega,
+  · simp [h1, h2, h3, hi, show i - 16 < 8 by omega, show ¬ i - 8 < 8 by omega,
       show 8 * (j - o) + 16 + (i - 16) = 8 * (j - o) + i by omega]
-  · simp [h1, h2, h3, hi, show i - 24 < 8 by omega, show i - 24 < 32 by omega, show ¬ i - 8 < 8 by omega,
+  · simp [h1, h2, h3, hi, show i - 24 < 8 by omega, show ¬ i - 8 < 8 by omega,
       show ¬ i - 16 < 8 by omega, show 8 * (j - o) + 24 + (i - 24) = 8 * (j - o) + i by omega]
 
 theorem read64_in (a : ByteArray) (o : Nat) (v : UInt64) (h : o + 8 ≤ a.size) :
@@ -177,5 +176,7 @@ theorem pubkey_of_words {a : ByteArray} {j : Nat} {v : Pubkey} (h0 : byteArrayRe
     (h3 : byteArrayReadU64 a (j + 24) = v.w3) : byteArrayReadPubkey a j = v := by
   unfold byteArrayReadPubkey
   rw [h0, h1, h2, h3]
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TypedRecord."
 
 end LeanSVM.Verify.TypedRecord

@@ -70,6 +70,7 @@ import LeanSVM.Verify.TransactionHandlerTransfer
 import LeanSVM.Verify.PromiseWords
 import LeanSVM.Verify.PromiseSyntax
 import LeanSVM.Verify.PromiseHandler
+import LeanSVM.Verify.TypedRecord
 import LeanSVM.Verify.TransactionBurn
 import LeanSVM.Verify.TransactionHandlerWorks
 import LeanSVM.Verify.TransactionRunCore
