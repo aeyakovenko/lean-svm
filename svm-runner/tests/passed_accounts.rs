@@ -95,6 +95,11 @@ fn signed_call_with_passed_accounts() {
         println!("{n} passed accounts: {cu} CU");
     }
     assert_eq!(run(&elf, &noop, 17, Extra::None), Err(InstructionError::InvalidArgument));
+    // A declared maximum above 16 does not pass 17 on either.
+    let big = compile("LeanSVM.Verify.DslPassedTest", "LeanSVM.Verify.DslPassedTest.entry20", "passed_accounts_20.so");
+    run(&big, &noop, 16, Extra::None).unwrap();
+    assert_eq!(run(&big, &noop, 17, Extra::None), Err(InstructionError::InvalidArgument));
+    assert_eq!(run(&big, &noop, 20, Extra::None), Err(InstructionError::InvalidArgument));
     assert_eq!(run(&elf, &noop, 1, Extra::Declared), Err(InstructionError::InvalidAccountData));
     assert_eq!(run(&elf, &noop, 2, Extra::Passed), Err(InstructionError::InvalidAccountData));
 }

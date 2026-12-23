@@ -51,6 +51,23 @@ def entry (input : Ptr) : SolanaM Unit :=
     IO.println s!"[STRICT-CERT OK] passed + signed + close: insns={res.insnCount} stack={res.stackBytes}"
   | .error err => throwError "does not certify: {err}"
 
+/-! ### A maximum above 16 -/
+
+/-- A declaration that asks for more than `maxPassed`. Such a call still refuses 17 accounts. -/
+def forward20 : BoundCpiSpecExt (Fin 4) UInt64 Unit := { forward with passed := some 20, reserve := 1632 }
+
+/-- `entry` with `forward20`. -/
+def entry20 (input : Ptr) : SolanaM Unit :=
+  unroll_entry (withPrefixTrailing 4 input Err.invalidAccountData fun cur =>
+    runWithSigner authority.gate (fun signer p => Handler.slotNow >>= fun now =>
+      (({ record now with after := fun a slot b q => forward20.toAfterSigned signer a slot b q } :
+          Handler 1 (Fin 4) 8 UInt64 Unit).closes 0 2).run (pure now) p) cur rfl)
+
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``entry20 with
+  | .ok res => if !res.lowerValid || res.heapBytes != 0 then throwError "{res.lowerValid} {res.heapBytes}"
+  | .error err => throwError "does not certify: {err}"
+
 /-! ### What one successful instruction says, for the unsigned form of the same call -/
 
 open LeanSVM.Verify.HandlerContract LeanSVM.Verify.TxForward LeanSVM.Verify.ConstructiveChainAuto
@@ -133,12 +150,16 @@ def signedForward (input : Ptr) : SolanaM Unit :=
     IO.println s!"[STRICT-CERT OK] passed, signed: insns={res.insnCount}"
   | .error err => throwError "does not certify: {err}"
 
+/-- The compiled entry is the one the theorem is about: it writes `Handler.slotNow`, the clock that certifies. -/
+theorem signedForward_eq : signedForward = fun input =>
+    Handler.signedEntry authority.gate record forward getClockSlot (fun a _ _ => a != 0) (input := input) :=
+  funext fun _ => DslEvent.verifiedBody_eq _ _
+
 /-- The same for the signed call: the address of the record is the second account, it is the only key made to sign
 that had not signed the instruction, and the passed accounts are in the record of the call. -/
 theorem forwarded_signed {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
-    (success : RanCalling (Handler.signedEntry authority.gate record forward getClockSlot (fun a _ _ => a != 0)) c ms sg
-      ix pid c' calls) :
+    (success : RanCalling signedForward c ms sg ix pid c' calls) :
     ∃ count : 4 ≤ ms.length,
       let x := Query.trailingInputs c ms sg ix pid (prefixIndex 4 count) 4
       authority.gate.matchesPda x = true ∧
@@ -148,6 +169,7 @@ theorem forwarded_signed {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
         ∃ made, calls = [made] ∧ made.Is (x.key 3)
           ([(x.key 1, false, true), (x.key 3, false, false)] ++ x.rest.map fun e => (e.key, false, false))
           (forward.data amount c.slot ()).toBytes) := by
+  rw [signedForward_eq] at success
   obtain ⟨count, amount, _, _, pda, _, read, _, _, called, signers, -, -⟩ :=
     Handler.ran_signed (call := forward) (when_ := fun a _ _ => a != 0) record
       (record_safe c.slot) (record_bounded c.slot)
