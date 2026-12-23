@@ -46,7 +46,7 @@ private theorem split_signed {k n : Nat} {len : UInt64} {α β : Type} {authorit
   have full : ∀ j : Fin n, distinct.slots.nonDup (prefixIndex n count j) = true := fun j => distinct.full _ j.isLt
   intro p
   constructor
-  · unfold signedEntry
+  · unfold signedEntry entryPda
     rw [withPrefixTrailing_run n dupErr _ distinct.slots valid count full]
     rfl
   · unfold signedClosesEntry

@@ -1,5 +1,4 @@
-import LeanSVM.Verify.SignedHandlerForm
-import LeanSVM.Verify.TransactionHandler
+import LeanSVM.Verify.TransactionHandlerPda
 import LeanSVM.Verify.DslPdaSignerRun
 
 /-!
@@ -86,66 +85,28 @@ theorem signed_from {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGa
             call.toAfterSigned (authority.signer x) v c.slot new (trailingCursor b (prefixIndex n count) n)
           else Pure.pure ()) before = .ok () done ∧
         (∀ q, (commitIx c ms sg post).accts q = (commitIx c ms sg done).accts q) ∧ post.cpiCalls = done.cpiCalls := by
-  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
-  let b := distinct.slots
-  have valid : ValidSerializedInput st ACC_MEM_LO b.specs (UInt64.ofNat ix.size) := by
-    have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
-    rwa [TxSlotBundle.specs]
-  let idx := prefixIndex n count
-  have full : ∀ j : Fin n, b.nonDup (idx j) = true := fun j => distinct.full _ j.isLt
-  let x := trailingInputs c ms sg ix pid idx n
-  have clean : MemStackOr b.sPre st (fun _ => False) := fun a _ => congrFun same a
-  have decodes : Query.Decodes 0 x (trailingCursor b idx n) st :=
-    decodeTrailing b idx full clean (Nat.zero_le _) n count
   unfold signedEntry at run
-  rw [withPrefixTrailing_run n dupErr _ b valid count full] at run
-  have hi : st.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
-    rw [stack]
-    exact Nat.le_refl _
-  have bounded : authority.bounded x := Classical.byContradiction fun out => by
-    cases (runWithSigner_oob_rejects authority _ owned decodes out).symm.trans run
-  obtain ⟨accepted, s1, checked, run, frame1, meta1, sp1⟩ := runWithSigner_ok_elim authority _ owned decodes bounded
-    (by
-      rw [stack]
-      decide) (by
-      rw [stack]
-      decide) (authority.ptrsAbove_slots b idx full hi _ _ bounded) run
-  rw [stack] at sp1
-  obtain ⟨slot, w, time, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
-  obtain ⟨slot', w', forward, is, -⟩ := fwd_getClockSlot s1 (by
-    unfold MathSpecs.StackRoom
-    rw [sp1]
-    decide) (by
-    rw [sp1]
-    decide)
-  cases forward.run.symm.trans time
-  obtain rfl : slot = c.slot := is.trans (meta1.1.trans now)
-  have shape := getClockSlot_frame time
-  have sp : w.stackSp = STACK_MEM_HI - 184 := by
-    rw [shape]
-    change s1.stackSp - 40 = _
-    rw [sp1]
-    decide
-  have fresh : MemStackOr b.sPre w (fun _ => False) := fun a ha =>
-    (forward.mem a ha).trans ((frame1 a ha).trans (clean a ha))
-  have record := authority.quiet _ _ _ _ checked
+  obtain ⟨count, b, w, is, unique, full, _, bounded, accepted, fresh, sp, _, caller, handler, record, run⟩ :=
+    entryPda_checked (fun signer now => { h now with
+      after := fun a slot b p => if when_ a slot b then call.toAfterSigned signer a slot b p else pure () })
+      bounds same stack now run fits
   obtain ⟨v, new, before, done, -, saw, sat, read, computed, ne, fit, stores, only, memory, wrote, stepped, agree,
     made, writes_⟩ :=
     ran_parsed _ safe bound b count full fresh run
   have silent : before.cpiCalls = [] := by
-    rw [only, shape]
+    rw [only]
     exact record.calls.trans none
-  refine ⟨count, v, new, b, w, before, done, rfl, distinct.unique, full, bounded, accepted, saw, sat, read, computed,
+  refine ⟨count, v, new, b, w, before, done, is, unique, full, bounded, accepted, saw, sat, read, computed,
     ne, fit, stores, fresh, memory, ?_, silent, ?_, ?_, ?_, ?_, writes_, wrote, stepped, agree, made⟩
   · rw [only]
     exact sp
-  · rw [only, shape]
-    exact meta1.2.2.2.2.2
-  · rw [only, shape]
-    exact meta1.2.2.2.2.1
-  · rw [only, shape]
+  · rw [only]
+    exact handler
+  · rw [only]
+    exact caller
+  · rw [only]
     exact record.privileges
-  · rw [only, shape]
+  · rw [only]
     exact record.dataLens
 
 /-- What a successful instruction of `signedEntry` did.

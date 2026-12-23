@@ -369,7 +369,7 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
         exact record.dataLens
   obtain ⟨last, ran_, sameCalls, -⟩ := finish done stepped
   have run : signedEntry authority h call when_ dupErr owned unsigned ACC_MEM_LO st = .ok () last := by
-    unfold signedEntry
+    unfold signedEntry entryPda
     rw [withPrefixTrailing_run n dupErr _ b valid count full]
     unfold runWithSigner runWithPda
     refine (CheckedDispatch.bind_ok checked).trans ?_

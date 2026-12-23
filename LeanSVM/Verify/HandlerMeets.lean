@@ -602,7 +602,7 @@ theorem met_signed_routed (routed : Routes entryPoint op
   obtain ⟨count, ran⟩ := RanCalling.exactly d.fits ran fits
   have distinct : d.Distinct := by
     obtain ⟨_, _, same, _, _, _, _, _, _, _, _, _, _, run, _, _⟩ := ran
-    unfold Handler.signedEntry at run
+    unfold Handler.signedEntry Handler.entryPda at run
     obtain ⟨_, parsed⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr d.fits same fits run
     have u := parsed.unique
     rwa [List.take_of_length_le (Nat.le_of_eq count)] at u

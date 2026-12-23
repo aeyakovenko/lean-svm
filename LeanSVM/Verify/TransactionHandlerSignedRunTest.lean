@@ -1,4 +1,4 @@
-import LeanSVM.Verify.TransactionHandlerSignedTest
+import LeanSVM.Verify.TransactionHandlerPdaTest
 
 /-!
 The pool of `TransactionHandlerSignedTest` on concrete accounts. Nobody signs any of these transactions. The rewards are
@@ -82,6 +82,24 @@ theorem stored_wrong_bump : made storedBumpEntry 40 254 pda = none := by decide 
 theorem stored_second : made storedBumpEntry 40 254 second = some (sent second) := by decide +kernel
 
 theorem search_rejects_second : made startEpochEntry 40 254 second = none := by decide +kernel
+
+/-- The slot and the bump that the set-up leaves in the pool, for a pool with bump 0, or none if it failed. -/
+private def setUp (authority : Pubkey) (signs : Bool) : Option (List UInt8) :=
+  let ms := metas authority []
+  let sg := if signs then [pool] else []
+  match TransactionHandlerPdaTest.setUpEntry ACC_MEM_LO { serializeTxWithCpi { start 40 0 authority with slot := 77 } ms
+      sg (ByteArray.mk #[1]) programId defaultCpiHandler with linkedCalleeProgs := [] } with
+  | .ok _ post =>
+    some (((commitIx { start 40 0 authority with slot := 77 } ms sg post).acctOrEmpty pool).data.data.toList.drop 16)
+  | .err _ _ => none
+
+/-- The set-up stores the bump of the search. -/
+theorem setUp_stores : setUp pda true = some (u64ToLeBytes 77 ++ u64ToLeBytes 255) := by decide +kernel
+
+theorem setUp_unsigned : setUp pda false = none := by decide +kernel
+
+/-- So the second address never gets its bump into the pool. -/
+theorem setUp_rejects_second : setUp second true = none := by decide +kernel
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TransactionHandlerSignedRunTest."
 
