@@ -47,7 +47,7 @@ def reads : Reads 5 0 104 240 8 Read UInt64 Lock UInt64 where
   taker := holdings 0
   maker := holdings 1
   row := View.u64 160            -- the mark price
-  position := do return ⟨← View.u64 80, ← View.u64 96⟩
+  position := pure ⟨0, 0⟩   -- probe: unused loaded words are refused (lean-svm#224)
   legFirst := 0
   leg := View.u64 0
   size units := units
