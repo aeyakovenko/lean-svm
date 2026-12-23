@@ -319,36 +319,6 @@ Words of `i`: 0.. the market, 20.. the taker's record, 30.. the maker's, 40.. th
 
 abbrev Core := OfferCall 7 2 16 96 424 18 Read MarketAsk Pos Order Quote Unit St Row Unit Top Sums Held UInt64 UInt64
 
-/-- The frame part of the ask pass. `work` reads the market `data` and the two records, writes the new state to `run + 192`
-    and, for a traded market, the offer to `at_`. It may use `room`. -/
-@[inline, dsl_unroll] def askShell (h : Core) (work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit)
-    (acc firstT firstM run i : UInt64) : SolanaM Unit := do
-  let acc : AccountView := acc
-  AccountView.requireNonDup acc h.reads.err
-  LeanSVM.Verify.PassedWalk.checkPassed h.reads.market acc (← loadU64 run 0)
-  let data := AccountView.dataPtr acc
-  LeanSVM.Verify.PassedWalk.checkRefs h.reads.backRefs 64 data run
-  let id ← loadU64 data h.reads.taker.accId
-  SolanaM.require ((← loadU64 run 24) < id) h.reads.err
-  storeU64 run 24 id
-  let jt ← findAt h h.reads.taker firstT id acc
-  let jm ← findAt h h.reads.maker firstM id acc
-  storeU64 run 48 ((← loadU64 run 48) + OfferCall.pick jt h.reads.taker.count 1 0)
-  storeU64 run 56 ((← loadU64 run 56) + OfferCall.pick jm h.reads.maker.count 1 0)
-  let none := run + UInt64.ofNat (zeroAt h)
-  let pt := if jt < h.reads.taker.count then firstT + jt * h.reads.taker.size else none
-  let pm := if jm < h.reads.maker.count then firstM + jm * h.reads.maker.size else none
-  let leg := (← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * 18
-  let used ← loadU64 run 32
-  -- always true; it bounds where `work` writes
-  SolanaM.require (used ≤ UInt64.ofNat maxOffers) h.reads.err
-  let at_ := run + UInt64.ofNat (384 + h.asks.headSize) + used * UInt64.ofNat h.asks.offerSize
-  work (run + UInt64.ofNat (stackSize h)) run leg data pt pm at_
-  if h.reads.size (← legAt h run i) != 0 then
-    let j ← loadU64 run 32
-    SolanaM.require (j < UInt64.ofNat maxOffers) h.reads.err
-    storeU64 run 32 (j + 1)
-
 @[inline, dsl_unroll] def askWork (room run leg data pt pm at_ : Ptr) : SolanaM Unit := do
   copyWords data room
     [(8, 0), (304, 8), (320, 16), (336, 24), (312, 32), (328, 40), (344, 48), (360, 56), (368, 64), (376, 72),
@@ -365,8 +335,8 @@ abbrev Core := OfferCall 7 2 16 96 424 18 Read MarketAsk Pos Order Quote Unit St
   if qty != 0 then copyWords (room + 352) at_ [(24, 0), (32, 8), (40, 16), (48, 24), (56, 32), (64, 40)]
 
 @[noinline] def askOne (acc firstT firstM run i : UInt64) : SolanaM Unit :=
-  unroll_reached core [askShell, askWork, copyWords, zeroAt, stackSize, findAt, legAt]
-    (askShell core askWork acc firstT firstM run i)
+  unroll_reached core [askBody, askWork, copyWords, zeroAt, stackSize, findAt, legAt]
+    (askBody core askWork acc firstT firstM run i)
 
 @[noinline] def calcF (i o : Ptr) : SolanaM Unit := unroll_entry_flat [body, w, p, pool, book, pos, terms, putPos, accept,
     posOf, creditOf, isActive, TradeFill.pick, DslArith.checkedAdd, DslArith.checkedSub,
@@ -376,24 +346,6 @@ abbrev Core := OfferCall 7 2 16 96 424 18 Read MarketAsk Pos Order Quote Unit St
     Settle.payGains, Settle.collect, Settle.settle, Settle.shareUp, Settle.shareDown, Settle.least, Settle.excess,
     Settle.most, TradeMoney.pay, TradeMoney.split, TradeMoney.Split.charged, TradeMoney.Split.takenOff,
     TradeStep.movePremium, TradeSides.move, TradeBook.bookBoth, TradeBook.payBoth, TradeBook.book] (body i o)
-
-/-- The frame part of the pass over the answers. `work` reads the market `data`, the records `rt` and `rm`, the leg and
-    the answer record, and writes all of them and the state at `run + 192`. It may use `room`. -/
-@[inline, dsl_unroll] def stepShell (h : Core) (work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit)
-    (acc firstT firstM run i : UInt64) : SolanaM Unit := do
-  let acc : AccountView := acc
-  AccountView.requireNonDup acc h.reads.err
-  if h.reads.size (← legAt h run i) != 0 then
-    let data := AccountView.dataPtr acc
-    let used ← loadU64 run 32
-    SolanaM.require (used < UInt64.ofNat maxOffers) h.reads.err
-    let answer := (← loadU64 run 8) + UInt64.ofNat h.asks.answerFirst + used * 16
-    let id ← loadU64 data h.reads.taker.accId
-    let rt ← placeAt h h.reads.taker firstT id acc
-    let rm ← placeAt h h.reads.maker firstM id acc
-    let leg := (← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * 18
-    work (run + UInt64.ofNat (stackSize h)) run leg answer data rt rm
-    storeU64 run 32 (used + 1)
 
 @[inline, dsl_unroll] def stepWork (room run leg ans d rt rm : Ptr) : SolanaM Unit := do
   copyWords d room
@@ -428,8 +380,8 @@ abbrev Core := OfferCall 7 2 16 96 424 18 Read MarketAsk Pos Order Quote Unit St
   storeU64 run 264 (← checkedAdd64 (← loadU64 run 264) (← loadU64 out 392))
 
 @[noinline] def stepOne (acc firstT firstM run i : UInt64) : SolanaM Unit :=
-  unroll_reached core [stepShell, stepWork, copyWords, zeroAt, stackSize, placeAt, findAt, legAt]
-    (stepShell core stepWork acc firstT firstM run i)
+  unroll_reached core [stepBody, stepWork, copyWords, zeroAt, stackSize, placeAt, findAt, legAt]
+    (stepBody core stepWork acc firstT firstM run i)
 
 def askLoop (acc firstT firstM run i : UInt64) : SolanaM Unit := do
   if h : i ≥ 16 then return ()
@@ -449,31 +401,9 @@ def stepLoop (acc firstT firstM run i : UInt64) : SolanaM Unit := do
 termination_by (16 - i).toNat
 decreasing_by exact PassedWalk.up h
 
-/-- `topOneRun` with the state stored before the branch: the values of `v` must not live across it. -/
-@[inline, dsl_unroll] def topOneRun2 (maker : Bool) (t : Table 7) (first id run : UInt64) (acc : AccountView) :
-    SolanaM Unit := do
-  let j ← findAt core t first id acc
-  if j < t.count then
-    let r := first + j * t.size
-    let p ← topUp.view.run r
-    let v ← (topUp.compute maker (← InMemory.load (run + 192)) p).run
-    (topUp.words v).emit r (pure ())
-    let gone := topUp.empty v
-    InMemory.store (run + 192) (topUp.next v)
-    if gone then LeanSVM.Verify.PassedWalk.zeroWords r 0 (t.size >>> 3)
-
-@[inline, dsl_unroll] def topBody2 (acc firstT firstM run i : UInt64) : SolanaM Unit := do
-  let acc : AccountView := acc
-  AccountView.requireNonDup acc core.reads.err
-  let leg ← legAt core run i
-  if core.reads.size leg != 0 then
-    let id ← loadU64 (AccountView.dataPtr acc) core.reads.taker.accId
-    topOneRun2 false core.reads.taker firstT id run acc
-    topOneRun2 true core.reads.maker firstM id run acc
-
 @[noinline] def topOne (acc firstT firstM run i : UInt64) : SolanaM Unit :=
-  unroll_reached core [topBody2, topOneRun2, legAt, findAt, InMemory.load, InMemory.store, InMemory.size]
-    (topBody2 acc firstT firstM run i)
+  unroll_reached core [topBody, topOneRun, legAt, findAt, InMemory.load, InMemory.store, InMemory.size]
+    (topBody topUp core acc firstT firstM run i)
 
 def topLoop (acc firstT firstM run i : UInt64) : SolanaM Unit := do
   if h : i ≥ 16 then return ()
