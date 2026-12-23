@@ -24,7 +24,7 @@ theorem keeps_of_create {k n : Nat} {len : UInt64} {α β : Type} (kind : Record
         create.address.flatBytes x)
     (names : ∀ i v b a, kind.SameNames a.data (afterWrites a ((h c.slot).fields i v c.slot b).words)) :
     kind.KeepsAddresses pid c c' := by
-  obtain ⟨count, v, b, saw, _, address, _, _, _, read, _, _, created, _, wrote⟩ :=
+  obtain ⟨count, v, b, _, saw, _, address, _, _, _, read, _, _, created, _, wrote⟩ :=
     ran_create h safe bound bounds success apart fits
   refine created.keepsAddresses wrote notSystem ?_ (fun _ => new _ v b _ read) fun p listed a _ => ?_
   · have at_ := create.address.atCanonical address create.owned

@@ -83,7 +83,7 @@ theorem signs (d : Sign) (h : d.ok) :
     d.book.after = { d.book.before with guests := d.book.before.guests + 1 } ∧
     Paid d.guest (missing d.c.rent d.entry GuestEntry.size) ∧
     d.OnlyChanges [d.book.key, d.entry.key, d.guest.key] ∧ d.book.OnlyDataChanges := by
-  obtain ⟨many, v, new, saw, differ, address, signed, _, sat, read, computed, _, made, _, wrote⟩ :=
+  obtain ⟨many, v, new, _, saw, differ, address, signed, _, sat, read, computed, _, made, _, wrote⟩ :=
     Handler.ran_create sign (create := guestEntry) (sign_safe _) (sign_bounded _) d.fits (signRan d h)
       (fun _ => ⟨show (0 : Fin 4) ≠ 2 by decide, show (0 : Fin 4) ≠ 1 by decide⟩)
       (show Impl.Sign.count < 2 ^ 64 by decide)

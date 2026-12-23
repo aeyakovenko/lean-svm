@@ -923,6 +923,16 @@ theorem met_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
     (fun _ => bound) sized ok (fun _ => apart) room fits
     unique
 
+/-- What `met_signed` does not say: the instruction data has at least the `len` bytes that the handler declares. -/
+theorem signed_long (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n
+      (Handler.signedEntry authority g call when_ dupErr owned unsigned) tooMany) ∈ rows)
+    (ok : d.ok) (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    len.toNat ≤ d.ix.size := by
+  obtain ⟨_, ran⟩ := RanCalling.exactly d.fits (d.ran_routed (Routes.of_rows table member unique) ok) fits
+  unfold Handler.signedEntry at ran
+  exact Handler.entryPda_long d.fits ran fits
+
 /-- `meets` for `Handler.signedEntry`. -/
 theorem meets_signed_routed (routed : Routes entryPoint op
       (CheckedDispatch.exactly n

@@ -30,6 +30,7 @@ private theorem create_trailing {ι α β : Type} (create : CreateCall ι α β)
 - The declared accounts are different accounts. The checks, reads and writes are those of `h`.
 - The account was unused and is now an account of the program with the declared contents (`Created`). The bump in
   them is the one of the address. `payer` paid what the account lacked for its rent.
+- The instruction data has at least the `len` bytes that `h` declares.
 - Every call was to the System program. No other account changed, except by the writes of `h`.
 
 `apart`: the handler writes neither the payer nor the new account itself. -/
@@ -41,7 +42,7 @@ theorem ran_create {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Ver
     (fits : n < 2 ^ 64 := by decide) :
     ∃ count : n ≤ ms.length,
       let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
-      ∃ (v : α) (new : β), Saw x c ms sg ix pid ∧ (∀ i j, i ≠ j → x.key i ≠ x.key j) ∧
+      ∃ (v : α) (new : β), len.toNat ≤ ix.size ∧ Saw x c ms sg ix pid ∧ (∀ i j, i ≠ j → x.key i ≠ x.key j) ∧
         create.address.matchesPda x = true ∧
         x.key create.payer ∈ sg ∧ x.key create.system = systemProgId ∧
         (∀ p ∈ (h c.slot).specs, p.2.Sat x p.1) ∧
@@ -98,7 +99,8 @@ theorem ran_create {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Ver
   have fresh : MemStackOr b.sPre w (fun _ => False) := fun a ha =>
     (forward.mem a ha).trans ((frame1 a ha).trans (clean a ha))
   have record := gate.quiet _ _ _ _ checked
-  obtain ⟨v, new, before, done, -, saw, sat, read, computed, ne, -, -, only, memory, wrote, stepped, agree, made, -⟩ :=
+  obtain ⟨v, new, before, done, long, saw, sat, read, computed, ne, -, -, only, memory, wrote, stepped, agree, made,
+    -⟩ :=
     ran_parsed _ safe bound b count full fresh run
   dsimp only at stepped wrote
   have inj : ∀ i j, idx i = idx j → i = j := fun _ _ => prefixIndex_injective
@@ -133,7 +135,7 @@ theorem ran_create {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Ver
   have eq : (commitIx c ms sg post).acctOrEmpty = (commitIx c ms sg done).acctOrEmpty := funext fun q => by
     unfold Chain.acctOrEmpty
     rw [agree q]
-  refine ⟨count, v, new, saw, differ, accepted, signs, system, sat, read, computed, ne, ?_, fun call listed => ?_,
+  refine ⟨count, v, new, long, saw, differ, accepted, signs, system, sat, read, computed, ne, ?_, fun call listed => ?_,
     WroteBut.of_agree wrote (fun q free => ?_) rfl⟩
   · obtain ⟨unused, there, holds, stays, paid, kept, other, empty, wallet⟩ := created
     rw [← eq] at there holds stays paid kept

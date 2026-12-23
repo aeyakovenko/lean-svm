@@ -94,6 +94,21 @@ theorem entryPda_checked {k n : Nat} {len : UInt64} {α β : Type} {check : PdaG
   · rw [shape]
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
+/-- A successful `entryPda` got at least the `len` bytes of instruction data that `h` declares. This also covers
+`signedEntry` and `signedEntryWith`, which are `entryPda` by `rfl`. -/
+theorem entryPda_long {k n : Nat} {len : UInt64} {α β : Type} {check : PdaGate (Fin n)}
+    {h : PdaSigner (Fin n) → UInt64 → Handler k (Fin n) len α β} {dupErr : UInt64}
+    {owned : check.seeds.prog = .program} {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
+    (success : RanCalling (entryPda check h dupErr owned) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) :
+    len.toNat ≤ ix.size := by
+  obtain ⟨_, _, same, stack, now, _, _, _, _, _, _, _, _, run, _, _⟩ := success
+  obtain ⟨_, b, _, _, _, _, _, _, _, _, _, _, _, _, _, run⟩ := entryPda_checked h bounds same stack now run fits
+  unfold Handler.run at run
+  obtain ⟨_, _, enough, _⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  have le := of_decide_eq_true ((require_ok_iff ..).mp enough).1
+  rw [ge_iff_le, UInt64.le_iff_toNat_le] at le
+  exact b.ixSlice_len_toNat ▸ le
+
 /-- `ran_from` for a handler behind an address check. `after` starts 144 bytes lower on the stack than without it. -/
 theorem ran_pda_from {k n : Nat} {len : UInt64} {α β : Type} {check : PdaGate (Fin n)}
     (h : PdaSigner (Fin n) → UInt64 → Handler k (Fin n) len α β) {dupErr : UInt64}

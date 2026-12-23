@@ -57,6 +57,8 @@ variable {k : Nat} {len : UInt64} {α β : Type}
 /-- What a successful instruction with this creation did, besides the checks of the handler `H`. -/
 structure AccountMade (H : VerifiedHandlerN k (Fin n) len α β) (create : CreateCall (Fin n) α β) (v : α) (new : β) :
     Prop where
+  /-- The instruction data has at least the bytes that the handler declares. -/
+  long : len.toNat ≤ d.ix.size
   address : create.address.matchesPda d.inputs = true
   signed : d.key create.payer ∈ d.sg
   system : d.key create.system = systemProgId
@@ -107,12 +109,12 @@ theorem met_create_routed {create : CreateCall (Fin n) α β} (routed : Routes e
       ∀ v new, (h d.c.slot).read.eval d.inputs = .ok v → ((h d.c.slot).compute v d.c.slot).eval = .ok new →
         d.AccountMade (h d.c.slot) create v new := by
   obtain ⟨count, ran⟩ := RanCalling.exactly d.fits (d.ran_routed routed ok) fits
-  obtain ⟨_, v, new, _, differ, address, signed, system, sat, read, computed, _, created, calls, wrote⟩ :=
+  obtain ⟨_, v, new, long, _, differ, address, signed, system, sat, read, computed, _, created, calls, wrote⟩ :=
     Handler.ran_create h safe bound d.fits ran apart fits
   refine ⟨⟨count, d.distinct_of_apart count differ, sat, v, new, read, computed⟩, fun v' new' read' computed' => ?_⟩
   obtain rfl : v = v' := Except.ok.inj (read.symm.trans read')
   obtain rfl : new = new' := Except.ok.inj (computed.symm.trans computed')
-  exact ⟨address, signed, system, created, calls, wrote⟩
+  exact ⟨long, address, signed, system, created, calls, wrote⟩
 
 /-- `met_create_routed` behind a dispatch table. -/
 theorem met_create {create : CreateCall (Fin n) α β} (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
