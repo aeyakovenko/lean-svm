@@ -330,7 +330,9 @@ theorem ran (k : Compiled h ask step top call room reserve work) :
     h.Ran (main h ask step top call room getClockSlot) := by
   intro c c' ms sg ix pid calls cpi bounds nFit did
   obtain ⟨st, post, rfl, same, stack, now, -, none, -, rights, lens, -, -, -, run, rfl, rfl⟩ := did
-  obtain ⟨count, S⟩ := VerifiedHandler2.prefixTrailing_of_ok h.reads.err bounds same nFit run
+  have unfolded := run
+  unfold main mainWith at unfolded
+  obtain ⟨count, S⟩ := VerifiedHandler2.prefixTrailing_of_ok h.reads.err bounds same nFit unfolded
   have full : ∀ j : Fin n, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (prefixIndex n count j) = true :=
     fun j => S.full _ j.isLt
   have long := main_long h ask step top call room bounds count full same stack run

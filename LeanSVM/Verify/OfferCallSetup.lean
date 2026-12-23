@@ -193,7 +193,7 @@ theorem main_setup (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
         InMemory.store (run + 192) (h.asks.start a st.slot)
         afterSetup h ask step top call st.slot a cur taker maker (taker + h.reads.taker.first)
           (maker + h.reads.maker.first) run) w0 := by
-    unfold main
+    unfold main mainWith
     rw [withPrefixTrailing_run n h.reads.err _ b (validSerializedInput_of_mem_eq same
       (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)) count full]
     refine (CheckedDispatch.bind_ok clock.run).trans ?_
@@ -808,7 +808,7 @@ theorem main_long (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (ran : main h ask step top call room getClockSlot ACC_MEM_LO st = .ok () post) : len.toNat ≤ ix.size := by
   let b := canonical (ix := ix) bounds pid
   obtain ⟨value, w, clock, -⟩ := fwd_getClockSlot_at_entry st stack
-  unfold main at ran
+  unfold main mainWith at ran
   rw [withPrefixTrailing_run n h.reads.err _ b (validSerializedInput_of_mem_eq same
     (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)) count full] at ran
   obtain ⟨_, s1, clocked, tail⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp ran
