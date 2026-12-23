@@ -146,6 +146,8 @@ A join point is the code after an `if`, `match` or `←` with branches; what dif
 - **Prefer a check that ends at once** (`check`, `require`) or `select` to a branch that computes and continues.
 - **Cut large handlers with `@[noinline]` helpers that take few arguments.** Inlined helpers add their joins to
   the caller's.
+- **Load only the words you use** (#224). A loaded word that is never used, before a call, can fail with
+  `unsupported replay application: rawStoreU64`; the message names a store, not the load.
 - A time that doubles with each added branch is a search problem, not size: report it with a small program.
 
 ---
