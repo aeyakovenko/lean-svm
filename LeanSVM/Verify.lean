@@ -81,6 +81,7 @@ import LeanSVM.Verify.PromiseHandler
 import LeanSVM.Verify.TypedRecord
 import LeanSVM.Verify.TransactionBurn
 import LeanSVM.Verify.TransactionHandlerWorks
+import LeanSVM.Verify.TransactionHandlerAccepted
 import LeanSVM.Verify.TransactionHandlerCall
 import LeanSVM.Verify.MintToAccepted
 import LeanSVM.Verify.TransactionRunCore
