@@ -500,7 +500,7 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.transferred {n : Nat} {len : UInt
         Transferred c c' (x.key spl.mint) (x.key spl.src) (x.key spl.dst) (x.key spl.authAcct) (spl.amount v new) ∧
         WroteBut c c' pid [(x.key h.first, (h.fields₁ v c.slot new).words),
           (x.key h.second, (h.fields₂ v c.slot new).words)] [x.key spl.src, x.key spl.dst]) := by
-  obtain ⟨st, post, same, stack, now, -, none, caller, privileges, _, policy, _, run, rfl, -⟩ := ran
+  obtain ⟨st, post, same, stack, now, -, none, caller, privileges, _, _, policy, _, run, rfl, -⟩ := ran
   obtain ⟨b, count, v, new, mid, full, saw, sat, read, computed, _, called, midSame, low, _, handler, who, rights,
     wrote⟩ := h.before bound safe bounds same stack now none caller privileges run fits
   rw [one] at called

@@ -379,7 +379,7 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
     exact ran_
   have ran : RanCalling (signedEntry authority h call getClockSlot when_ dupErr owned unsigned) c ms sg ix d.progId
       (commitIx c ms sg last) last.cpiCalls :=
-    ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, rfl⟩
+    ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, rfl⟩
   obtain ⟨count', v', new', -, -, -, read', computed', -, called, -, others, -⟩ :=
     ran_signed h safe bound sized bounds ran apart room fits
   obtain rfl : v = v' := by

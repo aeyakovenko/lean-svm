@@ -397,8 +397,8 @@ theorem ran_with {handler : Ptr → SolanaM Unit} (table : entryPoint = CheckedD
   · rw [ite_eq_right few, ite_eq_left many] at run
     cases run
   rw [ite_eq_right few, ite_eq_right many] at run
-  exact ⟨by omega, d.start, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, d.policy, d.unlinked, run, committed,
-    calls.symm⟩
+  exact ⟨by omega, d.start, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, d.policy, d.unlinked, run,
+    committed, calls.symm⟩
 
 /-- `met` for a handler whose `after` is one declared call that the program does not sign. -/
 theorem met_calls {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool}
@@ -413,7 +413,7 @@ theorem met_calls {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 
   have ran := d.row table member ok unique
   obtain ⟨count, ran⟩ := RanCalling.exactly d.fits ran fits
   have distinct : d.Distinct := by
-    obtain ⟨_, _, same, _, _, _, _, _, _, _, _, _, run, _, _⟩ := ran
+    obtain ⟨_, _, same, _, _, _, _, _, _, _, _, _, _, run, _, _⟩ := ran
     obtain ⟨_, parsed⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr d.fits same fits run
     have u := parsed.unique
     rwa [List.take_of_length_le (Nat.le_of_eq count)] at u
@@ -490,7 +490,7 @@ theorem met_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
   have ran := d.row table member ok unique
   obtain ⟨count, ran⟩ := RanCalling.exactly d.fits ran fits
   have distinct : d.Distinct := by
-    obtain ⟨_, _, same, _, _, _, _, _, _, _, _, _, run, _, _⟩ := ran
+    obtain ⟨_, _, same, _, _, _, _, _, _, _, _, _, _, run, _, _⟩ := ran
     unfold Handler.signedEntry at run
     obtain ⟨_, parsed⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr d.fits same fits run
     have u := parsed.unique

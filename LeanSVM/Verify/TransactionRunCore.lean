@@ -36,7 +36,7 @@ theorem executeChainTxn_ran {entry : Ptr → SolanaM Unit} {post : SvmState}
   have done : executeChainTxn c pid entry ms sg ix = commitTx c ms sg post := by
     simp only [executeChainTxn, ok]
   rw [done]
-  refine ⟨⟨_, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, defaultCpiHandler_satisfies_cpiPolicyNested _,
+  refine ⟨⟨_, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, defaultCpiHandler_satisfies_cpiPolicyNested _,
     unlinked_nil, ok, rfl, rfl⟩, fun k writable => commitTx_writable_eq post writable,
     fun k readOnly => commitTx_not_writable_eq c ms sg post readOnly, rfl⟩
 

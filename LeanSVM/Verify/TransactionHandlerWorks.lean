@@ -153,6 +153,7 @@ structure AtCall {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : Byte
   baseline : s.cpiBaselineMem = none
   linked : s.linkedCalleeProgs = linked
   returned : s.cpiReturnDataHandler = returns
+  rent : s.rent = c.rent
 
 /-- `run` of a handler, from a state `w` in which the accounts are as the transaction passed them: it stores the
 declared words, runs `after` from that state `before`, and emits the event. So it succeeds when `after` does. -/
@@ -297,7 +298,7 @@ theorem works_stored {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
       (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId idx n).key ((h c.slot).targets i),
         ((h c.slot).fields i v c.slot new).words))
       cpi linked returns before := by
-    refine ⟨memory, written, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨memory, written, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     all_goals rw [only, shape]
     all_goals rfl
   obtain ⟨done, stepped⟩ : ∃ done, (h c.slot).after v c.slot new (trailingCursor b idx n) before = .ok () done := by
@@ -313,7 +314,7 @@ theorem works_stored {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
     rw [route]
     exact ran_
   have ran : RanCalling (entry h getClockSlot dupErr) c ms sg ix d.progId (commitIx c ms sg last) done.cpiCalls :=
-    ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, sameCalls⟩
+    ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, sameCalls⟩
   refine ⟨before, done, commitIx c ms sg last, last, atCall, stepped, ?_, run, rfl, ran, agree, rfl, sameCalls⟩
   rw [← sameCalls]
   exact .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run)

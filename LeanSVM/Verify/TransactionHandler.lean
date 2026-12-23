@@ -75,9 +75,9 @@ theorem untimed {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow → Hand
     {dupErr : UInt64} {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
     (ran : RanCalling (entryTimed h getClockNow dupErr) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) :
     RanCalling (entry (fun slot => h ⟨slot, c.unixTimestamp⟩) getClockSlot dupErr) c ms sg ix pid c' calls := by
-  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, lens, policy, unlinked, run, done,
+  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, lens, rent, policy, unlinked, run, done,
     recorded⟩ := ran
-  refine ⟨st, post, same, stack, now, time, none, caller, privileges, lens, policy, unlinked, ?_, done, recorded⟩
+  refine ⟨st, post, same, stack, now, time, none, caller, privileges, lens, rent, policy, unlinked, ?_, done, recorded⟩
   obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
   have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
     have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
@@ -273,7 +273,7 @@ theorem ran_with {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
         before.cpiHandler = cpi ∧ (∀ i, x.writable ((h c.slot).targets i) = true) ∧
         before.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens ∧ b = canonical bounds pid ∧
         ((ms.take n).map TxAccMeta.key).Nodup := by
-  obtain ⟨st, post, own, same, stack, now, -, none, caller, privileges, lens, policy, unlinked, run, rfl,
+  obtain ⟨st, post, own, same, stack, now, -, none, caller, privileges, lens, -, policy, unlinked, run, rfl,
     recorded⟩ := ran
   obtain ⟨count, v, new, b, before, done, -, saw, sat, read, computed, apart, at_, memory, low, slot, silent, handler,
     linked, by_, passed, slots, wrote, stepped, agree, made, writes_, held, is, unique⟩ :=

@@ -620,7 +620,7 @@ theorem accepted_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : P
     ran_signed h (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound sized bounds success.ranCalling
       apart room fits
   refine ⟨count, v, new, saw, matched, sat, read, computed, ne, called, signs, but_, target, fun yes => ?_⟩
-  obtain ⟨st, post, own, same, stack, now, -, none, -, privilegesAre, lensAre, -, -, run, rfl, -⟩ := success
+  obtain ⟨st, post, own, same, stack, now, -, none, -, privilegesAre, lensAre, -, -, -, run, rfl, -⟩ := success
   obtain ⟨_, v', new', b, w, before, done, is, unique, full, -, -, -, -, read', computed', -, -, -, -, memory, low, -,
     handler, -, privileges, lens, writes_, wrote, stepped, agree, -⟩ :=
     signed_from h (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound bounds same stack now none

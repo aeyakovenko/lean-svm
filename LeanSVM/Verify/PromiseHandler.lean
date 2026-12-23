@@ -32,10 +32,10 @@ theorem RanCalling.exactly {entry : Ptr → SolanaM Unit} {c c' : Chain} {ms : L
     (bounds : AgaveTxBounds c ms sg ix)
     (ran : RanCalling (CheckedDispatch.exactly n entry tooMany) c ms sg ix pid c' calls)
     (fits : n < 2 ^ 64 := by decide) : ms.length = n ∧ RanCalling entry c ms sg ix pid c' calls := by
-  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, lens, policy, unlinked, ok, after,
+  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, lens, rent, policy, unlinked, ok, after,
     recorded⟩ := ran
   obtain ⟨count, done⟩ := exactly_ok bounds same ok fits
-  exact ⟨count, st, post, same, stack, now, time, none, caller, privileges, lens, policy, unlinked, done, after,
+  exact ⟨count, st, post, same, stack, now, time, none, caller, privileges, lens, rent, policy, unlinked, done, after,
     recorded⟩
 
 private theorem oneRow {op : UInt8} {a b : Ptr → SolanaM Unit} : ∀ {rows : OpcodeRows},
@@ -69,7 +69,7 @@ theorem ran (h : d.ok) : RanCalling entry d.c d.metas d.sg d.ix d.pid d.committe
   have calls : d.calls = post.cpiCalls := by
     unfold Attempt.calls
     rw [run]
-  refine ⟨d.start, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, d.policy, d.unlinked, run, committed, calls.symm⟩
+  exact ⟨d.start, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, d.policy, d.unlinked, run, committed, calls.symm⟩
 
 /-- With a dispatch table, the row of the opcode ran. `table` is usually `rfl`. -/
 theorem row {rows : OpcodeRows} {bad : UInt64} {run : Ptr → SolanaM Unit} (table : entry = dispatchRows rows bad)

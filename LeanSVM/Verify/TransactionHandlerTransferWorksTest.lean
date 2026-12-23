@@ -142,7 +142,7 @@ private theorem pays_ran : ∃ made c', EntryStep deployment chain (.ours metas 
   obtain ⟨made, one, -⟩ := called
   subst one
   refine ⟨made, c', step, _, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl,
-    defaultCpiHandler_satisfies_cpiPolicyNested _, unlinked_nil, run, held, recorded⟩
+    rfl, defaultCpiHandler_satisfies_cpiPolicyNested _, unlinked_nil, run, held, recorded⟩
 
 /-- Rewards are due: the instruction is a step of the transaction model, and it made the `Transfer`, signed for the
 pool's address, under `defaultCpiHandler`. -/

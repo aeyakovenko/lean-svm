@@ -26,7 +26,7 @@ def RanCalling (entry : Ptr → SolanaM Unit) (c : Chain) (ms : List TxAccMeta) 
   ∃ st post : SvmState, st.mem = (serializeTx c ms sg ix pid).mem ∧ st.stackSp = STACK_MEM_HI ∧ st.slot = c.slot ∧
     st.unixTimestamp = c.unixTimestamp ∧ st.cpiCalls = [] ∧ st.callerProgramId = pubkeyToBytes pid ∧
     st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges ∧
-    st.callerSlotOrigDataLens = (serializeTx c ms sg ix pid).callerSlotOrigDataLens ∧
+    st.callerSlotOrigDataLens = (serializeTx c ms sg ix pid).callerSlotOrigDataLens ∧ st.rent = c.rent ∧
     CpiPolicyNested pid st.cpiHandler ∧ PinnedUnlinked st.linkedCalleeProgs ∧
     entry ACC_MEM_LO st = .ok () post ∧ c' = commitIx c ms sg post ∧ post.cpiCalls = calls
 
@@ -37,7 +37,7 @@ def RanWith (cpi : VerifyCpiHandler) (entry : Ptr → SolanaM Unit) (c : Chain) 
     st.stackSp = STACK_MEM_HI ∧ st.slot = c.slot ∧ st.unixTimestamp = c.unixTimestamp ∧ st.cpiCalls = [] ∧
     st.callerProgramId = pubkeyToBytes pid ∧
     st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges ∧
-    st.callerSlotOrigDataLens = (serializeTx c ms sg ix pid).callerSlotOrigDataLens ∧
+    st.callerSlotOrigDataLens = (serializeTx c ms sg ix pid).callerSlotOrigDataLens ∧ st.rent = c.rent ∧
     CpiPolicyNested pid st.cpiHandler ∧ PinnedUnlinked st.linkedCalleeProgs ∧
     entry ACC_MEM_LO st = .ok () post ∧ c' = commitIx c ms sg post ∧ post.cpiCalls = calls
 
@@ -52,8 +52,7 @@ theorem EntryStep.ranCalling {d : Deployment} {calls : List CpiCall}
   cases step with
   | ours policy _ bounds unlinked ok recorded =>
     exact ⟨bounds, _, _, by exact rfl, by exact rfl, by exact rfl, by exact rfl, by exact rfl, by exact rfl,
-      by exact rfl, by exact rfl,
-      policy, unlinked, ok, rfl, recorded⟩
+      by exact rfl, by exact rfl, by exact rfl, policy, unlinked, ok, rfl, recorded⟩
 
 /-- The signers of an instruction of ours are users with a key on the curve, or our addresses off it. -/
 theorem EntryStep.signed {d : Deployment} {calls : List CpiCall}
@@ -87,12 +86,11 @@ theorem RanCalling.row {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {calls
     (ran : RanCalling (CheckedDispatch.dispatchRows rows bad) c ms sg ix pid c' calls)
     (unique : (rows.map Prod.fst).Nodup := by decide) :
     0 < ix.size ∧ ∃ handler, (byteArrayRead ix 0, handler) ∈ rows ∧ RanCalling handler c ms sg ix pid c' calls := by
-  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, lens, policy, unlinked, ok, after,
+  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, lens, rent, policy, unlinked, ok, after,
     recorded⟩ := ran
   obtain ⟨long, handler, member, done⟩ := dispatchRows_row bounds same ok unique
-  exact ⟨long, handler, member, st, post, same, stack, now, time, none, caller, privileges, lens, policy, unlinked,
-    done, after,
-    recorded⟩
+  exact ⟨long, handler, member, st, post, same, stack, now, time, none, caller, privileges, lens, rent,
+    policy, unlinked, done, after, recorded⟩
 
 /-- As `Wrote`, for an instruction that also made a call which was passed the accounts `passed` writable: nothing is
     said here about those. -/
@@ -406,7 +404,7 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α 
       WroteBut c c' pid [(x.key h.first, (h.fields₁ v c.slot new).words),
         (x.key h.second, (h.fields₂ v c.slot new).words)]
         (((spec.entries v c.slot new).list.filter fun e => e.2.1).map fun e => x.key e.1) := by
-  obtain ⟨st, post, same, stack, now, -, none, caller, privileges, _, _, _, run, rfl, recorded⟩ := ran
+  obtain ⟨st, post, same, stack, now, -, none, caller, privileges, _, _, _, _, run, rfl, recorded⟩ := ran
   obtain ⟨b, count, v, new, mid, full, saw, sat, read, computed, ne, ran, midSame, low, silent, _, _, _, wrote⟩ :=
     h.before bound safe bounds same stack now none caller privileges run fits
   rw [one] at ran

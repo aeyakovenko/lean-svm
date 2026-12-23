@@ -183,7 +183,7 @@ theorem ran_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGat
           (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words))
           (passedTo x (if when_ v c.slot new then some call else none) v c.slot new) ∧
         (when_ v c.slot new = true → ∀ key, call.target = .const key → x.key call.progSlot = key) := by
-  obtain ⟨st, post, same, stack, now, -, none, callerIs, privilegesAre, lensAre, -, -, run, rfl, recorded⟩ := success
+  obtain ⟨st, post, same, stack, now, -, none, callerIs, privilegesAre, lensAre, -, -, -, run, rfl, recorded⟩ := success
   obtain ⟨count, v, new, b, w, before, done, is, unique, full, bounded, accepted, saw, sat, read, computed, ne,
     fit, stores, fresh, memory, low, silent, -, caller, privileges, lens, -, wrote, stepped, agree, made⟩ :=
     signed_from h (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound bounds same stack now none
