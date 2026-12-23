@@ -1,4 +1,5 @@
 import LeanSVM.Verify.AskHandlerCall
+import LeanSVM.Verify.CallLength
 
 /-!
 # A call whose data lies in the caller's stack frame (`lean-svm#188`)
@@ -245,6 +246,47 @@ theorem record_kept (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length
     (b.slotPtr (prefixIndex n count a.1).val).toNat + 88 + (b.acct (prefixIndex n count a.1)).data.size + 10240 ≤
       y.toNat
   omega
+
+/-- The call makes no account more than 10240 bytes longer. -/
+theorem grown (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
+    (unique : ((ms.take n).map TxAccMeta.key).Nodup)
+    (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
+    (sized : 40 + 72 * accounts.length ≤ reserve.toNat)
+    {before after : SvmState} (ready : Ready bounds pid reserve data len before)
+    (unlinked : before.linkedCalleeProgs = [])
+    (called : frameCall reserve program accounts
+      (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) data len before =
+        .ok () after) {i : Fin ms.length} (full : (canonical (ix := ix) (sg := sg) bounds pid).nonDup i = true) :
+    (after.readU64 ((canonical (ix := ix) (sg := sg) bounds pid).slotPtr i.val + ABI.accDataLenOffset)).toNat ≤
+      ((canonical (ix := ix) (sg := sg) bounds pid).acct i).data.size + 10240 := by
+  let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
+  let p := trailingCursor b (prefixIndex n count) n
+  have first : ∀ j : Fin n, b.nonDup (prefixIndex n count j) = true := fun j =>
+    (⟨bounds, unique⟩ : StrictInput.Prefix n c ms sg ix pid).full _ j.isLt
+  have low := ready.above
+  have top := ready.top
+  have space := ready.room
+  have memory : MemStackOr b.sPre before (dirtyData b []) :=
+    fun y out => ready.inputs y (Nat.le_of_not_lt fun under => out (Or.inl under))
+  have fit : 40 + 16 * (toMetaEntries p (flags accounts)).length + 56 * (toAccountViews p (flags accounts)).length ≤
+      reserve.toNat := by
+    simp only [toMetaEntries, toAccountViews, flags, List.length_map]
+    omega
+  obtain ⟨u, marshalled, wire, signed, -⟩ := CpiInvokeAuto.invokeSigned_spec aligned fit ⟨by omega, by omega⟩
+    (fun a member => by
+      obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
+      have info := b.slot_info (first e.1)
+      refine ⟨info.1, ?_⟩
+      have := info.2.1
+      change (b.slotPtr (prefixIndex n count e.1).val).toNat + 88 ≤ 2 ^ 64
+      omega) called
+  have linked : u.linkedCalleeProgs = [] := (CallLength.linked_kept marshalled).trans unlinked
+  refine CallLength.length_after b memory (fun _ _ => rfl) (by omega) wire (fun a member => ?_) signed ?_ i full
+  · obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
+    exact ⟨_, first e.1, rfl⟩
+  · unfold cpiModeOf
+    rw [linked]
+    rfl
 
 /-- A called program that accepts the call makes it return. With `ran` this says what it left. -/
 theorem runs (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
