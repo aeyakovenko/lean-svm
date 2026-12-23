@@ -20,10 +20,10 @@ There is no bump in the description. The program searches for the canonical addr
 (`sol_try_find_program_address`: the first valid bump from 255 down) and requires the account key to equal it.
 `PdaCheck.run` returns the canonical bump, for signing or storing: search once and reuse the bump.
 
-This is the default. The search costs 1500 compute units for the first bump and 1500 more after each bump that
-fails: 3000 on average, `1500 * (256 - bump)` if it finds `bump`, and 384000 if it finds nothing. A stored bump
-(`PdaCheck.storedBump`) costs 1500 always, so it saves only the failed tries, and it proves less: a valid address, not
-the one address. Use it only in a hot path.
+This is the default. The syscall charges 1500 compute units for the first bump and 1500 more after each bump that
+fails: `1500 * (256 - bump)` if it finds `bump`, and 384000 if it finds nothing. About half of all bumps are valid, so
+the charge is about 3000 on average. The syscall of a stored bump (`PdaCheck.storedBump`) charges 1500, so it saves
+only the failed tries, and it proves less: a valid address, not the one address. Use it only in a hot path.
 
 The check says where the account is, not who owns it: require the owner in the `AccountSpec` of the handler. Seeds
 that come from account data (`PdaSeedItem.u64Field`) are read when the check runs. They describe the record only as
@@ -215,11 +215,21 @@ theorem oob_rejects {l : Nat} (chk : PdaCheck ι) {x : Query.Inputs ι} {p : Que
   unfold run
   simp only [Bind.bind, SolanaM.bind, (chk.toPdaSeeds.requireFits_eq hDec chk.err).2 hOob]
 
+private theorem sound (chk : PdaCheck ι) (x : Query.Inputs ι) (h : chk.matchesPda x = true) :
+    ∃ seeds prog, IsProgramAddress seeds (chk.bump x) prog (x.key chk.account) := by
+  have hSpec := tryFindPda_some_spec _ _ (by
+    have hFound := (chk.matchesPda_iff x).mp h
+    unfold PdaSeeds.canonical at hFound
+    exact hFound)
+  exact ⟨chk.flatBytes x, chk.prog.get x, hSpec.2.2.1.symm, hSpec.2.2.2.2.1⟩
+
 /-- The canonical check as a gate, for the wrappers of `DslPdaExt`. -/
 @[reducible, inline] def gate (chk : PdaCheck ι) : PdaGate ι where
   run := chk.run
   matchesPda := chk.matchesPda
   bump := chk.bump
+  key := .account chk.account
+  sound := chk.sound
   err := chk.err
   bounded := chk.bounded
   ptrsAbove := chk.ptrsAbove

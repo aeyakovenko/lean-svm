@@ -23,7 +23,8 @@ open LeanSVM.Svm.Checker in
      "Audit.usesUncheckedSearch reaches forbidden constant LeanSVM.Verify.DslPdaExt.PdaSeeds.findUnchecked",
      "Audit.usesUncheckedTable reaches forbidden constant LeanSVM.Verify.DslPdaExt.PdaSeeds.writeTable",
      "Audit.usesUncheckedBump reaches forbidden constant LeanSVM.Verify.DslPdaExt.PdaBump.read",
-     "Audit.usesGivenBump reaches forbidden constant LeanSVM.Verify.DslPdaExt.VerifiedPdaCheckExt.gate"]
+     "Audit.usesGivenBump reaches forbidden constant LeanSVM.Verify.DslPdaExt.VerifiedPdaCheckExt.gate",
+     "Audit.usesWithBump reaches forbidden constant LeanSVM.Verify.DslPdaExt.PdaCheck.withBump"]
   for message in expected do
     unless errors.any fun e => (e.splitOn message).length > 1 do
       throwError "expected an error with `{message}`, got {errors}"

@@ -8,7 +8,7 @@ kernel runs `changeVoteEntry` on whole transactions:
 1. `change_vote_accepted`: it changes the choice in the record that `castVoteEntry` wrote, and keeps the bump.
 2. `second_record_passes`: **what the check does not prove.** A record at the second valid address, with that bump in
    it, passes, although `PdaCheck` rejects it. So the program must store only bumps that the search found.
-3. `foreign_record_rejected`: a bump in an account of another program is not used.
+3. `foreign_record_rejected`: a record of another program is rejected, also with the right bump in it.
 -/
 set_option autoImplicit false
 
@@ -94,7 +94,8 @@ theorem change_vote_accepted :
 theorem second_record_passes :
     result secondRecord progId (vote 7 254) = .ok (some (vote 9 254).data.toList) := by decide +kernel
 
-/-- An account of another program does not count, even with the found bump in it. -/
+/-- An account of another program is rejected, even with the found bump in it. The owner is compared after the address,
+    so that a call that succeeds costs the least. -/
 theorem foreign_record_rejected :
     result record systemProgId (vote 7 255) = .error Err.invalidSeeds := by decide +kernel
 

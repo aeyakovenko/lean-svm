@@ -16,10 +16,13 @@ entryWithPda 3 (voteRecord.storedBump (holder := .voteRecord) (off := 8)) handle
 seeds have a valid address for about half of all bumps, and the stored bump picks one of them. It is the one address
 only if the search found the stored bump. The check cannot see that. The program must show it, as a fact about its
 own accounts: it stores a bump only from `PdaCheck`, and no handler changes the byte later.
-- `storedBump_matches_iff_valid`: what the check accepts.
+
+The theorems speak about `matchesPda`. A run accepts iff `matchesPda` holds AND the check is `bounded`: every seed and
+the stored bump lie inside their account or the instruction. A run that is not `bounded` fails.
+- `storedBump_matches_iff_valid`: what `matchesPda` means here.
 - `matchesPda_of_storedBump`: if the search found the stored bump, the accepted account is at the canonical address,
   so `PdaCheck.unique` applies.
-- `storedBump_of_matchesPda`: the account that `PdaCheck` accepts also passes here, once its bump is stored.
+- `storedBump_of_matchesPda`: the account that `PdaCheck` accepts also matches here, once its bump is stored.
 -/
 set_option autoImplicit false
 
@@ -31,12 +34,6 @@ open LeanSVM.Verify.DslPdaQuery
 
 namespace PdaCheck
 variable {ι : Type}
-
-/-- INTERNAL, use `storedBump`. The same seeds and account with a given bump. -/
-@[reducible, inline] def withBump (chk : PdaCheck ι) (bump : PdaBump ι) : VerifiedPdaCheckExt ι where
-  spec     := { chk.toPdaSeeds with bump := bump }
-  expected := .account chk.account
-  err      := chk.err
 
 /-- The account is at a valid address of the seeds, the one for `bump`. Other bumps can give other valid addresses. -/
 def validFor (chk : PdaCheck ι) (bump : UInt8) (x : Query.Inputs ι) : Bool :=
@@ -104,6 +101,8 @@ private theorem runStoredBump_exec {l : Nat} (chk : PdaCheck ι) (holder : ι) (
   run := chk.runStoredBump holder off
   matchesPda x := decide ((x.acct holder).owner = x.pid) && chk.validFor (storedByte holder off x) x
   bump := storedByte holder off
+  key := .account chk.account
+  sound x h := (chk.withBump (.const (storedByte holder off x))).gate.sound x (Bool.and_eq_true_iff.mp h).2
   err := chk.err
   bounded := (chk.withBump (.field holder off)).bounded
   ptrsAbove p sp := (chk.withBump (.field holder off)).ptrsAbove p sp ∧
@@ -132,8 +131,8 @@ theorem validFor_iff (chk : PdaCheck ι) (bump : UInt8) (x : Query.Inputs ι) :
   rw [pdaMatchesBytes_eq_true_iff, PdaSeedSpecExt.flattenSeedBytes_seedList, hFlat]
   exact Iff.rfl
 
-/-- What the check accepts: `holder` belongs to the program, and `account` is at a valid address of the seeds, the one
-    for the stored bump. -/
+/-- What the check accepts, if it is `bounded`: `holder` belongs to the program, and `account` is at a valid address of
+    the seeds, the one for the stored bump. -/
 theorem storedBump_matches_iff_valid (chk : PdaCheck ι) (holder : ι) (off : UInt64) (x : Query.Inputs ι) :
     (chk.storedBump holder off).matchesPda x = true ↔
       (x.acct holder).owner = x.pid ∧ chk.validFor (storedByte holder off x) x = true := by
@@ -168,7 +167,8 @@ theorem matchesPda_of_storedBump (chk : PdaCheck ι) {holder : ι} {off : UInt64
     (h : (chk.storedBump holder off).matchesPda x = true) : chk.matchesPda x = true :=
   (chk.validFor_iff_matchesPda hFound).mp ((chk.storedBump_matches_iff_valid holder off x).mp h).2
 
-/-- The account that `PdaCheck` accepts also passes with its bump stored in an account of the program. -/
+/-- The account that `PdaCheck` accepts also matches with its bump stored in an account of the program. The run needs
+    `bounded` in addition: the stored byte must exist. -/
 theorem storedBump_of_matchesPda (chk : PdaCheck ι) {holder : ι} {off : UInt64} {x : Query.Inputs ι}
     (hOwner : (x.acct holder).owner = x.pid) (hStored : storedByte holder off x = chk.bump x)
     (h : chk.matchesPda x = true) : (chk.storedBump holder off).matchesPda x = true := by

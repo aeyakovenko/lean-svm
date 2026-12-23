@@ -73,12 +73,22 @@ theorem PdaSeeds.ptrsAbove_slotCursor {ι : Type} {c : Chain} {ms : List TxAccMe
   obtain ⟨h1, h2⟩ := slotCursor_keyPtr_above b index full seeds.prog hFits.1
   exact ⟨⟨Nat.le_trans hSpHi h1, h2⟩, liftItem _ hFits.2.1, liftItem _ hFits.2.2.1, liftItem _ hFits.2.2.2⟩
 
+/-- `key` is a valid address of the program `prog`: the one that the runtime derives from `seeds` and `bump`. -/
+def IsProgramAddress (seeds : List UInt8) (bump : UInt8) (prog key : Pubkey) : Prop :=
+  Sha256.hash (seeds ++ [bump] ++ pubkeyToBytes prog ++ pdaMarkerBytes) = pubkeyToBytes key ∧
+    Ed25519.isOffCurveBytes (pubkeyToBytes key) = true
+
 /-- An address check that can stand in front of a handler. `run` returns the bump of the checked address,
-    `matchesPda` and `bump` say what it decides, and `exec` ties the two together. -/
+    `matchesPda` and `bump` say what it decides, and `exec` ties the two together. `sound` says that an address was
+    checked at all: `key` is a program address with this bump. It does not say for which seeds, and not that it is the
+    one address of them: that is what `PdaCheck` is for. -/
 structure PdaGate (ι : Type) where
   run        : Query.Cursor ι → SolanaM UInt8
   matchesPda : Query.Inputs ι → Bool
   bump       : Query.Inputs ι → UInt8
+  /-- The key that the check is about. -/
+  key        : Query.Key ι
+  sound      : ∀ x, matchesPda x = true → ∃ seeds prog, IsProgramAddress seeds (bump x) prog (key.get x)
   err        : UInt64
   /-- Every seed and key that the check reads lies inside its account or the instruction. -/
   bounded    : Query.Inputs ι → Prop

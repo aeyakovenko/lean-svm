@@ -24,7 +24,10 @@ inductive PdaSeedItem (ι : Type) where
   | u64Field (i : ι) (off : UInt64)
   | u64Const (v : UInt64)
 
-/-- The seeds of a program address, without the bump: a 4-byte little-endian tag and up to 3 seeds
+/-- **Give every kind of record its own tag. Two descriptions that produce the same bytes describe the same address.**
+    Only the bytes count: a constant and an account field with the same value are the same seed.
+
+    The seeds of a program address, without the bump: a 4-byte little-endian tag and up to 3 seeds
     (32-byte keys or 8-byte little-endian `u64`s), and the program id `prog` that the address is derived from.
     `prog` says nothing about the owner of the account: require that in its `AccountSpec`. A `u64Field` seed is
     read when the check runs, so it describes the record only as long as the handler does not change that field. -/

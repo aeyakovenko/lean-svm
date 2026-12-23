@@ -19,7 +19,8 @@ namespace LeanSVM.Svm.CheckerPdaFixtures.Audit
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerContract LeanSVM.Svm.DeclExt
 open LeanSVM.Svm.CheckerPdaFixtures LeanSVM.Svm.CheckerPdaFixtures.Impl
 
-/-- The entry points check the address first. Two accounts that pass as the vote record for the same proposal, voter
+/-- What the canonical check gives, the one of `voteEntry`. The hot path has its own promise, `HotPathSameRecord`.
+    The entry points check the address first. Two accounts that pass as the vote record for the same proposal, voter
     and program are the same account. -/
 def OneRecordPerVoter : Prop :=
   Program.EntriesCheckFirst ∧
@@ -42,10 +43,19 @@ def StoresOnlyFoundBump : Prop :=
     HoldsFoundBump x (((castVote (voteRecord.bump x)).model x slot).apply db (x.key 1))) ∧
   ∀ x slot db, HoldsFoundBump x (db (x.key 1)) → HoldsFoundBump x ((changeVote.model x slot).apply db (x.key 1))
 
-/-- Some vote is possible. -/
+/-- Transactions in which `program` runs change the choice in the record of `x` from `old` to `new`. After them the
+    record holds the found bump. The record belongs to the program, so nothing else can change its data. -/
+def Changes (program : Pubkey → Pubkey → Deployment) (x : Query.Inputs (Fin 3)) (before : ChainAcct → Prop)
+    (old new : UInt64) : Prop :=
+  ∃ c c' history a a', Transactions (program x.pid (x.key 1)) c c' history ∧
+    c.accts (x.key 1) = some a ∧ a.owner = x.pid ∧ before a ∧ byteArrayReadU64 a.data 0 = old ∧
+    c'.accts (x.key 1) = some a' ∧ HoldsFoundBump x a' ∧ byteArrayReadU64 a'.data 0 = new
+
+/-- A vote succeeds on a new record and stores the found bump. A changed vote succeeds on a record that holds it. -/
 def StoresOnlyFoundBumpNV : Prop :=
-  ∃ pda scope x slot db, voteRecord.matchesPda x = true ∧
-    ((castVote (voteRecord.bump x)).model x slot).Enabled pda scope db
+  ∃ x : Query.Inputs (Fin 3), voteRecord.matchesPda x = true ∧
+    Changes Program.voteProgram x (fun a => ¬ HoldsFoundBump x a) 0 7 ∧
+    Changes Program.changeVoteProgram x (HoldsFoundBump x) 7 9
 
 /-- If the record holds the bump that the search finds for this proposal and voter, and the hot path accepts it, then
     it is the one record. This does not say that every record presented on the hot path holds that bump. -/

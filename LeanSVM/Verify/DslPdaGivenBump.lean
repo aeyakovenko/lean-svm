@@ -1,5 +1,5 @@
 import LeanSVM.Verify.DslPdaExtCore
-import LeanSVM.Verify.DslPdaGate
+import LeanSVM.Verify.DslPdaCanonical
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -55,6 +55,13 @@ private theorem PdaBump.read_eq {ι : Type} {l : Nat} (bump : PdaBump ι) {x : Q
   | const _ => rfl
   | field i off => exact loadU8_of_mem (hAbove _ hPtr.1) (hDec.byte i off hFit)
 
+private theorem VerifiedPdaCheckExt.sound {ι : Type} (chk : VerifiedPdaCheckExt ι) (x : Query.Inputs ι)
+    (h : chk.matchesPda x = true) :
+    ∃ seeds prog, IsProgramAddress seeds (chk.spec.bump.byte x) prog (chk.expected.get x) := by
+  unfold VerifiedPdaCheckExt.matchesPda at h
+  rw [pdaMatchesBytes_eq_true_iff, PdaSeedSpecExt.flattenSeedBytes_seedList] at h
+  exact ⟨chk.spec.toPdaSeeds.flatBytes x, chk.spec.prog.get x, h⟩
+
 /-- The check with a given bump as a gate. -/
 @[reducible, inline] def VerifiedPdaCheckExt.gate {ι : Type} (chk : VerifiedPdaCheckExt ι) : PdaGate ι where
   run p := do
@@ -62,6 +69,8 @@ private theorem PdaBump.read_eq {ι : Type} {l : Nat} (bump : PdaBump ι) {x : Q
     chk.spec.bump.read p
   matchesPda := chk.matchesPda
   bump x := chk.spec.bump.byte x
+  key := chk.expected
+  sound := chk.sound
   err := chk.err
   bounded := chk.bounded
   ptrsAbove := chk.ptrsAbove
@@ -79,6 +88,13 @@ private theorem PdaBump.read_eq {ι : Type} {l : Nat} (bump : PdaBump ι) {x : Q
   ptrsAbove_slotCursor := chk.ptrsAbove_slotCursor
 
 instance {ι : Type} : Coe (VerifiedPdaCheckExt ι) (PdaGate ι) := ⟨VerifiedPdaCheckExt.gate⟩
+
+/-- INTERNAL, use `PdaCheck.storedBump`. The same seeds and account with a given bump. -/
+@[reducible, inline] def PdaCheck.withBump {ι : Type} (chk : PdaCheck ι) (bump : PdaBump ι) :
+    VerifiedPdaCheckExt ι where
+  spec     := { chk.toPdaSeeds with bump := bump }
+  expected := .account chk.account
+  err      := chk.err
 
 end LeanSVM.Verify.DslPdaExt
 

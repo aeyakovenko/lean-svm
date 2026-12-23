@@ -31,4 +31,8 @@ def usesUncheckedBump (p : Query.Cursor (Fin 3)) (s : SvmState) : Prop :=
 def usesGivenBump (x : Query.Inputs (Fin 3)) : Prop :=
   (voteRecord.withBump (.field 1 8)).gate.matchesPda x = true
 
+/-- `withBump` itself, without the gate. -/
+def usesWithBump (x : Query.Inputs (Fin 3)) : Prop :=
+  (voteRecord.withBump (.field 1 8)).expected.get x = x.key 1
+
 end LeanSVM.Svm.CheckerPdaNegFixtures.Audit

@@ -105,45 +105,6 @@ theorem vote_stores (pda : Pubkey → Pubkey → Prop) (scope : Scope) (x : Quer
     obtain ⟨_, choice, _, _, _, rfl⟩ := (Query.Update.eval_ok ..).mp hEval
     exact congrArg some (read_new_bump hOk).symm
 
-theorem vote_runs (bump : UInt8) : ∃ fs, (Impl.castVote bump).toUpdate.eval inputs 0 = .ok fs := by
-  refine ⟨[(0, 7), (8, bump.toUInt64)], (Query.Update.eval_ok ..).mpr
-    ⟨(by decide), 7, (guardedRead_eval_ok_iff ..).mpr ⟨fun q hq => ?_, by simp [Impl.castVote], ?_⟩, (), rfl, rfl⟩⟩
-  · simp only [Impl.castVote, List.mem_cons, List.not_mem_nil, or_false] at hq
-    rcases hq with rfl | rfl
-    · exact {
-        writable := fun _ => rfl
-        signer   := fun h => (by cases h)
-        owner    := rfl
-        minSize  := fun _ => (by decide : (16 : UInt64) ≤ UInt64.ofNat 16)
-        magic    := fun _ _ h => (by cases h)
-        tag      := fun _ _ h => (by cases h)
-        lamports := fun _ => (by decide : account.lamports ≠ 0) }
-    · exact {
-        writable := fun h => (by cases h)
-        signer   := fun _ => rfl
-        owner    := trivial
-        minSize  := fun h => absurd h (by decide)
-        magic    := fun _ _ h => (by cases h)
-        tag      := fun _ _ h => (by cases h)
-        lamports := fun h => (by cases h) }
-  · exact congrArg Except.ok (by decide +kernel : byteArrayReadU64 (ByteArray.mk (u64ToLeBytes 7).toArray) 0 = 7)
-
-theorem vote_possible : ((Impl.castVote (Impl.voteRecord.bump inputs)).model inputs 0).Enabled (fun _ _ => False)
-    ⟨progId, [⟨record, true⟩], [voter]⟩ (fun _ => account) := by
-  generalize Impl.voteRecord.bump inputs = bump
-  obtain ⟨fs, hEval⟩ := vote_runs bump
-  unfold VerifiedHandler.model Query.Update.model
-  rw [hEval]
-  obtain ⟨_, choice, _, _, _, rfl⟩ := (Query.Update.eval_ok ..).mp hEval
-  refine Contract.words_enabled (db := fun _ => account) ?_ rfl fun f hf => ?_
-  · change metaIsWritable [⟨record, true⟩] record = true
-    simp [metaIsWritable]
-  · change f ∈ [((0 : UInt64), choice), (8, bump.toUInt64)] at hf
-    simp only [List.mem_cons, List.not_mem_nil, or_false] at hf
-    rcases hf with rfl | rfl
-    · exact (by decide : (0 : UInt64).toNat + 8 ≤ 16)
-    · exact (by decide : (8 : UInt64).toNat + 8 ≤ 16)
-
 theorem change_keeps (x : Query.Inputs (Fin 3)) (slot : UInt64) (db : AccountDb)
     (h : Audit.HoldsFoundBump x (db (x.key 1))) :
     Audit.HoldsFoundBump x ((Impl.changeVote.model x slot).apply db (x.key 1)) := by
@@ -169,9 +130,111 @@ theorem same_record (x y : Query.Inputs (Fin 3)) (h0 : x.key 0 = y.key 0) (h2 : 
   rw [h0, h2]
   rfl
 
+/-! ### Two transactions that succeed -/
+
+/-- The data of a record: the choice, then the bump. -/
+def recordData (choice : UInt64) (bump : UInt8) : ByteArray :=
+  ByteArray.mk (u64ToLeBytes choice ++ u64ToLeBytes bump.toUInt64).toArray
+
+def accounts (data : ByteArray) (k : Pubkey) : Option ChainAcct :=
+  if k = proposal then some ⟨proposal, progId, 1, ByteArray.empty, false⟩
+  else if k = record then some ⟨record, progId, 1, data, false⟩
+  else if k = voter then some ⟨voter, ⟨0, 0, 0, 0⟩, 1, ByteArray.empty, false⟩
+  else none
+
+theorem accounts_key (data : ByteArray) (k : Pubkey) (a : ChainAcct) (h : accounts data k = some a) : a.key = k := by
+  unfold accounts at h
+  split at h
+  · rename_i eq
+    cases h
+    exact eq.symm
+  split at h
+  · rename_i eq
+    cases h
+    exact eq.symm
+  split at h
+  · rename_i eq
+    cases h
+    exact eq.symm
+  · cases h
+
+def bank (data : ByteArray) : Chain := { accts := accounts data, keysConsistent := accounts_key data }
+
+def metas : List TxAccMeta := [⟨proposal, false⟩, ⟨record, true⟩, ⟨voter, false⟩]
+
+/-- The instruction: the choice. -/
+def choose (choice : UInt64) : ByteArray := ByteArray.mk (u64ToLeBytes choice).toArray
+
+def start (data : ByteArray) (choice : UInt64) : SvmState :=
+  { serializeTxWithCpi (bank data) metas [voter] (choose choice) progId defaultCpiHandler with
+    linkedCalleeProgs := [], cpiReturnDataHandler := fun _ _ => none }
+
+/-- The choice and the bump in the record after the transaction. -/
+def result (entry : Ptr → SolanaM Unit) (data : ByteArray) (choice : UInt64) : Option (UInt64 × UInt8) :=
+  match entry ACC_MEM_LO (start data choice) with
+  | .ok _ post => ((reapZeroLamportAccounts (commitIx (bank data) metas [voter] post)).accts record).map fun a =>
+      (byteArrayReadU64 a.data 0, byteArrayRead a.data 8)
+  | .err _ _ => none
+
+theorem changes {program : Pubkey → Pubkey → Deployment} {entry : Ptr → SolanaM Unit}
+    (is : ∀ pid key, program pid key = .anyone pid entry (fun k => k = key) (fun k => k = key))
+    {data : ByteArray} {choice : UInt64} {before : ChainAcct → Prop}
+    {old : UInt64} (done : result entry data choice = some (choice, foundBump))
+    (bounds : AgaveTxBounds (bank data) metas [voter] (choose choice))
+    (held : before ⟨record, progId, 1, data, false⟩) (was : byteArrayReadU64 data 0 = old) :
+    Audit.Changes program inputs before old choice := by
+  have here : (bank data).accts record = some ⟨record, progId, 1, data, false⟩ := by
+    have ne : record ≠ proposal := by decide +kernel
+    change accounts data record = _
+    unfold accounts
+    rw [ite_eq_right ne, ite_eq_left rfl]
+  unfold result at done
+  split at done
+  case h_2 => cases done
+  case h_1 post run =>
+    have signed : ExtendedSignerOk (fun k => k = record) (fun _ => True) (fun k => ¬ k = record) [voter] :=
+      fun k member => by
+        obtain rfl := List.mem_singleton.mp member
+        exact Or.inl ⟨trivial, by decide +kernel⟩
+    obtain ⟨a, get, facts⟩ := Option.map_eq_some_iff.mp done
+    simp only [Prod.mk.injEq] at facts
+    have step : EntryStep (.anyone progId entry (fun k => k = record) (fun k => k = record)) (bank data)
+        (.ours metas [voter] (choose choice) post.cpiCalls) (commitIx (bank data) metas [voter] post) :=
+      .ours (linked := []) (returns := fun _ _ => none) (defaultCpiHandler_satisfies_cpiPolicyNested progId)
+        signed bounds unlinked_nil run rfl
+    have run : Transactions (.anyone progId entry (fun k => k = record) (fun k => k = record)) (bank data) _ _ :=
+      .cons (.transaction (.cons step (.nil _))) (.nil _)
+    rw [← is] at run
+    refine ⟨bank data, _, _, _, a, run, here, rfl, held, was, get, ?_, facts.1⟩
+    unfold Audit.HoldsFoundBump
+    rw [facts.2]
+    exact stored
+
+theorem vote_done : result Program.voteEntry (recordData 0 0) 7 = some (7, foundBump) := by decide +kernel
+
+theorem change_done : result Program.changeVoteEntry (recordData 7 foundBump) 9 = some (9, foundBump) := by
+  decide +kernel
+
+theorem vote_changes :
+    Audit.Changes Program.voteProgram inputs (fun a => ¬ Audit.HoldsFoundBump inputs a) 0 7 := by
+  refine changes (fun _ _ => rfl) vote_done (by
+    unfold AgaveTxBounds
+    decide +kernel) ?_ (by decide +kernel)
+  unfold Audit.HoldsFoundBump
+  rw [stored]
+  exact (by decide +kernel : ¬ some foundBump = some (byteArrayRead (recordData 0 0) 8))
+
+theorem change_changes : Audit.Changes Program.changeVoteProgram inputs (Audit.HoldsFoundBump inputs) 7 9 := by
+  refine changes (fun _ _ => rfl) change_done (by
+    unfold AgaveTxBounds
+    decide +kernel) ?_ (by decide +kernel)
+  unfold Audit.HoldsFoundBump
+  rw [stored]
+  exact (by decide +kernel : some foundBump = some (byteArrayRead (recordData 7 foundBump) 8))
+
 theorem audit_complete : Audit.AllPromises :=
   ⟨⟨⟨fun _ => DslEvent.verifiedBody_eq _ _, fun _ => DslEvent.verifiedBody_eq _ _⟩, same_record⟩,
     ⟨inputs, by decide, accepted⟩, ⟨vote_stores, change_keeps⟩,
-    ⟨_, _, inputs, 0, _, accepted, vote_possible⟩, hot_path, inputs, holds, hot_path_accepted⟩
+    ⟨inputs, accepted, vote_changes, change_changes⟩, hot_path, inputs, holds, hot_path_accepted⟩
 
 end LeanSVM.Svm.CheckerPdaFixtures.Proofs

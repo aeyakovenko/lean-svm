@@ -1,4 +1,5 @@
 import LeanSVM.Svm.CheckerPdaFixtures.Impl
+import LeanSVM.Verify.Transaction
 
 /-!
 # LeanSVM.Svm.CheckerPdaFixtures.Program
@@ -17,6 +18,14 @@ def voteEntry (input : Ptr) : SolanaM Unit :=
 
 def changeVoteEntry (input : Ptr) : SolanaM Unit :=
   unroll_entry (entryWithPda 3 (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ => changeVote.run noClock) input)
+
+/-- `voteEntry` as the program `pid`. Anyone may sign, but nobody has a private key for `record`. -/
+def voteProgram (pid record : Pubkey) : Deployment :=
+  .anyone pid voteEntry (fun k => k = record) (fun k => k = record)
+
+/-- `changeVoteEntry` as the program `pid`, in the same way. -/
+def changeVoteProgram (pid record : Pubkey) : Deployment :=
+  .anyone pid changeVoteEntry (fun k => k = record) (fun k => k = record)
 
 /-- The entry points are the check in front of the handler. -/
 def EntriesCheckFirst : Prop :=
