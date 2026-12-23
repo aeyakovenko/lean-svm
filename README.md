@@ -239,7 +239,11 @@ covered. A handler with one call starts from `step.ranCalling` and `ran.row`; it
 (`LeanSVM/Verify/TransactionStepCpi.lean`) also gives the recorded call, and says nothing about the accounts that were
 passed writable to the call. `TransactionVaultTest` uses it. `cast_step` in the ballot example is a proof of the first
 kind.
-That example also shows
+If the call is a declared `SplTransferCall`,
+`h.transferred` (`LeanSVM/Verify/TransactionTransfer.lean`) gives the balances: exactly the amount leaves the source and
+arrives at the destination, and both accounts are otherwise as before. This holds for SPL Token. With Token-2022 nothing
+is promised, not even balances, so a promise about amounts takes `programs := .classic`. `TransactionTransferTest` has a
+payment in and one out. The ballot example also shows
 `KeepsForeign`: its instructions leave the accounts of other programs as they are, which is what
 `KeptKeeping.foreign_record` needs.
 

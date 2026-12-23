@@ -115,7 +115,7 @@ theorem len_after_writes (b : TxSlotBundle c ms sg ix pid ms.length) {mid : SvmS
   exact (S.slot_hdr_info_of_unchanged own (S.hdr_unchanged_of_inDirtyDataSlots marked own)).2.2.1
 
 /-- A call leaves the slot of an account that it was not passed writable. -/
-private theorem slot_kept {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.length} {idx : ι → Fin ms.length}
+theorem slot_kept {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.length} {idx : ι → Fin ms.length}
     {target : TargetKey ι} {reserve ixReserve : UInt64} {program : ι} {data : IxBytes} {entries : BoundEntries ι}
     {signer : Option (PdaSpecN ι)} {err : UInt64} {mid post : SvmState} {dirty : List (Fin ms.length)}
     (full : ∀ i, b.nonDup (idx i) = true) (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve)

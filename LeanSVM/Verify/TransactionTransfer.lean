@@ -138,7 +138,11 @@ private structure Moved (mid post : SvmState) (source mint dest authority : Acco
     (mid.readU32 (AccountView.dataPtr dest + 109) != 0)
 
 /-- What `SplTransferCall.run` did, whatever handler it is in. `mid` is the state in which the handler makes the call,
-    after writing only the accounts `dirty` and stack. `final` is the state in which the handler ends. -/
+    after writing only the accounts `dirty` and stack. `final` is the state in which the handler ends. The authority may
+    be the source itself (`spl.auth.acct = spl.src`).
+
+    With Token-2022 nothing is promised, not even balances: a promise about amounts must require
+    `programs := .classic`. -/
 theorem VerifiedCpiHandler.SplTransferCall.transferred {ι α β : Type} (spl : SplTransferCall ι α β)
     (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length) (full : ∀ i, b.nonDup (idx i) = true)
     {dirty : List (Fin ms.length)} {mid post final : SvmState} {a : α} {r : β}
