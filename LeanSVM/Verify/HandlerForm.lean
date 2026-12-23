@@ -37,8 +37,9 @@ namespace Handler
     (clock : SolanaM UInt64) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit :=
   withPrefixTrailing n input dupErr fun cur => clock >>= fun now => (h now).run (pure now) cur
 
-/-- What a handler that needs the time of day sees of the clock: the slot, and the unix time in seconds (an `i64`
-    on the chain, such as the publish time of a price). -/
+/-- What a handler that needs the time of day sees of the clock: the slot, and the unix time in seconds. On the chain
+    the time is an `i64`; here it is its bits as a `UInt64`, so a negative time, such as a bad publish time of a
+    price, reads as a huge one. Check the order of two times before taking their difference. -/
 structure ClockNow where
   slot : UInt64
   unixTime : UInt64

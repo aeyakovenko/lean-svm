@@ -71,6 +71,32 @@ def start (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) 
     (cpi : VerifyCpiHandler) (linked : List (List UInt8)) (returns : ReturnData) : SvmState :=
   { serializeTxWithCpi c ms sg ix pid cpi with linkedCalleeProgs := linked, cpiReturnDataHandler := returns }
 
+/-- A program declared with `entryTimed` runs, in a transaction on `c`, as `entry` of its handler at the unix time of
+`c`. With this as `entryIs`, `works` and its corollaries hold for it. -/
+theorem entryTimed_start {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow → Handler k (Fin n) len α β)
+    (dupErr : UInt64) (cpi : VerifyCpiHandler) (linked : List (List UInt8)) (returns : ReturnData)
+    (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
+    (unique : ((ms.take n).map TxAccMeta.key).Nodup) :
+    entryTimed h getClockNow dupErr ACC_MEM_LO (start c ms sg ix pid cpi linked returns) =
+      entry (fun slot => h ⟨slot, c.unixTimestamp⟩) getClockSlot dupErr ACC_MEM_LO
+        (start c ms sg ix pid cpi linked returns) := by
+  let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
+  have S : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
+  have full : ∀ j : Fin n, b.nonDup (prefixIndex n count j) = true := fun j => S.full _ j.isLt
+  let st : SvmState := start c ms sg ix pid cpi linked returns
+  have same : st.mem = b.sPre.mem := rfl
+  have stack : st.stackSp = STACK_MEM_HI := rfl
+  have time : st.unixTimestamp = c.unixTimestamp := rfl
+  have valid : ValidSerializedInput st ACC_MEM_LO b.specs (UInt64.ofNat ix.size) := by
+    have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
+    rwa [TxSlotBundle.specs]
+  obtain ⟨value, w, clock, -⟩ := fwd_getClockSlot_at_entry st stack
+  change entryTimed h getClockNow dupErr ACC_MEM_LO st =
+    entry (fun slot => h ⟨slot, c.unixTimestamp⟩) getClockSlot dupErr ACC_MEM_LO st
+  unfold entryTimed entry
+  rw [withPrefixTrailing_run n dupErr _ b valid count full, withPrefixTrailing_run n dupErr _ b valid count full,
+    CheckedDispatch.bind_ok (getClockNow_of stack clock.run), CheckedDispatch.bind_ok clock.run, time]
+
 /-- The forward twin of `RanCalling.row`: a program that routes on the first data byte runs the row of that byte. -/
 theorem dispatchRows_run {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {handler : Ptr → SolanaM Unit}
     {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}

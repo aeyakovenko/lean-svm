@@ -49,7 +49,8 @@ theorem EntryStep.ranCalling {d : Deployment} {calls : List CpiCall}
     AgaveTxBounds c ms sg ix ∧ RanCalling d.entrypoint c ms sg ix d.progId c' calls := by
   cases step with
   | ours policy _ bounds unlinked ok recorded =>
-    exact ⟨bounds, _, _, by exact rfl, by exact rfl, by exact rfl, by exact rfl, by exact rfl, by exact rfl, by exact rfl,
+    exact ⟨bounds, _, _, by exact rfl, by exact rfl, by exact rfl, by exact rfl,
+      by exact rfl, by exact rfl, by exact rfl,
       policy, unlinked, ok, rfl, recorded⟩
 
 /-- The signers of an instruction of ours are users with a key on the curve, or our addresses off it. -/
@@ -86,7 +87,8 @@ theorem RanCalling.row {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {calls
     0 < ix.size ∧ ∃ handler, (byteArrayRead ix 0, handler) ∈ rows ∧ RanCalling handler c ms sg ix pid c' calls := by
   obtain ⟨st, post, same, stack, now, time, none, caller, privileges, policy, unlinked, ok, after, recorded⟩ := ran
   obtain ⟨long, handler, member, done⟩ := dispatchRows_row bounds same ok unique
-  exact ⟨long, handler, member, st, post, same, stack, now, time, none, caller, privileges, policy, unlinked, done, after,
+  exact ⟨long, handler, member, st, post, same, stack, now, time, none, caller, privileges, policy, unlinked,
+    done, after,
     recorded⟩
 
 /-- As `Wrote`, for an instruction that also made a call which was passed the accounts `passed` writable: nothing is

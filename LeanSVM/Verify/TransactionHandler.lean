@@ -19,7 +19,7 @@ open LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.CpiInvokeAuto
 
 namespace Handler
 
-private theorem getClockNow_of {s w : SvmState} {v : UInt64} (stack : s.stackSp = STACK_MEM_HI)
+theorem getClockNow_of {s w : SvmState} {v : UInt64} (stack : s.stackSp = STACK_MEM_HI)
     (run : getClockSlot s = .ok v w) : getClockNow s = .ok ⟨v, s.unixTimestamp⟩ w := by
   have alloc : stackAlloc 40 s = .ok (STACK_MEM_HI - 40) { s with stackSp := STACK_MEM_HI - 40 } := by
     rw [DslBoundCpiExt.stackAlloc_ok_ext s 40 (by decide), stack]
