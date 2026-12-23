@@ -51,6 +51,41 @@ theorem keeps_info (p : Ptr) (a : AccountView) : KeepsCalls (CPI.writeAccountInf
   cases run
   rfl
 
+/-- A call that `defaultCpiHandler` let succeed is not to Token-2022: that handler knows System and SPL Token. -/
+private theorem default_program {call : CpiCallArgs} {u t : SvmState} (step : CpiStep call 0 u t)
+    (handler : u.cpiHandler = defaultCpiHandler) :
+    memReadBytes u.mem (call.inv u).progKeyPtr 32 ≠ pubkeyToBytes splToken2022ProgId := by
+  intro same
+  rw [memReadBytes_32_eq_pubkeyToBytes_mem] at same
+  have key := pubkeyToBytes_injective same
+  obtain ⟨-, -, -, proposed, accepted, -⟩ := sysInvokeSignedC_ok0_elim _ _ _ _ _ u t step
+  have done : (defaultCpiHandler u.mem (call.inv u)).1 = 0 := by
+    rw [← handler]
+    exact congrArg Prod.fst accepted
+  have spl : ¬ isSplTokenV1Inv u.mem (call.inv u) := fun is => by
+    have word := congrArg Pubkey.w0 key
+    exact absurd (is.1.symm.trans word) (by decide)
+  have nonzero : ¬ (memReadU64 u.mem (call.inv u).progKeyPtr ||| memReadU64 u.mem ((call.inv u).progKeyPtr + 8) |||
+      memReadU64 u.mem ((call.inv u).progKeyPtr + 16) |||
+      memReadU64 u.mem ((call.inv u).progKeyPtr + 24)) = 0 := fun zero => by
+    have word := congrArg Pubkey.w0 key
+    have all := (UInt64.or_eq_zero_iff ..).mp zero
+    have first := (UInt64.or_eq_zero_iff ..).mp ((UInt64.or_eq_zero_iff ..).mp all.1).1
+    exact absurd (first.1.symm.trans word) (by decide)
+  have v : (memReadU64 u.mem (call.inv u).progKeyPtr == 0x93a165d7e1f6dd06) = false := by
+    have word := congrArg Pubkey.w0 key
+    change memReadU64 u.mem (call.inv u).progKeyPtr = splToken2022ProgId.w0 at word
+    rw [word]
+    decide
+  revert done
+  unfold defaultCpiHandler
+  split
+  · intro no
+    cases no
+  · simp only [beq_iff_eq, nonzero, v, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    intro no
+    cases no
+
 /-- The body that the signed and the unsigned transfer share makes one call, whatever it was given. -/
 theorem one_transferChecked (tokProg : AccountView) (accs : Ptr) (amount : UInt64) (decimals : UInt8)
     (signers : Ptr) : MakesOneCall (mirrorExecTransferChecked tokProg accs amount decimals signers) := by
@@ -75,7 +110,8 @@ theorem transferChecked_record {tokProg source mint dest authority : AccountView
     (run : mirrorExecTransferChecked tokProg accs amount decimals signers s = .ok () t) :
     ∃ made : CpiCall, t.cpiCalls = s.cpiCalls ++ [made] ∧ made.Is (accKey s tokProg)
       [(accKey s source, true, false), (accKey s mint, false, false), (accKey s dest, true, false),
-        (accKey s authority, false, true)] (transferCheckedData amount decimals) := by
+        (accKey s authority, false, true)] (transferCheckedData amount decimals) ∧
+      (s.cpiHandler = defaultCpiHandler → made.program ≠ pubkeyToBytes splToken2022ProgId) := by
   have stackLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   unfold mirrorExecTransferChecked at run
   obtain ⟨source', s1, l0, run⟩ := (bind_ok_iff ..).mp run
@@ -197,7 +233,21 @@ theorem transferChecked_record {tokProg source mint dest authority : AccountView
       all_goals simp)))
   have key (a : AccountView) (member : a ∈ [tokProg, source, mint, dest, authority]) :
       accKey { u with stackSp := buf + 328 } a = accKey s a := keyAbove_window (window a member) uAbove
-  refine ⟨made, ?_, ?_⟩
+  refine ⟨made, ?_, ?_, ?_⟩
+  rotate_left 2
+  · intro default
+    have same_ : v.cpiHandler = defaultCpiHandler := by
+      have frame := (marshalLayout_spec fit scratch (Nat.le_refl _) (fun a member => window a
+        (List.mem_cons_of_mem _ member)) write).2
+      have first : u.cpiHandler = s.cpiHandler := by
+        have written : data.emit (buf + 328) 0 (Pure.pure ()) start = .ok () u := same
+        cases written
+        rfl
+      exact frame.handler.trans (first.trans default)
+    have one := grown.symm.trans (cpiCalls_of_step step')
+    obtain ⟨-, last⟩ := List.append_inj' one rfl
+    rw [List.singleton_inj.mp last]
+    exact default_program step' same_
   · have old : u.cpiCalls = s.cpiCalls := by
       have written : data.emit (buf + 328) 0 (Pure.pure ()) start = .ok () u := same
       cases written
@@ -230,7 +280,8 @@ theorem recorded (spl : SplTransferCall ι α β) (b : TxSlotBundle c ms sg ix p
           (accKey mid (b.slotPtr (idx spl.mint).val), false, false),
           (accKey mid (b.slotPtr (idx spl.dst).val), true, false),
           (accKey mid (b.slotPtr (idx spl.authAcct).val), false, true)]
-        (transferCheckedData (spl.amount a r) (spl.decimals a)) := by
+        (transferCheckedData (spl.amount a r) (spl.decimals a)) ∧
+      (mid.cpiHandler = defaultCpiHandler → made.program ≠ pubkeyToBytes splToken2022ProgId) := by
   have sent := ((spl.run_ok_iff).mp run).2
   have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have at_ (i : ι) : ACC_MEM_LO.toNat ≤ (b.slotPtr (idx i).val).toNat ∧
@@ -257,6 +308,7 @@ theorem recorded (spl : SplTransferCall ι α β) (b : TxSlotBundle c ms sg ix p
   have finish {sA : SvmState} {accs signers : Ptr} {made0 : CpiCall}
       (one : post.cpiCalls = mid.cpiCalls ++ [made0])
       (after : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → sA.mem x = mid.mem x)
+      (handler : sA.cpiHandler = mid.cpiHandler)
       (lo : 344 ≤ sA.stackSp.toNat) (hi : sA.stackSp.toNat ≤ STACK_MEM_HI.toNat)
       (h0 : sA.readU64 accs = b.slotPtr (idx spl.src).val)
       (h1 : sA.readU64 (accs + 8) = b.slotPtr (idx spl.mint).val)
@@ -270,11 +322,12 @@ theorem recorded (spl : SplTransferCall ι α β) (b : TxSlotBundle c ms sg ix p
             (accKey mid (b.slotPtr (idx spl.mint).val), false, false),
             (accKey mid (b.slotPtr (idx spl.dst).val), true, false),
             (accKey mid (b.slotPtr (idx spl.authAcct).val), false, true)]
-          (transferCheckedData (spl.amount a r) (spl.decimals a)) := by
-    obtain ⟨made, grown, is⟩ := transferChecked_record windows lo hi h0 h1 h2 h3 exec
+          (transferCheckedData (spl.amount a r) (spl.decimals a)) ∧
+        (mid.cpiHandler = defaultCpiHandler → made.program ≠ pubkeyToBytes splToken2022ProgId) := by
+    obtain ⟨made, grown, is, known⟩ := transferChecked_record windows lo hi h0 h1 h2 h3 exec
     obtain ⟨old, -⟩ := List.append_inj' (one.symm.trans grown) rfl
     simp only [keyOf after] at is
-    exact ⟨made, old ▸ grown, is⟩
+    exact ⟨made, old ▸ grown, is, fun default => known (handler.trans default)⟩
   unfold SplTransferCall.send at sent
   cases auth : spl.auth with
   | signer k =>
@@ -306,9 +359,9 @@ theorem recorded (spl : SplTransferCall ι α β) (b : TxSlotBundle c ms sg ix p
           (keeps_store _ _ _).then fun _ => (keeps_store _ _ _).then fun _ => one_transferChecked _ _ _ _ _
       exact whole _ _ _ sent
     obtain ⟨made0, one⟩ := one
-    obtain ⟨accs, sA, sp, lo, hi, -, -, -, spA, after, h0, h1, h2, h3, exec⟩ :=
+    obtain ⟨accs, sA, sp, lo, hi, handler, -, -, spA, after, h0, h1, h2, h3, exec⟩ :=
       Token2022Transfer.unsigned_prep_sA b need high sent
-    exact finish one after (spA ▸ lo) (spA ▸ hi) h0 h1 h2 h3 exec
+    exact finish one after handler (spA ▸ lo) (spA ▸ hi) h0 h1 h2 h3 exec
   | pda k tag seedAcct bump =>
     have authAcct : spl.authAcct = k := by
       unfold SplTransferCall.authAcct
@@ -319,7 +372,7 @@ theorem recorded (spl : SplTransferCall ι α β) (b : TxSlotBundle c ms sg ix p
     have need : 449 ≤ mid.stackSp.toNat := by
       rw [auth] at low
       exact low
-    obtain ⟨accs, sA, sp, lo, hi, -, -, -, -, spA, after, h0, h1, h2, h3, -, exec⟩ :=
+    obtain ⟨accs, sA, sp, lo, hi, handler, -, -, -, spA, after, h0, h1, h2, h3, -, exec⟩ :=
       Token2022Transfer.signed_prep_sA b need high sent
     have one : ∃ made0, post.cpiCalls = mid.cpiCalls ++ [made0] := by
       have whole : MakesOneCall (CPI.tokenTransferCheckedSigned (b.slotPtr (idx spl.tokProg).val)
@@ -339,7 +392,7 @@ theorem recorded (spl : SplTransferCall ι α β) (b : TxSlotBundle c ms sg ix p
         exact one_transferChecked _ _ _ _ _ _ _ _ mirror
       exact whole _ _ _ sent
     obtain ⟨made0, one⟩ := one
-    exact finish one after (spA ▸ lo) (spA ▸ hi) h0 h1 h2 h3 exec
+    exact finish one after handler (spA ▸ lo) (spA ▸ hi) h0 h1 h2 h3 exec
 
 end VerifiedCpiHandler.SplTransferCall
 
@@ -422,7 +475,7 @@ theorem ran_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
     obtain ⟨allows, token⟩ := spl.transferred b idx full policy memory enough high caller privileges
       (outside _ fun j => (clean j).1) (outside _ fun j => (clean j).2) (fun same => distinct (inj _ _ same)) run
       (final := done) (fun _ _ => rfl)
-    obtain ⟨call, grown, is⟩ := spl.recorded b idx full enough high run
+    obtain ⟨call, grown, is, -⟩ := spl.recorded b idx full enough high run
     have header (i : Fin n) : accKey before (b.slotPtr (idx i).val) = (trailingInputs c ms sg ix pid idx n).key i :=
       (b.slot_hdr_info_of_unchanged (full i) (b.hdr_unchanged_of_inDirtyDataSlots memory (full i))).1.trans (keys i)
     simp only [keys] at allows token
@@ -438,6 +491,83 @@ theorem ran_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
     rw [ite_eq_right no] at stepped
     cases stepped
     exact ⟨by rw [made, silent], WroteBut.of_agree wrote (fun q _ => agree q) slotKept⟩
+
+/-- `ran_transfer` for a run with `defaultCpiHandler`, as `executeChainTxn` does it: a transfer that succeeded went
+to SPL Token, whatever programs the handler accepts, because that handler does not know Token-2022. -/
+theorem ran_transfer_classic {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
+    {spl : SplTransferCall (Fin n) α β} {when_ : α → UInt64 → β → Bool}
+    (declared : ∀ a slot new p, (h c.slot).after a slot new p = if when_ a slot new then spl.run a new p
+      else Pure.pure ())
+    {dupErr : UInt64} {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
+    (success : RanWith defaultCpiHandler (entry h getClockSlot dupErr) c ms sg ix pid c' calls)
+    (distinct : spl.src ≠ spl.dst)
+    (clean : ∀ i, (h c.slot).targets i ≠ spl.src ∧ (h c.slot).targets i ≠ spl.dst)
+    (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+      ∃ (v : α) (new : β), Saw x c ms sg ix pid ∧ (∀ p ∈ (h c.slot).specs, p.2.Sat x p.1) ∧
+        (h c.slot).read.eval x = .ok v ∧ ((h c.slot).compute v c.slot).eval = .ok new ∧
+        (∀ i j, i ≠ j → x.key ((h c.slot).targets i) ≠ x.key ((h c.slot).targets j)) ∧
+        let writes := List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)
+        if when_ v c.slot new then
+          x.key spl.tokProg = splTokenProgId ∧
+          (∃ made, calls = [made] ∧ made.Is splTokenProgId
+            [(x.key spl.src, true, false), (x.key spl.mint, false, false), (x.key spl.dst, true, false),
+              (x.key spl.authAcct, false, true)] (transferCheckedData (spl.amount v new) (spl.decimals v))) ∧
+          spl.auth.AuthOk x sg v ∧
+          Transferred c c' (x.key spl.mint) (x.key spl.src) (x.key spl.dst) (x.key spl.authAcct)
+            (spl.amount v new) ∧
+          WroteBut c c' pid writes [x.key spl.src, x.key spl.dst]
+        else calls = [] ∧ WroteBut c c' pid writes []  := by
+  obtain ⟨count, v, new, saw, sat, read, computed, apart, did⟩ :=
+    ran_transfer h safe bound declared bounds success.ranCalling distinct clean fits
+  refine ⟨count, v, new, saw, sat, read, computed, apart, ?_⟩
+  dsimp only at did ⊢
+  split
+  · next yes =>
+    rw [ite_eq_left yes] at did
+    obtain ⟨allowed, ⟨made, one, is⟩, token⟩ := did
+    obtain ⟨_, v', new', b, before, done, _, _, read', computed', _, at_, _, low, _, silent, _, _, _, _, _, _,
+      stepped, _, _, sent, handler⟩ := Handler.ran_with h safe bound bounds success fits
+    have value : v' = v := Except.ok.inj (read'.symm.trans read)
+    subst value
+    have result : new' = new := Except.ok.inj (computed'.symm.trans computed)
+    subst result
+    rw [declared, ite_eq_left yes] at stepped
+    have run : spl.run v' new' (Query.slotCursor b (prefixIndex n count)) before = .ok () done := stepped
+    have minimum : spl.auth.minStack ≤ before.stackSp.toNat := by
+      rw [low]
+      have : 450 ≤ (STACK_MEM_HI - 40).toNat := by decide
+      have : spl.auth.minStack ≤ 449 := by
+        unfold SplAuthKind.minStack
+        split
+        all_goals decide
+      omega
+    have high : before.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
+      rw [low]
+      decide
+    obtain ⟨other, grown, -, known⟩ := spl.recorded b _ (fun i => (at_ i).1) minimum high run
+    have same : made = other := by
+      rw [sent, grown, silent] at one
+      exact (List.singleton_inj.mp one).symm
+    have classic : (trailingInputs c ms sg ix pid (prefixIndex n count) n).key spl.tokProg = splTokenProgId := by
+      cases programs : spl.programs with
+      | classic =>
+        rw [programs] at allowed
+        exact beq_iff_eq.mp allowed
+      | tokenOr2022 =>
+        rw [programs] at allowed
+        rcases Bool.or_eq_true_iff.mp allowed with v1 | v2
+        · exact beq_iff_eq.mp v1
+        · have program := is.1
+          rw [same, beq_iff_eq.mp v2] at program
+          exact absurd program (known handler)
+    obtain ⟨auth, moved, wrote⟩ := token classic
+    exact ⟨classic, ⟨made, one, classic ▸ is⟩, auth, moved, wrote⟩
+  · next no =>
+    rw [ite_eq_right no] at did
+    exact did
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall."

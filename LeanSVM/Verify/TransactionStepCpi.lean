@@ -29,6 +29,21 @@ def RanCalling (entry : Ptr → SolanaM Unit) (c : Chain) (ms : List TxAccMeta) 
     CpiPolicyNested pid st.cpiHandler ∧ PinnedUnlinked st.linkedCalleeProgs ∧
     entry ACC_MEM_LO st = .ok () post ∧ c' = commitIx c ms sg post ∧ post.cpiCalls = calls
 
+/-- `RanCalling` with the handler of the calls known, such as `defaultCpiHandler` for `executeChainTxn`. -/
+def RanWith (cpi : VerifyCpiHandler) (entry : Ptr → SolanaM Unit) (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey)
+    (ix : ByteArray) (pid : Pubkey) (c' : Chain) (calls : List CpiCall) : Prop :=
+  ∃ st post : SvmState, st.cpiHandler = cpi ∧ st.mem = (serializeTx c ms sg ix pid).mem ∧
+    st.stackSp = STACK_MEM_HI ∧ st.slot = c.slot ∧ st.unixTimestamp = c.unixTimestamp ∧ st.cpiCalls = [] ∧
+    st.callerProgramId = pubkeyToBytes pid ∧
+    st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges ∧
+    CpiPolicyNested pid st.cpiHandler ∧ PinnedUnlinked st.linkedCalleeProgs ∧
+    entry ACC_MEM_LO st = .ok () post ∧ c' = commitIx c ms sg post ∧ post.cpiCalls = calls
+
+theorem RanWith.ranCalling {cpi : VerifyCpiHandler} {entry : Ptr → SolanaM Unit} {calls : List CpiCall}
+    (ran : RanWith cpi entry c ms sg ix pid c' calls) : RanCalling entry c ms sg ix pid c' calls := by
+  obtain ⟨st, post, _, rest⟩ := ran
+  exact ⟨st, post, rest⟩
+
 theorem EntryStep.ranCalling {d : Deployment} {calls : List CpiCall}
     (step : EntryStep d c (.ours ms sg ix calls) c') :
     AgaveTxBounds c ms sg ix ∧ RanCalling d.entrypoint c ms sg ix d.progId c' calls := by

@@ -69,6 +69,7 @@ import LeanSVM.Verify.TransactionHandler
 import LeanSVM.Verify.TransactionHandlerTransfer
 import LeanSVM.Verify.TransactionBurn
 import LeanSVM.Verify.TransactionHandlerWorks
+import LeanSVM.Verify.TransactionRunCore
 import LeanSVM.Verify.TypedArrayExt
 import LeanSVM.Verify.TypedTrail
 import LeanSVM.Verify.TypedCpiExt
