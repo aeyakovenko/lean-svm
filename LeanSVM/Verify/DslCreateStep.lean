@@ -73,4 +73,79 @@ call this itself, since a signer of another check would not say where the new ac
 
 end CreateCall
 
+/-- A new token account of the classic SPL Token program, at the one canonical address of its seeds. It holds tokens of
+`mint`, and `authority` can move them. It holds 0 tokens, has no delegate and no close authority, and is not frozen.
+
+The payer pays as for a `CreateCall`. The mint of wrapped SOL is refused: an account of it counts the lamports that
+were at the address before as tokens. -/
+structure CreateTokenCall (ι : Type) where
+  /-- Which account, and the seeds of the one address where it must be. -/
+  address : PdaCheck ι
+  payer : ι
+  /-- The System program. -/
+  system : ι
+  /-- The classic SPL Token program. -/
+  tokenProgram : ι
+  mint : ι
+  /-- Any declared account. It can be the new account itself. -/
+  authority : ι
+  owned : address.prog = .program := by rfl
+
+namespace CreateTokenCall
+variable {ι : Type}
+
+/-- Refuse the mint of wrapped SOL. -/
+@[noinline] def requireNotWrappedSol (mint : AccountView) : SolanaM Unit := do
+  let k := AccountView.keyPtr mint
+  let w0 ← loadU64 k 0
+  let w1 ← loadU64 k 8
+  let w2 ← loadU64 k 16
+  let w3 ← loadU64 k 24
+  SolanaM.require (!(w0 == SPL_NATIVE_MINT_W0 && w1 == SPL_NATIVE_MINT_W1 &&
+    w2 == SPL_NATIVE_MINT_W2 && w3 == SPL_NATIVE_MINT_W3)) Err.invalidArgument
+
+/-- As in `CreateCall`: not unrolled, so that the entry of a program does not name `allocateRentExempt`. -/
+@[inline] private def allocate (system payer account : AccountView) (owner : Ptr) (group : Ptr) : SolanaM Unit :=
+  allocateRentExempt system payer account owner 165 (by decide) group
+
+/-- The step. A program does not call this itself: see `CreateCall.run`. -/
+@[inline, dsl_unroll] def run (create : CreateTokenCall ι) (signer : PdaSigner ι) (p : Query.Cursor ι) :
+    SolanaM Unit := do
+  let signs ← AccountView.isSigner (p.slot create.payer)
+  SolanaM.require signs Err.missingRequiredSignature
+  CPI.checkTokenProg (p.slot create.tokenProgram)
+  requireNotWrappedSol (p.slot create.mint)
+  let group ← signer.write p
+  allocate (p.slot create.system) (p.slot create.payer) (p.slot create.address.account)
+    (AccountView.keyPtr (p.slot create.tokenProgram)) group
+  CPI.tokenInitializeAccount3 (p.slot create.tokenProgram) (p.slot create.address.account) (p.slot create.mint)
+    (AccountView.keyPtr (p.slot create.authority))
+
+end CreateTokenCall
+
+/-- What an instruction can create: an account of this program with its first contents, or a token account. -/
+inductive NewAccount (ι α β : Type) where
+  | record (create : CreateCall ι α β)
+  | token (create : CreateTokenCall ι)
+
+namespace NewAccount
+variable {ι α β : Type}
+
+@[inline, dsl_unroll] def address : NewAccount ι α β → PdaCheck ι
+  | .record create => create.address
+  | .token create => create.address
+
+theorem owned (new : NewAccount ι α β) : new.address.prog = .program := by
+  cases new with
+  | record create => exact create.owned
+  | token create => exact create.owned
+
+@[inline, dsl_unroll] def run (new : NewAccount ι α β) (signer : PdaSigner ι) (v : α) (slot : UInt64) (computed : β)
+    (p : Query.Cursor ι) : SolanaM Unit :=
+  match new with
+  | .record create => create.run signer v slot computed p
+  | .token create => create.run signer p
+
+end NewAccount
+
 end LeanSVM.Verify

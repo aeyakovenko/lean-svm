@@ -22,4 +22,17 @@ writes, create the account. Accounts after the `n` can only be read. -/
     runWithSigner create.address.gate (fun signer p => slotNow >>= fun now =>
     ({ h now with after := create.run signer } : Handler k (Fin n) len α β).run (pure now) p) cur create.owned
 
+/-- `createEntry` for any new account, a token account included. `h` gets the signer of the new address, so that it can
+store the bump. -/
+@[inline, dsl_unroll] def createAccountEntry {k n : Nat} {len : UInt64} {α β : Type} (new : NewAccount (Fin n) α β)
+    (h : PdaSigner (Fin n) → UInt64 → VerifiedHandlerN k (Fin n) len α β) (dupErr : UInt64 := Err.invalidAccountData)
+    (input : Ptr) : SolanaM Unit :=
+  withPrefixTrailing n input dupErr fun cur =>
+    runWithSigner new.address.gate (fun signer p => slotNow >>= fun now =>
+    ({ h signer now with after := new.run signer } : Handler k (Fin n) len α β).run (pure now) p) cur new.owned
+
+theorem createEntry_eq {k n : Nat} {len : UInt64} {α β : Type} (create : CreateCall (Fin n) α β)
+    (h : UInt64 → VerifiedHandlerN k (Fin n) len α β) (dupErr input : Ptr) :
+    createEntry create h dupErr input = createAccountEntry (.record create) (fun _ => h) dupErr input := rfl
+
 end LeanSVM.Verify.Handler
