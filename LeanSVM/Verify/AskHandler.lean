@@ -67,7 +67,7 @@ def Statement {n : Nat} (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) 
         (mem' : UInt64 → UInt8),
         let y := trailingInputs c₂ ms sg ix pid (prefixIndex n count) n
         let program := x.key H.call.progSlot
-        let accounts := (H.call.entries v c.slot new).list.map fun e => (x.key e.1, e.2)
+        let accounts := Handler.calledWith x H.call v c.slot new
         let passed := Handler.passedTo x (some H.call) v c.slot new
         -- what was checked and computed before the call
         (∀ p ∈ H.specs, p.2.Sat x p.1) ∧ H.read.eval x = .ok v ∧ (H.compute v c.slot).eval = .ok new ∧
