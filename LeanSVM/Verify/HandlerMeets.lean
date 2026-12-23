@@ -1,4 +1,5 @@
 import LeanSVM.Verify.HandlerCloses
+import LeanSVM.Verify.Hygiene
 import LeanSVM.Verify.PromiseHandler
 import LeanSVM.Verify.TransactionHandler
 import LeanSVM.Verify.TransactionHandlerWorks
@@ -13,8 +14,17 @@ after its writes. `met_closes` and `meets_closes` are the same for a handler tha
 reads straight from the attempt, so `d.key i` and `d.c.acctOrEmpty (d.key i)` need no rewriting.
 
 `spec_facts` turns the `specs` into `writable`, signature and `IsRecord`. `query_ok` turns `read.eval d.inputs = .ok v`
-into the conditions of the handler's `check`s, in their order; give it the handler, the `eval_q` of each field read
-and the `q` of each key compared.
+into the conditions of the handler's `check`s, in their order.
+
+## How to use it, for a handler `H` with entry `h`, record `R`, and your sentence `Allowed`
+1. Prove `theorem h_iff (d) : d.Meets (H d.c.slot) ↔ Allowed-without-the-run d`, from three equivalences.
+2. Specs: `spec_facts [H, R.account, R.accountOf]` leaves writable, signature and `IsRecord`, one spec after another.
+3. Reads: `simp only [H]`, then `query_ok [R.eval_q.f, R.q.k]`: `eval_q` for a field that is read, `R.q.k` for a key
+   that is compared. Never `R.get_q.k`: a lemma proved by `rfl` rewrites inside `decide` and leaves its instance, and
+   then no `decide` lemma applies.
+4. The calculation: `Scalar.eval_ok_require` and the like. `ix_size_iff` reads a check of `ixLen`.
+5. `ok → Allowed` is `d.met` and then `h_iff`; the converse is `h_iff` and then `d.meets`. For a handler that closes
+   an account use `met_closes` and `meets_closes`, which also speak of the two balances.
 -/
 set_option autoImplicit false
 
@@ -334,4 +344,6 @@ macro "spec_facts" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" loc:(Lean.Parser.
     implies_true, and_true, true_and, true_implies, reduceCtorEq, Bool.false_eq_true,
     Attempt.sat_record, Attempt.sat_plain,
     $defs,*] $(loc)?)
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Attempt."
+
 end LeanSVM.Verify
