@@ -1,5 +1,6 @@
 import Percolator.Core.Impl.TradeFill
 import Percolator.Core.Impl.Portfolio
+import LeanSVM.Verify.OfferCallCopy
 import LeanSVM.Verify.OfferCallRun
 import LeanSVM.Verify.PassedWalkCommand
 import LeanSVM.Compiler.CertifyDriver
@@ -400,21 +401,11 @@ abbrev Core := OfferCall 5 2 0 96 424 18 Read MarketAsk Pos Order Unit Unit St U
     (80, 296)]
   copyWords out rt [(160, 0), (168, 48), (176, 56), (184, 64), (192, 72), (200, 80), (208, 88)]
   copyWords out rm [(240, 0), (248, 48), (256, 56), (264, 64), (272, 72), (280, 80), (288, 88)]
-  storeU64 run 192 (← checkedAdd64 (← loadU64 run 192) (← loadU64 out 320))
-  storeU64 run 200 (← checkedAdd64 (← loadU64 run 200) (← loadU64 out 328))
-  storeU64 run 208 (← checkedAdd64 (← loadU64 run 208) (← loadU64 out 336))
-  storeU64 run 216 (← checkedAdd64 (← loadU64 run 216) (← loadU64 out 344))
-  storeU64 run 224 (← checkedAdd64 (← loadU64 run 224) (← loadU64 out 352))
-  storeU64 run 232 (← checkedAdd64 (← loadU64 run 232) (← loadU64 out 360))
-  storeU64 run 240 (← checkedAdd64 (← loadU64 run 240) (← loadU64 out 368))
-  storeU64 run 248 (← checkedAdd64 (← loadU64 run 248) (← loadU64 out 376))
-  storeU64 run 256 (← checkedAdd64 (← loadU64 run 256) (← loadU64 out 384))
-  storeU64 run 264 (← checkedAdd64 (← loadU64 run 264) (← loadU64 out 392))
-  storeU64 run 272 (← checkedAdd64 (← loadU64 run 272) (← loadU64 out 400))
-  storeU64 run 280 (← checkedAdd64 (← loadU64 run 280) (← loadU64 out 408))
+  addWords run out [(192, 320), (200, 328), (208, 336), (216, 344), (224, 352), (232, 360), (240, 368), (248, 376),
+    (256, 384), (264, 392), (272, 400), (280, 408)]
 
 @[noinline] def stepOne (acc firstT firstM run i : UInt64) : SolanaM Unit :=
-  unroll_reached core [stepBody, stepWork, copyWords, zeroAt, stackSize, placeAt, findAt, legAt]
+  unroll_reached core [stepBody, stepWork, copyWords, addWords, zeroAt, stackSize, placeAt, findAt, legAt]
     (stepBody core stepWork acc firstT firstM run i)
 
 def askLoop (acc firstT firstM run i : UInt64) : SolanaM Unit := do
