@@ -1024,6 +1024,7 @@ theorem target_read {k n : Nat} {target : TargetKey (Fin n)} {pid : Pubkey} (bou
 
 /-- The call step succeeds in the state `works` leaves `after` in, when the called program accepts the call. -/
 private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
+    (plain : spec.passed = none)
     {pid program : Pubkey} {v : α} {new : β} {slot : UInt64}
     (unsigned : spec.signer v slot new = none) (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
@@ -1119,7 +1120,7 @@ private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
         stackAlloc spec.ixReserve >>= fun buf => data.emit buf 0
           (CpiInvokeAuto.invokeSigned spec.reserve (p.slot spec.progSlot) ⟨buf, data.len⟩ (toMetaEntries p es)
             (toAccountViews p es) 0 0)) s := by
-    simp only [BoundCpiSpecExt.toAfter, sized.plain]
+    simp only [BoundCpiSpecExt.toAfter, plain]
     unfold invokeBoundExt
     rw [unsigned]
     simp only [invokeBody_eq_invokeSigned]
@@ -1181,7 +1182,8 @@ theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
     (inside : spec.target.fits (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) := by trivial)
     (kept : ∀ i a slot new, spec.target.apartFrom ((h c.slot).targets i)
       (((h c.slot).fields i a slot new).words.map Prod.fst) = true := by seeds_apart)
-    (fits : n < 2 ^ 64 := by decide) :
+    (fits : n < 2 ^ 64 := by decide)
+    (plain : spec.passed = none := by rfl) :
     let x := trailingInputs c ms sg ix d.progId (prefixIndex n count) n
     let writes := List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)
     ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
@@ -1211,7 +1213,7 @@ theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
             ((canonical bounds d.progId).hdr_unchanged_of_inDirtyDataSlots at_.memory
               (StrictInput.Prefix.full (n := n) (c := c) (ms := ms) (sg := sg) (ix := ix) (pid := d.progId)
                 ⟨bounds, unique⟩ _ (spec.progSlot).isLt))).1.trans ((can yes).program.trans target.symm)⟩
-        refine call_step sized (unsigned _ _ _) bounds count unique (fun i member => ?_) (can yes).program
+        refine call_step sized plain (unsigned _ _ _) bounds count unique (fun i member => ?_) (can yes).program
           (can yes).different (fun e inside => ⟨(can yes).writable e inside, (can yes).signed e inside⟩)
           (accepts yes) targetOk at_
         obtain ⟨j, rfl⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member

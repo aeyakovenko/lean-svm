@@ -549,7 +549,8 @@ theorem accepted_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
       (h c.slot).after a slot new p = if when_ a slot new then spec.toAfter a slot new p else Pure.pure ())
     (unsigned : ∀ a slot new, spec.signer a slot new = none)
     {dupErr : UInt64} {calls : List CpiCall} {cpi : VerifyCpiHandler} (bounds : AgaveTxBounds c ms sg ix)
-    (success : RanWith cpi (entry h getClockSlot dupErr) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) :
+    (success : RanWith cpi (entry h getClockSlot dupErr) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide)
+    (plain : spec.passed = none := by rfl) :
     ∃ count : n ≤ ms.length,
       let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
       ∃ (v : α) (new : β), Saw x c ms sg ix pid ∧ (∀ p ∈ (h c.slot).specs, p.2.Sat x p.1) ∧
@@ -573,7 +574,7 @@ theorem accepted_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
   obtain rfl : new' = new := Except.ok.inj (computed'.symm.trans computed)
   subst is
   rw [declared, ite_eq_left yes] at stepped
-  simp only [BoundCpiSpecExt.toAfter, sized.plain] at stepped
+  simp only [BoundCpiSpecExt.toAfter, plain] at stepped
   have none_ : CallSigner.ofSeeds (spec.signer v' c.slot new') = none := CallSigner.ofSeeds_none (unsigned ..)
   have room : STACK_MEM_LO.toNat + spec.ixReserve.toNat +
       (CallSigner.optReserve (CallSigner.ofSeeds (spec.signer v' c.slot new'))).toNat + spec.reserve.toNat ≤
@@ -599,7 +600,8 @@ theorem accepted_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : P
     (apart : ∀ i a slot b, authority.seeds.apartFrom ((h c.slot).targets i)
       (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
-    (fits : n < 2 ^ 64 := by decide) :
+    (fits : n < 2 ^ 64 := by decide)
+    (plain : call.passed = none := by rfl) :
     ∃ count : n ≤ ms.length,
       let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
       ∃ (v : α) (new : β), Saw x c ms sg ix pid ∧ authority.matchesPda x = true ∧
@@ -618,7 +620,7 @@ theorem accepted_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : P
             (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) c c') := by
   obtain ⟨count, v, new, saw, matched, sat, read, computed, ne, called, signs, but_, target⟩ :=
     ran_signed h (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound sized bounds success.ranCalling
-      apart room fits
+      apart room fits plain
   refine ⟨count, v, new, saw, matched, sat, read, computed, ne, called, signs, but_, target, fun yes => ?_⟩
   obtain ⟨st, post, own, same, stack, now, -, none, -, privilegesAre, lensAre, -, -, -, run, rfl, -⟩ := success
   obtain ⟨_, v', new', b, w, before, done, is, unique, full, -, -, -, -, read', computed', -, -, -, -, memory, low, -,
@@ -629,7 +631,7 @@ theorem accepted_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : P
   obtain rfl : new' = new := Except.ok.inj (computed'.symm.trans computed)
   subst is
   rw [ite_eq_left yes] at stepped
-  simp only [BoundCpiSpecExt.toAfterSigned, sized.plain] at stepped
+  simp only [BoundCpiSpecExt.toAfterSigned, plain] at stepped
   have keys : ∀ i, (canonical (ix := ix) (sg := sg) bounds pid).key (prefixIndex n count i) =
       (trailingInputs c ms sg ix pid (prefixIndex n count) n).key i := fun _ => rfl
   have at_ : STACK_MEM_LO.toNat + call.ixReserve.toNat +

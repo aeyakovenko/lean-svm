@@ -112,7 +112,7 @@ private theorem withdraw_safe (now : UInt64) : (withdraw now).toUpdateN.Safe :=
     (fun i => i.elim0) (fun _ _ _ _ _ _ _ _ _ i => i.elim0)
 private theorem withdraw_bounded (now : UInt64) : (withdraw now).toUpdateN.Bounded := by dsl_bounded withdraw now
 private theorem transfer_sized : Handler.WellSized transfer := by
-  refine ⟨by decide, fun _ _ _ => ?_, by decide, fun _ _ _ => ?_, fun _ _ _ => ?_, rfl⟩
+  refine ⟨by decide, fun _ _ _ => ?_, by decide, fun _ _ _ => ?_, fun _ _ _ => ?_, fun _ h => nomatch h⟩
   · change 9 ≤ 16
     decide
   all_goals

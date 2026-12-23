@@ -24,7 +24,8 @@ variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
 /-- The signed call of `signedEntry` succeeds from the state `before` that the handler's writes leave, at the stack
 position that the address check and the clock leave. -/
 private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (Fin n)}
-    {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec) {pid program : Pubkey} {v : α} {new : β}
+    {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec) (plain : spec.passed = none)
+    {pid program : Pubkey} {v : α} {new : β}
     {slot : UInt64} (bounds : AgaveTxBounds c ms sg ix)
     (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
     {writes : List (Pubkey × Contract.Words)} {cpi : VerifyCpiHandler}
@@ -210,7 +211,7 @@ private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (
                     (spec.entries v slot new).num buf data.len >>= fun _ =>
                   sysInvokeSignedC buf_ infos (spec.entries v slot new).num groups count_ >>= fun rc =>
                   SolanaM.require (rc == 0) rc)))) before := by
-    simp only [BoundCpiSpecExt.toAfterSigned, sized.plain]
+    simp only [BoundCpiSpecExt.toAfterSigned, plain]
     rfl
   have whole : spec.toAfterSigned signer v slot new p before = .ok () u := by
     have targetSlots : requireProgTarget (p.slot spec.progSlot) spec.target p spec.err before = .ok () before :=
@@ -224,7 +225,7 @@ private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (
     exact run
   refine Eq.trans ?_ whole
   exact congrFun
-    (toAfterSigned_trailing spec signer v slot new p ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩ sized.plain) before
+    (toAfterSigned_trailing spec signer v slot new p ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩ plain) before
 
 /-- An instruction of `signedEntry` succeeds and is a step of the transaction model. The accounts and data meet the
 specs and the address check as they are on the chain, `read` and `compute` succeed, and `apart` says that the handler
@@ -273,7 +274,8 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
     (inside : call.target.fits (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) := by trivial)
     (kept : ∀ i a slot b, call.target.apartFrom ((h c.slot).targets i)
       (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
-    (fits : n < 2 ^ 64 := by decide) :
+    (fits : n < 2 ^ 64 := by decide)
+    (plain : call.passed = none := by rfl) :
     let x := trailingInputs c ms sg ix d.progId (prefixIndex n count) n
     let writes := List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)
     ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
@@ -324,7 +326,8 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
     (clock.mem a ha).trans ((frame1 a ha).trans (clean a ha))
   let h' : Handler k (Fin n) len α β :=
     { h c.slot with
-      after := fun a slot b p => if when_ a slot b then call.toAfterSigned (authority.signer x) a slot b p else pure () }
+      after := fun a slot b p =>
+        if when_ a slot b then call.toAfterSigned (authority.signer x) a slot b p else pure () }
   obtain ⟨before, only, memory, stores, fit, wrote, finish⟩ :=
     run_from h' safe bound bounds count full long sat distinct read computed fresh
   have evaluated : (h c.slot).toUpdateN.eval x c.slot =
@@ -348,7 +351,7 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
         ⟨rfl, (b.slot_hdr_info_of_unchanged (full call.progSlot)
           (b.hdr_unchanged_of_inDirtyDataSlots memory (full call.progSlot))).1.trans
             ((can yes).program.trans target.symm)⟩
-      refine signed_call_step sized bounds count unique (fun i member => ?_) bounded accepted owned (can yes)
+      refine signed_call_step sized plain bounds count unique (fun i member => ?_) bounded accepted owned (can yes)
         (accepts yes) memory wrote ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ targetOk room
       · obtain ⟨j, rfl⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
         exact (each j).1
@@ -381,7 +384,7 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
       (commitIx c ms sg last) last.cpiCalls :=
     ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, rfl⟩
   obtain ⟨count', v', new', -, -, -, read', computed', -, called, -, others, -⟩ :=
-    ran_signed h safe bound sized bounds ran apart room fits
+    ran_signed h safe bound sized bounds ran apart room fits plain
   obtain rfl : v = v' := by
     have both : (h c.slot).read.eval x = .ok v' := read'
     rw [show (h c.slot).read.eval x = .ok v from read] at both

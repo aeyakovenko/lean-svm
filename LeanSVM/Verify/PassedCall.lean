@@ -92,6 +92,15 @@ theorem full_ok {t : SvmState} (frame : MemStackOr b.sPre t (dirtyData b dirty))
   refine (AccountView.requireNonDup_ok_iff ..).mpr ⟨?_, rfl⟩
   exact (header_kept frame lt _ (Nat.le_refl _) (by omega) (by omega)).trans valid.1
 
+/-- The bundle that marks every first occurrence as a full record. -/
+def every (b : TxSlotBundle c ms sg ix pid ms.length) : TxSlotBundle c ms sg ix pid ms.length where
+  hB := b.hB
+  hLen := b.hLen
+  nonDup := fun i => !(trailingEntry c ms sg i).dup
+  hNonDup := fun i h => by
+    rw [Query.isDup_eq i]
+    simpa using h
+
 /-- An account record that `requireNonDup` accepts is a full one, and its reads are those of the transaction. -/
 theorem full_slot {t u : SvmState} (frame : MemStackOr b.sPre t (dirtyData b dirty)) {j : Nat} (lt : j < ms.length)
     {err : UInt64} (ok : AccountView.requireNonDup (b.slotPtr j) err t = .ok () u) :
@@ -131,12 +140,7 @@ theorem full_slot {t u : SvmState} (frame : MemStackOr b.sPre t (dirtyData b dir
       change b.sPre.mem (b.slotPtr j) = _ ∧ _ at valid
       exact absurd (valid.1.symm.trans (marker.symm.trans marked)) valid.2
   have dup : (trailingEntry c ms sg ⟨j, lt⟩).dup = false := dupEq.symm.trans full
-  let every : TxSlotBundle c ms sg ix pid ms.length :=
-    { hB := b.hB, hLen := b.hLen, nonDup := fun i => !(trailingEntry c ms sg i).dup,
-      hNonDup := fun i h => by
-        rw [Query.isDup_eq i]
-        simpa using h }
-  have nd : every.nonDup ⟨j, lt⟩ = true := by simp [every, dup]
+  have nd : (every b).nonDup ⟨j, lt⟩ = true := by simp [every, dup]
   have big : 88 ≤ ((b.specs[j]'specLt).stride).toNat := by
     have valid' := valid
     unfold ValidAccSlot at valid'
@@ -150,7 +154,7 @@ theorem full_slot {t u : SvmState} (frame : MemStackOr b.sPre t (dirtyData b dir
     unfold inSpan at hx
     rw [h88] at hx
     exact (header_kept frame lt x hx.1 hx.2 (by omega)).symm
-  have facts := every.slot_hdr_info_of_unchanged nd header
+  have facts := (every b).slot_hdr_info_of_unchanged nd header
   have stack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have at88 : (b.slotPtr j).toNat + 88 < 2 ^ 64 := by omega
   refine ⟨same, dup, ?_, facts.1, by omega, at88⟩
@@ -241,7 +245,7 @@ theorem passInfos_run (lenOk : ms.length < 2 ^ 64) {n count : Nat} (all : count 
     have at_ : (infos + UInt64.ofNat i * 56).toNat = infos.toNat + i * 56 :=
       slot_toNat (by omega) (by decide) (show infos.toNat + i * 56 < 2 ^ 64 by omega)
     have frame' : MemStackOr b.sPre t2 (dirtyData b dirty) :=
-      frame.trans_same ((fun x hx => (writeAccountInfo_stackOnly (by omega) wrote) x fun h => hx (h.elim Or.inl (fun h => h.elim))))
+      frame.trans_same fun x hx => (writeAccountInfo_stackOnly (by omega) wrote) x fun h => hx (h.elim Or.inl (·.elim))
     have next' := (full_slot frame' here (full_ok frame' here dup Err.invalidAccountData)).2.2.1
     rw [next'] at moved
     obtain ⟨rfl, rfl⟩ := SvmStep.ok.inj moved
@@ -300,7 +304,7 @@ theorem passMetas_run (lenOk : ms.length < 2 ^ 64) {n count : Nat} (all : count 
     have at_ : (metas + UInt64.ofNat i * 16).toNat = metas.toNat + i * 16 :=
       slot_toNat (by omega) (by decide) (show metas.toNat + i * 16 < 2 ^ 64 by omega)
     have frame' : MemStackOr b.sPre t1 (dirtyData b dirty) :=
-      frame.trans_same ((fun x hx => (writeMeta_stackOnly (by omega) wrote) x fun h => hx (h.elim Or.inl (fun h => h.elim))))
+      frame.trans_same fun x hx => (writeMeta_stackOnly (by omega) wrote) x fun h => hx (h.elim Or.inl (·.elim))
     have next := (full_slot frame' here (full_ok frame' here dup Err.invalidAccountData)).2.2.1
     rw [next] at moved
     obtain ⟨rfl, rfl⟩ := SvmStep.ok.inj moved
@@ -392,7 +396,8 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
       (trailingCursor b idx n) max err mid = .ok () post) :
     accKey mid (b.slotPtr (idx program).val) = target.read mid (trailingCursor b idx n) ∧
     (∀ j ∈ tail ms n, (trailingEntry c ms sg j).dup = false) ∧
-    ∃ (call : CpiCallArgs) (w u : SvmState), (∀ x, mid.stackSp.toNat ≤ x.toNat → w.mem x = mid.mem x) ∧
+    ∃ (call : CpiCallArgs) (w u : SvmState), w.stackSp.toNat ≤ mid.stackSp.toNat ∧
+      (∀ x, mid.stackSp.toNat ≤ x.toNat → w.mem x = mid.mem x) ∧
       CpiInvokeSpec w u call (b.slotPtr (idx program).val) ⟨mid.stackSp - ixReserve, data.len⟩
         ((allEntries idx n entries).map fun e =>
           (b.slotPtr e.1.val, if e.2.1 then 1 else 0, if e.2.2 then 1 else 0))
@@ -649,7 +654,7 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
       UInt64.ofNat (40 + 16 * (entries.list.length + count + (max - count)))).toNat =
       s2.stackSp.toNat - reserve.toNat + 40 + 16 * (entries.list.length + max) := by
     rw [← infosAddr, off]
-  refine ⟨keyEq, dups, _, { s4 with stackSp := s2.stackSp }, s9, s4above, ?_, signedCall_of_run step, step,
+  refine ⟨keyEq, dups, _, { s4 with stackSp := s2.stackSp }, s9, below, s4above, ?_, signedCall_of_run step, step,
     ?_, ?_, ?_⟩
   · rw [metasAll, viewsAll]
     exact wire
@@ -676,5 +681,72 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
       exact (s4kept _ (Or.inr (by omega))).trans (above2 _ (by omega))
     rw [lenNat, same]
     simpa [u64_add_0] using sent
+
+/-! ### One call -/
+
+open LeanSVM.Verify.CallRecord
+
+theorem keeps_requireNonDup (a : AccountView) (err : UInt64) : KeepsCalls (AccountView.requireNonDup a err) :=
+  fun _ _ _ run => by rw [((AccountView.requireNonDup_ok_iff ..).mp run).2]
+
+theorem keeps_nextCursor (a : AccountView) : KeepsCalls (AccountView.nextCursor a) := fun _ _ _ run => by
+  rw [((nextCursor_ok_iff ..).mp run).1]
+
+theorem keeps_passInfos (cur : AccountView) (infos : Ptr) (i n : UInt64) : KeepsCalls (passInfos cur infos i n) := by
+  fun_induction passInfos cur infos i n with
+  | case1 cur i _ _ ih =>
+    exact .bind (keeps_requireNonDup _ _) fun _ => .bind (fun _ _ _ run => by
+      cases run
+      rfl) fun _ => .bind (keeps_nextCursor _) fun next => ih next
+  | case2 => exact .pure ()
+  | case3 => exact .pure ()
+
+theorem keeps_passMetas (cur : AccountView) (metas : Ptr) (i n : UInt64) : KeepsCalls (passMetas cur metas i n) := by
+  fun_induction passMetas cur metas i n with
+  | case1 cur i _ _ ih =>
+    exact .bind (fun _ _ _ run => by
+      cases run
+      rfl) fun _ => .bind (keeps_nextCursor _) fun next => ih next
+  | case2 => exact .pure ()
+  | case3 => exact .pure ()
+
+theorem one_prefill (infos : Ptr) (acc : AccountView) {done : SolanaM Unit} (one : MakesOneCall done) (k : Nat) :
+    MakesOneCall (prefill infos acc k done) := by
+  induction k with
+  | zero => exact one
+  | succ k ih =>
+    exact KeepsCalls.then (fun _ _ _ run => by
+      cases run
+      rfl) fun _ => ih
+
+theorem one_invokeBoundPassed {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64) (program : AccountView)
+    (data : IxBytes) (entries : BoundEntries ι) (signer : Option (CallSigner ι)) (p : Query.Cursor ι) (max : Nat)
+    (err : UInt64) :
+    MakesOneCall (invokeBoundPassed target reserve ixReserve program data entries signer p max err) := by
+  refine KeepsCalls.then (fun _ _ _ run => ?_) fun _ => KeepsCalls.then (fun _ _ _ run => ?_) fun _ =>
+    (keeps_stackAlloc _).then fun ixBuf => one_emit _ _ _ ?_
+  · rw [((requireProgTarget_ok_iff ..).mp run).1]
+  · rw [((require_ok_iff ..).mp run).2]
+  have body (groups count : Ptr) : MakesOneCall (stackAlloc reserve >>= fun buf =>
+      let infos := buf + entries.infosOff + UInt64.ofNat (16 * max)
+      let num := entries.num + p.rest.count
+      prefill (infos + entries.num * 56) program max (
+        entries.emitInfos p infos (
+          passInfos p.rest.start (infos + entries.num * 56) 0 p.rest.count >>= fun _ =>
+          entries.emitMetas p (buf + 40) (
+            passMetas p.rest.start (buf + entries.infosOff) 0 p.rest.count >>= fun _ =>
+            CPI.writeInstruction buf (AccountView.keyPtr program) (buf + 40) num ixBuf data.len >>= fun _ =>
+            sysInvokeSignedC buf infos num groups count >>= fun rc =>
+            SolanaM.require (rc == 0) rc)))) := by
+    refine (keeps_stackAlloc _).then fun buf => one_prefill _ _ ?_ _
+    rw [entries.infosValid, entries.metasValid]
+    refine (keeps_writeInfosList _ _).then fun _ => (keeps_passInfos _ _ _ _).then fun _ =>
+      (keeps_writeMetasList _ _).then fun _ => (keeps_passMetas _ _ _ _).then fun _ =>
+      (keeps_writeInstruction _ _ _ _ _ _).then fun _ s _ t run => ?_
+    exact ⟨_, cpiCalls_of_step (call := ⟨buf, buf + entries.infosOff + UInt64.ofNat (16 * max),
+      entries.num + p.rest.count, groups, count⟩) (cpi_require_rc0_elim (err := id) run)⟩
+  cases signer with
+  | none => exact body 0 0
+  | some pda => exact (keeps_signer pda p).then fun groups => body groups 1
 
 end LeanSVM.Verify.PassedCall

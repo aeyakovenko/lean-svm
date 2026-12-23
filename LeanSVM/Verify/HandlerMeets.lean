@@ -441,7 +441,8 @@ theorem meets_calls {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt6
     (inside : spec.target.fits d.inputs := by trivial)
     (kept : ∀ i a slot new, spec.target.apartFrom ((h d.c.slot).targets i)
       (((h d.c.slot).fields i a slot new).words.map Prod.fst) = true := by seeds_apart)
-    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) : d.ok := by
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide)
+    (plain : spec.passed = none := by rfl) : d.ok := by
   obtain ⟨count, distinct, sat, v, new, read, computed⟩ := met
   have prefixUnique : ((d.metas.take n).map TxAccMeta.key).Nodup := by
     rw [List.take_of_length_le (Nat.le_of_eq count)]
@@ -453,7 +454,7 @@ theorem meets_calls {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt6
     (sg := d.sg) (ix := d.ix) (cpi := d.cpi) (linked := d.linked) (returns := d.returns) d.policy d.unlinked rfl
     (fun _ _ => Or.inl ⟨trivial, fun f => f⟩) d.fits d.enough prefixUnique long sat
     (fun p listed => d.apart_of_distinct count distinct (apart p listed)) read computed
-    (fun yes => (calls v new read computed yes).1) (fun yes => (calls v new read computed yes).2) inside kept fits
+    (fun yes => (calls v new read computed yes).1) (fun yes => (calls v new read computed yes).2) inside kept fits plain
   obtain ⟨_, _, _, _, _, post, run, _⟩ := works
   refine ⟨post, ?_⟩
   have routed : entryPoint ACC_MEM_LO d.start =
@@ -481,7 +482,8 @@ theorem met_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
     (apart : ∀ i a slot b, authority.seeds.apartFrom ((g d.c.slot).targets i)
       (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
-    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide)
+    (plain : call.passed = none := by rfl) :
     d.Meets { g d.c.slot with } ∧ authority.matchesPda d.inputs = true ∧
       ∀ v new, (g d.c.slot).read.eval d.inputs = .ok v → ((g d.c.slot).compute v d.c.slot).eval = .ok new →
         d.CallMade { g d.c.slot with } call when_ v new ∧
@@ -496,7 +498,7 @@ theorem met_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
     have u := parsed.unique
     rwa [List.take_of_length_le (Nat.le_of_eq count)] at u
   obtain ⟨_, v, new, _, pda, sat, read, computed, _, called, signers, wrote, program⟩ :=
-    Handler.ran_signed g safe bound sized d.fits ran apart room fits
+    Handler.ran_signed g safe bound sized d.fits ran apart room fits plain
   refine ⟨⟨count, distinct, sat, v, new, read, computed⟩, pda, fun v' new' read' computed' => ?_⟩
   obtain rfl : v = v' := Except.ok.inj (read.symm.trans read')
   obtain rfl : new = new' := Except.ok.inj (computed.symm.trans computed')
@@ -520,7 +522,8 @@ theorem meets_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad
     (inside : call.target.fits d.inputs := by trivial)
     (kept : ∀ i a slot b, call.target.apartFrom ((g d.c.slot).targets i)
       (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
-    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) : d.ok := by
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide)
+    (plain : call.passed = none := by rfl) : d.ok := by
   obtain ⟨count, distinct, sat, v, new, read, computed⟩ := met
   have prefixUnique : ((d.metas.take n).map TxAccMeta.key).Nodup := by
     rw [List.take_of_length_le (Nat.le_of_eq count)]
@@ -535,7 +538,7 @@ theorem meets_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad
     d.unlinked rfl (fun _ _ => Or.inl ⟨trivial, fun f => f⟩) d.fits d.enough prefixUnique long bounded pda sat
     (fun p listed => d.apart_of_distinct count distinct (distinctSpec p listed)) read computed
     (fun yes => (calls v new read computed yes).1) (fun yes => (calls v new read computed yes).2) apart room inside
-    kept fits
+    kept fits plain
   obtain ⟨_, _, _, _, _, post, run, _⟩ := works
   refine ⟨post, ?_⟩
   have routed : entryPoint ACC_MEM_LO d.start = CheckedDispatch.exactly n

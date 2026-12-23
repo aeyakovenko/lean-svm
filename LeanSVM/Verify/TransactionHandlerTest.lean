@@ -75,7 +75,7 @@ theorem pause_bounded (now : UInt64) : (pause now).toUpdateN.Bounded := by
     ⟨ctx.fits (off := 8) (w := 1) (by decide) (by decide), fun _ _ => trivial⟩⟩
 
 theorem stopQuoting_sized : Handler.WellSized stopQuoting := by
-  refine ⟨by decide, fun a slot b => ?_, by decide, fun a slot b => ?_, fun a slot b => ?_, rfl⟩
+  refine ⟨by decide, fun a slot b => ?_, by decide, fun a slot b => ?_, fun a slot b => ?_, fun _ h => nomatch h⟩
   all_goals
     simp only [stopQuoting, BoundCpiSpecExt.signed]
     decide

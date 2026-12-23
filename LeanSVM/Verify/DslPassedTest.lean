@@ -1,4 +1,5 @@
 import LeanSVM.Verify.SignedHandlerForm
+import LeanSVM.Verify.TransactionHandler
 import LeanSVM.Verify.HandlerClosesForm
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.DslGenericEntry
@@ -49,5 +50,75 @@ def entry (input : Ptr) : SolanaM Unit :=
     if !res.lowerValid || res.heapBytes != 0 then throwError "{res.lowerValid} {res.heapBytes}"
     IO.println s!"[STRICT-CERT OK] passed + signed + close: insns={res.insnCount} stack={res.stackBytes}"
   | .error err => throwError "does not certify: {err}"
+
+/-! ### What one successful instruction says, for the unsigned form of the same call -/
+
+open LeanSVM.Verify.HandlerContract LeanSVM.Verify.TxForward LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.VerifiedHandler
+
+/-- `record`, then the call. -/
+@[inline] def recordAndForward (now : UInt64) : Handler 1 (Fin 4) 8 UInt64 Unit :=
+  { record now with after := fun a slot b p => if a != 0 then forward.toAfter a slot b p else pure () }
+
+theorem forward_sized : Handler.WellSized forward := by
+  refine ⟨by decide, fun a slot b => ?_, by decide, fun a slot b => ?_, fun a slot b => ?_,
+    fun max passing a slot b => ?_⟩
+  · change 9 ≤ 16
+    decide
+  · change 40 + 72 * 2 ≤ 1376
+    decide
+  · simp only [forward, BoundCpiSpecExt.unsigned]
+    decide
+  · cases passing
+    change 40 + 72 * (2 + 16) ≤ 1376
+    decide
+
+theorem record_safe (now : UInt64) : (recordAndForward now).toUpdateN.Safe := by
+  refine (recordAndForward now).toVerifiedHandlerN.safe
+    (tSpecs := fun _ => { writable := true, owner := .program, minSize := 32 })
+    (fun i j ne => absurd (Subsingleton.elim (α := Fin 1) i j) ne) (fun _ => List.Mem.head _) (fun _ => rfl)
+    (fun _ => rfl) (fun _ _ _ _ _ _ _ _ _ _ => ?_)
+  simp only [recordAndForward, record, Writes.put, Writes.nil, Contract.Fits, List.mem_singleton]
+  intro f hf
+  subst hf
+  change 0 + 8 ≤ 32
+  decide
+
+theorem record_bounded (now : UInt64) : (recordAndForward now).toUpdateN.Bounded := by
+  refine (recordAndForward now).toVerifiedHandlerN.bounded (fun p hp => ?_) (fun _ _ _ _ => trivial)
+  simp only [recordAndForward, record, List.mem_singleton] at hp
+  subst hp
+  exact ⟨trivial, trivial⟩
+
+def unsignedEntry (input : Ptr) : SolanaM Unit := do
+  dsl_entry recordAndForward getClockSlot Err.invalidAccountData input
+
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``unsignedEntry with
+  | .ok res =>
+    if !res.lowerValid || res.heapBytes != 0 then throwError "{res.lowerValid} {res.heapBytes}"
+    IO.println s!"[STRICT-CERT OK] passed, unsigned: insns={res.insnCount}"
+  | .error err => throwError "does not certify: {err}"
+
+/-- When the amount is not zero, the one recorded call names the two declared accounts and then every account after
+the four, read-only and not a signer. -/
+theorem forwarded {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+    {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
+    (success : RanCalling (Handler.entry recordAndForward getClockSlot Err.invalidAccountData) c ms sg ix pid
+      c' calls) :
+    ∃ count : 4 ≤ ms.length,
+      let x := Query.trailingInputs c ms sg ix pid (prefixIndex 4 count) 4
+      ∃ amount : UInt64, (recordAndForward c.slot).read.eval x = .ok amount ∧ (amount ≠ 0 →
+        ∃ made, calls = [made] ∧ made.Is (x.key 3)
+        ([(x.key 1, false, true), (x.key 3, false, false)] ++ x.rest.map fun e => (e.key, false, false))
+        (forward.data amount c.slot ()).toBytes) := by
+  obtain ⟨count, amount, _, _, _, read, _, _, called, -, -⟩ :=
+    Handler.ran_call (spec := forward) (when_ := fun a _ _ => a != 0) recordAndForward (record_safe _)
+      (record_bounded _) forward_sized (fun _ _ _ _ => rfl) bounds success
+  refine ⟨count, amount, read, fun nonzero => ?_⟩
+  have yes : (amount != 0) = true := bne_iff_ne.mpr nonzero
+  rw [ite_eq_left yes] at called
+  exact called
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslPassedTest."
 
 end LeanSVM.Verify.DslPassedTest

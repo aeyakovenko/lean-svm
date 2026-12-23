@@ -1,4 +1,5 @@
 import LeanSVM.Verify.CallRecordAccounts
+import LeanSVM.Verify.PassedCall
 import LeanSVM.Verify.DslPostStage
 import LeanSVM.Verify.HandlerCpiWriteback
 import LeanSVM.Verify.TransactionStepFacts
@@ -14,6 +15,7 @@ the call may log, but may not call or write to accounts (`KeepsAccounts`).
 set_option autoImplicit false
 
 namespace LeanSVM.Verify
+open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.DslCpiBind LeanSVM.Verify.DslCpiEffect LeanSVM.Verify.MathSpecs
 open LeanSVM LeanSVM.Verify ConstructiveChainAuto HandlerContract TxForward TxCommitFrame
 open LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.CallRecord
@@ -203,6 +205,109 @@ theorem slot_kept {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.length} {idx :
     change ¬ ((b.slotPtr (idx e.1).val).toNat ≤ x.toNat ∧ x.toNat < (b.slotPtr (idx e.1).val).toNat +
       (88 + (b.acct (idx e.1)).data.size + ABI.maxPermittedDataIncrease.toNat)) at apart
     rw [room'] at apart
+    omega
+
+/-- `slot_kept` from the tables of the call, wherever they were written: the accounts are named by their position in
+the transaction, and `w` is the state in which the tables were written. -/
+theorem slot_kept_of_tables {b : TxSlotBundle c ms sg ix pid ms.length} {entries : List (Fin ms.length × Bool × Bool)}
+    {call : CpiCallArgs} {program : AccountView} {data : ByteSlice} {w u post : SvmState} {dirty : List (Fin ms.length)}
+    (wire : CpiInvokeSpec w u call program data
+      (entries.map fun e => (b.slotPtr e.1.val, if e.2.1 then 1 else 0, if e.2.2 then 1 else 0))
+      (entries.map fun e => b.slotPtr e.1.val))
+    (signed : SignedCpiCallSpec call u post) (full : ∀ e ∈ entries, b.nonDup e.1 = true)
+    (same : MemStackOr b.sPre w (dirtyData b dirty)) (low : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (infosLow : call.infosPtr.toNat + 56 * entries.length ≤ STACK_MEM_HI.toNat)
+    {k : Pubkey} (free : ∀ e ∈ entries, e.2.1 = true → b.key e.1 ≠ k) {j : Nat} (hj : j < ms.length)
+    (key : (ms[j]'hj).key = k)
+    (nodup : ((txAccSpecs c ms sg)[j]'(txAccSpecs_length c ms sg ▸ hj)).isDup = false)
+    (bounds : AgaveTxBounds c ms sg ix)
+    (x : Ptr) (lo : (accPtr ACC_MEM_LO (txAccSpecs c ms sg) j).toNat ≤ x.toNat)
+    (hi : x.toNat < (accPtr ACC_MEM_LO (txAccSpecs c ms sg) j).toNat + 88 + (c.acctOrEmpty k).data.size) :
+    post.mem x = w.mem x := by
+  have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  have at_ (i : Fin ms.length) (nd : b.nonDup i = true) : ACC_MEM_LO.toNat ≤ (b.slotPtr i.val).toNat ∧
+      (b.slotPtr i.val).toNat + 88 + (b.acct i).data.size + 10240 < 2 ^ 64 := by
+    have info := b.slot_info nd
+    exact ⟨info.1, by
+      have := info.2.1
+      have room : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+      omega⟩
+  have len (i : Fin ms.length) (nd : b.nonDup i = true) :
+      (w.readU64 (b.slotPtr i.val + ABI.accDataLenOffset)).toNat = (b.acct i).data.size := by
+    rw [(b.slot_hdr_info_of_unchanged nd (b.hdr_unchanged_of_inDirtyDataSlots same nd)).2.2.1,
+      UInt64.toNat_ofNat', Nat.mod_eq_of_lt]
+    have := at_ i nd
+    omega
+  have named (i : Fin ms.length) (nd : b.nonDup i = true) : accKey w (b.slotPtr i.val) = b.key i :=
+    (b.slot_hdr_info_of_unchanged nd (b.hdr_unchanged_of_inDirtyDataSlots same nd)).1
+  have room : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
+  have mine : ACC_MEM_LO.toNat ≤ (accPtr ACC_MEM_LO (txAccSpecs c ms sg) j).toNat :=
+    (serializeTx_slot_info c ms sg ix pid bounds hj nodup).1
+  refine (CallRecord.unwritten wire signed ?_ (Or.inr ?_) ?_).trans (wire.above x (by omega))
+  · intro a member
+    obtain ⟨e, listed, rfl⟩ := List.mem_map.mp member
+    have nd := full e listed
+    rw [len e.1 nd, room]
+    exact (at_ e.1 nd).2
+  · rw [List.length_map]
+    omega
+  · intro a member q allows
+    obtain ⟨e, listed, rfl⟩ := List.mem_map.mp member
+    have nd := full e listed
+    rw [len e.1 nd]
+    have keys (e' : Fin ms.length × Bool × Bool) (member' : e' ∈ entries) :
+        readPubkey u (AccountView.keyPtr (b.slotPtr e'.1.val)) = b.key e'.1 := by
+      have nd' := full e' member'
+      have here := at_ e'.1 nd'
+      have at8 : (AccountView.keyPtr (b.slotPtr e'.1.val)).toNat = (b.slotPtr e'.1.val).toNat + 8 :=
+        keyPtr_toNat_of_lt (by omega)
+      have kept : memEqRange u.mem w.mem (AccountView.keyPtr (b.slotPtr e'.1.val)) 32 := fun y hy => by
+        have := hy.1
+        exact wire.above y (by omega)
+      exact (readPubkey_eq_of_memEqRange (by omega) kept).trans (named e'.1 nd')
+    unfold cpiMetaAllowsWrite at allows
+    split at allows
+    · cases allows
+    obtain ⟨m, listedMeta, both⟩ := List.any_eq_true.mp allows
+    obtain ⟨writable, equal⟩ := Bool.and_eq_true_iff.mp both
+    have byMeta : ∀ es : List (Fin ms.length × Bool × Bool), m ∈ expectedCpiMetasList
+          (es.map fun e => (b.slotPtr e.1.val, if e.2.1 then 1 else 0, if e.2.2 then 1 else 0)) →
+        ∃ e' ∈ es, m = expectedCpiMeta (b.slotPtr e'.1.val) (if e'.2.1 then 1 else 0) (if e'.2.2 then 1 else 0) := by
+      intro es
+      induction es with
+      | nil => exact fun none => nomatch none
+      | cons head tail ih =>
+        intro found
+        rcases List.mem_cons.mp found with first | later
+        · exact ⟨head, List.mem_cons_self, first⟩
+        · obtain ⟨e', member', is⟩ := ih later
+          exact ⟨e', List.mem_cons_of_mem _ member', is⟩
+    obtain ⟨e', member', rfl⟩ := byMeta _ (wire.metas ▸ listedMeta)
+    have flag : e'.2.1 = true := by
+      cases flag : e'.2.1 with
+      | true => rfl
+      | false =>
+        rw [flag] at writable
+        cases writable
+    have alias : b.key e'.1 = b.key e.1 :=
+      (keys e' member').symm.trans (((memEq32_iff_readPubkey u _ _).mp equal).symm.trans (keys e listed))
+    have other : e.1.val ≠ j := fun eq => free e' member' flag (by
+      refine alias.trans ?_
+      change (ms[e.1.val]'e.1.isLt).key = k
+      subst eq
+      exact key)
+    have room' : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+    have apart := inSlotFull_disjoint_of_ne c ms sg ix pid bounds e.1.isLt hj other (b.hNonDup _ nd)
+      nodup (x := x) (by
+      change (accPtr ACC_MEM_LO (txAccSpecs c ms sg) j).toNat ≤ x.toNat ∧ x.toNat <
+        (accPtr ACC_MEM_LO (txAccSpecs c ms sg) j).toNat +
+          (88 + (c.acctOrEmpty (ms[j]'hj).key).data.size + ABI.maxPermittedDataIncrease.toNat)
+      rw [key, room']
+      omega)
+    change ¬ ((b.slotPtr e.1.val).toNat ≤ x.toNat ∧ x.toNat < (b.slotPtr e.1.val).toNat +
+      (88 + (b.acct e.1).data.size + ABI.maxPermittedDataIncrease.toNat)) at apart
+    rw [room'] at apart
+    rw [room]
     omega
 
 /-- Two final states that hold the same bytes in the slot of `k` commit the same account there. -/

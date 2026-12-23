@@ -347,36 +347,45 @@ structure WellSized {ι α β : Type} (spec : BoundCpiSpecExt ι α β) : Prop w
   sized : ∀ a slot b, 40 + 72 * (spec.entries a slot b).list.length ≤ spec.reserve.toNat
   room : ∀ a slot b, STACK_MEM_LO.toNat + spec.ixReserve.toNat +
     (PdaSpecN.optReserve (spec.signer a slot b)).toNat + spec.reserve.toNat ≤ (STACK_MEM_HI - 40).toNat
-  /-- These theorems are about a call that passes nothing on. -/
-  plain : spec.passed = none := by rfl
+  /-- A call that passes accounts on has room for as many as it allows. -/
+  passedFits : ∀ max, spec.passed = some max → ∀ a slot b,
+    40 + 72 * ((spec.entries a slot b).list.length + max) ≤ spec.reserve.toNat := by intro _ h; cases h
 
 /-- A call reads only the declared accounts, so the accounts after them make no difference to it. -/
-private theorem toAfter_trailing {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (a : α) (slot : UInt64) (new : β)
-    (p : Query.Cursor ι) (rest : Query.Trailing) (plain : spec.passed = none) :
-    spec.toAfter a slot new { p with rest := rest } = spec.toAfter a slot new p := by
-  simp only [BoundCpiSpecExt.toAfter, plain]
+private theorem invoke_trailing {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64) (program : AccountView)
+    (data : IxBytes) (entries : BoundEntries ι) (signer : Option (CallSigner ι)) (p : Query.Cursor ι)
+    (rest : Query.Trailing) (err : UInt64) :
+    invokeBoundExt target reserve ixReserve program data entries signer { p with rest := rest } err =
+      invokeBoundExt target reserve ixReserve program data entries signer p err := by
   unfold invokeBoundExt
   have body : ∀ (ixBuf ixLen : UInt64) (groups count : Ptr) (q : Query.Cursor ι),
-      (stackAlloc spec.reserve >>= fun buf =>
-        let infos := buf + (spec.entries a slot new).infosOff
-        (spec.entries a slot new).emitInfos q infos ((spec.entries a slot new).emitMetas q (buf + 40) (
-          CPI.writeInstruction buf (AccountView.keyPtr (p.slot spec.progSlot)) (buf + 40)
-            (spec.entries a slot new).num ixBuf ixLen >>= fun _ =>
-          sysInvokeSignedC buf infos (spec.entries a slot new).num groups count >>= fun rc =>
+      (stackAlloc reserve >>= fun buf =>
+        let infos := buf + entries.infosOff
+        entries.emitInfos q infos (entries.emitMetas q (buf + 40) (
+          CPI.writeInstruction buf (AccountView.keyPtr program) (buf + 40) entries.num ixBuf ixLen >>= fun _ =>
+          sysInvokeSignedC buf infos entries.num groups count >>= fun rc =>
           SolanaM.require (rc == 0) rc))) =
-      invokeSigned spec.reserve (p.slot spec.progSlot) ⟨ixBuf, ixLen⟩
-        (toMetaEntries q (spec.entries a slot new).list) (toAccountViews q (spec.entries a slot new).list)
+      invokeSigned reserve program ⟨ixBuf, ixLen⟩ (toMetaEntries q entries.list) (toAccountViews q entries.list)
         groups count := fun ixBuf ixLen groups count q => invokeBody_eq_invokeSigned _ _ _ _ _ _ _ _
   simp only [body]
   rfl
+
+/-- The accounts and flags that a call of `spec` names: the declared ones, and if `spec` passes accounts on, every
+account after the handler's, read-only and not a signer. -/
+def calledWith {ι α β : Type} (x : Query.Inputs ι) (spec : BoundCpiSpecExt ι α β) (v : α) (slot : UInt64) (new : β) :
+    List (Pubkey × Bool × Bool) :=
+  match spec.passed with
+  | none => (spec.entries v slot new).list.map fun e => (x.key e.1, e.2)
+  | some _ => (spec.entries v slot new).list.map (fun e => (x.key e.1, e.2)) ++
+      x.rest.map fun e => (e.key, false, false)
 
 /-- The calls a run made: none, or the declared one with these accounts and data. -/
 def Called {ι α β : Type} (x : Query.Inputs ι) (spec : Option (BoundCpiSpecExt ι α β)) (v : α) (slot : UInt64)
     (new : β) (calls : List CpiCall) : Prop :=
   match spec with
   | none => calls = []
-  | some spec => ∃ made, calls = [made] ∧ made.Is (x.key spec.progSlot)
-      ((spec.entries v slot new).list.map fun e => (x.key e.1, e.2)) (spec.data v slot new).toBytes
+  | some spec => ∃ made, calls = [made] ∧
+      made.Is (x.key spec.progSlot) (calledWith x spec v slot new) (spec.data v slot new).toBytes
 
 /-- The keys the call was passed writable. -/
 def passedTo {ι α β : Type} (x : Query.Inputs ι) (spec : Option (BoundCpiSpecExt ι α β)) (v : α) (slot : UInt64)
@@ -391,6 +400,8 @@ theorem called_from {k n : Nat} {α β : Type} (spec : BoundCpiSpecExt (Fin n) �
     (aligned : ((spec.reserve + 7) &&& 0xfffffffffffffff8) = spec.reserve)
     {v : α} {new : β} (ixFits : (spec.data v c.slot new).byteLen ≤ spec.ixReserve.toNat)
     (sized : 40 + 72 * (spec.entries v c.slot new).list.length ≤ spec.reserve.toNat)
+    (passedFits : ∀ max, spec.passed = some max →
+      40 + 72 * ((spec.entries v c.slot new).list.length + max) ≤ spec.reserve.toNat)
     {signer : Option (CallSigner (Fin n))} (b : TxSlotBundle c ms sg ix pid ms.length) (count : n ≤ ms.length)
     (full : ∀ j : Fin n, b.nonDup (prefixIndex n count j) = true) {before done : SvmState}
     {targets : Fin k → Fin ms.length} {writes : List (Pubkey × Contract.Words)}
@@ -399,29 +410,135 @@ theorem called_from {k n : Nat} {α β : Type} (spec : BoundCpiSpecExt (Fin n) �
     (memory : MemStackOr b.sPre before (dirtyData b (slotsListN k targets))) (bounds : AgaveTxBounds c ms sg ix)
     (wrote : Wrote c (commitIx c ms sg before) pid writes) (silent : before.cpiCalls = [])
     (agree : ∀ q, c'.accts q = (commitIx c ms sg done).accts q) (slotKept : c'.slot = c.slot)
-    (stepped : invokeBoundExt spec.target spec.reserve spec.ixReserve
-      ((Query.slotCursor b (prefixIndex n count)).slot spec.progSlot) (spec.data v c.slot new)
-      (spec.entries v c.slot new) signer (Query.slotCursor b (prefixIndex n count)) spec.err before = .ok () done) :
+    (stepped : (match spec.passed with
+      | none => invokeBoundExt spec.target spec.reserve spec.ixReserve
+          ((Query.slotCursor b (prefixIndex n count)).slot spec.progSlot) (spec.data v c.slot new)
+          (spec.entries v c.slot new) signer (trailingCursor b (prefixIndex n count) n) spec.err
+      | some max => invokeBoundPassed spec.target spec.reserve spec.ixReserve
+          ((Query.slotCursor b (prefixIndex n count)).slot spec.progSlot) (spec.data v c.slot new)
+          (spec.entries v c.slot new) signer (trailingCursor b (prefixIndex n count) n) max spec.err) before =
+        .ok () done) :
     let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
     Called x (some spec) v c.slot new done.cpiCalls ∧
       WroteBut c c' pid writes (passedTo x (some spec) v c.slot new) ∧
       (∀ key, spec.target = .const key → x.key spec.progSlot = key) := by
-  have declared : ∀ key, spec.target = .const key →
-      (trailingInputs c ms sg ix pid (prefixIndex n count) n).key spec.progSlot = key := fun key fixed => by
-    obtain ⟨⟨⟩, after, check, -⟩ := (bind_ok_iff ..).mp stepped
-    have held := ((requireProgTarget_ok_iff ..).mp check).2
-    rw [fixed] at held
+  have held (key : Pubkey) (fixed : spec.target = .const key)
+      (same : accKey before (b.slotPtr (prefixIndex n count spec.progSlot).val) =
+        spec.target.read before (trailingCursor b (prefixIndex n count) n)) :
+      (trailingInputs c ms sg ix pid (prefixIndex n count) n).key spec.progSlot = key := by
+    rw [fixed] at same
     exact ((b.slot_hdr_info_of_unchanged (full spec.progSlot)
-      (b.hdr_unchanged_of_inDirtyDataSlots memory (full spec.progSlot))).1.symm.trans held :)
-  obtain ⟨call, grown, is⟩ := call_of_invoke full ixAligned ixFits aligned sized room memory stepped
-  refine ⟨⟨call, by simp only [grown, silent, List.nil_append], is⟩,
-    WroteBut.of_agree wrote (fun q free => ?_) slotKept, declared⟩
-  refine (agree q).trans (commitIx_agree bounds (fun j hj key nodup y lo hi => ?_) (fun j hj key nodup => ?_))
-  · have passed : ∀ e ∈ (spec.entries v c.slot new).list, e.2.1 = true → b.key (prefixIndex n count e.1) ≠ q :=
-      fun e listed writable same =>
-        free (List.mem_map.mpr ⟨e, List.mem_filter.mpr ⟨listed, writable⟩, same⟩)
-    exact slot_kept full ixAligned ixFits aligned sized room memory stepped passed hj key nodup bounds y lo hi
-  · exact (len_after_writes b memory hj nodup).trans (by rw [key])
+      (b.hdr_unchanged_of_inDirtyDataSlots memory (full spec.progSlot))).1.symm.trans same :)
+  have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  cases passing : spec.passed with
+  | none =>
+    simp only [passing] at stepped
+    replace stepped := (congrFun (invoke_trailing spec.target spec.reserve spec.ixReserve _ (spec.data v c.slot new)
+      (spec.entries v c.slot new) signer (Query.slotCursor b (prefixIndex n count))
+      ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩ spec.err) before).symm.trans stepped
+    have declared : ∀ key, spec.target = .const key →
+        (trailingInputs c ms sg ix pid (prefixIndex n count) n).key spec.progSlot = key := fun key fixed => by
+      obtain ⟨⟨⟩, after, check, -⟩ := (bind_ok_iff ..).mp stepped
+      exact held key fixed ((requireProgTarget_ok_iff ..).mp check).2
+    obtain ⟨call, grown, is⟩ := call_of_invoke full ixAligned ixFits aligned sized room memory stepped
+    refine ⟨⟨call, by simp only [grown, silent, List.nil_append], by simp only [calledWith, passing]; exact is⟩,
+      WroteBut.of_agree wrote (fun q free => ?_) slotKept, declared⟩
+    refine (agree q).trans (commitIx_agree bounds (fun j hj key nodup y lo hi => ?_) (fun j hj key nodup => ?_))
+    · have passed : ∀ e ∈ (spec.entries v c.slot new).list, e.2.1 = true → b.key (prefixIndex n count e.1) ≠ q :=
+        fun e listed writable same =>
+          free (List.mem_map.mpr ⟨e, List.mem_filter.mpr ⟨listed, writable⟩, same⟩)
+      exact slot_kept full ixAligned ixFits aligned sized room memory stepped passed hj key nodup bounds y lo hi
+    · exact (len_after_writes b memory hj nodup).trans (by rw [key])
+  | some max =>
+    simp only [passing] at stepped
+    have lenOk : ms.length < 2 ^ 64 := by
+      have := bounds.1
+      omega
+    obtain ⟨keyEq, dups, call, w, u, low, kept, wire, signed, step, infosHi, -, sent⟩ :=
+      PassedCall.invokeBoundPassed_tables (dirty := slotsListN k targets) full lenOk ixAligned ixFits aligned
+        (passedFits max passing) room memory stepped
+    have declared : ∀ key, spec.target = .const key →
+        (trailingInputs c ms sg ix pid (prefixIndex n count) n).key spec.progSlot = key :=
+      fun key fixed => held key fixed keyEq
+    have top : w.stackSp.toNat ≤ STACK_MEM_HI.toNat := Nat.le_trans low room.2
+    have framed : MemStackOr b.sPre w (dirtyData b (slotsListN k targets)) := fun y outside =>
+      (kept y (Nat.le_trans room.2 (Nat.le_of_not_lt fun small => outside (Or.inl small)))).trans (memory y outside)
+    have wider : MemStackOr b.sPre w (dirtyData (PassedCall.every b) (slotsListN k targets)) := by
+      refine fun y outside => framed y fun region => outside (region.imp id fun ⟨i, listed, nd, span⟩ => ?_)
+      refine ⟨i, listed, ?_, span⟩
+      have full' := b.hNonDup i nd
+      rw [Query.isDup_eq i] at full'
+      simp [PassedCall.every, full']
+    have nd (e) (listed : e ∈ PassedCall.allEntries (prefixIndex n count) n (spec.entries v c.slot new)) :
+        (PassedCall.every b).nonDup e.1 = true := by
+      rcases List.mem_append.mp listed with first | later
+      · obtain ⟨d, -, rfl⟩ := List.mem_map.mp first
+        have full' := b.hNonDup _ (full d.1)
+        rw [Query.isDup_eq] at full'
+        simp [PassedCall.every, full']
+      · obtain ⟨j, member, rfl⟩ := List.mem_map.mp later
+        simp [PassedCall.every, dups j member]
+    have named (e) (listed : e ∈ PassedCall.allEntries (prefixIndex n count) n (spec.entries v c.slot new)) :
+        accKey w (b.slotPtr e.1.val) = b.key e.1 ∧ ACC_MEM_LO.toNat ≤ (b.slotPtr e.1.val).toNat ∧
+          (b.slotPtr e.1.val).toNat + 88 < 2 ^ 64 := by
+      have facts := (PassedCall.every b).slot_hdr_info_of_unchanged (nd e listed)
+        ((PassedCall.every b).hdr_unchanged_of_inDirtyDataSlots wider (nd e listed))
+      refine ⟨facts.1, facts.2.2.2.1, ?_⟩
+      have := facts.2.2.2.2
+      exact Nat.lt_of_le_of_lt (Nat.le_add_right _ _) this
+    have program : accKey w (b.slotPtr (prefixIndex n count spec.progSlot).val) =
+          b.key (prefixIndex n count spec.progSlot) ∧
+        ACC_MEM_LO.toNat ≤ (b.slotPtr (prefixIndex n count spec.progSlot).val).toNat ∧
+        (b.slotPtr (prefixIndex n count spec.progSlot).val).toNat + 88 < 2 ^ 64 := by
+      have facts := b.slot_hdr_info_of_unchanged (full spec.progSlot)
+        (b.hdr_unchanged_of_inDirtyDataSlots framed (full spec.progSlot))
+      exact ⟨facts.1, facts.2.2.2.1, Nat.lt_of_le_of_lt (Nat.le_add_right _ _) facts.2.2.2.2⟩
+    have keyAt : (AccountView.keyPtr (b.slotPtr (prefixIndex n count spec.progSlot).val)).toNat =
+        (b.slotPtr (prefixIndex n count spec.progSlot).val).toNat + 8 := keyPtr_toNat_of_lt (by omega)
+    obtain ⟨made, sentTo, is⟩ := recorded_of_step wire step sent (by
+        have := program.2
+        change w.stackSp.toNat ≤ (AccountView.keyPtr (b.slotPtr (prefixIndex n count spec.progSlot).val)).toNat ∧
+          (AccountView.keyPtr (b.slotPtr (prefixIndex n count spec.progSlot).val)).toNat + 32 ≤ 2 ^ 64
+        omega) (fun a member => by
+        obtain ⟨e, listed, rfl⟩ := List.mem_map.mp member
+        have := named e listed
+        change w.stackSp.toNat ≤ (b.slotPtr e.1.val).toNat ∧ (b.slotPtr e.1.val).toNat + 40 ≤ 2 ^ 64
+        omega)
+    obtain ⟨one, grown⟩ := PassedCall.one_invokeBoundPassed _ _ _ _ _ _ _ _ _ _ _ _ _ stepped
+    obtain ⟨-, single⟩ := List.append_inj' (grown.symm.trans sentTo) rfl
+    have recorded : done.cpiCalls = [made] := by rw [grown, silent, List.nil_append, single]
+    have listed : ((PassedCall.allEntries (prefixIndex n count) n (spec.entries v c.slot new)).map fun e =>
+          (b.slotPtr e.1.val, (if e.2.1 then 1 else 0 : UInt8), (if e.2.2 then 1 else 0 : UInt8))).map
+          (fun e => (accKey w e.1, e.2.1 != 0, e.2.2 != 0)) =
+        calledWith (trailingInputs c ms sg ix pid (prefixIndex n count) n) spec v c.slot new := by
+      have flag (f : Bool) : ((if f then 1 else 0 : UInt8) != 0) = f := by cases f <;> rfl
+      have rest : (trailingInputs c ms sg ix pid (prefixIndex n count) n).rest =
+          (PassedCall.tail ms n).map (trailingEntry c ms sg) := rfl
+      rw [List.map_map]
+      simp only [calledWith, passing, rest, PassedCall.allEntries, List.map_append, List.map_map]
+      refine congr (congrArg _ (List.map_congr_left fun d member => ?_)) (List.map_congr_left fun j member => ?_)
+      · have at_ := (named (prefixIndex n count d.1, d.2) (List.mem_append_left _
+          (List.mem_map.mpr ⟨d, member, rfl⟩))).1
+        simp only [Function.comp_apply, flag, at_]
+        rfl
+      · have at_ := (named (j, false, false) (List.mem_append_right _
+          (List.mem_map.mpr ⟨j, member, rfl⟩))).1
+        simp only [Function.comp_apply, flag, at_]
+        rfl
+    rw [listed, program.1] at is
+    refine ⟨⟨made, recorded, is⟩, WroteBut.of_agree wrote (fun q free => ?_) slotKept, declared⟩
+    refine (agree q).trans (commitIx_agree bounds (fun j hj key nodup y lo hi => ?_) (fun j hj key nodup => ?_))
+    · have mine : ACC_MEM_LO.toNat ≤ (accPtr ACC_MEM_LO (txAccSpecs c ms sg) j).toNat :=
+        (serializeTx_slot_info c ms sg ix pid bounds hj nodup).1
+      refine (slot_kept_of_tables (b := PassedCall.every b) wire signed nd wider top
+        (Nat.le_trans infosHi room.2) (k := q)
+        (fun e member writable same => ?_) hj key nodup bounds y lo hi).trans (kept y (by omega))
+      rcases List.mem_append.mp member with first | later
+      · obtain ⟨d, inList, rfl⟩ := List.mem_map.mp first
+        exact free (List.mem_map.mpr ⟨d, List.mem_filter.mpr ⟨inList, writable⟩, same⟩)
+      · obtain ⟨i, -, rfl⟩ := List.mem_map.mp later
+        cases writable
+    · exact (len_after_writes b memory hj nodup).trans (by rw [key])
 
 /-- A handler whose `after` is `spec`, made only when `when` holds: the call, the writes on every account that
 was not passed writable to it, and, for a fixed `spec.target`, that the program account passed is that one. -/
@@ -449,15 +566,12 @@ theorem ran_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
   split at stepped
   · next yes =>
     simp only [yes, ↓reduceIte]
-    have plain : spec.toAfter v c.slot new (Query.slotCursor b (prefixIndex n count)) before = .ok () done := by
-      rw [← toAfter_trailing spec v c.slot new _ ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩ sized.plain]
-      exact stepped
-    simp only [BoundCpiSpecExt.toAfter, sized.plain] at plain
     rw [made]
     obtain ⟨called, others, declared⟩ := called_from spec sized.ixAligned sized.aligned (sized.ixFits v c.slot new)
-      (sized.sized v c.slot new) b count (fun i => (at_ i).1) (by
+      (sized.sized v c.slot new) (fun max is => sized.passedFits max is v c.slot new) b count (fun i => (at_ i).1)
+      (by
         rw [low, CallSigner.optReserve_ofSeeds]
-        exact ⟨sized.room v c.slot new, by decide⟩) memory bounds wrote silent agree slotKept plain
+        exact ⟨sized.room v c.slot new, by decide⟩) memory bounds wrote silent agree slotKept stepped
     exact ⟨called, others, fun _ => declared⟩
   · next no =>
     cases stepped
