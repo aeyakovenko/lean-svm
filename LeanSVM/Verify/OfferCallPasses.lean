@@ -40,18 +40,18 @@ variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {
 
 /-- From the ask loop to the call. -/
 theorem ask_pass {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit}
-    {call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit} {room : Nat} (fits : Fits h room)
+    {reply : α → Query.Cursor (Fin n) → UInt64 → Ptr → SolanaM Unit} {room : Nat} (fits : Fits h room)
     (isLoop : Loop (askBody h) ask) (need : Ask.Needs h C) (most : C.x.rest.length ≤ h.reads.max)
     {a : α} {slot : UInt64} {s : SvmState} (rep : AskRep h C room s s ⟨⟨a, [], h.asks.start a slot⟩, 0, 0, 0⟩)
     (cl : Ask.Clean h C s) {cur : Query.Cursor (Fin n)} (start : cur.rest.start = C.b.slotPtr n)
     (taker maker : UInt64) :
     match askAll h C a slot with
-    | .ok st => ∃ s₁, afterSetup h ask step top call slot a cur taker maker (C.table h.reads.taker)
+    | .ok st => ∃ s₁, afterSetup h ask step top reply slot a cur taker maker (C.table h.reads.taker)
           (C.table h.reads.maker) C.run s =
-        (Send.sendThenReset h call slot a cur C.run >>= fun _ =>
+        (reply a cur slot C.run >>= fun _ => storeU64 C.run 32 0 >>= fun _ =>
           afterCall h step top a cur.rest.start taker maker (C.table h.reads.taker) (C.table h.reads.maker) C.run) s₁ ∧
         AskRep h C room s s₁ st
-    | .error _ => ∃ code s', afterSetup h ask step top call slot a cur taker maker (C.table h.reads.taker)
+    | .error _ => ∃ code s', afterSetup h ask step top reply slot a cur taker maker (C.table h.reads.taker)
           (C.table h.reads.maker) C.run s = .err code s' := by
   have sixteen : C.x.rest.length ≤ 16 := Nat.le_trans most fits.most
   have loop := Ask.loop h C need room 0 ask s s _ isLoop fits (Nat.zero_le _) most rep cl
@@ -86,16 +86,15 @@ theorem ask_pass {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UIn
       rep₁.maker.2 rep₁.fixed.static.makerRoom fits.maker.shape (by
           rw [mks]
           exact few _) rep₁.foundM
-    let after : SolanaM Unit := Send.sendThenReset h call slot a cur C.run >>= fun _ =>
+    let after : SolanaM Unit := reply a cur slot C.run >>= fun _ => storeU64 C.run 32 0 >>= fun _ =>
       afterCall h step top a cur.rest.start taker maker (C.table h.reads.taker) (C.table h.reads.maker) C.run
-    have split : afterSetup h ask step top call slot a cur taker maker (C.table h.reads.taker)
+    have split : afterSetup h ask step top reply slot a cur taker maker (C.table h.reads.taker)
         (C.table h.reads.maker) C.run s =
         if (h.reads.takerAll && usedIn C.x h.reads.taker != st.foundT) = true then .err h.reads.err s₁
         else if (h.reads.makerAll && usedIn C.x h.reads.maker != st.foundM) = true then .err h.reads.err s₁
         else after s₁ := by
-      have rest : after = send h call slot a cur C.run >>= fun _ => storeU64 C.run 32 0 >>= fun _ =>
-          afterCall h step top a cur.rest.start taker maker (C.table h.reads.taker) (C.table h.reads.maker) C.run :=
-        bind_assoc _ _ _
+      have rest : after = reply a cur slot C.run >>= fun _ => storeU64 C.run 32 0 >>= fun _ =>
+          afterCall h step top a cur.rest.start taker maker (C.table h.reads.taker) (C.table h.reads.maker) C.run := rfl
       rw [rest]
       unfold afterSetup
       rw [start]

@@ -232,12 +232,14 @@ theorem to_call (k : Compiled h ask step top call room reserve work) (bounds : A
     | .error _ => ∃ code s', main h ask step top call room getClockSlot ACC_MEM_LO st = .err code s' := by
   intro C
   obtain ⟨most, read⟩ := preEval_ok h pre
-  have setup := main_ask h (ask := ask) (step := step) (top := top) (call := call) room bounds count full long k.fits
+  have setup := main_ask h (ask := ask) (step := step) (top := top)
+    (reply := fun a cur slot run => send h call slot a cur run) room bounds count full long k.fits
     k.readBounded same stack
   dsimp only at setup
   rw [pre] at setup
   obtain ⟨base, route, shape, frame, rep⟩ := setup
-  have pass := ask_pass h (C := C) (step := step) (top := top) (call := call) k.fits k.askIs
+  have pass := ask_pass h (C := C) (step := step) (top := top)
+    (reply := fun a cur slot run => send h call slot a cur run) k.fits k.askIs
     (needs h C k.fits rep.fixed) most rep (clean h C rep.fixed frame)
     (cur := trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) rfl
     (C.b.dataPtr (C.decl h.reads.taker.acc)) (C.b.dataPtr (C.decl h.reads.maker.acc))
@@ -259,7 +261,10 @@ theorem to_call (k : Compiled h ask step top call room reserve work) (bounds : A
     refine ⟨base, s₁, ?_, shape, ⟨fun y high => frame y (fun which => which.elim (Nat.not_lt.mpr high) id),
       ?_, ?_, ?_, ?_⟩, rep₁, asking h bounds count _ (k.quoterOwns _ _ read) rep₁ all⟩
     · rw [readIs]
-      exact route.trans ran
+      refine route.trans (ran.trans (congrFun ?_ s₁))
+      exact (bind_assoc (send h call st.slot a
+        (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) (frameAt h room))
+        (fun _ => storeU64 (frameAt h room) 32 0) _).symm
     · rw [shape]
       exact rights
     · rw [shape]
@@ -335,11 +340,12 @@ theorem ran (k : Compiled h ask step top call room reserve work) :
   obtain ⟨count, S⟩ := VerifiedHandler2.prefixTrailing_of_ok h.reads.err bounds same nFit unfolded
   have full : ∀ j : Fin n, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (prefixIndex n count j) = true :=
     fun j => S.full _ j.isLt
-  have long := main_long h ask step top call room bounds count full same stack run
+  have long := main_long h ask step top (fun a cur slot run => send h call slot a cur run) room bounds count full same stack run
   refine ⟨count, ?_⟩
   cases pre : preEval h (trailingInputs c ms sg ix pid (prefixIndex n count) n) with
   | error e =>
-    have setup := main_ask h (ask := ask) (step := step) (top := top) (call := call) room bounds count full long k.fits
+    have setup := main_ask h (ask := ask) (step := step) (top := top)
+      (reply := fun a cur slot run => send h call slot a cur run) room bounds count full long k.fits
       k.readBounded same stack
     dsimp only at setup
     rw [pre] at setup
