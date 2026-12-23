@@ -107,9 +107,12 @@ def WithdrawsOnlyIfAllowed : Prop := ∀ d : Call, d.ok →
   d.owner.committed.lamports.toNat = d.owner.old.lamports.toNat + d.position.old.lamports.toNat ∧
   d.OnlyChanges [d.position.key, d.owner.key, d.payee.key]
 
-/-- **An allowed withdrawal succeeds**, if Core accepts the payment once the position says nothing is owed. It is
-also asked that the `core` account is the Core program, that the payee can be paid into, and `LamportsFit`: the
-accounts hold less lamports than will ever exist. -/
+/-- **An allowed withdrawal succeeds**, if Core accepts the payment once the position says nothing is owed. Four more
+things are asked, which are not checks of this program:
+* the account in the `core` slot is the Core program;
+* the payee can be written, since Core is given it writable;
+* the payee is not a program;
+* `LamportsFit`: the instruction's accounts hold less lamports than will ever exist. -/
 def AllowedWithdrawsSucceed : Prop := ∀ d : Call, Allowed d →
   d.core.key = coreProgram → d.payee.writable → d.payee.old.executable = false →
   d.LamportsFit →
