@@ -54,7 +54,9 @@ variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ 
 theorem refs_model (x : Query.Inputs (Fin n)) (e : TrailEntry) : ∀ refs : List (UInt64 × Fin n),
     (forIn refs PUnit.unit (fun r _ =>
       if (byteArrayReadPubkey e.acct.data r.1.toNat != x.key r.2) = true then
-        (do let _ ← (.error Err.invalidAccountData : Except UInt64 PUnit); pure (ForInStep.yield PUnit.unit))
+        (do
+          let _ ← (.error Err.invalidAccountData : Except UInt64 PUnit)
+          pure (ForInStep.yield PUnit.unit))
       else pure (ForInStep.yield PUnit.unit)) : Except UInt64 PUnit) =
       if ∀ r ∈ refs, byteArrayReadPubkey e.acct.data r.1.toNat = x.key r.2 then .ok PUnit.unit
       else .error Err.invalidAccountData
