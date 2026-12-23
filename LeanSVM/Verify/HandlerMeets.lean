@@ -482,8 +482,7 @@ theorem met_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
     (apart : ∀ i a slot b, authority.seeds.apartFrom ((g d.c.slot).targets i)
       (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
-    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide)
-    (plain : call.passed = none := by rfl) :
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
     d.Meets { g d.c.slot with } ∧ authority.matchesPda d.inputs = true ∧
       ∀ v new, (g d.c.slot).read.eval d.inputs = .ok v → ((g d.c.slot).compute v d.c.slot).eval = .ok new →
         d.CallMade { g d.c.slot with } call when_ v new ∧
@@ -498,7 +497,7 @@ theorem met_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
     have u := parsed.unique
     rwa [List.take_of_length_le (Nat.le_of_eq count)] at u
   obtain ⟨_, v, new, _, pda, sat, read, computed, _, called, signers, wrote, program⟩ :=
-    Handler.ran_signed g safe bound sized d.fits ran apart room fits plain
+    Handler.ran_signed g safe bound sized d.fits ran apart room fits
   refine ⟨⟨count, distinct, sat, v, new, read, computed⟩, pda, fun v' new' read' computed' => ?_⟩
   obtain rfl : v = v' := Except.ok.inj (read.symm.trans read')
   obtain rfl : new = new' := Except.ok.inj (computed.symm.trans computed')

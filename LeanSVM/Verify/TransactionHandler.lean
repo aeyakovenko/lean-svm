@@ -352,7 +352,7 @@ structure WellSized {ι α β : Type} (spec : BoundCpiSpecExt ι α β) : Prop w
     40 + 72 * ((spec.entries a slot b).list.length + max) ≤ spec.reserve.toNat := by intro _ h; cases h
 
 /-- A call reads only the declared accounts, so the accounts after them make no difference to it. -/
-private theorem invoke_trailing {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64) (program : AccountView)
+theorem invoke_trailing {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64) (program : AccountView)
     (data : IxBytes) (entries : BoundEntries ι) (signer : Option (CallSigner ι)) (p : Query.Cursor ι)
     (rest : Query.Trailing) (err : UInt64) :
     invokeBoundExt target reserve ixReserve program data entries signer { p with rest := rest } err =
@@ -454,7 +454,7 @@ theorem called_from {k n : Nat} {α β : Type} (spec : BoundCpiSpecExt (Fin n) �
     have lenOk : ms.length < 2 ^ 64 := by
       have := bounds.1
       omega
-    obtain ⟨keyEq, dups, call, w, u, low, kept, wire, signed, step, infosHi, -, sent⟩ :=
+    obtain ⟨keyEq, dups, call, w, u, low, kept, wire, signed, step, infosHi, -, sent, -⟩ :=
       PassedCall.invokeBoundPassed_tables (dirty := slotsListN k targets) full lenOk ixAligned ixFits aligned
         (passedFits max passing) room memory stepped
     have declared : ∀ key, spec.target = .const key →
@@ -463,21 +463,8 @@ theorem called_from {k n : Nat} {α β : Type} (spec : BoundCpiSpecExt (Fin n) �
     have top : w.stackSp.toNat ≤ STACK_MEM_HI.toNat := Nat.le_trans low room.2
     have framed : MemStackOr b.sPre w (dirtyData b (slotsListN k targets)) := fun y outside =>
       (kept y (Nat.le_trans room.2 (Nat.le_of_not_lt fun small => outside (Or.inl small)))).trans (memory y outside)
-    have wider : MemStackOr b.sPre w (dirtyData (PassedCall.every b) (slotsListN k targets)) := by
-      refine fun y outside => framed y fun region => outside (region.imp id fun ⟨i, listed, nd, span⟩ => ?_)
-      refine ⟨i, listed, ?_, span⟩
-      have full' := b.hNonDup i nd
-      rw [Query.isDup_eq i] at full'
-      simp [PassedCall.every, full']
-    have nd (e) (listed : e ∈ PassedCall.allEntries (prefixIndex n count) n (spec.entries v c.slot new)) :
-        (PassedCall.every b).nonDup e.1 = true := by
-      rcases List.mem_append.mp listed with first | later
-      · obtain ⟨d, -, rfl⟩ := List.mem_map.mp first
-        have full' := b.hNonDup _ (full d.1)
-        rw [Query.isDup_eq] at full'
-        simp [PassedCall.every, full']
-      · obtain ⟨j, member, rfl⟩ := List.mem_map.mp later
-        simp [PassedCall.every, dups j member]
+    have wider := PassedCall.every_frame framed
+    have nd := PassedCall.every_all (entries := spec.entries v c.slot new) full dups
     have named (e) (listed : e ∈ PassedCall.allEntries (prefixIndex n count) n (spec.entries v c.slot new)) :
         accKey w (b.slotPtr e.1.val) = b.key e.1 ∧ ACC_MEM_LO.toNat ≤ (b.slotPtr e.1.val).toNat ∧
           (b.slotPtr e.1.val).toNat + 88 < 2 ^ 64 := by

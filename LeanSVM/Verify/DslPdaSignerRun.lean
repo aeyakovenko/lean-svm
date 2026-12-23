@@ -139,6 +139,136 @@ theorem signs_checked (chk : PdaGate ι) (b : TxSlotBundle c ms sg ix pid ms.len
   rw [hFlat, hId] at hSigned
   exact hSigned
 
+/-- The entries of a list, as the entries of a call. -/
+private def listed {κ : Type} : List (κ × Bool × Bool) → BoundEntries κ
+  | [] => BoundEntries.nil
+  | e :: rest => BoundEntries.cons e.1 e.2.1 e.2.2 (listed rest)
+
+private theorem listed_list {κ : Type} (es : List (κ × Bool × Bool)) : (listed es).list = es := by
+  induction es with
+  | nil => rfl
+  | cons e rest ih => exact congrArg (e :: ·) ih
+
+/-- `signs_checked` from the tables of the call, for code that wrote them itself: the accounts are named by their
+position in the transaction. `s` is the state in which the handler makes the call, the signer is written in `s1`, and
+`w` is the state in which the tables are written. -/
+theorem signs_checked_tables (chk : PdaGate ι) (b : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ i, b.nonDup (index i) = true) {dirty : List (Fin ms.length)}
+    {s s1 s2 w u t : SvmState} {x : Query.Inputs ι} (hFits : chk.seeds.fits (Query.inputs c ms sg ix pid index))
+    (hChk : chk.matchesPda x = true) (hProg : chk.seeds.prog = .program) (hPid : x.pid = pid)
+    (hFrame : MemStackOr b.sPre s (dirtyData b dirty)) (hCaller : s.callerProgramId = pubkeyToBytes pid)
+    (hPriv : s.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
+    (hLens : s.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (hSeeds : chk.seeds.flatBytes (midInputs b index s) = chk.seeds.flatBytes x)
+    {program : ι} {entries : List (Fin ms.length × Bool × Bool)} (all : ∀ e ∈ entries, b.nonDup e.1 = true)
+    {data : IxBytes} (small : data.byteLen < 2 ^ 64) {call : CpiCallArgs} {dataPtr : Ptr}
+    (wire : CpiInvokeSpec w u call (b.slotPtr (index program).val) ⟨dataPtr, data.len⟩
+      (entries.map fun e => (b.slotPtr e.1.val, if e.2.1 then 1 else 0, if e.2.2 then 1 else 0))
+      (entries.map fun e => b.slotPtr e.1.val))
+    (signed : SignedCpiCallSpec call u t) (sent : memReadBytes u.mem dataPtr data.len.toNat = data.toBytes)
+    (before : MemStackOr s s1 (fun _ => False)) (room : STACK_MEM_LO.toNat + 160 ≤ s1.stackSp.toNat ∧
+      s1.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (written : (chk.signer x).write (Query.slotCursor b index) s1 = .ok call.seedsPtr s2) (one : call.seedsLen = 1)
+    (below : w.stackSp = s2.stackSp) (same : ∀ a : Ptr, w.stackSp.toNat ≤ a.toNat → w.mem a = s2.mem a)
+    (frame : MemStackOr b.sPre w (dirtyData b dirty)) (wCaller : w.callerProgramId = s.callerProgramId)
+    (wPriv : w.callerSlotPrivileges = s.callerSlotPrivileges)
+    (wLens : w.callerSlotOrigDataLens = s.callerSlotOrigDataLens)
+    {k : Fin ms.length} {writable : Bool} (hEntry : (k, writable, true) ∈ entries) :
+    b.key k ∈ sg ∨ b.key k = chk.key.get x := by
+  have top : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
+  have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  let y := midInputs b index s
+  have hFitsY : chk.seeds.fits y :=
+    chk.seeds.fits_congr (x := Query.inputs c ms sg ix pid index) (fun i => midAcct_data_size b s (index i)) rfl hFits
+  have wTop : w.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
+    have := (chk.signer x).write_frame (Query.slotCursor b index) s1 room
+    obtain ⟨v, ran, shape, -⟩ := this
+    obtain ⟨_, is⟩ := SvmStep.ok.inj (written.symm.trans ran)
+    rw [below, is, shape]
+    change (s1.stackSp - 160).toNat ≤ _
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by
+      change 160 ≤ s1.stackSp.toNat
+      omega))]
+    omega
+  have hFrameU : MemStackOr b.sPre u (dirtyData b dirty) := fun a hNot =>
+    (wire.above a (Nat.le_trans wTop (Nat.le_of_not_lt fun h => hNot (Or.inl h)))).trans (frame a hNot)
+  have bytes : memReadBytes u.mem (call.inv u).dataPtr data.byteLen = data.toBytes := by
+    have len : data.len.toNat = data.byteLen := by
+      rw [data.lenEq, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by exact small)]
+      rfl
+    rw [wire.dataPtr, ← len]
+    exact sent
+  let slot : Fin entries.length → Fin ms.length := fun j => entries[j].1
+  let es : BoundEntries (Fin entries.length) :=
+    listed ((List.finRange entries.length).map fun j => (j, entries[j].2))
+  have positions : (List.finRange entries.length).map (fun j => entries[j]) = entries := by
+    refine List.ext_getElem (by simp) fun i _ _ => ?_
+    simp
+  have metas : toMetaEntries (Query.slotCursor b slot) es.list =
+      entries.map fun e => (b.slotPtr e.1.val, if e.2.1 then 1 else 0, if e.2.2 then 1 else 0) := by
+    change (listed _).list.map _ = _
+    rw [listed_list, List.map_map]
+    conv => rhs; rw [← positions, List.map_map]
+    rfl
+  have infos : toAccountViews (Query.slotCursor b slot) es.list = entries.map fun e => b.slotPtr e.1.val := by
+    change (listed _).list.map _ = _
+    rw [listed_list, List.map_map]
+    conv => rhs; rw [← positions, List.map_map]
+    rfl
+  have sentCpi : SentCpi (Query.slotCursor b slot) (b.slotPtr (index program).val)
+      (readPubkey u (call.inv u).progKeyPtr) data es w call u t := by
+    refine ⟨⟨dataPtr, call.seedsPtr, call.seedsLen, w, ?_⟩, bytes, ?_, wire.above,
+      wire.privileges, wire.origDataLens⟩
+    · rw [metas, infos]
+      have len : data.len = UInt64.ofNat data.byteLen := data.lenEq
+      rw [← len]
+      exact ⟨wire, signed, rfl, wire.metas, wire.infos, ⟨rfl, rfl⟩, signed.privileges, by
+        rw [signed.trace, wire.trace]⟩
+    · rw [signed.trace, wire.trace]
+  obtain ⟨n, hn, at_⟩ := List.getElem_of_mem hEntry
+  have member : ((⟨n, hn⟩ : Fin entries.length), writable, true) ∈ es.list := by
+    change _ ∈ (listed _).list
+    rw [listed_list]
+    exact List.mem_map.mpr ⟨⟨n, hn⟩, List.mem_finRange _, by
+      change (_, entries[n].2) = _
+      rw [at_]⟩
+  have hWho := sentCpi.signer_of b slot (fun j => all _ (List.getElem_mem j.isLt)) hFrameU
+    (wire.privileges.trans (wPriv.trans hPriv)) (wire.origDataLens.trans (wLens.trans hLens)) member
+  have key : slot ⟨n, hn⟩ = k := by
+    change entries[n].1 = k
+    rw [at_]
+  rw [key] at hWho
+  refine hWho.imp_right fun hSigned => ?_
+  have hPtrs := chk.seeds.ptrsAbove_slotCursor b index full (sp := s1.stackSp) room.2 hFits
+  have hSign := (chk.signer x).write_signs (x := y) (decodes_mid b index full hFrame before) hFitsY room hPtrs written
+    (m := u.mem) (fun a live => (wire.above a (by rw [below]; exact live)).trans
+      (same a (by rw [below]; exact live))) (AccountView.keyPtr (b.slotPtr k.val))
+  have nd : b.nonDup k = true := by
+    rw [← key]
+    exact all _ (List.getElem_mem _)
+  have hRead : readPubkey u (AccountView.keyPtr (b.slotPtr k.val)) = b.key k :=
+    (b.slot_hdr_info_of_unchanged nd (b.hdr_unchanged_of_inDirtyDataSlots hFrameU nd)).1
+  have caller : (call.inv u).callerProgramId = pubkeyToBytes ((chk.signer x).prog.get y) := by
+    change u.callerProgramId = _
+    rw [wire.caller, wCaller, hCaller]
+    change _ = pubkeyToBytes (chk.seeds.prog.get y)
+    rw [hProg]
+    rfl
+  have group : (call.inv u).seedsPtr = call.seedsPtr := rfl
+  have count : (call.inv u).seedsLen = 1 := one
+  rw [caller, group, count, hSign] at hSigned
+  change pdaMatchesBytes _ _ (readPubkey u (AccountView.keyPtr (b.slotPtr k.val))) = true at hSigned
+  rw [hRead] at hSigned
+  refine (chk.signer_only hChk _).mp ?_
+  rw [pdaMatchesBytes_eq_true_iff, PdaSeedSpecExt.flattenSeedBytes_seedList] at hSigned ⊢
+  have hFlat : (chk.signer x).spec.flatBytes y = (chk.signer x).spec.flatBytes x := congrArg (· ++ [chk.bump x]) hSeeds
+  have hId : (chk.signer x).prog.get y = chk.seeds.prog.get x := by
+    change chk.seeds.prog.get y = _
+    rw [hProg]
+    exact hPid.symm
+  rw [hFlat, hId] at hSigned
+  exact hSigned
+
 end LeanSVM.Verify.DslPdaExt
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslPdaExt."

@@ -384,7 +384,7 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
       (commitIx c ms sg last) last.cpiCalls :=
     ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, rfl⟩
   obtain ⟨count', v', new', -, -, -, read', computed', -, called, -, others, -⟩ :=
-    ran_signed h safe bound sized bounds ran apart room fits plain
+    ran_signed h safe bound sized bounds ran apart room fits
   obtain rfl : v = v' := by
     have both : (h c.slot).read.eval x = .ok v' := read'
     rw [show (h c.slot).read.eval x = .ok v from read] at both

@@ -1,5 +1,5 @@
 import LeanSVM.Verify.SignedHandlerForm
-import LeanSVM.Verify.TransactionHandler
+import LeanSVM.Verify.TransactionHandlerSigned
 import LeanSVM.Verify.HandlerClosesForm
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.DslGenericEntry
@@ -116,6 +116,43 @@ theorem forwarded {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : 
     Handler.ran_call (spec := forward) (when_ := fun a _ _ => a != 0) recordAndForward (record_safe _)
       (record_bounded _) forward_sized (fun _ _ _ _ => rfl) bounds success
   refine ⟨count, amount, read, fun nonzero => ?_⟩
+  have yes : (amount != 0) = true := bne_iff_ne.mpr nonzero
+  rw [ite_eq_left yes] at called
+  exact called
+
+/-! ### The signed call -/
+
+def signedForward (input : Ptr) : SolanaM Unit :=
+  unroll_entry (Handler.signedEntry authority.gate record forward Handler.slotNow (fun a _ _ => a != 0)
+    (input := input))
+
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``signedForward with
+  | .ok res =>
+    if !res.lowerValid || res.heapBytes != 0 then throwError "{res.lowerValid} {res.heapBytes}"
+    IO.println s!"[STRICT-CERT OK] passed, signed: insns={res.insnCount}"
+  | .error err => throwError "does not certify: {err}"
+
+/-- The same for the signed call: the address of the record is the second account, it is the only key made to sign
+that had not signed the instruction, and the passed accounts are in the record of the call. -/
+theorem forwarded_signed {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+    {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
+    (success : RanCalling (Handler.signedEntry authority.gate record forward getClockSlot (fun a _ _ => a != 0)) c ms sg
+      ix pid c' calls) :
+    ∃ count : 4 ≤ ms.length,
+      let x := Query.trailingInputs c ms sg ix pid (prefixIndex 4 count) 4
+      authority.gate.matchesPda x = true ∧
+      (∀ made ∈ calls, ∀ key writable, made.hasAccount key writable true →
+        key ∈ sg ∨ key = authority.gate.key.get x) ∧
+      ∃ amount : UInt64, (record c.slot).read.eval x = .ok amount ∧ (amount ≠ 0 →
+        ∃ made, calls = [made] ∧ made.Is (x.key 3)
+          ([(x.key 1, false, true), (x.key 3, false, false)] ++ x.rest.map fun e => (e.key, false, false))
+          (forward.data amount c.slot ()).toBytes) := by
+  obtain ⟨count, amount, _, _, pda, _, read, _, _, called, signers, -, -⟩ :=
+    Handler.ran_signed (call := forward) (when_ := fun a _ _ => a != 0) record
+      (record_safe c.slot) (record_bounded c.slot)
+      forward_sized bounds success
+  refine ⟨count, pda, signers, amount, read, fun nonzero => ?_⟩
   have yes : (amount != 0) = true := bne_iff_ne.mpr nonzero
   rw [ite_eq_left yes] at called
   exact called

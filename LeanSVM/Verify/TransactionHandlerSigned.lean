@@ -170,7 +170,7 @@ theorem ran_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGat
     (apart : ∀ i a slot b, authority.seeds.apartFrom ((h c.slot).targets i)
       (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
-    (fits : n < 2 ^ 64 := by decide) (plain : call.passed = none := by rfl) :
+    (fits : n < 2 ^ 64 := by decide) :
     ∃ count : n ≤ ms.length,
       let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
       ∃ (v : α) (new : β), Saw x c ms sg ix pid ∧ authority.matchesPda x = true ∧
@@ -194,11 +194,7 @@ theorem ran_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGat
   have after : calls = done.cpiCalls := recorded.symm.trans made
   split at stepped
   · next yes =>
-    have ran : call.toAfterSigned (authority.signer x) v c.slot new (Query.slotCursor b idx) before =
-        .ok () done := by
-      rw [← toAfterSigned_trailing call _ v c.slot new _ ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩ plain]
-      exact stepped
-    simp only [BoundCpiSpecExt.toAfterSigned, plain] at ran stepped
+    unfold BoundCpiSpecExt.toAfterSigned at stepped
     have at_ : STACK_MEM_LO.toNat + call.ixReserve.toNat + 160 + call.reserve.toNat ≤ before.stackSp.toNat ∧
         before.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
       have top : (STACK_MEM_HI - 184).toNat = STACK_MEM_HI.toNat - 184 := by decide
@@ -207,7 +203,7 @@ theorem ran_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGat
     obtain ⟨called, others, declared⟩ := called_from
       (signer := some (.checked (authority.signer x))) call sized.ixAligned sized.aligned (sized.ixFits v c.slot new)
       (sized.sized v c.slot new) (fun max is => sized.passedFits max is v c.slot new) b count full at_ memory bounds
-      wrote silent agree rfl (by simp only [plain]; exact stepped)
+      wrote silent agree rfl stepped
     simp only [yes, ↓reduceIte]
     rw [after]
     refine ⟨called, fun one listed key writable signs => ?_, others, fun _ => declared⟩
@@ -216,19 +212,65 @@ theorem ran_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGat
     subst listed
     unfold CpiCall.hasAccount at signs
     rw [is.2.1] at signs
-    simp only [calledWith, plain, List.map_map] at signs
-    obtain ⟨⟨i, flags⟩, entry, eq⟩ := List.mem_map.mp signs
-    obtain ⟨key', rfl⟩ := Prod.mk.inj eq
-    obtain rfl := pubkeyToBytes_injective key'
+    have declaredEntry : (key, writable, true) ∈ (call.entries v c.slot new).list.map fun e => (x.key e.1, e.2) := by
+      obtain ⟨⟨k', flags⟩, named, eq⟩ := List.mem_map.mp signs
+      obtain ⟨key', rfl⟩ := Prod.mk.inj eq
+      obtain rfl := pubkeyToBytes_injective key'
+      unfold calledWith at named
+      split at named
+      · exact named
+      · rcases List.mem_append.mp named with first | later
+        · exact first
+        · obtain ⟨_, -, no⟩ := List.mem_map.mp later
+          cases no
+    obtain ⟨⟨i, flags⟩, entry, eq⟩ := List.mem_map.mp declaredEntry
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj eq
     have inputsFit : authority.seeds.fits (Query.inputs c ms sg ix pid idx) := (authority.fits bounded).1
-    refine signs_checked authority b idx full inputsFit accepted owned rfl memory ?_ ?_ ?_ ?_ sized.ixAligned
-      (sized.ixFits v c.slot new) sized.aligned (sized.sized v c.slot new) at_ ran entry
-    · exact caller.trans callerIs
-    · exact privileges.trans privilegesAre
-    · exact lens.trans lensAre
-    · rw [stores, authority.seeds.flatBytes_writeWordsN b idx (fun _ _ => prefixIndex_injective) full inputsFit k
+    have seeds : authority.seeds.flatBytes (midInputs b idx before) = authority.seeds.flatBytes x := by
+      rw [stores, authority.seeds.flatBytes_writeWordsN b idx (fun _ _ => prefixIndex_injective) full inputsFit k
         (h c.slot).targets _ w fit fun i => apart i v c.slot new, midInputs_clean b idx full fresh]
       rfl
+    cases passing : call.passed with
+    | none =>
+      simp only [passing] at stepped
+      have ran : invokeBoundExt call.target call.reserve call.ixReserve ((Query.slotCursor b idx).slot call.progSlot)
+          (call.data v c.slot new) (call.entries v c.slot new) (some (.checked (authority.signer x)))
+          (Query.slotCursor b idx) call.err before = .ok () done :=
+        (congrFun (invoke_trailing call.target call.reserve call.ixReserve _ (call.data v c.slot new)
+          (call.entries v c.slot new) _ (Query.slotCursor b idx) ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩
+          call.err) before).symm.trans stepped
+      exact signs_checked authority b idx full inputsFit accepted owned rfl memory (caller.trans callerIs)
+        (privileges.trans privilegesAre) (lens.trans lensAre) seeds sized.ixAligned (sized.ixFits v c.slot new)
+        sized.aligned (sized.sized v c.slot new) at_ ran entry
+    | some max =>
+      simp only [passing] at stepped
+      have lenOk : ms.length < 2 ^ 64 := by
+        have := bounds.1
+        omega
+      obtain ⟨-, dups, sent, w', u, low', kept, wire, signed, -, -, -, bytes, checked⟩ :=
+        PassedCall.invokeBoundPassed_tables (dirty := slotsListN k fun i => idx ((h c.slot).targets i))
+          (signer := some (.checked (authority.signer x))) full lenOk
+          sized.ixAligned (sized.ixFits v c.slot new) sized.aligned (sized.passedFits max passing v c.slot new) at_
+          memory stepped
+      obtain ⟨s1, s2, fresh1, s1sp, written, one', below, same', pid', priv', lens'⟩ :=
+        checked (authority.signer x) rfl
+      have sp1 : s1.stackSp.toNat = before.stackSp.toNat - call.ixReserve.toNat := by
+        rw [s1sp]
+        exact UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
+      have framed : MemStackOr b.sPre w' (dirtyData b (slotsListN k fun i => idx ((h c.slot).targets i))) :=
+        fun y outside =>
+          (kept y (Nat.le_trans at_.2 (Nat.le_of_not_lt fun small => outside (Or.inl small)))).trans
+            (memory y outside)
+      have small : (call.data v c.slot new).byteLen < 2 ^ 64 :=
+        Nat.lt_of_le_of_lt (sized.ixFits v c.slot new) call.ixReserve.toNat_lt
+      have member : (idx i, writable, true) ∈ PassedCall.allEntries idx n (call.entries v c.slot new) :=
+        List.mem_append_left _ (List.mem_map.mpr ⟨_, entry, rfl⟩)
+      exact signs_checked_tables authority (PassedCall.every b) idx (fun i => PassedCall.every_full (full i))
+        (s := before) inputsFit accepted owned rfl (PassedCall.every_frame memory) (caller.trans callerIs)
+        (privileges.trans privilegesAre) (lens.trans lensAre) seeds
+        (fun e listed => PassedCall.every_all (fun j => full j) dups e listed) small wire signed bytes fresh1
+        ⟨by rw [sp1]; omega, by rw [sp1]; omega⟩ written one' below same' (PassedCall.every_frame framed) pid' priv'
+        lens' member
   · next no =>
     cases stepped
     have off : when_ v c.slot new = false := by simpa using no

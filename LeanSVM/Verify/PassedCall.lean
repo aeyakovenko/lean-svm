@@ -101,6 +101,16 @@ def every (b : TxSlotBundle c ms sg ix pid ms.length) : TxSlotBundle c ms sg ix 
     rw [Query.isDup_eq i]
     simpa using h
 
+theorem every_full {j : Fin ms.length} (full : b.nonDup j = true) : (every b).nonDup j = true := by
+  have dup := b.hNonDup j full
+  rw [Query.isDup_eq j] at dup
+  simp [every, dup]
+
+/-- Writes that the bundle allows are writes that `every` allows. -/
+theorem every_frame {t : SvmState} (frame : MemStackOr b.sPre t (dirtyData b dirty)) :
+    MemStackOr (every b).sPre t (dirtyData (every b) dirty) := fun y outside =>
+  frame y fun region => outside (region.imp id fun ⟨i, listed, nd, span⟩ => ⟨i, listed, every_full nd, span⟩)
+
 /-- An account record that `requireNonDup` accepts is a full one, and its reads are those of the transaction. -/
 theorem full_slot {t u : SvmState} (frame : MemStackOr b.sPre t (dirtyData b dirty)) {j : Nat} (lt : j < ms.length)
     {err : UInt64} (ok : AccountView.requireNonDup (b.slotPtr j) err t = .ok () u) :
@@ -315,6 +325,39 @@ theorem passMetas_run (lenOk : ms.length < 2 ^ 64) {n count : Nat} (all : count 
     rw [tail_cons here]
     exact ⟨(bind_ok_iff ..).mpr ⟨_, _, wrote, rest⟩, frame''⟩
 
+/-! ### The loops change memory only -/
+
+/-- `m` changes nothing but memory. -/
+def OnlyMem {α : Type} (m : SolanaM α) : Prop := ∀ s v t, m s = .ok v t → t = { s with mem := t.mem }
+
+theorem OnlyMem.pure {α : Type} (a : α) : OnlyMem (Pure.pure a : SolanaM α) := fun _ _ _ run => by
+  cases run
+  rfl
+
+theorem OnlyMem.bind {α β : Type} {m : SolanaM α} {k : α → SolanaM β} (hm : OnlyMem m) (hk : ∀ a, OnlyMem (k a)) :
+    OnlyMem (m >>= k) := fun s v t run => by
+  obtain ⟨a, u, first, rest⟩ := (bind_ok_iff ..).mp run
+  have left := hm _ _ _ first
+  have right := hk a _ _ _ rest
+  rw [left] at right
+  exact right
+
+theorem OnlyMem.writeInfosList (q : Ptr) (views : List AccountView) : OnlyMem (writeInfosList q views) := by
+  induction views generalizing q with
+  | nil => exact .pure ()
+  | cons a views ih =>
+    exact .bind (fun _ _ _ run => by
+      cases run
+      rfl) fun _ => ih (q + 56)
+
+theorem OnlyMem.writeMetasList (q : Ptr) (es : List MetaEntry) : OnlyMem (writeMetasList q es) := by
+  induction es generalizing q with
+  | nil => exact .pure ()
+  | cons e es ih =>
+    exact .bind (fun _ _ _ run => by
+      cases run
+      rfl) fun _ => ih (q + 16)
+
 /-! ### The whole call -/
 
 theorem infos_append (q : Ptr) (xs ys : List AccountView) :
@@ -357,7 +400,7 @@ theorem metas_append (q : Ptr) (xs ys : List MetaEntry) :
 /-- The writes before the loop touch only the info slots. -/
 theorem prefill_run {infos : Ptr} {acc : AccountView} {done : SolanaM Unit} :
     ∀ (k : Nat), infos.toNat + 56 * k ≤ STACK_MEM_HI.toNat → ∀ (s t : SvmState),
-      prefill infos acc k done s = .ok () t → ∃ u, done u = .ok () t ∧ u.stackSp = s.stackSp ∧
+      prefill infos acc k done s = .ok () t → ∃ u, done u = .ok () t ∧ u = { s with mem := u.mem } ∧
         ∀ x, (x.toNat < infos.toNat ∨ infos.toNat + 56 * k ≤ x.toNat) → u.mem x = s.mem x := by
   intro k
   induction k with
@@ -369,8 +412,11 @@ theorem prefill_run {infos : Ptr} {acc : AccountView} {done : SolanaM Unit} :
     have at_ : (infos + UInt64.ofNat (56 * k)).toNat = infos.toNat + 56 * k :=
       u64_add_ofNat_toNat_noWrap (by omega)
     have spec := writeAccountInfo_ok_spec _ acc s v (by omega) wrote
-    obtain ⟨u, ran, sp, kept⟩ := ih (by omega) v t rest
-    refine ⟨u, ran, sp.trans spec.1, fun x outside => (kept x (by omega)).trans ?_⟩
+    obtain ⟨u, ran, only, kept⟩ := ih (by omega) v t rest
+    have first : v = { s with mem := v.mem } := by
+      cases wrote
+      rfl
+    refine ⟨u, ran, by rw [first] at only; exact only, fun x outside => (kept x (by omega)).trans ?_⟩
     refine spec.2.2.2.2.2.2.2.2.2.2.2 x fun inside => ?_
     unfold inSpanNat at inside
     omega
@@ -406,7 +452,13 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
       call.infosPtr.toNat + 56 * (allEntries idx n entries).length ≤ mid.stackSp.toNat ∧
       mid.stackSp.toNat - ixReserve.toNat - (CallSigner.optReserve signer).toNat - reserve.toNat ≤
         call.infosPtr.toNat ∧
-      memReadBytes u.mem (mid.stackSp - ixReserve) data.len.toNat = data.toBytes := by
+      memReadBytes u.mem (mid.stackSp - ixReserve) data.len.toNat = data.toBytes ∧
+      (∀ sg : DslPdaExt.PdaSigner ι, signer = some (.checked sg) → ∃ s1 s2 : SvmState,
+        MemStackOr mid s1 (fun _ => False) ∧ s1.stackSp = mid.stackSp - ixReserve ∧
+        sg.write (trailingCursor b idx n) s1 = .ok call.seedsPtr s2 ∧ call.seedsLen = 1 ∧ w.stackSp = s2.stackSp ∧
+        (∀ x, w.stackSp.toNat ≤ x.toNat → w.mem x = s2.mem x) ∧ w.callerProgramId = mid.callerProgramId ∧
+        w.callerSlotPrivileges = mid.callerSlotPrivileges ∧
+        w.callerSlotOrigDataLens = mid.callerSlotOrigDataLens) := by
   have top : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   unfold invokeBoundPassed at run
   obtain ⟨⟨⟩, _, pin, run1⟩ := (bind_ok_iff ..).mp run
@@ -428,7 +480,8 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
   have sp : (mid.stackSp - ixReserve).toNat = mid.stackSp.toNat - ixReserve.toNat :=
     UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
   simp only [Bind.bind, SolanaM.bind, stackAlloc_ok_ext _ ixReserve ixAligned] at run2
-  obtain ⟨s1, wrote, sent, kept, vsp, _⟩ := IxBytes.write_spec (mid.stackSp - ixReserve) 0 data _
+  obtain ⟨s1, wrote, sent, kept, vsp, _, pid1, _, priv1, _, _, _, lens1⟩ :=
+    IxBytes.write_spec (mid.stackSp - ixReserve) 0 data _
     { mid with stackSp := mid.stackSp - ixReserve } (by
       rw [u64_add_0]
       omega) (by
@@ -455,18 +508,29 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
               sysInvokeSignedC buf infos num groups cnt >>= fun rc =>
               SolanaM.require (rc == 0) rc)))) s2 = .ok () post ∧
       s2.stackSp.toNat = mid.stackSp.toNat - ixReserve.toNat - (CallSigner.optReserve signer).toNat ∧
-      (∀ x, (mid.stackSp - ixReserve).toNat ≤ x.toNat → s2.mem x = s1.mem x) := by
+      (∀ x, (mid.stackSp - ixReserve).toNat ≤ x.toNat → s2.mem x = s1.mem x) ∧
+      (∀ sg : DslPdaExt.PdaSigner ι, signer = some (.checked sg) →
+        sg.write (trailingCursor b idx n) s1 = .ok groups s2 ∧ cnt = 1 ∧ s2.callerProgramId = s1.callerProgramId ∧
+        s2.callerSlotPrivileges = s1.callerSlotPrivileges ∧ s2.callerSlotOrigDataLens = s1.callerSlotOrigDataLens) := by
     cases signer with
-    | none => exact ⟨0, 0, s1, body, s1sp, fun _ _ => rfl⟩
+    | none => exact ⟨0, 0, s1, body, s1sp, fun _ _ => rfl, fun _ no => nomatch no⟩
     | some pda =>
       simp only [CallSigner.optReserve] at room ⊢
       obtain ⟨groups, s2, wrotePda, wsp, keptPda, _⟩ := pda.write_spec (trailingCursor b idx n) s1
         ⟨by omega, by omega⟩
       dsimp only [CallSigner.withOpt] at body
       simp only [Bind.bind, SolanaM.bind, wrotePda] at body
-      refine ⟨groups, 1, s2, body, ?_, fun x live => keptPda x (by omega)⟩
-      rw [wsp, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), s1sp]
-  obtain ⟨groups, cnt, s2, body2, s2sp, above2⟩ := signed
+      refine ⟨groups, 1, s2, body, ?_, fun x live => keptPda x (by omega), fun sg checked => ?_⟩
+      · rw [wsp, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), s1sp]
+      · cases checked
+        obtain ⟨t, ran, shape, -⟩ := sg.write_frame (trailingCursor b idx n) s1 ⟨by
+          have size : (CallSigner.checked sg).reserve.toNat = 160 := rfl
+          omega, by omega⟩
+        obtain ⟨_, same⟩ := SvmStep.ok.inj (wrotePda.symm.trans ran)
+        refine ⟨wrotePda, rfl, ?_⟩
+        rw [same, shape]
+        exact ⟨rfl, rfl, rfl⟩
+  obtain ⟨groups, cnt, s2, body2, s2sp, above2, checkedFacts⟩ := signed
   obtain ⟨buf, s3, alloc, body3⟩ := (bind_ok_iff ..).mp body2
   have base : (s2.stackSp - reserve).toNat = s2.stackSp.toNat - reserve.toNat :=
     UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
@@ -495,7 +559,8 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
     (above x (Nat.le_trans room.2 (Nat.le_of_not_lt fun low => outside (Or.inl low)))).trans (memory x outside)
   have s3above (x : Ptr) (live : mid.stackSp.toNat ≤ x.toNat) : s2.mem x = mid.mem x :=
     (above2 x (by omega)).trans (above1 x live)
-  obtain ⟨s4, ran4, s4sp, s4kept⟩ := prefill_run max (by omega) _ _ body3
+  obtain ⟨s4, ran4, s4only, s4kept⟩ := prefill_run max (by omega) _ _ body3
+  have s4sp : s4.stackSp = s2.stackSp - reserve := by rw [s4only]
   rw [entries.infosValid] at ran4
   obtain ⟨⟨⟩, s5, declaredInfos, run5⟩ := (bind_ok_iff ..).mp ran4
   obtain ⟨⟨⟩, s6, looped, run6⟩ := (bind_ok_iff ..).mp run5
@@ -654,8 +719,12 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
       UInt64.ofNat (40 + 16 * (entries.list.length + count + (max - count)))).toNat =
       s2.stackSp.toNat - reserve.toNat + 40 + 16 * (entries.list.length + max) := by
     rw [← infosAddr, off]
+  have rights : s4.callerProgramId = s2.callerProgramId ∧ s4.callerSlotPrivileges = s2.callerSlotPrivileges ∧
+      s4.callerSlotOrigDataLens = s2.callerSlotOrigDataLens := by
+    rw [s4only]
+    exact ⟨rfl, rfl, rfl⟩
   refine ⟨keyEq, dups, _, { s4 with stackSp := s2.stackSp }, s9, below, s4above, ?_, signedCall_of_run step, step,
-    ?_, ?_, ?_⟩
+    ?_, ?_, ?_, fun sg checked => ?_⟩
   · rw [metasAll, viewsAll]
     exact wire
   · change (_ : Ptr).toNat + _ ≤ _
@@ -681,6 +750,16 @@ theorem invokeBoundPassed_tables (full : ∀ i, b.nonDup (idx i) = true) (lenOk 
       exact (s4kept _ (Or.inr (by omega))).trans (above2 _ (by omega))
     rw [lenNat, same]
     simpa [u64_add_0] using sent
+  · obtain ⟨written, one, pid2, priv2, lens2⟩ := checkedFacts sg checked
+    refine ⟨s1, s2, fun x outside => ?_, vsp, written, one, rfl, fun x live => ?_,
+      rights.1.trans (pid2.trans pid1), rights.2.1.trans (priv2.trans priv1), rights.2.2.trans (lens2.trans lens1)⟩
+    · exact kept x (Or.inr (by
+        rw [u64_add_0]
+        have := Nat.le_of_not_lt fun low => outside (Or.inl low)
+        omega))
+    · exact s4kept x (Or.inr (by
+        change s2.stackSp.toNat ≤ x.toNat at live
+        omega))
 
 /-! ### One call -/
 
@@ -748,5 +827,15 @@ theorem one_invokeBoundPassed {ι : Type} (target : TargetKey ι) (reserve ixRes
   cases signer with
   | none => exact body 0 0
   | some pda => exact (keeps_signer pda p).then fun groups => body groups 1
+
+/-- Every entry of a call that passed accounts on is at a full account record. -/
+theorem every_all {ι : Type} {idx : ι → Fin ms.length} {n : Nat} {entries : BoundEntries ι}
+    (full : ∀ i, b.nonDup (idx i) = true) (dups : ∀ j ∈ tail ms n, (trailingEntry c ms sg j).dup = false)
+    (e : Fin ms.length × Bool × Bool) (listed : e ∈ allEntries idx n entries) : (every b).nonDup e.1 = true := by
+  rcases List.mem_append.mp listed with first | later
+  · obtain ⟨d, -, rfl⟩ := List.mem_map.mp first
+    exact every_full (full d.1)
+  · obtain ⟨j, member, rfl⟩ := List.mem_map.mp later
+    simp [every, dups j member]
 
 end LeanSVM.Verify.PassedCall
