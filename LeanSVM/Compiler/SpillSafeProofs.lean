@@ -316,6 +316,40 @@ theorem spillVal_join_sound (sp frameLo l h x y : Int) (w : UInt64)
     simp [SpillVal.Models, spillAddr, spillRange] at model ⊢
     omega
 
+/-- What `spillRefine` reads from `.numAccsSub k l h`: the word is the account count minus `k` (it wraps
+    when the count is below `k`), and lies in `[l, h]`. `SpillVal.Models` keeps only the interval. -/
+def SpillVal.HoldsNumAccsSub (numAccs : UInt64) (k : Nat) (l h : Int) (w : UInt64) : Prop :=
+  w = numAccs - UInt64.ofNat k ∧ l ≤ (w.toNat : Int) ∧ (w.toNat : Int) ≤ h
+
+/-- Joining two differences with the same `k` keeps the meaning, with and without widening. -/
+theorem spillVal_join_numAccsSub_sound (numAccs w : UInt64) (k : Nat) (x y l h : Int) (widen : Bool)
+    (model : SpillVal.HoldsNumAccsSub numAccs k x y w ∨ SpillVal.HoldsNumAccsSub numAccs k l h w) :
+    ∃ lo hi, (SpillVal.numAccsSub k x y).join (.numAccsSub k l h) widen = .numAccsSub k lo hi ∧
+      SpillVal.HoldsNumAccsSub numAccs k lo hi w := by
+  have size := w.toNat_lt
+  unfold SpillVal.HoldsNumAccsSub at model ⊢
+  by_cases same : x = l ∧ y = h
+  · rcases same with ⟨rfl, rfl⟩
+    exact ⟨x, y, by simp [SpillVal.join], model.elim id id⟩
+  · have neq : (SpillVal.numAccsSub k x y == SpillVal.numAccsSub k l h) = false := by simp_all
+    refine ⟨if widen && decide (l < x) then 0 else min x l,
+      if widen && decide (h > y) then 18446744073709551615 else max y h, ?_, ?_⟩
+    · simp [SpillVal.join, neq, spillAddr]
+    · refine ⟨by rcases model with m | m <;> exact m.1, ?_, ?_⟩ <;> split <;>
+        rcases model with m | m <;> omega
+
+/-- The wrap case: a refinement uses the meaning only when `k` accounts are already known to exist,
+    and then the difference is exact, so at least `k + l` accounts exist. -/
+theorem spillNumAccsSub_bound (numAccs w : UInt64) (k minAccounts : Nat) (l h : Int)
+    (model : SpillVal.HoldsNumAccsSub numAccs k l h w)
+    (known : k ≤ minAccounts) (le : minAccounts ≤ numAccs.toNat) : k + l.toNat ≤ numAccs.toNat := by
+  obtain ⟨rfl, lo, _⟩ := model
+  have size := numAccs.toNat_lt
+  have hk : (UInt64.ofNat k).toNat = k := by
+    rw [UInt64.toNat_ofNat']; exact Nat.mod_eq_of_lt (by omega)
+  rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), hk] at lo
+  omega
+
 /-- Empty writes are disjoint even when the destination is an arbitrary word. -/
 theorem emptyRegion_disjoint (sp frameLo : Int) (w : UInt64) :
     spillRegionDisjointFromSpills sp frameLo w 0 := by
