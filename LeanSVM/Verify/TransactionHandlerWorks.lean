@@ -97,19 +97,17 @@ theorem entryTimed_start {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow
   rw [withPrefixTrailing_run n dupErr _ b valid count full, withPrefixTrailing_run n dupErr _ b valid count full,
     CheckedDispatch.bind_ok (getClockNow_of stack clock.run), CheckedDispatch.bind_ok clock.run, time]
 
-/-- The forward twin of `RanCalling.row`: a program that routes on the first data byte runs the row of that byte. -/
-theorem dispatchRows_run {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {handler : Ptr → SolanaM Unit}
-    {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
-    (bounds : AgaveTxBounds c ms sg ix) (nonEmpty : 0 < ix.size) (member : (byteArrayRead ix 0, handler) ∈ rows)
-    (unique : (rows.map Prod.fst).Nodup := by decide) :
-    CheckedDispatch.dispatchRows rows bad ACC_MEM_LO (start c ms sg ix pid cpi linked returns) =
-      handler ACC_MEM_LO (start c ms sg ix pid cpi linked returns) := by
-  have same : (start c ms sg ix pid cpi linked returns).mem = (serializeTx c ms sg ix pid).mem := rfl
-  have valid : ValidSerializedInput (start c ms sg ix pid cpi linked returns) ACC_MEM_LO (txAccSpecs c ms sg)
+/-- What a program that routes on the first data byte reads at the start: the parse succeeds, the data is not empty and
+its first byte is that of the instruction. A dispatcher written by hand proves its route with this and
+`CheckedDispatch.opcode_prefix_ok`. -/
+theorem opcodeInput_at {st : SvmState} (bounds : AgaveTxBounds c ms sg ix)
+    (same : st.mem = (serializeTx c ms sg ix pid).mem) (nonEmpty : 0 < ix.size) :
+    CheckedDispatch.OpcodeInput (byteArrayRead ix 0) ACC_MEM_LO st := by
+  have valid : ValidSerializedInput st ACC_MEM_LO (txAccSpecs c ms sg)
       (UInt64.ofNat ix.size) :=
     validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
   have short := bounds.2.2
-  have byte : (start c ms sg ix pid cpi linked returns).readU8 (afterAccsPtr ACC_MEM_LO (txAccSpecs c ms sg) + 8) =
+  have byte : st.readU8 (afterAccsPtr ACC_MEM_LO (txAccSpecs c ms sg) + 8) =
       byteArrayRead ix 0 := by
     have h := serializeTx_ix_byte c ms sg ix pid short nonEmpty
     rw [show (UInt64.ofNat 0 : UInt64) = 0 from rfl, u64_add_0] at h
@@ -117,10 +115,16 @@ theorem dispatchRows_run {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {han
   have long : 1 ≤ (UInt64.ofNat ix.size).toNat := by
     rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
     exact nonEmpty
-  have opcode : CheckedDispatch.OpcodeInput (byteArrayRead ix 0) ACC_MEM_LO (start c ms sg ix pid cpi linked returns) :=
-    ⟨_, _, _, _, valid.parseIxOnly_valid, long, byte⟩
-  rw [CheckedDispatch.dispatchRows_eq rows bad opcode]
-  clear opcode byte
+  exact ⟨_, _, _, _, valid.parseIxOnly_valid, long, byte⟩
+
+/-- The forward twin of `RanCalling.row`: a program that routes on the first data byte runs the row of that byte, in
+any state whose memory is the serialised instruction. -/
+theorem dispatchRows_run_at {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {handler : Ptr → SolanaM Unit}
+    {st : SvmState} (bounds : AgaveTxBounds c ms sg ix) (same : st.mem = (serializeTx c ms sg ix pid).mem)
+    (nonEmpty : 0 < ix.size) (member : (byteArrayRead ix 0, handler) ∈ rows)
+    (unique : (rows.map Prod.fst).Nodup := by decide) :
+    CheckedDispatch.dispatchRows rows bad ACC_MEM_LO st = handler ACC_MEM_LO st := by
+  rw [CheckedDispatch.dispatchRows_eq rows bad (opcodeInput_at bounds same nonEmpty)]
   induction rows with
   | nil => exact absurd member List.not_mem_nil
   | cons row rows ih =>
@@ -133,6 +137,15 @@ theorem dispatchRows_run {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {han
         unique.1 (eq ▸ List.mem_map.mpr ⟨_, later, rfl⟩)
       simp only [CheckedDispatch.selectOp, beq_eq_false_iff_ne.mpr other, Bool.false_eq_true, ↓reduceIte]
       exact ih later unique.2
+
+/-- `dispatchRows_run_at` in the state in which the program starts. -/
+theorem dispatchRows_run {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {handler : Ptr → SolanaM Unit}
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
+    (bounds : AgaveTxBounds c ms sg ix) (nonEmpty : 0 < ix.size) (member : (byteArrayRead ix 0, handler) ∈ rows)
+    (unique : (rows.map Prod.fst).Nodup := by decide) :
+    CheckedDispatch.dispatchRows rows bad ACC_MEM_LO (start c ms sg ix pid cpi linked returns) =
+      handler ACC_MEM_LO (start c ms sg ix pid cpi linked returns) :=
+  dispatchRows_run_at bounds rfl nonEmpty member unique
 
 /-- The state in which `after` starts: the declared accounts are written (`wrote`), and the rest is as the
 transaction started, except for the 40 bytes of stack the clock took. -/

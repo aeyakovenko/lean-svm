@@ -15,6 +15,9 @@ and its reads and calculation succeeded on `d.inputs`. `Attempt.meets` is the co
 after its writes. `met_closes` and `meets_closes` are the same for a handler that then closes an account. `d.inputs`
 reads straight from the attempt, so `d.key i` and `d.c.acctOrEmpty (d.key i)` need no rewriting.
 
+Each theorem about an entry point also has a form ending in `_routed`, which takes `Attempt.Routes` in place of the
+dispatch table, for an entry point written by hand (`HandlerRouteTest`).
+
 `spec_facts` turns the `specs` into `writable`, signature and `IsRecord`. `query_ok` turns `read.eval d.inputs = .ok v`
 into the conditions of the handler's `check`s, in their order.
 
@@ -105,16 +108,46 @@ theorem apart_of_distinct (count : d.metas.length = n) (distinct : d.Distinct) {
   rw [List.getElem_map, List.getElem_map]
   exact same
 
+/-! ### How a call reaches its handler -/
+
+/-- On every instruction whose first data byte is `op`, `entryPoint` does what `run` does. The theorems below that end
+in `_routed` take this fact, so the entry point may be written in any way. A dispatch table gives it
+(`Routes.of_rows`). -/
+def Routes (entryPoint : Ptr → SolanaM Unit) (op : UInt8) (run : Ptr → SolanaM Unit) : Prop :=
+  ∀ (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (pid : Pubkey) (st : SvmState),
+    AgaveTxBounds c ms sg ix → st.mem = (serializeTx c ms sg ix pid).mem → 0 < ix.size → byteArrayRead ix 0 = op →
+      entryPoint ACC_MEM_LO st = run ACC_MEM_LO st
+
+theorem Routes.of_rows {entryPoint run : Ptr → SolanaM Unit} {op : UInt8} {rows : CheckedDispatch.OpcodeRows}
+    {bad : UInt64} (table : entryPoint = CheckedDispatch.dispatchRows rows bad) (member : (op, run) ∈ rows)
+    (unique : (rows.map Prod.fst).Nodup := by decide) : Routes entryPoint op run :=
+  fun _ _ _ _ _ st bounds same nonEmpty byte =>
+    (congrFun (congrFun table ACC_MEM_LO) st).trans
+      (Handler.dispatchRows_run_at bounds same nonEmpty (byte ▸ member) unique)
+
+/-- A successful attempt ran what its first data byte routes to. -/
+theorem ran_routed {run : Ptr → SolanaM Unit} (routed : Routes entryPoint op run) (ok : d.ok) :
+    RanCalling run d.c d.metas d.sg d.ix d.pid d.committed d.calls := by
+  obtain ⟨st, post, same, stack, now, time, none_, caller, privileges, lens, rent, policy, unlinked, done, after,
+    recorded⟩ := d.ran ok
+  exact ⟨st, post, same, stack, now, time, none_, caller, privileges, lens, rent, policy, unlinked,
+    (routed _ _ _ _ _ st d.fits same d.opcode.1 d.opcode.2).symm.trans done, after, recorded⟩
+
+/-- The same where the program starts. -/
+theorem at_start {run : Ptr → SolanaM Unit} (routed : Routes entryPoint op run) :
+    entryPoint ACC_MEM_LO d.start = run ACC_MEM_LO d.start :=
+  routed _ _ _ _ _ d.start d.fits rfl d.opcode.1 d.opcode.2
+
 variable {k : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
   {rows : CheckedDispatch.OpcodeRows} {bad dupErr tooMany : UInt64}
 
 /-- **A successful call met the handler.** -/
-theorem met (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
-    (member : (op, CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany) ∈ rows)
+theorem met_routed (routed : Routes entryPoint op
+      (CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany))
     (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded) (ok : d.ok)
-    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    (fits : n < 2 ^ 64 := by decide) :
     d.Meets (h d.c.slot) := by
-  have ran := d.row table member ok unique
+  have ran := d.ran_routed routed ok
   obtain ⟨count, ran⟩ := RanCalling.exactly d.fits ran fits
   obtain ⟨_, v, new, b, _, _, _, sat, read, computed, _, slots, _⟩ := Handler.ran h safe bound d.fits ran fits
   refine ⟨count, d.distinct_of_apart count fun i j ne same => ne ?_, sat, v, new, read, computed⟩
@@ -123,13 +156,21 @@ theorem met (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
   exact Fin.ext (txAccSpecs_nonDup_unique d.c d.metas d.sg (prefixIndex n d.enough i).isLt
     (prefixIndex n d.enough j).isLt (b.hNonDup _ ni) (b.hNonDup _ nj) same)
 
-/-- **A call that meets a handler without effects after its writes succeeds.** -/
-theorem meets (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+/-- `met_routed` behind a dispatch table. -/
+theorem met (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
     (member : (op, CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany) ∈ rows)
+    (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded) (ok : d.ok)
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    d.Meets (h d.c.slot)  :=
+  d.met_routed h (Routes.of_rows table member unique) safe bound ok fits
+
+/-- **A call that meets a handler without effects after its writes succeeds.** -/
+theorem meets_routed (routed : Routes entryPoint op
+      (CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany))
     (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded)
     (quiet : ∀ v new p, (h d.c.slot).after v d.c.slot new p = Pure.pure ())
     (apart : ∀ p ∈ (h d.c.slot).distinct, p.1 ≠ p.2) (long : len.toNat ≤ d.ix.size) (met : d.Meets (h d.c.slot))
-    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) : d.ok := by
+    (fits : n < 2 ^ 64 := by decide) : d.ok := by
   obtain ⟨count, distinct, sat, v, new, read, computed⟩ := met
   have prefixUnique : ((d.metas.take n).map TxAccMeta.key).Nodup := by
     rw [List.take_of_length_le (Nat.le_of_eq count)]
@@ -144,13 +185,18 @@ theorem meets (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
     (fun s _ => ⟨s, by rw [quiet]; rfl⟩)
   obtain ⟨_, _, _, post, _, _, _, run, _⟩ := works
   refine ⟨post, ?_⟩
-  have routed : entryPoint ACC_MEM_LO d.start =
-      CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany ACC_MEM_LO d.start := by
-    exact (congrFun (congrFun table ACC_MEM_LO) d.start).trans
-      (Handler.dispatchRows_run d.fits d.opcode.1 (by rw [d.opcode.2]; exact member) unique)
-  rw [routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
+  rw [d.at_start routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
     ite_eq_right (by omega)]
   exact run
+
+/-- `meets_routed` behind a dispatch table. -/
+theorem meets (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany) ∈ rows)
+    (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded)
+    (quiet : ∀ v new p, (h d.c.slot).after v d.c.slot new p = Pure.pure ())
+    (apart : ∀ p ∈ (h d.c.slot).distinct, p.1 ≠ p.2) (long : len.toNat ≤ d.ix.size) (met : d.Meets (h d.c.slot))
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) : d.ok  :=
+  d.meets_routed h (Routes.of_rows table member unique) safe bound quiet apart long met fits
 
 /-- The handler's `check ((← ixLen) == k)`, as the length of the instruction data. -/
 theorem ix_size_iff (k : Nat) (small : k < 2 ^ 64) : UInt64.ofNat d.ix.size = UInt64.ofNat k ↔ d.ix.size = k := by
@@ -257,18 +303,18 @@ private theorem targets_exist (owned : ∀ i, ∃ p ∈ (h d.c.slot).specs,
   | some a => exact ⟨a, rfl⟩
 
 /-- **A successful call of a handler that then closes an account met the handler**, and the two balances fit. -/
-theorem met_closes (target : Fin k) (dest : Fin n) (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
-    (member : (op, CheckedDispatch.exactly n
-      (Handler.entry (fun now => (h now).closes target dest) getClockSlot dupErr) tooMany) ∈ rows)
+theorem met_closes_routed (target : Fin k) (dest : Fin n) (routed : Routes entryPoint op
+      (CheckedDispatch.exactly n
+      (Handler.entry (fun now => (h now).closes target dest) getClockSlot dupErr) tooMany))
     (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded)
     (writableTarget : (h d.c.slot).Writable ((h d.c.slot).targets target))
     (writableDest : (h d.c.slot).Writable dest) (separate : (h d.c.slot).targets target ≠ dest)
     (quiet : ∀ v new p, (h d.c.slot).after v d.c.slot new p = Pure.pure ())
     (owned : ∀ i, ∃ p ∈ (h d.c.slot).specs, p.1 = (h d.c.slot).targets i ∧ p.2.owner = .program) (ok : d.ok)
-    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    (fits : n < 2 ^ 64 := by decide) :
     d.Meets (h d.c.slot) ∧ (d.c.acctOrEmpty (d.key dest)).lamports.toNat +
       (d.c.acctOrEmpty (d.key ((h d.c.slot).targets target))).lamports.toNat < 2 ^ 64 := by
-  have ran := d.row table member ok unique
+  have ran := d.ran_routed routed ok
   obtain ⟨count, ran⟩ := RanCalling.exactly d.fits ran fits
   obtain ⟨c₁, _, first, shut⟩ := Handler.ran_closes h target dest safe bound writableTarget writableDest separate
     d.fits ran fits
@@ -294,10 +340,25 @@ theorem met_closes (target : Fin k) (dest : Fin n) (table : entryPoint = Checked
     rw [kept, kept] at sum
     exact Nat.lt_of_le_of_lt (Nat.le_of_eq sum.symm) (UInt64.toNat_lt _)
 
-/-- **A call that meets the handler, with balances that fit, closes the account.** -/
-theorem meets_closes (target : Fin k) (dest : Fin n) (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+/-- `met_closes_routed` behind a dispatch table. -/
+theorem met_closes (target : Fin k) (dest : Fin n) (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
     (member : (op, CheckedDispatch.exactly n
       (Handler.entry (fun now => (h now).closes target dest) getClockSlot dupErr) tooMany) ∈ rows)
+    (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded)
+    (writableTarget : (h d.c.slot).Writable ((h d.c.slot).targets target))
+    (writableDest : (h d.c.slot).Writable dest) (separate : (h d.c.slot).targets target ≠ dest)
+    (quiet : ∀ v new p, (h d.c.slot).after v d.c.slot new p = Pure.pure ())
+    (owned : ∀ i, ∃ p ∈ (h d.c.slot).specs, p.1 = (h d.c.slot).targets i ∧ p.2.owner = .program) (ok : d.ok)
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    d.Meets (h d.c.slot) ∧ (d.c.acctOrEmpty (d.key dest)).lamports.toNat +
+      (d.c.acctOrEmpty (d.key ((h d.c.slot).targets target))).lamports.toNat < 2 ^ 64  :=
+  d.met_closes_routed h target dest (Routes.of_rows table member unique) safe bound writableTarget writableDest
+    separate quiet owned ok fits
+
+/-- **A call that meets the handler, with balances that fit, closes the account.** -/
+theorem meets_closes_routed (target : Fin k) (dest : Fin n) (routed : Routes entryPoint op
+      (CheckedDispatch.exactly n
+      (Handler.entry (fun now => (h now).closes target dest) getClockSlot dupErr) tooMany))
     (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded)
     (writableTarget : (h d.c.slot).Writable ((h d.c.slot).targets target))
     (writableDest : (h d.c.slot).Writable dest) (separate : (h d.c.slot).targets target ≠ dest)
@@ -306,7 +367,7 @@ theorem meets_closes (target : Fin k) (dest : Fin n) (table : entryPoint = Check
     (apart : ∀ p ∈ (h d.c.slot).distinct, p.1 ≠ p.2) (long : len.toNat ≤ d.ix.size) (met : d.Meets (h d.c.slot))
     (room : (d.c.acctOrEmpty (d.key dest)).lamports.toNat +
       (d.c.acctOrEmpty (d.key ((h d.c.slot).targets target))).lamports.toNat < 2 ^ 64)
-    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) : d.ok := by
+    (fits : n < 2 ^ 64 := by decide) : d.ok := by
   obtain ⟨count, distinct, sat, v, new, read, computed⟩ := met
   have prefixUnique : ((d.metas.take n).map TxAccMeta.key).Nodup := by
     rw [List.take_of_length_le (Nat.le_of_eq count)]
@@ -341,13 +402,25 @@ theorem meets_closes (target : Fin k) (dest : Fin n) (table : entryPoint = Check
       rw [kept, kept]
       exact room) fits
   refine ⟨post', ?_⟩
-  have routed : entryPoint ACC_MEM_LO d.start = CheckedDispatch.exactly n
-      (Handler.entry (fun now => (h now).closes target dest) getClockSlot dupErr) tooMany ACC_MEM_LO d.start := by
-    exact (congrFun (congrFun table ACC_MEM_LO) d.start).trans
-      (Handler.dispatchRows_run d.fits d.opcode.1 (by rw [d.opcode.2]; exact member) unique)
-  rw [routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
+  rw [d.at_start routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
     ite_eq_right (by omega)]
   exact run'
+
+/-- `meets_closes_routed` behind a dispatch table. -/
+theorem meets_closes (target : Fin k) (dest : Fin n) (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n
+      (Handler.entry (fun now => (h now).closes target dest) getClockSlot dupErr) tooMany) ∈ rows)
+    (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded)
+    (writableTarget : (h d.c.slot).Writable ((h d.c.slot).targets target))
+    (writableDest : (h d.c.slot).Writable dest) (separate : (h d.c.slot).targets target ≠ dest)
+    (quiet : ∀ v new p, (h d.c.slot).after v d.c.slot new p = Pure.pure ())
+    (owned : ∀ i, ∃ p ∈ (h d.c.slot).specs, p.1 = (h d.c.slot).targets i ∧ p.2.owner = .program)
+    (apart : ∀ p ∈ (h d.c.slot).distinct, p.1 ≠ p.2) (long : len.toNat ≤ d.ix.size) (met : d.Meets (h d.c.slot))
+    (room : (d.c.acctOrEmpty (d.key dest)).lamports.toNat +
+      (d.c.acctOrEmpty (d.key ((h d.c.slot).targets target))).lamports.toNat < 2 ^ 64)
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) : d.ok  :=
+  d.meets_closes_routed h target dest (Routes.of_rows table member unique) safe bound writableTarget writableDest
+    separate quiet owned apart long met room fits
 
 /-! ### A handler that makes one declared call -/
 
@@ -375,9 +448,9 @@ end Call
 
 /-- A successful attempt ran its row under the attempt's own handler of calls, on the declared number of accounts.
 `accepted_call` and `accepted_signed` take this form, to say what the success says about the called program. -/
-theorem ran_with {handler : Ptr → SolanaM Unit} (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
-    (member : (op, CheckedDispatch.exactly n handler tooMany) ∈ rows) (ok : d.ok)
-    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+theorem ran_with_routed {handler : Ptr → SolanaM Unit} (routed : Routes entryPoint op
+      (CheckedDispatch.exactly n handler tooMany)) (ok : d.ok)
+    (fits : n < 2 ^ 64 := by decide) :
     d.metas.length = n ∧ RanWith d.cpi handler d.c d.metas d.sg d.ix d.pid d.committed d.calls := by
   obtain ⟨post, run⟩ := ok
   have committed : d.committed = commitIx d.c d.metas d.sg post := by
@@ -386,10 +459,7 @@ theorem ran_with {handler : Ptr → SolanaM Unit} (table : entryPoint = CheckedD
   have calls : d.calls = post.cpiCalls := by
     unfold Attempt.calls
     rw [run]
-  have routed : entryPoint ACC_MEM_LO d.start = CheckedDispatch.exactly n handler tooMany ACC_MEM_LO d.start :=
-    (congrFun (congrFun table ACC_MEM_LO) d.start).trans
-      (Handler.dispatchRows_run d.fits d.opcode.1 (by rw [d.opcode.2]; exact member) unique)
-  rw [routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits] at run
+  rw [d.at_start routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits] at run
   by_cases few : d.metas.length < n
   · rw [ite_eq_left few] at run
     cases run
@@ -400,17 +470,24 @@ theorem ran_with {handler : Ptr → SolanaM Unit} (table : entryPoint = CheckedD
   exact ⟨by omega, d.start, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, d.policy, d.unlinked, run,
     committed, calls.symm⟩
 
+/-- `ran_with_routed` behind a dispatch table. -/
+theorem ran_with {handler : Ptr → SolanaM Unit} (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n handler tooMany) ∈ rows) (ok : d.ok)
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    d.metas.length = n ∧ RanWith d.cpi handler d.c d.metas d.sg d.ix d.pid d.committed d.calls  :=
+  d.ran_with_routed (Routes.of_rows table member unique) ok fits
+
 /-- `met` for a handler whose `after` is one declared call that the program does not sign. -/
-theorem met_calls {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool}
-    (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
-    (member : (op, CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany) ∈ rows)
+theorem met_calls_routed {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool}
+    (routed : Routes entryPoint op
+      (CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany))
     (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded) (sized : Handler.WellSized spec)
     (declared : ∀ a slot new p,
       (h d.c.slot).after a slot new p = if when_ a slot new then spec.toAfter a slot new p else Pure.pure ())
-    (ok : d.ok) (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    (ok : d.ok) (fits : n < 2 ^ 64 := by decide) :
     d.Meets (h d.c.slot) ∧ ∀ v new, (h d.c.slot).read.eval d.inputs = .ok v →
       ((h d.c.slot).compute v d.c.slot).eval = .ok new → d.CallMade (h d.c.slot) spec when_ v new := by
-  have ran := d.row table member ok unique
+  have ran := d.ran_routed routed ok
   obtain ⟨count, ran⟩ := RanCalling.exactly d.fits ran fits
   have distinct : d.Distinct := by
     obtain ⟨_, _, same, _, _, _, _, _, _, _, _, _, _, run, _, _⟩ := ran
@@ -424,8 +501,56 @@ theorem met_calls {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 
   obtain rfl : new = new' := Except.ok.inj (computed.symm.trans computed')
   exact ⟨called, wrote, program⟩
 
+/-- `met_calls_routed` behind a dispatch table. -/
+theorem met_calls {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool}
+    (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany) ∈ rows)
+    (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded) (sized : Handler.WellSized spec)
+    (declared : ∀ a slot new p,
+      (h d.c.slot).after a slot new p = if when_ a slot new then spec.toAfter a slot new p else Pure.pure ())
+    (ok : d.ok) (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    d.Meets (h d.c.slot) ∧ ∀ v new, (h d.c.slot).read.eval d.inputs = .ok v →
+      ((h d.c.slot).compute v d.c.slot).eval = .ok new → d.CallMade (h d.c.slot) spec when_ v new  :=
+  d.met_calls_routed h (Routes.of_rows table member unique) safe bound sized declared ok fits
+
 /-- `meets` for a handler whose `after` is one declared call that the program does not sign. The call must be one the
 instruction may make (`CanCall`), and the called program must accept it. -/
+theorem meets_calls_routed {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool}
+    (routed : Routes entryPoint op
+      (CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany))
+    (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded) (sized : Handler.WellSized spec)
+    (declared : ∀ a slot new p,
+      (h d.c.slot).after a slot new p = if when_ a slot new then spec.toAfter a slot new p else Pure.pure ())
+    (unsigned : ∀ a slot new, spec.signer a slot new = none)
+    (apart : ∀ p ∈ (h d.c.slot).distinct, p.1 ≠ p.2) (long : len.toNat ≤ d.ix.size) (met : d.Meets (h d.c.slot))
+    (calls : ∀ v new, (h d.c.slot).read.eval d.inputs = .ok v → ((h d.c.slot).compute v d.c.slot).eval = .ok new →
+      when_ v d.c.slot new = true →
+        Handler.CanCall d.inputs d.sg (spec.target.eval d.inputs) spec v d.c.slot new ∧
+        d.CalleeAccepts (h d.c.slot) spec v new)
+    (inside : spec.target.fits d.inputs := by trivial)
+    (kept : ∀ i a slot new, spec.target.apartFrom ((h d.c.slot).targets i)
+      (((h d.c.slot).fields i a slot new).words.map Prod.fst) = true := by seeds_apart)
+    (fits : n < 2 ^ 64 := by decide)
+    (plain : spec.passed = none := by rfl) : d.ok := by
+  obtain ⟨count, distinct, sat, v, new, read, computed⟩ := met
+  have prefixUnique : ((d.metas.take n).map TxAccMeta.key).Nodup := by
+    rw [List.take_of_length_le (Nat.le_of_eq count)]
+    exact distinct
+  let dep : Deployment :=
+    { progId := d.pid, entrypoint := Handler.entry h getClockSlot dupErr, isOffCurve := fun _ => False,
+      isProgPda := fun _ => False, userSigns := fun _ => True, pdaSigns := fun _ => True }
+  have works := Handler.works_call h safe bound sized declared unsigned (dupErr := dupErr) dep (ms := d.metas)
+    (sg := d.sg) (ix := d.ix) (cpi := d.cpi) (linked := d.linked) (returns := d.returns) d.policy d.unlinked rfl
+    (fun _ _ => Or.inl ⟨trivial, fun f => f⟩) d.fits d.enough prefixUnique long sat
+    (fun p listed => d.apart_of_distinct count distinct (apart p listed)) read computed
+    (fun yes => (calls v new read computed yes).1) (fun yes => (calls v new read computed yes).2) inside kept fits plain
+  obtain ⟨_, _, _, _, _, post, run, _⟩ := works
+  refine ⟨post, ?_⟩
+  rw [d.at_start routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
+    ite_eq_right (by omega)]
+  exact run
+
+/-- `meets_calls_routed` behind a dispatch table. -/
 theorem meets_calls {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool}
     (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
     (member : (op, CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany) ∈ rows)
@@ -442,28 +567,9 @@ theorem meets_calls {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt6
     (kept : ∀ i a slot new, spec.target.apartFrom ((h d.c.slot).targets i)
       (((h d.c.slot).fields i a slot new).words.map Prod.fst) = true := by seeds_apart)
     (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide)
-    (plain : spec.passed = none := by rfl) : d.ok := by
-  obtain ⟨count, distinct, sat, v, new, read, computed⟩ := met
-  have prefixUnique : ((d.metas.take n).map TxAccMeta.key).Nodup := by
-    rw [List.take_of_length_le (Nat.le_of_eq count)]
-    exact distinct
-  let dep : Deployment :=
-    { progId := d.pid, entrypoint := Handler.entry h getClockSlot dupErr, isOffCurve := fun _ => False,
-      isProgPda := fun _ => False, userSigns := fun _ => True, pdaSigns := fun _ => True }
-  have works := Handler.works_call h safe bound sized declared unsigned (dupErr := dupErr) dep (ms := d.metas)
-    (sg := d.sg) (ix := d.ix) (cpi := d.cpi) (linked := d.linked) (returns := d.returns) d.policy d.unlinked rfl
-    (fun _ _ => Or.inl ⟨trivial, fun f => f⟩) d.fits d.enough prefixUnique long sat
-    (fun p listed => d.apart_of_distinct count distinct (apart p listed)) read computed
-    (fun yes => (calls v new read computed yes).1) (fun yes => (calls v new read computed yes).2) inside kept fits plain
-  obtain ⟨_, _, _, _, _, post, run, _⟩ := works
-  refine ⟨post, ?_⟩
-  have routed : entryPoint ACC_MEM_LO d.start =
-      CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany ACC_MEM_LO d.start :=
-    (congrFun (congrFun table ACC_MEM_LO) d.start).trans
-      (Handler.dispatchRows_run d.fits d.opcode.1 (by rw [d.opcode.2]; exact member) unique)
-  rw [routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
-    ite_eq_right (by omega)]
-  exact run
+    (plain : spec.passed = none := by rfl) : d.ok  :=
+  d.meets_calls_routed h (Routes.of_rows table member unique) safe bound sized declared unsigned apart long met calls
+    inside kept fits plain
 
 /-! ### A handler whose declared call the program signs -/
 
@@ -474,21 +580,21 @@ variable (g : UInt64 → VerifiedHandlerN k (Fin n) len α β) {authority : PdaG
 
 /-- `met` for `Handler.signedEntry`: the authority was the address its seeds give, and no other key was made to sign
 than those that signed the instruction. -/
-theorem met_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
-    (member : (op, CheckedDispatch.exactly n
-      (Handler.signedEntry authority g call getClockSlot when_ dupErr owned unsigned) tooMany) ∈ rows)
+theorem met_signed_routed (routed : Routes entryPoint op
+      (CheckedDispatch.exactly n
+      (Handler.signedEntry authority g call getClockSlot when_ dupErr owned unsigned) tooMany))
     (safe : (g d.c.slot).toUpdateN.Safe) (bound : (g d.c.slot).toUpdateN.Bounded) (sized : Handler.WellSized call)
     (ok : d.ok)
     (apart : ∀ i a slot b, authority.seeds.apartFrom ((g d.c.slot).targets i)
       (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
-    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    (fits : n < 2 ^ 64 := by decide) :
     d.Meets { g d.c.slot with } ∧ authority.matchesPda d.inputs = true ∧
       ∀ v new, (g d.c.slot).read.eval d.inputs = .ok v → ((g d.c.slot).compute v d.c.slot).eval = .ok new →
         d.CallMade { g d.c.slot with } call when_ v new ∧
         ∀ made ∈ d.calls, ∀ key writable, made.hasAccount key writable true →
           key ∈ d.sg ∨ key = authority.key.get d.inputs := by
-  have ran := d.row table member ok unique
+  have ran := d.ran_routed routed ok
   obtain ⟨count, ran⟩ := RanCalling.exactly d.fits ran fits
   have distinct : d.Distinct := by
     obtain ⟨_, _, same, _, _, _, _, _, _, _, _, _, _, run, _, _⟩ := ran
@@ -503,10 +609,27 @@ theorem met_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
   obtain rfl : new = new' := Except.ok.inj (computed.symm.trans computed')
   exact ⟨⟨called, wrote, program⟩, signers⟩
 
-/-- `meets` for `Handler.signedEntry`. -/
-theorem meets_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+/-- `met_signed_routed` behind a dispatch table. -/
+theorem met_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
     (member : (op, CheckedDispatch.exactly n
       (Handler.signedEntry authority g call getClockSlot when_ dupErr owned unsigned) tooMany) ∈ rows)
+    (safe : (g d.c.slot).toUpdateN.Safe) (bound : (g d.c.slot).toUpdateN.Bounded) (sized : Handler.WellSized call)
+    (ok : d.ok)
+    (apart : ∀ i a slot b, authority.seeds.apartFrom ((g d.c.slot).targets i)
+      (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
+    (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    d.Meets { g d.c.slot with } ∧ authority.matchesPda d.inputs = true ∧
+      ∀ v new, (g d.c.slot).read.eval d.inputs = .ok v → ((g d.c.slot).compute v d.c.slot).eval = .ok new →
+        d.CallMade { g d.c.slot with } call when_ v new ∧
+        ∀ made ∈ d.calls, ∀ key writable, made.hasAccount key writable true →
+          key ∈ d.sg ∨ key = authority.key.get d.inputs  :=
+  d.met_signed_routed g (Routes.of_rows table member unique) safe bound sized ok apart room fits
+
+/-- `meets` for `Handler.signedEntry`. -/
+theorem meets_signed_routed (routed : Routes entryPoint op
+      (CheckedDispatch.exactly n
+      (Handler.signedEntry authority g call getClockSlot when_ dupErr owned unsigned) tooMany))
     (safe : (g d.c.slot).toUpdateN.Safe) (bound : (g d.c.slot).toUpdateN.Bounded) (sized : Handler.WellSized call)
     (distinctSpec : ∀ p ∈ (g d.c.slot).distinct, p.1 ≠ p.2) (long : len.toNat ≤ d.ix.size)
     (met : d.Meets { g d.c.slot with }) (bounded : authority.bounded d.inputs)
@@ -521,7 +644,7 @@ theorem meets_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad
     (inside : call.target.fits d.inputs := by trivial)
     (kept : ∀ i a slot b, call.target.apartFrom ((g d.c.slot).targets i)
       (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
-    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide)
+    (fits : n < 2 ^ 64 := by decide)
     (plain : call.passed = none := by rfl) : d.ok := by
   obtain ⟨count, distinct, sat, v, new, read, computed⟩ := met
   have prefixUnique : ((d.metas.take n).map TxAccMeta.key).Nodup := by
@@ -540,13 +663,32 @@ theorem meets_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad
     kept fits plain
   obtain ⟨_, _, _, _, _, post, run, _⟩ := works
   refine ⟨post, ?_⟩
-  have routed : entryPoint ACC_MEM_LO d.start = CheckedDispatch.exactly n
-      (Handler.signedEntry authority g call getClockSlot when_ dupErr owned unsigned) tooMany ACC_MEM_LO d.start :=
-    (congrFun (congrFun table ACC_MEM_LO) d.start).trans
-      (Handler.dispatchRows_run d.fits d.opcode.1 (by rw [d.opcode.2]; exact member) unique)
-  rw [routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
+  rw [d.at_start routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
     ite_eq_right (by omega)]
   exact run
+
+/-- `meets_signed_routed` behind a dispatch table. -/
+theorem meets_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n
+      (Handler.signedEntry authority g call getClockSlot when_ dupErr owned unsigned) tooMany) ∈ rows)
+    (safe : (g d.c.slot).toUpdateN.Safe) (bound : (g d.c.slot).toUpdateN.Bounded) (sized : Handler.WellSized call)
+    (distinctSpec : ∀ p ∈ (g d.c.slot).distinct, p.1 ≠ p.2) (long : len.toNat ≤ d.ix.size)
+    (met : d.Meets { g d.c.slot with }) (bounded : authority.bounded d.inputs)
+    (pda : authority.matchesPda d.inputs = true)
+    (calls : ∀ v new, (g d.c.slot).read.eval d.inputs = .ok v → ((g d.c.slot).compute v d.c.slot).eval = .ok new →
+      when_ v d.c.slot new = true →
+        Handler.CanCall d.inputs (authority.key.get d.inputs :: d.sg) (call.target.eval d.inputs) call v d.c.slot new ∧
+        d.CalleeAccepts { g d.c.slot with } call v new)
+    (apart : ∀ i a slot b, authority.seeds.apartFrom ((g d.c.slot).targets i)
+      (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
+    (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
+    (inside : call.target.fits d.inputs := by trivial)
+    (kept : ∀ i a slot b, call.target.apartFrom ((g d.c.slot).targets i)
+      (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide)
+    (plain : call.passed = none := by rfl) : d.ok  :=
+  d.meets_signed_routed g (Routes.of_rows table member unique) safe bound sized distinctSpec long met bounded pda
+    calls apart room inside kept fits plain
 
 end Signed
 

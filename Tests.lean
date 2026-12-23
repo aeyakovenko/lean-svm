@@ -37,6 +37,7 @@ import LeanSVM.Verify.DslCloseExtTest
 import LeanSVM.Verify.DslSubWordAndSizeTest
 import LeanSVM.Verify.DslStoresTest
 import LeanSVM.Verify.DslPassedTest
+import LeanSVM.Verify.HandlerRouteTest
 import LeanSVM.Verify.DslPubkeyQueryTest
 import LeanSVM.Verify.DslPostStageTest
 import LeanSVM.Verify.DslStageCheckAndFrameTest
