@@ -238,6 +238,8 @@ structure WellFormed : Prop where
     ∀ a st sums, Contract.Fits s.minSize.toNat (w.finish a st sums).words
   passed : w.passed.writable = true ∧ w.passed.owner = .program ∧ w.passed.minSize.toNat = la ∧
     w.table.accId.toNat + 8 ≤ la ∧ (∀ r ∈ w.backRefs, r.1.toNat + 32 ≤ la) ∧ w.backRefs.length ≤ 8
+  -- the steps do not check these, so a passed account may not ask for them
+  unchecked : w.passed.signer = false ∧ w.passed.magic = none ∧ ∀ off v, w.passed.tag = some (off, v) → off.toNat + 4 ≤ la
   record : lr = w.table.size.toNat ∧ w.table.size.toNat % 8 = 0 ∧ w.table.size.toNat < 65536 ∧
     w.table.used.toNat + 1 ≤ w.table.size.toNat ∧ w.table.id.toNat + 8 ≤ w.table.size.toNat ∧
     w.table.key.toNat + 32 ≤ w.table.size.toNat

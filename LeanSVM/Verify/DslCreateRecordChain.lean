@@ -135,7 +135,7 @@ private theorem layout_of_slots (b : TxSlotBundle c ms sg ix pid ms.length) {S P
 
 /-! ### Trailing word writes -/
 
-private theorem writeWords_outside {p x : Ptr} {n : Nat} (hNW : p.toNat + n < 2 ^ 64)
+theorem writeWords_outside {p x : Ptr} {n : Nat} (hNW : p.toNat + n < 2 ^ 64)
     (hx : ¬ inSpanNat p n x) : ∀ (fs : Contract.Words) (s : SvmState), Contract.Fits n fs →
       (Contract.writeWords p s fs).mem x = s.mem x
   | [], _, _ => rfl
@@ -149,7 +149,7 @@ private theorem writeWords_outside {p x : Ptr} {n : Nat} (hNW : p.toNat + n < 2 
     unfold inSpanNat
     omega
 
-private theorem writeWords_read {p : Ptr} : ∀ (fs : Contract.Words) (s : SvmState) (ba : ByteArray),
+theorem writeWords_read {p : Ptr} : ∀ (fs : Contract.Words) (s : SvmState) (ba : ByteArray),
     p.toNat + ba.size < 2 ^ 64 → Contract.Fits ba.size fs → readByteArray s p ba.size = ba →
     readByteArray (Contract.writeWords p s fs) p ba.size = applyWordsBytes ba fs
   | [], _, _, _, _, h => h
