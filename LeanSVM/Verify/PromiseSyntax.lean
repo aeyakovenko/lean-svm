@@ -43,7 +43,8 @@ private def taken : List Name :=
 
 @[command_elab svmCall] def elabSvmCall : CommandElab := fun stx => do
   let `(svmCall| svm_call $name:ident $binders* accounts $decl:ident entry $entry:term opcode $op:term
-      $[records $[$recs:ident : $types:term],*]? $[passed $rest:ident : $restType:ident]?) := stx | throwUnsupportedSyntax
+      $[records $[$recs:ident : $types:term],*]? $[passed $rest:ident : $restType:ident]?) := stx
+    | throwUnsupportedSyntax
   let table := Svm.AccountsMacro.accountsExt.getState (← getEnv)
   -- Look in the current namespace and the ones around it, then in the open ones.
   let rec outward : Name → List Name

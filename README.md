@@ -331,7 +331,7 @@ once:
 | module | lines | what it holds |
 |---|---|---|
 | `Verify/PromiseWords.lean` | 184 | the words |
-| `Verify/PromiseSyntax.lean` | 101 | the macro `svm_call`; its header shows what it writes |
+| `Verify/PromiseSyntax.lean` | 102 | the macro `svm_call`; its header shows what it writes |
 | `Verify/TokenWords.lean` | 77 | what a token transfer or burn did |
 | `Verify/HandlerForm.lean` | 62 | what a program written with `Handler` runs |
 
