@@ -306,11 +306,22 @@ theorem changed (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
 
 end handler
 
-theorem ran (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
+/-- `ran` from the state the instruction starts in, for any handler of calls: the loop makes none, so no rule about
+called programs is needed. -/
+theorem ran_at (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
     (safe : ∀ slot, (withLoop h l slot).toUpdateN.Safe) (bound : ∀ slot, (withLoop h l slot).toUpdateN.Bounded)
-    (refines : l.Refines) (checked : Checked h l) (fits : n < 2 ^ 64 := by decide) : Ran h l := by
-  intro c c' ms sg ix pid dupErr calls bounds ran
-  obtain ⟨st, post, same, stack, now, -, none, -, -, -, -, -, -, run, rfl, recorded⟩ := ran
+    (refines : l.Refines) (checked : Checked h l) {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} {dupErr : UInt64} {st post : SvmState} (bounds : AgaveTxBounds c ms sg ix)
+    (same : st.mem = (serializeTx c ms sg ix pid).mem) (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot)
+    (none : st.cpiCalls = []) (run : Handler.entry (withLoop h l) getClockSlot dupErr ACC_MEM_LO st = .ok () post)
+    (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+      ∃ (a : α) (new : β) (table : ByteArray),
+        (∀ p ∈ (h c.slot).specs, p.2.Sat x p.1) ∧ (h c.slot).read.eval x = .ok a ∧
+        ((h c.slot).compute a c.slot).eval = .ok new ∧
+        l.result a ix (startTable h l x a c.slot new) = .ok table ∧ post.cpiCalls = [] ∧
+        Changes c (commitIx c ms sg post) (x.key l.table) table := by
   obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
   have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
     have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
@@ -406,8 +417,17 @@ theorem ran (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
         obtain ⟨lg, logged⟩ := logs
         refine ⟨count, a, new, table, sat, read, computed, folded, ?_,
           changed bounds count full writable held logged⟩
-        rw [← recorded, logged]
+        rw [logged]
         exact calls_
+
+theorem ran (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
+    (safe : ∀ slot, (withLoop h l slot).toUpdateN.Safe) (bound : ∀ slot, (withLoop h l slot).toUpdateN.Bounded)
+    (refines : l.Refines) (checked : Checked h l) (fits : n < 2 ^ 64 := by decide) : Ran h l := by
+  intro c c' ms sg ix pid dupErr calls bounds ran
+  obtain ⟨st, post, same, stack, now, -, none, -, -, -, -, -, -, run, rfl, recorded⟩ := ran
+  obtain ⟨count, a, new, table, sat, read, computed, folded, silent, changes⟩ :=
+    ran_at h l safe bound refines checked bounds same stack now none run fits
+  exact ⟨count, a, new, table, sat, read, computed, folded, recorded ▸ silent, changes⟩
 
 /-- `works`, with the run itself: what a test of one instruction asks for. -/
 theorem works_run (h : UInt64 → Handler 1 (Fin n) len α β) (l : Loop n α)
