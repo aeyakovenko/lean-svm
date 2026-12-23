@@ -38,6 +38,8 @@ downstream allowlists and transitive imports minimal). Programs that opt into:
   of the program, for hot paths), `entryWithPda`,
 - `#151`: byte-congruence, read-after-write, zero-of-mem-zero, and fixed-stride slot-array
   disjoint-write memory lemma kit (`MemBytes`),
+- `#185`: the key of account `j` of an instruction in the Instructions sysvar (`queryIxSysvarAccountKey`,
+  `DslIxSysvar`),
 - `#185`: `Transactions`, the relation for promises about any sequence of whole transactions (several
   instructions each, all or nothing, empty accounts removed at the end) and its proof rules (`Transaction`),
 - `#179`: `accounts <Name> := <id1>, <id2>, ...` command generating `count : Nat` and
@@ -162,6 +164,12 @@ export LeanSVM.Verify.DslIdTable
    idCopyFromIxExec idCopyFromIxState idCopyFromIxExecLoop_eq_state idCopyFromIxState_spec
    idCopyFromIxExec_err_cap idCopyFromIxExec_ok_spec
    idCopyFromIxExec_ok_eq_writeWords idCopyFromIxExec_ok_eq_writeBytes)
+
+/-! ### `#185` Account keys of an instruction in the Instructions sysvar (`DslIxSysvar`) -/
+
+export LeanSVM.Verify.DslIxSysvar
+  (decodeIxSysvarAccountKey queryIxSysvarAccountKey queryIxSysvarAccountKey_bounded
+   queryIxSysvarAccountKey_eval_ok_iff queryIxSysvarAccountKey_of_fits)
 
 /-! ### `#146` `DslArithU128` (`mulHi`, `divU128`, `scaleE6`, `scaleU128ToE6`) -/
 

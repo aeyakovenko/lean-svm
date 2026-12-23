@@ -283,6 +283,49 @@ end Proofs
 
 end DeclExtPrimProg
 
+/-! ### 2d. Positive `IxKeyProg` reading an account key of the running instruction through `DeclExt` -/
+
+namespace IxKeyProg
+
+namespace Impl
+
+/-- Stores the first word of the key of account 0 of the running instruction. -/
+def keyHandler : VerifiedHandler (Fin 2) 0 UInt64 UInt64 where
+  target := 0
+  specs := [(0, { writable := true, owner := .program, minSize := 8 }), (1, {})]
+  read := do
+    requireIxSysvar 1 Err.invalidAccountData
+    let entry ← queryIxSysvarCurrentEntry 1 Err.invalidAccountData
+    let key ← LeanSVM.Svm.DeclExt.queryIxSysvarAccountKey (l := 0) 1 entry.2 0 Err.invalidAccountData
+    return key.w0
+  compute w _slot := pure w
+  fields _ _ w := Writes.put 0 w Writes.nil
+  event _ _ w := ⟨1, w, 0, 0, 0⟩
+
+end Impl
+
+namespace Audit
+
+def KeySurface : Prop :=
+  ∀ h : VerifiedHandler (Fin 2) 0 UInt64 UInt64, h = Impl.keyHandler → h.target = 0
+
+def KeySurfaceNV : Prop :=
+  Witnessed (fun h : VerifiedHandler (Fin 2) 0 UInt64 UInt64 => h = Impl.keyHandler) (fun h => h.target = 0)
+    (fun h => h.target = 0)
+
+def AllPromises : Prop := KeySurface ∧ KeySurfaceNV
+
+end Audit
+
+namespace Proofs
+
+theorem audit_complete : Audit.AllPromises :=
+  ⟨fun _ is => is ▸ rfl, ⟨Impl.keyHandler, rfl, rfl, rfl⟩⟩
+
+end Proofs
+
+end IxKeyProg
+
 /-! ### 3. End-to-end `Svm.Checker` assertions -/
 
 open Lean Elab Command in
@@ -306,6 +349,12 @@ open Lean Elab Command in
   unless repPrim.errors.isEmpty && repPrim.deadImpl.isEmpty && repPrim.deadProofs.isEmpty &&
          repPrim.svmAudLoc > 0 && repPrim.numPromises == 1 && repPrim.numWitnesses == 1 do
     throwError s!"DeclExtPrimProg FAILED: errs={repPrim.errors} deadImpl={repPrim.deadImpl} summary={repPrim.summary}"
+  -- (a1c) `IxKeyProg`: a program that reads an account key of an instruction through `DeclExt` passes
+  let repKey ← LeanSVM.Svm.Checker.collectAuditReport
+    `LeanSVM.Svm.CheckerDeclTest.IxKeyProg true [] true
+  unless repKey.errors.isEmpty && repKey.deadImpl.isEmpty && repKey.deadProofs.isEmpty &&
+         repKey.numPromises == 1 && repKey.numWitnesses == 1 do
+    throwError s!"IxKeyProg FAILED: errs={repKey.errors} deadImpl={repKey.deadImpl} summary={repKey.summary}"
   -- (a2) Exact `LeanSVM.Types` contribution counted honestly in `SvmAud` (8 code lines)
   let env ← getEnv
   let (declReach, declBad) := LeanSVM.Svm.Checker.walkReach env
