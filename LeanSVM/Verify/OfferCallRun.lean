@@ -82,6 +82,14 @@ decreasing_by exact up hi
 @[inline, dsl_unroll] def stackSize (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ) : Nat :=
   (zeroAt h + lr + 7) / 8 * 8
 
+/-- `l` as `(from, to)`: the word at `src + from` to `dst + to`, one by one. For a `work` that brings what it reads
+into its room. -/
+@[inline, dsl_unroll] def copyWords (src dst : Ptr) : List (UInt64 × UInt64) → SolanaM Unit
+  | [] => pure ()
+  | (a, b) :: rest => do
+    storeU64 dst b (← loadU64 src a)
+    copyWords src dst rest
+
 /-- `x` if `j < count`, else `y`. Not inlined: every `if` in a loop body is a join, which the certifier replays. -/
 @[noinline] def pick (j count x y : UInt64) : UInt64 := if j < count then x else y
 
