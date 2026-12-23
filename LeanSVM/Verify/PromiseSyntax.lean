@@ -83,7 +83,8 @@ private def taken : List Name :=
       | none => `(id)
     let pos := mkCIdentFrom decl (full ++ a)
     gen `(command| abbrev $(under a):ident $implicit* (d : $attempt) := Attempt.account d $pos $read)
-  for (sentence, word) in [(`AtLeastThisManyAccounts, ``Attempt.AtLeast), (`ExactlyThisManyAccounts, ``Attempt.Exactly)] do
+  for (sentence, word) in
+      [(`AtLeastThisManyAccounts, ``Attempt.AtLeast), (`ExactlyThisManyAccounts, ``Attempt.Exactly)] do
     let body : TSyntax `term ← `($(mkCIdent word) $entry $op $count)
     let body ← if binders.isEmpty then pure body else `(∀ $binders*, $body)
     gen `(command| abbrev $(under sentence):ident : Prop := $body)
