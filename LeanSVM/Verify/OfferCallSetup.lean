@@ -242,7 +242,7 @@ theorem main_setup (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
       rw [UInt64.le_iff_toNat_le, maxIs, countIs]
       omega
     by_cases many : h.reads.max < x.rest.length
-    · rw [if_pos many]
+    · rw [ite_eq_left many]
       have no : SolanaM.require (decide (cur.rest.count <= UInt64.ofNat h.reads.max)) h.reads.err w0 =
           .err h.reads.err w0 := by
         rw [countLe, decide_eq_false (not_not_intro many)]
@@ -251,14 +251,14 @@ theorem main_setup (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     have yes : SolanaM.require (decide (cur.rest.count <= UInt64.ofNat h.reads.max)) h.reads.err w0 = .ok () w0 := by
       rw [countLe, decide_eq_true many]
       rfl
-    rw [if_neg many, CheckedDispatch.bind_ok yes]
+    rw [ite_eq_right many, CheckedDispatch.bind_ok yes]
     have legsLe : decide (cur.ix.len >= UInt64.ofNat h.reads.legFirst + cur.rest.count * UInt64.ofNat ll) =
         decide (¬ x.ix.size < h.reads.legFirst + x.rest.length * ll) := by
       refine decide_eq_decide.mpr ?_
       rw [ge_iff_le, UInt64.le_iff_toNat_le, legsIs (Nat.le_of_not_lt many), ixLen, xix]
       omega
     by_cases short : x.ix.size < h.reads.legFirst + x.rest.length * ll
-    · rw [if_pos short]
+    · rw [ite_eq_left short]
       have no : SolanaM.require
           (decide (cur.ix.len >= UInt64.ofNat h.reads.legFirst + cur.rest.count * UInt64.ofNat ll))
           Err.invalidInstructionData w0 = .err Err.invalidInstructionData w0 := by
@@ -270,7 +270,7 @@ theorem main_setup (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
         Err.invalidInstructionData w0 = .ok () w0 := by
       rw [legsLe, decide_eq_true short]
       rfl
-    rw [if_neg short, CheckedDispatch.bind_ok yes2]
+    rw [ite_eq_right short, CheckedDispatch.bind_ok yes2]
     have alloc : stackAlloc (UInt64.ofNat (stackSize h + room)) w0 = .ok run { w0 with stackSp := run } := by
       refine (stackAlloc_ok_iff ..).mpr ⟨?_, rfl⟩
       rw [show w0.stackSp = STACK_MEM_HI - 40 from by rw [shape]]
@@ -316,7 +316,7 @@ theorem zeros_at (k i : Nat) : byteArrayRead (zeros k) i = 0 := by
   · exact Array.getElem_replicate ..
   · rfl
 
-theorem read_zeros {s : SvmState} {p : Ptr} {k : Nat} (fit : p.toNat + k < 2 ^ 64)
+theorem read_zeros {s : SvmState} {p : Ptr} {k : Nat} 
     (zero : ∀ i, i < k → s.mem (p + UInt64.ofNat i) = 0) : readByteArray s p k = zeros k := by
   have size : (zeros k).size = k := by simp [zeros, ByteArray.size]
   refine byteArray_ext_of_read_eq (by rw [readByteArray_size, size]) fun i lt => ?_
@@ -458,7 +458,7 @@ theorem framed_start (slot : Fin n → AccountView) (pidPtr ixPtr : Ptr) (count 
   · rw [low _ (by omega)]
     exact keyWord j lt
   · have val := at_ o (by omega)
-    refine read_zeros (by omega) fun i lt => ?_
+    refine read_zeros fun i lt => ?_
     have whole : run + UInt64.ofNat o + UInt64.ofNat i = run + UInt64.ofNat (o + i) := by
       rw [UInt64.add_assoc, ← UInt64.ofNat_add]
     rw [whole]
@@ -576,19 +576,18 @@ theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (long : len.toNat ≤ ix.size) (fits : Fits h room) (a : α) (time : UInt64)
     (read : (guardedRead h.reads.specs Err.invalidAccountData h.reads.distinct h.reads.read).eval
       (trailingInputs c ms sg ix pid (prefixIndex n count) n) = .ok a)
-    (most : (trailingInputs c ms sg ix pid (prefixIndex n count) n).rest.length ≤ h.reads.max)
     (legs : h.reads.legFirst + (trailingInputs c ms sg ix pid (prefixIndex n count) n).rest.length * ll ≤ ix.size)
     {w : SvmState} (above : ∀ y : Ptr, STACK_MEM_HI.toNat ≤ y.toNat →
       w.mem y = (canonical (ix := ix) bounds pid).sPre.mem y) :
     let b := canonical (ix := ix) bounds pid
     let cur : Query.Cursor (Fin n) := trailingCursor b (prefixIndex n count) n
-    let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
     let run : Ptr := STACK_MEM_HI - 40 - ((UInt64.ofNat (stackSize h + room) + 7) &&& 0xFFFFFFFFFFFFFFF8)
     let C : Ctx n c ms sg ix pid := ctx bounds count run
     let s := loopStart h cur.slot cur.pid cur.ix.ptr cur.rest.count run a time w
     s = { w with stackSp := run, mem := s.mem } ∧ MemStackOr b.sPre s (fun _ => False) ∧
       AskRep h C room s s ⟨⟨a, [], h.asks.start a time⟩, 0, 0, 0⟩ := by
-  intro b cur x run C s
+  intro b cur run C s
+  let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
   have hi : STACK_MEM_HI.toNat = 12884901888 := rfl
   have stackFits := fits.stack
   have runAt := run_toNat (size := stackSize h + room) stackFits
@@ -619,13 +618,20 @@ theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     exact Nat.le_trans le (sat _ listed).minSize_le
   have clear := input_clear (c := c) (sg := sg) (ix := ix) (pid := pid) b
   have static : Static h C :=
-    { declFull := declFull
+    { canonical := ⟨bounds, rfl⟩
+      rest := rfl
+      declFull := declFull
       declAcct := fun _ => rfl
       takerRoom := roomOf _ fits.taker
       makerRoom := roomOf _ fits.maker
       ixClear := clear.1
       pidClear := clear.2.1
-      pidFit := clear.2.2.1 }
+      pidFit := clear.2.2.1
+      ixFit := clear.2.2.2
+      ixHigh := b.ixSpanValid.1
+      pidHigh := by
+        have := (clear.2.1 b.progIdPtr ⟨Nat.le_refl _, by omega⟩).1
+        exact this }
   have passedAt := fun p (lt : p < x.rest.length) =>
     passed_at (len := len) full frame long (p := p) lt
   have refWord : ∀ j (lt : j < h.reads.backRefs.length),
@@ -660,9 +666,9 @@ theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
         answers := framed_.answers
         count := framed_.count.trans countIs
         ixWord := framed_.ix
-        refs := fun j lt => ?_
+        pointers := refWord
+        declKeys := fun q => decodes.key (.account q) trivial
         zero := ?_
-        refPtrs := refWord
         static := static
         ix := ?_
         pid := decodes.key .program trivial
@@ -672,9 +678,6 @@ theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
         (trailingEntries c ms sg n)[p].acct = _)
       refine ⟨by rw [eq]; rfl, fun nd => ⟨?_, by rw [eq]; rfl⟩⟩
       exact PassedWalk.passed_full (pid := pid) bounds lt nd
-    · change readPubkey s (s.readU64 (run + UInt64.ofNat (64 + 8 * j))) = _
-      rw [refWord j lt]
-      exact decodes.key (.account h.reads.backRefs[j].2) trivial
     · refine zero (zeroAt h) lr zeroSize (Or.inr (Or.inr ?_))
       unfold zeroAt
       omega
@@ -696,6 +699,7 @@ theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
       lastId := zeroWord 24 (by omega) (by omega)
       used := zeroWord 32 (by omega) (by omega)
       few := Nat.zero_le _
+      placed := fun _ m => nomatch m
       foundT := zeroWord 48 (by omega) (by omega)
       foundM := zeroWord 56 (by omega) (by omega)
       read := framed_.read
@@ -758,9 +762,9 @@ theorem main_ask (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     · cases checked
     split at checked
     · cases checked
-    rename_i many short
+    rename_i _ short
     obtain ⟨asRecord, frame, rep⟩ := loop_start h room bounds count full long fits a st.slot checked
-      (Nat.le_of_not_lt many) (Nat.le_of_not_lt short) above
+      (Nat.le_of_not_lt short) above
     refine ⟨_, result, ?_, frame, rep⟩
     refine asRecord.trans ?_
     rw [shape]
