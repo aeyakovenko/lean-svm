@@ -77,6 +77,7 @@ import LeanSVM.Svm.CheckerPdaTest
 import LeanSVM.Svm.CheckerHandlerTest
 import LeanSVM.Svm.CheckerPromiseTest
 import LeanSVM.Verify.PromiseWordsTest
+import LeanSVM.Svm.CheckerRecordTest
 import LeanSVM.Svm.CloseRevivalTest
 import LeanSVM.Verify.TransactionCloseTest
 import LeanSVM.Verify.CpiModelledTest
