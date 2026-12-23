@@ -38,6 +38,19 @@ theorem RanCalling.exactly {entry : Ptr → SolanaM Unit} {c c' : Chain} {ms : L
   exact ⟨count, st, post, same, stack, now, time, none, caller, privileges, lens, rent, policy, unlinked, done, after,
     recorded⟩
 
+/-- An instruction that passed `upTo n more` had from `n` to `n + more` accounts, and the entry inside ran. -/
+theorem RanCalling.upTo {entry : Ptr → SolanaM Unit} {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} {calls : List CpiCall} {n more : Nat} {tooMany : UInt64}
+    (bounds : AgaveTxBounds c ms sg ix)
+    (ran : RanCalling (CheckedDispatch.upTo n more entry tooMany) c ms sg ix pid c' calls)
+    (fits : n + more < 2 ^ 64 := by decide) :
+    (n ≤ ms.length ∧ ms.length ≤ n + more) ∧ RanCalling entry c ms sg ix pid c' calls := by
+  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, lens, rent, policy, unlinked, ok, after,
+    recorded⟩ := ran
+  obtain ⟨count, done⟩ := upTo_ok bounds same ok fits
+  exact ⟨count, st, post, same, stack, now, time, none, caller, privileges, lens, rent, policy, unlinked, done, after,
+    recorded⟩
+
 private theorem oneRow {op : UInt8} {a b : Ptr → SolanaM Unit} : ∀ {rows : OpcodeRows},
     (rows.map Prod.fst).Nodup → (op, a) ∈ rows → (op, b) ∈ rows → a = b
   | [], _, ha, _ => nomatch ha

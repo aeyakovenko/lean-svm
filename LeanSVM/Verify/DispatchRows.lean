@@ -30,6 +30,19 @@ passed twice counts twice. For a declared handler write `dsl_entry exactly h clo
   SolanaM.require (num <= UInt64.ofNat n) tooMany
   entry input
 
+/-- `exactly`, with up to `more` further accounts after the `n`: refuses fewer than `n` accounts with
+`notEnoughAccountKeys` and more than `n + more` with `tooMany`, and reads nothing else. For a handler whose declared
+call hands further accounts on, `more` is `call.more`. -/
+@[inline] def upTo (n more : Nat) (entry : Ptr → SolanaM Unit) (tooMany : UInt64 := Err.invalidArgument) (input : Ptr) :
+    SolanaM Unit := do
+  let num ← numAccounts input
+  SolanaM.require (num >= UInt64.ofNat n) Err.notEnoughAccountKeys
+  SolanaM.require (num <= UInt64.ofNat (n + more)) tooMany
+  entry input
+
+theorem upTo_zero (n : Nat) (entry : Ptr → SolanaM Unit) (tooMany : UInt64) :
+    upTo n 0 entry tooMany = exactly n entry tooMany := rfl
+
 /-- Read the first data byte and run the row with that tag. To compile it: one definition
 `def h1Entry (input : Ptr) := dsl_entry h1 clock dupErr input` for each handler, rows that name those definitions,
 and `unroll_entry (dispatchRows rows bad input)` as the entry point. A row that holds `h1.entry ..` itself does not

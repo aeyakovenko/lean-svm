@@ -370,6 +370,12 @@ theorem invoke_trailing {ι : Type} (target : TargetKey ι) (reserve ixReserve :
   simp only [body]
   rfl
 
+/-- What a call with `passed := some max` asks of the instruction: at most `max` accounts after the handler's, and
+never more than `maxPassed`, and none of them repeats an earlier account of the instruction. A call without `passed`
+asks nothing. -/
+def PassedFits {ι α β : Type} (x : Query.Inputs ι) (spec : BoundCpiSpecExt ι α β) : Prop :=
+  ∀ max, spec.passed = some max → x.rest.length ≤ min max maxPassed ∧ ∀ e ∈ x.rest, e.dup = false
+
 /-- The accounts and flags that a call of `spec` names: the declared ones, and if `spec` passes accounts on, every
 account after the handler's, read-only and not a signer. -/
 def calledWith {ι α β : Type} (x : Query.Inputs ι) (spec : BoundCpiSpecExt ι α β) (v : α) (slot : UInt64) (new : β) :
@@ -393,6 +399,20 @@ def passedTo {ι α β : Type} (x : Query.Inputs ι) (spec : Option (BoundCpiSpe
   match spec with
   | none => []
   | some spec => ((spec.entries v slot new).list.filter fun e => e.2.1).map fun e => x.key e.1
+
+/-- A call that passes accounts on ran only with at most as many further accounts as it allows. -/
+private theorem passed_count {ι : Type} {target : TargetKey ι} {reserve ixReserve : UInt64} {program : AccountView}
+    {data : IxBytes} {entries : BoundEntries ι} {signer : Option (CallSigner ι)} {p : Query.Cursor ι} {max : Nat}
+    {err : UInt64} {mid post : SvmState}
+    (run : invokeBoundPassed target reserve ixReserve program data entries signer p max err mid = .ok () post) :
+    p.rest.count.toNat ≤ min max maxPassed := by
+  unfold invokeBoundPassed at run
+  obtain ⟨⟨⟩, _, pin, run1⟩ := (bind_ok_iff ..).mp run
+  rw [((requireProgTarget_ok_iff ..).mp pin).1] at run1
+  obtain ⟨⟨⟩, _, counted, -⟩ := (bind_ok_iff ..).mp run1
+  have bound := UInt64.le_iff_toNat_le.mp (of_decide_eq_true ((require_ok_iff ..).mp counted).1)
+  rw [UInt64.toNat_ofNat'] at bound
+  exact Nat.le_trans bound (Nat.mod_le _ _)
 
 /-- The call that `after` made, and the accounts it did not change: for any signer, from any stack position. -/
 theorem called_from {k n : Nat} {α β : Type} (spec : BoundCpiSpecExt (Fin n) α β)
@@ -421,7 +441,7 @@ theorem called_from {k n : Nat} {α β : Type} (spec : BoundCpiSpecExt (Fin n) �
     let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
     Called x (some spec) v c.slot new done.cpiCalls ∧
       WroteBut c c' pid writes (passedTo x (some spec) v c.slot new) ∧
-      (∀ key, spec.target = .const key → x.key spec.progSlot = key) := by
+      (∀ key, spec.target = .const key → x.key spec.progSlot = key) ∧ PassedFits x spec := by
   have held (key : Pubkey) (fixed : spec.target = .const key)
       (same : accKey before (b.slotPtr (prefixIndex n count spec.progSlot).val) =
         spec.target.read before (trailingCursor b (prefixIndex n count) n)) :
@@ -442,7 +462,8 @@ theorem called_from {k n : Nat} {α β : Type} (spec : BoundCpiSpecExt (Fin n) �
       exact held key fixed ((requireProgTarget_ok_iff ..).mp check).2
     obtain ⟨call, grown, is⟩ := call_of_invoke full ixAligned ixFits aligned sized room memory stepped
     refine ⟨⟨call, by simp only [grown, silent, List.nil_append], by simp only [calledWith, passing]; exact is⟩,
-      WroteBut.of_agree wrote (fun q free => ?_) slotKept, declared⟩
+      WroteBut.of_agree wrote (fun q free => ?_) slotKept, declared,
+      fun _ passes => nomatch passing.symm.trans passes⟩
     refine (agree q).trans (commitIx_agree bounds (fun j hj key nodup y lo hi => ?_) (fun j hj key nodup => ?_))
     · have passed : ∀ e ∈ (spec.entries v c.slot new).list, e.2.1 = true → b.key (prefixIndex n count e.1) ≠ q :=
         fun e listed writable same =>
@@ -513,7 +534,21 @@ theorem called_from {k n : Nat} {α β : Type} (spec : BoundCpiSpecExt (Fin n) �
         simp only [Function.comp_apply, flag, at_]
         rfl
     rw [listed, program.1] at is
-    refine ⟨⟨made, recorded, is⟩, WroteBut.of_agree wrote (fun q free => ?_) slotKept, declared⟩
+    have fits : PassedFits (trailingInputs c ms sg ix pid (prefixIndex n count) n) spec := by
+      intro max' passes
+      obtain rfl : max = max' := Option.some.inj (passing.symm.trans passes)
+      have few := passed_count stepped
+      have small : (trailingCursor b (prefixIndex n count) n).rest.count.toNat = ms.length - n := by
+        change (UInt64.ofNat (ms.length - n)).toNat = ms.length - n
+        rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+      refine ⟨?_, fun e member => ?_⟩
+      · change ((PassedCall.tail ms n).map (trailingEntry c ms sg)).length ≤ _
+        rw [List.length_map]
+        rw [small] at few
+        exact Nat.le_trans (Nat.le_of_eq (by simp [PassedCall.tail])) few
+      · obtain ⟨j, listed_, rfl⟩ := List.mem_map.mp member
+        exact dups j listed_
+    refine ⟨⟨made, recorded, is⟩, WroteBut.of_agree wrote (fun q free => ?_) slotKept, declared, fits⟩
     refine (agree q).trans (commitIx_agree bounds (fun j hj key nodup y lo hi => ?_) (fun j hj key nodup => ?_))
     · have mine : ACC_MEM_LO.toNat ≤ (accPtr ACC_MEM_LO (txAccSpecs c ms sg) j).toNat :=
         (serializeTx_slot_info c ms sg ix pid bounds hj nodup).1
@@ -545,7 +580,8 @@ theorem ran_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
         WroteBut c c' pid
           (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words))
           (passedTo x (if when_ v c.slot new then some spec else none) v c.slot new) ∧
-        (when_ v c.slot new = true → ∀ key, spec.target = .const key → x.key spec.progSlot = key) := by
+        (when_ v c.slot new = true → ∀ key, spec.target = .const key → x.key spec.progSlot = key) ∧
+        (when_ v c.slot new = true → PassedFits x spec) := by
   obtain ⟨count, v, new, b, before, done, saw, sat, read, computed, apart, at_, memory, low, _, silent, _, _,
     _, _, slots, wrote, stepped, agree, slotKept, made⟩ := Handler.ran h safe bound bounds success fits
   refine ⟨count, v, new, saw, sat, read, computed, apart, ?_⟩
@@ -554,17 +590,19 @@ theorem ran_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
   · next yes =>
     simp only [yes, ↓reduceIte]
     rw [made]
-    obtain ⟨called, others, declared⟩ := called_from spec sized.ixAligned sized.aligned (sized.ixFits v c.slot new)
+    obtain ⟨called, others, declared, further⟩ := called_from spec sized.ixAligned sized.aligned
+      (sized.ixFits v c.slot new)
       (sized.sized v c.slot new) (fun max is => sized.passedFits max is v c.slot new) b count (fun i => (at_ i).1)
       (by
         rw [low, CallSigner.optReserve_ofSeeds]
         exact ⟨sized.room v c.slot new, by decide⟩) memory bounds wrote silent agree slotKept stepped
-    exact ⟨called, others, fun _ => declared⟩
+    exact ⟨called, others, fun _ => declared, fun _ => further⟩
   · next no =>
     cases stepped
     have off : when_ v c.slot new = false := by simpa using no
     simp only [off, Bool.false_eq_true, ↓reduceIte, Called, passedTo]
-    exact ⟨by rw [made, silent], WroteBut.of_agree wrote (fun q _ => agree q) slotKept, fun yes => nomatch yes⟩
+    exact ⟨by rw [made, silent], WroteBut.of_agree wrote (fun q _ => agree q) slotKept, fun yes => (nomatch yes),
+      fun yes => (nomatch yes)⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 

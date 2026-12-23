@@ -2,6 +2,7 @@ import LeanSVM.Verify.SignedClosesForm
 import LeanSVM.Verify.TransactionHandlerSigned
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.DslGenericEntry
+import LeanSVM.Verify.HandlerMeets
 
 /-!
 A call that passes on the accounts after the declared ones (`lean-svm#216`), signed for an address of the program,
@@ -174,6 +175,44 @@ theorem forwarded_signed {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
   have yes : (amount != 0) = true := bne_iff_ne.mpr nonzero
   rw [ite_eq_left yes] at called
   exact called
+
+/-! ### The same behind a row that takes the further accounts -/
+
+open LeanSVM.Verify.CheckedDispatch
+
+/-- The signed call, refused unless the instruction names the four accounts and at most `forward.more` further ones. -/
+def signedUpTo (input : Ptr) : SolanaM Unit :=
+  unroll_entry (upTo 4 forward.more (fun i => Handler.signedEntry authority.gate record forward (fun a _ _ => a != 0)
+    (input := i)) Err.invalidArgument input)
+
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``signedUpTo with
+  | .ok res =>
+    if !res.lowerValid || res.heapBytes != 0 then throwError "{res.lowerValid} {res.heapBytes}"
+    IO.println s!"[STRICT-CERT OK] passed, signed, upTo: insns={res.insnCount}"
+  | .error err => throwError "does not certify: {err}"
+
+def rows : OpcodeRows :=
+  [(1, upTo 4 forward.more (Handler.signedEntry authority.gate record forward (fun a _ _ => a != 0)))]
+
+/-- What a successful instruction met. -/
+theorem signed_met (d : Attempt (dispatchRows rows Err.invalidInstructionData) 1 4) (ok : d.ok) :
+    d.MeetsPassed { record d.c.slot with } forward.more ∧ authority.gate.matchesPda d.inputs = true :=
+  have met := d.met_passed_signed record (call := forward) (when_ := fun a _ _ => a != 0) rfl (List.Mem.head _)
+    (record_safe d.c.slot) (record_bounded d.c.slot) forward_sized ok
+  ⟨met.1, met.2.1⟩
+
+/-- And the converse: what an instruction has to meet to succeed. -/
+theorem signed_meets (d : Attempt (dispatchRows rows Err.invalidInstructionData) 1 4)
+    (met : d.MeetsPassed { record d.c.slot with } forward.more) (long : 8 ≤ d.ix.size)
+    (bounded : authority.gate.bounded d.inputs) (pda : authority.gate.matchesPda d.inputs = true)
+    (calls : ∀ v new, (record d.c.slot).read.eval d.inputs = .ok v →
+      ((record d.c.slot).compute v d.c.slot).eval = .ok new → (v != 0) = true →
+        Handler.CanCall d.inputs (authority.gate.key.get d.inputs :: d.sg) (forward.target.eval d.inputs) forward v
+          d.c.slot new ∧
+        Handler.PassedFits d.inputs forward ∧ d.CalleeAccepts { record d.c.slot with } forward v new) : d.ok :=
+  d.meets_passed_signed record rfl (List.Mem.head _) (record_safe d.c.slot) (record_bounded d.c.slot) forward_sized
+    (fun _ listed => nomatch listed) long met bounded pda calls
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslPassedTest."
 

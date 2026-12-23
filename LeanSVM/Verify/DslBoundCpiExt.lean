@@ -42,6 +42,13 @@ structure BoundCpiSpecExt (ι α β : Type) where
   passed    : Option Nat := none
 
 namespace BoundCpiSpecExt
+
+/-- How many accounts may follow the declared ones: none, or the call's `passed` maximum, never more than
+`maxPassed`. -/
+@[inline, dsl_unroll] def more {ι α β : Type} (spec : BoundCpiSpecExt ι α β) : Nat :=
+  match spec.passed with
+  | none => 0
+  | some max => min max maxPassed
 variable {ι α β : Type}
 
 @[inline, dsl_unroll] def toAfter (spec : BoundCpiSpecExt ι α β)

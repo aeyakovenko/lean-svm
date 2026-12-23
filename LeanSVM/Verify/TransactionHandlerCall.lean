@@ -1327,12 +1327,6 @@ theorem target_read {k n : Nat} {target : TargetKey (Fin n)} {pid : Pubkey} (bou
     have fitsY : key.fits y := Query.Key.fits_congr key size inside
     exact (decodes.key key fitsY).trans keys
 
-/-- What a call with `passed := some max` asks of the instruction: at most `max` accounts after the handler's, and
-never more than `maxPassed`, and none of them repeats an earlier account of the instruction. A call without `passed`
-asks nothing. -/
-def PassedFits {ι α β : Type} (x : Query.Inputs ι) (spec : BoundCpiSpecExt ι α β) : Prop :=
-  ∀ max, spec.passed = some max → x.rest.length ≤ min max maxPassed ∧ ∀ e ∈ x.rest, e.dup = false
-
 /-- `PassedFits` of an instruction that names no account twice (`Attempt.Distinct`): what is left is how many
 accounts it names. -/
 theorem passedFits_of_distinct {ι α β : Type} {spec : BoundCpiSpecExt ι α β} {index : ι → Fin ms.length}

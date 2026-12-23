@@ -257,7 +257,7 @@ theorem ran_pda_call {k n : Nat} {len : UInt64} {α β : Type} {check : PdaGate 
       (by
         rw [low, CallSigner.optReserve_ofSeeds, top]
         exact ⟨by omega, by omega⟩) memory bounds wrote silent agree slotKept stepped
-    exact ⟨called, others, fun _ => declared⟩
+    exact ⟨called, others, fun _ => declared.1⟩
   · next no =>
     cases stepped
     have off : when_ v c.slot new = false := by simpa using no

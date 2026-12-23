@@ -143,7 +143,8 @@ theorem ran_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGat
         WroteBut c c' pid
           (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words))
           (passedTo x (if when_ v c.slot new then some call else none) v c.slot new) ∧
-        (when_ v c.slot new = true → ∀ key, call.target = .const key → x.key call.progSlot = key) := by
+        (when_ v c.slot new = true → ∀ key, call.target = .const key → x.key call.progSlot = key) ∧
+        (when_ v c.slot new = true → PassedFits x call) := by
   obtain ⟨st, post, same, stack, now, -, none, callerIs, privilegesAre, lensAre, -, -, -, run, rfl, recorded⟩ := success
   obtain ⟨count, v, new, b, w, before, done, is, unique, full, bounded, accepted, saw, sat, read, computed, ne,
     fit, stores, fresh, memory, low, silent, -, caller, privileges, lens, -, wrote, stepped, agree, made⟩ :=
@@ -161,13 +162,13 @@ theorem ran_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGat
       have top : (STACK_MEM_HI - 184).toNat = STACK_MEM_HI.toNat - 184 := by decide
       rw [low, top]
       exact ⟨by omega, by omega⟩
-    obtain ⟨called, others, declared⟩ := called_from
+    obtain ⟨called, others, declared, further⟩ := called_from
       (signer := some (.checked (authority.signer x))) call sized.ixAligned sized.aligned (sized.ixFits v c.slot new)
       (sized.sized v c.slot new) (fun max is => sized.passedFits max is v c.slot new) b count full at_ memory bounds
       wrote silent agree rfl stepped
     simp only [yes, ↓reduceIte]
     rw [after]
-    refine ⟨called, fun one listed key writable signs => ?_, others, fun _ => declared⟩
+    refine ⟨called, fun one listed key writable signs => ?_, others, fun _ => declared, fun _ => further⟩
     obtain ⟨sent, single, is⟩ := called
     rw [single, List.mem_singleton] at listed
     subst listed
@@ -239,7 +240,7 @@ theorem ran_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGat
     subst none
     simp only [off, Bool.false_eq_true, ↓reduceIte, Called, passedTo]
     exact ⟨trivial, fun _ listed => (List.not_mem_nil listed).elim, WroteBut.of_agree wrote (fun q _ => agree q) rfl,
-      fun yes => nomatch yes⟩
+      fun yes => (nomatch yes), fun yes => (nomatch yes)⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 

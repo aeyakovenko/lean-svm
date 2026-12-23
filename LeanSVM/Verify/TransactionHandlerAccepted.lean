@@ -686,7 +686,7 @@ theorem accepted_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
           AcceptedCall cpi (x.key spec.progSlot) (spec.data v c.slot new).toBytes
             (calledWith x spec v c.slot new) pid
             (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) c c') := by
-  obtain ⟨count, v, new, saw, sat, read, computed, apart, called, but_, target⟩ :=
+  obtain ⟨count, v, new, saw, sat, read, computed, apart, called, but_, target, -⟩ :=
     ran_call h safe bound sized declared bounds success.ranCalling fits
   refine ⟨count, v, new, saw, sat, read, computed, apart, called, but_, target, fun yes => ?_⟩
   obtain ⟨_, v', new', b, before, done, -, -, read', computed', -, at_, memory, low, -, -, -, -, -, privileges, -,
@@ -738,7 +738,7 @@ theorem accepted_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : P
           AcceptedCall cpi (x.key call.progSlot) (call.data v c.slot new).toBytes
             (calledWith x call v c.slot new) pid
             (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) c c') := by
-  obtain ⟨count, v, new, saw, matched, sat, read, computed, ne, called, signs, but_, target⟩ :=
+  obtain ⟨count, v, new, saw, matched, sat, read, computed, ne, called, signs, but_, target, -⟩ :=
     ran_signed h (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound sized bounds success.ranCalling
       apart room fits
   refine ⟨count, v, new, saw, matched, sat, read, computed, ne, called, signs, but_, target, fun yes => ?_⟩
