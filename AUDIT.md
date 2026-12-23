@@ -173,6 +173,15 @@ rather than formal proof:
      changes only accounts passed as writable, takes no lamports from an account of the calling program, and an
      account that it (or a program it calls) hands over to the calling program arrives with zeroed data. The last
      rule is `set_owner` in Agave 4.4.1; the docstring names the source lines.
+   - `CalleeKeepsTokenRule d cpi` ([`CallTokens`](LeanSVM/Verify/CallTokens.lean), a premise of
+     `Handler.ran_signed_tokens`; a handler theorem assumes it only where it names it): a called program that nobody has
+     described, with all that it calls, obeys the token program's signature rule. On a classic SPL token account that it
+     may write, it takes no tokens out and changes neither the authority, the delegate nor the close authority, unless
+     the authority (or a delegate or close authority that is set) signs: one the call passes as a signer, or one that a
+     program other than ours can sign for.
+   - Both token rules, this one and the one for instructions of other programs (`SplTokenV1AcctRuleFull`,
+     [`MessageLayer`](LeanSVM/Verify/MessageLayer.lean)), assume that nobody freezes a token account: an initialized
+     account stays at state 1. A mint with a freeze authority is not covered (`lean-svm#230`).
    - Compiled-IR read-bounds VC (`lean-svm#136`): `checkDataLenBounds` runs in `certify` / `--certify`
      (status line; `--require-read-bounds` makes rejection fatal) and is emitted by `--dump-cert`.
      [`LeanSVM/Svm/ChainExt.lean`](LeanSVM/Svm/ChainExt.lean) pairs it with `ChainRefines`. It is an IR-level
