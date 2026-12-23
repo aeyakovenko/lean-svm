@@ -228,7 +228,8 @@ theorem allocateRecord_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
       exact (B.frame x hx' (d x hx).2.1).trans (A.frame x hx' (d x hx).1 (d x hx).2.2)
   refine ⟨hSysId, hPW, hTW, hDist, B.handler.trans (A.handler.trans h1),
     B.caller.trans (A.caller.trans c1), ?_, ?_, hFund, hOv, A.spaceLe, ?_, ?_, ?_,
-    B.owner.trans (key3 _ L.ownerSafe), fun x hx => ?_, fun x hx hN => ?_, ?_, ?_, fun h => (hEmpty h).1, fun h => (hEmpty h).2⟩
+    B.owner.trans (key3 _ L.ownerSafe), fun x hx => ?_, fun x hx hN => ?_, ?_, ?_, fun h => (hEmpty h).1, fun h =>
+      (hEmpty h).2⟩
   · refine (readU64_eq_of_memEqRange (by omega) fun x hx => ?_).trans A.wasEmpty
     unfold inSpan at hx
     refine (f1 x (by omega) ?_ ?_).symm

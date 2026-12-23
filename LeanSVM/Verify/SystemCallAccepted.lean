@@ -350,11 +350,13 @@ abbrev aboveTables (s : SvmState) (n : Nat) : SvmState :=
 theorem Ready.system_unlinked (R : Ready b s) {a : AccountView} (system : accKey s a = systemProgId) :
     pubkeyToBytes (accKey s a) ∉ s.linkedCalleeProgs := system ▸ R.unlinked.2
 
-/-- **A call to a program that is not linked succeeds when that program accepts it.** `s` is the state after the instruction data
+/-- **A call to a program that is not linked succeeds when that program accepts it.** `s` is the state after the
+instruction data
 was written, the tables go to the stack pointer of `s`. `accepts` is asked for the state `u` in which the call is made.
 The accounts are distinct, and the call asks for no right that the transaction or the signer seeds do not give. -/
 theorem Ready.builtin_call (R : Ready b s) (full : b.nonDup j = true)
-    (unlinked : pubkeyToBytes (accKey s (b.slotPtr j.val)) ∉ s.linkedCalleeProgs) {es : List (Passed ms)} {groups count : Ptr}
+    (unlinked : pubkeyToBytes (accKey s (b.slotPtr j.val)) ∉ s.linkedCalleeProgs) {es : List (Passed ms)} {groups
+      count : Ptr}
     {ix : LeanSVM.ByteSlice} (low : 0 < s.stackSp.toNat)
     (fit : s.stackSp.toNat + (40 + 16 * es.length + 56 * es.length) ≤ STACK_MEM_HI.toNat) (few : es.length ≤ 255)
     (small : s.txDataAllocated.toNat + 10240 * es.length ≤ MAX_TX_DATA_ALLOC.toNat)

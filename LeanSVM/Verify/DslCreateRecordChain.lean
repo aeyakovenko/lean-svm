@@ -115,7 +115,8 @@ theorem createRecordEffect_eq (c : Chain) (pid payer target : Pubkey) (lamports 
     (fields : Contract.Words) : createRecordEffect c pid payer target lamports space fields =
       createAccountEffect c pid payer target lamports (applyWordsBytes (zeroData space) fields) := rfl
 
-/-- **Chain result of `allocateRecord` and whatever then fills the new account.** `post` differs from the state `t` after
+/-- **Chain result of `allocateRecord` and whatever then fills the new account.** `post` differs from the state `t`
+after
 the allocation only in the data of the new account (`postMem`), which reads as `data`. -/
 theorem createAccount_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNested progId hCpi)
     (b : TxSlotBundle c ms sg ix pid ms.length) {S P T : Fin ms.length} (hS : b.nonDup S = true)
@@ -207,7 +208,9 @@ theorem createAccount_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (
   have lamT : post.readU64 (b.slotPtr T + ABI.accLamportsOffset) =
       (b.acct T).lamports +
         topUp (b.acct T).lamports lamports := by
-    rw [readU64_eq_of_memEqRange (s1 := post) (s2 := t) (by omega) (fun y hy => postMem y (by unfold inSpan at hy; omega) fun h => by
+    rw [readU64_eq_of_memEqRange (s1 := post) (s2 := t) (by omega) (fun y hy => postMem y (by
+          unfold inSpan at hy
+          omega) fun h => by
       unfold inSpan at hy
       unfold inSpanNat at h
       omega)]
@@ -215,7 +218,9 @@ theorem createAccount_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (
   have lamP : post.readU64 (b.slotPtr P + ABI.accLamportsOffset) =
       (b.acct P).lamports -
         topUp (b.acct T).lamports lamports := by
-    rw [readU64_eq_of_memEqRange (s1 := post) (s2 := t) (by omega) (fun y hy => postMem y (by unfold inSpan at hy; omega) fun h => by
+    rw [readU64_eq_of_memEqRange (s1 := post) (s2 := t) (by omega) (fun y hy => postMem y (by
+          unfold inSpan at hy
+          omega) fun h => by
       unfold inSpan at hy
       unfold inSpanNat at h
       omega)]
@@ -257,13 +262,17 @@ theorem createAccount_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (
             data := data } := by
         have eO : readPubkey post (AccountView.ownerPtr (b.slotPtr T)) = owner := by
           refine (readPubkey_eq_of_memEqRange (by omega) fun y hy =>
-            postMem y (by unfold inSpan at hy; omega) fun h => ?_).trans (R.owner.trans ownerIs)
+            postMem y (by
+                  unfold inSpan at hy
+                  omega) fun h => ?_).trans (R.owner.trans ownerIs)
           unfold inSpan at hy
           unfold inSpanNat at h
           omega
         have eL : post.readU64 (b.slotPtr T + ABI.accDataLenOffset) = space := by
           refine (readU64_eq_of_memEqRange (by omega) fun y hy =>
-            postMem y (by unfold inSpan at hy; omega) fun h => ?_).trans R.length
+            postMem y (by
+                  unfold inSpan at hy
+                  omega) fun h => ?_).trans R.length
           unfold inSpan at hy
           unfold inSpanNat at h
           omega

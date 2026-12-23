@@ -436,7 +436,8 @@ theorem allocated_works (address : PdaCheck ι) (owned : address.prog = .program
       · exact (info payer).2.2.1.trans (congrArg UInt64.ofNat none')
       · rw [balance, balance, amount, rentW]
         exact enough) fitsSize allocatedR fun m same =>
-    signs address owned payer size small b idx full memory room pidIs keyIs insideIs seeds atIts empty write (by omega) above m
+    signs address owned payer size small b idx full memory room pidIs keyIs insideIs seeds atIts empty write (by
+      omega) above m
       fun a h still => (same a (by omega) still).trans (toW a h)
   have safe := (layout_of_slots b (full system) payerFull targetFull
     fun h => different (congrArg b.key h)).ownerSafe
@@ -564,7 +565,9 @@ theorem works (create : CreateTokenCall ι) (b : TxSlotBundle c ms sg ix pid ms.
   have safe : KeySafe (b.slotPtr (idx create.payer).val) (b.slotPtr (idx create.address.account).val)
       (AccountView.keyPtr (b.slotPtr (idx create.tokenProgram).val)) := keySafe_slot b P T K (by omega)
   obtain ⟨t', allocate, same⟩ := run _ safe
-  have R := allocateRecord_ok (by rw [handler]; exact policy) rfl ⟨by omega, topR⟩
+  have R := allocateRecord_ok (by
+        rw [handler]
+        exact policy) rfl ⟨by omega, topR⟩
     { layout_of_slots b (full create.system) P T different with ownerSafe := safe } allocate
   have stack := R.stack
   have footprint (x : Ptr) (here : ACC_MEM_LO.toNat ≤ x.toNat)
@@ -665,7 +668,9 @@ theorem works (create : CreateTokenCall ι) (b : TxSlotBundle c ms sg ix pid ms.
     readyT K ((readyT.slot K).1.trans can.tokenProgram)
     (k := idx create.address.account) (m := idx create.mint)
     ⟨T, Nat.le_trans (Nat.le_of_eq empty) (Nat.zero_le _), fun _ => ⟨can.writable.2, can.unused.2.2⟩, nofun⟩
-    ⟨M, by rw [mintSize]; decide, nofun, nofun⟩ (fun h => mintNew (by
+    ⟨M, by
+          rw [mintSize]
+          decide, nofun, nofun⟩ (fun h => mintNew (by
       have keys := (readyT.slot T).1.trans (h.trans (readyT.slot M).1.symm)
       have owners : (b.acct (idx create.address.account)).owner = (b.acct (idx create.mint)).owner := by
         rw [show b.acct (idx create.address.account) = b.acct (idx create.mint) from congrArg c.acctOrEmpty h]

@@ -61,8 +61,10 @@ theorem ran_create_token {k n : Nat} {len : UInt64} {α β : Type}
     exact Nat.le_refl _
   let gate := create.address.gate
   have bounded : gate.bounded x := Classical.byContradiction fun out => by
-    cases (runWithSigner_oob_rejects gate _ (NewAccount.token create : NewAccount (Fin n) α β).owned decodes out).symm.trans run
-  obtain ⟨accepted, s1, checked, run, frame1, meta1, sp1⟩ := runWithSigner_ok_elim gate _ (NewAccount.token create : NewAccount (Fin n) α β).owned decodes bounded
+    cases (runWithSigner_oob_rejects gate _ (NewAccount.token create : NewAccount (Fin n) α β).owned decodes
+        out).symm.trans run
+  obtain ⟨accepted, s1, checked, run, frame1, meta1, sp1⟩ := runWithSigner_ok_elim gate _ (NewAccount.token create :
+      NewAccount (Fin n) α β).owned decodes bounded
     (by
       rw [stack]
       decide) (by
@@ -87,7 +89,8 @@ theorem ran_create_token {k n : Nat} {len : UInt64} {α β : Type}
   have fresh : MemStackOr b.sPre w (fun _ => False) := fun a ha =>
     (forward.mem a ha).trans ((frame1 a ha).trans (clean a ha))
   have record := gate.quiet _ _ _ _ checked
-  obtain ⟨v, new, before, done, long, saw, sat, read, computed, ne, -, -, only, memory, wrote, stepped, agree, made, -⟩ :=
+  obtain ⟨v, new, before, done, long, saw, sat, read, computed, ne, -, -, only, memory, wrote, stepped, agree, made,
+      -⟩ :=
     ran_parsed _ (safe _) (bound _) b count full fresh run
   dsimp only at stepped wrote
   have inj : ∀ i j, idx i = idx j → i = j := fun _ _ => prefixIndex_injective

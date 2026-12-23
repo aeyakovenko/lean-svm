@@ -328,21 +328,45 @@ private theorem read_tokenAccountData {s : SvmState} {p : Ptr} {mint authority :
     rw [← is, ← memReadBytes_32_eq_pubkeyToBytes]
     exact memReadBytes_at _ _ _ _ h
   by_cases h1 : j < 32
-  · rw [List.getElem?_append_left (by simp [length]; omega), List.getElem?_append_left (by simp [length]; omega),
-      List.getElem?_append_left (by simp [length]; omega), List.getElem?_append_left (by simp [length]; omega),
+  · rw [List.getElem?_append_left (by
+        simp [length]
+        omega), List.getElem?_append_left (by
+        simp [length]
+        omega),
+      List.getElem?_append_left (by
+            simp [length]
+            omega), List.getElem?_append_left (by
+            simp [length]
+            omega),
       key p mint mintIs j h1]
   by_cases h2 : j < 64
-  · rw [List.getElem?_append_left (by simp [length]; omega), List.getElem?_append_left (by simp [length]; omega),
-      List.getElem?_append_left (by simp [length]; omega), List.getElem?_append_right (by simp [length]; omega),
+  · rw [List.getElem?_append_left (by
+        simp [length]
+        omega), List.getElem?_append_left (by
+        simp [length]
+        omega),
+      List.getElem?_append_left (by
+            simp [length]
+            omega), List.getElem?_append_right (by
+            simp [length]
+            omega),
       length, key (p + 32) authority authorityIs (j - 32) (by omega)]
     congr 2
     rw [UInt64.add_assoc, show (32 : UInt64) = UInt64.ofNat 32 from rfl, ← UInt64.ofNat_add]
     congr 3
     omega
   by_cases h3 : j < 108
-  · rw [List.getElem?_append_left (by simp [length]; omega), List.getElem?_append_left (by simp [length]; omega),
-      List.getElem?_append_right (by simp [length]; omega), List.getElem?_replicate,
-      ite_eq_left (by simp [length]; omega)]
+  · rw [List.getElem?_append_left (by
+        simp [length]
+        omega), List.getElem?_append_left (by
+        simp [length]
+        omega),
+      List.getElem?_append_right (by
+            simp [length]
+            omega), List.getElem?_replicate,
+      ite_eq_left (by
+            simp [length]
+            omega)]
     refine congrArg some ?_
     by_cases h4 : j < 72
     · have byte := u64ToLeBytes_readU64_get s (p + 64) (j - 64) (by omega)
@@ -362,8 +386,12 @@ private theorem read_tokenAccountData {s : SvmState} {p : Ptr} {mint authority :
   by_cases h5 : j = 108
   · subst h5
     exact congrArg some state
-  · rw [List.getElem?_append_right (by simp [length]; omega), List.getElem?_replicate,
-      ite_eq_left (by simp [length]; omega)]
+  · rw [List.getElem?_append_right (by
+        simp [length]
+        omega), List.getElem?_replicate,
+      ite_eq_left (by
+            simp [length]
+            omega)]
     exact congrArg some (rest j (by omega) small h5)
 
 /-- The key field of a slot is not among the bytes that the allocation changes. -/
@@ -502,7 +530,9 @@ theorem ran {ι : Type} (create : CreateTokenCall ι) (signer : PdaSigner ι)
   have safe : KeySafe (b.slotPtr (idx create.payer)) (b.slotPtr (idx create.address.account))
       (AccountView.keyPtr (b.slotPtr (idx create.tokenProgram))) :=
     keySafe_slot b P T K (keyPtr_toNat_of_lt (by omega))
-  have R := allocateRecord_ok (by rw [handler']; exact policy) rfl ⟨by omega, by omega⟩
+  have R := allocateRecord_ok (by
+        rw [handler']
+        exact policy) rfl ⟨by omega, by omega⟩
     { layout_of_slots b (full create.system) P T hNe with ownerSafe := safe } allocate
   have spT : 224 ≤ t.stackSp.toNat ∧ t.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
     have := R.stack
@@ -538,7 +568,9 @@ theorem ran {ι : Type} (create : CreateTokenCall ι) (signer : PdaSigner ι)
     SplTokenSpecs.tokenInitializeAccount3_ok (hCpi := t.cpiHandler)
       (fun m inv spl op => by
         rw [R.handler, handler']
-        exact policy.1 m inv (Or.inr ⟨spl, by rw [op]; decide⟩))
+        exact policy.1 m inv (Or.inr ⟨spl, by
+              rw [op]
+              decide⟩))
       rfl spT.1 spT.2 hBK.1 (by omega) ((keyAfter K).trans programKey) hBt.1 (by omega) hBm.1 (by omega)
       live.1 live.2 init
   have dataAt := dataPtr_toNat_of_lt (a := b.slotPtr (idx create.address.account)) (by omega)
@@ -559,14 +591,20 @@ theorem ran {ι : Type} (create : CreateTokenCall ι) (signer : PdaSigner ι)
       have h72 : (AccountView.dataPtr (b.slotPtr (idx create.address.account)) + 72).toNat =
           (AccountView.dataPtr (b.slotPtr (idx create.address.account))).toNat + 72 := at_ 72 (by omega)
       have h93 : (93 : UInt64).toNat = 93 := rfl
-      refine zeros native _ ⟨by rw [at_ j hi]; omega, by rw [at_ j hi]; omega⟩ fun same => ne ?_
+      refine zeros native _ ⟨by
+            rw [at_ j hi]
+            omega, by
+            rw [at_ j hi]
+            omega⟩ fun same => ne ?_
       have h108 : (AccountView.dataPtr (b.slotPtr (idx create.address.account)) + 108).toNat =
           (AccountView.dataPtr (b.slotPtr (idx create.address.account))).toNat + 108 := at_ 108 (by omega)
       have := congrArg UInt64.toNat same
       rw [at_ j hi, h108] at this
       omega
     · exact isState
-  have done_ := createAccount_commit_after (space := 165) (by rw [handler']; exact policy) b (full create.system) P T
+  have done_ := createAccount_commit_after (space := 165) (by
+        rw [handler']
+        exact policy) b (full create.system) P T
     memory' rfl ⟨by omega, by omega⟩ safe (show readPubkey r _ = splTokenProgId from program) allocate
     (fun y high away => outside y high away) filled
   obtain ⟨all, there, funded, noWrap, unused, ⟨system, -, -, apart⟩, made, empty, wallet⟩ := done_

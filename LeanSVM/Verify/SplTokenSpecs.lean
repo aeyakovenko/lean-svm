@@ -2957,7 +2957,8 @@ theorem cpi_systemAssignSigned_implies_pda_and_offCurve
   ((systemAssignSigned_ok_spec hPol hHand hSpLo hSpHi hSysLo hSysNW hSysId hAccLo hAccNW hNewLo hNewNW hSeedLo hSeedNW hOk).2.2.2.2.1 hOwnerNe).2.2 hNotSig
 
 /-- **Compiled `CPI.tokenInitializeAccount3` State-Level Spec**, for any handler that answers this call as
-`defaultCpiHandler`, as one of `CpiPolicyAgave` or `CpiPolicyNested` does. The last conjunct gives the bytes after the amount. -/
+`defaultCpiHandler`, as one of `CpiPolicyAgave` or `CpiPolicyNested` does. The last conjunct gives the bytes after the
+amount. -/
 theorem tokenInitializeAccount3_ok
     {hCpi : VerifyCpiHandler} (hDef : ∀ mem inv, isSplTokenV1Inv mem inv → mem inv.dataPtr = 18 →
       hCpi mem inv = defaultCpiHandler mem inv)
@@ -3067,7 +3068,9 @@ theorem tokenInitializeAccount3_ok
     rw [isSplTokenV1Inv_iff_readPubkey sPrep inv, hInvProg]; exact (key_eq_abv tokProg hTokLo hTokNW hAbv).trans hTokId
   have hDefOk : defaultCpiHandler sPrep.mem inv = (0, proposedMem) := by
     rw [hPrepHand] at hHandCall
-    exact (hDef sPrep.mem inv hProgSpl (by rw [hInvDP]; exact hOp18)).symm.trans hHandCall
+    exact (hDef sPrep.mem inv hProgSpl (by
+          rw [hInvDP]
+          exact hOp18)).symm.trans hHandCall
   have hInvMPtr : inv.metasPtr = b + 40 := hS_Ix.2.2.2.2.2.1
   have hInvMLen : inv.metasLen = 2 := hS_Ix.2.2.2.2.2.2.1
   have hMPtrNe0 : inv.metasPtr ≠ 0 := by
@@ -3262,8 +3265,12 @@ theorem tokenInitializeAccount3_ok
           have : (8 : UInt64).toNat = 8 := rfl
           exact ⟨by omega, by omega⟩
   · have h72 : (AccountView.dataPtr acc + 72).toNat = (AccountView.dataPtr acc).toNat + 72 := ptr_add 72 72 (by omega)
-    rw [hInAcc x (by unfold inSpanNat at hx ⊢; omega)]
-    exact (hNonNat (by rw [hMintNatEq, hMintKeyEq]; exact plain)).2 x hx ne
+    rw [hInAcc x (by
+          unfold inSpanNat at hx ⊢
+          omega)]
+    exact (hNonNat (by
+          rw [hMintNatEq, hMintKeyEq]
+          exact plain)).2 x hx ne
 
 /-- **Chain-Level `commitTx` Spec for Vault Token Account Creation
     (`systemAllocateSigned` + `systemAssignSigned` + `tokenInitializeAccount3`)**. -/
@@ -3399,7 +3406,12 @@ theorem commitTx_createVaultTokenAccount_ok
     hIT.1 (by have := hIT.2.1; omega)
     (by unfold accKey; rw [readPubkey_eq_of_memEqRange (s1 := s2) (s2 := sMid) (by have := hIT.2.1; omega) (fun x hx => hFr2Out x (by unfold inSpan at hx; have := hIT.1; omega) (fun hin => by unfold inSpan at hx; unfold inSpanNat at hin; rcases hDVT with h1 | h2 <;> omega))]
         exact (slot_key_eq_of_agree hB hiTok hNdTok (by decide) hAgreeTok).trans hTokKey)
-    hIV.1 (by have := hIV.2.1; omega) hIM.1 (by have := hIM.2.1; omega) hOwnLo hOwnNW hInit3 with ⟨_, _, _, hOwn3, hLen3, _, hMint3, hSplOwn3, hBal3, hSt3, hDel3, hNat3, hFr3, -⟩
+    hIV.1 (by
+          have := hIV.2.1
+          omega) hIM.1 (by
+          have := hIM.2.1
+          omega) hOwnLo hOwnNW hInit3 with ⟨_, _, _, hOwn3, hLen3, _, hMint3, hSplOwn3, hBal3, hSt3, hDel3, hNat3,
+            hFr3, -⟩
   have hFrAll : ∀ x, ACC_MEM_LO.toNat ≤ x.toNat → ¬ inSpanNat (accPtr ACC_MEM_LO (txAccSpecs c metas signers) iVault) 253 x → s3.mem x = sMid.mem x :=
     fun x hx hOut => (hFr3 x hx (fun hin => hOut (by unfold inSpanNat at hin ⊢; omega))).trans (hFr2Out x hx hOut)
   have hWrtV : metaIsWritable metas (metas[iVault]'hiVault).key = true :=

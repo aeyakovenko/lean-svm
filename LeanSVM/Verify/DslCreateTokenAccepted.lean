@@ -176,7 +176,9 @@ private theorem init_called (R : Ready b s) (full : b.nonDup j = true)
         (fun _ => ⟨ownerNow m M.full ready.mintOwned, ready.mintSize, mintReady⟩)
         (fun native => absurd (notNative.symm.trans native) (by decide))
       have modelled : s.cpiHandler u.mem inv = defaultCpiHandler u.mem inv :=
-        policy.1 _ _ (.inr ⟨token, by rw [op]; decide⟩)
+        policy.1 _ _ (.inr ⟨token, by
+              rw [op]
+              decide⟩)
       simp only [notNative, Bool.false_eq_true, ↓reduceIte] at answer
       refine ⟨_, ?_, modelled.trans answer⟩
       refine lens_valid fun info h => ?_
@@ -208,7 +210,8 @@ private theorem init_called (R : Ready b s) (full : b.nonDup j = true)
         have same : z ≠ x.dataPtr + 108 := fun h => by
           have := congrArg UInt64.toNat h
           omega
-        rw [show ∀ (mem : Ptr → UInt8) v, memWriteU8 mem (x.dataPtr + 108) v z = mem z from fun _ _ => if_neg (mt eq_of_beq same),
+        rw [show ∀ (mem : Ptr → UInt8) v, memWriteU8 mem (x.dataPtr + 108) v z = mem z from fun _ _ => if_neg (mt
+            eq_of_beq same),
           memZeroBytes_outside _ _ z 93 (by omega) (fun h => by
             unfold inSpanNat at h
             omega), memWriteU64_outside _ _ z _ (by omega) (fun h => by

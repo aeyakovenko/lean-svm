@@ -304,7 +304,8 @@ theorem one_signed (R : Ready b s) (full : b.nonDup j = true)
     exact signs u fun x hx => scratch.outside x (.inr (by omega))
   obtain ⟨t, run, stack⟩ := R.builtin_call (es := es) (groups := group) (count := 1) (ix := ⟨s.stackSp + 112, len⟩)
     full
-    (R.system_unlinked system) low fit (show 1 ≤ 255 by decide) allocated (List.nodup_cons.mpr ⟨List.not_mem_nil, List.nodup_nil⟩)
+    (R.system_unlinked system) low fit (show 1 ≤ 255 by decide) allocated (List.nodup_cons.mpr ⟨List.not_mem_nil,
+      List.nodup_nil⟩)
     (fun e h => by
       obtain rfl := List.mem_singleton.mp h
       exact ⟨show (1 : UInt8) ≤ 1 by decide, show (1 : UInt8) ≤ 1 by decide, G⟩)
