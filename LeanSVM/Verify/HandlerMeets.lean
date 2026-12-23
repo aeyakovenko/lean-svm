@@ -370,6 +370,33 @@ structure CallMade (v : α) (new : β) : Prop where
 
 end Call
 
+/-- A successful attempt ran its row under the attempt's own handler of calls, on the declared number of accounts.
+`accepted_call` and `accepted_signed` take this form, to say what the success says about the called program. -/
+theorem ran_with {handler : Ptr → SolanaM Unit} (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n handler tooMany) ∈ rows) (ok : d.ok)
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    d.metas.length = n ∧ RanWith d.cpi handler d.c d.metas d.sg d.ix d.pid d.committed d.calls := by
+  obtain ⟨post, run⟩ := ok
+  have committed : d.committed = commitIx d.c d.metas d.sg post := by
+    unfold Attempt.committed
+    rw [run]
+  have calls : d.calls = post.cpiCalls := by
+    unfold Attempt.calls
+    rw [run]
+  have routed : entryPoint ACC_MEM_LO d.start = CheckedDispatch.exactly n handler tooMany ACC_MEM_LO d.start :=
+    (congrFun (congrFun table ACC_MEM_LO) d.start).trans
+      (Handler.dispatchRows_run d.fits d.opcode.1 (by rw [d.opcode.2]; exact member) unique)
+  rw [routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits] at run
+  by_cases few : d.metas.length < n
+  · rw [ite_eq_left few] at run
+    cases run
+  by_cases many : n < d.metas.length
+  · rw [ite_eq_right few, ite_eq_left many] at run
+    cases run
+  rw [ite_eq_right few, ite_eq_right many] at run
+  exact ⟨by omega, d.start, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, d.policy, d.unlinked, run, committed,
+    calls.symm⟩
+
 /-- `met` for a handler whose `after` is one declared call that the program does not sign. -/
 theorem met_calls {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool}
     (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
