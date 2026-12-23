@@ -68,9 +68,12 @@ structure Asks (n : Nat) (len : UInt64) (la : Nat) (α M P L A γ σ o : Type) w
   answerFirst : Nat                         -- answer record `j` starts at `answerFirst + j * la`
   record : View la A
 
-/-- What is done with each answer. -/
-structure PerAnswer (α M P L A γ σ ρ : Type) where
-  step : σ → α → γ → L → A → M → P → P → Scalar ρ
+/-- What is done with each answer. It reads the market and the two positions with its own views: a pass must not load
+words it does not use. -/
+structure PerAnswer (lr lm : Nat) (α μ κ L A γ σ ρ : Type) where
+  row : View lm μ                            -- of a market
+  position : View lr κ                       -- of a record of either table
+  step : σ → α → γ → L → A → μ → κ → κ → Scalar ρ
   next : ρ → σ
   marketWords : ρ → LeanSVM.Writes
   takerWords : ρ → LeanSVM.Writes
@@ -94,18 +97,18 @@ structure AtEnd (lr : Nat) (α π γ σ τ φ : Type) where
   takerHead : φ → LeanSVM.Writes            -- offsets in the taker's table account
   makerHead : φ → LeanSVM.Writes
 
-structure OfferCall (n : Nat) (len : UInt64) (la lr lm ll : Nat) (α M P L A γ σ o ρ τ φ π : Type) where
+structure OfferCall (n : Nat) (len : UInt64) (la lr lm ll : Nat) (α M P L A γ σ o ρ τ φ π μ κ : Type) where
   reads : Reads n len lr lm ll α M P L
   asks : Asks n len la α M P L A γ σ o
-  perAnswer : PerAnswer α M P L A γ σ ρ
+  perAnswer : PerAnswer lr lm α μ κ L A γ σ ρ
   atEnd : AtEnd lr α π γ σ τ φ
 
 /-- At most this many markets are traded in one call. -/
 def maxOffers : Nat := 8
 
 namespace OfferCall
-variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ φ π : Type}
-  (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π)
+variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ φ π μ κ : Type}
+  (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
 
 /-! ## The meaning: two folds over the markets, without pointers -/
 
@@ -224,8 +227,8 @@ def stepOne (x y : Query.Inputs (Fin n)) (a : α) (g : γ) (d : Done σ) (p : Tr
   let answer := h.asks.record.eval (ans.extract at_ (at_ + la))
   let (j, t) ← h.place h.reads.taker d.taker (h.idOf e) e.key
   let (k, m) ← h.place h.reads.maker d.maker (h.idOf e) e.key
-  let v ← (h.perAnswer.step d.state a g (h.legOf x i) answer (h.reads.row.eval e.acct.data)
-    (h.positionAt h.reads.taker t (some j)) (h.positionAt h.reads.maker m (some k))).eval
+  let v ← (h.perAnswer.step d.state a g (h.legOf x i) answer (h.perAnswer.row.eval e.acct.data)
+    (h.perAnswer.position.eval (record h.reads.taker t j)) (h.perAnswer.position.eval (record h.reads.maker m k))).eval
   return { taker := put t (recAt h.reads.taker j) (h.perAnswer.takerWords v)
            maker := put m (recAt h.reads.maker k) (h.perAnswer.makerWords v)
            markets := d.markets ++ [(e.key, put e.acct.data 0 (h.perAnswer.marketWords v))]

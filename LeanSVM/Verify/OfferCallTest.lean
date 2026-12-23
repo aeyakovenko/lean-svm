@@ -24,23 +24,16 @@ elab "unroll_reached " root:ident " [" ds:ident,* "] " t:term : term => do
 namespace LeanSVM.Verify.OfferCall.Test
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.DslGenericEntry LeanSVM.Verify.OfferCall.Example
 
-@[inline, dsl_unroll] def saveRead (p : Ptr) (r : Read) : SolanaM Unit := do
-  storeU64 p 0 r.cash
-  storeU64 p 8 r.quoterCash
-  storeU64 p 16 r.seq
-
-@[inline, dsl_unroll] def loadRead (p : Ptr) : SolanaM Read :=
-  return ⟨← loadU64 p 0, ← loadU64 p 8, ← loadU64 p 16⟩
-
-@[reducible] instance storedRead : Stored Read := ⟨saveRead, loadRead⟩
+@[inline] instance : InMemory Read :=
+  InMemory.iso (fun r => (r.cash, r.quoterCash, r.seq)) (fun (a, b, c) => ⟨a, b, c⟩) (fun _ => rfl)
 
 @[noinline] def askOne (acc firstT firstM run i : UInt64) : SolanaM Unit :=
-  unroll_reached basket [askBody, zeroAt, stackSize, storedRead, saveRead, loadRead, instStoredUInt64]
+  unroll_reached basket [askBody, zeroAt, stackSize, InMemory.load, InMemory.store, InMemory.size]
     (askBody basket acc firstT firstM run i)
 
 @[noinline] def stepOne (acc firstT firstM run i : UInt64) : SolanaM Unit :=
-  unroll_reached basket [stepBody, storedRead, saveRead, loadRead, instStoredUInt64, instStoredUnit]
-    (stepBody basket acc firstT firstM run i)
+  unroll_reached basket [stepBody, inPlace, zeroAt, stackSize, InMemory.load, InMemory.store, InMemory.size]
+    (stepBody basket (inPlace basket) acc firstT firstM run i)
 
 def askLoop (acc firstT firstM run i : UInt64) : SolanaM Unit := do
   if h : i ≥ 16 then return ()
@@ -71,8 +64,8 @@ def topLoop (_acc _firstT _firstM _run _i : UInt64) : SolanaM Unit := pure ()
 def entry (input : Ptr) : SolanaM Unit :=
   unroll_reached basket [main, zeroAt, stackSize, words,
       LeanSVM.Verify.PassedWalk.sumAll, LeanSVM.Verify.PassedWalk.saveKeys,
-      storedRead, saveRead, loadRead, instStoredUInt64, instStoredUnit]
-    (main basket askLoop stepLoop topLoop (fun slot data len => callQuoter (slot 2) (slot 3) data len)
+      InMemory.load, InMemory.store, InMemory.size]
+    (main basket askLoop stepLoop topLoop (fun slot data len => callQuoter (slot 2) (slot 3) data len) 0
       LeanSVM.getClockSlot input)
 
 /-! The called program. Data: count and request number, then `(id, units)` per offer. -/
