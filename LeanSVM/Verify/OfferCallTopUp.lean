@@ -1,4 +1,4 @@
-import LeanSVM.Verify.OfferCallFrame
+import LeanSVM.Verify.OfferCallKeep
 import LeanSVM.Verify.PassedWalkBody
 import LeanSVM.Verify.PassedWalkPass
 import LeanSVM.Verify.PassedWalkRuns
@@ -7,13 +7,13 @@ import LeanSVM.Verify.PassedWalkRuns
 # The top-ups of an `OfferCall`: the compiled loop is the model's fold
 
 `topOne_run`: one position. It reads the record, computes, writes the record, clears it if it is empty now, and keeps
-the state for the next position.
+the state for the next position. `topBody_run`: both positions of one market. `topLoop_run`: all markets.
 -/
 set_option autoImplicit false
 namespace LeanSVM.Verify.OfferCall
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerContract LeanSVM.Verify.DslLifecycle LeanSVM.Verify.Query
 open LeanSVM.Verify.PassedWalk (Table Window emit_run zeroWords_run writeWords_calls View.run_window)
-open LeanSVM.Verify.OfferCall.OfferCall (recAt record inUse put topOne topBoth)
+open LeanSVM.Verify.OfferCall.OfferCall (recAt record inUse put topOne topBoth Done)
 open LeanSVM.Verify.OfferCall.Rep (Matches Matches.bind)
 open LeanSVM.Verify.TypedRecord (store store_size read8_in read8_out applyWordsBytes_cons applyWordsBytes_nil)
 
@@ -200,4 +200,161 @@ theorem topOne_run (u : TopUp lr σ π τ) (maker : Bool) {t : Table n} {s : Svm
         · simp only [empty, Bool.false_eq_true, ite_false]
           exact finish _ _ w1 size1 (writeWords_same ..) fun y no => out1 y (outer y no)
 
+/-! ## One market -/
+
+section
+open LeanSVM.Verify.OfferCall.Rep
+
+variable {h} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+  {C : Ctx n c ms sg ix pid} {room : Nat} {y : Query.Inputs (Fin n)} {base s : SvmState} {a : α} {g : γ} {d : Done σ}
+
+theorem TopOnly.wrote {s' : SvmState} {j : Fin ms.length} {size : Nat}
+    (only : TopOnly σ s s' (C.b.dataPtr j) C.run size) (is : size = (C.b.acct j).data.size) : Rep.Wrote σ C j s s' :=
+  ⟨only.same, is ▸ only.mem⟩
+
+/-- The leg of market number `q`, as the loop reads it. -/
+theorem legAt_run (X : Fixed h C room s) {q : Nat} (lt : q < C.x.rest.length) :
+    legAt h C.run (UInt64.ofNat q) s = .ok (h.legOf C.x q) s := by
+  have inside : h.reads.legFirst + q * ll + ll ≤ C.x.ix.size := by
+    have := Nat.mul_le_mul_right ll (show q + 1 ≤ C.x.rest.length from lt)
+    rw [Nat.add_one_mul] at this
+    have := X.ixRoom
+    omega
+  have load : loadU64 C.run 40 s = .ok C.ixPtr s := congrArg (SvmStep.ok · s) X.ixWord
+  have ptr : C.ixPtr + UInt64.ofNat h.reads.legFirst + UInt64.ofNat q * UInt64.ofNat ll =
+      C.ixPtr + UInt64.ofNat (h.reads.legFirst + q * ll) := by
+    rw [UInt64.ofNat_add, UInt64.ofNat_mul, UInt64.add_assoc]
+  have size : (C.x.ix.extract (h.reads.legFirst + q * ll) (h.reads.legFirst + q * ll + ll)).size = ll := by
+    rw [ByteArray.size_extract]
+    omega
+  have run := View.run_window h.reads.leg (X.ix.sub _ ll inside) (Nat.le_of_eq size.symm)
+  unfold legAt
+  simp only [Bind.bind, SolanaM.bind, load, ptr]
+  exact run
+
+/-- The id that market number `q` holds. -/
+theorem idAt_run (R : Rep h C room y base s a g d) (F : Fits h room) (G : Ready h C y) {q : Nat}
+    (lt : q < C.x.rest.length) :
+    loadU64 (AccountView.dataPtr (C.b.slotPtr (n + q))) h.reads.taker.accId s = .ok (h.idOf C.x.rest[q]) s := by
+  have mem := List.getElem_mem lt
+  have single := G.alone _ mem
+  have kept := R.kept _ mem
+  have word := (R.markets q lt single).2.word h.reads.taker.accId.toNat (by
+    rw [kept.1]
+    exact Nat.le_trans F.market.2.2.2 (R.fixed.sized _ mem single))
+  rw [UInt64.ofNat_toNat, kept.2] at word
+  exact congrArg (SvmStep.ok · s) word
+
+theorem topBody_run (u : TopUp lr σ π τ) (top : h.atEnd.topUp = some u) (F : Fits h room) (G : Ready h C y)
+    (R : Rep h C room y base s a g d) (P : Placed h C s) {q : Nat} (lt : q < C.x.rest.length) :
+    Matches (topBody u h (C.b.slotPtr (n + q)) (C.table h.reads.taker) (C.table h.reads.maker) C.run (UInt64.ofNat q) s)
+      (h.topBoth u C.x d (C.x.rest[q], q)) fun d' _ s' => Rep h C room y base s' a g d' ∧ Placed h C s' := by
+  have mem := List.getElem_mem lt
+  have single := G.alone _ mem
+  have X := R.fixed
+  have once : AccountView.requireNonDup (C.b.slotPtr (n + q)) h.reads.err s = .ok () s := by
+    rw [X.mark q lt, single]
+    rfl
+  have state : (C.run + 192).toNat = C.run.toNat + 192 := X.at_ 192 (by omega)
+  have stack := X.top
+  have small := stack_small
+  have few := F.state
+  have aboveT := (PassedWalk.data_bounds (b := C.b) R.taker.1).1
+  have aboveM := (PassedWalk.data_bounds (b := C.b) R.maker.1).1
+  unfold topBody topBoth
+  simp only [Bind.bind, SolanaM.bind, once, legAt_run X lt]
+  cases traded : h.traded C.x q with
+  | false =>
+    have no : (h.reads.size (h.legOf C.x q) != 0) = false := traded
+    simp only [no, Bool.false_eq_true, Bool.not_false, ite_false, ite_true]
+    exact ⟨(), s, rfl, R, P⟩
+  | true =>
+    have yes : (h.reads.size (h.legOf C.x q) != 0) = true := traded
+    simp only [yes, Bool.not_true, Bool.false_eq_true, ite_false, ite_true]
+    change Matches ((loadU64 (AccountView.dataPtr (C.b.slotPtr (n + q))) h.reads.taker.accId >>= _) s) _ _
+    rw [CheckedDispatch.bind_ok (idAt_run R F G lt)]
+    have first := topOne_run h u false (t := h.reads.taker) (h.idOf C.x.rest[q]) d.state R.taker.2
+      (by unfold OfferCall.Inside; rw [R.sizes.1]; exact G.taker.1) F.taker.shape F.taker.size.1 F.taker.size.2
+      (fun v => (F.topWords u top v).1) (by omega) (by omega) (X.keys q lt) R.state
+    refine Matches.bind first fun b _ s1 _ after => ?_
+    obtain ⟨t1, st1⟩ := b
+    obtain ⟨w1, size1, state1, only1⟩ := after
+    have W1 := only1.wrote (R.sizes.1.trans G.taker.2)
+    have maker1 := W1.other X few R.taker.1 (Ctx.decl_ne F.tables.1.symm) R.maker.1
+      (by rw [R.sizes.2, G.maker.2]; omega) R.maker.2
+    obtain ⟨R1, P1⟩ := R.wrote (d' := { d with taker := t1, state := st1 }) F G P W1 (Or.inl rfl) rfl rfl state1
+      ⟨R.taker.1, w1⟩ ⟨R.maker.1, maker1⟩ ⟨size1, rfl⟩
+    have second := topOne_run h u true (t := h.reads.maker) (h.idOf C.x.rest[q]) st1 R1.maker.2
+      (by unfold OfferCall.Inside; rw [R1.sizes.2]; exact G.maker.1) F.maker.shape F.maker.size.1 F.maker.size.2
+      (fun v => (F.topWords u top v).2) (by omega) (by omega) (R1.fixed.keys q lt) R1.state
+    have last : ∀ (b : ByteArray × σ) (s2 : SvmState), Window s2 (C.b.dataPtr (C.decl h.reads.maker.acc)) b.1 ∧
+        b.1.size = d.maker.size ∧ InMemory.read s2 (C.run + 192) = b.2 ∧
+        TopOnly σ s1 s2 (C.b.dataPtr (C.decl h.reads.maker.acc)) C.run d.maker.size →
+        Rep h C room y base s2 a g { d with taker := t1, maker := b.1, state := b.2 } ∧ Placed h C s2 := by
+      intro b s2 after
+      obtain ⟨w2, size2, state2, only2⟩ := after
+      have W2 := only2.wrote (R.sizes.2.trans G.maker.2)
+      have taker2 := W2.other R1.fixed few R.maker.1 (Ctx.decl_ne F.tables.1) R.taker.1
+        (by rw [size1, R.sizes.1, G.taker.2]; omega) w1
+      exact R1.wrote (d' := { d with taker := t1, maker := b.1, state := b.2 }) F G P1 W2 (Or.inr rfl) rfl rfl state2
+        ⟨R.taker.1, taker2⟩ ⟨R.maker.1, w2⟩ ⟨rfl, size2⟩
+    show Matches _ (h.topOne u true h.reads.maker d.maker st1 (h.idOf C.x.rest[q]) C.x.rest[q].key >>= _) _
+    cases model : h.topOne u true h.reads.maker d.maker st1 (h.idOf C.x.rest[q]) C.x.rest[q].key with
+    | error e =>
+      rw [model] at second
+      exact second
+    | ok b =>
+      rw [model] at second
+      obtain ⟨r, s2, ran, after⟩ := second
+      exact ⟨r, s2, ran, last b s2 after⟩
+
+/-! ## All markets -/
+
+theorem topLoop_run (u : TopUp lr σ π τ) (top : h.atEnd.topUp = some u) (F : Fits h room) (G : Ready h C y)
+    (most : C.x.rest.length ≤ 16) {loop : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit}
+    (is : Loop (topBody u h) loop) :
+    ∀ (m q : Nat) (s : SvmState) (d : Done σ), C.x.rest.length - q = m → q ≤ C.x.rest.length →
+      Rep h C room y base s a g d → Placed h C s →
+      Matches (loop (C.b.slotPtr (n + q)) (C.table h.reads.taker) (C.table h.reads.maker) C.run (UInt64.ofNat q) s)
+        (((C.x.rest.drop q).zipIdx q).foldlM (h.topBoth u C.x) d) fun d' _ s' =>
+          Rep h C room y base s' a g d' ∧ Placed h C s' := by
+  intro m
+  induction m with
+  | zero =>
+    intro q s d left le R P
+    have load : loadU64 C.run 16 s = .ok (UInt64.ofNat C.x.rest.length) s := congrArg (SvmStep.ok · s) R.fixed.count
+    rw [is, List.drop_eq_nil_of_le (by omega)]
+    refine ⟨(), s, ?_, R, P⟩
+    by_cases full : UInt64.ofNat q ≥ 16
+    · rw [ite_eq_left full]
+      rfl
+    · have done : UInt64.ofNat q ≥ UInt64.ofNat C.x.rest.length := by
+        rw [show q = C.x.rest.length by omega]
+        exact UInt64.le_refl _
+      rw [ite_eq_right full]
+      simp only [Bind.bind, SolanaM.bind, load, done, ite_true]
+      rfl
+  | succ m ih =>
+    intro q s d left le R P
+    have lt : q < C.x.rest.length := by omega
+    have at_q : (UInt64.ofNat q).toNat = q := UInt64.toNat_ofNat_of_lt' (show q < 2 ^ 64 by omega)
+    have at_n : (UInt64.ofNat C.x.rest.length).toNat = C.x.rest.length :=
+      UInt64.toNat_ofNat_of_lt' (show _ < 2 ^ 64 by omega)
+    have load : loadU64 C.run 16 s = .ok (UInt64.ofNat C.x.rest.length) s := congrArg (SvmStep.ok · s) R.fixed.count
+    have notFull : ¬ UInt64.ofNat q ≥ 16 := fun full => by
+      have := UInt64.le_iff_toNat_le.mp full
+      rw [at_q] at this
+      change 16 ≤ q at this
+      omega
+    have more : ¬ UInt64.ofNat q ≥ UInt64.ofNat C.x.rest.length := fun done => by
+      have := UInt64.le_iff_toNat_le.mp done
+      omega
+    have next : UInt64.ofNat q + 1 = UInt64.ofNat (q + 1) := UInt64.ofNat_add q 1 |>.symm
+    rw [is, ite_eq_right notFull, List.drop_eq_getElem_cons lt, List.zipIdx_cons, List.foldlM_cons]
+    simp only [Bind.bind, SolanaM.bind, load, more, ite_false]
+    refine Matches.bind (topBody_run u top F G R P lt) fun d1 _ s1 _ after => ?_
+    simp only [Bind.bind, SolanaM.bind, after.1.fixed.next q lt, next]
+    exact ih (q + 1) s1 d1 (by omega) lt after.1 after.2
+
+end
 end LeanSVM.Verify.OfferCall
