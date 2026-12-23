@@ -68,7 +68,9 @@ theorem zeros_bytes (ba : ByteArray) : ∀ (m : Nat), 8 * m ≤ ba.size → ba.s
       TypedRecord.applyWordsBytes_cons, TypedRecord.applyWordsBytes_nil,
       UInt64.toNat_ofNat_of_lt' (show 8 * m < 2 ^ 64 by omega)]
     by_cases here : 8 * m ≤ i
-    · rw [TypedRecord.read8_in _ _ _ _ ⟨here, by omega, by rw [applyWordsBytes_size]; omega⟩]
+    · rw [TypedRecord.read8_in _ _ _ _ ⟨here, by omega, by
+        rw [applyWordsBytes_size]
+        omega⟩]
       simp
     · rw [TypedRecord.read8_out _ _ _ _ (by omega)]
       exact zeros_bytes ba m (by omega) small i (by omega)
@@ -296,7 +298,9 @@ theorem run_toNat {size : Nat} (le : size ≤ 4096) :
     let run : Ptr := STACK_MEM_HI - 40 - ((UInt64.ofNat size + 7) &&& 0xFFFFFFFFFFFFFFF8)
     run.toNat + size + 40 ≤ STACK_MEM_HI.toNat ∧ STACK_MEM_HI.toNat ≤ run.toNat + size + 48 := by
   intro run
-  have val : (UInt64.ofNat size).toNat = size := UInt64.toNat_ofNat_of_lt' (by change size < 2 ^ 64; omega)
+  have val : (UInt64.ofNat size).toNat = size := UInt64.toNat_ofNat_of_lt' (by
+      change size < 2 ^ 64
+      omega)
   have al : ((UInt64.ofNat size + 7) &&& 0xFFFFFFFFFFFFFFF8).toNat = (size + 7) / 8 * 8 := by
     rw [align8Mask_toNat, UInt64.toNat_add, val]
     change (size + 7) % 2 ^ 64 / 8 * 8 = _
@@ -381,7 +385,9 @@ theorem framed_start (slot : Fin n → AccountView) (pidPtr ixPtr : Ptr) (count 
       ∀ f ∈ keyWords slot refs (UInt64.ofNat from_), 64 ≤ f.1.toNat ∧ f.1.toNat + 8 ≤ 96 := by
     intro refs
     induction refs with
-    | nil => intro _ _ _ f m; cases m
+    | nil =>
+      intro _ _ _ f m
+      cases m
     | cons r rest ih =>
       intro from_ le lo f m
       simp only [List.length_cons] at le
@@ -397,10 +403,13 @@ theorem framed_start (slot : Fin n → AccountView) (pidPtr ixPtr : Ptr) (count 
     intro f m
     rcases List.mem_append.mp m with m | m
     · simp only [hdr, List.mem_cons, List.not_mem_nil, or_false] at m
-      rcases m with rfl | rfl | rfl | rfl <;> simp
+      rcases m with rfl | rfl | rfl | rfl
+      all_goals simp
     · have := keysIn f m
       omega
-  have hdrFits : Contract.Fits (stackSize h) (hdr ++ kw) := fun f m => by have := hdrAt f m; omega
+  have hdrFits : Contract.Fits (stackSize h) (hdr ++ kw) := fun f m => by
+      have := hdrAt f m
+      omega
   have cz := changes_writes run (stackSize h) fit zeroes zeroFits w'
   have ck := changes_writes run (stackSize h) fit (hdr ++ kw) hdrFits z
   -- the two values written by their types
@@ -467,18 +476,34 @@ theorem framed_start (slot : Fin n → AccountView) (pidPtr ixPtr : Ptr) (count 
     have base : Window w' run (readByteArray w' run (stackSize h)) := window_self _ _ _ fit
     have size : (readByteArray w' run (stackSize h)).size = stackSize h := readByteArray_size ..
     have zWindow : Window z run (applyWordsBytes (readByteArray w' run (stackSize h)) zeroes) := by
-      refine ⟨by rw [applyWordsBytes_size, size]; exact fit, ?_⟩
+      refine ⟨by
+          rw [applyWordsBytes_size, size]
+          exact fit, ?_⟩
       rw [applyWordsBytes_size]
-      exact DslCreateRecord.writeWords_read zeroes w' _ base.fit (by rw [size]; exact zeroFits) base.held
+      exact DslCreateRecord.writeWords_read zeroes w' _ base.fit (by
+          rw [size]
+          exact zeroFits) base.held
     have kWindow : Window k run (applyWordsBytes (applyWordsBytes (readByteArray w' run (stackSize h)) zeroes)
         (hdr ++ kw)) := by
-      refine ⟨by rw [applyWordsBytes_size, applyWordsBytes_size, size]; exact fit, ?_⟩
+      refine ⟨by
+          rw [applyWordsBytes_size, applyWordsBytes_size, size]
+          exact fit, ?_⟩
       rw [applyWordsBytes_size]
       exact DslCreateRecord.writeWords_read (hdr ++ kw) z _ zWindow.fit
-        (by rw [applyWordsBytes_size, size]; exact hdrFits) zWindow.held
-    rw [kWindow.byte (o + i) (by rw [applyWordsBytes_size, applyWordsBytes_size, size]; omega),
-      TypedRecord.read8_miss _ _ _ (fun f m => by have := hdrAt f m; omega)]
-    exact zeros_bytes _ (stackSize h / 8) (by rw [size]; omega) (by rw [size]; omega) _ (by omega)
+        (by
+            rw [applyWordsBytes_size, size]
+            exact hdrFits) zWindow.held
+    rw [kWindow.byte (o + i) (by
+        rw [applyWordsBytes_size, applyWordsBytes_size, size]
+        omega),
+      TypedRecord.read8_miss _ _ _ (fun f m => by
+          have := hdrAt f m
+          omega)]
+    exact zeros_bytes _ (stackSize h / 8) (by
+        rw [size]
+        omega) (by
+            rw [size]
+            omega) _ (by omega)
   · refine (InMemory.read_local _ (InMemory.write k (run + 96) a) _ (by omega) fun x lo hi' => ?_).trans
       (InMemory.read_write _ _ _ (by omega))
     exact c2.mem x (by omega)
@@ -491,7 +516,9 @@ theorem data_end (b : TxSlotBundle c ms sg ix pid ms.length) {j : Fin ms.length}
     (b.dataPtr j).toNat + (b.acct j).data.size ≤ b.ixSlice.ptr.toNat := by
   have info := b.slot_info full
   have lim := info.2.1
-  have specLt : j.val < b.specs.length := by rw [TxSlotBundle.specs, txAccSpecs_length]; exact j.isLt
+  have specLt : j.val < b.specs.length := by
+      rw [TxSlotBundle.specs, txAccSpecs_length]
+      exact j.isLt
   have nd : (b.specs[j.val]'specLt).isDup = false := b.hNonDup j full
   have valid := b.validInput.slotsValid j.val specLt
   unfold ValidAccSlot at valid
@@ -520,7 +547,9 @@ theorem data_end (b : TxSlotBundle c ms sg ix pid ms.length) {j : Fin ms.length}
     have no := b.validInput.noWrap
     change (afterAccsPtr ACC_MEM_LO b.specs + 8).toNat = _
     rw [u64_add_toNat_noWrap (show (afterAccsPtr ACC_MEM_LO b.specs).toNat + (8 : UInt64).toNat < 2 ^ 64 by
-      rw [after]; change _ + 8 < _; omega), after]
+      rw [after]
+      change _ + 8 < _
+      omega), after]
     rfl
   omega
 
@@ -539,14 +568,18 @@ theorem input_clear (b : TxSlotBundle c ms sg ix pid ms.length) :
       UInt64.toNat_ofNat_of_lt' (show ix.size < 2 ^ 64 by omega)
     change (afterAccsPtr ACC_MEM_LO b.specs + 8).toNat + _ + _ < _
     rw [u64_add_toNat_noWrap (show (afterAccsPtr ACC_MEM_LO b.specs).toNat + (8 : UInt64).toNat < 2 ^ 64 by
-      rw [after]; change _ + 8 < _; omega), after]
+      rw [after]
+      change _ + 8 < _
+      omega), after]
     change _ + 8 + _ + _ < _
     omega
   have pidAt : b.progIdPtr.toNat = b.ixSlice.ptr.toNat + ix.size := by
     have len_ : (UInt64.ofNat ix.size).toNat = ix.size :=
       UInt64.toNat_ofNat_of_lt' (show ix.size < 2 ^ 64 by omega)
     change (b.ixSlice.ptr + UInt64.ofNat ix.size).toNat = _
-    rw [u64_add_toNat_noWrap (by rw [len_]; omega), len_]
+    rw [u64_add_toNat_noWrap (by
+        rw [len_]
+        omega), len_]
   have outside : ∀ x : Ptr, b.ixSlice.ptr.toNat ≤ x.toNat → ¬ PassedWalk.DataRegion b x := by
     rintro x le ⟨j, full, inside⟩
     have := data_end b full
@@ -635,7 +668,11 @@ theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     have val : (run + UInt64.ofNat o).toNat = run.toNat + o := u64_add_ofNat_toNat_noWrap (by omega)
     have win : Window s (run + UInt64.ofNat o) (zeros 8) := by
       have size : (zeros 8).size = 8 := rfl
-      exact ⟨by rw [size, val]; omega, by rw [size]; exact z⟩
+      exact ⟨by
+          rw [size, val]
+          omega, by
+              rw [size]
+              exact z⟩
     have word := win.word 0 (by decide)
     rw [show run + UInt64.ofNat o + UInt64.ofNat 0 = run + UInt64.ofNat o from UInt64.add_zero _] at word
     rw [word]
@@ -646,7 +683,9 @@ theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
   have places : 384 + h.asks.headSize + maxOffers * h.asks.offerSize = zeroAt h := rfl
   have fixed : Fixed h C room s := by
     refine
-      { onStack := by change run.toNat + _ + _ ≤ _; omega
+      { onStack := by
+          change run.toNat + _ + _ ≤ _
+          omega
         passed := fun p lt => ?_
         keys := fun p lt nd => ((passedAt p lt).2.1 nd).key
         mark := fun p lt => (passedAt p lt).1
@@ -665,7 +704,11 @@ theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     · have eq := PassedWalk.passed_get (c := c) (ms := ms) (sg := sg) (n := n) (k := p) lt
       change (trailingEntries c ms sg n)[p].key = _ ∧ ((trailingEntries c ms sg n)[p].dup = false → _ ∧
         (trailingEntries c ms sg n)[p].acct = _)
-      refine ⟨by rw [eq]; rfl, fun nd => ⟨?_, by rw [eq]; rfl⟩⟩
+      refine ⟨by
+          rw [eq]
+          rfl, fun nd => ⟨?_, by
+              rw [eq]
+              rfl⟩⟩
       exact PassedWalk.passed_full (pid := pid) bounds lt nd
     · refine zero (zeroAt h) lr zeroSize (Or.inr (Or.inr ?_))
       unfold zeroAt
