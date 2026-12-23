@@ -447,7 +447,8 @@ theorem splCall_run_fwd_v1 {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {
     · intro _ _ _
       rw [plain]
     · rw [wide]
-      exact (cpiPolicyNested_of_agave (token2022CpiHandler_satisfies_cpiPolicyAgave pid)).1
+      exact fun mem inv known => (token2022CpiHandler_satisfies_cpiPolicyAgave pid).1 mem inv
+        (known.elim (fun k => Or.inr k.1) (fun k => Or.inl k.1))
   refine splCall_run_fwd_v1_of_facts spl b idx agrees hPre hCaller hPriv hOrig hTxOk hBaseNone hUnlinked hSpLo hSpHi
     hNd hNodup4 hCleanSrc hCleanDst hCleanMint hSrcWr hDstWr hChain.tokKey ?_ hChain.authLenMax hChain.pdaOk hAuthSig
   exact {

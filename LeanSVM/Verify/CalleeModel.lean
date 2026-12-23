@@ -41,26 +41,6 @@ private theorem bytes_length (mem : UInt64 → UInt8) : ∀ (n : Nat) (p : UInt6
   | 0, _ => rfl
   | n + 1, p => congrArg (· + 1) (bytes_length mem n (p + 1))
 
-/-- Every call that `defaultCpiHandler` does not know fails. -/
-theorem defaultCpiHandler_other_fails {mem : UInt64 → UInt8} {inv : CpiInvocation} (other : ¬ IsModelledCall mem inv) :
-    (defaultCpiHandler mem inv).1 = 1 := by
-  by_cases builtin : isSplTokenV1Inv mem inv ∨ isSystemProgInv mem inv
-  · exact defaultCpiHandler_unmodelled_fails builtin other
-  have system : ((memReadU64 mem inv.progKeyPtr ||| memReadU64 mem (inv.progKeyPtr + 8) |||
-      memReadU64 mem (inv.progKeyPtr + 16) ||| memReadU64 mem (inv.progKeyPtr + 24)) == 0) = false :=
-    Bool.eq_false_iff.mpr fun yes => builtin (Or.inr yes)
-  have spl : (memReadU64 mem inv.progKeyPtr == 0x93a165d7e1f6dd06 &&
-      memReadU64 mem (inv.progKeyPtr + 8) == 0xac79ebce46e1cbd9 &&
-      memReadU64 mem (inv.progKeyPtr + 16) == 0x91375b5fed85b41c &&
-      memReadU64 mem (inv.progKeyPtr + 24) == 0xa900ff7e85f58c3a) = false := by
-    refine Bool.eq_false_iff.mpr fun yes => builtin (Or.inl ?_)
-    simp only [Bool.and_eq_true, beq_iff_eq] at yes
-    exact ⟨yes.1.1.1, yes.1.1.2, yes.1.2, yes.2⟩
-  unfold defaultCpiHandler
-  split
-  · rfl
-  simp only [system, spl, Bool.false_eq_true, ↓reduceIte]
-
 theorem calleeModel_policy {program : Pubkey} {answer : CalleeAnswer} (only : OnlyOwnData program answer)
     (notSystem : program ≠ systemProgId) (notToken : program ≠ splTokenProgId) (pid : Pubkey) :
     CpiPolicyNested pid (calleeModel program answer) := by
@@ -105,12 +85,15 @@ theorem calleeModel_policy {program : Pubkey} {answer : CalleeAnswer} (only : On
           CpiOwnerBytes info x := fun info x inside =>
         Or.inl ⟨inside.1, Nat.lt_of_lt_of_le inside.2 (by omega)⟩
       refine ⟨fun x free => same x fun info listed writes mine inside => ?_,
-        fun info _ _ _ clear _ _ => ?_, fun high x low _ => same x fun info listed _ _ inside => ?_⟩
+        fun info _ _ _ clear _ _ => ?_, fun high x low _ => same x fun info listed _ _ inside => ?_,
+        fun info listed _ notOurs ours apart _ => absurd (ownedByProg_of_owner_kept ?_ ours) notOurs⟩
       · exact (free info listed writes).2 (foreign info mine) (data info x inside)
       · refine Nat.le_of_eq (congrArg UInt64.toNat (CpiCommitAuto.memReadU64_eq_of_8bytes fun k small => ?_))
         exact (same _ fun other listed writes mine inside =>
           clear other listed writes (foreign other mine) k small (data other _ inside)).symm
       · exact Nat.lt_irrefl _ (Nat.lt_of_lt_of_le low (Nat.le_trans (high info listed).2.1 inside.1))
+      · exact fun k small => same _ fun other member writes _ inside =>
+          apart other member writes k small ⟨inside.1, Nat.lt_of_lt_of_le inside.2 (by omega)⟩
   · rw [ite_eq_right called] at run
     have fails := defaultCpiHandler_other_fails other
     rw [run] at fails

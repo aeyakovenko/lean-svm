@@ -45,7 +45,8 @@ theorem callee_policy (pid : Pubkey) : CpiPolicyNested pid callee := by
   unfold callee at run
   split at run
   · cases run
-    exact ⟨fun _ _ => rfl, fun _ _ _ _ _ _ _ => Nat.le_refl _, fun _ _ _ _ => rfl⟩
+    exact ⟨fun _ _ => rfl, fun _ _ _ _ _ _ _ => Nat.le_refl _, fun _ _ _ _ => rfl,
+      fun _ _ _ notOurs ours _ _ => absurd ours notOurs⟩
   · exfalso
     have fails : (defaultCpiHandler mem inv).1 = 1 := by
       by_cases builtin : isSplTokenV1Inv mem inv ∨ isSystemProgInv mem inv

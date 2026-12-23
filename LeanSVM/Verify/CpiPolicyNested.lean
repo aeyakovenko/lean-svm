@@ -1,4 +1,5 @@
 import LeanSVM.Verify.ChainExt
+import LeanSVM.Verify.CpiCommitted
 
 /-!
 # What a called program may change, when it calls further programs (`lean-svm#185`)
@@ -30,6 +31,21 @@ instance (mem : UInt64 → UInt8) (inv : CpiInvocation) : Decidable (isSystemPro
 def OwnedByProg (progId : Pubkey) (mem : UInt64 → UInt8) (info : CpiAccountInfo) : Prop :=
   memReadU64 mem info.ownerPtr = progId.w0 ∧ memReadU64 mem (info.ownerPtr + 8) = progId.w1 ∧
   memReadU64 mem (info.ownerPtr + 16) = progId.w2 ∧ memReadU64 mem (info.ownerPtr + 24) = progId.w3
+
+/-- An account whose 32 owner bytes are as before was ours before if it is ours now. -/
+theorem ownedByProg_of_owner_kept {progId : Pubkey} {mem mem' : UInt64 → UInt8} {info : CpiAccountInfo}
+    (same : ∀ k : Nat, k < 32 → mem' (info.ownerPtr + UInt64.ofNat k) = mem (info.ownerPtr + UInt64.ofNat k))
+    (owned : OwnedByProg progId mem' info) : OwnedByProg progId mem info := by
+  have word (j : Nat) (fits : j + 8 ≤ 32) :
+      memReadU64 mem' (info.ownerPtr + UInt64.ofNat j) = memReadU64 mem (info.ownerPtr + UInt64.ofNat j) := by
+    refine CpiCommitted.word_eq fun k small => ?_
+    rw [UInt64.add_assoc, ← UInt64.ofNat_add]
+    exact same (j + k) (by omega)
+  have first := word 0 (by omega)
+  simp only [show UInt64.ofNat 0 = 0 from rfl, UInt64.add_zero] at first
+  obtain ⟨o0, o1, o2, o3⟩ := owned
+  exact ⟨first ▸ o0, (word 8 (by omega)).symm.trans o1, (word 16 (by omega)).symm.trans o2,
+    (word 24 (by omega)).symm.trans o3⟩
 
 /-- The bytes of a passed account that only its owner changes: data (with room to grow), both copies of the
     data length, and the owner. -/
@@ -76,7 +92,19 @@ theorem defaultCpiHandler_unmodelled_fails {mem : UInt64 → UInt8} {inv : CpiIn
     SPL Token instructions outside those lists included, on success:
     * changes only accounts passed as writable: their lamports, and if `progId` does not own them also their
       data, data length and owner,
-    * does not take lamports from an account `progId` owns.
+    * does not take lamports from an account `progId` owns,
+    * an account that the called program (or one that it calls) hands over to `progId` arrives with zeroed data.
+
+    The last line, Agave 4.4.1: `set_owner` (`solana-transaction-context`, `src/instruction_accounts.rs`, lines
+    91-111) demands that the running program owns the account, that it is writable and that `is_zeroed(data)`.
+    `solana-program-runtime` calls it when a program returns (`src/serialization.rs`, line 693, after data and
+    length were applied) and when it enters a nested call (`src/cpi.rs`, line 1139, `update_callee_account`).
+    Under direct mapping `is_zeroed` reads the real account data. After the handover only `progId` may write or
+    resize, and `progId` is not entered again: `src/invoke_context.rs`, line 266, refuses `progId -> B -> ... ->
+    progId`. The premise on `ownerPtr` says that the owner word lies in the data of no passed account, which holds
+    for serialized accounts. The two copies of the data length are equal before the call for serialized accounts
+    (`cpiDataLensValid`); after it `update_caller_account` (`src/cpi.rs`, lines 1226-1263) writes both if the length
+    changed and neither if not.
     Calls of `progId` to itself are not constrained. -/
 def CpiPolicyNested (progId : Pubkey) (h : VerifyCpiHandler) : Prop :=
   (∀ mem inv, IsModelledCall mem inv → h mem inv = defaultCpiHandler mem inv) ∧
@@ -100,7 +128,15 @@ def CpiPolicyNested (progId : Pubkey) (h : VerifyCpiHandler) : Prop :=
       ∀ x : UInt64, x.toNat < ACC_MEM_LO.toNat →
         (∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true → ¬ OwnedByProg progId mem info →
           ¬ inSpan (info.infoPtr + 16) 8 x) →
-        mem' x = mem x))
+        mem' x = mem x) ∧
+    (∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true → ¬ OwnedByProg progId mem info →
+      OwnedByProg progId mem' info →
+      (∀ other ∈ inv.infos, cpiMetaAllowsWrite mem inv other = true → ∀ k : Nat, k < 32 →
+        ¬ inSpanNat other.dataPtr (other.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)
+          (info.ownerPtr + UInt64.ofNat k)) →
+      memReadU64 mem (info.infoPtr + 16) = memReadU64 mem (info.lamportsPtr + 8) →
+      memReadU64 mem' (info.infoPtr + 16) = memReadU64 mem' (info.lamportsPtr + 8) ∧
+      memAllZero mem' info.dataPtr (memReadU64 mem' (info.lamportsPtr + 8)).toNat = true))
 
 /-- A call of the token program with a modelled instruction is answered as Solana's token program answers it. -/
 theorem CpiPolicyNested.token_call {progId : Pubkey} {h : VerifyCpiHandler} (policy : CpiPolicyNested progId h)
@@ -120,8 +156,40 @@ def PinnedUnlinked (linked : List (List UInt8)) : Prop :=
 
 theorem unlinked_nil : PinnedUnlinked [] := ⟨List.not_mem_nil, List.not_mem_nil⟩
 
-/-- Every handler that the rule for a callee without calls allows is allowed here. -/
-theorem cpiPolicyNested_of_agave {progId : Pubkey} {h : VerifyCpiHandler} (old : CpiPolicyAgave progId h) :
+/-- Every call that `defaultCpiHandler` does not know fails. -/
+theorem defaultCpiHandler_other_fails {mem : UInt64 → UInt8} {inv : CpiInvocation} (other : ¬ IsModelledCall mem inv) :
+    (defaultCpiHandler mem inv).1 = 1 := by
+  by_cases builtin : isSplTokenV1Inv mem inv ∨ isSystemProgInv mem inv
+  · exact defaultCpiHandler_unmodelled_fails builtin other
+  have system : ((memReadU64 mem inv.progKeyPtr ||| memReadU64 mem (inv.progKeyPtr + 8) |||
+      memReadU64 mem (inv.progKeyPtr + 16) ||| memReadU64 mem (inv.progKeyPtr + 24)) == 0) = false :=
+    Bool.eq_false_iff.mpr fun yes => builtin (Or.inr yes)
+  have spl : (memReadU64 mem inv.progKeyPtr == 0x93a165d7e1f6dd06 &&
+      memReadU64 mem (inv.progKeyPtr + 8) == 0xac79ebce46e1cbd9 &&
+      memReadU64 mem (inv.progKeyPtr + 16) == 0x91375b5fed85b41c &&
+      memReadU64 mem (inv.progKeyPtr + 24) == 0xa900ff7e85f58c3a) = false := by
+    refine Bool.eq_false_iff.mpr fun yes => builtin (Or.inl ?_)
+    simp only [Bool.and_eq_true, beq_iff_eq] at yes
+    exact ⟨yes.1.1.1, yes.1.1.2, yes.1.2, yes.2⟩
+  unfold defaultCpiHandler
+  split
+  · rfl
+  simp only [system, spl, Bool.false_eq_true, ↓reduceIte]
+
+/-- Every handler that the rule for a callee without calls allows is allowed here.
+
+    `CpiPolicyAgave` alone is not enough: it asks for zero data before the call and lets the called program fill the
+    data of an account it owns and assign it in the same call. -/
+theorem cpiPolicyNested_of_agave {progId : Pubkey} {h : VerifyCpiHandler} (old : CpiPolicyAgave progId h)
+    (zeroed : ∀ mem mem' inv, ¬ IsModelledCall mem inv → ¬ isProgInv progId mem inv → h mem inv = (0, mem') →
+      ∀ info ∈ inv.infos, cpiMetaAllowsWrite mem inv info = true → ¬ OwnedByProg progId mem info →
+      OwnedByProg progId mem' info →
+      (∀ other ∈ inv.infos, cpiMetaAllowsWrite mem inv other = true → ∀ k : Nat, k < 32 →
+        ¬ inSpanNat other.dataPtr (other.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)
+          (info.ownerPtr + UInt64.ofNat k)) →
+      memReadU64 mem (info.infoPtr + 16) = memReadU64 mem (info.lamportsPtr + 8) →
+      memReadU64 mem' (info.infoPtr + 16) = memReadU64 mem' (info.lamportsPtr + 8) ∧
+      memAllZero mem' info.dataPtr (memReadU64 mem' (info.lamportsPtr + 8)).toNat = true) :
     CpiPolicyNested progId h := by
   refine ⟨fun mem inv known => old.1 mem inv ?_, fun mem mem' inv other self run => ?_⟩
   · exact known.elim (fun k => Or.inr k.1) (fun k => Or.inl k.1)
@@ -137,7 +205,7 @@ theorem cpiPolicyNested_of_agave {progId : Pubkey} {h : VerifyCpiHandler} (old :
     intro info callee owned
     rw [progOwned_not_calleeOwned self owned] at callee
     cases callee
-  refine ⟨?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, zeroed mem mem' inv other self run⟩
   · intro x outside
     refine frame x ?_ ?_ ?_ ?_
     · intro info member writable callee span
@@ -164,6 +232,9 @@ theorem cpiPolicyNested_of_agave {progId : Pubkey} {h : VerifyCpiHandler} (old :
 
 theorem defaultCpiHandler_satisfies_cpiPolicyNested (progId : Pubkey) :
     CpiPolicyNested progId defaultCpiHandler :=
-  cpiPolicyNested_of_agave (defaultCpiHandler_satisfies_cpiPolicyAgave progId)
+  cpiPolicyNested_of_agave (defaultCpiHandler_satisfies_cpiPolicyAgave progId) fun mem mem' inv other _ run => by
+    have fails := defaultCpiHandler_other_fails other
+    rw [run] at fails
+    exact absurd (show (0 : UInt64) = 1 from fails) (by decide)
 
 end LeanSVM.Verify

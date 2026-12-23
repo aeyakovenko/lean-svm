@@ -38,7 +38,8 @@ theorem othersAccept_allowed (progId : Pubkey) : CpiPolicyNested progId othersAc
     exact absurd (show (0 : UInt64) = 1 from fails) (by decide)
   simp only [othersAccept, builtin, ↓reduceIte, Prod.mk.injEq, true_and] at run
   subst run
-  exact ⟨fun _ _ => rfl, fun _ _ _ _ _ _ _ => Nat.le_refl _, fun _ _ _ _ => rfl⟩
+  exact ⟨fun _ _ => rfl, fun _ _ _ _ _ _ _ => Nat.le_refl _, fun _ _ _ _ => rfl,
+    fun _ _ _ notOurs ours _ _ => absurd ours notOurs⟩
 
 def otherKey : Pubkey := ⟨6, 0, 0, 0⟩
 

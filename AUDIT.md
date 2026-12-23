@@ -168,6 +168,11 @@ rather than formal proof:
      `TransferFeeAmount` fee withholding and `InitializeAccount3` extension initialization (lines 1468+); other
      Token-2022 extensions (e.g., `TransferHook`, confidential transfers) and SPL multisig authorities remain
      unmodeled.
+   - What a called program that nobody has described may do
+     ([`CpiPolicyNested`](LeanSVM/Verify/CpiPolicyNested.lean), assumed of the handler in every `EntryStep`): it
+     changes only accounts passed as writable, takes no lamports from an account of the calling program, and an
+     account that it (or a program it calls) hands over to the calling program arrives with zeroed data. The last
+     rule is `set_owner` in Agave 4.4.1; the docstring names the source lines.
    - Compiled-IR read-bounds VC (`lean-svm#136`): `checkDataLenBounds` runs in `certify` / `--certify`
      (status line; `--require-read-bounds` makes rejection fatal) and is emitted by `--dump-cert`.
      [`LeanSVM/Svm/ChainExt.lean`](LeanSVM/Svm/ChainExt.lean) pairs it with `ChainRefines`. It is an IR-level

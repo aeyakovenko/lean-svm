@@ -49,7 +49,7 @@ theorem writesForeign_allowed (progId : Pubkey) : CpiPolicyNested progId (writes
   have sys : ¬ isSystemProgInv mem inv := fun h => builtin (Or.inr h)
   simp only [writesForeign, spl, sys, or_self, ↓reduceIte, Prod.mk.injEq, true_and] at run
   subst run
-  refine ⟨?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, fun info _ _ notOurs ours apart _ => absurd (ownedByProg_of_owner_kept ?_ ours) notOurs⟩
   · intro x outside
     refine ite_eq_right fun ⟨info, member, writable, foreign, at_, _⟩ => ?_
     exact (outside info member writable).2 foreign (at_ ▸ dataPtr_in_span info)
@@ -62,6 +62,11 @@ theorem writesForeign_allowed (progId : Pubkey) : CpiPolicyNested progId (writes
     refine ite_eq_right fun ⟨info, _, _, _, at_, above⟩ => ?_
     subst at_
     omega
+  · intro k small
+    refine ite_eq_right fun ⟨other, member, writable, _, at_, _⟩ => ?_
+    exact apart other member writable k small (at_ ▸ ⟨Nat.le_refl _, by
+      have : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := by decide
+      omega⟩)
 
 /-! ### One concrete call -/
 
@@ -215,6 +220,143 @@ theorem entry_changes_token :
       exact ⟨call, none ▸ shape, program⟩
     exact ⟨_, _, .ours (linked := [pubkeyToBytes calleeId]) (returns := fun _ _ => none)
       (writesForeign_allowed progId) signed bounds unlinked run rfl, one, by decide +kernel, changed⟩
+
+/-! ### A callee that hands an account over
+
+Allowed when the account's data is zero, excluded when it is not. -/
+
+/-- As `account`, with the owner word past the room that the data has to grow. -/
+def roomy : CpiAccountInfo := { account with ownerPtr := 0x400006000 }
+
+def handing : CpiInvocation := { call with infos := [roomy] }
+
+/-- The data length, both copies, is 1. The data byte is 0. -/
+def zeroed : UInt64 → UInt8 := fun a => if a = 0x400001008 ∨ a = 0x400004010 then 1 else mem a
+
+/-- The same account with data. -/
+def filled : UInt64 → UInt8 := fun a => if a = 0x400002000 then 7 else zeroed a
+
+/-- Writes `progId` into the account's owner word. -/
+def give (m : UInt64 → UInt8) : UInt64 → UInt8 := fun x =>
+  if x - roomy.ownerPtr < 32 then (if x = roomy.ownerPtr then 9 else 0) else m x
+
+def Hands (m : UInt64 → UInt8) (inv : CpiInvocation) : Prop :=
+  inv = handing ∧ cpiMetaAllowsWrite m handing roomy = true ∧ ¬ OwnedByProg progId m roomy ∧
+    memReadU64 m (roomy.lamportsPtr + 8) = 1 ∧ m roomy.dataPtr = 0
+
+open Classical in
+noncomputable def handsOver : VerifyCpiHandler := fun m inv =>
+  if IsModelledCall m inv then defaultCpiHandler m inv
+  else if Hands m inv then (0, give m) else (1, m)
+
+private theorem give_away (m : UInt64 → UInt8) {x : UInt64} (away : ¬ inSpan roomy.ownerPtr 32 x) :
+    give m x = m x := by
+  refine ite_eq_right fun (near : x - roomy.ownerPtr < 32) => absurd ?_ away
+  have at_ : roomy.ownerPtr.toNat = 0x400006000 := by decide
+  have h32 : (32 : UInt64).toNat = 32 := rfl
+  rw [UInt64.lt_iff_toNat_lt, UInt64.toNat_sub, at_, h32] at near
+  have := x.toNat_lt
+  unfold inSpan
+  omega
+
+private theorem give_word (m : UInt64 → UInt8) (p : UInt64) (away : p.toNat + 8 ≤ roomy.ownerPtr.toNat) :
+    memReadU64 (give m) p = memReadU64 m p := by
+  refine CpiCommitted.word_eq fun k small => give_away m fun inside => ?_
+  have : roomy.ownerPtr.toNat = 0x400006000 := by decide
+  have : (32 : UInt64).toNat = 32 := rfl
+  have : (p + UInt64.ofNat k).toNat ≤ p.toNat + k := by
+    rw [UInt64.toNat_add, UInt64.toNat_ofNat_of_lt' (by omega : k < 2 ^ 64)]
+    exact Nat.mod_le _ _
+  unfold inSpan at inside
+  omega
+
+theorem handsOver_allowed : CpiPolicyNested progId handsOver := by
+  refine ⟨fun m inv known => by simp [handsOver, known], fun m m' inv other _ run => ?_⟩
+  simp only [handsOver, other, ↓reduceIte] at run
+  split at run
+  case isFalse => cases run
+  case isTrue hands =>
+  obtain ⟨rfl, writable, notOurs, length, clean⟩ := hands
+  cases run
+  have alone : ∀ info ∈ handing.infos, info = roomy := fun info member => List.mem_singleton.mp member
+  have at_ : roomy.ownerPtr.toNat = 0x400006000 := by decide
+  have h32 : (32 : UInt64).toNat = 32 := rfl
+  refine ⟨?_, ?_, ?_, ?_⟩
+  · intro x outside
+    refine give_away m fun inside => ?_
+    exact ((outside roomy (List.mem_singleton.mpr rfl) writable).2 notOurs) (Or.inr (Or.inr (Or.inr inside)))
+  · intro info member _ owned
+    rw [alone info member] at owned
+    exact absurd owned notOurs
+  · intro _ x low _
+    refine give_away m fun inside => ?_
+    have : ACC_MEM_LO.toNat = 0x400000000 := by decide
+    unfold inSpan at inside
+    omega
+  · intro info member _ _ _ _ same
+    rw [alone info member] at same ⊢
+    have lengthAt : (roomy.lamportsPtr + 8).toNat + 8 ≤ roomy.ownerPtr.toNat := by decide
+    have kept := (give_word m _ lengthAt).trans length
+    have data : give m roomy.dataPtr = 0 := by
+      refine (give_away m fun inside => ?_).trans clean
+      have : roomy.dataPtr.toNat = 0x400002000 := by decide
+      unfold inSpan at inside
+      omega
+    have info16 : memReadU64 (give m) (roomy.infoPtr + 16) = memReadU64 (give m) (roomy.lamportsPtr + 8) := by
+      have far : ∀ k : Nat, k < 8 → give m (roomy.infoPtr + 16 + UInt64.ofNat k) =
+          m (roomy.infoPtr + 16 + UInt64.ofNat k) := fun k small => give_away m fun inside => by
+        have : (roomy.infoPtr + 16 + UInt64.ofNat k).toNat = 0x400004010 + k := by
+          rw [UInt64.toNat_add, UInt64.toNat_ofNat_of_lt' (by omega : k < 2 ^ 64),
+            show (roomy.infoPtr + 16).toNat = 0x400004010 by decide]
+          omega
+        unfold inSpan at inside
+        omega
+      rw [CpiCommitted.word_eq far, give_word m _ lengthAt]
+      exact same
+    refine ⟨info16, ?_⟩
+    rw [kept]
+    simp [memAllZero, data]
+
+theorem zeroed_handed_over :
+    ∃ after, handsOver zeroed handing = (0, after) ∧ OwnedByProg progId after roomy ∧
+      ¬ OwnedByProg progId zeroed roomy := by
+  have unmodelled : ¬ IsModelledCall zeroed handing := fun known => by
+    rcases known with ⟨system, -⟩ | ⟨spl, -⟩
+    · exact absurd system (by unfold isSystemProgInv; decide)
+    · exact absurd spl (by unfold isSplTokenV1Inv; decide)
+  have hands : Hands zeroed handing := ⟨rfl, by decide, by decide, by decide, by decide⟩
+  refine ⟨give zeroed, ?_, by decide +kernel, by decide +kernel⟩
+  simp [handsOver, unmodelled, hands]
+
+/-- No allowed handler hands the filled account over and leaves its data. -/
+theorem filled_not_handed_over (h : VerifyCpiHandler) (after : UInt64 → UInt8)
+    (run : h filled handing = (0, after)) (ours : OwnedByProg progId after roomy)
+    (data : after roomy.dataPtr = 7) (length : memReadU64 after (roomy.lamportsPtr + 8) = 1) :
+    ¬ CpiPolicyNested progId h := by
+  intro allowed
+  have unmodelled : ¬ IsModelledCall filled handing := fun known => by
+    rcases known with ⟨system, -⟩ | ⟨spl, -⟩
+    · exact absurd system (by unfold isSystemProgInv; decide)
+    · exact absurd spl (by unfold isSplTokenV1Inv; decide)
+  have self : ¬ isProgInv progId filled handing := by
+    unfold isProgInv
+    decide
+  have clause := (allowed.2 filled after handing unmodelled self run).2.2.2 roomy (List.mem_singleton.mpr rfl)
+    (by decide) (by decide) ours ?_ (by decide)
+  · rw [length] at clause
+    have zero := clause.2
+    simp [memAllZero, data] at zero
+  · intro other member _ k small inside
+    rw [List.mem_singleton.mp member] at inside
+    have : roomy.dataPtr.toNat = 0x400002000 := by decide
+    have : roomy.dataLen.toNat = 1 := by decide
+    have : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := by decide
+    have : (roomy.ownerPtr + UInt64.ofNat k).toNat = 0x400006000 + k := by
+      rw [UInt64.toNat_add, UInt64.toNat_ofNat_of_lt' (by omega : k < 2 ^ 64),
+        show roomy.ownerPtr.toNat = 0x400006000 by decide]
+      omega
+    unfold inSpanNat at inside
+    omega
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CpiPolicyNestedTest."
 
