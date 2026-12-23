@@ -188,9 +188,13 @@ end Attempt
 
 `rent` is the rent in force, `d.c.rent`. -/
 
-/-- `addr` is the program's address for `seeds` (all seeds in one row of bytes): the first bump that works. -/
-def AtCanonical (seeds : List UInt8) (pid addr : Pubkey) : Prop :=
-  ∃ bump, tryFindPda seeds (pubkeyToBytes pid) = some (pubkeyToBytes addr, bump)
+/-- `addr` is the program's address for `seeds` (all seeds in one row of bytes), and `bump` its bump: the first that
+works. For a record that stores the bump, to sign with it later. -/
+def CanonicalBump (seeds : List UInt8) (pid addr : Pubkey) (bump : UInt8) : Prop :=
+  tryFindPda seeds (pubkeyToBytes pid) = some (pubkeyToBytes addr, bump)
+
+/-- `addr` is the program's address for `seeds`. -/
+def AtCanonical (seeds : List UInt8) (pid addr : Pubkey) : Prop := ∃ bump, CanonicalBump seeds pid addr bump
 
 /-- No account yet: owned by the System program, no data. It may already hold lamports. -/
 def Unused {R : Type} (a : AttemptAccount R) : Prop := a.old.owner = systemProgId ∧ a.old.data.size = 0
@@ -199,7 +203,8 @@ def Unused {R : Type} (a : AttemptAccount R) : Prop := a.old.owner = systemProgI
 def missing {R : Type} (rent : RentSysvar) (a : AttemptAccount R) (size : UInt64) : Nat :=
   rentExemptMinBalance rent size.toNat - a.old.lamports.toNat
 
-/-- `payer` can pay `amount`. -/
+/-- `payer` can pay `amount`. If that leaves it with some lamports but fewer than its own rent minimum, the instruction
+still succeeds, but the runtime then refuses the transaction. -/
 def CanPay {P : Type} (payer : AttemptAccount P) (amount : Nat) : Prop :=
   payer.signed ∧ payer.writable ∧ (0 < amount → Unused payer ∧ amount ≤ payer.old.lamports.toNat)
 

@@ -1,0 +1,166 @@
+import LeanSVM.Verify.DslCreateStepWorks
+import LeanSVM.Verify.TransactionHandlerCreate
+import LeanSVM.Verify.TransactionHandlerSigned
+import LeanSVM.Verify.TransactionHandlerWorks
+
+/-!
+# When an instruction that creates an account succeeds (`lean-svm#140`)
+
+`Handler.works_create` is `Handler.works` for `Handler.createEntry`: with the declared accounts, the specs, `read` and
+`compute` satisfied, and `CreateCall.CanCreate`, the instruction is a step of the transaction model. What it then did
+follows from `Handler.ran_create`, applied to the `RanCalling` that it returns. `Handler.createEntry_runs` says that the
+program runs to the end, for a sentence about `Attempt.ok`.
+
+About other programs it assumes only `CpiPolicyNested`, which already says that the System program answers as Solana's.
+-/
+set_option autoImplicit false
+
+namespace LeanSVM.Verify
+open LeanSVM LeanSVM.Verify ConstructiveChainAuto HandlerContract TxForward TxCommitFrame
+open LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslMultiWrite
+open LeanSVM.Verify.DslPdaExt LeanSVM.Verify.DslCreateRecord LeanSVM.Verify.DslStageRunKit
+
+namespace Handler
+
+variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+
+/-- `createEntry` runs to the end when its handler does and the account can be created (`CanCreate`).
+
+`apart`: the handler does not write over a seed of the new address. The creation signs with the seeds as they are after
+the writes. So a number that the handler counts up cannot be a seed: the check would read the old number and the
+signature the new one, and every creation would fail. `seedsApart` is found automatically for constant offsets. -/
+theorem createEntry_runs {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → VerifiedHandlerN k (Fin n) len α β)
+    {create : CreateCall (Fin n) α β} {dupErr : UInt64} (safe : (h c.slot).toUpdateN.Safe)
+    (bound : (h c.slot).toUpdateN.Bounded) {pid : Pubkey}
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
+    (policy : CpiPolicyNested pid cpi) (unlinked : PinnedUnlinked linked) (bounds : AgaveTxBounds c ms sg ix)
+    (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size)
+    {v : α} {new : β}
+    (sat : ∀ p ∈ (h c.slot).specs, p.2.Sat (trailingInputs c ms sg ix pid (prefixIndex n count) n) p.1)
+    (apart : ∀ p ∈ (h c.slot).distinct, (trailingInputs c ms sg ix pid (prefixIndex n count) n).key p.1 ≠
+      (trailingInputs c ms sg ix pid (prefixIndex n count) n).key p.2)
+    (read : (h c.slot).read.eval (trailingInputs c ms sg ix pid (prefixIndex n count) n) = .ok v)
+    (computed : ((h c.slot).compute v c.slot).eval = .ok new)
+    (can : create.CanCreate (trailingInputs c ms sg ix pid (prefixIndex n count) n) sg c.rent)
+    (seedsApart : ∀ i a slot b, create.address.toPdaSeeds.apartFrom ((h c.slot).targets i)
+      (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart) :
+    ∃ post, createEntry create h dupErr ACC_MEM_LO (start c ms sg ix pid cpi linked returns) = .ok () post := by
+  let S : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
+  let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
+  let idx := prefixIndex n count
+  let x := trailingInputs c ms sg ix pid idx n
+  have full : ∀ j : Fin n, b.nonDup (idx j) = true := fun j => S.full _ j.isLt
+  let st : SvmState := start c ms sg ix pid cpi linked returns
+  have same : st.mem = b.sPre.mem := rfl
+  have stack : st.stackSp = STACK_MEM_HI := rfl
+  have valid : ValidSerializedInput st ACC_MEM_LO b.specs (UInt64.ofNat ix.size) := by
+    have v' := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
+    rwa [TxSlotBundle.specs]
+  have clean : MemStackOr b.sPre st (fun _ => False) := fun a _ => congrFun same a
+  have decodes : Query.Decodes 0 x (trailingCursor b idx n) st :=
+    decodeTrailing b idx full clean (Nat.zero_le _) n count
+  have hi : st.stackSp.toNat ≤ STACK_MEM_HI.toNat := Nat.le_refl _
+  let gate := create.address.gate
+  -- The check of the address.
+  obtain ⟨s1, checked, frame1, meta1, sp1, -⟩ := gate.exec decodes can.seedsInside (by
+      rw [stack]
+      decide) (by
+      rw [stack]
+      decide) (gate.ptrsAbove_slots b idx full hi _ _ can.seedsInside)
+  have accepted : gate.matchesPda x = true := can.atItsAddress
+  rw [accepted] at checked
+  have record := gate.quiet _ _ _ _ checked
+  rw [stack] at sp1
+  -- The clock.
+  obtain ⟨slot, w, clock, is, -⟩ := fwd_getClockSlot s1 (by
+    unfold MathSpecs.StackRoom
+    rw [sp1]
+    decide) (by
+    rw [sp1]
+    decide)
+  obtain rfl : slot = c.slot := is.trans meta1.1
+  have shape := getClockSlot_frame (st := s1) clock.run
+  have sp : w.stackSp = STACK_MEM_HI - 184 := by
+    rw [shape]
+    change s1.stackSp - 40 = _
+    rw [sp1]
+    decide
+  have fresh : MemStackOr b.sPre w (fun _ => False) := fun a ha =>
+    (clock.mem a ha).trans ((frame1 a ha).trans (clean a ha))
+  -- The handler and the creation.
+  let handler : Handler k (Fin n) len α β := { h c.slot with after := create.run (gate.signer x) }
+  obtain ⟨before, only, memory, writes, fit, -, rest⟩ :=
+    run_from handler safe bound bounds count full long sat apart read computed fresh
+  have low : before.stackSp = STACK_MEM_HI - 184 := by
+    rw [only]
+    exact sp
+  obtain ⟨done, stepped⟩ := create.works b idx full memory (by
+      rw [only, shape]
+      exact meta1.2.2.2.2.1) (by
+      rw [only, shape]
+      exact record.privileges) (by
+      rw [only, shape]
+      exact record.dataLens) (by
+      rw [only, shape]
+      change PinnedUnlinked s1.linkedCalleeProgs
+      rw [record.linked]
+      exact unlinked) (by
+      rw [only, shape]
+      exact record.baseline) (by
+      rw [only, shape]
+      exact record.allocated) (by
+      rw [only, shape]
+      change CpiPolicyNested pid s1.cpiHandler
+      rw [meta1.2.2.2.2.2]
+      exact policy) (by
+      rw [only, shape]
+      exact record.rent) (by
+      rw [low]
+      decide) (by
+      rw [low]
+      decide) (by
+      rw [writes, create.address.toPdaSeeds.flatBytes_writeWordsN b idx (fun _ _ => prefixIndex_injective) full
+        can.seedsInside k _ _ w fit fun i => seedsApart i v c.slot new, midInputs_clean b idx full fresh]
+      rfl) can v c.slot new
+  obtain ⟨last, handled, -, -⟩ := rest done stepped
+  refine ⟨last, ?_⟩
+  change createEntry create h dupErr ACC_MEM_LO st = .ok () last
+  unfold createEntry
+  rw [withPrefixTrailing_run n dupErr _ b valid count full]
+  unfold runWithSigner runWithPda
+  exact (CheckedDispatch.bind_ok checked).trans ((CheckedDispatch.bind_ok clock.run).trans handled)
+
+/-- An instruction of `createEntry` succeeds when its handler does and the account can be created: it is a step of the
+transaction model. What it did follows from `ran_create`, applied to the returned `RanCalling`. The premises are those
+of `works` and `createEntry_runs`. -/
+theorem works_create {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → VerifiedHandlerN k (Fin n) len α β)
+    {create : CreateCall (Fin n) α β} {dupErr : UInt64} (safe : (h c.slot).toUpdateN.Safe)
+    (bound : (h c.slot).toUpdateN.Bounded) (d : Deployment)
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
+    (policy : CpiPolicyNested d.progId cpi) (unlinked : PinnedUnlinked linked)
+    (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) =
+      createEntry create h dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns))
+    (signed : ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg) (bounds : AgaveTxBounds c ms sg ix)
+    (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size)
+    {v : α} {new : β}
+    (sat : ∀ p ∈ (h c.slot).specs, p.2.Sat (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) p.1)
+    (apart : ∀ p ∈ (h c.slot).distinct, (trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key p.1 ≠
+      (trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key p.2)
+    (read : (h c.slot).read.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) = .ok v)
+    (computed : ((h c.slot).compute v c.slot).eval = .ok new)
+    (can : create.CanCreate (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) sg c.rent)
+    (seedsApart : ∀ i a slot b, create.address.toPdaSeeds.apartFrom ((h c.slot).targets i)
+      (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart) :
+    ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
+      RanCalling (createEntry create h dupErr) c ms sg ix d.progId c' calls := by
+  obtain ⟨last, run⟩ := createEntry_runs h (create := create) (dupErr := dupErr) safe bound (returns := returns) policy
+    unlinked bounds count unique long sat apart read computed can seedsApart
+  exact ⟨last.cpiCalls, commitIx c ms sg last,
+    .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run) rfl,
+    start c ms sg ix d.progId cpi linked returns, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked,
+    run, rfl, rfl⟩
+
+end Handler
+end LeanSVM.Verify
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
