@@ -31,6 +31,37 @@ theorem data_bounds {j : Fin ms.length} (full : b.nonDup j = true) :
 def DataRegion (b : TxSlotBundle c ms sg ix pid ms.length) (x : Ptr) : Prop :=
   ∃ j : Fin ms.length, b.nonDup j = true ∧ inSpanNat (b.dataPtr j) (b.acct j).data.size x
 
+/-- The 88 bytes of an account's record before its data hold no account's data. -/
+theorem header_apart {j : Fin ms.length} (full : b.nonDup j = true) :
+    ∀ a : Ptr, (b.slotPtr j).toNat ≤ a.toNat → a.toNat < (b.slotPtr j).toNat + 88 → ¬ DataRegion b a := by
+  rintro a lo hi ⟨i, fi, at_⟩
+  unfold inSpanNat at at_
+  have limI := (b.slot_info fi).2.1
+  have dataI : (b.dataPtr i).toNat = (b.slotPtr i).toNat + 88 :=
+    u64_add_toNat_noWrap (by change (b.slotPtr i.val).toNat + 88 < 2 ^ 64; omega)
+  by_cases eq : j = i
+  · subst eq
+    omega
+  · have hdr_ := (b.disj_hdr eq full fi).2
+    have len_ : (UInt64.ofNat (b.acct i).data.size + ABI.maxPermittedDataIncrease).toNat =
+        (b.acct i).data.size + ABI.maxPermittedDataIncrease.toNat := by
+      change (b.slotPtr i.val).toNat + 88 + (b.acct i).data.size + ABI.maxPermittedDataIncrease.toNat < 2 ^ 64 at limI
+      rw [u64_add_toNat_noWrap, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+      rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+      omega
+    unfold spansDisjoint at hdr_
+    rw [len_, show (88 : UInt64).toNat = 88 from rfl] at hdr_
+    change (b.slotPtr j).toNat + 88 ≤ (b.dataPtr i).toNat ∨
+      (b.dataPtr i).toNat + _ ≤ (b.slotPtr j).toNat at hdr_
+    omega
+
+theorem header_span {j : Fin ms.length} (full : b.nonDup j = true) : SpanValid (b.slotPtr j) 88 := by
+  have lim := (b.slot_info full).2.1
+  have above : STACK_MEM_HI.toNat ≤ (b.slotPtr j).toNat := Nat.le_trans (by decide) (b.slot_info full).1
+  refine ⟨above, ?_⟩
+  change (b.slotPtr j.val).toNat + 88 < 2 ^ 64
+  omega
+
 structure Mem (b : TxSlotBundle c ms sg ix pid ms.length) (D : Fin ms.length → ByteArray) (s : SvmState) : Prop where
   size : ∀ j, (D j).size = (b.acct j).data.size
   data : ∀ j, b.nonDup j = true → readByteArray s (b.dataPtr j) (b.acct j).data.size = D j
