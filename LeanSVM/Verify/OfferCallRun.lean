@@ -200,12 +200,12 @@ decreasing_by exact up hi
       (h.atEnd.takerHead v).emit taker (pure ())
       (h.atEnd.makerHead v).emit maker (pure ())
 
-/-- The loops and the call are passed in, one copy per instance: `loop acc takerFirst makerFirst run i`, and
-`call slot data len`, the call of `asks.program` with `asks.accounts`. `room` bytes after the frame are for `work` of `stepBody`, which
-says what `perAnswer.step` says. -/
-@[inline, dsl_unroll] def main (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
+/-- All but where the answers come from. `reply` runs between the two passes; `main` passes `send`. A handler that
+needs no quoter, because the legs of the instruction data say the prices, passes a `reply` that does nothing: the steps
+and all that follows are the same. -/
+@[inline, dsl_unroll] def mainWith (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
     (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit)
-    (call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit) (room : Nat)
+    (reply : α → Cursor (Fin n) → UInt64 → Ptr → SolanaM Unit) (room : Nat)
     (clock : SolanaM UInt64) (input : Ptr) : SolanaM Unit :=
   withPrefixTrailing n input h.reads.err fun cur => do
     let slot ← clock
@@ -236,7 +236,7 @@ says what `perAnswer.step` says. -/
       let used ← countUsed firstM h.reads.maker.count
         (layout h.reads.maker.size h.reads.maker.used h.reads.maker.id) 0 0
       SolanaM.require (used == (← loadU64 run 56)) h.reads.err
-    send h call slot a cur run
+    reply a cur slot run
     storeU64 run 32 0
     step cur.rest.start firstT firstM run 0
     let g ← InMemory.load (α := γ) (run + 288)
@@ -246,5 +246,14 @@ says what `perAnswer.step` says. -/
     | Option.none => pure ()
     | Option.some _ => top cur.rest.start firstT firstM run 0
     finish h a g taker maker firstT firstM run
+
+/-- The loops and the call are passed in, one copy per instance: `loop acc takerFirst makerFirst run i`, and
+`call slot data len`, the call of `asks.program` with `asks.accounts`. `room` bytes after the frame are for `work` of
+`stepBody`, which says what `perAnswer.step` says. -/
+@[inline, dsl_unroll] def main (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
+    (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit)
+    (call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit) (room : Nat)
+    (clock : SolanaM UInt64) (input : Ptr) : SolanaM Unit :=
+  mainWith h ask step top (fun a cur slot run => send h call slot a cur run) room clock input
 
 end LeanSVM.Verify.OfferCall
