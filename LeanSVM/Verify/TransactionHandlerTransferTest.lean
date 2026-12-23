@@ -263,7 +263,7 @@ theorem works : ∃ calls c', EntryStep deployment start (.ours metas [signer] (
       change (6 : Fin 7) ≠ 0
       decide⟩)
     (fun _ => can)
-  obtain ⟨calls, c', step, did⟩ := done
+  obtain ⟨calls, c', step, did, -⟩ := done
   rw [ite_eq_left (show ((40 : UInt64) != 0) = true by decide)] at did
   exact ⟨calls, c', step, did.2.1⟩
 

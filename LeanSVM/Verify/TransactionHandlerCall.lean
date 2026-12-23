@@ -730,7 +730,9 @@ theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
     let writes := List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)
     ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
       Called x (if when_ v c.slot new then some spec else none) v c.slot new calls ∧
-      WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some spec else none) v c.slot new) := by
+      WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some spec else none) v c.slot new) ∧
+      ∃ post, entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
+        post.cpiCalls = calls ∧ c' = commitIx c ms sg post := by
   intro x writes
   have done := works_stored h safe bound d policy unlinked entryIs signed bounds count unique long sat apart read
     computed (dupErr := dupErr) (fun w frame at_ => by
@@ -758,7 +760,7 @@ theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
           (accepts yes) targetOk at_
         obtain ⟨j, rfl⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
         exact (each j).1)
-  obtain ⟨_, last, c', _, _, _, step, _, _, success, _⟩ := done
+  obtain ⟨_, last, c', post, _, _, step, run, commit, success, _, _, sameCalls⟩ := done
   obtain ⟨_, v', new', _, _, read', computed', _, called, wrote⟩ :=
     ran_call h safe bound sized declared bounds success fits
   have value : v' = v := by
@@ -767,7 +769,7 @@ theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
   subst value
   have result : new' = new := Except.ok.inj (computed'.symm.trans computed)
   subst result
-  exact ⟨last.cpiCalls, c', step, called, wrote⟩
+  exact ⟨last.cpiCalls, c', step, called, wrote, post, run, sameCalls, commit⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 

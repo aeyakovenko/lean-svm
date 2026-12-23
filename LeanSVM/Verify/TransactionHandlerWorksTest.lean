@@ -1,4 +1,5 @@
 import LeanSVM.Verify.TransactionHandlerCall
+import LeanSVM.Verify.PromiseWords
 
 /-!
 `Handler.works_of_call_step` is not vacuous for a program that is neither System nor SPL Token: a handler that calls
@@ -12,7 +13,7 @@ namespace LeanSVM.Verify.TransactionHandlerWorksTest
 open LeanSVM LeanSVM.Verify ConstructiveChainAuto TxForward HandlerContract
 open LeanSVM.Verify.Query LeanSVM.Verify.CallRecord LeanSVM.Verify.DslBoundCpiExt
 open LeanSVM.Verify.VerifiedHandler (prefixIndex)
-open LeanSVM.Verify.DslMultiWrite
+open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.VerifiedHandler
 
 private def programId : Pubkey := ⟨1, 0, 0, 0⟩
 private def calleeId : Pubkey := ⟨99, 0, 0, 0⟩
@@ -311,6 +312,105 @@ theorem works_from_accepts : ∃ made c', EntryStep deployment start (.ours meta
 theorem field_kept : (TargetKey.field (0 : Fin 1) 40).apartFrom 0 [8, 16, 72] = true ∧
     (TargetKey.field (0 : Fin 1) 40).apartFrom 0 [64] = false ∧
     (TargetKey.field (0 : Fin 1) 40).apartFrom 0 [40] = false := by decide
+
+/-! ### A program named by an account field, and an `Allowed d → d.ok` -/
+
+/-- As `pingCall`, for the program whose key is at the start of account 1. -/
+def fieldCall : BoundCpiSpecExt (Fin 2) Unit Unit :=
+  BoundCpiSpecExt.unsigned (.field 1 0) 0 40 8 (fun _ _ _ => IxBytes.u8 7 IxBytes.nil) (fun _ _ _ => BoundEntries.nil)
+
+def fieldPing (_ : UInt64) : Handler 0 (Fin 2) 0 Unit Unit where
+  targets := Fin.elim0
+  specs := [(1, { minSize := 32 })]
+  errAlias := Err.invalidAccountData
+  read := Query.pure ()
+  compute := fun _ _ => Pure.pure ()
+  fields := Fin.elim0
+  event := fun _ _ _ => ⟨8, 0, 0, 0, 0⟩
+  after := fun a slot b p => fieldCall.toAfter a slot b p
+
+private theorem field_sized : Handler.WellSized fieldCall :=
+  { ixAligned := by decide
+    ixFits := fun _ _ _ => by
+      change 1 ≤ 8
+      decide
+    aligned := by decide
+    sized := fun _ _ _ => by
+      change 40 ≤ 40
+      decide
+    room := fun _ _ _ => by
+      change STACK_MEM_LO.toNat + 8 + 0 + 40 ≤ (STACK_MEM_HI - 40).toNat
+      decide }
+
+/-- What a call of `fieldPing` asks: two different accounts, the second with room for a key, the first the program
+that the key names, and that program accepts the data 7 and no account. -/
+structure Allowed (d : Attempt (Handler.entry fieldPing getClockSlot 1) 7 2) : Prop where
+  unique : ((d.metas.take 2).map TxAccMeta.key).Nodup
+  holds : ∀ p ∈ (fieldPing d.c.slot).specs,
+    p.2.Sat (trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex 2 d.enough) 2) p.1
+  program : (trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex 2 d.enough) 2).key 0 =
+    fieldCall.target.eval (trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex 2 d.enough) 2)
+  accepts : ∀ c, Accepts d.cpi (fieldCall.target.eval
+    (trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex 2 d.enough) 2)) [7] [] c
+
+/-- An allowed call succeeds: `works_call` ends with the run on the start of the attempt. -/
+theorem allowed_ok (d : Attempt (Handler.entry fieldPing getClockSlot 1) 7 2) (allowed : Allowed d) : d.ok := by
+  have inside := (allowed.holds _ (List.Mem.head _)).fits (off := 0) (w := 32) (by decide) (by decide)
+  have done := Handler.works_call (c := d.c) (ms := d.metas) (sg := d.sg) (ix := d.ix) fieldPing
+    (fun _ _ _ _ => by
+      refine ⟨?_, fun i => i.elim0⟩
+      exact fun i => i.elim0)
+    ((fieldPing d.c.slot).toVerifiedHandlerN.bounded (fun p member => by
+      simp only [fieldPing, List.mem_singleton] at member
+      subst member
+      exact ⟨trivial, trivial⟩) (fun _ _ _ _ => trivial))
+    (spec := fieldCall) (when_ := fun _ _ _ => true) field_sized (fun _ _ _ _ => rfl) (fun _ _ _ => rfl) (dupErr := 1)
+    ⟨d.pid, Handler.entry fieldPing getClockSlot 1, fun _ => False, fun _ => False, fun _ => True, fun _ => True⟩
+    (cpi := d.cpi) (linked := d.linked) (returns := d.returns) d.policy d.unlinked rfl
+    (fun _ _ => Or.inl ⟨trivial, not_false⟩) d.fits d.enough allowed.unique (Nat.zero_le _) (v := ()) (new := ())
+    allowed.holds (fun _ no => nomatch no) rfl rfl
+    (fun _ => ⟨allowed.program, List.nodup_nil, fun _ no => (nomatch no), fun _ no => (nomatch no)⟩)
+    (fun _ c₁ _ => allowed.accepts c₁) (inside := inside)
+  obtain ⟨_, _, _, _, _, post, run, -⟩ := done
+  exact ⟨post, run⟩
+
+private def vaultKey : Pubkey := ⟨5, 0, 0, 0⟩
+
+private def holder : ChainAcct :=
+  { key := vaultKey, owner := programId, lamports := 1, data := ByteArray.mk (pubkeyToBytes calleeId).toArray,
+    executable := false }
+
+private def fieldStart : Chain :=
+  { slot := 100
+    accts := fun k => [program, holder].find? (·.key == k)
+    keysConsistent := fun k a found => by
+      have := List.find?_some found
+      exact beq_iff_eq.mp this }
+
+private def fieldPacket : ByteArray := ByteArray.mk #[7]
+
+private def attempt : Attempt (Handler.entry fieldPing getClockSlot 1) 7 2 :=
+  { c := fieldStart, pid := programId, sg := [], ix := fieldPacket,
+    metas := [⟨calleeId, false⟩, ⟨vaultKey, false⟩], cpi := callee, linked := [], returns := fun _ _ => none,
+    enough := by decide,
+    fits := by
+      unfold AgaveTxBounds
+      decide +kernel,
+    opcode := by decide +kernel,
+    policy := callee_policy _, unlinked := unlinked_nil }
+
+/-- `Allowed` can be met, so the call succeeds on a concrete chain. -/
+theorem attempt_ok : attempt.ok := by
+  refine allowed_ok attempt ⟨by decide, fun p member => ?_, by decide +kernel, fun c => ?_⟩
+  · simp only [fieldPing, List.mem_singleton] at member
+    subst member
+    refine ⟨fun no => (nomatch no), fun no => (nomatch no), trivial, fun _ => ?_, fun _ _ no => (nomatch no),
+      fun _ _ no => (nomatch no), fun no => (nomatch no), fun _ no => (nomatch no)⟩
+    decide +kernel
+  · have key : fieldCall.target.eval (trailingInputs attempt.c attempt.metas attempt.sg attempt.ix attempt.pid
+        (prefixIndex 2 attempt.enough) 2) = calleeId := by decide +kernel
+    rw [key]
+    exact callee_accepts c
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TransactionHandlerWorksTest."
 

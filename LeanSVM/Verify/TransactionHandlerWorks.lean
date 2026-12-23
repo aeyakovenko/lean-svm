@@ -276,7 +276,8 @@ theorem works_stored {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
       entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
       c' = commitIx c ms sg post ∧
       RanCalling (entry h getClockSlot dupErr) c ms sg ix d.progId c' done.cpiCalls ∧
-      (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot := by
+      (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot ∧
+      post.cpiCalls = done.cpiCalls := by
   let S : StrictInput.Prefix n c ms sg ix d.progId := ⟨bounds, unique⟩
   let b : TxSlotBundle c ms sg ix d.progId ms.length := canonical bounds d.progId
   let idx := prefixIndex n count
@@ -313,7 +314,7 @@ theorem works_stored {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
     exact ran_
   have ran : RanCalling (entry h getClockSlot dupErr) c ms sg ix d.progId (commitIx c ms sg last) done.cpiCalls :=
     ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, sameCalls⟩
-  refine ⟨before, done, commitIx c ms sg last, last, atCall, stepped, ?_, run, rfl, ran, agree, rfl⟩
+  refine ⟨before, done, commitIx c ms sg last, last, atCall, stepped, ?_, run, rfl, ran, agree, rfl, sameCalls⟩
   rw [← sameCalls]
   exact .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run)
     rfl
@@ -354,7 +355,8 @@ theorem works {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler 
       entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
       c' = commitIx c ms sg post ∧
       RanCalling (entry h getClockSlot dupErr) c ms sg ix d.progId c' done.cpiCalls ∧
-      (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot :=
+      (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot ∧
+      post.cpiCalls = done.cpiCalls :=
   works_stored h safe bound d policy unlinked entryIs signed bounds count unique long sat apart read computed
     (dupErr := dupErr) (fun _ _ at_ => after _ at_)
 
@@ -377,8 +379,10 @@ theorem works_no_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
     ∃ c', EntryStep d c (.ours ms sg ix []) c' ∧
       Wrote c c' d.progId (List.ofFn fun i =>
         ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key ((h c.slot).targets i),
-          ((h c.slot).fields i v c.slot new).words)) := by
-  obtain ⟨before, done, c', _, at_, stepped, step, _, _, _, agree, now⟩ :=
+          ((h c.slot).fields i v c.slot new).words)) ∧
+      ∃ post, entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
+        post.cpiCalls = [] ∧ c' = commitIx c ms sg post := by
+  obtain ⟨before, done, c', last, at_, stepped, step, run, commit, _, agree, now, sameCalls⟩ :=
     works h safe bound d policy unlinked entryIs signed bounds count unique long sat apart read computed
       (dupErr := dupErr)
       (fun s _ => ⟨s, by
@@ -387,11 +391,11 @@ theorem works_no_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
   rw [quiet] at stepped
   cases stepped
   rw [at_.calls] at step
-  exact ⟨c', step, at_.wrote.owned, fun p member a found => (agree _).trans (at_.wrote.written p member a found),
+  refine ⟨c', step, ⟨at_.wrote.owned, fun p member a found => (agree _).trans (at_.wrote.written p member a found),
     fun q a found free => (agree _).trans (at_.wrote.kept q a found free),
     fun q free => (show c'.acctOrEmpty q = (commitIx c ms sg before).acctOrEmpty q by
       unfold Chain.acctOrEmpty
-      rw [agree q]).trans (at_.wrote.others q free), now⟩
+      rw [agree q]).trans (at_.wrote.others q free), now⟩, last, run, sameCalls.trans at_.calls, commit⟩
 
 /-- What the declared transfer needs, on the accounts as the instruction was given them: SPL Token in the token slot,
 `SplTransferFacts`, the authority signed or is the program's address for these seeds, source and destination passed
@@ -443,13 +447,15 @@ theorem works_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 →
     let x := trailingInputs c ms sg ix d.progId (prefixIndex n count) n
     let writes := List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)
     ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
-      if when_ v c.slot new then
+      (if when_ v c.slot new then
         (∃ made, calls = [made] ∧ made.Is (x.key spl.tokProg)
           [(x.key spl.src, true, false), (x.key spl.mint, false, false), (x.key spl.dst, true, false),
             (x.key spl.authAcct, false, true)] (transferCheckedData (spl.amount v new) (spl.decimals v))) ∧
         Transferred c c' (x.key spl.mint) (x.key spl.src) (x.key spl.dst) (x.key spl.authAcct) (spl.amount v new) ∧
         WroteBut c c' d.progId writes [x.key spl.src, x.key spl.dst]
-      else calls = [] ∧ WroteBut c c' d.progId writes [] := by
+      else calls = [] ∧ WroteBut c c' d.progId writes []) ∧
+      ∃ post, entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
+        post.cpiCalls = calls ∧ c' = commitIx c ms sg post := by
   intro x writes
   have done := works h safe bound d policy unlinked entryIs signed bounds count unique long sat apart read computed
     (dupErr := dupErr) (fun s at_ => by
@@ -510,8 +516,8 @@ theorem works_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 →
               exact signs
             | pda _ _ _ _ => trivial)
         exact ⟨done, ran⟩)
-  obtain ⟨_, last, c', _, _, _, step, _, _, success, _⟩ := done
-  refine ⟨last.cpiCalls, c', step, ?_⟩
+  obtain ⟨_, last, c', post, _, _, step, run, commit, success, _, _, sameCalls⟩ := done
+  refine ⟨last.cpiCalls, c', step, ?_, post, run, sameCalls, commit⟩
   have ne : spl.src ≠ spl.dst := by
     simp only [List.nodup_cons, List.mem_cons, not_or] at four
     exact four.1.2.1
@@ -568,7 +574,9 @@ theorem works_of_call_step {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64
     let writes := List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)
     ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
       Called x (if when_ v c.slot new then some spec else none) v c.slot new calls ∧
-      WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some spec else none) v c.slot new) := by
+      WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some spec else none) v c.slot new) ∧
+      ∃ post, entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
+        post.cpiCalls = calls ∧ c' = commitIx c ms sg post := by
   intro x writes
   have done := works h safe bound d policy unlinked entryIs signed bounds count unique long sat apart read computed
     (dupErr := dupErr) (fun s at_ => by
@@ -576,7 +584,7 @@ theorem works_of_call_step {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64
       cases yes : when_ v c.slot new with
       | false => exact ⟨s, rfl⟩
       | true => exact callSucceeds yes s at_)
-  obtain ⟨_, last, c', _, _, _, step, _, _, success, _⟩ := done
+  obtain ⟨_, last, c', post, _, _, step, run, commit, success, _, _, sameCalls⟩ := done
   obtain ⟨_, v', new', _, _, read', computed', _, called, wrote⟩ :=
     ran_call h safe bound sized declared bounds success fits
   have value : v' = v := by
@@ -585,7 +593,7 @@ theorem works_of_call_step {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64
   subst value
   have result : new' = new := Except.ok.inj (computed'.symm.trans computed)
   subst result
-  exact ⟨last.cpiCalls, c', step, called, wrote⟩
+  exact ⟨last.cpiCalls, c', step, called, wrote, post, run, sameCalls, commit⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 

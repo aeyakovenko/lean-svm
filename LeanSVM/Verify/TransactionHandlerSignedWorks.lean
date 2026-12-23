@@ -275,7 +275,10 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
     let writes := List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)
     ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
       Called x (if when_ v c.slot new then some call else none) v c.slot new calls ∧
-      WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some call else none) v c.slot new) := by
+      WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some call else none) v c.slot new) ∧
+      ∃ post, signedEntry authority h call getClockSlot when_ dupErr owned unsigned ACC_MEM_LO
+          (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
+        post.cpiCalls = calls ∧ c' = commitIx c ms sg post := by
   intro x writes
   let S : StrictInput.Prefix n c ms sg ix d.progId := ⟨bounds, unique⟩
   let b : TxSlotBundle c ms sg ix d.progId ms.length := canonical bounds d.progId
@@ -385,7 +388,7 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
     exact Except.ok.inj computed'
   exact ⟨last.cpiCalls, commitIx c ms sg last,
     .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run) rfl,
-    called, others⟩
+    called, others, last, run, rfl, rfl⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 
