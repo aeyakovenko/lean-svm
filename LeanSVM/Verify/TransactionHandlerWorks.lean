@@ -33,13 +33,13 @@ namespace Handler
 
 variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
-private theorem wordStores_run (p : Ptr) (fs : Contract.Words) (done : SolanaM Unit) (s : SvmState) :
+theorem wordStores_run (p : Ptr) (fs : Contract.Words) (done : SolanaM Unit) (s : SvmState) :
     wordStores p fs done s = done (Contract.writeWords p s fs) := by
   induction fs generalizing s with
   | nil => rfl
   | cons f rest ih => exact ih (s.writeU64 (p + f.1) f.2)
 
-private theorem wordStoresN_run (done : SolanaM Unit) (s : SvmState) :
+theorem wordStoresN_run (done : SolanaM Unit) (s : SvmState) :
     ∀ (k : Nat) (ps : Fin k → Ptr) (fs : Fin k → Contract.Words),
       wordStoresN k ps fs done s = done (writeWordsN k ps fs s)
   | 0, _, _ => rfl
@@ -48,13 +48,13 @@ private theorem wordStoresN_run (done : SolanaM Unit) (s : SvmState) :
     rw [wordStores_run]
     exact wordStoresN_run done _ k _ _
 
-private theorem writeWords_mem_only (p : Ptr) (fs : Contract.Words) (s : SvmState) :
+theorem writeWords_mem_only (p : Ptr) (fs : Contract.Words) (s : SvmState) :
     Contract.writeWords p s fs = { s with mem := (Contract.writeWords p s fs).mem } := by
   induction fs generalizing s with
   | nil => rfl
   | cons f rest ih => exact ih (s.writeU64 (p + f.1) f.2)
 
-private theorem writeWordsN_mem_only (s : SvmState) : ∀ (k : Nat) (ps : Fin k → Ptr) (fs : Fin k → Contract.Words),
+theorem writeWordsN_mem_only (s : SvmState) : ∀ (k : Nat) (ps : Fin k → Ptr) (fs : Fin k → Contract.Words),
     writeWordsN k ps fs s = { s with mem := (writeWordsN k ps fs s).mem }
   | 0, _, _ => rfl
   | k + 1, ps, fs => by
