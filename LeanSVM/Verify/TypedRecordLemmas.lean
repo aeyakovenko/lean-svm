@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslLifecycle
+import LeanSVM.Verify.TransactionKept
 import LeanSVM.Verify.TypedStruct
 
 /-!
@@ -135,6 +136,51 @@ theorem read64_in (a : ByteArray) (o : Nat) (v : UInt64) (h : o + 8 ≤ a.size) 
   by_cases h1 : i < 32
   · simp [h1, hi]
   · simp [h1, hi, show i - 32 < 32 by omega, show 32 + (i - 32) = i by omega]
+
+/-! Stores that miss a range leave every read of it unchanged. -/
+
+/-- Every store of `fs` misses the `n` bytes at `j`. -/
+def Miss (fs : Contract.Words) (j n : Nat) : Prop := ∀ w ∈ fs, w.1.toNat + 8 ≤ j ∨ j + n ≤ w.1.toNat
+
+theorem read8_miss (a : ByteArray) (fs : Contract.Words) (j : Nat) (h : Miss fs j 1) :
+    byteArrayRead (DslLifecycle.applyWordsBytes a fs) j = byteArrayRead a j := by
+  induction fs generalizing a with
+  | nil => rfl
+  | cons f rest ih =>
+    obtain ⟨o, v⟩ := f
+    rw [applyWordsBytes_cons, ih _ (fun w hw => h w (List.mem_cons_of_mem _ hw))]
+    have := h (o, v) List.mem_cons_self
+    exact read8_out a o.toNat j v (by simp only at this; omega)
+
+theorem Miss.mono {fs : Contract.Words} {j n k m : Nat} (h : Miss fs j n) (lo : j ≤ k) (hi : k + m ≤ j + n) :
+    Miss fs k m := fun w hw => by have := h w hw; omega
+
+theorem read16_miss (a : ByteArray) (fs : Contract.Words) (j : Nat) (h : Miss fs j 2) :
+    byteArrayReadU16 (DslLifecycle.applyWordsBytes a fs) j = byteArrayReadU16 a j := by
+  unfold byteArrayReadU16
+  rw [read8_miss a fs j (h.mono (by omega) (by omega)), read8_miss a fs (j + 1) (h.mono (by omega) (by omega))]
+
+theorem read32_miss (a : ByteArray) (fs : Contract.Words) (j : Nat) (h : Miss fs j 4) :
+    byteArrayReadU32 (DslLifecycle.applyWordsBytes a fs) j = byteArrayReadU32 a j := by
+  unfold byteArrayReadU32
+  rw [read8_miss a fs j (h.mono (by omega) (by omega)), read8_miss a fs (j + 1) (h.mono (by omega) (by omega)),
+    read8_miss a fs (j + 2) (h.mono (by omega) (by omega)), read8_miss a fs (j + 3) (h.mono (by omega) (by omega))]
+
+theorem read64_miss (a : ByteArray) (fs : Contract.Words) (j : Nat) (h : Miss fs j 8) :
+    byteArrayReadU64 (DslLifecycle.applyWordsBytes a fs) j = byteArrayReadU64 a j := by
+  unfold byteArrayReadU64
+  rw [read32_miss a fs j (h.mono (by omega) (by omega)), read32_miss a fs (j + 4) (h.mono (by omega) (by omega))]
+
+theorem readPubkey_miss (a : ByteArray) (fs : Contract.Words) (j : Nat) (h : Miss fs j 32) :
+    byteArrayReadPubkey (DslLifecycle.applyWordsBytes a fs) j = byteArrayReadPubkey a j := by
+  unfold byteArrayReadPubkey
+  rw [read64_miss a fs j (h.mono (by omega) (by omega)), read64_miss a fs (j + 8) (h.mono (by omega) (by omega)),
+    read64_miss a fs (j + 16) (h.mono (by omega) (by omega)), read64_miss a fs (j + 24) (h.mono (by omega) (by omega))]
+
+/-- `Handler.ran`'s `Wrote` gives an account's new data as `afterWrites`. -/
+theorem afterWrites_eq (a : ChainAcct) (fs : Contract.Words) :
+    afterWrites a fs = DslLifecycle.applyWordsBytes a.data fs :=
+  DslLifecycle.contract_words_apply_data ..
 
 /-- A part `x` of a packed word, taken out at the place where it was put. -/
 theorem field_same {w : Nat} (x : BitVec w) (s : Nat) (h : s + w ≤ 64) :

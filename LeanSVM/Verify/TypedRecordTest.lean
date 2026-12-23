@@ -2,6 +2,7 @@ import LeanSVM.Compiler.Driver
 import LeanSVM.Svm.AccountsMacro
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslPubkeyQuery
+import LeanSVM.Verify.TransactionStepFacts
 import LeanSVM.Verify.TypedRecord
 
 /-!
@@ -45,6 +46,18 @@ svm_struct Leg unmarked where
   | market : pubkey
   | units : u64
   | locked : u64
+
+/-- Narrow fields of three widths in the marker's word, and no `error`. -/
+svm_struct Narrow marker "NRRW" where
+  | tier : u32 @ 8
+  | bits : u16 @ 12
+  | flag : u8 @ 14
+  | spare : u8 @ 15
+
+/-- A plain `svm_struct` next to records: unchanged. -/
+svm_struct Plain where
+  | magic : u32 @ 0
+  | count : u64 @ 8
 
 accounts Cancel := receipt, owner
 
@@ -164,6 +177,24 @@ example (data : ByteArray) (bump kind : UInt8) (fit : 48 ≤ data.size) :
   change _ = (0x50534E49 : UInt32)
   generalize (0x50534E49 : UInt32) = m
   record_bits UInt32.toBitVec_inj.mp
+
+/-- `u32`, `u16` and `u8` fields of one word are written together. -/
+example (data : ByteArray) (tier : UInt32) (bits : UInt16) (flag spare : UInt8) (fit : 16 ≤ data.size) :
+    Narrow.readBytes (DslLifecycle.applyWordsBytes data (Narrow.set [.word1 tier bits flag spare]).words)
+      = { tier, bits, flag, spare } := by
+  rw [Narrow.readBytes_set _ _ fit]; rfl
+
+example : (Narrow.account (ι := Fin 1) {}).errTag = Err.invalidAccountData := rfl
+
+/-- From a successful run: `Handler.ran` hands out a `Wrote`, and this is what it says about the receipt. -/
+example {c c' : Chain} {pid k : Pubkey} {slot : UInt64} {a : ChainAcct}
+    (wrote : Wrote c c' pid [(k, (Receipt.set [.pending 0, .startSlot slot]).words)])
+    (got : c.accts k = some a) (fit : 136 ≤ a.data.size) :
+    ∃ a', c'.accts k = some a' ∧
+      Receipt.readBytes a'.data = { Receipt.readBytes a.data with pending := 0, startSlot := slot } := by
+  refine ⟨_, wrote.written _ (List.mem_singleton.mpr rfl) a got, ?_⟩
+  change Receipt.readBytes (afterWrites a _) = _
+  rw [TypedRecord.afterWrites_eq, Receipt.readBytes_set _ _ fit]; rfl
 
 /-! ### What does not type-check -/
 

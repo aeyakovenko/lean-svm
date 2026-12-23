@@ -1,0 +1,170 @@
+import LeanSVM.Compiler.Driver
+import LeanSVM.Svm.AccountsMacro
+import LeanSVM.Verify.DslGenericEntry
+import LeanSVM.Verify.DslPubkeyQuery
+import LeanSVM.Verify.TypedRecord
+
+/-!
+Records at run-time offsets: one position of a portfolio is closed (the shape of Percolator's `ClearDeadLeg`).
+The handler written with record names and the one written with raw offsets give the same program.
+-/
+set_option autoImplicit false
+
+namespace LeanSVM.Verify.TypedRecordClearTest
+
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
+open LeanSVM.Verify.DslArith LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBranch
+
+def badMagic : UInt64 := 7
+def wrongMarket : UInt64 := 8
+def wrongState : UInt64 := 9
+
+/-! ### Records -/
+
+svm_struct Market marker "MRKT" error badMagic where
+  | status : u8 @ 4
+  | marketId : u64 @ 8
+  | activeLegs : u64 @ 16
+
+/-- The numbers of one side of a market. The long side starts at byte 0, the short side 8 bytes later. -/
+svm_struct Side unmarked where
+  | oi : u64 @ 24
+  | units : u64 @ 40
+  | index : u64 @ 56
+  | entry : u64 @ 72
+
+svm_struct Portfolio marker "PFLO" error badMagic where
+  | legCount : u8 @ 4
+  | capital : u64 @ 8
+  | lockedMm : u64 @ 16
+
+/-- One position. -/
+svm_struct Leg unmarked where
+  | active : u8 @ 0
+  | side : u8 @ 1
+  | marketId : u64 @ 8
+  | market : pubkey @ 16
+  | units : u64 @ 48
+  | entry : u64 @ 56
+  | pnl : u64 @ 64
+  | lockedMm : u64 @ 72
+
+/-! ### The handler with names -/
+
+accounts Clear := market, portfolio
+
+structure Place where
+  (leg side : UInt64)
+  empty : Bool
+
+structure Old where
+  (word0 units locked oi total index openLegs capital lockedTotal : UInt64)
+
+structure New where
+  (oi total openLegs capital lockedTotal : UInt64)
+
+@[inline] def closeOne : (Place × Old) → UInt64 → Scalar New
+  | (_, o), _ => do
+    let oi ← checkedSub o.oi o.units
+    let total ← checkedSub o.total o.units
+    let openLegs ← checkedSub o.openLegs 1
+    let capital ← checkedAdd o.capital o.locked
+    let lockedTotal ← checkedSub o.lockedTotal o.locked
+    return ⟨oi, total, openLegs, capital, lockedTotal⟩
+
+open Clear in
+@[inline] def typed : VerifiedHandlerNEv 2 (Fin 2) 9 (Place × Old) New :=
+  VerifiedHandlerNEv.mk2 market portfolio
+    [(market, Market.account { writable := true }), (portfolio, Portfolio.account { writable := true })]
+    [(market, portfolio)]
+    (read := do
+      check ((← Market.q.status market) == 1) wrongState
+      let n ← arg 1
+      check (n < 8) wrongState
+      let leg := 24 + 80 * n
+      check (← same (Leg.qAt.market portfolio leg) (.account market)) wrongMarket
+      let word0 ← Leg.qAt.raw0 portfolio leg
+      let side : UInt64 := if (word0 >>> 8) &&& 0xFF == 1 then 0 else 8
+      check ((← Leg.qAt.entry portfolio leg) == (← Side.qAt.entry market side)) wrongState
+      let place : Place := ⟨leg, side, (← Leg.qAt.pnl portfolio leg) == 0⟩
+      return (place, ⟨word0, ← Leg.qAt.units portfolio leg, ← Leg.qAt.lockedMm portfolio leg,
+        ← Side.qAt.oi market side, ← Side.qAt.units market side, ← Side.qAt.index market side,
+        ← Market.q.activeLegs market, ← Portfolio.q.capital portfolio, ← Portfolio.q.lockedMm portfolio⟩))
+    (compute := closeOne)
+    (f₁ := fun (p, x) _ n => Side.setAt p.side [.oi n.oi, .units n.total, .index x.index]
+      (Market.set [.activeLegs n.openLegs]))
+    (f₂ := fun (p, x) _ n =>
+      let sums (w : Writes) := Portfolio.set [.capital n.capital, .lockedMm n.lockedTotal]
+        (Leg.setAt p.leg [.units 0, .lockedMm 0] w)
+      condWrites p.empty
+        (sums (Leg.setAt p.leg [.raw0 0, .marketId 0, .market Pubkey.zero, .entry 0]))
+        (sums (Leg.setAt p.leg [.raw0 (x.word0 &&& ~~~((0xFF : UInt64) <<< 8))])))
+    (errAlias := wrongState)
+
+/-! ### The same handler with raw offsets -/
+
+@[inline] def marketSpec : AccountSpec (Fin 2) :=
+  { writable := true, owner := .program, minSize := 24, exactSize := some 24,
+    tag := some (0, 0x544B524D), errTag := badMagic }
+
+@[inline] def portfolioSpec : AccountSpec (Fin 2) :=
+  { writable := true, owner := .program, minSize := 24, exactSize := some 24,
+    tag := some (0, 0x4F4C4650), errTag := badMagic }
+
+open Clear in
+@[inline] def raw : VerifiedHandlerNEv 2 (Fin 2) 9 (Place × Old) New :=
+  VerifiedHandlerNEv.mk2 market portfolio [(market, marketSpec), (portfolio, portfolioSpec)] [(market, portfolio)]
+    (read := do
+      check ((← byte market 4) == 1) wrongState
+      let n ← arg 1
+      check (n < 8) wrongState
+      let leg := 24 + 80 * n
+      check (← same (.field portfolio (leg + 16)) (.account market)) wrongMarket
+      let word0 ← word portfolio leg
+      let side : UInt64 := if (word0 >>> 8) &&& 0xFF == 1 then 0 else 8
+      check ((← word portfolio (leg + 56)) == (← word market (side + 72))) wrongState
+      let place : Place := ⟨leg, side, (← word portfolio (leg + 64)) == 0⟩
+      return (place, ⟨word0, ← word portfolio (leg + 48), ← word portfolio (leg + 72),
+        ← word market (side + 24), ← word market (side + 40), ← word market (side + 56),
+        ← word market 16, ← word portfolio 8, ← word portfolio 16⟩))
+    (compute := closeOne)
+    (f₁ := fun (p, x) _ n => .put (p.side + 24) n.oi <| .put (p.side + 40) n.total <|
+      .put (p.side + 56) x.index <| .put 16 n.openLegs .nil)
+    (f₂ := fun (p, x) _ n =>
+      let sums (w : Writes) := .put 8 n.capital <| .put 16 n.lockedTotal <|
+        .put (p.leg + 48) 0 <| .put (p.leg + 72) 0 w
+      condWrites p.empty
+        (sums (.put p.leg 0 <| .put (p.leg + 8) 0 <| .put (p.leg + 16) 0 <| .put (p.leg + 24) 0 <|
+          .put (p.leg + 32) 0 <| .put (p.leg + 40) 0 <| .put (p.leg + 56) 0 .nil))
+        (sums (.put p.leg (x.word0 &&& ~~~((0xFF : UInt64) <<< 8)) .nil)))
+    (errAlias := wrongState)
+
+def typedEntry (input : Ptr) : SolanaM Unit := dsl_entry exactly typed LeanSVM.getClockSlot 1 input
+
+def rawEntry (input : Ptr) : SolanaM Unit := dsl_entry exactly raw LeanSVM.getClockSlot 1 input
+
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  let env ← Lean.getEnv
+  match LeanSVM.Compiler.compileEntrypoint env ``typedEntry, LeanSVM.Compiler.compileEntrypoint env ``rawEntry with
+  | .ok x, .ok y => unless x.elfBytes == y.elfBytes do throwError "the two handlers give different programs"
+  | .error e, _ => throwError "typed: {e}"
+  | _, .error e => throwError "raw: {e}"
+
+/-! ### What the statements say about a portfolio -/
+
+/-- Closing a position clears its side byte and keeps the rest of its first word. -/
+example (data : ByteArray) (leg : UInt64) (fit : leg.toNat + 80 ≤ data.size) (small : data.size < 2 ^ 64) (w : UInt64) :
+    (Leg.readBytesAt (DslLifecycle.applyWordsBytes data (Leg.setAt leg [.raw0 w]).words) leg).side
+      = (w >>> 8).toUInt8 := by
+  rw [Leg.readBytesAt_setAt _ _ _ fit small]; rfl
+
+/-- The position's stores leave the header unchanged. -/
+example (data : ByteArray) (leg : UInt64) (ps : List Leg.Put) (after : 24 ≤ leg.toNat)
+    (small : leg.toNat + 80 < 2 ^ 64) :
+    Portfolio.readBytes (DslLifecycle.applyWordsBytes data (Leg.setAt leg ps).words) = Portfolio.readBytes data := by
+  have miss := Leg.setAt_miss leg ps 0 24 small (Or.inl (by omega))
+  exact Portfolio.readBytesAt_outside data 0 _ (by decide) miss
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TypedRecordClearTest."
+
+end LeanSVM.Verify.TypedRecordClearTest
