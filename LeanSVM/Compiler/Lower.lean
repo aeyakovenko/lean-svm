@@ -216,6 +216,9 @@ structure LowerState where
   /-- Side certificate of every read-only table interned in `rodata` (lean-svm#47). -/
   rodataTables    : Array RodataTable := #[]
   stackAllocBytes : Nat := 0
+  /-- `(reg, size)` for every `stackAlloc` of the current function whose size came from a register
+      (`constVRegs`). Checked again on the finished function (`checkStackSizes`). -/
+  stackSizes      : Array (VReg × Nat) := #[]
   /-- Current ABI pack stack bytes allocated in virtual `[-8192, -4097]` range. -/
   abiPackBytes    : Nat := 0
   /-- High-water mark of `abiPackBytes` across all branches of the current function. -/
@@ -589,6 +592,64 @@ end
 private def valToConstNat? : Val → Option Nat
   | .natLit n => some n
   | _ => none
+
+/-- Outgoing `(target, edgeArgs)` pairs of a terminator. -/
+private def termEdges : Term → List (BlockId × Array VReg)
+  | .jmp t a => [(t, a)]
+  | .br _ t ta e ea | .brCmp _ _ _ t ta e ea | .brCmpImm _ _ _ t ta e ea => [(t, ta), (e, ea)]
+  | .ret _ | .unreach => []
+
+/-- The registers of one function that hold the same constant however they are reached: `some (some c)`.
+    A register's value is the join of all its definitions: `constImm`, `mov`, and for a block parameter the
+    argument of every edge into the block. Every other statement gives a varying value (`some none`), and so
+    does a register with no definition here (a function parameter, a parameter of a block with no incoming
+    edge). `none`: defined only from itself. Iterates until nothing changes, so the length of a chain of
+    join points and a parameter passed on to itself do not matter. -/
+private def constVRegs (blocks : Array Block) : Std.HashMap VReg (Option UInt64) := Id.run do
+  -- every definition, as `(dst, source)`: a register, a constant, or neither
+  let mut defs : Array (VReg × Sum VReg (Option UInt64)) := #[]
+  let mut entered : Std.HashSet BlockId := {}
+  for blk in blocks do
+    for s in blk.stmts do
+      match s with
+      | .constImm d c => defs := defs.push (d, .inr (some c))
+      | .mov d src => defs := defs.push (d, .inl src)
+      | _ => if let some d := s.defReg? then defs := defs.push (d, .inr none)
+    for (t, args) in termEdges blk.term do
+      entered := entered.insert t
+      if let some target := blocks[t]? then
+        for h : k in [0:target.params.size] do
+          defs := defs.push (target.params[k], match args[k]? with | some a => .inl a | none => .inr none)
+  for blk in blocks do
+    if !entered.contains blk.id then
+      for p in blk.params do
+        defs := defs.push (p, .inr none)
+  let defined : Std.HashSet VReg := defs.foldl (fun acc d => acc.insert d.1) {}
+  let mut vals : Std.HashMap VReg (Option UInt64) := {}
+  let mut changed := true
+  while changed do
+    changed := false
+    for (d, src) in defs do
+      let incoming? : Option (Option UInt64) := match src with
+        | .inr v => some v
+        | .inl r => if defined.contains r then vals[r]? else some none
+      if let some incoming := incoming? then
+        let joined : Option UInt64 := match vals[d]? with
+          | none => incoming
+          | some old => if old == incoming then old else none
+        if vals[d]? != some joined then
+          vals := vals.insert d joined
+          changed := true
+  return vals
+
+/-- The sizes read from registers while lowering must still be the registers' only value once every block
+    and edge of the function exists (a `stackAlloc` can be lowered before the function is complete). -/
+private def checkStackSizes (blocks : Array Block) (sizes : Array (VReg × Nat)) : Except String Unit := do
+  if sizes.isEmpty then return
+  let vals := constVRegs blocks
+  for (vr, n) in sizes do
+    unless vals[vr]? == some (some n.toUInt64) do
+      throw s!"LeanSVM.stackAlloc size in reg {vr} is not the constant {n} on every path"
 
 /-- Look up a declaration's LCNF in `monoExt` (falling back to `baseExt`). -/
 private def lookupDecl? (env : Environment) (name : Name) : Option (Decl .pure) :=
@@ -1630,50 +1691,11 @@ private def tryLowerPrimitiveBody (baseName : Name) (isRedArg : Bool) (vals nonE
         match sizeVal with
         | .reg vr =>
           let st ← get
-          -- Build constant + alias map across lowered blocks (including constant block params!)
-          let mut constMap : Std.HashMap VReg UInt64 := {}
-          for blk in st.blocks do
-            for s in blk.stmts do
-              match s with
-              | .constImm d c => constMap := constMap.insert d c
-              | _ => pure ()
-          for _ in [0:4] do
-            for blk in st.blocks do
-              for s in blk.stmts do
-                match s with
-                | .mov d src =>
-                  if let some c := constMap.get? src then
-                    constMap := constMap.insert d c
-                | _ => pure ()
-              if !blk.params.isEmpty then
-                -- Check incoming edges to `blk`
-                let mut edges : Array (Array VReg) := #[]
-                for pb in st.blocks do
-                  match pb.term with
-                  | .jmp t a => if t == blk.id then edges := edges.push a
-                  | .br _ t ta e ea | .brCmp _ _ _ t ta e ea | .brCmpImm _ _ _ t ta e ea =>
-                    if t == blk.id then edges := edges.push ta
-                    if e == blk.id then edges := edges.push ea
-                  | _ => pure ()
-                if !edges.isEmpty then
-                  for k in [0:blk.params.size] do
-                    let mut common? : Option UInt64 := none
-                    let mut ok := true
-                    for e in edges do
-                      if k < e.size then
-                        match constMap.get? e[k]! with
-                        | some cv =>
-                          match common? with
-                          | none => common? := some cv
-                          | some prev => if prev != cv then ok := false
-                        | none => ok := false
-                      else ok := false
-                    if ok then
-                      if let some cv := common? then
-                        constMap := constMap.insert blk.params[k]! cv
-          match constMap.get? vr with
-          | some c => pure c.toNat
-          | none =>
+          match (constVRegs st.blocks)[vr]? with
+          | some (some c) =>
+            set { st with stackSizes := st.stackSizes.push (vr, c.toNat) }
+            pure c.toNat
+          | _ =>
             let mut info := ""
             for blk in st.blocks do
               if blk.params.contains vr then
@@ -2463,12 +2485,6 @@ iff one of its own frame pointers may reach its result or any memory outside its
 /-- Signed view of a 64-bit constant (pointer offsets are small signed integers). -/
 private def u64ToSigned (c : UInt64) : Int :=
   if c.toNat < 9223372036854775808 then c.toNat else (c.toNat : Int) - 18446744073709551616
-
-/-- Outgoing `(target, edgeArgs)` pairs of a terminator. -/
-private def termEdges : Term → List (BlockId × Array VReg)
-  | .jmp t a => [(t, a)]
-  | .br _ t ta e ea | .brCmp _ _ _ t ta e ea | .brCmpImm _ _ _ t ta e ea => [(t, ta), (e, ea)]
-  | .ret _ | .unreach => []
 
 /-- Statically known pointer offsets: `soff` = exact `r10`-relative frame offset, `poff` = exact
     `(k, off)` relative to value parameter `k`, `cst` = constants. Only single-definition `VReg`s
@@ -6894,11 +6910,12 @@ partial def lowerCode
                         let savedRetSlot := (← get).callRetSlotOff?
                         let savedArgsPack := (← get).callArgsPack?
                         let savedAllocExt := (← get).allocExt
+                        let savedStackSizes := (← get).stackSizes
                         let savedCtx ← getInlineCtx
                         modify fun st => { st with
                           blocks := #[], curBlock := 0, nextVReg := 0,
                           stackAllocBytes := 0, abiPackBytes := 0, maxAbiPackBytes := 0,
-                          callRetSlotOff? := none, allocExt := {}, helperArithmetic := true,
+                          callRetSlotOff? := none, allocExt := {}, stackSizes := #[], helperArithmetic := true,
                           callArgsPack? := none, activeRecLoops := [], inlineStack := [], loopNesting := 0
                         }
                         let hEntryBlk ← newBlock #[]
@@ -6998,6 +7015,7 @@ partial def lowerCode
                         else
                           lowerCode calleeBody hEnv {} helperRet (fuel - 1) isSvmUnit
                         let hSt ← get
+                        checkStackSizes hSt.blocks hSt.stackSizes
                         let hRawTotal := hSt.stackAllocBytes
                         let hAbiTotal := max hSt.abiPackBytes hSt.maxAbiPackBytes
                         if hRawTotal + hAbiTotal > 4096 then
@@ -7066,6 +7084,7 @@ partial def lowerCode
                             callRetSlotOff? := savedRetSlot
                             callArgsPack? := savedArgsPack
                             allocExt := savedAllocExt
+                            stackSizes := savedStackSizes
                             outlinedHelpers := st.outlinedHelpers.push helperFunc
                             outlinedSummaries := st.outlinedSummaries.insert lbl summary
                           }
@@ -7762,6 +7781,7 @@ def lowerEntrypoint (env : Environment) (entryName : Name) : Except String Progr
     let st ← get
     if let some err := st.svmStateReuseErr then
       throw err
+    checkStackSizes st.blocks st.stackSizes
     let rawTotal := st.stackAllocBytes
     let abiTotal := max st.abiPackBytes st.maxAbiPackBytes
     if rawTotal + abiTotal > 4096 then
