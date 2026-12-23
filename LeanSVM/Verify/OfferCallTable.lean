@@ -314,6 +314,145 @@ theorem put_one (d : ByteArray) (at_ : Nat) (off v : UInt64) (small : off.toNat 
     put d at_ (.put off v .nil) = store d (at_ + off.toNat) v :=
   apply_at_cons d at_ off v [] small
 
+/-- A new record's bytes, in the order the compiled code writes them: used byte, id, key. -/
+def newRecord (t : Table n) (d : ByteArray) (a : Nat) (id : UInt64) (key : Pubkey) : ByteArray :=
+  store (store (store (store (store (d.set! (a + t.used.toNat) 1) (a + t.id.toNat) id) (a + t.key.toNat) key.w0)
+    (a + (t.key.toNat + 8)) key.w1) (a + (t.key.toNat + 16)) key.w2) (a + (t.key.toNat + 24)) key.w3
+
+/-- `place` writes the key, then the id, then the used byte: the same bytes. -/
+theorem new_record {t : Table n} {d : ByteArray} (z : Shape t) {a : Nat}
+    (inside : a + t.size.toNat ≤ d.size ∧ d.size < 2 ^ 64) (id : UInt64) (key : Pubkey) :
+    (put ((List.range 4).foldl (fun d k => put d (a + t.key.toNat)
+        (.put (UInt64.ofNat (8 * k)) (byteArrayReadU64 ⟨(pubkeyToBytes key).toArray⟩ (8 * k)) .nil)) d)
+      (a + t.id.toNat) (.put 0 id .nil)).set! (a + t.used.toNat) 1 = newRecord t d a id key := by
+  obtain ⟨inside, fit⟩ := inside
+  have used := z.used
+  have idIn := z.id
+  have keyIn := z.key
+  have words := key_words key
+  have put4 : (List.range 4).foldl (fun d k => put d (a + t.key.toNat)
+      (.put (UInt64.ofNat (8 * k)) (byteArrayReadU64 ⟨(pubkeyToBytes key).toArray⟩ (8 * k)) .nil)) d =
+      store (store (store (store d (a + t.key.toNat) key.w0) (a + (t.key.toNat + 8)) key.w1)
+        (a + (t.key.toNat + 16)) key.w2) (a + (t.key.toNat + 24)) key.w3 := by
+    have := z.size
+    rw [show List.range 4 = [0, 1, 2, 3] from rfl]
+    simp only [List.foldl_cons, List.foldl_nil, Nat.mul_zero, Nat.mul_one, Nat.reduceMul]
+    rw [words.1, words.2.1, words.2.2.1, words.2.2.2,
+      put_one _ _ _ _ (by rw [UInt64.toNat_ofNat']; omega),
+      put_one _ _ _ _ (by rw [UInt64.toNat_ofNat']; omega),
+      put_one _ _ _ _ (by rw [UInt64.toNat_ofNat']; omega),
+      put_one _ _ _ _ (by rw [UInt64.toNat_ofNat']; omega)]
+    simp only [UInt64.toNat_ofNat', Nat.reducePow, Nat.reduceMod, Nat.add_zero, Nat.add_assoc]
+  rw [put4, put_one _ _ _ _ (by rw [show (0 : UInt64).toNat = 0 from rfl]; omega),
+    show (0 : UInt64).toNat = 0 from rfl]
+  simp only [Nat.add_zero]
+  have same : (store (store (store (store (store d (a + t.key.toNat) key.w0)
+      (a + (t.key.toNat + 8)) key.w1) (a + (t.key.toNat + 16)) key.w2) (a + (t.key.toNat + 24)) key.w3)
+      (a + t.id.toNat) id).set! (a + t.used.toNat) 1 = newRecord t d a id key := by
+    unfold newRecord
+    have uk := z.usedKey
+    have ui := z.usedId
+    have ik := z.idKey
+    rw [set_store _ _ _ _ _ (by omega) (by (try simp); omega),
+      set_store _ _ _ _ _ (by omega) (by (try simp); omega), set_store _ _ _ _ _ (by omega) (by (try simp); omega),
+      set_store _ _ _ _ _ (by omega) (by (try simp); omega), set_store _ _ _ _ _ (by omega) (by (try simp); omega)]
+    change _ = store (store (store (store (store (d.set! (a + t.used.toNat) 1) (a + t.id.toNat) id)
+      (a + t.key.toNat) key.w0) (a + (t.key.toNat + 8)) key.w1) (a + (t.key.toNat + 16)) key.w2)
+      (a + (t.key.toNat + 24)) key.w3
+    have size1 : (d.set! (a + t.used.toNat) 1).size = d.size := size_set ..
+    generalize d.set! (a + t.used.toNat) 1 = d1 at size1 ⊢
+    rw [store_store d1 (a + t.id.toNat) (a + t.key.toNat) id key.w0 (by omega) (by omega) (by omega),
+      store_store (store d1 (a + t.key.toNat) key.w0) (a + t.id.toNat) (a + (t.key.toNat + 8)) id key.w1
+        (by omega) (by simp; omega) (by simp; omega),
+      store_store (store (store d1 (a + t.key.toNat) key.w0) (a + (t.key.toNat + 8)) key.w1)
+        (a + t.id.toNat) (a + (t.key.toNat + 16)) id key.w2 (by omega) (by simp; omega) (by simp; omega),
+      store_store (store (store (store d1 (a + t.key.toNat) key.w0) (a + (t.key.toNat + 8)) key.w1)
+        (a + (t.key.toNat + 16)) key.w2) (a + t.id.toNat) (a + (t.key.toNat + 24)) id key.w3
+        (by omega) (by simp; omega) (by simp; omega)]
+  exact same
+
+theorem newRecord_size (t : Table n) (d : ByteArray) (a : Nat) (id : UInt64) (key : Pubkey) :
+    (newRecord t d a id key).size = d.size := by
+  simp only [newRecord, store_size, size_set]
+
+/-- What `place` returns: a record of the table that is in use, with this id and key. Outside that record the data
+stay, byte for byte. -/
+theorem place_ok {t : Table n} {d d' : ByteArray} (holds : Holds t d) (z : Shape t) (small : d.size < 2 ^ 64)
+    {id : UInt64} {key : Pubkey} {j : Nat} (placed : h.place t d id key = .ok (j, d')) :
+    j < t.count.toNat ∧ d'.size = d.size ∧ inUse t d' j = true ∧
+      byteArrayReadU64 d' (recAt t j + t.id.toNat) = id ∧
+      byteArrayReadPubkey d' (recAt t j + t.key.toNat) = key ∧
+      ∀ i, i < d.size → i < recAt t j ∨ recAt t j + t.size.toNat ≤ i → byteArrayRead d' i = byteArrayRead d i := by
+  unfold OfferCall.place at placed
+  cases looked : h.find t d id key with
+  | error e => rw [looked] at placed; cases placed
+  | ok at? =>
+    rw [looked] at placed
+    cases at? with
+    | some k =>
+      cases placed
+      have lt := find_lt h looked
+      unfold OfferCall.find at looked
+      cases search : (List.range t.count.toNat).find? (fun j =>
+          inUse t d j && byteArrayReadU64 d (recAt t j + t.id.toNat) == id) with
+      | none => rw [search] at looked; cases looked
+      | some m =>
+        rw [search] at looked
+        have was := List.find?_some search
+        simp only [Bool.and_eq_true, beq_iff_eq] at was
+        dsimp only at looked
+        split at looked
+        · next same =>
+          cases looked
+          exact ⟨lt, rfl, was.1, was.2, by simpa only [PassedWalk.key_beq, decide_eq_true_eq] using same,
+            fun _ _ _ => rfl⟩
+        · cases looked
+    | none =>
+      simp only [Bind.bind, Except.bind] at placed
+      cases search : (List.range t.count.toNat).find? (fun j => !inUse t d j) with
+      | none => rw [search] at placed; cases placed
+      | some f =>
+        rw [search] at placed
+        have lt : f < t.count.toNat := List.mem_range.mp (List.mem_of_find?_eq_some search)
+        have inside := rec_le holds lt
+        have new := new_record z (d := d) (a := recAt t f) ⟨inside, small⟩ id key
+        have same : d' = newRecord t d (recAt t f) id key ∧ j = f := by
+          cases placed
+          exact ⟨new, rfl⟩
+        obtain ⟨rfl, rfl⟩ := same
+        have used := z.used
+        have idIn := z.id
+        have keyIn := z.key
+        have uk := z.usedKey
+        have ui := z.usedId
+        have ik := z.idKey
+        refine ⟨lt, newRecord_size .., ?_, ?_, ?_, fun i hi out => ?_⟩
+        · unfold inUse newRecord
+          rw [read8_out _ _ _ _ (by omega), read8_out _ _ _ _ (by omega), read8_out _ _ _ _ (by omega),
+            read8_out _ _ _ _ (by omega), read8_out _ _ _ _ (by omega), read_set _ _ _ _ (by omega), ite_eq_left rfl]
+          rfl
+        · unfold newRecord
+          rw [read64_out _ _ _ _ (by omega), read64_out _ _ _ _ (by omega), read64_out _ _ _ _ (by omega),
+            read64_out _ _ _ _ (by omega)]
+          exact Contract.byteArrayReadU64_patch_u64 (by rw [size_set]; omega)
+        · unfold byteArrayReadPubkey newRecord
+          simp only [Nat.add_assoc]
+          congr 1
+          · rw [read64_out _ _ _ _ (by omega), read64_out _ _ _ _ (by omega), read64_out _ _ _ _ (by omega)]
+            exact Contract.byteArrayReadU64_patch_u64 (by simp only [store_size, size_set]; omega)
+          · rw [read64_out _ _ _ _ (by omega), read64_out _ _ _ _ (by omega)]
+            exact Contract.byteArrayReadU64_patch_u64 (by simp only [store_size, size_set]; omega)
+          · rw [read64_out _ _ _ _ (by omega)]
+            exact Contract.byteArrayReadU64_patch_u64 (by simp only [store_size, size_set]; omega)
+          · exact Contract.byteArrayReadU64_patch_u64 (by simp only [store_size, size_set]; omega)
+        · unfold newRecord
+          rw [read8_out _ _ _ _ (by omega), read8_out _ _ _ _ (by omega), read8_out _ _ _ _ (by omega),
+            read8_out _ _ _ _ (by omega), read8_out _ _ _ _ (by omega), read_set _ _ _ _ hi,
+            ite_eq_right (by omega)]
+
+theorem put_size (d : ByteArray) (at_ : Nat) (ws : LeanSVM.Writes) : (put d at_ ws).size = d.size :=
+  applyWordsBytes_size ..
+
 /-- `placeAt` is `place`: it returns the record, and the account data become the new data. Only that record changes. -/
 theorem placeAt_run {t : Table n} (w : Window s head d) (holds : Holds t d) (z : Shape t) (id : UInt64)
     {acc : AccountView} {key : Pubkey} (keyAt : readPubkey s (AccountView.keyPtr acc) = key)
@@ -491,45 +630,7 @@ theorem placeAt_run {t : Table n} (w : Window s head d) (holds : Holds t d) (z :
           rw [k8, CheckedDispatch.bind_ok l2, CheckedDispatch.bind_ok (st s4 _ _ (by omega)), k16,
             CheckedDispatch.bind_ok l3, CheckedDispatch.bind_ok (st s5 _ _ (by omega)), k24]
           rfl
-        · -- the model writes the key, then the id, then the used byte
-          have words := key_words key
-          have put4 : (List.range 4).foldl (fun d k => put d (a + t.key.toNat)
-              (.put (UInt64.ofNat (8 * k)) (byteArrayReadU64 ⟨(pubkeyToBytes key).toArray⟩ (8 * k)) .nil)) d =
-              store (store (store (store d (a + t.key.toNat) key.w0) (a + (t.key.toNat + 8)) key.w1)
-                (a + (t.key.toNat + 16)) key.w2) (a + (t.key.toNat + 24)) key.w3 := by
-            have := z.size
-            rw [show List.range 4 = [0, 1, 2, 3] from rfl]
-            simp only [List.foldl_cons, List.foldl_nil, Nat.mul_zero, Nat.mul_one, Nat.reduceMul]
-            rw [words.1, words.2.1, words.2.2.1, words.2.2.2,
-              put_one _ _ _ _ (by rw [UInt64.toNat_ofNat']; omega),
-              put_one _ _ _ _ (by rw [UInt64.toNat_ofNat']; omega),
-              put_one _ _ _ _ (by rw [UInt64.toNat_ofNat']; omega),
-              put_one _ _ _ _ (by rw [UInt64.toNat_ofNat']; omega)]
-            simp only [UInt64.toNat_ofNat', Nat.reducePow, Nat.reduceMod, Nat.add_zero, Nat.add_assoc]
-          rw [put4, put_one _ _ _ _ (by rw [show (0 : UInt64).toNat = 0 from rfl]; omega),
-            show (0 : UInt64).toNat = 0 from rfl]
-          simp only [Nat.add_zero]
-          have same : (store (store (store (store (store d (a + t.key.toNat) key.w0)
-              (a + (t.key.toNat + 8)) key.w1) (a + (t.key.toNat + 16)) key.w2) (a + (t.key.toNat + 24)) key.w3)
-              (a + t.id.toNat) id).set! (a + t.used.toNat) 1 = d6 := by
-            have uk := z.usedKey
-            have ui := z.usedId
-            have ik := z.idKey
-            rw [set_store _ _ _ _ _ (by omega) (by (try simp); omega),
-              set_store _ _ _ _ _ (by omega) (by (try simp); omega), set_store _ _ _ _ _ (by omega) (by (try simp); omega),
-              set_store _ _ _ _ _ (by omega) (by (try simp); omega), set_store _ _ _ _ _ (by omega) (by (try simp); omega)]
-            change _ = store (store (store (store (store d1 (a + t.id.toNat) id) (a + t.key.toNat) key.w0)
-              (a + (t.key.toNat + 8)) key.w1) (a + (t.key.toNat + 16)) key.w2) (a + (t.key.toNat + 24)) key.w3
-            have size1 : d1.size = d.size := size_set ..
-            rw [store_store d1 (a + t.id.toNat) (a + t.key.toNat) id key.w0 (by omega) (by omega) (by omega),
-              store_store (store d1 (a + t.key.toNat) key.w0) (a + t.id.toNat) (a + (t.key.toNat + 8)) id key.w1
-                (by omega) (by simp; omega) (by simp; omega),
-              store_store (store (store d1 (a + t.key.toNat) key.w0) (a + (t.key.toNat + 8)) key.w1)
-                (a + t.id.toNat) (a + (t.key.toNat + 16)) id key.w2 (by omega) (by simp; omega) (by simp; omega),
-              store_store (store (store (store d1 (a + t.key.toNat) key.w0) (a + (t.key.toNat + 8)) key.w1)
-                (a + (t.key.toNat + 16)) key.w2) (a + t.id.toNat) (a + (t.key.toNat + 24)) id key.w3
-                (by omega) (by simp; omega) (by simp; omega)]
-          rw [same]
+        · rw [new_record z (a := a) ⟨inside, by omega⟩ id key]
           exact w6
 
 /-! ## Writing words into one record -/
