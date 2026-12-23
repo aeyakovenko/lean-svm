@@ -8,7 +8,7 @@ import LeanSVM.Verify.SymExec
 What a successful `allocateRecord` did to machine memory: owner, data length, zeroed data, lamports,
 payer debit, and an exact frame above the stack. Nothing about the CPIs is assumed. The premises are
 where the accounts lie (`CreateRecordLayout`), stack room, and a CPI handler satisfying
-`CpiPolicyAgave`.
+`CpiPolicyNested`.
 -/
 set_option autoImplicit false
 
@@ -88,7 +88,7 @@ structure CreateRecordPost (s t : SvmState) (sysAcc payerAcc pdaAcc : AccountVie
   frame : ∀ x : Ptr, STACK_MEM_HI.toNat ≤ x.toNat → ¬ createFootprint payerAcc pdaAcc space x →
     t.mem x = s.mem x
 
-private theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
+private theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNested progId hCpi)
     {s t : SvmState} {sysAcc payerAcc pdaAcc : AccountView} {ownerKey : Ptr} {lamports : UInt64}
     (hHand : s.cpiHandler = hCpi)
     (hLo : 200 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -125,7 +125,9 @@ private theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : Cpi
     have hT := ptr_add (b := pdaAcc) ABI.accLamportsOffset 72 (by omega)
     have hApart := L.apart
     obtain ⟨hSp, hH, hCa, -, -, -, -, hBal, hOv, hP', hT', hFr, -⟩ :=
-      systemTransfer_ok hPol hHand hLo hHi L.system.lo (Nat.le_of_lt L.system.noWrap) hSysId
+      systemTransfer_ok_of_model (fun mem inv system op =>
+          hPol.1 mem inv (Or.inl ⟨system, by simp [op, modelledSystemOps]⟩)) hHand
+        hLo hHi L.system.lo (Nat.le_of_lt L.system.noWrap) hSysId
         pLo (Nat.le_of_lt pNW) tLo (Nat.le_of_lt tNW)
         (by
           unfold spansDisjoint
@@ -164,7 +166,7 @@ theorem requireCreatable_ok {s t : SvmState} {sysAcc payerAcc pdaAcc : AccountVi
 
 /-- **A successful `allocateRecord` created exactly the declared record.** -/
 theorem allocateRecord_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
-    (hPol : CpiPolicyAgave progId hCpi) {sysAcc payerAcc pdaAcc : AccountView} {ownerKey sig : Ptr}
+    (hPol : CpiPolicyNested progId hCpi) {sysAcc payerAcc pdaAcc : AccountView} {ownerKey sig : Ptr}
     {lamports space : UInt64} {s t : SvmState} (hHand : s.cpiHandler = hCpi)
     (hRoom : 480 < s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (L : CreateRecordLayout sysAcc payerAcc pdaAcc ownerKey)

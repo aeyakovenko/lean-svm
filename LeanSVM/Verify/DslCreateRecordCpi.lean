@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslCreateRecordCore
+import LeanSVM.Verify.CpiPolicyNested
 import LeanSVM.Verify.SplTokenSpecs
 import LeanSVM.Verify.Hygiene
 
@@ -6,7 +7,7 @@ import LeanSVM.Verify.Hygiene
 # LeanSVM.Verify.DslCreateRecordCpi
 
 What a successful `cpiExecAllocate` and `cpiExecAssign` did, for any signer group pointer, any
-`space`, and any CPI handler satisfying `CpiPolicyAgave` (`defaultCpiHandler` does). No CPI
+`space`, and any CPI handler satisfying `CpiPolicyNested` (`defaultCpiHandler` does). No CPI
 postcondition is assumed: everything follows from `.ok` plus the account layout.
 -/
 set_option autoImplicit false
@@ -61,7 +62,7 @@ structure GroupCall (s0 sD s1 u : SvmState) (prop : Ptr → UInt8) (sysProg pdaA
   infos : (groupInv u b signersPtr).infos = [callerInfo s0 (b + 56) pdaAcc]
   resolved : resolveDefaultCpiInfos u.mem (groupInv u b signersPtr) =
     some [callerInfo s0 (b + 56) pdaAcc]
-  ok : defaultCpiHandler u.mem (groupInv u b signersPtr) = (0, prop)
+  ok : s0.cpiHandler u.mem (groupInv u b signersPtr) = (0, prop)
   commit : ∀ a, s1.mem a =
     if cpiAddrWritable u.mem prop (groupInv u b signersPtr) a (cpiModeOf u (groupInv u b signersPtr))
     then prop a else u.mem a
@@ -79,10 +80,9 @@ private theorem stack_above {s s' : SvmState} {p : Ptr} {n : Nat}
     unfold inSpanNat at h
     omega
 
-private theorem groupTail_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
-    (hPol : CpiPolicyAgave progId hCpi) {sysProg pdaAcc : AccountView}
+private theorem groupTail_ok {sysProg pdaAcc : AccountView}
     {b dataLen : UInt64} {signersPtr : Ptr} {s0 sD s1 : SvmState}
-    (hHand : s0.cpiHandler = hCpi) (hDH : sD.cpiHandler = s0.cpiHandler)
+    (hDH : sD.cpiHandler = s0.cpiHandler)
     (hDC : sD.callerProgramId = s0.callerProgramId)
     (hDPriv : sD.callerSlotPrivileges = s0.callerSlotPrivileges)
     (hDSp : sD.stackSp = b) (hBPos : 0 < b.toNat)
@@ -176,10 +176,9 @@ private theorem groupTail_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
   have hProgSys : isSystemProgInv u.mem (groupInv u b signersPtr) := by
     rw [isSystemProgInv_iff_readPubkey u, hProg]
     exact (key_eq_abv sysProg hSysLo hSysNW fun x hx => hAbv x (by omega)).trans hSysId
-  have hDef : defaultCpiHandler u.mem (groupInv u b signersPtr) = (0, prop) := by
+  have hDef : s0.cpiHandler u.mem (groupInv u b signersPtr) = (0, prop) := by
     change u.cpiHandler u.mem (groupInv u b signersPtr) = (0, prop) at hCall
-    rw [hUH, hHand] at hCall
-    exact (hPol.1 u.mem _ (Or.inr hProgSys)).symm.trans hCall
+    rwa [hUH] at hCall
   exact ⟨hSp1.trans (xSp.trans (iSp.trans (mSp.trans hDSp))), hHand1.trans hUH, hCaller1.trans hUC,
     u, prop, hData, hAbv, hUPriv, hProgSys, hProg, hValid, x24, x32, hInfos, hRes, hDef, hMem1⟩
 
@@ -218,11 +217,11 @@ private theorem allocate_proposal {mem prop : Ptr → UInt8} {inv : CpiInvocatio
     exact ⟨UInt64.not_lt.mp hGuard.1.1.2, rfl⟩
 
 /-- A successful `cpiExecAllocate` set the data length, zeroed exactly `space` bytes, and changed
-    no other byte above the stack. It requires a CPI handler that satisfies `CpiPolicyAgave`, 128 bytes
+    no other byte above the stack. It requires a CPI handler that satisfies `CpiPolicyNested`, 128 bytes
     of stack room, the account layout, that slot `sysProg` holds the System program, and that the slot's
     reserved growth room does not wrap the address space. It says nothing about the signer seeds. -/
 theorem cpiExecAllocate_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
-    (hPol : CpiPolicyAgave progId hCpi) {sysProg pdaAcc : AccountView} {space : UInt64}
+    (hPol : CpiPolicyNested progId hCpi) {sysProg pdaAcc : AccountView} {space : UInt64}
     {signersPtr : Ptr} {s0 s1 : SvmState} (hHand : s0.cpiHandler = hCpi)
     (hSpLo : 128 < s0.stackSp.toNat) (hSpHi : s0.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hSys : HeaderOk sysProg) (hSysId : accKey s0 sysProg = systemProgId) (hAcc : HeaderOk pdaAcc)
@@ -267,7 +266,7 @@ theorem cpiExecAllocate_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
       sD1.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sD1.stackSp = b := by
     rw [hsD1, hsD0, hsA]
     exact ⟨rfl, rfl, rfl, rfl⟩
-  obtain ⟨hSp1, hH1, hC1, u, prop, C⟩ := groupTail_ok hPol hHand hDSt.1 hDSt.2.1 hDSt.2.2.1 hDSt.2.2.2
+  obtain ⟨hSp1, hH1, hC1, u, prop, C⟩ := groupTail_ok hDSt.1 hDSt.2.1 hDSt.2.2.1 hDSt.2.2.2
     (by omega) (by omega) hSys hSysId hAcc (stack_above (by omega) hWD) hTail
   obtain ⟨hSysLo, hSysNW⟩ := hSys
   obtain ⟨hAccLo, hAcc88⟩ := hAcc
@@ -292,7 +291,11 @@ theorem cpiExecAllocate_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
     rfl
   have hAccD := dataPtr_toNat_of_lt (a := pdaAcc) (by omega)
   have h80 := ptr_add (b := pdaAcc) ABI.accDataLenOffset 80 (by omega)
-  obtain ⟨hSpLe, hProp⟩ := allocate_proposal C.program C.dataLen hOp hSpace C.resolved C.ok
+  have hDef : defaultCpiHandler u.mem (groupInv u b signersPtr) = (0, prop) := by
+    have hCall := C.ok
+    rw [hHand] at hCall
+    exact (hPol.1 _ _ (Or.inl ⟨C.program, by simp [hOp, modelledSystemOps]⟩)).symm.trans hCall
+  obtain ⟨hSpLe, hProp⟩ := allocate_proposal C.program C.dataLen hOp hSpace C.resolved hDef
   have hSpN := UInt64.le_iff_toNat_le.mp hSpLe
   obtain ⟨hS0, hW0, hLen0, hOwn0, _, _, hZero, hFr⟩ :=
     defaultCpiHandler_systemAllocate_frame_ok u.mem prop _ _ [] C.program
@@ -309,7 +312,7 @@ theorem cpiExecAllocate_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
       (by
         dsimp only [callerInfo]
         rw [hSpace]
-        omega) C.ok
+        omega) hDef
   rw [hSpace] at hZero hFr
   dsimp only [callerInfo] at hProp hLen0 hOwn0 hZero hFr
   rw [hLam8] at hProp hFr
@@ -413,7 +416,7 @@ private theorem assign_proposal {mem prop : Ptr → UInt8} {inv : CpiInvocation}
 /-- A successful `cpiExecAssign` set the owner to the 32 bytes at `newOwner` and changed no other
     byte above the stack. This includes the runtime's no-op case, where the owner already matched. -/
 theorem cpiExecAssign_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
-    (hPol : CpiPolicyAgave progId hCpi) {sysProg pdaAcc : AccountView} {newOwner : Ptr}
+    (hPol : CpiPolicyNested progId hCpi) {sysProg pdaAcc : AccountView} {newOwner : Ptr}
     {signersPtr : Ptr} {s0 s1 : SvmState} (hHand : s0.cpiHandler = hCpi)
     (hSpLo : 152 < s0.stackSp.toNat) (hSpHi : s0.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hSys : HeaderOk sysProg) (hSysId : accKey s0 sysProg = systemProgId) (hAcc : HeaderOk pdaAcc)
@@ -460,7 +463,7 @@ theorem cpiExecAssign_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
       sD1.callerSlotPrivileges = s0.callerSlotPrivileges ∧ sD1.stackSp = b := by
     rw [hsD1, hsD0, hsA]
     exact ⟨rfl, rfl, rfl, rfl⟩
-  obtain ⟨hSp1, hH1, hC1, u, prop, C⟩ := groupTail_ok hPol hHand hDSt.1 hDSt.2.1 hDSt.2.2.1 hDSt.2.2.2
+  obtain ⟨hSp1, hH1, hC1, u, prop, C⟩ := groupTail_ok hDSt.1 hDSt.2.1 hDSt.2.2.1 hDSt.2.2.2
     (by omega) (by omega) hSys hSysId hAcc (stack_above (by omega) hWD) hTail
   obtain ⟨hSysLo, hSysNW⟩ := hSys
   obtain ⟨hAccLo, hAcc88⟩ := hAcc
@@ -486,7 +489,11 @@ theorem cpiExecAssign_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
       omega))
   have hOwnU : readPubkey u (AccountView.ownerPtr pdaAcc) = accOwner s0 pdaAcc :=
     owner_eq_abv pdaAcc hAccLo hAcc88 C.accs
-  have hProp := assign_proposal C.program C.dataLen hOp C.resolved C.ok
+  have hDef : defaultCpiHandler u.mem (groupInv u b signersPtr) = (0, prop) := by
+    have hCall := C.ok
+    rw [hHand] at hCall
+    exact (hPol.1 _ _ (Or.inl ⟨C.program, by simp [hOp, modelledSystemOps]⟩)).symm.trans hCall
+  have hProp := assign_proposal C.program C.dataLen hOp C.resolved hDef
   dsimp only [callerInfo] at hProp
   rw [C.dataPtr] at hProp
   cases hSame : memEq32 u.mem (AccountView.ownerPtr pdaAcc) (b + 112 + 4) with
@@ -505,7 +512,7 @@ theorem cpiExecAssign_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
     rcases defaultCpiHandler_systemAssign_exact_ok u.mem prop _ _ [] C.program
         (by
           rw [C.dataLen]
-          decide) hOp C.resolved C.ok with ⟨hSame', _⟩ | ⟨_, hW0, hOwn0, _, hFr⟩
+          decide) hOp C.resolved hDef with ⟨hSame', _⟩ | ⟨_, hW0, hOwn0, _, hFr⟩
     · rw [C.dataPtr] at hSame'
       exact absurd (hSame'.symm.trans hSame) (by decide)
     have hOwnSys : memEq32 u.mem (AccountView.ownerPtr pdaAcc)

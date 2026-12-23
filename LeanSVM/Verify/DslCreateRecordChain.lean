@@ -293,6 +293,9 @@ theorem commitIx_writable_slot (c : Chain) (ms : List TxAccMeta) (sg : List Pubk
     An address that holds a record of the program, also one with 0 lamports, is refused. After a record was
     closed and removed, the address is free again.
 
+    About other programs it assumes only `CpiPolicyNested`, so they may make calls themselves. It assumes
+    nothing about the state's `linkedCalleeProgs`.
+
     `acctOrEmpty` does not tell a missing account from an empty one. If the transaction lists another
     writable account that does not exist, `commitIx` stores an empty entry for it until the end of the
     transaction. `createRecord_others` (`DslCreateRecordFacts`) says that nothing remains of it then.
@@ -300,7 +303,7 @@ theorem commitIx_writable_slot (c : Chain) (ms : List TxAccMeta) (sg : List Pubk
     This is the state between two instructions, where accounts with 0 lamports still exist. A record with
     0 lamports is removed at the end of the transaction. The handler that takes `lamports` from the rent rule
     excludes that. -/
-theorem createRecord_commit {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
+theorem createRecord_commit {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNested progId hCpi)
     (b : TxSlotBundle c ms sg ix pid ms.length) {S P T : Fin ms.length} (hS : b.nonDup S = true)
     (hP : b.nonDup P = true) (hT : b.nonDup T = true) {lamports space : UInt64} {sig : Ptr}
     {fields : Writes}

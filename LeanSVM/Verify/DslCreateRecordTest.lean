@@ -228,7 +228,7 @@ theorem create_commit {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix :
       rw [hSp]
       exact Nat.le_of_not_lt fun hl => hx (Or.inl hl))).trans (frame x hx)
   have hHand2 : s2.cpiHandler = defaultCpiHandler := sc.handler.trans hHand
-  have E := createRecord_commit (defaultCpiHandler_satisfies_cpiPolicyAgave pid) b (full S) (full P) (full T)
+  have E := createRecord_commit (defaultCpiHandler_satisfies_cpiPolicyNested pid) b (full S) (full P) (full T)
     (fields := .put 0 77 (.put 56 lamports .nil)) (lamports := lamports) (space := 64) (sig := sig)
     (s := s2) (post := post) frame2 hHand2 hRoom h
   obtain ⟨all, record, funded, fits, -, -, -, -, distinct⟩ := E
