@@ -14,9 +14,9 @@ with several instructions is covered: `dispatchRows_run` gives it for the row th
 program with one handler has it by `rfl`. What the instruction did follows from `Handler.ran` or `Handler.ran_call`,
 applied to the `RanCalling` that `works` returns.
 
-Two corollaries: `Handler.works_no_call` for an `after` that does nothing, and `Handler.works_transfer` for a declared
-transfer, where `SplTransferFacts` on the accounts as they were replace the premise about `after`. For any other call
-into another program, that the call succeeds stays a premise (`works`).
+Three corollaries: `Handler.works_no_call` for an `after` that does nothing, `Handler.works_call` for one declared call,
+and `Handler.works_transfer` for a declared transfer, where `SplTransferFacts` on the accounts as they were replace the
+premise about `after`. For any other call into another program, that the call succeeds stays a premise.
 -/
 set_option autoImplicit false
 
@@ -24,6 +24,7 @@ namespace LeanSVM.Verify
 open LeanSVM LeanSVM.Verify ConstructiveChainAuto HandlerContract TxForward TxCommitFrame
 open LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Verify.CallRecord LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslSplForward LeanSVM.Verify.Token2022Cpi
+open LeanSVM.Verify.DslBoundCpiExt
 
 namespace Handler
 
@@ -407,6 +408,58 @@ theorem works_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 →
   · next no =>
     rw [ite_eq_right no] at did
     exact did
+
+/-- `works` for a handler whose `after` is the declared call `spec`, made only when `when_` holds: the instruction is a
+step of the transaction model, it made that call, and it wrote the declared words on every account that was not passed
+writable to the callee.
+
+That the call succeeds is a premise (`callSucceeds`), to be shown by the author. It is more than the callee accepting:
+it is the whole call step in the state `AtCall` describes, so also the program in the slot, and the accounts and
+privileges as passed on. The theorem does not derive any of these from the accounts. -/
+theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
+    {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool} (sized : WellSized spec)
+    (declared : ∀ a slot new p,
+      (h c.slot).after a slot new p = if when_ a slot new then spec.toAfter a slot new p else Pure.pure ())
+    {dupErr : UInt64} (d : Deployment) (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId) =
+      entry h getClockSlot dupErr ACC_MEM_LO (start c ms sg ix d.progId))
+    (signed : ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg) (bounds : AgaveTxBounds c ms sg ix)
+    (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size)
+    {v : α} {new : β}
+    (sat : ∀ p ∈ (h c.slot).specs, p.2.Sat (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) p.1)
+    (apart : ∀ p ∈ (h c.slot).distinct, (trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key p.1 ≠
+      (trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key p.2)
+    (read : (h c.slot).read.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) = .ok v)
+    (computed : ((h c.slot).compute v c.slot).eval = .ok new)
+    (callSucceeds : when_ v c.slot new = true → ∀ s, AtCall (canonical bounds d.progId)
+        (slotsListN k fun i => prefixIndex n count ((h c.slot).targets i))
+        (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key ((h c.slot).targets i),
+          ((h c.slot).fields i v c.slot new).words)) s →
+      ∃ done, spec.toAfter v c.slot new
+        (trailingCursor (canonical bounds d.progId) (prefixIndex n count) n) s = .ok () done)
+    (fits : n < 2 ^ 64 := by decide) :
+    let x := trailingInputs c ms sg ix d.progId (prefixIndex n count) n
+    let writes := List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)
+    ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
+      Called x (if when_ v c.slot new then some spec else none) v c.slot new calls ∧
+      WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some spec else none) v c.slot new) := by
+  intro x writes
+  have done := works h safe bound d entryIs signed bounds count unique long sat apart read computed
+    (dupErr := dupErr) (fun s at_ => by
+      rw [declared]
+      cases yes : when_ v c.slot new with
+      | false => exact ⟨s, rfl⟩
+      | true => exact callSucceeds yes s at_)
+  obtain ⟨_, last, c', _, _, step, success, _⟩ := done
+  obtain ⟨_, v', new', _, _, read', computed', _, called, wrote⟩ :=
+    ran_call h safe bound sized declared bounds success fits
+  have value : v' = v := by
+    have passes : (h c.slot).read.eval x = .ok v := read
+    exact Except.ok.inj (read'.symm.trans passes)
+  subst value
+  have result : new' = new := Except.ok.inj (computed'.symm.trans computed)
+  subst result
+  exact ⟨last.cpiCalls, c', step, called, wrote⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 
