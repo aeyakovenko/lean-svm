@@ -61,7 +61,7 @@ private def deployment : Deployment :=
     userSigns := fun _ => True, pdaSigns := fun _ => False }
 
 private theorem sized : Handler.WellSized sendRewards := by
-  refine ⟨by decide, fun _ _ _ => ?_, by decide, fun _ _ _ => ?_, fun _ _ _ => ?_, rfl⟩
+  refine ⟨by decide, fun _ _ _ => ?_, by decide, fun _ _ _ => ?_, fun _ _ _ => ?_, fun _ is => nomatch is⟩
   · change 9 ≤ 16
     decide
   all_goals
