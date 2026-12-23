@@ -619,6 +619,12 @@ private def inlineReturn (id dst : Nat) (loc : IRLoc) (rep : VarRep) : ReplayM U
     | some prev, cur =>
       if prev == cur then pure ()
       else match prev, cur with
+        | .reg pq, .boolReg cq =>
+          if pq == cq then finalRep := cur
+          else throw "replay inline returns disagree on resume representation"
+        | .boolReg pq, .reg cq =>
+          if pq == cq then finalRep := prev
+          else throw "replay inline returns disagree on resume representation"
         | .joinedStruct pt .erased pe, .joinedStruct ct _ ce =>
           if pt == ct && pe == ce then finalRep := cur
           else throw "replay inline returns disagree on resume representation"

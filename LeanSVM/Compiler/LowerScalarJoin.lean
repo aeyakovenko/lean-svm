@@ -97,6 +97,114 @@ theorem scalar_match (st : IRState) (r q : VReg) (v : MonoVal)
   cases v
   all_goals simp_all [VarRep.Matches, IRState.setVReg]
 
+theorem scalar_bool_match (fs : List LowerRegFacts.RegFact) (st : IRState)
+    (r q : VReg) (v : MonoVal)
+    (hb : LowerRegFacts.RegFact.isBit r ∈ fs)
+    (hf : LowerRegFacts.FactsHold fs st)
+    (h : (VarRep.reg r).Matches st v) :
+    (VarRep.boolReg q).Matches (LowerProofs.bindBlockParams #[q] #[r] st) v := by
+  cases v with
+  | scalar w =>
+    have hbit := hf _ hb
+    have hw : w = 0 ∨ w = 1 := by
+      rw [← h]
+      exact hbit
+    exact ⟨by simpa [VarRep.Matches, LowerProofs.bindBlockParams, bindParallelVals, IRState.setVReg] using h, hw⟩
+  | _ => simp [VarRep.Matches] at h
+
+private theorem scalarJoinReturn_step (ctx : LowerCtx) (n : LowerNode)
+    {j dst : Nat} {v : MonoVar} {t : LowerNode} {r q : VReg} {resumeLoc : IRLoc}
+    {resRep : VarRep}
+    (hmode : n.kont = .direct (some (j, dst)))
+    (hcode : n.srcCode = .ret v)
+    (ht : ctx.cert.nodes[j]? = some t)
+    (hr : n.varMap.lookup? v = some (.reg r))
+    (hjoin : scalarJoin? ctx.target n.irLoc (.reg r) = some (resumeLoc, .reg q))
+    (hj : j ∈ n.succs)
+    (hlocEq : t.irLoc = resumeLoc)
+    (hdst : ∀ p ∈ t.varMap, p.1 = dst → p.2 = resRep)
+    (hsafe : ∀ sg ∈ (modeOf ctx n.irLoc.helperLabel?).toList, sg.out ≠ q)
+    (hguard : pendingNotAt ctx n.kont.site n.irLoc = true)
+    (ks : List CallFrameRel) (x : Input) (ms : MonoState) (ic : IRCursor) (cs : List IRCursor)
+    (hrel : StateRelWith LowerABIEndToEnd.abiK ctx n ks x ms ic cs)
+    (hmatch : ∀ val, (VarRep.reg r).Matches ic.st val →
+      resRep.Matches (LowerProofs.bindBlockParams #[q] #[r] ic.st) val) :
+    (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
+      ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
+        ObsEq x y z) ∧
+    (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
+      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
+        StateRelWith LowerABIEndToEnd.abiK ctx n' ks' x (.running code env k mc) ic' cs') := by
+  obtain ⟨f, b, target, tb, hf0, hb0, hidx, hterm, htb, hparams, hresEq⟩ := scalarJoin?_spec hjoin
+  have hloc : t.irLoc = ⟨n.irLoc.helperLabel?, target, 0⟩ := hlocEq.trans hresEq
+  obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,
+    hmem, hen, hsp, hro, hv, hjp⟩ := hrel
+  have hff : ic.func = f := Option.some.inj (hf.symm.trans hf0)
+  have hbb : blk = b := by
+    apply Option.some.inj
+    rw [hff, hb] at hblk
+    exact hblk.symm.trans hb0
+  subst blk
+  have hstmtsEmpty : ic.stmts = [] := by
+    rw [hstmts, hidx]
+    exact List.drop_of_length_le (by simp)
+  have hfind : findBlock? ic.func.blocks.toList target = some tb := by
+    rw [hff]
+    exact htb
+  let out : IRCursor :=
+    { ic with
+      bid := target
+      stmts := tb.stmts.toList
+      st := LowerProofs.bindBlockParams tb.params #[r] ic.st }
+  have hstep : IRStep ctx.target ic out := by
+    apply IRStep.jump (c := ic) (blk := b) (tb := tb) (args := #[r]) hstmtsEmpty hblk
+      (by simp [hterm, evalIRTerm]) hfind
+    simp [hparams]
+  have hseg : IRSegs ctx.target ic out := IRSegs.single hstep
+  have hguarded : GuardedFuture ctx n.kont.site ic out :=
+    GuardedFuture.single_checked hguard ⟨hf, hb, b, hblk, hstmts⟩ hstep
+  rw [hmode] at hguarded
+  change ABIFramesScoped ctx x _ _ n.irLoc.helperLabel? n.kont _ _ _ at hk
+  rw [hmode] at hk
+  cases hk with
+  | inline ht' hbody htjp hdepth hsave hrest =>
+    cases Option.some.inj (ht.symm.trans ht')
+    subst ms
+    rw [hc, hcode]
+    refine ⟨?_, ?_⟩
+    · intro y hy
+      cases hy
+    · intro code' env' k' mc' hs
+      cases hs with
+      | retFrame hx =>
+        refine ⟨j, hj, t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
+        refine ⟨_, _, _, _, rfl, hbody.symm, ?_, hdepth, ?_, ?_, ⟨tb, hfind, ?_⟩,
+          ?_, hen, ?_, ?_, ?_, ?_⟩
+        · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) out t.irLoc.helperLabel? t.kont _ _ _
+          rw [hloc]
+          apply ABIFramesScoped.transport hrest (hguarded.pop ht)
+          intro sg hsg
+          have hne := hsafe sg (by simp [hsg])
+          simp [out, LowerProofs.bindBlockParams, bindParallelVals, hparams, IRState.setVReg, hne]
+        · rw [hloc]
+          exact hf
+        · rw [hloc]
+        · rw [hloc]
+          rfl
+        · simpa [out, LowerProofs.bindBlockParams, bindParallelVals_mem] using hmem
+        · simpa [out, LowerProofs.bindBlockParams, LowerProofs.bindParallelVals_stackPtr] using hsp
+        · simpa [out, LowerProofs.bindBlockParams, bindParallelVals, IRState.setVReg, hparams] using hro
+        · intro p hp
+          by_cases he : p.1 = dst
+          · obtain ⟨val, hval, hm⟩ := hv _ (LowerInline.lookup_mem hr)
+            refine ⟨val, by simpa [MonoEnv.bind, he] using hx.symm.trans hval, ?_⟩
+            rw [hdst p hp he]
+            simpa only [out, hparams] using hmatch val hm
+          · obtain ⟨val, hval, hm⟩ := hsave p hp he
+            exact ⟨val, by simpa [MonoEnv.bind, he] using hval, hm out (hguarded.2 _ (.head ht))⟩
+        · exact htjp out (hguarded.2 _ (.head ht))
+
 def checkScalarJoinReturnSyntax (ctx : LowerCtx) (n : LowerNode) : Bool :=
   match n.rule, n.kont, n.srcCode with
   | .inline, .direct (some (j, dst)), .ret v => Id.run do
@@ -121,7 +229,7 @@ theorem checkScalarJoinReturn_sound (ctx : LowerCtx) (n : LowerNode)
   obtain ⟨hsyn, hguard⟩ := Bool.and_eq_true_iff.mp h
   unfold checkScalarJoinReturnSyntax at hsyn
   split at hsyn
-  next j dst v hrule hmode hcode =>
+  next j dst v _ hmode hcode =>
     dsimp only [Id.run, Bind.bind, Pure.pure] at hsyn
     split at hsyn
     all_goals try contradiction
@@ -133,75 +241,64 @@ theorem checkScalarJoinReturn_sound (ctx : LowerCtx) (n : LowerNode)
     all_goals try contradiction
     rename_i resumeLoc q hjoin
     obtain ⟨hj, hlocEq, _, hdst, hsafe⟩ := of_decide_eq_true hsyn
-    obtain ⟨f, b, target, tb, hf0, hb0, hidx, hterm, htb, hparams, hresEq⟩ := scalarJoin?_spec hjoin
-    have hloc : t.irLoc = ⟨n.irLoc.helperLabel?, target, 0⟩ := hlocEq.trans hresEq
     intro ks x ms ic cs hrel _
-    obtain ⟨code, env, k, mc, hms, hc, hk, hd, hf, hb, ⟨blk, hblk, hstmts⟩,
-      hmem, hen, hsp, hro, hv, hjp⟩ := hrel
-    have hff : ic.func = f := Option.some.inj (hf.symm.trans hf0)
-    have hbb : blk = b := by
-      apply Option.some.inj
-      rw [hff, hb] at hblk
-      exact hblk.symm.trans hb0
-    subst blk
-    have hstmtsEmpty : ic.stmts = [] := by
-      rw [hstmts, hidx]
-      exact List.drop_of_length_le (by simp)
-    have hfind : findBlock? ic.func.blocks.toList target = some tb := by
-      rw [hff]
-      exact htb
-    let out : IRCursor :=
-      { ic with
-        bid := target
-        stmts := tb.stmts.toList
-        st := LowerProofs.bindBlockParams tb.params #[r] ic.st }
-    have hstep : IRStep ctx.target ic out := by
-      apply IRStep.jump (c := ic) (blk := b) (tb := tb) (args := #[r]) hstmtsEmpty hblk
-        (by simp [hterm, evalIRTerm]) hfind
-      simp [hparams]
-    have hseg : IRSegs ctx.target ic out := IRSegs.single hstep
-    have hguarded : GuardedFuture ctx n.kont.site ic out :=
-      GuardedFuture.single_checked hguard ⟨hf, hb, b, hblk, hstmts⟩ hstep
-    rw [hmode] at hguarded
-    change ABIFramesScoped ctx x _ _ n.irLoc.helperLabel? n.kont _ _ _ at hk
-    rw [hmode] at hk
-    cases hk with
-    | inline ht' hbody htjp hdepth hsave hrest =>
-      cases Option.some.inj (ht.symm.trans ht')
-      subst ms
-      rw [hc, hcode]
-      refine ⟨?_, ?_⟩
-      · intro y hy
-        cases hy
-      · intro code' env' k' mc' hs
-        cases hs with
-        | retFrame hx =>
-          refine ⟨j, hj, t, ks, out, cs, ht, StackSegs.of_segs hseg cs, ?_⟩
-          refine ⟨_, _, _, _, rfl, hbody.symm, ?_, hdepth, ?_, ?_, ⟨tb, hfind, ?_⟩,
-            ?_, hen, ?_, ?_, ?_, ?_⟩
-          · change ABIFramesScoped ctx x (modeOf ctx t.irLoc.helperLabel?) out t.irLoc.helperLabel? t.kont _ _ _
-            rw [hloc]
-            apply ABIFramesScoped.transport hrest (hguarded.pop ht)
-            intro sg hsg
-            have hne := hsafe sg (by simp [hsg])
-            simp [out, LowerProofs.bindBlockParams, bindParallelVals, hparams, IRState.setVReg, hne]
-          · rw [hloc]
-            exact hf
-          · rw [hloc]
-          · rw [hloc]
-            rfl
-          · simpa [out, LowerProofs.bindBlockParams, bindParallelVals_mem] using hmem
-          · simpa [out, LowerProofs.bindBlockParams, LowerProofs.bindParallelVals_stackPtr] using hsp
-          · simpa [out, LowerProofs.bindBlockParams, bindParallelVals, IRState.setVReg, hparams] using hro
-          · intro p hp
-            by_cases he : p.1 = dst
-            · obtain ⟨val, hval, hm⟩ := hv _ (LowerInline.lookup_mem hr)
-              refine ⟨val, by simpa [MonoEnv.bind, he] using hx.symm.trans hval, ?_⟩
-              rw [hdst p hp he]
-              simpa only [out, hparams] using scalar_match ic.st r q val hm
-            · obtain ⟨val, hval, hm⟩ := hsave p hp he
-              exact ⟨val, by simpa [MonoEnv.bind, he] using hval, hm out (hguarded.2 _ (.head ht))⟩
-          · exact htjp out (hguarded.2 _ (.head ht))
+    exact scalarJoinReturn_step ctx n hmode hcode ht hr hjoin hj hlocEq hdst hsafe hguard
+      ks x ms ic cs hrel (fun val hm => scalar_match ic.st r q val hm)
+  next => contradiction
+
+/-- Fact-checked single-register return join promoting a proven 0/1 scalar register to `.boolReg`
+    at the resume join parameter, when another return arm of the same inlined callee joins as `.boolReg`. -/
+def checkScalarBoolJoinReturnSyntax (facts : List LowerRegFacts.RegFact)
+    (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  match n.rule, n.kont, n.srcCode with
+  | .inline, .direct (some (j, dst)), .ret v => Id.run do
+    let some t := ctx.cert.nodes[j]? | return false
+    let some (.reg r) := n.varMap.lookup? v | return false
+    let some (resumeLoc, .reg q) := scalarJoin? ctx.target n.irLoc (.reg r) | return false
+    return decide (
+      LowerRegFacts.RegFact.isBit r ∈ facts ∧
+      j ∈ n.succs ∧
+      t.irLoc = resumeLoc ∧
+      (dst, .boolReg q) ∈ t.varMap ∧
+      (∀ p ∈ t.varMap, p.1 = dst → p.2 = .boolReg q) ∧
+      ∀ sg ∈ (modeOf ctx n.irLoc.helperLabel?).toList, sg.out ≠ q)
+  | _, _, _ => false
+
+def checkScalarBoolJoinReturn (facts : List LowerRegFacts.RegFact)
+    (ctx : LowerCtx) (n : LowerNode) : Bool :=
+  checkScalarBoolJoinReturnSyntax facts ctx n && pendingNotAt ctx n.kont.site n.irLoc
+
+theorem checkScalarBoolJoinReturn_simulation (facts : List LowerRegFacts.RegFact)
+    (ctx : LowerCtx) (n : LowerNode)
+    (h : checkScalarBoolJoinReturn facts ctx n = true)
+    (ks : List CallFrameRel) (x : Input) (ms : MonoState) (ic : IRCursor) (cs : List IRCursor)
+    (hrel : StateRelWith LowerABIEndToEnd.abiK ctx n ks x ms ic cs)
+    (hhere : LowerRegFacts.FactsHold facts ic.st) :
+    (∀ y, MonoStep ctx.source ctx.rodata ms (.halted y) →
+      ∃ ic' z, IRSegs ctx.target ic ic' ∧ ic'.Ret z.retCode z.finalMem z.finalHost ∧
+        ObsEq x y z) ∧
+    (∀ code env k mc, MonoStep ctx.source ctx.rodata ms (.running code env k mc) →
+      ∃ j ∈ n.succs, ∃ n' ks' ic' cs', ctx.cert.nodes[j]? = some n' ∧
+        StackSegs ctx.target (ic :: cs) (ic' :: cs') ∧
+        StateRelWith LowerABIEndToEnd.abiK ctx n' ks' x (.running code env k mc) ic' cs') := by
+  unfold checkScalarBoolJoinReturn at h
+  obtain ⟨hsyn, hguard⟩ := Bool.and_eq_true_iff.mp h
+  unfold checkScalarBoolJoinReturnSyntax at hsyn
+  split at hsyn
+  next j dst v _ hmode hcode =>
+    dsimp only [Id.run, Bind.bind, Pure.pure] at hsyn
+    split at hsyn
+    all_goals try contradiction
+    rename_i t ht
+    split at hsyn
+    all_goals try contradiction
+    rename_i r hr
+    split at hsyn
+    all_goals try contradiction
+    rename_i resumeLoc q hjoin
+    obtain ⟨hbit, hj, hlocEq, _, hdst, hsafe⟩ := of_decide_eq_true hsyn
+    exact scalarJoinReturn_step ctx n hmode hcode ht hr hjoin hj hlocEq hdst hsafe hguard
+      ks x ms ic cs hrel (fun val hm => scalar_bool_match facts ic.st r q val hbit hhere hm)
   next => contradiction
 
 end LeanSVM.Compiler.LowerScalarJoin
@@ -211,3 +308,5 @@ end LeanSVM.Compiler.LowerScalarJoin
 #print axioms LeanSVM.Compiler.LowerScalarJoin.scalarJoin?_spec
 #print axioms LeanSVM.Compiler.LowerScalarJoin.scalar_match
 #print axioms LeanSVM.Compiler.LowerScalarJoin.checkScalarJoinReturn_sound
+#print axioms LeanSVM.Compiler.LowerScalarJoin.scalar_bool_match
+#print axioms LeanSVM.Compiler.LowerScalarJoin.checkScalarBoolJoinReturn_simulation

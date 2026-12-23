@@ -368,9 +368,26 @@ private theorem checkABICoreFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
         · obtain hsc0 | hsc1 := Bool.or_eq_true_iff.mp hsc
           · exact ScalarLift.facts_step_abi hsc0 hrA hhere
           · exact ScalarLift.facts_step_abi hsc1 hrA hhere
-    · obtain hret0 | hrf := Bool.or_eq_true_iff.mp hret
-      · obtain hret1 | hb := Bool.or_eq_true_iff.mp hret0
-        · obtain hs | hfl := Bool.or_eq_true_iff.mp hret1
+    · obtain hret | hsb := Bool.or_eq_true_iff.mp hret
+      · obtain hret0 | hrf := Bool.or_eq_true_iff.mp hret
+        · obtain hret1 | hb := Bool.or_eq_true_iff.mp hret0
+          · obtain hs | hfl := Bool.or_eq_true_iff.mp hret1
+            · intro ks x ms ic cs hrRel hp
+              obtain ⟨hrC, hnf⟩ := withNarrowFactsCert_rel.mp hrRel
+              obtain ⟨hrA, hrf⟩ := withRegFactsCert_rel.mp hrC
+              have hhere : FactsHold (atLoc ctx.target rf.cert n.irLoc) ic.st := by
+                obtain ⟨_, _, _, _, _, _, _, _, hf0, hb0, ⟨blk, hblk, hstmts⟩, _⟩ := hrA
+                exact cursor_atLoc (hrf ic List.mem_cons_self) hf0 hb0 hblk hstmts
+              exact lift_step_cert (rf := rf) (nf := nf) hrf hnf
+                (scalarizedOkReturn_simulation ctx n _ hs ks x ms ic cs hrA hp hhere)
+            · intro ks x ms ic cs hrRel hp
+              obtain ⟨hrC, hnf⟩ := withNarrowFactsCert_rel.mp hrRel
+              obtain ⟨hrA, hrf⟩ := withRegFactsCert_rel.mp hrC
+              have hhere : FactsHold (atLoc ctx.target rf.cert n.irLoc) ic.st := by
+                obtain ⟨_, _, _, _, _, _, _, _, hf0, hb0, ⟨blk, hblk, hstmts⟩, _⟩ := hrA
+                exact cursor_atLoc (hrf ic List.mem_cons_self) hf0 hb0 hblk hstmts
+              exact lift_step_cert (rf := rf) (nf := nf) hrf hnf
+                (checkFallibleReturnLiftFacts_step _ ctx n hfl ks x ms ic cs hrA hp hhere)
           · intro ks x ms ic cs hrRel hp
             obtain ⟨hrC, hnf⟩ := withNarrowFactsCert_rel.mp hrRel
             obtain ⟨hrA, hrf⟩ := withRegFactsCert_rel.mp hrC
@@ -378,25 +395,17 @@ private theorem checkABICoreFactsCert_sound (ctx : LowerCtx) (n : LowerNode)
               obtain ⟨_, _, _, _, _, _, _, _, hf0, hb0, ⟨blk, hblk, hstmts⟩, _⟩ := hrA
               exact cursor_atLoc (hrf ic List.mem_cons_self) hf0 hb0 hblk hstmts
             exact lift_step_cert (rf := rf) (nf := nf) hrf hnf
-              (scalarizedOkReturn_simulation ctx n _ hs ks x ms ic cs hrA hp hhere)
-          · intro ks x ms ic cs hrRel hp
-            obtain ⟨hrC, hnf⟩ := withNarrowFactsCert_rel.mp hrRel
-            obtain ⟨hrA, hrf⟩ := withRegFactsCert_rel.mp hrC
-            have hhere : FactsHold (atLoc ctx.target rf.cert n.irLoc) ic.st := by
-              obtain ⟨_, _, _, _, _, _, _, _, hf0, hb0, ⟨blk, hblk, hstmts⟩, _⟩ := hrA
-              exact cursor_atLoc (hrf ic List.mem_cons_self) hf0 hb0 hblk hstmts
-            exact lift_step_cert (rf := rf) (nf := nf) hrf hnf
-              (checkFallibleReturnLiftFacts_step _ ctx n hfl ks x ms ic cs hrA hp hhere)
-        · intro ks x ms ic cs hrRel hp
-          obtain ⟨hrC, hnf⟩ := withNarrowFactsCert_rel.mp hrRel
-          obtain ⟨hrA, hrf⟩ := withRegFactsCert_rel.mp hrC
-          have hhere : FactsHold (atLoc ctx.target rf.cert n.irLoc) ic.st := by
-            obtain ⟨_, _, _, _, _, _, _, _, hf0, hb0, ⟨blk, hblk, hstmts⟩, _⟩ := hrA
-            exact cursor_atLoc (hrf ic List.mem_cons_self) hf0 hb0 hblk hstmts
-          exact lift_step_cert (rf := rf) (nf := nf) hrf hnf
-            (InlineLift.boolJoinedReturn_simulation ctx n _ hb ks x ms ic cs hrA hp hhere)
-      · obtain ⟨hg, hr⟩ := Bool.and_eq_true_iff.mp hrf
-        exact checkReturnABIFactsCert_sound ctx n rf nf hg hr
+              (InlineLift.boolJoinedReturn_simulation ctx n _ hb ks x ms ic cs hrA hp hhere)
+        · obtain ⟨hg, hr⟩ := Bool.and_eq_true_iff.mp hrf
+          exact checkReturnABIFactsCert_sound ctx n rf nf hg hr
+      · intro ks x ms ic cs hrRel _
+        obtain ⟨hrC, hnf⟩ := withNarrowFactsCert_rel.mp hrRel
+        obtain ⟨hrA, hrf⟩ := withRegFactsCert_rel.mp hrC
+        have hhere : FactsHold (atLoc ctx.target rf.cert n.irLoc) ic.st := by
+          obtain ⟨_, _, _, _, _, _, _, _, hf0, hb0, ⟨blk, hblk, hstmts⟩, _⟩ := hrA
+          exact cursor_atLoc (hrf ic List.mem_cons_self) hf0 hb0 hblk hstmts
+        exact lift_step_cert (rf := rf) (nf := nf) hrf hnf
+          (LowerScalarJoin.checkScalarBoolJoinReturn_simulation _ ctx n hsb ks x ms ic cs hrA hhere)
   · exact checkNarrowNodeCert_sound ctx n rf nf hnarr
 
 /-- **Generalized Direct-ABI Soundness with External Fact Tables (Pointwise)**:
