@@ -57,7 +57,9 @@ decreasing_by exact up h
 @[inline, dsl_unroll] def loadState (run : Ptr) : SolanaM State := do
   return ⟨← loadU64 run 0, ← loadU64 run 8, ← loadU64 run 16, ← loadU64 run 24⟩
 
-@[inline, dsl_unroll] def saveState (run : Ptr) (s : State) : SolanaM Unit := do
+/-- `irreducible` only for the elaborator: without it, checking an unrolled step whose `compute` cannot fail takes
+    minutes. The compiler inlines it. -/
+@[irreducible, inline] def saveState (run : Ptr) (s : State) : SolanaM Unit := do
   storeU64 run 0 s.a
   storeU64 run 8 s.b
   storeU64 run 16 s.c
