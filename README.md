@@ -223,6 +223,13 @@ dsl_read_back
 
 `LeanSVM/Verify/TransactionBallotTest.lean` uses all four.
 
+A handler accepts more accounts than it declares and ignores the rest. To refuse them, write
+`dsl_entry exactly h clock dupErr input`. The error is `invalidArgument`, before anything but the number of accounts is
+read. `exactly_ok` (`LeanSVM/Verify/ExactAccounts.lean`) then gives `ms.length = n` for every instruction that succeeds,
+and the success of the entry without `exactly`, on which the other theorems work.
+Do not use it for a handler that reads trailing accounts, such as one market for each open position. An account that is
+passed twice counts twice.
+
 ---
 
 ## Promises About Any Sequence of Transactions

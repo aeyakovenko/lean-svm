@@ -1,9 +1,10 @@
 import LeanSVM.Input
 
 /-!
-The router on the first data byte. It is apart from `CheckedDispatch`, which has the theorems about it, so that
-an audited deployment can use it. To compile it, give each row its own `DslGenericEntry.dsl_entry` definition and
-take `unroll_entry (dispatchRows rows bad input)` as the entry point. `DispatchCertTest` certifies such a program.
+The router on the first data byte, and `exactly`, which refuses extra accounts. The router is apart from
+`CheckedDispatch`, which has the theorems about it, so that an audited deployment can use it. To compile it, give each
+row its own `DslGenericEntry.dsl_entry` definition and take `unroll_entry (dispatchRows rows bad input)` as the entry
+point. `DispatchCertTest` certifies such a program.
 -/
 
 set_option autoImplicit false
@@ -18,6 +19,16 @@ abbrev OpcodeRows := List (UInt8 × (Ptr → SolanaM Unit))
 def selectOp : OpcodeRows → UInt64 → UInt8 → Ptr → SolanaM Unit
   | [], bad, _, _ => SolanaM.fail bad
   | row :: rows, bad, op, input => if op == row.1 then row.2 input else selectOp rows bad op input
+
+/-- Run `entry` only if the instruction passes exactly `n` accounts. Any other number is refused before `entry` starts,
+and nothing but the number is read: too few with `notEnoughAccountKeys`, too many with `tooMany`. An account that is
+passed twice counts twice. For a declared handler write `dsl_entry exactly h clock dupErr input`. -/
+@[inline] def exactly (n : Nat) (entry : Ptr → SolanaM Unit) (tooMany : UInt64 := Err.invalidArgument) (input : Ptr) :
+    SolanaM Unit := do
+  let num ← numAccounts input
+  SolanaM.require (num >= UInt64.ofNat n) Err.notEnoughAccountKeys
+  SolanaM.require (num <= UInt64.ofNat n) tooMany
+  entry input
 
 /-- Read the first data byte and run the row with that tag. To compile it: one definition
 `def h1Entry (input : Ptr) := dsl_entry h1 clock dupErr input` for each handler, rows that name those definitions,

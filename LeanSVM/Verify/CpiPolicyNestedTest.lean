@@ -24,14 +24,6 @@ instance (progId : Pubkey) (mem : UInt64 → UInt8) (info : CpiAccountInfo) :
   unfold OwnedByProg
   infer_instance
 
-instance (mem : UInt64 → UInt8) (inv : CpiInvocation) : Decidable (isSplTokenV1Inv mem inv) := by
-  unfold isSplTokenV1Inv
-  infer_instance
-
-instance (mem : UInt64 → UInt8) (inv : CpiInvocation) : Decidable (isSystemProgInv mem inv) := by
-  unfold isSystemProgInv
-  infer_instance
-
 /-- Sets the first data byte of every writable passed account that `progId` does not own. -/
 def writesForeign (progId : Pubkey) : VerifyCpiHandler := fun mem inv =>
   if isSplTokenV1Inv mem inv ∨ isSystemProgInv mem inv then defaultCpiHandler mem inv

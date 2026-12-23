@@ -20,6 +20,7 @@ import LeanSVM.Verify.TransactionKept
 import LeanSVM.Verify.CallRecord
 import LeanSVM.Verify.CallAccepted
 import LeanSVM.Verify.CallStages
+import LeanSVM.Verify.ExactAccounts
 import LeanSVM.Verify.CpiKeepsOwned
 import LeanSVM.Verify.DoStep
 import LeanSVM.Verify.MathSpecs

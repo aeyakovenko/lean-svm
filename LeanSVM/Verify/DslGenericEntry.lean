@@ -372,6 +372,18 @@ elab "unroll_entry " t:term : term => do
 macro "dsl_entry " h:term:max clock:term:max dupErr:term:max input:term:max : term =>
   `(unroll_entry (($h).entry $clock $dupErr $input))
 
+/-- `dsl_entry` for a handler that takes its declared accounts and no more: `exactly n` around the same entry, with `n`
+    from the type of `h`. For an entry of another form write `CheckedDispatch.exactly n` around it. -/
+elab "dsl_entry " &"exactly " h:term:max clock:term:max dupErr:term:max input:term:max : term => do
+  let ty ← whnfR (← inferType (← elabTerm h none))
+  for arg in ty.getAppArgs do
+    let arg ← whnfR arg
+    if arg.isAppOfArity ``Fin 1 then
+      let .lit (.natVal n) ← whnf arg.appArg! | break
+      let entry ← `(fun i => dsl_entry $h $clock $dupErr i)
+      return ← elabTerm (← `(CheckedDispatch.exactly $(quote n) $entry Err.invalidArgument $input)) none
+  throwError "dsl_entry exactly: the number of accounts is not a constant in {ty}"
+
 end GenericEntryElab
 
 end LeanSVM.Verify.DslGenericEntry

@@ -18,6 +18,14 @@ set_option autoImplicit false
 
 namespace LeanSVM.Verify
 
+instance (mem : UInt64 → UInt8) (inv : CpiInvocation) : Decidable (isSplTokenV1Inv mem inv) := by
+  unfold isSplTokenV1Inv
+  infer_instance
+
+instance (mem : UInt64 → UInt8) (inv : CpiInvocation) : Decidable (isSystemProgInv mem inv) := by
+  unfold isSystemProgInv
+  infer_instance
+
 /-- The account of `info` belongs to `progId`. -/
 def OwnedByProg (progId : Pubkey) (mem : UInt64 → UInt8) (info : CpiAccountInfo) : Prop :=
   memReadU64 mem info.ownerPtr = progId.w0 ∧ memReadU64 mem (info.ownerPtr + 8) = progId.w1 ∧
