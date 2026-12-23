@@ -267,7 +267,6 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
     (kept : ∀ i a slot b, call.target.apartFrom ((h c.slot).targets i)
       (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (fits : n < 2 ^ 64 := by decide)
-    (plain : call.passed = none := by rfl)
     (passed : when_ v c.slot new = true →
       PassedFits (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) call := by
         intro _ _ h
