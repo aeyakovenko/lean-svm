@@ -385,6 +385,7 @@ theorem call_of_entry {n : Nat} {len : UInt64} {α β : Type} {c : Chain} {ms : 
     (fits : n < 2 ^ 64 := by decide) :
     ∃ (count : n ≤ ms.length) (a : α) (r : β) (made : CpiCall),
       let x := Query.inputs c ms sg ix pid (prefixIndex n count)
+      (∀ q ∈ h.specs, q.2.Sat x q.1) ∧
       h.read.eval x = .ok a ∧ (h.compute a c.slot).eval = .ok r ∧ post.cpiCalls = [made] ∧
       made.Is (x.key spec.progSlot) ((spec.entries a c.slot r).list.map fun e => (x.key e.1, e.2))
         (spec.data a c.slot r).toBytes := by
@@ -408,7 +409,7 @@ theorem call_of_entry {n : Nat} {len : UInt64} {α β : Type} {c : Chain} {ms : 
     (room a c.slot r)
     (DslPostStage.memStackOr_dirty_append (DslPostStage.memStackOr_dirty_append start wrote₁) wrote₂) (by
       rw [(DslPostStage.writeWords_metaEq ..).stackSp, (DslPostStage.writeWords_metaEq ..).stackSp, shape]) ran
-  refine ⟨count, a, r, made, read, computed, (quiet _ _ _ _ _ _ last).trans (grown.trans ?_), is⟩
+  refine ⟨count, a, r, made, sat, read, computed, (quiet _ _ _ _ _ _ last).trans (grown.trans ?_), is⟩
   rw [writeWords_cpiCalls, writeWords_cpiCalls, shape]
   rfl
 

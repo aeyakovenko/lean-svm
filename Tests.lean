@@ -80,6 +80,8 @@ import LeanSVM.Svm.CheckerDslTxTest
 import LeanSVM.Verify.DispatchCertTest
 import LeanSVM.Verify.TransactionBallotTest
 import LeanSVM.Verify.TransactionKeepingTest
+import LeanSVM.Verify.TransactionVaultTest
+import LeanSVM.Verify.TransactionVaultRunTest
 import LeanSVM.Compiler.DataLenBoundsVCTest
 import LeanSVM.Compiler.DataLenBoundsCpiTest
 import LeanSVM.Compiler.DataLenBoundsIxTest
