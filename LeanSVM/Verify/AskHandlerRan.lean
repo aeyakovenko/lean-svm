@@ -472,8 +472,8 @@ theorem ran (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) : Statement 
     have : self = true := selfIs.trans (decide_eq_true (prog.trans (equal.trans own_.symm)))
     rw [this] at checkSelf
     exact absurd checkSelf (by decide)
-  obtain ⟨afterKept, left⟩ := after_call (dirty := slotsListN k fun j => idx (H.targets j)) sized bounds count unique
-    dirtyOk (checked.unsigned v c.slot new) memory low rights held called
+  obtain ⟨afterKept, left, passable⟩ := after_call (dirty := slotsListN k fun j => idx (H.targets j)) sized bounds
+    count unique dirtyOk (checked.unsigned v c.slot new) memory low rights held called
   let c₂ := commitIx c ms sg after
   let y := trailingInputs c₂ ms sg ix pid idx n
   have decodes := decode_after_call (l := len.toNat) bounds afterKept idx full long count
@@ -552,7 +552,8 @@ theorem ran (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) : Statement 
         silent (fun _ => rfl) rfl run_
       refine ⟨count, v, new, commitIx c ms sg before, commitIx c ms sg after, g, d, long, sat, read,
         computed, wrote, madeCalls ▸ calledOk,
-        program_named bounds count unique dirtyOk memory (checked.inside x sat) called, program, handler ▸ left,
+        program_named bounds count unique dirtyOk memory (checked.inside x sat) called, program,
+        fun i signer named => passable (x.key i) signer named, handler ▸ left,
         answerSat, fun i => size_after bounds after (full i), answerRead, settle, final⟩
 
 end LeanSVM.Verify.AskHandler

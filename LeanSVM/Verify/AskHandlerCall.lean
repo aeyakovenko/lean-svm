@@ -1,4 +1,5 @@
 import LeanSVM.Verify.AskHandler
+import LeanSVM.Verify.CallPassedWritable
 import LeanSVM.Verify.DslCreateRecordChain
 import LeanSVM.Verify.QueryAfterCall
 
@@ -283,6 +284,8 @@ private theorem tables_of_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt 
     (low : before.stackSp = STACK_MEM_HI - 40)
     (privileges : before.callerSlotPrivileges =
       (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
+    (lens : before.callerSlotOrigDataLens =
+      (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
     (run : spec.toAfter v slot new
       (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) before = .ok () done) :
     ∃ (entries : List (Fin ms.length × Bool × Bool)) (call : CpiCallArgs) (program : AccountView) (data : ByteSlice)
@@ -294,11 +297,15 @@ private theorem tables_of_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt 
       (∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = before.mem a) ∧
       w.stackSp.toNat ≤ STACK_MEM_HI.toNat ∧
       w.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges ∧
+      w.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens ∧
       CpiInvokeSpec w u call program data
         (entries.map fun e => ((canonical (ix := ix) (sg := sg) bounds pid).slotPtr e.1.val,
           if e.2.1 then 1 else 0, if e.2.2 then 1 else 0))
         (entries.map fun e => (canonical (ix := ix) (sg := sg) bounds pid).slotPtr e.1.val) ∧
-      SignedCpiCallSpec call u done := by
+      SignedCpiCallSpec call u done ∧
+      ∀ key signer, (key, true, signer) ∈
+          Handler.calledWith (trailingInputs c ms sg ix pid (prefixIndex n count) n) spec v slot new →
+        ∃ e ∈ entries, e.2.1 = true ∧ (canonical (ix := ix) (sg := sg) bounds pid).key e.1 = key := by
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   let idx := prefixIndex n count
   have S : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
@@ -336,7 +343,7 @@ private theorem tables_of_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt 
     have progAbove := (above spec.progSlot).1
     have keyAt : (AccountView.keyPtr ((trailingCursor b idx n).slot spec.progSlot)).toNat =
         ((trailingCursor b idx n).slot spec.progSlot).toNat + 8 := keyPtr_toNat_of_lt (by omega)
-    obtain ⟨_, _, sPre, u, trace, -, -, -, -, -, -, -, -, -, -, privU, -, lowS, kept⟩ :=
+    obtain ⟨_, _, sPre, u, trace, -, -, -, -, -, -, -, -, -, -, privU, lensU, lowS, kept⟩ :=
       invokeBoundExt_spec_signer (signer := none) sized.ixAligned (sized.ixFits v slot new) sized.aligned
         (sized.sized v slot new) room (fun e _ => above e.1)
         (by
@@ -361,13 +368,19 @@ private theorem tables_of_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt 
     have signed := trace.signed
     rw [views, metas] at wire signed
     refine ⟨_, _, _, _, sPre, u, ?_, ?_, keep_of sPre kept, Nat.le_trans lowS room.2,
-      wire.privileges.symm.trans (privU.trans privileges), wire, signed⟩
+      wire.privileges.symm.trans (privU.trans privileges),
+      wire.origDataLens.symm.trans ((lensU (Or.inl rfl)).trans lens), wire, signed, ?_⟩
     · intro e member
       obtain ⟨d, -, rfl⟩ := List.mem_map.mp member
       exact full d.1
     · intro e member writable
       obtain ⟨d, inList, rfl⟩ := List.mem_map.mp member
       exact ⟨d.1.isLt, declaredKey d inList writable⟩
+    · intro key signer named
+      unfold Handler.calledWith at named
+      rw [passing] at named
+      obtain ⟨d, inList, is⟩ := List.mem_map.mp named
+      exact ⟨(idx d.1, d.2), List.mem_map.mpr ⟨d, inList, rfl⟩, congrArg (·.2.1) is, congrArg Prod.fst is⟩
   | some max =>
     simp only [passing] at run
     have lenOk : ms.length < 2 ^ 64 := by
@@ -378,7 +391,8 @@ private theorem tables_of_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt 
         sized.ixAligned (sized.ixFits v slot new) sized.aligned (sized.passedFits max passing v slot new) room
         memory run
     refine ⟨PassedCall.allEntries idx n (spec.entries v slot new), call, _, _, w, u, ?_, ?_, keep_of w kept,
-      Nat.le_trans lowW room.2, (plainW rfl).2.1.trans privileges, wire, signed⟩
+      Nat.le_trans lowW room.2, (plainW rfl).2.1.trans privileges,
+      (plainW rfl).2.2.trans lens, wire, signed, ?_⟩
     · intro e member
       rcases List.mem_append.mp member with declared | later
       · obtain ⟨d, -, rfl⟩ := List.mem_map.mp declared
@@ -397,6 +411,15 @@ private theorem tables_of_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt 
         exact ⟨d.1.isLt, declaredKey d inList writable⟩
       · obtain ⟨j, -, rfl⟩ := List.mem_map.mp later
         cases writable
+    · intro key signer named
+      unfold Handler.calledWith at named
+      rw [passing] at named
+      rcases List.mem_append.mp named with declared | later
+      · obtain ⟨d, inList, is⟩ := List.mem_map.mp declared
+        exact ⟨(idx d.1, d.2), List.mem_append_left _ (List.mem_map.mpr ⟨d, inList, rfl⟩),
+          congrArg (·.2.1) is, congrArg Prod.fst is⟩
+      · obtain ⟨_, -, is⟩ := List.mem_map.mp later
+        exact Bool.noConfusion (show false = true from congrArg (·.2.1) is)
 
 /-- Writes to touched accounts leave what a query needs to read the accounts. -/
 theorem kept_of_writes (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {dirty : List (Fin ms.length)}
@@ -422,7 +445,8 @@ theorem kept_of_writes (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {dirty : Li
   have room : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
   omega
 
-/-- After the call, a query reads the accounts of the chain that the call left, and that chain is `AfterCall`. -/
+/-- After the call, a query reads the accounts of the chain that the call left, and that chain is `AfterCall`. And what
+the call was passed writable is writable in the transaction and not executable, or the runtime had refused it. -/
 theorem after_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : Handler.WellSized spec)
     {v : α} {new : β} {slot : UInt64} (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
@@ -439,12 +463,14 @@ theorem after_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α �
     let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
     KeptAfterCall bounds pid n after ∧
       AfterCall before.cpiHandler (x.key spec.progSlot) (spec.data v slot new).toBytes
-        (Handler.calledWith x spec v slot new) (commitIx c ms sg before) (commitIx c ms sg after) := by
+        (Handler.calledWith x spec v slot new) (commitIx c ms sg before) (commitIx c ms sg after) ∧
+      ∀ key signer, (key, true, signer) ∈ Handler.calledWith x spec v slot new →
+        metaIsWritable ms key = true ∧ (c.acctOrEmpty key).executable = false := by
   intro x
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
-  obtain ⟨entries, call, programView, data, tables, u, entriesFull, entriesFirst, keep, stackHigh, wPriv, wire,
-    signed⟩ := tables_of_call (dirty := dirty) sized bounds count unique
-      unsigned memory low rights called
+  obtain ⟨entries, call, programView, data, tables, u, entriesFull, entriesFirst, keep, stackHigh, wPriv, wLens,
+    wire, signed, listed_⟩ := tables_of_call (dirty := dirty) sized bounds count unique
+      unsigned memory low rights held called
   have afterKept : KeptAfterCall bounds pid n after :=
     kept_of_outside bounds (unchanged_after_call bounds entriesFull (fun e member yes => (entriesFirst e member yes).1)
       dirtyOk memory keep stackHigh wPriv wire signed)
@@ -479,7 +505,15 @@ theorem after_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α �
           omega) (k := key) (fun e member yes is => free (is ▸ (entriesFirst e member yes).2)) hj keyJ nodup bounds y_
         lo top).trans (keep y_ (by omega))
     · exact (len_after_writes b memory hj nodup).trans (by rw [keyJ])
-  refine ⟨afterKept, mem, inv, mem', presents, accepted, fun key free => congrArg (fun a => match a with
+  refine ⟨afterKept, ?_, fun key signer named => by
+    obtain ⟨e, member, writes, rfl⟩ := listed_ key signer named
+    have small : 0 < ms.length := Nat.lt_of_le_of_lt (Nat.zero_le _) e.1.isLt
+    have some_ : 0 < n := Nat.lt_of_le_of_lt (Nat.zero_le _) (entriesFirst e member writes).1
+    exact CallPassedWritable.writable_plain (dirty := dirty) wire signed entriesFull small
+      ((⟨bounds, unique⟩ : StrictInput.Prefix n c ms sg ix pid).full _ some_)
+      (fun z out => (keep z (Nat.le_of_not_lt fun small => out (Or.inl small))).trans (memory z out)) stackHigh wPriv
+      wLens member writes⟩
+  refine ⟨mem, inv, mem', presents, accepted, fun key free => congrArg (fun a => match a with
     | some a => a
     | none => { key, owner := Pubkey.zero, lamports := 0, data := ByteArray.empty })
       (untouched key fun listed => ?_), answered⟩

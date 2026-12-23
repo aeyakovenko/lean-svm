@@ -207,7 +207,7 @@ theorem meets_ask_routed (h : UInt64 → AskHandler k m (Fin n) len α β γ δ)
         (fun e listed => ⟨can.writable e listed, can.signed e listed⟩) passed (fun c₁ wrote => (answers c₁ wrote).1)
         targetOk at_
       -- and the answer is taken
-      obtain ⟨afterKept, left⟩ := AskHandler.after_call checked.sized d.fits d.enough unique dirtyOk
+      obtain ⟨afterKept, left, -⟩ := AskHandler.after_call checked.sized d.fits d.enough unique dirtyOk
         (checked.unsigned v d.c.slot new) at_.memory at_.stack at_.privileges at_.lens called
       rw [at_.handler] at left
       rw [show (trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n d.enough) n).key (h d.c.slot).call.progSlot =
