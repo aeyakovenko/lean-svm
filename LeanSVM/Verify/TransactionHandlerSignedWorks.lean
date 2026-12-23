@@ -216,6 +216,178 @@ private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (
   refine (CheckedDispatch.bind_ok signing).trans ?_
   exact run
 
+/-- `works_signed` for `signedEntryWith`: `g` is `h` with the signer of the check. -/
+theorem works_signed_with {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGate (Fin n)}
+    (h : PdaSigner (Fin n) → UInt64 → VerifiedHandlerN k (Fin n) len α β) {call : BoundCpiSpecExt (Fin n) α β}
+    {when_ : α → UInt64 → β → Bool} {dupErr : UInt64} {owned : authority.seeds.prog = .program}
+    {unsigned : ∀ a slot b, call.signer a slot b = none} (safe : ∀ signer, (h signer c.slot).toUpdateN.Safe)
+    (bound : ∀ signer, (h signer c.slot).toUpdateN.Bounded) (sized : WellSized call)
+    (d : Deployment)
+    {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
+    (policy : CpiPolicyNested d.progId cpi) (unlinked : PinnedUnlinked linked)
+    (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) =
+      signedEntryWith authority h call when_ dupErr owned unsigned ACC_MEM_LO
+        (start c ms sg ix d.progId cpi linked returns))
+    (signed : ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg) (bounds : AgaveTxBounds c ms sg ix)
+    (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size)
+    {g : UInt64 → VerifiedHandlerN k (Fin n) len α β}
+    (chosen : h (authority.signer (trailingInputs c ms sg ix d.progId (prefixIndex n count) n)) = g)
+    {v : α} {new : β}
+    (bounded : authority.bounded (trailingInputs c ms sg ix d.progId (prefixIndex n count) n))
+    (accepted : authority.matchesPda (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) = true)
+    (sat : ∀ p ∈ (g c.slot).specs, p.2.Sat (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) p.1)
+    (distinct : ∀ p ∈ (g c.slot).distinct, (trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key p.1 ≠
+      (trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key p.2)
+    (read : (g c.slot).read.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) = .ok v)
+    (computed : ((g c.slot).compute v c.slot).eval = .ok new)
+    (can : when_ v c.slot new = true →
+      CanCall (trailingInputs c ms sg ix d.progId (prefixIndex n count) n)
+        (authority.key.get (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) :: sg)
+        (call.target.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n)) call v c.slot new)
+    (accepts : when_ v c.slot new = true → ∀ c₁, Wrote c c₁ d.progId
+        (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key ((g c.slot).targets i),
+          ((g c.slot).fields i v c.slot new).words)) →
+      Accepts cpi (call.target.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n))
+        (call.data v c.slot new).toBytes
+        (calledWith (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) call v c.slot new) c₁)
+    (apart : ∀ signer i a slot b, authority.seeds.apartFrom ((h signer c.slot).targets i)
+      (((h signer c.slot).fields i a slot b).words.map Prod.fst) = true := by
+      intro _
+      seeds_apart)
+    (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
+    (inside : call.target.fits (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) := by trivial)
+    (kept : ∀ signer i a slot b, call.target.apartFrom ((h signer c.slot).targets i)
+      (((h signer c.slot).fields i a slot b).words.map Prod.fst) = true := by
+      intro _
+      seeds_apart)
+    (fits : n < 2 ^ 64 := by decide)
+    (passed : when_ v c.slot new = true →
+      PassedFits (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) call := by
+        intro _ _ h
+        first | cases h | simp_all) :
+    let x := trailingInputs c ms sg ix d.progId (prefixIndex n count) n
+    let writes := List.ofFn fun i => (x.key ((g c.slot).targets i), ((g c.slot).fields i v c.slot new).words)
+    ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
+      Called x (if when_ v c.slot new then some call else none) v c.slot new calls ∧
+      WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some call else none) v c.slot new) ∧
+      ∃ post, signedEntryWith authority h call when_ dupErr owned unsigned ACC_MEM_LO
+          (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
+        post.cpiCalls = calls ∧ c' = commitIx c ms sg post := by
+  intro x writes
+  subst chosen
+  let S : StrictInput.Prefix n c ms sg ix d.progId := ⟨bounds, unique⟩
+  let b : TxSlotBundle c ms sg ix d.progId ms.length := canonical bounds d.progId
+  let idx := prefixIndex n count
+  have full : ∀ j : Fin n, b.nonDup (idx j) = true := fun j => S.full _ j.isLt
+  let st : SvmState := start c ms sg ix d.progId cpi linked returns
+  have same : st.mem = b.sPre.mem := rfl
+  have stack : st.stackSp = STACK_MEM_HI := rfl
+  have valid : ValidSerializedInput st ACC_MEM_LO b.specs (UInt64.ofNat ix.size) := by
+    have v' := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix d.progId bounds)
+    rwa [TxSlotBundle.specs]
+  have clean : MemStackOr b.sPre st (fun _ => False) := fun a _ => congrFun same a
+  have decodes : Query.Decodes 0 x (trailingCursor b idx n) st :=
+    decodeTrailing b idx full clean (Nat.zero_le _) n count
+  have hi : st.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
+    rw [stack]
+    exact Nat.le_refl _
+  obtain ⟨s1, checked, frame1, meta1, sp1, -⟩ := authority.exec decodes bounded (by
+    rw [stack]
+    decide) (by
+    rw [stack]
+    decide) (authority.ptrsAbove_slots b idx full hi _ _ bounded)
+  rw [show authority.matchesPda x = true from accepted] at checked
+  rw [stack] at sp1
+  have record := authority.quiet _ _ _ _ checked
+  obtain ⟨slot, w, clock, now, -⟩ := fwd_getClockSlot s1 (by
+    unfold MathSpecs.StackRoom
+    rw [sp1]
+    decide) (by
+    rw [sp1]
+    decide)
+  obtain rfl : slot = c.slot := now.trans meta1.1
+  have shape := getClockSlot_frame clock.run
+  have sp : w.stackSp = STACK_MEM_HI - 184 := by
+    rw [shape]
+    change s1.stackSp - 40 = _
+    rw [sp1]
+    decide
+  have fresh : MemStackOr b.sPre w (fun _ => False) := fun a ha =>
+    (clock.mem a ha).trans ((frame1 a ha).trans (clean a ha))
+  let h' : Handler k (Fin n) len α β :=
+    { h (authority.signer x) c.slot with
+      after := fun a slot b p =>
+        if when_ a slot b then call.toAfterSigned (authority.signer x) a slot b p else pure () }
+  obtain ⟨before, only, memory, stores, fit, wrote, finish⟩ :=
+    run_from h' (safe _) (bound _) bounds count full long sat distinct read computed fresh
+  have evaluated : (h (authority.signer x) c.slot).toUpdateN.eval x c.slot =
+      .ok (fun i => ((h (authority.signer x) c.slot).fields i v c.slot new).words) :=
+    ((h (authority.signer x) c.slot).toUpdateN.eval_ok x c.slot _).mpr
+      ⟨long, v, (guardedRead_eval_ok_iff _ _ _ _ x v).mpr ⟨sat, distinct, read⟩, new, computed, rfl⟩
+  obtain ⟨-, each⟩ := safe _ x c.slot _ evaluated
+  obtain ⟨done, stepped⟩ : ∃ done, h'.after v c.slot new (trailingCursor b idx n) before = .ok () done := by
+    change ∃ done, (if when_ v c.slot new then
+        call.toAfterSigned (authority.signer x) v c.slot new (trailingCursor b idx n)
+      else (pure () : SolanaM Unit)) before = .ok () done
+    cases yes : when_ v c.slot new with
+    | false => exact ⟨before, rfl⟩
+    | true =>
+      have inputsFit : authority.seeds.fits (Query.inputs c ms sg ix d.progId idx) := (authority.fits bounded).1
+      have target := target_read bounds count unique inside (targets := (h (authority.signer x) c.slot).targets)
+        (fields := fun i => ((h (authority.signer x) c.slot).fields i v c.slot new).words) fresh fit
+        (fun i => kept (authority.signer x) i v c.slot new)
+        (stores ▸ memory)
+      rw [← stores] at target
+      have targetOk := (requireProgTarget_ok_iff _ call.target (trailingCursor b idx n) call.err before before).mpr
+        ⟨rfl, (b.slot_hdr_info_of_unchanged (full call.progSlot)
+          (b.hdr_unchanged_of_inDirtyDataSlots memory (full call.progSlot))).1.trans
+            ((can yes).program.trans target.symm)⟩
+      refine signed_call_step sized bounds count unique (fun i member => ?_) bounded accepted owned (can yes)
+        (passed yes) (accepts yes) memory wrote ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ targetOk room
+      · obtain ⟨j, rfl⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
+        exact (each j).1
+      · rw [stores, authority.seeds.flatBytes_writeWordsN b idx (fun _ _ => prefixIndex_injective) full inputsFit k
+          (h (authority.signer x) c.slot).targets _ w fit fun i => apart
+            (authority.signer x) i v c.slot new, midInputs_clean b idx full fresh]
+        rfl
+      · rw [only]
+        exact sp
+      · rw [only, shape]
+        exact meta1.2.2.2.2.2
+      · rw [only, shape]
+        exact record.allocated
+      · rw [only, shape]
+        exact record.baseline
+      · rw [only, shape]
+        exact meta1.2.2.2.2.1
+      · rw [only, shape]
+        exact record.privileges
+      · rw [only, shape]
+        exact record.dataLens
+  obtain ⟨last, ran_, sameCalls, -⟩ := finish done stepped
+  have run : signedEntryWith authority h call when_ dupErr owned unsigned ACC_MEM_LO st = .ok () last := by
+    unfold signedEntryWith entryPda
+    rw [withPrefixTrailing_run n dupErr _ b valid count full]
+    unfold runWithSigner runWithPda
+    refine (CheckedDispatch.bind_ok checked).trans ?_
+    refine (CheckedDispatch.bind_ok clock.run).trans ?_
+    exact ran_
+  have ran : RanCalling (signedEntryWith authority h call when_ dupErr owned unsigned) c ms sg ix d.progId
+      (commitIx c ms sg last) last.cpiCalls :=
+    ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, rfl⟩
+  obtain ⟨count', v', new', -, -, -, read', computed', -, called, -, others, -⟩ :=
+    ran_signed_with h safe bound sized bounds ran apart room fits
+  obtain rfl : v = v' := by
+    have both : (h (authority.signer x) c.slot).read.eval x = .ok v' := read'
+    rw [show (h (authority.signer x) c.slot).read.eval x = .ok v from read] at both
+    exact Except.ok.inj both
+  obtain rfl : new = new' := by
+    rw [computed] at computed'
+    exact Except.ok.inj computed'
+  exact ⟨last.cpiCalls, commitIx c ms sg last,
+    .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run) rfl,
+    called, others, last, run, rfl, rfl⟩
+
 /-- An instruction of `signedEntry` succeeds and is a step of the transaction model. The accounts and data meet the
 specs and the address check as they are on the chain, `read` and `compute` succeed, and `apart` says that the handler
 writes over no seed. When `when_` holds, the instruction grants what the call passes (`CanCall`, where the checked
@@ -278,118 +450,10 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
       WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some call else none) v c.slot new) ∧
       ∃ post, signedEntry authority h call when_ dupErr owned unsigned ACC_MEM_LO
           (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
-        post.cpiCalls = calls ∧ c' = commitIx c ms sg post := by
-  intro x writes
-  let S : StrictInput.Prefix n c ms sg ix d.progId := ⟨bounds, unique⟩
-  let b : TxSlotBundle c ms sg ix d.progId ms.length := canonical bounds d.progId
-  let idx := prefixIndex n count
-  have full : ∀ j : Fin n, b.nonDup (idx j) = true := fun j => S.full _ j.isLt
-  let st : SvmState := start c ms sg ix d.progId cpi linked returns
-  have same : st.mem = b.sPre.mem := rfl
-  have stack : st.stackSp = STACK_MEM_HI := rfl
-  have valid : ValidSerializedInput st ACC_MEM_LO b.specs (UInt64.ofNat ix.size) := by
-    have v' := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix d.progId bounds)
-    rwa [TxSlotBundle.specs]
-  have clean : MemStackOr b.sPre st (fun _ => False) := fun a _ => congrFun same a
-  have decodes : Query.Decodes 0 x (trailingCursor b idx n) st :=
-    decodeTrailing b idx full clean (Nat.zero_le _) n count
-  have hi : st.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
-    rw [stack]
-    exact Nat.le_refl _
-  obtain ⟨s1, checked, frame1, meta1, sp1, -⟩ := authority.exec decodes bounded (by
-    rw [stack]
-    decide) (by
-    rw [stack]
-    decide) (authority.ptrsAbove_slots b idx full hi _ _ bounded)
-  rw [show authority.matchesPda x = true from accepted] at checked
-  rw [stack] at sp1
-  have record := authority.quiet _ _ _ _ checked
-  obtain ⟨slot, w, clock, now, -⟩ := fwd_getClockSlot s1 (by
-    unfold MathSpecs.StackRoom
-    rw [sp1]
-    decide) (by
-    rw [sp1]
-    decide)
-  obtain rfl : slot = c.slot := now.trans meta1.1
-  have shape := getClockSlot_frame clock.run
-  have sp : w.stackSp = STACK_MEM_HI - 184 := by
-    rw [shape]
-    change s1.stackSp - 40 = _
-    rw [sp1]
-    decide
-  have fresh : MemStackOr b.sPre w (fun _ => False) := fun a ha =>
-    (clock.mem a ha).trans ((frame1 a ha).trans (clean a ha))
-  let h' : Handler k (Fin n) len α β :=
-    { h c.slot with
-      after := fun a slot b p =>
-        if when_ a slot b then call.toAfterSigned (authority.signer x) a slot b p else pure () }
-  obtain ⟨before, only, memory, stores, fit, wrote, finish⟩ :=
-    run_from h' safe bound bounds count full long sat distinct read computed fresh
-  have evaluated : (h c.slot).toUpdateN.eval x c.slot =
-      .ok (fun i => ((h c.slot).fields i v c.slot new).words) :=
-    ((h c.slot).toUpdateN.eval_ok x c.slot _).mpr
-      ⟨long, v, (guardedRead_eval_ok_iff _ _ _ _ x v).mpr ⟨sat, distinct, read⟩, new, computed, rfl⟩
-  obtain ⟨-, each⟩ := safe x c.slot _ evaluated
-  obtain ⟨done, stepped⟩ : ∃ done, h'.after v c.slot new (trailingCursor b idx n) before = .ok () done := by
-    change ∃ done, (if when_ v c.slot new then
-        call.toAfterSigned (authority.signer x) v c.slot new (trailingCursor b idx n)
-      else (pure () : SolanaM Unit)) before = .ok () done
-    cases yes : when_ v c.slot new with
-    | false => exact ⟨before, rfl⟩
-    | true =>
-      have inputsFit : authority.seeds.fits (Query.inputs c ms sg ix d.progId idx) := (authority.fits bounded).1
-      have target := target_read bounds count unique inside (targets := (h c.slot).targets)
-        (fields := fun i => ((h c.slot).fields i v c.slot new).words) fresh fit (fun i => kept i v c.slot new)
-        (stores ▸ memory)
-      rw [← stores] at target
-      have targetOk := (requireProgTarget_ok_iff _ call.target (trailingCursor b idx n) call.err before before).mpr
-        ⟨rfl, (b.slot_hdr_info_of_unchanged (full call.progSlot)
-          (b.hdr_unchanged_of_inDirtyDataSlots memory (full call.progSlot))).1.trans
-            ((can yes).program.trans target.symm)⟩
-      refine signed_call_step sized bounds count unique (fun i member => ?_) bounded accepted owned (can yes)
-        (passed yes) (accepts yes) memory wrote ?_ ?_ ?_ ?_ ?_ ?_ ?_ ?_ targetOk room
-      · obtain ⟨j, rfl⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
-        exact (each j).1
-      · rw [stores, authority.seeds.flatBytes_writeWordsN b idx (fun _ _ => prefixIndex_injective) full inputsFit k
-          (h c.slot).targets _ w fit fun i => apart i v c.slot new, midInputs_clean b idx full fresh]
-        rfl
-      · rw [only]
-        exact sp
-      · rw [only, shape]
-        exact meta1.2.2.2.2.2
-      · rw [only, shape]
-        exact record.allocated
-      · rw [only, shape]
-        exact record.baseline
-      · rw [only, shape]
-        exact meta1.2.2.2.2.1
-      · rw [only, shape]
-        exact record.privileges
-      · rw [only, shape]
-        exact record.dataLens
-  obtain ⟨last, ran_, sameCalls, -⟩ := finish done stepped
-  have run : signedEntry authority h call when_ dupErr owned unsigned ACC_MEM_LO st = .ok () last := by
-    unfold signedEntry entryPda
-    rw [withPrefixTrailing_run n dupErr _ b valid count full]
-    unfold runWithSigner runWithPda
-    refine (CheckedDispatch.bind_ok checked).trans ?_
-    refine (CheckedDispatch.bind_ok clock.run).trans ?_
-    exact ran_
-  have ran : RanCalling (signedEntry authority h call when_ dupErr owned unsigned) c ms sg ix d.progId
-      (commitIx c ms sg last) last.cpiCalls :=
-    ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, rfl⟩
-  obtain ⟨count', v', new', -, -, -, read', computed', -, called, -, others, -⟩ :=
-    ran_signed h safe bound sized bounds ran apart room fits
-  obtain rfl : v = v' := by
-    have both : (h c.slot).read.eval x = .ok v' := read'
-    rw [show (h c.slot).read.eval x = .ok v from read] at both
-    exact Except.ok.inj both
-  obtain rfl : new = new' := by
-    rw [computed] at computed'
-    exact Except.ok.inj computed'
-  exact ⟨last.cpiCalls, commitIx c ms sg last,
-    .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run) rfl,
-    called, others, last, run, rfl, rfl⟩
+        post.cpiCalls = calls ∧ c' = commitIx c ms sg post :=
+  works_signed_with (fun _ => h) (dupErr := dupErr) (owned := owned) (unsigned := unsigned) (fun _ => safe)
+    (fun _ => bound) sized d policy unlinked entryIs signed bounds count unique long rfl bounded accepted sat distinct
+    read computed can accepts (fun _ => apart) room inside (fun _ => kept) fits passed
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 

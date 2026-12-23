@@ -30,6 +30,19 @@ Accounts after the `n` can only be read. What a successful instruction did: `Han
   withPrefixTrailing n input dupErr fun cur => runWithSigner check (fun signer p => slotNow >>= fun now =>
     (h signer now).run (pure now) p) cur _owned
 
+/-- `signedEntry` for a handler that gets the signer: it can store `signer.bump` in a record, and the call is signed
+for the same address. `signedEntry` is the case in which the handler does not look (`signedEntry_with`). What a
+successful instruction did: `Handler.ran_signed_with`. -/
+@[inline, dsl_unroll] def signedEntryWith {k n : Nat} {len : UInt64} {α β : Type} (authority : PdaGate (Fin n))
+    (h : PdaSigner (Fin n) → UInt64 → VerifiedHandlerN k (Fin n) len α β) (call : BoundCpiSpecExt (Fin n) α β)
+    (when_ : α → UInt64 → β → Bool := fun _ _ _ => true) (dupErr : UInt64 := Err.invalidAccountData)
+    (_owned : authority.seeds.prog = .program := by rfl)
+    (_unsigned : ∀ a slot b, call.signer a slot b = none := by exact fun _ _ _ => rfl) (input : Ptr) : SolanaM Unit :=
+  entryPda authority (fun signer now =>
+    { h signer now with
+      after := fun a slot b p => if when_ a slot b then call.toAfterSigned signer a slot b p else pure () })
+    dupErr _owned input
+
 /-- `entryPda` for a handler that makes one call, `call`, signed for the checked account `authority`. The call comes
 after the writes, and only if `when_` holds. The address is checked in either case. `call` names no signer itself
 (`_unsigned`). What a successful instruction did: `Handler.ran_signed`. -/
@@ -42,5 +55,12 @@ after the writes, and only if `when_` holds. The address is checked in either ca
     { h now with
       after := fun a slot b p => if when_ a slot b then call.toAfterSigned signer a slot b p else pure () })
     dupErr _owned input
+
+theorem signedEntry_with {k n : Nat} {len : UInt64} {α β : Type} (authority : PdaGate (Fin n))
+    (h : UInt64 → VerifiedHandlerN k (Fin n) len α β) (call : BoundCpiSpecExt (Fin n) α β)
+    (when_ : α → UInt64 → β → Bool) (dupErr : UInt64) (owned : authority.seeds.prog = .program)
+    (unsigned : ∀ a slot b, call.signer a slot b = none) :
+    signedEntry authority h call when_ dupErr owned unsigned =
+      signedEntryWith authority (fun _ => h) call when_ dupErr owned unsigned := rfl
 
 end LeanSVM.Verify.Handler
