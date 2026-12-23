@@ -2,7 +2,7 @@ import LeanSVM.Verify.OfferCall
 import LeanSVM.Verify.DslArith
 
 /-!
-# A basket order (example for `OfferCall`; statement only)
+# A basket order (example for `OfferCall`)
 
 A user buys up to 8 assets from one quoting program in one instruction, all or nothing.
 

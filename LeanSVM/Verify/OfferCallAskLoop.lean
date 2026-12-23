@@ -88,3 +88,5 @@ theorem loop (need : Needs h C) (room k : Nat)
 
 end
 end LeanSVM.Verify.OfferCall.Ask
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.OfferCall.Ask."

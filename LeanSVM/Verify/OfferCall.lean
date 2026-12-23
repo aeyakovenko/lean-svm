@@ -6,7 +6,8 @@ import LeanSVM.Verify.TransactionHandlerWorks
 /-!
 # One offer per passed account, one call, one step per answer (`lean-svm#188`)
 
-The meaning. `OfferCallRun` compiles it; nothing is proved yet (`OfferCallParts` splits the proof).
+The meaning. `OfferCallRun` compiles it. `OfferCallProof` proves that the compiled form does this (`Ran`), and when it
+succeeds (`Works`).
 
 A program trades in up to 8 *markets* at once against another program, the *quoter*. The accounts are the declared
 ones, then the markets, in strictly rising order of an id that each market holds. Two declared accounts hold a *table*
@@ -26,6 +27,8 @@ Every position is read with the same view, also one that does not exist: then th
 **An old answer.** The quoter's account may still hold the answer of an earlier call. `answer` must reject that: let
 `read` take a number from the account, send the number plus 1 in `head`, and require in `answer` that the quoter has
 written that number back.
+
+**The answer account** must belong to the quoter, and `read` has to check that.
 -/
 set_option autoImplicit false
 namespace LeanSVM.Verify.OfferCall
@@ -287,7 +290,7 @@ structure Replied (c c₂ c' : Chain) (pid : Pubkey) (out : List (Pubkey × Byte
 
 /-- What a successful instruction did. `entry` is the compiled form of `h`. Nothing is assumed about the quoter beyond
 the runtime's rules on calls. `x` is what the handler reads before the call, `y` what it reads after it. Nothing is
-written before the call, so the quoter sees the chain `c` as it was; `c₂` is the chain as the quoter left it. -/
+written before the call, so the quoter sees the chain `c` as it was. `c₂` is the chain as the quoter left it. -/
 def Ran (entry : Ptr → SolanaM Unit) : Prop :=
   ∀ (c c' : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (pid : Pubkey) (calls : List CpiCall)
     (cpi : VerifyCpiHandler), AgaveTxBounds c ms sg ix → n < 2 ^ 64 → RanWith cpi entry c ms sg ix pid c' calls →
@@ -302,7 +305,7 @@ def Ran (entry : Ptr → SolanaM Unit) : Prop :=
         h.before x c.slot = .ok b ∧ program ≠ pid ∧
         (∃ made, calls = [made] ∧ made.Is program (h.callAccounts x) data) ∧
         -- the quoter was shown this data and the accounts as in `c`, and accepted. An account that is not passed
-        -- writable is the same afterwards, if an absent one is read as empty; one that exists stays exactly as it was
+        -- writable is the same afterwards, if an absent one is read as empty. One that exists stays exactly as it was
         AfterCall cpi program data (h.callAccounts x) c c₂ ∧
         (∀ key a, key ∉ passed → c.accts key = some a → c₂.accts key = some a) ∧
         -- the answer, and what was done with it

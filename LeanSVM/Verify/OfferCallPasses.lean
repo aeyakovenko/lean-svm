@@ -1,10 +1,10 @@
 import LeanSVM.Verify.OfferCallChecked
 
 /-!
-# The two passes of an `OfferCall`, as whole pieces (`lean-svm#188`)
+# From the ask loop to the call of an `OfferCall` (`lean-svm#188`)
 
-`ask_pass`: from the ask loop to the call. `answer_pass`: from the call to the end. Both compare the compiled piece
-with its model: they succeed together.
+`ask_pass`: the compiled piece succeeds exactly when the checks of the model do. `afterCall` is what comes after the
+call, see `OfferCallAnswers`.
 -/
 set_option autoImplicit false
 namespace LeanSVM.Verify.OfferCall.Join

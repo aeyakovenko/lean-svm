@@ -7,8 +7,8 @@ import LeanSVM.Compiler.CertifyDriver
 /-!
 # The basket order, compiled
 
-`entry` is the program; `LeanSVM/Verify/OfferCall` says what it is meant to do (not proved). `quoter` is a stand-in: it
-answers every offer with the price 5, and writes the request number back.
+`entry` is the program. `LeanSVM/Verify/OfferCall` says what it does, `OfferCallProofTest` proves it. `quoter` is a
+stand-in: it answers every offer with the price 5, and writes the request number back.
 
 Written by hand until there is a command for it: the two loops, the call, and the lists of `unroll_reached`.
 -/
