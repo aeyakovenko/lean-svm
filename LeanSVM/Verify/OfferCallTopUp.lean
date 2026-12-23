@@ -158,48 +158,53 @@ theorem topOne_run (u : TopUp lr σ π τ) (maker : Bool) {t : Table n} {s : Svm
       | ok v =>
         obtain ⟨w1, out1⟩ := window_put w inside lt (u.words v) (fits v)
         have size1 := put_size d (recAt t j) (u.words v)
-        simp only [result, emit_run]
-        -- the rest, once the record is what the model says
-        have finish : ∀ (s1 : SvmState) (d1 : ByteArray), Window s1 head d1 → d1.size = d.size →
-            s1 = { s with mem := s1.mem } → (∀ y, ¬ inSpanNat head d.size y → s1.mem y = s.mem y) →
-            ∃ (r : Unit) (s' : SvmState), InMemory.store (run + 192) (u.next v) s1 = .ok r s' ∧
-              Window s' head d1 ∧ d1.size = d.size ∧ InMemory.read s' (run + 192) = u.next v ∧
-              TopOnly σ s s' head run d.size := by
-          intro s1 d1 w' size same out
-          refine ⟨(), _, InMemory.store_eq .., ⟨size ▸ fit, ?_⟩, size,
-            InMemory.read_write _ _ _ room, ?_, ?_⟩
-          · refine Eq.trans ?_ w'.held
-            refine ext_read (by simp only [readByteArray_size]) fun i hi => ?_
-            rw [readByteArray_size] at hi
-            rw [byteArrayRead_readByteArray _ _ _ _ hi, byteArrayRead_readByteArray _ _ _ _ hi]
-            refine InMemory.outside _ _ _ _ room (Or.inr ?_)
-            rw [w'.toNat_at i (by omega)]
-            omega
-          · rw [InMemory.frame, same]
-          · exact fun y table stack => (InMemory.outside _ _ _ _ room (by unfold inSpanNat at stack; omega)).trans
-              (out y table)
         have outer : ∀ y, ¬ inSpanNat head d.size y → ¬ inSpanNat (head + UInt64.ofNat (recAt t j)) t.size.toNat y := by
           intro y no yes
           unfold inSpanNat at no yes
           omega
+        simp only [result, emit_run, InMemory.store_eq]
+        -- `s2`: the record is written and the new state is stored
+        generalize wrote : Contract.writeWords (head + UInt64.ofNat (recAt t j)) s (u.words v).words = s1 at w1 out1
+        have same1 : s1 = { s with mem := s1.mem } := wrote ▸ writeWords_same ..
+        generalize stored : InMemory.write s1 (run + 192) (u.next v) = s2
+        have kept : ∀ y, ¬ inSpanNat (run + 192) (InMemory.bytes σ) y → s2.mem y = s1.mem y := by
+          intro y no
+          rw [← stored]
+          exact InMemory.outside _ _ _ _ room (by unfold inSpanNat at no; omega)
+        have same2 : s2 = { s with mem := s2.mem } := by
+          rw [← stored, InMemory.frame, same1]
+        have next : InMemory.read s2 (run + 192) = u.next v := by
+          rw [← stored]
+          exact InMemory.read_write _ _ _ room
+        have w2 : Window s2 head (put d (recAt t j) (u.words v)) := by
+          refine ⟨w1.fit, Eq.trans (ext_read (by simp only [readByteArray_size]) fun i hi => ?_) w1.held⟩
+          rw [readByteArray_size] at hi
+          rw [byteArrayRead_readByteArray _ _ _ _ hi, byteArrayRead_readByteArray _ _ _ _ hi]
+          refine kept _ fun yes => ?_
+          have at_i := w1.toNat_at i (by omega)
+          unfold inSpanNat at yes
+          omega
         by_cases empty : u.empty v = true
-        · obtain ⟨w2, out2⟩ := window_put w1 (by unfold Inside; rw [size1]; exact inside) lt
+        · obtain ⟨w3, out3⟩ := window_put w2 (by unfold Inside; rw [size1]; exact inside) lt
             (zeroWrites (t.size.toNat / 8)) (zeroWrites_fits (by omega) t.size.toNat_lt)
           have eighth : (t.size >>> 3).toNat = t.size.toNat / 8 := by
             rw [UInt64.toNat_shiftRight]
             exact Nat.shiftRight_eq_div_pow _ 3
           have model := put_zero (put d (recAt t j) (u.words v)) (recAt t j) t.size.toNat (by omega) words (by omega)
-          have clear := zeroWords_run (head + UInt64.ofNat (recAt t j)) (t.size >>> 3)
-            (Contract.writeWords (head + UInt64.ofNat (recAt t j)) s (u.words v).words)
+          have clear := zeroWords_run (head + UInt64.ofNat (recAt t j)) (t.size >>> 3) s2
           rw [eighth] at clear
-          rw [model] at w2
-          simp only [empty, ite_true, SolanaM.bind, clear]
-          refine finish _ _ w2 (by rw [← model, put_size, size1]) ?_ fun y no => ?_
+          rw [model] at w3
+          simp only [empty, ite_true, clear]
+          refine ⟨(), _, rfl, w3, by rw [← model, put_size, size1], ?_, ?_, fun y table stack => ?_⟩
+          · refine (InMemory.read_local _ _ _ room fun y _ hi => out3 y (outer y ?_)).trans next
+            unfold inSpanNat
+            omega
           · refine (writeWords_same ..).trans ?_
-            rw [writeWords_same _ (u.words v).words s]
-          · exact (out2 y (outer y no)).trans (out1 y (outer y no))
+            rw [same2]
+          · exact (out3 y (outer y table)).trans ((kept y stack).trans (out1 y (outer y table)))
         · simp only [empty, Bool.false_eq_true, ite_false]
-          exact finish _ _ w1 size1 (writeWords_same ..) fun y no => out1 y (outer y no)
+          exact ⟨(), s2, rfl, w2, size1, next, same2, fun y table stack =>
+            (kept y stack).trans (out1 y (outer y table))⟩
 
 /-! ## One market -/
 

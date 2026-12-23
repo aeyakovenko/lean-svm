@@ -158,8 +158,9 @@ decreasing_by exact up hi
     let p ← u.view.run r
     let v ← (u.compute maker (← InMemory.load (run + 192)) p).run
     (u.words v).emit r (pure ())
-    if u.empty v then zeroWords r 0 (t.size >>> 3)
+    let gone := u.empty v
     InMemory.store (run + 192) (u.next v)
+    if gone then zeroWords r 0 (t.size >>> 3)
 
 @[inline, dsl_unroll] def topBody (u : TopUp lr σ π τ) (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
     (acc firstT firstM run i : UInt64) : SolanaM Unit := do
