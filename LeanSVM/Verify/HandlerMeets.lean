@@ -693,7 +693,7 @@ theorem meets_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad
     (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide)
     (plain : call.passed = none := by rfl) : d.ok  :=
   d.meets_signed_routed g (Routes.of_rows table member unique) safe bound sized distinctSpec long met bounded pda
-    calls apart room inside kept fits
+    calls apart room inside kept fits plain
 
 end Signed
 
