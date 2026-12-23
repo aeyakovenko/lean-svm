@@ -293,6 +293,12 @@ svm_struct Gap marker "GAPS" where
   | kind : u8 @ 5
   | total : u64 @ 8
 
+/-- error: a u64 or pubkey field must start at a multiple of 8 -/
+#guard_msgs in
+svm_struct Skew unmarked where
+  | early : u8 @ 0
+  | late : u64 @ 12
+
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TypedRecordTest."
 
 end LeanSVM.Verify.TypedRecordTest

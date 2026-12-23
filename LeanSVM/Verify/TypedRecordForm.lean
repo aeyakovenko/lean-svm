@@ -21,7 +21,9 @@ them are in `TypedRecord` (`svm_record_theorems R`).
   record has no `.raw0`, so no put can replace the marker.
 * `R.init { f := v, .. }` and `R.initAt base { .. }` create a record: every declared field is given (a forgotten one
   does not compile) and the marker is stored. Bytes that no field declares and no stored word holds keep their value.
-* Puts are stored in the order of the list, so of two puts to one field the last wins.
+* Puts are stored in the order of the list, so of two puts to one field the last wins. A `|>.put` chain on `Writes`
+  stores in the reverse of its reading order, so porting one to `R.set` with the same order of names changes the
+  program (not what it leaves in the account, when the stores are disjoint).
 * If two account names of a handler stand for one account, its reads still all happen before its writes.
 * `R.Put.apply` says what one put does to the record. `R.readBytesAt data base` is the record at byte `base` of
   `data`; a promise speaks about this and `R.readBytes`.
@@ -31,7 +33,8 @@ them are in `TypedRecord` (`svm_record_theorems R`).
   a header followed by inner records. Without `error` a wrong marker gives `invalidAccountData`. The marker is not
   a field of `R`. Fields start at offset 8 unless `@` says otherwise.
 * The types do not say which record an account holds: `R.q.f acc` compiles for any account.
-* A narrow field must not cross a word boundary, and a shared word must lie inside the record.
+* A narrow field must not cross a word boundary, a `u64` or `pubkey` field starts at a multiple of 8, and a shared
+  word must lie inside the record.
 -/
 set_option autoImplicit false
 
@@ -102,6 +105,9 @@ def putCases (marker : Option Term) (fields : Array RField) : CommandElabM (Arra
   let size := fields.foldl (fun n f => max n (f.off + f.width)) 0
   for f in narrow do
     if f.off % 8 + f.width > 8 then throwErrorAt f.name "a field must not cross a word boundary"
+  for f in fields do
+    if f.width ≥ 8 && f.off % 8 != 0 then
+      throwErrorAt f.name "a u64 or pubkey field must start at a multiple of 8"
   let mut cases : Array PutCase := #[]
   let mut done : Array Nat := #[]
   let shared := (if marker.isSome then #[0] else #[]) ++ narrow.map (·.off / 8)
