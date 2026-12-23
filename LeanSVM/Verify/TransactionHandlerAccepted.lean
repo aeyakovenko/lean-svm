@@ -553,7 +553,7 @@ private theorem canonical_full (bounds : AgaveTxBounds c ms sg ix) (j : Fin ms.l
 
 /-- `answered_of_invoke` for the call of `spec`, with or without accounts passed on. The called program was shown
 `calledWith`. -/
-private theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
+theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
     {v : α} {new : β} {slot : UInt64} (bounds : AgaveTxBounds c ms sg ix) (count_ : n ≤ ms.length)
     (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
     (writable : ∀ i ∈ dirty, metaIsWritable ms ((canonical (ix := ix) (sg := sg) bounds pid).key i) = true)
