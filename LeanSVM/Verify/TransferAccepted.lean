@@ -545,7 +545,8 @@ theorem written {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src 
 
 /-- Where the program answers as Solana's token program does, a `Transfer` from accounts that are ready, of tokens
 other than wrapped SOL, is accepted with the limits that `Accepts` asks for: the called program changes only bytes of
-the two accounts' data. -/
+the two accounts' data.
+For any mint, wrapped SOL included, use `accepts_of_ready_any` in `TransferWrapped`. -/
 theorem accepts_of_ready {cpi : VerifyCpiHandler} {c : Chain} {src dst auth : Pubkey} {amount : UInt64}
     (runs : TokenRuns cpi) (apart : [src, dst, auth].Nodup) (ready : TransferReady c src dst auth amount)
     (unwrapped : (c.acctOrEmpty src).splIsNative = 0) :
