@@ -570,10 +570,10 @@ private theorem writeWords_calls (p : Ptr) : ∀ (ws : Contract.Words) (s : SvmS
   | [], _ => rfl
   | f :: ws, s => writeWords_calls p ws (s.writeU64 (p + f.1) f.2)
 
-private theorem writeWordsN_calls : ∀ (q : Nat) (_ps : Fin q → Ptr) (_fs : Fin q → Contract.Words) (_s : SvmState),
+private theorem writeWordsN_calls : ∀ (q : Nat) (ps : Fin q → Ptr) (fs : Fin q → Contract.Words) (s : SvmState),
     (writeWordsN q ps fs s).cpiCalls = s.cpiCalls
   | 0, _, _, _ => rfl
-  | q + 1, ps, fs, s => (writeWordsN_calls q _ _ _).trans (writeWords_calls _ _ _)
+  | q + 1, _, _, _ => (writeWordsN_calls q _ _ _).trans (writeWords_calls _ _ _)
 
 /-- A writable account is read from its record. -/
 private theorem commit_record (bounds : AgaveTxBounds c ms sg ix) (t : SvmState) {j : Fin ms.length}
