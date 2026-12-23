@@ -52,7 +52,8 @@ theorem verifiedCpiEffect_splDyn_selfAuth_iff {ι α β : Type} {len : UInt64}
       | .pda _ _ _ _ => True)
     (hChain : ∀ v res fs₁ fs₂,
       h.eval (Query.inputs c ms sg ix pid idx) slot = .ok (v, res, fs₁, fs₂) →
-      SplChainPreDynSelfAuth spl allowKyc (Query.inputs c ms sg ix pid idx) v pid) :
+      SplChainPreDynSelfAuth spl allowKyc (Query.inputs c ms sg ix pid idx) v pid)
+    (hProg : spl.programs.allows splToken2022ProgId = true := by rfl) :
     let x := Query.inputs c ms sg ix pid idx
     let s : Scope := ⟨pid, ms, sg⟩
     let r := prog st
@@ -79,6 +80,9 @@ theorem verifiedCpiEffect_splDyn_selfAuth_iff {ι α β : Type} {len : UInt64}
       ∀ {k : ι}, idx k ≠ idx h.first → idx k ≠ idx h.second →
         (h.localModel x slot).apply c.acctOrEmpty (x.key k) = x.acct k := fun {_ _ _ _} hEv {_} h1 h2 =>
     midAcct_clean_gen h.toCpiHandler idx hEv (hKeyNe h1) (hKeyNe h2)
+  have hAllowed : ∀ {v res fs₁ fs₂}, h.eval x slot = .ok (v, res, fs₁, fs₂) →
+      spl.programs.allows (x.key spl.tokProg) = true := fun hEv =>
+    TokenPrograms.allows_either hProg ((hChain _ _ _ _ hEv).imp (fun h1 => h1.1.tokKey) (fun h2 => h2.tokKey))
   have hDynFacts : ∀ {v res fs₁ fs₂}, h.eval x slot = .ok (v, res, fs₁, fs₂) →
       (x.acct spl.src).owner = x.key spl.tokProg ∧
       (x.acct spl.dst).owner = x.key spl.tokProg ∧
@@ -158,8 +162,7 @@ theorem verifiedCpiEffect_splDyn_selfAuth_iff {ι α β : Type} {len : UInt64}
       simp only [Contract.Enabled, true_and]
       change (spl.contract ((h.localModel x slot).apply c.acctOrEmpty) x v res).Enabled
         pda (spl.childScope x) ((h.localModel x slot).apply c.acctOrEmpty)
-      dsimp only [SplTransferCall.contract]
-      rw [Contract.splTransfer_enabled, hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂,
+      rw [spl.contract_enabled_of (hAllowed hEv), Contract.splTransfer_enabled, hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂,
           hMidAcctOf hEv hCleanDst₁ hCleanDst₂]
       refine ⟨hKeyNe hNeSD, hBalLe, hNoOv, ?_, hOwnS, by omega, ?_, hOwnD, by omega⟩
       · simp [SplTransferCall.childScope, metaIsWritable]
@@ -179,7 +182,7 @@ theorem verifiedCpiEffect_splDyn_selfAuth_iff {ι α β : Type} {len : UInt64}
         unfold body22 VerifiedCpiHandler.ofExcept guardContract at hEn
         rw [hEv] at hEn
         exact hEn.2
-      rw [SplTransferCall.contract, Contract.splTransfer_enabled,
+      rw [spl.contract_enabled_of (hAllowed hEv), Contract.splTransfer_enabled,
           hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂, hMidAcctOf hEv hCleanDst₁ hCleanDst₂] at hEn'
       obtain ⟨_, hBalLe, hNoOv, _⟩ := hEn'
       have hAuthSig : match spl.auth with | .signer auth => b.key (idx auth) ∈ sg | .pda _ _ _ _ => True := by
@@ -195,7 +198,7 @@ theorem verifiedCpiEffect_splDyn_selfAuth_iff {ι α β : Type} {len : UInt64}
         (hBs.trans hBaseNone) (hLn.symm ▸ hUnlinkedV1) (hLn.symm ▸ hUnlinked22)
         (hS.symm ▸ hSpLo) (hS.symm ▸ hSpHi) hNd hNodup4
         (hCleanOf hCleanSrc₁ hCleanSrc₂) (hCleanOf hCleanDst₁ hCleanDst₂) (hCleanOf hCleanMint₁ hCleanMint₂)
-        hWrS hWrD hCh (UInt64.le_iff_toNat_le.mp hBalLe) hNoOv hAuthSig
+        hWrS hWrD hCh (UInt64.le_iff_toNat_le.mp hBalLe) hNoOv hAuthSig hProg
       obtain ⟨_, _, hSrcSz, hDstSz, _⟩ := hDynFacts hEv
       change 165 ≤ (b.acct (idx spl.src)).data.size at hSrcSz
       change 165 ≤ (b.acct (idx spl.dst)).data.size at hDstSz
@@ -237,7 +240,7 @@ theorem verifiedCpiEffect_splDyn_selfAuth_iff {ι α β : Type} {len : UInt64}
         unfold body22 VerifiedCpiHandler.ofExcept guardContract at hBody
         rw [hEv] at hBody
         exact hBody.2
-      rw [SplTransferCall.contract, Contract.splTransfer_enabled,
+      rw [spl.contract_enabled_of (hAllowed hEv), Contract.splTransfer_enabled,
           hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂, hMidAcctOf hEv hCleanDst₁ hCleanDst₂] at hEn'
       exact ⟨v, res, fs₁, fs₂, hEv, hWrS, hWrD, hAu, hEn'.2.1, hEn'.2.2.1⟩
     · rintro ⟨v, res, fs₁, fs₂, hEv, hWrS, hWrD, hAu, hBalLe, hNoOv⟩
@@ -251,8 +254,7 @@ theorem verifiedCpiEffect_splDyn_selfAuth_iff {ι α β : Type} {len : UInt64}
       simp only [Contract.Enabled, true_and]
       change (spl.contract ((h.localModel x slot).apply c.acctOrEmpty) x v res).Enabled
         pda (spl.childScope x) ((h.localModel x slot).apply c.acctOrEmpty)
-      dsimp only [SplTransferCall.contract]
-      rw [Contract.splTransfer_enabled, hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂,
+      rw [spl.contract_enabled_of (hAllowed hEv), Contract.splTransfer_enabled, hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂,
           hMidAcctOf hEv hCleanDst₁ hCleanDst₂]
       refine ⟨hKeyNe hNeSD, hBalLe, hNoOv, ?_, hOwnS, by omega, ?_, hOwnD, by omega⟩
       · simp [SplTransferCall.childScope, metaIsWritable]
@@ -292,7 +294,8 @@ theorem verifiedCpiEffect_spl2022_selfAuth_iff {ι α β : Type} {len : UInt64}
       | .pda _ _ _ _ => True)
     (hChain : ∀ v res fs₁ fs₂,
       h.eval (Query.inputs c ms sg ix pid idx) slot = .ok (v, res, fs₁, fs₂) →
-      SplChainPre2022SelfAuth spl allowKyc (Query.inputs c ms sg ix pid idx) v pid) :
+      SplChainPre2022SelfAuth spl allowKyc (Query.inputs c ms sg ix pid idx) v pid)
+    (hProg : spl.programs.allows splToken2022ProgId = true := by rfl) :
     let x := Query.inputs c ms sg ix pid idx
     let s : Scope := ⟨pid, ms, sg⟩
     let r := prog st
@@ -304,7 +307,7 @@ theorem verifiedCpiEffect_spl2022_selfAuth_iff {ι α β : Type} {len : UInt64}
   verifiedCpiEffect_splDyn_selfAuth_iff h spl allowKyc hAuthSelf hEff safe bound b idx hMem slot
     time hRoute hHand hCaller hPriv hOrig hTxOk hBaseNone hUnlinkedV1 hUnlinked22 hSpLo hSpHi
     hNd hNeTarget hNodup4 hCleanSrc₁ hCleanSrc₂ hCleanDst₁ hCleanDst₂ hCleanMint₁ hCleanMint₂
-    hPda hSignerNoPda (fun v res fs₁ fs₂ hEv => Or.inr (hChain v res fs₁ fs₂ hEv))
+    hPda hSignerNoPda (fun v res fs₁ fs₂ hEv => Or.inr (hChain v res fs₁ fs₂ hEv)) hProg
 
 /-! ### 3. `VerifiedCpiClockHandler` Self-Authority Dynamic SPL v1 / Token-2022 `iff` -/
 
@@ -402,7 +405,8 @@ theorem verifiedCpiClock_splDyn_selfAuth_iff {ι α β : Type} {len : UInt64}
       | .pda _ _ _ _ => True)
     (hChain : ∀ v res fs₁ fs₂,
       h.base.eval (Query.inputs c ms sg ix pid idx) slot = .ok (v, res, fs₁, fs₂) →
-      SplChainPreDynSelfAuth spl allowKyc (Query.inputs c ms sg ix pid idx) v pid) :
+      SplChainPreDynSelfAuth spl allowKyc (Query.inputs c ms sg ix pid idx) v pid)
+    (hProg : spl.programs.allows splToken2022ProgId = true := by rfl) :
     let x := Query.inputs c ms sg ix pid idx
     let s : Scope := ⟨pid, ms, sg⟩
     let r := prog st
@@ -439,7 +443,7 @@ theorem verifiedCpiClock_splDyn_selfAuth_iff {ι α β : Type} {len : UInt64}
     obtain ⟨hOk, hFail, hRoll, hCom⟩ := verifiedCpiEffect_splDyn_selfAuth_iff h.base spl allowKyc
       hAuthSelf hEff safe bound.1 b idx hMem slot time hRouteBase hHand hCaller hPriv hOrig hTxOk
       hBaseNone hUnlinkedV1 hUnlinked22 hSpLo hSpHi hNd hNeTarget hNodup4
-      hCleanSrc₁ hCleanSrc₂ hCleanDst₁ hCleanDst₂ hCleanMint₁ hCleanMint₂ hPda hSignerNoPda hChain
+      hCleanSrc₁ hCleanSrc₂ hCleanDst₁ hCleanDst₂ hCleanMint₁ hCleanMint₂ hPda hSignerNoPda hChain hProg
     have hModCom : (h.model x slot c.acctOrEmpty).commit s c = (h.base.model x slot c.acctOrEmpty).commit s c := by
       unfold VerifiedCpiClockHandler.model guardContract
       rw [hG]
@@ -482,7 +486,8 @@ theorem verifiedCpiClock_splDyn_selfAuth_prefix_iff {n : Nat} {α β : Type} {le
       | .pda _ _ _ _ => True)
     (hChain : ∀ v res fs₁ fs₂,
       h.base.eval (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot = .ok (v, res, fs₁, fs₂) →
-      SplChainPreDynSelfAuth spl allowKyc (Query.inputs c ms sg ix pid (prefixIndex n hLen)) v pid) :
+      SplChainPreDynSelfAuth spl allowKyc (Query.inputs c ms sg ix pid (prefixIndex n hLen)) v pid)
+    (hProg : spl.programs.allows splToken2022ProgId = true := by rfl) :
     let idx := prefixIndex n hLen
     let x := Query.inputs c ms sg ix pid idx
     let s : Scope := ⟨pid, ms, sg⟩
@@ -514,7 +519,7 @@ theorem verifiedCpiClock_splDyn_selfAuth_prefix_iff {n : Nat} {α β : Type} {le
     hPda (by
       cases hA : spl.auth with
       | signer auth => simpa [idx, hA] using hSignerNoPda
-      | pda _ _ _ _ => trivial) hChain
+      | pda _ _ _ _ => trivial) hChain hProg
 
 
 end LeanSVM.Verify.DslSplSelfAuth

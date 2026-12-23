@@ -77,7 +77,7 @@ theorem wStaged :
     Staged (SignedBurnRequest.staged
       (wBurnCall.toSignedBurnRequest (100, 100, 50) wBurnCur)
       wBurnState (wBurnState.stackSp - 96)) := by
-  obtain ⟨wire, frame, kept, _, _⟩ := wBurnCall.stage_of_run (100, 100, 50) wBurnCur wBurnState wRoom wViews
+  obtain ⟨wire, frame, kept, _, _⟩ := wBurnCall.stage_of_send (100, 100, 50) wBurnCur wBurnState wRoom wViews
   obtain ⟨metasPtr, metasLen, flags, pda⟩ := SignedBurnRequest.staged_wire_meta
     (wBurnCall.toSignedBurnRequest (100, 100, 50) wBurnCur) wBurnState wRoom wViews
   obtain ⟨handler, caller, privileges, txAlloc, baseline, linked⟩ := prepared_config
@@ -184,7 +184,7 @@ theorem splBurnSigned_nonzero_fwd_ok_witness :
   have staged : Staged u := wStaged
   obtain ⟨t, run, _, _, _, signed, bal, sup⟩ :=
     wBurnCall.fwd_ok (100, 100, 50) wBurnCur wBurnState
-      (src := wSrcInfo) (mint := wMintInfo) (auth := wAuthInfo) wRoom wViews staged.ready
+      (src := wSrcInfo) (mint := wMintInfo) (auth := wAuthInfo) wRoom wViews wAuthProgKeys.2 staged.ready
   exact ⟨staged.baseline, t, run, staged.post signed bal sup⟩
 
 /-- The witness addresses satisfy `BurnGeom` in every state with the witness sizes and keys. -/
@@ -224,7 +224,7 @@ theorem splBurnSigned_nonzero_effect_witness :
       (wBurnCall.toSignedBurnRequest (100, 100, 50) wBurnCur).BurnEffect wBurnState t := by
   obtain ⟨_, t, run, _⟩ := splBurnSigned_nonzero_fwd_ok_witness
   have noDelegate : wBurnState.readU32 (AccountView.dataPtr vTok + 72) ≠ 1 := by decide +kernel
-  exact ⟨t, run, wBurnCall.backward_effect (100, 100, 50) wBurnCur wGeom rfl wAuthProgKeys.2
+  exact ⟨t, run, wBurnCall.backward_effect (100, 100, 50) wBurnCur wGeom rfl
     (fun _ h => noDelegate h.1) run⟩
 
 end LeanSVM.Verify.DslCpiMintBurnTest

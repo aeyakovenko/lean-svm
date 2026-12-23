@@ -301,12 +301,18 @@ private theorem receiptClose_exec_step (ixs : List CompiledIx) :
       omega
     · simp only [receiptClose, CloseWithTombstone.toCloseHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
       rcases hp with rfl | rfl
-      · exact ⟨(fun _ => by decide), (fun h => by cases h), (by simp [x, Query.inputs, prefixIndex, closeMetas,
-          initChain, mkTwoChain, initReceiptAcct, Chain.acctOrEmpty, receiptSpec]), (fun _ => by decide),
-          (fun _ _ h => by cases h
-                           decide), (fun _ _ h => by cases h)⟩
-      · exact ⟨(fun _ => by decide), (fun _ => by decide), trivial, (fun h => absurd h (by decide)),
-          (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+      · exact {
+          writable := (fun _ => by decide), signer := (fun h => by cases h)
+          owner := (by simp [x, Query.inputs, prefixIndex, closeMetas,
+            initChain, mkTwoChain, initReceiptAcct, Chain.acctOrEmpty, receiptSpec])
+          minSize := (fun _ => by decide)
+          magic := (fun _ _ h => by cases h
+                                    decide)
+          tag := (fun _ _ h => by cases h), lamports := (fun _ => by decide) }
+      · exact {
+          writable := (fun _ => by decide), signer := (fun _ => by decide), owner := trivial
+          minSize := (fun h => absurd h (by decide)), magic := (fun _ _ h => by cases h)
+          tag := (fun _ _ h => by cases h), lamports := (fun h => nomatch h) }
     · simp only [receiptClose, CloseWithTombstone.toCloseHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
       exact hp ▸ by decide
   obtain ⟨post, hOk, hEnc⟩ := (receiptClose.toCloseHandler.verify_prefix_noClock receiptClose_safe receiptClose_bounded
@@ -480,6 +486,18 @@ private theorem tombstone_rejects_second_close (c : Chain) (rLam aLam : UInt64)
   unfold Chain.acctOrEmpty at hMagic
   rw [hR] at hMagic
   exact (by decide : byteArrayReadU64 closedReceiptData 0 ≠ RECEIPT_MAGIC) hMagic
+/-- Error code of a run, `none` if it succeeds. -/
+private def errorOf : SvmStep Unit → Option UInt64
+  | .ok _ _ => none
+  | .err code _ => some code
+/-- The second close fails for two different reasons. Directly after the first one the receipt has no lamports;
+    after a transfer it has lamports again, and the closed marker is in the way. -/
+theorem second_close_errors :
+    errorOf (receiptCloseEntry ACC_MEM_LO (serializeTxWithCpi midChain closeMetas [aliceKey]
+      ByteArray.empty closePid defaultCpiHandler)) = some Err.accountNotRentExempt ∧
+    errorOf (receiptCloseEntry ACC_MEM_LO (serializeTxWithCpi revivedChain closeMetas [aliceKey]
+      ByteArray.empty closePid defaultCpiHandler)) = some Err.invalidAccountData := by
+  decide +kernel
 /-- **Witness 4 (Tombstone Safety Contrast)**: `[close, close]` and `[close, transfer, close]` reject and roll back. -/
 theorem tombstone_blocks_sameTx_reaccept :
     (∀ post, receiptCloseEntry ACC_MEM_LO (serializeTxWithCpi midChain closeMetas [aliceKey]

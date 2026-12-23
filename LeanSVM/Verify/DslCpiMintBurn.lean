@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslUnrollAttr
 import LeanSVM.Verify.DslCpiEffect
 import LeanSVM.Verify.DslCpiTraceErr
 import LeanSVM.Verify.SignedMint
@@ -366,6 +367,30 @@ end SplMintBurnContracts
 
 /-! ### 3. Declarative SPL `MintTo` Helper (`SplMintToCall`) -/
 
+section Checked
+variable {tokProg : AccountView} {body : SolanaM Unit} {s t : SvmState}
+
+theorem checked_token (key : accKey s tokProg = splTokenProgId) :
+    (requirePubkeyEq tokProg splTokenProgId Err.incorrectProgramId >>= fun _ => body) s = body s := by
+  simp only [Bind.bind, SolanaM.bind, requirePubkeyEq_ok_iff.mpr ⟨rfl, key⟩]
+
+theorem checked_other (other : accKey s tokProg ≠ splTokenProgId) :
+    (requirePubkeyEq tokProg splTokenProgId Err.incorrectProgramId >>= fun _ => body) s =
+      .err Err.incorrectProgramId s := by
+  have h := requirePubkeyEq_eq tokProg splTokenProgId Err.incorrectProgramId s
+  simp only [Bind.bind, SolanaM.bind, h, other, ↓reduceIte]
+
+theorem checked_ok_iff :
+    (requirePubkeyEq tokProg splTokenProgId Err.incorrectProgramId >>= fun _ => body) s = .ok () t ↔
+      accKey s tokProg = splTokenProgId ∧ body s = .ok () t := by
+  by_cases key : accKey s tokProg = splTokenProgId
+  · rw [checked_token key]
+    exact ⟨fun h => ⟨key, h⟩, fun h => h.2⟩
+  · rw [checked_other key]
+    exact ⟨fun h => (nomatch h), fun h => absurd h.1 key⟩
+
+end Checked
+
 /-- Declarative PDA-signed SPL Token `MintTo` CPI descriptor (opcode 7, 3-seed PDA signer
     `[tag, key(seedAcct), bump]`), matching `CPI.tokenMintToSigned`. -/
 structure SplMintToCall (ι α β : Type) where
@@ -381,11 +406,34 @@ structure SplMintToCall (ι α β : Type) where
 namespace SplMintToCall
 variable {ι α β : Type} (call : SplMintToCall ι α β)
 
-/-- Execute the SPL `MintTo` CPI via `CPI.tokenMintToSigned`. -/
-@[inline] def run (a : α) (b : β) (cur : Query.Cursor ι) : SolanaM Unit :=
-  CPI.tokenMintToSigned (cur.slot call.tokProg) (cur.slot call.mint) (cur.slot call.dest)
+/-- The CPI alone: it calls `prog` without a check. Only `run` and `toCalleePostSpec` should use it. -/
+@[inline, dsl_unroll] def send (prog : AccountView) (a : α) (b : β) (cur : Query.Cursor ι) : SolanaM Unit :=
+  CPI.tokenMintToSigned prog (cur.slot call.mint) (cur.slot call.dest)
     (cur.slot call.auth) (call.amount a b) call.tag
     (AccountView.keyPtr (cur.slot call.seedAcct)) (call.bump a)
+
+/-- Execute the SPL `MintTo` CPI. The program in slot `tokProg` must be SPL Token. It is checked first, so no
+    other program is called or receives the signature. -/
+@[inline, dsl_unroll] def run (a : α) (b : β) (cur : Query.Cursor ι) : SolanaM Unit := do
+  requirePubkeyEq (cur.slot call.tokProg) splTokenProgId Err.incorrectProgramId
+  call.send (cur.slot call.tokProg) a b cur
+
+/-- A successful run called the SPL Token program. -/
+theorem run_ok_iff {a : α} {b : β} {cur : Query.Cursor ι} {s t : SvmState} : call.run a b cur s = .ok () t ↔
+    accKey s (cur.slot call.tokProg) = splTokenProgId ∧ call.send (cur.slot call.tokProg) a b cur s = .ok () t :=
+  checked_ok_iff
+
+/-- Any other program: the run fails in the state it started in, so nothing was called or signed. -/
+theorem run_other_program {a : α} {b : β} {cur : Query.Cursor ι} {s : SvmState}
+    (other : accKey s (cur.slot call.tokProg) ≠ splTokenProgId) :
+    call.run a b cur s = .err Err.incorrectProgramId s :=
+  checked_other other
+
+/-- With SPL Token in the slot, the check passes and changes nothing. -/
+theorem run_token {a : α} {b : β} {cur : Query.Cursor ι} {s : SvmState}
+    (key : accKey s (cur.slot call.tokProg) = splTokenProgId) :
+    call.run a b cur s = call.send (cur.slot call.tokProg) a b cur s :=
+  checked_token key
 
 /-- Convert `SplMintToCall` to a `SignedMint.Request` for `SignedMint.stage`. -/
 def toSignedMintRequest (a : α) (b : β) (cur : Query.Cursor ι) : SignedMint.Request where
@@ -408,13 +456,18 @@ def childScope (x : Query.Inputs ι) : Scope :=
 def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β) : Contract :=
   splMintToContract db (x.key call.mint) (x.key call.dest) (call.amount a b)
 
-/-- `CalleePostSpec` for `SplMintToCall` pinned to classic SPL Token (`splTokenProgId`). -/
-@[inline] def toCalleePostSpec : CalleePostSpec ι α β where
+/-- `CalleePostSpec` for `SplMintToCall` pinned to classic SPL Token (`splTokenProgId`).
+    `invoke` calls the account that `CpiEffect.calleeCall` has just checked against `programId`. It spells
+    out `call.send`, so that an unrolled entry needs no extra name. -/
+@[inline, dsl_unroll] def toCalleePostSpec : CalleePostSpec ι α β where
   programId := splTokenProgId
-  invoke := fun _ a _ b cur => call.run a b cur
+  invoke := fun prog a _ b cur =>
+    CPI.tokenMintToSigned prog (cur.slot call.mint) (cur.slot call.dest)
+      (cur.slot call.auth) (call.amount a b) call.tag
+      (AccountView.keyPtr (cur.slot call.seedAcct)) (call.bump a)
   childScope := call.childScope
   body := fun db x a _ b => call.contract db x a b
-  Post := fun _ a _ b mid post => ∃ cur, call.run a b cur mid = .ok () post
+  Post := fun _ a _ b mid post => ∃ prog cur, call.send prog a b cur mid = .ok () post
 
 /-- Unconditional `CpiEffect` for `SplMintToCall` (writable slots `[mint, dest]`). -/
 @[inline] def toCpiEffect : CpiEffect ι α β :=
@@ -422,7 +475,7 @@ def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β) : Contract
 
 /-- Conditional `CpiEffect` for `SplMintToCall` that skips the CPI when `amount == 0` and uses
     `emptyChildScope` when `scopeActive x = false`. -/
-@[inline] def toCpiEffectWhenNonZero (scopeActive : Query.Inputs ι → Bool) : CpiEffect ι α β :=
+@[inline, dsl_unroll] def toCpiEffectWhenNonZero (scopeActive : Query.Inputs ι → Bool) : CpiEffect ι α β :=
   .calleeCall call.tokProg [call.mint, call.dest]
     (whenCalleeSpec (fun a b => call.amount a b != 0) scopeActive call.toCalleePostSpec)
 
@@ -480,9 +533,9 @@ theorem skip_zero_cpiTrace (scopeActive : Query.Inputs ι → Bool) {progAcc : A
     post = mid ∧ post.cpiTrace = mid.cpiTrace :=
   whenCalleeSpec_skip_post _ scopeActive _ (by simp [hZero]) hOk
 
-/-- Direct bridge from `SplMintToCall.run` to `SignedMint.stage`: establishes the staged 9-byte
+/-- Direct bridge from `SplMintToCall.send` to `SignedMint.stage`: establishes the staged 9-byte
     SPL `MintTo` instruction `[7] ++ u64ToLeBytes amount` and 3 account metas `[mint(W), dest(W), auth(S)]`. -/
-theorem stage_of_run (a : α) (b : β) (cur : Query.Cursor ι) (s : SvmState)
+theorem stage_of_send (a : α) (b : β) (cur : Query.Cursor ι) (s : SvmState)
     (room : MathSpecs.StackRoom s 369)
     (mem : ∀ v ∈ SignedMint.views (call.toSignedMintRequest a b cur),
       LeanSVM.Verify.WireAuto.CpiBufAuto.inAccMem v 88) :
@@ -492,7 +545,7 @@ theorem stage_of_run (a : α) (b : β) (cur : Query.Cursor ι) (s : SvmState)
     ∃ u, CpiInvokeAuto.CpiInvokeSpec (SignedMint.prepared q s base) u L.call q.token
         ⟨base - 272 + 256, 9⟩ L.entries L.views ∧
       memReadBytes u.mem (L.call.inv u).dataPtr 9 = [7] ++ u64ToLeBytes (call.amount a b) ∧
-      call.run a b cur s = SignedMint.invoke L.call u :=
+      call.send (cur.slot call.tokProg) a b cur s = SignedMint.invoke L.call u :=
   SignedMint.stage (call.toSignedMintRequest a b cur) s room mem
 
 end SplMintToCall
@@ -512,10 +565,34 @@ structure SplBurnCall (ι α β : Type) where
 namespace SplBurnCall
 variable {ι α β : Type} (call : SplBurnCall ι α β)
 
-/-- Execute the SPL `Burn` CPI via `CPI.tokenBurn` (0 PDA signer seeds). -/
-@[inline] def run (a : α) (b : β) (cur : Query.Cursor ι) : SolanaM Unit :=
-  CPI.tokenBurn (cur.slot call.tokProg) (cur.slot call.account) (cur.slot call.mint)
+/-- The CPI alone (0 PDA signer seeds): it calls `prog` without a check. Only `run` and
+    `toCalleePostSpec` should use it. -/
+@[inline, dsl_unroll] def send (prog : AccountView) (a : α) (b : β) (cur : Query.Cursor ι) : SolanaM Unit :=
+  CPI.tokenBurn prog (cur.slot call.account) (cur.slot call.mint)
     (cur.slot call.auth) (call.amount a b)
+
+/-- Execute the SPL `Burn` CPI. The program in slot `tokProg` must be SPL Token. It is checked first, so no
+    other program is called. -/
+@[inline, dsl_unroll] def run (a : α) (b : β) (cur : Query.Cursor ι) : SolanaM Unit := do
+  requirePubkeyEq (cur.slot call.tokProg) splTokenProgId Err.incorrectProgramId
+  call.send (cur.slot call.tokProg) a b cur
+
+/-- A successful run called the SPL Token program. -/
+theorem run_ok_iff {a : α} {b : β} {cur : Query.Cursor ι} {s t : SvmState} : call.run a b cur s = .ok () t ↔
+    accKey s (cur.slot call.tokProg) = splTokenProgId ∧ call.send (cur.slot call.tokProg) a b cur s = .ok () t :=
+  checked_ok_iff
+
+/-- Any other program: the run fails in the state it started in, so nothing was called. -/
+theorem run_other_program {a : α} {b : β} {cur : Query.Cursor ι} {s : SvmState}
+    (other : accKey s (cur.slot call.tokProg) ≠ splTokenProgId) :
+    call.run a b cur s = .err Err.incorrectProgramId s :=
+  checked_other other
+
+/-- With SPL Token in the slot, the check passes and changes nothing. -/
+theorem run_token {a : α} {b : β} {cur : Query.Cursor ι} {s : SvmState}
+    (key : accKey s (cur.slot call.tokProg) = splTokenProgId) :
+    call.run a b cur s = call.send (cur.slot call.tokProg) a b cur s :=
+  checked_token key
 
 /-- Child CPI scope for `Burn`: `[account(W), mint(W), auth(S)]`. -/
 def childScope (x : Query.Inputs ι) : Scope :=
@@ -527,13 +604,17 @@ def childScope (x : Query.Inputs ι) : Scope :=
 def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β) : Contract :=
   splBurnContract db (x.key call.account) (x.key call.mint) (x.key call.auth) (call.amount a b)
 
-/-- `CalleePostSpec` for `SplBurnCall` pinned to classic SPL Token (`splTokenProgId`). -/
-@[inline] def toCalleePostSpec : CalleePostSpec ι α β where
+/-- `CalleePostSpec` for `SplBurnCall` pinned to classic SPL Token (`splTokenProgId`).
+    `invoke` calls the account that `CpiEffect.calleeCall` has just checked against `programId`. It spells
+    out `call.send`, so that an unrolled entry needs no extra name. -/
+@[inline, dsl_unroll] def toCalleePostSpec : CalleePostSpec ι α β where
   programId := splTokenProgId
-  invoke := fun _ a _ b cur => call.run a b cur
+  invoke := fun prog a _ b cur =>
+    CPI.tokenBurn prog (cur.slot call.account) (cur.slot call.mint)
+      (cur.slot call.auth) (call.amount a b)
   childScope := call.childScope
   body := fun db x a _ b => call.contract db x a b
-  Post := fun _ a _ b mid post => ∃ cur, call.run a b cur mid = .ok () post
+  Post := fun _ a _ b mid post => ∃ prog cur, call.send prog a b cur mid = .ok () post
 
 /-- Unconditional `CpiEffect` for `SplBurnCall` (writable slots `[account, mint]`). -/
 @[inline] def toCpiEffect : CpiEffect ι α β :=
@@ -541,7 +622,7 @@ def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β) : Contract
 
 /-- Conditional `CpiEffect` for `SplBurnCall` that skips the CPI when `amount == 0` and uses
     `emptyChildScope` when `scopeActive x = false`. -/
-@[inline] def toCpiEffectWhenNonZero (scopeActive : Query.Inputs ι → Bool) : CpiEffect ι α β :=
+@[inline, dsl_unroll] def toCpiEffectWhenNonZero (scopeActive : Query.Inputs ι → Bool) : CpiEffect ι α β :=
   .calleeCall call.tokProg [call.account, call.mint]
     (whenCalleeSpec (fun a b => call.amount a b != 0) scopeActive call.toCalleePostSpec)
 

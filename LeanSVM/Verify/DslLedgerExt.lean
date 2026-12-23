@@ -333,7 +333,7 @@ private theorem cpiEffect_spl2022_vault_delta (h : VerifiedCpiEffectHandler ι l
     let db1 := (h.localModel x slot).apply c.acctOrEmpty
     obtain ⟨hNeSD, hLe, hNw, hWrS, _, hFitS, hWrD, _, hFitD⟩ :=
       (Contract.splTransfer_enabled (x.key spl.src) (x.key spl.dst)
-        (spl.amount r.1 r.2.1)).mp hSplEn
+        (spl.amount r.1 r.2.1)).mp hSplEn.2
     have hDb1V : db1 vaultKey = c.acctOrEmpty vaultKey := by
       unfold db1 VerifiedCpiEffectHandler.localModel VerifiedCpiHandler2.localModel
         Query.CpiUpdate2.localModel
@@ -558,7 +558,10 @@ end CpiEffectLedger
 
 /-- Heterogeneous single-step transition preserving `L.Solvent vaultKey` across all DSL handler
     families (`VerifiedHandlerN`, `BranchHandlerN`, `VerifiedCpiEffectHandler` incl. Token-2022,
-    `VerifiedCpiClockHandler`, and external vault donations) — zero user `∀ hOpStep` boilerplate! -/
+    `VerifiedCpiClockHandler`, and external vault donations) — zero user `∀ hOpStep` boilerplate!
+
+    ONE HANDLER PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 inductive DslLedgerStep (L : LedgerSpec) (vaultKey : Pubkey) :
     (Pubkey → Option ChainAcct) → (Pubkey → Option ChainAcct) → Prop where
   | handlerN {k : Nat} {ι α β : Type} {len : UInt64}
@@ -651,7 +654,10 @@ inductive DslLedgerStep (L : LedgerSpec) (vaultKey : Pubkey) :
       (hVaultGe : vaultSplBalance db vaultKey ≤ vaultSplBalance db' vaultKey) :
       DslLedgerStep L vaultKey db db'
 
-/-- Multi-step reflexive-transitive closure of heterogeneous `DslLedgerStep` transitions. -/
+/-- Multi-step reflexive-transitive closure of heterogeneous `DslLedgerStep` transitions.
+
+    ONE HANDLER PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 inductive DslLedgerReach (L : LedgerSpec) (vaultKey : Pubkey) :
     (Pubkey → Option ChainAcct) → (Pubkey → Option ChainAcct) → Prop where
   | refl (db : Pubkey → Option ChainAcct) : DslLedgerReach L vaultKey db db

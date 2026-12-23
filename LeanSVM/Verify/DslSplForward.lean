@@ -211,8 +211,9 @@ theorem verifiedCpiHandler2_spl_validates {n : Nat} {α β : Type} {len : UInt64
       refine ⟨(spl.childScope_grants_iff x ⟨pid, ms, sg⟩ pda).mpr ⟨hWrSrc, hWrDst, hAuthOr⟩, ?_⟩
       unfold VerifiedCpiHandler2.splBody VerifiedCpiHandler.ofExcept
       rw [hEv]
-      dsimp only [SplTransferCall.contract]
-      rw [Contract.splTransfer_enabled, hMidAcctEq hCleanSrc₁ hCleanSrc₂, hMidAcctEq hCleanDst₁ hCleanDst₂]
+      dsimp only
+      rw [spl.contract_enabled_token (x := x) hCh.tokKey,
+        Contract.splTransfer_enabled, hMidAcctEq hCleanSrc₁ hCleanSrc₂, hMidAcctEq hCleanDst₁ hCleanDst₂]
       have hSrcSz : (x.acct spl.src).data.size = 165 := hCh.srcSz
       have hDstSz : (x.acct spl.dst).data.size = 165 := hCh.dstSz
       refine ⟨hKeyNe hNeSD, UInt64.le_iff_toNat_le.mpr hBalLe, hNoOv, ?_, ?_, by omega, ?_, ?_, by omega⟩
@@ -233,7 +234,8 @@ theorem verifiedCpiHandler2_spl_validates {n : Nat} {α β : Type} {len : UInt64
               simp only [SplAuthKind.minStack] at hSpLo
               omega) (hS.symm ▸ hSpHi)
           hTokLo hTokNW hTokKeyMid hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hKeySD hDisjSD
-          (by simpa [SplTransferCall.run, hAuth, SplTransferCall.authAcct, SplAuthKind.acct, slotCursor] using hRun)
+          (by simpa [SplTransferCall.send, hAuth, SplTransferCall.authAcct, SplAuthKind.acct, slotCursor] using
+            (spl.run_ok_iff.mp hRun).2)
       rcases hSig with ⟨a, hMemA, hKeyEq, hSigA⟩
       rw [TxCommitFrame.transfer_slot_key_eq_authority slots hPreB (a := a)
         (by simpa [slots, SplTransferCall.transferSlots, SplTransferCall.authAcct, SplAuthKind.acct, hAuth] using hMemA)
@@ -257,7 +259,8 @@ theorem verifiedCpiHandler2_spl_validates {n : Nat} {α β : Type} {len : UInt64
               omega) (hS.symm ▸ hSpHi)
           hTokLo hTokNW hTokKeyMid hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW
           hSeedK.1 hSeedK.2 hKeySD hDisjSD
-          (by simpa [SplTransferCall.run, hAuth, SplTransferCall.authAcct, SplAuthKind.acct, slotCursor] using hRun)
+          (by simpa [SplTransferCall.send, hAuth, SplTransferCall.authAcct, SplAuthKind.acct, slotCursor] using
+            (spl.run_ok_iff.mp hRun).2)
       have hAuthOr : x.key spl.authAcct ∈ sg ∨ pda pid (x.key spl.authAcct) := by
         by_cases hMemSg : x.key spl.authAcct ∈ sg
         · exact Or.inl hMemSg
@@ -291,7 +294,7 @@ theorem verifiedCpiHandler2_spl_validates {n : Nat} {α β : Type} {len : UInt64
       unfold VerifiedCpiHandler2.splBody VerifiedCpiHandler.ofExcept at hEn
       rw [hEv] at hEn
       exact hEn
-    rw [SplTransferCall.contract, Contract.splTransfer_enabled,
+    rw [spl.contract_enabled_token (x := x) hCh.tokKey, Contract.splTransfer_enabled,
         hMidAcctEq hCleanSrc₁ hCleanSrc₂, hMidAcctEq hCleanDst₁ hCleanDst₂] at hEn'
     obtain ⟨_, hBalLe, hNoOv, _⟩ := hEn'
     have hAuthSig : match spl.auth with | .signer auth => S.slots.key (idx auth) ∈ sg | .pda _ _ _ _ => True := by
@@ -420,6 +423,7 @@ theorem verifiedCpiHandler2_spl_iff {n : Nat} {α β : Type} {len : UInt64}
     constructor
     · rintro ⟨⟨⟨v, res, fs₁, fs₂⟩, hEv⟩, ⟨hWrS, hWrD, hAu⟩, hBody⟩
       change h.eval x slot = .ok (v, res, fs₁, fs₂) at hEv
+      have hCh := hChain v res fs₁ fs₂ hEv
       have hMidAcctEq : ∀ {k : Fin n}, k ≠ h.first → k ≠ h.second →
           (h.localModel x slot).apply c.acctOrEmpty (x.key k) = x.acct k := fun {k} h1 h2 =>
         midAcct_clean h idx hEv (hKeyNe h1) (hKeyNe h2)
@@ -428,7 +432,7 @@ theorem verifiedCpiHandler2_spl_iff {n : Nat} {α β : Type} {len : UInt64}
         unfold VerifiedCpiHandler2.splBody VerifiedCpiHandler.ofExcept at hBody
         rw [hEv] at hBody
         exact hBody
-      rw [SplTransferCall.contract, Contract.splTransfer_enabled,
+      rw [spl.contract_enabled_token (x := x) hCh.tokKey, Contract.splTransfer_enabled,
           hMidAcctEq hCleanSrc₁ hCleanSrc₂, hMidAcctEq hCleanDst₁ hCleanDst₂] at hEn'
       exact ⟨v, res, fs₁, fs₂, hEv, hWrS, hWrD, hAu, hEn'.2.1, hEn'.2.2.1⟩
     · rintro ⟨v, res, fs₁, fs₂, hEv, hWrS, hWrD, hAu, hBalLe, hNoOv⟩
@@ -439,8 +443,9 @@ theorem verifiedCpiHandler2_spl_iff {n : Nat} {α β : Type} {len : UInt64}
       refine ⟨⟨(v, res, fs₁, fs₂), hEv⟩, ⟨hWrS, hWrD, hAu⟩, ?_⟩
       unfold VerifiedCpiHandler2.splBody VerifiedCpiHandler.ofExcept
       rw [hEv]
-      dsimp only [SplTransferCall.contract]
-      rw [Contract.splTransfer_enabled, hMidAcctEq hCleanSrc₁ hCleanSrc₂, hMidAcctEq hCleanDst₁ hCleanDst₂]
+      dsimp only
+      rw [spl.contract_enabled_token (x := x) hCh.tokKey,
+        Contract.splTransfer_enabled, hMidAcctEq hCleanSrc₁ hCleanSrc₂, hMidAcctEq hCleanDst₁ hCleanDst₂]
       have hSrcSz : (x.acct spl.src).data.size = 165 := hCh.srcSz
       have hDstSz : (x.acct spl.dst).data.size = 165 := hCh.dstSz
       refine ⟨hKeyNe hNeSD, hBalLe, hNoOv, ?_, ?_, by omega, ?_, ?_, by omega⟩
@@ -535,7 +540,8 @@ theorem verifiedCpiEffect_spl2022_iff {n : Nat} {α β : Type} {len : UInt64}
       | .pda _ _ _ _ => True)
     (hChain : ∀ v res fs₁ fs₂,
       h.eval (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot = .ok (v, res, fs₁, fs₂) →
-      SplChainPre2022 spl allowKyc (Query.inputs c ms sg ix pid (prefixIndex n hLen)) v pid) :
+      SplChainPre2022 spl allowKyc (Query.inputs c ms sg ix pid (prefixIndex n hLen)) v pid)
+    (hProg : spl.programs.allows splToken2022ProgId = true := by rfl) :
     let idx := prefixIndex n hLen
     let x := Query.inputs c ms sg ix pid idx
     let s : Scope := ⟨pid, ms, sg⟩
@@ -627,8 +633,8 @@ theorem verifiedCpiEffect_spl2022_iff {n : Nat} {α β : Type} {len : UInt64}
       simp only [Contract.Enabled, true_and]
       change (spl.contract ((h.localModel x slot).apply c.acctOrEmpty) x v res).Enabled
         pda (spl.childScope x) ((h.localModel x slot).apply c.acctOrEmpty)
-      dsimp only [SplTransferCall.contract]
-      rw [Contract.splTransfer_enabled, hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂, hMidAcctOf hEv hCleanDst₁ hCleanDst₂]
+      rw [spl.contract_enabled_of (x := x) (TokenPrograms.allows_either hProg (Or.inr hCh.tokKey)),
+        Contract.splTransfer_enabled, hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂, hMidAcctOf hEv hCleanDst₁ hCleanDst₂]
       have hSrcGe : 165 ≤ (x.acct spl.src).data.size := hCh.srcLayout.size_ge_165
       have hDstGe : 165 ≤ (x.acct spl.dst).data.size := hCh.dstLayout.size_ge_165
       refine ⟨hKeyNe hNeSD, hBalLe, hNoOv, ?_, ?_, by omega, ?_, ?_, by omega⟩
@@ -650,7 +656,8 @@ theorem verifiedCpiEffect_spl2022_iff {n : Nat} {α β : Type} {len : UInt64}
         unfold body22 VerifiedCpiHandler.ofExcept guardContract at hEn
         rw [hEv] at hEn
         exact hEn.2
-      rw [SplTransferCall.contract, Contract.splTransfer_enabled,
+      rw [spl.contract_enabled_of (x := x) (TokenPrograms.allows_either hProg (Or.inr hCh.tokKey)),
+        Contract.splTransfer_enabled,
           hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂, hMidAcctOf hEv hCleanDst₁ hCleanDst₂] at hEn'
       obtain ⟨_, hBalLe, hNoOv, _⟩ := hEn'
       have hAuthSig : match spl.auth with | .signer auth => S.slots.key (idx auth) ∈ sg | .pda _ _ _ _ => True := by
@@ -672,7 +679,7 @@ theorem verifiedCpiEffect_spl2022_iff {n : Nat} {α β : Type} {len : UInt64}
           | pda _ _ _ _ => trivial
           | signer auth =>
             rw [hA] at hAuthSig
-            exact hAuthSig)
+            exact hAuthSig) hProg
       have hSrcSzGe : 165 ≤ (S.slots.acct (idx spl.src)).data.size := hCh.srcLayout.size_ge_165
       have hDstSzGe : 165 ≤ (S.slots.acct (idx spl.dst)).data.size := hCh.dstLayout.size_ge_165
       have hSrcBalMid : splBalance (h.toCpiUpdate2.midState S.slots idx w fs₁ fs₂) (S.slots.slotPtr (idx spl.src).val) =
@@ -708,12 +715,14 @@ theorem verifiedCpiEffect_spl2022_iff {n : Nat} {α β : Type} {len : UInt64}
     constructor
     · rintro ⟨⟨⟨v, res, fs₁, fs₂⟩, hEv⟩, ⟨hWrS, hWrD, hAu⟩, hBody⟩
       change h.eval x slot = .ok (v, res, fs₁, fs₂) at hEv
+      have hCh := hChain v res fs₁ fs₂ hEv
       have hEn' : (spl.contract ((h.localModel x slot).apply c.acctOrEmpty) x v res).Enabled
           pda (spl.childScope x) ((h.localModel x slot).apply c.acctOrEmpty) := by
         unfold body22 VerifiedCpiHandler.ofExcept guardContract at hBody
         rw [hEv] at hBody
         exact hBody.2
-      rw [SplTransferCall.contract, Contract.splTransfer_enabled,
+      rw [spl.contract_enabled_of (x := x) (TokenPrograms.allows_either hProg (Or.inr hCh.tokKey)),
+        Contract.splTransfer_enabled,
           hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂, hMidAcctOf hEv hCleanDst₁ hCleanDst₂] at hEn'
       exact ⟨v, res, fs₁, fs₂, hEv, hWrS, hWrD, hAu, hEn'.2.1, hEn'.2.2.1⟩
     · rintro ⟨v, res, fs₁, fs₂, hEv, hWrS, hWrD, hAu, hBalLe, hNoOv⟩
@@ -727,8 +736,8 @@ theorem verifiedCpiEffect_spl2022_iff {n : Nat} {α β : Type} {len : UInt64}
       simp only [Contract.Enabled, true_and]
       change (spl.contract ((h.localModel x slot).apply c.acctOrEmpty) x v res).Enabled
         pda (spl.childScope x) ((h.localModel x slot).apply c.acctOrEmpty)
-      dsimp only [SplTransferCall.contract]
-      rw [Contract.splTransfer_enabled, hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂, hMidAcctOf hEv hCleanDst₁ hCleanDst₂]
+      rw [spl.contract_enabled_of (x := x) (TokenPrograms.allows_either hProg (Or.inr hCh.tokKey)),
+        Contract.splTransfer_enabled, hMidAcctOf hEv hCleanSrc₁ hCleanSrc₂, hMidAcctOf hEv hCleanDst₁ hCleanDst₂]
       have hSrcGe : 165 ≤ (x.acct spl.src).data.size := hCh.srcLayout.size_ge_165
       have hDstGe : 165 ≤ (x.acct spl.dst).data.size := hCh.dstLayout.size_ge_165
       refine ⟨hKeyNe hNeSD, hBalLe, hNoOv, ?_, ?_, by omega, ?_, ?_, by omega⟩

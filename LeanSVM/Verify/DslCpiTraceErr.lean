@@ -172,6 +172,19 @@ theorem requirePubkeyEq (acc : AccountView) (expected : Pubkey) (err : UInt64 :=
     PureBoth (DslCpiEffect.requirePubkeyEq acc expected err) :=
   bind (loadU64 _ 0) fun _ => bind (loadU64 _ 8) fun _ =>
     bind (loadU64 _ 16) fun _ => bind (loadU64 _ 24) fun _ => require _ _
+theorem tokenPrograms_check (t : VerifiedCpiHandler.TokenPrograms) (tokProg : AccountView) :
+    PureBoth (t.check tokProg) := by
+  constructor
+  · intro s a s' h
+    rw [t.check_eq] at h
+    split at h
+    · exact (SvmStep.ok.inj h).2.symm
+    · cases h
+  · intro s e s' h
+    rw [t.check_eq] at h
+    split at h
+    · cases h
+    · exact (SvmStep.err.inj h).2.symm
 theorem requireTokenAccount2022 (acc tokProg : AccountView)
     (ownerErr : UInt64 := Err.illegalOwner) (lenErr : UInt64 := Err.invalidAccountData) :
     PureBoth (DslCpiEffect.requireTokenAccount2022 acc tokProg ownerErr lenErr) :=
@@ -510,7 +523,8 @@ theorem tokenTransferCheckedSigned_err_cpiTrace (tokenProg source mint dest pdaA
   exact transferChecked_body_err_cpiTrace tokenProg sbuf amount decimals (sbuf + 88)
 theorem splTransferCall_err_cpiTrace {ι α β : Type} (spl : SplTransferCall ι α β)
     (a : α) (b : β) (p : Query.Cursor ι) : PreservesCpiTraceErr (spl.run a b p) := by
-  unfold SplTransferCall.run
+  refine PreservesCpiTraceErr.bind (PureBoth.tokenPrograms_check _ _).preservesCpiTraceBoth fun _ => ?_
+  unfold SplTransferCall.send
   cases spl.auth with
   | signer _ => exact tokenTransferChecked_err_cpiTrace _ _ _ _ _ _ _
   | pda _ _ _ _ => exact tokenTransferCheckedSigned_err_cpiTrace _ _ _ _ _ _ _ _ _ _

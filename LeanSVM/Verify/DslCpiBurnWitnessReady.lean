@@ -270,10 +270,15 @@ theorem dataLensValid (h : Staged u) :
   rw [h.active]
   unfold cpiDataLensValid
   simp only [List.all_cons, List.all_nil, wt, wm, wa, st, it, nt, sm, im, nm, Bool.not_true, Bool.not_false,
-    Bool.true_or, Bool.false_or, ↓reduceIte, Bool.and_true, Bool.and_eq_true]
+    ↓reduceIte, Bool.and_true, Bool.and_eq_true]
+  have src : wSrcInfo.dataLen = 165 := rfl
+  have mint : wMintInfo.dataLen = 82 := rfl
+  simp only [src, mint]
   constructor
-  all_goals split
-  all_goals decide
+  · generalize memEq32 u.mem wSrcInfo.ownerPtr (wCall.inv u).progKeyPtr = owned
+    cases owned <;> decide
+  · generalize memEq32 u.mem wMintInfo.ownerPtr (wCall.inv u).progKeyPtr = owned
+    cases owned <;> decide
 
 theorem noIncrease (h : Staged u) :
     cpiTotalDataIncrease u.mem (signedBurnUpdate u wSrcInfo wMintInfo 50) (wCall.inv u)

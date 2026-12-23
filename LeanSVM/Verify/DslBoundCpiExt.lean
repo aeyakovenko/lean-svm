@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslUnrollAttr
 import LeanSVM.Verify.DslBoundCpiCore
 
 /-!
@@ -61,7 +62,7 @@ private theorem bind_assoc_local {α β γ : Type} (m : SolanaM α) (f : α → 
   | ok a s' => rfl
   | err c s' => rfl
 
-@[inline] def nil : BoundEntries ι where
+@[inline, dsl_unroll] def nil : BoundEntries ι where
   list := []
   num := 0
   numEq := rfl
@@ -72,7 +73,7 @@ private theorem bind_assoc_local {α β γ : Type} (m : SolanaM α) (f : α → 
   metasValid := fun _ _ _ => rfl
   infosValid := fun _ _ _ => rfl
 
-@[inline] def cons (slot : ι) (writable signer : Bool) (next : BoundEntries ι) :
+@[inline, dsl_unroll] def cons (slot : ι) (writable signer : Bool) (next : BoundEntries ι) :
     BoundEntries ι where
   list := (slot, writable, signer) :: next.list
   num := 1 + next.num
@@ -99,7 +100,7 @@ private theorem bind_assoc_local {α β γ : Type} (m : SolanaM α) (f : α → 
 end BoundEntries
 
 /-- Straight-line CPS zero-heap CPI invocation equivalent to `CpiInvokeAuto.invokeSigned`. -/
-@[inline] def invokeBoundExt {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64)
+@[inline, dsl_unroll] def invokeBoundExt {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64)
     (program : AccountView) (ix : IxBytes) (entries : BoundEntries ι)
     (signer : Option (PdaSpecN ι)) (p : Query.Cursor ι)
     (err : UInt64 := Err.incorrectProgramId) : SolanaM Unit :=
@@ -417,12 +418,12 @@ structure BoundCpiSpecExt (ι α β : Type) where
 namespace BoundCpiSpecExt
 variable {ι α β : Type}
 
-@[inline] def toAfter (spec : BoundCpiSpecExt ι α β)
+@[inline, dsl_unroll] def toAfter (spec : BoundCpiSpecExt ι α β)
     (a : α) (slot : UInt64) (b : β) (p : Query.Cursor ι) : SolanaM Unit :=
   invokeBoundExt spec.target spec.reserve spec.ixReserve (p.slot spec.progSlot)
     (spec.data a slot b) (spec.entries a slot b) (spec.signer a slot b) p spec.err
 
-@[inline] def unsigned (target : TargetKey ι) (progSlot : ι) (reserve ixReserve : UInt64)
+@[inline, dsl_unroll] def unsigned (target : TargetKey ι) (progSlot : ι) (reserve ixReserve : UInt64)
     (data : α → UInt64 → β → IxBytes)
     (entries : α → UInt64 → β → BoundEntries ι)
     (err : UInt64 := Err.incorrectProgramId) : BoundCpiSpecExt ι α β :=

@@ -337,7 +337,7 @@ theorem splModel_nonTarget_unchanged (spl : SplTransferCall ι α β) (x : Query
   cases h.eval x slot with
   | error _ => exact localModel_apply_ne h x slot c.acctOrEmpty ne₁ ne₂
   | ok r =>
-    unfold SplTransferCall.contract
+    simp only [SplTransferCall.contract, guardContract, Contract.apply]
     rw [Contract.splTransfer_apply_other neS neD, localModel_apply_ne h x slot c.acctOrEmpty ne₁ ne₂]
 /-- **2-Target + SPL CPI Solvency VC**: combines `splAfter` vault balance changes with a
     2-account local delta check on `(first, second)` to discharge `L.Solvent vaultKey`. -/
@@ -390,7 +390,7 @@ private theorem splModel_vault_delta (spl : SplTransferCall ι α β) (x : Query
     simp only
     let db1 := (h.localModel x slot).apply c.acctOrEmpty
     obtain ⟨hNeSD, hLe, hNw, hWrS, _, hFitS, hWrD, _, hFitD⟩ :=
-      (Contract.splTransfer_enabled (x.key spl.src) (x.key spl.dst) (spl.amount r.1 r.2.1)).mp hEnBody
+      (Contract.splTransfer_enabled (x.key spl.src) (x.key spl.dst) (spl.amount r.1 r.2.1)).mp hEnBody.2
     have hDb1V : db1 vaultKey = c.acctOrEmpty vaultKey :=
       localModel_apply_ne h x slot c.acctOrEmpty hNe₁ hNe₂
     have hFitV : 72 ≤ (c.acctOrEmpty vaultKey).data.size :=

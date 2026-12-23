@@ -166,10 +166,10 @@ theorem parsePrefixStrict_ok_elim {c : Chain} {metas : List TxAccMeta} {signers 
         rw [txAccSpecs_length]
         exact Nat.lt_of_lt_of_le j.isLt hLen)).isDup = false) ∧
       s1 = s ∧
-      p = ⟨fun j : Fin n => accPtr ACC_MEM_LO (txAccSpecs c metas signers) j.val,
+      p = Query.Cursor.fixed (fun j : Fin n => accPtr ACC_MEM_LO (txAccSpecs c metas signers) j.val)
         { ptr := afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8,
-          len := UInt64.ofNat ix.size },
-        afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 + UInt64.ofNat ix.size⟩ := by
+          len := UInt64.ofNat ix.size }
+        (afterAccsPtr ACC_MEM_LO (txAccSpecs c metas signers) + 8 + UInt64.ofNat ix.size) := by
   have hRun0 := hRun
   unfold parsePrefixStrict at hRun
   obtain ⟨num, s_num, hNum, h1⟩ := (bind_ok_iff _ _ _ _ _).mp hRun

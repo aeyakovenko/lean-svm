@@ -1,4 +1,5 @@
 import LeanSVM.Verify.CheckedDispatchPrelude
+import LeanSVM.Verify.DispatchRows
 import LeanSVM.Verify.CertifiedProgramAutoCore
 import LeanSVM.Verify.CheckedProgramAutoCore
 import LeanSVM.Compiler.StrictElfDischarge
@@ -68,17 +69,6 @@ theorem op_ne_of_lt_le {op k : UInt8} {n : Nat} (hGe : n ≤ op.toNat) (hLt : k.
     op ≠ k := fun h => by
   subst h
   omega
-abbrev OpcodeRows := List (UInt8 × (Ptr → SolanaM Unit))
-
-def selectOp (rows : OpcodeRows) (bad : UInt64) (op : UInt8) (input : Ptr) : SolanaM Unit :=
-  rows.foldr (fun r rest => if op == r.1 then r.2 input else rest) (SolanaM.fail bad)
-
-def dispatchRows (rows : OpcodeRows) (bad : UInt64) (input : Ptr) : SolanaM Unit := do
-  let (_, _, ix, _) ← parseIxOnly input
-  SolanaM.require (ix.len >= 1) Err.invalidInstructionData
-  let op ← loadU8 ix.ptr 0
-  selectOp rows bad op input
-
 theorem dispatchRows_eq (rows : OpcodeRows) (bad : UInt64) {op : UInt8} {input : Ptr} {s : SvmState}
     (hOp : OpcodeInput op input s) : dispatchRows rows bad input s = selectOp rows bad op input s := by
   obtain ⟨_, _, _, _, hP, hR, hL⟩ := opcode_prefix_ok hOp
@@ -87,13 +77,12 @@ theorem dispatchRows_eq (rows : OpcodeRows) (bad : UInt64) {op : UInt8} {input :
 theorem selectOp_iff {rows : OpcodeRows} {bad : UInt64} {op : UInt8} {input : Ptr} {s post : SvmState}
     (unique : (rows.map Prod.fst).Nodup) :
     selectOp rows bad op input s = .ok () post ↔ ∃ h, (op, h) ∈ rows ∧ h input s = .ok () post := by
-  unfold selectOp
   induction rows with
-  | nil => simp [SolanaM.fail]
+  | nil => simp [selectOp, SolanaM.fail]
   | cons row rows ih =>
     obtain ⟨k, f⟩ := row
     obtain ⟨fresh, tail⟩ := List.nodup_cons.mp unique
-    rw [List.foldr_cons]
+    rw [selectOp]
     by_cases eq : op = k
     · subst op
       have absent (h : Ptr → SolanaM Unit) : (k, h) ∉ rows :=
@@ -120,13 +109,12 @@ theorem dispatchRows_iff {rows : OpcodeRows} {bad : UInt64} {input : Ptr} {s pos
 theorem selectOp_past {rows : OpcodeRows} {bad : UInt64} {op : UInt8} {input : Ptr} {s : SvmState}
     {n : Nat} (ge : n ≤ op.toNat) (lt : rows.all (fun r => r.1.toNat < n)) :
     selectOp rows bad op input s = .err bad s := by
-  unfold selectOp
   induction rows with
   | nil => rfl
   | cons r rows ih =>
     simp only [List.all_cons, Bool.and_eq_true, decide_eq_true_eq] at lt
     have ne : op ≠ r.1 := fun e => Nat.not_lt_of_le ge (e ▸ lt.1)
-    simpa [ne] using ih lt.2
+    simpa [selectOp, ne] using ih lt.2
 theorem u64_add_mul_toNat_noWrap {base i stride : UInt64}
     (hNW : base.toNat + i.toNat * stride.toNat < 2 ^ 64) :
     (base + i * stride).toNat = base.toNat + i.toNat * stride.toNat := by

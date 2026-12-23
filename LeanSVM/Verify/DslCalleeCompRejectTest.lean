@@ -181,7 +181,9 @@ private theorem routerGenesis_read_ok (pk : Pubkey) (amt : UInt64)
   · intro p hp
     simp only [routerHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
     rcases hp with rfl | rfl
-    · refine ⟨fun _ => ?_, fun h => ?_, rfl, fun _ => ?_, fun _ _ h => ?_, fun _ _ h => ?_⟩
+    · refine {
+        writable := fun _ => ?_, signer := fun h => ?_, owner := rfl, minSize := fun _ => ?_
+        magic := fun _ _ h => ?_, tag := fun _ _ h => ?_, lamports := fun _ => show (1000 : UInt64) ≠ 0 by decide }
       · dsimp only [Query.inputs, prefixIndex, routerMetas]
         decide
       · cases h
@@ -190,7 +192,9 @@ private theorem routerGenesis_read_ok (pk : Pubkey) (amt : UInt64)
         decide
       · cases h
       · cases h
-    · refine ⟨fun _ => ?_, fun h => ?_, trivial, fun _ => ?_, fun _ _ h => ?_, fun _ _ h => ?_⟩
+    · refine {
+        writable := fun _ => ?_, signer := fun h => ?_, owner := trivial, minSize := fun _ => ?_
+        magic := fun _ _ h => ?_, tag := fun _ _ h => ?_, lamports := fun h => nomatch h }
       · dsimp only [Query.inputs, prefixIndex, routerMetas]
         decide
       · cases h

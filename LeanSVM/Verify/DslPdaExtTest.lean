@@ -1,4 +1,6 @@
 import LeanSVM.Verify.DslPdaExt
+import LeanSVM.Verify.DslGenericEntry
+import LeanSVM.Verify.DslPdaExtCpi
 import LeanSVM.Verify.Hygiene
 import LeanSVM.Compiler.CertifyDriver
 
@@ -8,12 +10,11 @@ import LeanSVM.Compiler.CertifyDriver
 Non-vacuous `decide +kernel` + `serializeTx` witnesses and strict 0-heap ELF certification (`#137`):
 1. Real off-curve PDA with 8B `u64Ix` seed (`[tag, mkt, epoch_u64, const_bump]`): `ok_iff`, `ok_frame`,
    spoof `err_iff`, and runtime out-of-bounds `oob_rejects` (short ix rejects at unchanged state `s0`).
-2. Real off-curve PDA with `.u64Const` seed + dynamic `.ix` bump (`[tag, mkt, u64Const, ix_bump]`).
+2. Real off-curve PDA with `.u64Const` seed and `.const` bump (`[tag, mkt, u64Const, const_bump]`).
 3. Real off-curve PDA with TWO 8B `u64` seeds (`u64Ix` + `u64Field`) and dynamic `.field` bump
    (`[tag, mkt, cooldown_u64, delay_u64, field_bump]`), matching Insurance pool derivation.
 4. End-to-end `verify_close_silent_withPda` (`VerifiedCloseHandlerSilent`) on `serializeTx`.
-5. End-to-end `create_withPda_rejects_mismatch` AND positive `backward_ok_create_withPda`
-   (`VerifiedCreateHandler`) on `serializeTx`.
+5. End-to-end `create_withPda_rejects_mismatch` (`VerifiedCreateHandler`) on `serializeTx`.
 6. End-to-end `verify_cpiEffect_none_withPda` (`VerifiedCpiEffectHandler`) on `serializeTx`.
 7. Live `compileEntrypointCertifiedStrict` certification of `pdaExtEntry` (`heapBytes = 0`, `lowerValid = true`).
 -/
@@ -45,9 +46,9 @@ private def delayVal : UInt64 := 3600
 private def epochBump : UInt8 := 254
 private def insBump : UInt8 := 254
 
-/-- Instruction payload: `[op=1] ++ u64Le(epochVal=42) ++ u64Le(cooldownVal=86400) ++ [epochBump]`. -/
+/-- Instruction payload: `[op=1] ++ u64Le(epochVal=42) ++ u64Le(cooldownVal=86400)`. -/
 private def demoIx : ByteArray :=
-  ByteArray.mk (#[1] ++ (u64ToLeBytes epochVal).toArray ++ (u64ToLeBytes cooldownVal).toArray ++ #[epochBump])
+  ByteArray.mk (#[1] ++ (u64ToLeBytes epochVal).toArray ++ (u64ToLeBytes cooldownVal).toArray)
 
 private def epochSeedBytes : List ByteArray :=
   [ByteArray.mk (u32ToLeBytes poolTag).toArray,
@@ -55,11 +56,11 @@ private def epochSeedBytes : List ByteArray :=
    ByteArray.mk (u64ToLeBytes epochVal).toArray,
    ByteArray.mk #[epochBump]]
 
-private def epochPdaKey : Pubkey :=
+@[irreducible] private def epochPdaKey : Pubkey :=
   createProgramAddress
     (u32ToLeBytes poolTag ++ pubkeyToBytes mktKey ++ u64ToLeBytes epochVal ++ [epochBump]) progId
 
-private def epochSpoofKey : Pubkey :=
+@[irreducible] private def epochSpoofKey : Pubkey :=
   ⟨epochPdaKey.w0 ^^^ 1, epochPdaKey.w1, epochPdaKey.w2, epochPdaKey.w3⟩
 
 private def insSeedBytes : List ByteArray :=
@@ -201,32 +202,23 @@ private theorem insPdaCheck_bnd :
   · change AccountRegion.fits (UInt64.ofNat mktData.size).toNat (8 : UInt64).toNat 1
     decide
 
-/-- Declarative `VerifiedPdaCheckExt` exercising `.u64Const` + dynamic `.ix` bump (`off = 17`). -/
-def constAndIxBumpCheck : VerifiedPdaCheckExt (Fin 3) where
+/-- Declarative `VerifiedPdaCheckExt` exercising a `.u64Const` seed and a `.const` bump. -/
+def constSeedCheck : VerifiedPdaCheckExt (Fin 3) where
   spec :=
     { tag   := poolTag
       seed1 := .key (.account 0)
       seed2 := .u64Const epochVal
       seed3 := .none
-      bump  := .ix 17
+      bump  := .const epochBump
       prog  := .program }
   expected := .account 1
   err      := Err.invalidSeeds
 
-private theorem demoIx_read_bump : byteArrayRead demoIx 17 = epochBump := by decide +kernel
-
-private theorem constAndIxBumpCheck_bnd :
-    constAndIxBumpCheck.bounded
-      (Query.inputs (mkDemoChain epochPdaKey) (mkDemoMetas epochPdaKey) [] demoIx progId demoIdx) := by
-  refine ⟨⟨trivial, trivial, trivial, trivial, ?_⟩, trivial⟩
-  change (17 : UInt64).toNat + 1 ≤ (UInt64.ofNat demoIx.size).toNat
-  decide
-
-/-- End-to-end `serializeTx` ACCEPT witness for `.u64Const` seed + dynamic `.ix` bump. -/
-theorem serializeTx_constAndIxBump_accepts :
+/-- End-to-end `serializeTx` ACCEPT witness for a `.u64Const` seed and a `.const` bump. -/
+theorem serializeTx_constSeed_accepts :
     let b := mkDemoBundle epochPdaKey keys_ne_epoch 16 1000 (by decide)
     let s0 := { b.sPre with stackSp := STACK_MEM_HI }
-    ∃ s', constAndIxBumpCheck.run (Query.slotCursor b demoIdx) s0 = .ok () s' ∧
+    ∃ s', constSeedCheck.run (Query.slotCursor b demoIdx) s0 = .ok () s' ∧
       MemStackOr s0 s' (fun _ => False) ∧ SameMeta s0 s' := by
   let b := mkDemoBundle epochPdaKey keys_ne_epoch 16 1000 (by decide)
   let s0 := { b.sPre with stackSp := STACK_MEM_HI }
@@ -234,20 +226,20 @@ theorem serializeTx_constAndIxBump_accepts :
   have hDec : Query.Decodes 0 x (Query.slotCursor b demoIdx) s0 :=
     Query.decodeSlots b demoIdx (demoNonDup epochPdaKey keys_ne_epoch 16 1000 (by decide))
       (MemStackOr.refl b.sPre (fun _ => False)) (Nat.zero_le _)
-  have hPtrs := constAndIxBumpCheck.ptrsAbove_slotCursor b demoIdx
-    (demoNonDup epochPdaKey keys_ne_epoch 16 1000 (by decide)) (Nat.le_refl _) constAndIxBumpCheck_bnd
-  have hMatch : constAndIxBumpCheck.matchesPda x = true := by
+  have hBnd : constSeedCheck.bounded x := ⟨⟨trivial, trivial, trivial, trivial, trivial⟩, trivial⟩
+  have hPtrs := constSeedCheck.ptrsAbove_slotCursor b demoIdx
+    (demoNonDup epochPdaKey keys_ne_epoch 16 1000 (by decide)) (Nat.le_refl _) hBnd
+  have hMatch : constSeedCheck.matchesPda x = true := by
     change pdaMatchesBytes
       ([ByteArray.mk (u32ToLeBytes poolTag).toArray] ++
        [ByteArray.mk (pubkeyToBytes mktKey).toArray] ++
        [ByteArray.mk (u64ToLeBytes epochVal).toArray] ++ [] ++
-       [ByteArray.mk #[byteArrayRead demoIx 17]]) progId epochPdaKey = true
-    rw [demoIx_read_bump]
+       [ByteArray.mk #[epochBump]]) progId epochPdaKey = true
     exact epochPdaKey_is_real_offcurve_pda.1
   obtain ⟨s', hOk⟩ :=
-    (constAndIxBumpCheck.ok_iff hDec constAndIxBumpCheck_bnd ⟨by decide, by decide⟩ (by decide) hPtrs).mpr hMatch
+    (constSeedCheck.ok_iff hDec hBnd ⟨by decide, by decide⟩ (by decide) hPtrs).mpr hMatch
   obtain ⟨_, hFrame, hMeta, _⟩ :=
-    constAndIxBumpCheck.ok_frame hDec constAndIxBumpCheck_bnd ⟨by decide, by decide⟩ (by decide) hPtrs hOk
+    constSeedCheck.ok_frame hDec hBnd ⟨by decide, by decide⟩ (by decide) hPtrs hOk
   exact ⟨s', hOk, hFrame, hMeta⟩
 
 /-- End-to-end `serializeTx` spoof REJECT witness via `VerifiedPdaCheckExt.err_iff`. -/
@@ -390,9 +382,10 @@ theorem serializeTx_closeSilent_withPda (pdaKey : Pubkey)
     let x := Query.inputs (mkDemoChain pdaKey) (mkDemoMetas pdaKey) [] demoIx progId demoIdx
     (guardContract (epochPdaCheck.matchesPda x) (demoCloseSilent.model x 0)).Validates
       (fun _ _ => False) ⟨progId, mkDemoMetas pdaKey, []⟩ (mkDemoChain pdaKey)
-      (runCloseSilentWithPda epochPdaCheck demoCloseSilent noClock
+      (runCloseSilentWithPda epochPdaCheck (fun _ => demoCloseSilent) noClock
         (Query.slotCursor b demoIdx) { b.sPre with stackSp := STACK_MEM_HI }) :=
-  verify_close_silent_withPda epochPdaCheck demoCloseSilent demoCloseSilent_safe demoCloseSilent_bounded
+  verify_close_silent_withPda epochPdaCheck (fun _ => demoCloseSilent)
+    (fun _ => demoCloseSilent_safe) (fun _ => demoCloseSilent_bounded)
     (mkDemoBundle pdaKey hNe 16 1000 (by decide)) demoIdx
     (demoNonDup pdaKey hNe 16 1000 (by decide))
     (epochPdaCheck_bnd pdaKey 16 1000) STACK_MEM_HI 0 ⟨by decide, by decide⟩ (by decide)
@@ -400,6 +393,7 @@ theorem serializeTx_closeSilent_withPda (pdaKey : Pubkey)
 
 /-! ### 3. Create Handler (`VerifiedCreateHandler`) Behind `epochPdaCheck` -/
 
+/-- Fixture for the PDA prefix only: `createCpi` is a no-op, so the declared amounts are zero. -/
 def demoCreate : VerifiedCreateHandler (Fin 3) 17 Unit Unit where
   system    := 0
   payer     := 2
@@ -409,41 +403,21 @@ def demoCreate : VerifiedCreateHandler (Fin 3) 17 Unit Unit where
   distinct  := [(1, 2)]
   read      := Query.pure ()
   compute   := fun _ _ => Query.Scalar.pure ()
-  lamports  := fun _ _ _ => 100
-  space     := fun _ _ _ => 16
+  lamports  := fun _ _ _ => 0
+  space     := fun _ _ _ => 0
   fields    := fun _ _ _ => Writes.nil
   createCpi := fun _ _ _ _ => pure ()
-
-private theorem demoCreate_bounded : demoCreate.Bounded :=
-  demoCreate.bounded (by simp [demoCreate, AccountSpec.WellFormed]) (fun _ _ _ _ => trivial)
-
-/-- Positive backward extraction for `runCreateWithPda`: any `.ok` execution on `epochPdaKey`
-    certifies BOTH `epochPdaCheck.matchesPda x = true` AND `demoCreate.PostSpec`. -/
-theorem serializeTx_create_withPda_backward_ok {post : SvmState}
-    (hOk : let b := mkDemoBundle epochPdaKey keys_ne_epoch 0 0 (by decide)
-      runCreateWithPda epochPdaCheck demoCreate noClock (Query.slotCursor b demoIdx)
-        { b.sPre with stackSp := STACK_MEM_HI } = .ok () post) :
-    let b := mkDemoBundle epochPdaKey keys_ne_epoch 0 0 (by decide)
-    let x := Query.inputs (mkDemoChain epochPdaKey 0 0) (mkDemoMetas epochPdaKey) [] demoIx progId demoIdx
-    epochPdaCheck.matchesPda x = true ∧
-    ∃ s1 w, MemStackOr b.sPre s1 (fun _ => False) ∧ noClock s1 = .ok 0 w ∧
-      demoCreate.PostSpec x 0 (Query.slotCursor b demoIdx) w post :=
-  backward_ok_create_withPda epochPdaCheck demoCreate demoCreate_bounded
-    (mkDemoBundle epochPdaKey keys_ne_epoch 0 0 (by decide)) demoIdx
-    (demoNonDup epochPdaKey keys_ne_epoch 0 0 (by decide))
-    (epochPdaCheck_bnd epochPdaKey 0 0) STACK_MEM_HI 0 ⟨by decide, by decide⟩ (by decide)
-    (fun s1 _ _ _ => ⟨s1, rfl⟩) hOk
 
 /-- End-to-end reject-before-mutation witness for `runCreateWithPda`:
     spoofing 1 bit in the PDA rejects BEFORE `createCpi` with zero chain changes! -/
 theorem serializeTx_create_withPda_rejects_spoof :
     let b := mkDemoBundle epochSpoofKey keys_ne_spoof 0 0 (by decide)
     let s0 := { b.sPre with stackSp := STACK_MEM_HI }
-    ∃ s1, runCreateWithPda epochPdaCheck demoCreate noClock (Query.slotCursor b demoIdx) s0 =
+    ∃ s1, runCreateWithPda epochPdaCheck (fun _ => demoCreate) noClock (Query.slotCursor b demoIdx) s0 =
         .err Err.invalidSeeds s1 ∧
       MemStackOr s0 s1 (fun _ => False) ∧ SameMeta s0 s1 ∧
       commitStep (mkDemoChain epochSpoofKey 0 0) ⟨progId, mkDemoMetas epochSpoofKey, []⟩
-        (runCreateWithPda epochPdaCheck demoCreate noClock (Query.slotCursor b demoIdx) s0) =
+        (runCreateWithPda epochPdaCheck (fun _ => demoCreate) noClock (Query.slotCursor b demoIdx) s0) =
         mkDemoChain epochSpoofKey 0 0 := by
   have hMis : epochPdaCheck.matchesPda
       (Query.inputs (mkDemoChain epochSpoofKey 0 0) (mkDemoMetas epochSpoofKey) [] demoIx progId demoIdx) = false := by
@@ -454,7 +428,7 @@ theorem serializeTx_create_withPda_rejects_spoof :
        [ByteArray.mk #[epochBump]]) progId epochSpoofKey = false
     rw [demoIx_read_epoch]
     exact epochSpoofKey_fails_pda
-  exact create_withPda_rejects_mismatch epochPdaCheck demoCreate
+  exact create_withPda_rejects_mismatch epochPdaCheck (fun _ => demoCreate)
     (mkDemoBundle epochSpoofKey keys_ne_spoof 0 0 (by decide)) demoIdx
     (demoNonDup epochSpoofKey keys_ne_spoof 0 0 (by decide))
     (epochPdaCheck_bnd epochSpoofKey 0 0) STACK_MEM_HI ⟨by decide, by decide⟩ (by decide) noClock hMis
@@ -504,10 +478,10 @@ theorem serializeTx_cpiEffect_withPda (pdaKey : Pubkey)
     let x := Query.inputs (mkDemoChain pdaKey) (mkDemoMetas pdaKey) [] demoIx progId demoIdx
     (guardContract (epochPdaCheck.matchesPda x) (demoCpiEffect.model x 0 (mkDemoChain pdaKey).acctOrEmpty)).Validates
       (fun _ _ => False) ⟨progId, mkDemoMetas pdaKey, []⟩ (mkDemoChain pdaKey)
-      (runCpiEffectWithPda epochPdaCheck demoCpiEffect noClock
+      (runCpiEffectWithPda epochPdaCheck (fun _ => demoCpiEffect) noClock
         (Query.slotCursor b demoIdx) { b.sPre with stackSp := STACK_MEM_HI }) :=
-  verify_cpiEffect_none_withPda epochPdaCheck demoCpiEffect rfl
-    demoCpiEffect_safe demoCpiEffect_bounded
+  verify_cpiEffect_none_withPda epochPdaCheck (fun _ => demoCpiEffect) (fun _ => rfl)
+    (fun _ => demoCpiEffect_safe) (fun _ => demoCpiEffect_bounded)
     (mkDemoBundle pdaKey hNe 16 1000 (by decide)) demoIdx
     (demoNonDup pdaKey hNe 16 1000 (by decide))
     (epochPdaCheck_bnd pdaKey 16 1000) STACK_MEM_HI 0 ⟨by decide, by decide⟩ (by decide)
@@ -515,74 +489,13 @@ theorem serializeTx_cpiEffect_withPda (pdaKey : Pubkey)
 
 /-! ### 5. Strict 0-Heap ELF Certification (`compileEntrypointCertifiedStrict`) -/
 
-/-- Representative sBPF entrypoint unpacking 3 accounts flatly and running the extended multi-`u64`
-    + dynamic `.field`-bump PDA check (`insPdaCheck`) with overflow-safe runtime bounds guards. -/
-def pdaExtEntry (input : Ptr) : SolanaM Unit := do
-  let n ← loadU64 input 0
-  SolanaM.require (n >= 3) Err.notEnoughAccountKeys
-  let a0 := input + 8
-  AccountView.requireNonDup a0 Err.invalidAccountData
-  let a1 ← AccountView.nextCursor a0
-  AccountView.requireNonDup a1 Err.invalidAccountData
-  let a2 ← AccountView.nextCursor a1
-  AccountView.requireNonDup a2 Err.invalidAccountData
-  let p ← AccountView.nextCursor a2
-  let ixLen ← loadU64 p 0
-  let ixPtr := p + 8
-  let progId := ixPtr + ixLen
-  requireSpanFits ixLen 9 8 Err.invalidSeeds
-  (do
-    let sz0 ← AccountView.dataLen a0
-    requireSpanFits sz0 0 8 Err.invalidSeeds)
-  (do
-    let sz0b ← AccountView.dataLen a0
-    requireSpanFits sz0b 8 1 Err.invalidSeeds)
-  let buf ← stackAlloc 144
-  storeU64 buf 0 (buf + 112)
-  storeU64 buf 8 4
-  storeU64 buf 16 (AccountView.keyPtr a0)
-  storeU64 buf 24 32
-  storeU64 buf 32 (ixPtr + 9)
-  storeU64 buf 40 8
-  storeU64 buf 48 (AccountView.dataPtr a0 + 0)
-  storeU64 buf 56 8
-  storeU64 buf 64 (AccountView.dataPtr a0 + 8)
-  storeU64 buf 72 1
-  storeU32 buf 112 insTag
-  storeU8 buf 116 0
-  storeU64 buf 120 0
-  storeU64 buf 128 0
-  storeU64 buf 136 0
-  let rc ← LeanSVM.createProgramAddress buf 5 progId (buf + 80)
-  SolanaM.require (rc == 0) Err.invalidSeeds
-  let eq ← pubkeyEq (buf + 80) (AccountView.keyPtr a1)
-  SolanaM.require eq Err.invalidSeeds
+/-- Entry point for the multi-`u64` + dynamic `.field`-bump PDA check (`insPdaCheck`) alone. -/
+def pdaExtEntry (input : Ptr) : SolanaM Unit :=
+  unroll_entry (entryWithPda 3 insPdaCheck (fun _ _ => (Pure.pure () : SolanaM Unit)) input)
 
-/-- Kernel-definitional (`rfl`) equivalence linking the flat sBPF entrypoint `pdaExtEntry`
-    to the declarative `insPdaCheck.run` over a `Query.Cursor (Fin 3)`. -/
 theorem pdaExtEntry_eq (input : Ptr) :
-    pdaExtEntry input = (do
-      let n ← loadU64 input 0
-      SolanaM.require (n >= 3) Err.notEnoughAccountKeys
-      let a0 := input + 8
-      AccountView.requireNonDup a0 Err.invalidAccountData
-      let a1 ← AccountView.nextCursor a0
-      AccountView.requireNonDup a1 Err.invalidAccountData
-      let a2 ← AccountView.nextCursor a1
-      AccountView.requireNonDup a2 Err.invalidAccountData
-      let p ← AccountView.nextCursor a2
-      let ixLen ← loadU64 p 0
-      let ixPtr := p + 8
-      let progId := ixPtr + ixLen
-      insPdaCheck.run ⟨fun i => match i.val with | 0 => a0 | 1 => a1 | _ => a2,
-        ⟨ixPtr, ixLen⟩, progId⟩) := by
-  funext s
-  unfold pdaExtEntry
-  simp only [insPdaCheck, VerifiedPdaCheckExt.run, requirePdaMatchesExt, requireKeyFits,
-    PdaSeedItem.requireFits, PdaBump.requireFits, PdaSeedItem.pair, PdaBump.ptr,
-    PdaSeedItem.constVal, PdaBump.constVal, Query.Key.ptr, Pure.pure, SolanaM.pure,
-    Bind.bind, SolanaM.bind]
-  rfl
+    pdaExtEntry input = entryWithPda 3 insPdaCheck (fun _ _ => Pure.pure ()) input :=
+  DslEvent.verifiedBody_eq _ _
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv

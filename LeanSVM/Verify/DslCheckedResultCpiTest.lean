@@ -446,7 +446,9 @@ theorem cpiDepositEntry_validates_concrete :
     exact (SplTokenSpecs.accCallerSigner_iff_mem_signers cpiChain cpiMetas cpiSigners (u64Ix 25)
       testPid S0.slots.hB hPrivMid (by decide) hNd6).mpr (by decide)
   obtain ⟨⟨⟩, post, hExec, hDeb, hCred⟩ := tokenTransferChecked_succeeds hTiMid hRoomMid hSignerMid
-  refine ⟨post, hExec.run, ?_⟩
+  have sent : splDepositCall.send (100, 200, 25) (125, 225) (Query.slotCursor S0.slots idx7) mid = .ok () post :=
+    hExec.run
+  refine ⟨post, (splDepositCall.run_token (p := Query.slotCursor S0.slots idx7) hTiMid.tokenKey).trans sent, ?_⟩
   have hNd3 := S0.slots.hNonDup ⟨3, by decide⟩ (S0.nonDup ⟨3, by decide⟩)
   have hNd5 := S0.slots.hNonDup ⟨5, by decide⟩ (S0.nonDup ⟨5, by decide⟩)
   have hMid3 : readChainAcctFromSlot mid (S0.slots.key ⟨3, by decide⟩) (S0.slots.slotPtr 3)
@@ -484,6 +486,7 @@ theorem cpiDepositEntry_validates_concrete :
       show Contract.toPubkeyWords testSrcKey ≠ Contract.toPubkeyWords testDstKey from by decide,
       show (1000 : UInt64) - 25 = 975 from rfl, show (100 : UInt64) + 25 = 125 from rfl,
       Bool.not_true, Bool.false_eq_true]
+  refine splDepositCall.contract_writeback ?_
   change Query.CpiUpdate2.CpiWriteback cpiChain ⟨testPid, cpiMetas, cpiSigners⟩ _ _
     (Contract.splTransfer _ testSrcKey testDstKey 25) mid post
   refine Query.CpiUpdate2.CpiWriteback.of_splTokenTransferV1 hMidEnc
@@ -632,6 +635,8 @@ theorem cpiDepositEntry_exec_commit :
           subst hk
           exact Or.inl (by decide)⟩
     · rw [hEv']
+      dsimp only
+      rw [splDepositCall.contract_enabled_token rfl]
       change (Contract.splTransfer _ testSrcKey testDstKey 25).Enabled _ _ _
       rw [Contract.splTransfer_enabled, localModel_apply_src, localModel_apply_dst, hSA, hDA]
       refine ⟨by decide, by decide, by decide, by decide, rfl, ?_, by decide, rfl, ?_⟩
@@ -663,7 +668,7 @@ theorem cpiDepositEntry_exec_commit :
             cpiChain.acctOrEmpty).apply cpiChain.acctOrEmpty k = postA k := by
           simp only [postA, midA, VerifiedCpiHandler2.splModel, VerifiedCpiHandler2.cpiModel,
             VerifiedCpiHandler2.splBody, VerifiedCpiHandler.ofExcept, SplTransferCall.contract,
-            splDepositCall, Query.inputs, prefixIndex, cpiMetas, Contract.apply]
+            guardContract, Contract.apply, hEv']
           rfl
         rw [hApp]
         simp only [hWr, hNZ, Bool.false_eq_true, ite_true, ite_false]

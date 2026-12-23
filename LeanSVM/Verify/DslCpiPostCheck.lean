@@ -77,7 +77,9 @@ private theorem require_bind_ok_local {β : Type} {cond : Bool} {err : UInt64}
 
 /-- Re-verify BOTH `acc.owner == expectedOwner` and `acc.dataLen ≥ minLen` on the **post-CPI**
     state, returning the verified post-CPI `dataLen`. Always reads live post-CPI header fields
-    rather than trusting pre-CPI length or ownership. -/
+    rather than trusting pre-CPI length or ownership.
+
+    It does not check that the account still holds lamports. -/
 @[inline] def requirePostCpiAccount (acc : AccountView) (expectedOwner : Ptr)
     (minLen : UInt64) (err : UInt64 := Err.invalidAccountData) : SolanaM UInt64 :=
   pubkeyEq (AccountView.ownerPtr acc) expectedOwner >>= fun ownOk =>
@@ -245,7 +247,7 @@ variable {ι α β : Type} {k : Nat} (m : PostCpiMatcherStep ι k α β)
     re-check -> bounded quote read -> validation -> multi-target writes -> event. -/
 @[inline] def run (p : Query.Cursor ι) (pre : α) : SolanaM Unit :=
   checkMatcher (p.slot m.base.matcherProg) (p.slot m.base.matcherCtx) p.pid m.base.err >>= fun _ =>
-    invokeMatcher m.base.reserve (p.slot m.base.matcherProg) (p.slot m.base.matcherCtx)
+    sendMatcher m.base.reserve (p.slot m.base.matcherProg) (p.slot m.base.matcherCtx)
       (m.base.roSlots.map p.slot) p.ix >>= fun _ =>
       readPostCpiMatcherQuote (p.slot m.base.matcherProg) (p.slot m.base.matcherCtx)
         m.postMinLen m.base.priceOff m.base.sizeOff m.base.err >>= fun q =>
@@ -255,7 +257,7 @@ variable {ι α β : Type} {k : Nat} (m : PostCpiMatcherStep ι k α β)
 /-- **Backward Theorem with Post-CPI `fits` + Owner Re-Check + `MatcherAssumption`**:
     Under ANY arbitrary `hCpi`, whenever `m.run p pre s = .ok () post` succeeds:
     1. Pre-CPI matcher checks held on `s`.
-    2. There exists a post-CPI state `mid` with `invokeMatcher ... s = .ok () mid` and
+    2. There exists a post-CPI state `mid` with `sendMatcher ... s = .ok () mid` and
        `OutsideMatcherCtx` frame preservation.
     3. On the **post-CPI** state `mid`, BOTH `matcherCtx.owner = matcherProg.key` AND
        `PostCpiFits mid matcherCtx priceOff 8` AND `PostCpiFits mid matcherCtx sizeOff 8` hold
@@ -266,7 +268,7 @@ theorem backward_with_assumption (spec : CounterpartySpec MatcherQuote)
     (R : α → MatcherQuote → β → Prop) (p : Query.Cursor ι) (pre : α) {s post : SvmState}
     (hSetup : MatcherCpiSetup s m.base.reserve (p.slot m.base.matcherCtx) (m.base.roSlots.map p.slot))
     (hAssume : ∀ mid,
-      invokeMatcher m.base.reserve (p.slot m.base.matcherProg) (p.slot m.base.matcherCtx)
+      sendMatcher m.base.reserve (p.slot m.base.matcherProg) (p.slot m.base.matcherCtx)
         (m.base.roSlots.map p.slot) p.ix s = .ok () mid →
       MatcherAssumption spec (matcherReadQuote m.base p) s.mem mid.mem)
     (hJoint : ∀ (mid : SvmState) q out,
@@ -278,7 +280,7 @@ theorem backward_with_assumption (spec : CounterpartySpec MatcherQuote)
       readPubkey s (AccountView.keyPtr (p.slot m.base.matcherProg)) ∧
     ∃ (mid : SvmState) (out : β),
       let q := matcherReadQuote m.base p mid.mem
-      invokeMatcher m.base.reserve (p.slot m.base.matcherProg) (p.slot m.base.matcherCtx)
+      sendMatcher m.base.reserve (p.slot m.base.matcherProg) (p.slot m.base.matcherCtx)
         (m.base.roSlots.map p.slot) p.ix s = .ok () mid ∧
       (∀ x : Ptr, OutsideMatcherCtx s (p.slot m.base.matcherCtx) x → mid.mem x = s.mem x) ∧
       readPubkey mid (AccountView.ownerPtr (p.slot m.base.matcherCtx)) =
@@ -359,7 +361,7 @@ theorem forward_with_assumption (spec : CounterpartySpec MatcherQuote)
     (hNePid : readPubkey s (AccountView.keyPtr (p.slot m.base.matcherProg)) ≠ readPubkey s p.pid)
     (hOwnPre : readPubkey s (AccountView.ownerPtr (p.slot m.base.matcherCtx)) =
       readPubkey s (AccountView.keyPtr (p.slot m.base.matcherProg)))
-    (hInv : invokeMatcher m.base.reserve (p.slot m.base.matcherProg) (p.slot m.base.matcherCtx)
+    (hInv : sendMatcher m.base.reserve (p.slot m.base.matcherProg) (p.slot m.base.matcherCtx)
       (m.base.roSlots.map p.slot) p.ix s = .ok () mid)
     (hOwnPost : readPubkey mid (AccountView.ownerPtr (p.slot m.base.matcherCtx)) =
       readPubkey mid (AccountView.keyPtr (p.slot m.base.matcherProg)))

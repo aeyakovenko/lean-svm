@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslUnrollAttr
 import LeanSVM.Verify.DslSubWordAndSize
 import LeanSVM.Verify.DslArith
 import LeanSVM.Verify.Hygiene
@@ -108,8 +109,14 @@ private theorem pubkey_eq4_decide (w0 w1 w2 w3 : UInt64) (expected : Pubkey) :
 section PubkeyQueries
 variable {ι : Type} {l : Nat}
 
+/-- The key of account `i`. -/
+@[inline] def readKey (i : ι) : Query ι l Pubkey :=
+  ⟨fun p => loadPubkeyAt (AccountView.keyPtr (p.slot i)) 0, fun x => .ok (x.key i), fun _ => True, fun h _ => by
+    have hk := h.key (.account i) trivial
+    exact (loadPubkeyAt_ok_iff _ 0 _ _ _).mpr ⟨by simpa [Key.ptr, Key.get, u64_add_0] using hk.symm, rfl⟩⟩
+
 /-- Read a 32-byte `Pubkey` stored at byte offset `off` inside account slot `i`'s data buffer. -/
-@[inline] def pubkeyField (i : ι) (off : UInt64) : Query ι l Pubkey :=
+@[inline, dsl_unroll] def pubkeyField (i : ι) (off : UInt64) : Query ι l Pubkey :=
   ⟨fun p => do
       let base := AccountView.dataPtr (p.slot i)
       let w0 ← loadU64 base off

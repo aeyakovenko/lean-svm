@@ -179,7 +179,7 @@ theorem withPrefixWithDup_valid_slotBundle {α : Type}
     (clock : SolanaM UInt64) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) :
     SolanaM Unit :=
   withPrefixWithDup n roles input dupErr fun slots _ _ ix pid =>
-    h.run clock ⟨slots, ix, pid⟩
+    h.run clock (Query.Cursor.fixed slots ix pid)
 
 @[inline] def _root_.LeanSVM.Verify.DslCloseSilent.VerifiedCloseHandlerSilent.entryWithDupNoClock
     {n : Nat} {len : UInt64} {α β : Type}
@@ -215,8 +215,8 @@ theorem verifiedCloseHandlerSilent_entryWithDup_backward_ok
     (hOk : h.entryWithDup roles clock dupErr input s = .ok () post) :
     ∃ (hn : n ≤ specs.length) (accs : Fin n → AccountView),
       let cur : Query.Cursor (Fin n) :=
-        ⟨accs, { ptr := afterAccsPtr input specs + 8, len := ixLen },
-         afterAccsPtr input specs + 8 + ixLen⟩
+        Query.Cursor.fixed accs { ptr := afterAccsPtr input specs + 8, len := ixLen }
+         (afterAccsPtr input specs + 8 + ixLen)
       h.run clock cur s = .ok () post ∧
       (∀ i : Fin n, ResolvedSlotOk input specs hn roles i (accs i)) ∧
       ∀ (x : Query.Inputs (Fin n)),
@@ -300,7 +300,10 @@ end VerifiedCloseTombstone
 
 /-- Composable close-as-a-step handler (`lean-svm#141`): runs `prefixStage` followed by
     declarative guards/reads/compute and conditional close (`shouldClose = true`) or in-place
-    update (`shouldClose = false`), plus optional `DeclEvent` (default `silent`, 0 CU). -/
+    update (`shouldClose = false`), plus optional `DeclEvent` (default `silent`, 0 CU).
+
+    `specs` are checked after `prefixStage`. The prefix must check for itself every account it uses, including
+    that it holds lamports (`Query.requireLamports`). -/
 structure VerifiedCloseStage (ι : Type) (len : UInt64) (γ α β : Type) where
   prefixStage  : Query.Cursor ι → SolanaM γ
   target       : ι
@@ -345,7 +348,7 @@ variable {ι γ α β : Type} {len : UInt64} (h : VerifiedCloseStage ι len γ �
     (roles : Fin n → DupRole) (clock : SolanaM UInt64)
     (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit :=
   withPrefixWithDup n roles input dupErr fun slots _ _ ix pid =>
-    h.run clock ⟨slots, ix, pid⟩
+    h.run clock (Query.Cursor.fixed slots ix pid)
 
 def Bounded (g : γ) : Prop :=
   ∀ x : Query.Inputs ι, len.toNat ≤ x.ix.size →

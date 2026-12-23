@@ -7,6 +7,9 @@ import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslCpiEffect
 import LeanSVM.Verify.DslCpiEffectExt
+import LeanSVM.Verify.DispatchRows
+import LeanSVM.Verify.DslPdaExtCpi
+import LeanSVM.Verify.DslPdaStoredBump
 
 /-!
 Compilable generic entry point (`parsePrefixFlat`, `withPrefixFlat`, `dsl_entry`, `unroll_entry`,
@@ -29,7 +32,7 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Verify.DslArith LeanSVM.Verify.DslEvent LeanSVM.Verify.DslLoop
 open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBranch LeanSVM.Verify.DslCpiEffect
-open LeanSVM.Verify.DslCpiEffectExt
+open LeanSVM.Verify.DslCpiEffectExt LeanSVM.Verify.DslPdaExt
 
 /-! ### 1. `SolanaM` Monad Normalization Lemmas -/
 
@@ -99,7 +102,7 @@ theorem fin_cases_mk_succ {n k : Nat} {motive : Fin (n + 1) → Sort u}
     let after ← Input.skipAccounts cur (num - UInt64.ofNat n)
     let ixLen ← rawLoadU64 after
     let ixPtr := after + 8
-    kont ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+    kont (Query.Cursor.fixed slots { ptr := ixPtr, len := ixLen } (ixPtr + ixLen))
 
 /-- Direct cursor-returning flat prefix parser (`withPrefixFlat n input dupErr pure`). -/
 @[inline] def parsePrefixFlat (n : Nat) (input : Ptr)
@@ -142,13 +145,16 @@ private def dslCarrierTypes : NameSet :=
     ``AccountSpec, ``Query, ``Query.Scalar, ``Query.Event,
     ``DslEvent.DeclEvent, ``LeanSVM.Writes,
     ``DslLoop.SlotTable, ``DslLoop.ByteWrites,
-    ``SplTransferCall, ``SplAuthKind, ``CpiEffect, ``CalleePostSpec,
-    ``List
+    ``SplTransferCall, ``SplAuthKind, ``TokenPrograms, ``CpiEffect, ``CalleePostSpec,
+    ``PdaCheck, ``VerifiedPdaCheckExt, ``PdaGate, ``PdaSeeds, ``PdaSeedSpecExt, ``PdaSeedItem, ``PdaBump,
+    ``List, `LeanSVM.Verify.Handler, `LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt,
+    `LeanSVM.Verify.DslCpiMintBurn.SplBurnCall, `LeanSVM.Verify.DslCpiMintBurn.SplBurnSignedCall
   ].foldl (fun s n => s.insert n) {}
 
 /-- Entry/multi-write/branch/CPI/close declarations extending shared `DslEvent.unrollBaseDecls`. -/
 private def entryExtraDecls : Array Name := #[
   -- Entry wrappers & prefix parsers
+  ``CheckedDispatch.dispatchRows, ``CheckedDispatch.selectOp,
   ``VerifiedHandler.entry,
   ``VerifiedHandler2.entry, ``VerifiedHandler2.run, ``VerifiedHandler2.toUpdate2,
   ``VerifiedHandlerEv.entry,
@@ -181,7 +187,16 @@ private def entryExtraDecls : Array Name := #[
   ``DslBranch.condEvent, ``DslBranch.condDeclEvent, ``DslBranch.condScalar,
   -- CPI helpers & Fin elimination
   ``VerifiedCpiHandler.splAfter, ``SplTransferCall.after, ``SplTransferCall.run,
+  ``SplTransferCall.send, ``TokenPrograms.check,
   ``SplTransferCall.authAcct, ``SplAuthKind.acct,
+  -- PDA checks
+  ``entryWithPda, ``runWithPda, ``runUpdateWithPdaExt, ``runCloseWithPda, ``runCloseSilentWithPda,
+  ``runCreateWithPda, ``runCpiWithPda, ``runCpiEffectWithPda,
+  ``PdaCheck.gate, ``PdaCheck.run, ``PdaCheck.storedBump, ``PdaCheck.runStoredBump, ``PdaCheck.withBump,
+  ``VerifiedPdaCheckExt.gate, ``VerifiedPdaCheckExt.run, ``requirePdaMatchesExt,
+  ``PdaSeeds.requireFits, ``PdaSeeds.findUnchecked, ``PdaSeeds.writeTable,
+  ``PdaSeedItem.account, ``PdaSeedItem.requireFits, ``PdaSeedItem.pair, ``PdaSeedItem.constVal,
+  ``PdaBump.requireFits, ``PdaBump.ptr, ``PdaBump.constVal, ``PdaBump.read, ``requireKeyFits, ``requireSpanFits,
   ``Fin.succ, ``Fin.elim0
 ]
 
@@ -306,11 +321,13 @@ private def peelEntryToFlat (e : Expr) : MetaM (Expr × Option Expr) := do
 /-- Core elaborator: replaces `parsePrefixStrict >>= kont` with `withPrefixFlat` in one O(1)
     proof step, then runs pure kernel-`rfl` `dsimp` + `betaReduceFinCases` to produce straight-line
     zero-allocation `SolanaM Unit` anchored to the original spec via `verifiedBody`. -/
-private def unrollEntryCore (allowPeel : Bool) (extra : Array Name) (e : Expr) : TermElabM Expr := do
+private def unrollEntryCore (allowPeel : Bool) (extra : Array Name) (e : Expr) : TermElabM Expr :=
+    DslEvent.withUnrollDepth do
   let autoDecls ← collectDslDecls e
+  let base := entryBaseDecls ++ (← LeanSVM.Verify.DslUnroll.dslUnrollDecls)
   let (workExpr, stepPrf?) ← if allowPeel then peelEntryToFlat e else pure (e, none)
   let mut thms : SimpTheorems := {}
-  for n in entryBaseDecls ++ autoDecls ++ extra do
+  for n in base ++ autoDecls ++ extra do
     thms ← thms.addDeclToUnfold n
   for n in entryRflLemmas do
     thms ← thms.addConst n
@@ -321,7 +338,7 @@ private def unrollEntryCore (allowPeel : Bool) (extra : Array Name) (e : Expr) :
   let ty ← inferType e
   let (e1, _) ← dsimp workExpr ctx (simprocs := #[simprocs])
   let e1 ← betaReduceFinCases e1
-  let (e2, hCtrl?) ← DslEvent.lowerDslControl (entryBaseDecls ++ autoDecls ++ extra)
+  let (e2, hCtrl?) ← DslEvent.lowerDslControl (base ++ autoDecls ++ extra)
     entryRflLemmas e1
   let e2 ← betaReduceFinCases e2
   let (e3, hPk?) ← DslEvent.lowerPubkeyEq4 e2
@@ -363,10 +380,37 @@ elab "unroll_entry " t:term : term => do
   let e ← elabTerm t none
   unrollEntryCore true #[] e
 
-/-- Shorthand `dsl_entry h clock dupErr input` expanding directly to
-    `unroll_entry (h.entry clock dupErr input)`. -/
-macro "dsl_entry " h:term:max clock:term:max dupErr:term:max input:term:max : term =>
-  `(unroll_entry (($h).entry $clock $dupErr $input))
+/-- The head of the type of `h`, after the arguments that `h` still takes, and the arguments of that type. -/
+private def handlerType (h : Term) : TermElabM (Name × Array Expr) := do
+  let ty ← inferType (← elabTerm h none)
+  forallTelescopeReducing ty fun _ body => do
+    let body ← whnfR body
+    let mut args := #[]
+    for arg in body.getAppArgs do
+      args := args.push (← whnfR arg)
+    return (body.getAppFn.constName?.getD .anonymous, args)
+
+/-- Shorthand `dsl_entry h clock dupErr input`, expanding to `unroll_entry (h.entry clock dupErr input)`. For the
+    general form, where `h` takes the clock slot, to `unroll_entry (Handler.entry h clock dupErr input)`, and where
+    it takes a `Handler.ClockNow` to `Handler.entryTimed` (with `clock` then `Handler.getClockNow`). -/
+elab "dsl_entry " h:term:max clock:term:max dupErr:term:max input:term:max : term <= expected => do
+  let stx ← if (← handlerType h).1 == `LeanSVM.Verify.Handler then
+      let ty ← whnfR (← inferType (← elabTerm h none))
+      let timed := ty.isForall && ty.bindingDomain!.isConstOf `LeanSVM.Verify.Handler.ClockNow
+      let entry := if timed then `LeanSVM.Verify.Handler.entryTimed else `LeanSVM.Verify.Handler.entry
+      `(unroll_entry ($(mkIdent entry) $h $clock $dupErr $input))
+    else `(unroll_entry (($h).entry $clock $dupErr $input))
+  elabTerm stx expected
+
+/-- `dsl_entry` for a handler that takes its declared accounts and no more: `exactly n` around the same entry, with `n`
+    from the type of `h`. For an entry of another form write `CheckedDispatch.exactly n` around it. -/
+elab "dsl_entry " &"exactly " h:term:max clock:term:max dupErr:term:max input:term:max : term => do
+  for arg in (← handlerType h).2 do
+    if arg.isAppOfArity ``Fin 1 then
+      let .lit (.natVal n) ← whnf arg.appArg! | break
+      let entry ← `(fun i => dsl_entry $h $clock $dupErr i)
+      return ← elabTerm (← `(CheckedDispatch.exactly $(quote n) $entry Err.invalidArgument $input)) none
+  throwError "dsl_entry exactly: the number of accounts is not a constant in the type of {h}"
 
 end GenericEntryElab
 

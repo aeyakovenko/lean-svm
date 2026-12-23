@@ -42,7 +42,7 @@ def prefixIndex {ms : List TxAccMeta} (n : Nat) (hLen : n ≤ ms.length) : Fin n
   let after ← Input.skipAccounts cur (num - UInt64.ofNat n)
   let ixLen ← rawLoadU64 after
   let ixPtr := after + 8
-  return ⟨slots, { ptr := ixPtr, len := ixLen }, ixPtr + ixLen⟩
+  return Query.Cursor.fixed slots { ptr := ixPtr, len := ixLen } (ixPtr + ixLen)
 
 theorem memStackOr_sPreCpi {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     {ix : ByteArray} {pid : Pubkey} {k : Nat}
@@ -50,7 +50,8 @@ theorem memStackOr_sPreCpi {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     MemStackOr b.sPre { b.sPreCpi hCpi with stackSp := sp } (fun _ => False) :=
   Query.Update.memStackOr_of_mem_eq rfl
 
-private theorem parsePrefix_head {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
+/-- The first steps of an entry that parses `n` accounts, on a valid serialized input. -/
+theorem parsePrefix_head {s : SvmState} {accs : List SerializedAccSpec} {ixLen : UInt64}
     (n : Nat) (hv : ValidSerializedInput s ACC_MEM_LO accs ixLen) (hN : n ≤ accs.length) :
     Input.numAccounts ACC_MEM_LO s = .ok (UInt64.ofNat accs.length) s ∧
     SolanaM.require (UInt64.ofNat accs.length >= UInt64.ofNat n) Err.notEnoughAccountKeys = Pure.pure () ∧
@@ -73,7 +74,7 @@ private theorem parsePrefix_head {s : SvmState} {accs : List SerializedAccSpec} 
       · rfl
     rw [h0, show UInt64.ofNat 0 = 0 from rfl, u64_add_0]
 
-private theorem parseSlotsStrict_valid {s : SvmState} {input : Ptr}
+theorem parseSlotsStrict_valid {s : SvmState} {input : Ptr}
     {accs : List SerializedAccSpec} {ixLen : UInt64} (dupErr : UInt64)
     (hv : ValidSerializedInput s input accs ixLen) :
     ∀ k idx (_hBound : idx + k ≤ accs.length),
@@ -114,9 +115,9 @@ theorem parsePrefixStrict_valid_specs {s : SvmState} {specs : List SerializedAcc
     (n : Nat) (dupErr : UInt64) (hv : ValidSerializedInput s ACC_MEM_LO specs ixLen)
     (hLen : n ≤ specs.length) (hNd : ∀ j : Fin n, (specs[j.val]'(Nat.lt_of_lt_of_le j.isLt hLen)).isDup = false) :
     parsePrefixStrict n ACC_MEM_LO dupErr s =
-      .ok ⟨fun j : Fin n => accPtr ACC_MEM_LO specs j.val,
-        { ptr := afterAccsPtr ACC_MEM_LO specs + 8, len := ixLen },
-        afterAccsPtr ACC_MEM_LO specs + 8 + ixLen⟩ s := by
+      .ok (Query.Cursor.fixed (fun j : Fin n => accPtr ACC_MEM_LO specs j.val)
+        { ptr := afterAccsPtr ACC_MEM_LO specs + 8, len := ixLen }
+        (afterAccsPtr ACC_MEM_LO specs + 8 + ixLen)) s := by
   have hLt64 : specs.length < 2 ^ 64 := hv.lenLt64
   obtain ⟨hNum, hReq, hFirst⟩ := parsePrefix_head n hv hLen
   have hSub : UInt64.ofNat specs.length - UInt64.ofNat n = UInt64.ofNat (specs.length - n) := by
@@ -189,16 +190,14 @@ private theorem parseSlotsStrict_fail {s : SvmState} {input : Ptr}
       rw [bind_ok hReq, bind_ok hNext, StrictInput.bind_error (ih (idx + 1) (by omega) hRestFail)]
     · exact StrictInput.bind_error (requireNonDup_rejects_dup_preserves_state _ _ _ h0)
 
-/-- Generic `n`-account alias rejection: `parsePrefixStrict n` rejects any `StrictInput.Aliased n ms`
-    with `.err dupErr s`, preserving the full state `s` (generalizing `StrictInput.pair`/`four` to all `n`). -/
-theorem parsePrefixStrict_reject_alias {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+/-- With a repeated account among the first `n`, the strict walk over them fails. -/
+theorem parseSlotsStrict_reject_alias {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     {ixLen : UInt64} {s : SvmState} (n : Nat) (dupErr : UInt64)
     (hv : ValidSerializedInput s ACC_MEM_LO (txAccSpecs c ms sg) ixLen)
     (hAlias : StrictInput.Aliased n ms) (hLen : n ≤ ms.length) :
-    parsePrefixStrict n ACC_MEM_LO dupErr s = .err dupErr s := by
+    parseSlotsStrict n (accPtr ACC_MEM_LO (txAccSpecs c ms sg) 0) dupErr s = .err dupErr s := by
   have hSpecsLen : (txAccSpecs c ms sg).length = ms.length := txAccSpecs_length c ms sg
   have hNLeSpecs : n ≤ (txAccSpecs c ms sg).length := by rwa [hSpecsLen]
-  obtain ⟨hNum, hReq, hFirst⟩ := parsePrefix_head n hv hNLeSpecs
   have hFail : ¬ ∀ j : Fin n, s.mem (accPtr ACC_MEM_LO (txAccSpecs c ms sg) (0 + j.val)) = ABI.nonDupMarker := by
     intro hAll
     apply hAlias
@@ -210,9 +209,20 @@ theorem parsePrefixStrict_reject_alias {c : Chain} {ms : List TxAccMeta} {sg : L
     rw [List.getElem_map, List.getElem_map, List.getElem_take, List.getElem_take]
     exact txAccSpecs_nonDup_key_ne c ms sg (i := i) (j := j) (by omega) (by omega)
       (Nat.ne_of_lt hlt) (hNd i (by omega)) (hNd j (by omega))
+  exact parseSlotsStrict_fail dupErr hv n 0 (by omega) hFail
+
+/-- Generic `n`-account alias rejection: `parsePrefixStrict n` rejects any `StrictInput.Aliased n ms`
+    with `.err dupErr s`, preserving the full state `s` (generalizing `StrictInput.pair`/`four` to all `n`). -/
+theorem parsePrefixStrict_reject_alias {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ixLen : UInt64} {s : SvmState} (n : Nat) (dupErr : UInt64)
+    (hv : ValidSerializedInput s ACC_MEM_LO (txAccSpecs c ms sg) ixLen)
+    (hAlias : StrictInput.Aliased n ms) (hLen : n ≤ ms.length) :
+    parsePrefixStrict n ACC_MEM_LO dupErr s = .err dupErr s := by
+  have hNLeSpecs : n ≤ (txAccSpecs c ms sg).length := by rwa [txAccSpecs_length]
+  obtain ⟨hNum, hReq, hFirst⟩ := parsePrefix_head n hv hNLeSpecs
   unfold parsePrefixStrict
   rw [bind_ok hNum, hReq, pure_bind, hFirst,
-    StrictInput.bind_error (parseSlotsStrict_fail dupErr hv n 0 (by omega) hFail)]
+    StrictInput.bind_error (parseSlotsStrict_reject_alias n dupErr hv hAlias hLen)]
 
 section PrefixBridge
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
@@ -293,11 +303,24 @@ inductive OwnerReq (ι : Type) where
   | account (j : ι)
   | ownerOf (j : ι)
 
+/-- Whether `AccountSpec.check` also asks for lamports: yes, if the spec names an owner. With `.any` it does
+    not, although such an account can belong to the program too. -/
+def OwnerReq.needsLamports {ι : Type} : OwnerReq ι → Bool
+  | .any => false
+  | .program | .account _ | .ownerOf _ => true
+
 /-- Anchor-like declarative specification for a single transaction account slot.
-    Compiles directly into `Query` checks so the handler IS the formal model. -/
+    Compiles directly into `Query` checks so the handler IS the formal model.
+
+    A spec without `owner` means `.any`, so neither the owner nor the lamports are checked. An account that is
+    not listed in `specs` has no checks at all. This also holds for an account the handler writes: `Safe` asks
+    that the program owns it, not that it holds lamports. -/
 structure AccountSpec (ι : Type) where
   writable    : Bool := false
   signer      : Bool := false
+  /-- Who must own the account. Unless this is `.any`, the account must also hold lamports, because the runtime
+      removes an account without lamports at the end of the transaction, together with its data. For `.any`
+      there is `Query.requireLamports`; what the check does and does not promise is explained there. -/
   owner       : OwnerReq ι := .any
   minSize     : UInt64 := 0
   magic       : Option (UInt64 × UInt64) := none
@@ -308,6 +331,10 @@ structure AccountSpec (ι : Type) where
   errSize     : UInt64 := Err.invalidAccountData
   errMagic    : UInt64 := Err.invalidAccountData
   errTag      : UInt64 := Err.invalidAccountData
+  errLamports : UInt64 := Err.accountNotRentExempt
+  /-- The data must have exactly this length; refused with `errSize`. `minSize` is still what a handler's
+      offsets are checked against, so give both. -/
+  exactSize   : Option UInt64 := none
 
 namespace AccountSpec
 
@@ -338,6 +365,9 @@ structure Sat (x : Query.Inputs ι) (i : ι) (spec : AccountSpec ι) : Prop wher
     byteArrayReadU64 (x.acct i).data off.toNat = expected
   tag      : ∀ off expected, spec.tag = some (off, expected) →
     byteArrayReadU32 (x.acct i).data off.toNat = expected
+  lamports : spec.owner.needsLamports = true → (x.acct i).lamports ≠ 0
+  exactSize : ∀ n, spec.exactSize = some n → UInt64.ofNat (x.acct i).data.size = n := by
+    intro _ none; exact nomatch none
 
 /-- `Sat` implies the `Nat` data-length lower bound `spec.minSize.toNat ≤ (x.acct i).data.size`. -/
 theorem Sat.minSize_le {x : Query.Inputs ι} {i : ι} {spec : AccountSpec ι}
@@ -371,27 +401,42 @@ theorem Sat.fitsWords {x : Query.Inputs ι} {i : ι} {spec : AccountSpec ι}
     | .program => Query.same (.owner i) .program >>= fun b => Query.check b spec.errOwner
     | .account j => Query.same (.owner i) (.account j) >>= fun b => Query.check b spec.errOwner
     | .ownerOf j => Query.same (.owner i) (.owner j) >>= fun b => Query.check b spec.errOwner) >>= fun _ =>
+  (match spec.owner with
+    | .any => Pure.pure ()
+    | .program | .account _ | .ownerOf _ => Query.requireLamports i spec.errLamports) >>= fun _ =>
   (if spec.minSize > 0 then Query.size i >>= fun s => Query.check (s >= spec.minSize) spec.errSize
     else Pure.pure ()) >>= fun _ =>
   (match spec.magic with
     | none => Pure.pure ()
     | some (off, expected) => Query.word i off >>= fun v => Query.check (v == expected) spec.errMagic) >>= fun _ =>
-  match spec.tag with
+  (match spec.tag with
+    | none => Pure.pure ()
+    | some (off, expected) => Query.tag i off >>= fun v => Query.check (v == expected) spec.errTag) >>= fun _ =>
+  match spec.exactSize with
   | none => Pure.pure ()
-  | some (off, expected) => Query.tag i off >>= fun v => Query.check (v == expected) spec.errTag
+  | some n => Query.size i >>= fun s => Query.check (s == n) spec.errSize
 
 /-- Any well-formed `AccountSpec.check` is unconditionally bounded (automatic SIMD-0460 read safety). -/
 theorem check_bounded (i : ι) (spec : AccountSpec ι) (hWf : spec.WellFormed) (x : Query.Inputs ι) :
     (spec.check (l := l) i).bounded x := by
   unfold check
+  have hEx : (match spec.exactSize with
+      | none => (Pure.pure () : Query ι l Unit)
+      | some n => Query.size i >>= fun s => Query.check (s == n) spec.errSize).bounded x := by
+    cases spec.exactSize with
+    | none => trivial
+    | some n => exact ⟨trivial, fun _ _ => trivial⟩
   have hMT (hLe : spec.minSize.toNat ≤ (UInt64.ofNat (x.acct i).data.size).toNat) :
       ((match spec.magic with
         | none => (Pure.pure () : Query ι l Unit)
         | some (off, expected) => Query.word i off >>= fun v => Query.check (v == expected) spec.errMagic) >>= fun _ =>
-       match spec.tag with
+       (match spec.tag with
+        | none => (Pure.pure () : Query ι l Unit)
+        | some (off, expected) => Query.tag i off >>= fun v => Query.check (v == expected) spec.errTag) >>= fun _ =>
+       match spec.exactSize with
        | none => (Pure.pure () : Query ι l Unit)
-       | some (off, expected) => Query.tag i off >>= fun v => Query.check (v == expected) spec.errTag).bounded x := by
-    refine ⟨?_, fun _ _ => ?_⟩
+       | some n => Query.size i >>= fun s => Query.check (s == n) spec.errSize).bounded x := by
+    refine ⟨?_, fun _ _ => ⟨?_, fun _ _ => hEx⟩⟩
     · cases hm : spec.magic with
       | none => trivial
       | some p => exact ⟨Nat.le_trans (by simpa [WellFormed, hm] using hWf.1) hLe, fun _ _ => trivial⟩
@@ -403,9 +448,12 @@ theorem check_bounded (i : ι) (spec : AccountSpec ι) (hWf : spec.WellFormed) (
       (match spec.magic with
         | none => (Pure.pure () : Query ι l Unit)
         | some (off, expected) => Query.word i off >>= fun v => Query.check (v == expected) spec.errMagic) >>= fun _ =>
-      match spec.tag with
+      (match spec.tag with
+        | none => (Pure.pure () : Query ι l Unit)
+        | some (off, expected) => Query.tag i off >>= fun v => Query.check (v == expected) spec.errTag) >>= fun _ =>
+      match spec.exactSize with
       | none => (Pure.pure () : Query ι l Unit)
-      | some (off, expected) => Query.tag i off >>= fun v => Query.check (v == expected) spec.errTag).bounded x := by
+      | some n => Query.size i >>= fun s => Query.check (s == n) spec.errSize).bounded x := by
     split
     · refine ⟨⟨trivial, fun _ _ => trivial⟩, fun _ hOk => ?_⟩
       simp only [query_bind, Query.size, Query.check, Except.ok.injEq, exists_eq_left',
@@ -414,7 +462,7 @@ theorem check_bounded (i : ι) (spec : AccountSpec ι) (hWf : spec.WellFormed) (
     · rename_i hNotPos
       have hNotLt : ¬ 0 < spec.minSize.toNat := fun hlt => hNotPos (UInt64.lt_iff_toNat_lt.mpr hlt)
       exact ⟨trivial, fun _ _ => hMT (by omega)⟩
-  refine ⟨?_, fun _ _ => ⟨?_, fun _ _ => ⟨?_, fun _ _ => hTail⟩⟩⟩
+  refine ⟨?_, fun _ _ => ⟨?_, fun _ _ => ⟨?_, fun _ _ => ⟨?_, fun _ _ => hTail⟩⟩⟩⟩
   · cases spec.writable
     · trivial
     · exact ⟨trivial, fun _ _ => trivial⟩
@@ -424,6 +472,9 @@ theorem check_bounded (i : ι) (spec : AccountSpec ι) (hWf : spec.WellFormed) (
   · cases spec.owner
     · trivial
     all_goals exact ⟨⟨trivial, trivial⟩, fun _ _ => trivial⟩
+  · cases spec.owner
+    case any => trivial
+    all_goals exact Query.requireLamports_bounded i spec.errLamports x
 
 /-- Exact characterization: `spec.check` succeeds iff `spec.Sat x i` holds. -/
 theorem check_eval_ok_iff (i : ι) (spec : AccountSpec ι) (x : Query.Inputs ι) :
@@ -455,6 +506,13 @@ theorem check_eval_ok_iff (i : ι) (spec : AccountSpec ι) (x : Query.Inputs ι)
       simp only [query_bind, Query.same, Query.check, succeeds_test, Except.ok.injEq,
         exists_eq_left', decide_eq_true_eq, and_true]
       rfl
+  have hLam : (match spec.owner with
+      | .any => Pure.pure ()
+      | .program | .account _ | .ownerOf _ => Query.requireLamports (l := l) i spec.errLamports).eval x = .ok () ↔
+      (spec.owner.needsLamports = true → (x.acct i).lamports ≠ 0) := by
+    cases spec.owner
+    case any => simp [OwnerReq.needsLamports, Pure.pure, Query.pure]
+    all_goals simp [OwnerReq.needsLamports, Query.requireLamports_eval_ok_iff]
   have hSz : (if spec.minSize > 0 then Query.size (l := l) i >>= fun s => Query.check (s >= spec.minSize) spec.errSize
       else Pure.pure ()).eval x = .ok () ↔ (spec.minSize > 0 → spec.minSize ≤ UInt64.ofNat (x.acct i).data.size) := by
     split
@@ -476,9 +534,16 @@ theorem check_eval_ok_iff (i : ι) (spec : AccountSpec ι) (x : Query.Inputs ι)
     rcases spec.tag with _ | ⟨_, _⟩
     · simp [Pure.pure, Query.pure]
     · simp [query_bind, Query.tag, Query.check]
-  simp only [query_bind, exists_unit, hWr, hSg, hOwn, hSz, hMag, hTag]
-  exact ⟨fun ⟨w, sg, own, sz, mag, tg⟩ => ⟨w, sg, own, sz, mag, tg⟩,
-    fun ⟨w, sg, own, sz, mag, tg⟩ => ⟨w, sg, own, sz, mag, tg⟩⟩
+  have hEx : (match spec.exactSize with
+      | none => (Pure.pure () : Query ι l Unit)
+      | some n => Query.size i >>= fun s => Query.check (s == n) spec.errSize).eval x = .ok () ↔
+      (∀ n, spec.exactSize = some n → UInt64.ofNat (x.acct i).data.size = n) := by
+    rcases spec.exactSize with _ | _
+    · simp [Pure.pure, Query.pure]
+    · simp [query_bind, Query.size, Query.check]
+  simp only [query_bind, exists_unit, hWr, hSg, hOwn, hLam, hSz, hMag, hTag, hEx]
+  exact ⟨fun ⟨w, sg, own, lam, sz, mag, tg, ex⟩ => ⟨w, sg, own, sz, mag, tg, lam, ex⟩,
+    fun ⟨w, sg, own, sz, mag, tg, lam, ex⟩ => ⟨w, sg, own, lam, sz, mag, tg, ex⟩⟩
 
 end AccountSpec
 

@@ -9,7 +9,7 @@ import LeanSVM.Verify.Hygiene
 Regression & strict compiler certification suite for `lean-svm#128` Items `#20`, `#21`, and
 `VerifiedHandlerEv.nonTarget_unchanged`:
 1. **Item `#20` (Exact-size account check):** `exactCfgHandler` (`withExactSizes [(0, 24, 701)]`)
-   and `ExactAccountSpec.exact` accept exact 24B accounts and reject 25B oversize and 16B
+   and the `AccountSpec.exactSize` field accept exact 24B accounts and reject 25B oversize and 16B
    undersize accounts with exact error code `701` (not `IAD`).
 2. **Item `#21` (Sub-word `u8` / `u16` / `u32` writes + generic frame):** `flagHandler`
    (`VerifiedHandlerEv`) writes a `u8` flag at byte 4, a `u16` fee at byte 6, and a `u32` counter
@@ -36,8 +36,8 @@ def cfgSpec : AccountSpec (Fin 2) where
   errSize := ERR_EXACT
   magic := some (0, CFG_MAGIC)
 
-def cfgExactSpec : ExactAccountSpec (Fin 2) :=
-  ExactAccountSpec.exact cfgSpec 24 ERR_EXACT
+def cfgExactSpec : AccountSpec (Fin 2) :=
+  { cfgSpec with exactSize := some 24 }
 
 def authSpec : AccountSpec (Fin 2) where
   signer := true
@@ -125,17 +125,12 @@ theorem undersize16_rejects_701 :
     exactCfgHandler.toUpdate.eval (mkCfgInputs 16) 7 = .error ERR_EXACT :=
   rfl
 
+theorem exactSpec_accepts_24 : (cfgExactSpec.check (l := 8) 0).eval (mkCfgInputs 24) = .ok () :=
+  rfl
+
 theorem exactSpec_rejects_oversize_701 :
-    (cfgExactSpec.check (l := 8) 0).eval (mkCfgInputs 25) = .error ERR_EXACT := by
-  have hBase : cfgExactSpec.toAccountSpec.Sat (mkCfgInputs 25) 0 :=
-    (cfgExactSpec.toAccountSpec.check_eval_ok_iff (l := 8) 0 (mkCfgInputs 25)).mp rfl
-  have hSz : ((mkCfgInputs 25).acct 0).data.size = 25 := by
-    dsimp only [mkCfgInputs, mkCfgBytes]
-    rw [patch_size]
-    rfl
-  exact ExactAccountSpec.check_rejects_oversize (l := 8) hBase rfl (by
-    rw [hSz]
-    decide)
+    (cfgExactSpec.check (l := 8) 0).eval (mkCfgInputs 25) = .error ERR_EXACT :=
+  rfl
 
 /-! ### Section 2: Item `#21` (Sub-word `u8`/`u16`/`u32` Writes + Frame) + `VerifiedHandlerEv` -/
 

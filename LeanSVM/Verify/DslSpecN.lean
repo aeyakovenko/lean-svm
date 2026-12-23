@@ -192,7 +192,7 @@ theorem fin_cases_eq_slot8 (a0 a1 a2 a3 a4 a5 a6 a7 : AccountView) :
 theorem unpack6_eq_withPrefixFlat {α : Type} (input : Ptr) (dupErr : UInt64)
     (kont : Query.Cursor (Fin 6) → SolanaM α) :
     unpack6 input dupErr (fun a0 a1 a2 a3 a4 a5 ix pid =>
-      kont ⟨slot6 a0 a1 a2 a3 a4 a5, ix, pid⟩) =
+      kont (Query.Cursor.fixed (slot6 a0 a1 a2 a3 a4 a5) ix pid)) =
       withPrefixFlat 6 input dupErr kont := by
   unfold unpack6 withPrefixFlat
   dsimp only [parseSlotsFlat]
@@ -201,7 +201,7 @@ theorem unpack6_eq_withPrefixFlat {α : Type} (input : Ptr) (dupErr : UInt64)
 theorem unpack7_eq_withPrefixFlat {α : Type} (input : Ptr) (dupErr : UInt64)
     (kont : Query.Cursor (Fin 7) → SolanaM α) :
     unpack7 input dupErr (fun a0 a1 a2 a3 a4 a5 a6 ix pid =>
-      kont ⟨slot7 a0 a1 a2 a3 a4 a5 a6, ix, pid⟩) =
+      kont (Query.Cursor.fixed (slot7 a0 a1 a2 a3 a4 a5 a6) ix pid)) =
       withPrefixFlat 7 input dupErr kont := by
   unfold unpack7 withPrefixFlat
   dsimp only [parseSlotsFlat]
@@ -210,7 +210,7 @@ theorem unpack7_eq_withPrefixFlat {α : Type} (input : Ptr) (dupErr : UInt64)
 theorem unpack8_eq_withPrefixFlat {α : Type} (input : Ptr) (dupErr : UInt64)
     (kont : Query.Cursor (Fin 8) → SolanaM α) :
     unpack8 input dupErr (fun a0 a1 a2 a3 a4 a5 a6 a7 ix pid =>
-      kont ⟨slot8 a0 a1 a2 a3 a4 a5 a6 a7, ix, pid⟩) =
+      kont (Query.Cursor.fixed (slot8 a0 a1 a2 a3 a4 a5 a6 a7) ix pid)) =
       withPrefixFlat 8 input dupErr kont := by
   unfold unpack8 withPrefixFlat
   dsimp only [parseSlotsFlat]
@@ -219,7 +219,7 @@ theorem unpack8_eq_withPrefixFlat {α : Type} (input : Ptr) (dupErr : UInt64)
 theorem unpack6_eq_parsePrefixStrict {α : Type} (input : Ptr) (dupErr : UInt64)
     (kont : Query.Cursor (Fin 6) → SolanaM α) :
     unpack6 input dupErr (fun a0 a1 a2 a3 a4 a5 ix pid =>
-      kont ⟨slot6 a0 a1 a2 a3 a4 a5, ix, pid⟩) =
+      kont (Query.Cursor.fixed (slot6 a0 a1 a2 a3 a4 a5) ix pid)) =
       (parsePrefixStrict 6 input dupErr >>= kont) :=
   (unpack6_eq_withPrefixFlat input dupErr kont).trans
     (withPrefixFlat_eq_parsePrefixStrict 6 input dupErr kont)
@@ -227,7 +227,7 @@ theorem unpack6_eq_parsePrefixStrict {α : Type} (input : Ptr) (dupErr : UInt64)
 theorem unpack7_eq_parsePrefixStrict {α : Type} (input : Ptr) (dupErr : UInt64)
     (kont : Query.Cursor (Fin 7) → SolanaM α) :
     unpack7 input dupErr (fun a0 a1 a2 a3 a4 a5 a6 ix pid =>
-      kont ⟨slot7 a0 a1 a2 a3 a4 a5 a6, ix, pid⟩) =
+      kont (Query.Cursor.fixed (slot7 a0 a1 a2 a3 a4 a5 a6) ix pid)) =
       (parsePrefixStrict 7 input dupErr >>= kont) :=
   (unpack7_eq_withPrefixFlat input dupErr kont).trans
     (withPrefixFlat_eq_parsePrefixStrict 7 input dupErr kont)
@@ -235,7 +235,7 @@ theorem unpack7_eq_parsePrefixStrict {α : Type} (input : Ptr) (dupErr : UInt64)
 theorem unpack8_eq_parsePrefixStrict {α : Type} (input : Ptr) (dupErr : UInt64)
     (kont : Query.Cursor (Fin 8) → SolanaM α) :
     unpack8 input dupErr (fun a0 a1 a2 a3 a4 a5 a6 a7 ix pid =>
-      kont ⟨slot8 a0 a1 a2 a3 a4 a5 a6 a7, ix, pid⟩) =
+      kont (Query.Cursor.fixed (slot8 a0 a1 a2 a3 a4 a5 a6 a7) ix pid)) =
       (parsePrefixStrict 8 input dupErr >>= kont) :=
   (unpack8_eq_withPrefixFlat input dupErr kont).trans
     (withPrefixFlat_eq_parsePrefixStrict 8 input dupErr kont)
@@ -408,19 +408,19 @@ theorem keysDistinct_of_prefix_nodup {n : Nat} {c : Chain} {ms : List TxAccMeta}
 @[inline] def runFlat6 (body : Query.Cursor (Fin 6) → SolanaM Unit) (input : Ptr)
     (dupErr : UInt64 := Err.invalidAccountData) : SolanaM Unit :=
   unpack6 input dupErr fun a0 a1 a2 a3 a4 a5 ix pid =>
-    body ⟨slot6 a0 a1 a2 a3 a4 a5, ix, pid⟩
+    body (Query.Cursor.fixed (slot6 a0 a1 a2 a3 a4 a5) ix pid)
 
 /-- Run ANY `Fin 7`-indexed handler via flat `unpack7` in a single call frame. -/
 @[inline] def runFlat7 (body : Query.Cursor (Fin 7) → SolanaM Unit) (input : Ptr)
     (dupErr : UInt64 := Err.invalidAccountData) : SolanaM Unit :=
   unpack7 input dupErr fun a0 a1 a2 a3 a4 a5 a6 ix pid =>
-    body ⟨slot7 a0 a1 a2 a3 a4 a5 a6, ix, pid⟩
+    body (Query.Cursor.fixed (slot7 a0 a1 a2 a3 a4 a5 a6) ix pid)
 
 /-- Run ANY `Fin 8`-indexed handler via flat `unpack8` in a single call frame. -/
 @[inline] def runFlat8 (body : Query.Cursor (Fin 8) → SolanaM Unit) (input : Ptr)
     (dupErr : UInt64 := Err.invalidAccountData) : SolanaM Unit :=
   unpack8 input dupErr fun a0 a1 a2 a3 a4 a5 a6 a7 ix pid =>
-    body ⟨slot8 a0 a1 a2 a3 a4 a5 a6 a7, ix, pid⟩
+    body (Query.Cursor.fixed (slot8 a0 a1 a2 a3 a4 a5 a6 a7) ix pid)
 
 theorem runFlat6_eq_entry (body : Query.Cursor (Fin 6) → SolanaM Unit) (input : Ptr) (dupErr : UInt64) :
     runFlat6 body input dupErr = (parsePrefixStrict 6 input dupErr >>= body) :=

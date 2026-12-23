@@ -544,12 +544,12 @@ private def scopeAll : Scope :=
 private def xfer3Inputs (c : Chain) (amt : UInt64) : Query.Inputs (Fin 3) :=
   ⟨fun i => match i.val with | 0 => kA | 1 => kB | _ => kFee,
    fun i => c.acctOrEmpty (match i.val with | 0 => kA | 1 => kB | _ => kFee),
-   fun _ => true, fun _ => false, ⟨(u64ToLeBytes amt).toArray⟩, kPid⟩
+   fun _ => true, fun _ => false, ⟨(u64ToLeBytes amt).toArray⟩, kPid, []⟩
 
 private def branch2Inputs (c : Chain) (amt : UInt64) : Query.Inputs (Fin 2) :=
   ⟨fun i => match i.val with | 0 => kA | _ => kB,
    fun i => c.acctOrEmpty (match i.val with | 0 => kA | _ => kB),
-   fun _ => true, fun _ => false, ⟨(u64ToLeBytes amt).toArray⟩, kPid⟩
+   fun _ => true, fun _ => false, ⟨(u64ToLeBytes amt).toArray⟩, kPid, []⟩
 
 private theorem except_ok_of_beq {α : Type} [BEq α] [LawfulBEq α] {e : Except UInt64 α} {v : α}
     (h : (match e with | .ok a => a == v | .error _ => false) = true) : e = .ok v := by

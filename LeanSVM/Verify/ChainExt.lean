@@ -655,6 +655,8 @@ theorem progOwned_not_calleeOwned {progId : Pubkey} {mem : UInt64 → UInt8}
            hEq.1.2.symm.trans hOwner.2.2.1, hEq.2.symm.trans hOwner.2.2.2⟩
 
 /-- **Agave-Exact CPI Policy (`CpiPolicyAgave progId h`, LiteSVM C2–C8)**:
+    This describes a callee that MAKES NO CALLS ITSELF. For a callee nobody has described use `CpiPolicyNested`
+    (`LeanSVM.Verify.CpiPolicyNested`, `#185`).
     - SPL Token v1 & System Program agree identically with `defaultCpiHandler`.
     - For any external callee (`¬ isSpl ∧ ¬ isSys ∧ ¬ isProgInv progId`) returning `(0, mem')`:
       * **C2/C3/C5b/C8:** read-only & non-escalated infos (`cpiMetaAllowsWrite = false`) have 0 mutations;
@@ -1012,7 +1014,10 @@ def ExtendedSignerOk (isOffCurve : IsOffCurvePda) (allowedSigners : Pubkey → P
        `ExtendedSignerOk` and ANY `hCpi` satisfying `CpiPolicyAgave progId hCpi` (so
        `oracle_adapter`, `reward_module`, & `percolator_vault` CPIs actually run at chain level!).
     3. `tick`: arbitrary non-decreasing slot advance.
-    4. `externalTx`: arbitrary external transaction obeying Agave ownership + SPL Token v1 rules. -/
+    4. `externalTx`: arbitrary external transaction obeying Agave ownership + SPL Token v1 rules.
+
+    ONE INSTRUCTION PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 inductive ExtendedChainStep (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (isOffCurve : IsOffCurvePda) (isProgPda : Pubkey → Prop)
     (allowedSigners : Pubkey → Prop) (allowedInboundPdas : Pubkey → Prop) :
@@ -1072,7 +1077,10 @@ theorem ExtendedChainStep.inboundCpi_of_cpiPolicy {progId : Pubkey} {entrypoint 
       c (executeChainTxnWithCpi c progId entrypoint metas signers ix hCpi) :=
   ExtendedChainStep.inboundCpi c metas signers ix hCpi (cpiPolicy_implies_cpiPolicyAgave hPol) hSign
 
-/-- Multi-transaction trace over `ExtendedChainStep`. -/
+/-- Multi-transaction trace over `ExtendedChainStep`.
+
+    ONE INSTRUCTION PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 inductive ExtendedChainTrace (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (isOffCurve : IsOffCurvePda) (isProgPda : Pubkey → Prop)
     (allowedSigners : Pubkey → Prop) (allowedInboundPdas : Pubkey → Prop) :

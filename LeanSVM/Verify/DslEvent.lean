@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslUnrollAttr
 import Lean
 import LeanSVM.Verify.VerifiedHandler
 import LeanSVM.Verify.DslArith
@@ -196,24 +197,25 @@ theorem writeWords_logs_eq (p : Ptr) (fs : Contract.Words) (w : SvmState) :
   | cons f rest ih => exact ih _
 
 open Contract in
-theorem verifySlots {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+/-- `verifySlots` from any state with the serialized memory, whatever it assumes about called programs. -/
+theorem verifyAt {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length)
     (index : ι → Fin ms.length) (full : ∀ j, b.nonDup (index j) = true)
-    (sp slot : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
-    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w)
-    (route : let st := { b.sPre with stackSp := sp }
-      prog st = u.run clock (slotCursor b index) st) :
+    (st : SvmState) (same : st.mem = b.sPre.mem) (slot : UInt64)
+    {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (route : prog st = u.run clock (slotCursor b index) st) :
     let i := index u.target
     let x := inputs c ms sg ix pid index
-    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
+    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c st
       prog (dirtyData b [i]) (u.WrittenEv x slot (b.dataPtr i) w) := by
   let i := index u.target
   let x := inputs c ms sg ix pid index
-  let st := { b.sPre with stackSp := sp }
   have hRes : Performs (prog st) w (b.dataPtr i) (u.eval x slot) := by
-    rw [show prog st = _ from route]
+    rw [route]
     exact u.performs bound (p := slotCursor b index) (x := x) b.ixSlice_len_toNat
-      (decodeSlots b index full (MemStackOr.refl _ _)) time.run
+      (decodeSlots b index full (Query.Update.memStackOr_of_mem_eq same)) time.run
+  have before : MemStackOr b.sPre w (fun _ => False) := fun x h => (time.mem x h).trans (congrFun same x)
   dsimp only [model, evalWords]
   cases eq : u.eval (inputs c ms sg ix pid index) slot with
   | error e =>
@@ -234,7 +236,7 @@ theorem verifySlots {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : B
     have exec : TxExecState (dirtyData b [i]) prog st () _ :=
       { run with run := hRes.trans (done.symm.trans run.run) }
     have bytes := encode_words (s := ⟨pid, ms, sg⟩) (b := b) (i := i) (fields := fs)
-      (full _) fit time.mem exec.mem rfl
+      (full _) fit before (fun x h => (exec.mem x h).trans (congrFun same x)) rfl
     have hLogs : (ev.nextState (Contract.writeWords (b.dataPtr i) w fs)).logs = ev.applyLogs w.logs := by
       simp [DeclEvent.nextState, writeWords_logs_eq]
     have hWrit : u.WrittenEv x slot (b.dataPtr i) w
@@ -245,6 +247,21 @@ theorem verifySlots {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : B
     refine ⟨?_, fun _ => ⟨(), _, exec, hWrit⟩⟩
     rw [show prog _ = _ from exec.run]
     exact .ok (words_enabled wr own fit) bytes
+
+open Contract in
+/-- `verifyAt` on the serialized state of `serializeTx`. -/
+theorem verifySlots {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+    (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ j, b.nonDup (index j) = true)
+    (sp slot : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w)
+    (route : let st := { b.sPre with stackSp := sp }
+      prog st = u.run clock (slotCursor b index) st) :
+    let i := index u.target
+    let x := inputs c ms sg ix pid index
+    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
+      prog (dirtyData b [i]) (u.WrittenEv x slot (b.dataPtr i) w) :=
+  verifyAt u safe bound b index full { b.sPre with stackSp := sp } rfl slot time route
 
 end UpdateEv
 
@@ -521,7 +538,8 @@ def unrollBaseDecls : Array Name := #[
   ``VerifiedHandler.checkDistinct, ``VerifiedHandler.AccountSpec.check,
   ``VerifiedHandler.noClock,
   ``Query.pure, ``Query.bind, ``Query.check, ``Query.branch, ``Query.same, ``Query.Key.ptr,
-  ``Query.size, ``Query.writable, ``Query.signer, ``Query.tag, ``Query.word, ``Query.byte,
+  ``Query.size, ``Query.lamports, ``Query.requireLamports,
+  ``Query.writable, ``Query.signer, ``Query.tag, ``Query.word, ``Query.byte,
   ``Query.arg, ``Query.ixLen, ``Query.argAt, ``Query.add, ``Query.satAdd, ``Query.sub,
   ``Query.min, ``Query.mulDiv,
   ``Query.Scalar.query, ``Query.Scalar.pure, ``Query.Scalar.bind, ``Query.Scalar.require,
@@ -709,9 +727,15 @@ def lowerPubkeyEq4 (e : Expr) : MetaM (Expr × Option Expr) := do
   let (res, _) ← Simp.main e ctx
   return (res.expr, res.proof?)
 
-private def unrollHandlerCore (extra : Array Name) (e : Expr) : TermElabM Expr := do
+/-- Unrolling recurses once per bound value, past Lean's default limit of 512, so the unrolling
+elaborators set their own. The limit is the elaborator's only: the kernel checks the result as always. -/
+def withUnrollDepth {α : Type} (x : TermElabM α) : TermElabM α :=
+  withTheReader Core.Context (fun c => { c with maxRecDepth := max c.maxRecDepth 4096 }) x
+
+private def unrollHandlerCore (extra : Array Name) (e : Expr) : TermElabM Expr := withUnrollDepth do
+  let base := unrollBaseDecls ++ (← LeanSVM.Verify.DslUnroll.dslUnrollDecls)
   let mut thms : SimpTheorems := {}
-  for n in unrollBaseDecls ++ extra do
+  for n in base ++ extra do
     thms ← thms.addDeclToUnfold n
   for n in unrollRflLemmas do
     thms ← thms.addConst n
@@ -719,7 +743,7 @@ private def unrollHandlerCore (extra : Array Name) (e : Expr) : TermElabM Expr :
     (config := { zeta := true, beta := true, iota := true, proj := true, decide := true })
     (simpTheorems := #[thms]) (congrTheorems := ← getSimpCongrTheorems)
   let (e1, _) ← dsimp e ctx
-  let (e2, hCtrl?) ← lowerDslControl (unrollBaseDecls ++ extra) unrollRflLemmas e1
+  let (e2, hCtrl?) ← lowerDslControl (base ++ extra) unrollRflLemmas e1
   let (e3, hPk?) ← lowerPubkeyEq4 e2
   let ty ← inferType e
   let proof ← match hCtrl?, hPk? with

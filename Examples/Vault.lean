@@ -125,10 +125,12 @@ theorem vault_transfer_live
   svm_pres_close
 
 open LeanSVM.Verify LeanSVM.Verify.SplTransferAuto in
-/-- SPL sweep from a vault token account (not wired into `entrypoint`): one `TransferChecked` CPI
-    followed by a no-op tail. `SplTransferAuto` covers distinct, self, delegated and wSOL sources. -/
+/-- SPL sweep from a vault token account (not wired into `entrypoint`): `token` must be the SPL Token
+    program. Then one `TransferChecked` CPI is made, followed by a no-op tail. `SplTransferAuto` covers
+    distinct, self, delegated and wSOL sources. -/
 def sweepSpl (token src mint dst authority : AccountView) (amt : UInt64) (decimals : UInt8) :
     SolanaM Unit := do
+  CPI.checkTokenProg token
   CPI.tokenTransferChecked token src mint dst authority amt decimals
   pure ()
 
@@ -162,9 +164,10 @@ theorem sweepSpl_self_noop {s t : SvmState} {token src mint dst authority : Acco
   · exact absurd self ne
 
 open LeanSVM.Verify LeanSVM.Verify.SplTransferAuto in
-/-- PDA-signed variant of `sweepSpl` (not wired into `entrypoint`). -/
+/-- PDA-signed variant of `sweepSpl`, with the same check (not wired into `entrypoint`). -/
 def sweepSplSigned (token src mint dst authority : AccountView) (amt : UInt64) (decimals bump : UInt8)
     (tag : UInt32) (seed : Ptr) : SolanaM Unit := do
+  CPI.checkTokenProg token
   CPI.tokenTransferCheckedSigned token src mint dst authority amt decimals tag seed bump
   pure ()
 

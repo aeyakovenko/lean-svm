@@ -198,11 +198,11 @@ theorem witness_close_dest_aliases_owner :
         List.mem_cons, List.not_mem_nil, or_false] at hp
       rcases hp with rfl | rfl | rfl
       · exact AccountSpec.Sat.mk (fun _ => rfl) (fun _ => rfl) trivial
-          (fun h => absurd h (by decide)) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+          (fun h => absurd h (by decide)) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun h => nomatch h)
       · exact AccountSpec.Sat.mk (fun _ => rfl) (fun h => Bool.noConfusion h) rfl
-          (fun _ => by decide) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+          (fun _ => by decide) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ => by decide)
       · exact AccountSpec.Sat.mk (fun _ => rfl) (fun h => Bool.noConfusion h) trivial
-          (fun h => absurd h (by decide)) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+          (fun h => absurd h (by decide)) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun h => nomatch h)
     · intro p hp
       simp only [VerifiedCloseTombstone.toSilent, closeToOwnerHandler,
         List.mem_cons, List.not_mem_nil, or_false] at hp
@@ -440,9 +440,9 @@ private def vaultFullSlot (i : Nat) : AccountView :=
   accPtr ACC_MEM_LO vaultFullSpecs i
 
 private def vaultFullCur : Query.Cursor (Fin 4) :=
-  ⟨fun i => vaultFullSlot i.val,
-   { ptr := afterAccsPtr ACC_MEM_LO vaultFullSpecs + 8, len := UInt64.ofNat vaultIxFull.size },
-   afterAccsPtr ACC_MEM_LO vaultFullSpecs + 8 + UInt64.ofNat vaultIxFull.size⟩
+  Query.Cursor.fixed (fun i => vaultFullSlot i.val)
+   { ptr := afterAccsPtr ACC_MEM_LO vaultFullSpecs + 8, len := UInt64.ofNat vaultIxFull.size }
+   (afterAccsPtr ACC_MEM_LO vaultFullSpecs + 8 + UInt64.ofNat vaultIxFull.size)
 
 private def vaultFullSMid : SvmState :=
   (serializeTx vaultChain vaultMetas [kOwner] vaultIxFull kPid).writeU64
@@ -524,8 +524,12 @@ private theorem vaultFull_decMid :
       (∀ k : Fin 9, vaultFullSMid.readU64 (AccountView.dataPtr (vaultFullCur.slot 3) + UInt64.ofNat k.val) =
         byteArrayReadU64 (vaultFullXMid.acct 3).data k.val) := by
     decide +kernel
+  have hLam : ∀ j : Fin 4, vaultFullSMid.readU64 (vaultFullCur.slot j + ABI.accLamportsOffset) =
+      (vaultFullXMid.acct j).lamports := by
+    decide +kernel
   refine ⟨fun k hFit => ?_, fun j => ?_, fun j => ?_, fun j => ?_, fun j o hFit => ?_,
-    fun j o hFit => ?_, fun j o hFit => ?_, fun o hFit => ?_, rfl, fun o hFit => ?_, fun o hFit => ?_⟩
+    fun j o hFit => ?_, fun j o hFit => ?_, fun o hFit => ?_, rfl, fun o hFit => ?_, fun o hFit => ?_,
+    fun j => congrArg (fun v => SvmStep.ok v vaultFullSMid) (hLam j), rfl, trivial⟩
   · cases k with
     | program => exact hAll.1
     | account j => exact hAll.2.1 j
@@ -701,11 +705,11 @@ theorem witness_vault_close_stage_validates :
     · simp only [vaultWithdrawCloseStage, List.mem_cons, List.not_mem_nil, or_false] at hq
       rcases hq with rfl | rfl | rfl
       · exact AccountSpec.Sat.mk (fun _ => rfl) (fun h => Bool.noConfusion h) rfl
-          (fun _ => by decide) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+          (fun _ => by decide) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ => by decide)
       · exact AccountSpec.Sat.mk (fun _ => rfl) (fun h => Bool.noConfusion h) rfl
-          (fun _ => by decide) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+          (fun _ => by decide) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ => by decide)
       · exact AccountSpec.Sat.mk (fun _ => rfl) (fun _ => rfl) trivial
-          (fun h => absurd h (by decide)) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+          (fun h => absurd h (by decide)) (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun h => nomatch h)
     · simp only [vaultWithdrawCloseStage, List.mem_cons, List.not_mem_nil, or_false] at hq
       rcases hq with rfl | rfl
       all_goals decide

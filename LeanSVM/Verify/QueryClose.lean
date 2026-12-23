@@ -162,33 +162,35 @@ def Written (x : Inputs ι) (slot : UInt64) (target dest : AccountView) (st t : 
       (target + ABI.accLamportsOffset) 0).mem
 
 open Contract in
-/-- Validate any checked account close after routing. -/
-theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length)
+/-- Validate any checked account close after routing, from any state with the serialized memory, whatever it
+assumes about called programs. -/
+theorem verifyAt (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length)
     (index : ι → Fin ms.length) (full : ∀ j, b.nonDup (index j) = true)
-    (sp slot : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
-    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w)
-    (route : let st := { b.sPre with stackSp := sp }
-      prog st = u.run clock (slotCursor b index) st) :
+    (st : SvmState) (same : st.mem = b.sPre.mem) (slot : UInt64)
+    {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (route : prog st = u.run clock (slotCursor b index) st) :
     let i := index u.target
     let j := index u.dest
     let x := inputs c ms sg ix pid index
-    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
+    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c st
       prog (dirty b i j) (u.Written x slot (b.slotPtr i) (b.slotPtr j) b.sPre) := by
   let i := index u.target
   let j := index u.dest
   let x := inputs c ms sg ix pid index
+  have before : MemStackOr b.sPre w (fun _ => False) := fun x h => (time.mem x h).trans (congrFun same x)
   have readLam (k : ι) : AccountView.lamports (b.slotPtr (index k)) w = .ok (x.acct k).lamports w := by
     have info := b.slot_info (full k)
     have hdr : SpanValid (b.slotPtr (index k)) 88 := ⟨Nat.le_trans (by decide) info.1, by
       change _ + 88 < _
       omega⟩
-    have eq := time.mem.readU64_outside hdr (off := ABI.accLamportsOffset) (by decide) (fun _ _ => id)
+    have eq := before.readU64_outside hdr (off := ABI.accLamportsOffset) (by decide) (fun _ _ => id)
     exact (fwd_lamports ..).run.trans (congrArg (fun v => SvmStep.ok v w) (eq.trans info.2.2.2.2.2.1))
-  have result : Performs (prog { b.sPre with stackSp := sp }) w (b.slotPtr i) (b.slotPtr j)
+  have result : Performs (prog st) w (b.slotPtr i) (b.slotPtr j)
       (x.acct u.target).lamports (x.acct u.dest).lamports (u.eval x slot) := by
-    rw [show prog { b.sPre with stackSp := sp } = _ from route]
+    rw [route]
     exact u.performs bound (p := slotCursor b index) (x := x) b.ixSlice_len_toNat
-      (decodeSlots b index full (MemStackOr.refl _ _)) time.run (readLam u.target) (readLam u.dest)
+      (decodeSlots b index full (Update.memStackOr_of_mem_eq same)) time.run (readLam u.target) (readLam u.dest)
   dsimp only [model]
   cases eq : u.eval (inputs c ms sg ix pid index) slot with
   | error e =>
@@ -212,11 +214,11 @@ theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms s
         (fwd_rawStoreU64 _ 0 t2 (lamports_bound (s := ⟨pid, ms, sg⟩) (b := b) (full u.target)).2) hLog)
     have run1 := run_stores (b := b) (i := i) (fields := fs) (st := w) (full u.target) fit (fwd_pure t1 ())
     have enc1 := encode_words (s := ⟨pid, ms, sg⟩) (b := b) (i := i) (fields := fs)
-      (full u.target) fit time.mem (MemStackOr.stack_then time.mem run1.mem) rfl
+      (full u.target) fit before (MemStackOr.stack_then before run1.mem) rfl
     let cont := wordStores (b.dataPtr i) fs
       (tail (b.slotPtr i) (b.slotPtr j) ((b.acct j).lamports + (b.acct i).lamports) event)
     have runAll := fwd_bind (f := fun _ => cont) time (run_stores_then (full u.target) fit tailCert)
-    have exec : TxExecState (dirty b i j) prog { b.sPre with stackSp := sp } () tPost :=
+    have exec : TxExecState (dirty b i j) prog st () tPost :=
       { runAll.weaken fun _ hx => by
           rcases hx with hF | hD | hJ | hI | hF2
           · exact False.elim hF
@@ -226,14 +228,29 @@ theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms s
           · exact False.elim hF2 with
         run := ok.trans ((CheckedDispatch.bind_ok (f := fun _ => cont) time.run).symm.trans runAll.run) }
     have bytes := encode_close (s := ⟨pid, ms, sg⟩) (b := b) (full u.target) (full u.dest) ne enc1
-      (MemStackOr.stack_then time.mem run1.mem) hMem
+      (MemStackOr.stack_then before run1.mem) hMem
     have en : (contract (b.key i) (b.key j) (b.acct i).lamports (.ok fs)).Enabled
         (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty := by
       have h := (u.enabled safe index slot).mpr ⟨fs, eq⟩
       dsimp only [model] at h
       rwa [eq] at h
     exact ⟨by rw [show prog _ = _ from exec.run]
-              exact .ok en bytes, fun _ => ⟨(), tPost, exec, fs, w, eq, time.mem, hMem⟩⟩
+              exact .ok en bytes, fun _ => ⟨(), tPost, exec, fs, w, eq, before, hMem⟩⟩
+
+open Contract in
+/-- `verifyAt` on the serialized state of `serializeTx`. -/
+theorem verifySlots (safe : u.Safe) (bound : u.Bounded) (b : TxSlotBundle c ms sg ix pid ms.length)
+    (index : ι → Fin ms.length) (full : ∀ j, b.nonDup (index j) = true)
+    (sp slot : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}
+    (time : TxExecState (fun _ => False) clock { b.sPre with stackSp := sp } slot w)
+    (route : let st := { b.sPre with stackSp := sp }
+      prog st = u.run clock (slotCursor b index) st) :
+    let i := index u.target
+    let j := index u.dest
+    let x := inputs c ms sg ix pid index
+    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
+      prog (dirty b i j) (u.Written x slot (b.slotPtr i) (b.slotPtr j) b.sPre) :=
+  verifyAt u safe bound b index full { b.sPre with stackSp := sp } rfl slot time route
 
 theorem verify (safe : u.Safe) (bound : u.Bounded) (S : LocalTxSetup c ms sg ix pid) (index : ι → Fin ms.length)
     (sp slot : UInt64) {clock : SolanaM UInt64} {w : SvmState} {prog : SolanaM Unit}

@@ -8,7 +8,7 @@ import LeanSVM.Verify.Hygiene
 Non-vacuous test suite for `LeanSVM.Verify.DslMatcherCpi` (`lean-svm#128` `#12`):
 - Concrete 3-slot `VerifiedMatcherCpiHandler` (`target`, `matcherProg`, `matcherCtx`) with:
   * declarative pre-CPI `Query` + `compute` (`MatcherPayload`) + non-trivial `preWrites` (pending flag),
-  * declared `invokeMatcher` CPI with `CounterpartySpec MatcherQuote`,
+  * declared `sendMatcher` CPI with `CounterpartySpec MatcherQuote`,
   * post-CPI `QuoteReader.matcherQuote`, `validate`, `postWrites`, and `DeclEvent`.
 - Witnesses exercising `performs_forward`, `performs_backward`, `verify_matcher_contract`,
   foreign-owner preservation, and `MatcherAssumption`-driven settlement.
@@ -254,7 +254,7 @@ theorem demo_validate_of_spec (preMem postMem : Ptr → UInt8) (q : MatcherQuote
   simp only [Bind.bind, Except.bind, h2, h3, h4, hMul, hSub]
 
 /-- **Forward Settlement Witness (`performs_forward`)**:
-    Given ANY CPI execution `invokeMatcher ... sPreW = .ok () mid` satisfying `MatcherAssumption demoQuoteSpec`,
+    Given ANY CPI execution `sendMatcher ... sPreW = .ok () mid` satisfying `MatcherAssumption demoQuoteSpec`,
     `demoMatcherHandler.run` SUCCEEDS forward and settles `cash' = 1000 - q.price * q.size`! -/
 theorem demo_performs_forward {s mid : SvmState}
     (hFrame : MemStackOr testBundle.sPre s (fun _ => False))
@@ -267,7 +267,7 @@ theorem demo_performs_forward {s mid : SvmState}
       (AccountView.ownerPtr (testCursor.slot 2)) =
       readPubkey (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) s [(0, 1)])
         (AccountView.keyPtr (testCursor.slot 1)))
-    (hInv : invokeMatcher 112 (testCursor.slot 1) (testCursor.slot 2) [] (MatcherPayload.toSlice testCursor ⟨0, 16⟩)
+    (hInv : sendMatcher 112 (testCursor.slot 1) (testCursor.slot 2) [] (MatcherPayload.toSlice testCursor ⟨0, 16⟩)
       (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) s [(0, 1)]) = .ok () mid)
     (hQOk : demoMatcherHandler.quoteReader.ok (testCursor.slot 2) mid.mem)
     (hAssume : MatcherAssumption demoQuoteSpec (demoMatcherHandler.quoteReader.eval (testCursor.slot 2))
@@ -309,14 +309,14 @@ theorem demo_verify_matcher_contract {s post : SvmState}
           (AccountView.dataPtr (testCursor.slot 0) + UInt64.ofNat off))
     (hAssume : ∀ mid,
       let sPreW := Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) s [(0, 1)]
-      invokeMatcher 112 (testCursor.slot 1) (testCursor.slot 2) [] (MatcherPayload.toSlice testCursor ⟨0, 16⟩) sPreW =
+      sendMatcher 112 (testCursor.slot 1) (testCursor.slot 2) [] (MatcherPayload.toSlice testCursor ⟨0, 16⟩) sPreW =
         .ok () mid →
       MatcherAssumption demoQuoteSpec (demoMatcherHandler.quoteReader.eval (testCursor.slot 2)) sPreW.mem mid.mem)
     (hRun : demoMatcherHandler.run testCursor s = .ok () post) :
     ∃ (mid : SvmState) (cash' : UInt64),
       let sPreW := Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) s [(0, 1)]
       let q := demoMatcherHandler.quoteReader.eval (testCursor.slot 2) mid.mem
-      invokeMatcher 112 (testCursor.slot 1) (testCursor.slot 2) [] (MatcherPayload.toSlice testCursor ⟨0, 16⟩) sPreW =
+      sendMatcher 112 (testCursor.slot 1) (testCursor.slot 2) [] (MatcherPayload.toSlice testCursor ⟨0, 16⟩) sPreW =
         .ok () mid ∧
       demoMatcherHandler.evalWithQuote testInputs q =
         .ok ((1000, 10, 100), ⟨0, 16⟩, cash', [(0, 1)], [(0, 0), (8, cash')]) ∧
@@ -410,7 +410,7 @@ theorem demo_concrete_exec :
     let sPreW := Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)]
     ∃ (mid post : SvmState),
       demoMatcherHandler.run testCursor testCpiState = .ok () post ∧
-      invokeMatcher 112 (testCursor.slot 1) (testCursor.slot 2) []
+      sendMatcher 112 (testCursor.slot 1) (testCursor.slot 2) []
         (MatcherPayload.toSlice testCursor ⟨0, 16⟩) sPreW = .ok () mid ∧
       readQuoteMem mid.mem (testCursor.slot 2) 0 8 = ⟨50, 4⟩ ∧
       post.readU64 (AccountView.dataPtr (testCursor.slot 0) + 0) = 0 ∧
@@ -423,7 +423,7 @@ theorem demo_concrete_exec :
         (testCursor.slot 0) [(0, 1)] [(0, 0), (8, 800)] y → post.mem y = testCpiState.mem y) := by
   dsimp only
   have hInvCheck :
-      (match invokeMatcher 112 (testCursor.slot 1) (testCursor.slot 2) []
+      (match sendMatcher 112 (testCursor.slot 1) (testCursor.slot 2) []
           (MatcherPayload.toSlice testCursor ⟨0, 16⟩)
           (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)]) with
       | .ok () mid =>
@@ -431,7 +431,7 @@ theorem demo_concrete_exec :
           memReadU64 mid.mem (testCursor.slot 2 + ABI.accDataLenOffset) ≥ 0 + 8 ∧
           memReadU64 mid.mem (testCursor.slot 2 + ABI.accDataLenOffset) ≥ 8 + 8)
       | .err _ _ => false) = true := by decide +kernel
-  cases hInv0 : invokeMatcher 112 (testCursor.slot 1) (testCursor.slot 2) []
+  cases hInv0 : sendMatcher 112 (testCursor.slot 1) (testCursor.slot 2) []
       (MatcherPayload.toSlice testCursor ⟨0, 16⟩)
       (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)]) with
   | err _ _ =>
@@ -453,7 +453,7 @@ theorem demo_concrete_exec :
         readPubkey (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)])
           (AccountView.keyPtr (testCursor.slot 1)) := by decide +kernel
     have hAssume : ∀ mid,
-        invokeMatcher 112 (testCursor.slot 1) (testCursor.slot 2) []
+        sendMatcher 112 (testCursor.slot 1) (testCursor.slot 2) []
           (MatcherPayload.toSlice testCursor ⟨0, 16⟩)
           (Contract.writeWords (AccountView.dataPtr (testCursor.slot 0)) testCpiState [(0, 1)]) = .ok () mid →
         MatcherAssumption demoQuoteSpec (demoMatcherHandler.quoteReader.eval (testCursor.slot 2))

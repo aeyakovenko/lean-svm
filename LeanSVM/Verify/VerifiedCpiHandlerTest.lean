@@ -252,20 +252,28 @@ private theorem demoCaller_eval_eq (cpiHook : UInt64 → Query.Cursor (Fin 4) �
     refine ⟨fun p hp => ?_, fun p hp => ?_, ?_⟩
     · simp only [demoCaller, List.mem_cons, List.not_mem_nil, or_false] at hp
       rcases hp with rfl | rfl | rfl
-      · exact ⟨(fun _ => by dsimp only [Query.inputs, prefixIndex, callerMetas]
-                            decide), (fun h => by cases h),
-          (by simp [Query.inputs, prefixIndex, callerMetas, hP, progU64Spec]),
-          (fun _ => by simp [Query.inputs, prefixIndex, callerMetas, hP, u64Data_size, progU64Spec]),
-          (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
-      · exact ⟨(fun _ => by dsimp only [Query.inputs, prefixIndex, callerMetas]
-                            decide), (fun h => by cases h),
-          (by simp [Query.inputs, prefixIndex, callerMetas, hU, progU64Spec]),
-          (fun _ => by simp [Query.inputs, prefixIndex, callerMetas, hU, u64Data_size, progU64Spec]),
-          (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
-      · exact ⟨(fun _ => by dsimp only [Query.inputs, prefixIndex, callerMetas]
-                            decide), (fun h => by cases h), trivial,
-          (fun _ => by simp [Query.inputs, prefixIndex, callerMetas, hE, u64Data_size, extSpec]),
-          (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+      · exact {
+          writable := (fun _ => by dsimp only [Query.inputs, prefixIndex, callerMetas]
+                                   decide)
+          signer := (fun h => by cases h)
+          owner := (by simp [Query.inputs, prefixIndex, callerMetas, hP, progU64Spec])
+          minSize := (fun _ => by simp [Query.inputs, prefixIndex, callerMetas, hP, u64Data_size, progU64Spec])
+          magic := (fun _ _ h => by cases h), tag := (fun _ _ h => by cases h)
+          lamports := (fun _ => by simp [Query.inputs, prefixIndex, callerMetas, hP]) }
+      · exact {
+          writable := (fun _ => by dsimp only [Query.inputs, prefixIndex, callerMetas]
+                                   decide)
+          signer := (fun h => by cases h)
+          owner := (by simp [Query.inputs, prefixIndex, callerMetas, hU, progU64Spec])
+          minSize := (fun _ => by simp [Query.inputs, prefixIndex, callerMetas, hU, u64Data_size, progU64Spec])
+          magic := (fun _ _ h => by cases h), tag := (fun _ _ h => by cases h)
+          lamports := (fun _ => by simp [Query.inputs, prefixIndex, callerMetas, hU]) }
+      · exact {
+          writable := (fun _ => by dsimp only [Query.inputs, prefixIndex, callerMetas]
+                                   decide)
+          signer := (fun h => by cases h), owner := trivial
+          minSize := (fun _ => by simp [Query.inputs, prefixIndex, callerMetas, hE, u64Data_size, extSpec])
+          magic := (fun _ _ h => by cases h), tag := (fun _ _ h => by cases h), lamports := (fun h => nomatch h) }
     · simp only [demoCaller, List.mem_cons, List.not_mem_nil, or_false] at hp
       rcases hp with rfl | rfl | rfl
       all_goals dsimp only [Query.inputs, prefixIndex, callerMetas]
@@ -306,9 +314,12 @@ private theorem demoCallee_eval_eq (poolBal userBal extBal amt : UInt64) :
     refine ⟨fun p hp => ?_, (fun _ hp => by cases hp), ?_⟩
     · simp only [demoCallee, List.mem_cons, List.not_mem_nil, or_false] at hp
       subst hp
-      exact ⟨(fun _ => rfl), (fun h => by cases h), (by simp [mkCalleeInputs, hE, progU64Spec]),
-        (fun _ => by simp [mkCalleeInputs, hE, u64Data_size, progU64Spec]),
-        (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+      exact {
+          writable := (fun _ => rfl), signer := (fun h => by cases h)
+          owner := (by simp [mkCalleeInputs, hE, progU64Spec])
+          minSize := (fun _ => by simp [mkCalleeInputs, hE, u64Data_size, progU64Spec])
+          magic := (fun _ _ h => by cases h), tag := (fun _ _ h => by cases h)
+          lamports := (fun _ => by simp [mkCalleeInputs, hE]) }
     · simp only [demoCallee, query_bind, query_pure, Query.word, Query.arg,
         Except.ok.injEq, exists_eq_left', Prod.mk.injEq]
       exact ⟨by simpa [mkCalleeInputs, hE] using byteArrayReadU64_u64Data extBal,
@@ -1487,17 +1498,24 @@ theorem demoClose_nonvacuous_ok :
     refine ⟨fun p hp => ?_, fun p hp => ?_, rfl⟩
     · simp only [demoClose, List.mem_cons, List.not_mem_nil, or_false] at hp
       rcases hp with rfl | rfl
-      · refine ⟨(fun _ => by decide), (fun h => by cases h),
-          (by simp [x, Query.inputs, prefixIndex, closeMetas, c, mkCloseChain, acctFromList, closeAccts,
-            Chain.acctOrEmpty, receiptSpec]),
-          (fun _ => by simp [x, Query.inputs, prefixIndex, closeMetas, c, mkCloseChain, acctFromList, closeAccts,
-            Chain.acctOrEmpty, u64Data_size, receiptSpec]),
-          (fun _ _ hEq => ?_), (fun _ _ h => by cases h)⟩
+      · refine {
+          writable := (fun _ => by decide), signer := (fun h => by cases h)
+          owner := (by simp [x, Query.inputs, prefixIndex, closeMetas, c, mkCloseChain, acctFromList, closeAccts,
+                     Chain.acctOrEmpty, receiptSpec])
+          minSize := (fun _ => by simp [x, Query.inputs, prefixIndex, closeMetas, c, mkCloseChain,
+            acctFromList, closeAccts,
+                       Chain.acctOrEmpty, u64Data_size, receiptSpec])
+          magic := (fun _ _ hEq => ?_), tag := (fun _ _ h => by cases h)
+          lamports := (fun _ => by simp [x, Query.inputs, prefixIndex, closeMetas, c, mkCloseChain,
+            acctFromList, closeAccts,
+                        Chain.acctOrEmpty]) }
         cases hEq
         simpa [x, Query.inputs, prefixIndex, closeMetas, c, mkCloseChain, acctFromList, closeAccts,
           Chain.acctOrEmpty] using byteArrayReadU64_u64Data RECEIPT_MAGIC
-      · exact ⟨(fun _ => by decide), (fun _ => by decide), trivial, (fun h => absurd h (by decide)),
-          (fun _ _ h => by cases h), (fun _ _ h => by cases h)⟩
+      · exact {
+          writable := (fun _ => by decide), signer := (fun _ => by decide), owner := trivial
+          minSize := (fun h => absurd h (by decide)), magic := (fun _ _ h => by cases h)
+          tag := (fun _ _ h => by cases h), lamports := (fun h => nomatch h) }
     · simp only [demoClose, List.mem_cons, List.not_mem_nil, or_false] at hp
       subst hp
       decide
