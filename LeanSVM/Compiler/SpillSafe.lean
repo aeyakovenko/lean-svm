@@ -401,7 +401,17 @@ private structure SpillCache where
   memo : SpillMemo := {}
   funcs : Std.HashMap String FuncCache := {}
   helpers : Std.HashMap String Func := {}
-private def buildFuncCache (f : Func) : Except String FuncCache := do
+/-- Whether these statements can write outside the frame, themselves or through a helper. Out of fuel counts.
+    Only chooses the loops that get finer partition keys: a wrong answer costs time or a refusal, never accepts more. -/
+private def spillMayWrite (helpers : Std.HashMap String Func) : Nat → Array Stmt → Bool
+  | 0, _ => true
+  | fuel + 1, stmts => stmts.any fun
+    | .store .. | .storeImm .. | .syscall .. => true
+    | .call _ label _ => match helpers.get? label with
+      | some callee => callee.blocks.any fun b => spillMayWrite helpers fuel b.stmts
+      | none => true
+    | _ => false
+private def buildFuncCache (helpers : Std.HashMap String Func) (f : Func) : Except String FuncCache := do
   unless f.stackAllocBytes ≤ 4096 && f.params.size ≤ 5 do throw "invalid function frame or arity"
   let blocks := f.blocks.foldr (fun b m => m.insert b.id b) ({} : Std.HashMap BlockId Block)
   let mut constants : Std.HashMap VReg UInt64 := {}
@@ -474,10 +484,15 @@ private def buildFuncCache (f : Func) : Except String FuncCache := do
       sccCounters := sccCounters.modify cid (· ++ cs)
   let mut sccSize : Array Nat := Array.replicate nextScc 0
   for b in f.blocks do sccSize := sccSize.modify (scc.getD b.id 0) (· + 1)
+  -- Only loops that can write need their turns apart; a loop that only reads is merged as before.
+  let mut sccWrites : Array Bool := Array.replicate nextScc false
+  for b in f.blocks do
+    if spillMayWrite helpers 16 b.stmts then
+      sccWrites := sccWrites.set! (scc.getD b.id 0) true
   let mut sccParams : Array (Array VReg) := Array.replicate nextScc #[]
   for b in f.blocks do
     let cid := scc.getD b.id 0
-    if sccSize[cid]?.getD 0 > 1 then sccParams := sccParams.modify cid (· ++ b.params)
+    if sccSize[cid]?.getD 0 > 1 && sccWrites[cid]?.getD false then sccParams := sccParams.modify cid (· ++ b.params)
   let first ← spillRequire (blocks.get? 0) "missing entry block"
   let mut rpo : Std.HashMap BlockId Nat := {}
   let mut post : Array BlockId := #[]
@@ -547,7 +562,7 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
     let fc ← match (← get).funcs.get? f.labelPrefix with
       | some fc => pure fc
       | none =>
-        let fc ← buildFuncCache f
+        let fc ← buildFuncCache (← get).helpers f
         modify fun st => { st with funcs := st.funcs.insert f.labelPrefix fc }
         pure fc
     let blocks := fc.blocks
