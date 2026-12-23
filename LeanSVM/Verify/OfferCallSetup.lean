@@ -769,4 +769,20 @@ theorem main_ask (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     refine asRecord.trans ?_
     rw [shape]
 
+/-- `main` returned only if the instruction data is as long as the handler declares. -/
+theorem main_long (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
+    (full : ∀ j : Fin n, (canonical (ix := ix) bounds pid).nonDup (prefixIndex n count j) = true)
+    {st post : SvmState} (same : st.mem = (serializeTx c ms sg ix pid).mem) (stack : st.stackSp = STACK_MEM_HI)
+    (ran : main h ask step top call room getClockSlot ACC_MEM_LO st = .ok () post) : len.toNat ≤ ix.size := by
+  let b := canonical (ix := ix) bounds pid
+  obtain ⟨value, w, clock, -⟩ := fwd_getClockSlot_at_entry st stack
+  unfold main at ran
+  rw [withPrefixTrailing_run n h.reads.err _ b (validSerializedInput_of_mem_eq same
+    (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)) count full] at ran
+  obtain ⟨_, s1, clocked, tail⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp ran
+  obtain ⟨_, s2, enough, -⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp tail
+  have le := of_decide_eq_true ((require_ok_iff ..).mp enough).1
+  rw [ge_iff_le, UInt64.le_iff_toNat_le] at le
+  exact b.ixSlice_len_toNat ▸ le
+
 end LeanSVM.Verify.OfferCall.Rep
