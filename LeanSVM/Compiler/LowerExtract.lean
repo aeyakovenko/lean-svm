@@ -163,25 +163,29 @@ private theorem bound_of_ok (env : Environment) (n : Name) (src : Decl .pure)
   refine ⟨?_, ⟨hName.symm, hConv⟩⟩
   rw [hName, hEq]
   exact hLook
+/-- Walk the references on `stack`. `fuel` counts only declarations whose bodies are walked, so a reference
+    seen again costs nothing. -/
 private def closure (env : Environment) (stop : Name → Bool)
     (fuel : Nat) (stack seen acc : List Name) :
     Except String (List Name) :=
-  match fuel with
-  | 0 => if stack.isEmpty then .ok acc.reverse else .error "fuel exhausted"
-  | fuel + 1 =>
-    match stack with
-    | [] => .ok acc.reverse
-    | n :: rest =>
-      if seen.contains n || stop n then closure env stop fuel rest seen acc
-      else
-        match lookupMonoDecl? env n with
-        | none => closure env stop fuel rest (n :: seen) acc
-        | some src =>
-          match src.value with
-          | .extern _ => closure env stop fuel rest (n :: seen) acc
-          | .code body => do
+  match stack with
+  | [] => .ok acc.reverse
+  | n :: rest =>
+    if seen.contains n || stop n then closure env stop fuel rest seen acc
+    else
+      match lookupMonoDecl? env n with
+      | none => closure env stop fuel rest (n :: seen) acc
+      | some src =>
+        match src.value with
+        | .extern _ => closure env stop fuel rest (n :: seen) acc
+        | .code body =>
+          match fuel with
+          | 0 => .error s!"declaration closure limit reached after {acc.length} functions"
+          | fuel + 1 => do
             let refs ← refsCode codeFuel body
             closure env stop fuel (refs ++ rest) (n :: seen) (n :: acc)
+termination_by (fuel, stack.length)
+
 private def materialize (env : Environment) : List Name → Except String (List MonoDecl)
   | [] => .ok []
   | n :: ns =>
@@ -234,13 +238,14 @@ private theorem materialize_spec (env : Environment) :
             | inr hmem =>
               exact ih ds heq d hmem
       · cases h
-/-- Default work budget for declaration closure extraction. -/
-def defaultClosureBudget : Nat := 8192
+/-- The most functions a closure may hold: the number of constants in the environment. A program's functions
+    are a small part of them, so no program is refused for its size. -/
+def closureBudget (env : Environment) : Nat := env.constants.map₁.size
 
 /-- Entry plus transitively referenced local `.code` declarations.
     Missing entries, `.extern` entries, and programs `checkMonoProgram` rejects
-    return `.error`. `fuel` bounds the walk (default `defaultClosureBudget`). -/
-def extractMono (env : Environment) (entry : Name) (fuel : Nat := defaultClosureBudget) :
+    return `.error`. `fuel` bounds the number of functions (default `closureBudget env`). -/
+def extractMono (env : Environment) (entry : Name) (fuel : Nat := closureBudget env) :
     Except String MonoProgram :=
   match lookupMonoDecl? env entry with
   | none => .error "missing declaration"
@@ -501,7 +506,7 @@ private theorem materializeForLower_bound (env : Environment) (entry : Name) :
             · cases h
 
 /-- Discover the production closure without converting declarations. -/
-def extractClosure (env : Environment) (entry : Name) (budget : Nat := defaultClosureBudget) :
+def extractClosure (env : Environment) (entry : Name) (budget : Nat := closureBudget env) :
     Except String (List Name) := closure env modeledPrimitive budget [entry] [] []
 
 /-- Production extraction stops at modeled primitives, retains ordinary helpers, and erases
@@ -510,7 +515,7 @@ def extractClosure (env : Environment) (entry : Name) (budget : Nat := defaultCl
 def extractForLower (env : Environment) (entry : Name) :
     Except String (MonoProgram × LowerSemantics.MonoRodata) :=
   if modeledPrimitive entry then .error "primitive entry"
-  else match closure env modeledPrimitive defaultClosureBudget [entry] [] [] with
+  else match closure env modeledPrimitive (closureBudget env) [entry] [] [] with
   | .error msg => .error msg
   | .ok names =>
     match materializeForLower env entry names with
@@ -539,11 +544,6 @@ theorem extractForLower_bound (env : Environment) (entry : Name)
           cases h
           exact ⟨rfl, hcheck, rfl, materializeForLower_bound env entry names ds hm⟩
         · cases h
-
-/-- Both extraction entrypoints share the larger closure budget. -/
-theorem witness_default_closure_budget :
-    defaultClosureBudget = 8192 ∧ 256 < defaultClosureBudget := by
-  exact ⟨rfl, by decide⟩
 
 /-- Allocation uses the existing stack primitive semantics and retains its original binding. -/
 theorem witness_stack_alloc_binding (dst : MonoVar) (size state : MonoAtom) (body : MonoCode) :

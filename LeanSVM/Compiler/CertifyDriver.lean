@@ -113,7 +113,7 @@ inductive StrictStageError where
 
 /-- Read-only closure discovery with an explicit budget for bounded diagnostic probes. -/
 def diagnoseStrictClosure (env : Environment) (entry : Name)
-    (budget : Nat := LowerExtract.defaultClosureBudget) : Except StrictStageError (List Name) :=
+    (budget : Nat := LowerExtract.closureBudget env) : Except StrictStageError (List Name) :=
   (LowerExtract.extractClosure env entry budget).mapError
     StrictStageError.extractClosureFailed
 
@@ -215,7 +215,7 @@ theorem diagnoseStrictExtract_ok (env : Environment) (entry : Name)
   unfold diagnoseStrictExtract diagnoseStrictClosure at h
   split at h
   · cases h
-  · cases hc : LowerExtract.extractClosure env entry LowerExtract.defaultClosureBudget with
+  · cases hc : LowerExtract.extractClosure env entry (LowerExtract.closureBudget env) with
     | error msg => simp [hc, Except.mapError, bind, Except.bind] at h
     | ok names =>
       simp only [hc, Except.mapError, bind, Except.bind] at h
