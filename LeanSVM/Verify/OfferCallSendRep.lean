@@ -305,6 +305,14 @@ private theorem kept_mem {run : Ptr} (g : γ) (after : SvmState) (small : InMemo
   exact (MemBytes.writeU64_mem_outside _ _ y _ (by omega) (by omega)).trans
     (InMemory.outside after (run + 288) g y (by omega) (by omega))
 
+/-- What the program writes after the call, up to the pass over the answers, is on the stack. -/
+theorem kept_high {room : Nat} (fits : Fits h room) {run : Ptr}
+    (onStack : run.toNat + stackSize h + room ≤ STACK_MEM_HI.toNat) (g : γ) (after : SvmState) (y : Ptr)
+    (high : STACK_MEM_HI.toNat ≤ y.toNat) : (kept run g after).mem y = after.mem y := by
+  have sizes := frame_fits h fits
+  have top : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
+  exact kept_mem g after fits.answer (by omega) y (by omega) (by omega)
+
 /-- After the call the memory holds the state in which the pass over the answers starts. -/
 theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
     (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size)

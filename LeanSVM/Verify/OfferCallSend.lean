@@ -79,7 +79,8 @@ theorem send_ran (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.to
       (∀ p ∈ h.asks.answerSpecs, p.2.Sat y p.1) ∧ (h.asks.answer a.asked.read).eval y = .ok g ∧
       -- what the pass over the answers starts from
       Rep h (ctx bounds pid count run) room y after post a.asked.read g
-        ⟨(x.acct h.reads.taker.acc).data, (x.acct h.reads.maker.acc).data, [], 0, a.asked.state⟩ := by
+        ⟨(x.acct h.reads.taker.acc).data, (x.acct h.reads.maker.acc).data, [], 0, a.asked.state⟩ ∧
+      ∀ p : Ptr, STACK_MEM_HI.toNat ≤ p.toNat → post.mem p = after.mem p := by
   intro x data
   have few : a.asked.offers.length ≤ 8 := asked.few
   have size := offers_len h fits few
@@ -119,7 +120,7 @@ theorem send_ran (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.to
     (h.asks.answer a.asked.read) readable (fits.answerBounded _ _ long) g).mp read
   rw [held] at left isMade
   rw [cpi] at left
-  refine ⟨t, g, ?_, left, stay, ⟨made, ?_, isMade⟩, sat, good, ?_⟩
+  refine ⟨t, g, ?_, left, stay, ⟨made, ?_, isMade⟩, sat, good, ?_, kept_high h fits asked.fixed.onStack g t⟩
   · rw [programKey, pidKey] at differ
     simpa using differ
   · have stored := InMemory.frame t (run + 288) g
