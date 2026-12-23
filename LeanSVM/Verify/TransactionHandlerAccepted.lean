@@ -25,6 +25,15 @@ def Answered (mem' : UInt64 → UInt8) (inv : CpiInvocation) (program : Pubkey)
     (c₁.acctOrEmpty a.1).owner = program → memReadU64 mem' (info.lamportsPtr + 8) = info.dataLen →
     CpiAccountSnapshot.of (c'.acctOrEmpty a.1) = { cpiSnapshot mem' info with key := pubkeyToBytes a.1 }
 
+/-- `c₂` is a chain that a call can leave, when it is made on the chain `c₁`: the called program, behaving as `cpi`,
+answered success to exactly this data and these accounts. Only the accounts passed writable can differ, and those that
+the program owns and did not resize are as it left them (`Answered`). -/
+def AfterCall (cpi : VerifyCpiHandler) (program : Pubkey) (data : List UInt8) (accounts : List (Pubkey × Bool × Bool))
+    (c₁ c₂ : Chain) : Prop :=
+  ∃ mem inv mem', Presents mem inv program data accounts c₁ ∧ cpi mem inv = (0, mem') ∧
+    (∀ key, (∀ signer, (key, true, signer) ∉ accounts) → c₂.accts key = c₁.accts key) ∧
+    Answered mem' inv program accounts c₁ c₂
+
 /-- The called program accepted the call: after the handler's writes (`c₁`), it was shown the instruction, the
 handler `cpi` of calls answered success on that, and `c'` holds what it left in the accounts that it owns. -/
 def AcceptedCall (cpi : VerifyCpiHandler) (program : Pubkey) (data : List UInt8)

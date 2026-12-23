@@ -92,7 +92,7 @@ structure Replied (c c₂ c' : Chain) (pid : Pubkey) (writes : List (Pubkey × C
 
 /-- What a successful instruction did. No assumption about the called program beyond the runtime's rules on calls
 (inside `RanWith`). `c₁` is the chain at the time of the call, `c₂` after it; `x` and `y` are what the handler
-reads of them. -/
+reads of them. `AfterCall` says what the call may have changed. -/
 def Statement {n : Nat} (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) : Prop :=
   ∀ (c c' : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (pid : Pubkey) (dupErr : UInt64)
     (calls : List CpiCall) (cpi : VerifyCpiHandler), AgaveTxBounds c ms sg ix → n < 2 ^ 64 →
@@ -100,21 +100,16 @@ def Statement {n : Nat} (h : UInt64 → AskHandler k m (Fin n) len α β γ δ) 
     ∃ count : n ≤ ms.length,
       let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
       let H := h c.slot
-      ∃ (v : α) (new : β) (c₁ c₂ : Chain) (g : γ) (d : δ) (mem : UInt64 → UInt8) (inv : CpiInvocation)
-        (mem' : UInt64 → UInt8),
+      ∃ (v : α) (new : β) (c₁ c₂ : Chain) (g : γ) (d : δ),
         let y := trailingInputs c₂ ms sg ix pid (prefixIndex n count) n
         let program := x.key H.call.progSlot
         let accounts := Handler.calledWith x H.call v c.slot new
-        let passed := Handler.passedTo x (some H.call) v c.slot new
         -- what was checked and computed before the call
         (∀ p ∈ H.specs, p.2.Sat x p.1) ∧ H.read.eval x = .ok v ∧ (H.compute v c.slot).eval = .ok new ∧
         -- the writes before the call, and the call
         Wrote c c₁ pid (List.ofFn fun i => (x.key (H.targets i), (H.fields i v c.slot new).words)) ∧
         Handler.Called x (some H.call) v c.slot new calls ∧ program ≠ pid ∧
-        Presents mem inv program (H.call.data v c.slot new).toBytes accounts c₁ ∧ cpi mem inv = (0, mem') ∧
-        -- what the call may have changed
-        (∀ key, key ∉ passed → c₂.accts key = c₁.accts key) ∧
-        Answered mem' inv program accounts c₁ c₂ ∧
+        AfterCall cpi program (H.call.data v c.slot new).toBytes accounts c₁ c₂ ∧
         -- what was checked and computed on the answer, and the writes after it
         (∀ p ∈ H.answerSpecs, p.2.Sat y p.1) ∧ (H.answer v new).eval y = .ok g ∧
         (H.settle v c.slot new g).eval = .ok d ∧
