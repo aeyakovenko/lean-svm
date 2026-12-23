@@ -1,5 +1,6 @@
 import LeanSVM.Verify.HandlerMeets
 import LeanSVM.Verify.SignedCloses
+import LeanSVM.Verify.TransactionHandlerAccepted
 
 /-!
 # `met` and `meets` for `Handler.signedClosesEntry`
@@ -22,6 +23,14 @@ variable {k : Nat} {len : UInt64} {α β : Type} (g : UInt64 → VerifiedHandler
   {authority : PdaGate (Fin n)} {call : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool}
   {dupErr : UInt64} {owned : authority.seeds.prog = .program} {unsigned : ∀ a slot b, call.signer a slot b = none}
   {rows : CheckedDispatch.OpcodeRows} {bad tooMany : UInt64}
+
+/-- Before the instruction, its accounts, each counted once however often it was passed, held less than `2 ^ 63`
+lamports together. True on Solana, where about `2 ^ 59` lamports exist. The factor two below `2 ^ 64` is slack for
+the model, not for Solana: its writeback can drop a debit and keep the credit (lean-svm#220). With that repaired the
+bound becomes `2 ^ 64` or the premise goes away. -/
+def LamportsFit : Prop :=
+  ∀ keys : List Pubkey, keys.Nodup → (∀ k ∈ keys, k ∈ d.metas.map (·.key)) →
+    (keys.map fun k => (d.c.acctOrEmpty k).lamports.toNat).sum < 2 ^ 63
 
 /-- **A successful call met the handler**, and the call and the writes were made before the close. -/
 theorem met_signed_closes_routed (target : Fin k) (dest : Fin n) (routed : Routes entryPoint op
@@ -89,8 +98,8 @@ theorem met_signed_closes (target : Fin k) (dest : Fin n) (table : entryPoint = 
   d.met_signed_closes_routed g target dest (Routes.of_rows table member unique) safe bound sized writableTarget
     writableDest separate ok apart room fits
 
-/-- **A call that meets the handler succeeds**, when the two balances that the close adds up fit in 64 bits after the
-call. -/
+/-- **A call that meets the handler succeeds.** `funds` keeps the sum that the close adds up in 64 bits, whatever the
+call did with the lamports. -/
 theorem meets_signed_closes_routed (target : Fin k) (dest : Fin n) (routed : Routes entryPoint op
       (CheckedDispatch.upTo n call.more
         (Handler.signedClosesEntry authority g target dest call when_ dupErr owned unsigned) tooMany))
@@ -105,10 +114,7 @@ theorem meets_signed_closes_routed (target : Fin k) (dest : Fin n) (routed : Rou
       when_ v d.c.slot new = true →
         Handler.CanCall d.inputs (authority.key.get d.inputs :: d.sg) (call.target.eval d.inputs) call v d.c.slot new ∧
         Handler.PassedFits d.inputs call ∧ d.CalleeAccepts { g d.c.slot with } call v new)
-    (balances : ∀ post, Handler.signedEntry authority g call when_ dupErr owned unsigned ACC_MEM_LO d.start =
-        .ok () post →
-      ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key dest)).lamports.toNat +
-        ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key ((g d.c.slot).targets target))).lamports.toNat < 2 ^ 64)
+    (funds : d.LamportsFit)
     (apart : ∀ i a slot b, authority.seeds.apartFrom ((g d.c.slot).targets i)
       (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
@@ -136,7 +142,12 @@ theorem meets_signed_closes_routed (target : Fin k) (dest : Fin n) (routed : Rou
     (by
       intro x
       change _ + _ < _
-      exact balances post run) small
+      have listed (i : Fin n) : d.key i ∈ d.metas.map (·.key) :=
+        List.mem_map.mpr ⟨_, List.getElem_mem (Nat.lt_of_lt_of_le i.isLt d.enough), rfl⟩
+      exact Handler.signed_funds g (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound sized
+        (st := d.start) d.fits rfl rfl rfl rfl rfl rfl run room d.enough read computed
+        (fun yes => ⟨(calls v new read computed yes).1.program, (calls v new read computed yes).2.2⟩) small
+        (2 ^ 63) funds _ (listed dest) _ (listed _) (d.apart_of_first distinct (Ne.symm separate))) small
   refine ⟨post', ?_⟩
   have enough := d.enough
   rw [d.at_start routed, CheckedDispatch.upTo_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
@@ -158,10 +169,7 @@ theorem meets_signed_closes (target : Fin k) (dest : Fin n) (table : entryPoint 
       when_ v d.c.slot new = true →
         Handler.CanCall d.inputs (authority.key.get d.inputs :: d.sg) (call.target.eval d.inputs) call v d.c.slot new ∧
         Handler.PassedFits d.inputs call ∧ d.CalleeAccepts { g d.c.slot with } call v new)
-    (balances : ∀ post, Handler.signedEntry authority g call when_ dupErr owned unsigned ACC_MEM_LO d.start =
-        .ok () post →
-      ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key dest)).lamports.toNat +
-        ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key ((g d.c.slot).targets target))).lamports.toNat < 2 ^ 64)
+    (funds : d.LamportsFit)
     (apart : ∀ i a slot b, authority.seeds.apartFrom ((g d.c.slot).targets i)
       (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
@@ -170,7 +178,7 @@ theorem meets_signed_closes (target : Fin k) (dest : Fin n) (table : entryPoint 
       (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
     (fits : n + call.more < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) : d.ok :=
   d.meets_signed_closes_routed g target dest (Routes.of_rows table member unique) safe bound sized writableTarget
-    writableDest separate distinctSpec long met bounded pda calls balances apart room inside kept fits
+    writableDest separate distinctSpec long met bounded pda calls funds apart room inside kept fits
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Attempt."
 

@@ -1,3 +1,4 @@
+import LeanSVM.Verify.CallLamports
 import LeanSVM.Verify.TransactionHandlerCall
 import LeanSVM.Verify.DslBoundCpiSigner
 import LeanSVM.Verify.TransactionHandlerSigned
@@ -81,7 +82,8 @@ private theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : Agav
     let accounts := es.map fun e => (x.key e.1, e.2)
     ∃ mem', Presents u.mem (call.inv u) program data accounts (commitIx c ms sg before) ∧
       u.cpiHandler u.mem (call.inv u) = (0, mem') ∧
-      Answered mem' (call.inv u) program accounts (commitIx c ms sg before) (commitIx c ms sg done) := by
+      Answered mem' (call.inv u) program accounts (commitIx c ms sg before) (commitIx c ms sg done) ∧
+      FundsKept u.mem mem' (call.inv u) (ms.map (·.key)) c (commitIx c ms sg done) := by
   intro x accounts
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   let p : Query.Cursor ι := trailingCursor b idx n
@@ -201,7 +203,12 @@ private theorem answered_of_tables {ι : Type} {program : Pubkey} (bounds : Agav
     (nonExec := nonExec) (writable := writable) (memory := memory) (keep := keep) (stackHigh := stackHigh)
     (wPriv := wPriv) (wire := wire) (slotKey := slotKey) (bytes := bytes) (valid := signed.privileges)
     (rights := rights)
-  refine ⟨_, presents, signed.success, ?_⟩
+  have funds : FundsKept u.mem (CpiInvokeAuto.proposal call u) (call.inv u) (ms.map (·.key)) c
+      (commitIx c ms sg done) :=
+    funds_of_tables bounds memory keep stackHigh wire (fun a member => by
+      obtain ⟨e', -, rfl⟩ := List.mem_map.mp member
+      exact ⟨idx e'.1, full e'.1, rfl⟩) signed
+  refine ⟨_, presents, signed.success, ?_, funds⟩
   intro i a info declared here wants owned stays
   have shown_ := presents
   obtain ⟨e, at_, rfl⟩ : ∃ e, es[i]? = some e ∧ a = (x.key e.1, e.2) := by
@@ -479,7 +486,8 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
     ∃ mem inv mem',
       Presents mem inv (x.key spec.progSlot) (spec.data v slot new).toBytes accounts (commitIx c ms sg before) ∧
         before.cpiHandler mem inv = (0, mem') ∧
-        Answered mem' inv (x.key spec.progSlot) accounts (commitIx c ms sg before) (commitIx c ms sg done) := by
+        Answered mem' inv (x.key spec.progSlot) accounts (commitIx c ms sg before) (commitIx c ms sg done) ∧
+        FundsKept mem mem' inv (ms.map (·.key)) c (commitIx c ms sg done) := by
   intro x accounts
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   let idx := prefixIndex n count_
@@ -525,12 +533,12 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
     rw [wire.dataPtr] at held
     rw [size]
     exact held
-  obtain ⟨mem', presents, accepted, answered⟩ := answered_of_tables (before := before) (done := done)
+  obtain ⟨mem', presents, accepted, answered, funds⟩ := answered_of_tables (before := before) (done := done)
     (program := x.key spec.progSlot) bounds idx (fun _ _ => prefixIndex_injective) n full writable rfl memory lens
     (fun a far => kept a (by omega)) (Nat.le_trans low room.2)
     (wire.privileges.symm.trans (privU.trans privileges)) (wire.origDataLens.symm.trans ((lensU which).trans lens))
     wire signed bytes
-  exact ⟨u.mem, _, _, presents, handler ▸ accepted, answered⟩
+  exact ⟨u.mem, _, _, presents, handler ▸ accepted, answered, funds⟩
 
 /-- An account that is no duplicate is a full one of the canonical bundle. -/
 private theorem canonical_full (bounds : AgaveTxBounds c ms sg ix) (j : Fin ms.length)
@@ -575,7 +583,8 @@ private theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecEx
           (commitIx c ms sg before) ∧
         before.cpiHandler mem inv = (0, mem') ∧
         Answered mem' inv (x.key spec.progSlot) (calledWith x spec v slot new) (commitIx c ms sg before)
-          (commitIx c ms sg done) := by
+          (commitIx c ms sg done) ∧
+        FundsKept mem mem' inv (ms.map (·.key)) c (commitIx c ms sg done) := by
   intro x
   cases passing : spec.passed with
   | none =>
@@ -622,7 +631,7 @@ private theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecEx
       exact List.pmap_eq_map (f := fun e : Fin ms.length × Bool × Bool =>
         (b.slotPtr e.1.val, (if e.2.1 then 1 else 0 : UInt8), (if e.2.2 then 1 else 0 : UInt8))) (H := here)
     rw [← views, ← metas] at wire
-    obtain ⟨mem', presents, accepted, answered⟩ := answered_of_tables (before := before) (done := done)
+    obtain ⟨mem', presents, accepted, answered, funds⟩ := answered_of_tables (before := before) (done := done)
       (program := x.key spec.progSlot) bounds Subtype.val (fun _ _ h => Subtype.ext h) n (fun i => i.2) (es := es)
       (prog := prog) writable rfl memory lens
       (fun a far => kept a (by omega)) (Nat.le_trans low room.2) (rightsW.1.trans privileges)
@@ -638,7 +647,7 @@ private theorem answered_of_spec {n : Nat} {α β : Type} {spec : BoundCpiSpecEx
       simp only [calledWith, passing, rest, all, PassedCall.allEntries, List.map_append, List.map_map]
       rfl
     rw [accounts] at presents answered
-    exact ⟨u.mem, _, _, presents, (wire.handler.trans handlerW) ▸ accepted, answered⟩
+    exact ⟨u.mem, _, _, presents, (wire.handler.trans handlerW) ▸ accepted, answered, funds⟩
 
 private theorem answered_congr {mem' : UInt64 → UInt8} {inv : CpiInvocation} {program : Pubkey}
     {accounts : List (Pubkey × Bool × Bool)} {c₁ d c' : Chain} (same : ∀ q, c'.accts q = d.accts q)
@@ -702,7 +711,7 @@ theorem accepted_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → 
         before.stackSp.toNat ∧ before.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
     rw [low, CallSigner.optReserve_ofSeeds]
     exact ⟨sized.room v' c.slot new', by decide⟩
-  obtain ⟨mem, inv, mem', presents, accepted, answered⟩ :=
+  obtain ⟨mem, inv, mem', presents, accepted, answered, -⟩ :=
     answered_of_spec (dirty := slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)) sized
       bounds count unique (dirty_writable bounds count _ writes_ fun i => (at_ i).2) (Or.inl none_) memory room
       privileges lens stepped
@@ -763,11 +772,90 @@ theorem accepted_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : P
       fun _ => rfl
     rw [low, top, group]
     exact ⟨by omega, by omega⟩
-  obtain ⟨mem, inv, mem', presents, accepted, answered⟩ :=
+  obtain ⟨mem, inv, mem', presents, accepted, answered, -⟩ :=
     answered_of_spec (dirty := slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)) sized bounds
       count unique (dirty_writable bounds count _ writes_ keys) (Or.inr ⟨_, rfl⟩) memory at_
       (privileges.trans privilegesAre) (lens.trans lensAre) stepped
   exact ⟨_, mem, inv, mem', wrote, presents, (handler.trans own) ▸ accepted, answered_congr agree answered⟩
+
+/-- How many lamports two accounts of a signed instruction can hold when it has made its call: less than twice what
+all its accounts held together before it. `accepts` is asked for only when the call is made. -/
+theorem signed_funds {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGate (Fin n)}
+    (h : UInt64 → VerifiedHandlerN k (Fin n) len α β) {call : BoundCpiSpecExt (Fin n) α β}
+    {when_ : α → UInt64 → β → Bool} {dupErr : UInt64} {owned : authority.seeds.prog = .program}
+    {unsigned : ∀ a slot b, call.signer a slot b = none} (safe : (h c.slot).toUpdateN.Safe)
+    (bound : (h c.slot).toUpdateN.Bounded) (sized : WellSized call) {st post : SvmState}
+    (bounds : AgaveTxBounds c ms sg ix) (same : st.mem = (serializeTx c ms sg ix pid).mem)
+    (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot) (none : st.cpiCalls = [])
+    (privilegesAre : st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges)
+    (lensAre : st.callerSlotOrigDataLens = (serializeTx c ms sg ix pid).callerSlotOrigDataLens)
+    (run : signedEntry authority h call when_ dupErr owned unsigned ACC_MEM_LO st = .ok () post)
+    (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat)
+    (count : n ≤ ms.length) {v : α} {new : β}
+    (read : (h c.slot).read.eval (trailingInputs c ms sg ix pid (prefixIndex n count) n) = .ok v)
+    (computed : ((h c.slot).compute v c.slot).eval = .ok new)
+    (accepts : when_ v c.slot new = true →
+      let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+      x.key call.progSlot = call.target.eval x ∧
+        ∀ c₁, Wrote c c₁ pid
+            (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) →
+          Accepts st.cpiHandler (call.target.eval x) (call.data v c.slot new).toBytes
+            (calledWith x call v c.slot new) c₁)
+    (fits : n < 2 ^ 64 := by decide) :
+    ∀ limit : Nat, (∀ ks : List Pubkey, ks.Nodup → (∀ q ∈ ks, q ∈ ms.map (·.key)) →
+        (ks.map fun q => (c.acctOrEmpty q).lamports.toNat).sum < limit) →
+      ∀ a ∈ ms.map (·.key), ∀ a' ∈ ms.map (·.key), a ≠ a' →
+        ((commitIx c ms sg post).acctOrEmpty a).lamports.toNat +
+          ((commitIx c ms sg post).acctOrEmpty a').lamports.toNat < 2 * limit := by
+  intro limit held a aIn a' a'In ne
+  obtain ⟨_, v', new', b, w, before, done, is, unique, full, -, -, -, -, read', computed', -, -, -, -, memory, low, -,
+    handler, -, privileges, lens, writes_, wrote, stepped, agree, -⟩ :=
+    signed_from h (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound bounds same stack now none
+      run fits
+  obtain rfl : v' = v := Except.ok.inj (read'.symm.trans read)
+  obtain rfl : new' = new := Except.ok.inj (computed'.symm.trans computed)
+  subst is
+  have here : ∀ q, (commitIx c ms sg post).acctOrEmpty q = (commitIx c ms sg done).acctOrEmpty q := fun q => by
+    unfold Chain.acctOrEmpty
+    rw [agree]
+  rw [here, here]
+  cases made : when_ v' c.slot new' with
+  | false =>
+    rw [made] at stepped
+    obtain rfl : before = done := by
+      cases stepped
+      rfl
+    rw [commitIx_lamports_of_data bounds memory, commitIx_lamports_of_data bounds memory]
+    have two := held [a, a'] (by simp [ne]) (fun q member => by
+      rcases List.mem_cons.mp member with rfl | later
+      · exact aIn
+      · rw [List.mem_singleton.mp later]
+        exact a'In)
+    simp only [List.map_cons, List.map_nil, List.sum_cons, List.sum_nil] at two
+    omega
+  | true =>
+    rw [made] at stepped
+    rw [ite_eq_left rfl] at stepped
+    unfold BoundCpiSpecExt.toAfterSigned at stepped
+    have keys : ∀ i, (canonical (ix := ix) (sg := sg) bounds pid).key (prefixIndex n count i) =
+        (trailingInputs c ms sg ix pid (prefixIndex n count) n).key i := fun _ => rfl
+    have at_ : STACK_MEM_LO.toNat + call.ixReserve.toNat +
+        (CallSigner.optReserve (some (.checked (authority.signer
+          (trailingInputs c ms sg ix pid (prefixIndex n count) n))))).toNat + call.reserve.toNat ≤
+          before.stackSp.toNat ∧ before.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
+      have top : (STACK_MEM_HI - 184).toNat = STACK_MEM_HI.toNat - 184 := by decide
+      have group : ∀ signer : PdaSigner (Fin n), (CallSigner.optReserve (some (.checked signer))).toNat = 160 :=
+        fun _ => rfl
+      rw [low, top, group]
+      exact ⟨by omega, by omega⟩
+    obtain ⟨mem, inv, mem', presents, accepted, -, funds⟩ :=
+      answered_of_spec (dirty := slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)) sized bounds
+        count unique (dirty_writable bounds count _ writes_ keys) (Or.inr ⟨_, rfl⟩) memory at_
+        (privileges.trans privilegesAre) (lens.trans lensAre) stepped
+    obtain ⟨program, takes⟩ := accepts made
+    obtain ⟨answer, again, -, writeback, -⟩ := takes _ wrote mem inv (program ▸ presents)
+    obtain rfl : answer = mem' := (Prod.mk.inj (again.symm.trans ((handler ▸ accepted)))).2
+    exact funds writeback limit held a aIn a' a'In ne
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 

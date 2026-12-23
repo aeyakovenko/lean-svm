@@ -270,15 +270,12 @@ theorem closes_meets (d : Attempt (dispatchRows closingRows Err.invalidInstructi
         Handler.CanCall d.inputs (authority.gate.key.get d.inputs :: d.sg) (forward.target.eval d.inputs) forward v
           d.c.slot new ∧
         Handler.PassedFits d.inputs forward ∧ d.CalleeAccepts { recordToClose d.c.slot with } forward v new)
-    (balances : ∀ post, Handler.signedEntry authority.gate recordToClose forward (fun a _ _ => a != 0)
-        Err.invalidAccountData rfl (fun _ _ _ => rfl) ACC_MEM_LO d.start = .ok () post →
-      ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key 2)).lamports.toNat +
-        ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key 0)).lamports.toNat < 2 ^ 64) : d.ok :=
+    (funds : d.LamportsFit) : d.ok :=
   d.meets_signed_closes recordToClose 0 2 rfl (List.Mem.head _) (recordToClose_safe d.c.slot)
     (recordToClose_bounded d.c.slot) forward_sized ⟨_, List.Mem.head _, rfl, rfl⟩
     ⟨_, List.Mem.tail _ (List.Mem.head _), rfl, rfl⟩ (show (0 : Fin 4) ≠ 2 by decide) (fun _ listed => nomatch listed)
     long met bounded
-    pda calls balances
+    pda calls funds
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslPassedTest."
 
