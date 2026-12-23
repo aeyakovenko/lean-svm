@@ -52,6 +52,13 @@ while :; do
   fi
   [ $list = 0 ] || exit 0
   if [ ${#build[@]} -gt 40 ] && [ $many = 0 ]; then echo "more than 40 modules: go on with --many"; exit 3; fi
+  # Is every Dsl module in one of the checker's lists? The test imports LeanSVM.Verify only so that Lake runs it again;
+  # without that import it takes a second.
+  surface=LeanSVM/Svm/CheckerSurfaceTest.lean
+  if [ -f $surface ]; then
+    nice -n 10 lake build LeanSVM.Svm.Checker
+    sed '/^import LeanSVM\.Verify$/d' $surface | lake env lean --stdin || { echo "see $surface"; exit 1; }
+  fi
   [ ${#build[@]} = 0 ] || nice -n 10 lake build --wfail "${build[@]}"
   git fetch -q origin
   [ "$(git rev-parse origin/main)" != "$main" ] || break
