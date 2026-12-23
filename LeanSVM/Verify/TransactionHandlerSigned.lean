@@ -78,6 +78,7 @@ theorem signed_from_with {k n : Nat} {len : UInt64} {α β : Type} {authority : 
         MemStackOr b.sPre before (dirtyData b (slotsListN k fun i => prefixIndex n count ((h
           (authority.signer x) c.slot).targets i))) ∧
         before.stackSp = STACK_MEM_HI - 184 ∧ before.cpiCalls = [] ∧ before.cpiHandler = st.cpiHandler ∧
+        before.linkedCalleeProgs = st.linkedCalleeProgs ∧
         before.callerProgramId = st.callerProgramId ∧ before.callerSlotPrivileges = st.callerSlotPrivileges ∧
         before.callerSlotOrigDataLens = st.callerSlotOrigDataLens ∧
         (∀ i, x.writable ((h (authority.signer x) c.slot).targets i) = true) ∧
@@ -100,11 +101,13 @@ theorem signed_from_with {k n : Nat} {len : UInt64} {α β : Type} {authority : 
     rw [only]
     exact record.calls.trans none
   refine ⟨count, v, new, b, w, before, done, is, unique, full, bounded, accepted, saw, sat, read, computed,
-    ne, fit, stores, fresh, memory, ?_, silent, ?_, ?_, ?_, ?_, writes_, wrote, stepped, agree, made⟩
+    ne, fit, stores, fresh, memory, ?_, silent, ?_, ?_, ?_, ?_, ?_, writes_, wrote, stepped, agree, made⟩
   · rw [only]
     exact sp
   · rw [only]
     exact handler
+  · rw [only]
+    exact record.linked
   · rw [only]
     exact caller
   · rw [only]
@@ -138,6 +141,7 @@ theorem signed_from {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGa
         MemStackOr b.sPre w (fun _ => False) ∧
         MemStackOr b.sPre before (dirtyData b (slotsListN k fun i => prefixIndex n count ((h c.slot).targets i))) ∧
         before.stackSp = STACK_MEM_HI - 184 ∧ before.cpiCalls = [] ∧ before.cpiHandler = st.cpiHandler ∧
+        before.linkedCalleeProgs = st.linkedCalleeProgs ∧
         before.callerProgramId = st.callerProgramId ∧ before.callerSlotPrivileges = st.callerSlotPrivileges ∧
         before.callerSlotOrigDataLens = st.callerSlotOrigDataLens ∧
         (∀ i, x.writable ((h c.slot).targets i) = true) ∧
@@ -183,7 +187,7 @@ theorem ran_signed_with {k n : Nat} {len : UInt64} {α β : Type} {authority : P
         (when_ v c.slot new = true → PassedFits x call) := by
   obtain ⟨st, post, same, stack, now, -, none, callerIs, privilegesAre, lensAre, -, -, -, run, rfl, recorded⟩ := success
   obtain ⟨count, v, new, b, w, before, done, is, unique, full, bounded, accepted, saw, sat, read, computed, ne,
-    fit, stores, fresh, memory, low, silent, -, caller, privileges, lens, -, wrote, stepped, agree, made⟩ :=
+    fit, stores, fresh, memory, low, silent, -, -, caller, privileges, lens, -, wrote, stepped, agree, made⟩ :=
     signed_from_with h (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound bounds same stack now none
       run fits
   refine ⟨count, v, new, saw, accepted, sat, read, computed, ne, ?_⟩
