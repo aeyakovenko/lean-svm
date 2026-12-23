@@ -41,7 +41,8 @@ theorem fits_put {size : Nat} {off v : UInt64} {next : LeanSVM.Writes} (h : off.
     · exact h
     · exact rest f hf
 
-/-- The definitions an entry has to unfold: all that `root` reaches and that the user or this library wrote. -/
+/-- The definitions an entry has to unfold: all that `root` reaches and that the user or this library wrote.
+    Other modules of `LeanSVM` are not looked into, except the one that declares `root` (a fixture). -/
 private partial def reached (env : Environment) (root : Name) : Array Name :=
   go #[root] {} #[]
 where
@@ -50,7 +51,7 @@ where
     | none => false
     | some i =>
       let m := env.header.moduleNames[i.toNat]!
-      [`Init, `Std, `Lean, `LeanSVM].contains m.getRoot
+      [`Init, `Std, `Lean, `LeanSVM].contains m.getRoot && env.getModuleIdxFor? root != some i
   go (work : Array Name) (seen : NameSet) (out : Array Name) : Array Name :=
     match work.back? with
     | none => out

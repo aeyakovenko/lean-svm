@@ -65,6 +65,11 @@ decreasing_by exact up h
   storeU64 run 16 s.c
   storeU64 run 24 s.d
 
+/-- `x`, hidden from the elaborator for the reason given at `saveState`: what a step computes. -/
+@[irreducible, inline] def hide {ρ : Type} (x : SolanaM ρ) : SolanaM ρ := x
+
+theorem hide_eq {ρ : Type} (x : SolanaM ρ) : hide x = x := by unfold hide; rfl
+
 /-! ### One passed account -/
 
 variable {n : Nat} {len : UInt64} {la lr : Nat} {α γ δ ρ : Type}
@@ -120,7 +125,7 @@ variable {n : Nat} {len : UInt64} {la lr : Nat} {α γ δ ρ : Type}
   let rec_ ← findRecord w acc first (← loadU64 data w.table.accId)
   let r ← w.step.row.run rec_
   let g ← (w.step.acc r).run data
-  let v ← (w.step.compute (← loadState run) g r).run
+  let v ← hide (w.step.compute (← loadState run) g r).run
   (w.step.accWords v).emit data (pure ())
   (w.step.recWords v).emit rec_ (pure ())
   if w.step.clear v then zeroWords rec_ 0 (w.table.size >>> 3)

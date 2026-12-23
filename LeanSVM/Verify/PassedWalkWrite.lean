@@ -102,7 +102,7 @@ theorem writeBody_ok (wf : w.WellFormed) {e : TrailEntry} {g : Walk.Done} {post 
   rw [loadState_block blk] at load
   cases load
   obtain ⟨v, s7, computed, tail7⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp tail6
-  rw [Scalar.valid] at computed
+  rw [hide_eq, Scalar.valid] at computed
   cases made : (w.step.compute g.state ((w.step.acc (w.step.row.eval (w.record (D h) k))).eval e.acct.data)
       (w.step.row.eval (w.record (D h) k))).eval with
   | error err =>
