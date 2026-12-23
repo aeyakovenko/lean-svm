@@ -65,7 +65,7 @@ private def metas : List TxAccMeta :=
 private def packet : ByteArray := ByteArray.mk #[2]
 
 private def entrypoint : Ptr → SolanaM Unit :=
-  Handler.signedEntry gate startEpoch mintRewards getClockSlot (fun due _ _ => due != 0)
+  Handler.signedEntry gate startEpoch mintRewards (fun due _ _ => due != 0)
 
 private def deployment : Deployment :=
   { progId := programId, entrypoint, isOffCurve := fun _ => False, isProgPda := fun _ => False,

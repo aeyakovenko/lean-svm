@@ -582,7 +582,7 @@ variable (g : UInt64 → VerifiedHandlerN k (Fin n) len α β) {authority : PdaG
 than those that signed the instruction. -/
 theorem met_signed_routed (routed : Routes entryPoint op
       (CheckedDispatch.exactly n
-      (Handler.signedEntry authority g call getClockSlot when_ dupErr owned unsigned) tooMany))
+      (Handler.signedEntry authority g call when_ dupErr owned unsigned) tooMany))
     (safe : (g d.c.slot).toUpdateN.Safe) (bound : (g d.c.slot).toUpdateN.Bounded) (sized : Handler.WellSized call)
     (ok : d.ok)
     (apart : ∀ i a slot b, authority.seeds.apartFrom ((g d.c.slot).targets i)
@@ -612,7 +612,7 @@ theorem met_signed_routed (routed : Routes entryPoint op
 /-- `met_signed_routed` behind a dispatch table. -/
 theorem met_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
     (member : (op, CheckedDispatch.exactly n
-      (Handler.signedEntry authority g call getClockSlot when_ dupErr owned unsigned) tooMany) ∈ rows)
+      (Handler.signedEntry authority g call when_ dupErr owned unsigned) tooMany) ∈ rows)
     (safe : (g d.c.slot).toUpdateN.Safe) (bound : (g d.c.slot).toUpdateN.Bounded) (sized : Handler.WellSized call)
     (ok : d.ok)
     (apart : ∀ i a slot b, authority.seeds.apartFrom ((g d.c.slot).targets i)
@@ -629,7 +629,7 @@ theorem met_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
 /-- `meets` for `Handler.signedEntry`. -/
 theorem meets_signed_routed (routed : Routes entryPoint op
       (CheckedDispatch.exactly n
-      (Handler.signedEntry authority g call getClockSlot when_ dupErr owned unsigned) tooMany))
+      (Handler.signedEntry authority g call when_ dupErr owned unsigned) tooMany))
     (safe : (g d.c.slot).toUpdateN.Safe) (bound : (g d.c.slot).toUpdateN.Bounded) (sized : Handler.WellSized call)
     (distinctSpec : ∀ p ∈ (g d.c.slot).distinct, p.1 ≠ p.2) (long : len.toNat ≤ d.ix.size)
     (met : d.Meets { g d.c.slot with }) (bounded : authority.bounded d.inputs)
@@ -652,7 +652,7 @@ theorem meets_signed_routed (routed : Routes entryPoint op
     exact distinct
   let dep : Deployment :=
     { progId := d.pid,
-      entrypoint := Handler.signedEntry authority g call getClockSlot when_ dupErr owned unsigned,
+      entrypoint := Handler.signedEntry authority g call when_ dupErr owned unsigned,
       isOffCurve := fun _ => False, isProgPda := fun _ => False, userSigns := fun _ => True,
       pdaSigns := fun _ => True }
   have works := Handler.works_signed g (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound sized dep
@@ -670,7 +670,7 @@ theorem meets_signed_routed (routed : Routes entryPoint op
 /-- `meets_signed_routed` behind a dispatch table. -/
 theorem meets_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
     (member : (op, CheckedDispatch.exactly n
-      (Handler.signedEntry authority g call getClockSlot when_ dupErr owned unsigned) tooMany) ∈ rows)
+      (Handler.signedEntry authority g call when_ dupErr owned unsigned) tooMany) ∈ rows)
     (safe : (g d.c.slot).toUpdateN.Safe) (bound : (g d.c.slot).toUpdateN.Bounded) (sized : Handler.WellSized call)
     (distinctSpec : ∀ p ∈ (g d.c.slot).distinct, p.1 ≠ p.2) (long : len.toNat ≤ d.ix.size)
     (met : d.Meets { g d.c.slot with }) (bounded : authority.bounded d.inputs)

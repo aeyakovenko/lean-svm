@@ -246,7 +246,7 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
     {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : ReturnData}
     (policy : CpiPolicyNested d.progId cpi) (unlinked : PinnedUnlinked linked)
     (entryIs : d.entrypoint ACC_MEM_LO (start c ms sg ix d.progId cpi linked returns) =
-      signedEntry authority h call getClockSlot when_ dupErr owned unsigned ACC_MEM_LO
+      signedEntry authority h call when_ dupErr owned unsigned ACC_MEM_LO
         (start c ms sg ix d.progId cpi linked returns))
     (signed : ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg) (bounds : AgaveTxBounds c ms sg ix)
     (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.toNat ≤ ix.size)
@@ -281,7 +281,7 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
     ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
       Called x (if when_ v c.slot new then some call else none) v c.slot new calls ∧
       WroteBut c c' d.progId writes (passedTo x (if when_ v c.slot new then some call else none) v c.slot new) ∧
-      ∃ post, signedEntry authority h call getClockSlot when_ dupErr owned unsigned ACC_MEM_LO
+      ∃ post, signedEntry authority h call when_ dupErr owned unsigned ACC_MEM_LO
           (start c ms sg ix d.progId cpi linked returns) = .ok () post ∧
         post.cpiCalls = calls ∧ c' = commitIx c ms sg post := by
   intro x writes
@@ -373,14 +373,14 @@ theorem works_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaG
       · rw [only, shape]
         exact record.dataLens
   obtain ⟨last, ran_, sameCalls, -⟩ := finish done stepped
-  have run : signedEntry authority h call getClockSlot when_ dupErr owned unsigned ACC_MEM_LO st = .ok () last := by
+  have run : signedEntry authority h call when_ dupErr owned unsigned ACC_MEM_LO st = .ok () last := by
     unfold signedEntry
     rw [withPrefixTrailing_run n dupErr _ b valid count full]
     unfold runWithSigner runWithPda
     refine (CheckedDispatch.bind_ok checked).trans ?_
     refine (CheckedDispatch.bind_ok clock.run).trans ?_
     exact ran_
-  have ran : RanCalling (signedEntry authority h call getClockSlot when_ dupErr owned unsigned) c ms sg ix d.progId
+  have ran : RanCalling (signedEntry authority h call when_ dupErr owned unsigned) c ms sg ix d.progId
       (commitIx c ms sg last) last.cpiCalls :=
     ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, rfl⟩
   obtain ⟨count', v', new', -, -, -, read', computed', -, called, -, others, -⟩ :=

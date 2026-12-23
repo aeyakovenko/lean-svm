@@ -23,11 +23,11 @@ After the writes, make `call`, signed for `authority`, if `when_` holds. The add
 address for the seeds and the stored bump, without the search). The seeds must be for the running program (`_owned`),
 and `call` names no signer itself (`_unsigned`). Accounts after the `n` can only be read. -/
 @[inline, dsl_unroll] def signedEntry {k n : Nat} {len : UInt64} {α β : Type} (authority : PdaGate (Fin n))
-    (h : UInt64 → VerifiedHandlerN k (Fin n) len α β) (call : BoundCpiSpecExt (Fin n) α β) (clock : SolanaM UInt64)
+    (h : UInt64 → VerifiedHandlerN k (Fin n) len α β) (call : BoundCpiSpecExt (Fin n) α β)
     (when_ : α → UInt64 → β → Bool := fun _ _ _ => true) (dupErr : UInt64 := Err.invalidAccountData)
     (_owned : authority.seeds.prog = .program := by rfl)
     (_unsigned : ∀ a slot b, call.signer a slot b = none := by exact fun _ _ _ => rfl) (input : Ptr) : SolanaM Unit :=
-  withPrefixTrailing n input dupErr fun cur => runWithSigner authority (fun signer p => clock >>= fun now =>
+  withPrefixTrailing n input dupErr fun cur => runWithSigner authority (fun signer p => slotNow >>= fun now =>
     ({ h now with
         after := fun a slot b p => if when_ a slot b then call.toAfterSigned signer a slot b p else pure () } :
       Handler k (Fin n) len α β).run (pure now) p) cur _owned

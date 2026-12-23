@@ -66,7 +66,7 @@ def depositEntry (input : Ptr) : SolanaM Unit :=
     PdaSpecN.withOpt]
     (deposit.entry getClockSlot Err.invalidAccountData input)
 def withdrawEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (Handler.signedEntry vaultAuthority withdraw transfer Handler.slotNow (input := input))
+  unroll_entry (Handler.signedEntry vaultAuthority withdraw transfer (input := input))
 
 def rows : OpcodeRows := [(0, depositEntry), (1, withdrawEntry)]
 
@@ -102,7 +102,7 @@ private theorem depositEntry_eq : depositEntry = deposit.entry getClockSlot :=
   funext fun _ => DslEvent.verifiedBody_eq _ _
 
 private theorem withdrawEntry_eq : withdrawEntry = fun input =>
-    Handler.signedEntry vaultAuthority withdraw transfer getClockSlot (input := input) :=
+    Handler.signedEntry vaultAuthority withdraw transfer (input := input) :=
   funext fun _ => DslEvent.verifiedBody_eq _ _
 
 private theorem deposit_safe : deposit.toCpiUpdate2.Safe := by dsl_safe deposit

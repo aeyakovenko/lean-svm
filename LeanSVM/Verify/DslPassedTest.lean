@@ -140,7 +140,7 @@ theorem forwarded {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : 
 /-! ### The signed call -/
 
 def signedForward (input : Ptr) : SolanaM Unit :=
-  unroll_entry (Handler.signedEntry authority.gate record forward Handler.slotNow (fun a _ _ => a != 0)
+  unroll_entry (Handler.signedEntry authority.gate record forward (fun a _ _ => a != 0)
     (input := input))
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
@@ -150,9 +150,9 @@ def signedForward (input : Ptr) : SolanaM Unit :=
     IO.println s!"[STRICT-CERT OK] passed, signed: insns={res.insnCount}"
   | .error err => throwError "does not certify: {err}"
 
-/-- The compiled entry is the one the theorem is about: it writes `Handler.slotNow`, the clock that certifies. -/
+/-- The compiled entry is the one the theorem is about. -/
 theorem signedForward_eq : signedForward = fun input =>
-    Handler.signedEntry authority.gate record forward getClockSlot (fun a _ _ => a != 0) (input := input) :=
+    Handler.signedEntry authority.gate record forward (fun a _ _ => a != 0) (input := input) :=
   funext fun _ => DslEvent.verifiedBody_eq _ _
 
 /-- The same for the signed call: the address of the record is the second account, it is the only key made to sign

@@ -595,7 +595,7 @@ theorem accepted_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : P
     {unsigned : ∀ a slot b, call.signer a slot b = none} (safe : (h c.slot).toUpdateN.Safe)
     (bound : (h c.slot).toUpdateN.Bounded) (sized : WellSized call)
     {calls : List CpiCall} {cpi : VerifyCpiHandler} (bounds : AgaveTxBounds c ms sg ix)
-    (success : RanWith cpi (signedEntry authority h call getClockSlot when_ dupErr owned unsigned) c ms sg ix pid c'
+    (success : RanWith cpi (signedEntry authority h call when_ dupErr owned unsigned) c ms sg ix pid c'
       calls)
     (apart : ∀ i a slot b, authority.seeds.apartFrom ((h c.slot).targets i)
       (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)

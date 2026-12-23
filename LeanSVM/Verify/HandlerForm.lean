@@ -53,8 +53,9 @@ structure ClockNow where
   let unixTime ← rawLoadU64 (buf + 32)
   pure ⟨slot, unixTime⟩
 
-/-- The slot of the clock, as the `clock` of an entry that checks an address. It is a function of its own in the
-compiled program: the clock read next to an address check does not certify when it is inlined (`lean-svm#198`). -/
+/-- The slot of the clock, for the entries that check an address (`signedEntry`, `createEntry`). It is a function of its
+own in the compiled program: the clock read next to an address check does not certify when it is inlined
+(`lean-svm#198`). -/
 @[noinline] def slotNow : SolanaM UInt64 := getClockSlot
 
 /-- `entry` for a handler whose checks need the unix time, such as the age of a price. Declare it with

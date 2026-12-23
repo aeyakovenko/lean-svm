@@ -61,7 +61,7 @@ theorem signed_from {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGa
     (bound : (h c.slot).toUpdateN.Bounded) {st post : SvmState} (bounds : AgaveTxBounds c ms sg ix)
     (same : st.mem = (serializeTx c ms sg ix pid).mem) (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot)
     (none : st.cpiCalls = [])
-    (run : signedEntry authority h call getClockSlot when_ dupErr owned unsigned ACC_MEM_LO st = .ok () post)
+    (run : signedEntry authority h call when_ dupErr owned unsigned ACC_MEM_LO st = .ok () post)
     (fits : n < 2 ^ 64 := by decide) :
     ∃ count : n ≤ ms.length,
       let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
@@ -165,7 +165,7 @@ theorem ran_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGat
     {unsigned : ∀ a slot b, call.signer a slot b = none} (safe : (h c.slot).toUpdateN.Safe)
     (bound : (h c.slot).toUpdateN.Bounded) (sized : WellSized call)
     {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
-    (success : RanCalling (signedEntry authority h call getClockSlot when_ dupErr owned unsigned) c ms sg ix pid c'
+    (success : RanCalling (signedEntry authority h call when_ dupErr owned unsigned) c ms sg ix pid c'
       calls)
     (apart : ∀ i a slot b, authority.seeds.apartFrom ((h c.slot).targets i)
       (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)

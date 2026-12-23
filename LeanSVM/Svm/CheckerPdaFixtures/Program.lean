@@ -21,7 +21,7 @@ def changeVoteEntry (input : Ptr) : SolanaM Unit :=
   unroll_entry (entryWithPda 3 (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ => changeVote.run noClock) input)
 
 def giveEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (Handler.signedEntry treasury give giveOne noClock (input := input))
+  unroll_entry (Handler.signedEntry treasury give giveOne (input := input))
 
 /-- `voteEntry` as the program `pid`. Anyone may sign, but nobody has a private key for `record`. -/
 def voteProgram (pid record : Pubkey) : Deployment :=
@@ -36,6 +36,6 @@ def EntriesCheckFirst : Prop :=
   (∀ input, voteEntry input = entryWithPda 3 voteRecord (fun bump => (castVote bump).run noClock) input) ∧
   (∀ input, changeVoteEntry input =
     entryWithPda 3 (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ => changeVote.run noClock) input) ∧
-  ∀ input, giveEntry input = Handler.signedEntry treasury give giveOne noClock (input := input)
+  ∀ input, giveEntry input = Handler.signedEntry treasury give giveOne (input := input)
 
 end LeanSVM.Svm.CheckerPdaFixtures.Program

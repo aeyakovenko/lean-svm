@@ -41,12 +41,12 @@ def sendRewards : BoundCpiSpecExt (Fin 5) UInt64 Unit :=
   event := fun due slot _ => ⟨9, due, slot, 0, 0⟩
 
 def startEpochEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (Handler.signedEntry authority startEpoch sendRewards Handler.slotNow (fun due _ _ => due != 0)
+  unroll_entry (Handler.signedEntry authority startEpoch sendRewards (fun due _ _ => due != 0)
     (input := input))
 
 /-- The same with the stored bump: no search. -/
 def storedBumpEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (Handler.signedEntry (authority.storedBump 0 24) startEpoch sendRewards Handler.slotNow
+  unroll_entry (Handler.signedEntry (authority.storedBump 0 24) startEpoch sendRewards
     (fun due _ _ => due != 0)
     (input := input))
 
@@ -103,7 +103,7 @@ input : Ptr
 -/
 #guard_msgs in
 example (input : Ptr) : SolanaM Unit :=
-  Handler.signedEntry foreign startEpoch sendRewards getClockSlot (input := input)
+  Handler.signedEntry foreign startEpoch sendRewards (input := input)
 
 /-- A call that names seeds of its own, which nobody checked. -/
 def ownSeeds : BoundCpiSpecExt (Fin 5) UInt64 Unit :=
@@ -114,11 +114,11 @@ theorem ownSeeds_not_unsigned : ¬ ∀ a slot b, ownSeeds.signer a slot b = none
 variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey} {calls : List CpiCall}
 
 private theorem startEpochEntry_eq : startEpochEntry = fun input =>
-    Handler.signedEntry authority startEpoch sendRewards getClockSlot (fun due _ _ => due != 0) (input := input) :=
+    Handler.signedEntry authority startEpoch sendRewards (fun due _ _ => due != 0) (input := input) :=
   funext fun _ => DslEvent.verifiedBody_eq _ _
 
 private theorem storedBumpEntry_eq : storedBumpEntry = fun input =>
-    Handler.signedEntry (authority.storedBump 0 24) startEpoch sendRewards getClockSlot (fun due _ _ => due != 0)
+    Handler.signedEntry (authority.storedBump 0 24) startEpoch sendRewards (fun due _ _ => due != 0)
       (input := input) :=
   funext fun _ => DslEvent.verifiedBody_eq _ _
 
