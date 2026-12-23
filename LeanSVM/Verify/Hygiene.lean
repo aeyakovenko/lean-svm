@@ -326,6 +326,9 @@ private partial def hasBindingConstraint (fv : FVarId) (e : Expr)
       return !(← trivialInWitness fv e)
     | _ => return false
 
+/-- How a finding of the rule that `reviewed` can waive is named. -/
+private def unconstrainedRule : String := "UNCONSTRAINED existential binder"
+
 /-- Walk a proposition under binders and collect warnings for suspicious existentials. -/
 private partial def scanExpr (thmName : Name) (e : Expr) (fuel : Nat := 8)
     (seen : Std.HashSet Name := {}) : MetaM (Array String) := do
@@ -377,10 +380,12 @@ private partial def scanExpr (thmName : Name) (e : Expr) (fuel : Nat := 8)
         return warns ++ (← scanExpr thmName dom fuel seen) ++ (← scanExpr thmName instBody fuel seen)
       if !containsFVar fv instBody then
         warns := warns.push s!"{thmName}: UNUSED existential binder `{n}`"
-      else if !(← hasBindingConstraint fv instBody 8 {}) then
-        warns := warns.push s!"{thmName}: UNCONSTRAINED existential binder `{n}` (no binding relation)"
-      else if ← trivialInWitness fv instBody then
-        warns := warns.push s!"{thmName}: TAUTOLOGICAL existential binder `{n}` (body holds for all values)"
+      else
+        -- Two separate checks: a `reviewed` name drops the first, never the second.
+        if !(← hasBindingConstraint fv instBody 8 {}) then
+          warns := warns.push s!"{thmName}: {unconstrainedRule} `{n}` (no binding relation)"
+        if ← trivialInWitness fv instBody then
+          warns := warns.push s!"{thmName}: TAUTOLOGICAL existential binder `{n}` (body holds for all values)"
       return warns ++ (← scanExpr thmName instBody fuel seen)
   | _ =>
     if let some (body, seen) ← unfoldProp? e fuel seen then
@@ -478,7 +483,8 @@ private def auditAxioms (env : Environment) (root : Name) (clean : Std.HashSet N
 
 /-- Audit all prefixes with one constant fold and one shared clean dependency cache: over the current
     module's own constants (`env.constants.map₂`) when `localOnly`, else over the whole environment. -/
-private def auditPrefixes (localOnly : Bool) (prefixes : List String) (allowEmpty : Bool) : MetaM Unit := do
+private def auditPrefixes (localOnly : Bool) (prefixes : List String) (allowEmpty : Bool)
+    (reviewed : List Name := []) : MetaM Unit := do
   let env := (← getEnv).setExporting false
   let prefixes := prefixes.toArray
   let init := Array.replicate prefixes.size (#[] : Array (Name × Name × Expr))
@@ -494,6 +500,8 @@ private def auditPrefixes (localOnly : Bool) (prefixes : List String) (allowEmpt
       return buckets
   let buckets := if localOnly then env.constants.map₂.foldl step init else env.constants.fold step init
   let mut clean : Std.HashSet Name := {}
+  -- The `reviewed` names that did have a finding to waive.
+  let mut waived : NameSet := {}
   for i in [:prefixes.size] do
     let nsPrefix := prefixes[i]!
     let bucket := buckets[i]!
@@ -508,19 +516,33 @@ private def auditPrefixes (localOnly : Bool) (prefixes : List String) (allowEmpt
       let hb ← IO.getNumHeartbeats
       let w ← withTheReader Core.Context (fun c => { c with initHeartbeats := hb })
         (scanStatement userName type)
-      issues := issues ++ w
+      if reviewed.contains userName then
+        let (skip, keep) := w.partition fun msg => (msg.splitOn s!": {unconstrainedRule} ").length > 1
+        if !skip.isEmpty then waived := waived.insert userName
+        issues := issues ++ keep
+      else
+        issues := issues ++ w
     if checked == 0 && !allowEmpty then
       throwError (s!"Statement hygiene audit: 0 theorems matched prefix `{nsPrefix}` " ++
         "(stale/empty namespace? pass allowEmpty := true to silence).")
     if !issues.isEmpty then
       throwError ("Statement hygiene / axiom audit FAILED:\n" ++ String.intercalate "\n" issues.toList)
     IO.println (s!"[Hygiene & Axiom Audit PASSED] {checked} theorems under `{nsPrefix}`: " ++
-      "0 unconstrained existentials, strictly [propext, Classical.choice, Quot.sound].")
+      (if reviewed.isEmpty then "0 unconstrained existentials" else
+        "no unconstrained existential outside the reviewed names") ++
+      ", strictly [propext, Classical.choice, Quot.sound].")
+  let stale := reviewed.filter (!waived.contains ·)
+  if !stale.isEmpty then
+    throwError (s!"Statement hygiene audit: reviewed names {stale} have no unconstrained existential under " ++
+      s!"{prefixes.toList} (stale or misspelled): remove them.")
+  if !reviewed.isEmpty then
+    IO.println s!"[Hygiene] unconstrained-existential rule waived for reviewed names: {reviewed}"
 
 /-- Audit all prefixes with one environment fold and one shared clean dependency cache.
     Prefix order, overlapping prefixes, private user names, and diagnostics follow `auditNamespace`. -/
-def auditNamespaces (prefixes : List String) (allowEmpty : Bool := false) : MetaM Unit :=
-  auditPrefixes false prefixes allowEmpty
+def auditNamespaces (prefixes : List String) (allowEmpty : Bool := false) (reviewed : List Name := []) :
+    MetaM Unit :=
+  auditPrefixes false prefixes allowEmpty reviewed
 
 /-- `auditNamespace` restricted to theorems declared in the current module: folds only the module-local
     constants, never the imported environment. Theorems under `nsPrefix` from imported modules are NOT
@@ -530,9 +552,14 @@ def auditCurrentModule (nsPrefix : String) (allowEmpty : Bool := false) : MetaM 
 
 /-- Audit every `thmInfo` constant (public AND private) whose user name starts with `nsPrefix`
     for vacuous/unused existentials AND non-standard axioms (outside the three standard axioms).
-    Throws an error if any violation is found. -/
-def auditNamespace (nsPrefix : String) (allowEmpty : Bool := false) : MetaM Unit :=
-  auditNamespaces [nsPrefix] allowEmpty
+    Throws an error if any violation is found.
+
+    `reviewed` lists theorems (by user name) that a person has checked: their witnesses are constrained, in a way
+    the unconstrained-existential rule cannot see (for example only through a recursive definition, or under
+    `∀ j < n`). That one rule is skipped for them; axioms and all other rules still apply. A listed name without
+    such a finding is an error, so the list cannot go stale. Say at the call why each witness is constrained. -/
+def auditNamespace (nsPrefix : String) (allowEmpty : Bool := false) (reviewed : List Name := []) : MetaM Unit :=
+  auditNamespaces [nsPrefix] allowEmpty reviewed
 
 /-! ### 2. Witness-Structure Field-Linkage Audit (`auditRecordLinkage` & `auditWitnessStructures`) -/
 
@@ -910,6 +937,27 @@ private def expectAccepted (label : String) (stx : Syntax) : TermElabM Unit := d
     auditNamespaces ["LeanSVM.Verify.Hygiene.BatchTest.Empty."] (allowEmpty := true)
     auditCurrentModule "LeanSVM.Verify.Hygiene.BatchTest.Clean."
     expectFailure (auditCurrentModule ·) "LeanSVM.Verify.Hygiene.BatchTest.BadAxiom." "DISALLOWED AXIOMS [sorryAx]"
+    -- `reviewed` waives the unconstrained-existential rule for the named theorem, and nothing else.
+    let addWitness (name : Name) (stx proof : Syntax) : TermElabM Unit := do
+      let type ← elabTerm stx none
+      let value ← elabTerm proof (some type)
+      synthesizeSyntheticMVarsNoPostponing
+      addTheorem name (← instantiateMVars type) (← instantiateMVars value)
+    let loose ← `(∃ x : Nat, x ≠ 0)
+    let looseProof ← `(Exists.intro 1 (Nat.noConfusion))
+    for name in [`Reviewed.listed, `Reviewed.other, `OnlyListed.listed] do
+      addWitness (base ++ name) loose looseProof
+    addWitness (base ++ `AlsoTrivial.listed) (← `(∃ x : Nat, x ≠ 0 ∧ (∃ y : Nat, y = y)))
+      (← `(⟨1, Nat.noConfusion, 0, rfl⟩))
+    let listed (names : List Name) (ns : String) : MetaM Unit := auditNamespace ns (reviewed := names)
+    let pre (ns : String) := s!"LeanSVM.Verify.Hygiene.BatchTest.{ns}."
+    listed [base ++ `OnlyListed.listed] (pre "OnlyListed")
+    expectFailure (listed [base ++ `Reviewed.listed]) (pre "Reviewed") "Reviewed.other: UNCONSTRAINED existential"
+    expectFailure (listed [base ++ `Clean.first]) (pre "Clean") "stale or misspelled"
+    expectFailure (listed [base ++ `Clean.missing]) (pre "Clean") "stale or misspelled"
+    expectFailure (listed [base ++ `BadAxiom.first]) (pre "BadAxiom") "DISALLOWED AXIOMS [sorryAx]"
+    expectFailure (listed [base ++ `AlsoTrivial.listed]) (pre "AlsoTrivial")
+      "TAUTOLOGICAL existential binder"
     -- Imported theorems are never scanned, so an imported-only prefix must match nothing.
     expectFailure (auditCurrentModule ·) "Nat.add_comm" "0 theorems matched prefix"
     let custom := base ++ `custom
