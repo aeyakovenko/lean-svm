@@ -1,4 +1,4 @@
-import LeanSVM.Verify.PassedWalkRan
+import LeanSVM.Verify.PassedWalkWorks
 import LeanSVM.Verify.PromiseHandler
 
 /-!
@@ -17,6 +17,16 @@ namespace Attempt
 variable {entry : Ptr → SolanaM Unit} {op : UInt8} {n : Nat} (d : Attempt entry op n)
 
 /-- The entries that start at position `n` are the passed accounts, as they were before the call. -/
+theorem row_start {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {run : Ptr → SolanaM Unit}
+    (table : entry = CheckedDispatch.dispatchRows rows bad) (member : (op, run) ∈ rows)
+    (unique : (rows.map Prod.fst).Nodup := by decide) : entry ACC_MEM_LO d.start = run ACC_MEM_LO d.start := by
+  refine (congrArg (fun f => f ACC_MEM_LO d.start) table).trans ?_
+  have listed : (byteArrayRead d.ix 0, run) ∈ rows := by
+    rw [d.opcode.2]
+    exact member
+  exact Handler.dispatchRows_run (cpi := d.cpi) (linked := d.linked) (returns := d.returns) d.fits d.opcode.1
+    listed unique
+
 theorem trailing_passed {R : Type} (read : ByteArray → R) :
     (trailingEntries d.c d.metas d.sg n).map (fun e => (e.key, e.acct)) =
       (d.passed read).map (fun a => (a.key, a.old)) := by
@@ -288,6 +298,16 @@ theorem attempt_passed (wf : w.WellFormed) (d : Attempt entry op n)
   change d.after.acctOrEmpty m.key = _
   rw [after, committed, fields]
   rfl
+
+/-- The converse of `attempt`: the call succeeds when `eval` does. `runs` says that the program runs this walk on
+this call (`d.row_start` with a dispatch table). -/
+theorem attempt_ok (wf : w.WellFormed) (d : Attempt entry op n)
+    (runs : entry ACC_MEM_LO d.start = w.entry getClockSlot ACC_MEM_LO d.start)
+    (unique : ((d.metas.take n).map TxAccMeta.key).Nodup) {out : List (Pubkey × Contract.Words)}
+    (evaluated : w.eval (trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n d.enough) n) d.c.slot = .ok out) :
+    d.ok := by
+  obtain ⟨post, succeeds, -⟩ := entry_runs wf d.fits d.enough unique (st := d.start) rfl rfl rfl evaluated
+  exact ⟨post, runs.trans succeeds⟩
 
 end PassedWalk.Walk
 end LeanSVM.Verify
