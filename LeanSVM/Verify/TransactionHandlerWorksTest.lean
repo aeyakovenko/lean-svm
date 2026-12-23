@@ -1,4 +1,4 @@
-import LeanSVM.Verify.TransactionHandlerWorks
+import LeanSVM.Verify.TransactionHandlerCall
 
 /-!
 `Handler.works_of_call_step` is not vacuous for a program that is neither System nor SPL Token: a handler that calls
@@ -254,6 +254,53 @@ theorem works : ∃ made c', EntryStep deployment start (.ours metas [] packet [
     deployment (cpi := callee) (linked := []) (returns := fun _ _ => none) (callee_policy _) unlinked_nil rfl signed
     bounds count (by decide) (by decide) (v := ()) (new := ()) (fun _ no => nomatch no) (fun _ no => nomatch no) rfl
     rfl (fun _ => call_step)
+  obtain ⟨calls, c', step, called, -⟩ := done
+  obtain ⟨made, one, -⟩ := called
+  exact ⟨made, c', one ▸ step⟩
+
+/-- The same callee accepts this call, whatever the chain: the premise `works_call` asks for can be met. -/
+private theorem callee_accepts (c : Chain) : Accepts callee calleeId [7] [] c := by
+  intro mem inv shown
+  have length : inv.dataLen.toNat = 1 := by
+    have size : ∀ (n : Nat) (q : Ptr), (memReadBytes mem q n).length = n := fun n => by
+      induction n with
+      | zero => exact fun _ => rfl
+      | succ n ih => exact fun q => congrArg (· + 1) (ih (q + 1))
+    exact (size _ _).symm.trans (congrArg List.length shown.data)
+  have one : inv.dataLen = 1 := UInt64.toNat_inj.mp length
+  have byte : mem inv.dataPtr = 7 := by
+    have := shown.data
+    rw [length] at this
+    exact (List.cons.inj this).1
+  have none_ : inv.infos = [] := List.map_eq_nil_iff.mp shown.infos
+  have active : cpiActiveInfos mem inv = [] := by
+    unfold cpiActiveInfos
+    rw [none_]
+    rfl
+  refine ⟨mem, ite_eq_left ⟨shown.program, one, byte, none_⟩, ?_, ?_, ?_⟩
+  · rw [active]
+    rfl
+  · unfold cpiCommittedWritebackOk
+    rw [active]
+    simp [cpiLamportsSumDedup]
+  · rw [active]
+    exact Nat.zero_le _
+
+/-- `works` again, from `works_call`: no premise about the call step. -/
+theorem works_from_accepts : ∃ made c', EntryStep deployment start (.ours metas [] packet [made]) c' := by
+  have signed : ExtendedSignerOk deployment.isOffCurve deployment.userSigns deployment.pdaSigns [] :=
+    fun _ no => nomatch no
+  have done := Handler.works_call (c := start) (ms := metas) (sg := []) (ix := packet) ping
+    (fun _ _ _ _ => by
+      refine ⟨?_, fun i => i.elim0⟩
+      exact fun i => i.elim0)
+    ((ping start.slot).toVerifiedHandlerN.bounded (fun _ no => nomatch no) (fun _ _ _ _ => trivial))
+    (spec := pingCall) (when_ := fun _ _ _ => true) sized (fun _ _ _ _ => rfl) (program := calleeId) rfl
+    (fun _ _ _ => rfl) (dupErr := 1) deployment (cpi := callee) (linked := []) (returns := fun _ _ => none)
+    (callee_policy _) unlinked_nil rfl signed bounds count (by decide) (by decide) (v := ()) (new := ())
+    (fun _ no => nomatch no) (fun _ no => nomatch no) rfl rfl
+    (fun _ => ⟨by decide +kernel, List.nodup_nil, fun _ no => (nomatch no), fun _ no => (nomatch no)⟩)
+    (fun _ c₁ _ => callee_accepts c₁)
   obtain ⟨calls, c', step, called, -⟩ := done
   obtain ⟨made, one, -⟩ := called
   exact ⟨made, c', one ▸ step⟩
