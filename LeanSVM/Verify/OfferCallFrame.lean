@@ -72,6 +72,8 @@ structure Fits (room : Nat) : Prop where
   tag : ∀ off v, h.reads.market.tag = some (off, v) → off.toNat + 4 ≤ h.reads.market.minSize.toNat
   refsIn : ∀ r ∈ h.reads.backRefs, r.1.toNat + 32 ≤ h.reads.market.minSize.toNat
   stack : stackSize h + room ≤ 4096
+  -- `work` of `askBody` may write one offer past the last place, before the count is checked
+  spare : h.asks.offerSize ≤ lr + room
   taker : TableFits h h.reads.taker
   maker : TableFits h h.reads.maker
   tables : h.reads.taker.acc ≠ h.reads.maker.acc ∧ h.reads.taker.acc ≠ h.asks.answers ∧

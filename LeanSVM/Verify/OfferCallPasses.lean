@@ -41,7 +41,8 @@ variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {
 /-- From the ask loop to the call. -/
 theorem ask_pass {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit}
     {call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit} {room : Nat} (fits : Fits h room)
-    (isLoop : Loop (askBody h) ask) (need : Ask.Needs h C) (most : C.x.rest.length ≤ h.reads.max)
+    {work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit} (works : Ask.AskWorks h room work)
+    (isLoop : Loop (askBody h work) ask) (need : Ask.Needs h C) (most : C.x.rest.length ≤ h.reads.max)
     {a : α} {slot : UInt64} {s : SvmState} (rep : AskRep h C room s s ⟨⟨a, [], h.asks.start a slot⟩, 0, 0, 0⟩)
     (cl : Ask.Clean h C s) {cur : Query.Cursor (Fin n)} (start : cur.rest.start = C.b.slotPtr n)
     (taker maker : UInt64) :
@@ -54,7 +55,7 @@ theorem ask_pass {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UIn
     | .error _ => ∃ code s', afterSetup h ask step top call slot a cur taker maker (C.table h.reads.taker)
           (C.table h.reads.maker) C.run s = .err code s' := by
   have sixteen : C.x.rest.length ≤ 16 := Nat.le_trans most fits.most
-  have loop := Ask.loop h C need room 0 ask s s _ isLoop fits (Nat.zero_le _) most rep cl
+  have loop := Ask.loop h C need room 0 ask s s _ work works isLoop fits (Nat.zero_le _) most rep cl
   rw [List.drop_zero, Nat.add_zero] at loop
   cases fold : C.x.rest.zipIdx.foldlM (askStep h C) ⟨⟨a, [], h.asks.start a slot⟩, 0, 0, 0⟩ with
   | error e =>

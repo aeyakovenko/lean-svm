@@ -20,6 +20,7 @@ variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ 
 /-- What an instance shows about its constants, its loops and its call. `reserve` is the stack that the call takes. -/
 structure Compiled (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit)
     (call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit) (room : Nat) (reserve : UInt64)
+    (askWork : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit)
     (work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ) : Prop where
   fits : Fits h room
   readBounded : ∀ x : Query.Inputs (Fin n), len.toNat ≤ x.ix.size →
@@ -27,9 +28,10 @@ structure Compiled (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → U
   /-- `read` checks that the quoter owns the answer account. -/
   quoterOwns : ∀ x a, (guardedRead h.reads.specs Err.invalidAccountData h.reads.distinct h.reads.read).eval x = .ok a →
     (x.acct h.asks.answers).owner = x.key h.asks.program
-  askIs : Loop (askBody h) ask
+  askIs : Loop (askBody h askWork) ask
   stepIs : Loop (stepBody h work) step
   topIs : ∀ u, h.atEnd.topUp = some u → Loop (topBody u h) top
+  askWorks : Ask.AskWorks h room askWork
   works : Rep.Works h room work
   callIs : Send.CallIs h reserve call
   reserveAligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve
@@ -204,6 +206,7 @@ theorem ended_replied (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.leng
 
 variable {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit}
   {call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit} {room : Nat} {reserve : UInt64}
+  {askWork : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit}
   {work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ}
 
 /-- Where `main` puts its frame. -/
@@ -211,7 +214,7 @@ def frameAt (room : Nat) : Ptr :=
   STACK_MEM_HI - 40 - ((UInt64.ofNat (stackSize h + room) + 7) &&& 0xFFFFFFFFFFFFFFF8)
 
 /-- `main` up to the call, when the first checks pass. -/
-theorem to_call (k : Compiled h ask step top call room reserve work) (bounds : AgaveTxBounds c ms sg ix)
+theorem to_call (k : Compiled h ask step top call room reserve askWork work) (bounds : AgaveTxBounds c ms sg ix)
     (count : n ≤ ms.length)
     (full : ∀ j : Fin n, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (prefixIndex n count j) = true)
     (long : len.toNat ≤ ix.size) {st : SvmState} (same : st.mem = (serializeTx c ms sg ix pid).mem)
@@ -237,7 +240,7 @@ theorem to_call (k : Compiled h ask step top call room reserve work) (bounds : A
   dsimp only at setup
   rw [pre] at setup
   obtain ⟨base, route, shape, frame, rep⟩ := setup
-  have pass := ask_pass h (C := C) (step := step) (top := top) (call := call) k.fits k.askIs
+  have pass := ask_pass h (C := C) (step := step) (top := top) (call := call) k.fits k.askWorks k.askIs
     (needs h C k.fits rep.fixed) most rep (clean h C rep.fixed frame)
     (cur := trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n) rfl
     (C.b.dataPtr (C.decl h.reads.taker.acc)) (C.b.dataPtr (C.decl h.reads.maker.acc))
@@ -272,7 +275,7 @@ theorem to_call (k : Compiled h ask step top call room reserve work) (bounds : A
       exact Nat.le_refl _
 
 /-- From the call to the end: it succeeds exactly if `after` does, and then the chain is as `Replied` says. -/
-theorem from_call (k : Compiled h ask step top call room reserve work) (bounds : AgaveTxBounds c ms sg ix)
+theorem from_call (k : Compiled h ask step top call room reserve askWork work) (bounds : AgaveTxBounds c ms sg ix)
     (count : n ≤ ms.length)
     (full : ∀ j : Fin n, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (prefixIndex n count j) = true)
     {a : α} {slot : UInt64} {asked : Ask α σ} {t s : SvmState} {g : γ} {cpi : VerifyCpiHandler}
@@ -326,7 +329,7 @@ theorem from_call (k : Compiled h ask step top call room reserve work) (bounds :
     exact (congrArg SvmState.cpiCalls only.same).trans (congrArg SvmState.cpiCalls rep.only.same).symm
 
 /-- A run of `main` that succeeded did what `Ran` says. -/
-theorem ran (k : Compiled h ask step top call room reserve work) :
+theorem ran (k : Compiled h ask step top call room reserve askWork work) :
     h.Ran (main h ask step top call room getClockSlot) := by
   intro c c' ms sg ix pid calls cpi bounds nFit did
   obtain ⟨st, post, rfl, same, stack, now, -, none, -, rights, lens, -, -, -, run, rfl, rfl⟩ := did
@@ -388,7 +391,7 @@ theorem ran (k : Compiled h ask step top call room reserve work) :
           exact List.mem_map.mpr ⟨p, List.mem_filter.mpr ⟨listed, congrArg (fun q => q.2.1) eq⟩, congrArg Prod.fst eq⟩
 
 /-- If the checks pass and the quoter answers well, the instruction succeeds. -/
-theorem works (k : Compiled h ask step top call room reserve work) :
+theorem works (k : Compiled h ask step top call room reserve askWork work) :
     h.Works (main h ask step top call room getClockSlot) := by
   intro c ms sg ix d cpi linked returns policy unlinked entryIs signed bounds count unique long x b before program data
     notSelf allowed accepts good

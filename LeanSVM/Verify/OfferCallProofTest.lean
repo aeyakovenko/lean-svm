@@ -44,6 +44,7 @@ theorem fits : Fits basket 0 where
   tag := fun _ _ no => nomatch no
   refsIn := by decide
   stack := by decide
+  spare := by decide
   taker := tableFits 0 (.inl rfl)
   maker := tableFits 1 (.inr rfl)
   tables := by decide
@@ -99,7 +100,7 @@ theorem quoterOwns (x : Query.Inputs (Fin 5)) (a : Read)
     rw [decide_eq_false (p := (x.acct 3).owner = x.key 2) no] at passed
     cases passed
 
-theorem askOne_is : askOne = askBody basket := by
+theorem askOne_is : askOne = askBody basket (askInPlace basket) := by
   funext acc firstT firstM run i
   exact DslEvent.verifiedBody_eq ..
 
@@ -107,7 +108,7 @@ theorem stepOne_is : stepOne = stepBody basket (inPlace basket) := by
   funext acc firstT firstM run i
   exact DslEvent.verifiedBody_eq ..
 
-theorem askIs : Loop (askBody basket) askLoop := fun acc firstT firstM run i => by
+theorem askIs : Loop (askBody basket (askInPlace basket)) askLoop := fun acc firstT firstM run i => by
   rw [← askOne_is, askLoop]
   split
   · rfl
@@ -132,11 +133,12 @@ theorem inPlace_works : Rep.Works basket 0 (inPlace basket) := by
   | ok v => exact ⟨v, s, (Scalar.run_ok_iff ..).mpr step, rfl, rfl, fun _ _ => rfl⟩
 
 theorem compiled : Join.Compiled basket askLoop stepLoop topLoop
-    (fun slot data len => callQuoter (slot 2) (slot 3) data len) 0 112 (inPlace basket) where
+    (fun slot data len => callQuoter (slot 2) (slot 3) data len) 0 112 (askInPlace basket) (inPlace basket) where
   fits := fits
   readBounded := fun x _ => readBounded x
   quoterOwns := quoterOwns
   askIs := askIs
+  askWorks := Ask.askInPlace_works basket 0 fits
   stepIs := stepIs
   topIs := fun _ no => nomatch no
   works := inPlace_works

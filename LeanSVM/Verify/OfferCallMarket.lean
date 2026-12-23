@@ -241,15 +241,19 @@ theorem writable_within {o : Nat} (w : Writable h o) : o < stackSize h := by
 /-- What writes to those offsets keep. -/
 theorem carried {room : Nat} {base s t : SvmState} {a : Ask α σ} (need : Needs h C) (fits : Fits h room)
     (rep : AskRep h C room base s a) (cl : Clean h C s) {Q : Nat → Prop} (touch : Touch C.run Q s t)
-    (inside : ∀ o, Q o → Writable h o) :
+    (inside : ∀ o, Q o → Writable h o ∨ (stackSize h ≤ o ∧ o < stackSize h + room)) :
     Fixed h C room t ∧ Clean h C t ∧ Only h C base t ∧
       (∀ p (lt : p < C.x.rest.length), C.x.rest[p].dup = false →
         Rep.Holds C t (C.passed p lt) C.x.rest[p].acct.data) ∧
       Rep.Holds C t (C.decl h.reads.taker.acc) (C.x.acct h.reads.taker.acc).data ∧
       Rep.Holds C t (C.decl h.reads.maker.acc) (C.x.acct h.reads.maker.acc).data := by
   have on := rep.fixed.onStack
-  have within : ∀ o, Q o → o < stackSize h := fun o q => writable_within h (inside o q)
-  have on' : C.run.toNat + stackSize h ≤ STACK_MEM_HI.toNat := by omega
+  have within : ∀ o, Q o → o < stackSize h + room := fun o q => by
+    rcases inside o q with w | w
+    · have := writable_within h w
+      omega
+    · exact w.2
+  have on' : C.run.toNat + (stackSize h + room) ≤ STACK_MEM_HI.toNat := by omega
   have size : zeroAt h + lr ≤ stackSize h := by
       unfold stackSize
       omega
@@ -261,7 +265,10 @@ theorem carried {room : Nat} {base s t : SvmState} {a : Ask α σ} (need : Needs
   have few := fits.backRefs
   have word : ∀ o, o + 8 ≤ stackSize h → (∀ k, Writable h k → k < o ∨ o + 8 ≤ k) →
       t.readU64 (C.run + UInt64.ofNat o) = s.readU64 (C.run + UInt64.ofNat o) :=
-    fun o le apart => word_kept touch (by omega) (fun k q => apart k (inside k q))
+    fun o le apart => word_kept touch (by omega) (fun k q => by
+      rcases inside k q with w | w
+      · exact apart k w
+      · omega)
   have low : ∀ o, o + 8 ≤ 24 ∨ (40 ≤ o ∧ o + 8 ≤ 48) ∨ (64 ≤ o ∧ o + 8 ≤ 96) →
       t.readU64 (C.run + UInt64.ofNat o) = s.readU64 (C.run + UInt64.ofNat o) := by
     intro o ho
@@ -300,9 +307,10 @@ theorem carried {room : Nat} {base s t : SvmState} {a : Ask α σ} (need : Needs
     · rw [bytes_kept touch (o := zeroAt h) (len := lr) (by omega)]
       · exact rep.fixed.zero
       · intro k q
-        have w := inside k q
-        unfold Writable at w
-        omega
+        rcases inside k q with w | w
+        · unfold Writable at w
+          omega
+        · omega
     · exact window_kept touch within on' rep.fixed.ix need.ixHigh
     · rw [key_kept touch within on' need.pidHigh need.pidSmall]
       exact rep.fixed.pid

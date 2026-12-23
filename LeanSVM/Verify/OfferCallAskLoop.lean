@@ -21,7 +21,8 @@ variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ 
 
 theorem loop (need : Needs h C) (room k : Nat)
     (ask : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit) (base s : SvmState) (a : Ask α σ)
-    (isLoop : Loop (askBody h) ask) (fits : Fits h room) (le : k ≤ C.x.rest.length)
+    (work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit) (works : AskWorks h room work)
+    (isLoop : Loop (askBody h work) ask) (fits : Fits h room) (le : k ≤ C.x.rest.length)
     (most : C.x.rest.length ≤ h.reads.max) (rep : AskRep h C room base s a) (cl : Clean h C s) :
     Matches (ask (C.b.slotPtr (n + k)) (C.table h.reads.taker) (C.table h.reads.maker) C.run (UInt64.ofNat k) s)
       (((C.x.rest.drop k).zipIdx k).foldlM (askStep h C) a)
@@ -74,7 +75,7 @@ theorem loop (need : Needs h C) (room k : Nat)
       rw [List.drop_eq_getElem_cons lt, List.zipIdx_cons, List.foldlM_cons, isLoop, ite_eq_right not16]
       refine step_ok countLoad ?_
       rw [ite_eq_right notDone]
-      refine Matches.bind (body h C need room k base s a lt fits rep cl) ?_
+      refine Matches.bind (body h C need room k base s a lt work works fits rep cl) ?_
       rintro a' ⟨⟩ t - ⟨rep', cl'⟩
       have inMs : n + k < ms.length := by
           have := C.enough
