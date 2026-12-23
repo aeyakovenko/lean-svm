@@ -12,7 +12,7 @@ Deliverable for `lean-svm#128` Item `#27` — Instructions-Sysvar Introspection
   (`numAccounts`, `progOff`, `programId`, `dataLen`, `dataOff`), and data byte/word accessors.
 - Declarative `Query` readers (`queryU16`, `queryIxSysvarNumInstructions`,
   `queryIxSysvarCurrentIndex`, `queryIxSysvarEntryOffset`, `queryIxSysvarEntry`,
-  `queryIxSysvarCurrentEntry`, `queryIxSysvarDataByte`, `queryIxSysvarDataWord`) with full
+  `queryIxSysvarCurrentEntry`, `queryIxSysvarDataByte`, `queryIxSysvarDataWord`, `queryIxSysvarAccountKey`) with full
   `bounded` and `eval_ok_iff` / `eval_eq` theorems.
 - Direct `AccountView` (`SolanaM`) readers with `SvmState` ↔ `ByteArray` spec lemmas and
   atomic-tx / anti-CPI-wrapper predicates (`IxSysvarCurrentProgEq`, `IxSysvarSiblingProgEq`).
@@ -133,6 +133,11 @@ def decodeIxSysvarDataByte (ba : ByteArray) (e : IxSysvarEntry) (relOff : Nat) :
 /-- Read one instruction-data `UInt64` word at relative offset `relOff` from a decoded `IxSysvarEntry`. -/
 def decodeIxSysvarDataWord (ba : ByteArray) (e : IxSysvarEntry) (relOff : Nat) : UInt64 :=
   byteArrayReadU64 ba (e.dataOff.toNat + relOff)
+
+/-- Key of account `j` of a decoded entry. An entry is a `u16` account count, then per account one flag byte and the
+    32-byte key, then the program id. -/
+def decodeIxSysvarAccountKey (ba : ByteArray) (e : IxSysvarEntry) (j : Nat) : Pubkey :=
+  byteArrayReadPubkey ba (e.entryOff.toNat + 3 + 33 * j)
 
 /-! ### 3. Bounds Predicates & Atomic-Tx Security Predicates -/
 
@@ -582,6 +587,102 @@ theorem queryIxSysvarDataWord_bounded (i : ι) (e : IxSysvarEntry) (relOff err :
     rw [hNoWrap (e.dataOff + relOff) hCond.2] at hLe
     exact fits_of_le_size hLe
   · cases hCk
+
+/-- Read the key of account `j` of a previously decoded `IxSysvarEntry`. Refuses with `err` if the entry has no account
+    `j` or the key is not inside the sysvar account. -/
+@[inline] def queryIxSysvarAccountKey (i : ι) (e : IxSysvarEntry) (j : UInt16)
+    (err : UInt64 := Err.invalidInstructionData) : Query ι l Pubkey := do
+  let sz ← Query.size i
+  Query.check (j < e.numAccounts && e.entryOff <= sz && 35 + j.toUInt64 * 33 <= sz - e.entryOff) err
+  pubkeyField i (e.entryOff + 3 + j.toUInt64 * 33)
+
+/-- The guard of `queryIxSysvarAccountKey` in `Nat`, and where the key then starts. -/
+private theorem accountKey_guard (e : IxSysvarEntry) (j : UInt16) (sz : UInt64) :
+    (j < e.numAccounts && e.entryOff <= sz && 35 + j.toUInt64 * 33 <= sz - e.entryOff) = true ↔
+      j.toNat < e.numAccounts.toNat ∧ e.entryOff.toNat + 35 + 33 * j.toNat ≤ sz.toNat := by
+  have small : j.toNat < 65536 := j.toNat_lt
+  have need : (35 + j.toUInt64 * 33 : UInt64).toNat = 35 + 33 * j.toNat := by
+    have times : (j.toUInt64 * 33).toNat = j.toNat * 33 := by
+      rw [UInt64.toNat_mul, UInt16.toNat_toUInt64, show (33 : UInt64).toNat = 33 from rfl,
+        Nat.mod_eq_of_lt (by omega)]
+    rw [UInt64.toNat_add, times, show (35 : UInt64).toNat = 35 from rfl, Nat.mod_eq_of_lt (by omega)]
+    omega
+  simp only [Bool.and_eq_true, decide_eq_true_eq, UInt16.lt_iff_toNat_lt, UInt64.le_iff_toNat_le, and_assoc]
+  refine and_congr_right fun _ => ?_
+  rw [need]
+  constructor
+  · rintro ⟨inside, fits⟩
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr inside)] at fits
+    omega
+  · intro fits
+    have inside : e.entryOff.toNat ≤ sz.toNat := by omega
+    rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr inside)]
+    omega
+
+private theorem accountKey_at (e : IxSysvarEntry) (j : UInt16) (sz : UInt64)
+    (fits : e.entryOff.toNat + 35 + 33 * j.toNat ≤ sz.toNat) :
+    (e.entryOff + 3 + j.toUInt64 * 33 : UInt64).toNat = e.entryOff.toNat + 3 + 33 * j.toNat := by
+  have small : j.toNat < 65536 := j.toNat_lt
+  have bound := sz.toNat_lt
+  have times : (j.toUInt64 * 33).toNat = j.toNat * 33 := by
+    rw [UInt64.toNat_mul, UInt16.toNat_toUInt64, show (33 : UInt64).toNat = 33 from rfl,
+      Nat.mod_eq_of_lt (by omega)]
+  have three : (e.entryOff + 3).toNat = e.entryOff.toNat + 3 := by
+    rw [UInt64.toNat_add, show (3 : UInt64).toNat = 3 from rfl, Nat.mod_eq_of_lt (by omega)]
+  rw [UInt64.toNat_add, three, times, Nat.mod_eq_of_lt (by omega)]
+  omega
+
+theorem queryIxSysvarAccountKey_bounded (i : ι) (e : IxSysvarEntry) (j : UInt16) (err : UInt64)
+    (x : Query.Inputs ι) : (queryIxSysvarAccountKey (l := l) i e j err).bounded x := by
+  refine ⟨trivial, fun sz hSz => ⟨trivial, fun _ hCk => ?_⟩⟩
+  simp only [Query.size, Except.ok.injEq] at hSz
+  subst hSz
+  simp only [Query.check] at hCk
+  split at hCk
+  · rename_i guard
+    obtain ⟨_, fits⟩ := (accountKey_guard e j _).mp guard
+    exact fits_of_le_size (by
+      rw [accountKey_at e j _ fits]
+      omega)
+  · cases hCk
+
+/-- Succeeds iff the entry has account `j` and its key is inside the sysvar account, with that key. -/
+theorem queryIxSysvarAccountKey_eval_ok_iff (i : ι) (e : IxSysvarEntry) (j : UInt16) (err : UInt64)
+    (x : Query.Inputs ι) (k : Pubkey) :
+    (queryIxSysvarAccountKey (l := l) i e j err).eval x = .ok k ↔
+      j.toNat < e.numAccounts.toNat ∧
+        e.entryOff.toNat + 35 + 33 * j.toNat ≤ (UInt64.ofNat (x.acct i).data.size).toNat ∧
+        k = decodeIxSysvarAccountKey (x.acct i).data e j.toNat := by
+  have guard := accountKey_guard e j (UInt64.ofNat (x.acct i).data.size)
+  unfold queryIxSysvarAccountKey decodeIxSysvarAccountKey
+  simp only [Query.query_bind, Query.size, Query.check, pubkeyField, Except.ok.injEq]
+  constructor
+  · rintro ⟨_, rfl, _, checked, read⟩
+    split at checked
+    · rename_i held
+      obtain ⟨has, fits⟩ := guard.mp held
+      rw [accountKey_at e j _ fits] at read
+      exact ⟨has, fits, read.symm⟩
+    · cases checked
+  · rintro ⟨has, fits, rfl⟩
+    refine ⟨_, rfl, (), by rw [ite_eq_left (guard.mpr ⟨has, fits⟩)], ?_⟩
+    rw [accountKey_at e j _ fits]
+
+/-- On an entry that fits, every account index below the account count reads. -/
+theorem queryIxSysvarAccountKey_of_fits (i : ι) (idx j : UInt16) (err : UInt64) (x : Query.Inputs ι)
+    (entry : IxSysvarEntryFits (x.acct i).data idx)
+    (has : j.toNat < (decodeIxSysvarEntry (x.acct i).data idx.toNat).numAccounts.toNat) :
+    (queryIxSysvarAccountKey (l := l) i (decodeIxSysvarEntry (x.acct i).data idx.toNat) j err).eval x =
+      .ok (decodeIxSysvarAccountKey (x.acct i).data (decodeIxSysvarEntry (x.acct i).data idx.toNat) j.toNat) := by
+  refine (queryIxSysvarAccountKey_eval_ok_iff i _ j err x _).mpr ⟨has, ?_, rfl⟩
+  obtain ⟨_, _, _, _, program, _⟩ := entry
+  have off : (decodeIxSysvarEntry (x.acct i).data idx.toNat).entryOff.toNat =
+      (ixSysvarEntryOffset (x.acct i).data idx.toNat).toNat := UInt16.toNat_toUInt64 _
+  change j.toNat < (byteArrayReadU16 (x.acct i).data
+    (ixSysvarEntryOffset (x.acct i).data idx.toNat).toUInt64.toNat).toNat at has
+  rw [UInt16.toNat_toUInt64] at has
+  rw [off]
+  omega
 
 end QueryIxSysvar
 
