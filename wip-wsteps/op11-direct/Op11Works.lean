@@ -114,7 +114,8 @@ theorem kept64 (p q : Ptr) (m : Nat) (fit : p.toNat + m < 2 ^ 64) (small : q.toN
     (apart : q.toNat + 8 ≤ p.toNat ∨ p.toNat + m ≤ q.toNat) (fs : Contract.Words)
     (inside : ∀ f ∈ fs, f.1.toNat + 8 ≤ m) (s : SvmState) :
     (Contract.writeWords p s fs).readU64 q = s.readU64 q := by
-  refine LeanSVM.Verify.DslStageCheckKit.writeWords_readU64_outside p s fs q (by omega) (fun f at_ => ?_) (fun f at_ => ?_)
+  refine LeanSVM.Verify.DslStageCheckKit.writeWords_readU64_outside p s fs q (by omega) (fun f at_ => ?_) (fun f
+    at_ => ?_)
   · have := inside f at_
     have : (p + f.1).toNat = p.toNat + f.1.toNat := u64_add_toNat_noWrap (by omega)
     omega
