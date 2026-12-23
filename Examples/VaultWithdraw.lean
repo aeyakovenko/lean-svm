@@ -16,7 +16,7 @@ name of the vault's authority, an address of this program. Core needs the market
 there are differs from call to call: the instruction names up to 8 after its own, and the program hands them on to Core
 read-only without looking at them. Then the position is closed, and its rent goes to its owner.
 
-The proofs of the two promises are not written yet: they need `met` and `meets` for passed accounts.
+`withdrawsOnlyIfAllowed` and `allowedWithdrawsSucceed` prove the two promises.
 -/
 set_option autoImplicit false
 
@@ -41,7 +41,7 @@ def authority : PdaCheck (Fin Withdraw.count) where
   account := Withdraw.authority
 
 /-- Core's instruction 1: pay `owed` to `payee`, signed by the authority. The markets go with it.
-768 bytes of reserve would hold the call, but the compiler does not certify that. -/
+768 bytes of reserve would hold the call, but the compiler does not certify that (lean-svm#221). -/
 def payOut : BoundCpiSpecExt (Fin Withdraw.count) UInt64 Unit :=
   { BoundCpiSpecExt.unsigned (.const coreProgram) Withdraw.core 1376 16
       (fun owed _ _ => IxBytes.u8 1 (IxBytes.u64 owed IxBytes.nil))
@@ -107,9 +107,12 @@ def WithdrawsOnlyIfAllowed : Prop := ∀ d : Call, d.ok →
   d.owner.committed.lamports.toNat = d.owner.old.lamports.toNat + d.position.old.lamports.toNat ∧
   d.OnlyChanges [d.position.key, d.owner.key, d.payee.key]
 
-/-- **An allowed withdrawal succeeds**, if Core accepts the payment once the position says nothing is owed. -/
+/-- **An allowed withdrawal succeeds**, if Core accepts the payment once the position says nothing is owed. It is
+also asked that the `core` account is the Core program, that the payee can be paid into, and `LamportsFit`: the
+accounts hold less lamports than will ever exist. -/
 def AllowedWithdrawsSucceed : Prop := ∀ d : Call, Allowed d →
-  d.owner.old.lamports.toNat + d.position.old.lamports.toNat < 2 ^ 64 →
+  d.core.key = coreProgram → d.payee.writable → d.payee.old.executable = false →
+  d.LamportsFit →
   (∀ c₁, Wrote d.c c₁ d.pid [(d.position.key, (Position.set [.owed 0]).words)] →
     Accepts d.cpi coreProgram (1 :: u64ToLeBytes d.position.before.owed) (payAccounts d) c₁) →
   d.ok
@@ -258,5 +261,69 @@ theorem withdrawsOnlyIfAllowed : WithdrawsOnlyIfAllowed := by
     rw [← same]
     unfold Chain.acctOrEmpty
     rw [kept]
+
+theorem allowedWithdrawsSucceed : AllowedWithdrawsSucceed := by
+  intro d ⟨all, few, signed, writable, positionWritable, isRecord, owned, pda⟩ core payeeWritable payeeData funds
+    accepts
+  have first : ((d.metas.take Withdraw.count).map (·.key)).Nodup :=
+    all.sublist ((List.take_sublist _ _).map _)
+  have positionSat : VerifiedHandler.AccountSpec.Sat d.inputs Withdraw.position
+      (Position.account { writable := true }) :=
+    (d.sat_record Withdraw.position (Position.account { writable := true }) (size := Position.size)
+      (marker := Position.marker) rfl rfl rfl rfl (by decide)).mpr ⟨fun _ => positionWritable, nofun, isRecord⟩
+  have ownerSat : VerifiedHandler.AccountSpec.Sat d.inputs Withdraw.owner { writable := true, signer := true } :=
+    (d.sat_plain Withdraw.owner { writable := true, signer := true } rfl rfl rfl rfl rfl).mpr
+      ⟨fun _ => writable, fun _ => signed⟩
+  have reads : (withdraw d.c.slot).read.eval d.inputs = .ok d.position.before.owed := by
+    have passes : (same (l := 0) (Position.q.owner Withdraw.position) (Key.account Withdraw.owner)).eval d.inputs =
+        .ok true :=
+      congrArg Except.ok (decide_eq_true owned)
+    simp only [withdraw, Bind.bind, Query.bind, passes, Except.bind]
+    rfl
+  have met : d.MeetsPassed { withdraw d.c.slot with } payOut.more := by
+    refine ⟨few, first, fun p listed => ?_, _, (), reads, rfl⟩
+    simp only [withdraw, List.mem_cons, List.not_mem_nil, or_false] at listed
+    obtain rfl | rfl := listed
+    · exact positionSat
+    · exact ownerSat
+  refine d.meets_signed_closes withdraw (call := payOut) (when_ := fun _ _ _ => true) 0 Withdraw.owner
+    (rows := rows) (bad := Err.invalidInstructionData) rfl (List.Mem.head _) (withdraw_safe d.c.slot)
+    (withdraw_bounded d.c.slot) payOut_sized ⟨_, List.Mem.head _, rfl, rfl⟩
+    ⟨_, List.Mem.tail _ (List.Mem.head _), rfl, rfl⟩ (show Withdraw.position ≠ Withdraw.owner by decide)
+    (fun _ listed => nomatch listed) (Nat.zero_le _) met ⟨trivial, trivial, trivial, trivial⟩
+    ((pda_iff d.inputs).mpr pda) (fun v new read _ _ => ?_) funds
+  have owed : v = d.position.before.owed := (Except.ok.inj (reads.symm.trans read)).symm
+  have apart (i j : Fin Withdraw.count) (ne : i ≠ j) : d.key i ≠ d.key j := d.apart_of_first first ne
+  have program : d.inputs.key payOut.progSlot = coreProgram := core
+  refine ⟨⟨program, ?_, ?_, ?_⟩, ?_, ?_⟩
+  · change [d.authority.key, d.payee.key].Nodup
+    have other : d.authority.key ≠ d.payee.key := apart Withdraw.authority Withdraw.payee (by decide)
+    exact List.nodup_cons.mpr ⟨fun same => other (List.mem_singleton.mp same),
+      List.nodup_cons.mpr ⟨List.not_mem_nil, List.nodup_nil⟩⟩
+  · intro e listed wants
+    change e ∈ [(Withdraw.authority, false, true), (Withdraw.payee, true, false)] at listed
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at listed
+    obtain rfl | rfl := listed
+    · cases wants
+    · exact ⟨payeeWritable, payeeData⟩
+  · intro e listed wants
+    change e ∈ [(Withdraw.authority, false, true), (Withdraw.payee, true, false)] at listed
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at listed
+    obtain rfl | rfl := listed
+    · exact List.Mem.head _
+    · cases wants
+  · exact Handler.passedFits_of_distinct all (fun max passing => by
+      cases passing
+      change d.metas.length - 5 ≤ 8
+      exact Nat.sub_le_of_le_add (Nat.add_comm 5 8 ▸ few))
+  · intro c₁ wrote
+    have accounts : Handler.calledWith d.inputs payOut v d.c.slot new = payAccounts d := by
+      change _ ++ d.inputs.rest.map (fun e => (e.key, false, false)) = _
+      rw [d.rest_named]
+      unfold payAccounts Call.markets Attempt.passed
+      rw [List.map_map]
+      rfl
+    rw [accounts, owed]
+    exact accepts c₁ wrote
 
 end Examples.VaultWithdraw
