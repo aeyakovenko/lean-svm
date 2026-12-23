@@ -3,6 +3,8 @@ import LeanSVM.Verify.Hygiene
 import LeanSVM.Verify.PromiseHandler
 import LeanSVM.Verify.TransactionHandler
 import LeanSVM.Verify.TransactionHandlerWorks
+import LeanSVM.Verify.TransactionHandlerCall
+import LeanSVM.Verify.TransactionHandlerSignedWorks
 import LeanSVM.Verify.TypedRecord
 
 /-!
@@ -31,6 +33,7 @@ set_option autoImplicit false
 namespace LeanSVM.Verify
 open LeanSVM LeanSVM.Verify ConstructiveChainAuto TxForward
 open LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.CallRecord
+open LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.DslPdaExt
 
 theorem Query.check_ok {ι : Type} {l : Nat} {x : Query.Inputs ι} {b : Bool} {e : UInt64} {u : Unit} :
     (Query.check b e : Query ι l Unit).eval x = .ok u ↔ b = true := by
@@ -335,6 +338,178 @@ theorem meets_closes (target : Fin k) (dest : Fin n) (table : entryPoint = Check
   rw [routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
     ite_eq_right (by omega)]
   exact run'
+
+/-! ### A handler that makes one declared call -/
+
+section Call
+variable (H : Handler k (Fin n) len α β) (spec : BoundCpiSpecExt (Fin n) α β) (when_ : α → UInt64 → β → Bool)
+
+/-- The words the handler writes, account by account. -/
+def writes (v : α) (new : β) : List (Pubkey × HandlerContract.Contract.Words) :=
+  List.ofFn fun i => (d.inputs.key (H.targets i), (H.fields i v d.c.slot new).words)
+
+/-- The called program, as this attempt has it, accepts the declared call on the accounts as the writes leave them. -/
+def CalleeAccepts (v : α) (new : β) : Prop :=
+  ∀ c₁, Wrote d.c c₁ d.pid (d.writes H v new) →
+    Accepts d.cpi (spec.target.eval d.inputs) (spec.data v d.c.slot new).toBytes
+      ((spec.entries v d.c.slot new).list.map fun e => (d.inputs.key e.1, e.2)) c₁
+
+/-- What a successful instruction did: the call, when `when_` holds, and the writes. -/
+structure CallMade (v : α) (new : β) : Prop where
+  called : Handler.Called d.inputs (if when_ v d.c.slot new then some spec else none) v d.c.slot new d.calls
+  wrote : WroteBut d.c d.committed d.pid (d.writes H v new)
+    (Handler.passedTo d.inputs (if when_ v d.c.slot new then some spec else none) v d.c.slot new)
+  program : when_ v d.c.slot new = true → ∀ key, spec.target = .const key → d.inputs.key spec.progSlot = key
+
+end Call
+
+/-- `met` for a handler whose `after` is one declared call that the program does not sign. -/
+theorem met_calls {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool}
+    (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany) ∈ rows)
+    (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded) (sized : Handler.WellSized spec)
+    (declared : ∀ a slot new p,
+      (h d.c.slot).after a slot new p = if when_ a slot new then spec.toAfter a slot new p else Pure.pure ())
+    (ok : d.ok) (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    d.Meets (h d.c.slot) ∧ ∀ v new, (h d.c.slot).read.eval d.inputs = .ok v →
+      ((h d.c.slot).compute v d.c.slot).eval = .ok new → d.CallMade (h d.c.slot) spec when_ v new := by
+  have ran := d.row table member ok unique
+  obtain ⟨count, ran⟩ := RanCalling.exactly d.fits ran fits
+  have distinct : d.Distinct := by
+    obtain ⟨_, _, same, _, _, _, _, _, _, _, _, _, run, _, _⟩ := ran
+    obtain ⟨_, parsed⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr d.fits same fits run
+    have u := parsed.unique
+    rwa [List.take_of_length_le (Nat.le_of_eq count)] at u
+  obtain ⟨_, v, new, _, sat, read, computed, _, called, wrote, program⟩ :=
+    Handler.ran_call h safe bound sized declared d.fits ran fits
+  refine ⟨⟨count, distinct, sat, v, new, read, computed⟩, fun v' new' read' computed' => ?_⟩
+  obtain rfl : v = v' := Except.ok.inj (read.symm.trans read')
+  obtain rfl : new = new' := Except.ok.inj (computed.symm.trans computed')
+  exact ⟨called, wrote, program⟩
+
+/-- `meets` for a handler whose `after` is one declared call that the program does not sign. The call must be one the
+instruction may make (`CanCall`), and the called program must accept it. -/
+theorem meets_calls {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool}
+    (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany) ∈ rows)
+    (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded) (sized : Handler.WellSized spec)
+    (declared : ∀ a slot new p,
+      (h d.c.slot).after a slot new p = if when_ a slot new then spec.toAfter a slot new p else Pure.pure ())
+    (unsigned : ∀ a slot new, spec.signer a slot new = none)
+    (apart : ∀ p ∈ (h d.c.slot).distinct, p.1 ≠ p.2) (long : len.toNat ≤ d.ix.size) (met : d.Meets (h d.c.slot))
+    (calls : ∀ v new, (h d.c.slot).read.eval d.inputs = .ok v → ((h d.c.slot).compute v d.c.slot).eval = .ok new →
+      when_ v d.c.slot new = true →
+        Handler.CanCall d.inputs d.sg (spec.target.eval d.inputs) spec v d.c.slot new ∧
+        d.CalleeAccepts (h d.c.slot) spec v new)
+    (inside : spec.target.fits d.inputs := by trivial)
+    (kept : ∀ i a slot new, spec.target.apartFrom ((h d.c.slot).targets i)
+      (((h d.c.slot).fields i a slot new).words.map Prod.fst) = true := by seeds_apart)
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) : d.ok := by
+  obtain ⟨count, distinct, sat, v, new, read, computed⟩ := met
+  have prefixUnique : ((d.metas.take n).map TxAccMeta.key).Nodup := by
+    rw [List.take_of_length_le (Nat.le_of_eq count)]
+    exact distinct
+  let dep : Deployment :=
+    { progId := d.pid, entrypoint := Handler.entry h getClockSlot dupErr, isOffCurve := fun _ => False,
+      isProgPda := fun _ => False, userSigns := fun _ => True, pdaSigns := fun _ => True }
+  have works := Handler.works_call h safe bound sized declared unsigned (dupErr := dupErr) dep (ms := d.metas)
+    (sg := d.sg) (ix := d.ix) (cpi := d.cpi) (linked := d.linked) (returns := d.returns) d.policy d.unlinked rfl
+    (fun _ _ => Or.inl ⟨trivial, fun f => f⟩) d.fits d.enough prefixUnique long sat
+    (fun p listed => d.apart_of_distinct count distinct (apart p listed)) read computed
+    (fun yes => (calls v new read computed yes).1) (fun yes => (calls v new read computed yes).2) inside kept fits
+  obtain ⟨_, _, _, _, _, post, run, _⟩ := works
+  refine ⟨post, ?_⟩
+  have routed : entryPoint ACC_MEM_LO d.start =
+      CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany ACC_MEM_LO d.start :=
+    (congrFun (congrFun table ACC_MEM_LO) d.start).trans
+      (Handler.dispatchRows_run d.fits d.opcode.1 (by rw [d.opcode.2]; exact member) unique)
+  rw [routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
+    ite_eq_right (by omega)]
+  exact run
+
+/-! ### A handler whose declared call the program signs -/
+
+section Signed
+variable (g : UInt64 → VerifiedHandlerN k (Fin n) len α β) {authority : PdaGate (Fin n)}
+  {call : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool} {owned : authority.seeds.prog = .program}
+  {unsigned : ∀ a slot b, call.signer a slot b = none}
+
+/-- `met` for `Handler.signedEntry`: the authority was the address its seeds give, and no other key was made to sign
+than those that signed the instruction. -/
+theorem met_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n
+      (Handler.signedEntry authority g call getClockSlot when_ dupErr owned unsigned) tooMany) ∈ rows)
+    (safe : (g d.c.slot).toUpdateN.Safe) (bound : (g d.c.slot).toUpdateN.Bounded) (sized : Handler.WellSized call)
+    (ok : d.ok)
+    (apart : ∀ i a slot b, authority.seeds.apartFrom ((g d.c.slot).targets i)
+      (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
+    (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    d.Meets { g d.c.slot with } ∧ authority.matchesPda d.inputs = true ∧
+      ∀ v new, (g d.c.slot).read.eval d.inputs = .ok v → ((g d.c.slot).compute v d.c.slot).eval = .ok new →
+        d.CallMade { g d.c.slot with } call when_ v new ∧
+        ∀ made ∈ d.calls, ∀ key writable, made.hasAccount key writable true →
+          key ∈ d.sg ∨ key = authority.key.get d.inputs := by
+  have ran := d.row table member ok unique
+  obtain ⟨count, ran⟩ := RanCalling.exactly d.fits ran fits
+  have distinct : d.Distinct := by
+    obtain ⟨_, _, same, _, _, _, _, _, _, _, _, _, run, _, _⟩ := ran
+    unfold Handler.signedEntry at run
+    obtain ⟨_, parsed⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr d.fits same fits run
+    have u := parsed.unique
+    rwa [List.take_of_length_le (Nat.le_of_eq count)] at u
+  obtain ⟨_, v, new, _, pda, sat, read, computed, _, called, signers, wrote, program⟩ :=
+    Handler.ran_signed g safe bound sized d.fits ran apart room fits
+  refine ⟨⟨count, distinct, sat, v, new, read, computed⟩, pda, fun v' new' read' computed' => ?_⟩
+  obtain rfl : v = v' := Except.ok.inj (read.symm.trans read')
+  obtain rfl : new = new' := Except.ok.inj (computed.symm.trans computed')
+  exact ⟨⟨called, wrote, program⟩, signers⟩
+
+/-- `meets` for `Handler.signedEntry`. -/
+theorem meets_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n
+      (Handler.signedEntry authority g call getClockSlot when_ dupErr owned unsigned) tooMany) ∈ rows)
+    (safe : (g d.c.slot).toUpdateN.Safe) (bound : (g d.c.slot).toUpdateN.Bounded) (sized : Handler.WellSized call)
+    (distinctSpec : ∀ p ∈ (g d.c.slot).distinct, p.1 ≠ p.2) (long : len.toNat ≤ d.ix.size)
+    (met : d.Meets { g d.c.slot with }) (bounded : authority.bounded d.inputs)
+    (pda : authority.matchesPda d.inputs = true)
+    (calls : ∀ v new, (g d.c.slot).read.eval d.inputs = .ok v → ((g d.c.slot).compute v d.c.slot).eval = .ok new →
+      when_ v d.c.slot new = true →
+        Handler.CanCall d.inputs (authority.key.get d.inputs :: d.sg) (call.target.eval d.inputs) call v d.c.slot new ∧
+        d.CalleeAccepts { g d.c.slot with } call v new)
+    (apart : ∀ i a slot b, authority.seeds.apartFrom ((g d.c.slot).targets i)
+      (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
+    (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
+    (inside : call.target.fits d.inputs := by trivial)
+    (kept : ∀ i a slot b, call.target.apartFrom ((g d.c.slot).targets i)
+      (((g d.c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) : d.ok := by
+  obtain ⟨count, distinct, sat, v, new, read, computed⟩ := met
+  have prefixUnique : ((d.metas.take n).map TxAccMeta.key).Nodup := by
+    rw [List.take_of_length_le (Nat.le_of_eq count)]
+    exact distinct
+  let dep : Deployment :=
+    { progId := d.pid,
+      entrypoint := Handler.signedEntry authority g call getClockSlot when_ dupErr owned unsigned,
+      isOffCurve := fun _ => False, isProgPda := fun _ => False, userSigns := fun _ => True,
+      pdaSigns := fun _ => True }
+  have works := Handler.works_signed g (dupErr := dupErr) (owned := owned) (unsigned := unsigned) safe bound sized dep
+    (ms := d.metas) (sg := d.sg) (ix := d.ix) (cpi := d.cpi) (linked := d.linked) (returns := d.returns) d.policy
+    d.unlinked rfl (fun _ _ => Or.inl ⟨trivial, fun f => f⟩) d.fits d.enough prefixUnique long bounded pda sat
+    (fun p listed => d.apart_of_distinct count distinct (distinctSpec p listed)) read computed
+    (fun yes => (calls v new read computed yes).1) (fun yes => (calls v new read computed yes).2) apart room inside
+    kept fits
+  obtain ⟨_, _, _, _, _, post, run, _⟩ := works
+  refine ⟨post, ?_⟩
+  have routed : entryPoint ACC_MEM_LO d.start = CheckedDispatch.exactly n
+      (Handler.signedEntry authority g call getClockSlot when_ dupErr owned unsigned) tooMany ACC_MEM_LO d.start :=
+    (congrFun (congrFun table ACC_MEM_LO) d.start).trans
+      (Handler.dispatchRows_run d.fits d.opcode.1 (by rw [d.opcode.2]; exact member) unique)
+  rw [routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
+    ite_eq_right (by omega)]
+  exact run
+
+end Signed
 
 end Attempt
 
