@@ -213,6 +213,7 @@ def VarRep.isLive : VarRep → Bool
 /-- Number of IR block-parameter registers consumed by a join-point variable representation. -/
 def VarRep.slotWidth : VarRep → Nat
   | .erased => 0
+  | .ctorTag _ [] => 0  -- `()` as a join parameter: a constant, with no register
   | .joinedStep _ _ => 2
   | _ => 1
 

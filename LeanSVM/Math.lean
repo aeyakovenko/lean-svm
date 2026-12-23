@@ -10,6 +10,13 @@ import LeanSVM.Input
 
 namespace LeanSVM.Math
 
+/-- `if c then a else b`, out of line. A record chosen by an `if` and used afterwards is refused by
+    certification (#218); choose each of its fields with this instead:
+    `⟨select64 c a.x b.x, select64 c a.y b.y⟩`. -/
+@[noinline] def select64 (c : Bool) (a b : UInt64) : UInt64 := if c then a else b
+
+@[simp] theorem select64_eq (c : Bool) (a b : UInt64) : select64 c a b = if c then a else b := rfl
+
 /-- Normalize a nonzero 64-bit divisor `v` into `(s, vn)` with `0 ≤ s ≤ 63`,
     `vn = v * 2^s < 2^64`, and `2^63 ≤ vn` (MSB set), in 6 loop-free straight-line steps. -/
 @[inline] private def div128Normalize (v : UInt64) : UInt64 × UInt64 :=

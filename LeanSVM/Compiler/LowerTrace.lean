@@ -1183,10 +1183,12 @@ private inductive JoinSlot where
   | reg
   | boolReg
   | joinedStep
+  /-- Every jump passes `()` (or a `false` that is never anything else): no register. -/
+  | unit
   deriving DecidableEq, BEq
 
 private def JoinSlot.width : JoinSlot → Nat
-  | .erased => 0
+  | .erased | .unit => 0
   | .reg | .boolReg => 1
   | .joinedStep => 2
 
@@ -1194,9 +1196,19 @@ private def joinSlotOfRep : VarRep → JoinSlot
   | .erased => .erased
   | .boolReg _ => .boolReg
   | .joinedStep _ _ => .joinedStep
+  | .ctorTag 0 [] => .unit
   | _ => .reg
 
+/-- `()` and `false` are the same constant: beside anything else the slot is a `Bool`. -/
+private def JoinSlot.asBool : JoinSlot → JoinSlot
+  | .unit => .boolReg
+  | s => s
+
 private def mergeSlot : JoinSlot → JoinSlot → JoinSlot
+  | .unit, .unit => .unit
+  | .unit, .reg | .unit, .erased | .unit, .boolReg | .reg, .unit | .erased, .unit | .boolReg, .unit =>
+    .boolReg
+  | .unit, .joinedStep => .joinedStep
   | .erased, .erased => .erased
   | .joinedStep, _ | _, .joinedStep => .joinedStep
   | .boolReg, _ | _, .boolReg => .boolReg
@@ -1230,7 +1242,7 @@ private def inferMasks (exact : Bool) :
     let rep : Option VarRep := match rhs with
       | .atom a => atomRepMap vars a
       | .ctor tag [] =>
-        if tag ≤ 1 && passesToJoin dst 16 body then some (.boolReg 0)
+        if tag == 1 && passesToJoin dst 16 body then some (.boolReg 0)
         else some (.ctorTag tag [])
       | .ctor tag args => some (.ctorTag tag (args.map fun a =>
           (atomRepMap vars a).getD (.reg 0)))
@@ -1258,6 +1270,7 @@ private def inferMasks (exact : Bool) :
               | .boolReg => VarRep.boolReg 0
               | .reg => VarRep.reg 0
               | .joinedStep => VarRep.joinedStep 0 0
+              | .unit => VarRep.ctorTag 0 []
             m.insert v r
         else vars
       | none => vars
@@ -1346,6 +1359,7 @@ private def flipBoolSlots (bs : List JoinSlot) (badIdxs : List Nat) : List JoinS
 private def joinReps : List JoinSlot → List VReg → Option (List VarRep)
   | [], [] => some []
   | .erased :: mask, regs => (joinReps mask regs).map (.erased :: ·)
+  | .unit :: mask, regs => (joinReps mask regs).map (.ctorTag 0 [] :: ·)
   | .reg :: mask, r :: regs => (joinReps mask regs).map (.reg r :: ·)
   | .boolReg :: mask, r :: regs => (joinReps mask regs).map (.boolReg r :: ·)
   | .joinedStep :: mask, t :: p :: regs => (joinReps mask regs).map (.joinedStep t p :: ·)
@@ -2198,6 +2212,11 @@ def replay (source : MonoProgram) (p : Program) :
       let candidates := (match liveArity with
         | some arity => if arity != ps.length then ordered arity else []
         | none => []) ++ ordered ps.length
+      -- a parameter that is `false` on every edge looks like `()`, but its block has a register for it
+      let boolArity := mask.map (fun bs => bs.foldl (fun acc s => acc + s.asBool.width) 0)
+      let candidates := candidates ++ match boolArity with
+        | some arity => if some arity != liveArity && arity != ps.length then ordered arity else []
+        | none => []
       let curNodes := (← get).nodes
       let usedBids := jpMap.filterMap fun q =>
         (curNodes[q.2]?).map (·.irLoc.blockId)
@@ -2243,6 +2262,11 @@ def replay (source : MonoProgram) (p : Program) :
           let n ← requireSome "missing replay join node" ctx.cert.nodes[id]?
           unless LowerControl.checkJp ctx n j ps jb body do throw s!"replay join rejected @@jp {j}"
           return id
+        let width (bs : List JoinSlot) := bs.foldl (fun acc s => acc + s.width) 0
+        let mask := mask.map fun bs =>
+          if width bs != blk.params.size && width (bs.map (·.asBool)) == blk.params.size then
+            bs.map (·.asBool)
+          else bs
         match mask with
         | some bs =>
           if bs.length == ps.length && bs.foldl (fun acc s => acc + s.width) 0 == blk.params.size then

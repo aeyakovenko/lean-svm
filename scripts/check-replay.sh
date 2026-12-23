@@ -17,6 +17,9 @@ timeout 60 lake env .lake/build/bin/lean-svm build Examples.BoolJoinReplay Examp
 # A four-word struct returned by a load that cannot fail.
 lake env .lake/build/bin/lean-svm build Examples.StructReturnReplay Examples.StructReturnReplay.entry \
   -o build/struct_return.so --certify
+# `||` in `require`, and a record chosen by an `if`.
+lake env .lake/build/bin/lean-svm build Examples.JoinConstantReplay Examples.JoinConstantReplay.entry \
+  -o build/join_constant.so --certify
 # A writable eight-byte counter and a one-byte increment instruction.
 python3 - <<'PYINPUT'
 from pathlib import Path

@@ -1133,6 +1133,7 @@ theorem checkFold_sound {ctx : LowerCtx} {n : LowerNode} {d : MonoVar}
 def joinFields : List VarRep → List VReg → List VReg → Option (List VarRep)
   | [], [], [] => some []
   | .erased :: fs, bp, ar => (joinFields fs bp ar).map (.erased :: ·)
+  | .ctorTag t [] :: fs, bp, ar => (joinFields fs bp ar).map (.ctorTag t [] :: ·)
   | .reg r :: fs, b :: bp, a :: ar =>
     if r = b then (joinFields fs bp ar).map (.reg a :: ·) else none
   | .boolReg r :: fs, b :: bp, a :: ar =>
@@ -1242,6 +1243,24 @@ theorem joinFields_matches {st post : IRState} : ∀ (fs : List VarRep) (bp ar :
                   · intro b a ha
                     exact hz b a (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ ha))
               next => simp at h
+    | ctorTag t args =>
+      cases args with
+      | cons _ _ => simp [joinFields] at h
+      | nil =>
+        simp only [joinFields] at h
+        obtain ⟨rest, hr, rfl⟩ := Option.map_eq_some_iff.mp h
+        cases vs with
+        | nil => simp [VarRep.MatchesList] at hm
+        | cons v vs =>
+          refine ⟨?_, ih bp ar rest vs hr hz hm.2⟩
+          have hv := hm.1
+          cases v with
+          | ctor t' ws =>
+            simp only [VarRep.Matches] at hv ⊢
+            cases ws with
+            | nil => exact ⟨hv.1, by simp [VarRep.MatchesList]⟩
+            | cons _ _ => simp [VarRep.MatchesList] at hv
+          | _ => simp [VarRep.Matches] at hv
     | _ => simp [joinFields] at h
 
 theorem joinFields_live_count :
@@ -1310,6 +1329,13 @@ theorem joinFields_live_count :
                 simp only [List.map_cons, List.sum_cons, VarRep.slotWidth, List.length_cons]
                 omega
               · simp at h
+    | ctorTag t args =>
+      cases args with
+      | cons _ _ => simp [joinFields] at h
+      | nil =>
+        simp only [joinFields, Option.map_eq_some_iff] at h
+        obtain ⟨rest, hr, _⟩ := h
+        simpa [VarRep.slotWidth] using ih bp ar rest hr
     | _ => simp [joinFields] at h
 
 /-- The join entry node `i` is the body `jb`, sits at statement `0` of an existing block whose

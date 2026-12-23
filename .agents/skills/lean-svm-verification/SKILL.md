@@ -139,7 +139,9 @@ Always use the **zero-`Lean.Environment`** replay-certificate stack (NEVER intro
 ### 2.6 Keeping Certification Tractable (`--certify`)
 A join point is the code after an `if`, `match` or `←` with branches; what differs between the arms is passed to it.
 - **A struct cannot cross a join** (`replay jump rejected`, #218). Return single words from the branches, or let the
-  branch return `Unit` and only check, then read the fields after it, unconditionally.
+  branch return `Unit` and only check, then read the fields after it, unconditionally. To choose between two records,
+  choose every field with `Math.select64`: `⟨Math.select64 c a.x b.x, Math.select64 c a.y b.y⟩`. Two plain `if`s on one
+  condition are merged into a join again; the out-of-line function keeps them apart.
 - **Keep few joins open and few values alive across them.** One observed failure: a join taking 63 source values
   (about 100 registers) with 81 to 94 joins open had no certificate after 30 minutes. A handful is fine; the limit
   in between is not measured.
