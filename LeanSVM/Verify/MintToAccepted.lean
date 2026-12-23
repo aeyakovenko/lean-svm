@@ -24,7 +24,8 @@ def data (amount : UInt64) : List UInt8 := 7 :: u64ToLeBytes amount
 def accounts (mint dst auth : Pubkey) : List (Pubkey × Bool × Bool) :=
   [(mint, true, false), (dst, true, false), (auth, false, true)]
 
-/-- What the token program asks of the accounts before a `MintTo` of `amount`. -/
+/-- What the token program asks of the accounts before a `MintTo` of `amount`. `initialized` also excludes a frozen
+destination, whose state byte is 2. -/
 structure MintReady (c : Chain) (mint dst auth : Pubkey) (amount : UInt64) : Prop where
   destination : IsTokenAccount c mint dst
   mintAccount : (c.acctOrEmpty mint).owner = splTokenProgId ∧ (c.acctOrEmpty mint).data.size = 82
