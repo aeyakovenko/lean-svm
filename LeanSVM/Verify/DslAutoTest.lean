@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslAuto
+import LeanSVM.Verify.TransactionStepFacts
 import LeanSVM.Verify.DslAccountsMacroTest
 import LeanSVM.Verify.DslPostStageTest
 import LeanSVM.Verify.DslLedgerTest
@@ -53,6 +54,18 @@ example : one.toUpdateEv.Safe := by dsl_safe one
 example : one.toUpdateEv.Bounded := by dsl_bounded one
 example : two.toUpdateN.Safe := by dsl_safe two
 example : two.toUpdateN.Bounded := by dsl_bounded two
+
+/-- The step facts of `k` writes, without and with events: accounts of other programs are as before. -/
+example (pid : Pubkey) : KeepsForeign (two.entry getClockSlot Err.invalidAccountData) pid := by
+  intro c ms sg ix c' bounds ran k a get other
+  obtain ⟨_, _, _, _, _, _, _, _, wrote⟩ := two.did (by dsl_safe two) (by dsl_bounded two) bounds ran
+  exact ⟨_, Nat.le_refl _, wrote.foreign get other⟩
+
+example (pid : Pubkey) : KeepsForeign (midNEv2Stage.entry getClockSlot Err.invalidAccountData) pid := by
+  intro c ms sg ix c' bounds ran k a get other
+  obtain ⟨_, _, _, _, _, _, _, _, wrote⟩ :=
+    midNEv2Stage.did (by dsl_safe midNEv2Stage) (by dsl_bounded midNEv2Stage) bounds ran
+  exact ⟨_, Nat.le_refl _, wrote.foreign get other⟩
 
 /-- `dsl_unpack` states the conditions on the accounts, with the comparison and the arithmetic opened. -/
 example (x : Query.Inputs (Fin 3)) (slot : UInt64) (r : Bool × UInt64 × UInt64) (sum : UInt64)
