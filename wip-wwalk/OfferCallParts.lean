@@ -1,4 +1,4 @@
-import LeanSVM.Verify.OfferCallRep
+import LeanSVM.Verify.OfferCallFrame
 
 /-!
 # The parts of the proof about `OfferCall` (DRAFT: statements only, nothing is proved)
@@ -20,39 +20,11 @@ variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ 
   [InMemory α] [InMemory σ] [InMemory γ]
   (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
 
-/-- A loop of `main`: `body` once per passed account, from number `i`, as long as `i < count` (at `run + 16`). -/
-def Loop (body loop : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit) : Prop :=
-  ∀ acc firstT firstM run i, loop acc firstT firstM run i =
-    if i ≥ 16 then Pure.pure () else do
-      if i ≥ (← loadU64 run 16) then return ()
-      body acc firstT firstM run i
-      loop (← AccountView.nextCursor acc) firstT firstM run (i + 1)
-
-/-- `work` of `stepBody` gives what `perAnswer.step` gives and writes only its `room` bytes. -/
-def Works (room : Nat) (work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ) : Prop :=
-  ∀ (buf : Ptr) (st : σ) (g : γ) (leg : L) (answer : A) (row : μ) (p q : κ) (s : SvmState),
-    buf.toNat + room ≤ STACK_MEM_HI.toNat →
-    Matches (work buf st g leg answer row p q s) (h.perAnswer.step st g leg answer row p q).eval
-      fun v w s' => w = v ∧ s' = { s with mem := s'.mem } ∧
-        ∀ x : Ptr, x.toNat < buf.toNat ∨ buf.toNat + room ≤ x.toNat → s'.mem x = s.mem x
-
 section
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
   (C : Ctx n c ms sg ix pid)
 
 /-! ## B. The ask loop -/
-
-/-- One market: the checks on it, its id, then `askOne`. -/
-def askStep (a : Ask α σ) (p : TrailEntry × Nat) : Except UInt64 (Ask α σ) := do
-  h.admit C.x p.1
-  if !(Decidable.decide (a.lastId.toNat < (h.idOf p.1).toNat)) then .error h.reads.err
-  let asked ← h.askOne C.x a.asked p
-  if maxOffers < asked.offers.length then .error h.reads.err
-  let found (t : Table n) : Nat :=
-    match h.find t (C.x.acct t.acc).data (h.idOf p.1) p.1.key with
-    | .ok (some _) => 1
-    | _ => 0
-  return ⟨asked, h.idOf p.1, a.foundT + found h.reads.taker, a.foundM + found h.reads.maker⟩
 
 def B_body : Prop :=
   ∀ (room i : Nat) (base s : SvmState) (a : Ask α σ) (lt : i < C.x.rest.length), Fits h room →
@@ -75,7 +47,7 @@ def D_body : Prop :=
   ∀ (room i : Nat) (work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ) (y : Query.Inputs (Fin n))
     (base s : SvmState) (a : α) (g : γ) (d : Done σ) (lt : i < C.x.rest.length), Fits h room → Works h room work →
     h.asks.answerFirst + maxOffers * la ≤ (y.acct h.asks.answers).data.size →
-    C.x.rest[i].dup = false → C.x.rest[i].key ∉ d.markets.map Prod.fst →
+    C.x.rest[i].dup = false → C.x.rest[i].key ∉ d.markets.map Prod.fst → (h.traded C.x i → d.used < maxOffers) →
     Rep h C room y base s a g d →
     Matches (stepBody h work (C.b.slotPtr (n + i)) (C.table h.reads.taker) (C.table h.reads.maker) C.run
         (UInt64.ofNat i) s) (h.stepOne C.x y g d (C.x.rest[i], i))
@@ -89,6 +61,7 @@ def D_loop : Prop :=
     k ≤ C.x.rest.length → C.x.rest.length ≤ h.reads.max →
     (∀ e ∈ C.x.rest, e.dup = false) → (C.x.rest.map (·.key)).Nodup →
     (∀ key ∈ d.markets.map Prod.fst, key ∈ (C.x.rest.take k).map (·.key)) →
+    d.used + ((C.x.rest.drop k).zipIdx k).countP (fun e => h.traded C.x e.2) ≤ maxOffers →
     Rep h C room y base s a g d →
     Matches (step (C.b.slotPtr (n + k)) (C.table h.reads.taker) (C.table h.reads.maker) C.run (UInt64.ofNat k) s)
       (((C.x.rest.drop k).zipIdx k).foldlM (h.stepOne C.x y g) d)
@@ -125,13 +98,6 @@ def F_settle : Prop :=
         let st ← (h.atEnd.settle (← InMemory.load (C.run + 192)) a g).run
         InMemory.store (C.run + 192) st) s) (h.atEnd.settle d.state a g).eval
       fun st _ s' => Rep h C room y base s' a g { d with state := st }
-
-/-- The end of `after`: what it does with the tables after the top-ups. -/
-def finishModel (a : α) (g : γ) (d : Done σ) : Except UInt64 (ByteArray × ByteArray) := do
-  let takerSums ← h.atEnd.takerSums.mapM (sumOf h.reads.taker d.taker)
-  let makerSums ← h.atEnd.makerSums.mapM (sumOf h.reads.maker d.maker)
-  let v ← (h.atEnd.check d.state a g takerSums makerSums).eval
-  return (put d.taker 0 (h.atEnd.takerHead v), put d.maker 0 (h.atEnd.makerHead v))
 
 def F_finish : Prop :=
   ∀ (room : Nat) (y : Query.Inputs (Fin n)) (base s : SvmState) (a : α) (g : γ) (d : Done σ), Fits h room →
