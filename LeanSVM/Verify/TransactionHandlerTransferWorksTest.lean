@@ -186,7 +186,7 @@ theorem pays : ∃ made c', EntryStep deployment chain (.ours metas [] packet [m
           ((startEpoch chain.slot).fields i 40 chain.slot ()).words)).map Prod.fst = [pool] := by decide +kernel
       rw [same] at listed
       exact List.mem_singleton.mp listed)
-  have moved := SplTransfer.transferred presents (by decide) accepted answered
+  have moved := SplTransfer.transferred presents (by decide) (by decide) accepted answered
   have vaultSame := kept vault (by decide)
   have dstSame := kept dst (by decide)
   have mintIs : (c₁.acctOrEmpty vault).splMint = mint := by
