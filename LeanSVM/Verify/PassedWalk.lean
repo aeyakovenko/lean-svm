@@ -231,13 +231,18 @@ def eval (x : Query.Inputs (Fin n)) (slot : UInt64) : Except UInt64 (List (Pubke
     if v < 2 ^ 64 then .ok (UInt64.ofNat v) else .error Err.arithmeticOverflow
   return g.passed ++ [(x.key w.table.acc, g.head ++ (w.finish a g.state sums).words)]
 
-/-- Static conditions, all decidable for a concrete walk. -/
+/-- Static conditions on a walk: every read and write lies inside its window. None depends on a transaction. -/
 structure WellFormed : Prop where
   table : ∃ s, (w.table.acc, s) ∈ w.specs ∧ s.writable = true ∧ s.owner = .program ∧
-    w.table.first.toNat + w.table.count.toNat * w.table.size.toNat ≤ s.minSize.toNat
+    w.table.first.toNat + w.table.count.toNat * w.table.size.toNat ≤ s.minSize.toNat ∧
+    ∀ a st sums, Contract.Fits s.minSize.toNat (w.finish a st sums).words
   passed : w.passed.writable = true ∧ w.passed.owner = .program ∧ w.passed.minSize.toNat = la ∧
-    lr = w.table.size.toNat ∧ w.table.size.toNat % 8 = 0
-  /- and: every offset of `table`, `backRefs`, `sums` and of every word written lies inside its window -/
+    w.table.accId.toNat + 8 ≤ la ∧ (∀ r ∈ w.backRefs, r.1.toNat + 32 ≤ la) ∧ w.backRefs.length ≤ 8
+  record : lr = w.table.size.toNat ∧ w.table.size.toNat % 8 = 0 ∧ w.table.size.toNat < 65536 ∧
+    w.table.used.toNat + 1 ≤ w.table.size.toNat ∧ w.table.id.toNat + 8 ≤ w.table.size.toNat ∧
+    w.table.key.toNat + 32 ≤ w.table.size.toNat
+  sums : ∀ off ∈ w.sums, off.toNat + 8 ≤ w.table.size.toNat
+  words : ∀ v, Contract.Fits la (w.step.accWords v).words ∧ Contract.Fits w.table.size.toNat (w.step.recWords v).words
 
 end Walk
 end LeanSVM.Verify.PassedWalk
