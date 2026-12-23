@@ -32,7 +32,9 @@ theorem recordsKept : walk.RecordsKept := fun v f member => by
   decide
 
 theorem emptied : Collect.Emptied := fun d h item member => by
-  obtain ⟨_, new, -, size⟩ := walk.attempt_passed collect.wellFormed d (walked d h) h Item.readBytes member
+  obtain ⟨_, -, -, -, new⟩ := walk.attempt_settles_each collect.wellFormed recordsKept
+    (fun _ _ => .put 8 0 .nil) (fun _ _ _ _ _ => rfl) d (walked d h) h Item.readBytes member
+  obtain ⟨_, -, -, size⟩ := walk.attempt_passed collect.wellFormed d (walked d h) h Item.readBytes member
   have fit : 16 ≤ item.old.data.size := size
   have read : item.read = Item.readBytes := by
     obtain ⟨_, -, rfl⟩ := List.mem_map.mp member

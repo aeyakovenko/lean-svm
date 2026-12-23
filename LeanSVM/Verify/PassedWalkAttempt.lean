@@ -377,6 +377,28 @@ theorem attempt_settles (wf : w.WellFormed) (kept : w.RecordsKept) (d : Attempt 
     exact computed
   · exact (holds_written wf d ok evaluated wrote read (olds read) (List.getElem_mem lt) (keyIs ▸ listed)).1
 
+/-- `attempt_settles` for a walk whose account writes do not depend on the running state: each passed account got
+`f` of the value `step` reads of its record and of the value it reads of the account, as they were before the call.
+For most walks `only` is `fun _ _ _ _ _ => rfl`. -/
+theorem attempt_settles_each (wf : w.WellFormed) (kept : w.RecordsKept) (f : γ → δ → LeanSVM.Writes)
+    (only : ∀ s g r v, (w.step.compute s g r).eval = .ok v → w.step.accWords v = f g r) (d : Attempt entry op n)
+    (ran : RanCalling (w.entry getClockSlot) d.c d.metas d.sg d.ix d.pid d.committed d.calls)
+    (ok : d.ok) {R : Type} (read : ByteArray → R) {a : AttemptAccount R} (member : a ∈ d.passed read)
+    (fits : n < 2 ^ 64 := by decide) :
+    let t := (d.c.acctOrEmpty (d.key w.table.acc)).data
+    ∃ j, j < w.table.count.toNat ∧ w.inUse t j = true ∧
+      byteArrayReadPubkey t (w.recAt j + w.table.key.toNat) = a.key ∧
+      let row := w.step.row.eval (w.record t j)
+      a.new = { a.old with data := afterWrites a.old (f ((w.step.acc row).eval a.old.data) row).words } := by
+  intro t
+  obtain ⟨-, -, state, -, -, -, each⟩ := w.attempt_settles wf kept d ran ok read fits
+  obtain ⟨p, lt, rfl⟩ := List.mem_iff_getElem.mp member
+  obtain ⟨j, v, inside, used, -, key, computed, -, new⟩ := each p lt
+  refine ⟨j, inside, used, key, ?_⟩
+  intro row
+  rw [← only _ _ _ _ computed]
+  exact new
+
 /-- The converse of `attempt`: the call succeeds when `eval` does. `runs` says that the program runs this walk on
 this call (`d.row_start` with a dispatch table). -/
 theorem attempt_ok (wf : w.WellFormed) (d : Attempt entry op n)
