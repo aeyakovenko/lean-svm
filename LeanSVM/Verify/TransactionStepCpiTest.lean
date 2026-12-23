@@ -4,7 +4,8 @@ import LeanSVM.Verify.TransactionVaultTest
 
 /-!
 `did` for a handler with one call, on the `deposit` of `TransactionVaultTest`: an account that is neither one of its
-two records nor passed to the token transfer is as before.
+two records nor passed writable to the token transfer is as before. The authority, which the transfer is passed as a
+read-only signer, is such an account.
 -/
 set_option autoImplicit false
 
@@ -16,7 +17,7 @@ theorem deposit_leaves {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {
     {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
     (ran : RanCalling (deposit.entry getClockSlot Err.invalidAccountData) c ms sg ix pid c' calls) :
     ∃ x : Inputs (Fin 7), Saw x c ms sg ix pid ∧ x.signer 4 = true ∧ ∀ k a, c.accts k = some a →
-      k ∉ [x.key 0, x.key 1] → k ∉ [x.key 2, x.key 3, x.key 4] → c'.accts k = some a := by
+      k ∉ [x.key 0, x.key 1] → k ∉ [x.key 2, x.key 3] → c'.accts k = some a := by
   have room : STACK_MEM_LO.toNat + 16 + 256 ≤ (STACK_MEM_HI - 40).toNat := by decide
   obtain ⟨x, _, _, _, saw, sat, _, _, _, _, _, wrote⟩ :=
     deposit.did (spec := transfer) (rest := fun _ _ _ => Pure.pure ()) (fun _ _ _ _ => rfl)

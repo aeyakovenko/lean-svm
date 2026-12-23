@@ -7,7 +7,8 @@ import LeanSVM.Verify.TransactionStepFacts
 # What a successful instruction with one call says about its accounts (`lean-svm#206`)
 
 `did` for `VerifiedCpiHandler2`: what the handler saw, read and computed, the call as the history records it, and
-its two writes. About the accounts that were passed to the call nothing is said here. What the handler does after
+its two writes. About the accounts that were passed writable to the call nothing is said here. An account that was
+passed only read-only, signer or not, is as before. What the handler does after
 the call may log, but may not call or write to accounts (`KeepsAccounts`).
 -/
 set_option autoImplicit false
@@ -69,8 +70,8 @@ theorem RanCalling.row {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {calls
   obtain ⟨long, handler, member, done⟩ := dispatchRows_row bounds same ok unique
   exact ⟨long, handler, member, st, post, same, stack, now, none, policy, unlinked, done, after, recorded⟩
 
-/-- As `Wrote`, for an instruction that also made a call which was passed the accounts `passed`: nothing is said
-    here about those. -/
+/-- As `Wrote`, for an instruction that also made a call which was passed the accounts `passed` writable: nothing is
+    said here about those. -/
 structure WroteBut (c c' : Chain) (pid : Pubkey) (writes : List (Pubkey × Contract.Words))
     (passed : List Pubkey) : Prop where
   owned : ∀ p ∈ writes, (c.acctOrEmpty p.1).owner = pid
@@ -94,7 +95,7 @@ private theorem WroteBut.of_agree {mid : Chain} {writes : List (Pubkey × Contra
     rw [agree _ free]
     exact same
 
-/-- A call leaves the slot of an account that it was not passed. -/
+/-- A call leaves the slot of an account that it was not passed writable. -/
 private theorem slot_kept {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.length} {idx : ι → Fin ms.length}
     {target : TargetKey ι} {reserve ixReserve : UInt64} {program : ι} {data : IxBytes} {entries : BoundEntries ι}
     {signer : Option (PdaSpecN ι)} {err : UInt64} {mid post : SvmState} {dirty : List (Fin ms.length)}
@@ -106,7 +107,7 @@ private theorem slot_kept {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.length
     (same : MemStackOr b.sPre mid (dirtyData b dirty)) (low : mid.stackSp = STACK_MEM_HI - 40)
     (run : invokeBoundExt target reserve ixReserve ((Query.slotCursor b idx).slot program) data entries signer
       (Query.slotCursor b idx) err mid = .ok () post)
-    {k : Pubkey} (free : ∀ e ∈ entries.list, b.key (idx e.1) ≠ k) {j : Nat} (hj : j < ms.length)
+    {k : Pubkey} (free : ∀ e ∈ entries.list, e.2.1 = true → b.key (idx e.1) ≠ k) {j : Nat} (hj : j < ms.length)
     (key : (ms[j]'hj).key = k)
     (nodup : ((txAccSpecs c ms sg)[j]'(txAccSpecs_length c ms sg ▸ hj)).isDup = false)
     (bounds : AgaveTxBounds c ms sg ix)
@@ -134,7 +135,9 @@ private theorem slot_kept {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.length
     exact keyPtr_toNat_of_lt (by omega)
   have mine : ACC_MEM_LO.toNat ≤ (accPtr ACC_MEM_LO (txAccSpecs c ms sg) j).toNat :=
     (serializeTx_slot_info c ms sg ix pid bounds hj nodup).1
-  refine call_keeps (s := mid) ixAligned ixFits aligned fits (by
+  have named (i : ι) : accKey mid (b.slotPtr (idx i).val) = b.key (idx i) :=
+    (b.slot_hdr_info_of_unchanged (full i) (b.hdr_unchanged_of_inDirtyDataSlots same (full i))).1
+  refine call_keeps_readonly (s := mid) ixAligned ixFits aligned fits (by
       rw [low]
       exact ⟨room, below⟩) (fun e _ => ⟨(at_ e.1).1, ?_⟩) (by
       change mid.stackSp.toNat ≤ (AccountView.keyPtr (b.slotPtr (idx program).val)).toNat ∧
@@ -143,7 +146,7 @@ private theorem slot_kept {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.length
       have := at_ program
       omega) run (by
       rw [low]
-      omega) (fun e listed => ?_)
+      omega) (fun e listed ⟨e', listed', writable, alias⟩ => ?_)
   · change (b.slotPtr (idx e.1).val).toNat + 88 +
       (mid.readU64 (b.slotPtr (idx e.1).val + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64
     have room : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
@@ -154,7 +157,8 @@ private theorem slot_kept {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.length
     have room : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
     have room' : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
     rw [len, room]
-    have other : (idx e.1).val ≠ j := fun same => free e listed (by
+    have other : (idx e.1).val ≠ j := fun same => free e' listed' writable (by
+      refine (named e'.1).symm.trans (alias.trans ((named e.1).trans ?_))
       change (ms[(idx e.1).val]'(idx e.1).isLt).key = k
       subst same
       exact key)
@@ -237,7 +241,7 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α 
         (spec.data v c.slot new).toBytes ∧
       WroteBut c c' pid [(x.key h.first, (h.fields₁ v c.slot new).words),
         (x.key h.second, (h.fields₂ v c.slot new).words)]
-        ((spec.entries v c.slot new).list.map fun e => x.key e.1) := by
+        (((spec.entries v c.slot new).list.filter fun e => e.2.1).map fun e => x.key e.1) := by
   obtain ⟨st, post, same, stack, now, none, _, _, run, rfl, recorded⟩ := ran
   obtain ⟨b₀, count, _, full₀, _⟩ := h.holds_of_ok bound dupErr bounds same stack now run fits
   have unique : ((ms.take n).map TxAccMeta.key).Nodup := by
@@ -341,9 +345,9 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α 
   refine ⟨x, v, new, made, saw, sat, read, computed, ne, only, ?_, WroteBut.of_agree wrote (fun k free => ?_) rfl⟩
   · subst eqx
     exact is
-  have apart : ∀ e ∈ (spec.entries v c.slot new).list, b.key (prefixIndex n count e.1) ≠ k := by
-    intro e listed same'
-    refine free (List.mem_map.mpr ⟨e, listed, ?_⟩)
+  have apart : ∀ e ∈ (spec.entries v c.slot new).list, e.2.1 = true → b.key (prefixIndex n count e.1) ≠ k := by
+    intro e listed writable same'
+    refine free (List.mem_map.mpr ⟨e, List.mem_filter.mpr ⟨listed, writable⟩, ?_⟩)
     rw [← eqx]
     exact same'
   refine commitIx_agree bounds (fun j hj key nodup y lo hi => ?_) (fun j hj key nodup => ?_)

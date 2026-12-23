@@ -248,8 +248,9 @@ theorem unwritten {s u t : SvmState} {call : CpiCallArgs} {program : AccountView
     (span : ∀ a ∈ views, a.toNat + 88 + (s.readU64 (a + ABI.accDataLenOffset)).toNat +
       MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)
     {x : Ptr} (offInfos : x.toNat < call.infosPtr.toNat ∨ call.infosPtr.toNat + 56 * views.length ≤ x.toNat)
-    (offViews : ∀ a ∈ views, x.toNat < a.toNat + 40 ∨ a.toNat + 88 +
-      (s.readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ x.toNat) :
+    (offViews : ∀ a ∈ views, ∀ q, cpiMetaAllowsWrite u.mem (call.inv u) (expectedCpiInfo s q a) = true →
+      x.toNat < a.toNat + 40 ∨ a.toNat + 88 +
+        (s.readU64 (a + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ x.toNat) :
     t.mem x = u.mem x := by
   refine (signed.writeback x).trans (ite_eq_right fun hw => ?_)
   obtain ⟨info, hMem, hAllowed⟩ := List.any_eq_true.mp hw
@@ -257,7 +258,14 @@ theorem unwritten {s u t : SvmState} {call : CpiCallArgs} {program : AccountView
   rw [wire.infos] at hMem'
   obtain ⟨a, ha, hInfo, hLo, hHi⟩ := info_of_mem _ views wire.infosEnd hMem'
   have hSpan := span a ha
-  have hOff := offViews a ha
+  have metaOk : cpiMetaAllowsWrite u.mem (call.inv u) info = true := by
+    cases allows : cpiMetaAllowsWrite u.mem (call.inv u) info with
+    | true => rfl
+    | false =>
+      unfold cpiAccountWritable cpiWriteWindowOf at hAllowed
+      rw [allows] at hAllowed
+      cases hAllowed
+  have hOff := offViews a ha info.infoPtr (hInfo ▸ metaOk)
   have hEnd := wire.infosEnd
   have hStack : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have field {k : UInt64} (hk : k.toNat ≤ 88) : (a + k).toNat = a.toNat + k.toNat := u64_add_toNat_noWrap (by omega)
@@ -421,8 +429,9 @@ theorem before_tables (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ix
       (keptPda x (by omega)).trans (above x live)⟩
     rw [wsp, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), vsp']
 
-/-- What a successful call left alone: every byte above the stack pointer that is in no field of a passed account. -/
-theorem call_keeps (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve)
+/-- What a successful call left alone: every byte above the stack pointer that is in no field of an account that it
+    was passed writable. An account that is passed only read-only is left as it was, signer or not. -/
+theorem call_keeps_readonly (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve)
     (ixFits : ix.byteLen ≤ ixReserve.toNat) (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
     (fits : 40 + 72 * entries.list.length ≤ reserve.toNat)
     (room : STACK_MEM_LO.toNat + ixReserve.toNat + (PdaSpecN.optReserve signer).toNat + reserve.toNat ≤
@@ -431,7 +440,11 @@ theorem call_keeps (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixRes
       (s.readU64 (p.slot e.1 + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)
     (liveProgram : s.stackSp.toNat ≤ program.keyPtr.toNat ∧ program.keyPtr.toNat + 32 ≤ 2 ^ 64)
     (run : invokeBoundExt target reserve ixReserve program ix entries signer p err s = .ok () t)
-    {x : Ptr} (live : s.stackSp.toNat ≤ x.toNat) (off : OffAccounts s p entries x) : t.mem x = s.mem x := by
+    {x : Ptr} (live : s.stackSp.toNat ≤ x.toNat)
+    (off : ∀ e ∈ entries.list, (∃ e' ∈ entries.list, e'.2.1 = true ∧ accKey s (p.slot e'.1) = accKey s (p.slot e.1)) →
+      x.toNat < (p.slot e.1).toNat + 40 ∨ (p.slot e.1).toNat + 88 +
+        (s.readU64 (p.slot e.1 + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat ≤ x.toNat) :
+    t.mem x = s.mem x := by
   have low : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have top : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have count : (toAccountViews p entries.list).length = entries.list.length := List.length_map _
@@ -460,10 +473,58 @@ theorem call_keeps (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixRes
   · dsimp only [callArgs]
     rw [add_ofNat_toNat_ext (by omega), base]
     omega
-  · intro a member
+  · intro a member q allows
     obtain ⟨e, listed, rfl⟩ := List.mem_map.mp member
     rw [len e listed]
-    exact off e listed
+    refine off e listed ?_
+    have keys (e' : ι × Bool × Bool) (member' : e' ∈ entries.list) :
+        readPubkey u (AccountView.keyPtr (p.slot e'.1)) = accKey s (p.slot e'.1) := by
+      have here := headers e' member'
+      have size : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
+      have at8 : (AccountView.keyPtr (p.slot e'.1)).toNat = (p.slot e'.1).toNat + 8 := keyPtr_toNat_of_lt (by omega)
+      have same : memEqRange u.mem s.mem (AccountView.keyPtr (p.slot e'.1)) 32 := fun y hy => by
+        have := hy.1
+        have at32 : (32 : UInt64).toNat = 32 := rfl
+        exact (wire.above y (by omega)).trans (above y (by omega))
+      exact readPubkey_eq_of_memEqRange (by omega) same
+    unfold cpiMetaAllowsWrite at allows
+    split at allows
+    · cases allows
+    obtain ⟨m, listedMeta, both⟩ := List.any_eq_true.mp allows
+    obtain ⟨writable, equal⟩ := Bool.and_eq_true_iff.mp both
+    have named : ∀ es : List (ι × Bool × Bool), m ∈ expectedCpiMetasList (toMetaEntries p es) →
+        ∃ e' ∈ es, m = expectedCpiMeta (p.slot e'.1) (if e'.2.1 then 1 else 0) (if e'.2.2 then 1 else 0) := by
+      intro es
+      induction es with
+      | nil => exact fun none => nomatch none
+      | cons head tail ih =>
+        intro found
+        rcases List.mem_cons.mp found with first | later
+        · exact ⟨head, List.mem_cons_self, first⟩
+        · obtain ⟨e', member', is⟩ := ih later
+          exact ⟨e', List.mem_cons_of_mem _ member', is⟩
+    obtain ⟨e', member', rfl⟩ := named _ (wire.metas ▸ listedMeta)
+    refine ⟨e', member', ?_, ?_⟩
+    · cases flag : e'.2.1 with
+      | true => rfl
+      | false =>
+        rw [flag] at writable
+        cases writable
+    · have equalKeys := (memEq32_iff_readPubkey u _ _).mp equal
+      exact (keys e' member').symm.trans (equalKeys.symm.trans (keys e listed))
+
+/-- What a successful call left alone: every byte above the stack pointer that is in no field of a passed account. -/
+theorem call_keeps (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve)
+    (ixFits : ix.byteLen ≤ ixReserve.toNat) (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
+    (fits : 40 + 72 * entries.list.length ≤ reserve.toNat)
+    (room : STACK_MEM_LO.toNat + ixReserve.toNat + (PdaSpecN.optReserve signer).toNat + reserve.toNat ≤
+      s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (headers : ∀ e ∈ entries.list, ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧ (p.slot e.1).toNat + 88 +
+      (s.readU64 (p.slot e.1 + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)
+    (liveProgram : s.stackSp.toNat ≤ program.keyPtr.toNat ∧ program.keyPtr.toNat + 32 ≤ 2 ^ 64)
+    (run : invokeBoundExt target reserve ixReserve program ix entries signer p err s = .ok () t)
+    {x : Ptr} (live : s.stackSp.toNat ≤ x.toNat) (off : OffAccounts s p entries x) : t.mem x = s.mem x :=
+  call_keeps_readonly ixAligned ixFits aligned fits room headers liveProgram run live fun e listed _ => off e listed
 
 /-- The call of a DSL handler that ends in `spec.toAfter`, on the accounts of the instruction. `mid` is the state in
     which the handler makes its call: `same` says that so far it wrote only account data and stack, and `low` that it
