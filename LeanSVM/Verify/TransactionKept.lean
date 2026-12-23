@@ -144,7 +144,7 @@ theorem dispatchRows_keeps (rows : CheckedDispatch.OpcodeRows) (bad : UInt64)
 def afterWrites (a : ChainAcct) (fields : Contract.Words) : ByteArray :=
   ((Contract.words Pubkey.zero fields).apply (fun _ => a) Pubkey.zero).data
 
-private theorem words_apply_at (k k' : Pubkey) (fs : Contract.Words) (db db' : AccountDb) (same : db k = db' k') :
+theorem words_apply_at (k k' : Pubkey) (fs : Contract.Words) (db db' : AccountDb) (same : db k = db' k') :
     (Contract.words k fs).apply db k = (Contract.words k' fs).apply db' k' := by
   induction fs generalizing db db' with
   | nil => exact same

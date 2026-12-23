@@ -1,5 +1,5 @@
 import LeanSVM.Verify.DslAuto
-import LeanSVM.Verify.TransactionBetween
+import LeanSVM.Verify.TransactionStepFacts
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslPubkeyQuery
 import LeanSVM.Compiler.CertifyDriver
@@ -207,96 +207,51 @@ private theorem cast_step {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey
     (keys : (ms.take 2).map TxAccMeta.key = [ballot, mark]) (tag : byteArrayRead ix 0 = 0) :
     ∃ stop ballotSize size, c.slot.toNat < stop ∧ byteArrayReadU64 (c.acctOrEmpty mark).data 8 = 0 ∧
       Record programId ballot ballotSize (Ends stop) c ∧ Record programId mark size (Voted ballot) c' := by
-  cases step with
-  | ours _ _ bounds _ run _ =>
-    rw [show deployment.entrypoint = entry from rfl, entry_eq] at run
-    obtain ⟨_, handler, member, done⟩ := dispatchRows_row bounds (by exact rfl) run
-    rw [tag] at member
-    simp only [rows, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at member
-    rcases member with ⟨_, rfl⟩ | ⟨one, _⟩
-    case inr => exact absurd one (by decide)
-    rw [castEntry_eq] at done
-    obtain ⟨count, v, new, sat, read, compute, distinct, accts⟩ :=
-      cast.ran cast_safe cast_bounded _ bounds (by exact rfl) (by exact rfl) (by exact rfl) done
-    have key : ∀ i : Fin 2, (Query.inputs c ms sg ix deployment.progId (prefixIndex 2 count)).key i =
-        if i = 0 then ballot else mark := by
-      match ms, count, keys with
-      | a :: b :: _, _, keys =>
-        simp only [List.take_succ_cons, List.take_zero, List.map_cons, List.map_nil, List.cons.injEq,
-          and_true] at keys
-        intro i
-        match i with
-        | 0 => exact keys.1
-        | 1 => exact keys.2
-    generalize eq : Query.inputs c ms sg ix deployment.progId (prefixIndex 2 count) = x at sat read accts key distinct
-    have acct : ∀ i, x.acct i = c.acctOrEmpty (x.key i) := by
-      subst eq
-      exact fun _ => rfl
-    have flag : ∀ i, x.writable i = metaIsWritable ms (x.key i) := by
-      subst eq
-      exact fun _ => rfl
-    have key0 : x.key 0 = ballot := key 0
-    have key1 : x.key 1 = mark := key 1
-    dsl_unpack cast at read compute
-    rw [← read] at compute
-    obtain ⟨inTime, unused, -⟩ := compute
-    rw [UInt64.lt_iff_toNat_lt] at inTime
-    change c.slot.toNat < (byteArrayReadU64 (x.acct 0).data 16).toNat at inTime
-    change byteArrayReadU64 (x.acct 1).data 8 = 0 at unused
-    have funded : ∀ (i : Fin 2) (spec : AccountSpec (Fin 2)), spec.owner = .program → spec.Sat x i →
-        ∃ a, c.accts (x.key i) = some a ∧ x.acct i = a ∧ a.owner = programId ∧ a.lamports ≠ 0 := by
-      intro i spec program own
-      have lam : (x.acct i).lamports ≠ 0 := own.lamports (by rw [program]; rfl)
-      have owner : (x.acct i).owner = x.pid := by simpa [program] using own.owner
-      have pid : x.pid = programId := by
-        subst eq
-        rfl
-      have here := acct i
-      unfold Chain.acctOrEmpty at here
-      split at here
-      · next a found => exact ⟨a, found, here, here ▸ owner.trans pid, here ▸ lam⟩
-      · exact absurd (here ▸ rfl : (x.acct i).lamports = 0) lam
-    have sat0 : ballotSpec.Sat x 0 := sat (0, ballotSpec) (by simp [cast])
-    have sat1 : markSpec.Sat x 1 := sat (1, markSpec) (by simp [cast])
-    obtain ⟨b, getB, seenB, ownB, lamB⟩ := funded 0 ballotSpec rfl sat0
-    obtain ⟨a, get, seenA, own, lam⟩ := funded 1 markSpec rfl sat1
-    rw [key0] at getB
-    rw [key1] at get
-    have old : c.acctOrEmpty mark = a := by simp [Chain.acctOrEmpty, get]
-    have size : 48 ≤ a.data.size := seenA ▸ sat1.minSize_le
-    refine ⟨_, b.data.size, a.data.size, seenB ▸ inTime, by rwa [acct 1, key1] at unused,
-      ⟨b, getB, ownB, rfl, lamB, seenB ▸ sat0.magic 0 BALLOT rfl, seenB ▸ sat0.minSize_le, seenB ▸ rfl⟩, ?_⟩
-    have writable : metaIsWritable ms mark = true :=
-      key1 ▸ (flag 1) ▸ (sat (1, markSpec) (by simp [cast])).writable rfl
-    have magic : byteArrayReadU64 a.data 0 = MARK := seenA ▸ sat1.magic 0 MARK rfl
-    have written := accts mark
-    rw [ite_eq_left writable] at written
-    have other : mark ≠ x.key cast.first := fun h => distinct ((h.symm.trans key1.symm))
-    have voter : v.2.2.2 = ballot := (congrArg (fun t => t.2.2.2) read).symm.trans key0
-    have data : (((Contract.words (x.key cast.second) (cast.fields₂ v c.slot new).words).apply
-        ((Contract.words (x.key cast.first) (cast.fields₁ v c.slot new).words).apply c.acctOrEmpty)) mark).data =
-        patch (patch (patch (patch (patch a.data 8 (u64ToLeBytes 1)) 16 (u64ToLeBytes ballot.w0))
-          24 (u64ToLeBytes ballot.w1)) 32 (u64ToLeBytes ballot.w2)) 40 (u64ToLeBytes ballot.w3) := by
-      rw [show x.key cast.second = mark from key1]
-      have keep := Query.Update2.words_other _ _ (cast.fields₁ v c.slot new).words c.acctOrEmpty other
-      simp only [cast, putPubkey, Writes.put, Writes.nil, Contract.words, Contract.apply, ↓reduceIte, voter]
-        at keep ⊢
-      rw [keep, old]
-      rfl
-    obtain ⟨tagged, set, keyed⟩ := marked a.data size ballot
-    rw [← data] at tagged set keyed
-    refine ⟨_, written, ?_, ?_, ?_, ?_⟩
-    · exact ((Contract.words _ _).metadata _ mark).2.1.trans (((Contract.words _ _).metadata _ mark).2.1.trans
-        (old ▸ own))
-    · exact ((Contract.words _ _).metadata _ mark).2.2.2.trans (((Contract.words _ _).metadata _ mark).2.2.2.trans
-        (old ▸ rfl))
-    · rw [Contract.words_lamports, Contract.words_lamports, old]
-      exact lam
-    · refine ⟨tagged.trans magic, ?_, ?_, keyed⟩
-      · rw [data]
-        simpa only [patch_size] using size
-      rw [set]
-      decide
+  obtain ⟨bounds, run⟩ := step.ran
+  rw [show deployment.entrypoint = entry from rfl, entry_eq] at run
+  obtain ⟨_, handler, member, done⟩ := run.row bounds
+  rw [tag] at member
+  simp only [rows, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at member
+  rcases member with ⟨_, rfl⟩ | ⟨one, _⟩
+  case inr => exact absurd one (by decide)
+  rw [castEntry_eq] at done
+  obtain ⟨x, v, new, saw, sat, read, compute, distinct, wrote⟩ := cast.did cast_safe cast_bounded bounds done
+  obtain ⟨key0, key1⟩ : x.key 0 = ballot ∧ x.key 1 = mark := by
+    simpa [List.ofFn_succ] using saw.keys.symm.trans keys
+  dsl_unpack cast at read compute
+  rw [← read] at compute
+  obtain ⟨inTime, unused, -⟩ := compute
+  rw [UInt64.lt_iff_toNat_lt] at inTime
+  change c.slot.toNat < (byteArrayReadU64 (x.acct 0).data 16).toNat at inTime
+  change byteArrayReadU64 (x.acct 1).data 8 = 0 at unused
+  have sat0 : ballotSpec.Sat x 0 := sat (0, ballotSpec) (by simp [cast])
+  have sat1 : markSpec.Sat x 1 := sat (1, markSpec) (by simp [cast])
+  obtain ⟨b, getB, seenB, ownB, lamB⟩ := saw.account sat0 rfl
+  obtain ⟨a, get, seenA, own, lam⟩ := saw.account sat1 rfl
+  rw [key0] at getB
+  rw [key1] at get
+  have size : 48 ≤ a.data.size := seenA ▸ sat1.minSize_le
+  refine ⟨_, b.data.size, a.data.size, seenB ▸ inTime, by rwa [saw.acct 1, key1] at unused,
+    ⟨b, getB, ownB, rfl, lamB, seenB ▸ sat0.magic 0 BALLOT rfl, seenB ▸ sat0.minSize_le, seenB ▸ rfl⟩, ?_⟩
+  have voter : v.2.2.2 = ballot := (congrArg (fun t => t.2.2.2) read).symm.trans key0
+  have after := wrote.written (x.key cast.second, (cast.fields₂ v c.slot new).words)
+    (List.mem_cons_of_mem _ List.mem_cons_self)
+    a (show c.accts (x.key 1) = some a by rwa [key1])
+  rw [show x.key cast.second = mark from key1] at after
+  have data : afterWrites a (cast.fields₂ v c.slot new).words =
+      patch (patch (patch (patch (patch a.data 8 (u64ToLeBytes 1)) 16 (u64ToLeBytes ballot.w0))
+        24 (u64ToLeBytes ballot.w1)) 32 (u64ToLeBytes ballot.w2)) 40 (u64ToLeBytes ballot.w3) := by
+    simp only [cast, putPubkey, Writes.put, Writes.nil, afterWrites, Contract.words, Contract.apply, ↓reduceIte, voter]
+    rfl
+  obtain ⟨tagged, set, keyed⟩ := marked a.data size ballot
+  rw [← data] at tagged set keyed
+  have magic : byteArrayReadU64 a.data 0 = MARK := seenA ▸ sat1.magic 0 MARK rfl
+  refine ⟨_, after, own, ?_, lam, tagged.trans magic, ?_, ?_, keyed⟩
+  · exact ((Contract.words _ _).metadata _ _).2.2.2
+  · rw [data]
+    simpa only [patch_size] using size
+  rw [set]
+  decide
 
 theorem markCountsOnce : MarkCountsOnce := by
   intro ballot mark c c' history before middle after ms ms' sg sg' ix ix' calls calls' run keys keys' tag tag' split
@@ -316,6 +271,23 @@ theorem markCountsOnce : MarkCountsOnce := by
   obtain ⟨a, get, _, _, _, holds⟩ := at2.2.resolve_left (Nat.not_le.mpr (same ▸ early))
   have acct : c2.acctOrEmpty mark = a := by simp [Chain.acctOrEmpty, get]
   exact holds.2.2.1 (acct ▸ unused)
+
+/-! ### Accounts of other programs -/
+
+/-- Neither instruction changes an account of another program. -/
+theorem foreign : KeepsForeign deployment.entrypoint deployment.progId := by
+  rw [show deployment.entrypoint = dispatchRows rows Err.invalidInstructionData from entry_eq]
+  refine KeepsForeign.rows fun row member c ms sg ix c' bounds ran k a get other => ?_
+  simp only [rows, List.mem_cons, List.not_mem_nil, or_false] at member
+  rcases member with rfl | rfl
+  · change Ran castEntry c ms sg ix programId c' at ran
+    rw [castEntry_eq] at ran
+    obtain ⟨_, _, _, _, _, _, _, _, wrote⟩ := cast.did cast_safe cast_bounded bounds ran
+    exact wrote.foreign get other
+  · change Ran clearEntry c ms sg ix programId c' at ran
+    rw [clearEntry_eq] at ran
+    obtain ⟨_, _, _, _, _, _, _, wrote⟩ := clear.did clear_safe clear_bounded bounds ran
+    exact wrote.foreign get other
 
 /-! ### A vote does succeed -/
 
