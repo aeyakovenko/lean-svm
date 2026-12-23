@@ -19,7 +19,6 @@
 -/
 import LeanSVM.Verify.MonadPres
 import LeanSVM.Verify.HandlerScaffolding
-import LeanSVM.Verify.WaterfallAlgebra
 
 namespace LeanSVM.Verify
 
@@ -299,11 +298,27 @@ theorem bpsFloor_mono {a1 a2 b1 b2 : Nat} (ha : a1 ≤ a2) (hb : b1 ≤ b2) :
 theorem bpsCeil_mono {a1 a2 b1 b2 : Nat} (ha : a1 ≤ a2) (hb : b1 ≤ b2) :
     (a1 * b1 + 9999) / 10000 ≤ (a2 * b2 + 9999) / 10000 :=
   Nat.div_le_div_right (Nat.add_le_add_right (Nat.mul_le_mul ha hb) 9999)
+theorem bps_floor_complementary_bound (total bps : Nat) (hBps : bps ≤ 10000) :
+    total * bps / 10000 + total * (10000 - bps) / 10000 ≤ total := by
+  have h1 : total * bps / 10000 * 10000 ≤ total * bps := Nat.div_mul_le_self _ _
+  have h2 : total * (10000 - bps) / 10000 * 10000 ≤ total * (10000 - bps) := Nat.div_mul_le_self _ _
+  have hle : total * bps ≤ total * 10000 := Nat.mul_le_mul_left _ hBps
+  have h3 : total * bps + total * (10000 - bps) = total * 10000 := by
+    rw [Nat.mul_sub]; omega
+  omega
+
+theorem bps_ceil_plus_floor_ge (total bps : Nat) (hBps : bps ≤ 10000) :
+    total ≤ (total * bps + 9999) / 10000 + (total * (10000 - bps) + 9999) / 10000 := by
+  have hadd : bps + (10000 - bps) = 10000 := by omega
+  have hsum : total * bps + total * (10000 - bps) = total * 10000 := by
+    rw [← Nat.mul_add, hadd]
+  omega
+
 theorem bps_conservation_bounds (amt bps : Nat) (hBps : bps ≤ 10000) :
     amt * bps / 10000 + amt * (10000 - bps) / 10000 ≤ amt ∧
     amt ≤ (amt * bps + 9999) / 10000 + (amt * (10000 - bps) + 9999) / 10000 := by
-  refine ⟨WaterfallAlgebra.bps_floor_complementary_bound amt bps hBps, ?_⟩
-  have h1 := WaterfallAlgebra.bps_ceil_plus_floor_ge amt bps hBps
+  refine ⟨bps_floor_complementary_bound amt bps hBps, ?_⟩
+  have h1 := bps_ceil_plus_floor_ge amt bps hBps
   have h2 := (bpsFloor_le_bpsCeil_le_succ amt (10000 - bps)).1; omega
 theorem bpsFloor64_le_amt (amt bps q : UInt64) (s s' : SvmState)
     (hBps : bps.toNat ≤ 10000) (hSp : StackRoom s 8) (h : bpsFloor64 amt bps s = .ok q s') :

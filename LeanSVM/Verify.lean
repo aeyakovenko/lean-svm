@@ -36,7 +36,6 @@ import LeanSVM.Verify.CalleeLink
 import LeanSVM.Verify.CalleeLinkDepth
 import LeanSVM.Verify.CpiLoopSpecs
 import LeanSVM.Verify.ChainLegSum
-import LeanSVM.Verify.WaterfallAlgebra
 import LeanSVM.Verify.HandlerScaffolding
 import LeanSVM.Verify.MonadPres
 import LeanSVM.Verify.StructFrame

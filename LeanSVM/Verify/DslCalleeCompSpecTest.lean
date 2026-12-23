@@ -1,3 +1,4 @@
+import LeanSVM.Verify.MemBytesCore
 import LeanSVM.Verify.DslCalleeCompIff
 import LeanSVM.Verify.DslCalleeCompTest
 import LeanSVM.Verify.DslCalleeCompRejectTest
@@ -23,6 +24,7 @@ open LeanSVM.Verify.DslArith LeanSVM.Verify.DslCpiBind LeanSVM.Verify.DslBoundCp
 open LeanSVM.Verify.DslFootprintFrame LeanSVM.Verify.DslCalleeComp LeanSVM.Verify.DslCalleeCompIff
 open LeanSVM.Verify.DslCalleeCompTest LeanSVM.Verify.DslCalleeCompRejectTest
 open LeanSVM.Verify.DslCalleeCompInvTest
+open LeanSVM.Verify.MemBytes (byteArrayReadU64_eq_of_readU64)
 
 /-! ### 3. `matcherEntry` Bidirectional Execution & Preservation Proofs -/
 

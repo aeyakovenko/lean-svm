@@ -18,6 +18,7 @@ open LeanSVM.Verify.DslFootprintFrame LeanSVM.Verify.DslCalleeComp
 open LeanSVM.Verify.DslCalleeCompTest LeanSVM.Verify.DslCalleeCompRejectTest
 open LeanSVM.Verify.DslCalleeCompInvTest LeanSVM.Verify.DslCalleeCompSpecTest
 open LeanSVM.Verify.DslCalleeCompJointTest LeanSVM.Verify.DslCalleeCompCommit
+open LeanSVM.Verify.MemBytes (byteArrayReadU64_eq_of_readU64)
 
 /-! ### 2. Scalar semantics of `routerHandler` -/
 

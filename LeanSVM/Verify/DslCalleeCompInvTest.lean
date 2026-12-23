@@ -115,38 +115,6 @@ theorem txAccSpecs_zero_isDup (c : Chain) (metas : List TxAccMeta) (signers : Li
   | nil => cases hLen
   | cons m rest => rfl
 
-theorem byteArrayReadU64_eq_of_readU64 {ba : ByteArray} {s : SvmState} {d : Ptr} {off : Nat}
-    (hLen : off + 8 ≤ ba.size) (hNW : d.toNat + off + 8 < 2 ^ 64)
-    (hByte : ∀ i : Nat, i < ba.size → s.mem (d + UInt64.ofNat i) = byteArrayRead ba i) :
-    s.readU64 (d + UInt64.ofNat off) = byteArrayReadU64 ba off := by
-  have hb : ∀ k : Nat, k < 8 →
-      s.mem (d + UInt64.ofNat off + UInt64.ofNat k) = byteArrayRead ba (off + k) := by
-    intro k hk
-    have hPtr : d + UInt64.ofNat off + UInt64.ofNat k = d + UInt64.ofNat (off + k) := by
-      apply UInt64.toNat_inj.mp
-      rw [u64_add_ofNat_toNat_noWrap (by
-        rw [u64_add_ofNat_toNat_noWrap (by omega)]
-        omega),
-          u64_add_ofNat_toNat_noWrap (by omega), u64_add_ofNat_toNat_noWrap (by omega)]
-      omega
-    rw [hPtr]
-    exact hByte (off + k) (by omega)
-  have h0 : s.mem (d + UInt64.ofNat off) = byteArrayRead ba off := by
-    simpa [u64_add_0] using hb 0 (by decide)
-  have h1 : s.mem (d + UInt64.ofNat off + 1) = byteArrayRead ba (off + 1) := hb 1 (by decide)
-  have h2 : s.mem (d + UInt64.ofNat off + 2) = byteArrayRead ba (off + 2) := hb 2 (by decide)
-  have h3 : s.mem (d + UInt64.ofNat off + 3) = byteArrayRead ba (off + 3) := hb 3 (by decide)
-  have h4 : s.mem (d + UInt64.ofNat off + 4) = byteArrayRead ba (off + 4) := hb 4 (by decide)
-  have h5 : s.mem (d + UInt64.ofNat off + 4 + 1) = byteArrayRead ba (off + 5) := by
-    simpa [UInt64.add_assoc] using hb 5 (by decide)
-  have h6 : s.mem (d + UInt64.ofNat off + 4 + 2) = byteArrayRead ba (off + 6) := by
-    simpa [UInt64.add_assoc] using hb 6 (by decide)
-  have h7 : s.mem (d + UInt64.ofNat off + 4 + 3) = byteArrayRead ba (off + 7) := by
-    simpa [UInt64.add_assoc] using hb 7 (by decide)
-  unfold SvmState.readU64 SvmState.readU32 byteArrayReadU64
-  rw [h0, h1, h2, h3, h4, h5, h6, h7]
-  rfl
-
 theorem readChainAcctFromSlot_readU64_eq_of_writeU64 {sPost : SvmState} {k : Pubkey} {p : Ptr}
     {exec : Bool} {off : Nat} {v : UInt64}
     (hLen : off + 8 ≤ (sPost.readU64 (p + ABI.accDataLenOffset)).toNat)

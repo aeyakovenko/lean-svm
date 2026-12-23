@@ -17,6 +17,7 @@ open LeanSVM.Verify.DslCalleeCompInvTest LeanSVM.Verify.DslCalleeCompJointTest
 open LeanSVM.Verify.DslCalleeCompStrictTest LeanSVM.Verify.DslCalleeCompRouterElim
 open LeanSVM.Verify.DslCalleeCompCommit LeanSVM.Verify.DslCalleeCompSpecTest
 open LeanSVM.Verify.DslFootprintFrame
+open LeanSVM.Verify.MemBytes (byteArrayReadU64_eq_of_readU64)
 
 /-! ### 0. Reading back a rewritten `u64` pair -/
 
