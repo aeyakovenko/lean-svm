@@ -38,6 +38,7 @@ while :; do
     git fetch -q origin
     git rebase -q origin/main || { echo "conflict: resolve it, then run the gate again"; exit 1; }
     main=$(git rev-parse origin/main)
+    ! git grep -nE '^(<{7}|>{7}) ' || { echo "conflict markers left in the files above"; exit 1; }
   fi
   collect
   [ ${#build[@]} = 0 ] || printf '%s\n' "${build[@]}"
