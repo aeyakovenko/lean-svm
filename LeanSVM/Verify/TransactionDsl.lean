@@ -62,6 +62,30 @@ private theorem commitIxAcctsGo_at (all : List TxAccMeta) (specs : List Serializ
         exact ih (idx + 1) ss _ j (Nat.lt_of_succ_lt_succ hj) len' key first
           (fun i hi ne ikey => others (i + 1) (Nat.succ_lt_succ hi) (fun h => ne (Nat.succ.inj h)) ikey)
 
+/-- A writable key holds afterwards what its one serialized slot held at the end. -/
+theorem commitIx_slot {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} (t : SvmState) (k : Pubkey)
+    (writable : metaIsWritable ms k = true) (v : ChainAcct)
+    (read : ∀ j (hj : j < ms.length), (ms[j]'hj).key = k →
+      ((txAccSpecs c ms sg)[j]'(txAccSpecs_length c ms sg ▸ hj)).isDup = false →
+      readChainAcctFromSlot t k (accPtr ACC_MEM_LO (txAccSpecs c ms sg) j) (c.acctOrEmpty k).executable = v) :
+    (commitIx c ms sg t).accts k = some v := by
+  obtain ⟨j, hj, key, nodup, _⟩ := commitTx_writable_slot c ms sg t writable
+  have len := (txAccSpecs_length c ms sg).symm
+  have others : ∀ (i : Nat) (hi : i < ms.length), i ≠ j → (ms[i]'hi).key = k →
+      ((txAccSpecs c ms sg)[i]'(len ▸ hi)).isDup = true := fun i hi ne ikey => by
+    cases dup : ((txAccSpecs c ms sg)[i]'(len ▸ hi)).isDup with
+    | true => rfl
+    | false => exact absurd (ikey.trans key.symm) (txAccSpecs_nonDup_key_ne c ms sg hi hj ne dup nodup)
+  have exec : (((txAccSpecs c ms sg)[j]'(len ▸ hj)).isExecutable != 0) = (c.acctOrEmpty k).executable := by
+    have h := (txAccSpecs_nonDup_fields c ms sg hj nodup).2.2.2.2.2.1
+    rw [key] at h
+    rw [h]
+    cases (c.acctOrEmpty k).executable
+    all_goals rfl
+  have written := commitIxAcctsGo_at ms (txAccSpecs c ms sg) t k writable ms 0 _ c.accts j hj len key nodup others
+  rw [Nat.zero_add, exec] at written
+  exact written.trans (congrArg some (read j hj key nodup))
+
 /-- `commitIx` writes the working accounts that `Encodes` names into every writable key. -/
 theorem commitIx_of_encodes {c : Chain} {scope : Scope} {db : AccountDb} {t : SvmState}
     (bytes : Contract.Encodes c scope db t) (k : Pubkey) :
@@ -76,28 +100,10 @@ theorem commitIx_of_encodes {c : Chain} {scope : Scope} {db : AccountDb} {t : Sv
       cases w
   | true =>
     simp only [↓reduceIte]
-    obtain ⟨j, hj, key, nodup, _⟩ := commitTx_writable_slot c scope.metas scope.signers t writable
-    have len := (txAccSpecs_length c scope.metas scope.signers).symm
-    have others : ∀ (i : Nat) (hi : i < scope.metas.length), i ≠ j → (scope.metas[i]'hi).key = k →
-        ((txAccSpecs c scope.metas scope.signers)[i]'(len ▸ hi)).isDup = true := fun i hi ne ikey => by
-      cases dup : ((txAccSpecs c scope.metas scope.signers)[i]'(len ▸ hi)).isDup with
-      | true => rfl
-      | false =>
-        exact absurd (ikey.trans key.symm)
-          (txAccSpecs_nonDup_key_ne c scope.metas scope.signers hi hj ne dup nodup)
-    have exec : (((txAccSpecs c scope.metas scope.signers)[j]'(len ▸ hj)).isExecutable != 0) =
-        (c.acctOrEmpty k).executable := by
-      have h := (txAccSpecs_nonDup_fields c scope.metas scope.signers hj nodup).2.2.2.2.2.1
-      rw [key] at h
-      rw [h]
-      cases (c.acctOrEmpty k).executable
-      all_goals rfl
-    have written := commitIxAcctsGo_at scope.metas (txAccSpecs c scope.metas scope.signers) t k writable
-      scope.metas 0 _ c.accts j hj len key nodup others
-    rw [Nat.zero_add, exec] at written
+    refine commitIx_slot t k writable _ fun j hj key nodup => ?_
     have slot := bytes j hj (key ▸ writable) nodup
     rw [key] at slot
-    exact written.trans (congrArg some slot)
+    exact slot
 
 /-- An entry that parses its first `n` accounts strictly and succeeds got `n` distinct accounts. -/
 private theorem prefix_of_ok {n : Nat} {α' : Type} (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix)
@@ -140,7 +146,7 @@ theorem fwd_getClockSlot_at_entry (st : SvmState) (stack : st.stackSp = STACK_ME
   exact ⟨value, w, clock, now⟩
 
 /-- Reading the clock changes only memory and the stack pointer. -/
-private theorem getClockSlot_frame {st w : SvmState} {v : UInt64} (run : getClockSlot st = .ok v w) :
+theorem getClockSlot_frame {st w : SvmState} {v : UInt64} (run : getClockSlot st = .ok v w) :
     w = { st with mem := w.mem, stackSp := st.stackSp - 40 } := by
   have size : (40 + 7 &&& 0xfffffffffffffff8 : UInt64) = 40 := by decide
   obtain ⟨buf, s1, alloc, rest⟩ := (bind_ok_iff ..).mp run
