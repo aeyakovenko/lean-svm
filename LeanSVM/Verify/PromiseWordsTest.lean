@@ -1,5 +1,6 @@
 import LeanSVM.Svm.CheckerPromiseFixtures.Proofs
 import LeanSVM.Compiler.CertifyDriver
+import LeanSVM.Verify.PromiseHistory
 
 /-!
 # Checks of the words of `PromiseWords` (`lean-svm#192`)
@@ -219,5 +220,16 @@ theorem atLeastTwo : Either.AtLeastThisManyAccounts := by
     exact Nat.le_trans (by decide : Stamp.count ≤ Pay.count) count
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.PromiseWordsTest."
+
+/-! ### The words about creating records and about histories -/
+
+example : SystemRuns defaultCpiHandler ∧ TokenRuns defaultCpiHandler := ⟨fun _ _ _ => rfl, fun _ _ _ => rfl⟩
+
+/-- An account without lamports is no record, whatever it holds. -/
+example (a : ChainAcct) (empty : a.lamports = 0) (pid : Pubkey) (size : UInt64) (tag : UInt32) :
+    ¬ IsRecord a pid size tag := fun record => record.1 empty
+
+example (entry : Ptr → SolanaM Unit) (dep : Deployment) (c : Chain) :
+    InRow dep c ([] : List (Attempt entry 0 0)) c := ⟨[], .nil c⟩
 
 end LeanSVM.Verify.PromiseWordsTest

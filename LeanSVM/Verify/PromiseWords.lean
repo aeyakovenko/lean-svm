@@ -184,4 +184,58 @@ def Exactly (entry : Ptr → SolanaM Unit) (op : UInt8) (n : Nat) : Prop :=
 
 end Attempt
 
+/-! ## Creating a record
+
+`rent` is the rent in force, `d.c.rent`. -/
+
+/-- `addr` is the program's address for `seeds` (all seeds in one row of bytes): the first bump that works. -/
+def AtCanonical (seeds : List UInt8) (pid addr : Pubkey) : Prop :=
+  ∃ bump, tryFindPda seeds (pubkeyToBytes pid) = some (pubkeyToBytes addr, bump)
+
+/-- No account yet: owned by the System program, no data. It may already hold lamports. -/
+def Unused {R : Type} (a : AttemptAccount R) : Prop := a.old.owner = systemProgId ∧ a.old.data.size = 0
+
+/-- What is missing for `a` to be rent exempt with `size` bytes. -/
+def missing {R : Type} (rent : RentSysvar) (a : AttemptAccount R) (size : UInt64) : Nat :=
+  rentExemptMinBalance rent size.toNat - a.old.lamports.toNat
+
+/-- `payer` can pay `amount`. -/
+def CanPay {P : Type} (payer : AttemptAccount P) (amount : Nat) : Prop :=
+  payer.signed ∧ payer.writable ∧ (0 < amount → Unused payer ∧ amount ≤ payer.old.lamports.toNat)
+
+/-- The call made this account: it was unused, and now belongs to the program and has this size and the lamports for
+its rent. What is in it, and who paid, are separate sentences. -/
+def New {R : Type} (rent : RentSysvar) (pid : Pubkey) (size : UInt64) (a : AttemptAccount R) : Prop :=
+  Unused a ∧ a.committed.owner = pid ∧ a.committed.data.size = size.toNat ∧
+  a.committed.lamports.toNat = a.old.lamports.toNat + missing rent a size
+
+/-- `payer` gave exactly `amount` lamports and nothing else of it changed. It speaks of `committed`, so it also
+holds of a payer who spends the last lamport. -/
+def Paid {P : Type} (payer : AttemptAccount P) (amount : Nat) : Prop :=
+  payer.committed.lamports.toNat + amount = payer.old.lamports.toNat ∧
+  payer.committed = { payer.old with lamports := payer.committed.lamports }
+
+/-- `a` is a record of the program: there, owned by it, of this size, with this tag in its first four bytes. -/
+def IsRecord (a : ChainAcct) (pid : Pubkey) (size : UInt64) (tag : UInt32) : Prop :=
+  a.lamports ≠ 0 ∧ a.owner = pid ∧ a.data.size = size.toNat ∧ byteArrayReadU32 a.data 0 = tag
+
+/-- A rent rate that programs can compute with: thresholds 1.0 or 2.0, a rate from 1 to `2 ^ 39`. Solana's has
+always been one. -/
+def UsualRent (r : RentSysvar) : Prop :=
+  0 < r.lamportsPerByteYear.toNat ∧ r.lamportsPerByteYear.toNat ≤ 2 ^ 39 ∧
+  (r.exemptionThresholdBits = 0x3ff0000000000000 ∨ r.exemptionThresholdBits = 0x4000000000000000)
+
+/-! ## Premises about called programs
+
+A sentence that says when a call is accepted needs to know that the called program accepts its part. -/
+
+/-- When the program calls the System program, it answers as Solana's does. Nothing is assumed here about any other
+program. -/
+def SystemRuns (cpi : VerifyCpiHandler) : Prop := ∀ mem inv,
+  memReadBytes mem inv.progKeyPtr 32 = pubkeyToBytes systemProgId → cpi mem inv = defaultCpiHandler mem inv
+
+/-- When the program calls the classic token program, it answers as Solana's does. -/
+def TokenRuns (cpi : VerifyCpiHandler) : Prop := ∀ mem inv,
+  memReadBytes mem inv.progKeyPtr 32 = pubkeyToBytes splTokenProgId → cpi mem inv = defaultCpiHandler mem inv
+
 end LeanSVM.Verify
