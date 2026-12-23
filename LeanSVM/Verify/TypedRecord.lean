@@ -1,0 +1,206 @@
+import Lean
+import LeanSVM.Verify.TypedStruct
+import LeanSVM.Verify.DslUnrollAttr
+import LeanSVM.Verify.VerifiedHandler
+
+/-!
+# Records in handlers
+
+`svm_struct R marker "XXXX" error e where ...` and `svm_struct R unmarked where ...` declare what plain `svm_struct`
+declares (`R`, `R.size`, `R.fOff`, `R.read`, `R.readBytes`, ...) and the names a declared handler uses:
+
+* `R.q.f acc` reads the field `f` of the record at the start of account `acc`; a `pubkey` field gives a
+  `Query.Key` for `Query.same`. `u16` fields have no reader.
+* `R.qAt.f acc base` is the same for a record that starts at byte `base`.
+* `R.set [.f v, ...]` and `R.setAt base [...]` are the `Writes` that store the values, in the given order.
+  Stores are 8 bytes wide. So the fields that share a word with a `u8`, `u16`, `u32` field or with the marker are
+  written together, by `.header ...` (the marker's word) or `.word<n> ...` (word `n`). Undeclared bytes of
+  that word become 0.
+* With a marker: `R.marker` (the `u32` at offset 0) and `R.account spec`, which adds to `spec` the owner (the
+  program, unless `spec` names another), the exact size and the marker check. Fields start at offset 8 unless
+  `@` says otherwise.
+-/
+set_option autoImplicit false
+
+namespace LeanSVM.Verify
+
+syntax svmRecordKind := (&"marker " str (&"error " term:max)?) <|> &"unmarked"
+syntax (name := svmRecordCmd) (docComment)? "svm_struct " ident svmRecordKind " where " (colGt svmFieldDecl)+ : command
+
+namespace TypedRecord
+open Lean Elab Command
+
+/-- One declared field: name, type name, width in bytes and offset. -/
+structure RField where
+  name : Ident
+  ty : Name
+  width : Nat
+  off : Nat
+  deriving Inhabited
+
+def typeInfo (t : Syntax) : CommandElabM (Name × Nat) :=
+  match t.getId.toString with
+  | "u8" | "UInt8" => pure (``UInt8, 1)
+  | "u16" | "UInt16" => pure (``UInt16, 2)
+  | "u32" | "UInt32" => pure (``UInt32, 4)
+  | "u64" | "UInt64" => pure (``UInt64, 8)
+  | "pubkey" | "Pubkey" => pure (``LeanSVM.Verify.Pubkey, 32)
+  | s => throwErrorAt t s!"unknown svm_struct field type `{s}`"
+
+/-- The `u32` whose little-endian bytes are the four ASCII characters of `s`. -/
+def markerValue (s : String) : Option Nat :=
+  let cs := s.toList
+  if cs.length == 4 && cs.all (fun c => c.toNat < 128) then
+    some (cs.foldr (fun c acc => c.toNat + 256 * acc) 0)
+  else none
+
+/-- How one `Put` stores: the constructor, its arguments, the field each sets and the words it stores. -/
+structure PutCase where
+  ctor : Ident
+  args : Array RField
+  words : Array (Nat × Term)
+
+private def lit (n : Nat) : Term := Syntax.mkNumLit (toString n)
+
+/-- The pattern variable for a field. The field's own name would mean the constructor inside `Put`. -/
+def var (f : RField) : Ident := mkIdent (Name.mkSimple ("x_" ++ f.name.getId.toString))
+
+/-- `base + off`, written `base` for the first byte. -/
+def atOff (base : Ident) (off : Nat) : CommandElabM Term :=
+  if off == 0 then pure ⟨base.raw⟩ else `($base + $(lit off))
+
+/-- The `Put` constructors: one for each `u64` and `pubkey` field, one for each shared word. -/
+def putCases (marker : Option Term) (fields : Array RField) : CommandElabM (Array PutCase) := do
+  let narrow := fields.filter (·.width < 8)
+  for f in narrow do
+    if f.off % 8 + f.width > 8 then throwErrorAt f.name "a field must not cross a word boundary"
+  let mut cases : Array PutCase := #[]
+  let mut done : Array Nat := #[]
+  let shared := (if marker.isSome then #[0] else #[]) ++ narrow.map (·.off / 8)
+  for w in shared do
+    if done.contains w then continue
+    done := done.push w
+    let args := (narrow.filter (·.off / 8 == w)).qsort (·.off < ·.off)
+    let mut val : Option Term := if w == 0 then marker else none
+    for f in args do
+      let v ← `($(var f).toUInt64)
+      let v ← if f.off % 8 == 0 then pure v else `($v <<< $(lit (f.off % 8 * 8)))
+      val ← match val with
+        | none => pure (some v)
+        | some acc => pure (some (← `($acc ||| $v)))
+    let ctor := if w == 0 && marker.isSome then mkIdent `header else mkIdent (Name.mkSimple s!"word{w}")
+    cases := cases.push ⟨ctor, args, #[(w * 8, val.getD (← `(0)))]⟩
+  for f in fields do
+    if f.width == 8 then
+      cases := cases.push ⟨f.name, #[f], #[(f.off, ← `($(var f)))]⟩
+    else if f.width == 32 then
+      let words ← (#[``Pubkey.w0, ``Pubkey.w1, ``Pubkey.w2, ``Pubkey.w3].mapIdx fun i p => (i, p)).mapM
+        fun (i, p) => return (f.off + 8 * i, ← `($(mkIdent p) $(var f)))
+      cases := cases.push ⟨f.name, #[f], words⟩
+  return cases
+
+/-- The readers `R.q.f` and `R.qAt.f`. -/
+def emitReaders (fields : Array RField) : CommandElabM Unit := do
+  for f in fields do
+    let n := f.name.getId
+    let off := lit f.off
+    let here := mkIdent (`q ++ n); let there := mkIdent (`qAt ++ n)
+    let base := mkIdent `base; let at_ ← atOff base f.off
+    if f.width == 32 then
+      elabCommand (← `(command| @[inline, dsl_unroll] def $here {ι : Type} (i : ι) :
+        LeanSVM.Verify.Query.Key ι := .field i $off))
+      elabCommand (← `(command| @[inline, dsl_unroll] def $there {ι : Type} (i : ι) ($base : UInt64) :
+        LeanSVM.Verify.Query.Key ι := .field i $at_))
+    else if f.width != 2 then
+      let read := mkIdent (if f.width == 1 then ``Query.byte else if f.width == 4 then ``Query.tag else ``Query.word)
+      let ty := mkIdent f.ty
+      elabCommand (← `(command| @[inline] def $here {ι : Type} {l : Nat} (i : ι) :
+        LeanSVM.Verify.Query ι l $ty := $read i $off))
+      elabCommand (← `(command| @[inline] def $there {ι : Type} {l : Nat} (i : ι) ($base : UInt64) :
+        LeanSVM.Verify.Query ι l $ty := $read i $at_))
+
+/-- `R.Put`, its meaning on the record (`R.Put.apply`), its stores, and `R.set`/`R.setAt`. -/
+def emitWriters (record : Ident) (cases : Array PutCase) : CommandElabM Unit := do
+  let put := mkIdent `Put
+  let ctors ← cases.mapM fun c => do
+    let binders ← c.args.mapM fun f => `(Lean.Parser.Term.bracketedBinderF| ($(f.name) : $(mkIdent f.ty)))
+    `(Lean.Parser.Command.ctor| | $(c.ctor):ident $binders*)
+  elabCommand (← `(command| inductive $put : Type where $ctors*))
+  let r := mkIdent `r; let base := mkIdent `base; let next := mkIdent `next
+  let pats ← cases.mapM fun c => do
+    let names : Array Term := c.args.map fun f => ⟨(var f).raw⟩
+    `($(mkIdent (`Put ++ c.ctor.getId)) $names*)
+  let applied ← cases.mapM fun c => do
+    if c.args.isEmpty then pure (⟨r.raw⟩ : Term) else
+      let ids := c.args.map (·.name)
+      let vals : Array Term := c.args.map fun f => ⟨(var f).raw⟩
+      `({ $r with $[$ids:ident := $vals],* })
+  elabCommand (← `(command| def $(mkIdent `Put.apply) (p : $put) ($r : $record) : $record :=
+    match p with $[| $pats => $applied]*))
+  let stores (at? : Bool) : CommandElabM (Array Term) := cases.mapM fun c => do
+    let mut acc : Term := ⟨next.raw⟩
+    for (off, val) in c.words.reverse do
+      let off ← if at? then atOff base off else pure (lit off)
+      acc ← `(LeanSVM.Writes.put $off $val $acc)
+    pure acc
+  let here ← stores false; let there ← stores true
+  elabCommand (← `(command| @[inline] def $(mkIdent `Put.writes) (p : $put) ($next : LeanSVM.Writes) :
+    LeanSVM.Writes := match p with $[| $pats => $here]*))
+  elabCommand (← `(command| @[inline] def $(mkIdent `Put.writesAt) ($base : UInt64) (p : $put)
+    ($next : LeanSVM.Writes) : LeanSVM.Writes := match p with $[| $pats => $there]*))
+  elabCommand (← `(command| @[inline] def $(mkIdent `set) (ps : List $put) ($next : LeanSVM.Writes := .nil) :
+    LeanSVM.Writes := match ps with
+      | [] => $next
+      | p :: rest => $(mkIdent `Put.writes) p ($(mkIdent `set) rest $next)))
+  elabCommand (← `(command| @[inline] def $(mkIdent `setAt) ($base : UInt64) (ps : List $put)
+    ($next : LeanSVM.Writes := .nil) : LeanSVM.Writes := match ps with
+      | [] => $next
+      | p :: rest => $(mkIdent `Put.writesAt) $base p ($(mkIdent `setAt) $base rest $next)))
+
+@[command_elab svmRecordCmd] def elabSvmRecord : CommandElab := fun stx => do
+  let record : Ident := ⟨stx[2]⟩
+  -- `marker "XXXX" (error e)?` or `unmarked`
+  let kind := stx[3]
+  let marked := kind.getNumArgs > 1 || kind[0].getNumArgs > 1
+  let flat := if kind.getNumArgs == 1 then kind[0].getArgs else kind.getArgs
+  let mut marker : Option Nat := none
+  let mut err : Term ← `(LeanSVM.Err.invalidAccountData)
+  if marked then
+    let some s := flat[1]!.isStrLit? | throwErrorAt kind "expected a marker string"
+    let some v := markerValue s | throwErrorAt flat[1]! "a marker is four ASCII characters"
+    marker := some v
+    if flat[2]!.getNumArgs == 2 then err := ⟨flat[2]![1]⟩
+  let mut fields : Array RField := #[]
+  let mut cursor := if marked then 8 else 0
+  let mut decls := #[]
+  for d in stx[5].getArgs do
+    let name : Ident := ⟨d[1]⟩
+    let type : Ident := ⟨d[3]⟩
+    let (ty, width) ← typeInfo type
+    let off := if d[4].isNone then cursor else d[4][1].toNat
+    cursor := off + width
+    if marked && off < 4 then throwErrorAt name "the marker takes bytes 0 to 3"
+    fields := fields.push ⟨name, ty, width, off⟩
+    decls := decls.push (← `(svmFieldDecl| $name:ident : $type:ident @ $(Syntax.mkNumLit (toString off))))
+  elabCommand (← `(command| svm_struct $record:ident where $decls*))
+  elabCommand (← `(command| namespace $record))
+  let markerId := mkIdent `marker
+  if let some v := marker then
+    let size := lit (fields.foldl (fun n f => max n (f.off + f.width)) 0)
+    elabCommand (← `(command| abbrev $markerId : UInt32 := $(lit v)))
+    let base := mkIdent `base
+    elabCommand (← `(command| @[inline] def $(mkIdent `account) {ι : Type}
+      ($base : LeanSVM.Verify.VerifiedHandler.AccountSpec ι) : LeanSVM.Verify.VerifiedHandler.AccountSpec ι :=
+      { $base with
+        owner := match ($base).owner with
+          | .any => .program
+          | o => o
+        minSize := $size, exactSize := some $size
+        tag := some (0, $(lit v)), errTag := $err }))
+  emitReaders fields
+  let word0 ← marker.mapM fun v => `(($(lit v) : UInt32).toUInt64)
+  emitWriters record (← putCases word0 fields)
+  elabCommand (← `(command| end $record))
+
+end TypedRecord
+end LeanSVM.Verify
