@@ -400,7 +400,7 @@ theorem call_of_entry {n : Nat} {len : UInt64} {α β : Type} {c : Chain} {ms : 
     {returns : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8)} {post : SvmState}
     (ok : h.entry getClockSlot dupErr ACC_MEM_LO { serializeTxWithCpi c ms sg ix pid cpi with
       linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post)
-    (fits : n < 2 ^ 64 := by decide) :
+    (fits : n < 2 ^ 64 := by decide) (plain : spec.passed = none := by rfl) :
     ∃ (count : n ≤ ms.length) (a : α) (r : β) (made : CpiCall),
       let x := Query.inputs c ms sg ix pid (prefixIndex n count)
       (∀ q ∈ h.specs, q.2.Sat x q.1) ∧
@@ -426,7 +426,7 @@ theorem call_of_entry {n : Nat} {len : UInt64} {α β : Type} {c : Chain} {ms : 
   obtain ⟨made, grown, is⟩ := call_of_after full ixAligned (ixFits a c.slot r) aligned (sized a c.slot r)
     (room a c.slot r)
     (DslPostStage.memStackOr_dirty_append (DslPostStage.memStackOr_dirty_append start wrote₁) wrote₂) (by
-      rw [(DslPostStage.writeWords_metaEq ..).stackSp, (DslPostStage.writeWords_metaEq ..).stackSp, shape]) ran
+      rw [(DslPostStage.writeWords_metaEq ..).stackSp, (DslPostStage.writeWords_metaEq ..).stackSp, shape]) ran plain
   refine ⟨count, a, r, made, sat, read, computed, (quiet _ _ _ _ _ _ last).trans (grown.trans ?_), is⟩
   rw [writeWords_cpiCalls, writeWords_cpiCalls, shape]
   rfl

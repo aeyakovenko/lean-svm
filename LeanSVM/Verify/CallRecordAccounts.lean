@@ -68,10 +68,11 @@ theorem call_of_after {α β : Type} {c : Chain} {ms : List TxAccMeta} {sg : Lis
     (room : STACK_MEM_LO.toNat + spec.ixReserve.toNat + (PdaSpecN.optReserve (spec.signer a slot r)).toNat +
       spec.reserve.toNat ≤ (STACK_MEM_HI - 40).toNat)
     (same : MemStackOr b.sPre mid (TxCommitFrame.dirtyData b dirty)) (low : mid.stackSp = STACK_MEM_HI - 40)
-    (run : spec.toAfter a slot r (Query.slotCursor b idx) mid = .ok () post) :
+    (run : spec.toAfter a slot r (Query.slotCursor b idx) mid = .ok () post) (plain : spec.passed = none := by rfl) :
     ∃ made : CpiCall, post.cpiCalls = mid.cpiCalls ++ [made] ∧
       made.Is (b.key (idx spec.progSlot)) ((spec.entries a slot r).list.map fun e => (b.key (idx e.1), e.2))
         (spec.data a slot r).toBytes := by
+  simp only [BoundCpiSpecExt.toAfter, plain] at run
   refine call_of_invoke full ixAligned ixFits aligned fits ?_ same run
   rw [low, CallSigner.optReserve_ofSeeds]
   exact ⟨room, by decide⟩

@@ -35,20 +35,31 @@ structure BoundCpiSpecExt (ι α β : Type) where
   entries   : α → UInt64 → β → BoundEntries ι
   signer    : α → UInt64 → β → Option (PdaSpecN ι) := fun _ _ _ => none
   err       : UInt64 := Err.incorrectProgramId
+  /-- `some max`: after `entries`, the call also gets every account after the handler's declared ones, in order,
+  read-only and not as a signer. More than `max` of them fail the instruction, and so does one that repeats an
+  earlier account of the instruction, a declared one too. `max` is at most `maxPassed`, and `reserve` at least
+  `40 + 72 * (number of entries + max)`. -/
+  passed    : Option Nat := none
 
 namespace BoundCpiSpecExt
 variable {ι α β : Type}
 
 @[inline, dsl_unroll] def toAfter (spec : BoundCpiSpecExt ι α β)
     (a : α) (slot : UInt64) (b : β) (p : Query.Cursor ι) : SolanaM Unit :=
-  invokeBoundExt spec.target spec.reserve spec.ixReserve (p.slot spec.progSlot)
-    (spec.data a slot b) (spec.entries a slot b) (CallSigner.ofSeeds (spec.signer a slot b)) p spec.err
+  match spec.passed with
+  | none => invokeBoundExt spec.target spec.reserve spec.ixReserve (p.slot spec.progSlot)
+      (spec.data a slot b) (spec.entries a slot b) (CallSigner.ofSeeds (spec.signer a slot b)) p spec.err
+  | some max => invokeBoundPassed spec.target spec.reserve spec.ixReserve (p.slot spec.progSlot)
+      (spec.data a slot b) (spec.entries a slot b) (CallSigner.ofSeeds (spec.signer a slot b)) p max spec.err
 
 /-- The call, signed with the signer of a passed address check in place of the one that `spec` names. -/
 @[inline, dsl_unroll] def toAfterSigned (spec : BoundCpiSpecExt ι α β) (signer : DslPdaExt.PdaSigner ι)
     (a : α) (slot : UInt64) (b : β) (p : Query.Cursor ι) : SolanaM Unit :=
-  invokeBoundExt spec.target spec.reserve spec.ixReserve (p.slot spec.progSlot)
-    (spec.data a slot b) (spec.entries a slot b) (some (.checked signer)) p spec.err
+  match spec.passed with
+  | none => invokeBoundExt spec.target spec.reserve spec.ixReserve (p.slot spec.progSlot)
+      (spec.data a slot b) (spec.entries a slot b) (some (.checked signer)) p spec.err
+  | some max => invokeBoundPassed spec.target spec.reserve spec.ixReserve (p.slot spec.progSlot)
+      (spec.data a slot b) (spec.entries a slot b) (some (.checked signer)) p max spec.err
 
 @[inline, dsl_unroll] def unsigned (target : TargetKey ι) (progSlot : ι) (reserve ixReserve : UInt64)
     (data : α → UInt64 → β → IxBytes)
@@ -95,7 +106,7 @@ theorem BoundCpiSpecExt.toAfter_with_callee {ι α β : Type}
       SignedCpiCallSpec call uPost postCpi →
       calleePromise (spec.target.read mid p) (spec.data a slot b).toBytes uPost postCpi
         (call.inv uPost))
-    (hRun : spec.toAfter a slot b p mid = .ok () postCpi) :
+    (hRun : spec.toAfter a slot b p mid = .ok () postCpi) (plain : spec.passed = none := by rfl) :
     let ixBuf := mid.stackSp - spec.ixReserve
     let spAfter := ixBuf - PdaSpecN.optReserve (spec.signer a slot b)
     ∃ groups count sPre uPost,
@@ -111,6 +122,7 @@ theorem BoundCpiSpecExt.toAfter_with_callee {ι α β : Type}
         (call.inv uPost) ∧
       (spec.signer a slot b = none → groups = 0 ∧ count = 0) ∧
       ((spec.signer a slot b).isSome = true → count = 1) := by
+  simp only [BoundCpiSpecExt.toAfter, plain] at hRun
   have hRes := CallSigner.optReserve_ofSeeds (spec.signer a slot b)
   obtain ⟨groups, count, sPre, uPost, hTrace, hData, hDataLen, hNone, hSome, _, _, _, _⟩ :=
     invokeBoundExt_spec hIxAl hIxFit hResAl hResFit (hRes ▸ hRoom) hHeaders hProgAbove hProgNW hRun
@@ -153,7 +165,7 @@ theorem CpiUpdate2.only_invokes_bound_ext {ι α β : Type} {len : UInt64}
       ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧ (p.slot e.1).toNat + 88 ≤ 2 ^ 64)
     (hProgAbove : w.stackSp.toNat ≤ (p.slot spec.progSlot).keyPtr.toNat)
     (hProgNW : (p.slot spec.progSlot).keyPtr.toNat + 32 ≤ 2 ^ 64)
-    (hRun : u.run clock p s = .ok () t) :
+    (hRun : u.run clock p s = .ok () t) (plain : spec.passed = none := by rfl) :
     ∃ a b fs₁ fs₂ groups count sPre uPost,
       let mid := Contract.writeWords (AccountView.dataPtr (p.slot u.second))
         (Contract.writeWords (AccountView.dataPtr (p.slot u.first)) w fs₁) fs₂
@@ -222,6 +234,7 @@ theorem CpiUpdate2.only_invokes_bound_ext {ι α β : Type} {len : UInt64}
         | nil => rfl
         | cons f rest ih => exact ih _
       rw [hW, hW]
+    simp only [BoundCpiSpecExt.toAfter, plain] at perf
     have hRes := CallSigner.optReserve_ofSeeds (spec.signer a slot b)
     obtain ⟨groups, count, sPre, uPost, hTrace, hData, _, hNone, hSome, hTr, hUHand, hULink, hAbove⟩ :=
       invokeBoundExt_spec hIxAl (hIxFit a b) hResAl (hResFit a b)
@@ -252,7 +265,7 @@ theorem VerifiedCpiHandler2.only_invokes_bound_ext {ι α β : Type} {len : UInt
       ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧ (p.slot e.1).toNat + 88 ≤ 2 ^ 64)
     (hProgAbove : w.stackSp.toNat ≤ (p.slot spec.progSlot).keyPtr.toNat)
     (hProgNW : (p.slot spec.progSlot).keyPtr.toNat + 32 ≤ 2 ^ 64)
-    (hRun : h.run clock p s = .ok () t) :
+    (hRun : h.run clock p s = .ok () t) (plain : spec.passed = none := by rfl) :
     ∃ a b fs₁ fs₂ groups count sPre uPost,
       let mid := Contract.writeWords (AccountView.dataPtr (p.slot h.second))
         (Contract.writeWords (AccountView.dataPtr (p.slot h.first)) w fs₁) fs₂
@@ -276,7 +289,7 @@ theorem VerifiedCpiHandler2.only_invokes_bound_ext {ι α β : Type} {len : UInt
       uPost.linkedCalleeProgs = w.linkedCalleeProgs ∧
       (∀ x, w.stackSp.toNat ≤ x.toNat → uPost.mem x = mid.mem x) :=
   CpiUpdate2.only_invokes_bound_ext h.toCpiUpdate2 spec hAfter bound packet reads time
-    hIxAl hIxFit hResAl hResFit hRoom hHeaders hProgAbove hProgNW hRun
+    hIxAl hIxFit hResAl hResFit hRoom hHeaders hProgAbove hProgNW hRun plain
 
 /-- Convenience aliases matching `#138` spec terminology (`CpiTarget.storedKey`, `IxDataSpec`,
     `only_invokes_bound_target`). -/

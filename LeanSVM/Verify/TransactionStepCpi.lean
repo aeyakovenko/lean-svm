@@ -397,7 +397,7 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α 
     (room : ∀ a slot r, STACK_MEM_LO.toNat + spec.ixReserve.toNat +
       (PdaSpecN.optReserve (spec.signer a slot r)).toNat + spec.reserve.toNat ≤ (STACK_MEM_HI - 40).toNat)
     {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix)
-    (ran : RanCalling (h.entry getClockSlot dupErr) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) :
+    (ran : RanCalling (h.entry getClockSlot dupErr) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) (plain : spec.passed = none := by rfl) :
     ∃ x v new made, Saw x c ms sg ix pid ∧ (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ h.read.eval x = .ok v ∧
       (h.compute v c.slot).eval = .ok new ∧ x.key h.first ≠ x.key h.second ∧ calls = [made] ∧
       made.Is (x.key spec.progSlot) ((spec.entries v c.slot new).list.map fun e => (x.key e.1, e.2))
@@ -416,7 +416,7 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α 
     rw [← eqx]
     rfl
   obtain ⟨made, grown, is⟩ := call_of_after full ixAligned (ixFits v c.slot new) aligned (sized v c.slot new)
-    (room v c.slot new) midSame low called
+    (room v c.slot new) midSame low called plain
   have only : calls = [made] := by
     rw [← recorded, sameCalls, grown, silent]
     rfl
@@ -433,7 +433,7 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α 
     refine (sameMem y high).trans ?_
     exact slot_kept full ixAligned (ixFits v c.slot new) aligned (sized v c.slot new) (by
       rw [low, CallSigner.optReserve_ofSeeds]
-      exact ⟨room v c.slot new, by decide⟩) midSame called apart hj key nodup bounds y lo hi
+      exact ⟨room v c.slot new, by decide⟩) midSame (by simp only [BoundCpiSpecExt.toAfter, plain] at called; exact called) apart hj key nodup bounds y lo hi
   · exact (len_after_writes b midSame hj nodup).trans (by rw [key])
 
 end LeanSVM.Verify

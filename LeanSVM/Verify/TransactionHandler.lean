@@ -337,12 +337,15 @@ structure WellSized {ι α β : Type} (spec : BoundCpiSpecExt ι α β) : Prop w
   sized : ∀ a slot b, 40 + 72 * (spec.entries a slot b).list.length ≤ spec.reserve.toNat
   room : ∀ a slot b, STACK_MEM_LO.toNat + spec.ixReserve.toNat +
     (PdaSpecN.optReserve (spec.signer a slot b)).toNat + spec.reserve.toNat ≤ (STACK_MEM_HI - 40).toNat
+  /-- These theorems are about a call that passes nothing on. -/
+  plain : spec.passed = none := by rfl
 
 /-- A call reads only the declared accounts, so the accounts after them make no difference to it. -/
 private theorem toAfter_trailing {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (a : α) (slot : UInt64) (new : β)
-    (p : Query.Cursor ι) (rest : Query.Trailing) :
+    (p : Query.Cursor ι) (rest : Query.Trailing) (plain : spec.passed = none) :
     spec.toAfter a slot new { p with rest := rest } = spec.toAfter a slot new p := by
-  unfold BoundCpiSpecExt.toAfter invokeBoundExt
+  simp only [BoundCpiSpecExt.toAfter, plain]
+  unfold invokeBoundExt
   have body : ∀ (ixBuf ixLen : UInt64) (groups count : Ptr) (q : Query.Cursor ι),
       (stackAlloc spec.reserve >>= fun buf =>
         let infos := buf + (spec.entries a slot new).infosOff
@@ -437,8 +440,9 @@ theorem ran_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handl
   · next yes =>
     simp only [yes, ↓reduceIte]
     have plain : spec.toAfter v c.slot new (Query.slotCursor b (prefixIndex n count)) before = .ok () done := by
-      rw [← toAfter_trailing spec v c.slot new _ ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩]
+      rw [← toAfter_trailing spec v c.slot new _ ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩ sized.plain]
       exact stepped
+    simp only [BoundCpiSpecExt.toAfter, sized.plain] at plain
     rw [made]
     obtain ⟨called, others, declared⟩ := called_from spec sized.ixAligned sized.aligned (sized.ixFits v c.slot new)
       (sized.sized v c.slot new) b count (fun i => (at_ i).1) (by

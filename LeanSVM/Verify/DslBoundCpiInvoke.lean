@@ -16,6 +16,12 @@ open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.AccountFrameAuto LeanSVM.Verify
 open LeanSVM.Verify.DslCpiBind LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Verify.MathSpecs
 
+private theorem passStep {i : UInt64} (lt : i < 16) : 16 - (i + 1).toNat < 16 - i.toNat := by
+  have small : i.toNat < 16 := UInt64.lt_iff_toNat_lt.mp lt
+  have step : (i + 1).toNat = i.toNat + 1 := by
+    rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl, Nat.mod_eq_of_lt (by omega)]
+  omega
+
 /-- Convert declarative `(slot, isWritable, isSigner)` entries into `BoundMetaEntry` list. -/
 @[inline] def toMetaEntries {ι : Type} (p : Query.Cursor ι)
     (entries : List (ι × Bool × Bool)) : List BoundMetaEntry :=
@@ -109,6 +115,59 @@ end BoundEntries
           CPI.writeInstruction buf (AccountView.keyPtr program) (buf + 40) entries.num ixBuf ix.len >>= fun _ =>
           sysInvokeSignedC buf infos entries.num groups count >>= fun rc =>
           SolanaM.require (rc == 0) rc)))
+
+/-! ### Passing on the accounts after the declared ones (`lean-svm#216`) -/
+
+/-- The most accounts a call can pass on. The two loops below stop here. -/
+abbrev maxPassed : Nat := 16
+
+/-- The 56-byte account infos of the `n - i` accounts from `cur` on. An account that repeats an earlier account of
+the instruction fails. -/
+def passInfos (cur : AccountView) (infos : Ptr) (i n : UInt64) : SolanaM Unit := do
+  if _h : i < 16 then
+    if i < n then
+      AccountView.requireNonDup cur
+      CPI.writeAccountInfo infos cur
+      let next ← AccountView.nextCursor cur
+      passInfos next (infos + 56) (i + 1) n
+termination_by 16 - i.toNat
+decreasing_by exact passStep _h
+
+/-- Their 16-byte metas: read-only and not a signer, whatever flags the instruction gave. -/
+def passMetas (cur : AccountView) (metas : Ptr) (i n : UInt64) : SolanaM Unit := do
+  if _h : i < 16 then
+    if i < n then
+      CPI.writeMeta metas cur 0 0
+      let next ← AccountView.nextCursor cur
+      passMetas next (metas + 16) (i + 1) n
+termination_by 16 - i.toNat
+decreasing_by exact passStep _h
+
+/-- Write every info slot that the loop may fill once, so that the spill gate knows each one. -/
+@[inline, dsl_unroll] def prefill (infos : Ptr) (acc : AccountView) : Nat → SolanaM Unit → SolanaM Unit
+  | 0, done => done
+  | k + 1, done => CPI.writeAccountInfo (infos + UInt64.ofNat (56 * k)) acc >>= fun _ => prefill infos acc k done
+
+/-- `invokeBoundExt`, then the accounts after the declared ones, at most `max`, read-only and not signers. -/
+@[inline, dsl_unroll] def invokeBoundPassed {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64)
+    (program : AccountView) (ix : IxBytes) (entries : BoundEntries ι) (signer : Option (CallSigner ι))
+    (p : Query.Cursor ι) (max : Nat) (err : UInt64 := Err.incorrectProgramId) : SolanaM Unit :=
+  requireProgTarget program target p err >>= fun _ =>
+  SolanaM.require (p.rest.count ≤ UInt64.ofNat max) Err.invalidArgument >>= fun _ =>
+  stackAlloc ixReserve >>= fun ixBuf =>
+  ix.emit ixBuf 0 (
+    CallSigner.withOpt signer p fun groups count =>
+      stackAlloc reserve >>= fun buf =>
+      let infos := buf + entries.infosOff + UInt64.ofNat (16 * max)
+      let num := entries.num + p.rest.count
+      prefill (infos + UInt64.ofNat (56 * entries.list.length)) program max (
+        entries.emitInfos p infos (
+          passInfos p.rest.start (infos + UInt64.ofNat (56 * entries.list.length)) 0 p.rest.count >>= fun _ =>
+          entries.emitMetas p (buf + 40) (
+            passMetas p.rest.start (buf + entries.infosOff) 0 p.rest.count >>= fun _ =>
+            CPI.writeInstruction buf (AccountView.keyPtr program) (buf + 40) num ixBuf ix.len >>= fun _ =>
+            sysInvokeSignedC buf infos num groups count >>= fun rc =>
+            SolanaM.require (rc == 0) rc))))
 
 theorem invokeBody_eq_invokeSigned {ι : Type} (reserve : UInt64)
     (program : AccountView) (ixBuf ixLen : UInt64) (entries : BoundEntries ι)
