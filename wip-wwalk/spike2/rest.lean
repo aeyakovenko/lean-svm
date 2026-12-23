@@ -122,9 +122,9 @@ def order : View 18 Order := do
   return ⟨TradeFill.pick buys.toUInt64 1 0 + old + cut + makerSide, m.id, qty, m.mark, band, contracts⟩
 
 def reads : Reads 7 2 96 424 18 Read MarketAsk Pos Order where
-  specs := [(0, { owner := .program, minSize := 80, tag := some (0, 0x58454450) }),
-            (1, { writable := true, owner := .program, minSize := 904, tag := some (0, 0x4F4C4650) }),
-            (3, { writable := true, owner := .program, minSize := 904, tag := some (0, 0x4F4C4650) }),
+  specs := [(0, { owner := .program, minSize := 80, exactSize := some 80, tag := some (0, 0x58454450) }),
+            (1, { writable := true, owner := .program, minSize := 904, exactSize := some 904, tag := some (0, 0x4F4C4650) }),
+            (3, { writable := true, owner := .program, minSize := 904, exactSize := some 904, tag := some (0, 0x4F4C4650) }),
             (5, { writable := true, minSize := 144 })]
   distinct := [(1, 3)]
   read := do
@@ -153,7 +153,7 @@ def reads : Reads 7 2 96 424 18 Read MarketAsk Pos Order where
     Query.check (sys.w2 == 0xa57556218fc624c1) Err.invalidArgument
     Query.check (sys.w3 == 0x000000085fcbbadb) Err.invalidArgument
     return ⟨← Query.word 1 104, ← Query.word 3 104, ← Query.word 5 8⟩
-  market := { owner := .program, writable := true, minSize := 424, tag := some (0, 0x50544B4D) }
+  market := { owner := .program, writable := true, minSize := 424, exactSize := some 424, tag := some (0, 0x50544B4D) }
   backRefs := [(16, 0)]
   taker := holdings 1
   maker := holdings 3
@@ -318,13 +318,6 @@ Words of `i`: 0.. the market, 20.. the taker's record, 30.. the maker's, 40.. th
     TradeFill.pick, Portfolio.young, Settle.excess, Settle.contractsOf, Settle.marginFor, Settle.shareOfValue, Settle.shareDown,
     DslArith.bpsCeil, DslArith.bpsFloor, DslArith.mulDivCeil, DslArith.mulDivFloor, DslArith.checkedAdd,
     DslArith.checkedSub, Settle.least, Settle.greatest, Settle.most] (askCalc i o)
-
-/-- `n` words from `src` to `dst`, one by one: `(from, to)`. -/
-@[inline, dsl_unroll] def copyWords (src dst : Ptr) : List (UInt64 × UInt64) → SolanaM Unit
-  | [] => pure ()
-  | (a, b) :: rest => do
-    storeU64 dst b (← loadU64 src a)
-    copyWords src dst rest
 
 abbrev Core := OfferCall 7 2 16 96 424 18 Read MarketAsk Pos Order Quote Unit St Row Unit Top Sums Held UInt64 UInt64
 
