@@ -125,13 +125,6 @@ theorem entry_is : entry = main basket askLoop Test.stepLoop topLoop
   funext input
   exact DslEvent.verifiedBody_eq ..
 
-theorem inPlace_works : Rep.Works basket 0 (inPlace basket) := by
-  intro buf st g leg answer row p q s _
-  unfold inPlace
-  cases step : (basket.perAnswer.step st g leg answer row p q).eval with
-  | error code => exact ⟨code, s, (Scalar.run_err_iff ..).mpr step⟩
-  | ok v => exact ⟨v, s, (Scalar.run_ok_iff ..).mpr step, rfl, rfl, fun _ _ => rfl⟩
-
 theorem compiled : Join.Compiled basket askLoop stepLoop topLoop
     (fun slot data len => callQuoter (slot 2) (slot 3) data len) 0 112 (askInPlace basket) (inPlace basket) where
   fits := fits
@@ -141,7 +134,7 @@ theorem compiled : Join.Compiled basket askLoop stepLoop topLoop
   askWorks := Ask.askInPlace_works basket 0 fits
   stepIs := stepIs
   topIs := fun _ no => nomatch no
-  works := inPlace_works
+  works := Rep.inPlace_works basket
   callIs := fun _ _ _ => rfl
   reserveAligned := by decide
   reserveHolds := by decide

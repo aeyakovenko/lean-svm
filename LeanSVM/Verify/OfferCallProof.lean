@@ -21,7 +21,7 @@ variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ 
 structure Compiled (ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit)
     (call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit) (room : Nat) (reserve : UInt64)
     (askWork : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit)
-    (work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ) : Prop where
+    (work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit) : Prop where
   fits : Fits h room
   readBounded : ∀ x : Query.Inputs (Fin n), len.toNat ≤ x.ix.size →
     (guardedRead h.reads.specs Err.invalidAccountData h.reads.distinct h.reads.read).bounded x
@@ -207,7 +207,7 @@ theorem ended_replied (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.leng
 variable {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit}
   {call : (Fin n → AccountView) → UInt64 → UInt64 → SolanaM Unit} {room : Nat} {reserve : UInt64}
   {askWork : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit}
-  {work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ}
+  {work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit}
 
 /-- Where `main` puts its frame. -/
 def frameAt (room : Nat) : Ptr :=

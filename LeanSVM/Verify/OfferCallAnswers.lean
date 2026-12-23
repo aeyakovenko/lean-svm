@@ -131,7 +131,7 @@ theorem same_program {β β' : Type} {f f' : SolanaM β} (eq : f = f') {s : SvmS
 
 /-- From the call to the end. -/
 theorem answer_pass {step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit} {room : Nat}
-    {work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ} (fits : Fits h room) (works : Rep.Works h room work)
+    {work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit} (fits : Fits h room) (works : Rep.Works h room work)
     (stepIs : Loop (stepBody h work) step) (topIs : ∀ u, h.atEnd.topUp = some u → Loop (topBody u h) top)
     (most : C.x.rest.length ≤ h.reads.max) {y : Query.Inputs (Fin n)} {b : Asked α σ} {g : γ} {base s : SvmState}
     (answersSize : h.asks.answerFirst + maxOffers * la ≤ (y.acct h.asks.answers).data.size)
