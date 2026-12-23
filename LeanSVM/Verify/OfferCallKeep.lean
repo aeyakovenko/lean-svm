@@ -54,7 +54,13 @@ theorem mark_iff (acc : AccountView) (err : UInt64) (dup : Bool) (s : SvmState) 
   have run : AccountView.requireNonDup acc err s = SolanaM.require (s.readU8 acc == ABI.nonDupMarker) err s := rfl
   rw [run]
   unfold SolanaM.require
-  cases (s.readU8 acc == ABI.nonDupMarker) <;> cases dup <;> simp [SolanaM.pure, SolanaM.fail]
+  cases (s.readU8 acc == ABI.nonDupMarker) with
+  | false => cases dup with
+    | false => simp [SolanaM.fail]
+    | true => simp [SolanaM.fail]
+  | true => cases dup with
+    | false => simp [SolanaM.pure]
+    | true => simp [SolanaM.pure]
 
 /-- The bytes at `p` are above the stack and in no account's data. -/
 def Clear (p : Ptr) (k : Nat) : Prop :=
