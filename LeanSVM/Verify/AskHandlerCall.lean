@@ -33,7 +33,7 @@ def Outside (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (i : Fin ms.lengt
     ((canonical (ix := ix) (sg := sg) bounds pid).slotPtr i.val).toNat + 88 +
       ((canonical (ix := ix) (sg := sg) bounds pid).acct i).data.size + 10240 ≤ x.toNat
 
-private theorem kept_of_outside (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {t : SvmState}
+theorem kept_of_unchanged (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {t : SvmState}
     (same : ∀ x : Ptr, ACC_MEM_LO.toNat ≤ x.toNat → (∀ i, Touched bounds pid n i → Outside bounds pid i x) →
       t.mem x = (canonical (ix := ix) (sg := sg) bounds pid).sPre.mem x) : KeptAfterCall bounds pid n t := by
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
@@ -453,7 +453,7 @@ theorem kept_of_writes (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {dirty : Li
       (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty)) : KeptAfterCall bounds pid n before := by
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   have hi : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-  refine kept_of_outside bounds (fun y high outside => memory y (fun h => h.elim (fun small => by omega) ?_))
+  refine kept_of_unchanged bounds (fun y high outside => memory y (fun h => h.elim (fun small => by omega) ?_))
   rintro ⟨i, listed, nd, inSpan⟩
   obtain ⟨e, member, eq⟩ := List.mem_map.mp listed
   obtain rfl : e = i := Fin.ext eq
@@ -497,7 +497,7 @@ theorem after_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α �
     wire, signed, listed_⟩ := tables_of_call (dirty := dirty) sized bounds count unique
       unsigned memory low rights held called
   have afterKept : KeptAfterCall bounds pid n after :=
-    kept_of_outside bounds (unchanged_after_call bounds entriesFull (fun e member yes => (entriesFirst e member yes).1)
+    kept_of_unchanged bounds (unchanged_after_call bounds entriesFull (fun e member yes => (entriesFirst e member yes).1)
       dirtyOk memory keep stackHigh wPriv wire signed)
   have room : STACK_MEM_LO.toNat + spec.ixReserve.toNat +
       (CallSigner.optReserve (CallSigner.ofSeeds (spec.signer v slot new))).toNat + spec.reserve.toNat ≤
