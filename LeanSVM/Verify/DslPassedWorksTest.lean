@@ -4,7 +4,8 @@ import LeanSVM.Verify.PromiseWords
 
 /-!
 `Handler.works_call` for a call that passes accounts on (`lean-svm#216`): the handler of `DslPassedTest` succeeds with
-no account after its four, and with sixteen, the most a call may pass.
+no account after its four, and with sixteen, the most a call may pass. It does not succeed with seventeen, or when
+one of the accounts after the four is one of the four again.
 -/
 set_option autoImplicit false
 
@@ -203,6 +204,58 @@ theorem works_sixteen : ∃ made c', EntryStep deployment start (.ours (metas 16
   subst member
   refine ⟨fun _ => (by decide +kernel), fun no => (nomatch no), by decide +kernel, fun _ => by decide +kernel,
     fun _ _ no => (nomatch no), fun _ _ no => (nomatch no), fun _ => by decide +kernel, fun _ no => (nomatch no)⟩
+
+/-! ### Refused -/
+
+/-- What a successful instruction with the amount 5 says about the accounts after the four. -/
+private theorem passed_fit {ms : List TxAccMeta} {c' : Chain} {calls : List CpiCall}
+    (bounds : AgaveTxBounds start ms [authorityKey] packet)
+    (ran : RanCalling (Handler.entry recordAndForward getClockSlot Err.invalidAccountData) start ms [authorityKey]
+      packet programId c' calls) :
+    ∃ count : 4 ≤ ms.length,
+      Handler.PassedFits (trailingInputs start ms [authorityKey] packet programId (prefixIndex 4 count) 4) forward := by
+  obtain ⟨count, v, new, _, _, read, _, _, _, _, _, fit⟩ :=
+    Handler.ran_call (spec := forward) (when_ := fun a _ _ => a != 0) recordAndForward (record_safe _)
+      (record_bounded _) forward_sized (fun _ _ _ _ => rfl) bounds ran
+  have five : (5 : UInt64) = v := Except.ok.inj (Eq.trans (by
+    change _ = Except.ok (byteArrayReadU64 packet 0)
+    exact congrArg Except.ok (by decide +kernel)) read)
+  subst five
+  exact ⟨count, fit rfl⟩
+
+/-- Seventeen accounts after the four. -/
+theorem refused_seventeen (c' : Chain) (calls : List CpiCall) :
+    ¬ RanCalling (Handler.entry recordAndForward getClockSlot Err.invalidAccountData) start (metas 17) [authorityKey]
+      packet programId c' calls := by
+  intro ran
+  obtain ⟨count, fit⟩ := passed_fit (by
+    unfold AgaveTxBounds
+    decide +kernel) ran
+  have many : (trailingInputs start (metas 17) [authorityKey] packet programId (prefixIndex 4 count) 4).rest.length =
+      17 := by
+    clear fit
+    decide +kernel +revert
+  have few := (fit 16 rfl).1
+  rw [many] at few
+  exact absurd few (by decide)
+
+/-- The record is passed again, after the four. -/
+private def repeated : List TxAccMeta := metas 0 ++ [⟨recordKey, false⟩]
+
+theorem refused_repeated (c' : Chain) (calls : List CpiCall) :
+    ¬ RanCalling (Handler.entry recordAndForward getClockSlot Err.invalidAccountData) start repeated [authorityKey]
+      packet programId c' calls := by
+  intro ran
+  obtain ⟨count, fit⟩ := passed_fit (by
+    unfold AgaveTxBounds
+    decide +kernel) ran
+  have again : (trailingInputs start repeated [authorityKey] packet programId (prefixIndex 4 count) 4).rest.any
+      (·.dup) = true := by
+    clear fit
+    decide +kernel +revert
+  obtain ⟨e, listed, dup⟩ := List.any_eq_true.mp again
+  rw [(fit 16 rfl).2 e listed] at dup
+  cases dup
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslPassedWorksTest."
 
