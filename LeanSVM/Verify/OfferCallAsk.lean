@@ -429,15 +429,16 @@ theorem carried {room : Nat} {base s t : SvmState} {a : Ask α σ} (need : Needs
     rw [above x (Nat.le_of_not_lt fun below => out (.inl below))]
     exact cl.clean x out
   refine ⟨?_, clean, ?_, fun p lt nd => held _ _ (rep.markets p lt nd), held _ _ rep.taker, held _ _ rep.maker⟩
-  · refine ⟨on, rep.fixed.passed, fun p lt => ?_, rep.fixed.sized, fun p lt => (passed_reads h C need clean lt).1,
+  · refine ⟨on, rep.fixed.passed, fun p lt nd => ?_, fun p lt => (passed_reads h C need clean lt).1,
       fun p lt => nextCursor_slot C.b clean.clean (by have := C.enough; omega),
       (low 0 (by omega)).trans rep.fixed.pidWord,
       (low 8 (by omega)).trans rep.fixed.answers, (low 16 (by omega)).trans rep.fixed.count,
-      (low 40 (by omega)).trans rep.fixed.ixWord, fun j lt => ?_, ?_, ?_, ?_, rep.fixed.ixRoom⟩
+      (low 40 (by omega)).trans rep.fixed.ixWord, fun j lt => ?_, ?_, fun j lt => (refWord j lt).trans (cl.refs j lt),
+      rep.fixed.static, ?_, ?_, rep.fixed.ixRoom⟩
     · have le : n + p ≤ ms.length := by have := C.enough; omega
       have k := key_at C (n + p) le
       rw [key_kept touch within on' k.1 k.2]
-      exact rep.fixed.keys p lt
+      exact rep.fixed.keys p lt nd
     · have before := rep.fixed.refs j lt
       rw [cl.refs j lt] at before
       rw [refWord j lt, cl.refs j lt, declKey]
@@ -577,7 +578,7 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
   refine step_ok pidWord ?_
   have passedAt := (rep.fixed.passed i lt).2
   rw [he] at passedAt
-  obtain ⟨-, acctIs, -⟩ := passedAt full
+  obtain ⟨-, acctIs⟩ := passedAt full
   have marketHeld := rep.markets i lt (by rw [he]; exact full)
   rw [he] at marketHeld
   obtain ⟨passedFull, dataW⟩ := marketHeld

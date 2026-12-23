@@ -64,9 +64,8 @@ structure Asking (C : Ctx n c ms sg ix pid) (s : SvmState) (a : Ask α σ) : Pro
   owned : (C.x.acct h.asks.answers).owner = C.x.key h.asks.program
   /-- No market is passed twice, or is a declared account. -/
   fresh : ∀ e ∈ C.x.rest, e.dup = false
-  /-- The pointers that the set-up saved. -/
-  pointers : ∀ j (lt : j < h.reads.backRefs.length), s.readU64 (C.run + UInt64.ofNat (64 + 8 * j)) =
-    AccountView.keyPtr (C.b.slotPtr (C.decl h.reads.backRefs[j].2).val)
+  nodup : (C.x.rest.map (·.key)).Nodup
+  sized : ∀ e ∈ C.x.rest, h.reads.market.minSize.toNat ≤ e.acct.data.size
 
 /-! ## Memory -/
 
@@ -231,7 +230,7 @@ private theorem unwritten {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.
         have same : C.passed (j.val - n) lt = j := Fin.ext (by
           change n + (j.val - n) = j.val
           omega)
-        have acct := ((asked.fixed.passed _ lt).2 notDup).2.1
+        have acct := ((asked.fixed.passed _ lt).2 notDup).2
         have := asked.markets _ lt notDup
         rw [acct, same] at this
         exact this
@@ -393,7 +392,21 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
       readPubkey (kept run g after) p = readPubkey after p := fun p le fit =>
     key_same fit fun y lo _ => high y (by omega)
   have was := asked.fixed
+  have length : (y₂.acct h.asks.answers).data.size ≤ (b.acct (prefixIndex n count h.asks.answers)).data.size + 10240 := by
+    have nd := full h.asks.answers
+    have short : (y₂.acct h.asks.answers).data.size < 2 ^ 64 := AskHandler.size_after bounds after nd
+    have length := FrameCall.grown bounds count unique aligned sized isReady called nd asking.owned
+    have sizeIs : after.readU64 (b.slotPtr (prefixIndex n count h.asks.answers).val + ABI.accDataLenOffset) =
+        UInt64.ofNat (y₂.acct h.asks.answers).data.size := by
+      injection decodes.size h.asks.answers
+    change (after.readU64 (b.slotPtr (prefixIndex n count h.asks.answers).val + ABI.accDataLenOffset)).toNat ≤
+      (b.acct (prefixIndex n count h.asks.answers)).data.size + 10240 at length
+    rwa [sizeIs, UInt64.toNat_ofNat', Nat.mod_eq_of_lt short] at length
   constructor
+  case full => exact fun p lt => asking.fresh _ (List.getElem_mem lt)
+  case nodup => exact asking.nodup
+  case sized => exact asking.sized
+  case answerGrown => exact length
   case fixed =>
     have slotOf : ∀ p (lt : p < C.x.rest.length), ∀ y : Ptr, (b.slotPtr (n + p)).toNat ≤ y.toNat →
         y.toNat < (b.slotPtr (n + p)).toNat + 88 → (kept run g after).mem y = s.mem y := fun p lt y lo hi => by
@@ -404,11 +417,11 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
       have := (b.slot_info ((was.passed p lt).2 (asking.fresh _ (List.getElem_mem lt))).1).2.1
       change (b.slotPtr (n + p)).toNat + 88 + _ + _ < 2 ^ 64 at this
       omega
-    refine ⟨was.onStack, was.passed, fun p lt => ?_, was.sized, fun p lt err => ?_, fun p lt => ?_,
+    refine ⟨was.onStack, was.passed, fun p lt once => ?_, fun p lt err => ?_, fun p lt => ?_,
       (word 0 (by omega) (by omega) (by omega)).trans was.pidWord,
       (word 8 (by omega) (by omega) (by omega)).trans was.answers,
       (word 16 (by omega) (by omega) (by omega)).trans was.count,
-      (word 40 (by omega) (by omega) (by omega)).trans was.ixWord, fun j lt => ?_, ?_, ?_, ?_, was.ixRoom⟩
+      (word 40 (by omega) (by omega) (by omega)).trans was.ixWord, fun j lt => ?_, ?_, fun j lt => ?_, was.static, ?_, ?_, was.ixRoom⟩
     · have nd : b.nonDup (C.passed p lt) = true := ((was.passed p lt).2 (asking.fresh _ (List.getElem_mem lt))).1
       have info := b.slot_info nd
       have := info.1
@@ -421,7 +434,7 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
         change (AccountView.keyPtr (b.slotPtr (C.passed p lt).val)).toNat + 32 ≤ 2 ^ 64
         change (AccountView.keyPtr (b.slotPtr (C.passed p lt).val)).toNat =
           (b.slotPtr (C.passed p lt).val).toNat + 8 at keyAt
-        omega) fun y lo hi => ?_).trans (was.keys p lt)
+        omega) fun y lo hi => ?_).trans (was.keys p lt once)
       change (AccountView.keyPtr (b.slotPtr (n + p))).toNat ≤ y.toNat at lo
       change y.toNat < (AccountView.keyPtr (b.slotPtr (n + p))).toNat + 32 at hi
       exact record _ nd (late p lt) y (by
@@ -453,7 +466,7 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
       injection old with to_
       rw [to_]
     · have few := fits.backRefs
-      have pointer := asking.pointers j lt
+      have pointer := was.refPtrs j lt
       have moved := word (64 + 8 * j) (by omega) (by omega) (by omega)
       let i := h.reads.backRefs[j].2
       have info := b.slot_info (full i)
@@ -475,6 +488,8 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
       change (run + UInt64.ofNat (zeroAt h)).toNat ≤ y.toNat at lo
       change y.toNat < (run + UInt64.ofNat (zeroAt h)).toNat + lr at hi
       exact frame y (by omega) (by omega) (by omega) (by omega)
+    · have few := fits.backRefs
+      exact (word (64 + 8 * j) (by omega) (by omega) (by omega)).trans (was.refPtrs j lt)
     · have span := b.ixSpanValid
       have start_ : STACK_MEM_HI.toNat ≤ b.ixSlice.ptr.toNat := span.1
       refine ⟨was.ix.fit, byteArray_ext_of_read_eq (readByteArray_size ..) fun i lt => ?_⟩
@@ -545,7 +560,7 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
   case kept => exact fun _ _ => ⟨rfl, rfl⟩
   case markets =>
     intro p lt notDup
-    have acct := ((was.passed p lt).2 notDup).2.1
+    have acct := ((was.passed p lt).2 notDup).2
     refine holds _ _ ?_ (late p lt) (asked.markets p lt notDup)
     exact congrArg (fun e : ChainAcct => e.data.size) acct
   case records =>
@@ -555,14 +570,10 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
     have info := b.slot_info nd
     have := info.1
     have limit := info.2.1
-    have grow : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
     have dataAt : (b.dataPtr j).toNat = (b.slotPtr j.val).toNat + 88 := dataPtr_toNat_of_lt (by omega)
     have short : (y₂.acct i).data.size < 2 ^ 64 := AskHandler.size_after bounds after nd
-    have length := FrameCall.grown bounds count unique aligned sized isReady called nd asking.owned
-    have sizeIs : after.readU64 (b.slotPtr j.val + ABI.accDataLenOffset) = UInt64.ofNat (y₂.acct i).data.size := by
-      injection decodes.size i
-    change (after.readU64 (b.slotPtr j.val + ABI.accDataLenOffset)).toNat ≤ (b.acct j).data.size + 10240 at length
-    rw [sizeIs, UInt64.toNat_ofNat', Nat.mod_eq_of_lt short] at length
+    have length : (y₂.acct i).data.size ≤ (b.acct j).data.size + 10240 := length
+    have grow : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
     have fit : (b.dataPtr j).toNat + (y₂.acct i).data.size < 2 ^ 64 := by omega
     refine ⟨fit, byteArray_ext_of_read_eq (readByteArray_size ..) fun k lt => ?_⟩
     rw [readByteArray_size] at lt
