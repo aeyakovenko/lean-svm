@@ -234,8 +234,8 @@ theorem mints_tokens : ∃ made c', EntryStep deployment chain (.ours metas [] p
   subst due
   cases new
   obtain ⟨c₁, mem, inv, mem', wrote, presents, accepted, answered⟩ := took (by decide)
-  have accounts : ((mintRewards.entries 40 chain.slot ()).list.map fun e =>
-      ((trailingInputs chain metas [] packet programId (prefixIndex 5 (by decide)) 5).key e.1, e.2)) =
+  have accounts : Handler.calledWith (trailingInputs chain metas [] packet programId
+      (prefixIndex 5 (by decide)) 5) mintRewards 40 chain.slot () =
         SplMintTo.accounts mint dst pda := by decide +kernel
   have program : (trailingInputs chain metas [] packet programId (prefixIndex 5 (by decide)) 5).key
       mintRewards.progSlot = splTokenProgId := by decide +kernel

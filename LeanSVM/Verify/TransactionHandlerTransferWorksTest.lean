@@ -126,8 +126,8 @@ private theorem pays_ran : ∃ made c', EntryStep deployment chain (.ours metas 
           | exact absurd wants (by decide)
           | decide +kernel)
     (fun _ c₁ wrote => by
-      have accounts : ((sendRewards.entries 40 chain.slot ()).list.map fun e =>
-          ((trailingInputs chain metas [] packet deployment.progId (prefixIndex 5 (by decide)) 5).key e.1, e.2)) =
+      have accounts : Handler.calledWith (trailingInputs chain metas [] packet deployment.progId
+          (prefixIndex 5 (by decide)) 5) sendRewards 40 chain.slot () =
             SplTransfer.accounts vault dst pda := by decide +kernel
       rw [accounts]
       have kept : ∀ k, k ≠ pool → c₁.acctOrEmpty k = chain.acctOrEmpty k := fun k other =>
@@ -171,8 +171,8 @@ theorem pays : ∃ made c', EntryStep deployment chain (.ours metas [] packet [m
   subst due
   cases new
   obtain ⟨c₁, mem, inv, mem', wrote, presents, accepted, answered⟩ := took (by decide)
-  have accounts : ((sendRewards.entries 40 chain.slot ()).list.map fun e =>
-      ((trailingInputs chain metas [] packet programId (prefixIndex 5 (by decide)) 5).key e.1, e.2)) =
+  have accounts : Handler.calledWith (trailingInputs chain metas [] packet programId
+      (prefixIndex 5 (by decide)) 5) sendRewards 40 chain.slot () =
         SplTransfer.accounts vault dst pda := by decide +kernel
   have program : (trailingInputs chain metas [] packet programId (prefixIndex 5 (by decide)) 5).key
       sendRewards.progSlot = splTokenProgId := by decide +kernel
