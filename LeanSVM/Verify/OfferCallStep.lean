@@ -167,32 +167,43 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
     (fits : Fits h room) (works : Works h room work)
     (answersSize : h.asks.answerFirst + maxOffers * la ≤ (y.acct h.asks.answers).data.size)
     (fresh : C.x.rest[i].key ∉ d.markets.map Prod.fst) (count : h.traded C.x i → d.used < maxOffers)
-    (rep : Rep h C room y base s a g d)
-    (full : ∀ p (lt : p < C.x.rest.length), C.x.rest[p].dup = false)
-    (nodup : (C.x.rest.map (·.key)).Nodup)
-    (ixClear : ∀ x, inSpanNat C.ixPtr C.x.ix.size x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x)
-    (pidClear : ∀ x, inSpanNat C.pidPtr 32 x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x)
-    (refClear : ∀ j (_ : j < h.reads.backRefs.length), ∀ x,
-      inSpanNat (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))) 32 x →
-        STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x)
-    (refFit : ∀ j (lt : j < h.reads.backRefs.length),
-      (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))).toNat + 32 < 2 ^ 64)
-    (pidFit : C.pidPtr.toNat + 32 < 2 ^ 64)
-    (takerSize : (C.x.acct h.reads.taker.acc).data.size = (C.b.acct (C.decl h.reads.taker.acc)).data.size)
-    (makerSize : (C.x.acct h.reads.maker.acc).data.size = (C.b.acct (C.decl h.reads.maker.acc)).data.size)
-    (takerRoom : OfferCall.Inside h.reads.taker d.taker) (makerRoom : OfferCall.Inside h.reads.maker d.maker)
-    (quoterFull : C.b.nonDup (C.decl h.asks.answers) = true)
-    (quoterSize : (y.acct h.asks.answers).data.size ≤
-      (C.b.acct (C.decl h.asks.answers)).data.size + ABI.maxPermittedDataIncrease.toNat) :
+    (rep : Rep h C room y base s a g d) :
     Matches (stepBody h work (C.b.slotPtr (n + i)) (C.table h.reads.taker) (C.table h.reads.maker) C.run
         (UInt64.ofNat i) s) (h.stepOne C.x y g d (C.x.rest[i], i))
       fun d' _ s' => Rep h C room y base s' a g d' ∧ ∀ j, j < h.reads.backRefs.length →
         s'.readU64 (C.run + UInt64.ofNat (64 + 8 * j)) = s.readU64 (C.run + UInt64.ofNat (64 + 8 * j)) := by
   have fixed := rep.fixed
+  have full := rep.full
+  have nodup := rep.nodup
+  obtain ⟨declFull, declAcct, takerRoom0, makerRoom0, ixClear, pidClear, pidFit⟩ := fixed.static
+  have refIs : ∀ j (lt : j < h.reads.backRefs.length),
+      (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))).toNat + 32 < 2 ^ 64 ∧
+        ∀ x, inSpanNat (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))) 32 x →
+          STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x := by
+    intro j jlt
+    rw [fixed.refPtrs j jlt]
+    obtain ⟨fit, inside⟩ := key_span C (declFull h.reads.backRefs[j].2)
+    exact ⟨fit, fun x hx => header_clear C (declFull _) (inside x hx)⟩
+  have refFit := fun j jlt => (refIs j jlt).1
+  have refClear := fun j jlt => (refIs j jlt).2
+  have takerSize : (C.x.acct h.reads.taker.acc).data.size = (C.b.acct (C.decl h.reads.taker.acc)).data.size := by
+    rw [declAcct]
+  have makerSize : (C.x.acct h.reads.maker.acc).data.size = (C.b.acct (C.decl h.reads.maker.acc)).data.size := by
+    rw [declAcct]
+  have takerRoom : OfferCall.Inside h.reads.taker d.taker := by
+    unfold OfferCall.Inside at takerRoom0 ⊢
+    rw [rep.sizes.1]
+    exact takerRoom0
+  have makerRoom : OfferCall.Inside h.reads.maker d.maker := by
+    unfold OfferCall.Inside at makerRoom0 ⊢
+    rw [rep.sizes.2]
+    exact makerRoom0
+  have quoterFull := declFull h.asks.answers
+  have quoterSize := rep.answerGrown
   have dup := full i lt
   -- the accounts of this turn
   obtain ⟨keyEq, more⟩ := fixed.passed i lt
-  obtain ⟨mFull, mAcct, -⟩ := more dup
+  obtain ⟨mFull, mAcct⟩ := more dup
   have mData := rep.markets i lt dup
   have fresh' : marketNow d C.x.rest[i] = C.x.rest[i].acct.data := by
     unfold marketNow
@@ -256,7 +267,7 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
     rw [UInt64.ofNat_add h.asks.answerFirst, UInt64.ofNat_mul, UInt64.add_assoc]
   have ansRun := view_run h.asks.record (rep.records.sub (h.asks.answerFirst + d.used * la) la ansEnd)
     (Nat.le_of_eq (by rw [ByteArray.size_extract]; omega))
-  have marketSize := fixed.sized _ (List.getElem_mem lt) dup
+  have marketSize := rep.sized _ (List.getElem_mem lt)
   obtain ⟨-, -, lmLe, idLe⟩ := fits.market
   have idLoad : loadU64 (AccountView.dataPtr (C.b.slotPtr (n + i))) h.reads.taker.accId s =
       .ok (h.idOf C.x.rest[i]) s := by
@@ -278,7 +289,7 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
   have dmSize : d.maker.size = (C.b.acct (C.decl h.reads.maker.acc)).data.size := rep.sizes.2.trans makerSize
   have mSize : C.x.rest[i].acct.data.size = (C.b.acct (C.passed i lt)).data.size := by rw [mAcct]
   obtain ⟨keyFit, keyIn⟩ := key_span C mkFull
-  have keyAt : readPubkey s (AccountView.keyPtr (C.b.slotPtr (n + i))) = C.x.rest[i].key := fixed.keys i lt
+  have keyAt : readPubkey s (AccountView.keyPtr (C.b.slotPtr (n + i))) = C.x.rest[i].key := fixed.keys i lt dup
   have keyApart : ∀ (j : Fin ms.length) (dd : ByteArray), C.b.nonDup j = true → dd.size = (C.b.acct j).data.size →
       ∀ x, inSpanNat (AccountView.keyPtr (C.b.slotPtr (n + i))) 32 x →
         ¬ inSpanNat (C.b.dataPtr j) dd.size x := fun j dd full size x hx inside => by
@@ -316,7 +327,7 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
     intro t same p plt
     have pFull := ((fixed.passed p plt).2 (full p plt)).1
     obtain ⟨fit, inside⟩ := key_span C pFull
-    refine (pubkey_same (s := s) (t := t) fit fun x hx => ?_).trans (fixed.keys p plt)
+    refine (pubkey_same (s := s) (t := t) fit fun x hx => ?_).trans (fixed.keys p plt (full p plt))
     obtain ⟨high, outside⟩ := header_clear C pFull (inside x hx)
     exact same x high outside
   have inData : ∀ (j : Fin ms.length), C.b.nonDup j = true → ∀ x, Data C j x → PassedWalk.DataRegion C.b x :=
@@ -592,8 +603,8 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
     have held := now.held
     rwa [size] at held
   have fixed8 : Fixed h C room s8 := by
-    refine ⟨fixed.onStack, fixed.passed, keysKept, fixed.sized, markKept, nextKept, ?_, ?_, ?_, ?_, ?_, zeroKept,
-      ?_, ?_, fixed.ixRoom⟩
+    refine ⟨fixed.onStack, fixed.passed, fun p plt _ => keysKept p plt, markKept, nextKept, ?_, ?_, ?_, ?_, ?_, zeroKept,
+      ?_, fixed.static, ?_, ?_, fixed.ixRoom⟩
     · exact (wordKept 0 (by omega)).trans fixed.pidWord
     · exact (wordKept 8 (by omega)).trans fixed.answers
     · exact (wordKept 16 (by omega)).trans fixed.count
@@ -604,6 +615,9 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
       refine (pubkey_same (refFit q qlt) fun x hx => ?_).trans (fixed.refs q qlt)
       obtain ⟨high, no⟩ := refClear q qlt x hx
       exact outside x high no
+    · intro q qlt
+      have few := fits.backRefs
+      exact (wordKept (64 + 8 * q) (by omega)).trans (fixed.refPtrs q qlt)
     · exact window_same fixed.ix fun x hx => outside x (ixClear x hx).1 (ixClear x hx).2
     · exact (pubkey_same pidFit fun x hx => outside x (pidClear x hx).1 (pidClear x hx).2).trans fixed.pid
   -- the three accounts written
@@ -671,7 +685,7 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
       rw [ite_eq_right eq]
       simp [List.lookup_cons, other]
   have rep' : Rep h C room y base s8 a g d' := by
-    refine ⟨fixed8, ?_, ?_, ?_, ?_, ?_, ⟨tFull, takerWin⟩, ⟨mFull', makerWin⟩, ?_, ?_, ?_, ?_, ?_⟩
+    refine ⟨fixed8, rep.full, rep.nodup, rep.sized, rep.answerGrown, ?_, ?_, ?_, ?_, ?_, ⟨tFull, takerWin⟩, ⟨mFull', makerWin⟩, ?_, ?_, ?_, ?_, ?_⟩
     · show s8.readU64 (C.run + 32) = UInt64.ofNat (d.used + 1)
       rw [UInt64.ofNat_add]
       exact SvmState.readU64_writeU64_same ..
@@ -701,7 +715,7 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
           exact ne rfl
         have was := (rep.markets p plt pdup).2
         have size : (marketNow d C.x.rest[p]).size = (C.b.acct (C.passed p plt)).data.size := by
-          rw [(rep.kept _ (List.getElem_mem plt)).1, ((fixed.passed p plt).2 pdup).2.1]
+          rw [(rep.kept _ (List.getElem_mem plt)).1, ((fixed.passed p plt).2 pdup).2]
         have pT : C.passed p plt ≠ C.decl h.reads.taker.acc := fun eq => by
           have v : n + p = h.reads.taker.acc.val := congrArg Fin.val eq
           have := h.reads.taker.acc.isLt
@@ -789,26 +803,9 @@ theorem stepLoop (room k : Nat) (work : Ptr → σ → γ → L → A → μ →
     (fits : Fits h room) (works : Works h room work)
     (answersSize : h.asks.answerFirst + maxOffers * la ≤ (y.acct h.asks.answers).data.size)
     (kLe : k ≤ C.x.rest.length) (most : C.x.rest.length ≤ h.reads.max)
-    (full : ∀ p (lt : p < C.x.rest.length), C.x.rest[p].dup = false)
-    (nodup : (C.x.rest.map (·.key)).Nodup)
     (done : ∀ key ∈ d.markets.map Prod.fst, key ∈ (C.x.rest.take k).map (·.key))
     (count : d.used + ((C.x.rest.drop k).zipIdx k).countP (fun e => h.traded C.x e.2) ≤ maxOffers)
-    (rep : Rep h C room y base s a g d)
-    (ixClear : ∀ x, inSpanNat C.ixPtr C.x.ix.size x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x)
-    (pidClear : ∀ x, inSpanNat C.pidPtr 32 x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x)
-    (refClear : ∀ j (_ : j < h.reads.backRefs.length), ∀ x,
-      inSpanNat (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))) 32 x →
-        STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x)
-    (refFit : ∀ j (lt : j < h.reads.backRefs.length),
-      (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))).toNat + 32 < 2 ^ 64)
-    (pidFit : C.pidPtr.toNat + 32 < 2 ^ 64)
-    (takerSize : (C.x.acct h.reads.taker.acc).data.size = (C.b.acct (C.decl h.reads.taker.acc)).data.size)
-    (makerSize : (C.x.acct h.reads.maker.acc).data.size = (C.b.acct (C.decl h.reads.maker.acc)).data.size)
-    (takerRoom : OfferCall.Inside h.reads.taker (C.x.acct h.reads.taker.acc).data)
-    (makerRoom : OfferCall.Inside h.reads.maker (C.x.acct h.reads.maker.acc).data)
-    (quoterFull : C.b.nonDup (C.decl h.asks.answers) = true)
-    (quoterSize : (y.acct h.asks.answers).data.size ≤
-      (C.b.acct (C.decl h.asks.answers)).data.size + ABI.maxPermittedDataIncrease.toNat) :
+    (rep : Rep h C room y base s a g d) :
     Matches (step (C.b.slotPtr (n + k)) (C.table h.reads.taker) (C.table h.reads.maker) C.run (UInt64.ofNat k) s)
       (((C.x.rest.drop k).zipIdx k).foldlM (h.stepOne C.x y g) d)
       fun d' _ s' => Rep h C room y base s' a g d' := by
@@ -854,18 +851,16 @@ theorem stepLoop (room k : Nat) (work : Ptr → σ → γ → L → A → μ →
       obtain ⟨p, plt, rfl⟩ := List.mem_iff_getElem.mp me
       rw [List.length_take] at plt
       rw [List.getElem_take] at same
-      have differ := List.pairwise_iff_getElem.mp nodup p k (by rw [List.length_map]; omega)
+      have differ := List.pairwise_iff_getElem.mp rep.nodup p k (by rw [List.length_map]; omega)
         (by rw [List.length_map]; omega) (by omega)
       exact differ (by simpa using same)
     have turn := stepBody_turn h C room k work y base s a g d lt fits works answersSize fresh
-      (fun traded => by simp only [traded, ↓reduceIte] at count; omega) rep full nodup ixClear pidClear refClear
-      refFit pidFit takerSize makerSize (by unfold OfferCall.Inside at takerRoom ⊢; rw [rep.sizes.1]; exact takerRoom)
-      (by unfold OfferCall.Inside at makerRoom ⊢; rw [rep.sizes.2]; exact makerRoom) quoterFull quoterSize
+      (fun traded => by simp only [traded, ↓reduceIte] at count; omega) rep
     refine Matches.bind turn fun d' v s' ran ⟨rep', refs⟩ => ?_
     obtain ⟨used', keys'⟩ := stepOne_ok h ran
     rw [CheckedDispatch.bind_ok (rep'.fixed.next k lt), Nat.add_assoc,
       show UInt64.ofNat k + 1 = UInt64.ofNat (k + 1) by rw [UInt64.ofNat_add]; rfl]
-    refine ih (k + 1) s' d' (by omega) ?_ ?_ rep' ?_ ?_ (by omega)
+    refine ih (k + 1) s' d' (by omega) ?_ ?_ rep' (by omega)
     · intro key m
       rw [List.take_succ_eq_append_getElem lt, List.map_append, List.mem_append]
       rcases keys' key m with old | rfl
@@ -874,11 +869,5 @@ theorem stepLoop (room k : Nat) (work : Ptr → σ → γ → L → A → μ →
     · rw [used']
       dsimp only at count
       omega
-    · intro q qlt x hx
-      rw [refs q qlt] at hx
-      exact refClear q qlt x hx
-    · intro q qlt
-      rw [refs q qlt]
-      exact refFit q qlt
 
 end LeanSVM.Verify.OfferCall.Rep

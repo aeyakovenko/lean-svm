@@ -64,6 +64,13 @@ structure Fits (room : Nat) : Prop where
   answer : InMemory.bytes γ ≤ 96
   backRefs : h.reads.backRefs.length ≤ 4
   most : h.reads.max ≤ 16
+  -- the length check on the legs does not wrap
+  legs : h.reads.legFirst + 16 * ll < 2 ^ 64
+  -- what the ask loop can check of a passed market
+  signer : h.reads.market.signer = false
+  magic : h.reads.market.magic = none
+  tag : ∀ off v, h.reads.market.tag = some (off, v) → off.toNat + 4 ≤ h.reads.market.minSize.toNat
+  refsIn : ∀ r ∈ h.reads.backRefs, r.1.toNat + 32 ≤ h.reads.market.minSize.toNat
   stack : stackSize h + room ≤ 4096
   taker : TableFits h h.reads.taker
   maker : TableFits h h.reads.maker
@@ -122,17 +129,26 @@ def Ctx.table (t : Table n) : Ptr := C.b.dataPtr (C.decl t.acc) + t.first
 def Holds (s : SvmState) (j : Fin ms.length) (d : ByteArray) : Prop :=
   C.b.nonDup j = true ∧ Window s (C.b.dataPtr j) d
 
+/-- What the checks before the loops establish and no memory is needed for. -/
+structure Static : Prop where
+  declFull : ∀ a : Fin n, C.b.nonDup (C.decl a) = true
+  declAcct : ∀ a : Fin n, C.x.acct a = C.b.acct (C.decl a)
+  takerRoom : OfferCall.Inside h.reads.taker (C.x.acct h.reads.taker.acc).data
+  makerRoom : OfferCall.Inside h.reads.maker (C.x.acct h.reads.maker.acc).data
+  -- the instruction data and the program id lie above the stack, outside all account data
+  ixClear : ∀ x, inSpanNat C.ixPtr C.x.ix.size x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x
+  pidClear : ∀ x, inSpanNat C.pidPtr 32 x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x
+  pidFit : C.pidPtr.toNat + 32 < 2 ^ 64
+
 /-- Facts that no piece between the set-up and the end changes. -/
 structure Fixed (room : Nat) (s : SvmState) : Prop where
   onStack : C.run.toNat + stackSize h + room ≤ STACK_MEM_HI.toNat
   -- the passed accounts, as `x` says
   passed : ∀ p (lt : p < C.x.rest.length), C.x.rest[p].key = C.b.key (C.passed p lt) ∧
     (C.x.rest[p].dup = false → C.b.nonDup (C.passed p lt) = true ∧
-      C.x.rest[p].acct = C.b.acct (C.passed p lt) ∧
-      C.x.rest[p].writable = (C.b.accMeta (C.passed p lt)).isWritable)
-  keys : ∀ p (lt : p < C.x.rest.length),
+      C.x.rest[p].acct = C.b.acct (C.passed p lt))
+  keys : ∀ p (lt : p < C.x.rest.length), C.x.rest[p].dup = false →
     readPubkey s (AccountView.keyPtr (C.b.slotPtr (n + p))) = C.x.rest[p].key
-  sized : ∀ e ∈ C.x.rest, e.dup = false → h.reads.market.minSize.toNat ≤ e.acct.data.size
   -- what a turn of a loop reads of an account's record
   mark : ∀ p (lt : p < C.x.rest.length) err, AccountView.requireNonDup (C.b.slotPtr (n + p)) err s =
     if C.x.rest[p].dup then .err err s else .ok () s
@@ -145,6 +161,9 @@ structure Fixed (room : Nat) (s : SvmState) : Prop where
   refs : ∀ j (lt : j < h.reads.backRefs.length),
     readPubkey s (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))) = C.x.key h.reads.backRefs[j].2
   zero : readByteArray s (C.run + UInt64.ofNat (zeroAt h)) lr = zeros lr
+  refPtrs : ∀ j (lt : j < h.reads.backRefs.length),
+    s.readU64 (C.run + UInt64.ofNat (64 + 8 * j)) = AccountView.keyPtr (C.b.slotPtr (C.decl h.reads.backRefs[j].2))
+  static : Static h C
   -- outside the accounts' data
   ix : Window s C.ixPtr C.x.ix
   pid : readPubkey s C.pidPtr = C.x.pid
@@ -206,6 +225,13 @@ def marketNow (d : Done σ) (e : TrailEntry) : ByteArray := (d.markets.lookup e.
 structure Rep (room : Nat) (y : Query.Inputs (Fin n)) (base s : SvmState) (a : α) (g : γ) (d : Done σ) :
     Prop where
   fixed : Fixed h C room s
+  -- what the ask loop has checked: no passed account is a repeat or listed twice, all are large enough
+  full : ∀ p (lt : p < C.x.rest.length), C.x.rest[p].dup = false
+  nodup : (C.x.rest.map (·.key)).Nodup
+  sized : ∀ e ∈ C.x.rest, h.reads.market.minSize.toNat ≤ e.acct.data.size
+  -- the quoter grew the answer account no further than the runtime allows
+  answerGrown : (y.acct h.asks.answers).data.size ≤
+    (C.b.acct (C.decl h.asks.answers)).data.size + ABI.maxPermittedDataIncrease.toNat
   used : s.readU64 (C.run + 32) = UInt64.ofNat d.used
   few : d.used ≤ maxOffers
   read : InMemory.read s (C.run + 96) = a
