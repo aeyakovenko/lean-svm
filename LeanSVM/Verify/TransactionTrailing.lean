@@ -58,7 +58,7 @@ clock slot: the slot is read first. `h` may use it in its checks; it is the same
   withPrefixTrailing n input dupErr fun cur => clock >>= fun now => (h now).run (Pure.pure now) cur
 
 /-- An entry with trailing accounts that succeeds got `n` distinct declared accounts. -/
-private theorem prefixTrailing_of_ok {n : Nat} {α' : Type} (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix)
+theorem prefixTrailing_of_ok {n : Nat} {α' : Type} (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix)
     {st post : SvmState} (same : st.mem = (serializeTx c ms sg ix pid).mem) (fits : n < 2 ^ 64) {value : α'}
     {rest : Query.Cursor (Fin n) → SolanaM α'}
     (run : withPrefixTrailing n ACC_MEM_LO dupErr rest st = .ok value post) :

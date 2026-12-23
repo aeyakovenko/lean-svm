@@ -103,4 +103,5 @@ import LeanSVM.Verify.DslCreateRecordTest
 import Examples.JoinPerfRegression
 import LeanSVM.Verify.QueryTrailingTest
 import LeanSVM.Verify.TransactionTrailingTest
+import LeanSVM.Verify.TransactionHandlerTest
 import LeanSVM.Verify.DslUnrollAttrTest
