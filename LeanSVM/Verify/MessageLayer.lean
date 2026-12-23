@@ -317,14 +317,28 @@ def SplTokenV1AcctRule (signers : List Pubkey) (a : ChainAcct) (post : Option Ch
     Refines `SplTokenV1AcctRule` by also modeling SPL Token v1's `CloseAccount` / `SetAuthority(CloseAccount)`
     close authority (`a.splCloseAuthOpt ≠ 0 ∧ a.splCloseAuth ∈ signers`) on closeable accounts
     (either zero balance `a.splAmount = 0`, wrapped-SOL native `a.splIsNative ≠ 0`, or close-authority
-    reassignment), while preserving `splCloseAuthOpt` / `splCloseAuth` on non-authorized transitions. -/
+    reassignment), while preserving `splCloseAuthOpt` / `splCloseAuth` on non-authorized transitions.
+
+    The first case also says two things that the token program ensures for an account that nobody signed for:
+    - Its lamports do not fall. The program takes lamports out of an account only when it closes it or when it moves
+      wrapped SOL, and both need one of the three signatures. They can grow: anybody can send lamports.
+    - Its wrapped SOL mark (`splIsNative`, 0 or not) stays. The program sets it once, when the account is
+      initialized. Nothing is said about the rent reserve that is stored behind the mark.
+
+    NOT COVERED. For these two the first case says more than the token program ensures:
+    - Freezing. The freeze authority of the mint, if it has one, can freeze an account (state 2) without any of the
+      three signatures. The rule says that the account stays in state 1, which is right only for a mint without a freeze
+      authority.
+    - An account whose token owner is the System program or the incinerator. Anybody can burn its tokens and close
+      it. -/
 def SplTokenV1AcctRuleFull (signers : List Pubkey) (a : ChainAcct) (post : Option ChainAcct) : Prop :=
   (∃ a', post = some a' ∧
     a'.isInitSplTokenV1 ∧
     a'.splMint = a.splMint ∧ a'.splOwner = a.splOwner ∧
     a'.splDelegateOpt = a.splDelegateOpt ∧ a'.splDelegate = a.splDelegate ∧
     a'.splCloseAuthOpt = a.splCloseAuthOpt ∧ a'.splCloseAuth = a.splCloseAuth ∧
-    a.splAmount.toNat ≤ a'.splAmount.toNat) ∨
+    a.splAmount.toNat ≤ a'.splAmount.toNat ∧
+    a.lamports.toNat ≤ a'.lamports.toNat ∧ a'.splIsNative = a.splIsNative) ∨
   (a.splOwner ∈ signers) ∨
   (a.splDelegateOpt ≠ 0 ∧ a.splDelegate ∈ signers) ∨
   (a.splCloseAuthOpt ≠ 0 ∧ a.splCloseAuth ∈ signers)
@@ -339,7 +353,7 @@ theorem splTokenV1AcctRuleFull_implies_acctRule
     (hNoClose : a.splCloseAuthOpt = 0 ∨ ExternalCannotSign isOffCurve isProgPda allowedSigners a.splCloseAuth)
     (hFull : SplTokenV1AcctRuleFull signers a post) :
     SplTokenV1AcctRule signers a post := by
-  rcases hFull with ⟨a', hPost, hInit, hMint, hOwn, hDelOpt, hDel, _, _, hAmt⟩ | hOwnIn | hDelIn | ⟨hClsNz, hClsIn⟩
+  rcases hFull with ⟨a', hPost, hInit, hMint, hOwn, hDelOpt, hDel, _, _, hAmt, _, _⟩ | hOwnIn | hDelIn | ⟨hClsNz, hClsIn⟩
   · exact Or.inl ⟨a', hPost, hInit, hMint, hOwn, hDelOpt, hDel, hAmt⟩
   · exact Or.inr (Or.inl hOwnIn)
   · exact Or.inr (Or.inr hDelIn)
@@ -386,8 +400,9 @@ private theorem agaveExternalIxStep_derives_splAuth
   intro k a hGet hInit hOwnNoSign hDelNoSign hCloseNoSign
   by_cases hSplProg : extProgId = splTokenProgId
   · obtain ⟨signers, hSigsValid, hRule⟩ := hExt.splTokenRule hSplProg
-    rcases hRule k a hGet hInit with hCredit | hOwnIn | ⟨hDelNz, hDelIn⟩ | ⟨hClsNz, hClsIn⟩
-    · exact hCredit
+    rcases hRule k a hGet hInit with
+      ⟨a', hPost, hInit', hM, hO, hDO, hD, hCO, hC, hAmt, _, _⟩ | hOwnIn | ⟨hDelNz, hDelIn⟩ | ⟨hClsNz, hClsIn⟩
+    · exact ⟨a', hPost, hInit', hM, hO, hDO, hD, hCO, hC, hAmt⟩
     · exact absurd hOwnNoSign (hSigsValid a.splOwner hOwnIn)
     · rcases hDelNoSign with hDelZero | hDelCannot
       · exact absurd hDelZero hDelNz
@@ -1137,7 +1152,7 @@ theorem agaveExternalIxStep_splDonation_witness :
           hSamePk 0 (by decide) (fun j hj => by omega), hSamePk 32 (by decide) (fun j hj => by omega),
           hSameU32 72 (by decide) (fun j hj => by omega), hSamePk 76 (by decide) (fun j hj => by omega),
           hSameU32 129 (by decide) (fun j hj => by omega), hSamePk 133 (by decide) (fun j hj => by omega),
-          hAmtLe⟩
+          hAmtLe, Nat.le_refl _, hSameU32 109 (by decide) (fun j hj => by omega)⟩
       · simp only [h1, ↓reduceIte] at hGet; cases hGet
   exact ⟨hStep, agaveExternalIxStep_implies_extendedChainStep (by decide) hStep⟩
 

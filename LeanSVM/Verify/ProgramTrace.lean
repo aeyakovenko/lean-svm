@@ -82,8 +82,9 @@ theorem agaveExternalIxStep_to_agaveExternalEffects
           hExt.slotMono⟩
   by_cases hSpl : extProgId = splTokenProgId
   · obtain ⟨signers, hValid, hRule⟩ := hExt.splTokenRule hSpl
-    rcases hRule k a hGet hInit with hCred | hOwnIn | ⟨hDelNz, hDelIn⟩ | ⟨hClsNz, hClsIn⟩
-    · exact hCred
+    rcases hRule k a hGet hInit with
+      ⟨a', hPost, hInit', hM, hO, hDO, hD, hCO, hC, hAmt, _, _⟩ | hOwnIn | ⟨hDelNz, hDelIn⟩ | ⟨hClsNz, hClsIn⟩
+    · exact ⟨a', hPost, hInit', hM, hO, hDO, hD, hCO, hC, hAmt⟩
     · exact absurd hOwnNoSign (hValid a.splOwner hOwnIn)
     · rcases hDelNoSign with hZ | hCannot
       · exact absurd hZ hDelNz
