@@ -8,6 +8,7 @@ import LeanSVM.Verify.TransactionHandlerAccepted
 `AcceptedAll` (`accepted_all`, `accepted_signed_all`) it then follows that one instruction of `entry` ran and left
 what the calling chain holds afterwards, also in accounts of other owners (`AcceptedAll.ran`).
 `CalleeDeployedTest` shows that `Deployed` can hold together with `CpiPolicyNested`.
+A use with every premise proved: Percolator's `ClaimArrives` (a claim through its Core program).
 -/
 
 set_option autoImplicit false
