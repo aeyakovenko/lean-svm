@@ -116,6 +116,17 @@ end PdaSeeds
     Option (List UInt8 × UInt8) :=
   tryFindPda (seeds.flatBytes x) (pubkeyToBytes (seeds.prog.get x))
 
+/-- An 8-byte write to account `i` at `off` does not overlap the seed. -/
+def PdaSeedItem.apartFrom {ι : Type} [DecidableEq ι] (i : ι) (off : UInt64) : PdaSeedItem ι → Bool
+  | .u64Field j o => j != i || o.toNat + 8 <= off.toNat || off.toNat + 8 <= o.toNat
+  | .key (.field j o) => j != i || o.toNat + 32 <= off.toNat || off.toNat + 8 <= o.toNat
+  | _ => true
+
+/-- 8-byte writes to account `i` at the offsets `offs` do not overlap a seed.
+    `rfl` proves this for constant offsets. -/
+def PdaSeeds.apartFrom {ι : Type} [DecidableEq ι] (seeds : PdaSeeds ι) (i : ι) (offs : List UInt64) : Bool :=
+  offs.all fun off => seeds.seed1.apartFrom i off && seeds.seed2.apartFrom i off && seeds.seed3.apartFrom i off
+
 end LeanSVM.Verify.DslPdaExt
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.DslPdaExt."

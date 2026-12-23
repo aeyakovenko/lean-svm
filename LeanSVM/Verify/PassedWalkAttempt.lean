@@ -214,7 +214,7 @@ theorem attempt (wf : w.WellFormed) (d : Attempt entry op n)
       (∀ {R : Type} (read : ByteArray → R), (d.passed read).map (·.old) = x.rest.map (·.acct)) ∧
       (x.rest.map (·.key)).Nodup ∧ (∀ e ∈ x.rest, ∀ i, e.key ≠ x.key i) := by
   intro x
-  obtain ⟨st, post, same, stack, now, -, -, -, -, -, -, run, done, -⟩ := ran
+  obtain ⟨st, post, same, stack, now, -, -, -, -, -, -, -, run, done, -⟩ := ran
   obtain ⟨_, out, saw, sat, -, nodup, apart, evaluated, wrote, -⟩ :=
     w.ran wf d.fits ⟨st, post, same, stack, now, run, done⟩ fits
   refine ⟨out, saw, sat, evaluated, wrote, fun read => ?_, fun read => ?_, nodup, apart⟩

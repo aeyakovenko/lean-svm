@@ -18,6 +18,7 @@ import LeanSVM.Verify.TransactionOld
 import LeanSVM.Verify.TransactionDsl
 import LeanSVM.Verify.TransactionKept
 import LeanSVM.Verify.CallRecord
+import LeanSVM.Verify.CallRecordAccounts
 import LeanSVM.Verify.CallAccepted
 import LeanSVM.Verify.CallStages
 import LeanSVM.Verify.ExactAccounts
@@ -235,6 +236,15 @@ import LeanSVM.Verify.DslPdaStoredBump
 import LeanSVM.Verify.DslPdaExt
 import LeanSVM.Verify.DslPdaExtCpi
 import LeanSVM.Verify.DslPdaSigner
+import LeanSVM.Verify.DslPdaSignerRun
+import LeanSVM.Verify.SignedHandlerForm
+import LeanSVM.Verify.TransactionHandlerSigned
+import LeanSVM.Verify.DslQuiet
+import LeanSVM.Verify.DslCallSigner
+import LeanSVM.Verify.DslBoundCpiInvoke
+import LeanSVM.Verify.DslBoundCpiSigner
+import LeanSVM.Verify.DslPdaSeedFrame
+import LeanSVM.Verify.DslCpiRecord
 import LeanSVM.Verify.DslMatcherCpi
 import LeanSVM.Verify.MemBytesCore
 import LeanSVM.Verify.MemBytes

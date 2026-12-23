@@ -466,11 +466,12 @@ theorem ran_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
       let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
       RanCalling (entry h getClockSlot dupErr) c ms sg ix pid c₁ calls ∧
       ClosedInto c c₁ c' (x.key ((h c.slot).targets target)) (x.key dest) := by
-  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, policy, unlinked, run, rfl, recorded⟩ := success
+  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, lens, policy, unlinked, run, rfl,
+    recorded⟩ := success
   obtain ⟨post₀, count, first, calls_, shut⟩ := ran_closes_at h target dest safe bound writableTarget writableDest
     separate bounds same stack now (fun _ ran₀ =>
-      ⟨st, _, same, stack, now, time, none, caller, privileges, policy, unlinked, ran₀, rfl, rfl⟩) run fits
-  exact ⟨_, count, ⟨st, post₀, same, stack, now, time, none, caller, privileges, policy, unlinked, first, rfl,
+      ⟨st, _, same, stack, now, time, none, caller, privileges, lens, policy, unlinked, ran₀, rfl, rfl⟩) run fits
+  exact ⟨_, count, ⟨st, post₀, same, stack, now, time, none, caller, privileges, lens, policy, unlinked, first, rfl,
     calls_.trans recorded⟩, shut⟩
 
 /-- **If `h` succeeds, so does `h.closes target dest`.** On one and the same start of a transaction: the same called
@@ -501,7 +502,7 @@ theorem works_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
   obtain ⟨w, routed⟩ := route (α := α) (β := β) (k := k) (len := len) (dupErr := dupErr) bounds same stack distinct
     count
   have first : RanCalling (entry h getClockSlot dupErr) c ms sg ix pid (commitIx c ms sg post) post.cpiCalls :=
-    ⟨st, post, same, stack, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, rfl⟩
+    ⟨st, post, same, stack, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, rfl⟩
   obtain ⟨_, _, _, _, _, _, saw, sat, _⟩ := Handler.ran h safe bound bounds first fits
   let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
   let b := distinct.slots
@@ -541,7 +542,7 @@ theorem works_closes {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
   refine ⟨post', ran', calls, ?_⟩
   obtain ⟨post₀, _, first', _, shut⟩ := ran_closes_at h target dest safe bound writableTarget writableDest separate
     bounds same stack now (fun _ ran₀ =>
-      ⟨st, _, same, stack, rfl, rfl, rfl, rfl, rfl, policy, unlinked, ran₀, rfl, rfl⟩) ran' fits
+      ⟨st, _, same, stack, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, ran₀, rfl, rfl⟩) ran' fits
   have eq : post₀ = post := (SvmStep.ok.inj (first'.symm.trans run)).2
   exact eq ▸ shut
 

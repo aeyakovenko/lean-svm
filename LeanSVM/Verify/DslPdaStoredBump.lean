@@ -97,11 +97,12 @@ private theorem runStoredBump_exec {l : Nat} (chk : PdaCheck ι) (holder : ι) (
 /-- Hot path only: the check with the bump in byte `off` of account `holder`, without the search. It accepts a VALID
     address, not the one address of the seeds. The program must show that it stores only bumps that `PdaCheck`
     found, then `matchesPda_of_storedBump` gives the one address. It rejects a `holder` of another program. -/
-@[reducible, inline] def storedBump (chk : PdaCheck ι) (holder : ι) (off : UInt64) : PdaGate ι where
+@[reducible, inline, dsl_unroll] def storedBump (chk : PdaCheck ι) (holder : ι) (off : UInt64) : PdaGate ι where
   run := chk.runStoredBump holder off
   matchesPda x := decide ((x.acct holder).owner = x.pid) && chk.validFor (storedByte holder off x) x
   bump := storedByte holder off
   key := .account chk.account
+  seeds := chk.toPdaSeeds
   sound x h := (chk.withBump (.const (storedByte holder off x))).gate.sound x (Bool.and_eq_true_iff.mp h).2
   err := chk.err
   bounded := (chk.withBump (.field holder off)).bounded
@@ -113,7 +114,10 @@ private theorem runStoredBump_exec {l : Nat} (chk : PdaCheck ι) (holder : ι) (
     change SolanaM.bind ((chk.withBump (.field holder off)).gate.run _) _ _ = _
     unfold SolanaM.bind
     rw [(chk.withBump (.field holder off)).gate.oob_rejects hDec hOob]
-  ptrsAbove_slotCursor := fun b index full _ hSpHi hBnd => by
+  fits := (chk.withBump (.field holder off)).gate.fits
+  quiet p := .step ((chk.withBump (.field holder off)).gate.quiet p) fun _ => .step (.pubkeyEq _ _) fun _ =>
+    .step (.require _ _) fun _ => .pure _
+  ptrsAbove_slots := fun b index full _ hSpHi _ _ hBnd => by
     have hKey := fun (k : Query.Key ι) hFit => slotCursor_keyPtr_above b index full k hFit
     exact ⟨(chk.withBump (.field holder off)).ptrsAbove_slotCursor b index full hSpHi hBnd,
       ⟨Nat.le_trans hSpHi (hKey (.owner holder) trivial).1, (hKey (.owner holder) trivial).2⟩,
@@ -130,6 +134,14 @@ theorem validFor_iff (chk : PdaCheck ι) (bump : UInt8) (x : Query.Inputs ι) :
   unfold validFor VerifiedPdaCheckExt.matchesPda
   rw [pdaMatchesBytes_eq_true_iff, PdaSeedSpecExt.flattenSeedBytes_seedList, hFlat]
   exact Iff.rfl
+
+/-- What an accepted check says, without the search: the bump is stored in an account of the program, and `account` is a
+    valid address for these seeds and this bump. It need not be the one address of the seeds. -/
+theorem storedBump_says (chk : PdaCheck ι) (holder : ι) (off : UInt64) {x : Query.Inputs ι}
+    (h : (chk.storedBump holder off).matchesPda x = true) :
+    (x.acct holder).owner = x.pid ∧ IsProgramAddress (chk.flatBytes x) (byteArrayRead (x.acct holder).data off.toNat)
+      (chk.prog.get x) (x.key chk.account) :=
+  ⟨of_decide_eq_true (Bool.and_eq_true_iff.mp h).1, (chk.storedBump holder off).sound x h⟩
 
 /-- What the check accepts, if it is `bounded`: `holder` belongs to the program, and `account` is at a valid address of
     the seeds, the one for the stored bump. -/

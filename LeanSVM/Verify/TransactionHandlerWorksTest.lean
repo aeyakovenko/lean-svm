@@ -230,7 +230,7 @@ private theorem call_step (s : SvmState)
         stackAlloc 8 >>= fun buf => data.emit buf 0
           (CpiInvokeAuto.invokeSigned 40 (p.slot 0) ⟨buf, data.len⟩ [] [] 0 0)) s := by
     unfold BoundCpiSpecExt.toAfter invokeBoundExt
-    simp only [pingCall, BoundCpiSpecExt.unsigned, PdaSpecN.withOpt, invokeBody_eq_invokeSigned]
+    simp only [pingCall, BoundCpiSpecExt.unsigned, invokeBody_eq_invokeSigned]
     rfl
   rw [body, CheckedDispatch.bind_ok target, CheckedDispatch.bind_ok first]
   have step : data.emit (s.stackSp - 8) 0

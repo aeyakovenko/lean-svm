@@ -11,20 +11,18 @@ check `chk` and then give `body` the signer: the seeds of the check and the bump
 to write a `PdaSigner`, its constructor is private. So a handler does not choose seeds, bump or program id.
 
 Privacy is a rule for authors, not a fact of the logic: a tactic such as `constructor` can still build a signer. A
-theorem must therefore say which signer was used, as `runWithSigner_ok_elim` does.
-
-For SDK modules that send a CPI. The module is not on the audited surface, so the audit refuses a program that uses it
-directly.
+theorem must therefore say which signer was used, as `runWithSigner_ok_elim` does. The module is on the audited
+surface, and the audit refuses a program that builds a signer itself, by the constructor or by `PdaGate.signer`.
 
 The bump is searched once, and every signer group in the same instruction reuses it. For an account that is no record
 of the handler, such as a vault authority, use a `PdaCheck` on it too.
 
-- `PdaCheck.signer chk x`: the signer that the check gives for the inputs `x`, for statements.
+- `PdaGate.signer chk x`: the signer that the check gives for the inputs `x`, for statements.
 - `runWithSigner_ok_elim`: a successful run passed the check and ran the handler with that signer.
 - `PdaSigner.write`: the signer group on the stack (160 bytes, no heap).
 - `PdaSigner.write_frame`: it changes nothing above the stack pointer.
 - `PdaSigner.write_signs`: the runtime accepts the group for a key iff the key is the address of the seeds and bump.
-- `PdaCheck.signer_only`: after an accepted check, that is the key of the checked account and no other.
+- `PdaGate.signer_only`: after an accepted check, that is the key of the checked account and no other.
 -/
 set_option autoImplicit false
 
@@ -41,26 +39,26 @@ structure PdaSigner (ι : Type) extends PdaSeeds ι where
 
 /-- The signer that the check `chk` gives for the inputs `x`. This is for statements only: it is `noncomputable`, so a
     program cannot call it to get a signer without a check. -/
-noncomputable def PdaCheck.signer {ι : Type} (chk : PdaCheck ι) (x : Query.Inputs ι) : PdaSigner ι :=
-  ⟨chk.toPdaSeeds, chk.bump x⟩
+noncomputable def PdaGate.signer {ι : Type} (chk : PdaGate ι) (x : Query.Inputs ι) : PdaSigner ι :=
+  ⟨chk.seeds, chk.bump x⟩
 
 /-- Check `chk`, then run `body` with the signer for the checked account. The runtime signs with the id of the running
     program, so the seeds must be for that program (`owned`). -/
-@[inline, dsl_unroll] def runWithSigner {ι α : Type} (chk : PdaCheck ι)
+@[inline, dsl_unroll] def runWithSigner {ι α : Type} (chk : PdaGate ι)
     (body : PdaSigner ι → Query.Cursor ι → SolanaM α) (p : Query.Cursor ι)
-    (_owned : chk.prog = .program := by rfl) : SolanaM α :=
-  runWithPda chk.gate (fun bump => body ⟨chk.toPdaSeeds, bump⟩) p
+    (_owned : chk.seeds.prog = .program := by rfl) : SolanaM α :=
+  runWithPda chk (fun bump => body ⟨chk.seeds, bump⟩) p
 
 /-- The entry point: parse `n` accounts, check `chk`, run `body` with the signer for the checked account. -/
-@[inline, dsl_unroll] def entryWithSigner (n : Nat) (chk : PdaCheck (Fin n))
+@[inline, dsl_unroll] def entryWithSigner (n : Nat) (chk : PdaGate (Fin n))
     (body : PdaSigner (Fin n) → Query.Cursor (Fin n) → SolanaM Unit) (input : Ptr)
-    (dupErr : UInt64 := Err.invalidAccountData) (_owned : chk.prog = .program := by rfl) : SolanaM Unit :=
-  entryWithPda n chk.gate (fun bump => body ⟨chk.toPdaSeeds, bump⟩) input dupErr
+    (dupErr : UInt64 := Err.invalidAccountData) (_owned : chk.seeds.prog = .program := by rfl) : SolanaM Unit :=
+  entryWithPda n chk (fun bump => body ⟨chk.seeds, bump⟩) input dupErr
 
 /-- A successful run passed the check, and ran `body` with the signer of the check, from the state `s1` after the check.
     Only stack memory below the old stack pointer changed until then. -/
-theorem runWithSigner_ok_elim {ι α : Type} {l : Nat} (chk : PdaCheck ι)
-    (body : PdaSigner ι → Query.Cursor ι → SolanaM α) (owned : chk.prog = .program) {x : Query.Inputs ι}
+theorem runWithSigner_ok_elim {ι α : Type} {l : Nat} (chk : PdaGate ι)
+    (body : PdaSigner ι → Query.Cursor ι → SolanaM α) (owned : chk.seeds.prog = .program) {x : Query.Inputs ι}
     {p : Query.Cursor ι} {s post : SvmState} {a : α} (hDec : Query.Decodes l x p s) (hBnd : chk.bounded x)
     (hRoom : STACK_MEM_LO.toNat + 144 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hAlign : s.stackSp.toNat % 8 = 0) (hPtrs : chk.ptrsAbove p s.stackSp)
@@ -68,25 +66,25 @@ theorem runWithSigner_ok_elim {ι α : Type} {l : Nat} (chk : PdaCheck ι)
     chk.matchesPda x = true ∧
     ∃ s1 : SvmState, chk.run p s = .ok (chk.bump x) s1 ∧ body (chk.signer x) p s1 = .ok a post ∧
       MemStackOr s s1 (fun _ => False) ∧ SameMeta s s1 ∧ s1.stackSp = s.stackSp - 144 :=
-  runWithPda_ok_elim chk.gate _ hDec hBnd hRoom hAlign hPtrs hOk
+  runWithPda_ok_elim chk _ hDec hBnd hRoom hAlign hPtrs hOk
 
 /-- If a seed is out of bounds, the run fails with `chk.err` before `body`, and the state does not change. -/
-theorem runWithSigner_oob_rejects {ι α : Type} {l : Nat} (chk : PdaCheck ι)
-    (body : PdaSigner ι → Query.Cursor ι → SolanaM α) (owned : chk.prog = .program) {x : Query.Inputs ι}
+theorem runWithSigner_oob_rejects {ι α : Type} {l : Nat} (chk : PdaGate ι)
+    (body : PdaSigner ι → Query.Cursor ι → SolanaM α) (owned : chk.seeds.prog = .program) {x : Query.Inputs ι}
     {p : Query.Cursor ι} {s : SvmState} (hDec : Query.Decodes l x p s) (hOob : ¬ chk.bounded x) :
     runWithSigner chk body p owned s = .err chk.err s :=
-  runWithPda_oob_rejects chk.gate _ hDec hOob
+  runWithPda_oob_rejects chk _ hDec hOob
 
 /-- On a serialized transaction, `entryWithSigner` is `runWithSigner` on the account slots. `s` may have any CPI
     handler and any stack pointer. -/
 theorem entryWithSigner_route_mem {n : Nat} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
-    {pid : Pubkey} (chk : PdaCheck (Fin n)) (body : PdaSigner (Fin n) → Query.Cursor (Fin n) → SolanaM Unit)
-    (dupErr : UInt64) (owned : chk.prog = .program) (b : TxSlotBundle c ms sg ix pid ms.length)
+    {pid : Pubkey} (chk : PdaGate (Fin n)) (body : PdaSigner (Fin n) → Query.Cursor (Fin n) → SolanaM Unit)
+    (dupErr : UInt64) (owned : chk.seeds.prog = .program) (b : TxSlotBundle c ms sg ix pid ms.length)
     (hLen : n ≤ ms.length) (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true) {s : SvmState}
     (hMem : s.mem = b.sPre.mem) :
     entryWithSigner n chk body ACC_MEM_LO dupErr owned s =
       runWithSigner chk body (Query.slotCursor b (prefixIndex n hLen)) owned s :=
-  entryWithPda_route_mem chk.gate _ dupErr b hLen hNd hMem
+  entryWithPda_route_mem chk _ dupErr b hLen hNd hMem
 
 namespace PdaSigner
 variable {ι : Type}
@@ -205,7 +203,7 @@ theorem write_frame (signer : PdaSigner ι) (p : Query.Cursor ι) (s : SvmState)
 /-- **The group signs for at most one address.** After `write`, in every memory `m` that keeps the group and what is
     above it (so also when the CPI runs, with its other tables below), the runtime accepts the group for the key at
     `keyPtr` iff that key is the address of the seeds and the bump. If they have no valid address (the digest is on
-    the curve), the group signs for no key. `PdaCheck.signer_only` says when there is an address: after an accepted
+    the curve), the group signs for no key. `PdaGate.signer_only` says when there is an address: after an accepted
     check, it is the key of the checked account. -/
 theorem write_signs {l : Nat} (signer : PdaSigner ι) {x : Query.Inputs ι} {p : Query.Cursor ι} {s t : SvmState}
     {group : Ptr} (hDec : Query.Decodes l x p s) (hFits : signer.toPdaSeeds.fits x)
@@ -293,14 +291,14 @@ private theorem matches_only {seeds : List ByteArray} {pid key₀ : Pubkey} (h :
   rw [pdaMatchesBytes_eq_true_iff] at h hKey
   exact pubkeyToBytes_injective (hKey.1.symm.trans h.1)
 
-/-- The signer from an accepted check is valid for the checked account and for no other key. -/
-theorem PdaCheck.signer_only {ι : Type} (chk : PdaCheck ι) {x : Query.Inputs ι} (h : chk.matchesPda x = true)
+/-- The signer from an accepted check is valid for the checked key and for no other key. With `PdaCheck.storedBump` this
+    key is at a valid address of the seeds, with `PdaCheck` at the one address. -/
+theorem PdaGate.signer_only {ι : Type} (chk : PdaGate ι) {x : Query.Inputs ι} (h : chk.matchesPda x = true)
     (key : Pubkey) :
-    pdaMatchesBytes ((chk.signer x).spec.seedList x) (chk.prog.get x) key = true ↔ key = x.key chk.account := by
-  have hFound := congrArg (Option.map Prod.snd) ((chk.matchesPda_iff x).mp h)
-  have hValid : pdaMatchesBytes ((chk.signer x).spec.seedList x) (chk.prog.get x) (x.key chk.account) = true :=
-    (chk.validFor_iff_matchesPda hFound).mpr h
-  exact matches_only hValid key
+    pdaMatchesBytes ((chk.signer x).spec.seedList x) (chk.seeds.prog.get x) key = true ↔ key = chk.key.get x := by
+  refine matches_only ?_ key
+  rw [pdaMatchesBytes_eq_true_iff, PdaSeedSpecExt.flattenSeedBytes_seedList]
+  exact chk.sound x h
 
 end LeanSVM.Verify.DslPdaExt
 

@@ -1,4 +1,4 @@
-import LeanSVM.Verify.CallRecord
+import LeanSVM.Verify.CallRecordAccounts
 import LeanSVM.Verify.DslPostStage
 import LeanSVM.Verify.HandlerCpiWriteback
 import LeanSVM.Verify.TransactionStepFacts
@@ -26,6 +26,7 @@ def RanCalling (entry : Ptr → SolanaM Unit) (c : Chain) (ms : List TxAccMeta) 
   ∃ st post : SvmState, st.mem = (serializeTx c ms sg ix pid).mem ∧ st.stackSp = STACK_MEM_HI ∧ st.slot = c.slot ∧
     st.unixTimestamp = c.unixTimestamp ∧ st.cpiCalls = [] ∧ st.callerProgramId = pubkeyToBytes pid ∧
     st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges ∧
+    st.callerSlotOrigDataLens = (serializeTx c ms sg ix pid).callerSlotOrigDataLens ∧
     CpiPolicyNested pid st.cpiHandler ∧ PinnedUnlinked st.linkedCalleeProgs ∧
     entry ACC_MEM_LO st = .ok () post ∧ c' = commitIx c ms sg post ∧ post.cpiCalls = calls
 
@@ -36,6 +37,7 @@ def RanWith (cpi : VerifyCpiHandler) (entry : Ptr → SolanaM Unit) (c : Chain) 
     st.stackSp = STACK_MEM_HI ∧ st.slot = c.slot ∧ st.unixTimestamp = c.unixTimestamp ∧ st.cpiCalls = [] ∧
     st.callerProgramId = pubkeyToBytes pid ∧
     st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges ∧
+    st.callerSlotOrigDataLens = (serializeTx c ms sg ix pid).callerSlotOrigDataLens ∧
     CpiPolicyNested pid st.cpiHandler ∧ PinnedUnlinked st.linkedCalleeProgs ∧
     entry ACC_MEM_LO st = .ok () post ∧ c' = commitIx c ms sg post ∧ post.cpiCalls = calls
 
@@ -49,8 +51,8 @@ theorem EntryStep.ranCalling {d : Deployment} {calls : List CpiCall}
     AgaveTxBounds c ms sg ix ∧ RanCalling d.entrypoint c ms sg ix d.progId c' calls := by
   cases step with
   | ours policy _ bounds unlinked ok recorded =>
-    exact ⟨bounds, _, _, by exact rfl, by exact rfl, by exact rfl, by exact rfl,
-      by exact rfl, by exact rfl, by exact rfl,
+    exact ⟨bounds, _, _, by exact rfl, by exact rfl, by exact rfl, by exact rfl, by exact rfl, by exact rfl,
+      by exact rfl, by exact rfl,
       policy, unlinked, ok, rfl, recorded⟩
 
 /-- The signers of an instruction of ours are users with a key on the curve, or our addresses off it. -/
@@ -85,9 +87,10 @@ theorem RanCalling.row {rows : CheckedDispatch.OpcodeRows} {bad : UInt64} {calls
     (ran : RanCalling (CheckedDispatch.dispatchRows rows bad) c ms sg ix pid c' calls)
     (unique : (rows.map Prod.fst).Nodup := by decide) :
     0 < ix.size ∧ ∃ handler, (byteArrayRead ix 0, handler) ∈ rows ∧ RanCalling handler c ms sg ix pid c' calls := by
-  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, policy, unlinked, ok, after, recorded⟩ := ran
+  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, lens, policy, unlinked, ok, after,
+    recorded⟩ := ran
   obtain ⟨long, handler, member, done⟩ := dispatchRows_row bounds same ok unique
-  exact ⟨long, handler, member, st, post, same, stack, now, time, none, caller, privileges, policy, unlinked,
+  exact ⟨long, handler, member, st, post, same, stack, now, time, none, caller, privileges, lens, policy, unlinked,
     done, after,
     recorded⟩
 
@@ -134,13 +137,13 @@ theorem len_after_writes (b : TxSlotBundle c ms sg ix pid ms.length) {mid : SvmS
 /-- A call leaves the slot of an account that it was not passed writable. -/
 theorem slot_kept {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.length} {idx : ι → Fin ms.length}
     {target : TargetKey ι} {reserve ixReserve : UInt64} {program : ι} {data : IxBytes} {entries : BoundEntries ι}
-    {signer : Option (PdaSpecN ι)} {err : UInt64} {mid post : SvmState} {dirty : List (Fin ms.length)}
+    {signer : Option (CallSigner ι)} {err : UInt64} {mid post : SvmState} {dirty : List (Fin ms.length)}
     (full : ∀ i, b.nonDup (idx i) = true) (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve)
     (ixFits : data.byteLen ≤ ixReserve.toNat) (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
     (fits : 40 + 72 * entries.list.length ≤ reserve.toNat)
-    (room : STACK_MEM_LO.toNat + ixReserve.toNat + (PdaSpecN.optReserve signer).toNat + reserve.toNat ≤
-      (STACK_MEM_HI - 40).toNat)
-    (same : MemStackOr b.sPre mid (dirtyData b dirty)) (low : mid.stackSp = STACK_MEM_HI - 40)
+    (room : STACK_MEM_LO.toNat + ixReserve.toNat + (CallSigner.optReserve signer).toNat + reserve.toNat ≤
+      mid.stackSp.toNat ∧ mid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (same : MemStackOr b.sPre mid (dirtyData b dirty))
     (run : invokeBoundExt target reserve ixReserve ((Query.slotCursor b idx).slot program) data entries signer
       (Query.slotCursor b idx) err mid = .ok () post)
     {k : Pubkey} (free : ∀ e ∈ entries.list, e.2.1 = true → b.key (idx e.1) ≠ k) {j : Nat} (hj : j < ms.length)
@@ -150,7 +153,6 @@ theorem slot_kept {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.length} {idx :
     (x : Ptr) (lo : (accPtr ACC_MEM_LO (txAccSpecs c ms sg) j).toNat ≤ x.toNat)
     (hi : x.toNat < (accPtr ACC_MEM_LO (txAccSpecs c ms sg) j).toNat + 88 + (c.acctOrEmpty k).data.size) :
     post.mem x = mid.mem x := by
-  have below : (STACK_MEM_HI - 40).toNat ≤ STACK_MEM_HI.toNat := by decide
   have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have at_ (i : ι) : ACC_MEM_LO.toNat ≤ (b.slotPtr (idx i).val).toNat ∧
       (b.slotPtr (idx i).val).toNat + 88 + (b.acct (idx i)).data.size + 10240 < 2 ^ 64 := by
@@ -173,16 +175,11 @@ theorem slot_kept {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.length} {idx :
     (serializeTx_slot_info c ms sg ix pid bounds hj nodup).1
   have named (i : ι) : accKey mid (b.slotPtr (idx i).val) = b.key (idx i) :=
     (b.slot_hdr_info_of_unchanged (full i) (b.hdr_unchanged_of_inDirtyDataSlots same (full i))).1
-  refine call_keeps_readonly (s := mid) ixAligned ixFits aligned fits (by
-      rw [low]
-      exact ⟨room, below⟩) (fun e _ => ⟨(at_ e.1).1, ?_⟩) (by
+  refine call_keeps_readonly (s := mid) ixAligned ixFits aligned fits room (fun e _ => ⟨(at_ e.1).1, ?_⟩) (by
       change mid.stackSp.toNat ≤ (AccountView.keyPtr (b.slotPtr (idx program).val)).toNat ∧
         (AccountView.keyPtr (b.slotPtr (idx program).val)).toNat + 32 ≤ 2 ^ 64
-      rw [low]
       have := at_ program
-      omega) run (by
-      rw [low]
-      omega) (fun e listed ⟨e', listed', writable, alias⟩ => ?_)
+      omega) run (by omega) (fun e listed ⟨e', listed', writable, alias⟩ => ?_)
   · change (b.slotPtr (idx e.1).val).toNat + 88 +
       (mid.readU64 (b.slotPtr (idx e.1).val + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64
     have room : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
@@ -408,7 +405,7 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α 
       WroteBut c c' pid [(x.key h.first, (h.fields₁ v c.slot new).words),
         (x.key h.second, (h.fields₂ v c.slot new).words)]
         (((spec.entries v c.slot new).list.filter fun e => e.2.1).map fun e => x.key e.1) := by
-  obtain ⟨st, post, same, stack, now, -, none, caller, privileges, _, _, run, rfl, recorded⟩ := ran
+  obtain ⟨st, post, same, stack, now, -, none, caller, privileges, _, _, _, run, rfl, recorded⟩ := ran
   obtain ⟨b, count, v, new, mid, full, saw, sat, read, computed, ne, ran, midSame, low, silent, _, _, _, wrote⟩ :=
     h.before bound safe bounds same stack now none caller privileges run fits
   rw [one] at ran
@@ -434,8 +431,9 @@ theorem VerifiedCpiHandler.VerifiedCpiHandler2.did {n : Nat} {len : UInt64} {α 
   · have high : ACC_MEM_LO.toNat ≤ y.toNat :=
       Nat.le_trans (serializeTx_slot_info c ms sg ix Pubkey.zero bounds hj nodup).1 lo
     refine (sameMem y high).trans ?_
-    exact slot_kept full ixAligned (ixFits v c.slot new) aligned (sized v c.slot new) (room v c.slot new) midSame low
-      called apart hj key nodup bounds y lo hi
+    exact slot_kept full ixAligned (ixFits v c.slot new) aligned (sized v c.slot new) (by
+      rw [low, CallSigner.optReserve_ofSeeds]
+      exact ⟨room v c.slot new, by decide⟩) midSame called apart hj key nodup bounds y lo hi
   · exact (len_after_writes b midSame hj nodup).trans (by rw [key])
 
 end LeanSVM.Verify

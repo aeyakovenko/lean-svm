@@ -57,19 +57,32 @@ private theorem PdaBump.read_eq {ι : Type} {l : Nat} (bump : PdaBump ι) {x : Q
 
 private theorem VerifiedPdaCheckExt.sound {ι : Type} (chk : VerifiedPdaCheckExt ι) (x : Query.Inputs ι)
     (h : chk.matchesPda x = true) :
-    ∃ seeds prog, IsProgramAddress seeds (chk.spec.bump.byte x) prog (chk.expected.get x) := by
+    IsProgramAddress (chk.spec.toPdaSeeds.flatBytes x) (chk.spec.bump.byte x) (chk.spec.prog.get x)
+      (chk.expected.get x) := by
   unfold VerifiedPdaCheckExt.matchesPda at h
   rw [pdaMatchesBytes_eq_true_iff, PdaSeedSpecExt.flattenSeedBytes_seedList] at h
-  exact ⟨chk.spec.toPdaSeeds.flatBytes x, chk.spec.prog.get x, h⟩
+  exact h
+
+private theorem VerifiedPdaCheckExt.run_quiet {ι : Type} (chk : VerifiedPdaCheckExt ι) (p : Query.Cursor ι) :
+    Quiet (do
+      chk.run p
+      chk.spec.bump.read p) :=
+  .step (.step (.seedsFit _ _ _) fun _ => .step (.bumpFits _ _ _) fun _ => .step (.requireKeyFits _ _ _) fun _ =>
+    .step (.writeTable _ _ _ _) fun _ => .step (.create _ _ _ _) fun _ => .step (.require _ _) fun _ =>
+    .step (.pubkeyEq _ _) fun _ => .require _ _) fun _ => by
+      cases chk.spec.bump with
+      | const _ => exact .pure _
+      | field _ _ => exact .of_pure (PureM.loadU8 _ _)
 
 /-- The check with a given bump as a gate. -/
-@[reducible, inline] def VerifiedPdaCheckExt.gate {ι : Type} (chk : VerifiedPdaCheckExt ι) : PdaGate ι where
+@[reducible, inline, dsl_unroll] def VerifiedPdaCheckExt.gate {ι : Type} (chk : VerifiedPdaCheckExt ι) : PdaGate ι where
   run p := do
     chk.run p
     chk.spec.bump.read p
   matchesPda := chk.matchesPda
   bump x := chk.spec.bump.byte x
   key := chk.expected
+  seeds := chk.spec.toPdaSeeds
   sound := chk.sound
   err := chk.err
   bounded := chk.bounded
@@ -85,12 +98,14 @@ private theorem VerifiedPdaCheckExt.sound {ι : Type} (chk : VerifiedPdaCheckExt
     | true => exact chk.spec.bump.read_eq hDec hBnd.1.2.2.2.2 hPtrs.1.2.2.2.2 hAbove
   oob_rejects := fun hDec hOob => by
     simp only [Bind.bind, SolanaM.bind, chk.oob_rejects hDec hOob]
-  ptrsAbove_slotCursor := chk.ptrsAbove_slotCursor
+  fits := fun hBnd => ⟨⟨hBnd.1.1, hBnd.1.2.1, hBnd.1.2.2.1, hBnd.1.2.2.2.1⟩, hBnd.2⟩
+  quiet := chk.run_quiet
+  ptrsAbove_slots := fun b index full _ hSpHi _ _ hBnd => chk.ptrsAbove_slotCursor b index full hSpHi hBnd
 
 instance {ι : Type} : Coe (VerifiedPdaCheckExt ι) (PdaGate ι) := ⟨VerifiedPdaCheckExt.gate⟩
 
 /-- INTERNAL, use `PdaCheck.storedBump`. The same seeds and account with a given bump. -/
-@[reducible, inline] def PdaCheck.withBump {ι : Type} (chk : PdaCheck ι) (bump : PdaBump ι) :
+@[reducible, inline, dsl_unroll] def PdaCheck.withBump {ι : Type} (chk : PdaCheck ι) (bump : PdaBump ι) :
     VerifiedPdaCheckExt ι where
   spec     := { chk.toPdaSeeds with bump := bump }
   expected := .account chk.account

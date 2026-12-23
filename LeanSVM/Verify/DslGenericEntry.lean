@@ -148,6 +148,9 @@ private def dslCarrierTypes : NameSet :=
     ``SplTransferCall, ``SplAuthKind, ``TokenPrograms, ``CpiEffect, ``CalleePostSpec,
     ``PdaCheck, ``VerifiedPdaCheckExt, ``PdaGate, ``PdaSeeds, ``PdaSeedSpecExt, ``PdaSeedItem, ``PdaBump,
     ``List, `LeanSVM.Verify.Handler, `LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt,
+    `LeanSVM.Verify.DslPdaExt.PdaSigner, `LeanSVM.Verify.DslBoundCpiExt.CallSigner,
+    `LeanSVM.Verify.DslBoundCpiExt.TargetKey, `LeanSVM.Verify.DslBoundCpiExt.IxBytes,
+    `LeanSVM.Verify.DslBoundCpiExt.BoundEntries,
     `LeanSVM.Verify.DslCpiMintBurn.SplBurnCall, `LeanSVM.Verify.DslCpiMintBurn.SplBurnSignedCall
   ].foldl (fun s n => s.insert n) {}
 
@@ -355,16 +358,23 @@ private def unrollEntryCore (allowPeel : Bool) (extra : Array Name) (e : Expr) :
     | none, some hM => mkEqSymm hM
   mkAppOptM ``verifiedBody #[ty, e3, e, proof]
 
+/-- Elaborate with nothing left to fill in, such as the coercion of a `PdaCheck` to a `PdaGate`: the unroller only
+    unfolds what is in the term. -/
+private def elabWhole (t : Term) : TermElabM Expr := do
+  let e ← elabTerm t none
+  synthesizeSyntheticMVarsNoPostponing
+  instantiateMVars e
+
 /-- Pure kernel-`rfl` (`Eq.refl`) entry unroller for `withPrefixFlat`-based entrypoints. -/
 elab "unroll_entry_flat " "[" ds:ident,* "]" t:term : term => do
   let mut extra : Array Name := #[]
   for id in ds.getElems do
     extra := extra.push (← realizeGlobalConstNoOverloadWithInfo id)
-  let e ← elabTerm t none
+  let e ← elabWhole t
   unrollEntryCore false extra e
 
 elab "unroll_entry_flat " t:term : term => do
-  let e ← elabTerm t none
+  let e ← elabWhole t
   unrollEntryCore false #[] e
 
 /-- Zero-boilerplate generic entry unroller: flattens `h.entry clock dupErr input` directly
@@ -374,11 +384,11 @@ elab "unroll_entry " "[" ds:ident,* "]" t:term : term => do
   let mut extra : Array Name := #[]
   for id in ds.getElems do
     extra := extra.push (← realizeGlobalConstNoOverloadWithInfo id)
-  let e ← elabTerm t none
+  let e ← elabWhole t
   unrollEntryCore true extra e
 
 elab "unroll_entry " t:term : term => do
-  let e ← elabTerm t none
+  let e ← elabWhole t
   unrollEntryCore true #[] e
 
 /-- The head of the type of `h`, after the arguments that `h` still takes, and the arguments of that type. -/

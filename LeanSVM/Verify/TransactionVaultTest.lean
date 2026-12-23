@@ -2,6 +2,7 @@ import LeanSVM.Verify.DslAuto
 import LeanSVM.Verify.TransactionKept
 import LeanSVM.Verify.TransactionDsl
 import LeanSVM.Verify.TransactionStepCpi
+import LeanSVM.Verify.TransactionHandlerSigned
 
 /-!
 A vault, and the promise that the program signs in the name of the vault's address for nobody but the owner
@@ -16,6 +17,7 @@ namespace LeanSVM.Verify.TransactionVaultTest
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
 open LeanSVM.Verify.VerifiedCpiHandler LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.CheckedDispatch
+open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslPdaExt
 
 def programId : Pubkey := ⟨1, 0, 0, 0⟩
 def owner : Pubkey := ⟨3, 0, 0, 0⟩
@@ -41,29 +43,22 @@ def deposit : VerifiedCpiHandler2 (Fin 7) 9 UInt64 Unit where
   fields₂  := fun _ _ _ => Writes.nil
   after    := fun a s r p => transfer.toAfter a s r p >>= fun _ => Pure.pure ()
 
-/-- The owner takes out: the same transfer, signed with the vault's address. 253 is the canonical bump of these
-    seeds ("vult" under `programId`: 255 and 254 give points on the curve). A real program uses the checked signer
-    (`lean-svm#137`) once it lands, not a constant. -/
-def payOut : BoundCpiSpecExt (Fin 7) UInt64 Unit :=
-  .signed (.const splTokenProgId) 5 256 16
-    (fun amount _ _ => IxBytes.u8 3 (IxBytes.u64 amount IxBytes.nil))
-    (fun _ _ _ => BoundEntries.cons 2 true false (BoundEntries.cons 3 true false
-      (BoundEntries.cons 4 false true BoundEntries.nil)))
-    (fun _ _ _ => { tag := 0x746c7576, bump := 253 })
+/-- Account 4 is at the vault's address: seed "vult". -/
+def vaultAuthority : PdaCheck (Fin 7) where
+  tag     := 0x746c7576
+  account := 4
 
-def withdraw : VerifiedCpiHandler2 (Fin 7) 9 UInt64 Unit where
-  first    := 0
-  second   := 1
-  specs    := [(0, cell), (1, cell), (2, {}), (3, {}), (6, { signer := true })]
-  distinct := [(0, 1)]
-  read     := do
+/-- The owner takes out: the same transfer, signed for account 4. -/
+@[inline] def withdraw (_ : UInt64) : VerifiedHandlerN 0 (Fin 7) 9 UInt64 Unit where
+  targets := fun i => i.elim0
+  specs   := [(0, cell), (1, cell), (2, {}), (3, {}), (6, { signer := true })]
+  read    := do
     let who ← DslPubkeyQuery.readKey 6
     Query.check (who == owner) 1
     Query.arg 1
-  compute  := fun _ _ => Pure.pure ()
-  fields₁  := fun _ _ _ => Writes.nil
-  fields₂  := fun _ _ _ => Writes.nil
-  after    := fun a s r p => payOut.toAfter a s r p >>= fun _ => Pure.pure ()
+  compute := fun _ _ => Pure.pure ()
+  fields  := fun i => i.elim0
+  event   := fun amount slot _ => ⟨1, amount, slot, 0, 0⟩
 
 def depositEntry (input : Ptr) : SolanaM Unit :=
   unroll_entry [transfer, BoundCpiSpecExt.unsigned, BoundCpiSpecExt.toAfter, invokeBoundExt,
@@ -71,10 +66,7 @@ def depositEntry (input : Ptr) : SolanaM Unit :=
     PdaSpecN.withOpt]
     (deposit.entry getClockSlot Err.invalidAccountData input)
 def withdrawEntry (input : Ptr) : SolanaM Unit :=
-  unroll_entry [payOut, BoundCpiSpecExt.signed, PdaSpecN.write, BoundCpiSpecExt.toAfter, invokeBoundExt,
-    requireProgTarget, keyPtrExt, IxBytes.u8, IxBytes.u64, IxBytes.nil, BoundEntries.cons, BoundEntries.nil,
-    PdaSpecN.withOpt]
-    (withdraw.entry getClockSlot Err.invalidAccountData input)
+  unroll_entry (Handler.signedEntry vaultAuthority withdraw transfer Handler.slotNow (input := input))
 
 def rows : OpcodeRows := [(0, depositEntry), (1, withdrawEntry)]
 
@@ -109,19 +101,26 @@ private theorem entry_eq : entry = dispatchRows rows Err.invalidInstructionData 
 private theorem depositEntry_eq : depositEntry = deposit.entry getClockSlot :=
   funext fun _ => DslEvent.verifiedBody_eq _ _
 
-private theorem withdrawEntry_eq : withdrawEntry = withdraw.entry getClockSlot :=
+private theorem withdrawEntry_eq : withdrawEntry = fun input =>
+    Handler.signedEntry vaultAuthority withdraw transfer getClockSlot (input := input) :=
   funext fun _ => DslEvent.verifiedBody_eq _ _
 
 private theorem deposit_safe : deposit.toCpiUpdate2.Safe := by dsl_safe deposit
 private theorem deposit_bounded : deposit.toCpiUpdate2.Bounded := by dsl_bounded deposit
-private theorem withdraw_safe : withdraw.toCpiUpdate2.Safe := by dsl_safe withdraw
-private theorem withdraw_bounded : withdraw.toCpiUpdate2.Bounded := by dsl_bounded withdraw
+private theorem withdraw_safe (now : UInt64) : (withdraw now).toUpdateN.Safe :=
+  (withdraw now).safe (tSpecs := fun i => i.elim0) (fun i => i.elim0) (fun i => i.elim0) (fun i => i.elim0)
+    (fun i => i.elim0) (fun _ _ _ _ _ _ _ _ _ i => i.elim0)
+private theorem withdraw_bounded (now : UInt64) : (withdraw now).toUpdateN.Bounded := by dsl_bounded withdraw now
+private theorem transfer_sized : Handler.WellSized transfer := by
+  refine ⟨by decide, fun _ _ _ => ?_, by decide, fun _ _ _ => ?_, fun _ _ _ => ?_⟩
+  · change 9 ≤ 16
+    decide
+  all_goals
+    simp only [transfer, BoundCpiSpecExt.unsigned]
+    decide
 
 private theorem deposit_after (a : UInt64) (slot : UInt64) (r : Unit) (p : Cursor (Fin 7)) :
     deposit.after a slot r p = transfer.toAfter a slot r p >>= fun _ => Pure.pure () := rfl
-
-private theorem withdraw_after (a : UInt64) (slot : UInt64) (r : Unit) (p : Cursor (Fin 7)) :
-    withdraw.after a slot r p = payOut.toAfter a slot r p >>= fun _ => Pure.pure () := rfl
 
 /-- The scratch space of a call fits below the clock. -/
 private theorem room (signer : Nat) (small : signer ≤ 56) :
@@ -162,10 +161,8 @@ private theorem each {authority : Pubkey} {c c' : Chain} {ms : List TxAccMeta} {
     rw [← pubkeyToBytes_injective same] at held
     exact absurd held outside
   · rw [withdrawEntry_eq] at done
-    obtain ⟨x, _, _, _, saw, sat, read, -⟩ :=
-      withdraw.did (spec := payOut) (rest := fun _ _ _ => Pure.pure ()) withdraw_after
-        (fun _ _ _ => KeepsAccounts.pure ()) withdraw_bounded withdraw_safe rfl (fun _ _ _ => Nat.le_of_ble_eq_true rfl)
-        rfl (fun _ _ _ => Nat.le_of_ble_eq_true rfl) (fun _ _ _ => room 56 (by decide)) bounds done
+    obtain ⟨_, _, _, saw, -, sat, read, -⟩ :=
+      Handler.ran_signed withdraw (withdraw_safe _) (withdraw_bounded _) transfer_sized bounds done
     refine ⟨tag, ?_⟩
     have held := saw.signed (sat (6, { signer := true }) (by simp [withdraw])) rfl
     dsl_unpack withdraw at read

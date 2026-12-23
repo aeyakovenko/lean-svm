@@ -277,7 +277,7 @@ theorem works {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler 
     rw [same]
     exact fun q => congrFun (commitIxAcctsGo_logs ms (txAccSpecs c ms sg) done l 0 ms _ _) q
   have ran : RanCalling (entry h getClockSlot dupErr) c ms sg ix d.progId (commitIx c ms sg last) done.cpiCalls :=
-    ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, sameCalls⟩
+    ⟨st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked, run, rfl, sameCalls⟩
   refine ⟨before, done, commitIx c ms sg last, last, atCall, stepped, ?_, run, rfl, ran, agree, rfl⟩
   rw [← sameCalls]
   exact .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed bounds unlinked (entryIs.trans run)

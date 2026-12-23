@@ -57,11 +57,11 @@ example : PdaSigner (Fin 4) := ⟨vaultAuthority.toPdaSeeds, 254⟩
 -- `PdaCheck.signer` is for statements. A program that signs with it, without a check, does not compile.
 /--
 error: failed to compile definition, consider marking it as 'noncomputable' because it depends on
-'PdaCheck.signer', which is 'noncomputable'
+'PdaGate.signer', which is 'noncomputable'
 -/
 #guard_msgs (whitespace := lax) in
 def signerWithoutCheck (x : Query.Inputs (Fin 4)) (p : Query.Cursor (Fin 4)) : SolanaM Ptr :=
-  (vaultAuthority.signer x).write p
+  (vaultAuthority.gate.signer x).write p
 
 /-! ### 3. A real transaction -/
 
@@ -122,7 +122,7 @@ private theorem canonical_eq : vaultAuthority.canonical inputs = some (pubkeyToB
 
 /-- The signer group, written at the start of the transaction, is valid for the authority account only. -/
 theorem group_signs_authority_only :
-    ∃ group t, (vaultAuthority.signer inputs).write (Query.slotCursor slots index) slots.sPre = .ok group t ∧
+    ∃ group t, (vaultAuthority.gate.signer inputs).write (Query.slotCursor slots index) slots.sPre = .ok group t ∧
       ∀ i, cpiSignedBySeeds t.mem t.callerProgramId (AccountView.keyPtr ((Query.slotCursor slots index).slot i))
         group 1 = decide (i = 2) := by
   have hBump : vaultAuthority.bump inputs = 250 := by
@@ -136,7 +136,7 @@ theorem group_signs_authority_only :
   have hRoom : STACK_MEM_LO.toNat + 160 ≤ slots.sPre.stackSp.toNat ∧
       slots.sPre.stackSp.toNat ≤ STACK_MEM_HI.toNat := ⟨by decide, by decide⟩
   obtain ⟨t, hRun, hT, hAbove⟩ :=
-    (vaultAuthority.signer inputs).write_frame (Query.slotCursor slots index) slots.sPre hRoom
+    (vaultAuthority.gate.signer inputs).write_frame (Query.slotCursor slots index) slots.sPre hRoom
   refine ⟨_, t, hRun, fun i => ?_⟩
   have hCaller : t.callerProgramId = pubkeyToBytes progId := by
     generalize t.mem = m at hT
@@ -146,12 +146,12 @@ theorem group_signs_authority_only :
     (Nat.zero_le _)
   have hDecT := Query.decodeSlots (l := 0) slots index nonDup (t := t)
     (fun a hNot => hAbove a (Nat.le_of_not_lt fun hLt => hNot (Or.inl hLt))) (Nat.zero_le _)
-  have hSign := (vaultAuthority.signer inputs).write_signs hDec hBnd hRoom
+  have hSign := (vaultAuthority.gate.signer inputs).write_signs hDec hBnd hRoom
     (vaultAuthority.gate.ptrsAbove_slotCursor slots index nonDup (Nat.le_refl _) hBnd).1 hRun (fun _ _ => rfl)
     (AccountView.keyPtr ((Query.slotCursor slots index).slot i))
   have hKey : memReadPubkey t.mem (AccountView.keyPtr ((Query.slotCursor slots index).slot i)) = keys i :=
     (hDecT.key (.account i) trivial).trans (inputs_key i)
-  have hOnly := vaultAuthority.signer_only hChk (keys i)
+  have hOnly := vaultAuthority.gate.signer_only hChk (keys i)
   rw [hCaller, Bool.eq_iff_iff, decide_eq_true_iff]
   have hSign' := hSign.trans (congrArg _ hKey)
   refine (iff_of_eq (congrArg (· = true) hSign')).trans (hOnly.trans ?_)

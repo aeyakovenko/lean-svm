@@ -20,11 +20,15 @@ private def pda : Pubkey :=
 private def payer : Pubkey := ⟨21, 0, 0, 0⟩
 private def stranger : Pubkey := ⟨30, 0, 0, 0⟩
 
+/-- The transfer signed with the vault's address by naming its seeds, without a check. -/
+def payOut : BoundCpiSpecExt (Fin 7) UInt64 Unit :=
+  { transfer with signer := fun _ _ _ => some { tag := 0x746c7576, bump := 253 } }
+
 /-- `deposit` with the vault's signature on its transfer instead of the payer's. -/
 def badDeposit : VerifiedCpiHandler2 (Fin 7) 9 UInt64 Unit :=
   { deposit with
     specs := [(0, cell), (1, cell), (2, {}), (3, {})]
-    after := withdraw.after }
+    after := fun a s r p => payOut.toAfter a s r p >>= fun _ => Pure.pure () }
 
 def badDepositEntry (input : Ptr) : SolanaM Unit := dsl_entry badDeposit getClockSlot Err.invalidAccountData input
 

@@ -12,8 +12,8 @@ What a program can prove about one call it made (`sol_invoke_signed_c`), from th
 
 Both are about `invokeBoundExt`, signed or not. Other forms of the first one:
 
-* `call_of_after`: for a DSL handler whose `after` is `BoundCpiSpecExt.toAfter`, with the accounts named by the
-  addresses that the instruction gave.
+* `call_of_after` (`CallRecordAccounts`): for a DSL handler whose `after` is `BoundCpiSpecExt.toAfter`, with the
+  accounts named by the addresses that the instruction gave.
 * `recorded_of_tables`: for code that writes the tables of a call at addresses of its own choice and then makes the
   call. `recorded_of_step` is for any other code.
 
@@ -143,8 +143,40 @@ theorem keeps_pdaWrite {ι : Type} (pda : PdaSpecN ι) (p : Query.Cursor ι) : K
     cases run
     rfl
 
+theorem keeps_storeU8 (p off : UInt64) (v : UInt8) : KeepsCalls (storeU8 p off v) := fun _ _ _ run => by
+  cases run
+  rfl
+
+theorem keeps_storeU32 (p off : UInt64) (v : UInt32) : KeepsCalls (storeU32 p off v) := fun _ _ _ run => by
+  cases run
+  rfl
+
+theorem keeps_storeU64 (p off v : UInt64) : KeepsCalls (storeU64 p off v) := fun _ _ _ run => by
+  cases run
+  rfl
+
+theorem keeps_writeTable {ι : Type} (seeds : DslPdaExt.PdaSeeds ι) (p : Query.Cursor ι) (bumpPtr : Ptr → Ptr)
+    (bump : UInt8) :
+    KeepsCalls (seeds.writeTable p bumpPtr bump) :=
+  .bind (keeps_stackAlloc _) fun _ => .bind (keeps_storeU64 _ _ _) fun _ => .bind (keeps_storeU64 _ _ _) fun _ =>
+    .bind (keeps_storeU64 _ _ _) fun _ => .bind (keeps_storeU64 _ _ _) fun _ => .bind (keeps_storeU64 _ _ _) fun _ =>
+    .bind (keeps_storeU64 _ _ _) fun _ => .bind (keeps_storeU64 _ _ _) fun _ => .bind (keeps_storeU64 _ _ _) fun _ =>
+    .bind (keeps_storeU64 _ _ _) fun _ => .bind (keeps_storeU64 _ _ _) fun _ => .bind (keeps_storeU32 _ _ _) fun _ =>
+    .bind (keeps_storeU8 _ _ _) fun _ => .bind (keeps_storeU64 _ _ _) fun _ => .bind (keeps_storeU64 _ _ _) fun _ =>
+    .bind (keeps_storeU64 _ _ _) fun _ => .pure _
+
+theorem keeps_signerWrite {ι : Type} (signer : DslPdaExt.PdaSigner ι) (p : Query.Cursor ι) :
+    KeepsCalls (signer.write p) :=
+  .bind (keeps_writeTable _ _ _ _) fun _ => .bind (keeps_stackAlloc _) fun _ => .bind (keeps_storeU64 _ _ _) fun _ =>
+    .bind (keeps_storeU64 _ _ _) fun _ => .pure _
+
+theorem keeps_signer {ι : Type} (signer : CallSigner ι) (p : Query.Cursor ι) : KeepsCalls (signer.write p) := by
+  cases signer with
+  | seeds pda => exact keeps_pdaWrite pda p
+  | checked signer => exact keeps_signerWrite signer p
+
 theorem one_invokeBoundExt {ι : Type} (target : TargetKey ι) (reserve ixReserve : UInt64) (program : AccountView)
-    (ix : IxBytes) (entries : BoundEntries ι) (signer : Option (PdaSpecN ι)) (p : Query.Cursor ι) (err : UInt64) :
+    (ix : IxBytes) (entries : BoundEntries ι) (signer : Option (CallSigner ι)) (p : Query.Cursor ι) (err : UInt64) :
     MakesOneCall (invokeBoundExt target reserve ixReserve program ix entries signer p err) := by
   have body (ixBuf groups count : UInt64) := invokeBody_eq_invokeSigned reserve program ixBuf ix.len entries
     groups count p ▸ one_invokeSigned reserve program ⟨ixBuf, ix.len⟩ (toMetaEntries p entries.list)
@@ -153,7 +185,7 @@ theorem one_invokeBoundExt {ι : Type} (target : TargetKey ι) (reserve ixReserv
   · rw [((requireProgTarget_ok_iff ..).mp run).1]
   · cases signer with
     | none => exact body ixBuf 0 0
-    | some pda => exact (keeps_pdaWrite pda p).then fun groups => body ixBuf groups 1
+    | some pda => exact (keeps_signer pda p).then fun groups => body ixBuf groups 1
 
 /-! ### What the new entry says -/
 
@@ -333,7 +365,7 @@ theorem unwritten {s u t : SvmState} {call : CpiCallArgs} {program : AccountView
         omega
 
 variable {ι : Type} {target : TargetKey ι} {reserve ixReserve : UInt64} {s t : SvmState} {program : AccountView}
-  {ix : IxBytes} {entries : BoundEntries ι} {signer : Option (PdaSpecN ι)} {p : Query.Cursor ι} {err : UInt64}
+  {ix : IxBytes} {entries : BoundEntries ι} {signer : Option (CallSigner ι)} {p : Query.Cursor ι} {err : UInt64}
 
 /-- Address `x` is in no field that the called program may write: for every passed account it lies in front of the
     owner field, or behind the data and the room for growth. An account's key is always such a place. -/
@@ -353,7 +385,7 @@ theorem program_wanted (run : invokeBoundExt target reserve ixReserve program ix
 theorem call_recorded (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve)
     (ixFits : ix.byteLen ≤ ixReserve.toNat) (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
     (fits : 40 + 72 * entries.list.length ≤ reserve.toNat)
-    (room : STACK_MEM_LO.toNat + ixReserve.toNat + (PdaSpecN.optReserve signer).toNat + reserve.toNat ≤
+    (room : STACK_MEM_LO.toNat + ixReserve.toNat + (CallSigner.optReserve signer).toNat + reserve.toNat ≤
       s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (headers : ∀ e ∈ entries.list, ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧ (p.slot e.1).toNat + 88 ≤ 2 ^ 64)
     (liveProgram : s.stackSp.toNat ≤ program.keyPtr.toNat ∧ program.keyPtr.toNat + 32 ≤ 2 ^ 64)
@@ -391,12 +423,12 @@ theorem call_recorded (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ix
 /-- The state in which the tables are written: only the stack pointer and memory below the old one have changed. -/
 theorem before_tables (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve)
     (ixFits : ix.byteLen ≤ ixReserve.toNat)
-    (room : STACK_MEM_LO.toNat + ixReserve.toNat + (PdaSpecN.optReserve signer).toNat + reserve.toNat ≤
+    (room : STACK_MEM_LO.toNat + ixReserve.toNat + (CallSigner.optReserve signer).toNat + reserve.toNat ≤
       s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (run : invokeBoundExt target reserve ixReserve program ix entries signer p err s = .ok () t) :
     ∃ groups count w, invokeSigned reserve program ⟨s.stackSp - ixReserve, ix.len⟩ (toMetaEntries p entries.list)
         (toAccountViews p entries.list) groups count w = .ok () t ∧
-      w.stackSp.toNat = s.stackSp.toNat - ixReserve.toNat - (PdaSpecN.optReserve signer).toNat ∧
+      w.stackSp.toNat = s.stackSp.toNat - ixReserve.toNat - (CallSigner.optReserve signer).toNat ∧
       ∀ x, s.stackSp.toNat ≤ x.toNat → w.mem x = s.mem x := by
   have top : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   have sp : (s.stackSp - ixReserve).toNat = s.stackSp.toNat - ixReserve.toNat :=
@@ -421,9 +453,9 @@ theorem before_tables (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ix
   | none =>
     exact ⟨0, 0, v, (congrFun (invokeBody_eq_invokeSigned ..) v).symm.trans body, vsp', above⟩
   | some pda =>
-    simp only [PdaSpecN.optReserve] at room ⊢
-    obtain ⟨groups, w, wrotePda, wsp, keptPda, _⟩ := pdaWrite_spec pda p v ⟨by omega, by omega⟩
-    dsimp only [PdaSpecN.withOpt] at body
+    simp only [CallSigner.optReserve] at room ⊢
+    obtain ⟨groups, w, wrotePda, wsp, keptPda, _⟩ := pda.write_spec p v ⟨by omega, by omega⟩
+    dsimp only [CallSigner.withOpt] at body
     simp only [Bind.bind, SolanaM.bind, wrotePda] at body
     refine ⟨groups, 1, w, (congrFun (invokeBody_eq_invokeSigned ..) w).symm.trans body, ?_, fun x live =>
       (keptPda x (by omega)).trans (above x live)⟩
@@ -434,7 +466,7 @@ theorem before_tables (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ix
 theorem call_keeps_readonly (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve)
     (ixFits : ix.byteLen ≤ ixReserve.toNat) (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
     (fits : 40 + 72 * entries.list.length ≤ reserve.toNat)
-    (room : STACK_MEM_LO.toNat + ixReserve.toNat + (PdaSpecN.optReserve signer).toNat + reserve.toNat ≤
+    (room : STACK_MEM_LO.toNat + ixReserve.toNat + (CallSigner.optReserve signer).toNat + reserve.toNat ≤
       s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (headers : ∀ e ∈ entries.list, ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧ (p.slot e.1).toNat + 88 +
       (s.readU64 (p.slot e.1 + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)
@@ -517,7 +549,7 @@ theorem call_keeps_readonly (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8
 theorem call_keeps (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixReserve)
     (ixFits : ix.byteLen ≤ ixReserve.toNat) (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
     (fits : 40 + 72 * entries.list.length ≤ reserve.toNat)
-    (room : STACK_MEM_LO.toNat + ixReserve.toNat + (PdaSpecN.optReserve signer).toNat + reserve.toNat ≤
+    (room : STACK_MEM_LO.toNat + ixReserve.toNat + (CallSigner.optReserve signer).toNat + reserve.toNat ≤
       s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (headers : ∀ e ∈ entries.list, ACC_MEM_LO.toNat ≤ (p.slot e.1).toNat ∧ (p.slot e.1).toNat + 88 +
       (s.readU64 (p.slot e.1 + ABI.accDataLenOffset)).toNat + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)
@@ -525,49 +557,5 @@ theorem call_keeps (ixAligned : ((ixReserve + 7) &&& 0xfffffffffffffff8) = ixRes
     (run : invokeBoundExt target reserve ixReserve program ix entries signer p err s = .ok () t)
     {x : Ptr} (live : s.stackSp.toNat ≤ x.toNat) (off : OffAccounts s p entries x) : t.mem x = s.mem x :=
   call_keeps_readonly ixAligned ixFits aligned fits room headers liveProgram run live fun e listed _ => off e listed
-
-/-- The call of a DSL handler that ends in `spec.toAfter`, on the accounts of the instruction. `mid` is the state in
-    which the handler makes its call: `same` says that so far it wrote only account data and stack, and `low` that it
-    used 40 bytes of stack (the clock). The program, the accounts and the data of the recorded call are then the
-    ones `spec` names, with the addresses that the instruction gave. -/
-theorem call_of_after {α β : Type} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ixd : ByteArray}
-    {pid : Pubkey} {spec : BoundCpiSpecExt ι α β} {a : α} {slot : UInt64} {r : β}
-    {b : TxSlotBundle c ms sg ixd pid ms.length} {idx : ι → Fin ms.length} {dirty : List (Fin ms.length)}
-    {mid post : SvmState} (full : ∀ i, b.nonDup (idx i) = true)
-    (ixAligned : ((spec.ixReserve + 7) &&& 0xfffffffffffffff8) = spec.ixReserve)
-    (ixFits : (spec.data a slot r).byteLen ≤ spec.ixReserve.toNat)
-    (aligned : ((spec.reserve + 7) &&& 0xfffffffffffffff8) = spec.reserve)
-    (fits : 40 + 72 * (spec.entries a slot r).list.length ≤ spec.reserve.toNat)
-    (room : STACK_MEM_LO.toNat + spec.ixReserve.toNat + (PdaSpecN.optReserve (spec.signer a slot r)).toNat +
-      spec.reserve.toNat ≤ (STACK_MEM_HI - 40).toNat)
-    (same : MemStackOr b.sPre mid (TxCommitFrame.dirtyData b dirty)) (low : mid.stackSp = STACK_MEM_HI - 40)
-    (run : spec.toAfter a slot r (Query.slotCursor b idx) mid = .ok () post) :
-    ∃ made : CpiCall, post.cpiCalls = mid.cpiCalls ++ [made] ∧
-      made.Is (b.key (idx spec.progSlot)) ((spec.entries a slot r).list.map fun e => (b.key (idx e.1), e.2))
-        (spec.data a slot r).toBytes := by
-  have below : (STACK_MEM_HI - 40).toNat ≤ STACK_MEM_HI.toNat := by decide
-  have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-  have key (i : ι) : accKey mid (b.slotPtr (idx i).val) = b.key (idx i) :=
-    (b.slot_hdr_info_of_unchanged (full i) (b.hdr_unchanged_of_inDirtyDataSlots same (full i))).1
-  have at_ (i : ι) : ACC_MEM_LO.toNat ≤ (b.slotPtr (idx i).val).toNat ∧
-      (b.slotPtr (idx i).val).toNat + 88 < 2 ^ 64 := by
-    have info := b.slot_info (full i)
-    exact ⟨info.1, by omega⟩
-  have program := at_ spec.progSlot
-  have keyAt : (AccountView.keyPtr (b.slotPtr (idx spec.progSlot).val)).toNat =
-      (b.slotPtr (idx spec.progSlot).val).toNat + 8 := keyPtr_toNat_of_lt (by omega)
-  obtain ⟨made, grown, is⟩ := call_recorded (s := mid) ixAligned ixFits aligned fits (by
-      rw [low]
-      exact ⟨room, below⟩) (fun e _ => ⟨(at_ e.1).1, Nat.le_of_lt (at_ e.1).2⟩) (by
-      change mid.stackSp.toNat ≤ (AccountView.keyPtr (b.slotPtr (idx spec.progSlot).val)).toNat ∧
-        (AccountView.keyPtr (b.slotPtr (idx spec.progSlot).val)).toNat + 32 ≤ 2 ^ 64
-      rw [low]
-      omega) run
-  refine ⟨made, grown, ?_⟩
-  have named : ((spec.entries a slot r).list.map fun e => (accKey mid ((Query.slotCursor b idx).slot e.1), e.2)) =
-      (spec.entries a slot r).list.map fun e => (b.key (idx e.1), e.2) :=
-    List.map_congr_left fun e _ => congrArg (·, e.2) (key e.1)
-  rw [← program_wanted run, named] at is
-  exact key spec.progSlot ▸ is
 
 end LeanSVM.Verify.CallRecord

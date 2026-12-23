@@ -216,19 +216,25 @@ theorem oob_rejects {l : Nat} (chk : PdaCheck ι) {x : Query.Inputs ι} {p : Que
   simp only [Bind.bind, SolanaM.bind, (chk.toPdaSeeds.requireFits_eq hDec chk.err).2 hOob]
 
 private theorem sound (chk : PdaCheck ι) (x : Query.Inputs ι) (h : chk.matchesPda x = true) :
-    ∃ seeds prog, IsProgramAddress seeds (chk.bump x) prog (x.key chk.account) := by
+    IsProgramAddress (chk.flatBytes x) (chk.bump x) (chk.prog.get x) (x.key chk.account) := by
   have hSpec := tryFindPda_some_spec _ _ (by
     have hFound := (chk.matchesPda_iff x).mp h
     unfold PdaSeeds.canonical at hFound
     exact hFound)
-  exact ⟨chk.flatBytes x, chk.prog.get x, hSpec.2.2.1.symm, hSpec.2.2.2.2.1⟩
+  exact ⟨hSpec.2.2.1.symm, hSpec.2.2.2.2.1⟩
+
+private theorem run_quiet (chk : PdaCheck ι) (p : Query.Cursor ι) : Quiet (chk.run p) :=
+  .step (.seedsFit _ _ _) fun _ =>
+  .step (.step (.writeTable _ _ _ _) fun _ => .step (.tryFind _ _ _ _ _) fun _ => .step (.require _ _) fun _ => .pure _)
+    fun _ => .step (.pubkeyEq _ _) fun _ => .step (.require _ _) fun _ => .of_pure (PureM.loadU8 _ _)
 
 /-- The canonical check as a gate, for the wrappers of `DslPdaExt`. -/
-@[reducible, inline] def gate (chk : PdaCheck ι) : PdaGate ι where
+@[reducible, inline, dsl_unroll] def gate (chk : PdaCheck ι) : PdaGate ι where
   run := chk.run
   matchesPda := chk.matchesPda
   bump := chk.bump
   key := .account chk.account
+  seeds := chk.toPdaSeeds
   sound := chk.sound
   err := chk.err
   bounded := chk.bounded
@@ -237,7 +243,9 @@ private theorem sound (chk : PdaCheck ι) (x : Query.Inputs ι) (h : chk.matches
     obtain ⟨s', hRun, hFrame, hMeta, hSp, hOut⟩ := chk.run_exec hDec hBnd hRoom hAlign hPtrs
     exact ⟨s', hRun, hFrame, hMeta, hSp, fun a ha => hOut a (Or.inr ha)⟩
   oob_rejects := chk.oob_rejects
-  ptrsAbove_slotCursor := fun b index full _ hSpHi hBnd =>
+  fits := fun hBnd => ⟨hBnd, trivial⟩
+  quiet := chk.run_quiet
+  ptrsAbove_slots := fun b index full _ hSpHi _ _ hBnd =>
     ⟨chk.toPdaSeeds.ptrsAbove_slotCursor b index full hSpHi hBnd, by
       obtain ⟨h1, h2⟩ := slotCursor_keyPtr_above b index full (.account chk.account) trivial
       exact ⟨Nat.le_trans hSpHi h1, h2⟩⟩

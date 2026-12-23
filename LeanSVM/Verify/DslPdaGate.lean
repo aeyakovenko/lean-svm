@@ -1,4 +1,5 @@
-import LeanSVM.Verify.DslPdaSeeds
+import LeanSVM.Verify.DslQuiet
+import LeanSVM.Verify.DslUnrollAttr
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -80,15 +81,18 @@ def IsProgramAddress (seeds : List UInt8) (bump : UInt8) (prog key : Pubkey) : P
 
 /-- An address check that can stand in front of a handler. `run` returns the bump of the checked address,
     `matchesPda` and `bump` say what it decides, and `exec` ties the two together. `sound` says that an address was
-    checked at all: `key` is a program address with this bump. It does not say for which seeds, and not that it is the
-    one address of them: that is what `PdaCheck` is for. -/
+    checked at all: `key` is the program address of `seeds` and this bump. It does not say that this is the one address
+    of the seeds: that is what `PdaCheck` is for. -/
 structure PdaGate (ι : Type) where
   run        : Query.Cursor ι → SolanaM UInt8
   matchesPda : Query.Inputs ι → Bool
   bump       : Query.Inputs ι → UInt8
   /-- The key that the check is about. -/
   key        : Query.Key ι
-  sound      : ∀ x, matchesPda x = true → ∃ seeds prog, IsProgramAddress seeds (bump x) prog (key.get x)
+  /-- The seeds of this address, without the bump. -/
+  seeds      : PdaSeeds ι
+  sound      : ∀ x, matchesPda x = true →
+    IsProgramAddress (seeds.flatBytes x) (bump x) (seeds.prog.get x) (key.get x)
   err        : UInt64
   /-- Every seed and key that the check reads lies inside its account or the instruction. -/
   bounded    : Query.Inputs ι → Prop
@@ -102,10 +106,21 @@ structure PdaGate (ι : Type) where
       ∀ a : Ptr, s.stackSp.toNat ≤ a.toNat → s'.mem a = s.mem a
   oob_rejects : ∀ {l : Nat} {x : Query.Inputs ι} {p : Query.Cursor ι} {s : SvmState},
     Query.Decodes l x p s → ¬ bounded x → run p s = .err err s
-  ptrsAbove_slotCursor : ∀ {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+  /-- The bounds of the check cover the seeds, for a signer that reads them again, and the key. -/
+  fits : ∀ {x : Query.Inputs ι}, bounded x → seeds.fits x ∧ key.fits x
+  quiet : ∀ p, Quiet (run p)
+  /-- For the accounts of a transaction, with any accounts after the declared ones. -/
+  ptrsAbove_slots : ∀ {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
     (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length),
     (∀ i, b.nonDup (index i) = true) → ∀ {sp : UInt64}, sp.toNat ≤ STACK_MEM_HI.toNat →
-    bounded (Query.inputs c ms sg ix pid index) → ptrsAbove (Query.slotCursor b index) sp
+    ∀ rest entries, bounded { Query.inputs c ms sg ix pid index with rest := entries } →
+    ptrsAbove { Query.slotCursor b index with rest := rest } sp
+
+theorem PdaGate.ptrsAbove_slotCursor {ι : Type} (chk : PdaGate ι) {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
+    (full : ∀ i, b.nonDup (index i) = true) {sp : UInt64} (hSpHi : sp.toNat ≤ STACK_MEM_HI.toNat)
+    (hBnd : chk.bounded (Query.inputs c ms sg ix pid index)) : chk.ptrsAbove (Query.slotCursor b index) sp :=
+  chk.ptrsAbove_slots b index full hSpHi _ _ hBnd
 
 end LeanSVM.Verify.DslPdaExt
 

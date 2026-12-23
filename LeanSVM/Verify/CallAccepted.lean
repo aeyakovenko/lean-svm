@@ -176,7 +176,7 @@ theorem call_accepted {target : TargetKey ι} {reserve ixReserve : UInt64} {j : 
   have hIxSp : (s.stackSp - ixReserve).toNat = s.stackSp.toNat - ixReserve.toNat :=
     UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
   let tail : SolanaM Unit :=
-    PdaSpecN.withOpt none p fun groups count =>
+    CallSigner.withOpt none p fun groups count =>
       stackAlloc reserve >>= fun buf =>
       let infos := buf + entries.infosOff
       entries.emitInfos p infos (

@@ -1,0 +1,189 @@
+import LeanSVM.Verify.SignedHandlerForm
+import LeanSVM.Verify.TransactionHandler
+import LeanSVM.Verify.DslPdaSignerRun
+
+/-!
+# What an instruction with a signed call did (`lean-svm#137`)
+
+`Handler.ran_signed` is `Handler.ran_call` for `Handler.signedEntry`. It says in addition that the address check passed,
+and that the call has no signer other than those of the transaction and the checked account.
+-/
+set_option autoImplicit false
+
+namespace LeanSVM.Verify
+open LeanSVM LeanSVM.Verify ConstructiveChainAuto HandlerContract TxForward TxCommitFrame
+open LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.CallRecord
+open LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.DslPdaExt
+open LeanSVM.Verify.DslStageRunKit
+
+namespace Handler
+
+variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+
+/-- The signed call reads only the declared accounts, so the accounts after them make no difference to it. -/
+private theorem toAfterSigned_trailing {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (signer : PdaSigner ι) (a : α)
+    (slot : UInt64) (new : β) (p : Query.Cursor ι) (rest : Query.Trailing) :
+    spec.toAfterSigned signer a slot new { p with rest := rest } = spec.toAfterSigned signer a slot new p := by
+  unfold BoundCpiSpecExt.toAfterSigned invokeBoundExt
+  have body : ∀ (ixBuf ixLen : UInt64) (groups count : Ptr) (q : Query.Cursor ι),
+      (stackAlloc spec.reserve >>= fun buf =>
+        let infos := buf + (spec.entries a slot new).infosOff
+        (spec.entries a slot new).emitInfos q infos ((spec.entries a slot new).emitMetas q (buf + 40) (
+          CPI.writeInstruction buf (AccountView.keyPtr (p.slot spec.progSlot)) (buf + 40)
+            (spec.entries a slot new).num ixBuf ixLen >>= fun _ =>
+          sysInvokeSignedC buf infos (spec.entries a slot new).num groups count >>= fun rc =>
+          SolanaM.require (rc == 0) rc))) =
+      invokeSigned spec.reserve (p.slot spec.progSlot) ⟨ixBuf, ixLen⟩
+        (toMetaEntries q (spec.entries a slot new).list) (toAccountViews q (spec.entries a slot new).list)
+        groups count := fun ixBuf ixLen groups count q => invokeBody_eq_invokeSigned _ _ _ _ _ _ _ _
+  simp only [body]
+  rfl
+
+/-- Proves that a handler writes over no seed, when the offsets it writes are constants. -/
+macro "seeds_apart" : tactic =>
+  `(tactic| (
+    refine fun i _ _ _ => ?_
+    revert i
+    repeat' first
+      | exact fun i => Fin.elim0 i
+      | refine Fin.forall_fin_succ.mpr ⟨?_, ?_⟩
+      | rfl))
+
+/-- What a successful instruction of `signedEntry` did.
+- `authority` passed its address check. For a `PdaCheck` this is the one address of its seeds
+  (`PdaCheck.matchesPda_iff`), for a stored bump a valid address of the seeds (`PdaCheck.storedBump_says`).
+- The checks, reads and writes are those of `h`.
+- The call was made if `when_` holds, and then it is the only one. Every signer in it signed the transaction or is
+  `authority`. If `when_` does not hold there was no call, and the address was checked all the same.
+- Accounts that were neither written nor passed writable to the call are unchanged.
+
+`apart`: the handler does not write over a seed of `authority`. The call signs with the seeds as they are after the
+writes. The last three conditions are found automatically for a handler with constant offsets. -/
+theorem ran_signed {k n : Nat} {len : UInt64} {α β : Type} {authority : PdaGate (Fin n)}
+    (h : UInt64 → VerifiedHandlerN k (Fin n) len α β) {call : BoundCpiSpecExt (Fin n) α β}
+    {when_ : α → UInt64 → β → Bool} {dupErr : UInt64} {owned : authority.seeds.prog = .program}
+    {unsigned : ∀ a slot b, call.signer a slot b = none} (safe : (h c.slot).toUpdateN.Safe)
+    (bound : (h c.slot).toUpdateN.Bounded) (sized : WellSized call)
+    {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
+    (success : RanCalling (signedEntry authority h call getClockSlot when_ dupErr owned unsigned) c ms sg ix pid c'
+      calls)
+    (apart : ∀ i a slot b, authority.seeds.apartFrom ((h c.slot).targets i)
+      (((h c.slot).fields i a slot b).words.map Prod.fst) = true := by seeds_apart)
+    (room : STACK_MEM_LO.toNat + call.ixReserve.toNat + call.reserve.toNat + 344 ≤ STACK_MEM_HI.toNat := by decide)
+    (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+      ∃ (v : α) (new : β), Saw x c ms sg ix pid ∧ authority.matchesPda x = true ∧
+        (∀ p ∈ (h c.slot).specs, p.2.Sat x p.1) ∧
+        (h c.slot).read.eval x = .ok v ∧ ((h c.slot).compute v c.slot).eval = .ok new ∧
+        (∀ i j, i ≠ j → x.key ((h c.slot).targets i) ≠ x.key ((h c.slot).targets j)) ∧
+        Called x (if when_ v c.slot new then some call else none) v c.slot new calls ∧
+        (∀ made ∈ calls, ∀ key writable, made.hasAccount key writable true → key ∈ sg ∨ key = authority.key.get x) ∧
+        WroteBut c c' pid
+          (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words))
+          (passedTo x (if when_ v c.slot new then some call else none) v c.slot new) := by
+  obtain ⟨st, post, same, stack, now, -, none, caller, privileges, lens, -, -, run, rfl, recorded⟩ := success
+  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  let b := distinct.slots
+  have valid : ValidSerializedInput st ACC_MEM_LO b.specs (UInt64.ofNat ix.size) := by
+    have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
+    rwa [TxSlotBundle.specs]
+  let idx := prefixIndex n count
+  have full : ∀ j : Fin n, b.nonDup (idx j) = true := fun j => distinct.full _ j.isLt
+  let x := trailingInputs c ms sg ix pid idx n
+  have clean : MemStackOr b.sPre st (fun _ => False) := fun a _ => congrFun same a
+  have decodes : Query.Decodes 0 x (trailingCursor b idx n) st :=
+    decodeTrailing b idx full clean (Nat.zero_le _) n count
+  unfold signedEntry at run
+  rw [withPrefixTrailing_run n dupErr _ b valid count full] at run
+  have hi : st.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
+    rw [stack]
+    exact Nat.le_refl _
+  have bounded : authority.bounded x := Classical.byContradiction fun out => by
+    cases (runWithSigner_oob_rejects authority _ owned decodes out).symm.trans run
+  obtain ⟨accepted, s1, checked, run, frame1, meta1, sp1⟩ := runWithSigner_ok_elim authority _ owned decodes bounded
+    (by
+      rw [stack]
+      decide) (by
+      rw [stack]
+      decide) (authority.ptrsAbove_slots b idx full hi _ _ bounded) run
+  rw [stack] at sp1
+  obtain ⟨slot, w, time, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  obtain ⟨slot', w', forward, is, -⟩ := fwd_getClockSlot s1 (by
+    unfold MathSpecs.StackRoom
+    rw [sp1]
+    decide) (by
+    rw [sp1]
+    decide)
+  cases forward.run.symm.trans time
+  obtain rfl : slot = c.slot := is.trans (meta1.1.trans now)
+  have shape := getClockSlot_frame time
+  have sp : w.stackSp = STACK_MEM_HI - 184 := by
+    rw [shape]
+    change s1.stackSp - 40 = _
+    rw [sp1]
+    decide
+  have fresh : MemStackOr b.sPre w (fun _ => False) := fun a ha =>
+    (forward.mem a ha).trans ((frame1 a ha).trans (clean a ha))
+  have record := authority.quiet _ _ _ _ checked
+  obtain ⟨v, new, before, done, -, saw, sat, read, computed, ne, fit, stores, only, memory, wrote, stepped, agree,
+    made⟩ :=
+    ran_parsed _ safe bound b count full fresh run
+  refine ⟨count, v, new, saw, accepted, sat, read, computed, ne, ?_⟩
+  have silent : before.cpiCalls = [] := by
+    rw [only, shape]
+    exact record.calls.trans none
+  have after : calls = done.cpiCalls := recorded.symm.trans made
+  dsimp only at stepped
+  split at stepped
+  · next yes =>
+    have plain : call.toAfterSigned (authority.signer x) v c.slot new (Query.slotCursor b idx) before =
+        .ok () done := by
+      rw [← toAfterSigned_trailing call _ v c.slot new _ ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩]
+      exact stepped
+    have low : before.stackSp = STACK_MEM_HI - 184 := by
+      rw [only]
+      exact sp
+    have at_ : STACK_MEM_LO.toNat + call.ixReserve.toNat + 160 + call.reserve.toNat ≤ before.stackSp.toNat ∧
+        before.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
+      have top : (STACK_MEM_HI - 184).toNat = STACK_MEM_HI.toNat - 184 := by decide
+      rw [low, top]
+      exact ⟨by omega, by omega⟩
+    obtain ⟨called, others⟩ := called_from
+      (signer := some (.checked (authority.signer x))) call sized.ixAligned sized.aligned (sized.ixFits v c.slot new)
+      (sized.sized v c.slot new) b count full at_ memory bounds wrote silent agree rfl plain
+    simp only [yes, ↓reduceIte]
+    rw [after]
+    refine ⟨called, fun one listed key writable signs => ?_, others⟩
+    obtain ⟨sent, single, is⟩ := called
+    rw [single, List.mem_singleton] at listed
+    subst listed
+    unfold CpiCall.hasAccount at signs
+    rw [is.2.1, List.map_map] at signs
+    obtain ⟨⟨i, flags⟩, entry, eq⟩ := List.mem_map.mp signs
+    obtain ⟨key', rfl⟩ := Prod.mk.inj eq
+    obtain rfl := pubkeyToBytes_injective key'
+    have inputsFit : authority.seeds.fits (Query.inputs c ms sg ix pid idx) := (authority.fits bounded).1
+    refine signs_checked authority b idx full inputsFit accepted owned rfl memory ?_ ?_ ?_ ?_ sized.ixAligned
+      (sized.ixFits v c.slot new) sized.aligned (sized.sized v c.slot new) at_ plain entry
+    · rw [only, shape]
+      exact meta1.2.2.2.2.1.trans caller
+    · rw [only, shape]
+      exact record.privileges.trans privileges
+    · rw [only, shape]
+      exact record.dataLens.trans lens
+    · rw [stores, authority.seeds.flatBytes_writeWordsN b idx (fun _ _ => prefixIndex_injective) full inputsFit k
+        (h c.slot).targets _ w fit fun i => apart i v c.slot new, midInputs_clean b idx full fresh]
+      rfl
+  · next no =>
+    cases stepped
+    have off : when_ v c.slot new = false := by simpa using no
+    have none : calls = [] := after.trans silent
+    subst none
+    simp only [off, Bool.false_eq_true, ↓reduceIte, Called, passedTo]
+    exact ⟨trivial, fun _ listed => (List.not_mem_nil listed).elim, WroteBut.of_agree wrote (fun q _ => agree q) rfl⟩
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
+
+end Handler
+end LeanSVM.Verify

@@ -516,7 +516,7 @@ private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
             (toAccountViews p es) 0 0)) s := by
     unfold BoundCpiSpecExt.toAfter invokeBoundExt
     rw [unsigned]
-    simp only [PdaSpecN.withOpt, invokeBody_eq_invokeSigned]
+    simp only [invokeBody_eq_invokeSigned]
     rfl
   change spec.toAfter v slot new p s = .ok () t
   rw [body, CheckedDispatch.bind_ok targetOk, CheckedDispatch.bind_ok first]
