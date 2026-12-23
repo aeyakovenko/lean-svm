@@ -94,21 +94,21 @@ theorem send_ran (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.to
   obtain ⟨_, s₂, sent, last⟩ := (bind_ok_iff ..).mp done
   cases last
   unfold send at sent
-  obtain ⟨offers, _, loaded, sent⟩ := (bind_ok_iff ..).mp sent
+  obtain ⟨offers, _, loaded, sent1⟩ := (bind_ok_iff ..).mp sent
   cases loaded
-  rw [used] at sent
-  obtain ⟨_, _, checked, sent⟩ := (bind_ok_iff ..).mp sent
+  rw [used] at sent1
+  obtain ⟨_, _, checked, sent2⟩ := (bind_ok_iff ..).mp sent1
   obtain ⟨-, rfl⟩ := (require_ok_iff ..).mp checked
-  obtain ⟨_, s₁, wrote, sent⟩ := (bind_ok_iff ..).mp sent
+  obtain ⟨_, s₁, wrote, sent3⟩ := (bind_ok_iff ..).mp sent2
   rw [PassedWalk.emit_run] at wrote
   cases wrote
-  obtain ⟨equal, _, compared, sent⟩ := (bind_ok_iff ..).mp sent
+  obtain ⟨equal, _, compared, sent4⟩ := (bind_ok_iff ..).mp sent3
   obtain ⟨rfl, rfl⟩ := (pubkeyEq_ok_iff ..).mp compared
-  obtain ⟨_, _, other, sent⟩ := (bind_ok_iff ..).mp sent
+  obtain ⟨_, _, other, sent5⟩ := (bind_ok_iff ..).mp sent4
   obtain ⟨differ, rfl⟩ := (require_ok_iff ..).mp other
-  obtain ⟨_, after, called, sent⟩ := (bind_ok_iff ..).mp sent
+  obtain ⟨_, after, called, sent6⟩ := (bind_ok_iff ..).mp sent5
   rw [is] at called
-  obtain ⟨g, t, read, stored⟩ := (bind_ok_iff ..).mp sent
+  obtain ⟨g, t, read, stored⟩ := (bind_ok_iff ..).mp sent6
   rw [InMemory.store_eq] at stored
   cases stored
   obtain ⟨left, ⟨made, recorded, isMade⟩, -, readable, -⟩ :=

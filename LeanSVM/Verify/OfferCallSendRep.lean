@@ -111,6 +111,7 @@ private theorem frame_fits {room : Nat} (fits : Fits h room) :
 abbrev headed (run : Ptr) (slot : UInt64) (a : Ask α σ) (s : SvmState) : SvmState :=
   Contract.writeWords (run + 384) s (h.asks.head a.asked.read slot (UInt64.ofNat a.asked.offers.length)).words
 
+omit [InMemory γ] in
 theorem headed_only {C : Ctx n c ms sg ix pid} {room : Nat} {base s : SvmState} {a : Ask α σ}
     (asked : AskRep h C room base s a) (slot : UInt64) :
     headed h C.run slot a s = { base with mem := (headed h C.run slot a s).mem } := by
@@ -189,6 +190,7 @@ theorem offers_len {room : Nat} (fits : Fits h room) {m : Nat} (few : m ≤ 8) :
   have most : m * h.asks.offerSize ≤ 8 * h.asks.offerSize := Nat.mul_le_mul_right _ few
   rw [← UInt64.ofNat_mul, ← UInt64.ofNat_add, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
 
+omit [InMemory γ] in
 /-- The first pass has written nothing but the stack. -/
 private theorem unwritten {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length} {run : Ptr} {reserve : UInt64}
     {room : Nat} {base s : SvmState} {a : Ask α σ} (start : Start bounds pid reserve run base)
