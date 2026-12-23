@@ -344,7 +344,9 @@ structure SplV1TransferPre (s0 : SvmState) (tokProg src mint dst auth : AccountV
   srcMint      : readPubkey s0 (AccountView.dataPtr src) = accKey s0 mint
   dstMint      : readPubkey s0 (AccountView.dataPtr dst) = accKey s0 mint
   srcAuth      : readPubkey s0 (AccountView.dataPtr src + 32) = accKey s0 auth
-  srcNoDel     : s0.readU32 (AccountView.dataPtr src + 72) = 0
+  /-- The source has no delegate that is the authority. -/
+  noDelegate   : s0.readU32 (AccountView.dataPtr src + 72) ≠ 1 ∨
+    readPubkey s0 (AccountView.dataPtr src + 76) ≠ accKey s0 auth
   balLe        : amt.toNat ≤ (splBalance s0 src).toNat
   noOv         : (splBalance s0 dst).toNat + amt.toNat < 2 ^ 64
   disjBal      : apart (AccountView.dataPtr src + 64) 8 (AccountView.dataPtr dst + 64) 8
@@ -455,8 +457,17 @@ theorem splV1_callee_admits {s0 : SvmState} {tokProg src mint dst auth : Account
     exact decide_eq_true pre.srcAuth
   have hNoDel : (memReadU32 u.mem (AccountView.dataPtr src + 72) == 1 &&
       memEq32 u.mem (AccountView.dataPtr src + 76) (AccountView.keyPtr auth)) = false := by
-    rw [(memReadU32_add_eq_of_above (k := 72) rfl hSrcD.1 (by omega) hAbv).trans pre.srcNoDel]
-    rfl
+    rcases pre.noDelegate with free | other
+    · have tag : memReadU32 u.mem (AccountView.dataPtr src + 72) ≠ 1 := fun one =>
+        free ((memReadU32_add_eq_of_above (k := 72) rfl hSrcD.1 (by omega) hAbv).symm.trans one)
+      rw [beq_eq_false_iff_ne.mpr tag]
+      rfl
+    · have at76 : (AccountView.dataPtr src + 76).toNat = (AccountView.dataPtr src).toNat + 76 :=
+        u64_add_k_toNat (p := AccountView.dataPtr src) (c := 76) (k := 76) rfl (by omega)
+      have key : memEq32 u.mem (AccountView.dataPtr src + 76) (AccountView.keyPtr auth) = false := by
+        rw [memEq32_of_above (by omega) (by omega) hAuthK.1 hAuthK.2 hAbv]
+        exact decide_eq_false other
+      rw [key, Bool.and_false]
   have hNSelf : memEq32 u.mem (AccountView.keyPtr src) (AccountView.keyPtr dst) = false := by
     rw [memEq32_of_above hSrcK.1 hSrcK.2 hDstK.1 hDstK.2 hAbv]
     exact decide_eq_false hSrcNeDst

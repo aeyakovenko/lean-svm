@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslSplForwardBridge
+import LeanSVM.Verify.ConstructiveChainAuto
 
 /-!
 Chain-level precondition bundles (`SplChainPreV1`, `ChainAcct2022Layout`, `SplChainPre2022`),
@@ -253,9 +254,10 @@ theorem clean_slot_pubkey {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
 
 /-! ### Section 3: Forward Execution of `SplTransferCall.run` & `CpiEffect.runSplTransfer2022` -/
 
-/-- Constructive forward execution of `spl.run` (classic SPL Token v1, unsigned OR 3-seed PDA-signed)
-    directly on a `TxSlotBundle` mid-state. -/
-theorem splCall_run_fwd_v1 {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+/-- The declared transfer succeeds from a state that differs from the transaction's start only in the data of `dirty`
+accounts (and the stack), when the facts hold on the accounts the transaction started with. The source may have a
+delegate other than the authority. Classic SPL Token. -/
+theorem splCall_run_fwd_v1_of_facts {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
     {ix : ByteArray} {pid : Pubkey} (spl : SplTransferCall ι α β)
     (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
     {dirty : List (Fin ms.length)} {mid : SvmState} {v : α} {res : β}
@@ -273,9 +275,15 @@ theorem splCall_run_fwd_v1 {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {
     (hCleanSrc : idx spl.src ∉ dirty) (hCleanDst : idx spl.dst ∉ dirty) (hCleanMint : idx spl.mint ∉ dirty)
     (hSrcWr : metaIsWritable ms (b.key (idx spl.src)) = true)
     (hDstWr : metaIsWritable ms (b.key (idx spl.dst)) = true)
-    (hChain : SplChainPreV1 spl (Query.inputs c ms sg ix pid idx) v pid)
-    (hBalLe : (spl.amount v res).toNat ≤ (b.acct (idx spl.src)).splAmount.toNat)
-    (hNoOv : (b.acct (idx spl.dst)).splAmount.toNat + (spl.amount v res).toNat < 2 ^ 64)
+    (tokKey : b.key (idx spl.tokProg) = splTokenProgId)
+    (facts : SplTransferFacts (b.acct (idx spl.src)) (b.acct (idx spl.mint)) (b.acct (idx spl.dst))
+      (b.key (idx spl.mint)) (b.key (idx spl.authAcct)) (spl.amount v res) (spl.decimals v))
+    (authLenMax : (b.acct (idx spl.authAcct)).data.size ≤ MAX_ACCOUNT_DATA_LEN.toNat)
+    (pdaOk : match spl.auth with
+      | .signer _ => True
+      | .pda auth tag seedAcct bump =>
+        pdaDerive (pda3SeedsBytes tag (b.key (idx seedAcct)) (bump v)) (pubkeyToBytes pid) =
+          pubkeyToBytes (b.key (idx auth)) ∧ ConcreteIsOffCurvePda (b.key (idx auth)))
     (hAuthSig : match spl.auth with | .signer auth => b.key (idx auth) ∈ sg | .pda _ _ _ _ => True) :
     ∃ post stackUsed, spl.run v res (Query.slotCursor b idx) mid = .ok () post ∧
       SplTransferFwdPost mid post (b.slotPtr (idx spl.src).val) (b.slotPtr (idx spl.dst).val)
@@ -286,22 +294,22 @@ theorem splCall_run_fwd_v1 {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {
     have hM : MAX_ACCOUNT_DATA_LEN.toNat = 10485760 := rfl
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hj
     rcases hj with rfl | rfl | rfl | rfl
-    · have : (b.acct (idx spl.src)).data.size = 165 := hChain.srcSz
+    · have : (b.acct (idx spl.src)).data.size = 165 := facts.srcSize
       omega
-    · have : (b.acct (idx spl.mint)).data.size = 82 := hChain.mintSz
+    · have : (b.acct (idx spl.mint)).data.size = 82 := facts.mintSize
       omega
-    · have : (b.acct (idx spl.dst)).data.size = 165 := hChain.dstSz
+    · have : (b.acct (idx spl.dst)).data.size = 165 := facts.dstSize
       omega
-    · exact hChain.authLenMax
+    · exact authLenMax
   have hGeom := TxSlotBundle.transferViewsGeom_of_mid b hPre hPriv hOrig (hNd spl.tokProg) (hNd spl.src)
-    (hNd spl.mint) (hNd spl.dst) (hNd spl.authAcct) hNodup4 hSrcWr hDstWr hChain.srcNonExec
-    hChain.dstNonExec hLensMax hTxOk hBaseNone (by
-      have hk : b.key (idx spl.tokProg) = splTokenProgId := hChain.tokKey
+    (hNd spl.mint) (hNd spl.dst) (hNd spl.authAcct) hNodup4 hSrcWr hDstWr facts.srcNonExec
+    facts.dstNonExec hLensMax hTxOk hBaseNone (by
+      have hk : b.key (idx spl.tokProg) = splTokenProgId := tokKey
       rw [hk]
       exact hUnlinked)
-  have hSrcSz : (b.acct (idx spl.src)).data.size = 165 := hChain.srcSz
-  have hDstSz : (b.acct (idx spl.dst)).data.size = 165 := hChain.dstSz
-  have hMintSz : (b.acct (idx spl.mint)).data.size = 82 := hChain.mintSz
+  have hSrcSz : (b.acct (idx spl.src)).data.size = 165 := facts.srcSize
+  have hDstSz : (b.acct (idx spl.dst)).data.size = 165 := facts.dstSize
+  have hMintSz : (b.acct (idx spl.mint)).data.size = 82 := facts.mintSize
   have hSrcBal : splBalance mid (b.slotPtr (idx spl.src).val) = (b.acct (idx spl.src)).splAmount := by
     simpa [splBalance, ChainAcct.splAmount, SPL_TOKEN_AMOUNT_OFF] using
       clean_slot_u64 b (hNd spl.src) hCleanSrc hPre (off := 64) (by omega)
@@ -331,10 +339,10 @@ theorem splCall_run_fwd_v1 {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {
   have hPreV1 : SplV1TransferPre mid (b.slotPtr (idx spl.tokProg).val) (b.slotPtr (idx spl.src).val)
       (b.slotPtr (idx spl.mint).val) (b.slotPtr (idx spl.dst).val) (b.slotPtr (idx spl.authAcct).val)
       (spl.amount v res) (spl.decimals v) := {
-    tokKey := (slot_key_mid b (hNd spl.tokProg) hPre).trans hChain.tokKey
-    srcOwn := (slot_owner_mid b (hNd spl.src) hPre).trans hChain.srcOwn
-    dstOwn := (slot_owner_mid b (hNd spl.dst) hPre).trans hChain.dstOwn
-    mintOwn := (slot_owner_mid b (hNd spl.mint) hPre).trans hChain.mintOwn
+    tokKey := (slot_key_mid b (hNd spl.tokProg) hPre).trans tokKey
+    srcOwn := (slot_owner_mid b (hNd spl.src) hPre).trans facts.srcOwner
+    dstOwn := (slot_owner_mid b (hNd spl.dst) hPre).trans facts.dstOwner
+    mintOwn := (slot_owner_mid b (hNd spl.mint) hPre).trans facts.mintOwner
     srcLen := (slot_dataLen_mid b (hNd spl.src) hPre).trans (congrArg UInt64.ofNat hSrcSz)
     dstLen := (slot_dataLen_mid b (hNd spl.dst) hPre).trans (congrArg UInt64.ofNat hDstSz)
     mintLen := (slot_dataLen_mid b (hNd spl.mint) hPre).trans (congrArg UInt64.ofNat hMintSz)
@@ -343,28 +351,33 @@ theorem splCall_run_fwd_v1 {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {
       rw [slot_dataLen_mid b (hNd spl.mint) hPre, hMintSz] at hM
       have : (UInt64.ofNat 82).toNat = 82 := rfl
       omega
-    mintInit := (clean_slot_mem_eq b (hNd spl.mint) hCleanMint hPre 45 (by omega)).trans hChain.mintInit
-    mintDec := (clean_slot_mem_eq b (hNd spl.mint) hCleanMint hPre 44 (by omega)).trans hChain.mintDec
-    srcState := (clean_slot_mem_eq b (hNd spl.src) hCleanSrc hPre 108 (by omega)).trans hChain.srcState
-    dstState := (clean_slot_mem_eq b (hNd spl.dst) hCleanDst hPre 108 (by omega)).trans hChain.dstState
-    srcNotNative := (clean_slot_u32 b (hNd spl.src) hCleanSrc hPre (off := 109) (by omega)).trans hChain.srcNotNative
-    dstNotNative := (clean_slot_u32 b (hNd spl.dst) hCleanDst hPre (off := 109) (by omega)).trans hChain.dstNotNative
+    mintInit := (clean_slot_mem_eq b (hNd spl.mint) hCleanMint hPre 45 (by omega)).trans facts.mintInit
+    mintDec := (clean_slot_mem_eq b (hNd spl.mint) hCleanMint hPre 44 (by omega)).trans facts.mintDecimals
+    srcState := (clean_slot_mem_eq b (hNd spl.src) hCleanSrc hPre 108 (by omega)).trans facts.srcInit
+    dstState := (clean_slot_mem_eq b (hNd spl.dst) hCleanDst hPre 108 (by omega)).trans facts.dstInit
+    srcNotNative := (clean_slot_u32 b (hNd spl.src) hCleanSrc hPre (off := 109) (by omega)).trans facts.srcNative
+    dstNotNative := (clean_slot_u32 b (hNd spl.dst) hCleanDst hPre (off := 109) (by omega)).trans facts.dstNative
     srcMint := by
       have h := clean_slot_pubkey b (hNd spl.src) hCleanSrc hPre (off := 0) (by omega)
       rw [show UInt64.ofNat 0 = 0 from rfl, u64_add_0] at h
-      exact h.trans (hChain.srcMint.trans (slot_key_mid b (hNd spl.mint) hPre).symm)
+      exact h.trans (facts.srcMint.trans (slot_key_mid b (hNd spl.mint) hPre).symm)
     dstMint := by
       have h := clean_slot_pubkey b (hNd spl.dst) hCleanDst hPre (off := 0) (by omega)
       rw [show UInt64.ofNat 0 = 0 from rfl, u64_add_0] at h
-      exact h.trans (hChain.dstMint.trans (slot_key_mid b (hNd spl.mint) hPre).symm)
+      exact h.trans (facts.dstMint.trans (slot_key_mid b (hNd spl.mint) hPre).symm)
     srcAuth := (clean_slot_pubkey b (hNd spl.src) hCleanSrc hPre (off := 32) (by omega)).trans
-      (hChain.srcAuth.trans (slot_key_mid b (hNd spl.authAcct) hPre).symm)
-    srcNoDel := (clean_slot_u32 b (hNd spl.src) hCleanSrc hPre (off := 72) (by omega)).trans hChain.srcNoDel
-    balLe := hSrcBal ▸ hBalLe
-    noOv := hDstBal ▸ hNoOv
+      (facts.srcAuthority.trans (slot_key_mid b (hNd spl.authAcct) hPre).symm)
+    noDelegate := by
+      have tag := clean_slot_u32 b (hNd spl.src) hCleanSrc hPre (off := 72) (by omega)
+      have key := clean_slot_pubkey b (hNd spl.src) hCleanSrc hPre (off := 76) (by omega)
+      rcases facts.noMatchingDelegate with free | other
+      · exact Or.inl fun one => free (tag.symm.trans one)
+      · exact Or.inr fun same => other (key.symm.trans (same.trans (slot_key_mid b (hNd spl.authAcct) hPre)))
+    balLe := hSrcBal ▸ facts.debit
+    noOv := hDstBal ▸ facts.credit
     disjBal := hDisjBal
   }
-  have hPdaOk := hChain.pdaOk
+  have hPdaOk := pdaOk
   cases hAuth : spl.auth with
   | signer auth =>
     rw [hAuth] at hSpLo hAuthSig
@@ -376,7 +389,7 @@ theorem splCall_run_fwd_v1 {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {
     obtain ⟨post, hRun, hPost⟩ := splTransferChecked_fwd_ok hHand hGeom hPreV1
       (by simp only [SplAuthKind.minStack] at hSpLo
           omega) hSpHi hSigMid
-    exact ⟨post, 376, (spl.run_slots (hNd spl.tokProg) hPre hChain.tokKey).trans
+    exact ⟨post, 376, (spl.run_slots (hNd spl.tokProg) hPre tokKey).trans
       (by simpa [SplTransferCall.send, hAuth, Query.slotCursor] using hRun), hPost⟩
   | pda auth tag seedAcct bump =>
     rw [hAuth] at hSpLo hPdaOk
@@ -399,8 +412,48 @@ theorem splCall_run_fwd_v1 {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {
     obtain ⟨post, hRun, hPost⟩ := splTransferCheckedSigned_fwd_ok hHand hGeom hPreV1
       (by simp only [SplAuthKind.minStack] at hSpLo
           omega) hSpHi hSeedK.1 hSeedK.2 hProgLen hDerMid hOffMid
-    exact ⟨post, 448, (spl.run_slots (hNd spl.tokProg) hPre hChain.tokKey).trans
+    exact ⟨post, 448, (spl.run_slots (hNd spl.tokProg) hPre tokKey).trans
       (by simpa [SplTransferCall.send, hAuth, Query.slotCursor] using hRun), hPost⟩
+
+/-- Constructive forward execution of `spl.run` (classic SPL Token v1, unsigned OR 3-seed PDA-signed)
+    directly on a `TxSlotBundle` mid-state. -/
+theorem splCall_run_fwd_v1 {ι α β : Type} {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
+    {ix : ByteArray} {pid : Pubkey} (spl : SplTransferCall ι α β)
+    (b : TxSlotBundle c ms sg ix pid ms.length) (idx : ι → Fin ms.length)
+    {dirty : List (Fin ms.length)} {mid : SvmState} {v : α} {res : β}
+    (hHand : mid.cpiHandler = defaultCpiHandler ∨ mid.cpiHandler = token2022CpiHandler)
+    (hPre : MemStackOr b.sPre mid (b.inDirtyDataSlots (dirty.map Fin.val)))
+    (hCaller : mid.callerProgramId = pubkeyToBytes pid)
+    (hPriv : mid.callerSlotPrivileges = b.sPre.callerSlotPrivileges)
+    (hOrig : mid.callerSlotOrigDataLens = b.sPre.callerSlotOrigDataLens)
+    (hTxOk : mid.txDataAllocated ≤ MAX_TX_DATA_ALLOC)
+    (hBaseNone : mid.cpiBaselineMem = none)
+    (hUnlinked : pubkeyToBytes splTokenProgId ∉ mid.linkedCalleeProgs)
+    (hSpLo : spl.auth.minStack + 1 ≤ mid.stackSp.toNat) (hSpHi : mid.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hNd : ∀ j : ι, b.nonDup (idx j) = true)
+    (hNodup4 : ([idx spl.src, idx spl.mint, idx spl.dst, idx spl.authAcct] : List (Fin ms.length)).Nodup)
+    (hCleanSrc : idx spl.src ∉ dirty) (hCleanDst : idx spl.dst ∉ dirty) (hCleanMint : idx spl.mint ∉ dirty)
+    (hSrcWr : metaIsWritable ms (b.key (idx spl.src)) = true)
+    (hDstWr : metaIsWritable ms (b.key (idx spl.dst)) = true)
+    (hChain : SplChainPreV1 spl (Query.inputs c ms sg ix pid idx) v pid)
+    (hBalLe : (spl.amount v res).toNat ≤ (b.acct (idx spl.src)).splAmount.toNat)
+    (hNoOv : (b.acct (idx spl.dst)).splAmount.toNat + (spl.amount v res).toNat < 2 ^ 64)
+    (hAuthSig : match spl.auth with | .signer auth => b.key (idx auth) ∈ sg | .pda _ _ _ _ => True) :
+    ∃ post stackUsed, spl.run v res (Query.slotCursor b idx) mid = .ok () post ∧
+      SplTransferFwdPost mid post (b.slotPtr (idx spl.src).val) (b.slotPtr (idx spl.dst).val)
+        (spl.amount v res) stackUsed := by
+  refine splCall_run_fwd_v1_of_facts spl b idx hHand hPre hCaller hPriv hOrig hTxOk hBaseNone hUnlinked hSpLo hSpHi
+    hNd hNodup4 hCleanSrc hCleanDst hCleanMint hSrcWr hDstWr hChain.tokKey ?_ hChain.authLenMax hChain.pdaOk hAuthSig
+  exact {
+    srcOwner := hChain.srcOwn, mintOwner := hChain.mintOwn, dstOwner := hChain.dstOwn, srcSize := hChain.srcSz
+    mintSize := hChain.mintSz, dstSize := hChain.dstSz, mintInit := hChain.mintInit, mintDecimals := hChain.mintDec
+    srcInit := hChain.srcState, dstInit := hChain.dstState, srcMint := hChain.srcMint, dstMint := hChain.dstMint
+    srcNative := hChain.srcNotNative, dstNative := hChain.dstNotNative, srcAuthority := hChain.srcAuth
+    noMatchingDelegate := Or.inl fun one => by
+      have zero : (b.acct (idx spl.src)).splDelegateOpt = 0 := hChain.srcNoDel
+      rw [zero] at one
+      exact absurd one (by decide)
+    debit := hBalLe, credit := hNoOv, srcNonExec := hChain.srcNonExec, dstNonExec := hChain.dstNonExec }
 
 /-- Forward execution of `requireSafeCollateralMint` on an 82-byte base mint (classic SPL or Token-2022). -/
 theorem requireSafeCollateralMint_base82_ok {mint tokProg : AccountView} {decimals : UInt8}
