@@ -473,6 +473,18 @@ theorem u16_eval (i : ι) (o : UInt64) (x : Inputs ι) (small : o.toNat + 1 < 2 
     ((byteArrayRead (x.acct i).data (o + 1).toNat).toUInt16 <<< 8)) = _
   rw [next]
 
+theorem u16_bounded (i : ι) (o : UInt64) (x : Inputs ι) (small : o.toNat + 1 < 2 ^ 64) (fit : Fits x i o 2) :
+    (u16 (l := l) i o).bounded x := by
+  have next : (o + 1).toNat = o.toNat + 1 := by
+    rw [UInt64.toNat_add]
+    exact Nat.mod_eq_of_lt small
+  have low : Fits x i o 1 := Nat.le_trans (Nat.le_succ _) fit
+  have high : Fits x i (o + 1) 1 := by
+    unfold Fits AccountRegion.fits at fit ⊢
+    rw [next]
+    exact fit
+  exact ⟨low, fun _ _ => ⟨high, fun _ _ => trivial⟩⟩
+
 theorem tag_past_end {x : Inputs ι} {i : ι} {off : UInt64}
     (past : (x.acct i).data.size < off.toNat + 4) : ¬ (tag (l := l) i off).bounded x :=
   Fits.past_end past

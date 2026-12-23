@@ -73,6 +73,15 @@ svm_record_theorems Leg
 svm_record_theorems Narrow
 svm_record_theorems Basis
 
+/-- A `u16` field has a reader like the other narrow ones, with a theorem and a fit. -/
+example {l : Nat} (x : Query.Inputs (Fin 1)) :
+    (Narrow.q.bits (l := l) (0 : Fin 1)).eval x = .ok (Narrow.readBytes (x.acct 0).data).bits :=
+  Narrow.eval_q.bits x 0
+
+example {l : Nat} (x : Query.Inputs (Fin 1)) (fit : Query.Fits x (0 : Fin 1) 12 2) :
+    (Narrow.q.bits (l := l) (0 : Fin 1)).bounded x :=
+  Query.u16_bounded 0 12 x (by decide) fit
+
 accounts Cancel := receipt, owner
 
 /-! ### `CancelWithdraw` -/

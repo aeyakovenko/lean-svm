@@ -40,10 +40,11 @@ def emitReadTheorems (fields : Array RField) : CommandElabM Unit := do
       elabCommand (← `(command| theorem $(mkIdent (`get_qAt ++ n)) {ι : Type} ($x : LeanSVM.Verify.Query.Inputs ι)
         ($i : ι) ($base : UInt64) :
         ($there $i $base).get $x = ($(mkIdent `readBytesAt) (($x).acct $i).data $base).$proj:ident := rfl))
-    else if f.width != 2 then
+    else
       elabCommand (← `(command| theorem $(mkIdent (`eval_q ++ n)) {ι : Type} {$l : Nat}
         ($x : LeanSVM.Verify.Query.Inputs ι) ($i : ι) :
         ($here (l := $l) $i).eval $x = .ok ($(mkIdent `readBytes) (($x).acct $i).data).$proj:ident := rfl))
+      if f.width == 2 then continue
       elabCommand (← `(command| theorem $(mkIdent (`eval_qAt ++ n)) {ι : Type} {$l : Nat}
         ($x : LeanSVM.Verify.Query.Inputs ι) ($i : ι) ($base : UInt64) : ($there (l := $l) $i $base).eval $x =
           .ok ($(mkIdent `readBytesAt) (($x).acct $i).data $base).$proj:ident := rfl))
@@ -55,7 +56,6 @@ def emitFitTheorems (size : Nat) (fields : Array RField) (cases : Array PutCase)
   let raws : Array RField := cases.filterMap fun c =>
     if c.parts.isSome then some ⟨mkIdent c.ctor.getId, `u64, 8, c.words[0]!.1⟩ else none
   for f in fields ++ raws do
-    if f.width == 2 then continue
     let n := f.name.getId
     let base := mkIdent `base; let x := mkIdent `x; let i := mkIdent `i; let len := mkIdent `len
     let m := mkIdent `n; let room := mkIdent `room

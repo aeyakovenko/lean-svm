@@ -176,11 +176,14 @@ def emitReaders (fields : Array RField) : CommandElabM Unit := do
         LeanSVM.Verify.Query.Key ι := .field i $off))
       elabCommand (← `(command| @[inline, dsl_unroll] def $there {ι : Type} (i : ι) ($base : UInt64) :
         LeanSVM.Verify.Query.Key ι := .field i $at_))
-    else if f.width != 2 then
-      let read := mkIdent (if f.width == 1 then ``Query.byte else if f.width == 4 then ``Query.tag else ``Query.word)
+    else
+      let read := mkIdent (if f.width == 1 then ``Query.byte else if f.width == 2 then ``Query.u16
+        else if f.width == 4 then ``Query.tag else ``Query.word)
       let ty := mkIdent f.ty
       elabCommand (← `(command| @[inline] def $here {ι : Type} {$l : Nat} (i : ι) :
         LeanSVM.Verify.Query ι $l $ty := $read i $off))
+      -- a `u16` is read as two bytes, so only the reader at a fixed offset has a theorem
+      if f.width == 2 then continue
       elabCommand (← `(command| @[inline] def $there {ι : Type} {$l : Nat} (i : ι) ($base : UInt64) :
         LeanSVM.Verify.Query ι $l $ty := $read i $at_))
 
