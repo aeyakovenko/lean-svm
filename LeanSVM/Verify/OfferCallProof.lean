@@ -65,19 +65,21 @@ theorem ended_replied (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.leng
     (fits : Fits h room) {y : Query.Inputs (Fin n)} {t s last : SvmState} {b : Asked α σ} {g : γ}
     {out : List (Pubkey × ByteArray)}
     (full : ∀ i : Fin n, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (prefixIndex n count i) = true)
-    (admits : ∀ e ∈ (Send.ctx (ix := ix) bounds pid count run).x.rest,
-      h.admit (Send.ctx (ix := ix) bounds pid count run).x e = .ok ())
-    (tables : ∀ t : Table n, TableFits h t → ((Send.ctx (ix := ix) (sg := sg) bounds pid count run).x.acct t.acc).owner =
-      pid ∧ (Send.ctx (ix := ix) (sg := sg) bounds pid count run).x.writable t.acc = true)
-    (stay : ∀ key, (∀ signer, (key, true, signer) ∉ h.callAccounts (Send.ctx (ix := ix) (sg := sg) bounds pid count run).x) →
+    (admits : ∀ e ∈ (ctx (ix := ix) bounds pid count run).x.rest,
+      h.admit (ctx (ix := ix) bounds pid count run).x e = .ok ())
+    (tables : ∀ t : Table n, TableFits h t →
+      ((ctx (ix := ix) (sg := sg) bounds pid count run).x.acct t.acc).owner =
+      pid ∧ (ctx (ix := ix) (sg := sg) bounds pid count run).x.writable t.acc = true)
+    (stay : ∀ key,
+      (∀ signer, (key, true, signer) ∉ h.callAccounts (ctx (ix := ix) (sg := sg) bounds pid count run).x) →
       (commitIx c ms sg t).acctOrEmpty key = c.acctOrEmpty key)
-    (rep : Rep h (Send.ctx bounds pid count run) room y t s b.read g
-      ⟨((Send.ctx (ix := ix) (sg := sg) bounds pid count run).x.acct h.reads.taker.acc).data,
-        ((Send.ctx (ix := ix) (sg := sg) bounds pid count run).x.acct h.reads.maker.acc).data, [], 0, b.state⟩)
+    (rep : Rep h (ctx bounds pid count run) room y t s b.read g
+      ⟨((ctx (ix := ix) (sg := sg) bounds pid count run).x.acct h.reads.taker.acc).data,
+        ((ctx (ix := ix) (sg := sg) bounds pid count run).x.acct h.reads.maker.acc).data, [], 0, b.state⟩)
     (high : ∀ p : Ptr, STACK_MEM_HI.toNat ≤ p.toNat → s.mem p = t.mem p)
-    (ended : Ended h (Send.ctx bounds pid count run) t out last) :
+    (ended : Ended h (ctx bounds pid count run) t out last) :
     Replied c (commitIx c ms sg t) (commitIx c ms sg last) pid out := by
-  let C : Ctx n c ms sg ix pid := Send.ctx bounds pid count run
+  let C : Ctx n c ms sg ix pid := ctx bounds pid count run
   let bb : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   obtain ⟨d, tk, mk, rfl, takerEnd, makerEnd, markets, listed, only⟩ := ended
   have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
@@ -148,7 +150,8 @@ theorem ended_replied (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.leng
       exact dataPtr_toNat_of_lt (by omega)
     have listedOut : ∀ p ∈ d.markets ++ [(C.x.key h.reads.taker.acc, tk), (C.x.key h.reads.maker.acc, mk)],
         ∀ j, bb.nonDup j = true → bb.key j = p.1 →
-        x.toNat < (bb.dataPtr j).toNat ∨ (bb.dataPtr j).toNat + (bb.acct j).data.size ≤ x.toNat := fun p at_ j nd eq => by
+        x.toNat < (bb.dataPtr j).toNat ∨ (bb.dataPtr j).toNat + (bb.acct j).data.size ≤ x.toNat :=
+        fun p at_ j nd eq => by
       have far := out j nd (eq ▸ List.mem_map_of_mem at_)
       have := dataAt j nd
       change x.toNat < (bb.slotPtr j.val).toNat + 88 ∨
@@ -216,7 +219,7 @@ theorem to_call (k : Compiled h ask step top call room reserve work) (bounds : A
     (rights : st.callerSlotPrivileges = (serializeTx c ms sg ix pid).callerSlotPrivileges)
     (lens : st.callerSlotOrigDataLens = (serializeTx c ms sg ix pid).callerSlotOrigDataLens) {a : α}
     (pre : preEval h (trailingInputs c ms sg ix pid (prefixIndex n count) n) = .ok a) :
-    let C : Ctx n c ms sg ix pid := Send.ctx bounds pid count (frameAt h room)
+    let C : Ctx n c ms sg ix pid := ctx bounds pid count (frameAt h room)
     match askAll h C a st.slot with
     | .ok asked => ∃ base s₁, main h ask step top call room getClockSlot ACC_MEM_LO st =
           (Send.sendThenReset h call st.slot asked.asked.read
@@ -253,8 +256,8 @@ theorem to_call (k : Compiled h ask step top call room reserve work) (bounds : A
     have stackRoom : STACK_MEM_LO.toNat + 12288 ≤ STACK_MEM_HI.toNat := by decide
     have small := k.fits.stack
     have low := k.reserveSmall
-    refine ⟨base, s₁, ?_, shape, ⟨fun y high => frame y (fun which => which.elim (Nat.not_lt.mpr high) id), ?_, ?_, ?_, ?_⟩, rep₁,
-      asking h bounds count _ (k.quoterOwns _ _ read) rep₁ all⟩
+    refine ⟨base, s₁, ?_, shape, ⟨fun y high => frame y (fun which => which.elim (Nat.not_lt.mpr high) id),
+      ?_, ?_, ?_, ?_⟩, rep₁, asking h bounds count _ (k.quoterOwns _ _ read) rep₁ all⟩
     · rw [readIs]
       exact route.trans ran
     · rw [shape]
@@ -274,19 +277,19 @@ theorem from_call (k : Compiled h ask step top call room reserve work) (bounds :
     (full : ∀ j : Fin n, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (prefixIndex n count j) = true)
     {a : α} {slot : UInt64} {asked : Ask α σ} {t s : SvmState} {g : γ} {cpi : VerifyCpiHandler}
     (pre : preEval h (trailingInputs c ms sg ix pid (prefixIndex n count) n) = .ok a)
-    (all : askAll h (Send.ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)) a slot = .ok asked)
+    (all : askAll h (ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)) a slot = .ok asked)
     (called : AfterCall cpi ((trailingInputs c ms sg ix pid (prefixIndex n count) n).key h.asks.program)
       (h.callData asked.asked slot).data.toList
       (h.callAccounts (trailingInputs c ms sg ix pid (prefixIndex n count) n)) c (commitIx c ms sg t))
     (sat : ∀ p ∈ h.asks.answerSpecs,
       p.2.Sat (trailingInputs (commitIx c ms sg t) ms sg ix pid (prefixIndex n count) n) p.1)
-    (rep : Rep h (Send.ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)) room
+    (rep : Rep h (ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)) room
       (trailingInputs (commitIx c ms sg t) ms sg ix pid (prefixIndex n count) n) t s asked.asked.read g
       ⟨((trailingInputs c ms sg ix pid (prefixIndex n count) n).acct h.reads.taker.acc).data,
         ((trailingInputs c ms sg ix pid (prefixIndex n count) n).acct h.reads.maker.acc).data, [], 0,
         asked.asked.state⟩)
     (high : ∀ p : Ptr, STACK_MEM_HI.toNat ≤ p.toNat → s.mem p = t.mem p) :
-    let C : Ctx n c ms sg ix pid := Send.ctx bounds pid count (frameAt h room)
+    let C : Ctx n c ms sg ix pid := ctx bounds pid count (frameAt h room)
     Matches (afterCall h step top asked.asked.read (C.b.slotPtr n) (C.b.dataPtr (C.decl h.reads.taker.acc))
         (C.b.dataPtr (C.decl h.reads.maker.acc)) (C.table h.reads.taker) (C.table h.reads.maker) C.run s)
       (h.after C.x (trailingInputs (commitIx c ms sg t) ms sg ix pid (prefixIndex n count) n) asked.asked g)
@@ -343,7 +346,7 @@ theorem ran (k : Compiled h ask step top call room reserve work) :
   | ok a =>
     have start := to_call h k bounds count full long same stack rights lens pre
     dsimp only at start
-    cases all : askAll h (Send.ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)) a st.slot with
+    cases all : askAll h (ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)) a st.slot with
     | error e =>
       rw [all] at start
       obtain ⟨code, s', no⟩ := start
@@ -359,20 +362,20 @@ theorem ran (k : Compiled h ask step top call room reserve work) :
       cases model : h.after (trailingInputs c ms sg ix pid (prefixIndex n count) n)
           (trailingInputs (commitIx c ms sg t) ms sg ix pid (prefixIndex n count) n) asked.asked g with
       | error e =>
-        rw [show h.after (Send.ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)).x _ _ _ = _ from model]
+        rw [show h.after (ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)).x _ _ _ = _ from model]
           at pass
         obtain ⟨code, s', no⟩ := pass
         cases tail.symm.trans no
       | ok out =>
-        rw [show h.after (Send.ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)).x _ _ _ = _ from model]
+        rw [show h.after (ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)).x _ _ _ = _ from model]
           at pass
         obtain ⟨⟨⟩, last, ends, replied_, quiet⟩ := pass
         have both := tail.symm.trans ends
         cases both
-        refine ⟨asked.asked, commitIx c ms sg t, g, out, ?_, notSelf, ⟨made, ?_, now ▸ isCall⟩, ?_, fun key acct out_ had =>
-          exact_ key acct had fun signer mem => out_ ?_, sat, answer, model, replied_⟩
+        refine ⟨asked.asked, commitIx c ms sg t, g, out, ?_, notSelf, ⟨made, ?_, now ▸ isCall⟩, ?_,
+          fun key acct out_ had => exact_ key acct had fun signer mem => out_ ?_, sat, answer, model, replied_⟩
         · rw [← now]
-          exact (before_ok_iff h (Send.ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)) _ _).mpr
+          exact (before_ok_iff h (ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)) _ _).mpr
             ⟨a, asked, pre, all, rfl⟩
         · rw [quiet, recorded, congrArg SvmState.cpiCalls shape]
           exact congrArg (· ++ [made]) none
@@ -392,15 +395,16 @@ theorem works (k : Compiled h ask step top call room reserve work) :
     fun j => S.full _ j.isLt
   let st : SvmState := Handler.start c ms sg ix d.progId cpi linked returns
   obtain ⟨a, asked, pre, all, rfl⟩ :=
-    (before_ok_iff h (Send.ctx (ix := ix) (sg := sg) bounds d.progId count (frameAt h room)) _ _).mp before
+    (before_ok_iff h (ctx (ix := ix) (sg := sg) bounds d.progId count (frameAt h room)) _ _).mp before
   have start := to_call h k bounds count full long (st := st) rfl rfl rfl rfl pre
   dsimp only at start
-  rw [show askAll h (Send.ctx (ix := ix) (sg := sg) bounds d.progId count (frameAt h room)) a st.slot = _ from all]
+  rw [show askAll h (ctx (ix := ix) (sg := sg) bounds d.progId count (frameAt h room)) a st.slot = _ from all]
     at start
   obtain ⟨base, s₁, route, shape, begins, rep, asks⟩ := start
   have handler : base.cpiHandler = cpi := congrArg SvmState.cpiHandler shape
   obtain ⟨mid, sent⟩ := Send.send_runs h unique long k.reserveAligned k.reserveHolds k.callIs k.fits begins
-    (congrArg SvmState.txDataAllocated shape) (congrArg SvmState.cpiBaselineMem shape) rep asks c.slot notSelf allowed (handler.symm ▸ accepts)
+    (congrArg SvmState.txDataAllocated shape) (congrArg SvmState.cpiBaselineMem shape) rep asks c.slot notSelf allowed
+    (handler.symm ▸ accepts)
     (fun c₂ called => by
       rw [handler] at called
       obtain ⟨sat, g, _, answer, -⟩ := good c₂ called
@@ -415,14 +419,16 @@ theorem works (k : Compiled h ask step top call room reserve work) :
     rfl
   have pass := from_call h k bounds count full pre all called sat rep₂ high
   dsimp only at pass
-  rw [show h.after (Send.ctx (ix := ix) (sg := sg) bounds d.progId count (frameAt h room)).x _ _ _ = _ from model]
+  rw [show h.after (ctx (ix := ix) (sg := sg) bounds d.progId count (frameAt h room)).x _ _ _ = _ from model]
     at pass
   obtain ⟨⟨⟩, last, ends, -⟩ := pass
   have run : main h ask step top call room getClockSlot ACC_MEM_LO st = .ok () last :=
     route.trans ((CheckedDispatch.bind_ok sent).trans ends)
   exact ⟨commitIx c ms sg last, last.cpiCalls, .ours (cpi := cpi) (linked := linked) (returns := returns) policy signed
-    bounds unlinked (entryIs.trans run) rfl, st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy, unlinked,
-    run, rfl, rfl⟩
+    bounds unlinked (entryIs.trans run) rfl, st, last, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, policy,
+    unlinked, run, rfl, rfl⟩
 
 end
 end LeanSVM.Verify.OfferCall.Join
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.OfferCall.Join."

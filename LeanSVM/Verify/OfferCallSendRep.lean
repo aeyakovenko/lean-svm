@@ -32,18 +32,6 @@ def CallIs (reserve : UInt64) (call : (Fin n → AccountView) → UInt64 → UIn
 section
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
-/-- The context of a run whose frame is at `run`. The declared accounts are the first `n` of the transaction. -/
-abbrev ctx (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (count : n ≤ ms.length) (run : Ptr) :
-    Ctx n c ms sg ix pid where
-  b := canonical bounds pid
-  x := trailingInputs c ms sg ix pid (prefixIndex n count) n
-  run := run
-  pidPtr := (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n).pid
-  ixPtr := (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n).ix.ptr
-  enough := by
-    simp only [trailingInputs, trailingEntries, List.length_map, List.length_drop, List.length_finRange]
-    omega
-
 /-- `base` is the state in which `main` has just made its frame at `run`: the accounts are as the runtime serialized
 them, and the call has room below the frame. -/
 structure Start (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (reserve : UInt64) (run : Ptr) (base : SvmState) :
@@ -398,7 +386,8 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
       readPubkey (kept run g after) p = readPubkey after p := fun p le fit =>
     key_same fit fun y lo _ => high y (by omega)
   have was := asked.fixed
-  have length : (y₂.acct h.asks.answers).data.size ≤ (b.acct (prefixIndex n count h.asks.answers)).data.size + 10240 := by
+  have length : (y₂.acct h.asks.answers).data.size ≤
+      (b.acct (prefixIndex n count h.asks.answers)).data.size + 10240 := by
     have nd := full h.asks.answers
     have short : (y₂.acct h.asks.answers).data.size < 2 ^ 64 := AskHandler.size_after bounds after nd
     have length := FrameCall.grown bounds count unique aligned sized isReady called nd asking.owned
@@ -427,7 +416,8 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
       (word 0 (by omega) (by omega) (by omega)).trans was.pidWord,
       (word 8 (by omega) (by omega) (by omega)).trans was.answers,
       (word 16 (by omega) (by omega) (by omega)).trans was.count,
-      (word 40 (by omega) (by omega) (by omega)).trans was.ixWord, fun j lt => ?_, fun i => ?_, ?_, was.static, ?_, ?_, was.ixRoom⟩
+      (word 40 (by omega) (by omega) (by omega)).trans was.ixWord,
+      fun j lt => ?_, fun i => ?_, ?_, was.static, ?_, ?_, was.ixRoom⟩
     · have nd : b.nonDup (C.passed p lt) = true := ((was.passed p lt).2 (asking.fresh _ (List.getElem_mem lt))).1
       have info := b.slot_info nd
       have := info.1

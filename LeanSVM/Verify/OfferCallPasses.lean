@@ -79,9 +79,13 @@ theorem ask_pass {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UIn
       Nat.lt_of_le_of_lt (Nat.le_trans List.countP_le_length sixteen) (by decide)
     have ran' : ask (C.b.slotPtr n) (C.table h.reads.taker) (C.table h.reads.maker) C.run 0 s = .ok () s₁ := ran
     have one := fun k => counted (run := C.run) (off := 48) (err := h.reads.err) (all := h.reads.takerAll) (k := k)
-      rep₁.taker.2 rep₁.fixed.static.takerRoom fits.taker.shape (by rw [ts]; exact few _) rep₁.foundT
+      rep₁.taker.2 rep₁.fixed.static.takerRoom fits.taker.shape (by
+          rw [ts]
+          exact few _) rep₁.foundT
     have two := fun k => counted (run := C.run) (off := 56) (err := h.reads.err) (all := h.reads.makerAll) (k := k)
-      rep₁.maker.2 rep₁.fixed.static.makerRoom fits.maker.shape (by rw [mks]; exact few _) rep₁.foundM
+      rep₁.maker.2 rep₁.fixed.static.makerRoom fits.maker.shape (by
+          rw [mks]
+          exact few _) rep₁.foundM
     let after : SolanaM Unit := Send.sendThenReset h call slot a cur C.run >>= fun _ =>
       afterCall h step top a cur.rest.start taker maker (C.table h.reads.taker) (C.table h.reads.maker) C.run
     have split : afterSetup h ask step top call slot a cur taker maker (C.table h.reads.taker)

@@ -43,7 +43,9 @@ theorem steps_list (x y : Query.Inputs (Fin n)) (g : γ) : ∀ (l : List TrailEn
         exact Or.inr ⟨_, rfl⟩
     rcases one with same | ⟨w, same⟩
     · exact ⟨added, by rw [eq, same], sub.cons _⟩
-    · refine ⟨(e.key, w) :: added, by rw [eq, same, List.append_assoc]; rfl, ?_⟩
+    · refine ⟨(e.key, w) :: added, by
+        rw [eq, same, List.append_assoc]
+        rfl, ?_⟩
       exact sub.cons_cons _
 
 theorem tops_list (u : TopUp lr σ π τ) (x : Query.Inputs (Fin n)) : ∀ (l : List (TrailEntry × Nat)) (d d' : Done σ),
@@ -142,7 +144,9 @@ theorem answer_pass {step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt
   rw [after_eq]
   unfold afterCall
   have steps := stepLoop h C room 0 work step y base s b.read g _ stepIs fits works answersSize (Nat.zero_le _) most
-    (fun _ at_ => absurd at_ List.not_mem_nil) (by rw [List.drop_zero, Nat.zero_add]; exact few) rep
+    (fun _ at_ => absurd at_ List.not_mem_nil) (by
+        rw [List.drop_zero, Nat.zero_add]
+        exact few) rep
   rw [List.drop_zero, Nat.add_zero] at steps
   refine Matches.bind steps fun d _ s₁ stepped rep₁ => ?_
   obtain ⟨added, listed, sub⟩ := steps_list h _ _ _ _ _ _ _ stepped

@@ -1,5 +1,5 @@
 import LeanSVM.Verify.OfferCallCount
-import LeanSVM.Verify.OfferCallAsk
+import LeanSVM.Verify.OfferCallAskLoop
 import LeanSVM.Verify.OfferCallSend
 
 /-!
@@ -61,10 +61,10 @@ variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {
 omit [InMemory α] [InMemory σ] [InMemory γ] in
 /-- Passed accounts that are not marked as repeats have different keys. -/
 theorem keys_nodup (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length) (run : Ptr) {room : Nat} {s : SvmState}
-    (fixed : Fixed h (Send.ctx bounds pid count run) room s)
-    (once : ∀ e ∈ (Send.ctx bounds pid count run).x.rest, e.dup = false) :
-    ((Send.ctx bounds pid count run).x.rest.map (·.key)).Nodup := by
-  let C : Ctx n c ms sg ix pid := Send.ctx bounds pid count run
+    (fixed : Fixed h (ctx bounds pid count run) room s)
+    (once : ∀ e ∈ (ctx bounds pid count run).x.rest, e.dup = false) :
+    ((ctx bounds pid count run).x.rest.map (·.key)).Nodup := by
+  let C : Ctx n c ms sg ix pid := ctx bounds pid count run
   refine List.pairwise_iff_getElem.mpr fun i j iLt jLt lt => ?_
   rw [List.length_map] at iLt jLt
   rw [List.getElem_map, List.getElem_map]
@@ -72,7 +72,7 @@ theorem keys_nodup (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     ((fixed.passed p pLt).2 (once _ (List.getElem_mem pLt))).1
   have spec : ∀ p (pLt : p < C.x.rest.length),
       ((txAccSpecs c ms sg)[(C.passed p pLt).val]'((txAccSpecs_length c ms sg).symm ▸ (C.passed p pLt).isLt)).isDup =
-        false := fun p pLt => by simpa [C, Send.ctx, canonical] using full p pLt
+        false := fun p pLt => by simpa [C, ctx, canonical] using full p pLt
   have ne := txAccSpecs_nonDup_key_ne c ms sg (C.passed i iLt).isLt (C.passed j jLt).isLt (by
     change n + i ≠ n + j
     omega) (spec i iLt) (spec j jLt)
@@ -83,15 +83,16 @@ omit [InMemory γ] in
 /-- What the ask pass leaves for the call. -/
 theorem asking (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length) (run : Ptr) {room : Nat}
     {base s : SvmState} {a : α} {slot : UInt64} {st : Ask α σ}
-    (owned : ((Send.ctx (ix := ix) bounds pid count run).x.acct h.asks.answers).owner =
-      (Send.ctx (ix := ix) bounds pid count run).x.key h.asks.program)
-    (rep : AskRep h (Send.ctx bounds pid count run) room base s st)
-    (all : askAll h (Send.ctx bounds pid count run) a slot = .ok st) :
-    Send.Asking h (Send.ctx bounds pid count run) s st := by
+    (owned : ((ctx (ix := ix) bounds pid count run).x.acct h.asks.answers).owner =
+      (ctx (ix := ix) bounds pid count run).x.key h.asks.program)
+    (rep : AskRep h (ctx bounds pid count run) room base s st)
+    (all : askAll h (ctx bounds pid count run) a slot = .ok st) :
+    Send.Asking h (ctx bounds pid count run) s st := by
   obtain ⟨done, -, -⟩ := (askAll_ok h _).mp all
   obtain ⟨admits, -, -, fold, -, -, -⟩ := fold_ok h _ _ _ _ _ done
   have once := fun e at_ => (admit_ok h (admits e at_)).1
-  exact ⟨owned, once, keys_nodup h bounds count run rep.fixed once, fun e at_ => (admit_ok h (admits e at_)).2.minSize_le⟩
+  exact ⟨owned, once, keys_nodup h bounds count run rep.fixed once, fun e at_ =>
+    (admit_ok h (admits e at_)).2.minSize_le⟩
 
 variable (C : Ctx n c ms sg ix pid)
 

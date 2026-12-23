@@ -29,12 +29,16 @@ theorem countUsed_run {t : Table n} {s : SvmState} {head : Ptr} {d : ByteArray} 
       have done : i ≥ t.count := UInt64.le_iff_toNat_le.mpr (by omega)
       rw [countUsed]
       simp only [done, dite_eq_left]
-      rw [List.drop_eq_nil_of_le (by simp; omega)]
+      rw [List.drop_eq_nil_of_le (by
+          simp
+          omega)]
       change SvmStep.ok acc s = _
       simp
     | succ k ih =>
       intro i acc hk
-      have more : ¬ i ≥ t.count := fun h => by have := UInt64.le_iff_toNat_le.mp h; omega
+      have more : ¬ i ≥ t.count := fun h => by
+          have := UInt64.le_iff_toNat_le.mp h
+          omega
       have lt : i.toNat < t.count.toNat := by omega
       have step : (i + 1).toNat = i.toNat + 1 := by
         have := t.count.toNat_lt

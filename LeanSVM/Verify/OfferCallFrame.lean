@@ -115,6 +115,18 @@ structure Ctx (n : Nat) (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix
   ixPtr : Ptr
   enough : n + x.rest.length = ms.length
 
+/-- The context of a run whose frame is at `run`. The declared accounts are the first `n` of the transaction. -/
+abbrev ctx (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (count : n ≤ ms.length) (run : Ptr) :
+    Ctx n c ms sg ix pid where
+  b := canonical bounds pid
+  x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+  run := run
+  pidPtr := (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n).pid
+  ixPtr := (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n).ix.ptr
+  enough := by
+    simp only [trailingInputs, trailingEntries, List.length_map, List.length_drop, List.length_finRange]
+    omega
+
 variable (C : Ctx n c ms sg ix pid)
 
 /-- Declared account `a`. -/

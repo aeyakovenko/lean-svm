@@ -560,17 +560,6 @@ theorem input_clear (b : TxSlotBundle c ms sg ix pid ms.length) :
 
 /-! ## Where the ask loop begins -/
 
-/-- The frame of this run: the slots, what is read before the call, and the pointers `main` computes. -/
-def ctx (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length) (run : Ptr) : Ctx n c ms sg ix pid :=
-  let b := canonical (ix := ix) bounds pid
-  let cur : Query.Cursor (Fin n) := trailingCursor b (prefixIndex n count) n
-  { b := b, x := trailingInputs c ms sg ix pid (prefixIndex n count) n, run := run, pidPtr := cur.pid,
-    ixPtr := cur.ix.ptr,
-    enough := by
-      change n + (trailingEntries c ms sg n).length = ms.length
-      simp only [trailingEntries, List.length_map, List.length_drop, List.length_finRange]
-      omega }
-
 theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (full : ∀ j : Fin n, (canonical (ix := ix) bounds pid).nonDup (prefixIndex n count j) = true)
     (long : len.toNat ≤ ix.size) (fits : Fits h room) (a : α) (time : UInt64)
@@ -582,7 +571,7 @@ theorem loop_start (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     let b := canonical (ix := ix) bounds pid
     let cur : Query.Cursor (Fin n) := trailingCursor b (prefixIndex n count) n
     let run : Ptr := STACK_MEM_HI - 40 - ((UInt64.ofNat (stackSize h + room) + 7) &&& 0xFFFFFFFFFFFFFFF8)
-    let C : Ctx n c ms sg ix pid := ctx bounds count run
+    let C : Ctx n c ms sg ix pid := ctx bounds pid count run
     let s := loopStart h cur.slot cur.pid cur.ix.ptr cur.rest.count run a time w
     s = { w with stackSp := run, mem := s.mem } ∧ MemStackOr b.sPre s (fun _ => False) ∧
       AskRep h C room s s ⟨⟨a, [], h.asks.start a time⟩, 0, 0, 0⟩ := by
@@ -741,7 +730,7 @@ theorem main_ask (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
           afterSetup h ask step top call st.slot a cur taker maker (taker + h.reads.taker.first)
             (maker + h.reads.maker.first) run s ∧
         s = { st with stackSp := run, mem := s.mem } ∧ MemStackOr b.sPre s (fun _ => False) ∧
-        AskRep h (ctx (pid := pid) bounds count run) room s s ⟨⟨a, [], h.asks.start a st.slot⟩, 0, 0, 0⟩
+        AskRep h (ctx bounds pid count run) room s s ⟨⟨a, [], h.asks.start a st.slot⟩, 0, 0, 0⟩
     | .error _ => ∃ code s', main h ask step top call room getClockSlot ACC_MEM_LO st = .err code s' := by
   intro b cur x run taker maker
   obtain ⟨w, shape, above, result⟩ := main_setup h ask step top call room bounds count full long fits.legs

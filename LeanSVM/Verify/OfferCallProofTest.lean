@@ -13,12 +13,16 @@ open LeanSVM.Verify.OfferCall.Example LeanSVM.Verify.OfferCall.Test LeanSVM.Veri
 
 theorem tableFits (i : Fin 5) (is : i = 0 ∨ i = 1) : TableFits basket (holdings i) := by
   rcases is with rfl | rfl
-  · exact ⟨by constructor <;> decide, by decide, _, List.mem_cons_self, rfl, rfl, by decide⟩
-  · exact ⟨by constructor <;> decide, by decide, _, List.mem_cons_of_mem _ List.mem_cons_self, rfl, rfl, by decide⟩
+  · refine ⟨?_, by decide, _, List.mem_cons_self, rfl, rfl, by decide⟩
+    constructor
+    all_goals decide
+  · refine ⟨?_, by decide, _, List.mem_cons_of_mem _ List.mem_cons_self, rfl, rfl, by decide⟩
+    constructor
+    all_goals decide
 
 /-- One word, or two. -/
-theorem inside_one {off v : UInt64} {size : Nat} (fit : off.toNat + 8 ≤ size) : Rep.Inside (Writes.put off v .nil) size :=
-  fun _ at_ => by
+theorem inside_one {off v : UInt64} {size : Nat} (fit : off.toNat + 8 ≤ size) :
+    Rep.Inside (Writes.put off v .nil) size := fun _ at_ => by
     obtain rfl := List.mem_singleton.mp at_
     exact fit
 
@@ -147,4 +151,4 @@ theorem works : basket.Works entry := entry_is ▸ Join.works basket compiled
 
 end LeanSVM.Verify.OfferCall.ProofTest
 
-run_cmd LeanSVM.Verify.Hygiene.auditNamespace `LeanSVM.Verify.OfferCall.ProofTest
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.OfferCall.ProofTest."

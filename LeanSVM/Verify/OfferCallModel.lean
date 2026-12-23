@@ -217,7 +217,8 @@ theorem fold_of_ok : ∀ (l : List TrailEntry) (k : Nat) (a : Ask α σ) (b : As
       above e List.mem_cons_self, m, one, Nat.le_trans (askFold_grows h C.x _ m b rest) few, rfl⟩
     obtain ⟨a', done, same⟩ := fold_of_ok l (k + 1)
       ⟨m, h.idOf e, a.foundT + (if recorded h C.x h.reads.taker e then 1 else 0),
-        a.foundM + (if recorded h C.x h.reads.maker e then 1 else 0)⟩ b (fun x at_ => admits x (List.mem_cons_of_mem _ at_))
+        a.foundM + (if recorded h C.x h.reads.maker e then 1 else 0)⟩ b
+        (fun x at_ => admits x (List.mem_cons_of_mem _ at_))
       (fun x at_ => sorted.1 _ (List.mem_map_of_mem at_)) sorted.2 rest few
     refine ⟨a', ?_, same⟩
     rw [List.zipIdx_cons, List.foldlM_cons]
