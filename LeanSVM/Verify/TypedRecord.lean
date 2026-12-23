@@ -1,5 +1,6 @@
 import Lean
 import LeanSVM.Verify.TypedStruct
+import LeanSVM.Verify.TypedRecordLemmas
 import LeanSVM.Verify.DslUnrollAttr
 import LeanSVM.Verify.VerifiedHandler
 
@@ -62,12 +63,12 @@ structure PutCase where
 
 private def lit (n : Nat) : Term := Syntax.mkNumLit (toString n)
 
-/-- The pattern variable for a field. The field's own name would mean the constructor inside `Put`. -/
-def var (f : RField) : Ident := mkIdent (Name.mkSimple ("x_" ++ f.name.getId.toString))
-
 /-- `base + off`, written `base` for the first byte. -/
 def atOff (base : Ident) (off : Nat) : CommandElabM Term :=
   if off == 0 then pure ⟨base.raw⟩ else `($base + $(lit off))
+
+/-- The pattern variable for a field. The field's own name would mean the constructor inside `Put`. -/
+def var (f : RField) : Ident := mkIdent (Name.mkSimple ("x_" ++ f.name.getId.toString))
 
 /-- The `Put` constructors: one for each `u64` and `pubkey` field, one for each shared word. -/
 def putCases (marker : Option Term) (fields : Array RField) : CommandElabM (Array PutCase) := do
@@ -99,13 +100,26 @@ def putCases (marker : Option Term) (fields : Array RField) : CommandElabM (Arra
       cases := cases.push ⟨f.name, #[f], words⟩
   return cases
 
-/-- The readers `R.q.f` and `R.qAt.f`. -/
+/-- `R.readBytesAt data base`: the record that starts at byte `base` of `data`. -/
+def emitReadBytesAt (record : Ident) (fields : Array RField) : CommandElabM Unit := do
+  let data := mkIdent `data; let base := mkIdent `base
+  let args ← fields.mapM fun f => do
+    let readB := mkIdent (if f.width == 1 then ``byteArrayRead else if f.width == 2 then ``byteArrayReadU16
+      else if f.width == 4 then ``byteArrayReadU32 else if f.width == 8 then ``byteArrayReadU64
+      else ``byteArrayReadPubkey)
+    let at_ ← atOff base f.off
+    `($readB $data (($at_ : UInt64)).toNat)
+  elabCommand (← `(command| def $(mkIdent `readBytesAt) ($data : ByteArray) ($base : UInt64) : $record := ⟨$args,*⟩))
+
+/-- The readers `R.q.f` and `R.qAt.f`, and what each returns in terms of `R.readBytes`. -/
 def emitReaders (fields : Array RField) : CommandElabM Unit := do
   for f in fields do
     let n := f.name.getId
     let off := lit f.off
     let here := mkIdent (`q ++ n); let there := mkIdent (`qAt ++ n)
     let base := mkIdent `base; let at_ ← atOff base f.off
+    let x := mkIdent `x; let i := mkIdent `i; let l := mkIdent `l
+    let proj := mkIdent n
     if f.width == 32 then
       elabCommand (← `(command| @[inline, dsl_unroll] def $here {ι : Type} (i : ι) :
         LeanSVM.Verify.Query.Key ι := .field i $off))
@@ -114,10 +128,23 @@ def emitReaders (fields : Array RField) : CommandElabM Unit := do
     else if f.width != 2 then
       let read := mkIdent (if f.width == 1 then ``Query.byte else if f.width == 4 then ``Query.tag else ``Query.word)
       let ty := mkIdent f.ty
-      elabCommand (← `(command| @[inline] def $here {ι : Type} {l : Nat} (i : ι) :
-        LeanSVM.Verify.Query ι l $ty := $read i $off))
-      elabCommand (← `(command| @[inline] def $there {ι : Type} {l : Nat} (i : ι) ($base : UInt64) :
-        LeanSVM.Verify.Query ι l $ty := $read i $at_))
+      elabCommand (← `(command| @[inline] def $here {ι : Type} {$l : Nat} (i : ι) :
+        LeanSVM.Verify.Query ι $l $ty := $read i $off))
+      elabCommand (← `(command| @[inline] def $there {ι : Type} {$l : Nat} (i : ι) ($base : UInt64) :
+        LeanSVM.Verify.Query ι $l $ty := $read i $at_))
+    if f.width == 32 then
+      elabCommand (← `(command| theorem $(mkIdent (`get_q ++ n)) {ι : Type} ($x : LeanSVM.Verify.Query.Inputs ι)
+        ($i : ι) : ($here $i).get $x = ($(mkIdent `readBytes) (($x).acct $i).data).$proj:ident := rfl))
+      elabCommand (← `(command| theorem $(mkIdent (`get_qAt ++ n)) {ι : Type} ($x : LeanSVM.Verify.Query.Inputs ι)
+        ($i : ι) ($base : UInt64) :
+        ($there $i $base).get $x = ($(mkIdent `readBytesAt) (($x).acct $i).data $base).$proj:ident := rfl))
+    else if f.width != 2 then
+      elabCommand (← `(command| theorem $(mkIdent (`eval_q ++ n)) {ι : Type} {$l : Nat}
+        ($x : LeanSVM.Verify.Query.Inputs ι) ($i : ι) :
+        ($here (l := $l) $i).eval $x = .ok ($(mkIdent `readBytes) (($x).acct $i).data).$proj:ident := rfl))
+      elabCommand (← `(command| theorem $(mkIdent (`eval_qAt ++ n)) {ι : Type} {$l : Nat}
+        ($x : LeanSVM.Verify.Query.Inputs ι) ($i : ι) ($base : UInt64) : ($there (l := $l) $i $base).eval $x =
+          .ok ($(mkIdent `readBytesAt) (($x).acct $i).data $base).$proj:ident := rfl))
 
 /-- `R.Put`, its meaning on the record (`R.Put.apply`), its stores, and `R.set`/`R.setAt`. -/
 def emitWriters (record : Ident) (cases : Array PutCase) : CommandElabM Unit := do
@@ -156,6 +183,174 @@ def emitWriters (record : Ident) (cases : Array PutCase) : CommandElabM Unit := 
     ($next : LeanSVM.Writes := .nil) : LeanSVM.Writes := match ps with
       | [] => $next
       | p :: rest => $(mkIdent `Put.writesAt) $base p ($(mkIdent `setAt) $base rest $next)))
+
+/-- Where a theorem reads or stores: byte `off`, or byte `off` of the record at `base`. -/
+def position (at? : Bool) (off : Nat) : CommandElabM Term := do
+  let base := mkIdent `base
+  if !at? then pure (lit off)
+  else if off == 0 then `(($base).toNat)
+  else `(($base).toNat + $(lit off))
+
+/-- Reading `width` bytes at byte `j` after `stores` (in order) on data: pass the stores that miss these bytes and,
+if a store covers them, stop there. -/
+def readProof (at? : Bool) (width j : Nat) (stores : Array (Nat × Term)) : CommandElabM (TSyntax `tactic) := do
+  let kind := if width == 32 then "Pubkey" else s!"{8 * width}"
+  let sizeOk ← `(by (try simp only [LeanSVM.Verify.TypedRecord.store_size]); omega)
+  let mut rules : Array (TSyntax ``Lean.Parser.Tactic.rwRule) := #[]
+  let mut covered : Option Nat := none
+  for (off, _) in stores.reverse do
+    if j + width ≤ off || off + 8 ≤ j then
+      let name := if width == 32 then `LeanSVM.Verify.TypedRecord.readPubkey_out
+        else Name.str `LeanSVM.Verify.TypedRecord s!"read{kind}_out"
+      let bound ← if at? then
+          `(LeanSVM.Verify.TypedRecord.apart _ (j := $(lit j)) (w := $(lit width)) (o := $(lit off)) (by decide))
+        else `(by decide)
+      rules := rules.push (← `(Lean.Parser.Tactic.rwRule|
+        $(mkIdent name):ident _ $(← position at? off) $(← position at? j) _ $bound))
+    else
+      covered := some off
+      break
+  if let some off := covered then
+    let name := mkIdent (Name.str `LeanSVM.Verify.TypedRecord s!"read{kind}_in")
+    let rule ← if width == 8 then
+        `(Lean.Parser.Tactic.rwRule| $name:ident _ $(← position at? off) _ $sizeOk)
+      else
+        `(Lean.Parser.Tactic.rwRule| $name:ident _ $(← position at? off) $(← position at? j) _
+          (by (try simp only [LeanSVM.Verify.TypedRecord.store_size]); omega))
+    rules := rules.push rule
+  if rules.isEmpty then `(tactic| skip) else `(tactic| rw [$rules,*])
+
+/-- `R.readBytes_set`, `R.readBytesAt_setAt`: the stores of a `set` list change the record as `Put.apply` says. -/
+def emitWriteTheorems (record : Ident) (size : Nat) (marker : Option Nat) (fields : Array RField)
+    (cases : Array PutCase) : CommandElabM Unit := do
+  let put := mkIdent `Put; let p := mkIdent `p; let ps := mkIdent `ps; let next := mkIdent `next
+  let data := mkIdent `data; let base := mkIdent `base; let h := mkIdent `h; let hn := mkIdent `hn
+  let set := mkIdent `set; let setAt := mkIdent `setAt
+  let writes := mkIdent `Put.writes; let writesAt := mkIdent `Put.writesAt; let applyId := mkIdent `Put.apply
+  let apw : Ident := mkIdent ``LeanSVM.Verify.DslLifecycle.applyWordsBytes
+  let apwAppend : Ident := mkIdent ``LeanSVM.Verify.DslLifecycle.applyWordsBytes_append
+  let apwSize : Ident := mkIdent ``LeanSVM.Verify.DslLifecycle.applyWordsBytes_size
+  let szLit := lit size
+  let offsets := fields.map fun f => mkIdent (Name.mkSimple (f.name.getId.toString ++ "Off"))
+  -- words of a list
+  elabCommand (← `(command| theorem $(mkIdent `writes_words) ($p : $put) ($next : LeanSVM.Writes) :
+    ($writes $p $next).words = ($writes $p .nil).words ++ ($next).words := by cases $p:ident <;> rfl))
+  elabCommand (← `(command| theorem $(mkIdent `set_words) ($ps : List $put) ($next : LeanSVM.Writes) :
+    ($set $ps $next).words = ($set $ps).words ++ ($next).words := by
+    induction $ps:ident with
+    | nil => rfl
+    | cons q rest ih =>
+      simp only [$set:ident]
+      rw [$(mkIdent `writes_words):ident q ($set rest $next), $(mkIdent `writes_words):ident q ($set rest), ih,
+        List.append_assoc]))
+  elabCommand (← `(command| theorem $(mkIdent `writesAt_words) ($base : UInt64) ($p : $put) ($next : LeanSVM.Writes) :
+    ($writesAt $base $p $next).words = ($writesAt $base $p .nil).words ++ ($next).words := by
+    cases $p:ident <;> rfl))
+  elabCommand (← `(command| theorem $(mkIdent `setAt_words) ($base : UInt64) ($ps : List $put)
+      ($next : LeanSVM.Writes) : ($setAt $base $ps $next).words = ($setAt $base $ps).words ++ ($next).words := by
+    induction $ps:ident with
+    | nil => rfl
+    | cons q rest ih =>
+      simp only [$setAt:ident]
+      rw [$(mkIdent `writesAt_words):ident $base q ($setAt $base rest $next),
+        $(mkIdent `writesAt_words):ident $base q ($setAt $base rest), ih, List.append_assoc]))
+  -- one theorem per constructor, so that each has its own elaboration budget
+  let generalizeMarker : TSyntax `tactic ← match marker with
+    | some v => `(tactic| try generalize ($(lit v) : UInt32) = m)
+    | none => `(tactic| skip)
+  for c in cases do
+    let vars : Array Ident := c.args.map var
+    let types : Array Ident := c.args.map fun f => mkIdent f.ty
+    let ctor := mkIdent (`Put ++ c.ctor.getId)
+    let value ← `($ctor $vars*)
+    let binders ← (vars.zip types).mapM fun (v, t) => `(Lean.Parser.Term.bracketedBinderF| ($v : $t))
+    for at? in [false, true] do
+      let name := mkIdent ((if at? then `readBytesAt_put else `readBytes_put) ++ c.ctor.getId)
+      let unfold : Array Ident := #[mkIdent (if at? then `readBytesAt else `readBytes),
+        if at? then writesAt else writes, applyId, mkIdent ``LeanSVM.Writes.put, mkIdent ``LeanSVM.Writes.nil,
+        mkIdent ``LeanSVM.Verify.TypedRecord.applyWordsBytes_cons,
+        mkIdent ``LeanSVM.Verify.TypedRecord.applyWordsBytes_nil, mkIdent `UInt64.reduceToNat] ++ offsets
+      let lemmas : Array (TSyntax ``Lean.Parser.Tactic.simpLemma) ← unfold.mapM fun u =>
+        `(Lean.Parser.Tactic.simpLemma| $u:ident)
+      -- one proof for each field of the record
+      let proofs : Array Term ← fields.mapM fun f => do
+        let new := c.args.any (·.name.getId == f.name.getId)
+        if f.width == 32 && new then
+          let words ← (#[0, 8, 16, 24] : Array Nat).mapM fun k => do
+            let read ← readProof at? 8 (f.off + k) c.words
+            `(by
+              show byteArrayReadU64 _ $(← position at? (f.off + k)) = _
+              $read:tactic)
+          let w0 := words[0]!; let w1 := words[1]!; let w2 := words[2]!; let w3 := words[3]!
+          `(LeanSVM.Verify.TypedRecord.pubkey_of_words $w0 $w1 $w2 $w3)
+        else
+          let read ← readProof at? f.width f.off c.words
+          if new && f.width < 8 then
+            let inj := mkIdent (Name.str (Name.mkSimple f.ty.toString) "toBitVec_inj" |>.str "mp")
+            `(by
+              $generalizeMarker:tactic
+              $read:tactic
+              record_bits $inj)
+          else `(by $read:tactic)
+      -- at a run-time offset, no position wraps
+      let wraps : Array (TSyntax `tactic) ← if at? then pure #[← `(tactic|
+          try simp (disch := decide) only [LeanSVM.Verify.TypedRecord.toNat_at (size := $szLit) h' $hn,
+            UInt64.reduceToNat])]
+        else pure #[]
+      let close : TSyntax `tactic ← if proofs.size == 1 then `(tactic| (rw [$(mkIdent `mk.injEq):ident]; exact $(proofs[0]!)))
+        else `(tactic| (rw [$(mkIdent `mk.injEq):ident]; exact ⟨$proofs,*⟩))
+      let proof ← `(tacticSeq|
+        have h' : $(← if at? then `(($base).toNat + $szLit) else pure szLit) ≤ ($data).size := $h
+        simp only [$lemmas,*]
+        $[$(wraps.push close):tactic]*)
+      if at? then
+        elabCommand (← `(command| theorem $name ($data : ByteArray) ($base : UInt64) $binders*
+          ($h : ($base).toNat + $szLit ≤ ($data).size) ($hn : ($data).size < 2 ^ 64) :
+          $(mkIdent `readBytesAt) ($apw $data ($writesAt $base $value .nil).words) $base =
+            $applyId $value ($(mkIdent `readBytesAt) $data $base) := by $proof))
+      else
+        elabCommand (← `(command| theorem $name ($data : ByteArray) $binders* ($h : $szLit ≤ ($data).size) :
+          $(mkIdent `readBytes) ($apw $data ($writes $value .nil).words) =
+            $applyId $value ($(mkIdent `readBytes) $data) := by $proof))
+  let alts ← cases.mapM fun c => do
+    let vars : Array Term := c.args.map fun f => ⟨(var f).raw⟩
+    `($(mkIdent (`Put ++ c.ctor.getId)) $vars*)
+  let rhs ← cases.mapM fun c => do
+    let vars : Array Term := c.args.map fun f => ⟨(var f).raw⟩
+    `($(mkIdent (`readBytes_put ++ c.ctor.getId)) $data $vars* $h)
+  let rhsAt ← cases.mapM fun c => do
+    let vars : Array Term := c.args.map fun f => ⟨(var f).raw⟩
+    `($(mkIdent (`readBytesAt_put ++ c.ctor.getId)) $data $base $vars* $h $hn)
+  elabCommand (← `(command| theorem $(mkIdent `readBytes_put) ($data : ByteArray) ($p : $put)
+      ($h : $szLit ≤ ($data).size) :
+      $(mkIdent `readBytes) ($apw $data ($writes $p .nil).words) = $applyId $p ($(mkIdent `readBytes) $data) :=
+    match $p:ident with $[| $alts => $rhs]*))
+  elabCommand (← `(command| theorem $(mkIdent `readBytesAt_putAt) ($data : ByteArray) ($base : UInt64) ($p : $put)
+      ($h : ($base).toNat + $szLit ≤ ($data).size) ($hn : ($data).size < 2 ^ 64) :
+      $(mkIdent `readBytesAt) ($apw $data ($writesAt $base $p .nil).words) $base =
+        $applyId $p ($(mkIdent `readBytesAt) $data $base) :=
+    match $p:ident with $[| $alts => $rhsAt]*))
+  elabCommand (← `(command| theorem $(mkIdent `readBytes_set) ($data : ByteArray) ($ps : List $put)
+      ($h : $szLit ≤ ($data).size) :
+      $(mkIdent `readBytes) ($apw $data ($set $ps).words) =
+        ($ps).foldl (fun r q => $applyId q r) ($(mkIdent `readBytes) $data) := by
+    induction $ps:ident generalizing $data:ident with
+    | nil => rfl
+    | cons q rest ih =>
+      simp only [$set:ident, List.foldl_cons]
+      rw [$(mkIdent `writes_words):ident, $apwAppend:ident, ih _ (by rw [$apwSize:ident]; exact $h),
+        $(mkIdent `readBytes_put):ident $data q $h]))
+  elabCommand (← `(command| theorem $(mkIdent `readBytesAt_setAt) ($data : ByteArray) ($base : UInt64)
+      ($ps : List $put) ($h : ($base).toNat + $szLit ≤ ($data).size) ($hn : ($data).size < 2 ^ 64) :
+      $(mkIdent `readBytesAt) ($apw $data ($setAt $base $ps).words) $base =
+        ($ps).foldl (fun r q => $applyId q r) ($(mkIdent `readBytesAt) $data $base) := by
+    induction $ps:ident generalizing $data:ident with
+    | nil => rfl
+    | cons q rest ih =>
+      simp only [$setAt:ident, List.foldl_cons]
+      rw [$(mkIdent `writesAt_words):ident, $apwAppend:ident,
+        ih _ (by rw [$apwSize:ident]; exact $h) (by rw [$apwSize:ident]; exact $hn),
+        $(mkIdent `readBytesAt_putAt):ident $data $base q $h $hn]))
 
 @[command_elab svmRecordCmd] def elabSvmRecord : CommandElab := fun stx => do
   let record : Ident := ⟨stx[2]⟩
@@ -197,9 +392,22 @@ def emitWriters (record : Ident) (cases : Array PutCase) : CommandElabM Unit := 
           | o => o
         minSize := $size, exactSize := some $size
         tag := some (0, $(lit v)), errTag := $err }))
+    let ι := mkIdent `ι; let i := mkIdent `i; let x := mkIdent `x; let h := mkIdent `h
+    elabCommand (← `(command| theorem $(mkIdent `account_sat) {$ι : Type} {$base : LeanSVM.Verify.VerifiedHandler.AccountSpec $ι}
+      {$x : LeanSVM.Verify.Query.Inputs $ι} {$i : $ι} ($h : ($(mkIdent `account) $base).Sat $x $i) :
+      $size ≤ (($x).acct $i).data.size ∧ UInt64.ofNat (($x).acct $i).data.size = $size ∧
+        byteArrayReadU32 (($x).acct $i).data 0 = $(mkIdent `marker) ∧
+        (($base).owner = .any → (($x).acct $i).owner = ($x).pid) := by
+      refine ⟨($h).minSize_le, ($h).exactSize _ rfl, ($h).tag 0 _ rfl, fun anyOwner => ?_⟩
+      have o := ($h).owner
+      simp only [$(mkIdent `account):ident, anyOwner] at o
+      exact o))
+  emitReadBytesAt record fields
   emitReaders fields
   let word0 ← marker.mapM fun v => `(($(lit v) : UInt32).toUInt64)
-  emitWriters record (← putCases word0 fields)
+  let cases ← putCases word0 fields
+  emitWriters record cases
+  emitWriteTheorems record (fields.foldl (fun n f => max n (f.off + f.width)) 0) marker fields cases
   elabCommand (← `(command| end $record))
 
 end TypedRecord
