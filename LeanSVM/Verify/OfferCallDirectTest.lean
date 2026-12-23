@@ -16,22 +16,9 @@ open LeanSVM.Verify.OfferCall.Example LeanSVM.Verify.OfferCall.Rep
 open LeanSVM.Verify.OfferCall.ProofTest (inside_one)
 open LeanSVM.Verify.PassedWalk (View)
 
-/-- Nothing is asked. -/
-def asks : Asks 5 0 0 Read Asset UInt64 UInt64 Unit Unit UInt64 Unit where
-  start _ _ := 0                 -- carried: what the user has to pay so far
-  look spent _ _ _ _ _ := Scalar.pure spent
-  offer _ _ _ _ _ _ := Scalar.pure ()
-  offerWords _ := .nil
-  headSize := 0
-  offerSize := 0
-  head _ _ _ := .nil
-  program := 2
-  accounts := []
-  answerSpecs := []
-  answer _ := return ()
-  answers := 3
-  answerFirst := 0
-  record := pure ()
+def asks : Asks 5 0 0 Read Asset UInt64 UInt64 Unit Unit UInt64 Unit :=
+  .nobody (fun _ _ => 0)         -- carried: what the user has to pay so far
+    (fun spent _ _ _ _ _ => Scalar.pure spent)
 
 def perAsset : PerAnswer 56 16 UInt64 UInt64 UInt64 Unit Unit UInt64 Bought where
   row := View.u64 8              -- the price of one unit

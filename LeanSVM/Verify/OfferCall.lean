@@ -42,7 +42,7 @@ structure Reads (n : Nat) (len : UInt64) (lr lm ll : Nat) (α M P L : Type) wher
   distinct : List (Fin n × Fin n)          -- must list the two table accounts
   read : Query (Fin n) len.toNat α
   market : AccountSpec (Option (Fin n))    -- every passed market
-  backRefs : List (UInt64 × Fin n) := []   -- the 32 bytes at this offset of a market are that key
+  backRefs : List (UInt64 × Fin n)         -- the 32 bytes at this offset of a market are that key
   taker : Table n                          -- `accId` of this table is where a market holds its id
   maker : Table n
   row : View lm M                          -- of a market
@@ -53,8 +53,8 @@ structure Reads (n : Nat) (len : UInt64) (lr lm ll : Nat) (α M P L : Type) wher
   /-- How many markets may be passed, traded or only looked at, at most 16. With `takerAll` and `makerAll` all markets
   in which either side holds a position must be passed, so two full tables of 8 need 16. -/
   max : Nat
-  takerAll : Bool := true                  -- every used record of the table must be of a passed market
-  makerAll : Bool := true
+  takerAll : Bool                          -- every used record of the table must be of a passed market
+  makerAll : Bool
   err : UInt64 := Err.invalidArgument      -- wrong count, order or key, or no free record
 
 /-- What is asked. `σ` is what is carried from market to market (in the compiled form, at most 12 words). -/
@@ -73,6 +73,24 @@ structure Asks (n : Nat) (len : UInt64) (la : Nat) (α M P L A γ σ o : Type) w
   answers : Fin n                           -- the account that holds the answer records
   answerFirst : Nat                         -- answer record `j` starts at `answerFirst + j * la`
   record : View la A
+
+/-- Nothing is asked and no one is called. -/
+@[reducible] def Asks.nobody {n : Nat} [NeZero n] {len : UInt64} {α M P L σ : Type} (start : α → UInt64 → σ)
+    (look : σ → α → L → M → P → P → Scalar σ) : Asks n len 0 α M P L Unit Unit σ Unit where
+  start := start
+  look := look
+  offer _ _ _ _ _ _ := Scalar.pure ()
+  offerWords _ := .nil
+  headSize := 0
+  offerSize := 0
+  head _ _ _ := .nil
+  program := 0
+  accounts := []
+  answerSpecs := []
+  answer _ := return ()
+  answers := 0
+  answerFirst := 0
+  record := pure ()
 
 /-- What is done with each answer. It reads the market and the two positions with its own views: a pass must not load
 words it does not use. -/

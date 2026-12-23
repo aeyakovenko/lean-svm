@@ -552,6 +552,7 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
     refine holds _ _ ?_ (late p lt) (asked.markets p lt notDup)
     exact congrArg (fun e : ChainAcct => e.data.size) acct
   case records =>
+    intro _
     let i := h.asks.answers
     let j := prefixIndex n count i
     have nd : b.nonDup j = true := full i

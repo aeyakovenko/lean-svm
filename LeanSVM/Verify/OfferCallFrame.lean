@@ -78,8 +78,9 @@ structure Fits (room : Nat) : Prop where
   spare : h.asks.offerSize ≤ lr + room
   taker : TableFits h h.reads.taker
   maker : TableFits h h.reads.maker
-  tables : h.reads.taker.acc ≠ h.reads.maker.acc ∧ h.reads.taker.acc ≠ h.asks.answers ∧
-    h.reads.maker.acc ≠ h.asks.answers
+  -- without an answer record (`la = 0`) the answer account is not used
+  tables : h.reads.taker.acc ≠ h.reads.maker.acc ∧
+    (0 < la → h.reads.taker.acc ≠ h.asks.answers ∧ h.reads.maker.acc ≠ h.asks.answers)
   -- the quoter cannot write a table
   notPassed : ∀ a ∈ h.asks.accounts, a.2 = true → a.1 ≠ h.reads.taker.acc ∧ a.1 ≠ h.reads.maker.acc
   market : h.reads.market.writable = true ∧ h.reads.market.owner = .program ∧ lm ≤ h.reads.market.minSize.toNat ∧
@@ -277,7 +278,7 @@ structure Rep (room : Nat) (y : Query.Inputs (Fin n)) (base s : SvmState) (a : �
   -- what a market holds now keeps its size and its id
   kept : ∀ e ∈ C.x.rest, (marketNow d e).size = e.acct.data.size ∧
     byteArrayReadU64 (marketNow d e) h.reads.taker.accId.toNat = h.idOf e
-  records : Window s (C.b.dataPtr (C.decl h.asks.answers)) (y.acct h.asks.answers).data
+  records : 0 < la → Window s (C.b.dataPtr (C.decl h.asks.answers)) (y.acct h.asks.answers).data
   only : Only h C base s
 
 end

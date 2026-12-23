@@ -461,24 +461,40 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr
     view_run h.reads.leg (ixAt.sub _ _ ixEnd) (Nat.le_of_eq (by
         rw [ByteArray.size_extract]
         omega))
-  have records2 : Window s2 (C.b.dataPtr (C.decl h.asks.answers)) (y.acct h.asks.answers).data := by
-    refine window_same rep.records fun x hx => ?_
+  have records2 : 0 < la → Window s2 (C.b.dataPtr (C.decl h.asks.answers)) (y.acct h.asks.answers).data := by
+    intro some
+    refine window_same (rep.records some) fun x hx => ?_
     have grown : inSpanNat (C.b.dataPtr (C.decl h.asks.answers))
         ((C.b.acct (C.decl h.asks.answers)).data.size + ABI.maxPermittedDataIncrease.toNat) x :=
       ⟨hx.1, by
           have := hx.2
           omega⟩
     have qT : C.decl h.asks.answers ≠ C.decl h.reads.taker.acc := fun eq =>
-      fits.tables.2.1 (Fin.ext (by
+      (fits.tables.2 some).1 (Fin.ext (by
           have v := congrArg Fin.val eq
           exact v.symm))
     have qM : C.decl h.asks.answers ≠ C.decl h.reads.maker.acc := fun eq =>
-      fits.tables.2.2 (Fin.ext (by
+      (fits.tables.2 some).2 (Fin.ext (by
           have v := congrArg Fin.val eq
           exact v.symm))
     exact (c2.mem x (data_apart C qM quoterFull mFull' grown)).trans
       (c1.mem x (data_apart C qT quoterFull tFull grown))
-  have ansRun := view_run h.asks.record (records2.sub (h.asks.answerFirst + d.used * la) la ansEnd)
+  have answerFit : (C.b.dataPtr (C.decl h.asks.answers)).toNat + (y.acct h.asks.answers).data.size < 2 ^ 64 := by
+    have info := C.b.slot_info quoterFull
+    have := info.1
+    have limit := info.2.1
+    have dataAt : (C.b.dataPtr (C.decl h.asks.answers)).toNat =
+        (C.b.slotPtr (C.decl h.asks.answers).val).toNat + 88 := dataPtr_toNat_of_lt (by omega)
+    have grow : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+    omega
+  have record2 : Window s2 (C.b.dataPtr (C.decl h.asks.answers) + UInt64.ofNat (h.asks.answerFirst + d.used * la))
+      ((y.acct h.asks.answers).data.extract (h.asks.answerFirst + d.used * la)
+        (h.asks.answerFirst + d.used * la + la)) := by
+    rcases Nat.eq_zero_or_pos la with rfl | some
+    · rw [Nat.add_zero, ByteArray.extract_same]
+      exact ⟨UInt64.toNat_lt _, rfl⟩
+    · exact (records2 some).sub _ _ ansEnd
+  have ansRun := view_run h.asks.record record2
     (Nat.le_of_eq (by
         rw [ByteArray.size_extract]
         omega))
@@ -519,7 +535,6 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr
       UInt64.ofNat (h.asks.answerFirst + d.used * la)) la := by
     have low := (PassedWalk.data_bounds (b := C.b) quoterFull).1
     have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-    have fit := records2.fit
     have at' : (C.b.dataPtr (C.decl h.asks.answers) + UInt64.ofNat (h.asks.answerFirst + d.used * la)).toNat =
         (C.b.dataPtr (C.decl h.asks.answers)).toNat + (h.asks.answerFirst + d.used * la) :=
       u64_add_ofNat_toNat_noWrap (by omega)
@@ -914,15 +929,16 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr
         rw [put_zero, read_spared _ _ _ small (fits.marketWords v).2]
         rfl
       · exact rep.kept e he
-    · have qT : C.decl h.asks.answers ≠ C.decl h.reads.taker.acc := fun eq =>
-        fits.tables.2.1 (Fin.ext (by
+    · intro some
+      have qT : C.decl h.asks.answers ≠ C.decl h.reads.taker.acc := fun eq =>
+        (fits.tables.2 some).1 (Fin.ext (by
             have v := congrArg Fin.val eq
             exact v.symm))
       have qM : C.decl h.asks.answers ≠ C.decl h.reads.maker.acc := fun eq =>
-        fits.tables.2.2 (Fin.ext (by
+        (fits.tables.2 some).2 (Fin.ext (by
             have v := congrArg Fin.val eq
             exact v.symm))
-      refine window_same rep.records fun x hx => ?_
+      refine window_same (rep.records some) fun x hx => ?_
       have grown : inSpanNat (C.b.dataPtr (C.decl h.asks.answers))
           ((C.b.acct (C.decl h.asks.answers)).data.size + ABI.maxPermittedDataIncrease.toNat) x :=
         ⟨hx.1, by

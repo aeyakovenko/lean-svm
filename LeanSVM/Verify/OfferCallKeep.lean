@@ -342,9 +342,9 @@ theorem Rep.wrote (R : Rep h C room y base s a g d) (F : Fits h room)
       omega
   · rw [now]
     exact R.kept e mem
-  · exact W.other fixed F.state full (other _ (Ne.symm F.tables.2.1) (Ne.symm F.tables.2.2))
-      (fixed.static.declFull _) R.answerGrown
-      R.records
+  · exact fun some => W.other fixed F.state full
+      (other _ (Ne.symm (F.tables.2 some).1) (Ne.symm (F.tables.2 some).2))
+      (fixed.static.declFull _) R.answerGrown (R.records some)
   · refine ⟨by rw [W.same, R.only.same], fun y high far => (W.mem y (fun at_ => ?_) fun at_ => ?_).trans
       (R.only.mem y high far)⟩
     · have := far j (which.imp_right Or.inl)

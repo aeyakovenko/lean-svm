@@ -46,6 +46,7 @@ def reads : Reads 5 0 56 16 8 Read Asset UInt64 UInt64 where
     Query.check (← Query.same (.owner 3) (.account 2)) Err.illegalOwner
     return ⟨← Query.word 0 0, ← Query.word 1 0, ← Query.word 3 0⟩
   market := { owner := .program, writable := true, minSize := 16 }
+  backRefs := []
   taker := holdings 0
   maker := holdings 1
   row := do return ⟨← View.u64 0, ← View.u64 8⟩    -- the asset's id and the most one order may buy

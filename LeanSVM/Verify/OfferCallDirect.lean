@@ -149,7 +149,7 @@ theorem from_reply {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → U
       sizes := ⟨rfl, rfl⟩
       markets := fun p lt nd => holds _ _ (rep.markets p lt nd)
       kept := fun _ _ => ⟨rfl, rfl⟩
-      records := by
+      records := fun _ => by
         rw [fixed.static.declAcct]
         exact window_kept touch within onStack answers (dataHigh _ (fixed.static.declFull _))
       only := refl t }
