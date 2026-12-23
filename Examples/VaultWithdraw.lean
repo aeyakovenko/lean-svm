@@ -91,7 +91,10 @@ def payAccounts (d : Call) : List (Pubkey × Bool × Bool) :=
   [(d.authority.key, false, true), (d.payee.key, true, false)] ++ d.markets.map fun m => (m.key, false, false)
 
 /-- **A withdrawal that succeeds was allowed, asked Core once for what was owed, and closed the position.** Its rent
-went to the owner, and of all addresses only the position, the owner and the payee can hold something else. -/
+went to the owner, and of all addresses only the position, the owner and the payee can hold something else.
+
+Nothing is promised about what Core does with the money, only what it was asked. `owed` is set to zero before the
+call. -/
 def WithdrawsOnlyIfAllowed : Prop := ∀ d : Call, d.ok →
   Allowed d ∧
   (∃ made, d.calls = [made] ∧
