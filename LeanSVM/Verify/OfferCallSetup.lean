@@ -310,4 +310,178 @@ theorem run_toNat {size : Nat} (le : size ≤ 4096) :
     rw [UInt64.toNat_sub_of_le _ _ le', top, al]
   omega
 
+theorem zeros_at (k i : Nat) : byteArrayRead (zeros k) i = 0 := by
+  unfold byteArrayRead
+  split
+  · exact Array.getElem_replicate ..
+  · rfl
+
+theorem read_zeros {s : SvmState} {p : Ptr} {k : Nat} (fit : p.toNat + k < 2 ^ 64)
+    (zero : ∀ i, i < k → s.mem (p + UInt64.ofNat i) = 0) : readByteArray s p k = zeros k := by
+  have size : (zeros k).size = k := by simp [zeros, ByteArray.size]
+  refine byteArray_ext_of_read_eq (by rw [readByteArray_size, size]) fun i lt => ?_
+  rw [readByteArray_size] at lt
+  rw [byteArrayRead_readByteArray _ _ _ _ lt, zeros_at]
+  exact zero i lt
+
+/-- What the state where the ask loop begins holds on the stack. -/
+structure Framed (s : SvmState) (slot : Fin n → AccountView) (pidPtr ixPtr : Ptr) (count : UInt64) (run : Ptr)
+    (a : α) (time : UInt64) : Prop where
+  pid : s.readU64 (run + 0) = pidPtr
+  answers : s.readU64 (run + 8) = AccountView.dataPtr (slot h.asks.answers)
+  count : s.readU64 (run + 16) = count
+  ix : s.readU64 (run + 40) = ixPtr
+  refs : ∀ j (lt : j < h.reads.backRefs.length),
+    s.readU64 (run + UInt64.ofNat (64 + 8 * j)) = AccountView.keyPtr (slot h.reads.backRefs[j].2)
+  zero : ∀ o k, o + k ≤ stackSize h → (24 ≤ o ∧ o + k ≤ 40) ∨ (48 ≤ o ∧ o + k ≤ 64) ∨ 384 ≤ o →
+    readByteArray s (run + UInt64.ofNat o) k = zeros k
+  read : InMemory.read s (run + 96) = a
+  state : InMemory.read s (run + 192) = h.asks.start a time
+
+omit [InMemory α] [InMemory σ] [InMemory γ] in
+theorem stackSize_ge : 384 ≤ stackSize h ∧ stackSize h % 8 = 0 := by
+  unfold stackSize zeroAt
+  omega
+
+/-- The set-up writes below `run + stackSize h` only, and leaves `Framed`. -/
+theorem framed_start (slot : Fin n → AccountView) (pidPtr ixPtr : Ptr) (count : UInt64) (run : Ptr) (a : α)
+    (time : UInt64) (w : SvmState) {room : Nat} (fits : Fits h room)
+    (top : run.toNat + stackSize h ≤ STACK_MEM_HI.toNat) :
+    let s := loopStart h slot pidPtr ixPtr count run a time w
+    Changes { w with stackSp := run } s (inSpanNat run (stackSize h)) ∧
+      Framed h s slot pidPtr ixPtr count run a time := by
+  intro s
+  have hi : STACK_MEM_HI.toNat = 12884901888 := rfl
+  obtain ⟨big, eight⟩ := stackSize_ge h
+  have le4096 : stackSize h ≤ 4096 := Nat.le_trans (Nat.le_add_right _ _) fits.stack
+  have fit : run.toNat + stackSize h < 2 ^ 64 := by omega
+  have bytesA := fits.read
+  have bytesS := fits.state
+  have refsFew := fits.backRefs
+  have at_ : ∀ o, o ≤ stackSize h → (run + UInt64.ofNat o).toNat = run.toNat + o := fun o le =>
+    u64_add_ofNat_toNat_noWrap (by omega)
+  have on : PassedWalk.OnStack run := by
+    unfold PassedWalk.OnStack
+    omega
+  let w' : SvmState := { w with stackSp := run }
+  let zeroes : Contract.Words := (List.range (stackSize h / 8)).map fun k => (UInt64.ofNat (8 * k), 0)
+  let z := Contract.writeWords run w' zeroes
+  let hdr : Contract.Words := [(0, pidPtr), (8, AccountView.dataPtr (slot h.asks.answers)), (16, count), (40, ixPtr)]
+  let kw := keyWords slot h.reads.backRefs 64
+  let k := Contract.writeWords run z (hdr ++ kw)
+  have sIs : s = InMemory.write (InMemory.write k (run + 96) a) (run + 192) (h.asks.start a time) := rfl
+  have zeroFits : Contract.Fits (stackSize h) zeroes := by
+    intro f m
+    obtain ⟨q, mq, rfl⟩ := List.mem_map.mp m
+    rw [List.mem_range] at mq
+    change (UInt64.ofNat (8 * q)).toNat + 8 ≤ stackSize h
+    rw [UInt64.toNat_ofNat_of_lt' (show 8 * q < 2 ^ 64 by omega)]
+    omega
+  have keysAt : ∀ (refs : List (UInt64 × Fin n)) (from_ : Nat), from_ + 8 * refs.length ≤ 96 → 64 ≤ from_ →
+      ∀ f ∈ keyWords slot refs (UInt64.ofNat from_), 64 ≤ f.1.toNat ∧ f.1.toNat + 8 ≤ 96 := by
+    intro refs
+    induction refs with
+    | nil => intro _ _ _ f m; cases m
+    | cons r rest ih =>
+      intro from_ le lo f m
+      simp only [List.length_cons] at le
+      rcases List.mem_cons.mp m with rfl | m
+      · change 64 ≤ (UInt64.ofNat from_).toNat ∧ (UInt64.ofNat from_).toNat + 8 ≤ 96
+        rw [UInt64.toNat_ofNat_of_lt' (show from_ < 2 ^ 64 by omega)]
+        omega
+      · rw [show UInt64.ofNat from_ + 8 = UInt64.ofNat (from_ + 8) from (UInt64.ofNat_add from_ 8).symm] at m
+        exact ih (from_ + 8) (by omega) (by omega) f m
+  have keysIn := keysAt h.reads.backRefs 64 (by omega) (Nat.le_refl _)
+  have hdrAt : ∀ f ∈ hdr ++ kw, (f.1.toNat + 8 ≤ 24 ∨ 40 ≤ f.1.toNat) ∧ (f.1.toNat + 8 ≤ 48 ∨ 64 ≤ f.1.toNat) ∧
+      f.1.toNat + 8 ≤ 96 := by
+    intro f m
+    rcases List.mem_append.mp m with m | m
+    · simp only [hdr, List.mem_cons, List.not_mem_nil, or_false] at m
+      rcases m with rfl | rfl | rfl | rfl <;> simp
+    · have := keysIn f m
+      omega
+  have hdrFits : Contract.Fits (stackSize h) (hdr ++ kw) := fun f m => by have := hdrAt f m; omega
+  have cz := changes_writes run (stackSize h) fit zeroes zeroFits w'
+  have ck := changes_writes run (stackSize h) fit (hdr ++ kw) hdrFits z
+  -- the two values written by their types
+  have val96 : (run + 96).toNat = run.toNat + 96 := at_ 96 (by omega)
+  have val192 : (run + 192).toNat = run.toNat + 192 := at_ 192 (by omega)
+  have typed : ∀ {τ : Type} [InMemory τ] (o : Nat) (v : τ) (u : SvmState), InMemory.bytes τ ≤ 96 →
+      o + 96 ≤ stackSize h →
+      Changes u (InMemory.write u (run + UInt64.ofNat o) v)
+        (fun x => run.toNat + o ≤ x.toNat ∧ x.toNat < run.toNat + o + InMemory.bytes τ) := by
+    intro τ _ o v u bytes le
+    have val := at_ o (by omega)
+    refine ⟨InMemory.frame _ _ _, fun x out => InMemory.outside _ _ _ _ (by omega) (by omega)⟩
+  have c1 := typed 96 a k bytesA (by omega)
+  have c2 := typed 192 (h.asks.start a time) (InMemory.write k (run + 96) a) bytesS (by omega)
+  change Changes k (InMemory.write k (run + 96) a) _ at c1
+  change Changes (InMemory.write k (run + 96) a) s _ at c2
+  refine ⟨?_, ?_⟩
+  · refine (cz.trans ck).trans ((c1.weaken fun x r => ⟨by omega, by omega⟩).trans
+      (c2.weaken fun x r => ⟨by omega, by omega⟩))
+  -- the words below 96 are as `k` has them
+  have low : ∀ o, o + 8 ≤ 96 → s.readU64 (run + UInt64.ofNat o) = k.readU64 (run + UInt64.ofNat o) := by
+    intro o le
+    have val := at_ o (by omega)
+    refine word_same (by omega) fun x hx => ?_
+    unfold inSpanNat at hx
+    rw [c2.mem x (by omega), c1.mem x (by omega)]
+  obtain ⟨keyWord, keyKept, -⟩ := PassedWalk.saveKeys_ok on slot h.reads.backRefs 64
+    (Contract.writeWords run z hdr) k (by omega) (by omega) (by
+      rw [saveKeys_run]
+      change _ = SvmStep.ok () (Contract.writeWords run z (hdr ++ kw))
+      rw [writeWords_append]
+      rfl)
+  have hdrWord : ∀ o, o + 8 ≤ 64 → s.readU64 (run + UInt64.ofNat o) =
+      (Contract.writeWords run z hdr).readU64 (run + UInt64.ofNat o) := fun o le =>
+    (low o (by omega)).trans (keyKept o le)
+  have e0 : (0 : UInt64) = UInt64.ofNat 0 := rfl
+  have e8 : (8 : UInt64) = UInt64.ofNat 8 := rfl
+  have e16 : (16 : UInt64) = UInt64.ofNat 16 := rfl
+  have e40 : (40 : UInt64) = UInt64.ofNat 40 := rfl
+  refine ⟨?_, ?_, ?_, ?_, fun j lt => ?_, fun o m le free => ?_, ?_, ?_⟩
+  · rw [e0, hdrWord 0 (by omega)]
+    simp only [hdr, Contract.writeWords, e0, e8, e16, e40]
+    rw [on.other _ _ (by omega) (by omega) (by omega), on.other _ _ (by omega) (by omega) (by omega),
+      on.other _ _ (by omega) (by omega) (by omega), SvmState.readU64_writeU64_same]
+  · rw [e8, hdrWord 8 (by omega)]
+    simp only [hdr, Contract.writeWords, e0, e8, e16, e40]
+    rw [on.other _ _ (by omega) (by omega) (by omega), on.other _ _ (by omega) (by omega) (by omega),
+      SvmState.readU64_writeU64_same]
+  · rw [e16, hdrWord 16 (by omega)]
+    simp only [hdr, Contract.writeWords, e0, e8, e16, e40]
+    rw [on.other _ _ (by omega) (by omega) (by omega), SvmState.readU64_writeU64_same]
+  · rw [e40, hdrWord 40 (by omega)]
+    simp only [hdr, Contract.writeWords, e0, e8, e16, e40]
+    rw [SvmState.readU64_writeU64_same]
+  · rw [low _ (by omega)]
+    exact keyWord j lt
+  · have val := at_ o (by omega)
+    refine read_zeros (by omega) fun i lt => ?_
+    have whole : run + UInt64.ofNat o + UInt64.ofNat i = run + UInt64.ofNat (o + i) := by
+      rw [UInt64.add_assoc, ← UInt64.ofNat_add]
+    rw [whole]
+    have vi := at_ (o + i) (by omega)
+    rw [c2.mem _ (by omega), c1.mem _ (by omega)]
+    have base : Window w' run (readByteArray w' run (stackSize h)) := window_self _ _ _ fit
+    have size : (readByteArray w' run (stackSize h)).size = stackSize h := readByteArray_size ..
+    have zWindow : Window z run (applyWordsBytes (readByteArray w' run (stackSize h)) zeroes) := by
+      refine ⟨by rw [applyWordsBytes_size, size]; exact fit, ?_⟩
+      rw [applyWordsBytes_size]
+      exact DslCreateRecord.writeWords_read zeroes w' _ base.fit (by rw [size]; exact zeroFits) base.held
+    have kWindow : Window k run (applyWordsBytes (applyWordsBytes (readByteArray w' run (stackSize h)) zeroes)
+        (hdr ++ kw)) := by
+      refine ⟨by rw [applyWordsBytes_size, applyWordsBytes_size, size]; exact fit, ?_⟩
+      rw [applyWordsBytes_size]
+      exact DslCreateRecord.writeWords_read (hdr ++ kw) z _ zWindow.fit
+        (by rw [applyWordsBytes_size, size]; exact hdrFits) zWindow.held
+    rw [kWindow.byte (o + i) (by rw [applyWordsBytes_size, applyWordsBytes_size, size]; omega),
+      TypedRecord.read8_miss _ _ _ (fun f m => by have := hdrAt f m; omega)]
+    exact zeros_bytes _ (stackSize h / 8) (by rw [size]; omega) (by rw [size]; omega) _ (by omega)
+  · refine (InMemory.read_local _ (InMemory.write k (run + 96) a) _ (by omega) fun x lo hi' => ?_).trans
+      (InMemory.read_write _ _ _ (by omega))
+    exact c2.mem x (by omega)
+  · exact InMemory.read_write _ _ _ (by omega)
+
 end LeanSVM.Verify.OfferCall.Rep
