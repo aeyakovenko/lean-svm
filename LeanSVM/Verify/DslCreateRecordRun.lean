@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslCreateRecordCpi
+import LeanSVM.Verify.DslCreateRecordCalls
 import LeanSVM.Verify.TypedCpi
 import LeanSVM.Verify.SymExec
 
@@ -87,8 +88,9 @@ structure CreateRecordPost (s t : SvmState) (sysAcc payerAcc pdaAcc : AccountVie
   zeroed : ∀ x, inSpanNat (dataPtr pdaAcc) space.toNat x → t.mem x = 0
   frame : ∀ x : Ptr, STACK_MEM_HI.toNat ≤ x.toNat → ¬ createFootprint payerAcc pdaAcc space x →
     t.mem x = s.mem x
+  calls : OnlySystemCalls s t
 
-private theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNested progId hCpi)
+theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNested progId hCpi)
     {s t : SvmState} {sysAcc payerAcc pdaAcc : AccountView} {ownerKey : Ptr} {lamports : UInt64}
     (hHand : s.cpiHandler = hCpi)
     (hLo : 200 ≤ s.stackSp.toNat) (hHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -218,7 +220,7 @@ theorem allocateRecord_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
       exact (B.frame x hx' (d x hx).2.1).trans (A.frame x hx' (d x hx).1 (d x hx).2.2)
   refine ⟨hSysId, hPW, hTW, hDist, B.handler.trans (A.handler.trans h1),
     B.caller.trans (A.caller.trans c1), ?_, ?_, hFund, hOv, A.spaceLe, ?_, ?_, ?_,
-    B.owner.trans (key3 _ L.ownerSafe), fun x hx => ?_, fun x hx hN => ?_⟩
+    B.owner.trans (key3 _ L.ownerSafe), fun x hx => ?_, fun x hx hN => ?_, ?_⟩
   · refine (readU64_eq_of_memEqRange (by omega) fun x hx => ?_).trans A.wasEmpty
     unfold inSpan at hx
     refine (f1 x (by omega) ?_ ?_).symm
@@ -255,6 +257,10 @@ theorem allocateRecord_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
     simp only [not_or] at hN
     exact (B.frame x hx hN.2.2.2.1).trans ((A.frame x hx hN.2.2.1 hN.2.2.2.2).trans
       (f1 x hx hN.1 hN.2.1))
+  · exact ((fundRecord_calls ⟨by omega, hRoom.2⟩ L.system hSysId hTop).trans
+      (cpiExecAllocate_calls ⟨by omega, by omega⟩ L.system ((key1 _ L.systemSafe).trans hSysId) hAlloc)).trans
+      (cpiExecAssign_calls ⟨by omega, by omega⟩ L.system ((key3 _ L.systemSafe).trans hSysId)
+        ⟨L.ownerSafe.lo, Nat.le_of_lt L.ownerSafe.noWrap⟩ hAssign)
 
 end LeanSVM.Verify.DslCreateRecord
 
