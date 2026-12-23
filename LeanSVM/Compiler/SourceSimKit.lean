@@ -33,11 +33,11 @@ def SlicesAccount (s : SvmState) (p : UInt64) : Nat → Prop
 
 /-- State-level account-memory confinement for any `loadOps` primitive step, and for the bytes
     a `sol_set_return_data` or `sol_sha256` call reads. -/
-def SafeMonoState (s : MonoState) : Prop :=
+def SafeMonoStateW (W : MonoState → Ptr → Nat → Prop) (s : MonoState) : Prop :=
   (∀ dst fn args body env k mc w addr,
     s = .running (.letBind dst (.app fn args) body) env k mc →
     loadOps.lookup fn = some w → args.head?.bind (evalAtom env) = some (.scalar addr) →
-    BytesInAccountMem addr (memSizeNat w)) ∧
+    BytesInAccountMem addr (memSizeNat w) ∨ W s addr (memSizeNat w)) ∧
   (∀ dst args body env k mc xs a,
     s = .running (.letBind dst (.externCall "sol_set_return_data" args) body) env k mc →
     evalAtoms env args = some xs → sysArgs xs = some a → a.2.1 ≤ MAX_RETURN_DATA → a.2.1 ≠ 0 →
@@ -47,14 +47,21 @@ def SafeMonoState (s : MonoState) : Prop :=
     evalAtoms env args = some [.scalar p, .scalar n, .scalar out] →
     SlicesAccount { mem := mc.mem } p n.toNat)
 
+/-- The stack window of programs without stack loads: empty. -/
+abbrev noWindow : MonoState → Ptr → Nat → Prop := fun _ _ _ => False
+
+/-- Loads read account memory only. -/
+abbrev SafeMonoState (s : MonoState) : Prop := SafeMonoStateW noWindow s
+
 /-- Computable syntactic check: does the head of `c` carry a `SafeMonoState` obligation? -/
 def codeIsLoad : MonoCode → Bool
   | .letBind _ (.app fn _) _ => (loadOps.lookup fn).isSome
   | .letBind _ (.externCall sym _) _ => sym == "sol_set_return_data" || sym == "sol_sha256"
   | _ => false
 
-theorem safe_not_load {c : MonoCode} {e : MonoEnv} {k : List MonoFrame} {mc : MonoMach}
-    (h : codeIsLoad c = false) : SafeMonoState (.running c e k mc) := by
+theorem safe_not_load {W : MonoState → Ptr → Nat → Prop} {c : MonoCode} {e : MonoEnv}
+    {k : List MonoFrame} {mc : MonoMach}
+    (h : codeIsLoad c = false) : SafeMonoStateW W (.running c e k mc) := by
   refine ⟨fun _ _ _ _ _ _ _ _ _ hm hLk _ => ?_, fun _ _ _ _ _ _ _ _ hm _ _ _ _ => ?_,
     fun _ _ _ _ _ _ _ _ _ hm _ => ?_⟩
   · cases (MonoState.running.inj hm).1
@@ -64,10 +71,10 @@ theorem safe_not_load {c : MonoCode} {e : MonoEnv} {k : List MonoFrame} {mc : Mo
   · cases (MonoState.running.inj hm).1
     simp only [codeIsLoad, beq_self_eq_true, Bool.or_true, Bool.true_eq_false] at h
 
-theorem safe_load8 {dst vp vs : MonoVar} {body : MonoCode}
+theorem safe_load8 {W : MonoState → Ptr → Nat → Prop} {dst vp vs : MonoVar} {body : MonoCode}
     {e : MonoEnv} {k : List MonoFrame} {mc : MonoMach} {addr : UInt64}
     (hP : e.vars vp = some (.scalar addr)) (hAcc : BytesInAccountMem addr 8) :
-    SafeMonoState (.running (.letBind dst (.app `LeanSVM.rawLoadU64 [.var vp, .var vs]) body) e k mc) := by
+    SafeMonoStateW W (.running (.letBind dst (.app `LeanSVM.rawLoadU64 [.var vp, .var vs]) body) e k mc) := by
   refine ⟨?_, (fun _ _ _ _ _ _ _ _ hm _ _ _ _ => by cases (MonoState.running.inj hm).1),
     (fun _ _ _ _ _ _ _ _ _ hm _ => by cases (MonoState.running.inj hm).1)⟩
   intro _ _ _ _ _ _ _ w addr' hm hLk hArg
@@ -77,33 +84,38 @@ theorem safe_load8 {dst vp vs : MonoVar} {body : MonoCode}
   cases hLk
   simp only [List.head?_cons, Option.bind_some, evalAtom, hP, Option.some.injEq,
     MonoVal.scalar.injEq] at hArg
-  exact hArg ▸ hAcc
+  exact .inl (hArg ▸ hAcc)
 
-theorem safe_halted (y : Output) : SafeMonoState (.halted y) :=
+theorem safe_halted {W : MonoState → Ptr → Nat → Prop} (y : Output) : SafeMonoStateW W (.halted y) :=
   ⟨fun _ _ _ _ _ _ _ _ _ h => (nomatch h), fun _ _ _ _ _ _ _ _ h => (nomatch h),
     fun _ _ _ _ _ _ _ _ _ h => nomatch h⟩
 
 /-- Composable deterministic `MonoStep` path where every visited running state satisfies
-    `SafeMonoState`. Supports `trans` for recursive/looping helper calls. -/
-inductive SafePath (m : MonoProgram) (ro : MonoRodata) : MonoState → MonoState → Prop where
-  | refl (s) : SafePath m ro s s
-  | cons {a b c} : SafeMonoState a → MonoStep m ro a b → SafePath m ro b c → SafePath m ro a c
+    `SafeMonoStateW W`. Supports `trans` for recursive/looping helper calls. -/
+inductive SafePathW (W : MonoState → Ptr → Nat → Prop) (m : MonoProgram) (ro : MonoRodata) :
+    MonoState → MonoState → Prop where
+  | refl (s) : SafePathW W m ro s s
+  | cons {a b c} : SafeMonoStateW W a → MonoStep m ro a b → SafePathW W m ro b c → SafePathW W m ro a c
 
-theorem SafePath.trans {m : MonoProgram} {ro : MonoRodata} {a b c : MonoState}
-    (p : SafePath m ro a b) (q : SafePath m ro b c) : SafePath m ro a c := by
+/-- The path of programs whose loads all read account memory. -/
+abbrev SafePath (m : MonoProgram) (ro : MonoRodata) : MonoState → MonoState → Prop :=
+  SafePathW noWindow m ro
+
+theorem SafePathW.trans {W : MonoState → Ptr → Nat → Prop} {m : MonoProgram} {ro : MonoRodata}
+    {a b c : MonoState} (p : SafePathW W m ro a b) (q : SafePathW W m ro b c) : SafePathW W m ro a c := by
   induction p with
   | refl => exact q
   | cons ha hab _ ih => exact .cons ha hab (ih q)
 
-theorem SafePath.toStar {m : MonoProgram} {ro : MonoRodata} {a b : MonoState}
-    (p : SafePath m ro a b) : MonoStepStar m ro a b := by
+theorem SafePathW.toStar {W : MonoState → Ptr → Nat → Prop} {m : MonoProgram} {ro : MonoRodata}
+    {a b : MonoState} (p : SafePathW W m ro a b) : MonoStepStar m ro a b := by
   induction p with
   | refl s => exact .refl s
   | cons _ hab _ ih => exact .step hab ih
 
-theorem SafePath.all_safe {m : MonoProgram} {ro : MonoRodata} {a b : MonoState}
-    (p : SafePath m ro a b) (hHalt : ∀ s', ¬ MonoStep m ro b s') (hb : SafeMonoState b) :
-    ∀ st, MonoStepStar m ro a st → SafeMonoState st := by
+theorem SafePathW.all_safe {W : MonoState → Ptr → Nat → Prop} {m : MonoProgram} {ro : MonoRodata}
+    {a b : MonoState} (p : SafePathW W m ro a b) (hHalt : ∀ s', ¬ MonoStep m ro b s')
+    (hb : SafeMonoStateW W b) : ∀ st, MonoStepStar m ro a st → SafeMonoStateW W st := by
   induction p with
   | refl s =>
     intro st hst
@@ -287,7 +299,7 @@ theorem namedFrontendTcb_of_allocFree_noExtern (c : FullCursorReplayCertificate)
       have hSafe := (hPath x hRic.ptrEq).all_safe
         (fun _ h => nomatch h) (safe_halted _) st hst
       refine ⟨fun _ _ dst fn args body env k mc w addr hm hC hLk hArg =>
-          Or.inl (hSafe.1 dst fn args body env k mc w addr (hC ▸ hm) hLk hArg),
+          Or.inl ((hSafe.1 dst fn args body env k mc w addr (hC ▸ hm) hLk hArg).resolve_right id),
         fun n hn dst args body _ _ _ _ _ _ _ hC _ =>
           (no_sha_node_of_check hNoExt n hn dst args body hC).elim⟩
     extraSyscalls := fun h => absurd hNoExtra h

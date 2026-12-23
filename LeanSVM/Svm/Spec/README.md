@@ -89,8 +89,8 @@ declaration-level keep list; proof bodies inside these files are kernel-checked 
 
 | File | Total / Code LOC | Audited Definitions |
 |---|---:|---|
-| [`LeanSVM/Verify/Query.lean`](../../Verify/Query.lean) | 402 / 298 | `Query` declarative read/check/write DSL |
-| [`LeanSVM/Verify/VerifiedHandler.lean`](../../Verify/VerifiedHandler.lean) | 947 / 777 | `AccountSpec`, `VerifiedHandler`, `VerifiedHandler2` declarations |
+| [`LeanSVM/Verify/Query.lean`](../../Verify/Query.lean) | 434 / 315 | `Query` declarative read/check/write DSL |
+| [`LeanSVM/Verify/VerifiedHandler.lean`](../../Verify/VerifiedHandler.lean) | 975 / 795 | `AccountSpec`, `VerifiedHandler`, `VerifiedHandler2` declarations |
 | [`LeanSVM/Verify/VerifiedCpiHandler.lean`](../../Verify/VerifiedCpiHandler.lean) | 1,393 / 1,222 | `VerifiedCpiHandler2`, `VerifiedCloseHandler`, `SplTransferCall`, `splAfter` declarations |
 
 ## 3. Top Theorem Shape

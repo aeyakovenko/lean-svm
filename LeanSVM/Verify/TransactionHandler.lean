@@ -1,0 +1,366 @@
+import LeanSVM.Verify.TransactionStepCpi
+import LeanSVM.Verify.TransactionTrailing
+
+/-!
+# One handler form (`lean-svm#188`)
+
+`k` written accounts, accounts after the declared ones that are only read, the clock read before the checks, any one
+step after the writes (`after`, such as a call), then a log line. An instruction runs in this order: the reads and
+checks, then the writes, then `after`, then the log. So a call sees the new values. `Handler.ran` says what a
+successful instruction did up to `after`, and hands over the states before and after it.
+-/
+set_option autoImplicit false
+
+namespace LeanSVM.Verify
+open LeanSVM LeanSVM.Verify ConstructiveChainAuto HandlerContract TxForward TxCommitFrame
+open LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.CallRecord
+open LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.CpiInvokeAuto
+
+/-- `VerifiedHandlerN`, and a step that runs after the writes and before the event is logged. -/
+structure Handler (k : Nat) (ι : Type) (len : UInt64) (α β : Type) extends VerifiedHandlerN k ι len α β where
+  after : α → UInt64 → β → Query.Cursor ι → SolanaM Unit := fun _ _ _ _ => pure ()
+
+namespace Handler
+
+@[inline, dsl_unroll] def run {k : Nat} {ι α β : Type} {len : UInt64} (h : Handler k ι len α β)
+    (clock : SolanaM UInt64) (p : Query.Cursor ι) : SolanaM Unit := do
+  SolanaM.require (p.ix.len >= len) Err.invalidInstructionData
+  let a ← h.toUpdateN.read.run p
+  let slot ← clock
+  let b ← (h.compute a slot).run
+  emitTargets k h.targets (fun i => h.fields i a slot b) p
+    (h.after a slot b p >>= fun _ => (h.event a slot b).emit)
+
+/-- Parse `n` accounts, read the clock, then run `h` at that slot. Accounts after the `n` can only be read. -/
+@[inline, dsl_unroll] def entry {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (clock : SolanaM UInt64) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit :=
+  withPrefixTrailing n input dupErr fun cur => clock >>= fun now => (h now).run (pure now) cur
+
+/-- What a handler that needs the time of day sees of the clock: the slot, and the unix time in seconds (an `i64`
+    on the chain, such as the publish time of a price). -/
+structure ClockNow where
+  slot : UInt64
+  unixTime : UInt64
+
+/-- `getClockSlot`, keeping the unix time too. -/
+@[inline] def getClockNow : SolanaM ClockNow := do
+  let buf ← stackAlloc 40
+  let rc ← getClock buf
+  SolanaM.require (rc == 0) Err.unsupportedSysvar
+  let slot ← rawLoadU64 buf
+  let unixTime ← rawLoadU64 (buf + 32)
+  pure ⟨slot, unixTime⟩
+
+/-- `entry` for a handler whose checks need the unix time, such as the age of a price. Declare it with
+    `dsl_entry h getClockNow dupErr input`. For theorems, `untimed` turns it into `entry`. -/
+@[inline, dsl_unroll] def entryTimed {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow → Handler k (Fin n) len α β)
+    (clock : SolanaM ClockNow) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) : SolanaM Unit :=
+  withPrefixTrailing n input dupErr fun cur => clock >>= fun now => (h now).run (pure now.slot) cur
+
+private theorem getClockNow_of {s w : SvmState} {v : UInt64} (stack : s.stackSp = STACK_MEM_HI)
+    (run : getClockSlot s = .ok v w) : getClockNow s = .ok ⟨v, s.unixTimestamp⟩ w := by
+  have alloc : stackAlloc 40 s = .ok (STACK_MEM_HI - 40) { s with stackSp := STACK_MEM_HI - 40 } := by
+    rw [DslBoundCpiExt.stackAlloc_ok_ext s 40 (by decide), stack]
+  obtain ⟨t, call, -, -, -, -, time⟩ := (sysGetClock_spec (STACK_MEM_HI - 40)
+    { s with stackSp := STACK_MEM_HI - 40 }).2 (by decide) (by decide) (by decide)
+  have short : getClockSlot s = .ok (t.readU64 (STACK_MEM_HI - 40)) t := by
+    unfold getClockSlot getClock
+    rw [CheckedDispatch.bind_ok alloc, CheckedDispatch.bind_ok call]
+    rfl
+  have long : getClockNow s =
+      .ok ⟨t.readU64 (STACK_MEM_HI - 40), t.readU64 (STACK_MEM_HI - 40 + 32)⟩ t := by
+    unfold getClockNow getClock
+    rw [CheckedDispatch.bind_ok alloc, CheckedDispatch.bind_ok call]
+    rfl
+  rw [short] at run
+  cases run
+  rw [long, time]
+
+/-- Logs are not part of what an instruction leaves on the chain. -/
+theorem commitIxAcctsGo_logs (all : List TxAccMeta) (specs : List SerializedAccSpec) (s : SvmState)
+    (l : List String) (i : Nat) (ms : List TxAccMeta) (ss : List SerializedAccSpec)
+    (acc : Pubkey → Option ChainAcct) :
+    commitIxAcctsGo all specs { s with logs := l } i ms ss acc = commitIxAcctsGo all specs s i ms ss acc := by
+  induction ms generalizing i ss acc with
+  | nil => rfl
+  | cons m rest ih =>
+    cases ss with
+    | nil => rfl
+    | cons spec ss =>
+      simp only [commitIxAcctsGo]
+      exact ih _ _ _
+
+/-- Writing words changes only the memory. -/
+private theorem writeWords_only_mem (p : Ptr) (fs : Contract.Words) (s : SvmState) :
+    Contract.writeWords p s fs = { s with mem := (Contract.writeWords p s fs).mem } := by
+  induction fs generalizing s with
+  | nil => rfl
+  | cons f rest ih => exact ih (s.writeU64 (p + f.1) f.2)
+
+private theorem writeWordsN_only_mem (s : SvmState) : ∀ (k : Nat) (ps : Fin k → Ptr) (fs : Fin k → Contract.Words),
+    writeWordsN k ps fs s = { s with mem := (writeWordsN k ps fs s).mem }
+  | 0, _, _ => rfl
+  | k + 1, ps, fs => by
+    dsimp only [writeWordsN]
+    rw [writeWords_only_mem (ps 0) (fs 0) s]
+    exact writeWordsN_only_mem _ k _ _
+
+variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+
+/-- A successful instruction of a timed handler is one of `entry`, for the handler at the chain's unix time: `ran`,
+    `ran_call` and the other theorems about `entry` apply to it. -/
+theorem untimed {k n : Nat} {len : UInt64} {α β : Type} (h : ClockNow → Handler k (Fin n) len α β)
+    {dupErr : UInt64} {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
+    (ran : RanCalling (entryTimed h getClockNow dupErr) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) :
+    RanCalling (entry (fun slot => h ⟨slot, c.unixTimestamp⟩) getClockSlot dupErr) c ms sg ix pid c' calls := by
+  obtain ⟨st, post, same, stack, now, time, none, caller, privileges, policy, unlinked, run, done, recorded⟩ := ran
+  refine ⟨st, post, same, stack, now, time, none, caller, privileges, policy, unlinked, ?_, done, recorded⟩
+  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
+    have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
+    rwa [TxSlotBundle.specs]
+  have full : ∀ j : Fin n, distinct.slots.nonDup (prefixIndex n count j) = true := fun j => distinct.full _ j.isLt
+  obtain ⟨value, w, clock, -⟩ := fwd_getClockSlot_at_entry st stack
+  unfold entryTimed at run
+  unfold entry
+  rw [withPrefixTrailing_run n dupErr _ distinct.slots valid count full] at run ⊢
+  rw [CheckedDispatch.bind_ok (getClockNow_of stack clock.run), time] at run
+  rw [CheckedDispatch.bind_ok clock.run]
+  exact run
+
+/-- What one successful instruction did. `before` is the state in which `after` started: the writes are in its
+memory and no call has been made. `done` is the state `after` left; only the log line follows. This is for proving
+a new kind of `after`; authors of handlers use `ran_call`, or the theorem for their kind. -/
+theorem ran {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded) {dupErr : UInt64}
+    {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
+    (ran : RanCalling (entry h getClockSlot dupErr) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+      ∃ (v : α) (new : β) (b : TxSlotBundle c ms sg ix pid ms.length) (before done : SvmState),
+        Saw x c ms sg ix pid ∧ (∀ p ∈ (h c.slot).specs, p.2.Sat x p.1) ∧ (h c.slot).read.eval x = .ok v ∧
+        ((h c.slot).compute v c.slot).eval = .ok new ∧
+        (∀ i j, i ≠ j → x.key ((h c.slot).targets i) ≠ x.key ((h c.slot).targets j)) ∧
+        (∀ i, b.nonDup (prefixIndex n count i) = true ∧ b.key (prefixIndex n count i) = x.key i) ∧
+        MemStackOr b.sPre before (dirtyData b (slotsListN k fun i => prefixIndex n count ((h c.slot).targets i))) ∧
+        before.stackSp = STACK_MEM_HI - 40 ∧ before.slot = c.slot ∧ before.cpiCalls = [] ∧
+        CpiPolicyNested pid before.cpiHandler ∧ PinnedUnlinked before.linkedCalleeProgs ∧
+        before.callerProgramId = pubkeyToBytes pid ∧ before.callerSlotPrivileges = b.sPre.callerSlotPrivileges ∧
+        (∀ j : Fin ms.length, ((txAccSpecs c ms sg)[j.val]'((txAccSpecs_length c ms sg).symm ▸ j.isLt)).isDup = false →
+          b.nonDup j = true ∧ b.acct j = c.acctOrEmpty (ms[j.val]).key) ∧
+        Wrote c (commitIx c ms sg before) pid
+          (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)) ∧
+        (h c.slot).after v c.slot new (trailingCursor b (prefixIndex n count) n) before = .ok () done ∧
+        (∀ q, c'.accts q = (commitIx c ms sg done).accts q) ∧ c'.slot = c.slot ∧ calls = done.cpiCalls := by
+  obtain ⟨st, post, same, stack, now, -, none, caller, privileges, policy, unlinked, run, rfl, recorded⟩ := ran
+  obtain ⟨count, distinct⟩ := VerifiedHandler2.prefixTrailing_of_ok dupErr bounds same fits run
+  have valid : ValidSerializedInput st ACC_MEM_LO distinct.slots.specs (UInt64.ofNat ix.size) := by
+    have v := validSerializedInput_of_mem_eq same (serializeTx_valid_input_of_bounds c ms sg ix pid bounds)
+    rwa [TxSlotBundle.specs]
+  have full : ∀ j : Fin n, distinct.slots.nonDup (prefixIndex n count j) = true := fun j => distinct.full _ j.isLt
+  obtain ⟨value, w, clock, rfl⟩ := fwd_getClockSlot_at_entry st stack
+  have shape := getClockSlot_frame clock.run
+  let b := distinct.slots
+  let cursor : Query.Cursor (Fin n) := trailingCursor b (prefixIndex n count) n
+  let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+  have saw : Saw x c ms sg ix pid := by
+    have s := Saw.of_inputs (c := c) (sg := sg) (ix := ix) (pid := pid) count
+    exact ⟨s.keys, s.acct, s.writable, s.signer, s.data, s.program⟩
+  have route : entry h getClockSlot dupErr ACC_MEM_LO st = (h st.slot).run (pure st.slot) cursor w := by
+    unfold entry
+    rw [withPrefixTrailing_run n dupErr _ distinct.slots valid count full]
+    exact CheckedDispatch.bind_ok clock.run
+  rw [route] at run
+  have frame : MemStackOr b.sPre w (fun _ => False) := fun a ha => (clock.mem a ha).trans (congrFun same a)
+  rw [now] at run
+  unfold Handler.run at run
+  obtain ⟨_, s1, enough, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  obtain ⟨check, same1⟩ := (require_ok_iff ..).mp enough
+  rw [same1] at run
+  have long : len.toNat ≤ ix.size := by
+    have le := of_decide_eq_true check
+    rw [ge_iff_le, UInt64.le_iff_toNat_le] at le
+    exact b.ixSlice_len_toNat ▸ le
+  have decodes := decodeTrailing (l := len.toNat) b (prefixIndex n count) full (t := w) frame long n count
+  obtain ⟨v, s2, readRun, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+  rw [(h c.slot).toUpdateN.read.valid decodes (bound x long)] at readRun
+  change Query.result w ((h c.slot).toUpdateN.read.eval x) = .ok v s2 at readRun
+  cases read : (h c.slot).toUpdateN.read.eval x with
+  | error e =>
+    rw [read] at readRun
+    cases readRun
+  | ok a =>
+    rw [read] at readRun
+    cases readRun
+    obtain ⟨slot, s3, pureRun, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+    cases pureRun
+    obtain ⟨new, s4, computeRun, run⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp run
+    rw [Scalar.valid] at computeRun
+    cases computed : ((h c.slot).compute v c.slot).eval with
+    | error e =>
+      rw [computed] at computeRun
+      cases computeRun
+    | ok made =>
+      rw [computed] at computeRun
+      cases computeRun
+      have evaluated : (h c.slot).toUpdateN.eval x c.slot =
+          .ok (fun i => ((h c.slot).fields i v c.slot new).words) :=
+        ((h c.slot).toUpdateN.eval_ok x c.slot _).mpr ⟨long, v, read, new, computed, rfl⟩
+      obtain ⟨apart, each⟩ := safe x c.slot _ evaluated
+      rw [emitTargets_valid] at run
+      have stored := wordStoresN_ok_tail run
+      let idx := fun i => prefixIndex n count ((h c.slot).targets i)
+      let before := writeWordsN k (fun i => b.dataPtr (idx i)) (fun i => ((h c.slot).fields i v c.slot new).words) w
+      change SolanaM.bind ((h c.slot).after v c.slot new cursor) (fun _ => ((h c.slot).event v c.slot new).emit)
+        before = .ok () post at stored
+      obtain ⟨_, done, stepped, logged⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp stored
+      have sameCalls := (KeepsAccounts.log64 _ _ _ _ _ _ _ _ logged).1
+      have acct (i : Fin n) : b.acct (prefixIndex n count i) = x.acct i := rfl
+      have nd : ∀ i, b.nonDup (idx i) = true := fun i => full _
+      have keys : ∀ i j : Fin k, i ≠ j → b.key (idx i) ≠ b.key (idx j) := apart
+      have fit : ∀ i, Contract.Fits (b.acct (idx i)).data.size ((h c.slot).fields i v c.slot new).words :=
+        fun i => (each i).2.2
+      have meta_ := DslPostStage.writeWordsN_metaEq k (fun i => b.dataPtr (idx i))
+        (fun i => ((h c.slot).fields i v c.slot new).words) w
+      have wrote := DslPostStage.writeWordsN_memStackOr (b := b) idx _ w nd fit
+      have bytes := encode_wordsN (s := ⟨pid, ms, sg⟩) (b := b) (post := before) nd keys fit frame rfl
+      have accts := fun q => commitIx_of_encodes bytes q
+      have logs : ∃ l, post = { done with logs := l } := by
+        cases logged
+        exact ⟨_, rfl⟩
+      have agree : ∀ q, (commitIx c ms sg post).accts q = (commitIx c ms sg done).accts q := by
+        obtain ⟨l, rfl⟩ := logs
+        exact fun q => congrFun (commitIxAcctsGo_logs ms (txAccSpecs c ms sg) done l 0 ms _ _) q
+      obtain ⟨sat, _, inner⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
+      refine ⟨count, v, new, b, before, done, saw, sat, inner, computed, apart, fun i => ⟨full i, rfl⟩, ?_, ?_, ?_, ?_,
+        ?_, ?_, ?_, ?_, ?_, ?_, stepped, agree, rfl, ?_⟩
+      · have start : MemStackOr b.sPre w (dirtyData b []) := frame.weaken fun _ none => False.elim none
+        exact DslPostStage.memStackOr_dirty_append start wrote
+      · have only : before = { w with mem := before.mem } := writeWordsN_only_mem w _ _ _
+        rw [only, shape, stack]
+      · have only : before = { w with mem := before.mem } := writeWordsN_only_mem w _ _ _
+        rw [only, shape]
+        exact now
+      · have only : before = { w with mem := before.mem } := writeWordsN_only_mem w _ _ _
+        rw [only, shape]
+        exact none
+      · have only : before = { w with mem := before.mem } := writeWordsN_only_mem w _ _ _
+        rw [only, shape]
+        exact policy
+      · have only : before = { w with mem := before.mem } := writeWordsN_only_mem w _ _ _
+        rw [only, shape]
+        exact unlinked
+      · have only : before = { w with mem := before.mem } := writeWordsN_only_mem w _ _ _
+        rw [only, shape]
+        exact caller
+      · have only : before = { w with mem := before.mem } := writeWordsN_only_mem w _ _ _
+        rw [only, shape]
+        exact privileges
+      · intro j nodup
+        exact ⟨by simp only [b, canonical, nodup, Bool.not_false], rfl⟩
+      · exact Wrote.of_many apart (fun i => saw.writable _ ▸ (each i).1)
+          (fun i => saw.acct _ ▸ saw.program ▸ (each i).2.1) accts rfl
+      · exact recorded.symm.trans sameCalls
+
+/-! ### `after` is one declared call -/
+
+/-- The sizes of a call's instruction and account list fit what it reserves on the stack. -/
+structure WellSized {ι α β : Type} (spec : BoundCpiSpecExt ι α β) : Prop where
+  ixAligned : ((spec.ixReserve + 7) &&& 0xfffffffffffffff8) = spec.ixReserve
+  ixFits : ∀ a slot b, (spec.data a slot b).byteLen ≤ spec.ixReserve.toNat
+  aligned : ((spec.reserve + 7) &&& 0xfffffffffffffff8) = spec.reserve
+  sized : ∀ a slot b, 40 + 72 * (spec.entries a slot b).list.length ≤ spec.reserve.toNat
+  room : ∀ a slot b, STACK_MEM_LO.toNat + spec.ixReserve.toNat +
+    (PdaSpecN.optReserve (spec.signer a slot b)).toNat + spec.reserve.toNat ≤ (STACK_MEM_HI - 40).toNat
+
+/-- A call reads only the declared accounts, so the accounts after them make no difference to it. -/
+private theorem toAfter_trailing {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (a : α) (slot : UInt64) (new : β)
+    (p : Query.Cursor ι) (rest : Query.Trailing) :
+    spec.toAfter a slot new { p with rest := rest } = spec.toAfter a slot new p := by
+  unfold BoundCpiSpecExt.toAfter invokeBoundExt
+  have body : ∀ (ixBuf ixLen : UInt64) (groups count : Ptr) (q : Query.Cursor ι),
+      (stackAlloc spec.reserve >>= fun buf =>
+        let infos := buf + (spec.entries a slot new).infosOff
+        (spec.entries a slot new).emitInfos q infos ((spec.entries a slot new).emitMetas q (buf + 40) (
+          CPI.writeInstruction buf (AccountView.keyPtr (p.slot spec.progSlot)) (buf + 40)
+            (spec.entries a slot new).num ixBuf ixLen >>= fun _ =>
+          sysInvokeSignedC buf infos (spec.entries a slot new).num groups count >>= fun rc =>
+          SolanaM.require (rc == 0) rc))) =
+      invokeSigned spec.reserve (p.slot spec.progSlot) ⟨ixBuf, ixLen⟩
+        (toMetaEntries q (spec.entries a slot new).list) (toAccountViews q (spec.entries a slot new).list)
+        groups count := fun ixBuf ixLen groups count q => invokeBody_eq_invokeSigned _ _ _ _ _ _ _ _
+  simp only [body]
+  rfl
+
+/-- The calls a run made: none, or the declared one with these accounts and data. -/
+def Called {ι α β : Type} (x : Query.Inputs ι) (spec : Option (BoundCpiSpecExt ι α β)) (v : α) (slot : UInt64)
+    (new : β) (calls : List CpiCall) : Prop :=
+  match spec with
+  | none => calls = []
+  | some spec => ∃ made, calls = [made] ∧ made.Is (x.key spec.progSlot)
+      ((spec.entries v slot new).list.map fun e => (x.key e.1, e.2)) (spec.data v slot new).toBytes
+
+/-- The keys the call was passed writable. -/
+def passedTo {ι α β : Type} (x : Query.Inputs ι) (spec : Option (BoundCpiSpecExt ι α β)) (v : α) (slot : UInt64)
+    (new : β) : List Pubkey :=
+  match spec with
+  | none => []
+  | some spec => ((spec.entries v slot new).list.filter fun e => e.2.1).map fun e => x.key e.1
+
+/-- A handler whose `after` is `spec`, made only when `when` holds: the call, and the writes on every account that
+was not passed writable to it. -/
+theorem ran_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
+    {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool} (sized : WellSized spec)
+    (declared : ∀ a slot new p,
+      (h c.slot).after a slot new p = if when_ a slot new then spec.toAfter a slot new p else Pure.pure ())
+    {dupErr : UInt64} {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
+    (success : RanCalling (entry h getClockSlot dupErr) c ms sg ix pid c' calls) (fits : n < 2 ^ 64 := by decide) :
+    ∃ count : n ≤ ms.length,
+      let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
+      ∃ (v : α) (new : β), Saw x c ms sg ix pid ∧ (∀ p ∈ (h c.slot).specs, p.2.Sat x p.1) ∧
+        (h c.slot).read.eval x = .ok v ∧ ((h c.slot).compute v c.slot).eval = .ok new ∧
+        (∀ i j, i ≠ j → x.key ((h c.slot).targets i) ≠ x.key ((h c.slot).targets j)) ∧
+        Called x (if when_ v c.slot new then some spec else none) v c.slot new calls ∧
+        WroteBut c c' pid
+          (List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words))
+          (passedTo x (if when_ v c.slot new then some spec else none) v c.slot new) := by
+  obtain ⟨count, v, new, b, before, done, saw, sat, read, computed, apart, at_, memory, low, _, silent, _, _,
+    _, _, slots, wrote, stepped, agree, slotKept, made⟩ := Handler.ran h safe bound bounds success fits
+  refine ⟨count, v, new, saw, sat, read, computed, apart, ?_⟩
+  rw [declared] at stepped
+  split at stepped
+  · next yes =>
+    simp only [yes, ↓reduceIte, Called, passedTo]
+    have plain : spec.toAfter v c.slot new (Query.slotCursor b (prefixIndex n count)) before = .ok () done := by
+      rw [← toAfter_trailing spec v c.slot new _ ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩]
+      exact stepped
+    have full : ∀ i, b.nonDup (prefixIndex n count i) = true := fun i => (at_ i).1
+    obtain ⟨call, grown, is⟩ := call_of_after full sized.ixAligned (sized.ixFits v c.slot new) sized.aligned
+      (sized.sized v c.slot new) (sized.room v c.slot new) memory low
+      plain
+    have keys : ∀ i, b.key (prefixIndex n count i) =
+        (trailingInputs c ms sg ix pid (prefixIndex n count) n).key i := fun i => (at_ i).2
+    simp only [keys] at is
+    refine ⟨⟨call, by rw [made, grown, silent]; rfl, is⟩, WroteBut.of_agree wrote (fun q free => ?_) slotKept⟩
+    refine (agree q).trans (commitIx_agree bounds (fun j hj key nodup y lo hi => ?_) (fun j hj key nodup => ?_))
+    · have passed : ∀ e ∈ (spec.entries v c.slot new).list, e.2.1 = true → b.key (prefixIndex n count e.1) ≠ q := by
+        intro e listed writable same
+        exact free (List.mem_map.mpr ⟨e, List.mem_filter.mpr ⟨listed, writable⟩, (keys e.1) ▸ same⟩)
+      exact slot_kept full sized.ixAligned (sized.ixFits v c.slot new) sized.aligned (sized.sized v c.slot new)
+        (sized.room v c.slot new) memory low
+        plain passed hj key nodup bounds y lo hi
+    · obtain ⟨own, holds⟩ := slots ⟨j, hj⟩ nodup
+      have header := (b.slot_hdr_info_of_unchanged own (b.hdr_unchanged_of_inDirtyDataSlots memory own)).2.2.1
+      refine header.trans (congrArg (fun a : ChainAcct => UInt64.ofNat a.data.size) (holds.trans ?_))
+      exact congrArg c.acctOrEmpty key
+  · next no =>
+    cases stepped
+    have off : when_ v c.slot new = false := by simpa using no
+    simp only [off, Bool.false_eq_true, ↓reduceIte, Called, passedTo]
+    exact ⟨by rw [made, silent], WroteBut.of_agree wrote (fun q _ => agree q) slotKept⟩
+
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
+
+end Handler
+end LeanSVM.Verify

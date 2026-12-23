@@ -444,7 +444,8 @@ private theorem v1SelfAuth_pre_of {ι : Type}
     exact pda_valid
 
 private theorem sat_prog24 {ι : Type} {x : Query.Inputs ι} {k : ι} {a : ChainAcct}
-    (hWr : x.writable k = true) (hEq : x.acct k = a) (hOwn : a.owner = x.pid) (hSz : a.data.size = 24) :
+    (hWr : x.writable k = true) (hEq : x.acct k = a) (hOwn : a.owner = x.pid) (hSz : a.data.size = 24)
+    (hLam : a.lamports ≠ 0) :
     (configSpec (ι := ι)).Sat x k :=
   AccountSpec.Sat.mk (fun _ => hWr) (fun h => Bool.noConfusion h) (by
       change (x.acct k).owner = x.pid
@@ -454,7 +455,7 @@ private theorem sat_prog24 {ι : Type} {x : Query.Inputs ι} {k : ι} {a : Chain
       change (24 : UInt64) ≤ UInt64.ofNat (x.acct k).data.size
       rw [hEq, hSz]
       decide)
-    (fun _ _ h => nomatch h) (fun _ _ h => nomatch h)
+    (fun _ _ h => nomatch h) (fun _ _ h => nomatch h) (fun _ => hEq ▸ hLam)
 
 private theorem ok_of_succeeded {r : SvmStep Unit} (h : Contract.succeeded r = true) :
     ∃ post, r = .ok () post := by
@@ -549,8 +550,8 @@ private theorem mkPayoutHandler_eval_ok {ι : Type} (cIdx lIdx : ι)
   intro p hp
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
   rcases hp with rfl | rfl
-  · exact sat_prog24 hWr0 hCfg hPid.symm hPf.1.1
-  · exact sat_prog24 hWr1 hLdg hPid.symm hPf.2.1
+  · exact sat_prog24 hWr0 hCfg hPid.symm hPf.1.1 (by decide)
+  · exact sat_prog24 hWr1 hLdg hPid.symm hPf.2.1 (by decide)
 
 private theorem payoutV1_eval_ok (c : Chain) (ms : List TxAccMeta)
     (idx : PayoutAcc → Fin ms.length)

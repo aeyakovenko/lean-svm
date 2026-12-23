@@ -72,6 +72,7 @@ import LeanSVM.Compiler.SourceSimExec
 import LeanSVM.Compiler.SourceSimExecTac
 import LeanSVM.Compiler.FrontendDischarge
 import LeanSVM.Compiler.ReturnDataDischarge
+import LeanSVM.Compiler.ClockDischarge
 import LeanSVM.Compiler.SyscallErrorTrap
 import LeanSVM.Compiler.StrictElfDischarge
 import LeanSVM.Compiler.StrictElfDischargeCursor
@@ -96,6 +97,7 @@ import LeanSVM.SBPF.V3Machine
 import LeanSVM.Svm.Spec
 import LeanSVM.Svm.WitnessKit
 import LeanSVM.Svm.Decl
+import LeanSVM.Svm.AccountsMacro
 import LeanSVM.Svm.DeclExt
 import LeanSVM.Svm.Chain
 import LeanSVM.Svm.ChainCallee

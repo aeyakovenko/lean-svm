@@ -381,6 +381,7 @@ def syscallModel? (fn : Name) : Option (String × Nat × Bool) :=
   else if fn == `LeanSVM.sysSetReturnData then some ("sol_set_return_data", 2, false)
   else if fn == `LeanSVM.sysGetReturnData then some ("sol_get_return_data", 3, true)
   else if fn == `LeanSVM.sysInvokeSignedC then some ("sol_invoke_signed_c", 5, true)
+  else if fn == `LeanSVM.sysCreateProgramAddress then some ("sol_create_program_address", 4, true)
   else if fn == `LeanSVM.sysTryFindProgramAddress then some ("sol_try_find_program_address", 5, true)
   else none
 

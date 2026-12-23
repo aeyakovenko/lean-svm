@@ -27,15 +27,16 @@ theorem setReturnData_ok {p n : UInt64} (s : SvmState) (hLen : n ≤ MAX_RETURN_
   unfold sysSetReturnData
   simp [h1, h2]
 
-theorem exec_setReturnData {m : MonoProgram} {ro : MonoRodata} {e : MonoEnv} {k : MonoKont}
+theorem exec_setReturnData {W : MonoState → Ptr → Nat → Prop} {m : MonoProgram} {ro : MonoRodata}
+    {e : MonoEnv} {k : MonoKont}
     {t : MonoState} {v : MonoVar} {args : List MonoAtom} {body : MonoCode} {s : SvmState}
     {p n : UInt64} (hArgs : evalAtoms e args = some [.scalar p, .scalar n])
     (hAcc : BytesInAccountMem p n.toNat) (hLen : n ≤ MAX_RETURN_DATA) (hNz : n = 0 ∨ p ≠ 0)
-    (next : SafePath m ro (.running body (e.bind v (.scalar 0)) k
+    (next : SafePathW W m ro (.running body (e.bind v (.scalar 0)) k
       (machOf { s with
         returnData := s.readBytes p n.toNat
         returnDataProgramId := s.callerProgramId })) t) :
-    SafePath m ro (.running (.letBind v (.externCall "sol_set_return_data" args) body) e k
+    SafePathW W m ro (.running (.letBind v (.externCall "sol_set_return_data" args) body) e k
       (machOf s)) t := by
   have hCall : solanaSyscallSem.call "sol_set_return_data" (p, n, 0, 0, 0) s.mem s.toMeta =
       some (0, s.mem, ({ s with
@@ -75,14 +76,14 @@ theorem slicesAccount_mem (s : SvmState) (p : UInt64) (n : Nat) :
     simp only [SlicesAccount, ih]
     rfl
 
-theorem exec_sha256 {m : MonoProgram} {ro : MonoRodata} {e : MonoEnv} {k : MonoKont}
+theorem exec_sha256 {W : MonoState → Ptr → Nat → Prop} {m : MonoProgram} {ro : MonoRodata} {e : MonoEnv} {k : MonoKont}
     {t : MonoState} {v : MonoVar} {args : List MonoAtom} {body : MonoCode} {s : SvmState}
     {p n out : UInt64} (hArgs : evalAtoms e args = some [.scalar p, .scalar n, .scalar out])
     (hSl : SlicesAccount s p n.toNat)
     (hv : (out == 0 || (n != 0 && (p == 0 || p.toNat % 8 != 0)) || n > 20000) = false)
-    (next : SafePath m ro (.running body (e.bind v (.scalar 0)) k
+    (next : SafePathW W m ro (.running body (e.bind v (.scalar 0)) k
       (machOf (s.writeBytes out (Sha256.hash (s.readSliceVec p n.toNat))))) t) :
-    SafePath m ro (.running (.letBind v (.externCall "sol_sha256" args) body) e k (machOf s)) t := by
+    SafePathW W m ro (.running (.letBind v (.externCall "sol_sha256" args) body) e k (machOf s)) t := by
   have hOk := sha256_ok s hv
   generalize Sha256.hash (s.readSliceVec p n.toNat) = dg at next hOk
   have hMeta : (s.writeBytes out dg).toMeta = s.toMeta := writeBytes_meta _ _ _

@@ -364,7 +364,8 @@ private theorem splCall_run_fwd_core_selfAuth {ι α β : Type} {c : Chain} {ms 
     (hCallee : TransferCalleeAdmits mid (b.slotPtr (idx spl.tokProg).val)
       (b.slotPtr (idx spl.src).val) (b.slotPtr (idx spl.mint).val)
       (b.slotPtr (idx spl.dst).val) (b.slotPtr (idx spl.src).val)
-      (spl.amount v res) (spl.decimals v)) :
+      (spl.amount v res) (spl.decimals v))
+    (hProg : spl.programs.allows (accKey mid (b.slotPtr (idx spl.tokProg).val)) = true) :
     ∃ post stackUsed, spl.run v res (Query.slotCursor b idx) mid = .ok () post ∧
       SplTransferFwdPost mid post (b.slotPtr (idx spl.src).val) (b.slotPtr (idx spl.dst).val)
         (spl.amount v res) stackUsed := by
@@ -383,7 +384,8 @@ private theorem splCall_run_fwd_core_selfAuth {ι α β : Type} {c : Chain} {ms 
         simp only [SplAuthKind.minStack] at hSpLo
         omega) hSpHi hSrcOwn hDstOwn hSrcLen hDstLen
       hSigMid hCallee
-    exact ⟨post, 376, by simpa [SplTransferCall.run, hAuth, Query.slotCursor] using hRun, hPost⟩
+    exact ⟨post, 376, spl.run_ok_iff.mpr ⟨hProg,
+      by simpa [SplTransferCall.send, hAuth, Query.slotCursor] using hRun⟩, hPost⟩
   | pda auth tag seedAcct bump =>
     rw [hAuth] at hSpLo hPdaOk
     have hAEq : auth = spl.src := by
@@ -409,7 +411,8 @@ private theorem splCall_run_fwd_core_selfAuth {ι α β : Type} {c : Chain} {ms 
         simp only [SplAuthKind.minStack] at hSpLo
         omega) hSpHi hSeedK.1 hSeedK.2 hProgLen
       hSrcOwn hDstOwn hSrcLen hDstLen hDerMid hOffMid hCallee
-    exact ⟨post, 448, by simpa [SplTransferCall.run, hAuth, Query.slotCursor] using hRun, hPost⟩
+    exact ⟨post, 448, spl.run_ok_iff.mpr ⟨hProg,
+      by simpa [SplTransferCall.send, hAuth, Query.slotCursor] using hRun⟩, hPost⟩
 
 /-- Mid-state forward execution of classic SPL Token v1 `spl.run` for self-authority (`auth = src`). -/
 theorem splCall_run_fwd_v1_selfAuth {ι α β : Type} {c : Chain} {ms : List TxAccMeta}
@@ -527,7 +530,7 @@ theorem splCall_run_fwd_v1_selfAuth {ι α β : Type} {c : Chain} {ms : List TxA
       decide) (by
       rw [hPreV1.dstLen]
       decide) hAuthSig hChain.pdaOk
-    (splV1_selfAuth_callee_admits hHand hGeom hPreV1)
+    (splV1_selfAuth_callee_admits hHand hGeom hPreV1) (hPreV1.tokKey ▸ spl.programs.allows_token)
 
 /-- Mid-state forward execution of Token-2022 165B / 170B `ImmutableOwner` ATA
     `CpiEffect.runSplTransfer2022` for self-authority (`auth = src`). -/
@@ -553,7 +556,8 @@ theorem splCall_run_fwd_2022_selfAuth {ι α β : Type} {c : Chain} {ms : List T
     (hChain : SplChainPre2022SelfAuth spl allowKyc (Query.inputs c ms sg ix pid idx) v pid)
     (hBalLe : (spl.amount v res).toNat ≤ (b.acct (idx spl.src)).splAmount.toNat)
     (hNoOv : (b.acct (idx spl.dst)).splAmount.toNat + (spl.amount v res).toNat < 2 ^ 64)
-    (hAuthSig : match spl.auth with | .signer auth => b.key (idx auth) ∈ sg | .pda _ _ _ _ => True) :
+    (hAuthSig : match spl.auth with | .signer auth => b.key (idx auth) ∈ sg | .pda _ _ _ _ => True)
+    (hProg : spl.programs.allows splToken2022ProgId = true := by rfl) :
     ∃ post stackUsed, CpiEffect.runSplTransfer2022 spl allowKyc v res (Query.slotCursor b idx) mid = .ok () post ∧
       SplTransferFwdPost mid post (b.slotPtr (idx spl.src).val) (b.slotPtr (idx spl.dst).val)
         (spl.amount v res) stackUsed := by
@@ -685,6 +689,7 @@ theorem splCall_run_fwd_2022_selfAuth {ι α β : Type} {c : Chain} {ms : List T
     hPre hCaller hPriv hSpLo hSpHi hNd hGeom (hPre22.srcOwn.trans hPre22.tokKey.symm)
     (hPre22.dstOwn.trans hPre22.tokKey.symm) hPre22.srcLayout.len_ge_165 hPre22.dstLayout.len_ge_165
     hAuthSig hChain.pdaOk (token2022_ata170_selfAuth_callee_admits hHand hGeom hPre22)
+    (TokenPrograms.allows_either hProg (Or.inr hPre22.tokKey))
   refine ⟨post, stackUsed, ?_, hPost⟩
   unfold CpiEffect.runSplTransfer2022
   simp only [Query.slotCursor] at hRun ⊢
@@ -717,7 +722,8 @@ theorem splCall_run_fwd_dyn_selfAuth {ι α β : Type} {c : Chain} {ms : List Tx
     (hChain : SplChainPreDynSelfAuth spl allowKyc (Query.inputs c ms sg ix pid idx) v pid)
     (hBalLe : (spl.amount v res).toNat ≤ (b.acct (idx spl.src)).splAmount.toNat)
     (hNoOv : (b.acct (idx spl.dst)).splAmount.toNat + (spl.amount v res).toNat < 2 ^ 64)
-    (hAuthSig : match spl.auth with | .signer auth => b.key (idx auth) ∈ sg | .pda _ _ _ _ => True) :
+    (hAuthSig : match spl.auth with | .signer auth => b.key (idx auth) ∈ sg | .pda _ _ _ _ => True)
+    (hProg : spl.programs.allows splToken2022ProgId = true := by rfl) :
     ∃ post stackUsed, CpiEffect.runSplTransfer2022 spl allowKyc v res (Query.slotCursor b idx) mid = .ok () post ∧
       SplTransferFwdPost mid post (b.slotPtr (idx spl.src).val) (b.slotPtr (idx spl.dst).val)
         (spl.amount v res) stackUsed := by
@@ -760,7 +766,7 @@ theorem splCall_run_fwd_dyn_selfAuth {ι α β : Type} {c : Chain} {ms : List Tx
     exact hRun
   · exact splCall_run_fwd_2022_selfAuth spl allowKyc b idx hAuthSelf hHand hPre hCaller hPriv hOrig
       hTxOk hBaseNone hUnlinked22 hSpLo hSpHi hNd hNodup4 hCleanSrc hCleanDst hCleanMint
-      hSrcWr hDstWr h22 hBalLe hNoOv hAuthSig
+      hSrcWr hDstWr h22 hBalLe hNoOv hAuthSig hProg
 
 
 end LeanSVM.Verify.DslSplSelfAuth

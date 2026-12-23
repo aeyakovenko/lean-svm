@@ -265,7 +265,7 @@ private theorem checkAllocFrontier_parts {layout : FrameLayoutCert} {fcert : All
     (∀ (i : Nat) n nf, ctx.cert.nodes[i]? = some n → fcert.nodes[i]? = some nf →
       checkNodeFrontier layout fcert (LowerRegFacts.computeRegFacts ctx.target) ctx i n nf = true) :=
   checkAllocFrontierWith_parts h
-private theorem reachable_frontier_inv_with {rf : LowerRegFacts.RegFactsCert}
+theorem reachable_frontier_inv_with {rf : LowerRegFacts.RegFactsCert}
     {layout : FrameLayoutCert} {fcert : AllocFrontierCert}
     {ctx : LowerCtx} {x : Input} {nid : Nat} {rk : List Nat} {ms : MonoState}
     (hCert : checkAllocFrontierWith rf layout fcert ctx = true) (hr : ReachableAllocNode ctx x nid rk ms) :

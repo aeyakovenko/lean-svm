@@ -70,17 +70,17 @@ def loggedWithdraw : VerifiedHandlerEv (Fin 2) 8 (UInt64 × UInt64) (UInt64 × U
 
 @[inline] def silentDepositUnrolled (a0 a1 : AccountView) (ix : ByteSlice) (pid : Ptr) : SolanaM Unit :=
   unroll_handler [silentDeposit, vaultSpec, authSpec]
-    (silentDeposit.run noClock ⟨slot2 a0 a1, ix, pid⟩)
+    (silentDeposit.run noClock (Query.Cursor.fixed (slot2 a0 a1) ix pid))
 
 @[inline] def loggedWithdrawUnrolled (a0 a1 : AccountView) (ix : ByteSlice) (pid : Ptr) : SolanaM Unit :=
   unroll_handler [loggedWithdraw, vaultSpec, authSpec]
-    (loggedWithdraw.run noClock ⟨slot2 a0 a1, ix, pid⟩)
+    (loggedWithdraw.run noClock (Query.Cursor.fixed (slot2 a0 a1) ix pid))
 
 theorem silentDeposit_unrolled_eq (a0 a1 : AccountView) (ix : ByteSlice) (pid : Ptr) :
-    silentDepositUnrolled a0 a1 ix pid = silentDeposit.run noClock ⟨slot2 a0 a1, ix, pid⟩ := rfl
+    silentDepositUnrolled a0 a1 ix pid = silentDeposit.run noClock (Query.Cursor.fixed (slot2 a0 a1) ix pid) := rfl
 
 theorem loggedWithdraw_unrolled_eq (a0 a1 : AccountView) (ix : ByteSlice) (pid : Ptr) :
-    loggedWithdrawUnrolled a0 a1 ix pid = loggedWithdraw.run noClock ⟨slot2 a0 a1, ix, pid⟩ := rfl
+    loggedWithdrawUnrolled a0 a1 ix pid = loggedWithdraw.run noClock (Query.Cursor.fixed (slot2 a0 a1) ix pid) := rfl
 
 @[inline] def parseStrict2Entry (body : AccountView → AccountView → ByteSlice → Ptr → SolanaM Unit)
     (input : Ptr) : SolanaM Unit := do
@@ -126,10 +126,10 @@ def pubkeyBeqHandler : VerifiedHandlerEv (Fin 2) 8 (Pubkey × UInt64) UInt64 whe
 
 def pubkeyBeqUnrolled (a0 a1 : AccountView) (ix : ByteSlice) (pid : Ptr) : SolanaM Unit :=
   unroll_handler [pubkeyBeqHandler, authSpec, EXPECTED_ADMIN]
-    (pubkeyBeqHandler.run noClock ⟨slot2 a0 a1, ix, pid⟩)
+    (pubkeyBeqHandler.run noClock (Query.Cursor.fixed (slot2 a0 a1) ix pid))
 
 theorem pubkeyBeqUnrolled_eq (a0 a1 : AccountView) (ix : ByteSlice) (pid : Ptr) :
-    pubkeyBeqUnrolled a0 a1 ix pid = pubkeyBeqHandler.run noClock ⟨slot2 a0 a1, ix, pid⟩ :=
+    pubkeyBeqUnrolled a0 a1 ix pid = pubkeyBeqHandler.run noClock (Query.Cursor.fixed (slot2 a0 a1) ix pid) :=
   verifiedBody_eq _ _
 
 def pubkeyBeqEntry (input : Ptr) : SolanaM Unit :=

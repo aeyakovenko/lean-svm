@@ -12,10 +12,11 @@
   `SafePath m ro (.running d.body env (.call dst body e0 :: k) mc) (.running body .. k mc')`.
   Such a lemma can itself be proved by induction with `svm_safe_exec`, which also accepts a
   `running` target state. A load whose address is not provably in account memory is left as a
-  goal.
+  goal, unless the goal is over `stackWindow` and the address is a concrete live stack address.
 -/
 import Lean
 import LeanSVM.Compiler.SourceSimExecReturnData
+import LeanSVM.Compiler.SourceSimExecClock
 import LeanSVM.Input
 import LeanSVM.Verify.Hygiene
 
@@ -93,13 +94,24 @@ private def closeAccess (g : MVarId) : TacticM (List MVarId) := do
   if ← g.assumptionCore then return []
   return [g]
 
+/-- Decide a premise about a concrete stack address. The source state occurs only under
+`stackSp`, so rewriting removes it: on a term with free variables the kernel would evaluate
+`Nat` arithmetic in unary. -/
+private def closeStack (g : MVarId) : TacticM Unit := do
+  let gs ← run g (← `(tactic| (
+    (try dsimp +instances only [machOf, setSp_stackSp, clockWrite_stackSp])
+    (try simp only [write_stackSp, setSp_stackSp, clockWrite_stackSp])
+    decide +kernel)))
+  unless gs.isEmpty do throwError "svm_safe_exec: bad stack address{indentD g}"
+
 private def closeLeaf (cfg : Cfg) (g : MVarId) : TacticM Unit := do
   let defs : Array (TSyntax ``Parser.Tactic.simpLemma) ←
     cfg.defs.mapM fun d => `(Parser.Tactic.simpLemma| $d:ident)
   let gs ← run g (← `(tactic| (
     simp +decide -failIfUnchanged only [$defs,*, SolanaM.bind, Bind.bind, SolanaM.pure, Pure.pure,
       SolanaM.fail, require_apply, ite_app, setReturnData,
-      sysSetReturnData, sha256, sha256_ok, rawLoadU8, rawLoadU16, rawLoadU32, rawLoadU64,
+      sysSetReturnData, sha256, sha256_ok, stackAlloc, rawStackAlloc_eq, sysGetClock_ok, setSp_stackSp,
+      rawLoadU8, rawLoadU16, rawLoadU32, rawLoadU64,
       rawStoreU8, rawStoreU16, rawStoreU32, rawStoreU64, loadU8, loadU16, loadU32, loadU64,
       storeU8, storeU16, storeU32, storeU64, AccountView.isSigner, AccountView.isWritable,
       AccountView.isExecutable, AccountView.dataLen, AccountView.dataPtr, AccountView.keyPtr,
@@ -116,15 +128,35 @@ private def closeLeaf (cfg : Cfg) (g : MVarId) : TacticM Unit := do
     catch _ => throwError "svm_safe_exec: source and lowered outcomes differ:{indentD g'}"
   setGoals []
 
+/-- Apply a load or store rule. Returns the unproved address premises and the continuation. -/
+private def memoryRule (g : MVarId) (lem w : Name) : TacticM (List MVarId × MVarId) := do
+  let gs ← applyWith g lem [(`w, mkConst w)]
+  let some last := gs.getLast? | throwError "svm_safe_exec: memory rule left no goal"
+  let mut side := []
+  for sg in gs.dropLast do
+    if ← sg.isAssigned then continue
+    sg.setType (← sg.withContext (instantiateMVars (← sg.getType)))
+    let t ← sg.withContext (instantiateMVars (← sg.getType))
+    if t.isAppOf ``LeanSVM.Compiler.LowerReachEndToEnd.BytesInAccountMem then
+      side := side ++ (← closeAccess sg)
+    else if lem == ``exec_stackLoad then
+      -- `hNo` and `hArgs` mention the environment, the other premises are about addresses.
+      match t.eq? with
+      | some (_, lhs, _) =>
+        if lhs.isAppOf ``List.all then closeStack sg else closeRfl sg
+      | none => closeStack sg
+    else closeRfl sg
+  return (side, last)
+
 private partial def exec (cfg : Cfg) (g : MVarId) (fuel : Nat) : TacticM (List MVarId) := do
   if fuel == 0 then throwError "svm_safe_exec: out of fuel (unbounded loop? add a `using` lemma)"
   g.withContext do
-  let ty := (← instantiateMVars (← g.getType)).consumeMData.headBeta.consumeMData
-  let (``SafePath, #[m, ro, st, t]) := ty.getAppFnArgs
+  let ty ← whnfR (← instantiateMVars (← g.getType)).consumeMData.headBeta.consumeMData
+  let (``SafePathW, #[_, m, ro, st, t]) := ty.getAppFnArgs
     | throwError "svm_safe_exec: not a `SafePath` goal:{indentD ty}"
   unless (← whnfR t).isAppOf ``MonoState.halted do
     if ← withReducible (isDefEq st t) then
-      let _ ← applyWith g ``SafePath.refl
+      let _ ← applyWith g ``SafePathW.refl
       return []
   let (``MonoState.running, #[code, env, k, mc]) := (← whnfR st).getAppFnArgs
     | throwError "svm_safe_exec: start state is not `running`:{indentD st}"
@@ -136,6 +168,13 @@ private partial def exec (cfg : Cfg) (g : MVarId) (fuel : Nat) : TacticM (List M
   | (``MonoCode.letBind, #[_, rhs, _]) =>
     let rhs ← whnf rhs
     if let (``MonoRhs.app, #[fn, _]) := rhs.getAppFnArgs then
+      if ← isDefEq (toExpr `LeanSVM.rawStackAlloc) fn then
+        let gs ← applyWith g ``exec_stackAlloc
+        let some last := gs.getLast? | throwError "svm_safe_exec: allocation rule left no goal"
+        for sg in gs.dropLast do
+          if ← sg.isAssigned then continue
+          closeRfl sg
+        return ← exec cfg last (fuel - 1)
       for (w, isLoad) in [(``Width.b1, true), (``Width.b2, true), (``Width.b4, true),
           (``Width.b8, true), (``Width.b1, false), (``Width.b2, false), (``Width.b4, false),
           (``Width.b8, false)] do
@@ -143,18 +182,30 @@ private partial def exec (cfg : Cfg) (g : MVarId) (fuel : Nat) : TacticM (List M
           (mkConst w)
         if ← isDefEq fnOf fn then
           let lem := if isLoad then ``exec_load else ``exec_store
-          let gs ← applyWith g lem [(`w, mkConst w)]
-          let some last := gs.getLast? | throwError "svm_safe_exec: memory rule left no goal"
-          let mut side := []
-          for sg in gs.dropLast do
-            if ← sg.isAssigned then continue
-            sg.setType (← sg.withContext (instantiateMVars (← sg.getType)))
-            let t ← sg.withContext (instantiateMVars (← sg.getType))
-            if t.isAppOf ``LeanSVM.Compiler.LowerReachEndToEnd.BytesInAccountMem then
-              side := side ++ (← closeAccess sg)
-            else closeRfl sg
-          return side ++ (← exec cfg last (fuel - 1))
+          let saved ← saveState
+          let (side, last) ← memoryRule g lem w
+          if side.isEmpty || !isLoad then return side ++ (← exec cfg last (fuel - 1))
+          -- The address is not account memory: try the stack window, if the goal has one.
+          let withAccount ← saveState
+          saved.restore
+          try
+            let (side', last') ← memoryRule g ``exec_stackLoad w
+            unless side'.isEmpty do throwError "svm_safe_exec: stack load side goals"
+            return ← exec cfg last' (fuel - 1)
+          catch ex =>
+            if ex.isInterrupt then throw ex
+            withAccount.restore
+            return side ++ (← exec cfg last (fuel - 1))
     if let (``MonoRhs.externCall, #[sym, _]) := rhs.getAppFnArgs then
+      if ← isDefEq sym (mkStrLit "sol_get_clock_sysvar") then
+        let gs ← applyWith g ``exec_getClock
+        let gArgs :: rest := gs.dropLast | throwError "svm_safe_exec: unexpected `exec_getClock` goals"
+        let some last := gs.getLast? | throwError "svm_safe_exec: syscall rule left no goal"
+        closeRfl gArgs
+        for sg in rest do
+          if ← sg.isAssigned then continue
+          closeStack sg
+        return ← exec cfg last (fuel - 1)
       let rule ← if ← isDefEq sym (mkStrLit "sol_set_return_data") then pure (some ``exec_setReturnData)
         else if ← isDefEq sym (mkStrLit "sol_sha256") then pure (some ``exec_sha256)
         else pure none
@@ -205,7 +256,7 @@ private partial def exec (cfg : Cfg) (g : MVarId) (fuel : Nat) : TacticM (List M
       for l in cfg.loops do
         let s ← saveState
         try
-          let gsT ← applyWith gNext ``SafePath.trans
+          let gsT ← applyWith gNext ``SafePathW.trans
           let [gLoop, gRest] := gsT | throwError "svm_safe_exec: unexpected `trans` goals"
           let side ← gLoop.withContext do
             setGoals [gLoop]

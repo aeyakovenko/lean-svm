@@ -411,7 +411,7 @@ private theorem commit_spl_accts {α β : Type} {len : UInt64}
   simp only [VerifiedCpiHandler2.splModel, VerifiedCpiHandler2.cpiModel, VerifiedCpiHandler2.localModel,
     VerifiedCpiHandler2.splBody, Query.CpiUpdate2.localModel, Query.CpiUpdate2.localContract,
     Contract.commit, Contract.apply, hEv, hEvU, VerifiedCpiHandler.ofExcept, SplTransferCall.contract,
-    Contract.splTransfer, Contract.words, hk0, hk1, hkS, hkD, hAmt,
+    guardContract, Contract.splTransfer, Contract.words, hk0, hk1, hkS, hkD, hAmt,
     hWr.1, hWr.2.1, hWr.2.2.1, hWr.2.2.2, Chain.acctOrEmpty,
     hAccts.1, hAccts.2.1, hAccts.2.2.1, hAccts.2.2.2, hLam.1, hLam.2, hSBal, hDBal,
     hNe.1, hNe.2.1, hNe.2.2.1, hNe.2.2.2.1, hNe.2.2.2.2.1, hNe.2.2.2.2.2,

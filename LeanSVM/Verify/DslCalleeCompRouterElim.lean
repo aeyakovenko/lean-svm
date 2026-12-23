@@ -467,9 +467,9 @@ theorem routerEntry_ok_elim {c : Chain} {metas : List TxAccMeta} {signers : List
   have hActive : info ∈ cpiActiveInfos uPost.mem inv :=
     mem_cpiActiveInfos_of_writable_find? uPost.mem inv info hTrace.privValid hAllows hFind
   have hLensI := List.all_eq_true.mp hLens info hActive
-  change (if !cpiMetaAllowsWrite uPost.mem inv info ||
-      !memEq32 uPost.mem info.ownerPtr inv.progKeyPtr then true else _) = true at hLensI
-  simp only [hAllows, hMemEq, Bool.not_true, Bool.or_self, Bool.false_eq_true, ↓reduceIte,
+  change (if !cpiMetaAllowsWrite uPost.mem inv info then true
+    else if !memEq32 uPost.mem info.ownerPtr inv.progKeyPtr then _ else _) = true at hLensI
+  simp only [hAllows, hMemEq, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
     Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hLensI
   obtain ⟨⟨⟨⟨hDL, hDLMax⟩, _⟩, _⟩, _⟩ := hLensI
   have hDLen : info.dataLen = UInt64.ofNat (c.acctOrEmpty (metas[1]'(by omega)).key).data.size := by

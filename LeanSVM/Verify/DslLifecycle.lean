@@ -179,6 +179,9 @@ def mkCreatedAcct (key pid : Pubkey) (lam space : UInt64) (fs : Contract.Words) 
 @[simp] theorem mkCreatedAcct_size (key pid : Pubkey) (lam space : UInt64) (fs : Contract.Words) :
     (mkCreatedAcct key pid lam space fs).data.size = space.toNat :=
   (applyWordsBytes_size ..).trans Array.size_replicate
+/-- `createCpi` is arbitrary code. It must check the programs it calls. `SystemProgram.createAccount`
+    checks the System program. `CPI.systemTransfer`, `CPI.systemAllocateSigned` and
+    `CPI.systemAssignSigned` do not, so code using them must call `CPI.checkSystemProg` first. -/
 structure VerifiedCreateHandler (ι : Type) (len : UInt64) (α β : Type) where
   system    : ι
   payer     : ι
@@ -381,9 +384,13 @@ structure VerifiedReallocHandler (ι : Type) (len : UInt64) (α β : Type) where
   fields   : α → UInt64 → β → LeanSVM.Writes
 namespace VerifiedReallocHandler
 variable {ι α β : Type} {len : UInt64} (h : VerifiedReallocHandler ι len α β)
+/-- Funding from the payer checks the System program first. Another program in that slot would receive
+    the payer's signature. -/
 @[inline] def runMove (sys payer target : AccountView) : LamportMove → SolanaM Unit
   | .none => pure ()
-  | .fundFromPayer lam => CPI.systemTransfer sys payer target lam
+  | .fundFromPayer lam => do
+    CPI.checkSystemProg sys
+    CPI.systemTransfer sys payer target lam
   | .refundToPayer lam => do
     let tLam ← AccountView.lamports target
     let pLam ← AccountView.lamports payer
@@ -410,6 +417,10 @@ theorem bounded (hWf : ∀ p ∈ h.specs, p.2.WellFormed)
     (hRead : ∀ x, len.toNat ≤ x.ix.size →
       (∀ p ∈ h.specs, p.2.Sat x p.1) → (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → h.read.bounded x) :
     h.Bounded := guardedRead_bounded h.specs h.errAlias h.distinct h.read hWf hRead
+/-- Whether `mv` may use `sysKey` as the System program. Only funding calls it. -/
+private def moveProgramOk (sysKey : Pubkey) : LamportMove → Bool
+  | .fundFromPayer _ => sysKey == systemProgId
+  | _ => true
 private def moveOkBool (pLam tLam : UInt64) : LamportMove → Bool
   | .none => true
   | .fundFromPayer lam => decide (lam ≤ pLam) && decide (tLam.toNat + lam.toNat < 2 ^ 64)
@@ -427,8 +438,10 @@ def eval (x : Query.Inputs ι) (slot : UInt64) :
     let mv := h.move a slot b
     let fs := (h.fields a slot b).words
     if tgtLen.toNat ≤ (x.acct h.target).data.size + MAX_REALLOC_INCREASE.toNat && wordsFit tgtLen.toNat fs then
-      if moveOkBool (x.acct h.payer).lamports (x.acct h.target).lamports mv then .ok (a, b, tgtLen, mv, fs)
-      else .error Err.insufficientFunds
+      if moveProgramOk (x.key h.system) mv then
+        if moveOkBool (x.acct h.payer).lamports (x.acct h.target).lamports mv then .ok (a, b, tgtLen, mv, fs)
+        else .error Err.insufficientFunds
+      else .error Err.incorrectProgramId
     else .error Err.invalidRealloc
 def stepAccts (c : Chain) (x : Query.Inputs ι) (slot : UInt64) : Pubkey → Option ChainAcct :=
   match h.eval x slot with
@@ -491,9 +504,31 @@ private theorem eval_move_bounds {x : Query.Inputs ι} {slot tgtLen : UInt64} {a
     rw [hRC] at hEv
     dsimp only at hEv
     obtain ⟨_, hEv⟩ := except_if_ok hEv
+    obtain ⟨_, hEv⟩ := except_if_ok hEv
     obtain ⟨hOk, hEq⟩ := except_if_ok hEv
     cases hEq
     exact hOk
+/-- When the model accepts a funding move, the System slot holds the real System program. -/
+theorem eval_ok_program {x : Query.Inputs ι} {slot tgtLen : UInt64} {a : α} {b : β} {mv : LamportMove}
+    {fs : Contract.Words} {lam : UInt64} (hEv : h.eval x slot = .ok (a, b, tgtLen, mv, fs))
+    (hL : mv = .fundFromPayer lam) : x.key h.system = systemProgId := by
+  unfold eval at hEv
+  cases hRC : evalReadCompute len h.specs h.errAlias h.distinct h.read h.compute x slot with
+  | error _ => simp [hRC] at hEv
+  | ok ab =>
+    rw [hRC] at hEv
+    dsimp only at hEv
+    obtain ⟨_, hEv⟩ := except_if_ok hEv
+    obtain ⟨hP, hEv⟩ := except_if_ok hEv
+    obtain ⟨_, hEq⟩ := except_if_ok hEv
+    cases hEq
+    rw [hL] at hP
+    exact eq_of_beq hP
+/-- A successful funding move called the real System program. -/
+theorem runMove_fund_ok {sys payer target : AccountView} {lam : UInt64} {s t : SvmState}
+    (hOk : runMove sys payer target (.fundFromPayer lam) s = .ok () t) :
+    readPubkey s (AccountView.keyPtr sys) = systemProgId ∧ CPI.systemTransfer sys payer target lam s = .ok () t :=
+  SymExec.step_checkSystemProg hOk
 theorem stepAccts_target_size {c : Chain} {x : Query.Inputs ι} {slot tgtLen : UInt64}
     {a : α} {b : β} {mv : LamportMove} {fs : Contract.Words}
     (hEv : h.eval x slot = .ok (a, b, tgtLen, mv, fs))

@@ -691,6 +691,15 @@ theorem invokeSigned_spillFrame_sub (S F priv : Ptr → Prop) (hS : ∀ a, S a �
     (by
       simp only [cpiReturn, ← hInvEq]
       rw [hc.handler.retData irMem machMem (invocation irMem env a) hAgPriv hc.inputsVisible])
+    (by
+      rw [← hInvEq]
+      refine cpiCallOf_agree hAgPriv (fun addr hNP => ?_) hc.inputsVisible
+      have hW : cpiWindows irMem p1 env (invocation irMem env a) =
+          cpiWindows machMem p2 env (invocation irMem env a) := hc.windowsEq
+      simp only [cpiMemory, hW]
+      split
+      · exact hProp addr hNP
+      · exact hAgPriv addr hNP)
   dsimp only at h1 h2 hObs
   rw [h1] at hCall
   cases hCall

@@ -1632,6 +1632,45 @@ theorem defaultCpiHandler_splTransfer_ok
     ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, _, h11, h12, h13, _, h14, h15⟩
   exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15⟩
 
+/-- Who may move the tokens: the owner of the source, or its delegate with an allowance that covers the amount. -/
+theorem defaultCpiHandler_splTransferChecked_authority
+    (mem mem' : UInt64 → UInt8) (inv : CpiInvocation)
+    (src mint dst auth : CpiAccountInfo) (rest : List CpiAccountInfo)
+    (hProg : isSplTokenV1Inv mem inv) (hLen : inv.dataLen ≥ 10) (hOp : mem inv.dataPtr = 12)
+    (hResolved : resolveDefaultCpiInfos mem inv = some (src :: mint :: dst :: auth :: rest))
+    (hOk : defaultCpiHandler mem inv = (0, mem')) :
+    memEq32 mem (src.dataPtr + 32) auth.keyPtr = true ∨
+    (memReadU32 mem (src.dataPtr + 72) = 1 ∧ memEq32 mem (src.dataPtr + 76) auth.keyPtr = true ∧
+      (memReadU64 mem (inv.dataPtr + 1)).toNat ≤ (memReadU64 mem (src.dataPtr + 121)).toNat) := by
+  have step := defaultCpiHandler_splTransferChecked_elim_step hProg hLen hOp hResolved hOk
+  unfold splTransferStep at step
+  dsimp only at step
+  by_cases bad : (!(cpiCalleeIsWritable mem inv 0 src && cpiCalleeIsWritable mem inv 2 dst &&
+      cpiCalleeIsSigner mem inv 3 auth && memEq32 mem src.ownerPtr inv.progKeyPtr &&
+      memEq32 mem dst.ownerPtr inv.progKeyPtr && (src.dataLen == 165) && (dst.dataLen == 165) &&
+      (mem (src.dataPtr + 108) == 1) && (mem (dst.dataPtr + 108) == 1) &&
+      memEq32 mem src.dataPtr dst.dataPtr)) = true
+  · simp only [bad, ↓reduceIte] at step
+    cases step
+  simp only [bad, Bool.false_eq_true, ↓reduceIte] at step
+  by_cases mixed : ((memReadU32 mem (src.dataPtr + 109) != 0) != (memReadU32 mem (dst.dataPtr + 109) != 0)) = true
+  · simp only [mixed, ↓reduceIte] at step
+    cases step
+  simp only [mixed, Bool.false_eq_true, ↓reduceIte] at step
+  by_cases refused : (!(if memReadU32 mem (src.dataPtr + 72) == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr then
+      decide (memReadU64 mem (src.dataPtr + 121) ≥ memReadU64 mem (inv.dataPtr + 1))
+      else memEq32 mem (src.dataPtr + 32) auth.keyPtr)) = true
+  · simp only [refused, ↓reduceIte] at step
+    cases step
+  cases delegate : (memReadU32 mem (src.dataPtr + 72) == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr) with
+  | false =>
+    rw [delegate] at refused
+    exact Or.inl (by simpa using refused)
+  | true =>
+    rw [delegate] at refused
+    obtain ⟨tag, key⟩ := Bool.and_eq_true_iff.mp delegate
+    exact Or.inr ⟨by simpa using tag, key, UInt64.le_iff_toNat_le.mp (by simpa using refused)⟩
+
 /-- **Tight Non-Native `delOpt = 0` Frame for SPL `TransferChecked` (op = 12)**. -/
 theorem defaultCpiHandler_splTransferChecked_delZero_frame
     (mem mem' : UInt64 → UInt8) (inv : CpiInvocation)

@@ -52,14 +52,14 @@ def midInputs (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms
     (sMid : SvmState) : Query.Inputs ι :=
   let key := fun i => b.key (index i)
   ⟨key, fun i => midAcct b sMid (index i), fun i => metaIsWritable ms (key i),
-   fun i => decide (key i ∈ sg), ix, pid⟩
+   fun i => decide (key i ∈ sg), ix, pid, []⟩
 
 /-- User-supplied post-prefix `Query.Inputs` with explicit per-slot data `acctData : ι → ByteArray`. -/
 def midInputsWith (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
     (acctData : ι → ByteArray) : Query.Inputs ι :=
   let key := fun i => b.key (index i)
   ⟨key, fun i => { b.acct (index i) with data := acctData i }, fun i => metaIsWritable ms (key i),
-   fun i => decide (key i ∈ sg), ix, pid⟩
+   fun i => decide (key i ∈ sg), ix, pid, []⟩
 
 theorem midAcct_data_size (b : TxSlotBundle c ms sg ix pid ms.length) (sMid : SvmState)
     (q : Fin ms.length) :
@@ -127,7 +127,7 @@ theorem decodeSlots_of_unchanged (b : TxSlotBundle c ms sg ix pid ms.length)
     erw [(fwd_loadU64 ..).run, (hIxProg.readU64 prog.1 fit).symm]
     exact congrArg (fun v => SvmStep.ok v _) (TxBuilderAuto.readIxWord b o h)
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, fun o h => readArg o (Nat.le_trans h hLen), rfl,
-    readArgByte, readArg⟩
+    readArgByte, readArg, ?_, rfl, trivial⟩
   · intro k fit
     cases k with
     | program => exact (hIxProg.readPubkey prog.1 prog.2).symm.trans b.lift_progId
@@ -173,6 +173,10 @@ theorem decodeSlots_of_unchanged (b : TxSlotBundle c ms sg ix pid ms.length)
     rw [show (midInputs b index sMid).acct i = midAcct b sMid (index i) from rfl, dataSize i] at h
     erw [(fwd_loadU64 ..).run]
     exact congrArg (fun v => SvmStep.ok v _) (rb_u64_of_mem (memData i) (span i) h).symm
+  · intro i
+    erw [(fwd_lamports ..).run,
+      ((hHdr i).readU64 (hdrSpan i) (off := ABI.accLamportsOffset) (by decide)).symm]
+    exact congrArg (fun v => SvmStep.ok v _) (fact i).lamports
 
 /-- Reconstruct `Query.Decodes` from `MemStackOr b.sPre sMid W` when `W` avoids every indexed
     slot's 88-byte header and the `ixSlice + progId` span. -/

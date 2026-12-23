@@ -2,7 +2,9 @@
 # End-to-end check of `lean-svm certify` (lean-svm#173). Run from the repository root.
 #   1. `--kernel-proof` passes on a 480-byte ELF and fails on the same ELF with one bit flipped.
 #   2. Programs outside the supported class are refused.
-#      `returnDataEntry` (`sol_set_return_data`) and `sha256Entry` pass with no premise.
+#      `returnDataEntry` (`sol_set_return_data`), `sha256Entry` and `clockSlotAndTsEntry`
+#      (`sol_get_clock_sysvar` into an entry-frame buffer) pass with no premise.
+#      `clockHelperEntry` reads `Clock` in a helper frame and is refused.
 #      `Examples.Counter` is refused twice over. The spill read check rejects the loads through
 #      the account-skipping loop's cursor (first `load.b1 [v25 + 0]`, then the instruction data
 #      at `v25 + 8 + len`), and `svm_safe_exec` would also need a loop lemma that `certify` does
@@ -11,8 +13,7 @@
 #      `Examples.ShadowCert` shadows names, `Examples.ShadowCertMacro` rewrites the theorem.
 #   4. The `--dump-cert` output for each dynamic-pointer syscall compiles without warnings.
 #      So does the output for `clockSlotAndTsEntry` and `clockHelperEntry`, which read `Clock`
-#      offsets 0 and 32 from the entry frame and from a helper frame. `--kernel-proof` does not
-#      cover `sol_get_clock_sysvar`, so neither has a zero-premise check.
+#      offsets 0 and 32 from the entry frame and from a helper frame.
 set -euo pipefail
 
 lake build lean-svm LeanSVM.Compiler.FrontendDischarge LeanSVM.Svm.RealBytesChainProg \
@@ -60,6 +61,8 @@ refused() {
 }
 lake env "$bin" certify "$sys" "$sys.returnDataEntry" --kernel-proof
 lake env "$bin" certify "$sys" "$sys.sha256Entry" --kernel-proof
+lake env "$bin" certify "$sys" "$sys.clockSlotAndTsEntry" --kernel-proof
+refused "$sys" "$sys.clockHelperEntry" "entry-frame Clock buffers only"
 refused "$sys" "$sys.invokeEntry" "unsupported syscall"
 refused "$mod" "$mod.miniMatcherEntry" "Lean rejected"
 refused Examples.Counter Examples.Counter.entrypoint "checkSpillProgFrame"

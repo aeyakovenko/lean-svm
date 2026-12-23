@@ -81,6 +81,19 @@ theorem NeverErr0.sha256 (p n out : UInt64) : NeverErr0 (LeanSVM.sha256 p n out)
     decide
   · cases h
 
+theorem NeverErr0.stackAlloc (n : UInt64) : NeverErr0 (LeanSVM.stackAlloc n) :=
+  fun _ _ _ h => nomatch h
+
+theorem NeverErr0.getClock (p : UInt64) : NeverErr0 (LeanSVM.sysGetClock p) := by
+  intro s e s' h
+  unfold LeanSVM.sysGetClock at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+      decide
+    · cases h
+
 /-- `svm_never_err0 [sourceDefs]`: structural proof of `NeverErr0` by unfolding the listed
     source definitions. Fails (leaves a goal) on a zero or symbolic error code. -/
 syntax (name := svmNeverErr0) "svm_never_err0" " [" ident,* "]" : tactic
@@ -95,6 +108,8 @@ macro_rules
         | exact NeverErr0.require (by decide)
         | exact NeverErr0.setReturnData _ _
         | exact NeverErr0.sha256 _ _ _
+        | exact NeverErr0.stackAlloc _
+        | exact NeverErr0.getClock _
         | refine NeverErr0.bindM ?_ (fun _ => ?_)
         | refine NeverErr0.ite ?_ ?_
         | (intro _ _ _ h

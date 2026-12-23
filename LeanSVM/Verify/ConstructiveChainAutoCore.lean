@@ -57,11 +57,17 @@ structure AgavePolicy where
 
 namespace AgavePolicy
 
-/-- `ProgramAgaveStep` under the policy. -/
+/-- `ProgramAgaveStep` under the policy.
+
+    ONE INSTRUCTION PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 abbrev Step (P : AgavePolicy) (progId : Pubkey) (prog : SvmProgram) : Chain → Chain → List Pubkey → Prop :=
   ProgramAgaveStep progId prog P.isOffCurve P.isProgPda P.allowedSigners P.allowedInboundPdas P.guard
 
-/-- `ProgramAgaveTrace` under the policy. -/
+/-- `ProgramAgaveTrace` under the policy.
+
+    ONE INSTRUCTION PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 abbrev Trace (P : AgavePolicy) (progId : Pubkey) (prog : SvmProgram) : Chain → Chain → Prop :=
   ProgramAgaveTrace progId prog P.isOffCurve P.isProgPda P.allowedSigners P.allowedInboundPdas P.guard
 

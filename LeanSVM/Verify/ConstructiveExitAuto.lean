@@ -86,7 +86,10 @@ theorem exists_exit_step_of_txExecution (S : LocalTxSetup c ms sg ix pid) (signe
 
 /-- Committed transactions (`dirty` and `touched` keys) and slot advances. Only `step` (a data-only `ExitStep`) and
     `commit` commit. `commit` is the same policy-checked step as `constructive_local_step` (`signed` and the
-    successful `run` of this very transaction) with a caller-proved footprint: `shape` and the clean `view`. -/
+    successful `run` of this very transaction) with a caller-proved footprint: `shape` and the clean `view`.
+
+    ONE INSTRUCTION PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 inductive ExitTrace (P : AgavePolicy) (pid : Pubkey) (prog : SvmProgram) :
     (dirty touched : List Pubkey) → (c c' : Chain) → Prop where
   | refl {c : Chain} : ExitTrace P pid prog [] [] c c

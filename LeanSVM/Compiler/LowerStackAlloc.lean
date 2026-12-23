@@ -1895,8 +1895,8 @@ def rebaseCall (sp : UInt64) (r : Option (UInt64 × (UInt64 → UInt8) × SvmMet
 
 def SafeSyscall (sym : String) : Prop :=
   sym = "sol_log_64_" ∨ sym = "sol_get_clock_sysvar" ∨ sym = "sol_get_rent_sysvar" ∨
-    sym = "sol_try_find_program_address" ∨ sym = "sol_invoke_signed_c" ∨
-    sym = "sol_set_return_data"
+    sym = "sol_create_program_address" ∨ sym = "sol_try_find_program_address" ∨
+    sym = "sol_invoke_signed_c" ∨ sym = "sol_set_return_data"
 
 theorem clock_meta (p : UInt64) (s : SvmState) : (clockWrite p s).toMeta = s.toMeta := rfl
 
@@ -1990,6 +1990,35 @@ private theorem rent_step_stackSp (p sp : UInt64) (s : SvmState) :
       have hrent : ({ s with stackSp := sp } : SvmState).rent = s.rent := rfl
       rw [hrent, writeBytes_stackSp]
 
+private theorem createPda_step_stackSp (a b c d sp : UInt64) (s : SvmState) :
+    sysCreateProgramAddress a b c d { s with stackSp := sp } =
+      stepRebase sp (sysCreateProgramAddress a b c d s) := by
+  unfold sysCreateProgramAddress
+  by_cases h1 : (c == 0 || b > MAX_PDA_SEEDS || (b != 0 && a == 0)) = true
+  · simp only [h1, ↓reduceIte, stepRebase]
+  · simp only [h1, Bool.false_eq_true, ↓reduceIte]
+    by_cases h1b : (b != 0 && a.toNat % 8 != 0) = true
+    · simp only [h1b, ↓reduceIte, stepRebase]
+    · simp only [h1b, Bool.false_eq_true, ↓reduceIte]
+      cases decodeSignerSeedGroup s.mem a b.toNat with
+      | none => rfl
+      | some seedBytes =>
+        dsimp only
+        rw [readBytes_stackSp]
+        cases Ed25519.isOffCurveBytes (Sha256.hash (seedBytes ++ s.readBytes c 32 ++ pdaMarkerBytes)) with
+        | false => rfl
+        | true =>
+          by_cases hd : (d == 0) = true
+          · simp only [hd, ↓reduceIte, stepRebase]
+          · simp only [hd, Bool.false_eq_true, ↓reduceIte, stepRebase, writeBytes_stackSp]
+
+private theorem createPda_call_rebase (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
+    (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) :
+    solanaSyscallSem.call "sol_create_program_address" args mem { host with stackSp := sp } =
+      rebaseCall sp (solanaSyscallSem.call "sol_create_program_address" args mem host) :=
+  call_rebase_of_step (sysCreateProgramAddress args.1 args.2.1 args.2.2.1 args.2.2.2.1)
+    mem host sp (createPda_step_stackSp _ _ _ _ sp _)
+
 private theorem pda_call_rebase (args : UInt64 × UInt64 × UInt64 × UInt64 × UInt64)
     (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) :
     solanaSyscallSem.call "sol_try_find_program_address" args mem { host with stackSp := sp } =
@@ -2064,7 +2093,7 @@ theorem syscall_rebase (sym : String) (args : UInt64 × UInt64 × UInt64 × UInt
     (mem : UInt64 → UInt8) (host : SvmMeta) (sp : UInt64) (hs : SafeSyscall sym) :
     solanaSyscallSem.call sym args mem { host with stackSp := sp } =
       rebaseCall sp (solanaSyscallSem.call sym args mem host) := by
-  rcases hs with rfl | rfl | rfl | rfl | rfl | rfl
+  rcases hs with rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · rw [LowerSyscallFraming.log64_exact, LowerSyscallFraming.log64_exact]
     rfl
   · rw [clock_call, clock_call]
@@ -2077,6 +2106,7 @@ theorem syscall_rebase (sym : String) (args : UInt64 × UInt64 × UInt64 × UInt
         rw [clock_memory_bump]
         rfl
   · exact call_rebase_of_step (sysGetRent args.1) mem host sp (rent_step_stackSp args.1 sp _)
+  · exact createPda_call_rebase args mem host sp
   · exact pda_call_rebase args mem host sp
   · exact invoke_call_rebase args mem host sp
   · simp only [solanaSyscallSem, sysSetReturnData]

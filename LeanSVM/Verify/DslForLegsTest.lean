@@ -121,7 +121,7 @@ private def mkInputs (f0 p0 f1 p1 slot0 bonus0 slot1 bonus1 : UInt64) : Query.In
     | 0 => ⟨pkPfl, pkPid, 1000, mkPflData f0 p0 pkMkt0 f1 p1 pkMkt1, false⟩
     | 1 => ⟨pkMkt0, pkPid, 1000, mkMktData slot0 bonus0, false⟩
     | _ => ⟨pkMkt1, pkPid, 1000, mkMktData slot1 bonus1, false⟩
-  ⟨key, acct, fun i => i.val == 0, fun _ => false, ByteArray.mk (u64ToLeBytes 50).toArray, pkPid⟩
+  ⟨key, acct, fun i => i.val == 0, fun _ => false, ByteArray.mk (u64ToLeBytes 50).toArray, pkPid, []⟩
 
 private theorem byteArrayRead_ofFn {n : Nat} (f : Fin n → UInt8) (k : Nat) (hk : k < n) :
     byteArrayRead (ByteArray.mk (Array.ofFn f)) k = f ⟨k, hk⟩ := by
@@ -245,8 +245,10 @@ theorem witness_forLegsAll_fresh_and_stale :
     have hj0 : j = ⟨0, by decide⟩ := Fin.ext (eq_of_beq hj)
     subst hj0
     refine ⟨⟨hKey0, ?_⟩, ?_⟩
-    · refine ⟨fun h => (by cases h), fun h => (by cases h), rfl, fun _ => (by decide),
-        fun off exp hm => ?_, fun _ _ ht => (by cases ht)⟩
+    · refine {
+        writable := fun h => (by cases h), signer := fun h => (by cases h), owner := rfl
+        minSize := fun _ => (by decide), magic := fun off exp hm => ?_, tag := fun _ _ ht => (by cases ht)
+        lamports := (fun _ => by decide) }
       simp only [mktSpec, Option.some.injEq, Prod.mk.injEq] at hm
       obtain ⟨rfl, rfl⟩ := hm
       exact hMag60
@@ -341,8 +343,10 @@ theorem witness_forLegsSum_trailMarket :
   · intro j hj
     have hj0 : j = ⟨0, by decide⟩ := Fin.ext (eq_of_beq hj)
     subst hj0
-    refine ⟨hKey0, ⟨fun h => (by cases h), fun h => (by cases h), rfl, fun _ => (by decide),
-      fun off exp hm => ?_, fun _ _ ht => (by cases ht)⟩⟩
+    refine ⟨hKey0, {
+        writable := fun h => (by cases h), signer := fun h => (by cases h), owner := rfl
+        minSize := fun _ => (by decide), magic := fun off exp hm => ?_, tag := fun _ _ ht => (by cases ht)
+        lamports := (fun _ => by decide) }⟩
     simp only [mktSpec, Option.some.injEq, Prod.mk.injEq] at hm
     obtain ⟨rfl, rfl⟩ := hm
     exact hMag
@@ -455,7 +459,7 @@ private theorem syncLegStep_eq (j : Fin 3) (budget : UInt64) (cur : Query.Cursor
     - **Rejecting run (`budget = 60`)**: legs 0 and 1 leave `rem = 30 < 50`, so leg 2 rejects
       early with `.err 9003` via `runForLegsMutList_err_of_step_err`. -/
 theorem witness_runForLegsMut_succeeds_and_rejects :
-    let cur : Query.Cursor (Fin 1) := ⟨fun _ => ⟨0x400000000⟩, ⟨0x500000000, 8⟩, 0x500000020⟩
+    let cur : Query.Cursor (Fin 1) := Query.Cursor.fixed (fun _ => ⟨0x400000000⟩) ⟨0x500000000, 8⟩ 0x500000020
     let p : Ptr := AccountView.dataPtr (cur.slot 0)
     let s0 : SvmState :=
       Contract.writeWords p { SvmState.empty with mem := fun _ => 0 }
@@ -661,18 +665,18 @@ def forLegsFreshEntry (input : Ptr) : SolanaM Unit := do
   let (a0, a1, a2, ix, pid) ← Input.parseStrict3 input Err.invalidAccountData
   unroll_forLegs [forLegsFreshHandler, pflSpec, mktSpec, legsTable2, trailSlot2,
       legMarketRole2, isLegOpen, freshLegsCheck, MKT_MAGIC]
-    (forLegsFreshHandler.run noClock ⟨slot3 a0 a1 a2, ix, pid⟩)
+    (forLegsFreshHandler.run noClock (Query.Cursor.fixed (slot3 a0 a1 a2) ix pid))
 
 def forLegsNavEntry (input : Ptr) : SolanaM Unit := do
   let (a0, a1, a2, ix, pid) ← Input.parseStrict3 input Err.invalidAccountData
   unroll_forLegs [forLegsNavHandler, pflSpec, legsTable2, isLegOpen, navTableSumQuery]
-    (forLegsNavHandler.run noClock ⟨slot3 a0 a1 a2, ix, pid⟩)
+    (forLegsNavHandler.run noClock (Query.Cursor.fixed (slot3 a0 a1 a2) ix pid))
 
 /-- Strict-certified 0-heap mutating leg-loop entrypoint (`runForLegsMut` with state-dependent
     budget deduction, early rejection `9003`, and per-slot mutation). -/
 def forLegsMutEntry (input : Ptr) : SolanaM Unit := do
   let (a0, ix, pid) ← Input.parseStrict1 input Err.invalidAccountData
-  let cur : Query.Cursor (Fin 1) := ⟨fun _ => a0, ix, pid⟩
+  let cur : Query.Cursor (Fin 1) := (Query.Cursor.fixed (fun _ => a0) ix pid)
   let initBudget ← loadU64 ix.ptr 0
   let rem ← unroll_forLegs [rawTable3, syncLegStep]
     (runForLegsMut rawTable3 syncLegStep cur initBudget)

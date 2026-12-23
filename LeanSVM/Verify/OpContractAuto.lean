@@ -48,6 +48,10 @@ theorem OpContractFwd.forward (F : OpContractFwd progId dispatch op) (bounds : A
   ⟨t, r, by simp only [executeChainTxnWithLinkedCpi, r], F.sound bounds hOp r, F.frame bounds hOp r⟩
 
 /-! ### 2. Whole-trace lifting -/
+/-- One committed or failed transaction of one instruction.
+
+    ONE INSTRUCTION PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 inductive TxStep (progId : Pubkey) (dispatch : SvmProgram) (Adm : TxPred) : Chain → Chain → Prop where
   | tx c ms sg ix hCpi linked (bounds : AgaveTxBounds c ms sg ix) (adm : Adm c ms sg ix hCpi linked) :
       TxStep progId dispatch Adm c (executeChainTxnWithLinkedCpi c progId dispatch ms sg ix hCpi linked)
@@ -74,7 +78,10 @@ theorem OpContract.dispatch_frame {k : Pubkey} (trace : Star (TxStep progId disp
     (fun _ _ ⟨_, _, _, _, _, adm, _, fr⟩ inv =>
       (fr k (clean _ _ _ _ _ _ adm) fun hw => live.elim (inv.symm ▸ ·)
         (fun ro => Bool.noConfusion ((ro _ _ _ _ _ _ adm).symm.trans hw))).trans inv) trace rfl
-/-- Multi-program transaction step indexed by `ι` dispatching `(progId i, dispatch i)` with admission `Adm i`. -/
+/-- Multi-program transaction step indexed by `ι` dispatching `(progId i, dispatch i)` with admission `Adm i`.
+
+    ONE INSTRUCTION PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 inductive MultiProgTxStep {ι : Type} (progId : ι → Pubkey) (dispatch : ι → SvmProgram)
     (Adm : ι → TxPred) : Chain → Chain → Prop where
   | step (i : ι) {c c' : Chain} :

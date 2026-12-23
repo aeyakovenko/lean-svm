@@ -40,57 +40,58 @@ theorem require_apply (cond : Bool) (code : UInt64) (s : SvmState) :
 
 /-! ## 2. One-Step Execution Rules -/
 
-variable {m : MonoProgram} {ro : MonoRodata} {e : MonoEnv} {k : MonoKont} {mc : MonoMach}
+variable {W : MonoState → Ptr → Nat → Prop} {m : MonoProgram} {ro : MonoRodata} {e : MonoEnv}
+  {k : MonoKont} {mc : MonoMach}
   {t : MonoState} {y : Output}
 
 theorem exec_let {v : MonoVar} {rhs : MonoRhs} {body : MonoCode} {x : MonoVal}
     (hPure : codeIsLoad (.letBind v rhs body) = false) (h : evalRhs m ro e mc rhs = .val x mc)
-    (next : SafePath m ro (.running body (e.bind v x) k mc) t) :
-    SafePath m ro (.running (.letBind v rhs body) e k mc) t :=
+    (next : SafePathW W m ro (.running body (e.bind v x) k mc) t) :
+    SafePathW W m ro (.running (.letBind v rhs body) e k mc) t :=
   .cons (safe_not_load hPure) (.letVal h) next
 
 theorem exec_call {v : MonoVar} {rhs : MonoRhs} {body cb : MonoCode} {e' : MonoEnv}
     (hPure : codeIsLoad (.letBind v rhs body) = false) (h : evalRhs m ro e mc rhs = .call cb e')
-    (next : SafePath m ro (.running cb e' (.call v body e :: k) mc) t) :
-    SafePath m ro (.running (.letBind v rhs body) e k mc) t :=
+    (next : SafePathW W m ro (.running cb e' (.call v body e :: k) mc) t) :
+    SafePathW W m ro (.running (.letBind v rhs body) e k mc) t :=
   .cons (safe_not_load hPure) (.letCall h) next
 
 theorem exec_jp {j : MonoVar} {ps : List MonoVar} {jb body : MonoCode}
-    (next : SafePath m ro (.running body (e.bindJp j ps jb) k mc) t) :
-    SafePath m ro (.running (.jp j ps jb body) e k mc) t :=
+    (next : SafePathW W m ro (.running body (e.bindJp j ps jb) k mc) t) :
+    SafePathW W m ro (.running (.jp j ps jb body) e k mc) t :=
   .cons (safe_not_load rfl) .jpDef next
 
 theorem exec_jmp {j : MonoVar} {args : List MonoAtom} {e' : MonoEnv} {b : MonoCode}
     (h : jmpTarget e j args = some (e', b))
-    (next : SafePath m ro (.running b e' k mc) t) :
-    SafePath m ro (.running (.jmp j args) e k mc) t :=
+    (next : SafePathW W m ro (.running b e' k mc) t) :
+    SafePathW W m ro (.running (.jmp j args) e k mc) t :=
   .cons (safe_not_load rfl) (.jmp h) next
 
 theorem exec_cases {v : MonoVar} {alts : List (Nat × List MonoVar × MonoCode)}
     {dflt : Option MonoCode} {e' : MonoEnv} {b : MonoCode}
     (h : casesTarget e v alts dflt = some (e', b))
-    (next : SafePath m ro (.running b e' k mc) t) :
-    SafePath m ro (.running (.cases v alts dflt) e k mc) t :=
+    (next : SafePathW W m ro (.running b e' k mc) t) :
+    SafePathW W m ro (.running (.cases v alts dflt) e k mc) t :=
   .cons (safe_not_load rfl) (.casesTake h) next
 
 theorem exec_cases_bool {v : MonoVar} {c : Bool} {kF kT : MonoCode} {dflt : Option MonoCode}
     (hV : e.vars v = some (.scalar (boolW c)))
-    (onTrue : c = true → SafePath m ro (.running kT e k mc) t)
-    (onFalse : c = false → SafePath m ro (.running kF e k mc) t) :
-    SafePath m ro (.running (.cases v [(0, [], kF), (1, [], kT)] dflt) e k mc) t := by
+    (onTrue : c = true → SafePathW W m ro (.running kT e k mc) t)
+    (onFalse : c = false → SafePathW W m ro (.running kF e k mc) t) :
+    SafePathW W m ro (.running (.cases v [(0, [], kF), (1, [], kT)] dflt) e k mc) t := by
   cases c with
   | true => exact exec_cases (by simp [casesTarget, hV, boolW, selectAlt, bindAll]) (onTrue rfl)
   | false => exact exec_cases (by simp [casesTarget, hV, boolW, selectAlt, bindAll]) (onFalse rfl)
 
 theorem exec_retFrame {v dst : MonoVar} {body : MonoCode} {e0 : MonoEnv} {x : MonoVal}
     (h : e.vars v = some x)
-    (next : SafePath m ro (.running body (e0.bind dst x) k mc) t) :
-    SafePath m ro (.running (.ret v) e (.call dst body e0 :: k) mc) t :=
+    (next : SafePathW W m ro (.running body (e0.bind dst x) k mc) t) :
+    SafePathW W m ro (.running (.ret v) e (.call dst body e0 :: k) mc) t :=
   .cons (safe_not_load rfl) (.retFrame h) next
 
 theorem exec_retTop {v : MonoVar} {x : MonoVal} {r : UInt64}
     (hV : e.vars v = some x) (hR : entryCode x = some r) (hOut : y = ⟨r, mc.mem, mc.host⟩) :
-    SafePath m ro (.running (.ret v) e [] mc) (.halted y) := by
+    SafePathW W m ro (.running (.ret v) e [] mc) (.halted y) := by
   subst hOut
   exact .cons (safe_not_load rfl) (.retTop (by rw [hV]
                                                exact hR)) (.refl _)
@@ -192,28 +193,16 @@ private theorem loadOps_width (w : Width) : loadOps.lookup w.loadFn = some w.siz
   cases w
   all_goals rfl
 
-/-- A load: the only rule with a safety premise, `[p, p + size)` must be account memory. -/
-theorem exec_load (w : Width) {v : MonoVar} {args : List MonoAtom} {body : MonoCode}
-    {p : UInt64} {s : SvmState} (hNo : findDecl m w.loadFn = none)
+/-- A load is safe when its bytes are account memory or lie in the stack window. -/
+theorem safe_appLoad (w : Width) {v : MonoVar} {args : List MonoAtom} {body : MonoCode} {p : UInt64}
     (hArgs : evalAtoms e args = some [.scalar p, .erased])
-    (hAcc : BytesInAccountMem p (memSizeNat w.size))
-    (next : SafePath m ro
-      (.running body (e.bind v (okVal (.scalar (w.read s p)))) k (machOf s)) t) :
-    SafePath m ro (.running (.letBind v (.app w.loadFn args) body) e k (machOf s))
-      t := by
-  have hRhs : evalRhs m ro e (machOf s) (.app w.loadFn args) =
-      .val (okVal (.scalar (w.read s p))) (machOf s) := by
-    rw [← loadBytes_eq_read]
-    cases w
-    all_goals
-      simp only [Width.loadFn] at hNo ⊢
-      simp only [evalRhs, hArgs, hNo]
-      rfl
-  refine .cons ?_ (.letVal hRhs) next
+    (hAcc : BytesInAccountMem p (memSizeNat w.size) ∨
+      W (.running (.letBind v (.app w.loadFn args) body) e k mc) p (memSizeNat w.size)) :
+    SafeMonoStateW W (.running (.letBind v (.app w.loadFn args) body) e k mc) := by
   refine ⟨?_, (fun _ _ _ _ _ _ _ _ hm _ _ _ _ => by cases (MonoState.running.inj hm).1),
     (fun _ _ _ _ _ _ _ _ _ hm _ => by cases (MonoState.running.inj hm).1)⟩
   intro _ _ _ _ _ _ _ w' addr hm hLk hArg
-  obtain ⟨hC, rfl, _, _⟩ := MonoState.running.inj hm
+  obtain ⟨hC, rfl, rfl, rfl⟩ := MonoState.running.inj hm
   cases hC
   rw [loadOps_width] at hLk
   cases hLk
@@ -234,12 +223,34 @@ theorem exec_load (w : Width) {v : MonoVar} {args : List MonoAtom} {body : MonoC
       MonoVal.scalar.injEq] at hArg
     exact hArg ▸ hAcc
 
+theorem evalRhs_appLoad (w : Width) {args : List MonoAtom} {p : UInt64} {s : SvmState}
+    (hNo : findDecl m w.loadFn = none) (hArgs : evalAtoms e args = some [.scalar p, .erased]) :
+    evalRhs m ro e (machOf s) (.app w.loadFn args) =
+      .val (okVal (.scalar (w.read s p))) (machOf s) := by
+  rw [← loadBytes_eq_read]
+  cases w
+  all_goals
+    simp only [Width.loadFn] at hNo ⊢
+    simp only [evalRhs, hArgs, hNo]
+    rfl
+
+/-- A load of account memory: the only account rule with a safety premise. -/
+theorem exec_load (w : Width) {v : MonoVar} {args : List MonoAtom} {body : MonoCode}
+    {p : UInt64} {s : SvmState} (hNo : findDecl m w.loadFn = none)
+    (hArgs : evalAtoms e args = some [.scalar p, .erased])
+    (hAcc : BytesInAccountMem p (memSizeNat w.size))
+    (next : SafePathW W m ro
+      (.running body (e.bind v (okVal (.scalar (w.read s p)))) k (machOf s)) t) :
+    SafePathW W m ro (.running (.letBind v (.app w.loadFn args) body) e k (machOf s))
+      t :=
+  .cons (safe_appLoad w hArgs (.inl hAcc)) (.letVal (evalRhs_appLoad w hNo hArgs)) next
+
 theorem exec_store (w : Width) {v : MonoVar} {args : List MonoAtom} {body : MonoCode}
     {p val : UInt64} {s : SvmState} (hNo : findDecl m w.storeFn = none)
     (hArgs : evalAtoms e args = some [.scalar p, .scalar val, .erased])
-    (next : SafePath m ro
+    (next : SafePathW W m ro
       (.running body (e.bind v (okVal .erased)) k (machOf (w.write s p val))) t) :
-    SafePath m ro (.running (.letBind v (.app w.storeFn args) body) e k (machOf s))
+    SafePathW W m ro (.running (.letBind v (.app w.storeFn args) body) e k (machOf s))
       t := by
   have hRhs : evalRhs m ro e (machOf s) (.app w.storeFn args) =
       .val (okVal .erased) (machOf (w.write s p val)) := by
@@ -362,7 +373,7 @@ theorem SafeEntry.boundaryAddrs {m : MonoProgram} {ro : MonoRodata} {param : Mon
   rw [init_eq hEntry hIn (hPtr x s hP)] at hst
   have hSafe := (h s (hAdm x s hIn hP)).all_safe (fun _ h => nomatch h) (safe_halted _) st hst
   exact ⟨fun _ _ dst fn args body env k mc w addr hm hC hLk hArg =>
-      Or.inl (hSafe.1 dst fn args body env k mc w addr (hC ▸ hm) hLk hArg),
+      Or.inl ((hSafe.1 dst fn args body env k mc w addr (hC ▸ hm) hLk hArg).resolve_right id),
     fun n hn dst args body _ _ _ _ _ _ _ hC _ =>
       (no_sha_node_of_check hNoExt n hn dst args body hC).elim⟩
 
