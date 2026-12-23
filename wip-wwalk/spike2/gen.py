@@ -26,6 +26,9 @@ askcopy+=[f"  storeU64 buf {8*(27+k)} (← loadU64 pm {o})" for k,o in enumerate
 rest=open('rest.lean').read()
 rest=(rest.replace('--COPYIN','\n'.join(copyin)).replace('--BACK','\n'.join(back)).replace('--TALLY','\n'.join(tally))
       .replace('--ASKCOPY','\n'.join(askcopy)))
+if v=='M':   # main alone: empty loops
+    a=rest.index("def askLoop "); b=rest.index("@[noinline] def callQuoter")
+    rest=rest[:a]+''.join(f"@[noinline] def {l} (_acc _firstT _firstM _run _i : UInt64) : SolanaM Unit := pure ()\n" for l in ['askLoop','stepLoop','topLoop'])+"\n"+rest[b:]
 if v=='C':
     for loop,one in [('askLoop','askOne'),('stepLoop','stepOne'),('topLoop','topOne')]:
         a=rest.index(f"def {loop} "); b=rest.index("decreasing_by exact PassedWalk.up h",a)+len("decreasing_by exact PassedWalk.up h\n")

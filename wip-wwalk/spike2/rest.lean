@@ -87,11 +87,9 @@ def order : View 18 Order := do
   if capital != 0 then Scalar.require (p.lock == p.mm) Err.invalidAccountData
 
 /-- What an unpaid gain counts towards the initial margins (wmain's `Settle.credit`). -/
-@[inline] def creditOf (active : Bool) (word0 cash insurance owed lent unpaid : UInt64) : Scalar UInt64 := do
-  let all := insurance + Settle.least lent (Settle.most - insurance)
-  let limit ← bpsFloor all (word0 >>> 48)
-  let funds ← checkedAdd cash (Settle.least insurance (Settle.excess limit lent))
-  Scalar.ite (!active || owed = 0) (Scalar.pure 0) (Settle.shareDown unpaid (Settle.least funds owed) owed)
+@[inline] def creditOf (active : Bool) (word0 cash insurance owed lent unpaid : UInt64) : Scalar UInt64 :=
+  Settle.credit { mark := 0, imBps := 0, mmBps := 0, minMargin := 0, lendBps := word0 >>> 48, active }
+    ⟨cash, insurance, owed, lent⟩ unpaid
 
 /-- 1 if the market is active and has no young price. -/
 @[inline] def staleOf (m : MarketAsk) (slot : UInt64) : UInt64 :=
@@ -143,6 +141,12 @@ def reads : Reads 7 2 96 424 18 Read MarketAsk Pos Order where
     Query.check (← Query.same (.field 3 72) (.account 5)) Err.invalidArgument
     Query.check (← Query.same (.owner 5) (.account 4)) Err.illegalOwner
     Query.requireLamports 5
+    let prog ← LeanSVM.Verify.DslPubkeyQuery.readKey 4
+    -- no token program as matcher: otherwise a token account could be passed as its account
+    Query.check (((prog.w0 ^^^ LeanSVM.CPI.TOKEN_PROG_W0) ||| (prog.w1 ^^^ LeanSVM.CPI.TOKEN_PROG_W1) |||
+      (prog.w2 ^^^ LeanSVM.CPI.TOKEN_PROG_W2) ||| (prog.w3 ^^^ LeanSVM.CPI.TOKEN_PROG_W3)) != 0) Err.invalidArgument
+    Query.check (((prog.w0 ^^^ LeanSVM.CPI.TOKEN_2022_W0) ||| (prog.w1 ^^^ LeanSVM.CPI.TOKEN_2022_W1) |||
+      (prog.w2 ^^^ LeanSVM.CPI.TOKEN_2022_W2) ||| (prog.w3 ^^^ LeanSVM.CPI.TOKEN_2022_W3)) != 0) Err.invalidArgument
     let sys ← LeanSVM.Verify.DslPubkeyQuery.readKey 6
     Query.check (sys.w0 == 0x66d17b1817d5a706) Err.invalidArgument
     Query.check (sys.w1 == 0xc0c2fd5504d4da35) Err.invalidArgument
@@ -208,11 +212,16 @@ def topUp : TopUp 96 St Held Top where
 
 /-- Who only got smaller and paid nothing may always go. Otherwise: young prices, full locks, and initial margins
     covered by cash and credit. -/
-@[inline] def may (adds gets pays stale cap lock mm im credit : UInt64) : Scalar Unit := do
-  let free := !(adds != 0 || gets < pays)
-  let money ← checkedAdd cap lock
-  Scalar.require (free || stale == 0) Err.invalidArgument
-  Scalar.require (free || (lock == mm && Settle.excess im money ≤ credit)) Err.insufficientFunds
+/- `TradeFill.Purse.check` with each condition in a `require` of its own: one `require` over all of them is refused. -/
+@[inline] def check3 (p : TradeFill.Purse) (young : Bool) (credit : UInt64) : Scalar Unit := do
+  let free := !(p.sum.needsInitial || p.sum.gets < p.sum.pays)
+  let money ← checkedAdd p.free p.locked
+  Scalar.require (free || young) PErr.oracleStale
+  Scalar.require (free || p.locked = p.allMm) PErr.insufficientMargin
+  Scalar.require (!p.sum.needsInitial || Settle.excess p.allIm money ≤ credit) PErr.insufficientMargin
+
+@[inline] def may (adds gets pays stale cap lock mm im credit : UInt64) : Scalar Unit :=
+  check3 ⟨cap, lock, mm, im, ⟨0, 0, gets, pays, adds != 0⟩⟩ (stale == 0) credit
 
 def atEnd : AtEnd 96 Read Held Unit St Top Sums where
   settle s a _ := do
@@ -284,8 +293,8 @@ Words of `i`: 0.. the market, 20.. the taker's record, 30.. the maker's, 40.. th
   p o 0 m.long.contracts; p o 1 m.long.units; p o 2 m.short.contracts; p o 3 m.short.units; p o 4 m.pool.cash
   p o 5 m.pool.insurance; p o 6 m.pool.owed; p o 7 m.pool.lent; p o 8 m.openLegs; p o 9 m.fees; p o 10 m.premium
   putPos o 20 a; putPos o 30 b
-  p o 40 n.debt; p o 41 n.freed; p o 42 n.gets; p o 43 n.pays; p o 44 (if n.adds then 1 else 0)
-  p o 45 k.debt; p o 46 k.freed; p o 47 k.gets; p o 48 k.pays; p o 49 (if k.adds then 1 else 0)
+  p o 40 n.debt; p o 41 n.freed; p o 42 n.gets; p o 43 n.pays; p o 44 (if n.needsInitial then 1 else 0)
+  p o 45 k.debt; p o 46 k.freed; p o 47 k.gets; p o 48 k.pays; p o 49 (if k.needsInitial then 1 else 0)
   p o 50 (← (creditOf t.active (← w i 44) m.pool.cash m.pool.insurance m.pool.owed m.pool.lent a.unpaid).run)
   p o 51 (← (creditOf t.active (← w i 44) m.pool.cash m.pool.insurance m.pool.owed m.pool.lent b.unpaid).run)
 
@@ -305,7 +314,7 @@ Words of `i`: 0.. the market, 20.. the taker's record, 30.. the maker's, 40.. th
     p o 3 r.flags; p o 4 r.id; p o 5 r.qty; p o 6 r.mark; p o 7 r.band; p o 8 r.contracts
 
 @[noinline] def askF (i o : Ptr) : SolanaM Unit :=
-  unroll_entry_flat [askCalc, asks, w, p, posOf, lookCalc, offerCalc, upToDate, sideOf, creditOf, staleOf, isActive,
+  unroll_entry_flat [askCalc, asks, w, p, posOf, lookCalc, offerCalc, upToDate, sideOf, creditOf, Settle.credit, Settle.poolFunds, staleOf, isActive,
     TradeFill.pick, Portfolio.young, Settle.excess, Settle.contractsOf, Settle.marginFor, Settle.shareOfValue, Settle.shareDown,
     DslArith.bpsCeil, DslArith.bpsFloor, DslArith.mulDivCeil, DslArith.mulDivFloor, DslArith.checkedAdd,
     DslArith.checkedSub, Settle.least, Settle.greatest, Settle.most] (askCalc i o)
@@ -339,9 +348,9 @@ abbrev Core := OfferCall 7 2 16 96 424 18 Read MarketAsk Pos Order Quote Unit St
     (askBody core askWork acc firstT firstM run i)
 
 @[noinline] def calcF (i o : Ptr) : SolanaM Unit := unroll_entry_flat [body, w, p, pool, book, pos, terms, putPos, accept,
-    posOf, creditOf, isActive, TradeFill.pick, DslArith.checkedAdd, DslArith.checkedSub,
+    posOf, creditOf, Settle.credit, Settle.poolFunds, Settle.plus, isActive, TradeFill.pick, DslArith.checkedAdd, DslArith.checkedSub,
     DslArith.mulDivCeil, DslArith.mulDivFloor, DslArith.bpsCeil, DslArith.bpsFloor,
-    TradeFill.fillTaker, TradeFill.fill, TradeFill.place, TradeFill.worth, TradeFill.allowed, TradeFill.pickPosition,
+    TradeFill.fillTaker, TradeFill.fill, TradeFill.Purse.check, TradeFill.place, TradeFill.worth, TradeFill.allowed, TradeFill.pickPosition,
     TradeFill.pickTally, Settle.setMargins, Settle.marginFor, Settle.greatest, Settle.shareOfValue, Settle.contractsOf,
     Settle.payGains, Settle.collect, Settle.settle, Settle.shareUp, Settle.shareDown, Settle.least, Settle.excess,
     Settle.most, TradeMoney.pay, TradeMoney.split, TradeMoney.Split.charged, TradeMoney.Split.takenOff,
@@ -421,7 +430,7 @@ decreasing_by exact PassedWalk.up h
     seeds 0 0
 
 def entry (input : Ptr) : SolanaM Unit :=
-  unroll_reached core [main, zeroAt, stackSize, words, LeanSVM.Verify.DslPubkeyQuery.readKey, loadPubkeyAt, LeanSVM.Verify.PassedWalk.sumAll,
+  unroll_reached core [main, zeroAt, stackSize, words, LeanSVM.Verify.DslPubkeyQuery.readKey, loadPubkeyAt, may, check3, Settle.excess, LeanSVM.Verify.PassedWalk.sumAll,
       LeanSVM.Verify.PassedWalk.saveKeys, InMemory.load, InMemory.store, InMemory.size]
     (main core askLoop stepLoop topLoop (fun slot data len => callQuoter (slot 4) (slot 5) (slot 3) (slot 6) data len) 944
       LeanSVM.getClockSlot input)

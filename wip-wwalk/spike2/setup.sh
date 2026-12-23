@@ -1,5 +1,5 @@
 # once per /tmp: Percolator's Impl modules of core-landing as oleans, and the lean-svm side
-W=/tmp/spike-c2; REV=4597f68c; mkdir -p $W/pl/Percolator/Core/Impl $W/lib/Percolator/Core/Impl
+W=/tmp/spike-c2; REV=c04226da; mkdir -p $W/pl/Percolator/Core/Impl $W/lib/Percolator/Core/Impl
 M="Layout Core/Impl/Settle Core/Impl/Portfolio Core/Impl/TradeStep Core/Impl/TradeBook Core/Impl/TradeMoney Core/Impl/TradeSides Core/Impl/TradeFill"
 for m in $M; do git -C /home/ubuntu/perc-iss-342 show $REV:Percolator/$m.lean > $W/pl/Percolator/$m.lean; done
 cd /home/ubuntu/lsvm-write-each
