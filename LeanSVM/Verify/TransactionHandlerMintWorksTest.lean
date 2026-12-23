@@ -189,9 +189,9 @@ private theorem mints_ran : ∃ made c', EntryStep deployment chain (.ours metas
           | exact absurd wants (by decide)
           | decide +kernel)
     (fun _ c₁ wrote => by
-      have accounts : ((mintRewards.entries 40 chain.slot ()).list.map fun e =>
-          ((trailingInputs chain metas [] packet deployment.progId (prefixIndex 5 (by decide)) 5).key e.1, e.2)) =
-            SplMintTo.accounts mint dst pda := by decide +kernel
+      have accounts : Handler.calledWith (trailingInputs chain metas [] packet deployment.progId
+          (prefixIndex 5 (by decide)) 5) mintRewards 40 chain.slot () = SplMintTo.accounts mint dst pda := by
+        decide +kernel
       rw [accounts]
       have kept : ∀ k, k ≠ pool → c₁.acctOrEmpty k = chain.acctOrEmpty k := fun k other =>
         wrote.others k fun listed => other (by

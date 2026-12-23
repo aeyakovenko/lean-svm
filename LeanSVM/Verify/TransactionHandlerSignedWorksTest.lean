@@ -198,9 +198,8 @@ private theorem epoch (due : UInt64) (bounds : AgaveTxBounds (chain due) metas [
       rw [key]
       exact can yes)
     (fun _ c₁ _ => by
-      have accounts : ((signedPing.entries due (chain due).slot ()).list.map fun e =>
-          ((trailingInputs (chain due) metas [] packet deployment.progId (prefixIndex 5 (by decide)) 5).key e.1,
-            e.2)) = [(pda, false, true)] := by
+      have accounts : Handler.calledWith (trailingInputs (chain due) metas [] packet deployment.progId
+          (prefixIndex 5 (by decide)) 5) signedPing due (chain due).slot () = [(pda, false, true)] := by
         change [(_, false, true)] = _
         rw [show (trailingInputs (chain due) metas [] packet deployment.progId (prefixIndex 5 (by decide)) 5).key 1 =
           pda from signerKey]

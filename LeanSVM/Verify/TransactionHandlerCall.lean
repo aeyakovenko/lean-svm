@@ -1,3 +1,4 @@
+import LeanSVM.Verify.PassedCallForward
 import LeanSVM.Verify.TransactionHandlerWorks
 import LeanSVM.Verify.DslCreateRecordChain
 import LeanSVM.Verify.DslPdaSignerRun
@@ -480,68 +481,47 @@ private theorem presented {ι : Type} (w : SvmState) (mem : Ptr → UInt8) (inv 
     obtain rfl := Option.some.inj at_
     exact free e (List.mem_of_getElem? here) plain
 
-/-- What a call shows the called program, from the arrays that the handler marshalled. `s` is the state after the
+/-- What a call shows the called program, from the arrays that the handler marshalled: `es` says which account of the
+instruction is in each entry, and with which flags. `s` is the state after the
 handler's writes, `w` the state that built the arrays, which differs from `s` in the stack only, and `u` the state
 at the call. `rights`: each account is passed with privileges that the runtime grants it. -/
-theorem presents_of_wire {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} {pid program : Pubkey}
-    {v : α} {new : β} {slot : UInt64} (bounds : AgaveTxBounds c ms sg ix) (count_ : n ≤ ms.length)
-    (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
+theorem presents_of_tables {ι : Type} {pid program : Pubkey} (bounds : AgaveTxBounds c ms sg ix)
+    (idx : ι → Fin ms.length) (n : Nat) (full : ∀ j, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (idx j) = true)
+    {es : List (ι × Bool × Bool)} {prog : ι} {dirty : List (Fin ms.length)}
     (writable : ∀ i ∈ dirty, metaIsWritable ms ((canonical (ix := ix) (sg := sg) bounds pid).key i) = true)
-    (slotKey : (trailingInputs c ms sg ix pid (prefixIndex n count_) n).key spec.progSlot = program)
+    (slotKey : (trailingInputs c ms sg ix pid idx n).key prog = program)
     {s w u : SvmState}
     (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre s
       (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty))
     (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = s.mem a)
     (stackHigh : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (wPriv : w.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
-    (nonExec : ∀ i, ((trailingInputs c ms sg ix pid (prefixIndex n count_) n).acct i).executable = false →
+    (nonExec : ∀ i, ((trailingInputs c ms sg ix pid idx n).acct i).executable = false →
       AgaveAuto.CallerSlotConsistent w
-        ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n).slot i) true)
-    {buf : Ptr} {ixSlice : ByteSlice} {groups count : Ptr}
-    (wire : CpiInvokeAuto.CpiInvokeSpec w u
-      (CpiInvokeAuto.callArgs buf
-        (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-          (spec.entries v slot new).list)
-        (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-          (spec.entries v slot new).list) groups count)
-      ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n).slot spec.progSlot)
-      ixSlice
-      (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-        (spec.entries v slot new).list)
-      (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-        (spec.entries v slot new).list))
+        ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n).slot i) true)
+    {call : CpiCallArgs} {ixSlice : ByteSlice}
+    (wire : CpiInvokeAuto.CpiInvokeSpec w u call
+      ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n).slot prog) ixSlice
+      (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n) es)
+      (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n) es))
     {data : List UInt8}
     (bytes : memReadBytes u.mem ixSlice.ptr ixSlice.len.toNat = data)
-    (valid : cpiPrivilegesValid u.mem ((CpiInvokeAuto.callArgs buf
-        (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-          (spec.entries v slot new).list)
-        (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-          (spec.entries v slot new).list) groups count).inv u) = true)
-    (rights : let p := trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n
-      let inv := (CpiInvokeAuto.callArgs buf (toMetaEntries p (spec.entries v slot new).list)
-        (toAccountViews p (spec.entries v slot new).list) groups count).inv u
-      ∀ e ∈ (spec.entries v slot new).list, ∀ r,
+    (valid : cpiPrivilegesValid u.mem (call.inv u) = true)
+    (rights : let p := trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n
+      let inv := call.inv u
+      ∀ e ∈ es, ∀ r,
         (e.2.1 = true → (cpiCallerPrivileges inv.callerSlotPrivileges u.mem
           (expectedCpiInfo w r (p.slot e.1))).2 = true) ∧
         (e.2.2 = true → (cpiCallerPrivileges inv.callerSlotPrivileges u.mem
             (expectedCpiInfo w r (p.slot e.1))).1 = true ∨
           cpiSignedBySeeds u.mem inv.callerProgramId (AccountView.keyPtr (p.slot e.1)) inv.seedsPtr inv.seedsLen =
             true)) :
-    Presents u.mem ((CpiInvokeAuto.callArgs buf
-        (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-          (spec.entries v slot new).list)
-        (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-          (spec.entries v slot new).list) groups count).inv u) program data
-      ((spec.entries v slot new).list.map fun e =>
-        ((trailingInputs c ms sg ix pid (prefixIndex n count_) n).key e.1, e.2))
+    Presents u.mem (call.inv u) program data
+      (es.map fun e => ((trailingInputs c ms sg ix pid idx n).key e.1, e.2))
       (commitIx c ms sg s) := by
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
-  let idx := prefixIndex n count_
   let x := trailingInputs c ms sg ix pid idx n
-  let p : Query.Cursor (Fin n) := trailingCursor b idx n
-  let es := (spec.entries v slot new).list
-  have S : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
-  have full : ∀ j : Fin n, b.nonDup (idx j) = true := fun j => S.full _ j.isLt
+  let p : Query.Cursor ι := trailingCursor b idx n
   have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have above : ∀ i, ACC_MEM_LO.toNat ≤ (p.slot i).toNat ∧ (p.slot i).toNat + 88 ≤ 2 ^ 64 := fun i => by
     have info := b.slot_info (full i)
@@ -619,16 +599,14 @@ theorem presents_of_wire {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
   have sizeAt : ∀ i r, (expectedCpiInfo w r (p.slot i)).dataLen.toNat = (b.acct (idx i)).data.size := fun i r => by
     change (w.readU64 (p.slot i + ABI.accDataLenOffset)).toNat = _
     rw [dataLen_, length, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (size i)]
-  have shownAt : ∀ info ∈ ((CpiInvokeAuto.callArgs buf (toMetaEntries p es)
-      (toAccountViews p es) groups count).inv u).infos, ∃ i r, info = expectedCpiInfo w r (p.slot i) ∧
+  have shownAt : ∀ info ∈ (call.inv u).infos, ∃ i r, info = expectedCpiInfo w r (p.slot i) ∧
         info.infoPtr.toNat + 56 ≤ STACK_MEM_HI.toNat := fun info inside => by
     rw [wire.infos] at inside
     have entry := infos_entry w _ _ wire.infosEnd info inside
     obtain ⟨a, listed, r, same⟩ := infos_member w _ _ info inside
     obtain ⟨e, -, rfl⟩ := List.mem_map.mp listed
     exact ⟨e.1, r, same, entry⟩
-  have inSlot : ∀ info ∈ ((CpiInvokeAuto.callArgs buf (toMetaEntries p es)
-      (toAccountViews p es) groups count).inv u).infos, InSlot info := fun info inside => by
+  have inSlot : ∀ info ∈ (call.inv u).infos, InSlot info := fun info inside => by
     obtain ⟨i, r, rfl, entry⟩ := shownAt info inside
     have far := (above i).1
     have := small i
@@ -657,9 +635,7 @@ theorem presents_of_wire {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
     · change (p.slot i + ABI.accLamportsOffset).toNat + 16 + _ < _
       rw [at72, sizeAt]
       omega
-  have slotsApart : ∀ a ∈ ((CpiInvokeAuto.callArgs buf (toMetaEntries p es)
-      (toAccountViews p es) groups count).inv u).infos, ∀ c ∈ ((CpiInvokeAuto.callArgs buf
-      (toMetaEntries p es) (toAccountViews p es) groups count).inv u).infos, a.lamportsPtr ≠ c.lamportsPtr →
+  have slotsApart : ∀ a ∈ (call.inv u).infos, ∀ c ∈ (call.inv u).infos, a.lamportsPtr ≠ c.lamportsPtr →
       a.lamportsPtr.toNat + 16 + a.dataLen.toNat + 72 ≤ c.lamportsPtr.toNat ∨
         c.lamportsPtr.toNat + 16 + c.dataLen.toNat + 72 ≤ a.lamportsPtr.toNat := fun a first c' second differ => by
     obtain ⟨i, r, rfl, -⟩ := shownAt a first
@@ -679,8 +655,7 @@ theorem presents_of_wire {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
     rw [lamportsAt, lamportsAt]
     omega
   have free : ∀ e ∈ es, ((commitIx c ms sg s).acctOrEmpty (x.key e.1)).executable = false →
-      cpiIsExecutableKey u.mem ((CpiInvokeAuto.callArgs buf (toMetaEntries p es)
-        (toAccountViews p es) groups count).inv u) (AccountView.keyPtr (p.slot e.1)) = false := fun e _ plain => by
+      cpiIsExecutableKey u.mem (call.inv u) (AccountView.keyPtr (p.slot e.1)) = false := fun e _ plain => by
     have held : ((commitIx c ms sg s).acctOrEmpty (x.key e.1)).executable = (x.acct e.1).executable := by
       change ((commitIx c ms sg s).acctOrEmpty (b.key (idx e.1))).executable = (b.acct (idx e.1)).executable
       cases writes_ : metaIsWritable ms (b.key (idx e.1)) with
@@ -698,8 +673,7 @@ theorem presents_of_wire {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
         unfold Chain.acctOrEmpty
         rw [kept_]
         rfl
-    rcases (nonExec e.1 (held.symm.trans plain)).to_match (u := u) (inv := (CpiInvokeAuto.callArgs buf
-          (toMetaEntries p es) (toAccountViews p es) groups count).inv u)
+    rcases (nonExec e.1 (held.symm.trans plain)).to_match (u := u) (inv := call.inv u)
           (info := expectedCpiInfo w 0 (p.slot e.1)) (fun a far => wire.above a (by omega))
           (by simp [CpiCallArgs.inv, decodeCpiInvocation, wire.origDataLens]) rfl rfl with empty | ⟨cs, look, ok, -⟩
     · unfold cpiIsExecutableKey cpiCallerSlotLookup
@@ -708,55 +682,168 @@ theorem presents_of_wire {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n
     · unfold cpiIsExecutableKey
       rw [look]
       simpa using ok
-  exact presented w u.mem ((CpiInvokeAuto.callArgs buf (toMetaEntries p es)
-      (toAccountViews p es) groups count).inv u) p.slot x.key (commitIx c ms sg s) es
-    (CpiInvokeAuto.callArgs buf (toMetaEntries p es)
-      (toAccountViews p es) groups count).infosPtr (program := program) (data := data)
+  exact presented w u.mem (call.inv u) p.slot x.key (commitIx c ms sg s) es
+    call.infosPtr (program := program) (data := data)
     (by
-      have far := (above spec.progSlot).1
-      have := small spec.progSlot
-      have at32 : (AccountView.keyPtr (p.slot spec.progSlot)).toNat = (p.slot spec.progSlot).toNat + 8 :=
+      have far := (above prog).1
+      have := small prog
+      have at32 : (AccountView.keyPtr (p.slot prog)).toNat = (p.slot prog).toNat + 8 :=
         keyPtr_toNat_of_lt (by omega)
-      rw [wire.programPtr, read (AccountView.keyPtr (p.slot spec.progSlot)) 32 (by omega) (by omega), pubkey]
+      rw [wire.programPtr, read (AccountView.keyPtr (p.slot prog)) 32 (by omega) (by omega), pubkey]
       exact congrArg pubkeyToBytes ((keyHere _).trans slotKey))
     (by
       rw [wire.dataPtr, wire.dataLen]
       exact bytes)
     wire.metas wire.infos (fun e _ => keyOf e.1) free shown (fun e _ => caller e.1) lengthsShown
     (infos_stored u.mem _ _) (fun some_ zero => by
-      have nonzero : ((CpiInvokeAuto.callArgs buf (toMetaEntries p es)
-          (toAccountViews p es) groups count).inv u).metasLen ≠ 0 := fun none => by
+      have nonzero : (call.inv u).metasLen ≠ 0 := fun none => by
         have metas_ := congrArg List.length wire.metas
         rw [none, metas_shown, List.length_map] at metas_
         unfold toMetaEntries at metas_
         rw [List.length_map] at metas_
         exact some_ (List.length_eq_zero_iff.mp metas_.symm)
-      change cpiPrivilegesValid u.mem ((CpiInvokeAuto.callArgs buf (toMetaEntries p es)
-        (toAccountViews p es) groups count).inv u) = true at valid
+      change cpiPrivilegesValid u.mem (call.inv u) = true at valid
       unfold cpiPrivilegesValid at valid
       rw [zero] at valid
       simp [nonzero] at valid)
     rights
     inSlot slotsApart
 
-/-- The invocation of a declared call succeeds from a state `w` that holds the instruction data at `buf`, when the
-called program accepts the call. `s` is the state after the handler's writes: `w` differs from it in the stack only.
-The signer group, if any, is given by `groups` and `count`: it must be valid, and it must sign for every account that
-the call passes as signer and that did not sign the transaction. -/
-theorem invoke_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
-    {pid program : Pubkey} {v : α} {new : β} {slot : UInt64} (bounds : AgaveTxBounds c ms sg ix)
-    (count_ : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
-    {writes : List (Pubkey × Contract.Words)} {cpi : VerifyCpiHandler}
+/-- `presents_of_tables` for the declared entries of a call, placed as `invokeSigned` places them. -/
+theorem presents_of_wire {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} {pid program : Pubkey}
+    {v : α} {new : β} {slot : UInt64} (bounds : AgaveTxBounds c ms sg ix) (count_ : n ≤ ms.length)
+    (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
     (writable : ∀ i ∈ dirty, metaIsWritable ms ((canonical (ix := ix) (sg := sg) bounds pid).key i) = true)
     (slotKey : (trailingInputs c ms sg ix pid (prefixIndex n count_) n).key spec.progSlot = program)
-    (distinct : ((spec.entries v slot new).list.map fun e =>
-      (trailingInputs c ms sg ix pid (prefixIndex n count_) n).key e.1).Nodup)
-    (privileges : ∀ e ∈ (spec.entries v slot new).list, e.2.1 = true →
-      (trailingInputs c ms sg ix pid (prefixIndex n count_) n).writable e.1 = true ∧
-        ((trailingInputs c ms sg ix pid (prefixIndex n count_) n).acct e.1).executable = false)
-    (accepts : ∀ c₁, Wrote c c₁ pid writes → Accepts cpi program (spec.data v slot new).toBytes
+    {s w u : SvmState}
+    (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre s
+      (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty))
+    (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = s.mem a)
+    (stackHigh : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (wPriv : w.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
+    (nonExec : ∀ i, ((trailingInputs c ms sg ix pid (prefixIndex n count_) n).acct i).executable = false →
+      AgaveAuto.CallerSlotConsistent w
+        ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n).slot i) true)
+    {buf : Ptr} {ixSlice : ByteSlice} {groups count : Ptr}
+    (wire : CpiInvokeAuto.CpiInvokeSpec w u
+      (CpiInvokeAuto.callArgs buf
+        (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+          (spec.entries v slot new).list)
+        (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+          (spec.entries v slot new).list) groups count)
+      ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n).slot spec.progSlot)
+      ixSlice
+      (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+        (spec.entries v slot new).list)
+      (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+        (spec.entries v slot new).list))
+    {data : List UInt8}
+    (bytes : memReadBytes u.mem ixSlice.ptr ixSlice.len.toNat = data)
+    (valid : cpiPrivilegesValid u.mem ((CpiInvokeAuto.callArgs buf
+        (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+          (spec.entries v slot new).list)
+        (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+          (spec.entries v slot new).list) groups count).inv u) = true)
+    (rights : let p := trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n
+      let inv := (CpiInvokeAuto.callArgs buf (toMetaEntries p (spec.entries v slot new).list)
+        (toAccountViews p (spec.entries v slot new).list) groups count).inv u
+      ∀ e ∈ (spec.entries v slot new).list, ∀ r,
+        (e.2.1 = true → (cpiCallerPrivileges inv.callerSlotPrivileges u.mem
+          (expectedCpiInfo w r (p.slot e.1))).2 = true) ∧
+        (e.2.2 = true → (cpiCallerPrivileges inv.callerSlotPrivileges u.mem
+            (expectedCpiInfo w r (p.slot e.1))).1 = true ∨
+          cpiSignedBySeeds u.mem inv.callerProgramId (AccountView.keyPtr (p.slot e.1)) inv.seedsPtr inv.seedsLen =
+            true)) :
+    Presents u.mem ((CpiInvokeAuto.callArgs buf
+        (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+          (spec.entries v slot new).list)
+        (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+          (spec.entries v slot new).list) groups count).inv u) program data
       ((spec.entries v slot new).list.map fun e =>
-        ((trailingInputs c ms sg ix pid (prefixIndex n count_) n).key e.1, e.2)) c₁)
+        ((trailingInputs c ms sg ix pid (prefixIndex n count_) n).key e.1, e.2))
+      (commitIx c ms sg s) := by
+  have S : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
+  exact presents_of_tables bounds (prefixIndex n count_) n (fun j => S.full _ j.isLt) writable slotKey memory keep
+    stackHigh wPriv nonExec wire bytes valid rights
+
+/-- The tables of a call whose meta table has `slots` entries, at `buf`. -/
+def gapArgs (buf : Ptr) (slots : Nat) (views : List AccountView) (groups count : Ptr) : CpiCallArgs :=
+  ⟨buf, buf + UInt64.ofNat (40 + 16 * slots), UInt64.ofNat views.length, groups, count⟩
+
+/-- What a declared call does once its data is at `ixBuf` and its signer is written. -/
+def callBody {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (p : Query.Cursor ι) (v : α) (slot : UInt64) (new : β)
+    (ixBuf : UInt64) (groups count : Ptr) : SolanaM Unit :=
+  match spec.passed with
+  | none => CpiInvokeAuto.invokeSigned spec.reserve (p.slot spec.progSlot) ⟨ixBuf, (spec.data v slot new).len⟩
+      (toMetaEntries p (spec.entries v slot new).list) (toAccountViews p (spec.entries v slot new).list) groups count
+  | some max => PassedCall.passedBody spec.reserve (p.slot spec.progSlot) ixBuf (spec.data v slot new).len
+      (spec.entries v slot new) p max groups count
+
+private theorem require_count {count limit : UInt64} (le : count ≤ limit) (f : Unit → SolanaM Unit) :
+    (SolanaM.require (count ≤ limit) Err.invalidArgument >>= f) = f () := by
+  rw [decide_eq_true le]
+  rfl
+
+/-- A call with no signer of its own, as the steps before `callBody`. -/
+theorem toAfter_body {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (p : Query.Cursor ι) (v : α) (slot : UInt64)
+    (new : β) (unsigned : spec.signer v slot new = none)
+    (counted : ∀ max, spec.passed = some max → p.rest.count ≤ UInt64.ofNat (min max maxPassed)) :
+    spec.toAfter v slot new p =
+      (requireProgTarget (p.slot spec.progSlot) spec.target p spec.err >>= fun _ =>
+        stackAlloc spec.ixReserve >>= fun buf => (spec.data v slot new).emit buf 0
+          (callBody spec p v slot new buf 0 0)) := by
+  cases passing : spec.passed with
+  | none =>
+    simp only [BoundCpiSpecExt.toAfter, callBody, passing, unsigned]
+    unfold invokeBoundExt
+    simp only [invokeBody_eq_invokeSigned]
+    rfl
+  | some max =>
+    simp only [BoundCpiSpecExt.toAfter, callBody, passing, unsigned]
+    rw [PassedCall.invokeBoundPassed_eq]
+    simp only [require_count (counted max passing)]
+    rfl
+
+/-- A call signed with `signer`, as the steps before `callBody`. -/
+theorem toAfterSigned_body {ι α β : Type} (spec : BoundCpiSpecExt ι α β) (signer : DslPdaExt.PdaSigner ι)
+    (p : Query.Cursor ι) (v : α) (slot : UInt64) (new : β)
+    (counted : ∀ max, spec.passed = some max → p.rest.count ≤ UInt64.ofNat (min max maxPassed)) :
+    spec.toAfterSigned signer v slot new p =
+      (requireProgTarget (p.slot spec.progSlot) spec.target p spec.err >>= fun _ =>
+        stackAlloc spec.ixReserve >>= fun buf => (spec.data v slot new).emit buf 0
+          (CallSigner.withOpt (some (.checked signer)) p fun groups count =>
+            callBody spec p v slot new buf groups count)) := by
+  cases passing : spec.passed with
+  | none =>
+    simp only [BoundCpiSpecExt.toAfterSigned, callBody, passing]
+    unfold invokeBoundExt
+    simp only [invokeBody_eq_invokeSigned]
+  | some max =>
+    simp only [BoundCpiSpecExt.toAfterSigned, callBody, passing]
+    rw [PassedCall.invokeBoundPassed_eq]
+    simp only [require_count (counted max passing)]
+
+/-- The tables of a call, as entries of the instruction's accounts with their flags, are accepted by the runtime from
+a state `w` that holds the instruction data at `buf`, when the called program accepts the call. `s` is the state after
+the handler's writes: `w` differs from it in the stack only. The signer group, if any, is given by `groups` and
+`count`. `gap`: entries of the meta table that are left empty before the infos. -/
+theorem invoke_tables {ι : Type} {pid program : Pubkey} (bounds : AgaveTxBounds c ms sg ix)
+    (idx : ι → Fin ms.length) (n : Nat) (full : ∀ j, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (idx j) = true)
+    {es : List (ι × Bool × Bool)} {prog : ι} {reserve : UInt64} {data : IxBytes} {gap : Nat}
+    (aligned : ((reserve + 7) &&& 0xfffffffffffffff8) = reserve)
+    (fit : 40 + 16 * (es.length + gap) + 56 * es.length ≤ reserve.toNat)
+    {dirty : List (Fin ms.length)}
+    {writes : List (Pubkey × Contract.Words)} {cpi : VerifyCpiHandler}
+    (writable : ∀ i ∈ dirty, metaIsWritable ms ((canonical (ix := ix) (sg := sg) bounds pid).key i) = true)
+    (slotKey : (trailingInputs c ms sg ix pid idx n).key prog = program)
+    (distinct : (es.map fun e =>
+      (trailingInputs c ms sg ix pid idx n).key e.1).Nodup)
+    (privileges : ∀ e ∈ es, e.2.1 = true →
+      (trailingInputs c ms sg ix pid idx n).writable e.1 = true ∧
+        ((trailingInputs c ms sg ix pid idx n).acct e.1).executable = false)
+    (accepts : ∀ c₁, Wrote c c₁ pid writes → Accepts cpi program data.toBytes
+      (es.map fun e =>
+        ((trailingInputs c ms sg ix pid idx n).key e.1, e.2)) c₁)
     {s w : SvmState}
     (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre s
       (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty))
@@ -766,58 +853,48 @@ theorem invoke_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α 
     (wPriv : w.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
     (wLens : w.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
     (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = s.mem a)
-    (stackLow : STACK_MEM_LO.toNat + spec.reserve.toNat ≤ w.stackSp.toNat)
+    (stackLow : STACK_MEM_LO.toNat + reserve.toNat ≤ w.stackSp.toNat)
     (stackHigh : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     {buf : Ptr} (bufAbove : w.stackSp.toNat ≤ buf.toNat)
-    (bufTop : buf.toNat + (spec.data v slot new).byteLen ≤ STACK_MEM_HI.toNat)
-    (bytes : memReadBytes w.mem buf (spec.data v slot new).byteLen = (spec.data v slot new).toBytes)
+    (bufTop : buf.toNat + data.byteLen ≤ STACK_MEM_HI.toNat)
+    (bytes : memReadBytes w.mem buf data.byteLen = data.toBytes)
     {groups count : Ptr}
     (seedsValid : ∀ u, CpiInvokeAuto.CpiInvokeSpec w u
-        (CpiInvokeAuto.callArgs (w.stackSp - spec.reserve)
-          (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-            (spec.entries v slot new).list)
-          (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-            (spec.entries v slot new).list) groups count)
-        ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n).slot spec.progSlot)
-        ⟨buf, (spec.data v slot new).len⟩
-        (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-          (spec.entries v slot new).list)
-        (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-          (spec.entries v slot new).list) →
-      cpiSignerSeedsValid u.mem ((CpiInvokeAuto.callArgs (w.stackSp - spec.reserve)
-        (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-          (spec.entries v slot new).list)
-        (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-          (spec.entries v slot new).list) groups count).inv u) = true)
+        (gapArgs (w.stackSp - reserve) (es.length + gap)
+          (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n) es) groups count)
+        ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n).slot prog)
+        ⟨buf, data.len⟩
+        (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n)
+          es)
+        (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n)
+          es) →
+      cpiSignerSeedsValid u.mem ((gapArgs (w.stackSp - reserve) (es.length + gap)
+          (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n) es)
+          groups count).inv u) = true)
     (signs : ∀ u : SvmState, (∀ a : Ptr, w.stackSp.toNat ≤ a.toNat → u.mem a = w.mem a) →
-      u.callerProgramId = w.callerProgramId → ∀ e ∈ (spec.entries v slot new).list, e.2.2 = true →
-        (trailingInputs c ms sg ix pid (prefixIndex n count_) n).key e.1 ∈ sg ∨
+      u.callerProgramId = w.callerProgramId → ∀ e ∈ es, e.2.2 = true →
+        (trailingInputs c ms sg ix pid idx n).key e.1 ∈ sg ∨
           cpiSignedBySeeds u.mem u.callerProgramId
-            ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n).slot e.1).keyPtr
+            ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n).slot e.1).keyPtr
             groups count = true) :
-    ∃ t, CpiInvokeAuto.invokeSigned spec.reserve
-      ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n).slot spec.progSlot)
-      ⟨buf, (spec.data v slot new).len⟩
-      (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-        (spec.entries v slot new).list)
-      (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
-        (spec.entries v slot new).list) groups count w = .ok () t := by
+    ∃ t, CpiInvokeAuto.invokeLayout reserve .infosFirst (fun buf_ =>
+        ⟨buf_, buf_ + 40, buf_ + UInt64.ofNat (40 + 16 * (es.length + gap)),
+          toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n) es,
+          toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n) es, groups, count⟩)
+      ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n).slot prog) ⟨buf, data.len⟩ w =
+        .ok () t := by
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
-  let idx := prefixIndex n count_
   let x := trailingInputs c ms sg ix pid idx n
-  let p : Query.Cursor (Fin n) := trailingCursor b idx n
-  let es := (spec.entries v slot new).list
-  let data := spec.data v slot new
-  have S : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
-  have full : ∀ j : Fin n, b.nonDup (idx j) = true := fun j => S.full _ j.isLt
+  let p : Query.Cursor ι := trailingCursor b idx n
   have few : es.length ≤ 255 := by
-    have indices : (es.map fun e => e.1.val).Nodup := by
+    have indices : (es.map fun e => (idx e.1).val).Nodup := by
       have keys : (es.map fun e => x.key e.1).Nodup := distinct
       refine List.pairwise_map.mpr ((List.pairwise_map.mp keys).imp fun differ same => differ ?_)
-      rw [Fin.ext same]
-    have := nodup_length_le n _ indices fun a member => by
+      change (ms[(idx _).val]).key = (ms[(idx _).val]).key
+      simp only [same]
+    have := nodup_length_le ms.length _ indices fun a member => by
       obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
-      exact e.1.isLt
+      exact (idx e.1).isLt
     rw [List.length_map] at this
     have := bounds.1
     omega
@@ -866,19 +943,35 @@ theorem invoke_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α 
     have := (b.slot_info (full i)).2.1
     change (b.slotPtr (idx i).val).toNat + 88 < 2 ^ 64
     omega
-  obtain ⟨u, t, run, -⟩ := CpiInvokeAuto.CpiMarshalForward.invokeSigned_forward (reserve := spec.reserve) (s := w)
-    (program := p.slot spec.progSlot) (ix := ⟨buf, data.len⟩)
-    (entries := toMetaEntries p es) (views := toAccountViews p es) (groups := groups) (count := count)
-    sized.aligned (by
-      have := sized.sized v slot new
-      simp only [toMetaEntries, toAccountViews, List.length_map]
-      change 40 + 16 * es.length + 56 * es.length ≤ spec.reserve.toNat
-      change 40 + 72 * es.length ≤ spec.reserve.toNat at this
-      omega) ⟨by omega, by omega⟩ (UInt64.lt_iff_toNat_lt.mpr (by omega)) (by
-      simp only [toMetaEntries, List.length_map]
-      exact few) (by
-      simp only [toAccountViews, List.length_map]
-      exact few) (fun m member => by
+  have mLen : (toMetaEntries p es).length = es.length := List.length_map _
+  have vLen : (toAccountViews p es).length = es.length := List.length_map _
+  have base : (w.stackSp - reserve).toNat = w.stackSp.toNat - reserve.toNat :=
+    UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))
+  have metasAt : (w.stackSp - reserve + 40).toNat = w.stackSp.toNat - reserve.toNat + 40 := by
+    have forty : (w.stackSp - reserve + 40).toNat = (w.stackSp - reserve).toNat + 40 :=
+      u64_add_ofNat_toNat_noWrap (k := 40) (by omega)
+    rw [forty, base]
+  have infosAt : (w.stackSp - reserve + UInt64.ofNat (40 + 16 * (es.length + gap))).toNat =
+      w.stackSp.toNat - reserve.toNat + 40 + 16 * (es.length + gap) := by
+    rw [u64_add_ofNat_toNat_noWrap (by omega), base]
+    omega
+  have nonzero : ∀ a : Ptr, 0 < a.toNat → a ≠ 0 := fun a pos zero => by
+    rw [zero] at pos
+    exact Nat.lt_irrefl 0 pos
+  obtain ⟨u, t, run, -⟩ := CpiInvokeAuto.CpiMarshalForward.invokeLayout_forward (reserve := reserve)
+    (order := .infosFirst) (s := w) (program := p.slot prog) (ix := ⟨buf, data.len⟩)
+    (L := fun buf_ => ⟨buf_, buf_ + 40, buf_ + UInt64.ofNat (40 + 16 * (es.length + gap)), toMetaEntries p es,
+      toAccountViews p es, groups, count⟩)
+    aligned ⟨by omega, by omega⟩ (by
+      refine ⟨?_, ?_, ?_, stackHigh, Or.inl ?_, Or.inl ?_, Or.inl ?_, ?_, ?_⟩
+      all_goals dsimp only
+      all_goals omega) (nonzero _ (by
+      dsimp only
+      omega)) (fun _ => nonzero _ (by
+      dsimp only
+      omega)) (fun _ => nonzero _ (by
+      dsimp only
+      omega)) (fun m member => by
       obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
       dsimp only
       constructor
@@ -934,7 +1027,7 @@ theorem invoke_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α 
         · omega
         · rw [add_ofNat_toNat_ext (by omega)]
           omega
-      have presents := presents_of_wire (pid := pid) (bounds := bounds) (count_ := count_) (unique := unique)
+      have presents := presents_of_tables (pid := pid) (bounds := bounds) (idx := idx) (n := n) (full := full)
         (nonExec := fun i plain => consistent i true (by
           change (!true || !(x.acct i).executable) = true
           rw [show (x.acct i).executable = false from plain]
@@ -943,15 +1036,16 @@ theorem invoke_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α 
         (memory := memory) (keep := keep) (stackHigh := stackHigh) (wPriv := wPriv) (wire := wire)
         (slotKey := slotKey) (ixSlice := ⟨buf, data.len⟩) (bytes := dataShown) (data := data.toBytes)
         (program := program) (valid := valid) (rights := fun e among r => by
-          have known : ((CpiInvokeAuto.callArgs (w.stackSp - spec.reserve) (toMetaEntries p es)
-              (toAccountViews p es) groups count).inv q).callerSlotPrivileges
+          have known : ((gapArgs (w.stackSp - reserve) (es.length + gap)
+          (toAccountViews (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) idx n) es)
+          groups count).inv q).callerSlotPrivileges
                 (expectedCpiInfo w r (p.slot e.1)).lamportsPtr =
               some (decide (x.key e.1 ∈ sg), metaIsWritable ms (x.key e.1)) := by
             change q.callerSlotPrivileges (p.slot e.1 + ABI.accLamportsOffset) = _
             rw [wire.privileges, wPriv]
             exact b.bundle_callerSlotPrivileges_at (full e.1)
           unfold cpiCallerPrivileges
-          rw [known]
+          erw [known]
           refine ⟨fun wants => (privileges e among wants).1, fun wants => ?_⟩
           exact (signs q wire.above wire.caller e among wants).imp_left decide_eq_true)
       obtain ⟨mem', accepted, lengths, committed, budget⟩ :=
@@ -967,6 +1061,217 @@ theorem invoke_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α 
       obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
       exact caller e.1)
   exact ⟨t, run⟩
+
+/-- The steps of a declared call after its data and signer are written succeed from a state `w`, when the called
+program accepts the call. `s` is the state after the handler's writes: `w` differs from it in the stack only. The
+signer group, if any, is given by `groups` and `count`: it must be valid, and it must sign for every declared account
+that the call passes as signer and that did not sign the transaction. `passed`: the accounts passed on are not more
+than allowed and repeat none. -/
+theorem invoke_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
+    {pid program : Pubkey} {v : α} {new : β} {slot : UInt64} (bounds : AgaveTxBounds c ms sg ix)
+    (count_ : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
+    {writes : List (Pubkey × Contract.Words)} {cpi : VerifyCpiHandler}
+    (writable : ∀ i ∈ dirty, metaIsWritable ms ((canonical (ix := ix) (sg := sg) bounds pid).key i) = true)
+    (slotKey : (trailingInputs c ms sg ix pid (prefixIndex n count_) n).key spec.progSlot = program)
+    (distinct : ((spec.entries v slot new).list.map fun e =>
+      (trailingInputs c ms sg ix pid (prefixIndex n count_) n).key e.1).Nodup)
+    (privileges : ∀ e ∈ (spec.entries v slot new).list, e.2.1 = true →
+      (trailingInputs c ms sg ix pid (prefixIndex n count_) n).writable e.1 = true ∧
+        ((trailingInputs c ms sg ix pid (prefixIndex n count_) n).acct e.1).executable = false)
+    (passed : ∀ max, spec.passed = some max →
+      ms.length - n ≤ min max maxPassed ∧ ∀ j ∈ PassedCall.tail ms n, (trailingEntry c ms sg j).dup = false)
+    (accepts : ∀ c₁, Wrote c c₁ pid writes → Accepts cpi program (spec.data v slot new).toBytes
+      (calledWith (trailingInputs c ms sg ix pid (prefixIndex n count_) n) spec v slot new) c₁)
+    {s w : SvmState}
+    (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre s
+      (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty))
+    (wrote : Wrote c (commitIx c ms sg s) pid writes)
+    (sLens : s.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (handler : w.cpiHandler = cpi) (allocated : w.txDataAllocated = 0) (wBase : w.cpiBaselineMem = none)
+    (wPriv : w.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
+    (wLens : w.callerSlotOrigDataLens = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotOrigDataLens)
+    (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = s.mem a)
+    (stackLow : STACK_MEM_LO.toNat + spec.reserve.toNat ≤ w.stackSp.toNat)
+    (stackHigh : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    {buf : Ptr} (bufAbove : w.stackSp.toNat ≤ buf.toNat)
+    (bufTop : buf.toNat + (spec.data v slot new).byteLen ≤ STACK_MEM_HI.toNat)
+    (bytes : memReadBytes w.mem buf (spec.data v slot new).byteLen = (spec.data v slot new).toBytes)
+    {groups count : Ptr}
+    (seedsValid : ∀ (call : CpiCallArgs) (u : SvmState), call.seedsPtr = groups → call.seedsLen = count →
+      (∀ a : Ptr, w.stackSp.toNat ≤ a.toNat → u.mem a = w.mem a) → u.callerProgramId = w.callerProgramId →
+      cpiSignerSeedsValid u.mem (call.inv u) = true)
+    (signs : ∀ u : SvmState, (∀ a : Ptr, w.stackSp.toNat ≤ a.toNat → u.mem a = w.mem a) →
+      u.callerProgramId = w.callerProgramId → ∀ e ∈ (spec.entries v slot new).list, e.2.2 = true →
+        (trailingInputs c ms sg ix pid (prefixIndex n count_) n).key e.1 ∈ sg ∨
+          cpiSignedBySeeds u.mem u.callerProgramId
+            ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n).slot e.1).keyPtr
+            groups count = true) :
+    ∃ t, callBody spec (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n) v slot
+      new buf groups count w = .ok () t := by
+  have S : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
+  have full : ∀ j : Fin n, (canonical (ix := ix) (sg := sg) bounds pid).nonDup (prefixIndex n count_ j) = true :=
+    fun j => S.full _ j.isLt
+  cases passing : spec.passed with
+  | none =>
+    have called : calledWith (trailingInputs c ms sg ix pid (prefixIndex n count_) n) spec v slot new =
+        (spec.entries v slot new).list.map fun e =>
+          ((trailingInputs c ms sg ix pid (prefixIndex n count_) n).key e.1, e.2) := by
+      simp only [calledWith, passing]
+    have fit : 40 + 16 * ((spec.entries v slot new).list.length + 0) +
+        56 * (spec.entries v slot new).list.length ≤ spec.reserve.toNat := by
+      have := sized.sized v slot new
+      omega
+    obtain ⟨t, run⟩ := invoke_tables (pid := pid) (program := program) bounds (prefixIndex n count_) n full
+      (es := (spec.entries v slot new).list) (prog := spec.progSlot) (data := spec.data v slot new)
+      (gap := 0) sized.aligned fit writable slotKey distinct privileges
+      (fun c₁ wrote_ => called ▸ accepts c₁ wrote_) memory wrote sLens handler allocated wBase wPriv wLens keep
+      stackLow stackHigh bufAbove bufTop bytes (groups := groups) (count := count)
+      (fun u wire => seedsValid _ u rfl rfl wire.above wire.caller) signs
+    refine ⟨t, ?_⟩
+    have same : (toMetaEntries (trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count_) n)
+        (spec.entries v slot new).list).length = (spec.entries v slot new).list.length + 0 := by
+      simp [toMetaEntries]
+    simp only [callBody, passing]
+    rw [← same] at run
+    exact run
+  | some max =>
+    obtain ⟨few, dups⟩ := passed max passing
+    let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
+    let idx := prefixIndex n count_
+    let entries := spec.entries v slot new
+    let all := PassedCall.allEntries idx n entries
+    have sixteen : maxPassed = 16 := rfl
+    have le16 : ms.length - n ≤ 16 := by omega
+    have leMax : ms.length - n ≤ max := by omega
+    have lenOk : ms.length < 2 ^ 64 := by
+      have := bounds.1
+      omega
+    have nondup : ∀ e ∈ all, b.nonDup e.1 = true := by
+      intro e member
+      rcases List.mem_append.mp member with declared | rest
+      · obtain ⟨d, -, rfl⟩ := List.mem_map.mp declared
+        exact full d.1
+      · obtain ⟨j, listed, rfl⟩ := List.mem_map.mp rest
+        change (!_) = true
+        rw [Query.isDup_eq (c := c) (sg := sg) j, dups j listed]
+        rfl
+    let es : List ({j : Fin ms.length // b.nonDup j = true} × Bool × Bool) :=
+      all.pmap (fun e ok => (⟨e.1, ok⟩, e.2)) nondup
+    let prog : {j : Fin ms.length // b.nonDup j = true} := ⟨idx spec.progSlot, full spec.progSlot⟩
+    let x' := trailingInputs c ms sg ix pid (ι := {j : Fin ms.length // b.nonDup j = true}) Subtype.val n
+    have length : es.length = all.length := List.length_pmap
+    have mapped : ∀ {γ : Type} (f : Fin ms.length → Bool × Bool → γ),
+        (es.map fun e => f e.1.val e.2) = all.map fun e => f e.1 e.2 := fun f => by
+      simp only [es, List.map_pmap]
+      exact List.pmap_eq_map ..
+    have among : ∀ e ∈ es, (e.1.val, e.2) ∈ all := fun e member => by
+      obtain ⟨d, listed, rfl⟩ := List.mem_pmap.mp member
+      exact listed
+    have tailLen : (PassedCall.tail ms n).length = ms.length - n := by simp [PassedCall.tail]
+    have allLen : all.length = entries.list.length + (ms.length - n) := by
+      simp [all, PassedCall.allEntries, tailLen]
+    have fits : 40 + 72 * (entries.list.length + max) ≤ spec.reserve.toNat := sized.passedFits max passing v slot new
+    have called : calledWith (trailingInputs c ms sg ix pid idx n) spec v slot new =
+        es.map fun e => (x'.key e.1, e.2) := by
+      refine Eq.trans ?_ (mapped fun j flags => (b.key j, flags)).symm
+      simp only [calledWith, passing, all, PassedCall.allEntries, List.map_append, List.map_map]
+      congr 1
+      change (trailingEntries c ms sg n).map _ = _
+      simp only [trailingEntries, List.map_map]
+      rfl
+    have keys : (es.map fun e => x'.key e.1).Nodup := by
+      change (es.map fun e => b.key e.1.val).Nodup
+      rw [mapped fun j _ => b.key j]
+      simp only [all, PassedCall.allEntries, List.map_append, List.map_map]
+      have later : ∀ j ∈ PassedCall.tail ms n, n ≤ j.val := fun j listed => by
+        obtain ⟨i, lt, rfl⟩ := List.mem_iff_getElem.mp listed
+        simp [PassedCall.tail]
+      have fresh : ∀ j ∈ PassedCall.tail ms n, ∀ i : Fin ms.length, i.val < j.val → b.key i ≠ b.key j := by
+        intro j listed i lt same
+        have held := dups j listed
+        refine of_decide_eq_false held (List.mem_map.mpr ⟨ms[i.val], ?_, same⟩)
+        refine List.mem_iff_getElem.mpr ⟨i.val, by
+          simp
+          omega, by simp⟩
+      refine List.nodup_append.mpr ⟨distinct, ?_, ?_⟩
+      · have sorted : (PassedCall.tail ms n).Pairwise fun a d => a.val < d.val :=
+          (List.pairwise_lt_finRange _).drop
+        refine List.pairwise_map.mpr (sorted.imp_of_mem fun _ second lt => ?_)
+        exact fresh _ second _ lt
+      · intro a first d second same
+        obtain ⟨e, -, rfl⟩ := List.mem_map.mp first
+        obtain ⟨j, listed, rfl⟩ := List.mem_map.mp second
+        exact fresh j listed (idx e.1) (Nat.lt_of_lt_of_le e.1.isLt (later j listed)) same
+    have allowed : ∀ e ∈ es, e.2.1 = true → x'.writable e.1 = true ∧ (x'.acct e.1).executable = false := by
+      intro e member flag
+      rcases List.mem_append.mp (among e member) with declared | rest
+      · obtain ⟨d, listed, same⟩ := List.mem_map.mp declared
+        obtain ⟨first, flags⟩ := Prod.mk.inj same
+        have := privileges d listed (flags.symm ▸ flag)
+        change metaIsWritable ms (b.key e.1.val) = true ∧ (c.acctOrEmpty (b.key e.1.val)).executable = false
+        rw [← first]
+        exact this
+      · obtain ⟨j, -, same⟩ := List.mem_map.mp rest
+        have flags := (Prod.mk.inj same).2
+        rw [← flags] at flag
+        cases flag
+    have signing : ∀ e ∈ es, e.2.2 = true → ∃ d ∈ entries.list, idx d.1 = e.1.val ∧ d.2.2 = true := by
+      intro e member flag
+      rcases List.mem_append.mp (among e member) with declared | rest
+      · obtain ⟨d, listed, same⟩ := List.mem_map.mp declared
+        obtain ⟨first, flags⟩ := Prod.mk.inj same
+        exact ⟨d, listed, first, flags.symm ▸ flag⟩
+      · obtain ⟨j, -, same⟩ := List.mem_map.mp rest
+        have flags := (Prod.mk.inj same).2
+        rw [← flags] at flag
+        cases flag
+    have framed : MemStackOr b.sPre w (dirtyData b dirty) := fun x outside =>
+      (keep x (Nat.le_of_not_lt fun low => outside (Or.inl low))).trans (memory x outside)
+    obtain ⟨s', shape, above', forward⟩ := PassedCall.passedBody_forward (b := b) (dirty := dirty) (idx := idx)
+      (n := n) (reserve := spec.reserve) (program := spec.progSlot) (entries := entries) (max := max) full lenOk dups
+      le16 leMax sized.aligned fits (w := w) ⟨stackLow, stackHigh⟩ framed buf (spec.data v slot new).len groups count
+    obtain ⟨m, rfl⟩ : ∃ m, s' = { w with mem := m } := ⟨_, shape⟩
+    have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+    have kept : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → m a = s.mem a := fun a far =>
+      (above' a (Nat.le_trans stackHigh far)).trans (keep a far)
+    have dataTop : buf.toNat + (spec.data v slot new).byteLen ≤ STACK_MEM_HI.toNat := bufTop
+    have held : memReadBytes m buf (spec.data v slot new).byteLen = (spec.data v slot new).toBytes := by
+      have small : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
+      refine (memReadBytes_congr_ext (by omega) fun k inside => above' _ ?_).trans bytes
+      rw [add_ofNat_toNat_ext (by omega)]
+      omega
+    have gapFit : 40 + 16 * (es.length + (max - (ms.length - n))) + 56 * es.length ≤ spec.reserve.toNat := by
+      rw [length, allLen]
+      omega
+    obtain ⟨t, run⟩ := invoke_tables (pid := pid) (program := program) bounds
+      (Subtype.val : {j : Fin ms.length // b.nonDup j = true} → Fin ms.length) n (fun j => j.property)
+      (es := es) (prog := prog) (data := spec.data v slot new) (gap := max - (ms.length - n)) sized.aligned gapFit
+      writable slotKey keys allowed (fun c₁ wrote_ => called ▸ accepts c₁ wrote_) memory wrote sLens
+      (w := { w with mem := m })
+      handler
+      allocated wBase wPriv wLens kept stackLow stackHigh (buf := buf) bufAbove bufTop held
+      (groups := groups) (count := count)
+      (fun u wire => seedsValid _ u rfl rfl (fun a far => (wire.above a far).trans (above' a far)) wire.caller)
+      (fun u aboveU callerU e member flag => by
+        obtain ⟨d, listed, same, signs_⟩ := signing e member flag
+        have done := signs u (fun a far => (aboveU a far).trans (above' a far)) callerU d listed signs_
+        change b.key e.1.val ∈ sg ∨ cpiSignedBySeeds _ _ (AccountView.keyPtr (b.slotPtr e.1.val.val)) _ _ = true
+        rw [← same]
+        exact done)
+    refine ⟨t, ?_⟩
+    simp only [callBody, passing]
+    refine forward t ?_
+    have metas : toMetaEntries (trailingCursor b
+          (Subtype.val : {j : Fin ms.length // b.nonDup j = true} → Fin ms.length) n) es =
+        all.map fun e => (b.slotPtr e.1.val, if e.2.1 then 1 else 0, if e.2.2 then 1 else 0) :=
+      mapped fun j flags => (b.slotPtr j.val, (if flags.1 then 1 else 0 : UInt8),
+        (if flags.2 then 1 else 0 : UInt8))
+    have views : toAccountViews (trailingCursor b
+          (Subtype.val : {j : Fin ms.length // b.nonDup j = true} → Fin ms.length) n) es =
+        all.map fun e => b.slotPtr e.1.val :=
+      mapped fun j _ => b.slotPtr j.val
+    rw [metas, views, length] at run
+    exact run
 
 /-- The 32 bytes of a target that is read from the accounts, as a seed. -/
 def _root_.LeanSVM.Verify.DslBoundCpiExt.TargetKey.seeds {ι : Type} : TargetKey ι → PdaSeeds ι
@@ -1022,9 +1327,24 @@ theorem target_read {k n : Nat} {target : TargetKey (Fin n)} {pid : Pubkey} (bou
     have fitsY : key.fits y := Query.Key.fits_congr key size inside
     exact (decodes.key key fitsY).trans keys
 
+/-- What a call with `passed := some max` asks of the instruction: at most `max` accounts after the handler's, and
+never more than `maxPassed`, and none of them repeats an earlier account of the instruction. A call without `passed`
+asks nothing. -/
+def PassedFits {ι α β : Type} (x : Query.Inputs ι) (spec : BoundCpiSpecExt ι α β) : Prop :=
+  ∀ max, spec.passed = some max → x.rest.length ≤ min max maxPassed ∧ ∀ e ∈ x.rest, e.dup = false
+
+/-- `PassedFits`, about the accounts of the instruction. -/
+theorem passed_tail {ι α β : Type} {spec : BoundCpiSpecExt ι α β} {index : ι → Fin ms.length} {pid : Pubkey} {n : Nat}
+    (passed : PassedFits (trailingInputs c ms sg ix pid index n) spec) :
+    ∀ max, spec.passed = some max →
+      ms.length - n ≤ min max maxPassed ∧ ∀ j ∈ PassedCall.tail ms n, (trailingEntry c ms sg j).dup = false := by
+  intro max passing
+  obtain ⟨few, dups⟩ := passed max passing
+  have len : (trailingEntries c ms sg n).length = ms.length - n := by simp [trailingEntries]
+  exact ⟨len ▸ few, fun j listed => dups _ (List.mem_map.mpr ⟨j, listed, rfl⟩)⟩
+
 /-- The call step succeeds in the state `works` leaves `after` in, when the called program accepts the call. -/
 private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β} (sized : WellSized spec)
-    (plain : spec.passed = none)
     {pid program : Pubkey} {v : α} {new : β} {slot : UInt64}
     (unsigned : spec.signer v slot new = none) (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (unique : ((ms.take n).map TxAccMeta.key).Nodup) {dirty : List (Fin ms.length)}
@@ -1038,9 +1358,9 @@ private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
       (e.2.1 = true → (trailingInputs c ms sg ix pid (prefixIndex n count) n).writable e.1 = true ∧
         ((trailingInputs c ms sg ix pid (prefixIndex n count) n).acct e.1).executable = false) ∧
       (e.2.2 = true → (trailingInputs c ms sg ix pid (prefixIndex n count) n).key e.1 ∈ sg))
+    (passed : PassedFits (trailingInputs c ms sg ix pid (prefixIndex n count) n) spec)
     (accepts : ∀ c₁, Wrote c c₁ pid writes → Accepts cpi program (spec.data v slot new).toBytes
-      ((spec.entries v slot new).list.map fun e =>
-        ((trailingInputs c ms sg ix pid (prefixIndex n count) n).key e.1, e.2)) c₁)
+      (calledWith (trailingInputs c ms sg ix pid (prefixIndex n count) n) spec v slot new) c₁)
     {s : SvmState}
     (targetOk : requireProgTarget
       ((trailingCursor (canonical (ix := ix) (sg := sg) bounds pid) (prefixIndex n count) n).slot spec.progSlot)
@@ -1057,17 +1377,6 @@ private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
   let data := spec.data v slot new
   have S : StrictInput.Prefix n c ms sg ix pid := ⟨bounds, unique⟩
   have full : ∀ j : Fin n, b.nonDup (idx j) = true := fun j => S.full _ j.isLt
-  have few : es.length ≤ 255 := by
-    have indices : (es.map fun e => e.1.val).Nodup := by
-      have keys : (es.map fun e => x.key e.1).Nodup := distinct
-      refine List.pairwise_map.mpr ((List.pairwise_map.mp keys).imp fun differ same => differ ?_)
-      rw [Fin.ext same]
-    have := nodup_length_le n _ indices fun a member => by
-      obtain ⟨e, -, rfl⟩ := List.mem_map.mp member
-      exact e.1.isLt
-    rw [List.length_map] at this
-    have := bounds.1
-    omega
   have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have stackSmall : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
   have low : 0 < STACK_MEM_LO.toNat := by decide
@@ -1091,8 +1400,7 @@ private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
   have len : data.byteLen ≤ spec.ixReserve.toNat := fits
   obtain ⟨w, emitted, bytes, kept, sp, handler, -, -, privs, base, links, alloc, lens⟩ :=
     IxBytes.write_spec (s.stackSp - spec.ixReserve) 0 data
-      (CpiInvokeAuto.invokeSigned spec.reserve (p.slot spec.progSlot) ⟨s.stackSp - spec.ixReserve, data.len⟩
-        (toMetaEntries p es) (toAccountViews p es) 0 0) s1 (by
+      (callBody spec p v slot new (s.stackSp - spec.ixReserve) 0 0) s1 (by
       rw [u64_add_0]
       omega) (by
       have := spec.ixReserve.toNat_lt
@@ -1107,26 +1415,27 @@ private theorem call_step {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin 
     refine kept a (Or.inr ?_)
     omega
   obtain ⟨t, run⟩ := invoke_step sized bounds count unique writable slotKey distinct
-    (fun e inside => (privileges e inside).1) accepts at_.memory at_.wrote at_.lens (w := w)
+    (fun e inside => (privileges e inside).1) (passed_tail passed) accepts at_.memory at_.wrote at_.lens (w := w)
     (handler.trans at_.handler) (alloc.trans at_.allocated) (base.trans at_.baseline)
     (privs.trans at_.privileges) (lens.trans at_.lens) keep (by omega) (by omega)
     (buf := s.stackSp - spec.ixReserve) (by omega) (by
       have := sized.ixFits v slot new
-      omega) bytes (groups := 0) (count := 0) (fun _ _ => cpiSignerSeedsValid_of_zero _ _ rfl)
+      omega) bytes (groups := 0) (count := 0)
+    (fun _ _ _ zero _ _ => cpiSignerSeedsValid_of_zero _ _ zero)
     (fun _ _ _ e inside signs => Or.inl ((privileges e inside).2 signs))
   refine ⟨t, ?_⟩
-  have body : spec.toAfter v slot new p s =
-      (requireProgTarget (p.slot spec.progSlot) spec.target p spec.err >>= fun _ =>
-        stackAlloc spec.ixReserve >>= fun buf => data.emit buf 0
-          (CpiInvokeAuto.invokeSigned spec.reserve (p.slot spec.progSlot) ⟨buf, data.len⟩ (toMetaEntries p es)
-            (toAccountViews p es) 0 0)) s := by
-    simp only [BoundCpiSpecExt.toAfter, plain]
-    unfold invokeBoundExt
-    rw [unsigned]
-    simp only [invokeBody_eq_invokeSigned]
-    rfl
+  have counted : ∀ max, spec.passed = some max → p.rest.count ≤ UInt64.ofNat (min max maxPassed) := by
+    intro max passing
+    have few := (passed_tail passed max passing).1
+    have sixteen : maxPassed = 16 := rfl
+    have := bounds.1
+    change UInt64.ofNat (ms.length - n) ≤ _
+    rw [UInt64.le_iff_toNat_le, UInt64.toNat_ofNat', UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega),
+      Nat.mod_eq_of_lt (by omega)]
+    exact few
   change spec.toAfter v slot new p s = .ok () t
-  rw [body, CheckedDispatch.bind_ok targetOk, CheckedDispatch.bind_ok first]
+  rw [toAfter_body spec p v slot new unsigned counted, CheckedDispatch.bind_ok targetOk,
+    CheckedDispatch.bind_ok first]
   exact emitted.trans run
 
 /-- What the instruction must grant a declared call, on the accounts as they were: the program slot holds the
@@ -1148,6 +1457,9 @@ and it wrote the declared words on every account that was not passed writable to
 
 `inside` says that a target read from account data lies within it, and `kept` that the handler does not write over it.
 The call reads the target after the writes. `kept` is found automatically for a handler with constant offsets.
+
+For a call with `passed := some max` the called program gets every account after the handler's too (`calledWith`), and
+`PassedFits` says what the instruction may name there.
 
 Not covered: the same account passed twice in one call. For a call signed for an address of the program see
 `works_signed`. -/
@@ -1177,13 +1489,16 @@ theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
         (List.ofFn fun i => ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key ((h c.slot).targets i),
           ((h c.slot).fields i v c.slot new).words)) →
       Accepts cpi (spec.target.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n))
-        (spec.data v c.slot new).toBytes ((spec.entries v c.slot new).list.map fun e =>
-        ((trailingInputs c ms sg ix d.progId (prefixIndex n count) n).key e.1, e.2)) c₁)
+        (spec.data v c.slot new).toBytes
+        (calledWith (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) spec v c.slot new) c₁)
     (inside : spec.target.fits (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) := by trivial)
     (kept : ∀ i a slot new, spec.target.apartFrom ((h c.slot).targets i)
       (((h c.slot).fields i a slot new).words.map Prod.fst) = true := by seeds_apart)
     (fits : n < 2 ^ 64 := by decide)
-    (plain : spec.passed = none := by rfl) :
+    (passed : when_ v c.slot new = true →
+      PassedFits (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) spec := by
+        intro _ _ h
+        first | cases h | simp_all) :
     let x := trailingInputs c ms sg ix d.progId (prefixIndex n count) n
     let writes := List.ofFn fun i => (x.key ((h c.slot).targets i), ((h c.slot).fields i v c.slot new).words)
     ∃ calls c', EntryStep d c (.ours ms sg ix calls) c' ∧
@@ -1213,9 +1528,9 @@ theorem works_call {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Han
             ((canonical bounds d.progId).hdr_unchanged_of_inDirtyDataSlots at_.memory
               (StrictInput.Prefix.full (n := n) (c := c) (ms := ms) (sg := sg) (ix := ix) (pid := d.progId)
                 ⟨bounds, unique⟩ _ (spec.progSlot).isLt))).1.trans ((can yes).program.trans target.symm)⟩
-        refine call_step sized plain (unsigned _ _ _) bounds count unique (fun i member => ?_) (can yes).program
+        refine call_step sized (unsigned _ _ _) bounds count unique (fun i member => ?_) (can yes).program
           (can yes).different (fun e inside => ⟨(can yes).writable e inside, (can yes).signed e inside⟩)
-          (accepts yes) targetOk at_
+          (passed yes) (accepts yes) targetOk at_
         obtain ⟨j, rfl⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp member
         exact (each j).1)
   obtain ⟨_, last, c', post, _, _, step, run, commit, success, _, _, sameCalls⟩ := done

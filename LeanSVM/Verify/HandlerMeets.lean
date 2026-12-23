@@ -543,7 +543,10 @@ theorem meets_calls_routed {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α �
     (sg := d.sg) (ix := d.ix) (cpi := d.cpi) (linked := d.linked) (returns := d.returns) d.policy d.unlinked rfl
     (fun _ _ => Or.inl ⟨trivial, fun f => f⟩) d.fits d.enough prefixUnique long sat
     (fun p listed => d.apart_of_distinct count distinct (apart p listed)) read computed
-    (fun yes => (calls v new read computed yes).1) (fun yes => (calls v new read computed yes).2) inside kept fits plain
+    (fun yes => (calls v new read computed yes).1)
+    (fun yes c₁ wrote_ => by
+      rw [Handler.calledWith, plain]
+      exact (calls v new read computed yes).2 c₁ wrote_) inside kept fits
   obtain ⟨_, _, _, _, _, post, run, _⟩ := works
   refine ⟨post, ?_⟩
   rw [d.at_start routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
@@ -659,8 +662,10 @@ theorem meets_signed_routed (routed : Routes entryPoint op
     (ms := d.metas) (sg := d.sg) (ix := d.ix) (cpi := d.cpi) (linked := d.linked) (returns := d.returns) d.policy
     d.unlinked rfl (fun _ _ => Or.inl ⟨trivial, fun f => f⟩) d.fits d.enough prefixUnique long bounded pda sat
     (fun p listed => d.apart_of_distinct count distinct (distinctSpec p listed)) read computed
-    (fun yes => (calls v new read computed yes).1) (fun yes => (calls v new read computed yes).2) apart room inside
-    kept fits plain
+    (fun yes => (calls v new read computed yes).1)
+    (fun yes c₁ wrote_ => by
+      rw [Handler.calledWith, plain]
+      exact (calls v new read computed yes).2 c₁ wrote_) apart room inside kept fits
   obtain ⟨_, _, _, _, _, post, run, _⟩ := works
   refine ⟨post, ?_⟩
   rw [d.at_start routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
@@ -688,7 +693,7 @@ theorem meets_signed (table : entryPoint = CheckedDispatch.dispatchRows rows bad
     (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide)
     (plain : call.passed = none := by rfl) : d.ok  :=
   d.meets_signed_routed g (Routes.of_rows table member unique) safe bound sized distinctSpec long met bounded pda
-    calls apart room inside kept fits plain
+    calls apart room inside kept fits
 
 end Signed
 
