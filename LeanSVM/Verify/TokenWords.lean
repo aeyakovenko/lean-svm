@@ -24,12 +24,20 @@ def OnlyBalance (a b : ChainAcct) : Prop := OnlyBytes 64 72 a b
 def IsTokenAccount (c : Chain) (mint k : Pubkey) : Prop :=
   (c.acctOrEmpty k).owner = splTokenProgId ∧ (c.acctOrEmpty k).data.size = 165 ∧ (c.acctOrEmpty k).splMint = mint
 
+/-- Who the delegate of a token account is, if `splDelegateOpt` is 1. -/
+def ChainAcct.splDelegateKey (a : ChainAcct) : Pubkey := byteArrayReadPubkey a.data 76
+
+/-- How many tokens the delegate may still move. -/
+def ChainAcct.splAllowance (a : ChainAcct) : UInt64 := byteArrayReadU64 a.data 121
+
 /-- What a transfer of `amount` tokens of `mint` from `src` to `dst`, signed by `auth`, did from `c` to `c'`. -/
 structure Transferred (c c' : Chain) (mint src dst auth : Pubkey) (amount : UInt64) : Prop where
   source : IsTokenAccount c mint src
   destination : IsTokenAccount c mint dst
-  /-- `auth` owned the source, or the source had a delegate. -/
-  allowed : (c.acctOrEmpty src).splOwner = auth ∨ (c.acctOrEmpty src).splDelegateOpt = 1
+  /-- `auth` owned the source, or was its delegate with an allowance that covered the amount. -/
+  allowed : (c.acctOrEmpty src).splOwner = auth ∨
+    ((c.acctOrEmpty src).splDelegateOpt = 1 ∧ (c.acctOrEmpty src).splDelegateKey = auth ∧
+      amount.toNat ≤ (c.acctOrEmpty src).splAllowance.toNat)
   left : (c'.acctOrEmpty src).splAmount.toNat + amount.toNat = (c.acctOrEmpty src).splAmount.toNat
   arrived : (c'.acctOrEmpty dst).splAmount.toNat = (c.acctOrEmpty dst).splAmount.toNat + amount.toNat
   /-- The balance, and the allowance of a delegate. -/

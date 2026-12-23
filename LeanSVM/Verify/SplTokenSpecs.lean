@@ -4183,7 +4183,7 @@ private theorem mirrorExecTransferChecked_general_core
     (hExec : mirrorExecTransferChecked tokProg accs4Ptr amount decimals signersPtr s0 = .ok () sPost) :
     let signersLen : UInt64 := if signersPtr == 0 then 0 else 1
     let buf := s0.stackSp - 344
-    sPost.stackSp = buf ∧ sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧
+    (sPost.stackSp = buf ∧ sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧
     sPost.slot = s0.slot ∧
     amount.toNat ≤ (splBalance s0 source).toNat ∧ (splBalance s0 dest).toNat + amount.toNat < 2 ^ 64 ∧
     splBalance sPost source = splBalance s0 source - amount ∧ splBalance sPost dest = splBalance s0 dest + amount ∧
@@ -4209,7 +4209,11 @@ private theorem mirrorExecTransferChecked_general_core
     accOwner s0 source = splTokenProgId ∧ accOwner s0 dest = splTokenProgId ∧
     s0.readU64 (source + ABI.accDataLenOffset) = 165 ∧ s0.readU64 (dest + ABI.accDataLenOffset) = 165 ∧
     splState s0 source = 1 ∧ splState s0 dest = 1 ∧
-    SplTransferLamports s0 sPost source dest amount := by
+    SplTransferLamports s0 sPost source dest amount) ∧
+    (splOwner s0 source = accKey s0 authority ∨
+      (s0.readU32 (AccountView.dataPtr source + 72) = 1 ∧
+        readPubkey s0 (AccountView.dataPtr source + 76) = accKey s0 authority ∧
+        amount.toNat ≤ (s0.readU64 (AccountView.dataPtr source + 121)).toNat)) := by
   obtain ⟨sPrep, sI0, sI2, proposedMem, hAbvI0, hAbvI2, hPrepOut, hAboveEq, hPrepSp, hPrepHand, hPrepCaller,
     hPrepPriv, hSpPost, hHandPost, hCallerPost, hSlotPost, hInvProg, hInvDP, hInvDL, hOp12, hAmt,
     hInvInfos, ⟨hInvMPtr, hInvMLen, hMPtrNe0, hMR0, hMR1, hMR2, hMR3⟩, hProgSpl, hPrivValid, hDefOk, hMemPost⟩ :=
@@ -4399,11 +4403,47 @@ private theorem mirrorExecTransferChecked_general_core
     unfold SplTransferLamports
     rw [src, dst]
     exact hLam sep
-  refine ⟨hSpPost, hHandPost, hCallerPost, hSlotPost,
+  have who : (splOwner s0 source = accKey s0 authority ∨
+        (s0.readU32 (AccountView.dataPtr source + 72) = 1 ∧
+          readPubkey s0 (AccountView.dataPtr source + 76) = accKey s0 authority ∧
+          amount.toNat ≤ (s0.readU64 (AccountView.dataPtr source + 121)).toNat)) := by
+    have keyOf : ∀ off : UInt64, memEq32 sPrep.mem (AccountView.dataPtr source + off) auth'.keyPtr = true →
+        readPubkey sPrep (AccountView.dataPtr source + off) = accKey sPrep authority := fun off h =>
+      (memEq32_iff_readPubkey sPrep _ _).mp (by
+        rw [← memEq32_congr_right sPrep.mem (AccountView.dataPtr source + off) auth'.keyPtr
+          (AccountView.keyPtr authority) hAuthKey]
+        exact h)
+    have key := key_eq_abv authority hAuthLo hAuthNW hAboveEq
+    have h32 : (AccountView.dataPtr source + 32).toNat = source.toNat + 120 := by
+      rw [ptr_add 32 32 (by omega), dataPtr_toNat_of_lt (by omega)]
+    have h72 : (AccountView.dataPtr source + 72).toNat = source.toNat + 160 := by
+      rw [ptr_add 72 72 (by omega), dataPtr_toNat_of_lt (by omega)]
+    have h76 : (AccountView.dataPtr source + 76).toNat = source.toNat + 164 := by
+      rw [ptr_add 76 76 (by omega), dataPtr_toNat_of_lt (by omega)]
+    have h121 : (AccountView.dataPtr source + 121).toNat = source.toNat + 209 := by
+      rw [ptr_add 121 121 (by omega), dataPtr_toNat_of_lt (by omega)]
+    have long : inv.dataLen ≥ 10 := by
+      rw [hInvDL]
+      decide
+    rcases defaultCpiHandler_splTransferChecked_authority sPrep.mem proposedMem inv _ _ _ auth' [] hProgSpl
+        long (hInvDP ▸ hOp12) hInvRes hDefOk with owner | ⟨tag, delegate, enough⟩
+    · left
+      have h := keyOf 32 owner
+      unfold splOwner SPL_TOKEN_OWNER_OFF
+      rw [pk_eq_abv (AccountView.dataPtr source + 32) (by omega) (by omega) hAboveEq, key] at h
+      exact h
+    · right
+      have h := keyOf 76 delegate
+      rw [pk_eq_abv (AccountView.dataPtr source + 76) (by omega) (by omega) hAboveEq, key] at h
+      refine ⟨(u32_eq_abv (AccountView.dataPtr source + 72) (by omega) (by omega) hAboveEq).symm.trans tag, h, ?_⟩
+      rw [hInvDP, hAmt] at enough
+      exact Nat.le_trans enough (Nat.le_of_eq (congrArg UInt64.toNat
+        (u64_eq_abv (AccountView.dataPtr source + 121) (by omega) (by omega) hAboveEq)))
+  refine ⟨⟨hSpPost, hHandPost, hCallerPost, hSlotPost,
     hBalLe, hNoOvP, ?_, ?_, rOwS.trans hSrcOwnEq, rOwD.trans hDstOwnEq, rLenS.trans hSrcSz165, rLenD.trans hDstSz165,
     ?_, ?_, hAuthS0, rSplOwS, rSplOwD, ?_, ?_, rNatS, rNatD, hNatEq0, rDelD, rDelS,
     ?_, ?_, ?_, hPostGen, hTightPost,
-    hSrcOwnEq, hDstOwnEq, hSrcSz165, hDstSz165, ?_, ?_, lam⟩
+    hSrcOwnEq, hDstOwnEq, hSrcSz165, hDstSz165, ?_, ?_, lam⟩, who⟩
   · unfold splBalance SPL_TOKEN_AMOUNT_OFF
     rw [readU64_eq_of_memEqRange (s1 := sPost) (s2 := { SvmState.empty with mem := proposedMem }) (by omega)
       (hWrtSpan _ source 0 hSrcAct hW0 hSrcOwn rfl hSrcSz (by omega))]
@@ -4498,7 +4538,7 @@ private theorem transferChecked_general_from_prelude
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
     (hExec : mirrorExecTransferChecked tokProg a amount decimals signersPtr sA = .ok () sPost) :
     let signersLen : UInt64 := if signersPtr == 0 then 0 else 1
-    sPost.stackSp = a - 344 ∧ sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧
+    (sPost.stackSp = a - 344 ∧ sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧
     sPost.slot = s0.slot ∧
     amount.toNat ≤ (splBalance s0 source).toNat ∧ (splBalance s0 dest).toNat + amount.toNat < 2 ^ 64 ∧
     splBalance sPost source = splBalance s0 source - amount ∧ splBalance sPost dest = splBalance s0 dest + amount ∧
@@ -4524,7 +4564,11 @@ private theorem transferChecked_general_from_prelude
     accOwner s0 source = splTokenProgId ∧ accOwner s0 dest = splTokenProgId ∧
     s0.readU64 (source + ABI.accDataLenOffset) = 165 ∧ s0.readU64 (dest + ABI.accDataLenOffset) = 165 ∧
     splState s0 source = 1 ∧ splState s0 dest = 1 ∧
-    SplTransferLamports s0 sPost source dest amount := by
+    SplTransferLamports s0 sPost source dest amount) ∧
+    (splOwner s0 source = accKey s0 authority ∨
+      (s0.readU32 (AccountView.dataPtr source + 72) = 1 ∧
+        readPubkey s0 (AccountView.dataPtr source + 76) = accKey s0 authority ∧
+        amount.toNat ≤ (s0.readU64 (AccountView.dataPtr source + 121)).toNat)) := by
   have hSrcLen : sA.readU64 (source + ABI.accDataLenOffset) = s0.readU64 (source + ABI.accDataLenOffset) := by
     have h80 := ptr_add (b := source) ABI.accDataLenOffset 80 (by omega); exact u64_eq_abv _ (by omega) (by omega) hAbvA
   have hDstLen : sA.readU64 (dest + ABI.accDataLenOffset) = s0.readU64 (dest + ABI.accDataLenOffset) := by
@@ -4539,6 +4583,7 @@ private theorem transferChecked_general_from_prelude
     hSrcLo (by rw [hSrcLen]; exact hSrcNW) hDstLo (by rw [hDstLen]; exact hDstNW) hMintLo hMintNW hAuthLo hAuthNW
     (by rw [key_eq_abv source hSrcLo (by omega) hAbvA, key_eq_abv dest hDstLo (by omega) hAbvA]; exact hDistinct)
     hSlotsDisj hExec
+  obtain ⟨hCore, who⟩ := hCore
   rcases hCore with ⟨hSp, hH, hC, hSl, hBL, hNO, hSB, hDB, hSO, hDO, hSL, hDL, hSM, hDM, hAuthD, hSOw, hDOw, hSS, hDS,
     hSN, hDN, hNEq, hDDel, hSDel, hSW, hDW, hAuth, hFr, hFrT, hSO0, hDO0, hSL0, hDL0, hSS0, hDS0, hLam⟩
   rw [hASp] at hSp hAuth; rw [hAC] at hAuth
@@ -4591,7 +4636,7 @@ private theorem transferChecked_general_from_prelude
     u32_eq_abv _ (by omega) (by omega) hAbvA
   have hDOw' : splOwner sA dest = splOwner s0 dest := by
     unfold splOwner SPL_TOKEN_OWNER_OFF; exact pk_eq_abv _ (by omega) (by omega) hAbvA
-  refine ⟨hSp, hH.trans hAH, hC.trans hAC, hSl.trans hASl, hBL, hNO, hSB, hDB, hSO, hDO, hSL, hDL,
+  refine ⟨⟨hSp, hH.trans hAH, hC.trans hAC, hSl.trans hASl, hBL, hNO, hSB, hDB, hSO, hDO, hSL, hDL,
     hSM.trans (key_eq_abv mint hMintLo (by omega) hAbvA), hDM.trans (key_eq_abv mint hMintLo (by omega) hAbvA),
     hAuthD.imp (fun h => hSO'.symm.trans (h.trans (key_eq_abv authority hAuthLo hAuthNW hAbvA))) (fun h => hAD.symm.trans h),
     hSOw.trans hSO', hDOw.trans hDOw', hSS, hDS, hSN.trans hSO109, hDN.trans hDO109,
@@ -4600,9 +4645,19 @@ private theorem transferChecked_general_from_prelude
     fun h0 x hx hnf => (hFrT (hAD.trans h0) x hx hnf).trans (hAbvA x hx),
     (owner_eq_abv source hSrcLo (by omega) hAbvA).symm.trans hSO0, (owner_eq_abv dest hDstLo (by omega) hAbvA).symm.trans hDO0,
     hSrcLen.symm.trans hSL0, hDstLen.symm.trans hDL0, ?_, ?_,
-    transferLamports_of_above hSrcLo (by omega) hDstLo (by omega) hAbvA hLam⟩
+    transferLamports_of_above hSrcLo (by omega) hDstLo (by omega) hAbvA hLam⟩, ?_⟩
   · unfold splState SPL_TOKEN_STATE_OFF SvmState.readU8 at hSS0 ⊢; rw [← hAbvA _ (by omega)]; exact hSS0
   · unfold splState SPL_TOKEN_STATE_OFF SvmState.readU8 at hDS0 ⊢; rw [← hAbvA _ (by omega)]; exact hDS0
+  have h76 : (AccountView.dataPtr source + 76).toNat = source.toNat + 164 := by rw [ptr_add 76 76 (by omega), hSrcD]
+  have h121 : (AccountView.dataPtr source + 121).toNat = source.toNat + 209 := by
+    rw [ptr_add 121 121 (by omega), hSrcD]
+  have key := key_eq_abv authority hAuthLo hAuthNW hAbvA
+  rcases who with owner | ⟨tag, delegate, enough⟩
+  · exact Or.inl (hSO'.symm.trans (owner.trans key))
+  refine Or.inr ⟨hAD.symm.trans tag, ?_, ?_⟩
+  · exact (pk_eq_abv (AccountView.dataPtr source + 76) (by omega) (by omega) hAbvA).symm.trans (delegate.trans key)
+  · exact Nat.le_trans enough (Nat.le_of_eq (congrArg UInt64.toNat
+      (u64_eq_abv (AccountView.dataPtr source + 121) (by omega) (by omega) hAbvA)))
 
 /-- **General Compiled `CPI.tokenTransferChecked` (User-Signed) State-Level Spec** — NO `delegate`/`isNative`
     side conditions: valid for native (`wSOL`) & non-native, delegated & non-delegated source accounts. -/
@@ -4620,7 +4675,7 @@ theorem tokenTransferChecked_general_ok_of_model
     (hAuthLo : ACC_MEM_LO.toNat ≤ authority.toNat) (hAuthNW : authority.toNat + 88 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
     (hOk : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals s0 = .ok () sPost) :
-    sPost.stackSp = s0.stackSp - 376 ∧
+    (sPost.stackSp = s0.stackSp - 376 ∧
     sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧ sPost.slot = s0.slot ∧
     amount.toNat ≤ (splBalance s0 source).toNat ∧ (splBalance s0 dest).toNat + amount.toNat < 2 ^ 64 ∧
     splBalance sPost source = splBalance s0 source - amount ∧ splBalance sPost dest = splBalance s0 dest + amount ∧
@@ -4644,7 +4699,11 @@ theorem tokenTransferChecked_general_ok_of_model
     accOwner s0 source = splTokenProgId ∧ accOwner s0 dest = splTokenProgId ∧
     s0.readU64 (source + ABI.accDataLenOffset) = 165 ∧ s0.readU64 (dest + ABI.accDataLenOffset) = 165 ∧
     splState s0 source = 1 ∧ splState s0 dest = 1 ∧
-    SplTransferLamports s0 sPost source dest amount := by
+    SplTransferLamports s0 sPost source dest amount) ∧
+    (splOwner s0 source = accKey s0 authority ∨
+      (s0.readU32 (AccountView.dataPtr source + 72) = 1 ∧
+        readPubkey s0 (AccountView.dataPtr source + 76) = accKey s0 authority ∧
+        amount.toNat ≤ (s0.readU64 (AccountView.dataPtr source + 121)).toNat)) := by
   have hDef : CPI.tokenTransferChecked tokProg source mint dest authority amount decimals s0 =
       (do let accs4 ← stackAlloc 32; storeU64 accs4 0 source; storeU64 accs4 8 mint; storeU64 accs4 16 dest
           storeU64 accs4 24 authority; mirrorExecTransferChecked tokProg accs4 amount decimals 0) s0 := rfl
@@ -4667,6 +4726,7 @@ theorem tokenTransferChecked_general_ok_of_model
     (by omega) (by omega) (fun x hx => by rw [hsAEq, stack_preserves_above_accLo (by omega) hS4.2.2.2.2 x hx, hs1])
     (by rw [hsAEq]; exact hS4.1) (by rw [hsAEq]; exact hS4.2.1) (by rw [hsAEq]; exact hS4.2.2.1) (by rw [hsAEq]; exact hS4.2.2.2.1)
     hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hDistinct hSlotsDisj hExec
+  obtain ⟨hCore, who⟩ := hCore
   rcases hCore with ⟨hSp, hH, hC, hSl, hBL, hNO, hSB, hDB, hSO, hDO, hSL, hDL, hSM, hDM, hAuthD, hSOw, hDOw, hSS, hDS,
     hSN, hDN, hNEq, hDDel, hSDel, hSW, hDW, hAuth, hFr, hFrT, hP1, hP2, hP3, hP4, hP5, hP6, hLam⟩
   have hSpEq : a - 344 = s0.stackSp - 376 := by
@@ -4678,8 +4738,8 @@ theorem tokenTransferChecked_general_ok_of_model
     · exact hs
     · simp only [beq_self_eq_true, ↓reduceIte, cpiSignedBySeeds_eq_false_of_zero] at hSeed
       cases hSeed
-  exact ⟨hSp.trans hSpEq, hH, hC, hSl, hBL, hNO, hSB, hDB, hSO, hDO, hSL, hDL, hSM, hDM, hAuthD, hSOw, hDOw, hSS, hDS,
-    hSN, hDN, hNEq, hDDel, hSDel, hSW, hDW, hSig, hFr, hFrT, hP1, hP2, hP3, hP4, hP5, hP6, hLam⟩
+  refine ⟨⟨hSp.trans hSpEq, hH, hC, hSl, hBL, hNO, hSB, hDB, hSO, hDO, hSL, hDL, hSM, hDM, hAuthD, hSOw, hDOw, hSS, hDS,
+    hSN, hDN, hNEq, hDDel, hSDel, hSW, hDW, hSig, hFr, hFrT, hP1, hP2, hP3, hP4, hP5, hP6, hLam⟩, who⟩
 
 /-- `tokenTransferChecked_general_ok_of_model` for a CPI handler that satisfies `CpiPolicyAgave`. -/
 theorem tokenTransferChecked_general_ok
@@ -4721,9 +4781,9 @@ theorem tokenTransferChecked_general_ok
     s0.readU64 (source + ABI.accDataLenOffset) = 165 ∧ s0.readU64 (dest + ABI.accDataLenOffset) = 165 ∧
     splState s0 source = 1 ∧ splState s0 dest = 1 ∧
     SplTransferLamports s0 sPost source dest amount :=
-  tokenTransferChecked_general_ok_of_model (fun mem inv token _ => hPol.1 mem inv (Or.inl token))
+  (tokenTransferChecked_general_ok_of_model (fun mem inv token _ => hPol.1 mem inv (Or.inl token))
     hHand hSpLo hSpHi hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo
-    hAuthNW hDistinct hSlotsDisj hOk
+    hAuthNW hDistinct hSlotsDisj hOk).1
 
 /-- **General Compiled `CPI.tokenTransferCheckedSigned` (PDA-Signed + Off-Curve) State-Level Spec** — NO
     `delegate`/`isNative` side conditions (native & non-native, delegated & non-delegated source). -/
@@ -4743,7 +4803,7 @@ theorem tokenTransferCheckedSigned_general_ok_spec_of_model
     (hSeedLo : ACC_MEM_LO.toNat ≤ keySeedPtr.toNat) (hSeedNW : keySeedPtr.toNat + 32 < 2 ^ 64)
     (hDistinct : accKey s0 source ≠ accKey s0 dest) (hSlotsDisj : spansDisjoint source 253 dest 253)
     (hOk : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr bump s0 = .ok () sPost) :
-    sPost.stackSp = s0.stackSp - 448 ∧
+    (sPost.stackSp = s0.stackSp - 448 ∧
     sPost.cpiHandler = s0.cpiHandler ∧ sPost.callerProgramId = s0.callerProgramId ∧ sPost.slot = s0.slot ∧
     amount.toNat ≤ (splBalance s0 source).toNat ∧ (splBalance s0 dest).toNat + amount.toNat < 2 ^ 64 ∧
     splBalance sPost source = splBalance s0 source - amount ∧ splBalance sPost dest = splBalance s0 dest + amount ∧
@@ -4769,7 +4829,11 @@ theorem tokenTransferCheckedSigned_general_ok_spec_of_model
     accOwner s0 source = splTokenProgId ∧ accOwner s0 dest = splTokenProgId ∧
     s0.readU64 (source + ABI.accDataLenOffset) = 165 ∧ s0.readU64 (dest + ABI.accDataLenOffset) = 165 ∧
     splState s0 source = 1 ∧ splState s0 dest = 1 ∧
-    SplTransferLamports s0 sPost source dest amount := by
+    SplTransferLamports s0 sPost source dest amount) ∧
+    (splOwner s0 source = accKey s0 pdaAuthority ∨
+      (s0.readU32 (AccountView.dataPtr source + 72) = 1 ∧
+        readPubkey s0 (AccountView.dataPtr source + 76) = accKey s0 pdaAuthority ∧
+        amount.toNat ≤ (s0.readU64 (AccountView.dataPtr source + 121)).toNat)) := by
   have hDef : CPI.tokenTransferCheckedSigned tokProg source mint dest pdaAuthority amount decimals tagU32 keySeedPtr bump =
       (do let sbuf ← stackAlloc 104; storeU64 sbuf 0 source; storeU64 sbuf 8 mint; storeU64 sbuf 16 dest; storeU64 sbuf 24 pdaAuthority
           storeU32 (sbuf + 32) 0 tagU32; storeU8 (sbuf + 32) 4 bump
@@ -4808,13 +4872,14 @@ theorem tokenTransferCheckedSigned_general_ok_spec_of_model
     (by rw [hEq0 _ (by rw [ptr_add 16 16 (by omega)]; omega), hsA0Eq]; exact hS4.2.2.1)
     (by rw [hEq0 _ (by rw [ptr_add 24 24 (by omega)]; omega), hsA0Eq]; exact hS4.2.2.2.1)
     hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hDistinct hSlotsDisj hExec
+  obtain ⟨hCore, who⟩ := hCore
   rcases hCore with ⟨hSp, hH, hC, hSl, hBL, hNO, hSB, hDB, hSO, hDO, hSL, hDL, hSM, hDM, hAuthD, hSOw, hDOw, hSS, hDS,
     hSN, hDN, hNEq, hDDel, hSDel, hSW, hDW, hAuth, hFr, hFrT, hP1, hP2, hP3, hP4, hP5, hP6, hLam⟩
   have hSpEq : a - 344 = s0.stackSp - 448 := by
     apply UInt64.toNat_inj.mp; have : (344 : UInt64).toNat = 344 := rfl; have : (448 : UInt64).toNat = 448 := rfl
     rw [u64_sub_toNat_noWrap (by omega), u64_sub_toNat_noWrap (by omega)]; omega
-  refine ⟨hSp.trans hSpEq, hH, hC, hSl, hBL, hNO, hSB, hDB, hSO, hDO, hSL, hDL, hSM, hDM, hAuthD, hSOw, hDOw, hSS, hDS,
-    hSN, hDN, hNEq, hDDel, hSDel, hSW, hDW, ?_, hFr, hFrT, hP1, hP2, hP3, hP4, hP5, hP6, hLam⟩
+  refine ⟨⟨hSp.trans hSpEq, hH, hC, hSl, hBL, hNO, hSB, hDB, hSO, hDO, hSL, hDL, hSM, hDM, hAuthD, hSOw, hDOw, hSS, hDS,
+    hSN, hDN, hNEq, hDDel, hSDel, hSW, hDW, ?_, hFr, hFrT, hP1, hP2, hP3, hP4, hP5, hP6, hLam⟩, who⟩
   intro hNotSig
   rcases hAuth with ⟨acc, hMem, hKey, hs⟩ | ⟨sPrep, hPrepOut, hSeeds⟩
   · have hF := hNotSig acc hMem hKey
@@ -4877,9 +4942,9 @@ theorem tokenTransferCheckedSigned_general_ok_spec
     s0.readU64 (source + ABI.accDataLenOffset) = 165 ∧ s0.readU64 (dest + ABI.accDataLenOffset) = 165 ∧
     splState s0 source = 1 ∧ splState s0 dest = 1 ∧
     SplTransferLamports s0 sPost source dest amount :=
-  tokenTransferCheckedSigned_general_ok_spec_of_model (fun mem inv token _ => hPol.1 mem inv (Or.inl token))
+  (tokenTransferCheckedSigned_general_ok_spec_of_model (fun mem inv token _ => hPol.1 mem inv (Or.inl token))
     hHand hSpLo hSpHi hTokLo hTokNW hTokId hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo
-    hAuthNW hSeedLo hSeedNW hDistinct hSlotsDisj hOk
+    hAuthNW hSeedLo hSeedNW hDistinct hSlotsDisj hOk).1
 
 /-- **General Compiled `CPI.tokenTransferCheckedSigned` (PDA-Signed) State-Level Spec** (no `delegate`/`isNative`
     side conditions): as `tokenTransferCheckedSigned_general_ok_spec` without the off-curve conjunct. -/

@@ -127,7 +127,10 @@ private structure Moved (mid post : SvmState) (source mint dest authority : Acco
   destMint : splMint post dest = accKey mid mint
   sourceLenBefore : mid.readU64 (source + ABI.accDataLenOffset) = 165
   destLenBefore : mid.readU64 (dest + ABI.accDataLenOffset) = 165
-  allowed : splOwner mid source = accKey mid authority ∨ mid.readU32 (AccountView.dataPtr source + 72) = 1
+  allowed : splOwner mid source = accKey mid authority ∨
+    (mid.readU32 (AccountView.dataPtr source + 72) = 1 ∧
+      readPubkey mid (AccountView.dataPtr source + 76) = accKey mid authority ∧
+      amount.toNat ≤ (mid.readU64 (AccountView.dataPtr source + 121)).toNat)
   writableSource : accCallerWritable mid source = true
   writableDest : accCallerWritable mid dest = true
   frame : ∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → ¬ SplTransferFootprintGen source dest x → post.mem x = mid.mem x
@@ -187,8 +190,8 @@ theorem VerifiedCpiHandler.SplTransferCall.transferred {ι α β : Type} (spl : 
     cases auth : spl.auth with
     | signer k =>
       rw [auth] at low
-      obtain ⟨_, _, _, _, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, _, _, _, _, _, _, h22, _, _, h25, h26, h27,
-        h28, h29, h30, h31, h32, h33, _, _, h36⟩ :=
+      obtain ⟨⟨_, _, _, _, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, _, _, _, _, _, _, _, h22, _, _, h25, h26, h27,
+        h28, h29, h30, h31, h32, h33, _, _, h36⟩, h15⟩ :=
         tokenTransferChecked_general_ok_of_model model rfl low high tokLo tokNW tokId srcLo srcNW dstLo dstNW mintLo
           mintNW authLo authNW keys apart (by
             simpa [SplTransferCall.send, auth, SplTransferCall.authAcct, SplAuthKind.acct, slotCursor] using sent)
@@ -206,8 +209,8 @@ theorem VerifiedCpiHandler.SplTransferCall.transferred {ι α β : Type} (spl : 
       have seed := accPtr_key_bounds (slot_accPtrOk b (full seedAcct))
       have seedKey : readPubkey mid (AccountView.keyPtr (b.slotPtr (idx seedAcct).val)) = b.key (idx seedAcct) :=
         slot_key_mid b (full seedAcct) same
-      obtain ⟨_, _, _, _, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, h15, _, _, _, _, _, _, h22, _, _, h25, h26, h27,
-        h28, h29, h30, h31, h32, h33, _, _, h36⟩ :=
+      obtain ⟨⟨_, _, _, _, h5, h6, h7, h8, h9, h10, h11, h12, h13, h14, _, _, _, _, _, _, _, h22, _, _, h25, h26, h27,
+        h28, h29, h30, h31, h32, h33, _, _, h36⟩, h15⟩ :=
         tokenTransferCheckedSigned_general_ok_spec_of_model model rfl low high tokLo tokNW tokId srcLo srcNW dstLo
           dstNW mintLo mintNW authLo authNW seed.1 seed.2 keys apart (by
             simpa [SplTransferCall.send, auth, SplTransferCall.authAcct, SplAuthKind.acct, slotCursor] using sent)
@@ -399,9 +402,17 @@ theorem VerifiedCpiHandler.SplTransferCall.transferred {ι α β : Type} (spl : 
   refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, fun k notSrc notDst => ?_⟩
   · exact ⟨(owner _).trans moved.sourceOwnerBefore, srcSize, mintBefore _ (Or.inl rfl) cleanSrc srcSize⟩
   · exact ⟨(owner _).trans moved.destOwnerBefore, dstSize, mintBefore _ (Or.inr rfl) cleanDst dstSize⟩
-  · change (b.acct (idx spl.src)).splOwner = b.key (idx spl.authAcct) ∨ (b.acct (idx spl.src)).splDelegateOpt = 1
+  · change (b.acct (idx spl.src)).splOwner = b.key (idx spl.authAcct) ∨
+      ((b.acct (idx spl.src)).splDelegateOpt = 1 ∧ (b.acct (idx spl.src)).splDelegateKey = b.key (idx spl.authAcct) ∧
+        (spl.amount a r).toNat ≤ (b.acct (idx spl.src)).splAllowance.toNat)
     have key : accKey mid (b.slotPtr (idx spl.authAcct).val) = b.key (idx spl.authAcct) := slot_key_mid b (full _) same
-    rw [ownerBefore, delegateBefore, ← key]
+    have delegate : (b.acct (idx spl.src)).splDelegateKey =
+        readPubkey mid (AccountView.dataPtr (b.slotPtr (idx spl.src).val) + 76) :=
+      (clean_slot_pubkey b (full _) cleanSrc same (off := 76) (by omega)).symm
+    have allowance : (b.acct (idx spl.src)).splAllowance =
+        mid.readU64 (AccountView.dataPtr (b.slotPtr (idx spl.src).val) + 121) :=
+      (clean_slot_u64 b (full _) cleanSrc same (off := 121) (by omega)).symm
+    rw [ownerBefore, delegateBefore, delegate, allowance, ← key]
     exact moved.allowed
   · change _ = (b.acct (idx spl.src)).splAmount.toNat
     rw [srcNow.amount, moved.sourceAmount, amountBefore _ cleanSrc srcSize,
