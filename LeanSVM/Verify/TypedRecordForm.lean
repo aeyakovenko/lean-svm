@@ -17,12 +17,16 @@ them are in `TypedRecord` (`svm_record_theorems R`).
   Stores are 8 bytes wide. So the fields that share a word with a `u8`, `u16`, `u32` field or with the marker are
   written together, by `.header ...` (the marker's word) or `.word<n> ...` (word `n`); undeclared bytes of that
   word become 0. `.raw<n> w` stores the given word, and `R.q.raw<n>`/`R.qAt.raw<n>` read it, to change one part of
-  a word and keep the rest.
+  a word and keep the rest. On the marker's word, `.raw0` can replace the marker.
 * `R.Put.apply` says what one put does to the record. `R.readBytesAt data base` is the record at byte `base` of
   `data`; a promise speaks about this and `R.readBytes`.
 * With a marker: `R.marker` (the `u32` at offset 0) and `R.account spec`, which adds to `spec` the owner (the
-  program, unless `spec` names another), the exact size and the marker check. Without `error` a wrong marker gives
-  `invalidAccountData`. The marker is not a field of `R`. Fields start at offset 8 unless `@` says otherwise.
+  program, unless `spec` names another), the exact size `R.size` and the marker check. It replaces the size and tag
+  settings of `spec`. `R.accountOf n spec` is the same for an account of `n` bytes that starts with an `R`, such as
+  a header followed by inner records. Without `error` a wrong marker gives `invalidAccountData`. The marker is not
+  a field of `R`. Fields start at offset 8 unless `@` says otherwise.
+* The types do not say which record an account holds: `R.q.f acc` compiles for any account.
+* A narrow field must not cross a word boundary, and a shared word must lie inside the record.
 -/
 set_option autoImplicit false
 
@@ -249,15 +253,18 @@ def emitWriters (record : Ident) (cases : Array PutCase) : CommandElabM Unit := 
     let size := lit (fields.foldl (fun n f => max n (f.off + f.width)) 0)
     elabCommand (← `(command| abbrev $markerId : UInt32 := $(lit v)))
     let base := mkIdent `base
-    let ι := mkIdent `ι
-    elabCommand (← `(command| @[inline] def $(mkIdent `account) {$ι : Type}
-      ($base : LeanSVM.Verify.VerifiedHandler.AccountSpec $ι) : LeanSVM.Verify.VerifiedHandler.AccountSpec $ι :=
+    let ι := mkIdent `ι; let n := mkIdent `n
+    let spec := mkIdent ``LeanSVM.Verify.VerifiedHandler.AccountSpec
+    elabCommand (← `(command| @[inline] def $(mkIdent `accountOf) {$ι : Type} ($n : UInt64) ($base : $spec $ι) :
+        $spec $ι :=
       { $base with
         owner := match ($base).owner with
           | .any => .program
           | o => o
-        minSize := $size, exactSize := some $size
+        minSize := $n, exactSize := some $n
         tag := some (0, $(lit v)), errTag := $err }))
+    elabCommand (← `(command| @[inline] def $(mkIdent `account) {$ι : Type} ($base : $spec $ι) : $spec $ι :=
+      $(mkIdent `accountOf):ident $size $base))
   emitReadBytesAt record fields
   emitReaders fields
   emitRawReaders cases

@@ -80,7 +80,7 @@ structure New where
 open Clear in
 @[inline] def typed : VerifiedHandlerNEv 2 (Fin 2) 9 (Place × Old) New :=
   VerifiedHandlerNEv.mk2 market portfolio
-    [(market, Market.account { writable := true }), (portfolio, Portfolio.account { writable := true })]
+    [(market, Market.accountOf 88 { writable := true }), (portfolio, Portfolio.accountOf 664 { writable := true })]
     [(market, portfolio)]
     (read := do
       check ((← Market.q.status market) == 1) wrongState
@@ -109,11 +109,11 @@ open Clear in
 /-! ### The same handler with raw offsets -/
 
 @[inline] def marketSpec : AccountSpec (Fin 2) :=
-  { writable := true, owner := .program, minSize := 24, exactSize := some 24,
+  { writable := true, owner := .program, minSize := 88, exactSize := some 88,
     tag := some (0, 0x544B524D), errTag := badMagic }
 
 @[inline] def portfolioSpec : AccountSpec (Fin 2) :=
-  { writable := true, owner := .program, minSize := 24, exactSize := some 24,
+  { writable := true, owner := .program, minSize := 664, exactSize := some 664,
     tag := some (0, 0x4F4C4650), errTag := badMagic }
 
 open Clear in
@@ -169,6 +169,34 @@ example (data : ByteArray) (leg : UInt64) (ps : List Leg.Put) (after : 24 ≤ le
     Portfolio.readBytes (DslLifecycle.applyWordsBytes data (Leg.setAt leg ps).words) = Portfolio.readBytes data := by
   have miss := Leg.setAt_miss leg ps 0 24 small (Or.inl (by omega))
   exact Portfolio.readBytesAt_outside data 0 _ (by decide) miss
+
+/-- One store list for the header and for the position at `leg`: the header and that position change, and the position
+at `other` does not. -/
+example (data : ByteArray) (leg other : UInt64) (capital : UInt64) (fit : leg.toNat + 80 ≤ data.size)
+    (small : data.size < 2 ^ 64) (after : 24 ≤ leg.toNat) (afterOther : 24 ≤ other.toNat)
+    (apart : other.toNat + 80 ≤ leg.toNat) :
+    let new := DslLifecycle.applyWordsBytes data
+      (Portfolio.set [.capital capital] (Leg.setAt leg [.units 0])).words
+    Portfolio.readBytes new = { Portfolio.readBytes data with capital := capital } ∧
+    Leg.readBytesAt new leg = { Leg.readBytesAt data leg with units := 0 } ∧
+    Leg.readBytesAt new other = Leg.readBytesAt data other := by
+  intro new
+  have split : new = DslLifecycle.applyWordsBytes (DslLifecycle.applyWordsBytes data
+      (Portfolio.set [.capital capital]).words) (Leg.setAt leg [.units 0]).words := by
+    simp only [new]
+    rw [Portfolio.set_words, DslLifecycle.applyWordsBytes_append]
+  have size : (DslLifecycle.applyWordsBytes data (Portfolio.set [.capital capital]).words).size = data.size :=
+    DslLifecycle.applyWordsBytes_size ..
+  refine ⟨?_, ?_, ?_⟩
+  · rw [split]
+    refine (Portfolio.readBytesAt_outside _ 0 _ (by decide)
+      (Leg.setAt_miss leg _ 0 24 (by omega) (Or.inl (by omega)))).trans ?_
+    exact Portfolio.readBytes_set data _ (by omega)
+  · rw [split, Leg.readBytesAt_setAt _ _ _ (by omega) (by omega),
+      Leg.readBytesAt_outside data leg _ (by omega) (Portfolio.set_miss _ _ _ (by omega))]
+    rfl
+  · rw [split, Leg.readBytesAt_outside _ other _ (by omega) (Leg.setAt_miss leg _ _ _ (by omega) (Or.inl apart))]
+    exact Leg.readBytesAt_outside data other _ (by omega) (Portfolio.set_miss _ _ _ (by omega))
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TypedRecordClearTest."
 

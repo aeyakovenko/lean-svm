@@ -207,6 +207,12 @@ example {c c' : Chain} {pid k : Pubkey} {slot : UInt64} {a : ChainAcct}
   change Receipt.readBytes (afterWrites a _) = _
   rw [TypedRecord.afterWrites_eq, Receipt.readBytes_set _ _ fit]; rfl
 
+/-- A put list without `.raw<n>` of the marker's word leaves the marker. -/
+example (data : ByteArray) (bump : UInt8) (fit : 48 ≤ data.size) (marked : byteArrayReadU32 data 0 = Pool.marker) :
+    byteArrayReadU32 (DslLifecycle.applyWordsBytes data (Pool.set [.header bump 0, .total 1]).words) 0
+      = Pool.marker :=
+  Pool.set_marker data _ fit marked (by simp [Pool.Put.keepsMarker])
+
 /-! ### What does not type-check -/
 
 -- a field the record does not have
