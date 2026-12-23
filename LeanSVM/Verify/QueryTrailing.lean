@@ -10,6 +10,8 @@ the found account as role `none`, next to the declared roles `some i`.
 
 `findTrailing` applies the standard account check to the account found, so with an `owner` it must also hold
 lamports (lean-svm#173).
+
+`findPassed` looks for an account by address (`findTrailing`) or by its owner and one field of its data.
 -/
 
 namespace LeanSVM.Verify.Query
@@ -330,6 +332,153 @@ As with `withTrailing`, a declared account is never found here: compare with the
 @[inline, dsl_unroll] def findTrailing (key : Key ι) (missing dupErr : UInt64)
     (spec : VerifiedHandler.AccountSpec (Option ι)) (q : Query (Option ι) l α) : Query ι l α :=
   withTrailing key missing dupErr (spec.check none >>= fun _ => q)
+
+/-! ### By owner and one field -/
+
+/-- Whether the account at `acc` belongs to `owner`, has at least `minSize` bytes, and holds the 32 bytes at `value`
+at `off` of its data. A shorter account is not read. -/
+@[inline, dsl_unroll] def ownedField (owner value : Ptr) (off minSize : UInt64) (acc : AccountView) : SolanaM Bool :=
+  pubkeyEq (AccountView.ownerPtr acc) owner >>= fun mine =>
+  if mine then
+    AccountView.dataLen acc >>= fun size =>
+    if size < minSize then Pure.pure false else pubkeyEq (AccountView.dataPtr acc + off) value
+  else Pure.pure false
+
+/-- Walk `rem` entries from `cur` for the first account that passes `ownedField`. -/
+@[specialize] def findOwnedRun (owner value : Ptr) (off minSize missing dupErr : UInt64) (cur : AccountView)
+    (rem : UInt64) : SolanaM AccountView :=
+  if h : rem = 0 then SolanaM.fail missing
+  else
+    AccountView.requireNonDup cur dupErr >>= fun _ =>
+    ownedField owner value off minSize cur >>= fun hit =>
+    if hit then Pure.pure cur
+    else AccountView.nextCursor cur >>= fun next =>
+      findOwnedRun owner value off minSize missing dupErr next (rem - 1)
+termination_by rem.toNat
+decreasing_by
+  have hpos : 0 < rem.toNat := Nat.pos_of_ne_zero fun z => h (UInt64.toNat_inj.mp z)
+  have h1 : (1 : UInt64).toNat = 1 := rfl
+  rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]
+  omega
+
+/-- What `ownedField` decides. -/
+def ownedHit (owner value : Pubkey) (off minSize : UInt64) (e : TrailEntry) : Bool :=
+  decide (e.acct.owner = owner) && (!decide (UInt64.ofNat e.acct.data.size < minSize) &&
+    decide (byteArrayReadPubkey e.acct.data off.toNat = value))
+
+/-- The lookup by owner and field in the list of trailing accounts. -/
+def findOwnedEval (owner value : Pubkey) (off minSize missing dupErr : UInt64) :
+    List TrailEntry → Except UInt64 TrailEntry
+  | [] => .error missing
+  | e :: es =>
+    if e.dup then .error dupErr else if ownedHit owner value off minSize e then .ok e
+    else findOwnedEval owner value off minSize missing dupErr es
+
+theorem ownedField_spec {owner value : Ptr} {o v : Pubkey} {off minSize : UInt64} {s : SvmState}
+    (inside : off.toNat + 32 ≤ minSize.toNat) (ho : readPubkey s owner = o) (hv : readPubkey s value = v)
+    {acc : AccountView} {e : TrailEntry} (view : ReadsAs s acc e) :
+    ownedField owner value off minSize acc s = .ok (ownedHit o v off minSize e) s := by
+  have mine : pubkeyEq (AccountView.ownerPtr acc) owner s = .ok (decide (e.acct.owner = o)) s :=
+    (pubkeyEq_ok_iff ..).mpr ⟨by rw [view.owner, ho], rfl⟩
+  unfold ownedField ownedHit
+  simp only [Bind.bind, SolanaM.bind, mine]
+  cases decide (e.acct.owner = o) with
+  | false => rfl
+  | true =>
+    simp only [ite_true, Bool.true_and, SolanaM.bind, view.size]
+    by_cases short : UInt64.ofNat e.acct.data.size < minSize
+    · simp only [short, ite_true, decide_true, Bool.not_true, Bool.false_and]
+      rfl
+    · have long : minSize.toNat ≤ (UInt64.ofNat e.acct.data.size).toNat :=
+        UInt64.le_iff_toNat_le.mp (UInt64.not_lt.mp short)
+      simp only [short, ite_false, decide_false, Bool.not_false, Bool.true_and]
+      exact (pubkeyEq_ok_iff ..).mpr ⟨by rw [view.field off (Nat.le_trans inside long), hv], rfl⟩
+
+theorem findOwnedRun_spec {owner value : Ptr} {o v : Pubkey} {off minSize missing dupErr : UInt64} {s : SvmState}
+    (inside : off.toNat + 32 ≤ minSize.toNat) (ho : readPubkey s owner = o) (hv : readPubkey s value = v)
+    (es : List TrailEntry) : ∀ (cur : AccountView) (rem : UInt64), rem.toNat = es.length → Walks s cur es →
+      match findOwnedEval o v off minSize missing dupErr es with
+      | .ok e => ∃ acc, findOwnedRun owner value off minSize missing dupErr cur rem s = .ok acc s ∧ ReadsAs s acc e
+      | .error err => findOwnedRun owner value off minSize missing dupErr cur rem s = .err err s := by
+  induction es with
+  | nil =>
+    intro cur rem hr _
+    have h0 : rem = 0 := UInt64.toNat_inj.mp hr
+    simp only [findOwnedEval]
+    rw [findOwnedRun, dite_eq_left h0]
+    rfl
+  | cons e es ih =>
+    intro cur rem hr walk
+    obtain ⟨marker, reads, next, step, rest⟩ := walk
+    have hr' : rem.toNat = es.length + 1 := by simpa using hr
+    have h0 : rem ≠ 0 := fun h => by simp [h] at hr'
+    have h1 : (1 : UInt64).toNat = 1 := rfl
+    have sub : (rem - 1).toNat = es.length := by
+      rw [UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), h1]
+      omega
+    rw [findOwnedRun, dite_eq_right h0]
+    cases hd : e.dup with
+    | true =>
+      simp only [findOwnedEval, hd, ite_true, Bind.bind, SolanaM.bind, marker]
+    | false =>
+      have view := reads hd
+      simp only [findOwnedEval, hd, Bool.false_eq_true, ite_false, Bind.bind, SolanaM.bind, marker,
+        ownedField_spec inside ho hv view]
+      cases ownedHit o v off minSize e with
+      | true => exact ⟨cur, rfl, view⟩
+      | false =>
+        simp only [Bool.false_eq_true, ite_false, SolanaM.bind, step]
+        exact ih next (rem - 1) sub rest
+
+/-- What the account must be that `findPassed` looks for. -/
+inductive Wanted (ι : Type) where
+  /-- The account at this address. -/
+  | key (key : Key ι)
+  /-- An account of the program `owner` with at least `minSize` bytes and the 32 bytes `value` at `off` of its data.
+  WARNING: the caller orders the accounts. If two accounts match, the caller chooses which one the handler sees. Use
+  this only if there can be one such account at most, or if the query then checks what tells them apart.
+
+  A `spec` without an owner does not ask for lamports: use `Query.requireLamports none` in the query. -/
+  | field (owner : Key ι) (off : UInt64) (value : Key ι) (minSize : UInt64)
+      (inside : off.toNat + 32 ≤ minSize.toNat := by decide)
+
+/-- `withTrailing` with the lookup by owner and field. It checks nothing else: use `findPassed`. -/
+@[inline, dsl_unroll] def withOwned (owner : Key ι) (off : UInt64) (value : Key ι) (minSize : UInt64)
+    (inside : off.toNat + 32 ≤ minSize.toNat) (missing dupErr : UInt64) (q : Query (Option ι) l α) : Query ι l α :=
+  ⟨fun p => findOwnedRun (owner.ptr p) (value.ptr p) off minSize missing dupErr p.rest.start p.rest.count >>= fun acc =>
+      q.run (p.extend acc),
+    fun x => findOwnedEval (owner.get x) (value.get x) off minSize missing dupErr x.rest >>= fun e => q.eval (x.extend e),
+    fun x => (owner.fits x ∧ value.fits x) ∧
+      ∀ e, findOwnedEval (owner.get x) (value.get x) off minSize missing dupErr x.rest = .ok e → q.bounded (x.extend e), by
+    intro x p s h bound
+    have spec := findOwnedRun_spec (missing := missing) (dupErr := dupErr) inside (h.key owner bound.1.1)
+      (h.key value bound.1.2) x.rest p.rest.start p.rest.count h.restCount h.restWalk
+    cases found : findOwnedEval (owner.get x) (value.get x) off minSize missing dupErr x.rest with
+    | error err =>
+      rw [found] at spec
+      simp only [Bind.bind, SolanaM.bind, spec]
+      rfl
+    | ok e =>
+      rw [found] at spec
+      obtain ⟨acc, run, view⟩ := spec
+      simp only [Bind.bind, SolanaM.bind, run]
+      exact q.valid (h.extend view) (bound.2 e found)⟩
+
+/-- Run `q` with the first passed account that is `wanted` as role `none`, after the standard account check `spec` on
+it. Other accounts are skipped. Fails with `missing` if there is none, and with `dupErr` on reaching an account that
+was passed before. A lookup may stand in the `q` of another: there the outer account is `some none`.
+
+As with `findTrailing`, which is the case `.key`, a declared account is never found. -/
+@[inline, dsl_unroll] def findPassed (wanted : Wanted ι) (missing dupErr : UInt64)
+    (spec : VerifiedHandler.AccountSpec (Option ι)) (q : Query (Option ι) l α) : Query ι l α :=
+  match wanted with
+  | .key key => findTrailing key missing dupErr spec q
+  | .field owner off value minSize inside =>
+    withOwned owner off value minSize inside missing dupErr (spec.check none >>= fun _ => q)
+
+theorem findPassed_key (key : Key ι) (missing dupErr : UInt64) (spec : VerifiedHandler.AccountSpec (Option ι))
+    (q : Query (Option ι) l α) : findPassed (.key key) missing dupErr spec q = findTrailing key missing dupErr spec q :=
+  rfl
 
 /-- `n` declared accounts, then any number of trailing accounts for `withTrailing`. Unroll with
 `unroll_entry_flat`. -/
