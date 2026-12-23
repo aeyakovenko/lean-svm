@@ -169,17 +169,17 @@ def start (data : ByteArray) (choice : UInt64) : SvmState :=
   { serializeTxWithCpi (bank data) metas [voter] (choose choice) progId defaultCpiHandler with
     linkedCalleeProgs := [], cpiReturnDataHandler := fun _ _ => none }
 
-/-- The choice and the bump in the record after the transaction. -/
-def result (entry : Ptr → SolanaM Unit) (data : ByteArray) (choice : UInt64) : Option (UInt64 × UInt8) :=
+/-- The choice and the bump in the record after the transaction, and the number of calls. -/
+def result (entry : Ptr → SolanaM Unit) (data : ByteArray) (choice : UInt64) : Option (UInt64 × UInt8 × Nat) :=
   match entry ACC_MEM_LO (start data choice) with
   | .ok _ post => ((reapZeroLamportAccounts (commitIx (bank data) metas [voter] post)).accts record).map fun a =>
-      (byteArrayReadU64 a.data 0, byteArrayRead a.data 8)
+      (byteArrayReadU64 a.data 0, byteArrayRead a.data 8, post.cpiCalls.length)
   | .err _ _ => none
 
 theorem changes {program : Pubkey → Pubkey → Deployment} {entry : Ptr → SolanaM Unit}
     (is : ∀ pid key, program pid key = .anyone pid entry (fun k => k = key) (fun k => k = key))
     {data : ByteArray} {choice : UInt64} {before : ChainAcct → Prop}
-    {old : UInt64} (done : result entry data choice = some (choice, foundBump))
+    {old : UInt64} (done : result entry data choice = some (choice, foundBump, 0))
     (bounds : AgaveTxBounds (bank data) metas [voter] (choose choice))
     (held : before ⟨record, progId, 1, data, false⟩) (was : byteArrayReadU64 data 0 = old) :
     Audit.Changes program inputs before old choice := by
@@ -198,21 +198,22 @@ theorem changes {program : Pubkey → Pubkey → Deployment} {entry : Ptr → So
         exact Or.inl ⟨trivial, by decide +kernel⟩
     obtain ⟨a, get, facts⟩ := Option.map_eq_some_iff.mp done
     simp only [Prod.mk.injEq] at facts
+    have silent := List.eq_nil_of_length_eq_zero facts.2.2
     have step : EntryStep (.anyone progId entry (fun k => k = record) (fun k => k = record)) (bank data)
         (.ours metas [voter] (choose choice) post.cpiCalls) (commitIx (bank data) metas [voter] post) :=
       .ours (linked := []) (returns := fun _ _ => none) (defaultCpiHandler_satisfies_cpiPolicyNested progId)
         signed bounds unlinked_nil run rfl
     have run : Transactions (.anyone progId entry (fun k => k = record) (fun k => k = record)) (bank data) _ _ :=
       .cons (.transaction (.cons step (.nil _))) (.nil _)
-    rw [← is] at run
-    refine ⟨bank data, _, _, _, a, run, here, rfl, held, was, get, ?_, facts.1⟩
+    rw [← is, silent] at run
+    refine ⟨bank data, _, _, _, _, _, a, run, here, rfl, held, was, get, ?_, facts.1⟩
     unfold Audit.HoldsFoundBump
-    rw [facts.2]
+    rw [facts.2.1]
     exact stored
 
-theorem vote_done : result Program.voteEntry (recordData 0 0) 7 = some (7, foundBump) := by decide +kernel
+theorem vote_done : result Program.voteEntry (recordData 0 0) 7 = some (7, foundBump, 0) := by decide +kernel
 
-theorem change_done : result Program.changeVoteEntry (recordData 7 foundBump) 9 = some (9, foundBump) := by
+theorem change_done : result Program.changeVoteEntry (recordData 7 foundBump) 9 = some (9, foundBump, 0) := by
   decide +kernel
 
 theorem vote_changes :

@@ -43,11 +43,13 @@ def StoresOnlyFoundBump : Prop :=
     HoldsFoundBump x (((castVote (voteRecord.bump x)).model x slot).apply db (x.key 1))) ∧
   ∀ x slot db, HoldsFoundBump x (db (x.key 1)) → HoldsFoundBump x ((changeVote.model x slot).apply db (x.key 1))
 
-/-- Transactions in which `program` runs change the choice in the record of `x` from `old` to `new`. After them the
-    record holds the found bump. The record belongs to the program, so nothing else can change its data. -/
+/-- One instruction of `program`, which calls no other program, changes the choice in the record of `x` from `old` to
+    `new`. After it the record holds the found bump. The record belongs to the program, so nothing else can change its
+    data. -/
 def Changes (program : Pubkey → Pubkey → Deployment) (x : Query.Inputs (Fin 3)) (before : ChainAcct → Prop)
     (old new : UInt64) : Prop :=
-  ∃ c c' history a a', Transactions (program x.pid (x.key 1)) c c' history ∧
+  ∃ c c' accounts signers data a a',
+    Transactions (program x.pid (x.key 1)) c c' [[.ours accounts signers data []]] ∧
     c.accts (x.key 1) = some a ∧ a.owner = x.pid ∧ before a ∧ byteArrayReadU64 a.data 0 = old ∧
     c'.accts (x.key 1) = some a' ∧ HoldsFoundBump x a' ∧ byteArrayReadU64 a'.data 0 = new
 

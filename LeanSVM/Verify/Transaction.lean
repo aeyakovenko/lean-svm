@@ -49,7 +49,8 @@ def _root_.LeanSVM.CpiCall.programIs (call : CpiCall) (p : Pubkey) : Prop :=
 def _root_.LeanSVM.CpiCall.hasAccount (call : CpiCall) (key : Pubkey) (writable signer : Bool) : Prop :=
   (pubkeyToBytes key, writable, signer) ∈ call.accounts
 
-/-- The whole call: the program, every account as `(key, writable, signer)` in order, and the data. -/
+/-- What the call asked for: the program, every account as `(key, writable, signer)` in order, and the data. It says
+    nothing about the contents of the accounts. -/
 def _root_.LeanSVM.CpiCall.Is (call : CpiCall) (program : Pubkey) (accounts : List (Pubkey × Bool × Bool))
     (data : List UInt8) : Prop :=
   call.programIs program ∧ call.accounts = accounts.map (fun a => (pubkeyToBytes a.1, a.2)) ∧ call.data = data
