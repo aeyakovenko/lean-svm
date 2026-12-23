@@ -73,6 +73,9 @@ decreasing_by exact up hi
 @[inline, dsl_unroll] def stackSize (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ) : Nat :=
   (zeroAt h + lr + 7) / 8 * 8
 
+/-- `x` if `j < count`, else `y`. Not inlined: every `if` in a loop body is a join, which the certifier replays. -/
+@[noinline] def pick (j count x y : UInt64) : UInt64 := if j < count then x else y
+
 /-- First pass over one market: check it, look at it, and write its offer. -/
 @[inline, dsl_unroll] def askBody (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ)
     (acc firstT firstM run i : UInt64) : SolanaM Unit := do
@@ -86,8 +89,8 @@ decreasing_by exact up hi
   storeU64 run 24 id
   let jt ← findAt h h.reads.taker firstT id acc
   let jm ← findAt h h.reads.maker firstM id acc
-  if jt < h.reads.taker.count then storeU64 run 48 ((← loadU64 run 48) + 1)
-  if jm < h.reads.maker.count then storeU64 run 56 ((← loadU64 run 56) + 1)
+  storeU64 run 48 ((← loadU64 run 48) + pick jt h.reads.taker.count 1 0)
+  storeU64 run 56 ((← loadU64 run 56) + pick jm h.reads.maker.count 1 0)
   let none := run + UInt64.ofNat (zeroAt h)
   let pt := if jt < h.reads.taker.count then firstT + jt * h.reads.taker.size else none
   let pm := if jm < h.reads.maker.count then firstM + jm * h.reads.maker.size else none
