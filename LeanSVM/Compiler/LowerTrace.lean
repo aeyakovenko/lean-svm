@@ -1123,6 +1123,22 @@ theorem joinCandidatesFast_eq (f : Func) (arity : Nat) :
   funext f arity
   exact (joinCandidatesFast_eq f arity).symm
 
+/-- Search order only; the certificate is checked independently. Lowering numbers a `.jp`'s block when it
+    meets the `.jp` and reaches it by `jmp` alone, so this `.jp` normally owns the first block that is no
+    branch arm and comes after its own and every join block bound so far. Guessing wrong here may show only
+    deep inside the body, after which every inner guess is retried (lean-svm#214). -/
+private def nextJoinsFirst (st : ReplayState) (f : Func) (loc : IRLoc) (bs : List Block) : List Block :=
+  let floor := st.jpEntrySids.foldl (fun acc q => match st.nodes[q.1]? with
+    | some n => if n.irLoc.helperLabel? == loc.helperLabel? then max acc n.irLoc.blockId else acc
+    | none => acc) loc.blockId
+  let arms := insertBlockIds {} (f.blocks.toList.flatMap fun b =>
+    let succs := b.term.succs.toList
+    if succs.length < 2 then [] else succs)
+  let later := bs.filter fun b => floor < b.id && !arms.contains b.id
+  match later.mergeSort (fun a b => a.id ≤ b.id) with
+  | next :: _ => next :: bs.filter (·.id != next.id)
+  | [] => bs
+
 /-- A source join with no jumps still needs its independently checked body reservation. -/
 private def usesJoin (j : MonoVar) : Nat → MonoCode → Bool
   | 0, _ => true
@@ -2162,6 +2178,7 @@ def replay (source : MonoProgram) (p : Program) :
         (curNodes[q.2]?).map (·.irLoc.blockId)
       let candidates := candidates.filter (fun b => !usedBids.contains b.id) ++
         candidates.filter (fun b => usedBids.contains b.id)
+      let candidates := nextJoinsFirst (← get) f loc candidates
       let sid := (← get).nextJpScope
       modify fun st => { st with nextJpScope := sid + 1 }
       chooseBlock sid (loc.helperLabel?, j) (fun blk => do
