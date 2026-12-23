@@ -325,7 +325,14 @@ def SplTokenV1AcctRule (signers : List Pubkey) (a : ChainAcct) (post : Option Ch
     - Its wrapped SOL mark (`splIsNative`, 0 or not) stays. The program sets it once, when the account is
       initialized. Nothing is said about the rent reserve that is stored behind the mark.
 
-    NOT COVERED. For these two the first case says more than the token program ensures:
+    Compared with the source of spl-token 4.0.0 and of p-token (`solana-program/token`, commit a33cf713, also release
+    p-token@v1.0.0), which has more instructions: `WithdrawExcessLamports` needs the owner and refuses wrapped SOL,
+    `UnwrapLamports` needs the owner or the delegate, and `Batch` runs other instructions with their own checks.
+
+    NOT COVERED. For these three the first case says more than the token program ensures:
+    - The balance of wrapped SOL. In p-token anybody can call `SyncNative`, which sets the balance to the lamports minus
+      the rent minimum of that moment. If the rent minimum rose, the balance falls by the difference. The lamports
+      stay.
     - Freezing. The freeze authority of the mint, if it has one, can freeze an account (state 2) without any of the
       three signatures. The rule says that the account stays in state 1, which is right only for a mint without a freeze
       authority.
