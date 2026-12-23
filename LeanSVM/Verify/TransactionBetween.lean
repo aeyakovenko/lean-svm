@@ -1,3 +1,4 @@
+import LeanSVM.Verify.PromiseHistory
 import LeanSVM.Verify.TransactionKept
 
 /-!
@@ -26,15 +27,6 @@ structure Kept (d : Deployment) (allowed : List TxAccMeta → List Pubkey → By
   time : ∀ c c', c.slot.toNat ≤ c'.slot.toNat → c'.accts = c.accts → Inv c → Inv c'
 
 /-! ### A history as one path -/
-
-/-- The entries of a history in one row, with the removals of empty accounts and the passing of time between
-    them. `R` is what one entry may do. -/
-inductive HistoryPath (R : Chain → TxEntry → Chain → Prop) : Chain → List TxEntry → Chain → Prop where
-  | nil (c : Chain) : HistoryPath R c [] c
-  | entry {c c' c'' e es} (step : R c e c') (rest : HistoryPath R c' es c'') : HistoryPath R c (e :: es) c''
-  | reap {c c'' es} (rest : HistoryPath R (reapZeroLamportAccounts c) es c'') : HistoryPath R c es c''
-  | time {c c' c'' es} (slot : c.slot.toNat ≤ c'.slot.toNat) (accts : c'.accts = c.accts)
-      (rest : HistoryPath R c' es c'') : HistoryPath R c es c''
 
 variable {R : Chain → TxEntry → Chain → Prop}
 
