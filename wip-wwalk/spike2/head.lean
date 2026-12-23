@@ -1,6 +1,7 @@
 import Percolator.Core.Impl.TradeFill
 import Percolator.Core.Impl.Portfolio
 import LeanSVM.Verify.OfferCallRun
+import LeanSVM.Verify.DslPubkeyQuery
 import LeanSVM.Verify.PassedWalkCommand
 import LeanSVM.Compiler.CertifyDriver
 set_option autoImplicit false
