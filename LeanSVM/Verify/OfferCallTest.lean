@@ -8,7 +8,7 @@ import LeanSVM.Compiler.CertifyDriver
 # The basket order, compiled
 
 `entry` is the program; `LeanSVM/Verify/OfferCall` says what it is meant to do (not proved). `quoter` is a stand-in: it
-answers each offer with the offer's first word as the price, and writes the request number back.
+answers every offer with the price 5, and writes the request number back.
 
 Written by hand until there is a command for it: the two loops, the call, and the lists of `unroll_reached`.
 -/
@@ -70,7 +70,8 @@ def topLoop (_acc _firstT _firstM _run _i : UInt64) : SolanaM Unit := pure ()
 
 def entry (input : Ptr) : SolanaM Unit :=
   unroll_reached basket [main, zeroAt, stackSize, words,
-      LeanSVM.Verify.PassedWalk.sumAll, LeanSVM.Verify.PassedWalk.saveKeys, storedRead, saveRead, loadRead, instStoredUInt64, instStoredUnit]
+      LeanSVM.Verify.PassedWalk.sumAll, LeanSVM.Verify.PassedWalk.saveKeys,
+      storedRead, saveRead, loadRead, instStoredUInt64, instStoredUnit]
     (main basket askLoop stepLoop topLoop (fun slot data len => callQuoter (slot 2) (slot 3) data len)
       LeanSVM.getClockSlot input)
 
@@ -80,7 +81,7 @@ def quoteLoop (answer ix count i : UInt64) : SolanaM Unit := do
   if h : i ≥ 8 then return ()
   else
     if i ≥ count then return ()
-    storeU64 (answer + 8 + i * 8) 0 (← loadU64 (ix + 16 + i * 16) 0)
+    storeU64 (answer + 8 + i * 8) 0 5
     quoteLoop answer ix count (i + 1)
 termination_by (8 - i).toNat
 decreasing_by exact PassedWalk.up h
