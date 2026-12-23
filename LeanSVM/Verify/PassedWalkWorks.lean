@@ -369,4 +369,33 @@ theorem entry_runs (wf : w.WellFormed) (bounds : AgaveTxBounds c ms sg ix) (coun
   refine then_runs run2 ?_
   exact finished
 
+/-- **A passed walk works.** The accounts are given as the transaction model gives them. If `eval` succeeds on them,
+the instruction succeeds: it is a step of the model with no call, and it wrote exactly what `eval` returned.
+`eval` is the only hypothesis about the calculation; the others say how the instruction is run (any behaviour of
+called programs, a deployment whose entry point is this walk on this input) and that the declared accounts are
+different. Compute units and transaction size are not modelled. -/
+theorem Walk.works (wf : w.WellFormed) (d : Deployment) {cpi : VerifyCpiHandler} {linked : List (List UInt8)}
+    {returns : Handler.ReturnData} (policy : CpiPolicyNested d.progId cpi) (unlinked : PinnedUnlinked linked)
+    (entryIs : d.entrypoint ACC_MEM_LO (Handler.start c ms sg ix d.progId cpi linked returns) =
+      w.entry getClockSlot ACC_MEM_LO (Handler.start c ms sg ix d.progId cpi linked returns))
+    (signed : ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg) (bounds : AgaveTxBounds c ms sg ix)
+    (count : n ≤ ms.length) (unique : ((ms.take n).map TxAccMeta.key).Nodup)
+    {out : List (Pubkey × Contract.Words)}
+    (evaluated : w.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) c.slot = .ok out) :
+    ∃ c', EntryStep d c (.ours ms sg ix []) c' ∧ Ran (w.entry getClockSlot) c ms sg ix d.progId c' ∧
+      Wrote c c' d.progId out := by
+  obtain ⟨post, succeeds, calls⟩ := entry_runs wf bounds count unique
+    (st := Handler.start c ms sg ix d.progId cpi linked returns) rfl rfl rfl evaluated
+  have step : EntryStep d c (.ours ms sg ix []) (commitIx c ms sg post) :=
+    .ours policy signed bounds unlinked (entryIs.trans succeeds) (calls.trans rfl)
+  have ran_ : Ran (w.entry getClockSlot) c ms sg ix d.progId (commitIx c ms sg post) :=
+    ⟨Handler.start c ms sg ix d.progId cpi linked returns, post, rfl, rfl, rfl, succeeds, rfl⟩
+  have small : n < 2 ^ 64 := by
+    have len_ := (serializeTx_valid_input_of_bounds c ms sg ix d.progId bounds).lenLt64
+    rw [txAccSpecs_length] at len_
+    omega
+  obtain ⟨_, out', -, -, -, -, -, evaluated', wrote, -⟩ := ran wf bounds ran_ small
+  cases Except.ok.inj (evaluated'.symm.trans evaluated)
+  exact ⟨_, step, ran_, wrote⟩
+
 end LeanSVM.Verify.PassedWalk
