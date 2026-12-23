@@ -64,6 +64,10 @@ structure Burned (c c' : Chain) (mint src auth : Pubkey) (amount : UInt64) : Pro
   supply : (c'.acctOrEmpty mint).splSupply.toNat + amount.toNat = (c.acctOrEmpty mint).splSupply.toNat
   /-- The balance, and the allowance of a delegate. -/
   sourceBytes : OnlyBytes 64 129 (c.acctOrEmpty src) (c'.acctOrEmpty src)
+  /-- Within them the delegate's key, the state and the wrapped SOL field (bytes 76 to 120) stay: a burn neither
+      freezes nor thaws. -/
+  sourceKept : ∀ i, 76 ≤ i → i < 121 →
+    byteArrayRead (c'.acctOrEmpty src).data i = byteArrayRead (c.acctOrEmpty src).data i
   sourceByOwner : (c.acctOrEmpty src).splDelegateOpt = 0 → OnlyBalance (c.acctOrEmpty src) (c'.acctOrEmpty src)
   /-- Of the mint only the supply changes. -/
   mintBytes : OnlyBytes 36 44 (c.acctOrEmpty mint) (c'.acctOrEmpty mint)

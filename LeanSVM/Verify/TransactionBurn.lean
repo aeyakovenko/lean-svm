@@ -267,11 +267,27 @@ theorem DslCpiMintBurn.SplBurnSignedCall.burned {ι α : Type} (burn : SplBurnSi
     Nat.le_trans room.2 (by decide)
   -- what the call left alone, in addresses
   have frame (y : Ptr) (high : ACC_MEM_LO.toNat ≤ y.toNat)
-      (outA : y.toNat < (b.slotPtr A.val).toNat + 88 + 64 ∨ (b.slotPtr A.val).toNat + 88 + 129 ≤ y.toNat)
+      (outA : y.toNat < (b.slotPtr A.val).toNat + 88 + 64 ∨ (b.slotPtr A.val).toNat + 88 + 129 ≤ y.toNat ∨
+        ((b.slotPtr A.val).toNat + 88 + 76 ≤ y.toNat ∧ y.toNat < (b.slotPtr A.val).toNat + 88 + 121))
       (outM : y.toNat < (b.slotPtr M.val).toNat + 88 + 36 ∨ (b.slotPtr M.val).toNat + 88 + 44 ≤ y.toNat) :
       post.mem y = mid.mem y := by
-    refine moved.frame y (Nat.le_trans stack high) (fun hit => ?_) (fun hit => ?_)
-    · change inSpan (AccountView.dataPtr (b.slotPtr A.val) + 64) 65 y at hit
+    have at72 : (AccountView.dataPtr (b.slotPtr A.val) + 72).toNat = (b.slotPtr A.val).toNat + 88 + 72 :=
+      (u64_add_toNat_noWrap (b := 72) (by
+        have : (72 : UInt64).toNat = 72 := rfl
+        omega)).trans (congrArg (· + 72) dataA)
+    have at121 : (AccountView.dataPtr (b.slotPtr A.val) + 121).toNat = (b.slotPtr A.val).toNat + 88 + 121 :=
+      (u64_add_toNat_noWrap (b := 121) (by
+        have : (121 : UInt64).toNat = 121 := rfl
+        omega)).trans (congrArg (· + 121) dataA)
+    have n4 : (4 : UInt64).toNat = 4 := rfl
+    refine moved.frame y (Nat.le_trans stack high) (fun hit => ?_) (fun hit => ?_) (fun hit => ?_) (fun hit => ?_)
+    · change inSpan (AccountView.dataPtr (b.slotPtr A.val) + 64) 8 y at hit
+      unfold inSpan at hit
+      omega
+    · change inSpan (AccountView.dataPtr (b.slotPtr A.val) + 72) 4 y at hit
+      unfold inSpan at hit
+      omega
+    · change inSpan (AccountView.dataPtr (b.slotPtr A.val) + 121) 8 y at hit
       unfold inSpan at hit
       omega
     · change inSpan (AccountView.dataPtr (b.slotPtr M.val) + 36) 8 y at hit
@@ -365,6 +381,14 @@ theorem DslCpiMintBurn.SplBurnSignedCall.burned {ι α : Type} (burn : SplBurnSi
     refine bytesA 64 129 fun j small outside => ?_
     have := at_ j small
     exact frame (AccountView.dataPtr (b.slotPtr A.val) + UInt64.ofNat j) (by omega) (by omega) (by omega)
+  have keptA' : ∀ i, 76 ≤ i → i < 121 →
+      byteArrayRead ((commitIx c ms sg final).acctOrEmpty (b.key A)).data i = byteArrayRead (b.acct A).data i := by
+    intro j from_ to_
+    have small : j < 165 := by omega
+    have := at_ j small
+    rw [nowA.byte j small, frame (AccountView.dataPtr (b.slotPtr A.val) + UInt64.ofNat j) (by omega) (by omega)
+      (by omega)]
+    exact held burn.account cleanAccount j (sizeA.symm ▸ small)
   have mintBytes : OnlyBytes 36 44 (b.acct M) ((commitIx c ms sg final).acctOrEmpty (b.key M)) := by
     refine ⟨stillM.1, nowM.size.trans sizeM.symm, fun _ => stillM.2, fun j outside => ?_⟩
     by_cases small : j < 82
@@ -400,7 +424,7 @@ theorem DslCpiMintBurn.SplBurnSignedCall.burned {ι α : Type} (burn : SplBurnSi
     UInt64.le_iff_toNat_le.mp (amountBefore ▸ moved.debit)
   have supplied : (burn.amount a).toNat ≤ (b.acct M).splSupply.toNat :=
     UInt64.le_iff_toNat_le.mp (supplyBefore ▸ moved.supply)
-  refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, fun k notAccount notMint => ?_⟩
+  refine ⟨⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩, fun k notAccount notMint => ?_⟩
   · exact ⟨(hdr burn.account).2.1.symm.trans moved.accountOwner, sizeA, mintBefore⟩
   · exact ⟨(hdr burn.mint).2.1.symm.trans moved.mintOwner, sizeM⟩
   · change (b.acct A).splOwner = b.key (idx burn.auth) ∨
@@ -421,6 +445,7 @@ theorem DslCpiMintBurn.SplBurnSignedCall.burned {ι α : Type} (burn : SplBurnSi
     rw [now, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr supplied)]
     exact Nat.sub_add_cancel supplied
   · exact wholeA
+  · exact keptA'
   · intro none
     change (b.acct A).splDelegateOpt = 0 at none
     rw [delegateOpt] at none
@@ -482,7 +507,7 @@ private theorem burned_congr {c' c'' : Chain} {mint src auth : Pubkey} {amount :
     unfold Chain.acctOrEmpty
     rw [same q]
   exact ⟨burnt.source, burnt.mintAccount, burnt.allowed, eq src ▸ burnt.left, eq mint ▸ burnt.supply,
-    eq src ▸ burnt.sourceBytes, eq src ▸ burnt.sourceByOwner, eq mint ▸ burnt.mintBytes,
+    eq src ▸ burnt.sourceBytes, eq src ▸ burnt.sourceKept, eq src ▸ burnt.sourceByOwner, eq mint ▸ burnt.mintBytes,
     eq src ▸ eq mint ▸ burnt.lamports⟩
 
 namespace Handler

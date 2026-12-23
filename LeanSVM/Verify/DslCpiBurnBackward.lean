@@ -173,8 +173,10 @@ structure BurnMoved (s t : SvmState) : Prop where
   supply : q.amount ≤ s.readU64 (q.mint.dataPtr + 36)
   balance_after : t.readU64 (q.account.dataPtr + 64) = s.readU64 (q.account.dataPtr + 64) - q.amount
   supply_after : t.readU64 (q.mint.dataPtr + 36) = s.readU64 (q.mint.dataPtr + 36) - q.amount
-  /-- At or above the stack pointer only the balance and delegate fields (bytes 64 to 128) and the supply change. -/
-  frame : ∀ x, s.stackSp.toNat ≤ x.toNat → ¬ inSpan (q.account.dataPtr + 64) 65 x →
+  /-- At or above the stack pointer only the balance, the delegate option (bytes 72 to 75), the delegated amount
+      (bytes 121 to 128) and the supply change. -/
+  frame : ∀ x, s.stackSp.toNat ≤ x.toNat → ¬ inSpan (q.account.dataPtr + 64) 8 x →
+    ¬ inSpan (q.account.dataPtr + 72) 4 x → ¬ inSpan (q.account.dataPtr + 121) 8 x →
     ¬ inSpan (q.mint.dataPtr + 36) 8 x → t.mem x = s.mem x
   /-- Without a delegation to the authority only the balance and the supply change. -/
   tight : ¬ (s.readU32 (q.account.dataPtr + 72) = 1 ∧ readPubkey s (q.account.dataPtr + 76) = accKey s q.auth) →
@@ -353,7 +355,6 @@ private theorem effect_of_call {s P u t : SvmState} {call : CpiCallArgs} {ix : B
     split
     · exact (both.2.2 x hs hm).trans (same.trans (above x hx))
     · exact above x hx
-  have e65 : (65 : UInt64).toNat = 65 := rfl
   have dataRoom := srcD.2
   have e72 : (q.account.dataPtr + 72).toNat = q.account.dataPtr.toNat + 72 := u64_add_toNat_noWrap (by
     change q.account.dataPtr.toNat + 72 < 2 ^ 64
@@ -376,17 +377,7 @@ private theorem effect_of_call {s P u t : SvmState} {call : CpiCallArgs} {ix : B
       supply := mintVal ▸ checks.supply
       balance_after := srcW.trans both.1
       supply_after := mintW.trans both.2.1
-      frame := fun x hx hs hm => after x hx (fun inside => hs (by
-          unfold inSpan at inside ⊢
-          omega)) hm (delegateOnly x
-          (fun inside => hs (by
-            change inSpan (q.account.dataPtr + 121) 8 x at inside
-            unfold inSpan at inside ⊢
-            omega))
-          (fun inside => hs (by
-            change inSpan (q.account.dataPtr + 72) 4 x at inside
-            unfold inSpan at inside ⊢
-            omega)))
+      frame := fun x hx hs h72 h121 hm => after x hx hs hm (delegateOnly x h121 h72)
       tight := fun none x hx hs hm => after x hx hs hm
           (congrFun (untouched fun yes => none (delegation.mp yes)) x) }
   · exact (readPubkey_eq_of_above srcD.1 (by omega) uAcc).symm.trans
