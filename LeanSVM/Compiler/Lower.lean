@@ -2163,9 +2163,10 @@ private partial def codeMayFail (env : Environment) (c : Code .pure)
   | _ => false
 
 private def shouldInlineSmallHelper (callCounts : Std.HashMap Name Nat) (n : Name) : Bool :=
-  -- Small hot SDK helpers (`pubkeyEq`, `pubkeyCopy`) inline when used <= 4 times
+  -- Small hot SDK helpers (`nextCursor`, `pubkeyEq`, `pubkeyCopy`) inline when used <= 4 times
   -- for maximum CU speed on tight programs, and outline when used > 4 times for tiny `.so` size!
   let isSmallHot :=
+    n == `LeanSVM.AccountView.nextCursor ||
     n == `LeanSVM.pubkeyEq ||
     n == `LeanSVM.pubkeyCopy
   isSmallHot && callCounts.getD n 0 <= 4
@@ -6241,7 +6242,7 @@ private def shouldAutoOutline (env : Environment) (callCounts : Std.HashMap Name
           ns.startsWith "LeanSVM.load" || ns.startsWith "LeanSVM.store" ||
           ns.startsWith "LeanSVM.checked" || ns.startsWith "LeanSVM.SolanaM." ||
           ns.startsWith "LeanSVM.stackAlloc" || ns.startsWith "LeanSVM.Input.parse" ||
-          ns.startsWith "LeanSVM.AccountView." then
+          (ns.startsWith "LeanSVM.AccountView." && n != `LeanSVM.AccountView.nextCursor) then
     false
   else if Lean.Compiler.hasNoInlineAttribute env n ||
           Lean.Compiler.hasNoInlineAttribute env (stripRedArg n).1 ||
@@ -6873,10 +6874,12 @@ partial def lowerCode
                   -- auto-outline candidates failing the gate are inlined instead.
                   let forcedOutline := Lean.Compiler.hasNoInlineAttribute env declName ||
                     Lean.Compiler.hasNoInlineAttribute env (stripRedArg declName).1
-                  -- The account walk step is always inlined: the read-bounds check cannot follow the account
-                  -- cursor through a helper call (lean-svm#136). It is `@[noinline]` for the Lean compiler only.
-                  let walkStep := declName == `LeanSVM.AccountView.nextCursor
-                  let wantOutline := !walkStep && autoOut && (isScalar || isSvmUnit || isInfallibleSvm || isFallibleSvm) &&
+                  -- The account walk step is always inlined in the entry function: the read-bounds check cannot
+                  -- follow the account cursor through a helper call (lean-svm#136). Inside an outlined helper
+                  -- (`helperArithmetic`) the check follows no walk, and outlining stays as it is there.
+                  let walkStep := declName == `LeanSVM.AccountView.nextCursor && !(← get).helperArithmetic
+                  let wantOutline := !walkStep && autoOut &&
+                    (isScalar || isSvmUnit || isInfallibleSvm || isFallibleSvm) &&
                     !(← get).outlineRejected.contains declName
                   let fnLabel? : Option String ← if !wantOutline then pure none else do
                     let some (paramLayouts, numValArgs) := computeParamLayouts? env calleeDecl
