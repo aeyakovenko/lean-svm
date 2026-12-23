@@ -53,7 +53,8 @@ def entry (input : Ptr) : SolanaM Unit :=
 
 /-! ### What one successful instruction says, for the unsigned form of the same call -/
 
-open LeanSVM.Verify.HandlerContract LeanSVM.Verify.TxForward LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.VerifiedHandler
+open LeanSVM.Verify.HandlerContract LeanSVM.Verify.TxForward LeanSVM.Verify.ConstructiveChainAuto
+open LeanSVM.Verify.VerifiedHandler
 
 /-- `record`, then the call. -/
 @[inline] def recordAndForward (now : UInt64) : Handler 1 (Fin 4) 8 UInt64 Unit :=
