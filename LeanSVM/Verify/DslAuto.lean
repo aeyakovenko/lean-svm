@@ -16,6 +16,8 @@ theorem cast_safe : cast.toUpdate2.Safe := by dsl_safe cast
 theorem cast_bounded : cast.toUpdate2.Bounded := by dsl_bounded cast
 ```
 
+A handler with arguments: `dsl_safe request now`.
+
 Two more for the proofs of promises: `dsl_unpack h at read compute` and `dsl_read_back`.
 
 If `dsl_safe` or `dsl_bounded` fails, use the handler's `safe` or `bounded` theorem by hand.
@@ -86,14 +88,16 @@ scoped macro "dsl_fin " t:tacticSeq : tactic =>
     exact fun i => i.elim0))
 
 /-- `Safe` of a handler, of any kind. -/
-scoped macro "dsl_safe " h:ident : tactic =>
+scoped syntax (name := dsl_safeTac) "dsl_safe " ident (ppSpace colGt term:max)* : tactic
+scoped macro_rules
+  | `(tactic| dsl_safe $h:ident $args*) =>
   `(tactic| (first
-    | refine' ($h).safe ?mem ?wr ?own ?fit
+    | refine' ($h $args*).safe ?mem ?wr ?own ?fit
       case mem => dsl_mem
       case wr => rfl
       case own => rfl
       case fit => dsl_fits $h
-    | refine' ($h).safe ?dist ?mem1 ?wr1 ?own1 ?mem2 ?wr2 ?own2 ?fit
+    | refine' ($h $args*).safe ?dist ?mem1 ?wr1 ?own1 ?mem2 ?wr2 ?own2 ?fit
       case mem1 => dsl_mem
       case wr1 => rfl
       case own1 => rfl
@@ -107,7 +111,7 @@ scoped macro "dsl_safe " h:ident : tactic =>
         | refine Or.inr ?_
           dsl_mem
       case fit => dsl_fits $h
-    | refine' ($h).safe ?dist ?mem1 ?wr1 ?own1 ?mem2 ?wr2 ?fit
+    | refine' ($h $args*).safe ?dist ?mem1 ?wr1 ?own1 ?mem2 ?wr2 ?fit
       case mem1 => dsl_mem
       case wr1 => rfl
       case own1 => rfl
@@ -120,7 +124,8 @@ scoped macro "dsl_safe " h:ident : tactic =>
         | refine Or.inr ?_
           dsl_mem
       case fit => dsl_fits $h
-    | refine' ($h).safe (tSpecs := fun i => ((($h).specs.find? (·.1 == ($h).targets i)).map (·.2)).getD {})
+    | refine' ($h $args*).safe
+        (tSpecs := fun i => ((($h $args*).specs.find? (·.1 == ($h $args*).targets i)).map (·.2)).getD {})
         ?dist ?mem ?wr ?own ?fit
       case mem => dsl_fin dsl_mem
       case wr => dsl_fin rfl
@@ -158,9 +163,11 @@ theorem fits_of_specs {ι : Type} {specs : List (ι × VerifiedHandler.AccountSp
     Query.Fits x i off w := (sat _ mem).fits wide inside
 
 /-- `Bounded` of a handler: the specs are well formed and every read is inside a declared size. -/
-scoped macro "dsl_bounded " h:ident : tactic =>
+scoped syntax (name := dsl_boundedTac) "dsl_bounded " ident (ppSpace colGt term:max)* : tactic
+scoped macro_rules
+  | `(tactic| dsl_bounded $h:ident $args*) =>
   `(tactic| (
-    refine ($h).bounded ?wf (fun x _ sat _ => ?read)
+    refine ($h $args*).bounded ?wf (fun x _ sat _ => ?read)
     case wf => dsl_each decide
     case read =>
       svm_query_bounds [$h]

@@ -63,6 +63,13 @@ example (x : Query.Inputs (Fin 3)) (slot : UInt64) (r : Bool × UInt64 × UInt64
   subst read
   exact ⟨added, rfl⟩
 
+/-- A handler with an argument: the tactics take it after the name. -/
+def stamp (now : UInt64) : DslEvent.VerifiedHandlerEv (Fin 3) 1 (Bool × UInt64 × UInt64) UInt64 :=
+  { one with compute := fun _ _ => Pure.pure now }
+
+example (now : UInt64) : (stamp now).toUpdateEv.Safe := by dsl_safe stamp now
+example (now : UInt64) : (stamp now).toUpdateEv.Bounded := by dsl_bounded stamp now
+
 /-- A write to an account that the handler does not declare writable. -/
 def readOnly : VerifiedHandler (Fin 1) 1 Unit Unit where
   target   := 0
