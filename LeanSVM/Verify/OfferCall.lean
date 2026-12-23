@@ -5,7 +5,7 @@ import LeanSVM.Verify.TransactionHandlerAccepted
 /-!
 # One offer per passed account, one call, one step per answer (`lean-svm#188`)
 
-STATEMENT ONLY. No handler is compiled from this yet and nothing is proved.
+The meaning. `OfferCallRun` compiles it; nothing is proved yet (`OfferCallParts` splits the proof).
 
 A program trades in up to 8 *markets* at once against another program, the *quoter*. The accounts are the declared
 ones, then the markets, in strictly rising order of an id that each market holds. Two declared accounts hold a *table*
