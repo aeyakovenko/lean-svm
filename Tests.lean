@@ -89,6 +89,9 @@ import LeanSVM.Verify.PromiseWordsTest
 import LeanSVM.Svm.CheckerRecordTest
 import LeanSVM.Verify.PassedWalkTest
 import LeanSVM.Svm.CheckerWalkTest
+import LeanSVM.Verify.StepLoopToyTest
+import LeanSVM.Verify.StepHandlerTest
+import LeanSVM.Svm.CheckerStepTest
 import LeanSVM.Svm.CloseRevivalTest
 import LeanSVM.Verify.CloseLifeTest
 import LeanSVM.Verify.HandlerClosesTest

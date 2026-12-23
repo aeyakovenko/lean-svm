@@ -82,6 +82,7 @@ import LeanSVM.Verify.PromiseWords
 import LeanSVM.Verify.PromiseSyntax
 import LeanSVM.Verify.PassedWalkCommand
 import LeanSVM.Verify.PassedWalkAttempt
+import LeanSVM.Verify.StepHandler
 import LeanSVM.Verify.PromiseHandler
 import LeanSVM.Verify.TypedRecord
 import LeanSVM.Verify.TransactionBurn

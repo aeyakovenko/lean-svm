@@ -26,7 +26,8 @@ structure Loop (n : Nat) (α : Type) where
   step : α → ByteArray → Nat → ByteArray → Except UInt64 ByteArray
   /-- One step, given where the table's data and the instruction data are. -/
   body : α → Ptr → Ptr → UInt64 → SolanaM Unit
-  /-- What the handler's checks give and the step relies on: sizes, and that `a` was read from `x`. -/
+  /-- What the handler's checks give and the step relies on: sizes, and that `a` was read from `x`. The default
+  `True` asks nothing. `Checked` proves it from the specs and the read, so it assumes nothing about the input. -/
   valid : α → Inputs (Fin n) → Prop := fun _ _ => True
 
 variable {n : Nat} {α : Type}

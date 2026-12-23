@@ -4,7 +4,7 @@ import LeanSVM.Verify.StepLoop
 /-! Toy for a `k`-step loop over items of the instruction data and a table of records in an account. -/
 set_option autoImplicit false
 
-namespace LeanSVM.Verify.StepLoopToy
+namespace LeanSVM.Verify.StepLoopToyTest
 open LeanSVM LeanSVM.Input LeanSVM.Verify.StepLoop
 
 /-- Whether a record answers an item: the pure part of the find. -/
@@ -47,4 +47,4 @@ def entry (input : Ptr) : SolanaM Unit := do
   let d := AccountView.dataPtr acc
   steps (fun j => scan (tryRec d (ix.ptr + 8 + j * 24) (d + 320 + j * 16)) 8 0 7) 0 k
 
-end LeanSVM.Verify.StepLoopToy
+end LeanSVM.Verify.StepLoopToyTest
