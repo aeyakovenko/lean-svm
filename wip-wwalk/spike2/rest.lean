@@ -339,7 +339,10 @@ abbrev Core := OfferCall 7 2 16 96 424 18 Read MarketAsk Pos Order Quote Unit St
   let pt := if jt < h.reads.taker.count then firstT + jt * h.reads.taker.size else none
   let pm := if jm < h.reads.maker.count then firstM + jm * h.reads.maker.size else none
   let leg := (← loadU64 run 40) + UInt64.ofNat h.reads.legFirst + i * 18
-  let at_ := run + UInt64.ofNat (384 + h.asks.headSize) + (← loadU64 run 32) * UInt64.ofNat h.asks.offerSize
+  let used ← loadU64 run 32
+  -- always true; it bounds where `work` writes
+  SolanaM.require (used ≤ UInt64.ofNat maxOffers) h.reads.err
+  let at_ := run + UInt64.ofNat (384 + h.asks.headSize) + used * UInt64.ofNat h.asks.offerSize
   work (run + UInt64.ofNat (stackSize h)) run leg data pt pm at_
   if h.reads.size (← legAt h run i) != 0 then
     let j ← loadU64 run 32
@@ -488,7 +491,7 @@ decreasing_by exact PassedWalk.up h
     seeds 0 0
 
 def entry (input : Ptr) : SolanaM Unit :=
-  unroll_reached core [main, zeroAt, stackSize, words, LeanSVM.Verify.PassedWalk.sumAll,
+  unroll_reached core [main, zeroAt, stackSize, words, LeanSVM.Verify.DslPubkeyQuery.readKey, loadPubkeyAt, LeanSVM.Verify.PassedWalk.sumAll,
       LeanSVM.Verify.PassedWalk.saveKeys, InMemory.load, InMemory.store, InMemory.size]
     (main core askLoop stepLoop topLoop (fun slot data len => callQuoter (slot 4) (slot 5) (slot 3) (slot 6) data len) 944
       LeanSVM.getClockSlot input)
