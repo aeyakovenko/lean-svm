@@ -4,7 +4,8 @@ import LeanSVM.Compiler.CertifyDriver
 
 /-!
 `Handler.ran_transfer` on a handler that writes the slot into a record and takes an amount out of a vault, signed by the
-vault's address. With the amount zero it only writes. The entry compiles and certifies.
+vault's address. With the amount zero it only writes. The entry compiles and certifies, and on concrete accounts it
+succeeds and moves the tokens.
 -/
 set_option autoImplicit false
 
@@ -17,7 +18,7 @@ open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslGenericEntry
 
 /-- Accounts: the receiver, the vault, its authority, the mint, the token program, the owner and the record. -/
 def payOut : SplTransferCall (Fin 7) UInt64 Unit :=
-  { tokProg := 4, src := 1, mint := 3, dst := 0, auth := .pda 2 0x746c7576 3 (fun _ => 255), amount := fun a _ => a,
+  { tokProg := 4, src := 1, mint := 3, dst := 0, auth := .pda 2 0x746c7576 3 (fun _ => 254), amount := fun a _ => a,
     decimals := fun _ => 6, programs := .classic }
 
 @[inline] def take (now : UInt64) : Handler 1 (Fin 7) 9 UInt64 Unit where
@@ -93,6 +94,84 @@ theorem take_sound {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix :
   · next no =>
     rw [ite_eq_right no] at done
     exact done
+
+/-! ### A concrete run -/
+
+private def programId : Pubkey := ⟨1, 0, 0, 0⟩
+private def holder : Pubkey := ⟨21, 0, 0, 0⟩
+private def signer : Pubkey := ⟨3, 0, 0, 0⟩
+private def mintKey : Pubkey := ⟨4, 0, 0, 0⟩
+
+/-- The address that the program signs for: seeds "vult" and the mint under `programId`, with bump 254, the canonical
+    one. -/
+private def authority : Pubkey :=
+  ⟨16242679921708619763, 6457702222603756747, 17684989156512526887, 12027092332299844430⟩
+
+private def receiver : Pubkey := ⟨10, 0, 0, 0⟩
+private def vault : Pubkey := ⟨11, 0, 0, 0⟩
+private def record : Pubkey := ⟨13, 0, 0, 0⟩
+
+private def account (key owner : Pubkey) (data : List UInt8) (executable : Bool := false) : ChainAcct :=
+  { key, owner, lamports := 1, data := ByteArray.mk data.toArray, executable }
+
+/-- An initialized SPL Token account of `mintKey`. -/
+private def tokens (owner : Pubkey) (amount : UInt64) : List UInt8 :=
+  pubkeyToBytes mintKey ++ pubkeyToBytes owner ++ u64ToLeBytes amount ++ List.replicate 36 0 ++ [1] ++
+    List.replicate 56 0
+
+/-- An initialized mint with 6 decimals. -/
+private def mintData : List UInt8 := List.replicate 44 0 ++ [6, 1] ++ List.replicate 36 0
+
+private def holdings : List ChainAcct :=
+  [account receiver splTokenProgId (tokens holder 0), account vault splTokenProgId (tokens authority 100),
+   account mintKey splTokenProgId mintData, account splTokenProgId ⟨0, 0, 0, 0⟩ [] true,
+   account signer ⟨0, 0, 0, 0⟩ [], account record programId (List.replicate 8 0)]
+
+private def start : Chain :=
+  { slot := 100
+    accts := fun k => holdings.find? (·.key == k)
+    keysConsistent := fun k a found => by
+      have := List.find?_some found
+      exact beq_iff_eq.mp this }
+
+private def metas : List TxAccMeta :=
+  [⟨receiver, true⟩, ⟨vault, true⟩, ⟨authority, false⟩, ⟨mintKey, false⟩, ⟨splTokenProgId, false⟩, ⟨signer, false⟩,
+    ⟨record, true⟩]
+
+/-- What a successful run left: the two balances, the record, and the accounts and flags of its calls. -/
+private structure Left where
+  vault : UInt64
+  receiver : UInt64
+  record : UInt64
+  calls : List (List (List UInt8 × Bool × Bool))
+  deriving DecidableEq
+
+private def ran (amount : UInt64) : Option Left :=
+  let data := ByteArray.mk (0 :: u64ToLeBytes amount).toArray
+  let before : SvmState :=
+    { serializeTxWithCpi start metas [signer] data programId defaultCpiHandler with
+      linkedCalleeProgs := [], cpiReturnDataHandler := fun _ _ => none }
+  match takeEntry ACC_MEM_LO before with
+  | .ok _ post =>
+    let c := commitIx start metas [signer] post
+    some ⟨byteArrayReadU64 (c.acctOrEmpty vault).data 64, byteArrayReadU64 (c.acctOrEmpty receiver).data 64,
+      byteArrayReadU64 (c.acctOrEmpty record).data 0, post.cpiCalls.map (·.accounts)⟩
+  | .err _ _ => none
+
+/-- A withdraw of 40 succeeds: 60 stay in the vault, the receiver has 40, the record has the slot, and there was one
+    call, signed in the name of the vault's address. -/
+private theorem withdraws : ran 40 = some ⟨60, 40, 100,
+    [[(pubkeyToBytes vault, true, false), (pubkeyToBytes mintKey, false, false), (pubkeyToBytes receiver, true, false),
+      (pubkeyToBytes authority, false, true)]]⟩ := by
+  decide +kernel
+
+/-- With the amount zero there is no call, and only the record changes. -/
+private theorem writes_only : ran 0 = some ⟨100, 0, 100, []⟩ := by
+  decide +kernel
+
+/-- More than the vault holds: the instruction fails. -/
+private theorem overdraw_fails : ran 101 = none := by
+  decide +kernel
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TransactionHandlerTransferTest."
 
