@@ -31,23 +31,28 @@ structure BurnChecks (mem : Ptr → UInt8) (inv : CpiInvocation) (src mint auth 
   srcInit : mem (src.dataPtr + 108) = 1
   nonNative : memReadU32 mem (src.dataPtr + 109) = 0
   srcMint : memEq32 mem src.dataPtr mint.keyPtr = true
-  owner : memEq32 mem (src.dataPtr + 32) auth.keyPtr = true
   debit : amount ≤ memReadU64 mem (src.dataPtr + 64)
   supply : amount ≤ memReadU64 mem (mint.dataPtr + 36)
 
-/-- A successful `Burn` with no matching delegate passed every check, and its proposed memory is
-    exactly the two word writes. Converse of `ConstructiveTokenOpsAuto.burn_handler_succeeds`. -/
+/-- A successful `Burn` passed every check. The authority is the owner, or the delegate with enough
+    allowance. The proposed memory is the two word writes, on a memory `m0` that differs from the caller's only
+    in the allowance and the delegate option, and only if the authority is the delegate. -/
 theorem burn_handler_inv {mem mem' : Ptr → UInt8} {inv : CpiInvocation}
     {src mint auth : CpiAccountInfo} {rest : List CpiAccountInfo}
     (prog : isSplTokenV1Inv mem inv) (len : inv.dataLen ≥ 9) (op : mem inv.dataPtr = 8)
     (resolved : resolveDefaultCpiInfos mem inv = some (src :: mint :: auth :: rest))
-    (noDelegate : src.dataLen = 165 →
-      (memReadU32 mem (src.dataPtr + 72) == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr) = false)
+    (span : src.dataPtr.toNat + 129 ≤ 2 ^ 64)
     (ok : defaultCpiHandler mem inv = (0, mem')) :
     let amt := memReadU64 mem (inv.dataPtr + 1)
+    let delegated := (memReadU32 mem (src.dataPtr + 72) == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr) = true
     BurnChecks mem inv src mint auth amt ∧
-      mem' = memWriteU64 (memWriteU64 mem (src.dataPtr + 64) (memReadU64 mem (src.dataPtr + 64) - amt))
-        (mint.dataPtr + 36) (memReadU64 mem (mint.dataPtr + 36) - amt) := by
+      (memEq32 mem (src.dataPtr + 32) auth.keyPtr = true ∨
+        (delegated ∧ amt ≤ memReadU64 mem (src.dataPtr + 121))) ∧
+      ∃ m0 : Ptr → UInt8,
+        (∀ x, ¬ inSpan (src.dataPtr + 121) 8 x → ¬ inSpan (src.dataPtr + 72) 4 x → m0 x = mem x) ∧
+        (¬ delegated → m0 = mem) ∧
+        mem' = memWriteU64 (memWriteU64 m0 (src.dataPtr + 64) (memReadU64 mem (src.dataPtr + 64) - amt))
+          (mint.dataPtr + 36) (memReadU64 mem (mint.dataPtr + 36) - amt) := by
   obtain ⟨sys, tok⟩ := isSplTokenV1Inv_flags prog
   have len1 : ¬ inv.dataLen < 1 := UInt64.not_lt.mpr (UInt64.le_trans (by decide) len)
   have len9 : ¬ inv.dataLen < 9 := UInt64.not_lt.mpr len
@@ -61,16 +66,45 @@ theorem burn_handler_inv {mem mem' : Ptr → UInt8} {inv : CpiInvocation}
   simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Bool.not_eq_false,
     Decidable.not_not, beq_iff_eq] at checks
   obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨sw, mw⟩, sg⟩, so⟩, mo⟩, ss⟩, ms⟩, mi⟩, si⟩, nn⟩, sm⟩ := checks
-  simp only [noDelegate ss, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at ok
-  split at ok
-  · cases ok
-  rename_i owner
-  split at ok
-  · cases ok
-  rename_i funds
-  simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false, decide_eq_true_eq] at owner funds
-  exact ⟨⟨sw, mw, sg, so, mo, ss, ms, mi, si, nn, sm, owner, UInt64.not_lt.mp funds.1,
-    UInt64.not_lt.mp funds.2⟩, (congrArg Prod.snd ok).symm⟩
+  dsimp only
+  cases who : (memReadU32 mem (src.dataPtr + 72) == 1 && memEq32 mem (src.dataPtr + 76) auth.keyPtr) with
+  | false =>
+    simp only [who, Bool.false_and, Bool.false_eq_true, ↓reduceIte] at ok
+    split at ok
+    · cases ok
+    rename_i owner
+    split at ok
+    · cases ok
+    rename_i funds
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false, decide_eq_true_eq] at owner funds
+    exact ⟨⟨sw, mw, sg, so, mo, ss, ms, mi, si, nn, sm, UInt64.not_lt.mp funds.1, UInt64.not_lt.mp funds.2⟩,
+      Or.inl owner, mem, fun _ _ _ => rfl, fun _ => rfl, (congrArg Prod.snd ok).symm⟩
+  | true =>
+    simp only [who, Bool.true_and, ↓reduceIte] at ok
+    split at ok
+    · cases ok
+    rename_i allowed
+    split at ok
+    · cases ok
+    rename_i funds
+    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false, decide_eq_true_eq] at allowed funds
+    have enough : memReadU64 mem (inv.dataPtr + 1) ≤ memReadU64 mem (src.dataPtr + 121) := allowed
+    have isDelegate : decide (memReadU64 mem (src.dataPtr + 121) ≥ memReadU64 mem (inv.dataPtr + 1)) = true :=
+      decide_eq_true enough
+    have h121 : (121 : UInt64).toNat = 121 := rfl
+    have h72 : (72 : UInt64).toNat = 72 := rfl
+    have at121 : (src.dataPtr + 121).toNat + 8 ≤ 2 ^ 64 := by
+      rw [u64_add_toNat_noWrap (by omega)]
+      omega
+    have at72 : (src.dataPtr + 72).toNat + 4 ≤ 2 ^ 64 := by
+      rw [u64_add_toNat_noWrap (by omega)]
+      omega
+    simp only [isDelegate, ↓reduceIte] at ok
+    refine ⟨⟨sw, mw, sg, so, mo, ss, ms, mi, si, nn, sm, UInt64.not_lt.mp funds.1, UInt64.not_lt.mp funds.2⟩,
+      Or.inr ⟨rfl, enough⟩, _, fun x far far' => ?_, fun no => absurd rfl no, (congrArg Prod.snd ok).symm⟩
+    split
+    · rw [memWriteU32_outside _ _ _ _ at72 far', memWriteU64_outside _ _ _ _ at121 far]
+    · rw [memWriteU64_outside _ _ _ _ at121 far]
 
 /-! ### 2. Effect on the caller's state -/
 
@@ -118,13 +152,42 @@ structure BurnEffect (s t : SvmState) : Prop where
   frame : ∀ x, s.stackSp.toNat ≤ x.toNat → ¬ inSpan (q.account.dataPtr + 64) 8 x →
     ¬ inSpan (q.mint.dataPtr + 36) 8 x → t.mem x = s.mem x
 
-/-- `burned_of_run` for any staged call `u`: the staging facts are hypotheses, so that elaboration never
+/-- What a successful burn of `q.amount` did, whoever the authority is to the account. `BurnEffect` is the case
+    of an account that did not delegate to the authority. -/
+structure BurnMoved (s t : SvmState) : Prop where
+  accountOwner : accOwner s q.account = splTokenProgId
+  mintOwner : accOwner s q.mint = splTokenProgId
+  accountWritable : accCallerWritable s q.account = true
+  mintWritable : accCallerWritable s q.mint = true
+  accountSize : s.readU64 (q.account + ABI.accDataLenOffset) = 165
+  mintSize : s.readU64 (q.mint + ABI.accDataLenOffset) = 82
+  accountMint : readPubkey s q.account.dataPtr = accKey s q.mint
+  /-- The authority owns the account, or is its delegate with an allowance that covers the amount. -/
+  allowed : readPubkey s (q.account.dataPtr + 32) = accKey s q.auth ∨
+    (s.readU32 (q.account.dataPtr + 72) = 1 ∧ readPubkey s (q.account.dataPtr + 76) = accKey s q.auth ∧
+      q.amount ≤ s.readU64 (q.account.dataPtr + 121))
+  signed : accCallerSigner s q.auth = false →
+    pdaDerive (pda3SeedsBytes q.tag (readPubkey s q.seed) q.bump) s.callerProgramId =
+      pubkeyToBytes (accKey s q.auth) ∧ ConcreteIsOffCurvePda (accKey s q.auth)
+  debit : q.amount ≤ s.readU64 (q.account.dataPtr + 64)
+  supply : q.amount ≤ s.readU64 (q.mint.dataPtr + 36)
+  balance_after : t.readU64 (q.account.dataPtr + 64) = s.readU64 (q.account.dataPtr + 64) - q.amount
+  supply_after : t.readU64 (q.mint.dataPtr + 36) = s.readU64 (q.mint.dataPtr + 36) - q.amount
+  /-- At or above the stack pointer only the balance and delegate fields (bytes 64 to 128) and the supply change. -/
+  frame : ∀ x, s.stackSp.toNat ≤ x.toNat → ¬ inSpan (q.account.dataPtr + 64) 65 x →
+    ¬ inSpan (q.mint.dataPtr + 36) 8 x → t.mem x = s.mem x
+  /-- Without a delegation to the authority only the balance and the supply change. -/
+  tight : ¬ (s.readU32 (q.account.dataPtr + 72) = 1 ∧ readPubkey s (q.account.dataPtr + 76) = accKey s q.auth) →
+    ∀ x, s.stackSp.toNat ≤ x.toNat → ¬ inSpan (q.account.dataPtr + 64) 8 x →
+      ¬ inSpan (q.mint.dataPtr + 36) 8 x → t.mem x = s.mem x
+
+/-- `moved_of_run` for any staged call `u`: the staging facts are hypotheses, so that elaboration never
     unfolds the concrete staged state. -/
 private theorem effect_of_call {s P u t : SvmState} {call : CpiCallArgs} {ix : ByteSlice} {sbuf : Ptr}
-    (geom : BurnGeom q s) (handler : u.cpiHandler = defaultCpiHandler)
+    (geom : BurnGeom q s)
+    (model : ∀ mem inv, isSplTokenV1Inv mem inv → mem inv.dataPtr = 8 →
+      u.cpiHandler mem inv = defaultCpiHandler mem inv)
     (program : accKey s q.token = splTokenProgId)
-    (noDelegate : s.readU64 (q.account + ABI.accDataLenOffset) = 165 →
-      ¬ (s.readU32 (q.account.dataPtr + 72) = 1 ∧ readPubkey s (q.account.dataPtr + 76) = accKey s q.auth))
     (wire : CpiInvokeSpec P u call q.token ix q.entries q.views) (len : ix.len = 9)
     (hi : P.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (bytes : memReadBytes u.mem (call.inv u).dataPtr 9 = [8] ++ u64ToLeBytes q.amount)
@@ -134,7 +197,7 @@ private theorem effect_of_call {s P u t : SvmState} {call : CpiCallArgs} {ix : B
     (seeds : Pda3BufAt u sbuf q.tag q.seed q.bump) (sbufPos : 0 < sbuf.toNat) (sbufEnd : sbuf.toNat + 72 < 2 ^ 64)
     (metasPtr : (call.inv u).metasPtr ≠ 0) (metasLen : (call.inv u).metasLen = 3)
     (groups : (call.inv u).seedsPtr = sbuf + 56) (count : (call.inv u).seedsLen = 1)
-    (ok : SignedCpiCallSpec call u t) : BurnEffect q s t := by
+    (ok : SignedCpiCallSpec call u t) : BurnMoved q s t := by
   obtain ⟨room, tokOk, srcOk, mintOk, authOk, seedOk, srcSpan, mintSpan, apart, nodup⟩ := geom
   have sepHi : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have room2 := room.2
@@ -190,18 +253,14 @@ private theorem effect_of_call {s P u t : SvmState} {call : CpiCallArgs} {ix : B
       (hc : c.toNat + 8 ≤ 165) : memReadU64 u.mem (p + c) = s.readU64 (p + c) :=
     memReadU64_add_eq_of_above rfl lo (by omega) uAcc
   have run := ok.success
-  rw [handler] at run
-  have noDel : src.dataLen = 165 → (memReadU32 u.mem (src.dataPtr + 72) == 1 &&
-      memEq32 u.mem (src.dataPtr + 76) auth.keyPtr) = false := by
-    refine fun size => Bool.eq_false_iff.mpr fun h => noDelegate (srcLen.symm.trans size) ?_
-    rw [Bool.and_eq_true, beq_iff_eq, memEq32_iff_readPubkey] at h
-    exact ⟨(memReadU32_add_eq_of_above (k := 72) rfl srcD.1 (by omega) uAcc).symm.trans h.1,
-      (pk srcD.1 srcD.2 76 (by decide)).symm.trans (h.2.trans (key authOk))⟩
+  rw [model _ _ token op] at run
   have size : (call.inv u).dataLen ≥ 9 := by
     rw [wire.dataLen, len]
     exact UInt64.le_refl 9
-  obtain ⟨checks, proposed⟩ := burn_handler_inv token size op resolve noDel run
-  rw [amt] at checks proposed
+  obtain ⟨checks, who, m0, delegateOnly, untouched, proposed⟩ := burn_handler_inv token size op resolve (by
+      change q.account.dataPtr.toNat + 129 ≤ 2 ^ 64
+      omega) run
+  rw [amt] at checks who proposed
   have rights {a : AccountView} {p : Ptr} (h : AccPtrOk a) :
       cpiCallerPrivileges (call.inv u).callerSlotPrivileges u.mem (expectedCpiInfo P p a) =
         (accCallerSigner s a, accCallerWritable s a) := by
@@ -241,11 +300,11 @@ private theorem effect_of_call {s P u t : SvmState} {call : CpiCallArgs} {ix : B
     unfold spansDisjoint
     omega
   -- the callee's proposal is the two word writes, and the runtime commits both to the caller
-  have both := ConstructiveTokenOpsAuto.twoWords (mem := u.mem)
+  have both := ConstructiveTokenOpsAuto.twoWords (mem := m0)
     (memReadU64 u.mem (q.account.dataPtr + 64) - q.amount) (memReadU64 u.mem (q.mint.dataPtr + 36) - q.amount)
     (by omega) (by omega) dis
   change proposal call u = memWriteU64
-    (memWriteU64 u.mem (q.account.dataPtr + 64) (memReadU64 u.mem (q.account.dataPtr + 64) - q.amount))
+    (memWriteU64 m0 (q.account.dataPtr + 64) (memReadU64 u.mem (q.account.dataPtr + 64) - q.amount))
     (q.mint.dataPtr + 36) (memReadU64 u.mem (q.mint.dataPtr + 36) - q.amount) at proposed
   rw [← proposed, srcVal, mintVal] at both
   have srcAllow := cpiMetaAllowsWrite_of_calleeWritable _ _ _ _ checks.srcWrite
@@ -280,6 +339,29 @@ private theorem effect_of_call {s P u t : SvmState} {call : CpiCallArgs} {ix : B
       change _ ≤ mint.dataLen.toNat
       rw [checks.mintSize]
       decide)
+  -- the delegate fields, read by the caller
+  have delegation : (memReadU32 u.mem (q.account.dataPtr + 72) == 1 &&
+      memEq32 u.mem (q.account.dataPtr + 76) auth.keyPtr) = true ↔
+      s.readU32 (q.account.dataPtr + 72) = 1 ∧ readPubkey s (q.account.dataPtr + 76) = accKey s q.auth := by
+    rw [Bool.and_eq_true, beq_iff_eq, memEq32_iff_readPubkey,
+      memReadU32_add_eq_of_above (k := 72) rfl srcD.1 (by omega) uAcc, pk srcD.1 srcD.2 76 (by decide)]
+    exact and_congr Iff.rfl (by rw [show readPubkey u auth.keyPtr = accKey s q.auth from key authOk])
+  have allowance := word srcD.1 srcD.2 121 (by decide)
+  have after (x : Ptr) (hx : s.stackSp.toNat ≤ x.toNat) (hs : ¬ inSpan (q.account.dataPtr + 64) 8 x)
+      (hm : ¬ inSpan (q.mint.dataPtr + 36) 8 x) (same : m0 x = u.mem x) : t.mem x = s.mem x := by
+    rw [ok.writeback x]
+    split
+    · exact (both.2.2 x hs hm).trans (same.trans (above x hx))
+    · exact above x hx
+  have e65 : (65 : UInt64).toNat = 65 := rfl
+  have dataRoom := srcD.2
+  have e72 : (q.account.dataPtr + 72).toNat = q.account.dataPtr.toNat + 72 := u64_add_toNat_noWrap (by
+    change q.account.dataPtr.toNat + 72 < 2 ^ 64
+    omega)
+  have e121 : (q.account.dataPtr + 121).toNat = q.account.dataPtr.toNat + 121 := u64_add_toNat_noWrap (by
+    change q.account.dataPtr.toNat + 121 < 2 ^ 64
+    omega)
+  have h4 : (4 : UInt64).toNat = 4 := rfl
   refine
     { accountOwner := owned srcOk checks.srcOwner
       mintOwner := owned mintOk checks.mintOwner
@@ -288,16 +370,32 @@ private theorem effect_of_call {s P u t : SvmState} {call : CpiCallArgs} {ix : B
       accountSize := srcSize
       mintSize := mintSize
       accountMint := ?_
-      authority := (pk srcD.1 srcD.2 32 (by decide)).symm.trans
-        (((memEq32_iff_readPubkey u _ _).mp checks.owner).trans (key authOk))
+      allowed := ?_
       signed := fun unsigned => ?_
       debit := srcVal ▸ checks.debit
       supply := mintVal ▸ checks.supply
       balance_after := srcW.trans both.1
       supply_after := mintW.trans both.2.1
-      frame := fun x hx hs hm => ?_ }
+      frame := fun x hx hs hm => after x hx (fun inside => hs (by
+          unfold inSpan at inside ⊢
+          omega)) hm (delegateOnly x
+          (fun inside => hs (by
+            change inSpan (q.account.dataPtr + 121) 8 x at inside
+            unfold inSpan at inside ⊢
+            omega))
+          (fun inside => hs (by
+            change inSpan (q.account.dataPtr + 72) 4 x at inside
+            unfold inSpan at inside ⊢
+            omega)))
+      tight := fun none x hx hs hm => after x hx hs hm
+          (congrFun (untouched fun yes => none (delegation.mp yes)) x) }
   · exact (readPubkey_eq_of_above srcD.1 (by omega) uAcc).symm.trans
       (((memEq32_iff_readPubkey u _ _).mp checks.srcMint).trans (key mintOk))
+  · rcases who with owner | ⟨isDelegate, enough⟩
+    · exact Or.inl ((pk srcD.1 srcD.2 32 (by decide)).symm.trans
+        (((memEq32_iff_readPubkey u _ _).mp owner).trans (key authOk)))
+    · have d := delegation.mp isDelegate
+      exact Or.inr ⟨d.1, d.2, allowance ▸ enough⟩
   · have sg := checks.signed
     unfold cpiCalleeIsSigner at sg
     rw [rights authOk, unsigned] at sg
@@ -312,18 +410,13 @@ private theorem effect_of_call {s P u t : SvmState} {call : CpiCallArgs} {ix : B
         have d := pda3_derive_from_buf (by omega) (by omega) seedOk.1 seedOk.2 k.1 k.2 uAcc seeds sd
         exact caller ▸ d
       · cases sg
-  · rw [ok.writeback x]
-    split
-    · exact (both.2.2 x hs hm).trans (above x hx)
-    · exact above x hx
 
-/-- **If `CPI.tokenBurnSigned` succeeded, exactly this was burned.** The handler is `defaultCpiHandler`,
-    the called program is the token program, and the account has not delegated to the authority. -/
-theorem burned_of_run {s t : SvmState} (geom : BurnGeom q s) (handler : s.cpiHandler = defaultCpiHandler)
-    (program : accKey s q.token = splTokenProgId)
-    (noDelegate : s.readU64 (q.account + ABI.accDataLenOffset) = 165 →
-      ¬ (s.readU32 (q.account.dataPtr + 72) = 1 ∧ readPubkey s (q.account.dataPtr + 76) = accKey s q.auth))
-    (ok : run q s = .ok () t) : BurnEffect q s t := by
+/-- **If `CPI.tokenBurnSigned` succeeded, exactly this was burned.** The handler answers a token `Burn` as
+    `defaultCpiHandler` does, and the called program is the token program. -/
+theorem moved_of_run {s t : SvmState} (geom : BurnGeom q s)
+    (model : ∀ mem inv, isSplTokenV1Inv mem inv → mem inv.dataPtr = 8 →
+      s.cpiHandler mem inv = defaultCpiHandler mem inv)
+    (program : accKey s q.token = splTokenProgId) (ok : run q s = .ok () t) : BurnMoved q s t := by
   have room := geom.room
   have sepHi : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have accHi : ACC_MEM_LO.toNat < 2 ^ 64 := by decide
@@ -352,13 +445,38 @@ theorem burned_of_run {s t : SvmState} (geom : BurnGeom q s) (handler : s.cpiHan
     rw [u64_add_toNat_noWrap (by omega), buf, h40] at hn
     change _ = 0 at hn
     omega
-  exact effect_of_call q geom (wire.handler.trans handler) program noDelegate wire rfl
+  exact effect_of_call q geom (fun m i token tag => (congrFun (congrFun wire.handler m) i).trans
+      (model m i token tag)) program wire rfl
     (by
       change (s.stackSp - 96).toNat ≤ _
       omega)
     bytes (staged_mem_above q s room wire) (prepared_mem_above q s room) wire.caller wire.privileges
     seeds (by omega) (by omega) (metasPtr ▸ metasNe) metasLen (u64_add_assoc (s.stackSp - 96) 24 56).symm rfl
     (signedCall_of_checked (err := id) (runEq.symm.trans ok))
+
+/-- `moved_of_run` for an account that has not delegated to the authority. -/
+theorem burned_of_run {s t : SvmState} (geom : BurnGeom q s) (handler : s.cpiHandler = defaultCpiHandler)
+    (program : accKey s q.token = splTokenProgId)
+    (noDelegate : s.readU64 (q.account + ABI.accDataLenOffset) = 165 →
+      ¬ (s.readU32 (q.account.dataPtr + 72) = 1 ∧ readPubkey s (q.account.dataPtr + 76) = accKey s q.auth))
+    (ok : run q s = .ok () t) : BurnEffect q s t := by
+  have moved := moved_of_run q geom (fun m i _ _ => congrFun (congrFun handler m) i) program ok
+  have none := noDelegate moved.accountSize
+  exact
+    { accountOwner := moved.accountOwner
+      mintOwner := moved.mintOwner
+      accountWritable := moved.accountWritable
+      mintWritable := moved.mintWritable
+      accountSize := moved.accountSize
+      mintSize := moved.mintSize
+      accountMint := moved.accountMint
+      authority := moved.allowed.resolve_right fun d => none ⟨d.1, d.2.1⟩
+      signed := moved.signed
+      debit := moved.debit
+      supply := moved.supply
+      balance_after := moved.balance_after
+      supply_after := moved.supply_after
+      frame := moved.tight none }
 
 end SignedBurnRequest
 end LeanSVM.Verify.DslCpiMintBurn

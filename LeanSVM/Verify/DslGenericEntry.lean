@@ -147,7 +147,8 @@ private def dslCarrierTypes : NameSet :=
     ``DslLoop.SlotTable, ``DslLoop.ByteWrites,
     ``SplTransferCall, ``SplAuthKind, ``TokenPrograms, ``CpiEffect, ``CalleePostSpec,
     ``PdaCheck, ``VerifiedPdaCheckExt, ``PdaGate, ``PdaSeeds, ``PdaSeedSpecExt, ``PdaSeedItem, ``PdaBump,
-    ``List, `LeanSVM.Verify.Handler, `LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt
+    ``List, `LeanSVM.Verify.Handler, `LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt,
+    `LeanSVM.Verify.DslCpiMintBurn.SplBurnCall, `LeanSVM.Verify.DslCpiMintBurn.SplBurnSignedCall
   ].foldl (fun s n => s.insert n) {}
 
 /-- Entry/multi-write/branch/CPI/close declarations extending shared `DslEvent.unrollBaseDecls`. -/

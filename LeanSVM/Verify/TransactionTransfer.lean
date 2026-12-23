@@ -24,7 +24,7 @@ open LeanSVM.Verify.SplTokenSpecs LeanSVM.Verify.DslSplForward
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
 /-- The account that a serialized slot commits. -/
-private theorem commit_slot (b : TxSlotBundle c ms sg ix pid ms.length) {i : Fin ms.length}
+theorem commit_slot (b : TxSlotBundle c ms sg ix pid ms.length) {i : Fin ms.length}
     (full : b.nonDup i = true) (writable : metaIsWritable ms (b.key i) = true) (t : SvmState) :
     (commitIx c ms sg t).acctOrEmpty (b.key i) =
       readChainAcctFromSlot t (b.key i) (b.slotPtr i.val) (b.acct i).executable := by
