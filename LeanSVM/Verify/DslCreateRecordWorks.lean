@@ -272,7 +272,7 @@ theorem allocateRecord_works (R : Ready b s) (full : b.nonDup j = true) (system 
     · rw [ite_eq_right less]
       exact ⟨s, rfl, fun _ _ _ => rfl⟩
   have caller1 := keeps_fundRecord _ _ _ _ _ _ _ fund
-  obtain ⟨down1, up1, -, -, -, -, -, -, frame1⟩ := topUp_ok policy rfl (by omega) top L sysId
+  obtain ⟨down1, up1, -, -, -, -, -, -, -, frame1⟩ := topUp_ok policy rfl (by omega) top L sysId
     (fun h => differ ((R.slot fullP).1.symm.trans (h.trans (R.slot T.full).1))) fund
   have kept1 (x : Ptr) (hx : s.stackSp.toNat ≤ x.toNat) (h1 : ¬ inSpan (b.slotPtr i.val + ABI.accLamportsOffset) 8 x)
       (h2 : ¬ inSpan (b.slotPtr k.val + ABI.accLamportsOffset) 8 x) : s1.mem x = s.mem x := by

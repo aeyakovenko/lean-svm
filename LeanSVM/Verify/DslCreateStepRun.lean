@@ -33,6 +33,9 @@ structure Created (c c' : Chain) (pid payer record : Pubkey) (size : UInt64) (co
   /-- Nothing else of the payer changed. -/
   payerKept : c'.acctOrEmpty payer = { c.acctOrEmpty payer with lamports := (c'.acctOrEmpty payer).lamports }
   different : payer ≠ record
+  /-- Lamports are taken only from an account without data, so never from a record. -/
+  payerEmpty : (c.acctOrEmpty record).lamports.toNat < rentExemptMinBalance c.rent size.toNat →
+    (c.acctOrEmpty payer).data.size = 0
 
 namespace CreateCall
 
@@ -156,7 +159,7 @@ theorem ran {ι α β : Type} (create : CreateCall ι α β) (signer : PdaSigner
   have mid : (commitIx c ms sg r).acctOrEmpty = (commitIx c ms sg s).acctOrEmpty :=
     funext (commit_above b memory fun y hy => (frame y fun h => h.elim (fun h => by omega) id).trans
       (above y (by omega)))
-  obtain ⟨all, there, funded, noWrap, unused, ⟨system, -, -, apart⟩, made⟩ := createRecord_commit_after policy b
+  obtain ⟨all, there, funded, noWrap, unused, ⟨system, -, -, apart⟩, made, empty⟩ := createRecord_commit_after policy b
     (full create.system) (full create.payer) (full create.address.account) memory' handler' ⟨by omega, by omega⟩
     (fields := create.contents v slot new signer.bump) (fits := create.inside v slot new signer.bump)
     ((bind_ok_iff ..).mpr ⟨_, _, allocate, store⟩)
@@ -179,8 +182,8 @@ theorem ran {ι α β : Type} (create : CreateCall ι α β) (signer : PdaSigner
   have holds : ((commitIx c ms sg done).acctOrEmpty record).lamports.toNat =
       max (c.acctOrEmpty record).lamports.toNat (rentExemptMinBalance c.rent create.size.toNat) :=
     target.2.2.2.trans (by rw [least])
-  refine ⟨signer_, system, ⟨unused, ?_, holds, fun zero => ?_, by omega, ?_, apart⟩, fun k notPayer notRecord => ?_,
-    fun call sent => calls' ▸ made call sent⟩
+  refine ⟨signer_, system, ⟨unused, ?_, holds, fun zero => ?_, by omega, ?_, apart, fun short => ?_⟩,
+    fun k notPayer notRecord => ?_, fun call sent => calls' ▸ made call sent⟩
   · have value : (commitIx c ms sg done).acctOrEmpty record = { c.acctOrEmpty record with
         owner := pid, lamports := ((commitIx c ms sg done).acctOrEmpty record).lamports
         data := applyWordsBytes (zeroData create.size) words } := by
@@ -196,6 +199,15 @@ theorem ran {ι α β : Type} (create : CreateCall ι α β) (signer : PdaSigner
       (lamports := lamports) (size := create.size) (fields := words) apart
     dsimp only at at_
     rwa [← effect, offPayer] at at_
+  · refine empty fun none => ?_
+    have less : ¬ (b.acct (idx create.address.account)).lamports < lamports := fun h => by
+      have positive' : (0 : UInt64).toNat = 0 := rfl
+      have p := congrArg UInt64.toNat none
+      unfold topUp at p
+      rw [ite_eq_left h, UInt64.toNat_sub_of_le _ _ (UInt64.le_of_lt h), positive'] at p
+      have := UInt64.lt_iff_toNat_lt.mp h
+      omega
+    exact less (UInt64.lt_iff_toNat_lt.mpr (least ▸ short))
   · exact same_account ((congrFun effect k).trans (effect_other notPayer notRecord))
 
 end CreateCall

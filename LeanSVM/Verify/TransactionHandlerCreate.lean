@@ -135,9 +135,9 @@ theorem ran_create {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Ver
     rw [agree q]
   refine ⟨count, v, new, saw, differ, accepted, signs, system, sat, read, computed, ne, ?_, fun call listed => ?_,
     WroteBut.of_agree wrote (fun q free => ?_) rfl⟩
-  · obtain ⟨unused, there, holds, stays, paid, kept, other⟩ := created
+  · obtain ⟨unused, there, holds, stays, paid, kept, other, empty⟩ := created
     rw [← eq] at there holds stays paid kept
-    exact ⟨unused, (agree _).trans there, holds, stays, paid, kept, other⟩
+    exact ⟨unused, (agree _).trans there, holds, stays, paid, kept, other, empty⟩
   · rw [← recorded, made] at listed
     exact (sent call listed).resolve_left (by simp [silent])
   · simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at free

@@ -89,6 +89,8 @@ structure CreateRecordPost (s t : SvmState) (sysAcc payerAcc pdaAcc : AccountVie
   frame : ∀ x : Ptr, STACK_MEM_HI.toNat ≤ x.toNat → ¬ createFootprint payerAcc pdaAcc space x →
     t.mem x = s.mem x
   calls : OnlySystemCalls s t
+  /-- System takes lamports only from an account without data. -/
+  payerEmpty : delta ≠ 0 → s.readU64 (payerAcc + ABI.accDataLenOffset) = 0
 
 theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNested progId hCpi)
     {s t : SvmState} {sysAcc payerAcc pdaAcc : AccountView} {ownerKey : Ptr} {lamports : UInt64}
@@ -106,6 +108,7 @@ theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNe
       s.readU64 (payerAcc + ABI.accLamportsOffset) - delta ∧
     t.readU64 (pdaAcc + ABI.accLamportsOffset) =
       s.readU64 (pdaAcc + ABI.accLamportsOffset) + delta ∧
+    (delta ≠ 0 → s.readU64 (payerAcc + ABI.accDataLenOffset) = 0) ∧
     ∀ x : Ptr, STACK_MEM_HI.toNat ≤ x.toNat → ¬ inSpan (payerAcc + ABI.accLamportsOffset) 8 x →
       ¬ inSpan (pdaAcc + ABI.accLamportsOffset) 8 x → t.mem x = s.mem x := by
   dsimp only
@@ -126,7 +129,7 @@ theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNe
     have hP := ptr_add (b := payerAcc) ABI.accLamportsOffset 72 (by omega)
     have hT := ptr_add (b := pdaAcc) ABI.accLamportsOffset 72 (by omega)
     have hApart := L.apart
-    obtain ⟨hSp, hH, hCa, -, -, -, -, hBal, hOv, hP', hT', hFr, -⟩ :=
+    obtain ⟨hSp, hH, hCa, -, -, -, -, hBal, hOv, hP', hT', hFr, hData⟩ :=
       systemTransfer_ok_of_model (fun mem inv system op =>
           hPol.1 mem inv (Or.inl ⟨system, by simp [op, modelledSystemOps]⟩)) hHand
         hLo hHi L.system.lo (Nat.le_of_lt L.system.noWrap) hSysId
@@ -137,7 +140,7 @@ theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNe
     have hSpN : t.stackSp.toNat = s.stackSp.toNat - 200 := by
       rw [hSp, u64_sub_toNat_noWrap (by omega), h200]
     have hStack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-    refine ⟨by omega, by omega, hH, hCa, hBal, hOv, hP', hT', fun x hx h1 h2 => hFr x ?_⟩
+    refine ⟨by omega, by omega, hH, hCa, hBal, hOv, hP', hT', fun _ => hData, fun x hx h1 h2 => hFr x ?_⟩
     rintro (h | h | h)
     · omega
     · exact h1 h
@@ -149,7 +152,8 @@ theorem topUp_ok {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNe
     rw [hD]
     have h0 : (0 : UInt64).toNat = 0 := rfl
     have hLt := (t.readU64 (pdaAcc + ABI.accLamportsOffset)).toNat_lt
-    exact ⟨by omega, Nat.le_refl _, rfl, rfl, by omega, by omega, by simp, by simp, fun _ _ _ _ => rfl⟩
+    exact ⟨by omega, Nat.le_refl _, rfl, rfl, by omega, by omega, by simp, by simp, fun h => absurd rfl h,
+      fun _ _ _ _ => rfl⟩
 
 /-- What the checks in front of the first CPI establish. -/
 theorem requireCreatable_ok {s t : SvmState} {sysAcc payerAcc pdaAcc : AccountView}
@@ -180,7 +184,7 @@ theorem allocateRecord_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
   rw [hSame] at hOk
   obtain ⟨_, sTop, hTop, hOk⟩ := (bind_ok_iff ..).mp hOk
   obtain ⟨_, sAlloc, hAlloc, hAssign⟩ := (bind_ok_iff ..).mp hOk
-  obtain ⟨sp1, sp1', h1, c1, hFund, hOv, hP1, hT1, f1⟩ :=
+  obtain ⟨sp1, sp1', h1, c1, hFund, hOv, hP1, hT1, hEmpty, f1⟩ :=
     topUp_ok hPol hHand (by omega) hRoom.2 L hSysId hDist hTop
   have hStack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   obtain ⟨sysLo, sysNW⟩ := L.system
@@ -220,7 +224,7 @@ theorem allocateRecord_ok {progId : Pubkey} {hCpi : VerifyCpiHandler}
       exact (B.frame x hx' (d x hx).2.1).trans (A.frame x hx' (d x hx).1 (d x hx).2.2)
   refine ⟨hSysId, hPW, hTW, hDist, B.handler.trans (A.handler.trans h1),
     B.caller.trans (A.caller.trans c1), ?_, ?_, hFund, hOv, A.spaceLe, ?_, ?_, ?_,
-    B.owner.trans (key3 _ L.ownerSafe), fun x hx => ?_, fun x hx hN => ?_, ?_⟩
+    B.owner.trans (key3 _ L.ownerSafe), fun x hx => ?_, fun x hx hN => ?_, ?_, hEmpty⟩
   · refine (readU64_eq_of_memEqRange (by omega) fun x hx => ?_).trans A.wasEmpty
     unfold inSpan at hx
     refine (f1 x (by omega) ?_ ?_).symm
