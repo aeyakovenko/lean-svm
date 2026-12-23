@@ -16,13 +16,12 @@ open LeanSVM
 
 /-- What the chain `c'` holds afterwards, for the accounts that the call passed writable: if the called program owned
 one (in `c₁`, the chain at the time of the call) and did not resize it, `c'` has its lamports, owner and data as the
-program left them in `mem'`. Nothing is said of resized accounts, of writable accounts of another owner (whose
-lamports the program may still have raised), or of an account that the call passed twice. -/
+program left them in `mem'`. An account that is passed twice is covered. Nothing is said of resized accounts, or of
+writable accounts of another owner, whose lamports the program may still have raised. -/
 def Answered (mem' : UInt64 → UInt8) (inv : CpiInvocation) (program : Pubkey)
     (accounts : List (Pubkey × Bool × Bool)) (c₁ c' : Chain) : Prop :=
   ∀ (i : Nat) a info, accounts[i]? = some a → inv.infos[i]? = some info → a.2.1 = true →
-    (∀ (j : Nat) b, accounts[j]? = some b → b.1 = a.1 → j = i) → (c₁.acctOrEmpty a.1).owner = program →
-    memReadU64 mem' (info.infoPtr + 16) = info.dataLen →
+    (c₁.acctOrEmpty a.1).owner = program → memReadU64 mem' (info.lamportsPtr + 8) = info.dataLen →
     CpiAccountSnapshot.of (c'.acctOrEmpty a.1) = { cpiSnapshot mem' info with key := pubkeyToBytes a.1 }
 
 /-- The called program accepted the call: after the handler's writes (`c₁`), it was shown the instruction, the
@@ -232,7 +231,7 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
       rw [size]
       exact held) (valid := signed.privileges) (rights := rights)
   refine ⟨u.mem, _, _, presents, handler ▸ signed.success, ?_⟩
-  intro i a info declared here wants once owned stays
+  intro i a info declared here wants owned stays
   have shown_ := presents
   obtain ⟨e, at_, rfl⟩ : ∃ e, es[i]? = some e ∧ a = (x.key e.1, e.2) := by
     change (es.map fun e => (x.key e.1, e.2))[i]? = some a at declared
@@ -256,17 +255,14 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
   have allows := cpiCalleeIsWritable_implies_cpiMetaAllowsWrite _ _ _ _
     ((shown_.privileges i _ info declared here).1 wants)
   have keys := shown_.infos
-  have first : ((CpiInvokeAuto.callArgs
+  have self : memEq32 u.mem info.keyPtr info.keyPtr = true := memEq32_self ..
+  have some_ : (((CpiInvokeAuto.callArgs
       (before.stackSp - spec.ixReserve - CallSigner.optReserve signer - spec.reserve) (toMetaEntries p es)
-        (toAccountViews p es) groups count).inv u).infos.find? (fun j => memEq32 u.mem j.keyPtr info.keyPtr) =
-      some info := by
-    have self : memEq32 u.mem info.keyPtr info.keyPtr = true := memEq32_self ..
-    have some_ : (((CpiInvokeAuto.callArgs
-        (before.stackSp - spec.ixReserve - CallSigner.optReserve signer - spec.reserve) (toMetaEntries p es)
-          (toAccountViews p es) groups count).inv u).infos.find?
-        (fun j => memEq32 u.mem j.keyPtr info.keyPtr)).isSome = true :=
-      List.find?_isSome.mpr ⟨info, member, self⟩
-    obtain ⟨other, held⟩ := Option.isSome_iff_exists.mp some_
+        (toAccountViews p es) groups count).inv u).infos.find?
+      (fun j => memEq32 u.mem j.keyPtr info.keyPtr)).isSome = true :=
+    List.find?_isSome.mpr ⟨info, member, self⟩
+  obtain ⟨other, held⟩ := Option.isSome_iff_exists.mp some_
+  have twin : ∃ r', other = expectedCpiInfo sPre r' (p.slot e.1) := by
     have matched := List.find?_some held
     obtain ⟨j, there⟩ := List.getElem?_of_mem (List.mem_of_find?_eq_some held)
     have keyOf : ∀ (k : Nat) (one : CpiAccountInfo) (acc : Pubkey × Bool × Bool), accounts[k]? = some acc →
@@ -294,11 +290,36 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
         (keyOf i info _ declared here)))
       rw [memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem,
         (memEq32_iff_memReadPubkey ..).mp matched]
-    obtain rfl := once j acc named equal
-    rw [here] at there
-    obtain rfl := Option.some.inj there
+    have found := there
+    rw [wire.infos] at found
+    obtain ⟨view, r', listed, same⟩ := infos_at sPre _ _ j other found
+    unfold toAccountViews at listed
+    rw [List.getElem?_map] at listed
+    change (es[j]?).map _ = some view at listed
+    obtain ⟨e', at', rfl⟩ := Option.map_eq_some_iff.mp listed
+    have named' : acc = (x.key e'.1, e'.2) := by
+      change (es.map fun e => (x.key e.1, e.2))[j]? = some acc at named
+      rw [List.getElem?_map, at'] at named
+      exact (Option.some.inj named).symm
+    rw [named'] at equal
+    exact ⟨r', by rw [same, different _ _ equal]⟩
+  obtain ⟨r', shapeOther⟩ := twin
+  have allowsOther : cpiMetaAllowsWrite u.mem ((CpiInvokeAuto.callArgs
+      (before.stackSp - spec.ixReserve - CallSigner.optReserve signer - spec.reserve) (toMetaEntries p es)
+        (toAccountViews p es) groups count).inv u) other = true := by
+    rw [shape] at allows
+    rw [shapeOther]
+    exact allows
+  have first : ((CpiInvokeAuto.callArgs
+      (before.stackSp - spec.ixReserve - CallSigner.optReserve signer - spec.reserve) (toMetaEntries p es)
+        (toAccountViews p es) groups count).inv u).infos.find? (fun j => memEq32 u.mem j.keyPtr other.keyPtr) =
+      some other := by
+    have keys_ : other.keyPtr = info.keyPtr := by
+      rw [shape, shapeOther]
+      rfl
+    rw [keys_]
     exact held
-  have active := mem_cpiActiveInfos_of_writable_find? u.mem _ info signed.privileges allows first
+  have active := mem_cpiActiveInfos_of_writable_find? u.mem _ other signed.privileges allowsOther first
   have ownedBytes : memEq32 u.mem info.ownerPtr ((CpiInvokeAuto.callArgs
       (before.stackSp - spec.ixReserve - CallSigner.optReserve signer - spec.reserve) (toMetaEntries p es)
         (toAccountViews p es) groups count).inv u).progKeyPtr = true := by
@@ -312,19 +333,37 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
     change ((commitIx c ms sg before).acctOrEmpty (x.key e.1)).owner = x.key spec.progSlot at owned
     rw [owned, ← shown_.program, memReadBytes_32_eq_pubkeyToBytes_mem, memReadBytes_32_eq_pubkeyToBytes_mem] at owner
     exact (memEq32_iff_memReadPubkey ..).mpr (pubkeyToBytes_injective owner)
-  have checked := List.all_eq_true.mp signed.dataLens info active
+  have ownedOther : memEq32 u.mem other.ownerPtr ((CpiInvokeAuto.callArgs
+      (before.stackSp - spec.ixReserve - CallSigner.optReserve signer - spec.reserve) (toMetaEntries p es)
+        (toAccountViews p es) groups count).inv u).progKeyPtr = true := by
+    rw [shape] at ownedBytes
+    rw [shapeOther]
+    exact ownedBytes
+  have checked := List.all_eq_true.mp signed.dataLens other active
   dsimp only at checked
   have negated : ∀ flag : Bool, flag = true → ¬(!flag) = true := fun flag held => by simp [held]
-  rw [ite_eq_right (negated _ allows), ite_eq_right (negated _ ownedBytes)] at checked
+  rw [ite_eq_right (negated _ allowsOther), ite_eq_right (negated _ ownedOther)] at checked
   simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at checked
-  obtain ⟨⟨⟨⟨-, limit⟩, both⟩, -⟩, -⟩ := checked
+  obtain ⟨⟨⟨⟨-, limit'⟩, both⟩, -⟩, -⟩ := checked
+  have sameLen : other.dataLen = info.dataLen := by
+    rw [shape, shapeOther]
+    rfl
+  have limit : info.dataLen ≤ MAX_ACCOUNT_DATA_LEN := sameLen ▸ limit'
+  have staysOther : memReadU64 (CpiInvokeAuto.proposal (CpiInvokeAuto.callArgs
+      (before.stackSp - spec.ixReserve - CallSigner.optReserve signer - spec.reserve) (toMetaEntries p es)
+        (toAccountViews p es) groups count) u) (other.infoPtr + 16) = info.dataLen := by
+    have slotPtr_ : other.lamportsPtr = info.lamportsPtr := by
+      rw [shape, shapeOther]
+      rfl
+    rw [slotPtr_] at both
+    exact both.trans stays
   have window : ∀ q : Ptr, ((q - info.lamportsPtr < 8) ∨ (q - info.ownerPtr < 32) ∨
       (q - (info.lamportsPtr + 8) < 8) ∨ (q - info.dataPtr < info.dataLen)) →
       done.mem q = CpiInvokeAuto.proposal (CpiInvokeAuto.callArgs
         (before.stackSp - spec.ixReserve - CallSigner.optReserve signer - spec.reserve) (toMetaEntries p es)
           (toAccountViews p es) groups count) u q := fun q within => by
     refine (signed.writeback q).trans (ite_eq_left ?_)
-    refine List.any_eq_true.mpr ⟨info, active, ?_⟩
+    refine List.any_eq_true.mpr ⟨other, active, ?_⟩
     have same : cpiWritebackDataLen info.dataLen info.dataLen = info.dataLen := by
       have capped : cpiCappedDataLen info.dataLen info.dataLen = info.dataLen := by
         unfold cpiCappedDataLen
@@ -332,10 +371,15 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
       unfold cpiWritebackDataLen
       rw [capped, ite_eq_left limit]
     unfold cpiAccountWritable cpiWriteWindowOf
-    rw [ite_eq_right (negated _ allows)]
+    rw [ite_eq_right (negated _ allowsOther)]
     dsimp only [CpiWriteWindow.contains]
-    rw [ownedBytes, stays, same]
+    rw [ownedOther, staysOther, sameLen, same]
     simp only [Bool.or_true, Bool.true_or, ite_true]
+    have pointers : other.lamportsPtr = info.lamportsPtr ∧ other.ownerPtr = info.ownerPtr ∧
+        other.dataPtr = info.dataPtr := by
+      rw [shape, shapeOther]
+      exact ⟨rfl, rfl, rfl⟩
+    rw [pointers.1, pointers.2.1, pointers.2.2]
     rcases within with a1 | a2 | a3 | a4
     · simp [a1]
     · simp [a2]
@@ -440,7 +484,7 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
   have length_ : (done.readU64 (p.slot e.1 + ABI.accDataLenOffset)).toNat = info.dataLen.toNat := by
     rw [lenPtr]
     change (memReadU64 done.mem (info.lamportsPtr + 8)).toNat = _
-    rw [word _ _ _ lengthBytes, ← both, stays]
+    rw [word _ _ _ lengthBytes, stays]
   have data_ : (readByteArray done (AccountView.dataPtr (p.slot e.1)) info.dataLen.toNat).data.toList =
       memReadBytes done.mem info.dataPtr info.dataLen.toNat := by
     rw [dataPtr, bytes_ofFn]
@@ -462,12 +506,12 @@ theorem answered_of_invoke {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin
 private theorem answered_congr {mem' : UInt64 → UInt8} {inv : CpiInvocation} {program : Pubkey}
     {accounts : List (Pubkey × Bool × Bool)} {c₁ d c' : Chain} (same : ∀ q, c'.accts q = d.accts q)
     (answered : Answered mem' inv program accounts c₁ d) : Answered mem' inv program accounts c₁ c' := by
-  intro i a info declared here wants once owned stays
+  intro i a info declared here wants owned stays
   have equal : c'.acctOrEmpty a.1 = d.acctOrEmpty a.1 := by
     unfold Chain.acctOrEmpty
     rw [same]
   rw [equal]
-  exact answered i a info declared here wants once owned stays
+  exact answered i a info declared here wants owned stays
 
 private theorem dirty_writable {n k : Nat} {pid : Pubkey} (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (targets : Fin k → Fin n)

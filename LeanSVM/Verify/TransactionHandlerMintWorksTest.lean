@@ -288,43 +288,31 @@ private theorem tokens {c₁ c' : Chain} {mem mem' : Ptr → UInt8} {inv : CpiIn
       exact ⟨disjoint _ _ _ _ (by omega), disjoint _ _ _ _ (by omega), disjoint _ _ _ _ (by omega)⟩
   have left : ∀ (i : Nat) (k : Pubkey) (info : CpiAccountInfo),
       (SplMintTo.accounts mint dst pda)[i]? = some (k, true, false) → inv.infos[i]? = some info →
-      (∀ (j : Nat) b, (SplMintTo.accounts mint dst pda)[j]? = some b → b.1 = k → j = i) →
       (c₁.acctOrEmpty k).owner = splTokenProgId → info ∈ inv.infos →
+      (∀ x : Ptr, inSpan (info.lamportsPtr + 8) 8 x → mem' x = mem x) → (info.lamportsPtr + 8).toNat + 8 ≤ 2 ^ 64 →
       CpiAccountSnapshot.of (c'.acctOrEmpty k) = { cpiSnapshot mem' info with key := pubkeyToBytes k } :=
-    fun i k info declared here once owned member => by
-      refine answered i _ info declared here rfl once owned ?_
-      have slot := presents.slots info member
-      have entry := slot.entry
-      have top : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-      have at16 : (info.infoPtr + 16).toNat = info.infoPtr.toNat + 16 := by
-        rw [u64_add_toNat_noWrap (by omega), sixteen]
-      refine (SplTokenSpecs.memReadU64_eq_of_span (by omega) fun x within => ?_).trans (presents.stored info member)
-      unfold inSpan at within
-      exact untouched x (by omega) (by omega)
-  have mintNow := left 0 mint m rfl (s.infos ▸ rfl) (fun j b held same => by
-      match j, held with
-      | 0, _ => rfl
-      | 1, held =>
-        obtain rfl := Option.some.inj held
-        exact absurd same (by decide)
-      | 2, held =>
-        obtain rfl := Option.some.inj held
-        exact absurd same (by decide))
+    fun i k info declared here owned member same fits => by
+      refine answered i _ info declared here rfl owned ?_
+      exact (SplTokenSpecs.memReadU64_eq_of_span fits same).trans (presents.lengths info member).symm
+  have lenAt : ∀ info : CpiAccountInfo, info.lamportsPtr.toNat + 16 + info.dataLen.toNat < 2 ^ 64 →
+      (info.lamportsPtr + 8).toNat = info.lamportsPtr.toNat + 8 := fun info high => by
+    rw [u64_add_toNat_noWrap (by omega), eight]
+  have mLen := lenAt m mHigh
+  have dLen := lenAt d dHigh
+  have mintNow := left 0 mint m rfl (s.infos ▸ rfl)
     (by
       rw [mintSame]
       decide +kernel) mMember
-  have dstNow := left 1 dst d rfl (s.infos ▸ rfl) (fun j b held same => by
-      match j, held with
-      | 0, held =>
-        obtain rfl := Option.some.inj held
-        exact absurd same (by decide)
-      | 1, _ => rfl
-      | 2, held =>
-        obtain rfl := Option.some.inj held
-        exact absurd same (by decide))
+    (fun x within => by
+      unfold inSpan at within
+      exact untouched x (by omega) (by omega)) (by omega)
+  have dstNow := left 1 dst d rfl (s.infos ▸ rfl)
     (by
       rw [dstSame]
       decide +kernel) dMember
+    (fun x within => by
+      unfold inSpan at within
+      exact untouched x (by omega) (by omega)) (by omega)
   have keyKept : ∀ (info : CpiAccountInfo) (k : Pubkey), memReadPubkey mem info.keyPtr = k →
       info.keyPtr.toNat + 32 ≤ 2 ^ 64 →
       (∀ x : Ptr, inSpan info.keyPtr 32 x → mem' x = mem x) →
