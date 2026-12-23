@@ -430,22 +430,25 @@ private theorem infos_stack (s : SvmState) (buf p : Ptr) (views : List AccountVi
   | nil => rfl
   | cons a rest ih => exact congrArg (expectedCpiInfo s p a :: ·) (ih (p + 56))
 
-private theorem marshal_spec {s u : SvmState} {buf groups count : Ptr}
+/-- The two arrays written for one call. The infos may start later than directly after the metas, by the room for
+`gap` further metas. -/
+theorem marshal_spec {gap : Nat} {s u : SvmState} {buf groups count : Ptr}
     {program : AccountView} {ix : ByteSlice} {entries : List MetaEntry} {views : List AccountView}
-    (top : buf.toNat + 40 + 16 * entries.length + 56 * views.length ≤ s.stackSp.toNat)
+    (top : buf.toNat + 40 + 16 * (entries.length + gap) + 56 * views.length ≤ s.stackSp.toNat)
     (hi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (headers : ∀ a ∈ views, ACC_MEM_LO.toNat ≤ a.toNat ∧ a.toNat + 88 ≤ 2 ^ 64)
-    (run : marshal (callArgs buf entries views groups count) program ix entries views
-      { s with stackSp := buf } = .ok () u) :
-    CpiInvokeSpec s u (callArgs buf entries views groups count) program ix entries views ∧
+    (run : marshal ⟨buf, buf + UInt64.ofNat (40 + 16 * (entries.length + gap)), UInt64.ofNat views.length, groups,
+      count⟩ program ix entries views { s with stackSp := buf } = .ok () u) :
+    CpiInvokeSpec s u ⟨buf, buf + UInt64.ofNat (40 + 16 * (entries.length + gap)), UInt64.ofNat views.length, groups,
+      count⟩ program ix entries views ∧
       u.stackSp = buf ∧ u.slot = s.slot := by
   obtain ⟨⟨⟩, v, infos, run⟩ := (bind_ok_iff ..).mp run
   obtain ⟨⟨⟩, w, metas, instr⟩ := (bind_ok_iff ..).mp run
-  let ap := buf + UInt64.ofNat (40 + 16 * entries.length)
+  let ap := buf + UInt64.ofNat (40 + 16 * (entries.length + gap))
   let mp := buf + 40
   have limit := s.stackSp.toNat_lt
   have lo : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-  have A : ap.toNat = buf.toNat + (40 + 16 * entries.length) := u64_add_ofNat_toNat_noWrap (by omega)
+  have A : ap.toNat = buf.toNat + (40 + 16 * (entries.length + gap)) := u64_add_ofNat_toNat_noWrap (by omega)
   have M : mp.toNat = buf.toNat + 40 := u64_add_ofNat_toNat_noWrap (k := 40) (by omega)
   have en : (UInt64.ofNat entries.length).toNat = entries.length := Nat.mod_eq_of_lt (by omega)
   have vn : (UInt64.ofNat views.length).toNat = views.length := Nat.mod_eq_of_lt (by omega)
@@ -505,7 +508,7 @@ theorem invokeSigned_spec {reserve : UInt64} {s t : SvmState} {program : Account
   subst p
   obtain ⟨⟨⟩, u, prep, invoke⟩ := (bind_ok_iff ..).mp run
   have sys : CpiStep call 0 u t := cpi_require_rc0_elim (err := id) invoke
-  have ⟨wire, sp, slot⟩ := marshal_spec (s := s) (by omega) room.2 headers prep
+  have ⟨wire, sp, slot⟩ := marshal_spec (gap := 0) (s := s) (by omega) room.2 headers prep
   have result := signedCall_of_run sys
   refine ⟨u, prep, wire, result, ⟨?_, ?_, result.frame.slotEq.trans slot⟩⟩
   · intro x outside
