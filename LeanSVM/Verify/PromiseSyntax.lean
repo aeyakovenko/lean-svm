@@ -39,7 +39,7 @@ syntax (name := svmCall) "svm_call " ident (ppSpace bracketedBinder)* &" account
 /-- Names that an account cannot have, since `d.name` already means something. -/
 private def taken : List Name :=
   [`c, `pid, `sg, `ix, `metas, `cpi, `linked, `returns, `enough, `fits, `opcode, `policy, `unlinked, `start, `ok,
-    `after, `calls, `account, `accountAt, `passed, `OnlyChanges, `refused, `AtLeast, `Exactly]
+    `after, `calls, `account, `accountAt, `passed, `OnlyChanges, `Distinct, `refused, `AtLeast, `Exactly]
 
 @[command_elab svmCall] def elabSvmCall : CommandElab := fun stx => do
   let `(svmCall| svm_call $name:ident $binders* accounts $decl:ident entry $entry:term opcode $op:term

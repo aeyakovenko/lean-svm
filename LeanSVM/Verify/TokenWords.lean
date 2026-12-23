@@ -3,8 +3,8 @@ import LeanSVM.Verify.World
 /-!
 # Words for what happened to a token account (`lean-svm#206`)
 
-For promises about token transfers and burns: which bytes of an account changed, and what a transfer or a burn of an
-amount did. Accounts are read on the chain before and after, so no word here speaks of memory.
+For promises about token transfers, burns and mints: which bytes of an account changed, and what a transfer, a burn or
+a mint of an amount did. Accounts are read on the chain before and after, so no word here speaks of memory.
 -/
 set_option autoImplicit false
 
@@ -72,6 +72,22 @@ structure Burned (c c' : Chain) (mint src auth : Pubkey) (amount : UInt64) : Pro
   /-- Of the mint only the supply changes. -/
   mintBytes : OnlyBytes 36 44 (c.acctOrEmpty mint) (c'.acctOrEmpty mint)
   lamports : (c'.acctOrEmpty src).lamports = (c.acctOrEmpty src).lamports ∧
+    (c'.acctOrEmpty mint).lamports = (c.acctOrEmpty mint).lamports
+
+/-- What a mint of `amount` new tokens of `mint` into `dst`, signed by the mint authority `auth`, did from `c` to
+`c'`. -/
+structure Minted (c c' : Chain) (mint dst auth : Pubkey) (amount : UInt64) : Prop where
+  destination : IsTokenAccount c mint dst
+  mintAccount : (c.acctOrEmpty mint).owner = splTokenProgId ∧ (c.acctOrEmpty mint).data.size = 82
+  /-- `auth` is the mint's authority. -/
+  allowed : byteArrayReadU32 (c.acctOrEmpty mint).data 0 = 1 ∧
+    byteArrayReadPubkey (c.acctOrEmpty mint).data 4 = auth
+  arrived : (c'.acctOrEmpty dst).splAmount.toNat = (c.acctOrEmpty dst).splAmount.toNat + amount.toNat
+  supply : (c'.acctOrEmpty mint).splSupply.toNat = (c.acctOrEmpty mint).splSupply.toNat + amount.toNat
+  destinationBytes : OnlyBalance (c.acctOrEmpty dst) (c'.acctOrEmpty dst)
+  /-- Of the mint only the supply changes. -/
+  mintBytes : OnlyBytes 36 44 (c.acctOrEmpty mint) (c'.acctOrEmpty mint)
+  lamports : (c'.acctOrEmpty dst).lamports = (c.acctOrEmpty dst).lamports ∧
     (c'.acctOrEmpty mint).lamports = (c.acctOrEmpty mint).lamports
 
 end LeanSVM.Verify

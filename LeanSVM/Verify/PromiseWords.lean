@@ -163,6 +163,9 @@ def passed {R : Type} (read : ByteArray → R) : List (AttemptAccount R) :=
 lamports are removed. So it holds in `after` too. -/
 def OnlyChanges (keys : List Pubkey) : Prop := ∀ k, k ∉ keys → d.committed.acctOrEmpty k = d.c.acctOrEmpty k
 
+/-- No account is passed twice. A program that refuses repeated accounts says so with this in its conditions. -/
+def Distinct : Prop := (d.metas.map (·.key)).Nodup
+
 /-- A refused call changes nothing. This is how `after` is defined, after what the Solana runtime does: it says
 nothing about the program. -/
 theorem refused (no : ¬ d.ok) : d.after = d.c := by
