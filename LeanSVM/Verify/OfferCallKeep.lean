@@ -4,7 +4,6 @@ import LeanSVM.Verify.OfferCallFrame
 # What a write leaves as it was (for the parts of the proof about `OfferCall`)
 
 `Fixed.keep`: `Fixed` survives every write into the data of accounts and into the changing words of the frame.
-`Placed` says where the things lie that `Fixed` reads through pointers: in no account's data.
 -/
 set_option autoImplicit false
 namespace LeanSVM.Verify.OfferCall.Rep
@@ -66,12 +65,6 @@ theorem mark_iff (acc : AccountView) (err : UInt64) (dup : Bool) (s : SvmState) 
 def Clear (p : Ptr) (k : Nat) : Prop :=
   p.toNat + k < 2 ^ 64 ∧ ∀ y : Ptr, inSpanNat p k y → STACK_MEM_HI.toNat ≤ y.toNat ∧ ¬ DataRegion C.b y
 
-/-- Where the things lie that `Fixed` reads through pointers. -/
-structure Placed (s : SvmState) : Prop where
-  ix : Clear C C.ixPtr C.x.ix.size
-  pid : Clear C C.pidPtr 32
-  refs : ∀ j, j < h.reads.backRefs.length → Clear C (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))) 32
-
 /-- The words of the frame that the set-up writes and nothing changes later. -/
 def Settled (y : Ptr) : Prop :=
   (C.run.toNat ≤ y.toNat ∧ y.toNat < C.run.toNat + 24) ∨
@@ -86,6 +79,7 @@ structure Keeps (s s' : SvmState) : Prop where
 
 variable {h C} {room : Nat}
 
+omit [InMemory α] [InMemory σ] [InMemory γ] in
 theorem Fixed.top (F : Fixed h C room s) : C.run.toNat + zeroAt h + lr ≤ STACK_MEM_HI.toNat ∧ 384 ≤ zeroAt h := by
   have := F.onStack
   unfold stackSize at this
@@ -95,6 +89,7 @@ theorem Fixed.top (F : Fixed h C room s) : C.run.toNat + zeroAt h + lr ≤ STACK
 
 theorem stack_small : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
 
+omit [InMemory α] [InMemory σ] [InMemory γ] in
 /-- An address in the frame. -/
 theorem Fixed.at_ (F : Fixed h C room s) (k : Nat) (lt : k ≤ 384) :
     (C.run + UInt64.ofNat k).toNat = C.run.toNat + k := by
@@ -102,9 +97,11 @@ theorem Fixed.at_ (F : Fixed h C room s) (k : Nat) (lt : k ≤ 384) :
   have := stack_small
   exact u64_add_ofNat_toNat_noWrap (by omega)
 
+omit [InMemory α] [InMemory σ] [InMemory γ] in
 theorem Keeps.clear (K : Keeps h C s s') {k : Nat} (clear : Clear C p k) : Same s s' p k :=
   fun y at_ => K.above y (clear.2 y at_).1 (clear.2 y at_).2
 
+omit [InMemory α] [InMemory σ] [InMemory γ] in
 theorem Keeps.word (K : Keeps h C s s') (F : Fixed h C room s) (k : Nat)
     (which : k + 8 ≤ 24 ∨ k = 40 ∨ (64 ≤ k ∧ k + 8 ≤ 96)) :
     s'.readU64 (C.run + UInt64.ofNat k) = s.readU64 (C.run + UInt64.ofNat k) := by
@@ -116,6 +113,7 @@ theorem Keeps.word (K : Keeps h C s s') (F : Fixed h C room s) (k : Nat)
   unfold Settled
   omega
 
+omit [InMemory α] [InMemory σ] [InMemory γ] in
 /-- The record of a passed account that is no duplicate, before its data. -/
 theorem Fixed.header (F : Fixed h C room s) {q : Nat} (lt : q < C.x.rest.length) (once : C.x.rest[q].dup = false) :
     Clear C (C.b.slotPtr (n + q)) 88 := by
@@ -123,18 +121,29 @@ theorem Fixed.header (F : Fixed h C room s) {q : Nat} (lt : q < C.x.rest.length)
   have span := header_span (b := C.b) full
   refine ⟨span.2, fun y at_ => ⟨Nat.le_trans span.1 at_.1, header_apart (b := C.b) full y at_.1 at_.2⟩⟩
 
-theorem Placed.keep (P : Placed h C s) (F : Fixed h C room s) (few : h.reads.backRefs.length ≤ 4)
-    (K : Keeps h C s s') : Placed h C s' :=
-  ⟨P.ix, P.pid, fun j lt => by rw [K.word F _ (by omega)]; exact P.refs j lt⟩
+omit [InMemory α] [InMemory σ] [InMemory γ] in
+/-- The record of a declared account, before its data. -/
+theorem Fixed.declHeader (F : Fixed h C room s) (a : Fin n) : Clear C (C.b.slotPtr (C.decl a)) 88 := by
+  have full := F.static.declFull a
+  have span := header_span (b := C.b) full
+  exact ⟨span.2, fun y at_ => ⟨Nat.le_trans span.1 at_.1, header_apart (b := C.b) full y at_.1 at_.2⟩⟩
 
+/-- A key lies in its record. -/
+theorem Clear.key (clear : Clear C p 88) : Clear C (AccountView.keyPtr p) 32 := by
+  have at8 : (AccountView.keyPtr p).toNat = p.toNat + 8 :=
+    u64_add_toNat_noWrap (Nat.lt_of_le_of_lt
+      (Nat.add_le_add_left (show (8 : UInt64).toNat ≤ 88 by decide) _) clear.1)
+  have := clear.1
+  refine ⟨by omega, fun y at_ => clear.2 y ?_⟩
+  unfold inSpanNat at at_ ⊢
+  omega
+
+omit [InMemory α] [InMemory σ] [InMemory γ] in
 /-- `Fixed` survives writes into account data and into the changing words of the frame. A duplicate has no header
 of its own to look at, so its marker is a premise. -/
-theorem Fixed.keep (F : Fixed h C room s) (few : h.reads.backRefs.length ≤ 4) (P : Placed h C s) (K : Keeps h C s s')
+theorem Fixed.keep (F : Fixed h C room s) (few : h.reads.backRefs.length ≤ 4) (K : Keeps h C s s')
     (dups : ∀ q (lt : q < C.x.rest.length), C.x.rest[q].dup = true →
-      s'.mem (C.b.slotPtr (n + q)) = s.mem (C.b.slotPtr (n + q)))
-    (keys : ∀ q (lt : q < C.x.rest.length), C.x.rest[q].dup = true →
-      readPubkey s' (AccountView.keyPtr (C.b.slotPtr (n + q))) =
-        readPubkey s (AccountView.keyPtr (C.b.slotPtr (n + q)))) :
+      s'.mem (C.b.slotPtr (n + q)) = s.mem (C.b.slotPtr (n + q))) :
     Fixed h C room s' := by
   have top := F.top
   have small := stack_small
@@ -144,19 +153,8 @@ theorem Fixed.keep (F : Fixed h C room s) (few : h.reads.backRefs.length ≤ 4) 
     cases once : C.x.rest[q].dup with
     | true => exact dups q lt once
     | false => exact K.clear (F.header lt once) _ ⟨Nat.le_refl _, by omega⟩
-  refine ⟨F.onStack, F.passed, ?_, F.sized, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, F.ixRoom⟩
-  · intro q lt
-    refine Eq.trans ?_ (F.keys q lt)
-    cases once : C.x.rest[q].dup with
-    | true => exact keys q lt once
-    | false =>
-      have clear := F.header lt once
-      have at8 : (AccountView.keyPtr (C.b.slotPtr (n + q))).toNat = (C.b.slotPtr (n + q)).toNat + 8 :=
-        u64_add_toNat_noWrap (Nat.lt_of_le_of_lt
-          (Nat.add_le_add_left (show (8 : UInt64).toNat ≤ 88 by decide) _) clear.1)
-      refine Same.pubkey (fun y at_ => K.clear clear y ?_) (by have := clear.1; omega)
-      unfold inSpanNat at at_ ⊢
-      omega
+  refine ⟨F.onStack, F.passed, fun q lt once => ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, F.static, ?_, ?_, F.ixRoom⟩
+  · exact ((K.clear (F.header lt once).key).pubkey (Nat.le_of_lt (F.header lt once).key.1)).trans (F.keys q lt once)
   · intro q lt err
     refine (mark_iff ..).mpr ?_
     rw [marker q lt]
@@ -180,8 +178,11 @@ theorem Fixed.keep (F : Fixed h C room s) (few : h.reads.backRefs.length ≤ 4) 
   · exact (K.word F 16 (by omega)).trans F.count
   · exact (K.word F 40 (by omega)).trans F.ixWord
   · intro j lt
-    rw [K.word F _ (by omega), (K.clear (P.refs j lt)).pubkey (Nat.le_of_lt (P.refs j lt).1)]
-    exact F.refs j lt
+    rw [K.word F _ (by omega)]
+    exact F.pointers j lt
+  · intro a
+    have clear := (F.declHeader a).key
+    exact ((K.clear clear).pubkey (Nat.le_of_lt clear.1)).trans (F.declKeys a)
   · refine Eq.trans (Same.bytes (fun y at_ => K.settled y ?_) ?_) F.zero
     · have start : (C.run + UInt64.ofNat (zeroAt h)).toNat = C.run.toNat + zeroAt h :=
         u64_add_ofNat_toNat_noWrap (by omega)
@@ -190,8 +191,10 @@ theorem Fixed.keep (F : Fixed h C room s) (few : h.reads.backRefs.length ≤ 4) 
       omega
     · rw [u64_add_ofNat_toNat_noWrap (by omega)]
       omega
-  · exact (K.clear P.ix).window F.ix
-  · exact ((K.clear P.pid).pubkey (Nat.le_of_lt P.pid.1)).trans F.pid
+  · have clear : Clear C C.ixPtr C.x.ix.size := ⟨F.static.ixFit, F.static.ixClear⟩
+    exact (K.clear clear).window F.ix
+  · have clear : Clear C C.pidPtr 32 := ⟨F.static.pidFit, F.static.pidClear⟩
+    exact ((K.clear clear).pubkey (Nat.le_of_lt clear.1)).trans F.pid
 
 /-! ## Writes into one account, and the state in the frame -/
 
@@ -203,6 +206,7 @@ structure Wrote (σ : Type) [InMemory σ] (C : Ctx n c ms sg ix pid) (j : Fin ms
 
 variable {j : Fin ms.length}
 
+omit [InMemory α] [InMemory γ] in
 theorem Fixed.inState (F : Fixed h C room s) (few : InMemory.bytes σ ≤ 96) {y : Ptr}
     (at_ : inSpanNat (C.run + 192) (InMemory.bytes σ) y) :
     C.run.toNat + 192 ≤ y.toNat ∧ y.toNat < C.run.toNat + 288 := by
@@ -210,6 +214,7 @@ theorem Fixed.inState (F : Fixed h C room s) (few : InMemory.bytes σ ≤ 96) {y
   unfold inSpanNat at at_
   omega
 
+omit [InMemory α] [InMemory γ] in
 /-- What lies in the frame outside the state stays. -/
 theorem Wrote.frame (W : Wrote σ C j s s') (F : Fixed h C room s) (few : InMemory.bytes σ ≤ 96)
     (full : C.b.nonDup j = true) {y : Ptr} (low : y.toNat < STACK_MEM_HI.toNat)
@@ -221,6 +226,7 @@ theorem Wrote.frame (W : Wrote σ C j s s') (F : Fixed h C room s) (few : InMemo
   · have := F.inState few at_
     omega
 
+omit [InMemory α] [InMemory γ] in
 theorem Wrote.keeps (W : Wrote σ C j s s') (F : Fixed h C room s) (few : InMemory.bytes σ ≤ 96)
     (full : C.b.nonDup j = true) : Keeps h C s s' := by
   have top := F.top
@@ -232,6 +238,7 @@ theorem Wrote.keeps (W : Wrote σ C j s s') (F : Fixed h C room s) (few : InMemo
   · have := F.inState few at_
     omega
 
+omit [InMemory α] [InMemory γ] in
 /-- Another account's data stays, also what a call added to it. -/
 theorem Wrote.other (W : Wrote σ C j s s') (F : Fixed h C room s) (few : InMemory.bytes σ ≤ 96)
     (full : C.b.nonDup j = true) {i : Fin ms.length} (ne : i ≠ j) (full' : C.b.nonDup i = true) {T : ByteArray}
@@ -262,18 +269,6 @@ theorem Wrote.other (W : Wrote σ C j s s') (F : Fixed h C room s) (few : InMemo
 
 /-! ## `Rep` after a write into a table -/
 
-/-- What the checks before the call give for the loops after it: no market is passed twice, both tables are as long
-as their constants say, and the call added no more to the answers' account than Solana allows. -/
-structure Ready (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ) (C : Ctx n c ms sg ix pid)
-    (y : Query.Inputs (Fin n)) : Prop where
-  alone : ∀ e ∈ C.x.rest, e.dup = false
-  taker : OfferCall.Inside h.reads.taker (C.x.acct h.reads.taker.acc).data ∧
-    (C.x.acct h.reads.taker.acc).data.size = (C.b.acct (C.decl h.reads.taker.acc)).data.size
-  maker : OfferCall.Inside h.reads.maker (C.x.acct h.reads.maker.acc).data ∧
-    (C.x.acct h.reads.maker.acc).data.size = (C.b.acct (C.decl h.reads.maker.acc)).data.size
-  answers : C.b.nonDup (C.decl h.asks.answers) = true ∧
-    (y.acct h.asks.answers).data.size ≤ (C.b.acct (C.decl h.asks.answers)).data.size + 10240
-
 variable {y : Query.Inputs (Fin n)} {base : SvmState} {a : α} {g : γ} {d d' : Done σ}
 
 theorem Ctx.decl_ne {a a' : Fin n} (ne : a ≠ a') : C.decl a ≠ C.decl a' :=
@@ -283,13 +278,13 @@ theorem Ctx.passed_ne (a : Fin n) (q : Nat) (lt : q < C.x.rest.length) : C.passe
   have : n + q = a.val := congrArg Fin.val e
   omega
 
-theorem Rep.wrote (R : Rep h C room y base s a g d) (F : Fits h room) (G : Ready h C y) (P : Placed h C s)
+theorem Rep.wrote (R : Rep h C room y base s a g d) (F : Fits h room)
     (W : Wrote σ C j s s') (which : j = C.decl h.reads.taker.acc ∨ j = C.decl h.reads.maker.acc)
     (markets : d'.markets = d.markets) (used : d'.used = d.used)
     (state : InMemory.read s' (C.run + 192) = d'.state)
     (taker : Holds C s' (C.decl h.reads.taker.acc) d'.taker) (maker : Holds C s' (C.decl h.reads.maker.acc) d'.maker)
     (sizes : d'.taker.size = d.taker.size ∧ d'.maker.size = d.maker.size) :
-    Rep h C room y base s' a g d' ∧ Placed h C s' := by
+    Rep h C room y base s' a g d' := by
   have fixed := R.fixed
   have top := fixed.top
   have small := stack_small
@@ -298,7 +293,7 @@ theorem Rep.wrote (R : Rep h C room y base s a g d) (F : Fits h room) (G : Ready
     · exact R.taker.1
     · exact R.maker.1
   have once (q : Nat) (lt : q < C.x.rest.length) : ¬ C.x.rest[q].dup = true := by
-    rw [G.alone _ (List.getElem_mem lt)]
+    rw [R.full q lt]
     exact Bool.false_ne_true
   have keeps := W.keeps fixed F.state full
   -- a value in the frame outside the state
@@ -316,9 +311,9 @@ theorem Rep.wrote (R : Rep h C room y base s a g d) (F : Fits h room) (G : Ready
     rcases which with rfl | rfl
     · exact Ctx.decl_ne one
     · exact Ctx.decl_ne two
-  refine ⟨⟨?_, ?_, used ▸ R.few, ?_, state, ?_, taker, maker, ?_, fun q lt single => ?_, fun e mem => ?_, ?_, ?_⟩,
-    P.keep fixed F.backRefs keeps⟩
-  · exact fixed.keep F.backRefs P keeps (fun q lt dup => absurd dup (once q lt)) fun q lt dup => absurd dup (once q lt)
+  refine ⟨?_, R.full, R.nodup, R.sized, R.answerGrown, ?_, used ▸ R.few, ?_, state, ?_, taker, maker, ?_,
+    fun q lt single => ?_, fun e mem => ?_, ?_, ?_⟩
+  · exact fixed.keep F.backRefs keeps (fun q lt dup => absurd dup (once q lt))
   · have := value 32 8 (by omega)
     exact (this.1.word (Nat.le_of_lt this.2)).trans (used ▸ R.used)
   · have := value 96 (InMemory.bytes α) (by have := F.read; omega)
@@ -333,11 +328,11 @@ theorem Rep.wrote (R : Rep h C room y base s a g d) (F : Fits h room) (G : Ready
     · rcases which with rfl | rfl
       · exact Ctx.passed_ne _ q lt
       · exact Ctx.passed_ne _ q lt
-    · rw [(R.kept _ (List.getElem_mem lt)).1, there.2.1]
+    · rw [(R.kept _ (List.getElem_mem lt)).1, there.2]
       omega
   · rw [now]
     exact R.kept e mem
-  · exact W.other fixed F.state full (other _ (Ne.symm F.tables.2.1) (Ne.symm F.tables.2.2)) G.answers.1 G.answers.2
+  · exact W.other fixed F.state full (other _ (Ne.symm F.tables.2.1) (Ne.symm F.tables.2.2)) (fixed.static.declFull _) R.answerGrown
       R.records
   · refine ⟨by rw [W.same, R.only.same], fun y high far => (W.mem y (fun at_ => ?_) fun at_ => ?_).trans
       (R.only.mem y high far)⟩

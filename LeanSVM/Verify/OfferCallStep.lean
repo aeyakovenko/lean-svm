@@ -175,13 +175,13 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
   have fixed := rep.fixed
   have full := rep.full
   have nodup := rep.nodup
-  obtain ⟨declFull, declAcct, takerRoom0, makerRoom0, ixClear, pidClear, pidFit⟩ := fixed.static
+  obtain ⟨-, -, declFull, declAcct, takerRoom0, makerRoom0, ixClear, pidClear, pidFit, -, -, -⟩ := fixed.static
   have refIs : ∀ j (lt : j < h.reads.backRefs.length),
       (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))).toNat + 32 < 2 ^ 64 ∧
         ∀ x, inSpanNat (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))) 32 x →
           STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x := by
     intro j jlt
-    rw [fixed.refPtrs j jlt]
+    rw [fixed.pointers j jlt]
     obtain ⟨fit, inside⟩ := key_span C (declFull h.reads.backRefs[j].2)
     exact ⟨fit, fun x hx => header_clear C (declFull _) (inside x hx)⟩
   have refFit := fun j jlt => (refIs j jlt).1
@@ -603,21 +603,20 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → σ → γ → L → A → �
     have held := now.held
     rwa [size] at held
   have fixed8 : Fixed h C room s8 := by
-    refine ⟨fixed.onStack, fixed.passed, fun p plt _ => keysKept p plt, markKept, nextKept, ?_, ?_, ?_, ?_, ?_, zeroKept,
-      ?_, fixed.static, ?_, ?_, fixed.ixRoom⟩
+    refine ⟨fixed.onStack, fixed.passed, fun p plt _ => keysKept p plt, markKept, nextKept, ?_, ?_, ?_, ?_, ?_, ?_, zeroKept,
+      fixed.static, ?_, ?_, fixed.ixRoom⟩
     · exact (wordKept 0 (by omega)).trans fixed.pidWord
     · exact (wordKept 8 (by omega)).trans fixed.answers
     · exact (wordKept 16 (by omega)).trans fixed.count
     · exact (wordKept 40 (by omega)).trans fixed.ixWord
     · intro q qlt
       have few := fits.backRefs
-      rw [wordKept (64 + 8 * q) (by omega)]
-      refine (pubkey_same (refFit q qlt) fun x hx => ?_).trans (fixed.refs q qlt)
-      obtain ⟨high, no⟩ := refClear q qlt x hx
+      exact (wordKept (64 + 8 * q) (by omega)).trans (fixed.pointers q qlt)
+    · intro q
+      obtain ⟨fit, inside⟩ := key_span C (declFull q)
+      refine (pubkey_same fit fun x hx => ?_).trans (fixed.declKeys q)
+      obtain ⟨high, no⟩ := header_clear C (declFull q) (inside x hx)
       exact outside x high no
-    · intro q qlt
-      have few := fits.backRefs
-      exact (wordKept (64 + 8 * q) (by omega)).trans (fixed.refPtrs q qlt)
     · exact window_same fixed.ix fun x hx => outside x (ixClear x hx).1 (ixClear x hx).2
     · exact (pubkey_same pidFit fun x hx => outside x (pidClear x hx).1 (pidClear x hx).2).trans fixed.pid
   -- the three accounts written

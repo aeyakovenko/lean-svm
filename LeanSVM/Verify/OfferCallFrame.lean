@@ -131,6 +131,9 @@ def Holds (s : SvmState) (j : Fin ms.length) (d : ByteArray) : Prop :=
 
 /-- What the checks before the loops establish and no memory is needed for. -/
 structure Static : Prop where
+  -- the slots are those of the transaction, and the passed accounts are all after the first `n`
+  canonical : ∃ bounds : AgaveTxBounds c ms sg ix, C.b = HandlerContract.canonical bounds pid
+  rest : C.x.rest = trailingEntries c ms sg n
   declFull : ∀ a : Fin n, C.b.nonDup (C.decl a) = true
   declAcct : ∀ a : Fin n, C.x.acct a = C.b.acct (C.decl a)
   takerRoom : OfferCall.Inside h.reads.taker (C.x.acct h.reads.taker.acc).data
@@ -139,6 +142,9 @@ structure Static : Prop where
   ixClear : ∀ x, inSpanNat C.ixPtr C.x.ix.size x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x
   pidClear : ∀ x, inSpanNat C.pidPtr 32 x → STACK_MEM_HI.toNat ≤ x.toNat ∧ ¬ PassedWalk.DataRegion C.b x
   pidFit : C.pidPtr.toNat + 32 < 2 ^ 64
+  ixFit : C.ixPtr.toNat + C.x.ix.size < 2 ^ 64
+  ixHigh : STACK_MEM_HI.toNat ≤ C.ixPtr.toNat
+  pidHigh : STACK_MEM_HI.toNat ≤ C.pidPtr.toNat
 
 /-- Facts that no piece between the set-up and the end changes. -/
 structure Fixed (room : Nat) (s : SvmState) : Prop where
@@ -158,16 +164,22 @@ structure Fixed (room : Nat) (s : SvmState) : Prop where
   answers : s.readU64 (C.run + 8) = C.b.dataPtr (C.decl h.asks.answers)
   count : s.readU64 (C.run + 16) = UInt64.ofNat C.x.rest.length
   ixWord : s.readU64 (C.run + 40) = C.ixPtr
-  refs : ∀ j (lt : j < h.reads.backRefs.length),
-    readPubkey s (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))) = C.x.key h.reads.backRefs[j].2
-  zero : readByteArray s (C.run + UInt64.ofNat (zeroAt h)) lr = zeros lr
-  refPtrs : ∀ j (lt : j < h.reads.backRefs.length),
+  pointers : ∀ j (lt : j < h.reads.backRefs.length),
     s.readU64 (C.run + UInt64.ofNat (64 + 8 * j)) = AccountView.keyPtr (C.b.slotPtr (C.decl h.reads.backRefs[j].2))
+  declKeys : ∀ a : Fin n, readPubkey s (AccountView.keyPtr (C.b.slotPtr (C.decl a))) = C.x.key a
+  zero : readByteArray s (C.run + UInt64.ofNat (zeroAt h)) lr = zeros lr
   static : Static h C
   -- outside the accounts' data
   ix : Window s C.ixPtr C.x.ix
   pid : readPubkey s C.pidPtr = C.x.pid
   ixRoom : h.reads.legFirst + C.x.rest.length * ll ≤ C.x.ix.size
+
+omit [InMemory α] [InMemory σ] [InMemory γ] in
+/-- The keys that `pointers` point at. -/
+theorem Fixed.refs {room : Nat} {s : SvmState} (f : Fixed h C room s) (j : Nat) (lt : j < h.reads.backRefs.length) :
+    readPubkey s (s.readU64 (C.run + UInt64.ofNat (64 + 8 * j))) = C.x.key h.reads.backRefs[j].2 := by
+  rw [f.pointers j lt]
+  exact f.declKeys _
 
 /-- The places of the offers: those written hold their words, the others are still zero. -/
 def Offers (s : SvmState) (offers : List LeanSVM.Writes) : Prop :=
@@ -201,6 +213,7 @@ structure AskRep (room : Nat) (base s : SvmState) (a : Ask α σ) : Prop where
   lastId : s.readU64 (C.run + 24) = a.lastId
   used : s.readU64 (C.run + 32) = UInt64.ofNat a.asked.offers.length
   few : a.asked.offers.length ≤ maxOffers
+  placed : ∀ w ∈ a.asked.offers, Inside w h.asks.offerSize
   foundT : s.readU64 (C.run + 48) = UInt64.ofNat a.foundT
   foundM : s.readU64 (C.run + 56) = UInt64.ofNat a.foundM
   read : InMemory.read s (C.run + 96) = a.asked.read
