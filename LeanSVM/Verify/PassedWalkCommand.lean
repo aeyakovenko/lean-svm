@@ -45,7 +45,7 @@ theorem fits_put {size : Nat} {off v : UInt64} {next : LeanSVM.Writes} (h : off.
 
 /-- The definitions an entry has to unfold: all that `root` reaches and that the user or this library wrote.
     Other modules of `LeanSVM` are not looked into, except the one that declares `root` (a fixture). -/
-private partial def reached (env : Environment) (root : Name) : Array Name :=
+partial def reached (env : Environment) (root : Name) : Array Name :=
   go #[root] {} #[]
 where
   core (n : Name) : Bool :=

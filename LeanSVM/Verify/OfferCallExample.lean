@@ -28,13 +28,19 @@ def holdings (account : Fin 5) : Table 5 :=
 structure Read where
   (cash quoterCash seq : UInt64)
 
+structure Asset where
+  (id most : UInt64)
+
+structure Cash where
+  (user quoter : UInt64)
+
 def reads : Reads 5 0 56 16 8 Read UInt64 UInt64 UInt64 where
   specs := [(0, { writable := true, owner := .program, minSize := 488 }),
             (1, { writable := true, owner := .program, minSize := 488 }),
-            (3, { writable := true, minSize := 72 }),
-            (4, { signer := true })]
+            (3, { writable := true, minSize := 72 })]
   distinct := [(0, 1)]
   read := do
+    Query.check (← Query.signer 4) Err.missingRequiredSignature   -- not as a spec: that does not certify here
     Query.check (← Query.same (.field 0 8) (.account 4)) Err.illegalOwner
     Query.check (← Query.same (.field 1 8) (.account 3)) Err.invalidAccountData
     Query.check (← Query.same (.owner 3) (.account 2)) Err.illegalOwner
@@ -42,7 +48,7 @@ def reads : Reads 5 0 56 16 8 Read UInt64 UInt64 UInt64 where
   market := { owner := .program, writable := true, minSize := 16 }
   taker := holdings 0
   maker := holdings 1
-  row := View.u64 8              -- the most that one order may buy
+  row := View.u64 8    -- the asset's id and the most one order may buy
   position := View.u64 48        -- units
   legFirst := 0
   leg := View.u64 0              -- units to buy
@@ -52,14 +58,14 @@ def reads : Reads 5 0 56 16 8 Read UInt64 UInt64 UInt64 where
 
 def asks : Asks 5 0 8 Read UInt64 UInt64 UInt64 UInt64 Unit UInt64 (UInt64 × UInt64) where
   start _ _ := 0                                  -- carried: what the user has to pay so far
-  look spent _ units most _ _ := do
-    Scalar.require (units ≤ most) Err.invalidArgument
+  look spent _ units asset _ _ := do
+    Scalar.require (units ≤ asset) Err.invalidArgument
     return spent
-  offer _ units _ _ _ := Scalar.pure (units, 0)
-  offerWords o := .put 0 o.1 .nil
+  offer _ units asset _ _ := Scalar.pure (asset, units)
+  offerWords o := .put 0 o.1 <| .put 8 o.2 .nil
   headSize := 16
-  offerSize := 8
-  head a _ count := .put 0 (UInt64.ofNat count) <| .put 8 (a.seq + 1) .nil
+  offerSize := 16
+  head a _ count := .put 0 count <| .put 8 (a.seq + 1) .nil
   program := 2
   accounts := [(3, true)]
   answerSpecs := [(3, { writable := true, minSize := 72 })]
@@ -83,26 +89,15 @@ def perAsset : PerAnswer Read UInt64 UInt64 UInt64 UInt64 Unit UInt64 Bought whe
   takerWords b := .put 48 b.userUnits .nil
   makerWords b := .put 48 b.quoterUnits .nil
 
-/-- There is nothing to top up: the units and what is carried go through unchanged. -/
-structure Kept where
-  (units spent : UInt64)
-
-def atEnd : AtEnd Read UInt64 Unit UInt64 Kept where
-  settle spent a _ := do
+def atEnd : AtEnd Read UInt64 Unit UInt64 Unit Cash where
+  check spent a _ _ _ := do      -- the user can pay
     Scalar.require (spent ≤ a.cash) Err.insufficientFunds
-    return spent
-  topUp _ spent units := Scalar.pure ⟨units, spent⟩
-  topNext k := k.spent
-  topWords k := .put 48 k.units .nil
-  empty k := k.units == 0        -- a sold out record is freed
-  takerSums := []
-  makerSums := []
-  finish spent a _ _ _ := do      -- the user pays the quoter
-    let quoterCash ← checkedAdd a.quoterCash spent
-    return (.put 0 (a.cash - spent) .nil, .put 0 quoterCash .nil)
+    return ⟨a.cash - spent, ← checkedAdd a.quoterCash spent⟩
+  takerHead c := .put 0 c.user .nil
+  makerHead c := .put 0 c.quoter .nil
 
 def basket : OfferCall 5 0 8 56 16 8 Read UInt64 UInt64 UInt64 UInt64 Unit UInt64 (UInt64 × UInt64)
-    Bought Kept :=
+    Bought Unit Cash :=
   ⟨reads, asks, perAsset, atEnd⟩
 
 end LeanSVM.Verify.OfferCall.Example

@@ -13,12 +13,12 @@ of positions, the taker's and the maker's: one record per market, found by the m
 
 1. READ. The declared checks and `read`. Every market is checked and `look`ed at. For a market whose leg of the
    instruction data has a size that is not 0 (a *traded* market), an offer is computed. Nothing is written.
-2. ASK. One call. Its data is a head, then 8 offer places; unused places are zero.
+2. ASK. One call. Its data is a head, then the offers, at most 8.
 3. PER ANSWER. For each traded market, in order, with answer record `j` for the `j`-th traded one: `step` computes the
    new market and both positions. A position that does not exist yet takes the first free record.
    With `takerAll` / `makerAll`, every used record of that table must belong to a passed market.
-4. AT THE END. `settle`; then `topUp` for both positions of every traded market; then `finish` checks and writes the
-   two table accounts. A record that `topUp` calls empty becomes all zeros.
+4. AT THE END. `settle`; then `topUp` for both positions of every traded market; then `check`, and the two table
+   headers are written. A record that `topUp` calls empty becomes all zeros.
 
 Every position is read with the same view, also one that does not exist: then the view reads zeros.
 
@@ -48,10 +48,8 @@ structure Reads (n : Nat) (len : UInt64) (lr lm ll : Nat) (α M P L : Type) wher
   size : L → UInt64                        -- 0: the market is only looked at
   takerAll : Bool := true                  -- every used record of the table must be of a passed market
   makerAll : Bool := true
-  errCount : UInt64 := Err.invalidArgument
-  errOrder : UInt64 := Err.invalidArgument
-  errKey : UInt64 := Err.invalidArgument
-  errFull : UInt64 := Err.invalidArgument  -- a table has no free record
+  max : Nat := 8                           -- markets passed in one instruction, at most 16
+  err : UInt64 := Err.invalidArgument      -- wrong count, order or key, or no free record
 
 /-- What is asked. `σ` is what is carried from market to market (in the compiled form, at most 12 words). -/
 structure Asks (n : Nat) (len : UInt64) (la : Nat) (α M P L A γ σ o : Type) where
@@ -61,7 +59,7 @@ structure Asks (n : Nat) (len : UInt64) (la : Nat) (α M P L A γ σ o : Type) w
   offerWords : o → LeanSVM.Writes           -- offsets in the offer place
   headSize : Nat
   offerSize : Nat
-  head : α → UInt64 → Nat → LeanSVM.Writes  -- from the slot and the number of offers
+  head : α → UInt64 → UInt64 → LeanSVM.Writes  -- from the slot and the number of offers
   program : Fin n                           -- the quoter; the call is not signed by this program
   accounts : List (Fin n × Bool)            -- passed to it, with `writable`
   answerSpecs : List (Fin n × AccountSpec (Fin n))  -- checked again after the call
@@ -78,29 +76,35 @@ structure PerAnswer (α M P L A γ σ ρ : Type) where
   takerWords : ρ → LeanSVM.Writes
   makerWords : ρ → LeanSVM.Writes
 
-/-- What is checked and written at the end. -/
-structure AtEnd (α P γ σ τ : Type) where
-  settle : σ → α → γ → Scalar σ
-  topUp : Bool → σ → P → Scalar τ          -- `true` for the maker's position
-  topNext : τ → σ
-  topWords : τ → LeanSVM.Writes             -- offsets in the record
-  empty : τ → Bool                          -- the record becomes all zeros
-  takerSums : List Nat                      -- record offsets to add up over all records
-  makerSums : List Nat
-  finish : σ → α → γ → List UInt64 → List UInt64 → Scalar (LeanSVM.Writes × LeanSVM.Writes)  -- the two headers
+/-- A second look at each traded position after the last answer, for example to fill up a lock. -/
+structure TopUp (σ P τ : Type) where
+  compute : Bool → σ → P → Scalar τ        -- `true` for the maker's position
+  next : τ → σ
+  words : τ → LeanSVM.Writes                -- offsets in the record
+  empty : τ → Bool := fun _ => false        -- the record becomes all zeros
 
-structure OfferCall (n : Nat) (len : UInt64) (la lr lm ll : Nat) (α M P L A γ σ o ρ τ : Type) where
+/-- What is checked and written at the end. Only `check` and the header writes are needed. -/
+structure AtEnd (α P γ σ τ φ : Type) where
+  settle : σ → α → γ → Scalar σ := fun s _ _ => Scalar.pure s
+  topUp : Option (TopUp σ P τ) := none
+  takerSums : List Nat := []               -- record offsets to add up over all records
+  makerSums : List Nat := []
+  check : σ → α → γ → List UInt64 → List UInt64 → Scalar φ   -- the last argument lists are the sums
+  takerHead : φ → LeanSVM.Writes            -- offsets in the taker's table account
+  makerHead : φ → LeanSVM.Writes
+
+structure OfferCall (n : Nat) (len : UInt64) (la lr lm ll : Nat) (α M P L A γ σ o ρ τ φ : Type) where
   reads : Reads n len lr lm ll α M P L
   asks : Asks n len la α M P L A γ σ o
   perAnswer : PerAnswer α M P L A γ σ ρ
-  atEnd : AtEnd α P γ σ τ
+  atEnd : AtEnd α P γ σ τ φ
 
 /-- At most this many markets are traded in one call. -/
 def maxOffers : Nat := 8
 
 namespace OfferCall
-variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ : Type}
-  (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ)
+variable {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ φ : Type}
+  (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ)
 
 /-! ## The meaning: two folds over the markets, without pointers -/
 
@@ -116,7 +120,7 @@ def find (t : Table n) (d : ByteArray) (id : UInt64) (key : Pubkey) : Except UIn
       inUse t d j && byteArrayReadU64 d (recAt t j + t.id.toNat) == id with
   | none => .ok none
   | some j =>
-    if byteArrayReadPubkey d (recAt t j + t.key.toNat) == key then .ok (some j) else .error h.reads.errKey
+    if byteArrayReadPubkey d (recAt t j + t.key.toNat) == key then .ok (some j) else .error h.reads.err
 
 /-- The position as it is read: zeros if there is none. -/
 def positionAt (t : Table n) (d : ByteArray) (j : Option Nat) : P :=
@@ -162,26 +166,27 @@ def askOne (x : Query.Inputs (Fin n)) (b : Asked α σ) (p : TrailEntry × Nat) 
 def covered (x : Query.Inputs (Fin n)) (t : Table n) : Except UInt64 Unit := do
   let d := (x.acct t.acc).data
   let found ← x.rest.mapM fun e => h.find t d (h.idOf e) e.key
-  if found.countP Option.isSome != (List.range t.count.toNat).countP (inUse t d) then .error h.reads.errCount
+  if found.countP Option.isSome != (List.range t.count.toNat).countP (inUse t d) then .error h.reads.err
 
 /-- Everything before the call. -/
 def before (x : Query.Inputs (Fin n)) (slot : UInt64) : Except UInt64 (Asked α σ) := do
+  if h.reads.max < x.rest.length then .error h.reads.err
   if x.ix.size < h.reads.legFirst + x.rest.length * ll then .error Err.invalidInstructionData
   let a ← (guardedRead h.reads.specs Err.invalidAccountData h.reads.distinct h.reads.read).eval x
   x.rest.forM (h.admit x)
   let ids := x.rest.map h.idOf
   if !(ids.all (· != 0) && Decidable.decide (ids.Pairwise fun a b : UInt64 => a.toNat < b.toNat)) then
-    .error h.reads.errOrder
+    .error h.reads.err
   if h.reads.takerAll then h.covered x h.reads.taker
   if h.reads.makerAll then h.covered x h.reads.maker
   let b ← x.rest.zipIdx.foldlM (h.askOne x) ⟨a, [], h.asks.start a slot⟩
-  if maxOffers < b.offers.length then .error h.reads.errCount
+  if maxOffers < b.offers.length then .error h.reads.err
   return b
 
-/-- The data of the call: the head, then `maxOffers` places. -/
+/-- The data of the call: the head, then one place per offer. -/
 def callData (b : Asked α σ) (slot : UInt64) : ByteArray :=
-  let empty := zeros (h.asks.headSize + maxOffers * h.asks.offerSize)
-  let headed := put empty 0 (h.asks.head b.read slot b.offers.length)
+  let empty := zeros (h.asks.headSize + b.offers.length * h.asks.offerSize)
+  let headed := put empty 0 (h.asks.head b.read slot (UInt64.ofNat b.offers.length))
   b.offers.zipIdx.foldl (fun d p => put d (h.asks.headSize + p.2 * h.asks.offerSize) p.1) headed
 
 /-- The accounts of the call, as `(key, writable, signer)`. -/
@@ -202,7 +207,7 @@ def place (t : Table n) (d : ByteArray) (id : UInt64) (key : Pubkey) : Except UI
   | some j => return (j, d)
   | none =>
     match (List.range t.count.toNat).find? fun j => !inUse t d j with
-    | none => .error h.reads.errFull
+    | none => .error h.reads.err
     | some j =>
       let new := (List.range 4).foldl (fun d k => put d (recAt t j + t.key.toNat)
           (.put (UInt64.ofNat (8 * k)) (byteArrayReadU64 ⟨(pubkeyToBytes key).toArray⟩ (8 * k)) .nil)) d
@@ -226,22 +231,22 @@ def stepOne (x y : Query.Inputs (Fin n)) (a : α) (g : γ) (d : Done σ) (p : Tr
            used := d.used + 1, state := h.perAnswer.next v }
 
 /-- Top up one position and clear it if it is empty. -/
-def topOne (maker : Bool) (t : Table n) (d : ByteArray) (s : σ) (id : UInt64) (key : Pubkey) :
+def topOne (u : TopUp σ P τ) (maker : Bool) (t : Table n) (d : ByteArray) (s : σ) (id : UInt64) (key : Pubkey) :
     Except UInt64 (ByteArray × σ) := do
   match ← h.find t d id key with
   | none => return (d, s)
   | some j =>
-    let v ← (h.atEnd.topUp maker s (h.positionAt t d (some j))).eval
-    let d := put d (recAt t j) (h.atEnd.topWords v)
-    let d := if h.atEnd.empty v
-      then (List.range t.size.toNat).foldl (fun d k => d.set! (recAt t j + k) 0) d else d
-    return (d, h.atEnd.topNext v)
+    let v ← (u.compute maker s (h.positionAt t d (some j))).eval
+    let d := put d (recAt t j) (u.words v)
+    let d := if u.empty v then (List.range t.size.toNat).foldl (fun d k => d.set! (recAt t j + k) 0) d else d
+    return (d, u.next v)
 
-def topBoth (x : Query.Inputs (Fin n)) (d : Done σ) (p : TrailEntry × Nat) : Except UInt64 (Done σ) := do
+def topBoth (u : TopUp σ P τ) (x : Query.Inputs (Fin n)) (d : Done σ) (p : TrailEntry × Nat) :
+    Except UInt64 (Done σ) := do
   let (e, i) := p
   if !h.traded x i then return d
-  let (t, s) ← h.topOne false h.reads.taker d.taker d.state (h.idOf e) e.key
-  let (m, s) ← h.topOne true h.reads.maker d.maker s (h.idOf e) e.key
+  let (t, s) ← h.topOne u false h.reads.taker d.taker d.state (h.idOf e) e.key
+  let (m, s) ← h.topOne u true h.reads.maker d.maker s (h.idOf e) e.key
   return { d with taker := t, maker := m, state := s }
 
 def sumOf (t : Table n) (d : ByteArray) (off : Nat) : Except UInt64 UInt64 :=
@@ -254,11 +259,14 @@ def after (x y : Query.Inputs (Fin n)) (b : Asked α σ) (g : γ) : Except UInt6
   let tables : Done σ := ⟨(x.acct h.reads.taker.acc).data, (x.acct h.reads.maker.acc).data, [], 0, b.state⟩
   let d ← x.rest.zipIdx.foldlM (h.stepOne x y b.read g) tables
   let d := { d with state := ← (h.atEnd.settle d.state b.read g).eval }
-  let d ← x.rest.zipIdx.foldlM (h.topBoth x) d
+  let d ← match h.atEnd.topUp with
+    | none => pure d
+    | some u => x.rest.zipIdx.foldlM (h.topBoth u x) d
   let takerSums ← h.atEnd.takerSums.mapM (sumOf h.reads.taker d.taker)
   let makerSums ← h.atEnd.makerSums.mapM (sumOf h.reads.maker d.maker)
-  let (w, v) ← (h.atEnd.finish d.state b.read g takerSums makerSums).eval
-  return d.markets ++ [(x.key h.reads.taker.acc, put d.taker 0 w), (x.key h.reads.maker.acc, put d.maker 0 v)]
+  let v ← (h.atEnd.check d.state b.read g takerSums makerSums).eval
+  return d.markets ++ [(x.key h.reads.taker.acc, put d.taker 0 (h.atEnd.takerHead v)),
+    (x.key h.reads.maker.acc, put d.maker 0 (h.atEnd.makerHead v))]
 
 /-! ## What a successful instruction did -/
 
