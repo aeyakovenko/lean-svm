@@ -1,4 +1,5 @@
 import LeanSVM.Verify.StepHandler
+import LeanSVM.Verify.StepLoop
 
 /-!
 # LeanSVM.Svm.CheckerStepFixtures.Program
