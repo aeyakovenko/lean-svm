@@ -306,12 +306,13 @@ def written (v : ρ) (data rt rm run : Ptr) : SolanaM Unit := do
 def Above (p : Ptr) (l : Nat) : Prop := STACK_MEM_HI.toNat ≤ p.toNat ∧ p.toNat + l < 2 ^ 64
 
 /-- `work` of `stepBody` succeeds exactly if `perAnswer.step` does on what the views read, and then it has written what
-the step says, after changing at most its `room` bytes behind the frame. -/
+the step says, after changing at most its `room` bytes behind the frame. All that it reads besides the frame lies above
+the stack, so writing the room leaves it. -/
 def Works (room : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → SolanaM Unit) : Prop :=
   ∀ (run legPtr answerPtr data rt rm : Ptr) (s : SvmState) (st : σ) (g : γ) (leg : L) (answer : A) (row : μ)
     (p q : κ),
     run.toNat + stackSize h + room ≤ STACK_MEM_HI.toNat →
-    Above data h.reads.market.minSize.toNat → Above rt lr → Above rm lr →
+    Above legPtr ll → Above answerPtr la → Above data h.reads.market.minSize.toNat → Above rt lr → Above rm lr →
     h.reads.leg.run legPtr s = .ok leg s → h.asks.record.run answerPtr s = .ok answer s →
     h.perAnswer.row.run data s = .ok row s →
     h.perAnswer.position.run rt s = .ok p s → h.perAnswer.position.run rm s = .ok q s →
@@ -325,7 +326,7 @@ def Works (room : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr → Ptr → P
 omit [InMemory α] in
 /-- A step that is computed in the loop body itself needs nothing more. -/
 theorem inPlace_works : Works h 0 (inPlace h) := by
-  intro run legPtr answerPtr data rt rm s st g leg answer row p q _ _ _ _ hleg hanswer hrow hp hq hg hst buf
+  intro run legPtr answerPtr data rt rm s st g leg answer row p q _ _ _ _ _ _ hleg hanswer hrow hp hq hg hst buf
   have done : ∀ {β : Type} {m : SolanaM β} {b : β} {f : β → SolanaM Unit}, m s = .ok b s → (m >>= f) s = f b s :=
     fun first => CheckedDispatch.bind_ok first
   unfold inPlace

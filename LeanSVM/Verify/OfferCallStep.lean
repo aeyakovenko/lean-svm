@@ -509,6 +509,21 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr
     have := fits.maker.size.1
     have := win2.fit
     exact above _ mFull' _ _ (by omega) (by omega)
+  have aboveLeg : Above (C.ixPtr + UInt64.ofNat (h.reads.legFirst + i * ll)) ll := by
+    have high := fixed.static.ixHigh
+    have fit := fixed.static.ixFit
+    have at' : (C.ixPtr + UInt64.ofNat (h.reads.legFirst + i * ll)).toNat =
+        C.ixPtr.toNat + (h.reads.legFirst + i * ll) := u64_add_ofNat_toNat_noWrap (by omega)
+    exact ⟨by omega, by omega⟩
+  have aboveAnswer : Above (C.b.dataPtr (C.decl h.asks.answers) +
+      UInt64.ofNat (h.asks.answerFirst + d.used * la)) la := by
+    have low := (PassedWalk.data_bounds (b := C.b) quoterFull).1
+    have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+    have fit := records2.fit
+    have at' : (C.b.dataPtr (C.decl h.asks.answers) + UInt64.ofNat (h.asks.answerFirst + d.used * la)).toNat =
+        (C.b.dataPtr (C.decl h.asks.answers)).toNat + (h.asks.answerFirst + d.used * la) :=
+      u64_add_ofNat_toNat_noWrap (by omega)
+    exact ⟨by omega, by omega⟩
   have bufAt := at_ (stackSize h) (by omega)
   have worked := works C.run (C.ixPtr + UInt64.ofNat (h.reads.legFirst + i * ll))
     (C.b.dataPtr (C.decl h.asks.answers) + UInt64.ofNat (h.asks.answerFirst + d.used * la))
@@ -520,7 +535,7 @@ theorem stepBody_turn (room i : Nat) (work : Ptr → Ptr → Ptr → Ptr → Ptr
       (h.asks.answerFirst + d.used * la + la)))
     (h.perAnswer.row.eval C.x.rest[i].acct.data)
     (h.perAnswer.position.eval (record h.reads.taker t1 j)) (h.perAnswer.position.eval (record h.reads.maker t2 k))
-    (by omega) aboveData aboveT aboveM legRun2 ansRun rowRun pRun qRun gLoad stLoad
+    (by omega) aboveLeg aboveAnswer aboveData aboveT aboveM legRun2 ansRun rowRun pRun qRun gLoad stLoad
   dsimp only at worked
   change Matches _ ((h.perAnswer.step d.state g (h.legOf C.x i)
     (h.asks.record.eval ((y.acct h.asks.answers).data.extract (h.asks.answerFirst + d.used * la)
