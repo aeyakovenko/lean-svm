@@ -1,5 +1,5 @@
 import LeanSVM.Svm.CheckerPromiseFixtures.Program
-import LeanSVM.Verify.PromiseWords
+import LeanSVM.Verify.PromiseSyntax
 import LeanSVM.Verify.TokenWords
 
 /-!
@@ -27,8 +27,9 @@ svm_call Pay accounts Impl.Pay entry Program.entry opcode 1 records record : Mar
 
 /-- Only an owner who signed can pay. -/
 def Pay.OwnerSigned : Prop := ∀ d : Pay, d.ok → d.owner.signed
-/-- The amount in the data leaves the vault and arrives, unless it is 0. -/
-def Pay.Moves : Prop := ∀ d : Pay, d.ok → byteArrayReadU64 d.ix 1 ≠ 0 →
+/-- The amount in the data leaves the vault and arrives, unless it is 0 or one of the two token accounts is left
+without lamports. -/
+def Pay.Moves : Prop := ∀ d : Pay, d.ok → byteArrayReadU64 d.ix 1 ≠ 0 → d.vault.Survives → d.receiver.Survives →
   Transferred d.c d.after d.mint.key d.vault.key d.receiver.key d.authority.key (byteArrayReadU64 d.ix 1)
 /-- Only the record, the vault and the receiver change. -/
 def Pay.NothingElse : Prop := ∀ d : Pay, d.ok → d.OnlyChanges [d.record.key, d.vault.key, d.receiver.key]

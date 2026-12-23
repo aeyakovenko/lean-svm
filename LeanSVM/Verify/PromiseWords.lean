@@ -1,39 +1,40 @@
-import LeanSVM.Svm.AccountsMacro
 import LeanSVM.Verify.Transaction
 
 /-!
 # Words for promises about one instruction (`lean-svm#192`)
 
-`Attempt entry op n` is one attempted call: any chain, program id, signers and data whose first byte is `op`, any
-list of at least `n` accounts, which may repeat, and any behaviour of called programs that the Solana rules allow
-(the same as `EntryStep.ours`). Not covered: a call that another program makes into this one, and what the other
-instructions of the same transaction do.
+Definitions only. `svm_call` (`PromiseSyntax`) gives them names from an `accounts` declaration.
 
-`d.ok` says the call succeeds. `d.after` is the chain right after it, or `d.c` if it is refused, since Solana then
-undoes everything. An account with 0 lamports is still there in `d.after`; Solana removes it when the whole
-transaction ends.
+## One attempted call
 
-`svm_call Cancel accounts Impl.Cancel entry dispatch opcode 5 records receipt : Receipt` gives, for
-`accounts Impl.Cancel := receipt, owner`, exactly this:
+`Attempt entry op n` is any chain, program id, signers and data whose first byte is `op`, any list of at least `n`
+accounts, which may repeat, and any behaviour of called programs that the Solana rules allow (the same as
+`EntryStep.ours`).
 
-```lean
-abbrev Cancel := Attempt dispatch 5 Impl.Cancel.count
-abbrev Cancel.receipt (d : Cancel) := d.account Impl.Cancel.receipt Receipt.readBytes
-abbrev Cancel.owner (d : Cancel) := d.account Impl.Cancel.owner id
-abbrev Cancel.AtLeastTheseAccounts : Prop := Attempt.AtLeast dispatch 5 Impl.Cancel.count
-abbrev Cancel.ExactlyTheseAccounts : Prop := Attempt.Exactly dispatch 5 Impl.Cancel.count
-```
+NOT covered, here and nowhere repeated: a call that another program makes into this one, and what the other
+instructions of the same transaction do, before or after.
 
-`AtLeastTheseAccounts` says that no successful call is left out by the type: with fewer accounts it is refused.
-`ExactlyTheseAccounts` says that also with more it is refused; a promise names the one that holds.
+## After the call
 
-Binders after the name are passed on: `svm_call Deposit (kind : Goal) accounts .. opcode kind.op`.
+A refused call changes nothing: the Solana runtime does this and the model builds it in (`d.after = d.c`). No program
+is proved to do it, and a promise need not say it.
+
+Solana removes an account without lamports when the transaction ends. `d.after` already leaves out every account that
+the call changed and left without lamports, so a promise cannot be true of data that disappears. An account that
+the call did not change stays as it was, also one without lamports.
 -/
 
 set_option autoImplicit false
 
 namespace LeanSVM.Verify
 open LeanSVM
+
+/-- Two accounts hold the same. -/
+def SameAcct (a b : ChainAcct) : Prop :=
+  a.key = b.key ∧ a.owner = b.owner ∧ a.lamports = b.lamports ∧ a.data = b.data ∧ a.executable = b.executable
+
+instance (a b : ChainAcct) : Decidable (SameAcct a b) :=
+  inferInstanceAs (Decidable (_ ∧ _ ∧ _ ∧ _ ∧ _))
 
 /-- One attempted call of the program `entry` whose data starts with `op`, with at least `n` accounts. -/
 structure Attempt (entry : Ptr → SolanaM Unit) (op : UInt8) (n : Nat) where
@@ -54,6 +55,22 @@ structure Attempt (entry : Ptr → SolanaM Unit) (op : UInt8) (n : Nat) where
   policy : CpiPolicyNested pid cpi
   unlinked : PinnedUnlinked linked
 
+/-- `new`, without the accounts that differ from `old` and have no lamports: Solana removes them when the transaction
+ends. -/
+def removeEmptied (old new : Chain) : Chain :=
+  { new with
+    accts := fun k => match new.accts k with
+      | some a => if a.lamports = 0 ∧ ¬ SameAcct (new.acctOrEmpty k) (old.acctOrEmpty k) then none else some a
+      | none => none
+    keysConsistent := fun k a found => by
+      split at found
+      · next b get =>
+        split at found
+        · cases found
+        · cases found
+          exact new.keysConsistent k _ get
+      · cases found }
+
 /-- One account of an attempted call, before and after it. `R` is the record type its data is read as. -/
 structure AttemptAccount (R : Type) where
   key : Pubkey
@@ -69,6 +86,10 @@ variable {R : Type} (a : AttemptAccount R)
 /-- The record before and after the call. -/
 def before : R := a.read a.old.data
 def after : R := a.read a.new.data
+
+/-- The account is still there when the transaction ends, unless later instructions remove it: it has lamports
+after the call. -/
+def Survives : Prop := a.new.lamports ≠ 0
 
 /-- The account exists, and only its data changes, not the length: same owner, same lamports. -/
 def OnlyDataChanges : Prop :=
@@ -87,10 +108,10 @@ def start : SvmState :=
 /-- The call succeeds. -/
 def ok : Prop := ∃ post, entry ACC_MEM_LO d.start = .ok () post
 
-/-- The chain right after the call. A refused call changes nothing. -/
+/-- The chain after the call. A refused call changes nothing, as the Solana runtime ensures. -/
 def after : Chain :=
   match entry ACC_MEM_LO d.start with
-  | .ok _ post => commitIx d.c d.metas d.sg post
+  | .ok _ post => removeEmptied d.c (commitIx d.c d.metas d.sg post)
   | .err _ _ => d.c
 
 /-- The calls of other programs that a successful call made, in order. -/
@@ -108,7 +129,8 @@ def account {R : Type} (i : Fin n) (read : ByteArray → R) : AttemptAccount R :
 /-- Every address that is not in `keys` holds what it held, with an account or without. -/
 def OnlyChanges (keys : List Pubkey) : Prop := ∀ k, k ∉ keys → d.after.acctOrEmpty k = d.c.acctOrEmpty k
 
-/-- A refused call changes nothing. True for every program, from the definition of `after`. -/
+/-- A refused call changes nothing. This is how `after` is defined, after what the Solana runtime does: it says
+nothing about the program. -/
 theorem refused (no : ¬ d.ok) : d.after = d.c := by
   unfold after
   split
@@ -125,66 +147,4 @@ def Exactly (entry : Ptr → SolanaM Unit) (op : UInt8) (n : Nat) : Prop :=
 
 end Attempt
 
-namespace PromiseSyntax
-open Lean Elab Command
-
-syntax (name := svmCall) "svm_call " ident (ppSpace bracketedBinder)* &" accounts " ident &" entry " term:max
-  &" opcode " term:max (&" records " (ident " : " term),+)? : command
-
-/-- Names that an account cannot have, since `d.name` already means something. -/
-private def taken : List Name :=
-  [`c, `pid, `sg, `ix, `metas, `cpi, `linked, `returns, `enough, `fits, `opcode, `policy, `unlinked, `start, `ok,
-    `after, `calls, `account, `OnlyChanges, `refused, `AtLeast, `Exactly]
-
-@[command_elab svmCall] def elabSvmCall : CommandElab := fun stx => do
-  let `(svmCall| svm_call $name:ident $binders* accounts $decl:ident entry $entry:term opcode $op:term
-      $[records $[$recs:ident : $types:term],*]?) := stx | throwUnsupportedSyntax
-  let table := Svm.AccountsMacro.accountsExt.getState (← getEnv)
-  -- Look in the current namespace and the ones around it, then in the open ones.
-  let rec outward : Name → List Name
-    | .str p s => .str p s :: outward p
-    | _ => [.anonymous]
-  let opened := (← getOpenDecls).filterMap fun
-    | .simple ns _ => some ns
-    | .explicit .. => none
-  let full ← match (outward (← getCurrNamespace)).map (· ++ decl.getId) |>.find? table.contains with
-    | some full => pure full
-    | none => match (opened.map (· ++ decl.getId)).filter table.contains |>.eraseDups with
-      | [full] => pure full
-      | hits => throwErrorAt decl "svm_call: no `accounts {decl.getId}` declaration, or more than one: {hits}"
-  let some names := table.find? full | unreachable!
-  let recs : Array (TSyntax `ident) := recs.getD #[]
-  let types : Array (TSyntax `term) := (types.map (·.map (⟨·.raw⟩))).getD #[]
-  for r in recs do
-    unless names.contains r.getId do throwErrorAt r "svm_call: `{r.getId}` is not an account of {full}"
-  let count := mkCIdentFrom decl (full ++ `count)
-  -- Positions taken from the source, so that declaration ranges exist and `#audit_check` can count them.
-  let gen (cmd : CommandElabM (TSyntax `command)) : CommandElabM Unit := do
-    let cmd ← withRef stx cmd
-    elabCommand cmd
-  -- For the readers the binders become implicit: the attempt names them.
-  let mut args : Array (TSyntax `term) := #[]
-  let mut implicit : Array (TSyntax ``Lean.Parser.Term.bracketedBinder) := #[]
-  for b in binders do
-    let `(bracketedBinder| ($xs:ident* : $t)) := b | throwErrorAt b "svm_call: write binders as (x : T)"
-    for x in xs do args := args.push x
-    implicit := implicit.push (← `(bracketedBinder| {$xs:ident* : $t}))
-  let attempt : TSyntax `term ← `($name:ident $args*)
-  let under (s : Name) := mkIdentFrom stx (name.getId ++ s) (canonical := true)
-  gen `(command| abbrev $name:ident $binders* := Attempt $entry $op $count)
-  for a in names do
-    if taken.contains a then throwErrorAt decl "svm_call: an account cannot be called `{a}`"
-    let read : TSyntax `term ← match recs.findIdx? (·.getId == a) with
-      | some i => do
-        let `($t:ident) := types[i]! | throwErrorAt types[i]! "svm_call: name a record type"
-        pure (mkIdentFrom t (t.getId ++ `readBytes))
-      | none => `(id)
-    let pos := mkCIdentFrom decl (full ++ a)
-    gen `(command| abbrev $(under a):ident $implicit* (d : $attempt) := Attempt.account d $pos $read)
-  for (sentence, word) in [(`AtLeastTheseAccounts, ``Attempt.AtLeast), (`ExactlyTheseAccounts, ``Attempt.Exactly)] do
-    let body : TSyntax `term ← `($(mkCIdent word) $entry $op $count)
-    let body ← if binders.isEmpty then pure body else `(∀ $binders*, $body)
-    gen `(command| abbrev $(under sentence):ident : Prop := $body)
-
-end PromiseSyntax
 end LeanSVM.Verify

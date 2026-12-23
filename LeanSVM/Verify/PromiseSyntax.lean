@@ -1,0 +1,92 @@
+import LeanSVM.Svm.AccountsMacro
+import LeanSVM.Verify.PromiseWords
+
+/-!
+# `svm_call`: the words of `PromiseWords` under the names of an `accounts` declaration (`lean-svm#192`)
+
+`svm_call Cancel accounts Impl.Cancel entry dispatch opcode 5 records receipt : Receipt` gives, for
+`accounts Impl.Cancel := receipt, owner`, exactly this:
+
+```lean
+abbrev Cancel := Attempt dispatch 5 Impl.Cancel.count
+abbrev Cancel.receipt (d : Cancel) := d.account Impl.Cancel.receipt Receipt.readBytes
+abbrev Cancel.owner (d : Cancel) := d.account Impl.Cancel.owner id
+abbrev Cancel.AtLeastTheseAccounts : Prop := Attempt.AtLeast dispatch 5 Impl.Cancel.count
+abbrev Cancel.ExactlyTheseAccounts : Prop := Attempt.Exactly dispatch 5 Impl.Cancel.count
+```
+
+`AtLeastTheseAccounts` says that no successful call is left out by the type: with fewer accounts it is refused.
+`ExactlyTheseAccounts` says that also with more it is refused; a promise names the one that holds.
+
+Binders after the name are passed on: `svm_call Deposit (kind : Goal) accounts .. opcode kind.op`. The two sentences
+about the number of accounts then speak of every `kind`.
+-/
+
+set_option autoImplicit false
+
+namespace LeanSVM.Verify
+open LeanSVM
+
+namespace PromiseSyntax
+open Lean Elab Command
+
+syntax (name := svmCall) "svm_call " ident (ppSpace bracketedBinder)* &" accounts " ident &" entry " term:max
+  &" opcode " term:max (&" records " (ident " : " term),+)? : command
+
+/-- Names that an account cannot have, since `d.name` already means something. -/
+private def taken : List Name :=
+  [`c, `pid, `sg, `ix, `metas, `cpi, `linked, `returns, `enough, `fits, `opcode, `policy, `unlinked, `start, `ok,
+    `after, `calls, `account, `OnlyChanges, `refused, `AtLeast, `Exactly]
+
+@[command_elab svmCall] def elabSvmCall : CommandElab := fun stx => do
+  let `(svmCall| svm_call $name:ident $binders* accounts $decl:ident entry $entry:term opcode $op:term
+      $[records $[$recs:ident : $types:term],*]?) := stx | throwUnsupportedSyntax
+  let table := Svm.AccountsMacro.accountsExt.getState (← getEnv)
+  -- Look in the current namespace and the ones around it, then in the open ones.
+  let rec outward : Name → List Name
+    | .str p s => .str p s :: outward p
+    | _ => [.anonymous]
+  let opened := (← getOpenDecls).filterMap fun
+    | .simple ns _ => some ns
+    | .explicit .. => none
+  let full ← match (outward (← getCurrNamespace)).map (· ++ decl.getId) |>.find? table.contains with
+    | some full => pure full
+    | none => match (opened.map (· ++ decl.getId)).filter table.contains |>.eraseDups with
+      | [full] => pure full
+      | hits => throwErrorAt decl "svm_call: no `accounts {decl.getId}` declaration, or more than one: {hits}"
+  let some names := table.find? full | unreachable!
+  let recs : Array (TSyntax `ident) := recs.getD #[]
+  let types : Array (TSyntax `term) := (types.map (·.map (⟨·.raw⟩))).getD #[]
+  for r in recs do
+    unless names.contains r.getId do throwErrorAt r "svm_call: `{r.getId}` is not an account of {full}"
+  let count := mkCIdentFrom decl (full ++ `count)
+  -- Positions taken from the source, so that declaration ranges exist and `#audit_check` can count them.
+  let gen (cmd : CommandElabM (TSyntax `command)) : CommandElabM Unit := do
+    let cmd ← withRef stx cmd
+    elabCommand cmd
+  -- For the readers the binders become implicit: the attempt names them.
+  let mut args : Array (TSyntax `term) := #[]
+  let mut implicit : Array (TSyntax ``Lean.Parser.Term.bracketedBinder) := #[]
+  for b in binders do
+    let `(bracketedBinder| ($xs:ident* : $t)) := b | throwErrorAt b "svm_call: write binders as (x : T)"
+    for x in xs do args := args.push x
+    implicit := implicit.push (← `(bracketedBinder| {$xs:ident* : $t}))
+  let attempt : TSyntax `term ← `($name:ident $args*)
+  let under (s : Name) := mkIdentFrom stx (name.getId ++ s) (canonical := true)
+  gen `(command| abbrev $name:ident $binders* := Attempt $entry $op $count)
+  for a in names do
+    if taken.contains a then throwErrorAt decl "svm_call: an account cannot be called `{a}`"
+    let read : TSyntax `term ← match recs.findIdx? (·.getId == a) with
+      | some i => do
+        let `($t:ident) := types[i]! | throwErrorAt types[i]! "svm_call: name a record type"
+        pure (mkIdentFrom t (t.getId ++ `readBytes))
+      | none => `(id)
+    let pos := mkCIdentFrom decl (full ++ a)
+    gen `(command| abbrev $(under a):ident $implicit* (d : $attempt) := Attempt.account d $pos $read)
+  for (sentence, word) in [(`AtLeastTheseAccounts, ``Attempt.AtLeast), (`ExactlyTheseAccounts, ``Attempt.Exactly)] do
+    let body : TSyntax `term ← `($(mkCIdent word) $entry $op $count)
+    let body ← if binders.isEmpty then pure body else `(∀ $binders*, $body)
+    gen `(command| abbrev $(under sentence):ident : Prop := $body)
+
+end PromiseSyntax
+end LeanSVM.Verify

@@ -1,11 +1,13 @@
 import LeanSVM.Verify.ExactAccounts
 import LeanSVM.Verify.PromiseWords
+import LeanSVM.Verify.TokenWords
 import LeanSVM.Verify.TransactionHandler
 
 /-!
 # Proving the sentences of `PromiseWords` (`lean-svm#192`)
 
-A proof about an `Attempt` goes in three steps.
+A proof about an `Attempt` goes in three steps. `d.committed` is the chain the theorems about handlers speak of,
+with the accounts without lamports still there; the last step goes from it to `d.after`.
 
 1. `d.ran h` turns `h : d.ok` into `RanCalling`. With a dispatch table, `d.row` gives the row that ran, and
    `RanCalling.exactly` takes off `CheckedDispatch.exactly`.
@@ -49,22 +51,33 @@ variable {entry : Ptr → SolanaM Unit} {op : UInt8} {n : Nat} (d : Attempt entr
 /-- The address in position `i`. -/
 def key (i : Fin n) : Pubkey := (d.metas[i.val]'(Nat.lt_of_lt_of_le i.isLt d.enough)).key
 
-/-- A successful attempt, in the form the theorems about handlers take. -/
-theorem ran (h : d.ok) : RanCalling entry d.c d.metas d.sg d.ix d.pid d.after d.calls := by
+/-- The chain right after the call, with the accounts without lamports still there. -/
+def committed : Chain :=
+  match entry ACC_MEM_LO d.start with
+  | .ok _ post => commitIx d.c d.metas d.sg post
+  | .err _ _ => d.c
+
+theorem after_eq (h : d.ok) : d.after = removeEmptied d.c d.committed := by
   obtain ⟨post, run⟩ := h
-  have after : d.after = commitIx d.c d.metas d.sg post := by
-    unfold Attempt.after
+  unfold Attempt.after committed
+  rw [run]
+
+/-- A successful attempt, in the form the theorems about handlers take. -/
+theorem ran (h : d.ok) : RanCalling entry d.c d.metas d.sg d.ix d.pid d.committed d.calls := by
+  obtain ⟨post, run⟩ := h
+  have committed : d.committed = commitIx d.c d.metas d.sg post := by
+    unfold Attempt.committed
     rw [run]
   have calls : d.calls = post.cpiCalls := by
     unfold Attempt.calls
     rw [run]
-  exact ⟨d.start, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, d.policy, d.unlinked, run, after, calls.symm⟩
+  refine ⟨d.start, post, rfl, rfl, rfl, rfl, rfl, rfl, rfl, d.policy, d.unlinked, run, committed, calls.symm⟩
 
 /-- With a dispatch table, the row of the opcode ran. `table` is usually `rfl`. -/
 theorem row {rows : OpcodeRows} {bad : UInt64} {run : Ptr → SolanaM Unit} (table : entry = dispatchRows rows bad)
     (member : (op, run) ∈ rows) (h : d.ok) (unique : (rows.map Prod.fst).Nodup := by decide) :
-    RanCalling run d.c d.metas d.sg d.ix d.pid d.after d.calls := by
-  have ran : RanCalling (dispatchRows rows bad) d.c d.metas d.sg d.ix d.pid d.after d.calls := by
+    RanCalling run d.c d.metas d.sg d.ix d.pid d.committed d.calls := by
+  have ran : RanCalling (dispatchRows rows bad) d.c d.metas d.sg d.ix d.pid d.committed d.calls := by
     rw [← table]
     exact d.ran h
   obtain ⟨_, handler, listed, done⟩ := RanCalling.row d.fits ran unique
@@ -84,32 +97,94 @@ theorem key_eq {x : Query.Inputs (Fin n)} (saw : Saw x d.c d.metas d.sg d.ix d.p
 variable {d}
 variable {writes : List (Pubkey × Contract.Words)} {passed : List Pubkey}
 
+private theorem removeEmptied_keeps {old new : Chain} {k : Pubkey}
+    (stays : (new.acctOrEmpty k).lamports ≠ 0 ∨ new.acctOrEmpty k = old.acctOrEmpty k) :
+    (removeEmptied old new).acctOrEmpty k = new.acctOrEmpty k := by
+  cases get : new.accts k with
+  | none => simp only [Chain.acctOrEmpty, removeEmptied, get]
+  | some a =>
+    have here : new.acctOrEmpty k = a := by simp only [Chain.acctOrEmpty, get]
+    have kept : ¬ (a.lamports = 0 ∧ ¬ SameAcct (new.acctOrEmpty k) (old.acctOrEmpty k)) := by
+      rintro ⟨empty, changed⟩
+      rcases stays with lamports | same
+      · exact lamports (here ▸ empty)
+      · exact changed (same ▸ ⟨rfl, rfl, rfl, rfl, rfl⟩)
+    have found : (removeEmptied old new).accts k = some a := by
+      simp only [removeEmptied, get, kept, ↓reduceIte]
+    rw [here]
+    simp only [Chain.acctOrEmpty, found]
+
+/-- `after` agrees with `committed` on an account that has lamports, and on one that the call did not change. -/
+theorem after_acct (h : d.ok) {k : Pubkey}
+    (stays : (d.committed.acctOrEmpty k).lamports ≠ 0 ∨ d.committed.acctOrEmpty k = d.c.acctOrEmpty k) :
+    d.after.acctOrEmpty k = d.committed.acctOrEmpty k := by
+  rw [d.after_eq h]
+  exact removeEmptied_keeps stays
+
+/-- An account that survives holds in `after` what it holds in `committed`. -/
+theorem after_survivor (h : d.ok) {k : Pubkey} (survives : (d.after.acctOrEmpty k).lamports ≠ 0) :
+    d.after.acctOrEmpty k = d.committed.acctOrEmpty k := by
+  refine d.after_acct h (.inl fun empty => survives ?_)
+  rw [d.after_eq h]
+  cases get : d.committed.accts k with
+  | none => simp only [Chain.acctOrEmpty, removeEmptied, get]
+  | some a =>
+    have zero : a.lamports = 0 := by simpa only [Chain.acctOrEmpty, get] using empty
+    have either : (removeEmptied d.c d.committed).accts k = none ∨
+        (removeEmptied d.c d.committed).accts k = some a := by
+      simp only [removeEmptied, get]
+      split
+      · exact .inl rfl
+      · exact .inr rfl
+    rcases either with gone | kept
+    · simp only [Chain.acctOrEmpty, gone]
+    · simp only [Chain.acctOrEmpty, kept, zero]
+
+/-- A transfer that `committed` shows is shown by `after`, if both token accounts survive. -/
+theorem transferred (h : d.ok) {mint src dst auth : Pubkey} {amount : UInt64}
+    (moved : Transferred d.c d.committed mint src dst auth amount)
+    (source : (d.after.acctOrEmpty src).lamports ≠ 0) (destination : (d.after.acctOrEmpty dst).lamports ≠ 0) :
+    Transferred d.c d.after mint src dst auth amount := by
+  have s := d.after_survivor h source
+  have t := d.after_survivor h destination
+  exact ⟨moved.source, moved.destination, moved.allowed, s ▸ moved.left, t ▸ moved.arrived, s ▸ moved.sourceBytes,
+    s ▸ moved.sourceByOwner, t ▸ moved.destinationBytes, s ▸ t ▸ moved.wrapped⟩
+
 /-- Only the accounts written, and those passed writable to a call, can change. -/
-theorem onlyChanges (wrote : WroteBut d.c d.after d.pid writes passed) {keys : List Pubkey}
+theorem onlyChanges (h : d.ok) (wrote : WroteBut d.c d.committed d.pid writes passed) {keys : List Pubkey}
     (written : ∀ p ∈ writes, p.1 ∈ keys) (called : ∀ k ∈ passed, k ∈ keys) : d.OnlyChanges keys := by
   intro k out
-  refine wrote.others k (fun member => ?_) (fun member => out (called k member))
-  obtain ⟨p, listed, same⟩ := List.mem_map.mp member
-  exact out (same ▸ written p listed)
+  have same : d.committed.acctOrEmpty k = d.c.acctOrEmpty k := by
+    refine wrote.others k (fun member => ?_) (fun member => out (called k member))
+    obtain ⟨p, listed, eq⟩ := List.mem_map.mp member
+    exact out (eq ▸ written p listed)
+  exact (d.after_acct h (.inr same)).trans same
 
-/-- What a written account holds afterwards, if no call was passed it writable. -/
-theorem newData (wrote : WroteBut d.c d.after d.pid writes passed) {i : Fin n} {words : Contract.Words}
-    (listed : (d.key i, words) ∈ writes) (free : d.key i ∉ passed) (there : (d.c.acctOrEmpty (d.key i)).lamports ≠ 0)
-    {R : Type} (read : ByteArray → R) :
+/-- What a written account holds afterwards, if it had lamports and no call was passed it writable. -/
+theorem newData (h : d.ok) (wrote : WroteBut d.c d.committed d.pid writes passed) {i : Fin n}
+    {words : Contract.Words} (listed : (d.key i, words) ∈ writes) (free : d.key i ∉ passed)
+    (there : (d.c.acctOrEmpty (d.key i)).lamports ≠ 0) {R : Type} (read : ByteArray → R) :
     (d.account i read).new = { (d.account i read).old with data := afterWrites (d.account i read).old words } := by
   change d.after.acctOrEmpty (d.key i) =
     { d.c.acctOrEmpty (d.key i) with data := afterWrites (d.c.acctOrEmpty (d.key i)) words }
-  cases get : d.c.accts (d.key i) with
-  | none => exact absurd (by simp [Chain.acctOrEmpty, get]) there
-  | some a =>
-    have now := wrote.written _ listed free a get
-    simp only [Chain.acctOrEmpty, get, now]
+  have now : d.committed.acctOrEmpty (d.key i) =
+      { d.c.acctOrEmpty (d.key i) with data := afterWrites (d.c.acctOrEmpty (d.key i)) words } := by
+    cases get : d.c.accts (d.key i) with
+    | none => exact absurd (by simp [Chain.acctOrEmpty, get]) there
+    | some a =>
+      have written := wrote.written _ listed free a get
+      simp only [Chain.acctOrEmpty, get, written]
+  have lamports : (d.committed.acctOrEmpty (d.key i)).lamports ≠ 0 := by
+    rw [now]
+    exact there
+  exact (d.after_acct h (.inl lamports)).trans now
 
 /-- A written account that no call was passed writable keeps everything but its data. -/
-theorem onlyData (wrote : WroteBut d.c d.after d.pid writes passed) {i : Fin n} {words : Contract.Words}
-    (listed : (d.key i, words) ∈ writes) (free : d.key i ∉ passed) (there : (d.c.acctOrEmpty (d.key i)).lamports ≠ 0)
-    {R : Type} (read : ByteArray → R) : (d.account i read).OnlyDataChanges := by
-  have new := d.newData wrote listed free there read
+theorem onlyData (h : d.ok) (wrote : WroteBut d.c d.committed d.pid writes passed) {i : Fin n}
+    {words : Contract.Words} (listed : (d.key i, words) ∈ writes) (free : d.key i ∉ passed)
+    (there : (d.c.acctOrEmpty (d.key i)).lamports ≠ 0) {R : Type} (read : ByteArray → R) :
+    (d.account i read).OnlyDataChanges := by
+  have new := d.newData h wrote listed free there read
   refine ⟨there, ?_, ?_⟩
   · rw [new]
   · rw [new]
@@ -118,7 +193,7 @@ theorem onlyData (wrote : WroteBut d.c d.after d.pid writes passed) {i : Fin n} 
 /-- Coverage from `exactly`: each call of this opcode goes to an entry wrapped in `exactly n`. -/
 theorem exactlyOf {inner : Ptr → SolanaM Unit} {tooMany : UInt64}
     (route : ∀ d : Attempt entry op 0, d.ok →
-      RanCalling (CheckedDispatch.exactly n inner tooMany) d.c d.metas d.sg d.ix d.pid d.after d.calls)
+      RanCalling (CheckedDispatch.exactly n inner tooMany) d.c d.metas d.sg d.ix d.pid d.committed d.calls)
     (fits : n < 2 ^ 64 := by decide) : Exactly entry op n :=
   fun d h => (RanCalling.exactly d.fits (route d h) fits).1
 
@@ -153,7 +228,7 @@ theorem atLeast {entry' : Ptr → SolanaM Unit} {op : UInt8} {k n : Nat} {len : 
     (h : UInt64 → Handler k (Fin n) len α β) (safe : ∀ slot, (h slot).toUpdateN.Safe)
     (bound : ∀ slot, (h slot).toUpdateN.Bounded) {dupErr : UInt64}
     (route : ∀ d : Attempt entry' op 0, d.ok →
-      RanCalling (entry h getClockSlot dupErr) d.c d.metas d.sg d.ix d.pid d.after d.calls)
+      RanCalling (entry h getClockSlot dupErr) d.c d.metas d.sg d.ix d.pid d.committed d.calls)
     (fits : n < 2 ^ 64 := by decide) : Attempt.AtLeast entry' op n :=
   fun d ok => (Handler.ran h (safe _) (bound _) d.fits (route d ok) fits).1
 

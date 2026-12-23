@@ -29,14 +29,14 @@ theorem entry_eq : entry = CheckedDispatch.dispatchRows rows Err.invalidInstruct
 
 /-- A successful call of opcode 0 had two accounts and ran `stamp`. -/
 theorem stampRan {n : Nat} (d : Attempt entry 0 n) (h : d.ok) : d.metas.length = 2 ∧
-    RanCalling (Handler.entry stamp getClockSlot Err.invalidAccountData) d.c d.metas d.sg d.ix d.pid d.after
+    RanCalling (Handler.entry stamp getClockSlot Err.invalidAccountData) d.c d.metas d.sg d.ix d.pid d.committed
       d.calls := by
   have ran := d.row entry_eq (List.Mem.head _ : ((0 : UInt8), stampEntry) ∈ rows) h
   rw [stampEntry_eq] at ran
   exact RanCalling.exactly d.fits ran
 
 theorem payRan {n : Nat} (d : Attempt entry 1 n) (h : d.ok) :
-    RanCalling (Handler.entry pay getClockSlot Err.invalidAccountData) d.c d.metas d.sg d.ix d.pid d.after
+    RanCalling (Handler.entry pay getClockSlot Err.invalidAccountData) d.c d.metas d.sg d.ix d.pid d.committed
       d.calls := by
   have ran := d.row entry_eq (List.Mem.tail _ (List.Mem.head _) : ((1 : UInt8), payEntry) ∈ rows) h
   rwa [payEntry_eq] at ran
@@ -59,7 +59,7 @@ private theorem stamp_bounded (now : UInt64) : (stamp now).toUpdateN.Bounded := 
     all_goals exact ⟨trivial, trivial⟩
   exact trivial
 
-private theorem pay_safe (now : UInt64) : (pay now).toUpdateN.Safe := by
+theorem pay_safe (now : UInt64) : (pay now).toUpdateN.Safe := by
   refine (pay now).toVerifiedHandlerN.safe
     (tSpecs := fun _ => { writable := true, owner := .program, minSize := 8 })
     (fun i j ne => absurd (Subsingleton.elim (α := Fin 1) i j) ne) (fun _ => List.Mem.tail _ (List.Mem.head _))
@@ -70,7 +70,7 @@ private theorem pay_safe (now : UInt64) : (pay now).toUpdateN.Safe := by
   change 0 + 8 ≤ 8
   decide
 
-private theorem pay_bounded (now : UInt64) : (pay now).toUpdateN.Bounded := by
+theorem pay_bounded (now : UInt64) : (pay now).toUpdateN.Bounded := by
   refine (pay now).toVerifiedHandlerN.bounded (fun p hp => ?_) (fun x _ _ _ => ?_)
   · simp only [pay, List.mem_cons, List.not_mem_nil, or_false] at hp
     rcases hp with rfl | rfl
@@ -94,13 +94,13 @@ theorem stamped (d : Stamp) (h : d.ok) : d.owner.signed ∧
   have listed : (d.key Impl.Stamp.record, ((stamp d.c.slot).fields 0 () d.c.slot ()).words) ∈
       List.ofFn (n := 1) fun _ => (d.key Impl.Stamp.record, ((stamp d.c.slot).fields 0 () d.c.slot ()).words) := by
     exact List.mem_ofFn.mpr ⟨0, rfl⟩
-  have writes : WroteBut d.c d.after d.pid
+  have writes : WroteBut d.c d.committed d.pid
       (List.ofFn (n := 1) fun _ => (d.key Impl.Stamp.record, ((stamp d.c.slot).fields 0 () d.c.slot ()).words))
       [] := by
     rw [key]
     exact wrote
-  have new := d.newData writes listed List.not_mem_nil there Mark.readBytes
-  refine ⟨?_, ?_, ?_, d.onlyData writes listed List.not_mem_nil there Mark.readBytes⟩
+  have new := d.newData h writes listed List.not_mem_nil there Mark.readBytes
+  refine ⟨?_, ?_, ?_, d.onlyData h writes listed List.not_mem_nil there Mark.readBytes⟩
   · change d.key Impl.Stamp.owner ∈ d.sg
     rw [key]
     exact saw.signed (sat _ (List.Mem.head _)) rfl
@@ -113,16 +113,17 @@ theorem stamped (d : Stamp) (h : d.ok) : d.owner.signed ∧
     have written : afterWrites (d.account Impl.Stamp.record Mark.readBytes).old
           ((stamp d.c.slot).fields 0 () d.c.slot ()).words =
         patch (d.account Impl.Stamp.record Mark.readBytes).old.data 0 (u64ToLeBytes d.c.slot) := by
-      simp only [stamp, Writes.put, Writes.nil, afterWrites, Contract.words, Contract.apply, ↓reduceIte, UInt64.toNat_zero]
+      simp only [stamp, Writes.put, Writes.nil, afterWrites, Contract.words, Contract.apply, ↓reduceIte,
+        UInt64.toNat_zero]
     rw [new, Mark.readBytes, written]
     exact congrArg Mark.mk (Contract.byteArrayReadU64_patch_u64 size)
-  · refine d.onlyChanges writes (fun p listed => ?_) (fun _ none => (List.not_mem_nil none).elim)
+  · refine d.onlyChanges h writes (fun p listed => ?_) (fun _ none => (List.not_mem_nil none).elim)
     obtain ⟨_, rfl⟩ := List.mem_ofFn.mp listed
     exact List.Mem.head _
 
 /-- All that the promises about `pay` need. -/
 theorem paid (d : Pay) (h : d.ok) : d.owner.signed ∧
-    (byteArrayReadU64 d.ix 1 ≠ 0 →
+    (byteArrayReadU64 d.ix 1 ≠ 0 → d.vault.Survives → d.receiver.Survives →
       Transferred d.c d.after d.mint.key d.vault.key d.receiver.key d.authority.key (byteArrayReadU64 d.ix 1)) ∧
     d.OnlyChanges [d.record.key, d.vault.key, d.receiver.key] := by
   have ran := payRan d h
@@ -141,12 +142,12 @@ theorem paid (d : Pay) (h : d.ok) : d.owner.signed ∧
     rw [key]
     exact saw.signed (sat _ (List.Mem.head _)) rfl
   dsimp only at done
-  have keys : ∀ writes passed, WroteBut d.c d.after d.pid writes passed →
+  have keys : ∀ writes passed, WroteBut d.c d.committed d.pid writes passed →
       (∀ p ∈ writes, p.1 = d.key Impl.Pay.record) →
       (∀ k ∈ passed, k = d.key Impl.Pay.vault ∨ k = d.key Impl.Pay.receiver) →
       d.OnlyChanges [d.record.key, d.vault.key, d.receiver.key] := by
     intro writes passed wrote written called
-    refine d.onlyChanges wrote (fun p listed => ?_) (fun k listed => ?_)
+    refine d.onlyChanges h wrote (fun p listed => ?_) (fun k listed => ?_)
     · rw [written p listed]
       exact List.Mem.head _
     · rcases called k listed with rfl | rfl
@@ -156,8 +157,9 @@ theorem paid (d : Pay) (h : d.ok) : d.owner.signed ∧
   · next yes =>
     obtain ⟨allows, _, token⟩ := done
     obtain ⟨_, moved, wrote⟩ := token (eq_of_beq allows)
-    refine ⟨signed, fun _ => ?_, keys _ _ wrote (fun p listed => ?_) (fun k listed => ?_)⟩
-    · change Transferred d.c d.after (d.key Impl.Pay.mint) (d.key Impl.Pay.vault) (d.key Impl.Pay.receiver)
+    refine ⟨signed, fun _ source destination => d.transferred h ?_ source destination, keys _ _ wrote (fun p listed => ?_)
+      (fun k listed => ?_)⟩
+    · change Transferred d.c d.committed (d.key Impl.Pay.mint) (d.key Impl.Pay.vault) (d.key Impl.Pay.receiver)
         (d.key Impl.Pay.authority) _
       rw [key, key, key, key, ← amount]
       exact moved
@@ -167,7 +169,8 @@ theorem paid (d : Pay) (h : d.ok) : d.owner.signed ∧
       simpa only [payOut, List.mem_cons, List.not_mem_nil, or_false] using listed
   · next no =>
     obtain ⟨_, wrote⟩ := done
-    refine ⟨signed, fun nonzero => ?_, keys _ _ wrote (fun p listed => ?_) (fun _ none => (List.not_mem_nil none).elim)⟩
+    refine ⟨signed, fun nonzero _ _ => ?_, keys _ _ wrote (fun p listed => ?_)
+      (fun _ none => (List.not_mem_nil none).elim)⟩
     · rw [amount] at no
       exact absurd (bne_iff_ne.mpr nonzero) no
     · obtain ⟨_, rfl⟩ := List.mem_ofFn.mp listed
