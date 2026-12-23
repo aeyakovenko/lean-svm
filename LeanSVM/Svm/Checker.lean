@@ -70,6 +70,7 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DoStep,
     `LeanSVM.Verify.MessageLayer,
     `LeanSVM.Verify.Transaction,
+    `LeanSVM.Verify.HandlerForm,
     `LeanSVM.Verify.VerifiedHandler,
     `LeanSVM.Verify.VerifiedCpiHandler,
     `LeanSVM.Verify.DslArith,
