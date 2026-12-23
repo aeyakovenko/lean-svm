@@ -6859,7 +6859,10 @@ partial def lowerCode
                     Lean.Compiler.hasNoInlineAttribute env (stripRedArg declName).1
                   -- The account walk step is always inlined: the read-bounds check cannot follow the account
                   -- cursor through a helper call (lean-svm#136). It is `@[noinline]` for the Lean compiler only.
-                  let walkStep := declName == `LeanSVM.AccountView.nextCursor
+                  -- The walk loop is inlined with it: an outlined `skipAccounts` would return the inlined step's
+                  -- tagged `SvmStep` on its error path, which an infallible helper cannot unwrap (lean-svm#60).
+                  let walkStep := declName == `LeanSVM.AccountView.nextCursor ||
+                    declName == `LeanSVM.Input.skipAccounts
                   let wantOutline := !walkStep && autoOut && (isScalar || isSvmUnit || isInfallibleSvm || isFallibleSvm) &&
                     !(← get).outlineRejected.contains declName
                   let fnLabel? : Option String ← if !wantOutline then pure none else do
