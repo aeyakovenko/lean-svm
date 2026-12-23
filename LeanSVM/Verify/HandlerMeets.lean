@@ -34,6 +34,9 @@ into the conditions of the handler's `check`s, in their order.
    `Meets` is stated on `{ g now with }`; write the dispatch row out in full in `table`, as
    `exactly n (Handler.signedEntry ..)`, since matching it against a named row list times out; `authority.bounded`
    goes by `simp` with `Query.Key.fits`.
+7. To say what the called program did, give `d.ran_with` to `accepted_call` or `accepted_signed`. Give them `n` as the
+   handler has it: if the authority counts its accounts as `Fin 8` and the handler as `Claim.count`, the elaborator
+   takes `8` and then times out comparing the two entry points.
 -/
 set_option autoImplicit false
 
