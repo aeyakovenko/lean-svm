@@ -260,7 +260,8 @@ def ReadBounded : Prop := ∀ x : Query.Inputs (Fin n), len.toNat ≤ x.ix.size 
 /-- Every summed offset is a word of a record. -/
 def SumsFit : Prop := ∀ off ∈ w.sums, off.toNat + 8 ≤ w.table.size.toNat
 
-/-- `step` writes inside the account and inside the record. -/
+/-- `step` writes inside the account and inside the record. Words may overlap, each other or `used`, `id`, `key`:
+    `eval` applies them in order, and `ran` says no more than that. -/
 def WordsFit : Prop :=
   ∀ v, Contract.Fits la (w.step.accWords v).words ∧ Contract.Fits w.table.size.toNat (w.step.recWords v).words
 
