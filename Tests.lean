@@ -134,6 +134,7 @@ import LeanSVM.Verify.DslCpiBurnWitnessReady
 import LeanSVM.Verify.DslCpiBurnWitnessTest
 import LeanSVM.Verify.DslCreateRecordTest
 import Examples.JoinPerfRegression
+import Examples.BoolJoinReplay
 import Examples.NestedJoinStackAlloc
 import LeanSVM.Verify.QueryTrailingTest
 import LeanSVM.Verify.TransactionTrailingTest

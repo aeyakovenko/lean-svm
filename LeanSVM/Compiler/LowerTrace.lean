@@ -382,6 +382,9 @@ structure ReplayState where
   realMatchedJps : List Nat := []
   anyMatchedJps : List Nat := []
   failedBoolSlots : List (Nat × Nat) := []
+  /-- Join slots (function, join point, position) that a jump showed to carry a `Bool`. They survive every
+      rollback, so a wrong guess is tried once and not again under each enclosing join. -/
+  boolHints : List ((Option String × MonoVar) × Nat) := []
   inDeadJp : Bool := false
   deadStartSid : Option Nat := none
   failedTailCalls : List (Lean.Name × IRLoc) := []
@@ -470,6 +473,7 @@ private def attemptReplay (action : ReplayM α) : ReplayM (Option α) := fun st 
       scalarJoinRetriesLeft := failed.scalarJoinRetriesLeft
       jumpValueRetriesLeft := failed.jumpValueRetriesLeft
       zeroJoinRetriesLeft := failed.zeroJoinRetriesLeft
+      boolHints := failed.boolHints
       lookedUpJps := mergeVars failed.lookedUpJps st.lookedUpJps
       failedBoolSlots := mergeSlots failed.failedBoolSlots st.failedBoolSlots
       jpBlockHints := mergeHints failed.jpBlockHints st.jpBlockHints
@@ -558,6 +562,7 @@ where
             scalarJoinRetriesLeft := failed.scalarJoinRetriesLeft
             jumpValueRetriesLeft := failed.jumpValueRetriesLeft
             zeroJoinRetriesLeft := failed.zeroJoinRetriesLeft
+            boolHints := failed.boolHints
             nextJpScope := max st.nextJpScope failed.nextJpScope
             lookedUpJps := outerLooked
             matchedJps := mergeVars (failed.matchedJps.filter (· != jpSid)) st.matchedJps
@@ -581,6 +586,7 @@ where
             scalarJoinRetriesLeft := failed.scalarJoinRetriesLeft
             jumpValueRetriesLeft := failed.jumpValueRetriesLeft
             zeroJoinRetriesLeft := nextZeroRetries
+            boolHints := failed.boolHints
             nextJpScope := max st.nextJpScope failed.nextJpScope
             lookedUpJps := outerLooked
             failedBoolSlots := outerSlots
@@ -1403,6 +1409,7 @@ private def replayUserApp (source : MonoProgram) (p : Program)
         scalarJoinRetriesLeft := failed.scalarJoinRetriesLeft
         jumpValueRetriesLeft := failed.jumpValueRetriesLeft
         zeroJoinRetriesLeft := failed.zeroJoinRetriesLeft
+        boolHints := failed.boolHints
         lookedUpJps := mergeVars failed.lookedUpJps saved.lookedUpJps
         failedBoolSlots := mergeSlots failed.failedBoolSlots saved.failedBoolSlots
         jpBlockHints := mergeHints failed.jpBlockHints saved.jpBlockHints
@@ -1419,6 +1426,7 @@ private def replayUserApp (source : MonoProgram) (p : Program)
           scalarJoinRetriesLeft := next.scalarJoinRetriesLeft
           jumpValueRetriesLeft := next.jumpValueRetriesLeft
           zeroJoinRetriesLeft := next.zeroJoinRetriesLeft
+          boolHints := next.boolHints
           lookedUpJps := mergeVars next.lookedUpJps failed.lookedUpJps
           failedBoolSlots := mergeSlots next.failedBoolSlots failed.failedBoolSlots
           jpBlockHints := mergeHints next.jpBlockHints failed.jpBlockHints
@@ -1593,6 +1601,7 @@ private def replayUserApp (source : MonoProgram) (p : Program)
                 scalarJoinRetriesLeft := retriesLeft
                 jumpValueRetriesLeft := jvRetriesLeft
                 zeroJoinRetriesLeft := zjRetriesLeft
+                boolHints := bestSt.boolHints
                 jpBlockHints := seenHints
               }
               match EStateM.run action retryState with
@@ -1729,6 +1738,7 @@ private def replayUserApp (source : MonoProgram) (p : Program)
         scalarJoinRetriesLeft := failed.scalarJoinRetriesLeft
         jumpValueRetriesLeft := failed.jumpValueRetriesLeft
         zeroJoinRetriesLeft := failed.zeroJoinRetriesLeft
+        boolHints := failed.boolHints
         lookedUpJps := mergeVars failed.lookedUpJps saved.lookedUpJps
         failedBoolSlots := mergeSlots failed.failedBoolSlots saved.failedBoolSlots
         jpBlockHints := mergeHints failed.jpBlockHints saved.jpBlockHints
@@ -1745,6 +1755,7 @@ private def replayUserApp (source : MonoProgram) (p : Program)
           scalarJoinRetriesLeft := tf.scalarJoinRetriesLeft
           jumpValueRetriesLeft := tf.jumpValueRetriesLeft
           zeroJoinRetriesLeft := tf.zeroJoinRetriesLeft
+          boolHints := tf.boolHints
           lookedUpJps := mergeVars tf.lookedUpJps failed.lookedUpJps
           failedBoolSlots := mergeSlots tf.failedBoolSlots failed.failedBoolSlots
           jpBlockHints := mergeHints tf.jpBlockHints failed.jpBlockHints
@@ -2024,6 +2035,7 @@ def replay (source : MonoProgram) (p : Program) :
               scalarJoinRetriesLeft := failed.scalarJoinRetriesLeft
               jumpValueRetriesLeft := failed.jumpValueRetriesLeft
               zeroJoinRetriesLeft := failed.zeroJoinRetriesLeft
+              boolHints := failed.boolHints
               lookedUpJps := mergeVars failed.lookedUpJps saved.lookedUpJps
               failedBoolSlots := mergeSlots failed.failedBoolSlots saved.failedBoolSlots
               jpBlockHints := mergeHints failed.jpBlockHints saved.jpBlockHints
@@ -2160,6 +2172,9 @@ def replay (source : MonoProgram) (p : Program) :
           if ps.any (fun p => usesAsSvmStep p 64 jb) then
             some (ps.map fun p => if usesAsSvmStep p 64 jb then JoinSlot.joinedStep else .reg)
           else none
+      let hints := (← get).boolHints
+      let mask := mask.map fun bs => bs.zipIdx.map fun (s, i) =>
+        if s == .reg && hints.contains ((loc.helperLabel?, j), i) then .boolReg else s
       let liveArity := mask.map (fun bs => bs.foldl (fun acc s => acc + s.width) 0)
       let prune := (← get).pruneJoins && (rawMask.isSome || usesJoin j 512 body)
       let ordered (arity : Nat) : List Block :=
@@ -2254,6 +2269,7 @@ def replay (source : MonoProgram) (p : Program) :
                     scalarJoinRetriesLeft := failed.scalarJoinRetriesLeft
                     jumpValueRetriesLeft := failed.jumpValueRetriesLeft
                     zeroJoinRetriesLeft := failed.zeroJoinRetriesLeft
+                    boolHints := failed.boolHints
                     nextJpScope := max curSt.nextJpScope failed.nextJpScope
                     lookedUpJps := mergeVars failed.lookedUpJps curSt.lookedUpJps
                     failedBoolSlots := mergeSlots
@@ -2273,6 +2289,7 @@ def replay (source : MonoProgram) (p : Program) :
                   scalarJoinRetriesLeft := curSt.scalarJoinRetriesLeft
                   jumpValueRetriesLeft := curSt.jumpValueRetriesLeft
                   zeroJoinRetriesLeft := curSt.zeroJoinRetriesLeft
+                  boolHints := curSt.boolHints
                   nextJpScope := max curSt.nextJpScope failed.nextJpScope
                   lookedUpJps := mergeVars curSt.lookedUpJps failed.lookedUpJps
                   failedBoolSlots := mergeSlots curSt.failedBoolSlots failed.failedBoolSlots
@@ -2367,6 +2384,11 @@ def replay (source : MonoProgram) (p : Program) :
                 | _, _ => none
               if !mismatched.isEmpty then
                 modify fun st => { st with failedBoolSlots := mergeSlots mismatched st.failedBoolSlots }
+              let hints := (args.zip paramReps).zipIdx.filterMap fun ((a, (_, pRep)), idx) =>
+                match pRep, (atomRep vars a).toOption with
+                | .reg _, some (.boolReg _) => some ((loc.helperLabel?, j), idx)
+                | _, _ => none
+              modify fun st => { st with boolHints := hints.filter (!st.boolHints.contains ·) ++ st.boolHints }
         throw "replay jump rejected"
       let altZeroPossible :=
         loc.stmtIdx == 0 &&

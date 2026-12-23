@@ -11,6 +11,9 @@ lake env .lake/build/bin/lean-svm certify Examples.CompilerRegression Examples.C
 grep -Fq "Whole-program spill frame check passed" build/rent.spill.log
 lake env .lake/build/bin/lean-svm build Examples.Counter Examples.Counter.entrypoint -o build/counter.cert.so --certify
 lake env .lake/build/bin/lean-svm certify Examples.Counter Examples.Counter.entrypoint --check-cursor build/counter.cert.so
+# Takes a few seconds. Without the remembered join slot kinds it takes minutes.
+timeout 60 lake env .lake/build/bin/lean-svm build Examples.BoolJoinReplay Examples.BoolJoinReplay.entrypoint \
+  -o build/bool_join.so --certify
 # A writable eight-byte counter and a one-byte increment instruction.
 python3 - <<'PYINPUT'
 from pathlib import Path
