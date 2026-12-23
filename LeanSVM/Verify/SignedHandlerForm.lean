@@ -16,10 +16,6 @@ namespace LeanSVM.Verify.Handler
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslMultiWrite
 open LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.DslPdaExt
 
-/-- The slot of the clock, as the `clock` of a `signedEntry`. It is a function of its own in the compiled program: the
-clock read next to an address check does not certify when it is inlined (`lean-svm#198`). -/
-@[noinline] def slotNow : SolanaM UInt64 := getClockSlot
-
 /-- Parse `n` accounts, check that `authority` is at the address of its seeds, read the clock, run `h` at that slot.
 After the writes, make `call`, signed for `authority`, if `when_` holds. The address is checked in either case.
 
