@@ -1,4 +1,4 @@
-import LeanSVM.Svm.CheckerCreateFixtures.Impl
+import LeanSVM.Svm.CheckerCreateFixtures.Proofs
 import LeanSVM.Verify.DispatchRows
 import LeanSVM.Verify.HandlerMeetsCreate
 import LeanSVM.Verify.PromiseSyntax
@@ -13,9 +13,6 @@ set_option autoImplicit false
 namespace LeanSVM.Verify.HandlerMeetsCreateTest
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.CheckedDispatch LeanSVM.Verify.VerifiedHandler
 open LeanSVM.Verify.DslMultiWrite LeanSVM.Svm.CheckerCreateFixtures.Impl
-
-svm_record_theorems Book
-svm_record_theorems GuestEntry
 
 def rows : OpcodeRows :=
   [(0, exactly Sign.count (Handler.createEntry guestEntry sign Err.invalidAccountData) 77)]
