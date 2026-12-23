@@ -337,20 +337,20 @@ def Works (entry : Ptr → SolanaM Unit) : Prop :=
 
 /-! ## With no quoter
 
-The handler calls nobody: what is read after the offers is what was read before them. `g` stands for the header of an
-answer, which there is none of. -/
+The handler calls nobody: what is read after the offers is what was read before them. `g` is the header of an answer,
+of which there is none, so the theorems ask that `γ` have only this value. -/
 
 /-- What a successful instruction with no quoter did. -/
-def RanDirect (entry : Ptr → SolanaM Unit) : Prop :=
+def RanDirect (entry : Ptr → SolanaM Unit) (g : γ) : Prop :=
   ∀ (c c' : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (pid : Pubkey) (calls : List CpiCall)
     (cpi : VerifyCpiHandler), AgaveTxBounds c ms sg ix → n < 2 ^ 64 → RanWith cpi entry c ms sg ix pid c' calls →
     ∃ count : n ≤ ms.length,
       let x := trailingInputs c ms sg ix pid (prefixIndex n count) n
-      ∃ (b : Asked α σ) (g : γ) (out : List (Pubkey × ByteArray)),
+      ∃ (b : Asked α σ) (out : List (Pubkey × ByteArray)),
         h.before x c.slot = .ok b ∧ calls = [] ∧ h.after x x b g = .ok out ∧ Replied c c c' pid out
 
 /-- If the checks and the calculation succeed, the instruction succeeds. What it did is then `RanDirect`. -/
-def WorksDirect (entry : Ptr → SolanaM Unit) : Prop :=
+def WorksDirect (entry : Ptr → SolanaM Unit) (g : γ) : Prop :=
   ∀ (c : Chain) (ms : List TxAccMeta) (sg : List Pubkey) (ix : ByteArray) (d : Deployment) (cpi : VerifyCpiHandler)
     (linked : List (List UInt8)) (returns : Handler.ReturnData),
     CpiPolicyNested d.progId cpi → PinnedUnlinked linked →
@@ -359,7 +359,7 @@ def WorksDirect (entry : Ptr → SolanaM Unit) : Prop :=
     ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg → AgaveTxBounds c ms sg ix →
     ∀ count : n ≤ ms.length, ((ms.take n).map TxAccMeta.key).Nodup → len.toNat ≤ ix.size →
     let x := trailingInputs c ms sg ix d.progId (prefixIndex n count) n
-    ∀ b : Asked α σ, h.before x c.slot = .ok b → (∀ g, ∃ out, h.after x x b g = .ok out) →
+    ∀ b : Asked α σ, h.before x c.slot = .ok b → (∃ out, h.after x x b g = .ok out) →
       ∃ c' calls, EntryStep d c (.ours ms sg ix calls) c' ∧ RanWith cpi entry c ms sg ix d.progId c' calls
 
 end OfferCall

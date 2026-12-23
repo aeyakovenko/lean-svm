@@ -193,8 +193,8 @@ variable {ask step top : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → 
   {work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ}
 
 /-- A run of `mainDirect` that succeeded did what `RanDirect` says. -/
-theorem ranDirect (k : Direct h ask step top room work) :
-    h.RanDirect (mainDirect h ask step top room getClockSlot) := by
+theorem ranDirect (k : Direct h ask step top room work) (g : γ) (only : ∀ g' : γ, g' = g) :
+    h.RanDirect (mainDirect h ask step top room getClockSlot) g := by
   intro c c' ms sg ix pid calls cpi bounds nFit did
   obtain ⟨st, post, rfl, same, stack, now, -, none, -, -, -, -, -, -, run, rfl, rfl⟩ := did
   have unfolded := run
@@ -243,7 +243,7 @@ theorem ranDirect (k : Direct h ask step top room work) :
         obtain ⟨⟨⟩, last, ends, replied_, quiet⟩ := pass
         have both := tail.symm.trans ends
         cases both
-        refine ⟨asked.asked, _, out, ?_, ?_, model, replied_⟩
+        refine ⟨asked.asked, out, ?_, ?_, only (InMemory.read _ _) ▸ model, replied_⟩
         · rw [← now]
           exact (before_ok_iff h (ctx (ix := ix) (sg := sg) bounds pid count (frameAt h room)) _ _).mpr
             ⟨a, asked, pre, all, rfl⟩
@@ -251,8 +251,8 @@ theorem ranDirect (k : Direct h ask step top room work) :
           exact none
 
 /-- If the checks and the calculation succeed, the instruction succeeds. -/
-theorem worksDirect (k : Direct h ask step top room work) :
-    h.WorksDirect (mainDirect h ask step top room getClockSlot) := by
+theorem worksDirect (k : Direct h ask step top room work) (g : γ) (only : ∀ g' : γ, g' = g) :
+    h.WorksDirect (mainDirect h ask step top room getClockSlot) g := by
   intro c ms sg ix d cpi linked returns policy unlinked entryIs signed bounds count unique long x b before good
   let S : StrictInput.Prefix n c ms sg ix d.progId := ⟨bounds, unique⟩
   have full : ∀ j : Fin n, (canonical (ix := ix) (sg := sg) bounds d.progId).nonDup (prefixIndex n count j) = true :=
@@ -272,7 +272,8 @@ theorem worksDirect (k : Direct h ask step top room work) :
     omega
   have pass := from_reply h k bounds count full pre all rep cl
   dsimp only at pass
-  obtain ⟨out, model⟩ := good (InMemory.read (s₁.writeU64 (frameAt h room + 32) 0) (frameAt h room + 288))
+  obtain ⟨out, model⟩ := good
+  rw [← only (InMemory.read (s₁.writeU64 (frameAt h room + 32) 0) (frameAt h room + 288))] at model
   rw [model] at pass
   obtain ⟨⟨⟩, last, ends, -⟩ := pass
   have run : mainDirect h ask step top room getClockSlot ACC_MEM_LO st = .ok () last :=
