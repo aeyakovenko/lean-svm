@@ -39,6 +39,9 @@ while :; do
     git rebase -q origin/main || { echo "conflict: resolve it, then run the gate again"; exit 1; }
     main=$(git rev-parse origin/main)
     ! git grep -nE '^(<{7}|>{7}) ' || { echo "conflict markers left in the files above"; exit 1; }
+    if [ -f scripts/check_orphans.py ]; then
+      python3 -B scripts/check_orphans.py || { echo "import the modules above in Percolator.lean"; exit 1; }
+    fi
   fi
   collect
   [ ${#build[@]} = 0 ] || printf '%s\n' "${build[@]}"
