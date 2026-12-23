@@ -1,6 +1,8 @@
 import LeanSVM.Verify.OfferCallData
 import LeanSVM.Verify.OfferCallRep
 import LeanSVM.Verify.FrameCall
+import LeanSVM.Verify.AskHandlerAccounts
+import LeanSVM.Verify.MemBytes
 
 /-!
 # The memory around the one call of an `OfferCall` (`lean-svm#188`)
@@ -108,6 +110,12 @@ private theorem frame_fits {room : Nat} (fits : Fits h room) :
 /-- The state in which the call is made. -/
 abbrev headed (run : Ptr) (slot : UInt64) (a : Ask α σ) (s : SvmState) : SvmState :=
   Contract.writeWords (run + 384) s (h.asks.head a.asked.read slot (UInt64.ofNat a.asked.offers.length)).words
+
+theorem headed_only {C : Ctx n c ms sg ix pid} {room : Nat} {base s : SvmState} {a : Ask α σ}
+    (asked : AskRep h C room base s a) (slot : UInt64) :
+    headed h C.run slot a s = { base with mem := (headed h C.run slot a s).mem } := by
+  refine (words_only _ _ _).trans ?_
+  rw [asked.only.same]
 
 private theorem headed_mem {C : Ctx n c ms sg ix pid} {room : Nat} (fits : Fits h room)
     {base s : SvmState} {a : Ask α σ} (asked : AskRep h C room base s a) (slot : UInt64) (y : Ptr)
@@ -244,9 +252,7 @@ theorem ready {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length} {run
     change run.toNat + 384 < _
     omega)
   have size := offers_len h fits few
-  have same : headed h run slot a s = { base with mem := (headed h run slot a s).mem } := by
-    refine (words_only _ _ _).trans ?_
-    rw [asked.only.same]
+  have same := headed_only h asked slot
   have low := start.room
   have below := start.below
   have sp : (headed h run slot a s).stackSp = base.stackSp := by rw [same]
@@ -279,7 +285,7 @@ private theorem kept_mem {run : Ptr} (g : γ) (after : SvmState) (small : InMemo
   have at288 : (run + 288).toNat = run.toNat + 288 := u64_add_toNat_noWrap (by
     change run.toNat + 288 < _
     omega)
-  exact (SvmState.writeU64_mem_outside _ _ y _ (by omega) (by omega)).trans
+  exact (MemBytes.writeU64_mem_outside _ _ y _ (by omega) (by omega)).trans
     (InMemory.outside after (run + 288) g y (by omega) (by omega))
 
 /-- After the call the memory holds the state in which the pass over the answers starts. -/
@@ -303,19 +309,16 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   let C : Ctx n c ms sg ix pid := ctx bounds pid count run
   let y₂ := trailingInputs (commitIx c ms sg after) ms sg ix pid (prefixIndex n count) n
-  let s₁ := headed h run slot a s
   have sizes := frame_fits h fits
   have onStack : run.toNat + stackSize h + room ≤ STACK_MEM_HI.toNat := asked.fixed.onStack
   have top : STACK_MEM_HI.toNat < 2 ^ 63 := by decide
   have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have isReady := ready h fits start asked asking slot
-  have sp : s₁.stackSp.toNat ≤ run.toNat := by
-    have : s₁ = { base with mem := s₁.mem } := (words_only _ _ _).trans (by rw [asked.only.same])
-    rw [this]
+  have sp : (headed h run slot a s).stackSp.toNat ≤ run.toNat := by
+    rw [headed_only h asked slot]
     exact start.below
-  have unlinked : s₁.linkedCalleeProgs = [] := by
-    have : s₁ = { base with mem := s₁.mem } := (words_only _ _ _).trans (by rw [asked.only.same])
-    rw [this]
+  have unlinked : (headed h run slot a s).linkedCalleeProgs = [] := by
+    rw [headed_only h asked slot]
     exact start.unlinked
   obtain ⟨-, -, -, readable, same, -⟩ := FrameCall.ran bounds count unique aligned sized isReady called
   have full : ∀ j : Fin n, b.nonDup (prefixIndex n count j) = true := fun j =>
@@ -365,7 +368,7 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
     have small := e.1.isLt
     change e.1.val = n + p at this
     omega
-  have at_ : ∀ k : Nat, k < 4096 → (run + UInt64.ofNat k).toNat = run.toNat + k := fun k lt =>
+  have at_ : ∀ k : Nat, k ≤ 4096 → (run + UInt64.ofNat k).toNat = run.toNat + k := fun k lt =>
     u64_add_ofNat_toNat_noWrap (by omega)
   have word : ∀ k : Nat, k + 8 ≤ stackSize h → (k + 8 ≤ 32 ∨ 40 ≤ k) → k + 8 ≤ 288 →
       (kept run g after).readU64 (run + UInt64.ofNat k) = s.readU64 (run + UInt64.ofNat k) := fun k fit free low => by
@@ -387,7 +390,7 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
       have := info.2.1
       have keyAt : (AccountView.keyPtr (b.slotPtr (n + p))).toNat = (b.slotPtr (n + p)).toNat + 8 :=
         keyPtr_toNat_of_lt (by
-          change (b.slotPtr (C.passed p lt).val).toNat + 40 ≤ 2 ^ 64
+          change (b.slotPtr (C.passed p lt).val).toNat + 8 < 2 ^ 64
           omega)
       refine (key_same (by
         change (AccountView.keyPtr (b.slotPtr (C.passed p lt).val)).toNat + 32 ≤ 2 ^ 64
@@ -447,13 +450,15 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
       have span := b.ixSpanValid.1
       have end_ : b.ixSlice.ptr.toNat + ix.size + 32 ≤ 2 ^ 64 := by
         have limit := b.hB.2.2
-        have := afterAccsPtr_add8_toNat b.hB
-        change b.ixSlice.ptr.toNat = _ at this
         change ACC_MEM_LO.toNat + 8 + totalAccsBytes b.specs + 8 + ix.size + 32 < 2 ^ 64 at limit
-        change b.ixSlice.ptr.toNat = ACC_MEM_LO.toNat + 8 + totalAccsBytes b.specs + 8 at this
+        have after_ : (afterAccsPtr ACC_MEM_LO b.specs).toNat = ACC_MEM_LO.toNat + 8 + totalAccsBytes b.specs :=
+          b.validInput.accPtr_toNat (Nat.le_refl _)
+        have h8 : (8 : UInt64).toNat = 8 := rfl
+        have : b.ixSlice.ptr.toNat = (afterAccsPtr ACC_MEM_LO b.specs).toNat + 8 :=
+          (u64_add_toNat_noWrap (by omega)).trans (by rw [h8])
         omega
       exact (keyAfter b.progIdPtr (by omega) (by omega)).trans (decodes.key .program trivial)
-  case used => exact readU64_writeU64_self ..
+  case used => exact MemBytes.readU64_writeU64_self ..
   case few => exact Nat.zero_le _
   case read =>
     have small := fits.read
@@ -481,7 +486,7 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
       change (run + 288).toNat + _ < _
       omega) fun y lo hi => ?_).trans (InMemory.read_write _ _ _ (by omega))
     change (run + 288).toNat ≤ y.toNat at lo
-    exact SvmState.writeU64_mem_outside _ _ y _ (by omega) (by omega)
+    exact MemBytes.writeU64_mem_outside _ _ y _ (by omega) (by omega)
   case taker =>
     exact holds _ _ rfl (fun e member yes eq => (fits.notPassed e member yes).1
       (DslPdaExt.prefixIndex_injective (hLen := count) eq)) asked.taker
@@ -512,6 +517,7 @@ theorem rep_after {bounds : AgaveTxBounds c ms sg ix} {count : n ≤ ms.length}
     have fit : (b.dataPtr j).toNat + (y₂.acct i).data.size < 2 ^ 64 := by omega
     refine ⟨fit, byteArray_ext_of_read_eq (readByteArray_size ..) fun k lt => ?_⟩
     rw [readByteArray_size] at lt
+    change k < (y₂.acct i).data.size at lt
     have small : (UInt64.ofNat k).toNat = k := by
       rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
     have read := decodes.byte i (UInt64.ofNat k) ((Query.Fits.iff_le_size short).mpr (by

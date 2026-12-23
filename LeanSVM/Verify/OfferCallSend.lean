@@ -1,4 +1,5 @@
 import LeanSVM.Verify.OfferCallSendRep
+import LeanSVM.Verify.PassedWalkPass
 
 /-!
 # The one call of an `OfferCall` (part C, `lean-svm#188`)
@@ -83,8 +84,7 @@ theorem send_ran (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.to
   have used : s.readU64 (run + 32) = UInt64.ofNat a.asked.offers.length := asked.used
   obtain ⟨programKey, pidKey⟩ := program_read h unique long fits start asked asking slot
   have isReady := ready h fits start asked asking slot
-  have same : headed h run slot a s = { base with mem := (headed h run slot a s).mem } :=
-    (words_only _ _ _).trans (by rw [asked.only.same])
+  have same := headed_only h asked slot
   have cpi : (headed h run slot a s).cpiHandler = base.cpiHandler := by rw [same]
   have before_ : (headed h run slot a s).cpiCalls = base.cpiCalls := by rw [same]
   have held : memReadBytes (headed h run slot a s).mem (run + 384) (UInt64.ofNat h.asks.headSize +
@@ -151,8 +151,7 @@ theorem send_runs (unique : ((ms.take n).map TxAccMeta.key).Nodup) (long : len.t
   have used : s.readU64 (run + 32) = UInt64.ofNat a.asked.offers.length := asked.used
   obtain ⟨programKey, pidKey⟩ := program_read h unique long fits start asked asking slot
   have isReady := ready h fits start asked asking slot
-  have same : headed h run slot a s = { base with mem := (headed h run slot a s).mem } :=
-    (words_only _ _ _).trans (by rw [asked.only.same])
+  have same := headed_only h asked slot
   have cpi : (headed h run slot a s).cpiHandler = base.cpiHandler := by rw [same]
   have held : memReadBytes (headed h run slot a s).mem (run + 384) (UInt64.ofNat h.asks.headSize +
       UInt64.ofNat a.asked.offers.length * UInt64.ofNat h.asks.offerSize).toNat = data := by
