@@ -101,6 +101,295 @@ private theorem emit_ok {w : Writes} {p : Ptr} {s t : SvmState} (h : w.emit p (p
   | nil => exact fun h => ((pure_ok_iff ..).mp h).2
   | cons f rest ih => exact fun h => ih h
 
+/-- `createRecordEffect` for any new owner and any data. -/
+def createAccountEffect (c : Chain) (owner payer target : Pubkey) (lamports : UInt64) (data : ByteArray) :
+    AccountDb :=
+  let old := c.acctOrEmpty target
+  let paid := topUp old.lamports lamports
+  fun k =>
+    if k = target then { old with owner := owner, lamports := old.lamports + paid, data := data }
+    else if k = payer then { c.acctOrEmpty payer with lamports := (c.acctOrEmpty payer).lamports - paid }
+    else c.acctOrEmpty k
+
+theorem createRecordEffect_eq (c : Chain) (pid payer target : Pubkey) (lamports space : UInt64)
+    (fields : Contract.Words) : createRecordEffect c pid payer target lamports space fields =
+      createAccountEffect c pid payer target lamports (applyWordsBytes (zeroData space) fields) := rfl
+
+/-- **Chain result of `allocateRecord` and whatever then fills the new account.** `post` differs from the state `t` after
+the allocation only in the data of the new account (`postMem`), which reads as `data`. -/
+theorem createAccount_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNested progId hCpi)
+    (b : TxSlotBundle c ms sg ix pid ms.length) {S P T : Fin ms.length} (hS : b.nonDup S = true)
+    (hP : b.nonDup P = true) (hT : b.nonDup T = true) {lamports space : UInt64} {sig ownerKey : Ptr}
+    {owner : Pubkey} {data : ByteArray} {s t post : SvmState}
+    {dirty : List (Fin ms.length)} (frame : MemStackOr b.sPre s (dirtyData b dirty))
+    (hHand : s.cpiHandler = hCpi)
+    (hRoom : 480 < s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (ownerSafe : KeySafe (b.slotPtr P) (b.slotPtr T) ownerKey) (ownerIs : readPubkey s ownerKey = owner)
+    (hOk : allocateRecord (b.slotPtr S) (b.slotPtr P) (b.slotPtr T) ownerKey lamports space sig s = .ok () t)
+    (postMem : ∀ y : Ptr, ACC_MEM_LO.toNat ≤ y.toNat →
+      ¬ inSpanNat (AccountView.dataPtr (b.slotPtr T)) space.toNat y → post.mem y = t.mem y)
+    (filled : readByteArray post (AccountView.dataPtr (b.slotPtr T)) space.toNat = data) :
+    let mid := commitIx c ms sg s
+    let effect := createAccountEffect mid owner (b.key P) (b.key T) lamports data
+    let paid := topUp (b.acct T).lamports lamports
+    (commitIx c ms sg post).acctOrEmpty = effect ∧
+      (commitIx c ms sg post).accts (b.key T) = some (effect (b.key T)) ∧
+      paid ≤ (b.acct P).lamports ∧ (b.acct T).lamports.toNat + paid.toNat < 2 ^ 64 ∧
+      ((b.acct T).owner = systemProgId ∧ (b.acct T).data.size = 0) ∧
+      (b.key S = systemProgId ∧ metaIsWritable ms (b.key P) = true ∧ metaIsWritable ms (b.key T) = true ∧
+        b.key P ≠ b.key T) ∧ OnlySystemCalls s t ∧ (paid ≠ 0 → (b.acct P).data.size = 0) ∧
+      (paid ≠ 0 → (b.acct P).owner = systemProgId) := by
+  dsimp only
+  have iT := b.slot_info hT
+  have iP := b.slot_info hP
+  have hBP := slot_bounds b hP
+  have hBT := slot_bounds b hT
+  have hStack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  have headMem : ∀ {j : Fin ms.length}, b.nonDup j = true → ∀ y : Ptr, (b.slotPtr j).toNat ≤ y.toNat →
+      y.toNat < (b.slotPtr j).toNat + 88 → s.mem y = b.sPre.mem y := fun {j} hj y lo hi =>
+    frame y fun h => h.elim (fun h' => by
+      have := slot_bounds b hj
+      omega) (header_kept b j.isLt (b.hNonDup j hj) lo hi)
+  have flag : ∀ {j : Fin ms.length}, b.nonDup j = true →
+      s.mem (b.slotPtr j + ABI.accIsWritableOffset) ≠ 0 → metaIsWritable ms (b.key j) = true :=
+    fun {j} hj h => by
+      have hB := slot_bounds b hj
+      have h2 := ptr_add (b := b.slotPtr j) ABI.accIsWritableOffset 2 (by omega)
+      rw [headMem hj _ (by omega) (by omega)] at h
+      exact (b.slot_info hj).2.2.2.2.2.2.2.2.1.mp h
+  have keyAt : ∀ {j : Fin ms.length}, b.nonDup j = true → accKey s (b.slotPtr j) = b.key j :=
+    fun {j} hj => by
+      have hB := slot_bounds b hj
+      have hK := keyPtr_toNat_of_lt (a := b.slotPtr j) (by omega)
+      have h32 : (32 : UInt64).toNat = 32 := rfl
+      refine (readPubkey_eq_of_memEqRange (s2 := b.sPre) (by omega) fun y hy => ?_).trans
+        (b.slot_info hj).2.2.2.1
+      unfold inSpan at hy
+      exact headMem hj y (by omega) (by omega)
+  have hG := (requireCreatable_ok (bind_ok_iff .. |>.mp hOk).choose_spec.choose_spec.1).2
+  have hNe : P ≠ T := fun e => hG.2.2.2 (by rw [e])
+  have hWP := flag hP hG.2.1
+  have hWT := flag hT hG.2.2.1
+  have R := allocateRecord_ok hPol hHand hRoom { layout_of_slots b hS hP hT hNe with ownerSafe } hOk
+  have hApart := slots_apart b hNe hP hT
+  have hSp := UInt64.le_iff_toNat_le.mp R.spaceLe
+  have hM : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
+  have h8 : (8 : UInt64).toNat = 8 := rfl
+  have h32 : (32 : UInt64).toNat = 32 := rfl
+  have hPL := ptr_add (b := b.slotPtr P) ABI.accLamportsOffset 72 (by omega)
+  have hTL := ptr_add (b := b.slotPtr T) ABI.accLamportsOffset 72 (by omega)
+  have hTD := ptr_add (b := b.slotPtr T) ABI.accDataLenOffset 80 (by omega)
+  have hTO := ownerPtr_toNat_of_lt (a := b.slotPtr T) (by omega)
+  have hTB := dataPtr_toNat_of_lt (a := b.slotPtr T) (by omega)
+  have lam0 : ∀ i, b.nonDup i = true → s.readU64 (b.slotPtr i + ABI.accLamportsOffset) =
+      (b.acct i).lamports := fun i hi => by
+    have hB := slot_bounds b hi
+    have hL := ptr_add (b := b.slotPtr i) ABI.accLamportsOffset 72 (by omega)
+    refine (readU64_eq_of_memEqRange (s2 := b.sPre) (by omega) fun y hy => ?_).trans
+      (b.slot_info hi).2.2.2.2.2.1
+    unfold inSpan at hy
+    exact headMem hi y (by omega) (by omega)
+  have hOwner0 : (b.acct T).owner = systemProgId := by
+    have hB := slot_bounds b hT
+    refine ((readPubkey_eq_of_memEqRange (s2 := b.sPre) (by omega) fun y hy => ?_).trans
+      (b.slot_info hT).2.2.2.2.1).symm.trans R.wasSystem
+    unfold inSpan at hy
+    exact headMem hT y (by omega) (by omega)
+  have hData0 : (b.acct T).data.size = 0 := by
+    have hB := slot_bounds b hT
+    have hL : UInt64.ofNat (b.acct T).data.size = 0 :=
+      ((readU64_eq_of_memEqRange (s2 := b.sPre) (by omega) fun y hy => by
+        unfold inSpan at hy
+        exact headMem hT y (by omega) (by omega)).trans (b.slot_info hT).2.2.2.2.2.2.1).symm.trans R.wasEmpty
+    have hN := congrArg UInt64.toNat hL
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at hN
+    exact hN
+  have lamT : post.readU64 (b.slotPtr T + ABI.accLamportsOffset) =
+      (b.acct T).lamports +
+        topUp (b.acct T).lamports lamports := by
+    rw [readU64_eq_of_memEqRange (s1 := post) (s2 := t) (by omega) (fun y hy => postMem y (by unfold inSpan at hy; omega) fun h => by
+      unfold inSpan at hy
+      unfold inSpanNat at h
+      omega)]
+    rw [R.targetLamports, lam0 T hT]
+  have lamP : post.readU64 (b.slotPtr P + ABI.accLamportsOffset) =
+      (b.acct P).lamports -
+        topUp (b.acct T).lamports lamports := by
+    rw [readU64_eq_of_memEqRange (s1 := post) (s2 := t) (by omega) (fun y hy => postMem y (by unfold inSpan at hy; omega) fun h => by
+      unfold inSpan at hy
+      unfold inSpanNat at h
+      omega)]
+    rw [R.payerLamports, lam0 P hP, lam0 T hT]
+  have hFunds := R.funded
+  have hOver := R.noOverflow
+  rw [lam0 T hT, lam0 P hP] at hFunds
+  rw [lam0 T hT] at hOver
+  have heldT : ((commitIx c ms sg s).acctOrEmpty (b.key T)).lamports = (b.acct T).lamports := by
+    have at_ := commit_slot c ms sg s T.isLt (b.hNonDup _ hT) hWT
+    change (commitIx c ms sg s).accts (b.key T) = _ at at_
+    unfold Chain.acctOrEmpty
+    rw [at_]
+    exact lam0 T hT
+  have written : ∀ k, metaIsWritable ms k = true → (commitIx c ms sg post).accts k =
+      some (createAccountEffect (commitIx c ms sg s) owner (b.key P) (b.key T) lamports data k) := fun k hw => by
+    unfold createAccountEffect
+    obtain ⟨j, hj, hkj, hnd, hC⟩ := commitIx_writable_slot c ms sg post hw
+    rw [hC]
+    subst hkj
+    by_cases hJT : j = T.val
+    · subst hJT
+      have hK : ms[T.val].key = b.key T := rfl
+      have before : (commitIx c ms sg s).acctOrEmpty (b.key T) = readChainAcctFromSlot s (b.key T) (b.slotPtr T)
+          (c.acctOrEmpty (b.key T)).executable := by
+        have at_ := commit_slot c ms sg s hj hnd hw
+        change (commitIx c ms sg s).accts (b.key T) = _ at at_
+        unfold Chain.acctOrEmpty at at_ ⊢
+        rw [at_]
+        rfl
+      have held : (readChainAcctFromSlot s (b.key T) (b.slotPtr T) (c.acctOrEmpty (b.key T)).executable).lamports =
+          (b.acct T).lamports := lam0 T hT
+      rw [hK, ite_eq_left rfl, before, held]
+      have hRead : readChainAcctFromSlot post (b.key T) (b.slotPtr T)
+          (c.acctOrEmpty (b.key T)).executable =
+          { readChainAcctFromSlot s (b.key T) (b.slotPtr T) (c.acctOrEmpty (b.key T)).executable with
+            owner := owner
+            lamports := (b.acct T).lamports + topUp (b.acct T).lamports lamports
+            data := data } := by
+        have eO : readPubkey post (AccountView.ownerPtr (b.slotPtr T)) = owner := by
+          refine (readPubkey_eq_of_memEqRange (by omega) fun y hy =>
+            postMem y (by unfold inSpan at hy; omega) fun h => ?_).trans (R.owner.trans ownerIs)
+          unfold inSpan at hy
+          unfold inSpanNat at h
+          omega
+        have eL : post.readU64 (b.slotPtr T + ABI.accDataLenOffset) = space := by
+          refine (readU64_eq_of_memEqRange (by omega) fun y hy =>
+            postMem y (by unfold inSpan at hy; omega) fun h => ?_).trans R.length
+          unfold inSpan at hy
+          unfold inSpanNat at h
+          omega
+        unfold readChainAcctFromSlot
+        dsimp only
+        rw [eO, eL, filled, lamT]
+      exact congrArg some hRead
+    · have hKT : ms[j].key ≠ b.key T := fun h =>
+        txAccSpecs_nonDup_key_ne c ms sg hj T.isLt hJT hnd
+          (b.hNonDup _ hT) h
+      have hjT := serializeTx_nonDup_disj_slots c ms sg ix pid b.hB hj T.isLt hJT hnd
+        (b.hNonDup _ hT)
+      have iJ := serializeTx_slot_info c ms sg ix pid b.hB hj hnd
+      have hMI : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+      dsimp only at hjT iJ
+      change (b.slotPtr j).toNat + _ + _ + _ ≤ (b.slotPtr T).toNat ∨
+        (b.slotPtr T).toNat + _ + (b.acct T).data.size + _ ≤
+          (b.slotPtr j).toNat at hjT
+      have hBJ : ACC_MEM_LO.toNat ≤ (b.slotPtr j).toNat := iJ.1
+      have hBJ2 : (b.slotPtr j).toNat + 88 + (c.acctOrEmpty ms[j].key).data.size + 10240 < 2 ^ 64 := iJ.2.1
+      have hJL := ptr_add (b := b.slotPtr j) ABI.accLamportsOffset 72 (by omega)
+      have before : (commitIx c ms sg s).acctOrEmpty ms[j].key = readChainAcctFromSlot s ms[j].key (b.slotPtr j)
+          (c.acctOrEmpty ms[j].key).executable := by
+        have at_ := commit_slot c ms sg s hj hnd hw
+        unfold Chain.acctOrEmpty at at_ ⊢
+        rw [at_]
+        rfl
+      have hLen : b.sPre.readU64 (b.slotPtr j + ABI.accDataLenOffset) =
+          UInt64.ofNat (c.acctOrEmpty ms[j].key).data.size :=
+        iJ.2.2.2.2.2.2.1
+      have size : (s.readU64 (b.slotPtr j + ABI.accDataLenOffset)).toNat = (c.acctOrEmpty ms[j].key).data.size := by
+        have hL := ptr_add (b := b.slotPtr j) ABI.accDataLenOffset 80 (by omega)
+        rw [readU64_eq_of_memEqRange (s2 := b.sPre) (by omega) (fun y hy => by
+          unfold inSpan at hy
+          exact frame y fun h => h.elim (fun h' => by omega) (header_kept b hj hnd (by omega) (by omega))),
+          hLen, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+      -- Everything in slot `j` except, for the payer, its lamports is unchanged.
+      have hUn : ∀ y : Ptr, inSpanNat (b.slotPtr j) (88 + (c.acctOrEmpty ms[j].key).data.size) y →
+          ¬ inSpan (b.slotPtr P + ABI.accLamportsOffset) 8 y →
+          post.mem y = s.mem y := fun y hy hyP => by
+        unfold inSpanNat at hy
+        refine (postMem y (by omega) fun h => ?_).trans (R.frame y (by omega) fun h => ?_)
+        · unfold inSpanNat at h
+          omega
+        · rcases h with h | h | h | h | h
+          · exact hyP h
+          · unfold inSpan at h
+            omega
+          · unfold inSpan at h
+            omega
+          · unfold inSpanNat at h
+            omega
+          · unfold inSpanNat at h
+            omega
+      rw [ite_eq_right hKT]
+      by_cases hJP : j = P.val
+      · subst hJP
+        have hR := read_kept b (k := b.key P) hBP.2 (post := post) (c.acctOrEmpty (b.key P)).executable size hUn
+        have hK : ms[P.val].key = b.key P := rfl
+        have held : (readChainAcctFromSlot s (b.key P) (b.slotPtr P) (c.acctOrEmpty (b.key P)).executable).lamports =
+            (b.acct P).lamports := lam0 P hP
+        rw [hK] at before
+        rw [ite_eq_left hK, hK, before, held, heldT]
+        refine congrArg some (hR.trans ?_)
+        rw [lamP]
+      · have hKP : ms[j].key ≠ b.key P := fun h =>
+          txAccSpecs_nonDup_key_ne c ms sg hj P.isLt hJP hnd
+            (b.hNonDup _ hP) h
+        have hjP := serializeTx_nonDup_disj_slots c ms sg ix pid b.hB hj P.isLt hJP hnd
+          (b.hNonDup _ hP)
+        dsimp only at hjP
+        change (b.slotPtr j).toNat + _ + _ + _ ≤ (b.slotPtr P).toNat ∨
+          (b.slotPtr P).toNat + _ + (b.acct P).data.size + _ ≤
+            (b.slotPtr j).toNat at hjP
+        have hAll : ∀ y : Ptr, inSpanNat (b.slotPtr j) (88 + (c.acctOrEmpty ms[j].key).data.size) y →
+            post.mem y = s.mem y := fun y hy => hUn y hy fun h => by
+          unfold inSpanNat at hy
+          unfold inSpan at h
+          omega
+        have hR := read_kept b (k := ms[j].key) hBJ2 (post := post) (c.acctOrEmpty ms[j].key).executable size
+          fun y h1 _ => hAll y h1
+        have hL : post.readU64 (b.slotPtr j + ABI.accLamportsOffset) =
+            s.readU64 (b.slotPtr j + ABI.accLamportsOffset) :=
+          readU64_eq_of_memEqRange (by omega) fun y hy => hAll y (by
+            unfold inSpan at hy
+            unfold inSpanNat
+            omega)
+        rw [ite_eq_right hKP, before]
+        refine congrArg some (hR.trans ?_)
+        rw [hL]
+        rfl
+  refine ⟨funext fun k => ?_, written _ hWT, UInt64.le_iff_toNat_le.mpr hFunds, hOver,
+    ⟨hOwner0, hData0⟩, ⟨(keyAt hS).symm.trans hG.1, hWP, hWT, fun h => hG.2.2.2 ((keyAt hP).trans (h.trans
+      (keyAt hT).symm))⟩, R.calls, fun short => ?_, fun short => ?_⟩
+  by_cases hw : metaIsWritable ms k = true
+  · unfold Chain.acctOrEmpty
+    rw [written k hw]
+  · have hKT : k ≠ b.key T := fun h => hw (h ▸ hWT)
+    have hKP : k ≠ b.key P := fun h => hw (h ▸ hWP)
+    unfold createAccountEffect
+    dsimp only
+    rw [ite_eq_right hKT, ite_eq_right hKP]
+    unfold Chain.acctOrEmpty
+    rw [commitIx_readOnly_eq c ms sg post (Bool.eq_false_iff.mpr hw), commitIx_readOnly_eq c ms sg s
+      (Bool.eq_false_iff.mpr hw)]
+  · have hB := slot_bounds b hP
+    have hPD := ptr_add (b := b.slotPtr P) ABI.accDataLenOffset 80 (by omega)
+    have hL : UInt64.ofNat (b.acct P).data.size = 0 := by
+      refine ((readU64_eq_of_memEqRange (s2 := b.sPre) (by omega) fun y hy => by
+        unfold inSpan at hy
+        exact headMem hP y (by omega) (by omega)).trans (b.slot_info hP).2.2.2.2.2.2.1).symm.trans
+        (R.payerEmpty ?_)
+      rw [lam0 T hT]
+      exact short
+    have hN := congrArg UInt64.toNat hL
+    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at hN
+    exact hN
+  · have hB := slot_bounds b hP
+    have hPO := ownerPtr_toNat_of_lt (a := b.slotPtr P) (by omega)
+    have h32 : (32 : UInt64).toNat = 32 := rfl
+    refine ((b.slot_info hP).2.2.2.2.1.symm.trans (readPubkey_eq_of_memEqRange (s2 := s) (by omega) fun y hy => by
+      unfold inSpan at hy
+      exact (headMem hP y (by omega) (by omega)).symm)).trans (R.payerSystem ?_)
+    rw [lam0 T hT]
+    exact short
+
 /-- **Chain result of `createRecord`.** Before it, the handler may have written the data of the accounts `dirty`.
     `mid` is the chain with those writes. After every successful run the accounts read exactly as
     `createRecordEffect` on `mid`, and the record exists. The next two facts say that its lamport arithmetic is
@@ -154,38 +443,12 @@ theorem createRecord_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (h
   revert hFit hPost
   generalize fields.words = fields
   intro hPost hFit
-  have iT := b.slot_info hT
-  have iP := b.slot_info hP
   have hBP := slot_bounds b hP
   have hBT := slot_bounds b hT
   have hStack : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-  have headMem : ∀ {j : Fin ms.length}, b.nonDup j = true → ∀ y : Ptr, (b.slotPtr j).toNat ≤ y.toNat →
-      y.toNat < (b.slotPtr j).toNat + 88 → s.mem y = b.sPre.mem y := fun {j} hj y lo hi =>
-    frame y fun h => h.elim (fun h' => by
-      have := slot_bounds b hj
-      omega) (header_kept b j.isLt (b.hNonDup j hj) lo hi)
-  have flag : ∀ {j : Fin ms.length}, b.nonDup j = true →
-      s.mem (b.slotPtr j + ABI.accIsWritableOffset) ≠ 0 → metaIsWritable ms (b.key j) = true :=
-    fun {j} hj h => by
-      have hB := slot_bounds b hj
-      have h2 := ptr_add (b := b.slotPtr j) ABI.accIsWritableOffset 2 (by omega)
-      rw [headMem hj _ (by omega) (by omega)] at h
-      exact (b.slot_info hj).2.2.2.2.2.2.2.2.1.mp h
-  have keyAt : ∀ {j : Fin ms.length}, b.nonDup j = true → accKey s (b.slotPtr j) = b.key j :=
-    fun {j} hj => by
-      have hB := slot_bounds b hj
-      have hK := keyPtr_toNat_of_lt (a := b.slotPtr j) (by omega)
-      have h32 : (32 : UInt64).toNat = 32 := rfl
-      refine (readPubkey_eq_of_memEqRange (s2 := b.sPre) (by omega) fun y hy => ?_).trans
-        (b.slot_info hj).2.2.2.1
-      unfold inSpan at hy
-      exact headMem hj y (by omega) (by omega)
-  have hG := (requireCreatable_ok (bind_ok_iff .. |>.mp hOk).choose_spec.choose_spec.1).2
-  have hNe : P ≠ T := fun e => hG.2.2.2 (by rw [e])
-  have hWP := flag hP hG.2.1
-  have hWT := flag hT hG.2.2.1
+  have hNe : P ≠ T := fun e =>
+    (requireCreatable_ok (bind_ok_iff .. |>.mp hOk).choose_spec.choose_spec.1).2.2.2.2 (by rw [e])
   have R := allocateRecord_ok hPol hHand hRoom (layout_of_slots b hS hP hT hNe) hOk
-  have hApart := slots_apart b hNe hP hT
   have hOwnKey : readPubkey s b.progIdPtr = pid := by
     have hPid := b.disj_progId hP
     have h32 : (32 : UInt64).toNat = 32 := rfl
@@ -194,241 +457,31 @@ theorem createRecord_commit_after {progId : Pubkey} {hCpi : VerifyCpiHandler} (h
     exact frame y fun h => h.elim (fun h' => by omega) (program_kept b (by omega))
   have hSp := UInt64.le_iff_toNat_le.mp R.spaceLe
   have hM : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
-  have h8 : (8 : UInt64).toNat = 8 := rfl
-  have h32 : (32 : UInt64).toNat = 32 := rfl
-  have hPL := ptr_add (b := b.slotPtr P) ABI.accLamportsOffset 72 (by omega)
-  have hTL := ptr_add (b := b.slotPtr T) ABI.accLamportsOffset 72 (by omega)
-  have hTD := ptr_add (b := b.slotPtr T) ABI.accDataLenOffset 80 (by omega)
-  have hTO := ownerPtr_toNat_of_lt (a := b.slotPtr T) (by omega)
   have hTB := dataPtr_toNat_of_lt (a := b.slotPtr T) (by omega)
   have postMem : ∀ y : Ptr, ¬ inSpanNat (AccountView.dataPtr (b.slotPtr T))
       space.toNat y → post.mem y = t.mem y := fun y hy => by
     rw [hPost]
     exact writeWords_outside (by omega) hy fields t hFit
-  have lam0 : ∀ i, b.nonDup i = true → s.readU64 (b.slotPtr i + ABI.accLamportsOffset) =
-      (b.acct i).lamports := fun i hi => by
-    have hB := slot_bounds b hi
-    have hL := ptr_add (b := b.slotPtr i) ABI.accLamportsOffset 72 (by omega)
-    refine (readU64_eq_of_memEqRange (s2 := b.sPre) (by omega) fun y hy => ?_).trans
-      (b.slot_info hi).2.2.2.2.2.1
-    unfold inSpan at hy
-    exact headMem hi y (by omega) (by omega)
-  have hOwner0 : (b.acct T).owner = systemProgId := by
-    have hB := slot_bounds b hT
-    refine ((readPubkey_eq_of_memEqRange (s2 := b.sPre) (by omega) fun y hy => ?_).trans
-      (b.slot_info hT).2.2.2.2.1).symm.trans R.wasSystem
-    unfold inSpan at hy
-    exact headMem hT y (by omega) (by omega)
-  have hData0 : (b.acct T).data.size = 0 := by
-    have hB := slot_bounds b hT
-    have hL : UInt64.ofNat (b.acct T).data.size = 0 :=
-      ((readU64_eq_of_memEqRange (s2 := b.sPre) (by omega) fun y hy => by
-        unfold inSpan at hy
-        exact headMem hT y (by omega) (by omega)).trans (b.slot_info hT).2.2.2.2.2.2.1).symm.trans R.wasEmpty
-    have hN := congrArg UInt64.toNat hL
-    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at hN
-    exact hN
-  have lamT : post.readU64 (b.slotPtr T + ABI.accLamportsOffset) =
-      (b.acct T).lamports +
-        topUp (b.acct T).lamports lamports := by
-    rw [readU64_eq_of_memEqRange (s1 := post) (s2 := t) (by omega) (fun y hy => postMem y fun h => by
-      unfold inSpan at hy
-      unfold inSpanNat at h
-      omega)]
-    rw [R.targetLamports, lam0 T hT]
-  have lamP : post.readU64 (b.slotPtr P + ABI.accLamportsOffset) =
-      (b.acct P).lamports -
-        topUp (b.acct T).lamports lamports := by
-    rw [readU64_eq_of_memEqRange (s1 := post) (s2 := t) (by omega) (fun y hy => postMem y fun h => by
-      unfold inSpan at hy
-      unfold inSpanNat at h
-      omega)]
-    rw [R.payerLamports, lam0 P hP, lam0 T hT]
-  have hFunds := R.funded
-  have hOver := R.noOverflow
-  rw [lam0 T hT, lam0 P hP] at hFunds
-  rw [lam0 T hT] at hOver
-  have heldT : ((commitIx c ms sg s).acctOrEmpty (b.key T)).lamports = (b.acct T).lamports := by
-    have at_ := commit_slot c ms sg s T.isLt (b.hNonDup _ hT) hWT
-    change (commitIx c ms sg s).accts (b.key T) = _ at at_
-    unfold Chain.acctOrEmpty
-    rw [at_]
-    exact lam0 T hT
-  have written : ∀ k, metaIsWritable ms k = true → (commitIx c ms sg post).accts k =
-      some (createRecordEffect (commitIx c ms sg s) pid (b.key P) (b.key T) lamports space fields k) := fun k hw => by
-    unfold createRecordEffect
-    obtain ⟨j, hj, hkj, hnd, hC⟩ := commitIx_writable_slot c ms sg post hw
-    rw [hC]
-    subst hkj
-    by_cases hJT : j = T.val
-    · subst hJT
-      have hK : ms[T.val].key = b.key T := rfl
-      have before : (commitIx c ms sg s).acctOrEmpty (b.key T) = readChainAcctFromSlot s (b.key T) (b.slotPtr T)
-          (c.acctOrEmpty (b.key T)).executable := by
-        have at_ := commit_slot c ms sg s hj hnd hw
-        change (commitIx c ms sg s).accts (b.key T) = _ at at_
-        unfold Chain.acctOrEmpty at at_ ⊢
-        rw [at_]
-        rfl
-      have held : (readChainAcctFromSlot s (b.key T) (b.slotPtr T) (c.acctOrEmpty (b.key T)).executable).lamports =
-          (b.acct T).lamports := lam0 T hT
-      rw [hK, ite_eq_left rfl, before, held]
-      have hRead : readChainAcctFromSlot post (b.key T) (b.slotPtr T)
-          (c.acctOrEmpty (b.key T)).executable =
-          { readChainAcctFromSlot s (b.key T) (b.slotPtr T) (c.acctOrEmpty (b.key T)).executable with
-            owner := pid
-            lamports := (b.acct T).lamports + topUp (b.acct T).lamports lamports
-            data := applyWordsBytes (zeroData space) fields } := by
-        have eO : readPubkey post (AccountView.ownerPtr (b.slotPtr T)) = pid := by
-          refine (readPubkey_eq_of_memEqRange (by omega) fun y hy => postMem y fun h => ?_).trans
-            (R.owner.trans hOwnKey)
-          unfold inSpan at hy
-          unfold inSpanNat at h
-          omega
-        have eL : post.readU64 (b.slotPtr T + ABI.accDataLenOffset) = space := by
-          refine (readU64_eq_of_memEqRange (by omega) fun y hy => postMem y fun h => ?_).trans R.length
-          unfold inSpan at hy
-          unfold inSpanNat at h
-          omega
-        have eD : readByteArray post (AccountView.dataPtr (b.slotPtr T))
-            space.toNat = applyWordsBytes (zeroData space) fields := by
-          have hZ : readByteArray t (AccountView.dataPtr (b.slotPtr T))
-              (zeroData space).size = zeroData space :=
-            readByteArray_eq_of_bytes rfl fun n hn => by
-              rw [zeroData_size] at hn
-              have hA : (AccountView.dataPtr (b.slotPtr T) + UInt64.ofNat n).toNat =
-                  (AccountView.dataPtr (b.slotPtr T)).toNat + n :=
-                u64_add_ofNat_toNat_noWrap (by omega)
-              exact (R.zeroed _ ⟨by omega, by omega⟩).trans (zeroData_byte _ hn).symm
-          have hW := writeWords_read fields t (zeroData space)
-            (by
-              rw [zeroData_size]
-              omega)
-            (by rwa [zeroData_size]) hZ
-          rwa [zeroData_size, ← hPost] at hW
-        unfold readChainAcctFromSlot
-        dsimp only
-        rw [eO, eL, eD, lamT]
-      exact congrArg some hRead
-    · have hKT : ms[j].key ≠ b.key T := fun h =>
-        txAccSpecs_nonDup_key_ne c ms sg hj T.isLt hJT hnd
-          (b.hNonDup _ hT) h
-      have hjT := serializeTx_nonDup_disj_slots c ms sg ix pid b.hB hj T.isLt hJT hnd
-        (b.hNonDup _ hT)
-      have iJ := serializeTx_slot_info c ms sg ix pid b.hB hj hnd
-      have hMI : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
-      dsimp only at hjT iJ
-      change (b.slotPtr j).toNat + _ + _ + _ ≤ (b.slotPtr T).toNat ∨
-        (b.slotPtr T).toNat + _ + (b.acct T).data.size + _ ≤
-          (b.slotPtr j).toNat at hjT
-      have hBJ : ACC_MEM_LO.toNat ≤ (b.slotPtr j).toNat := iJ.1
-      have hBJ2 : (b.slotPtr j).toNat + 88 + (c.acctOrEmpty ms[j].key).data.size + 10240 < 2 ^ 64 := iJ.2.1
-      have hJL := ptr_add (b := b.slotPtr j) ABI.accLamportsOffset 72 (by omega)
-      have before : (commitIx c ms sg s).acctOrEmpty ms[j].key = readChainAcctFromSlot s ms[j].key (b.slotPtr j)
-          (c.acctOrEmpty ms[j].key).executable := by
-        have at_ := commit_slot c ms sg s hj hnd hw
-        unfold Chain.acctOrEmpty at at_ ⊢
-        rw [at_]
-        rfl
-      have hLen : b.sPre.readU64 (b.slotPtr j + ABI.accDataLenOffset) =
-          UInt64.ofNat (c.acctOrEmpty ms[j].key).data.size :=
-        iJ.2.2.2.2.2.2.1
-      have size : (s.readU64 (b.slotPtr j + ABI.accDataLenOffset)).toNat = (c.acctOrEmpty ms[j].key).data.size := by
-        have hL := ptr_add (b := b.slotPtr j) ABI.accDataLenOffset 80 (by omega)
-        rw [readU64_eq_of_memEqRange (s2 := b.sPre) (by omega) (fun y hy => by
-          unfold inSpan at hy
-          exact frame y fun h => h.elim (fun h' => by omega) (header_kept b hj hnd (by omega) (by omega))),
-          hLen, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-      -- Everything in slot `j` except, for the payer, its lamports is unchanged.
-      have hUn : ∀ y : Ptr, inSpanNat (b.slotPtr j) (88 + (c.acctOrEmpty ms[j].key).data.size) y →
-          ¬ inSpan (b.slotPtr P + ABI.accLamportsOffset) 8 y →
-          post.mem y = s.mem y := fun y hy hyP => by
-        unfold inSpanNat at hy
-        refine (postMem y fun h => ?_).trans (R.frame y (by omega) fun h => ?_)
-        · unfold inSpanNat at h
-          omega
-        · rcases h with h | h | h | h | h
-          · exact hyP h
-          · unfold inSpan at h
-            omega
-          · unfold inSpan at h
-            omega
-          · unfold inSpanNat at h
-            omega
-          · unfold inSpanNat at h
-            omega
-      rw [ite_eq_right hKT]
-      by_cases hJP : j = P.val
-      · subst hJP
-        have hR := read_kept b (k := b.key P) hBP.2 (post := post) (c.acctOrEmpty (b.key P)).executable size hUn
-        have hK : ms[P.val].key = b.key P := rfl
-        have held : (readChainAcctFromSlot s (b.key P) (b.slotPtr P) (c.acctOrEmpty (b.key P)).executable).lamports =
-            (b.acct P).lamports := lam0 P hP
-        rw [hK] at before
-        rw [ite_eq_left hK, hK, before, held, heldT]
-        refine congrArg some (hR.trans ?_)
-        rw [lamP]
-      · have hKP : ms[j].key ≠ b.key P := fun h =>
-          txAccSpecs_nonDup_key_ne c ms sg hj P.isLt hJP hnd
-            (b.hNonDup _ hP) h
-        have hjP := serializeTx_nonDup_disj_slots c ms sg ix pid b.hB hj P.isLt hJP hnd
-          (b.hNonDup _ hP)
-        dsimp only at hjP
-        change (b.slotPtr j).toNat + _ + _ + _ ≤ (b.slotPtr P).toNat ∨
-          (b.slotPtr P).toNat + _ + (b.acct P).data.size + _ ≤
-            (b.slotPtr j).toNat at hjP
-        have hAll : ∀ y : Ptr, inSpanNat (b.slotPtr j) (88 + (c.acctOrEmpty ms[j].key).data.size) y →
-            post.mem y = s.mem y := fun y hy => hUn y hy fun h => by
-          unfold inSpanNat at hy
-          unfold inSpan at h
-          omega
-        have hR := read_kept b (k := ms[j].key) hBJ2 (post := post) (c.acctOrEmpty ms[j].key).executable size
-          fun y h1 _ => hAll y h1
-        have hL : post.readU64 (b.slotPtr j + ABI.accLamportsOffset) =
-            s.readU64 (b.slotPtr j + ABI.accLamportsOffset) :=
-          readU64_eq_of_memEqRange (by omega) fun y hy => hAll y (by
-            unfold inSpan at hy
-            unfold inSpanNat
-            omega)
-        rw [ite_eq_right hKP, before]
-        refine congrArg some (hR.trans ?_)
-        rw [hL]
-        rfl
-  refine ⟨funext fun k => ?_, written _ hWT, UInt64.le_iff_toNat_le.mpr hFunds, hOver,
-    ⟨hOwner0, hData0⟩, ⟨(keyAt hS).symm.trans hG.1, hWP, hWT, fun h => hG.2.2.2 ((keyAt hP).trans (h.trans
-      (keyAt hT).symm))⟩, fun call made => R.calls call (by
-      rwa [hPost, CallRecord.writeWords_cpiCalls] at made), fun short => ?_, fun short => ?_⟩
-  by_cases hw : metaIsWritable ms k = true
-  · unfold Chain.acctOrEmpty
-    rw [written k hw]
-  · have hKT : k ≠ b.key T := fun h => hw (h ▸ hWT)
-    have hKP : k ≠ b.key P := fun h => hw (h ▸ hWP)
-    unfold createRecordEffect
-    dsimp only
-    rw [ite_eq_right hKT, ite_eq_right hKP]
-    unfold Chain.acctOrEmpty
-    rw [commitIx_readOnly_eq c ms sg post (Bool.eq_false_iff.mpr hw), commitIx_readOnly_eq c ms sg s
-      (Bool.eq_false_iff.mpr hw)]
-  · have hB := slot_bounds b hP
-    have hPD := ptr_add (b := b.slotPtr P) ABI.accDataLenOffset 80 (by omega)
-    have hL : UInt64.ofNat (b.acct P).data.size = 0 := by
-      refine ((readU64_eq_of_memEqRange (s2 := b.sPre) (by omega) fun y hy => by
-        unfold inSpan at hy
-        exact headMem hP y (by omega) (by omega)).trans (b.slot_info hP).2.2.2.2.2.2.1).symm.trans
-        (R.payerEmpty ?_)
-      rw [lam0 T hT]
-      exact short
-    have hN := congrArg UInt64.toNat hL
-    rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)] at hN
-    exact hN
-  · have hB := slot_bounds b hP
-    have hPO := ownerPtr_toNat_of_lt (a := b.slotPtr P) (by omega)
-    have h32 : (32 : UInt64).toNat = 32 := rfl
-    refine ((b.slot_info hP).2.2.2.2.1.symm.trans (readPubkey_eq_of_memEqRange (s2 := s) (by omega) fun y hy => by
-      unfold inSpan at hy
-      exact (headMem hP y (by omega) (by omega)).symm)).trans (R.payerSystem ?_)
-    rw [lam0 T hT]
-    exact short
+  have filled : readByteArray post (AccountView.dataPtr (b.slotPtr T)) space.toNat =
+      applyWordsBytes (zeroData space) fields := by
+    have hZ : readByteArray t (AccountView.dataPtr (b.slotPtr T)) (zeroData space).size = zeroData space :=
+      readByteArray_eq_of_bytes rfl fun n hn => by
+        rw [zeroData_size] at hn
+        have hA : (AccountView.dataPtr (b.slotPtr T) + UInt64.ofNat n).toNat =
+            (AccountView.dataPtr (b.slotPtr T)).toNat + n :=
+          u64_add_ofNat_toNat_noWrap (by omega)
+        exact (R.zeroed _ ⟨by omega, by omega⟩).trans (zeroData_byte _ hn).symm
+    have hW := writeWords_read fields t (zeroData space)
+      (by
+        rw [zeroData_size]
+        omega)
+      (by rwa [zeroData_size]) hZ
+    rwa [zeroData_size, ← hPost] at hW
+  have done := createAccount_commit_after hPol b hS hP hT frame hHand hRoom
+    (layout_of_slots b hS hP hT hNe).ownerSafe hOwnKey hOk (fun y _ => postMem y) filled
+  obtain ⟨all, there, funded, noWrap, was, checked, calls, empty, wallet⟩ := done
+  exact ⟨all, there, funded, noWrap, was, checked, fun call made => calls call (by
+    rwa [hPost, CallRecord.writeWords_cpiCalls] at made), empty, wallet⟩
 
 /-- `createRecord_commit_after` when nothing was written before: the effect is on `c` itself. -/
 theorem createRecord_commit {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyNested progId hCpi)

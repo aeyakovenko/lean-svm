@@ -42,6 +42,13 @@ private theorem quiet_store32 {p off : UInt64} {v : UInt32} (low : (p + off).toN
     have h4 : (4 : UInt64).toNat = 4 := rfl
     omega⟩
 
+private theorem quiet_store8 {p off : UInt64} {v : UInt8} (low : (p + off).toNat + 1 ≤ ACC_MEM_LO.toNat) :
+    Quiet (storeU8 p off v) := fun s _ _ run => by
+  cases run
+  exact ⟨rfl, fun x hx => mem_writeU8_ne s (p + off) x v fun h => by
+    subst h
+    omega⟩
+
 private theorem quiet_meta {p : Ptr} {a : AccountView} {w g : UInt8} (low : p.toNat + 16 ≤ ACC_MEM_LO.toNat) :
     Quiet (CPI.writeMeta p a w g) := fun s _ t run => by
   have : ACC_MEM_LO.toNat < 2 ^ 64 := by decide
@@ -249,6 +256,50 @@ theorem cpiExecAssign_calls {sys target : AccountView} {owner sig : Ptr} {s t : 
     (live : ACC_MEM_LO.toNat ≤ owner.toNat ∧ owner.toNat + 32 ≤ 2 ^ 64)
     (run : cpiExecAssign sys target owner sig s = .ok () t) : OnlySystemCalls s t :=
   OneTo.system (assign_one _ _ _ live) room header id run
+
+private theorem init_one (tok account mint : AccountView) {owner : Ptr}
+    (live : ACC_MEM_LO.toNat ≤ owner.toNat ∧ owner.toNat + 32 ≤ 2 ^ 64) :
+    OneTo (CPI.tokenInitializeAccount3 tok account mint owner) (AccountView.keyPtr tok) 224 := by
+  have same : CPI.tokenInitializeAccount3 tok account mint owner = (stackAlloc 224 >>= fun b =>
+      (storeU8 (b + 184) 0 18 >>= fun _ => pubkeyCopy (b + 184 + 1) owner >>= fun _ =>
+        CPI.writeMeta (b + 40) account 1 0 >>= fun _ => CPI.writeMeta (b + 40 + 16) mint 0 0 >>= fun _ =>
+        CPI.writeAccountInfo (b + 72) account >>= fun _ => CPI.writeAccountInfo (b + 72 + 56) mint) >>= fun _ =>
+      CPI.writeInstruction b (AccountView.keyPtr tok) (b + 40) 2 (b + 184) 33 >>= fun _ =>
+      sysInvokeSignedC b (b + 72) 2 0 0 >>= fun rc => SolanaM.require (rc == 0) rc) := by
+    simp only [bind_assoc]
+    rfl
+  rw [same]
+  refine one_to (by decide) (by decide) fun b at_ low => ?_
+  have h224 : (224 : UInt64).toNat = 224 := rfl
+  have a184 : (b + 184).toNat = b.toNat + 184 := at_ 184 (by decide)
+  have a40 : (b + 40).toNat = b.toNat + 40 := at_ 40 (by decide)
+  have a72 : (b + 72).toNat = b.toNat + 72 := at_ 72 (by decide)
+  have : ACC_MEM_LO.toNat < 2 ^ 64 := by decide
+  have a1 : (b + 184 + 1).toNat = b.toNat + 185 := by
+    rw [ptr_add 1 1 (by omega), a184]
+  have a56 : (b + 40 + 16).toNat = b.toNat + 56 := by
+    rw [ptr_add 16 16 (by omega), a40]
+  have a128 : (b + 72 + 56).toNat = b.toNat + 128 := by
+    rw [ptr_add 56 56 (by omega), a72]
+  exact (quiet_store8 (by simpa using by omega)).bind fun _ => (quiet_copy (by omega) live).bind fun _ =>
+    (quiet_meta (by omega)).bind fun _ => (quiet_meta (by omega)).bind fun _ =>
+    (quiet_info (by omega)).bind fun _ => quiet_info (by omega)
+
+/-- `InitializeAccount3` makes one call, to the program in the slot `tok`. -/
+theorem tokenInitializeAccount3_calls {tok account mint : AccountView} {owner : Ptr} {s t : SvmState}
+    (room : 224 ≤ s.stackSp.toNat ∧ s.stackSp.toNat ≤ STACK_MEM_HI.toNat) (header : HeaderOk tok)
+    (live : ACC_MEM_LO.toNat ≤ owner.toNat ∧ owner.toNat + 32 ≤ 2 ^ 64)
+    (run : CPI.tokenInitializeAccount3 tok account mint owner s = .ok () t) :
+    ∀ call ∈ t.cpiCalls, call ∈ s.cpiCalls ∨ call.program = pubkeyToBytes (accKey s tok) := by
+  obtain ⟨lo, hi⟩ := header
+  have at8 := keyPtr_toNat_of_lt (a := tok) (by omega)
+  obtain ⟨call, grown, named⟩ := init_one tok account mint live s t room ⟨by omega, by omega⟩ run
+  intro c made
+  rw [grown] at made
+  rcases List.mem_append.mp made with old | new
+  · exact .inl old
+  · rw [List.mem_singleton.mp new, named]
+    exact .inr rfl
 
 end LeanSVM.Verify.DslCreateRecord
 

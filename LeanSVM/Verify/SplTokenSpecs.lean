@@ -2956,9 +2956,11 @@ theorem cpi_systemAssignSigned_implies_pda_and_offCurve
     ConcreteIsOffCurvePda (accKey s0 pdaAcc) :=
   ((systemAssignSigned_ok_spec hPol hHand hSpLo hSpHi hSysLo hSysNW hSysId hAccLo hAccNW hNewLo hNewNW hSeedLo hSeedNW hOk).2.2.2.2.1 hOwnerNe).2.2 hNotSig
 
-/-- **Compiled `CPI.tokenInitializeAccount3` State-Level Spec**. -/
-theorem tokenInitializeAccount3_ok
-    {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
+/-- **Compiled `CPI.tokenInitializeAccount3` State-Level Spec**, for any handler that answers this call as
+`defaultCpiHandler`. The last conjunct gives the bytes after the amount. -/
+theorem tokenInitializeAccount3_ok_of_answer
+    {hCpi : VerifyCpiHandler} (hDef : ∀ mem inv, isSplTokenV1Inv mem inv → mem inv.dataPtr = 18 →
+      hCpi mem inv = defaultCpiHandler mem inv)
     {tokProg acc mint : AccountView} {ownerKeyPtr : Ptr} {s0 s1 : SvmState}
     (hHand : s0.cpiHandler = hCpi) (hSpLo : 224 ≤ s0.stackSp.toNat) (hSpHi : s0.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (hTokLo : ACC_MEM_LO.toNat ≤ tokProg.toNat) (hTokNW : tokProg.toNat + 88 < 2 ^ 64) (hTokId : accKey s0 tokProg = splTokenProgId)
@@ -2982,7 +2984,9 @@ theorem tokenInitializeAccount3_ok
         rentExemptMinBalance s0.rent 165 ≤ (s0.readU64 (acc + ABI.accLamportsOffset)).toNat ∧
         s1.readU32 (AccountView.dataPtr acc + 109) = 1 ∧
         s1.readU64 (AccountView.dataPtr acc + 113) = UInt64.ofNat (rentExemptMinBalance s0.rent 165))) ∧
-    (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → ¬ inSpanNat (AccountView.dataPtr acc) 165 x → s1.mem x = s0.mem x) := by
+    (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → ¬ inSpanNat (AccountView.dataPtr acc) 165 x → s1.mem x = s0.mem x) ∧
+    (isNativeMintKey s0.mem (AccountView.keyPtr mint) = false →
+      ∀ x, inSpanNat (AccountView.dataPtr acc + 72) 93 x → x ≠ AccountView.dataPtr acc + 108 → s1.mem x = 0) := by
   unfold CPI.tokenInitializeAccount3 at hOk
   rcases (bind_ok_iff _ _ _ _ _).mp hOk with ⟨b, sA, hAlloc, hOk⟩
   have h224 : (224 : UInt64).toNat = 224 := rfl; have hStackLt : STACK_MEM_HI.toNat < ACC_MEM_LO.toNat := by decide
@@ -3063,7 +3067,7 @@ theorem tokenInitializeAccount3_ok
     rw [isSplTokenV1Inv_iff_readPubkey sPrep inv, hInvProg]; exact (key_eq_abv tokProg hTokLo hTokNW hAbv).trans hTokId
   have hDefOk : defaultCpiHandler sPrep.mem inv = (0, proposedMem) := by
     rw [hPrepHand] at hHandCall
-    exact (hPol.1 sPrep.mem inv (Or.inl hProgSpl)).symm.trans hHandCall
+    exact (hDef sPrep.mem inv hProgSpl (by rw [hInvDP]; exact hOp18)).symm.trans hHandCall
   have hInvMPtr : inv.metasPtr = b + 40 := hS_Ix.2.2.2.2.2.1
   have hInvMLen : inv.metasLen = 2 := hS_Ix.2.2.2.2.2.2.1
   have hMPtrNe0 : inv.metasPtr ≠ 0 := by
@@ -3194,7 +3198,8 @@ theorem tokenInitializeAccount3_ok
     change (cpiCallerPrivileges sPrep.callerSlotPrivileges sPrep.mem _).2 = true at hw
     rwa [hPrepPriv] at hw
   refine ⟨hSp1.trans (hPrepSp.trans hBufEq), hHand1.trans (hPrepHand.trans hHand.symm), hCaller1.trans hPrepCaller,
-    ?_, ?_, accCallerWritable_of_cpi rfl rfl hAccLo (by omega) hAbv hW0', ?_, ?_, ?_, ?_, ?_, ?_, hPostFr⟩
+    ?_, ?_, accCallerWritable_of_cpi rfl rfl hAccLo (by omega) hAbv hW0', ?_, ?_, ?_, ?_, ?_, ?_, hPostFr,
+    fun plain x hx ne => ?_⟩
   · unfold accOwner; have hOwN := ownerPtr_toNat_of_lt (a := acc) (by omega)
     rw [readPubkey_eq_of_memEqRange (s1 := s1) (s2 := sPrep) (by omega) (fun x hx =>
       (hPostFr x (by unfold inSpan at hx; omega) (fun hin => by unfold inSpan at hx; unfold inSpanNat at hin; have : (32 : UInt64).toNat = 32 := rfl; omega)).trans (hAbv x (by unfold inSpan at hx; omega)).symm)]
@@ -3256,6 +3261,41 @@ theorem tokenInitializeAccount3_ok
         · unfold inSpan at hx
           have : (8 : UInt64).toNat = 8 := rfl
           exact ⟨by omega, by omega⟩
+  · have h72 : (AccountView.dataPtr acc + 72).toNat = (AccountView.dataPtr acc).toNat + 72 := ptr_add 72 72 (by omega)
+    rw [hInAcc x (by unfold inSpanNat at hx ⊢; omega)]
+    exact (hNonNat (by rw [hMintNatEq, hMintKeyEq]; exact plain)).2 x hx ne
+
+/-- **Compiled `CPI.tokenInitializeAccount3` State-Level Spec**. -/
+theorem tokenInitializeAccount3_ok
+    {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
+    {tokProg acc mint : AccountView} {ownerKeyPtr : Ptr} {s0 s1 : SvmState}
+    (hHand : s0.cpiHandler = hCpi) (hSpLo : 224 ≤ s0.stackSp.toNat) (hSpHi : s0.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hTokLo : ACC_MEM_LO.toNat ≤ tokProg.toNat) (hTokNW : tokProg.toNat + 88 < 2 ^ 64) (hTokId : accKey s0 tokProg = splTokenProgId)
+    (hAccLo : ACC_MEM_LO.toNat ≤ acc.toNat) (hAccNW : acc.toNat + 253 < 2 ^ 64)
+    (hMintLo : ACC_MEM_LO.toNat ≤ mint.toNat) (hMintNW : mint.toNat + 170 < 2 ^ 64)
+    (hOwnLo : ACC_MEM_LO.toNat ≤ ownerKeyPtr.toNat) (hOwnNW : ownerKeyPtr.toNat + 32 < 2 ^ 64)
+    (hOk : CPI.tokenInitializeAccount3 tokProg acc mint ownerKeyPtr s0 = .ok () s1) :
+    s1.stackSp = s0.stackSp - 224 ∧ s1.cpiHandler = s0.cpiHandler ∧ s1.callerProgramId = s0.callerProgramId ∧
+    accOwner s1 acc = splTokenProgId ∧ s1.readU64 (acc + ABI.accDataLenOffset) = 165 ∧
+    accCallerWritable s0 acc = true ∧
+    splMint s1 acc = accKey s0 mint ∧ splOwner s1 acc = readPubkey s0 ownerKeyPtr ∧
+    splBalance s1 acc =
+      (if isNativeMintKey s0.mem (AccountView.keyPtr mint) then
+        s0.readU64 (acc + ABI.accLamportsOffset) - UInt64.ofNat (rentExemptMinBalance s0.rent 165)
+      else 0) ∧
+    splState s1 acc = 1 ∧
+    s1.readU32 (AccountView.dataPtr acc + 72) = 0 ∧
+    ((isNativeMintKey s0.mem (AccountView.keyPtr mint) = false →
+        s1.readU32 (AccountView.dataPtr acc + 109) = 0) ∧
+     (isNativeMintKey s0.mem (AccountView.keyPtr mint) = true →
+        rentExemptMinBalance s0.rent 165 ≤ (s0.readU64 (acc + ABI.accLamportsOffset)).toNat ∧
+        s1.readU32 (AccountView.dataPtr acc + 109) = 1 ∧
+        s1.readU64 (AccountView.dataPtr acc + 113) = UInt64.ofNat (rentExemptMinBalance s0.rent 165))) ∧
+    (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → ¬ inSpanNat (AccountView.dataPtr acc) 165 x → s1.mem x = s0.mem x) := by
+  have done := tokenInitializeAccount3_ok_of_answer (fun mem inv spl _ => hPol.1 mem inv (Or.inl spl)) hHand hSpLo
+    hSpHi hTokLo hTokNW hTokId hAccLo hAccNW hMintLo hMintNW hOwnLo hOwnNW hOk
+  obtain ⟨a, b, c, d, e, f, g, h, i, j, k, l, m, -⟩ := done
+  exact ⟨a, b, c, d, e, f, g, h, i, j, k, l, m⟩
 
 /-- **Chain-Level `commitTx` Spec for Vault Token Account Creation
     (`systemAllocateSigned` + `systemAssignSigned` + `tokenInitializeAccount3`)**. -/
