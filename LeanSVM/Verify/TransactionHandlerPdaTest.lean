@@ -32,7 +32,7 @@ def setUpEntry (input : Ptr) : SolanaM Unit :=
     IO.println s!"[STRICT-CERT OK] setUpEntry: insns={res.insnCount}"
   | .error err => throwError "setUpEntry does not certify: {err}"
 
-private theorem safe (signer : PdaSigner (Fin 5)) (now : UInt64) : (setUp signer now).toUpdateN.Safe := by
+theorem setUp_safe (signer : PdaSigner (Fin 5)) (now : UInt64) : (setUp signer now).toUpdateN.Safe := by
   refine (setUp signer now).toVerifiedHandlerN.safe
     (tSpecs := fun _ => { signer := true, writable := true, owner := .program, minSize := 32 })
     (fun i j ne => absurd (Subsingleton.elim (α := Fin 1) i j) ne) (fun _ => List.Mem.head _) (fun _ => rfl)
@@ -44,7 +44,7 @@ private theorem safe (signer : PdaSigner (Fin 5)) (now : UInt64) : (setUp signer
   · change 24 + 8 ≤ 32
     decide
 
-private theorem bounded (signer : PdaSigner (Fin 5)) (now : UInt64) : (setUp signer now).toUpdateN.Bounded := by
+theorem setUp_bounded (signer : PdaSigner (Fin 5)) (now : UInt64) : (setUp signer now).toUpdateN.Bounded := by
   refine (setUp signer now).toVerifiedHandlerN.bounded (fun p hp => ?_) (fun x _ _ _ => trivial)
   simp only [setUp, List.mem_singleton] at hp
   subst hp
@@ -63,7 +63,7 @@ theorem setUp_did (bounds : AgaveTxBounds c ms sg ix) (ran : RanCalling setUpEnt
       Wrote c c' pid [(x.key 0, [(16, c.slot), (24, (authority.bump x).toUInt64)])] := by
   rw [setUpEntry_eq] at ran
   obtain ⟨_, _, _, saw, checked, -, -, -, -, none, wrote⟩ :=
-    Handler.ran_pda_no_call setUp (fun _ => safe _ _) (fun _ => bounded _ _) (fun _ _ _ _ => rfl) bounds ran
+    Handler.ran_pda_no_call setUp (fun _ => setUp_safe _ _) (fun _ => setUp_bounded _ _) (fun _ _ _ _ => rfl) bounds ran
   exact ⟨_, saw, checked, none, wrote⟩
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TransactionHandlerPdaTest."

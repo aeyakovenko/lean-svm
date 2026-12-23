@@ -109,6 +109,7 @@ import LeanSVM.Verify.TransactionStepCpiTest
 import LeanSVM.Verify.TransactionTransferTest
 import LeanSVM.Verify.TransactionVaultTest
 import LeanSVM.Verify.TransactionHandlerPdaTest
+import LeanSVM.Verify.HandlerMeetsPdaTest
 import LeanSVM.Verify.TransactionHandlerSignedTest
 import LeanSVM.Verify.TransactionHandlerSignedRunTest
 import LeanSVM.Verify.TransactionHandlerSignedWorksTest

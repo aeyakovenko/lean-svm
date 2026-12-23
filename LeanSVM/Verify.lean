@@ -263,6 +263,8 @@ import LeanSVM.Verify.DslPdaSignerRun
 import LeanSVM.Verify.DslPdaSignerApart
 import LeanSVM.Verify.SignedHandlerForm
 import LeanSVM.Verify.TransactionHandlerPda
+import LeanSVM.Verify.TransactionHandlerPdaWorks
+import LeanSVM.Verify.HandlerMeetsPda
 import LeanSVM.Verify.TransactionHandlerSigned
 import LeanSVM.Verify.TransactionHandlerSignedWorks
 import LeanSVM.Verify.CreateHandlerForm
