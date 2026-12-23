@@ -10,7 +10,7 @@ back=[f"  storeU64 d {8*(1+m)} (← loadU64 out {8*o})" for o,m in
 for k in range(7):
     back+=[f"  storeU64 rt {48+8*k} (← loadU64 out {8*(20+k)})",f"  storeU64 rm {48+8*k} (← loadU64 out {8*(30+k)})"]
 tally=[f"  storeU64 run {192+8*j} (← checkedAdd64 (← loadU64 run {192+8*j}) (← loadU64 out {8*o}))"
-    for j,o in enumerate([50,51,52,53,58,54,55,56,57,59])]
+    for j,o in enumerate([50,51,52,53,58,54,55,56,57,59,60,61])]
 calc=open('calcdefs.lean').read()
 rest=open('rest.lean').read().replace('--COPYIN','\n'.join(copyin)).replace('--BACK','\n'.join(back)).replace('--TALLY','\n'.join(tally))
 if v=='A':

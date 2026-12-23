@@ -12,7 +12,8 @@ def quoteLoop (answer ix count i : UInt64) : SolanaM Unit := do
   if h : i ≥ 8 then return ()
   else
     if i ≥ count then return ()
-    storeU64 (answer + 8 + i * 8) 0 (← loadU64 (ix + 16 + i * 16) 0)
+    let mark ← loadU64 (ix + 16 + i * 48 + 24) 0
+    storeU64 (answer + 8 + i * 8) 0 (mark + mark / 200)   -- 50 bps above the mark: the premium moves
     quoteLoop answer ix count (i + 1)
 termination_by (8 - i).toNat
 decreasing_by exact LeanSVM.Verify.PassedWalk.up h
