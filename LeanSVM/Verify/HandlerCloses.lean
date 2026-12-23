@@ -63,7 +63,7 @@ private theorem emitTargets_step {ι : Type} (p : Query.Cursor ι) (s : SvmState
     exact rest cont
 
 /-- A successful run of the closing handler is a successful run of `h`, followed by the close. -/
-private theorem run_closes {k : Nat} {ι α β : Type} {len : UInt64} (h : Handler k ι len α β) (target : Fin k)
+theorem run_closes {k : Nat} {ι α β : Type} {len : UInt64} (h : Handler k ι len α β) (target : Fin k)
     (dest : ι) (slot : UInt64) (p : Query.Cursor ι) {s post : SvmState}
     (run : (h.closes target dest).run (pure slot) p s = .ok () post) :
     ∃ (done closed : SvmState) (logs : List String),
@@ -95,7 +95,7 @@ private theorem run_closes {k : Nat} {ι α β : Type} {len : UInt64} (h : Handl
   exact (LeanSVM.Verify.bind_ok_iff ..).mpr ⟨_, done, after, emitted⟩
 
 /-- What a successful `closeTo` did. -/
-private theorem closeTo_ok {target dest : AccountView} {s t : SvmState} (run : closeTo target dest s = .ok () t) :
+theorem closeTo_ok {target dest : AccountView} {s t : SvmState} (run : closeTo target dest s = .ok () t) :
     ∃ total : UInt64,
       total.toNat = (s.readU64 (dest + ABI.accLamportsOffset)).toNat +
         (s.readU64 (target + ABI.accLamportsOffset)).toNat ∧
@@ -114,7 +114,7 @@ private theorem closeTo_ok {target dest : AccountView} {s t : SvmState} (run : c
 variable {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
 
 /-- The commit of the closed memory, seen from the commit of the memory before the close. -/
-private theorem closed_commit (b : TxSlotBundle c ms sg ix pid ms.length) {i j : Fin ms.length}
+theorem closed_commit (b : TxSlotBundle c ms sg ix pid ms.length) {i j : Fin ms.length}
     (hi : b.nonDup i = true) (hj : b.nonDup j = true) (ne : b.key i ≠ b.key j)
     (writableI : metaIsWritable ms (b.key i) = true) (writableJ : metaIsWritable ms (b.key j) = true)
     {done : SvmState} {total : UInt64}
@@ -373,7 +373,7 @@ private theorem closeTo_run (target dest : AccountView) (s : SvmState)
   exact Query.Close.release_run ..
 
 /-- A run of `h` whose end lets the close succeed is a run of the closing handler. -/
-private theorem closes_of_run {k : Nat} {ι α β : Type} {len : UInt64} (h : Handler k ι len α β) (target : Fin k)
+theorem closes_of_run {k : Nat} {ι α β : Type} {len : UInt64} (h : Handler k ι len α β) (target : Fin k)
     (dest : ι) (slot : UInt64) (p : Query.Cursor ι) {s post : SvmState} (run : h.run (pure slot) p s = .ok () post)
     (room : ∀ done : SvmState, (∃ l, post = { done with logs := l }) →
       (done.readU64 (p.slot dest + ABI.accLamportsOffset)).toNat +

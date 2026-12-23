@@ -349,6 +349,7 @@ once:
 | `Verify/TokenWords.lean` | 93 | what a token transfer, burn or mint did |
 | `Verify/HandlerForm.lean` | 67 | what a program written with `Handler` runs |
 | `Verify/HandlerClosesForm.lean` | 35 | what `Handler.closes` adds: closing a record |
+| `Verify/SignedClosesForm.lean` | 31 | `signedEntry`, then the close of a record |
 | `Verify/CreateHandlerForm.lean` | 25 | what `Handler.createEntry` adds: creating a record |
 | `Verify/DslCreateStep.lean` | 76 | the declaration of the record it creates |
 

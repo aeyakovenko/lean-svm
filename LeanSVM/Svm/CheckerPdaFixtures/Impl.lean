@@ -61,4 +61,25 @@ def give (_ : UInt64) : DslMultiWrite.VerifiedHandlerN 0 (Fin 4) 0 Unit Unit whe
   fields  := fun i => i.elim0
   event   := fun _ _ _ => ⟨3, 1, 0, 0, 0⟩
 
+/-- `treasury`, with a record (account 4) and the account that gets its lamports (account 5) after it. -/
+def payer : PdaCheck (Fin 6) where
+  tag     := 0x53455254
+  account := 0
+
+/-- `giveOne` on those accounts. -/
+def payOne : BoundCpiSpecExt (Fin 6) Unit Unit :=
+  .unsigned (.const splTokenProgId) 3 256 16
+    (fun _ _ _ => IxBytes.u8 3 (IxBytes.u64 1 IxBytes.nil))
+    (fun _ _ _ => BoundEntries.cons 1 true false (BoundEntries.cons 2 true false
+      (BoundEntries.cons 0 false true BoundEntries.nil)))
+
+/-- Mark the record as paid. -/
+def settle (_ : UInt64) : DslMultiWrite.VerifiedHandlerN 1 (Fin 6) 0 Unit Unit where
+  targets := fun _ => 4
+  specs   := [(4, { writable := true, owner := .program, minSize := 8 }), (5, { writable := true })]
+  read    := Query.pure ()
+  compute := fun _ _ => Query.Scalar.pure ()
+  fields  := fun _ _ _ _ => Writes.put 0 1 Writes.nil
+  event   := fun _ _ _ => ⟨4, 1, 0, 0, 0⟩
+
 end LeanSVM.Svm.CheckerPdaFixtures.Impl

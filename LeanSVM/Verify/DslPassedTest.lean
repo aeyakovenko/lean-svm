@@ -1,6 +1,5 @@
-import LeanSVM.Verify.SignedHandlerForm
+import LeanSVM.Verify.SignedClosesForm
 import LeanSVM.Verify.TransactionHandlerSigned
-import LeanSVM.Verify.HandlerClosesForm
 import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.DslGenericEntry
 
@@ -39,10 +38,7 @@ def forward : BoundCpiSpecExt (Fin 4) UInt64 Unit :=
 
 /-- Write, make the call, then close the record into account 2. -/
 def entry (input : Ptr) : SolanaM Unit :=
-  unroll_entry (withPrefixTrailing 4 input Err.invalidAccountData fun cur =>
-    runWithSigner authority.gate (fun signer p => Handler.slotNow >>= fun now =>
-      (({ record now with after := fun a slot b q => forward.toAfterSigned signer a slot b q } :
-          Handler 1 (Fin 4) 8 UInt64 Unit).closes 0 2).run (pure now) p) cur rfl)
+  unroll_entry (Handler.signedClosesEntry authority.gate record 0 2 forward (input := input))
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``entry with

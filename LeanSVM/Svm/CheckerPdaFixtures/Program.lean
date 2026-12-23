@@ -1,5 +1,5 @@
 import LeanSVM.Svm.CheckerPdaFixtures.Impl
-import LeanSVM.Verify.SignedHandlerForm
+import LeanSVM.Verify.SignedClosesForm
 import LeanSVM.Verify.Transaction
 
 /-!
@@ -23,6 +23,10 @@ def changeVoteEntry (input : Ptr) : SolanaM Unit :=
 def giveEntry (input : Ptr) : SolanaM Unit :=
   unroll_entry (Handler.signedEntry treasury give giveOne (input := input))
 
+/-- Pay, then close the record. -/
+def settleEntry (input : Ptr) : SolanaM Unit :=
+  unroll_entry (Handler.signedClosesEntry payer settle 0 5 payOne (input := input))
+
 /-- `voteEntry` as the program `pid`. Anyone may sign, but nobody has a private key for `record`. -/
 def voteProgram (pid record : Pubkey) : Deployment :=
   .anyone pid voteEntry (fun k => k = record) (fun k => k = record)
@@ -36,6 +40,7 @@ def EntriesCheckFirst : Prop :=
   (∀ input, voteEntry input = entryWithPda 3 voteRecord (fun bump => (castVote bump).run noClock) input) ∧
   (∀ input, changeVoteEntry input =
     entryWithPda 3 (voteRecord.storedBump (holder := 1) (off := 8)) (fun _ => changeVote.run noClock) input) ∧
-  ∀ input, giveEntry input = Handler.signedEntry treasury give giveOne (input := input)
+  (∀ input, giveEntry input = Handler.signedEntry treasury give giveOne (input := input)) ∧
+  ∀ input, settleEntry input = Handler.signedClosesEntry payer settle 0 5 payOne (input := input)
 
 end LeanSVM.Svm.CheckerPdaFixtures.Program
