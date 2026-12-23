@@ -76,6 +76,7 @@ def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.TokenWords,
     `LeanSVM.Verify.HandlerForm,
     `LeanSVM.Verify.HandlerClosesForm,
+    `LeanSVM.Verify.AskHandlerForm,
     `LeanSVM.Verify.SignedHandlerForm,
     `LeanSVM.Verify.SignedClosesForm,
     `LeanSVM.Verify.DslCreateStep,
