@@ -140,7 +140,7 @@ theorem resolved {mem : UInt64 → UInt8} {inv : CpiInvocation} {c : Chain} {src
 /-! ### Accepted and ready -/
 
 /-- The fields of a token account, read from memory. -/
-private structure Words (mem : UInt64 → UInt8) (info : CpiAccountInfo) (a : ChainAcct) : Prop where
+structure Words (mem : UInt64 → UInt8) (info : CpiAccountInfo) (a : ChainAcct) : Prop where
   mint : memReadPubkey mem info.dataPtr = a.splMint
   owner : memReadPubkey mem (info.dataPtr + 32) = a.splOwner
   amount : memReadU64 mem (info.dataPtr + 64) = a.splAmount
@@ -150,7 +150,8 @@ private structure Words (mem : UInt64 → UInt8) (info : CpiAccountInfo) (a : Ch
   native : memReadU32 mem (info.dataPtr + 109) = a.splIsNative
   allowance : memReadU64 mem (info.dataPtr + 121) = a.splDelegatedAmount
 
-private theorem words {mem : UInt64 → UInt8} {c : Chain} {k : Pubkey} {info : CpiAccountInfo}
+/-- A token account of 165 bytes shows its fields. -/
+theorem words {mem : UInt64 → UInt8} {c : Chain} {k : Pubkey} {info : CpiAccountInfo}
     (of_ : Of mem info c k) (size : (c.acctOrEmpty k).data.size = 165) : Words mem info (c.acctOrEmpty k) := by
   have zero := of_.bytes.readPubkey 0 (by omega)
   rw [show UInt64.ofNat 0 = 0 from rfl, UInt64.add_zero] at zero
@@ -158,7 +159,8 @@ private theorem words {mem : UInt64 → UInt8} {c : Chain} {k : Pubkey} {info : 
     of_.bytes.readPubkey 76 (by omega), of_.bytes.read 108 (by omega), of_.bytes.read32 109 (by omega),
     of_.bytes.read64 121 (by omega)⟩
 
-private theorem pubkey_eq {mem : UInt64 → UInt8} {p q : UInt64} {j k : Pubkey} (first : memReadPubkey mem p = j)
+/-- Comparing two keys in memory is comparing the keys that are there. -/
+theorem pubkey_eq {mem : UInt64 → UInt8} {p q : UInt64} {j k : Pubkey} (first : memReadPubkey mem p = j)
     (second : memReadPubkey mem q = k) : memEq32 mem p q = decide (j = k) := by
   rw [Bool.eq_iff_iff, memEq32_iff_memReadPubkey, first, second, decide_eq_true_iff]
 
