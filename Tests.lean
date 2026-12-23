@@ -38,6 +38,7 @@ import LeanSVM.Verify.DslSubWordAndSizeTest
 import LeanSVM.Verify.DslStoresTest
 import LeanSVM.Verify.DslPassedTest
 <<<<<<< HEAD
+import LeanSVM.Verify.HandlerMeetsCreateTest
 import LeanSVM.Verify.HandlerRouteTest
 =======
 import LeanSVM.Verify.DslPassedWorksTest

@@ -40,6 +40,7 @@ into the conditions of the handler's `check`s, in their order.
 7. To say what the called program did, give `d.ran_with` to `accepted_call` or `accepted_signed`. Give them `n` as the
    handler has it: if the authority counts its accounts as `Fin 8` and the handler as `Claim.count`, the elaborator
    takes `8` and then times out comparing the two entry points.
+8. A handler that creates an account (`Handler.createEntry`) has `met_create` and `meets_create`: `HandlerMeetsCreate`.
 -/
 set_option autoImplicit false
 
