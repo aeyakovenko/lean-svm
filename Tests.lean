@@ -78,6 +78,8 @@ import LeanSVM.Svm.CheckerHandlerTest
 import LeanSVM.Svm.CheckerPromiseTest
 import LeanSVM.Verify.PromiseWordsTest
 import LeanSVM.Svm.CheckerRecordTest
+import LeanSVM.Verify.PassedWalkTest
+import LeanSVM.Svm.CheckerWalkFixtures.Proofs
 import LeanSVM.Svm.CloseRevivalTest
 import LeanSVM.Verify.TransactionCloseTest
 import LeanSVM.Verify.CpiModelledTest

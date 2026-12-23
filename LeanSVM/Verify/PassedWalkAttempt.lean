@@ -105,21 +105,110 @@ theorem eval_passed {x : Query.Inputs (Fin n)} {slot : UInt64} {out : List (Pubk
   rw [passed, List.nil_append]
   exact ⟨Decidable.not_not.mp count, ok_forM admits, by simpa using rising, ps, _, rfl, keys, words⟩
 
+private theorem lookFolds {t : ByteArray} : ∀ {es : List TrailEntry} {s s' : State},
+    es.foldlM (w.lookOne t) s = .ok s' →
+    ∃ js : List Nat, js.map (fun j => byteArrayReadU64 t (w.recAt j + w.table.id.toNat)) = es.map w.idOf ∧
+      ∀ j ∈ js, j ∈ (List.range w.table.count.toNat).filter (w.inUse t) ∧
+        ∃ e ∈ es, byteArrayReadPubkey t (w.recAt j + w.table.key.toNat) = e.key
+  | [], _, _, _ => ⟨[], rfl, fun _ m => nomatch m⟩
+  | e :: es, s, s', h => by
+    rw [List.foldlM_cons] at h
+    obtain ⟨next, first, rest⟩ := ok_bind h
+    unfold Walk.lookOne at first
+    obtain ⟨j, place, -⟩ := ok_bind first
+    obtain ⟨js, ids, each⟩ := lookFolds rest
+    unfold Walk.place at place
+    split at place
+    · cases place
+    next k found =>
+    split at place
+    next key =>
+      cases place
+      have holds := List.find?_some found
+      rw [Bool.and_eq_true] at holds
+      refine ⟨j :: js, by simp [ids, beq_iff_eq.mp holds.2], fun i m => ?_⟩
+      rcases List.mem_cons.mp m with rfl | later
+      · exact ⟨List.mem_filter.mpr ⟨List.mem_of_find?_eq_some found, holds.1⟩, e, List.mem_cons_self ..,
+          beq_iff_eq.mp key⟩
+      · obtain ⟨used, e', member, same⟩ := each i later
+        exact ⟨used, e', List.mem_cons_of_mem _ member, same⟩
+    · cases place
+
+/-- Pigeonhole: distinct members of `l`, as many as `l` is long, are all of `l`. -/
+private theorem covers : ∀ {js l : List Nat}, js.Nodup → (∀ j ∈ js, j ∈ l) → l.length ≤ js.length →
+    ∀ x ∈ l, x ∈ js
+  | [], l, _, _, long, x, member => by
+    rw [List.eq_nil_of_length_eq_zero (Nat.le_zero.mp long)] at member
+    exact nomatch member
+  | j :: js, l, distinct, inside, long, x, member => by
+    rw [List.nodup_cons] at distinct
+    by_cases same : x = j
+    · exact same ▸ List.mem_cons_self ..
+    have here := inside j (List.mem_cons_self ..)
+    refine List.mem_cons_of_mem _ (covers distinct.2 (l := l.erase j) (fun i m => ?_) ?_ x
+      ((List.mem_erase_of_ne same).mpr member))
+    · exact (List.mem_erase_of_ne fun eq : i = j => distinct.1 (eq ▸ m)).mpr (inside i (List.mem_cons_of_mem _ m))
+    · rw [List.length_erase_of_mem here]
+      exact Nat.sub_le_of_le_add long
+
+/-- Every record in use has its account among the passed ones. -/
+theorem eval_each {x : Query.Inputs (Fin n)} {slot : UInt64} {out : List (Pubkey × Contract.Words)}
+    (h : w.eval x slot = .ok out) {j : Nat} (inside : j < w.table.count.toNat)
+    (used : w.inUse (x.acct w.table.acc).data j = true) :
+    ∃ e ∈ x.rest, byteArrayReadPubkey (x.acct w.table.acc).data (w.recAt j + w.table.key.toNat) = e.key := by
+  obtain ⟨count, -, rising, -⟩ := eval_passed h
+  have folded : ∃ s s', x.rest.foldlM (w.lookOne (x.acct w.table.acc).data) s = .ok s' := by
+    unfold Walk.eval at h
+    dsimp only at h
+    split at h
+    · cases h
+    obtain ⟨a, -, h⟩ := ok_bind h
+    split at h
+    · cases h
+    split at h
+    · cases h
+    obtain ⟨_, -, h⟩ := ok_bind h
+    split at h
+    · cases h
+    obtain ⟨s, look, -⟩ := ok_bind h
+    exact ⟨_, s, look⟩
+  obtain ⟨s, s', folded⟩ := folded
+  obtain ⟨js, ids, each⟩ := lookFolds folded
+  have distinct : js.Nodup := by
+    unfold Walk.rising at rising
+    rw [Bool.and_eq_true] at rising
+    have up := of_decide_eq_true rising.2
+    rw [← ids, List.pairwise_map] at up
+    refine up.imp ?_
+    intro a b less same
+    rw [same] at less
+    exact Nat.lt_irrefl _ less
+  have length : js.length = x.rest.length := by
+    simpa using congrArg List.length ids
+  have listed : j ∈ js := covers distinct (fun i m => (each i m).1)
+    (by rw [← List.countP_eq_length_filter, ← count, length]; exact Nat.le_refl _) j
+    (List.mem_filter.mpr ⟨List.mem_range.mpr inside, used⟩)
+  obtain ⟨-, e, member, same⟩ := each j listed
+  exact ⟨e, member, same⟩
+
+/-! ### The successful call -/
+
 /-- `ran` is what `d.ran h` gives, or `d.row` for a row of a dispatch table. -/
 theorem attempt (wf : w.WellFormed) (d : Attempt entry op n)
     (ran : RanCalling (w.entry getClockSlot) d.c d.metas d.sg d.ix d.pid d.committed d.calls)
     (fits : n < 2 ^ 64 := by decide) :
     let x := trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n d.enough) n
     ∃ out : List (Pubkey × Contract.Words), Saw x d.c d.metas d.sg d.ix d.pid ∧ (∀ p ∈ w.specs, p.2.Sat x p.1) ∧
-      w.eval x d.c.slot = .ok out ∧ Wrote d.c d.committed d.pid out ∧ (d.passed id).map (·.key) = x.rest.map (·.key) ∧
-      (∀ read : ByteArray → ByteArray, (d.passed read).map (·.old) = x.rest.map (·.acct)) ∧
+      w.eval x d.c.slot = .ok out ∧ Wrote d.c d.committed d.pid out ∧
+      (∀ {R : Type} (read : ByteArray → R), (d.passed read).map (·.key) = x.rest.map (·.key)) ∧
+      (∀ {R : Type} (read : ByteArray → R), (d.passed read).map (·.old) = x.rest.map (·.acct)) ∧
       (x.rest.map (·.key)).Nodup ∧ (∀ e ∈ x.rest, ∀ i, e.key ≠ x.key i) := by
   intro x
   obtain ⟨st, post, same, stack, now, -, -, -, -, -, -, run, done, -⟩ := ran
   obtain ⟨_, out, saw, sat, -, nodup, apart, evaluated, wrote, -⟩ :=
     w.ran wf d.fits ⟨st, post, same, stack, now, run, done⟩ fits
-  refine ⟨out, saw, sat, evaluated, wrote, ?_, fun read => ?_, nodup, apart⟩
-  · have both := congrArg (List.map Prod.fst) (d.trailing_passed id)
+  refine ⟨out, saw, sat, evaluated, wrote, fun read => ?_, fun read => ?_, nodup, apart⟩
+  · have both := congrArg (List.map Prod.fst) (d.trailing_passed read)
     rw [List.map_map, List.map_map] at both
     exact both.symm
   · have both := congrArg (List.map Prod.snd) (d.trailing_passed read)
@@ -128,18 +217,31 @@ theorem attempt (wf : w.WellFormed) (d : Attempt entry op n)
 
 /-! ### Each passed account of a successful call -/
 
-/-- As many accounts were passed as records are in use, and no account came twice. -/
-theorem attempt_count (wf : w.WellFormed) (d : Attempt entry op n)
+/-- As many accounts were passed as records are in use, no account came twice, and every record in use has its
+    account among them: each exactly once. -/
+theorem attempt_each (wf : w.WellFormed) (d : Attempt entry op n)
     (ran : RanCalling (w.entry getClockSlot) d.c d.metas d.sg d.ix d.pid d.committed d.calls)
-    (fits : n < 2 ^ 64 := by decide) :
-    ((d.passed id).map (·.key)).Nodup ∧ (d.passed id).length = (List.range w.table.count.toNat).countP
-      (w.inUse (d.c.acctOrEmpty (d.key w.table.acc)).data) := by
+    {R : Type} (read : ByteArray → R) (fits : n < 2 ^ 64 := by decide) :
+    let t := (d.c.acctOrEmpty (d.key w.table.acc)).data
+    ((d.passed read).map (·.key)).Nodup ∧
+      (d.passed read).length = (List.range w.table.count.toNat).countP (w.inUse t) ∧
+      ∀ j < w.table.count.toNat, w.inUse t j = true →
+        byteArrayReadPubkey t (w.recAt j + w.table.key.toNat) ∈ (d.passed read).map (·.key) := by
+  intro t
   obtain ⟨out, saw, -, evaluated, -, keys, -, nodup, -⟩ := w.attempt wf d ran fits
   obtain ⟨count, -⟩ := eval_passed evaluated
-  refine ⟨keys ▸ nodup, ?_⟩
-  have length := congrArg List.length keys
-  rw [List.length_map, List.length_map] at length
-  rw [length, count, saw.acct, d.key_eq saw]
+  have table : (d.c.acctOrEmpty (d.key w.table.acc)) =
+      (trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n d.enough) n).acct w.table.acc := by
+    rw [saw.acct, d.key_eq saw]
+  refine ⟨keys read ▸ nodup, ?_, fun j inside used => ?_⟩
+  · have length := congrArg List.length (keys read)
+    rw [List.length_map, List.length_map] at length
+    rw [length, count]
+    simp only [t, table]
+  · simp only [t, table] at used ⊢
+    obtain ⟨e, member, same⟩ := eval_each evaluated inside used
+    rw [keys read, same]
+    exact List.mem_map.mpr ⟨e, member, rfl⟩
 
 /-- A passed account holds what `step` wrote into it, and nothing else of it changes. -/
 theorem attempt_passed (wf : w.WellFormed) (d : Attempt entry op n)
@@ -152,7 +254,7 @@ theorem attempt_passed (wf : w.WellFormed) (d : Attempt entry op n)
   obtain ⟨-, admits, -, ps, head, outIs, psKeys, words⟩ := eval_passed evaluated
   obtain ⟨m, listed, rfl⟩ := List.mem_map.mp member
   have keyIn : m.key ∈ ps.map Prod.fst := by
-    rw [psKeys, ← keys]
+    rw [psKeys, ← keys id]
     exact List.mem_map.mpr ⟨_, List.mem_map.mpr ⟨m, listed, rfl⟩, rfl⟩
   obtain ⟨p, inPs, same⟩ := List.mem_map.mp keyIn
   obtain ⟨v, fields⟩ := words p inPs

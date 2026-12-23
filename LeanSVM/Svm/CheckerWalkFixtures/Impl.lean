@@ -21,12 +21,13 @@ structure Item where
 
 def Item.readBytes (data : ByteArray) : Item := ⟨byteArrayReadU64 data 0, byteArrayReadU64 data 8⟩
 
-/-- How many of the four records are in use. -/
+/-- The item accounts that the records in use name. -/
 structure Book where
-  used : Nat
+  items : List Pubkey
 
 def Book.readBytes (data : ByteArray) : Book :=
-  ⟨(List.range 4).countP fun j => byteArrayRead data (8 + j * 56) != 0⟩
+  ⟨((List.range 4).filter fun j => byteArrayRead data (8 + j * 56) != 0).map fun j =>
+    byteArrayReadPubkey data (8 + j * 56 + 16)⟩
 
 accounts Collect := book
 

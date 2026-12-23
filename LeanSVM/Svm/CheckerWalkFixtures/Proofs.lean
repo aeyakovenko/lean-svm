@@ -22,13 +22,13 @@ theorem walked (d : Collect) (h : d.ok) :
   rwa [collect.entry_eq] at ran
 
 theorem onceEach : Collect.OnceEach := fun d h => by
-  obtain ⟨nodup, count⟩ := walk.attempt_count collect.wellFormed d (walked d h)
-  have same : ∀ read : ByteArray → Item, (d.passed read).map (·.key) = (d.passed id).map (·.key) :=
-    fun _ => by simp only [Attempt.passed, List.map_map]; rfl
-  refine ⟨same Item.readBytes ▸ nodup, ?_⟩
-  have length : (d.items).length = (d.passed id).length := by simp [Collect.items, Attempt.passed]
-  rw [length, count]
-  rfl
+  obtain ⟨nodup, count, each⟩ := walk.attempt_each collect.wellFormed d (walked d h) Item.readBytes
+  refine ⟨nodup, ?_, fun key member => ?_⟩
+  · refine count.trans ?_
+    exact List.countP_eq_length_filter.trans (List.length_map _).symm
+  · obtain ⟨j, used, rfl⟩ := List.mem_map.mp member
+    obtain ⟨inside, used⟩ := List.mem_filter.mp used
+    exact each j (List.mem_range.mp inside) used
 
 theorem emptied : Collect.Emptied := fun d h item member => by
   obtain ⟨_, new, -, size⟩ := walk.attempt_passed collect.wellFormed d (walked d h) h Item.readBytes member
