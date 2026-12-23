@@ -33,6 +33,14 @@ namespace LeanSVM.Svm.AccountsMacro
 
 open Lean Parser Elab Command
 
+/-- The account names of every `accounts` declaration, in order, by the full name of the declaration. `svm_call`
+reads them. -/
+initialize accountsExt : SimplePersistentEnvExtension (Name × Array Name) (NameMap (Array Name)) ←
+  registerSimplePersistentEnvExtension {
+    addEntryFn := fun m (k, v) => m.insert k v
+    addImportedFn := fun es => es.foldl (fun m a => a.foldl (fun m (k, v) => m.insert k v) m) {}
+  }
+
 /-- Non-reserving command parser for `accounts <Name> := <id1>, <id2>, ...`. -/
 @[command_parser]
 def accountsCmd : Parser :=
@@ -72,5 +80,7 @@ def elabAccountsCmd : CommandElab := fun stx => do
     cmds := cmds.push (← `(command| @[reducible] def $id : Fin $nLit := $iLit))
   cmds := cmds.push (← `(command| end $name))
   elabCommand (mkNullNode cmds)
+  let full := (← getCurrNamespace) ++ name.getId
+  modifyEnv fun env => accountsExt.addEntry env (full, elems.map (·.getId))
 
 end LeanSVM.Svm.AccountsMacro
