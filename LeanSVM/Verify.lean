@@ -65,6 +65,8 @@ import LeanSVM.Verify.HandlerMeetsTransfer
 import LeanSVM.Verify.SignedCloses
 import LeanSVM.Verify.HandlerClosesForm
 import LeanSVM.Verify.AskHandlerMeets
+import LeanSVM.Verify.FrameCall
+import LeanSVM.Verify.OfferCallSend
 import LeanSVM.Verify.CalleeModel
 import LeanSVM.Verify.QueryUpdate
 import LeanSVM.Verify.QueryMultiUpdate

@@ -28,12 +28,12 @@ def Touched (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (n : Nat) (i : Fi
 
 /-- `x` is in no part of the record of `i` that the instruction can change: everything from its owner to the end of
 the space it can grow into. -/
-private def Outside (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (i : Fin ms.length) (x : Ptr) : Prop :=
+def Outside (bounds : AgaveTxBounds c ms sg ix) (pid : Pubkey) (i : Fin ms.length) (x : Ptr) : Prop :=
   x.toNat < ((canonical (ix := ix) (sg := sg) bounds pid).slotPtr i.val).toNat + 40 ∨
     ((canonical (ix := ix) (sg := sg) bounds pid).slotPtr i.val).toNat + 88 +
       ((canonical (ix := ix) (sg := sg) bounds pid).acct i).data.size + 10240 ≤ x.toNat
 
-private theorem kept_of_outside (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {t : SvmState}
+theorem kept_of_unchanged (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {t : SvmState}
     (same : ∀ x : Ptr, ACC_MEM_LO.toNat ≤ x.toNat → (∀ i, Touched bounds pid n i → Outside bounds pid i x) →
       t.mem x = (canonical (ix := ix) (sg := sg) bounds pid).sPre.mem x) : KeptAfterCall bounds pid n t := by
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
@@ -134,16 +134,16 @@ private theorem kept_of_outside (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {t
     change (b.slotPtr i.val).toNat + 88 + (b.acct i).data.size + 10240 ≤ x.toNat
     omega
 
-/-- A call that the program does not sign writes only into what `Touched` records can change. `before` is the state
-in which `after` started. -/
-private theorem unchanged_after_call (bounds : AgaveTxBounds c ms sg ix) {n : Nat}
+/-- A call writes only into what it can change of the accounts that it was passed writable, and that the transaction
+can write: `may` holds of these. `w` is the state before the tables of the call were written. -/
+theorem kept_by_call (bounds : AgaveTxBounds c ms sg ix) {may : Fin ms.length → Prop}
     {entries : List (Fin ms.length × Bool × Bool)}
     (full : ∀ e ∈ entries, (canonical (ix := ix) (sg := sg) bounds pid).nonDup e.1 = true)
-    (first : ∀ e ∈ entries, e.2.1 = true → e.1.val < n) {dirty : List (Fin ms.length)}
-    (dirtyOk : ∀ i ∈ dirty, Touched bounds pid n i) {before w u done : SvmState}
-    (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre before
+    (first : ∀ e ∈ entries, e.2.1 = true →
+      metaIsWritable ms ((canonical (ix := ix) (sg := sg) bounds pid).key e.1) = true → may e.1)
+    {dirty : List (Fin ms.length)} {w u done : SvmState}
+    (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre w
       (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty))
-    (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = before.mem a)
     (stackHigh : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
     (wPriv : w.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
     {call : CpiCallArgs} {program : AccountView} {data : ByteSlice}
@@ -151,9 +151,9 @@ private theorem unchanged_after_call (bounds : AgaveTxBounds c ms sg ix) {n : Na
       (entries.map fun e => ((canonical (ix := ix) (sg := sg) bounds pid).slotPtr e.1.val,
         if e.2.1 then 1 else 0, if e.2.2 then 1 else 0))
       (entries.map fun e => (canonical (ix := ix) (sg := sg) bounds pid).slotPtr e.1.val))
-    (signed : SignedCpiCallSpec call u done) (x : Ptr) (high : ACC_MEM_LO.toNat ≤ x.toNat)
-    (outside : ∀ i, Touched bounds pid n i → Outside bounds pid i x) :
-    done.mem x = (canonical (ix := ix) (sg := sg) bounds pid).sPre.mem x := by
+    (signed : SignedCpiCallSpec call u done) (x : Ptr) (over : w.stackSp.toNat ≤ x.toNat)
+    (tables : call.infosPtr.toNat + 56 * entries.length ≤ x.toNat)
+    (outside : ∀ i, may i → Outside bounds pid i x) : done.mem x = w.mem x := by
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have at_ (i : Fin ms.length) (nd : b.nonDup i = true) : ACC_MEM_LO.toNat ≤ (b.slotPtr i.val).toNat ∧
@@ -165,45 +165,20 @@ private theorem unchanged_after_call (bounds : AgaveTxBounds c ms sg ix) {n : Na
       omega⟩
   have len (i : Fin ms.length) (nd : b.nonDup i = true) :
       (w.readU64 (b.slotPtr i.val + ABI.accDataLenOffset)).toNat = (b.acct i).data.size := by
-    have same : MemStackOr b.sPre w (dirtyData b dirty) := fun y out =>
-      (keep y (Nat.le_of_not_lt fun small => out (Or.inl small))).trans (memory y out)
-    rw [(b.slot_hdr_info_of_unchanged nd (b.hdr_unchanged_of_inDirtyDataSlots same nd)).2.2.1,
+    rw [(b.slot_hdr_info_of_unchanged nd (b.hdr_unchanged_of_inDirtyDataSlots memory nd)).2.2.1,
       UInt64.toNat_ofNat', Nat.mod_eq_of_lt]
     have := at_ i nd
     omega
   have named (i : Fin ms.length) (nd : b.nonDup i = true) : accKey w (b.slotPtr i.val) = b.key i := by
-    have same : MemStackOr b.sPre w (dirtyData b dirty) := fun y out =>
-      (keep y (Nat.le_of_not_lt fun small => out (Or.inl small))).trans (memory y out)
-    exact (b.slot_hdr_info_of_unchanged nd (b.hdr_unchanged_of_inDirtyDataSlots same nd)).1
+    exact (b.slot_hdr_info_of_unchanged nd (b.hdr_unchanged_of_inDirtyDataSlots memory nd)).1
   have room : MAX_PERMITTED_DATA_INCREASE.toNat = 10240 := rfl
-  have start : before.mem x = b.sPre.mem x := by
-    refine memory x (fun h => h.elim (fun small => by omega) ?_)
-    rintro ⟨i, listed, nd, inside⟩
-    obtain ⟨d, inDirty, eq⟩ := List.mem_map.mp listed
-    obtain rfl : d = i := Fin.ext eq
-    have data : (b.dataPtr d.val).toNat = (b.slotPtr d.val).toNat + 88 :=
-      u64_add_toNat_noWrap (a := b.slotPtr d.val) (b := 88) (by
-        have := at_ d nd
-        change (b.slotPtr d.val).toNat + 88 < 2 ^ 64
-        omega)
-    have far : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
-    have lo : (b.dataPtr d.val).toNat ≤ x.toNat := inside.1
-    have hi : x.toNat < (b.dataPtr d.val).toNat + ((b.acct d).data.size + ABI.maxPermittedDataIncrease.toNat) :=
-      inside.2
-    have : x.toNat < (b.slotPtr d.val).toNat + 40 ∨
-        (b.slotPtr d.val).toNat + 88 + (b.acct d).data.size + 10240 ≤ x.toNat := outside d (dirtyOk d inDirty)
-    omega
-  refine Eq.trans ?_ start
-  have over : w.stackSp.toNat ≤ x.toNat := by omega
-  refine (CallRecord.unwritten wire signed ?_ (Or.inr ?_) ?_).trans
-    ((wire.above x over).trans (keep x (by omega)))
+  refine (CallRecord.unwritten wire signed ?_ (Or.inr ?_) ?_).trans (wire.above x over)
   · intro a member
     obtain ⟨e, listed, rfl⟩ := List.mem_map.mp member
     have nd := full e listed
     rw [len e.1 nd, room]
     exact (at_ e.1 nd).2
-  · have := wire.infosEnd
-    omega
+  · rwa [List.length_map]
   · intro a member q allows
     obtain ⟨e, listed, rfl⟩ := List.mem_map.mp member
     have nd := full e listed
@@ -271,8 +246,58 @@ private theorem unchanged_after_call (bounds : AgaveTxBounds c ms sg ix) {n : Na
           rw [held]
         rw [caller, is]
         rfl
-    have inFirst : e.1.val < n := one ▸ first e' member' flag
-    exact outside e.1 ⟨nd, inFirst, metaWritable⟩
+    exact outside e.1 (one ▸ first e' member' flag (one ▸ metaWritable))
+
+/-- The same for the call that `after` made, against the start of the instruction. `before` is the state in which
+`after` started. -/
+private theorem unchanged_after_call (bounds : AgaveTxBounds c ms sg ix) {n : Nat}
+    {entries : List (Fin ms.length × Bool × Bool)}
+    (full : ∀ e ∈ entries, (canonical (ix := ix) (sg := sg) bounds pid).nonDup e.1 = true)
+    (first : ∀ e ∈ entries, e.2.1 = true → e.1.val < n) {dirty : List (Fin ms.length)}
+    (dirtyOk : ∀ i ∈ dirty, Touched bounds pid n i) {before w u done : SvmState}
+    (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre before
+      (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty))
+    (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = before.mem a)
+    (stackHigh : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (wPriv : w.callerSlotPrivileges = (canonical (ix := ix) (sg := sg) bounds pid).sPre.callerSlotPrivileges)
+    {call : CpiCallArgs} {program : AccountView} {data : ByteSlice}
+    (wire : CpiInvokeSpec w u call program data
+      (entries.map fun e => ((canonical (ix := ix) (sg := sg) bounds pid).slotPtr e.1.val,
+        if e.2.1 then 1 else 0, if e.2.2 then 1 else 0))
+      (entries.map fun e => (canonical (ix := ix) (sg := sg) bounds pid).slotPtr e.1.val))
+    (signed : SignedCpiCallSpec call u done) (x : Ptr) (high : ACC_MEM_LO.toNat ≤ x.toNat)
+    (outside : ∀ i, Touched bounds pid n i → Outside bounds pid i x) :
+    done.mem x = (canonical (ix := ix) (sg := sg) bounds pid).sPre.mem x := by
+  let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
+  have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  have at_ (i : Fin ms.length) (nd : b.nonDup i = true) :
+      (b.slotPtr i.val).toNat + 88 + (b.acct i).data.size + 10240 < 2 ^ 64 := by
+    have := (b.slot_info nd).2.1
+    have room : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+    omega
+  have start : before.mem x = b.sPre.mem x := by
+    refine memory x (fun h => h.elim (fun small => by omega) ?_)
+    rintro ⟨i, listed, nd, inside⟩
+    obtain ⟨d, inDirty, eq⟩ := List.mem_map.mp listed
+    obtain rfl : d = i := Fin.ext eq
+    have data : (b.dataPtr d.val).toNat = (b.slotPtr d.val).toNat + 88 :=
+      u64_add_toNat_noWrap (a := b.slotPtr d.val) (b := 88) (by
+        have := at_ d nd
+        change (b.slotPtr d.val).toNat + 88 < 2 ^ 64
+        omega)
+    have far : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
+    have lo : (b.dataPtr d.val).toNat ≤ x.toNat := inside.1
+    have hi : x.toNat < (b.dataPtr d.val).toNat + ((b.acct d).data.size + ABI.maxPermittedDataIncrease.toNat) :=
+      inside.2
+    have : x.toNat < (b.slotPtr d.val).toNat + 40 ∨
+        (b.slotPtr d.val).toNat + 88 + (b.acct d).data.size + 10240 ≤ x.toNat := outside d (dirtyOk d inDirty)
+    omega
+  have inside := wire.infosEnd
+  rw [List.length_map] at inside
+  exact ((kept_by_call (may := Touched bounds pid n) bounds full
+    (fun e member yes writable => ⟨full e member, first e member yes, writable⟩)
+    (fun z out => (keep z (Nat.le_of_not_lt fun small => out (Or.inl small))).trans (memory z out)) stackHigh wPriv
+    wire signed x (by omega) (by omega) outside).trans (keep x (by omega))).trans start
 
 /-- The tables of the call that `after` made: the records listed in it, and the step it took. -/
 private theorem tables_of_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α β}
@@ -428,7 +453,7 @@ theorem kept_of_writes (bounds : AgaveTxBounds c ms sg ix) {n : Nat} {dirty : Li
       (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty)) : KeptAfterCall bounds pid n before := by
   let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
   have hi : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
-  refine kept_of_outside bounds (fun y high outside => memory y (fun h => h.elim (fun small => by omega) ?_))
+  refine kept_of_unchanged bounds (fun y high outside => memory y (fun h => h.elim (fun small => by omega) ?_))
   rintro ⟨i, listed, nd, inSpan⟩
   obtain ⟨e, member, eq⟩ := List.mem_map.mp listed
   obtain rfl : e = i := Fin.ext eq
@@ -472,8 +497,8 @@ theorem after_call {n : Nat} {α β : Type} {spec : BoundCpiSpecExt (Fin n) α �
     wire, signed, listed_⟩ := tables_of_call (dirty := dirty) sized bounds count unique
       unsigned memory low rights held called
   have afterKept : KeptAfterCall bounds pid n after :=
-    kept_of_outside bounds (unchanged_after_call bounds entriesFull (fun e member yes => (entriesFirst e member yes).1)
-      dirtyOk memory keep stackHigh wPriv wire signed)
+    kept_of_unchanged bounds (unchanged_after_call bounds entriesFull
+      (fun e member yes => (entriesFirst e member yes).1) dirtyOk memory keep stackHigh wPriv wire signed)
   have room : STACK_MEM_LO.toNat + spec.ixReserve.toNat +
       (CallSigner.optReserve (CallSigner.ofSeeds (spec.signer v slot new))).toNat + spec.reserve.toNat ≤
         before.stackSp.toNat ∧ before.stackSp.toNat ≤ STACK_MEM_HI.toNat := by

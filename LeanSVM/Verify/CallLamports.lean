@@ -126,13 +126,13 @@ theorem commitIx_untouched (s : SvmState) (k : Pubkey) (readonly : metaIsWritabl
         · rfl
   exact go _ _ _ _
 
-/-- A lamport cell of one slot is outside every window that the info of another slot allows. -/
-private theorem off_lamports (b : TxSlotBundle c ms sg ix pid ms.length) {J K : Fin ms.length}
+/-- The lamports and the length of one slot are outside every window that the info of another slot allows. -/
+theorem off_header (b : TxSlotBundle c ms sg ix pid ms.length) {J K : Fin ms.length}
     (ndJ : b.nonDup J = true) (ndK : b.nonDup K = true) (differ : K ≠ J)
     {w : SvmState} (mem prop : Ptr → UInt8) (inv : CpiInvocation) (mode : CpiWritebackMode) {r y : Ptr}
     (low : r.toNat + 24 ≤ STACK_MEM_HI.toNat)
     (len : (w.readU64 (b.slotPtr K.val + ABI.accDataLenOffset)).toNat = (b.acct K).data.size)
-    (lo : (b.slotPtr J.val).toNat + 72 ≤ y.toNat) (hi : y.toNat < (b.slotPtr J.val).toNat + 80) :
+    (lo : (b.slotPtr J.val).toNat + 72 ≤ y.toNat) (hi : y.toNat < (b.slotPtr J.val).toNat + 88) :
     cpiAccountWritable mem prop inv (expectedCpiInfo w r (b.slotPtr K.val)) y mode = false := by
   have ySlot : inSlotFull (b.slotPtr J.val) (b.acct J).data.size y := by
     unfold inSlotFull inSpanNat
@@ -169,7 +169,7 @@ private theorem off_lamports (b : TxSlotBundle c ms sg ix pid ms.length) {J K : 
     omega
 
 /-- What holds of every first-occurrence slot when the call is made. -/
-private theorem slot_facts (b : TxSlotBundle c ms sg ix pid ms.length) {before w u : SvmState}
+theorem slot_facts (b : TxSlotBundle c ms sg ix pid ms.length) {before w u : SvmState}
     {dirty : List (Fin ms.length)}
     (memory : MemStackOr b.sPre before (dirtyData b dirty))
     (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = before.mem a)
@@ -217,7 +217,7 @@ private theorem slot_facts (b : TxSlotBundle c ms sg ix pid ms.length) {before w
     omega
 
 /-- Each active info of the call is the info of a first-occurrence slot. -/
-private theorem info_slot (b : TxSlotBundle c ms sg ix pid ms.length) {w u : SvmState}
+theorem info_slot (b : TxSlotBundle c ms sg ix pid ms.length) {w u : SvmState}
     {call : CpiCallArgs} {program : AccountView} {ixSlice : ByteSlice} {entries : List MetaEntry}
     {views : List AccountView}
     (wire : CpiInvokeAuto.CpiInvokeSpec w u call program ixSlice entries views)
@@ -299,7 +299,7 @@ private theorem lamports_after (b : TxSlotBundle c ms sg ix pid ms.length) {befo
             cpiAccountWritable u.mem prop inv info y mode = false := by
           intro y l h
           rw [same]
-          exact off_lamports b nd ndK mine u.mem prop inv mode low (dataLen K ndK) (by omega) (by omega)
+          exact off_header b nd ndK mine u.mem prop inv mode low (dataLen K ndK) (by omega) (by omega)
         rw [other x lo hi, other _ (Nat.le_refl _) (by omega)]
     rw [Bool.eq_iff_iff, List.any_eq_true, List.any_eq_true]
     exact ⟨fun ⟨i, m, h⟩ => ⟨i, m, (each i m).symm.trans h⟩, fun ⟨i, m, h⟩ => ⟨i, m, (each i m).trans h⟩⟩
@@ -471,7 +471,7 @@ theorem funds_of_tables (bounds : AgaveTxBounds c ms sg ix) {dirty : List (Fin m
           have cell := cellNat J nd
           have no : cpiAccountWritable u.mem prop inv (expectedCpiInfo w info.infoPtr (b.slotPtr K.val)) (lamCell J)
               mode = false :=
-            off_lamports b nd ndK differ u.mem prop inv mode low (dataLen K ndK) (by omega) (by omega)
+            off_header b nd ndK differ u.mem prop inv mode low (dataLen K ndK) (by omega) (by omega)
           rw [← same, allows] at no
           exact nomatch no
         have ptr : info.lamportsPtr = lamCell J := by
