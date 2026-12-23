@@ -223,7 +223,8 @@ private theorem signed_call_step {n : Nat} {α β : Type} {authority : PdaGate (
     rw [invokeBody_eq_invokeSigned]
     exact run
   refine Eq.trans ?_ whole
-  exact congrFun (toAfterSigned_trailing spec signer v slot new p ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩ sized.plain) before
+  exact congrFun
+    (toAfterSigned_trailing spec signer v slot new p ⟨b.slotPtr n, UInt64.ofNat (ms.length - n)⟩ sized.plain) before
 
 /-- An instruction of `signedEntry` succeeds and is a step of the transaction model. The accounts and data meet the
 specs and the address check as they are on the chain, `read` and `compute` succeed, and `apart` says that the handler

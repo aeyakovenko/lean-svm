@@ -156,7 +156,7 @@ the call is certified. The called program is given `num` accounts and never sees
     (program : AccountView) (ix : IxBytes) (entries : BoundEntries ι) (signer : Option (CallSigner ι))
     (p : Query.Cursor ι) (max : Nat) (err : UInt64 := Err.incorrectProgramId) : SolanaM Unit :=
   requireProgTarget program target p err >>= fun _ =>
-  SolanaM.require (p.rest.count ≤ UInt64.ofNat max) Err.invalidArgument >>= fun _ =>
+  SolanaM.require (p.rest.count ≤ UInt64.ofNat (min max maxPassed)) Err.invalidArgument >>= fun _ =>
   stackAlloc ixReserve >>= fun ixBuf =>
   ix.emit ixBuf 0 (
     CallSigner.withOpt signer p fun groups count =>
