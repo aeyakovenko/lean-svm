@@ -395,6 +395,10 @@ open AccountView (dataPtr)
   ⟨fun p => loadU32 (dataPtr (p.slot i)) o, fun x => .ok (byteArrayReadU32 (x.acct i).data o.toNat),
     fun x => Fits x i o 4, fun h => h.tag i o⟩
 
+/-- A little-endian `UInt16` field, read as its two bytes. -/
+@[inline] def u16 (i : ι) (o : UInt64) : Query ι l UInt16 :=
+  byte i o >>= fun lo => byte i (o + 1) >>= fun hi => Query.pure (lo.toUInt16 ||| (hi.toUInt16 <<< 8))
+
 @[inline] def word (i : ι) (o : UInt64) : Query ι l UInt64 :=
   ⟨fun p => loadU64 (dataPtr (p.slot i)) o, fun x => .ok (byteArrayReadU64 (x.acct i).data o.toNat),
     fun x => Fits x i o 8, fun h => h.word i o⟩
@@ -457,6 +461,17 @@ theorem Fits.load_false_of_past_end {x : Inputs ι} {i : ι} {off : UInt64} {wid
 theorem byte_past_end {x : Inputs ι} {i : ι} {off : UInt64}
     (past : (x.acct i).data.size < off.toNat + 1) : ¬ (byte (l := l) i off).bounded x :=
   Fits.past_end past
+
+/-- `u16` gives the two bytes at `o`, the low one first. -/
+theorem u16_eval (i : ι) (o : UInt64) (x : Inputs ι) (small : o.toNat + 1 < 2 ^ 64) :
+    (u16 (l := l) i o).eval x = .ok ((byteArrayRead (x.acct i).data o.toNat).toUInt16 |||
+      ((byteArrayRead (x.acct i).data (o.toNat + 1)).toUInt16 <<< 8)) := by
+  have next : (o + 1).toNat = o.toNat + 1 := by
+    rw [UInt64.toNat_add]
+    exact Nat.mod_eq_of_lt small
+  change Except.ok ((byteArrayRead (x.acct i).data o.toNat).toUInt16 |||
+    ((byteArrayRead (x.acct i).data (o + 1).toNat).toUInt16 <<< 8)) = _
+  rw [next]
 
 theorem tag_past_end {x : Inputs ι} {i : ι} {off : UInt64}
     (past : (x.acct i).data.size < off.toNat + 4) : ¬ (tag (l := l) i off).bounded x :=

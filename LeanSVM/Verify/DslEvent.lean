@@ -539,7 +539,7 @@ def unrollBaseDecls : Array Name := #[
   ``VerifiedHandler.noClock,
   ``Query.pure, ``Query.bind, ``Query.check, ``Query.branch, ``Query.same, ``Query.Key.ptr,
   ``Query.size, ``Query.lamports, ``Query.requireLamports,
-  ``Query.writable, ``Query.signer, ``Query.tag, ``Query.word, ``Query.byte,
+  ``Query.writable, ``Query.signer, ``Query.tag, ``Query.word, ``Query.byte, ``Query.u16,
   ``Query.arg, ``Query.ixLen, ``Query.argAt, ``Query.add, ``Query.satAdd, ``Query.sub,
   ``Query.min, ``Query.mulDiv,
   ``Query.Scalar.query, ``Query.Scalar.pure, ``Query.Scalar.bind, ``Query.Scalar.require,

@@ -300,6 +300,27 @@ private def mkQueryInputs (d0 d1 ix : ByteArray) : Query.Inputs (Fin 2) :=
     ix := ix
     pid := prog }
 
+/-- Shape 6: a `UInt16` field read with `Query.u16`. -/
+def shape6Handler : VerifiedHandler (Fin 2) 0 UInt64 UInt64 :=
+  { target := 0
+    specs := [(0, spec0), (1, spec1)]
+    distinct := [(0, 1)]
+    read := do
+      let bps ← Query.u16 0 14
+      check (bps.toUInt64 <= 10000) 6001
+      return bps.toUInt64
+    compute := fun r _ => Scalar.pure r
+    fields := fun _ _ out => Writes.put 8 out Writes.nil
+    event := fun _ _ out => ⟨6, out, 0, 0, 0⟩ }
+
+def shape6Entry (input : Ptr) : SolanaM Unit :=
+  dsl_entry shape6Handler noClock Err.invalidAccountData input
+
+/-- The byte at 14 is the low one. -/
+theorem shape6_u16_non_vacuous :
+    shape6Handler.read.eval (mkQueryInputs (mkWordsBuf 0x0201000000000000 0 0) (mkWordsBuf 0 0 0) (mkArgBuf 0)) =
+      .ok 0x0201 := rfl
+
 /-- Concrete non-vacuous witnesses for Shape 4 (`Query.branch`): BOTH arms succeed AND BOTH
     arms reject with their exact error codes (`4001`, `4002`). -/
 theorem shape4_query_branch_non_vacuous :
@@ -331,7 +352,7 @@ theorem shape5_nested_query_branch_non_vacuous :
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
-  for nm in [``shape1Entry, ``shape2Entry, ``shape3Entry, ``shape4Entry, ``shape5Entry] do
+  for nm in [``shape1Entry, ``shape2Entry, ``shape3Entry, ``shape4Entry, ``shape5Entry, ``shape6Entry] do
     match LeanSVM.Compiler.compileEntrypointCertifiedStrict env nm with
     | .ok res =>
       if !res.lowerValid then

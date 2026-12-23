@@ -670,7 +670,7 @@ def unrollLoopDecls : Array Name := #[
   ``SlotTable.mapSlotsWhenList, ``SlotTable.writeSlotBytes, ``SlotTable.writeSlotBytesAt,
   ``foldList, ``findMapList, ``queryFail, ``writesAppend, ``writesWhen, ``LeanSVM.Writes.nil,
   ``LeanSVM.Writes.put, ``ByteWrites.nil, ``ByteWrites.put, ``Query.pure, ``Query.bind,
-  ``Query.branch, ``Query.check, ``Query.same, ``Query.byte, ``Query.tag, ``Query.word,
+  ``Query.branch, ``Query.check, ``Query.same, ``Query.byte, ``Query.u16, ``Query.tag, ``Query.word,
   ``Query.Key.ptr, ``ArrayLayout.hdrSize, ``ArrayLayout.stride, ``ArrayLayout.cap,
   ``ArrayLayout.elemOff, ``List.finRange, ``List.ofFn, ``Fin.foldr, ``Fin.foldr.loop, ``Fin.succ,
   ``List.map, ``List.flatMap, ``List.append]
