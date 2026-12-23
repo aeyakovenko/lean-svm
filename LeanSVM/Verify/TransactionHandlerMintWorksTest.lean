@@ -1,3 +1,4 @@
+import LeanSVM.Verify.MintToMinted
 import LeanSVM.Verify.TokenLayout
 import LeanSVM.Verify.TransactionHandlerAccepted
 import LeanSVM.Verify.TransactionHandlerSignedWorksTest
@@ -212,125 +213,6 @@ theorem mints : ∃ made c', EntryStep deployment chain (.ours metas [] packet [
   obtain ⟨made, c', step, -⟩ := mints_ran
   exact ⟨made, c', step⟩
 
-/-- The token program accepted a `MintTo` of 40 and the chain holds what it left, so the tokens are there. -/
-private theorem tokens {c₁ c' : Chain} {mem mem' : Ptr → UInt8} {inv : CpiInvocation}
-    (mintSame : c₁.acctOrEmpty mint = chain.acctOrEmpty mint) (dstSame : c₁.acctOrEmpty dst = chain.acctOrEmpty dst)
-    (presents : Presents mem inv splTokenProgId (SplMintTo.data 40) (SplMintTo.accounts mint dst pda) c₁)
-    (accepted : defaultCpiHandler mem inv = (0, mem'))
-    (answered : Answered mem' inv splTokenProgId (SplMintTo.accounts mint dst pda) c₁ c') :
-    Minted c₁ c' mint dst pda 40 := by
-  have apart : [mint, dst, pda].Nodup := by decide
-  obtain ⟨m, d, a, s⟩ := SplMintTo.shown presents
-  have writes := (SplMintTo.inverted s apart accepted).2.2
-  have mMember : m ∈ inv.infos := by
-    rw [s.infos]
-    exact List.mem_cons_self
-  have dMember : d ∈ inv.infos := by
-    rw [s.infos]
-    exact List.mem_cons_of_mem _ List.mem_cons_self
-  have mintLen : m.dataLen.toNat = 82 := by
-    rw [s.mintAt.size, mintSame]
-    decide +kernel
-  have dstLen : d.dataLen.toNat = 165 := by
-    rw [s.dstAt.size, dstSame]
-    decide +kernel
-  have mSlot := presents.slots m mMember
-  have dSlot := presents.slots d dMember
-  have differ : m.lamportsPtr ≠ d.lamportsPtr := fun same => by
-    have keys : m.keyPtr = d.keyPtr := by rw [mSlot.key, dSlot.key, same]
-    have equal : mint = dst := by rw [← s.mintAt.key, ← s.dstAt.key, keys]
-    exact absurd equal (by decide)
-  have between := presents.apart m mMember d dMember differ
-  have sixteen : (16 : UInt64).toNat = 16 := rfl
-  have eight : (8 : UInt64).toNat = 8 := rfl
-  have thirtytwo : (32 : UInt64).toNat = 32 := rfl
-  have sixtyfour : (64 : UInt64).toNat = 64 := rfl
-  have thirtysix : (36 : UInt64).toNat = 36 := rfl
-  have floor : 64 ≤ ACC_MEM_LO.toNat := by decide
-  have mHigh := mSlot.high
-  have dHigh := dSlot.high
-  have mLow := mSlot.low
-  have dLow := dSlot.low
-  have mData : m.dataPtr.toNat = m.lamportsPtr.toNat + 16 := by
-    rw [mSlot.data, u64_add_toNat_noWrap (by omega), sixteen]
-  have dData : d.dataPtr.toNat = d.lamportsPtr.toNat + 16 := by
-    rw [dSlot.data, u64_add_toNat_noWrap (by omega), sixteen]
-  have supplyAt : (m.dataPtr + 36).toNat = m.lamportsPtr.toNat + 52 := by
-    rw [u64_add_toNat_noWrap (by omega), mData, thirtysix]
-  have balanceAt : (d.dataPtr + 64).toNat = d.lamportsPtr.toNat + 80 := by
-    rw [u64_add_toNat_noWrap (by omega), dData, sixtyfour]
-  have untouched : ∀ x : Ptr,
-      (x.toNat < m.lamportsPtr.toNat + 52 ∨ m.lamportsPtr.toNat + 60 ≤ x.toNat) →
-      (x.toNat < d.lamportsPtr.toNat + 80 ∨ d.lamportsPtr.toNat + 88 ≤ x.toNat) → mem' x = mem x := by
-    intro x first second
-    have one : ¬ inSpan (m.dataPtr + 36) 8 x := fun within => by
-      unfold inSpan at within
-      omega
-    have two : ¬ inSpan (d.dataPtr + 64) 8 x := fun within => by
-      unfold inSpan at within
-      omega
-    rw [writes, memWriteU64_outside _ _ _ _ (by omega) two, memWriteU64_outside _ _ _ _ (by omega) one]
-  have mKey : m.keyPtr.toNat = m.lamportsPtr.toNat - 64 := by
-    rw [mSlot.key, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), sixtyfour]
-  have dKey : d.keyPtr.toNat = d.lamportsPtr.toNat - 64 := by
-    rw [dSlot.key, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), sixtyfour]
-  have mOwner : m.ownerPtr.toNat = m.lamportsPtr.toNat - 32 := by
-    rw [mSlot.owner, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), thirtytwo]
-  have dOwner : d.ownerPtr.toNat = d.lamportsPtr.toNat - 32 := by
-    rw [dSlot.owner, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega)), thirtytwo]
-  have differKeys : memReadPubkey mem m.keyPtr ≠ memReadPubkey mem d.keyPtr := by
-    rw [s.mintAt.key, s.dstAt.key]
-    decide
-  have separate := SplMintTo.separate presents mMember dMember differKeys mintLen dstLen
-  have left : ∀ (i : Nat) (k : Pubkey) (info : CpiAccountInfo),
-      (SplMintTo.accounts mint dst pda)[i]? = some (k, true, false) → inv.infos[i]? = some info →
-      (c₁.acctOrEmpty k).owner = splTokenProgId → info ∈ inv.infos →
-      (∀ x : Ptr, inSpan (info.lamportsPtr + 8) 8 x → mem' x = mem x) → (info.lamportsPtr + 8).toNat + 8 ≤ 2 ^ 64 →
-      CpiAccountSnapshot.of (c'.acctOrEmpty k) = { cpiSnapshot mem' info with key := pubkeyToBytes k } :=
-    fun i k info declared here owned member same fits => by
-      refine answered i _ info declared here rfl owned ?_
-      exact (SplTokenSpecs.memReadU64_eq_of_span fits same).trans (presents.lengths info member).symm
-  have lenAt : ∀ info : CpiAccountInfo, info.lamportsPtr.toNat + 16 + info.dataLen.toNat < 2 ^ 64 →
-      (info.lamportsPtr + 8).toNat = info.lamportsPtr.toNat + 8 := fun info high => by
-    rw [u64_add_toNat_noWrap (by omega), eight]
-  have mLen := lenAt m mHigh
-  have dLen := lenAt d dHigh
-  have mintNow := left 0 mint m rfl (s.infos ▸ rfl)
-    (by
-      rw [mintSame]
-      decide +kernel) mMember
-    (fun x within => by
-      unfold inSpan at within
-      exact untouched x (by omega) (by omega)) (by omega)
-  have dstNow := left 1 dst d rfl (s.infos ▸ rfl)
-    (by
-      rw [dstSame]
-      decide +kernel) dMember
-    (fun x within => by
-      unfold inSpan at within
-      exact untouched x (by omega) (by omega)) (by omega)
-  have keyKept : ∀ (info : CpiAccountInfo) (k : Pubkey), memReadPubkey mem info.keyPtr = k →
-      info.keyPtr.toNat + 32 ≤ 2 ^ 64 →
-      (∀ x : Ptr, inSpan info.keyPtr 32 x → mem' x = mem x) →
-      memReadBytes mem' info.keyPtr 32 = pubkeyToBytes k := fun info k is fits same => by
-    rw [← is, ← memReadBytes_32_eq_pubkeyToBytes_mem]
-    refine memReadBytes_congr 32 fun i lt => same _ ?_
-    have offset : (UInt64.ofNat i).toNat = i := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
-    unfold inSpan
-    rw [u64_add_toNat_noWrap (by omega), offset, thirtytwo]
-    omega
-  have mintKey := keyKept m mint s.mintAt.key (by omega) fun x within => by
-    unfold inSpan at within
-    exact untouched x (by omega) (by omega)
-  have dstKey := keyKept d dst s.dstAt.key (by omega) fun x within => by
-    unfold inSpan at within
-    exact untouched x (by omega) (by omega)
-  refine SplMintTo.minted presents apart accepted s.infos separate (mintNow.trans ?_) (dstNow.trans ?_)
-  · unfold cpiSnapshot
-    rw [mintKey]
-  · unfold cpiSnapshot
-    rw [dstKey]
-
 /-- The pool's rewards arrive: the instruction is a step of the transaction model, under `defaultCpiHandler`, and after
 it the mint's supply and the destination's balance are 40 higher. -/
 theorem mints_tokens : ∃ made c', EntryStep deployment chain (.ours metas [] packet [made]) c' ∧
@@ -367,7 +249,7 @@ theorem mints_tokens : ∃ made c', EntryStep deployment chain (.ours metas [] p
           ((startEpoch chain.slot).fields i 40 chain.slot ()).words)).map Prod.fst = [pool] := by decide +kernel
       rw [same] at listed
       exact List.mem_singleton.mp listed)
-  have minted := tokens (kept _ (by decide)) (kept _ (by decide)) presents accepted answered
+  have minted := SplMintTo.minted_of_answered presents (by decide) accepted answered
   have mintSame := kept mint (by decide)
   have dstSame := kept dst (by decide)
   obtain ⟨destination, mintAccount, allowed, arrived, supply, destinationBytes, mintBytes, lamports⟩ := minted
