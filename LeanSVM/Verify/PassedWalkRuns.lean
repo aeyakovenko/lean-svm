@@ -325,4 +325,119 @@ theorem writeBody_runs (wf : w.WellFormed) {c : Chain} {ms : List TxAccMeta} {sg
   refine then_runs (s' := s) (a := v) (by rw [hide_eq, Scalar.valid, made]; rfl) ?_
   exact written
 
+/-! ### The loops -/
+
+theorem lookLoop_runs (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {es : List TrailEntry} {t0 : SvmState}
+    {ptr : Nat → Ptr} {head run pidPtr : Ptr} {T : ByteArray} {slot : Fin n → Ptr} {count : UInt64}
+    (on : OnStack run) (all : count.toNat = es.length) (small : ∀ e ∈ es, e.acct.data.size < 2 ^ 64)
+    (facts : ∀ (k : Nat) (lt : k < es.length) (u : SvmState),
+      (∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → u.mem a = t0.mem a) →
+      Entry w x es[k] u (ptr k) head pidPtr T slot ∧ AccountView.nextCursor (ptr k) u = .ok (ptr (k + 1)) u) :
+    ∀ (m k : Nat) (i last : UInt64) (S S' : State) (t : SvmState), es.length - k = m → i.toNat = k → k ≤ es.length →
+      Block t run S last pidPtr (w.backRefs.map fun r => AccountView.keyPtr (slot r.2)) →
+      (∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → t.mem a = t0.mem a) →
+      (∀ e ∈ es.drop k, w.admit x e = .ok ()) → Rise w last (es.drop k) →
+      (es.drop k).foldlM (w.lookOne T) S = .ok S' →
+      ∃ post, lookLoop w (ptr k) (head + w.table.first) run count i t = .ok () post := by
+  intro m
+  induction m with
+  | zero =>
+    intro k i last S S' t hm hi hk _ _ _ _ _
+    have done : i ≥ count := UInt64.le_iff_toNat_le.mpr (by omega)
+    exact ⟨t, by rw [lookLoop, dite_eq_left done]; rfl⟩
+  | succ m ih =>
+    intro k i last S S' t hm hi hk blk same admits rise folded
+    have lt : k < es.length := by omega
+    have more : ¬ i ≥ count := fun h => by have := UInt64.le_iff_toNat_le.mp h; omega
+    have step : (i + 1).toNat = k + 1 := by
+      have := count.toNat_lt
+      rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl, Nat.mod_eq_of_lt (by omega), hi]
+    rw [List.drop_eq_getElem_cons lt] at admits rise folded
+    rw [List.foldlM_cons] at folded
+    cases looked : w.lookOne T S es[k] with
+    | error err =>
+      rw [looked] at folded
+      cases folded
+    | ok S1 =>
+      rw [looked] at folded
+      have facts_ : ∀ u : SvmState, (∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → u.mem a = t.mem a) →
+          Entry w x es[k] u (ptr k) head pidPtr T slot :=
+        fun u keep => (facts k lt u fun a ha => (keep a ha).trans (same a ha)).1
+      obtain ⟨t1, body⟩ := lookBody_runs wf on blk facts_ (small _ (List.getElem_mem lt))
+        (admits _ (List.mem_cons_self ..)) (rise.1 _ (List.mem_cons_self ..)) looked
+      obtain ⟨-, -, S1', looked', blk1, same1⟩ := lookBody_ok wf on blk facts_ (small _ (List.getElem_mem lt)) body
+      rw [looked] at looked'
+      cases looked'
+      have same' : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → t1.mem a = t0.mem a :=
+        fun a ha => (same1 a ha).trans (same a ha)
+      have pairs := rise.2
+      rw [List.map_cons, List.pairwise_cons] at pairs
+      obtain ⟨post, rest⟩ := ih (k + 1) (i + 1) (w.idOf es[k]) S1 S' t1 (by omega) step (by omega) blk1 same'
+        (fun e m => admits e (List.mem_cons_of_mem _ m))
+        ⟨fun e m => pairs.1 _ (List.mem_map.mpr ⟨e, m, rfl⟩), pairs.2⟩ folded
+      refine ⟨post, ?_⟩
+      rw [lookLoop, dite_eq_right more]
+      exact then_runs body (then_runs (facts k lt t1 same').2 rest)
+
+theorem writeLoop_runs {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+    {b : TxSlotBundle c ms sg ix pid ms.length} (wf : w.WellFormed) {es : List TrailEntry}
+    {index : Nat → Fin ms.length} {h : Fin ms.length} {run pidPtr : Ptr} {keys : List Ptr} {count : UInt64}
+    (on : OnStack run) (few : keys.length ≤ 8) (all : count.toNat = es.length) (tableFull : b.nonDup h = true)
+    (inside : w.table.first.toNat + w.table.count.toNat * w.table.size.toNat ≤ (b.acct h).data.size)
+    (full : ∀ p, p < es.length → b.nonDup (index p) = true) (apart : ∀ p, p < es.length → index p ≠ h)
+    (distinct : ∀ p q, p < es.length → q < es.length → index p = index q → p = q)
+    (step_ : ∀ p, p < es.length → (index (p + 1)).val = (index p).val + 1 ∨ p + 1 = es.length)
+    (key : ∀ (p : Nat) (lt : p < es.length), es[p].key = b.key (index p))
+    (size : ∀ e ∈ es, la ≤ e.acct.data.size) :
+    ∀ (m k : Nat) (i last : UInt64) (g g' : Walk.Done) (D : Fin ms.length → ByteArray) (s : SvmState),
+      es.length - k = m → i.toNat = k → k ≤ es.length →
+      Block s run g.state last pidPtr keys → Mem b D s → D h = g.table →
+      (∀ (p : Nat), k ≤ p → ∀ lt : p < es.length, D (index p) = es[p].acct.data) →
+      ∀ cur : Ptr, (k < es.length → cur = b.slotPtr (index k).val) →
+      (es.drop k).foldlM w.writeStep g = .ok g' →
+      ∃ post, writeLoop w cur (b.dataPtr h + w.table.first) run count i s = .ok () post := by
+  intro m
+  induction m with
+  | zero =>
+    intro k i last g g' D s hm hi hk _ _ _ _ cur _ _
+    have done : i ≥ count := UInt64.le_iff_toNat_le.mpr (by omega)
+    exact ⟨s, by rw [writeLoop, dite_eq_left done]; rfl⟩
+  | succ m ih =>
+    intro k i last g g' D s hm hi hk blk mem table unwritten cur at_ folded
+    have lt : k < es.length := by omega
+    have more : ¬ i ≥ count := fun h => by have := UInt64.le_iff_toNat_le.mp h; omega
+    have next_i : (i + 1).toNat = k + 1 := by
+      have := count.toNat_lt
+      rw [UInt64.toNat_add, show (1 : UInt64).toNat = 1 from rfl, Nat.mod_eq_of_lt (by omega), hi]
+    rw [List.drop_eq_getElem_cons lt, List.foldlM_cons] at folded
+    cases stepped : w.writeStep g es[k] with
+    | error err =>
+      rw [stepped] at folded
+      cases folded
+    | ok g1 =>
+      rw [stepped] at folded
+      have sizeIn : w.table.first.toNat + w.table.count.toNat * w.table.size.toNat ≤ (D h).size := by
+        rw [mem.size]
+        exact inside
+      obtain ⟨s1, body⟩ := writeBody_runs wf blk mem (full k lt) tableFull (key k lt)
+        (unwritten k (Nat.le_refl _) lt) (size _ (List.getElem_mem lt)) table sizeIn stepped
+      obtain ⟨g1', av, rv, stepped', -, -, -, -, -, mem1, blk1⟩ :=
+        writeBody_ok wf on few blk mem (full k lt) tableFull (apart k lt) (key k lt)
+          (unwritten k (Nat.le_refl _) lt) (size _ (List.getElem_mem lt)) table sizeIn body
+      rw [stepped] at stepped'
+      cases stepped'
+      have later (p : Nat) (le : k + 1 ≤ p) (lp : p < es.length) : index p ≠ index k := fun eq => by
+        have := distinct p k lp lt eq
+        omega
+      obtain ⟨post, rest⟩ := ih (k + 1) (i + 1) last g1 g' _ s1 (by omega) next_i (by omega) blk1 mem1 (by simp)
+        (fun p le lp => by
+          simp only [apart p lp, later p le lp, ↓reduceIte]
+          exact unwritten p (by omega) lp) _ (fun lk => by
+          rcases step_ k lt with adj | last_
+          · rw [adj]
+          · omega) folded
+      refine ⟨post, ?_⟩
+      rw [writeLoop, dite_eq_right more, at_ lt]
+      exact then_runs body (then_runs (mem1.next (full k lt)) rest)
+
 end LeanSVM.Verify.PassedWalk
