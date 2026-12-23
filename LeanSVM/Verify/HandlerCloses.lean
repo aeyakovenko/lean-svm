@@ -589,6 +589,103 @@ theorem ClosedInto.closed {entry : Ptr → SolanaM Unit} {op : UInt8} {n : Nat} 
   rw [gone]
   exact ⟨rfl, rfl, rfl⟩
 
+/-- **What a successful close says, for a handler that only closes**: no words written, no call. The record is
+    `Closed`; `dest` holds what it held, plus exactly the lamports of the record, also at the end of the transaction;
+    no other address changed; and the two balances fit in 64 bits, which a promise about success has to ask. `ran` is
+    `d.ran ok`, or `d.row` behind a dispatch table. -/
+theorem closes_effect {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (target : Fin k) (dest : Fin n) {entryPoint : Ptr → SolanaM Unit} {op : UInt8} (d : Attempt entryPoint op n)
+    (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded)
+    (writableTarget : (h d.c.slot).Writable ((h d.c.slot).targets target))
+    (writableDest : (h d.c.slot).Writable dest) (separate : (h d.c.slot).targets target ≠ dest)
+    (quiet : ∀ v new p, (h d.c.slot).after v d.c.slot new p = Pure.pure ())
+    (silent : ∀ i v new, ((h d.c.slot).fields i v d.c.slot new).words = [])
+    (funded : ∀ i, (d.c.acctOrEmpty (d.key ((h d.c.slot).targets i))).lamports ≠ 0) {dupErr : UInt64}
+    (ok : d.ok)
+    (ran : RanCalling (entry (fun now => (h now).closes target dest) getClockSlot dupErr) d.c d.metas d.sg d.ix d.pid
+      d.committed d.calls)
+    (fits : n < 2 ^ 64 := by decide) :
+    let t := d.key ((h d.c.slot).targets target)
+    let e := d.key dest
+    (∀ {R : Type} (read : ByteArray → R), (d.account ((h d.c.slot).targets target) read).Closed) ∧
+    d.after.acctOrEmpty e = { d.c.acctOrEmpty e with lamports := (d.after.acctOrEmpty e).lamports } ∧
+    (d.after.acctOrEmpty e).lamports.toNat =
+      (d.c.acctOrEmpty e).lamports.toNat + (d.c.acctOrEmpty t).lamports.toNat ∧
+    d.OnlyChanges [t, e] ∧
+    (d.c.acctOrEmpty e).lamports.toNat + (d.c.acctOrEmpty t).lamports.toNat < 2 ^ 64 := by
+  intro t e
+  obtain ⟨c₁, count, before, shut⟩ :=
+    ran_closes h target dest safe bound writableTarget writableDest separate d.fits ran fits
+  obtain ⟨_, v, new, _, start, done, saw, _, _, _, _, _, _, _, _, _, _, _, _, _, _, wrote, stepped, agree, _, _⟩ :=
+    Handler.ran h safe bound d.fits before fits
+  have keys : ∀ i, (trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n count) n).key i = d.key i :=
+    fun i => (d.key_eq saw i).symm
+  rw [quiet] at stepped
+  have unmoved : done = start := by
+    cases stepped
+    rfl
+  rw [unmoved] at agree
+  have unchanged : ∀ q, c₁.acctOrEmpty q = d.c.acctOrEmpty q := by
+    intro q
+    have empty : ∀ p ∈ List.ofFn fun i => ((trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n count) n).key
+        ((h d.c.slot).targets i), ((h d.c.slot).fields i v d.c.slot new).words),
+        p.2 = [] ∧ (d.c.acctOrEmpty p.1).lamports ≠ 0 := fun p member => by
+      obtain ⟨i, rfl⟩ := List.mem_ofFn.mp member
+      exact ⟨silent i v new, by rw [keys]; exact funded i⟩
+    have here : c₁.acctOrEmpty q = (commitIx d.c d.metas d.sg start).acctOrEmpty q := by
+      unfold Chain.acctOrEmpty
+      rw [agree]
+    rw [here]
+    by_cases listed : q ∈ (List.ofFn fun i => ((trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n count) n).key
+        ((h d.c.slot).targets i), ((h d.c.slot).fields i v d.c.slot new).words)).map Prod.fst
+    · obtain ⟨p, member, rfl⟩ := List.mem_map.mp listed
+      obtain ⟨none_, held⟩ := empty p member
+      cases found : d.c.accts p.1 with
+      | none =>
+        unfold Chain.acctOrEmpty at held
+        rw [found] at held
+        exact absurd rfl held
+      | some a =>
+        have written := wrote.written p member a found
+        rw [none_] at written
+        unfold Chain.acctOrEmpty
+        rw [written, found]
+        rfl
+    · exact wrote.others q listed
+  have limit : ∀ q, InLimit d.c c₁ q := fun q => by
+    unfold InLimit
+    rw [unchanged]
+    omega
+  have sum : (d.committed.acctOrEmpty e).lamports.toNat =
+      (d.c.acctOrEmpty e).lamports.toNat + (d.c.acctOrEmpty t).lamports.toNat := by
+    have l := shut.lamports
+    rw [keys, keys, unchanged, unchanged] at l
+    exact l
+  have stays : (d.committed.acctOrEmpty e).lamports ≠ 0 := fun zero => by
+    have held : (d.c.acctOrEmpty t).lamports ≠ 0 := funded target
+    rw [zero] at sum
+    simp only [UInt64.toNat_zero] at sum
+    exact held (UInt64.toNat_inj.mp (by rw [UInt64.toNat_zero]; omega))
+  have kept := d.after_acct ok (.inl stays)
+  refine ⟨fun read => ?_, ?_, ?_, ?_, ?_⟩
+  · exact (ClosedInto.closed d shut _ read (keys _).symm).1
+  · have same := shut.dest (keys dest ▸ limit _)
+    rw [keys, unchanged] at same
+    rw [kept]
+    exact same
+  · rw [kept]
+    exact sum
+  · intro q out
+    have notT : q ≠ t := fun eq => out (eq ▸ List.mem_cons_self ..)
+    have notE : q ≠ e := fun eq => out (eq ▸ List.mem_cons_of_mem _ (List.mem_cons_self ..))
+    have same := shut.others q (by rw [keys]; exact notT) (by rw [keys]; exact notE) (limit q)
+    have both : d.committed.acctOrEmpty q = c₁.acctOrEmpty q := by
+      unfold Chain.acctOrEmpty
+      rw [same]
+    rw [both, unchanged]
+  · rw [← sum]
+    exact UInt64.toNat_lt _
+
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.Handler."
 
 end Handler
