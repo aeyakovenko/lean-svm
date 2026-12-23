@@ -414,6 +414,29 @@ theorem realloc_concrete_fund_and_refund :
       simp only [Bool.and_eq_true, beq_iff_eq] at hChk
       exact ⟨hChk.1.1.1.1.1, hChk.1.1.1.1.2, hChk.1.1.1.2, hChk.1.1.2, hChk.1.2, hChk.2⟩
 
+/-- Another program in the System slot is rejected before any CPI, so it never sees the payer's
+    signature. The refund path calls no program and still works. -/
+theorem realloc_rejects_substituted_system_program :
+    let swap := fun s : SvmState => s.writeU64 (AccountView.keyPtr (demoCur4.slot sSys)) 9
+    (match growPoolHandler.run (pure 50) demoCur4 (swap (mkDemo4State 10000 2000 16 demoPid 555 64 1500
+        defaultCpiHandler)) with
+      | .err code p => code == Err.incorrectProgramId && p.cpiTrace.length == 0
+      | .ok _ _ => false) = true ∧
+    (match shrinkPoolHandler.run (pure 51) demoCur4 (swap (mkDemo4State 8500 3500 64 demoPid 555 16 1000
+        defaultCpiHandler)) with
+      | .err _ _ => false
+      | .ok _ p => p.cpiTrace.length == 0) = true := by
+  exact ⟨by decide +kernel, by decide +kernel⟩
+
+/-- The model rejects it with the same error. -/
+theorem growPool_model_rejects_substituted_system_program :
+    let t16 : ChainAcct := ⟨targetKey, demoPid, 2000, ⟨Array.replicate 16 0⟩, false⟩
+    let x := mkInputs4 (mkChain4 10000 (some t16) 555 (fun _ h => Option.some.inj h ▸ rfl)) (mkIx16 64 1500)
+    (match growPoolHandler.eval { x with key := fun i => if i = sSys then ⟨9, 0, 0, 0⟩ else x.key i } 50 with
+      | .error e => e == Err.incorrectProgramId
+      | .ok _ => false) = true := by
+  decide +kernel
+
 theorem growPool_backward_ok {x : Query.Inputs Slot4} {cur : Query.Cursor Slot4}
     {s w post : SvmState} {clock : SolanaM UInt64} {slot : UInt64}
     (packet : cur.ix.len.toNat = x.ix.size) (reads : 16 ≤ x.ix.size → Query.Decodes 16 x cur s)

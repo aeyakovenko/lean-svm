@@ -122,6 +122,10 @@ def SpillVal.join (a b : SpillVal) (widen : Bool := false) : SpillVal :=
     if k == j && b == c then .header k b (min l x) (max h y) else .range (min l x) (max h y)
   | _, _ => match spillAddr a, spillAddr b with
     | .numAccs l h, .numAccs x y => .numAccs (min l x) (max h y)
+    | .numAccsSub k x y, .numAccsSub j l h => if k != j then .unknown else
+      -- Both words are `numAccounts - k`; `a` is the older one, so a bound that moves is widened.
+      .numAccsSub k (if widen && l < x then 0 else min x l)
+        (if widen && h > y then 18446744073709551615 else max y h)
     | .inputPtr l h, .inputPtr x y =>
       if !widen || l == h then .inputPtr (min l x) (max h y)
       else if l ≤ x && y ≤ h then .inputPtr l h else .unknown
@@ -388,6 +392,7 @@ private structure FuncCache where
   counts : Array (VReg × VReg)
   scc : Std.HashMap BlockId Nat
   sccCounters : Array (Array VReg)
+  sccParams : Array (Array VReg) -- All block parameters of a loop: path partitioning by cursor and count.
   rpo : Std.HashMap BlockId Nat
   rpoSize : Nat
   liveIn : Std.HashMap BlockId (Std.HashMap VReg Bool)
@@ -467,6 +472,12 @@ private def buildFuncCache (f : Func) : Except String FuncCache := do
     let cs := h.params.filter counters.contains
     if !cs.isEmpty then
       sccCounters := sccCounters.modify cid (· ++ cs)
+  let mut sccSize : Array Nat := Array.replicate nextScc 0
+  for b in f.blocks do sccSize := sccSize.modify (scc.getD b.id 0) (· + 1)
+  let mut sccParams : Array (Array VReg) := Array.replicate nextScc #[]
+  for b in f.blocks do
+    let cid := scc.getD b.id 0
+    if sccSize[cid]?.getD 0 > 1 then sccParams := sccParams.modify cid (· ++ b.params)
   let first ← spillRequire (blocks.get? 0) "missing entry block"
   let mut rpo : Std.HashMap BlockId Nat := {}
   let mut post : Array BlockId := #[]
@@ -523,7 +534,7 @@ private def buildFuncCache (f : Func) : Except String FuncCache := do
         if grew then
           liveIn := liveIn.insert bid cur
           livenessChanged := true
-  return { blocks, first, sizes, counts, scc, sccCounters, rpo, rpoSize := post.size, liveIn }
+  return { blocks, first, sizes, counts, scc, sccCounters, sccParams, rpo, rpoSize := post.size, liveIn }
 private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
     StateT SpillCache (Except String) (Array (SpillState × SpillVal))
   | 0, _, _, _ => throw "analysis call-depth exhausted"
@@ -551,8 +562,13 @@ private def spillFunc (prog : Program) : Nat → Func → Int → SpillState →
         | .numAccsSub k .. => some (r, (k + 512).toUInt64) | _ => none) ++
       (b.params.filterMap fun r =>
         match s.get r with | .const n => if n ≤ 1 then some (r, n) else none | _ => none) ++
-      (fc.sccCounters[fc.scc.getD b.id 0]?.getD #[]).filterMap fun r => match s.get r with
+      ((fc.sccCounters[fc.scc.getD b.id 0]?.getD #[]).filterMap fun r => match s.get r with
         | .const n => if n.toNat ≤ 65536 then some (r, n) else none
+        | _ => none) ++
+      -- Cursor and count of every loop parameter, tagged past `nextVReg`: this only splits the keys above.
+      (fc.sccParams[fc.scc.getD b.id 0]?.getD #[]).filterMap fun r => match s.get r with
+        | .accCursor k => some (r + f.nextVReg + 1, (k + 256).toUInt64)
+        | .numAccsSub k .. => some (r + f.nextVReg + 1, (k + 512).toUInt64)
         | _ => none)
     let k0 := key first initial
     let mut states := ({} : Std.HashMap (BlockId × Array (VReg × UInt64)) SpillState)

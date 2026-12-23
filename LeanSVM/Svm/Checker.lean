@@ -69,6 +69,7 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.CommitLift,
     `LeanSVM.Verify.DoStep,
     `LeanSVM.Verify.MessageLayer,
+    `LeanSVM.Verify.Transaction,
     `LeanSVM.Verify.VerifiedHandler,
     `LeanSVM.Verify.VerifiedCpiHandler,
     `LeanSVM.Verify.DslArith,
@@ -89,6 +90,11 @@ private def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslCpiTraceErr,
     `LeanSVM.Verify.DslLiveness,
     `LeanSVM.Verify.DslPdaAndDelta,
+    `LeanSVM.Verify.DslPdaSeeds,
+    `LeanSVM.Verify.DslPdaGate,
+    `LeanSVM.Verify.DslPdaCanonical,
+    `LeanSVM.Verify.DslPdaStoredBump,
+    `LeanSVM.Verify.DslPdaExt,
     `LeanSVM.Verify.DslSplForwardCore,
     `LeanSVM.Verify.DslSplForwardBridge,
     `LeanSVM.Verify.DslSplForwardCall,
@@ -152,11 +158,12 @@ private def svmAuditedMods : List Name :=
   [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl, `LeanSVM.Svm.DeclExt, `LeanSVM.Svm.Chain, `LeanSVM.Types] ++
     svmDeclSurfaceMods
 
-/-- Exact SDK runtime modules reachable ONLY from deployed program (`extraAllowed`) modules
+/-- Exact SDK runtime modules reachable ONLY from deployed program (`extraAllowed`) modules, except for `callRecord`
     (never directly importable by `<Prog>.Audit.*` or `<Prog>.Impl.*`). Every reached
     declaration in these modules is counted honestly in `SvmAud`. -/
 private def svmProgramRuntimeMods : List Name :=
   [ `LeanSVM.Verify.QueryByte,
+    `LeanSVM.Verify.DispatchRows,
     `LeanSVM.CPI,
     `LeanSVM.Ed25519,
     `LeanSVM.Input,
@@ -338,12 +345,36 @@ private def isUnderEnv (env : Environment) (pfx n : Name) : Bool :=
   | some m => isUnder pfx m
   | none => isUnder pfx ((privateToUserName? n).getD n)
 
+/-- Calls of another program that do not check it first. A program uses the checked `run` of the declared
+    token calls and `invokeMatcher`. The unchecked parts are public because the handlers and proofs need them.
+    The refusal works on the constants in the source. It does not find the body of such a call in an unrolled
+    entry, where the name is gone. That is fine if the source goes through the checked call. -/
+private def uncheckedCalls : List Name :=
+  [ `LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.send,
+    `LeanSVM.Verify.DslCpiMintBurn.SplMintToCall.send,
+    `LeanSVM.Verify.DslCpiMintBurn.SplBurnCall.send,
+    `LeanSVM.Verify.DslCpiMintBurn.SplBurnSignedCall.send,
+    `LeanSVM.Verify.DslTrailAndMatcher.sendMatcher,
+    `LeanSVM.Verify.DslTrailAndMatcher.sendMatcher1 ]
+
+/-- What a promise may name of `LeanSVM.Runtime`: the type of one call in a history (`TxEntry.ours`), and which program,
+    accounts and data the call had. They are data. Only an `Audit` declaration of the program may name them. All other
+    constants of the module follow the usual rules, so a promise reaches neither the function that builds this record
+    from memory (`cpiCallOf`) nor the state of a run (`SvmState.cpiCalls`). -/
+private def callRecord : List Name :=
+  [ `LeanSVM.CpiCall,
+    `LeanSVM.CpiCall.program,
+    `LeanSVM.CpiCall.accounts,
+    `LeanSVM.CpiCall.data ]
+
 /-- Walk all constants reachable from `roots`. For non-theorems (`defnInfo`, `opaqueInfo`,
     `inductInfo`, etc.) this walks BOTH type and value (catching proofs hidden inside
     definitions). For theorems it walks `t.type` unless `thmValues = true`. -/
 partial def walkReach (env : Environment) (pfx : Name) (roots : List Name)
     (thmValues : Bool) (extraAllowed : List Name := []) : NameSet × List (Name × Name) := Id.run do
   let mut seen : NameSet := {}
+  -- Names from `callRecord`. Kept apart from `seen`, so that a deployed module that uses them is still walked in full.
+  let mut named : List Name := []
   let mut stack := roots
   let mut bad := []
   while true do
@@ -361,10 +392,14 @@ partial def walkReach (env : Environment) (pfx : Name) (roots : List Name)
       let inExtraOrRuntime := match modOf env n with
         | some nm => isDeployedExtraMod pfx extraAllowed nm || isSvmProgramRuntimeMod nm
         | none => false
+      let fromAudit := !inExtraOrRuntime &&
+        subDirOf pfx ((modOf env n).getD ((privateToUserName? n).getD n)) == some "Audit"
       for d in deps.toList do
         match modOf env d with
         | some m =>
           if isCoreMod m then pure ()
+          else if uncheckedCalls.contains d then bad := (n, d) :: bad
+          else if fromAudit && m == `LeanSVM.Runtime && callRecord.contains d then named := d :: named
           else if inChainMod then
             if m == `LeanSVM.Svm.Chain then stack := d :: stack
             else if isSvmAuditedMod m then seen := seen.insert d
@@ -376,7 +411,7 @@ partial def walkReach (env : Environment) (pfx : Name) (roots : List Name)
         | none =>
           if isForbiddenLocalConst pfx d then bad := (n, d) :: bad
           else stack := d :: stack
-  return (seen, bad)
+  return (named.foldl (fun all d => all.insert d) seen, bad)
 
 /-- Walk proof-body reachability (`thmValues = true`) restricted to constants under `pfx`
     (used for `DEAD PROOFS` diagnostics from `<pfx>.Proofs.audit_complete`). -/

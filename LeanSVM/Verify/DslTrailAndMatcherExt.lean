@@ -71,7 +71,7 @@ theorem matcherCpi_backward_with_assumption (m : MatcherCpiRead ι k α β)
     (p : Query.Cursor ι) (pre : α) {s post : SvmState}
     (hSetup : MatcherCpiSetup s m.reserve (p.slot m.matcherCtx) (m.roSlots.map p.slot))
     (hAssume : ∀ mid,
-      invokeMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx)
+      sendMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx)
         (m.roSlots.map p.slot) p.ix s = .ok () mid →
       MatcherAssumption spec (matcherReadQuote m p) s.mem mid.mem)
     (hJoint : ∀ (mid : SvmState) q out,
@@ -83,7 +83,7 @@ theorem matcherCpi_backward_with_assumption (m : MatcherCpiRead ι k α β)
       readPubkey s (AccountView.keyPtr (p.slot m.matcherProg)) ∧
     ∃ (mid : SvmState) (out : β),
       let q := matcherReadQuote m p mid.mem
-      invokeMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx)
+      sendMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx)
         (m.roSlots.map p.slot) p.ix s = .ok () mid ∧
       (∀ x : Ptr, OutsideMatcherCtx s (p.slot m.matcherCtx) x → mid.mem x = s.mem x) ∧
       spec.quoteRel s.mem mid.mem q ∧
@@ -111,7 +111,7 @@ theorem matcherCpi_forward_with_assumption (m : MatcherCpiRead ι k α β)
     (hNePid : readPubkey s (AccountView.keyPtr (p.slot m.matcherProg)) ≠ readPubkey s p.pid)
     (hOwn : readPubkey s (AccountView.ownerPtr (p.slot m.matcherCtx)) =
       readPubkey s (AccountView.keyPtr (p.slot m.matcherProg)))
-    (hInv : invokeMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx)
+    (hInv : sendMatcher m.reserve (p.slot m.matcherProg) (p.slot m.matcherCtx)
       (m.roSlots.map p.slot) p.ix s = .ok () mid)
     (hLenP : mid.readU64 (p.slot m.matcherCtx + ABI.accDataLenOffset) ≥ m.priceOff + 8)
     (hLenS : mid.readU64 (p.slot m.matcherCtx + ABI.accDataLenOffset) ≥ m.sizeOff + 8)
@@ -160,7 +160,7 @@ section DupVerifiedHandlerN
     (clock : SolanaM UInt64) (dupErr : UInt64 := Err.invalidAccountData) (input : Ptr) :
     SolanaM Unit :=
   withPrefixWithDup n roles input dupErr fun slots _ _ ix pid =>
-    h.run clock ⟨slots, ix, pid⟩
+    h.run clock (Query.Cursor.fixed slots ix pid)
 
 /-- Backward soundness theorem for `VerifiedHandlerN.entryWithDup`: unpacks `withPrefixWithDup`
     into `ResolvedSlotOk` for every `i : Fin n` (handling both `.distinct` and `.dupOf prev`
@@ -176,8 +176,8 @@ theorem verifiedHandlerN_entryWithDup_backward_ok
     (hOk : h.entryWithDup roles clock dupErr input s = .ok () post) :
     ∃ (hn : n ≤ specs.length) (accs : Fin n → AccountView),
       let cur : Query.Cursor (Fin n) :=
-        ⟨accs, { ptr := afterAccsPtr input specs + 8, len := ixLen },
-         afterAccsPtr input specs + 8 + ixLen⟩
+        Query.Cursor.fixed accs { ptr := afterAccsPtr input specs + 8, len := ixLen }
+         (afterAccsPtr input specs + 8 + ixLen)
       h.run clock cur s = .ok () post ∧
       (∀ i : Fin n, ResolvedSlotOk input specs hn roles i (accs i)) ∧
       ∀ (x : Query.Inputs (Fin n)),

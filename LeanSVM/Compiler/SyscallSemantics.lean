@@ -37,6 +37,7 @@ structure SvmMeta where
   cpiReturnDataHandler : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8) :=
     fun _ _ => none
   cpiTrace            : List CpiInvocation := []
+  cpiCalls            : List CpiCall := []
   secp256k1RecoverHandler : ByteArray → UInt64 → ByteArray → Except UInt64 ByteArray :=
     fun _ recoveryId _ => if recoveryId > 3 then .error 2 else .error 3
   callerSlotPrivileges : UInt64 → Option (Bool × Bool) := fun _ => none
@@ -61,6 +62,7 @@ def _root_.LeanSVM.SvmState.toMeta (s : SvmState) : SvmMeta where
   cpiBaselineSlots    := s.cpiBaselineSlots
   cpiReturnDataHandler := s.cpiReturnDataHandler
   cpiTrace            := s.cpiTrace
+  cpiCalls            := s.cpiCalls
   secp256k1RecoverHandler := s.secp256k1RecoverHandler
   callerSlotPrivileges := s.callerSlotPrivileges
   callerSlotOrigDataLens := s.callerSlotOrigDataLens
@@ -85,6 +87,7 @@ def _root_.LeanSVM.SvmState.ofMemMeta (mem : UInt64 → UInt8) (md : SvmMeta) : 
   cpiBaselineSlots    := md.cpiBaselineSlots
   cpiReturnDataHandler := md.cpiReturnDataHandler
   cpiTrace            := md.cpiTrace
+  cpiCalls            := md.cpiCalls
   secp256k1RecoverHandler := md.secp256k1RecoverHandler
   callerSlotPrivileges := md.callerSlotPrivileges
   callerSlotOrigDataLens := md.callerSlotOrigDataLens

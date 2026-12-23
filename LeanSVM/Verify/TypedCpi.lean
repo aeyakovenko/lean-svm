@@ -567,9 +567,12 @@ private theorem writeInstruction_slot {ix pk mp nm dp dl : UInt64} {s s' : SvmSt
     (h : CPI.writeInstruction ix pk mp nm dp dl s = .ok () s') : s'.slot = s.slot := by
   unfold CPI.writeInstruction storeU64 rawStoreU64 at h; cases h; rfl
 
-/-- State-level specification and exact `MemStackOr` frame for `CPI.systemTransfer`. -/
-theorem systemTransfer_ok
-    {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
+/-- State-level specification and exact `MemStackOr` frame for `CPI.systemTransfer`. About the CPI handler it
+    assumes only that a System `Transfer` behaves as in `defaultCpiHandler`. -/
+theorem systemTransfer_ok_of_model
+    {hCpi : VerifyCpiHandler}
+    (hModel : ∀ mem inv, isSystemProgInv mem inv → memReadU32 mem inv.dataPtr = 2 →
+      hCpi mem inv = defaultCpiHandler mem inv)
     {sysProg fromAcc toAcc : AccountView} {lamports : UInt64} {s s' : SvmState}
     (hHand : s.cpiHandler = hCpi)
     (hSpLo : 200 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
@@ -687,8 +690,6 @@ theorem systemTransfer_ok
       rw [readPubkey_eq_of_memEqRange (s1 := sPrep) (s2 := s) (by omega)
         (fun x hx => hAbv x (by unfold inSpan at hx; omega))]
       exact hSysId
-    have hDefOk : defaultCpiHandler sPrep.mem inv = (0, proposedMem) := by
-      rw [hPrepHand] at hHandCall; exact (hPol.1 sPrep.mem inv (Or.inr hProgSys)).symm.trans hHandCall
     have hOp2 : memReadU32 sPrep.mem (b + 184) = 2 := by
       show sPrep.readU32 (b + 184) = 2
       rw [readU32_eq_of_memEqRange (s1 := sPrep)
@@ -697,6 +698,9 @@ theorem systemTransfer_ok
         readU32_eq_of_memEqRange (s2 := sA.writeU32 (b + 184 + 0) 2) (by omega)
         (fun x hx => mem_writeU64_outside_span _ _ x _ (by omega) (fun hin => by unfold inSpan at hx hin; omega)),
         u64_add_0, readU32_writeU32_same]
+    have hDefOk : defaultCpiHandler sPrep.mem inv = (0, proposedMem) := by
+      rw [hPrepHand] at hHandCall
+      exact (hModel sPrep.mem inv hProgSys (by rw [hInvDP, hOp2])).symm.trans hHandCall
     have hAmt : memReadU64 sPrep.mem (b + 184 + 4) = lamports := by
       show sPrep.readU64 (b + 184 + 4) = lamports
       rw [readU64_eq_of_memEqRange (s1 := sPrep)
@@ -960,6 +964,34 @@ theorem systemTransfer_ok
     exact ⟨hSp'.trans (hPrepSp.trans hB), hH'.trans (hPrepHand.trans hHand.symm), hC'.trans hPrepCaller,
       hSl'.trans hPrepSlot, hSig0, hWrt0, hWrt1, hBalLe, hNoOv, hFromPost', hToPost', hMemStack, hDL⟩
   · simp [hRc, SolanaM.fail] at hReq
+
+/-- `systemTransfer_ok_of_model` for a CPI handler that satisfies `CpiPolicyAgave`. -/
+theorem systemTransfer_ok
+    {progId : Pubkey} {hCpi : VerifyCpiHandler} (hPol : CpiPolicyAgave progId hCpi)
+    {sysProg fromAcc toAcc : AccountView} {lamports : UInt64} {s s' : SvmState}
+    (hHand : s.cpiHandler = hCpi)
+    (hSpLo : 200 ≤ s.stackSp.toNat) (hSpHi : s.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    (hSysLo : ACC_MEM_LO.toNat ≤ sysProg.toNat) (hSysNW : sysProg.toNat + 88 ≤ 2 ^ 64)
+    (hSysId : accKey s sysProg = systemProgId)
+    (hFromLo : ACC_MEM_LO.toNat ≤ fromAcc.toNat) (hFromNW : fromAcc.toNat + 88 ≤ 2 ^ 64)
+    (hToLo : ACC_MEM_LO.toNat ≤ toAcc.toNat) (hToNW : toAcc.toNat + 88 ≤ 2 ^ 64)
+    (hDisj : spansDisjoint (fromAcc + ABI.accLamportsOffset) 8 (toAcc + ABI.accLamportsOffset) 8)
+    (hDistinct : accKey s fromAcc ≠ accKey s toAcc)
+    (hOk : CPI.systemTransfer sysProg fromAcc toAcc lamports s = .ok () s') :
+    s'.stackSp = s.stackSp - 200 ∧ s'.cpiHandler = s.cpiHandler ∧
+    s'.callerProgramId = s.callerProgramId ∧ s'.slot = s.slot ∧
+    SplTokenSpecs.accCallerSigner s fromAcc = true ∧
+    SplTokenSpecs.accCallerWritable s fromAcc = true ∧
+    SplTokenSpecs.accCallerWritable s toAcc = true ∧
+    lamports.toNat ≤ (s.readU64 (fromAcc + ABI.accLamportsOffset)).toNat ∧
+    (s.readU64 (toAcc + ABI.accLamportsOffset)).toNat + lamports.toNat < 2 ^ 64 ∧
+    s'.readU64 (fromAcc + ABI.accLamportsOffset) = s.readU64 (fromAcc + ABI.accLamportsOffset) - lamports ∧
+    s'.readU64 (toAcc + ABI.accLamportsOffset) = s.readU64 (toAcc + ABI.accLamportsOffset) + lamports ∧
+    MemStackOr s s' (fun x =>
+      inSpan (fromAcc + ABI.accLamportsOffset) 8 x ∨ inSpan (toAcc + ABI.accLamportsOffset) 8 x) ∧
+    s.readU64 (fromAcc + ABI.accDataLenOffset) = 0 :=
+  systemTransfer_ok_of_model (fun mem inv system _ => hPol.1 mem inv (Or.inr system)) hHand hSpLo hSpHi hSysLo
+    hSysNW hSysId hFromLo hFromNW hToLo hToNW hDisj hDistinct hOk
 
 /-- **Pointer-Disjoint `CPI.systemTransfer` Struct Preservation (`systemTransfer_preserves_struct`)**. -/
 theorem systemTransfer_preserves_struct

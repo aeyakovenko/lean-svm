@@ -186,8 +186,7 @@ private theorem cpiDataLensValid_of_no_write (m : Ptr → UInt8) (inv : CpiInvoc
     have h0 := hRO info List.mem_cons_self
     have hRest := ih (fun x hx => hRO x (List.mem_cons_of_mem info hx))
     unfold cpiDataLensValid
-    simp only [List.all_cons, Bool.and_eq_true, h0, Bool.not_false, Bool.true_or, ↓reduceIte,
-      true_and]
+    simp only [List.all_cons, Bool.and_eq_true, h0, Bool.not_false, ↓reduceIte, true_and]
     exact hRest
 
 private theorem cpiTotalDataIncrease_same_of_no_write (m : Ptr → UInt8) (inv : CpiInvocation)

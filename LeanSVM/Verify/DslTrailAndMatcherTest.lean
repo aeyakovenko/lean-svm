@@ -80,7 +80,7 @@ def demoMatcher : MatcherCpiRead (Fin 6) 2
       trailAllFreshWord trailStart trailCnt 8 curSlot 5 Err.invalidAccountData
       let cashTaker ← loadU64 (AccountView.dataPtr (accs 2)) 8
       let cashLp ← loadU64 (AccountView.dataPtr (accs 3)) 8
-      demoMatcher.run1 ⟨accs, ix, pid⟩ (cashTaker, cashLp, maxSize, limitPrice)
+      demoMatcher.run1 (Query.Cursor.fixed accs ix pid) (cashTaker, cashLp, maxSize, limitPrice)
 
 /-- Zero-allocation unrolled entrypoint anchored to `demoTradeWithMatcherSpec` by kernel `rfl`. -/
 def demoTradeWithMatcherEntry (input : Ptr) : SolanaM Unit :=
@@ -126,8 +126,8 @@ private def mkRec16 (w0 w1 : UInt64) : ByteArray :=
 private def mkRec24 (w0 w1 w2 : UInt64) : ByteArray :=
   ByteArray.mk (u64ToLeBytes w0 ++ u64ToLeBytes w1 ++ u64ToLeBytes w2).toArray
 
-private def kPid      : Pubkey := ⟨10, 0, 0, 0⟩
-private def kOwner    : Pubkey := ⟨11, 0, 0, 0⟩
+def kPid      : Pubkey := ⟨10, 0, 0, 0⟩
+def kOwner    : Pubkey := ⟨11, 0, 0, 0⟩
 private def kTakerPfl : Pubkey := ⟨22, 0, 0, 0⟩
 private def kLpPfl    : Pubkey := ⟨33, 0, 0, 0⟩
 private def kMatcher  : Pubkey := ⟨44, 0, 0, 0⟩
@@ -193,13 +193,13 @@ private def mkDemoChain (ts2 : UInt64) (matcherExec : Bool) : Chain where
                 · simp only [h1, h2, h3, h4, h5, h6, h7, ↓reduceIte] at h
                   cases h
 
-private def chainFresh   : Chain := mkDemoChain 100 true
+def chainFresh   : Chain := mkDemoChain 100 true
 private def chainStale   : Chain := mkDemoChain 90 true
-private def chainNonExec : Chain := mkDemoChain 100 false
+def chainNonExec : Chain := mkDemoChain 100 false
 
 /-- Same-owner bilateral metas: slot 0 = `kOwner`, slot 1 = `kOwner` (Agave dup stub of 0!),
     slots 2,3 = distinct portfolios, 4 = matcherProg, 5 = matcherCtx, 6,7 = trailing oracles. -/
-private def sameOwnerMetas : List TxAccMeta :=
+def sameOwnerMetas : List TxAccMeta :=
   [ ⟨kOwner,    false⟩
   , ⟨kOwner,    false⟩
   , ⟨kTakerPfl, true⟩
@@ -218,7 +218,7 @@ private def aliasedPflMetas : List TxAccMeta :=
   , ⟨kMatcher,  false⟩
   , ⟨kMatchCtx, true⟩ ]
 
-private def demoIx : ByteArray := mkRec16 10 20
+def demoIx : ByteArray := mkRec16 10 20
 
 private theorem bounds_of_chain (c : Chain) (ms : List TxAccMeta)
     (hLen : ms.length ≤ 255)
@@ -414,9 +414,9 @@ theorem witness_matcher_cpi_isolation_and_settle :
     let s0 := serializeTx chainFresh sameOwnerMetas [kOwner] demoIx kPid
     let specs := txAccSpecs chainFresh sameOwnerMetas [kOwner]
     let p : Query.Cursor (Fin 6) :=
-      ⟨fun i => accPtr ACC_MEM_LO specs (if i.val = 1 then 0 else i.val),
-       { ptr := afterAccsPtr ACC_MEM_LO specs + 8, len := 16 },
-       afterAccsPtr ACC_MEM_LO specs + 8 + 16⟩
+      Query.Cursor.fixed (fun i => accPtr ACC_MEM_LO specs (if i.val = 1 then 0 else i.val))
+       { ptr := afterAccsPtr ACC_MEM_LO specs + 8, len := 16 }
+       (afterAccsPtr ACC_MEM_LO specs + 8 + 16)
     let evilHandler : (Ptr → UInt8) → CpiInvocation → UInt64 × (Ptr → UInt8) :=
       fun mem _ =>
         let m1 := memWriteU64 mem (AccountView.dataPtr (p.slot 5) + 0) 7
@@ -427,7 +427,7 @@ theorem witness_matcher_cpi_isolation_and_settle :
     readQuoteMem sEvil.mem (p.slot 5) 0 8 = ⟨0, 0⟩ ∧
     ∃ post mid,
       demoTradeWithMatcherEntry ACC_MEM_LO sEvil = .ok () post ∧
-      invokeMatcher 112 (p.slot 4) (p.slot 5) [] p.ix sEvil = .ok () mid ∧
+      sendMatcher 112 (p.slot 4) (p.slot 5) [] p.ix sEvil = .ok () mid ∧
       mid.readU64 (AccountView.dataPtr (p.slot 2) + 8) = 1000 ∧
       readQuoteMem mid.mem (p.slot 5) 0 8 = ⟨7, 4⟩ ∧
       MatcherAssumption demoCounterpartySpec
@@ -437,9 +437,9 @@ theorem witness_matcher_cpi_isolation_and_settle :
   let s0 := serializeTx chainFresh sameOwnerMetas [kOwner] demoIx kPid
   let specs := txAccSpecs chainFresh sameOwnerMetas [kOwner]
   let p : Query.Cursor (Fin 6) :=
-    ⟨fun i => accPtr ACC_MEM_LO specs (if i.val = 1 then 0 else i.val),
-     { ptr := afterAccsPtr ACC_MEM_LO specs + 8, len := 16 },
-     afterAccsPtr ACC_MEM_LO specs + 8 + 16⟩
+    Query.Cursor.fixed (fun i => accPtr ACC_MEM_LO specs (if i.val = 1 then 0 else i.val))
+     { ptr := afterAccsPtr ACC_MEM_LO specs + 8, len := 16 }
+     (afterAccsPtr ACC_MEM_LO specs + 8 + 16)
   let evilHandler : (Ptr → UInt8) → CpiInvocation → UInt64 × (Ptr → UInt8) :=
     fun mem _ =>
       let m1 := memWriteU64 mem (AccountView.dataPtr (p.slot 5) + 0) 7
@@ -472,14 +472,14 @@ theorem witness_matcher_cpi_isolation_and_settle :
       unfold StackRoom
       exact ⟨by decide +kernel, by decide +kernel⟩
     have hMidCheck :
-        (match invokeMatcher 112 (p.slot 4) (p.slot 5) [] p.ix sEvil with
+        (match sendMatcher 112 (p.slot 4) (p.slot 5) [] p.ix sEvil with
         | .ok () m =>
           decide (m.readU64 (AccountView.dataPtr (p.slot 2) + 8) = 1000 ∧
             readQuoteMem m.mem (p.slot 5) 0 8 = ⟨7, 4⟩ ∧
             0 < (readQuoteMem m.mem (p.slot 5) 0 8).size ∧
             0 < (readQuoteMem m.mem (p.slot 5) 0 8).price)
         | .err _ _ => false) = true := by decide +kernel
-    cases hInv : invokeMatcher 112 (p.slot 4) (p.slot 5) [] p.ix sEvil with
+    cases hInv : sendMatcher 112 (p.slot 4) (p.slot 5) [] p.ix sEvil with
     | err _ _ =>
       rw [hInv] at hMidCheck
       cases hMidCheck

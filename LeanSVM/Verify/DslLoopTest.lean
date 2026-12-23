@@ -562,7 +562,7 @@ def findFreeLegIdx : Query Role 8 UInt64 :=
 /-- Declarative 8-leg portfolio body covering all 5 loop ops (`allSlotsPred`, `findSlotIdx`,
     `findSlotIdxOrFail` + `writeSlotAt`/`writeSlotBytesAt`, `foldSlots`, `mapSlotsWhen`). -/
 def portfolioOpsSpec (portfolio market : AccountView) (ix : ByteSlice) (pid : Ptr) : SolanaM Unit := do
-  let cur : Query.Cursor Role := ⟨roleSlot2 portfolio market, ix, pid⟩
+  let cur : Query.Cursor Role := (Query.Cursor.fixed (roleSlot2 portfolio market) ix pid)
   let dp := AccountView.dataPtr portfolio
   let op ← loadU8 ix.ptr 0
   let arg ← loadU64 ix.ptr 8

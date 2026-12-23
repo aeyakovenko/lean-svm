@@ -605,20 +605,20 @@ theorem demoReceipt_existing_ok :
 @[inline] def demoSettleBranchUnrolled (a0 a1 a2 : AccountView) (ix : ByteSlice) (pid : Ptr) :
     SolanaM Unit :=
   unroll_branch [demoSettleBranch, portSpec, insSpec, keeperSpec]
-    (demoSettleBranch.run noClock ⟨slot3 a0 a1 a2, ix, pid⟩)
+    (demoSettleBranch.run noClock (Query.Cursor.fixed (slot3 a0 a1 a2) ix pid))
 
 @[inline] def demoReceiptUnrolled (a0 a1 : AccountView) (ix : ByteSlice) (pid : Ptr) :
     SolanaM Unit :=
   unroll_branch [demoReceipt, rcptSpec, depSpec]
-    (demoReceipt.run noClock ⟨slot2 a0 a1, ix, pid⟩)
+    (demoReceipt.run noClock (Query.Cursor.fixed (slot2 a0 a1) ix pid))
 
 theorem demoSettleBranch_unrolled_eq (a0 a1 a2 : AccountView) (ix : ByteSlice) (pid : Ptr) :
     demoSettleBranchUnrolled a0 a1 a2 ix pid =
-      demoSettleBranch.run noClock ⟨slot3 a0 a1 a2, ix, pid⟩ := rfl
+      demoSettleBranch.run noClock (Query.Cursor.fixed (slot3 a0 a1 a2) ix pid) := rfl
 
 theorem demoReceipt_unrolled_eq (a0 a1 : AccountView) (ix : ByteSlice) (pid : Ptr) :
     demoReceiptUnrolled a0 a1 ix pid =
-      demoReceipt.run noClock ⟨slot2 a0 a1, ix, pid⟩ := rfl
+      demoReceipt.run noClock (Query.Cursor.fixed (slot2 a0 a1) ix pid) := rfl
 
 def demoSettleBranchCompiledEntry (input : Ptr) : SolanaM Unit := do
   let (a0, a1, a2, ix, pid) ← Input.parseStrict3 input Err.invalidAccountData

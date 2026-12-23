@@ -2436,7 +2436,7 @@ def replay (source : MonoProgram) (p : Program) :
 private def replayFuel (p : Program) : Nat :=
   let totalBlocks := p.entry.blocks.size +
     p.helpers.toList.foldl (fun acc f => acc + f.blocks.size) 0
-  if totalBlocks < 128 then 512 else totalBlocks * 4
+  if totalBlocks < 128 then 4096 else totalBlocks * 32
 
 /-- Replay the extracted source against the final program using precomputed facts. -/
 def emitRawWith (rf : LowerRegFacts.RegFactsCert) (nf : LowerNarrowMask.NarrowFactsCert)

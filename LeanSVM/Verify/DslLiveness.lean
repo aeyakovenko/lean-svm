@@ -204,7 +204,10 @@ inductive LivenessEvent where
 /-- One-step chain transition for a compiled DSL program `entrypoint` with CPI environment `cpi`
     and Agave external-world rules (`isOffCurve`, `isProgPda`, `allowedSigners`).
     Supports both local DSL ops and CPI ops (`serializeTxWithCpi` + `commitTx`), clock advances,
-    and external non-interfering transactions. -/
+    and external non-interfering transactions.
+
+    ONE INSTRUCTION PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 inductive DslChainStep (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (cpi : VerifyCpiHandler) (isOffCurve : IsOffCurvePda)
     (isProgPda allowedSigners : Pubkey → Prop) :
@@ -239,7 +242,10 @@ inductive DslChainStep (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
       DslChainStep progId entrypoint cpi isOffCurve isProgPda allowedSigners
         c .externalBenign c'
 
-/-- Multi-transaction reachability over `DslChainStep` with explicit event trace. -/
+/-- Multi-transaction reachability over `DslChainStep` with explicit event trace.
+
+    ONE INSTRUCTION PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 abbrev DslChainReach (progId : Pubkey) (entrypoint : Ptr → SolanaM Unit)
     (cpi : VerifyCpiHandler) (isOffCurve : IsOffCurvePda)
     (isProgPda allowedSigners : Pubkey → Prop) :

@@ -173,13 +173,12 @@ private theorem cpiDataLensValid_of_preserve (origMem prop : UInt64 → UInt8) (
   unfold cpiDataLensValid
   apply List.all_eq_true.mpr
   intro i hi
-  by_cases hSkip : (!cpiMetaAllowsWrite origMem inv i || !memEq32 origMem i.ownerPtr inv.progKeyPtr) = true
-  · simp [hSkip]
-  · simp only [hSkip, Bool.false_eq_true, ↓reduceIte]
-    obtain ⟨hOrig, hInfo, hSlot, hMax⟩ := hEq i hi
-    have hLe : decide (i.dataLen.toNat ≤ i.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) = true :=
-      decide_eq_true (Nat.le_add_right _ _)
-    simp only [hOrig, hInfo, hSlot, beq_self_eq_true, decide_eq_true hMax, hLe, Bool.and_self]
+  obtain ⟨hOrig, hInfo, hSlot, hMax⟩ := hEq i hi
+  have hLe : decide (i.dataLen.toNat ≤ i.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) = true :=
+    decide_eq_true (Nat.le_add_right _ _)
+  cases cpiMetaAllowsWrite origMem inv i <;> cases memEq32 origMem i.ownerPtr inv.progKeyPtr <;>
+    simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte, hOrig, hInfo, hSlot,
+      beq_self_eq_true, decide_eq_true hMax, hLe, Bool.and_self]
 
 private theorem inSpanNat_add64_ge_accLo {acc : UInt64} (hOk : AccPtrOk acc)
     (hSpan : (AccountView.dataPtr acc).toNat + 165 + MAX_PERMITTED_DATA_INCREASE.toNat < 2 ^ 64)

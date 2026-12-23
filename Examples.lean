@@ -12,6 +12,7 @@ import Examples.HelperWalkReplay
 import Examples.PdaReturnData
 import Examples.Blake3Secp256k1
 import Examples.Issue60Regression
+import Examples.WalkSpillRegression
 import Examples.DslCertGate
 import LeanSVM.Verify.VerifiedHandlerTest
 import LeanSVM.Verify.VerifiedCpiHandlerTest

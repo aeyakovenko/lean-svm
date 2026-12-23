@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslUnrollAttr
 import LeanSVM.Verify.DslCpiBurnBackward
 
 /-!
@@ -35,10 +36,34 @@ structure SplBurnSignedCall (ι α : Type) where
 namespace SplBurnSignedCall
 variable {ι α β : Type} (call : SplBurnSignedCall ι α)
 
-/-- Execute the PDA-signed SPL `Burn` CPI via `CPI.tokenBurnSigned`. -/
-abbrev run (a : α) (cur : Query.Cursor ι) : SolanaM Unit :=
-  CPI.tokenBurnSigned (cur.slot call.tokProg) (cur.slot call.account) (cur.slot call.mint)
+/-- The PDA-signed CPI alone: it calls `prog` without a check. Only `run` and `toCalleePostSpec` should
+    use it. -/
+@[dsl_unroll] abbrev send (prog : AccountView) (a : α) (cur : Query.Cursor ι) : SolanaM Unit :=
+  CPI.tokenBurnSigned prog (cur.slot call.account) (cur.slot call.mint)
     (cur.slot call.auth) (call.amount a) call.tag (AccountView.keyPtr (cur.slot call.seedAcct)) (call.bump a)
+
+/-- Execute the SPL `Burn` CPI. The program in slot `tokProg` must be SPL Token. It is checked first, so no
+    other program is called or receives the signature. -/
+@[inline, dsl_unroll] def run (a : α) (cur : Query.Cursor ι) : SolanaM Unit := do
+  requirePubkeyEq (cur.slot call.tokProg) splTokenProgId Err.incorrectProgramId
+  call.send (cur.slot call.tokProg) a cur
+
+/-- A successful run called the SPL Token program. -/
+theorem run_ok_iff {a : α} {cur : Query.Cursor ι} {s t : SvmState} : call.run a cur s = .ok () t ↔
+    accKey s (cur.slot call.tokProg) = splTokenProgId ∧ call.send (cur.slot call.tokProg) a cur s = .ok () t :=
+  checked_ok_iff
+
+/-- Any other program: the run fails in the state it started in, so nothing was called or signed. -/
+theorem run_other_program {a : α} {cur : Query.Cursor ι} {s : SvmState}
+    (other : accKey s (cur.slot call.tokProg) ≠ splTokenProgId) :
+    call.run a cur s = .err Err.incorrectProgramId s :=
+  checked_other other
+
+/-- With SPL Token in the slot, the check passes and changes nothing. -/
+theorem run_token {a : α} {cur : Query.Cursor ι} {s : SvmState}
+    (key : accKey s (cur.slot call.tokProg) = splTokenProgId) :
+    call.run a cur s = call.send (cur.slot call.tokProg) a cur s :=
+  checked_token key
 
 /-- Convert `SplBurnSignedCall` to a `SignedBurnRequest` for `SignedBurnRequest.stage`. -/
 def toSignedBurnRequest (a : α) (cur : Query.Cursor ι) : SignedBurnRequest where
@@ -67,15 +92,16 @@ def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) : Contract :=
   splBurnContract db (x.key call.account) (x.key call.mint) (x.key call.auth) (call.amount a)
 
 /-- `CalleePostSpec` for `SplBurnSignedCall` pinned to classic SPL Token (`splTokenProgId`).
-    `invoke` spells out `call.run`, because `dsl_entry` does not unfold that name. -/
-@[inline] def toCalleePostSpec : CalleePostSpec ι α β where
+    `invoke` calls the account that `CpiEffect.calleeCall` has just checked against `programId`. It spells
+    out `call.send`, because `dsl_entry` does not unfold that name. -/
+@[inline, dsl_unroll] def toCalleePostSpec : CalleePostSpec ι α β where
   programId := splTokenProgId
-  invoke := fun _ a _ _ cur =>
-    CPI.tokenBurnSigned (cur.slot call.tokProg) (cur.slot call.account) (cur.slot call.mint)
+  invoke := fun prog a _ _ cur =>
+    CPI.tokenBurnSigned prog (cur.slot call.account) (cur.slot call.mint)
       (cur.slot call.auth) (call.amount a) call.tag (AccountView.keyPtr (cur.slot call.seedAcct)) (call.bump a)
   childScope := call.childScope
   body := fun db x a _ _ => call.contract db x a
-  Post := fun _ a _ _ mid post => ∃ cur, call.run a cur mid = .ok () post
+  Post := fun _ a _ _ mid post => ∃ prog cur, call.send prog a cur mid = .ok () post
 
 /-- Whether the call burns anything on inputs `x`: evaluates the handler's own query and tests the
     same `amount` that decides at run time. -/
@@ -95,7 +121,7 @@ theorem active_eq {n : Nat} {read : Query ι n α} {x : Query.Inputs ι} {a : α
 
 /-- `CpiEffect` that skips the CPI, and asks for no child privileges, when `amount a = 0`.
     `read` must be the handler's own query. -/
-@[inline] def toCpiEffectWhenNonZero {n : Nat} (read : Query ι n α) : CpiEffect ι α β :=
+@[inline, dsl_unroll] def toCpiEffectWhenNonZero {n : Nat} (read : Query ι n α) : CpiEffect ι α β :=
   .calleeCall call.tokProg [call.account, call.mint] (call.nonZeroSpec read)
 
 theorem childScope_grants_iff (x : Query.Inputs ι) (parent : Scope) (pda : Pubkey → Pubkey → Prop) :
@@ -182,9 +208,10 @@ theorem skip_zero_cpiTrace {n : Nat} (read : Query ι n α) {progAcc : AccountVi
     post = mid ∧ post.cpiTrace = mid.cpiTrace :=
   whenCalleeSpec_skip_post _ _ _ (by simp [hZero]) hOk
 
-/-- Bridge from `SplBurnSignedCall.run` to `SignedBurnRequest.stage`: the staged state, its
-    `CpiInvokeSpec`, the 9-byte instruction, and `call.run a cur s = SignedMint.invoke L.call u`. -/
-theorem stage_of_run (a : α) (cur : Query.Cursor ι) (s : SvmState) (room : MathSpecs.StackRoom s 369)
+/-- Bridge from `SplBurnSignedCall.send` to `SignedBurnRequest.stage`: the staged state, its
+    `CpiInvokeSpec`, the 9-byte instruction, and
+    `call.send (cur.slot call.tokProg) a cur s = SignedMint.invoke L.call u`. -/
+theorem stage_of_send (a : α) (cur : Query.Cursor ι) (s : SvmState) (room : MathSpecs.StackRoom s 369)
     (mem : ∀ v ∈ SignedBurnRequest.views (call.toSignedBurnRequest a cur),
       LeanSVM.Verify.WireAuto.CpiBufAuto.inAccMem v 88) :
     let q := call.toSignedBurnRequest a cur
@@ -197,15 +224,16 @@ theorem stage_of_run (a : α) (cur : Query.Cursor ι) (s : SvmState) (room : Mat
         (SignedBurnRequest.prepared q s base) u ∧
       CpiStaging.CfgKept (SignedBurnRequest.prepared q s base) u ∧
       memReadBytes u.mem (L.call.inv u).dataPtr 9 = [8] ++ u64ToLeBytes (call.amount a) ∧
-      call.run a cur s = SignedMint.invoke L.call u :=
+      call.send (cur.slot call.tokProg) a cur s = SignedMint.invoke L.call u :=
   SignedBurnRequest.stage (call.toSignedBurnRequest a cur) s room mem
 
-/-- Forward execution: from `StackRoom`, `inAccMem`, and `BurnReady` on the staged state, `call.run`
-    succeeds with exact balance and supply deltas. -/
+/-- Forward execution: with SPL Token in the slot, from `StackRoom`, `inAccMem`, and `BurnReady` on the
+    staged state, `call.run` succeeds with exact balance and supply deltas. -/
 theorem fwd_ok (a : α) (cur : Query.Cursor ι) (s : SvmState) {src mint auth : CpiAccountInfo}
     (room : MathSpecs.StackRoom s 369)
     (mem : ∀ v ∈ SignedBurnRequest.views (call.toSignedBurnRequest a cur),
       LeanSVM.Verify.WireAuto.CpiBufAuto.inAccMem v 88)
+    (program : accKey s (cur.slot call.tokProg) = splTokenProgId)
     (hReady :
       let q := call.toSignedBurnRequest a cur
       let base := s.stackSp - 96
@@ -225,20 +253,21 @@ theorem fwd_ok (a : α) (cur : Query.Cursor ι) (s : SvmState) {src mint auth : 
       CpiInvokeAuto.SignedCpiCallSpec L.call u t ∧
       t.readU64 (src.dataPtr + 64) = u.readU64 (src.dataPtr + 64) - call.amount a ∧
       t.readU64 (mint.dataPtr + 36) = u.readU64 (mint.dataPtr + 36) - call.amount a := by
-  obtain ⟨hWire, hFrame, hKept, hBytes, hRunEq⟩ := call.stage_of_run a cur s room mem
+  obtain ⟨hWire, hFrame, hKept, hBytes, hRunEq⟩ := call.stage_of_send a cur s room mem
   obtain ⟨t, hInv, hSigned, hBal, hSup⟩ := hReady.burned hWire.dataLen hBytes
-  exact ⟨t, hRunEq.trans hInv, hWire, hFrame, hKept, hSigned, hBal, hSup⟩
+  exact ⟨t, (call.run_token program).trans (hRunEq.trans hInv), hWire, hFrame, hKept, hSigned, hBal, hSup⟩
 
 /-- Backward soundness: a successful `call.run` burned exactly `call.amount a`. The hypotheses fix the
-    account layout, the handler and the program. None of them says that the CPI succeeded. -/
+    account layout and the handler. That the SPL Token program was called follows from the run
+    (`run_ok_iff`), and none of the hypotheses says that the CPI succeeded. -/
 theorem backward_effect (a : α) (cur : Query.Cursor ι) {s t : SvmState}
     (geom : (call.toSignedBurnRequest a cur).BurnGeom s) (handler : s.cpiHandler = defaultCpiHandler)
-    (program : accKey s (cur.slot call.tokProg) = splTokenProgId)
     (noDelegate : s.readU64 (cur.slot call.account + ABI.accDataLenOffset) = 165 →
       ¬ (s.readU32 ((cur.slot call.account).dataPtr + 72) = 1 ∧
         readPubkey s ((cur.slot call.account).dataPtr + 76) = accKey s (cur.slot call.auth)))
     (ok : call.run a cur s = .ok () t) : (call.toSignedBurnRequest a cur).BurnEffect s t :=
-  (call.toSignedBurnRequest a cur).burned_of_run geom handler program noDelegate ok
+  (call.toSignedBurnRequest a cur).burned_of_run geom handler (call.run_ok_iff.mp ok).1 noDelegate
+    (call.run_ok_iff.mp ok).2
 
 end SplBurnSignedCall
 

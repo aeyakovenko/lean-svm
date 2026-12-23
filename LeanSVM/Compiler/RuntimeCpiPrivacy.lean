@@ -532,6 +532,71 @@ theorem progKeyReturnData_respects_private (priv : Ptr → Prop) (payload : List
     dsimp only
     rw [eqReadBytes hm hVis.1]
 
+private theorem find?_eq_of_mem {α : Type} {p q : α → Bool} (l : List α) (h : ∀ x ∈ l, p x = q x) :
+    l.find? p = l.find? q := by
+  induction l with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.find?_cons, h x List.mem_cons_self, ih fun y hy => h y (List.mem_cons_of_mem _ hy)]
+
+private theorem findIdx?_eq_of_mem {α : Type} {p q : α → Bool} (l : List α) (h : ∀ x ∈ l, p x = q x) :
+    l.findIdx? p = l.findIdx? q := by
+  induction l with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.findIdx?_cons, h x List.mem_cons_self, ih fun y hy => h y (List.mem_cons_of_mem _ hy)]
+
+/-- The record of a call does not depend on private memory. -/
+theorem cpiCallOf_agree {priv : Ptr → Prop} {m₁ m₂ n₁ n₂ : Memory} {inv : CpiInvocation}
+    (hm : MemAgreeOutside priv m₁ m₂) (hn : MemAgreeOutside priv n₁ n₂)
+    (hv : CpiInputsVisible priv m₁ m₂ inv) : cpiCallOf m₁ n₁ inv = cpiCallOf m₂ n₂ inv := by
+  obtain ⟨hPid, hData, hMetasSpan, hKeys, hInfos, hSlots⟩ := hv
+  have hMetas := eqDecodeCpiMetas hm hMetasSpan
+  have hNonExec : cpiNonExecMetas m₁ inv = cpiNonExecMetas m₂ inv := by
+    unfold cpiNonExecMetas
+    rw [hMetas]
+    split
+    · rfl
+    refine List.filter_congr fun m hmem => ?_
+    have hKey : SpanVis priv m.pubkeyPtr 32 := hKeys m (hMetas ▸ hmem)
+    have hLookup : cpiCallerSlotLookup m₁ inv m.pubkeyPtr = cpiCallerSlotLookup m₂ inv m.pubkeyPtr :=
+      find?_eq_of_mem _ fun cs hcs => eq32 hm (hSlots cs hcs).1 hKey
+    simp only [cpiIsExecutableKey, hLookup]
+  have hActive : cpiActiveInfos m₁ inv = cpiActiveInfos m₂ inv := by
+    unfold cpiActiveInfos
+    rw [hNonExec]
+    dsimp only
+    refine congrArg (fun f => List.filterMap f inv.infos.zipIdx) (funext fun x => ?_)
+    obtain ⟨info, idx⟩ := x
+    dsimp only
+    have hAny : ((cpiNonExecMetas m₂ inv).any fun m =>
+          inv.infos.findIdx? (fun j => memEq32 m₁ j.keyPtr m.pubkeyPtr) == some idx) =
+        ((cpiNonExecMetas m₂ inv).any fun m =>
+          inv.infos.findIdx? (fun j => memEq32 m₂ j.keyPtr m.pubkeyPtr) == some idx) := by
+      rw [Bool.eq_iff_iff, List.any_eq_true, List.any_eq_true]
+      refine exists_congr fun m => and_congr_right fun hmem => ?_
+      have hKey : SpanVis priv m.pubkeyPtr 32 := by
+        unfold cpiNonExecMetas at hmem
+        split at hmem
+        · cases hmem
+        exact hKeys m (hMetas ▸ (List.mem_filter.mp hmem).1)
+      rw [findIdx?_eq_of_mem inv.infos fun j hj => eq32 hm (hInfos 0 j hj).2.2.1 hKey]
+    rw [hAny]
+  have hAccounts : (decodeCpiMetas m₁ inv.metasPtr inv.metasLen.toNat).map
+        (fun m => (memReadBytes m₁ m.pubkeyPtr 32, m.isWritable, m.isSigner)) =
+      (decodeCpiMetas m₂ inv.metasPtr inv.metasLen.toNat).map
+        (fun m => (memReadBytes m₂ m.pubkeyPtr 32, m.isWritable, m.isSigner)) := by
+    rw [← hMetas]
+    exact List.map_congr_left fun m hmem => by rw [eqReadBytes hm (hKeys m hmem)]
+  have hSnap : ∀ {a b : Memory}, MemAgreeOutside priv a b →
+      (cpiActiveInfos m₂ inv).map (cpiSnapshot a) = (cpiActiveInfos m₂ inv).map (cpiSnapshot b) := by
+    intro a b hab
+    refine List.map_congr_left fun info hi => ?_
+    obtain ⟨_, _, hK, hO, hL, hD⟩ := hInfos 0 info (cpiActiveInfos_mem hi)
+    simp only [cpiSnapshot, eqReadBytes hab hK, eqReadBytes hab hO, eqReadBytes hab hD, eqU64 hab hL]
+  unfold cpiCallOf
+  rw [hActive, hAccounts, eqReadBytes hm hPid, eqReadBytes hm hData, hSnap hm, hSnap hn]
+
 end LeanSVM.Compiler.RuntimeCpiPrivacy
 
 open Lean Elab Command in

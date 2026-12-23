@@ -569,6 +569,7 @@ theorem poison_growth_reserve_distinguishes_guarded_vs_raw :
     simp only [VerifiedHandler.toUpdate, VerifiedHandler.guardedRead, VerifiedHandler.checkSpecs,
       VerifiedHandler.checkDistinct, AccountSpec.check, sampleHandler, acctSpec16,
       Bind.bind, Query.bind, Query.writable, Query.same, Query.size, Query.check, Query.pure,
+      Query.requireLamports, Query.lamports,
       Query.Key.get, Query.inputs, id1, id_eq, Fin.val_zero, writableMetas, List.getElem_cons_zero,
       Except.bind, Pure.pure]
     have hW : metaIsWritable [{ key := testAccKey, isWritable := true }] testAccKey = true := by decide

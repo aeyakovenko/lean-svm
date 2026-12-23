@@ -102,7 +102,10 @@ theorem agaveExternalIxStep_to_agaveExternalEffects
     3. `targetTx`: top-level user transaction invoking `prog` under `AgaveTxBounds` and `defaultCpiHandler`,
     4. `inboundCpi`: authorized external program PDA invoking `prog` via CPI under `AgaveTxBounds`,
     5. `matcherTx` (**W2**): instruction satisfying `matcherIxGuard ix` invoking `prog` with ANY
-       arbitrary external CPI callee obeying `CpiPolicyAgave progId hCpi`. -/
+       arbitrary external CPI callee obeying `CpiPolicyAgave progId hCpi`.
+
+    ONE INSTRUCTION PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 inductive ProgramAgaveStep (progId : Pubkey) (prog : SvmProgram)
     (isOffCurve : IsOffCurvePda)
     (isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop)
@@ -201,7 +204,10 @@ theorem ProgramAgaveStep.signer_not_mem
   | matcherTx _ _ _ _ _ _ _ hSign => exact keyNeverSigns_not_mem_extended hU hSign
 
 /-- **Generic Multi-Transaction Agave Trace (`ProgramAgaveTrace`)**:
-    Reflexive-transitive closure of `ProgramAgaveStep`. -/
+    Reflexive-transitive closure of `ProgramAgaveStep`.
+
+    ONE INSTRUCTION PER TRANSACTION. For new promises use `Transactions`
+    (`LeanSVM.Verify.Transaction`, `#185`). -/
 inductive ProgramAgaveTrace (progId : Pubkey) (prog : SvmProgram)
     (isOffCurve : IsOffCurvePda)
     (isProgPda allowedSigners allowedInboundPdas : Pubkey → Prop)

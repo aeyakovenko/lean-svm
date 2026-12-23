@@ -278,7 +278,8 @@ def cpiHost (m prop : Memory) (h : SvmMeta) (inv : CpiInvocation) : SvmMeta :=
     txDataAllocated := h.txDataAllocated + cpiTotalDataIncrease m prop inv (cpiActiveInfos m inv)
     returnData := (cpiReturn m h inv).1
     returnDataProgramId := (cpiReturn m h inv).2
-    cpiTrace := h.cpiTrace ++ [inv] }
+    cpiTrace := h.cpiTrace ++ [inv]
+    cpiCalls := h.cpiCalls ++ [cpiCallOf m (cpiMemory m prop h inv) inv] }
 
 /-- Runtime guard facts for a successful CPI, with no observation conclusion.
 Baseline snapshots must be absent: otherwise the exact host metadata embeds all post-memory.
@@ -339,13 +340,15 @@ theorem invoke_observation (priv : Input → UInt64 → Prop) (x : Input)
     (hw : cpiWindows m₁ prop₁ h (invocation m₁ h a) = cpiWindows m₂ prop₂ h (invocation m₂ h a))
     (hg : cpiTotalDataIncrease m₁ prop₁ (invocation m₁ h a) (cpiActiveInfos m₁ (invocation m₁ h a)) =
       cpiTotalDataIncrease m₂ prop₂ (invocation m₂ h a) (cpiActiveInfos m₂ (invocation m₂ h a)))
-    (hd : cpiReturn m₁ h (invocation m₁ h a) = cpiReturn m₂ h (invocation m₂ h a)) :
+    (hd : cpiReturn m₁ h (invocation m₁ h a) = cpiReturn m₂ h (invocation m₂ h a))
+    (hc : cpiCallOf m₁ (cpiMemory m₁ prop₁ h (invocation m₁ h a)) (invocation m₁ h a) =
+      cpiCallOf m₂ (cpiMemory m₂ prop₂ h (invocation m₂ h a)) (invocation m₂ h a)) :
     ObsEqOutside priv x
       ⟨0, cpiMemory m₁ prop₁ h (invocation m₁ h a), cpiHost m₁ prop₁ h (invocation m₁ h a)⟩
       ⟨0, cpiMemory m₂ prop₂ h (invocation m₂ h a), cpiHost m₂ prop₂ h (invocation m₂ h a)⟩ := by
   refine ⟨rfl, ?_, ?_⟩
   · unfold cpiHost
-    rw [hg, hd, hi]
+    rw [hg, hd, hc, hi]
   · intro addr ha
     simp only [cpiMemory, hw]
     split
@@ -362,14 +365,16 @@ theorem invoke_calls_agree (priv : Input → UInt64 → Prop) (x : Input)
     (hw : cpiWindows m₁ prop₁ h (invocation m₁ h a) = cpiWindows m₂ prop₂ h (invocation m₂ h a))
     (hg : cpiTotalDataIncrease m₁ prop₁ (invocation m₁ h a) (cpiActiveInfos m₁ (invocation m₁ h a)) =
       cpiTotalDataIncrease m₂ prop₂ (invocation m₂ h a) (cpiActiveInfos m₂ (invocation m₂ h a)))
-    (hd : cpiReturn m₁ h (invocation m₁ h a) = cpiReturn m₂ h (invocation m₂ h a)) :
+    (hd : cpiReturn m₁ h (invocation m₁ h a) = cpiReturn m₂ h (invocation m₂ h a))
+    (hc : cpiCallOf m₁ (cpiMemory m₁ prop₁ h (invocation m₁ h a)) (invocation m₁ h a) =
+      cpiCallOf m₂ (cpiMemory m₂ prop₂ h (invocation m₂ h a)) (invocation m₂ h a)) :
     let y : Output := ⟨0, cpiMemory m₁ prop₁ h (invocation m₁ h a), cpiHost m₁ prop₁ h (invocation m₁ h a)⟩
     let z : Output := ⟨0, cpiMemory m₂ prop₂ h (invocation m₂ h a), cpiHost m₂ prop₂ h (invocation m₂ h a)⟩
     solanaSyscallSem.call "sol_invoke_signed_c" a m₁ h = some (y.retCode, y.finalMem, y.finalHost) ∧
     solanaSyscallSem.call "sol_invoke_signed_c" a m₂ h = some (z.retCode, z.finalMem, z.finalHost) ∧
       ObsEqOutside priv x y z :=
   ⟨invoke_exact _ _ _ _ ready₁, invoke_exact _ _ _ _ ready₂,
-    invoke_observation priv x m₁ m₂ prop₁ prop₂ h a hm hp hi hw hg hd⟩
+    invoke_observation priv x m₁ m₂ prop₁ prop₂ h a hm hp hi hw hg hd hc⟩
 
 /-- A real source extern call with all five arguments and a live scalar return. -/
 def syscallSource (sym : String) (a : Args) : MonoProgram :=

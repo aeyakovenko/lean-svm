@@ -292,7 +292,7 @@ theorem StrictDecodes.ofTxSlotBundle {c : Chain} {ms : List TxAccMeta}
       rw [u64_add_toNat_noWrap hNW]
       omega
     exact hLoadOk (hAfterCan (b.ixSlice.ptr + o) 8 hArgGe) hOrig
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, fun o ho => hReadArg o (Nat.le_trans ho len), hBase.ixLen, hReadArg⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, fun o ho => hReadArg o (Nat.le_trans ho len), hBase.ixLen, hReadArg, ?_⟩
   · intro key hFit
     have hOrig := hBase.key key hFit
     cases key with
@@ -350,6 +350,10 @@ theorem StrictDecodes.ofTxSlotBundle {c : Chain} {ms : List TxAccMeta}
     have hOrig := hBase.word i o hFit
     simp only [loadU64, rawLoadU64, SvmStep.ok.injEq, and_true] at hOrig
     exact hLoadOk (hDataCan i o 8 hFit) hOrig
+  · intro i
+    have hOrig := hBase.lamports i
+    simp only [AccountView.lamports, rawLoadU64, SvmStep.ok.injEq, and_true] at hOrig
+    exact hLoadOk (hHdrCan i ABI.accLamportsOffset 8 (by decide)) hOrig
 
 /-! ### 3. Growth-Reserve Independence & Universal `VerifiedHandler` / `VerifiedHandlerEv` Bridge -/
 
@@ -506,7 +510,7 @@ theorem decodeSlots_poisonSlotGrowthReserve {c : Chain} {ms : List TxAccMeta}
     simp only [loadU64, rawLoadU64, SvmStep.ok.injEq, and_true] at hOrig ⊢
     exact hEq.trans hOrig
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, fun o ho => hReadArg o (Nat.le_trans ho len),
-    hBase.ixLen, hReadArgByte, hReadArg⟩
+    hBase.ixLen, hReadArgByte, hReadArg, ?_, hBase.restCount, trivial⟩
   · intro key hFit
     rw [← hBase.key key hFit]
     cases key with
@@ -560,6 +564,12 @@ theorem decodeSlots_poisonSlotGrowthReserve {c : Chain} {ms : List TxAccMeta}
     have hOrig := hBase.word i o hFit
     have hEq := hFrame.readU64_outside (hSpan i) hFit (not_in_subspan (hSpan i) (w := 8) hFit (hNotResData i))
     simp only [loadU64, rawLoadU64, SvmStep.ok.injEq, and_true] at hOrig ⊢
+    exact hEq.trans hOrig
+  · intro i
+    have hOrig := hBase.lamports i
+    have hEq := hFrame.readU64_outside (hHdr i) (off := ABI.accLamportsOffset) (by decide)
+      (not_in_subspan (hHdr i) (w := 8) (by decide) (hNotResHdr i))
+    simp only [AccountView.lamports, rawLoadU64, SvmStep.ok.injEq, and_true] at hOrig ⊢
     exact hEq.trans hOrig
 
 /-- **Universal `VerifiedHandler` SIMD-0460 Bridge**:

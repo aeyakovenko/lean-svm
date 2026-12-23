@@ -1,3 +1,4 @@
+import LeanSVM.Verify.DslUnrollAttr
 import LeanSVM.Verify.DslCpiBind
 import LeanSVM.Verify.Hygiene
 
@@ -92,7 +93,7 @@ theorem pubkeyEq_eval_ext (a b : Ptr) (s : SvmState) :
       · rfl
 
 /-- Reducible `Query.Key.ptr` alias so `dsl_entry` beta-reduces `p.slot i` completely (0 heap). -/
-abbrev keyPtrExt {ι : Type} (p : Query.Cursor ι) : Query.Key ι → Ptr
+@[dsl_unroll] abbrev keyPtrExt {ι : Type} (p : Query.Cursor ι) : Query.Key ι → Ptr
   | .program     => p.pid
   | .account i   => AccountView.keyPtr (p.slot i)
   | .owner i     => AccountView.ownerPtr (p.slot i)
@@ -103,7 +104,7 @@ private theorem keyPtrExt_eq_ptr {ι : Type} (p : Query.Cursor ι) (k : Query.Ke
   cases k with | program => rfl | account _ => rfl | owner _ => rfl | field _ _ => rfl
 
 /-- Pin `program`'s 32-byte key against a constant or runtime `TargetKey ι`. -/
-@[inline] def requireProgTarget {ι : Type} (program : AccountView) (target : TargetKey ι)
+@[inline, dsl_unroll] def requireProgTarget {ι : Type} (program : AccountView) (target : TargetKey ι)
     (p : Query.Cursor ι) (err : UInt64 := Err.incorrectProgramId) : SolanaM Unit :=
   match target with
   | .const pk => requirePubkeyEq program pk err
@@ -221,28 +222,28 @@ def toBytes (xs : IxBytes) : List UInt8 := ixAtomsToBytes xs.atoms
 theorem toBytes_length (xs : IxBytes) : xs.toBytes.length = xs.byteLen :=
   ixAtomsToBytes_length xs.atoms
 
-@[inline] def nil : IxBytes :=
+@[inline, dsl_unroll] def nil : IxBytes :=
   ⟨[], 0, rfl, fun _ _ done => done, fun _ _ _ => rfl⟩
 
-@[inline] def u8 (v : UInt8) (next : IxBytes) : IxBytes :=
+@[inline, dsl_unroll] def u8 (v : UInt8) (next : IxBytes) : IxBytes :=
   ⟨.u8 v :: next.atoms, 1 + next.len, by
     rw [next.lenEq, ixAtomsByteLen, IxAtom.byteLen, UInt64.ofNat_add]
     rfl,
     fun buf off done => storeU8 buf off v >>= fun _ => next.emit buf (off + 1) done,
     fun buf off done => by simp [writeIxAtoms, IxAtom.write, IxAtom.byteLen, next.valid]⟩
-@[inline] def u16 (v : UInt16) (next : IxBytes) : IxBytes :=
+@[inline, dsl_unroll] def u16 (v : UInt16) (next : IxBytes) : IxBytes :=
   ⟨.u16 v :: next.atoms, 2 + next.len, by
     rw [next.lenEq, ixAtomsByteLen, IxAtom.byteLen, UInt64.ofNat_add]
     rfl,
     fun buf off done => storeU16 buf off v >>= fun _ => next.emit buf (off + 2) done,
     fun buf off done => by simp [writeIxAtoms, IxAtom.write, IxAtom.byteLen, next.valid]⟩
-@[inline] def u32 (v : UInt32) (next : IxBytes) : IxBytes :=
+@[inline, dsl_unroll] def u32 (v : UInt32) (next : IxBytes) : IxBytes :=
   ⟨.u32 v :: next.atoms, 4 + next.len, by
     rw [next.lenEq, ixAtomsByteLen, IxAtom.byteLen, UInt64.ofNat_add]
     rfl,
     fun buf off done => storeU32 buf off v >>= fun _ => next.emit buf (off + 4) done,
     fun buf off done => by simp [writeIxAtoms, IxAtom.write, IxAtom.byteLen, next.valid]⟩
-@[inline] def u64 (v : UInt64) (next : IxBytes) : IxBytes :=
+@[inline, dsl_unroll] def u64 (v : UInt64) (next : IxBytes) : IxBytes :=
   ⟨.u64 v :: next.atoms, 8 + next.len, by
     rw [next.lenEq, ixAtomsByteLen, IxAtom.byteLen, UInt64.ofNat_add]
     rfl,
@@ -542,7 +543,7 @@ variable {ι : Type}
   | none,   some _ => 72
   | some _, some _ => 88
 
-@[inline] def write (spec : PdaSpecN ι) (p : Query.Cursor ι) : SolanaM Ptr :=
+@[inline, dsl_unroll] def write (spec : PdaSpecN ι) (p : Query.Cursor ι) : SolanaM Ptr :=
   match spec.seed1, spec.seed2 with
   | none, none => do
     let sbuf ← stackAlloc 56
@@ -561,7 +562,7 @@ def optReserve : Option (PdaSpecN ι) → UInt64
   | none     => 0
   | some pda => pda.reserve
 
-@[inline] def withOpt (opt : Option (PdaSpecN ι)) (p : Query.Cursor ι)
+@[inline, dsl_unroll] def withOpt (opt : Option (PdaSpecN ι)) (p : Query.Cursor ι)
     (k : Ptr → Ptr → SolanaM Unit) : SolanaM Unit :=
   match opt with
   | none     => k 0 0

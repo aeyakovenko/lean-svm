@@ -263,7 +263,7 @@ private def mint82Byte (dec : UInt8) (off : Nat) : UInt8 :=
 private def t22SlotPtr (i : Fin 7) : AccountView := ACC_MEM_LO + UInt64.ofNat ((i.val + 1) * 0x1000)
 private def t22IxPtr : Ptr := ACC_MEM_LO + 0x9000
 private def t22PidPtr : Ptr := ACC_MEM_LO + 0xa000
-private def t22Cur : Query.Cursor (Fin 7) := ⟨t22SlotPtr, ⟨t22IxPtr, 8⟩, t22PidPtr⟩
+private def t22Cur : Query.Cursor (Fin 7) := Query.Cursor.fixed t22SlotPtr ⟨t22IxPtr, 8⟩ t22PidPtr
 
 private def mkBaseMem (r2 : UInt64) : UInt64 → UInt8 := fun addr =>
   if addr < ACC_MEM_LO then 0
@@ -671,13 +671,15 @@ private theorem freshState_step_mid :
 private theorem freshState_run_eq_invoke :
     withdrawClockT22.run getClockSlot t22Cur freshState = cpiInvoke cpiBufPtr sStack3Flat := by
   rw [freshState_step_mid]
+  have checked : t22SignerCall.programs.check (t22SlotPtr 5) sMidFlat = .ok () sMidFlat := rfl
   change (requireTokenAccount2022 (t22SlotPtr 2) (t22SlotPtr 5) >>= fun _ =>
     requireTokenAccount2022 (t22SlotPtr 4) (t22SlotPtr 5) >>= fun _ =>
     requireSafeCollateralMint (t22SlotPtr 3) (t22SlotPtr 5) 6 false
       Err.illegalOwner Err.invalidAccountData Err.uninitializedAccount Err.invalidArgument >>= fun _ =>
+    t22SignerCall.programs.check (t22SlotPtr 5) >>= fun _ =>
     CPI.tokenTransferChecked (t22SlotPtr 5) (t22SlotPtr 2) (t22SlotPtr 3)
       (t22SlotPtr 4) (t22SlotPtr 6) 40 6) sMidFlat = _
-  rw [bind_step_ok hTok2_ok, bind_step_ok hTok4_ok, bind_step_ok hMint3_ok,
+  rw [bind_step_ok hTok2_ok, bind_step_ok hTok4_ok, bind_step_ok hMint3_ok, bind_step_ok checked,
     cpi_split_abstract, bind_step_ok cpiChunk1_eq]
   dsimp only
   rw [bind_step_ok cpiChunk2_eq, bind_step_ok cpiChunk3_eq]

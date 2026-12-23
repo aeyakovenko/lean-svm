@@ -273,7 +273,7 @@ theorem splCall_run2022_back_req_geom {ι α β : Type} {c : Chain} {ms : List T
     have hRun' : CPI.tokenTransferChecked (b.slotPtr (idx spl.tokProg).val) (b.slotPtr (idx spl.src).val)
         (b.slotPtr (idx spl.mint).val) (b.slotPtr (idx spl.dst).val) (b.slotPtr (idx spl.authAcct).val)
         (spl.amount v res) (spl.decimals v) mid = .ok () t := by
-      simpa [SplTransferCall.run, hAuth, Query.slotCursor] using hRun
+      simpa [SplTransferCall.send, hAuth, Query.slotCursor] using (spl.run_ok_iff.mp hRun).2
     unfold CPI.tokenTransferChecked at hRun'
     simp only [bind_ok_iff] at hRun'
     obtain ⟨aPtr, s1, hAlloc, _, s2, hW0, _, s3, hW1, _, s4, hW2, _, sA, hW3, hExec⟩ := hRun'
@@ -327,7 +327,7 @@ theorem splCall_run2022_back_req_geom {ι α β : Type} {c : Chain} {ms : List T
         (b.slotPtr (idx spl.mint).val) (b.slotPtr (idx spl.dst).val) (b.slotPtr (idx spl.authAcct).val)
         (spl.amount v res) (spl.decimals v) tag (AccountView.keyPtr (b.slotPtr (idx seedAcct).val))
         (bump v) mid = .ok () t := by
-      simpa [SplTransferCall.run, hAuth, Query.slotCursor] using hRun
+      simpa [SplTransferCall.send, hAuth, Query.slotCursor] using (spl.run_ok_iff.mp hRun).2
     have hSpLo' : 449 ≤ mid.stackSp.toNat := by
       simp only [SplAuthKind.minStack] at hSpLo
       omega

@@ -290,57 +290,66 @@ private theorem cpiDataLensValid_selfAuth_4 {s0 sA u : SvmState} {inv : CpiInvoc
   unfold cpiDataLensValid
   apply List.all_eq_true.mpr
   intro info hInfo
-  by_cases hSkip : (!cpiMetaAllowsWrite u.mem inv info || !memEq32 u.mem info.ownerPtr inv.progKeyPtr) = true
-  · simp [hSkip]
-  · simp only [hSkip, Bool.false_eq_true, ↓reduceIte]
-    have hCheckOne : ∀ (a : AccountView) (ip : Ptr), a ∈ ([src, mint, dst] : List AccountView) →
-        AccPtrOk a → ip.toNat + 56 ≤ STACK_MEM_HI.toNat →
-        memReadU64 u.mem (ip + 16) = sA.readU64 (a + ABI.accDataLenOffset) →
-        info = expectedCpiInfo sA ip a →
-        (info.dataLen == memReadU64 u.mem (info.lamportsPtr + 8) &&
-          decide (info.dataLen ≤ MAX_ACCOUNT_DATA_LEN) &&
-          memReadU64 prop (info.infoPtr + 16) == memReadU64 prop (info.lamportsPtr + 8) &&
-          decide ((memReadU64 prop (info.infoPtr + 16)).toNat ≤
-            info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&
-          decide (memReadU64 prop (info.infoPtr + 16) ≤ MAX_ACCOUNT_DATA_LEN)) = true := by
-      intro a ip ha ma hIpHi hUInfo rfl
-      have hLamp8 : a + ABI.accLamportsOffset + 8 = a + ABI.accDataLenOffset := by
-        rw [u64_add_assoc]
-        rfl
-      have hOrig : memReadU64 u.mem (a + ABI.accLamportsOffset + 8) = sA.readU64 (a + ABI.accDataLenOffset) := by
-        rw [hLamp8]
-        exact memReadU64_add_eq_of_above (k := 80) rfl ma.1 (by
-          have := ma.2
-          omega) hAbv
-      have hSlot : memReadU64 prop (a + ABI.accLamportsOffset + 8) = sA.readU64 (a + ABI.accDataLenOffset) := by
-        rw [← hOrig]
-        apply Token2022Cpi.read_congr
-        intro k hk
-        rw [hLamp8]
-        exact hProp.2.2 _ (hDisjHdr a ha k hk).1 (hDisjHdr a ha k hk).2
-      have hInfoLen : memReadU64 prop (ip + 16) = sA.readU64 (a + ABI.accDataLenOffset) := by
-        rw [← hUInfo]
-        apply Token2022Cpi.read_congr
-        intro k hk
-        have h16 : (16 : UInt64).toNat = 16 := rfl
-        have hNW1 := u64_add_toNat_noWrap (a := ip) (b := 16) (by omega)
-        have hNW2 := u64_add_toNat_noWrap (a := ip + 16) (b := k) (by omega)
-        exact hStackPres _ (by omega)
-      simp only [expectedCpiInfo, hOrig, hSlot, hInfoLen, beq_self_eq_true,
-        decide_eq_true (Nat.le_add_right _ _), Bool.and_true, Bool.true_and]
-      exact (Bool.and_eq_true _ _).mpr ⟨decide_eq_true (hLensMax a ha), decide_eq_true (hLensMax a ha)⟩
-    have hSlotHi : ∀ k : UInt64, k.toNat + 56 ≤ 344 → (buf + k).toNat + 56 ≤ STACK_MEM_HI.toNat := by
+  suffices full : (info.dataLen == memReadU64 u.mem (info.lamportsPtr + 8) &&
+      decide (info.dataLen ≤ MAX_ACCOUNT_DATA_LEN) &&
+      memReadU64 prop (info.infoPtr + 16) == memReadU64 prop (info.lamportsPtr + 8) &&
+      decide ((memReadU64 prop (info.infoPtr + 16)).toNat ≤
+        info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&
+      decide (memReadU64 prop (info.infoPtr + 16) ≤ MAX_ACCOUNT_DATA_LEN)) = true by
+    have len : (info.dataLen == memReadU64 u.mem (info.lamportsPtr + 8)) = true := by
+      simp only [Bool.and_eq_true] at full
+      exact full.1.1.1.1
+    cases cpiMetaAllowsWrite u.mem inv info <;> cases memEq32 u.mem info.ownerPtr inv.progKeyPtr <;>
+      simp only [Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+    all_goals first | exact len | exact full
+  have hCheckOne : ∀ (a : AccountView) (ip : Ptr), a ∈ ([src, mint, dst] : List AccountView) →
+      AccPtrOk a → ip.toNat + 56 ≤ STACK_MEM_HI.toNat →
+      memReadU64 u.mem (ip + 16) = sA.readU64 (a + ABI.accDataLenOffset) →
+      info = expectedCpiInfo sA ip a →
+      (info.dataLen == memReadU64 u.mem (info.lamportsPtr + 8) &&
+        decide (info.dataLen ≤ MAX_ACCOUNT_DATA_LEN) &&
+        memReadU64 prop (info.infoPtr + 16) == memReadU64 prop (info.lamportsPtr + 8) &&
+        decide ((memReadU64 prop (info.infoPtr + 16)).toNat ≤
+          info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&
+        decide (memReadU64 prop (info.infoPtr + 16) ≤ MAX_ACCOUNT_DATA_LEN)) = true := by
+    intro a ip ha ma hIpHi hUInfo rfl
+    have hLamp8 : a + ABI.accLamportsOffset + 8 = a + ABI.accDataLenOffset := by
+      rw [u64_add_assoc]
+      rfl
+    have hOrig : memReadU64 u.mem (a + ABI.accLamportsOffset + 8) = sA.readU64 (a + ABI.accDataLenOffset) := by
+      rw [hLamp8]
+      exact memReadU64_add_eq_of_above (k := 80) rfl ma.1 (by
+        have := ma.2
+        omega) hAbv
+    have hSlot : memReadU64 prop (a + ABI.accLamportsOffset + 8) = sA.readU64 (a + ABI.accDataLenOffset) := by
+      rw [← hOrig]
+      apply Token2022Cpi.read_congr
       intro k hk
-      rw [u64_add_toNat_noWrap (by omega)]
-      omega
-    rw [hInfos] at hInfo
-    simp only [expectedCpiInfosList, List.mem_cons, List.not_mem_nil, or_false, u64_add_assoc,
-      UInt64.reduceAdd] at hInfo
-    rcases hInfo with rfl | rfl | rfl | rfl
-    · exact hCheckOne src (buf + 104) (by simp) hSrcOk (hSlotHi 104 (by decide)) hDL4'.1 rfl
-    · exact hCheckOne mint (buf + 160) (by simp) hMintOk (hSlotHi 160 (by decide)) hDL4'.2.1 rfl
-    · exact hCheckOne dst (buf + 216) (by simp) hDstOk (hSlotHi 216 (by decide)) hDL4'.2.2.1 rfl
-    · exact hCheckOne src (buf + 272) (by simp) hSrcOk (hSlotHi 272 (by decide)) hDL4'.2.2.2 rfl
+      rw [hLamp8]
+      exact hProp.2.2 _ (hDisjHdr a ha k hk).1 (hDisjHdr a ha k hk).2
+    have hInfoLen : memReadU64 prop (ip + 16) = sA.readU64 (a + ABI.accDataLenOffset) := by
+      rw [← hUInfo]
+      apply Token2022Cpi.read_congr
+      intro k hk
+      have h16 : (16 : UInt64).toNat = 16 := rfl
+      have hNW1 := u64_add_toNat_noWrap (a := ip) (b := 16) (by omega)
+      have hNW2 := u64_add_toNat_noWrap (a := ip + 16) (b := k) (by omega)
+      exact hStackPres _ (by omega)
+    simp only [expectedCpiInfo, hOrig, hSlot, hInfoLen, beq_self_eq_true,
+      decide_eq_true (Nat.le_add_right _ _), Bool.and_true, Bool.true_and]
+    exact (Bool.and_eq_true _ _).mpr ⟨decide_eq_true (hLensMax a ha), decide_eq_true (hLensMax a ha)⟩
+  have hSlotHi : ∀ k : UInt64, k.toNat + 56 ≤ 344 → (buf + k).toNat + 56 ≤ STACK_MEM_HI.toNat := by
+    intro k hk
+    rw [u64_add_toNat_noWrap (by omega)]
+    omega
+  rw [hInfos] at hInfo
+  simp only [expectedCpiInfosList, List.mem_cons, List.not_mem_nil, or_false, u64_add_assoc,
+    UInt64.reduceAdd] at hInfo
+  rcases hInfo with rfl | rfl | rfl | rfl
+  · exact hCheckOne src (buf + 104) (by simp) hSrcOk (hSlotHi 104 (by decide)) hDL4'.1 rfl
+  · exact hCheckOne mint (buf + 160) (by simp) hMintOk (hSlotHi 160 (by decide)) hDL4'.2.1 rfl
+  · exact hCheckOne dst (buf + 216) (by simp) hDstOk (hSlotHi 216 (by decide)) hDL4'.2.2.1 rfl
+  · exact hCheckOne src (buf + 272) (by simp) hSrcOk (hSlotHi 272 (by decide)) hDL4'.2.2.2 rfl
 
 /-- Constructive forward execution of `mirrorExecTransferChecked` for self-authority (`auth = src`)
     without requiring 4-account `nodup`! -/

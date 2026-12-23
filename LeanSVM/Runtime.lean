@@ -352,13 +352,12 @@ private theorem round53_of_lt_2p53 {n : Nat} (h : n < 9007199254740992) : round5
   have hk : Nat.log2 n - 52 = 0 := by omega
   simp [hk, roundDivPow2Even]
 
-private theorem scaleF64Nat_two_eq_of_lt (base : Nat) (h : base < 9007199254740992) :
-    scaleF64Nat base 0x4000000000000000 = Nat.min (base * 2) 18446744073709551615 := by
+private theorem round53_mul_2p52 {base : Nat} (h : base < 9007199254740992) :
+    round53 (base * 4503599627370496) = base * 4503599627370496 := by
   by_cases hb0 : base = 0
   · subst hb0
     rfl
-  · have hRoundBase : round53 base = base := round53_of_lt_2p53 h
-    have h2pos : (0 : Nat) < 2 := Nat.succ_pos 1
+  · have h2pos : (0 : Nat) < 2 := Nat.succ_pos 1
     have hProdLt : base * 2 ^ 52 < 2 ^ 105 := by
       have h1 : base * 2 ^ 52 < 2 ^ 53 * 2 ^ 52 := Nat.mul_lt_mul_of_pos_right h (Nat.pow_pos h2pos)
       rwa [← Nat.pow_add] at h1
@@ -373,11 +372,19 @@ private theorem scaleF64Nat_two_eq_of_lt (base : Nat) (h : base < 90071992547409
     have hkLe : k ≤ 52 := by omega
     have hMul : base * 2 ^ 52 = (base * 2 ^ (52 - k)) * 2 ^ k := by
       rw [Nat.mul_assoc, ← Nat.pow_add, Nat.sub_add_cancel hkLe]
-    have hRoundProd : round53 (base * 4503599627370496) = base * 4503599627370496 := by
-      have h52 : (4503599627370496 : Nat) = 2 ^ 52 := rfl
-      rw [h52]
-      change roundDivPow2Even (base * 2 ^ 52) k * 2 ^ k = base * 2 ^ 52
-      rw [hMul, roundDivPow2Even_mul, ← hMul]
+    have h52 : (4503599627370496 : Nat) = 2 ^ 52 := rfl
+    rw [h52]
+    change roundDivPow2Even (base * 2 ^ 52) k * 2 ^ k = base * 2 ^ 52
+    rw [hMul, roundDivPow2Even_mul, ← hMul]
+
+private theorem scaleF64Nat_two_eq_of_lt (base : Nat) (h : base < 9007199254740992) :
+    scaleF64Nat base 0x4000000000000000 = Nat.min (base * 2) 18446744073709551615 := by
+  by_cases hb0 : base = 0
+  · subst hb0
+    rfl
+  · have hRoundBase : round53 base = base := round53_of_lt_2p53 h
+    have h2pos : (0 : Nat) < 2 := Nat.succ_pos 1
+    have hRoundProd := round53_mul_2p52 h
     have hDiv : (base * 4503599627370496) / 2 ^ 51 = base * 2 := by
       have h52 : (4503599627370496 : Nat) = 2 * 2 ^ 51 := rfl
       rw [h52, ← Nat.mul_assoc, Nat.mul_div_cancel _ (Nat.pow_pos h2pos)]
@@ -441,6 +448,34 @@ theorem rentExemptMinBalance_eq_scaleF64Nat (r : RentSysvar) (dataLen : Nat) :
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
     rw [hc.1, scaleF64Nat_two_eq_of_lt _ hc.2]
   · rfl
+
+/-- At exemption threshold `1.0` the minimum is the base rent, as long as `f64` represents that exactly. -/
+theorem rentExemptMinBalance_threshold_one (r : RentSysvar) (dataLen : Nat)
+    (hOne : r.exemptionThresholdBits = 0x3ff0000000000000)
+    (h : (128 + dataLen) * r.lamportsPerByteYear.toNat < 9007199254740992) :
+    rentExemptMinBalance r dataLen = (128 + dataLen) * r.lamportsPerByteYear.toNat := by
+  rw [rentExemptMinBalance_eq_scaleF64Nat, hOne]
+  generalize (128 + dataLen) * r.lamportsPerByteYear.toNat = base at h
+  have hDiv : (base * 4503599627370496) / 2 ^ 52 = base :=
+    Nat.mul_div_cancel _ (by decide : 0 < 4503599627370496)
+  have hCap : Nat.min base 18446744073709551615 = base := Nat.min_eq_left (by omega)
+  unfold scaleF64Nat
+  dsimp only
+  rw [show (0x3ff0000000000000 : UInt64).toNat = 4607182418800017408 from rfl]
+  have hC1 : (decide (4607182418800017408 < 9223372036854775808) &&
+      ((4607182418800017408 / 4503599627370496) % 2048 == 2047) &&
+      (4607182418800017408 % 4503599627370496 == 0)) = false := rfl
+  have hC2 : (decide (4607182418800017408 ≥ 9223372036854775808) ||
+      ((4607182418800017408 / 4503599627370496) % 2048 == 2047) ||
+      ((4607182418800017408 / 4503599627370496) % 2048 == 0 &&
+        4607182418800017408 % 4503599627370496 == 0)) = false := rfl
+  have hE0 : ((4607182418800017408 / 4503599627370496) % 2048 == 0) = false := rfl
+  have hSig : 4503599627370496 + 4607182418800017408 % 4503599627370496 = 4503599627370496 := rfl
+  have hExpGe : ¬ ((4607182418800017408 / 4503599627370496) % 2048 ≥ 1075) := by decide
+  have hExpSub : 1075 - (4607182418800017408 / 4503599627370496) % 2048 = 52 := rfl
+  rw [hC1, hC2]
+  simp only [hE0, hSig, hExpGe, hExpSub, round53_of_lt_2p53 h, round53_mul_2p52 h, hDiv, hCap,
+    Bool.false_eq_true, ↓reduceIte]
 
 /-- `rentExemptMinBalance` is monotone in `dataLen` for any `RentSysvar`. -/
 theorem rentExemptMinBalance_mono (r : RentSysvar) {a b : Nat} (h : a ≤ b) :
@@ -982,15 +1017,59 @@ def cpiTotalDataIncrease (origMem proposedMem : UInt64 → UInt8) (inv : CpiInvo
         else 0
     inc + cpiTotalDataIncrease origMem proposedMem inv rest
 
-/-- Agave CPI data-length validation for callee-owned writable accounts (`calleeKey` is the
-    32-byte callee program-ID pointer `inv.progKeyPtr`): entry `dataLen` must match the
-    account-view slot at `lamportsPtr + 8` and be within `MAX_ACCOUNT_DATA_LEN`, and the proposed
-    `data_len` at `infoPtr + 16` and at `lamportsPtr + 8` must agree, grow by at most
-    `MAX_PERMITTED_DATA_INCREASE`, and stay within `MAX_ACCOUNT_DATA_LEN`. -/
+/-! ### The record of calls (`SvmState.cpiCalls`)
+
+TRUSTED: promises about "which calls were made" are read from it. An entry holds values read from memory when
+the call was made, never pointers, so a later write by the caller cannot change what it says. Only calls that
+the model lets succeed are recorded, in order. It is a ghost field: compiled programs have no `SvmState` to
+read it from, and the model never reads it. -/
+
+/-- One account of a call, as the called program was given it or as it left it. `data` is as long as the
+    call's account info says, which for a writable account is the account's length when the call was made
+    (`cpiDataLensValid`); growth by `realloc` is not shown. -/
+structure CpiAccountSnapshot where
+  key      : List UInt8
+  lamports : UInt64
+  owner    : List UInt8
+  data     : List UInt8
+
+/-- One call that the model let succeed. An account marked signer that did not sign the transaction is an
+    address the calling program signed for (`cpiPrivilegesValid`). -/
+structure CpiCall where
+  program  : List UInt8
+  accounts : List (List UInt8 × Bool × Bool)   -- key, writable, signer
+  data     : List UInt8
+  sent     : List CpiAccountSnapshot           -- the non-executable accounts, before the call
+  returned : List CpiAccountSnapshot           -- and after it
+
+def cpiSnapshot (mem : UInt64 → UInt8) (info : CpiAccountInfo) : CpiAccountSnapshot :=
+  { key := memReadBytes mem info.keyPtr 32
+    lamports := memReadU64 mem info.lamportsPtr
+    owner := memReadBytes mem info.ownerPtr 32
+    data := memReadBytes mem info.dataPtr info.dataLen.toNat }
+
+/-- `before`: memory when the call was made. `after`: memory once the call's writes are committed. -/
+def cpiCallOf (before after : UInt64 → UInt8) (inv : CpiInvocation) : CpiCall :=
+  { program := memReadBytes before inv.progKeyPtr 32
+    accounts := (decodeCpiMetas before inv.metasPtr inv.metasLen.toNat).map fun m =>
+      (memReadBytes before m.pubkeyPtr 32, m.isWritable, m.isSigner)
+    data := memReadBytes before inv.dataPtr inv.dataLen.toNat
+    sent := (cpiActiveInfos before inv).map (cpiSnapshot before)
+    returned := (cpiActiveInfos before inv).map (cpiSnapshot after) }
+
+/-- Agave CPI data-length validation. A writable account's entry `dataLen` must be the length in the
+    account-view slot at `lamportsPtr + 8`, whoever owns it: the VM gives the callee the entry's length,
+    so a stale one is what the callee sees, and the model's writeback would then set the caller's length
+    to it, which the VM does not (with a stale length the VM lets the call succeed for an account of the
+    caller and fails it for a third program's account). For callee-owned accounts the length must also be within
+    `MAX_ACCOUNT_DATA_LEN`, and the proposed `data_len` at `infoPtr + 16` and at `lamportsPtr + 8` must
+    agree, grow by at most `MAX_PERMITTED_DATA_INCREASE`, and stay within `MAX_ACCOUNT_DATA_LEN`. -/
 def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
     (infos : List CpiAccountInfo) : Bool :=
   infos.all fun info =>
-    if !cpiMetaAllowsWrite origMem inv info || !memEq32 origMem info.ownerPtr inv.progKeyPtr then true
+    if !cpiMetaAllowsWrite origMem inv info then true
+    else if !memEq32 origMem info.ownerPtr inv.progKeyPtr then
+      info.dataLen == memReadU64 origMem (info.lamportsPtr + 8)
     else
       let newInfoLen := memReadU64 propMem (info.infoPtr + 16)
       let newSlotLen := memReadU64 propMem (info.lamportsPtr + 8)
@@ -1514,6 +1593,8 @@ structure SvmState where
   cpiReturnDataHandler : (UInt64 → UInt8) → CpiInvocation → Option (List UInt8 × List UInt8) := fun _ _ => none
   /-- Ghost trace of committed (`rc = 0`) CPI invocations in chronological order. -/
   cpiTrace : List CpiInvocation := []
+  /-- Ghost record of the same calls by value, see `CpiCall`. Nothing executable reads it. -/
+  cpiCalls : List CpiCall := []
   /-- Pluggable `sol_secp256k1_recover` oracle `(hash32, recoveryId, sig64) ↦ Except code pubkey64`,
       returning `64`-byte uncompressed `X || Y` on `.ok` or error code `1/2/3` (`InvalidHash`,
       `InvalidRecoveryId`, `InvalidSignature`) leaving memory untouched. -/
@@ -3563,7 +3644,8 @@ theorem cpiModeOf_with_cpiReturnDataHandler (s : SvmState)
             returnData := nextRetData,
             returnDataProgramId := nextRetProgId,
             cpiBaselineMem := if s.cpiBaselineMem.isSome then some newMem else s.cpiBaselineMem,
-            cpiTrace := s.cpiTrace ++ [inv] }
+            cpiTrace := s.cpiTrace ++ [inv],
+            cpiCalls := s.cpiCalls ++ [cpiCallOf s.mem newMem inv] }
 
 /-- Invalid pointer geometry or an unknown authoritative caller slot rejects before the callee runs. -/
 theorem sysInvokeSignedC_rejects_invalid_account_infos

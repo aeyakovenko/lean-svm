@@ -831,8 +831,68 @@ def pdaPred (auth : SplAuthKind ι α) (x : Query.Inputs ι) (a : α) : Pubkey �
 
 end SplAuthKind
 
+/-- Which token programs a declared call accepts. -/
+inductive TokenPrograms where
+  /-- Only the SPL Token program. -/
+  | classic
+  /-- The SPL Token program or Token-2022. -/
+  | tokenOr2022
+
+namespace TokenPrograms
+
+/-- Whether program `k` is accepted. -/
+def allows : TokenPrograms → Pubkey → Bool
+  | .classic, k => k == splTokenProgId
+  | .tokenOr2022, k => k == splTokenProgId || k == splToken2022ProgId
+
+/-- Fail with `Err.incorrectProgramId` unless `tokProg` is an accepted program. -/
+@[inline] def check (t : TokenPrograms) (tokProg : AccountView) : SolanaM Unit :=
+  match t with
+  | .classic => CPI.checkTokenProg tokProg
+  | .tokenOr2022 => CPI.checkTokenOr2022Prog tokProg
+
+/-- The run-time check decides exactly `allows`, and changes nothing. -/
+theorem check_eq (t : TokenPrograms) (tokProg : AccountView) (s : SvmState) :
+    t.check tokProg s =
+      if t.allows (accKey s tokProg) then .ok () s else .err Err.incorrectProgramId s := by
+  cases t with
+  | classic =>
+    simp only [check, allows, CPI.checkTokenProg, loadU64, rawLoadU64, SolanaM.require,
+      Bind.bind, SolanaM.bind, u64_add_0, accKey, readPubkey, splTokenProgId, beq_iff_eq, Pubkey.mk.injEq,
+      Bool.and_eq_true, and_assoc]
+    split
+    · rfl
+    · rfl
+  | tokenOr2022 =>
+    simp only [check, allows, CPI.checkTokenOr2022Prog, loadU64, rawLoadU64, SolanaM.require,
+      Bind.bind, SolanaM.bind, u64_add_0, accKey, readPubkey, splTokenProgId, splToken2022ProgId, beq_iff_eq,
+      Pubkey.mk.injEq, Bool.and_eq_true, Bool.or_eq_true, and_assoc]
+    split
+    · rfl
+    · rfl
+
+/-- Every declaration accepts the SPL Token program. -/
+theorem allows_token (t : TokenPrograms) : t.allows splTokenProgId = true := by
+  cases t
+  · decide
+  · decide
+
+/-- What a declaration that accepts Token-2022 accepts. -/
+theorem allows_either {t : TokenPrograms} (t22 : t.allows splToken2022ProgId = true) {k : Pubkey}
+    (key : k = splTokenProgId ∨ k = splToken2022ProgId) : t.allows k = true := by
+  rcases key with rfl | rfl
+  · exact t.allows_token
+  · exact t22
+
+theorem allows_classic {k : Pubkey} : allows .classic k = true ↔ k = splTokenProgId := beq_iff_eq
+
+end TokenPrograms
+
 /-- Declarative specification of an SPL Token / Token-2022 `TransferChecked` CPI call
-    for use as `VerifiedCpiHandler2.after` via `splAfter` (no raw `SolanaM` boilerplate). -/
+    for use as `VerifiedCpiHandler2.after` via `splAfter` (no raw `SolanaM` boilerplate).
+    `programs` says which program the call accepts in slot `tokProg`. Any other program is rejected
+    before the call. The default accepts SPL Token and Token-2022, but the model moves exactly `amount`,
+    as SPL Token does. A Token-2022 mint with a transfer fee can deliver less to `dst`. -/
 structure SplTransferCall (ι α β : Type) where
   tokProg  : ι
   src      : ι
@@ -841,6 +901,9 @@ structure SplTransferCall (ι α β : Type) where
   auth     : SplAuthKind ι α
   amount   : α → β → UInt64
   decimals : α → UInt8
+  /-- Which token programs the call accepts. With Token-2022 nothing is promised about a successful instruction, not
+      even balances (`SplTransferCall.transferred`): a promise about amounts must require `programs := .classic`. -/
+  programs : TokenPrograms := .tokenOr2022
 
 namespace SplTransferCall
 variable {ι α β : Type} (spl : SplTransferCall ι α β)
@@ -848,8 +911,8 @@ variable {ι α β : Type} (spl : SplTransferCall ι α β)
 /-- Authority account index of the transfer. -/
 @[inline] def authAcct : ι := spl.auth.acct
 
-/-- Execute the declarative `TransferChecked` CPI (user-signed or 3-seed PDA-signed). -/
-@[inline] def run (a : α) (b : β) (p : Query.Cursor ι) : SolanaM Unit :=
+/-- The CPI alone, without the check of the token program. Only `run` should call it. -/
+@[inline] def send (a : α) (b : β) (p : Query.Cursor ι) : SolanaM Unit :=
   match spl.auth with
   | .signer auth =>
     CPI.tokenTransferChecked (p.slot spl.tokProg) (p.slot spl.src) (p.slot spl.mint) (p.slot spl.dst)
@@ -858,13 +921,82 @@ variable {ι α β : Type} (spl : SplTransferCall ι α β)
     CPI.tokenTransferCheckedSigned (p.slot spl.tokProg) (p.slot spl.src) (p.slot spl.mint) (p.slot spl.dst)
       (p.slot auth) (spl.amount a b) (spl.decimals a) tag (AccountView.keyPtr (p.slot seedAcct)) (bump a)
 
+/-- Execute the declarative `TransferChecked` CPI (user-signed or 3-seed PDA-signed). The token program is
+    checked first, so no other program is called or receives a signature. -/
+@[inline] def run (a : α) (b : β) (p : Query.Cursor ι) : SolanaM Unit := do
+  spl.programs.check (p.slot spl.tokProg)
+  spl.send a b p
+
+theorem run_eq (a : α) (b : β) (p : Query.Cursor ι) (s : SvmState) :
+    spl.run a b p s = if spl.programs.allows (accKey s (p.slot spl.tokProg)) then spl.send a b p s
+      else .err Err.incorrectProgramId s := by
+  cases h : spl.programs.allows (accKey s (p.slot spl.tokProg)) with
+  | true => simp only [run, Bind.bind, SolanaM.bind, TokenPrograms.check_eq, h, ite_true]
+  | false => simp only [run, Bind.bind, SolanaM.bind, TokenPrograms.check_eq, h, Bool.false_eq_true, ite_false]
+
+/-- A successful run called an accepted program. -/
+theorem run_ok_iff {a : α} {b : β} {p : Query.Cursor ι} {s t : SvmState} :
+    spl.run a b p s = .ok () t ↔
+      spl.programs.allows (accKey s (p.slot spl.tokProg)) = true ∧ spl.send a b p s = .ok () t := by
+  rw [run_eq]
+  split
+  · next h => simp only [h, true_and]
+  · next h => simp only [h, false_and, reduceCtorEq]
+
+/-- Any other program: the run fails in the state it started in, so nothing was called or signed. -/
+theorem run_other_program {a : α} {b : β} {p : Query.Cursor ι} {s : SvmState}
+    (other : spl.programs.allows (accKey s (p.slot spl.tokProg)) = false) :
+    spl.run a b p s = .err Err.incorrectProgramId s := by
+  rw [run_eq, other]
+  rfl
+
+/-- With the SPL Token program in the slot, the check always passes. -/
+theorem run_token {a : α} {b : β} {p : Query.Cursor ι} {s : SvmState}
+    (key : accKey s (p.slot spl.tokProg) = splTokenProgId) : spl.run a b p s = spl.send a b p s := by
+  rw [run_eq, key, TokenPrograms.allows_token]
+  rfl
+
 /-- Drop-in `VerifiedCpiHandler2.after` continuation executing `spl.run`. -/
 @[inline] def after : α → UInt64 → β → Query.Cursor ι → SolanaM Unit :=
   fun a _ b p => spl.run a b p
 
-/-- Functional `HandlerContract` model for the SPL transfer against intermediate database `db`. -/
+/-- Functional `HandlerContract` model for the SPL transfer against intermediate database `db`.
+    Like the run, it is enabled only for an accepted token program. -/
 def contract (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β) : Contract :=
-  Contract.splTransfer db (x.key spl.src) (x.key spl.dst) (spl.amount a b)
+  guardContract (spl.programs.allows (x.key spl.tokProg))
+    (Contract.splTransfer db (x.key spl.src) (x.key spl.dst) (spl.amount a b))
+
+/-- For an accepted program, the model is the plain transfer contract. -/
+theorem contract_enabled_of {db db' : AccountDb} {x : Query.Inputs ι} {a : α} {b : β}
+    {pda : Pubkey → Pubkey → Prop} {s : Scope} (allowed : spl.programs.allows (x.key spl.tokProg) = true) :
+    (spl.contract db x a b).Enabled pda s db' ↔
+      (Contract.splTransfer db (x.key spl.src) (x.key spl.dst) (spl.amount a b)).Enabled pda s db' :=
+  ⟨fun h => h.2, fun h => ⟨allowed, h⟩⟩
+
+theorem contract_enabled_token {db db' : AccountDb} {x : Query.Inputs ι} {a : α} {b : β}
+    {pda : Pubkey → Pubkey → Prop} {s : Scope} (key : x.key spl.tokProg = splTokenProgId) :
+    (spl.contract db x a b).Enabled pda s db' ↔
+      (Contract.splTransfer db (x.key spl.src) (x.key spl.dst) (spl.amount a b)).Enabled pda s db' :=
+  spl.contract_enabled_of (key ▸ spl.programs.allows_token)
+
+/-- The check writes nothing: an account written back as the transfer model says is written back as
+    `contract` says. -/
+theorem contract_writeback {c : Chain} {s child : Scope} {before : Contract} {mid post : SvmState}
+    {db : AccountDb} {x : Query.Inputs ι} {a : α} {b : β}
+    (h : Query.CpiUpdate2.CpiWriteback c s child before
+      (Contract.splTransfer db (x.key spl.src) (x.key spl.dst) (spl.amount a b)) mid post) :
+    Query.CpiUpdate2.CpiWriteback c s child before (spl.contract db x a b) mid post := h
+
+/-- The model accepts only an allowed program. -/
+theorem allowed_of_contract {db db' : AccountDb} {x : Query.Inputs ι} {a : α} {b : β}
+    {pda : Pubkey → Pubkey → Prop} {s : Scope} (h : (spl.contract db x a b).Enabled pda s db') :
+    spl.programs.allows (x.key spl.tokProg) = true := h.1
+
+/-- The model rejects every program that the run rejects. -/
+theorem contract_other_program {db db' : AccountDb} {x : Query.Inputs ι} {a : α} {b : β}
+    {pda : Pubkey → Pubkey → Prop} {s : Scope} (other : spl.programs.allows (x.key spl.tokProg) = false) :
+    ¬ (spl.contract db x a b).Enabled pda s db' := by
+  exact fun h => Bool.noConfusion (other.symm.trans (spl.allowed_of_contract h))
 
 /-- Canonical 4-account SPL `TransferChecked` child `Scope`: `[src(W), mint(R), dst(W), auth(S)]`
     invoked on `x.key spl.tokProg`. -/
@@ -878,7 +1010,7 @@ def childScope (x : Query.Inputs ι) : Scope where
 theorem contract_foreign (db : AccountDb) (x : Query.Inputs ι) (a : α) (b : β)
     {owner : Pubkey} (hNe : x.key spl.tokProg ≠ owner) :
     (spl.contract db x a b).Foreign owner (spl.childScope x).program :=
-  Contract.splTransfer_foreign (x.key spl.src) (x.key spl.dst) (spl.amount a b) hNe
+  guardContract_foreign _ _ hNe (Contract.splTransfer_foreign (x.key spl.src) (x.key spl.dst) (spl.amount a b) hNe)
 
 theorem childScope_grants_iff (x : Query.Inputs ι) (parent : Scope) (pda : Pubkey → Pubkey → Prop) :
     parent.grants (spl.childScope x) pda ↔
@@ -1014,6 +1146,21 @@ private theorem seedKeyPtr_props {c : Chain} {ms : List TxAccMeta} {sg : List Pu
   have hHdrInfo := b.slot_hdr_info_of_unchanged hnd hHdr
   exact ⟨by omega, by omega, hHdrInfo.1⟩
 
+/-- Data writes to dirty slots do not change the key in a slot's header. -/
+theorem slotKey_mid {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+    {n : Nat} {b : TxSlotBundle c ms sg ix pid n} {dirty : List (Fin n)} {i : Fin n} (hnd : b.nonDup i = true)
+    {mid : SvmState} (pre : MemStackOr b.sPre mid (dirtyData b dirty)) : accKey mid (b.slotPtr i.val) = b.key i :=
+  (seedKeyPtr_props hnd pre).2.2
+
+/-- `run_token` on the slots of a transaction, after data writes to dirty slots. -/
+theorem _root_.LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.run_slots {ι α β : Type}
+    (spl : SplTransferCall ι α β) {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray}
+    {pid : Pubkey} {b : TxSlotBundle c ms sg ix pid ms.length} {idx : ι → Fin ms.length}
+    {dirty : List (Fin ms.length)} {mid : SvmState} {v : α} {res : β} (hnd : b.nonDup (idx spl.tokProg) = true)
+    (pre : MemStackOr b.sPre mid (dirtyData b dirty)) (key : b.key (idx spl.tokProg) = splTokenProgId) :
+    spl.run v res (Query.slotCursor b idx) mid = spl.send v res (Query.slotCursor b idx) mid :=
+  spl.run_token (p := Query.slotCursor b idx) ((slotKey_mid hnd pre).trans key)
+
 section SplPrefix
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey} {n : Nat}
   {len : UInt64} {α β : Type} (h : VerifiedCpiHandler2 (Fin n) len α β)
@@ -1090,13 +1237,14 @@ theorem spl_after_post (spl : SplTransferCall (Fin n) α β)
   let x := pIn hLen
   let slots := spl.transferSlots b hLen hNd hNeSD hTokKey
   have hPreB : MemStackOr b.sPre mid (dirtyData b dirty) := fun z hz => (hPrefix z hz).trans (congrFun hMem z)
+  have hRun := (spl.run_slots (idx := prefixIndex n hLen) (hNd spl.tokProg) hPreB hTokKey).symm.trans hRun
   cases hAuth : spl.auth with
   | signer auth =>
     rw [hAuth] at hSpLo
     have hRes := TxCommitFrame.splTransfer_of_memStackOr slots hPol hHand hPriv hMem hPrefix
       (MemStackOr.refl post _) hwDirty hAbsent hDirtyLive hLive hSrcLam hDstLam hCleanSrc hCleanDst
       hSpLo hSpHi
-      (by simpa [SplTransferCall.run, hAuth, slots, SplTransferCall.transferSlots, SplTransferCall.authAcct,
+      (by simpa [SplTransferCall.send, hAuth, slots, SplTransferCall.transferSlots, SplTransferCall.authAcct,
         SplAuthKind.acct, Query.slotCursor] using hRun)
     exact ⟨hRes.1, by simpa [SplAuthKind.AuthOk, hAuth, x, Query.inputs, slots,
       SplTransferCall.transferSlots, SplTransferCall.authAcct, SplAuthKind.acct,
@@ -1107,7 +1255,7 @@ theorem spl_after_post (spl : SplTransferCall (Fin n) α β)
     have hRes := TxCommitFrame.splTransferSigned_of_memStackOr slots hPol hHand hPriv hMem hPrefix
       (MemStackOr.refl post _) hwDirty hAbsent hDirtyLive hLive hSrcLam hDstLam hCleanSrc hCleanDst
       hSpLo hSpHi hSeedLo hSeedNW
-      (by simpa [SplTransferCall.run, hAuth, slots, SplTransferCall.transferSlots, SplTransferCall.authAcct,
+      (by simpa [SplTransferCall.send, hAuth, slots, SplTransferCall.transferSlots, SplTransferCall.authAcct,
         SplAuthKind.acct, Query.slotCursor] using hRun)
     refine ⟨hRes.1, fun hNotMem => ?_⟩
     have hDer := hRes.2 (by
@@ -1187,6 +1335,56 @@ theorem backward_spl_ok_prefix (spl : SplTransferCall (Fin n) α β) (hAfter : h
         hwDirty hAbsent hDirtyLive hLive hSrcLam hDstLam
         (prefixIndex_not_mem_pair hCleanSrc₁ hCleanSrc₂)
         (prefixIndex_not_mem_pair hCleanDst₁ hCleanDst₂) hRest
+
+/-- If the handler succeeded, the token program is one that the declaration accepts. -/
+theorem spl_program_of_ok_prefix (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = splAfter spl)
+    (safe : h.toCpiUpdate2.Safe) (bound : h.toCpiUpdate2.Bounded)
+    (b : TxSlotBundle c ms sg ix pid ms.length) {st : SvmState} (hMem : st.mem = b.sPre.mem) (dupErr : UInt64)
+    (hLen : n ≤ ms.length) (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true)
+    {clock : SolanaM UInt64} {slot : UInt64} {w post : SvmState}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (hOk : h.entry clock dupErr ACC_MEM_LO st = .ok () post) :
+    spl.programs.allows (b.key (prefixIndex n hLen spl.tokProg)) = true := by
+  let x := pIn hLen
+  obtain ⟨hIx, hSat, hDist, hRest⟩ := h.backward_ok_prefix bound b hMem dupErr hLen hNd time.run hOk
+  cases hR : h.read.eval (pIn hLen) with
+  | error _ =>
+    rw [hR] at hRest
+    exact False.elim hRest
+  | ok a =>
+    rw [hR] at hRest
+    dsimp only at hRest
+    cases hC : (h.compute a slot).eval with
+    | error _ =>
+      rw [hC] at hRest
+      exact False.elim hRest
+    | ok bVal =>
+      rw [hC] at hRest
+      dsimp only at hRest
+      have hEv : h.toCpiUpdate2.eval x slot =
+          .ok (a, bVal, (h.fields₁ a slot bVal).words, (h.fields₂ a slot bVal).words) :=
+        (h.toCpiUpdate2.eval_ok x slot a bVal _ _).mpr
+          ⟨hIx, (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mpr ⟨hSat, hDist, hR⟩,
+            hC, rfl, rfl⟩
+      obtain ⟨_, _, _, hFit₁, _, _, hFit₂⟩ := safe x slot a bVal _ _ hEv
+      have hPrefix := (h.midState_memStackOr hNd time.mem hFit₁ hFit₂).1
+      rw [hAfter] at hRest
+      have key := slotKey_mid (hNd spl.tokProg)
+        (show MemStackOr b.sPre _ _ from fun z hz => (hPrefix z hz).trans (congrFun hMem z))
+      exact key ▸ (spl.run_ok_iff.mp hRest).1
+
+/-- If the declaration accepts only SPL Token and the handler succeeded, SPL Token was called. This gives
+    the `hTokKey` argument of `backward_spl_ok_prefix`. -/
+theorem spl_token_of_ok_prefix (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = splAfter spl)
+    (classic : spl.programs = .classic) (safe : h.toCpiUpdate2.Safe) (bound : h.toCpiUpdate2.Bounded)
+    (b : TxSlotBundle c ms sg ix pid ms.length) {st : SvmState} (hMem : st.mem = b.sPre.mem) (dupErr : UInt64)
+    (hLen : n ≤ ms.length) (hNd : ∀ j : Fin n, b.nonDup (prefixIndex n hLen j) = true)
+    {clock : SolanaM UInt64} {slot : UInt64} {w post : SvmState}
+    (time : TxExecState (fun _ => False) clock st slot w)
+    (hOk : h.entry clock dupErr ACC_MEM_LO st = .ok () post) :
+    b.key (prefixIndex n hLen spl.tokProg) = splTokenProgId :=
+  TokenPrograms.allows_classic.mp
+    (classic ▸ h.spl_program_of_ok_prefix spl hAfter safe bound b hMem dupErr hLen hNd time hOk)
 
 /-- Automatic `AfterReq` proof for a `VerifiedCpiHandler2` whose `after` is `splAfter spl`:
     proves both `Scope.grants` and `(spl.contract ...).Enabled` directly from `CpiPolicyAgave`. -/
@@ -1290,8 +1488,7 @@ theorem spl_after_req (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = 
     refine ⟨(spl.childScope_grants_iff x ⟨pid, ms, sg⟩ pda).mpr ⟨hWrSrc, hWrDst, hAuth⟩, ?_⟩
     unfold splBody ofExcept
     rw [hEv]
-    dsimp only [SplTransferCall.contract]
-    rw [Contract.splTransfer_enabled, hMidSrc, hMidDst]
+    rw [spl.contract_enabled_token hTokKey, Contract.splTransfer_enabled, hMidSrc, hMidDst]
     refine ⟨hKeyNe hNeSD, UInt64.le_iff_toNat_le.mpr hBalLe, hNoOv, ?_, ?_, by omega, ?_, ?_, by omega⟩
     · simp [SplTransferCall.childScope, metaIsWritable]
     · exact (hSrcOwn.symm.trans hOwnS).trans hTokKey.symm
@@ -1299,6 +1496,7 @@ theorem spl_after_req (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = 
     · exact (hDstOwn.symm.trans hOwnD).trans hTokKey.symm
   rw [hAfter] at hRun
   change spl.run v res (pCur S.slots hLen) mid = .ok () t at hRun
+  have hRun := (spl.run_slots (idx := prefixIndex n hLen) (hNd spl.tokProg) hPreB hTokKey).symm.trans hRun
   cases hAuth : spl.auth with
   | signer auth =>
     rw [hAuth] at hSpLo
@@ -1308,7 +1506,8 @@ theorem spl_after_req (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = 
         (hS.symm ▸ hSpLo) (hS.symm ▸ hSpHi)
         hTokLo hTokNW hTokKeyMid
         hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hKeySD hDisjSD
-        (by simpa [SplTransferCall.run, hAuth, SplTransferCall.authAcct, SplAuthKind.acct, Query.slotCursor] using hRun)
+        (by simpa [SplTransferCall.send, hAuth, SplTransferCall.authAcct, SplAuthKind.acct,
+          Query.slotCursor] using hRun)
     rcases hSig with ⟨a, hMem, hKeyEq, hSigA⟩
     rw [TxCommitFrame.transfer_slot_key_eq_authority slots hPreB (a := a)
       (by simpa [slots, SplTransferCall.transferSlots, SplTransferCall.authAcct, SplAuthKind.acct, hAuth] using hMem)
@@ -1327,7 +1526,8 @@ theorem spl_after_req (spl : SplTransferCall (Fin n) α β) (hAfter : h.after = 
         (hS.symm ▸ hSpLo) (hS.symm ▸ hSpHi)
         hTokLo hTokNW hTokKeyMid
         hSrcLo hSrcNW hDstLo hDstNW hMintLo hMintNW hAuthLo hAuthNW hSeedLo hSeedNW hKeySD hDisjSD
-        (by simpa [SplTransferCall.run, hAuth, SplTransferCall.authAcct, SplAuthKind.acct, Query.slotCursor] using hRun)
+        (by simpa [SplTransferCall.send, hAuth, SplTransferCall.authAcct, SplAuthKind.acct,
+          Query.slotCursor] using hRun)
     have hAuthOr : x.key spl.authAcct ∈ sg ∨ pda pid (x.key spl.authAcct) := by
       by_cases hMem : x.key spl.authAcct ∈ sg
       · exact Or.inl hMem
