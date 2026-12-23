@@ -13,6 +13,11 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler 
 
 variable {n : Nat} {len : UInt64} {la lr : Nat} {α γ δ ρ : Type} {w : Walk n len la lr α γ δ ρ}
 
+theorem writeWords_calls (p : Ptr) : ∀ (fs : Contract.Words) (s : SvmState),
+    (Contract.writeWords p s fs).cpiCalls = s.cpiCalls
+  | [], _ => rfl
+  | f :: rest, s => (writeWords_calls p rest (s.writeU64 (p + f.1) f.2)).trans rfl
+
 theorem then_runs {α β : Type} {m : SolanaM α} {f : α → SolanaM β} {s s' : SvmState} {a : α} {b : β} {t : SvmState}
     (h : m s = .ok a s') (rest : f a s' = .ok b t) : (m >>= f) s = .ok b t :=
   (bind_ok h).trans rest
@@ -184,7 +189,7 @@ theorem lookBody_runs (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailE
       Entry w x e u acc head pidPtr T slot)
     (small : e.acct.data.size < 2 ^ 64) (checked : w.admit x e = .ok ()) (rises : last.toNat < (w.idOf e).toNat)
     (looked : w.lookOne T S e = .ok S') :
-    ∃ post, lookBody w acc (head + w.table.first) run t = .ok () post := by
+    ∃ post, lookBody w acc (head + w.table.first) run t = .ok () post ∧ post.cpiCalls = t.cpiCalls := by
   obtain ⟨-, -, least, accIdFits, refFits, few⟩ := wf.passed
   obtain ⟨-, -, tagFits⟩ := wf.unchecked
   have keep := facts t fun _ _ => rfl
@@ -193,7 +198,8 @@ theorem lookBody_runs (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {e : TrailE
   have sizeNat : (UInt64.ofNat e.acct.data.size).toNat = e.acct.data.size := UInt64.toNat_ofNat_of_lt' small
   have size := ok.size
   unfold lookBody
-  refine ⟨Contract.writeWords run (t.writeU64 (run + 32) (w.idOf e)) (stateWords S'), ?_⟩
+  refine ⟨Contract.writeWords run (t.writeU64 (run + 32) (w.idOf e)) (stateWords S'), ?_,
+    (writeWords_calls ..).trans rfl⟩
   refine then_runs (s' := t) (a := ()) (by rw [keep.marker, ok.full]; rfl) ?_
   refine then_runs (s' := t) (a := pidPtr) (by rw [(TxForward.fwd_loadU64 run 48 t).run, blk.pid]) ?_
   refine then_runs (checkPassed_runs reads keep.pid w.passed ok.lamports ok.writable ok.owner ok.least ok.exact_
@@ -253,7 +259,8 @@ theorem writeBody_runs (wf : w.WellFormed) {c : Chain} {ms : List TxAccMeta} {sg
     (data : D j = e.acct.data) (size : la ≤ e.acct.data.size) (table : D h = g.table)
     (inside : w.table.first.toNat + w.table.count.toNat * w.table.size.toNat ≤ (D h).size)
     (stepped : w.writeStep g e = .ok g') :
-    ∃ post, writeBody w (b.slotPtr j) (b.dataPtr h + w.table.first) run s = .ok () post := by
+    ∃ post, writeBody w (b.slotPtr j) (b.dataPtr h + w.table.first) run s = .ok () post ∧
+      post.cpiCalls = s.cpiCalls := by
   have window := mem.window full
   have records : Records w s (b.dataPtr h) (D h) := ⟨mem.window tableFull, inside⟩
   obtain ⟨-, -, -, accIdFits, -, -⟩ := wf.passed
@@ -302,13 +309,24 @@ theorem writeBody_runs (wf : w.WellFormed) {c : Chain} {ms : List TxAccMeta} {sg
         (w.step.accWords v).emit (AccountView.dataPtr (b.slotPtr j)) (pure ())
         (w.step.recWords v).emit (b.dataPtr h + UInt64.ofNat (w.recAt k)) (pure ())
         if w.step.clear v then zeroWords (b.dataPtr h + UInt64.ofNat (w.recAt k)) 0 (w.table.size >>> 3)
-        saveState run (w.step.next v)) s = .ok () post := by
-    refine Exists.imp (fun _ done => then_runs (emit_run ..) (then_runs (emit_run ..) done)) ?_
-    cases w.step.clear v
-    · exact ⟨_, saveState_run ..⟩
-    · exact ⟨_, then_runs (zeroWords_run ..) (saveState_run ..)⟩
-  obtain ⟨post, written⟩ := written
-  refine ⟨post, ?_⟩
+        saveState run (w.step.next v)) s = .ok () post ∧ post.cpiCalls = s.cpiCalls := by
+    have rest : ∀ u : SvmState, ∃ post,
+        (if w.step.clear v = true then zeroWords (b.dataPtr h + UInt64.ofNat (w.recAt k)) 0 (w.table.size >>> 3) >>=
+          fun _ => saveState run (w.step.next v) else saveState run (w.step.next v)) u = .ok () post ∧
+        post.cpiCalls = u.cpiCalls := by
+      intro u
+      cases w.step.clear v
+      · exact ⟨_, saveState_run .., writeWords_calls ..⟩
+      · exact ⟨_, then_runs (zeroWords_run ..) (saveState_run ..),
+          (writeWords_calls ..).trans (writeWords_calls ..)⟩
+    obtain ⟨post, done, calls⟩ := rest (Contract.writeWords (b.dataPtr h + UInt64.ofNat (w.recAt k))
+      (Contract.writeWords (AccountView.dataPtr (b.slotPtr j)) s (w.step.accWords v).words) (w.step.recWords v).words)
+    refine ⟨post, then_runs (emit_run ..) (then_runs (emit_run ..) ?_),
+      calls.trans ((writeWords_calls ..).trans (writeWords_calls ..))⟩
+    refine Eq.trans ?_ done
+    split <;> rfl
+  obtain ⟨post, written, calls⟩ := written
+  refine ⟨post, ?_, calls⟩
   unfold writeBody
   refine then_runs marked ?_
   refine then_runs (s' := s) (a := w.idOf e) ?_ ?_
@@ -338,13 +356,14 @@ theorem lookLoop_runs (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {es : List 
       (∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → t.mem a = t0.mem a) →
       (∀ e ∈ es.drop k, w.admit x e = .ok ()) → Rise w last (es.drop k) →
       (es.drop k).foldlM (w.lookOne T) S = .ok S' →
-      ∃ post, lookLoop w (ptr k) (head + w.table.first) run count i t = .ok () post := by
+      ∃ post, lookLoop w (ptr k) (head + w.table.first) run count i t = .ok () post ∧
+        post.cpiCalls = t.cpiCalls := by
   intro m
   induction m with
   | zero =>
     intro k i last S S' t hm hi hk _ _ _ _ _
     have done : i ≥ count := UInt64.le_iff_toNat_le.mpr (by omega)
-    exact ⟨t, by rw [lookLoop, dite_eq_left done]; rfl⟩
+    exact ⟨t, by rw [lookLoop, dite_eq_left done]; rfl, rfl⟩
   | succ m ih =>
     intro k i last S S' t hm hi hk blk same admits rise folded
     have lt : k < es.length := by omega
@@ -363,7 +382,7 @@ theorem lookLoop_runs (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {es : List 
       have facts_ : ∀ u : SvmState, (∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → u.mem a = t.mem a) →
           Entry w x es[k] u (ptr k) head pidPtr T slot :=
         fun u keep => (facts k lt u fun a ha => (keep a ha).trans (same a ha)).1
-      obtain ⟨t1, body⟩ := lookBody_runs wf on blk facts_ (small _ (List.getElem_mem lt))
+      obtain ⟨t1, body, calls1⟩ := lookBody_runs wf on blk facts_ (small _ (List.getElem_mem lt))
         (admits _ (List.mem_cons_self ..)) (rise.1 _ (List.mem_cons_self ..)) looked
       obtain ⟨-, -, S1', looked', blk1, same1⟩ := lookBody_ok wf on blk facts_ (small _ (List.getElem_mem lt)) body
       rw [looked] at looked'
@@ -372,10 +391,10 @@ theorem lookLoop_runs (wf : w.WellFormed) {x : Query.Inputs (Fin n)} {es : List 
         fun a ha => (same1 a ha).trans (same a ha)
       have pairs := rise.2
       rw [List.map_cons, List.pairwise_cons] at pairs
-      obtain ⟨post, rest⟩ := ih (k + 1) (i + 1) (w.idOf es[k]) S1 S' t1 (by omega) step (by omega) blk1 same'
+      obtain ⟨post, rest, calls⟩ := ih (k + 1) (i + 1) (w.idOf es[k]) S1 S' t1 (by omega) step (by omega) blk1 same'
         (fun e m => admits e (List.mem_cons_of_mem _ m))
         ⟨fun e m => pairs.1 _ (List.mem_map.mpr ⟨e, m, rfl⟩), pairs.2⟩ folded
-      refine ⟨post, ?_⟩
+      refine ⟨post, ?_, calls.trans calls1⟩
       rw [lookLoop, dite_eq_right more]
       exact then_runs body (then_runs (facts k lt t1 same').2 rest)
 
@@ -395,13 +414,14 @@ theorem writeLoop_runs {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix 
       (∀ (p : Nat), k ≤ p → ∀ lt : p < es.length, D (index p) = es[p].acct.data) →
       ∀ cur : Ptr, (k < es.length → cur = b.slotPtr (index k).val) →
       (es.drop k).foldlM w.writeStep g = .ok g' →
-      ∃ post, writeLoop w cur (b.dataPtr h + w.table.first) run count i s = .ok () post := by
+      ∃ post, writeLoop w cur (b.dataPtr h + w.table.first) run count i s = .ok () post ∧
+        post.cpiCalls = s.cpiCalls := by
   intro m
   induction m with
   | zero =>
     intro k i last g g' D s hm hi hk _ _ _ _ cur _ _
     have done : i ≥ count := UInt64.le_iff_toNat_le.mpr (by omega)
-    exact ⟨s, by rw [writeLoop, dite_eq_left done]; rfl⟩
+    exact ⟨s, by rw [writeLoop, dite_eq_left done]; rfl, rfl⟩
   | succ m ih =>
     intro k i last g g' D s hm hi hk blk mem table unwritten cur at_ folded
     have lt : k < es.length := by omega
@@ -419,7 +439,7 @@ theorem writeLoop_runs {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix 
       have sizeIn : w.table.first.toNat + w.table.count.toNat * w.table.size.toNat ≤ (D h).size := by
         rw [mem.size]
         exact inside
-      obtain ⟨s1, body⟩ := writeBody_runs wf blk mem (full k lt) tableFull (key k lt)
+      obtain ⟨s1, body, calls1⟩ := writeBody_runs wf blk mem (full k lt) tableFull (key k lt)
         (unwritten k (Nat.le_refl _) lt) (size _ (List.getElem_mem lt)) table sizeIn stepped
       obtain ⟨g1', av, rv, stepped', -, -, -, -, -, mem1, blk1⟩ :=
         writeBody_ok wf on few blk mem (full k lt) tableFull (apart k lt) (key k lt)
@@ -429,14 +449,14 @@ theorem writeLoop_runs {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix 
       have later (p : Nat) (le : k + 1 ≤ p) (lp : p < es.length) : index p ≠ index k := fun eq => by
         have := distinct p k lp lt eq
         omega
-      obtain ⟨post, rest⟩ := ih (k + 1) (i + 1) last g1 g' _ s1 (by omega) next_i (by omega) blk1 mem1 (by simp)
+      obtain ⟨post, rest, calls⟩ := ih (k + 1) (i + 1) last g1 g' _ s1 (by omega) next_i (by omega) blk1 mem1 (by simp)
         (fun p le lp => by
           simp only [apart p lp, later p le lp, ↓reduceIte]
           exact unwritten p (by omega) lp) _ (fun lk => by
           rcases step_ k lt with adj | last_
           · rw [adj]
           · omega) folded
-      refine ⟨post, ?_⟩
+      refine ⟨post, ?_, calls.trans calls1⟩
       rw [writeLoop, dite_eq_right more, at_ lt]
       exact then_runs body (then_runs (mem1.next (full k lt)) rest)
 
