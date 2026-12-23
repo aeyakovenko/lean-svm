@@ -85,7 +85,8 @@ theorem Block.save {s : SvmState} {run : Ptr} {st : State} {last pidPtr : UInt64
   have e32 : (32 : UInt64) = UInt64.ofNat 32 := rfl
   have e48 : (48 : UInt64) = UInt64.ofNat 48 := rfl
   have keep (q : Nat) (lo : 32 ≤ q) (hi : q ≤ 112) :
-      (Contract.writeWords run s (stateWords new)).readU64 (run + UInt64.ofNat q) = s.readU64 (run + UInt64.ofNat q) := by
+      (Contract.writeWords run s (stateWords new)).readU64 (run + UInt64.ofNat q)
+          = s.readU64 (run + UInt64.ofNat q) := by
     simp only [stateWords, Contract.writeWords, z, e8, e16, e24]
     rw [on.other _ _ (by omega) hi (by omega), on.other _ _ (by omega) hi (by omega),
       on.other _ _ (by omega) hi (by omega), on.other _ _ (by omega) hi (by omega)]
@@ -209,7 +210,8 @@ theorem checkRefs_ok {data run : Ptr} {s post : SvmState} (slot : Fin n → Ptr)
 
 theorem checkPassed_ok {acc pidPtr : Ptr} {s post : SvmState} {e : TrailEntry} (reads : ReadsAs s acc e)
     {program : Pubkey} (pid : readPubkey s pidPtr = program) (spec : AccountSpec (Option (Fin n)))
-    (small : e.acct.data.size < 2 ^ 64) (tagFits : ∀ off v, spec.tag = some (off, v) → off.toNat + 4 ≤ spec.minSize.toNat)
+    (small : e.acct.data.size < 2 ^ 64)
+        (tagFits : ∀ off v, spec.tag = some (off, v) → off.toNat + 4 ≤ spec.minSize.toNat)
     (run : checkPassed spec acc pidPtr s = .ok () post) :
     post = s ∧ e.acct.lamports ≠ 0 ∧ e.writable = true ∧ e.acct.owner = program ∧
       spec.minSize ≤ UInt64.ofNat e.acct.data.size ∧

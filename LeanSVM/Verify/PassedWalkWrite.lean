@@ -151,7 +151,8 @@ theorem writeBody_ok (wf : w.WellFormed) {e : TrailEntry} {g : Walk.Done} {post 
       exact fitRv)
     simp only [other.symm, ↓reduceIte] at written2
     -- the record words and, if the record is cleared, the zeros, as one list of words of the table account
-    have rest : (if w.step.clear v = true then zeroWords (b.dataPtr h + UInt64.ofNat (w.recAt k)) 0 (w.table.size >>> 3) >>=
+    have rest : (if w.step.clear v = true then zeroWords (b.dataPtr h + UInt64.ofNat (w.recAt k)) 0
+        (w.table.size >>> 3) >>=
           fun _ => saveState run (w.step.next v) else saveState run (w.step.next v))
         (Contract.writeWords (b.dataPtr h + UInt64.ofNat (w.recAt k))
           (Contract.writeWords (b.dataPtr j) s (w.step.accWords v).words) (w.step.recWords v).words) =

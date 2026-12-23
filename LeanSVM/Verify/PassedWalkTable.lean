@@ -14,7 +14,8 @@ structure Window (s : SvmState) (p : Ptr) (T : ByteArray) : Prop where
 namespace Window
 variable {s : SvmState} {p : Ptr} {T : ByteArray}
 
-theorem byte (h : Window s p T) (off : Nat) (lt : off < T.size) : s.mem (p + UInt64.ofNat off) = byteArrayRead T off := by
+theorem byte (h : Window s p T) (off : Nat) (lt : off < T.size)
+    : s.mem (p + UInt64.ofNat off) = byteArrayRead T off := by
   conv => rhs; rw [← h.held]
   rw [byteArrayRead_readByteArray _ _ _ _ lt]
 
@@ -57,7 +58,8 @@ theorem layout_unpack (size used idOff : UInt64) (a : size.toNat < 65536) (b : u
     (c : idOff.toNat < 65536) :
     layout size used idOff &&& 0xFFFF = size ∧ (layout size used idOff >>> 16) &&& 0xFFFF = used ∧
       layout size used idOff >>> 32 = idOff := by
-  have shifted : ∀ (x : UInt64) (k : UInt64), x.toNat < 65536 → k.toNat ≤ 32 → (x <<< k).toNat = x.toNat * 2 ^ k.toNat := by
+  have shifted : ∀ (x : UInt64) (k : UInt64), x.toNat < 65536 → k.toNat ≤ 32 →
+      (x <<< k).toNat = x.toNat * 2 ^ k.toNat := by
     intro x k hx hk
     rw [UInt64.toNat_shiftLeft, Nat.mod_eq_of_lt (show k.toNat < 64 by omega), Nat.shiftLeft_eq]
     refine Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le (Nat.mul_lt_mul_of_pos_right hx (Nat.two_pow_pos _)) ?_)
@@ -283,7 +285,8 @@ theorem zeroWords_run (p : Ptr) (words : UInt64) (s : SvmState) :
     zeroWords p 0 words s = .ok () (Contract.writeWords p s
       ((List.range words.toNat).map fun k => (UInt64.ofNat (8 * k), 0))) := by
   have all : ∀ (k : Nat) (i : UInt64) (s : SvmState), words.toNat - i.toNat = k → zeroWords p i words s =
-      .ok () (Contract.writeWords p s (((List.range words.toNat).drop i.toNat).map fun k => (UInt64.ofNat (8 * k), 0))) := by
+      .ok () (Contract.writeWords p s
+          (((List.range words.toNat).drop i.toNat).map fun k => (UInt64.ofNat (8 * k), 0))) := by
     intro k
     induction k with
     | zero =>
@@ -301,7 +304,8 @@ theorem zeroWords_run (p : Ptr) (words : UInt64) (s : SvmState) :
         rw [UInt64.ofNat_mul, UInt64.ofNat_toNat, UInt64.mul_comm]
         rfl
       rw [zeroWords, dite_eq_right more, drop_range lt, List.map_cons, Contract.writeWords, ← at_]
-      refine (CheckedDispatch.bind_ok (show storeU64 p (i * 8) 0 s = .ok () (s.writeU64 (p + i * 8) 0) from rfl)).trans ?_
+      refine (CheckedDispatch.bind_ok (show storeU64 p (i * 8) 0 s = .ok ()
+          (s.writeU64 (p + i * 8) 0) from rfl)).trans ?_
       rw [ih (i + 1) _ (by omega), step]
   simpa using all _ 0 s rfl
 
