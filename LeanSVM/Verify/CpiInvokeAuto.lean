@@ -3751,9 +3751,11 @@ theorem SignedCpiCallSpec.writeback_owned_mem {call : CpiCallArgs} {u t : SvmSta
     t.mem x = proposal call u x := by
   have hLenMax : info.dataLen ≤ MAX_ACCOUNT_DATA_LEN := by
     have hAll := List.all_eq_true.mp ok.dataLens info mem
-    simp only [wrt, own, Bool.not_true, Bool.false_eq_true, ↓reduceIte,
-      Bool.and_eq_true, decide_eq_true_eq] at hAll
-    exact hAll.1.1.1.2
+    simp only [wrt, own, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hAll
+    split at hAll
+    · cases hAll
+    · simp only [Bool.and_eq_true, decide_eq_true_eq] at hAll
+      exact hAll.1.1.1.2
   rw [ok.writeback x, cpiAddrWritable_mono_mode _ _ _ _ _
     (cpiAddrWritable_of_owned_data u.mem (proposal call u) (call.inv u) info x mem wrt own nw hLenMax
       inside)]

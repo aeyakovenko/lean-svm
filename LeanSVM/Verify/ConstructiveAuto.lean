@@ -987,6 +987,7 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
       (hI1 : memReadU64 proposed (info.infoPtr + 16) = 165)
       (hS1 : memReadU64 proposed (info.lamportsPtr + 8) = 165) :
       (if !cpiMetaAllowsWrite pre.mem inv info then true
+       else if !cpiGrowthOk inv info (memReadU64 proposed (info.infoPtr + 16)) then false
        else if !memEq32 pre.mem info.ownerPtr inv.progKeyPtr then
          info.dataLen == memReadU64 pre.mem (info.lamportsPtr + 8)
        else
@@ -997,6 +998,9 @@ private theorem cpiDataLensValid_of_transfer {pre : SvmState} {proposed : Ptr �
          (newInfoLen == newSlotLen) &&
          (newInfoLen.toNat ≤ info.dataLen.toNat + MAX_PERMITTED_DATA_INCREASE.toNat) &&
          (newInfoLen ≤ MAX_ACCOUNT_DATA_LEN)) = true := by
+    have hGrow : cpiGrowthOk inv info (memReadU64 proposed (info.infoPtr + 16)) = true := by
+      simp [cpiGrowthOk, hI1, hL]
+    simp only [hGrow, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     split
     · rfl
     · split

@@ -543,6 +543,8 @@ structure CpiInvocation where
   txDataAllocated     : UInt64 := 0
   callerSlotPrivileges : UInt64 → Option (Bool × Bool) := fun _ => none
   callerSlots         : List CpiCallerSlot := []
+  /-- The data length each caller slot was serialized with (`slotPtr ↦ length`), if known. -/
+  callerSlotOrigDataLens : UInt64 → Option UInt64 := fun _ => none
   slot                : UInt64 := 0
   epochStartTimestamp : UInt64 := 0
   epoch               : UInt64 := 0
@@ -701,6 +703,7 @@ def decodeCpiInvocation (mem : UInt64 → UInt8)
     txDataAllocated     := txDataAllocated
     callerSlotPrivileges := callerSlotPrivileges
     callerSlots         := decodeCpiCallerSlots mem callerSlotOrigDataLens
+    callerSlotOrigDataLens := callerSlotOrigDataLens
     slot                := slot
     epochStartTimestamp := epochStartTimestamp
     epoch               := epoch
@@ -1057,6 +1060,15 @@ def cpiCallOf (before after : UInt64 → UInt8) (inv : CpiInvocation) : CpiCall 
     sent := (cpiActiveInfos before inv).map (cpiSnapshot before)
     returned := (cpiActiveInfos before inv).map (cpiSnapshot after) }
 
+/-- A called program may grow an account to at most `MAX_PERMITTED_DATA_INCREASE` over the length the
+instruction was SERIALIZED with, however many calls it takes (Agave `InvalidRealloc`, lean-svm#209).
+Keeping or shrinking is always allowed, and a slot without a recorded length is not limited here. -/
+def cpiGrowthOk (inv : CpiInvocation) (info : CpiAccountInfo) (newLen : UInt64) : Bool :=
+  decide (newLen ≤ info.dataLen) ||
+    match inv.callerSlotOrigDataLens (info.lamportsPtr - ABI.accLamportsOffset) with
+    | some original => decide (newLen.toNat ≤ original.toNat + MAX_PERMITTED_DATA_INCREASE.toNat)
+    | none => true
+
 /-- Agave CPI data-length validation. A writable account's entry `dataLen` must be the length in the
     account-view slot at `lamportsPtr + 8`, whoever owns it: the VM gives the callee the entry's length,
     so a stale one is what the callee sees, and the model's writeback would then set the caller's length
@@ -1068,6 +1080,7 @@ def cpiDataLensValid (origMem propMem : UInt64 → UInt8) (inv : CpiInvocation)
     (infos : List CpiAccountInfo) : Bool :=
   infos.all fun info =>
     if !cpiMetaAllowsWrite origMem inv info then true
+    else if !cpiGrowthOk inv info (memReadU64 propMem (info.infoPtr + 16)) then false
     else if !memEq32 origMem info.ownerPtr inv.progKeyPtr then
       info.dataLen == memReadU64 origMem (info.lamportsPtr + 8)
     else
