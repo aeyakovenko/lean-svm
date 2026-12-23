@@ -14,14 +14,19 @@ accounts, which may repeat, and any behaviour of called programs that the Solana
 NOT covered, here and nowhere repeated: a call that another program makes into this one, and what the other
 instructions of the same transaction do, before or after.
 
-## After the call
+## After the call: two chains
 
 A refused call changes nothing: the Solana runtime does this and the model builds it in (`d.after = d.c`). No program
 is proved to do it, and a promise need not say it.
 
-Solana removes an account without lamports when the transaction ends. `d.after` already leaves out every account that
-the call changed and left without lamports, so a promise cannot be true of data that disappears. An account that
-the call did not change stays as it was, also one without lamports.
+Solana removes an account without lamports when the transaction ends, not before. So there are two chains.
+
+* `d.committed`: right after the instruction, accounts without lamports still there. A later instruction of the same
+  transaction starts here, and can put lamports back. Use it for what a program must have done before that: that a
+  record is closed (`Closed`), and that other accounts are unchanged (`OnlyChanges`).
+* `d.after`: the same without the accounts that the call changed and left without lamports, as the transaction leaves
+  them if nothing else touches them. Use it for what a record says (`.after`, `OnlyDataChanges`), so that a promise
+  cannot be true of data that disappears.
 -/
 
 set_option autoImplicit false
@@ -78,6 +83,7 @@ structure AttemptAccount (R : Type) where
   writable : Prop
   old : ChainAcct
   new : ChainAcct
+  committed : ChainAcct
   read : ByteArray → R
 
 namespace AttemptAccount
@@ -90,6 +96,10 @@ def after : R := a.read a.new.data
 /-- The account is still there when the transaction ends, unless later instructions remove it: it has lamports
 after the call. -/
 def Survives : Prop := a.new.lamports ≠ 0
+
+/-- The program closed the account: right after the instruction it has no lamports, no data and belongs to the System
+program. Lamports sent to it later in the transaction bring back an empty account, never the old record. -/
+def Closed : Prop := a.committed.lamports = 0 ∧ a.committed.data.size = 0 ∧ a.committed.owner = systemProgId
 
 /-- The account exists, and only its data changes, not the length: same owner, same lamports. -/
 def OnlyDataChanges : Prop :=
@@ -115,10 +125,17 @@ def start : SvmState :=
 /-- The call succeeds. -/
 def ok : Prop := ∃ post, entry ACC_MEM_LO d.start = .ok () post
 
-/-- The chain after the call. A refused call changes nothing, as the Solana runtime ensures. -/
+/-- The chain right after the instruction, with the accounts without lamports still there. A refused call changes
+nothing, as the Solana runtime ensures. -/
+def committed : Chain :=
+  match entry ACC_MEM_LO d.start with
+  | .ok _ post => commitIx d.c d.metas d.sg post
+  | .err _ _ => d.c
+
+/-- `committed` without the accounts that the call changed and left without lamports. -/
 def after : Chain :=
   match entry ACC_MEM_LO d.start with
-  | .ok _ post => removeEmptied d.c (commitIx d.c d.metas d.sg post)
+  | .ok _ _ => removeEmptied d.c d.committed
   | .err _ _ => d.c
 
 /-- The calls of other programs that a successful call made, in order. -/
@@ -131,10 +148,12 @@ def calls : List CpiCall :=
 def account {R : Type} (i : Fin n) (read : ByteArray → R) : AttemptAccount R :=
   let m := d.metas[i.val]'(Nat.lt_of_lt_of_le i.isLt d.enough)
   { key := m.key, signed := m.key ∈ d.sg, writable := metaIsWritable d.metas m.key = true,
-    old := d.c.acctOrEmpty m.key, new := d.after.acctOrEmpty m.key, read }
+    old := d.c.acctOrEmpty m.key, new := d.after.acctOrEmpty m.key,
+    committed := d.committed.acctOrEmpty m.key, read }
 
-/-- Every address that is not in `keys` holds what it held, with an account or without. -/
-def OnlyChanges (keys : List Pubkey) : Prop := ∀ k, k ∉ keys → d.after.acctOrEmpty k = d.c.acctOrEmpty k
+/-- Every address that is not in `keys` holds what it held, with an account or without, also before accounts without
+lamports are removed. So it holds in `after` too. -/
+def OnlyChanges (keys : List Pubkey) : Prop := ∀ k, k ∉ keys → d.committed.acctOrEmpty k = d.c.acctOrEmpty k
 
 /-- A refused call changes nothing. This is how `after` is defined, after what the Solana runtime does: it says
 nothing about the program. -/

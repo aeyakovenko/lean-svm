@@ -11,12 +11,12 @@ import LeanSVM.Verify.PromiseWords
 abbrev Cancel := Attempt dispatch 5 Impl.Cancel.count
 abbrev Cancel.receipt (d : Cancel) := d.account Impl.Cancel.receipt Receipt.readBytes
 abbrev Cancel.owner (d : Cancel) := d.account Impl.Cancel.owner id
-abbrev Cancel.AtLeastTheseAccounts : Prop := Attempt.AtLeast dispatch 5 Impl.Cancel.count
-abbrev Cancel.ExactlyTheseAccounts : Prop := Attempt.Exactly dispatch 5 Impl.Cancel.count
+abbrev Cancel.AtLeastThisManyAccounts : Prop := Attempt.AtLeast dispatch 5 Impl.Cancel.count
+abbrev Cancel.ExactlyThisManyAccounts : Prop := Attempt.Exactly dispatch 5 Impl.Cancel.count
 ```
 
-`AtLeastTheseAccounts` says that no successful call is left out by the type: with fewer accounts it is refused.
-`ExactlyTheseAccounts` says that also with more it is refused; a promise names the one that holds.
+`AtLeastThisManyAccounts` says that no successful call is left out by the type: with fewer accounts it is refused.
+`ExactlyThisManyAccounts` says that also with more it is refused; a promise names the one that holds.
 
 Binders after the name are passed on: `svm_call Deposit (kind : Goal) accounts .. opcode kind.op`. The two sentences
 about the number of accounts then speak of every `kind`.
@@ -83,7 +83,7 @@ private def taken : List Name :=
       | none => `(id)
     let pos := mkCIdentFrom decl (full ++ a)
     gen `(command| abbrev $(under a):ident $implicit* (d : $attempt) := Attempt.account d $pos $read)
-  for (sentence, word) in [(`AtLeastTheseAccounts, ``Attempt.AtLeast), (`ExactlyTheseAccounts, ``Attempt.Exactly)] do
+  for (sentence, word) in [(`AtLeastThisManyAccounts, ``Attempt.AtLeast), (`ExactlyThisManyAccounts, ``Attempt.Exactly)] do
     let body : TSyntax `term ← `($(mkCIdent word) $entry $op $count)
     let body ← if binders.isEmpty then pure body else `(∀ $binders*, $body)
     gen `(command| abbrev $(under sentence):ident : Prop := $body)

@@ -40,20 +40,21 @@ def Pay.NothingElse : Prop := ∀ d : Pay, d.ok → d.OnlyChanges [d.record.key,
 
 /-! For each promise a call that succeeds. -/
 
-def Stamp.ExactlyTheseAccountsNV : Prop := ∃ d : Stamp, d.ok
+def Stamp.ExactlyThisManyAccountsNV : Prop := ∃ d : Stamp, d.ok
 def Stamp.OwnerSignedNV : Prop := ∃ d : Stamp, d.ok ∧ d.owner.signed
 def Stamp.SetsSlotNV : Prop := ∃ d : Stamp, d.ok ∧ d.record.before.slot ≠ d.c.slot
 def Stamp.NothingElseNV : Prop := ∃ d : Stamp, d.ok ∧ d.record.key ≠ d.owner.key
-def Pay.AtLeastTheseAccountsNV : Prop := ∃ d : Pay, d.ok
+def Pay.AtLeastThisManyAccountsNV : Prop := ∃ d : Pay, d.ok
 def Pay.OwnerSignedNV : Prop := ∃ d : Pay, d.ok ∧ d.owner.signed
-def Pay.MovesNV : Prop := ∃ d : Pay, d.ok ∧ byteArrayReadU64 d.ix 1 ≠ 0
+def Pay.MovesNV : Prop := ∃ d : Pay, d.ok ∧ byteArrayReadU64 d.ix 1 ≠ 0 ∧
+  FundedTransfer d.vault.old d.receiver.old (byteArrayReadU64 d.ix 1)
 def Pay.OneCallNV : Prop := ∃ d : Pay, d.ok ∧ byteArrayReadU64 d.ix 1 ≠ 0
 def Pay.NothingElseNV : Prop := ∃ d : Pay, d.ok ∧ d.record.key ≠ d.vault.key
 
 def AllPromises : Prop :=
-  Stamp.ExactlyTheseAccounts ∧ Stamp.ExactlyTheseAccountsNV ∧ Stamp.OwnerSigned ∧ Stamp.OwnerSignedNV ∧
+  Stamp.ExactlyThisManyAccounts ∧ Stamp.ExactlyThisManyAccountsNV ∧ Stamp.OwnerSigned ∧ Stamp.OwnerSignedNV ∧
   Stamp.SetsSlot ∧ Stamp.SetsSlotNV ∧ Stamp.NothingElse ∧ Stamp.NothingElseNV ∧
-  Pay.AtLeastTheseAccounts ∧ Pay.AtLeastTheseAccountsNV ∧ Pay.OwnerSigned ∧ Pay.OwnerSignedNV ∧
+  Pay.AtLeastThisManyAccounts ∧ Pay.AtLeastThisManyAccountsNV ∧ Pay.OwnerSigned ∧ Pay.OwnerSignedNV ∧
   Pay.Moves ∧ Pay.MovesNV ∧ Pay.OneCall ∧ Pay.OneCallNV ∧
   Pay.NothingElse ∧ Pay.NothingElseNV
 

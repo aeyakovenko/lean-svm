@@ -2,12 +2,14 @@ import LeanSVM.Svm.CheckerPromiseFixtures.Proofs
 import LeanSVM.Compiler.CertifyDriver
 
 /-!
-# Two checks of the words of `PromiseWords` (`lean-svm#192`)
+# Checks of the words of `PromiseWords` (`lean-svm#192`)
 
 1. A sentence about the record cannot be true of a record that disappears. `loose` writes into any writable account.
    On an account of the program without lamports the call succeeds, the account is gone afterwards, and the sentences
    "the record holds the slot" and "only its data changes" are both false.
-2. `svm_call` with a binder: the sentence about the number of accounts speaks of every value of it.
+2. `Closed` is not met by a program that only takes the lamports, although the account is gone in `d.after`; it is met
+   by one that also empties the data and gives the account back.
+3. `svm_call` with a binder: the sentence about the number of accounts speaks of every value of it.
 -/
 
 set_option autoImplicit false
@@ -84,6 +86,84 @@ theorem vanishes : call.ok ∧ byteArrayReadU64 (call.committed.acctOrEmpty reco
     revert slots
     decide +kernel
 
+/-! ### Closing -/
+
+/-- Move the record's lamports to the owner. With `whole`, also empty its data and give it to the System program. -/
+@[inline] def takeOut (whole : Bool) (record owner : AccountView) : SolanaM Unit := do
+  let lamports ← AccountView.lamports record
+  let held ← AccountView.lamports owner
+  AccountView.setLamports owner (held + lamports)
+  AccountView.setLamports record 0
+  if whole then
+    rawStoreU64 (record + ABI.accDataLenOffset) 0
+    rawStoreU64 (record + ABI.accOwnerOffset) 0
+    rawStoreU64 (record + ABI.accOwnerOffset + 8) 0
+    rawStoreU64 (record + ABI.accOwnerOffset + 16) 0
+    rawStoreU64 (record + ABI.accOwnerOffset + 24) 0
+
+@[inline] def draining (whole : Bool) (now : UInt64) : Handler 1 (Fin Stamp.count) 1 Unit Unit :=
+  { loose now with
+    specs := [(Stamp.record, { writable := true, owner := .program, minSize := 8 }),
+      (Stamp.owner, { writable := true })]
+    after := fun _ _ _ p => takeOut whole (p.slot Stamp.record) (p.slot Stamp.owner) }
+
+def drainEntry (input : Ptr) : SolanaM Unit :=
+  dsl_entry (draining false) getClockSlot Err.invalidAccountData input
+
+def closeEntry (input : Ptr) : SolanaM Unit :=
+  dsl_entry (draining true) getClockSlot Err.invalidAccountData input
+
+svm_call Drain accounts Stamp entry drainEntry opcode 0
+svm_call Shut accounts Stamp entry closeEntry opcode 0
+
+private def funded : Chain :=
+  { slot := 100
+    accts := fun k => [{ emptied with lamports := 5 }, { emptied with key := owner, owner := Pubkey.zero }].find?
+      (·.key == k)
+    keysConsistent := fun k a found => by
+      have := List.find?_some found
+      exact beq_iff_eq.mp this }
+
+private theorem fundedBounds : AgaveTxBounds funded [⟨record, true⟩, ⟨owner, true⟩] [] data := by
+  refine ⟨by decide, fun m member => ?_, by decide +kernel⟩
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+  rcases member with rfl | rfl <;> decide +kernel
+
+private def onFunded (entry : Ptr → SolanaM Unit) : Attempt entry 0 Stamp.count :=
+  { c := funded, pid := programId, sg := [], ix := data, metas := [⟨record, true⟩, ⟨owner, true⟩],
+    cpi := defaultCpiHandler, linked := [], returns := fun _ _ => none, enough := by decide, fits := fundedBounds,
+    opcode := by decide, policy := defaultCpiHandler_satisfies_cpiPolicyNested programId, unlinked := unlinked_nil }
+
+private def succeedsOn (entry : Ptr → SolanaM Unit) : Bool :=
+  match entry ACC_MEM_LO (onFunded entry).start with
+  | .ok _ _ => true
+  | .err _ _ => false
+
+private theorem ok_of (entry : Ptr → SolanaM Unit) (h : succeedsOn entry = true) : (onFunded entry).ok := by
+  unfold succeedsOn at h
+  split at h
+  · next post run => exact ⟨post, run⟩
+  · cases h
+
+/-- Taking only the lamports: the account is gone in `after`, but its data and owner are still there right after the
+    instruction, so it is not closed. -/
+theorem drainedNotClosed : Drain.record (onFunded drainEntry) |>.Closed → False := by
+  intro closed
+  have size := closed.2.1
+  change ((onFunded drainEntry).committed.acctOrEmpty record).data.size = 0 at size
+  revert size
+  decide +kernel
+
+theorem drains : (onFunded drainEntry).ok ∧ (onFunded drainEntry).after.accts record = none :=
+  ⟨ok_of _ (by decide +kernel), by decide +kernel⟩
+
+theorem closes : (onFunded closeEntry).ok ∧ (Shut.record (onFunded closeEntry)).Closed := by
+  refine ⟨ok_of _ (by decide +kernel), ?_⟩
+  change ((onFunded closeEntry).committed.acctOrEmpty record).lamports = 0 ∧
+    ((onFunded closeEntry).committed.acctOrEmpty record).data.size = 0 ∧
+    ((onFunded closeEntry).committed.acctOrEmpty record).owner = systemProgId
+  decide +kernel
+
 /-! ### A binder -/
 
 inductive Kind where
@@ -97,7 +177,7 @@ svm_call Either (kind : Kind) accounts Stamp entry LeanSVM.Svm.CheckerPromiseFix
 
 open LeanSVM.Svm.CheckerPromiseFixtures.Proofs in
 /-- Both instructions refuse fewer than the two accounts of `Stamp`. -/
-theorem atLeastTwo : Either.AtLeastTheseAccounts := by
+theorem atLeastTwo : Either.AtLeastThisManyAccounts := by
   intro kind d h
   cases kind with
   | stamp => exact Nat.le_of_eq (stampRan d h).1.symm

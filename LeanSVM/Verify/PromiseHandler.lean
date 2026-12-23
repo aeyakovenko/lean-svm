@@ -6,8 +6,8 @@ import LeanSVM.Verify.TransactionHandler
 /-!
 # Proving the sentences of `PromiseWords` (`lean-svm#192`)
 
-A proof about an `Attempt` goes in three steps. `d.committed` is the chain the theorems about handlers speak of,
-with the accounts without lamports still there; the last step goes from it to `d.after`.
+A proof about an `Attempt` goes in three steps. The theorems about handlers speak of `d.committed`; for what a record
+says, the last step goes from it to `d.after`.
 
 1. `d.ran h` turns `h : d.ok` into `RanCalling`. With a dispatch table, `d.row` gives the row that ran, and
    `RanCalling.exactly` takes off `CheckedDispatch.exactly`.
@@ -53,15 +53,9 @@ variable {entry : Ptr → SolanaM Unit} {op : UInt8} {n : Nat} (d : Attempt entr
 /-- The address in position `i`. -/
 def key (i : Fin n) : Pubkey := (d.metas[i.val]'(Nat.lt_of_lt_of_le i.isLt d.enough)).key
 
-/-- The chain right after the call, with the accounts without lamports still there. -/
-def committed : Chain :=
-  match entry ACC_MEM_LO d.start with
-  | .ok _ post => commitIx d.c d.metas d.sg post
-  | .err _ _ => d.c
-
 theorem after_eq (h : d.ok) : d.after = removeEmptied d.c d.committed := by
   obtain ⟨post, run⟩ := h
-  unfold Attempt.after committed
+  unfold Attempt.after
   rw [run]
 
 /-- A successful attempt, in the form the theorems about handlers take. -/
@@ -196,21 +190,24 @@ theorem ofStep {deployment : Deployment} {c c' : Chain} {ms : List TxAccMeta} {s
         fits := bounds, opcode := ⟨data, rfl⟩, policy, unlinked }
     have ran : deployment.entrypoint ACC_MEM_LO a.start = .ok () post := run
     refine ⟨a, rfl, rfl, rfl, rfl, rfl, ⟨post, ran⟩, ?_, ?_⟩
-    · unfold committed
+    · unfold Attempt.committed
       rw [ran]
     · unfold Attempt.calls
       rw [ran]
       exact recorded
 
 /-- Only the accounts written, and those passed writable to a call, can change. -/
-theorem onlyChanges (h : d.ok) (wrote : WroteBut d.c d.committed d.pid writes passed) {keys : List Pubkey}
+theorem onlyChanges (wrote : WroteBut d.c d.committed d.pid writes passed) {keys : List Pubkey}
     (written : ∀ p ∈ writes, p.1 ∈ keys) (called : ∀ k ∈ passed, k ∈ keys) : d.OnlyChanges keys := by
   intro k out
-  have same : d.committed.acctOrEmpty k = d.c.acctOrEmpty k := by
-    refine wrote.others k (fun member => ?_) (fun member => out (called k member))
-    obtain ⟨p, listed, eq⟩ := List.mem_map.mp member
-    exact out (eq ▸ written p listed)
-  exact (d.after_acct h (.inr same)).trans same
+  refine wrote.others k (fun member => ?_) (fun member => out (called k member))
+  obtain ⟨p, listed, eq⟩ := List.mem_map.mp member
+  exact out (eq ▸ written p listed)
+
+/-- What `OnlyChanges` says of `committed` holds of `after` too. -/
+theorem after_of_onlyChanges (h : d.ok) {keys : List Pubkey} (only : d.OnlyChanges keys) {k : Pubkey}
+    (out : k ∉ keys) : d.after.acctOrEmpty k = d.c.acctOrEmpty k :=
+  (d.after_acct h (.inr (only k out))).trans (only k out)
 
 /-- What a written account holds afterwards, if it had lamports and no call was passed it writable. -/
 theorem newData (h : d.ok) (wrote : WroteBut d.c d.committed d.pid writes passed) {i : Fin n}

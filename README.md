@@ -312,6 +312,28 @@ program, its accounts with their flags, and its data. `call_keeps` says which me
 accepts it. `call_of_after` is `call_recorded` for the `after` of a DSL handler. `stages`
 (`LeanSVM/Verify/CallStages.lean`) gives the states inside an unsigned call.
 
+## Words for Promises About One Instruction
+
+Write them with `svm_call` (`LeanSVM/Verify/PromiseSyntax.lean`): from an `accounts` declaration it gives the type
+of one attempted call, one reader for each account, and the sentences `AtLeastThisManyAccounts` and
+`ExactlyThisManyAccounts`. `d.ok`, `d.after`, `d.committed`, `d.calls`, `d.OnlyChanges`, `d.record.Closed` and the
+others are defined and documented in `LeanSVM/Verify/PromiseWords.lean`, which also says what is not covered.
+`LeanSVM/Verify/PromiseHandler.lean` proves them from the theorems about a `Handler`;
+`LeanSVM/Svm/CheckerPromiseFixtures` is a full example.
+
+A promise with premises can be true because they never hold together. So the `NV` sentence of a promise contains
+EVERY premise of it, as well as `d.ok`.
+
+`#audit_check` does not count the lines of the SDK modules below. They are the fixed part that every auditor reads
+once:
+
+| module | lines | what it holds |
+|---|---|---|
+| `Verify/PromiseWords.lean` | 176 | the words |
+| `Verify/PromiseSyntax.lean` | 92 | the macro `svm_call`; its header shows what it writes |
+| `Verify/TokenWords.lean` | 77 | what a token transfer or burn did |
+| `Verify/HandlerForm.lean` | 62 | what a program written with `Handler` runs |
+
 ## Formal Proofs, Axiom Footprint & Trust Boundaries
 
 ### Axiom Footprint (`Lean.collectAxioms` Exhaustive Audit)

@@ -117,7 +117,7 @@ theorem stamped (d : Stamp) (h : d.ok) : d.owner.signed ∧
         UInt64.toNat_zero]
     rw [new, Mark.readBytes, written]
     exact congrArg Mark.mk (Contract.byteArrayReadU64_patch_u64 size)
-  · refine d.onlyChanges h writes (fun p listed => ?_) (fun _ none => (List.not_mem_nil none).elim)
+  · refine d.onlyChanges writes (fun p listed => ?_) (fun _ none => (List.not_mem_nil none).elim)
     obtain ⟨_, rfl⟩ := List.mem_ofFn.mp listed
     exact List.Mem.head _
 
@@ -150,7 +150,7 @@ theorem paid (d : Pay) (h : d.ok) : d.owner.signed ∧
       (∀ k ∈ passed, k = d.key Impl.Pay.vault ∨ k = d.key Impl.Pay.receiver) →
       d.OnlyChanges [d.record.key, d.vault.key, d.receiver.key] := by
     intro writes passed wrote written called
-    refine d.onlyChanges h wrote (fun p listed => ?_) (fun k listed => ?_)
+    refine d.onlyChanges wrote (fun p listed => ?_) (fun k listed => ?_)
     · rw [written p listed]
       exact List.Mem.head _
     · rcases called k listed with rfl | rfl
@@ -272,7 +272,7 @@ theorem audit_complete : AllPromises := by
   refine ⟨?_, ⟨stampCall, stamps⟩, fun d h => (stamped d h).1, ⟨stampCall, stamps, (stamped _ stamps).1⟩,
     fun d h => (stamped d h).2.1, ⟨stampCall, stamps, ?_⟩, fun d h => (stamped d h).2.2,
     ⟨stampCall, stamps, ?_⟩, ?_, ⟨payCall, pays⟩, fun d h => (paid d h).1, ⟨payCall, pays, (paid _ pays).1⟩,
-    fun d h => (paid d h).2.1, ⟨payCall, pays, ?_⟩, fun d h => (paid d h).2.2.1, ⟨payCall, pays, ?_⟩,
+    fun d h => (paid d h).2.1, ⟨payCall, pays, ?_, ?_⟩, fun d h => (paid d h).2.2.1, ⟨payCall, pays, ?_⟩,
     fun d h => (paid d h).2.2.2, ⟨payCall, pays, ?_⟩⟩
   · exact Attempt.exactlyOf (tooMany := Err.invalidArgument) (fun d h => by
       have ran := d.row entry_eq (List.Mem.head _ : ((0 : UInt8), stampEntry) ∈ rows) h
@@ -284,6 +284,9 @@ theorem audit_complete : AllPromises := by
   · exact Handler.atLeast pay pay_safe pay_bounded (fun d h => payRan d h)
       (show Impl.Pay.count < 2 ^ 64 by decide)
   · change byteArrayReadU64 payIx 1 ≠ 0
+    decide +kernel
+  · change FundedTransfer (chain.acctOrEmpty vault) (chain.acctOrEmpty receiver) (byteArrayReadU64 payIx 1)
+    unfold FundedTransfer
     decide +kernel
   · change byteArrayReadU64 payIx 1 ≠ 0
     decide +kernel
