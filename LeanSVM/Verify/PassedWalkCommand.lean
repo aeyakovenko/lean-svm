@@ -1,5 +1,5 @@
 import LeanSVM.Verify.DslAuto
-import LeanSVM.Verify.PassedWalkRan
+import LeanSVM.Verify.PassedWalkWorks
 
 /-!
 # `svm_passed_walk name := w`
@@ -12,6 +12,8 @@ Writes the compiled form of the `Walk` constant `w` and proves that it is `w.ent
 * `name.entry_eq : name.entry = w.entry getClockSlot`
 * `name.wellFormed : w.WellFormed`, clause by clause as `name.wf.table`, `name.wf.passed`, ...
 * `name.ran`: `Walk.ran` for `name.entry`; its hypotheses are the transaction bounds and the success
+* `name.works`: `Walk.works` for `name.entry`; its hypotheses say how the instruction is run and that `w.eval`
+  succeeds. Compute units and transaction size are not modelled
 
 A clause that does not hold is reported in words. A clause that holds but that the built-in proof does not
 close can be proved by hand: declare `name.wf.words : w.WordsFit` (and so on) before the command.
@@ -290,6 +292,10 @@ syntax (name := passedWalkCmd) "svm_passed_walk " ident " := " ident : command
           (success : LeanSVM.Verify.Ran $entry c ms sg ix pid c') :
           type_of% (($w).ran $(part `wellFormed) bounds ($(part `entry_eq) ▸ success)) :=
         ($w).ran $(part `wellFormed) bounds ($(part `entry_eq) ▸ success)))
+    elabCommand (← `(
+      theorem $(part `works) :
+          type_of% (($w).worksFor $entry $(part `entry_eq) $(part `wellFormed)) :=
+        ($w).worksFor $entry $(part `entry_eq) $(part `wellFormed)))
   | _ => throwUnsupportedSyntax
 
 end LeanSVM.Verify.PassedWalk

@@ -398,4 +398,20 @@ theorem Walk.works (wf : w.WellFormed) (d : Deployment) {cpi : VerifyCpiHandler}
   cases Except.ok.inj (evaluated'.symm.trans evaluated)
   exact ⟨_, step, ran_, wrote⟩
 
+/-- `Walk.works` for a compiled form of the walk: what `svm_passed_walk` states as `name.works`. -/
+theorem Walk.worksFor (entry : Ptr → SolanaM Unit) (same : entry = w.entry getClockSlot) (wf : w.WellFormed) :
+    ∀ ⦃c : Chain⦄ ⦃ms : List TxAccMeta⦄ ⦃sg : List Pubkey⦄ ⦃ix : ByteArray⦄ (d : Deployment)
+      {cpi : VerifyCpiHandler} {linked : List (List UInt8)} {returns : Handler.ReturnData}
+      (_ : CpiPolicyNested d.progId cpi) (_ : PinnedUnlinked linked)
+      (_ : d.entrypoint ACC_MEM_LO (Handler.start c ms sg ix d.progId cpi linked returns) =
+        entry ACC_MEM_LO (Handler.start c ms sg ix d.progId cpi linked returns))
+      (_ : ExtendedSignerOk d.isOffCurve d.userSigns d.pdaSigns sg) (_ : AgaveTxBounds c ms sg ix)
+      (count : n ≤ ms.length) (_ : ((ms.take n).map TxAccMeta.key).Nodup)
+      {out : List (Pubkey × Contract.Words)}
+      (_ : w.eval (trailingInputs c ms sg ix d.progId (prefixIndex n count) n) c.slot = .ok out),
+      ∃ c', EntryStep d c (.ours ms sg ix []) c' ∧ Ran entry c ms sg ix d.progId c' ∧ Wrote c c' d.progId out := by
+  subst same
+  intro c ms sg ix d cpi linked returns policy unlinked entryIs signed bounds count unique out evaluated
+  exact w.works wf d policy unlinked entryIs signed bounds count unique evaluated
+
 end LeanSVM.Verify.PassedWalk
