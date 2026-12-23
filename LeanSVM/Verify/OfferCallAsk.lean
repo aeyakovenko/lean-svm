@@ -1,4 +1,4 @@
-import LeanSVM.Verify.OfferCallParts
+import LeanSVM.Verify.OfferCallFrame
 import LeanSVM.Verify.OfferCallTable
 import LeanSVM.Verify.PassedWalkRuns
 import LeanSVM.Verify.DslPdaSeedTable
@@ -7,14 +7,14 @@ import LeanSVM.Verify.DslPdaSeedTable
 # Part B of the proof about `OfferCall`: the ask loop
 
 `askBody` succeeds exactly when `askStep` does, and then the stack holds what `askStep` gives. `Needs` lists what
-`Parts.B_body` does not say and part A has to supply.
+the set-up has to supply besides `AskRep`.
 -/
 set_option autoImplicit false
 namespace LeanSVM.Verify.OfferCall.Ask
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract LeanSVM.Verify.VerifiedHandler
   LeanSVM.Verify.DslLifecycle ConstructiveChainAuto
 open LeanSVM.Verify.PassedWalk (Window Table checkPassed checkRefs)
-open LeanSVM.Verify.OfferCall.OfferCall LeanSVM.Verify.OfferCall.Rep LeanSVM.Verify.OfferCall.Parts
+open LeanSVM.Verify.OfferCall.OfferCall LeanSVM.Verify.OfferCall.Rep
 
 /-! ## Writes to a part of the frame -/
 
@@ -191,8 +191,8 @@ structure Needs {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o
   backRefs : ∀ r ∈ h.reads.backRefs, r.1.toNat + 32 ≤ h.reads.market.minSize.toNat
   taker : Shape h.reads.taker
   maker : Shape h.reads.maker
-  takerHolds : OfferCall.Holds h.reads.taker (C.x.acct h.reads.taker.acc).data
-  makerHolds : OfferCall.Holds h.reads.maker (C.x.acct h.reads.maker.acc).data
+  takerHolds : OfferCall.Inside h.reads.taker (C.x.acct h.reads.taker.acc).data
+  makerHolds : OfferCall.Inside h.reads.maker (C.x.acct h.reads.maker.acc).data
 
 /-- Nothing in the accounts has been written, and the frame holds the pointers to the `backRefs` keys. -/
 structure Clean {n : Nat} {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ φ π μ κ : Type}
@@ -358,6 +358,24 @@ theorem key_at (k : Nat) (le : k ≤ ms.length) :
     exact u64_add_toNat_noWrap (by change _ + 8 < _; omega)
   omega
 
+/-- Passed account `p` as `x` says, in every state that has the accounts as they were. -/
+theorem passed_reads (need : Needs h C) {t : SvmState} (cl : Clean h C t) {p : Nat} (lt : p < C.x.rest.length) :
+    (∀ err, AccountView.requireNonDup (C.b.slotPtr (n + p)) err t =
+      if C.x.rest[p].dup then .err err t else .ok () t) ∧
+      (C.x.rest[p].dup = false → ReadsAs t (C.b.slotPtr (n + p)) C.x.rest[p]) := by
+  have inMs : n + p < ms.length := by have := C.enough; omega
+  have entry : C.x.rest[p] = trailingEntry c ms sg ⟨n + p, inMs⟩ := by simp [need.rest, trailingEntries]
+  have split : trailingEntries c ms sg (n + p) = C.x.rest[p] :: trailingEntries c ms sg (n + p + 1) := by
+    rw [entry]
+    unfold trailingEntries
+    rw [List.drop_eq_getElem_cons (by simpa using inMs), List.map_cons, List.getElem_finRange]
+    rfl
+  have walk := (decodeTrailing (l := 0) C.b (fun z : Empty => z.elim) (fun z => z.elim) cl.clean (Nat.zero_le _)
+    (n + p) (Nat.le_of_lt inMs)).restWalk
+  change Walks t (C.b.slotPtr (n + p)) (trailingEntries c ms sg (n + p)) at walk
+  rw [split] at walk
+  exact ⟨walk.1, walk.2.1⟩
+
 /-! ## What the ask loop writes -/
 
 /-- The offsets of the frame that a turn of the ask loop may write. -/
@@ -406,8 +424,13 @@ theorem carried {room : Nat} {base s t : SvmState} {a : Ask α σ} (need : Needs
     intro i
     have k := key_at C (C.decl i).val (Nat.le_of_lt (C.decl i).isLt)
     exact key_kept touch within on' k.1 k.2
-  refine ⟨?_, ?_, ?_, fun p lt nd => held _ _ (rep.markets p lt nd), held _ _ rep.taker, held _ _ rep.maker⟩
-  · refine ⟨on, rep.fixed.passed, fun p lt => ?_, (low 0 (by omega)).trans rep.fixed.pidWord,
+  have clean : Clean h C t := by
+    refine ⟨fun x out => ?_, fun j lt => (refWord j lt).trans (cl.refs j lt)⟩
+    rw [above x (Nat.le_of_not_lt fun below => out (.inl below))]
+    exact cl.clean x out
+  refine ⟨?_, clean, ?_, fun p lt nd => held _ _ (rep.markets p lt nd), held _ _ rep.taker, held _ _ rep.maker⟩
+  · refine ⟨on, rep.fixed.passed, fun p lt => ?_, rep.fixed.sized, fun p lt => (passed_reads h C need clean lt).1,
+      fun p lt => nextCursor_slot C.b clean.clean (by have := C.enough; omega), (low 0 (by omega)).trans rep.fixed.pidWord,
       (low 8 (by omega)).trans rep.fixed.answers, (low 16 (by omega)).trans rep.fixed.count,
       (low 40 (by omega)).trans rep.fixed.ixWord, fun j lt => ?_, ?_, ?_, ?_, rep.fixed.ixRoom⟩
     · have le : n + p ≤ ms.length := by have := C.enough; omega
@@ -427,9 +450,6 @@ theorem carried {room : Nat} {base s t : SvmState} {a : Ask α σ} (need : Needs
     · exact window_kept touch within on' rep.fixed.ix need.ixHigh
     · rw [key_kept touch within on' need.pidHigh need.pidSmall]
       exact rep.fixed.pid
-  · refine ⟨fun x out => ?_, fun j lt => (refWord j lt).trans (cl.refs j lt)⟩
-    rw [above x (Nat.le_of_not_lt fun below => out (.inl below))]
-    exact cl.clean x out
   · refine ⟨?_, fun y high apart => (above y high).trans (rep.only.mem y high apart)⟩
     rw [touch.same, rep.only.same]
 
@@ -450,7 +470,7 @@ def one (found : Option Nat) : Nat :=
 omit [InMemory α] [InMemory σ] [InMemory γ] in
 /-- A position as it lies in memory: a record of the table, or the zero record of the frame. -/
 theorem position_window {s : SvmState} {t : Table n} {head none : Ptr} {T : ByteArray} (w : Window s head T)
-    (holds : OfferCall.Holds t T) (hl : lr = t.size.toNat) (zero : readByteArray s none lr = zeros lr)
+    (holds : OfferCall.Inside t T) (hl : lr = t.size.toNat) (zero : readByteArray s none lr = zeros lr)
     (fit : none.toNat + lr < 2 ^ 64) {found : Option Nat} (lt : ∀ j, found = some j → j < t.count.toNat) :
     h.reads.position.run (if slotOr found t.count < t.count then head + t.first + slotOr found t.count * t.size
       else none) s = .ok (h.positionAt t T found) s := by
@@ -536,19 +556,9 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
       fun a' _ s' => AskRep h C room base s' a' ∧ Clean h C s' := by
   generalize he : C.x.rest[i] = e
   have inMs : n + i < ms.length := by have := C.enough; omega
-  have entry : e = trailingEntry c ms sg ⟨n + i, inMs⟩ := by
-    rw [← he]
-    simp [need.rest, trailingEntries]
-  have split : trailingEntries c ms sg (n + i) = e :: trailingEntries c ms sg (n + i + 1) := by
-    rw [entry]
-    unfold trailingEntries
-    rw [List.drop_eq_getElem_cons (by simpa using inMs), List.map_cons, List.getElem_finRange]
-    rfl
-  have walk := (decodeTrailing (l := 0) C.b (fun z : Empty => z.elim) (fun z => z.elim) cl.clean (Nat.zero_le _)
-    (n + i) (Nat.le_of_lt inMs)).restWalk
-  change Walks s (C.b.slotPtr (n + i)) (trailingEntries c ms sg (n + i)) at walk
-  rw [split] at walk
-  obtain ⟨marker, readsOf, -⟩ := walk
+  have here := passed_reads h C need cl lt
+  rw [he] at here
+  obtain ⟨marker, readsOf⟩ := here
   unfold askBody
   dsimp only
   cases full : e.dup with
@@ -844,7 +854,7 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
       omega
     have after := carried h C need fits rep cl all inside
     refine ⟨(), s4, rfl, ⟨after.1, ?_, ?_, rep.few, ?_, ?_, ?_, stored, ?_, ?_, after.2.2.2.1,
-      after.2.2.2.2.1, after.2.2.2.2.2, after.2.2.1⟩, after.2.1⟩
+      fun p lt nd => (passed_reads h C need after.2.1 lt).2 nd, after.2.2.2.2.1, after.2.2.2.2.2, after.2.2.1⟩, after.2.1⟩
     · exact (word_kept ((t2.trans t3).trans t4) (o := 24) (runSmall _ (by omega)) (fun k q => by omega)).trans
         idWord
     · exact (word_kept all (o := 32) (runSmall _ (by omega)) (fun k q => by omega)).trans rep.used
@@ -945,7 +955,7 @@ theorem body (need : Needs h C) (room i : Nat) (base s : SvmState) (a : Ask α �
       omega
     have after := carried h C need fits rep cl all inside
     refine ⟨(), s6, store6, ⟨after.1, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, after.2.2.2.1,
-      after.2.2.2.2.1, after.2.2.2.2.2, after.2.2.1⟩, after.2.1⟩
+      fun p lt nd => (passed_reads h C need after.2.1 lt).2 nd, after.2.2.2.2.1, after.2.2.2.2.2, after.2.2.1⟩, after.2.1⟩
     · exact (word_kept ((((t2.trans t3).trans t4).trans t5).trans t6) (o := 24) (runSmall _ (by omega))
         (fun k q => by omega)).trans idWord
     · change s6.readU64 (C.run + 32) = UInt64.ofNat (a.asked.offers ++ [h.asks.offerWords w]).length
