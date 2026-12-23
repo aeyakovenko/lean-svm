@@ -35,6 +35,7 @@ svm_struct Receipt marker "INSR" error badMagic where
 svm_struct Pool marker "INSP" error badMagic where
   | bump : u8 @ 4
   | kind : u8 @ 5
+  | reserved : u16 @ 6
   | total : u64 @ 8
   | admin : pubkey @ 16
 
@@ -42,6 +43,8 @@ svm_struct Pool marker "INSP" error badMagic where
 svm_struct Leg unmarked where
   | active : u8
   | side : u8
+  | reserved : u16
+  | reserved2 : u32
   | marketId : u64 @ 8
   | market : pubkey
   | units : u64
@@ -130,8 +133,8 @@ open Move in
       check ((← Pool.q.kind pool) == 1) notPending
       return (← Pool.q.bump pool, leg, ← Leg.qAt.units book leg))
     (compute := fun (_, _, units) _ => checkedSub units 1)
-    (f₁ := fun (bump, _, _) _ total => Pool.set [.header bump 2, .total total, .admin ⟨total, 0, 0, 0⟩])
-    (f₂ := fun (_, leg, _) slot rest => Leg.setAt leg [.units rest, .marketId slot, .word0 1 0])
+    (f₁ := fun (bump, _, _) _ total => Pool.set [.header bump 2 0, .total total, .admin ⟨total, 0, 0, 0⟩])
+    (f₂ := fun (_, leg, _) slot rest => Leg.setAt leg [.units rest, .marketId slot, .word0 1 0 0 0])
 
 open Move in
 @[inline] def moveRaw : VerifiedHandlerNEv 2 (Fin 2) 9 (UInt8 × UInt64 × UInt64) UInt64 :=
@@ -157,6 +160,36 @@ def moveTypedEntry (input : Ptr) : SolanaM Unit := dsl_entry moveTyped LeanSVM.g
 
 def moveRawEntry (input : Ptr) : SolanaM Unit := dsl_entry moveRaw LeanSVM.getClockSlot 1 input
 
+/-! ### Creating a record -/
+
+@[inline] def emptyPool : AccountSpec (Fin 2) :=
+  { writable := true, owner := .program, minSize := 48, exactSize := some 48 }
+
+open Move in
+@[inline] def initTyped : VerifiedHandlerEv (Fin 2) 9 UInt64 Unit where
+  target := pool
+  specs := [(pool, emptyPool)]
+  read := arg 1
+  compute := fun _ _ => ⟨SolanaM.pure (), .ok (), fun _ => rfl⟩
+  fields := fun n _ _ =>
+    Pool.init { bump := 1, kind := 2, reserved := 0, total := n, admin := ⟨n, 0, 0, 0⟩ }
+  event := fun _ slot _ => some ⟨57, slot, 0, 0, 0⟩
+
+open Move in
+@[inline] def initRaw : VerifiedHandlerEv (Fin 2) 9 UInt64 Unit where
+  target := pool
+  specs := [(pool, emptyPool)]
+  read := arg 1
+  compute := fun _ _ => ⟨SolanaM.pure (), .ok (), fun _ => rfl⟩
+  fields := fun n _ _ =>
+    .put 0 ((0x50534E49 : UInt32).toUInt64 ||| (1 : UInt8).toUInt64 <<< 32 ||| (2 : UInt8).toUInt64 <<< 40 |||
+      (0 : UInt16).toUInt64 <<< 48) <| .put 8 n <| .put 16 n <| .put 24 0 <| .put 32 0 <| .put 40 0 .nil
+  event := fun _ slot _ => some ⟨57, slot, 0, 0, 0⟩
+
+def initTypedEntry (input : Ptr) : SolanaM Unit := dsl_entry exactly initTyped LeanSVM.getClockSlot 1 input
+
+def initRawEntry (input : Ptr) : SolanaM Unit := dsl_entry exactly initRaw LeanSVM.getClockSlot 1 input
+
 /-! ### What the statements about a record look like -/
 
 /-- A read is the field of the record that the promise speaks about. -/
@@ -173,15 +206,15 @@ example (db : HandlerContract.AccountDb) (k : Pubkey) (slot : UInt64) (fit : 136
 
 /-- The same for a record that starts at byte `leg`, with fields that share a word. -/
 example (data : ByteArray) (leg units : UInt64) (fit : leg.toNat + 64 ≤ data.size) (small : data.size < 2 ^ 64) :
-    Leg.readBytesAt (DslLifecycle.applyWordsBytes data (Leg.setAt leg [.units units, .word0 1 0]).words) leg
-      = { Leg.readBytesAt data leg with units := units, active := 1, side := 0 } := by
+    Leg.readBytesAt (DslLifecycle.applyWordsBytes data (Leg.setAt leg [.units units, .word0 1 0 0 0]).words) leg
+      = { Leg.readBytesAt data leg with units := units, active := 1, side := 0, reserved := 0, reserved2 := 0 } := by
   rw [Leg.readBytesAt_setAt _ _ _ fit small]; rfl
 
 /-- The marker's word keeps the marker and takes the fields beside it. -/
 example (data : ByteArray) (bump kind : UInt8) (fit : 48 ≤ data.size) :
-    Pool.readBytes (DslLifecycle.applyWordsBytes data (Pool.set [.header bump kind]).words)
-      = { Pool.readBytes data with bump := bump, kind := kind } ∧
-    byteArrayReadU32 (DslLifecycle.applyWordsBytes data (Pool.set [.header bump kind]).words) 0 = Pool.marker := by
+    Pool.readBytes (DslLifecycle.applyWordsBytes data (Pool.set [.header bump kind 0]).words)
+      = { Pool.readBytes data with bump := bump, kind := kind, reserved := 0 } ∧
+    byteArrayReadU32 (DslLifecycle.applyWordsBytes data (Pool.set [.header bump kind 0]).words) 0 = Pool.marker := by
   refine ⟨by rw [Pool.readBytes_set _ _ fit]; rfl, ?_⟩
   change byteArrayReadU32 (TypedRecord.store data 0 _) 0 = _
   rw [TypedRecord.read32_in data 0 0 _ (by omega)]
@@ -207,11 +240,23 @@ example {c c' : Chain} {pid k : Pubkey} {slot : UInt64} {a : ChainAcct}
   change Receipt.readBytes (afterWrites a _) = _
   rw [TypedRecord.afterWrites_eq, Receipt.readBytes_set _ _ fit]; rfl
 
-/-- A put list without `.raw<n>` of the marker's word leaves the marker. -/
+/-- No put list changes the marker. -/
 example (data : ByteArray) (bump : UInt8) (fit : 48 ≤ data.size) (marked : byteArrayReadU32 data 0 = Pool.marker) :
-    byteArrayReadU32 (DslLifecycle.applyWordsBytes data (Pool.set [.header bump 0, .total 1]).words) 0
+    byteArrayReadU32 (DslLifecycle.applyWordsBytes data (Pool.set [.header bump 0 0, .total 1]).words) 0
       = Pool.marker :=
-  Pool.set_marker data _ fit marked (by simp [Pool.Put.keepsMarker])
+  Pool.set_marker data _ fit marked
+
+/-- `init` creates a record whatever the account held before: every field, and the marker. -/
+example (data : ByteArray) (pool : Pool) (fit : 48 ≤ data.size) :
+    let new := DslLifecycle.applyWordsBytes data (Pool.init pool).words
+    Pool.readBytes new = pool ∧ byteArrayReadU32 new 0 = Pool.marker :=
+  ⟨Pool.readBytes_init data pool fit, Pool.init_marker data pool fit⟩
+
+/-- A store to the position at `leg` leaves every other byte of the account, so also the other positions. -/
+example (data : ByteArray) (leg units : UInt64) (j : Nat) (small : leg.toNat + 64 < 2 ^ 64)
+    (other : leg.toNat + 64 ≤ j) :
+    byteArrayRead (DslLifecycle.applyWordsBytes data (Leg.setAt leg [.units units]).words) j = byteArrayRead data j :=
+  Leg.setAt_bytes data leg _ j small (Or.inr other)
 
 /-! ### What does not type-check -/
 
@@ -222,7 +267,7 @@ example (data : ByteArray) (bump : UInt8) (fit : 48 ≤ data.size) (marked : byt
 #guard_msgs (drop info) in
 #check_failure (fun v : UInt8 => Receipt.set [.pending v])
 #guard_msgs (drop info) in
-#check_failure (fun _v : UInt64 => Pool.set [.header _v 0])
+#check_failure (fun _v : UInt64 => Pool.set [.header _v 0 0])
 -- a field of another record
 #guard_msgs (drop info) in
 #check_failure (Receipt.set [(Pool.Put.total 0)])
@@ -231,11 +276,22 @@ example (data : ByteArray) (bump : UInt8) (fit : 48 ≤ data.size) (marked : byt
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv
-  for (a, b) in [(``cancelTypedEntry, ``cancelRawEntry), (``moveTypedEntry, ``moveRawEntry)] do
+  for (a, b) in [(``cancelTypedEntry, ``cancelRawEntry), (``moveTypedEntry, ``moveRawEntry),
+      (``initTypedEntry, ``initRawEntry)] do
     match LeanSVM.Compiler.compileEntrypoint env a, LeanSVM.Compiler.compileEntrypoint env b with
     | .ok x, .ok y => unless x.elfBytes == y.elfBytes do throwError "{a} and {b} give different programs"
     | .error e, _ => throwError "{a}: {e}"
     | _, .error e => throwError "{b}: {e}"
+
+#guard_msgs (drop info) in
+#check_failure ({ bump := 0, kind := 0, reserved := 0, total := 0 } : Pool)
+
+/-- error: bytes 6, 7 are stored together with this field: declare them, for example as `reserved` fields -/
+#guard_msgs in
+svm_struct Gap marker "GAPS" where
+  | bump : u8 @ 4
+  | kind : u8 @ 5
+  | total : u64 @ 8
 
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.TypedRecordTest."
 

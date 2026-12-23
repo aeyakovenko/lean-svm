@@ -23,6 +23,8 @@ def wrongState : UInt64 := 9
 
 svm_struct Market marker "MRKT" error badMagic where
   | status : u8 @ 4
+  | reserved : u8 @ 5
+  | maxFrontBps : u16 @ 6
   | marketId : u64 @ 8
   | activeLegs : u64 @ 16
 
@@ -35,6 +37,8 @@ svm_struct Side unmarked where
 
 svm_struct Portfolio marker "PFLO" error badMagic where
   | legCount : u8 @ 4
+  | reserved : u8 @ 5
+  | reserved2 : u16 @ 6
   | capital : u64 @ 8
   | lockedMm : u64 @ 16
 
@@ -42,6 +46,8 @@ svm_struct Portfolio marker "PFLO" error badMagic where
 svm_struct Leg unmarked where
   | active : u8 @ 0
   | side : u8 @ 1
+  | reserved : u16 @ 2
+  | reserved2 : u32 @ 4
   | marketId : u64 @ 8
   | market : pubkey @ 16
   | units : u64 @ 48

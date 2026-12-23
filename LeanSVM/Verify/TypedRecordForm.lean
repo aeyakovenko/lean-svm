@@ -15,9 +15,14 @@ them are in `TypedRecord` (`svm_record_theorems R`).
 * `R.qAt.f acc base` is the same for a record that starts at byte `base`.
 * `R.set [.f v, ...]` and `R.setAt base [...]` are the `Writes` that store the values, in the given order.
   Stores are 8 bytes wide. So the fields that share a word with a `u8`, `u16`, `u32` field or with the marker are
-  written together, by `.header ...` (the marker's word) or `.word<n> ...` (word `n`); undeclared bytes of that
-  word become 0. `.raw<n> w` stores the given word, and `R.q.raw<n>`/`R.qAt.raw<n>` read it, to change one part of
-  a word and keep the rest. On the marker's word, `.raw0` can replace the marker.
+  written together, by `.header ...` (the marker's word) or `.word<n> ...` (word `n`). All bytes of such a word
+  (bytes 4 to 7 of the marker's word) must then be declared. `.raw<n> w` stores the given word, and
+  `R.q.raw<n>`/`R.qAt.raw<n>` read it, to change one part of a word and keep the rest. The marker's word of a marked
+  record has no `.raw0`, so no put can replace the marker.
+* `R.init { f := v, .. }` and `R.initAt base { .. }` create a record: every declared field is given (a forgotten one
+  does not compile) and the marker is stored. Bytes that no field declares and no stored word holds keep their value.
+* Puts are stored in the order of the list, so of two puts to one field the last wins.
+* If two account names of a handler stand for one account, its reads still all happen before its writes.
 * `R.Put.apply` says what one put does to the record. `R.readBytesAt data base` is the record at byte `base` of
   `data`; a promise speaks about this and `R.readBytes`.
 * With a marker: `R.marker` (the `u32` at offset 0) and `R.account spec`, which adds to `spec` the owner (the
@@ -108,6 +113,15 @@ def putCases (marker : Option Term) (fields : Array RField) : CommandElabM (Arra
       if f.width ≥ 8 && f.off < w * 8 + 8 && w * 8 < f.off + f.width then
         throwErrorAt f.name "a u64 or pubkey field must not share a word with a narrow field or the marker"
     let args := (narrow.filter (·.off / 8 == w)).qsort (·.off < ·.off)
+    -- a stored word with narrow fields is declared in full, so no stored byte is zeroed without a name
+    if let some first := args[0]? then
+      let start := if w == 0 && marker.isSome then 4 else 0
+      let gaps := ((List.range 8).drop start).filter fun b =>
+        args.all fun f => b < f.off % 8 || f.off % 8 + f.width ≤ b
+      unless gaps.isEmpty do
+        let bytes := ", ".intercalate (gaps.map fun b => toString (w * 8 + b))
+        throwErrorAt first.name
+          "bytes {bytes} are stored together with this field: declare them, for example as `reserved` fields"
     let mut val : Option Term := if w == 0 then marker else none
     for f in args do
       let v ← `($(var f).toUInt64)
@@ -118,9 +132,11 @@ def putCases (marker : Option Term) (fields : Array RField) : CommandElabM (Arra
     let ctor := if w == 0 && marker.isSome then mkIdent `header else mkIdent (Name.mkSimple s!"word{w}")
     cases := cases.push { ctor, args, words := #[(w * 8, val.getD (← `(0)))] }
     let raw : RField := ⟨mkIdent (Name.mkSimple s!"word{w}"), ``UInt64, 8, w * 8⟩
-    cases := cases.push
-      { ctor := mkIdent (Name.mkSimple s!"raw{w}"), args := #[raw], words := #[(w * 8, ← `($(var raw)))],
-        parts := some args }
+    -- no `.raw0` on a marked record: it could replace the marker
+    unless w == 0 && marker.isSome do
+      cases := cases.push
+        { ctor := mkIdent (Name.mkSimple s!"raw{w}"), args := #[raw], words := #[(w * 8, ← `($(var raw)))],
+          parts := some args }
   for f in fields do
     if f.width == 8 then
       cases := cases.push { ctor := f.name, args := #[f], words := #[(f.off, ← `($(var f)))] }
@@ -218,6 +234,14 @@ def emitWriters (record : Ident) (cases : Array PutCase) : CommandElabM Unit := 
     ($next : LeanSVM.Writes := .nil) : LeanSVM.Writes := match ps with
       | [] => $next
       | p :: rest => $(mkIdent `Put.writesAt) $base p ($(mkIdent `setAt) $base rest $next)))
+  -- `init` stores every field, and the marker: the list has each put except `.raw<n>`
+  let all ← (cases.filter (·.parts.isNone)).mapM fun c => do
+    let vals : Array Term := c.args.map fun f => ⟨(mkIdent (`r ++ f.name.getId)).raw⟩
+    `($(mkIdent (`Put ++ c.ctor.getId)) $vals*)
+  elabCommand (← `(command| @[inline] def $(mkIdent `init) ($r : $record) ($next : LeanSVM.Writes := .nil) :
+    LeanSVM.Writes := $(mkIdent `set) [$all,*] $next))
+  elabCommand (← `(command| @[inline] def $(mkIdent `initAt) ($base : UInt64) ($r : $record)
+    ($next : LeanSVM.Writes := .nil) : LeanSVM.Writes := $(mkIdent `setAt) $base [$all,*] $next))
 
 @[command_elab svmRecordCmd] def elabSvmRecord : CommandElab := fun stx => do
   let record : Ident := ⟨stx[2]⟩
