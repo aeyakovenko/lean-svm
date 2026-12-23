@@ -512,6 +512,10 @@ private def checkTag (i : ι) (err : UInt64) : Option (UInt64 × UInt32) → Str
   | none => pure ()
   | some (off, expected) => tag i off >>= fun v => check (v == expected) err
 
+private def checkExact (i : ι) (err : UInt64) : Option UInt64 → StrictQuery ι l Unit
+  | none => pure ()
+  | some n => size i >>= fun s => check (s == n) err
+
 /-- Strict SIMD-0460 mirror of `AccountSpec.check`. -/
 def checkSpec (i : ι) (spec : AccountSpec ι) : StrictQuery ι l Unit :=
   checkBool spec.writable (writable i >>= fun b => check b spec.errWritable) >>= fun _ =>
@@ -520,7 +524,8 @@ def checkSpec (i : ι) (spec : AccountSpec ι) : StrictQuery ι l Unit :=
   checkLamports i spec.errLamports spec.owner >>= fun _ =>
   checkBool (decide (spec.minSize > 0)) (size i >>= fun s => check (s >= spec.minSize) spec.errSize) >>= fun _ =>
   checkMagic i spec.errMagic spec.magic >>= fun _ =>
-  checkTag i spec.errTag spec.tag
+  checkTag i spec.errTag spec.tag >>= fun _ =>
+  checkExact i spec.errSize spec.exactSize
 
 theorem checkSpec_toQuery (i : ι) (spec : AccountSpec ι) :
     (checkSpec (l := l) i spec).toQuery = spec.check i := by
@@ -571,6 +576,13 @@ theorem checkSpec_toQuery (i : ι) (spec : AccountSpec ι) :
     cases spec.tag
     · rfl
     · rfl
+  have hEx : (checkExact (l := l) i spec.errSize spec.exactSize).toQuery =
+      match spec.exactSize with
+      | none => Pure.pure ()
+      | some n => Query.size i >>= fun s => Query.check (s == n) spec.errSize := by
+    cases spec.exactSize
+    · rfl
+    · rfl
   unfold checkSpec AccountSpec.check
   change ((checkBool spec.writable _).toQuery >>= fun _ =>
     (checkBool spec.signer _).toQuery >>= fun _ =>
@@ -578,8 +590,9 @@ theorem checkSpec_toQuery (i : ι) (spec : AccountSpec ι) :
     (checkLamports i spec.errLamports spec.owner).toQuery >>= fun _ =>
     (checkBool (decide (spec.minSize > 0)) _).toQuery >>= fun _ =>
     (checkMagic i spec.errMagic spec.magic).toQuery >>= fun _ =>
-    (checkTag i spec.errTag spec.tag).toQuery) = _
-  rw [hW, hS, hO, hL, hM, hMg, hTg]
+    (checkTag i spec.errTag spec.tag).toQuery >>= fun _ =>
+    (checkExact i spec.errSize spec.exactSize).toQuery) = _
+  rw [hW, hS, hO, hL, hM, hMg, hTg, hEx]
   rfl
 
 def checkSpecs : List (ι × AccountSpec ι) → StrictQuery ι l Unit

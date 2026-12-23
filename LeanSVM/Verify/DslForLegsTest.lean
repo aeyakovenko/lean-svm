@@ -245,8 +245,10 @@ theorem witness_forLegsAll_fresh_and_stale :
     have hj0 : j = ⟨0, by decide⟩ := Fin.ext (eq_of_beq hj)
     subst hj0
     refine ⟨⟨hKey0, ?_⟩, ?_⟩
-    · refine ⟨fun h => (by cases h), fun h => (by cases h), rfl, fun _ => (by decide),
-        fun off exp hm => ?_, fun _ _ ht => (by cases ht), (fun _ => by decide)⟩
+    · refine {
+        writable := fun h => (by cases h), signer := fun h => (by cases h), owner := rfl
+        minSize := fun _ => (by decide), magic := fun off exp hm => ?_, tag := fun _ _ ht => (by cases ht)
+        lamports := (fun _ => by decide) }
       simp only [mktSpec, Option.some.injEq, Prod.mk.injEq] at hm
       obtain ⟨rfl, rfl⟩ := hm
       exact hMag60
@@ -341,8 +343,10 @@ theorem witness_forLegsSum_trailMarket :
   · intro j hj
     have hj0 : j = ⟨0, by decide⟩ := Fin.ext (eq_of_beq hj)
     subst hj0
-    refine ⟨hKey0, ⟨fun h => (by cases h), fun h => (by cases h), rfl, fun _ => (by decide),
-      fun off exp hm => ?_, fun _ _ ht => (by cases ht), (fun _ => by decide)⟩⟩
+    refine ⟨hKey0, {
+        writable := fun h => (by cases h), signer := fun h => (by cases h), owner := rfl
+        minSize := fun _ => (by decide), magic := fun off exp hm => ?_, tag := fun _ _ ht => (by cases ht)
+        lamports := (fun _ => by decide) }⟩
     simp only [mktSpec, Option.some.injEq, Prod.mk.injEq] at hm
     obtain ⟨rfl, rfl⟩ := hm
     exact hMag

@@ -301,12 +301,18 @@ private theorem receiptClose_exec_step (ixs : List CompiledIx) :
       omega
     · simp only [receiptClose, CloseWithTombstone.toCloseHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
       rcases hp with rfl | rfl
-      · exact ⟨(fun _ => by decide), (fun h => by cases h), (by simp [x, Query.inputs, prefixIndex, closeMetas,
-          initChain, mkTwoChain, initReceiptAcct, Chain.acctOrEmpty, receiptSpec]), (fun _ => by decide),
-          (fun _ _ h => by cases h
-                           decide), (fun _ _ h => by cases h), (fun _ => by decide)⟩
-      · exact ⟨(fun _ => by decide), (fun _ => by decide), trivial, (fun h => absurd h (by decide)),
-          (fun _ _ h => by cases h), (fun _ _ h => by cases h), (fun h => nomatch h)⟩
+      · exact {
+          writable := (fun _ => by decide), signer := (fun h => by cases h)
+          owner := (by simp [x, Query.inputs, prefixIndex, closeMetas,
+            initChain, mkTwoChain, initReceiptAcct, Chain.acctOrEmpty, receiptSpec])
+          minSize := (fun _ => by decide)
+          magic := (fun _ _ h => by cases h
+                                    decide)
+          tag := (fun _ _ h => by cases h), lamports := (fun _ => by decide) }
+      · exact {
+          writable := (fun _ => by decide), signer := (fun _ => by decide), owner := trivial
+          minSize := (fun h => absurd h (by decide)), magic := (fun _ _ h => by cases h)
+          tag := (fun _ _ h => by cases h), lamports := (fun h => nomatch h) }
     · simp only [receiptClose, CloseWithTombstone.toCloseHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
       exact hp ▸ by decide
   obtain ⟨post, hOk, hEnc⟩ := (receiptClose.toCloseHandler.verify_prefix_noClock receiptClose_safe receiptClose_bounded

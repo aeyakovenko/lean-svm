@@ -7,7 +7,7 @@ import LeanSVM.Verify.Hygiene
 
 Deliverables for `lean-svm#128` Items `#20`, `#21`, and the `00:18Z` `DslEvent` nit:
 1. **Item `#20` — Exact-size account check (`requireExactSize`, `requireMaxSize`,
-   `ExactAccountSpec`, `withExactSizes`, `withExactSizesEv`, `withExactSizesCpi2`):**
+   `withExactSizes`, `withExactSizesEv`, `withExactSizesCpi2`):**
    rejects oversize AND undersize accounts with the exact declared error code (fixing
    Governance `IAD -> 701` mismatches), with full `bounded` and `eval_ok_iff` support.
 2. **Item `#21` — Sub-word `u8` / `u16` / `u32` writes + generic frame lemmas (`patchWordU8`,
@@ -111,94 +111,6 @@ theorem requireMaxSize_eval_ok_iff {ι : Type} {l : Nat} (i : ι) (maxLen err : 
     (requireMaxSize (l := l) i maxLen err).eval x = .ok () ↔
       UInt64.ofNat (x.acct i).data.size ≤ maxLen := by
   simp [requireMaxSize, Query.size, Query.check, Query.query_bind]
-
-/-- `AccountSpec` extended with an optional upper size bound `maxSize` (and exact-size constructor
-    `ExactAccountSpec.exact`) rejecting oversize accounts with `errMaxSize` (default `errSize`). -/
-structure ExactAccountSpec (ι : Type) extends AccountSpec ι where
-  maxSize    : Option UInt64 := none
-  errMaxSize : Option UInt64 := none
-
-namespace ExactAccountSpec
-
-variable {ι : Type} {l : Nat}
-
-/-- Build an exact-size `ExactAccountSpec`: requires `dataLen == sz`, failing with `err` on
-    BOTH undersize and oversize accounts. -/
-def exact (spec : AccountSpec ι) (sz : UInt64) (err : UInt64 := spec.errSize) : ExactAccountSpec ι :=
-  { spec with minSize := sz, errSize := err, maxSize := some sz, errMaxSize := some err }
-
-/-- Effective error code for oversize rejection (`errMaxSize` if provided, else `errSize`). -/
-@[inline] def oversizeErr (spec : ExactAccountSpec ι) : UInt64 :=
-  spec.errMaxSize.getD spec.errSize
-
-/-- Pure declarative semantics of an `ExactAccountSpec`. -/
-structure Sat (x : Query.Inputs ι) (i : ι) (spec : ExactAccountSpec ι) : Prop where
-  base    : spec.toAccountSpec.Sat x i
-  maxSize : ∀ m, spec.maxSize = some m → UInt64.ofNat (x.acct i).data.size ≤ m
-
-/-- Exact-size equality extracted from `Sat` when `maxSize = some minSize` and `minSize > 0`. -/
-theorem Sat.exact_eq {x : Query.Inputs ι} {i : ι} {spec : ExactAccountSpec ι}
-    (h : spec.Sat x i) (hPos : spec.minSize > 0) (hMax : spec.maxSize = some spec.minSize) :
-    UInt64.ofNat (x.acct i).data.size = spec.minSize :=
-  UInt64.le_antisymm (h.maxSize spec.minSize hMax) (h.base.minSize hPos)
-
-/-- Guard-only query enforcing `maxSize` (zero overhead when `maxSize = none`). -/
-@[inline] def checkMax (i : ι) (spec : ExactAccountSpec ι) : Query ι l Unit :=
-  match spec.maxSize with
-  | none => Pure.pure ()
-  | some m => requireMaxSize i m spec.oversizeErr
-
-/-- Full `Query` check for an `ExactAccountSpec`: checks `AccountSpec.check` plus `maxSize`. -/
-@[inline] def check (i : ι) (spec : ExactAccountSpec ι) : Query ι l Unit :=
-  spec.toAccountSpec.check i >>= fun _ => spec.checkMax i
-
-theorem checkMax_bounded (i : ι) (spec : ExactAccountSpec ι) (x : Query.Inputs ι) :
-    (spec.checkMax (l := l) i).bounded x := by
-  unfold checkMax
-  cases spec.maxSize with
-  | none => trivial
-  | some m => exact requireMaxSize_bounded i m spec.oversizeErr x
-
-theorem check_bounded (i : ι) (spec : ExactAccountSpec ι) (hWf : spec.toAccountSpec.WellFormed)
-    (x : Query.Inputs ι) : (spec.check (l := l) i).bounded x :=
-  ⟨spec.toAccountSpec.check_bounded i hWf x, fun _ _ => spec.checkMax_bounded i x⟩
-
-theorem check_eval_ok_iff (i : ι) (spec : ExactAccountSpec ι) (x : Query.Inputs ι) :
-    (spec.check (l := l) i).eval x = .ok () ↔ spec.Sat x i := by
-  unfold check checkMax
-  rw [Query.query_bind]
-  constructor
-  · rintro ⟨_, hBase, hMax⟩
-    have hSatB : spec.toAccountSpec.Sat x i := (spec.toAccountSpec.check_eval_ok_iff i x).mp hBase
-    refine ⟨hSatB, fun m hm => ?_⟩
-    rw [hm] at hMax
-    exact (requireMaxSize_eval_ok_iff i m spec.oversizeErr x).mp hMax
-  · intro hSat
-    refine ⟨(), (spec.toAccountSpec.check_eval_ok_iff i x).mpr hSat.base, ?_⟩
-    cases hm : spec.maxSize with
-    | none => rfl
-    | some m => exact (requireMaxSize_eval_ok_iff i m spec.oversizeErr x).mpr (hSat.maxSize m hm)
-
-/-- If an account satisfies `toAccountSpec` (owner, writable, minSize, magic, tag) but exceeds
-    `maxSize = some m`, `ExactAccountSpec.check` rejects with the exact `spec.oversizeErr`! -/
-theorem check_rejects_oversize {i : ι} {spec : ExactAccountSpec ι} {x : Query.Inputs ι} {m : UInt64}
-    (hBase : spec.toAccountSpec.Sat x i) (hMax : spec.maxSize = some m)
-    (hOver : m < UInt64.ofNat (x.acct i).data.size) :
-    (spec.check (l := l) i).eval x = .error spec.oversizeErr := by
-  have hB : (spec.toAccountSpec.check (l := l) i).eval x = .ok () :=
-    (spec.toAccountSpec.check_eval_ok_iff i x).mpr hBase
-  change ((spec.toAccountSpec.check (l := l) i).eval x >>= fun _ => (spec.checkMax (l := l) i).eval x) = _
-  rw [hB]
-  change (spec.checkMax (l := l) i).eval x = .error spec.oversizeErr
-  unfold checkMax
-  rw [hMax]
-  change (if decide (UInt64.ofNat (x.acct i).data.size ≤ m) = true then Except.ok ()
-    else Except.error spec.oversizeErr) = Except.error spec.oversizeErr
-  have hNotLe : ¬ (UInt64.ofNat (x.acct i).data.size ≤ m) := fun hLe =>
-    Nat.not_lt.mpr (UInt64.le_iff_toNat_le.mp hLe) (UInt64.lt_iff_toNat_lt.mp hOver)
-  simp [hNotLe]
-
-end ExactAccountSpec
 
 /-- Chain a list of `(slot, exactLen, errCode)` exact-size guards into a single `Query`. -/
 @[inline] def requireExactSizes {ι : Type} {l : Nat} : List (ι × UInt64 × UInt64) → Query ι l Unit

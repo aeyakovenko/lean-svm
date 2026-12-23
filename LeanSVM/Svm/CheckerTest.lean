@@ -674,24 +674,26 @@ theorem Proofs.spl_foreign_protected_nv : Audit.SplForeignProtectedNV := by
     · intro q hq
       simp only [Impl.withdrawHandler, List.mem_cons, List.not_mem_nil, or_false] at hq
       rcases hq with rfl | rfl
-      · refine ⟨fun _ => rfl, fun h => Bool.noConfusion h,
-          by
-            rw [show x.acct 0 = splWitADex from splWit_lookup0]
-            rfl,
-          fun _ => ?_, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h),
-          fun _ => by
-            rw [show x.acct 0 = splWitADex from splWit_lookup0]
-            decide⟩
+      · refine {
+          writable := fun _ => rfl, signer := fun h => Bool.noConfusion h
+          owner := by
+                     rw [show x.acct 0 = splWitADex from splWit_lookup0]
+                     rfl
+          minSize := fun _ => ?_, magic := (fun _ _ h => nomatch h), tag := (fun _ _ h => nomatch h)
+          lamports := fun _ => by
+                        rw [show x.acct 0 = splWitADex from splWit_lookup0]
+                        decide }
         rw [show x.acct 0 = splWitADex from splWit_lookup0, hDexSz]
         decide
-      · refine ⟨fun _ => rfl, fun h => Bool.noConfusion h,
-          by
-            rw [show x.acct 1 = splWitAUser from splWit_lookup1]
-            rfl,
-          fun _ => ?_, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h),
-          fun _ => by
-            rw [show x.acct 1 = splWitAUser from splWit_lookup1]
-            decide⟩
+      · refine {
+          writable := fun _ => rfl, signer := fun h => Bool.noConfusion h
+          owner := by
+                     rw [show x.acct 1 = splWitAUser from splWit_lookup1]
+                     rfl
+          minSize := fun _ => ?_, magic := (fun _ _ h => nomatch h), tag := (fun _ _ h => nomatch h)
+          lamports := fun _ => by
+                        rw [show x.acct 1 = splWitAUser from splWit_lookup1]
+                        decide }
         rw [show x.acct 1 = splWitAUser from splWit_lookup1, hUserSz]
         decide
     · intro q hq

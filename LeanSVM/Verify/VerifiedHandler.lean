@@ -332,6 +332,9 @@ structure AccountSpec (ι : Type) where
   errMagic    : UInt64 := Err.invalidAccountData
   errTag      : UInt64 := Err.invalidAccountData
   errLamports : UInt64 := Err.accountNotRentExempt
+  /-- The data must have exactly this length; refused with `errSize`. `minSize` is still what a handler's
+      offsets are checked against, so give both. -/
+  exactSize   : Option UInt64 := none
 
 namespace AccountSpec
 
@@ -363,6 +366,8 @@ structure Sat (x : Query.Inputs ι) (i : ι) (spec : AccountSpec ι) : Prop wher
   tag      : ∀ off expected, spec.tag = some (off, expected) →
     byteArrayReadU32 (x.acct i).data off.toNat = expected
   lamports : spec.owner.needsLamports = true → (x.acct i).lamports ≠ 0
+  exactSize : ∀ n, spec.exactSize = some n → UInt64.ofNat (x.acct i).data.size = n := by
+    intro _ none; exact nomatch none
 
 /-- `Sat` implies the `Nat` data-length lower bound `spec.minSize.toNat ≤ (x.acct i).data.size`. -/
 theorem Sat.minSize_le {x : Query.Inputs ι} {i : ι} {spec : AccountSpec ι}
@@ -404,22 +409,34 @@ theorem Sat.fitsWords {x : Query.Inputs ι} {i : ι} {spec : AccountSpec ι}
   (match spec.magic with
     | none => Pure.pure ()
     | some (off, expected) => Query.word i off >>= fun v => Query.check (v == expected) spec.errMagic) >>= fun _ =>
-  match spec.tag with
+  (match spec.tag with
+    | none => Pure.pure ()
+    | some (off, expected) => Query.tag i off >>= fun v => Query.check (v == expected) spec.errTag) >>= fun _ =>
+  match spec.exactSize with
   | none => Pure.pure ()
-  | some (off, expected) => Query.tag i off >>= fun v => Query.check (v == expected) spec.errTag
+  | some n => Query.size i >>= fun s => Query.check (s == n) spec.errSize
 
 /-- Any well-formed `AccountSpec.check` is unconditionally bounded (automatic SIMD-0460 read safety). -/
 theorem check_bounded (i : ι) (spec : AccountSpec ι) (hWf : spec.WellFormed) (x : Query.Inputs ι) :
     (spec.check (l := l) i).bounded x := by
   unfold check
+  have hEx : (match spec.exactSize with
+      | none => (Pure.pure () : Query ι l Unit)
+      | some n => Query.size i >>= fun s => Query.check (s == n) spec.errSize).bounded x := by
+    cases spec.exactSize with
+    | none => trivial
+    | some n => exact ⟨trivial, fun _ _ => trivial⟩
   have hMT (hLe : spec.minSize.toNat ≤ (UInt64.ofNat (x.acct i).data.size).toNat) :
       ((match spec.magic with
         | none => (Pure.pure () : Query ι l Unit)
         | some (off, expected) => Query.word i off >>= fun v => Query.check (v == expected) spec.errMagic) >>= fun _ =>
-       match spec.tag with
+       (match spec.tag with
+        | none => (Pure.pure () : Query ι l Unit)
+        | some (off, expected) => Query.tag i off >>= fun v => Query.check (v == expected) spec.errTag) >>= fun _ =>
+       match spec.exactSize with
        | none => (Pure.pure () : Query ι l Unit)
-       | some (off, expected) => Query.tag i off >>= fun v => Query.check (v == expected) spec.errTag).bounded x := by
-    refine ⟨?_, fun _ _ => ?_⟩
+       | some n => Query.size i >>= fun s => Query.check (s == n) spec.errSize).bounded x := by
+    refine ⟨?_, fun _ _ => ⟨?_, fun _ _ => hEx⟩⟩
     · cases hm : spec.magic with
       | none => trivial
       | some p => exact ⟨Nat.le_trans (by simpa [WellFormed, hm] using hWf.1) hLe, fun _ _ => trivial⟩
@@ -431,9 +448,12 @@ theorem check_bounded (i : ι) (spec : AccountSpec ι) (hWf : spec.WellFormed) (
       (match spec.magic with
         | none => (Pure.pure () : Query ι l Unit)
         | some (off, expected) => Query.word i off >>= fun v => Query.check (v == expected) spec.errMagic) >>= fun _ =>
-      match spec.tag with
+      (match spec.tag with
+        | none => (Pure.pure () : Query ι l Unit)
+        | some (off, expected) => Query.tag i off >>= fun v => Query.check (v == expected) spec.errTag) >>= fun _ =>
+      match spec.exactSize with
       | none => (Pure.pure () : Query ι l Unit)
-      | some (off, expected) => Query.tag i off >>= fun v => Query.check (v == expected) spec.errTag).bounded x := by
+      | some n => Query.size i >>= fun s => Query.check (s == n) spec.errSize).bounded x := by
     split
     · refine ⟨⟨trivial, fun _ _ => trivial⟩, fun _ hOk => ?_⟩
       simp only [query_bind, Query.size, Query.check, Except.ok.injEq, exists_eq_left',
@@ -514,9 +534,16 @@ theorem check_eval_ok_iff (i : ι) (spec : AccountSpec ι) (x : Query.Inputs ι)
     rcases spec.tag with _ | ⟨_, _⟩
     · simp [Pure.pure, Query.pure]
     · simp [query_bind, Query.tag, Query.check]
-  simp only [query_bind, exists_unit, hWr, hSg, hOwn, hLam, hSz, hMag, hTag]
-  exact ⟨fun ⟨w, sg, own, lam, sz, mag, tg⟩ => ⟨w, sg, own, sz, mag, tg, lam⟩,
-    fun ⟨w, sg, own, sz, mag, tg, lam⟩ => ⟨w, sg, own, lam, sz, mag, tg⟩⟩
+  have hEx : (match spec.exactSize with
+      | none => (Pure.pure () : Query ι l Unit)
+      | some n => Query.size i >>= fun s => Query.check (s == n) spec.errSize).eval x = .ok () ↔
+      (∀ n, spec.exactSize = some n → UInt64.ofNat (x.acct i).data.size = n) := by
+    rcases spec.exactSize with _ | _
+    · simp [Pure.pure, Query.pure]
+    · simp [query_bind, Query.size, Query.check]
+  simp only [query_bind, exists_unit, hWr, hSg, hOwn, hLam, hSz, hMag, hTag, hEx]
+  exact ⟨fun ⟨w, sg, own, lam, sz, mag, tg, ex⟩ => ⟨w, sg, own, sz, mag, tg, lam, ex⟩,
+    fun ⟨w, sg, own, sz, mag, tg, lam, ex⟩ => ⟨w, sg, own, lam, sz, mag, tg, ex⟩⟩
 
 end AccountSpec
 

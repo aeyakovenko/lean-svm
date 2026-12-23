@@ -230,18 +230,27 @@ private theorem entry_step {c : Chain} {ix : ByteArray} (S : LocalTxSetup c meta
       (VerifiedHandler.guardedRead_eval_ok_iff _ _ _ _ x pay).mpr ⟨fun _ hq => ?_, fun _ hq => ?_, hRead⟩,
       rfl, rfl, rfl⟩
     · rcases (by simpa [handler] using hq) with rfl | rfl
-      · exact ⟨fun _ => rfl, fun h => Bool.noConfusion h, by rw [hP]
-                                                             rfl, fun _ => by rw [hP]
-                                                                              decide,
-          (fun _ _ h => nomatch h), (fun _ _ h => nomatch h), fun _ => by rw [hP]
-                                                                          decide⟩
-      · exact ⟨fun _ => rfl, fun h => Bool.noConfusion h, by rw [hR]
-                                                             rfl, fun _ => by
-          rw [hR]
-          change (8 : UInt64) ≤ UInt64.ofNat (mkZeroBytes 8).size
-          rw [size_mkZeroBytes]
-          decide, (fun _ _ h => nomatch h), (fun _ _ h => nomatch h), fun _ => by rw [hR]
-                                                                                  decide⟩
+      · exact {
+          writable := fun _ => rfl, signer := fun h => Bool.noConfusion h
+          owner := by rw [hP]
+                      rfl
+          minSize := fun _ => by rw [hP]
+                                 decide
+          magic := (fun _ _ h => nomatch h), tag := (fun _ _ h => nomatch h)
+          lamports := fun _ => by rw [hP]
+                                  decide }
+      · exact {
+          writable := fun _ => rfl, signer := fun h => Bool.noConfusion h
+          owner := by rw [hR]
+                      rfl
+          minSize := fun _ => by
+            rw [hR]
+            change (8 : UInt64) ≤ UInt64.ofNat (mkZeroBytes 8).size
+            rw [size_mkZeroBytes]
+            decide
+          magic := (fun _ _ h => nomatch h), tag := (fun _ _ h => nomatch h)
+          lamports := fun _ => by rw [hR]
+                                  decide }
     · rcases (by simpa [handler] using hq) with rfl
       change poolKey ≠ pk 11
       decide

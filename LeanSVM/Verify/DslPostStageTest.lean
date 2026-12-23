@@ -39,8 +39,10 @@ private theorem mid_sat_minSize {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.
   have hInfo := (b.slot_info hNd).2.1
   have hEq : ((midInputs b index sMid).acct i).data.size = (b.acct (index i)).data.size :=
     midAcct_data_size b sMid (index i)
-  refine ⟨(fun h => Bool.noConfusion h), (fun h => Bool.noConfusion h), trivial, fun _ => ?_,
-    (fun _ _ h => nomatch h), (fun _ _ h => nomatch h), (fun h => nomatch h)⟩
+  refine {
+      writable := (fun h => Bool.noConfusion h), signer := (fun h => Bool.noConfusion h), owner := trivial
+      minSize := fun _ => ?_, magic := (fun _ _ h => nomatch h), tag := (fun _ _ h => nomatch h)
+      lamports := (fun h => nomatch h) }
   rw [UInt64.le_iff_toNat_le, hEq, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
   exact hSz
 private theorem mid_sat_wrtProg {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.length}
@@ -50,8 +52,10 @@ private theorem mid_sat_wrtProg {ι : Type} {b : TxSlotBundle c ms sg ix pid ms.
   have hInfo := (b.slot_info hNd).2.1
   have hEq : ((midInputs b index sMid).acct i).data.size = (b.acct (index i)).data.size :=
     midAcct_data_size b sMid (index i)
-  refine ⟨(fun _ => hSlot.wrt), (fun h => Bool.noConfusion h), hSlot.own, fun _ => ?_,
-    (fun _ _ h => nomatch h), (fun _ _ h => nomatch h), fun _ => hSlot.live⟩
+  refine {
+      writable := (fun _ => hSlot.wrt), signer := (fun h => Bool.noConfusion h), owner := hSlot.own
+      minSize := fun _ => ?_, magic := (fun _ _ h => nomatch h), tag := (fun _ _ h => nomatch h)
+      lamports := fun _ => hSlot.live }
   rw [UInt64.le_iff_toNat_le, hEq, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
   exact hSlot.sz
 

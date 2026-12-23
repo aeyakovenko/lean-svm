@@ -152,7 +152,7 @@ export LeanSVM.Verify.DslSplForward
    verifiedCpiHandler2_spl_iff verifiedCpiEffect_spl_iff verifiedCpiEffect_spl2022_iff)
 
 export LeanSVM.Verify.DslSubWordAndSize
-  (requireExactSize requireMaxSize ExactAccountSpec requireExactSizes
+  (requireExactSize requireMaxSize requireExactSizes
    withExactSizes withExactSizesEv withExactSizesCpi2
    patchWordU8 patchWordU16 patchWordU32 putU8 putU16 putU32
    patchU8_byte putU8_read_self putU8_read_other_byte
