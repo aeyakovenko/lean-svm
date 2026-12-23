@@ -55,6 +55,7 @@ import LeanSVM.Svm.CertDumpHelperTest
 import LeanSVM.Svm.CertDumpClockTest
 import LeanSVM.Svm.CertDumpClockProofTest
 import LeanSVM.Svm.CertDumpClockBufTest
+import LeanSVM.Svm.RentSnapshotTest
 import LeanSVM.Compiler.SourceSimExecTest
 import LeanSVM.Svm.SourceSimExecChainTest
 import LeanSVM.Svm.FrontendDischargeTest
@@ -63,7 +64,6 @@ import LeanSVM.Svm.CheckerDeclTest
 import LeanSVM.Svm.CheckerTest
 import LeanSVM.Svm.CheckerBurnTest
 import LeanSVM.Svm.CloseRevivalTest
-import LeanSVM.Svm.RentSnapshotTest
 import LeanSVM.Verify.TransactionCloseTest
 import LeanSVM.Verify.CpiModelledTest
 import LeanSVM.Verify.CpiPolicyNestedTest
