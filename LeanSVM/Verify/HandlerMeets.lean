@@ -1,0 +1,336 @@
+import LeanSVM.Verify.HandlerCloses
+import LeanSVM.Verify.PromiseHandler
+import LeanSVM.Verify.TransactionHandler
+import LeanSVM.Verify.TransactionHandlerWorks
+import LeanSVM.Verify.TypedRecord
+
+/-!
+# What a declared handler asks, in the words of an attempt
+
+`Attempt.met`: a successful call of a declared handler had the declared number of different accounts, met every spec,
+and its reads and calculation succeeded on `d.inputs`. `Attempt.meets` is the converse, for a handler with no effects
+after its writes. `met_closes` and `meets_closes` are the same for a handler that then closes an account. `d.inputs`
+reads straight from the attempt, so `d.key i` and `d.c.acctOrEmpty (d.key i)` need no rewriting.
+
+`spec_facts` turns the `specs` into `writable`, signature and `IsRecord`. `query_ok` turns `read.eval d.inputs = .ok v`
+into the conditions of the handler's `check`s, in their order; give it the handler, the `eval_q` of each field read
+and the `q` of each key compared.
+-/
+set_option autoImplicit false
+
+namespace LeanSVM.Verify
+open LeanSVM LeanSVM.Verify ConstructiveChainAuto TxForward
+open LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.CallRecord
+
+theorem Query.check_ok {ι : Type} {l : Nat} {x : Query.Inputs ι} {b : Bool} {e : UInt64} {u : Unit} :
+    (Query.check b e : Query ι l Unit).eval x = .ok u ↔ b = true := by
+  change (if b then Except.ok () else Except.error e) = .ok u ↔ _
+  cases b <;> simp
+
+-- Proved by `by exact`, not `:= rfl`: `simp` must rewrite inside `decide` together with its instance.
+theorem Query.key_program {ι : Type} (x : Query.Inputs ι) : (Query.Key.program : Query.Key ι).get x = x.pid := by
+  exact rfl
+theorem Query.key_account {ι : Type} (x : Query.Inputs ι) (i : ι) : (Query.Key.account i).get x = x.key i := by
+  exact rfl
+theorem Query.key_owner {ι : Type} (x : Query.Inputs ι) (i : ι) : (Query.Key.owner i).get x = (x.acct i).owner := by
+  exact rfl
+theorem Query.key_field {ι : Type} (x : Query.Inputs ι) (i : ι) (o : UInt64) :
+    (Query.Key.field i o).get x = byteArrayReadPubkey (x.acct i).data o.toNat := by
+  exact rfl
+
+/-- Take `read.eval x = .ok v` apart into the handler's conditions. Add the handler and its record getters. -/
+macro "query_ok" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" loc:(Lean.Parser.Tactic.location)? : tactic =>
+  `(tactic| simp only [Query.query_bind, Query.query_pure, Query.check_ok, Query.ixLen, Query.lamports, Query.same,
+    Query.byte, Query.tag, Query.word, Query.argByteAt, Query.argAt, Query.key_program,
+    Query.key_account, Query.key_owner, Query.key_field, Except.ok.injEq, exists_eq_left,
+    exists_eq_left', exists_and_left, exists_const, beq_iff_eq, decide_eq_true_eq, Bool.or_eq_true,
+    Bool.and_eq_true, bne_iff_ne, $defs,*] $(loc)?)
+
+namespace Attempt
+variable {entryPoint : Ptr → SolanaM Unit} {op : UInt8} {n : Nat} (d : Attempt entryPoint op n)
+
+/-- What a handler reads of this attempt. -/
+def inputs : Query.Inputs (Fin n) :=
+  trailingInputs d.c d.metas d.sg d.ix d.pid (prefixIndex n d.enough) n
+
+/-- What the declared handler `H` asks of the attempt. -/
+structure Meets {k : Nat} {len : UInt64} {α β : Type} (H : Handler k (Fin n) len α β) : Prop where
+  count : d.metas.length = n
+  distinct : d.Distinct
+  specs : ∀ p ∈ H.specs, p.2.Sat d.inputs p.1
+  reads : ∃ v new, H.read.eval d.inputs = .ok v ∧ (H.compute v d.c.slot).eval = .ok new
+
+theorem distinct_of_apart (count : d.metas.length = n) (apart : ∀ i j : Fin n, i ≠ j → d.key i ≠ d.key j) :
+    d.Distinct := by
+  unfold Attempt.Distinct
+  refine List.pairwise_iff_getElem.mpr fun i j hi hj less same => ?_
+  rw [List.length_map] at hi hj
+  refine apart ⟨i, count ▸ hi⟩ ⟨j, count ▸ hj⟩ (fun e => Nat.ne_of_lt less (Fin.mk.inj e)) ?_
+  rw [List.getElem_map, List.getElem_map] at same
+  exact same
+
+theorem apart_of_distinct (count : d.metas.length = n) (distinct : d.Distinct) {i j : Fin n} (ne : i ≠ j) :
+    d.key i ≠ d.key j := by
+  intro same
+  have il : i.val < (d.metas.map (·.key)).length := by
+    rw [List.length_map, count]
+    exact i.isLt
+  have jl : j.val < (d.metas.map (·.key)).length := by
+    rw [List.length_map, count]
+    exact j.isLt
+  refine ne (Fin.ext ((List.Nodup.getElem_inj distinct (hi := il) (hj := jl)).mp ?_))
+  rw [List.getElem_map, List.getElem_map]
+  exact same
+
+variable {k : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+  {rows : CheckedDispatch.OpcodeRows} {bad dupErr tooMany : UInt64}
+
+/-- **A successful call met the handler.** -/
+theorem met (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany) ∈ rows)
+    (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded) (ok : d.ok)
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    d.Meets (h d.c.slot) := by
+  have ran := d.row table member ok unique
+  obtain ⟨count, ran⟩ := RanCalling.exactly d.fits ran fits
+  obtain ⟨_, v, new, b, _, _, _, sat, read, computed, _, slots, _⟩ := Handler.ran h safe bound d.fits ran fits
+  refine ⟨count, d.distinct_of_apart count fun i j ne same => ne ?_, sat, v, new, read, computed⟩
+  have ni := (slots i).1
+  have nj := (slots j).1
+  exact Fin.ext (txAccSpecs_nonDup_unique d.c d.metas d.sg (prefixIndex n d.enough i).isLt
+    (prefixIndex n d.enough j).isLt (b.hNonDup _ ni) (b.hNonDup _ nj) same)
+
+/-- **A call that meets a handler without effects after its writes succeeds.** -/
+theorem meets (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany) ∈ rows)
+    (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded)
+    (quiet : ∀ v new p, (h d.c.slot).after v d.c.slot new p = Pure.pure ())
+    (apart : ∀ p ∈ (h d.c.slot).distinct, p.1 ≠ p.2) (long : len.toNat ≤ d.ix.size) (met : d.Meets (h d.c.slot))
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) : d.ok := by
+  obtain ⟨count, distinct, sat, v, new, read, computed⟩ := met
+  have prefixUnique : ((d.metas.take n).map TxAccMeta.key).Nodup := by
+    rw [List.take_of_length_le (Nat.le_of_eq count)]
+    exact distinct
+  let dep : Deployment :=
+    { progId := d.pid, entrypoint := Handler.entry h getClockSlot dupErr, isOffCurve := fun _ => False,
+      isProgPda := fun _ => False, userSigns := fun _ => True, pdaSigns := fun _ => True }
+  have works := Handler.works h safe bound (dupErr := dupErr) dep (ms := d.metas) (sg := d.sg) (ix := d.ix)
+    (cpi := d.cpi) (linked := d.linked) (returns := d.returns) d.policy d.unlinked rfl
+    (fun _ _ => Or.inl ⟨trivial, fun f => f⟩) d.fits d.enough prefixUnique long sat
+    (fun p listed => d.apart_of_distinct count distinct (apart p listed)) read computed
+    (fun s _ => ⟨s, by rw [quiet]; rfl⟩)
+  obtain ⟨_, _, _, post, _, _, _, run, _⟩ := works
+  refine ⟨post, ?_⟩
+  have routed : entryPoint ACC_MEM_LO d.start =
+      CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany ACC_MEM_LO d.start := by
+    exact (congrFun (congrFun table ACC_MEM_LO) d.start).trans
+      (Handler.dispatchRows_run d.fits d.opcode.1 (by rw [d.opcode.2]; exact member) unique)
+  rw [routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
+    ite_eq_right (by omega)]
+  exact run
+
+/-- The handler's `check ((← ixLen) == k)`, as the length of the instruction data. -/
+theorem ix_size_iff (k : Nat) (small : k < 2 ^ 64) : UInt64.ofNat d.ix.size = UInt64.ofNat k ↔ d.ix.size = k := by
+  have bound : d.ix.size < 2 ^ 64 := by
+    have := d.fits.2.2
+    omega
+  constructor
+  · intro e
+    have := congrArg UInt64.toNat e
+    rwa [UInt64.toNat_ofNat', UInt64.toNat_ofNat', Nat.mod_eq_of_lt bound, Nat.mod_eq_of_lt small] at this
+  · rintro rfl
+    rfl
+
+/-- The spec of an account that only has to be writable or signed. -/
+theorem sat_plain (i : Fin n) (spec : AccountSpec (Fin n)) (owner : spec.owner = .any) (magic : spec.magic = none)
+    (tag : spec.tag = none) (exact_ : spec.exactSize = none) (least : spec.minSize = 0) :
+    spec.Sat d.inputs i ↔
+      (spec.writable = true → metaIsWritable d.metas (d.key i) = true) ∧ (spec.signer = true → d.key i ∈ d.sg) := by
+  constructor
+  · intro s
+    exact ⟨s.writable, fun f => of_decide_eq_true (s.signer f)⟩
+  · rintro ⟨writes, signs⟩
+    refine ⟨writes, fun f => decide_eq_true (signs f), ?_, fun more => ?_, fun off v e => ?_, fun off v e => ?_,
+      fun need => ?_, fun m e => ?_⟩
+    · rw [owner]
+      trivial
+    · rw [least] at more
+      exact absurd more (by decide)
+    · rw [magic] at e
+      cases e
+    · rw [tag] at e
+      cases e
+    · rw [owner] at need
+      cases need
+    · rw [exact_] at e
+      cases e
+
+/-- The spec of a record: owned by the program, with lamports, this size and this tag. -/
+theorem sat_record (i : Fin n) (spec : AccountSpec (Fin n)) {size : UInt64} {marker : UInt32}
+    (owner : spec.owner = .program) (magic : spec.magic = none) (tag : spec.tag = some (0, marker))
+    (exact_ : spec.exactSize = some size) (least : spec.minSize ≤ size) :
+    spec.Sat d.inputs i ↔
+      (spec.writable = true → metaIsWritable d.metas (d.key i) = true) ∧ (spec.signer = true → d.key i ∈ d.sg) ∧
+      IsRecord (d.c.acctOrEmpty (d.key i)) d.pid size marker := by
+  have small : (d.c.acctOrEmpty (d.key i)).data.size < 2 ^ 64 := by
+    have := d.fits.2.1 (d.metas[i.val]'(Nat.lt_of_lt_of_le i.isLt d.enough)) (List.getElem_mem _)
+    exact Nat.lt_of_le_of_lt (Nat.le_add_right _ _) this
+  have sized : UInt64.ofNat (d.c.acctOrEmpty (d.key i)).data.size = size ↔
+      (d.c.acctOrEmpty (d.key i)).data.size = size.toNat := by
+    constructor
+    · intro e
+      rw [← e, UInt64.toNat_ofNat', Nat.mod_eq_of_lt small]
+    · intro e
+      rw [e, UInt64.ofNat_toNat]
+  constructor
+  · intro s
+    have live := s.lamports (by rw [owner]; rfl)
+    have owned := s.owner
+    rw [owner] at owned
+    refine ⟨s.writable, fun f => of_decide_eq_true (s.signer f), live, owned, sized.mp (s.exactSize size exact_), ?_⟩
+    exact s.tag 0 marker tag
+  · rintro ⟨writes, signs, live, owned, len, tagged⟩
+    refine ⟨writes, fun f => decide_eq_true (signs f), ?_, fun _ => ?_, fun off v e => ?_, fun off v e => ?_,
+      fun _ => live, fun m e => ?_⟩
+    · rw [owner]
+      exact owned
+    · change spec.minSize ≤ UInt64.ofNat (d.c.acctOrEmpty (d.key i)).data.size
+      rw [sized.mpr len]
+      exact least
+    · rw [magic] at e
+      cases e
+    · rw [tag] at e
+      cases e
+      exact tagged
+    · rw [exact_] at e
+      cases e
+      exact sized.mpr len
+
+/-- Writing data changes no balance. -/
+private theorem lamports_kept {c' : Chain} {writes : List (Pubkey × HandlerContract.Contract.Words)}
+    (wrote : Wrote d.c c' d.pid writes) (there : ∀ p ∈ writes, ∃ a, d.c.accts p.1 = some a) (q : Pubkey) :
+    (c'.acctOrEmpty q).lamports = (d.c.acctOrEmpty q).lamports := by
+  by_cases listed : q ∈ writes.map Prod.fst
+  · obtain ⟨p, member, rfl⟩ := List.mem_map.mp listed
+    obtain ⟨a, get⟩ := there p member
+    unfold Chain.acctOrEmpty
+    rw [wrote.written p member a get, get]
+  · rw [wrote.others q listed]
+
+/-- The written accounts exist: the handler asks the program to own them. -/
+private theorem targets_exist (owned : ∀ i, ∃ p ∈ (h d.c.slot).specs,
+      p.1 = (h d.c.slot).targets i ∧ p.2.owner = .program)
+    (sat : ∀ p ∈ (h d.c.slot).specs, p.2.Sat d.inputs p.1) {words : Fin k → HandlerContract.Contract.Words} :
+    ∀ q ∈ List.ofFn fun i => (d.inputs.key ((h d.c.slot).targets i), words i), ∃ a, d.c.accts q.1 = some a := by
+  intro q member
+  obtain ⟨i, rfl⟩ := List.mem_ofFn.mp member
+  obtain ⟨p, listed, is, program⟩ := owned i
+  have s := sat p listed
+  have live := s.lamports (by rw [program]; rfl)
+  rw [is] at live
+  change (d.c.acctOrEmpty (d.inputs.key ((h d.c.slot).targets i))).lamports ≠ 0 at live
+  cases get : d.c.accts (d.inputs.key ((h d.c.slot).targets i)) with
+  | none => exact absurd (by simp only [Chain.acctOrEmpty, get]) live
+  | some a => exact ⟨a, rfl⟩
+
+/-- **A successful call of a handler that then closes an account met the handler**, and the two balances fit. -/
+theorem met_closes (target : Fin k) (dest : Fin n) (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n
+      (Handler.entry (fun now => (h now).closes target dest) getClockSlot dupErr) tooMany) ∈ rows)
+    (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded)
+    (writableTarget : (h d.c.slot).Writable ((h d.c.slot).targets target))
+    (writableDest : (h d.c.slot).Writable dest) (separate : (h d.c.slot).targets target ≠ dest)
+    (quiet : ∀ v new p, (h d.c.slot).after v d.c.slot new p = Pure.pure ())
+    (owned : ∀ i, ∃ p ∈ (h d.c.slot).specs, p.1 = (h d.c.slot).targets i ∧ p.2.owner = .program) (ok : d.ok)
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) :
+    d.Meets (h d.c.slot) ∧ (d.c.acctOrEmpty (d.key dest)).lamports.toNat +
+      (d.c.acctOrEmpty (d.key ((h d.c.slot).targets target))).lamports.toNat < 2 ^ 64 := by
+  have ran := d.row table member ok unique
+  obtain ⟨count, ran⟩ := RanCalling.exactly d.fits ran fits
+  obtain ⟨c₁, _, first, shut⟩ := Handler.ran_closes h target dest safe bound writableTarget writableDest separate
+    d.fits ran fits
+  obtain ⟨_, v, new, b, _, _, _, sat, read, computed, _, slots, _⟩ := Handler.ran h safe bound d.fits first fits
+  refine ⟨⟨count, d.distinct_of_apart count fun i j ne same => ne ?_, sat, v, new, read, computed⟩, ?_⟩
+  · have ni := (slots i).1
+    have nj := (slots j).1
+    exact Fin.ext (txAccSpecs_nonDup_unique d.c d.metas d.sg (prefixIndex n d.enough i).isLt
+      (prefixIndex n d.enough j).isLt (b.hNonDup _ ni) (b.hNonDup _ nj) same)
+  · obtain ⟨_, v', new', _, before, done, _, sat', _, _, _, _, _, _, _, _, _, _, _, _, _, wrote, stepped, agree,
+      _, _⟩ := Handler.ran h safe bound d.fits first fits
+    rw [quiet] at stepped
+    have unmoved : done = before := by
+      cases stepped
+      rfl
+    have kept (q : Pubkey) : (c₁.acctOrEmpty q).lamports = (d.c.acctOrEmpty q).lamports := by
+      have here : c₁.acctOrEmpty q = (commitIx d.c d.metas d.sg before).acctOrEmpty q := by
+        unfold Chain.acctOrEmpty
+        rw [agree q, unmoved]
+      rw [here]
+      exact d.lamports_kept wrote (d.targets_exist h owned sat') q
+    have sum := shut.lamports
+    rw [kept, kept] at sum
+    exact Nat.lt_of_le_of_lt (Nat.le_of_eq sum.symm) (UInt64.toNat_lt _)
+
+/-- **A call that meets the handler, with balances that fit, closes the account.** -/
+theorem meets_closes (target : Fin k) (dest : Fin n) (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n
+      (Handler.entry (fun now => (h now).closes target dest) getClockSlot dupErr) tooMany) ∈ rows)
+    (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded)
+    (writableTarget : (h d.c.slot).Writable ((h d.c.slot).targets target))
+    (writableDest : (h d.c.slot).Writable dest) (separate : (h d.c.slot).targets target ≠ dest)
+    (quiet : ∀ v new p, (h d.c.slot).after v d.c.slot new p = Pure.pure ())
+    (owned : ∀ i, ∃ p ∈ (h d.c.slot).specs, p.1 = (h d.c.slot).targets i ∧ p.2.owner = .program)
+    (apart : ∀ p ∈ (h d.c.slot).distinct, p.1 ≠ p.2) (long : len.toNat ≤ d.ix.size) (met : d.Meets (h d.c.slot))
+    (room : (d.c.acctOrEmpty (d.key dest)).lamports.toNat +
+      (d.c.acctOrEmpty (d.key ((h d.c.slot).targets target))).lamports.toNat < 2 ^ 64)
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) : d.ok := by
+  obtain ⟨count, distinct, sat, v, new, read, computed⟩ := met
+  have prefixUnique : ((d.metas.take n).map TxAccMeta.key).Nodup := by
+    rw [List.take_of_length_le (Nat.le_of_eq count)]
+    exact distinct
+  let dep : Deployment :=
+    { progId := d.pid, entrypoint := Handler.entry h getClockSlot dupErr, isOffCurve := fun _ => False,
+      isProgPda := fun _ => False, userSigns := fun _ => True, pdaSigns := fun _ => True }
+  have works := Handler.works h safe bound (dupErr := dupErr) dep (ms := d.metas) (sg := d.sg) (ix := d.ix)
+    (cpi := d.cpi) (linked := d.linked) (returns := d.returns) d.policy d.unlinked rfl
+    (fun _ _ => Or.inl ⟨trivial, fun f => f⟩) d.fits d.enough prefixUnique long sat
+    (fun p listed => d.apart_of_distinct count distinct (apart p listed)) read computed
+    (fun s _ => ⟨s, by rw [quiet]; rfl⟩)
+  obtain ⟨before, done, _, post, atCall, after, _, run, rfl, _, agree, _, _⟩ := works
+  rw [quiet] at after
+  have unmoved : done = before := by
+    cases after
+    rfl
+  have kept (q : Pubkey) : ((commitIx d.c d.metas d.sg post).acctOrEmpty q).lamports =
+      (d.c.acctOrEmpty q).lamports := by
+    have here : (commitIx d.c d.metas d.sg post).acctOrEmpty q =
+        (commitIx d.c d.metas d.sg before).acctOrEmpty q := by
+      unfold Chain.acctOrEmpty
+      rw [agree q, unmoved]
+    rw [here]
+    exact d.lamports_kept atCall.wrote (d.targets_exist h owned sat) q
+  obtain ⟨post', run', _⟩ := Handler.works_closes (c := d.c) (ms := d.metas) (sg := d.sg) (ix := d.ix)
+    (pid := d.pid) h target dest safe bound writableTarget writableDest separate (dupErr := dupErr) d.fits d.policy
+    d.unlinked run d.enough (by
+      intro x
+      change ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key dest)).lamports.toNat +
+        ((commitIx d.c d.metas d.sg post).acctOrEmpty (d.key ((h d.c.slot).targets target))).lamports.toNat < 2 ^ 64
+      rw [kept, kept]
+      exact room) fits
+  refine ⟨post', ?_⟩
+  have routed : entryPoint ACC_MEM_LO d.start = CheckedDispatch.exactly n
+      (Handler.entry (fun now => (h now).closes target dest) getClockSlot dupErr) tooMany ACC_MEM_LO d.start := by
+    exact (congrFun (congrFun table ACC_MEM_LO) d.start).trans
+      (Handler.dispatchRows_run d.fits d.opcode.1 (by rw [d.opcode.2]; exact member) unique)
+  rw [routed, CheckedDispatch.exactly_run (st := d.start) d.fits rfl fits, ite_eq_right (by omega),
+    ite_eq_right (by omega)]
+  exact run'
+
+end Attempt
+
+/-- The `specs` of a handler as facts of the attempt: `spec_facts [myHandler, Rec.account, Rec.accountOf]`. -/
+macro "spec_facts" "[" defs:Lean.Parser.Tactic.simpLemma,* "]" loc:(Lean.Parser.Tactic.location)? : tactic =>
+  `(tactic| simp (disch := first | rfl | decide) only [List.forall_mem_cons, List.not_mem_nil, false_implies,
+    implies_true, and_true, true_and, true_implies, reduceCtorEq, Bool.false_eq_true, Attempt.sat_record, Attempt.sat_plain,
+    $defs,*] $(loc)?)
+end LeanSVM.Verify
