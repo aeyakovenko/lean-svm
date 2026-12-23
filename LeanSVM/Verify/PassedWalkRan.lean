@@ -1,4 +1,4 @@
-import LeanSVM.Verify.PassedWalkSteps
+import LeanSVM.Verify.PassedWalkSetup
 
 /-!
 # What a successful call of a `Walk` did (lean-svm#188)
@@ -130,110 +130,26 @@ theorem ran (wf : w.WellFormed) (bounds : AgaveTxBounds c ms sg ix)
     cases store48
     obtain ⟨_, s11, savedKeys, tail11⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp tail10
     have few := wf.passed.2.2.2.2.2
-    obtain ⟨keyWords, keptWords, keyAbove⟩ := saveKeys_ok on cur.slot w.backRefs 56 _ _ (by omega)
-      (Nat.le_refl _) savedKeys
     let keys := w.backRefs.map fun r => AccountView.keyPtr (cur.slot r.2)
     have keysFew : keys.length ≤ 8 := by simpa [keys] using few
-    have blk0 : Block s11 runPtr (w.start a c.slot) 0 cur.pid keys := by
-      have before (q : Nat) (le : q + 8 ≤ 32) :
-          s11.readU64 (runPtr + UInt64.ofNat q) = (Contract.writeWords runPtr s7
-            (stateWords (w.start a slotValue))).readU64 (runPtr + UInt64.ofNat q) := by
-        rw [keptWords q (by omega), on.other _ _ (by omega) (by omega) (by omega),
-          on.other _ _ (by omega) (by omega) (by omega)]
-      have words (q : Nat) (v : UInt64) (le : q + 8 ≤ 32)
-          (held : (Contract.writeWords runPtr s7 (stateWords (w.start a slotValue))).readU64
-            (runPtr + UInt64.ofNat q) = v) : s11.readU64 (runPtr + UInt64.ofNat q) = v := (before q le).trans held
-      have z : (0 : UInt64) = UInt64.ofNat 0 := rfl
-      have e8 : (8 : UInt64) = UInt64.ofNat 8 := rfl
-      have e16 : (16 : UInt64) = UInt64.ofNat 16 := rfl
-      have e24 : (24 : UInt64) = UInt64.ofNat 24 := rfl
-      have state : (w.start a slotValue) = w.start a c.slot := by rw [slotIs]
-      refine ⟨?_, ?_, ?_, ?_, ?_, ?_, fun k lt => ?_⟩
-      · rw [z]
-        refine words 0 _ (by omega) ?_
-        simp only [stateWords, Contract.writeWords, z, e8, e16, e24]
-        rw [on.other _ _ (by omega) (by omega) (by omega), on.other _ _ (by omega) (by omega) (by omega),
-          on.other _ _ (by omega) (by omega) (by omega), readU64_writeU64_same', state]
-      · rw [e8]
-        refine words 8 _ (by omega) ?_
-        simp only [stateWords, Contract.writeWords, z, e8, e16, e24]
-        rw [on.other _ _ (by omega) (by omega) (by omega), on.other _ _ (by omega) (by omega) (by omega),
-          readU64_writeU64_same', state]
-      · rw [e16]
-        refine words 16 _ (by omega) ?_
-        simp only [stateWords, Contract.writeWords, z, e8, e16, e24]
-        rw [on.other _ _ (by omega) (by omega) (by omega), readU64_writeU64_same', state]
-      · rw [e24]
-        refine words 24 _ (by omega) ?_
-        simp only [stateWords, Contract.writeWords, z, e8, e16, e24]
-        rw [readU64_writeU64_same', state]
-      · rw [show (32 : UInt64) = UInt64.ofNat 32 from rfl, keptWords 32 (by omega),
-          on.other _ _ (by omega) (by omega) (by omega), readU64_writeU64_same']
-      · rw [show (48 : UInt64) = UInt64.ofNat 48 from rfl, keptWords 48 (by omega), readU64_writeU64_same']
-      · have : k < w.backRefs.length := by simpa [keys] using lt
-        rw [keyWords k this]
-        simp only [keys, List.getElem_map]
-    have above11 : ∀ u : Ptr, STACK_MEM_HI.toNat ≤ u.toNat → s11.mem u = w0.mem u := by
-      intro u hu
-      rw [keyAbove u hu, on.above _ _ (by omega) hu, on.above _ _ (by omega) hu]
-      simp only [stateWords, Contract.writeWords]
-      rw [show (0 : UInt64) = UInt64.ofNat 0 from rfl, show (8 : UInt64) = UInt64.ofNat 8 from rfl,
-        show (16 : UInt64) = UInt64.ofNat 16 from rfl, show (24 : UInt64) = UInt64.ofNat 24 from rfl,
-        on.above _ _ (by omega) hu, on.above _ _ (by omega) hu, on.above _ _ (by omega) hu,
-        on.above _ _ (by omega) hu, mem7]
+    obtain ⟨blk0, above0⟩ := block_start on cur.slot w.backRefs few (w.start a slotValue) s7 s11 savedKeys
+    rw [show w.start a slotValue = w.start a c.slot by rw [slotIs]] at blk0
+    have above11 : ∀ u : Ptr, STACK_MEM_HI.toNat ≤ u.toNat → s11.mem u = w0.mem u :=
+      fun u hu => (above0 u hu).trans (by rw [mem7])
     -- the passed accounts, as the loops see them
-    have nLe : ∀ k, k < es.length → n + k < ms.length := fun k lt => by
-      simp only [es, trailingEntries, List.length_map, List.length_drop, List.length_finRange] at lt
-      omega
-    have esAt : ∀ (k : Nat) (lt : k < es.length), es[k] = trailingEntry c ms sg ⟨n + k, nLe k lt⟩ := by
-      intro k lt
-      simp only [es, trailingEntries, List.getElem_map, List.getElem_drop, List.getElem_finRange]
-      rfl
+    have nLe : ∀ k, k < es.length → n + k < ms.length := fun k lt => passed_lt lt
+    have esAt : ∀ (k : Nat) (lt : k < es.length), es[k] = trailingEntry c ms sg ⟨n + k, nLe k lt⟩ :=
+      fun k lt => passed_get lt
     have esLength : es.length = ms.length - n := by simp [es, trailingEntries]
-    have small : ∀ e ∈ es, e.acct.data.size < 2 ^ 64 := by
-      intro e me
-      obtain ⟨k, lt, rfl⟩ := List.mem_iff_getElem.mp me
-      rw [esAt k lt]
-      have big := b.hB.2.1 (b.accMeta ⟨n + k, nLe k lt⟩) (List.getElem_mem (nLe k lt))
-      change (b.acct ⟨n + k, nLe k lt⟩).data.size < 2 ^ 64
-      exact Nat.lt_of_le_of_lt (Nat.le_add_right _ _) big
+    have small : ∀ e ∈ es, e.acct.data.size < 2 ^ 64 := passed_small bounds
     have facts : ∀ (k : Nat) (lt : k < es.length) (u : SvmState),
         (∀ p : Ptr, STACK_MEM_HI.toNat ≤ p.toNat → u.mem p = s11.mem p) →
         Entry w x es[k] u (b.slotPtr (n + k)) (b.dataPtr h) cur.pid (b.acct h).data cur.slot ∧
           AccountView.nextCursor (b.slotPtr (n + k)) u = .ok (b.slotPtr (n + (k + 1))) u := by
       intro k lt u keep
-      have inMs := nLe k lt
-      have uFrame : MemStackOr b.sPre u (fun _ => False) := by
-        intro p hp
-        have above : STACK_MEM_HI.toNat ≤ p.toNat := Nat.le_of_not_lt fun below => hp (.inl below)
-        exact ((keep p above).trans (above11 p above)).trans (frame p hp)
-      have dec := decodeTrailing (l := len.toNat) b (prefixIndex n count) prefixFull (t := u) uFrame long n count
-      have walks := (decodeTrailing (l := len.toNat) b (prefixIndex n count) prefixFull (t := u) uFrame long (n + k)
-        (by omega)).restWalk
-      have split : (trailingInputs c ms sg ix pid (prefixIndex n count) (n + k)).rest =
-          es[k] :: trailingEntries c ms sg (n + k + 1) := by
-        change trailingEntries c ms sg (n + k) = _
-        rw [esAt k lt]
-        unfold trailingEntries
-        rw [List.drop_eq_getElem_cons (by simpa using inMs), List.map_cons, List.getElem_finRange]
-        rfl
-      rw [split] at walks
-      obtain ⟨marker, reads, _⟩ := walks
-      have uMem : Mem b (fun j => (b.acct j).data) u := Mem.start uFrame
-      have dupIs : es[k].dup = false → b.nonDup ⟨n + k, inMs⟩ = true := by
-        intro nd
-        have len_ : n + k < (txAccSpecs c ms sg).length := by rw [txAccSpecs_length]; exact inMs
-        have spec_ := isDup_eq (c := c) (sg := sg) ⟨n + k, inMs⟩ len_
-        rw [← esAt k lt, nd] at spec_
-        simp only [b, HandlerContract.canonical, spec_, Bool.not_false]
-      refine ⟨⟨marker, reads, fun nd => ?_, ⟨uMem.window hFull, inside⟩, ?_, fun r mr => ?_⟩, ?_⟩
-      · have full := dupIs nd
-        have win := uMem.window full
-        rw [esAt k lt]
-        exact win
-      · exact dec.key .program trivial
-      · exact dec.key (.account r.2) trivial
-      · exact nextCursor_slot b uFrame inMs
+      refine passed_facts bounds count prefixFull long hFull inside lt fun p hp => ?_
+      have above : STACK_MEM_HI.toNat ≤ p.toNat := Nat.le_of_not_lt fun below => hp (.inl below)
+      exact ((keep p above).trans (above11 p above)).trans (frame p hp)
     obtain ⟨_, s12, looped, tail12⟩ := (LeanSVM.Verify.bind_ok_iff ..).mp tail11
     obtain ⟨admits, rises, S1, last1, looked, blk1, above12⟩ := lookLoop_ok wf (x := x) (es := es) (t0 := s11)
       (ptr := fun k => b.slotPtr (n + k)) on countIs small facts es.length 0 0 0 (w.start a c.slot) s11 s12
@@ -276,11 +192,8 @@ theorem ran (wf : w.WellFormed) (bounds : AgaveTxBounds c ms sg ix)
         simp only [index, nLe p lt, ↓reduceDIte]
       have indexFull : ∀ p, p < es.length → b.nonDup (index p) = true := by
         intro p lt
-        have inMs := nLe p lt
-        have len_ : n + p < (txAccSpecs c ms sg).length := by rw [txAccSpecs_length]; exact inMs
-        have spec_ := isDup_eq (c := c) (sg := sg) ⟨n + p, inMs⟩ len_
-        rw [← esAt p lt, passedFull p lt] at spec_
-        simp only [index, inMs, ↓reduceDIte, b, HandlerContract.canonical, spec_, Bool.not_false]
+        have full := passed_full (pid := pid) bounds lt (passedFull p lt)
+        simpa only [index, nLe p lt, ↓reduceDIte] using full
       have indexApart : ∀ p, p < es.length → index p ≠ h := by
         intro p lt eq
         have val := congrArg Fin.val eq
