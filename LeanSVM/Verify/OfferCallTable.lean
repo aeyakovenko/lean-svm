@@ -30,13 +30,13 @@ structure Shape {n : Nat} (t : Table n) : Prop where
 variable {n : Nat}
 
 /-- Every record lies in the account data. -/
-def Holds (t : Table n) (d : ByteArray) : Prop := t.first.toNat + t.count.toNat * t.size.toNat ≤ d.size
+def Inside (t : Table n) (d : ByteArray) : Prop := t.first.toNat + t.count.toNat * t.size.toNat ≤ d.size
 
-theorem rec_le {t : Table n} {d : ByteArray} (h : Holds t d) {j : Nat} (lt : j < t.count.toNat) :
+theorem rec_le {t : Table n} {d : ByteArray} (h : Inside t d) {j : Nat} (lt : j < t.count.toNat) :
     recAt t j + t.size.toNat ≤ d.size := by
   have := Nat.mul_le_mul_right t.size.toNat (show j + 1 ≤ t.count.toNat by omega)
   rw [Nat.add_one_mul] at this
-  unfold Holds at h
+  unfold Inside at h
   unfold recAt
   omega
 
@@ -162,7 +162,7 @@ theorem word_outside (s : SvmState) (a x : Ptr) (size off : Nat) (le : off + 8 �
 
 /-! ## Finding a record -/
 
-theorem findFree_run {t : Table n} (w : Window s head d) (holds : Holds t d) (z : Shape t) :
+theorem findFree_run {t : Table n} (w : Window s head d) (holds : Inside t d) (z : Shape t) :
     findFree (head + t.first) t.size t.used t.count 0 s =
       .ok (match (List.range t.count.toNat).find? (fun j => !inUse t d j) with
         | some j => UInt64.ofNat j
@@ -217,7 +217,7 @@ variable {len : UInt64} {la lr lm ll : Nat} {α M P L A γ σ o ρ τ φ π μ �
   (h : OfferCall n len la lr lm ll α M P L A γ σ o ρ τ φ π μ κ)
 
 /-- `findAt` is `find`, with `count` for "none". -/
-theorem findAt_run {t : Table n} (w : Window s head d) (holds : Holds t d) (z : Shape t) (id : UInt64)
+theorem findAt_run {t : Table n} (w : Window s head d) (holds : Inside t d) (z : Shape t) (id : UInt64)
     {acc : AccountView} {key : Pubkey} (keyAt : readPubkey s (AccountView.keyPtr acc) = key) :
     findAt h t (head + t.first) id acc s =
       match h.find t d id key with
@@ -377,7 +377,7 @@ theorem newRecord_size (t : Table n) (d : ByteArray) (a : Nat) (id : UInt64) (ke
 
 /-- What `place` returns: a record of the table that is in use, with this id and key. Outside that record the data
 stay, byte for byte. -/
-theorem place_ok {t : Table n} {d d' : ByteArray} (holds : Holds t d) (z : Shape t) (small : d.size < 2 ^ 64)
+theorem place_ok {t : Table n} {d d' : ByteArray} (holds : Inside t d) (z : Shape t) (small : d.size < 2 ^ 64)
     {id : UInt64} {key : Pubkey} {j : Nat} (placed : h.place t d id key = .ok (j, d')) :
     j < t.count.toNat ∧ d'.size = d.size ∧ inUse t d' j = true ∧
       byteArrayReadU64 d' (recAt t j + t.id.toNat) = id ∧
@@ -454,7 +454,7 @@ theorem put_size (d : ByteArray) (at_ : Nat) (ws : LeanSVM.Writes) : (put d at_ 
   applyWordsBytes_size ..
 
 /-- `placeAt` is `place`: it returns the record, and the account data become the new data. Only that record changes. -/
-theorem placeAt_run {t : Table n} (w : Window s head d) (holds : Holds t d) (z : Shape t) (id : UInt64)
+theorem placeAt_run {t : Table n} (w : Window s head d) (holds : Inside t d) (z : Shape t) (id : UInt64)
     {acc : AccountView} {key : Pubkey} (keyAt : readPubkey s (AccountView.keyPtr acc) = key)
     (keyFit : (AccountView.keyPtr acc).toNat + 32 < 2 ^ 64)
     (apart : ∀ x, inSpanNat (AccountView.keyPtr acc) 32 x → ¬ inSpanNat head d.size x) :
@@ -636,7 +636,7 @@ theorem placeAt_run {t : Table n} (w : Window s head d) (holds : Holds t d) (z :
 /-! ## Writing words into one record -/
 
 /-- The words go to their places in record `j`. -/
-theorem window_put {t : Table n} (w : Window s head d) (holds : Holds t d) {j : Nat} (lt : j < t.count.toNat)
+theorem window_put {t : Table n} (w : Window s head d) (holds : Inside t d) {j : Nat} (lt : j < t.count.toNat)
     (ws : LeanSVM.Writes) (fits : Contract.Fits t.size.toNat ws.words) :
     Window (Contract.writeWords (head + UInt64.ofNat (recAt t j)) s ws.words) head (put d (recAt t j) ws) ∧
       ∀ x, ¬ inSpanNat (head + UInt64.ofNat (recAt t j)) t.size.toNat x →
@@ -699,7 +699,7 @@ theorem extract_store_out {d : ByteArray} {a k o : Nat} (le : a + k ≤ d.size) 
   rw [read_extract le' lt, read_extract le lt, read8_out _ _ _ _ (by omega)]
 
 /-- What the record was, with the words written into it. -/
-theorem record_put {t : Table n} {d : ByteArray} (holds : Holds t d) {j : Nat} (lt : j < t.count.toNat)
+theorem record_put {t : Table n} {d : ByteArray} (holds : Inside t d) {j : Nat} (lt : j < t.count.toNat)
     (small : d.size < 2 ^ 64) (ws : LeanSVM.Writes) (fits : Contract.Fits t.size.toNat ws.words) :
     record t (put d (recAt t j) ws) j = put (record t d j) 0 ws := by
   have inside := rec_le holds lt
@@ -719,7 +719,7 @@ theorem record_put {t : Table n} {d : ByteArray} (holds : Holds t d) {j : Nat} (
       (fun f m => fits f (List.mem_cons_of_mem _ m))
 
 /-- The other records stay. -/
-theorem record_put_other {t : Table n} {d : ByteArray} (holds : Holds t d) {j k : Nat} (lt : j < t.count.toNat)
+theorem record_put_other {t : Table n} {d : ByteArray} (holds : Inside t d) {j k : Nat} (lt : j < t.count.toNat)
     (other : k < t.count.toNat) (ne : j ≠ k) (small : d.size < 2 ^ 64) (ws : LeanSVM.Writes)
     (fits : Contract.Fits t.size.toNat ws.words) : record t (put d (recAt t j) ws) k = record t d k := by
   have insideJ := rec_le holds lt

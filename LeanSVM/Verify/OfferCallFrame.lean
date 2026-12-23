@@ -1,8 +1,9 @@
 import LeanSVM.Verify.OfferCallRun
+import LeanSVM.Verify.OfferCallTable
 import LeanSVM.Verify.PassedWalkMem
 
 /-!
-# What it means that the machine represents the model (DRAFT for the parts of `OfferCall`)
+# What it means that the machine represents the model (for the parts of the proof about `OfferCall`)
 
 The parts compare a compiled piece with a model piece. `Matches`: they succeed together, with results that are
 related, or fail together; error codes are not compared. `Rep` and `AskRep`: the memory holds the model state.
@@ -51,10 +52,8 @@ def Inside (ws : LeanSVM.Writes) (size : Nat) : Prop := ∀ p ∈ ws.words, p.1.
 def Spares (ws : LeanSVM.Writes) (at_ : Nat) : Prop := ∀ p ∈ ws.words, p.1.toNat + 8 ≤ at_ ∨ at_ + 8 ≤ p.1.toNat
 
 structure TableFits (t : Table n) : Prop where
-  size : lr = t.size.toNat ∧ t.size.toNat % 8 = 0 ∧ t.size.toNat < 65536
-  used : t.used.toNat < 65536 ∧ t.used.toNat + 1 ≤ t.size.toNat
-  id : t.id.toNat < 2 ^ 32 ∧ t.id.toNat + 8 ≤ t.size.toNat
-  key : t.key.toNat + 32 ≤ t.size.toNat
+  shape : Shape t
+  size : lr = t.size.toNat ∧ t.size.toNat % 8 = 0
   account : ∃ s, (t.acc, s) ∈ h.reads.specs ∧ s.writable = true ∧ s.owner = .program ∧
     t.first.toNat + t.count.toNat * t.size.toNat ≤ s.minSize.toNat
 
@@ -74,6 +73,9 @@ structure Fits (room : Nat) : Prop where
   notPassed : ∀ a ∈ h.asks.accounts, a.2 = true → a.1 ≠ h.reads.taker.acc ∧ a.1 ≠ h.reads.maker.acc
   market : h.reads.market.writable = true ∧ h.reads.market.owner = .program ∧ lm ≤ h.reads.market.minSize.toNat ∧
     h.reads.taker.accId.toNat + 8 ≤ h.reads.market.minSize.toNat
+  listed : (h.asks.accounts.map Prod.fst).Nodup
+  answerBounded : ∀ a (y : Query.Inputs (Fin n)), len.toNat ≤ y.ix.size →
+    (guardedRead h.asks.answerSpecs Err.invalidAccountData [] (h.asks.answer a)).bounded y
   -- all answer records are inside the account that the quoter wrote
   answers : ∃ s, (h.asks.answers, s) ∈ h.asks.answerSpecs ∧
     h.asks.answerFirst + maxOffers * la ≤ s.minSize.toNat
@@ -130,6 +132,11 @@ structure Fixed (room : Nat) (s : SvmState) : Prop where
       C.x.rest[p].writable = (C.b.accMeta (C.passed p lt)).isWritable)
   keys : ∀ p (lt : p < C.x.rest.length),
     readPubkey s (AccountView.keyPtr (C.b.slotPtr (n + p))) = C.x.rest[p].key
+  sized : ∀ e ∈ C.x.rest, e.dup = false → h.reads.market.minSize.toNat ≤ e.acct.data.size
+  -- what a turn of a loop reads of an account's record
+  mark : ∀ p (lt : p < C.x.rest.length) err, AccountView.requireNonDup (C.b.slotPtr (n + p)) err s =
+    if C.x.rest[p].dup then .err err s else .ok () s
+  next : ∀ p, p < C.x.rest.length → AccountView.nextCursor (C.b.slotPtr (n + p)) s = .ok (C.b.slotPtr (n + p + 1)) s
   -- the frame words that the set-up writes
   pidWord : s.readU64 (C.run + 0) = C.pidPtr
   answers : s.readU64 (C.run + 8) = C.b.dataPtr (C.decl h.asks.answers)
@@ -183,6 +190,8 @@ structure AskRep (room : Nat) (base s : SvmState) (a : Ask α σ) : Prop where
   head : readByteArray s (C.run + 384) h.asks.headSize = zeros h.asks.headSize
   markets : ∀ p (lt : p < C.x.rest.length), C.x.rest[p].dup = false →
     Holds C s (C.passed p lt) C.x.rest[p].acct.data
+  records : ∀ p (lt : p < C.x.rest.length), C.x.rest[p].dup = false →
+    ReadsAs s (C.b.slotPtr (n + p)) C.x.rest[p]
   taker : Holds C s (C.decl h.reads.taker.acc) (C.x.acct h.reads.taker.acc).data
   maker : Holds C s (C.decl h.reads.maker.acc) (C.x.acct h.reads.maker.acc).data
   only : Only h C base s
@@ -208,8 +217,52 @@ structure Rep (room : Nat) (y : Query.Inputs (Fin n)) (base s : SvmState) (a : �
     d.maker.size = (C.x.acct h.reads.maker.acc).data.size
   markets : ∀ p (lt : p < C.x.rest.length), C.x.rest[p].dup = false →
     Holds C s (C.passed p lt) (marketNow d C.x.rest[p])
+  -- what a market holds now keeps its size and its id
+  kept : ∀ e ∈ C.x.rest, (marketNow d e).size = e.acct.data.size ∧
+    byteArrayReadU64 (marketNow d e) h.reads.taker.accId.toNat = h.idOf e
   records : Window s (C.b.dataPtr (C.decl h.asks.answers)) (y.acct h.asks.answers).data
   only : Only h C base s
+
+end
+
+/-- A loop of `main`: `body` once per passed account, from number `i`, as long as `i < count` (at `run + 16`). -/
+def Loop (body loop : UInt64 → UInt64 → UInt64 → UInt64 → UInt64 → SolanaM Unit) : Prop :=
+  ∀ acc firstT firstM run i, loop acc firstT firstM run i =
+    if i ≥ 16 then Pure.pure () else do
+      if i ≥ (← loadU64 run 16) then return ()
+      body acc firstT firstM run i
+      loop (← AccountView.nextCursor acc) firstT firstM run (i + 1)
+
+/-- `work` of `stepBody` gives what `perAnswer.step` gives and writes only its `room` bytes. -/
+def Works (room : Nat) (work : Ptr → σ → γ → L → A → μ → κ → κ → SolanaM ρ) : Prop :=
+  ∀ (buf : Ptr) (st : σ) (g : γ) (leg : L) (answer : A) (row : μ) (p q : κ) (s : SvmState),
+    buf.toNat + room ≤ STACK_MEM_HI.toNat →
+    Matches (work buf st g leg answer row p q s) (h.perAnswer.step st g leg answer row p q).eval
+      fun v w s' => w = v ∧ s' = { s with mem := s'.mem } ∧
+        ∀ x : Ptr, x.toNat < buf.toNat ∨ buf.toNat + room ≤ x.toNat → s'.mem x = s.mem x
+
+section
+variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+  (C : Ctx n c ms sg ix pid)
+
+/-- One market: the checks on it, its id, then `askOne`. -/
+def askStep (a : Ask α σ) (p : TrailEntry × Nat) : Except UInt64 (Ask α σ) := do
+  h.admit C.x p.1
+  if !(Decidable.decide (a.lastId.toNat < (h.idOf p.1).toNat)) then .error h.reads.err
+  let asked ← h.askOne C.x a.asked p
+  if maxOffers < asked.offers.length then .error h.reads.err
+  let found (t : Table n) : Nat :=
+    match h.find t (C.x.acct t.acc).data (h.idOf p.1) p.1.key with
+    | .ok (some _) => 1
+    | _ => 0
+  return ⟨asked, h.idOf p.1, a.foundT + found h.reads.taker, a.foundM + found h.reads.maker⟩
+
+/-- The end of `after`: what it does with the tables after the top-ups. -/
+def finishModel (a : α) (g : γ) (d : Done σ) : Except UInt64 (ByteArray × ByteArray) := do
+  let takerSums ← h.atEnd.takerSums.mapM (sumOf h.reads.taker d.taker)
+  let makerSums ← h.atEnd.makerSums.mapM (sumOf h.reads.maker d.maker)
+  let v ← (h.atEnd.check d.state a g takerSums makerSums).eval
+  return (put d.taker 0 (h.atEnd.takerHead v), put d.maker 0 (h.atEnd.makerHead v))
 
 end
 end LeanSVM.Verify.OfferCall.Rep
