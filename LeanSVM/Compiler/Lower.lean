@@ -4715,9 +4715,13 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
           if unkB != 0 then
             -- Only what is stored behind the argument, not the argument's own buffer.
             let (st', stored) := st.reachOf unkB
-            let (direct, behind) := paramsIn st'.srcs (unkB ||| stored)
+            -- The argument itself being (from) a parameter: stored behind that parameter. A parameter
+            -- stored behind the argument: the callee reads through the parameter itself.
+            let (argDirect, argBehind) := paramsIn st'.srcs unkB
+            let (direct, behind) := paramsIn st'.srcs stored
             rdF := rdF ||| framesIn stored
-            unknownB := unknownB ||| direct ||| behind
+            unknown := unknown ||| direct
+            unknownB := unknownB ||| argDirect ||| argBehind ||| behind
           need := need ||| (rdF &&& (top ^^^ cur))
           for (k, l, h) in rdP do
             if k < nV then

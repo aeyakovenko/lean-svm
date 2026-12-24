@@ -90,6 +90,16 @@ fn return_data_in_callee() {
 }
 
 #[test]
+fn return_data_through_local_struct() {
+    check_return_data("entryRetViaStruct");
+}
+
+#[test]
+fn return_data_through_struct_of_parameter() {
+    check_return_data("entryRetViaParamStruct");
+}
+
+#[test]
 fn guarded_memcpy() {
     check_output("entryCopy", &[1, 8, 16, 32]);
 }

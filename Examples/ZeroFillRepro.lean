@@ -74,6 +74,29 @@ namespace Examples.ZeroFillRepro
   let v ← loadU64 b i
   storeU64 out 8 v
 
+/-- Reads through a pointer stored behind its parameter. -/
+@[noinline] def retThrough (d : Ptr) (n : UInt64) : SolanaM Unit := do
+  let p ← loadU64 d 0
+  SolanaM.require (n <= 32) Err.invalidInstructionData
+  setReturnData p n
+
+/-- The buffer and the struct naming it live in one frame. -/
+@[noinline] def retViaStruct (n : UInt64) : SolanaM Unit := do
+  let b ← stackAlloc 32
+  let d ← stackAlloc 8
+  storeU64 d 0 b
+  retThrough d n
+
+@[noinline] def retStoreParam (b : Ptr) (n : UInt64) : SolanaM Unit := do
+  let d ← stackAlloc 8
+  storeU64 d 0 b
+  retThrough d n
+
+/-- The buffer is two frames above the read, named by a struct in the frame between. -/
+@[noinline] def retViaParamStruct (n : UInt64) : SolanaM Unit := do
+  let b ← stackAlloc 32
+  retStoreParam b n
+
 @[inline] def withArgs (input : Ptr) (k : Ptr → UInt64 → SolanaM Unit) : SolanaM Unit := do
   let (acc, ix, _) ← Input.parse1 input
   let n ← loadU64 ix.ptr 0
@@ -84,6 +107,8 @@ namespace Examples.ZeroFillRepro
 def entryRetRequired (input : Ptr) : SolanaM Unit := withArgs input fun _ n => retRequired n
 def entryRetIf (input : Ptr) : SolanaM Unit := withArgs input fun _ n => retIf n
 def entryRetViaCallee (input : Ptr) : SolanaM Unit := withArgs input fun _ n => retViaCallee n
+def entryRetViaStruct (input : Ptr) : SolanaM Unit := withArgs input fun _ n => retViaStruct n
+def entryRetViaParamStruct (input : Ptr) : SolanaM Unit := withArgs input fun _ n => retViaParamStruct n
 def entryCopy (input : Ptr) : SolanaM Unit := withArgs input copyRequired
 def entryCmp (input : Ptr) : SolanaM Unit := withArgs input cmpRequired
 def entryLoad (input : Ptr) : SolanaM Unit := withArgs input loadRequired
