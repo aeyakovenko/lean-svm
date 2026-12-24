@@ -472,7 +472,7 @@ theorem entry_init_env_holds {cert : DataLenBoundsCert} {layout : DataLenLayout}
         cert.entry.paramPreCpi)
       (initFuncIRState prog.entry [x.ptr] x.initMem x.initStackSp x.rodataBase prog.rodata) := by
   simp only [checkEntryAbi, Bool.and_eq_true, beq_iff_eq, List.isEmpty_iff] at hAbi
-  rcases hAbi with ⟨⟨⟨hPmlEmpty, _⟩, hPkSz'⟩, hPkAbi⟩
+  rcases hAbi with ⟨⟨⟨⟨hPmlEmpty, _⟩, _⟩, hPkSz'⟩, hPkAbi⟩
   have hBase := entry_base_holds hValid.toValidDataLenMemState
   unfold DataLenEnv.ofParams initFuncIRState
   rw [hPmlEmpty]
@@ -537,7 +537,7 @@ theorem entry_init_env_holds_ix {cert : DataLenBoundsCert} {layout : DataLenLayo
       (initFuncIRState prog.entry [x.ptr, layout.ixBase] x.initMem x.initStackSp x.rodataBase
         prog.rodata) := by
   simp only [checkEntryAbi, Bool.and_eq_true, beq_iff_eq, List.isEmpty_iff] at hAbi
-  rcases hAbi with ⟨⟨⟨hPmlEmpty, _⟩, hPkSz⟩, hPkAbi⟩
+  rcases hAbi with ⟨⟨⟨⟨hPmlEmpty, _⟩, _⟩, hPkSz⟩, hPkAbi⟩
   have hK1 : cert.entry.paramKinds[1]? = some (.ixData 0) := by
     simpa [usesIxParam] using hIxAbi
   have hSz2 : 1 < cert.entry.paramKinds.size := (Array.getElem?_eq_some_iff.mp hK1).1

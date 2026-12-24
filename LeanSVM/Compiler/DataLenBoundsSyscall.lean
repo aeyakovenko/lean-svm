@@ -297,7 +297,8 @@ def TermEdgesOk (blocks : List Block) (fcert : FuncDataLenCert) (envEnd : DataLe
     let (tOk, eOk) := termFeasible t envEnd
     (tOk = true → checkEdge blocks fcert.blocks tEnv tBlk tArgs = true) ∧
     (eOk = true → checkEdge blocks fcert.blocks eEnv eBlk eArgs = true)
-  | .ret v => PtrKind.le (envEnd.getReg v) fcert.retKind = true
+  | .ret v => PtrKind.le (envEnd.getReg v) fcert.retKind = true ∧
+      fcert.retAfter.all (fun p => walkGet envEnd.walk v == some (.after p)) = true
   | .unreach => True
 
 /-- Refining under a comparison that holds at run time preserves the environment semantics. -/

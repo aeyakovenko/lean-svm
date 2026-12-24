@@ -188,11 +188,10 @@ theorem entry1_block0_bounds {prog : Program} {cert : DataLenBoundsCert} {b0 : B
           simp [getElem!_pos, hPos, ← Array.getElem_toList, hKL]
         rw [← hGet]
         exact hAbi0.1
-      have hInitEq : DataLenEnv.ofParams prog.entry.params cert.entry.paramKinds
-          cert.entry.paramMinLens cert.entry.paramPreCpi =
+      have hInitEq : entryEnv prog.entry cert.entry =
           ({ regs := [], minLen := [], preCpi := true } : DataLenEnv).setReg 0 .inputPtr := by
-        unfold DataLenEnv.ofParams
-        rw [hParams, hPml, hPre, hKL, hk0]
+        unfold entryEnv DataLenEnv.ofParams
+        rw [hPml.2, hParams, hPml.1, hPre, hKL, hk0]
         rfl
       have hLe := hB0.2
       rw [hInitEq] at hLe

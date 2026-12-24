@@ -4,7 +4,7 @@
   their renaming across block jumps, and the pruned (infeasible) branch edges
   (`aeyakovenko/lean-svm#136`).
 -/
-import LeanSVM.Compiler.DataLenBoundsTransfer
+import LeanSVM.Compiler.DataLenBoundsContractSound
 
 set_option autoImplicit false
 
@@ -467,35 +467,6 @@ theorem termFeasible_of_eval {layout : DataLenLayout} {env : DataLenEnv} {st : I
   | _ => exact ⟨fun _ => rfl, fun _ => rfl⟩
 
 /-! ### 4. Block-parameter binding -/
-
-private theorem bindParallelVals_other (ps : List VReg) (vs : List UInt64) (st : IRState)
-    (x : VReg) (hx : x ∉ ps) : (bindParallelVals st (ps.zip vs)).vregs x = st.vregs x := by
-  induction ps generalizing vs st with
-  | nil => rfl
-  | cons p rest ih =>
-    cases vs with
-    | nil => rfl
-    | cons u us =>
-      simp only [List.mem_cons, not_or] at hx
-      simp only [List.zip_cons_cons, bindParallelVals]
-      rw [ih us _ hx.2, IRState.setVReg_ne st p x u hx.1]
-
-private theorem bindParallelVals_at (vr : VReg → UInt64) (ps args : List VReg) (st : IRState)
-    (hNoDup : listNoDupNat ps = true) (q a : VReg) (h : (q, a) ∈ ps.zip args) :
-    (bindParallelVals st (ps.zip (args.map vr))).vregs q = vr a := by
-  induction ps generalizing args st with
-  | nil => cases h
-  | cons p rest ih =>
-    cases args with
-    | nil => cases h
-    | cons b bs =>
-      simp only [listNoDupNat, Bool.and_eq_true, Bool.not_eq_true'] at hNoDup
-      simp only [List.zip_cons_cons, List.mem_cons] at h
-      simp only [List.map_cons, List.zip_cons_cons, bindParallelVals]
-      rcases h with h | h
-      · cases h
-        rw [bindParallelVals_other _ _ _ _ (by simpa using hNoDup.1), IRState.setVReg_same]
-      · exact ih bs _ hNoDup.2 h
 
 private theorem walkHolds_withRef {layout : DataLenLayout} {vr vr' : VReg → UInt64} {x : UInt64}
     {f : WalkFact} {r s : VReg} (hr : f.ref = some r) (hs : vr' s = vr r)

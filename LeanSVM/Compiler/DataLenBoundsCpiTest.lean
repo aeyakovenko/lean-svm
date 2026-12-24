@@ -241,7 +241,21 @@ theorem cpiAfterBad_rejected_for_all_certs (cert : DataLenBoundsCert) :
           change (match (coreStmts cert.minSlots cert.entry.rank [] cert.helpers
               [.binImm .add64 5 1 88, .load .b8 6 5 64] envPost) with
             | none => false
-            | some env1 => PtrKind.le (env1.getReg 6) cert.entry.retKind) = true at hSt2
+            | some env1 => PtrKind.le (env1.getReg 6) cert.entry.retKind &&
+                cert.entry.retAfter.all (fun p => walkGet env1.walk 6 == some (.after p))) =
+              true at hSt2
+          replace hSt2 : (match (coreStmts cert.minSlots cert.entry.rank [] cert.helpers
+              [.binImm .add64 5 1 88, .load .b8 6 5 64] envPost) with
+            | none => false
+            | some env1 => PtrKind.le (env1.getReg 6) cert.entry.retKind) = true := by
+            cases hc : coreStmts cert.minSlots cert.entry.rank [] cert.helpers
+                [.binImm .add64 5 1 88, .load .b8 6 5 64] envPost with
+            | none =>
+              rw [hc] at hSt2
+              exact hSt2
+            | some e =>
+              rw [hc] at hSt2
+              exact (Bool.and_eq_true_iff.mp hSt2).1
           dsimp only [coreStmts, checkAndStepStmtCore] at hSt2
           have hWPost : envPost.walk = [] := walk_setOpt (some 4) _ rfl
           simp only [walkReadOk_nil, walk_setReg, hWPost, walkKill_nil, Bool.or_false] at hSt2

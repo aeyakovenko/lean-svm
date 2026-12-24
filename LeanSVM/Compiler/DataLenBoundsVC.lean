@@ -216,6 +216,11 @@ structure FuncDataLenCert where
   retKind      : PtrKind := .unknown
   rank         : Nat := 0
   blocks       : List (BlockId × DataLenEnv)
+  /-- Walk facts of the parameters, by position.  A call must give them. -/
+  paramWalk    : List (Nat × WalkFact) := []
+  /-- The first parameter, when it holds an account header and every `ret` returns the boundary
+      after that account. -/
+  retAfter     : Option VReg := none
   deriving Repr, BEq, DecidableEq, Inhabited
 
 /-- Whole-program data-length bounds certificate covering `prog.entry` and `prog.helpers`.
@@ -490,13 +495,53 @@ def walkPost (numSlots : Nat) (env : DataLenEnv) (s : Stmt) (env' : DataLenEnv) 
     | _ => env'
   | _ => env'
 
+/-- Whether the value of `a` satisfies the walk fact `f`, as far as `env` shows. -/
+def argSatisfies (env : DataLenEnv) (a : VReg) (f : WalkFact) : Bool :=
+  match f with
+  | .hdr =>
+    (match walkGet env.walk a with | some (.slot _) | some .hdr => true | _ => false) ||
+    (match env.getReg a with | .slotBase _ => true | _ => false)
+  | .first k => walkGet env.walk a == some (.first k) || env.getReg a == .slotBase k
+  | .numDec k => walkGet env.walk a == some (.numDec k) || (k == 0 && env.getReg a == .numAccs)
+  | _ => false
+
 /-- A call of `hf` from `env` satisfies the contract `hc`. -/
 def callAccepts (curRank : Nat) (env : DataLenEnv) (hf : Func) (args : Array VReg)
     (hc : FuncDataLenCert) : Bool :=
   decide (hc.rank < curRank) && (!hc.paramPreCpi || env.preCpi) &&
     args.size == hf.params.size && hc.paramKinds.size == hf.params.size &&
     (List.range args.size).all (fun i => PtrKind.le (env.getReg args[i]!) hc.paramKinds[i]!) &&
-    hc.paramMinLens.all (fun p => decide (p.2 ≤ env.getMinLen p.1))
+    hc.paramMinLens.all (fun p => decide (p.2 ≤ env.getMinLen p.1)) &&
+    hc.paramWalk.all (fun p => match args[p.1]? with
+      | some a => argSatisfies env a p.2
+      | none => false)
+
+/-- The fact about the boundary after the account whose header is in `a`. -/
+def afterFact (env : DataLenEnv) (a : VReg) : Option WalkFact :=
+  match walkGet env.walk a with
+  | some (.slot r) => some (.next r)
+  | _ =>
+    match env.getReg a with
+    | .slotBase k => some (.first (k + 1))
+    | _ => none
+
+/-- The walk fact a call gains: some accepted contract says that it returns the next boundary. -/
+def callFact (curRank : Nat) (env : DataLenEnv) (helperCerts : List (String × FuncDataLenCert))
+    (hf : Func) (lbl : String) (args : Array VReg) : Option WalkFact :=
+  if helperCerts.any (fun p => p.1 == lbl && p.2.retAfter.isSome &&
+      callAccepts curRank env hf args p.2) then
+    args[0]?.bind (afterFact env)
+  else none
+
+/-- The environment after a call. -/
+def callPost (env : DataLenEnv) (dst? : Option VReg) (retKind : PtrKind) (fact : Option WalkFact) :
+    DataLenEnv :=
+  match dst? with
+  | some d =>
+    match fact with
+    | some f => (env.setReg d retKind).addWalk d f
+    | none => env.setReg d retKind
+  | none => env
 
 /-- Check a single IR statement and compute the post-statement `DataLenEnv`.
     Returns `none` if the statement violates data-length bounds, syscall memory safety, or
@@ -574,7 +619,8 @@ def checkAndStepStmtCore (numSlots curRank : Nat) (helpers : List Func)
     match helpers.find? (fun h => h.labelPrefix == lbl) with
     | some hf =>
       match helperCerts.find? (fun p => p.1 == lbl && callAccepts curRank env hf args p.2) with
-      | some p => some (match dst? with | some d => env.setReg d p.2.retKind | none => env)
+      | some p =>
+        some (callPost env dst? p.2.retKind (callFact curRank env helperCerts hf lbl args))
       | none => none
     | none => none
 
@@ -704,8 +750,31 @@ def checkBlock (numSlots : Nat) (helpers : List Func)
         (!tOk || checkEdge blocks fcert.blocks tEnv tBlk tArgs) &&
         (!eOk || checkEdge blocks fcert.blocks eEnv eBlk eArgs)
       | .ret v =>
-        PtrKind.le (env1.getReg v) fcert.retKind
+        PtrKind.le (env1.getReg v) fcert.retKind &&
+          fcert.retAfter.all (fun p => walkGet env1.walk v == some (.after p))
       | .unreach => true
+
+/-- The register `s` writes. -/
+def stmtDst : Stmt → Option VReg
+  | .constImm d _ | .constRodata d _ | .mov d _ | .binImm _ d _ _ | .binOp _ d _ _ | .neg64 d _
+  | .cmp _ d _ _ | .load _ d _ _ | .loadStack _ d _ | .stackAddr d _ | .rodataLoad _ d _ _ _ =>
+    some d
+  | .syscall d _ _ | .call d _ _ => d
+  | .store _ _ _ _ | .storeImm _ _ _ _ | .storeStack _ _ _ | .storeStackImm _ _ _ => none
+
+/-- The parameter facts mention no register, and the header parameter of `retAfter` is the first
+    one and is never written. -/
+def contractOk (f : Func) (fcert : FuncDataLenCert) : Bool :=
+  fcert.paramWalk.all (fun p => p.2.ref == none) &&
+  fcert.retAfter.all (fun r => f.params[0]? == some r && f.blocks.toList.all (fun b =>
+    !b.params.contains r && b.stmts.toList.all (fun s => stmtDst s != some r)))
+
+/-- The environment on entry to `f` under the contract `fcert`. -/
+def entryEnv (f : Func) (fcert : FuncDataLenCert) : DataLenEnv :=
+  fcert.paramWalk.foldl (fun acc p => match f.params[p.1]? with
+      | some r => acc.addWalk r p.2
+      | none => acc)
+    (DataLenEnv.ofParams f.params fcert.paramKinds fcert.paramMinLens fcert.paramPreCpi)
 
 /-- Check that every block in `f` satisfies its certificate entry, and block 0 subsumes the
     function's parameter contract. -/
@@ -713,11 +782,11 @@ def checkFuncDataLenBounds (numSlots : Nat) (helpers : List Func)
     (helperCerts : List (String × FuncDataLenCert))
     (f : Func) (fcert : FuncDataLenCert) : Bool :=
   let blocks := f.blocks.toList
-  fcert.paramKinds.size == f.params.size &&
+  (fcert.paramKinds.size == f.params.size && contractOk f fcert) &&
   listNoDupNat f.params.toList &&
   (match findBlockById? blocks 0, assocGet fcert.blocks 0 with
    | some _, some env0 =>
-     let initEnv := DataLenEnv.ofParams f.params fcert.paramKinds fcert.paramMinLens fcert.paramPreCpi
+     let initEnv := entryEnv f fcert
      initEnv.slotsInRange numSlots && initEnv.le env0
    | _, _ => false) &&
   blocks.all (checkBlock numSlots helpers helperCerts blocks fcert)
@@ -732,7 +801,7 @@ def usesIxParam (cert : DataLenBoundsCert) : Bool :=
     and `paramPreCpi = true` (matching `serializeTx` entry ABI). Every reachable helper must
     pass `checkFuncDataLenBounds` and contain no CPI syscalls (`funcHasNoCpi`). -/
 def checkEntryAbi (entry : Func) (ecert : FuncDataLenCert) : Bool :=
-  ecert.paramMinLens.isEmpty &&
+  (ecert.paramMinLens.isEmpty && ecert.paramWalk.isEmpty) &&
   ecert.paramPreCpi &&
   ecert.paramKinds.size == entry.params.size &&
   (if entry.params.size == 0 then true
