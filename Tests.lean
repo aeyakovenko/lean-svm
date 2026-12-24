@@ -33,7 +33,6 @@ import LeanSVM.Verify.DslSplForwardTest
 import LeanSVM.Verify.DslSplForwardExecTest
 import LeanSVM.Verify.DslCpiPostCheckTest
 import LeanSVM.Verify.DslCloseSilentTest
-import LeanSVM.Verify.DslCloseExtTest
 import LeanSVM.Verify.DslSubWordAndSizeTest
 import LeanSVM.Verify.DslStoresTest
 import LeanSVM.Verify.DslPassedTest
