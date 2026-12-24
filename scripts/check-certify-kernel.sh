@@ -2,8 +2,8 @@
 # End-to-end check of `lean-svm certify` (lean-svm#173). Run from the repository root.
 #   1. `--kernel-proof` passes on a 480-byte ELF and fails on the same ELF with one bit flipped.
 #   2. Programs outside the supported class are refused.
-#      `returnDataEntry` (`sol_set_return_data`), `sha256Entry` and `clockSlotAndTsEntry`
-#      (`sol_get_clock_sysvar` into an entry-frame buffer) pass with no premise.
+#      `returnDataEntry` (`sol_set_return_data`), `sha256Entry`, `sha256TwoSlicesEntry` and
+#      `clockSlotAndTsEntry` (`sol_get_clock_sysvar` into an entry-frame buffer) pass with no premise.
 #      `clockHelperEntry` reads `Clock` in a helper frame and is refused.
 #      `Examples.Counter` is refused twice over. The spill read check rejects the loads through
 #      the account-skipping loop's cursor (first `load.b1 [v25 + 0]`, then the instruction data
@@ -61,6 +61,7 @@ refused() {
 }
 lake env "$bin" certify "$sys" "$sys.returnDataEntry" --kernel-proof
 lake env "$bin" certify "$sys" "$sys.sha256Entry" --kernel-proof
+lake env "$bin" certify "$sys" "$sys.sha256TwoSlicesEntry" --kernel-proof
 lake env "$bin" certify "$sys" "$sys.clockSlotAndTsEntry" --kernel-proof
 refused "$sys" "$sys.clockHelperEntry" "entry-frame Clock buffers only"
 refused "$sys" "$sys.invokeEntry" "unsupported syscall"
@@ -112,7 +113,7 @@ lake env lean "$work/statement.lean"
 echo "driver kernel check rejects the changed .so: OK"
 refused Examples.ShadowCertMacro Examples.ShadowCertMacro.entry "does not state ChainRefines"
 
-for name in returnDataEntry sha256Entry invokeEntry clockSlotAndTsEntry clockHelperEntry; do
+for name in returnDataEntry sha256Entry sha256TwoSlicesEntry invokeEntry clockSlotAndTsEntry clockHelperEntry; do
   lake env "$bin" certify "$sys" "$sys.$name" --dump-cert "$work/$name.lean" "Cert_$name" >/dev/null
   lake env lean -DwarningAsError=true -R "$work" "$work/$name.lean" >/dev/null
   echo "certificate for $name compiles: OK"
