@@ -4473,8 +4473,9 @@ private structure InitInfo where
     to helpers with `deepReads`, every buffer whose pointer is stored in frame memory (or passed to
     that helper). A read whose address or length has no fact (also with the facts the branch gives
     its block) counts everything its pointer may reach: whole frame buffers, and for parameters
-    `unknownReads` / `unknownBehind`, which the caller resolves against its arguments. Zeroing exactly those words at entry reproduces `SolanaM`'s fresh zeros; every
-    other byte is written before it is read. -/
+    `unknownReads` / `unknownBehind`, which the caller resolves against its arguments. Zeroing
+    exactly those words at entry reproduces `SolanaM`'s fresh zeros; every other byte is written
+    before it is read. -/
 private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (facts : Std.HashMap VReg IvFact)
     (blkFacts : Std.HashMap BlockId (Std.HashMap VReg IvFact))
     (allocExt : Std.HashMap VReg Nat) (summaries : Std.HashMap String EscSummary) : InitInfo := Id.run do
