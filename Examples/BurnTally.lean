@@ -81,7 +81,9 @@ def Allowed (d : Call) : Prop :=
   d.tally.before.burned.toNat + d.amount.toNat < 2 ^ 64
 
 /-- **A call that succeeds was allowed, burned the amount, and counted it.** The tokens are gone from the source and
-from the supply of the mint, and `Burned` says that the owner could spend them. Nothing else changes. -/
+from the supply of the mint, and `Burned` says that the owner could spend them. Nothing else changes.
+
+`d.committed` is the chain right after the instruction, `after` the one after Solana removed empty accounts. -/
 def BurnsWhatItCounts : Prop := ∀ d : Call, d.ok →
   Allowed d ∧
   Burned d.c d.committed d.mint.key d.source.key d.owner.key d.amount ∧
