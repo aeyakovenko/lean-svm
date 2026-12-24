@@ -13,7 +13,7 @@ Deliverable for `lean-svm#128` Item `#29` — `> 5` Accounts Without Split Call 
 3. **Tuple `AccountSpec` builders (`specs6`, `specs7`, `specs8`)** and flat single-frame handler
    entry wrappers (`entryFlat6`, `entryFlat7`, `entryFlat8`).
 4. **Parse-level `SafeDistinct` over `Fin n` and tuples (`SafeDistinct2`, `SafeDistinctN`)** for
-   `Query.Update2`, `VerifiedHandler2`, `DslMultiWrite.UpdateN`, and `VerifiedHandlerN`, lifting
+   `DslMultiWrite.UpdateN`, and `VerifiedHandlerN`, lifting
    parse-level slot distinctness (`∀ i j : Fin n, i ≠ j → x.key i ≠ x.key j`) without dead runtime
    alias checks.
 -/
@@ -269,55 +269,12 @@ theorem mem_specsFin {n : Nat} (f : Fin n → AccountSpec (Fin n)) (i : Fin n) :
 def KeysDistinct {ι : Type} (x : Query.Inputs ι) : Prop :=
   ∀ i j : ι, i ≠ j → x.key i ≠ x.key j
 
-/-- Parse-level `SafeDistinct` for 2-target local `Query.Update2` (no dead runtime alias check!). -/
-def SafeDistinctUpdate2 {ι α β : Type} {len : UInt64} (u : Query.Update2 ι len α β) : Prop :=
-  ∀ x slot fs₁ fs₂, x.key u.first ≠ x.key u.second → u.eval x slot = .ok (fs₁, fs₂) →
-    x.writable u.first = true ∧ (x.acct u.first).owner = x.pid ∧ Contract.Fits (x.acct u.first).data.size fs₁ ∧
-    x.writable u.second = true ∧ (x.acct u.second).owner = x.pid ∧ Contract.Fits (x.acct u.second).data.size fs₂
-
 /-- Parse-level `SafeDistinct` for `m`-target `DslMultiWrite.UpdateN` over ANY `n` accounts (`Fin n`). -/
 def SafeDistinctUpdateN {ι α β : Type} {m : Nat} {len : UInt64} (u : UpdateN m ι len α β) : Prop :=
   ∀ x slot fss, KeysDistinct x → u.eval x slot = .ok fss →
     (∀ i j : Fin m, i ≠ j → u.targets i ≠ u.targets j) ∧
     (∀ i : Fin m, x.writable (u.targets i) = true ∧ (x.acct (u.targets i)).owner = x.pid ∧
       Contract.Fits (x.acct (u.targets i)).data.size (fss i))
-
-/-- Derive `SafeDistinctUpdate2` for `VerifiedHandler2` over `Fin n` (incl. `n = 6, 7, 8`) without
-    requiring `(h.first, h.second) ∈ h.distinct`. -/
-theorem VerifiedHandler2.safeDistinct {ι α β : Type} {len : UInt64}
-    (h : VerifiedHandler2 ι len α β) {spec₁ spec₂ : AccountSpec ι}
-    (hMem₁ : (h.first, spec₁) ∈ h.specs) (hWr₁ : spec₁.writable = true) (hOwn₁ : spec₁.owner = .program)
-    (hMem₂ : (h.second, spec₂) ∈ h.specs) (hWr₂ : spec₂.writable = true) (hOwn₂ : spec₂.owner = .program)
-    (hFields : ∀ x a slot b, len.toNat ≤ x.ix.size → (∀ p ∈ h.specs, p.2.Sat x p.1) →
-      (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → x.key h.first ≠ x.key h.second →
-      h.read.eval x = .ok a → (h.compute a slot).eval = .ok b →
-      Contract.Fits spec₁.minSize.toNat (h.fields₁ a slot b).words ∧
-      Contract.Fits spec₂.minSize.toNat (h.fields₂ a slot b).words) :
-    SafeDistinctUpdate2 h.toUpdate2 := by
-  intro x slot fs₁ fs₂ hNe hEv
-  obtain ⟨hIx, a, hR, b, hC, rfl, rfl⟩ := (h.toUpdate2.eval_ok x slot fs₁ fs₂).mp hEv
-  obtain ⟨hSat, hDist, hRead⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hR
-  obtain ⟨hFit₁, hFit₂⟩ := hFields x a slot b hIx hSat hDist hNe hRead hC
-  have hS₁ := hSat (h.first, spec₁) hMem₁
-  have hS₂ := hSat (h.second, spec₂) hMem₂
-  have hFitOf : ∀ {s : AccountSpec ι} {i : ι} {ws : Contract.Words},
-      s.Sat x i → Contract.Fits s.minSize.toNat ws → Contract.Fits (x.acct i).data.size ws := by
-    intro s i ws hS hF w hw
-    have hW := hF w hw
-    have h0 : (0 : UInt64).toNat = 0 := rfl
-    have hPos : s.minSize > 0 := UInt64.lt_iff_toNat_lt.mpr (by omega)
-    have hLe := UInt64.le_iff_toNat_le.mp (hS.minSize hPos)
-    rw [UInt64.toNat_ofNat'] at hLe
-    exact Nat.le_trans hW (Nat.le_trans hLe (Nat.mod_le _ _))
-  have hO₁ : (x.acct h.first).owner = x.pid := by
-    have hO := hS₁.owner
-    rw [hOwn₁] at hO
-    exact hO
-  have hO₂ : (x.acct h.second).owner = x.pid := by
-    have hO := hS₂.owner
-    rw [hOwn₂] at hO
-    exact hO
-  exact ⟨hS₁.writable hWr₁, hO₁, hFitOf hS₁ hFit₁, hS₂.writable hWr₂, hO₂, hFitOf hS₂ hFit₂⟩
 
 /-- Derive `SafeDistinctUpdateN` for ANY `VerifiedHandlerN m (Fin n) len α β` (including `n = 6, 7, 8`)
     when the `m` target slots are distinct `Fin n` indices with writable program-owned specs! -/
@@ -403,8 +360,8 @@ theorem keysDistinct_of_prefix_nodup {n : Nat} {c : Chain} {ms : List TxAccMeta}
 
 /-! ### 5. Single-Frame Flat Entrypoints for 6/7/8-Account Handlers -/
 
-/-- Run ANY `Fin 6`-indexed handler (`VerifiedHandler`, `VerifiedHandler2`, `VerifiedHandlerN`,
-    `VerifiedCpiHandler2`, etc.) via flat `unpack6` in a single call frame. -/
+/-- Run ANY `Fin 6`-indexed handler (`VerifiedHandler`, `VerifiedHandlerN`, `Handler`) via flat `unpack6` in a single
+    call frame. -/
 @[inline] def runFlat6 (body : Query.Cursor (Fin 6) → SolanaM Unit) (input : Ptr)
     (dupErr : UInt64 := Err.invalidAccountData) : SolanaM Unit :=
   unpack6 input dupErr fun a0 a1 a2 a3 a4 a5 ix pid =>

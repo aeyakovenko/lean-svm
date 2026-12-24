@@ -41,26 +41,6 @@ theorem VerifiedHandler.checked_result {n : Nat} {sz hex} (h : VerifiedHandler (
   (ptr.symm ▸ (h.verify_prefix safe bound S dupErr sp slot hLen time).valid).checked_result
     art obs S.bounds
 
-/-- **Extractor 4b (`checked_result`)**: Lift a `VerifiedHandler2` prefix validation straight to
-    certified ELF `Contract.CheckedResult`. -/
-theorem VerifiedHandler2.checked_result {n : Nat} {sz hex} (h : VerifiedHandler2 (Fin n) len α β)
-    (art : LeanSVM.Compiler.CheckedArtifact sz hex)
-    {lowerPriv : LeanSVM.Compiler.LowerObservation.Input → Ptr → Prop}
-    {xIn : LeanSVM.Compiler.LowerObservation.Input}
-    (safe : h.toUpdate2.Safe) (bound : h.toUpdate2.Bounded)
-    (S : StrictInput.Prefix n c ms sg ix pid) (dupErr sp slot : UInt64) (hLen : n ≤ ms.length)
-    {clock : SolanaM UInt64} {w : SvmState}
-    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } slot w)
-    (ptr : xIn.ptr = ACC_MEM_LO)
-    (obs : CheckedCursorRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn
-        { S.slots.sPre with stackSp := sp } ∨
-      CheckedProgramAuto.DirectRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn
-        { S.slots.sPre with stackSp := sp }) :
-    Contract.CheckedResult art xIn (h.model (Query.inputs c ms sg ix pid (prefixIndex n hLen)) slot)
-      (fun _ _ => False) ⟨pid, ms, sg⟩ c :=
-  (ptr.symm ▸ (h.verify_prefix safe bound S dupErr sp slot hLen time).valid).checked_result
-    art obs S.bounds
-
 end LeanSVM.Verify.VerifiedHandler
 
 namespace LeanSVM.Verify.DslMultiWrite

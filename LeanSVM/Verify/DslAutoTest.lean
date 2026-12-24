@@ -1,5 +1,5 @@
 import LeanSVM.Verify.DslAuto
-import LeanSVM.Verify.TransactionStepFacts
+import LeanSVM.Verify.TransactionHandlerKept
 import LeanSVM.Verify.DslAccountsMacroTest
 
 /-!
@@ -50,10 +50,8 @@ example : two.toUpdateN.Safe := by dsl_safe two
 example : two.toUpdateN.Bounded := by dsl_bounded two
 
 /-- The step facts of `k` writes: accounts of other programs are as before. -/
-example (pid : Pubkey) : KeepsForeign (two.entry getClockSlot Err.invalidAccountData) pid := by
-  intro c ms sg ix c' bounds ran k a get other
-  obtain ⟨_, _, _, _, _, _, _, _, wrote⟩ := two.did (by dsl_safe two) (by dsl_bounded two) bounds ran
-  exact ⟨_, Nat.le_refl _, wrote.foreign get other⟩
+example (pid : Pubkey) : KeepsForeign (Handler.entry (fun _ => { two with }) getClockSlot) pid :=
+  .handler (fun _ => { two with }) (fun _ => by dsl_safe two) (fun _ => by dsl_bounded two) (fun _ _ _ _ => rfl) _
 
 /-- `dsl_unpack` states the conditions on the accounts, with the comparison and the arithmetic opened. -/
 example (x : Query.Inputs (Fin 3)) (slot : UInt64) (r : Bool × UInt64 × UInt64) (sum : UInt64)

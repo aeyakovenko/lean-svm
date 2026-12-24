@@ -4,7 +4,7 @@ import LeanSVM.Verify.VerifiedCpiHandler
 /-!
 # LeanSVM.Verify.DslLedger
 Footprint-framed ledger VCs (`KeyedLedger`/`LedgerSpec`/`SvmLedgerSpec`), per-op VCs for
-`VerifiedHandler`, `VerifiedHandler2` and `Svm.H`, plus
+`VerifiedHandler` and `Svm.H`, plus
 multi-op `Reach`/`ChainTrace` lifting with `OwnRule` non-interference and SPL donation monotonicity.
 -/
 set_option autoImplicit false
@@ -132,23 +132,6 @@ theorem localSum_singleton (k : κ) (db : κ → α) : L.localSum [k] db = L.sin
 theorem localSum_pair {k₁ k₂ : κ} (hNe : k₁ ≠ k₂) (db : κ → α) :
     L.localSum [k₁, k₂] db = L.singleContrib k₁ db + L.singleContrib k₂ db :=
   sumKeys_filter_pair L.contrib L.nodup hNe db
-theorem solvency_step_of_single_delta {k : κ} {db db' : κ → α} {B B' : Nat}
-    (hFrame : ∀ x ∈ L.keys, x ≠ k → L.contrib x (db' x) = L.contrib x (db x))
-    (hSolv : L.total db ≤ B)
-    (hDelta : L.singleContrib k db' + B ≤ L.singleContrib k db + B') : L.total db' ≤ B' :=
-  L.solvency_step_of_local_delta (fp := [k])
-    (fun x hx hNot => hFrame x hx (by simpa [List.mem_singleton] using hNot)) hSolv
-    (by rwa [L.localSum_singleton k db', L.localSum_singleton k db])
-theorem solvency_step_of_pair_delta {k₁ k₂ : κ} (hNe : k₁ ≠ k₂) {db db' : κ → α} {B B' : Nat}
-    (hFrame : ∀ x ∈ L.keys, x ≠ k₁ → x ≠ k₂ → L.contrib x (db' x) = L.contrib x (db x))
-    (hSolv : L.total db ≤ B)
-    (hDelta : L.singleContrib k₁ db' + L.singleContrib k₂ db' + B ≤
-      L.singleContrib k₁ db + L.singleContrib k₂ db + B') : L.total db' ≤ B' :=
-  L.solvency_step_of_local_delta (fp := [k₁, k₂])
-    (fun x hx hNot => by
-      simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hNot
-      exact hFrame x hx hNot.1 hNot.2) hSolv
-    (by rwa [L.localSum_pair hNe db', L.localSum_pair hNe db])
 end KeyedLedger
 abbrev LedgerSpec := KeyedLedger Pubkey (Option ChainAcct)
 abbrev SvmLedgerSpec := KeyedLedger LeanSVM.Svm.Key LeanSVM.Svm.Acct
@@ -158,23 +141,11 @@ def LedgerSpec.Solvent (L : LedgerSpec) (vaultKey : Pubkey) (accts : Pubkey → 
   L.total accts ≤ vaultSplBalance accts vaultKey
 def SvmLedgerSpec.Solvent (L : SvmLedgerSpec) (backing : LeanSVM.Svm.Db → Nat) (db : LeanSVM.Svm.Db) : Prop :=
   L.total db ≤ backing db
-/-! ### 2. Per-Op VC Generators for `VerifiedHandler`, `VerifiedHandler2`, and `Svm.H` -/
+/-! ### 2. Per-Op VC Generators for `VerifiedHandler` and `Svm.H` -/
 namespace VerifiedHandler
 variable {ι α β : Type} {len : UInt64} (h : VerifiedHandler ι len α β)
 variable {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop} {ok : Bool}
   {result : Pubkey → Option ChainAcct}
-theorem preserves_ledger_of_local_vc (L : LedgerSpec) (x : Query.Inputs ι) (slot : UInt64)
-    (step : (h.model x slot).Outcome pda s c ok result)
-    (live : ∀ k ∈ L.keys, k ≠ x.key h.target → ∀ r, c.accts k = some r → r.lamports ≠ 0)
-    (hLocal : ok = true → (h.model x slot).Enabled pda s c.acctOrEmpty →
-      L.singleContrib (x.key h.target) result ≤ L.singleContrib (x.key h.target) c.accts) :
-    L.total result ≤ L.total c.accts := by
-  cases hOk : ok with
-  | false => exact (show result = c.accts by simpa [hOk] using step.2) ▸ Nat.le_refl _
-  | true =>
-    have hLoc := hLocal hOk (step.1.mp hOk)
-    exact L.solvency_step_of_single_delta (k := x.key h.target) (B := L.total c.accts) (B' := L.total c.accts)
-      (fun k hk hNe => by rw [h.nonTarget_unchanged x slot step hNe (live k hk hNe)]) (Nat.le_refl _) (by omega)
 theorem preserves_ledger_eq_of_local_vc (L : LedgerSpec) (x : Query.Inputs ι) (slot : UInt64)
     (step : (h.model x slot).Outcome pda s c ok result)
     (live : ∀ k ∈ L.keys, k ≠ x.key h.target → ∀ r, c.accts k = some r → r.lamports ≠ 0)
@@ -189,85 +160,7 @@ theorem preserves_ledger_eq_of_local_vc (L : LedgerSpec) (x : Query.Inputs ι) (
       rw [h.nonTarget_unchanged x slot step hNe (live k hk hNe)]) ?_
     rw [L.localSum_singleton, L.localSum_singleton]
     exact hLocal hOk (step.1.mp hOk)
-theorem preserves_solvency_of_local_vc (L : LedgerSpec) (vaultKey : Pubkey) (x : Query.Inputs ι)
-    (slot : UInt64) (step : (h.model x slot).Outcome pda s c ok result)
-    (hVaultNe : vaultKey ≠ x.key h.target) (hVaultLive : ∀ r, c.accts vaultKey = some r → r.lamports ≠ 0)
-    (live : ∀ k ∈ L.keys, k ≠ x.key h.target → ∀ r, c.accts k = some r → r.lamports ≠ 0)
-    (hSolv : L.Solvent vaultKey c.accts)
-    (hLocal : ok = true → (h.model x slot).Enabled pda s c.acctOrEmpty →
-      L.singleContrib (x.key h.target) result ≤ L.singleContrib (x.key h.target) c.accts) :
-    L.Solvent vaultKey result := by
-  have hTot := preserves_ledger_of_local_vc h L x slot step live hLocal
-  simpa [LedgerSpec.Solvent, vaultSplBalance, h.nonTarget_unchanged x slot step hVaultNe hVaultLive] using
-    Nat.le_trans hTot hSolv
 end VerifiedHandler
-namespace VerifiedHandler2
-variable {ι α β : Type} {len : UInt64} (h : VerifiedHandler2 ι len α β)
-variable {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop} {ok : Bool}
-  {result : Pubkey → Option ChainAcct}
-theorem targets_ne_of_enabled (x : Query.Inputs ι) (slot : UInt64)
-    (hDist : (h.first, h.second) ∈ h.distinct ∨ (h.second, h.first) ∈ h.distinct)
-    (hEn : (h.model x slot).Enabled pda s c.acctOrEmpty) : x.key h.first ≠ x.key h.second := by
-  unfold LeanSVM.Verify.VerifiedHandler.VerifiedHandler2.model Query.Update2.model at hEn
-  cases hEv : h.toUpdate2.eval x slot with
-  | error _ =>
-    rw [hEv] at hEn
-    exact Bool.noConfusion hEn
-  | ok fs =>
-    obtain ⟨_, a, hFull, _, _, _, _⟩ := (Query.Update2.eval_ok ..).mp hEv
-    obtain ⟨_, hDistAll, _⟩ := (guardedRead_eval_ok_iff h.specs h.errAlias h.distinct h.read x a).mp hFull
-    exact hDist.elim (fun hm => hDistAll _ hm) (fun hm => (hDistAll _ hm).symm)
-theorem preserves_ledger_of_local_vc (L : LedgerSpec) (x : Query.Inputs ι) (slot : UInt64)
-    (step : (h.model x slot).Outcome pda s c ok result)
-    (hDist : (h.first, h.second) ∈ h.distinct ∨ (h.second, h.first) ∈ h.distinct)
-    (live : ∀ k ∈ L.keys, k ≠ x.key h.first → k ≠ x.key h.second → ∀ r, c.accts k = some r → r.lamports ≠ 0)
-    (hLocal : ok = true → (h.model x slot).Enabled pda s c.acctOrEmpty →
-      L.singleContrib (x.key h.first) result + L.singleContrib (x.key h.second) result ≤
-      L.singleContrib (x.key h.first) c.accts + L.singleContrib (x.key h.second) c.accts) :
-    L.total result ≤ L.total c.accts := by
-  cases hOk : ok with
-  | false => exact (show result = c.accts by simpa [hOk] using step.2) ▸ Nat.le_refl _
-  | true =>
-    have hEn := step.1.mp hOk
-    have hLoc := hLocal hOk hEn
-    exact L.solvency_step_of_pair_delta (targets_ne_of_enabled h x slot hDist hEn)
-      (B := L.total c.accts) (B' := L.total c.accts)
-      (fun k hk h1 h2 => by rw [h.nonTarget_unchanged x slot step h1 h2 (live k hk h1 h2)])
-      (Nat.le_refl _) (by omega)
-theorem preserves_ledger_eq_of_local_vc (L : LedgerSpec) (x : Query.Inputs ι) (slot : UInt64)
-    (step : (h.model x slot).Outcome pda s c ok result)
-    (hDist : (h.first, h.second) ∈ h.distinct ∨ (h.second, h.first) ∈ h.distinct)
-    (live : ∀ k ∈ L.keys, k ≠ x.key h.first → k ≠ x.key h.second → ∀ r, c.accts k = some r → r.lamports ≠ 0)
-    (hLocal : ok = true → (h.model x slot).Enabled pda s c.acctOrEmpty →
-      L.singleContrib (x.key h.first) result + L.singleContrib (x.key h.second) result =
-      L.singleContrib (x.key h.first) c.accts + L.singleContrib (x.key h.second) c.accts) :
-    L.total result = L.total c.accts := by
-  cases hOk : ok with
-  | false => rw [show result = c.accts by simpa [hOk] using step.2]
-  | true =>
-    have hEn := step.1.mp hOk
-    have hNe := targets_ne_of_enabled h x slot hDist hEn
-    refine L.delta_preserves_ledger (fp := [x.key h.first, x.key h.second]) ?_ ?_
-    · intro k hk hNot
-      simp only [List.mem_cons, List.not_mem_nil, or_false, not_or] at hNot
-      rw [h.nonTarget_unchanged x slot step hNot.1 hNot.2 (live k hk hNot.1 hNot.2)]
-    · rw [L.localSum_pair hNe, L.localSum_pair hNe]
-      exact hLocal hOk hEn
-theorem preserves_solvency_of_local_vc (L : LedgerSpec) (vaultKey : Pubkey) (x : Query.Inputs ι)
-    (slot : UInt64) (step : (h.model x slot).Outcome pda s c ok result)
-    (hDist : (h.first, h.second) ∈ h.distinct ∨ (h.second, h.first) ∈ h.distinct)
-    (hVaultNe₁ : vaultKey ≠ x.key h.first) (hVaultNe₂ : vaultKey ≠ x.key h.second)
-    (hVaultLive : ∀ r, c.accts vaultKey = some r → r.lamports ≠ 0)
-    (live : ∀ k ∈ L.keys, k ≠ x.key h.first → k ≠ x.key h.second → ∀ r, c.accts k = some r → r.lamports ≠ 0)
-    (hSolv : L.Solvent vaultKey c.accts)
-    (hLocal : ok = true → (h.model x slot).Enabled pda s c.acctOrEmpty →
-      L.singleContrib (x.key h.first) result + L.singleContrib (x.key h.second) result ≤
-      L.singleContrib (x.key h.first) c.accts + L.singleContrib (x.key h.second) c.accts) :
-    L.Solvent vaultKey result := by
-  have hTot := preserves_ledger_of_local_vc h L x slot step hDist live hLocal
-  simpa [LedgerSpec.Solvent, vaultSplBalance,
-    h.nonTarget_unchanged x slot step hVaultNe₁ hVaultNe₂ hVaultLive] using Nat.le_trans hTot hSolv
-end VerifiedHandler2
 def effKey (ix : LeanSVM.Svm.Ix) : LeanSVM.Svm.E → LeanSVM.Svm.Key
   | .put i _ _ _ | .lam i _ => ix.key i
 def effsFootprint (ix : LeanSVM.Svm.Ix) (es : List LeanSVM.Svm.E) : List LeanSVM.Svm.Key :=

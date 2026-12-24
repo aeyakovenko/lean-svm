@@ -201,27 +201,6 @@ theorem Wrote.of_one {t : Pubkey} {fields : Contract.Words} (writable : metaIsWr
     rw [words_at]
     simp
 
-theorem Wrote.of_two {t u : Pubkey} {first second : Contract.Words} (distinct : t ≠ u)
-    (writable : metaIsWritable ms t = true) (writable' : metaIsWritable ms u = true)
-    (owned : (c.acctOrEmpty t).owner = pid) (owned' : (c.acctOrEmpty u).owner = pid)
-    (accts : ∀ k, c'.accts k = if metaIsWritable ms k then
-      some ((Contract.words u second).apply ((Contract.words t first).apply c.acctOrEmpty) k) else c.accts k)
-    (slot : c'.slot = c.slot) : Wrote c c' pid [(t, first), (u, second)] := by
-  refine of_accts (contract := .seq (.words t first) (.words u second)) (by simp [writable, writable'])
-    (by simp [owned, owned']) (fun k out => ?_) (fun p listed => ?_) accts slot
-  · simp only [List.map_cons, List.map_nil, List.mem_cons, List.not_mem_nil, or_false, not_or] at out
-    change (Contract.words u second).apply ((Contract.words t first).apply c.acctOrEmpty) k = _
-    rw [Contract.words_other _ _ _ _ out.2, Contract.words_other _ _ _ _ out.1]
-  · simp only [List.mem_cons, List.not_mem_nil, or_false] at listed
-    change (Contract.words u second).apply ((Contract.words t first).apply c.acctOrEmpty) p.1 = _
-    rcases listed with rfl | rfl
-    · rw [Contract.words_other _ _ _ _ distinct, words_at]
-      simp
-    · have before : (Contract.words t first).apply c.acctOrEmpty u = c.acctOrEmpty u :=
-        Contract.words_other _ _ _ _ distinct.symm
-      rw [words_at, before]
-      simp
-
 /-- The accounts after `k` writes, before any removal. -/
 theorem Wrote.of_many {k : Nat} {ks : Fin k → Pubkey} {fs : Fin k → Contract.Words}
     (distinct : ∀ i j : Fin k, i ≠ j → ks i ≠ ks j) (writable : ∀ i, metaIsWritable ms (ks i) = true)
@@ -285,37 +264,6 @@ theorem VerifiedHandler.VerifiedHandler.did {n : Nat} (h : VerifiedHandler (Fin 
     exact ⟨x, v, new, saw, sat, read, compute, Wrote.of_one (saw.writable _ ▸ writable)
       (saw.acct _ ▸ saw.program ▸ owned) accts rfl⟩
 
-/-- Two written accounts. -/
-theorem VerifiedHandler.VerifiedHandler2.did {n : Nat} (h : VerifiedHandler2 (Fin n) len α β)
-    (safe : h.toUpdate2.Safe) (bound : h.toUpdate2.Bounded) {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix)
-    (ran : Ran (h.entry getClockSlot dupErr) c ms sg ix pid c') (fits : n < 2 ^ 64 := by decide) :
-    ∃ x v new, Saw x c ms sg ix pid ∧ (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ h.read.eval x = .ok v ∧
-      (h.compute v c.slot).eval = .ok new ∧ x.key h.first ≠ x.key h.second ∧
-      Wrote c c' pid [(x.key h.first, (h.fields₁ v c.slot new).words),
-        (x.key h.second, (h.fields₂ v c.slot new).words)] := by
-  obtain ⟨st, post, same, stack, now, run, rfl⟩ := ran
-  obtain ⟨count, enabled, accts⟩ := h.holds_of_ok safe bound dupErr bounds same stack now run fits
-  have saw := Saw.of_inputs (c := c) (sg := sg) (ix := ix) (pid := pid) count
-  generalize Query.inputs c ms sg ix pid (prefixIndex n count) = x at enabled accts saw
-  change (Query.Update2.contract (x.key h.first) (x.key h.second) (h.toUpdate2.eval x c.slot)).Enabled _ _ _
-    at enabled
-  change ∀ k, (commitIx c ms sg post).accts k = if metaIsWritable ms k then
-    some ((Query.Update2.contract (x.key h.first) (x.key h.second) (h.toUpdate2.eval x c.slot)).apply
-      c.acctOrEmpty k) else c.accts k at accts
-  cases eq : h.toUpdate2.eval x c.slot with
-  | error e =>
-    rw [eq] at enabled
-    simp [Query.Update2.contract, Contract.Enabled] at enabled
-  | ok fields =>
-    obtain ⟨fields₁, fields₂⟩ := fields
-    rw [eq] at accts
-    obtain ⟨distinct, writable, owned, _, writable', owned', _⟩ := safe x c.slot fields₁ fields₂ eq
-    obtain ⟨_, v, read, new, compute, rfl, rfl⟩ := (Query.Update2.eval_ok ..).mp eq
-    obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
-    exact ⟨x, v, new, saw, sat, read, compute, distinct, Wrote.of_two distinct (saw.writable _ ▸ writable)
-      (saw.writable _ ▸ writable') (saw.acct _ ▸ saw.program ▸ owned) (saw.acct _ ▸ saw.program ▸ owned')
-      accts rfl⟩
-
 /-- `k` written accounts. -/
 theorem DslMultiWrite.VerifiedHandlerN.did {k n : Nat} (h : DslMultiWrite.VerifiedHandlerN k (Fin n) len α β)
     (safe : h.toUpdateN.Safe) (bound : h.toUpdateN.Bounded) {dupErr : UInt64} (bounds : AgaveTxBounds c ms sg ix)
@@ -343,39 +291,5 @@ theorem DslMultiWrite.VerifiedHandlerN.did {k n : Nat} (h : DslMultiWrite.Verifi
     obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
     exact ⟨x, v, new, saw, sat, read, compute, distinct, Wrote.of_many distinct
       (fun i => saw.writable _ ▸ (each i).1) (fun i => saw.acct _ ▸ saw.program ▸ (each i).2.1) accts rfl⟩
-
-/-! ### Accounts of other programs -/
-
-/-- Every successful run of `entry` leaves the accounts of other programs their owner and data. Their lamports can
-    only grow. -/
-def KeepsForeign (entry : Ptr → SolanaM Unit) (pid : Pubkey) : Prop :=
-  ∀ c ms sg ix c', AgaveTxBounds c ms sg ix → Ran entry c ms sg ix pid c' →
-    ∀ k a, c.accts k = some a → a.owner ≠ pid →
-      ∃ lamports, a.lamports.toNat ≤ lamports.toNat ∧ c'.accts k = some { a with lamports }
-
-theorem KeepsForeign.rows {rows : CheckedDispatch.OpcodeRows} {bad : UInt64}
-    (each : ∀ row ∈ rows, KeepsForeign row.2 pid) (unique : (rows.map Prod.fst).Nodup := by decide) :
-    KeepsForeign (CheckedDispatch.dispatchRows rows bad) pid := by
-  intro c ms sg ix c' bounds ran k a get other
-  obtain ⟨_, handler, member, done⟩ := ran.row bounds unique
-  exact each _ member c ms sg ix c' bounds done k a get other
-
-/-- `KeptKeeping.other_record` for a program that leaves the accounts of other programs as they are: nothing is left
-    to show about our own instructions. -/
-theorem KeptKeeping.foreign_record {d : Deployment} {other key : Pubkey} {keeps : Chain → Chain → Prop} {size : Nat}
-    {P : Nat → ByteArray → Prop} {allowed : List TxAccMeta → List Pubkey → ByteArray → Prop} {Given : Chain → Prop}
-    (base : KeptKeeping d other keeps allowed Given) (third : other ≠ d.progId)
-    (later : ∀ s s' data, s ≤ s' → P s data → P s' data)
-    (follows : ∀ c c', keeps c c' → KeepsRecord other key size P c c')
-    (foreign : KeepsForeign d.entrypoint d.progId) :
-    KeptKeeping d other keeps allowed (fun c => Given c ∧ Record other key size P c) := by
-  refine base.other_record third later follows fun c ms sg ix calls c' _ _ record step => ?_
-  obtain ⟨bounds, ran⟩ := step.ran
-  obtain ⟨a, get, own, sized, lam, holds⟩ := record
-  obtain ⟨more, grew, now⟩ := foreign c ms sg ix c' bounds ran key a get (own ▸ third)
-  refine ⟨_, now, own, sized, fun empty => lam (UInt64.toNat_inj.mp ?_), step.slot_eq ▸ holds⟩
-  change more = 0 at empty
-  rw [empty] at grew
-  exact Nat.le_zero.mp grew
 
 end LeanSVM.Verify

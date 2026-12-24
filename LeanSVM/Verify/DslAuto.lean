@@ -12,8 +12,8 @@ Every certified handler needs `Safe` (writes go to distinct writable accounts of
 `Bounded` (no read leaves an account). Both follow from the declared specs:
 
 ```
-theorem cast_safe : cast.toUpdate2.Safe := by dsl_safe cast
-theorem cast_bounded : cast.toUpdate2.Bounded := by dsl_bounded cast
+theorem cast_safe (now : UInt64) : (cast now).toUpdateN.Safe := by dsl_safe cast now
+theorem cast_bounded (now : UInt64) : (cast now).toUpdateN.Bounded := by dsl_bounded cast now
 ```
 
 A handler with arguments: `dsl_safe request now`.
@@ -97,32 +97,6 @@ scoped macro_rules
       case wr => rfl
       case own => rfl
       case fit => dsl_fits $h
-    | refine' ($h $args*).safe ?dist ?mem1 ?wr1 ?own1 ?mem2 ?wr2 ?own2 ?fit
-      case mem1 => dsl_mem
-      case wr1 => rfl
-      case own1 => rfl
-      case mem2 => dsl_mem
-      case wr2 => rfl
-      case own2 => rfl
-      case dist =>
-        first
-        | refine Or.inl ?_
-          dsl_mem
-        | refine Or.inr ?_
-          dsl_mem
-      case fit => dsl_fits $h
-    | refine' ($h $args*).safe ?dist ?mem1 ?wr1 ?own1 ?mem2 ?wr2
-      case mem1 => dsl_mem
-      case wr1 => rfl
-      case own1 => rfl
-      case mem2 => dsl_mem
-      case wr2 => rfl
-      case dist =>
-        first
-        | refine Or.inl ?_
-          dsl_mem
-        | refine Or.inr ?_
-          dsl_mem
     | refine' ($h $args*).safe
         (tSpecs := fun i => ((($h $args*).specs.find? (·.1 == ($h $args*).targets i)).map (·.2)).getD {})
         ?dist ?mem ?wr ?own ?fit

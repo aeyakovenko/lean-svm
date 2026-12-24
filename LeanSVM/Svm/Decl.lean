@@ -31,7 +31,7 @@ Thin declarative handler and query surface for `lean-svm` programs (`lean-svm#12
 ## Audit Boundary
 - **Audited surface (statements and declarations):** programs using the declarative DSL in
   `<Prog>.Impl.*` and `<Prog>.Audit.*` import `LeanSVM.Svm.Decl` to write `Query`,
-  `VerifiedHandler`, `VerifiedHandler2`, and `VerifiedCpiHandler2`
+  `VerifiedHandler` and `Handler`
   declarations without pulling in tactical proof automation or compiler validators.
 - **Kernel-checked proof bodies:** soundness theorems inside `LeanSVM.Verify.Query`,
   `LeanSVM.Verify.VerifiedHandler`, and `LeanSVM.Verify.VerifiedCpiHandler` are checked by the
@@ -55,7 +55,7 @@ export LeanSVM.Verify (Query)
 
 /-! ### Verified Local Handler Surface -/
 
-export LeanSVM.Verify.VerifiedHandler (AccountSpec VerifiedHandler VerifiedHandler2)
+export LeanSVM.Verify.VerifiedHandler (AccountSpec VerifiedHandler)
 
 /-! ### Verified CPI Handler Surface -/
 
@@ -175,9 +175,8 @@ export LeanSVM.Verify.DslIxOpt
   (ixOptU64 ixOptPubkey ixOptU8 IxSliceMatches IxReader)
 
 export LeanSVM.Verify.DslSpecN
-  (slot6 slot7 slot8 unpack6 unpack7 unpack8 specs6 specs7 specs8 specsFin
-   KeysDistinct SafeDistinctUpdate2 SafeDistinctUpdateN
-   runFlat6 runFlat7 runFlat8 keysDistinct_of_prefix_nodup)
+  (slot6 slot7 slot8 unpack6 unpack7 unpack8 specs6 specs7 specs8 specsFin KeysDistinct
+   SafeDistinctUpdateN runFlat6 runFlat7 runFlat8 keysDistinct_of_prefix_nodup)
 
 /-- Declarative `Query.Inputs` over the canonical `n`-account transaction prefix. -/
 def prefixInputs {n : Nat} (c : LeanSVM.Verify.Chain) (metas : List LeanSVM.Verify.TxAccMeta)

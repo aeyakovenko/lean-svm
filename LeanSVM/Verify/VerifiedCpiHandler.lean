@@ -1,5 +1,5 @@
 import LeanSVM.Verify.VerifiedHandler
-import LeanSVM.Verify.QueryMultiUpdate
+import LeanSVM.Verify.QueryUpdate
 import LeanSVM.Verify.HandlerCpiValidate
 import LeanSVM.Verify.HandlerLedger
 import LeanSVM.Verify.HandlerCpiWriteback
@@ -82,12 +82,6 @@ theorem Exact.of_verifiedHandler {ι β : Type} {len : UInt64} {c : Chain} {ms :
     let x := Query.inputs c ms sg ix pid index
     Exact (h.model x slot) ((h.toUpdate.eval x slot).isOk = true) (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
   exact_of_enabled_iff (h.toUpdate.enabled safe index slot)
-theorem Exact.of_verifiedHandler2 {ι β : Type} {len : UInt64} {c : Chain} {ms : List TxAccMeta}
-    {sg : List Pubkey} {ix : ByteArray} (h : VerifiedHandler2 ι len α β) (safe : h.toUpdate2.Safe)
-    (index : ι → Fin ms.length) (slot : UInt64) :
-    let x := Query.inputs c ms sg ix pid index
-    Exact (h.model x slot) ((h.toUpdate2.eval x slot).isOk = true) (fun _ _ => False) ⟨pid, ms, sg⟩ c.acctOrEmpty :=
-  exact_of_enabled_iff (h.toUpdate2.enabled safe index slot)
 /-- Execute a `SvmStep Unit` against chain `c`, committing writable accounts on `.ok` and rolling back on `.err`. -/
 def commitStep (c : Chain) (s : Scope) (r : SvmStep Unit) : Chain :=
   match r with | .ok () t => commitTx c s.metas s.signers t | .err _ _ => c

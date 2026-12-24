@@ -4,124 +4,6 @@ set_option autoImplicit false
 namespace LeanSVM.Verify.DslLedgerTest
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler LeanSVM.Verify.DslLedger
-private abbrev withData (a : ChainAcct) (d : ByteArray) : ChainAcct := { a with data := d }
-private abbrev liveAt (c : Chain) (k : Pubkey) : Prop := ∀ r, c.accts k = some r → r.lamports ≠ 0
-private abbrev progSpec {n : Nat} (sz : UInt64) (mag : UInt64) : AccountSpec (Fin n) :=
-  { writable := true, owner := .program, minSize := sz, magic := some (0, mag) }
-private theorem scalar_add_ok {a b r : UInt64} (h : (Scalar.add a b).eval = .ok r) :
-    a.toNat + b.toNat < 2 ^ 64 ∧ r = a + b := by
-  simp only [Scalar.add] at h
-  split at h
-  · exact ⟨‹_›, (Except.ok.inj h).symm⟩
-  · cases h
-private theorem scalar_sub_ok {a b r : UInt64} (h : (Scalar.sub a b).eval = .ok r) : b ≤ a ∧ r = a - b := by
-  simp only [Scalar.sub] at h
-  split at h
-  · exact ⟨‹_›, (Except.ok.inj h).symm⟩
-  · cases h
-private theorem scalar_sub_add_ok {a b d : UInt64} {r : UInt64 × UInt64}
-    (h : (do return (← Scalar.sub a d, ← Scalar.add b d)).eval = .ok r) :
-    d ≤ a ∧ b.toNat + d.toNat < 2 ^ 64 ∧ r = (a - d, b + d) := by
-  obtain ⟨c', hSub, hRest⟩ := Scalar.eval_ok_bind.mp h
-  obtain ⟨f', hAdd, hTup⟩ := Scalar.eval_ok_bind.mp hRest
-  obtain ⟨hLe, rfl⟩ := scalar_sub_ok hSub
-  obtain ⟨hNw, rfl⟩ := scalar_add_ok hAdd
-  exact ⟨hLe, hNw, (Except.ok.inj hTup).symm⟩
-private theorem rdByte_patch_disj {ba : ByteArray} {o j : Nat} {v : UInt64} (h : j < o ∨ o + 8 ≤ j) :
-    byteArrayRead (patch ba o (u64ToLeBytes v)) j = byteArrayRead ba j := by
-  have hLen : (u64ToLeBytes v).length = 8 := rfl
-  by_cases hj : j < ba.size
-  · rw [patch_byte hj]
-    rcases h with hlt | hge
-    · simp [byteArrayRead, hj, ite_eq_right (by omega : ¬ o ≤ j)]
-    · simp [byteArrayRead, hj, List.getElem?_eq_none (by omega : (u64ToLeBytes v).length ≤ j - o)]
-  · simp [byteArrayRead, patch_size, hj]
-private theorem rdU64_patch_disj {ba : ByteArray} {o₁ o₂ : Nat} {v : UInt64} (h : o₂ + 8 ≤ o₁ ∨ o₁ + 8 ≤ o₂) :
-    byteArrayReadU64 (patch ba o₁ (u64ToLeBytes v)) o₂ = byteArrayReadU64 ba o₂ := by
-  simp only [byteArrayReadU64, byteArrayReadU32]
-  repeat rw [rdByte_patch_disj (by omega)]
-private theorem patch2_reads (ba : ByteArray) (v₁ v₂ : UInt64) (hSz : 24 ≤ ba.size) :
-    byteArrayReadU64 (patch (patch ba 8 (u64ToLeBytes v₁)) 16 (u64ToLeBytes v₂)) 0 = byteArrayReadU64 ba 0 ∧
-    byteArrayReadU64 (patch (patch ba 8 (u64ToLeBytes v₁)) 16 (u64ToLeBytes v₂)) 8 = v₁ ∧
-    byteArrayReadU64 (patch (patch ba 8 (u64ToLeBytes v₁)) 16 (u64ToLeBytes v₂)) 16 = v₂ :=
-  ⟨by rw [rdU64_patch_disj (Or.inl (by decide)), rdU64_patch_disj (Or.inl (by decide))],
-    by rw [rdU64_patch_disj (Or.inl (by decide)), Contract.byteArrayReadU64_patch_u64 (by omega)],
-    Contract.byteArrayReadU64_patch_u64 ((patch_size _ _ _).symm ▸ by omega)⟩
-private theorem commit_target_some {a : Contract} {pda : Pubkey → Pubkey → Prop} {s : Scope} {c : Chain}
-    {result : Pubkey → Option ChainAcct} {k : Pubkey} (step : a.Outcome pda s c true result)
-    (hWr : metaIsWritable s.metas k = true) (hLive : (c.acctOrEmpty k).lamports ≠ 0)
-    (hLamp : (a.apply c.acctOrEmpty k).lamports = (c.acctOrEmpty k).lamports) :
-    result k = some (a.apply c.acctOrEmpty k) := by
-  simp only [step.2, Contract.commit, hWr, ↓reduceIte, hLamp, beq_iff_eq, hLive]
-private theorem acct_spec_sat {n : Nat} {c : Chain} {x : Query.Inputs (Fin n)} {i : Fin n} {pid : Pubkey}
-    {sz mag : UInt64} (hPos : 0 < sz.toNat) (hPid : x.pid = pid) (hSync : x.acct i = c.acctOrEmpty (x.key i))
-    (hS : AccountSpec.Sat x i (progSpec sz mag)) :
-    sz.toNat ≤ (c.acctOrEmpty (x.key i)).data.size ∧ (c.acctOrEmpty (x.key i)).owner = pid ∧
-    byteArrayReadU64 (c.acctOrEmpty (x.key i)).data 0 = mag ∧ c.accts (x.key i) = some (c.acctOrEmpty (x.key i)) := by
-  have hSz : sz.toNat ≤ (c.acctOrEmpty (x.key i)).data.size := by simpa [hSync] using hS.minSize_le
-  refine ⟨hSz, by simpa [hSync, hPid] using hS.owner, by simpa [hSync] using hS.magic 0 mag rfl, ?_⟩
-  cases h : c.accts (x.key i) with
-  | none => exact absurd (by simpa [Chain.acctOrEmpty, h] using hSz) (Nat.not_le_of_gt hPos)
-  | some _ => simp [Chain.acctOrEmpty, h]
-private theorem words_put_self (k : Pubkey) (o : UInt64) (on : Nat) (ho : o.toNat = on) (v : UInt64) (db : AccountDb) :
-    (Contract.words k (Writes.put o v Writes.nil).words).apply db k =
-      withData (db k) (patch (db k).data on (u64ToLeBytes v)) := by
-  simp [Writes.put, Writes.nil, Contract.words, Contract.apply, withData, ho]
-private def xferHandler (sz1 mag0 mag1 o₂ evTag : UInt64) :
-    VerifiedHandler2 (Fin 3) 8 (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) :=
-  { first := 0, second := 1, specs := [(0, progSpec 24 mag0), (1, progSpec sz1 mag1), (2, { signer := true })]
-    distinct := [(0, 1), (0, 2), (1, 2)], read := do return (← Query.word 0 8, ← Query.word 1 o₂, ← Query.arg 0)
-    compute := fun v _ => do return (← Scalar.sub v.1 v.2.2, ← Scalar.add v.2.1 v.2.2)
-    fields₁ := fun _ _ r => Writes.put 8 r.1 Writes.nil, fields₂ := fun _ _ r => Writes.put o₂ r.2 Writes.nil
-    event := fun _ _ r => ⟨evTag, r.1, r.2, 0, 0⟩ }
-private theorem xferHandler_commits {sz1 mag0 mag1 o₂ evTag : UInt64} (o2n : Nat) (hPos1 : 0 < sz1.toNat)
-    (ho2 : o₂.toNat = o2n) {pid : Pubkey} {c : Chain} {s : Scope} {pda : Pubkey → Pubkey → Prop}
-    {result : Pubkey → Option ChainAcct} {x : Query.Inputs (Fin 3)} {slot : UInt64} (hPid : x.pid = pid)
-    (hSync0 : x.acct 0 = c.acctOrEmpty (x.key 0)) (hSync1 : x.acct 1 = c.acctOrEmpty (x.key 1))
-    (step : ((xferHandler sz1 mag0 mag1 o₂ evTag).model x slot).Outcome pda s c true result)
-    (hL0 : liveAt c (x.key 0)) (hL1 : liveAt c (x.key 1)) :
-    ((24 : UInt64).toNat ≤ (c.acctOrEmpty (x.key 0)).data.size ∧ (c.acctOrEmpty (x.key 0)).owner = pid ∧
-      byteArrayReadU64 (c.acctOrEmpty (x.key 0)).data 0 = mag0 ∧ c.accts (x.key 0) = some (c.acctOrEmpty (x.key 0))) ∧
-    (sz1.toNat ≤ (c.acctOrEmpty (x.key 1)).data.size ∧ (c.acctOrEmpty (x.key 1)).owner = pid ∧
-      byteArrayReadU64 (c.acctOrEmpty (x.key 1)).data 0 = mag1 ∧ c.accts (x.key 1) = some (c.acctOrEmpty (x.key 1))) ∧
-    byteArrayReadU64 x.ix 0 ≤ byteArrayReadU64 (c.acctOrEmpty (x.key 0)).data 8 ∧
-    (byteArrayReadU64 (c.acctOrEmpty (x.key 1)).data o2n).toNat + (byteArrayReadU64 x.ix 0).toNat < 2 ^ 64 ∧
-    result (x.key 0) = some (withData (c.acctOrEmpty (x.key 0)) (patch (c.acctOrEmpty (x.key 0)).data 8
-      (u64ToLeBytes (byteArrayReadU64 (c.acctOrEmpty (x.key 0)).data 8 - byteArrayReadU64 x.ix 0)))) ∧
-    result (x.key 1) = some (withData (c.acctOrEmpty (x.key 1)) (patch (c.acctOrEmpty (x.key 1)).data o2n
-      (u64ToLeBytes (byteArrayReadU64 (c.acctOrEmpty (x.key 1)).data o2n + byteArrayReadU64 x.ix 0)))) := by
-  have hEn := step.1.mp rfl
-  unfold VerifiedHandler2.model Query.Update2.model at hEn
-  cases hEv : (xferHandler sz1 mag0 mag1 o₂ evTag).toUpdate2.eval x slot with
-  | error e => exact absurd (hEv ▸ hEn) (by simp [Query.Update2.contract, Contract.Enabled])
-  | ok p =>
-    rcases p with ⟨fs₁, fs₂⟩
-    rw [hEv] at hEn
-    obtain ⟨_, v, hFull, r, hComp, rfl, rfl⟩ := (Query.Update2.eval_ok ..).mp hEv
-    obtain ⟨hSat, hDistAll, hRd⟩ := (guardedRead_eval_ok_iff ..).mp hFull
-    have hNe01 : x.key 0 ≠ x.key 1 := hDistAll (0, 1) (by simp [xferHandler])
-    have hS0 := acct_spec_sat (by decide) hPid hSync0 (hSat (0, progSpec 24 mag0) (by simp [xferHandler]))
-    have hS1 := acct_spec_sat hPos1 hPid hSync1 (hSat (1, progSpec sz1 mag1) (by simp [xferHandler]))
-    have hV : v = (byteArrayReadU64 (x.acct 0).data 8, byteArrayReadU64 (x.acct 1).data o2n, byteArrayReadU64 x.ix 0) :=
-      by simpa [xferHandler, Query.word, Query.arg, Bind.bind, Query.bind, Pure.pure, Query.pure, Except.bind, ho2]
-        using hRd.symm
-    subst hV
-    rw [hSync0, hSync1] at hComp
-    obtain ⟨hLe, hNw, rfl⟩ := scalar_sub_add_ok (by simpa [VerifiedHandler2.toUpdate2, xferHandler] using hComp)
-    let c0 := c.acctOrEmpty (x.key 0)
-    let c1 := c.acctOrEmpty (x.key 1)
-    have hApp0 : ((xferHandler sz1 mag0 mag1 o₂ evTag).model x slot).apply c.acctOrEmpty (x.key 0) =
-        withData c0 (patch c0.data 8 (u64ToLeBytes (byteArrayReadU64 c0.data 8 - byteArrayReadU64 x.ix 0))) := by
-      rw [VerifiedHandler2.model, Query.Update2.model, hEv]
-      exact (Contract.words_other (x.key 1) (x.key 0) _ _ hNe01).trans (words_put_self (x.key 0) 8 8 rfl _ _)
-    have hApp1 : ((xferHandler sz1 mag0 mag1 o₂ evTag).model x slot).apply c.acctOrEmpty (x.key 1) =
-        withData c1 (patch c1.data o2n (u64ToLeBytes (byteArrayReadU64 c1.data o2n + byteArrayReadU64 x.ix 0))) := by
-      rw [VerifiedHandler2.model, Query.Update2.model, hEv]
-      dsimp only [Query.Update2.contract, Contract.apply, VerifiedHandler2.toUpdate2, xferHandler]
-      rw [words_put_self (x.key 1) o₂ o2n ho2, Contract.words_other (x.key 0) (x.key 1) _ _ (Ne.symm hNe01)]
-    exact ⟨hS0, hS1, hLe, hNw,
-      (commit_target_some (k := x.key 0) step hEn.1.1.1 (hL0 _ hS0.2.2.2) (by rw [hApp0])).trans (congrArg some hApp0),
-      (commit_target_some (k := x.key 1) step hEn.2.1.1 (hL1 _ hS1.2.2.2) (by rw [hApp1])).trans (congrArg some hApp1)⟩
 /-! ### 1. Core-Like 5-Bucket CPI Deposit & Withdraw (`after = splAfter`, Direct Handler Proofs) -/
 def MAGIC_MKT : UInt64 := 0x4D4B5431
 def MAGIC_USR : UInt64 := 0x55535231
@@ -132,82 +14,6 @@ def coreContrib (pid : Pubkey) (_k : Pubkey) : Option ChainAcct → Nat
       (byteArrayReadU64 a.data 8).toNat + (byteArrayReadU64 a.data 16).toNat + (byteArrayReadU64 a.data 24).toNat
     else if byteArrayReadU64 a.data 0 == MAGIC_USR then
       (byteArrayReadU64 a.data 8).toNat + (byteArrayReadU64 a.data 16).toNat else 0
-def coreLedger (pid : Pubkey) (ks : List Pubkey) (hNd : ks.Nodup) : LedgerSpec := ⟨ks, hNd, coreContrib pid⟩
-def rebalanceLock : VerifiedHandler (Fin 2) 8 (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) :=
-  { target := 0, specs := [(0, progSpec 24 MAGIC_USR), (1, { signer := true })], distinct := [(0, 1)]
-    read := do return (← Query.word 0 8, ← Query.word 0 16, ← Query.arg 0)
-    compute := fun v _ => do return (← Scalar.sub v.1 v.2.2, ← Scalar.add v.2.1 v.2.2)
-    fields := fun _ _ r => Writes.put 8 r.1 (Writes.put 16 r.2 Writes.nil)
-    event := fun _ _ r => ⟨1, r.1, r.2, 0, 0⟩ }
-abbrev accrueFee := xferHandler 32 MAGIC_USR MAGIC_MKT 24 2
-/-- Core 1-target capital-to-lock rebalance preserves solvency directly via `VerifiedHandler`. -/
-theorem core_rebalance_preserves_solvency {pid vaultKey : Pubkey} {ks : List Pubkey} (hNd : ks.Nodup) {c : Chain}
-    {s : Scope} {pda : Pubkey → Pubkey → Prop} {ok : Bool} {result : Pubkey → Option ChainAcct}
-    (x : Query.Inputs (Fin 2)) (slot : UInt64) (hPid : x.pid = pid) (hSync0 : x.acct 0 = c.acctOrEmpty (x.key 0))
-    (step : (rebalanceLock.model x slot).Outcome pda s c ok result) (hVNe : vaultKey ≠ x.key 0)
-    (hVL : liveAt c vaultKey) (live : ∀ k ∈ ks, k ≠ x.key 0 → liveAt c k) (hL0 : liveAt c (x.key 0))
-    (hSolv : (coreLedger pid ks hNd).Solvent vaultKey c.accts) : (coreLedger pid ks hNd).Solvent vaultKey result := by
-  refine DslLedger.VerifiedHandler.preserves_solvency_of_local_vc rebalanceLock (coreLedger pid ks hNd) vaultKey x slot
-    step hVNe hVL live hSolv fun hOk hEn => ?_
-  subst hOk
-  unfold VerifiedHandler.model Query.Update.model at hEn
-  cases hEv : rebalanceLock.toUpdate.eval x slot with
-  | error _ => exact absurd (hEv ▸ hEn) (by simp [Query.Update.contract, Contract.Enabled])
-  | ok fs =>
-    rw [hEv] at hEn
-    obtain ⟨_, v, hFull, r, hComp, rfl⟩ := (Query.Update.eval_ok ..).mp hEv
-    obtain ⟨hSat, _, hRd⟩ := (guardedRead_eval_ok_iff ..).mp hFull
-    obtain ⟨hSz0, hOwn0, hMag0, hSome0⟩ :=
-      acct_spec_sat (by decide) hPid hSync0 (hSat (0, progSpec 24 MAGIC_USR) (by simp [rebalanceLock]))
-    have hV : v = (byteArrayReadU64 (x.acct 0).data 8, byteArrayReadU64 (x.acct 0).data 16, byteArrayReadU64 x.ix 0) :=
-      by simpa [rebalanceLock, Query.word, Query.arg, Bind.bind, Query.bind, Pure.pure, Query.pure, Except.bind]
-        using hRd.symm
-    subst hV
-    rw [hSync0] at hComp
-    obtain ⟨hLe, hNw, rfl⟩ := scalar_sub_add_ok (by simpa [VerifiedHandler.toUpdate, rebalanceLock] using hComp)
-    let c0 := c.acctOrEmpty (x.key 0)
-    have hApp0 : (rebalanceLock.model x slot).apply c.acctOrEmpty (x.key 0) = withData c0 (patch (patch c0.data 8
-        (u64ToLeBytes (byteArrayReadU64 c0.data 8 - byteArrayReadU64 x.ix 0))) 16
-        (u64ToLeBytes (byteArrayReadU64 c0.data 16 + byteArrayReadU64 x.ix 0))) := by
-      rw [VerifiedHandler.model, Query.Update.model, hEv]
-      simp [Query.Update.contract, VerifiedHandler.toUpdate, rebalanceLock, Writes.put, Writes.nil, Contract.words,
-        Contract.apply, withData, c0]
-    have hRes0 :=
-      (commit_target_some (k := x.key 0) step hEn.1.1 (hL0 _ hSome0) (by rw [hApp0])).trans (congrArg some hApp0)
-    obtain ⟨hR0, hR8, hR16⟩ := patch2_reads c0.data (byteArrayReadU64 c0.data 8 - byteArrayReadU64 x.ix 0)
-      (byteArrayReadU64 c0.data 16 + byteArrayReadU64 x.ix 0) hSz0
-    have hLeN := UInt64.le_iff_toNat_le.mp hLe
-    simp only [show rebalanceLock.target = 0 from rfl, KeyedLedger.singleContrib, coreLedger, hRes0, hSome0,
-      coreContrib, hOwn0, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, hR0, hR8, hR16, hMag0, c0,
-      (by decide : (MAGIC_USR == MAGIC_MKT) = false), BEq.rfl, UInt64.toNat_sub_of_le _ _ hLe, u64_add_toNat_noWrap hNw]
-    split
-    all_goals omega
-/-- Core 2-target fee accrual (`user.C -= amt`, `mkt.F += amt`) preserves solvency directly via `VerifiedHandler2`. -/
-theorem core_accrueFee_preserves_solvency {pid vaultKey : Pubkey} {ks : List Pubkey} (hNd : ks.Nodup) {c : Chain}
-    {s : Scope} {pda : Pubkey → Pubkey → Prop} {ok : Bool} {result : Pubkey → Option ChainAcct}
-    (x : Query.Inputs (Fin 3)) (slot : UInt64) (hPid : x.pid = pid) (hSync0 : x.acct 0 = c.acctOrEmpty (x.key 0))
-    (hSync1 : x.acct 1 = c.acctOrEmpty (x.key 1)) (hUIn : x.key 0 ∈ ks)
-    (step : (accrueFee.model x slot).Outcome pda s c ok result) (hVNe₁ : vaultKey ≠ x.key 0)
-    (hVNe₂ : vaultKey ≠ x.key 1) (hVL : liveAt c vaultKey)
-    (live : ∀ k ∈ ks, k ≠ x.key 0 → k ≠ x.key 1 → liveAt c k) (hL0 : liveAt c (x.key 0)) (hL1 : liveAt c (x.key 1))
-    (hSolv : (coreLedger pid ks hNd).Solvent vaultKey c.accts) : (coreLedger pid ks hNd).Solvent vaultKey result := by
-  refine DslLedger.VerifiedHandler2.preserves_solvency_of_local_vc accrueFee (coreLedger pid ks hNd) vaultKey x slot
-    step (Or.inl (by simp [accrueFee, xferHandler])) hVNe₁ hVNe₂ hVL live hSolv fun hOk _ => ?_
-  subst hOk
-  obtain ⟨⟨hSz0, hOwn0, hMag0, hSome0⟩, ⟨hSz1, hOwn1, hMag1, hSome1⟩, hLe, hNw, hRes0, hRes1⟩ :=
-    xferHandler_commits 24 (by decide) rfl hPid hSync0 hSync1 step hL0 hL1
-  have hLeN := UInt64.le_iff_toNat_le.mp hLe
-  simp only [show accrueFee.first = 0 from rfl, show accrueFee.second = 1 from rfl, KeyedLedger.singleContrib,
-    coreLedger, hUIn, hRes0, hRes1, hSome0, hSome1, coreContrib, hOwn0, hOwn1, bne_self_eq_false,
-    Bool.false_eq_true, ↓reduceIte, hMag0, hMag1, (by decide : (MAGIC_USR == MAGIC_MKT) = false), BEq.rfl,
-    rdU64_patch_disj (Or.inl (by decide : 0 + 8 ≤ 8)), rdU64_patch_disj (Or.inr (by decide : 8 + 8 ≤ 16)),
-    rdU64_patch_disj (Or.inl (by decide : 0 + 8 ≤ 24)), rdU64_patch_disj (Or.inl (by decide : 8 + 8 ≤ 24)),
-    rdU64_patch_disj (Or.inl (by decide : 16 + 8 ≤ 24)),
-    Contract.byteArrayReadU64_patch_u64 (Nat.le_trans (by decide : 8 + 8 ≤ (24 : UInt64).toNat) hSz0),
-    Contract.byteArrayReadU64_patch_u64 (Nat.le_trans (by decide : 24 + 8 ≤ (32 : UInt64).toNat) hSz1),
-    UInt64.toNat_sub_of_le _ _ hLe, u64_add_toNat_noWrap hNw]
-  split
-  all_goals omega
 /-! ### 2. Clean-Room `Svm.H` Core Multi-Op `Reach` Solvency + Real Backing & Donation Witness -/
 def svmCoreContrib (pid _k : Svm.Key) (a : Svm.Acct) : Nat :=
   if a.owner != pid then 0
@@ -443,38 +249,12 @@ theorem svmCore_concrete_witness :
 /-! ### 3. Share-Pool NAV Solvency + Share-Sum Concrete Witness + Tightened `ChainTrace` -/
 def MAGIC_POOL : UInt64 := 0x504F4F4C
 def MAGIC_LP   : UInt64 := 0x4C505348
-def shareContrib (pid : Pubkey) (_k : Pubkey) : Option ChainAcct → Nat
-  | none => 0
-  | some a => if a.owner == pid && byteArrayReadU64 a.data 0 == MAGIC_LP then (byteArrayReadU64 a.data 8).toNat else 0
 def navContrib (pid : Pubkey) (_k : Pubkey) : Option ChainAcct → Nat
   | none => 0
   | some a => if a.owner != pid then 0
     else if byteArrayReadU64 a.data 0 == MAGIC_POOL || byteArrayReadU64 a.data 0 == MAGIC_LP then
       (byteArrayReadU64 a.data 16).toNat else 0
-def shareSumLedger (pid : Pubkey) (ks : List Pubkey) (hNd : ks.Nodup) : LedgerSpec := ⟨ks, hNd, shareContrib pid⟩
 def navSolvencyLedger (pid : Pubkey) (ks : List Pubkey) (hNd : ks.Nodup) : LedgerSpec := ⟨ks, hNd, navContrib pid⟩
-abbrev transferShares := xferHandler 24 MAGIC_LP MAGIC_LP 8 10
-/-- Share-pool LP-to-LP share transfer conserves the global share sum directly via `VerifiedHandler2`. -/
-theorem pool_transferShares_conserves_sum {pid : Pubkey} {ks : List Pubkey} (hNd : ks.Nodup) {c : Chain} {s : Scope}
-    {pda : Pubkey → Pubkey → Prop} {ok : Bool} {result : Pubkey → Option ChainAcct} (x : Query.Inputs (Fin 3))
-    (slot : UInt64) (hPid : x.pid = pid) (hSync0 : x.acct 0 = c.acctOrEmpty (x.key 0))
-    (hSync1 : x.acct 1 = c.acctOrEmpty (x.key 1)) (hIn0 : x.key 0 ∈ ks) (hIn1 : x.key 1 ∈ ks)
-    (step : (transferShares.model x slot).Outcome pda s c ok result)
-    (live : ∀ k ∈ ks, k ≠ x.key 0 → k ≠ x.key 1 → liveAt c k) (hL0 : liveAt c (x.key 0)) (hL1 : liveAt c (x.key 1)) :
-    (shareSumLedger pid ks hNd).total result = (shareSumLedger pid ks hNd).total c.accts := by
-  refine DslLedger.VerifiedHandler2.preserves_ledger_eq_of_local_vc transferShares (shareSumLedger pid ks hNd) x slot
-    step (Or.inl (by simp [transferShares, xferHandler])) live fun hOk _ => ?_
-  subst hOk
-  obtain ⟨⟨hSz0, hOwn0, hMag0, hSome0⟩, ⟨hSz1, hOwn1, hMag1, hSome1⟩, hLe, hNw, hRes0, hRes1⟩ :=
-    xferHandler_commits 8 (by decide) rfl hPid hSync0 hSync1 step hL0 hL1
-  have hLeN := UInt64.le_iff_toNat_le.mp hLe
-  simp only [show transferShares.first = 0 from rfl, show transferShares.second = 1 from rfl,
-    KeyedLedger.singleContrib, shareSumLedger, hIn0, hIn1, hRes0, hRes1, hSome0, hSome1, shareContrib,
-    hOwn0, hOwn1, rdU64_patch_disj (Or.inl (by decide : 0 + 8 ≤ 8)), hMag0, hMag1, BEq.rfl, Bool.and_self,
-    ↓reduceIte, Contract.byteArrayReadU64_patch_u64 (Nat.le_trans (by decide : 8 + 8 ≤ (24 : UInt64).toNat) hSz0),
-    Contract.byteArrayReadU64_patch_u64 (Nat.le_trans (by decide : 8 + 8 ≤ (24 : UInt64).toNat) hSz1),
-    UInt64.toNat_sub_of_le _ _ hLe, u64_add_toNat_noWrap hNw]
-  omega
 private abbrev poolNavInv (progId vaultKey vaultMint vaultPdaAuth : Pubkey) (isOffCurve : IsOffCurvePda)
     (isProgPda : Pubkey → Prop) (ks : List Pubkey) (hNd : ks.Nodup) :=
   MultiOpLedger.ChainLedgerInv progId (navSolvencyLedger progId ks hNd) vaultKey vaultMint vaultPdaAuth

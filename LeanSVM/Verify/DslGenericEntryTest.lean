@@ -7,9 +7,8 @@ import LeanSVM.Verify.Hygiene
 Regression, strict-certification, and hygiene test suite for `LeanSVM.Verify.DslGenericEntry`:
 - Zero hand-written `unpackN`, zero `slotN`, zero manual unfold lists across ALL DSL shapes:
   1. `VerifiedHandler` (1-target, both `noClock` and real `getClockSlot`),
-  2. `VerifiedHandler2` (2-target, real `getClockSlot`),
-  3. `VerifiedHandlerN` with 3 and 4 targets (`DslMultiWrite`, real `getClockSlot`),
-  4. `withPrefixFlat` / `parsePrefixFlat` pure kernel-`rfl` unrolling (`unroll_entry_flat`) +
+  2. `VerifiedHandlerN` with 3 and 4 targets (`DslMultiWrite`, real `getClockSlot`),
+  3. `withPrefixFlat` / `parsePrefixFlat` pure kernel-`rfl` unrolling (`unroll_entry_flat`) +
      `parsePrefixFlat_eq_parsePrefixStrict`.
 - Asserts for EVERY compiled entrypoint:
   - Exact equality to `h.entry ...` (`verifiedBody_eq`, and `rfl` on `withPrefixFlat`),
@@ -99,35 +98,7 @@ theorem parsePrefixFlat_test_eq (n : Nat) (input : Ptr) :
       parsePrefixStrict n input Err.invalidAccountData :=
   parsePrefixFlat_eq_parsePrefixStrict n input Err.invalidAccountData
 
-/-! ### 2. `VerifiedHandler2` (2-Target, Real `getClockSlot`) -/
-
-def transfer2 : VerifiedHandler2 (Fin 3) 8 (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
-  first := 0
-  second := 1
-  specs := [(0, mkVaultSpec 3), (1, mkPoolSpec 3), (2, mkAuthSpec 3)]
-  distinct := [(0, 1), (0, 2), (1, 2)]
-  read := do
-    let vBal ← Query.word 0 8
-    let pBal ← Query.word 1 8
-    let amt ← Query.arg 0
-    return (vBal, pBal, amt)
-  compute := fun r _slot => do
-    requirePos r.2.2 ERR_ZERO
-    let vNew ← checkedSub r.1 r.2.2 ERR_LOW_BAL
-    let pNew ← checkedAdd r.2.1 r.2.2
-    return (vNew, pNew)
-  fields₁ := fun _ slot o => Writes.put 8 o.1 (Writes.put 16 slot Writes.nil)
-  fields₂ := fun _ slot o => Writes.put 8 o.2 (Writes.put 16 slot Writes.nil)
-  event := fun r slot o => ⟨2, r.2.2, o.1, o.2, slot⟩
-
-def transfer2Entry (input : Ptr) : SolanaM Unit :=
-  dsl_entry transfer2 getClockSlot Err.invalidAccountData input
-
-theorem transfer2Entry_eq :
-    transfer2Entry = transfer2.entry getClockSlot Err.invalidAccountData :=
-  funext fun _ => verifiedBody_eq _ _
-
-/-! ### 3. `VerifiedHandlerN` with 3 and 4 targets (`DslMultiWrite`, Real `getClockSlot`) -/
+/-! ### 2. `VerifiedHandlerN` with 3 and 4 targets (`DslMultiWrite`, Real `getClockSlot`) -/
 
 def mkDexSpec (n : Nat) : AccountSpec (Fin n) where
   writable := true
@@ -276,7 +247,6 @@ theorem settle4Entry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg : 
     ``deposit1NoClockEntry,
     ``deposit1ClockEntry,
     ``deposit1FlatEntry,
-    ``transfer2Entry,
     ``settle3Entry,
     ``settle4Entry
   ]

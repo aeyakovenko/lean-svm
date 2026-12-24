@@ -376,7 +376,7 @@ theorem dslCpiStep {Pre Post : Chain → Prop} {Rel : Chain → Chain → Prop}
     obtain ⟨hSign, sPost, hOk, hTr, hPost, hRel⟩ := hRun c hPre
     exact ⟨hSign, sPost, hOk, hPost, hRel, sPost, hOk, rfl, hTr⟩
 
-/-- Lift a `Contract.Validates` proof for a routed `VerifiedHandler`/`VerifiedHandler2`
+/-- Lift a `Contract.Validates` proof for a routed `VerifiedHandler`
     directly into a `DslChainStep` liveness stage!
     Whenever `a c` is enabled (`Enabled`) and validated by `entrypoint` on `serializeTxWithCpi`,
     `commitTx` equals `(a c).commit` and the stage transitions cleanly to `Post` + `Rel`. -/

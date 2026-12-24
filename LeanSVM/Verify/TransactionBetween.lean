@@ -125,7 +125,7 @@ private theorem record_step (later : ∀ s s' data, s ≤ s' → P s data → P 
     (record : Record d.progId key size P c) : Record d.progId key size P c' := by
   cases step with
   | ours _ _ bounds _ run _ =>
-    exact keeps c _ _ _ _ _ now record ok bounds (by exact rfl) (by exact rfl) (by exact rfl) run
+    exact keeps c _ _ _ _ _ now record ok bounds (by exact rfl) (by exact rfl) (by exact rfl) (by exact rfl) run
   | other notOurs rules _ =>
     obtain ⟨a, get, own, sized, lam, holds⟩ := record
     obtain ⟨lam', more, get'⟩ := rules.ownerRule key a get (by
@@ -189,50 +189,5 @@ theorem Record.seen {pid : Pubkey} {ι : Type} {x : Query.Inputs ι} {i : ι} (r
     rw [acct, at_]
     simp [Chain.acctOrEmpty, get]
   exact same ▸ ⟨own, sized, holds⟩
-
-/-! ### What one successful instruction did -/
-
-namespace VerifiedHandler.VerifiedHandler2
-open LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.HandlerContract
-
-variable {ι α β : Type} {len : UInt64} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-
-/-- A two-account handler that succeeded as an entry: its accounts met the specs, it read `v`, computed `new`, and
-    the accounts now hold what the first writes and then the second leave. -/
-theorem ran {n : Nat} (h : VerifiedHandler2 (Fin n) len α β) (safe : h.toUpdate2.Safe) (bound : h.toUpdate2.Bounded)
-    (dupErr : UInt64) (bounds : AgaveTxBounds c ms sg ix) {st post : SvmState}
-    (same : st.mem = (serializeTx c ms sg ix pid).mem) (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot)
-    (run : h.entry getClockSlot dupErr ACC_MEM_LO st = .ok () post) (fits : n < 2 ^ 64 := by decide) :
-    ∃ count : n ≤ ms.length,
-      let x := Query.inputs c ms sg ix pid (prefixIndex n count)
-      ∃ v new, (∀ p ∈ h.specs, p.2.Sat x p.1) ∧ h.read.eval x = .ok v ∧ (h.compute v c.slot).eval = .ok new ∧
-        x.key h.first ≠ x.key h.second ∧
-        ∀ k, (commitIx c ms sg post).accts k =
-          if metaIsWritable ms k then
-            some (((Contract.words (x.key h.second) (h.fields₂ v c.slot new).words).apply
-              ((Contract.words (x.key h.first) (h.fields₁ v c.slot new).words).apply c.acctOrEmpty)) k)
-          else c.accts k := by
-  obtain ⟨count, enabled, accts⟩ := h.holds_of_ok safe bound dupErr bounds same stack now run fits
-  refine ⟨count, ?_⟩
-  dsimp only
-  generalize Query.inputs c ms sg ix pid (prefixIndex n count) = x at enabled accts ⊢
-  change (Query.Update2.contract (x.key h.first) (x.key h.second) (h.toUpdate2.eval x c.slot)).Enabled _ _ _
-    at enabled
-  change ∀ k, (commitIx c ms sg post).accts k = if metaIsWritable ms k then
-    some ((Query.Update2.contract (x.key h.first) (x.key h.second) (h.toUpdate2.eval x c.slot)).apply
-      c.acctOrEmpty k) else c.accts k at accts
-  cases eq : h.toUpdate2.eval x c.slot with
-  | error e =>
-    rw [eq] at enabled
-    simp [Query.Update2.contract, Contract.Enabled] at enabled
-  | ok fields =>
-    obtain ⟨fields₁, fields₂⟩ := fields
-    rw [eq] at accts
-    have distinct := (safe x c.slot fields₁ fields₂ eq).1
-    obtain ⟨_, v, read, new, compute, rfl, rfl⟩ := (Query.Update2.eval_ok ..).mp eq
-    obtain ⟨sat, _, read⟩ := (guardedRead_eval_ok_iff _ _ _ _ x v).mp read
-    exact ⟨v, new, sat, read, compute, distinct, fun k => accts k⟩
-
-end VerifiedHandler.VerifiedHandler2
 
 end LeanSVM.Verify

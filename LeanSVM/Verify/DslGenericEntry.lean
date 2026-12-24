@@ -141,9 +141,9 @@ section GenericEntryElab
 open Lean Meta Elab Term
 
 private def dslCarrierTypes : NameSet :=
-  [ ``VerifiedHandler, ``VerifiedHandler2,
+  [ ``VerifiedHandler,
     ``VerifiedHandlerN,
-    ``Query.Update, ``Query.Update2, ``UpdateN,
+    ``Query.Update, ``UpdateN,
     ``AccountSpec, ``Query, ``Query.Scalar, ``Query.Event,
     ``LeanSVM.Writes,
     ``DslLoop.SlotTable, ``DslLoop.ByteWrites,
@@ -161,12 +161,11 @@ private def entryExtraDecls : Array Name := #[
   -- Entry wrappers & prefix parsers
   ``CheckedDispatch.dispatchRows, ``CheckedDispatch.selectOp,
   ``VerifiedHandler.entry,
-  ``VerifiedHandler2.entry, ``VerifiedHandler2.run, ``VerifiedHandler2.toUpdate2,
   ``VerifiedHandlerN.entry, ``VerifiedHandlerN.run, ``VerifiedHandlerN.toUpdateN,
   ``parsePrefixStrict, ``parseSlotsStrict,
   ``withPrefixFlat, ``parseSlotsFlat, ``parsePrefixFlat,
   -- Multi-target and call update engines
-  ``Query.Update2.run, ``UpdateN.run,
+  ``UpdateN.run,
   ``storePubkeyAt,
   ``DslMultiWrite.emitTargets, ``DslMultiWrite.vec3, ``DslMultiWrite.vec4,
   ``DslBranch.vec2,

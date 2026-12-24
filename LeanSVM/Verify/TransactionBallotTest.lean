@@ -1,5 +1,6 @@
 import LeanSVM.Verify.DslAuto
-import LeanSVM.Verify.TransactionStepFacts
+import LeanSVM.Verify.DslBranch
+import LeanSVM.Verify.TransactionHandlerKept
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslPubkeyQuery
 import LeanSVM.Compiler.CertifyDriver
@@ -19,6 +20,7 @@ set_option autoImplicit false
 namespace LeanSVM.Verify.TransactionBallotTest
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.CheckedDispatch LeanSVM.Verify.DslGenericEntry LeanSVM.Verify.DslPubkeyQuery
+open LeanSVM.Verify.DslBranch
 open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.HandlerContract.Contract LeanSVM.Verify.HandlerCpiWriteback
 
 /-! ### The program -/
@@ -40,9 +42,8 @@ def markSpec : AccountSpec (Fin 2) where
   minSize  := 48
   magic    := some (0, MARK)
 
-def cast : VerifiedHandler2 (Fin 2) 1 (UInt64 × UInt64 × UInt64 × Pubkey) UInt64 where
-  first    := 0
-  second   := 1
+def cast (_ : UInt64) : Handler 2 (Fin 2) 1 (UInt64 × UInt64 × UInt64 × Pubkey) UInt64 where
+  targets  := vec2 0 1
   specs    := [(0, ballotSpec), (1, markSpec)]
   distinct := [(0, 1)]
   read     := do
@@ -55,12 +56,13 @@ def cast : VerifiedHandler2 (Fin 2) 1 (UInt64 × UInt64 × UInt64 × Pubkey) UIn
     Scalar.require (decide (slot < v.2.1)) 1
     Scalar.require (v.2.2.1 == 0) 2
     Scalar.add v.1 1
-  fields₁  := fun _ _ count => Writes.put 8 count Writes.nil
-  fields₂  := fun v _ _ => Writes.put 8 1 (putPubkey 16 v.2.2.2 Writes.nil)
+  fields   := vec2
+    (fun _ _ count => Writes.put 8 count Writes.nil)
+    (fun v _ _ => Writes.put 8 1 (putPubkey 16 v.2.2.2 Writes.nil))
   event    := fun _ _ count => ⟨1, count, 0, 0, 0⟩
 
-def clear : VerifiedHandler (Fin 2) 1 (UInt64 × Bool) Unit where
-  target   := 1
+def clear (_ : UInt64) : Handler 1 (Fin 2) 1 (UInt64 × Bool) Unit where
+  targets  := fun _ => 1
   specs    := [(0, ballotSpec), (1, markSpec)]
   distinct := [(0, 1)]
   read     := do
@@ -70,7 +72,7 @@ def clear : VerifiedHandler (Fin 2) 1 (UInt64 × Bool) Unit where
   compute  := fun v slot => do
     Scalar.require v.2 3
     Scalar.require (decide (v.1 ≤ slot)) 4
-  fields   := fun _ _ _ => Writes.put 8 0 Writes.nil
+  fields   := fun _ _ _ _ => Writes.put 8 0 Writes.nil
   event    := fun _ _ _ => ⟨2, 0, 0, 0, 0⟩
 
 def castEntry (input : Ptr) : SolanaM Unit := dsl_entry cast getClockSlot Err.invalidAccountData input
@@ -107,18 +109,18 @@ abbrev Ends (stop : Nat) : Nat → ByteArray → Prop := fun _ data =>
 abbrev Voted (ballot : Pubkey) : Nat → ByteArray → Prop := fun _ data =>
   byteArrayReadU64 data 0 = MARK ∧ 48 ≤ data.size ∧ byteArrayReadU64 data 8 ≠ 0 ∧ byteArrayReadPubkey data 16 = ballot
 
-private theorem cast_safe : cast.toUpdate2.Safe := by dsl_safe cast
-private theorem clear_safe : clear.toUpdate.Safe := by dsl_safe clear
-private theorem cast_bounded : cast.toUpdate2.Bounded := by dsl_bounded cast
-private theorem clear_bounded : clear.toUpdate.Bounded := by dsl_bounded clear
+private theorem cast_safe (now : UInt64) : (cast now).toUpdateN.Safe := by dsl_safe cast now
+private theorem clear_safe (now : UInt64) : (clear now).toUpdateN.Safe := by dsl_safe clear now
+private theorem cast_bounded (now : UInt64) : (cast now).toUpdateN.Bounded := by dsl_bounded cast now
+private theorem clear_bounded (now : UInt64) : (clear now).toUpdateN.Bounded := by dsl_bounded clear now
 
 private theorem entry_eq : entry = dispatchRows rows Err.invalidInstructionData :=
   funext fun _ => DslEvent.verifiedBody_eq _ _
 
-private theorem castEntry_eq : castEntry = cast.entry getClockSlot :=
+private theorem castEntry_eq : castEntry = Handler.entry cast getClockSlot :=
   funext fun _ => DslEvent.verifiedBody_eq _ _
 
-private theorem clearEntry_eq : clearEntry = clear.entry getClockSlot :=
+private theorem clearEntry_eq : clearEntry = Handler.entry clear getClockSlot :=
   funext fun _ => DslEvent.verifiedBody_eq _ _
 
 /-- Writing the vote keeps the tag and leaves a voted mark for `pk`. -/
@@ -131,26 +133,28 @@ private theorem marked (data : ByteArray) (size : 48 ≤ data.size) (pk : Pubkey
 
 /-- Each instruction of the program keeps the record at `ballot` or `mark`, if both handlers do. -/
 private theorem both {known : Chain → Prop} {key : Pubkey} {size : Nat} {P : Nat → ByteArray → Prop}
-    (vote : EntryKeepsGiven known programId key size P (cast.entry getClockSlot))
-    (free : EntryKeepsGiven known programId key size P (clear.entry getClockSlot)) :
+    (vote : EntryKeepsGiven known programId key size P (Handler.entry cast getClockSlot))
+    (free : EntryKeepsGiven known programId key size P (Handler.entry clear getClockSlot)) :
     EntryKeepsGiven known deployment.progId key size P deployment.entrypoint := by
-  intro c ms sg ix st post now record _ bounds same stack slot run
+  intro c ms sg ix st post now record _ bounds same stack slot none run
   change entry ACC_MEM_LO st = .ok () post at run
   rw [entry_eq] at run
   obtain ⟨_, handler, member, done⟩ := dispatchRows_row bounds same run
   simp only [rows, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at member
   rcases member with ⟨_, rfl⟩ | ⟨_, rfl⟩
   · rw [castEntry_eq] at done
-    exact vote c ms sg ix st post now record trivial bounds same stack slot done
+    exact vote c ms sg ix st post now record trivial bounds same stack slot none done
   · rw [clearEntry_eq] at done
-    exact free c ms sg ix st post now record trivial bounds same stack slot done
+    exact free c ms sg ix st post now record trivial bounds same stack slot none done
 
 private theorem ballot_kept (ballot : Pubkey) (size stop : Nat) :
     EntryKeeps deployment.progId ballot size (Ends stop) deployment.entrypoint := by
   refine (both (known := fun _ => True) ?_ ?_).entryKeeps
-  · refine cast.entryKeepsGiven cast_safe cast_bounded _
-      (fun _ _ x _ _ _ _ _ _ _ _ _ _ _ ends => ?_) (fun _ _ x _ _ _ _ _ _ sat _ _ _ _ ends => ?_)
-    · obtain ⟨tag, long, last⟩ := ends
+  · refine Handler.entryKeepsGiven cast cast_safe cast_bounded (fun _ _ _ _ => rfl) _
+      (fun _ _ x _ _ _ i _ _ _ sat _ _ _ _ ends => ?_)
+    match i with
+    | 0 =>
+      obtain ⟨tag, long, last⟩ := ends
       change byteArrayReadU64 (x.acct 0).data 0 = BALLOT at tag
       change 24 ≤ (x.acct 0).data.size at long
       change (byteArrayReadU64 (x.acct 0).data 16).toNat = stop at last
@@ -160,12 +164,14 @@ private theorem ballot_kept (ballot : Pubkey) (size stop : Nat) :
       rw [byteArrayReadU64_patch_disjoint (by omega) (.inl (by decide)), patch_size,
         byteArrayReadU64_patch_disjoint (by omega) (.inr (by decide))]
       exact ⟨tag, long, last⟩
-    · have mark : byteArrayReadU64 (x.acct 1).data 0 = MARK := (sat (1, markSpec) (by simp [cast])).magic 0 MARK rfl
+    | 1 =>
+      have mark : byteArrayReadU64 (x.acct 1).data 0 = MARK := (sat (1, markSpec) (by simp [cast])).magic 0 MARK rfl
       have tag := ends.1
       change byteArrayReadU64 (x.acct 1).data 0 = BALLOT at tag
       rw [mark] at tag
       exact absurd tag (by decide)
-  · refine clear.entryKeepsGiven clear_safe clear_bounded _ (fun _ _ x _ _ _ _ _ _ sat _ _ _ _ ends => ?_)
+  · refine Handler.entryKeepsGiven clear clear_safe clear_bounded (fun _ _ _ _ => rfl) _
+      (fun _ _ x _ _ _ _ _ _ _ sat _ _ _ _ ends => ?_)
     have mark : byteArrayReadU64 (x.acct 1).data 0 = MARK := (sat (1, markSpec) (by simp [clear])).magic 0 MARK rfl
     have tag := ends.1
     change byteArrayReadU64 (x.acct 1).data 0 = BALLOT at tag
@@ -176,18 +182,21 @@ private theorem voted_kept (ballot mark : Pubkey) (ballotSize size stop : Nat) :
     EntryKeepsGiven (fun c => Record programId ballot ballotSize (Ends stop) c ∧ c.slot.toNat < stop) deployment.progId
       mark size (Voted ballot) deployment.entrypoint := by
   refine both ?_ ?_
-  · refine cast.entryKeepsGiven cast_safe cast_bounded _
-      (fun _ _ x _ _ _ _ _ _ sat _ _ _ _ voted => ?_) (fun _ _ x _ v _ _ _ _ _ read compute _ _ voted => ?_)
-    · have tag : byteArrayReadU64 (x.acct 0).data 0 = BALLOT := (sat (0, ballotSpec)
+  · refine Handler.entryKeepsGiven cast cast_safe cast_bounded (fun _ _ _ _ => rfl) _
+      (fun _ _ x _ v _ i _ _ _ sat read compute _ _ voted => ?_)
+    match i with
+    | 0 =>
+      have tag : byteArrayReadU64 (x.acct 0).data 0 = BALLOT := (sat (0, ballotSpec)
       (by simp [cast])).magic 0 BALLOT rfl
-      rw [show x.acct cast.first = x.acct 0 from rfl] at voted
+      change Voted ballot _ (x.acct 0).data at voted
       rw [voted.1] at tag
       exact absurd tag (by decide)
-    · dsl_unpack cast at read compute
+    | 1 =>
+      dsl_unpack cast at read compute
       subst read
       exact absurd compute.2.1 voted.2.2.1
-  · refine clear.entryKeepsGiven clear_safe clear_bounded _
-      (fun _ _ x slot v _ known _ _ _ read compute _ _ voted => ?_)
+  · refine Handler.entryKeepsGiven clear clear_safe clear_bounded (fun _ _ _ _ => rfl) _
+      (fun _ _ x slot v _ _ known _ _ _ read compute _ _ voted => ?_)
     obtain ⟨c, ⟨ends, early⟩, now, seen⟩ := known
     dsl_unpack clear at read compute
     subst read
@@ -195,7 +204,7 @@ private theorem voted_kept (ballot mark : Pubkey) (ballotSize size stop : Nat) :
     change decide (byteArrayReadPubkey (x.acct 1).data 16 = x.key 0) = true at stored
     change (byteArrayReadU64 (x.acct 0).data 16) ≤ slot at later
     rw [UInt64.le_iff_toNat_le] at later
-    rw [show x.acct clear.target = x.acct 1 from rfl] at voted
+    change Voted ballot _ (x.acct 1).data at voted
     rw [decide_eq_true_eq, voted.2.2.2] at stored
     have end_ := (ends.seen (seen 0) stored.symm).2.2.2.2
     rw [end_, ← now] at later
@@ -207,7 +216,7 @@ private theorem cast_step {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey
     (keys : (ms.take 2).map TxAccMeta.key = [ballot, mark]) (tag : byteArrayRead ix 0 = 0) :
     ∃ stop ballotSize size, c.slot.toNat < stop ∧ byteArrayReadU64 (c.acctOrEmpty mark).data 8 = 0 ∧
       Record programId ballot ballotSize (Ends stop) c ∧ Record programId mark size (Voted ballot) c' := by
-  obtain ⟨bounds, run⟩ := step.ran
+  obtain ⟨bounds, run⟩ := step.ranCalling
   rw [show deployment.entrypoint = entry from rfl, entry_eq] at run
   obtain ⟨_, handler, member, done⟩ := run.row bounds
   rw [tag] at member
@@ -215,7 +224,10 @@ private theorem cast_step {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey
   rcases member with ⟨_, rfl⟩ | ⟨one, _⟩
   case inr => exact absurd one (by decide)
   rw [castEntry_eq] at done
-  obtain ⟨x, v, new, saw, sat, read, compute, distinct, wrote⟩ := cast.did cast_safe cast_bounded bounds done
+  obtain ⟨st, post, same, stack, now, -, none, -, -, -, -, -, -, done, rfl, -⟩ := done
+  obtain ⟨count, v, new, -, saw, sat, read, compute, -, wrote⟩ :=
+    Handler.ran_no_call cast (cast_safe _) (cast_bounded _) (fun _ _ _ => rfl) bounds same stack now none done
+  generalize trailingInputs c ms sg ix deployment.progId (prefixIndex 2 count) 2 = x at saw sat read compute wrote
   obtain ⟨key0, key1⟩ : x.key 0 = ballot ∧ x.key 1 = mark := by
     simpa [List.ofFn_succ] using saw.keys.symm.trans keys
   dsl_unpack cast at read compute
@@ -234,14 +246,13 @@ private theorem cast_step {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey
   refine ⟨_, b.data.size, a.data.size, seenB ▸ inTime, by rwa [saw.acct 1, key1] at unused,
     ⟨b, getB, ownB, rfl, lamB, seenB ▸ sat0.magic 0 BALLOT rfl, seenB ▸ sat0.minSize_le, seenB ▸ rfl⟩, ?_⟩
   have voter : v.2.2.2 = ballot := (congrArg (fun t => t.2.2.2) read).symm.trans key0
-  have after := wrote.written (x.key cast.second, (cast.fields₂ v c.slot new).words)
-    (List.mem_cons_of_mem _ List.mem_cons_self)
-    a (show c.accts (x.key 1) = some a by rwa [key1])
-  rw [show x.key cast.second = mark from key1] at after
-  have data : afterWrites a (cast.fields₂ v c.slot new).words =
+  have after := wrote.written _ (List.mem_ofFn.mpr ⟨1, rfl⟩) a (show c.accts (x.key 1) = some a by rwa [key1])
+  rw [show x.key ((cast c.slot).targets 1) = mark from key1] at after
+  have data : afterWrites a ((cast c.slot).fields 1 v c.slot new).words =
       patch (patch (patch (patch (patch a.data 8 (u64ToLeBytes 1)) 16 (u64ToLeBytes ballot.w0))
         24 (u64ToLeBytes ballot.w1)) 32 (u64ToLeBytes ballot.w2)) 40 (u64ToLeBytes ballot.w3) := by
-    simp only [cast, putPubkey, Writes.put, Writes.nil, afterWrites, Contract.words, Contract.apply, ↓reduceIte, voter]
+    simp only [cast, vec2_1, putPubkey, Writes.put, Writes.nil, afterWrites, Contract.words, Contract.apply,
+      ↓reduceIte, voter]
     rfl
   obtain ⟨tagged, set, keyed⟩ := marked a.data size ballot
   rw [← data] at tagged set keyed
@@ -277,17 +288,11 @@ theorem markCountsOnce : MarkCountsOnce := by
 /-- Neither instruction changes an account of another program. -/
 theorem foreign : KeepsForeign deployment.entrypoint deployment.progId := by
   rw [show deployment.entrypoint = dispatchRows rows Err.invalidInstructionData from entry_eq]
-  refine KeepsForeign.rows fun row member c ms sg ix c' bounds ran k a get other => ?_
+  refine KeepsForeign.rows fun row member => ?_
   simp only [rows, List.mem_cons, List.not_mem_nil, or_false] at member
   rcases member with rfl | rfl
-  · change Ran castEntry c ms sg ix programId c' at ran
-    rw [castEntry_eq] at ran
-    obtain ⟨_, _, _, _, _, _, _, _, wrote⟩ := cast.did cast_safe cast_bounded bounds ran
-    exact ⟨_, Nat.le_refl _, wrote.foreign get other⟩
-  · change Ran clearEntry c ms sg ix programId c' at ran
-    rw [clearEntry_eq] at ran
-    obtain ⟨_, _, _, _, _, _, _, wrote⟩ := clear.did clear_safe clear_bounded bounds ran
-    exact ⟨_, Nat.le_refl _, wrote.foreign get other⟩
+  · exact castEntry_eq ▸ KeepsForeign.handler cast cast_safe cast_bounded (fun _ _ _ _ => rfl) _
+  · exact clearEntry_eq ▸ KeepsForeign.handler clear clear_safe clear_bounded (fun _ _ _ _ => rfl) _
 
 /-! ### A vote does succeed -/
 

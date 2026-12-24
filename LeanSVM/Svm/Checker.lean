@@ -127,7 +127,6 @@ def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.Simd0460Bridge,
     `LeanSVM.Verify.Query,
     `LeanSVM.Verify.QueryUpdate,
-    `LeanSVM.Verify.QueryMultiUpdate,
     `LeanSVM.Verify.HandlerContract,
     `LeanSVM.Verify.HandlerStore,
     `LeanSVM.Verify.World,
@@ -1122,10 +1121,8 @@ register_option leanSvm.checker.strictAuditImports : Bool := {
     (excluded from non-handler `ImplInAudit` vocabulary accounting). -/
 private def handlerReturnHeads : List Name :=
   [ `LeanSVM.Verify.VerifiedHandler.VerifiedHandler,
-    `LeanSVM.Verify.VerifiedHandler.VerifiedHandler2,
     `LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN,
     `LeanSVM.Verify.Query.Update,
-    `LeanSVM.Verify.Query.Update2,
     `LeanSVM.Verify.DslMultiWrite.UpdateN,
     `LeanSVM.SolanaM,
     `LeanSVM.SvmStep,

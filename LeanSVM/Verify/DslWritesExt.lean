@@ -8,7 +8,7 @@ import LeanSVM.Verify.Hygiene
 
 Composable `@[inline]` `LeanSVM.Writes` combinators built purely on `Writes.put` so they work
 seamlessly with every `VerifiedHandler*`,
-`Query.Update2`, and straight-line sBPF lowering:
+`Query.UpdateN`, and straight-line sBPF lowering:
 1. `Writes.putPubkey` and `Writes.putPubkeyWords` — 32-byte `Pubkey` / 4-word write, with
    `Contract.Fits`, `AccountDb` readback/frame, and `pubkeyCopy` equivalence.
 2. `Writes.putZeroWords` — fixed-length 8-byte-aligned zero fill, with `Contract.Fits`,

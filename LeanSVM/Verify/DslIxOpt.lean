@@ -7,7 +7,7 @@ import LeanSVM.Verify.Hygiene
 
 Deliverable for `lean-svm#128` Item `#28` — Optional Trailing Instruction Fields:
 1. **Declarative `Query` combinators** (directly usable inside `VerifiedHandler`,
-   `VerifiedHandler2`, `VerifiedHandlerN`, `VerifiedCpiHandler2`, etc., for ANY instruction length
+   `VerifiedHandlerN`, `Handler`, etc., for ANY instruction length
    `≥ 0`, including short slices such as 1-byte `[0x42]` and 9B vs ≥17B Deposit/Withdraw):
    - `ixOptU8 off default` (reads `Query.argByteAt off` iff `off + 1 ≤ ix.len`, else `default`)
    - `ixOptU64 off default` (reads `Query.argAt off` iff `off + 8 ≤ ix.len`, else `default`)

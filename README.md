@@ -211,8 +211,9 @@ The runtime semantics model and loader rule are validated by the repository's di
 `LeanSVM.Verify.DslAuto` holds the steps every handler needs. The handler's name is an argument.
 
 ```lean
-theorem cast_safe : cast.toUpdate2.Safe := by dsl_safe cast           -- writes are allowed and fit
-theorem cast_bounded : cast.toUpdate2.Bounded := by dsl_bounded cast  -- no read leaves an account
+-- cast : UInt64 → Handler 2 (Fin 2) 1 _ _, which takes the slot
+theorem cast_safe (now : UInt64) : (cast now).toUpdateN.Safe := by dsl_safe cast now           -- writes fit
+theorem cast_bounded (now : UInt64) : (cast now).toUpdateN.Bounded := by dsl_bounded cast now  -- reads fit
 ```
 
 In the proof of a promise, `dsl_unpack` turns a successful `read` and `compute` into the conditions they checked,
@@ -225,40 +226,37 @@ dsl_read_back
 
 `LeanSVM/Verify/TransactionBallotTest.lean` uses all four.
 
-A promise about a history reaches one successful instruction through `LeanSVM/Verify/TransactionStepFacts.lean`:
+A promise about a history reaches one successful instruction like this:
 
 ```lean
-obtain ⟨bounds, run⟩ := step.ran                 -- step : EntryStep deployment c (.ours ms sg ix calls) c'
+obtain ⟨bounds, run⟩ := step.ranCalling          -- step : EntryStep deployment c (.ours ms sg ix calls) c'
 obtain ⟨_, handler, member, done⟩ := run.row bounds  -- the row of the dispatch table with the first data byte
--- after picking the row and rewriting `handler` to `cast.entry getClockSlot`:
-obtain ⟨x, v, new, saw, sat, read, compute, distinct, wrote⟩ := cast.did cast_safe cast_bounded bounds done
+-- after picking the row and rewriting `handler` to `Handler.entry cast getClockSlot`:
+obtain ⟨st, post, same, stack, now, -, none, -, -, -, -, -, -, done, rfl, -⟩ := done
+obtain ⟨count, v, new, -, saw, sat, read, compute, -, wrote⟩ :=
+  Handler.ran_no_call cast (cast_safe _) (cast_bounded _) (fun _ _ _ => rfl) bounds same stack now none done
 dsl_unpack cast at read compute
 ```
 
 `saw` says what the accounts were on `c` (`Saw.account`, `signed`, `passedWritable`, `held`), `wrote` what `c'` holds
-(`written`, `kept`, `others`). `did` covers the handlers without calls that run as `h.entry`; closing handlers are not
-covered. A handler with one call starts from `step.ranCalling` and `ran.row`; its `did`
-(`LeanSVM/Verify/TransactionStepCpi.lean`) also gives the recorded call, and says nothing about the accounts that were
-passed writable to the call. `TransactionVaultTest` uses it. `cast_step` in the ballot example is a proof of the first
-kind.
-If the call is a declared `SplTransferCall`,
-`h.transferred` (`LeanSVM/Verify/TransactionTransfer.lean`) gives the balances: exactly the amount leaves the source and
-arrives at the destination, and both accounts are otherwise as before. This holds for SPL Token. With Token-2022 nothing
-is promised, not even balances, so a promise about amounts takes `programs := .classic`. `TransactionTransferTest` has a
-payment in and one out. The ballot example also shows
-`KeepsForeign`: its instructions leave the accounts of other programs as they are, which is what
-`KeptKeeping.foreign_record` needs.
+(`written`, `kept`, `others`). `cast_step` in the ballot example is such a proof. For a handler that makes a call,
+`Handler.ran_call` also gives the recorded call, and says nothing about the accounts that were passed writable to the
+call. `TransactionVaultTest` uses it. If the call is a declared `SplTransferCall`, `Handler.ran_transfer` gives the
+balances: exactly the amount leaves the source and arrives at the destination, and both accounts are otherwise as
+before. This holds for SPL Token. With Token-2022 nothing is promised, not even balances, so a promise about amounts
+takes `programs := .classic`.
 
-Which handler form:
+Two rules in `LeanSVM/Verify/TransactionHandlerKept.lean` are for whole histories. `Handler.entryKeepsGiven` shows that
+a handler keeps a record, by one question for each account it writes. `KeepsForeign.handler` shows that it leaves the
+accounts of other programs as they are, which is what `KeptKeeping.foreign_record` needs. The ballot example uses both.
 
-- `VerifiedHandler`, `VerifiedHandler2`, `VerifiedHandlerN`: writes to declared accounts, no call.
-- `VerifiedCpiHandler2`: two written accounts and one call.
-- `Handler` (`LeanSVM/Verify/TransactionHandler.lean`): any number of written accounts, accounts after the declared
-  ones that are only read, the clock read before the checks, and one step after the writes. Reads and checks run first,
-  then the writes, then `after`, then the log, so a call sees the new values. Declare the entry with `dsl_entry`.
-  `Handler.ran_call` says what a successful instruction did when the step is one declared call or nothing;
+A handler is a `Handler` (`LeanSVM/Verify/HandlerForm.lean`): any number of written accounts, accounts after the
+declared ones that are only read, the clock read before the checks, and one step after the writes. Reads and checks run
+first, then the writes, then `after`, then the log, so a call sees the new values. Declare the entry with `dsl_entry`.
+
+- `Handler.ran_call` says what a successful instruction did when the step is one declared call or nothing;
   `Handler.ran` is for proving another kind of step. `TransactionHandlerTest` has an example.
-  If a check needs the unix time (such as the age of a price), the handler takes `Handler.ClockNow` instead of the
+- If a check needs the unix time (such as the age of a price), the handler takes `Handler.ClockNow` instead of the
   slot and is declared with `dsl_entry h Handler.getClockNow dupErr input`; `Handler.untimed` then gives the same theorems, for
   the handler at `c.unixTimestamp` (`Handler.untimed_linked` for `Handler.accepted_all`).
 
@@ -307,9 +305,6 @@ same answer twice), SPL Token multisig transfers, programs that read the Instruc
 writable executable account, programs that use secp256k1 recovery, and programs that read an account's rent-epoch
 bytes.
 
-Of the DSL handlers, only `VerifiedHandler`, `VerifiedHandler2`, `VerifiedHandlerN` and `Handler` are connected to `Transactions` so far, and `VerifiedCpiHandler2`
-as far as what it read, that its continuation ran and, for one call made with `toAfter`, which call that was, not
-what the call did (`holds_of_entry` and `call_of_entry` in `LeanSVM/Verify/TransactionDsl.lean`, `lean-svm#196`).
 The theorems that carry older histories into `Transactions`
 (`TransactionOld.lean`) assume one call handler satisfying `CpiPolicyNested`, sizes a real transaction can have,
 and, for other programs, the Solana runtime rules.

@@ -1,31 +1,31 @@
+import LeanSVM.Verify.DslAuto
+import LeanSVM.Verify.DslBranch
+import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.QueryTrailingTest
-import LeanSVM.Verify.TransactionTrailing
+import LeanSVM.Verify.TransactionHandler
 
 /-!
-`ran_trailing_at` on a handler with two written accounts: the price of the market named in the first one, which
-is looked up after them, is written into both, and the slot into the second.
+A `Handler` with two written accounts that reads one after the declared ones: the price of the market named in the
+first account is written into it, and the slot into the second. No other account changes.
 -/
 
 namespace LeanSVM.Verify.TransactionTrailingTest
 open LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.QueryTrailingTest TxForward HandlerContract
-open ConstructiveChainAuto TxCommitFrame
-open LeanSVM.Verify.VerifiedHandler (VerifiedHandler2 AccountSpec prefixIndex guardedRead)
+open ConstructiveChainAuto TxCommitFrame DslGenericEntry DslBranch
+open LeanSVM.Verify.VerifiedHandler (AccountSpec prefixIndex)
 
-@[inline] def both (now : UInt64) : VerifiedHandler2 (Fin 2) 0 UInt64 Unit where
-  first := 0
-  second := 1
+@[inline] def both (now : UInt64) : Handler 2 (Fin 2) 0 UInt64 Unit where
+  targets := vec2 0 1
   distinct := [(0, 1)]
   specs := [(0, { writable := true, owner := .program, minSize := 80 }),
     (1, { writable := true, owner := .program, minSize := 16 })]
   read := priceQ
   compute _ _ := pure ()
-  fields₁ price _ _ := Writes.put 72 price Writes.nil
-  fields₂ _ slot _ := Writes.put (if now = slot then 8 else 0) slot Writes.nil
+  fields := vec2 (fun price _ _ => Writes.put 72 price Writes.nil)
+    (fun _ slot _ => Writes.put (if now = slot then 8 else 0) slot Writes.nil)
   event _ _ _ := ⟨0, 0, 0, 0, 0⟩
 
-def bothEntry (input : Ptr) : SolanaM Unit := do
-  unroll_entry_flat [both, priceQ, marketSpec]
-    (VerifiedHandler2.entryTrailingAt both getClockSlot 1 input)
+def bothEntry (input : Ptr) : SolanaM Unit := dsl_entry both getClockSlot 1 input
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``bothEntry with
@@ -34,19 +34,39 @@ def bothEntry (input : Ptr) : SolanaM Unit := do
     IO.println s!"[STRICT-CERT OK] bothEntry: insns={res.insnCount}"
   | .error err => throwError "bothEntry does not certify: {err}"
 
-theorem both_safe (slot : UInt64) : (both slot).toUpdate2.Safe := by
-  refine (both slot).safe (.inl (.head _)) (.head _) rfl rfl (.tail _ (.head _)) rfl rfl
-    fun x price now _ _ _ _ _ _ => ⟨fun f hf => ?_, fun f hf => ?_⟩
-  · simp only [both, Writes.put, Writes.nil, List.mem_singleton] at hf
-    subst hf
-    change 72 + 8 ≤ 80
-    decide
-  · simp only [both, Writes.put, Writes.nil, List.mem_singleton] at hf
-    subst hf
-    dsimp only
-    split <;> decide
+theorem bothEntry_eq : bothEntry = Handler.entry both getClockSlot 1 :=
+  funext fun _ => DslEvent.verifiedBody_eq _ _
 
-theorem both_bounded (slot : UInt64) : (both slot).toUpdate2.Bounded := by
+theorem both_safe (slot : UInt64) : (both slot).toUpdateN.Safe := by
+  refine (both slot).safe (tSpecs := vec2 { writable := true, owner := .program, minSize := 80 }
+    { writable := true, owner := .program, minSize := 16 }) (fun i j ne => ?_) (fun i => ?_) (fun i => ?_)
+    (fun i => ?_) fun x price now _ _ _ _ _ _ i f hf => ?_
+  · match i, j with
+    | 0, 0 => exact absurd rfl ne
+    | 0, 1 => exact .inl (.head _)
+    | 1, 0 => exact .inr (.head _)
+    | 1, 1 => exact absurd rfl ne
+  · match i with
+    | 0 => exact .head _
+    | 1 => exact .tail _ (.head _)
+  · match i with
+    | 0 => rfl
+    | 1 => rfl
+  · match i with
+    | 0 => rfl
+    | 1 => rfl
+  · match i with
+    | 0 =>
+      cases List.mem_singleton.mp (show f ∈ [(72, price)] from hf)
+      change 72 + 8 ≤ 80
+      decide
+    | 1 =>
+      cases List.mem_singleton.mp (show f ∈ [(if slot = now then 8 else 0, now)] from hf)
+      change (if slot = now then (8 : UInt64) else 0).toNat + 8 ≤ 16
+      split
+      all_goals decide
+
+theorem both_bounded (slot : UInt64) : (both slot).toUpdateN.Bounded := by
   refine (both slot).bounded (fun p hp => ?_) (fun x _ sat _ => ?_)
   · simp only [both, List.mem_cons, List.not_mem_nil, or_false] at hp
     rcases hp with rfl | rfl
@@ -58,29 +78,21 @@ theorem both_bounded (slot : UInt64) : (both slot).toUpdate2.Bounded := by
   exact ⟨market.fits (by decide) (by decide), fun _ _ =>
     ⟨table.fits (off := 64) (w := 8) (by decide) (by decide), fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩⟩
 
-/-- `Update2.verifyTrailing` on this handler, from a state on the serialized input. -/
-theorem bothEntry_verified {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-    (b : TxSlotBundle c ms sg ix pid ms.length) (hn : 2 ≤ ms.length)
-    (full : ∀ j : Fin 2, b.nonDup (prefixIndex 2 hn j) = true) (sp slot : UInt64) :
-    let u := (both slot).toUpdate2
-    let x := trailingInputs c ms sg ix pid (prefixIndex 2 hn) 2
-    Verified (u.model x slot) (fun _ _ => False) ⟨pid, ms, sg⟩ c { b.sPre with stackSp := sp }
-      (u.run (Pure.pure slot) (trailingCursor b (prefixIndex 2 hn) 2))
-      (dirtyData b [prefixIndex 2 hn 0, prefixIndex 2 hn 1])
-      (u.Written x slot (b.dataPtr (prefixIndex 2 hn 0)) (b.dataPtr (prefixIndex 2 hn 1)) b.sPre) :=
-  (both slot).toUpdate2.verifyTrailing (both_safe slot) (both_bounded slot) b (prefixIndex 2 hn) full 2 hn sp
-    slot (TxForward.fwd_of_eq rfl) rfl
-
 /-- After a successful run, the accounts other than the two declared ones are as before. -/
-theorem bothEntry_sound {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-    (bounds : AgaveTxBounds c ms sg ix) {st post : SvmState} (same : st.mem = (serializeTx c ms sg ix pid).mem)
-    (stack : st.stackSp = STACK_MEM_HI) (now : st.slot = c.slot) (run : bothEntry ACC_MEM_LO st = .ok () post) :
-    ∃ count : 2 ≤ ms.length, ∀ k, k ≠ ms[0].key → k ≠ ms[1].key →
-      (commitIx c ms sg post).acctOrEmpty k = c.acctOrEmpty k := by
-  have same' : bothEntry ACC_MEM_LO st = VerifiedHandler2.entryTrailingAt both getClockSlot 1 ACC_MEM_LO st := rfl
-  obtain ⟨count, _, _, _, _, _, _, _, _, _, _, _, kept⟩ := VerifiedHandler2.ran_trailing_at both
-    (both_safe c.slot) (both_bounded c.slot) 1 bounds same stack now (same' ▸ run)
-  exact ⟨count, fun k ne₀ ne₁ => kept k ne₀ ne₁⟩
+theorem bothEntry_sound {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
+    {calls : List CpiCall} (bounds : AgaveTxBounds c ms sg ix)
+    (ran : RanCalling bothEntry c ms sg ix pid c' calls) :
+    ∃ count : 2 ≤ ms.length, ∀ k, k ≠ ms[0].key → k ≠ ms[1].key → c'.acctOrEmpty k = c.acctOrEmpty k := by
+  rw [bothEntry_eq] at ran
+  obtain ⟨st, post, same, stack, now, -, none, -, -, -, -, -, -, run, rfl, -⟩ := ran
+  obtain ⟨count, _, _, -, -, -, -, -, -, wrote⟩ :=
+    Handler.ran_no_call both (both_safe _) (both_bounded _) (fun _ _ _ => rfl) bounds same stack now none run
+  refine ⟨count, fun k ne₀ ne₁ => wrote.others k fun member => ?_⟩
+  obtain ⟨p, listed, is⟩ := List.mem_map.mp member
+  obtain ⟨i, rfl⟩ := List.mem_ofFn.mp listed
+  match i with
+  | 0 => exact ne₀ is.symm
+  | 1 => exact ne₁ is.symm
 
 /-! A concrete run: `kA` is written with the price, `kB` with the slot. -/
 

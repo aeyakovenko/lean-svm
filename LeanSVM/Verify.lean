@@ -72,12 +72,12 @@ import LeanSVM.Verify.OfferCallCopy
 import LeanSVM.Verify.OfferCallDirect
 import LeanSVM.Verify.CalleeWrites
 import LeanSVM.Verify.QueryUpdate
-import LeanSVM.Verify.QueryMultiUpdate
 import LeanSVM.Verify.QueryByte
 import LeanSVM.Verify.QueryTrailing
 import LeanSVM.Verify.QueryTrailingDecode
 import LeanSVM.Verify.TransactionTrailing
 import LeanSVM.Verify.TransactionHandler
+import LeanSVM.Verify.TransactionHandlerKept
 import LeanSVM.Verify.TransactionHandlerTransfer
 import LeanSVM.Verify.PromiseHistory
 import LeanSVM.Verify.EveryOwned
