@@ -114,11 +114,14 @@ private def chain : Chain :=
       else none
     keysConsistent := fun k a found => by
       split at found
-      · cases found; rfl
+      · cases found
+        rfl
       · split at found
-        · cases found; rfl
+        · cases found
+          rfl
         · split at found
-          · cases found; rfl
+          · cases found
+            rfl
           · cases found }
 
 private def after : Chain :=

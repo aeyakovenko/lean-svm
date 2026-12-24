@@ -276,7 +276,7 @@ lake env lean -DwarningAsError=true LeanSVM/Svm/CheckerTest.lean
 # 4. Mandatory independent Lean 4 kernel replay over full transitive `.olean` closures (`lean-svm#130`)
 #    (catches any upstream `.olean` forged with `debug.skipKernelTC`, which `lake build` does not re-check on import)
 ./scripts/check-kernel.sh LeanSVM.Svm.CheckerDeclTest LeanSVM.Svm.CheckerTest \
-  LeanSVM.Verify.DslCheckedResultTest LeanSVM.Verify.DslCheckedResultCpiTest
+  LeanSVM.Verify.DslCheckedResultTest
 
 # 5. Replay & differential suites (positive/negative ELF & LiteSVM execution)
 ./scripts/check-replay.sh

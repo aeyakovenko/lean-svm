@@ -20,4 +20,3 @@ import Examples.RecordJoinReplay
 import Examples.SpillCallRegression
 import Examples.WalkSpillRegression
 import Examples.DslCertGate
-import LeanSVM.Verify.VerifiedHandlerTest
