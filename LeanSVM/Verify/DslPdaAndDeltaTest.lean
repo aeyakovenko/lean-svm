@@ -10,10 +10,7 @@ Issue #128 23:48Z addendum (`LeanSVM.Verify.DslPdaAndDelta`):
 1. **Item #19 (`requirePdaEq`)**: real FIPS 180-4 SHA-256 PDA derivation accept witness +
    1-byte spoofed-key reject witness + `requirePdaEq_ok_frame` account-memory preservation +
    `compileEntrypointCertifiedStrict` (`heap=0B`, `lowerValid=true`).
-2. **Item #11 refinement (`optAccountWhen` / `optAccountWhenCheck`)**: `flag = false` skips
-   empty cursor, `flag = true` with `count = 1` validates signer, `flag = true` with `count = 0`
-   rejects with `Err.notEnoughAccountKeys`.
-3. **Item #12 refinement (`cpiReadBeforeAfter` / `balanceDeltaAcrossCpi`)**: real 170B
+2. **Item #12 refinement (`cpiReadBeforeAfter` / `balanceDeltaAcrossCpi`)**: real 170B
    `ImmutableOwner` Token-2022 ATA `token2022CpiHandler` (`20 -> 30`, measured `delta = 10`)
    via `balanceDeltaAcrossCpi_eq_token2022_transferChecked` + underflow rejection witness.
 -/
@@ -22,7 +19,7 @@ set_option autoImplicit false
 
 namespace LeanSVM.Verify.DslPdaAndDeltaTest
 
-open LeanSVM LeanSVM.Verify LeanSVM.Verify.Token2022Cpi LeanSVM.Verify.DslTrailAndMatcher LeanSVM.Verify.DslPdaAndDelta
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.Token2022Cpi LeanSVM.Verify.DslPdaAndDelta
 
 /-! ### 1. Item #19 Witnesses: Real SHA-256 PDA Accept, Spoof Reject, and 0-Heap Strict Cert -/
 
@@ -117,59 +114,7 @@ def pdaCheckEntry (input : Ptr) : SolanaM UInt64 := do
   requirePdaEq { tag := 0x52455741, seed := AccountView.keyPtr a0, bump := bump, progId := progId } a1
   pure 0
 
-/-! ### 2. Item #11 Refinement Witnesses: `optAccountWhen` & `optAccountWhenCheck` -/
-
-private def emptyCursor : TrailCursor := { start := 0x400004000, count := 0 }
-private def oneCursor : TrailCursor := { start := 0x400004000, count := 1 }
-
-private def signerCursorState : SvmState :=
-  (SvmState.empty.writeU8 oneCursor.start ABI.nonDupMarker).writeU8 (oneCursor.start + 1) 1
-
-private def dupCursorState : SvmState :=
-  (SvmState.empty.writeU8 oneCursor.start 0).writeU8 (oneCursor.start + 1) 1
-
-/-- When `flag = false`, `optAccountWhenCheck` skips the trail cursor even when `count = 0`. -/
-theorem optAccountWhen_false_skips_empty_cursor :
-    optAccountWhenCheck false emptyCursor requireSigner Err.notEnoughAccountKeys
-      Err.invalidAccountData SvmState.empty = .ok none SvmState.empty :=
-  (optAccountWhenCheck_ok_iff false emptyCursor requireSigner Err.notEnoughAccountKeys
-    Err.invalidAccountData none SvmState.empty SvmState.empty).mpr (Or.inl ⟨rfl, rfl, rfl⟩)
-
-/-- When `flag = true`, `count = 1`, and `tc.start` carries `ABI.nonDupMarker` (`0xFF`),
-    `optAccountWhenCheck` validates `requireSigner` and returns `some oneCursor.start`. -/
-theorem optAccountWhenCheck_true_validates_signer :
-    optAccountWhenCheck true oneCursor requireSigner Err.notEnoughAccountKeys
-      Err.invalidAccountData signerCursorState = .ok (some oneCursor.start) signerCursorState := by
-  refine (optAccountWhenCheck_ok_iff true oneCursor requireSigner Err.notEnoughAccountKeys
-    Err.invalidAccountData (some oneCursor.start) signerCursorState signerCursorState).mpr
-    (Or.inr ⟨rfl, by decide, by decide, rfl, ?_⟩)
-  exact (requireSigner_ok_iff oneCursor.start Err.missingRequiredSignature
-    signerCursorState signerCursorState).mpr ⟨by decide, rfl⟩
-
-/-- Negative `#11` witness: when `flag = true` and `count = 0`, `optAccountWhen` rejects! -/
-theorem optAccountWhen_true_empty_rejects :
-    ∀ res s', optAccountWhen true emptyCursor Err.notEnoughAccountKeys
-      Err.invalidAccountData SvmState.empty ≠ .ok res s' := by
-  intro res s' hOk
-  obtain ⟨_, hCases⟩ := (optAccountWhen_ok_iff true emptyCursor Err.notEnoughAccountKeys
-    Err.invalidAccountData res SvmState.empty s').mp hOk
-  rcases hCases with ⟨hF, _⟩ | ⟨_, hPos, _, _⟩
-  · exact Bool.noConfusion hF
-  · exact absurd hPos (by decide)
-
-/-- Negative `#11` dup witness: when `flag = true` and `tc.start` is a duplicate account
-    (`dupByte = 0 != 0xFF`), `optAccountWhen` rejects! -/
-theorem optAccountWhen_true_dup_rejects :
-    ∀ res s', optAccountWhen true oneCursor Err.notEnoughAccountKeys
-      Err.invalidAccountData dupCursorState ≠ .ok res s' := by
-  intro res s' hOk
-  obtain ⟨_, hCases⟩ := (optAccountWhen_ok_iff true oneCursor Err.notEnoughAccountKeys
-    Err.invalidAccountData res dupCursorState s').mp hOk
-  rcases hCases with ⟨hF, _⟩ | ⟨_, _, hDup, _⟩
-  · exact Bool.noConfusion hF
-  · exact absurd hDup (by decide)
-
-/-! ### 3. Item #12 Refinement Witnesses: `balanceDeltaAcrossCpi` Over Real 170B Token-2022 ATA -/
+/-! ### 2. Item #12 Refinement Witnesses: `balanceDeltaAcrossCpi` Over Real 170B Token-2022 ATA -/
 
 private def ata170Src : CpiAccountInfo := { Token2022Cpi.fixtureInfo 0 with dataLen := 170 }
 private def ata170Mint : CpiAccountInfo := Token2022Cpi.fixtureInfo 1 82
@@ -258,7 +203,7 @@ theorem balanceDeltaAcrossCpi_underflow_rejects :
   rw [hPre, SvmState.readU64_writeU64_same] at hLe
   exact absurd hLe (by decide)
 
-/-! ### 4. Strict 0-Heap Certification & Hygiene/Axiom Audit -/
+/-! ### 3. Strict 0-Heap Certification & Hygiene/Axiom Audit -/
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
   let env ← Lean.getEnv

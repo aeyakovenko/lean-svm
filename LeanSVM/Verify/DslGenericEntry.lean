@@ -147,7 +147,7 @@ private def dslCarrierTypes : NameSet :=
     ``Query.Update, ``Query.Update2, ``UpdateN,
     ``Query.CpiUpdate2,
     ``AccountSpec, ``Query, ``Query.Scalar, ``Query.Event,
-    ``DslEvent.DeclEvent, ``LeanSVM.Writes,
+    ``LeanSVM.Writes,
     ``DslLoop.SlotTable, ``DslLoop.ByteWrites,
     ``SplTransferCall, ``SplAuthKind, ``TokenPrograms,
     ``PdaCheck, ``VerifiedPdaCheckExt, ``PdaGate, ``PdaSeeds, ``PdaSeedSpecExt, ``PdaSeedItem, ``PdaBump,

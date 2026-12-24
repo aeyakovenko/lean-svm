@@ -1,21 +1,17 @@
 import LeanSVM.Verify.CryptoPda
 import LeanSVM.Verify.Cpi
-import LeanSVM.Verify.DslTrailAndMatcher
 import LeanSVM.Verify.Token2022Cpi
 
 /-!
 # LeanSVM.Verify.DslPdaAndDelta
 
-Closes the three Issue #128 23:48Z addendum items in one clean, zero-allocation leaf:
+Two zero-allocation helpers (`lean-svm#128`):
 1. **Item #19 (In-program SHA-256 PDA verification)**: `PdaSpec`, `writePdaMarker`,
    and `requirePdaEq` computing exact FIPS 180-4 SHA-256 via `sol_sha256`
    (`0B` heap, `160B` stack) with ONE generic soundness + completeness + frame theorem
    (`requirePdaEq_ok_iff`, `requirePdaEq_ok_frame`) eliminating 396L hand proofs like
    `verifyRewAuthPda_spec`.
-2. **Item #11 refinement (Optional flag-gated account)**: `optAccountWhen` and
-   `optAccountWhenCheck` gating a trailing/optional account on a stored `Bool` flag with exact
-   `optAccountWhen_ok_iff` / `optAccountWhenCheck_ok_iff`.
-3. **Item #12 refinement (Named before/after balance-delta read across CPI)**:
+2. **Item #12 refinement (Named before/after balance-delta read across CPI)**:
    `cpiReadBeforeAfter` and `balanceDeltaAcrossCpi` measuring exact received tokens by reading
    a vault's SPL/Token-2022 balance before and after a CPI, with exact `balanceDeltaAcrossCpi_ok_iff`
    and direct Token-2022 bridge `balanceDeltaAcrossCpi_eq_token2022_transferChecked`.
@@ -25,7 +21,7 @@ set_option autoImplicit false
 
 namespace LeanSVM.Verify.DslPdaAndDelta
 
-open LeanSVM LeanSVM.Verify LeanSVM.Verify.DslTrailAndMatcher
+open LeanSVM LeanSVM.Verify
 
 /-! ### 1. Item #19: In-Program SHA-256 PDA Verification (`PdaSpec`, `requirePdaEq`) -/
 
@@ -571,86 +567,7 @@ theorem requirePdaEq_ok_frame (spec : PdaSpec) (pdaAcc : AccountView) (err : UIn
 
 end PdaSoundness
 
-/-! ### 2. Item #11 Refinement: Optional Flag-Gated Trailing Account (`optAccountWhen`) -/
-
-/-- Resolve an optional trailing account gated by a stored boolean `flag`:
-    - When `flag = false`, returns `none` without inspecting the trail cursor.
-    - When `flag = true`, requires `tc.count > 0` AND a non-duplicate account view marker
-      (`ABI.nonDupMarker = 0xFF`) at `tc.start`, returning `some tc.start`. -/
-@[inline] def optAccountWhen (flag : Bool) (tc : TrailCursor)
-    (errMissing : UInt64 := Err.notEnoughAccountKeys)
-    (errDup : UInt64 := Err.invalidAccountData) : SolanaM (Option AccountView) :=
-  if !flag then pure none
-  else do
-    SolanaM.require (tc.count > 0) errMissing
-    let dup ← rawLoadU8 tc.start
-    SolanaM.require (dup == ABI.nonDupMarker) errDup
-    pure (some tc.start)
-
-theorem optAccountWhen_ok_iff (flag : Bool) (tc : TrailCursor) (errMissing errDup : UInt64)
-    (res : Option AccountView) (s s' : SvmState) :
-    optAccountWhen flag tc errMissing errDup s = .ok res s' ↔
-      s' = s ∧ ((flag = false ∧ res = none) ∨
-        (flag = true ∧ tc.count > 0 ∧ s.readU8 tc.start = ABI.nonDupMarker ∧ res = some tc.start)) := by
-  cases flag with
-  | false =>
-    simp only [optAccountWhen, Bool.not_false, ↓reduceIte, Pure.pure, SolanaM.pure,
-      SvmStep.ok.injEq, true_and, Bool.false_eq_true, false_and, or_false]
-    exact ⟨fun ⟨h1, h2⟩ => ⟨h2.symm, h1.symm⟩, fun ⟨h1, h2⟩ => ⟨h2.symm, h1.symm⟩⟩
-  | true =>
-    unfold optAccountWhen
-    by_cases hPos : tc.count > 0
-    · by_cases hDup : s.readU8 tc.start = ABI.nonDupMarker
-      · simp only [Bool.not_true, Bool.false_eq_true, Bool.true_eq_false, ↓reduceIte,
-          Bind.bind, SolanaM.bind, SolanaM.require, hPos, decide_true, rawLoadU8, hDup,
-          beq_self_eq_true, Pure.pure, SolanaM.pure, SvmStep.ok.injEq, true_and, false_and, false_or]
-        exact ⟨fun ⟨h1, h2⟩ => ⟨h2.symm, h1.symm⟩, fun ⟨h1, h2⟩ => ⟨h2.symm, h1.symm⟩⟩
-      · simp only [Bool.not_true, Bool.false_eq_true, Bool.true_eq_false, ↓reduceIte,
-          Bind.bind, SolanaM.bind, SolanaM.require, SolanaM.pure, hPos, decide_true, rawLoadU8,
-          beq_false_of_ne hDup, SolanaM.fail, hDup, false_and, false_or, and_false, iff_false]
-        rintro ⟨⟩
-    · simp only [Bool.not_true, Bool.false_eq_true, Bool.true_eq_false, ↓reduceIte,
-        Bind.bind, SolanaM.bind, SolanaM.require, hPos, decide_false, SolanaM.fail,
-        false_and, false_or, and_false, iff_false]
-      rintro ⟨⟩
-
-/-- Resolve AND validate an optional flag-gated trailing account with check `chk`. -/
-@[inline] def optAccountWhenCheck (flag : Bool) (tc : TrailCursor)
-    (chk : AccountView → SolanaM Unit) (errMissing : UInt64 := Err.notEnoughAccountKeys)
-    (errDup : UInt64 := Err.invalidAccountData) : SolanaM (Option AccountView) := do
-  match (← optAccountWhen flag tc errMissing errDup) with
-  | none => pure none
-  | some acc =>
-    chk acc
-    pure (some acc)
-
-theorem optAccountWhenCheck_ok_iff (flag : Bool) (tc : TrailCursor)
-    (chk : AccountView → SolanaM Unit) (errMissing errDup : UInt64)
-    (res : Option AccountView) (s s' : SvmState) :
-    optAccountWhenCheck flag tc chk errMissing errDup s = .ok res s' ↔
-      (flag = false ∧ res = none ∧ s' = s) ∨
-      (flag = true ∧ tc.count > 0 ∧ s.readU8 tc.start = ABI.nonDupMarker ∧
-        res = some tc.start ∧ chk tc.start s = .ok () s') := by
-  unfold optAccountWhenCheck
-  constructor
-  · intro h
-    rcases (bind_ok_iff ..).mp h with ⟨opt, s1, hOpt, hTail⟩
-    obtain ⟨rfl, hCase⟩ := (optAccountWhen_ok_iff flag tc errMissing errDup opt s s1).mp hOpt
-    rcases hCase with ⟨rfl, rfl⟩ | ⟨rfl, hPos, hDup, rfl⟩
-    · obtain ⟨hR, rfl⟩ := (pure_ok_iff ..).mp hTail
-      exact Or.inl ⟨rfl, hR, rfl⟩
-    · rcases (bind_ok_iff ..).mp hTail with ⟨_, s2, hChk, hRet⟩
-      obtain ⟨hR, rfl⟩ := (pure_ok_iff ..).mp hRet
-      exact Or.inr ⟨rfl, hPos, hDup, hR, hChk⟩
-  · rintro (⟨rfl, rfl, rfl⟩ | ⟨rfl, hPos, hDup, rfl, hChk⟩)
-    · have hOpt := (optAccountWhen_ok_iff false tc errMissing errDup none s' s').mpr
-        ⟨rfl, Or.inl ⟨rfl, rfl⟩⟩
-      simp [Bind.bind, SolanaM.bind, hOpt, Pure.pure, SolanaM.pure]
-    · have hOpt := (optAccountWhen_ok_iff true tc errMissing errDup (some tc.start) s s).mpr
-        ⟨rfl, Or.inr ⟨rfl, hPos, hDup, rfl⟩⟩
-      simp [Bind.bind, SolanaM.bind, hOpt, hChk, Pure.pure, SolanaM.pure]
-
-/-! ### 3. Item #12 Refinement: Named Before/After Balance-Delta Read Across CPI -/
+/-! ### 2. Item #12 Refinement: Named Before/After Balance-Delta Read Across CPI -/
 
 /-- Read a `UInt64` word at byte offset `off` inside `acct` BEFORE and AFTER executing `cpi`,
     requiring `after >= before` and returning `(before, after, after - before)`. -/

@@ -1,12 +1,11 @@
 import LeanSVM.Svm.Checker
 import LeanSVM.Verify.VerifiedCpiHandler
-import LeanSVM.Verify.DslTrailAndMatcher
 
 /-!
 # LeanSVM.Svm.CheckerSplSendTest
 
 The declared SPL transfer checks the token program in `run`. A handler that uses `send`, the call without the
-check, must be rejected by the audit. The same holds for `invokeMatcher` and `sendMatcher`.
+check, must be rejected by the audit.
 -/
 
 set_option autoImplicit false
@@ -42,18 +41,7 @@ def Impl.transfer : SplTransferCall (Fin 7) UInt64 UInt64 where
 def Impl.usesRun := Impl.handler fun amount _ b cur => Impl.transfer.run amount b cur
 def Impl.sendsTransfer := Impl.handler fun amount _ b cur => Impl.transfer.send amount b cur
 
-def Impl.invokesMatcher := Impl.handler fun _ _ _ cur =>
-  DslTrailAndMatcher.invokeMatcher 112 (cur.slot 2) (cur.slot 3) [] cur.ix cur.pid
-def Impl.invokesMatcher1 := Impl.handler fun _ _ _ cur =>
-  DslTrailAndMatcher.invokeMatcher1 (cur.slot 2) (cur.slot 3) cur.ix cur.pid
-def Impl.sendsMatcher := Impl.handler fun _ _ _ cur =>
-  DslTrailAndMatcher.sendMatcher 112 (cur.slot 2) (cur.slot 3) [] cur.ix
-def Impl.sendsMatcher1 := Impl.handler fun _ _ _ cur =>
-  DslTrailAndMatcher.sendMatcher1 (cur.slot 2) (cur.slot 3) cur.ix
-
 def Audit.FirstSlots : Prop :=
-  Impl.invokesMatcher.first = 0 ∧ Impl.sendsMatcher.first = 0 ∧ Impl.sendsMatcher1.first = 0 ∧
-    Impl.invokesMatcher1.first = 0 ∧
   Impl.usesRun.first = 0 ∧ Impl.sendsTransfer.first = 0
 
 end Program
@@ -63,14 +51,11 @@ open LeanSVM.Svm.Checker in
   let errors ← collectAuditErrors `LeanSVM.Svm.CheckerSplSendTest.Program
   let has (message : String) := errors.any fun e => (e.splitOn message).length > 1
   let expected :=
-    ["Impl.sendsTransfer reaches forbidden constant LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.send",
-     "Impl.sendsMatcher reaches forbidden constant LeanSVM.Verify.DslTrailAndMatcher.sendMatcher",
-     "Impl.sendsMatcher1 reaches forbidden constant LeanSVM.Verify.DslTrailAndMatcher.sendMatcher1"]
+    ["Impl.sendsTransfer reaches forbidden constant LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.send"]
   for message in expected do
     unless has message do
       throwError "expected an error with `{message}`, got {errors}"
-  for allowed in ["Impl.usesRun", "Impl.invokesMatcher", "Impl.invokesMatcher1"] do
-    if has s!"{allowed} reaches" then
-      throwError "`{allowed}` must be allowed, got {errors}"
+  if has "Impl.usesRun reaches" then
+    throwError "`Impl.usesRun` must be allowed, got {errors}"
 
 end LeanSVM.Svm.CheckerSplSendTest

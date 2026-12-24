@@ -4,8 +4,8 @@ import LeanSVM.Verify.VerifiedHandler
 import LeanSVM.Verify.DslArith
 
 /-!
-An optional log line (`DeclEvent`), and what makes a declared handler a straight-line program: `verifiedBody` (the
-program equals its declaration), `slot2` to `slot5` (accounts by position) and `unroll_handler`.
+What makes a declared handler a straight-line program: `verifiedBody` (the program equals its declaration),
+`slot2` to `slot5` (accounts by position) and `unroll_handler`.
 -/
 namespace LeanSVM.Verify.DslEvent
 
@@ -14,63 +14,7 @@ open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward
 open LeanSVM.Verify.TxCommitFrame LeanSVM.Verify.CheckedDispatch
 open LeanSVM.Verify.VerifiedHandler
 
-/-! ### 1. Optional Declarative Events (`DeclEvent`) -/
-
-/-- Optional declared event output: `none` emits nothing (`Pure.pure ()`, 0 CU), and `some e` emits `log64`. -/
-abbrev DeclEvent := Option Query.Event
-
-namespace DeclEvent
-
-/-- Silent event output (no `log64` syscall). -/
-@[inline] def silent : DeclEvent := none
-
-/-- Construct a 5-word `log64` event output. -/
-@[inline] def of (id a b c d : UInt64) : DeclEvent := some ⟨id, a, b, c, d⟩
-
-/-- Formatted log entry produced by `Event.emit`. -/
-def logEntry (e : Query.Event) : String :=
-  s!"{e.id} {e.a} {e.b} {e.c} {e.d}"
-
-/-- Pure log-list transition for a declared optional event. -/
-def applyLogs (ev : DeclEvent) (logs : List String) : List String :=
-  match ev with
-  | none => logs
-  | some e => logs ++ [logEntry e]
-
-/-- Post-state produced by emitting `ev` from `s`. -/
-def nextState (ev : DeclEvent) (s : SvmState) : SvmState :=
-  { s with logs := ev.applyLogs s.logs }
-
-/-- Zero-overhead emission: `none` compiles to `Pure.pure ()`, `some e` compiles to `e.emit`. -/
-@[inline] def emit : DeclEvent → SolanaM Unit
-  | none => Pure.pure ()
-  | some e => e.emit
-
-theorem emit_eq (ev : DeclEvent) (s : SvmState) :
-    ev.emit s = .ok () (ev.nextState s) := by
-  cases ev with
-  | none => rfl
-  | some e => rfl
-
-theorem emit_ok_iff (ev : DeclEvent) (s post : SvmState) :
-    ev.emit s = .ok () post ↔ post = ev.nextState s := by
-  rw [emit_eq]
-  constructor
-  · intro h
-    cases h
-    rfl
-  · rintro rfl
-    rfl
-
-theorem silent_applyLogs (logs : List String) :
-    DeclEvent.applyLogs none logs = logs := rfl
-
-theorem some_applyLogs (e : Query.Event) (logs : List String) :
-    DeclEvent.applyLogs (some e) logs = logs ++ [logEntry e] := rfl
-
-end DeclEvent
-
-/-! ### 2. Zero-Alloc `verifiedBody`, `slot2`..`slot5`, and Kernel-`rfl` `unroll_handler` -/
+/-! ### Zero-Alloc `verifiedBody`, `slot2`..`slot5`, and Kernel-`rfl` `unroll_handler` -/
 
 /-- Kernel-checked identity anchoring an unrolled handler body to its declarative spec by `rfl`. -/
 @[inline] def verifiedBody {α : Type} (compiled : α) {spec : α} (_ : compiled = spec) : α :=
@@ -229,7 +173,7 @@ def unrollBaseDecls : Array Name := #[
   ``DslArith.satSub, ``DslArith.requireLe, ``DslArith.requireLt, ``DslArith.requireEq,
   ``DslArith.requireNe, ``DslArith.requirePos,
   ``DslArith.pubkeyEq4, ``DslArith.requirePubkeyEq4,
-  ``DeclEvent.emit, ``DeclEvent.silent, ``DeclEvent.of, ``Query.Event.emit,
+  ``Query.Event.emit,
   ``LeanSVM.Writes.emit, ``LeanSVM.Writes.put, ``LeanSVM.Writes.nil
 ]
 

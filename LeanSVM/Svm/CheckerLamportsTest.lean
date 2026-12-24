@@ -3,7 +3,6 @@ import LeanSVM.Svm.CheckerLamportsFixtures.Proofs
 import LeanSVM.Svm.WitnessKit
 import LeanSVM.Verify.DslEvent
 import LeanSVM.Verify.DslStageCheckKit
-import LeanSVM.Verify.DslTrailAndMatcherExt
 import LeanSVM.Verify.Hygiene
 
 /-!
@@ -15,8 +14,7 @@ A program-owned account must hold lamports:
    account, both for the writable and for the read-only one, and accepts one lamport,
 3. `owner := .account j` and `owner := .ownerOf j` have the same check, `owner := .any` does not and can use
    `Query.requireLamports`,
-4. a slot that repeats an earlier account is checked with the lamports of that account,
-5. a written account whose spec names no owner is not checked, although its handler is `Safe`.
+4. a written account whose spec names no owner is not checked, although its handler is `Safe`.
 -/
 
 set_option autoImplicit false
@@ -158,28 +156,6 @@ theorem any_does_not : readerRun .any (Pure.pure ()) progId 0 = none := by
 theorem any_with_requireLamports :
     readerRun .any (Query.requireLamports 0) progId 0 = some Err.accountNotRentExempt ∧
     readerRun .any (Query.requireLamports 0) progId 1 = none := by
-  decide +kernel
-
-/-! ### A slot that repeats an earlier account -/
-
-/-- Slot 1 must be program-owned and may repeat slot 0. -/
-def repeated : DslMultiWrite.VerifiedHandlerN 1 (Fin 2) 0 Unit Unit where
-  targets := fun _ => 0
-  specs := [(1, { owner := .program })]
-  read := Pure.pure ()
-  compute := fun _ _ => Query.Scalar.pure ()
-  fields := fun _ _ _ _ => Writes.nil
-  event := fun _ _ _ => ⟨1, 0, 0, 0, 0⟩
-
-/-- The transaction names the record twice. -/
-def repeatedRun (lamports : UInt64) : Option UInt64 :=
-  errorOf (repeated.entryWithDup (fun i => if i = 0 then .distinct else .dupOf 0) noClock
-    Err.invalidAccountData ACC_MEM_LO
-    (serializeTx (chain lamports 1) [⟨recordKey, true⟩, ⟨recordKey, true⟩] [] ByteArray.empty progId))
-
-/-- The lamports are read from the account that is repeated. -/
-theorem repeated_needs_lamports :
-    repeatedRun 0 = some Err.accountNotRentExempt ∧ repeatedRun 1 = none := by
   decide +kernel
 
 /-! ### A written account whose spec names no owner -/

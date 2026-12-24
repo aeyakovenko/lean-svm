@@ -31,8 +31,7 @@ def internal : List String :=
     "DslCreateRecordCpi", "DslCreateRecordRun", "DslCreateRecordRent", "DslCreateRecordChain", "DslCreateRecordFacts",
     "DslCreateRecordAccepted", "DslCreateRecordCalls", "DslCreateRecordFunded", "DslCreateRecordSlots",
     "DslCreateRecordWorks", "DslCreateStepRun", "DslCreateStepWorks", "DslCreateTokenAccepted",
-    -- Proofs about matcher calls: `DslTrailAndMatcher`.
-    "DslMatcherInvoke",
+    
     -- Lemmas and tactics for `Proofs` modules.
     "DslAuto", "DslStageCheckKit",
     -- The attribute that `unroll_entry` reads: `DslGenericEntry`.

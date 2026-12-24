@@ -232,9 +232,6 @@ import LeanSVM.Verify.DslCreateStepWorks
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslLedger
 import LeanSVM.Verify.DslLedgerExt
-import LeanSVM.Verify.DslTrailAndMatcher
-import LeanSVM.Verify.DslMatcherInvoke
-import LeanSVM.Verify.DslTrailAndMatcherExt
 import LeanSVM.Verify.DslLiveness
 import LeanSVM.Verify.DslPdaAndDelta
 import LeanSVM.Verify.DslSplForward

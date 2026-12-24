@@ -1,4 +1,5 @@
 import LeanSVM.Verify.DslCreateRecordCore
+import LeanSVM.Verify.DslAuto
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.HandlerCloses
 import LeanSVM.Verify.Hygiene
@@ -38,17 +39,8 @@ def TAG : UInt64 := 77
 @[noinline] def close (input : Ptr) : SolanaM Unit :=
   dsl_entry (fun now => (finish now).closes 0 1) getClockSlot Err.invalidAccountData input
 
-theorem finish_safe (now : UInt64) : (finish now).toUpdateN.Safe :=
-  (finish now).toVerifiedHandlerN.safe
-    (tSpecs := fun _ => { writable := true, owner := .program, minSize := 64, magic := some (0, TAG) })
-    (fun i j ne => absurd (Subsingleton.elim (α := Fin 1) i j) ne) (fun _ => List.Mem.head _) (fun _ => rfl)
-    (fun _ => rfl) (fun _ _ _ _ _ _ _ _ _ _ => fun _ listed => nomatch listed)
-
-theorem finish_bounded (now : UInt64) : (finish now).toUpdateN.Bounded := by
-  refine (finish now).toVerifiedHandlerN.bounded (fun p hp => ?_) (fun _ _ _ _ => trivial)
-  simp only [finish, List.mem_cons, List.not_mem_nil, or_false] at hp
-  rcases hp with rfl | rfl
-  all_goals decide
+theorem finish_safe (now : UInt64) : (finish now).toUpdateN.Safe := by dsl_safe finish now
+theorem finish_bounded (now : UInt64) : (finish now).toUpdateN.Bounded := by dsl_bounded finish now
 
 /-- Create the record. Only its first word is written, so a leftover in the last one would be seen. -/
 @[noinline] def create (sys payer record pid a b : Ptr) (bump : UInt8) : SolanaM Unit := do

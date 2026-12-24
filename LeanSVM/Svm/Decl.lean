@@ -11,8 +11,6 @@ import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslCpiEffect
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslLedger
-import LeanSVM.Verify.DslTrailAndMatcher
-import LeanSVM.Verify.DslTrailAndMatcherExt
 import LeanSVM.Verify.DslLiveness
 import LeanSVM.Verify.DslPdaAndDelta
 import LeanSVM.Verify.DslSplForward
@@ -66,7 +64,7 @@ export LeanSVM.Verify.VerifiedCpiHandler
   (VerifiedCpiHandler2 guardContract ofExcept Exact SplAuthKind SplTransferCall splAfter)
 
 /-! ### Declarative DSL Kits (`DslArith`, `DslEvent`, `DslLoop`, `DslMultiWrite`, `DslBranch`,
-        `DslCpiEffect`, `DslGenericEntry`, `DslLedger`, `DslTrailAndMatcher`) -/
+        `DslCpiEffect`, `DslGenericEntry`, `DslLedger`) -/
 
 export LeanSVM.Verify.DslArith
   (BPS_DENOM checkedAdd checkedSub checkedMul checkedDiv mulDivFloor mulDivCeil
@@ -74,7 +72,7 @@ export LeanSVM.Verify.DslArith
    pubkeyEq4 pubkeyEq4_eq_beq pubkeyEq4_eq_true_iff requirePubkeyEq4)
 
 export LeanSVM.Verify.DslEvent
-  (DeclEvent verifiedBody verifiedBody_eq slot2 slot3 slot4 slot5)
+  (verifiedBody verifiedBody_eq slot2 slot3 slot4 slot5)
 
 export LeanSVM.Verify.DslLoop (SlotTable verifiedLoop verifiedLoop_eq)
 
@@ -94,15 +92,6 @@ export LeanSVM.Verify.DslLedger (KeyedLedger LedgerSpec SvmLedgerSpec vaultSplBa
 export LeanSVM.Verify.DslLedger.MultiOpLedger
   (SvmOpVc VaultPdaGuarded AllProgOwned ChainLedgerInv SvmContribProtected)
 
-export LeanSVM.Verify.DslTrailAndMatcher
-  (DupRole withPrefixWithDup parsePrefixWithDup
-   TrailCursor TrailCheck TrailPred trailAllFreshWord trailFindByKeyPtr
-   CounterpartySpec MatcherAssumption MatcherQuote MatcherCpiRead)
-
-export LeanSVM.Verify.DslTrailAndMatcherExt
-  (matcherReadQuote matcherCpi_backward_with_assumption matcherCpi_forward_with_assumption
-   verifiedHandlerN_entryWithDup_backward_ok)
-
 export LeanSVM.Verify.DslLiveness
   (ReachChain LivenessStage TxStepSpec LivenessEvent DslChainStep DslChainReach SvmStep
    composeLiveness composeLiveness2 composeLiveness3 composeLiveness4 composeLivenessN
@@ -113,7 +102,6 @@ export LeanSVM.Verify.DslLiveness
 export LeanSVM.Verify.DslPdaAndDelta
   (PdaSpec expectedPdaBytes writePdaMarker requirePdaEq
    expectedPdaBytes_eq_crypto requirePdaEq_ok_iff requirePdaEq_ok_frame
-   optAccountWhen optAccountWhen_ok_iff optAccountWhenCheck optAccountWhenCheck_ok_iff
    cpiReadBeforeAfter cpiReadBeforeAfter_ok_iff
    balanceDeltaAcrossCpi balanceDeltaAcrossCpi_ok_iff
    balanceDeltaAcrossCpi_eq_token2022_transferChecked)

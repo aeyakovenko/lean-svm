@@ -17,17 +17,8 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler 
 open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.DslMultiWrite
 open LeanSVM.Svm.CheckerCloseFixtures LeanSVM.Svm.CheckerCloseFixtures.Program
 
-theorem safe (now : UInt64) : (finish now).toUpdateN.Safe :=
-  (finish now).toVerifiedHandlerN.safe (tSpecs := fun _ => { writable := true, owner := .program, minSize := 16 })
-    (fun i j ne => absurd (Subsingleton.elim (α := Fin 1) i j) ne) (fun _ => List.Mem.head _) (fun _ => rfl)
-    (fun _ => rfl) (fun _ _ _ _ _ _ _ _ _ _ => fun _ listed => nomatch listed)
-
-theorem bounded (now : UInt64) : (finish now).toUpdateN.Bounded := by
-  refine (finish now).toVerifiedHandlerN.bounded (fun p hp => ?_) (fun x _ sat _ => ?_)
-  · simp only [finish, List.mem_cons, List.not_mem_nil, or_false] at hp
-    rcases hp with rfl | rfl
-    all_goals decide
-  · exact (sat _ (List.Mem.head _)).fits (by decide) (by decide)
+theorem safe (now : UInt64) : (finish now).toUpdateN.Safe := by dsl_safe finish now
+theorem bounded (now : UInt64) : (finish now).toUpdateN.Bounded := by dsl_bounded finish now
 
 /-- What a successful close did: the balance of the record was 0, and nothing else changed. -/
 theorem closed {c c' : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
