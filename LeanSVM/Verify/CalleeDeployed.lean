@@ -52,21 +52,18 @@ def Deployed (program : Pubkey) (entry : Ptr → SolanaM Unit) (cpi : VerifyCpiH
         ∀ other ∈ inv.infos, other.lamportsPtr = info.lamportsPtr →
           memReadU64 mem' (other.infoPtr + 16) = memReadU64 mem' (info.lamportsPtr + 8)
 
-/-- A call to a deployed program ran one instruction of it, and the chain `c'` of the caller holds what that
-instruction left in every writable account that it did not resize, whoever owns the account. `c₁` is the chain at the
-call, after the caller's own writes. -/
-theorem AcceptedAll.ran {program : Pubkey} {entry : Ptr → SolanaM Unit} {cpi : VerifyCpiHandler}
-    {linked : List (List UInt8)} {data : List UInt8} {accounts : List (Pubkey × Bool × Bool)} {pid : Pubkey}
-    {writes : List (Pubkey × HandlerContract.Contract.Words)} {c c' : Chain}
-    (deployed : Deployed program entry cpi linked) (call : AcceptedAll cpi program data accounts pid writes c c') :
-    ∃ c₁ c₀ after, Wrote c c₁ pid writes ∧ SameContents accounts c₀ c₁ ∧
-      CalleeRan program entry data accounts c₀ after ∧
-      ∀ k signer, (k, true, signer) ∈ accounts → (after.acctOrEmpty k).data.size = (c₁.acctOrEmpty k).data.size →
-        (c₁.acctOrEmpty k).data.size ≤ MAX_ACCOUNT_DATA_LEN.toNat →
-          CpiAccountSnapshot.of (c'.acctOrEmpty k) = CpiAccountSnapshot.of (after.acctOrEmpty k) := by
-  obtain ⟨c₁, mem, inv, mem', wrote, shown, answered, holds⟩ := call
-  obtain ⟨c₀, after, same, run, held, lengths⟩ := deployed.2 mem inv mem' data accounts c₁ shown answered
-  refine ⟨c₁, c₀, after, wrote, same, run, fun k signer declared unresized small => ?_⟩
+private theorem kept_of_deployed {program : Pubkey} {data : List UInt8}
+    {accounts : List (Pubkey × Bool × Bool)} {c₁ after : Chain} {mem mem' : UInt64 → UInt8}
+    {inv : CpiInvocation} (shown : Presents mem inv program data accounts c₁)
+    (lengths : ∀ (i : Nat) a info, accounts[i]? = some a → inv.infos[i]? = some info → a.2.1 = true →
+      (memReadU64 mem' (info.lamportsPtr + 8)).toNat = (after.acctOrEmpty a.1).data.size ∧
+      ∀ other ∈ inv.infos, other.lamportsPtr = info.lamportsPtr →
+        memReadU64 mem' (other.infoPtr + 16) = memReadU64 mem' (info.lamportsPtr + 8))
+    {k : Pubkey} {signer : Bool} (declared : (k, true, signer) ∈ accounts)
+    (unresized : (after.acctOrEmpty k).data.size = (c₁.acctOrEmpty k).data.size)
+    (small : (c₁.acctOrEmpty k).data.size ≤ MAX_ACCOUNT_DATA_LEN.toNat) :
+    ∃ (i : Nat) (info : CpiAccountInfo), accounts[i]? = some (k, true, signer) ∧ inv.infos[i]? = some info ∧
+      KeptLength mem' inv info := by
   obtain ⟨i, at_⟩ := List.getElem?_of_mem declared
   have each := congrArg (fun l => l[i]?) shown.infos
   simp only [List.getElem?_map, at_, Option.map_some, Option.map_eq_some_iff] at each
@@ -82,11 +79,44 @@ theorem AcceptedAll.ran {program : Pubkey} {entry : Ptr → SolanaM Unit} {cpi :
   obtain ⟨lamportsWord, infoWords⟩ := lengths i _ info at_ here rfl
   have word : memReadU64 mem' (info.lamportsPtr + 8) = info.dataLen :=
     UInt64.toNat_inj.mp (lamportsWord.trans (unresized.trans size))
-  have kept : KeptLength mem' inv info :=
-    ⟨UInt64.le_iff_toNat_le.mpr (size ▸ small), word, fun other member shared =>
-      (infoWords other member shared).trans word⟩
+  exact ⟨i, info, at_, here, UInt64.le_iff_toNat_le.mpr (size ▸ small), word, fun other member shared =>
+    (infoWords other member shared).trans word⟩
+
+/-- A call to a deployed program ran one instruction of it, and the chain `c'` of the caller holds what that
+instruction left in every writable account that it did not resize, whoever owns the account. `c₁` is the chain at the
+call, after the caller's own writes. -/
+theorem AcceptedAll.ran {program : Pubkey} {entry : Ptr → SolanaM Unit} {cpi : VerifyCpiHandler}
+    {linked : List (List UInt8)} {data : List UInt8} {accounts : List (Pubkey × Bool × Bool)} {pid : Pubkey}
+    {writes : List (Pubkey × HandlerContract.Contract.Words)} {c c' : Chain}
+    (deployed : Deployed program entry cpi linked) (call : AcceptedAll cpi program data accounts pid writes c c') :
+    ∃ c₁ c₀ after, Wrote c c₁ pid writes ∧ SameContents accounts c₀ c₁ ∧
+      CalleeRan program entry data accounts c₀ after ∧
+      ∀ k signer, (k, true, signer) ∈ accounts → (after.acctOrEmpty k).data.size = (c₁.acctOrEmpty k).data.size →
+        (c₁.acctOrEmpty k).data.size ≤ MAX_ACCOUNT_DATA_LEN.toNat →
+          CpiAccountSnapshot.of (c'.acctOrEmpty k) = CpiAccountSnapshot.of (after.acctOrEmpty k) := by
+  obtain ⟨c₁, mem, inv, mem', wrote, shown, answered, holds⟩ := call
+  obtain ⟨c₀, after, same, run, held, lengths⟩ := deployed.2 mem inv mem' data accounts c₁ shown answered
+  refine ⟨c₁, c₀, after, wrote, same, run, fun k signer declared unresized small => ?_⟩
+  obtain ⟨i, info, at_, here, kept⟩ := kept_of_deployed shown lengths declared unresized small
   exact (holds i _ info at_ here rfl kept).trans (held i _ info at_ here rfl kept).symm
 
+/-- `AfterCall` counterpart of `AcceptedAll.ran`: a call to a deployed program ran one instruction of `entry`, and
+`c₂` holds what that instruction left in every writable account owned by `program` that it did not resize. -/
+theorem AfterCall.ran {program : Pubkey} {entry : Ptr → SolanaM Unit} {cpi : VerifyCpiHandler}
+    {linked : List (List UInt8)} {data : List UInt8} {accounts : List (Pubkey × Bool × Bool)} {c₁ c₂ : Chain}
+    (deployed : Deployed program entry cpi linked) (after : AfterCall cpi program data accounts c₁ c₂) :
+    ∃ c₀ left, SameContents accounts c₀ c₁ ∧ CalleeRan program entry data accounts c₀ left ∧
+      ∀ k signer, (k, true, signer) ∈ accounts → (c₁.acctOrEmpty k).owner = program →
+        (left.acctOrEmpty k).data.size = (c₁.acctOrEmpty k).data.size →
+        (c₁.acctOrEmpty k).data.size ≤ MAX_ACCOUNT_DATA_LEN.toNat →
+          CpiAccountSnapshot.of (c₂.acctOrEmpty k) = CpiAccountSnapshot.of (left.acctOrEmpty k) := by
+  obtain ⟨mem, inv, mem', shown, answered, -, passed⟩ := after
+  obtain ⟨c₀, left, same, run, held, lengths⟩ := deployed.2 mem inv mem' data accounts c₁ shown answered
+  refine ⟨c₀, left, same, run, fun k signer declared owned unresized small => ?_⟩
+  obtain ⟨i, info, at_, here, kept⟩ := kept_of_deployed shown lengths declared unresized small
+  exact (passed i _ info at_ here rfl owned kept.2.1).trans (held i _ info at_ here rfl kept).symm
+
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.AcceptedAll."
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.AfterCall."
 
 end LeanSVM.Verify

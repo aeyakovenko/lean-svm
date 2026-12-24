@@ -446,6 +446,48 @@ theorem together : CpiPolicyNested caller cpi ∧ Deployed program entry cpi [pu
     ⟨chain, mem, inv, answer, ?_, presents, answered, holds⟩, by decide +kernel, by decide +kernel⟩
   exact ⟨fun _ no => (nomatch no), fun _ no => (nomatch no), fun _ _ get _ => get, fun _ _ => rfl, rfl⟩
 
+/-- Post-call chain zeroing the System-owned (`≠ program`) `source` wallet. -/
+def altLeft : Chain :=
+  { left with
+    accts := fun k => if k = source then some (wallet source 0) else left.accts k
+    keysConsistent := fun k a h => by
+      split at h
+      · next same => exact Option.some.inj h ▸ same.symm
+      · exact left.keysConsistent k a h }
+
+/-- Under the same `Deployed` callee, `AfterCall` holds for both `left` (`source` = 95) and `altLeft` (`source` = 0)
+because `source` is System-owned (`≠ program`), while `AfterCall.ran` yields `SameContents`, `CalleeRan`, and snapshot
+equality for any owned writable unresized account. -/
+theorem afterCall_scope :
+    (∃ c₀ after, SameContents accounts c₀ chain ∧ CalleeRan program entry data accounts c₀ after) ∧
+    AfterCall cpi program data accounts chain left ∧ AfterCall cpi program data accounts chain altLeft ∧
+    (left.acctOrEmpty source).lamports = 95 ∧ (altLeft.acctOrEmpty source).lamports = 0 := by
+  have noOwn : ∀ (i : Nat) a, accounts[i]? = some a → a.2.1 = true →
+      (chain.acctOrEmpty a.1).owner = program → False := by
+    intro i a at_ wr own
+    match i, at_ with
+    | 0, h | 1, h => exact absurd (Option.some.inj h ▸ own) (by decide)
+    | 2, h => exact Bool.noConfusion (Option.some.inj h ▸ wr)
+  have oth : ∀ k, (∀ s, (k, true, s) ∉ accounts) → left.acctOrEmpty k = chain.acctOrEmpty k := fun k free => by
+    have hS : k ≠ source := fun h => free true (h ▸ List.Mem.head _)
+    have hD : k ≠ destination := fun h => free false (h ▸ List.Mem.tail _ (List.Mem.head _))
+    have hNo : metaIsWritable metas k = false := by
+      simp only [metas, metasOf, accounts, List.map, metaIsWritable, List.any_cons, List.any_nil, Bool.or_false,
+        Bool.and_true, Bool.and_false, beq_eq_false_iff_ne.mpr hS.symm, beq_eq_false_iff_ne.mpr hD.symm]
+    unfold left Chain.acctOrEmpty
+    rw [commitIx_readOnly_eq chain metas [source] final hNo]
+  have hL : AfterCall cpi program data accounts chain left :=
+    ⟨mem, inv, answer, presents, answered, oth, fun i a _ at_ _ wr own _ => False.elim (noOwn i a at_ wr own)⟩
+  have hA : AfterCall cpi program data accounts chain altLeft := by
+    refine ⟨mem, inv, answer, presents, answered, fun k free => ?_, fun i a _ at_ _ wr own _ =>
+      False.elim (noOwn i a at_ wr own)⟩
+    have hS : k ≠ source := fun h => free true (h ▸ List.Mem.head _)
+    change (match if k = source then some (wallet source 0) else left.accts k with | some a => a | none => _) = _
+    rw [ite_eq_right hS]
+    exact oth k free
+  obtain ⟨c₀, after, same, ran, -⟩ := AfterCall.ran deployed hL
+  exact ⟨⟨c₀, after, same, ran⟩, hL, hA, by decide +kernel, by decide⟩
+
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.CalleeDeployedTest."
 
 end LeanSVM.Verify.CalleeDeployedTest
