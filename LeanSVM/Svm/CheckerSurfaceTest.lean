@@ -27,6 +27,8 @@ def internal : List String :=
     "DslCpiBurnBackward", "DslCpiBurnCommit", "DslCpiSignedBurnStage",
     -- Token transfers: `DslSplForward`.
     "DslSplForwardV1", "DslSplForwardSigned", "DslSplForward2022", "DslSplForwardBack2022",
+    -- Proofs that an account which is its own authority can pay: `BoundCpiSpecExt`.
+    "DslSplSelfAuthCore", "DslSplSelfAuthV1", "DslSplSelfAuthCall",
     -- Proofs about a created record: `DslCreateStep`.
     "DslCreateRecordCpi", "DslCreateRecordRun", "DslCreateRecordRent", "DslCreateRecordChain", "DslCreateRecordFacts",
     "DslCreateRecordAccepted", "DslCreateRecordCalls", "DslCreateRecordFunded", "DslCreateRecordSlots",

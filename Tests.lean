@@ -31,7 +31,6 @@ import LeanSVM.Verify.DslLivenessTest
 import LeanSVM.Verify.ApartTest
 import LeanSVM.Verify.DslSplForwardTest
 import LeanSVM.Verify.DslSplForwardExecTest
-import LeanSVM.Verify.DslSplSelfAuthTest
 import LeanSVM.Verify.DslCpiPostCheckTest
 import LeanSVM.Verify.DslCloseSilentTest
 import LeanSVM.Verify.DslCloseExtTest

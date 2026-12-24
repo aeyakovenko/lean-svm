@@ -1,7 +1,7 @@
 import LeanSVM.Verify.DslSplForward
 
 /-!
-Self-authority (`auth = src`) view geometry, Token-2022 non-overlap, and `mirrorExecTransferChecked_selfAuth_fwd`.
+Self-authority (`auth = src`) view geometry and `mirrorExecTransferChecked_selfAuth_fwd`.
 -/
 set_option autoImplicit false
 
@@ -14,7 +14,6 @@ open LeanSVM.Verify.Token2022Cpi LeanSVM.Verify.Query LeanSVM.Verify.HandlerCont
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler LeanSVM.Verify.DslCpiEffect
 open LeanSVM.Verify.DslSplForward LeanSVM.Verify.ConstructiveChainAuto
 open LeanSVM.Verify.TxForward TxCommitFrame LeanSVM.Verify.WireAuto.CpiBufAuto
-
 
 /-- Structural geometry for a self-authority (`auth = src`) 4-account `TransferChecked`:
     requires only 3 distinct accounts `[src, mint, dst]` instead of 4. -/
@@ -44,22 +43,6 @@ structure TransferViewsGeomSelfAuth (s0 : SvmState) (tokProg src mint dst : Acco
   txOk     : s0.txDataAllocated ≤ MAX_TX_DATA_ALLOC
   baseNone : s0.cpiBaselineMem = none
   unlinked : pubkeyToBytes (accKey s0 tokProg) ∉ s0.linkedCalleeProgs
-
-/-- Non-overlap geometry for self-authority (`auth = src`) Token-2022 transfers:
-    drops `auth` from `apartBalRo` because `auth = src` is writable and program-owned. -/
-structure Token2022DataApartSelfAuth (s0 : SvmState) (tokProg src mint dst : AccountView) : Prop where
-  mintSpan    : (AccountView.dataPtr mint).toNat + (s0.readU64 (mint + ABI.accDataLenOffset)).toNat < 2 ^ 64
-  apartTok    : ∀ a ∈ ([src, mint, dst] : List AccountView),
-    apart (AccountView.dataPtr a) (s0.readU64 (a + ABI.accDataLenOffset)).toNat (AccountView.keyPtr tokProg) 32
-  apartSD     : apart (AccountView.dataPtr src) (s0.readU64 (src + ABI.accDataLenOffset)).toNat
-    (AccountView.dataPtr dst) (s0.readU64 (dst + ABI.accDataLenOffset)).toNat
-  apartBalHdr : ∀ target ∈ ([src, dst] : List AccountView), ∀ a ∈ ([src, mint, dst] : List AccountView),
-    apart (AccountView.dataPtr target + 64) 8 (a + ABI.accLamportsOffset) 16 ∧
-    apart (AccountView.dataPtr target + 64) 8 (AccountView.ownerPtr a) 32 ∧
-    apart (AccountView.dataPtr target + 64) 8 (AccountView.keyPtr a) 32
-  apartBalMint : ∀ target ∈ ([src, dst] : List AccountView),
-    apart (AccountView.dataPtr target + 64) 8 (AccountView.dataPtr mint)
-      (s0.readU64 (mint + ABI.accDataLenOffset)).toNat
 
 /-! ### 2. Self-Authority CPI Privilege & Forward Execution Engine -/
 

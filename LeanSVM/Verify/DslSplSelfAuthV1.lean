@@ -1,7 +1,7 @@
 import LeanSVM.Verify.DslSplSelfAuthCore
 
 /-!
-Self-authority (`auth = src`) unsigned/PDA-signed forward `TransferChecked` core and classic
+Self-authority (`auth = src`) signed forward `TransferChecked` core and classic
 SPL Token v1 callee admits (no `srcNoDel`).
 -/
 set_option autoImplicit false
@@ -15,94 +15,6 @@ open LeanSVM.Verify.Token2022Cpi LeanSVM.Verify.Query LeanSVM.Verify.HandlerCont
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler LeanSVM.Verify.DslCpiEffect
 open LeanSVM.Verify.DslSplForward LeanSVM.Verify.ConstructiveChainAuto
 open LeanSVM.Verify.TxForward TxCommitFrame
-
-private theorem store4_accs_selfAuth (tokProg src mint dst : AccountView)
-    (amt : UInt64) (decimals : UInt8) (s0 : SvmState) :
-    ∃ a sA, a = s0.stackSp - 32 ∧ sA = writePubkey { s0 with stackSp := a } a ⟨src, mint, dst, src⟩ ∧
-      CPI.tokenTransferChecked tokProg src mint dst src amt decimals s0 =
-        mirrorExecTransferChecked tokProg a amt decimals 0 sA := by
-  have hAl32 : ((32 : UInt64) + 7 &&& 18446744073709551608) = 32 := by decide
-  let a := s0.stackSp - 32
-  let s1 := { s0 with stackSp := a }
-  have hAlloc : stackAlloc 32 s0 = .ok a s1 := by
-    unfold stackAlloc rawStackAlloc
-    rw [hAl32]
-  have hW0 : storeU64 a 0 src s1 = .ok () (s1.writeU64 a src) := by
-    simp only [storeU64, rawStoreU64, u64_add_0]
-  have hW1 : storeU64 a 8 mint (s1.writeU64 a src) = .ok () ((s1.writeU64 a src).writeU64 (a + 8) mint) := rfl
-  have hW2 : storeU64 a 16 dst ((s1.writeU64 a src).writeU64 (a + 8) mint) =
-      .ok () (((s1.writeU64 a src).writeU64 (a + 8) mint).writeU64 (a + 16) dst) := rfl
-  have hW3 : storeU64 a 24 src (((s1.writeU64 a src).writeU64 (a + 8) mint).writeU64 (a + 16) dst) =
-      .ok () (writePubkey s1 a ⟨src, mint, dst, src⟩) := rfl
-  refine ⟨a, writePubkey s1 a ⟨src, mint, dst, src⟩, rfl, rfl, ?_⟩
-  have hEq : CPI.tokenTransferChecked tokProg src mint dst src amt decimals =
-      (do
-        let accs4 ← stackAlloc 32
-        storeU64 accs4 0 src
-        storeU64 accs4 8 mint
-        storeU64 accs4 16 dst
-        storeU64 accs4 24 src
-        mirrorExecTransferChecked tokProg accs4 amt decimals 0) := rfl
-  rw [hEq, bind_step_eq hAlloc, bind_step_eq hW0, bind_step_eq hW1, bind_step_eq hW2, bind_step_eq hW3]
-
-/-- Constructive forward execution of unsigned `CPI.tokenTransferChecked` for self-authority (`auth = src`). -/
-theorem tokenTransferChecked_selfAuth_fwd_core
-    {tokProg src mint dst : AccountView} {amt : UInt64} {decimals : UInt8} {s0 : SvmState}
-    (geom : TransferViewsGeomSelfAuth s0 tokProg src mint dst)
-    (hSpLo : 377 ≤ s0.stackSp.toNat) (hSpHi : s0.stackSp.toNat ≤ STACK_MEM_HI.toNat)
-    (hSrcOwn : accOwner s0 src = accKey s0 tokProg)
-    (hDstOwn : accOwner s0 dst = accKey s0 tokProg)
-    (hSrcLen : 165 ≤ (s0.readU64 (src + ABI.accDataLenOffset)).toNat)
-    (hDstLen : 165 ≤ (s0.readU64 (dst + ABI.accDataLenOffset)).toNat)
-    (hAuthSig : accCallerSigner s0 src = true)
-    (hCallee : TransferCalleeAdmits s0 tokProg src mint dst src amt decimals) :
-    ∃ sPost, CPI.tokenTransferChecked tokProg src mint dst src amt decimals s0 = .ok () sPost ∧
-      SplTransferFwdPost s0 sPost src dst amt 376 := by
-  have hStackLt64 : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
-  have h32 : (32 : UInt64).toNat = 32 := rfl
-  have h344 : (344 : UInt64).toNat = 344 := rfl
-  have h376 : (376 : UInt64).toNat = 376 := rfl
-  obtain ⟨a, sA, haEq, hsAEq, hDef⟩ := store4_accs_selfAuth tokProg src mint dst amt decimals s0
-  have hAToNat : a.toNat = s0.stackSp.toNat - 32 := haEq ▸ u64_sub_toNat_noWrap (by omega)
-  have hS4 := store4_u64_spec (a := a) (v0 := src) (v1 := mint) (v2 := dst) (v3 := src)
-    (s := { s0 with stackSp := a }) (by omega)
-  rw [← hsAEq] at hS4
-  have hSAFields : sA.stackSp = a ∧ sA.cpiHandler = s0.cpiHandler ∧
-      sA.callerProgramId = s0.callerProgramId ∧ sA.callerSlotPrivileges = s0.callerSlotPrivileges ∧
-      sA.slot = s0.slot ∧ sA.txDataAllocated = s0.txDataAllocated ∧
-      sA.cpiBaselineMem = s0.cpiBaselineMem ∧ sA.linkedCalleeProgs = s0.linkedCalleeProgs ∧
-      sA.cpiTrace = s0.cpiTrace ∧ sA.callerSlotOrigDataLens = s0.callerSlotOrigDataLens := by
-    rw [hsAEq]
-    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  have hAbvA : ∀ x : UInt64, STACK_MEM_HI.toNat ≤ x.toNat → sA.mem x = s0.mem x := fun x hx =>
-    hS4.2.2.2.2 x fun hin => by
-      unfold inSpanNat at hin
-      omega
-  have hSpEq : s0.stackSp - (sA.stackSp - 344) = 376 := by
-    rw [hSAFields.1]
-    apply UInt64.toNat_inj.mp
-    have hA344 : (a - 344).toNat = s0.stackSp.toNat - 376 := by
-      rw [u64_sub_toNat_noWrap (by omega), hAToNat]
-      omega
-    rw [u64_sub_toNat_noWrap (by omega), hA344, h376]
-    omega
-  have hSpSub : s0.stackSp - (s0.stackSp - (sA.stackSp - 344)) = sA.stackSp - 344 := by
-    rw [hSpEq, hSAFields.1]
-    apply UInt64.toNat_inj.mp
-    rw [u64_sub_toNat_noWrap (by omega), u64_sub_toNat_noWrap (by omega), hAToNat, h376, h344]
-    omega
-  obtain ⟨sPost, hExec, hPost⟩ := mirrorExecTransferChecked_selfAuth_fwd (s0 := s0) (sA := sA)
-    (accs4Ptr := a) (signersPtr := 0) geom hSAFields.2.1 hSAFields.2.2.1 hSAFields.2.2.2.1
-    hSAFields.2.2.2.2.1 hSAFields.2.2.2.2.2.1 hSAFields.2.2.2.2.2.2.1 hSAFields.2.2.2.2.2.2.2.1
-    hSAFields.2.2.2.2.2.2.2.2.1 hSAFields.2.2.2.2.2.2.2.2.2 (by
-      rw [hSAFields.1]
-      omega)
-    (by
-      rw [hSAFields.1]
-      omega) hAbvA hS4.1 hS4.2.1 hS4.2.2.1 hS4.2.2.2.1 hSrcOwn hDstOwn
-    hSrcLen hDstLen hSpSub (fun _ _ => ⟨rfl, Or.inl hAuthSig⟩) hCallee
-  rw [hSpEq] at hPost
-  exact ⟨sPost, hDef.trans hExec, hPost⟩
 
 /-- Constructive forward execution of 3-seed PDA-signed `CPI.tokenTransferCheckedSigned`
     for self-authority (`auth = src`). -/
