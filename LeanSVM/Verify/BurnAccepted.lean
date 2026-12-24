@@ -12,7 +12,7 @@ authority.
 - `accepts_of_ready`: with the CPI policy and `BurnReady`, the call is `Accepts`ed, as `meets_calls` asks.
 - `burned`: if it accepts and a chain shows the two accounts as the program left them, that chain has `Burned`.
 
-No handler in `lean-svm` shows this end to end yet.
+`Examples/BurnTally.lean` shows it end to end.
 -/
 set_option autoImplicit false
 

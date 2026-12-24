@@ -617,6 +617,16 @@ theorem met_calls {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 
       ((h d.c.slot).compute v d.c.slot).eval = .ok new → d.CallMade (h d.c.slot) spec when_ v new  :=
   d.met_calls_routed h (Routes.of_rows table member unique) safe bound sized declared ok fits
 
+/-- What `met_calls` does not say: the instruction data has at least the `len` bytes that the handler declares. -/
+theorem entry_long (table : entryPoint = CheckedDispatch.dispatchRows rows bad)
+    (member : (op, CheckedDispatch.exactly n (Handler.entry h getClockSlot dupErr) tooMany) ∈ rows)
+    (safe : (h d.c.slot).toUpdateN.Safe) (bound : (h d.c.slot).toUpdateN.Bounded) (ok : d.ok)
+    (fits : n < 2 ^ 64 := by decide) (unique : (rows.map Prod.fst).Nodup := by decide) : len.toNat ≤ d.ix.size := by
+  obtain ⟨_, ran⟩ := RanCalling.exactly d.fits (d.ran_routed (Routes.of_rows table member unique) ok) fits
+  obtain ⟨_, _, same, stack, now, _, silent, _, _, _, _, _, _, run, _, _⟩ := ran
+  obtain ⟨_, _, _, _, _, _, long, _⟩ := Handler.ran_from h safe bound d.fits same stack now silent run fits
+  exact long
+
 /-- `meets` for a handler whose `after` is one declared call that the program does not sign. The call must be one the
 instruction may make (`CanCall`), and the called program must accept it. -/
 theorem meets_calls_routed {spec : BoundCpiSpecExt (Fin n) α β} {when_ : α → UInt64 → β → Bool}

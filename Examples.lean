@@ -2,6 +2,7 @@ import Examples.Noop
 import Examples.Counter
 import Examples.Vault
 import Examples.VaultWithdraw
+import Examples.BurnTally
 import Examples.MatcherTrade
 import Examples.MatcherTradeAnswer
 import Examples.HashCheck
