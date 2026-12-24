@@ -6,7 +6,6 @@ import LeanSVM.Verify.DslLoop
 import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslCpiEffect
-import LeanSVM.Verify.DslCpiEffectExt
 import LeanSVM.Verify.DispatchRows
 import LeanSVM.Verify.DslPdaExtCpi
 import LeanSVM.Verify.DslPdaStoredBump
@@ -32,7 +31,7 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Verify.DslArith LeanSVM.Verify.DslEvent LeanSVM.Verify.DslLoop
 open LeanSVM.Verify.DslMultiWrite LeanSVM.Verify.DslBranch LeanSVM.Verify.DslCpiEffect
-open LeanSVM.Verify.DslCpiEffectExt LeanSVM.Verify.DslPdaExt
+open LeanSVM.Verify.DslPdaExt
 
 /-! ### 1. `SolanaM` Monad Normalization Lemmas -/
 
@@ -143,16 +142,14 @@ open Lean Meta Elab Term
 
 private def dslCarrierTypes : NameSet :=
   [ ``VerifiedHandler, ``VerifiedHandler2, ``VerifiedHandlerEv,
-    ``VerifiedHandlerN, ``VerifiedHandlerNEv, ``BranchHandlerN, ``BranchHandlerNEv,
-    ``VerifiedCpiHandler2, ``VerifiedCpiEffectHandler, ``VerifiedCpiClockHandler,
-    ``VerifiedCloseHandler,
+    ``VerifiedHandlerN, ``VerifiedHandlerNEv,
+    ``VerifiedCpiHandler2, ``VerifiedCloseHandler,
     ``Query.Update, ``Query.Update2, ``UpdateEv, ``UpdateN, ``UpdateNEv,
-    ``BranchUpdateN, ``BranchUpdateNEv,
     ``Query.CpiUpdate2, ``Query.Close,
     ``AccountSpec, ``Query, ``Query.Scalar, ``Query.Event,
     ``DslEvent.DeclEvent, ``LeanSVM.Writes,
     ``DslLoop.SlotTable, ``DslLoop.ByteWrites,
-    ``SplTransferCall, ``SplAuthKind, ``TokenPrograms, ``CpiEffect, ``CalleePostSpec,
+    ``SplTransferCall, ``SplAuthKind, ``TokenPrograms,
     ``PdaCheck, ``VerifiedPdaCheckExt, ``PdaGate, ``PdaSeeds, ``PdaSeedSpecExt, ``PdaSeedItem, ``PdaBump,
     ``List, `LeanSVM.Verify.Handler, `LeanSVM.Verify.AskHandler, `LeanSVM.Verify.CreateCall,
     `LeanSVM.Verify.CreateTokenCall, `LeanSVM.Verify.NewAccount, `LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt,
@@ -161,7 +158,7 @@ private def dslCarrierTypes : NameSet :=
     `LeanSVM.Verify.DslBoundCpiExt.BoundEntries
   ].foldl (fun s n => s.insert n) {}
 
-/-- Entry/multi-write/branch/CPI/close declarations extending shared `DslEvent.unrollBaseDecls`. -/
+/-- Entry, multi-write, call and close declarations extending shared `DslEvent.unrollBaseDecls`. -/
 private def entryExtraDecls : Array Name := #[
   -- Entry wrappers & prefix parsers
   ``CheckedDispatch.dispatchRows, ``CheckedDispatch.selectOp,
@@ -172,37 +169,26 @@ private def entryExtraDecls : Array Name := #[
   ``VerifiedHandlerN.mk3, ``VerifiedHandlerN.mk4,
   ``VerifiedHandlerNEv.entry, ``VerifiedHandlerNEv.run, ``VerifiedHandlerNEv.toUpdateNEv,
   ``VerifiedHandlerNEv.mk2, ``VerifiedHandlerNEv.mk3, ``VerifiedHandlerNEv.mk4,
-  ``BranchHandlerN.entry, ``BranchHandlerN.run, ``BranchHandlerN.toUpdate,
-  ``BranchHandlerN.mk1, ``BranchHandlerN.mk2, ``BranchHandlerN.mk3, ``BranchHandlerN.mk4,
-  ``BranchHandlerNEv.entry, ``BranchHandlerNEv.run, ``BranchHandlerNEv.toUpdateEv,
-  ``BranchHandlerNEv.mk2,
   ``VerifiedCpiHandler2.entry, ``VerifiedCpiHandler2.run, ``VerifiedCpiHandler2.toCpiUpdate2,
-  ``VerifiedCpiEffectHandler.entry, ``VerifiedCpiEffectHandler.run,
-  ``VerifiedCpiEffectHandler.toCpiHandler, ``VerifiedCpiEffectHandler.toCpiUpdate2,
-  ``VerifiedCpiEffectHandler.withPreRead, ``VerifiedCpiEffectHandler.withPreReadClock,
-  ``VerifiedCpiClockHandler.entry, ``VerifiedCpiClockHandler.run,
-  ``DslCpiEffectExt.allSlotsClockPred,
-  ``CpiEffect.toAfter, ``CpiEffect.runSplTransfer2022,
   ``VerifiedCloseHandler.entry, ``VerifiedCloseHandler.entryNoClock,
   ``VerifiedCloseHandler.run, ``VerifiedCloseHandler.toClose,
   ``parsePrefixStrict, ``parseSlotsStrict,
   ``withPrefixFlat, ``parseSlotsFlat, ``parsePrefixFlat,
-  -- Multi-target, branch, CPI, and close update engines
+  -- Multi-target, call and close update engines
   ``Query.Update2.run, ``UpdateN.run, ``UpdateNEv.run,
-  ``BranchUpdateN.run, ``BranchUpdateNEv.run,
   ``Query.CpiUpdate2.run, ``Query.Close.run, ``Query.Close.tail, ``Query.Close.release, ``storePubkeyAt,
   ``Query.Close.runNoClock,
   ``DslMultiWrite.emitTargets, ``DslMultiWrite.vec3, ``DslMultiWrite.vec4,
-  ``DslBranch.vec1, ``DslBranch.vec2,
+  ``DslBranch.vec2,
   ``DslBranch.condWrites, ``DslBranch.whenWrites, ``DslBranch.appendWrites,
-  ``DslBranch.condEvent, ``DslBranch.condDeclEvent, ``DslBranch.condScalar,
+  ``DslBranch.condScalar,
   -- CPI helpers & Fin elimination
   ``VerifiedCpiHandler.splAfter, ``SplTransferCall.after, ``SplTransferCall.run,
   ``SplTransferCall.send, ``TokenPrograms.check,
   ``SplTransferCall.authAcct, ``SplAuthKind.acct,
   -- PDA checks
   ``entryWithPda, ``runWithPda, ``runUpdateWithPdaExt, ``runCloseWithPda, ``runCloseSilentWithPda,
-  ``runCreateWithPda, ``runCpiWithPda, ``runCpiEffectWithPda,
+  ``runCpiWithPda,
   ``PdaCheck.gate, ``PdaCheck.run, ``PdaCheck.storedBump, ``PdaCheck.runStoredBump, ``PdaCheck.withBump,
   ``VerifiedPdaCheckExt.gate, ``VerifiedPdaCheckExt.run, ``requirePdaMatchesExt,
   ``PdaSeeds.requireFits, ``PdaSeeds.findUnchecked, ``PdaSeeds.writeTable,
@@ -220,7 +206,7 @@ private def entryRflLemmas : Array Name :=
     ``fin_cases_zero, ``fin_cases_succ, ``fin_cases_mk_zero, ``fin_cases_mk_succ,
     ``DslMultiWrite.vec3_0, ``DslMultiWrite.vec3_1, ``DslMultiWrite.vec3_2,
     ``DslMultiWrite.vec4_0, ``DslMultiWrite.vec4_1, ``DslMultiWrite.vec4_2, ``DslMultiWrite.vec4_3,
-    ``DslBranch.vec1_0, ``DslBranch.vec2_0, ``DslBranch.vec2_1
+    ``DslBranch.vec2_0, ``DslBranch.vec2_1
   ]
 
 /-- Return `true` when `ty` (stripped of leading `∀` binders and unfolded via abbrevs) has head

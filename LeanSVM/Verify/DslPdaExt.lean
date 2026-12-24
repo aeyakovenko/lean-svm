@@ -17,7 +17,6 @@ canonical address of the seeds. The handler is a function of the checked bump, f
    - `runUpdateWithPdaExt` / `verifySlots_withPdaExt` (`Query.Update`)
    - `runCloseWithPda` / `verify_close_withPda` (`VerifiedCloseHandler`)
    - `runCloseSilentWithPda` / `verify_close_silent_withPda` (`VerifiedCloseHandlerSilent`)
-   - `runCreateWithPda` / `create_withPda_rejects_mismatch` (`VerifiedCreateHandler`)
 
 The CPI handlers are in `DslPdaExtCpi`.
 -/
@@ -450,37 +449,6 @@ theorem verify_close_withPda {ι α β : Type} {len : UInt64}
     unfold VerifiedCloseHandler.after Query.Close.after Query.Close.model
     rw [hEv]
     exact Contract.encode_closed_entry (s := ⟨pid, ms, sg⟩) (b := b) (full h.target) (full h.dest) hNeKey hWMem hMemL
-
-/-! #### 2b. Create Handler (`VerifiedCreateHandler`) with PDA Prefix -/
-
-/-- Execute a `VerifiedCreateHandler` behind an extended PDA check. -/
-@[inline] def runCreateWithPda {ι α β : Type} {len : UInt64}
-    (chk : PdaGate ι) (h : UInt8 → VerifiedCreateHandler ι len α β) (clock : SolanaM UInt64)
-    (p : Query.Cursor ι) : SolanaM Unit :=
-  runWithPda chk (fun bump => (h bump).run clock) p
-
-/-- Reject-before-mutation for `runCreateWithPda`: mismatched PDA rejects BEFORE `createCpi` or
-    any account mutation can run. -/
-theorem create_withPda_rejects_mismatch {ι α β : Type} {len : UInt64}
-    {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
-    (chk : PdaGate ι) (h : UInt8 → VerifiedCreateHandler ι len α β)
-    (b : TxSlotBundle c ms sg ix pid ms.length) (index : ι → Fin ms.length)
-    (full : ∀ j, b.nonDup (index j) = true)
-    (hPdaBnd : chk.bounded (Query.inputs c ms sg ix pid index))
-    (sp : UInt64)
-    (hRoom : STACK_MEM_LO.toNat + 144 ≤ sp.toNat ∧ sp.toNat ≤ STACK_MEM_HI.toNat)
-    (hAlign : sp.toNat % 8 = 0) (clock : SolanaM UInt64)
-    (hMismatch : chk.matchesPda (Query.inputs c ms sg ix pid index) = false) :
-    ∃ s1 : SvmState,
-      runCreateWithPda chk h clock (Query.slotCursor b index) { b.sPre with stackSp := sp } = .err chk.err s1 ∧
-      MemStackOr { b.sPre with stackSp := sp } s1 (fun _ => False) ∧
-      SameMeta { b.sPre with stackSp := sp } s1 ∧
-      commitStep c ⟨pid, ms, sg⟩
-        (runCreateWithPda chk h clock (Query.slotCursor b index) { b.sPre with stackSp := sp }) = c := by
-  unfold runCreateWithPda
-  exact runWithPda_reject_before_mutation chk (fun bump => (h bump).run clock) c ⟨pid, ms, sg⟩
-    (Query.decodeSlots b index full (MemStackOr.refl b.sPre (fun _ => False)) (Nat.zero_le _))
-    hPdaBnd hRoom hAlign (chk.ptrsAbove_slotCursor b index full hRoom.2 hPdaBnd) hMismatch
 
 end LeanSVM.Verify.DslPdaExt
 

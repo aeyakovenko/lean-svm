@@ -144,64 +144,6 @@ end Proofs
 
 end BadForbiddenConstProg
 
-/-! ### 2b. Positive `B25DeclProg` exercising all 6 new Blockers #25..#30 DSL modules via `Svm.Decl` -/
-
-namespace B25DeclProg
-
-namespace Impl
-
-def b25Specs : List (Fin 6 × AccountSpec (Fin 6)) :=
-  specs6
-    { writable := true, owner := .program, minSize := 133 }
-    { minSize := 386 }
-    {}
-    {}
-    {}
-    { signer := true }
-
-def b25TailHandler (targetProg : Pubkey) : VerifiedTailHandler (Fin 6) 8 (UInt8 × UInt64) UInt64 where
-  specs := b25Specs
-  read := do
-    requireIxSysvar 2 Err.invalidAccountData
-    let _ ← queryPythV2 0
-    let _ ← queryChainlinkOcr2 4
-    let _ ← querySwitchboardV2Aggregator 1
-    let tag ← ixOptU8 8 0
-    let extra ← ixOptU64 9 0
-    return (tag, extra)
-  compute := fun v _slot => Pure.pure (v.2 + v.1.toUInt64)
-  tail := fun _ _ _ p => invokeBoundSigned targetProg 112 (p.slot 3) p.ix [] [] 0 0
-
-end Impl
-
-namespace Audit
-
-def B25Surface : Prop :=
-  ∀ targetProg : Pubkey, targetProg ≠ Pubkey.zero →
-    (Impl.b25TailHandler targetProg).specs = Impl.b25Specs ∧
-    Impl.b25Specs.length = 6
-
-def B25SurfaceNV : Prop :=
-  Witnessed
-    (fun targetProg : Pubkey => targetProg ≠ Pubkey.zero)
-    (fun targetProg =>
-      (Impl.b25TailHandler targetProg).specs = Impl.b25Specs ∧
-      Impl.b25Specs.length = 6)
-    (fun targetProg => targetProg = ⟨1, 0, 0, 0⟩)
-
-def AllPromises : Prop := B25Surface ∧ B25SurfaceNV
-
-end Audit
-
-namespace Proofs
-
-theorem audit_complete : Audit.AllPromises :=
-  ⟨fun _ _ => ⟨rfl, rfl⟩, ⟨⟨1, 0, 0, 0⟩, by decide, rfl, ⟨rfl, rfl⟩⟩⟩
-
-end Proofs
-
-end B25DeclProg
-
 /-! ### 2c. Positive `DeclExtPrimProg` exercising `DeclExt` `#146` (`DslArithU128`) -/
 
 namespace DeclExtPrimProg
@@ -306,12 +248,6 @@ open Lean Elab Command in
   unless rep.errors.isEmpty && rep.deadImpl.isEmpty && rep.deadProofs.isEmpty &&
          rep.svmAudLoc > 0 && rep.numPromises == 2 && rep.numWitnesses == 2 do
     throwError s!"DeclProg FAILED: errs={rep.errors} deadImpl={rep.deadImpl} summary={rep.summary}"
-  -- (a1) Positive `B25DeclProg` exercising all 6 new DSL modules (`#25..#30`) passes with 0 errors
-  let repB25 ← LeanSVM.Svm.Checker.collectAuditReport
-    `LeanSVM.Svm.CheckerDeclTest.B25DeclProg true [] true
-  unless repB25.errors.isEmpty && repB25.deadImpl.isEmpty && repB25.deadProofs.isEmpty &&
-         repB25.svmAudLoc > 0 && repB25.numPromises == 1 && repB25.numWitnesses == 1 do
-    throwError s!"B25DeclProg FAILED: errs={repB25.errors} deadImpl={repB25.deadImpl} summary={repB25.summary}"
   -- (a1b) Positive `DeclExtPrimProg` exercising `DeclExt` `#146` (`DslArithU128`)
   let repPrim ← LeanSVM.Svm.Checker.collectAuditReport
     `LeanSVM.Svm.CheckerDeclTest.DeclExtPrimProg true [] true
@@ -349,16 +285,16 @@ open Lean Elab Command in
     `LeanSVM.Svm.CheckerDeclTest.BadForbiddenConstProg true
   unless badErrs.any (fun e => hasSubstr e "REACH RULE" && hasSubstr e "TOKEN_2022_W0") do
     throwError s!"BadForbiddenConstProg expected REACH RULE on TOKEN_2022_W0, got: {badErrs}"
-  -- (c) Import allowlist accepts `LeanSVM.Svm.Decl` + `LeanSVM.Types` + `DslCpiTraceErr` +
-  --     `DslLiveness` + all 6 Blockers #25..#30 DSL modules, while rejecting `LeanSVM.CPI`,
+  -- (c) Import allowlist accepts `LeanSVM.Svm.Decl` + `LeanSVM.Types` +
+  --     `DslLiveness` + the other DSL modules, while rejecting `LeanSVM.CPI`,
   --     `LeanSVM.Runtime`, `LeanSVM.Verify.Hygiene`
   let pfx := `LeanSVM.Svm.CheckerDeclTest.DeclProg
   for okMod in [`LeanSVM.Svm.Decl, `LeanSVM.Svm.DeclExt, `LeanSVM.Types,
-                `LeanSVM.Verify.DslCpiTraceErr, `LeanSVM.Verify.DslLiveness,
+                `LeanSVM.Verify.DslLiveness,
                 `LeanSVM.Verify.DslFeeds, `LeanSVM.Verify.DslFeedsChainlink,
                 `LeanSVM.Verify.DslCpiBind,
                 `LeanSVM.Verify.DslIxSysvar, `LeanSVM.Verify.DslIxOpt,
-                `LeanSVM.Verify.DslSpecN, `LeanSVM.Verify.DslPlanRefine,
+                `LeanSVM.Verify.DslSpecN,
                 `LeanSVM.Verify.DslArithU128Core, `LeanSVM.Verify.DslArithU128] do
     unless LeanSVM.Svm.Checker.isAllowedImport pfx "Impl" okMod &&
            LeanSVM.Svm.Checker.isAllowedImport pfx "Audit" okMod do

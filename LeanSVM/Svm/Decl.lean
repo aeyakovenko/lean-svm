@@ -9,14 +9,10 @@ import LeanSVM.Verify.DslLoop
 import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslCpiEffect
-import LeanSVM.Verify.DslCpiEffectExt
-import LeanSVM.Verify.DslLifecycle
 import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.DslLedger
-import LeanSVM.Verify.DslLedgerExt
 import LeanSVM.Verify.DslTrailAndMatcher
 import LeanSVM.Verify.DslTrailAndMatcherExt
-import LeanSVM.Verify.DslCpiTraceErr
 import LeanSVM.Verify.DslLiveness
 import LeanSVM.Verify.DslPdaAndDelta
 import LeanSVM.Verify.DslSplForward
@@ -29,7 +25,6 @@ import LeanSVM.Verify.DslCpiBind
 import LeanSVM.Verify.DslIxSysvar
 import LeanSVM.Verify.DslIxOpt
 import LeanSVM.Verify.DslSpecN
-import LeanSVM.Verify.DslPlanRefine
 
 /-!
 # LeanSVM.Svm.Decl
@@ -72,7 +67,7 @@ export LeanSVM.Verify.VerifiedCpiHandler
    SplAuthKind SplTransferCall splAfter)
 
 /-! ### Declarative DSL Kits (`DslArith`, `DslEvent`, `DslLoop`, `DslMultiWrite`, `DslBranch`,
-        `DslCpiEffect`, `DslLifecycle`, `DslGenericEntry`, `DslLedger`, `DslTrailAndMatcher`) -/
+        `DslCpiEffect`, `DslGenericEntry`, `DslLedger`, `DslTrailAndMatcher`) -/
 
 export LeanSVM.Verify.DslArith
   (BPS_DENOM checkedAdd checkedSub checkedMul checkedDiv mulDivFloor mulDivCeil
@@ -90,19 +85,10 @@ export LeanSVM.Verify.DslMultiWrite
    Update3 Update4 VerifiedHandler3 VerifiedHandler4 vec3 vec4)
 
 export LeanSVM.Verify.DslBranch
-  (BranchUpdateN BranchHandlerN BranchUpdateNEv BranchHandlerNEv
-   BranchHandler1 BranchHandler2 BranchHandler3 BranchHandler4
-   condWrites whenWrites appendWrites condEvent condDeclEvent condScalar vec1 vec2)
+  (condWrites whenWrites appendWrites condScalar vec2)
 
 export LeanSVM.Verify.DslCpiEffect
-  (TOKEN2022_ATA_SIZE requirePubkeyEq requireTokenAccount2022 requireSafeCollateralMint
-   CalleePostSpec CpiEffect VerifiedCpiEffectHandler)
-
-export LeanSVM.Verify.DslCpiEffectExt
-  (allSlotsClockPred VerifiedCpiClockHandler)
-
-export LeanSVM.Verify.DslLifecycle
-  (MAX_REALLOC_INCREASE VerifiedCreateHandler VerifiedReallocHandler)
+  (requirePubkeyEq)
 
 export LeanSVM.Verify.DslGenericEntry (parsePrefixFlat withPrefixFlat)
 
@@ -110,13 +96,6 @@ export LeanSVM.Verify.DslLedger (KeyedLedger LedgerSpec SvmLedgerSpec vaultSplBa
 
 export LeanSVM.Verify.DslLedger.MultiOpLedger
   (SvmOpVc VaultPdaGuarded AllProgOwned ChainLedgerInv SvmContribProtected)
-
-export LeanSVM.Verify.DslLedgerExt
-  (handlerNFootprint handlerNEvFootprint branchNFootprint DslLedgerStep DslLedgerReach
-   verifiedHandlerN_preserves_solvency verifiedHandlerNEv_preserves_solvency
-   branchHandlerN_preserves_solvency verifiedCpiEffect_spl2022_preserves_solvency
-   verifiedCpiClock_spl2022_preserves_solvency token2022_cpi_vault_solvency_step
-   dslLedgerReach_preserves_solvency)
 
 export LeanSVM.Verify.DslTrailAndMatcher
   (DupRole withPrefixWithDup parsePrefixWithDup
@@ -126,10 +105,6 @@ export LeanSVM.Verify.DslTrailAndMatcher
 export LeanSVM.Verify.DslTrailAndMatcherExt
   (matcherReadQuote matcherCpi_backward_with_assumption matcherCpi_forward_with_assumption
    verifiedHandlerN_entryWithDup_backward_ok)
-
-export LeanSVM.Verify.DslCpiTraceErr
-  (PreservesCpiTraceErr PreservesCpiTraceBoth PureErr PureBoth
-   CpiTraceBothSafe CpiTraceErrSafe CpiEffectErrTraceSafe)
 
 export LeanSVM.Verify.DslLiveness
   (ReachChain LivenessStage TxStepSpec LivenessEvent DslChainStep DslChainReach SvmStep
@@ -147,9 +122,8 @@ export LeanSVM.Verify.DslPdaAndDelta
    balanceDeltaAcrossCpi_eq_token2022_transferChecked)
 
 export LeanSVM.Verify.DslSplForward
-  (SafeDistinct verify_cpi_state_distinct
-   SplChainPreV1 ChainAcct2022Layout SplChainPre2022 SplModelPred
-   verifiedCpiHandler2_spl_iff verifiedCpiEffect_spl_iff verifiedCpiEffect_spl2022_iff)
+  (SafeDistinct verify_cpi_state_distinct SplChainPreV1 SplModelPred
+   verifiedCpiHandler2_spl_iff)
 
 export LeanSVM.Verify.DslSubWordAndSize
   (requireExactSize requireMaxSize requireExactSizes
@@ -230,9 +204,6 @@ export LeanSVM.Verify.DslSpecN
   (slot6 slot7 slot8 unpack6 unpack7 unpack8 specs6 specs7 specs8 specsFin
    KeysDistinct SafeDistinctUpdate2 SafeDistinctUpdateN
    runFlat6 runFlat7 runFlat8 keysDistinct_of_prefix_nodup)
-
-export LeanSVM.Verify.DslPlanRefine
-  (VerifiedTailHandler)
 
 /-- Declarative `Query.Inputs` over the canonical `n`-account transaction prefix. -/
 def prefixInputs {n : Nat} (c : LeanSVM.Verify.Chain) (metas : List LeanSVM.Verify.TxAccMeta)

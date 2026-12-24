@@ -24,7 +24,7 @@ def internal : List String :=
     -- Declared calls: `DslBoundCpiExt`.
     "DslBoundCpiSigner", "DslCpiRecord",
     -- Token transfers: `DslSplForward`.
-    "DslSplForwardV1", "DslSplForwardSigned", "DslSplForward2022", "DslSplForwardBack2022",
+    "DslSplForwardV1", "DslSplForwardSigned", 
     -- Proofs that an account which is its own authority can pay: `BoundCpiSpecExt`.
     "DslSplSelfAuthCore", "DslSplSelfAuthV1", "DslSplSelfAuthCall",
     -- Proofs about a created record: `DslCreateStep`.
@@ -38,7 +38,7 @@ def internal : List String :=
     -- The attribute that `unroll_entry` reads: `DslGenericEntry`.
     "DslUnrollAttr",
     -- Fixtures and helpers of tests.
-    "DslCpiClockT22Flat" ]
+    ]
 
 /-- Not decided yet, with what has to happen first. The audit refuses these too, until they are on the surface. -/
 def undecided : List (String × String) :=

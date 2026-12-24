@@ -6,13 +6,15 @@ import LeanSVM.Verify.DslCpiBind
 import LeanSVM.Verify.DslIxSysvar
 import LeanSVM.Verify.DslIxOpt
 import LeanSVM.Verify.DslSpecN
-import LeanSVM.Verify.DslPlanRefine
+import LeanSVM.Verify.DslGenericEntry
+import LeanSVM.Verify.HandlerForm
+import LeanSVM.Compiler.CertifyDriver
 import LeanSVM.Verify.Hygiene
 
 /-!
 # LeanSVM.Verify.DslB25Test
 
-Concrete, non-vacuous unit & execution tests covering `lean-svm#128` Blockers `#25..#30`
+Concrete, non-vacuous unit & execution tests covering `lean-svm#128` Blockers `#25..#29`
 (`#31` is verified in `LeanSVM.Svm.CheckerTest` and `Decl`/Rule 2 in `CheckerDeclTest`):
 1. **#25 (`DslFeeds`)**: Concrete Pyth V2 (`PriceUpdateV2` + slot & `publishTime` max-age +
    future-skew checks), Chainlink Solana OCR2 ring-buffer (`200 + idx * 48` with wrap-around
@@ -28,8 +30,6 @@ Concrete, non-vacuous unit & execution tests covering `lean-svm#128` Blockers `#
    testing `ixOptU8`, `ixOptU64`, `ixOptPubkey`, and `IxReader.optU8`/`optU16`/`optU64`/`optPubkey`.
 5. **#29 (`DslSpecN`)**: Concrete 6-account flat handler (`unpack6`, `specs6`, `runFlat6`,
    `VerifiedHandlerN.safeDistinct`).
-6. **#30 (`DslPlanRefine`)**: Concrete `VerifiedTailHandler` with BOTH a passing
-   `verify_plan_contract` positive witness AND a header-rejection witness.
 -/
 set_option autoImplicit false
 
@@ -39,7 +39,7 @@ open LeanSVM LeanSVM.Svm.WitnessKit LeanSVM.Verify LeanSVM.Verify.Query
 open LeanSVM.Verify.HandlerContract LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslMultiWrite
 open LeanSVM.Verify.CpiInvokeAuto LeanSVM.Verify.DispatchAuto
 open LeanSVM.Verify.DslFeeds LeanSVM.Verify.DslCpiBind LeanSVM.Verify.DslIxSysvar
-open LeanSVM.Verify.DslIxOpt LeanSVM.Verify.DslSpecN LeanSVM.Verify.DslPlanRefine
+open LeanSVM.Verify.DslIxOpt LeanSVM.Verify.DslSpecN
 
 private def mkSingleInputs (k own pid : Pubkey) (data ix : ByteArray)
     (wr sg : Bool := false) : Query.Inputs Unit :=
@@ -613,69 +613,26 @@ theorem flat_unpack_equivalences (clock : SolanaM UInt64) (input : Ptr) :
       sample6Handler.entry clock Err.invalidAccountData input :=
   runFlat6_eq_entry (sample6Handler.run clock) input Err.invalidAccountData
 
-/-! ### 6. Item #30 (`DslPlanRefine`) Concrete Positive + Rejection Tail-Handler Witnesses -/
+/-! ### 6. A handler that reads a feed of Pyth (account 0) and one of Switchboard (account 1) and logs the prices -/
 
-private def sampleTailHandler : VerifiedTailHandler (Fin 2) 8 UInt64 UInt64 where
-  specs := [
-    (0, { writable := true, owner := .program, minSize := 16 }),
-    (1, { signer := true })
-  ]
-  read := Query.arg 0
-  compute := fun amt _ => do
-    Query.Scalar.require (amt > 0) 906
-    Pure.pure amt
-  tail := fun _ _ amt p => storeU64 (AccountView.dataPtr (p.slot 0)) 0 amt
+@[inline] def readFeeds (_now : UInt64) : Handler 0 (Fin 3) 0 (PythV2Reading × SwitchboardV2Reading) Unit where
+  targets := nofun
+  specs := [(0, { minSize := 133 }), (1, { minSize := 386 }), (2, { signer := true })]
+  read := do
+    let pyth ← queryPythV2 0
+    let board ← querySwitchboardV2Aggregator 1
+    return (pyth, board)
+  compute := fun v slot => requireFreshSlot slot v.1.postedSlot 100 Err.invalidAccountData
+  fields := nofun
+  event := fun v _ _ => ⟨1, v.1.price, v.2.mantissaLo, 0, 0⟩
 
-theorem sampleTailHandler_bounded : sampleTailHandler.Bounded := by
-  apply VerifiedTailHandler.bounded_of
-  · intro p hp
-    simp only [sampleTailHandler, List.mem_cons, List.not_mem_nil, or_false] at hp
-    rcases hp with rfl | rfl
-    all_goals simp [AccountSpec.WellFormed]
-  · intro _ _ _ _
-    trivial
+def readFeedsEntry (input : Ptr) : SolanaM Unit :=
+  dsl_entry readFeeds getClockSlot Err.invalidAccountData input
 
-private def sampleTailInputs (amt : UInt64) : Query.Inputs (Fin 2) where
-  key := fun i => if i.val == 0 then ⟨1, 0, 0, 0⟩ else ⟨2, 0, 0, 0⟩
-  acct := fun i =>
-    { key := if i.val == 0 then ⟨1, 0, 0, 0⟩ else ⟨2, 0, 0, 0⟩
-      owner := sampleCoreProg, lamports := 1000, data := mkZeroBytes 16, executable := false }
-  writable := fun i => i.val == 0
-  signer := fun i => i.val == 1
-  ix := patchFieldList 8 [(0, u64ToLeBytes amt)]
-  pid := sampleCoreProg
-
-theorem sampleTailHandler_rejects_zero_amount :
-    sampleTailHandler.evalHeader (sampleTailInputs 0) 0 = .error 906 := rfl
-
-/-- Positive concrete `VerifiedTailHandler` plan-contract witness: for `amt = 42`, the declarative
-    header succeeds with `(42, 42)`, `verify_plan_contract` hands off directly to the kernel tail,
-    and the tail validates the plan contract (updating slot 0 word 0 to `42`)! -/
-theorem sampleTailHandler_positive_plan_contract
-    {pda : Pubkey → Pubkey → Prop} {scope : Scope} {c : Chain}
-    {p : Query.Cursor (Fin 2)} {s : SvmState}
-    (hLen : p.ix.len.toNat = 8)
-    (hDec : 8 ≤ 8 → Query.Decodes 8 (sampleTailInputs 42) p s)
-    (hTailOk :
-      let planC : Query.Inputs (Fin 2) → UInt64 → UInt64 → UInt64 → Contract :=
-        fun x _ _ b => Contract.words (x.key 0) [(0, b)]
-      (planC (sampleTailInputs 42) 0 42 42).Validates pda scope c
-        (storeU64 (AccountView.dataPtr (p.slot 0)) 0 42 s)) :
-    let planC : Query.Inputs (Fin 2) → UInt64 → UInt64 → UInt64 → Contract :=
-      fun x _ _ b => Contract.words (x.key 0) [(0, b)]
-    sampleTailHandler.evalHeader (sampleTailInputs 42) 0 = .ok (42, 42) ∧
-    (sampleTailHandler.planModel planC (sampleTailInputs 42) 0).Validates pda scope c
-      (sampleTailHandler.run (Pure.pure 0) p s) := by
-  have hEv : sampleTailHandler.evalHeader (sampleTailInputs 42) 0 = .ok (42, 42) := rfl
-  refine ⟨hEv, ?_⟩
-  have hSizeEq : (sampleTailInputs 42).ix.size = 8 := size_patchFieldList 8 _
-  refine sampleTailHandler.verify_plan_contract sampleTailHandler_bounded _
-    (hLen.trans hSizeEq.symm) (fun _ => hDec (Nat.le_refl 8)) rfl ?_
-  intro a b hOk
-  have hEq := (sampleTailHandler.evalHeader_ok_iff (sampleTailInputs 42) 0 a b).mpr hOk
-  rw [hEv] at hEq
-  cases hEq
-  exact hTailOk
+#eval show Lean.Elab.Command.CommandElabM Unit from do
+  match LeanSVM.Compiler.compileEntrypointCertifiedStrict (← Lean.getEnv) ``readFeedsEntry with
+  | .ok res => unless res.lowerValid && res.heapBytes == 0 do throwError "readFeedsEntry: not valid, or uses the heap"
+  | .error err => throwError "readFeedsEntry does not certify: {err}"
 
 end LeanSVM.Verify.DslB25Test
 

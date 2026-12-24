@@ -1,9 +1,8 @@
-import LeanSVM.Verify.DslSplForward2022
+import LeanSVM.Verify.DslSplForwardV1
 
 /-!
-Bridges for Item `#24` (`SafeDistinct` / `verify_cpi_state_distinct` using parse-level slot
-distinctness) and Item `#22` (`TxSlotBundle` geometry, `Token2022DataApart`, universal
-`CpiWriteback.of_splTransferFwdPost`, and forward `requireSafeCollateralMint` for 82B base mints).
+Accounts at different positions of a transaction do not overlap (`SafeDistinct`, `verify_cpi_state_distinct`), and
+what a classic SPL transfer writes is what the runtime copies back (`TxSlotBundle`).
 -/
 set_option autoImplicit false
 
@@ -63,18 +62,6 @@ theorem VerifiedCpiHandler2.safeDistinct {ι α β : Type} {len : UInt64}
     rw [hOwn₂] at hO
     exact hO
   exact ⟨hS₁.writable hWr₁, hO₁, hFitOf hS₁ hFit₁, hS₂.writable hWr₂, hO₂, hFitOf hS₂ hFit₂⟩
-
-theorem VerifiedCpiEffectHandler.safeDistinct {ι α β : Type} {len : UInt64}
-    (h : VerifiedCpiEffectHandler ι len α β) {spec₁ spec₂ : AccountSpec ι}
-    (hMem₁ : (h.first, spec₁) ∈ h.specs) (hWr₁ : spec₁.writable = true) (hOwn₁ : spec₁.owner = .program)
-    (hMem₂ : (h.second, spec₂) ∈ h.specs) (hWr₂ : spec₂.writable = true) (hOwn₂ : spec₂.owner = .program)
-    (hFields : ∀ x a slot b, len.toNat ≤ x.ix.size → (∀ p ∈ h.specs, p.2.Sat x p.1) →
-      (∀ p ∈ h.distinct, x.key p.1 ≠ x.key p.2) → x.key h.first ≠ x.key h.second →
-      h.read.eval x = .ok a → (h.compute a slot).eval = .ok b →
-      Contract.Fits spec₁.minSize.toNat (h.fields₁ a slot b).words ∧
-      Contract.Fits spec₂.minSize.toNat (h.fields₂ a slot b).words) :
-    SafeDistinct h.toCpiUpdate2 :=
-  VerifiedCpiHandler2.safeDistinct h.toCpiHandler hMem₁ hWr₁ hOwn₁ hMem₂ hWr₂ hOwn₂ hFields
 
 private theorem wordStores_eq_local (p : Ptr) (fs : Contract.Words) (tail : SolanaM Unit) (w : SvmState) :
     wordStores p fs tail w = tail (Contract.writeWords p w fs) := by
@@ -347,138 +334,6 @@ theorem TxSlotBundle.transferViewsGeom_of_mid {c : Chain} {ms : List TxAccMeta} 
     unlinked := by
       rw [hKeyEq iTok hNdTok]
       exact hUnlinked
-  }
-
-/-- Construct `Token2022DataApart` automatically from a `TxSlotBundle` and pairwise distinct slots. -/
-theorem TxSlotBundle.token2022DataApart_of_mid {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
-    {ix : ByteArray} {pid : Pubkey} {n : Nat} (b : TxSlotBundle c ms sg ix pid n)
-    {dirty : List Nat} {mid : SvmState} {iTok iSrc iMint iDst iAuth : Fin n}
-    (hPre : MemStackOr b.sPre mid (b.inDirtyDataSlots dirty))
-    (hNdTok : b.nonDup iTok = true) (hNdSrc : b.nonDup iSrc = true) (hNdMint : b.nonDup iMint = true)
-    (hNdDst : b.nonDup iDst = true) (hNdAuth : b.nonDup iAuth = true)
-    (hNodup5 : ([iTok, iSrc, iMint, iDst, iAuth] : List (Fin n)).Nodup) :
-    Token2022DataApart mid (b.slotPtr iTok.val) (b.slotPtr iSrc.val) (b.slotPtr iMint.val)
-      (b.slotPtr iDst.val) (b.slotPtr iAuth.val) := by
-  have hSpan : ∀ j : Fin n, b.nonDup j = true →
-      (AccountView.dataPtr (b.slotPtr j.val)).toNat +
-        (mid.readU64 (b.slotPtr j.val + ABI.accDataLenOffset)).toNat < 2 ^ 64 := fun j hj => by
-    have h := slot_span_mid b hj hPre
-    omega
-  have hLenVal : ∀ j : Fin n, b.nonDup j = true →
-      (mid.readU64 (b.slotPtr j.val + ABI.accDataLenOffset)).toNat = (b.acct j).data.size := fun j hj => by
-    rw [slot_dataLen_mid b hj hPre, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (slot_size_lt64 b j)]
-  have hApartDataData : ∀ i j : Fin n, i ≠ j → b.nonDup i = true → b.nonDup j = true →
-      apart (AccountView.dataPtr (b.slotPtr i.val))
-        (mid.readU64 (b.slotPtr i.val + ABI.accDataLenOffset)).toNat
-        (AccountView.dataPtr (b.slotPtr j.val))
-        (mid.readU64 (b.slotPtr j.val + ABI.accDataLenOffset)).toNat := fun i j hNe hi hj => by
-    rw [hLenVal i hi, hLenVal j hj]
-    obtain ⟨_, hHiI, _⟩ := b.slot_info hi
-    obtain ⟨_, hHiJ, _⟩ := b.slot_info hj
-    have hDI := dataPtr_toNat_of_lt (a := b.slotPtr i.val) (by omega)
-    have hDJ := dataPtr_toNat_of_lt (a := b.slotPtr j.val) (by omega)
-    have hD := TxCommitFrame.slotDisjoint hNe hi hj
-    unfold TxCommitFrame.SlotDisjoint at hD
-    unfold apart
-    omega
-  have hApartDataKey : ∀ i j : Fin n, i ≠ j → b.nonDup i = true → b.nonDup j = true →
-      apart (AccountView.dataPtr (b.slotPtr i.val))
-        (mid.readU64 (b.slotPtr i.val + ABI.accDataLenOffset)).toNat
-        (AccountView.keyPtr (b.slotPtr j.val)) 32 := fun i j hNe hi hj => by
-    rw [hLenVal i hi]
-    obtain ⟨_, hHiI, _⟩ := b.slot_info hi
-    obtain ⟨_, hHiJ, _⟩ := b.slot_info hj
-    have hDI := dataPtr_toNat_of_lt (a := b.slotPtr i.val) (by omega)
-    have hKJ := keyPtr_toNat_of_lt (a := b.slotPtr j.val) (by omega)
-    have hD := TxCommitFrame.slotDisjoint hNe hi hj
-    unfold TxCommitFrame.SlotDisjoint at hD
-    unfold apart
-    omega
-  have hApartBalHdr : ∀ t a : Fin n, b.nonDup t = true → b.nonDup a = true →
-      apart (AccountView.dataPtr (b.slotPtr t.val) + 64) 8 (b.slotPtr a.val + ABI.accLamportsOffset) 16 ∧
-      apart (AccountView.dataPtr (b.slotPtr t.val) + 64) 8 (AccountView.ownerPtr (b.slotPtr a.val)) 32 ∧
-      apart (AccountView.dataPtr (b.slotPtr t.val) + 64) 8 (AccountView.keyPtr (b.slotPtr a.val)) 32 :=
-    fun t a ht ha => by
-      obtain ⟨_, hHiT, _⟩ := b.slot_info ht
-      obtain ⟨_, hHiA, _⟩ := b.slot_info ha
-      have hMax : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
-      have hDT := dataPtr_toNat_of_lt (a := b.slotPtr t.val) (by omega)
-      have hT64 := u64_add_k_toNat (p := AccountView.dataPtr (b.slotPtr t.val)) (c := 64) (k := 64) rfl (by omega)
-      have hLA := u64_add_k_toNat (p := b.slotPtr a.val) (c := ABI.accLamportsOffset) (k := 72) rfl (by omega)
-      have hOA := ownerPtr_toNat_of_lt (a := b.slotPtr a.val) (by omega)
-      have hKA := keyPtr_toNat_of_lt (a := b.slotPtr a.val) (by omega)
-      by_cases hEq : t = a
-      · subst hEq
-        unfold apart
-        exact ⟨Or.inr (by omega), Or.inr (by omega), Or.inr (by omega)⟩
-      · have hD := TxCommitFrame.slotDisjoint hEq ht ha
-        unfold TxCommitFrame.SlotDisjoint at hD
-        unfold apart
-        refine ⟨?_, ?_, ?_⟩
-        · rcases hD with h1 | h2
-          · exact Or.inl (by omega)
-          · exact Or.inr (by omega)
-        · rcases hD with h1 | h2
-          · exact Or.inl (by omega)
-          · exact Or.inr (by omega)
-        · rcases hD with h1 | h2
-          · exact Or.inl (by omega)
-          · exact Or.inr (by omega)
-  have hApartBalData : ∀ t a : Fin n, t ≠ a → b.nonDup t = true → b.nonDup a = true →
-      apart (AccountView.dataPtr (b.slotPtr t.val) + 64) 8
-        (AccountView.dataPtr (b.slotPtr a.val))
-        (mid.readU64 (b.slotPtr a.val + ABI.accDataLenOffset)).toNat := fun t a hNe ht ha => by
-    rw [hLenVal a ha]
-    obtain ⟨_, hHiT, _⟩ := b.slot_info ht
-    obtain ⟨_, hHiA, _⟩ := b.slot_info ha
-    have hMax : ABI.maxPermittedDataIncrease.toNat = 10240 := rfl
-    have hDT := dataPtr_toNat_of_lt (a := b.slotPtr t.val) (by omega)
-    have hT64 := u64_add_k_toNat (p := AccountView.dataPtr (b.slotPtr t.val)) (c := 64) (k := 64) rfl (by omega)
-    have hDA := dataPtr_toNat_of_lt (a := b.slotPtr a.val) (by omega)
-    have hD := TxCommitFrame.slotDisjoint hNe ht ha
-    unfold TxCommitFrame.SlotDisjoint at hD
-    unfold apart
-    rcases hD with h1 | h2
-    · exact Or.inl (by omega)
-    · exact Or.inr (by omega)
-  simp only [List.nodup_cons, List.mem_cons, List.not_mem_nil, or_false, not_or] at hNodup5
-  obtain ⟨⟨hTS, hTM, hTD, hTA⟩, ⟨hSM, hSD, hSA⟩, ⟨hMD, hMA⟩, hDA, _⟩ := hNodup5
-  refine {
-    mintSpan := hSpan iMint hNdMint
-    authSpan := hSpan iAuth hNdAuth
-    apartTok := by
-      intro a ha
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at ha
-      rcases ha with rfl | rfl | rfl | rfl
-      · exact hApartDataKey iSrc iTok (Ne.symm hTS) hNdSrc hNdTok
-      · exact hApartDataKey iMint iTok (Ne.symm hTM) hNdMint hNdTok
-      · exact hApartDataKey iDst iTok (Ne.symm hTD) hNdDst hNdTok
-      · exact hApartDataKey iAuth iTok (Ne.symm hTA) hNdAuth hNdTok
-    apartSD := hApartDataData iSrc iDst hSD hNdSrc hNdDst
-    apartBalHdr := by
-      intro t ht a ha
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at ht ha
-      rcases ht with rfl | rfl
-      · rcases ha with rfl | rfl | rfl | rfl
-        · exact hApartBalHdr iSrc iSrc hNdSrc hNdSrc
-        · exact hApartBalHdr iSrc iMint hNdSrc hNdMint
-        · exact hApartBalHdr iSrc iDst hNdSrc hNdDst
-        · exact hApartBalHdr iSrc iAuth hNdSrc hNdAuth
-      · rcases ha with rfl | rfl | rfl | rfl
-        · exact hApartBalHdr iDst iSrc hNdDst hNdSrc
-        · exact hApartBalHdr iDst iMint hNdDst hNdMint
-        · exact hApartBalHdr iDst iDst hNdDst hNdDst
-        · exact hApartBalHdr iDst iAuth hNdDst hNdAuth
-    apartBalRo := by
-      intro t ht a ha
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at ht ha
-      rcases ht with rfl | rfl
-      · rcases ha with rfl | rfl
-        · exact hApartBalData iSrc iMint hSM hNdSrc hNdMint
-        · exact hApartBalData iSrc iAuth hSA hNdSrc hNdAuth
-      · rcases ha with rfl | rfl
-        · exact hApartBalData iDst iMint (Ne.symm hMD) hNdDst hNdMint
-        · exact hApartBalData iDst iAuth hDA hNdDst hNdAuth
   }
 
 /-- Universal `CpiWriteback` builder from ANY `SplTransferFwdPost` (works identically for 165B

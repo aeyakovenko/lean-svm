@@ -8,14 +8,8 @@ import LeanSVM.Verify.DslUnrollDepthTest
 import LeanSVM.Verify.CpiStaleLengthTest
 import LeanSVM.Verify.DslLoopTest
 import LeanSVM.Verify.DslMultiWriteTest
-import LeanSVM.Verify.DslBranchTest
-import LeanSVM.Verify.DslCpiEffectTest
-import LeanSVM.Verify.DslCpiClockT22Test
-import LeanSVM.Verify.DslCpiClockT22CertTest
-import LeanSVM.Verify.DslLifecycleTest
 import LeanSVM.Verify.DslGenericEntryTest
 import LeanSVM.Verify.DslLedgerTest
-import LeanSVM.Verify.DslLedgerExtTest
 import LeanSVM.Verify.DslTrailAndMatcherTest
 import LeanSVM.Verify.DslMatcherInvokeTest
 import LeanSVM.Verify.DslTrailAndMatcherExtTest
@@ -25,8 +19,6 @@ import LeanSVM.Verify.DslPdaExtTest
 import LeanSVM.Verify.DslPdaCanonicalTest
 import LeanSVM.Verify.DslPdaSignerTest
 import LeanSVM.Verify.DslPdaStoredBumpTest
-import LeanSVM.Verify.DslCpiTraceErrTest
-import LeanSVM.Verify.DslLivenessTest
 import LeanSVM.Verify.ApartTest
 import LeanSVM.Verify.DslSplForwardTest
 import LeanSVM.Verify.DslSplForwardExecTest

@@ -217,7 +217,6 @@ import LeanSVM.Verify.DslLoop
 import LeanSVM.Verify.DslMultiWrite
 import LeanSVM.Verify.DslBranch
 import LeanSVM.Verify.DslCpiEffect
-import LeanSVM.Verify.DslCpiEffectExt
 import LeanSVM.Verify.DslLifecycle
 import LeanSVM.Verify.DslCreateRecordCpi
 import LeanSVM.Verify.DslCreateRecordRun
@@ -238,7 +237,6 @@ import LeanSVM.Verify.DslLedgerExt
 import LeanSVM.Verify.DslTrailAndMatcher
 import LeanSVM.Verify.DslMatcherInvoke
 import LeanSVM.Verify.DslTrailAndMatcherExt
-import LeanSVM.Verify.DslCpiTraceErr
 import LeanSVM.Verify.DslLiveness
 import LeanSVM.Verify.DslPdaAndDelta
 import LeanSVM.Verify.DslSplForward
@@ -255,7 +253,6 @@ import LeanSVM.Verify.DslCpiBind
 import LeanSVM.Verify.DslIxSysvar
 import LeanSVM.Verify.DslIxOpt
 import LeanSVM.Verify.DslSpecN
-import LeanSVM.Verify.DslPlanRefine
 import LeanSVM.Verify.DslPostStage
 import LeanSVM.Verify.DslCloseStep
 import LeanSVM.Verify.DslStageRunKit

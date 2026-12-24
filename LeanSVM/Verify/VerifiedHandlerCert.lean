@@ -154,23 +154,4 @@ open LeanSVM.Verify.CheckedDispatch
 variable {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey} {ix : ByteArray} {pid : Pubkey}
   {k : Nat} {len : UInt64} {α β₁ β₂ : Type}
 
-theorem BranchHandlerN.checked_result {n : Nat} {sz hex}
-    (h : BranchHandlerN k (Fin n) len α β₁ β₂)
-    (art : LeanSVM.Compiler.CheckedArtifact sz hex)
-    {lowerPriv : LeanSVM.Compiler.LowerObservation.Input → Ptr → Prop}
-    {xIn : LeanSVM.Compiler.LowerObservation.Input}
-    (safe : h.toUpdate.Safe) (bound : h.toUpdate.Bounded)
-    (S : StrictInput.Prefix n c ms sg ix pid) (dupErr sp slot : UInt64) (hLen : n ≤ ms.length)
-    {clock : SolanaM UInt64} {w : SvmState}
-    (time : TxExecState (fun _ => False) clock { S.slots.sPre with stackSp := sp } slot w)
-    (ptr : xIn.ptr = ACC_MEM_LO)
-    (obs : CheckedCursorRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn
-        { S.slots.sPre with stackSp := sp } ∨
-      CheckedProgramAuto.DirectRuntimeObligations art (h.entry clock dupErr) lowerPriv xIn
-        { S.slots.sPre with stackSp := sp }) :
-    Contract.CheckedResult art xIn (h.model (inputs c ms sg ix pid (prefixIndex n hLen)) slot)
-      (fun _ _ => False) ⟨pid, ms, sg⟩ c :=
-  (ptr.symm ▸ (h.verify_prefix safe bound S dupErr sp slot hLen time).valid).checked_result
-    art obs S.bounds
-
 end LeanSVM.Verify.DslBranch

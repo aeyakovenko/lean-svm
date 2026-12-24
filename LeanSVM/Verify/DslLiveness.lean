@@ -4,7 +4,6 @@ import LeanSVM.Verify.ChainLiveness
 import LeanSVM.Verify.DslLedger
 import LeanSVM.Verify.DslCpiEffect
 import LeanSVM.Verify.DslGenericEntry
-import LeanSVM.Verify.DslCpiTraceErr
 
 /-!
 # LeanSVM.Verify.DslLiveness
@@ -28,7 +27,6 @@ namespace LeanSVM.Verify.DslLiveness
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.HandlerContract
 open LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.VerifiedCpiHandler
 open LeanSVM.Verify.DslLedger LeanSVM.Verify.DslCpiEffect LeanSVM.Verify.DslGenericEntry
-open LeanSVM.Verify.DslCpiTraceErr
 
 /-! ### 1. Generic Labeled Multi-Step Reachability & Composable Liveness Stages -/
 
@@ -378,8 +376,8 @@ theorem dslCpiStep {Pre Post : Chain → Prop} {Rel : Chain → Chain → Prop}
     obtain ⟨hSign, sPost, hOk, hTr, hPost, hRel⟩ := hRun c hPre
     exact ⟨hSign, sPost, hOk, hPost, hRel, sPost, hOk, rfl, hTr⟩
 
-/-- Lift a `Contract.Validates` proof for a routed `VerifiedHandler`/`VerifiedHandler2`/
-    `VerifiedCpiEffectHandler` directly into a `DslChainStep` liveness stage!
+/-- Lift a `Contract.Validates` proof for a routed `VerifiedHandler`/`VerifiedHandler2`
+    directly into a `DslChainStep` liveness stage!
     Whenever `a c` is enabled (`Enabled`) and validated by `entrypoint` on `serializeTxWithCpi`,
     `commitTx` equals `(a c).commit` and the stage transitions cleanly to `Post` + `Rel`. -/
 theorem dslContractStep {Pre Post : Chain → Prop} {Rel : Chain → Chain → Prop}

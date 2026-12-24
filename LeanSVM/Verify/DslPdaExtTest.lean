@@ -14,8 +14,6 @@ Non-vacuous `decide +kernel` + `serializeTx` witnesses and strict 0-heap ELF cer
 3. Real off-curve PDA with TWO 8B `u64` seeds (`u64Ix` + `u64Field`) and dynamic `.field` bump
    (`[tag, mkt, cooldown_u64, delay_u64, field_bump]`), matching Insurance pool derivation.
 4. End-to-end `verify_close_silent_withPda` (`VerifiedCloseHandlerSilent`) on `serializeTx`.
-5. End-to-end `create_withPda_rejects_mismatch` (`VerifiedCreateHandler`) on `serializeTx`.
-6. End-to-end `verify_cpiEffect_none_withPda` (`VerifiedCpiEffectHandler`) on `serializeTx`.
 7. Live `compileEntrypointCertifiedStrict` certification of `pdaExtEntry` (`heapBytes = 0`, `lowerValid = true`).
 -/
 set_option autoImplicit false
@@ -387,103 +385,7 @@ theorem serializeTx_closeSilent_withPda (pdaKey : Pubkey)
     (epochPdaCheck_bnd pdaKey 16 1000) STACK_MEM_HI 0 ⟨by decide, by decide⟩ (by decide)
     (fun s1 _ _ _ => ⟨s1, noClock_exec s1⟩)
 
-/-! ### 3. Create Handler (`VerifiedCreateHandler`) Behind `epochPdaCheck` -/
-
-/-- Fixture for the PDA prefix only: `createCpi` is a no-op, so the declared amounts are zero. -/
-def demoCreate : VerifiedCreateHandler (Fin 3) 17 Unit Unit where
-  system    := 0
-  payer     := 2
-  target    := 1
-  specs     := [(1, { writable := true, owner := .any, minSize := 0 }),
-                (2, { writable := true, owner := .any, minSize := 0 })]
-  distinct  := [(1, 2)]
-  read      := Query.pure ()
-  compute   := fun _ _ => Query.Scalar.pure ()
-  lamports  := fun _ _ _ => 0
-  space     := fun _ _ _ => 0
-  fields    := fun _ _ _ => Writes.nil
-  createCpi := fun _ _ _ _ => pure ()
-
-/-- End-to-end reject-before-mutation witness for `runCreateWithPda`:
-    spoofing 1 bit in the PDA rejects BEFORE `createCpi` with zero chain changes! -/
-theorem serializeTx_create_withPda_rejects_spoof :
-    let b := mkDemoBundle epochSpoofKey keys_ne_spoof 0 0 (by decide)
-    let s0 := { b.sPre with stackSp := STACK_MEM_HI }
-    ∃ s1, runCreateWithPda epochPdaCheck (fun _ => demoCreate) noClock (Query.slotCursor b demoIdx) s0 =
-        .err Err.invalidSeeds s1 ∧
-      MemStackOr s0 s1 (fun _ => False) ∧ SameMeta s0 s1 ∧
-      commitStep (mkDemoChain epochSpoofKey 0 0) ⟨progId, mkDemoMetas epochSpoofKey, []⟩
-        (runCreateWithPda epochPdaCheck (fun _ => demoCreate) noClock (Query.slotCursor b demoIdx) s0) =
-        mkDemoChain epochSpoofKey 0 0 := by
-  have hMis : epochPdaCheck.matchesPda
-      (Query.inputs (mkDemoChain epochSpoofKey 0 0) (mkDemoMetas epochSpoofKey) [] demoIx progId demoIdx) = false := by
-    change pdaMatchesBytes
-      ([ByteArray.mk (u32ToLeBytes poolTag).toArray] ++
-       [ByteArray.mk (pubkeyToBytes mktKey).toArray] ++
-       [ByteArray.mk (u64ToLeBytes (byteArrayReadU64 demoIx 1)).toArray] ++ [] ++
-       [ByteArray.mk #[epochBump]]) progId epochSpoofKey = false
-    rw [demoIx_read_epoch]
-    exact epochSpoofKey_fails_pda
-  exact create_withPda_rejects_mismatch epochPdaCheck (fun _ => demoCreate)
-    (mkDemoBundle epochSpoofKey keys_ne_spoof 0 0 (by decide)) demoIdx
-    (demoNonDup epochSpoofKey keys_ne_spoof 0 0 (by decide))
-    (epochPdaCheck_bnd epochSpoofKey 0 0) STACK_MEM_HI ⟨by decide, by decide⟩ (by decide) noClock hMis
-
-/-! ### 4. CPI Effect Handler (`VerifiedCpiEffectHandler`) Behind `epochPdaCheck` -/
-
-def demoCpiEffect : VerifiedCpiEffectHandler (Fin 3) 17 Unit Unit where
-  first    := 1
-  second   := 2
-  specs    := [(1, { writable := true, owner := .program, minSize := 16 }),
-               (2, { writable := true, owner := .program, minSize := 16 })]
-  distinct := [(1, 2)]
-  read     := Query.pure ()
-  compute  := fun _ _ => Query.Scalar.pure ()
-  fields₁  := fun _ _ _ => Writes.put 0 7 Writes.nil
-  fields₂  := fun _ _ _ => Writes.put 0 9 Writes.nil
-  effect   := .none
-
-private theorem demoCpiEffect_bounded : demoCpiEffect.toCpiUpdate2.Bounded :=
-  demoCpiEffect.toCpiHandler.bounded
-    (by simp [demoCpiEffect, VerifiedCpiEffectHandler.toCpiHandler, AccountSpec.WellFormed])
-    (fun _ _ _ _ => trivial)
-
-private theorem demoCpiEffect_safe : demoCpiEffect.toCpiUpdate2.Safe :=
-  demoCpiEffect.toCpiHandler.safe
-    (spec₁ := { writable := true, owner := .program, minSize := 16 })
-    (spec₂ := { writable := true, owner := .program, minSize := 16 })
-    (Or.inl (by simp [demoCpiEffect, VerifiedCpiEffectHandler.toCpiHandler]))
-    (by simp [demoCpiEffect, VerifiedCpiEffectHandler.toCpiHandler]) rfl rfl
-    (by simp [demoCpiEffect, VerifiedCpiEffectHandler.toCpiHandler]) rfl rfl
-    (fun _ _ _ _ _ _ _ _ _ => ⟨fun f hf => by
-      simp only [demoCpiEffect, VerifiedCpiEffectHandler.toCpiHandler, Writes.put, Writes.nil,
-        List.mem_singleton] at hf
-      subst hf
-      decide,
-      fun f hf => by
-      simp only [demoCpiEffect, VerifiedCpiEffectHandler.toCpiHandler, Writes.put, Writes.nil,
-        List.mem_singleton] at hf
-      subst hf
-      decide⟩)
-
-/-- End-to-end `verify_cpiEffect_none_withPda` on `serializeTx`: validates
-    `guardContract (epochPdaCheck.matchesPda x) (demoCpiEffect.model x 0 c.acctOrEmpty)`. -/
-theorem serializeTx_cpiEffect_withPda (pdaKey : Pubkey)
-    (hNe : mktKey ≠ pdaKey ∧ mktKey ≠ destKey ∧ pdaKey ≠ destKey) :
-    let b := mkDemoBundle pdaKey hNe 16 1000 (by decide)
-    let x := Query.inputs (mkDemoChain pdaKey) (mkDemoMetas pdaKey) [] demoIx progId demoIdx
-    (guardContract (epochPdaCheck.matchesPda x) (demoCpiEffect.model x 0 (mkDemoChain pdaKey).acctOrEmpty)).Validates
-      (fun _ _ => False) ⟨progId, mkDemoMetas pdaKey, []⟩ (mkDemoChain pdaKey)
-      (runCpiEffectWithPda epochPdaCheck (fun _ => demoCpiEffect) noClock
-        (Query.slotCursor b demoIdx) { b.sPre with stackSp := STACK_MEM_HI }) :=
-  verify_cpiEffect_none_withPda epochPdaCheck (fun _ => demoCpiEffect) (fun _ => rfl)
-    (fun _ => demoCpiEffect_safe) (fun _ => demoCpiEffect_bounded)
-    (mkDemoBundle pdaKey hNe 16 1000 (by decide)) demoIdx
-    (demoNonDup pdaKey hNe 16 1000 (by decide))
-    (epochPdaCheck_bnd pdaKey 16 1000) STACK_MEM_HI 0 ⟨by decide, by decide⟩ (by decide)
-    (fun s1 _ _ _ => ⟨s1, noClock_exec s1⟩)
-
-/-! ### 5. Strict 0-Heap ELF Certification (`compileEntrypointCertifiedStrict`) -/
+/-! ### 3. Strict 0-Heap ELF Certification (`compileEntrypointCertifiedStrict`) -/
 
 /-- Entry point for the multi-`u64` + dynamic `.field`-bump PDA check (`insPdaCheck`) alone. -/
 def pdaExtEntry (input : Ptr) : SolanaM Unit :=

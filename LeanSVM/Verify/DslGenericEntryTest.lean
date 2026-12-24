@@ -10,7 +10,6 @@ Regression, strict-certification, and hygiene test suite for `LeanSVM.Verify.Dsl
   2. `VerifiedHandler2` (2-target, real `getClockSlot`),
   3. `VerifiedHandlerEv` (silent 0-CU AND logged, real `getClockSlot`),
   4. `VerifiedHandler3` & `VerifiedHandler4` (`DslMultiWrite`, real `getClockSlot`),
-  5. `BranchHandler2` (`DslBranch`, real `getClockSlot`),
   6. `VerifiedCpiHandler2` (SPL `TransferChecked` via `splAfter`, real `getClockSlot`) +
      `VerifiedCloseHandler` (account close + lamport drain, real `getClockSlot`),
   7. `withPrefixFlat` / `parsePrefixFlat` pure kernel-`rfl` unrolling (`unroll_entry_flat`) +
@@ -250,37 +249,6 @@ theorem settle4Entry_eq :
     settle4Entry = settle4.entry getClockSlot Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
-/-! ### 5. `BranchHandler2` (`DslBranch`, Real `getClockSlot`) -/
-
-def branch2 : BranchHandler2 (Fin 3) 8 (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) UInt64 :=
-  BranchHandlerN.mk2 0 1
-    [(0, mkVaultSpec 3), (1, mkPoolSpec 3), (2, mkAuthSpec 3)]
-    [(0, 1)]
-    (do
-      let cash ← Query.word 0 8
-      let ins ← Query.word 1 8
-      let loss ← Query.arg 0
-      return (cash, ins, loss))
-    (fun r _slot => r.1 < r.2.2)
-    (fun r _slot => do
-      let shortfall ← checkedSub r.2.2 r.1 ERR_LOW_BAL
-      let ins' ← checkedSub r.2.1 shortfall ERR_LOW_BAL
-      return (shortfall, ins'))
-    (fun r _slot => checkedSub r.1 r.2.2 ERR_LOW_BAL)
-    (fun _ slot _ => Writes.put 8 0 (Writes.put 16 slot Writes.nil))
-    (fun _ slot o => Writes.put 8 o.2 (Writes.put 16 slot Writes.nil))
-    (fun _ slot cash' => Writes.put 8 cash' (Writes.put 16 slot Writes.nil))
-    (fun _ _ _ => Writes.nil)
-    (fun _ slot o => ⟨6, 1, o.1, o.2, slot⟩)
-    (fun _ slot cash' => ⟨6, 0, cash', 0, slot⟩)
-
-def branch2Entry (input : Ptr) : SolanaM Unit :=
-  dsl_entry branch2 getClockSlot Err.invalidAccountData input
-
-theorem branch2Entry_eq :
-    branch2Entry = branch2.entry getClockSlot Err.invalidAccountData :=
-  funext fun _ => verifiedBody_eq _ _
-
 /-! ### 6. `VerifiedCpiHandler2` (SPL `TransferChecked`) & `VerifiedCloseHandler` -/
 
 def mkWrSpec (n : Nat) : AccountSpec (Fin n) where
@@ -399,32 +367,6 @@ theorem silentEvEntry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg :
   rw [silentEvEntry_eq] at hOk
   exact silentEv.backward_ok_prefix silentEv_bounded b hCpi sp Err.invalidAccountData hLen hNd time hOk
 
-theorem branch2_bounded : branch2.toUpdate.Bounded :=
-  branch2.bounded
-    (fun p hp => by
-      simp only [branch2, BranchHandlerN.mk2, List.mem_cons, List.not_mem_nil, or_false] at hp
-      rcases hp with rfl | rfl | rfl
-      all_goals decide)
-    (fun x _ hSat _ => by
-      have h0 : (mkVaultSpec 3).Sat x 0 := hSat (0, mkVaultSpec 3) (by simp [branch2, BranchHandlerN.mk2])
-      have h1 : (mkPoolSpec 3).Sat x 1 := hSat (1, mkPoolSpec 3) (by simp [branch2, BranchHandlerN.mk2])
-      exact ⟨h0.fits (by decide) (by decide), fun _ _ =>
-        ⟨h1.fits (by decide) (by decide), fun _ _ => ⟨trivial, fun _ _ => trivial⟩⟩⟩)
-
-/-- Generic `BranchHandlerN.backward_ok_prefix` applies directly to compiled `branch2Entry`. -/
-theorem branch2Entry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg : List Pubkey}
-    {ix : ByteArray} {pid : Pubkey} (b : TxSlotBundle c ms sg ix pid ms.length)
-    (hCpi : VerifyCpiHandler) (sp : UInt64) (hLen : 3 ≤ ms.length)
-    (hNd : ∀ j : Fin 3, b.nonDup (prefixIndex 3 hLen j) = true)
-    {slot : UInt64} {w post : SvmState}
-    (time : getClockSlot { b.sPreCpi hCpi with stackSp := sp } = .ok slot w)
-    (hOk : branch2Entry ACC_MEM_LO { b.sPreCpi hCpi with stackSp := sp } = .ok () post) :
-    let idx := prefixIndex 3 hLen
-    branch2.PostSpec (Query.inputs c ms sg ix pid idx) slot w post
-      (fun i => b.dataPtr (idx (branch2.targets i)).val) := by
-  rw [branch2Entry_eq] at hOk
-  exact branch2.backward_ok_prefix branch2_bounded b hCpi sp Err.invalidAccountData hLen hNd time hOk
-
 theorem cpiDeposit2_bounded : cpiDeposit2.toCpiUpdate2.Bounded :=
   cpiDeposit2.bounded
     (fun p hp => by
@@ -483,7 +425,7 @@ theorem settle4Entry_backward_ok_prefix {c : Chain} {ms : List TxAccMeta} {sg : 
   exact settle4.backward_ok_prefix settle4_bounded b hCpi sp Err.invalidAccountData hLen hNd time hOk
 
 /-! ### 7b. Item #16 (Nested-`Scalar.bind` `VerifiedCpiHandler2`), Item #14 (`Pubkey` `==`),
-        & Item 5 (Silent `k ≥ 2` `VerifiedHandlerNEv` / `BranchHandlerNEv`) via `dsl_entry` -/
+        & Item 5 (Silent `k ≥ 2` `VerifiedHandlerNEv`) via `dsl_entry` -/
 
 /-- Item #16: Op-7-style `VerifiedCpiHandler2` with nested `Scalar.bind` + `checkedSub`/`checkedAdd`/
     `requireLe` (IM/capital/vault bounds), compiled ONCE via `dsl_entry` (0 triple-copy). -/
@@ -583,79 +525,6 @@ theorem silentMulti3Entry_eq :
     silentMulti3Entry = silentMulti3.entry getClockSlot Err.invalidAccountData :=
   funext fun _ => verifiedBody_eq _ _
 
-/-- Item 5: Silent `k = 2` `BranchHandlerNEv` (`DeclEvent.silent`, 0 CU) via `dsl_entry`. -/
-def silentBranch2 : BranchHandlerNEv 2 (Fin 3) 8 (UInt64 × UInt64 × UInt64) UInt64 UInt64 :=
-  BranchHandlerNEv.mk2 0 1
-    [(0, mkVaultSpec 3), (1, mkPoolSpec 3), (2, mkAuthSpec 3)]
-    [(0, 1)]
-    (do
-      let v ← Query.word 0 8
-      let p ← Query.word 1 8
-      let amt ← Query.arg 0
-      return (v, p, amt))
-    (fun r _slot => r.2.2 ≤ r.1)
-    (fun r _slot => checkedSub r.1 r.2.2 ERR_LOW_BAL)
-    (fun r _slot => checkedAdd r.1 r.2.2)
-    (fun _ slot n => Writes.put 8 n (Writes.put 16 slot Writes.nil))
-    (fun r slot _ => Writes.put 8 (r.2.1 + r.2.2) (Writes.put 16 slot Writes.nil))
-    (fun _ slot n => Writes.put 8 n (Writes.put 16 slot Writes.nil))
-    (fun r slot _ => Writes.put 8 r.2.1 (Writes.put 16 slot Writes.nil))
-
-def silentBranch2Entry (input : Ptr) : SolanaM Unit :=
-  dsl_entry silentBranch2 getClockSlot Err.invalidAccountData input
-
-theorem silentBranch2Entry_eq :
-    silentBranch2Entry = silentBranch2.entry getClockSlot Err.invalidAccountData :=
-  funext fun _ => verifiedBody_eq _ _
-
-/-- P1 #1 / Item #15: `Fin 7` 8-leg `DslLoop.SlotTable.allSlotsPred` pre-read freshness guard
-    composed with a `VerifiedCpiEffectHandler` via `withPreRead` and compiled via `dsl_entry`
-    with ZERO manual loop unfold hints. -/
-def legTable8 : SlotTable (Fin 7) := SlotTable.mk' 1 32 16 8
-
-def legFreshGuard8 : Query (Fin 7) (8 : UInt64).toNat Unit :=
-  legTable8.allSlotsPred (fun i => do
-    let ts ← legTable8.word i 0
-    return (ts > 0)) ERR_LOW_BAL
-
-def cpiWithPreRead8Base :
-    VerifiedCpiEffectHandler (Fin 7) 8 (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) where
-  first := 0
-  second := 1
-  specs := [(0, mkVaultSpec 7), (1, mkPoolSpec 7), (6, mkAuthSpec 7)]
-  distinct := [(0, 1)]
-  read := do
-    let v ← Query.word 0 8
-    let p ← Query.word 1 8
-    let amt ← Query.arg 0
-    return (v, p, amt)
-  compute r _slot := do
-    let v' ← checkedAdd r.1 r.2.2
-    let p' ← checkedAdd r.2.1 r.2.2
-    return (v', p')
-  fields₁ _ slot res := Writes.put 8 res.1 (Writes.put 16 slot Writes.nil)
-  fields₂ _ slot res := Writes.put 8 res.2 (Writes.put 16 slot Writes.nil)
-  effect := .splTransfer {
-    src := 2
-    mint := 3
-    dst := 4
-    tokProg := 5
-    auth := .signer 6
-    amount := fun r _ => r.2.2
-    decimals := fun _ => 6
-  }
-
-def cpiWithPreRead8 :
-    VerifiedCpiEffectHandler (Fin 7) 8 (UInt64 × UInt64 × UInt64) (UInt64 × UInt64) :=
-  cpiWithPreRead8Base.withPreRead legFreshGuard8
-
-def cpiWithPreRead8Entry (input : Ptr) : SolanaM Unit :=
-  dsl_entry cpiWithPreRead8 getClockSlot Err.invalidAccountData input
-
-theorem cpiWithPreRead8Entry_eq :
-    cpiWithPreRead8Entry = cpiWithPreRead8.entry getClockSlot Err.invalidAccountData :=
-  funext fun _ => verifiedBody_eq _ _
-
 /-! ### 8. Live `compileEntrypoint` + `compileEntrypointCertifiedStrict` 0-Heap Gate (All Shapes) -/
 
 #eval show Lean.Elab.Command.CommandElabM Unit from do
@@ -669,14 +538,11 @@ theorem cpiWithPreRead8Entry_eq :
     ``loggedEvEntry,
     ``settle3Entry,
     ``settle4Entry,
-    ``branch2Entry,
     ``cpiDeposit2Entry,
     ``closeVaultEntry,
     ``cpiWithdrawNestedEntry,
     ``pubkeyEqGenericEntry,
-    ``silentMulti3Entry,
-    ``silentBranch2Entry,
-    ``cpiWithPreRead8Entry
+    ``silentMulti3Entry
   ]
   for nm in targets do
     match LeanSVM.Compiler.compileEntrypoint env nm with

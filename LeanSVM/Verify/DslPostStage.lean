@@ -1,12 +1,11 @@
 import LeanSVM.Verify.DslMultiWrite
-import LeanSVM.Verify.DslPlanRefine
+import LeanSVM.Verify.DslGenericEntry
 import LeanSVM.Verify.Hygiene
 
 /-!
 # LeanSVM.Verify.DslPostStage
 
 Deliverable for `lean-svm#128` Blocker `#37` — Declarative DSL Post-Stage After a Prefix:
-Exact dual of `#30` (`DslPlanRefine.VerifiedTailHandler`):
 - `VerifiedPostStageN k ι len γ α β` (and 1-target alias `VerifiedPostStage ι len γ α β`):
   runs an arbitrary pre-stage `prefixStage : Query.Cursor ι → SolanaM γ` (CPIs, account
   mutations, or hand-written checks producing witness `g : γ` and intermediate state `sMid`),
