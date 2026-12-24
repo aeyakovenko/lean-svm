@@ -1,4 +1,4 @@
-import LeanSVM.Svm.DeclExt
+import LeanSVM.Program
 import LeanSVM.Svm.Checker
 import LeanSVM.Svm.CheckerPosFixtures.DeployedCounter
 import LeanSVM.Verify.CpiKeepsOwned
@@ -16,7 +16,7 @@ set_option autoImplicit false
 
 namespace LeanSVM.Svm.CheckerTxTest
 
-open LeanSVM LeanSVM.Verify LeanSVM.Verify.DslLiveness LeanSVM.Svm.Decl LeanSVM.Svm.DeclExt
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.DslLiveness LeanSVM.Svm
 open LeanSVM.Svm.CheckerPosFixtures.DeployedCounter
 
 namespace CounterProg

@@ -1,4 +1,4 @@
-import LeanSVM.Svm.DeclExt
+import LeanSVM.Program
 
 /-!
 # LeanSVM.Svm.CheckerPromiseFixtures.Impl

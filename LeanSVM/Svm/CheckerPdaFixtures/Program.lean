@@ -12,7 +12,7 @@ set_option autoImplicit false
 
 namespace LeanSVM.Svm.CheckerPdaFixtures.Program
 
-open LeanSVM LeanSVM.Verify LeanSVM.Verify.VerifiedHandler LeanSVM.Svm.DeclExt LeanSVM.Svm.CheckerPdaFixtures.Impl
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.VerifiedHandler LeanSVM.Svm.CheckerPdaFixtures.Impl
 
 def voteEntry (input : Ptr) : SolanaM Unit :=
   unroll_entry (Handler.entryPda voteRecord (fun check _ => { castVote check.bump with }) (input := input))

@@ -5,10 +5,10 @@ Parses Lean 4 `import` graphs starting from `LeanSVM/Svm/{Spec,Decl,Chain,Checke
 (and optionally a target consumer program's `Audit/` directory) and reports:
   1. Per-layer reachable module counts and exact `non-thm / code / total` LOC:
      - `Svm/Spec`    (`LeanSVM.Svm.Spec`)
-     - `Svm/Decl`    (`LeanSVM.Svm.Decl`)
+     - `Program`     (`LeanSVM.Program`)
      - `Svm/Chain`   (`LeanSVM.Svm.Chain`)
      - `Svm/Checker` (`LeanSVM.Svm.Checker`)
-     - Combined `Svm/{Spec,Decl,Chain}` audit surface
+     - Combined `Svm/{Spec,Chain}+Program` audit surface
      - Full `LeanSVM/` workspace summary
      - Optional consumer `Audit/` closure (`--audit-dir`)
   2. Top largest transitive modules pulled into each `Svm/*` layer (to guide trimming).
@@ -55,7 +55,7 @@ THM_KINDS = {"theorem", "lemma", "example"}
 
 DEFAULT_LAYERS = [
     ("Svm/Spec", ["LeanSVM.Svm.Spec"]),
-    ("Svm/Decl", ["LeanSVM.Svm.Decl"]),
+    ("Program", ["LeanSVM.Program"]),
     ("Svm/Chain", ["LeanSVM.Svm.Chain"]),
     ("Svm/Checker", ["LeanSVM.Svm.Checker"]),
 ]
@@ -428,10 +428,10 @@ def main() -> int:
         closures[label] = cl
         layer_results[label] = summarize(mods, cl)
 
-    combined_roots = ["LeanSVM.Svm.Spec", "LeanSVM.Svm.Decl", "LeanSVM.Svm.Chain"]
+    combined_roots = ["LeanSVM.Svm.Spec", "LeanSVM.Program", "LeanSVM.Svm.Chain"]
     cl_combined = reachable_closure(mods, combined_roots, prefix="LeanSVM")
-    closures["Svm/{Spec,Decl,Chain}"] = cl_combined
-    layer_results["Svm/{Spec,Decl,Chain}"] = summarize(mods, cl_combined)
+    closures["Svm/{Spec,Chain}+Program"] = cl_combined
+    layer_results["Svm/{Spec,Chain}+Program"] = summarize(mods, cl_combined)
 
     all_lsvm = {m for m in mods if m == "LeanSVM" or m.startswith("LeanSVM.")}
     layer_results["All LeanSVM/"] = summarize(mods, all_lsvm)
@@ -482,10 +482,10 @@ def main() -> int:
     print("-" * 70)
     for label in [
         "Svm/Spec",
-        "Svm/Decl",
+        "Program",
         "Svm/Chain",
         "Svm/Checker",
-        "Svm/{Spec,Decl,Chain}",
+        "Svm/{Spec,Chain}+Program",
         "All LeanSVM/",
     ]:
         st = layer_results[label]
@@ -523,7 +523,7 @@ def main() -> int:
 
     if args.top > 0:
         layer_roots = dict(DEFAULT_LAYERS)
-        for label in ("Svm/Spec", "Svm/Decl", "Svm/Chain"):
+        for label in ("Svm/Spec", "Program", "Svm/Chain"):
             cl = closures[label]
             ranked = sorted(
                 (mods[m] for m in cl),

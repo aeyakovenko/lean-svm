@@ -1,4 +1,4 @@
-import LeanSVM.Svm.DeclExt
+import LeanSVM.Program
 import LeanSVM.Verify.DslPubkeyQuery
 import LeanSVM.Verify.TransactionHandlerCreateToken
 import LeanSVM.Verify.TransactionHandlerCreateWorks

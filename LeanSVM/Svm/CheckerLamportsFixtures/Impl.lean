@@ -1,4 +1,4 @@
-import LeanSVM.Svm.Decl
+import LeanSVM.Program
 import LeanSVM.Verify.DslMultiWrite
 
 /-!

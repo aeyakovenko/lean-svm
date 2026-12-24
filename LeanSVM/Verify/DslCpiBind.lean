@@ -27,7 +27,7 @@ open LeanSVM.Verify.ConstructiveChainAuto LeanSVM.Verify.TxForward
 /-! ### 1. Bound CPI Combinator (`invokeBoundSigned`) & Target/Meta/PDA Predicates -/
 
 /-- Declarative account-meta entry `(account, isWritable, isSigner)` (definitionally equal to
-    `CpiInvokeAuto.MetaEntry`, avoiding `CpiInvokeAuto` leaks in `Svm.Decl` `Impl` signatures). -/
+    `CpiInvokeAuto.MetaEntry`, avoiding `CpiInvokeAuto` leaks in `Impl` signatures). -/
 abbrev BoundMetaEntry := AccountView × UInt8 × UInt8
 
 /-- Invoke a CPI via `invokeSigned` after checking that `program`'s 32-byte key equals `targetProg`. -/

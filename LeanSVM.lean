@@ -96,9 +96,8 @@ import LeanSVM.SBPF.SyscallCost
 import LeanSVM.SBPF.V3Machine
 import LeanSVM.Svm.Spec
 import LeanSVM.Svm.WitnessKit
-import LeanSVM.Svm.Decl
+import LeanSVM.Program
 import LeanSVM.Svm.AccountsMacro
-import LeanSVM.Svm.DeclExt
 import LeanSVM.Svm.Chain
 import LeanSVM.Svm.ChainCallee
 import LeanSVM.Svm.Checker

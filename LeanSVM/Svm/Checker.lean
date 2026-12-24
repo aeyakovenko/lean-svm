@@ -50,7 +50,7 @@ private def isCoreMod (m : Name) : Bool :=
   | s :: _ => ["Init", "Lean", "Std"].contains s
   | [] => false
 
-/-- Exact minimal statement/DSL/world modules re-exported by `LeanSVM.Svm.Decl`
+/-- Exact minimal statement/DSL/world modules behind `LeanSVM.Program`
     (counted honestly in `SvmAud` with `thmValues = false`, never `Hygiene` or proof-only
     automation modules). -/
 def svmDeclSurfaceMods : List Name :=
@@ -139,14 +139,14 @@ def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.ConstructiveChainAuto ]
 
 /-- Exact SDK modules allowed in `<Prog>.Impl.*`. `LeanSVM.Types` (zero external imports:
-    `Ptr`, `AccountView`, `Err.*`) is audited directly so `Svm.Decl` handlers using `AccountSpec`
+    `Ptr`, `AccountView`, `Err.*`) is audited directly so handlers using `AccountSpec`
     defaults and `Err.*` pass Rule 2 while counting honestly in `SvmAud`. -/
 private def svmImplMods : List Name :=
-  [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl, `LeanSVM.Svm.DeclExt, `LeanSVM.Types] ++ svmDeclSurfaceMods
+  [`LeanSVM.Svm.Spec, `LeanSVM.Program, `LeanSVM.Types] ++ svmDeclSurfaceMods
 
 /-- Exact SDK modules allowed in `<Prog>.Audit.*`. -/
 private def svmAuditedMods : List Name :=
-  [`LeanSVM.Svm.Spec, `LeanSVM.Svm.Decl, `LeanSVM.Svm.DeclExt, `LeanSVM.Svm.Chain, `LeanSVM.Types] ++
+  [`LeanSVM.Svm.Spec, `LeanSVM.Program, `LeanSVM.Svm.Chain, `LeanSVM.Types] ++
     svmDeclSurfaceMods
 
 /-- Exact SDK runtime modules reachable ONLY from deployed program (`extraAllowed`) modules, except for `callRecord`
@@ -171,7 +171,7 @@ private def svmProgramRuntimeMods : List Name :=
     `walkReach`) so referencing `ChainRefines` walks into `ChainExecSpec`, `RawOutcome`,
     `serializeTxWithRodata`, and `overlayRodata` and counts them honestly in `SvmAud`. -/
 private def svmOpaqueBoundaryMods : List Name :=
-  [`LeanSVM.Svm.Decl, `LeanSVM.Svm.DeclExt] ++ svmDeclSurfaceMods
+  [`LeanSVM.Program] ++ svmDeclSurfaceMods
 
 private def isSvmAuditedMod (m : Name) : Bool :=
   svmAuditedMods.contains m

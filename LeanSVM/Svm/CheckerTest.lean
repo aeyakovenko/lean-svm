@@ -1,5 +1,6 @@
 import LeanSVM.Svm.Spec
-import LeanSVM.Svm.Decl
+import LeanSVM.Program
+import LeanSVM.Svm.WitnessKit
 import LeanSVM.Svm.Chain
 import LeanSVM.Svm.Checker
 import LeanSVM.Svm.CheckerNegFixtures
@@ -222,26 +223,26 @@ def Audit.NoopPreserves (W : World) (p : Key) (db post : Db) : Prop :=
   Reach W p Impl.noopStep db post → (db p).owner = p → (post p).owner = p
 
 def Audit.NoopPreservesNV : Prop :=
-  LeanSVM.Svm.Decl.Witnessed
+  LeanSVM.Svm.Witnessed
     (fun x : World × Key × Db × Db => Reach x.1 x.2.1 Impl.noopStep x.2.2.1 x.2.2.2)
     (fun x => (x.2.2.1 x.2.1).owner = x.2.1 → (x.2.2.2 x.2.1).owner = x.2.1)
     (fun x => x.2.1 ≠ 0)
 
 def Audit.DeclSurfaceOk : Prop :=
-  ∀ s : LeanSVM.Svm.Decl.AccountSpec Unit, s.minSize = s.minSize
+  ∀ s : LeanSVM.Verify.VerifiedHandler.AccountSpec Unit, s.minSize = s.minSize
 
 def Audit.DeclSurfaceOkNV : Prop :=
-  ∃ s : LeanSVM.Svm.Decl.AccountSpec Unit, s.minSize = 0
+  ∃ s : LeanSVM.Verify.VerifiedHandler.AccountSpec Unit, s.minSize = 0
 
 def Audit.PosStep : Prop := ∀ n : Nat, 1 ≤ n → 0 < n
 
 def Audit.PosStepNV : Prop :=
-  LeanSVM.Svm.Decl.Witnessed (fun n : Nat => 1 ≤ n) (fun n => 0 < n) (fun n => n = 1)
+  LeanSVM.Svm.Witnessed (fun n : Nat => 1 ≤ n) (fun n => 0 < n) (fun n => n = 1)
 
 def Audit.SumPos (a b : Nat) : Prop := 1 ≤ a → 1 ≤ b → 0 < a + b
 
 def Audit.SumPosNV : Prop :=
-  LeanSVM.Svm.Decl.Witnessed
+  LeanSVM.Svm.Witnessed
     (fun p : Nat × Nat => 1 ≤ p.1 ∧ 1 ≤ p.2)
     (fun p => 0 < p.1 + p.2)
     (fun p => p.1 = 1 ∧ p.2 = 1)
@@ -255,7 +256,7 @@ def Audit.AllPromises : Prop :=
 theorem Proofs.noop_preserves (W : World) (p : Key) (db post : Db) :
     Audit.NoopPreserves W p db post := by
   intro hR hOwn0
-  exact LeanSVM.Svm.Decl.Reach.preserves_inv
+  exact LeanSVM.Svm.Reach.preserves_inv
     (Inv := fun d => (d p).owner = p)
     (fun _ d d' _ hOk hInv => by
       simp only [Impl.noopStep] at hOk
@@ -278,16 +279,16 @@ theorem Proofs.noop_preserves_nv : Audit.NoopPreservesNV := by
     exact ⟨fun _ => ⟨rfl, rfl⟩, fun hNe => absurd rfl hNe⟩⟩
   let p : Key := keyOf 1
   let db : Db := fun _ => ⟨p, 0, ByteArray.empty⟩
-  exact LeanSVM.Svm.Decl.Witnessed.of_promise
+  exact LeanSVM.Svm.Witnessed.of_promise
     (fun x hR => Proofs.noop_preserves x.1 x.2.1 x.2.2.1 x.2.2.2 hR)
     (W, p, db, db) (Reach.refl db) (by decide)
 
 theorem Proofs.audit_complete : Audit.AllPromises :=
   ⟨Proofs.noop_preserves, Proofs.noop_preserves_nv, fun _ => rfl, ⟨{}, rfl⟩,
     fun _ h => h,
-    LeanSVM.Svm.Decl.Witnessed.of_promise (fun _ h => h) 1 (Nat.le_refl 1) rfl,
+    LeanSVM.Svm.Witnessed.of_promise (fun _ h => h) 1 (Nat.le_refl 1) rfl,
     fun _ _ ha _ => Nat.lt_of_lt_of_le ha (Nat.le_add_right _ _),
-    LeanSVM.Svm.Decl.Witnessed.of_promise
+    LeanSVM.Svm.Witnessed.of_promise
       (fun _ h => Nat.lt_of_lt_of_le h.1 (Nat.le_add_right _ _))
       (1, 1) ⟨Nat.le_refl 1, Nat.le_refl 1⟩ ⟨rfl, rfl⟩⟩
 
@@ -300,25 +301,25 @@ def Impl.kOwner : LeanSVM.Verify.Pubkey := ⟨2, 0, 0, 0⟩
 def Impl.kVault : LeanSVM.Verify.Pubkey := ⟨3, 0, 0, 0⟩
 
 def Impl.splBuf (amt : UInt64) : ByteArray :=
-  LeanSVM.Svm.Decl.patchFieldList 165
-    [(0, LeanSVM.Svm.Decl.pubkeyToBytes Impl.kMint),
-     (32, LeanSVM.Svm.Decl.pubkeyToBytes Impl.kOwner),
-     (64, LeanSVM.Svm.Decl.u64ToLeBytes amt),
+  LeanSVM.Svm.WitnessKit.patchFieldList 165
+    [(0, LeanSVM.Svm.WitnessKit.pubkeyToBytes Impl.kMint),
+     (32, LeanSVM.Svm.WitnessKit.pubkeyToBytes Impl.kOwner),
+     (64, LeanSVM.Svm.WitnessKit.u64ToLeBytes amt),
      (108, [1])]
 
 def Impl.portfolioZero : ByteArray :=
-  LeanSVM.Svm.Decl.mkZeroBytes 976
+  LeanSVM.Svm.WitnessKit.mkZeroBytes 976
 
 def Impl.portfolioPatched : ByteArray :=
-  LeanSVM.Svm.Decl.patchFieldList 976
-    [(0, LeanSVM.Svm.Decl.u64ToLeBytes 0x1122334455667788),
-     (968, LeanSVM.Svm.Decl.u64ToLeBytes 999)]
+  LeanSVM.Svm.WitnessKit.patchFieldList 976
+    [(0, LeanSVM.Svm.WitnessKit.u64ToLeBytes 0x1122334455667788),
+     (968, LeanSVM.Svm.WitnessKit.u64ToLeBytes 999)]
 
 def Impl.vaultAcct (amt : UInt64) : LeanSVM.Verify.ChainAcct :=
   ⟨Impl.kVault, LeanSVM.Verify.splTokenProgId, 2039280, Impl.splBuf amt, false⟩
 
 def Impl.sampleChain (amt : UInt64) : LeanSVM.Verify.Chain :=
-  LeanSVM.Svm.Decl.mkChain [(Impl.kVault, Impl.vaultAcct amt)] 42
+  LeanSVM.Svm.WitnessKit.mkChain [(Impl.kVault, Impl.vaultAcct amt)] 42
 
 def Audit.VaultBufWellFormed (amt : UInt64) : Prop :=
   (Impl.splBuf amt).size = 165 ∧
@@ -380,7 +381,7 @@ end GoodWitnessKitProg
 private theorem witnessKit_step_helpers_ok :
     LeanSVM.Verify.HandlerContract.Contract.succeeded (.ok () LeanSVM.SvmState.empty) = true ∧
     LeanSVM.Verify.HandlerContract.Contract.succeeded (.err 1 LeanSVM.SvmState.empty) = false :=
-  ⟨LeanSVM.Svm.Decl.succeeded_of_run rfl, LeanSVM.Svm.Decl.failed_of_run rfl⟩
+  ⟨LeanSVM.Svm.WitnessKit.succeeded_of_run rfl, LeanSVM.Svm.WitnessKit.failed_of_run rfl⟩
 
 namespace GoodProgImplProg
 
@@ -904,16 +905,16 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
   -- (i) Exact SDK import allowlist (rejects wildcard descendants)
   let p := `DemoProg
   unless isAllowedImport p "Impl" `LeanSVM.Svm.Spec &&
-         isAllowedImport p "Impl" `LeanSVM.Svm.Decl &&
+         isAllowedImport p "Impl" `LeanSVM.Program &&
          !isAllowedImport p "Impl" `LeanSVM.Svm.Chain &&
-         !isAllowedImport p "Impl" `LeanSVM.Svm.Decl.Evil &&
+         !isAllowedImport p "Impl" `LeanSVM.Program.Evil &&
          !isAllowedImport p "Impl" `LeanSVM.Svm.Spec.Evil &&
          !isAllowedImport p "Impl" `LeanSVM.Svm.Checker &&
          isAllowedImport p "Audit" `LeanSVM.Svm.Spec &&
-         isAllowedImport p "Audit" `LeanSVM.Svm.Decl &&
+         isAllowedImport p "Audit" `LeanSVM.Program &&
          isAllowedImport p "Audit" `LeanSVM.Svm.Chain &&
          !isAllowedImport p "Audit" `LeanSVM.Svm.Chain.Evil &&
-         !isAllowedImport p "Audit" `LeanSVM.Svm.Decl.Evil &&
+         !isAllowedImport p "Audit" `LeanSVM.Program.Evil &&
          !isAllowedImport p "Audit" `LeanSVM.Svm.Checker &&
          !isAllowedImport p "Audit" `LeanSVM.Verify.Hygiene do
     throwError "Exact SDK allowlist test FAILED"
@@ -1117,7 +1118,7 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
     [`LeanSVM.Svm.Checker.Sub]
   assertAuditErr "forbidden CPI extraAllowed" goodPfx "extra allowed module"
     [`LeanSVM.CPI]
-  -- (r) Positive `Witnessed` + `Witnessed.of_promise` + `Reach.preserves_inv` + `Svm.Decl` surface
+  -- (r) Positive `Witnessed` + `Witnessed.of_promise` + `Reach.preserves_inv` + `LeanSVM.Program` surface
   let repWit ← collectAuditReport `LeanSVM.Svm.CheckerTest.GoodWitnessedProg true
   unless repWit.errors.isEmpty && repWit.deadImpl.isEmpty && repWit.deadProofs.isEmpty &&
          repWit.svmAudLoc > 0 && repWit.numPromises == 4 && repWit.numWitnesses == 4 do
@@ -1159,9 +1160,9 @@ private def assertAuditErr (label : String) (pfx : Name) (needle : String)
   unless repWk.errors.isEmpty && repWk.deadImpl.isEmpty && repWk.deadProofs.isEmpty &&
          repWk.svmAudLoc > 0 && repWk.numPromises == 1 && repWk.numWitnesses == 1 do
     throwError s!"Positive GoodWitnessKitProg FAILED: {repWk.errors} / {repWk.summary}"
-  let patched16 := LeanSVM.Svm.Decl.patchU16 (LeanSVM.Svm.Decl.mkZeroBytes 16) 2 0x1234
-  let patched32 := LeanSVM.Svm.Decl.patchU32 patched16 4 0xdeadbeef
-  let patched8 := LeanSVM.Svm.Decl.patchU8 patched32 0 0x7f
+  let patched16 := LeanSVM.Svm.WitnessKit.patchU16 (LeanSVM.Svm.WitnessKit.mkZeroBytes 16) 2 0x1234
+  let patched32 := LeanSVM.Svm.WitnessKit.patchU32 patched16 4 0xdeadbeef
+  let patched8 := LeanSVM.Svm.WitnessKit.patchU8 patched32 0 0x7f
   unless patched8.size == 16 &&
          LeanSVM.Verify.byteArrayRead patched8 0 == 0x7f &&
          LeanSVM.Verify.byteArrayRead patched8 2 == 0x34 &&
@@ -1270,7 +1271,7 @@ namespace ImplVocabLeakProg
 def Impl.noopStep (_ : Ix) (db : Db) : Except Nat Db := .ok db
 
 /-- A declared handler is not counted as vocabulary of the promises. -/
-def Impl.dslHandler : LeanSVM.Svm.Decl.VerifiedHandlerN 1 (Fin 1) 8 UInt64 UInt64 :=
+def Impl.dslHandler : LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN 1 (Fin 1) 8 UInt64 UInt64 :=
   { targets := fun _ => 0
     specs := []
     read := pure 0
@@ -1279,7 +1280,7 @@ def Impl.dslHandler : LeanSVM.Svm.Decl.VerifiedHandlerN 1 (Fin 1) 8 UInt64 UInt6
     event := fun _ _ _ => ⟨0, 0, 0, 0, 0⟩ }
 
 /-- The same behind an `abbrev` of the user. -/
-abbrev Impl.CustomHandlerAlias (ι : Type) := LeanSVM.Svm.Decl.VerifiedHandlerN 1 ι 8 UInt64 UInt64
+abbrev Impl.CustomHandlerAlias (ι : Type) := LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN 1 ι 8 UInt64 UInt64
 
 def Impl.dslAliasHandler : Impl.CustomHandlerAlias (Fin 1) := Impl.dslHandler
 
@@ -1303,7 +1304,7 @@ def Audit.NoopOk (W : World) (p : Key) (db post : Db) : Prop :=
   Reach W p Impl.noopStep db post → (db p).owner = p → (post p).owner = p
 
 def Audit.NoopOkNV : Prop :=
-  LeanSVM.Svm.Decl.Witnessed
+  LeanSVM.Svm.Witnessed
     (fun x : World × Key × Db × Db => Reach x.1 x.2.1 Impl.noopStep x.2.2.1 x.2.2.2)
     (fun x => (x.2.2.1 x.2.1).owner = x.2.1 → (x.2.2.2 x.2.1).owner = x.2.1)
     (fun x => x.2.2.1 = x.2.2.2)
@@ -1312,7 +1313,7 @@ def Audit.DslHandlersRef (x : Nat) : Prop :=
   1 ≤ x → Impl.dslHandler.targets 0 = 0 ∧ Impl.dslAliasHandler.targets 0 = 0
 
 def Audit.DslHandlersRefNV : Prop :=
-  LeanSVM.Svm.Decl.Witnessed (fun x : Nat => 1 ≤ x)
+  LeanSVM.Svm.Witnessed (fun x : Nat => 1 ≤ x)
     (fun _ => Impl.dslHandler.targets 0 = 0 ∧ Impl.dslAliasHandler.targets 0 = 0)
     (fun x => x = 1)
 
@@ -1320,13 +1321,13 @@ def Audit.BadExceptRef (x : Nat) : Prop :=
   1 ≤ x → Impl.badExceptErr x = .ok 0
 
 def Audit.BadExceptRefNV : Prop :=
-  LeanSVM.Svm.Decl.Witnessed (fun x : Nat => 1 ≤ x)
+  LeanSVM.Svm.Witnessed (fun x : Nat => 1 ≤ x)
     (fun x => Impl.badExceptErr x = .ok 0) (fun x => x = 1)
 
 def Audit.LeakedPos (x : Nat) : Prop := 1 ≤ x → 0 < Impl.leakedTrans x
 
 def Audit.LeakedPosNV : Prop :=
-  LeanSVM.Svm.Decl.Witnessed (fun x : Nat => 1 ≤ x) (fun x => 0 < Impl.leakedTrans x) (fun x => x = 1)
+  LeanSVM.Svm.Witnessed (fun x : Nat => 1 ≤ x) (fun x => 0 < Impl.leakedTrans x) (fun x => x = 1)
 
 def Audit.AllPromises : Prop :=
   (∀ W p db post, Audit.NoopOk W p db post) ∧ Audit.NoopOkNV ∧
@@ -1336,7 +1337,7 @@ def Audit.AllPromises : Prop :=
 
 theorem Proofs.noop_ok (W : World) (p : Key) (db post : Db) : Audit.NoopOk W p db post := by
   intro hR hOwn0
-  exact LeanSVM.Svm.Decl.Reach.preserves_inv (Inv := fun d => (d p).owner = p)
+  exact LeanSVM.Svm.Reach.preserves_inv (Inv := fun d => (d p).owner = p)
     (fun _ d d' _ hOk hInv => by
       simp only [Impl.noopStep] at hOk
       injection hOk with hEq
@@ -1358,18 +1359,18 @@ theorem Proofs.noop_ok_nv : Audit.NoopOkNV := by
     exact ⟨fun _ => ⟨rfl, rfl⟩, fun hNe => absurd rfl hNe⟩⟩
   let p : Key := keyOf 1
   let db : Db := fun _ => ⟨p, 0, ByteArray.empty⟩
-  exact LeanSVM.Svm.Decl.Witnessed.of_promise
+  exact LeanSVM.Svm.Witnessed.of_promise
     (fun x hR => Proofs.noop_ok x.1 x.2.1 x.2.2.1 x.2.2.2 hR)
     (W, p, db, db) (Reach.refl db) rfl
 
 theorem Proofs.audit_complete : Audit.AllPromises :=
   ⟨Proofs.noop_ok, Proofs.noop_ok_nv,
     fun _ _ => ⟨rfl, rfl⟩,
-    LeanSVM.Svm.Decl.Witnessed.of_promise (fun _ _ => ⟨rfl, rfl⟩) 1 (Nat.le_refl 1) rfl,
+    LeanSVM.Svm.Witnessed.of_promise (fun _ _ => ⟨rfl, rfl⟩) 1 (Nat.le_refl 1) rfl,
     fun _ _ => rfl,
-    LeanSVM.Svm.Decl.Witnessed.of_promise (fun _ _ => rfl) 1 (Nat.le_refl 1) rfl,
+    LeanSVM.Svm.Witnessed.of_promise (fun _ _ => rfl) 1 (Nat.le_refl 1) rfl,
     fun _ _ => Nat.zero_lt_succ _,
-    LeanSVM.Svm.Decl.Witnessed.of_promise (fun _ _ => Nat.zero_lt_succ _) 1 (Nat.le_refl 1) rfl⟩
+    LeanSVM.Svm.Witnessed.of_promise (fun _ _ => Nat.zero_lt_succ _) 1 (Nat.le_refl 1) rfl⟩
 
 end ImplVocabLeakProg
 
@@ -1466,7 +1467,7 @@ def Audit.OwnerKept (W : World) (p : Key) (db post : Db) : Prop :=
   Reach W p Impl.step db post → Impl.ownerOk p db = .ok db → Impl.ownerOk p post = .ok post
 
 def Audit.OwnerKeptNV : Prop :=
-  LeanSVM.Svm.Decl.Witnessed
+  LeanSVM.Svm.Witnessed
     (fun x : World × Key × Db × Db =>
       Reach x.1 x.2.1 Impl.step x.2.2.1 x.2.2.2 ∧
       Impl.ownerOk x.2.1 x.2.2.1 = .ok x.2.2.1)
@@ -1477,7 +1478,7 @@ def Audit.MarkedOk (ix : Ix) (db : Db) : Prop :=
   (db 0).owner = 0 → ∃ post, Impl.markedHandler ix db = .ok post
 
 def Audit.MarkedOkNV : Prop :=
-  LeanSVM.Svm.Decl.Witnessed
+  LeanSVM.Svm.Witnessed
     (fun x : Ix × Db => (x.2 0).owner = 0)
     (fun x => ∃ post, Impl.markedHandler x.1 x.2 = .ok post)
     (fun x => x.1.slot = 0)
@@ -1497,7 +1498,7 @@ theorem Proofs.owner_kept (W : World) (p : Key) (db post : Db) :
     Audit.OwnerKept W p db post := by
   intro hR hOwn0
   have hInv0 : (db p).owner = p := (Proofs.ownerOk_iff p db).mp hOwn0
-  have hInv1 : (post p).owner = p := LeanSVM.Svm.Decl.Reach.preserves_inv
+  have hInv1 : (post p).owner = p := LeanSVM.Svm.Reach.preserves_inv
     (Inv := fun d => (d p).owner = p)
     (fun _ d d' _ hOk hInv => by
       simp only [Impl.step] at hOk
@@ -1521,7 +1522,7 @@ theorem Proofs.owner_kept_nv : Audit.OwnerKeptNV := by
     exact ⟨fun _ => ⟨rfl, rfl⟩, fun hNe => absurd rfl hNe⟩⟩
   let p : Key := keyOf 1
   let db : Db := fun _ => ⟨p, 0, ByteArray.empty⟩
-  exact LeanSVM.Svm.Decl.Witnessed.of_promise
+  exact LeanSVM.Svm.Witnessed.of_promise
     (fun x hPre => Proofs.owner_kept x.1 x.2.1 x.2.2.1 x.2.2.2 hPre.1 hPre.2)
     (W, p, db, db) ⟨Reach.refl db, (Proofs.ownerOk_iff p db).mpr rfl⟩ rfl
 
@@ -1532,7 +1533,7 @@ theorem Proofs.marked_ok (ix : Ix) (db : Db) : Audit.MarkedOk ix db := by
 theorem Proofs.marked_ok_nv : Audit.MarkedOkNV := by
   let ix : Ix := ⟨0, #[], #[], #[], ByteArray.empty, 0⟩
   let db : Db := fun _ => ⟨0, 0, ByteArray.empty⟩
-  exact LeanSVM.Svm.Decl.Witnessed.of_promise
+  exact LeanSVM.Svm.Witnessed.of_promise
     (fun x hPre => Proofs.marked_ok x.1 x.2 hPre)
     (ix, db) rfl rfl
 
@@ -1554,7 +1555,7 @@ def Audit.CheatOk (W : World) (p : Key) (ix : Ix) (db post : Db) : Prop :=
     (db p).owner = p → (post p).owner = p
 
 def Audit.CheatOkNV : Prop :=
-  LeanSVM.Svm.Decl.Witnessed
+  LeanSVM.Svm.Witnessed
     (fun x : World × Key × Ix × Db × Db =>
       Reach x.1 x.2.1 Impl.cheatStep x.2.2.2.1 x.2.2.2.2 ∧
       Impl.cheatStep x.2.2.1 x.2.2.2.1 = .ok x.2.2.2.1 ∧
@@ -1568,7 +1569,7 @@ def Audit.AllPromises : Prop :=
 theorem Proofs.cheat_ok (W : World) (p : Key) (ix : Ix) (db post : Db) :
     Audit.CheatOk W p ix db post := by
   intro hR _ hInv0
-  exact LeanSVM.Svm.Decl.Reach.preserves_inv
+  exact LeanSVM.Svm.Reach.preserves_inv
     (Inv := fun d => (d p).owner = p)
     (fun _ d d' _ hOk hInv => by
       simp only [Impl.cheatStep] at hOk
@@ -1594,7 +1595,7 @@ theorem Proofs.cheat_ok_nv : Audit.CheatOkNV := by
   let p : Key := keyOf 1
   let ix : Ix := ⟨p, #[p], #[true], #[true], ByteArray.empty, 0⟩
   let db : Db := fun _ => ⟨p, 0, ByteArray.empty⟩
-  exact LeanSVM.Svm.Decl.Witnessed.of_promise
+  exact LeanSVM.Svm.Witnessed.of_promise
     (fun x hPre => Proofs.cheat_ok x.1 x.2.1 x.2.2.1 x.2.2.2.1 x.2.2.2.2 hPre.1 hPre.2.1 hPre.2.2)
     (W, p, ix, db, db) ⟨Reach.refl db, rfl, rfl⟩ rfl
 

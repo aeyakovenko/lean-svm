@@ -1,4 +1,4 @@
-import LeanSVM.Svm.DeclExt
+import LeanSVM.Program
 
 /-!
 # LeanSVM.Svm.CheckerPdaFixtures.Impl
@@ -13,7 +13,7 @@ set_option autoImplicit false
 namespace LeanSVM.Svm.CheckerPdaFixtures.Impl
 
 open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
-open LeanSVM.Svm.DeclExt LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.DslMultiWrite
+open LeanSVM.Verify.DslPdaExt LeanSVM.Verify.DslBoundCpiExt LeanSVM.Verify.DslMultiWrite
 
 /-- The one vote record (account 1) of a proposal (account 0) and a voter (account 2). -/
 def voteRecord : PdaCheck (Fin 3) where

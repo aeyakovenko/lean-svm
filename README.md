@@ -108,7 +108,7 @@ Lean 4 Monomorphic LCNF (`Lean.Compiler.LCNF.monoExt`)
 - [`LeanSVM/CPI.lean`](LeanSVM/CPI.lean) — Zero-heap stack-allocated `sol_invoke_signed_c` CPIs for **SPL Token**, **SPL Token-2022** (`TransferChecked`, `MintTo`, `Burn`, `InitializeAccount3`), PDA signing, and `SystemProgram` (`Transfer`, PDA-signed `Allocate`, PDA-signed `Assign`), plus formally verified canonical program-ID pinning (`checkSystemProg`, `checkTokenProg`, `checkTokenOr2022Prog`) and dirty-memory zero-initialization (`zeroWords`, `zeroWords_exact`)
 - [`LeanSVM/Verify/`](LeanSVM/Verify.lean) — Reusable pure-kernel formal verification library (`Memory`, `Pure`, `Specs` with `Std.Do`/`mvcgen` `@[spec]` Hoare triples, `Footprint` with `WritesWithin`/`ReadsWithin` non-interference & bounded loops, `Layout` with `ValidSerializedInput`/`parse1..8_valid` & `FieldSpan` `decide` disjointness, `Cpi` with enforced Agave ownership/caller-frame isolation + `defaultCpiHandler` safety/liveness specs incl. `TransferChecked` & `InitializeAccount3` + satisfiable `PdaListDistinct`/`PdaTargetSeedUnique`/`IsOffCurvePda` + pigeonhole refutation `not_global_pda_injective`, and `World` with unforgeable Account-Database `Chain`/`serializeTx`/`commitTx`/`ChainTrace` + `VaultLedgerTrace` CPI bridge)
 - [`LeanSVM/Svm/AccountsMacro.lean`](LeanSVM/Svm/AccountsMacro.lean) — Declarative `accounts` command
-  (`import LeanSVM.Svm.AccountsMacro` or `LeanSVM.Svm.DeclExt`) generating `count : Nat` and `@[reducible]`
+  (`import LeanSVM.Program`) generating `count : Nat` and `@[reducible]`
   `Fin n` account-index constants that compile byte-for-byte identically to numeric indices in `dsl_entry` handlers:
 
   ```lean
@@ -201,7 +201,7 @@ The runtime semantics model and loader rule are validated by the repository's di
 
 | Known Divergence | Model Behavior vs. Mainnet Agave / sBPF v3 | Direction & Mitigation |
 |---|---|---|
-| **Out-of-bounds raw account/slot reads (`percolator-lean#235`)** | `rawLoadU64` ([`LeanSVM/Runtime.lean`](LeanSVM/Runtime.lean)) reads total memory (where unmapped / past-`data_len` account bytes are zero-padded via `slotByte`), whereas mainnet Agave (SIMD-0460) faults on out-of-bounds / unmapped memory accesses. | **"Model allows more"** on unguarded raw loads. Mitigated in verified handlers by proving read bounds via `Query.Update2.Bounded` ([`QueryMultiUpdate.lean`](LeanSVM/Verify/QueryMultiUpdate.lean)), and `Query.CpiUpdate2.Bounded` ([`QueryCpiUpdate.lean`](LeanSVM/Verify/QueryCpiUpdate.lean), covering `u.read` only — reads inside `after` lie outside `Bounded`; see negative contrast `unguarded_not_bounded` in [`QueryCpiUpdateWitness.lean`](LeanSVM/Verify/QueryCpiUpdateWitness.lean)). |
+| **Out-of-bounds raw account/slot reads (`percolator-lean#235`)** | `rawLoadU64` ([`LeanSVM/Runtime.lean`](LeanSVM/Runtime.lean)) reads total memory (where unmapped / past-`data_len` account bytes are zero-padded via `slotByte`), whereas mainnet Agave (SIMD-0460) faults on out-of-bounds / unmapped memory accesses. | **"Model allows more"** on unguarded raw loads. Mitigated in verified handlers by proving read bounds: `(h now).toUpdateN.Bounded` ([`DslMultiWrite.lean`](LeanSVM/Verify/DslMultiWrite.lean), by `dsl_bounded`). It covers the declared `read`; reads inside `after` lie outside it. `Handler.behind_ignored` ([`HandlerReads.lean`](LeanSVM/Verify/HandlerReads.lean)) then says that bytes behind the data change nothing, and `careless_not_bounded` in [`HandlerReadsTest.lean`](LeanSVM/Verify/HandlerReadsTest.lean) shows a handler without the bound. |
 | **Hand-written SPL Token / Token-2022 CPI models (`#109`)** | `defaultCpiHandler` ([`Runtime.lean`](LeanSVM/Runtime.lean)) and `token2022CpiHandler` ([`Token2022Cpi.lean`](LeanSVM/Verify/Token2022Cpi.lean)) are hand-written Lean specifications rather than proofs derived from the deployed mainnet SPL bytecode; Token-2022 extensions (`TransferFee`, `TransferHook`, confidential transfers) and SPL multisig are not modeled. | Covered by differential LiteSVM tests (`Examples/Amm`, `Lending`, `DutchAuction`, `BondingCurve`); handlers pin canonical program IDs (`checkTokenProg` / `checkTokenOr2022Prog`) and validate account owner/size/mint/state explicitly. |
 
 ---
@@ -278,8 +278,8 @@ passed twice counts twice.
 
 ## Promises About Any Sequence of Transactions
 
-State them with `Transactions gov c c' history` (`LeanSVM/Verify/Transaction.lean`, exported by
-`LeanSVM.Svm.DeclExt`), where `gov` is a `Deployment`: the program, and who can sign. A transaction holds several
+State them with `Transactions gov c c' history` (`LeanSVM/Verify/Transaction.lean`, with
+`import LeanSVM.Program`), where `gov` is a `Deployment`: the program, and who can sign. A transaction holds several
 instructions, succeeds or fails as a whole, and removes accounts with 0 lamports only at its end. The older
 relations (`ChainTrace`, `DslChainReach` and others) take one instruction per transaction: do not use them for
 new promises.

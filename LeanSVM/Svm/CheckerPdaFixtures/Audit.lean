@@ -16,7 +16,7 @@ set_option autoImplicit false
 
 namespace LeanSVM.Svm.CheckerPdaFixtures.Audit
 
-open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerContract LeanSVM.Svm.DeclExt
+open LeanSVM LeanSVM.Verify LeanSVM.Verify.HandlerContract
 open LeanSVM.Svm.CheckerPdaFixtures LeanSVM.Svm.CheckerPdaFixtures.Impl
 
 /-- What the canonical check gives, the one of `voteEntry`. The hot path has its own promise, `HotPathSameRecord`.

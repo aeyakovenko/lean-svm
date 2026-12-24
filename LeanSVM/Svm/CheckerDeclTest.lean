@@ -1,5 +1,4 @@
-import LeanSVM.Svm.Decl
-import LeanSVM.Svm.DeclExt
+import LeanSVM.Program
 import LeanSVM.Svm.Checker
 
 /-!
@@ -7,11 +6,11 @@ import LeanSVM.Svm.Checker
 
 Focused regression test for `lean-svm#133` and `lean-svm#130`:
 1. Positive `DeclProg`: an `Impl`/`Audit`/`Proofs` program written purely through
-   `import LeanSVM.Svm.Decl` using `AccountSpec` (with default `Err.*` fields from
+   `import LeanSVM.Program` using `AccountSpec` (with default `Err.*` fields from
    `LeanSVM.Types`), `VerifiedHandlerN`, `Query`, `DslArith`, `DslLiveness`, and `Witnessed`
-   passes `collectAuditReport` Rule 1-5 with 0 errors and counts `LeanSVM.Types` / `Svm.Decl`
+   passes `collectAuditReport` Rule 1-5 with 0 errors and counts `LeanSVM.Types` / `LeanSVM.Program`
    surface honestly in `SvmAud`.
-2. Negative `BadForbiddenConstProg`: an `Impl` reaching a forbidden non-`Decl` constant
+2. Negative `BadForbiddenConstProg`: an `Impl` reaching a forbidden constant
    (`LeanSVM.CPI.TOKEN_2022_W0`) is still rejected by Rule 2 (`REACH RULE`), and
    `isAllowedImport` rejects forbidden `Verify`/`CPI`/`Runtime`/`Checker` imports.
 -/
@@ -20,9 +19,10 @@ set_option autoImplicit false
 
 namespace LeanSVM.Svm.CheckerDeclTest
 
-open LeanSVM LeanSVM.Verify LeanSVM.Svm.Decl
+open LeanSVM LeanSVM.Verify LeanSVM.Svm LeanSVM.Verify.VerifiedHandler LeanSVM.Verify.DslMultiWrite
+open LeanSVM.Verify.DslArith LeanSVM.Verify.DslIxSysvar LeanSVM.Verify.DslLiveness
 
-/-! ### 1. Positive `DeclProg` written purely through `LeanSVM.Svm.Decl` -/
+/-! ### 1. Positive `DeclProg` written purely through `LeanSVM.Program` -/
 
 namespace DeclProg
 
@@ -144,9 +144,9 @@ end Proofs
 
 end BadForbiddenConstProg
 
-/-! ### 2c. Positive `DeclExtPrimProg` exercising `DeclExt` `#146` (`DslArithU128`) -/
+/-! ### 2c. Positive `PrimProg` exercising `#146` (`DslArithU128`) -/
 
-namespace DeclExtPrimProg
+namespace PrimProg
 
 namespace Impl
 
@@ -164,8 +164,8 @@ def primHandler : VerifiedHandlerN 1 (Fin 2) 24 (UInt64 × UInt64 × UInt32) UIn
     let q ← Query.Scalar.divU128 hi lo 100 true
     let s1 ← Query.Scalar.scaleE6 q r.2.2 false
     let s2 ← Query.Scalar.scaleU128ToE6 hi lo r.2.2 true
-    let sat ← LeanSVM.Svm.DeclExt.mulDiv64Sat s1 r.2.1 1000
-    let satCeil ← LeanSVM.Svm.DeclExt.mulDiv64CeilSat s2 r.2.1 1000
+    let sat ← LeanSVM.Verify.DslArithU128.mulDiv64Sat s1 r.2.1 1000
+    let satCeil ← LeanSVM.Verify.DslArithU128.mulDiv64CeilSat s2 r.2.1 1000
     pure (sat + satCeil)
   fields _ _ _ res := Writes.put 40 res Writes.nil
   event _ _ res := ⟨1, res, 0, 0, 0⟩
@@ -192,9 +192,9 @@ theorem audit_complete : Audit.AllPromises :=
 
 end Proofs
 
-end DeclExtPrimProg
+end PrimProg
 
-/-! ### 2d. Positive `IxKeyProg` reading an account key of the running instruction through `DeclExt` -/
+/-! ### 2d. Positive `IxKeyProg` reading an account key of the running instruction -/
 
 namespace IxKeyProg
 
@@ -207,7 +207,7 @@ def keyHandler : VerifiedHandlerN 1 (Fin 2) 0 UInt64 UInt64 where
   read := do
     requireIxSysvar 1 Err.invalidAccountData
     let entry ← queryIxSysvarCurrentEntry 1 Err.invalidAccountData
-    let key ← LeanSVM.Svm.DeclExt.queryIxSysvarAccountKey (l := 0) 1 entry.2 0 Err.invalidAccountData
+    let key ← queryIxSysvarAccountKey (l := 0) 1 entry.2 0 Err.invalidAccountData
     return key.w0
   compute w _slot := pure w
   fields _ _ _ w := Writes.put 0 w Writes.nil
@@ -242,19 +242,19 @@ end IxKeyProg
 open Lean Elab Command in
 #eval show CommandElabM Unit from do
   let hasSubstr (s sub : String) : Bool := (s.splitOn sub).length > 1
-  -- (a) Positive `DeclProg` via `LeanSVM.Svm.Decl` passes all 5 rules with 0 errors
+  -- (a) Positive `DeclProg` via `LeanSVM.Program` passes all 5 rules with 0 errors
   let rep ← LeanSVM.Svm.Checker.collectAuditReport
     `LeanSVM.Svm.CheckerDeclTest.DeclProg true
   unless rep.errors.isEmpty && rep.deadImpl.isEmpty && rep.deadProofs.isEmpty &&
          rep.svmAudLoc > 0 && rep.numPromises == 2 && rep.numWitnesses == 2 do
     throwError s!"DeclProg FAILED: errs={rep.errors} deadImpl={rep.deadImpl} summary={rep.summary}"
-  -- (a1b) Positive `DeclExtPrimProg` exercising `DeclExt` `#146` (`DslArithU128`)
+  -- (a1b) Positive `PrimProg` exercising `#146` (`DslArithU128`)
   let repPrim ← LeanSVM.Svm.Checker.collectAuditReport
-    `LeanSVM.Svm.CheckerDeclTest.DeclExtPrimProg true [] true
+    `LeanSVM.Svm.CheckerDeclTest.PrimProg true [] true
   unless repPrim.errors.isEmpty && repPrim.deadImpl.isEmpty && repPrim.deadProofs.isEmpty &&
          repPrim.svmAudLoc > 0 && repPrim.numPromises == 1 && repPrim.numWitnesses == 1 do
-    throwError s!"DeclExtPrimProg FAILED: errs={repPrim.errors} deadImpl={repPrim.deadImpl} summary={repPrim.summary}"
-  -- (a1c) `IxKeyProg`: a program that reads an account key of an instruction through `DeclExt` passes
+    throwError s!"PrimProg FAILED: errs={repPrim.errors} deadImpl={repPrim.deadImpl} summary={repPrim.summary}"
+  -- (a1c) `IxKeyProg`: a program that reads an account key of an instruction passes
   let repKey ← LeanSVM.Svm.Checker.collectAuditReport
     `LeanSVM.Svm.CheckerDeclTest.IxKeyProg true [] true
   unless repKey.errors.isEmpty && repKey.deadImpl.isEmpty && repKey.deadProofs.isEmpty &&
@@ -285,11 +285,11 @@ open Lean Elab Command in
     `LeanSVM.Svm.CheckerDeclTest.BadForbiddenConstProg true
   unless badErrs.any (fun e => hasSubstr e "REACH RULE" && hasSubstr e "TOKEN_2022_W0") do
     throwError s!"BadForbiddenConstProg expected REACH RULE on TOKEN_2022_W0, got: {badErrs}"
-  -- (c) Import allowlist accepts `LeanSVM.Svm.Decl` + `LeanSVM.Types` +
+  -- (c) Import allowlist accepts `LeanSVM.Program` + `LeanSVM.Types` +
   --     `DslLiveness` + the other DSL modules, while rejecting `LeanSVM.CPI`,
   --     `LeanSVM.Runtime`, `LeanSVM.Verify.Hygiene`
   let pfx := `LeanSVM.Svm.CheckerDeclTest.DeclProg
-  for okMod in [`LeanSVM.Svm.Decl, `LeanSVM.Svm.DeclExt, `LeanSVM.Types,
+  for okMod in [`LeanSVM.Program, `LeanSVM.Types,
                 `LeanSVM.Verify.DslLiveness,
                 `LeanSVM.Verify.DslFeeds, `LeanSVM.Verify.DslFeedsChainlink,
                 `LeanSVM.Verify.DslCpiBind,

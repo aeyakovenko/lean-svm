@@ -25,9 +25,9 @@ For a detailed module-by-module map of `LeanSVM/Svm/`, see [`LeanSVM/Svm/Spec/RE
 |---|---:|---|---|
 | [`LeanSVM/Svm/Spec.lean`](LeanSVM/Svm/Spec.lean) | 373 / 287 | Zero-import clean-room SVM account-DB DSL (`Acct`/`Db`/`Ix`, `bt`/`rd`/`wr`/`sub64`, handler IR `V`/`C`/`E`/`H`, ownership rule `OwnRule`/`World`, traces `Step`/`Reach`, `Witnessed`) | Once (if program uses `Svm.Spec`) |
 | [`LeanSVM/Svm/Chain.lean`](LeanSVM/Svm/Chain.lean) | 450 / 383 | Compiler-validator-free compilation-chain statement (`ChainRefines`, `ChainExecSpec`, `RawOutcome`, `serializeTxWithRodata`, `overlayRodata`) | Statement once |
-| [`LeanSVM/Svm/Decl.lean`](LeanSVM/Svm/Decl.lean) | 224 / 155 | Declarative handler, query, and `Dsl*` boundary (`Query`, `VerifiedHandler`, `VerifiedHandler2`, `VerifiedCpiHandler2`, `Dsl*` combinators, `Witnessed`, `WitnessKit`) | Statements once |
+| [`LeanSVM/Program.lean`](LeanSVM/Program.lean) | imports only | One import for a program: the declared `Handler` and its entries, `Query`, calls, `Transactions` | Nothing to read |
 | [`LeanSVM/Svm/WitnessKit.lean`](LeanSVM/Svm/WitnessKit.lean) | 285 / 205 | Concrete byte-buffer and `Chain` constructors (`mkZeroBytes`, `patchFieldList`, `mkChain`) | Definitions once |
-| [`LeanSVM/Svm/Checker.lean`](LeanSVM/Svm/Checker.lean) | 1,385 / 1,215 | CI audit-boundary checker (`#audit_check`, `#audit_report`, Rule 2 `Svm.Decl` check) | Once (or cross-check manually via §4.2) |
+| [`LeanSVM/Svm/Checker.lean`](LeanSVM/Svm/Checker.lean) | 1,385 / 1,215 | CI audit-boundary checker (`#audit_check`, `#audit_report`, Rule 2 surface check) | Once (or cross-check manually via §4.2) |
 
 ### 1.2 Full Bytes-Chain Semantic Files (Read Once for `ChainRefines`)
 
@@ -41,7 +41,7 @@ are kernel-checked and contribute **0 audit LOC** (exact declaration-level keep/
 | **ELF64 sBPF v3 readback** | [`SBPF/ElfReadback.lean`](LeanSVM/SBPF/ElfReadback.lean) | 1,303 / 1,206 (63 audited defs) | `checkRodataTable`, `elfReadLE`, `verifyCertifiedElfBytes` (header magic, `e_machine = 247`, `e_flags = 3`, `e_entry = 0x100000000`, `PT_LOAD` `.text`/`.rodata` segments, `.text` section header; imports only `LeanSVM.Compiler.IR` for `RodataTable`). Also proves `verifyCertifiedElfBytes_assembled` once universally for `elfHeaderPrefix rodata text.size ++ text ++ elfSectionSuffix rodata text.size` (0 audited LOC added; eliminates the 29.7 GB per-program kernel OOM). |
 | **Serialization ABI, account model & runtime contract** | [`Types.lean`](LeanSVM/Types.lean), [`Input.lean`](LeanSVM/Input.lean), [`Verify/Layout.lean`](LeanSVM/Verify/Layout.lean), [`Compiler/ObservationCore.lean`](LeanSVM/Compiler/ObservationCore.lean), [`Compiler/RuntimeContractCore.lean`](LeanSVM/Compiler/RuntimeContractCore.lean), [`Verify/World.lean`](LeanSVM/Verify/World.lean) | 5,311 / 4,391 | `Ptr`/`Pubkey`/`Err`, `ABI.*`/`ACC_MEM_LO`/`STACK_MEM_LO`/`STACK_MEM_HI`, `ValidSerializedInput` (`Layout.lean:143`), `Input`/`Output`/`ObsEq`/`Entrypoint`/`InputRep`/`OutputRep`, `RuntimeInputContract`/`sbpfInitStackSp`/`serializeTxWithCpiSp`/`AccMemEq`/`machineSvmState`/`CommitSlotsInAccMem`, `Chain`/`TxAccMeta`/`serializeTx`/`commitTx` |
 | **Syscalls, cryptography & CPI specifications** | [`Runtime.lean`](LeanSVM/Runtime.lean), [`CPI.lean`](LeanSVM/CPI.lean), [`Verify/ChainExt.lean`](LeanSVM/Verify/ChainExt.lean), [`Compiler/SyscallSemantics.lean`](LeanSVM/Compiler/SyscallSemantics.lean), [`Sha256.lean`](LeanSVM/Sha256.lean), [`Keccak256.lean`](LeanSVM/Keccak256.lean), [`Blake3.lean`](LeanSVM/Blake3.lean), [`Ed25519.lean`](LeanSVM/Ed25519.lean) | 7,614 / 6,043 | `SvmState`/`SolanaM`/`SolanaM.runEntry`, `sys*` handlers, `defaultCpiHandler`, `CpiInvocation`/`decodeCpiInvocation`/`cpiWriteWindowOf`/`sysInvokeSignedC` (all in `Runtime.lean`), stack-allocated SPL/Token-2022/System CPI callers (`CPI.lean`), `VerifyCpiHandler` (`ChainExt.lean:46`), `SvmMeta`/`solanaSyscallSem`, pure `Sha256`/`Keccak256`/`Blake3`/`Ed25519` |
-| **Declarative handler DSL** *(only when promises are stated on handlers)* | [`Verify/Query.lean`](LeanSVM/Verify/Query.lean), [`Verify/VerifiedHandler.lean`](LeanSVM/Verify/VerifiedHandler.lean), [`Verify/VerifiedCpiHandler.lean`](LeanSVM/Verify/VerifiedCpiHandler.lean) | 2,802 / 2,332 | `Query`, `AccountSpec`, `VerifiedHandler`/`VerifiedHandler2`, `VerifiedCpiHandler2` |
+| **Declarative handler DSL** *(only when promises are stated on handlers)* | [`Verify/Query.lean`](LeanSVM/Verify/Query.lean), [`Verify/VerifiedHandler.lean`](LeanSVM/Verify/VerifiedHandler.lean), [`Verify/VerifiedCpiHandler.lean`](LeanSVM/Verify/VerifiedCpiHandler.lean) | 2,802 / 2,332 | `Query`, `AccountSpec`, `SplTransferCall`, and the declared forms `Handler` (`HandlerForm.lean`) and `VerifiedHandlerN` (`DslMultiWrite.lean`) |
 
 **Measured declaration-level audit surface (`REVIEW-a759fa0.md`, refreshed from `be6aa01`):**
 - Legacy `CheckedArtifact` + `CheckedCursorRuntimeObligations` statements reach **18,573 LOC** raw
@@ -55,14 +55,13 @@ are kernel-checked and contribute **0 audit LOC** (exact declaration-level keep/
 - Extracting `LeanSVM/SBPF/ElfReadback.lean` (importing only `LeanSVM.Compiler.IR`, zero `Compiler.Validate`),
   splitting compiler-free core specification leaves (`SBPF/IsaSemantics.lean`, `Compiler/SyscallSemantics.lean`,
   `Compiler/ObservationCore.lean`, `Compiler/RuntimeContractCore.lean`), and decoupling `CheckedArtifact` /
-  `HandlerCertified` / `SourceSimulation` from `Svm/Decl` (`Verify/StrictInputCore.lean`,
-  `Verify/VerifiedHandlerCert.lean`, `SvmStep.state` in `Runtime.lean`) slashed the transitive import closures
+  `HandlerCertified` / `SourceSimulation` from the declaration surface (`Verify/StrictInputCore.lean`, `SvmStep.state` in `Runtime.lean`) slashed the transitive import closures
   measured by `python3 -B scripts/audit_surface_report.py`:
 
 | Layer | Before (`f89b412`) Mods / Non-Thm / Code / Total LOC | After (`#124` Trim) Mods / Non-Thm / Code / Total LOC | Delta |
 |---|---:|---:|---:|
 | `Svm/Spec` | 1 / 173 / 287 / 373 | 1 / 173 / 287 / 373 | 0 (zero imports) |
-| `Svm/Decl` | 281 / 60,998 / 240,589 / 273,167 | **156 / 24,506 / 116,139 / 134,967** | **-125 mods / -36,492 non-thm (-59.8%) / -138,200 total (-50.6%), 0 `Compiler.*`** |
+| `Svm/Decl` (until `#210`, now `LeanSVM.Program`) | 281 / 60,998 / 240,589 / 273,167 | **156 / 24,506 / 116,139 / 134,967** | **-125 mods / -36,492 non-thm (-59.8%) / -138,200 total (-50.6%), 0 `Compiler.*`** |
 | `Svm/Chain` | 45 / 18,205 / 48,362 / 56,596 | **31 / 5,613 / 21,865 / 26,145** | **-14 mods / -12,592 non-thm (-69.2%) / -30,451 total (-53.8%), 0 `Lower`/`Proofs`/`Optimize`/`Validate`/`Hygiene`** |
 | `Svm/Checker` | 1 / 1,215 / 1,215 / 1,385 | 1 / 1,215 / 1,215 / 1,385 | 0 (`import Lean` only) |
 | `Svm/{Spec,Decl,Chain}` | 281 / 60,998 / 240,589 / 273,167 | **170 / 26,417 / 121,303 / 141,041** | **-111 mods / -34,581 non-thm (-56.7%) / -132,126 total (-48.4%)** |
@@ -206,9 +205,9 @@ rather than formal proof:
      SIMD-0460 direct-mapping model (`StrictState` with shared tx-wide `txDelta`, `StrictM`,
      `StrictError.accessViolation`, `StrictDataReadSafe`, `StrictQuery`, `GrowthReserveIndependent`) where reads in
      `[data_len, data_len + 10240)` fault with `.accessViolation` unless grown via a writable program-owned store
-     (`AccountRegion.store` within the shared 20 MiB transaction resize budget). Every `VerifiedHandler`
+     (`AccountRegion.store` within the shared 20 MiB transaction resize budget). Every `VerifiedHandlerN`
      whose `AccountSpec`s are `WellFormed` and whose `read` is bounded satisfies `Bounded` and
-     `GrowthReserveIndependent` (`simd0460_read_safe`); any `VerifiedHandler` whose read is
+     `GrowthReserveIndependent` (`simd0460_read_safe`); any `VerifiedHandlerN` whose read is
      built via `StrictQuery` additionally satisfies `StrictDataReadSafe` (`strictDataReadSafe_of_strictQuery`).
      [`LeanSVM/Verify/HandlerReads.lean`](LeanSVM/Verify/HandlerReads.lean) (`Handler.behind_ignored`) proves for
      every `Handler` and `VerifiedHandlerN` with a `Bounded` theorem that the bytes behind an account's data never
@@ -216,10 +215,9 @@ rather than formal proof:
      [`LeanSVM/Verify/Simd0460Test.lean`](LeanSVM/Verify/Simd0460Test.lean) proves the concrete distinguishing
      witness (an unguarded offset-8 read on an 8-byte account faults with `.accessViolation`, whereas a
      `dataLen >= 16` guarded handler cleanly returns `Err.accountDataTooSmall` and never faults) and a 2-account
-     shared-budget exhaustion witness. Note that `Query.CpiUpdate2.Bounded`
-     ([`LeanSVM/Verify/QueryCpiUpdate.lean`](LeanSVM/Verify/QueryCpiUpdate.lean) lines 32–36) covers only `u.read`
-     and explicitly excludes continuation reads inside `u.after` (see the negative contrast `unguarded_not_bounded`
-     in [`LeanSVM/Verify/QueryCpiUpdateWitness.lean`](LeanSVM/Verify/QueryCpiUpdateWitness.lean)).
+     shared-budget exhaustion witness. Note that `Bounded` covers only the
+     declared `read`; reads inside `after` lie outside it (negative contrast: `careless_not_bounded` in
+     [`LeanSVM/Verify/HandlerReadsTest.lean`](LeanSVM/Verify/HandlerReadsTest.lean)).
 3. **Lean 4 kernel & standard axioms:**
    - The Lean 4 type-checking kernel pinned in [`lean-toolchain`](lean-toolchain) (`leanprover/lean4:v4.36.0`) and
      the three standard axioms `[propext, Classical.choice, Quot.sound]` (`0` `sorry`, `0` `native_decide`,
@@ -357,9 +355,8 @@ Read this list honestly before relying on any end-to-end claim:
    - `--certify` currently skips the peephole pass — restoring and composing `verifiedPeepholeOptimize_sound`
      through `of_assembledMachine` (and dropping or proving `bbValueTrackPass`) is tracked in `#127`.
 3. **Declarative `Dsl*` kits & Checker boundary (`#130`, `#132`, `#133`):**
-   - `LeanSVM/Svm/Decl.lean` re-exports the `Dsl*` handler kits (`DslArith`..`DslLiveness`), adding ~15 audit LOC
-     for `dsl_entry` unrolling moved out of Percolator (`#132`), while `LeanSVM/Svm/Checker.lean` enforces Rule 2 over
-     `Svm.Decl` (`#133`), and `scripts/check-kernel.sh` replays `.olean` closures independently with `leanchecker`
+   - `LeanSVM/Program.lean` imports what a program is declared with (`#210`), while `LeanSVM/Svm/Checker.lean` enforces Rule 2 over
+     that surface (`#133`), and `scripts/check-kernel.sh` replays `.olean` closures independently with `leanchecker`
      (`#130`). Downstream programs still need to migrate all remaining manual entrypoints onto certified `dsl_entry`.
 4. **Remaining Percolator ELFs on `--check-spill` (`#110`):**
    - **4 / 12** real Percolator ELFs currently pass `--check-spill` with 0 errors: `EvilMatcher`, `LimitMatcher`,
