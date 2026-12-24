@@ -202,48 +202,29 @@ end Proofs
 
 end B25DeclProg
 
-/-! ### 2c. Positive `DeclExtPrimProg` exercising `DeclExt` `#145` (`IdTable`) & `#146` (`DslArithU128`) -/
+/-! ### 2c. Positive `DeclExtPrimProg` exercising `DeclExt` `#146` (`DslArithU128`) -/
 
 namespace DeclExtPrimProg
 
 namespace Impl
 
-def primTbl0 : LeanSVM.Svm.DeclExt.IdTable (Fin 2) :=
-  { acct := 0, countOff := 5, baseOff := 8, cap := 4 }
-
-def primTbl1 : LeanSVM.Svm.DeclExt.IdTable (Fin 2) :=
-  { acct := 1, countOff := 5, baseOff := 8, cap := 4 }
-
-def primTblU64 : LeanSVM.Svm.DeclExt.IdTable (Fin 2) :=
-  { acct := 0, countOff := 0, baseOff := 8, cap := 4, countWidth := .u64 }
-
-def primHandler : VerifiedHandler (Fin 2) 32 (UInt64 × UInt64 × UInt64 × UInt32) UInt64 where
+def primHandler : VerifiedHandler (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64 where
   target := 0
   specs := [(0, { writable := true, minSize := 48 }), (1, { minSize := 48 })]
   read := do
-    let target ← Query.arg 0
-    let price ← Query.arg 8
-    let mult ← Query.arg 16
-    let expo ← Query.arg 24
-    let okMem ← Query.idContains (l := 32) primTbl0 target
-    Query.check okMem (Err.custom 201)
-    let okSub ← Query.idSubset (l := 32) primTbl0 primTbl1
-    Query.check okSub (Err.custom 202)
-    let okNd ← Query.idNoDup (l := 32) primTbl0
-    Query.check okNd (Err.custom 203)
-    let idx ← Query.idIndexOrFail (l := 32) primTbl0 target (Err.custom 204)
-    let _bw ← LeanSVM.Svm.DeclExt.idCopyFromIxByte (l := 32) primTbl0 0 2 (Err.custom 205)
-    let _ww ← LeanSVM.Svm.DeclExt.idCopyFromIx (l := 32) primTblU64 rfl 0 2 (Err.custom 207)
-    return (idx, price, mult, expo.toUInt32)
+    let price ← Query.arg 0
+    let mult ← Query.arg 8
+    let expo ← Query.arg 16
+    return (price, mult, expo.toUInt32)
   compute r _slot := do
-    let hi ← Query.Scalar.mulHi r.2.1 r.2.2.1
-    let lo := r.2.1 * r.2.2.1
+    let hi ← Query.Scalar.mulHi r.1 r.2.1
+    let lo := r.1 * r.2.1
     let q ← Query.Scalar.divU128 hi lo 100 true
-    let s1 ← Query.Scalar.scaleE6 q r.2.2.2 false
-    let s2 ← Query.Scalar.scaleU128ToE6 hi lo r.2.2.2 true
-    let sat ← LeanSVM.Svm.DeclExt.mulDiv64Sat s1 r.2.2.1 1000
-    let satCeil ← LeanSVM.Svm.DeclExt.mulDiv64CeilSat s2 r.2.2.1 1000
-    pure (sat + satCeil + r.1)
+    let s1 ← Query.Scalar.scaleE6 q r.2.2 false
+    let s2 ← Query.Scalar.scaleU128ToE6 hi lo r.2.2 true
+    let sat ← LeanSVM.Svm.DeclExt.mulDiv64Sat s1 r.2.1 1000
+    let satCeil ← LeanSVM.Svm.DeclExt.mulDiv64CeilSat s2 r.2.1 1000
+    pure (sat + satCeil)
   fields _ _ res := Writes.put 40 res Writes.nil
   event _ _ res := ⟨1, res, 0, 0, 0⟩
 
@@ -252,16 +233,11 @@ end Impl
 namespace Audit
 
 def PrimSurface : Prop :=
-  ∀ h : VerifiedHandler (Fin 2) 32 (UInt64 × UInt64 × UInt64 × UInt32) UInt64,
-    h = Impl.primHandler →
-    Impl.primTbl0.countWidth = .u8 ∧ Impl.primTbl0.cap = 4
+  ∀ h : VerifiedHandler (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64, h = Impl.primHandler → h.target = 0
 
 def PrimSurfaceNV : Prop :=
-  Witnessed
-    (fun h : VerifiedHandler (Fin 2) 32 (UInt64 × UInt64 × UInt64 × UInt32) UInt64 =>
-      h = Impl.primHandler)
-    (fun _ => Impl.primTbl0.countWidth = .u8 ∧ Impl.primTbl0.cap = 4)
-    (fun h => h.target = 0)
+  Witnessed (fun h : VerifiedHandler (Fin 2) 24 (UInt64 × UInt64 × UInt32) UInt64 => h = Impl.primHandler)
+    (fun h => h.target = 0) (fun h => h.target = 0)
 
 def AllPromises : Prop := PrimSurface ∧ PrimSurfaceNV
 
@@ -269,15 +245,8 @@ end Audit
 
 namespace Proofs
 
-theorem primCopyExec_overCap (c : Query.Cursor (Fin 2)) (s : SvmState) :
-    LeanSVM.Svm.DeclExt.idCopyFromIxExec Impl.primTbl0 0 5 (Err.custom 206) c s =
-      .err (Err.custom 206) s :=
-  LeanSVM.Svm.DeclExt.idCopyFromIxExec_err_cap Impl.primTbl0 0 5 (Err.custom 206) c s
-    (by decide) (by decide)
-
 theorem audit_complete : Audit.AllPromises :=
-  let _ := @primCopyExec_overCap
-  ⟨fun _ _ => ⟨rfl, rfl⟩, ⟨Impl.primHandler, rfl, rfl, ⟨rfl, rfl⟩⟩⟩
+  ⟨fun _ is => is ▸ rfl, ⟨Impl.primHandler, rfl, rfl, rfl⟩⟩
 
 end Proofs
 
@@ -343,7 +312,7 @@ open Lean Elab Command in
   unless repB25.errors.isEmpty && repB25.deadImpl.isEmpty && repB25.deadProofs.isEmpty &&
          repB25.svmAudLoc > 0 && repB25.numPromises == 1 && repB25.numWitnesses == 1 do
     throwError s!"B25DeclProg FAILED: errs={repB25.errors} deadImpl={repB25.deadImpl} summary={repB25.summary}"
-  -- (a1b) Positive `DeclExtPrimProg` exercising `DeclExt` `#145` (`IdTable`) & `#146` (`DslArithU128`)
+  -- (a1b) Positive `DeclExtPrimProg` exercising `DeclExt` `#146` (`DslArithU128`)
   let repPrim ← LeanSVM.Svm.Checker.collectAuditReport
     `LeanSVM.Svm.CheckerDeclTest.DeclExtPrimProg true [] true
   unless repPrim.errors.isEmpty && repPrim.deadImpl.isEmpty && repPrim.deadProofs.isEmpty &&
@@ -390,9 +359,7 @@ open Lean Elab Command in
                 `LeanSVM.Verify.DslCpiBind,
                 `LeanSVM.Verify.DslIxSysvar, `LeanSVM.Verify.DslIxOpt,
                 `LeanSVM.Verify.DslSpecN, `LeanSVM.Verify.DslPlanRefine,
-                `LeanSVM.Verify.DslArithU128Core, `LeanSVM.Verify.DslArithU128,
-                `LeanSVM.Verify.DslIdTableCore, `LeanSVM.Verify.DslIdTableExec,
-                `LeanSVM.Verify.DslIdTable] do
+                `LeanSVM.Verify.DslArithU128Core, `LeanSVM.Verify.DslArithU128] do
     unless LeanSVM.Svm.Checker.isAllowedImport pfx "Impl" okMod &&
            LeanSVM.Svm.Checker.isAllowedImport pfx "Audit" okMod do
       throwError s!"Expected {okMod} to be allowed in Impl and Audit"

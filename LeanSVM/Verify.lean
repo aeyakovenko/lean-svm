@@ -243,7 +243,6 @@ import LeanSVM.Verify.DslLiveness
 import LeanSVM.Verify.DslPdaAndDelta
 import LeanSVM.Verify.DslSplForward
 import LeanSVM.Verify.DslSplSelfAuthCall
-import LeanSVM.Verify.DslCpiPostCheck
 import LeanSVM.Verify.DslCloseSilent
 import LeanSVM.Verify.DslSubWordAndSize
 import LeanSVM.Verify.DslPubkeyQuery
@@ -261,9 +260,6 @@ import LeanSVM.Verify.DslPostStage
 import LeanSVM.Verify.DslCloseStep
 import LeanSVM.Verify.DslStageRunKit
 import LeanSVM.Verify.DslStageCheckKit
-import LeanSVM.Verify.DslFootprintFrame
-import LeanSVM.Verify.DslCpiPolicyFrame
-import LeanSVM.Verify.DslForLegs
 import LeanSVM.Verify.DslPdaQueryCore
 import LeanSVM.Verify.DslPdaQuery
 import LeanSVM.Verify.DslPdaSeeds
@@ -303,6 +299,3 @@ import LeanSVM.Verify.MemBytesCore
 import LeanSVM.Verify.MemBytes
 import LeanSVM.Verify.DslArithU128Core
 import LeanSVM.Verify.DslArithU128
-import LeanSVM.Verify.DslIdTableCore
-import LeanSVM.Verify.DslIdTableExec
-import LeanSVM.Verify.DslIdTable

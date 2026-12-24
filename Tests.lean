@@ -30,7 +30,6 @@ import LeanSVM.Verify.DslLivenessTest
 import LeanSVM.Verify.ApartTest
 import LeanSVM.Verify.DslSplForwardTest
 import LeanSVM.Verify.DslSplForwardExecTest
-import LeanSVM.Verify.DslCpiPostCheckTest
 import LeanSVM.Verify.DslCloseSilentTest
 import LeanSVM.Verify.DslSubWordAndSizeTest
 import LeanSVM.Verify.DslStoresTest
@@ -41,8 +40,7 @@ import LeanSVM.Verify.HandlerRouteTest
 import LeanSVM.Verify.DslPassedWorksTest
 import LeanSVM.Verify.DslPubkeyQueryTest
 import LeanSVM.Verify.DslPostStageTest
-import LeanSVM.Verify.DslStageCheckAndFrameTest
-import LeanSVM.Verify.DslForLegsTest
+import LeanSVM.Verify.DslStageCheckKitTest
 import LeanSVM.Verify.DslScalarQueryCertTest
 import LeanSVM.Verify.Simd0460Test
 import LeanSVM.Verify.HandlerReadsTest
@@ -51,9 +49,8 @@ import LeanSVM.Verify.DslCheckedResultCpiTest
 import LeanSVM.Verify.Token2022Ata170Test
 import LeanSVM.Verify.MemBytesTest
 import LeanSVM.Verify.DslArithU128Test
-import LeanSVM.Verify.DslIdTableTest
+import LeanSVM.Verify.DslArithU128CertTest
 import LeanSVM.Verify.DslBoundCpiExtTest
-import LeanSVM.Verify.DslPrimitivesCertTest
 import LeanSVM.Svm.ChainWitnessTest
 import LeanSVM.Svm.ChainTest
 import LeanSVM.Svm.FullReplayWitnessTest

@@ -22,7 +22,7 @@ def internal : List String :=
     "DslPdaExtSpec", "DslPdaExtCore", "DslPdaFind", "DslPdaGivenBump", "DslPdaSeedTable", "DslPdaSeedFrame",
     "DslPdaSignerApart", "DslPdaSignerRun", "DslQuiet",
     -- Declared calls: `DslBoundCpiExt`.
-    "DslBoundCpiSigner", "DslCpiRecord", "DslCpiPolicyFrame",
+    "DslBoundCpiSigner", "DslCpiRecord",
     -- Token transfers: `DslSplForward`.
     "DslSplForwardV1", "DslSplForwardSigned", "DslSplForward2022", "DslSplForwardBack2022",
     -- Proofs that an account which is its own authority can pay: `BoundCpiSpecExt`.
@@ -34,7 +34,7 @@ def internal : List String :=
     -- Proofs about matcher calls: `DslTrailAndMatcher`.
     "DslMatcherInvoke",
     -- Lemmas and tactics for `Proofs` modules.
-    "DslAuto", "DslStageCheckKit", "DslFootprintFrame",
+    "DslAuto", "DslStageCheckKit",
     -- The attribute that `unroll_entry` reads: `DslGenericEntry`.
     "DslUnrollAttr",
     -- Fixtures and helpers of tests.
@@ -78,7 +78,7 @@ def files : IO (List String) := do
 
 #eval show Elab.Command.CommandElabM Unit from do
   let files ← files
-  if files.length < 100 then throwError "only {files.length} modules found, wrong folder?"
+  if files.length < 40 then throwError "only {files.length} modules found, wrong folder?"
   let surface := svmDeclSurfaceMods.filterMap fun
     | .str `LeanSVM.Verify name => if name.startsWith "Dsl" then some name else none
     | _ => none

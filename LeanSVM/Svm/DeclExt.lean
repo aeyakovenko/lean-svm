@@ -1,14 +1,9 @@
 import LeanSVM.Svm.Decl
 import LeanSVM.Svm.AccountsMacro
-import LeanSVM.Verify.DslCpiPostCheck
 import LeanSVM.Verify.DslCloseSilent
 import LeanSVM.Verify.DslStageCheckKit
-import LeanSVM.Verify.DslFootprintFrame
-import LeanSVM.Verify.DslCpiPolicyFrame
-import LeanSVM.Verify.DslForLegs
 import LeanSVM.Verify.MemBytes
 import LeanSVM.Verify.DslArithU128
-import LeanSVM.Verify.DslIdTable
 import LeanSVM.Verify.DslBoundCpiExt
 import LeanSVM.Verify.DslPdaStoredBump
 import LeanSVM.Verify.DslPdaExt
@@ -21,12 +16,9 @@ Opt-in extended declarative handler and verification combinator surface (`lean-s
 
 Programs that only need the core `LeanSVM.Svm.Decl` surface do NOT import this module (keeping
 downstream allowlists and transitive imports minimal). Programs that opt into:
-- `#33`: post-CPI `dataLen` & `owner` re-checks and `MatcherAssumption` bridge (`DslCpiPostCheck`),
 - `#35`: zero-log silent close (`VerifiedCloseHandlerSilent`),
 - `#36`: generic `zeroFillWrites`, `condQuery`, `whenQuery`, and `putPubkey` (`DslCloseSilent` /
   `DslPubkeyQuery`),
-- `#145`: `IdTable` copy / contains / index / subset / no-dup over `[count, u64 × N]`
-  (`DslIdTable`),
 - `#146`: 128-bit scalar arithmetic (`mulHi`, `divU128`, `mulDiv64Sat`, `scaleE6`,
   `scaleU128ToE6`, `DslArithU128`),
 - `#137`: address checks: `PdaCheck` (searches the bump, the default), `PdaCheck.storedBump` (a bump from an account
@@ -46,16 +38,6 @@ import `LeanSVM.Svm.DeclExt` explicitly.
 set_option autoImplicit false
 
 namespace LeanSVM.Svm.DeclExt
-
-/-! ### `#33` Post-CPI `fits` & Owner Re-Check + `MatcherAssumption` Bridge -/
-
-export LeanSVM.Verify.DslCpiPostCheck
-  (requirePostCpiAccount requirePostCpiAccount_ok_iff
-   requirePostCpiAccount_reject_owner requirePostCpiAccount_reject_len
-   PostCpiFits postCpiFits_of_check postCpiContractFits_of_check
-   readPostCpiU64 readPostCpiU64_ok_iff
-   readPostCpiMatcherQuote readPostCpiMatcherQuote_ok_iff
-   PostCpiMatcherStep)
 
 /-! ### `#35` Silent Close & `#36` Generic DSL Building Blocks -/
 
@@ -85,69 +67,6 @@ export LeanSVM.Verify.DslStageCheckKit
    writeWords_mem_outside writeWords_readU64_outside writeWords_readU64_last
    wordStores_run_eq wordStores_pure_run_iff
    wordStores_readU64_mem wordStores_readU64_outside wordStores_mem_outside)
-
-/-! ### `#150` Generic Commit & CPI Frame by Footprint -/
-
-export LeanSVM.Verify.DslFootprintFrame
-  (writableKeys mem_writableKeys_iff
-   commitTx_unchanged_of_not_writable
-   executeChainTxn_unchanged_of_not_writable executeChainTxnWithCpi_unchanged_of_not_writable
-   signerWritable mem_signerWritable_iff
-   cpi_data_owner_unchanged_of_owner cpi_outcome_preserves_of_owner cpi_unchanged_of_owner
-   externalTx_preserves_of_owner_ne
-   Footprint
-   vhFootprint vh_nonTarget_unchanged
-   vh2Footprint vh2_nonTarget_unchanged
-   vhEvFootprint vhEv_nonTarget_unchanged
-   vhNFootprint vhN_nonTarget_unchanged
-   vhNEvFootprint vhNEv_nonTarget_unchanged
-   localContract_footprint localContract_apply_other localContract_apply_lamports
-   vhCpi2LocalFootprint vhCpi2Footprint vhCpi2_nonTarget_unchanged
-   vhCloseFootprint vhClose_nonTarget_unchanged)
-
-export LeanSVM
-  (decodeCpiInfoAt decodeCpiInfos_mem_iff
-   cpiWritebackDataLen_le_max cpiWritebackDataLen_le_realloc
-   cpiAccountWritable_false_of_disjoint_info)
-
-export LeanSVM.Verify.DslCpiPolicyFrame
-  (ForeignLamLe ForeignLamDisjoint
-   cpiPolicyAgave_foreignLamLe cpiPolicyAgave_foreignLamLe_after_prep
-   cpiWriteback_credit_word cpiWriteback_preserve_word
-   cpiPolicyAgave_writeback_foreignLamLe sysInvokeSignedC_foreignLamLe
-   token2022CpiIsolated finish_token2022CpiIsolated
-   cpiPolicyAgaveToken2022_isolated token2022CpiHandler_isolated
-   token2022CpiIsolated_writeback)
-
-/-! ### `#139` `Query.forLegs` with Per-Leg Trailing Accounts & Read-After-Write -/
-
-export LeanSVM.Verify.DslForLegs
-  (TrailRole forLegStep forLegs forLegsAll forLegsSum
-   forLegs_bounded forLegs_eval_foldlM forLegs_eval
-   forLegsAll_eval_ok_iff forLegs_run_iff forLegsSum_eval
-   writesForLegs writesForLegs_fits
-   runForLegsWriteList runForLegsWrite
-   runForLegsWriteList_eq_writeWords runForLegsWrite_eq_writeWords
-   forLegsWrite_step_preserves_other_slot
-   writesForLegs_readAfterWrite writesForLegs_memStackOr
-   runForLegsMutList runForLegsMut
-   runForLegsMutList_append runForLegsMutList_err_of_step_err
-   runForLegsMutList_inv_frame runForLegsMut_inv_frame
-   runForLegsMutList_slot_preserves_other)
-
-/-! ### `#145` `IdTable` Over `[count, u64 × N]` Fields (`.u8` / `.u64` Count Widths) -/
-
-export LeanSVM.Verify.DslIdTable
-  (IdCountWidth IdTable idContains idContains_bounded idContains_eval_iff
-   idIndex idIndex_bounded idIndex_eval idIndex_eval_found_iff idIndex_eval_miss_iff
-   idIndexOrFail idIndexOrFail_bounded idIndexOrFail_eval_ok_iff idIndexOrFail_eval_err_iff
-   idSubset idSubset_bounded idSubset_eval_iff
-   idNoDup idNoDup_bounded idNoDup_eval_iff
-   ixIdList idWriteList idCopyFromIxWrites idCopyFromIx idCopyFromIx_eval_ok
-   idCopyFromIxBytes idCopyFromIxByte idCopyFromIxByte_eval_ok
-   idCopyFromIxExec idCopyFromIxState idCopyFromIxExecLoop_eq_state idCopyFromIxState_spec
-   idCopyFromIxExec_err_cap idCopyFromIxExec_ok_spec
-   idCopyFromIxExec_ok_eq_writeWords idCopyFromIxExec_ok_eq_writeBytes)
 
 /-! ### `#185` Account keys of an instruction in the Instructions sysvar (`DslIxSysvar`) -/
 
