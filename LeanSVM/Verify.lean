@@ -96,7 +96,6 @@ import LeanSVM.Verify.PassedWalkAttempt
 import LeanSVM.Verify.StepHandler
 import LeanSVM.Verify.PromiseHandler
 import LeanSVM.Verify.TypedRecord
-import LeanSVM.Verify.TransactionBurn
 import LeanSVM.Verify.TransactionHandlerWorks
 import LeanSVM.Verify.CallLamports
 import LeanSVM.Verify.CallLinked
@@ -309,8 +308,3 @@ import LeanSVM.Verify.DslArithU128
 import LeanSVM.Verify.DslIdTableCore
 import LeanSVM.Verify.DslIdTableExec
 import LeanSVM.Verify.DslIdTable
-import LeanSVM.Verify.DslCpiMintBurn
-import LeanSVM.Verify.DslCpiSignedBurnStage
-import LeanSVM.Verify.DslCpiBurnBackward
-import LeanSVM.Verify.DslCpiBurnSigned
-import LeanSVM.Verify.DslCpiBurnCommit

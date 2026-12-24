@@ -158,8 +158,7 @@ private def dslCarrierTypes : NameSet :=
     `LeanSVM.Verify.CreateTokenCall, `LeanSVM.Verify.NewAccount, `LeanSVM.Verify.DslBoundCpiExt.BoundCpiSpecExt,
     `LeanSVM.Verify.DslPdaExt.PdaSigner, `LeanSVM.Verify.DslBoundCpiExt.CallSigner,
     `LeanSVM.Verify.DslBoundCpiExt.TargetKey, `LeanSVM.Verify.DslBoundCpiExt.IxBytes,
-    `LeanSVM.Verify.DslBoundCpiExt.BoundEntries,
-    `LeanSVM.Verify.DslCpiMintBurn.SplBurnCall, `LeanSVM.Verify.DslCpiMintBurn.SplBurnSignedCall
+    `LeanSVM.Verify.DslBoundCpiExt.BoundEntries
   ].foldl (fun s n => s.insert n) {}
 
 /-- Entry/multi-write/branch/CPI/close declarations extending shared `DslEvent.unrollBaseDecls`. -/

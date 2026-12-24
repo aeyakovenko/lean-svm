@@ -23,8 +23,6 @@ def internal : List String :=
     "DslPdaSignerApart", "DslPdaSignerRun", "DslQuiet",
     -- Declared calls: `DslBoundCpiExt`.
     "DslBoundCpiSigner", "DslCpiRecord", "DslCpiPolicyFrame",
-    -- The signed burn: `DslCpiBurnSigned`.
-    "DslCpiBurnBackward", "DslCpiBurnCommit", "DslCpiSignedBurnStage",
     -- Token transfers: `DslSplForward`.
     "DslSplForwardV1", "DslSplForwardSigned", "DslSplForward2022", "DslSplForwardBack2022",
     -- Proofs that an account which is its own authority can pay: `BoundCpiSpecExt`.
@@ -40,7 +38,7 @@ def internal : List String :=
     -- The attribute that `unroll_entry` reads: `DslGenericEntry`.
     "DslUnrollAttr",
     -- Fixtures and helpers of tests.
-    "DslCpiBurnWitnessReady", "DslCpiBurnWitnessState", "DslCpiClockT22Flat" ]
+    "DslCpiClockT22Flat" ]
 
 /-- Not decided yet, with what has to happen first. The audit refuses these too, until they are on the surface. -/
 def undecided : List (String × String) :=

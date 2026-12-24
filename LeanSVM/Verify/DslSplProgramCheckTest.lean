@@ -1,9 +1,10 @@
-import LeanSVM.Verify.DslCpiBurnSigned
+import LeanSVM.Verify.VerifiedCpiHandler
+import LeanSVM.Verify.Hygiene
 
 /-!
 # LeanSVM.Verify.DslSplProgramCheckTest
 
-Each declared SPL call checks the program in slot `tokProg` before the call. Here the callee accepts
+The declared SPL transfer checks the program in slot `tokProg` before the call. Here the callee accepts
 everything, so only that check can reject. `calls` is the number of calls that were made.
 -/
 
@@ -11,7 +12,7 @@ set_option autoImplicit false
 
 namespace LeanSVM.Verify.DslSplProgramCheckTest
 
-open LeanSVM LeanSVM.Token2022 LeanSVM.Verify LeanSVM.Verify.VerifiedCpiHandler LeanSVM.Verify.DslCpiMintBurn
+open LeanSVM LeanSVM.Token2022 LeanSVM.Verify LeanSVM.Verify.VerifiedCpiHandler
 
 /-- With this bump the authority address below is a valid PDA. -/
 def bump : UInt8 := 254
@@ -48,33 +49,6 @@ def transfer (auth : SplAuthKind (Fin 7) Unit) (programs : TokenPrograms) : SplT
 
 def byPda : SplAuthKind (Fin 7) Unit := .pda 4 1 5 fun _ => bump
 
-def mint : SplMintToCall (Fin 7) Unit Unit where
-  tokProg := 0
-  mint := 1
-  dest := 2
-  auth := 4
-  tag := 1
-  seedAcct := 5
-  bump := fun _ => bump
-  amount := fun _ _ => 5
-
-def burn : SplBurnCall (Fin 7) Unit Unit where
-  tokProg := 0
-  account := 1
-  mint := 2
-  auth := 4
-  amount := fun _ _ => 5
-
-def burnSigned : SplBurnSignedCall (Fin 7) Unit where
-  tokProg := 0
-  account := 1
-  mint := 2
-  auth := 4
-  tag := 1
-  seedAcct := 5
-  bump := fun _ => bump
-  amount := fun _ => 5
-
 /-- The error code, or 0 for success, and the number of calls made, for each program in slot 0:
     another program, SPL Token, Token-2022. -/
 def results (run : SolanaM Unit) : List (UInt64 × Nat) :=
@@ -89,9 +63,6 @@ def rejected : UInt64 × Nat := (Err.incorrectProgramId, 0)
 #guard results ((transfer byPda .tokenOr2022).run () () cursor) == [rejected, (0, 1), (0, 1)]
 #guard results ((transfer (.signer 4) .classic).run () () cursor) == [rejected, (0, 1), rejected]
 #guard results ((transfer byPda .classic).run () () cursor) == [rejected, (0, 1), rejected]
-#guard results (mint.run () () cursor) == [rejected, (0, 1), rejected]
-#guard results (burn.run () () cursor) == [rejected, (0, 1), rejected]
-#guard results (burnSigned.run () cursor) == [rejected, (0, 1), rejected]
 
 /-- `transfer` without `programs` accepts both token programs. -/
 def byDefault : SplTransferCall (Fin 7) Unit Unit :=
@@ -99,29 +70,14 @@ def byDefault : SplTransferCall (Fin 7) Unit Unit :=
 
 example : byDefault = transfer byPda .tokenOr2022 := rfl
 
-/-- The three signed calls with another program in the slot: the state is the one before the call, so
-    no call was made and no signature was given. -/
-theorem signed_calls_other_program {s : SvmState} (h : accKey s (slot 0) = other) :
-    byDefault.run () () cursor s = .err Err.incorrectProgramId s ∧
-    mint.run () () cursor s = .err Err.incorrectProgramId s ∧
-    burnSigned.run () cursor s = .err Err.incorrectProgramId s := by
-  have ne : accKey s (slot 0) ≠ splTokenProgId := by
-    rw [h]
-    decide
-  refine ⟨byDefault.run_other_program ?_, mint.run_other_program ne, burnSigned.run_other_program ne⟩
+/-- The signed transfer with another program in the slot: the state is the one before the call, so no call was made and
+    no signature was given. -/
+theorem signed_call_other_program {s : SvmState} (h : accKey s (slot 0) = other) :
+    byDefault.run () () cursor s = .err Err.incorrectProgramId s := by
+  refine byDefault.run_other_program ?_
   change TokenPrograms.allows .tokenOr2022 (accKey s (slot 0)) = false
   rw [h]
   decide
-
-/-! `CpiEffect.calleeCall prog` checks slot `prog`. The three specs call exactly that account, also when
-`prog` is not the `tokProg` of the declaration. -/
-
-example (prog : AccountView) (n : UInt64) :
-    mint.toCalleePostSpec.invoke prog () n () cursor = mint.send prog () () cursor := rfl
-example (prog : AccountView) (n : UInt64) :
-    burn.toCalleePostSpec.invoke prog () n () cursor = burn.send prog () () cursor := rfl
-example (prog : AccountView) (n : UInt64) :
-    (burnSigned.toCalleePostSpec (β := Unit)).invoke prog () n () cursor = burnSigned.send prog () cursor := rfl
 
 end LeanSVM.Verify.DslSplProgramCheckTest
 

@@ -93,8 +93,6 @@ def svmDeclSurfaceMods : List Name :=
     `LeanSVM.Verify.DslBranch,
     `LeanSVM.Verify.DslCpiEffect,
     `LeanSVM.Verify.DslCpiEffectExt,
-    `LeanSVM.Verify.DslCpiMintBurn,
-    `LeanSVM.Verify.DslCpiBurnSigned,
     `LeanSVM.Verify.DslLifecycle,
     `LeanSVM.Verify.DslGenericEntry,
     `LeanSVM.Verify.DslLedger,
@@ -365,9 +363,6 @@ private def isUnderEnv (env : Environment) (pfx n : Name) : Bool :=
     entry, where the name is gone. That is fine if the source goes through the checked call. -/
 private def uncheckedCalls : List Name :=
   [ `LeanSVM.Verify.VerifiedCpiHandler.SplTransferCall.send,
-    `LeanSVM.Verify.DslCpiMintBurn.SplMintToCall.send,
-    `LeanSVM.Verify.DslCpiMintBurn.SplBurnCall.send,
-    `LeanSVM.Verify.DslCpiMintBurn.SplBurnSignedCall.send,
     `LeanSVM.Verify.DslTrailAndMatcher.sendMatcher,
     `LeanSVM.Verify.DslTrailAndMatcher.sendMatcher1,
     `LeanSVM.Verify.CreateCall.run ]

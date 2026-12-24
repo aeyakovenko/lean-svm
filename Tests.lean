@@ -71,7 +71,6 @@ import LeanSVM.Svm.FrontendDischargeTest
 import LeanSVM.Svm.CertSyscallProg
 import LeanSVM.Svm.CheckerDeclTest
 import LeanSVM.Svm.CheckerTest
-import LeanSVM.Svm.CheckerBurnTest
 import LeanSVM.Svm.CheckerCloseTest
 import LeanSVM.Svm.CheckerLamportsTest
 import LeanSVM.Svm.CheckerSplSendTest
@@ -129,12 +128,7 @@ import Examples.TwoAccountReadBounds
 import LeanSVM.Compiler.SpillTransferTest
 import LeanSVM.Verify.ChainExtFreeAssignTest
 import LeanSVM.Verify.DslWritesExtTest
-import LeanSVM.Verify.DslCpiMintBurnTest
-import LeanSVM.Verify.DslCpiBurnSignedTest
 import LeanSVM.Verify.DslSplProgramCheckTest
-import LeanSVM.Verify.DslCpiBurnWitnessState
-import LeanSVM.Verify.DslCpiBurnWitnessReady
-import LeanSVM.Verify.DslCpiBurnWitnessTest
 import LeanSVM.Verify.DslCreateRecordTest
 import Examples.JoinPerfRegression
 import Examples.BoolJoinReplay
@@ -146,7 +140,6 @@ import LeanSVM.Verify.TransactionHandlerTest
 import LeanSVM.Verify.TypedRecordTest
 import LeanSVM.Verify.TypedRecordClearTest
 import LeanSVM.Verify.TypedRecordClearProofTest
-import LeanSVM.Verify.TransactionBurnTest
 import LeanSVM.Verify.RecordAddressKeptTest
 import LeanSVM.Verify.QueryFindPassedTest
 import LeanSVM.Verify.TransactionHandlerTransferTest
