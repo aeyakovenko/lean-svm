@@ -3,12 +3,13 @@ import LeanSVM.Verify.CallEnds
 import LeanSVM.Verify.TransactionHandlerTransfer
 
 /-!
-# `Runs` for a handler that makes one token transfer
+# `Runs` for a handler that makes one token transfer, or no call
 
 `runs_of_transfer`: an instruction of a declared handler that writes its own accounts and then makes one signed
 SPL Token `TransferChecked` obeys every account rule that `Runs` names, if it succeeds. The authority of the
 transfer may be a signer of the transaction or an address of the program. All that the caller of the theorem proves
-about the handler's code is that it does succeed, whatever `inner` does.
+about the handler's code is that it does succeed, whatever `inner` does. `runs_of_quiet` is the same for a handler
+that makes no call.
 -/
 set_option autoImplicit false
 
@@ -650,7 +651,116 @@ theorem runs_of_transfer {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 �
   · exact ⟨(each _ (account a member)).1, (each _ (account a member)).2.1⟩
   · exact congrArg List.sum (List.map_congr_left fun a member => congrArg UInt64.toNat (each _ (account a member)).2.2)
 
+/-- `Runs` for a declared handler that makes no call: it is enough that the instruction succeeds, whatever `inner`
+does. It writes data of accounts of its own program that were passed writable, so every other account stays as it was,
+and no account changes its length or its lamports. `whole`: every account that is passed is one of the handler's. -/
+theorem runs_of_quiet {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → Handler k (Fin n) len α β)
+    (safe : (h c.slot).toUpdateN.Safe) (bound : (h c.slot).toUpdateN.Bounded)
+    (quiet : ∀ a slot new p, (h c.slot).after a slot new p = Pure.pure ())
+    {accounts : List (Pubkey × Bool × Bool)} (whole : accounts.length = n)
+    (caller : Pubkey) {dupErr : UInt64} {data : List UInt8}
+    (dataIs : ix.data.toList = data) (signers : ∀ key, key ∈ sg ↔ ∃ w, (key, w, true) ∈ accounts)
+    (unique : (accounts.map (·.1)).Nodup) (bounds : AgaveTxBounds c (metasOf accounts) sg ix)
+    (succeeds : ∀ inner linked returns, CpiPolicyNested pid inner → PinnedUnlinked linked →
+      ∃ post, Handler.entry h getClockSlot dupErr ACC_MEM_LO
+        { serializeTxWithCpi c (metasOf accounts) sg ix pid inner with
+          linkedCalleeProgs := linked, cpiReturnDataHandler := returns } = .ok () post)
+    (fits : n < 2 ^ 64 := by decide) :
+    Runs caller pid (Handler.entry h getClockSlot dupErr) data accounts c := by
+  refine ⟨sg, ix, dataIs, signers, unique, bounds, fun inner linked returns policy unlinked => ?_⟩
+  obtain ⟨post, run⟩ := succeeds inner linked returns policy unlinked
+  refine ⟨post, run, ?_⟩
+  obtain ⟨count, v, new, b, before, done, -, saw, -, -, -, -, at_, memory, -, -, silent, -, -, -, -, -, wrote,
+    stepped, -, made_, writes_, -, is, -, sameMem⟩ :=
+    Handler.ran_from h safe bound (st := { serializeTxWithCpi c (metasOf accounts) sg ix pid inner with
+      linkedCalleeProgs := linked, cpiReturnDataHandler := returns }) bounds rfl rfl rfl rfl run fits
+  subst is
+  rw [quiet] at stepped
+  obtain rfl : before = done := by
+    simp only [Pure.pure, SolanaM.pure, SvmStep.ok.injEq, true_and] at stepped
+    exact stepped
+  have calls : post.cpiCalls = [] := made_.trans silent
+  let ms := metasOf accounts
+  let b := canonical (ix := ix) (sg := sg) bounds pid
+  have keys : (ms.map TxAccMeta.key).Nodup := by
+    simp only [ms, metasOf, List.map_map]
+    exact unique
+  have listed : ms.length = n := by
+    simp only [ms, metasOf, List.length_map]
+    exact whole
+  have full : ∀ j : Fin ms.length, b.nonDup j = true := fun j =>
+    (at_ ⟨j.val, listed ▸ j.isLt⟩).1
+  have keyInj : ∀ i j : Fin ms.length, b.key i = b.key j → i = j := fun i j equal => by
+    refine Fin.ext ((List.Nodup.getElem_inj keys (hi := by simp only [List.length_map, i.isLt])
+      (hj := by simp only [List.length_map, j.isLt])).mp ?_)
+    simp only [List.getElem_map]
+    exact equal
+  have each : ∀ m ∈ ms,
+      let old := CpiAccountSnapshot.of (c.acctOrEmpty m.key)
+      let new := CpiAccountSnapshot.of ((commitIx c (opened ms) sg post).acctOrEmpty m.key)
+      OwnChange pid m.isWritable old new ∧ new.data.length = old.data.length ∧ new.lamports = old.lamports := by
+    intro m member old new'
+    obtain ⟨j', inside, rfl⟩ := List.mem_iff_getElem.mp member
+    let j : Fin ms.length := ⟨j', inside⟩
+    have keyOfAcct : (b.acct j).key = b.key j := by
+      change (c.acctOrEmpty (b.key j)).key = b.key j
+      unfold Chain.acctOrEmpty
+      cases found : c.accts (b.key j) with
+      | none => rfl
+      | some a => exact c.keysConsistent _ a found
+    obtain ⟨xKey, xLamports, xOwner, xLength, xData⟩ := slot_of_start bounds j (full j) memory
+    have length : post.readU64 (b.slotPtr j.val + ABI.accDataLenOffset) =
+        before.readU64 (b.slotPtr j.val + ABI.accDataLenOffset) := by
+      change memReadU64 post.mem _ = memReadU64 before.mem _
+      rw [sameMem]
+    have new_ : new' = cpiSnapshot before.mem (expectedCpiInfo before 0 (b.slotPtr j.val)) := by
+      have read : new' = cpiSnapshot post.mem (expectedCpiInfo before 0 (b.slotPtr j.val)) :=
+        opened_reads bounds keys j (by rw [sameMem]; exact xKey) length
+      rw [read, sameMem]
+    have oldLength : old.data.length = (b.acct j).data.size := by
+      change (b.acct j).data.data.toList.length = _
+      rw [Array.length_toList]
+      rfl
+    refine ⟨?_, by rw [new_, xLength, oldLength], by rw [new_, xLamports]; rfl⟩
+    have oldKey : old.key = pubkeyToBytes (b.key j) := congrArg pubkeyToBytes keyOfAcct
+    rw [new_]
+    by_cases target : j ∈ slotsListN k fun i => prefixIndex n count ((h c.slot).targets i)
+    · obtain ⟨t, equal⟩ := (DslLedgerExt.mem_slotsListN_iff ..).mp target
+      have keyT := equal ▸ (at_ ((h c.slot).targets t)).2
+      have owned : (b.acct j).owner = pid := by
+        have := wrote.owned _ (List.mem_ofFn.mpr ⟨t, rfl⟩)
+        change (c.acctOrEmpty (b.key j)).owner = pid
+        rw [keyT]
+        exact this
+      have writable : (ms[j']).isWritable = true := by
+        have flag : metaIsWritable ms (b.key j) = true := by
+          rw [keyT, ← saw.writable]
+          exact writes_ t
+        obtain ⟨m', among, hit⟩ := List.any_eq_true.mp flag
+        simp only [Bool.and_eq_true, beq_iff_eq] at hit
+        obtain ⟨j'', inside', rfl⟩ := List.mem_iff_getElem.mp among
+        have equal' : (⟨j'', inside'⟩ : Fin ms.length) = j := keyInj _ _ hit.1
+        have : j'' = j' := congrArg Fin.val equal'
+        subst this
+        exact hit.2
+      have ownerIs : old.owner = pubkeyToBytes pid := congrArg pubkeyToBytes owned
+      exact ⟨fun read => absurd (writable.symm.trans read) (by decide), fun foreign => absurd ownerIs foreign,
+        fun moved => absurd xOwner moved⟩
+    · have : cpiSnapshot before.mem (expectedCpiInfo before 0 (b.slotPtr j.val)) = old :=
+        snapshot_eq (xKey.trans oldKey.symm) xLamports xOwner (xData target)
+      rw [this]
+      exact ownChange_refl ..
+  have account : ∀ a ∈ accounts, ({ key := a.1, isWritable := a.2.1 } : TxAccMeta) ∈ ms :=
+    fun _ member => List.mem_map_of_mem member
+  refine ⟨fun a member => ?_, ?_, ?_⟩
+  · rw [calls]
+    exact ⟨(each _ (account a member)).1, (each _ (account a member)).2.1⟩
+  · exact congrArg List.sum (List.map_congr_left fun a member => congrArg UInt64.toNat (each _ (account a member)).2.2)
+  · rw [calls]
+    exact fun _ listed => nomatch listed
+
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.VerifiedCpiHandler.rules_of_transfer"
 #eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.VerifiedCpiHandler.runs_of_transfer"
+#eval LeanSVM.Verify.Hygiene.auditNamespace "LeanSVM.Verify.VerifiedCpiHandler.runs_of_quiet"
 
 end LeanSVM.Verify.VerifiedCpiHandler
