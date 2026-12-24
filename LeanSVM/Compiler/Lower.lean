@@ -4553,6 +4553,13 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
         | .slot k _ | .reachAt k _ | .deep k _ => behind := behind ||| (1 <<< k)
         | .frame _ => pure ()
     return (direct, behind)
+  -- A pointer with no provenance that is not a known number may alias any parameter's memory
+  -- (`EscAbs.hop`), though never this frame.
+  let blind (v : VReg) : Nat :=
+    match st.mask v, facts.get? v with
+    | 0, some (.scalar ..) => 0
+    | 0, _ => (1 <<< nV) - 1
+    | _, _ => 0
   let lenOf (factOf : VReg → Option IvFact) (args : Array VReg) (j mul : Nat) : Option (Nat × Nat) :=
     match factOf (args.getD j 0) with
     | some (.scalar lo hi) => some (lo * mul, hi * mul)
@@ -4640,7 +4647,9 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
                 match where? readFact base off.toInt (memSizeBytes' sz) false with
                 | some (.inl (l, h)) => rdF := bits l h
                 | some (.inr (k, l, h)) => rdP := rdP.push (k, l, h)
-                | none => unk := unk ||| st.mask base
+                | none =>
+                  unk := unk ||| st.mask base
+                  unknown := unknown ||| blind base
           | .syscall _ sym args =>
             for (i, r?, isWrite) in syscallBufs sym (lenOf readFact args) do
               if !isWrite then
@@ -4655,8 +4664,12 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
                     match where? readFact v 0 hi false with
                     | some (.inl (l, h)) => rdF := rdF ||| bits l h
                     | some (.inr (k, l, h)) => rdP := rdP.push (k, l, h)
-                    | none => unk := unk ||| st.mask v
-                | none => unk := unk ||| st.mask v
+                    | none =>
+                      unk := unk ||| st.mask v
+                      unknown := unknown ||| blind v
+                | none =>
+                  unk := unk ||| st.mask v
+                  unknown := unknown ||| blind v
             for (i, r?, isWrite) in syscallBufs sym (lenOf facts.get? args) do
               if isWrite then
                 if let some (lo, _) := r? then
@@ -4682,7 +4695,9 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
                 let anyArg := st.allFrame ||| args.foldl (fun acc v => acc ||| st.mask v) 0
                 for k in [0:sm.numVals] do
                   let argMask := match argV k with | some v => st.mask v | none => anyArg
-                  if sm.unknownReads &&& (1 <<< k) != 0 then unk := unk ||| argMask
+                  if sm.unknownReads &&& (1 <<< k) != 0 then
+                    unk := unk ||| argMask
+                    unknown := unknown ||| (argV k).elim 0 blind
                   if sm.unknownBehind &&& (1 <<< k) != 0 then unkB := unkB ||| argMask
                 for (k, rlo, rhi) in sm.reads do
                   match argV k with
@@ -4695,7 +4710,9 @@ private def uninitZeroWords (f : Func) (valRegs : Array VReg) (st : EscAbs) (fac
                       match where? readFact v rlo 0 false with
                       | some (.inl (l, h)) => rdF := rdF ||| bits l (h + rhi - rlo)
                       | some (.inr (j, l, h)) => rdP := rdP.push (j, l, h + rhi - rlo)
-                      | none => unk := unk ||| st.mask v
+                      | none =>
+                        unk := unk ||| st.mask v
+                        unknown := unknown ||| blind v
                   | none => unk := unk ||| anyArg
                 for (k, wlo, whi) in sm.mustWrites do
                   if let some v := argV k then
