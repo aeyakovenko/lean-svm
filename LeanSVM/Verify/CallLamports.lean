@@ -126,13 +126,14 @@ theorem commitIx_untouched (s : SvmState) (k : Pubkey) (readonly : metaIsWritabl
         · rfl
   exact go _ _ _ _
 
-/-- The lamports and the length of one slot are outside every window that the info of another slot allows. -/
-theorem off_header (b : TxSlotBundle c ms sg ix pid ms.length) {J K : Fin ms.length}
+/-- One slot, with the room to grow behind it, is outside every window that the info of another slot allows. -/
+theorem off_slot (b : TxSlotBundle c ms sg ix pid ms.length) {J K : Fin ms.length}
     (ndJ : b.nonDup J = true) (ndK : b.nonDup K = true) (differ : K ≠ J)
     {w : SvmState} (mem prop : Ptr → UInt8) (inv : CpiInvocation) (mode : CpiWritebackMode) {r y : Ptr}
     (low : r.toNat + 24 ≤ STACK_MEM_HI.toNat)
     (len : (w.readU64 (b.slotPtr K.val + ABI.accDataLenOffset)).toNat = (b.acct K).data.size)
-    (lo : (b.slotPtr J.val).toNat + 72 ≤ y.toNat) (hi : y.toNat < (b.slotPtr J.val).toNat + 88) :
+    (lo : (b.slotPtr J.val).toNat ≤ y.toNat)
+    (hi : y.toNat < (b.slotPtr J.val).toNat + 88 + (b.acct J).data.size + 10240) :
     cpiAccountWritable mem prop inv (expectedCpiInfo w r (b.slotPtr K.val)) y mode = false := by
   have ySlot : inSlotFull (b.slotPtr J.val) (b.acct J).data.size y := by
     unfold inSlotFull inSpanNat
@@ -167,6 +168,16 @@ theorem off_header (b : TxSlotBundle c ms sg ix pid ms.length) {J K : Fin ms.len
     omega
   · rw [d8, len]
     omega
+
+/-- The lamports and the length of one slot are outside every window that the info of another slot allows. -/
+theorem off_header (b : TxSlotBundle c ms sg ix pid ms.length) {J K : Fin ms.length}
+    (ndJ : b.nonDup J = true) (ndK : b.nonDup K = true) (differ : K ≠ J)
+    {w : SvmState} (mem prop : Ptr → UInt8) (inv : CpiInvocation) (mode : CpiWritebackMode) {r y : Ptr}
+    (low : r.toNat + 24 ≤ STACK_MEM_HI.toNat)
+    (len : (w.readU64 (b.slotPtr K.val + ABI.accDataLenOffset)).toNat = (b.acct K).data.size)
+    (lo : (b.slotPtr J.val).toNat + 72 ≤ y.toNat) (hi : y.toNat < (b.slotPtr J.val).toNat + 88) :
+    cpiAccountWritable mem prop inv (expectedCpiInfo w r (b.slotPtr K.val)) y mode = false :=
+  off_slot b ndJ ndK differ mem prop inv mode low len (by omega) (by omega)
 
 /-- What holds of every first-occurrence slot when the call is made. -/
 theorem slot_facts (b : TxSlotBundle c ms sg ix pid ms.length) {before w u : SvmState}
@@ -518,6 +529,169 @@ theorem funds_of_tables (bounds : AgaveTxBounds c ms sg ix) {dirty : List (Fin m
   have := bounded a aIn
   have := bounded b' bIn
   omega
+
+/-- A writable account that the called program does not own keeps its owner and data through a call to a program that
+is not linked: only its lamports can grow. -/
+theorem foreign_of_tables (bounds : AgaveTxBounds c ms sg ix) {dirty : List (Fin ms.length)}
+    {before w u done : SvmState}
+    (memory : MemStackOr (canonical (ix := ix) (sg := sg) bounds pid).sPre before
+      (dirtyData (canonical (ix := ix) (sg := sg) bounds pid) dirty))
+    (keep : ∀ a : Ptr, STACK_MEM_HI.toNat ≤ a.toNat → w.mem a = before.mem a)
+    (stackHigh : w.stackSp.toNat ≤ STACK_MEM_HI.toNat)
+    {call : CpiCallArgs} {program : AccountView} {ixSlice : ByteSlice} {entries : List MetaEntry}
+    {views : List AccountView}
+    (wire : CpiInvokeAuto.CpiInvokeSpec w u call program ixSlice entries views)
+    (named : ∀ a ∈ views, ∃ J : Fin ms.length, (canonical (ix := ix) (sg := sg) bounds pid).nonDup J = true ∧
+      a = (canonical (ix := ix) (sg := sg) bounds pid).slotPtr J.val)
+    (signed : SignedCpiCallSpec call u done) (direct : cpiModeOf u (call.inv u) = .direct)
+    (J : Fin ms.length) (nd : (canonical (ix := ix) (sg := sg) bounds pid).nonDup J = true)
+    (writable : metaIsWritable ms ((canonical (ix := ix) (sg := sg) bounds pid).key J) = true)
+    (other : memEq32 u.mem (AccountView.ownerPtr ((canonical (ix := ix) (sg := sg) bounds pid).slotPtr J.val))
+      (call.inv u).progKeyPtr = false) :
+    let k := (canonical (ix := ix) (sg := sg) bounds pid).key J
+    ∃ l : UInt64, ((commitIx c ms sg before).acctOrEmpty k).lamports.toNat ≤ l.toNat ∧
+      (commitIx c ms sg done).acctOrEmpty k = { (commitIx c ms sg before).acctOrEmpty k with lamports := l } := by
+  intro k
+  let b : TxSlotBundle c ms sg ix pid ms.length := canonical bounds pid
+  let prop := CpiInvokeAuto.proposal call u
+  let inv := call.inv u
+  have high : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+  have facts := slot_facts b memory keep stackHigh wire
+  have shape := info_slot b wire (w := w) (u := u) named
+  obtain ⟨⟨slotLo, slotHi⟩, lamOld, -, lenW⟩ := facts J nd
+  -- above the stack, the call was made on what the handler left
+  have same : ∀ x : Ptr, (b.slotPtr J.val).toNat ≤ x.toNat → u.mem x = before.mem x := fun x far => by
+    have : STACK_MEM_HI.toNat ≤ x.toNat := by omega
+    exact (wire.above x (by omega)).trans (keep x this)
+  have kept : ∀ x : Ptr, (b.slotPtr J.val).toNat + 40 ≤ x.toNat →
+      x.toNat < (b.slotPtr J.val).toNat + 88 + (b.acct J).data.size →
+      (x.toNat < (b.slotPtr J.val).toNat + 72 ∨ (b.slotPtr J.val).toNat + 80 ≤ x.toNat) → done.mem x = u.mem x := by
+    intro x lo hi notLamports
+    have no : cpiAddrWritable u.mem prop inv x (cpiModeOf u inv) = false := by
+      unfold cpiAddrWritable
+      rw [List.any_eq_false]
+      intro info member
+      rw [Bool.not_eq_true]
+      obtain ⟨K, ndK, shaped, low⟩ := shape info member
+      rw [shaped]
+      by_cases mine : K = J
+      · subst mine
+        have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
+        have l8 : (b.slotPtr K.val + ABI.accLamportsOffset).toNat = (b.slotPtr K.val).toNat + 72 :=
+          (u64_add_toNat_noWrap (by omega)).trans (by rw [h72])
+        have window : AccWindow (b.slotPtr K.val) := ⟨by omega, by omega⟩
+        refine CpiInvokeAuto.cpiAccountWritable_false_of_outside (s := w) low (Or.inr (by omega)) window _
+          (Or.inr ⟨by rw [l8]; omega, Or.inl ⟨other, direct⟩⟩)
+      · exact off_slot b nd ndK mine u.mem prop inv _ low (facts K ndK).2.2.2 (by omega) (by omega)
+    refine (signed.writeback x).trans ?_
+    change (if cpiAddrWritable u.mem prop inv x (cpiModeOf u inv) then prop x else u.mem x) = _
+    rw [no]
+    rfl
+  have grew : (u.readU64 (b.slotPtr J.val + ABI.accLamportsOffset)).toNat ≤
+      (done.readU64 (b.slotPtr J.val + ABI.accLamportsOffset)).toNat := by
+    rw [lamports_after b memory keep stackHigh wire named signed J nd]
+    split
+    · next yes =>
+      unfold cpiAddrWritable at yes
+      obtain ⟨info, member, may⟩ := List.any_eq_true.mp yes
+      obtain ⟨K, ndK, shaped, low⟩ := shape info member
+      have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
+      have cell : (b.slotPtr J.val + ABI.accLamportsOffset).toNat = (b.slotPtr J.val).toNat + 72 :=
+        (u64_add_toNat_noWrap (by omega)).trans (by rw [h72])
+      have mine : K = J := Classical.byContradiction fun differ => by
+        rw [shaped, off_header b nd ndK differ u.mem prop inv _ low (facts K ndK).2.2.2 (by omega) (by omega)] at may
+        exact Bool.false_ne_true may
+      subst mine
+      have owner : info.ownerPtr = AccountView.ownerPtr (b.slotPtr K.val) := by
+        rw [shaped]
+        rfl
+      have ptr : info.lamportsPtr = b.slotPtr K.val + ABI.accLamportsOffset := by
+        rw [shaped]
+        rfl
+      unfold cpiAccountWritable cpiWriteWindowOf at may
+      split at may
+      · cases may
+      · next made =>
+        split at made
+        · cases made
+        · cases made
+          dsimp only [CpiWriteWindow.contains] at may
+          have unowned : memEq32 u.mem info.ownerPtr inv.progKeyPtr = false := owner ▸ other
+          have mode : cpiModeOf u inv = .direct := direct
+          rw [unowned, mode, ptr] at may
+          simp only [show (CpiWritebackMode.direct == CpiWritebackMode.committed) = false from rfl, Bool.false_or,
+            Bool.false_and, Bool.or_false, Bool.and_eq_true, decide_eq_true_eq] at may
+          have le := UInt64.le_iff_toNat_le.mp may.1
+          rw [memReadU64_eq_readU64 u] at le
+          exact le
+    · exact Nat.le_refl _
+  have h72 : ABI.accLamportsOffset.toNat = 72 := rfl
+  have h80 : ABI.accDataLenOffset.toNat = 80 := rfl
+  have cellLam : (b.slotPtr J.val + ABI.accLamportsOffset).toNat = (b.slotPtr J.val).toNat + 72 :=
+    (u64_add_toNat_noWrap (by omega)).trans (by rw [h72])
+  have cellLen : (b.slotPtr J.val + ABI.accDataLenOffset).toNat = (b.slotPtr J.val).toNat + 80 :=
+    (u64_add_toNat_noWrap (by omega)).trans (by rw [h80])
+  have lamBefore : before.readU64 (b.slotPtr J.val + ABI.accLamportsOffset) =
+      u.readU64 (b.slotPtr J.val + ABI.accLamportsOffset) :=
+    readU64_eq_of_memEqRange (by omega) fun x inside => by
+      have := inside.1
+      exact (same x (by omega)).symm
+  have lenBefore : done.readU64 (b.slotPtr J.val + ABI.accDataLenOffset) =
+      before.readU64 (b.slotPtr J.val + ABI.accDataLenOffset) :=
+    readU64_eq_of_memEqRange (by omega) fun x inside => by
+      have h8 : (8 : UInt64).toNat = 8 := rfl
+      have := inside.1
+      have := inside.2
+      exact (kept x (by omega) (by omega) (by omega)).trans (same x (by omega))
+  have size : (before.readU64 (b.slotPtr J.val + ABI.accDataLenOffset)).toNat = (b.acct J).data.size := by
+    have : before.readU64 (b.slotPtr J.val + ABI.accDataLenOffset) =
+        w.readU64 (b.slotPtr J.val + ABI.accDataLenOffset) :=
+      readU64_eq_of_memEqRange (by omega) fun x inside => (keep x (by
+        have := inside.1
+        omega)).symm
+    rw [this, lenW]
+  have ownerAt : (AccountView.ownerPtr (b.slotPtr J.val)).toNat = (b.slotPtr J.val).toNat + 40 :=
+    ownerPtr_toNat_of_lt (by omega)
+  have dataAt : (AccountView.dataPtr (b.slotPtr J.val)).toNat = (b.slotPtr J.val).toNat + 88 :=
+    dataPtr_toNat_of_lt (by omega)
+  have owners : readPubkey done (AccountView.ownerPtr (b.slotPtr J.val)) =
+      readPubkey before (AccountView.ownerPtr (b.slotPtr J.val)) := by
+    refine readPubkey_eq_of_memEqRange (by omega) fun x inside => ?_
+    have h32 : (32 : UInt64).toNat = 32 := rfl
+    have := inside.1
+    have := inside.2
+    exact (kept x (by omega) (by omega) (by omega)).trans (same x (by omega))
+  have datas : ∀ n, n = (b.acct J).data.size → readByteArray done (AccountView.dataPtr (b.slotPtr J.val)) n =
+      readByteArray before (AccountView.dataPtr (b.slotPtr J.val)) n := fun n is => by
+    unfold readByteArray
+    refine congrArg (fun f => ByteArray.mk (Array.ofFn f)) (funext fun j => ?_)
+    have small : j.val < (b.acct J).data.size := is ▸ j.isLt
+    have at_ : (AccountView.dataPtr (b.slotPtr J.val) + UInt64.ofNat j.val).toNat =
+        (b.slotPtr J.val).toNat + 88 + j.val := by
+      have : (UInt64.ofNat j.val).toNat = j.val := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+      rw [u64_add_toNat_noWrap (by omega), this, dataAt]
+    exact (kept _ (by omega) (by omega) (by omega)).trans (same _ (by omega))
+  -- both commits read the account from its one slot
+  have slot : ∀ s : SvmState, (commitIx c ms sg s).acctOrEmpty k = readChainAcctFromSlot s k (b.slotPtr J.val)
+      (c.acctOrEmpty k).executable := fun s => by
+    obtain ⟨j, hj, key, nodup, committed⟩ := DslCreateRecord.commitIx_writable_slot c ms sg s writable
+    have mine : (⟨j, hj⟩ : Fin ms.length) = J := Classical.byContradiction fun differ =>
+      txAccSpecs_nonDup_key_ne c ms sg (Nat.lt_of_lt_of_le hj b.hLen) (Nat.lt_of_lt_of_le J.isLt b.hLen)
+        (fun h => differ (Fin.ext h)) nodup (b.hNonDup _ nd) key
+    have at_ : accPtr ACC_MEM_LO (txAccSpecs c ms sg) j = b.slotPtr J.val :=
+      congrArg (fun k : Fin ms.length => b.slotPtr k.val) mine
+    unfold Chain.acctOrEmpty
+    rw [committed, at_]
+    rfl
+  refine ⟨done.readU64 (b.slotPtr J.val + ABI.accLamportsOffset), ?_, ?_⟩
+  · rw [slot before]
+    change (before.readU64 (b.slotPtr J.val + ABI.accLamportsOffset)).toNat ≤ _
+    rw [lamBefore]
+    exact grew
+  · rw [slot done, slot before]
+    unfold readChainAcctFromSlot
+    dsimp only
+    rw [owners, lenBefore, datas _ size]
 
 end Handler
 end LeanSVM.Verify

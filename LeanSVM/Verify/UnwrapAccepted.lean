@@ -61,6 +61,8 @@ structure Unwrapped (c c' : Chain) (src dst auth : Pubkey) (amount : UInt64) : P
   /-- Said only of a destination that the token program owns. -/
   arrived : (c.acctOrEmpty dst).owner = splTokenProgId →
     (c'.acctOrEmpty dst).lamports.toNat = (c.acctOrEmpty dst).lamports.toNat + amount.toNat
+  /-- A destination that the token program owns stays its own. -/
+  stays : (c.acctOrEmpty dst).owner = splTokenProgId → (c'.acctOrEmpty dst).owner = splTokenProgId
 
 /-- The three accounts of the call, in order. -/
 structure Shown (mem : UInt64 → UInt8) (inv : CpiInvocation) (c : Chain) (src dst auth : Pubkey) (amount : UInt64)
@@ -885,7 +887,7 @@ theorem unwrapped {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c c' : Ch
     ⟨srcOwnerKept, srcSizeNow.trans srcSize.symm, fun plain => absurd plain marked, fun j out =>
       same j fun lt => srcByte j lt out⟩,
     fun none => ⟨srcOwnerKept, srcSizeNow.trans srcSize.symm, fun plain => absurd plain marked, fun j out =>
-      same j fun lt => srcPlain none j lt out⟩, fun owned => ?_⟩
+      same j fun lt => srcPlain none j lt out⟩, fun owned => ?_, fun owned => ?_⟩
   · have allowed := ready.allowed
     by_cases delegated : (c.acctOrEmpty src).splDelegateOpt = 1 ∧ (c.acctOrEmpty src).splDelegate = auth
     · rw [ite_eq_left delegated] at allowed
@@ -902,6 +904,16 @@ theorem unwrapped {mem mem' : UInt64 → UInt8} {inv : CpiInvocation} {c c' : Ch
     unfold CpiAccountSnapshot.of cpiSnapshot at dstNow
     injection dstNow with _ dstLamports _ _
     rw [dstLamports, writes.destination, h.dstAt.lamports, UInt64.toNat_add, Nat.mod_eq_of_lt ready.lamports.2]
+  · have dstNow := held d dst dstMember owned ⟨1, rfl, h.infos ▸ rfl⟩ (fun x inside => by
+      unfold inSpan at inside
+      exact untouched x (by omega) (by omega) (by omega)) (by omega)
+    unfold CpiAccountSnapshot.of cpiSnapshot at dstNow
+    injection dstNow with _ _ dstOwnerNow _
+    refine Eq.trans (pubkeyToBytes_injective (dstOwnerNow.trans ?_)) owned
+    rw [← h.dstAt.owner, ← memReadBytes_32_eq_pubkeyToBytes_mem]
+    refine memReadBytes_congr 32 fun j lt => ?_
+    have at_ := offset d.ownerPtr j (by omega)
+    exact untouched _ (by omega) (by omega) (by omega)
 
 /-- A call of a handler that unwrapped lamports: what `Handler.accepted_call` and `Handler.accepted_signed` give, for an
 `UnwrapLamports`. `c₁` is the chain at the time of the call, after the handler's writes. -/
