@@ -1300,6 +1300,8 @@ def Impl.extraLeaked (x : Nat) : Nat :=
 def Impl.hiddenBehindExtraHandler (x : Nat) : Nat :=
   x + 9
 
+def Impl.hiddenBehindDeclaredHandler (_ : Fin 1) : Fin 1 := 0
+
 def Audit.NoopOk (W : World) (p : Key) (db post : Db) : Prop :=
   Reach W p Impl.noopStep db post → (db p).owner = p → (post p).owner = p
 
@@ -1384,8 +1386,20 @@ def extraAllowedHandler (_ : Ix) (db : Db) : Except Nat Db :=
   let _ := ImplVocabLeakProg.Impl.hiddenBehindExtraHandler 0
   .ok db
 
+/-- A `Handler` of the deployed program: traversal must stop here without `@[svm_handler]`. -/
+def extraAllowedDeclared (_ : UInt64) : LeanSVM.Verify.Handler 1 (Fin 1) 8 UInt64 UInt64 :=
+  { targets := ImplVocabLeakProg.Impl.hiddenBehindDeclaredHandler
+    specs := []
+    read := pure 0
+    compute := fun x _ => pure x
+    fields := fun _ _ _ _ => LeanSVM.Writes.nil
+    event := fun _ _ _ => ⟨0, 0, 0, 0, 0⟩ }
+
 def ImplVocabLeakProg.Audit.ExtraBridgeRoot (x : Nat) (db : Db) : Prop :=
   extraAllowedRelay x > 0 ∧ extraAllowedHandler ⟨0, #[], #[], #[], ByteArray.empty, 0⟩ db = .ok db
+
+/-- Not in `Audit`: the reach rule refuses `SolanaM` in a report without program modules. -/
+def declaredBridgeRoot : Prop := (extraAllowedDeclared 0).targets 0 = 0
 
 #eval show CommandElabM Unit from do
   let leakPfx := `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg
@@ -1421,9 +1435,10 @@ def ImplVocabLeakProg.Audit.ExtraBridgeRoot (x : Nat) (db : Db) : Prop :=
   let env ← getEnv
   let instNames := (Meta.instanceExtension.getState env).instanceNames
   let extraVocab := walkImplInAudit env leakPfx instNames
-    [`LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Audit.ExtraBridgeRoot] [env.mainModule]
+    [`LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Audit.ExtraBridgeRoot, ``declaredBridgeRoot] [env.mainModule]
   unless extraVocab.contains `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Impl.extraLeaked &&
-         !extraVocab.contains `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Impl.hiddenBehindExtraHandler do
+         !extraVocab.contains `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Impl.hiddenBehindExtraHandler &&
+         !extraVocab.contains `LeanSVM.Svm.CheckerTest.ImplVocabLeakProg.Impl.hiddenBehindDeclaredHandler do
     throwError s!"#32 extraAllowed walkImplInAudit test FAILED: {extraVocab.toList}"
   -- (d) Clean program (only handler ref in Audit) passes strict mode with ImplInAudit=0
   let repGoodStrict ← collectAuditReport goodPfx true [] (forbidAuditImportImpl := true)

@@ -1119,7 +1119,8 @@ register_option leanSvm.checker.strictAuditImports : Bool := {
 /-- Handler / step return-type heads recognized as executable program handlers in `<pfx>.Impl.*`
     (excluded from non-handler `ImplInAudit` vocabulary accounting). -/
 private def handlerReturnHeads : List Name :=
-  [ `LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN,
+  [ `LeanSVM.Verify.Handler,
+    `LeanSVM.Verify.DslMultiWrite.VerifiedHandlerN,
     `LeanSVM.Verify.DslMultiWrite.UpdateN,
     `LeanSVM.SolanaM,
     `LeanSVM.SvmStep,

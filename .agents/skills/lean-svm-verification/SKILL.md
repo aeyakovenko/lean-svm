@@ -32,7 +32,7 @@ Every verified program splits cleanly into four namespaces checked by `#audit_ch
 
 | Directory | Human-Audited? | Role & Allowed Imports |
 |---|---|---|
-| `<Prog>/Impl/` | **Yes (per program)** | Declarative `handler = model` definitions (`Handler`, or its model part `VerifiedHandlerN`) wired **directly** into deployed `dispatch`. Imports `LeanSVM.Program`, layout/constants. |
+| `<Prog>/Impl/` | **Yes (per program)** | Declarative `handler = model` definitions (`VerifiedHandlerN`, the model part of a `Handler`, see §2.1) wired **directly** into deployed `dispatch`. Imports `LeanSVM.Program`, layout/constants. |
 | `<Prog>/Audit/` | **Yes (per program)** | Protocol promise statements (`AllPromises`, marked `@[irreducible]`) + `*NV` witness signatures. **FORBIDDEN imports:** `<Prog>.Proofs.*`, `<Prog>.Verify.*`, `LeanSVM.CPI`, `LeanSVM.Verify.QueryByte`. |
 | `<Prog>/Proofs/` | **No (kernel-checked)** | Proofs of every promise & `*NV` witness (`Proofs/<Op>.lean` + `Proofs/<Op>NV.lean`). Do NOT cosmetically line-golf once clean and fast! |
 | `<Prog>/Abi/` | **Tests / `#guard`** | Concrete fixtures (`Fixtures.lean`) and `#guard` tests executing real `<Prog>.entrypoint` (never mock dispatchers). |
@@ -95,7 +95,7 @@ open LeanSVM LeanSVM.Verify LeanSVM.Verify.Query LeanSVM.Verify.VerifiedHandler
 - **A call** is that last step: `SplTransferCall` for a token transfer, `BoundCpiSpecExt` for any other program.
 - **`Handler … .closes target dest`:** a `Handler` whose last step closes a record: all lamports to `dest`, data length 0, owner back to the System program. Nothing of the record is left within the transaction either (no same-tx revival, no marker needed). The address is free again, so never close a record that must be unique for good.
 - **An address check in front:** `Handler.entryPda`. A call signed for the checked address: `Handler.signedEntry`. A new account at the checked address: `Handler.createEntry`.
-- **`VerifiedHandlerN`** is a `Handler` without the last step. It is what `Impl/` holds when a model statement in `Audit/` speaks about it.
+- **Where it lives:** the last step is `SolanaM` code, so a `Handler` belongs in a module of the deployed program, one that `#audit_check` gets in its list. In `Impl/` the checker refuses it. `Impl/` holds **`VerifiedHandlerN`**, a `Handler` without the last step.
 
 ### 2.2 Compiling `handler = model` Directly to Certified sBPF (`dsl_entry`)
 The entry point is one line, and it is equal to the declaration (`DslEvent.verifiedBody_eq`), so theorems about `Handler.entry` speak about the compiled code:
