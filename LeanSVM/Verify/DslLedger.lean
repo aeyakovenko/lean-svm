@@ -146,7 +146,7 @@ theorem applyE_outside_footprint (ix : LeanSVM.Svm.Ix) (db0 : LeanSVM.Svm.Db)
     | put i _ _ _ | lam i _ =>
       simp only [LeanSVM.Svm.ap1]
       exact LeanSVM.Svm.upd_ne db (ix.key i) k _ hOut.1
-/-! ### 4. Multi-Op Trace & `Reach` / `ChainTrace` Lifting (`MultiOpLedger`) -/
+/-! ### 3. Multi-Op Trace & `Reach` / `ChainTrace` Lifting (`MultiOpLedger`) -/
 namespace MultiOpLedger
 def SvmContribProtected (pid : LeanSVM.Svm.Key) (L : SvmLedgerSpec) : Prop :=
   (∀ k ∈ L.keys, ∀ a₁ a₂ : LeanSVM.Svm.Acct,
