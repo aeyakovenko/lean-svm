@@ -79,7 +79,7 @@ theorem invokeBoundExt_signs {ι : Type} {target : TargetKey ι} {reserve ixRese
     invokeBoundExt_spec_signer (signer := some (.checked signer)) hIxAl hIxFit hResAl hResFit hRoom hHeaders hProgAbove
       hProgNW hRun
   obtain ⟨hSign, -⟩ := hSign
-  obtain ⟨s1, hWrite, hFrame, hSp, hCallerPre, hRights⟩ := hSign signer rfl
+  obtain ⟨s1, hWrite, hFrame, hSp, hCallerPre, hRights⟩ := hSign (.checked signer) rfl
   have hSpNat : s1.stackSp.toNat = s.stackSp.toNat - ixReserve.toNat := by
     rw [hSp]
     exact UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))

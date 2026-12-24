@@ -286,6 +286,7 @@ import LeanSVM.Verify.TransactionHandlerPdaWorks
 import LeanSVM.Verify.HandlerMeetsPda
 import LeanSVM.Verify.QueryFindPassed
 import LeanSVM.Verify.TransactionHandlerSigned
+import LeanSVM.Verify.TransactionHandlerSeeds
 import LeanSVM.Verify.TransactionHandlerSignedWorks
 import LeanSVM.Verify.CreateHandlerForm
 import LeanSVM.Verify.TransactionHandlerCreate

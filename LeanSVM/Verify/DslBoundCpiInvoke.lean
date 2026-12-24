@@ -310,7 +310,7 @@ theorem invokeBoundExt_spec_signer {ι : Type} {target : TargetKey ι} {reserve 
       uPost.cpiHandler = s.cpiHandler ∧
       uPost.linkedCalleeProgs = s.linkedCalleeProgs ∧
       (∀ x, s.stackSp.toNat ≤ x.toNat → uPost.mem x = s.mem x) ∧
-      (∀ sg, signer = some (.checked sg) → ∃ s1, sg.write p s1 = .ok groups sPre ∧
+      (∀ sg, signer = some sg → ∃ s1, sg.write p s1 = .ok groups sPre ∧
         MemStackOr s s1 (fun _ => False) ∧ s1.stackSp = ixBuf ∧ sPre.callerProgramId = s.callerProgramId ∧
         sPre.callerSlotPrivileges = s.callerSlotPrivileges ∧
         sPre.callerSlotOrigDataLens = s.callerSlotOrigDataLens) ∧
@@ -364,7 +364,7 @@ theorem invokeBoundExt_spec_signer {ι : Type} {target : TargetKey ι} {reserve 
       sPre.cpiTrace = s.cpiTrace ∧
       sPre.cpiHandler = s.cpiHandler ∧
       sPre.linkedCalleeProgs = s.linkedCalleeProgs ∧
-      (∀ sg, signer = some (.checked sg) → ∃ s1, sg.write p s1 = .ok groups sPre ∧
+      (∀ sg, signer = some sg → ∃ s1, sg.write p s1 = .ok groups sPre ∧
         MemStackOr s s1 (fun _ => False) ∧ s1.stackSp = s.stackSp - ixReserve ∧
         sPre.callerProgramId = s.callerProgramId ∧ sPre.callerSlotPrivileges = s.callerSlotPrivileges ∧
         sPre.callerSlotOrigDataLens = s.callerSlotOrigDataLens) ∧
@@ -393,22 +393,11 @@ theorem invokeBoundExt_spec_signer {ι : Type} {target : TargetKey ι} {reserve 
         exact hCont
       · simpa [CallSigner.optReserve, hSp1] using hSp2
       · cases h
-        have hRoom1 : STACK_MEM_LO.toNat + 160 ≤ s1.stackSp.toNat ∧ s1.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
-          have h160 : (CallSigner.optReserve (some (.checked sg))).toNat = 160 := rfl
-          rw [h160] at hRoom
-          rw [hSp1, hIxSp]
-          exact ⟨by omega, by omega⟩
-        obtain ⟨t', hW', hEq', _⟩ := sg.write_frame p s1 hRoom1
-        have hSame := (SvmStep.ok.inj (hW'.symm.trans hW)).2
-        rw [hSame] at hEq'
-        generalize sPre.mem = m at hEq'
-        refine ⟨s1, hW, hFrame1, hSp1, ?_, ?_, ?_⟩
-        · rw [hEq']
-          exact hP1
-        · rw [hEq']
-          exact hPr1
-        · rw [hEq']
-          exact hLens1
+        refine ⟨s1, hW, hFrame1, hSp1, hP2.trans hP1, hPr2.trans hPr1, ?_⟩
+        refine (CallSigner.write_dataLens pda p s1 sPre grp ?_ hW).trans hLens1
+        simp only [CallSigner.optReserve] at hRoom
+        rw [hSp1, hIxSp]
+        exact ⟨by omega, by omega⟩
   obtain ⟨groups, count, sPre, hBodyOk, hSpPre, hAbovePre, hNone, hSome,
     hTracePre, hHandPre, hLinkPre, hSignPre, hProgPre, hPrivPre, hLensPre⟩ := hOpt
   have hBodyEq := congrFun (invokeBody_eq_invokeSigned reserve program (s.stackSp - ixReserve)
@@ -489,7 +478,7 @@ theorem invokeBoundExt_spec_signer {ι : Type} {target : TargetKey ι} {reserve 
   · refine wire.origDataLens.trans ?_
     rcases which with same | ⟨g, same⟩
     · exact hLensPre same
-    · obtain ⟨_, _, _, _, _, _, lens⟩ := hSignPre g same
+    · obtain ⟨_, _, _, _, _, _, lens⟩ := hSignPre (.checked g) same
       exact lens
   · rw [hSpPre, UInt64.toNat_sub_of_le _ _ (UInt64.le_iff_toNat_le.mpr (by omega))]
     omega
