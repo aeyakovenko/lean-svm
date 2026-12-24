@@ -246,7 +246,7 @@ theorem byHand_records : ∃ post call, byHand reserved = .ok 0 post ∧ post.cp
       (AccountView.keyPtr (slots.slotPtr 1)).toNat + 32 ≤ 2 ^ 64 := by decide +kernel
   have liveEntry : STACK_MEM_HI.toNat ≤ (slots.slotPtr 0).toNat ∧ (slots.slotPtr 0).toNat + 40 ≤ 2 ^ 64 := by
     decide +kernel
-  obtain ⟨call, recorded, is⟩ := recorded_of_tables (data := []) fit scratch (Nat.le_refl _) windows write step rfl
+  obtain ⟨call, recorded, is, -⟩ := recorded_of_tables (data := []) fit scratch (Nat.le_refl _) windows write step rfl
     liveProgram (List.forall_mem_cons.mpr ⟨liveEntry, fun _ none => by cases none⟩)
   have named : (layout.entries.map fun e => (accKey before e.1, e.2.1 != 0, e.2.2 != 0)) = [(tokenKey, true, false)] :=
     congrArg (fun key => [(key, true, false)]) passed_key

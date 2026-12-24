@@ -84,7 +84,7 @@ theorem DslCpiMintBurn.SplBurnSignedCall.recorded {ι α : Type} (burn : SplBurn
       (b.slotPtr (idx burn.tokProg).val).toNat + 8 := keyPtr_toNat_of_lt (by
     have := (ok burn.tokProg).2
     omega)
-  obtain ⟨made, grown, is⟩ := recorded_of_step (data := burnData (burn.amount a)) wire step (by
+  obtain ⟨made, grown, is, -⟩ := recorded_of_step (data := burnData (burn.amount a)) wire step (by
       rw [← wire.dataPtr]
       exact bytes) (by
       have := live burn.tokProg

@@ -2069,7 +2069,7 @@ theorem mem_cpiActiveInfos_of_findIdx (mem : UInt64 → UInt8) (inv : CpiInvocat
   unfold cpiActiveInfos
   exact List.mem_filterMap.mpr ⟨(info, idx), hZip, by simp [hAny]⟩
 
-private theorem cpiIsExecutableKey_eq_false_of_writable (mem : UInt64 → UInt8) (inv : CpiInvocation)
+theorem cpiIsExecutableKey_eq_false_of_writable (mem : UInt64 → UInt8) (inv : CpiInvocation)
     (m : CpiAccountMeta) (hMLenNe : inv.metasLen ≠ 0)
     (hPriv : cpiPrivilegesValid mem inv = true)
     (hM : m ∈ decodeCpiMetas mem inv.metasPtr inv.metasLen.toNat)

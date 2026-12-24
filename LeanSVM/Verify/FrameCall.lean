@@ -146,7 +146,7 @@ theorem ran (bounds : AgaveTxBounds c ms sg ix) (count : n ≤ ms.length)
     (CallRecord.keeps_writeInfosList _ _).bind fun _ => (CallRecord.keeps_writeMetasList _ _).bind fun _ =>
       CallRecord.keeps_writeInstruction _ _ _ _ _ _
   have calls := quiet _ _ _ marshalled
-  obtain ⟨made, recorded, is⟩ := CallRecord.recorded_of_step wire signed.run sent (by
+  obtain ⟨made, recorded, is, -⟩ := CallRecord.recorded_of_step wire signed.run sent (by
       have := small program
       have at8 : (AccountView.keyPtr (p.slot program)).toNat = (p.slot program).toNat + 8 :=
         keyPtr_toNat_of_lt (by omega)

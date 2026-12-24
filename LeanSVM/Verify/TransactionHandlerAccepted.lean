@@ -863,7 +863,7 @@ theorem accepted_all {k n : Nat} {len : UInt64} {α β : Type} (h : UInt64 → H
   intro x
   obtain ⟨st, post, links, own, same, stack, now, -, none, -, privilegesAre, lensAre, -, -, -, run, rfl, -⟩ := success
   obtain ⟨_, v', new', b, before, done, -, -, -, read', computed', -, at_, memory, low, -, -, handler, linkedIs, -,
-    privileges, -, wrote, stepped, agree, -, writes_, lens, is, unique⟩ :=
+    privileges, -, wrote, stepped, agree, -, writes_, lens, is, unique, -⟩ :=
     ran_from h safe bound bounds same stack now none run fits
   obtain rfl : v' = v := Except.ok.inj (read'.symm.trans read)
   obtain rfl : new' = new := Except.ok.inj (computed'.symm.trans computed)

@@ -206,6 +206,14 @@ theorem metas_named {s u : SvmState} (above : ∀ x, s.stackSp.toNat ≤ x.toNat
       have := hx.1
       omega)
 
+/-- The tables of the call that led to `t`. They were written from a state that agrees with `mid` on the accounts, and
+    name these accounts in this order. -/
+def Wired (mid t : SvmState) (program : AccountView) (entries : List MetaEntry) (views : List AccountView) : Prop :=
+  ∃ (s u : SvmState) (call : CpiCallArgs) (ix : ByteSlice),
+    (∀ x : UInt64, ACC_MEM_LO.toNat ≤ x.toNat → s.mem x = mid.mem x) ∧
+      (mid.stackSp.toNat ≤ STACK_MEM_HI.toNat → s.stackSp.toNat ≤ STACK_MEM_HI.toNat) ∧
+      CpiInvokeSpec s u call program ix entries views ∧ CpiStep call 0 u t
+
 /-- For any code that wrote the tables of a call and then made it. `s` is the state before the tables were written,
     `u` the one in which the call was made: `wire` says that `u` holds the tables, wherever they are, and `sent` that
     it holds the data. The accounts and the program's address lie above the stack pointer of `s`. -/
@@ -216,8 +224,9 @@ theorem recorded_of_step {s u t : SvmState} {call : CpiCallArgs} {program : Acco
     (liveProgram : s.stackSp.toNat ≤ program.keyPtr.toNat ∧ program.keyPtr.toNat + 32 ≤ 2 ^ 64)
     (live : ∀ e ∈ entries, s.stackSp.toNat ≤ e.1.toNat ∧ e.1.toNat + 40 ≤ 2 ^ 64) :
     ∃ made : CpiCall, t.cpiCalls = u.cpiCalls ++ [made] ∧
-      made.Is (accKey s program) (entries.map fun e => (accKey s e.1, e.2.1 != 0, e.2.2 != 0)) data := by
-  refine ⟨_, cpiCalls_of_step step, ?_, ?_, ?_⟩
+      made.Is (accKey s program) (entries.map fun e => (accKey s e.1, e.2.1 != 0, e.2.2 != 0)) data ∧
+      Wired s t program entries views := by
+  refine ⟨_, cpiCalls_of_step step, ⟨?_, ?_, ?_⟩, s, u, call, ix, fun _ _ => rfl, id, wire, step⟩
   · change memReadBytes u.mem (call.inv u).progKeyPtr 32 = _
     rw [wire.programPtr]
     refine (memReadBytes_32_eq_pubkeyToBytes u _).trans (congrArg pubkeyToBytes ?_)
@@ -241,7 +250,8 @@ theorem recorded_of_tables {lo hi : Ptr} {s₀ s u t : SvmState} {order : CpiMar
     (liveProgram : s₀.stackSp.toNat ≤ program.keyPtr.toNat ∧ program.keyPtr.toNat + 32 ≤ 2 ^ 64)
     (live : ∀ e ∈ L.entries, s₀.stackSp.toNat ≤ e.1.toNat ∧ e.1.toNat + 40 ≤ 2 ^ 64) :
     ∃ made : CpiCall, t.cpiCalls = s.cpiCalls ++ [made] ∧
-      made.Is (accKey s₀ program) (L.entries.map fun e => (accKey s₀ e.1, e.2.1 != 0, e.2.2 != 0)) data :=
+      made.Is (accKey s₀ program) (L.entries.map fun e => (accKey s₀ e.1, e.2.1 != 0, e.2.2 != 0)) data ∧
+      Wired s₀ t program L.entries L.views :=
   keeps_marshalLayout order L program ix _ _ _ write ▸
     recorded_of_step (marshalLayout_spec fit scratch below windows write).1 step sent liveProgram live
 

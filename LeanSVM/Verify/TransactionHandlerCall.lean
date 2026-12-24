@@ -246,7 +246,7 @@ theorem bytes_ofFn (mem : Ptr → UInt8) : ∀ (n : Nat) (p : Ptr),
     refine congrArg (fun l => mem p :: l) (congrArg List.ofFn (funext fun i => congrArg mem ?_))
     rw [UInt64.ofNat_add, show UInt64.ofNat 1 = 1 from rfl, u64_add_assoc_ext, UInt64.add_comm 1]
 
-private theorem bytes_of_read (mem : Ptr → UInt8) (p : Ptr) (d : ByteArray)
+theorem bytes_of_read (mem : Ptr → UInt8) (p : Ptr) (d : ByteArray)
     (same : ∀ off : Nat, off < d.size → mem (p + UInt64.ofNat off) = byteArrayRead d off) :
     memReadBytes mem p d.size = d.data.toList := by
   rw [bytes_ofFn]

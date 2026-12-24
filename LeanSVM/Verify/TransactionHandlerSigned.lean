@@ -95,7 +95,7 @@ theorem signed_from_with {k n : Nat} {len : UInt64} {α β : Type} {authority : 
       after := fun a slot b p => if when_ a slot b then call.toAfterSigned signer a slot b p else pure () })
       bounds same stack now run fits
   obtain ⟨v, new, before, done, -, saw, sat, read, computed, ne, fit, stores, only, memory, wrote, stepped, agree,
-    made, writes_⟩ :=
+    made, writes_, -⟩ :=
     ran_parsed _ (safe _) (bound _) b count full fresh run
   have silent : before.cpiCalls = [] := by
     rw [only]

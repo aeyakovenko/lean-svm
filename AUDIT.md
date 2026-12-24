@@ -182,6 +182,10 @@ rather than formal proof:
    - Both token rules, this one and the one for instructions of other programs (`SplTokenV1AcctRuleFull`,
      [`MessageLayer`](LeanSVM/Verify/MessageLayer.lean)), assume that nobody freezes a token account: an initialized
      account stays at state 1. A mint with a freeze authority is not covered (`lean-svm#230`).
+   - `AnswersIfRuns` ([`CalleeAnswers`](LeanSVM/Verify/CalleeAnswers.lean), only where a theorem names it): if the
+     deployed program, run as an instruction on the accounts as they are at the call, would succeed and obey the
+     account rules, then the call succeeds. The compute budget and the depth of calls are not checked; both are assumed
+     to suffice.
    - Compiled-IR read-bounds VC (`lean-svm#136`): `checkDataLenBounds` runs in `certify` / `--certify`
      (status line; `--require-read-bounds` makes rejection fatal) and is emitted by `--dump-cert`.
      [`LeanSVM/Svm/ChainExt.lean`](LeanSVM/Svm/ChainExt.lean) pairs it with `ChainRefines`. It is an IR-level

@@ -111,7 +111,9 @@ theorem transferChecked_record {tokProg source mint dest authority : AccountView
     ∃ made : CpiCall, t.cpiCalls = s.cpiCalls ++ [made] ∧ made.Is (accKey s tokProg)
       [(accKey s source, true, false), (accKey s mint, false, false), (accKey s dest, true, false),
         (accKey s authority, false, true)] (transferCheckedData amount decimals) ∧
-      (s.cpiHandler = defaultCpiHandler → made.program ≠ pubkeyToBytes splToken2022ProgId) := by
+      (s.cpiHandler = defaultCpiHandler → made.program ≠ pubkeyToBytes splToken2022ProgId) ∧
+      Wired s t tokProg [(source, 1, 0), (mint, 0, 0), (dest, 1, 0), (authority, 0, 1)]
+        [source, mint, dest, authority] := by
   have stackLt : STACK_MEM_HI.toNat < 2 ^ 64 := by decide
   unfold mirrorExecTransferChecked at run
   obtain ⟨source', s1, l0, run⟩ := (bind_ok_iff ..).mp run
@@ -223,7 +225,7 @@ theorem transferChecked_record {tokProg source mint dest authority : AccountView
       omega))
   have program := window tokProg List.mem_cons_self
   have keyAt : (AccountView.keyPtr tokProg).toNat = tokProg.toNat + 8 := keyPtr_toNat_of_lt (by omega)
-  obtain ⟨made, grown, is⟩ := recorded_of_tables (data := data.toBytes) fit scratch (Nat.le_refl _)
+  obtain ⟨made, grown, is, wired⟩ := recorded_of_tables (data := data.toBytes) fit scratch (Nat.le_refl _)
     (fun a member => window a (List.mem_cons_of_mem _ member)) write step' sent (by
       change (buf + 328).toNat ≤ _ ∧ _
       omega) (fun e member => live e.1 (List.mem_cons_of_mem _ (by
@@ -233,7 +235,15 @@ theorem transferChecked_record {tokProg source mint dest authority : AccountView
       all_goals simp)))
   have key (a : AccountView) (member : a ∈ [tokProg, source, mint, dest, authority]) :
       accKey { u with stackSp := buf + 328 } a = accKey s a := keyAbove_window (window a member) uAbove
-  refine ⟨made, ?_, ?_, ?_⟩
+  have wired : Wired s t tokProg [(source, 1, 0), (mint, 0, 0), (dest, 1, 0), (authority, 0, 1)]
+      [source, mint, dest, authority] := by
+    obtain ⟨s', u', call, ix, same, sp', wire, step⟩ := wired
+    refine ⟨s', u', call, ix, fun x far => (same x far).trans (uAbove x ?_), fun top => sp' (by
+      change (buf + 328).toNat ≤ _
+      omega), wire, step⟩
+    have : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
+    omega
+  refine ⟨made, ?_, ?_, ?_, wired⟩
   rotate_left 2
   · intro default
     have same_ : v.cpiHandler = defaultCpiHandler := by
@@ -281,7 +291,12 @@ theorem recorded (spl : SplTransferCall ι α β) (b : TxSlotBundle c ms sg ix p
           (accKey mid (b.slotPtr (idx spl.dst).val), true, false),
           (accKey mid (b.slotPtr (idx spl.authAcct).val), false, true)]
         (transferCheckedData (spl.amount a r) (spl.decimals a)) ∧
-      (mid.cpiHandler = defaultCpiHandler → made.program ≠ pubkeyToBytes splToken2022ProgId) := by
+      (mid.cpiHandler = defaultCpiHandler → made.program ≠ pubkeyToBytes splToken2022ProgId) ∧
+      Wired mid post (b.slotPtr (idx spl.tokProg).val)
+        [(b.slotPtr (idx spl.src).val, 1, 0), (b.slotPtr (idx spl.mint).val, 0, 0),
+          (b.slotPtr (idx spl.dst).val, 1, 0), (b.slotPtr (idx spl.authAcct).val, 0, 1)]
+        [b.slotPtr (idx spl.src).val, b.slotPtr (idx spl.mint).val, b.slotPtr (idx spl.dst).val,
+          b.slotPtr (idx spl.authAcct).val] := by
   have sent := ((spl.run_ok_iff).mp run).2
   have above : STACK_MEM_HI.toNat ≤ ACC_MEM_LO.toNat := by decide
   have at_ (i : ι) : ACC_MEM_LO.toNat ≤ (b.slotPtr (idx i).val).toNat ∧
@@ -323,11 +338,18 @@ theorem recorded (spl : SplTransferCall ι α β) (b : TxSlotBundle c ms sg ix p
             (accKey mid (b.slotPtr (idx spl.dst).val), true, false),
             (accKey mid (b.slotPtr (idx spl.authAcct).val), false, true)]
           (transferCheckedData (spl.amount a r) (spl.decimals a)) ∧
-        (mid.cpiHandler = defaultCpiHandler → made.program ≠ pubkeyToBytes splToken2022ProgId) := by
-    obtain ⟨made, grown, is, known⟩ := transferChecked_record windows lo hi h0 h1 h2 h3 exec
+        (mid.cpiHandler = defaultCpiHandler → made.program ≠ pubkeyToBytes splToken2022ProgId) ∧
+        Wired mid post (b.slotPtr (idx spl.tokProg).val)
+          [(b.slotPtr (idx spl.src).val, 1, 0), (b.slotPtr (idx spl.mint).val, 0, 0),
+            (b.slotPtr (idx spl.dst).val, 1, 0), (b.slotPtr (idx spl.authAcct).val, 0, 1)]
+          [b.slotPtr (idx spl.src).val, b.slotPtr (idx spl.mint).val, b.slotPtr (idx spl.dst).val,
+            b.slotPtr (idx spl.authAcct).val] := by
+    obtain ⟨made, grown, is, known, s, u, call, ix, same, sp', wire, step⟩ :=
+      transferChecked_record windows lo hi h0 h1 h2 h3 exec
     obtain ⟨old, -⟩ := List.append_inj' (one.symm.trans grown) rfl
     simp only [keyOf after] at is
-    exact ⟨made, old ▸ grown, is, fun default => known (handler.trans default)⟩
+    exact ⟨made, old ▸ grown, is, fun default => known (handler.trans default), s, u, call, ix,
+      fun x far => (same x far).trans (after x far), fun _ => sp' hi, wire, step⟩
   unfold SplTransferCall.send at sent
   cases auth : spl.auth with
   | signer k =>
@@ -547,7 +569,7 @@ theorem ran_transfer_classic {k n : Nat} {len : UInt64} {α β : Type} (h : UInt
     have high : before.stackSp.toNat ≤ STACK_MEM_HI.toNat := by
       rw [low]
       decide
-    obtain ⟨other, grown, -, known⟩ := spl.recorded b _ (fun i => (at_ i).1) minimum high run
+    obtain ⟨other, grown, -, known, -⟩ := spl.recorded b _ (fun i => (at_ i).1) minimum high run
     have same : made = other := by
       rw [sent, grown, silent] at one
       exact (List.singleton_inj.mp one).symm
